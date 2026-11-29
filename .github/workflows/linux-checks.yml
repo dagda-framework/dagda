@@ -278,9 +278,11 @@ jobs:
 
       - name: Run the SDL host unit suite on Windows
         shell: pwsh
+        timeout-minutes: 5
         env:
           SDL_VIDEODRIVER: dummy
           SDL_AUDIODRIVER: dummy
+          SDL_RENDER_DRIVER: software
         run: |
           $env:LIB = "C:\vcpkg\installed\x64-windows\lib;$env:LIB"
           $env:PATH = "C:\vcpkg\installed\x64-windows\bin;$env:PATH"
