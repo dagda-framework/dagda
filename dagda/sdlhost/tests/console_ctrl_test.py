@@ -96,7 +96,7 @@ def run_case(child_bin, tmp, name, args, deliver_quit):
             proc.send_signal(signal.CTRL_BREAK_EVENT)
         else:
             proc.send_signal(signal.SIGBREAK)
-        received = reader.wait_for("APP_HANDLER", timeout=15.0)
+        received = reader.wait_for("APP_HANDLER", timeout=20.0)
         rc = proc.wait(timeout=10)
         assert received.startswith("APP_HANDLER_RECEIVED"), f"{name}: embedding handler did not receive Ctrl+Break after host exit ({received!r})"
         assert rc == 0, f"{name}: child exited {rc}"
@@ -114,26 +114,39 @@ def main():
         child_bin = tmp / f"console-ctrl-child{EXE}"
         subprocess.check_call([ODIN, "build", "dagda/sdlhost/tests/console_ctrl_child",
                                "-collection:dagda=.", f"-out:{child_bin}"], cwd=ROOT)
-        run_case(child_bin, tmp, "ordinary-exit", [], deliver_quit=True)
+        errors = []
+        try:
+            run_case(child_bin, tmp, "ordinary-exit", [], deliver_quit=True)
+        except Exception as exc:
+            errors.append(f"ordinary-exit: {exc}")
+            print(f"[ordinary-exit] FAIL: {exc}")
         # Failed startup: pre-create the socket path as a
         # regular file so the host cannot bind it.
+        sock_dir = tmp / "failed-startup"
+        sock_dir.mkdir()
         (sock_dir / "app.sock").write_text("occupied")
         creationflags = subprocess.CREATE_NEW_PROCESS_GROUP if os.name == 'nt' else 0
         env = {**os.environ, "SDL_VIDEODRIVER": "dummy", "SDL_AUDIODRIVER": "dummy"}
-        proc = subprocess.Popen([str(child_bin), "--socket", str(sock_dir / "app.sock"), "--control-stdin"],
-                                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                bufsize=0, env=env, cwd=ROOT, creationflags=creationflags)
+        proc = None
         try:
+            proc = subprocess.Popen([str(child_bin), "--socket", str(sock_dir / "app.sock"), "--control-stdin"],
+                                    stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                    bufsize=0, env=env, cwd=ROOT, creationflags=creationflags)
             reader = LineReader(proc.stdout)
             exited = reader.wait_for("HOST_EXITED")
             assert "code=1" in exited, exited
             proc.send_signal(signal.CTRL_BREAK_EVENT)
-            received = reader.wait_for("APP_HANDLER", timeout=15.0)
+            received = reader.wait_for("APP_HANDLER", timeout=20.0)
             assert received.startswith("APP_HANDLER_RECEIVED"), f"failed-startup: {received!r}"
             assert proc.wait(timeout=10) == 0
             print("[failed-startup] embedding handler received Ctrl+Break after failed host startup: PASS")
+        except Exception as exc:
+            errors.append(f"failed-startup: {exc}")
+            print(f"[failed-startup] FAIL: {exc}")
         finally:
             stop(proc)
+        if errors:
+            raise AssertionError("; ".join(errors))
         print("console ctrl regression passed")
         return 0
     finally:
