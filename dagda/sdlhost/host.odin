@@ -6,6 +6,7 @@ import "core:math"
 import "core:os"
 import "core:strconv"
 import "core:strings"
+import "core:sync"
 import "dagda:dagda"
 import "dagda:dagda/driver"
 import sdl "vendor:sdl3"
@@ -318,7 +319,23 @@ parse_cli_args :: proc(args: []string) -> (opts: Run_Options, ok: bool) {
 	return opts, true
 }
 
+@(private = "package")
 signal_stopped: bool
+
+@(private = "package")
+signal_reset :: proc() {
+	sync.atomic_store_explicit(&signal_stopped, false, .Release)
+}
+
+@(private = "package")
+signal_mark_stopped :: proc "contextless" () {
+	sync.atomic_store_explicit(&signal_stopped, true, .Release)
+}
+
+@(private = "package")
+signal_is_stopped :: proc() -> bool {
+	return sync.atomic_load_explicit(&signal_stopped, .Acquire)
+}
 
 Host :: struct {
 	app:           App,
@@ -1624,8 +1641,9 @@ host_dispatch_mouse_event :: proc(h: ^Host, ev: ^sdl.Event) -> bool {
 }
 
 run :: proc(app: App, opts: Run_Options = {}) -> int {
-	signal_stopped = false
-	platform_install_signals()
+	signal_reset()
+	signals_installed := platform_install_signals()
+	defer platform_uninstall_signals(signals_installed)
 
 	h: Host
 	h.app = app
@@ -1710,7 +1728,7 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 	wait_ms: c.int = (srv.active || opts.control_stdin) ? 16 : 100
 	cocoa := string(sdl.GetCurrentVideoDriver()) == "cocoa"
 
-	for running && !signal_stopped {
+	for running && !signal_is_stopped() {
 		ev: sdl.Event
 		if sdl.WaitEventTimeout(&ev, wait_ms) {
 			for {

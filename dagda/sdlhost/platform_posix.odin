@@ -6,10 +6,10 @@ import "core:sys/posix"
 
 @(private = "file")
 on_signal :: proc "c" (_: posix.Signal) {
-	signal_stopped = true
+	signal_mark_stopped()
 }
 
-platform_install_signals :: proc() {
+platform_install_signals :: proc() -> bool {
 	act: posix.sigaction_t
 	act.sa_handler = on_signal
 	posix.sigaction(.SIGINT, &act, nil)
@@ -17,6 +17,10 @@ platform_install_signals :: proc() {
 	ignore: posix.sigaction_t
 	ignore.sa_handler = transmute(proc "c" (posix.Signal))posix.SIG_IGN
 	posix.sigaction(.SIGPIPE, &ignore, nil)
+	return true
+}
+
+platform_uninstall_signals :: proc(_: bool) {
 }
 
 platform_read_stdin_nonblocking :: proc(buf: []u8) -> int {

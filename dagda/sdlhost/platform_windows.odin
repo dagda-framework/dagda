@@ -7,14 +7,20 @@ import win "core:sys/windows"
 on_console_ctrl :: proc "system" (ctrl_type: win.DWORD) -> win.BOOL {
 	switch ctrl_type {
 	case win.CTRL_C_EVENT, win.CTRL_BREAK_EVENT, win.CTRL_CLOSE_EVENT:
-		signal_stopped = true
+		signal_mark_stopped()
 		return true
 	}
 	return false
 }
 
-platform_install_signals :: proc() {
-	_ = win.SetConsoleCtrlHandler(on_console_ctrl, true)
+platform_install_signals :: proc() -> bool {
+	return bool(win.SetConsoleCtrlHandler(on_console_ctrl, true))
+}
+
+platform_uninstall_signals :: proc(installed: bool) {
+	if installed {
+		_ = win.SetConsoleCtrlHandler(on_console_ctrl, false)
+	}
 }
 
 platform_read_stdin_nonblocking :: proc(buf: []u8) -> int {

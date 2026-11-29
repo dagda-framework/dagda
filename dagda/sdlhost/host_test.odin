@@ -4912,3 +4912,29 @@ test_app_key_event_metadata_and_rebuild :: proc(t: ^testing.T) {
 	testing.expect(t, !rebuild)
 	testing.expect_value(t, record.calls, 2)
 }
+
+@(test)
+test_signal_stop_flag_and_handler_lifetime :: proc(t: ^testing.T) {
+	sync.mutex_guard(&sdl_test_mu)
+
+	signal_reset()
+	testing.expect_value(t, signal_is_stopped(), false)
+
+	// Uninstalling when registration was skipped (e.g. GUI app without console) must be safe.
+	platform_uninstall_signals(false)
+
+	installed := platform_install_signals()
+	defer platform_uninstall_signals(installed)
+
+	marker :: proc(_: ^thread.Thread) {
+		signal_mark_stopped()
+	}
+	th := thread.create(marker)
+	thread.start(th)
+	thread.join(th)
+	thread.destroy(th)
+
+	testing.expect_value(t, signal_is_stopped(), true)
+	signal_reset()
+	testing.expect_value(t, signal_is_stopped(), false)
+}
