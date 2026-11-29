@@ -2,7 +2,7 @@ name: Windows console ctrl attempt (temporary)
 
 on:
   push:
-    branches: [test/windows-console-ctrl]
+    branches: [test/windows-console-ctrl-repaired]
 
 jobs:
   windows-console-ctrl:
