@@ -4,18 +4,20 @@
 import json
 import math
 import os
-import select
 import shutil
 import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import zlib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
-ODIN = ROOT / "scripts" / "odin.sh"
+# Pinned compiler: scripts/odin.sh on Linux/macOS, or ODIN=<odin.exe> on Windows.
+ODIN = os.environ.get("ODIN") or str(ROOT / "scripts" / "odin.sh")
+EXE = ".exe" if os.name == "nt" else ""
 
 CARET_AMBER_RGB = (255, 206, 84)
 PREEDIT_BG_RGB = (62, 78, 118)
@@ -23,31 +25,52 @@ SEL_BG_RGB = (58, 108, 190)
 
 
 class DeadlineLineReader:
+    """Bounded line reader: a daemon pump thread does the
+    blocking pipe reads (select() on a pipe is unavailable on
+    Windows) and read_line waits under a condition."""
+
     def __init__(self, stream) -> None:
         self.fd = stream.fileno()
         self.buf = bytearray()
+        self.eof = False
+        self.cond = threading.Condition()
+        self.worker = threading.Thread(target=self._pump, daemon=True)
+        self.worker.start()
+
+    def _pump(self) -> None:
+        try:
+            while True:
+                chunk = os.read(self.fd, 4096)
+                with self.cond:
+                    if not chunk:
+                        self.eof = True
+                        self.cond.notify_all()
+                        return
+                    self.buf.extend(chunk)
+                    self.cond.notify_all()
+        except OSError:
+            with self.cond:
+                self.eof = True
+                self.cond.notify_all()
 
     def read_line(self, stage: str, timeout: float = 5.0) -> str:
         deadline = time.monotonic() + timeout
-        while True:
-            nl = self.buf.find(b"\n")
-            if nl >= 0:
-                raw = bytes(self.buf[:nl])
-                del self.buf[: nl + 1]
-                return raw.decode("utf-8").rstrip("\r")
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                raise TimeoutError(
-                    f"timed out after {timeout:.2f}s waiting for complete line during {stage} "
-                    f"(partial={bytes(self.buf)!r})"
-                )
-            ready, _, _ = select.select([self.fd], [], [], remaining)
-            if not ready:
-                continue
-            chunk = os.read(self.fd, 4096)
-            if not chunk:
-                raise AssertionError(f"unexpected EOF during {stage} (partial={bytes(self.buf)!r})")
-            self.buf.extend(chunk)
+        with self.cond:
+            while True:
+                nl = self.buf.find(b"\n")
+                if nl >= 0:
+                    raw = bytes(self.buf[:nl])
+                    del self.buf[: nl + 1]
+                    return raw.decode("utf-8").rstrip("\r")
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError(
+                        f"timed out after {timeout:.2f}s waiting for complete line during {stage} "
+                        f"(partial={bytes(self.buf)!r})"
+                    )
+                if self.eof:
+                    raise AssertionError(f"unexpected EOF during {stage} (partial={bytes(self.buf)!r})")
+                self.cond.wait(remaining)
 
 
 def stop_process(proc: subprocess.Popen | None) -> None:
@@ -286,11 +309,11 @@ def main() -> int:
 
     build_dir = ROOT / "build"
     build_dir.mkdir(parents=True, exist_ok=True)
-    app_bin = build_dir / "shared-text"
-    client_bin = build_dir / "dagda-client"
+    app_bin = build_dir / f"shared-text{EXE}"
+    client_bin = build_dir / f"dagda-client{EXE}"
 
-    subprocess.check_call([str(ODIN), "build", "examples/shared-text", "-collection:dagda=.", f"-out:{app_bin}"], cwd=ROOT)
-    subprocess.check_call([str(ODIN), "build", "examples/dagda-client", "-collection:dagda=.", f"-out:{client_bin}"], cwd=ROOT)
+    subprocess.check_call([ODIN, "build", "examples/shared-text", "-collection:dagda=.", f"-out:{app_bin}"], cwd=ROOT)
+    subprocess.check_call([ODIN, "build", "examples/dagda-client", "-collection:dagda=.", f"-out:{client_bin}"], cwd=ROOT)
 
     sock_dir = Path(tempfile.mkdtemp(prefix="dagda-shared-text."))
     os.chmod(sock_dir, 0o700)
