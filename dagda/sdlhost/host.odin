@@ -6,7 +6,7 @@ import "core:math"
 import "core:os"
 import "core:strconv"
 import "core:strings"
-import "core:sys/posix"
+import "core:sync"
 import "dagda:dagda"
 import "dagda:dagda/driver"
 import sdl "vendor:sdl3"
@@ -319,10 +319,22 @@ parse_cli_args :: proc(args: []string) -> (opts: Run_Options, ok: bool) {
 	return opts, true
 }
 
+@(private = "package")
 signal_stopped: bool
 
-on_signal :: proc "c" (_: posix.Signal) {
-	signal_stopped = true
+@(private = "package")
+signal_reset :: proc() {
+	sync.atomic_store_explicit(&signal_stopped, false, .Release)
+}
+
+@(private = "package")
+signal_mark_stopped :: proc "contextless" () {
+	sync.atomic_store_explicit(&signal_stopped, true, .Release)
+}
+
+@(private = "package")
+signal_is_stopped :: proc() -> bool {
+	return sync.atomic_load_explicit(&signal_stopped, .Acquire)
 }
 
 Host :: struct {
@@ -937,16 +949,12 @@ poll_control_stdin :: proc(
 	running: ^bool,
 	exit_code: ^int,
 ) {
-	pfd := posix.pollfd{fd = posix.STDIN_FILENO, events = {.IN}}
-	if posix.poll(&pfd, 1, 0) <= 0 || .IN not_in pfd.revents {
-		return
-	}
 	tmp: [1024]u8
-	n := posix.read(posix.STDIN_FILENO, raw_data(tmp[:]), c.size_t(len(tmp)))
+	n := platform_read_stdin_nonblocking(tmp[:])
 	if n <= 0 {
 		return
 	}
-	append(in_buf, ..tmp[:int(n)])
+	append(in_buf, ..tmp[:n])
 
 	for {
 		nl := -1
@@ -1633,14 +1641,9 @@ host_dispatch_mouse_event :: proc(h: ^Host, ev: ^sdl.Event) -> bool {
 }
 
 run :: proc(app: App, opts: Run_Options = {}) -> int {
-	signal_stopped = false
-	act: posix.sigaction_t
-	act.sa_handler = on_signal
-	posix.sigaction(.SIGINT, &act, nil)
-	posix.sigaction(.SIGTERM, &act, nil)
-	ignore: posix.sigaction_t
-	ignore.sa_handler = transmute(proc "c" (posix.Signal))posix.SIG_IGN
-	posix.sigaction(.SIGPIPE, &ignore, nil)
+	signal_reset()
+	signals_installed := platform_install_signals()
+	defer platform_uninstall_signals(signals_installed)
 
 	h: Host
 	h.app = app
@@ -1725,7 +1728,7 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 	wait_ms: c.int = (srv.active || opts.control_stdin) ? 16 : 100
 	cocoa := string(sdl.GetCurrentVideoDriver()) == "cocoa"
 
-	for running && !signal_stopped {
+	for running && !signal_is_stopped() {
 		ev: sdl.Event
 		if sdl.WaitEventTimeout(&ev, wait_ms) {
 			for {
