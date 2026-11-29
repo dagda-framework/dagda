@@ -270,16 +270,32 @@ def query_ime_area(win_proc: subprocess.Popen, reader: DeadlineLineReader) -> di
     return out
 
 
+LAST_CLIENT_RAW: bytes = b""
+
+
 def run_client(client_bin: Path, sock: Path, *args: str) -> tuple[int, dict]:
+    global LAST_CLIENT_RAW
     proc = subprocess.run(
         [str(client_bin), str(sock), *args],
         capture_output=True,
-        text=True,
         timeout=10,
     )
-    line = proc.stdout.strip()
-    assert line, f"empty stdout from dagda-client {args}: stderr={proc.stderr!r}"
-    return proc.returncode, json.loads(line)
+    raw = proc.stdout
+    LAST_CLIENT_RAW = raw
+    line = raw.strip()
+    assert line, f"empty stdout from dagda-client {args}: stderr={proc.stderr!r} raw={raw!r}"
+    try:
+        text = line.decode("utf-8")  # strict: wire replies are UTF-8 JSON
+    except UnicodeDecodeError as exc:
+        raise AssertionError(f"dagda-client stdout is not valid UTF-8 for {args}: {exc}; raw={raw!r}") from exc
+    return proc.returncode, json.loads(text)
+
+
+def raw_context(raw: bytes, needle: bytes = b"ASlide", width: int = 32) -> bytes:
+    i = raw.find(needle)
+    if i < 0:
+        return raw[: 2 * width]
+    return raw[max(0, i - width): i + len(needle) + width]
 
 
 def send_control(win_proc: subprocess.Popen, reader: DeadlineLineReader, cmd: str) -> str:
@@ -300,7 +316,13 @@ def wait_for_role_text(client_bin: Path, sock: Path, role: str, expected: str, t
         if code == 0 and resp.get("ok") is True and resp["elements"][0]["text"] == expected:
             return resp
         time.sleep(0.01)
-    raise AssertionError(f"timed out waiting for {role} == {expected!r}; last={last}")
+    parsed_text = None
+    if last is not None and last[1].get("elements"):
+        parsed_text = last[1]["elements"][0].get("text")
+    raise AssertionError(
+        f"timed out waiting for {role} == {expected!r}; last={last}; "
+        f"raw_reply_around_ASlide={raw_context(LAST_CLIENT_RAW)!r}; parsed_text={ascii(parsed_text)}"
+    )
 
 
 def main() -> int:
