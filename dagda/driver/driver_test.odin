@@ -2,6 +2,7 @@
 package driver
 
 import "core:fmt"
+import "core:mem"
 import "core:os"
 import "core:sys/posix"
 import "core:strings"
@@ -100,6 +101,36 @@ test_dispatch_inspect_and_invoke :: proc(t: ^testing.T) {
 	err4, _ := dispatch(frame, test_counter_handle, &c, `{"op":"invoke","id":2,"action":"bogus"}`)
 	defer delete(err4)
 	testing.expect_value(t, err4, `{"ok":false,"error":"Unknown_Action"}`)
+}
+
+@(test)
+test_server_owns_socket_path_across_allocator_scopes :: proc(t: ^testing.T) {
+	path := fmt.tprintf("/tmp/dagda-path-owner-%d.sock", os.get_pid())
+	tracker: mem.Tracking_Allocator
+	mem.tracking_allocator_init(&tracker, context.allocator)
+	defer mem.tracking_allocator_destroy(&tracker)
+
+	srv: Server
+	{
+		context.allocator = mem.nil_allocator()
+		if !testing.expect(t, !server_start(&srv, path), "server started without owning its socket path") {
+			server_stop(&srv)
+			return
+		}
+	}
+	testing.expect(t, !srv.active && !os.exists(path))
+	{
+		context.allocator = mem.tracking_allocator(&tracker)
+		if !testing.expect(t, server_start(&srv, path)) {
+			return
+		}
+	}
+	{
+		context.allocator = mem.nil_allocator()
+		server_stop(&srv)
+	}
+	testing.expect_value(t, len(tracker.allocation_map), 0)
+	testing.expect(t, !os.exists(path))
 }
 
 @(test)

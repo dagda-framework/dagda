@@ -39,6 +39,22 @@ test_composition_snapshot_lifecycle_and_alloc_failure :: proc(t: ^testing.T) {
 		return ev
 	}
 
+	Allocation_Budget :: struct {
+		backing: mem.Allocator,
+		remaining: int,
+	}
+	budget_alloc :: proc(data: rawptr, mode: mem.Allocator_Mode, size, alignment: int, old_memory: rawptr, old_size: int, loc := #caller_location) -> ([]byte, mem.Allocator_Error) {
+		budget := (^Allocation_Budget)(data)
+		#partial switch mode {
+		case .Alloc, .Alloc_Non_Zeroed, .Resize, .Resize_Non_Zeroed:
+			if budget.remaining == 0 {
+				return nil, .Out_Of_Memory
+			}
+			budget.remaining -= 1
+		}
+		return budget.backing.procedure(budget.backing.data, mode, size, alignment, old_memory, old_size, loc)
+	}
+
 	s := State{text = strings.clone("A old Z")}
 	defer delete(s.text)
 	h: Host
@@ -56,16 +72,17 @@ test_composition_snapshot_lifecycle_and_alloc_failure :: proc(t: ^testing.T) {
 	testing.expect(t, text_edit_focus_id(&h.text_edit, nil, nil, h.frame, h.app.text_edit, 1, targets[:]))
 	h.text_edit.session.anchor, h.text_edit.session.caret = 2, 5
 
-	// Establishing the snapshot under a nil allocator: the
-	// composition must not survive to accept a final edit.
-	h.text_edit.session.allocator = mem.nil_allocator()
+	// Allow the preedit allocation, then refuse the initial snapshot.
+	// Frees always go to the same backing allocator, including on cancellation.
+	budget := Allocation_Budget{backing = h.text_edit.session.allocator, remaining = 1}
+	h.text_edit.session.allocator = {procedure = budget_alloc, data = &budget}
 	ev := preedit()
 	_ = text_edit_handle_event(&h.text_edit, nil, nil, h.frame, h.app.text_edit, &s, &ev, targets[:], h.clipboard)
 	testing.expect(t, !dagda.is_composing(&h.text_edit.session))
 	testing.expect(t, !h.text_edit.has_composition_snapshot)
 
 	// With a working allocator the snapshot is the old text.
-	h.text_edit.session.allocator = context.allocator
+	budget.remaining = max(int)
 	ev = preedit()
 	_ = text_edit_handle_event(&h.text_edit, nil, nil, h.frame, h.app.text_edit, &s, &ev, targets[:], h.clipboard)
 	testing.expect(t, dagda.is_composing(&h.text_edit.session))
@@ -93,9 +110,9 @@ test_composition_snapshot_lifecycle_and_alloc_failure :: proc(t: ^testing.T) {
 	testing.expect_value(t, h.text_edit.session.anchor, 8)
 	testing.expect_value(t, h.text_edit.composition_snapshot, "Y 새 A old Z")
 
-	// Advancing the snapshot under a nil allocator cancels
+	// Refusing the allocation for the next snapshot cancels
 	// instead of leaving a final edit on stale offsets.
-	h.text_edit.session.allocator = mem.nil_allocator()
+	budget.remaining = 0
 	delete(s.text)
 	s.text = strings.clone("Z Y 새 A old Z")
 	testing.expect(t, host_rebuild_frame(&h))
