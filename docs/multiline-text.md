@@ -131,6 +131,20 @@ at a stable address for the whole run and only refresh their
 entries from the host-thread builder. Reassigning a local
 variable to a new slice after startup changes nothing.
 
+## Routing Undo and Redo
+
+For a focused field, wire `App.text_edit.on_undo` and `App.on_text_redo`.
+Each receives the app's user data and the focused field ID. Outside a text
+field, the shortcuts call `App.on_undo` and `App.on_redo` with user data.
+Return true when the operation changed the model to request a rebuild.
+A focused field retains the shortcut when its handler is absent or declines.
+Open menus and active IME composition take precedence.
+
+Undo uses Command+Z on macOS and Ctrl+Z on Linux and Windows. Redo adds
+Shift to that shortcut. Windows also accepts Ctrl+Y. Apps can call the same
+history operations from their menu handlers. In a collaborative editor the
+app supplies the writer identity and decides which transaction is eligible.
+
 ## What `on_commit` must do
 
 The host never hands the app a keystroke. When an action

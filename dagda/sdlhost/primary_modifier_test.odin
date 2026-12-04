@@ -151,3 +151,77 @@ test_primary_modifier_shortcuts :: proc(t: ^testing.T) {
 	testing.expect_value(t, s.title, "Cafe\u0301 Title")
 	testing.expect_value(t, s.rev, u64(4))
 }
+
+@(test)
+test_redo_routing :: proc(t: ^testing.T) {
+	State :: struct {
+		field_calls, app_calls: int,
+		field: dagda.Object_Id,
+		apply: bool,
+	}
+	field_redo :: proc(data: rawptr, field: dagda.Object_Id) -> bool {
+		s := (^State)(data)
+		s.field_calls += 1
+		s.field = field
+		return s.apply
+	}
+	app_redo :: proc(data: rawptr) -> bool {
+		s := (^State)(data)
+		s.app_calls += 1
+		return s.apply
+	}
+	key_down :: proc(h: ^Host, key: sdl.Keycode, mod: sdl.Keymod, repeat := false) -> bool {
+		ev: sdl.Event
+		ev.type = .KEY_DOWN
+		ev.key.key, ev.key.mod, ev.key.repeat = key, mod, repeat
+		rebuild, _, _ := host_dispatch_key_event(h, &ev)
+		return rebuild
+	}
+
+	s := State{apply = true}
+	view := Primary_App{title = "Alpha", editable = {1, 2}}
+	h: Host
+	h.frame = primary_make_frame(&view)
+	h.app = {user_data = &s, on_redo = app_redo, on_text_redo = field_redo,
+	         editable_text_targets = view.editable[:], text_edit = {enabled = true},
+	         menus = []Menu{{text = "Edit"}}}
+	defer dagda.frame_destroy(&h.frame)
+	defer dagda.frame_destroy(&h.driver_frame)
+	defer text_edit_destroy(&h.text_edit)
+	primary := primary_modifier()
+	chord := primary | sdl.KMOD_LSHIFT
+	testing.expect(t, text_edit_focus_id(&h.text_edit, nil, nil, h.frame, h.app.text_edit, 2, view.editable[:]))
+	testing.expect(t, key_down(&h, sdl.K_Z, chord))
+	testing.expect_value(t, s.field, dagda.Object_Id(2))
+	s.apply = false
+	testing.expect(t, !key_down(&h, sdl.K_Z, chord))
+	testing.expect_value(t, s.field_calls, 2)
+	h.app.on_text_redo = nil
+	testing.expect(t, !key_down(&h, sdl.K_Z, chord))
+	h.app.on_text_redo = field_redo
+	s.apply = true
+	menu_open_bar(&h, 0, false)
+	testing.expect(t, !key_down(&h, sdl.K_Z, chord))
+	testing.expect(t, menu_is_open(&h.menu))
+	_ = menu_close(&h)
+	pre: sdl.Event
+	pre.type = .TEXT_EDITING
+	pre.edit.text = "に"
+	_ = text_edit_handle_event(&h.text_edit, nil, nil, h.frame, h.app.text_edit, &s, &pre, view.editable[:])
+	testing.expect(t, !key_down(&h, sdl.K_Z, chord))
+	testing.expect_value(t, h.text_edit.session.preedit, "に")
+	testing.expect_value(t, s.field_calls, 2)
+	testing.expect_value(t, s.app_calls, 0)
+
+	_ = text_edit_blur(&h.text_edit, nil)
+	testing.expect(t, key_down(&h, sdl.K_Z, chord))
+	testing.expect(t, !key_down(&h, sdl.K_Z, chord, true))
+	testing.expect(t, !key_down(&h, sdl.K_Z, chord | sdl.KMOD_LALT))
+	testing.expect(t, !key_down(&h, sdl.K_Z, chord | non_primary_modifier()))
+	testing.expect(t, !key_down(&h, sdl.K_Y, chord))
+	testing.expect_value(t, s.app_calls, 1)
+	testing.expect_value(t, key_down(&h, sdl.K_Y, sdl.KMOD_LCTRL), ODIN_OS == .Windows)
+	s.apply = false
+	testing.expect(t, !key_down(&h, sdl.K_Z, chord))
+	testing.expect_value(t, s.app_calls, ODIN_OS == .Windows ? 3 : 2)
+}
