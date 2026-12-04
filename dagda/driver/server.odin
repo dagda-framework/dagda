@@ -1,6 +1,7 @@
 package driver
 
 import "core:fmt"
+import "core:mem"
 import "core:os"
 import "core:strings"
 import "dagda:dagda"
@@ -31,11 +32,12 @@ Socket_Poll_Result :: struct {
 // Server is a non-blocking Unix-domain socket server that runs on the host's
 // main thread so idle or partially written clients never stall UI rendering.
 Server :: struct {
-	active:    bool,
-	path:      string,
-	listen_fd: Socket_Handle,
-	identity:  Endpoint_Identity,
-	clients:   [dynamic]Client_Conn,
+	active:         bool,
+	path:           string,
+	path_allocator: mem.Allocator,
+	listen_fd:      Socket_Handle,
+	identity:       Endpoint_Identity,
+	clients:        [dynamic]Client_Conn,
 }
 
 compact_out_buf :: proc(client: ^Client_Conn) {
@@ -52,10 +54,20 @@ compact_out_buf :: proc(client: ^Client_Conn) {
 	client.out_sent = 0
 }
 
-server_start :: proc(srv: ^Server, path: string) -> bool {
+server_start :: proc(srv: ^Server, path: string) -> (started: bool) {
 	if os.exists(path) {
 		fmt.eprintf("socket path already exists: %s\n", path)
 		return false
+	}
+	allocator := context.allocator
+	owned_path, err := strings.clone(path, allocator)
+	if err != nil || len(owned_path) != len(path) {
+		return false
+	}
+	defer {
+		if !started {
+			delete(owned_path, allocator)
+		}
 	}
 	listen_fd, identity, ok := listen_unix(path)
 	if !ok {
@@ -69,7 +81,8 @@ server_start :: proc(srv: ^Server, path: string) -> bool {
 		return false
 	}
 	srv.active = true
-	srv.path = strings.clone(path)
+	srv.path = owned_path
+	srv.path_allocator = allocator
 	srv.listen_fd = listen_fd
 	srv.identity = identity
 	fmt.printf("Listening %s\n", srv.path)
@@ -99,8 +112,9 @@ server_stop :: proc(srv: ^Server) {
 		srv.listen_fd = INVALID_SOCKET_HANDLE
 	}
 	remove_unix_owned(srv.path, srv.identity)
-	delete(srv.path)
+	delete(srv.path, srv.path_allocator)
 	srv.path = ""
+	srv.path_allocator = {}
 	srv.active = false
 }
 

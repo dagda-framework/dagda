@@ -38,8 +38,8 @@ jobs:
           SDL_AUDIODRIVER: dummy
         run: |
           ./scripts/odin.sh test dagda -collection:dagda=.
-          ./scripts/odin.sh test dagda/driver -collection:dagda=.
-          ./scripts/odin.sh test dagda/sdlhost -collection:dagda=.
+          ./scripts/odin.sh test dagda/driver -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
+          ./scripts/odin.sh test dagda/sdlhost -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
           ./scripts/odin.sh test examples/title-model -collection:dagda=.
           ./scripts/odin.sh test examples/title-driver -collection:dagda=.
           ./scripts/odin.sh test examples/title-window -collection:dagda=.
