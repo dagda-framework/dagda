@@ -52,4 +52,5 @@ jobs:
           # Launch (guide block 3) with --control-stdin added so the
           # headless runner can inject the click; then the guide's
           # client discovery/invoke/inspect sequence.
+          $env:ODIN = (Resolve-Path ".tools/odin-*/odin.exe").Path
           python examples/counter/tests/acceptance_test.py build/counter-capture-walkthrough
