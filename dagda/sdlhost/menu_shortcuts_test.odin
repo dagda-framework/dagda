@@ -1,6 +1,8 @@
 package sdlhost
 
 import "core:math"
+import "core:slice"
+import "core:strings"
 import "core:sync"
 import "core:testing"
 import "dagda:dagda"
@@ -635,6 +637,166 @@ test_menu_shortcuts_rendering_and_layout_two_scales :: proc(t: ^testing.T) {
 		testing.expect_value(t, el0.actions, dagda.Action_Set{.Activate})
 		testing.expect_value(t, el1.actions, dagda.Action_Set{})
 		testing.expect_value(t, el0.bounds.width, r0.width)
+	}
+}
+
+@(private = "file")
+shortcut_copy_rect_pixels :: proc(surface: ^sdl.Surface, x0, y0, x1, y1: i32) -> [][4]u8 {
+	w := max(x1 - x0, 0)
+	h := max(y1 - y0, 0)
+	out := make([][4]u8, int(w * h))
+	idx := 0
+	for y in y0 ..< y1 {
+		for x in x0 ..< x1 {
+			out[idx] = shortcut_read_px(surface, x, y)
+			idx += 1
+		}
+	}
+	return out
+}
+
+// 240-point width-constrained popup regression at 1x and 2x with a long Print
+// label: reserves the trailing column for the shortcut, elides/clips the label
+// cleanly before it, preserves full label text in driver inspect, removes the
+// shortcut pixels when the binding is cleared, and activates the original item
+// ID once on click.
+@(test)
+test_menu_shortcuts_width_constrained_240pt_two_scales :: proc(t: ^testing.T) {
+	sync.mutex_lock(&sdl_test_mu)
+	defer sync.mutex_unlock(&sdl_test_mu)
+
+	viewport := dagda.Size{width = 240, height = 300}
+	long_print :: "Print Complete Multi-Page Document Summary With Appendices..."
+	long_constrainer :: "Another Long Command Label Holding Popup At Viewport Width..."
+	scales := [?]i32{1, 2}
+
+	for scale in scales {
+		out_w := i32(viewport.width) * scale
+		out_h := i32(viewport.height) * scale
+		surface := sdl.CreateSurface(out_w, out_h, .RGBA8888)
+		if !testing.expect(t, surface != nil) { return }
+		defer sdl.DestroySurface(surface)
+		renderer := sdl.CreateSoftwareRenderer(surface)
+		if !testing.expect(t, renderer != nil) { return }
+		defer sdl.DestroyRenderer(renderer)
+
+		state: Shortcut_Test_App
+		h, ok := shortcut_test_setup(t, &state, viewport, renderer)
+		if !ok { return }
+		defer shortcut_test_teardown(&h, &state)
+
+		bg_lum := int(MENU_POPUP_BG.r) + int(MENU_POPUP_BG.g) + int(MENU_POPUP_BG.b)
+		sc_label := menu_shortcut_label(.Print)
+		sc_w := math.ceil(font_measure_width(&h.font, sc_label, MENU_FONT_PX))
+
+		// 1. Capture a reference trailing-column bitmap for .Print on a short
+		//    row inside a 240pt popup (held at 240pt by row 1), and verify
+		//    clearing the binding removes every shortcut pixel from that column.
+		state.file_items[0].text = "Print"
+		state.file_items[1].text = long_constrainer
+		state.file_items[2].text = "Plain"
+		state.shortcuts = {
+			{item_id = SC_PRINT_ID, shortcut = .Print},
+			{},
+			{},
+			{},
+		}
+		testing.expect(t, host_rebuild_frame(&h))
+		menu_open_bar(&h, 0, false)
+		ref_popup := menu_popup_rect(&h)
+		testing.expect_value(t, ref_popup.width, f32(240))
+		ref_r0 := menu_popup_item_rect(&h, ref_popup, 0)
+
+		sx := ref_popup.x + ref_popup.width - MENU_ITEM_PAD_X - sc_w
+		trail_x0 := i32(math.floor((sx - 1) * f32(scale)))
+		trail_x1 := i32(math.ceil((ref_popup.x + ref_popup.width - MENU_ITEM_PAD_X + 1) * f32(scale)))
+		row_y0 := i32((ref_r0.y + 4) * f32(scale))
+		row_y1 := i32((ref_r0.y + ref_r0.height - 4) * f32(scale))
+
+		host_draw(&h)
+		testing.expect(t, sdl.FlushRenderer(renderer))
+		ref_shortcut_px := shortcut_copy_rect_pixels(surface, trail_x0, row_y0, trail_x1, row_y1)
+		defer delete(ref_shortcut_px)
+		testing.expect(t, shortcut_max_luminance_in_rect(surface, trail_x0, row_y0, trail_x1, row_y1) > bg_lum + 80,
+			"reference shortcut must paint in trailing column")
+
+		// Clearing the binding removes every shortcut pixel from the trailing column.
+		state.shortcuts[0] = {}
+		testing.expect(t, host_rebuild_frame(&h))
+		host_draw(&h)
+		testing.expect(t, sdl.FlushRenderer(renderer))
+		testing.expect_value(t, shortcut_max_luminance_in_rect(surface, trail_x0, row_y0, trail_x1, row_y1), bg_lum)
+
+		// 2. Now put the long Print label (> 240pt) on row 0 with .Print bound.
+		state.file_items[0].text = long_print
+		state.file_items[1].text = "Save"
+		state.shortcuts[0] = {item_id = SC_PRINT_ID, shortcut = .Print}
+		testing.expect(t, host_rebuild_frame(&h))
+		menu_open_bar(&h, 0, false)
+		popup := menu_popup_rect(&h)
+		testing.expect_value(t, popup.width, f32(240))
+		r0 := menu_popup_item_rect(&h, popup, 0)
+		testing.expect(t, font_measure_width(&h.font, long_print, MENU_FONT_PX) > popup.width,
+			"long Print label must overflow the 240pt popup")
+
+		host_draw(&h)
+		testing.expect(t, sdl.FlushRenderer(renderer))
+
+		// Gap between elided/clipped label and trailing shortcut stays pure background.
+		gap_x0 := i32(math.ceil((sx - MENU_SHORTCUT_GAP + 2) * f32(scale)))
+		gap_x1 := i32(math.floor((sx - 2) * f32(scale)))
+		testing.expect_value(t, shortcut_max_luminance_in_rect(surface, gap_x0, row_y0, gap_x1, row_y1), bg_lum)
+
+		// Trailing column contains the exact Print shortcut pixels (byte-for-byte match with reference).
+		long_bound_px := shortcut_copy_rect_pixels(surface, trail_x0, row_y0, trail_x1, row_y1)
+		defer delete(long_bound_px)
+		testing.expect(t, slice.equal(long_bound_px, ref_shortcut_px),
+			"long Print row must render the intact platform shortcut in the trailing column")
+
+		// Driver inspect keeps the full untruncated label text.
+		df := host_driver_frame(&h)^
+		el0, ok0 := dagda.find(df, SC_PRINT_ID)
+		testing.expect(t, ok0)
+		testing.expect_value(t, el0.text, long_print)
+		inspect_reply, _ := driver.dispatch(df, nil, nil, `{"op":"inspect"}`)
+		defer delete(inspect_reply)
+		testing.expect(t, strings.contains(inspect_reply, long_print),
+			"driver inspect JSON must expose the full untruncated Print label")
+
+		// Clicking the width-constrained row activates the original item ID once.
+		click_down: sdl.Event
+		click_down.type = .MOUSE_BUTTON_DOWN
+		click_down.button.button = sdl.BUTTON_LEFT
+		click_down.button.down = true
+		click_down.button.x = r0.x + r0.width * 0.5
+		click_down.button.y = r0.y + r0.height * 0.5
+		testing.expect(t, host_dispatch_mouse_event(&h, &click_down))
+		click_up := click_down
+		click_up.type = .MOUSE_BUTTON_UP
+		click_up.button.down = false
+		testing.expect(t, host_dispatch_mouse_event(&h, &click_up))
+		testing.expect(t, !menu_is_open(&h.menu))
+		testing.expect_value(t, len(state.actions), 1)
+		testing.expect_value(t, state.actions[0], Shortcut_Action_Entry{
+			id     = SC_PRINT_ID,
+			action = .Activate,
+			origin = .Local,
+		})
+
+		// 3. Reopen, clear the .Print binding on the long Print row, and verify
+		//    the shortcut pixels are removed (label now expands through the gap
+		//    and the trailing column no longer contains the shortcut bitmap).
+		menu_open_bar(&h, 0, false)
+		state.shortcuts[0] = {}
+		testing.expect(t, host_rebuild_frame(&h))
+		host_draw(&h)
+		testing.expect(t, sdl.FlushRenderer(renderer))
+		long_cleared_px := shortcut_copy_rect_pixels(surface, trail_x0, row_y0, trail_x1, row_y1)
+		defer delete(long_cleared_px)
+		testing.expect(t, !slice.equal(long_cleared_px, ref_shortcut_px),
+			"clearing the shortcut binding must remove the shortcut pixels from the trailing column")
+		testing.expect(t, shortcut_max_luminance_in_rect(surface, gap_x0, row_y0, gap_x1, row_y1) > bg_lum + 80,
+			"clearing the shortcut binding allows the elided label to use the released space")
 	}
 }
 

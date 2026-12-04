@@ -2,6 +2,7 @@ package sdlhost
 
 import "core:c"
 import "core:math"
+import "core:unicode/utf8"
 import "dagda:dagda"
 import sdl "vendor:sdl3"
 
@@ -905,6 +906,71 @@ menu_window_clip_px :: proc(h: ^Host, scale_x, scale_y: f32) -> sdl.Rect {
 	}
 }
 
+// menu_draw_fitted_label draws a menu item label within max_width logical
+// points, eliding on a grapheme boundary with "..." when it overflows and
+// clipping strictly inside popup_clip so glyphs never enter the trailing
+// shortcut column. Never mutates text.
+menu_draw_fitted_label :: proc(
+	font: ^Font,
+	r: ^sdl.Renderer,
+	text: string,
+	x, y: f32,
+	max_width: f32,
+	color: sdl.Color,
+	scale_x, scale_y: f32,
+	popup_clip: ^sdl.Rect,
+) {
+	if len(text) == 0 || max_width <= 0 {
+		return
+	}
+	clip_x1 := min(c.int(math.floor((x + max_width) * scale_x)), popup_clip.x + popup_clip.w)
+	label_clip := sdl.Rect{
+		x = popup_clip.x,
+		y = popup_clip.y,
+		w = max(clip_x1 - popup_clip.x, 0),
+		h = popup_clip.h,
+	}
+	if label_clip.w <= 0 || label_clip.h <= 0 {
+		return
+	}
+	sdl.SetRenderClipRect(r, &label_clip)
+	defer sdl.SetRenderClipRect(r, popup_clip)
+
+	if font_measure_width(font, text, MENU_FONT_PX) <= max_width {
+		_ = font_draw_text(font, r, text, x, y, MENU_FONT_PX, color, scale_x, scale_y)
+		return
+	}
+
+	ellipsis :: "..."
+	ellipsis_w := font_measure_width(font, ellipsis, MENU_FONT_PX)
+	if ellipsis_w >= max_width {
+		_ = font_draw_text(font, r, text, x, y, MENU_FONT_PX, color, scale_x, scale_y)
+		return
+	}
+
+	budget := max_width - ellipsis_w
+	used: f32 = 0
+	cut := 0
+	it := utf8.decode_grapheme_iterator_make(text)
+	for {
+		cluster, grapheme, ok := utf8.decode_grapheme_iterate(&it)
+		if !ok {
+			break
+		}
+		cw := font_measure_width(font, cluster, MENU_FONT_PX)
+		if used + cw > budget {
+			break
+		}
+		used += cw
+		cut = grapheme.byte_index + len(cluster)
+	}
+	for cut > 0 && text[cut - 1] == ' ' {
+		cut -= 1
+	}
+	drawn_w := font_draw_text(font, r, text[:cut], x, y, MENU_FONT_PX, color, scale_x, scale_y)
+	_ = font_draw_text(font, r, ellipsis, x + drawn_w, y, MENU_FONT_PX, color, scale_x, scale_y)
+}
+
 menu_draw :: proc(h: ^Host, scale_x, scale_y: f32) {
 	if len(h.app.menus) == 0 && !menu_is_open(&h.menu) {
 		return
@@ -969,17 +1035,20 @@ menu_draw :: proc(h: ^Host, scale_x, scale_y: f32) {
 		color := item.enabled ? MENU_ITEM_ENABLED_TEXT : MENU_ITEM_DISABLED_TEXT
 		tx := ir.x + MENU_ITEM_PAD_X - 2
 		ty := ir.y + (ir.height - MENU_FONT_PX) * 0.5
-		label_w := font_draw_text(&h.font, r, item.text, tx, ty, MENU_FONT_PX, color, scale_x, scale_y)
-		if h.menu.kind == .Menu_Bar {
-			if shortcut := menu_item_shortcut_label(h, item.info.id); len(shortcut) > 0 {
-				sw := font_measure_width(&h.font, shortcut, MENU_FONT_PX)
-				sx := max(popup.x + popup.width - MENU_ITEM_PAD_X - math.ceil(sw), tx + math.ceil(label_w) + 8)
-				sc_color := MENU_ITEM_DISABLED_TEXT
-				if item.enabled {
-					sc_color = highlighted ? MENU_ITEM_HIGHLIGHT_SHORTCUT_TEXT : MENU_ITEM_SHORTCUT_TEXT
-				}
-				_ = font_draw_text(&h.font, r, shortcut, sx, ty, MENU_FONT_PX, sc_color, scale_x, scale_y)
+		shortcut := h.menu.kind == .Menu_Bar ? menu_item_shortcut_label(h, item.info.id) : ""
+		if len(shortcut) > 0 {
+			sw := math.ceil(font_measure_width(&h.font, shortcut, MENU_FONT_PX))
+			sx := max(popup.x + popup.width - MENU_ITEM_PAD_X - sw, popup.x + 2)
+			label_max_w := max(sx - MENU_SHORTCUT_GAP - tx, 0)
+			menu_draw_fitted_label(&h.font, r, item.text, tx, ty, label_max_w, color, scale_x, scale_y, &popup_clip)
+			sc_color := MENU_ITEM_DISABLED_TEXT
+			if item.enabled {
+				sc_color = highlighted ? MENU_ITEM_HIGHLIGHT_SHORTCUT_TEXT : MENU_ITEM_SHORTCUT_TEXT
 			}
+			_ = font_draw_text(&h.font, r, shortcut, sx, ty, MENU_FONT_PX, sc_color, scale_x, scale_y)
+		} else {
+			label_max_w := max(popup.x + popup.width - MENU_ITEM_PAD_X - tx, 0)
+			menu_draw_fitted_label(&h.font, r, item.text, tx, ty, label_max_w, color, scale_x, scale_y, &popup_clip)
 		}
 	}
 
