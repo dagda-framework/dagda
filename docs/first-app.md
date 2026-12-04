@@ -265,7 +265,7 @@ Set-Location my-counter   # your working directory for the build
 New-Item -ItemType Directory "$env:DAGDA\build" -Force | Out-Null
 & "$env:DAGDA\scripts\odin.ps1" build "$env:DAGDA\examples\dagda-client" "-collection:dagda=$env:DAGDA" "-out:$env:DAGDA\build\dagda-client.exe"
 $CLIENT = "$env:DAGDA\build\dagda-client.exe"
-Write-Host "CLIENT=$CLIENT"
+Write-Host "`$CLIENT = '$CLIENT'"
 ```
 
 Start the counter on a socket in a fresh private directory
@@ -275,16 +275,16 @@ Start the counter on a socket in a fresh private directory
 $SOCK_DIR = Join-Path $env:TEMP ("my-counter-" + [guid]::NewGuid().ToString("N").Substring(0, 8))
 New-Item -ItemType Directory $SOCK_DIR | Out-Null
 $SOCK = Join-Path $SOCK_DIR "counter.sock"
-Write-Host "SOCK=$SOCK"
+Write-Host "`$SOCK = '$SOCK'"
 .\my-counter.exe --socket "$SOCK"
 ```
 
 The window prints `Listening <that path>`. Click
 **Increment** once in the window with the mouse. In
 terminal 2 — a second PowerShell window that needs nothing
-else — paste both printed assignments (the `SOCK=...` line
-from terminal 1, with your directory name, and the
-`CLIENT=...` line from the build step), then discover the
+else — paste both printed assignments (the `$SOCK = '...'`
+line from terminal 1, with your directory name, and the
+`$CLIENT = '...'` line from the build step), then discover the
 button, invoke it from the separate client, and inspect the
 count, which reads `2` (one native click, one invocation):
 
