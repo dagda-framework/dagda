@@ -8,7 +8,8 @@ same action handler.
 
 ## Prerequisites
 
-Linux x86-64 or macOS on Apple Silicon (arm64), plus:
+Linux x86-64, macOS on Apple Silicon (arm64), or Windows x64,
+plus:
 
 - The tools Dagda's pinned Odin installer needs: Python 3,
   curl, and tar. The installer verifies the pinned archive
@@ -28,6 +29,14 @@ On macOS, that dependency step is this runnable command:
 ```sh
 brew install sdl3 freetype
 ```
+
+- On Windows x64: the MSVC C++ tools (Visual Studio 2022 or
+  its Build Tools with the *Desktop development with C++*
+  workload), PowerShell, and SDL3 and FreeType for
+  `x64-windows` from vcpkg. The full PowerShell walkthrough
+  is [On Windows](#on-windows-powershell) below; it uses the
+  repository's pinned `scripts/setup-odin.ps1` and
+  `scripts/odin.ps1`, so no separate Odin download is needed.
 
 - A Dagda checkout. Below, `$DAGDA` is its path. The pinned
   installer picks the macOS ARM64 compiler automatically on
@@ -201,6 +210,100 @@ reads `2`:
 
 Close the window when you are done; it removes its own socket
 file, and `rmdir "$SOCK_DIR"` in terminal 1 cleans up.
+
+## On Windows (PowerShell)
+
+The same counter, from a fresh checkout in PowerShell. This
+is a developer preview: it is exercised on a Windows x64 CI
+runner with the dummy SDL driver, not yet a signed desktop
+release.
+
+First, get the tools this section needs. The MSVC C++
+tools come from Visual Studio 2022 (or the free Build Tools
+for Visual Studio 2022) with the *Desktop development with
+C++* workload selected in the installer; `vswhere` and the
+`vcvars64.bat` environment below come with it. SDL3 and
+FreeType come from vcpkg — if `C:\vcpkg` does not exist yet,
+clone it once. In a PowerShell terminal, from wherever you
+keep checkouts:
+
+```powershell
+git clone https://github.com/microsoft/vcpkg C:\vcpkg
+C:\vcpkg\vcpkg.exe install sdl3:x64-windows freetype:x64-windows
+git clone https://github.com/dagda-framework/dagda.git
+Set-Location dagda
+$env:DAGDA = $PWD.Path
+pwsh -File scripts/setup-odin.ps1   # installs the pinned Windows x64 Odin compiler from dagda.lock
+& .\scripts\odin.ps1 version
+```
+
+Make the vcpkg import libraries findable at link time and
+its runtime DLLs findable when the counter starts. Set these
+in each PowerShell terminal that builds or runs the app
+(they are per-terminal, so terminal 2 below needs the `PATH`
+line too if it starts executables directly):
+
+```powershell
+$env:LIB = "C:\vcpkg\installed\x64-windows\lib;$env:LIB"
+$env:INCLUDE = "C:\vcpkg\installed\x64-windows\include;$env:INCLUDE"
+$env:PATH = "C:\vcpkg\installed\x64-windows\bin;$env:PATH"
+```
+
+Save the guide's `main.odin` (in [The app](#the-app) above)
+as `my-counter\main.odin` in a project directory of your own
+— for this walkthrough, a sibling of the checkout — and
+build the counter and the client. Stay in the project
+directory for the build:
+
+```powershell
+Set-Location ..           # back beside the dagda checkout
+New-Item -ItemType Directory my-counter -Force | Out-Null
+Set-Location my-counter   # your working directory for the build
+# save the guide's main.odin (from "The app" above) here as main.odin now
+& "$env:DAGDA\scripts\odin.ps1" build . -collection:dagda="$env:DAGDA" -out:my-counter.exe
+New-Item -ItemType Directory "$env:DAGDA\build" -Force | Out-Null
+& "$env:DAGDA\scripts\odin.ps1" build "$env:DAGDA\examples\dagda-client" -collection:dagda="$env:DAGDA" -out:"$env:DAGDA\build\dagda-client.exe"
+$CLIENT = "$env:DAGDA\build\dagda-client.exe"
+Write-Host "CLIENT=$CLIENT"
+```
+
+Start the counter on a socket in a fresh private directory
+(terminal 1, still in `my-counter`):
+
+```powershell
+$SOCK_DIR = Join-Path $env:TEMP ("my-counter-" + [guid]::NewGuid().ToString("N").Substring(0, 8))
+New-Item -ItemType Directory $SOCK_DIR | Out-Null
+$SOCK = Join-Path $SOCK_DIR "counter.sock"
+Write-Host "SOCK=$SOCK"
+.\my-counter.exe --socket "$SOCK"
+```
+
+The window prints `Listening <that path>`. Click
+**Increment** once in the window with the mouse. In
+terminal 2 — a second PowerShell window that needs nothing
+else — paste both printed assignments (the `SOCK=...` line
+from terminal 1, with your directory name, and the
+`CLIENT=...` line from the build step), then discover the
+button, invoke it from the separate client, and inspect the
+count, which reads `2` (one native click, one invocation):
+
+```powershell
+$SOCK = "C:\Users\you\AppData\Local\Temp\my-counter-0123abcd\counter.sock"   # paste your SOCK line
+$CLIENT = "C:\path\to\dagda\build\dagda-client.exe"                          # paste your CLIENT line
+& $CLIENT $SOCK inspect counter.increment
+# {"ok":true,"elements":[{"id":2,"role":"counter.increment","kind":"button","text":"Increment",...}]}
+& $CLIENT $SOCK invoke 2 activate
+& $CLIENT $SOCK inspect counter.value
+# {"ok":true,"elements":[{"id":1,"role":"counter.value","kind":"label","text":"2",...}]}
+```
+
+Close the counter window when you are done; it removes its
+own socket file, and removing the now-empty private
+directory in terminal 1 finishes the cleanup:
+
+```powershell
+Remove-Item $SOCK_DIR
+```
 
 ## Where to go next
 
