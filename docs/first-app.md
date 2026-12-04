@@ -260,9 +260,9 @@ Set-Location ..           # back beside the dagda checkout
 New-Item -ItemType Directory my-counter -Force | Out-Null
 Set-Location my-counter   # your working directory for the build
 # save the guide's main.odin (from "The app" above) here as main.odin now
-& "$env:DAGDA\scripts\odin.ps1" build . -collection:dagda="$env:DAGDA" -out:my-counter.exe
+& "$env:DAGDA\scripts\odin.ps1" build . "-collection:dagda=$env:DAGDA" "-out:my-counter.exe"
 New-Item -ItemType Directory "$env:DAGDA\build" -Force | Out-Null
-& "$env:DAGDA\scripts\odin.ps1" build "$env:DAGDA\examples\dagda-client" -collection:dagda="$env:DAGDA" -out:"$env:DAGDA\build\dagda-client.exe"
+& "$env:DAGDA\scripts\odin.ps1" build "$env:DAGDA\examples\dagda-client" "-collection:dagda=$env:DAGDA" "-out:$env:DAGDA\build\dagda-client.exe"
 $CLIENT = "$env:DAGDA\build\dagda-client.exe"
 Write-Host "CLIENT=$CLIENT"
 ```
