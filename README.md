@@ -9,9 +9,20 @@ Dagda is an experimental native UI framework for Odin, designed for applications
 
 **New here?** [Build your first native Dagda app](docs/first-app.md) — a counter window from your own Odin project, clicked once by hand and once by an agent.
 
-Today, on Linux, one SDL3 window shows an editable slide title backed by a shared title model, and a terminal client can inspect, preview, and commit a rename over a local socket while a second client watches committed changes. Typing, text composition, and keyboard undo in the window operate on the same model, and the window keeps keyboard focus when an external edit lands.
+Today, on Linux and Apple Silicon macOS, one SDL3 window shows an editable slide title backed by a shared title model, and a terminal client can inspect, preview, and commit a rename over a local socket while a second client watches committed changes. Typing, text composition, and keyboard undo in the window operate on the same model, and the window keeps keyboard focus when an external edit lands. Windows x64 support is a developer preview: the native counter, the generic driver, and shared-text editing run there (verified on a Windows x64 CI runner with injected input), and the [PowerShell walkthrough](docs/first-app.md#on-windows-powershell) in the first-app guide is the way in.
 
 ## Quick start
+
+### Windows x64 (developer preview)
+
+In PowerShell, from a fresh checkout, the walkthrough in
+[On Windows (PowerShell)](docs/first-app.md#on-windows-powershell)
+covers the whole path: MSVC C++ tools from Visual Studio
+2022, SDL3 and FreeType from vcpkg, the pinned Odin compiler
+via `scripts/setup-odin.ps1`, making the vcpkg import
+libraries and runtime DLLs available, then building the
+guide's counter and `dagda-client.exe` and driving it from
+a second terminal.
 
 ### macOS (Apple Silicon)
 
@@ -135,7 +146,7 @@ The desktop API keeps an object's meaning alongside its geometry. A chart can ex
 
 This design draws on GPUI's custom native views, focus handling, and typed actions, and on Exact's driver for inspecting and exercising a running app. [GPUI](https://github.com/zed-industries/zed/tree/main/crates/gpui) · [Exact’s agent loop](https://github.com/expo/exact#the-agent-loop)
 
-Broader widgets, other native hosts (macOS and Windows), rich text, and a general inspector remain future work; the Linux window, local driver, and shared undo above are the first working slice.
+Broader widgets, rich text, and a general inspector remain future work; the working slices today are the Linux window, the Apple Silicon macOS window, the Windows x64 developer preview, the local driver, and the shared undo above.
 
 ## License
 
