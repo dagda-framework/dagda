@@ -341,7 +341,7 @@ menu_comp_commit :: proc(user_data: rawptr, id: dagda.Object_Id, new_text: strin
 	app.proposals += 1
 	if h := app.observed_host; h != nil {
 		app.commit_with_snapshot = host_active_composition(h).active &&
-			h.text_edit.has_composition_snapshot && h.text_edit.composition_snapshot == "abcd"
+			h.text_edit.has_composition_snapshot && h.text_edit.composition_snapshot == app.base.a_text
 	}
 	if app.refuse || id != 10 || len(new_text) > len(app.a_buf) {
 		return false
@@ -549,7 +549,7 @@ test_menu_open_over_composition_both_orderings :: proc(t: ^testing.T) {
 		clear.edit.windowID, final.text.windowID = 1, 1
 		testing.expect(t, sdl.PushEvent(&final))
 		next: sdl.Event
-		dispatched, has_next := host_dispatch_queued_text_event(&h, &clear, true, &next)
+		dispatched, has_next := host_dispatch_queued_text_event(&h, &clear, "cocoa", &next)
 		testing.expect(t, dispatched && !has_next)
 		testing.expect_value(t, state.proposals, 1)
 		testing.expect(t, state.commit_with_snapshot)
@@ -581,7 +581,7 @@ test_menu_open_over_composition_both_orderings :: proc(t: ^testing.T) {
 			testing.expect(t, sdl.PushEvent(&unrelated))
 		}
 		next: sdl.Event
-		dispatched, has_next := host_dispatch_queued_text_event(&h, &clear, true, &next)
+		dispatched, has_next := host_dispatch_queued_text_event(&h, &clear, "cocoa", &next)
 		testing.expect(t, dispatched)
 		testing.expect_value(t, has_next, kind != .FIRST)
 		testing.expect_value(t, next.type, kind)
@@ -590,6 +590,74 @@ test_menu_open_over_composition_both_orderings :: proc(t: ^testing.T) {
 		testing.expect_value(t, state.base.a_text, "abcd")
 	}
 
+}
+
+@(test)
+test_windows_ime_accept_and_ordinary_input :: proc(t: ^testing.T) {
+	sync.mutex_lock(&sdl_test_mu)
+	defer sync.mutex_unlock(&sdl_test_mu)
+	if !testing.expect(t, sdl.InitSubSystem({.EVENTS})) { return }
+	defer sdl.QuitSubSystem({.EVENTS})
+
+	state: Menu_Comp_App
+	state.base.a_text = "Alpha Title"
+	targets := [?]dagda.Object_Id{10}
+	h: Host
+	h.viewport = {width = 480, height = 300}
+	h.app = {
+		user_data = &state, canvas = menu_comp_canvas, editable_text_targets = targets[:],
+		text_edit = {enabled = true, on_commit = menu_comp_commit}, on_composition = menu_comp_observe,
+	}
+	state.observed_host = &h
+	defer {
+		text_edit_destroy(&h.text_edit)
+		dagda.frame_destroy(&h.frame)
+		dagda.frame_destroy(&h.driver_frame)
+	}
+	if !testing.expect(t, host_rebuild_frame(&h)) { return }
+	if !testing.expect(t, text_edit_focus_id(&h.text_edit, nil, nil, h.frame, h.app.text_edit, 10, targets[:])) { return }
+	h.text_edit.session.anchor, h.text_edit.session.caret = len("Alpha "), len("Alpha Title")
+
+	next: sdl.Event
+	for marked in ([?]cstring{"に", "にほ", "日本"}) {
+		edit := make_text_editing_ev(marked)
+		edit.edit.windowID = 1
+		ok, pending := host_dispatch_queued_text_event(&h, &edit, "windows", &next)
+		testing.expect(t, ok && !pending)
+	}
+	testing.expect_value(t, state.comp_starts, 1)
+	testing.expect_value(t, state.comp_ends, 0)
+	testing.expect_value(t, state.proposals, 0)
+	testing.expect_value(t, state.base.a_text, "Alpha Title")
+
+	// Microsoft IME clears its marked text immediately before the whole candidate.
+	clear := make_text_editing_ev("")
+	final := make_text_input_ev("日本")
+	clear.edit.windowID, final.text.windowID = 1, 1
+	testing.expect(t, sdl.PushEvent(&final))
+	ok, pending := host_dispatch_queued_text_event(&h, &clear, "windows", &next)
+	testing.expect(t, ok && !pending)
+	testing.expect_value(t, state.proposals, 1)
+	testing.expect_value(t, state.commits, 1)
+	testing.expect_value(t, state.base.a_text, "Alpha 日本")
+	testing.expect(t, state.commit_with_snapshot && state.end_after_cm)
+	testing.expect_value(t, state.comp_ends, 1)
+
+	// Two adjacent ordinary text inputs must reach the writer separately.
+	first := make_text_input_ev("a")
+	second := make_text_input_ev("b")
+	testing.expect(t, sdl.PushEvent(&second))
+	ok, pending = host_dispatch_queued_text_event(&h, &first, "windows", &next)
+	testing.expect(t, ok && !pending)
+	testing.expect_value(t, state.base.a_text, "Alpha 日本a")
+	testing.expect_value(t, state.proposals, 2)
+	if !testing.expect(t, sdl.PeepEvents(&second, 1, .GETEVENT, .FIRST, .LAST) == 1) { return }
+	ok, pending = host_dispatch_queued_text_event(&h, &second, "windows", &next)
+	testing.expect(t, ok && !pending)
+	testing.expect_value(t, state.base.a_text, "Alpha 日本ab")
+	testing.expect_value(t, state.proposals, 3)
+	testing.expect_value(t, state.commits, 3)
+	testing.expect_value(t, state.comp_ends, 1)
 }
 
 @(private = "file")
