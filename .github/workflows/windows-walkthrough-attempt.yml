@@ -1,0 +1,55 @@
+name: Windows walkthrough attempt (temporary)
+
+on:
+  push:
+    branches: [docs/windows-first-app]
+
+jobs:
+  windows-walkthrough:
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v4
+      - name: 'Log system and prerequisites'
+        shell: pwsh
+        run: |
+          Write-Host "arch: $env:PROCESSOR_ARCHITECTURE"
+          [System.Environment]::OSVersion | Format-List
+          Write-Host "vcpkg preinstalled: $(Test-Path C:\vcpkg\vcpkg.exe)"
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
+          Write-Host "visual studio: $vs"
+          Write-Host "git: $(git --version)"
+          Write-Host "python: $(python --version)"
+      - name: Install pinned Odin (repository script)
+        shell: pwsh
+        run: |
+          & ./scripts/setup-odin.ps1
+          & ./scripts/odin.ps1 version
+      - name: Install SDL3 and FreeType (vcpkg)
+        shell: pwsh
+        run: |
+          if (-not (Test-Path 'C:\vcpkg\installed\x64-windows\lib\SDL3.lib') -or -not (Test-Path 'C:\vcpkg\installed\x64-windows\lib\freetype.lib')) {
+            & C:\vcpkg\vcpkg.exe install sdl3:x64-windows freetype:x64-windows
+          } else { Write-Host "sdl3/freetype already installed in vcpkg" }
+      - name: Execute the published Windows walkthrough build blocks
+        shell: pwsh
+        env:
+          SDL_VIDEODRIVER: dummy
+          SDL_AUDIODRIVER: dummy
+        run: |
+          $env:DAGDA = $PWD.Path
+          # Harness project beside the checkout: the guide's own
+          # Odin snippet, verbatim, as the reader would save it.
+          python -c 'import os,pathlib,re; root=pathlib.Path(os.environ["DAGDA"]); g=(root/"docs/first-app.md").read_text(encoding="utf-8"); s=re.findall(r"```odin\n(.*?)```", g, re.S); assert len(s)==1; d=root.parent/"my-counter"; d.mkdir(exist_ok=True); (d/"main.odin").write_text(s[0], encoding="utf-8"); w=g.split("## On Windows (PowerShell)",1)[1].split("## Where to go next",1)[0]; b=re.findall(r"```powershell\n(.*?)```", w, re.S); assert len(b)>=4, len(b); [ (pathlib.Path(os.environ["RUNNER_TEMP"])/f"winblock{i}.ps1").write_text(x, encoding="utf-8") for i,x in enumerate(b)]; print(f"extracted {len(b)} powershell blocks; snippet in {d}")'
+          # Block 1 (vcpkg LIB/INCLUDE/PATH) then block 2 (build), verbatim.
+          Get-Content "$env:RUNNER_TEMP\winblock1.ps1", "$env:RUNNER_TEMP\winblock2.ps1" | Set-Content "$env:RUNNER_TEMP\winbuild.ps1"
+          Set-Location $env:DAGDA
+          & pwsh -File "$env:RUNNER_TEMP\winbuild.ps1"
+          $counterExe = Join-Path (Split-Path $env:DAGDA -Parent) "my-counter\my-counter.exe"
+          if (-not (Test-Path $counterExe)) { throw "counter exe missing at $counterExe" }
+          $client = Join-Path $env:DAGDA "build\dagda-client.exe"
+          if (-not (Test-Path $client)) { throw "dagda-client.exe missing" }
+          Write-Host "published build blocks produced my-counter.exe and dagda-client.exe"
+          # Launch (guide block 3) with --control-stdin added so the
+          # headless runner can inject the click; then the guide's
+          # client discovery/invoke/inspect sequence.
+          python examples/counter/tests/acceptance_test.py build/counter-capture-walkthrough
