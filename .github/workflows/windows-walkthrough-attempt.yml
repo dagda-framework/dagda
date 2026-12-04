@@ -110,4 +110,5 @@ jobs:
               if proc.poll() is None: proc.kill()
           '@
           Set-Content -Path "$env:RUNNER_TEMP\walk_check.py" -Value $harness
+          $env:PATH = "C:\vcpkg\installed\x64-windows\bin;$env:PATH"
           python "$env:RUNNER_TEMP\walk_check.py" $counterExe $client
