@@ -1497,13 +1497,14 @@ host_dispatch_text_event :: proc(h: ^Host, ev: ^sdl.Event) -> bool {
 	return true
 }
 
-// Cocoa unmarks text before sending the accepted candidate. Handle the
+// Cocoa and Windows unmark text before sending the accepted candidate. Handle the
 // immediately queued, same-window final while the original session is live.
 // A clear alone cancels immediately. Never wait for more input or look past
 // another event (including a key, a focus change, or a rebuild).
 @(private="package")
-host_dispatch_queued_text_event :: proc(h: ^Host, ev: ^sdl.Event, cocoa: bool, next: ^sdl.Event) -> (ok: bool, has_next: bool) {
-	if cocoa && ev.type == .TEXT_EDITING && len(ev.edit.text) == 0 && host_active_composition(h).active {
+host_dispatch_queued_text_event :: proc(h: ^Host, ev: ^sdl.Event, video_driver: string, next: ^sdl.Event) -> (ok: bool, has_next: bool) {
+	if ev.type == .TEXT_EDITING && len(ev.edit.text) == 0 &&
+	   (video_driver == "cocoa" || video_driver == "windows") && host_active_composition(h).active {
 		if sdl.PeepEvents(next, 1, .GETEVENT, .FIRST, .LAST) == 1 {
 			if next.type != .TEXT_INPUT || next.text.windowID != ev.edit.windowID || len(next.text.text) == 0 {
 				return host_dispatch_text_event(h, ev), true
@@ -1653,6 +1654,12 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 	}
 	defer font_destroy(&h.font)
 
+	when ODIN_OS == .Windows {
+		if app.text_edit.enabled {
+			// Dagda renders the preedit. Windows owns the candidate list.
+			sdl.SetHintWithPriority(sdl.HINT_IME_IMPLEMENTED_UI, "composition", .DEFAULT)
+		}
+	}
 	if !sdl.Init({.VIDEO}) {
 		fmt.eprintf("SDL_Init failed: %s\n", sdl.GetError())
 		return 1
@@ -1726,7 +1733,7 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 	running := true
 	exit_code := 0
 	wait_ms: c.int = (srv.active || opts.control_stdin) ? 16 : 100
-	cocoa := string(sdl.GetCurrentVideoDriver()) == "cocoa"
+	video_driver := string(sdl.GetCurrentVideoDriver())
 
 	for running && !signal_is_stopped() {
 		ev: sdl.Event
@@ -1760,7 +1767,7 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 					}
 				case .TEXT_EDITING, .TEXT_INPUT:
 					next: sdl.Event
-					ok, has_next := host_dispatch_queued_text_event(&h, &ev, cocoa, &next)
+					ok, has_next := host_dispatch_queued_text_event(&h, &ev, video_driver, &next)
 					if !ok {
 						exit_code = 1
 						running = false
