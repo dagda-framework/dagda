@@ -30,6 +30,27 @@ Context_Menu :: struct {
 	items:     []Menu_Item,
 }
 
+// Standard_Shortcut identifies an opt-in platform-standard keyboard shortcut
+// that an app may bind to a menu-bar item via App.menu_shortcuts. On Windows
+// and Linux these map to Ctrl+P, Ctrl+S, and Ctrl+F; on macOS they map to
+// Command+P, Command+S, and Command+F. The zero value (.None) leaves a
+// backing-array slot unbound so a host-thread builder can clear a binding in
+// place without relying on a sentinel Object_Id (Object_Id 0 is valid).
+Standard_Shortcut :: enum {
+	None,
+	Print,
+	Save,
+	Find,
+}
+
+// Menu_Shortcut associates a standard keyboard shortcut with an app-owned
+// menu-bar item ID. Bindings are scoped to the receiving window and resolved
+// against its current App.menus on each frame and key event.
+Menu_Shortcut :: struct {
+	item_id:  dagda.Object_Id,
+	shortcut: Standard_Shortcut,
+}
+
 Menu_Popup_Kind :: enum {
 	None,
 	Menu_Bar,
@@ -63,6 +84,107 @@ MENU_ITEM_HEIGHT :: f32(30)
 MENU_POPUP_PAD_Y :: f32(4)
 MENU_POPUP_MIN_W :: f32(180)
 MENU_ITEM_PAD_X :: f32(16)
+MENU_SHORTCUT_GAP :: f32(24)
+
+menu_shortcut_label :: proc(sc: Standard_Shortcut) -> string {
+	when ODIN_OS == .Darwin {
+		switch sc {
+		case .None:
+			return ""
+		case .Print:
+			return "Cmd+P"
+		case .Save:
+			return "Cmd+S"
+		case .Find:
+			return "Cmd+F"
+		}
+	} else {
+		switch sc {
+		case .None:
+			return ""
+		case .Print:
+			return "Ctrl+P"
+		case .Save:
+			return "Ctrl+S"
+		case .Find:
+			return "Ctrl+F"
+		}
+	}
+	return ""
+}
+
+menu_shortcut_from_key_event :: proc(ev: ^sdl.Event) -> (sc: Standard_Shortcut, ok: bool) {
+	if ev.type != .KEY_DOWN || ev.key.repeat {
+		return .None, false
+	}
+	if !has_primary_modifier(ev.key.mod) || (ev.key.mod & sdl.KMOD_SHIFT) != {} {
+		return .None, false
+	}
+	switch ev.key.key {
+	case sdl.K_P:
+		return .Print, true
+	case sdl.K_S:
+		return .Save, true
+	case sdl.K_F:
+		return .Find, true
+	}
+	return .None, false
+}
+
+menu_shortcuts_claims :: proc(shortcuts: []Menu_Shortcut, item_id: dagda.Object_Id, sc: Standard_Shortcut) -> bool {
+	if sc == .None {
+		return false
+	}
+	for entry in shortcuts {
+		if entry.shortcut == sc && entry.item_id == item_id {
+			return true
+		}
+	}
+	return false
+}
+
+// menu_resolve_shortcut resolves a standard shortcut against the window's
+// current menu bar items by item_id. If two different menu-bar items in the
+// current frame claim the same shortcut, neither matches (conflict suppression).
+menu_resolve_shortcut :: proc(h: ^Host, sc: Standard_Shortcut) -> (item: Menu_Item, ok: bool) {
+	if sc == .None || len(h.app.menus) == 0 || len(h.app.menu_shortcuts) == 0 {
+		return {}, false
+	}
+	found := false
+	matched: Menu_Item
+	for m in h.app.menus {
+		for it in m.items {
+			if !menu_shortcuts_claims(h.app.menu_shortcuts, it.info.id, sc) {
+				continue
+			}
+			if found {
+				return {}, false
+			}
+			found = true
+			matched = it
+		}
+	}
+	if !found {
+		return {}, false
+	}
+	return matched, true
+}
+
+// menu_item_shortcut_label returns the platform shortcut text to render at the
+// trailing edge of a menu-bar item row, or "" when the item has no unique
+// non-conflicting binding in the current frame. Disabled items still receive
+// their shortcut label.
+menu_item_shortcut_label :: proc(h: ^Host, item_id: dagda.Object_Id) -> string {
+	for entry in h.app.menu_shortcuts {
+		if entry.shortcut == .None || entry.item_id != item_id {
+			continue
+		}
+		if resolved, ok := menu_resolve_shortcut(h, entry.shortcut); ok && resolved.info.id == item_id {
+			return menu_shortcut_label(entry.shortcut)
+		}
+	}
+	return ""
+}
 
 menu_is_open :: proc(m: ^Menu_State) -> bool {
 	return m.kind != .None
@@ -196,7 +318,14 @@ menu_popup_rect :: proc(h: ^Host) -> dagda.Rect {
 	w := MENU_POPUP_MIN_W
 	for item in items {
 		tw := font_measure_width(&h.font, item.text, MENU_FONT_PX)
-		w = max(w, math.ceil(tw) + MENU_ITEM_PAD_X * 2)
+		row_w := math.ceil(tw) + MENU_ITEM_PAD_X * 2
+		if h.menu.kind == .Menu_Bar {
+			if shortcut := menu_item_shortcut_label(h, item.info.id); len(shortcut) > 0 {
+				sw := font_measure_width(&h.font, shortcut, MENU_FONT_PX)
+				row_w += MENU_SHORTCUT_GAP + math.ceil(sw)
+			}
+		}
+		w = max(w, row_w)
 	}
 	ht := f32(len(items)) * MENU_ITEM_HEIGHT + MENU_POPUP_PAD_Y * 2
 
@@ -331,8 +460,9 @@ menu_is_composing :: proc(h: ^Host) -> bool {
 }
 
 // menu_handle_key_event handles keyboard navigation/dismissal/activation while
-// a popup is open, and keyboard opening shortcuts (F10, Alt+<letter>,
-// Shift+F10) when no popup is open and the IME is not composing.
+// a popup is open, and when no popup is open and the IME is not composing,
+// handles menu opening shortcuts (F10, Alt+<letter>, Shift+F10) and opt-in
+// standard menu-bar shortcuts (App.menu_shortcuts).
 menu_handle_key_event :: proc(h: ^Host, ev: ^sdl.Event) -> (consumed: bool, needs_rebuild: bool) {
 	if ev.type == .WINDOW_FOCUS_LOST {
 		if menu_close(h) {
@@ -459,6 +589,16 @@ menu_handle_key_event :: proc(h: ^Host, ev: ^sdl.Event) -> (consumed: bool, need
 		idx := menu_find_by_letter(h.app.menus, letter)
 		if idx >= 0 {
 			menu_open_bar(h, idx, true)
+			return true, false
+		}
+	}
+
+	// Standard opt-in menu-bar shortcuts (Print, Save, Find).
+	if sc, ok := menu_shortcut_from_key_event(ev); ok {
+		if item, bound := menu_resolve_shortcut(h, sc); bound {
+			if item.enabled && menu_activate_local(h, item.info.id) {
+				return true, true
+			}
 			return true, false
 		}
 	}
@@ -721,6 +861,8 @@ MENU_POPUP_BG :: sdl.Color{30, 35, 46, 255}
 MENU_POPUP_BORDER :: sdl.Color{92, 108, 138, 255}
 MENU_ITEM_HIGHLIGHT_BG :: sdl.Color{58, 118, 212, 255}
 MENU_ITEM_ENABLED_TEXT :: sdl.Color{242, 246, 252, 255}
+MENU_ITEM_SHORTCUT_TEXT :: sdl.Color{176, 186, 206, 255}
+MENU_ITEM_HIGHLIGHT_SHORTCUT_TEXT :: sdl.Color{228, 236, 250, 255}
 MENU_ITEM_DISABLED_TEXT :: sdl.Color{120, 128, 146, 255}
 MENU_CONTEXT_OUTLINE :: sdl.Color{164, 136, 255, 255}
 
@@ -819,14 +961,26 @@ menu_draw :: proc(h: ^Host, scale_x, scale_y: f32) {
 	for item, i in items {
 		ir := menu_popup_item_rect(h, popup, i)
 		ir_px := scale_frect({x = ir.x, y = ir.y, w = ir.width, h = ir.height}, scale_x, scale_y)
-		if item.enabled && h.menu.highlighted == i {
+		highlighted := item.enabled && h.menu.highlighted == i
+		if highlighted {
 			sdl.SetRenderDrawColor(r, MENU_ITEM_HIGHLIGHT_BG.r, MENU_ITEM_HIGHLIGHT_BG.g, MENU_ITEM_HIGHLIGHT_BG.b, MENU_ITEM_HIGHLIGHT_BG.a)
 			sdl.RenderFillRect(r, &ir_px)
 		}
 		color := item.enabled ? MENU_ITEM_ENABLED_TEXT : MENU_ITEM_DISABLED_TEXT
 		tx := ir.x + MENU_ITEM_PAD_X - 2
 		ty := ir.y + (ir.height - MENU_FONT_PX) * 0.5
-		_ = font_draw_text(&h.font, r, item.text, tx, ty, MENU_FONT_PX, color, scale_x, scale_y)
+		label_w := font_draw_text(&h.font, r, item.text, tx, ty, MENU_FONT_PX, color, scale_x, scale_y)
+		if h.menu.kind == .Menu_Bar {
+			if shortcut := menu_item_shortcut_label(h, item.info.id); len(shortcut) > 0 {
+				sw := font_measure_width(&h.font, shortcut, MENU_FONT_PX)
+				sx := max(popup.x + popup.width - MENU_ITEM_PAD_X - math.ceil(sw), tx + math.ceil(label_w) + 8)
+				sc_color := MENU_ITEM_DISABLED_TEXT
+				if item.enabled {
+					sc_color = highlighted ? MENU_ITEM_HIGHLIGHT_SHORTCUT_TEXT : MENU_ITEM_SHORTCUT_TEXT
+				}
+				_ = font_draw_text(&h.font, r, shortcut, sx, ty, MENU_FONT_PX, sc_color, scale_x, scale_y)
+			}
+		}
 	}
 
 	sdl.SetRenderDrawColor(r, MENU_POPUP_BORDER.r, MENU_POPUP_BORDER.g, MENU_POPUP_BORDER.b, MENU_POPUP_BORDER.a)

@@ -15,10 +15,10 @@ View_Proc :: #type proc(user_data: rawptr) -> dagda.View
 Canvas_Proc :: #type proc(user_data: rawptr) -> dagda.Canvas
 
 // Action_Origin identifies whether the currently executing Action_Handler was
-// triggered by local window input (pointer click or keyboard Enter/Space) or
-// by an external driver invoke request. Outside a host-delivered Action_Handler
-// call — including inside subsequent frame builders, pointer/text callbacks,
-// or other threads — current_action_origin() returns .None.
+// triggered by local window input (pointer click, menu shortcut, or keyboard
+// Enter/Space) or by an external driver invoke request. Outside a host-delivered
+// Action_Handler call — including inside subsequent frame builders,
+// pointer/text callbacks, or other threads — current_action_origin() returns .None.
 Action_Origin :: enum {
 	None,
 	Local,
@@ -250,8 +250,33 @@ App :: struct {
 	// Menu items are discoverable via driver inspect whether their popup is
 	// open or closed, are not Tab stops, and activate through App.handle with
 	// .Local or .Driver origin.
-	menus:         []Menu,
-	context_menus: []Context_Menu,
+	menus:          []Menu,
+	context_menus:  []Context_Menu,
+	// Optional opt-in standard keyboard shortcuts (Print, Save, Find) bound to
+	// app-owned menu-bar item IDs in menus. Borrowed under the same
+	// slice-borrowing and host-thread refresh rules as menus and context_menus:
+	// pass the slice once, keep its backing array valid until run returns, and
+	// refresh existing slots only from the host-thread builder. Object ID 0 is
+	// valid; setting shortcut = .None leaves a slot unbound.
+	//
+	// Bindings are strictly scoped to this window and resolved against its
+	// current App.menus: moving an item preserves its binding, removing an item
+	// removes its shortcut, and replacing an item at the same index never
+	// transfers the shortcut to another ID. If two different menu-bar items in
+	// the current frame claim the same shortcut chord, neither item activates
+	// on that chord and neither row displays the shortcut label.
+	//
+	// Shortcuts use the host's primary-modifier rule (Ctrl on Windows/Linux,
+	// Command/GUI on macOS) with P, S, or F on initial non-repeat key-down and
+	// ignore key-up, repeat, and extra Shift/Alt/non-primary modifiers. Open
+	// popups and active IME compositions retain precedence; an ordinary focused
+	// text field allows these shortcuts through while preserving focus,
+	// selection, and caret. An enabled item dispatches through App.handle with
+	// current_action_origin() == .Local and requests one rebuild when handle
+	// returns true; a disabled item receives zero callbacks while still showing
+	// its platform shortcut at the trailing edge of its open menu row (without
+	// altering item.text or driver-visible identity).
+	menu_shortcuts: []Menu_Shortcut,
 	// Called on the host thread for an unconsumed navigation key-down, after
 	// pointer, menu, text/IME, traversal, undo and button handling. Mods and
 	// repeat describe this event. Return true to rebuild once for this event.
@@ -776,6 +801,68 @@ push_sdl_hover :: proc(window: ^sdl.Window, x, y: f32) -> bool {
 	return sdl.PushEvent(&motion)
 }
 
+parse_menu_shortcut_control_key :: proc(name: string) -> (key: sdl.Keycode, mod: sdl.Keymod, repeat_key: bool, ok: bool) {
+	if len(name) < 3 {
+		return 0, {}, false, false
+	}
+	parts_count := 0
+	has_chord_mod := false
+	seen_key := false
+	start := 0
+	for i := 0; i <= len(name); i += 1 {
+		if i < len(name) && name[i] != '+' {
+			continue
+		}
+		tok := name[start:i]
+		start = i + 1
+		if len(tok) == 0 {
+			return 0, {}, false, false
+		}
+		parts_count += 1
+		if seen_key {
+			if tok == "repeat" && !repeat_key && i == len(name) {
+				repeat_key = true
+				continue
+			}
+			return 0, {}, false, false
+		}
+		switch tok {
+		case "ctrl":
+			mod |= sdl.KMOD_LCTRL
+			has_chord_mod = true
+		case "cmd", "super":
+			mod |= sdl.KMOD_LGUI
+			has_chord_mod = true
+		case "primary":
+			when ODIN_OS == .Darwin {
+				mod |= sdl.KMOD_LGUI
+			} else {
+				mod |= sdl.KMOD_LCTRL
+			}
+			has_chord_mod = true
+		case "shift":
+			mod |= sdl.KMOD_LSHIFT
+		case "alt":
+			mod |= sdl.KMOD_LALT
+		case "p":
+			key = sdl.K_P
+			seen_key = true
+		case "s":
+			key = sdl.K_S
+			seen_key = true
+		case "f":
+			key = sdl.K_F
+			seen_key = true
+		case:
+			return 0, {}, false, false
+		}
+	}
+	if !seen_key || !has_chord_mod || parts_count < 2 {
+		return 0, {}, false, false
+	}
+	return key, mod, repeat_key, true
+}
+
 push_sdl_key :: proc(window: ^sdl.Window, name: string) -> bool {
 	win_id := sdl.GetWindowID(window)
 	key: sdl.Keycode
@@ -894,6 +981,10 @@ push_sdl_key :: proc(window: ^sdl.Window, name: string) -> bool {
 			} else {
 				return false
 			}
+		} else if sc_key, sc_mod, sc_repeat, sc_ok := parse_menu_shortcut_control_key(name); sc_ok {
+			key = sc_key
+			mod = sc_mod
+			repeat_key = sc_repeat
 		} else {
 			return false
 		}
@@ -1362,7 +1453,8 @@ host_shift_down :: proc(h: ^Host) -> bool {
 }
 
 // host_dispatch_key_event routes KEY_DOWN, KEY_UP, and WINDOW_FOCUS_LOST in
-// priority order: active pointer gesture cancellation, open menus, focused editable text
+// priority order: active pointer gesture cancellation, open menus and opt-in
+// menu-bar shortcuts (when not composing), focused editable text
 // (including field-scoped Ctrl+Z and composition protection), unified Tab /
 // Shift+Tab traversal across editable fields and buttons, app-level Ctrl+Z
 // when the text field is not focused, button keyboard activation, and App.on_key.

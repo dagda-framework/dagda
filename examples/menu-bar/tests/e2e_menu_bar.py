@@ -36,10 +36,13 @@ EXAMPLE = Path(__file__).resolve().parents[1]
 ROOT = Path(os.environ["DAGDA_REPO"]).resolve() if os.environ.get("DAGDA_REPO") else Path(__file__).resolve().parents[3]
 ODIN = os.environ.get("ODIN") or str(ROOT / "scripts" / "odin.sh")
 
+PRIMARY_MOD = "cmd" if sys.platform == "darwin" else "ctrl"
+OTHER_MOD = "ctrl" if sys.platform == "darwin" else "cmd"
+
 # The fixture starts with "abcd" in its title field. This leaves the
 # caret at ab|cd whatever a click did: select all, collapse to the start,
 # two steps right.
-CARET = [("click", "note.title"), "key ctrl+a", "key left", "key right", "key right"]
+CARET = [("click", "note.title"), f"key {PRIMARY_MOD}+a", "key left", "key right", "key right"]
 # Typed last in most scenarios: it lands at the caret only if the field
 # still has the keyboard and its caret has not moved.
 TYPE_X = "text X"
@@ -61,9 +64,9 @@ def invoke(role, ok=True):
     return ("invoke", role, ok)
 
 
-def listed(role, actions):
-    """A separate dagda-client's inspect lists this role with these actions."""
-    return ("listed", role, actions)
+def listed(role, actions, text=None):
+    """A separate dagda-client's inspect lists this role with these actions (and optional text)."""
+    return ("listed", role, actions, text)
 
 
 SCENARIOS = [
@@ -142,6 +145,55 @@ SCENARIOS = [
         "name": "a driver's activation does not close or move the person's open menu",
         "steps": CARET + [click("File"), "key down", invoke("cmd.flip"), "key enter", TYPE_X],
         "expect": [action("flip", "driver"), action("stamp"), KEPT],
+    },
+]
+
+SHORTCUT_SCENARIOS = [
+    {
+        "name": "Print, Save, and Find shortcuts activate their menu commands locally and keep the caret at ab|cd",
+        "steps": CARET + ["key primary+p", "key primary+s", "key primary+f", TYPE_X],
+        "expect": [action("stamp"), action("mark"), action("flip"), KEPT],
+    },
+    {
+        "name": "keyboard shortcut and menu click invoke the same handler and keep inspect labels intact",
+        "steps": CARET
+        + [
+            listed("cmd.stamp", ["activate"], text="Stamp"),
+            listed("cmd.locked", [], text="Locked"),
+            listed("cmd.mark", ["activate"], text="Mark"),
+            listed("cmd.flip", ["activate"], text="Flip"),
+            "key primary+p",
+            click("File"),
+            click("cmd.stamp"),
+            TYPE_X,
+        ],
+        "expect": [action("stamp"), action("stamp"), KEPT],
+    },
+    {
+        "name": "open menu popup retains keyboard precedence over Print, Save, and Find shortcuts",
+        "steps": CARET + [click("File"), "key primary+p", "key primary+s", "key primary+f", "key escape", "key primary+p", TYPE_X],
+        "expect": [action("stamp"), KEPT],
+    },
+    {
+        "name": "repeat and extra modifiers do not fire menu shortcuts",
+        "steps": CARET
+        + [
+            "key primary+p+repeat",
+            "key primary+s+repeat",
+            "key primary+f+repeat",
+            "key primary+shift+p",
+            "key primary+alt+s",
+            "key ctrl+super+f",
+            f"key {OTHER_MOD}+p",
+            "key primary+p",
+            TYPE_X,
+        ],
+        "expect": [action("stamp"), KEPT],
+    },
+    {
+        "name": "active IME preedit retains precedence over menu shortcuts and commits once",
+        "steps": CARET + ["preedit 하", "key primary+p", "key primary+s", "key primary+f", "text 한", "key primary+p", TYPE_X],
+        "expect": [("COMMIT", "ab한cd"), action("stamp"), ("COMMIT", "ab한Xcd")],
     },
 ]
 
@@ -253,8 +305,11 @@ class Window:
             el = self.find(step[1])
             if el is None:
                 self.errors.append(f"inspect does not list {step[1]}")
-            elif el.get("actions") != step[2]:
-                self.errors.append(f"inspect lists {step[1]} with actions {el.get('actions')}, wanted {step[2]}")
+            else:
+                if el.get("actions") != step[2]:
+                    self.errors.append(f"inspect lists {step[1]} with actions {el.get('actions')}, wanted {step[2]}")
+                if len(step) > 3 and step[3] is not None and el.get("text") != step[3]:
+                    self.errors.append(f"inspect lists {step[1]} with text {el.get('text')!r}, wanted {step[3]!r}")
         elif step[0] == "invoke":
             el = self.find(step[1])
             if el is None:
@@ -295,6 +350,43 @@ def run_scenario(binary, client, scenario):
     return lines
 
 
+def run_two_windows_shortcut_scenario(binary, client):
+    """Main cross-window isolation check: two independent windows A and B share
+    the same Print item ID; sending primary+p to B activates B once, A zero
+    times, and typing X in B produces abXcd."""
+    win_a = Window(binary, client)
+    win_b = Window(binary, client)
+    problem = None
+    try:
+        win_a.wait_ready()
+        win_b.wait_ready()
+        for step in CARET:
+            win_b.step(step)
+        win_b.step("key primary+p")
+        win_b.step(TYPE_X)
+        win_a.settle()
+    except (TimeoutError, EOFError, subprocess.TimeoutExpired) as err:
+        problem = str(err)
+    finally:
+        win_a.close()
+        win_b.close()
+    lines = []
+    if problem:
+        lines.append(f"stopped early: {problem}")
+    lines += [f"window A: {e}" for e in win_a.errors]
+    lines += [f"window B: {e}" for e in win_b.errors]
+    if win_a.events:
+        lines.append("window A expected nothing, got:")
+        lines += [f"    {show(e)}" for e in win_a.events]
+    want_b = [action("stamp"), KEPT]
+    if win_b.events != want_b:
+        lines.append("window B expected:")
+        lines += [f"    {show(e)}" for e in want_b]
+        lines.append("window B got:")
+        lines += [f"    {show(e)}" for e in win_b.events] or ["    (nothing)"]
+    return lines
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--only", help="run scenarios whose name contains this text")
@@ -315,8 +407,10 @@ def main():
         client = Path(tmp) / "dagda-client"
         subprocess.check_call([ODIN, "build", "examples/dagda-client", f"-collection:dagda={ROOT}", f"-out:{client}"], cwd=ROOT)
 
-        chosen = [s for s in SCENARIOS if not opts.only or opts.only in s["name"]]
+        all_scenarios = SCENARIOS + (SHORTCUT_SCENARIOS if menus else [])
+        chosen = [s for s in all_scenarios if not opts.only or opts.only in s["name"]]
         failed = 0
+        total = len(chosen)
         for scenario in chosen:
             lines = run_scenario(binary, client, scenario)
             print(f"{'FAIL' if lines else 'PASS'}  {scenario['name']}")
@@ -324,8 +418,17 @@ def main():
                 print(f"      {line}")
             failed += bool(lines)
 
+        two_win_name = "two independent windows A and B: Print in B activates only B and keeps ab|cd"
+        if menus and (not opts.only or opts.only in two_win_name):
+            total += 1
+            lines = run_two_windows_shortcut_scenario(binary, client)
+            print(f"{'FAIL' if lines else 'PASS'}  {two_win_name}")
+            for line in lines:
+                print(f"      {line}")
+            failed += bool(lines)
+
     mode = "host menus" if menus else "today's host, menus built from buttons"
-    print(f"\n{len(chosen) - failed} of {len(chosen)} scenarios passed ({mode}, SDL {os.environ['SDL_VIDEODRIVER']})")
+    print(f"\n{total - failed} of {total} scenarios passed ({mode}, SDL {os.environ['SDL_VIDEODRIVER']})")
     return 1 if failed else 0
 
 

@@ -45,6 +45,7 @@ when MENUS {
 		file_items: [3]sdlhost.Menu_Item,
 		view_items: [1]sdlhost.Menu_Item,
 		menus:      [2]sdlhost.Menu,
+		shortcuts:  [3]sdlhost.Menu_Shortcut,
 	}
 } else {
 	Menu_Storage :: struct {}
@@ -179,6 +180,11 @@ main :: proc() {
 		}
 		state.menus.view_items = {{info = {id = FLIP_ID, role = "cmd.flip"}, text = "Flip", enabled = true}}
 		state.menus.menus = {{text = "File", items = state.menus.file_items[:]}, {text = "View", items = state.menus.view_items[:]}}
+		state.menus.shortcuts = {
+			{item_id = STAMP_ID, shortcut = .Print},
+			{item_id = MARK_ID, shortcut = .Save},
+			{item_id = FLIP_ID, shortcut = .Find},
+		}
 	}
 	opts, ok := sdlhost.parse_cli_args(os.args[1:])
 	if !ok {
@@ -203,6 +209,7 @@ main :: proc() {
 		// backing arrays live in app state (initialized above), so
 		// they stay alive for the whole sdlhost.run below.
 		app.menus = state.menus.menus[:]
+		app.menu_shortcuts = state.menus.shortcuts[:]
 	} else {
 		app.on_pointer = pointer
 	}
