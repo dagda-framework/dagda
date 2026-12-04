@@ -229,6 +229,7 @@ keep checkouts:
 
 ```powershell
 git clone https://github.com/microsoft/vcpkg C:\vcpkg
+C:\vcpkg\bootstrap-vcpkg.bat   # builds vcpkg.exe itself; skip this line if C:\vcpkg already has one
 C:\vcpkg\vcpkg.exe install sdl3:x64-windows freetype:x64-windows
 git clone https://github.com/dagda-framework/dagda.git
 Set-Location dagda

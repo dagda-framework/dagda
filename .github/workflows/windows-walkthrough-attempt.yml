@@ -49,8 +49,65 @@ jobs:
           $client = Join-Path $env:DAGDA "build\dagda-client.exe"
           if (-not (Test-Path $client)) { throw "dagda-client.exe missing" }
           Write-Host "published build blocks produced my-counter.exe and dagda-client.exe"
-          # Launch (guide block 3) with --control-stdin added so the
-          # headless runner can inject the click; then the guide's
-          # client discovery/invoke/inspect sequence.
-          $env:ODIN = (Resolve-Path ".tools/odin-*/odin.exe").Path
-          python examples/counter/tests/acceptance_test.py build/counter-capture-walkthrough
+          # Launch the very binaries the published commands just
+          # built (guide block 3, plus --control-stdin so the
+          # headless runner can inject the click), discover by
+          # role, click once, invoke from the separate client,
+          # and verify exit 0 with socket removal.
+          $harness = @'
+          import json, os, subprocess, sys, tempfile, threading, time
+          from pathlib import Path
+          counter_exe, client_exe = sys.argv[1], sys.argv[2]
+          sock_dir = Path(tempfile.mkdtemp(prefix="walkthrough."))
+          sock = sock_dir / "counter.sock"
+          env = {**os.environ, "SDL_VIDEODRIVER": "dummy", "SDL_AUDIODRIVER": "dummy"}
+          proc = subprocess.Popen([counter_exe, "--socket", str(sock), "--control-stdin"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0, env=env)
+          lines, cond = [], threading.Condition()
+          def pump():
+              for raw in iter(proc.stdout.readline, b""):
+                  with cond:
+                      lines.append(raw.decode(errors="replace").rstrip()); cond.notify_all()
+          threading.Thread(target=pump, daemon=True).start()
+          def wait_line(prefix, timeout=15):
+              end = time.monotonic() + timeout
+              with cond:
+                  i = 0
+                  while True:
+                      while i < len(lines):
+                          line = lines[i]; i += 1
+                          if line.startswith(prefix): return line
+                      left = end - time.monotonic()
+                      if left <= 0: raise TimeoutError(f"waiting {prefix}: {lines}")
+                      cond.wait(left)
+          def settle():
+              proc.stdin.write(b"window-info\n"); proc.stdin.flush(); wait_line("CONTROL_OK window-info")
+          def client(*args):
+              d = subprocess.run([client_exe, str(sock), *args], capture_output=True, timeout=10)
+              return d.returncode, json.loads(d.stdout.decode("utf-8").strip())
+          try:
+              assert wait_line("Listening") == f"Listening {sock}"
+              code, inc = client("inspect", "counter.increment")
+              assert code == 0 and inc["ok"], inc
+              el = inc["elements"][0]; btn_id = el["id"]; b = el["bounds"]
+              code, val = client("inspect", "counter.value")
+              assert val["elements"][0]["text"] == "0", val
+              cx, cy = b["x"] + b["width"] / 2, b["y"] + b["height"] / 2
+              proc.stdin.write(f"click {cx:.2f} {cy:.2f}\n".encode()); proc.stdin.flush(); settle()
+              code, val = client("inspect", "counter.value")
+              assert val["elements"][0]["text"] == "1", val
+              print(f"published counter: discovered id={btn_id}, injected click at {cx:.0f},{cy:.0f} -> count 1")
+              code, inv = client("invoke", str(btn_id), "activate")
+              assert code == 0 and inv["ok"], inv
+              code, val = client("inspect", "counter.value")
+              assert val["elements"][0]["text"] == "2", val
+              print("published counter: separate client invoke -> count 2")
+              proc.stdin.write(b"quit\n"); proc.stdin.flush()
+              rc = proc.wait(timeout=10)
+              assert rc == 0, f"counter exit {rc}"
+              assert not sock.exists(), "socket not removed"
+              print("published counter: exit 0 and socket removal verified (click was injected via --control-stdin, SDL dummy)")
+          finally:
+              if proc.poll() is None: proc.kill()
+          '@
+          Set-Content -Path "$env:RUNNER_TEMP\walk_check.py" -Value $harness
+          python "$env:RUNNER_TEMP\walk_check.py" $counterExe $client
