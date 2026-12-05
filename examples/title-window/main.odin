@@ -8,6 +8,7 @@ import "core:strconv"
 import "core:strings"
 import "core:sys/posix"
 import "dagda:dagda"
+import "dagda:dagda/sdlhost"
 import sdl "vendor:sdl3"
 
 signal_stopped: bool
@@ -21,6 +22,7 @@ WINDOW_HEIGHT :: 340
 TITLE_PX      :: f32(30)
 
 Title_Window :: struct {
+	blink: sdlhost.Caret_Blink,
 	window:                 ^sdl.Window,
 	renderer:               ^sdl.Renderer,
 	font:                   Font,
@@ -43,13 +45,14 @@ window_init :: proc(win: ^Title_Window, adapter: Model_Adapter) -> bool {
 		return false
 	}
 
-	if !sdl.CreateWindowAndRenderer("Dagda — Shared Title", WINDOW_WIDTH, WINDOW_HEIGHT, {.RESIZABLE}, &win.window, &win.renderer) {
+	if !sdl.CreateWindowAndRenderer("Dagda — Shared Title", WINDOW_WIDTH, WINDOW_HEIGHT, {.RESIZABLE, .HIGH_PIXEL_DENSITY}, &win.window, &win.renderer) {
 		fmt.eprintf("SDL_CreateWindowAndRenderer failed: %s\n", sdl.GetError())
 		sdl.Quit()
 		font_destroy(&win.font)
 		return false
 	}
 
+	win.blink = sdlhost.caret_blink_init(win.window)
 	editor_init(&win.editor, adapter)
 	win.title_box = sdl.FRect{x = 56, y = 112, w = WINDOW_WIDTH - 112, h = 72}
 	window_sync_text_input(win)
@@ -127,8 +130,11 @@ window_draw :: proc(win: ^Title_Window) {
 	r := win.renderer
 	out_w, out_h: c.int
 	sdl.GetCurrentRenderOutputSize(r, &out_w, &out_h)
-	w := f32(out_w)
-	h := f32(out_h)
+	win_w, win_h: c.int
+	if !sdl.GetWindowSize(win.window, &win_w, &win_h) || win_w <= 0 || win_h <= 0 { return }
+	w, h := f32(win_w), f32(win_h)
+	sdl.SetRenderScale(r, f32(out_w)/w, f32(out_h)/h)
+	palette := sdlhost.editing_palette({}, {240, 244, 250, 255}, {20, 23, 30, 255})
 	win.title_box = sdl.FRect{x = 56, y = 112, w = max(w - 112, 240), h = 72}
 
 	// Background
@@ -177,7 +183,7 @@ window_draw :: proc(win: ^Title_Window) {
 	sdl.SetRenderDrawColor(r, 20, 23, 30, 255)
 	sdl.RenderFillRect(r, &win.title_box)
 	if win.editor.focused {
-		sdl.SetRenderDrawColor(r, 86, 156, 246, 255)
+		sdlhost.set_edit_color(r, palette.focus_border)
 	} else {
 		sdl.SetRenderDrawColor(r, 70, 78, 96, 255)
 	}
@@ -193,12 +199,12 @@ window_draw :: proc(win: ^Title_Window) {
 			w = max(layout.committed_sel_w, 2),
 			h = 44,
 		}
-		sdl.SetRenderDrawColor(r, 52, 92, 152, 255)
+		sdlhost.set_edit_color(r, palette.selection)
 		sdl.RenderFillRect(r, &sel_rect)
 	}
 
 	// Draw committed text before insertion/replacement point
-	font_draw_text(&win.font, r, layout.before_text, layout.before_x, layout.text_y, layout.title_px, sdl.Color{240, 244, 250, 255})
+	font_draw_text(&win.font, r, layout.before_text, layout.before_x, layout.text_y, layout.title_px, palette.text)
 
 	// Draw active composition preedit (replacing any selected committed range)
 	if win.editor.composing && len(layout.preedit_text) > 0 {
@@ -208,7 +214,7 @@ window_draw :: proc(win: ^Title_Window) {
 			w = layout.preedit_w + 4,
 			h = 44,
 		}
-		sdl.SetRenderDrawColor(r, 76, 54, 24, 255)
+		sdlhost.set_edit_color(r, palette.preedit_background)
 		sdl.RenderFillRect(r, &preedit_bg)
 
 		// Preedit active selection subrange (if preedit_length > 0)
@@ -236,12 +242,12 @@ window_draw :: proc(win: ^Title_Window) {
 	}
 
 	// Draw committed text after insertion/replacement point
-	font_draw_text(&win.font, r, layout.after_text, layout.after_x, layout.text_y, layout.title_px, sdl.Color{240, 244, 250, 255})
+	font_draw_text(&win.font, r, layout.after_text, layout.after_x, layout.text_y, layout.title_px, palette.text)
 
 	// Caret bar (uses exact layout.caret_x, honoring nonterminal preedit_start)
-	if win.editor.focused {
-		caret_rect := sdl.FRect{x = layout.caret_x, y = win.title_box.y + 14, w = 2, h = 44}
-		sdl.SetRenderDrawColor(r, 118, 185, 255, 255)
+	if win.editor.focused && !win.blink.hidden {
+		caret_rect := sdl.FRect{x = layout.caret_x, y = win.title_box.y + 14, w = 1, h = 44}
+		sdlhost.set_edit_color(r, palette.caret)
 		sdl.RenderFillRect(r, &caret_rect)
 	}
 
@@ -468,6 +474,7 @@ poll_control_stdin :: proc(
 			ev: sdl.Event
 			ev.type = .TEXT_INPUT
 			ev.text.text = cstr
+			_ = sdlhost.caret_blink_event(&win.blink, &ev, false, sdl.GetTicks())
 			_ = editor_handle_sdl_event(&win.editor, adapter, &ev, win.title_box)
 			window_sync_text_input(win)
 			_ = window_render(win)
@@ -489,6 +496,7 @@ poll_control_stdin :: proc(
 				ev.edit.text = cstr
 				ev.edit.start = c.int32_t(start_val)
 				ev.edit.length = c.int32_t(len_val)
+				_ = sdlhost.caret_blink_event(&win.blink, &ev, false, sdl.GetTicks())
 				_ = editor_handle_sdl_event(&win.editor, adapter, &ev, win.title_box)
 				window_sync_text_input(win)
 				_ = window_render(win)
@@ -500,6 +508,7 @@ poll_control_stdin :: proc(
 			ev: sdl.Event
 			ev.type = .KEY_DOWN
 			ev.key.key = sdl.K_ESCAPE
+			_ = sdlhost.caret_blink_event(&win.blink, &ev, false, sdl.GetTicks())
 			_ = editor_handle_sdl_event(&win.editor, adapter, &ev, win.title_box)
 			window_sync_text_input(win)
 			_ = window_render(win)
@@ -511,6 +520,7 @@ poll_control_stdin :: proc(
 			ev.type = .KEY_DOWN
 			ev.key.key = sdl.K_Z
 			ev.key.mod = sdl.KMOD_LCTRL
+			_ = sdlhost.caret_blink_event(&win.blink, &ev, false, sdl.GetTicks())
 			_ = editor_handle_sdl_event(&win.editor, adapter, &ev, win.title_box)
 			window_sync_text_input(win)
 			_ = window_render(win)
@@ -614,8 +624,9 @@ run_main :: proc() -> int {
 
 	for running && !signal_stopped {
 		ev: sdl.Event
-		if sdl.WaitEventTimeout(&ev, wait_ms) {
+		if sdl.WaitEventTimeout(&ev, sdlhost.caret_wait_ms(&win.blink, sdl.GetTicks(), wait_ms, win.editor.focused)) {
 			for {
+				if sdlhost.caret_blink_event(&win.blink, &ev, false, sdl.GetTicks()) { win.editor.needs_redraw = true }
 				#partial switch ev.type {
 				case .QUIT, .WINDOW_CLOSE_REQUESTED:
 					running = false
@@ -646,6 +657,7 @@ run_main :: proc() -> int {
 		}
 
 		window_sync_text_input(&win)
+		if win.editor.focused && sdlhost.caret_blink_tick(&win.blink, sdl.GetTicks()) { win.editor.needs_redraw = true }
 		if win.editor.needs_redraw {
 			_ = window_render(&win)
 		}

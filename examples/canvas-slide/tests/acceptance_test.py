@@ -35,9 +35,9 @@ LETTERBOX_RGB = (14, 16, 22)
 SHEET_RGB = (26, 31, 42)
 IDLE_CARD_RGB = (52, 108, 194)
 HOVER_CARD_RGB = (64, 124, 214)
-CARET_AMBER_RGB = (255, 206, 84)
-PREEDIT_BG_RGB = (62, 78, 118)
-SEL_BG_RGB = (58, 108, 190)
+UNDERLINE_RGB = (255, 206, 84)
+PREEDIT_BG_RGB = (75, 82, 95)
+SEL_BG_RGB = (116, 122, 134)
 
 
 class DeadlineLineReader:
@@ -230,15 +230,18 @@ def wait_for_role_text(client_bin: Path, sock: Path, role: str, expected: str, t
 def inspect_headline_visual_state(png_path: Path, bounds: dict) -> tuple[int, int, int, int, int]:
     """Inspect composition-specific and selection-specific visual cues inside headline bounds.
     Returns (png_w, png_h, preedit_bg_hits, sel_bg_hits, max_amber_row_width).
-    - Composing paints PREEDIT_BG_RGB and an amber underline wider than the 2px caret bar,
+    - Composing paints PREEDIT_BG_RGB and an amber underline wider than the 1px caret bar,
       and hides SEL_BG_RGB while composing over the selection.
-    - Ordinary selection paints SEL_BG_RGB, zero PREEDIT_BG_RGB, and only the 2px caret bar.
+    - Ordinary selection paints SEL_BG_RGB, zero PREEDIT_BG_RGB, and no preedit underline.
     """
     w, h, rgb = decode_png_rgb(png_path)
     x0 = max(0, int(math.floor(bounds["x"])))
     y0 = max(0, int(math.floor(bounds["y"])))
     x1 = min(w, int(math.ceil(bounds["x"] + bounds["width"])))
     y1 = min(h, int(math.ceil(bounds["y"] + bounds["height"])))
+    # A short solid run distinguishes a painted fill from an antialiased glyph edge.
+    preedit_run = bytes(PREEDIT_BG_RGB) * 3
+    selection_run = bytes(SEL_BG_RGB) * 3
     preedit_bg_hits = 0
     sel_bg_hits = 0
     max_amber_row_width = 0
@@ -247,11 +250,13 @@ def inspect_headline_visual_state(png_path: Path, bounds: dict) -> tuple[int, in
         row_amber = 0
         for x in range(x0, x1):
             px = (rgb[row_off + x * 3], rgb[row_off + x * 3 + 1], rgb[row_off + x * 3 + 2])
-            if rgb_close(px, PREEDIT_BG_RGB):
+            offset = (y * w + x) * 3
+            run = rgb[offset:offset + 9] if x + 2 < x1 else b""
+            if run == preedit_run:
                 preedit_bg_hits += 1
-            elif rgb_close(px, SEL_BG_RGB):
+            elif run == selection_run:
                 sel_bg_hits += 1
-            elif rgb_close(px, CARET_AMBER_RGB):
+            elif rgb_close(px, UNDERLINE_RGB):
                 row_amber += 1
         if row_amber > max_amber_row_width:
             max_amber_row_width = row_amber
@@ -306,7 +311,7 @@ def wait_for_headline_ordinary_selection(
         assert code == 0 and hl_now["elements"][0]["text"] == expected_text, hl_now
         hb = hl_now["elements"][0]["bounds"]
         png_w, png_h, pre_bg, sel_bg, max_amber_w = inspect_headline_visual_state(png_path, hb)
-        if pre_bg == 0 and max_amber_w <= 2 and sel_bg >= 200:
+        if pre_bg == 0 and max_amber_w == 0 and sel_bg >= 200:
             wait_for_role_text(client_bin, sock, "slide.status", expected_status)
             return png_w, png_h, sel_bg, max_amber_w
         if time.monotonic() >= deadline:
@@ -766,7 +771,7 @@ def verify_headline_text_editing(
             send_control(proc, reader, "preedit e")
 
         # Prove "e" is visibly composing over selected "Canvas" before Escape:
-        # preedit highlight + underline wider than 2px caret bar + no ordinary selection highlight.
+        # preedit highlight + underline wider than 1px caret bar + no ordinary selection highlight.
         preedit_png = capture_dir / save_preedit_name
         png_w, png_h, pre_bg1, uline_w1 = wait_for_headline_composing(
             proc,
@@ -781,7 +786,7 @@ def verify_headline_text_editing(
         # 3. Cancel preedit with Escape -> restores ordinary selection over "Canvas" at rev=4.
         send_control(proc, reader, "key escape")
         cancel_png = capture_dir / f"{tag}-{size_arg}-after-escape.png"
-        _, _, sel_bg_after_esc, caret_w_after_esc = wait_for_headline_ordinary_selection(
+        _, _, sel_bg_after_esc, underline_w_after_esc = wait_for_headline_ordinary_selection(
             proc,
             reader,
             client_bin,
@@ -830,7 +835,7 @@ def verify_headline_text_editing(
 
         print(
             f"[{tag}] requested={size_arg} captured={png_w}x{png_h} click_caret={interior_text!r} "
-            f"preedit1=(bg={pre_bg1},uline_w={uline_w1}) esc_sel=(bg={sel_bg_after_esc},caret_w={caret_w_after_esc}) "
+            f"preedit1=(bg={pre_bg1},uline_w={uline_w1}) esc_sel=(bg={sel_bg_after_esc},underline_w={underline_w_after_esc}) "
             f"preedit2=(bg={pre_bg2},uline_w={uline_w2}) "
             f"ime(e+Enter+é -> 'Slide é',rev=5,undo=1) -> undo('Slide Canvas',rev=6) -> "
             f"decomposed_e+backspace('Slide Canvas',rev=8)"
@@ -846,6 +851,7 @@ def verify_headline_text_editing(
 
 
 def main() -> int:
+    os.environ["DAGDA_CARET_BLINK"] = "0"
     args = sys.argv[1:]
     negative_control = False
     if "--omit-preedit-negative-control" in args:

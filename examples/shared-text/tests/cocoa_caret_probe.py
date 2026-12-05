@@ -12,7 +12,7 @@ and pointer input (no platform-specific keyboard shortcuts):
    loaded FreeType font.
 3. Inserts decomposed "Cafe\\u0301 " using plain pointer click + TEXT_INPUT.
 4. Clicks left and right of the decomposed e + U+0301 grapheme midpoint,
-   verifies the painted amber caret location against the measured grapheme
+   verifies the painted text-colored caret location against the measured grapheme
    boundaries, and types markers ('[', ']') to prove exact UTF-8 byte offsets.
 5. Resizes the window (640x480), verifies updated window/output/field bounds,
    and repeats the left/right midpoint clicks with markers ('<', '>').
@@ -54,7 +54,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[3]
 ODIN = ROOT / "scripts" / "odin.sh"
 
-CARET_AMBER_RGB = (255, 206, 84)
+CARET_RGB = (240, 244, 250)
 E_ACUTE_DECOMPOSED = "e\u0301"  # U+0065 + U+0301 -> UTF-8 bytes 65 CC 81
 WINDOW_TITLE = "Dagda — Shared Text Fixture"
 
@@ -275,7 +275,7 @@ def find_caret_x_pixels(
     scale_x: float,
     scale_y: float,
 ) -> tuple[float, list[int]]:
-    """Find the painted vertical amber caret X in output pixels inside the
+    """Find the painted vertical text-colored caret X in output pixels inside the
     scaled field bounds. Returns (caret_x_px, caret_cols_px).
     """
     x0 = max(0, int(math.floor(bounds["x"] * scale_x)) + 2)
@@ -287,22 +287,23 @@ def find_caret_x_pixels(
         row_off = y * w * 3
         for x in range(x0, x1):
             px = (rgb[row_off + x * 3], rgb[row_off + x * 3 + 1], rgb[row_off + x * 3 + 2])
-            if rgb_close(px, CARET_AMBER_RGB):
+            if px == CARET_RGB:
                 col_hits[x] = col_hits.get(x, 0) + 1
     min_hits = max(6, int(round(6 * scale_y)))
-    caret_cols = sorted(x for x, cnt in col_hits.items() if cnt >= min_hits)
+    tallest = max(col_hits.values(), default=0)
+    caret_cols = sorted(x for x, cnt in col_hits.items() if cnt == tallest and cnt >= min_hits)
     if not caret_cols:
-        # Diagnostic fallback: scan the whole image to see where amber pixels landed.
+        # Diagnostic fallback: scan the whole image to see where text-colored pixels landed.
         global_cols: dict[int, int] = {}
         for y in range(h):
             row_off = y * w * 3
             for x in range(w):
                 px = (rgb[row_off + x * 3], rgb[row_off + x * 3 + 1], rgb[row_off + x * 3 + 2])
-                if rgb_close(px, CARET_AMBER_RGB):
+                if px == CARET_RGB:
                     global_cols[x] = global_cols.get(x, 0) + 1
         found_global = sorted(x for x, cnt in global_cols.items() if cnt >= min_hits)
         raise AssertionError(
-            f"no vertical amber caret found inside scaled bounds "
+            f"no vertical text-colored caret found inside scaled bounds "
             f"[{x0}..{x1}, {y0}..{y1}] (scale={scale_x:.3f}x{scale_y:.3f}, "
             f"png={w}x{h}, local_hits={col_hits}, global_caret_cols={found_global[:20]})"
         )
@@ -977,6 +978,7 @@ def verify_grapheme_clicks(
 
 
 def main() -> int:
+    os.environ["DAGDA_CARET_BLINK"] = "0"
     parser = argparse.ArgumentParser(description="Cocoa / native-window caret and grapheme hit-test probe")
     parser.add_argument("--require-driver", default="", help="Fail if SDL_GetCurrentVideoDriver() does not match")
     parser.add_argument(

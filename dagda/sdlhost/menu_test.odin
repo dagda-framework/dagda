@@ -110,12 +110,14 @@ max_luminance_in_rect :: proc(surface: ^sdl.Surface, x0, y0, x1, y1: i32) -> int
 
 @(private = "file")
 has_caret_pixel_in_band :: proc(surface: ^sdl.Surface, x_center, y0, y1: i32) -> bool {
-	for y in y0 ..< y1 {
-		for x in x_center - 2 ..= x_center + 2 {
-			p := read_px(surface, x, y)
-			// Caret color in text_edit.odin is sdl.Color{255, 214, 102, 255}.
-			if p[0] >= 245 && p[1] >= 200 && p[2] <= 115 {
-				return true
+	for x in x_center - 2 ..= x_center + 2 {
+		run := 0
+		for y in y0 ..< y1 {
+			if read_px(surface, x, y) == ([4]u8{240, 244, 250, 255}) {
+				run += 1
+				if run >= 12 { return true }
+			} else {
+				run = 0
 			}
 		}
 	}
