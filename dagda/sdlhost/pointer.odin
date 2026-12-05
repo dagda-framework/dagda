@@ -18,6 +18,7 @@ Pointer_Event :: struct {
 	has_target: bool,
 	target_id:  dagda.Object_Id,
 	point:      dagda.Point,
+	region:     Edge_Region, // captured at press; Interior for ordinary gestures
 }
 
 // Pointer_Handler receives canvas pointer gesture events and returns true
@@ -32,6 +33,7 @@ Pointer_State :: struct {
 	press_point: dagda.Point,
 	last_point:  dagda.Point,
 	moved:       bool,
+	region:      Edge_Region,
 }
 
 // Pointer_Result summarizes how pointer_handle_event processed an SDL event.
@@ -61,6 +63,7 @@ pointer_cancel :: proc(
 	}
 	pe := Pointer_Event{
 		phase      = .Cancel,
+		region     = p.region,
 		has_target = p.has_target,
 		target_id  = p.target_id,
 		point      = p.last_point,
@@ -101,6 +104,7 @@ pointer_handle_event :: proc(
 	ev: ^sdl.Event,
 	handler: Pointer_Handler,
 	user_data: rawptr,
+	press_region: Edge_Region = .Interior,
 ) -> (res: Pointer_Result) {
 	if !frame.has_canvas || handler == nil {
 		return {}
@@ -123,11 +127,13 @@ pointer_handle_event :: proc(
 			p.active = true
 			p.has_target = hit
 			p.target_id = hit ? id : 0
+			p.region = press_region
 			p.press_point = canvas_p
 			p.last_point = canvas_p
 			p.moved = false
 			if handler(user_data, {
 				phase      = .Press,
+				region     = p.region,
 				has_target = hit,
 				target_id  = p.target_id,
 				point      = canvas_p,
@@ -160,6 +166,7 @@ pointer_handle_event :: proc(
 		p.last_point = canvas_p
 		res.changed = handler(user_data, {
 			phase      = .Move,
+			region     = p.region,
 			has_target = p.has_target,
 			target_id  = p.target_id,
 			point      = canvas_p,
@@ -181,6 +188,7 @@ pointer_handle_event :: proc(
 			target_id := p.target_id
 			pe := Pointer_Event{
 				phase      = .Release,
+				region     = p.region,
 				has_target = had_target,
 				target_id  = target_id,
 				point      = canvas_p,

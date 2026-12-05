@@ -181,3 +181,23 @@ test_canvas_zero_viewport :: proc(t: ^testing.T) {
 	defer frame_destroy(&zero_canvas)
 	testing.expect_value(t, len(zero_canvas.elements), 0)
 }
+
+@(test)
+test_box_decorations_resolve_and_pass_through :: proc(t: ^testing.T) {
+	elements := [?]Canvas_Element{
+		{info = {id=7}, kind=.Label, bounds={10, 10, 50, 50}},
+		{info = {id=8}, kind=.Frame, bounds={10, 10, 50, 50}},
+		{info = {id=9}, kind=.Handle, bounds={10, 10, 8, 8}},
+	}
+	frame, ok := resolve_canvas({size={100, 100}, elements=elements[:]}, {200, 100})
+	if !testing.expect(t, ok) { return }
+	defer frame_destroy(&frame)
+	for i in 1 ..< len(elements) {
+		el := frame.elements[i]
+		testing.expect_value(t, el.kind, elements[i].kind)
+		testing.expect_value(t, el.actions, Action_Set{})
+	}
+	id, hit := hit_test(frame, {62, 12})
+	testing.expect(t, hit)
+	testing.expect_value(t, id, Object_Id(7))
+}
