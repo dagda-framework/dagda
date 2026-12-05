@@ -358,6 +358,10 @@ App :: struct {
 	on_hover: proc(user_data: rawptr, ev: Hover_Event),
 	// Choose a cursor for a hover or the start of a gesture. Auto uses Text
 	// over editable interiors and Default elsewhere. Held for the gesture.
+	// Return Hidden to hide the system cursor. request_rebuild rechecks this
+	// callback under a stationary pointer without synthesizing motion.
+	// Leaving fullscreen restores a hidden cursor. A windowed app can hide
+	// it again after requesting a visible shape, or on the next fullscreen entry.
 	pointer_shape: proc(user_data: rawptr, ev: Hover_Event) -> Pointer_Shape,
 	// Optional window-wide colors for single-line and multiline fields.
 	editing_colors: Editing_Colors,
@@ -2109,6 +2113,10 @@ host_sync_fullscreen_state :: proc(h: ^Host, actual: bool) -> (changed: bool, ne
 		return false, false
 	}
 	h.fullscreen = actual
+	h.hover.await_visible_request = !actual
+	if !actual && h.hover.shape == .Hidden {
+		hover_set_cursor(h, .Default)
+	}
 	h.hover.refresh_cursor = true
 	if h.app.on_fullscreen != nil {
 		needs_rebuild = h.app.on_fullscreen(h.app.user_data, actual)
