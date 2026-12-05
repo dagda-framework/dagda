@@ -191,6 +191,22 @@ menu_is_open :: proc(m: ^Menu_State) -> bool {
 	return m.kind != .None
 }
 
+// menu_bar_visible reports whether the menu bar is declared and not hidden by
+// App.menus_hidden. Everything the person can see or reach in the bar (paint,
+// title hit-testing, F10, Alt+<letter>, driver title entries) follows it.
+menu_bar_visible :: proc(h: ^Host) -> bool {
+	if len(h.app.menus) == 0 {
+		return false
+	}
+	return h.app.menus_hidden == nil || !h.app.menus_hidden^
+}
+
+// menu_bar_count is the number of menu-bar titles the person can reach:
+// len(App.menus) when the bar is visible, otherwise 0.
+menu_bar_count :: proc(h: ^Host) -> int {
+	return menu_bar_visible(h) ? len(h.app.menus) : 0
+}
+
 menu_set_highlight :: proc(h: ^Host, items: []Menu_Item, index: int) {
 	if index >= 0 && index < len(items) && items[index].enabled {
 		h.menu.highlighted = index
@@ -296,7 +312,7 @@ menu_find_by_letter :: proc(menus: []Menu, letter: u8) -> int {
 }
 
 menu_bar_title_rect :: proc(h: ^Host, index: int) -> dagda.Rect {
-	if index < 0 || index >= len(h.app.menus) {
+	if index < 0 || index >= menu_bar_count(h) {
 		return {}
 	}
 	x: f32 = 8
@@ -377,7 +393,7 @@ menu_popup_item_rect :: proc(h: ^Host, popup: dagda.Rect, item_index: int) -> da
 }
 
 menu_open_bar :: proc(h: ^Host, index: int, highlight_first: bool) {
-	if index < 0 || index >= len(h.app.menus) {
+	if index < 0 || index >= menu_bar_count(h) {
 		return
 	}
 	h.menu.kind = .Menu_Bar
@@ -427,7 +443,9 @@ menu_reconcile :: proc(h: ^Host) {
 	case .None:
 		return
 	case .Menu_Bar:
-		if h.menu.menu_index < 0 || h.menu.menu_index >= len(h.app.menus) {
+		// Closing here when the bar becomes hidden leaves keyboard focus and
+		// the focused text session untouched, as for a vanished menu.
+		if h.menu.menu_index < 0 || h.menu.menu_index >= menu_bar_count(h) {
 			h.menu.kind = .None
 			menu_set_highlight(h, nil, -1)
 			return
@@ -501,15 +519,14 @@ menu_handle_key_event :: proc(h: ^Host, ev: ^sdl.Event) -> (consumed: bool, need
 			return true, false
 
 		case sdl.K_RIGHT:
-			if h.menu.kind == .Menu_Bar && len(h.app.menus) > 0 {
-				next_menu := (h.menu.menu_index + 1) % len(h.app.menus)
+			if n := menu_bar_count(h); h.menu.kind == .Menu_Bar && n > 0 {
+				next_menu := (h.menu.menu_index + 1) % n
 				menu_open_bar(h, next_menu, h.menu.highlighted >= 0)
 			}
 			return true, false
 
 		case sdl.K_LEFT:
-			if h.menu.kind == .Menu_Bar && len(h.app.menus) > 0 {
-				n := len(h.app.menus)
+			if n := menu_bar_count(h); h.menu.kind == .Menu_Bar && n > 0 {
 				next_menu := (h.menu.menu_index - 1 + n) % n
 				menu_open_bar(h, next_menu, h.menu.highlighted >= 0)
 			}
@@ -567,7 +584,7 @@ menu_handle_key_event :: proc(h: ^Host, ev: ^sdl.Event) -> (consumed: bool, need
 		if ctx_idx < 0 {
 			return false, false
 		}
-		anchor := dagda.Point{x = 16, y = len(h.app.menus) > 0 ? MENU_BAR_HEIGHT + 8 : 16}
+		anchor := dagda.Point{x = 16, y = menu_bar_visible(h) ? MENU_BAR_HEIGHT + 8 : 16}
 		if el, ok := dagda.find(h.frame, target_id); ok {
 			anchor = {x = el.bounds.x + 16, y = el.bounds.y + el.bounds.height}
 		}
@@ -577,7 +594,7 @@ menu_handle_key_event :: proc(h: ^Host, ev: ^sdl.Event) -> (consumed: bool, need
 
 	// Unmodified F10 opens the first menu bar menu with its first enabled item highlighted.
 	if key == sdl.K_F10 && !has_shift && !has_alt && !has_ctrl_gui {
-		if len(h.app.menus) > 0 {
+		if menu_bar_visible(h) {
 			menu_open_bar(h, 0, true)
 			return true, false
 		}
@@ -585,7 +602,7 @@ menu_handle_key_event :: proc(h: ^Host, ev: ^sdl.Event) -> (consumed: bool, need
 	}
 
 	// Alt+<letter> opens the menu bar menu whose title starts with that letter.
-	if has_alt && !has_ctrl_gui && key >= sdl.K_A && key <= sdl.K_Z {
+	if has_alt && !has_ctrl_gui && key >= sdl.K_A && key <= sdl.K_Z && menu_bar_visible(h) {
 		letter := u8('a') + u8(key - sdl.K_A)
 		idx := menu_find_by_letter(h.app.menus, letter)
 		if idx >= 0 {
@@ -608,7 +625,7 @@ menu_handle_key_event :: proc(h: ^Host, ev: ^sdl.Event) -> (consumed: bool, need
 }
 
 menu_hit_bar_title :: proc(h: ^Host, p: dagda.Point) -> int {
-	for i in 0 ..< len(h.app.menus) {
+	for i in 0 ..< menu_bar_count(h) {
 		if dagda.contains(menu_bar_title_rect(h, i), p) {
 			return i
 		}
@@ -776,7 +793,9 @@ host_sync_driver_frame :: proc(h: ^Host) {
 		return
 	}
 
-	total := len(h.frame.elements) + len(h.app.menus)
+	// Titles are listed only while the bar is visible; items always are.
+	title_count := menu_bar_count(h)
+	total := len(h.frame.elements) + title_count
 	for m in h.app.menus {
 		total += len(m.items)
 	}
@@ -796,7 +815,7 @@ host_sync_driver_frame :: proc(h: ^Host) {
 	// role "menu.title" and text after rebuilds, and use app-owned item IDs to
 	// invoke commands.
 	next_title_id := max(u64) - 1
-	for m, i in h.app.menus {
+	for m, i in h.app.menus[:title_count] {
 		for menu_id_used(elems[:n], h.app.menus, h.app.context_menus, dagda.Object_Id(next_title_id)) {
 			next_title_id -= 1
 		}
@@ -972,7 +991,8 @@ menu_draw_fitted_label :: proc(
 }
 
 menu_draw :: proc(h: ^Host, scale_x, scale_y: f32) {
-	if len(h.app.menus) == 0 && !menu_is_open(&h.menu) {
+	bar_visible := menu_bar_visible(h)
+	if !bar_visible && !menu_is_open(&h.menu) {
 		return
 	}
 	r := h.renderer
@@ -981,7 +1001,7 @@ menu_draw :: proc(h: ^Host, scale_x, scale_y: f32) {
 	defer sdl.SetRenderClipRect(r, nil)
 
 	// 1. Menu bar strip and titles.
-	if len(h.app.menus) > 0 {
+	if bar_visible {
 		bar := scale_frect({x = 0, y = 0, w = h.viewport.width, h = MENU_BAR_HEIGHT}, scale_x, scale_y)
 		sdl.SetRenderDrawColor(r, MENU_BAR_BG.r, MENU_BAR_BG.g, MENU_BAR_BG.b, MENU_BAR_BG.a)
 		sdl.RenderFillRect(r, &bar)

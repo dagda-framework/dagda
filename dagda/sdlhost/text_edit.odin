@@ -1422,6 +1422,40 @@ intersect_sdl_rect :: proc(a, b: sdl.Rect) -> sdl.Rect {
 	return {x = x0, y = y0, w = max(x1 - x0, 0), h = max(y1 - y0, 0)}
 }
 
+// TEXT_BOX_CLIP_INSET is how far, in logical points, text painting inside a
+// text box (editable field or read-only label) is inset from each edge of its
+// bounds, keeping glyphs off the 1-point border.
+TEXT_BOX_CLIP_INSET :: f32(2)
+
+// text_box_push_interior_clip clips painting to the interior of a text box,
+// intersected with any active clip (the fitted canvas), and returns the
+// previous clip for text_box_pop_clip. Renderer scale is (1, 1), so clip
+// rects are exact physical output pixels and restoring the previous clip
+// preserves odd canvas edges verbatim. Editable fields and read-only labels
+// share it so the same text clips identically in Edit and Present.
+text_box_push_interior_clip :: proc(r: ^sdl.Renderer, bounds: dagda.Rect, scale_x, scale_y: f32) -> (prev_clip: sdl.Rect, prev_enabled: bool) {
+	prev_enabled = sdl.RenderClipEnabled(r)
+	if prev_enabled {
+		_ = sdl.GetRenderClipRect(r, &prev_clip)
+	}
+	inset := TEXT_BOX_CLIP_INSET
+	cx0 := c.int(math.floor((bounds.x + inset) * scale_x))
+	cy0 := c.int(math.floor((bounds.y + inset) * scale_y))
+	cx1 := c.int(math.ceil((bounds.x + bounds.width - inset) * scale_x))
+	cy1 := c.int(math.ceil((bounds.y + bounds.height - inset) * scale_y))
+	inner_clip := sdl.Rect{x = cx0, y = cy0, w = max(cx1 - cx0, 0), h = max(cy1 - cy0, 0)}
+	if prev_enabled {
+		inner_clip = intersect_sdl_rect(prev_clip, inner_clip)
+	}
+	_ = sdl.SetRenderClipRect(r, &inner_clip)
+	return
+}
+
+text_box_pop_clip :: proc(r: ^sdl.Renderer, prev_clip: sdl.Rect, prev_enabled: bool) {
+	prev := prev_clip
+	_ = sdl.SetRenderClipRect(r, prev_enabled ? &prev : nil)
+}
+
 // text_edit_draw paints an editable label using text_edit_layout and its
 // per-field horizontal scroll offset (clipped to the field interior), with
 // selection highlight, live IME preedit underline, and visible caret bar when focused.
@@ -1453,23 +1487,8 @@ text_edit_draw :: proc(
 		sdl.RenderRect(r, &inner_px)
 	}
 
-	// Renderer scale is (1, 1) so clip rects operate directly in exact physical
-	// output pixels and restoring prev_clip preserves odd canvas edges verbatim.
-	prev_clip_enabled := sdl.RenderClipEnabled(r)
-	prev_clip: sdl.Rect
-	if prev_clip_enabled {
-		_ = sdl.GetRenderClipRect(r, &prev_clip)
-	}
-	cx0 := c.int(math.floor((bounds.x + 2) * scale_x))
-	cy0 := c.int(math.floor((bounds.y + 2) * scale_y))
-	cx1 := c.int(math.ceil((bounds.x + bounds.width - 2) * scale_x))
-	cy1 := c.int(math.ceil((bounds.y + bounds.height - 2) * scale_y))
-	inner_clip := sdl.Rect{x = cx0, y = cy0, w = max(cx1 - cx0, 0), h = max(cy1 - cy0, 0)}
-	if prev_clip_enabled {
-		inner_clip = intersect_sdl_rect(prev_clip, inner_clip)
-	}
-	_ = sdl.SetRenderClipRect(r, &inner_clip)
-	defer _ = sdl.SetRenderClipRect(r, prev_clip_enabled ? &prev_clip : nil)
+	prev_clip, prev_clip_enabled := text_box_push_interior_clip(r, bounds, scale_x, scale_y)
+	defer text_box_pop_clip(r, prev_clip, prev_clip_enabled)
 
 	multiline := text_edit_is_multiline(h.app.text_edit, h.app.editable_text_targets, h.app.multiline_text_targets, id)
 

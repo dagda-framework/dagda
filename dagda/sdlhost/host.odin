@@ -252,6 +252,22 @@ App :: struct {
 	// .Local or .Driver origin.
 	menus:          []Menu,
 	context_menus:  []Context_Menu,
+	// Optional app-owned flag that hides the menu bar, for example while a
+	// presentation takes the whole window. Borrowed like the slices above: the
+	// pointed-to bool stays valid until run returns and is written only from
+	// the host-thread builder (or another host-thread callback that requests a
+	// rebuild). nil, or false, shows the bar whenever menus is non-empty.
+	//
+	// While hidden: the bar is not painted or hit-tested (the host never
+	// reserves layout space for it, so the app decides whether its own layout
+	// uses those 32 points); F10 and Alt+<letter> do not open menus and are
+	// not consumed by the menu bar; a menu-bar popup that was open closes
+	// on the rebuild that hides the bar, without moving keyboard focus or
+	// ending the focused text session; and menu.title entries are absent from
+	// driver inspect. Menu items stay discoverable with zero bounds and stay
+	// invokable by drivers, App.menu_shortcuts keep working, and context menus
+	// are unaffected.
+	menus_hidden:   ^bool,
 	// Optional opt-in standard keyboard shortcuts (Print, Save, Find) bound to
 	// app-owned menu-bar item IDs in menus. Borrowed under the same
 	// slice-borrowing and host-thread refresh rules as menus and context_menus:
@@ -594,6 +610,60 @@ scale_frect :: proc(rect: sdl.FRect, scale_x, scale_y: f32) -> sdl.FRect {
 	}
 }
 
+// label_is_multiline reports whether a non-editable label's text carries a
+// hard line break (LF, CR, or CRLF). Labels without one keep the original
+// single-line, centred painting.
+label_is_multiline :: proc(text: string) -> bool {
+	for i in 0 ..< len(text) {
+		if text[i] == '\n' || text[i] == '\r' {
+			return true
+		}
+	}
+	return false
+}
+
+// label_draw_multiline paints a non-editable label that contains hard line
+// breaks. It uses the same top-aligned geometry as a multiline editable field
+// (text_edit_multiline_layout: font size, line height, and padding), so a body
+// shown read-only lines up with the same body being edited. Each line is
+// left-aligned; CRLF and a lone CR count as one break; nothing wraps. Lines
+// are clipped by text_box_push_interior_clip, the same interior clip an
+// editable field uses, so overflowing text clips identically in both modes.
+label_draw_multiline :: proc(h: ^Host, bounds: dagda.Rect, text: string, scale_x, scale_y: f32) {
+	r := h.renderer
+	tx, first_line_y, px, line_h, _, _ := text_edit_multiline_layout(h.frame, bounds)
+
+	prev_clip, prev_clip_enabled := text_box_push_interior_clip(r, bounds, scale_x, scale_y)
+	defer text_box_pop_clip(r, prev_clip, prev_clip_enabled)
+
+	color := sdl.Color{240, 244, 250, 255}
+	bottom := bounds.y + bounds.height
+	line_index := 0
+	start := 0
+	i := 0
+	for i <= len(text) {
+		at_end := i == len(text)
+		if at_end || text[i] == '\n' || text[i] == '\r' {
+			y := first_line_y + f32(line_index) * line_h
+			if y >= bottom {
+				break
+			}
+			if line := text[start:i]; len(line) > 0 {
+				_ = font_draw_text(&h.font, r, line, tx, y, px, color, scale_x, scale_y)
+			}
+			if at_end {
+				break
+			}
+			if text[i] == '\r' && i + 1 < len(text) && text[i + 1] == '\n' {
+				i += 1
+			}
+			line_index += 1
+			start = i + 1
+		}
+		i += 1
+	}
+}
+
 host_draw :: proc(h: ^Host) {
 	r := h.renderer
 	scale_x, scale_y := host_render_scale(h)
@@ -654,10 +724,14 @@ host_draw :: proc(h: ^Host) {
 				sdl.SetRenderDrawColor(r, 56, 65, 84, 255)
 				sdl.RenderRect(r, &rect_px)
 
-				tw := font_measure_width(&h.font, el.text, px)
-				tx := rect.x + max((rect.w - tw) * 0.5, 12)
-				ty := rect.y + (rect.h - px) * 0.5
-				font_draw_text(&h.font, r, el.text, tx, ty, px, sdl.Color{240, 244, 250, 255}, scale_x, scale_y)
+				if label_is_multiline(el.text) {
+					label_draw_multiline(h, el.bounds, el.text, scale_x, scale_y)
+				} else {
+					tw := font_measure_width(&h.font, el.text, px)
+					tx := rect.x + max((rect.w - tw) * 0.5, 12)
+					ty := rect.y + (rect.h - px) * 0.5
+					font_draw_text(&h.font, r, el.text, tx, ty, px, sdl.Color{240, 244, 250, 255}, scale_x, scale_y)
+				}
 			}
 
 		case .Button:
