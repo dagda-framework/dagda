@@ -12,7 +12,7 @@ import sdl "vendor:sdl3"
 // editable text element. Return true if the app accepted and committed it.
 Text_Commit_Handler :: #type proc(user_data: rawptr, id: dagda.Object_Id, new_text: string) -> bool
 
-// Text_Undo_Handler handles Ctrl+Z while the editable text element is focused
+// Text_Undo_Handler handles primary+Z while the editable text element is focused
 // and not composing. Return true if the app applied an undo step.
 Text_Undo_Handler :: #type proc(user_data: rawptr, id: dagda.Object_Id) -> bool
 
@@ -1132,6 +1132,7 @@ text_edit_handle_event :: proc(
 	targets: []dagda.Object_Id = nil,
 	clipboard: Clipboard = {},
 	multiline_targets: []dagda.Object_Id = nil,
+	on_redo: proc(user_data: rawptr, id: dagda.Object_Id) -> bool = nil,
 ) -> (res: Text_Edit_Result) {
 	if !cfg.enabled || !te.focused {
 		return {}
@@ -1333,8 +1334,11 @@ text_edit_handle_event :: proc(
 			return res
 		}
 
-		if ctrl && !shift && !alt_or_gui && !ev.key.repeat && key == sdl.K_Z {
-			if cfg.on_undo != nil && cfg.on_undo(user_data, te.active_id) {
+		undo := is_initial_ctrl_z(ev)
+		if undo || is_initial_redo(ev) {
+			handler := on_redo
+			if undo { handler = cfg.on_undo }
+			if handler != nil && handler(user_data, te.active_id) {
 				te.has_preferred_x = false
 				res.needs_rebuild = true
 				res.needs_redraw = true

@@ -170,7 +170,7 @@ App :: struct {
 	// rebuild, its focused text session (caret, selection, and
 	// any active preedit) is preserved.
 	edits: driver.Edit_Source,
-	// Optional Ctrl+Z undo hook, called on the host thread. It
+	// Optional primary+Z undo hook, called on the host thread. It
 	// returns true when the app actually undid something.
 	on_undo:               proc(user_data: rawptr) -> bool,
 	text_edit:             Editable_Text_Config,
@@ -294,9 +294,15 @@ App :: struct {
 	// altering item.text or driver-visible identity).
 	menu_shortcuts: []Menu_Shortcut,
 	// Called on the host thread for an unconsumed navigation key-down, after
-	// pointer, menu, text/IME, traversal, undo and button handling. Mods and
+	// pointer, menu, text/IME, traversal, history shortcuts and button handling. Mods and
 	// repeat describe this event. Return true to rebuild once for this event.
 	on_key: proc(user_data: rawptr, key: Key, mods: Key_Mods, repeat: bool) -> bool,
+	// Redo on the host thread outside a focused editable field. Primary+Shift+Z
+	// on all hosts, also Ctrl+Y on Windows. Return true to request a rebuild.
+	on_redo: proc(user_data: rawptr) -> bool,
+	// A focused editable field routes redo here exclusively, including when
+	// the hook is nil or declines. Active composition retains key precedence.
+	on_text_redo: proc(user_data: rawptr, id: dagda.Object_Id) -> bool,
 }
 
 Run_Options :: struct {
@@ -1006,6 +1012,9 @@ push_sdl_key :: proc(window: ^sdl.Window, name: string) -> bool {
 	case "ctrl+v":
 		key = sdl.K_V
 		mod = sdl.KMOD_LCTRL
+	case "ctrl+y":
+		key = sdl.K_Y
+		mod = sdl.KMOD_LCTRL
 	case "ctrl+z":
 		key = sdl.K_Z
 		mod = sdl.KMOD_LCTRL
@@ -1445,6 +1454,18 @@ is_initial_ctrl_z :: proc(ev: ^sdl.Event) -> bool {
 		(ev.key.mod & sdl.KMOD_SHIFT) == {}
 }
 
+@(private="package")
+is_initial_redo :: proc(ev: ^sdl.Event) -> bool {
+	if ev.type != .KEY_DOWN || ev.key.repeat || !has_primary_modifier(ev.key.mod) {
+		return false
+	}
+	shift := (ev.key.mod & sdl.KMOD_SHIFT) != {}
+	when ODIN_OS == .Windows {
+		if ev.key.key == sdl.K_Y { return !shift }
+	}
+	return ev.key.key == sdl.K_Z && shift
+}
+
 // host_step_keyboard_focus moves the single keyboard target forward (Tab) or
 // backward (Shift+Tab) through buttons and configured editable text fields in
 // frame declaration order, skipping passive labels and wrapping at both ends.
@@ -1526,12 +1547,9 @@ host_shift_down :: proc(h: ^Host) -> bool {
 	return h.lshift_held || h.rshift_held
 }
 
-// host_dispatch_key_event routes KEY_DOWN, KEY_UP, and WINDOW_FOCUS_LOST in
-// priority order: active pointer gesture cancellation, open menus and opt-in
-// menu-bar shortcuts (when not composing), focused editable text
-// (including field-scoped Ctrl+Z and composition protection), unified Tab /
-// Shift+Tab traversal across editable fields and buttons, app-level Ctrl+Z
-// when the text field is not focused, button keyboard activation, and App.on_key.
+// Key dispatch checks pointer cancellation, menus and menu shortcuts, then
+// focused text (including composition and field undo/redo). Tab traversal,
+// app undo/redo, button activation, and App.on_key follow in that order.
 host_dispatch_key_event :: proc(h: ^Host, ev: ^sdl.Event) -> (needs_rebuild: bool, has_pending_edit: bool, pending_edit: dagda.Text_Edit) {
 	defer host_report_composition(h, host_active_composition(h))
 	#partial switch ev.type {
@@ -1568,7 +1586,7 @@ host_dispatch_key_event :: proc(h: ^Host, ev: ^sdl.Event) -> (needs_rebuild: boo
 		return
 	}
 
-	tres := text_edit_handle_event(&h.text_edit, h.ime_window, &h.font, h.frame, h.app.text_edit, h.app.user_data, ev, h.app.editable_text_targets, h.clipboard, h.app.multiline_text_targets)
+	tres := text_edit_handle_event(&h.text_edit, h.ime_window, &h.font, h.frame, h.app.text_edit, h.app.user_data, ev, h.app.editable_text_targets, h.clipboard, h.app.multiline_text_targets, h.app.on_text_redo)
 	if tres.needs_redraw {
 		h.needs_redraw = true
 	}
@@ -1591,8 +1609,14 @@ host_dispatch_key_event :: proc(h: ^Host, ev: ^sdl.Event) -> (needs_rebuild: boo
 		return
 	}
 
-	if is_initial_ctrl_z(ev) && h.app.on_undo != nil {
-		if h.app.on_undo(h.app.user_data) {
+	history_handler: proc(user_data: rawptr) -> bool
+	if is_initial_ctrl_z(ev) {
+		history_handler = h.app.on_undo
+	} else if is_initial_redo(ev) {
+		history_handler = h.app.on_redo
+	}
+	if history_handler != nil {
+		if history_handler(h.app.user_data) {
 			needs_rebuild = true
 		}
 		return
