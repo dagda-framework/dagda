@@ -48,6 +48,12 @@ jobs:
           ./scripts/odin.sh test examples/paragraph-interleaving -collection:dagda=.
           ./scripts/odin.sh test examples/action-origin -collection:dagda=.
 
+      - name: Run the POSIX signal lifecycle regression
+        env:
+          SDL_VIDEODRIVER: dummy
+          SDL_AUDIODRIVER: dummy
+        run: python3 dagda/sdlhost/tests/signal_lifecycle_test.py
+
       - name: Build the title window and counter example
         run: |
           mkdir -p build
@@ -188,6 +194,12 @@ jobs:
           SDL_VIDEODRIVER: dummy
           SDL_AUDIODRIVER: dummy
         run: ./scripts/odin.sh test dagda/sdlhost -collection:dagda=.
+
+      - name: Run the POSIX signal lifecycle regression
+        env:
+          SDL_VIDEODRIVER: dummy
+          SDL_AUDIODRIVER: dummy
+        run: python3 dagda/sdlhost/tests/signal_lifecycle_test.py
 
       - name: Run the macOS shortcuts process check
         run: python3 examples/shared-text/tests/macos_shortcuts_test.py

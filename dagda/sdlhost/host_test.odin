@@ -4921,7 +4921,7 @@ test_signal_stop_flag_and_handler_lifetime :: proc(t: ^testing.T) {
 	testing.expect_value(t, signal_is_stopped(), false)
 
 	// Uninstalling when registration was skipped (e.g. GUI app without console) must be safe.
-	platform_uninstall_signals(false)
+	platform_uninstall_signals(Signal_Install_State{})
 
 	installed := platform_install_signals()
 	defer platform_uninstall_signals(installed)
