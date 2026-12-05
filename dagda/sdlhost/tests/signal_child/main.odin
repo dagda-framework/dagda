@@ -58,16 +58,19 @@ is_ign :: proc(cur: posix.sigaction_t) -> bool {
 check_restored :: proc() -> bool {
 	ok := true
 	cur: posix.sigaction_t
+	fmt.eprintln("stage: check SIGINT")
 	if posix.sigaction(.SIGINT, nil, &cur) != .OK || !handler_is(cur, prior_int) ||
 		posix.sigismember(&cur.sa_mask, .SIGPIPE) != 1 || .RESTART not_in cur.sa_flags {
 		fmt.eprintln("SIGINT disposition not restored")
 		ok = false
 	}
+	fmt.eprintln("stage: check SIGTERM")
 	if posix.sigaction(.SIGTERM, nil, &cur) != .OK || !handler_is(cur, prior_term) ||
 		.RESTART in cur.sa_flags {
 		fmt.eprintln("SIGTERM disposition not restored")
 		ok = false
 	}
+	fmt.eprintln("stage: check SIGPIPE")
 	if posix.sigaction(.SIGPIPE, nil, &cur) != .OK || !is_ign(cur) ||
 		posix.sigismember(&cur.sa_mask, .SIGINT) != 1 || .RESTART not_in cur.sa_flags {
 		fmt.eprintln("SIGPIPE disposition not restored")
@@ -91,6 +94,7 @@ main :: proc() {
 		os.exit(2)
 	}
 	code := sdlhost.run(sdlhost.App{title = "Signal Child", width = 360, height = 180, view = view}, opts)
+	fmt.eprintln("stage: run returned")
 	fmt.printf("HOST_EXITED code=%d\n", code)
 	_ = os.flush(os.stdout)
 	if !check_restored() {
