@@ -43,6 +43,7 @@ def parse_window_info(line: str) -> dict:
     out_w, out_h = (int(v) for v in parts["output"].split("x"))
     return {
         "driver": parts["driver"],
+        "cursor": parts["cursor"],
         "pos": pos,
         "win": (win_w, win_h),
         "output": (out_w, out_h),
@@ -145,6 +146,15 @@ class FixtureWindow:
         if not resp.startswith("CONTROL_OK window-info "):
             raise AssertionError(f"window-info failed: {resp}")
         return parse_window_info(resp)
+
+    def wait_for_cursor(self, shape: str, timeout: float):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            info = self.window_info(timeout=max(0.1, deadline - time.monotonic()))
+            if info["cursor"] == shape:
+                return
+            time.sleep(0.04)
+        raise AssertionError(f"expected cursor={shape}, last window-info={info}")
 
     def wait_for_settled_window(self, timeout: float = 2.0) -> dict:
         """Wait briefly for initial WM geometry/placement to settle (bounded)."""
@@ -282,6 +292,17 @@ def main() -> int:
                 assert not win.has_menu_titles(), "expected menu bar hidden in present mode"
                 assert win.role_text("deck.slide") == "Slide 3"
 
+                if cycle == 1:
+                    # The driver opened Present without moving the mouse. Polling
+                    # window-info does not send motion or request a frame rebuild.
+                    win.wait_for_cursor("Hidden", opts.timeout)
+                    moved_at = time.monotonic()
+                    assert win.send_control("move 320 150").startswith("CONTROL_OK")
+                    win.wait_for_cursor("Default", opts.timeout)
+                    win.wait_for_cursor("Hidden", opts.timeout)
+                    assert time.monotonic() - moved_at >= 1.9, "move did not restart the two-second idle timer"
+                    cycle_reports.append("idle -> Hidden, move -> Default, idle -> Hidden")
+
                 # Exit Present mode with Escape; app owns Escape and requests leaving fullscreen.
                 win.send_control("key escape", timeout=opts.timeout)
                 restored = win.wait_for_fullscreen(
@@ -291,6 +312,7 @@ def main() -> int:
                     want_win=initial["win"],
                     timeout=opts.timeout,
                 )
+                win.wait_for_cursor("Default", opts.timeout)
                 assert win.has_menu_titles(), "expected menu bar restored in edit mode"
                 assert win.role_text("deck.slide") == "Slide 3"
 

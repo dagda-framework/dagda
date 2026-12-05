@@ -52,7 +52,10 @@ action_dispatch_trampoline :: proc(user_data: rawptr, id: dagda.Object_Id, actio
 	prev := dispatch_action_origin
 	dispatch_action_origin = d.origin
 	defer dispatch_action_origin = prev
-	return d.handler(d.user_data, id, action)
+	scope := focus_restore_enter(true)
+	rebuild := d.handler(d.user_data, id, action)
+	focus_restore_leave(scope, rebuild)
+	return rebuild
 }
 
 // Composition_Remap_Handler is the prototype host-thread
@@ -377,9 +380,34 @@ App :: struct {
 	on_hover: proc(user_data: rawptr, ev: Hover_Event),
 	// Choose a cursor for a hover or the start of a gesture. Auto uses Text
 	// over editable interiors and Default elsewhere. Held for the gesture.
+	// Return Hidden to hide the system cursor. request_rebuild rechecks this
+	// callback under a stationary pointer without synthesizing motion.
+	// Leaving fullscreen restores a hidden cursor. A windowed app can hide
+	// it again after requesting a visible shape, or on the next fullscreen entry.
 	pointer_shape: proc(user_data: rawptr, ev: Hover_Event) -> Pointer_Shape,
 	// Optional window-wide colors for single-line and multiline fields.
 	editing_colors: Editing_Colors,
+	// Optional per-ID styles for read-only Label elements (box or text only,
+	// text color, font size in logical points, horizontal and vertical
+	// alignment); see dagda.Label_Style for the defaults each omitted field
+	// keeps. Borrowed for the run like decoration_colors: keep the backing
+	// array valid until run returns and refresh entries only from the
+	// host-thread builder. IDs that are not read-only labels in the current
+	// frame, including editable fields, are ignored. The resolved styles are
+	// attached to each rebuilt frame (Frame.label_styles), and driver inspect
+	// reports them as "style" on the elements that use them.
+	label_styles: []dagda.Label_Style_Entry,
+	// Optional opt-in called on the host thread on a left mouse press in the
+	// editable-text blur path (a non-editable target or empty space) while an
+	// editable field is focused. Receives the hit result (canvas coordinates, or
+	// logical window coordinates for flow layout, plus has_target and target_id).
+	// Return true to suppress blurring the focused text field while still routing
+	// the press and release normally (including local button activation),
+	// preserving live caret, directional selection, and any active IME preedit
+	// without blurring and restoring. Return false (or leave nil) for the default
+	// blur behavior. Pressing another editable field follows existing field-switch
+	// and IME rules; open menus and captured pointer gestures keep precedence.
+	keep_text_focus_on_press: proc(user_data: rawptr, hit: Hover_Event) -> bool,
 }
 
 Run_Options :: struct {
@@ -498,6 +526,12 @@ Host :: struct {
 	needs_redraw:         bool,
 	rebuild:       Rebuild_Handle,
 	reported_composition: Active_Composition,
+	// A restore_text_focus request for the next frame rebuild, accepted only
+	// while focus_restore_scope is set (App.handle, App.on_key, the builder).
+	has_focus_restore:   bool,
+	focus_restore_id:    dagda.Object_Id,
+	focus_restore_scope: bool,
+	label_styles:         [dynamic]dagda.Label_Style_Entry, // backs frame.label_styles
 }
 
 @(private="package")
@@ -620,16 +654,22 @@ host_rebuild_frame :: proc(h: ^Host) -> bool {
 	dagda.frame_destroy(&h.frame)
 	frame: dagda.Frame
 	ok: bool
+	// The builder may queue a restore that this same rebuild applies; it
+	// keeps a request queued by the callback that asked for this rebuild.
+	builder_scope := focus_restore_enter(false)
 	if h.app.canvas != nil {
 		frame, ok = dagda.resolve_canvas(h.app.canvas(h.app.user_data), h.viewport)
 	} else {
 		frame, ok = dagda.resolve(h.app.view(h.app.user_data), h.viewport)
 	}
+	focus_restore_leave(builder_scope, true)
 	if !ok {
+		h.has_focus_restore = false
 		fmt.eprintln("dagda.resolve failed")
 		return false
 	}
 	h.frame = frame
+	host_resolve_label_styles(h)
 	// An external replacement of the composing field's text
 	// is decided here, synchronously on the host thread,
 	// before focus/session reconciliation, painting, or any
@@ -656,6 +696,7 @@ host_rebuild_frame :: proc(h: ^Host) -> bool {
 	}
 	_ = focus_reconcile(&h.focus, h.frame)
 	text_edit_reconcile(&h.text_edit, h.ime_window, &h.font, h.frame, h.app.text_edit, h.app.editable_text_targets, h.app.multiline_text_targets)
+	host_apply_focus_restore(h)
 	menu_reconcile(h)
 	host_sync_driver_frame(h)
 	host_report_composition(h, host_active_composition(h))
@@ -724,39 +765,11 @@ label_is_multiline :: proc(text: string) -> bool {
 // left-aligned; CRLF and a lone CR count as one break; nothing wraps. Lines
 // are clipped by text_box_push_interior_clip, the same interior clip an
 // editable field uses, so overflowing text clips identically in both modes.
+//
+// It paints the text only (the caller paints any box) through the shared
+// label_draw routine, which host_draw uses for every read-only label.
 label_draw_multiline :: proc(h: ^Host, bounds: dagda.Rect, text: string, scale_x, scale_y: f32) {
-	r := h.renderer
-	tx, first_line_y, px, line_h, _, _ := text_edit_multiline_layout(h.frame, bounds)
-
-	prev_clip, prev_clip_enabled := text_box_push_interior_clip(r, bounds, scale_x, scale_y)
-	defer text_box_pop_clip(r, prev_clip, prev_clip_enabled)
-
-	color := sdl.Color{240, 244, 250, 255}
-	bottom := bounds.y + bounds.height
-	line_index := 0
-	start := 0
-	i := 0
-	for i <= len(text) {
-		at_end := i == len(text)
-		if at_end || text[i] == '\n' || text[i] == '\r' {
-			y := first_line_y + f32(line_index) * line_h
-			if y >= bottom {
-				break
-			}
-			if line := text[start:i]; len(line) > 0 {
-				_ = font_draw_text(&h.font, r, line, tx, y, px, color, scale_x, scale_y)
-			}
-			if at_end {
-				break
-			}
-			if text[i] == '\r' && i + 1 < len(text) && text[i + 1] == '\n' {
-				i += 1
-			}
-			line_index += 1
-			start = i + 1
-		}
-		i += 1
-	}
+	label_draw(h, bounds, text, {box = .None}, scale_x, scale_y)
 }
 
 host_draw :: proc(h: ^Host) {
@@ -833,20 +846,7 @@ host_draw :: proc(h: ^Host) {
 			if text_edit_is_target(h.app.text_edit, h.app.editable_text_targets, el.info.id) {
 				text_edit_draw(h, el.info.id, el.bounds, el.text, h.text_edit.focused && h.text_edit.active_id == el.info.id, scale_x, scale_y)
 			} else {
-				px := max(24 * text_scale, 12)
-				sdl.SetRenderDrawColor(r, 31, 36, 47, 255)
-				sdl.RenderFillRect(r, &rect_px)
-				sdl.SetRenderDrawColor(r, 56, 65, 84, 255)
-				sdl.RenderRect(r, &rect_px)
-
-				if label_is_multiline(el.text) {
-					label_draw_multiline(h, el.bounds, el.text, scale_x, scale_y)
-				} else {
-					tw := font_measure_width(&h.font, el.text, px)
-					tx := rect.x + max((rect.w - tw) * 0.5, 12)
-					ty := rect.y + (rect.h - px) * 0.5
-					font_draw_text(&h.font, r, el.text, tx, ty, px, sdl.Color{240, 244, 250, 255}, scale_x, scale_y)
-				}
+				label_draw(h, el.bounds, el.text, dagda.label_style_of(h.frame, el.info.id), scale_x, scale_y)
 			}
 
 		case .Button:
@@ -1672,6 +1672,8 @@ host_step_keyboard_focus :: proc(h: ^Host, backward: bool) -> bool {
 
 	c1 := text_edit_blur(&h.text_edit, h.ime_window)
 	c2 := focus_cancel_pending_space(&h.focus)
+	// A button took keyboard focus: the field's session is not coming back.
+	h.text_edit.has_saved = false
 	if !h.focus.has_focus || h.focus.focused_id != next_el.info.id {
 		h.focus.has_focus = true
 		h.focus.focused_id = next_el.info.id
@@ -1818,9 +1820,11 @@ host_dispatch_key_event :: proc(h: ^Host, ev: ^sdl.Event) -> (needs_rebuild: boo
 		if ev.key.mod & sdl.KMOD_CTRL  != {} { mods += {.Ctrl} }
 		if ev.key.mod & sdl.KMOD_ALT   != {} { mods += {.Alt} }
 		if ev.key.mod & sdl.KMOD_GUI   != {} { mods += {.GUI} }
+		key_scope := focus_restore_enter(true)
 		if h.app.on_key(h.app.user_data, key, mods, ev.key.repeat) {
 			needs_rebuild = true
 		}
+		focus_restore_leave(key_scope, needs_rebuild)
 	}
 	return
 }
@@ -1974,8 +1978,11 @@ host_dispatch_mouse_event :: proc(h: ^Host, ev: ^sdl.Event) -> bool {
 					if !started || zoned {
 						return true
 					}
-				} else if text_edit_blur(&h.text_edit, h.ime_window) {
-					h.needs_redraw = true
+				} else if h.text_edit.focused {
+					keep := h.app.keep_text_focus_on_press != nil && h.app.keep_text_focus_on_press(h.app.user_data, hover)
+					if !keep && text_edit_blur(&h.text_edit, h.ime_window) {
+						h.needs_redraw = true
+					}
 				}
 			}
 			h.has_pressed = hit
@@ -2171,6 +2178,10 @@ host_sync_fullscreen_state :: proc(h: ^Host, actual: bool) -> (changed: bool, ne
 		return false, false
 	}
 	h.fullscreen = actual
+	h.hover.await_visible_request = !actual
+	if !actual && h.hover.shape == .Hidden {
+		hover_set_cursor(h, .Default)
+	}
 	h.hover.refresh_cursor = true
 	if h.app.on_fullscreen != nil {
 		needs_rebuild = h.app.on_fullscreen(h.app.user_data, actual)
@@ -2240,6 +2251,9 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 	h: Host
 	h.app = app
 	h.menu.highlighted = -1
+	prev_callback_host := callback_host
+	callback_host = &h
+	defer callback_host = prev_callback_host
 	if !font_init(&h.font) {
 		return 1
 	}
@@ -2304,6 +2318,7 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 	defer text_edit_destroy(&h.text_edit)
 	defer dagda.frame_destroy(&h.driver_frame)
 	defer dagda.frame_destroy(&h.frame)
+	defer delete(h.label_styles)
 	defer host_report_composition(&h, {})
 
 	if !host_rebuild_frame(&h) {
@@ -2419,6 +2434,8 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 						}
 					}
 				}
+				// A restore_text_focus whose callback did not rebuild is dropped.
+				h.has_focus_restore = false
 				if !running || !sdl.PollEvent(&ev) {
 					break
 				}
@@ -2440,6 +2457,7 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 				applied, rebuild_failed = driver.server_poll(&srv, host_driver_frame(&h), driver_handler, &driver_action, &h, host_rebuild_cb)
 			}
 			dispatch_host = prev_host
+			h.has_focus_restore = false
 			if rebuild_failed {
 				exit_code = 1
 				running = false

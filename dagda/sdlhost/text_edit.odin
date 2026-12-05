@@ -128,6 +128,11 @@ Text_Edit_State :: struct {
 	// snapshot text after a successful remap.
 	snapshot_version:     u64,
 	has_snapshot_version: bool,
+	// The last field whose session ended without another element taking
+	// focus, kept for an explicit restore_text_focus. Cleared when any field
+	// or button takes focus.
+	saved:     Text_Focus,
+	has_saved: bool,
 }
 
 text_edit_snapshot_clear :: proc(te: ^Text_Edit_State) {
@@ -633,6 +638,7 @@ text_edit_destroy :: proc(te: ^Text_Edit_State) {
 	dagda.text_session_destroy(&te.session)
 	delete(te.scroll_offsets)
 	te.scroll_offsets = nil
+	te.has_saved = false
 	te.focused = false
 	te.active_id = 0
 	te.dragging = false
@@ -713,6 +719,7 @@ text_edit_focus_id :: proc(
 	was_focused := te.focused
 	switched := !te.focused || te.active_id != target_id
 	if switched {
+		te.has_saved = false
 		dagda.text_session_destroy(&te.session)
 		dagda.text_session_init(&te.session, el.text, context.allocator, multiline)
 		te.focused = true
@@ -951,6 +958,8 @@ text_edit_blur :: proc(te: ^Text_Edit_State, window: ^sdl.Window) -> bool {
 	}
 	_ = dagda.cancel_composition(&te.session)
 	text_edit_snapshot_clear(te)
+	te.saved = {id = te.active_id, anchor = te.session.anchor, caret = te.session.caret}
+	te.has_saved = true
 	te.focused = false
 	te.active_id = 0
 	te.dragging = false
