@@ -312,3 +312,31 @@ test_multiline_session_validation_lines_and_newlines :: proc(t: ^testing.T) {
 	testing.expect_value(t, e1.text, "ab\ncd")
 	testing.expect_value(t, e1.caret, 3)
 }
+
+@(test)
+test_text_edit_apply_directional_anchor :: proc(t: ^testing.T) {
+	session: Text_Session
+	text_session_init(&session, "hello", context.allocator, multiline = true)
+	defer text_session_destroy(&session)
+
+	// Default (has_anchor == false) collapses anchor to caret.
+	apply_edit(&session, {caret = 3}, "hello")
+	testing.expect_value(t, session.anchor, 3)
+	testing.expect_value(t, session.caret, 3)
+
+	// Forward directional selection (anchor < caret).
+	apply_edit(&session, {anchor = 1, caret = 4, has_anchor = true}, "hello")
+	testing.expect_value(t, session.anchor, 1)
+	testing.expect_value(t, session.caret, 4)
+
+	// Backward directional selection (anchor > caret).
+	apply_edit(&session, {anchor = 5, caret = 2, has_anchor = true}, "hello")
+	testing.expect_value(t, session.anchor, 5)
+	testing.expect_value(t, session.caret, 2)
+
+	// Clamps to grapheme boundaries on multi-byte combining sequence ("e\u0301" = 3 bytes).
+	committed := "e\u0301x"
+	apply_edit(&session, {anchor = 2, caret = 99, has_anchor = true}, committed)
+	testing.expect_value(t, session.anchor, 0)
+	testing.expect_value(t, session.caret, len(committed))
+}

@@ -253,6 +253,25 @@ while that same field is composing (`Busy_Composing`), and
 only then applies the same acceptance rule and one-step
 replacement as a keyboard commit.
 
+## Structured editing: opt-in Tab and pre-commit hook
+
+Apps that implement list continuation, indentation, or other structured text policies can opt specific multiline fields into Tab/Shift+Tab editing and inspect or transform pending user edits before `on_commit`:
+
+- **`App.tab_text_targets`**: lists multiline editable field IDs where `Tab` and `Shift+Tab` are consumed by the field instead of moving keyboard focus. Listing an ID here alone does not enable editing or multiline mode; single-line fields and unlisted fields keep default Tab/Shift+Tab focus traversal. Active IME composition retains precedence over `Tab` and `Shift+Tab`. Borrowed under the same slice-borrowing rules as `editable_text_targets` and `multiline_text_targets`.
+- **`App.on_text_before_commit`**: called on the host thread before `on_commit` with a `sdlhost.Text_Edit_Proposal` containing `field_id`, `source` (`Typing`, `IME_Commit`, `Return`, `Tab`, `Shift_Tab`, `Paste`, `Cut`, `Backspace`, `Delete`), `current_text`, `range_start`, `range_end`, directional `anchor`/`caret`, `inserted_text`, `proposed_text`, and `proposed_caret`. Return a `sdlhost.Text_Edit_Decision`:
+  - `.Accept` (zero value): commit the host's proposal as-is.
+  - `.Refuse`: discard the edit without calling `on_commit`, leaving text, caret, selection, focus, and any active IME composition untouched.
+  - `.Replace`: supply replacement `text` plus `caret` (and directional `anchor` when `has_selection = true`). The host validates UTF-8, line-break rules, and grapheme cluster boundaries and clones `text` immediately before calling `on_commit` once, so app-owned scratch storage need not outlive the callback. Invalid text or offsets are treated as `.Refuse`.
+
+See [examples/bullet-text](../examples/bullet-text/) for a runnable bullet-list consumer that keeps all bullet policy in the app while verifying Enter continuation, empty-bullet removal, Tab/Shift+Tab indent/dedent, directional selection across rebuilds, paste vs. Return vs. IME distinction, and unchanged unopted fields on both `dummy` and `offscreen` SDL drivers:
+
+```sh
+./scripts/odin.sh test examples/bullet-text -collection:dagda=.
+SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy python3 examples/bullet-text/tests/e2e_bullet_text.py
+SDL_VIDEODRIVER=offscreen SDL_AUDIODRIVER=dummy python3 examples/bullet-text/tests/e2e_bullet_text.py
+```
+
+
 ## Keeping text focus on chrome clicks
 
 By default, a left mouse press on a non-editable element or empty space blurs the focused editable field and cancels any active IME preedit. To keep live text focus when the user clicks app chrome (such as a toolbar or status bar), set `sdlhost.App.keep_text_focus_on_press`:

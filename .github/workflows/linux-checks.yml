@@ -45,6 +45,7 @@ jobs:
           ./scripts/odin.sh test examples/title-window -collection:dagda=.
           ./scripts/odin.sh test examples/shared-text -collection:dagda=.
           ./scripts/odin.sh test examples/multiline-text -collection:dagda=.
+          ./scripts/odin.sh test examples/bullet-text -collection:dagda=.
           ./scripts/odin.sh test examples/paragraph-interleaving -collection:dagda=.
           ./scripts/odin.sh test examples/action-origin -collection:dagda=.
 
@@ -55,7 +56,8 @@ jobs:
         run: |
           for backend in dummy offscreen; do
             export SDL_VIDEODRIVER="$backend"
-            ./scripts/odin.sh test examples/multiline-text -collection:dagda=. -define:ODIN_TEST_NAMES=main.test_multiline_field_caret_pixels
+            ./scripts/odin.sh test examples/multiline-text -collection:dagda=.
+          ./scripts/odin.sh test examples/bullet-text -collection:dagda=. -define:ODIN_TEST_NAMES=main.test_multiline_field_caret_pixels
             ./scripts/odin.sh test examples/title-window -collection:dagda=. -define:ODIN_TEST_NAMES=main.test_title_field_caret_pixels
           done
 
@@ -148,6 +150,13 @@ jobs:
           SDL_VIDEODRIVER: dummy
           SDL_AUDIODRIVER: dummy
         run: python3 examples/multiline-text/tests/e2e_multiline_text.py
+
+      - name: Run the bullet text acceptance test
+        env:
+          SDL_AUDIODRIVER: dummy
+        run: |
+          SDL_VIDEODRIVER=dummy python3 examples/bullet-text/tests/e2e_bullet_text.py
+          SDL_VIDEODRIVER=offscreen python3 examples/bullet-text/tests/e2e_bullet_text.py
 
       - name: Run the chrome focus acceptance test
         env:

@@ -45,20 +45,28 @@ Edit_Error :: enum {
 // committed, and the session (including any prior preedit) is
 // exactly as it was before the call.
 Text_Edit :: struct {
-	text:    string,
-	caret:   int, // proposed caret, on a grapheme boundary in text
-	changed: bool,
-	err:     Edit_Error,
+	text:       string,
+	caret:      int, // proposed caret, on a grapheme boundary in text
+	changed:    bool,
+	err:        Edit_Error,
+	anchor:     int,  // optional directional selection anchor when has_anchor is true
+	has_anchor: bool, // when false, apply_edit collapses anchor to caret
 }
 
 // apply_edit accepts a proposed edit after the app has committed
-// it: the caret and selection move to the edit's caret, clamped
-// to a grapheme boundary of the latest committed text. Until
-// this is called (or the session is re-synced), a rejected edit
-// leaves the prior caret and selection untouched.
+// it: the caret (and directional selection anchor when has_anchor
+// is true; otherwise collapsed to caret) moves to the edit's
+// endpoints, clamped to grapheme boundaries of the latest
+// committed text. Until this is called (or the session is
+// re-synced), a rejected edit leaves the prior caret and
+// selection untouched.
 apply_edit :: proc(session: ^Text_Session, edit: Text_Edit, committed: string) {
 	session.caret = clamp_grapheme_boundary(committed, edit.caret)
-	session.anchor = session.caret
+	if edit.has_anchor {
+		session.anchor = clamp_grapheme_boundary(committed, edit.anchor)
+	} else {
+		session.anchor = session.caret
+	}
 }
 
 edit_destroy :: proc(session: ^Text_Session, edit: ^Text_Edit) {

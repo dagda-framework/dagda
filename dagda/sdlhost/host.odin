@@ -205,6 +205,25 @@ App :: struct {
 	// until run returns, and refresh entries only from the host-thread builder.
 	// Object ID 0 is a valid ID.
 	multiline_text_targets: []dagda.Object_Id,
+	// Optional list of multiline editable element IDs that opt into Tab and
+	// Shift+Tab editing instead of keyboard focus traversal. Listing an ID here
+	// alone does not enable editing or multiline mode: the ID must also be an
+	// eligible multiline target (text_edit.enabled, editable_text_targets or
+	// text_edit.target_id, and multiline_text_targets). Single-line fields and
+	// unlisted fields keep default Tab/Shift+Tab focus traversal. Active IME
+	// composition retains precedence over Tab/Shift+Tab.
+	// Borrowed under the same slice-borrowing contract as edits,
+	// editable_text_targets, and multiline_text_targets: pass the slice once,
+	// keep its backing array valid until run returns, and refresh entries only
+	// from the host-thread builder. Object ID 0 is a valid ID.
+	tab_text_targets: []dagda.Object_Id,
+	// Optional pre-commit hook invoked on the host thread before on_commit for
+	// user-driven text edits. Receives the edit's field ID, source (Typing,
+	// IME_Commit, Return, Tab, Shift_Tab, Paste, Cut, Backspace, Delete),
+	// replaced byte range, directional selection, inserted text, and proposed
+	// replacement text/caret, and returns whether to accept, refuse, or replace
+	// the edit with new text and a new caret or directional selection.
+	on_text_before_commit: Text_Before_Commit_Handler,
 	// Called on the host thread with the visual field ID (which may be zero).
 	// true marks the first active preedit. Updates keep the same start. false
 	// closes it on cancellation, focus loss, field removal, or shutdown.
@@ -1710,7 +1729,21 @@ host_dispatch_key_event :: proc(h: ^Host, ev: ^sdl.Event) -> (needs_rebuild: boo
 		return
 	}
 
-	tres := text_edit_handle_event(&h.text_edit, h.ime_window, &h.font, h.frame, h.app.text_edit, h.app.user_data, ev, h.app.editable_text_targets, h.clipboard, h.app.multiline_text_targets, h.app.on_text_redo)
+	tres := text_edit_handle_event(
+		&h.text_edit,
+		h.ime_window,
+		&h.font,
+		h.frame,
+		h.app.text_edit,
+		h.app.user_data,
+		ev,
+		h.app.editable_text_targets,
+		h.clipboard,
+		h.app.multiline_text_targets,
+		h.app.on_text_redo,
+		h.app.tab_text_targets,
+		h.app.on_text_before_commit,
+	)
 	if tres.needs_redraw {
 		h.needs_redraw = true
 	}
@@ -1809,7 +1842,21 @@ host_dispatch_text_event :: proc(h: ^Host, ev: ^sdl.Event) -> bool {
 	if menu_is_open(&h.menu) && !menu_is_composing(h) {
 		return true
 	}
-	tres := text_edit_handle_event(&h.text_edit, h.ime_window, &h.font, h.frame, h.app.text_edit, h.app.user_data, ev, h.app.editable_text_targets, h.clipboard, h.app.multiline_text_targets)
+	tres := text_edit_handle_event(
+		&h.text_edit,
+		h.ime_window,
+		&h.font,
+		h.frame,
+		h.app.text_edit,
+		h.app.user_data,
+		ev,
+		h.app.editable_text_targets,
+		h.clipboard,
+		h.app.multiline_text_targets,
+		nil,
+		h.app.tab_text_targets,
+		h.app.on_text_before_commit,
+	)
 	host_report_composition(h, host_active_composition(h))
 	if tres.needs_redraw {
 		h.needs_redraw = true
