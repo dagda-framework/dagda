@@ -3,6 +3,7 @@ package sdlhost
 import "core:sync"
 import "core:testing"
 import "dagda:dagda"
+import "dagda:dagda/driver"
 import sdl "vendor:sdl3"
 
 // Canvas sheet color painted by host_draw for the fitted canvas.
@@ -18,6 +19,23 @@ Hidden_Test_App :: struct {
 	view_it:  [1]Menu_Item,
 	menus:    [2]Menu,
 	hidden:   bool,
+	// Activations seen by the app, with the origin the host reported.
+	exit_calls:  int,
+	exit_origin: Action_Origin,
+}
+
+// hidden_test_handle is the app's command handler: Exit Present (102) shows
+// the menu bar again and asks for a rebuild.
+@(private = "file")
+hidden_test_handle :: proc(user_data: rawptr, id: dagda.Object_Id, action: dagda.Action) -> bool {
+	app := (^Hidden_Test_App)(user_data)
+	if id == 102 && action == .Activate {
+		app.exit_calls += 1
+		app.exit_origin = current_action_origin()
+		app.hidden = false
+		return true
+	}
+	return false
 }
 
 @(private = "file")
@@ -50,6 +68,7 @@ hidden_test_setup :: proc(t: ^testing.T, state: ^Hidden_Test_App, viewport: dagd
 		height                = i32(viewport.height),
 		user_data             = state,
 		canvas                = hidden_test_canvas,
+		handle                = hidden_test_handle,
 		text_edit             = {enabled = true},
 		editable_text_targets = state.editable[:],
 		menus                 = state.menus[:],
@@ -191,10 +210,31 @@ test_menus_hidden_two_scales :: proc(t: ^testing.T) {
 		testing.expect(t, .Activate in exit_item.actions, "enabled items must stay invokable while hidden")
 		testing.expect(t, .Activate not_in locked.actions)
 
-		// 6. Showing the bar again restores paint, F10 and driver titles.
-		state.hidden = false
+		// 6. An agent ends Present by invoking the hidden Exit Present item
+		//    through driver dispatch, the way the socket server does: dispatch
+		//    with .Driver origin, then rebuild because it applied. The rebuild
+		//    shows the bar and restores the titles without touching focus.
+		// The step 4 click landed on empty canvas, which blurs the title as
+		// usual; put the caret back at ab|cd so the invoke's effect on focus
+		// and the caret is measured from a known state.
+		testing.expect(t, text_edit_focus_id(&h.text_edit, nil, &h.font, h.frame, h.app.text_edit, 10, h.app.editable_text_targets))
+		h.text_edit.session.anchor = 2
+		h.text_edit.session.caret = 2
+		driver_action := Action_Dispatch{handler = h.app.handle, user_data = h.app.user_data, origin = .Driver}
+		reply, applied := driver.dispatch(host_driver_frame(&h)^, action_dispatch_trampoline, &driver_action, `{"op":"invoke","id":102,"action":"activate"}`)
+		defer delete(reply)
+		testing.expect(t, applied, "invoking a hidden item must apply")
+		testing.expect_value(t, reply, `{"ok":true,"id":102,"action":"activate"}`)
+		testing.expect_value(t, state.exit_calls, 1)
+		testing.expect_value(t, state.exit_origin, Action_Origin.Driver)
+		testing.expect(t, !state.hidden, "the app's handler must have shown the bar")
+		testing.expect_value(t, hidden_test_titles(&h), 0)
 		testing.expect(t, host_rebuild_frame(&h))
 		testing.expect_value(t, hidden_test_titles(&h), 2)
+		testing.expect(t, !menu_is_open(&h.menu), "a driver activation must not open a menu")
+		testing.expect(t, h.text_edit.focused && h.text_edit.active_id == 10, "a driver activation must not move focus")
+		testing.expect_value(t, h.text_edit.session.caret, 2)
+		testing.expect_value(t, h.text_edit.session.anchor, 2)
 		host_draw(&h)
 		testing.expect(t, sdl.FlushRenderer(renderer))
 		testing.expect_value(t, hidden_test_px(surface, bar_probe.x, bar_probe.y, scale), [3]u8{MENU_BAR_BG.r, MENU_BAR_BG.g, MENU_BAR_BG.b})
