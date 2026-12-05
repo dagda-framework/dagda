@@ -858,3 +858,177 @@ test_server_stop_and_reuse_same_instance :: proc(t: ^testing.T) {
 	testing.expect(t, len(srv.clients) == 0 && cap(srv.clients) == 0 && raw_data(srv.clients) == nil)
 	testing.expect(t, !os.exists(sock_path), "endpoint must be cleaned up after second server_stop")
 }
+
+@(private = "file")
+Scripted_Send_Mode :: enum {
+	Partial_Then_Again,
+	Partial_Then_Terminal_Error,
+}
+
+@(private = "file", thread_local)
+scripted_send_mode: Scripted_Send_Mode
+
+@(private = "file", thread_local)
+scripted_send_calls: int
+
+@(private = "file")
+scripted_test_send :: proc(fd: Socket_Handle, data: rawptr, length: int) -> (int, Socket_Error) {
+	step := scripted_send_calls
+	scripted_send_calls += 1
+	switch scripted_send_mode {
+	case .Partial_Then_Again:
+		switch step {
+		case 0:
+			return socket_send(fd, data, min(length, 7))
+		case 1:
+			return 0, .Again
+		case 2:
+			return socket_send(fd, data, min(length, 9))
+		case 3:
+			return 0, .Again
+		case:
+			return socket_send(fd, data, length)
+		}
+	case .Partial_Then_Terminal_Error:
+		switch step {
+		case 0:
+			return socket_send(fd, data, min(length, 5))
+		case:
+			return 0, .Other
+		}
+	}
+	return 0, .Other
+}
+
+@(test)
+test_server_preserves_pending_reply_on_again_and_drops_on_terminal_error :: proc(t: ^testing.T) {
+	Host_State :: struct {
+		counter: Test_Counter,
+		frame:   dagda.Frame,
+	}
+	hs: Host_State
+	ok: bool
+	hs.frame, ok = dagda.resolve(test_counter_view(&hs.counter), {width = 360, height = 180})
+	testing.expect(t, ok)
+	defer dagda.frame_destroy(&hs.frame)
+
+	rebuild :: proc(ctx: rawptr) -> bool {
+		s := (^Host_State)(ctx)
+		dagda.frame_destroy(&s.frame)
+		frame, resolved := dagda.resolve(test_counter_view(&s.counter), {width = 360, height = 180})
+		if !resolved {
+			return false
+		}
+		s.frame = frame
+		return true
+	}
+
+	sock_dir := fmt.tprintf("/tmp/dagda-drv-again-%d", os.get_pid())
+	_ = os.make_directory(sock_dir)
+	defer _ = os.remove(sock_dir)
+	sock_path := fmt.tprintf("%s/app.sock", sock_dir)
+
+	srv: Server
+	if !testing.expect(t, server_start(&srv, sock_path)) {
+		return
+	}
+	defer server_stop(&srv)
+
+	defer {
+		server_send_override = nil
+		scripted_send_calls = 0
+	}
+
+	// 1. Partial write followed by .Again must keep the connection and unsent
+	//    bytes and resume on later writable polls until the full reply arrives.
+	expected_reply :: `{"ok":true,"id":2,"action":"activate"}`
+	expected_wire_len :: len(expected_reply) + 1 // newline-framed
+
+	fd1, conn1_ok := connect_unix(sock_path)
+	if !testing.expect(t, conn1_ok) {
+		return
+	}
+	defer close_socket(fd1)
+
+	testing.expect(t, write_all(fd1, "{\"op\":\"invoke\",\"id\":2,\"action\":\"activate\"}\n"))
+
+	scripted_send_mode = .Partial_Then_Again
+	scripted_send_calls = 0
+	server_send_override = scripted_test_send
+
+	// Poll 1: accepts, reads request, runs action once, writes 7 bytes, hits .Again.
+	applied1, failed1 := server_poll(&srv, &hs.frame, test_counter_handle, &hs.counter, &hs, rebuild)
+	testing.expect_value(t, applied1, true)
+	testing.expect_value(t, failed1, false)
+	testing.expect_value(t, hs.counter.count, 1)
+	testing.expect_value(t, scripted_send_calls, 2)
+	if !testing.expect_value(t, len(srv.clients), 1) {
+		return
+	}
+	testing.expect_value(t, len(srv.clients[0].out_buf), expected_wire_len - 7)
+	testing.expect_value(t, srv.clients[0].out_sent, 0)
+
+	// Poll 2 (writable): writes 9 more bytes, hits .Again a second time.
+	applied2, failed2 := server_poll(&srv, &hs.frame, test_counter_handle, &hs.counter, &hs, rebuild)
+	testing.expect_value(t, applied2, false)
+	testing.expect_value(t, failed2, false)
+	testing.expect_value(t, hs.counter.count, 1)
+	testing.expect_value(t, scripted_send_calls, 4)
+	if !testing.expect_value(t, len(srv.clients), 1) {
+		return
+	}
+	testing.expect_value(t, len(srv.clients[0].out_buf), expected_wire_len - 16)
+	testing.expect_value(t, srv.clients[0].out_sent, 0)
+
+	// Poll 3 (writable): flushes the remaining bytes including the trailing '\n'.
+	applied3, failed3 := server_poll(&srv, &hs.frame, test_counter_handle, &hs.counter, &hs, rebuild)
+	testing.expect_value(t, applied3, false)
+	testing.expect_value(t, failed3, false)
+	testing.expect_value(t, hs.counter.count, 1)
+	testing.expect_value(t, scripted_send_calls, 5)
+	if !testing.expect_value(t, len(srv.clients), 1) {
+		return
+	}
+	testing.expect_value(t, len(srv.clients[0].out_buf), 0)
+
+	r1 := Line_Reader{fd = fd1}
+	rep1, ok1 := read_line(&r1)
+	defer delete(rep1)
+	testing.expect(t, ok1)
+	testing.expect_value(t, rep1, expected_reply)
+	testing.expect_value(t, r1.start, r1.end) // no trailing garbage bytes
+
+	// The same connection stays usable and reflects exactly one action execution.
+	server_send_override = nil
+	testing.expect(t, write_all(fd1, "{\"op\":\"inspect\",\"role\":\"counter.value\"}\n"))
+	applied4, failed4 := server_poll(&srv, &hs.frame, test_counter_handle, &hs.counter, &hs, rebuild)
+	testing.expect_value(t, applied4, false)
+	testing.expect_value(t, failed4, false)
+	rep2, ok2 := read_line(&r1)
+	defer delete(rep2)
+	testing.expect(t, ok2)
+	testing.expect_value(t, rep2, `{"ok":true,"elements":[{"id":1,"role":"counter.value","kind":"label","text":"1","bounds":{"x":16,"y":16,"width":328,"height":40},"actions":[]}]}`)
+	testing.expect_value(t, hs.counter.count, 1)
+
+	// 2. A genuine terminal send error (.Other) still drops the connection.
+	fd2, conn2_ok := connect_unix(sock_path)
+	if !testing.expect(t, conn2_ok) {
+		return
+	}
+	defer close_socket(fd2)
+
+	testing.expect(t, write_all(fd2, "{\"op\":\"inspect\",\"role\":\"counter.value\"}\n"))
+	scripted_send_mode = .Partial_Then_Terminal_Error
+	scripted_send_calls = 0
+	server_send_override = scripted_test_send
+
+	_, failed5 := server_poll(&srv, &hs.frame, test_counter_handle, &hs.counter, &hs, rebuild)
+	testing.expect_value(t, failed5, false)
+	testing.expect_value(t, scripted_send_calls, 2)
+	testing.expect_value(t, len(srv.clients), 1) // fd2 dropped; only fd1 remains
+
+	r2 := Line_Reader{fd = fd2}
+	rep3, ok3 := read_line(&r2)
+	defer delete(rep3)
+	testing.expect_value(t, ok3, false) // server closed fd2 after terminal send error
+}
