@@ -252,6 +252,22 @@ App :: struct {
 	// .Local or .Driver origin.
 	menus:          []Menu,
 	context_menus:  []Context_Menu,
+	// Optional app-owned flag that hides the menu bar, for example while a
+	// presentation takes the whole window. Borrowed like the slices above: the
+	// pointed-to bool stays valid until run returns and is written only from
+	// the host-thread builder (or another host-thread callback that requests a
+	// rebuild). nil, or false, shows the bar whenever menus is non-empty.
+	//
+	// While hidden: the bar is not painted or hit-tested (the host never
+	// reserves layout space for it, so the app decides whether its own layout
+	// uses those 32 points); F10 and Alt+<letter> do not open menus and are
+	// not consumed by the menu bar; a menu-bar popup that was open closes
+	// on the rebuild that hides the bar, without moving keyboard focus or
+	// ending the focused text session; and menu.title entries are absent from
+	// driver inspect. Menu items stay discoverable with zero bounds and stay
+	// invokable by drivers, App.menu_shortcuts keep working, and context menus
+	// are unaffected.
+	menus_hidden:   ^bool,
 	// Optional opt-in standard keyboard shortcuts (Print, Save, Find) bound to
 	// app-owned menu-bar item IDs in menus. Borrowed under the same
 	// slice-borrowing and host-thread refresh rules as menus and context_menus:
