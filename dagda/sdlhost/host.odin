@@ -303,6 +303,21 @@ App :: struct {
 	// A focused editable field routes redo here exclusively, including when
 	// the hook is nil or declines. Active composition retains key precedence.
 	on_text_redo: proc(user_data: rawptr, id: dagda.Object_Id) -> bool,
+	// Optional close guard, called on the host thread when the person asks
+	// to close the window: its close button, or a platform quit such as
+	// Command+Q (SDL_EVENT_QUIT). Return true to close now. Return false to
+	// keep the window open, for example to ask about unsaved changes; the
+	// host then rebuilds once so the builder can show that prompt, and the
+	// window stays live with focus, the text session and any composition
+	// untouched. Finish a deferred close with request_close(handle), from
+	// any thread; that closes without calling this hook again.
+	//
+	// With this hook set, the host turns off SDL's quit-on-last-window-close
+	// for its run, so one click on the close button asks once instead of
+	// arriving again as SDL_EVENT_QUIT. A termination signal, the control
+	// channel's quit line, and a failed rebuild still end the run without
+	// asking. nil keeps today's behavior: every close request closes.
+	on_close_request: proc(user_data: rawptr) -> bool,
 }
 
 Run_Options :: struct {
@@ -1398,6 +1413,19 @@ poll_control_stdin :: proc(
 			_ = os.flush(os.stdout)
 			running^ = false
 			break
+		} else if line == "close" {
+			// Acts as the person pressing the window's close button:
+			// queued as WINDOW_CLOSE_REQUESTED, so App.on_close_request
+			// decides. Unlike quit, it may leave the window open.
+			ev: sdl.Event
+			ev.type = .WINDOW_CLOSE_REQUESTED
+			ev.window.windowID = h.window != nil ? sdl.GetWindowID(h.window) : 0
+			if sdl.PushEvent(&ev) {
+				fmt.println("CONTROL_OK close")
+			} else {
+				fmt.println("CONTROL_ERR close failed")
+			}
+			_ = os.flush(os.stdout)
 		}
 	}
 }
@@ -1831,6 +1859,15 @@ host_dispatch_mouse_event :: proc(h: ^Host, ev: ^sdl.Event) -> bool {
 	return true
 }
 
+// host_close_allowed asks App.on_close_request, when set, whether a
+// person's close request (close button or platform quit) may end the run.
+host_close_allowed :: proc(h: ^Host) -> bool {
+	if h.app.on_close_request == nil {
+		return true
+	}
+	return h.app.on_close_request(h.app.user_data)
+}
+
 run :: proc(app: App, opts: Run_Options = {}) -> int {
 	signal_reset()
 	signals_installed := platform_install_signals()
@@ -1849,6 +1886,15 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 			// Dagda renders the preedit. Windows owns the candidate list.
 			sdl.SetHintWithPriority(sdl.HINT_IME_IMPLEMENTED_UI, "composition", .DEFAULT)
 		}
+	}
+	if app.on_close_request != nil {
+		// The close button must reach the app once, as
+		// WINDOW_CLOSE_REQUESTED, not again as a QUIT that SDL adds
+		// for the last window. Restored when this run ends.
+		_ = sdl.SetHintWithPriority(sdl.HINT_QUIT_ON_LAST_WINDOW_CLOSE, "0", .OVERRIDE)
+	}
+	defer if app.on_close_request != nil {
+		_ = sdl.ResetHint(sdl.HINT_QUIT_ON_LAST_WINDOW_CLOSE)
 	}
 	if !sdl.Init({.VIDEO}) {
 		fmt.eprintf("SDL_Init failed: %s\n", sdl.GetError())
@@ -1930,7 +1976,11 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 		if sdl.WaitEventTimeout(&ev, wait_ms) {
 			for {
 				if u32(ev.type) == h.rebuild.event_type && ev.user.data1 == rawptr(uintptr(h.rebuild.id)) {
-					rebuild_consume_pending(h.rebuild)
+					if rebuild_consume_pending(h.rebuild) {
+						// request_close: the app already decided.
+						running = false
+						break
+					}
 					if !host_rebuild_frame(&h) {
 						exit_code = 1
 						running = false
@@ -1944,7 +1994,14 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 				}
 				#partial switch ev.type {
 				case .QUIT, .WINDOW_CLOSE_REQUESTED:
-					running = false
+					if host_close_allowed(&h) {
+						running = false
+					} else if !host_rebuild_frame(&h) {
+						exit_code = 1
+						running = false
+					} else {
+						_ = host_present(&h)
+					}
 				case .WINDOW_EXPOSED, .WINDOW_RESIZED, .WINDOW_PIXEL_SIZE_CHANGED:
 					if !host_rebuild_frame(&h) {
 						exit_code = 1
