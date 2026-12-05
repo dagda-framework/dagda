@@ -213,6 +213,14 @@ jobs:
           python3 examples/label-style/tests/e2e_label_style.py
           SDL_VIDEODRIVER=offscreen python3 examples/label-style/tests/e2e_label_style.py
 
+      - name: Run the editing focus restore acceptance test
+        env:
+          SDL_VIDEODRIVER: dummy
+          SDL_AUDIODRIVER: dummy
+        run: |
+          python3 examples/focus-restore/tests/e2e_focus_restore.py
+          SDL_VIDEODRIVER=offscreen python3 examples/focus-restore/tests/e2e_focus_restore.py
+
   macos-arm64-checks:
     name: macOS ARM64 counter
     runs-on: macos-15
