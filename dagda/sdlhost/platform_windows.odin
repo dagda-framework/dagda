@@ -13,11 +13,15 @@ on_console_ctrl :: proc "system" (ctrl_type: win.DWORD) -> win.BOOL {
 	return false
 }
 
-platform_install_signals :: proc() -> bool {
+// The Windows console-handler lifetime is unchanged: the
+// state is simply whether Dagda's handler was installed.
+Signal_Install_State :: bool
+
+platform_install_signals :: proc() -> Signal_Install_State {
 	return bool(win.SetConsoleCtrlHandler(on_console_ctrl, true))
 }
 
-platform_uninstall_signals :: proc(installed: bool) {
+platform_uninstall_signals :: proc(installed: Signal_Install_State) {
 	if installed {
 		_ = win.SetConsoleCtrlHandler(on_console_ctrl, false)
 	}
