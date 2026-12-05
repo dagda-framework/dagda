@@ -439,8 +439,8 @@ Host :: struct {
 	driver_frame:  dagda.Frame,
 	viewport:                  dagda.Size,
 	fullscreen:                bool,
-	fullscreen_pending:        bool,
-	fullscreen_pending_target: bool,
+	has_fullscreen_request:    bool,
+	last_fullscreen_request:   bool,
 	fullscreen_ops:            Fullscreen_Ops,
 	has_hovered:   bool,
 	hovered_id:    dagda.Object_Id,
@@ -2037,17 +2037,13 @@ host_window_size_changed :: proc(h: ^Host) -> bool {
 
 // host_sync_fullscreen_state updates h.fullscreen when the window's observed
 // fullscreen state changes and notifies App.on_fullscreen once per actual
-// transition. When the new observed state reaches the pending target, the
-// pending transition is cleared.
+// transition.
 @(private = "package")
 host_sync_fullscreen_state :: proc(h: ^Host, actual: bool) -> (changed: bool, needs_rebuild: bool) {
 	if actual == h.fullscreen {
 		return false, false
 	}
 	h.fullscreen = actual
-	if h.fullscreen_pending && actual == h.fullscreen_pending_target {
-		h.fullscreen_pending = false
-	}
 	if h.app.on_fullscreen != nil {
 		needs_rebuild = h.app.on_fullscreen(h.app.user_data, actual)
 	}
@@ -2056,19 +2052,18 @@ host_sync_fullscreen_state :: proc(h: ^Host, actual: bool) -> (changed: bool, ne
 
 // host_apply_fullscreen_request issues one borderless desktop fullscreen
 // request to SDL when the target differs from the window's observed state OR
-// when a previous transition is still pending (so rapid reversals such as
-// Present -> Escape or Escape -> Present before desktop confirmation are never
-// dropped and the last request wins). Ordinary rebuilds do not call this
-// procedure. App.on_fullscreen runs only when the actual window state changes.
+// when the app reverses its last accepted request. An SDL observation has
+// no request ID and can belong to an earlier transition. Keep the last
+// requested target across observations so an old event cannot mask a reversal.
+// Ordinary frame rebuilds never call this procedure.
 @(private = "package")
 host_apply_fullscreen_request :: proc(h: ^Host, target: bool) -> (needs_rebuild: bool) {
 	_, pre_rebuild := host_sync_fullscreen_state(h, host_window_is_fullscreen(h))
 	needs_rebuild = pre_rebuild
-	if !h.fullscreen_pending && h.fullscreen == target {
+	reversing := h.has_fullscreen_request && h.last_fullscreen_request != target
+	if h.fullscreen == target && !reversing {
 		return needs_rebuild
 	}
-	was_pending := h.fullscreen_pending
-	prev_target := h.fullscreen_pending_target
 	ok := false
 	if h.fullscreen_ops.set != nil {
 		ok = h.fullscreen_ops.set(h.window, target)
@@ -2076,15 +2071,9 @@ host_apply_fullscreen_request :: proc(h: ^Host, target: bool) -> (needs_rebuild:
 		ok = sdl.SetWindowFullscreen(h.window, target)
 	}
 	if ok {
-		actual := host_window_is_fullscreen(h)
-		_, post_rebuild := host_sync_fullscreen_state(h, actual)
-		reversing := was_pending && prev_target != target
-		if actual == target && !reversing {
-			h.fullscreen_pending = false
-		} else {
-			h.fullscreen_pending = true
-			h.fullscreen_pending_target = target
-		}
+		h.has_fullscreen_request = true
+		h.last_fullscreen_request = target
+		_, post_rebuild := host_sync_fullscreen_state(h, host_window_is_fullscreen(h))
 		if post_rebuild || host_window_size_changed(h) {
 			needs_rebuild = true
 		}
@@ -2100,17 +2089,11 @@ host_handle_window_event :: proc(h: ^Host, ev: ^sdl.Event) -> bool {
 	#partial switch ev.type {
 	case .WINDOW_ENTER_FULLSCREEN:
 		changed, cb_rebuild := host_sync_fullscreen_state(h, true)
-		if h.fullscreen_pending && h.fullscreen_pending_target {
-			h.fullscreen_pending = false
-		}
 		if changed || cb_rebuild || host_window_size_changed(h) {
 			return host_rebuild_frame(h)
 		}
 	case .WINDOW_LEAVE_FULLSCREEN:
 		changed, cb_rebuild := host_sync_fullscreen_state(h, false)
-		if h.fullscreen_pending && !h.fullscreen_pending_target {
-			h.fullscreen_pending = false
-		}
 		if changed || cb_rebuild || host_window_size_changed(h) {
 			return host_rebuild_frame(h)
 		}

@@ -152,8 +152,9 @@ request_close :: proc(handle: Rebuild_Handle) -> Rebuild_Result {
 // Observe the actual window state through App.on_fullscreen.
 //
 // Ordinary rebuilds while a transition is pending or active never
-// re-issue the request; requesting the window's already-observed state
-// is a no-op. Shares the window's single queued wake with
+// re-issue the request. An explicit reversal is forwarded even when the
+// observed window state already matches, since desktop events can lag.
+// Shares the window's single queued wake with
 // request_rebuild and request_close; back-to-back calls before the host
 // wakes coalesce to the latest requested target.
 request_fullscreen :: proc(handle: Rebuild_Handle, fullscreen: bool) -> Rebuild_Result {

@@ -444,7 +444,6 @@ test_fullscreen_rapid_reversals_last_request_wins :: proc(t: ^testing.T) {
 		enter_ev.type = .WINDOW_ENTER_FULLSCREEN
 		testing.expect(t, host_handle_window_event(&h, &enter_ev))
 		testing.expect_value(t, h.fullscreen, true)
-		testing.expect(t, h.fullscreen_pending)
 
 		// User hits Present again before the in-flight leave arrives: must forward enter (true).
 		testing.expect(t, !host_apply_fullscreen_request(&h, true))
@@ -463,9 +462,38 @@ test_fullscreen_rapid_reversals_last_request_wins :: proc(t: ^testing.T) {
 		mock_fs.actual = true
 		testing.expect(t, host_handle_window_event(&h, &enter_ev))
 		testing.expect_value(t, h.fullscreen, true)
-		testing.expect(t, !h.fullscreen_pending)
 		testing.expect_value(t, mock_fs.set_calls, 3)
 	}
+}
+
+// The first enter event can arrive after three requests have reached SDL.
+// Its matching state does not acknowledge the newest enter request.
+@(test)
+test_fullscreen_escape_after_delayed_enter_and_leave :: proc(t: ^testing.T) {
+	state: FS_App_State
+	h := fs_setup_mock_host(t, &state, accept_set = true, sync_apply = false)
+	defer {
+		dagda.frame_destroy(&h.driver_frame)
+		dagda.frame_destroy(&h.frame)
+		delete(state.observed)
+	}
+
+	for target in ([?]bool{true, false, true}) {
+		_ = host_apply_fullscreen_request(&h, target)
+	}
+	// The compositor reports only the first enter and leave so far.
+	for actual in ([?]bool{true, false}) {
+		mock_fs.actual = actual
+		ev: sdl.Event
+		ev.type = actual ? .WINDOW_ENTER_FULLSCREEN : .WINDOW_LEAVE_FULLSCREEN
+		testing.expect(t, host_handle_window_event(&h, &ev))
+	}
+	// The editor is windowed, but the outstanding third request was enter.
+	_ = host_apply_fullscreen_request(&h, false)
+	testing.expect_value(t, mock_fs.set_calls, 4)
+	testing.expect_value(t, mock_fs.last_target, false)
+	testing.expect(t, host_rebuild_frame(&h))
+	testing.expect_value(t, mock_fs.set_calls, 4)
 }
 
 // Declined requests (either SDL returns false or the compositor silently
