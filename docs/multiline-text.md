@@ -1,5 +1,7 @@
 # Editable multiline text
 
+Editable single-line and multiline fields automatically show the system text cursor. It stays visible throughout a selection drag. The SDL host rechecks the last pointer position when the frame or menus change. The control command `window-info` reports the resolved `cursor` on headless backends as well.
+
 A single-line field refuses line breaks. A field listed in
 `sdlhost.App.multiline_text_targets` accepts hard line breaks
 instead, while everything else about editing stays the same:

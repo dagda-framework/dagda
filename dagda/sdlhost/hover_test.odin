@@ -66,17 +66,33 @@ box_test_mouse :: proc(h: ^Host, kind: sdl.EventType, p: dagda.Point) -> bool {
 }
 
 @(test)
-test_box_hover_coalescing_and_leave :: proc(t: ^testing.T) {
+test_editable_cursor_changes_only_on_transition :: proc(t: ^testing.T) {
 	s: Box_Input_Test
 	h, ok := box_test_host(t, &s)
 	if !ok { return }
 	defer box_test_destroy(&h, &s)
 
-	// Without opt-in the same motion uses only legacy hit-test/painting.
-	testing.expect(t, box_test_mouse(&h, .MOUSE_MOTION, {50, 50}))
-	testing.expect(t, !h.hover.pending)
-	hover_flush(&h)
-	testing.expect_value(t, h.hover.shape, Pointer_Shape.Auto)
+	// No callbacks or edge zones. Flush each motion separately so coalescing
+	// cannot hide redundant cursor changes across frames.
+	changes := 0
+	for x in 50 ..< 80 {
+		testing.expect(t, box_test_mouse(&h, .MOUSE_MOTION, {f32(x), 52}))
+		if hover_flush(&h) { changes += 1 }
+	}
+	testing.expect_value(t, changes, 1)
+	testing.expect_value(t, h.hover.shape, Pointer_Shape.Text)
+	testing.expect(t, box_test_mouse(&h, .MOUSE_MOTION, {10, 10}))
+	testing.expect(t, hover_flush(&h))
+	testing.expect_value(t, h.hover.shape, Pointer_Shape.Default)
+
+}
+
+@(test)
+test_box_hover_coalescing_and_leave :: proc(t: ^testing.T) {
+	s: Box_Input_Test
+	h, ok := box_test_host(t, &s)
+	if !ok { return }
+	defer box_test_destroy(&h, &s)
 
 	h.app.on_hover = box_test_hover
 	for x in 50 ..< 80 {

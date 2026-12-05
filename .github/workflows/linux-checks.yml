@@ -100,6 +100,13 @@ jobs:
           SDL_VIDEODRIVER=dummy python3 examples/box-edit/tests/e2e_box_edit.py
           SDL_VIDEODRIVER=offscreen python3 examples/box-edit/tests/e2e_box_edit.py
 
+      - name: Check automatic text cursors
+        env:
+          SDL_AUDIODRIVER: dummy
+        run: |
+          SDL_VIDEODRIVER=dummy python3 dagda/sdlhost/tests/editable_cursor_test.py
+          SDL_VIDEODRIVER=offscreen python3 dagda/sdlhost/tests/editable_cursor_test.py
+
       - name: Run the native counter acceptance test
         env:
           SDL_VIDEODRIVER: dummy

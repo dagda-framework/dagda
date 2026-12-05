@@ -40,16 +40,18 @@ edge_handle_bounds :: proc(r: dagda.Rect, handle_size: f32, edge: Edge_Region) -
 @(private = "package")
 Hover_State :: struct {
 	point: dagda.Point, // last window point; map against the current frame at delivery
-	pending, left: bool,
+	has_point, pending, left: bool,
 	outside, refresh_cursor: bool,
 	shape: Pointer_Shape,
 	saved_cursor: ^sdl.Cursor,
 	has_saved_cursor: bool,
 	cursors: [Pointer_Shape]^sdl.Cursor,
+	attempted: bit_set[Pointer_Shape], // unsupported backends can return nil
 }
 
-hover_enabled :: proc(h: ^Host) -> bool {
-	return h.app.on_hover != nil || h.app.pointer_shape != nil || len(h.app.edge_zones) != 0
+// Window menus own the whole painted bar, including gaps between titles.
+hover_over_menu :: proc(h: ^Host, p: dagda.Point) -> bool {
+	return menu_is_open(&h.menu) || (menu_bar_visible(h) && dagda.contains({0, 0, h.viewport.width, MENU_BAR_HEIGHT}, p))
 }
 
 hover_target :: proc(h: ^Host, p: dagda.Point) -> (ev: Hover_Event, has_zone: bool) {
@@ -84,7 +86,7 @@ hover_target :: proc(h: ^Host, p: dagda.Point) -> (ev: Hover_Event, has_zone: bo
 	return
 }
 
-hover_apply :: proc(h: ^Host, ev: Hover_Event) {
+hover_shape :: proc(h: ^Host, ev: Hover_Event) -> Pointer_Shape {
 	shape: Pointer_Shape
 	if h.app.pointer_shape != nil {
 		shape = h.app.pointer_shape(h.app.user_data, ev)
@@ -95,30 +97,32 @@ hover_apply :: proc(h: ^Host, ev: Hover_Event) {
 			shape = .Text
 		}
 	}
-	hover_set_cursor(h, shape)
+	return shape
 }
 
-hover_set_cursor :: proc(h: ^Host, shape: Pointer_Shape) {
-	if h.hover.shape == shape { return }
+// True means a different shape was selected, including on backends that
+// cannot display system cursors. Only a transition touches SDL.
+hover_set_cursor :: proc(h: ^Host, shape: Pointer_Shape) -> bool {
+	if h.hover.shape == shape { return false }
 	h.hover.shape = shape
-	if h.window == nil { return }
+	if h.window == nil { return true }
 	if !h.hover.has_saved_cursor {
 		h.hover.saved_cursor = sdl.GetCursor()
 		h.hover.has_saved_cursor = true
 	}
-	cursor := sdl.GetDefaultCursor()
-	if shape != .Default {
-		if h.hover.cursors[shape] == nil {
-			system := [Pointer_Shape]sdl.SystemCursor{
-				.Auto=.DEFAULT, .Default=.DEFAULT, .Text=.TEXT, .Move=.MOVE,
-				.Resize_NS=.NS_RESIZE, .Resize_EW=.EW_RESIZE,
-				.Resize_NW_SE=.NWSE_RESIZE, .Resize_NE_SW=.NESW_RESIZE,
-			}
-			h.hover.cursors[shape] = sdl.CreateSystemCursor(system[shape])
+	if shape not_in h.hover.attempted {
+		system := [Pointer_Shape]sdl.SystemCursor{
+			.Auto=.DEFAULT, .Default=.DEFAULT, .Text=.TEXT, .Move=.MOVE,
+			.Resize_NS=.NS_RESIZE, .Resize_EW=.EW_RESIZE,
+			.Resize_NW_SE=.NWSE_RESIZE, .Resize_NE_SW=.NESW_RESIZE,
 		}
-		cursor = h.hover.cursors[shape]
+		h.hover.cursors[shape] = sdl.CreateSystemCursor(system[shape])
+		h.hover.attempted += {shape}
 	}
+	cursor := h.hover.cursors[shape]
+	if cursor == nil { cursor = sdl.GetDefaultCursor() }
 	if cursor != nil { _ = sdl.SetCursor(cursor) }
+	return true
 }
 
 hover_destroy :: proc(state: ^Hover_State) {
@@ -130,8 +134,8 @@ hover_destroy :: proc(state: ^Hover_State) {
 
 // One delivery per host event batch. A leave has priority; if re-entry
 // follows in the same batch its newest point is delivered on the next tick.
-hover_flush :: proc(h: ^Host) {
-	if !h.hover.pending && !h.hover.left && !h.hover.refresh_cursor { return }
+hover_flush :: proc(h: ^Host) -> bool {
+	if !h.hover.pending && !h.hover.left && !h.hover.refresh_cursor { return false }
 	notify := h.hover.pending || h.hover.left
 	h.hover.refresh_cursor = false
 	captured := h.pointer.active || h.text_edit.dragging
@@ -139,13 +143,14 @@ hover_flush :: proc(h: ^Host) {
 	use_default := h.hover.left || h.hover.outside
 	if h.hover.left {
 		h.hover.left = false
+		h.hover.refresh_cursor = !h.hover.outside // re-entry may have arrived without motion
 	} else {
 		h.hover.pending = false
-		if captured { return }
+		if captured || !h.hover.has_point { return false }
 		p := h.hover.point
 		if !h.hover.outside {
 			ev, _ = hover_target(h, p)
-			if menu_is_open(&h.menu) || menu_hit_bar_title(h, p) >= 0 {
+			if hover_over_menu(h, p) {
 				// Popup input belongs to the host. Report only visible menu
 				// targets, using the same IDs that inspect exposes.
 				frame := host_driver_frame(h)
@@ -163,11 +168,7 @@ hover_flush :: proc(h: ^Host) {
 		h.app.on_hover(h.app.user_data, ev)
 		h.needs_redraw = true
 	}
-	if !captured {
-		if use_default {
-			hover_set_cursor(h, .Default)
-		} else {
-			hover_apply(h, ev)
-		}
-	}
+	if captured { return false }
+	if use_default { return hover_set_cursor(h, .Default) }
+	return hover_set_cursor(h, hover_shape(h, ev))
 }
