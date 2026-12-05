@@ -49,8 +49,11 @@ KEY_N = 45
 KEY_O = 31
 KEY_S = 1
 KEY_X = 7
+KEY_COMMAND = 55
+KEY_SHIFT = 56
 FLAG_SHIFT = 1 << 17
 FLAG_COMMAND = 1 << 20
+EVENT_FLAGS_CHANGED = 12
 
 EXPECTED_ACTIONS = [
     "ACTION new id=40 origin=local",
@@ -71,6 +74,8 @@ class Keyboard:
         cg.CGEventCreateKeyboardEvent.restype = ctypes.c_void_p
         cg.CGEventSetFlags.argtypes = [ctypes.c_void_p, ctypes.c_uint64]
         cg.CGEventSetFlags.restype = None
+        cg.CGEventSetType.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+        cg.CGEventSetType.restype = None
         cg.CGEventPostToPid.argtypes = [ctypes.c_int, ctypes.c_void_p]
         cg.CGEventPostToPid.restype = None
         cg.CGPreflightPostEventAccess.argtypes = []
@@ -80,20 +85,40 @@ class Keyboard:
         self.cg, self.cf, self.pid = cg, cf, pid
         self.post_access = bool(cg.CGPreflightPostEventAccess())
 
-    def _post(self, keycode: int, down: bool, flags: int) -> None:
+    def _post(self, keycode: int, down: bool, flags: int, flags_changed: bool = False) -> None:
         ev = self.cg.CGEventCreateKeyboardEvent(None, keycode, down)
         if not ev:
             raise RuntimeError(f"CGEventCreateKeyboardEvent({keycode}, {down}) returned NULL")
         try:
+            if flags_changed:
+                self.cg.CGEventSetType(ev, EVENT_FLAGS_CHANGED)
             self.cg.CGEventSetFlags(ev, flags)
             self.cg.CGEventPostToPid(self.pid, ev)
         finally:
             self.cf.CFRelease(ev)
 
     def press(self, keycode: int, flags: int = 0) -> None:
-        self._post(keycode, True, flags)
+        """Press a key the way a keyboard does: each modifier key goes down
+        first as its own flags-changed event (SDL's Cocoa backend tracks
+        modifier state from those, not from the flags on the letter key),
+        then the key, then the modifiers come back up in reverse order."""
+        modifiers = [(KEY_COMMAND, FLAG_COMMAND), (KEY_SHIFT, FLAG_SHIFT)]
+        held = 0
+        pressed = []
+        for mod_key, mod_flag in modifiers:
+            if flags & mod_flag:
+                held |= mod_flag
+                self._post(mod_key, True, held, flags_changed=True)
+                pressed.append((mod_key, mod_flag))
+                time.sleep(0.03)
+        self._post(keycode, True, held)
         time.sleep(0.03)
-        self._post(keycode, False, flags)
+        self._post(keycode, False, held)
+        time.sleep(0.03)
+        for mod_key, mod_flag in reversed(pressed):
+            held &= ~mod_flag
+            self._post(mod_key, False, held, flags_changed=True)
+            time.sleep(0.03)
         time.sleep(0.15)
 
 
@@ -206,7 +231,7 @@ def main() -> int:
             return 1
         kb = Keyboard(proc.pid)
         log(f"fixture pid={proc.pid} driver=cocoa (SDL video env unset)")
-        log(f"input provenance: native macOS keyboard events, CGEventCreateKeyboardEvent + CGEventPostToPid(pid={proc.pid}); CGPreflightPostEventAccess={kb.post_access}")
+        log(f"input provenance: native macOS keyboard events, CGEventCreateKeyboardEvent + CGEventPostToPid(pid={proc.pid}), modifier keys pressed as flags-changed events; CGPreflightPostEventAccess={kb.post_access}")
 
         activate_pid(proc.pid)
         deadline = time.monotonic() + 5
