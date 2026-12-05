@@ -1,13 +1,14 @@
 """Inspect the counter and edited text after keys pass through the SDL event loop."""
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "examples/composition-conflict/tests"))
-from e2e_composition_conflict import DeadlineLineReader, send_control, stop_process, wait_for_role_text
+from e2e_composition_conflict import DeadlineLineReader, run_client, send_control, stop_process, wait_for_role_text
 
 
 def exercise(app, client, tmp):
@@ -74,13 +75,9 @@ def exercise(app, client, tmp):
         stop_process(proc)
 
 
-
-
 def exercise_deck(app, client, tmp):
     """Six-slide deck starting on slide 3: presentation keys,
     boundary stops, and the button/field/menu/IME precedence."""
-    import re
-
     sock = tmp / "deck.sock"
     proc = subprocess.Popen([app, "--socket", sock, "--control-stdin"],
                             stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0)
@@ -95,26 +92,14 @@ def exercise_deck(app, client, tmp):
             return wait_for_role_text(client, sock, role, text)["elements"][0]
 
         def deck():
-            # Read the deck status directly (no expected text to wait for).
-            import json as _json
-            out = subprocess.run([client, sock, "inspect", "keys.deck"], capture_output=True, check=True).stdout.decode()
-            el = _json.loads(out)["elements"][0]
-            m = re.fullmatch(r"slide=(\d+) selected=(\d+) keys=(\d+) builds=(\d+)", el["text"])
-            assert m, el
-            return tuple(int(v) for v in m.groups())  # slide, selected, keys, builds
+            code, reply = run_client(client, sock, "inspect", "keys.deck")
+            assert code == 0 and reply["ok"], reply
+            text = reply["elements"][0]["text"]
+            match = re.fullmatch(r"slide=(\d+) selected=(\d+) keys=(\d+) builds=(\d+)", text)
+            assert match, text
+            return tuple(map(int, match.groups()))
 
-        def expect_deck(want):
-            deadline = __import__("time").monotonic() + 3
-            last = None
-            while __import__("time").monotonic() < deadline:
-                last = deck()
-                if last == want:
-                    return last
-                __import__("time").sleep(0.01)
-            raise AssertionError(f"deck {last} != {want}")
-
-        assert deck() == (3, 3, 0, deck()[3])
-        base_builds = deck()[3]
+        assert deck()[:3] == (3, 3, 0)
         # (key, slide after, keys delta, builds delta)
         steps = [
             ("space", 4, 1, 1), ("pagedown", 5, 1, 1), ("pageup", 4, 1, 1),
@@ -129,8 +114,7 @@ def exercise_deck(app, client, tmp):
             control(f"key {key}")
             control("window-info")
             keys_so_far += kdelta
-            after = expect_deck((want_slide, 3, keys_so_far, before[3] + bdelta)) if bdelta else deck()
-            assert after == (want_slide, 3, keys_so_far, before[3] + bdelta), (key, before, after)
+            inspect("keys.deck", f"slide={want_slide} selected=3 keys={keys_so_far} builds={before[3] + bdelta}")
         print(f"[deck] start=3 space/pagedown/pageup/home/end with boundary stops and escape-to-selected passed (builds={deck()[3]})")
 
         # Focused button: Space arms and activates on the host's
@@ -155,11 +139,12 @@ def exercise_deck(app, client, tmp):
         control("text !")
         inspect("keys.field", "abcd!")
         control("key home")
-        control("text @")
-        inspect("keys.field", "@abcd!")
+        control("key space")
+        control("text  ")  # SDL delivers the typed space separately as TEXT_INPUT.
+        inspect("keys.field", " abcd!")
         after = deck()
         assert after[2] == before[2], (before, after)
-        print("[deck] editable-field Home/End kept the keys and moved the caret")
+        print("[deck] editable-field Home/End moved the caret and Space inserted once without navigating")
 
         # Open menu retains precedence over presentation keys.
         before = deck()
@@ -181,7 +166,7 @@ def exercise_deck(app, client, tmp):
         after = deck()
         assert after[2] == before[2], (before, after)
         control("text \ud55c")
-        inspect("keys.field", "@abcd!\ud55c")
+        inspect("keys.field", " abcd!\ud55c")
         after = deck()
         assert after[2] == before[2], (before, after)
         print("[deck] IME composition kept PageDown/Space from the app and committed once")

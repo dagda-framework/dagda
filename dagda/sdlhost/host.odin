@@ -299,7 +299,7 @@ App :: struct {
 	// (Left, Right, Escape, Space, PageUp, PageDown, Home, End), after
 	// pointer, menu, text/IME, traversal, history shortcuts and button
 	// handling. In particular a focused button's Space-down (arming) and
-	// a focused editable field's Space, Home, and End never reach this
+	// a focused editable field's plain Space, Home, and End never reach this
 	// callback. Mods and repeat describe this event. Return true to
 	// rebuild once for this event.
 	on_key: proc(user_data: rawptr, key: Key, mods: Key_Mods, repeat: bool) -> bool,

@@ -49,7 +49,7 @@ on_key :: proc(data: rawptr, key: sdlhost.Key, mods: sdlhost.Key_Mods, repeat: b
 	// Slide policy lives here in the fixture, not in Dagda:
 	// Space and PageDown advance, PageUp goes back, Home and
 	// End reach the boundaries, navigation stops at either
-	// end (the callback still fires, but nothing rebuilds),
+	// end (the callback count still updates),
 	// and Escape returns to the selected slide.
 	switch key {
 	case .Left:   s.count -= 1
