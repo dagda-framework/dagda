@@ -334,6 +334,14 @@ App :: struct {
 	// channel's quit line, and a failed rebuild still end the run without
 	// asking. nil keeps today's behavior: every close request closes.
 	on_close_request: proc(user_data: rawptr) -> bool,
+	// Optional observer invoked on the host thread when the window's actual
+	// borderless desktop fullscreen state changes (for example after
+	// request_fullscreen completes or when the desktop compositor toggles
+	// fullscreen externally). It is never invoked merely because
+	// request_fullscreen was called, and it does not fire if SDL or the
+	// compositor declines the transition. Return true to request one frame
+	// rebuild for the observed state.
+	on_fullscreen: proc(user_data: rawptr, fullscreen: bool) -> bool,
 }
 
 Run_Options :: struct {
@@ -415,6 +423,12 @@ signal_is_stopped :: proc() -> bool {
 	return sync.atomic_load_explicit(&signal_stopped, .Acquire)
 }
 
+@(private = "package")
+Fullscreen_Ops :: struct {
+	set:       proc(window: ^sdl.Window, fullscreen: bool) -> bool,
+	is_active: proc(window: ^sdl.Window) -> bool,
+}
+
 Host :: struct {
 	app:           App,
 	window:        ^sdl.Window,
@@ -424,6 +438,8 @@ Host :: struct {
 	frame:         dagda.Frame,
 	driver_frame:  dagda.Frame,
 	viewport:      dagda.Size,
+	fullscreen:     bool,
+	fullscreen_ops: Fullscreen_Ops,
 	has_hovered:   bool,
 	hovered_id:    dagda.Object_Id,
 	has_pressed:   bool,
@@ -1371,10 +1387,12 @@ poll_control_stdin :: proc(
 			} else {
 				density := sdl.GetWindowPixelDensity(h.window)
 				display_scale := sdl.GetWindowDisplayScale(h.window)
-				focused := (.INPUT_FOCUS in sdl.GetWindowFlags(h.window)) ? 1 : 0
+				flags := sdl.GetWindowFlags(h.window)
+				focused := (.INPUT_FOCUS in flags) ? 1 : 0
+				fullscreen := (.FULLSCREEN in flags) ? 1 : 0
 				if pos_ok {
 					fmt.printf(
-						"CONTROL_OK window-info driver=%s pos=%d,%d win=%dx%d output=%dx%d density=%.4f display_scale=%.4f focused=%d\n",
+						"CONTROL_OK window-info driver=%s pos=%d,%d win=%dx%d output=%dx%d density=%.4f display_scale=%.4f focused=%d fullscreen=%d\n",
 						drv_str,
 						pos_x,
 						pos_y,
@@ -1385,10 +1403,11 @@ poll_control_stdin :: proc(
 						density,
 						display_scale,
 						focused,
+						fullscreen,
 					)
 				} else {
 					fmt.printf(
-						"CONTROL_OK window-info driver=%s pos=unavailable win=%dx%d output=%dx%d density=%.4f display_scale=%.4f focused=%d\n",
+						"CONTROL_OK window-info driver=%s pos=unavailable win=%dx%d output=%dx%d density=%.4f display_scale=%.4f focused=%d fullscreen=%d\n",
 						drv_str,
 						win_w,
 						win_h,
@@ -1397,6 +1416,7 @@ poll_control_stdin :: proc(
 						density,
 						display_scale,
 						focused,
+						fullscreen,
 					)
 				}
 				_ = os.flush(os.stdout)
@@ -1990,6 +2010,93 @@ host_close_allowed :: proc(h: ^Host) -> bool {
 	return h.app.on_close_request(h.app.user_data)
 }
 
+@(private = "package")
+host_window_is_fullscreen :: proc(h: ^Host) -> bool {
+	if h.fullscreen_ops.is_active != nil {
+		return h.fullscreen_ops.is_active(h.window)
+	}
+	if h.window == nil {
+		return h.fullscreen
+	}
+	return .FULLSCREEN in sdl.GetWindowFlags(h.window)
+}
+
+@(private = "package")
+host_window_size_changed :: proc(h: ^Host) -> bool {
+	if h.window == nil {
+		return false
+	}
+	w, height: c.int
+	if !sdl.GetWindowSize(h.window, &w, &height) {
+		return false
+	}
+	return f32(w) != h.viewport.width || f32(height) != h.viewport.height
+}
+
+// host_sync_fullscreen_state updates h.fullscreen when the window's observed
+// fullscreen state changes and notifies App.on_fullscreen once per actual
+// transition.
+@(private = "package")
+host_sync_fullscreen_state :: proc(h: ^Host, actual: bool) -> (changed: bool, needs_rebuild: bool) {
+	if actual == h.fullscreen {
+		return false, false
+	}
+	h.fullscreen = actual
+	if h.app.on_fullscreen != nil {
+		needs_rebuild = h.app.on_fullscreen(h.app.user_data, actual)
+	}
+	return true, needs_rebuild
+}
+
+// host_apply_fullscreen_request issues one borderless desktop fullscreen
+// request to SDL when the target differs from the window's observed state.
+// It never reports a transition merely because the request was accepted;
+// App.on_fullscreen runs only when the actual window state changes.
+@(private = "package")
+host_apply_fullscreen_request :: proc(h: ^Host, target: bool) -> (needs_rebuild: bool) {
+	_, pre_rebuild := host_sync_fullscreen_state(h, host_window_is_fullscreen(h))
+	needs_rebuild = pre_rebuild
+	if h.fullscreen == target {
+		return needs_rebuild
+	}
+	ok := false
+	if h.fullscreen_ops.set != nil {
+		ok = h.fullscreen_ops.set(h.window, target)
+	} else if h.window != nil {
+		ok = sdl.SetWindowFullscreen(h.window, target)
+	}
+	if ok {
+		_, post_rebuild := host_sync_fullscreen_state(h, host_window_is_fullscreen(h))
+		if post_rebuild || host_window_size_changed(h) {
+			needs_rebuild = true
+		}
+	}
+	return needs_rebuild
+}
+
+@(private = "package")
+host_handle_window_event :: proc(h: ^Host, ev: ^sdl.Event) -> bool {
+	if h.window != nil && ev.window.windowID != 0 && ev.window.windowID != sdl.GetWindowID(h.window) {
+		return true
+	}
+	#partial switch ev.type {
+	case .WINDOW_ENTER_FULLSCREEN:
+		changed, cb_rebuild := host_sync_fullscreen_state(h, true)
+		if changed || cb_rebuild || host_window_size_changed(h) {
+			return host_rebuild_frame(h)
+		}
+	case .WINDOW_LEAVE_FULLSCREEN:
+		changed, cb_rebuild := host_sync_fullscreen_state(h, false)
+		if changed || cb_rebuild || host_window_size_changed(h) {
+			return host_rebuild_frame(h)
+		}
+	case .WINDOW_EXPOSED, .WINDOW_RESIZED, .WINDOW_PIXEL_SIZE_CHANGED:
+		_, _ = host_sync_fullscreen_state(h, host_window_is_fullscreen(h))
+		return host_rebuild_frame(h)
+	}
+	return true
+}
+
 run :: proc(app: App, opts: Run_Options = {}) -> int {
 	signal_reset()
 	signals_installed := platform_install_signals()
@@ -2103,16 +2210,25 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 		if sdl.WaitEventTimeout(&ev, wait_ms) {
 			for {
 				if u32(ev.type) == h.rebuild.event_type && ev.user.data1 == rawptr(uintptr(h.rebuild.id)) {
-					if rebuild_consume_pending(h.rebuild) {
+					wake := rebuild_consume_wake(h.rebuild)
+					if wake.close {
 						// request_close: the app already decided.
 						running = false
 						break
 					}
-					if !host_rebuild_frame(&h) {
-						exit_code = 1
-						running = false
-					} else {
-						_ = host_present(&h)
+					need_rebuild := wake.rebuild
+					if wake.fullscreen_requested {
+						if host_apply_fullscreen_request(&h, wake.fullscreen_target) {
+							need_rebuild = true
+						}
+					}
+					if need_rebuild {
+						if !host_rebuild_frame(&h) {
+							exit_code = 1
+							running = false
+						} else {
+							_ = host_present(&h)
+						}
 					}
 					if !running || !sdl.PollEvent(&ev) {
 						break
@@ -2129,8 +2245,8 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 					} else {
 						_ = host_present(&h)
 					}
-				case .WINDOW_EXPOSED, .WINDOW_RESIZED, .WINDOW_PIXEL_SIZE_CHANGED:
-					if !host_rebuild_frame(&h) {
+				case .WINDOW_EXPOSED, .WINDOW_RESIZED, .WINDOW_PIXEL_SIZE_CHANGED, .WINDOW_ENTER_FULLSCREEN, .WINDOW_LEAVE_FULLSCREEN:
+					if !host_handle_window_event(&h, &ev) {
 						exit_code = 1
 						running = false
 					}
