@@ -819,6 +819,9 @@ menu_id_used :: proc(elements: []dagda.Resolved_Element, menus: []Menu, contexts
 }
 
 host_sync_driver_frame :: proc(h: ^Host) {
+	// Both a rebuilt scene and opening/closing a popup can replace what is
+	// under a stationary pointer. Refresh its shape without sending on_hover.
+	h.hover.refresh_cursor = true
 	dagda.frame_destroy(&h.driver_frame)
 	if len(h.app.menus) == 0 && len(h.app.context_menus) == 0 {
 		return

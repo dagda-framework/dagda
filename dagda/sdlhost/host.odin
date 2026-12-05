@@ -1430,15 +1430,10 @@ poll_control_stdin :: proc(
 				flags := sdl.GetWindowFlags(h.window)
 				focused := (.INPUT_FOCUS in flags) ? 1 : 0
 				fullscreen := (.FULLSCREEN in flags) ? 1 : 0
-				cursor_suffix: string
-				cursor_buf: [48]u8
-				if hover_enabled(h) {
-					shape := h.hover.shape == .Auto ? Pointer_Shape.Default : h.hover.shape
-					cursor_suffix = fmt.bprintf(cursor_buf[:], " cursor=%v", shape)
-				}
+				shape := h.hover.shape == .Auto ? Pointer_Shape.Default : h.hover.shape
 				if pos_ok {
 					fmt.printf(
-						"CONTROL_OK window-info driver=%s pos=%d,%d win=%dx%d output=%dx%d density=%.4f display_scale=%.4f focused=%d fullscreen=%d%s\n",
+						"CONTROL_OK window-info driver=%s pos=%d,%d win=%dx%d output=%dx%d density=%.4f display_scale=%.4f focused=%d fullscreen=%d cursor=%v\n",
 						drv_str,
 						pos_x,
 						pos_y,
@@ -1450,11 +1445,11 @@ poll_control_stdin :: proc(
 						display_scale,
 						focused,
 						fullscreen,
-						cursor_suffix,
+						shape,
 					)
 				} else {
 					fmt.printf(
-						"CONTROL_OK window-info driver=%s pos=unavailable win=%dx%d output=%dx%d density=%.4f display_scale=%.4f focused=%d fullscreen=%d%s\n",
+						"CONTROL_OK window-info driver=%s pos=unavailable win=%dx%d output=%dx%d density=%.4f display_scale=%.4f focused=%d fullscreen=%d cursor=%v\n",
 						drv_str,
 						win_w,
 						win_h,
@@ -1464,7 +1459,7 @@ poll_control_stdin :: proc(
 						display_scale,
 						focused,
 						fullscreen,
-						cursor_suffix,
+						shape,
 					)
 				}
 				_ = os.flush(os.stdout)
@@ -1536,7 +1531,7 @@ host_clear_pressed_on_cancel :: proc(h: ^Host) {
 host_handle_pointer_cancel_event :: proc(h: ^Host, ev: ^sdl.Event) -> (res: Pointer_Result) {
 	res = pointer_handle_event(&h.pointer, h.frame, ev, h.app.on_pointer, h.app.user_data)
 	if res.cancelled {
-		if hover_enabled(h) { h.hover.refresh_cursor = true }
+		h.hover.refresh_cursor = true
 		host_clear_pressed_on_cancel(h)
 	}
 	return res
@@ -1689,6 +1684,7 @@ host_dispatch_key_event :: proc(h: ^Host, ev: ^sdl.Event) -> (needs_rebuild: boo
 			h.rshift_held = false
 		}
 	case .WINDOW_FOCUS_LOST:
+		h.hover.refresh_cursor = true
 		h.lshift_held = false
 		h.rshift_held = false
 	}
@@ -1851,16 +1847,24 @@ host_dispatch_queued_text_event :: proc(h: ^Host, ev: ^sdl.Event, video_driver: 
 
 host_dispatch_mouse_event :: proc(h: ^Host, ev: ^sdl.Event) -> bool {
 	defer host_report_composition(h, host_active_composition(h))
-	// Once an editable edge wins the press, its moves and release belong
-	// to that capture even if other chrome appears during the drag.
-	if ev.type == .MOUSE_MOTION && hover_enabled(h) {
+	#partial switch ev.type {
+	case .MOUSE_MOTION:
 		h.hover.point = {ev.motion.x, ev.motion.y}
-		h.hover.outside = false
+		h.hover.has_point, h.hover.outside = true, false
 		h.hover.pending = ev.motion.state == {} && !h.pointer.active && !h.text_edit.dragging
+		h.hover.refresh_cursor = true
+	case .MOUSE_BUTTON_DOWN, .MOUSE_BUTTON_UP:
+		h.hover.point = {ev.button.x, ev.button.y}
+		h.hover.pending = false
+		h.hover.has_point = true
+		if ev.type == .MOUSE_BUTTON_DOWN { h.hover.outside = false }
+		h.hover.refresh_cursor = true
 	}
-	edge_drag := h.pointer.active && h.pointer.region != .Interior
+	// Text selections and captured edges own their moves and release even
+	// when a popup appears during the gesture.
+	captured := h.text_edit.dragging || (h.pointer.active && h.pointer.region != .Interior)
 	menu_consumed, menu_rebuild: bool
-	if !edge_drag || (ev.type != .MOUSE_MOTION && ev.type != .MOUSE_BUTTON_UP) {
+	if !captured || (ev.type != .MOUSE_MOTION && ev.type != .MOUSE_BUTTON_UP) {
 		menu_consumed, menu_rebuild = menu_handle_mouse_event(h, ev)
 	}
 	if menu_rebuild {
@@ -1868,20 +1872,18 @@ host_dispatch_mouse_event :: proc(h: ^Host, ev: ^sdl.Event) -> bool {
 			return false
 		}
 	}
-	if menu_consumed {
-		if ev.type != .MOUSE_MOTION && hover_enabled(h) && !h.pointer.active && !h.text_edit.dragging {
-			h.hover.pending = false
-			hover_set_cursor(h, .Default)
-		}
-		return true
-	}
+	if menu_consumed { return true }
 	#partial switch ev.type {
-	case .WINDOW_MOUSE_LEAVE:
-		if hover_enabled(h) {
-			h.hover.pending = false
-			h.hover.left = true
-			h.hover.outside = true
+	case .WINDOW_MOUSE_ENTER:
+		if h.window != nil && sdl.GetMouseFocus() == h.window {
+			_ = sdl.GetMouseState(&h.hover.point.x, &h.hover.point.y)
+			h.hover.has_point, h.hover.outside = true, false
+			h.hover.refresh_cursor = true
 		}
+	case .WINDOW_MOUSE_LEAVE:
+		h.hover.pending = false
+		h.hover.left = true
+		h.hover.outside = true
 	case .MOUSE_MOTION:
 		if h.text_edit.dragging {
 			if text_edit_drag_move(&h.text_edit, h.ime_window, &h.font, h.frame, h.app.text_edit, ev.motion.x, h.app.editable_text_targets, ev.motion.y, h.app.multiline_text_targets) {
@@ -1905,16 +1907,12 @@ host_dispatch_mouse_event :: proc(h: ^Host, ev: ^sdl.Event) -> bool {
 
 	case .MOUSE_BUTTON_DOWN:
 		if ev.button.button == sdl.BUTTON_LEFT {
-			id, hit := dagda.hit_test(h.frame, {x = ev.button.x, y = ev.button.y})
-			region: Edge_Region
-			zoned := false
-			if hover_enabled(h) {
-				h.hover.point = {ev.button.x, ev.button.y}
-				h.hover.outside = false
-				hover, ok := hover_target(h, h.hover.point)
-				region, zoned = hover.region, ok
-				h.hover.pending = false
-				hover_apply(h, hover)
+			hover, zoned := hover_target(h, h.hover.point)
+			id, hit, region := hover.target_id, hover.has_target, hover.region
+			if hover_over_menu(h, h.hover.point) {
+				hover_set_cursor(h, .Default)
+			} else {
+				hover_set_cursor(h, hover_shape(h, hover))
 			}
 			if h.app.text_edit.enabled && region == .Interior {
 				if hit && text_edit_is_target(h.app.text_edit, h.app.editable_text_targets, id) {
@@ -1962,10 +1960,6 @@ host_dispatch_mouse_event :: proc(h: ^Host, ev: ^sdl.Event) -> bool {
 
 	case .MOUSE_BUTTON_UP:
 		if ev.button.button == sdl.BUTTON_LEFT {
-			if hover_enabled(h) {
-				h.hover.point = {ev.button.x, ev.button.y}
-				h.hover.refresh_cursor = true
-			}
 			edge_capture := h.pointer.active && h.pointer.region != .Interior
 			if h.text_edit.dragging {
 				if text_edit_drag_move(&h.text_edit, h.ime_window, &h.font, h.frame, h.app.text_edit, ev.button.x, h.app.editable_text_targets, ev.button.y, h.app.multiline_text_targets) {
@@ -2127,6 +2121,7 @@ host_sync_fullscreen_state :: proc(h: ^Host, actual: bool) -> (changed: bool, ne
 		return false, false
 	}
 	h.fullscreen = actual
+	h.hover.refresh_cursor = true
 	if h.app.on_fullscreen != nil {
 		needs_rebuild = h.app.on_fullscreen(h.app.user_data, actual)
 	}
@@ -2341,7 +2336,7 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 						exit_code = 1
 						running = false
 					}
-				case .WINDOW_MOUSE_LEAVE, .MOUSE_MOTION, .MOUSE_BUTTON_DOWN, .MOUSE_BUTTON_UP:
+				case .WINDOW_MOUSE_ENTER, .WINDOW_MOUSE_LEAVE, .MOUSE_MOTION, .MOUSE_BUTTON_DOWN, .MOUSE_BUTTON_UP:
 					if !host_dispatch_mouse_event(&h, &ev) {
 						exit_code = 1
 						running = false
