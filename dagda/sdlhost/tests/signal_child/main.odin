@@ -80,6 +80,7 @@ check_restored :: proc() -> bool {
 }
 
 view :: proc(_: rawptr) -> dagda.View {
+	fmt.eprintln("stage: view built")
 	return {elements = {{info = {id = 1, role = "counter.value"}, kind = .Label, text = "0"}}}
 }
 
@@ -93,6 +94,7 @@ main :: proc() {
 		fmt.eprintln("usage: signal-child [--socket PATH] [--control-stdin]")
 		os.exit(2)
 	}
+	fmt.eprintln("stage: calling run")
 	code := sdlhost.run(sdlhost.App{title = "Signal Child", width = 360, height = 180, view = view}, opts)
 	fmt.eprintln("stage: run returned")
 	fmt.printf("HOST_EXITED code=%d\n", code)
