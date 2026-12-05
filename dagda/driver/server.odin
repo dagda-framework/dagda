@@ -40,6 +40,12 @@ Server :: struct {
 	clients:        [dynamic]Client_Conn,
 }
 
+@(private = "package")
+Socket_Send_Proc :: proc(fd: Socket_Handle, data: rawptr, length: int) -> (int, Socket_Error)
+
+@(private = "package", thread_local)
+server_send_override: Socket_Send_Proc
+
 compact_out_buf :: proc(client: ^Client_Conn) {
 	if client.out_sent <= 0 {
 		return
@@ -97,6 +103,9 @@ client_destroy :: proc(client: ^Client_Conn) {
 	}
 	delete(client.in_buf)
 	delete(client.out_buf)
+	client.in_buf = nil
+	client.out_buf = nil
+	client.out_sent = 0
 }
 
 server_stop :: proc(srv: ^Server) {
@@ -107,11 +116,13 @@ server_stop :: proc(srv: ^Server) {
 		client_destroy(&client)
 	}
 	delete(srv.clients)
+	srv.clients = nil
 	if srv.listen_fd != INVALID_SOCKET_HANDLE {
 		close_socket(srv.listen_fd)
 		srv.listen_fd = INVALID_SOCKET_HANDLE
 	}
 	remove_unix_owned(srv.path, srv.identity)
+	srv.identity = {}
 	delete(srv.path, srv.path_allocator)
 	srv.path = ""
 	srv.path_allocator = {}
@@ -207,6 +218,7 @@ server_poll_source :: proc(
 			client.drop = true
 		}
 
+		queued_reply := false
 		if !client.drop && !rebuild_failed && (revents.read || revents.hup) && !client.eof {
 			for {
 				n, recv_err := socket_recv(client.fd, raw_data(read_buf[:]), len(read_buf))
@@ -249,6 +261,7 @@ server_poll_source :: proc(
 								err_reply := reply_error("Frame_Invalid")
 								append(&client.out_buf, ..transmute([]u8)err_reply)
 								append(&client.out_buf, '\n')
+								queued_reply = true
 								delete(err_reply)
 								clear(&client.in_buf)
 								rebuild_failed = true
@@ -258,6 +271,7 @@ server_poll_source :: proc(
 
 						append(&client.out_buf, ..transmute([]u8)reply)
 						append(&client.out_buf, '\n')
+						queued_reply = true
 						delete(reply)
 					}
 					if rebuild_failed {
@@ -276,16 +290,17 @@ server_poll_source :: proc(
 			}
 		}
 
-		if !client.drop && client.out_sent < len(client.out_buf) {
+		if !client.drop && client.out_sent < len(client.out_buf) && (revents.write || queued_reply) {
+			send_fn: Socket_Send_Proc = socket_send
+			if server_send_override != nil {
+				send_fn = server_send_override
+			}
 			for client.out_sent < len(client.out_buf) {
 				rem := client.out_buf[client.out_sent:]
-				n, send_err := socket_send(client.fd, raw_data(rem), len(rem))
+				n, send_err := send_fn(client.fd, raw_data(rem), len(rem))
 				if n > 0 {
 					client.out_sent += n
-				} else if n < 0 {
-					if send_err != .Again {
-						client.drop = true
-					}
+				} else if send_err == .Again {
 					break
 				} else {
 					client.drop = true
