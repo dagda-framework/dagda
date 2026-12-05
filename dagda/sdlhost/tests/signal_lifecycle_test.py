@@ -89,6 +89,15 @@ def exercise(child_bin, sock, deliver_quit, expected_code):
         assert received == "PRIOR_HANDLER_RECEIVED", received
         rc = proc.wait(timeout=10)
         assert rc == 0, f"child exit {rc}"
+    except BaseException as exc:
+        rc = proc.poll()
+        stop(proc)
+        stderr = ""
+        try:
+            stderr = proc.stderr.read().decode(errors="replace")
+        except Exception:
+            pass
+        raise AssertionError(f"{exc}; child_exit={rc} stderr={stderr!r}") from exc
     finally:
         stop(proc)
 
