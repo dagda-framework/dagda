@@ -1072,8 +1072,12 @@ def main() -> int:
             prev_info = cur_info
             time.sleep(0.05)
 
+        # Cocoa hides the insertion caret until the window has keyboard focus,
+        # including when the probe delivers pointer events via control stdin.
+        info0 = query_window_info(proc, reader)
+        needs_focus = native_ptr is not None or info0["driver"] == "cocoa"
         activation_stage1 = "none"
-        if native_ptr is not None:
+        if needs_focus:
             send_control(proc, reader, "raise")
             info0, activation_stage1 = wait_for_native_ready(
                 proc,
@@ -1082,8 +1086,6 @@ def main() -> int:
                 stage="startup",
                 operator_focus_timeout=args.wait_for_focus,
             )
-        else:
-            info0 = query_window_info(proc, reader)
 
         origin0_str = f"({info0['pos_x']},{info0['pos_y']})pt" if info0["has_pos"] else "unavailable"
         print(
@@ -1147,7 +1149,8 @@ def main() -> int:
             f"field bounds did not change after resize: {el_after_resize['bounds']}"
         )
         activation_stage2 = "none"
-        if native_ptr is not None:
+        if needs_focus:
+            send_control(proc, reader, "raise")
             _, activation_stage2 = wait_for_native_ready(
                 proc,
                 reader,
