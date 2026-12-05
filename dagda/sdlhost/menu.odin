@@ -699,6 +699,13 @@ menu_handle_mouse_event :: proc(h: ^Host, ev: ^sdl.Event) -> (consumed: bool, ne
 				menu_set_highlight(h, items, next)
 				h.needs_redraw = true
 			}
+			return true, false
+		}
+		if h.menu.kind == .Menu_Bar && menu_bar_visible(h) {
+			if title_idx := menu_hit_bar_title(h, p); title_idx >= 0 && title_idx != h.menu.menu_index {
+				menu_open_bar(h, title_idx, false)
+				return true, true
+			}
 		}
 		return true, false
 

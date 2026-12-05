@@ -36,6 +36,7 @@ EXAMPLE = Path(__file__).resolve().parents[1]
 ROOT = Path(os.environ["DAGDA_REPO"]).resolve() if os.environ.get("DAGDA_REPO") else Path(__file__).resolve().parents[3]
 ODIN = os.environ.get("ODIN") or str(ROOT / "scripts" / "odin.sh")
 
+HOST_MENUS = os.environ.get("MENUS") == "1"
 PRIMARY_MOD = "cmd" if sys.platform == "darwin" else "ctrl"
 OTHER_MOD = "ctrl" if sys.platform == "darwin" else "cmd"
 
@@ -57,6 +58,16 @@ def click(what):
     """A click in the middle of an element, found by role or, for a menu
     title, by its text."""
     return ("click", what)
+
+
+def move(what):
+    """Moves the pointer to the middle of an element, found by role or, for a
+    menu title, by its text."""
+    return ("move", what)
+
+
+def expect_open(title):
+    return ("expect_open", title)
 
 
 def invoke(role, ok=True):
@@ -98,7 +109,7 @@ SCENARIOS = [
     {
         "name": "Right opens the next menu, and Left from the first opens the last",
         "steps": [click("File"), "key right", "key down", "key enter", click("File"), "key left", "key down", "key enter"],
-        "expect": [action("flip"), action("flip")],
+        "expect": [action("flip"), action("trim" if HOST_MENUS else "flip")],
     },
     {
         "name": "Enter with nothing highlighted runs nothing and leaves the menu open",
@@ -197,6 +208,39 @@ SHORTCUT_SCENARIOS = [
     },
 ]
 
+MENU_ITEMS = {
+    "File": {"cmd.stamp", "cmd.locked", "cmd.mark"},
+    "View": {"cmd.flip"},
+    "Edit": {"cmd.trim"},
+}
+
+HOVER_SCENARIOS = [
+    {
+        "name": "hover switches File to Edit to View; Escape restores the field at ab|cd",
+        "steps": CARET + [
+            click("File"), expect_open("File"),
+            move("Edit"), expect_open("Edit"), "key enter", expect_open("Edit"),
+            move("View"), expect_open("View"), "key enter", expect_open("View"),
+            move("note.status"), expect_open("View"),
+            move("cmd.flip"), "key escape", expect_open(None),
+            move("File"), expect_open(None), TYPE_X,
+        ],
+        "expect": [KEPT],
+    },
+    {
+        "name": "hovering an item in the switched popup highlights it for Enter",
+        "steps": [click("File"), move("View"), expect_open("View"),
+                  move("cmd.flip"), "key enter", expect_open(None)],
+        "expect": [action("flip")],
+    },
+    {
+        "name": "clicking the switched title or outside the popup closes it",
+        "steps": [click("File"), move("Edit"), expect_open("Edit"), click("Edit"), expect_open(None),
+                  click("File"), move("View"), expect_open("View"), click("note.status"), expect_open(None)],
+        "expect": [],
+    },
+]
+
 
 class Window:
     def __init__(self, binary, client):
@@ -232,8 +276,24 @@ class Window:
     def find(self, what):
         """The one element with this role, or this text for a menu title."""
         elements = self.call("inspect").get("elements", [])
-        found = [el for el in elements if el.get("role") == what or (el.get("text") == what and what in ("File", "View"))]
+        found = [el for el in elements if el.get("role") == what or (el.get("role") == "menu.title" and el.get("text") == what)]
         return found[0] if len(found) == 1 else None
+
+    def wait_open_state(self, title):
+        # Closed items remain discoverable. Check that all IDs are represented
+        # and only the expected menu's rows have visible window bounds.
+        roles = set().union(*MENU_ITEMS.values())
+        expected = MENU_ITEMS.get(title, set())
+        deadline = time.monotonic() + 2
+        while True:
+            boxes = {el["role"]: el["bounds"] for el in self.call("inspect").get("elements", [])
+                     if el.get("role") in roles}
+            visible = {role for role, box in boxes.items() if box["width"] > 0 and box["height"] > 0}
+            if boxes.keys() == roles and visible == expected:
+                return
+            if time.monotonic() >= deadline:
+                raise TimeoutError(f"expected {title!r} open: visible={sorted(visible)}, missing={sorted(roles - boxes.keys())}")
+            time.sleep(0.02)
 
     def read_line(self, timeout=5.0):
         deadline = time.monotonic() + timeout
@@ -291,16 +351,17 @@ class Window:
         if isinstance(step, str):
             self.send(step)
             return
-        if step[0] == "click":
-            el = self.find(step[1])
-            # Click the bounds inspect reports, which are window
-            # coordinates: a popup may extend over a letterbox,
-            # where visible_canvas_bounds is null or clipped.
+        if step[0] in ("click", "move"):
+            op, target = step
+            el = self.find(target)
+            # Inspect reports window coordinates even for popups over a letterbox.
             box = el and el.get("bounds")
-            if not box:
-                self.errors.append(f"nothing on screen to click for {step[1]!r}")
+            if not box or box["width"] <= 0 or box["height"] <= 0:
+                self.errors.append(f"no visible bounds for {op} on {target!r}")
                 return
-            self.send(f"click {box['x'] + box['width'] / 2:g} {box['y'] + box['height'] / 2:g}")
+            self.send(f"{op} {box['x'] + box['width'] / 2:g} {box['y'] + box['height'] / 2:g}")
+        elif step[0] == "expect_open":
+            self.wait_open_state(step[1])
         elif step[0] == "listed":
             el = self.find(step[1])
             if el is None:
@@ -394,7 +455,7 @@ def main():
 
     os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
     os.environ.setdefault("SDL_AUDIODRIVER", "dummy")
-    menus = os.environ.get("MENUS") == "1"
+    menus = HOST_MENUS
 
     with tempfile.TemporaryDirectory(prefix="dagda-menu-") as tmp:
         binary = Path(tmp) / "menu-bar"
@@ -407,7 +468,7 @@ def main():
         client = Path(tmp) / "dagda-client"
         subprocess.check_call([ODIN, "build", "examples/dagda-client", f"-collection:dagda={ROOT}", f"-out:{client}"], cwd=ROOT)
 
-        all_scenarios = SCENARIOS + (SHORTCUT_SCENARIOS if menus else [])
+        all_scenarios = SCENARIOS + (SHORTCUT_SCENARIOS + HOVER_SCENARIOS if menus else [])
         chosen = [s for s in all_scenarios if not opts.only or opts.only in s["name"]]
         failed = 0
         total = len(chosen)
