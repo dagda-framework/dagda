@@ -1,0 +1,6 @@
+{
+  "contract": "dagda.editor-replay/v1",
+  "heading": {"id": 1, "role": "heading", "text": "Team offsite"},
+  "collaborator_insert": {"id": 2, "role": "paragraph.collaborator", "before": 3, "text": "Agenda: planning, then lunch."},
+  "writer": {"id": 3, "role": "paragraph.writer", "text": "Meet at the OLD at noon."}
+}
