@@ -30,9 +30,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[3]
 ODIN = ROOT / "scripts" / "odin.sh"
 
-CARET_AMBER_RGB = (255, 206, 84)
-PREEDIT_BG_RGB = (62, 78, 118)
-SEL_BG_RGB = (58, 108, 190)
+UNDERLINE_RGB = (255, 206, 84)
+PREEDIT_BG_RGB = (75, 82, 95)
+SEL_BG_RGB = (116, 122, 134)
 
 
 class DeadlineLineReader:
@@ -152,6 +152,9 @@ def inspect_visual_state(w: int, h: int, rgb: bytearray, bounds: dict) -> tuple[
     y0 = max(0, int(math.floor(bounds["y"])))
     x1 = min(w, int(math.ceil(bounds["x"] + bounds["width"])))
     y1 = min(h, int(math.ceil(bounds["y"] + bounds["height"])))
+    # A short solid run distinguishes a painted fill from an antialiased glyph edge.
+    preedit_run = bytes(PREEDIT_BG_RGB) * 3
+    selection_run = bytes(SEL_BG_RGB) * 3
     preedit_bg_hits = 0
     sel_bg_hits = 0
     max_amber_row_width = 0
@@ -160,11 +163,13 @@ def inspect_visual_state(w: int, h: int, rgb: bytearray, bounds: dict) -> tuple[
         row_amber = 0
         for x in range(x0, x1):
             px = (rgb[row_off + x * 3], rgb[row_off + x * 3 + 1], rgb[row_off + x * 3 + 2])
-            if rgb_close(px, PREEDIT_BG_RGB):
+            offset = (y * w + x) * 3
+            run = rgb[offset:offset + 9] if x + 2 < x1 else b""
+            if run == preedit_run:
                 preedit_bg_hits += 1
-            elif rgb_close(px, SEL_BG_RGB):
+            elif run == selection_run:
                 sel_bg_hits += 1
-            elif rgb_close(px, CARET_AMBER_RGB):
+            elif rgb_close(px, UNDERLINE_RGB):
                 row_amber += 1
         if row_amber > max_amber_row_width:
             max_amber_row_width = row_amber
@@ -231,6 +236,7 @@ def assert_a_canvas_composing(
 
 
 def main() -> int:
+    os.environ["DAGDA_CARET_BLINK"] = "0"
     args = sys.argv[1:]
     disable_check = False
     if "--disable-conflict-check" in args:

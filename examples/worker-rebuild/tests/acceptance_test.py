@@ -181,7 +181,7 @@ def count_preedit_pixels(path, bounds):
     for y in range(max(0, y0), min(h, y1)):
         for x in range(max(0, x0), min(w, x1)):
             rgb = tuple(px[(y * w + x) * bpp:(y * w + x) * bpp + 3])
-            if all(abs(a - b) <= 4 for a, b in zip(rgb, (62, 78, 118))):
+            if all(abs(a - b) <= 4 for a, b in zip(rgb, (75, 82, 95))):
                 hits += 1
     return hits
 

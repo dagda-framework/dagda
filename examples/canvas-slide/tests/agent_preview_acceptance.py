@@ -49,20 +49,21 @@ def composing_geometry(png_path, bounds):
     x0, y0 = max(0, int(bounds["x"])), max(0, int(bounds["y"]))
     x1, y1 = min(w, int(bounds["x"] + bounds["width"])), min(h, int(bounds["y"] + bounds["height"]))
     bg = []
-    amber_cols = {}
+    text_cols = {}
     for y in range(y0, y1):
         for x in range(x0, x1):
             px = base.pixel_at(w, rgb, x, y)
             if base.rgb_close(px, base.PREEDIT_BG_RGB):
                 bg.append((x, y))
-            elif base.rgb_close(px, base.CARET_AMBER_RGB):
-                amber_cols[x] = amber_cols.get(x, 0) + 1
+            elif px == (240, 244, 250):
+                text_cols[x] = text_cols.get(x, 0) + 1
     assert bg, f"no composing highlight in {png_path}"
     bbox = (min(q[0] for q in bg), min(q[1] for q in bg), max(q[0] for q in bg), max(q[1] for q in bg))
-    # The caret is the amber column with a tall vertical run;
+    # The caret is the text-colored column with a tall vertical run;
     # the underline is only a few rows high.
-    tall = [x for x, n in amber_cols.items() if n >= 8]
-    assert tall, f"no caret column in {png_path}: {amber_cols}"
+    tallest = max(text_cols.values(), default=0)
+    tall = [x for x, n in text_cols.items() if n >= 8 and n == tallest]
+    assert tall, f"no caret column in {png_path}: {text_cols}"
     # Report field-relative positions so measurements at
     # different window scales can be compared directly.
     rel = tuple(round(v, 4) for v in (
@@ -99,12 +100,19 @@ def headline_ink(png_path, bounds):
     w, h, rgb = base.decode_png_rgb(png_path)
     x0, y0 = max(0, int(bounds["x"])), max(0, int(bounds["y"]))
     x1, y1 = min(w, int(bounds["x"] + bounds["width"])), min(h, int(bounds["y"] + bounds["height"]))
+    # The caret shares the glyph color but spans the full line plus padding.
+    # Exclude those columns when comparing focused and unfocused glyph ink.
+    font_px = max(12, 24 * min(2, max(0.4, min(w / 960, h / 540))))
+    caret_columns = {
+        x for x in range(x0, x1)
+        if sum(base.pixel_at(w, rgb, x, y) == (240, 244, 250) for y in range(y0, y1)) >= int(font_px) + 5
+    }
     ink = []
     crop = bytearray()
     for y in range(y0, y1):
         for x in range(x0, x1):
             px = base.pixel_at(w, rgb, x, y)
-            is_ink = px[0] > 220 and px[1] > 220 and px[2] > 220
+            is_ink = x not in caret_columns and px[0] > 220 and px[1] > 220 and px[2] > 220
             crop.append(1 if is_ink else 0)  # glyph mask only: caret/focus pixels excluded
             if is_ink:
                 ink.append((x, y))
@@ -190,6 +198,7 @@ def status(client_bin, sock):
 
 
 def main():
+    os.environ["DAGDA_CARET_BLINK"] = "0"
     tmp = Path(tempfile.mkdtemp(prefix="dagda-agent-acceptance."))
     capture_dir = ROOT / "build" / "agent-acceptance"
     capture_dir.mkdir(parents=True, exist_ok=True)

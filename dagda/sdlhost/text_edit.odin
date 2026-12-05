@@ -203,7 +203,7 @@ Text_Edit_Result :: struct {
 	pending_edit:     dagda.Text_Edit,
 }
 
-TEXT_EDIT_CARET_WIDTH :: f32(2)
+TEXT_EDIT_CARET_WIDTH :: f32(1)
 
 // text_edit_visible_rect intersects rect with the fitted canvas bounds when
 // frame.has_canvas is true, returning the actually visible window-space rect
@@ -1477,15 +1477,15 @@ text_edit_draw :: proc(
 	box_px := scale_frect(box, scale_x, scale_y)
 	tx, ty, px := text_edit_layout(h.frame, bounds)
 
+	base_bg := focused ? sdl.Color{34, 41, 56, 255} : sdl.Color{31, 36, 47, 255}
+	palette := editing_palette(h.app.editing_colors, {240, 244, 250, 255}, base_bg)
+	set_edit_color(r, palette.background)
+	sdl.RenderFillRect(r, &box_px)
 	if !focused {
-		sdl.SetRenderDrawColor(r, 31, 36, 47, 255)
-		sdl.RenderFillRect(r, &box_px)
 		sdl.SetRenderDrawColor(r, 56, 65, 84, 255)
 		sdl.RenderRect(r, &box_px)
 	} else {
-		sdl.SetRenderDrawColor(r, 34, 41, 56, 255)
-		sdl.RenderFillRect(r, &box_px)
-		sdl.SetRenderDrawColor(r, 108, 178, 255, 255)
+		set_edit_color(r, palette.focus_border)
 		sdl.RenderRect(r, &box_px)
 		inner_px := scale_frect(sdl.FRect{x = box.x + 1, y = box.y + 1, w = max(box.w - 2, 0), h = max(box.h - 2, 0)}, scale_x, scale_y)
 		sdl.RenderRect(r, &inner_px)
@@ -1501,7 +1501,7 @@ text_edit_draw :: proc(
 			scroll := text_edit_clamped_scroll(&h.text_edit, &h.font, h.frame, id, bounds, committed, false)
 			draw_x := tx - scroll
 			if len(committed) > 0 {
-				font_draw_text(&h.font, r, committed, draw_x, ty, px, sdl.Color{240, 244, 250, 255}, scale_x, scale_y)
+				font_draw_text(&h.font, r, committed, draw_x, ty, px, palette.text, scale_x, scale_y)
 			}
 			return
 		}
@@ -1528,7 +1528,7 @@ text_edit_draw :: proc(
 
 			// Preedit highlight background + underline.
 			pre_bg := scale_frect(sdl.FRect{x = pre_x - 2, y = ty - 3, w = max(preedit_w + 4, 6), h = caret_h}, scale_x, scale_y)
-			sdl.SetRenderDrawColor(r, 62, 78, 118, 255)
+			set_edit_color(r, palette.preedit_background)
 			sdl.RenderFillRect(r, &pre_bg)
 
 			underline := scale_frect(sdl.FRect{x = pre_x, y = ty + px + 2, w = max(preedit_w, 6), h = 2}, scale_x, scale_y)
@@ -1536,29 +1536,30 @@ text_edit_draw :: proc(
 			sdl.RenderFillRect(r, &underline)
 
 			if len(prefix) > 0 {
-				font_draw_text(&h.font, r, prefix, draw_x, ty, px, sdl.Color{240, 244, 250, 255}, scale_x, scale_y)
+				font_draw_text(&h.font, r, prefix, draw_x, ty, px, palette.text, scale_x, scale_y)
 			}
 			if len(preedit) > 0 {
 				font_draw_text(&h.font, r, preedit, pre_x, ty, px, sdl.Color{255, 244, 196, 255}, scale_x, scale_y)
 			}
 			if len(suffix) > 0 {
-				font_draw_text(&h.font, r, suffix, pre_x + preedit_w, ty, px, sdl.Color{240, 244, 250, 255}, scale_x, scale_y)
+				font_draw_text(&h.font, r, suffix, pre_x + preedit_w, ty, px, palette.text, scale_x, scale_y)
 			}
 		} else {
 			if len(selected) > 0 {
 				sel_w := font_measure_width(&h.font, selected, px)
 				sel_rect := scale_frect(sdl.FRect{x = draw_x + prefix_w, y = ty - 3, w = sel_w, h = caret_h}, scale_x, scale_y)
-				sdl.SetRenderDrawColor(r, 58, 108, 190, 255)
+				set_edit_color(r, palette.selection)
 				sdl.RenderFillRect(r, &sel_rect)
 			}
 			if len(committed) > 0 {
-				font_draw_text(&h.font, r, committed, draw_x, ty, px, sdl.Color{240, 244, 250, 255}, scale_x, scale_y)
+				font_draw_text(&h.font, r, committed, draw_x, ty, px, palette.text, scale_x, scale_y)
 			}
 		}
 
+		if h.caret_blink.hidden { return }
 		caret_x := text_edit_caret_x(&h.text_edit, &h.font, h.frame, bounds, committed)
 		caret_rect := scale_frect(sdl.FRect{x = caret_x, y = ty - 3, w = TEXT_EDIT_CARET_WIDTH, h = caret_h}, scale_x, scale_y)
-		sdl.SetRenderDrawColor(r, 255, 206, 84, 255)
+		set_edit_color(r, palette.caret)
 		sdl.RenderFillRect(r, &caret_rect)
 		return
 	}
@@ -1607,7 +1608,7 @@ text_edit_draw :: proc(
 					pre_x := draw_x + prefix_w
 
 					pre_bg := scale_frect(sdl.FRect{x = pre_x - 2, y = line_y - 3, w = max(preedit_w + 4, 6), h = caret_h}, scale_x, scale_y)
-					sdl.SetRenderDrawColor(r, 62, 78, 118, 255)
+					set_edit_color(r, palette.preedit_background)
 					sdl.RenderFillRect(r, &pre_bg)
 
 					underline := scale_frect(sdl.FRect{x = pre_x, y = line_y + mpx + 2, w = max(preedit_w, 6), h = 2}, scale_x, scale_y)
@@ -1615,13 +1616,13 @@ text_edit_draw :: proc(
 					sdl.RenderFillRect(r, &underline)
 
 					if len(prefix) > 0 {
-						font_draw_text(&h.font, r, prefix, draw_x, line_y, mpx, sdl.Color{240, 244, 250, 255}, scale_x, scale_y)
+						font_draw_text(&h.font, r, prefix, draw_x, line_y, mpx, palette.text, scale_x, scale_y)
 					}
 					if len(preedit) > 0 {
 						font_draw_text(&h.font, r, preedit, pre_x, line_y, mpx, sdl.Color{255, 244, 196, 255}, scale_x, scale_y)
 					}
 					if len(suffix) > 0 {
-						font_draw_text(&h.font, r, suffix, pre_x + preedit_w, line_y, mpx, sdl.Color{240, 244, 250, 255}, scale_x, scale_y)
+						font_draw_text(&h.font, r, suffix, pre_x + preedit_w, line_y, mpx, palette.text, scale_x, scale_y)
 					}
 				} else {
 					if focused && !composing && sel_start < sel_end && sel_end > line_start && sel_start <= line_end {
@@ -1634,14 +1635,14 @@ text_edit_draw :: proc(
 						}
 						if sel_w > 0 {
 							sel_rect := scale_frect(sdl.FRect{x = sel_x, y = line_y - 3, w = sel_w, h = caret_h}, scale_x, scale_y)
-							sdl.SetRenderDrawColor(r, 58, 108, 190, 255)
+							set_edit_color(r, palette.selection)
 							sdl.RenderFillRect(r, &sel_rect)
 						}
 					}
 
 					line_text := committed[line_start:line_end]
 					if len(line_text) > 0 {
-						font_draw_text(&h.font, r, line_text, draw_x, line_y, mpx, sdl.Color{240, 244, 250, 255}, scale_x, scale_y)
+						font_draw_text(&h.font, r, line_text, draw_x, line_y, mpx, palette.text, scale_x, scale_y)
 					}
 				}
 			}
@@ -1654,10 +1655,10 @@ text_edit_draw :: proc(
 		line_idx += 1
 	}
 
-	if focused {
+	if focused && !h.caret_blink.hidden {
 		caret_x, caret_y, _ := text_edit_caret_pos(&h.text_edit, &h.font, h.frame, bounds, committed, true)
 		caret_rect := scale_frect(sdl.FRect{x = caret_x, y = caret_y - 3, w = TEXT_EDIT_CARET_WIDTH, h = caret_h}, scale_x, scale_y)
-		sdl.SetRenderDrawColor(r, 255, 206, 84, 255)
+		set_edit_color(r, palette.caret)
 		sdl.RenderFillRect(r, &caret_rect)
 	}
 }

@@ -14,6 +14,23 @@ editable title (ID 2). Both IDs are editable; only the body is
 multiline, so the title keeps refusing Enter and multi-line
 pastes.
 
+## Caret and editing colors
+
+The insertion caret takes the field’s text color and spans one logical pixel (two output pixels at 2×). A keypress, selection change or IME input makes it immediately visible. It stays solid after ten seconds of inactivity and disappears when the window loses keyboard focus. Blinking repaints the window without calling the app’s canvas builder or changing the driver frame.
+
+Dagda uses the Windows caret blink time, the macOS insertion-point blink preferences, or the GNOME desktop cursor settings when available. The fallback is 530 ms per phase. Set `DAGDA_CARET_BLINK=0` before launch for a steady caret.
+
+Set any of the following on `sdlhost.App.editing_colors` when configuring the window. Each field accepts an SDL color. Omitted colors follow the field palette.
+
+```odin
+app.editing_colors.text               = sdl.Color{240, 244, 250, 255}
+app.editing_colors.background         = sdl.Color{34, 41, 56, 255}
+app.editing_colors.caret              = sdl.Color{255, 255, 255, 255}
+app.editing_colors.selection          = sdl.Color{50, 87, 145, 255}
+app.editing_colors.preedit_background = sdl.Color{60, 71, 102, 255}
+app.editing_colors.focus_border       = sdl.Color{110, 174, 250, 255}
+```
+
 ## Wiring
 
 ```odin

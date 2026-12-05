@@ -19,9 +19,9 @@ ROOT = Path(__file__).resolve().parents[3]
 ODIN = os.environ.get("ODIN") or str(ROOT / "scripts" / "odin.sh")
 EXE = ".exe" if os.name == "nt" else ""
 
-CARET_AMBER_RGB = (255, 206, 84)
-PREEDIT_BG_RGB = (62, 78, 118)
-SEL_BG_RGB = (58, 108, 190)
+UNDERLINE_RGB = (255, 206, 84)
+PREEDIT_BG_RGB = (75, 82, 95)
+SEL_BG_RGB = (116, 122, 134)
 
 
 class DeadlineLineReader:
@@ -171,7 +171,7 @@ def rect_crop_bytes(w: int, h: int, rgb: bytearray, bounds: dict) -> bytes:
 
 def glyph_mask(w: int, h: int, rgb: bytearray, bounds: dict) -> tuple[frozenset[tuple[int, int]], int]:
     """Extract relative (dx, dy) coordinates of rendered white/light text glyph pixels
-    inside bounds (inset by 4px to exclude focus borders and excluding amber caret pixels).
+    inside bounds (inset by 4px to exclude focus borders and including the focused insertion caret).
     Returns (mask_set, max_dx).
     """
     x0 = max(0, int(math.floor(bounds["x"])) + 4)
@@ -185,7 +185,7 @@ def glyph_mask(w: int, h: int, rgb: bytearray, bounds: dict) -> tuple[frozenset[
         dy = y - y0
         for x in range(x0, x1):
             r, g, b = rgb[row_off + x * 3], rgb[row_off + x * 3 + 1], rgb[row_off + x * 3 + 2]
-            # Text glyphs are near-white RGB(240,244,250) (high r,g,b; b >= 160 excludes amber caret RGB(255,206,84)).
+            # Text glyphs are near-white RGB(240,244,250).
             if r >= 160 and g >= 160 and b >= 160:
                 dx = x - x0
                 pts.add((dx, dy))
@@ -221,6 +221,9 @@ def inspect_visual_state(w: int, h: int, rgb: bytearray, bounds: dict) -> tuple[
     y0 = max(0, int(math.floor(bounds["y"])))
     x1 = min(w, int(math.ceil(bounds["x"] + bounds["width"])))
     y1 = min(h, int(math.ceil(bounds["y"] + bounds["height"])))
+    # A short solid run distinguishes a painted fill from an antialiased glyph edge.
+    preedit_run = bytes(PREEDIT_BG_RGB) * 3
+    selection_run = bytes(SEL_BG_RGB) * 3
     preedit_bg_hits = 0
     sel_bg_hits = 0
     max_amber_row_width = 0
@@ -229,11 +232,13 @@ def inspect_visual_state(w: int, h: int, rgb: bytearray, bounds: dict) -> tuple[
         row_amber = 0
         for x in range(x0, x1):
             px = (rgb[row_off + x * 3], rgb[row_off + x * 3 + 1], rgb[row_off + x * 3 + 2])
-            if rgb_close(px, PREEDIT_BG_RGB):
+            offset = (y * w + x) * 3
+            run = rgb[offset:offset + 9] if x + 2 < x1 else b""
+            if run == preedit_run:
                 preedit_bg_hits += 1
-            elif rgb_close(px, SEL_BG_RGB):
+            elif run == selection_run:
                 sel_bg_hits += 1
-            elif rgb_close(px, CARET_AMBER_RGB):
+            elif rgb_close(px, UNDERLINE_RGB):
                 row_amber += 1
         if row_amber > max_amber_row_width:
             max_amber_row_width = row_amber
@@ -241,7 +246,7 @@ def inspect_visual_state(w: int, h: int, rgb: bytearray, bounds: dict) -> tuple[
 
 
 def find_caret_x(w: int, h: int, rgb: bytearray, bounds: dict) -> float:
-    """Find the window-pixel X coordinate of the painted vertical amber caret bar
+    """Find the window-pixel X coordinate of the painted vertical text-colored caret bar
     in the upper half of bounds (excluding any horizontal preedit underline near the bottom).
     """
     x0 = max(0, int(math.floor(bounds["x"])) + 2)
@@ -253,10 +258,11 @@ def find_caret_x(w: int, h: int, rgb: bytearray, bounds: dict) -> float:
         row_off = y * w * 3
         for x in range(x0, x1):
             px = (rgb[row_off + x * 3], rgb[row_off + x * 3 + 1], rgb[row_off + x * 3 + 2])
-            if rgb_close(px, CARET_AMBER_RGB):
+            if px == (240, 244, 250):
                 col_hits[x] = col_hits.get(x, 0) + 1
-    caret_cols = sorted(x for x, cnt in col_hits.items() if cnt >= 6)
-    assert caret_cols, f"no vertical amber caret found inside upper half of {bounds} (col_hits={col_hits})"
+    tallest = max(col_hits.values(), default=0)
+    caret_cols = sorted(x for x, cnt in col_hits.items() if cnt == tallest and cnt >= 6)
+    assert caret_cols, f"no vertical text-colored caret found inside upper half of {bounds} (col_hits={col_hits})"
     return float(caret_cols[0])
 
 
@@ -326,6 +332,7 @@ def wait_for_role_text(client_bin: Path, sock: Path, role: str, expected: str, t
 
 
 def main() -> int:
+    os.environ["DAGDA_CARET_BLINK"] = "0"
     capture_dir = Path(sys.argv[1]) if len(sys.argv) > 1 else ROOT / "build" / "shared-text-capture"
     capture_dir.mkdir(parents=True, exist_ok=True)
 

@@ -908,7 +908,7 @@ test_preedit_caret_pixel_and_sdl_text_input_area_at_two_scales :: proc(t: ^testi
 		testing.expect(t, sdl.GetTextInputArea(h.window, &got_area, &got_cursor))
 		testing.expect_value(t, got_area.x + got_cursor, c.int(math.round(start_x)))
 
-		// Render and verify the painted amber caret pixel at the top of the caret bar (above the underline).
+		// Render and verify the painted text-colored caret pixel at the top of the caret bar (above the underline).
 		host_draw(&h)
 		surface := sdl.RenderReadPixels(h.renderer, nil)
 		testing.expect(t, surface != nil)
@@ -917,14 +917,14 @@ test_preedit_caret_pixel_and_sdl_text_input_area_at_two_scales :: proc(t: ^testi
 			caret_y := c.int(math.floor(ty - 1))
 			r0, g0, b0, a0: u8
 			testing.expect(t, sdl.ReadSurfacePixel(surface, c.int(math.floor(start_x)), caret_y, &r0, &g0, &b0, &a0))
-			testing.expect_value(t, r0, u8(255))
-			testing.expect_value(t, g0, u8(206))
-			testing.expect_value(t, b0, u8(84))
+			testing.expect_value(t, r0, u8(240))
+			testing.expect_value(t, g0, u8(244))
+			testing.expect_value(t, b0, u8(250))
 
 			// End of "café" must NOT have the caret bar when start=0, length=0.
 			r1, g1, b1, a1: u8
 			testing.expect(t, sdl.ReadSurfacePixel(surface, c.int(math.floor(end_x)), caret_y, &r1, &g1, &b1, &a1))
-			testing.expect(t, !(r1 == 255 && g1 == 206 && b1 == 84))
+			testing.expect(t, !(r1 == 240 && g1 == 244 && b1 == 250))
 		}
 
 		// 2. Unspecified cursor (start=-1, length=0): preserves fallback to end of "café".
@@ -1196,7 +1196,7 @@ test_two_editable_elements_shared_string_preedit_isolation_and_undo :: proc(t: ^
 	pre.edit.length = 1
 	_ = text_edit_handle_event(&h.text_edit, h.ime_window, &h.font, h.frame, h.app.text_edit, &s, &pre, h.app.editable_text_targets)
 
-	// Verify ONLY element 2 paints preedit highlight RGB(62,78,118) and element 1 has 0 preedit pixels.
+	// Verify ONLY element 2 paints preedit highlight RGB(75,82,95) and element 1 has 0 preedit pixels.
 	host_draw(&h)
 	surface := sdl.RenderReadPixels(h.renderer, nil)
 	testing.expect(t, surface != nil)
@@ -1207,7 +1207,7 @@ test_two_editable_elements_shared_string_preedit_isolation_and_undo :: proc(t: ^
 			for y := c.int(math.floor(b.y)); y < c.int(math.ceil(b.y + b.height)); y += 1 {
 				for x := c.int(math.floor(b.x)); x < c.int(math.ceil(b.x + b.width)); x += 1 {
 					r, g, bl, a: u8
-					if sdl.ReadSurfacePixel(surf, x, y, &r, &g, &bl, &a) && r == 62 && g == 78 && bl == 118 {
+					if sdl.ReadSurfacePixel(surf, x, y, &r, &g, &bl, &a) && r == 75 && g == 82 && bl == 95 {
 						hits += 1
 					}
 				}
@@ -3353,7 +3353,7 @@ test_partly_visible_left_and_right_clipped_fields_scroll_click_and_ime :: proc(t
 		dagda.frame_destroy(&h.frame)
 	}
 
-	count_amber_in_rect :: proc(r: ^sdl.Renderer, x0, y0, x1, y1: i32) -> int {
+	count_caret_pixels :: proc(r: ^sdl.Renderer, x0, y0, x1, y1: i32) -> int {
 		surf := sdl.RenderReadPixels(r, nil)
 		if surf == nil {
 			return 0
@@ -3364,7 +3364,7 @@ test_partly_visible_left_and_right_clipped_fields_scroll_click_and_ime :: proc(t
 			for x in x0 ..< x1 {
 				cr, cg, cb, ca: u8
 				if sdl.ReadSurfacePixel(surf, x, y, &cr, &cg, &cb, &ca) {
-					if abs(int(cr) - 255) <= 8 && abs(int(cg) - 206) <= 8 && abs(int(cb) - 84) <= 8 {
+					if cr == 240 && cg == 244 && cb == 250 {
 						hits += 1
 					}
 				}
@@ -3403,7 +3403,7 @@ test_partly_visible_left_and_right_clipped_fields_scroll_click_and_ime :: proc(t
 	testing.expect(t, abs((area.x + cursor) - c.int(math.round(cx_end))) <= 1)
 
 	host_draw(&h)
-	testing.expect(t, count_amber_in_rect(renderer, 860, 60, 960, 120) >= 10)
+	testing.expect(t, count_caret_pixels(renderer, i32(math.floor(cx_end)), 60, i32(math.floor(cx_end))+1, 120) >= 10)
 
 	// Begin preedit at right-clipped End -> caret & SDL anchor remain visible inside [860, 960].
 	pre: sdl.Event
@@ -3418,7 +3418,7 @@ test_partly_visible_left_and_right_clipped_fields_scroll_click_and_ime :: proc(t
 	testing.expect(t, area.x + cursor >= 860 && area.x + cursor <= 960)
 	testing.expect(t, abs((area.x + cursor) - c.int(math.round(cx_pre))) <= 1)
 	host_draw(&h)
-	testing.expect(t, count_amber_in_rect(renderer, 860, 60, 960, 120) >= 10)
+	testing.expect(t, count_caret_pixels(renderer, i32(math.floor(cx_pre)), 60, i32(math.floor(cx_pre))+1, 120) >= 10)
 
 	// Cancel preedit, press Home -> caret visible at left side of [860, 960], rev unchanged.
 	esc: sdl.Event
@@ -4058,24 +4058,25 @@ test_host_draw_scales_to_2x_output_surface :: proc(t: ^testing.T) {
 		return {r, g, b}
 	}
 
-	find_amber_caret_col :: proc(surf: ^sdl.Surface, bounds: dagda.Rect, scale: f32) -> (col: i32, found: bool) {
+	find_text_caret_col :: proc(surf: ^sdl.Surface, bounds: dagda.Rect, scale: f32) -> (col: i32, found: bool) {
 		x0 := max(i32(0), i32(math.floor(bounds.x * scale)) + 2)
 		x1 := min(i32(surf.w), i32(math.ceil((bounds.x + bounds.width) * scale)) - 2)
 		y0 := max(i32(0), i32(math.floor(bounds.y * scale)) + 4)
 		y1 := min(i32(surf.h), i32(math.floor((bounds.y + bounds.height * 0.65) * scale)))
+		best_x, best := i32(-1), 0
 		for x := x0; x < x1; x += 1 {
 			hits := 0
 			for y := y0; y < y1; y += 1 {
 				rgb := read_rgb(surf, x, y)
-				if abs(int(rgb[0]) - 255) <= 10 && abs(int(rgb[1]) - 206) <= 10 && abs(int(rgb[2]) - 84) <= 10 {
+				if rgb == ([3]u8{240, 244, 250}) {
 					hits += 1
 				}
 			}
-			if hits >= 12 {
-				return x, true
+			if hits > best {
+				best_x, best = x, hits
 			}
 		}
-		return -1, false
+		return best_x, best >= 12
 	}
 
 	state := HiDPI_State{
@@ -4128,7 +4129,7 @@ test_host_draw_scales_to_2x_output_surface :: proc(t: ^testing.T) {
 	testing.expect_value(t, read_rgb(cap1, 1200, 1040), [3]u8{14, 16, 22})
 
 	// Caret must appear at ~2x logical caret X (around column 222), not at 1x (~111).
-	caret_col1, found_caret1 := find_amber_caret_col(cap1, el1.bounds, 2.0)
+	caret_col1, found_caret1 := find_text_caret_col(cap1, el1.bounds, 2.0)
 	testing.expect(t, found_caret1)
 	if found_caret1 {
 		testing.expect(t, math.abs(f32(caret_col1) / 2.0 - expected_caret1) <= 2.0)
@@ -4170,7 +4171,7 @@ test_host_draw_scales_to_2x_output_surface :: proc(t: ^testing.T) {
 	testing.expect_value(t, read_rgb(cap2, 960, 480), [3]u8{26, 31, 42})
 	testing.expect_value(t, read_rgb(cap2, 960, 40), [3]u8{14, 16, 22})
 
-	caret_col2, found_caret2 := find_amber_caret_col(cap2, el2.bounds, 2.0)
+	caret_col2, found_caret2 := find_text_caret_col(cap2, el2.bounds, 2.0)
 	testing.expect(t, found_caret2)
 	if found_caret2 {
 		testing.expect(t, math.abs(f32(caret_col2) / 2.0 - expected_caret2) <= 2.0)
@@ -4527,7 +4528,7 @@ test_multiline_paint_clip_selection_hit_test_and_ime_anchor_at_two_scales :: pro
 		for y := cy0; y < cy1; y += 1 {
 			for x := cx0; x < cx1; x += 1 {
 				rgb := read_rgb(surf, x, y)
-				// Near-white committed text glyph pixels (b >= 160 excludes amber caret RGB(255,206,84)).
+				// Near-white ink in the unfocused reference field.
 				if rgb[0] >= 160 && rgb[1] >= 160 && rgb[2] >= 160 {
 					hits += 1
 					if x > max_x {
@@ -4539,24 +4540,25 @@ test_multiline_paint_clip_selection_hit_test_and_ime_anchor_at_two_scales :: pro
 		return hits, max_x
 	}
 
-	find_amber_caret_in_band :: proc(surf: ^sdl.Surface, x0, y0, x1, y1: i32, min_hits: int) -> (col: i32, found: bool) {
+	find_text_caret_in_band :: proc(surf: ^sdl.Surface, x0, y0, x1, y1: i32, min_hits: int) -> (col: i32, found: bool) {
 		cx0 := max(i32(0), x0)
 		cy0 := max(i32(0), y0)
 		cx1 := min(i32(surf.w), x1)
 		cy1 := min(i32(surf.h), y1)
+		best_x, best := i32(-1), 0
 		for x := cx0; x < cx1; x += 1 {
 			hits := 0
 			for y := cy0; y < cy1; y += 1 {
 				rgb := read_rgb(surf, x, y)
-				if abs(int(rgb[0]) - 255) <= 10 && abs(int(rgb[1]) - 206) <= 10 && abs(int(rgb[2]) - 84) <= 10 {
+				if rgb == ([3]u8{240, 244, 250}) {
 					hits += 1
 				}
 			}
-			if hits >= min_hits {
-				return x, true
+			if hits > best {
+				best_x, best = x, hits
 			}
 		}
-		return -1, false
+		return best_x, best >= min_hits
 	}
 
 	// Run at two scales: 1x (800x540 -> 800x540) and 2x (800x540 -> 1600x1080).
@@ -4678,7 +4680,7 @@ test_multiline_paint_clip_selection_hit_test_and_ime_anchor_at_two_scales :: pro
 		testing.expect_value(t, cap1.w, sc.out_w)
 		testing.expect_value(t, cap1.h, sc.out_h)
 
-		sel_rgb := [3]u8{58, 108, 190}
+		sel_rgb := [3]u8{116, 122, 134}
 		_, sy_sel := text_edit_clamped_scroll_2d(&h.text_edit, &h.font, h.frame, 1, el.bounds, state.text, true, true)
 		bx0_full := i32(math.floor(el.bounds.x * sc.scale))
 		bx1_full := i32(math.ceil((el.bounds.x + el.bounds.width) * sc.scale))
@@ -4712,10 +4714,10 @@ test_multiline_paint_clip_selection_hit_test_and_ime_anchor_at_two_scales :: pro
 		caret_x, caret_y, _ := text_edit_caret_pos(&h.text_edit, &h.font, h.frame, el.bounds, state.text, true)
 		pre_y0 := i32(math.floor((caret_y - 3) * sc.scale))
 		pre_y1 := i32(math.ceil((caret_y + px) * sc.scale))
-		testing.expect(t, count_color_in_band(cap2, bx0, pre_y0, bx1, pre_y1, [3]u8{62, 78, 118}) > 10)
+		testing.expect(t, count_color_in_band(cap2, bx0, pre_y0, bx1, pre_y1, [3]u8{75, 82, 95}) > 10)
 
-		// Find painted amber caret in the upper half of the scrolled caret line.
-		caret_col, found_caret := find_amber_caret_in_band(cap2, bx0 + 2, pre_y0 + 1, bx1 - 2, i32(math.floor((caret_y + px * 0.6) * sc.scale)), max(6, int(math.round(6 * sc.scale))))
+		// Find painted text-colored caret in the upper half of the scrolled caret line.
+		caret_col, found_caret := find_text_caret_in_band(cap2, bx0 + 2, pre_y0 + 1, bx1 - 2, i32(math.floor((caret_y + px * 0.6) * sc.scale)), max(6, int(math.round(6 * sc.scale))))
 		testing.expect(t, found_caret)
 		if found_caret {
 			testing.expect(t, math.abs(f32(caret_col) / sc.scale - caret_x) <= 2.0)

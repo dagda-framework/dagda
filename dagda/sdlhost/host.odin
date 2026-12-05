@@ -359,6 +359,8 @@ App :: struct {
 	// Choose a cursor for a hover or the start of a gesture. Auto uses Text
 	// over editable interiors and Default elsewhere. Held for the gesture.
 	pointer_shape: proc(user_data: rawptr, ev: Hover_Event) -> Pointer_Shape,
+	// Optional window-wide colors for single-line and multiline fields.
+	editing_colors: Editing_Colors,
 }
 
 Run_Options :: struct {
@@ -447,6 +449,7 @@ Fullscreen_Ops :: struct {
 }
 
 Host :: struct {
+	caret_blink: Caret_Blink,
 	hover: Hover_State,
 	app:           App,
 	window:        ^sdl.Window,
@@ -2246,6 +2249,7 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 		delete(h.queued_control_cstrs)
 	}
 	defer sdl.DestroyWindow(h.window)
+	if app.text_edit.enabled { h.caret_blink = caret_blink_init(h.window) }
 	defer hover_destroy(&h.hover)
 	defer sdl.DestroyRenderer(h.renderer)
 	// Release cached glyph textures before DestroyRenderer frees the renderer.
@@ -2293,7 +2297,7 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 
 	for running && !signal_is_stopped() {
 		ev: sdl.Event
-		if sdl.WaitEventTimeout(&ev, wait_ms) {
+		if sdl.WaitEventTimeout(&ev, caret_wait_ms(&h.caret_blink, sdl.GetTicks(), wait_ms, h.text_edit.focused)) {
 			for {
 				if u32(ev.type) == h.rebuild.event_type && ev.user.data1 == rawptr(uintptr(h.rebuild.id)) {
 					wake := rebuild_consume_wake(h.rebuild)
@@ -2320,6 +2324,9 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 						break
 					}
 					continue
+				}
+				if h.app.text_edit.enabled && caret_blink_event(&h.caret_blink, &ev, h.text_edit.dragging, sdl.GetTicks()) && h.text_edit.focused {
+					h.needs_redraw = true
 				}
 				#partial switch ev.type {
 				case .QUIT, .WINDOW_CLOSE_REQUESTED:
@@ -2397,6 +2404,7 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 			poll_control_stdin(&h, &control_buf, &running, &exit_code)
 		}
 
+		if h.text_edit.focused && caret_blink_tick(&h.caret_blink, sdl.GetTicks()) { h.needs_redraw = true }
 		if running && h.needs_redraw {
 			_ = host_present(&h)
 		}

@@ -48,6 +48,17 @@ jobs:
           ./scripts/odin.sh test examples/paragraph-interleaving -collection:dagda=.
           ./scripts/odin.sh test examples/action-origin -collection:dagda=.
 
+      - name: Verify editing pixels at 1x and 2x on both headless backends
+        env:
+          DAGDA_CARET_BLINK: "0"
+          SDL_AUDIODRIVER: dummy
+        run: |
+          for backend in dummy offscreen; do
+            export SDL_VIDEODRIVER="$backend"
+            ./scripts/odin.sh test examples/multiline-text -collection:dagda=. -define:ODIN_TEST_NAMES=main.test_multiline_field_caret_pixels
+            ./scripts/odin.sh test examples/title-window -collection:dagda=. -define:ODIN_TEST_NAMES=main.test_title_field_caret_pixels
+          done
+
       - name: Run the POSIX signal lifecycle regression
         env:
           SDL_VIDEODRIVER: dummy
