@@ -1,5 +1,6 @@
 package sdlhost
 
+import "base:runtime"
 import "core:c"
 import "core:fmt"
 import "core:math"
@@ -316,7 +317,9 @@ App :: struct {
 	// for its run, so one click on the close button asks once instead of
 	// arriving again as SDL_EVENT_QUIT. Whatever value the caller had (unset,
 	// set in code, or from the environment) is the value after run returns,
-	// including after a failed startup. A termination signal, the control
+	// at the same effective priority, including after a failed startup. If
+	// the host cannot save that value first, run fails to start (returns 1)
+	// without changing it. A termination signal, the control
 	// channel's quit line, and a failed rebuild still end the run without
 	// asking. nil keeps today's behavior: every close request closes.
 	on_close_request: proc(user_data: rawptr) -> bool,
@@ -1865,35 +1868,53 @@ host_dispatch_mouse_event :: proc(h: ^Host, ev: ^sdl.Event) -> bool {
 // while a run with App.on_close_request holds it at "0".
 @(private="package")
 Quit_Hint_Override :: struct {
-	active:   bool,   // the run changed the hint and must restore it
-	had_prev: bool,   // the caller had a value (set in code or in the environment)
-	prev:     string, // that value, owned by this struct
+	active:    bool,              // the run changed the hint and must restore it
+	had_prev:  bool,              // the caller had a value (set in code or in the environment)
+	prev:      string,            // that value, owned through allocator
+	priority:  sdl.HintPriority,  // lowest priority that could replace it
+	allocator: runtime.Allocator,
 }
 
 // quit_hint_override holds SDL_QUIT_ON_LAST_WINDOW_CLOSE at "0" for a run.
-// The caller's value is saved even when it is already "0": run ends with
-// SDL_Quit, which clears hints set in code, so quit_hint_restore (deferred to
-// run after SDL_Quit) must put every value back.
+// It first takes an owned copy of the caller's value and returns ok=false,
+// with SDL unchanged, when it cannot; run then reports a failed startup.
+//
+// SDL exposes no priority getter, so the override probes priorities from
+// lowest to highest. The first one SDL accepts is the lowest that can
+// replace the caller's value: the caller's own priority for a value set in
+// code, or OVERRIDE for one from the environment. quit_hint_restore writes
+// the value back at that priority, so a caller's OVERRIDE still wins over a
+// conflicting environment value and a lower-priority write is still refused.
+// The value is saved even when it is already "0", because run ends with
+// SDL_Quit, which clears hints set in code.
 @(private="package")
-quit_hint_override :: proc() -> (o: Quit_Hint_Override) {
-	cur := sdl.GetHint(sdl.HINT_QUIT_ON_LAST_WINDOW_CLOSE)
-	if cur != nil {
+quit_hint_override :: proc(allocator := context.allocator) -> (o: Quit_Hint_Override, ok: bool) {
+	o.allocator = allocator
+	if cur := sdl.GetHint(sdl.HINT_QUIT_ON_LAST_WINDOW_CLOSE); cur != nil {
+		value := string(cur)
+		prev, err := strings.clone(value, allocator)
+		if err != nil || len(prev) != len(value) || (len(value) > 0 && raw_data(prev) == nil) {
+			return {}, false
+		}
+		o.prev = prev
 		o.had_prev = true
-		o.prev = strings.clone(string(cur))
 	}
-	// OVERRIDE also wins over an environment value such as "1".
-	o.active = sdl.SetHintWithPriority(sdl.HINT_QUIT_ON_LAST_WINDOW_CLOSE, "0", .OVERRIDE)
-	if !o.active {
-		delete(o.prev)
-		o = {}
+	for priority in sdl.HintPriority {
+		if sdl.SetHintWithPriority(sdl.HINT_QUIT_ON_LAST_WINDOW_CLOSE, "0", priority) {
+			o.priority = priority
+			o.active = true
+			return o, true
+		}
 	}
-	return
+	delete(o.prev, allocator)
+	return {}, false
 }
 
-// quit_hint_restore puts the caller's value back. ResetHint drops the run's
-// override and falls back to the environment or SDL's default; if that
-// differs from what the caller had (a value set in code), it is set again at
-// normal priority.
+// quit_hint_restore puts the caller's value back after the run (deferred so
+// it runs after SDL_Quit and after a failed SDL_Init). ResetHint drops the
+// run's value and falls back to the environment or SDL's default; when that
+// differs from what the caller had, the value is written again at the
+// priority quit_hint_override found.
 @(private="package")
 quit_hint_restore :: proc(o: ^Quit_Hint_Override) {
 	if !o.active {
@@ -1903,12 +1924,12 @@ quit_hint_restore :: proc(o: ^Quit_Hint_Override) {
 	if o.had_prev {
 		after := sdl.GetHint(sdl.HINT_QUIT_ON_LAST_WINDOW_CLOSE)
 		if after == nil || string(after) != o.prev {
-			prev_c := strings.clone_to_cstring(o.prev)
-			_ = sdl.SetHint(sdl.HINT_QUIT_ON_LAST_WINDOW_CLOSE, prev_c)
-			delete(prev_c)
+			prev_c := strings.clone_to_cstring(o.prev, o.allocator)
+			_ = sdl.SetHintWithPriority(sdl.HINT_QUIT_ON_LAST_WINDOW_CLOSE, prev_c, o.priority)
+			delete(prev_c, o.allocator)
 		}
 	}
-	delete(o.prev)
+	delete(o.prev, o.allocator)
 	o^ = {}
 }
 
@@ -1946,7 +1967,12 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 	// including a failed startup.
 	quit_hint: Quit_Hint_Override
 	if app.on_close_request != nil {
-		quit_hint = quit_hint_override()
+		ok: bool
+		quit_hint, ok = quit_hint_override()
+		if !ok {
+			fmt.eprintf("could not hold SDL_QUIT_ON_LAST_WINDOW_CLOSE for on_close_request: %s\n", sdl.GetError())
+			return 1
+		}
 	}
 	defer quit_hint_restore(&quit_hint)
 	if !sdl.Init({.VIDEO}) {

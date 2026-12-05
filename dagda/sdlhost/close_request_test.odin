@@ -1,5 +1,6 @@
 package sdlhost
 
+import "base:runtime"
 import "core:os"
 import "core:strings"
 import "core:sync"
@@ -270,4 +271,73 @@ test_close_request_preserves_quit_hint :: proc(t: ^testing.T) {
 		delete(after)
 		delete(s.log)
 	}
+}
+
+// A caller's OVERRIDE keeps its priority across run: it still wins over a
+// conflicting environment value afterwards, and an ordinary write it refused
+// before run is still refused, after a normal run and after a failed startup.
+@(test)
+test_close_request_keeps_caller_override_priority :: proc(t: ^testing.T) {
+	sync.mutex_guard(&sdl_test_mu)
+	hint :: sdl.HINT_QUIT_ON_LAST_WINDOW_CLOSE
+	defer {
+		_ = os.unset_env(string(hint))
+		_ = sdl.UnsetEnvironmentVariable(sdl.GetEnvironment(), hint)
+		_ = sdl.ResetHint(hint)
+		_ = sdl.ResetHint(sdl.HINT_VIDEO_DRIVER)
+	}
+
+	envs := [?]cstring{nil, "1"}
+	for env_value in envs {
+		for fail_start in ([?]bool{false, true}) {
+			_ = os.unset_env(string(hint))
+			_ = sdl.UnsetEnvironmentVariable(sdl.GetEnvironment(), hint)
+			_ = sdl.ResetHint(hint)
+			if env_value != nil {
+				testing.expect(t, os.set_env(string(hint), string(env_value)) == nil)
+				testing.expect(t, sdl.SetEnvironmentVariable(sdl.GetEnvironment(), hint, env_value, true))
+			}
+			testing.expect(t, sdl.SetHintWithPriority(hint, "0", .OVERRIDE))
+			testing.expect(t, !sdl.SetHint(hint, "1"), "before run, an ordinary write must be refused")
+			testing.expect_value(t, string(sdl.GetHint(hint)), "0")
+			if fail_start {
+				testing.expect(t, sdl.SetHintWithPriority(sdl.HINT_VIDEO_DRIVER, "dagda-no-such-driver", .OVERRIDE))
+			}
+
+			s := Close_Fixture{t = t, decline = 0}
+			code := close_run(&s)
+			delete(s.log)
+			_ = sdl.ResetHint(sdl.HINT_VIDEO_DRIVER)
+
+			testing.expectf(t, code == (fail_start ? 1 : 0), "env=%v fail_start=%v: run returned %d", env_value, fail_start, code)
+			testing.expectf(t, string(sdl.GetHint(hint)) == "0", "env=%v fail_start=%v: the caller's OVERRIDE must still win, got %q", env_value, fail_start, sdl.GetHint(hint))
+			testing.expectf(t, !sdl.SetHint(hint, "1"), "env=%v fail_start=%v: after run, an ordinary write must still be refused", env_value, fail_start)
+			testing.expectf(t, string(sdl.GetHint(hint)) == "0", "env=%v fail_start=%v: the refused write must not change the value", env_value, fail_start)
+		}
+	}
+}
+
+// When the host cannot take its own copy of the caller's value, it changes
+// nothing: the value and its priority stay as they were.
+@(test)
+test_close_request_failed_snapshot_leaves_hint :: proc(t: ^testing.T) {
+	sync.mutex_guard(&sdl_test_mu)
+	hint :: sdl.HINT_QUIT_ON_LAST_WINDOW_CLOSE
+	defer _ = sdl.ResetHint(hint)
+
+	testing.expect(t, sdl.SetHint(hint, "1"))
+	o, ok := quit_hint_override(runtime.nil_allocator())
+	testing.expect(t, !ok, "a failed copy must fail the guard")
+	testing.expect(t, !o.active)
+	testing.expect_value(t, string(sdl.GetHint(hint)), "1")
+	// Still at normal priority: another ordinary write is accepted.
+	testing.expect(t, sdl.SetHint(hint, "1"))
+
+	// With a working allocator the same state is guarded and restored.
+	o, ok = quit_hint_override()
+	testing.expect(t, ok)
+	testing.expect_value(t, string(sdl.GetHint(hint)), "0")
+	quit_hint_restore(&o)
+	testing.expect_value(t, string(sdl.GetHint(hint)), "1")
+	testing.expect(t, sdl.SetHint(hint, "1"))
 }
