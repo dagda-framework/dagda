@@ -3,7 +3,7 @@ package sdlhost
 import "dagda:dagda"
 import sdl "vendor:sdl3"
 
-Pointer_Shape :: enum { Auto, Default, Text, Move, Resize_NS, Resize_EW, Resize_NE_SW, Resize_NW_SE }
+Pointer_Shape :: enum { Auto, Default, Text, Move, Resize_NS, Resize_EW, Resize_NE_SW, Resize_NW_SE, Hidden }
 Edge_Region :: enum { Interior, Border, NW, N, NE, E, SE, S, SW, W }
 
 Edge_Zone :: struct {
@@ -42,6 +42,7 @@ Hover_State :: struct {
 	point: dagda.Point, // last window point; map against the current frame at delivery
 	has_point, pending, left: bool,
 	outside, refresh_cursor: bool,
+	await_visible_request: bool, // keep a stale fullscreen policy from hiding the windowed cursor
 	shape: Pointer_Shape,
 	saved_cursor: ^sdl.Cursor,
 	has_saved_cursor: bool,
@@ -91,6 +92,11 @@ hover_shape :: proc(h: ^Host, ev: Hover_Event) -> Pointer_Shape {
 	if h.app.pointer_shape != nil {
 		shape = h.app.pointer_shape(h.app.user_data, ev)
 	}
+	if shape != .Hidden {
+		h.hover.await_visible_request = false
+	} else if h.hover.await_visible_request {
+		shape = .Auto
+	}
 	if shape == .Auto {
 		shape = .Default
 		if ev.has_target && ev.region == .Interior && text_edit_is_target(h.app.text_edit, h.app.editable_text_targets, ev.target_id) {
@@ -104,14 +110,23 @@ hover_shape :: proc(h: ^Host, ev: Hover_Event) -> Pointer_Shape {
 // cannot display system cursors. Only a transition touches SDL.
 hover_set_cursor :: proc(h: ^Host, shape: Pointer_Shape) -> bool {
 	if h.hover.shape == shape { return false }
+	if h.window == nil {
+		h.hover.shape = shape
+		return true
+	}
+	if shape == .Hidden {
+		if !sdl.HideCursor() { return false }
+		h.hover.shape = .Hidden
+		return true
+	}
+	if h.hover.shape == .Hidden && !sdl.ShowCursor() { return false }
 	h.hover.shape = shape
-	if h.window == nil { return true }
 	if !h.hover.has_saved_cursor {
 		h.hover.saved_cursor = sdl.GetCursor()
 		h.hover.has_saved_cursor = true
 	}
 	if shape not_in h.hover.attempted {
-		system := [Pointer_Shape]sdl.SystemCursor{
+		system := #partial [Pointer_Shape]sdl.SystemCursor{
 			.Auto=.DEFAULT, .Default=.DEFAULT, .Text=.TEXT, .Move=.MOVE,
 			.Resize_NS=.NS_RESIZE, .Resize_EW=.EW_RESIZE,
 			.Resize_NW_SE=.NWSE_RESIZE, .Resize_NE_SW=.NESW_RESIZE,
@@ -126,6 +141,7 @@ hover_set_cursor :: proc(h: ^Host, shape: Pointer_Shape) -> bool {
 }
 
 hover_destroy :: proc(state: ^Hover_State) {
+	if state.shape == .Hidden { _ = sdl.ShowCursor() }
 	if state.has_saved_cursor { _ = sdl.SetCursor(state.saved_cursor) }
 	for cursor in state.cursors {
 		if cursor != nil { sdl.DestroyCursor(cursor) }
@@ -146,6 +162,12 @@ hover_flush :: proc(h: ^Host) -> bool {
 		h.hover.refresh_cursor = !h.hover.outside // re-entry may have arrived without motion
 	} else {
 		h.hover.pending = false
+		if !h.hover.has_point && h.fullscreen && !h.hover.outside && h.window != nil && h.app.pointer_shape != nil {
+			// Keyboard/driver entry into Present may precede the first motion.
+			if owner := sdl.GetMouseFocus(); owner != nil && owner != h.window { return false }
+			_ = sdl.GetMouseState(&h.hover.point.x, &h.hover.point.y)
+			h.hover.has_point = true
+		}
 		if captured || !h.hover.has_point { return false }
 		p := h.hover.point
 		if !h.hover.outside {
