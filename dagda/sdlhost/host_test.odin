@@ -4911,6 +4911,64 @@ test_app_key_event_metadata_and_rebuild :: proc(t: ^testing.T) {
 	rebuild, _, _ = host_dispatch_key_event(&h, &ev)
 	testing.expect(t, !rebuild)
 	testing.expect_value(t, record.calls, 2)
+
+	// The presentation keys are each offered once, in order.
+	keycodes := [5]sdl.Keycode{sdl.K_SPACE, sdl.K_PAGEUP, sdl.K_PAGEDOWN, sdl.K_HOME, sdl.K_END}
+	wants := [5]Key{.Space, .PageUp, .PageDown, .Home, .End}
+	for keycode, i in keycodes {
+		ev.key.key = keycode
+		ev.key.repeat = false
+		rebuild, _, _ = host_dispatch_key_event(&h, &ev)
+		testing.expect(t, rebuild)
+		testing.expect_value(t, record.key, wants[i])
+	}
+	testing.expect_value(t, record.calls, 7)
+}
+
+@(test)
+test_app_key_space_not_offered_to_focused_button :: proc(t: ^testing.T) {
+	Record :: struct {
+		key_calls: int,
+		activations: int,
+	}
+	record: Record
+	h: Host
+	h.app.user_data = &record
+	h.app.on_key = proc(data: rawptr, key: Key, mods: Key_Mods, repeat: bool) -> bool {
+		(^Record)(data).key_calls += 1
+		return true
+	}
+	h.app.handle = proc(data: rawptr, id: dagda.Object_Id, action: dagda.Action) -> bool {
+		if id == 5 && action == .Activate {
+			(^Record)(data).activations += 1
+			return true
+		}
+		return false
+	}
+	elements := [1]dagda.Canvas_Element{
+		{info = {id = 5, role = "test.button"}, kind = .Button, text = "Go", bounds = {x = 40, y = 40, width = 200, height = 60}},
+	}
+	frame, resolved := dagda.resolve_canvas({size = {width = 480, height = 300}, elements = elements[:]}, {width = 480, height = 300})
+	testing.expect(t, resolved)
+	h.frame = frame
+	defer dagda.frame_destroy(&h.frame)
+	h.focus.has_focus = true
+	h.focus.focused_id = 5
+
+	down: sdl.Event
+	down.type = .KEY_DOWN
+	down.key.key = sdl.K_SPACE
+	rebuild, _, _ := host_dispatch_key_event(&h, &down)
+	testing.expect(t, !rebuild)
+	testing.expect_value(t, record.key_calls, 0)
+	testing.expect(t, h.focus.has_space_pending)
+
+	up: sdl.Event
+	up.type = .KEY_UP
+	up.key.key = sdl.K_SPACE
+	rebuild, _, _ = host_dispatch_key_event(&h, &up)
+	testing.expect_value(t, record.activations, 1)
+	testing.expect_value(t, record.key_calls, 0)
 }
 
 @(test)
