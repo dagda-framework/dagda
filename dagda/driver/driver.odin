@@ -96,7 +96,62 @@ write_f32_exact :: proc(b: ^strings.Builder, v: f32) {
 	strings.write_string(b, s)
 }
 
-write_resolved_element :: proc(b: ^strings.Builder, el: dagda.Resolved_Element, has_canvas := false, canvas: dagda.Size = {}) {
+// write_label_style adds "style" only when the element has an explicit
+// Label_Style field, and within it only the explicit fields: an absent key
+// means the host default. Existing consumers see no change for unstyled
+// elements. Shape:
+//   "style":{"box":"box"|"none","color":{"r":0,"g":0,"b":0,"a":255},
+//            "font_size":40,"align":"left"|"center"|"right","valign":"top"|"middle"}
+write_label_style :: proc(b: ^strings.Builder, s: dagda.Label_Style) {
+	if !dagda.label_style_is_set(s) {
+		return
+	}
+	strings.write_string(b, ",\"style\":{")
+	first := true
+	key :: proc(b: ^strings.Builder, first: ^bool, name: string) {
+		if !first^ {
+			strings.write_byte(b, ',')
+		}
+		first^ = false
+		write_json_string(b, name)
+		strings.write_byte(b, ':')
+	}
+	if box, ok := s.box.?; ok {
+		key(b, &first, "box")
+		write_json_string(b, box == .None ? "none" : "box")
+	}
+	if c, ok := s.color.?; ok {
+		key(b, &first, "color")
+		strings.write_string(b, "{\"r\":")
+		strings.write_uint(b, uint(c.r))
+		strings.write_string(b, ",\"g\":")
+		strings.write_uint(b, uint(c.g))
+		strings.write_string(b, ",\"b\":")
+		strings.write_uint(b, uint(c.b))
+		strings.write_string(b, ",\"a\":")
+		strings.write_uint(b, uint(c.a))
+		strings.write_byte(b, '}')
+	}
+	if size, ok := dagda.label_style_font_size(s); ok {
+		key(b, &first, "font_size")
+		write_f32_exact(b, size)
+	}
+	if a, ok := s.align.?; ok {
+		key(b, &first, "align")
+		switch a {
+		case .Left:   write_json_string(b, "left")
+		case .Center: write_json_string(b, "center")
+		case .Right:  write_json_string(b, "right")
+		}
+	}
+	if v, ok := s.valign.?; ok {
+		key(b, &first, "valign")
+		write_json_string(b, v == .Top ? "top" : "middle")
+	}
+	strings.write_byte(b, '}')
+}
+
+write_resolved_element :: proc(b: ^strings.Builder, el: dagda.Resolved_Element, has_canvas := false, canvas: dagda.Size = {}, style: dagda.Label_Style = {}) {
 	strings.write_string(b, "{\"id\":")
 	strings.write_u64(b, u64(el.info.id))
 	strings.write_string(b, ",\"role\":")
@@ -173,6 +228,7 @@ write_resolved_element :: proc(b: ^strings.Builder, el: dagda.Resolved_Element, 
 		write_f32_exact(b, el.canvas_bounds.height)
 		strings.write_byte(b, '}')
 	}
+	write_label_style(b, style)
 	strings.write_string(b, ",\"actions\":[")
 	first := true
 	if .Activate in el.actions {
@@ -404,7 +460,7 @@ dispatch :: proc(
 				if i > 0 {
 					strings.write_byte(&b, ',')
 				}
-				write_resolved_element(&b, el, frame.has_canvas, frame.transform.canvas)
+				write_resolved_element(&b, el, frame.has_canvas, frame.transform.canvas, dagda.label_style_of(frame, el.info.id))
 			}
 			strings.write_string(&b, "]}")
 			return strings.to_string(b), false
@@ -429,7 +485,7 @@ dispatch :: proc(
 			if emitted > 0 {
 				strings.write_byte(&b, ',')
 			}
-			write_resolved_element(&b, el, frame.has_canvas, frame.transform.canvas)
+			write_resolved_element(&b, el, frame.has_canvas, frame.transform.canvas, dagda.label_style_of(frame, el.info.id))
 			emitted += 1
 		}
 		if emitted == 0 {
