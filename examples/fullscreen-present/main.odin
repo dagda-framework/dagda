@@ -7,6 +7,8 @@
 // Pressing Escape exits Present mode, restores the menu bar, and calls
 // sdlhost.request_fullscreen(handle, false), keeping the selected slide.
 // Left/Right steps slides without re-issuing fullscreen requests.
+// After two idle seconds in fullscreen the app requests a rebuild, which
+// rechecks pointer_shape even without motion. Moving shows the cursor again.
 //
 // Requesting and observing fullscreen are reported separately on stdout:
 //   READY
@@ -18,6 +20,9 @@ package main
 
 import "core:fmt"
 import "core:os"
+import "core:sync"
+import "core:thread"
+import "core:time"
 import "dagda:dagda"
 import "dagda:dagda/sdlhost"
 
@@ -30,7 +35,18 @@ MIN_SLIDE :: 1
 MAX_SLIDE :: 5
 CANVAS_SIZE :: dagda.Size{width = 800, height = 500}
 
+// The app owns the timeout. Its worker wakes the host only when the cursor
+// should change. All SDL cursor calls remain on the host thread.
+Idle_Pointer :: struct {
+	mu: sync.Mutex,
+	changed: sync.Cond,
+	armed, hidden, stop: bool,
+	last_activity: time.Tick,
+	worker: ^thread.Thread,
+}
+
 Deck_State :: struct {
+	idle:         Idle_Pointer,
 	slide:        int,
 	presenting:   bool,
 	fullscreen:   bool,
@@ -154,9 +170,48 @@ on_key :: proc(user_data: rawptr, key: sdlhost.Key, mods: sdlhost.Key_Mods, repe
 	return false
 }
 
+reset_idle :: proc(s: ^Deck_State) {
+	sync.mutex_guard(&s.idle.mu)
+	s.idle.armed = s.fullscreen
+	s.idle.hidden = false
+	s.idle.last_activity = time.tick_now()
+	sync.cond_signal(&s.idle.changed)
+}
+
+idle_timer :: proc(data: rawptr) {
+	s := (^Deck_State)(data)
+	idle := &s.idle
+	sync.mutex_guard(&idle.mu)
+	for !idle.stop {
+		if !idle.armed {
+			sync.cond_wait(&idle.changed, &idle.mu)
+			continue
+		}
+		remaining := 2 * time.Second - time.tick_since(idle.last_activity)
+		if remaining > 0 {
+			sync.cond_wait_with_timeout(&idle.changed, &idle.mu, remaining)
+			continue
+		}
+		idle.hidden, idle.armed = true, false
+		_ = sdlhost.request_rebuild(s.handle)
+	}
+}
+
+on_hover :: proc(data: rawptr, ev: sdlhost.Hover_Event) {
+	s := (^Deck_State)(data)
+	if s.fullscreen { reset_idle(s) }
+}
+
+pointer_shape :: proc(data: rawptr, ev: sdlhost.Hover_Event) -> sdlhost.Pointer_Shape {
+	s := (^Deck_State)(data)
+	sync.mutex_guard(&s.idle.mu)
+	return s.idle.hidden ? .Hidden : .Auto
+}
+
 on_fullscreen :: proc(user_data: rawptr, fullscreen: bool) -> bool {
 	s := (^Deck_State)(user_data)
 	s.fullscreen = fullscreen
+	reset_idle(s)
 	fmt.printf("FULLSCREEN active=%d slide=%d\n", fullscreen ? 1 : 0, s.slide)
 	_ = os.flush(os.stdout)
 	return true
@@ -165,6 +220,7 @@ on_fullscreen :: proc(user_data: rawptr, fullscreen: bool) -> bool {
 on_ready :: proc(user_data: rawptr, h: sdlhost.Rebuild_Handle) {
 	s := (^Deck_State)(user_data)
 	s.handle = h
+	s.idle.worker = thread.create_and_start_with_data(s, idle_timer)
 	fmt.println("READY")
 	_ = os.flush(os.stdout)
 }
@@ -182,7 +238,7 @@ main :: proc() {
 	state.menus = {
 		{text = "Slide", items = state.slide_items[:]},
 	}
-	os.exit(sdlhost.run({
+	code := sdlhost.run({
 		title         = "Fullscreen Present",
 		width         = i32(CANVAS_SIZE.width),
 		height        = i32(CANVAS_SIZE.height),
@@ -192,7 +248,18 @@ main :: proc() {
 		on_key        = on_key,
 		on_ready      = on_ready,
 		on_fullscreen = on_fullscreen,
+		on_hover      = on_hover,
+		pointer_shape = pointer_shape,
 		menus         = state.menus[:],
 		menus_hidden  = &state.menus_hidden,
-	}, opts))
+	}, opts)
+	if state.idle.worker != nil {
+		{
+			sync.mutex_guard(&state.idle.mu)
+			state.idle.stop = true
+			sync.cond_signal(&state.idle.changed)
+		}
+		thread.destroy(state.idle.worker)
+	}
+	os.exit(code)
 }

@@ -149,6 +149,13 @@ jobs:
           SDL_AUDIODRIVER: dummy
         run: python3 examples/multiline-text/tests/e2e_multiline_text.py
 
+      - name: Run the chrome focus acceptance test
+        env:
+          SDL_AUDIODRIVER: dummy
+        run: |
+          SDL_VIDEODRIVER=dummy python3 examples/chrome-focus/tests/e2e_chrome_focus.py
+          SDL_VIDEODRIVER=offscreen python3 examples/chrome-focus/tests/e2e_chrome_focus.py
+
       - name: Run the composition conflict test
         env:
           SDL_VIDEODRIVER: dummy
@@ -194,7 +201,17 @@ jobs:
         env:
           SDL_VIDEODRIVER: dummy
           SDL_AUDIODRIVER: dummy
-        run: python3 examples/fullscreen-present/tests/e2e_fullscreen_present.py
+        run: |
+          python3 examples/fullscreen-present/tests/e2e_fullscreen_present.py
+          SDL_VIDEODRIVER=offscreen python3 examples/fullscreen-present/tests/e2e_fullscreen_present.py
+
+      - name: Run the label style pixel acceptance test
+        env:
+          SDL_VIDEODRIVER: dummy
+          SDL_AUDIODRIVER: dummy
+        run: |
+          python3 examples/label-style/tests/e2e_label_style.py
+          SDL_VIDEODRIVER=offscreen python3 examples/label-style/tests/e2e_label_style.py
 
       - name: Run the editing focus restore acceptance test
         env:

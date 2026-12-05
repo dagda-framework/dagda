@@ -1,0 +1,178 @@
+package sdlhost
+
+import "core:math"
+import "dagda:dagda"
+import sdl "vendor:sdl3"
+
+LABEL_TEXT_COLOR :: sdl.Color{240, 244, 250, 255}
+
+// host_resolve_label_styles rebuilds the frame's resolved label-style table
+// from App.label_styles. It keeps entries whose ID is a read-only Label in
+// this frame (not an editable target) and whose sanitized style still has an
+// explicit field; the first entry wins for a repeated ID. Painting and the
+// driver frame both read the result, so inspect reports what was painted.
+@(private = "package")
+host_resolve_label_styles :: proc(h: ^Host) {
+	clear(&h.label_styles)
+	h.frame.label_styles = nil
+	if len(h.app.label_styles) == 0 {
+		return
+	}
+	outer: for entry in h.app.label_styles {
+		style := dagda.label_style_sanitize(entry.style)
+		if !dagda.label_style_is_set(style) {
+			continue
+		}
+		for seen in h.label_styles {
+			if seen.id == entry.id {
+				continue outer
+			}
+		}
+		el, found := dagda.find(h.frame, entry.id)
+		if !found || el.kind != .Label || text_edit_is_target(h.app.text_edit, h.app.editable_text_targets, entry.id) {
+			continue
+		}
+		// On allocation failure the label keeps host defaults (and inspect
+		// says so), rather than painting a style inspect does not report.
+		_, _ = append(&h.label_styles, dagda.Label_Style_Entry{id = entry.id, style = style})
+	}
+	h.frame.label_styles = h.label_styles[:]
+}
+
+@(private = "package")
+label_line_count :: proc(text: string) -> int {
+	n := 1
+	for i := 0; i < len(text); i += 1 {
+		if text[i] == '\r' {
+			if i + 1 < len(text) && text[i + 1] == '\n' {
+				i += 1
+			}
+			n += 1
+		} else if text[i] == '\n' {
+			n += 1
+		}
+	}
+	return n
+}
+
+// label_draw paints every read-only label. The zero (all omitted) style
+// reproduces the legacy pixels exactly: box fill and border, the text color,
+// a 24-point size scaled by the clamped canvas scale, single-line text
+// centered with at least 12 points from the left edge and vertically centered
+// without an interior clip, and multiline text left/top aligned on the shared
+// multiline field geometry, clipped to the interior. Explicit fields apply
+// independently:
+//   align .Center   centered exactly in the box (it may overflow both sides)
+//   align .Left     the field's left padding; .Right the same padding at the
+//                   right edge (an overflowing line extends to the left)
+//   valign .Top     the field's top padding; .Middle centers the text block
+// A label with any explicit field is clipped to its interior on both
+// single-line and multiline paths, so overflow never paints outside its box.
+// The canvas clip set by host_draw and the output scale always apply.
+@(private = "package")
+label_draw :: proc(h: ^Host, bounds: dagda.Rect, text: string, style: dagda.Label_Style, scale_x, scale_y: f32) {
+	r := h.renderer
+	styled := dagda.label_style_is_set(style)
+	rect_px := scale_frect({x = bounds.x, y = bounds.y, w = bounds.width, h = bounds.height}, scale_x, scale_y)
+	if (style.box.? or_else .Box) == .Box {
+		sdl.SetRenderDrawColor(r, 31, 36, 47, 255)
+		sdl.RenderFillRect(r, &rect_px)
+		sdl.SetRenderDrawColor(r, 56, 65, 84, 255)
+		sdl.RenderRect(r, &rect_px)
+	}
+
+	color := LABEL_TEXT_COLOR
+	if c, ok := style.color.?; ok {
+		color = {c.r, c.g, c.b, c.a}
+	}
+	text_scale: f32 = h.frame.has_canvas ? clamp(h.frame.transform.scale, 0.4, 2.0) : 1.0
+	px := max(24 * text_scale, 12)
+	if size, ok := dagda.label_style_font_size(style); ok {
+		px = size * (h.frame.has_canvas ? h.frame.transform.scale : 1)
+	}
+	if !(px > 0) {
+		return
+	}
+	pad_x := max(16 * text_scale, 10)
+	pad_y := max(12 * text_scale, 8)
+
+	if !label_is_multiline(text) {
+		// The interior clip lives for this whole draw scope (a defer inside
+		// the if would pop it before the text is painted).
+		prev_clip: sdl.Rect
+		prev_clip_enabled := false
+		if styled {
+			prev_clip, prev_clip_enabled = text_box_push_interior_clip(r, bounds, scale_x, scale_y)
+		}
+		defer if styled {
+			text_box_pop_clip(r, prev_clip, prev_clip_enabled)
+		}
+		tw := font_measure_width(&h.font, text, px)
+		tx: f32
+		if align, explicit := style.align.?; !explicit {
+			tx = bounds.x + max((bounds.width - tw) * 0.5, 12) // legacy floor
+		} else {
+			switch align {
+			case .Left:   tx = bounds.x + pad_x
+			case .Center: tx = bounds.x + (bounds.width - tw) * 0.5
+			case .Right:  tx = bounds.x + bounds.width - pad_x - tw
+			}
+		}
+		ty: f32
+		switch style.valign.? or_else .Middle {
+		case .Top:    ty = bounds.y + min(pad_y, max((bounds.height - px) * 0.5, 0))
+		case .Middle: ty = bounds.y + (bounds.height - px) * 0.5
+		}
+		_ = font_draw_text(&h.font, r, text, tx, ty, px, color, scale_x, scale_y)
+		return
+	}
+
+	// The geometry of text_edit_multiline_layout, at the chosen size.
+	vis := text_edit_visible_rect(h.frame, bounds)
+	line_h := math.ceil(px * 1.35)
+	pad := min(pad_x, max((vis.width - TEXT_EDIT_CARET_WIDTH) * 0.5, 0))
+	pad_top := min(pad_y, max((vis.height - line_h) * 0.5, 0))
+	first_line_y: f32
+	switch style.valign.? or_else .Top {
+	case .Top:
+		first_line_y = vis.y + pad_top
+	case .Middle:
+		block_h := f32(label_line_count(text) - 1) * line_h + px
+		first_line_y = bounds.y + (bounds.height - block_h) * 0.5
+	}
+	align := style.align.? or_else .Left
+
+	prev_clip, prev_clip_enabled := text_box_push_interior_clip(r, bounds, scale_x, scale_y)
+	defer text_box_pop_clip(r, prev_clip, prev_clip_enabled)
+
+	bottom := bounds.y + bounds.height
+	line_index := 0
+	start := 0
+	for i := 0; i <= len(text); i += 1 {
+		at_end := i == len(text)
+		if !at_end && text[i] != '\n' && text[i] != '\r' {
+			continue
+		}
+		y := first_line_y + f32(line_index) * line_h
+		if y >= bottom {
+			break
+		}
+		if line := text[start:i]; len(line) > 0 {
+			tx: f32
+			switch align {
+			case .Left:   tx = vis.x + pad
+			case .Center: tx = vis.x + (vis.width - font_measure_width(&h.font, line, px)) * 0.5
+			case .Right:  tx = vis.x + vis.width - pad - font_measure_width(&h.font, line, px)
+			}
+			_ = font_draw_text(&h.font, r, line, tx, y, px, color, scale_x, scale_y)
+		}
+		if at_end {
+			break
+		}
+		if text[i] == '\r' && i + 1 < len(text) && text[i + 1] == '\n' {
+			i += 1
+		}
+		line_index += 1
+		start = i + 1
+	}
+}

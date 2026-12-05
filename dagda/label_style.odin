@@ -1,0 +1,103 @@
+package dagda
+
+import "core:math"
+
+// Color is an 8-bit-per-channel straight-alpha RGBA color.
+Color :: struct {
+	r, g, b, a: u8,
+}
+
+// Label_Box chooses whether a read-only label paints its panel.
+Label_Box :: enum u8 {
+	Box,  // the host's label fill and 1-point border
+	None, // text only, over whatever is behind the label
+}
+
+Label_H_Align :: enum u8 {
+	Left,
+	Center,
+	Right,
+}
+
+Label_V_Align :: enum u8 {
+	Top,
+	Middle,
+}
+
+// Label_Style is an optional per-element style for read-only Label
+// rendering, supplied by ID through a borrowed table (sdlhost App.label_styles)
+// so element definitions keep their existing shape. Every field is a Maybe: nil means "omitted", and an omitted
+// field keeps the host's current default for that label. The zero value
+// (all nil) paints exactly as before this field existed. Explicit values are
+// honored independently, so setting only one field changes only that aspect.
+//
+// Host defaults for omitted fields:
+//   box        .Box (fill and border)
+//   color      the host's label text color
+//   font_size  24 points scaled like other host text (clamped canvas scale)
+//   align      single-line: centered (at least 12 points from the left edge)
+//              with hard line breaks: .Left
+//   valign     single-line: .Middle; with hard line breaks: .Top
+//
+// font_size is in logical points: canvas units for a canvas frame (it scales
+// with the fitted canvas, unclamped) and window points for a flow frame. A
+// value that is not a positive finite number is treated as omitted.
+//
+// The style applies only to read-only labels. Buttons, decorations and
+// editable fields (App.text_edit targets) ignore it and paint as before.
+Label_Style :: struct {
+	box:       Maybe(Label_Box),
+	color:     Maybe(Color),
+	font_size: Maybe(f32),
+	align:     Maybe(Label_H_Align),
+	valign:    Maybe(Label_V_Align),
+}
+
+// label_style_is_set reports whether any field of the style is explicit.
+label_style_is_set :: proc(s: Label_Style) -> bool {
+	_, has_box := s.box.?
+	_, has_color := s.color.?
+	_, has_size := label_style_font_size(s)
+	_, has_align := s.align.?
+	_, has_valign := s.valign.?
+	return has_box || has_color || has_size || has_align || has_valign
+}
+
+// label_style_font_size returns the explicit font size when it is a positive
+// finite number.
+label_style_font_size :: proc(s: Label_Style) -> (size: f32, ok: bool) {
+	v, has := s.font_size.?
+	if !has || !(v > 0) || math.is_inf(v) {
+		return 0, false
+	}
+	return v, true
+}
+
+// Label_Style_Entry binds a style to a stable element ID.
+Label_Style_Entry :: struct {
+	id:    Object_Id,
+	style: Label_Style,
+}
+
+// label_style_sanitize drops an invalid font_size, leaving it omitted.
+label_style_sanitize :: proc(s: Label_Style) -> Label_Style {
+	out := s
+	if _, ok := label_style_font_size(s); !ok {
+		out.font_size = nil
+	}
+	return out
+}
+
+// label_style_of returns the resolved style for id in frame, or the zero
+// (all omitted) style. The host resolves the table once per rebuild: it keeps
+// only read-only Label elements present in that frame, with a sanitized style
+// that has at least one explicit field, and the first entry wins for an ID
+// listed twice. Rendering and driver inspect both read this table.
+label_style_of :: proc(frame: Frame, id: Object_Id) -> Label_Style {
+	for entry in frame.label_styles {
+		if entry.id == id {
+			return entry.style
+		}
+	}
+	return {}
+}

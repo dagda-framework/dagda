@@ -1,5 +1,6 @@
 package sdlhost
 
+import "core:sync"
 import "core:testing"
 import "dagda:dagda"
 import sdl "vendor:sdl3"
@@ -170,4 +171,37 @@ test_box_handle_capture_and_escape_preserve_text_session :: proc(t: ^testing.T) 
 	testing.expect_value(t, h.text_edit.session.caret, 4)
 	testing.expect(t, dagda.is_composing(&h.text_edit.session))
 	testing.expect_value(t, h.text_edit.session.preedit, "하")
+}
+
+@(test)
+test_hidden_cursor_restores_sdl_visibility :: proc(t: ^testing.T) {
+	sync.mutex_guard(&sdl_test_mu)
+	if !testing.expect(t, sdl.Init({.VIDEO})) { return }
+	defer sdl.Quit()
+	h := Host{fullscreen = true}
+	h.window = sdl.CreateWindow("hidden cursor", 120, 80, {})
+	if !testing.expect(t, h.window != nil) { return }
+	defer sdl.DestroyWindow(h.window)
+
+	requested := Pointer_Shape.Hidden
+	h.app.user_data = &requested
+	h.app.pointer_shape = proc(data: rawptr, ev: Hover_Event) -> Pointer_Shape {
+		return (^Pointer_Shape)(data)^
+	}
+	h.hover.refresh_cursor = true
+	testing.expect(t, hover_flush(&h)) // no mouse event has reached this window
+	testing.expect(t, !sdl.CursorVisible())
+	testing.expect(t, !hover_set_cursor(&h, .Hidden)) // idempotent
+	host_sync_fullscreen_state(&h, false)
+	testing.expect(t, sdl.CursorVisible())
+	hover_flush(&h) // old app state still requests Hidden
+	testing.expect(t, sdl.CursorVisible())
+
+	requested = .Text
+	testing.expect(t, hover_set_cursor(&h, hover_shape(&h, {})))
+	requested = .Hidden
+	testing.expect(t, hover_set_cursor(&h, hover_shape(&h, {})))
+	testing.expect(t, !sdl.CursorVisible())
+	hover_destroy(&h.hover)
+	testing.expect(t, sdl.CursorVisible())
 }

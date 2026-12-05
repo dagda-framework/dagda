@@ -90,6 +90,11 @@ Frame :: struct {
 	allocator: mem.Allocator,
 	transform: Canvas_Transform, // valid when has_canvas is set
 	has_canvas: bool,
+	// Resolved read-only label styles (see label_style_of). Borrowed, not
+	// owned: resolve and resolve_canvas leave it empty, a host fills it with
+	// storage it keeps alive as long as the frame, and frame_destroy does not
+	// free it.
+	label_styles: []Label_Style_Entry,
 }
 
 actions_for :: proc(kind: Element_Kind) -> Action_Set {
