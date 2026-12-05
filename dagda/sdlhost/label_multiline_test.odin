@@ -109,3 +109,96 @@ test_multiline_label_two_scales :: proc(t: ^testing.T) {
 		testing.expect(t, label_test_bright(surface, single.bounds.x + single.bounds.width * 0.5 - 30, mid_y - 12, single.bounds.x + single.bounds.width * 0.5 + 30, mid_y + 12, scale), "single-line label text must be near the centre")
 	}
 }
+
+@(private = "file")
+Parity_Test_App :: struct {
+	elements: [1]dagda.Canvas_Element,
+	ids:      [1]dagda.Object_Id,
+	text:     string,
+}
+
+@(private = "file")
+parity_test_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
+	app := (^Parity_Test_App)(user_data)
+	app.elements = {
+		{info = {id = 30, role = "slide.body"}, kind = .Label, text = app.text, bounds = {x = 40, y = 40, width = 200, height = 90}},
+	}
+	return {size = {width = 480, height = 300}, elements = app.elements[:]}
+}
+
+// Renders the same LF-delimited text, which overflows the box to the right
+// and at the bottom, once as an unfocused multiline editable field (Edit) and
+// once as a read-only label (Present), and requires identical pixels across
+// the box and a margin around it.
+@(test)
+test_multiline_label_matches_unfocused_field_two_scales :: proc(t: ^testing.T) {
+	sync.mutex_lock(&sdl_test_mu)
+	defer sync.mutex_unlock(&sdl_test_mu)
+
+	text := "A long first line that runs well past the right edge\nsecond\nthird\nfourth\nfifth"
+	box := dagda.Rect{x = 40, y = 40, width = 200, height = 90}
+	viewport := dagda.Size{width = 480, height = 300}
+	scales := [?]i32{1, 2}
+
+	for scale in scales {
+		surfaces: [2]^sdl.Surface
+		defer for s in surfaces { if s != nil { sdl.DestroySurface(s) } }
+
+		for mode in 0 ..< 2 {
+			editable := mode == 0
+			surface := sdl.CreateSurface(i32(viewport.width) * scale, i32(viewport.height) * scale, .RGBA8888)
+			if !testing.expect(t, surface != nil) { return }
+			surfaces[mode] = surface
+			renderer := sdl.CreateSoftwareRenderer(surface)
+			if !testing.expect(t, renderer != nil) { return }
+			defer sdl.DestroyRenderer(renderer)
+
+			state := Parity_Test_App{text = text, ids = {30}}
+			h: Host
+			h.app = App{title = "Parity", width = 480, height = 300, user_data = &state, canvas = parity_test_canvas}
+			if editable {
+				h.app.text_edit = {enabled = true}
+				h.app.editable_text_targets = state.ids[:]
+				h.app.multiline_text_targets = state.ids[:]
+			}
+			h.viewport = viewport
+			h.renderer = renderer
+			h.menu.highlighted = -1
+			if !testing.expect(t, font_init(&h.font)) { return }
+			defer {
+				font_destroy_textures(&h.font)
+				font_destroy(&h.font)
+				text_edit_destroy(&h.text_edit)
+				dagda.frame_destroy(&h.driver_frame)
+				dagda.frame_destroy(&h.frame)
+			}
+			if !testing.expect(t, host_rebuild_frame(&h)) { return }
+			testing.expect_value(t, text_edit_is_target(h.app.text_edit, h.app.editable_text_targets, 30), editable)
+			host_draw(&h)
+			testing.expect(t, sdl.FlushRenderer(renderer))
+		}
+
+		x0 := i32((box.x - 6) * f32(scale))
+		y0 := i32((box.y - 6) * f32(scale))
+		x1 := i32((box.x + box.width + 6) * f32(scale))
+		y1 := i32((box.y + box.height + 6) * f32(scale))
+		mismatches := 0
+		text_px := 0
+		for y in y0 ..< y1 {
+			for x in x0 ..< x1 {
+				a: [4]u8
+				b: [4]u8
+				_ = sdl.ReadSurfacePixel(surfaces[0], x, y, &a[0], &a[1], &a[2], &a[3])
+				_ = sdl.ReadSurfacePixel(surfaces[1], x, y, &b[0], &b[1], &b[2], &b[3])
+				if a != b {
+					mismatches += 1
+				}
+				if int(b[0]) + int(b[1]) + int(b[2]) > 600 {
+					text_px += 1
+				}
+			}
+		}
+		testing.expectf(t, text_px > 0, "the label must paint text (scale %d)", scale)
+		testing.expectf(t, mismatches == 0, "Edit and Present must paint identical pixels, got %d differing (scale %d)", mismatches, scale)
+	}
+}

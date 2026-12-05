@@ -627,27 +627,14 @@ label_is_multiline :: proc(text: string) -> bool {
 // (text_edit_multiline_layout: font size, line height, and padding), so a body
 // shown read-only lines up with the same body being edited. Each line is
 // left-aligned; CRLF and a lone CR count as one break; nothing wraps. Lines
-// are clipped to the label's interior intersected with any active clip (the
-// fitted canvas), so overflow never paints outside the box.
+// are clipped by text_box_push_interior_clip, the same interior clip an
+// editable field uses, so overflowing text clips identically in both modes.
 label_draw_multiline :: proc(h: ^Host, bounds: dagda.Rect, text: string, scale_x, scale_y: f32) {
 	r := h.renderer
 	tx, first_line_y, px, line_h, _, _ := text_edit_multiline_layout(h.frame, bounds)
 
-	prev_clip_enabled := sdl.RenderClipEnabled(r)
-	prev_clip: sdl.Rect
-	if prev_clip_enabled {
-		_ = sdl.GetRenderClipRect(r, &prev_clip)
-	}
-	cx0 := c.int(math.floor((bounds.x + 1) * scale_x))
-	cy0 := c.int(math.floor((bounds.y + 1) * scale_y))
-	cx1 := c.int(math.ceil((bounds.x + bounds.width - 1) * scale_x))
-	cy1 := c.int(math.ceil((bounds.y + bounds.height - 1) * scale_y))
-	inner_clip := sdl.Rect{x = cx0, y = cy0, w = max(cx1 - cx0, 0), h = max(cy1 - cy0, 0)}
-	if prev_clip_enabled {
-		inner_clip = intersect_sdl_rect(prev_clip, inner_clip)
-	}
-	_ = sdl.SetRenderClipRect(r, &inner_clip)
-	defer _ = sdl.SetRenderClipRect(r, prev_clip_enabled ? &prev_clip : nil)
+	prev_clip, prev_clip_enabled := text_box_push_interior_clip(r, bounds, scale_x, scale_y)
+	defer text_box_pop_clip(r, prev_clip, prev_clip_enabled)
 
 	color := sdl.Color{240, 244, 250, 255}
 	bottom := bounds.y + bounds.height
