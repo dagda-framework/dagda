@@ -235,6 +235,239 @@ test_fullscreen_async_pending_active_and_no_reissue_on_rebuild :: proc(t: ^testi
 	testing.expect_value(t, mock_fs.set_calls, 2)
 }
 
+// Rapid reversal 1 (Present -> Escape before desktop confirms fullscreen) and
+// rapid reversal 2 (Escape -> Present before desktop confirms leaving):
+// neither reversal may be dropped just because h.fullscreen still reflects the
+// pre-transition state, the last request must win, and ordinary rebuilds must
+// not issue extra fullscreen requests.
+@(test)
+test_fullscreen_rapid_reversals_last_request_wins :: proc(t: ^testing.T) {
+	// 1. Rapid Present (true) -> Escape (false) while enter is still pending.
+	{
+		state: FS_App_State
+		h := fs_setup_mock_host(t, &state, accept_set = true, sync_apply = false)
+		defer {
+			dagda.frame_destroy(&h.driver_frame)
+			dagda.frame_destroy(&h.frame)
+			delete(state.observed)
+		}
+
+		// Present requests fullscreen; compositor has not confirmed yet (actual=false).
+		testing.expect(t, !host_apply_fullscreen_request(&h, true))
+		testing.expect_value(t, mock_fs.set_calls, 1)
+		testing.expect_value(t, mock_fs.last_target, true)
+		testing.expect_value(t, h.fullscreen, false)
+
+		// Ordinary rebuild while enter is pending must not issue another request.
+		testing.expect(t, host_rebuild_frame(&h))
+		testing.expect_value(t, mock_fs.set_calls, 1)
+
+		// Escape arrives before WINDOW_ENTER_FULLSCREEN: host must forward leave (false)
+		// rather than dropping it because h.fullscreen is still false.
+		testing.expect(t, !host_apply_fullscreen_request(&h, false))
+		testing.expect_value(t, mock_fs.set_calls, 2)
+		testing.expect_value(t, mock_fs.last_target, false)
+
+		// Ordinary rebuild after the reversal must not issue another request.
+		testing.expect(t, host_rebuild_frame(&h))
+		testing.expect_value(t, mock_fs.set_calls, 2)
+
+		// Compositor delivers the in-flight enter followed by the leave in FIFO order:
+		// last request (false) wins.
+		mock_fs.actual = true
+		enter_ev: sdl.Event
+		enter_ev.type = .WINDOW_ENTER_FULLSCREEN
+		testing.expect(t, host_handle_window_event(&h, &enter_ev))
+		testing.expect_value(t, h.fullscreen, true)
+
+		mock_fs.actual = false
+		leave_ev: sdl.Event
+		leave_ev.type = .WINDOW_LEAVE_FULLSCREEN
+		testing.expect(t, host_handle_window_event(&h, &leave_ev))
+		testing.expect_value(t, h.fullscreen, false)
+		testing.expect_value(t, mock_fs.set_calls, 2)
+		if testing.expect_value(t, len(state.observed), 2) {
+			testing.expect_value(t, state.observed[0], true)
+			testing.expect_value(t, state.observed[1], false)
+		}
+	}
+
+	// 2. Rapid Escape (false) -> Present (true) while leave is still pending.
+	{
+		state: FS_App_State
+		h := fs_setup_mock_host(t, &state, accept_set = true, sync_apply = false)
+		defer {
+			dagda.frame_destroy(&h.driver_frame)
+			dagda.frame_destroy(&h.frame)
+			delete(state.observed)
+		}
+
+		// First reach active fullscreen cleanly.
+		testing.expect(t, !host_apply_fullscreen_request(&h, true))
+		mock_fs.actual = true
+		enter_ev: sdl.Event
+		enter_ev.type = .WINDOW_ENTER_FULLSCREEN
+		testing.expect(t, host_handle_window_event(&h, &enter_ev))
+		testing.expect_value(t, h.fullscreen, true)
+		testing.expect_value(t, mock_fs.set_calls, 1)
+
+		// Escape requests leave; compositor has not confirmed yet (actual=true).
+		testing.expect(t, !host_apply_fullscreen_request(&h, false))
+		testing.expect_value(t, mock_fs.set_calls, 2)
+		testing.expect_value(t, mock_fs.last_target, false)
+		testing.expect_value(t, h.fullscreen, true)
+
+		// Ordinary rebuild while leave is pending must not issue another request.
+		testing.expect(t, host_rebuild_frame(&h))
+		testing.expect_value(t, mock_fs.set_calls, 2)
+
+		// Rapid Present arrives before WINDOW_LEAVE_FULLSCREEN: host must forward enter (true)
+		// rather than dropping it because h.fullscreen is still true.
+		testing.expect(t, !host_apply_fullscreen_request(&h, true))
+		testing.expect_value(t, mock_fs.set_calls, 3)
+		testing.expect_value(t, mock_fs.last_target, true)
+
+		// Ordinary rebuild after the reversal must not issue another request.
+		testing.expect(t, host_rebuild_frame(&h))
+		testing.expect_value(t, mock_fs.set_calls, 3)
+
+		// Compositor delivers the in-flight leave followed by the re-enter:
+		// last request (true) wins.
+		mock_fs.actual = false
+		leave_ev: sdl.Event
+		leave_ev.type = .WINDOW_LEAVE_FULLSCREEN
+		testing.expect(t, host_handle_window_event(&h, &leave_ev))
+		testing.expect_value(t, h.fullscreen, false)
+
+		mock_fs.actual = true
+		testing.expect(t, host_handle_window_event(&h, &enter_ev))
+		testing.expect_value(t, h.fullscreen, true)
+		testing.expect_value(t, mock_fs.set_calls, 3)
+		if testing.expect_value(t, len(state.observed), 3) {
+			testing.expect_value(t, state.observed[0], true)
+			testing.expect_value(t, state.observed[1], false)
+			testing.expect_value(t, state.observed[2], true)
+		}
+	}
+
+	// 3. Rapid Present -> Escape where SDL/Wayland syncs the pending enter inside set(false)
+	//    (actual briefly becomes true as set(false) returns, then WINDOW_LEAVE_FULLSCREEN completes).
+	{
+		Sync_On_Cancel :: struct {
+			calls:       int,
+			last_target: bool,
+			actual:      bool,
+		}
+		@(thread_local)
+		soc: Sync_On_Cancel
+		soc = {}
+
+		soc_set :: proc(_: ^sdl.Window, fullscreen: bool) -> bool {
+			soc.calls += 1
+			soc.last_target = fullscreen
+			if !fullscreen && soc.calls == 2 {
+				// Mirrors real SDL3 Wayland: set(false) flushes the earlier pending enter
+				// (flag briefly becomes true) while queuing xdg_toplevel_unset_fullscreen.
+				soc.actual = true
+			}
+			return true
+		}
+		soc_is_active :: proc(_: ^sdl.Window) -> bool {
+			return soc.actual
+		}
+
+		state: FS_App_State
+		h := fs_setup_mock_host(t, &state, accept_set = true, sync_apply = false)
+		h.fullscreen_ops = {set = soc_set, is_active = soc_is_active}
+		defer {
+			dagda.frame_destroy(&h.driver_frame)
+			dagda.frame_destroy(&h.frame)
+			delete(state.observed)
+		}
+
+		testing.expect(t, !host_apply_fullscreen_request(&h, true))
+		testing.expect_value(t, soc.calls, 1)
+		testing.expect_value(t, h.fullscreen, false)
+
+		// Rapid Escape: set(false) runs, observes transient actual=true, keeps leave pending.
+		testing.expect(t, host_apply_fullscreen_request(&h, false))
+		testing.expect_value(t, soc.calls, 2)
+		testing.expect_value(t, soc.last_target, false)
+		testing.expect_value(t, h.fullscreen, true)
+
+		// Ordinary rebuild while leave is still pending must not re-issue set().
+		testing.expect(t, host_rebuild_frame(&h))
+		testing.expect_value(t, soc.calls, 2)
+
+		// Redundant WINDOW_ENTER_FULLSCREEN does not double-notify.
+		enter_ev: sdl.Event
+		enter_ev.type = .WINDOW_ENTER_FULLSCREEN
+		testing.expect(t, host_handle_window_event(&h, &enter_ev))
+		testing.expect_value(t, len(state.observed), 1)
+
+		// WINDOW_LEAVE_FULLSCREEN completes the exit; last request (false) wins.
+		soc.actual = false
+		leave_ev: sdl.Event
+		leave_ev.type = .WINDOW_LEAVE_FULLSCREEN
+		testing.expect(t, host_handle_window_event(&h, &leave_ev))
+		testing.expect_value(t, h.fullscreen, false)
+		testing.expect_value(t, soc.calls, 2)
+		if testing.expect_value(t, len(state.observed), 2) {
+			testing.expect_value(t, state.observed[0], true)
+			testing.expect_value(t, state.observed[1], false)
+		}
+		// Now settled windowed: redundant leave request is a no-op.
+		testing.expect(t, !host_apply_fullscreen_request(&h, false))
+		testing.expect_value(t, soc.calls, 2)
+	}
+
+	// 4. Rapid 3-way reversal: Present (true) -> Escape (false) -> WINDOW_ENTER_FULLSCREEN
+	//    (while leave is still in flight!) -> Present (true). Host must still forward
+	//    the final enter (true) so the last request wins.
+	{
+		state: FS_App_State
+		h := fs_setup_mock_host(t, &state, accept_set = true, sync_apply = false)
+		defer {
+			dagda.frame_destroy(&h.driver_frame)
+			dagda.frame_destroy(&h.frame)
+			delete(state.observed)
+		}
+
+		testing.expect(t, !host_apply_fullscreen_request(&h, true))
+		testing.expect(t, !host_apply_fullscreen_request(&h, false))
+		testing.expect_value(t, mock_fs.set_calls, 2)
+		testing.expect_value(t, mock_fs.last_target, false)
+
+		// Earlier enter arrives while the leave request is still in flight.
+		mock_fs.actual = true
+		enter_ev: sdl.Event
+		enter_ev.type = .WINDOW_ENTER_FULLSCREEN
+		testing.expect(t, host_handle_window_event(&h, &enter_ev))
+		testing.expect_value(t, h.fullscreen, true)
+		testing.expect(t, h.fullscreen_pending)
+
+		// User hits Present again before the in-flight leave arrives: must forward enter (true).
+		testing.expect(t, !host_apply_fullscreen_request(&h, true))
+		testing.expect_value(t, mock_fs.set_calls, 3)
+		testing.expect_value(t, mock_fs.last_target, true)
+
+		// Ordinary rebuild must not issue another request.
+		testing.expect(t, host_rebuild_frame(&h))
+		testing.expect_value(t, mock_fs.set_calls, 3)
+
+		// In-flight leave then final enter arrive: last request (true) wins and settles.
+		mock_fs.actual = false
+		leave_ev: sdl.Event
+		leave_ev.type = .WINDOW_LEAVE_FULLSCREEN
+		testing.expect(t, host_handle_window_event(&h, &leave_ev))
+		mock_fs.actual = true
+		testing.expect(t, host_handle_window_event(&h, &enter_ev))
+		testing.expect_value(t, h.fullscreen, true)
+		testing.expect(t, !h.fullscreen_pending)
+		testing.expect_value(t, mock_fs.set_calls, 3)
+	}
+}
+
 // Declined requests (either SDL returns false or the compositor silently
 // ignores the request) never report fullscreen active, and compositor-initiated
 // transitions are observed faithfully.
