@@ -1,5 +1,7 @@
 package sdlhost
 
+import "core:os"
+import "core:strings"
 import "core:sync"
 import "core:testing"
 import "core:thread"
@@ -164,7 +166,6 @@ test_close_request_declined_then_request_close :: proc(t: ^testing.T) {
 
 	testing.expect_value(t, s.hook_calls, 2)
 	testing.expect(t, s.hint_off, "quit-on-last-window-close must be off during the run")
-	testing.expect(t, string(sdl.GetHint(sdl.HINT_QUIT_ON_LAST_WINDOW_CLOSE)) != "0", "the hint must be restored after the run")
 	expected := [?]string{
 		"composition start",
 		"hook", "prompt",         // close button declined; rebuilt; composition still live
@@ -194,5 +195,79 @@ test_close_request_accepted :: proc(t: ^testing.T) {
 		testing.expect_value(t, s.log[0], "composition start")
 		testing.expect_value(t, s.log[1], "hook")
 		testing.expect_value(t, s.log[2], "composition end")
+	}
+}
+
+@(private = "file")
+Hint_Source :: enum { Unset, Code, Environment }
+
+@(private = "file")
+hint_now :: proc() -> (value: string, ok: bool) {
+	v := sdl.GetHint(sdl.HINT_QUIT_ON_LAST_WINDOW_CLOSE)
+	if v == nil {
+		return "", false
+	}
+	return strings.clone(string(v)), true
+}
+
+// The caller's SDL_QUIT_ON_LAST_WINDOW_CLOSE is the same after run as before
+// it, whether it was unset, set in code, or set in the environment, to "0" or
+// "1", after a normal run and after a failed startup. Inside a run with the
+// hook the hint is always "0".
+@(test)
+test_close_request_preserves_quit_hint :: proc(t: ^testing.T) {
+	sync.mutex_guard(&sdl_test_mu)
+
+	// An environment value is set in the process environment, as a shell
+	// would, and in SDL's copy of it. SDL_Quit at the end of each run tears
+	// that copy down, so it is looked up again whenever it is used.
+	defer {
+		_ = os.unset_env(string(sdl.HINT_QUIT_ON_LAST_WINDOW_CLOSE))
+		_ = sdl.UnsetEnvironmentVariable(sdl.GetEnvironment(), sdl.HINT_QUIT_ON_LAST_WINDOW_CLOSE)
+		_ = sdl.ResetHint(sdl.HINT_QUIT_ON_LAST_WINDOW_CLOSE)
+		_ = sdl.ResetHint(sdl.HINT_VIDEO_DRIVER)
+	}
+
+	Case :: struct { source: Hint_Source, value: cstring, fail_start: bool }
+	cases := [?]Case{
+		{.Unset, nil, false}, {.Unset, nil, true},
+		{.Code, "0", false}, {.Code, "0", true},
+		{.Code, "1", false}, {.Code, "1", true},
+		{.Environment, "0", false}, {.Environment, "0", true},
+		{.Environment, "1", false}, {.Environment, "1", true},
+	}
+	for c in cases {
+		_ = os.unset_env(string(sdl.HINT_QUIT_ON_LAST_WINDOW_CLOSE))
+		_ = sdl.UnsetEnvironmentVariable(sdl.GetEnvironment(), sdl.HINT_QUIT_ON_LAST_WINDOW_CLOSE)
+		_ = sdl.ResetHint(sdl.HINT_QUIT_ON_LAST_WINDOW_CLOSE)
+		switch c.source {
+		case .Unset:
+		case .Code:
+			testing.expect(t, sdl.SetHint(sdl.HINT_QUIT_ON_LAST_WINDOW_CLOSE, c.value))
+		case .Environment:
+			testing.expect(t, os.set_env(string(sdl.HINT_QUIT_ON_LAST_WINDOW_CLOSE), string(c.value)) == nil)
+			testing.expect(t, sdl.SetEnvironmentVariable(sdl.GetEnvironment(), sdl.HINT_QUIT_ON_LAST_WINDOW_CLOSE, c.value, true))
+		}
+		if c.fail_start {
+			// OVERRIDE, because SDL_VIDEODRIVER in the environment outranks a
+			// normal-priority hint.
+			testing.expect(t, sdl.SetHintWithPriority(sdl.HINT_VIDEO_DRIVER, "dagda-no-such-driver", .OVERRIDE))
+		}
+
+		before, had_before := hint_now()
+		s := Close_Fixture{t = t, decline = 0}
+		code := close_run(&s)
+		_ = sdl.ResetHint(sdl.HINT_VIDEO_DRIVER)
+		after, had_after := hint_now()
+
+		testing.expectf(t, code == (c.fail_start ? 1 : 0), "%v %v fail_start=%v: run returned %d", c.source, c.value, c.fail_start, code)
+		if !c.fail_start {
+			testing.expectf(t, s.hint_off, "%v %v: the hint must be 0 inside the run", c.source, c.value)
+		}
+		testing.expectf(t, had_after == had_before && after == before,
+			"%v %v fail_start=%v: hint before=%q (%v) after=%q (%v)", c.source, c.value, c.fail_start, before, had_before, after, had_after)
+		delete(before)
+		delete(after)
+		delete(s.log)
 	}
 }
