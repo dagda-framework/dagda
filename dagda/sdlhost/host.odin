@@ -371,6 +371,17 @@ App :: struct {
 	// attached to each rebuilt frame (Frame.label_styles), and driver inspect
 	// reports them as "style" on the elements that use them.
 	label_styles: []dagda.Label_Style_Entry,
+	// Optional opt-in called on the host thread on a left mouse press in the
+	// editable-text blur path (a non-editable target or empty space) while an
+	// editable field is focused. Receives the hit result (canvas coordinates, or
+	// logical window coordinates for flow layout, plus has_target and target_id).
+	// Return true to suppress blurring the focused text field while still routing
+	// the press and release normally (including local button activation),
+	// preserving live caret, directional selection, and any active IME preedit
+	// without blurring and restoring. Return false (or leave nil) for the default
+	// blur behavior. Pressing another editable field follows existing field-switch
+	// and IME rules; open menus and captured pointer gestures keep precedence.
+	keep_text_focus_on_press: proc(user_data: rawptr, hit: Hover_Event) -> bool,
 }
 
 Run_Options :: struct {
@@ -1898,8 +1909,11 @@ host_dispatch_mouse_event :: proc(h: ^Host, ev: ^sdl.Event) -> bool {
 					if !started || zoned {
 						return true
 					}
-				} else if text_edit_blur(&h.text_edit, h.ime_window) {
-					h.needs_redraw = true
+				} else if h.text_edit.focused {
+					keep := h.app.keep_text_focus_on_press != nil && h.app.keep_text_focus_on_press(h.app.user_data, hover)
+					if !keep && text_edit_blur(&h.text_edit, h.ime_window) {
+						h.needs_redraw = true
+					}
 				}
 			}
 			h.has_pressed = hit

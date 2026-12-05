@@ -253,6 +253,23 @@ while that same field is composing (`Busy_Composing`), and
 only then applies the same acceptance rule and one-step
 replacement as a keyboard commit.
 
+## Keeping text focus on chrome clicks
+
+By default, a left mouse press on a non-editable element or empty space blurs the focused editable field and cancels any active IME preedit. To keep live text focus when the user clicks app chrome (such as a toolbar or status bar), set `sdlhost.App.keep_text_focus_on_press`:
+
+```odin
+app.keep_text_focus_on_press = proc(user_data: rawptr, hit: sdlhost.Hover_Event) -> bool {
+	return hit.point.y >= BAR_TOP_Y
+}
+```
+
+- Called on the host thread only when an editable field is focused and a left press enters the blur path (non-editable target or empty space). `hit` carries canvas coordinates (or logical window coordinates for flow layout), `has_target`, and `target_id`.
+- Returning `true` suppresses only the blur: the press and release still route normally (so an enabled button activates once with `Action_Origin.Local`), while the focused field's caret, directional selection, and active IME preedit stay live without blurring and restoring.
+- Returning `false` or leaving the callback `nil` preserves the default blur behavior.
+- Pressing a different editable field follows existing field-switch and IME rules without calling the hook; open menu popups and captured pointer gestures retain precedence.
+
+See [examples/chrome-focus](../examples/chrome-focus/) for a runnable example with two fields and a status-bar region containing empty space and an actionable button.
+
 ## Run the example (Linux acceptance run)
 
 From a clean Linux checkout, with the pinned compiler

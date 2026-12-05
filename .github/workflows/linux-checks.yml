@@ -149,6 +149,13 @@ jobs:
           SDL_AUDIODRIVER: dummy
         run: python3 examples/multiline-text/tests/e2e_multiline_text.py
 
+      - name: Run the chrome focus acceptance test
+        env:
+          SDL_AUDIODRIVER: dummy
+        run: |
+          SDL_VIDEODRIVER=dummy python3 examples/chrome-focus/tests/e2e_chrome_focus.py
+          SDL_VIDEODRIVER=offscreen python3 examples/chrome-focus/tests/e2e_chrome_focus.py
+
       - name: Run the composition conflict test
         env:
           SDL_VIDEODRIVER: dummy
