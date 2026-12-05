@@ -1032,3 +1032,32 @@ test_server_preserves_pending_reply_on_again_and_drops_on_terminal_error :: proc
 	defer delete(rep3)
 	testing.expect_value(t, ok3, false) // server closed fd2 after terminal send error
 }
+
+@(test)
+test_inspect_label_style :: proc(t: ^testing.T) {
+	// Unstyled elements serialize exactly as before; a styled one gains
+	// "style" with only its explicit fields, before "actions".
+	c: Test_Counter
+	elements := []dagda.Element{
+		{info = {id = 1, role = "plain"}, kind = .Label, text = "A"},
+		{info = {id = 2, role = "styled"}, kind = .Label, text = "B"},
+		{info = {id = 3, role = "full"}, kind = .Label, text = "C"},
+	}
+	frame, ok := dagda.resolve({elements = elements}, {width = 320, height = 200})
+	testing.expect(t, ok)
+	defer dagda.frame_destroy(&frame)
+	frame.label_styles = []dagda.Label_Style_Entry{
+		{id = 2, style = {align = .Right}},
+		{id = 3, style = {box = .None, color = dagda.Color{255, 206, 84, 128}, font_size = 40.5, align = .Center, valign = .Middle}},
+	}
+
+	plain, _ := dispatch(frame, test_counter_handle, &c, `{"op":"inspect","role":"plain"}`)
+	defer delete(plain)
+	testing.expect_value(t, plain, `{"ok":true,"elements":[{"id":1,"role":"plain","kind":"label","text":"A","bounds":{"x":16,"y":16,"width":288,"height":40},"actions":[]}]}`)
+	styled, _ := dispatch(frame, test_counter_handle, &c, `{"op":"inspect","role":"styled"}`)
+	defer delete(styled)
+	testing.expect_value(t, styled, `{"ok":true,"elements":[{"id":2,"role":"styled","kind":"label","text":"B","bounds":{"x":16,"y":64,"width":288,"height":40},"style":{"align":"right"},"actions":[]}]}`)
+	full, _ := dispatch(frame, test_counter_handle, &c, `{"op":"inspect","role":"full"}`)
+	defer delete(full)
+	testing.expect_value(t, full, `{"ok":true,"elements":[{"id":3,"role":"full","kind":"label","text":"C","bounds":{"x":16,"y":112,"width":288,"height":40},"style":{"box":"none","color":{"r":255,"g":206,"b":84,"a":128},"font_size":40.5,"align":"center","valign":"middle"},"actions":[]}]}`)
+}

@@ -361,6 +361,16 @@ App :: struct {
 	pointer_shape: proc(user_data: rawptr, ev: Hover_Event) -> Pointer_Shape,
 	// Optional window-wide colors for single-line and multiline fields.
 	editing_colors: Editing_Colors,
+	// Optional per-ID styles for read-only Label elements (box or text only,
+	// text color, font size in logical points, horizontal and vertical
+	// alignment); see dagda.Label_Style for the defaults each omitted field
+	// keeps. Borrowed for the run like decoration_colors: keep the backing
+	// array valid until run returns and refresh entries only from the
+	// host-thread builder. IDs that are not read-only labels in the current
+	// frame, including editable fields, are ignored. The resolved styles are
+	// attached to each rebuilt frame (Frame.label_styles), and driver inspect
+	// reports them as "style" on the elements that use them.
+	label_styles: []dagda.Label_Style_Entry,
 	// Optional opt-in called on the host thread on a left mouse press in the
 	// editable-text blur path (a non-editable target or empty space) while an
 	// editable field is focused. Receives the hit result (canvas coordinates, or
@@ -490,6 +500,7 @@ Host :: struct {
 	needs_redraw:         bool,
 	rebuild:       Rebuild_Handle,
 	reported_composition: Active_Composition,
+	label_styles:         [dynamic]dagda.Label_Style_Entry, // backs frame.label_styles
 }
 
 @(private="package")
@@ -622,6 +633,7 @@ host_rebuild_frame :: proc(h: ^Host) -> bool {
 		return false
 	}
 	h.frame = frame
+	host_resolve_label_styles(h)
 	// An external replacement of the composing field's text
 	// is decided here, synchronously on the host thread,
 	// before focus/session reconciliation, painting, or any
@@ -716,39 +728,11 @@ label_is_multiline :: proc(text: string) -> bool {
 // left-aligned; CRLF and a lone CR count as one break; nothing wraps. Lines
 // are clipped by text_box_push_interior_clip, the same interior clip an
 // editable field uses, so overflowing text clips identically in both modes.
+//
+// It paints the text only (the caller paints any box) through the shared
+// label_draw routine, which host_draw uses for every read-only label.
 label_draw_multiline :: proc(h: ^Host, bounds: dagda.Rect, text: string, scale_x, scale_y: f32) {
-	r := h.renderer
-	tx, first_line_y, px, line_h, _, _ := text_edit_multiline_layout(h.frame, bounds)
-
-	prev_clip, prev_clip_enabled := text_box_push_interior_clip(r, bounds, scale_x, scale_y)
-	defer text_box_pop_clip(r, prev_clip, prev_clip_enabled)
-
-	color := sdl.Color{240, 244, 250, 255}
-	bottom := bounds.y + bounds.height
-	line_index := 0
-	start := 0
-	i := 0
-	for i <= len(text) {
-		at_end := i == len(text)
-		if at_end || text[i] == '\n' || text[i] == '\r' {
-			y := first_line_y + f32(line_index) * line_h
-			if y >= bottom {
-				break
-			}
-			if line := text[start:i]; len(line) > 0 {
-				_ = font_draw_text(&h.font, r, line, tx, y, px, color, scale_x, scale_y)
-			}
-			if at_end {
-				break
-			}
-			if text[i] == '\r' && i + 1 < len(text) && text[i + 1] == '\n' {
-				i += 1
-			}
-			line_index += 1
-			start = i + 1
-		}
-		i += 1
-	}
+	label_draw(h, bounds, text, {box = .None}, scale_x, scale_y)
 }
 
 host_draw :: proc(h: ^Host) {
@@ -825,20 +809,7 @@ host_draw :: proc(h: ^Host) {
 			if text_edit_is_target(h.app.text_edit, h.app.editable_text_targets, el.info.id) {
 				text_edit_draw(h, el.info.id, el.bounds, el.text, h.text_edit.focused && h.text_edit.active_id == el.info.id, scale_x, scale_y)
 			} else {
-				px := max(24 * text_scale, 12)
-				sdl.SetRenderDrawColor(r, 31, 36, 47, 255)
-				sdl.RenderFillRect(r, &rect_px)
-				sdl.SetRenderDrawColor(r, 56, 65, 84, 255)
-				sdl.RenderRect(r, &rect_px)
-
-				if label_is_multiline(el.text) {
-					label_draw_multiline(h, el.bounds, el.text, scale_x, scale_y)
-				} else {
-					tw := font_measure_width(&h.font, el.text, px)
-					tx := rect.x + max((rect.w - tw) * 0.5, 12)
-					ty := rect.y + (rect.h - px) * 0.5
-					font_draw_text(&h.font, r, el.text, tx, ty, px, sdl.Color{240, 244, 250, 255}, scale_x, scale_y)
-				}
+				label_draw(h, el.bounds, el.text, dagda.label_style_of(h.frame, el.info.id), scale_x, scale_y)
 			}
 
 		case .Button:
@@ -2271,6 +2242,7 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 	defer text_edit_destroy(&h.text_edit)
 	defer dagda.frame_destroy(&h.driver_frame)
 	defer dagda.frame_destroy(&h.frame)
+	defer delete(h.label_styles)
 	defer host_report_composition(&h, {})
 
 	if !host_rebuild_frame(&h) {
