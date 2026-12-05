@@ -97,6 +97,9 @@ client_destroy :: proc(client: ^Client_Conn) {
 	}
 	delete(client.in_buf)
 	delete(client.out_buf)
+	client.in_buf = nil
+	client.out_buf = nil
+	client.out_sent = 0
 }
 
 server_stop :: proc(srv: ^Server) {
@@ -107,11 +110,13 @@ server_stop :: proc(srv: ^Server) {
 		client_destroy(&client)
 	}
 	delete(srv.clients)
+	srv.clients = nil
 	if srv.listen_fd != INVALID_SOCKET_HANDLE {
 		close_socket(srv.listen_fd)
 		srv.listen_fd = INVALID_SOCKET_HANDLE
 	}
 	remove_unix_owned(srv.path, srv.identity)
+	srv.identity = {}
 	delete(srv.path, srv.path_allocator)
 	srv.path = ""
 	srv.path_allocator = {}

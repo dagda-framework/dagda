@@ -762,3 +762,99 @@ test_dispatch_edits_optional_validator :: proc(t: ^testing.T) {
 	testing.expect_value(t, appc4, false)
 	testing.expect_value(t, c4, `{"ok":false,"error":"Stale_Revision","revision":2}`)
 }
+
+@(test)
+test_server_stop_and_reuse_same_instance :: proc(t: ^testing.T) {
+	Host_State :: struct {
+		counter: Test_Counter,
+		frame:   dagda.Frame,
+	}
+	hs: Host_State
+	ok: bool
+	hs.frame, ok = dagda.resolve(test_counter_view(&hs.counter), {width = 360, height = 180})
+	testing.expect(t, ok)
+	defer dagda.frame_destroy(&hs.frame)
+
+	rebuild :: proc(ctx: rawptr) -> bool {
+		s := (^Host_State)(ctx)
+		dagda.frame_destroy(&s.frame)
+		frame, resolved := dagda.resolve(test_counter_view(&s.counter), {width = 360, height = 180})
+		if !resolved {
+			return false
+		}
+		s.frame = frame
+		return true
+	}
+
+	sock_dir := fmt.tprintf("/tmp/dagda-drv-reuse-%d", os.get_pid())
+	_ = os.make_directory(sock_dir)
+	defer _ = os.remove(sock_dir)
+	sock_path := fmt.tprintf("%s/app.sock", sock_dir)
+
+	srv: Server
+	defer server_stop(&srv)
+
+	// Cycle 1: start, serve a client, stop while client connection was allocated, verify endpoint cleanup.
+	if !testing.expect(t, server_start(&srv, sock_path)) {
+		return
+	}
+	testing.expect(t, os.exists(sock_path))
+
+	fd1, conn1_ok := connect_unix(sock_path)
+	if !testing.expect(t, conn1_ok) {
+		return
+	}
+	defer close_socket(fd1)
+
+	testing.expect(t, write_all(fd1, "{\"op\":\"invoke\",\"id\":2,\"action\":\"activate\"}\n"))
+	applied1 := false
+	for _ in 0 ..< 8 {
+		a, failed := server_poll(&srv, &hs.frame, test_counter_handle, &hs.counter, &hs, rebuild)
+		testing.expect(t, !failed)
+		if a {
+			applied1 = true
+			break
+		}
+	}
+	testing.expect(t, applied1)
+
+	r1 := Line_Reader{fd = fd1}
+	rep1, ok1 := read_line(&r1)
+	defer delete(rep1)
+	testing.expect(t, ok1)
+	testing.expect_value(t, rep1, `{"ok":true,"id":2,"action":"activate"}`)
+
+	server_stop(&srv)
+	testing.expect(t, !srv.active)
+	testing.expect(t, len(srv.clients) == 0 && cap(srv.clients) == 0 && raw_data(srv.clients) == nil)
+	testing.expect(t, !os.exists(sock_path), "endpoint must be cleaned up after first server_stop")
+
+	// Cycle 2: restart the exact same Server instance and serve a second client.
+	if !testing.expect(t, server_start(&srv, sock_path)) {
+		return
+	}
+	testing.expect(t, os.exists(sock_path))
+
+	fd2, conn2_ok := connect_unix(sock_path)
+	if !testing.expect(t, conn2_ok) {
+		return
+	}
+	defer close_socket(fd2)
+
+	testing.expect(t, write_all(fd2, "{\"op\":\"inspect\",\"role\":\"counter.value\"}\n"))
+	for _ in 0 ..< 8 {
+		_, failed := server_poll(&srv, &hs.frame, test_counter_handle, &hs.counter, &hs, rebuild)
+		testing.expect(t, !failed)
+	}
+
+	r2 := Line_Reader{fd = fd2}
+	rep2, ok2 := read_line(&r2)
+	defer delete(rep2)
+	testing.expect(t, ok2)
+	testing.expect_value(t, rep2, `{"ok":true,"elements":[{"id":1,"role":"counter.value","kind":"label","text":"1","bounds":{"x":16,"y":16,"width":328,"height":40},"actions":[]}]}`)
+
+	server_stop(&srv)
+	testing.expect(t, !srv.active)
+	testing.expect(t, len(srv.clients) == 0 && cap(srv.clients) == 0 && raw_data(srv.clients) == nil)
+	testing.expect(t, !os.exists(sock_path), "endpoint must be cleaned up after second server_stop")
+}
