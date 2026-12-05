@@ -52,7 +52,10 @@ action_dispatch_trampoline :: proc(user_data: rawptr, id: dagda.Object_Id, actio
 	prev := dispatch_action_origin
 	dispatch_action_origin = d.origin
 	defer dispatch_action_origin = prev
-	return d.handler(d.user_data, id, action)
+	scope := focus_restore_enter(true)
+	rebuild := d.handler(d.user_data, id, action)
+	focus_restore_leave(scope, rebuild)
+	return rebuild
 }
 
 // Composition_Remap_Handler is the prototype host-thread
@@ -479,6 +482,11 @@ Host :: struct {
 	needs_redraw:         bool,
 	rebuild:       Rebuild_Handle,
 	reported_composition: Active_Composition,
+	// A restore_text_focus request for the next frame rebuild, accepted only
+	// while focus_restore_scope is set (App.handle, App.on_key, the builder).
+	has_focus_restore:   bool,
+	focus_restore_id:    dagda.Object_Id,
+	focus_restore_scope: bool,
 }
 
 @(private="package")
@@ -601,12 +609,17 @@ host_rebuild_frame :: proc(h: ^Host) -> bool {
 	dagda.frame_destroy(&h.frame)
 	frame: dagda.Frame
 	ok: bool
+	// The builder may queue a restore that this same rebuild applies; it
+	// keeps a request queued by the callback that asked for this rebuild.
+	builder_scope := focus_restore_enter(false)
 	if h.app.canvas != nil {
 		frame, ok = dagda.resolve_canvas(h.app.canvas(h.app.user_data), h.viewport)
 	} else {
 		frame, ok = dagda.resolve(h.app.view(h.app.user_data), h.viewport)
 	}
+	focus_restore_leave(builder_scope, true)
 	if !ok {
+		h.has_focus_restore = false
 		fmt.eprintln("dagda.resolve failed")
 		return false
 	}
@@ -637,6 +650,7 @@ host_rebuild_frame :: proc(h: ^Host) -> bool {
 	}
 	_ = focus_reconcile(&h.focus, h.frame)
 	text_edit_reconcile(&h.text_edit, h.ime_window, &h.font, h.frame, h.app.text_edit, h.app.editable_text_targets, h.app.multiline_text_targets)
+	host_apply_focus_restore(h)
 	menu_reconcile(h)
 	host_sync_driver_frame(h)
 	host_report_composition(h, host_active_composition(h))
@@ -1653,6 +1667,8 @@ host_step_keyboard_focus :: proc(h: ^Host, backward: bool) -> bool {
 
 	c1 := text_edit_blur(&h.text_edit, h.ime_window)
 	c2 := focus_cancel_pending_space(&h.focus)
+	// A button took keyboard focus: the field's session is not coming back.
+	h.text_edit.has_saved = false
 	if !h.focus.has_focus || h.focus.focused_id != next_el.info.id {
 		h.focus.has_focus = true
 		h.focus.focused_id = next_el.info.id
@@ -1785,9 +1801,11 @@ host_dispatch_key_event :: proc(h: ^Host, ev: ^sdl.Event) -> (needs_rebuild: boo
 		if ev.key.mod & sdl.KMOD_CTRL  != {} { mods += {.Ctrl} }
 		if ev.key.mod & sdl.KMOD_ALT   != {} { mods += {.Alt} }
 		if ev.key.mod & sdl.KMOD_GUI   != {} { mods += {.GUI} }
+		key_scope := focus_restore_enter(true)
 		if h.app.on_key(h.app.user_data, key, mods, ev.key.repeat) {
 			needs_rebuild = true
 		}
+		focus_restore_leave(key_scope, needs_rebuild)
 	}
 	return
 }
@@ -2193,6 +2211,9 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 	h: Host
 	h.app = app
 	h.menu.highlighted = -1
+	prev_callback_host := callback_host
+	callback_host = &h
+	defer callback_host = prev_callback_host
 	if !font_init(&h.font) {
 		return 1
 	}
@@ -2372,6 +2393,8 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 						}
 					}
 				}
+				// A restore_text_focus whose callback did not rebuild is dropped.
+				h.has_focus_restore = false
 				if !running || !sdl.PollEvent(&ev) {
 					break
 				}
@@ -2393,6 +2416,7 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 				applied, rebuild_failed = driver.server_poll(&srv, host_driver_frame(&h), driver_handler, &driver_action, &h, host_rebuild_cb)
 			}
 			dispatch_host = prev_host
+			h.has_focus_restore = false
 			if rebuild_failed {
 				exit_code = 1
 				running = false
