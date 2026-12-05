@@ -437,9 +437,11 @@ Host :: struct {
 	font:          Font,
 	frame:         dagda.Frame,
 	driver_frame:  dagda.Frame,
-	viewport:      dagda.Size,
-	fullscreen:     bool,
-	fullscreen_ops: Fullscreen_Ops,
+	viewport:                  dagda.Size,
+	fullscreen:                bool,
+	has_fullscreen_request:    bool,
+	last_fullscreen_request:   bool,
+	fullscreen_ops:            Fullscreen_Ops,
 	has_hovered:   bool,
 	hovered_id:    dagda.Object_Id,
 	has_pressed:   bool,
@@ -2049,14 +2051,17 @@ host_sync_fullscreen_state :: proc(h: ^Host, actual: bool) -> (changed: bool, ne
 }
 
 // host_apply_fullscreen_request issues one borderless desktop fullscreen
-// request to SDL when the target differs from the window's observed state.
-// It never reports a transition merely because the request was accepted;
-// App.on_fullscreen runs only when the actual window state changes.
+// request to SDL when the target differs from the window's observed state OR
+// when the app reverses its last accepted request. An SDL observation has
+// no request ID and can belong to an earlier transition. Keep the last
+// requested target across observations so an old event cannot mask a reversal.
+// Ordinary frame rebuilds never call this procedure.
 @(private = "package")
 host_apply_fullscreen_request :: proc(h: ^Host, target: bool) -> (needs_rebuild: bool) {
 	_, pre_rebuild := host_sync_fullscreen_state(h, host_window_is_fullscreen(h))
 	needs_rebuild = pre_rebuild
-	if h.fullscreen == target {
+	reversing := h.has_fullscreen_request && h.last_fullscreen_request != target
+	if h.fullscreen == target && !reversing {
 		return needs_rebuild
 	}
 	ok := false
@@ -2066,6 +2071,8 @@ host_apply_fullscreen_request :: proc(h: ^Host, target: bool) -> (needs_rebuild:
 		ok = sdl.SetWindowFullscreen(h.window, target)
 	}
 	if ok {
+		h.has_fullscreen_request = true
+		h.last_fullscreen_request = target
 		_, post_rebuild := host_sync_fullscreen_state(h, host_window_is_fullscreen(h))
 		if post_rebuild || host_window_size_changed(h) {
 			needs_rebuild = true
