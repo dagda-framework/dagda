@@ -33,15 +33,22 @@ Context_Menu :: struct {
 
 // Standard_Shortcut identifies an opt-in platform-standard keyboard shortcut
 // that an app may bind to a menu-bar item via App.menu_shortcuts. On Windows
-// and Linux these map to Ctrl+P, Ctrl+S, and Ctrl+F; on macOS they map to
-// Command+P, Command+S, and Command+F. The zero value (.None) leaves a
-// backing-array slot unbound so a host-thread builder can clear a binding in
-// place without relying on a sentinel Object_Id (Object_Id 0 is valid).
+// and Linux these map to Ctrl+P, Ctrl+S, Ctrl+F, Ctrl+N, Ctrl+O, and
+// Ctrl+Shift+S; on macOS they map to Command+P, Command+S, Command+F,
+// Command+N, Command+O, and Command+Shift+S. Save and Save_As are told apart
+// by Shift alone: primary+S is only ever Save and primary+Shift+S is only
+// ever Save_As, so both may be bound at once. The zero value (.None) leaves
+// a backing-array slot unbound so a host-thread builder can clear a binding
+// in place without relying on a sentinel Object_Id (Object_Id 0 is valid).
+// New values are appended, so existing values keep their numbers.
 Standard_Shortcut :: enum {
 	None,
 	Print,
 	Save,
 	Find,
+	New,
+	Open,
+	Save_As,
 }
 
 // Menu_Shortcut associates a standard keyboard shortcut with an app-owned
@@ -98,6 +105,12 @@ menu_shortcut_label :: proc(sc: Standard_Shortcut) -> string {
 			return "Cmd+S"
 		case .Find:
 			return "Cmd+F"
+		case .New:
+			return "Cmd+N"
+		case .Open:
+			return "Cmd+O"
+		case .Save_As:
+			return "Cmd+Shift+S"
 		}
 	} else {
 		switch sc {
@@ -109,6 +122,12 @@ menu_shortcut_label :: proc(sc: Standard_Shortcut) -> string {
 			return "Ctrl+S"
 		case .Find:
 			return "Ctrl+F"
+		case .New:
+			return "Ctrl+N"
+		case .Open:
+			return "Ctrl+O"
+		case .Save_As:
+			return "Ctrl+Shift+S"
 		}
 	}
 	return ""
@@ -118,7 +137,15 @@ menu_shortcut_from_key_event :: proc(ev: ^sdl.Event) -> (sc: Standard_Shortcut, 
 	if ev.type != .KEY_DOWN || ev.key.repeat {
 		return .None, false
 	}
-	if !has_primary_modifier(ev.key.mod) || (ev.key.mod & sdl.KMOD_SHIFT) != {} {
+	if !has_primary_modifier(ev.key.mod) {
+		return .None, false
+	}
+	// Shift selects Save_As on S and no shortcut on any other key, so
+	// primary+S stays Save and primary+Shift+S is never Save.
+	if (ev.key.mod & sdl.KMOD_SHIFT) != {} {
+		if ev.key.key == sdl.K_S {
+			return .Save_As, true
+		}
 		return .None, false
 	}
 	switch ev.key.key {
@@ -128,6 +155,10 @@ menu_shortcut_from_key_event :: proc(ev: ^sdl.Event) -> (sc: Standard_Shortcut, 
 		return .Save, true
 	case sdl.K_F:
 		return .Find, true
+	case sdl.K_N:
+		return .New, true
+	case sdl.K_O:
+		return .Open, true
 	}
 	return .None, false
 }
@@ -611,7 +642,7 @@ menu_handle_key_event :: proc(h: ^Host, ev: ^sdl.Event) -> (consumed: bool, need
 		}
 	}
 
-	// Standard opt-in menu-bar shortcuts (Print, Save, Find).
+	// Standard opt-in menu-bar shortcuts (Print, Save, Find, New, Open, Save As).
 	if sc, ok := menu_shortcut_from_key_event(ev); ok {
 		if item, bound := menu_resolve_shortcut(h, sc); bound {
 			if item.enabled && menu_activate_local(h, item.info.id) {

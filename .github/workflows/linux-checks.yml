@@ -61,6 +61,7 @@ jobs:
           ./scripts/odin.sh build examples/counter -collection:dagda=. -out:build/counter
           ./scripts/odin.sh build examples/canvas-slide -collection:dagda=. -out:build/canvas-slide
           ./scripts/odin.sh build examples/dagda-client -collection:dagda=. -out:build/dagda-client
+          ./scripts/odin.sh build examples/file-shortcuts -collection:dagda=. -out:build/file-shortcuts
 
       - name: Check the shared-title example output
         run: |

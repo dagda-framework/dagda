@@ -830,6 +830,16 @@ test_menu_shortcuts_control_stdin_keys :: proc(t: ^testing.T) {
 		{"ctrl+alt+s", true, sdl.K_S, sdl.KMOD_LCTRL | sdl.KMOD_LALT, false},
 		{"ctrl+super+f", true, sdl.K_F, sdl.KMOD_LCTRL | sdl.KMOD_LGUI, false},
 		{"cmd+ctrl+p", true, sdl.K_P, sdl.KMOD_LGUI | sdl.KMOD_LCTRL, false},
+		{"ctrl+n", true, sdl.K_N, sdl.KMOD_LCTRL, false},
+		{"ctrl+o", true, sdl.K_O, sdl.KMOD_LCTRL, false},
+		{"ctrl+shift+s", true, sdl.K_S, sdl.KMOD_LCTRL | sdl.KMOD_LSHIFT, false},
+		{"cmd+n", true, sdl.K_N, sdl.KMOD_LGUI, false},
+		{"cmd+o", true, sdl.K_O, sdl.KMOD_LGUI, false},
+		{"cmd+shift+s", true, sdl.K_S, sdl.KMOD_LGUI | sdl.KMOD_LSHIFT, false},
+		{"primary+n", true, sdl.K_N, expected_primary, false},
+		{"primary+o", true, sdl.K_O, expected_primary, false},
+		{"primary+shift+s", true, sdl.K_S, expected_primary | sdl.KMOD_LSHIFT, false},
+		{"primary+shift+s+repeat", true, sdl.K_S, expected_primary | sdl.KMOD_LSHIFT, true},
 		// Rejected by menu-shortcut parser (handled elsewhere or invalid):
 		{"alt+f", false, 0, {}, false},
 		{"p", false, 0, {}, false},
@@ -837,6 +847,8 @@ test_menu_shortcuts_control_stdin_keys :: proc(t: ^testing.T) {
 		{"ctrl++p", false, 0, {}, false},
 		{"ctrl+p+repeat+repeat", false, 0, {}, false},
 		{"shift+p", false, 0, {}, false},
+		{"shift+s", false, 0, {}, false},
+		{"n", false, 0, {}, false},
 	}
 
 	for tc in cases {
@@ -848,4 +860,202 @@ test_menu_shortcuts_control_stdin_keys :: proc(t: ^testing.T) {
 			testing.expect_value(t, rep, tc.repeat)
 		}
 	}
+}
+
+@(private = "file")
+SC_NEW_ID :: dagda.Object_Id(110)
+@(private = "file")
+SC_OPEN_ID :: dagda.Object_Id(111)
+@(private = "file")
+SC_SAVE_AS_ID :: dagda.Object_Id(112)
+
+// New, Open, Save and Save As bound together to distinct item IDs: each
+// chord activates only its own item, once, with .Local origin, through the
+// same App.handle path a click uses. primary+S stays Save and primary+Shift+S
+// is only Save As. The focused field keeps its caret and selection, so typing
+// afterwards replaces the same selection. Repeat, key-up, Shift on N/O, Alt
+// and the non-primary modifier are ignored; an unbound or disabled Save As
+// never falls back to Save; an open menu and an IME composition keep
+// precedence; labels use the platform's chord text.
+@(test)
+test_menu_shortcuts_file_commands_new_open_save_as :: proc(t: ^testing.T) {
+	viewport := dagda.Size{width = 480, height = 300}
+	state: Shortcut_Test_App
+	h, ok := shortcut_test_setup(t, &state, viewport)
+	if !ok { return }
+	defer shortcut_test_teardown(&h, &state)
+
+	items := [?]Menu_Item{
+		{info = {id = SC_NEW_ID, role = "cmd.new"}, text = "New", enabled = true},
+		{info = {id = SC_OPEN_ID, role = "cmd.open"}, text = "Open...", enabled = true},
+		{info = {id = SC_SAVE_ID, role = "cmd.save"}, text = "Save", enabled = true},
+		{info = {id = SC_SAVE_AS_ID, role = "cmd.save_as"}, text = "Save As...", enabled = true},
+		{info = {id = SC_PRINT_ID, role = "cmd.print"}, text = "Print...", enabled = true},
+	}
+	menus := [?]Menu{{text = "File", items = items[:]}}
+	shortcuts := [?]Menu_Shortcut{
+		{item_id = SC_NEW_ID, shortcut = .New},
+		{item_id = SC_OPEN_ID, shortcut = .Open},
+		{item_id = SC_SAVE_ID, shortcut = .Save},
+		{item_id = SC_SAVE_AS_ID, shortcut = .Save_As},
+		{item_id = SC_PRINT_ID, shortcut = .Print},
+	}
+	h.app.menus = menus[:]
+	h.app.menu_shortcuts = shortcuts[:]
+	testing.expect(t, host_rebuild_frame(&h))
+	state.rebuilds = 0
+
+	// Existing values keep their numbers; the new ones are appended.
+	testing.expect_value(t, int(Standard_Shortcut.None), 0)
+	testing.expect_value(t, int(Standard_Shortcut.Print), 1)
+	testing.expect_value(t, int(Standard_Shortcut.Save), 2)
+	testing.expect_value(t, int(Standard_Shortcut.Find), 3)
+	testing.expect_value(t, int(Standard_Shortcut.New), 4)
+	testing.expect_value(t, int(Standard_Shortcut.Open), 5)
+	testing.expect_value(t, int(Standard_Shortcut.Save_As), 6)
+
+	// Selection "bc" in "abcd" (anchor 1, caret 3).
+	testing.expect(t, text_edit_focus_id(&h.text_edit, nil, nil, h.frame, h.app.text_edit, SC_FIELD_ID, h.app.editable_text_targets))
+	h.text_edit.session.anchor = 1
+	h.text_edit.session.caret = 3
+
+	primary := primary_modifier()
+	shift_s := primary | sdl.KMOD_LSHIFT
+
+	// 1. Each chord activates exactly its own item, once, locally.
+	testing.expect(t, shortcut_dispatch_key(t, &h, .KEY_DOWN, sdl.K_N, primary))
+	testing.expect(t, shortcut_dispatch_key(t, &h, .KEY_DOWN, sdl.K_O, primary))
+	testing.expect(t, shortcut_dispatch_key(t, &h, .KEY_DOWN, sdl.K_S, primary))
+	testing.expect(t, shortcut_dispatch_key(t, &h, .KEY_DOWN, sdl.K_S, shift_s))
+	want := [?]Shortcut_Action_Entry{
+		{id = SC_NEW_ID, action = .Activate, origin = .Local},
+		{id = SC_OPEN_ID, action = .Activate, origin = .Local},
+		{id = SC_SAVE_ID, action = .Activate, origin = .Local},
+		{id = SC_SAVE_AS_ID, action = .Activate, origin = .Local},
+	}
+	testing.expect_value(t, len(state.actions), len(want))
+	for got, i in state.actions[:min(len(state.actions), len(want))] {
+		testing.expectf(t, got == want[i], "action %d = %v, want %v", i, got, want[i])
+	}
+	testing.expect_value(t, state.rebuilds, 4)
+
+	// Clicking Save As in the open menu reaches the same ID the same way.
+	menu_open_bar(&h, 0, false)
+	popup := menu_popup_rect(&h)
+	click_rect := menu_popup_item_rect(&h, popup, 3)
+	down: sdl.Event
+	down.type = .MOUSE_BUTTON_DOWN
+	down.button.button = sdl.BUTTON_LEFT
+	down.button.down = true
+	down.button.x = click_rect.x + 10
+	down.button.y = click_rect.y + click_rect.height * 0.5
+	testing.expect(t, host_dispatch_mouse_event(&h, &down))
+	up := down
+	up.type = .MOUSE_BUTTON_UP
+	up.button.down = false
+	testing.expect(t, host_dispatch_mouse_event(&h, &up))
+	testing.expect_value(t, len(state.actions), 5)
+	if len(state.actions) == 5 {
+		testing.expect_value(t, state.actions[4], Shortcut_Action_Entry{id = SC_SAVE_AS_ID, action = .Activate, origin = .Local})
+	}
+	testing.expect(t, !menu_is_open(&h.menu))
+
+	// 2. Focus, caret and selection survive: typing replaces "bc".
+	testing.expect(t, h.text_edit.focused && h.text_edit.active_id == SC_FIELD_ID)
+	testing.expect_value(t, h.text_edit.session.anchor, 1)
+	testing.expect_value(t, h.text_edit.session.caret, 3)
+	typed: sdl.Event
+	typed.type = .TEXT_INPUT
+	typed.text.text = "X"
+	testing.expect(t, host_dispatch_text_event(&h, &typed))
+	testing.expect_value(t, state.text, "aXd")
+
+	// 3. Ignored: key-up, repeat, Shift on N and O, Alt, the non-primary modifier.
+	before := len(state.actions)
+	testing.expect(t, !shortcut_dispatch_key(t, &h, .KEY_UP, sdl.K_N, primary))
+	testing.expect(t, !shortcut_dispatch_key(t, &h, .KEY_DOWN, sdl.K_N, primary, repeat = true))
+	testing.expect(t, !shortcut_dispatch_key(t, &h, .KEY_DOWN, sdl.K_O, primary, repeat = true))
+	testing.expect(t, !shortcut_dispatch_key(t, &h, .KEY_DOWN, sdl.K_S, shift_s, repeat = true))
+	testing.expect(t, !shortcut_dispatch_key(t, &h, .KEY_DOWN, sdl.K_N, shift_s))
+	testing.expect(t, !shortcut_dispatch_key(t, &h, .KEY_DOWN, sdl.K_O, shift_s))
+	testing.expect(t, !shortcut_dispatch_key(t, &h, .KEY_DOWN, sdl.K_S, shift_s | sdl.KMOD_LALT))
+	testing.expect(t, !shortcut_dispatch_key(t, &h, .KEY_DOWN, sdl.K_S, shift_s | non_primary_modifier()))
+	testing.expect(t, !shortcut_dispatch_key(t, &h, .KEY_DOWN, sdl.K_N, non_primary_modifier()))
+	testing.expect_value(t, len(state.actions), before)
+
+	// 4. Save As unbound: primary+Shift+S does nothing and never becomes Save.
+	shortcuts[3].shortcut = .None
+	testing.expect(t, host_rebuild_frame(&h))
+	testing.expect(t, !shortcut_dispatch_key(t, &h, .KEY_DOWN, sdl.K_S, shift_s))
+	testing.expect_value(t, len(state.actions), before)
+	testing.expect_value(t, menu_item_shortcut_label(&h, SC_SAVE_AS_ID), "")
+	testing.expect(t, shortcut_dispatch_key(t, &h, .KEY_DOWN, sdl.K_S, primary))
+	testing.expect_value(t, state.actions[len(state.actions) - 1].id, SC_SAVE_ID)
+	shortcuts[3].shortcut = .Save_As
+	testing.expect(t, host_rebuild_frame(&h))
+
+	// 5. Disabled Save As: no callback and no rebuild; its label still shows;
+	//    Save is unaffected.
+	items[3].enabled = false
+	testing.expect(t, host_rebuild_frame(&h))
+	before = len(state.actions)
+	rebuilds_before := state.rebuilds
+	testing.expect(t, !shortcut_dispatch_key(t, &h, .KEY_DOWN, sdl.K_S, shift_s))
+	testing.expect_value(t, len(state.actions), before)
+	testing.expect_value(t, state.rebuilds, rebuilds_before)
+	testing.expect_value(t, menu_item_shortcut_label(&h, SC_SAVE_AS_ID), menu_shortcut_label(.Save_As))
+	testing.expect(t, shortcut_dispatch_key(t, &h, .KEY_DOWN, sdl.K_S, primary))
+	testing.expect_value(t, state.actions[len(state.actions) - 1].id, SC_SAVE_ID)
+	items[3].enabled = true
+	testing.expect(t, host_rebuild_frame(&h))
+
+	// 6. An open menu keeps precedence over all four.
+	menu_open_bar(&h, 0, true)
+	before = len(state.actions)
+	testing.expect(t, !shortcut_dispatch_key(t, &h, .KEY_DOWN, sdl.K_N, primary))
+	testing.expect(t, !shortcut_dispatch_key(t, &h, .KEY_DOWN, sdl.K_O, primary))
+	testing.expect(t, !shortcut_dispatch_key(t, &h, .KEY_DOWN, sdl.K_S, primary))
+	testing.expect(t, !shortcut_dispatch_key(t, &h, .KEY_DOWN, sdl.K_S, shift_s))
+	testing.expect(t, menu_is_open(&h.menu))
+	testing.expect_value(t, len(state.actions), before)
+	_ = shortcut_dispatch_key(t, &h, .KEY_DOWN, sdl.K_ESCAPE)
+	testing.expect(t, !menu_is_open(&h.menu))
+
+	// 7. An IME composition keeps precedence and then commits once.
+	pre: sdl.Event
+	pre.type = .TEXT_EDITING
+	pre.edit.text = "か"
+	pre.edit.start = 1
+	pre.edit.length = 0
+	testing.expect(t, host_dispatch_text_event(&h, &pre))
+	testing.expect(t, dagda.is_composing(&h.text_edit.session))
+	testing.expect(t, !shortcut_dispatch_key(t, &h, .KEY_DOWN, sdl.K_N, primary))
+	testing.expect(t, !shortcut_dispatch_key(t, &h, .KEY_DOWN, sdl.K_O, primary))
+	testing.expect(t, !shortcut_dispatch_key(t, &h, .KEY_DOWN, sdl.K_S, shift_s))
+	testing.expect_value(t, len(state.actions), before)
+	testing.expect(t, dagda.is_composing(&h.text_edit.session))
+	commits_before := state.commits
+	fin: sdl.Event
+	fin.type = .TEXT_INPUT
+	fin.text.text = "か"
+	testing.expect(t, host_dispatch_text_event(&h, &fin))
+	testing.expect_value(t, state.commits, commits_before + 1)
+	testing.expect(t, !dagda.is_composing(&h.text_edit.session))
+	testing.expect(t, shortcut_dispatch_key(t, &h, .KEY_DOWN, sdl.K_S, shift_s))
+	testing.expect_value(t, state.actions[len(state.actions) - 1].id, SC_SAVE_AS_ID)
+
+	// 8. Labels for the trailing shortcut column.
+	when ODIN_OS == .Darwin {
+		testing.expect_value(t, menu_shortcut_label(.New), "Cmd+N")
+		testing.expect_value(t, menu_shortcut_label(.Open), "Cmd+O")
+		testing.expect_value(t, menu_shortcut_label(.Save_As), "Cmd+Shift+S")
+	} else {
+		testing.expect_value(t, menu_shortcut_label(.New), "Ctrl+N")
+		testing.expect_value(t, menu_shortcut_label(.Open), "Ctrl+O")
+		testing.expect_value(t, menu_shortcut_label(.Save_As), "Ctrl+Shift+S")
+	}
+	testing.expect_value(t, menu_item_shortcut_label(&h, SC_NEW_ID), menu_shortcut_label(.New))
+	testing.expect_value(t, menu_item_shortcut_label(&h, SC_OPEN_ID), menu_shortcut_label(.Open))
+	testing.expect_value(t, menu_item_shortcut_label(&h, SC_SAVE_ID), menu_shortcut_label(.Save))
+	testing.expect_value(t, menu_item_shortcut_label(&h, SC_SAVE_AS_ID), menu_shortcut_label(.Save_As))
 }
