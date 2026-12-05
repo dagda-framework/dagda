@@ -137,7 +137,7 @@ on_key :: proc(user_data: rawptr, key: sdlhost.Key, mods: sdlhost.Key_Mods, repe
 		return false
 	}
 	s := (^Deck_State)(user_data)
-	switch key {
+	#partial switch key {
 	case .Left:
 		if s.slide > MIN_SLIDE {
 			s.slide -= 1
