@@ -33,11 +33,29 @@ Rebuild_Result :: enum {
 
 @(private)
 Rebuild_Entry :: struct {
-	id:         u64,
-	event_type: u32,
-	closing:    bool,
-	pending:    bool, // one wake is already queued for this window
-	close:      bool, // request_close asked this window to close
+	id:                   u64,
+	event_type:           u32,
+	closing:              bool,
+	pending:              bool, // one wake is already queued for this window
+	rebuild:              bool, // request_rebuild asked for a frame rebuild
+	close:                bool, // request_close asked this window to close
+	fullscreen_requested: bool, // request_fullscreen asked to change fullscreen state
+	fullscreen_target:    bool,
+}
+
+@(private)
+Wake_Kind :: enum {
+	Rebuild,
+	Close,
+	Fullscreen,
+}
+
+@(private)
+Wake_Request :: struct {
+	rebuild:              bool,
+	close:                bool,
+	fullscreen_requested: bool,
+	fullscreen_target:    bool,
 }
 
 @(private)
@@ -109,7 +127,7 @@ rebuild_unregister :: proc(handle: Rebuild_Handle) {
 // coalesced into one presented frame; a host that keeps
 // receiving them eventually presents the last published update.
 request_rebuild :: proc(handle: Rebuild_Handle) -> Rebuild_Result {
-	return rebuild_post(handle, false)
+	return rebuild_post(handle, .Rebuild, false)
 }
 
 // request_close asks one live window to close, from any thread,
@@ -123,45 +141,68 @@ request_rebuild :: proc(handle: Rebuild_Handle) -> Rebuild_Result {
 // close shares the window's single queued wake with rebuild
 // requests, so it is never lost behind one.
 request_close :: proc(handle: Rebuild_Handle) -> Rebuild_Result {
-	return rebuild_post(handle, true)
+	return rebuild_post(handle, .Close, false)
+}
+
+// request_fullscreen asks one live window to enter or leave borderless
+// desktop fullscreen on its current display, from any thread. Posted
+// means only that the request was queued for the host thread — it does
+// not mean the transition has taken effect. SDL or the desktop
+// compositor may complete the transition asynchronously or decline it.
+// Observe the actual window state through App.on_fullscreen.
+//
+// Ordinary rebuilds while a transition is pending or active never
+// re-issue the request; requesting the window's already-observed state
+// is a no-op. Shares the window's single queued wake with
+// request_rebuild and request_close; back-to-back calls before the host
+// wakes coalesce to the latest requested target.
+request_fullscreen :: proc(handle: Rebuild_Handle, fullscreen: bool) -> Rebuild_Result {
+	return rebuild_post(handle, .Fullscreen, fullscreen)
 }
 
 @(private)
-rebuild_post :: proc(handle: Rebuild_Handle, close: bool) -> Rebuild_Result {
+rebuild_post :: proc(handle: Rebuild_Handle, kind: Wake_Kind, fullscreen: bool) -> Rebuild_Result {
 	if handle.id == 0 || handle.event_type == 0 {
 		return .Stale
 	}
 	sync.mutex_lock(&rebuild_registry_mutex)
-	entry, found := rebuild_find(handle.id)
-	if !found {
+	entry_idx := -1
+	for entry, i in rebuild_live[:rebuild_live_count] {
+		if entry.id == handle.id {
+			entry_idx = i
+			break
+		}
+	}
+	if entry_idx < 0 {
 		sync.mutex_unlock(&rebuild_registry_mutex)
 		return .Stale
 	}
-	if entry.closing || entry.event_type != handle.event_type {
-		result := entry.closing ? Rebuild_Result.Closed : Rebuild_Result.Stale
+	live := &rebuild_live[entry_idx]
+	if live.closing || live.event_type != handle.event_type {
+		result := live.closing ? Rebuild_Result.Closed : Rebuild_Result.Stale
 		sync.mutex_unlock(&rebuild_registry_mutex)
 		return result
 	}
-	if close {
-		for &live in rebuild_live[:rebuild_live_count] {
-			if live.id == handle.id {
-				live.close = true
-			}
-		}
+	prev_rebuild := live.rebuild
+	prev_close := live.close
+	prev_fs_req := live.fullscreen_requested
+	prev_fs_target := live.fullscreen_target
+	switch kind {
+	case .Rebuild:
+		live.rebuild = true
+	case .Close:
+		live.close = true
+	case .Fullscreen:
+		live.fullscreen_requested = true
+		live.fullscreen_target = fullscreen
 	}
-	if entry.pending {
+	if live.pending {
 		// Covered by the wake already queued: still Posted,
-		// and the host will present the latest published state
-		// (or close, when a close was recorded above).
+		// and the host will apply the coalesced request(s).
 		sync.mutex_unlock(&rebuild_registry_mutex)
 		return .Posted
 	}
-	// find the live entry and mark its wake pending before posting
-	for &live in rebuild_live[:rebuild_live_count] {
-		if live.id == handle.id {
-			live.pending = true
-		}
-	}
+	live.pending = true
 	// The registry mutex is held across the post, synchronizing
 	// with teardown: a request cannot validate against the old
 	// lifetime, wait, and then post into a later one.
@@ -173,34 +214,43 @@ rebuild_post :: proc(handle: Rebuild_Handle, close: bool) -> Rebuild_Result {
 	ev.user.data2 = nil
 	posted := sdl.PushEvent(&ev)
 	if !posted {
-		// Leave no pending wake or close behind, so a later
-		// request can retry.
-		for &live in rebuild_live[:rebuild_live_count] {
-			if live.id == handle.id {
-				live.pending = false
-				if close {
-					live.close = false
-				}
-			}
-		}
+		// Leave no pending wake behind, so a later request can retry.
+		live.pending = false
+		live.rebuild = prev_rebuild
+		live.close = prev_close
+		live.fullscreen_requested = prev_fs_req
+		live.fullscreen_target = prev_fs_target
 	}
 	sync.mutex_unlock(&rebuild_registry_mutex)
 	return posted ? .Posted : .Closed
 }
 
-// rebuild_consume_pending clears the pending wake as the host
-// starts handling it, before the frame is built: a request
-// that arrives during that rebuild queues a fresh wake. It
-// reports whether request_close asked the window to close.
+// rebuild_consume_wake clears the pending wake as the host starts
+// handling it, before the frame is built: a request that arrives
+// during handling queues a fresh wake.
 @(private)
-rebuild_consume_pending :: proc(handle: Rebuild_Handle) -> (close: bool) {
+rebuild_consume_wake :: proc(handle: Rebuild_Handle) -> (wake: Wake_Request) {
 	sync.mutex_lock(&rebuild_registry_mutex)
 	for &entry in rebuild_live[:rebuild_live_count] {
 		if entry.id == handle.id {
+			wake = {
+				rebuild              = entry.rebuild,
+				close                = entry.close,
+				fullscreen_requested = entry.fullscreen_requested,
+				fullscreen_target    = entry.fullscreen_target,
+			}
 			entry.pending = false
-			close = entry.close
+			entry.rebuild = false
+			entry.fullscreen_requested = false
 		}
 	}
 	sync.mutex_unlock(&rebuild_registry_mutex)
 	return
+}
+
+// rebuild_consume_pending clears the pending wake and reports whether
+// request_close asked the window to close.
+@(private)
+rebuild_consume_pending :: proc(handle: Rebuild_Handle) -> (close: bool) {
+	return rebuild_consume_wake(handle).close
 }

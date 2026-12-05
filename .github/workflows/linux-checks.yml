@@ -164,6 +164,12 @@ jobs:
           SDL_AUDIODRIVER: dummy
         run: python3 examples/slide-menu/tests/e2e_slide_menu.py
 
+      - name: Run the current-display fullscreen acceptance test
+        env:
+          SDL_VIDEODRIVER: dummy
+          SDL_AUDIODRIVER: dummy
+        run: python3 examples/fullscreen-present/tests/e2e_fullscreen_present.py
+
   macos-arm64-checks:
     name: macOS ARM64 counter
     runs-on: macos-15
