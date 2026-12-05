@@ -177,17 +177,19 @@ test_font_fallback_hangul_glyphs_and_metrics :: proc(t: ^testing.T) {
 
 	// Secondary face supplies missing Hangul glyphs with matching bitmaps and advances,
 	// and each Hangul glyph is distinguishable from the others and from primary's .notdef box.
+	// font_get_glyph returns a pointer into the font's glyph map, which a later
+	// lookup may grow and move, so keep copies of the glyphs being compared.
 	hangul := TEST_HANGUL_RUNES
-	notdef := font_get_glyph(&primary_only, 'ㅎ', px)
+	notdef := font_get_glyph(&primary_only, 'ㅎ', px)^
 	for ch, i in hangul {
-		gs := font_get_glyph(&secondary_only, ch, px)
-		gc := font_get_glyph(&combined, ch, px)
+		gs := font_get_glyph(&secondary_only, ch, px)^
+		gc := font_get_glyph(&combined, ch, px)^
 		testing.expect(t, gc.width > 0 && gc.height > 0 && len(gc.alpha) > 0)
-		testing.expect(t, glyph_equal(gs, gc), "fallback Hangul glyph must match secondary reference")
-		testing.expect(t, !glyph_equal(notdef, gc), "fallback Hangul glyph must not be primary missing-glyph box")
+		testing.expect(t, glyph_equal(&gs, &gc), "fallback Hangul glyph must match secondary reference")
+		testing.expect(t, !glyph_equal(&notdef, &gc), "fallback Hangul glyph must not be primary missing-glyph box")
 		for j in i + 1 ..< len(hangul) {
 			other := font_get_glyph(&combined, hangul[j], px)
-			testing.expect(t, !glyph_equal(gc, other), "distinct Hangul glyphs must produce distinct bitmaps")
+			testing.expect(t, !glyph_equal(&gc, other), "distinct Hangul glyphs must produce distinct bitmaps")
 		}
 	}
 
