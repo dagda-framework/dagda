@@ -10,6 +10,7 @@ import sdl "vendor:sdl3"
 
 @(private = "file")
 Menu_Test_App :: struct {
+	builds:   int,
 	elements: [2]dagda.Canvas_Element,
 	editable: [2]dagda.Object_Id,
 	a_text:   string,
@@ -25,6 +26,7 @@ Menu_Test_App :: struct {
 @(private = "file")
 menu_test_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 	app := (^Menu_Test_App)(user_data)
+	app.builds += 1
 	app.elements = {
 		{info = {id = 10, role = "slide.a"}, kind = .Label, text = app.a_text, bounds = {x = 40, y = 60, width = 380, height = 56}},
 		{info = {id = 11, role = "slide.b"}, kind = .Label, text = app.b_text, bounds = {x = 40, y = 160, width = 380, height = 56}},
@@ -1067,4 +1069,79 @@ test_menu_title_generated_id_collision_on_rebuild :: proc(t: ^testing.T) {
 			testing.expect(t, a.info.id != b.info.id, "driver frame must have no duplicate IDs")
 		}
 	}
+}
+
+@(test)
+test_menu_bar_hover_switching :: proc(t: ^testing.T) {
+	sync.mutex_guard(&sdl_test_mu)
+	state: Menu_Comp_App
+	h, ok := menu_test_setup_host(t, &state.base, {480, 300}, nil, nil)
+	if !ok { return }
+	defer {
+		font_destroy(&h.font)
+		text_edit_destroy(&h.text_edit)
+		dagda.frame_destroy(&h.driver_frame)
+		dagda.frame_destroy(&h.frame)
+	}
+	move :: proc(h: ^Host, x, y: f32) -> bool {
+		ev: sdl.Event
+		ev.type = .MOUSE_MOTION
+		ev.motion.x, ev.motion.y = x, y
+		return host_dispatch_mouse_event(h, &ev)
+	}
+	view := menu_bar_title_rect(&h, 1)
+	x, y := view.x + view.width / 2, view.y + view.height / 2
+	before := state.base.builds
+	testing.expect(t, move(&h, x, y))
+	testing.expect(t, !menu_is_open(&h.menu))
+	testing.expect_value(t, state.base.builds, before)
+
+	// Switch with a real preedit over the selected "cd" in field A.
+	h.app.user_data = &state
+	h.app.canvas = menu_comp_canvas
+	h.app.text_edit.on_commit = menu_comp_commit
+	h.app.on_composition = menu_comp_observe
+	testing.expect(t, text_edit_focus_id(&h.text_edit, nil, &h.font, h.frame, h.app.text_edit, 10, h.app.editable_text_targets))
+	h.text_edit.session.anchor, h.text_edit.session.caret = 2, 4
+	preedit := make_text_editing_ev("하")
+	testing.expect(t, host_dispatch_text_event(&h, &preedit))
+	menu_open_bar(&h, 0, true)
+	before = state.base.builds
+	testing.expect(t, move(&h, x, y))
+	testing.expect_value(t, h.menu.menu_index, 1)
+	testing.expect_value(t, h.menu.highlighted, -1)
+	testing.expect_value(t, state.base.builds, before + 1)
+	testing.expect(t, move(&h, x, y))     // same title
+	testing.expect(t, move(&h, 478, y))   // empty bar
+	testing.expect(t, move(&h, 478, 280)) // canvas
+	testing.expect_value(t, h.menu.menu_index, 1)
+	testing.expect_value(t, state.base.builds, before + 1)
+
+	escape: sdl.Event
+	escape.type, escape.key.key = .KEY_DOWN, sdl.K_ESCAPE
+	_, _, _ = host_dispatch_key_event(&h, &escape)
+	testing.expect(t, !menu_is_open(&h.menu))
+	testing.expect_value(t, state.comp_starts, 1)
+	testing.expect_value(t, state.comp_ends, 0)
+	testing.expect_value(t, state.commits, 0)
+	final := make_text_input_ev("한")
+	testing.expect(t, host_dispatch_text_event(&h, &final))
+	testing.expect_value(t, state.base.a_text, "ab한")
+	testing.expect_value(t, state.commits, 1)
+	testing.expect_value(t, state.comp_ends, 1)
+	testing.expect(t, state.end_after_cm)
+
+	menu_open_context(&h, 1, {120, 180}, false)
+	before = state.base.builds
+	testing.expect(t, move(&h, x, y))
+	testing.expect_value(t, h.menu.kind, Menu_Popup_Kind.Context)
+	testing.expect_value(t, h.menu.context_id, dagda.Object_Id(11))
+	testing.expect_value(t, state.base.builds, before)
+
+	menu_open_bar(&h, 0, false)
+	hidden := true
+	h.app.menus_hidden = &hidden
+	testing.expect(t, move(&h, x, y))
+	testing.expect_value(t, h.menu.menu_index, 0)
+	testing.expect_value(t, state.base.builds, before)
 }

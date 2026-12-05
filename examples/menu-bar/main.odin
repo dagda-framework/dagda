@@ -1,11 +1,9 @@
 // menu-bar is the fixture for the menu bar request.
 //
-// One window holds a single-line editable title, a button, a status
-// line, and two menus: File (Stamp, Locked, Mark) and View (Flip).
-// Locked is never available. The app owns the text and four counters. It
-// never sees a key, a caret, a selection or which menu is open: it
-// answers the host's commit callback and its action handler, and prints
-// one line for each so a script can check exactly what the host handed
+// The window has an editable title, a button, a status line, and File and
+// View menus. The host-menu fixture also has Edit. The Locked item is
+// always disabled. The app owns the text and counters and prints one line
+// per commit or activation so a script can check exactly what the host handed
 // over, in what order, and where it came from.
 //
 //	COMMIT text=abXcd
@@ -34,6 +32,7 @@ STAMP_ID :: dagda.Object_Id(10)
 LOCKED_ID :: dagda.Object_Id(11)
 MARK_ID :: dagda.Object_Id(12)
 FLIP_ID :: dagda.Object_Id(13)
+TRIM_ID :: dagda.Object_Id(14)
 // Used only by the menu the app builds for itself on today's host.
 FILE_ID :: dagda.Object_Id(20)
 VIEW_ID :: dagda.Object_Id(21)
@@ -44,7 +43,8 @@ when MENUS {
 	Menu_Storage :: struct {
 		file_items: [3]sdlhost.Menu_Item,
 		view_items: [1]sdlhost.Menu_Item,
-		menus:      [2]sdlhost.Menu,
+		edit_items: [1]sdlhost.Menu_Item,
+		menus:      [3]sdlhost.Menu,
 		shortcuts:  [3]sdlhost.Menu_Shortcut,
 	}
 } else {
@@ -57,8 +57,9 @@ Note_App :: struct {
 	stamp:    int,
 	mark:     int,
 	flip:     int,
+	trim:     int,
 	bump:     int,
-	status:   [96]u8,
+	status:   [128]u8,
 	// 0 for none, else FILE_ID or VIEW_ID. Today's host only.
 	open:     dagda.Object_Id,
 	elements: [10]dagda.Canvas_Element,
@@ -70,7 +71,7 @@ SIZE :: dagda.Size{width = 960, height = 540}
 
 canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 	app := (^Note_App)(user_data)
-	status := fmt.bprintf(app.status[:], "stamp=%d mark=%d flip=%d bump=%d", app.stamp, app.mark, app.flip, app.bump)
+	status := fmt.bprintf(app.status[:], "stamp=%d mark=%d flip=%d trim=%d bump=%d", app.stamp, app.mark, app.flip, app.trim, app.bump)
 	n := 0
 	app.elements[n] = {info = {id = TITLE_ID, role = "note.title"}, kind = .Label, text = app.text, bounds = {80, 120, 800, 60}}
 	n += 1
@@ -125,6 +126,9 @@ handle :: proc(user_data: rawptr, id: dagda.Object_Id, action: dagda.Action) -> 
 	case FLIP_ID:
 		app.flip += 1
 		name = "flip"
+	case TRIM_ID:
+		app.trim += 1
+		name = "trim"
 	case BUMP_ID:
 		app.bump += 1
 		name = "bump"
@@ -179,7 +183,12 @@ main :: proc() {
 			{info = {id = MARK_ID, role = "cmd.mark"}, text = "Mark", enabled = true},
 		}
 		state.menus.view_items = {{info = {id = FLIP_ID, role = "cmd.flip"}, text = "Flip", enabled = true}}
-		state.menus.menus = {{text = "File", items = state.menus.file_items[:]}, {text = "View", items = state.menus.view_items[:]}}
+		state.menus.edit_items = {{info = {id = TRIM_ID, role = "cmd.trim"}, text = "Trim", enabled = true}}
+		state.menus.menus = {
+			{text = "File", items = state.menus.file_items[:]},
+			{text = "View", items = state.menus.view_items[:]},
+			{text = "Edit", items = state.menus.edit_items[:]},
+		}
 		state.menus.shortcuts = {
 			{item_id = STAMP_ID, shortcut = .Print},
 			{item_id = MARK_ID, shortcut = .Save},
