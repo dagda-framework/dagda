@@ -199,6 +199,51 @@ test_close_request_accepted :: proc(t: ^testing.T) {
 	}
 }
 
+// Quit_Env_Guard isolates a hint test from the launching shell: it saves
+// the inherited SDL_QUIT_ON_LAST_WINDOW_CLOSE, clears it from the process
+// environment, SDL's copy of it and the hint, and puts it back afterwards.
+@(private = "file")
+Quit_Env_Guard :: struct {
+	had:   bool,
+	value: string,
+}
+
+@(private = "file")
+quit_env_isolate :: proc() -> (g: Quit_Env_Guard) {
+	name := string(sdl.HINT_QUIT_ON_LAST_WINDOW_CLOSE)
+	g.value, g.had = os.lookup_env(name, context.allocator)
+	quit_env_clear()
+	return
+}
+
+@(private = "file")
+quit_env_clear :: proc() {
+	_ = os.unset_env(string(sdl.HINT_QUIT_ON_LAST_WINDOW_CLOSE))
+	// SDL_Quit at the end of each run tears down SDL's environment copy,
+	// so it is looked up again whenever it is used.
+	_ = sdl.UnsetEnvironmentVariable(sdl.GetEnvironment(), sdl.HINT_QUIT_ON_LAST_WINDOW_CLOSE)
+	_ = sdl.ResetHint(sdl.HINT_QUIT_ON_LAST_WINDOW_CLOSE)
+}
+
+@(private = "file")
+quit_env_set :: proc(t: ^testing.T, value: cstring) {
+	testing.expect(t, os.set_env(string(sdl.HINT_QUIT_ON_LAST_WINDOW_CLOSE), string(value)) == nil)
+	testing.expect(t, sdl.SetEnvironmentVariable(sdl.GetEnvironment(), sdl.HINT_QUIT_ON_LAST_WINDOW_CLOSE, value, true))
+}
+
+@(private = "file")
+quit_env_restore :: proc(g: ^Quit_Env_Guard) {
+	quit_env_clear()
+	if g.had {
+		_ = os.set_env(string(sdl.HINT_QUIT_ON_LAST_WINDOW_CLOSE), g.value)
+		value_c := strings.clone_to_cstring(g.value)
+		_ = sdl.SetEnvironmentVariable(sdl.GetEnvironment(), sdl.HINT_QUIT_ON_LAST_WINDOW_CLOSE, value_c, true)
+		delete(value_c)
+	}
+	delete(g.value)
+	g^ = {}
+}
+
 @(private = "file")
 Hint_Source :: enum { Unset, Code, Environment }
 
@@ -220,14 +265,10 @@ test_close_request_preserves_quit_hint :: proc(t: ^testing.T) {
 	sync.mutex_guard(&sdl_test_mu)
 
 	// An environment value is set in the process environment, as a shell
-	// would, and in SDL's copy of it. SDL_Quit at the end of each run tears
-	// that copy down, so it is looked up again whenever it is used.
-	defer {
-		_ = os.unset_env(string(sdl.HINT_QUIT_ON_LAST_WINDOW_CLOSE))
-		_ = sdl.UnsetEnvironmentVariable(sdl.GetEnvironment(), sdl.HINT_QUIT_ON_LAST_WINDOW_CLOSE)
-		_ = sdl.ResetHint(sdl.HINT_QUIT_ON_LAST_WINDOW_CLOSE)
-		_ = sdl.ResetHint(sdl.HINT_VIDEO_DRIVER)
-	}
+	// would, and in SDL's copy of it.
+	env_guard := quit_env_isolate()
+	defer quit_env_restore(&env_guard)
+	defer _ = sdl.ResetHint(sdl.HINT_VIDEO_DRIVER)
 
 	Case :: struct { source: Hint_Source, value: cstring, fail_start: bool }
 	cases := [?]Case{
@@ -238,16 +279,13 @@ test_close_request_preserves_quit_hint :: proc(t: ^testing.T) {
 		{.Environment, "1", false}, {.Environment, "1", true},
 	}
 	for c in cases {
-		_ = os.unset_env(string(sdl.HINT_QUIT_ON_LAST_WINDOW_CLOSE))
-		_ = sdl.UnsetEnvironmentVariable(sdl.GetEnvironment(), sdl.HINT_QUIT_ON_LAST_WINDOW_CLOSE)
-		_ = sdl.ResetHint(sdl.HINT_QUIT_ON_LAST_WINDOW_CLOSE)
+		quit_env_clear()
 		switch c.source {
 		case .Unset:
 		case .Code:
 			testing.expect(t, sdl.SetHint(sdl.HINT_QUIT_ON_LAST_WINDOW_CLOSE, c.value))
 		case .Environment:
-			testing.expect(t, os.set_env(string(sdl.HINT_QUIT_ON_LAST_WINDOW_CLOSE), string(c.value)) == nil)
-			testing.expect(t, sdl.SetEnvironmentVariable(sdl.GetEnvironment(), sdl.HINT_QUIT_ON_LAST_WINDOW_CLOSE, c.value, true))
+			quit_env_set(t, c.value)
 		}
 		if c.fail_start {
 			// OVERRIDE, because SDL_VIDEODRIVER in the environment outranks a
@@ -280,22 +318,16 @@ test_close_request_preserves_quit_hint :: proc(t: ^testing.T) {
 test_close_request_keeps_caller_override_priority :: proc(t: ^testing.T) {
 	sync.mutex_guard(&sdl_test_mu)
 	hint :: sdl.HINT_QUIT_ON_LAST_WINDOW_CLOSE
-	defer {
-		_ = os.unset_env(string(hint))
-		_ = sdl.UnsetEnvironmentVariable(sdl.GetEnvironment(), hint)
-		_ = sdl.ResetHint(hint)
-		_ = sdl.ResetHint(sdl.HINT_VIDEO_DRIVER)
-	}
+	env_guard := quit_env_isolate()
+	defer quit_env_restore(&env_guard)
+	defer _ = sdl.ResetHint(sdl.HINT_VIDEO_DRIVER)
 
 	envs := [?]cstring{nil, "1"}
 	for env_value in envs {
 		for fail_start in ([?]bool{false, true}) {
-			_ = os.unset_env(string(hint))
-			_ = sdl.UnsetEnvironmentVariable(sdl.GetEnvironment(), hint)
-			_ = sdl.ResetHint(hint)
+			quit_env_clear()
 			if env_value != nil {
-				testing.expect(t, os.set_env(string(hint), string(env_value)) == nil)
-				testing.expect(t, sdl.SetEnvironmentVariable(sdl.GetEnvironment(), hint, env_value, true))
+				quit_env_set(t, env_value)
 			}
 			testing.expect(t, sdl.SetHintWithPriority(hint, "0", .OVERRIDE))
 			testing.expect(t, !sdl.SetHint(hint, "1"), "before run, an ordinary write must be refused")
@@ -323,7 +355,9 @@ test_close_request_keeps_caller_override_priority :: proc(t: ^testing.T) {
 test_close_request_failed_snapshot_leaves_hint :: proc(t: ^testing.T) {
 	sync.mutex_guard(&sdl_test_mu)
 	hint :: sdl.HINT_QUIT_ON_LAST_WINDOW_CLOSE
-	defer _ = sdl.ResetHint(hint)
+	// A shell value would make SDL refuse the normal-priority setup write.
+	env_guard := quit_env_isolate()
+	defer quit_env_restore(&env_guard)
 
 	testing.expect(t, sdl.SetHint(hint, "1"))
 	o, ok := quit_hint_override(runtime.nil_allocator())
@@ -340,4 +374,47 @@ test_close_request_failed_snapshot_leaves_hint :: proc(t: ^testing.T) {
 	quit_hint_restore(&o)
 	testing.expect_value(t, string(sdl.GetHint(hint)), "1")
 	testing.expect(t, sdl.SetHint(hint, "1"))
+}
+
+// Limited_Allocator passes the first `remaining` allocations to its backing
+// allocator and refuses the rest; frees always go through.
+@(private = "file")
+Limited_Allocator :: struct {
+	backing:   runtime.Allocator,
+	remaining: int,
+}
+
+@(private = "file")
+limited_allocator_proc :: proc(data: rawptr, mode: runtime.Allocator_Mode, size, alignment: int, old_memory: rawptr, old_size: int, loc := #caller_location) -> ([]byte, runtime.Allocator_Error) {
+	l := (^Limited_Allocator)(data)
+	#partial switch mode {
+	case .Alloc, .Alloc_Non_Zeroed, .Resize, .Resize_Non_Zeroed:
+		if l.remaining <= 0 {
+			return nil, .Out_Of_Memory
+		}
+		l.remaining -= 1
+	}
+	return l.backing.procedure(l.backing.data, mode, size, alignment, old_memory, old_size, loc)
+}
+
+// Teardown must not depend on a second allocation: the startup copy of the
+// caller's "1" succeeds, the allocator then refuses everything, and the
+// restore still puts "1" back at normal priority.
+@(test)
+test_close_request_restore_needs_no_allocation :: proc(t: ^testing.T) {
+	sync.mutex_guard(&sdl_test_mu)
+	hint :: sdl.HINT_QUIT_ON_LAST_WINDOW_CLOSE
+	env_guard := quit_env_isolate()
+	defer quit_env_restore(&env_guard)
+
+	testing.expect(t, sdl.SetHint(hint, "1"))
+	limited := Limited_Allocator{backing = context.allocator, remaining = 1}
+	o, ok := quit_hint_override(runtime.Allocator{procedure = limited_allocator_proc, data = &limited})
+	testing.expect(t, ok, "the startup copy fits in the one allowed allocation")
+	testing.expect_value(t, limited.remaining, 0)
+	testing.expect_value(t, string(sdl.GetHint(hint)), "0")
+
+	quit_hint_restore(&o)
+	testing.expect_value(t, string(sdl.GetHint(hint)), "1")
+	testing.expect(t, sdl.SetHint(hint, "1"), "the restored value must keep its normal priority")
 }

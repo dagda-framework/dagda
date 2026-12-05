@@ -317,7 +317,10 @@ App :: struct {
 	// for its run, so one click on the close button asks once instead of
 	// arriving again as SDL_EVENT_QUIT. Whatever value the caller had (unset,
 	// set in code, or from the environment) is the value after run returns,
-	// at the same effective priority, including after a failed startup. If
+	// at the same effective priority, including after a failed startup. The
+	// guarantee is about the effective value, not its source: when a code
+	// OVERRIDE and an environment value are equal, only the environment value
+	// remains afterwards, which shows if that environment value changes. If
 	// the host cannot save that value first, run fails to start (returns 1)
 	// without changing it. A termination signal, the control
 	// channel's quit line, and a failed rebuild still end the run without
@@ -1870,7 +1873,7 @@ host_dispatch_mouse_event :: proc(h: ^Host, ev: ^sdl.Event) -> bool {
 Quit_Hint_Override :: struct {
 	active:    bool,              // the run changed the hint and must restore it
 	had_prev:  bool,              // the caller had a value (set in code or in the environment)
-	prev:      string,            // that value, owned through allocator
+	prev:      cstring,           // that value, NUL-terminated, owned through allocator
 	priority:  sdl.HintPriority,  // lowest priority that could replace it
 	allocator: runtime.Allocator,
 }
@@ -1886,14 +1889,25 @@ Quit_Hint_Override :: struct {
 // the value back at that priority, so a caller's OVERRIDE still wins over a
 // conflicting environment value and a lower-priority write is still refused.
 // The value is saved even when it is already "0", because run ends with
-// SDL_Quit, which clears hints set in code.
+// SDL_Quit, which clears hints set in code. The saved copy is the
+// NUL-terminated string the restore hands to SDL, so teardown never
+// allocates.
+//
+// Limit: the guard restores the effective value, not which source supplied
+// it. When an environment value and a code value at OVERRIDE are equal, the
+// restore sees the environment fallback already matching and leaves it at
+// that; the code value is not written back, which shows only if the
+// environment value later changes or is removed.
 @(private="package")
 quit_hint_override :: proc(allocator := context.allocator) -> (o: Quit_Hint_Override, ok: bool) {
 	o.allocator = allocator
 	if cur := sdl.GetHint(sdl.HINT_QUIT_ON_LAST_WINDOW_CLOSE); cur != nil {
 		value := string(cur)
-		prev, err := strings.clone(value, allocator)
-		if err != nil || len(prev) != len(value) || (len(value) > 0 && raw_data(prev) == nil) {
+		prev, err := strings.clone_to_cstring(value, allocator)
+		if err != nil || prev == nil || string(prev) != value {
+			if prev != nil {
+				delete(prev, allocator)
+			}
 			return {}, false
 		}
 		o.prev = prev
@@ -1906,7 +1920,9 @@ quit_hint_override :: proc(allocator := context.allocator) -> (o: Quit_Hint_Over
 			return o, true
 		}
 	}
-	delete(o.prev, allocator)
+	if o.prev != nil {
+		delete(o.prev, allocator)
+	}
 	return {}, false
 }
 
@@ -1923,13 +1939,13 @@ quit_hint_restore :: proc(o: ^Quit_Hint_Override) {
 	_ = sdl.ResetHint(sdl.HINT_QUIT_ON_LAST_WINDOW_CLOSE)
 	if o.had_prev {
 		after := sdl.GetHint(sdl.HINT_QUIT_ON_LAST_WINDOW_CLOSE)
-		if after == nil || string(after) != o.prev {
-			prev_c := strings.clone_to_cstring(o.prev, o.allocator)
-			_ = sdl.SetHintWithPriority(sdl.HINT_QUIT_ON_LAST_WINDOW_CLOSE, prev_c, o.priority)
-			delete(prev_c, o.allocator)
+		if after == nil || string(after) != string(o.prev) {
+			_ = sdl.SetHintWithPriority(sdl.HINT_QUIT_ON_LAST_WINDOW_CLOSE, o.prev, o.priority)
 		}
 	}
-	delete(o.prev, o.allocator)
+	if o.prev != nil {
+		delete(o.prev, o.allocator)
+	}
 	o^ = {}
 }
 
