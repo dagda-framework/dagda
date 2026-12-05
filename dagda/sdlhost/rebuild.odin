@@ -37,6 +37,7 @@ Rebuild_Entry :: struct {
 	event_type: u32,
 	closing:    bool,
 	pending:    bool, // one wake is already queued for this window
+	close:      bool, // request_close asked this window to close
 }
 
 @(private)
@@ -108,6 +109,25 @@ rebuild_unregister :: proc(handle: Rebuild_Handle) {
 // coalesced into one presented frame; a host that keeps
 // receiving them eventually presents the last published update.
 request_rebuild :: proc(handle: Rebuild_Handle) -> Rebuild_Result {
+	return rebuild_post(handle, false)
+}
+
+// request_close asks one live window to close, from any thread,
+// including concurrently with host shutdown. It is how an app
+// finishes a close it deferred from App.on_close_request (for
+// example after the writer chose Save or Discard). The host
+// wakes on its owning thread and ends its run as it does after
+// an accepted close: run returns 0. on_close_request is not
+// called again. Posted means the close is queued; Closed and
+// Stale mean the window is already shutting down or gone. A
+// close shares the window's single queued wake with rebuild
+// requests, so it is never lost behind one.
+request_close :: proc(handle: Rebuild_Handle) -> Rebuild_Result {
+	return rebuild_post(handle, true)
+}
+
+@(private)
+rebuild_post :: proc(handle: Rebuild_Handle, close: bool) -> Rebuild_Result {
 	if handle.id == 0 || handle.event_type == 0 {
 		return .Stale
 	}
@@ -122,9 +142,17 @@ request_rebuild :: proc(handle: Rebuild_Handle) -> Rebuild_Result {
 		sync.mutex_unlock(&rebuild_registry_mutex)
 		return result
 	}
+	if close {
+		for &live in rebuild_live[:rebuild_live_count] {
+			if live.id == handle.id {
+				live.close = true
+			}
+		}
+	}
 	if entry.pending {
 		// Covered by the wake already queued: still Posted,
-		// and the host will present the latest published state.
+		// and the host will present the latest published state
+		// (or close, when a close was recorded above).
 		sync.mutex_unlock(&rebuild_registry_mutex)
 		return .Posted
 	}
@@ -145,10 +173,14 @@ request_rebuild :: proc(handle: Rebuild_Handle) -> Rebuild_Result {
 	ev.user.data2 = nil
 	posted := sdl.PushEvent(&ev)
 	if !posted {
-		// Leave no pending wake behind, so a later request can retry.
+		// Leave no pending wake or close behind, so a later
+		// request can retry.
 		for &live in rebuild_live[:rebuild_live_count] {
 			if live.id == handle.id {
 				live.pending = false
+				if close {
+					live.close = false
+				}
 			}
 		}
 	}
@@ -158,14 +190,17 @@ request_rebuild :: proc(handle: Rebuild_Handle) -> Rebuild_Result {
 
 // rebuild_consume_pending clears the pending wake as the host
 // starts handling it, before the frame is built: a request
-// that arrives during that rebuild queues a fresh wake.
+// that arrives during that rebuild queues a fresh wake. It
+// reports whether request_close asked the window to close.
 @(private)
-rebuild_consume_pending :: proc(handle: Rebuild_Handle) {
+rebuild_consume_pending :: proc(handle: Rebuild_Handle) -> (close: bool) {
 	sync.mutex_lock(&rebuild_registry_mutex)
 	for &entry in rebuild_live[:rebuild_live_count] {
 		if entry.id == handle.id {
 			entry.pending = false
+			close = entry.close
 		}
 	}
 	sync.mutex_unlock(&rebuild_registry_mutex)
+	return
 }

@@ -1,5 +1,6 @@
 package sdlhost
 
+import "base:runtime"
 import "core:c"
 import "core:fmt"
 import "core:math"
@@ -303,6 +304,25 @@ App :: struct {
 	// A focused editable field routes redo here exclusively, including when
 	// the hook is nil or declines. Active composition retains key precedence.
 	on_text_redo: proc(user_data: rawptr, id: dagda.Object_Id) -> bool,
+	// Optional close guard, called on the host thread when the person asks
+	// to close the window: its close button, or a platform quit such as
+	// Command+Q (SDL_EVENT_QUIT). Return true to close now. Return false to
+	// keep the window open, for example to ask about unsaved changes; the
+	// host then rebuilds once so the builder can show that prompt, and the
+	// window stays live with focus, the text session and any composition
+	// untouched. Finish a deferred close with request_close(handle), from
+	// any thread; that closes without calling this hook again.
+	//
+	// With this hook set, the host holds SDL_QUIT_ON_LAST_WINDOW_CLOSE at "0"
+	// for its run, so one click on the close button asks once instead of
+	// arriving again as SDL_EVENT_QUIT. Whatever value the caller had (unset,
+	// set in code, or from the environment) is the value after run returns,
+	// at the same effective priority, including after a failed startup. If
+	// the host cannot save that value first, run fails to start (returns 1)
+	// without changing it. A termination signal, the control
+	// channel's quit line, and a failed rebuild still end the run without
+	// asking. nil keeps today's behavior: every close request closes.
+	on_close_request: proc(user_data: rawptr) -> bool,
 }
 
 Run_Options :: struct {
@@ -1398,6 +1418,19 @@ poll_control_stdin :: proc(
 			_ = os.flush(os.stdout)
 			running^ = false
 			break
+		} else if line == "close" {
+			// Acts as the person pressing the window's close button:
+			// queued as WINDOW_CLOSE_REQUESTED, so App.on_close_request
+			// decides. Unlike quit, it may leave the window open.
+			ev: sdl.Event
+			ev.type = .WINDOW_CLOSE_REQUESTED
+			ev.window.windowID = h.window != nil ? sdl.GetWindowID(h.window) : 0
+			if sdl.PushEvent(&ev) {
+				fmt.println("CONTROL_OK close")
+			} else {
+				fmt.println("CONTROL_ERR close failed")
+			}
+			_ = os.flush(os.stdout)
 		}
 	}
 }
@@ -1831,6 +1864,84 @@ host_dispatch_mouse_event :: proc(h: ^Host, ev: ^sdl.Event) -> bool {
 	return true
 }
 
+// Quit_Hint_Override remembers the caller's SDL_QUIT_ON_LAST_WINDOW_CLOSE
+// while a run with App.on_close_request holds it at "0".
+@(private="package")
+Quit_Hint_Override :: struct {
+	active:    bool,              // the run changed the hint and must restore it
+	had_prev:  bool,              // the caller had a value (set in code or in the environment)
+	prev:      string,            // that value, owned through allocator
+	priority:  sdl.HintPriority,  // lowest priority that could replace it
+	allocator: runtime.Allocator,
+}
+
+// quit_hint_override holds SDL_QUIT_ON_LAST_WINDOW_CLOSE at "0" for a run.
+// It first takes an owned copy of the caller's value and returns ok=false,
+// with SDL unchanged, when it cannot; run then reports a failed startup.
+//
+// SDL exposes no priority getter, so the override probes priorities from
+// lowest to highest. The first one SDL accepts is the lowest that can
+// replace the caller's value: the caller's own priority for a value set in
+// code, or OVERRIDE for one from the environment. quit_hint_restore writes
+// the value back at that priority, so a caller's OVERRIDE still wins over a
+// conflicting environment value and a lower-priority write is still refused.
+// The value is saved even when it is already "0", because run ends with
+// SDL_Quit, which clears hints set in code.
+@(private="package")
+quit_hint_override :: proc(allocator := context.allocator) -> (o: Quit_Hint_Override, ok: bool) {
+	o.allocator = allocator
+	if cur := sdl.GetHint(sdl.HINT_QUIT_ON_LAST_WINDOW_CLOSE); cur != nil {
+		value := string(cur)
+		prev, err := strings.clone(value, allocator)
+		if err != nil || len(prev) != len(value) || (len(value) > 0 && raw_data(prev) == nil) {
+			return {}, false
+		}
+		o.prev = prev
+		o.had_prev = true
+	}
+	for priority in sdl.HintPriority {
+		if sdl.SetHintWithPriority(sdl.HINT_QUIT_ON_LAST_WINDOW_CLOSE, "0", priority) {
+			o.priority = priority
+			o.active = true
+			return o, true
+		}
+	}
+	delete(o.prev, allocator)
+	return {}, false
+}
+
+// quit_hint_restore puts the caller's value back after the run (deferred so
+// it runs after SDL_Quit and after a failed SDL_Init). ResetHint drops the
+// run's value and falls back to the environment or SDL's default; when that
+// differs from what the caller had, the value is written again at the
+// priority quit_hint_override found.
+@(private="package")
+quit_hint_restore :: proc(o: ^Quit_Hint_Override) {
+	if !o.active {
+		return
+	}
+	_ = sdl.ResetHint(sdl.HINT_QUIT_ON_LAST_WINDOW_CLOSE)
+	if o.had_prev {
+		after := sdl.GetHint(sdl.HINT_QUIT_ON_LAST_WINDOW_CLOSE)
+		if after == nil || string(after) != o.prev {
+			prev_c := strings.clone_to_cstring(o.prev, o.allocator)
+			_ = sdl.SetHintWithPriority(sdl.HINT_QUIT_ON_LAST_WINDOW_CLOSE, prev_c, o.priority)
+			delete(prev_c, o.allocator)
+		}
+	}
+	delete(o.prev, o.allocator)
+	o^ = {}
+}
+
+// host_close_allowed asks App.on_close_request, when set, whether a
+// person's close request (close button or platform quit) may end the run.
+host_close_allowed :: proc(h: ^Host) -> bool {
+	if h.app.on_close_request == nil {
+		return true
+	}
+	return h.app.on_close_request(h.app.user_data)
+}
+
 run :: proc(app: App, opts: Run_Options = {}) -> int {
 	signal_reset()
 	signals_installed := platform_install_signals()
@@ -1850,6 +1961,20 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 			sdl.SetHintWithPriority(sdl.HINT_IME_IMPLEMENTED_UI, "composition", .DEFAULT)
 		}
 	}
+	// The close button must reach on_close_request once, as
+	// WINDOW_CLOSE_REQUESTED, not again as a QUIT that SDL adds for the
+	// last window. The caller's own value is put back on every exit path,
+	// including a failed startup.
+	quit_hint: Quit_Hint_Override
+	if app.on_close_request != nil {
+		ok: bool
+		quit_hint, ok = quit_hint_override()
+		if !ok {
+			fmt.eprintf("could not hold SDL_QUIT_ON_LAST_WINDOW_CLOSE for on_close_request: %s\n", sdl.GetError())
+			return 1
+		}
+	}
+	defer quit_hint_restore(&quit_hint)
 	if !sdl.Init({.VIDEO}) {
 		fmt.eprintf("SDL_Init failed: %s\n", sdl.GetError())
 		return 1
@@ -1930,7 +2055,11 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 		if sdl.WaitEventTimeout(&ev, wait_ms) {
 			for {
 				if u32(ev.type) == h.rebuild.event_type && ev.user.data1 == rawptr(uintptr(h.rebuild.id)) {
-					rebuild_consume_pending(h.rebuild)
+					if rebuild_consume_pending(h.rebuild) {
+						// request_close: the app already decided.
+						running = false
+						break
+					}
 					if !host_rebuild_frame(&h) {
 						exit_code = 1
 						running = false
@@ -1944,7 +2073,14 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 				}
 				#partial switch ev.type {
 				case .QUIT, .WINDOW_CLOSE_REQUESTED:
-					running = false
+					if host_close_allowed(&h) {
+						running = false
+					} else if !host_rebuild_frame(&h) {
+						exit_code = 1
+						running = false
+					} else {
+						_ = host_present(&h)
+					}
 				case .WINDOW_EXPOSED, .WINDOW_RESIZED, .WINDOW_PIXEL_SIZE_CHANGED:
 					if !host_rebuild_frame(&h) {
 						exit_code = 1
