@@ -93,6 +93,13 @@ jobs:
           SDL_AUDIODRIVER: dummy
         run: python3 examples/rect-app/tests/e2e_rect_edits.py
 
+      - name: Run the editable box acceptance test
+        env:
+          SDL_AUDIODRIVER: dummy
+        run: |
+          SDL_VIDEODRIVER=dummy python3 examples/box-edit/tests/e2e_box_edit.py
+          SDL_VIDEODRIVER=offscreen python3 examples/box-edit/tests/e2e_box_edit.py
+
       - name: Run the native counter acceptance test
         env:
           SDL_VIDEODRIVER: dummy

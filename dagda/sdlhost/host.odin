@@ -133,6 +133,13 @@ Key :: enum { Left, Right, Escape, Space, PageUp, PageDown, Home, End }
 Key_Mod :: enum { Shift, Ctrl, Alt, GUI }
 Key_Mods :: bit_set[Key_Mod]
 
+// An optional color for a Frame or Handle identified by its stable document ID.
+Decoration_Color_Role :: enum { Default, Selection, Muted }
+Decoration_Color :: struct {
+	id: dagda.Object_Id,
+	role: Decoration_Color_Role,
+}
+
 // App describes a native Dagda application hosted in an SDL3 window.
 // Supply either view (flow layout) or canvas (fixed-aspect canvas layout).
 App :: struct {
@@ -342,6 +349,16 @@ App :: struct {
 	// compositor declines the transition. Return true to request one frame
 	// rebuild for the observed state.
 	on_fullscreen: proc(user_data: rawptr, fullscreen: bool) -> bool,
+	// Borrowed for the run like editable_text_targets. Only decorations consult
+	// this table. Omitted IDs use the host's default outline/handle color.
+	decoration_colors: []Decoration_Color,
+	// Canvas zones are borrowed for the run and may be refreshed in the builder.
+	edge_zones: []Edge_Zone,
+	// Passive motion is coalesced per host event batch. Leave reports no target.
+	on_hover: proc(user_data: rawptr, ev: Hover_Event),
+	// Choose a cursor for a hover or the start of a gesture. Auto uses Text
+	// over editable interiors and Default elsewhere. Held for the gesture.
+	pointer_shape: proc(user_data: rawptr, ev: Hover_Event) -> Pointer_Shape,
 }
 
 Run_Options :: struct {
@@ -430,6 +447,7 @@ Fullscreen_Ops :: struct {
 }
 
 Host :: struct {
+	hover: Hover_State,
 	app:           App,
 	window:        ^sdl.Window,
 	ime_window:    ^sdl.Window, // nil under --control-stdin to isolate injected IME tests from native IME
@@ -769,6 +787,26 @@ host_draw :: proc(h: ^Host) {
 		}
 		rect_px := scale_frect(rect, scale_x, scale_y)
 		switch el.kind {
+		case .Frame, .Handle:
+			role: Decoration_Color_Role
+			for tint in h.app.decoration_colors {
+				if tint.id == el.info.id {
+					role = tint.role
+					break
+				}
+			}
+			switch role {
+			case .Default:   sdl.SetRenderDrawColor(r, 200, 207, 219, 255)
+			case .Selection: sdl.SetRenderDrawColor(r, 118, 176, 255, 255)
+			case .Muted:     sdl.SetRenderDrawColor(r, 126, 136, 154, 255)
+			}
+			if el.kind == .Frame {
+				sdl.RenderRect(r, &rect_px)
+			} else {
+				side := min(rect.w, rect.h)
+				square := scale_frect({rect.x + (rect.w-side)/2, rect.y + (rect.h-side)/2, side, side}, scale_x, scale_y)
+				sdl.RenderFillRect(r, &square)
+			}
 		case .Label:
 			if text_edit_is_target(h.app.text_edit, h.app.editable_text_targets, el.info.id) {
 				text_edit_draw(h, el.info.id, el.bounds, el.text, h.text_edit.focused && h.text_edit.active_id == el.info.id, scale_x, scale_y)
@@ -854,7 +892,7 @@ host_save_screenshot :: proc(h: ^Host, path: string) -> bool {
 
 host_render :: proc(h: ^Host, screenshot_path := "") -> bool {
 	host_draw(h)
-	text_edit_update_ime_area(&h.text_edit, h.window, &h.font, h.frame, h.app.text_edit)
+	text_edit_update_ime_area(&h.text_edit, h.window, &h.font, h.frame, h.app.text_edit, h.app.editable_text_targets, h.app.multiline_text_targets)
 	ok := true
 	if len(screenshot_path) > 0 {
 		ok = host_save_screenshot(h, screenshot_path)
@@ -1392,9 +1430,15 @@ poll_control_stdin :: proc(
 				flags := sdl.GetWindowFlags(h.window)
 				focused := (.INPUT_FOCUS in flags) ? 1 : 0
 				fullscreen := (.FULLSCREEN in flags) ? 1 : 0
+				cursor_suffix: string
+				cursor_buf: [48]u8
+				if hover_enabled(h) {
+					shape := h.hover.shape == .Auto ? Pointer_Shape.Default : h.hover.shape
+					cursor_suffix = fmt.bprintf(cursor_buf[:], " cursor=%v", shape)
+				}
 				if pos_ok {
 					fmt.printf(
-						"CONTROL_OK window-info driver=%s pos=%d,%d win=%dx%d output=%dx%d density=%.4f display_scale=%.4f focused=%d fullscreen=%d\n",
+						"CONTROL_OK window-info driver=%s pos=%d,%d win=%dx%d output=%dx%d density=%.4f display_scale=%.4f focused=%d fullscreen=%d%s\n",
 						drv_str,
 						pos_x,
 						pos_y,
@@ -1406,10 +1450,11 @@ poll_control_stdin :: proc(
 						display_scale,
 						focused,
 						fullscreen,
+						cursor_suffix,
 					)
 				} else {
 					fmt.printf(
-						"CONTROL_OK window-info driver=%s pos=unavailable win=%dx%d output=%dx%d density=%.4f display_scale=%.4f focused=%d fullscreen=%d\n",
+						"CONTROL_OK window-info driver=%s pos=unavailable win=%dx%d output=%dx%d density=%.4f display_scale=%.4f focused=%d fullscreen=%d%s\n",
 						drv_str,
 						win_w,
 						win_h,
@@ -1419,6 +1464,7 @@ poll_control_stdin :: proc(
 						display_scale,
 						focused,
 						fullscreen,
+						cursor_suffix,
 					)
 				}
 				_ = os.flush(os.stdout)
@@ -1490,6 +1536,7 @@ host_clear_pressed_on_cancel :: proc(h: ^Host) {
 host_handle_pointer_cancel_event :: proc(h: ^Host, ev: ^sdl.Event) -> (res: Pointer_Result) {
 	res = pointer_handle_event(&h.pointer, h.frame, ev, h.app.on_pointer, h.app.user_data)
 	if res.cancelled {
+		if hover_enabled(h) { h.hover.refresh_cursor = true }
 		host_clear_pressed_on_cancel(h)
 	}
 	return res
@@ -1804,16 +1851,37 @@ host_dispatch_queued_text_event :: proc(h: ^Host, ev: ^sdl.Event, video_driver: 
 
 host_dispatch_mouse_event :: proc(h: ^Host, ev: ^sdl.Event) -> bool {
 	defer host_report_composition(h, host_active_composition(h))
-	menu_consumed, menu_rebuild := menu_handle_mouse_event(h, ev)
+	// Once an editable edge wins the press, its moves and release belong
+	// to that capture even if other chrome appears during the drag.
+	if ev.type == .MOUSE_MOTION && hover_enabled(h) {
+		h.hover.point = {ev.motion.x, ev.motion.y}
+		h.hover.outside = false
+		h.hover.pending = ev.motion.state == {} && !h.pointer.active && !h.text_edit.dragging
+	}
+	edge_drag := h.pointer.active && h.pointer.region != .Interior
+	menu_consumed, menu_rebuild: bool
+	if !edge_drag || (ev.type != .MOUSE_MOTION && ev.type != .MOUSE_BUTTON_UP) {
+		menu_consumed, menu_rebuild = menu_handle_mouse_event(h, ev)
+	}
 	if menu_rebuild {
 		if !host_rebuild_frame(h) {
 			return false
 		}
 	}
 	if menu_consumed {
+		if ev.type != .MOUSE_MOTION && hover_enabled(h) && !h.pointer.active && !h.text_edit.dragging {
+			h.hover.pending = false
+			hover_set_cursor(h, .Default)
+		}
 		return true
 	}
 	#partial switch ev.type {
+	case .WINDOW_MOUSE_LEAVE:
+		if hover_enabled(h) {
+			h.hover.pending = false
+			h.hover.left = true
+			h.hover.outside = true
+		}
 	case .MOUSE_MOTION:
 		if h.text_edit.dragging {
 			if text_edit_drag_move(&h.text_edit, h.ime_window, &h.font, h.frame, h.app.text_edit, ev.motion.x, h.app.editable_text_targets, ev.motion.y, h.app.multiline_text_targets) {
@@ -1838,14 +1906,24 @@ host_dispatch_mouse_event :: proc(h: ^Host, ev: ^sdl.Event) -> bool {
 	case .MOUSE_BUTTON_DOWN:
 		if ev.button.button == sdl.BUTTON_LEFT {
 			id, hit := dagda.hit_test(h.frame, {x = ev.button.x, y = ev.button.y})
-			if h.app.text_edit.enabled {
+			region: Edge_Region
+			zoned := false
+			if hover_enabled(h) {
+				h.hover.point = {ev.button.x, ev.button.y}
+				h.hover.outside = false
+				hover, ok := hover_target(h, h.hover.point)
+				region, zoned = hover.region, ok
+				h.hover.pending = false
+				hover_apply(h, hover)
+			}
+			if h.app.text_edit.enabled && region == .Interior {
 				if hit && text_edit_is_target(h.app.text_edit, h.app.editable_text_targets, id) {
 					_ = focus_clear(&h.focus)
 					started, changed := text_edit_press_id(&h.text_edit, h.ime_window, &h.font, h.frame, h.app.text_edit, id, ev.button.x, h.app.editable_text_targets, host_shift_down(h), ev.button.y, h.app.multiline_text_targets)
 					if changed {
 						h.needs_redraw = true
 					}
-					if !started {
+					if !started || zoned {
 						return true
 					}
 				} else if text_edit_blur(&h.text_edit, h.ime_window) {
@@ -1854,7 +1932,7 @@ host_dispatch_mouse_event :: proc(h: ^Host, ev: ^sdl.Event) -> bool {
 			}
 			h.has_pressed = hit
 			h.pressed_id = hit ? id : 0
-			pres := pointer_handle_event(&h.pointer, h.frame, ev, h.app.on_pointer, h.app.user_data)
+			pres := pointer_handle_event(&h.pointer, h.frame, ev, h.app.on_pointer, h.app.user_data, region)
 			if pres.changed {
 				if !host_rebuild_frame(h) {
 					return false
@@ -1884,6 +1962,11 @@ host_dispatch_mouse_event :: proc(h: ^Host, ev: ^sdl.Event) -> bool {
 
 	case .MOUSE_BUTTON_UP:
 		if ev.button.button == sdl.BUTTON_LEFT {
+			if hover_enabled(h) {
+				h.hover.point = {ev.button.x, ev.button.y}
+				h.hover.refresh_cursor = true
+			}
+			edge_capture := h.pointer.active && h.pointer.region != .Interior
 			if h.text_edit.dragging {
 				if text_edit_drag_move(&h.text_edit, h.ime_window, &h.font, h.frame, h.app.text_edit, ev.button.x, h.app.editable_text_targets, ev.button.y, h.app.multiline_text_targets) {
 					h.needs_redraw = true
@@ -1901,7 +1984,7 @@ host_dispatch_mouse_event :: proc(h: ^Host, ev: ^sdl.Event) -> bool {
 					return false
 				}
 			}
-			if pres.consumed && !pres.suppress_click && pres.has_click_id {
+			if !edge_capture && pres.consumed && !pres.suppress_click && pres.has_click_id {
 				local_action := Action_Dispatch{handler = h.app.handle, user_data = h.app.user_data, origin = .Local}
 				local_handler: dagda.Action_Handler = h.app.handle != nil ? action_dispatch_trampoline : nil
 				if pointer_try_activate(
@@ -2168,6 +2251,7 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 		delete(h.queued_control_cstrs)
 	}
 	defer sdl.DestroyWindow(h.window)
+	defer hover_destroy(&h.hover)
 	defer sdl.DestroyRenderer(h.renderer)
 	// Release cached glyph textures before DestroyRenderer frees the renderer.
 	defer font_destroy_textures(&h.font)
@@ -2257,7 +2341,7 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 						exit_code = 1
 						running = false
 					}
-				case .MOUSE_MOTION, .MOUSE_BUTTON_DOWN, .MOUSE_BUTTON_UP:
+				case .WINDOW_MOUSE_LEAVE, .MOUSE_MOTION, .MOUSE_BUTTON_DOWN, .MOUSE_BUTTON_UP:
 					if !host_dispatch_mouse_event(&h, &ev) {
 						exit_code = 1
 						running = false
@@ -2292,6 +2376,8 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 			}
 			host_clear_control_cstrs(&h)
 		}
+
+		if running { hover_flush(&h) }
 
 		if running && srv.active {
 			prev_host := dispatch_host

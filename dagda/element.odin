@@ -9,6 +9,14 @@ import "core:mem"
 Element_Kind :: enum {
 	Label,
 	Button,
+	Frame,  // stroked selection rectangle
+	Handle, // filled square centered in its bounds
+}
+
+// Frame and Handle are visual overlays. They are inspectable by ID and role,
+// and pointer hit-testing passes through them to the element they decorate.
+is_decoration :: proc(kind: Element_Kind) -> bool {
+	return kind == .Frame || kind == .Handle
 }
 
 // Actions an element can offer. Only Activate exists in this slice.
@@ -86,7 +94,7 @@ Frame :: struct {
 
 actions_for :: proc(kind: Element_Kind) -> Action_Set {
 	switch kind {
-	case .Label:
+	case .Label, .Frame, .Handle:
 		return {}
 	case .Button:
 		return {.Activate}
@@ -214,7 +222,7 @@ hit_test :: proc(frame: Frame, p: Point) -> (Object_Id, bool) {
 	}
 	for i := len(frame.elements) - 1; i >= 0; i -= 1 {
 		el := frame.elements[i]
-		if !el.window_overlay && contains(el.bounds, p) {
+		if !el.window_overlay && !is_decoration(el.kind) && contains(el.bounds, p) {
 			return el.info.id, true
 		}
 	}

@@ -62,6 +62,10 @@ kind_name :: proc(kind: dagda.Element_Kind) -> string {
 		return "label"
 	case .Button:
 		return "button"
+	case .Frame:
+		return "frame"
+	case .Handle:
+		return "handle"
 	}
 	return "unknown"
 }
