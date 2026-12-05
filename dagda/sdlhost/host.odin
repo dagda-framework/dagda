@@ -128,7 +128,8 @@ Composition_Remap_Decision :: struct {
 Composition_Remap_Handler :: #type proc(user_data: rawptr, field_id: dagda.Object_Id, old_text: string, new_text: string, anchor: int, caret: int, source_version: u64, destination_version: u64, versioned: bool) -> Composition_Remap_Decision
 
 // Navigation keys available to an application after host input handling.
-Key :: enum { Left, Right, Escape }
+// Existing values keep their ordinals; new keys are appended.
+Key :: enum { Left, Right, Escape, Space, PageUp, PageDown, Home, End }
 Key_Mod :: enum { Shift, Ctrl, Alt, GUI }
 Key_Mods :: bit_set[Key_Mod]
 
@@ -294,9 +295,13 @@ App :: struct {
 	// its platform shortcut at the trailing edge of its open menu row (without
 	// altering item.text or driver-visible identity).
 	menu_shortcuts: []Menu_Shortcut,
-	// Called on the host thread for an unconsumed navigation key-down, after
-	// pointer, menu, text/IME, traversal, history shortcuts and button handling. Mods and
-	// repeat describe this event. Return true to rebuild once for this event.
+	// Called on the host thread for an unconsumed navigation key-down
+	// (Left, Right, Escape, Space, PageUp, PageDown, Home, End), after
+	// pointer, menu, text/IME, traversal, history shortcuts and button
+	// handling. In particular a focused button's Space-down (arming) and
+	// a focused editable field's Space, Home, and End never reach this
+	// callback. Mods and repeat describe this event. Return true to
+	// rebuild once for this event.
 	on_key: proc(user_data: rawptr, key: Key, mods: Key_Mods, repeat: bool) -> bool,
 	// Redo on the host thread outside a focused editable field. Primary+Shift+Z
 	// on all hosts, also Ctrl+Y on Windows. Return true to request a rebuild.
@@ -1005,6 +1010,10 @@ push_sdl_key :: proc(window: ^sdl.Window, name: string) -> bool {
 	case "shift+down":
 		key = sdl.K_DOWN
 		mod = sdl.KMOD_LSHIFT
+	case "pageup":
+		key = sdl.K_PAGEUP
+	case "pagedown":
+		key = sdl.K_PAGEDOWN
 	case "home":
 		key = sdl.K_HOME
 	case "end":
@@ -1672,12 +1681,26 @@ host_dispatch_key_event :: proc(h: ^Host, ev: ^sdl.Event) -> (needs_rebuild: boo
 		needs_rebuild = true
 		return
 	}
+	// A focused button arms on Space-down and activates on
+	// Space-up, and a focused editable field owns Space as
+	// text input: neither may also reach the app as a
+	// navigation key. (Home/End in a focused field were
+	// already consumed by the text stage above, and menus
+	// and IME composition consumed their keys earlier.)
+	if ev.type == .KEY_DOWN && ev.key.key == sdl.K_SPACE && (h.focus.has_space_pending || h.text_edit.focused) {
+		return
+	}
 	if h.app.on_key != nil && ev.type == .KEY_DOWN {
 		key: Key
 		switch ev.key.key {
-		case sdl.K_LEFT:   key = .Left
-		case sdl.K_RIGHT:  key = .Right
-		case sdl.K_ESCAPE: key = .Escape
+		case sdl.K_LEFT:    key = .Left
+		case sdl.K_RIGHT:   key = .Right
+		case sdl.K_ESCAPE:  key = .Escape
+		case sdl.K_SPACE:   key = .Space
+		case sdl.K_PAGEUP:  key = .PageUp
+		case sdl.K_PAGEDOWN: key = .PageDown
+		case sdl.K_HOME:    key = .Home
+		case sdl.K_END:     key = .End
 		case: return
 		}
 		mods: Key_Mods
