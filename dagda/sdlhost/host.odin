@@ -566,6 +566,11 @@ App :: struct {
 	// current_action_origin() reports .Local or .Driver. The host rebuilds
 	// after every local event.
 	on_color: proc(user_data: rawptr, ev: Color_Event) -> Color_Result,
+	// Optional borrowed table of semantic accessibility overrides for elements
+	// in the resolved frame (see Accessibility_Node in a11y.odin). Refresh
+	// entries in the host-thread builder. Elements omitted from this table keep
+	// their default semantic role, accessible name, and host-derived states.
+	accessibility_nodes: []Accessibility_Node,
 }
 
 Run_Options :: struct {
@@ -714,6 +719,8 @@ Host :: struct {
 	styled_text_spans:    [dynamic]dagda.Text_Style_Span,
 	styled_text_aligns:   [dynamic]dagda.Text_Paragraph_Align,
 	image_cache: [dynamic]Cached_Image,
+	frame_gen:   u64,
+	a11y:        A11y_State,
 }
 
 @(private="package")
@@ -946,6 +953,8 @@ host_rebuild_frame :: proc(h: ^Host) -> bool {
 		return false
 	}
 	host_sync_driver_frame(h)
+	h.frame_gen += 1
+	a11y_sync(h)
 	host_report_composition(h, host_active_composition(h))
 	h.needs_redraw = true
 	// A picker this rebuild closed owes the app one .Cancel; deliver it now
@@ -2863,6 +2872,9 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 	}
 	defer driver.server_stop(&srv)
 
+	a11y_init(&h)
+	defer a11y_destroy(&h)
+
 	// Publish readiness only once every fallible startup step
 	// has succeeded; a failed start leaves no live handle.
 	rebuild_handle, registered := rebuild_register()
@@ -2884,7 +2896,7 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 
 	running := true
 	exit_code := 0
-	wait_ms: c.int = (srv.active || opts.control_stdin) ? 16 : 100
+	wait_ms: c.int = (srv.active || opts.control_stdin || h.a11y.active) ? 16 : 100
 	video_driver := string(sdl.GetCurrentVideoDriver())
 
 	for running && !signal_is_stopped() {
@@ -2980,6 +2992,8 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 						ev = next
 						continue
 					}
+				case .WINDOW_FOCUS_GAINED:
+					// Observed by a11y_sync on the host loop to track real window focus.
 				case .KEY_DOWN, .KEY_UP, .WINDOW_FOCUS_LOST:
 					needs_rebuild, has_pending_edit, pending_edit := host_dispatch_key_event(&h, &ev)
 					if needs_rebuild {
@@ -3040,6 +3054,14 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 		if running && !host_sync_text_selection(&h) {
 			exit_code = 1
 			running = false
+		}
+		if running && h.a11y.active {
+			a11y_sync(&h)
+			a11y_poll(&h)
+			if h.a11y.rebuild_failed {
+				exit_code = 1
+				running = false
+			}
 		}
 
 		if h.text_edit.focused && caret_blink_tick(&h.caret_blink, sdl.GetTicks()) {

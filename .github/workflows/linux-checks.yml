@@ -16,7 +16,7 @@ jobs:
       - name: Install SDL3, FreeType, a font, and the WebAssembly linker
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libsdl3-dev libfreetype-dev fonts-liberation fonts-nanum lld
+          sudo apt-get install -y --no-install-recommends libsdl3-dev libfreetype-dev fonts-liberation fonts-nanum lld at-spi2-core dbus-x11 python3-gi gir1.2-atspi-2.0
 
       - name: Install the pinned Odin compiler
         run: bash scripts/setup-odin.sh
@@ -61,6 +61,9 @@ jobs:
           ./scripts/odin.sh test examples/bullet-text -collection:dagda=. -define:ODIN_TEST_NAMES=main.test_multiline_field_caret_pixels
             ./scripts/odin.sh test examples/title-window -collection:dagda=. -define:ODIN_TEST_NAMES=main.test_title_field_caret_pixels
           done
+
+      - name: Run the Linux AT-SPI2 accessibility acceptance test
+        run: python3 examples/accessibility/tests/acceptance_test.py
 
       - name: Run the POSIX signal lifecycle regression
         env:
@@ -362,6 +365,9 @@ jobs:
           SDL_VIDEODRIVER: dummy
           SDL_AUDIODRIVER: dummy
         run: ./scripts/odin.sh test dagda/sdlhost -collection:dagda=.
+
+      - name: Run the Linux AT-SPI2 accessibility acceptance test
+        run: python3 examples/accessibility/tests/acceptance_test.py
 
       - name: Run the POSIX signal lifecycle regression
         env:
