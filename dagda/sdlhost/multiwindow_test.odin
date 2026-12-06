@@ -1045,3 +1045,63 @@ test_multi_per_window_appearance_init_op_and_broadcast :: proc(t: ^testing.T) {
 	multi_dispatch_sdl_event(&sess, &theme_ev)
 	testing.expect(t, sess.running)
 }
+
+@(test)
+test_multi_periodic_appearance_self_close :: proc(t: ^testing.T) {
+	sync.mutex_guard(&sdl_test_mu)
+	if !testing.expect(t, sdl.Init({.VIDEO})) {
+		return
+	}
+	defer sdl.Quit()
+
+	Self_Close_Ap :: struct {
+		builds:   int,
+		changes:  int,
+		close_ok: bool,
+		elems:    [1]dagda.Canvas_Element,
+	}
+	build_fn :: proc(ud: rawptr) -> dagda.Canvas {
+		d := (^Self_Close_Ap)(ud)
+		d.builds += 1
+		d.elems = {{info = {id = 1, role = "status"}, kind = .Label, text = "Ready", bounds = {0, 0, 50, 20}}}
+		return {size = {240, 120}, elements = d.elems[:]}
+	}
+	on_ap_fn :: proc(ud: rawptr, ap: dagda.System_Appearance) {
+		_ = ap
+		d := (^Self_Close_Ap)(ud)
+		d.changes += 1
+		d.close_ok = close_window(current_window_session(), current_window_id(), true)
+	}
+
+	sess := Window_Session{running = true, next_id = 1}
+	sess.app.last_window_policy = .Keep_Running
+	prev := active_window_session
+	active_window_session = &sess
+	defer {
+		for i := len(sess.windows) - 1; i >= 0; i -= 1 {
+			multi_window_destroy(sess.windows[i])
+		}
+		delete(sess.windows)
+		active_window_session = prev
+	}
+
+	d: Self_Close_Ap
+	_, _, ok := open_window(&sess, {title = "A", width = 240, height = 120, user_data = &d, canvas = build_fn, on_appearance = on_ap_fn})
+	if !testing.expect(t, ok) {
+		return
+	}
+
+	h := &sess.windows[0].host
+	sess.video_driver = "x11"
+	h.appearance.headless = false
+	h.appearance.override_mask += {.Scheme}
+	h.appearance.override_val.color_scheme = .Light
+	h.appearance.current.color_scheme = .Dark
+
+	builds_before := d.builds
+	multi_tick_windows(&sess, h.appearance.last_poll_ms + 2000, 0)
+	testing.expect(t, d.close_ok)
+	testing.expect_value(t, d.changes, 1)
+	testing.expect_value(t, len(sess.windows), 0)
+	testing.expect_value(t, d.builds, builds_before)
+}

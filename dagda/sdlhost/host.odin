@@ -3508,22 +3508,26 @@ host_dispatch_window_event_body :: proc(
 	case .TEXT_EDITING, .TEXT_INPUT:
 		return host_dispatch_queued_text_event(h, ev, video_driver, next_ev)
 	case .SYSTEM_THEME_CHANGED:
-		if appearance_refresh(h) {
+		if appearance_refresh(h) && !h.closing {
 			if !host_rebuild_frame(h) {
 				return false, false
 			}
-			h.needs_redraw = true
+			if !h.closing {
+				h.needs_redraw = true
+			}
 		}
 		return true, false
 	case .WINDOW_FOCUS_GAINED:
 		// Observed by a11y_sync on the host loop to track real window focus.
 		// Also refresh system appearance in case accessibility/motion settings
 		// changed while unfocused.
-		if appearance_refresh(h) {
+		if appearance_refresh(h) && !h.closing {
 			if !host_rebuild_frame(h) {
 				return false, false
 			}
-			h.needs_redraw = true
+			if !h.closing {
+				h.needs_redraw = true
+			}
 		}
 		return true, false
 	case .KEY_DOWN, .KEY_UP, .WINDOW_FOCUS_LOST:

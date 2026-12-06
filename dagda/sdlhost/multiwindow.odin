@@ -797,11 +797,13 @@ multi_tick_windows :: proc(session: ^Window_Session, ticks: u64, anim_dt_ms: f32
 			h.needs_redraw = true
 		}
 		if session.running && !slot.closing && appearance_poll_periodic(h, ticks, session.video_driver) {
-			if !host_rebuild_frame(h) {
-				session.exit_code = 1
-				session.running = false
-			} else {
-				h.needs_redraw = true
+			if session.running && !slot.closing {
+				if !host_rebuild_frame(h) {
+					session.exit_code = 1
+					session.running = false
+				} else if !slot.closing {
+					h.needs_redraw = true
+				}
 			}
 		}
 		if session.running && !slot.closing && anim_dt_ms > 0 {
