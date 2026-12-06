@@ -712,6 +712,18 @@ App :: struct {
 	// Optional reduced-motion override for transitions (.Auto follows
 	// Run_Options.reduced_motion, DAGDA_REDUCED_MOTION, and system appearance).
 	reduced_motion: Reduced_Motion_Override,
+	// Optional borrowed pointer to window colours (see dagda.Palette): the
+	// background, canvas sheet and letterbox, read-only labels, buttons, the
+	// focus ring and editable fields. nil, or nil fields, keep the built-in
+	// dark colours. Rewrite it on the host thread and request a rebuild to
+	// switch themes; the next frame paints with the new values.
+	palette: ^dagda.Palette,
+	// Optional borrowed table of per-button looks (see dagda.Button_Style):
+	// fill, hover and pressed fills, border, text colour, corner radius, font
+	// size and text alignment. Same borrowing and host-thread refresh rules as
+	// label_styles; entries with no explicit field are ignored, and the first
+	// entry wins for a repeated ID.
+	button_styles: []dagda.Button_Style_Entry,
 }
 
 Run_Options :: struct {
@@ -916,6 +928,7 @@ Host :: struct {
 	focus_restore_scope: bool,
 	label_styles:         [dynamic]dagda.Label_Style_Entry, // backs frame.label_styles
 	toggle_buttons:       [dynamic]dagda.Toggle_Button,     // backs frame.toggle_buttons
+	button_styles:        [dynamic]dagda.Button_Style_Entry, // backs frame.button_styles
 	tooltips:             [dynamic]dagda.Tooltip_Entry,     // backs frame.tooltips
 	tooltip:              Tooltip_State,
 	popup:                Control_Popup,                    // open dropdown list
@@ -1119,6 +1132,7 @@ host_rebuild_frame :: proc(h: ^Host) -> bool {
 		return false
 	}
 	host_resolve_label_styles(h)
+	host_resolve_button_styles(h)
 	if !host_resolve_toggle_buttons(h) {
 		h.has_focus_restore = false
 		return false
@@ -1271,6 +1285,89 @@ label_draw_multiline :: proc(h: ^Host, bounds: dagda.Rect, text: string, scale_x
 	label_draw(h, bounds, text, {box = .None}, scale_x, scale_y)
 }
 
+// The built-in colours: what every Dagda app painted before App.palette.
+// Field colours stay unset so fields keep deriving their accents from their
+// text and background (see editing_field_palette).
+LEGACY_PALETTE :: dagda.Palette{
+	background     = dagda.Color{22, 25, 32, 255},
+	letterbox      = dagda.Color{14, 16, 22, 255},
+	sheet          = dagda.Color{26, 31, 42, 255},
+	label_text     = dagda.Color{240, 244, 250, 255},
+	label_fill     = dagda.Color{31, 36, 47, 255},
+	label_border   = dagda.Color{56, 65, 84, 255},
+	button_fill    = dagda.Color{52, 108, 194, 255},
+	button_hover   = dagda.Color{64, 124, 214, 255},
+	button_pressed = dagda.Color{46, 98, 178, 255},
+	button_border  = dagda.Color{118, 176, 255, 255},
+	button_text    = dagda.Color{248, 250, 255, 255},
+	focus_ring     = dagda.Color{255, 206, 84, 255},
+}
+
+// host_base_palette is what the window paints with where App.palette says
+// nothing. It is the one place a lower layer plugs in: the system
+// appearance (#170) supplies its scheme's colours here, so the order is
+// explicit App.palette, then the system appearance, then LEGACY_PALETTE.
+@(private = "package")
+host_base_palette :: proc(h: ^Host) -> dagda.Palette {
+	base := LEGACY_PALETTE
+	if h == nil {
+		return base
+	}
+	// appearance_palette is LEGACY_PALETTE's colours when the scheme is dark
+	// or unknown, so dark and headless captures stay byte-identical.
+	ap := appearance_palette(h)
+	col :: proc(c: sdl.Color) -> Maybe(dagda.Color) {
+		return dagda.Color{c.r, c.g, c.b, c.a}
+	}
+	base.letterbox = col(ap.letterbox)
+	base.sheet = col(ap.canvas_bg)
+	base.background = col(ap.window_bg)
+	base.label_fill = col(ap.label_bg)
+	base.label_border = col(ap.label_border)
+	base.label_text = col(ap.label_text)
+	return base
+}
+
+// palette_over lays every colour top sets over base.
+palette_over :: proc(top, base: dagda.Palette) -> dagda.Palette {
+	out := base
+	pick :: proc(dst: ^Maybe(dagda.Color), src: Maybe(dagda.Color)) {
+		if src != nil {
+			dst^ = src
+		}
+	}
+	pick(&out.background, top.background)
+	pick(&out.letterbox, top.letterbox)
+	pick(&out.sheet, top.sheet)
+	pick(&out.label_text, top.label_text)
+	pick(&out.label_fill, top.label_fill)
+	pick(&out.label_border, top.label_border)
+	pick(&out.button_fill, top.button_fill)
+	pick(&out.button_hover, top.button_hover)
+	pick(&out.button_pressed, top.button_pressed)
+	pick(&out.button_border, top.button_border)
+	pick(&out.button_text, top.button_text)
+	pick(&out.focus_ring, top.focus_ring)
+	pick(&out.field_text, top.field_text)
+	pick(&out.field_background, top.field_background)
+	pick(&out.field_caret, top.field_caret)
+	pick(&out.field_selection, top.field_selection)
+	pick(&out.field_focus_border, top.field_focus_border)
+	return out
+}
+
+// host_palette is the palette every host paint path reads: App.palette's
+// colours over host_base_palette. Read it at paint time, so a palette the
+// app rewrites, or a system appearance change, shows on the next frame.
+@(private = "package")
+host_palette :: proc(h: ^Host) -> dagda.Palette {
+	base := host_base_palette(h)
+	if h == nil || h.app.palette == nil {
+		return base
+	}
+	return palette_over(h.app.palette^, base)
+}
+
 host_draw :: proc(h: ^Host) {
 	r := h.renderer
 	scale_x, scale_y := host_render_scale(h)
@@ -1278,12 +1375,12 @@ host_draw :: proc(h: ^Host) {
 	// physical output pixels so SDL_SetRenderClipRect / SDL_GetRenderClipRect
 	// preserve exact physical pixel edges (including odd rows/columns at 2x).
 	_ = sdl.SetRenderScale(r, 1, 1)
-	pal := appearance_palette(h)
 	canvas_clip_px: sdl.Rect
 	zoom_clip_px: sdl.Rect
 	if h.frame.has_canvas {
-		// Distinct letterbox background outside the fitted canvas.
-		sdl.SetRenderDrawColor(r, pal.letterbox.r, pal.letterbox.g, pal.letterbox.b, pal.letterbox.a)
+		// Distinct dark letterbox background outside the fitted canvas.
+		lb := host_palette(h).letterbox.? or_else dagda.Color{14, 16, 22, 255}
+		sdl.SetRenderDrawColor(r, lb.r, lb.g, lb.b, lb.a)
 		sdl.RenderClear(r)
 
 		t := h.frame.transform
@@ -1315,11 +1412,13 @@ host_draw :: proc(h: ^Host) {
 				w = f32(canvas_clip_px.w),
 				h = f32(canvas_clip_px.h),
 			}
-			sdl.SetRenderDrawColor(r, pal.canvas_bg.r, pal.canvas_bg.g, pal.canvas_bg.b, pal.canvas_bg.a)
+			sc := host_palette(h).sheet.? or_else dagda.Color{26, 31, 42, 255}
+			sdl.SetRenderDrawColor(r, sc.r, sc.g, sc.b, sc.a)
 			sdl.RenderFillRect(r, &sheet)
 		}
 	} else {
-		sdl.SetRenderDrawColor(r, pal.window_bg.r, pal.window_bg.g, pal.window_bg.b, pal.window_bg.a)
+		bg := host_palette(h).background.? or_else dagda.Color{22, 25, 32, 255}
+		sdl.SetRenderDrawColor(r, bg.r, bg.g, bg.b, bg.a)
 		sdl.RenderClear(r)
 	}
 
@@ -1421,7 +1520,7 @@ host_draw :: proc(h: ^Host) {
 
 		// Visible focus ring around the keyboard-focused element.
 		if h.focus.has_focus && h.focus.focused_id == el.info.id {
-			ring_col := transition_scale_sdl_alpha({255, 206, 84, 255}, el_opacity)
+			ring_col := transition_scale_sdl_alpha(to_sdl_color(host_palette(h).focus_ring.? or_else dagda.Color{255, 206, 84, 255}), el_opacity)
 			old_ring_blend: sdl.BlendMode
 			if el_opacity < 1 {
 				sdl.GetRenderDrawBlendMode(r, &old_ring_blend)
@@ -3438,6 +3537,7 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 	defer dagda.frame_destroy(&h.frame)
 	defer keymap_state_destroy(&h.keymap)
 	defer delete(h.label_styles)
+	defer delete(h.button_styles)
 	defer delete(h.toggle_buttons)
 	defer delete(h.tooltips)
 	defer delete(h.focus_scopes)

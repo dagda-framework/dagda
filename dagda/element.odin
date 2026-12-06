@@ -158,6 +158,9 @@ Frame :: struct {
 	// resolve and resolve_canvas leave it empty, a host fills it with storage
 	// it keeps alive as long as the frame, and frame_destroy does not free it.
 	scroll_containers: []Resolved_Scroll_Container,
+	// Resolved per-button styles (see button_style_of). Borrowed, not owned,
+	// like label_styles.
+	button_styles: []Button_Style_Entry,
 }
 
 actions_for :: proc(kind: Element_Kind) -> Action_Set {

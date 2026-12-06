@@ -188,8 +188,7 @@ label_color_target_of :: proc(h: ^Host, id: dagda.Object_Id) -> dagda.Color {
 	if c, ok := style.color.?; ok {
 		return c
 	}
-	pal_text := appearance_palette(h).label_text
-	return {pal_text.r, pal_text.g, pal_text.b, pal_text.a}
+	return host_palette(h).label_text.? or_else dagda.Color{240, 244, 250, 255}
 }
 
 @(private = "file")
@@ -722,8 +721,7 @@ transition_label_style_of :: proc(h: ^Host, id: dagda.Object_Id, style: dagda.La
 		}
 	}
 	if opacity < 1 {
-		pal_text := appearance_palette(h).label_text
-		base := out.color.? or_else dagda.Color{pal_text.r, pal_text.g, pal_text.b, pal_text.a}
+		base := out.color.? or_else (host_palette(h).label_text.? or_else dagda.Color{240, 244, 250, 255})
 		out.color = transition_scale_color_alpha(base, opacity)
 	}
 	return out

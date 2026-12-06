@@ -1,0 +1,908 @@
+package controls
+
+import "core:fmt"
+import "core:math"
+import "dagda:dagda"
+import "dagda:dagda/sdlhost"
+import sdl "vendor:sdl3"
+
+// --- events ---------------------------------------------------------------
+
+// Event says what an activation, key or pointer gesture meant to a control.
+// The app owns all control state (which tab, which row, the value): it reads
+// the event and updates its model, and the next build draws the result.
+Event_Kind :: enum u8 {
+	None,
+	Pressed,       // a button, toolbar item or dialog button
+	Toggled,       // checkbox or switch: checked is the new state
+	Tab_Selected,  // index of the tab
+	Row_Selected,  // item is the row's ID, index its position
+	Row_Expanded,  // outline disclosure: item is the row, checked the new expanded state
+	Value_Changed, // slider value or split ratio in value
+	Dismissed,     // a dialog's cancel: Escape, or its cancel button
+}
+
+Event :: struct {
+	kind:    Event_Kind,
+	control: dagda.Object_Id, // the control the event belongs to (toolbar, list, tabs, dialog...)
+	item:    dagda.Object_Id, // the element acted on
+	index:   int,
+	value:   f32,
+	checked: bool,
+}
+
+@(private = "package")
+Hit_Kind :: enum u8 {
+	Button,
+	Toggle,
+	Tab,
+	Row,
+	Disclosure,
+	Slider,
+	Divider,
+	Dialog_Button,
+}
+
+// Hit records, per build, what each interactive element means.
+@(private = "package")
+Hit :: struct {
+	id:      dagda.Object_Id,
+	kind:    Hit_Kind,
+	control: dagda.Object_Id,
+	index:   int,
+	checked: bool,
+	cancel:  bool,       // dialog button that dismisses
+	rect:    dagda.Rect, // slider track or split area, canvas units
+	value, lo, hi, step: f32,
+	vertical: bool,      // split axis
+	owner:   dagda.Object_Id, // the row a disclosure belongs to
+}
+
+@(private = "package")
+find_hit :: proc(ui: ^Ui, id: dagda.Object_Id) -> (Hit, bool) {
+	for h in ui.hits[:ui.n_hits] {
+		if h.id == id {
+			return h, true
+		}
+	}
+	return {}, false
+}
+
+// activate translates App.handle's .Activate (a click, Space/Enter or a
+// driver invoke) on a control element into an Event. ok is false for IDs the
+// Ui did not build, so the app can handle its own elements first or after.
+activate :: proc(ui: ^Ui, id: dagda.Object_Id) -> (ev: Event, ok: bool) {
+	h := find_hit(ui, id) or_return
+	ev = {control = h.control, item = h.id, index = h.index}
+	switch h.kind {
+	case .Button:
+		ev.kind = .Pressed
+	case .Dialog_Button:
+		ev.kind = h.cancel ? .Dismissed : .Pressed
+	case .Toggle:
+		ev.kind, ev.checked = .Toggled, !h.checked
+	case .Tab:
+		ev.kind = .Tab_Selected
+	case .Row:
+		ev.kind = .Row_Selected
+	case .Disclosure:
+		ev.kind, ev.checked, ev.item = .Row_Expanded, !h.checked, h.owner
+	case .Slider, .Divider:
+		// Activation alone does not change a value; keys and drags do.
+		return {}, false
+	}
+	return ev, true
+}
+
+// key translates an unconsumed key (App.on_key) for the focused control:
+// arrows, Home/End and PageUp/PageDown step a focused slider or split
+// divider, Escape dismisses the open dialog, Right and Left open and close
+// a focused outline row. Left/Right on a tab and Up/Down on a row select the
+// neighbour only when the app passes no focus scopes; with them the host
+// moves focus and focus_changed selects. focused is the keyboard
+// focus (sdlhost.current_focused_button() inside on_key).
+key :: proc(ui: ^Ui, k: sdlhost.Key, mods: sdlhost.Key_Mods, focused: sdlhost.Focused_Button) -> (ev: Event, ok: bool) {
+	if k == .Escape {
+		for i := ui.n_hits - 1; i >= 0; i -= 1 {
+			h := ui.hits[i]
+			if h.kind == .Dialog_Button && h.cancel {
+				return {kind = .Dismissed, control = h.control, item = h.id}, true
+			}
+		}
+		return {}, false
+	}
+	if !focused.focused {
+		return {}, false
+	}
+	h := find_hit(ui, focused.id) or_return
+	switch h.kind {
+	case .Slider, .Divider:
+		span := h.hi - h.lo
+		step := h.step > 0 ? h.step : span / 100
+		big := max(step, span / 10)
+		v := h.value
+		up, down: bool
+		#partial switch k {
+		case .Right: up = h.kind == .Slider || !h.vertical
+		case .Left:  down = h.kind == .Slider || !h.vertical
+		case .Up:    up = h.kind == .Slider; down = h.kind == .Divider && h.vertical
+		case .Down:  down = h.kind == .Slider; up = h.kind == .Divider && h.vertical
+		case .PageUp:   v += big
+		case .PageDown: v -= big
+		case .Home:      v = h.lo
+		case .End:       v = h.hi
+		case:
+			return {}, false
+		}
+		if up { v += step }
+		if down { v -= step }
+		v = snap(v, h.lo, h.hi, h.step)
+		if v == h.value {
+			return {}, false
+		}
+		return {kind = .Value_Changed, control = h.control, item = h.id, value = v}, true
+	case .Tab, .Row:
+		if h.kind == .Row && (k == .Left || k == .Right) {
+			// Off the list's axis, so these reach on_key even with focus
+			// scopes: Right opens a closed outline row, Left closes an open one.
+			for d in ui.hits[:ui.n_hits] {
+				if d.kind == .Disclosure && d.owner == h.id && d.checked == (k == .Left) {
+					return {kind = .Row_Expanded, control = d.control, item = h.id, index = h.index, checked = k == .Right}, true
+				}
+			}
+			return {}, false
+		}
+		lo_i, hi_i := max(int), min(int)
+		for c in ui.hits[:ui.n_hits] {
+			if c.kind == h.kind && c.control == h.control {
+				lo_i, hi_i = min(lo_i, c.index), max(hi_i, c.index)
+			}
+		}
+		want := h.index
+		#partial switch k {
+		case .Left:  if h.kind == .Tab { want -= 1 }
+		case .Right: if h.kind == .Tab { want += 1 }
+		case .Up:    if h.kind == .Row { want -= 1 }
+		case .Down:  if h.kind == .Row { want += 1 }
+		case .Home:  want = lo_i
+		case .End:   want = hi_i
+		}
+		if want == h.index || want < lo_i || want > hi_i {
+			return {}, false
+		}
+		for c in ui.hits[:ui.n_hits] {
+			if c.kind == h.kind && c.control == h.control && c.index == want {
+				return {kind = h.kind == .Tab ? .Tab_Selected : .Row_Selected, control = c.control, item = c.id, index = c.index}, true
+			}
+		}
+		return {}, false
+	case .Button, .Toggle, .Disclosure, .Dialog_Button:
+	}
+	return {}, false
+}
+
+// focus_changed translates App.on_focus_change. With focus scopes the host
+// moves focus along a tab strip or list on its arrow keys, so selection
+// follows those moves: focus moving to a tab or row that is not selected
+// reports .Tab_Selected or .Row_Selected, as activating it would. Entering
+// the strip or list (Tab, Shift+Tab, a press) selects nothing: the host
+// enters at the member focused last, which need not be the selection if it
+// changed another way. Return the event's handling result from
+// on_focus_change, to rebuild.
+focus_changed :: proc(ui: ^Ui, change: sdlhost.Focus_Change) -> (ev: Event, ok: bool) {
+	if !change.entered {
+		return {}, false
+	}
+	if change.is_scope {
+		// Scope entries come before the member's, outermost first.
+		ui.entering = change.id
+		return {}, false
+	}
+	entering := ui.entering
+	ui.entering = 0
+	h := find_hit(ui, change.id) or_return
+	if (h.kind != .Tab && h.kind != .Row) || h.checked || entering == part_id(h.control, 1) {
+		return {}, false
+	}
+	return {kind = h.kind == .Tab ? .Tab_Selected : .Row_Selected, control = h.control, item = h.id, index = h.index}, true
+}
+
+// pointer translates App.on_pointer presses and drags on a slider or split
+// divider into a value. Other targets return ok = false.
+pointer :: proc(ui: ^Ui, ev: sdlhost.Pointer_Event) -> (out: Event, ok: bool) {
+	if !ev.has_target || (ev.phase != .Press && ev.phase != .Move) {
+		return {}, false
+	}
+	h := find_hit(ui, ev.target_id) or_return
+	if h.kind != .Slider && h.kind != .Divider {
+		return {}, false
+	}
+	r := h.rect
+	v: f32
+	if h.kind == .Divider && h.vertical {
+		v = r.height > 0 ? (ev.point.y - r.y) / r.height : 0
+	} else {
+		v = r.width > 0 ? (ev.point.x - r.x) / r.width : 0
+	}
+	if h.kind == .Slider {
+		v = h.lo + v * (h.hi - h.lo)
+	}
+	// A split ratio is the pointer's position itself, held in range.
+	v = snap(v, h.lo, h.hi, h.step)
+	if v == h.value {
+		return {}, false
+	}
+	return {kind = .Value_Changed, control = h.control, item = h.id, value = v}, true
+}
+
+@(private = "package")
+snap :: proc(v, lo, hi, step: f32) -> f32 {
+	x := clamp(v, min(lo, hi), max(lo, hi))
+	if step > 0 {
+		x = lo + math.round((x - lo) / step) * step
+		x = clamp(x, min(lo, hi), max(lo, hi))
+	}
+	return x
+}
+
+// --- focus scopes (#179) ----------------------------------------------------
+
+// Each control that is one group for the keyboard declares a #179 focus
+// scope (dagda.Focus_Scope), which attach hands to App.focus_scopes:
+//
+//   - a toolbar, a tab strip and a list are Toolbar scopes: one Tab stop, the
+//     arrows on their axis (and Home/End) move focus between members, and
+//     Tab back in returns to the member last focused, else the initial one
+//     (the first item, the selected tab or row);
+//   - a dialog is a Modal scope: focus moves to its default button when it
+//     opens, Tab stays inside, presses outside are inert, and focus returns
+//     to the opener when it closes. A scope or focusable control built
+//     between dialog_begin and dialog_end is a member, so a toolbar in a
+//     dialog is a nested Toolbar inside the trap.
+Scope :: dagda.Focus_Scope
+Scope_Kind :: dagda.Focus_Scope_Kind
+Scope_Axis :: dagda.Focus_Axis
+
+// Scope_Ref names a scope opened in this build; the zero value names none.
+// A ref to a scope whose control was dropped matches nothing.
+Scope_Ref :: struct {
+	index, gen: int,
+}
+
+@(private = "package")
+Scope_Entry :: struct {
+	scope:   int,
+	id:      dagda.Object_Id,
+	initial: bool,
+}
+
+// scopes returns the focus scopes declared by the build (the live part of
+// App.focus_scopes): members in declaration order, and a scope opened inside
+// a dialog listed as a member (a child scope) of the dialog's modal scope.
+scopes :: proc(ui: ^Ui) -> []Scope {
+	finish_scopes(ui)
+	return ui.scopes[:ui.n_scopes]
+}
+
+// finish_scopes groups the membership log by scope, keeping declaration
+// order within each scope. initial is the last member declared initial.
+@(private = "package")
+finish_scopes :: proc(ui: ^Ui) {
+	n := 0
+	for si in 0 ..< ui.n_scopes {
+		sc := &ui.scopes[si]
+		start := n
+		sc.has_initial, sc.initial = false, 0
+		for e in ui.scope_log[:ui.n_scope_log] {
+			if e.scope != si {
+				continue
+			}
+			ui.scope_members[n] = e.id
+			n += 1
+			if e.initial {
+				sc.initial, sc.has_initial = e.id, true
+			}
+		}
+		sc.members = ui.scope_members[start:n]
+	}
+}
+
+@(private = "package")
+scope_valid :: proc(ui: ^Ui, ref: Scope_Ref) -> bool {
+	return ref.gen != 0 && ref.index < ui.n_scopes && ui.scope_gens[ref.index] == ref.gen
+}
+
+// scope_open declares a scope. Opened while a dialog is open, the new scope
+// becomes a member of the dialog's scope.
+@(private = "package")
+scope_open :: proc(ui: ^Ui, id: dagda.Object_Id, role: string, kind: Scope_Kind, axis := Scope_Axis.Horizontal) -> Scope_Ref {
+	if ui.n_scopes >= len(ui.scopes) {
+		full(ui)
+		return {}
+	}
+	enclosing, has_enclosing := innermost_open(ui)
+	ui.scope_gen += 1
+	ui.scopes[ui.n_scopes] = {id = id, role = role, kind = kind, axis = axis}
+	ui.scope_gens[ui.n_scopes] = ui.scope_gen
+	ref := Scope_Ref{ui.n_scopes, ui.scope_gen}
+	ui.n_scopes += 1
+	if has_enclosing {
+		scope_log(ui, enclosing.index, id, false)
+	}
+	return ref
+}
+
+@(private = "package")
+innermost_open :: proc(ui: ^Ui) -> (Scope_Ref, bool) {
+	for i := ui.n_open - 1; i >= 0; i -= 1 {
+		if scope_valid(ui, ui.open[i]) {
+			return ui.open[i], true
+		}
+	}
+	return {}, false
+}
+
+@(private = "package")
+scope_log :: proc(ui: ^Ui, index: int, id: dagda.Object_Id, initial: bool) {
+	if ui.n_scope_log >= len(ui.scope_log) {
+		full(ui)
+		return
+	}
+	ui.scope_log[ui.n_scope_log] = {scope = index, id = id, initial = initial}
+	ui.n_scope_log += 1
+}
+
+// scope_add makes member part of scope; with no scope (the zero ref), of the
+// innermost open dialog, if any, so a checkbox or field built inside a dialog
+// is inside its focus trap.
+@(private = "package")
+scope_add :: proc(ui: ^Ui, scope: Scope_Ref, member: dagda.Object_Id, initial := false) {
+	if scope_valid(ui, scope) {
+		scope_log(ui, scope.index, member, initial)
+	} else if scope.gen == 0 {
+		if enclosing, ok := innermost_open(ui); ok {
+			scope_log(ui, enclosing.index, member, false)
+		}
+	}
+}
+
+// panel paints a surface with a border: a pane, a card, a group box.
+panel :: proc(ui: ^Ui, id: dagda.Object_Id, rect: dagda.Rect, role := "panel") {
+	t := ui.tokens
+	m := control_begin(ui)
+	defer control_end(ui, m)
+	add_shape(ui, id, role, .Rectangle, rect, t.surface, t.border, 1, px(t, t.radius))
+}
+
+// --- button -------------------------------------------------------------
+
+Button_Variant :: enum u8 {
+	Standard, // neutral face with a border
+	Primary,  // accent face: the default action
+	Danger,   // destructive action
+	Quiet,    // no face until hovered: toolbar items and inline actions
+}
+
+@(private = "package")
+button_style :: proc(t: Tokens, v: Button_Variant, selected := false) -> dagda.Button_Style {
+	s := dagda.Button_Style{corner_radius = px(t, t.radius), font_size = px(t, t.font_body)}
+	switch v {
+	case .Standard:
+		s.fill, s.hover, s.pressed, s.border, s.text = t.control, t.control_hover, t.control_pressed, t.border, t.text
+	case .Primary:
+		s.fill, s.hover, s.pressed, s.border, s.text = t.accent, t.accent_hover, t.accent_pressed, t.accent, t.text_on_accent
+	case .Danger:
+		s.fill, s.hover, s.pressed, s.border, s.text = t.danger, t.danger, t.danger, t.danger, t.danger_text
+	case .Quiet:
+		s.fill, s.hover, s.pressed, s.border, s.text = Color{}, t.hover, t.control_pressed, Color{}, t.text
+	}
+	if selected {
+		s.fill, s.hover, s.pressed, s.text = t.selection, t.selection, t.selection, t.selection_text
+	}
+	return s
+}
+
+// button adds a push button. info is the element a click, Space/Enter or a
+// driver invoke activates; activate reports .Pressed with item = info.id.
+button :: proc(ui: ^Ui, info: dagda.Object_Info, rect: dagda.Rect, text: string, variant := Button_Variant.Standard) {
+	m := control_begin(ui)
+	defer control_end(ui, m)
+	if !room(ui, 1) {
+		return
+	}
+	add_element(ui, info, .Button, rect, text)
+	add_button_style(ui, info.id, button_style(ui.tokens, variant))
+	add_hit(ui, {id = info.id, kind = .Button, control = info.id})
+	scope_add(ui, {}, info.id)
+}
+
+// --- toolbar ------------------------------------------------------------
+
+Toolbar :: struct {
+	info:   dagda.Object_Info,
+	rect:   dagda.Rect,
+	x:      f32,
+	scope:  Scope_Ref,
+	count:  int,
+	hidden: int, // items left out because they did not fit
+}
+
+// toolbar_begin paints the bar; items then flow left to right inside it.
+// The toolbar is one Tab stop with Left/Right between items once #179 lands.
+toolbar_begin :: proc(ui: ^Ui, info: dagda.Object_Info, rect: dagda.Rect) -> Toolbar {
+	t := ui.tokens
+	m := control_begin(ui)
+	add_shape(ui, info.id, info.role, .Rectangle, rect, t.surface, t.border, 1)
+	scope := scope_open(ui, part_id(info.id, 1), info.role, .Toolbar)
+	if !control_end(ui, m) {
+		scope = {}
+	}
+	return {info = info, rect = rect, x = rect.x + px(t, 6), scope = scope}
+}
+
+// toolbar_measure is the width toolbar_button gives an item of this text.
+toolbar_measure :: proc(t: Tokens, text: string, width: f32 = 0) -> f32 {
+	h := px(t, t.control_h) - px(t, 4)
+	return width > 0 ? px(t, width) : max(f32(len(text)) * px(t, t.font_body) * 0.62 + px(t, 20), h)
+}
+
+// toolbar_button adds one item. toggled = nil is a command; true/false is a
+// toggle item (Bold, a view switch), reported as .Toggled with the new state
+// and visible to drivers as "toggle". width 0 sizes it to its text. An item
+// that does not fit in the bar is left out (not built, so neither painted nor
+// reachable) and counted in hidden; ok is false. Offer what is left out
+// another way, such as a menu.
+toolbar_button :: proc(ui: ^Ui, tb: ^Toolbar, info: dagda.Object_Info, text: string, toggled: Maybe(bool) = nil, width: f32 = 0) -> (rect: dagda.Rect, ok: bool) {
+	t := ui.tokens
+	h := px(t, t.control_h) - px(t, 4)
+	w := toolbar_measure(t, text, width)
+	if tb.hidden > 0 || tb.x + w > tb.rect.x + tb.rect.width - px(t, 6) {
+		tb.hidden += 1
+		return {}, false
+	}
+	r := dagda.Rect{tb.x, tb.rect.y + (tb.rect.height - h) / 2, w, h}
+	m := control_begin(ui)
+	if !room(ui, 1) {
+		control_end(ui, m)
+		return r, false
+	}
+	on, is_toggle := toggled.?
+	add_element(ui, info, .Button, r, text)
+	add_button_style(ui, info.id, button_style(t, .Quiet, on))
+	if is_toggle {
+		add_toggle(ui, info.id, on ? .On : .Off)
+		add_hit(ui, {id = info.id, kind = .Toggle, control = tb.info.id, index = tb.count, checked = on})
+	} else {
+		add_hit(ui, {id = info.id, kind = .Button, control = tb.info.id, index = tb.count})
+	}
+	scope_add(ui, tb.scope, info.id, tb.count == 0)
+	if !control_end(ui, m) {
+		return r, false
+	}
+	tb.x += w + px(t, 4)
+	tb.count += 1
+	return r, true
+}
+
+toolbar_separator :: proc(ui: ^Ui, tb: ^Toolbar) {
+	t := ui.tokens
+	if tb.hidden > 0 || tb.x + px(t, 9) > tb.rect.x + tb.rect.width {
+		return
+	}
+	x := tb.x + px(t, 2)
+	m := control_begin(ui)
+	defer control_end(ui, m)
+	add_shape(ui, part_id(tb.info.id, 100 + u64(tb.count)), "", .Rectangle, {x, tb.rect.y + px(t, 7), max(px(t, 1), 1), tb.rect.height - px(t, 14)}, t.border)
+	tb.x += px(t, 9)
+}
+
+toolbar_end :: proc(ui: ^Ui, tb: ^Toolbar) {}
+
+// --- list and outline rows ------------------------------------------------
+
+List :: struct {
+	info:    dagda.Object_Info,
+	outline: bool, // rows leave room for disclosures and indent by depth
+	rect:  dagda.Rect,
+	y:     f32,
+	scope: Scope_Ref,
+	count: int,
+}
+
+// list_begin paints the list. outline = true reserves the disclosure column
+// so leaves line up under their parents; a flat list leaves it out.
+list_begin :: proc(ui: ^Ui, info: dagda.Object_Info, rect: dagda.Rect, outline := false) -> List {
+	t := ui.tokens
+	m := control_begin(ui)
+	add_shape(ui, info.id, info.role, .Rectangle, rect, t.surface, t.border, 1, px(t, t.radius))
+	scope := scope_open(ui, part_id(info.id, 1), info.role, .Toolbar, .Vertical)
+	if !control_end(ui, m) {
+		scope = {}
+	}
+	return {info = info, outline = outline, rect = rect, y = rect.y + px(t, 4), scope = scope}
+}
+
+// Disclosure says whether a row is an outline parent and if it is open.
+Disclosure :: enum u8 {
+	None,      // a leaf or a flat list row
+	Collapsed,
+	Expanded,
+}
+
+// list_row adds one row. info.id is the item's identity (never its index):
+// activating the row reports .Row_Selected. depth indents outline rows;
+// a row with a disclosure also gets a small toggle (ID part_id(row, 1),
+// role "<row role>.disclosure") reported as .Row_Expanded. A row that does
+// not fit below the list is still built, clipped to nothing visible, so
+// drivers keep finding it; put long lists in a scroll container.
+list_row :: proc(ui: ^Ui, l: ^List, info: dagda.Object_Info, text: string, selected := false, depth := 0, disclosure := Disclosure.None) {
+	t := ui.tokens
+	inner := px(t, 4)
+	h := px(t, t.row_h)
+	r := dagda.Rect{l.rect.x + inner, l.y, l.rect.width - 2 * inner, h}
+	l.y += h
+	m := control_begin(ui)
+	if !room(ui, 4, 3) {
+		control_end(ui, m)
+		return
+	}
+	indent := px(t, t.indent) * f32(depth)
+	text_x := px(t, 10) + indent + (l.outline || disclosure != .None ? px(t, 18) : 0)
+	add_element(ui, info, .Button, r, text)
+	st := button_style(t, .Quiet, selected)
+	st.align, st.inset, st.corner_radius = .Left, text_x, px(t, 4)
+	add_button_style(ui, info.id, st)
+	add_hit(ui, {id = info.id, kind = .Row, control = l.info.id, index = l.count, checked = selected})
+	scope_add(ui, l.scope, info.id, selected || l.count == 0)
+	if disclosure != .None {
+		dz := px(t, 18)
+		d := dagda.Rect{r.x + px(t, 6) + indent, r.y + (h - dz) / 2, dz, dz}
+		did := part_id(info.id, 1)
+		open := disclosure == .Expanded
+		// The chevron is drawn first and the transparent disclosure button
+		// last, so the button (drawn later) takes the hit over the lines.
+		cx, cy := d.x + dz / 2, d.y + dz / 2
+		a := px(t, 4)
+		ink := selected ? t.selection_text : t.text_muted
+		if open {
+			add_line(ui, part_id(info.id, 2), "", {cx - a, cy - a / 2}, {cx, cy + a / 2}, ink, px(t, 1.6))
+			add_line(ui, part_id(info.id, 3), "", {cx, cy + a / 2}, {cx + a, cy - a / 2}, ink, px(t, 1.6))
+		} else {
+			add_line(ui, part_id(info.id, 2), "", {cx - a / 2, cy - a}, {cx + a / 2, cy}, ink, px(t, 1.6))
+			add_line(ui, part_id(info.id, 3), "", {cx + a / 2, cy}, {cx - a / 2, cy + a}, ink, px(t, 1.6))
+		}
+		add_element(ui, {id = did, role = "list.disclosure"}, .Button, d, "")
+		ds := button_style(t, .Quiet)
+		ds.hover, ds.pressed, ds.corner_radius = Color{}, Color{}, px(t, 3)
+		add_button_style(ui, did, ds)
+		add_hit(ui, {id = did, kind = .Disclosure, control = l.info.id, index = l.count, checked = open, owner = info.id})
+		add_a11y(ui, {id = did, role = .Button, name = open ? "Collapse" : "Expand"})
+		scope_add(ui, {}, did)
+	}
+	if control_end(ui, m) {
+		l.count += 1
+	}
+}
+
+list_end :: proc(ui: ^Ui, l: ^List) {}
+
+// --- tabs ----------------------------------------------------------------
+
+Tab :: struct {
+	info: dagda.Object_Info,
+	text: string,
+}
+
+// tabs paints a tab strip across the top of rect and the panel below it, and
+// returns the panel's content rectangle. Activating a tab, or Left/Right on a
+// focused tab, reports .Tab_Selected; the app changes `selected`.
+tabs :: proc(ui: ^Ui, info: dagda.Object_Info, rect: dagda.Rect, items: []Tab, selected: int) -> dagda.Rect {
+	t := ui.tokens
+	strip_h := px(t, t.control_h) + px(t, 4)
+	panel := dagda.Rect{rect.x, rect.y + strip_h, rect.width, max(rect.height - strip_h, 0)}
+	content := dagda.Rect{panel.x + px(t, t.pad), panel.y + px(t, t.pad), max(panel.width - 2 * px(t, t.pad), 0), max(panel.height - 2 * px(t, t.pad), 0)}
+	m := control_begin(ui)
+	defer control_end(ui, m)
+	add_shape(ui, info.id, info.role, .Rectangle, panel, t.surface, t.border, 1)
+	scope := scope_open(ui, part_id(info.id, 1), info.role, .Toolbar)
+	n := max(len(items), 1)
+	w := min(rect.width / f32(n), px(t, 160))
+	for item, i in items {
+		r := dagda.Rect{rect.x + f32(i) * w, rect.y, w, strip_h}
+		if !room(ui, 2, 1) {
+			return content
+		}
+		on := i == selected
+		add_element(ui, item.info, .Button, r, item.text)
+		st := button_style(t, .Quiet)
+		st.corner_radius = 0
+		if on {
+			st.text = t.text
+		} else {
+			st.text = t.text_muted
+		}
+		add_button_style(ui, item.info.id, st)
+		add_toggle(ui, item.info.id, on ? .On : .Off)
+		add_hit(ui, {id = item.info.id, kind = .Tab, control = info.id, index = i, checked = on})
+		scope_add(ui, scope, item.info.id, on)
+		if on {
+			add_shape(ui, part_id(item.info.id, 1), "", .Rectangle, {r.x + px(t, 8), r.y + r.height - px(t, 3), r.width - px(t, 16), px(t, 3)}, t.accent, radius = px(t, 1.5))
+		}
+	}
+	return content
+}
+
+// --- checkbox and switch ----------------------------------------------------
+
+// checkbox adds a check box with its label; the whole row is the hit target
+// and the element drivers see (with "toggle":"on|off|mixed"). Activating it
+// reports .Toggled with the new state (mixed toggles to checked).
+checkbox :: proc(ui: ^Ui, info: dagda.Object_Info, rect: dagda.Rect, text: string, state: dagda.Toggle_State) {
+	t := ui.tokens
+	m := control_begin(ui)
+	defer control_end(ui, m)
+	if !room(ui, 4, 3) {
+		return
+	}
+	box := px(t, 18)
+	b := dagda.Rect{rect.x + px(t, 2), rect.y + (rect.height - box) / 2, box, box}
+	filled := state != .Off
+	add_shape(ui, part_id(info.id, 1), "", .Rectangle, b, filled ? t.accent : t.surface, filled ? t.accent : t.border_strong, px(t, 1.5), px(t, 4))
+	switch state {
+	case .On:
+		add_line(ui, part_id(info.id, 2), "", {b.x + box * 0.24, b.y + box * 0.52}, {b.x + box * 0.43, b.y + box * 0.70}, t.text_on_accent, px(t, 2))
+		add_line(ui, part_id(info.id, 3), "", {b.x + box * 0.43, b.y + box * 0.70}, {b.x + box * 0.77, b.y + box * 0.32}, t.text_on_accent, px(t, 2))
+	case .Mixed:
+		add_line(ui, part_id(info.id, 2), "", {b.x + box * 0.27, b.y + box * 0.5}, {b.x + box * 0.73, b.y + box * 0.5}, t.text_on_accent, px(t, 2))
+	case .Off:
+	}
+	add_element(ui, info, .Button, rect, text)
+	st := button_style(t, .Quiet)
+	st.align, st.inset, st.hover, st.pressed = .Left, box + px(t, 10), Color{}, Color{}
+	add_button_style(ui, info.id, st)
+	add_toggle(ui, info.id, state)
+	add_hit(ui, {id = info.id, kind = .Toggle, control = info.id, checked = state == .On})
+	scope_add(ui, {}, info.id)
+}
+
+// toggle_switch adds an on/off switch with its label, the label leading and
+// the switch trailing. Same events and driver view as a checkbox.
+toggle_switch :: proc(ui: ^Ui, info: dagda.Object_Info, rect: dagda.Rect, text: string, on: bool) {
+	t := ui.tokens
+	m := control_begin(ui)
+	defer control_end(ui, m)
+	if !room(ui, 3, 2) {
+		return
+	}
+	tw, th := px(t, 36), px(t, 20)
+	track := dagda.Rect{rect.x + rect.width - tw - px(t, 2), rect.y + (rect.height - th) / 2, tw, th}
+	add_shape(ui, part_id(info.id, 1), "", .Rectangle, track, on ? t.accent : t.surface_sunken, on ? t.accent : t.border_strong, px(t, 1), th / 2)
+	k := th - px(t, 6)
+	kx := on ? track.x + track.width - k - px(t, 3) : track.x + px(t, 3)
+	add_shape(ui, part_id(info.id, 2), "", .Ellipse, {kx, track.y + px(t, 3), k, k}, on ? t.text_on_accent : t.border_strong)
+	add_element(ui, info, .Button, rect, text)
+	st := button_style(t, .Quiet)
+	st.align, st.inset, st.hover, st.pressed = .Left, px(t, 2), Color{}, Color{}
+	add_button_style(ui, info.id, st)
+	add_toggle(ui, info.id, on ? .On : .Off)
+	add_hit(ui, {id = info.id, kind = .Toggle, control = info.id, checked = on})
+	scope_add(ui, {}, info.id)
+}
+
+// --- slider --------------------------------------------------------------
+
+// slider adds a horizontal slider over [lo, hi] snapped to step (0 = any)
+// with its value shown at the trailing end (a label with ID part_id(id, 3)
+// and role "<role>.value", so drivers read the value as text). Keys on the
+// focused slider and pointer presses/drags report .Value_Changed.
+slider :: proc(ui: ^Ui, info: dagda.Object_Info, rect: dagda.Rect, value, lo, hi: f32, step: f32 = 0, format := "%.0f") {
+	t := ui.tokens
+	m := control_begin(ui)
+	defer control_end(ui, m)
+	if !room(ui, 5, 3) {
+		return
+	}
+	vw := px(t, 52)
+	area := dagda.Rect{rect.x, rect.y, max(rect.width - vw - px(t, 8), 0), rect.height}
+	v := snap(value, lo, hi, step)
+	frac := hi != lo ? (v - lo) / (hi - lo) : 0
+	k := px(t, 18)
+	track_h := px(t, 4)
+	usable := dagda.Rect{area.x + k / 2, area.y, max(area.width - k, 0), area.height}
+	ty := rect.y + (rect.height - track_h) / 2
+	add_shape(ui, part_id(info.id, 1), "", .Rectangle, {usable.x, ty, usable.width, track_h}, t.surface_sunken, t.border, px(t, 1), track_h / 2)
+	add_shape(ui, part_id(info.id, 2), "", .Rectangle, {usable.x, ty, usable.width * frac, track_h}, t.accent, radius = track_h / 2)
+	add_shape(ui, part_id(info.id, 4), "", .Ellipse, {usable.x + usable.width * frac - k / 2, rect.y + (rect.height - k) / 2, k, k}, t.surface_raised, t.accent, px(t, 2))
+	// The interactive element covers the track area, transparent.
+	add_element(ui, info, .Button, area, "")
+	st := button_style(t, .Quiet)
+	st.hover, st.pressed = Color{}, Color{}
+	add_button_style(ui, info.id, st)
+	add_hit(ui, {id = info.id, kind = .Slider, control = info.id, rect = usable, value = v, lo = lo, hi = hi, step = step})
+	text := keep_text(ui, fmt.tprintf(format, v))
+	vid := part_id(info.id, 3)
+	label(ui, {id = vid, role = "slider.value"}, {rect.x + rect.width - vw, rect.y, vw, rect.height}, text, .Body, .Right)
+	add_a11y(ui, {id = info.id, role = .Button, name = text})
+	scope_add(ui, {}, info.id)
+}
+
+// --- split pane ---------------------------------------------------------
+
+// split divides rect at ratio (0..1 of the width, or of the height when
+// vertical) with a focusable divider between the panes. Dragging the
+// divider or arrow keys on it report .Value_Changed with the new ratio,
+// kept within [min_ratio, 1 - min_ratio].
+split :: proc(ui: ^Ui, info: dagda.Object_Info, rect: dagda.Rect, ratio: f32, vertical := false, min_ratio: f32 = 0.15) -> (first, second: dagda.Rect) {
+	t := ui.tokens
+	lo := clamp(min_ratio, 0, 0.5)
+	r := clamp(ratio, lo, 1 - lo)
+	g := px(t, 6)
+	d: dagda.Rect
+	if vertical {
+		at := rect.y + (rect.height - g) * r
+		first = {rect.x, rect.y, rect.width, at - rect.y}
+		d = {rect.x, at, rect.width, g}
+		second = {rect.x, at + g, rect.width, rect.y + rect.height - at - g}
+	} else {
+		at := rect.x + (rect.width - g) * r
+		first = {rect.x, rect.y, at - rect.x, rect.height}
+		d = {at, rect.y, g, rect.height}
+		second = {at + g, rect.y, rect.x + rect.width - at - g, rect.height}
+	}
+	m := control_begin(ui)
+	defer control_end(ui, m)
+	if !room(ui, 2, 1) {
+		return
+	}
+	line := vertical ? dagda.Rect{d.x, d.y + g / 2 - 0.5, d.width, 1} : dagda.Rect{d.x + g / 2 - 0.5, d.y, 1, d.height}
+	add_shape(ui, part_id(info.id, 1), "", .Rectangle, line, t.border_strong)
+	add_element(ui, info, .Button, d, "")
+	st := button_style(t, .Quiet)
+	st.corner_radius = 0
+	add_button_style(ui, info.id, st)
+	add_hit(ui, {id = info.id, kind = .Divider, control = info.id, rect = rect, value = r, lo = lo, hi = 1 - lo, step = 0.01, vertical = vertical})
+	add_a11y(ui, {id = info.id, role = .Button, name = keep_text(ui, fmt.tprintf("Divider %.0f%%", r * 100))})
+	scope_add(ui, {}, info.id)
+	return
+}
+
+// --- dialog -------------------------------------------------------------
+
+Dialog :: struct {
+	info:    dagda.Object_Info,
+	panel:   dagda.Rect,
+	body:    dagda.Rect, // where the app places its content
+	buttons: f32,        // x of the next button, right to left
+	scope:   Scope_Ref,
+}
+
+// dialog_begin covers the canvas with a scrim, which takes every pointer
+// press outside the panel, and paints the panel with its title. The dialog is
+// a modal focus scope (Tab stays inside, focus returns to the opener) once
+// #179 lands; Escape reports .Dismissed through key() already.
+dialog_begin :: proc(ui: ^Ui, info: dagda.Object_Info, title: string, size: dagda.Size) -> Dialog {
+	t := ui.tokens
+	w := min(px(t, size.width), ui.size.width - 2 * px(t, 16))
+	h := min(px(t, size.height), ui.size.height - 2 * px(t, 16))
+	panel := dagda.Rect{(ui.size.width - w) / 2, (ui.size.height - h) / 2, w, h}
+	m := control_begin(ui)
+	add_shape(ui, part_id(info.id, 1), "dialog.scrim", .Rectangle, {0, 0, ui.size.width, ui.size.height}, t.scrim)
+	add_shape(ui, info.id, info.role, .Rectangle, panel, t.surface_raised, t.border, 1, px(t, t.radius * 1.5))
+	p := px(t, t.pad) * 1.5
+	label(ui, {id = part_id(info.id, 2), role = "dialog.title"}, {panel.x + p, panel.y + p * 0.6, panel.width - 2 * p, px(t, 28)}, title, .Title)
+	bh := px(t, t.control_h)
+	body := dagda.Rect{panel.x + p, panel.y + p * 0.6 + px(t, 36), panel.width - 2 * p, panel.height - p * 0.6 - px(t, 36) - bh - 2 * p}
+	scope := scope_open(ui, info.id, info.role, .Modal)
+	if ui.n_open < len(ui.open) {
+		ui.open[ui.n_open] = scope
+		ui.n_open += 1
+	} else {
+		full(ui)
+	}
+	if !control_end(ui, m) {
+		scope = {}
+	}
+	return {info = info, panel = panel, body = body, buttons = panel.x + panel.width - p, scope = scope}
+}
+
+// dialog_button adds a footer button, laid out right to left (add the default
+// action first). is_default makes it the primary button and initial focus;
+// is_cancel makes activating it (and Escape) report .Dismissed.
+dialog_button :: proc(ui: ^Ui, d: ^Dialog, info: dagda.Object_Info, text: string, is_default := false, is_cancel := false, variant := Button_Variant.Standard) {
+	t := ui.tokens
+	bh := px(t, t.control_h)
+	w := max(f32(len(text)) * px(t, t.font_body) * 0.62 + px(t, 28), px(t, 84))
+	p := px(t, t.pad) * 1.5
+	d.buttons -= w
+	r := dagda.Rect{d.buttons, d.panel.y + d.panel.height - p - bh, w, bh}
+	d.buttons -= px(t, t.gap)
+	m := control_begin(ui)
+	defer control_end(ui, m)
+	if !room(ui, 1) {
+		return
+	}
+	v := variant
+	if is_default && v == .Standard {
+		v = .Primary
+	}
+	add_element(ui, info, .Button, r, text)
+	add_button_style(ui, info.id, button_style(t, v))
+	add_hit(ui, {id = info.id, kind = .Dialog_Button, control = d.info.id, cancel = is_cancel})
+	if scope_valid(ui, d.scope) {
+		scope_add(ui, d.scope, info.id, is_default)
+	}
+}
+
+// dialog_member lists an app element placed in the body (a field, a
+// checkbox) as part of the dialog's focus scope.
+dialog_member :: proc(ui: ^Ui, d: ^Dialog, id: dagda.Object_Id) {
+	if scope_valid(ui, d.scope) {
+		m := control_begin(ui)
+		scope_add(ui, d.scope, id)
+		control_end(ui, m)
+	}
+}
+
+// dialog_end closes the dialog: what is built after it is outside its scope.
+dialog_end :: proc(ui: ^Ui, d: ^Dialog) {
+	for i := ui.n_open - 1; i >= 0; i -= 1 {
+		if ui.open[i] == d.scope {
+			ui.n_open = i
+			break
+		}
+	}
+}
+
+// --- text input -----------------------------------------------------------
+
+// text_input adds a labelled single-line field: the caption above (ID
+// part_id(id, 1), role "<field role>.label" given as "field.label"), the
+// editable field itself (info: drivers read and edit its text, and the app
+// gets commits through App.on_text_before_commit / its edit source), and,
+// when error is not empty, the message below (ID part_id(id, 2), role
+// "field.error") with the field outlined in the danger colour. Validation is
+// the app's: it decides `error` from `value` in its model.
+text_input :: proc(ui: ^Ui, info: dagda.Object_Info, rect: dagda.Rect, caption, value: string, placeholder := "", error := "") {
+	t := ui.tokens
+	m := control_begin(ui)
+	defer control_end(ui, m)
+	if !room(ui, 4, 1) || ui.n_edit_targets >= len(ui.edit_targets) {
+		full(ui)
+		return
+	}
+	cap_h := px(t, 20)
+	// The host paints field text at 24 points, so the field is taller than
+	// a button (see docs/controls.md, "Known gaps").
+	fh := px(t, 40)
+	label(ui, {id = part_id(info.id, 1), role = "field.label"}, {rect.x, rect.y, rect.width, cap_h}, caption, .Small)
+	f := dagda.Rect{rect.x, rect.y + cap_h + px(t, 4), rect.width, fh}
+	edge := len(error) > 0 ? t.danger : t.border
+	add_shape(ui, part_id(info.id, 3), "", .Rectangle, {f.x - 1, f.y - 1, f.width + 2, f.height + 2}, edge, radius = px(t, 3))
+	add_element(ui, info, .Label, f, value)
+	ui.edit_targets[ui.n_edit_targets] = info.id
+	ui.n_edit_targets += 1
+	if ui.n_field_colors < len(ui.field_colors) {
+		ui.field_colors[ui.n_field_colors] = {id = info.id, text = sdl_color(t.text), background = sdl_color(t.surface_sunken)}
+		ui.n_field_colors += 1
+	} else {
+		full(ui)
+	}
+	if len(placeholder) > 0 {
+		if ui.n_placeholders < len(ui.placeholders) {
+			ui.placeholders[ui.n_placeholders] = {id = info.id, text = placeholder, color = sdl_color(t.text_muted)}
+			ui.n_placeholders += 1
+		} else {
+			full(ui)
+		}
+	}
+	scope_add(ui, {}, info.id)
+	add_a11y(ui, {id = info.id, role = .Text_Field, name = caption})
+	if len(error) > 0 {
+		label(ui, {id = part_id(info.id, 2), role = "field.error"}, {rect.x, f.y + fh + px(t, 4), rect.width, cap_h}, error, .Danger)
+	}
+}
+
+@(private = "package")
+sdl_color :: proc(c: Color) -> Maybe(sdl.Color) {
+	return sdl.Color{c.r, c.g, c.b, c.a}
+}
