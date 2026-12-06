@@ -39,6 +39,34 @@ host_resolve_label_styles :: proc(h: ^Host) {
 	h.frame.label_styles = h.label_styles[:]
 }
 
+// host_resolve_button_styles rebuilds the frame's resolved button-style
+// table from App.button_styles: the first entry with an explicit field for
+// each .Button in this frame.
+@(private = "package")
+host_resolve_button_styles :: proc(h: ^Host) {
+	clear(&h.button_styles)
+	h.frame.button_styles = nil
+	if len(h.app.button_styles) == 0 {
+		return
+	}
+	outer: for entry in h.app.button_styles {
+		if !dagda.button_style_is_set(entry.style) {
+			continue
+		}
+		for seen in h.button_styles {
+			if seen.id == entry.id {
+				continue outer
+			}
+		}
+		el, found := dagda.find(h.frame, entry.id)
+		if !found || el.kind != .Button {
+			continue
+		}
+		_, _ = append(&h.button_styles, entry)
+	}
+	h.frame.button_styles = h.button_styles[:]
+}
+
 @(private = "package")
 label_line_count :: proc(text: string) -> int {
 	n := 1
@@ -74,14 +102,20 @@ label_draw :: proc(h: ^Host, bounds: dagda.Rect, text: string, style: dagda.Labe
 	r := h.renderer
 	styled := dagda.label_style_is_set(style)
 	rect_px := scale_frect({x = bounds.x, y = bounds.y, w = bounds.width, h = bounds.height}, scale_x, scale_y)
+	pal := host_palette(h)
 	if (style.box.? or_else .Box) == .Box {
-		sdl.SetRenderDrawColor(r, 31, 36, 47, 255)
+		fill := pal.label_fill.? or_else dagda.Color{31, 36, 47, 255}
+		edge := pal.label_border.? or_else dagda.Color{56, 65, 84, 255}
+		sdl.SetRenderDrawColor(r, fill.r, fill.g, fill.b, fill.a)
 		sdl.RenderFillRect(r, &rect_px)
-		sdl.SetRenderDrawColor(r, 56, 65, 84, 255)
+		sdl.SetRenderDrawColor(r, edge.r, edge.g, edge.b, edge.a)
 		sdl.RenderRect(r, &rect_px)
 	}
 
 	color := LABEL_TEXT_COLOR
+	if c, ok := pal.label_text.?; ok {
+		color = {c.r, c.g, c.b, c.a}
+	}
 	if c, ok := style.color.?; ok {
 		color = {c.r, c.g, c.b, c.a}
 	}
@@ -111,7 +145,7 @@ label_draw :: proc(h: ^Host, bounds: dagda.Rect, text: string, style: dagda.Labe
 				default_valign = default_valign,
 			)
 			defer styled_text_layout_destroy(&layout)
-			palette := editing_field_palette(h.app.editing_colors, color, {31, 36, 47, 255}, {})
+			palette := editing_field_palette(host_editing_colors(h), color, {31, 36, 47, 255}, {})
 			styled_text_layout_draw(&layout, h, bounds, palette, false, 0, 0, scale_x, scale_y)
 			return
 		}

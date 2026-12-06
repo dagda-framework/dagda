@@ -45,6 +45,30 @@ editing_ink :: proc(preferred, background: sdl.Color) -> sdl.Color {
 	return b / 0.05 > 1.05 / b ? sdl.Color{0, 0, 0, 255} : sdl.Color{255, 255, 255, 255}
 }
 
+// host_editing_colors is App.editing_colors with any unset colour taken from
+// App.palette's field colours, so a theme reaches fields the app did not
+// colour itself.
+@(private = "package")
+host_editing_colors :: proc(h: ^Host) -> Editing_Colors {
+	c := h.app.editing_colors
+	p := host_palette(h)
+	pick :: proc(have: Maybe(sdl.Color), from: Maybe(dagda.Color)) -> Maybe(sdl.Color) {
+		if have != nil {
+			return have
+		}
+		if v, ok := from.?; ok {
+			return sdl.Color{v.r, v.g, v.b, v.a}
+		}
+		return nil
+	}
+	c.text = pick(c.text, p.field_text)
+	c.background = pick(c.background, p.field_background)
+	c.caret = pick(c.caret, p.field_caret)
+	c.selection = pick(c.selection, p.field_selection)
+	c.focus_border = pick(c.focus_border, p.field_focus_border)
+	return c
+}
+
 editing_palette :: proc(colors: Editing_Colors, text, background: sdl.Color) -> Editing_Palette {
 	return editing_field_palette(colors, text, background, {}).palette
 }
