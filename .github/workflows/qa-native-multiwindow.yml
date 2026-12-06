@@ -1,0 +1,100 @@
+name: QA native multiwindow (temporary, #180 / PR #225)
+
+# Verification-only workflow on the disposable branch
+# test/v070-native-multiwindow. Never merged. Builds examples/multiwindow from
+# the PR commit pinned in TARGET_SHA and drives it with real OS input on the
+# hosted desktops (qa/multiwindow/native_multiwindow.py). To rerun at a new
+# head, change TARGET_SHA and push.
+on:
+  push:
+    branches: [test/v070-native-multiwindow]
+
+env:
+  TARGET_SHA: 9e6557682c65934e2621fb673a8e004dda0b1967
+
+jobs:
+  macos:
+    name: macOS native multiwindow (Cocoa)
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with: {path: harness}
+      - uses: actions/checkout@v4
+        with: {ref: feat/v070-multiwindow, fetch-depth: 0, path: target}
+      - name: Pin the target commit
+        run: |
+          git -C target fetch origin "$TARGET_SHA"
+          git -C target -c advice.detachedHead=false checkout "$TARGET_SHA"
+          test "$(git -C target rev-parse HEAD)" = "$TARGET_SHA"
+          mkdir -p "$RUNNER_TEMP/out"
+          { echo "target=$(git -C target rev-parse HEAD)"; echo "harness=$(git -C harness rev-parse HEAD)"; echo "image=$ImageOS $ImageVersion"; sw_vers; } | tee "$RUNNER_TEMP/out/provenance.txt"
+      - name: Install SDL3 and FreeType
+        timeout-minutes: 8
+        run: brew install sdl3 freetype
+      - name: Build the fixture, client and native helper
+        timeout-minutes: 10
+        run: |
+          cd target && bash scripts/setup-odin.sh
+          ./scripts/odin.sh build examples/multiwindow -collection:dagda=. -out:"$RUNNER_TEMP/multiwindow"
+          ./scripts/odin.sh build examples/dagda-client -collection:dagda=. -out:"$RUNNER_TEMP/dagda-client"
+          swiftc -O "$GITHUB_WORKSPACE/harness/qa/multiwindow/macnative.swift" -o "$RUNNER_TEMP/macnative"
+          "$RUNNER_TEMP/macnative" env | tee "$RUNNER_TEMP/out/env.json"
+      - name: Drive two native windows
+        timeout-minutes: 8
+        run: python3 harness/qa/multiwindow/native_multiwindow.py --binary "$RUNNER_TEMP/multiwindow" --client "$RUNNER_TEMP/dagda-client" --helper "$RUNNER_TEMP/macnative" --out "$RUNNER_TEMP/out"
+      - name: Upload evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with: {name: qa-multiwindow-macos, path: "${{ runner.temp }}/out", retention-days: 30}
+
+  windows:
+    name: Windows native multiwindow (Win32)
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with: {path: harness}
+      - uses: actions/checkout@v4
+        with: {ref: feat/v070-multiwindow, fetch-depth: 0, path: target}
+      - name: Pin the target commit
+        shell: pwsh
+        run: |
+          git -C target fetch origin $env:TARGET_SHA
+          git -C target -c advice.detachedHead=false checkout $env:TARGET_SHA
+          if ((git -C target rev-parse HEAD) -ne $env:TARGET_SHA) { throw "target not pinned" }
+          New-Item -ItemType Directory -Force "$env:RUNNER_TEMP/out" | Out-Null
+          "target=$(git -C target rev-parse HEAD)`nharness=$(git -C harness rev-parse HEAD)`nimage=$env:ImageOS $env:ImageVersion`n$([System.Environment]::OSVersion.VersionString)" | Tee-Object "$env:RUNNER_TEMP/out/provenance.txt"
+      - name: Cache vcpkg SDL3 and FreeType
+        uses: actions/cache@v4
+        with:
+          path: C:\vcpkg\installed\x64-windows
+          key: windows-2025-vcpkg-sdl3-freetype-v1
+      - name: Install SDL3 and FreeType (vcpkg)
+        shell: pwsh
+        run: |
+          if (-not (Test-Path 'C:\vcpkg\installed\x64-windows\lib\SDL3.lib') -or -not (Test-Path 'C:\vcpkg\installed\x64-windows\lib\freetype.lib')) {
+            & C:\vcpkg\vcpkg.exe install sdl3:x64-windows freetype:x64-windows
+          }
+      - name: Build the fixture and client
+        shell: pwsh
+        timeout-minutes: 10
+        run: |
+          cd target
+          & ./scripts/setup-odin.ps1
+          $env:LIB = "C:\vcpkg\installed\x64-windows\lib;$env:LIB"
+          & ./scripts/odin.ps1 build examples/multiwindow "-collection:dagda=." "-out:$env:RUNNER_TEMP/multiwindow.exe"
+          & ./scripts/odin.ps1 build examples/dagda-client "-collection:dagda=." "-out:$env:RUNNER_TEMP/dagda-client.exe"
+          if (-not (Test-Path "$env:RUNNER_TEMP/multiwindow.exe")) { throw "fixture build failed" }
+      - name: Drive two native windows
+        shell: pwsh
+        timeout-minutes: 8
+        env:
+          PYTHONIOENCODING: utf-8
+        run: |
+          $env:PATH = "C:\vcpkg\installed\x64-windows\bin;$env:PATH"
+          python harness/qa/multiwindow/native_multiwindow.py --binary "$env:RUNNER_TEMP/multiwindow.exe" --client "$env:RUNNER_TEMP/dagda-client.exe" --out "$env:RUNNER_TEMP/out"
+      - name: Upload evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with: {name: qa-multiwindow-windows, path: "${{ runner.temp }}/out", retention-days: 30}
