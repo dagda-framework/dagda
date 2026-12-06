@@ -60,16 +60,32 @@ the checkout root.
    ./build/dagda-client "$SOCK" inspect
    ./build/dagda-client "$SOCK" invoke 2 activate
    ./build/dagda-client "$SOCK" inspect counter.value | grep '"text":"1"'
+   ./build/dagda-client "$SOCK" tree | grep '"drawn":{'
+   ./build/dagda-client "$SOCK" capture --out "$BIN-after-invoke.png"
    kill "$PID"; wait "$PID"
    rmdir "$SOCK_DIR"
    ```
+
+   Then look at the pixels, which `inspect` cannot check: overlap,
+   clipping, colours. Render the first frame headlessly and open the
+   PNG; the tree gives each element's `drawn` rectangle and `clip`:
+
+   ```sh
+   "./$BIN" --snap "$BIN.png" --tree "$BIN.json"
+   grep '"drawn":{' "$BIN.json"
+   ```
+
+   Take a snapshot before a change and one after it. For the same
+   state, fonts and window size the PNGs are byte-identical, so any
+   difference is your change. See `docs/capture.md`.
 
    Check every action the app offers this way, and that IDs are the
    same before and after each action. For pointer or keyboard input,
    start the app with `--control-stdin` and follow
    `examples/counter/tests/acceptance_test.py`.
-6. **Report** the commands you ran and the driver output that shows
-   the app works. Do not report success from a build alone.
+6. **Report** the commands you ran, the driver output that shows
+   the app works, and the PNG you looked at. Do not report success
+   from a build alone.
 
 ## Common mistakes
 

@@ -41,9 +41,26 @@ for _ in $(seq 100); do [ -S "$SOCK" ] && break; sleep 0.1; done
 ./build/dagda-client "$SOCK" inspect                      # every element: id, role, kind, text, bounds, actions
 ./build/dagda-client "$SOCK" invoke 2 activate            # same handler a click reaches
 ./build/dagda-client "$SOCK" inspect counter.value | grep '"text":"1"'
+./build/dagda-client "$SOCK" tree | grep '"drawn":{'      # where each element is painted, and its clip
+./build/dagda-client "$SOCK" capture 2 --out build/counter-button.png   # PNG of one element; omit the ID for the window
 kill "$APP"; wait "$APP"                                  # exits 0 and removes its socket
 rmdir "$SOCK_DIR"
 ```
+
+`inspect` cannot see overlap, clipping or wrong colours, so look at the
+pixels too. Any app accepts `--snap` and `--tree` to render its first
+frame headlessly, write a PNG and the same tree, and exit 0, with no
+display and no socket:
+
+```sh
+./build/counter --snap build/counter.png --tree build/counter.json
+grep '"role":"counter.value"' build/counter.json
+```
+
+Open the PNG to look at it. For the same app state, fonts and window size, two
+`--snap` runs write byte-identical PNGs, so a snapshot taken before a
+change and one taken after it show exactly what moved. Details:
+[docs/capture.md](docs/capture.md).
 
 `dagda-client` with no arguments prints its other commands (`hit-test`,
 `edits`, `preview`, `commit`). To drive real pointer and keyboard input,

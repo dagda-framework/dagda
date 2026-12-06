@@ -4,9 +4,11 @@
 For each document, every ```sh block is read from the file (fences may
 be indented inside list items) and the blocks run in order in ONE
 `bash -e -o pipefail` process, from the root of a temporary Dagda
-checkout. So the setup, build, unit-test, app-copy and driver-check
-commands an agent is told to run are the commands CI runs, including
-the `grep` that asserts the driver saw the count change.
+checkout. So the setup, build, unit-test, app-copy, driver-check and
+capture commands an agent is told to run are the commands CI runs, including
+the `grep` that asserts the driver saw the count change. The PNGs and
+trees the capture commands write must then be real PNGs and trees in
+which the counter label is drawn.
 
 The temporary root holds symlinks to the real checkout's sources plus
 its own build/ and apps/ directories, which start absent; HOME is a
@@ -23,6 +25,7 @@ Relative links in both documents must resolve, and the skill must
 carry `name` and `description` frontmatter.
 """
 import filecmp
+import json
 import os
 import re
 import shutil
@@ -34,6 +37,12 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 DOCS = [ROOT / "AGENTS.md", ROOT / "skills" / "dagda-app" / "SKILL.md"]
+# Files each document's commands must leave in the temporary build/.
+OUTPUTS = {
+    "AGENTS.md": {"png": ["counter.png", "counter-button.png"], "tree": ["counter.json"]},
+    "SKILL.md": {"png": ["my-app.png", "my-app-after-invoke.png"], "tree": ["my-app.json"]},
+}
+PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 SOURCES = ("scripts", "dagda", "examples", "benchmarks", ".tools", "dagda.lock", "AGENTS.md", "docs", "skills")
 
 
@@ -103,6 +112,26 @@ def check_copy_keeps_existing_app(blocks, tmp):
     print("agent guide smoke: new-app copy block left an existing app untouched")
 
 
+def check_outputs(doc, build):
+    want = OUTPUTS[doc.name]
+    for name in want["png"]:
+        data = (build / name).read_bytes()
+        assert data.startswith(PNG_SIGNATURE) and len(data) > 100, f"{doc.name}: {name} is not a PNG"
+    for name in want["tree"]:
+        tree = json.loads((build / name).read_text())
+        assert tree["ok"] and tree["elements"], f"{doc.name}: {name} has no elements"
+        value = next(el for el in tree["elements"] if el["role"] == "counter.value")
+        assert value["drawn"] and value["drawn_pixels"], f"{doc.name}: counter.value not drawn in {name}"
+    # Both documents promise that a repeat --snap of the same state is
+    # byte-identical; take a second snapshot and compare.
+    first = build / want["png"][0]
+    again = build / "again.png"
+    subprocess.run([str(build / first.stem), "--snap", str(again)], check=True,
+                   env=clean_env(build), timeout=60)
+    assert again.read_bytes() == first.read_bytes(), f"{doc.name}: repeat --snap differs"
+    print(f"agent guide smoke: {doc.name} wrote {', '.join(want['png'] + want['tree'])}; repeat --snap identical")
+
+
 def run_doc(doc, tmp):
     text = doc.read_text()
     check_links(doc, text)
@@ -126,6 +155,7 @@ def run_doc(doc, tmp):
             pass
     assert status == 0, f"{doc.relative_to(ROOT)}: published commands exited {status}"
     print(f"agent guide smoke: {doc.relative_to(ROOT)} ran {len(blocks)} sh blocks")
+    check_outputs(doc, root / "build")
     if doc.name == "SKILL.md":
         check_installed(home)
         check_copy_keeps_existing_app(blocks, tmp)
