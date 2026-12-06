@@ -181,7 +181,37 @@ toggle_state_maybe :: proc(frame: dagda.Frame, el: dagda.Resolved_Element) -> Ma
 	return nil
 }
 
-write_resolved_element :: proc(b: ^strings.Builder, el: dagda.Resolved_Element, has_canvas := false, canvas: dagda.Size = {}, style: dagda.Label_Style = {}, toggle: Maybe(dagda.Toggle_State) = nil) {
+// write_tooltip adds the element's tooltip and accessible name when it has a
+// resolved tooltip: "accessible_name" (its text, or the tooltip when it has
+// none) and "tooltip":{"text","shortcut","visible"}, plus "bounds" in logical
+// window coordinates while shown. Elements without a tooltip are unchanged.
+write_tooltip :: proc(b: ^strings.Builder, frame: dagda.Frame, el: dagda.Resolved_Element) {
+	t, ok := dagda.tooltip_of(frame, el.info.id)
+	if !ok {
+		return
+	}
+	strings.write_string(b, ",\"accessible_name\":")
+	write_json_string(b, dagda.accessible_name(frame, el))
+	strings.write_string(b, ",\"tooltip\":{\"text\":")
+	write_json_string(b, t.text)
+	strings.write_string(b, ",\"shortcut\":")
+	write_json_string(b, t.shortcut)
+	strings.write_string(b, t.visible ? ",\"visible\":true" : ",\"visible\":false")
+	if t.visible {
+		strings.write_string(b, ",\"bounds\":{\"x\":")
+		write_f32_exact(b, t.bounds.x)
+		strings.write_string(b, ",\"y\":")
+		write_f32_exact(b, t.bounds.y)
+		strings.write_string(b, ",\"width\":")
+		write_f32_exact(b, t.bounds.width)
+		strings.write_string(b, ",\"height\":")
+		write_f32_exact(b, t.bounds.height)
+		strings.write_byte(b, '}')
+	}
+	strings.write_byte(b, '}')
+}
+
+write_resolved_element :: proc(b: ^strings.Builder, el: dagda.Resolved_Element, has_canvas := false, canvas: dagda.Size = {}, style: dagda.Label_Style = {}, toggle: Maybe(dagda.Toggle_State) = nil, tooltips: []dagda.Tooltip_Entry = nil) {
 	strings.write_string(b, "{\"id\":")
 	strings.write_u64(b, u64(el.info.id))
 	strings.write_string(b, ",\"role\":")
@@ -260,6 +290,7 @@ write_resolved_element :: proc(b: ^strings.Builder, el: dagda.Resolved_Element, 
 	}
 	write_label_style(b, style)
 	write_toggle_state(b, toggle)
+	write_tooltip(b, dagda.Frame{tooltips = tooltips}, el)
 	strings.write_string(b, ",\"actions\":[")
 	first := true
 	if .Activate in el.actions {
@@ -491,7 +522,7 @@ dispatch :: proc(
 				if i > 0 {
 					strings.write_byte(&b, ',')
 				}
-				write_resolved_element(&b, el, frame.has_canvas, frame.transform.canvas, dagda.label_style_of(frame, el.info.id), toggle_state_maybe(frame, el))
+				write_resolved_element(&b, el, frame.has_canvas, frame.transform.canvas, dagda.label_style_of(frame, el.info.id), toggle_state_maybe(frame, el), frame.tooltips)
 			}
 			strings.write_string(&b, "]}")
 			return strings.to_string(b), false
@@ -516,7 +547,7 @@ dispatch :: proc(
 			if emitted > 0 {
 				strings.write_byte(&b, ',')
 			}
-			write_resolved_element(&b, el, frame.has_canvas, frame.transform.canvas, dagda.label_style_of(frame, el.info.id), toggle_state_maybe(frame, el))
+			write_resolved_element(&b, el, frame.has_canvas, frame.transform.canvas, dagda.label_style_of(frame, el.info.id), toggle_state_maybe(frame, el), frame.tooltips)
 			emitted += 1
 		}
 		if emitted == 0 {

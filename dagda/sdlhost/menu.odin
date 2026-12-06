@@ -936,6 +936,7 @@ host_sync_driver_frame :: proc(h: ^Host) {
 		label_styles   = h.frame.label_styles,
 		toggle_buttons = h.frame.toggle_buttons,
 		styled_texts   = h.frame.styled_texts,
+		tooltips       = h.frame.tooltips,
 	}
 }
 
