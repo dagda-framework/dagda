@@ -2220,8 +2220,7 @@ text_edit_draw :: proc(
 			palette.caret = editing_ink(palette.text, palette.selection)
 		}
 	}
-	set_edit_color(r, palette.background)
-	sdl.RenderFillRect(r, &box_px)
+	fill_rect_with_alpha(r, &box_px, palette.background)
 	if !focused {
 		sdl.SetRenderDrawColor(r, 56, 65, 84, 255)
 		sdl.RenderRect(r, &box_px)
