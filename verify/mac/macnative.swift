@@ -128,7 +128,10 @@ let keycodes: [String: CGKeyCode] = [
 let modKeys: [(String, CGKeyCode, CGEventFlags)] = [
     ("cmd", 55, .maskCommand), ("shift", 56, .maskShift), ("alt", 58, .maskAlternate), ("ctrl", 59, .maskControl),
 ]
-let hid = CGEventSource(stateID: .hidSystemState)
+// MACNATIVE_EVENT_SOURCE=hid uses a HID-system-state source; default nil, which is
+// what a plain CGEventCreateKeyboardEvent(NULL, ...) gives.
+let hid: CGEventSource? = ProcessInfo.processInfo.environment["MACNATIVE_EVENT_SOURCE"] == "hid"
+    ? CGEventSource(stateID: .hidSystemState) : nil
 
 func post(_ ev: CGEvent?) {
     guard let ev = ev else { fail("CGEvent creation returned NULL") }
@@ -366,7 +369,7 @@ case "keys":
         if spec.hasPrefix("text:") { typeText(String(spec.dropFirst(5))) } else { pressKey(spec) }
         usleep(60_000)
     }
-    emit(["posted": args, "tap": "cghidEventTap", "front": frontmost()])
+    emit(["posted": args, "tap": "cghidEventTap", "source": hid == nil ? "nil" : "hidSystemState", "front": frontmost()])
 case "click":
     let pid = takePid()
     guard args.count == 2, let x = Double(args[0]), let y = Double(args[1]) else { fail("click --pid P x y") }

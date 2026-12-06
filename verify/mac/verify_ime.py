@@ -97,10 +97,17 @@ class Run:
         for f in (self.trace, self.stdout_path):
             f.unlink(missing_ok=True)
         self.stdout_path.touch()
-        app, exe, sign = fixture_app.make_app(self.a.binary, "shaped-text", "dev.dagda.verify.shaped-text", self.out)
-        pid, cmd = fixture_app.launch(app, exe, {"DAGDA_EDIT_TRACE": str(self.trace), "SDL_VIDEODRIVER": "cocoa"}, self.stdout_path)
-        self.proc = fixture_app.Proc(pid)
-        self.report["launch"] = {"app": str(app), "bundle_id": "dev.dagda.verify.shaped-text", "codesign": sign, "open": cmd, "pid": pid}
+        env = {"DAGDA_EDIT_TRACE": str(self.trace), "SDL_VIDEODRIVER": "cocoa"}
+        if self.a.launch == "app":
+            app, exe, sign = fixture_app.make_app(self.a.binary, "shaped-text", "dev.dagda.verify.shaped-text", self.out)
+            pid, cmd = fixture_app.launch(app, exe, env, self.stdout_path)
+            self.proc = fixture_app.Proc(pid)
+            self.report["launch"] = {"mode": "app", "app": str(app), "bundle_id": "dev.dagda.verify.shaped-text", "codesign": sign, "open": cmd, "pid": pid}
+        else:
+            import os
+            self.fx_out = open(self.stdout_path, "wb")
+            self.proc = subprocess.Popen([self.a.binary], stdout=self.fx_out, stderr=subprocess.STDOUT, env=dict(os.environ, **env))
+            self.report["launch"] = {"mode": "direct", "argv": [self.a.binary], "pid": self.proc.pid}
 
     def lines(self):
         return self.stdout_path.read_text(encoding="utf-8", errors="replace").splitlines() if self.stdout_path.exists() else []
@@ -145,6 +152,7 @@ class Run:
             "new_foreign_windows": new, "appeared_this_step": [w for w in new if w["id"] not in before],
             "screenshot": self.shot(f"step-{len(self.report['steps']):02d}-{label}"),
         }
+        rec["event_source"] = posted.get("source")
         self.report["steps"].append(rec)
         self.log(f"{label}: tis={src} composing={e['composing']} preedit={e['preedit']!r} caret_x={e['caret_x']} "
                  f"ime={e['ime']} ime_cursor={e['ime_cursor']} ime_windows={[(w['owner'], w['x'], w['y'], w['w'], w['h']) for w in new]}")
@@ -346,6 +354,7 @@ class Run:
         self.report["commits"] = commits
         self.report["composition_lines"] = comps
         c["exactly_one_commit"] = len(commits) == 1
+        self.report["imk_client_log_seen"] = any("IMKCFRunLoopWakeUpReliable" in l for l in self.lines())
         added = commits[0][len(INITIAL):] if commits and commits[0].startswith(INITIAL) else None
         self.report["committed_appended"] = added
         c["commit_is_initial_plus_japanese"] = added is not None and is_japanese(added)
@@ -381,6 +390,7 @@ def main():
     ap.add_argument("--helper", required=True)
     ap.add_argument("--sha", required=True)
     ap.add_argument("--out", required=True)
+    ap.add_argument("--launch", choices=["app", "direct"], default="app")
     a = ap.parse_args()
     run = Run(a)
     code = 1

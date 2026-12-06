@@ -67,13 +67,27 @@ jobs:
           (cd pr191 && bash scripts/setup-odin.sh && ./scripts/odin.sh build examples/file-shortcuts -collection:dagda=. -debug -out:"$RUNNER_TEMP/file-shortcuts")
           (cd shaped && bash scripts/setup-odin.sh && ./scripts/odin.sh build examples/shaped-text -collection:dagda=. -out:"$RUNNER_TEMP/shaped-text")
 
-      - name: "#183 OS receipts (independent): TIS + HID CGEvent, candidate window, painted caret"
+      - name: "#183 OS receipts (independent): TIS + CGEvent, candidate window, painted caret"
         id: ime
-        timeout-minutes: 6
+        timeout-minutes: 10
         continue-on-error: true
         run: |
-          python3 harness/verify/mac/verify_ime.py --binary "$RUNNER_TEMP/shaped-text" \
-            --helper "$RUNNER_TEMP/macnative" --sha "$SHAPED_SHA" --out "$RUNNER_TEMP/out/ime"
+          # Variants isolate why run 47663631121 typed Latin: launch mode x event source.
+          rc=1
+          for v in direct:nil app:nil direct:hid; do
+            launch=${v%%:*}; src=${v##*:}
+            echo "::group::variant launch=$launch event_source=$src"
+            set +e
+            MACNATIVE_EVENT_SOURCE=$src python3 harness/verify/mac/verify_ime.py --launch "$launch" \
+              --binary "$RUNNER_TEMP/shaped-text" --helper "$RUNNER_TEMP/macnative" --sha "$SHAPED_SHA" \
+              --out "$RUNNER_TEMP/out/ime-$launch-$src"
+            rc=$?
+            set -e
+            echo "::endgroup::"
+            echo "variant $v exit=$rc" | tee -a "$RUNNER_TEMP/out/ime-variants.txt"
+            [ $rc -eq 0 ] && break
+          done
+          exit $rc
 
       - name: "#183 shipped probe at the candidate SHA (owner's native_ime_probe.py)"
         id: shipped
