@@ -1,0 +1,4 @@
+target=350a24590a9897015917485a5841fcb48a68d925
+harness=1ac60df4d7cfb9c7513dcb88b5db84306fae80ed
+image=win25-vs2026 20261129.326.1
+Microsoft Windows NT 10.0.26100.0

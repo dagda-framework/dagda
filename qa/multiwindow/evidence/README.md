@@ -5,6 +5,7 @@ Verification-only. Downloaded copies of the workflow artifacts
 
 | Directory | PR #225 target | Run | Result |
 |---|---|---|---|
+| `350a245-run47716960096` | 350a24590a9897015917485a5841fcb48a68d925 (keymap fix) | 47716960096 (harness 1ac60df) | macOS 11/11, Windows 10/10 |
 | `53fc717-run47715808689` | 53fc717bec4777bdc6937406ebd0e83b44dfffa7 (with #227, #228) | 47715808689 (harness 9d7a6e4) | macOS 11/11, Windows 10/10 |
 | `ca47eec-run47711351744` | ca47eec129de7a1edcd9fd96b4366449b235af76 (rebased on focus scopes) | 47711351744 (harness 1175e84) | macOS 11/11, Windows 10/10 |
 | `9786f2e-run47709682125` | 9786f2ee79637252ae0c9162339112940cf35ac5 (final candidate) | 47709682125 (harness cf701bd) | macOS 11/11, Windows 10/10 |

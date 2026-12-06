@@ -1,0 +1,13 @@
+Listening /tmp/dmw-wcbvmr62/app.sock
+READY win_a=1 win_b=2
+EDIT window=1 doc=DocA rev=1 text=Doc A initialq
+DRIVER_COMMIT window=2 doc=DocB rev=1 text=remote B
+EDIT window=1 doc=DocA rev=2 text=Doc A initialqx
+SAVE window=1 doc=DocA saves=1 text=Doc A initialqx
+UNDO window=1 doc=DocA rev=3 text=Doc A initialq
+EDIT window=2 doc=DocB rev=2 text=remote By
+SAVE window=2 doc=DocB saves=1 text=remote By
+UNDO window=2 doc=DocB rev=3 text=remote B
+CLOSED window=1 remaining=1
+EDIT window=2 doc=DocB rev=4 text=remote By
+CLOSED window=2 remaining=0
