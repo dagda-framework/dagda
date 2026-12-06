@@ -24,6 +24,7 @@ from pathlib import Path
 
 from .icons import write_icns
 from .manifest import Manifest
+from .notices import add_static_notices
 from .util import PackagingError, copy_file, env_value, fresh_dir, log, make_writable, remove_output, run, write_text
 
 SYSTEM_PREFIXES = ("/usr/lib/", "/System/")
@@ -282,6 +283,7 @@ def package(m: Manifest, binary: Path, out: Path, *, identity: str = "-", keycha
     check_bundle(app)
 
     write_icns(m.icons, (contents / "Resources").joinpath(f"{m.executable}.icns"))
+    add_static_notices(notices, m, contents / "Resources" / "licenses", "Resources/licenses/", f"MacOS/{m.executable}")
     write_text(contents / "Resources" / "THIRD-PARTY.txt", "\n".join(notices) + "\n")
     with open(contents / "Info.plist", "wb") as f:
         plistlib.dump(info_plist(m), f)
