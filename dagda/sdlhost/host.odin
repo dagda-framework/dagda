@@ -447,6 +447,10 @@ App :: struct {
 	// builder. The first entry with a matching editable ID and at least one
 	// color overrides the window-wide text/background for that field.
 	field_editing_colors: []Field_Editing_Colors,
+	// Optional borrowed table of visual placeholder text drawn inside empty
+	// editable fields (see Text_Placeholder). Hidden from the first keystroke
+	// or IME preedit, and never part of committed text, driver values, or undo.
+	text_placeholders: []Text_Placeholder,
 }
 
 Run_Options :: struct {
