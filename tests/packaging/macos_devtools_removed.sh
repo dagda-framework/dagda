@@ -210,8 +210,10 @@ if want run; then
 # No new account (sysadminctl stalled a hosted runner for 52 minutes in R4): the
 # runner account runs the app with a new, empty HOME, an empty environment
 # (env -i), the system PATH only, and no sudo.
-NEWHOME=$(mktemp -d /tmp/dagda-home.XXXXXX)
-SH=$(mktemp -d /tmp/dagda-run.XXXXXX)
+# Physical paths (/tmp is a link to /private/tmp), so the loaded-library
+# origin checks compare like with like.
+NEWHOME=$(mktemp -d /tmp/dagda-home.XXXXXX); NEWHOME=$(cd "$NEWHOME" && pwd -P)
+SH=$(mktemp -d /tmp/dagda-run.XXXXXX); SH=$(cd "$SH" && pwd -P)
 mkdir -p "$SH/evidence"
 cp "$ADHOC" "$SH/adhoc.dmg"; cp "$SIGNED" "$SH/test-signed.dmg"; cp "$CLIENT" "$SH/dagda-client"
 # actions/download-artifact drops ZIP file modes, so restore the client's x bit.

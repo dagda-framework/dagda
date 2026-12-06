@@ -25,6 +25,8 @@ trap cleanup EXIT
 echo "user $(id -un), uid $(id -u), home $HOME"
 hdiutil attach -nobrowse -readonly -noautoopen -mountpoint "$MNT" "$DMG" >/dev/null || fail "hdiutil attach"
 SRC=$(ls -d "$MNT"/*.app | head -1); [ -d "$SRC" ] || fail "no .app in the dmg"
+# Use HOME's physical path: lsof reports /private/tmp/... for a HOME under /tmp.
+HOME=$(cd "$HOME" && pwd -P); export HOME
 mkdir -p "$HOME/Applications"
 APP="$HOME/Applications/$(basename "$SRC")"
 [ -e "$APP" ] && rm -rf "$APP"

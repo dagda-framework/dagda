@@ -86,14 +86,18 @@ jobs:
           path: artifact
           run-id: ${{ env.ARTIFACT_RUN_ID }}
           github-token: ${{ github.token }}
-      - name: Install and run each .dmg with the smoke harness
+      - name: Install and run each .dmg with the smoke harness (new /tmp HOME, env -i)
+        timeout-minutes: 10
         run: |
           chmod +x artifact/build/dagda-client
+          test -x artifact/build/dagda-client
           mkdir -p "$RUNNER_TEMP/harness"
+          home=$(mktemp -d /tmp/dagda-home.XXXXXX)
           rc=0
           for label in adhoc test-signed; do
-            dmg=$(ls artifact/dist/macos-$label/*.dmg | head -1)
-            /bin/bash tests/packaging/macos_fresh_user_smoke.sh "$dmg" "$PWD/artifact/build/dagda-client" "$RUNNER_TEMP/harness" "$label" || rc=1
+            dmg=$(ls "$PWD"/artifact/dist/macos-$label/*.dmg | head -1)
+            /usr/bin/env -i HOME="$home" USER="$(id -un)" LOGNAME="$(id -un)" PATH=/usr/bin:/bin:/usr/sbin:/sbin TMPDIR=/tmp \
+              /bin/bash tests/packaging/macos_fresh_user_smoke.sh "$dmg" "$PWD/artifact/build/dagda-client" "$RUNNER_TEMP/harness" "$label" || rc=1
           done
           exit $rc
       - uses: actions/upload-artifact@v4
