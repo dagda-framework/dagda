@@ -9,7 +9,7 @@ on:
 env:
   PR191_SHA: 6b1174b7c24d329795638104ce613a8f25b65a34   # #155 native dialogs (PR #191 head)
   SHAPED_SHA: 8731450274431c52755ddfb907dc5370ff1226ad  # #183 Cocoa IME placement fix (local candidate, shipped as a bundle)
-  SHAPED_BASELINE: ae38415a35cd6fb0e49c28f82b309b2e1c824e63  # failed baseline: panel at x 76 (runs 47664919261, 47665510031)
+  SHAPED_BASELINE: 21620078990d789c14455e4fd119d75b830e0b2c  # last pre-fix candidate (same tree minus the Cocoa rect fix)
 
 jobs:
   mac-desktop:
@@ -38,6 +38,7 @@ jobs:
         run: |
           git -C shaped fetch "$GITHUB_WORKSPACE/harness/verify/mac/shaped-8731450.bundle" refs/heads/verify-tmp-8731450
           git -C shaped -c advice.detachedHead=false checkout "$SHAPED_SHA"
+          git -C shaped worktree add --detach "$GITHUB_WORKSPACE/shaped-baseline" "$SHAPED_BASELINE"
 
       - name: Record OS, image and exact SHAs
         run: |
@@ -50,7 +51,9 @@ jobs:
             sw_vers; uname -a; xcodebuild -version | head -2
           } | tee "$RUNNER_TEMP/out/provenance.txt"
           test "$(git -C pr191 rev-parse HEAD)" = "$PR191_SHA"
+          echo "shaped_baseline=$(git -C shaped-baseline rev-parse HEAD)" | tee -a "$RUNNER_TEMP/out/provenance.txt"
           test "$(git -C shaped rev-parse HEAD)" = "$SHAPED_SHA"
+          test "$(git -C shaped-baseline rev-parse HEAD)" = "$SHAPED_BASELINE"
 
       - name: Install SDL3, FreeType, Pillow; enable the debugger
         timeout-minutes: 8
@@ -73,30 +76,37 @@ jobs:
         run: |
           (cd pr191 && bash scripts/setup-odin.sh && ./scripts/odin.sh build examples/file-shortcuts -collection:dagda=. -debug -out:"$RUNNER_TEMP/file-shortcuts")
           (cd shaped && bash scripts/setup-odin.sh && ./scripts/odin.sh build examples/shaped-text -collection:dagda=. -out:"$RUNNER_TEMP/shaped-text")
+          (cd shaped-baseline && bash scripts/setup-odin.sh && ./scripts/odin.sh build examples/shaped-text -collection:dagda=. -out:"$RUNNER_TEMP/shaped-text-baseline")
 
-      - name: "#183 OS receipts (independent): TIS + CGEvent, candidate window, painted caret"
+      - name: "#183 side by side on one desktop: baseline 2162007 then fix 8731450, fresh fixture each"
         id: ime
-        timeout-minutes: 14
+        timeout-minutes: 20
         continue-on-error: true
         run: |
-          # Runs 47664531660 and 47664919261: the first sessions after Kotoeri is first selected get Latin (IMK cold start); retry the owner selector up to 3 sessions, then mine.
-          rc=1; n=0
+          # Same replay for both trees; each session restores the input source and front app.
+          # Selection order that composed before (runs 47664919261, 47665510031): select, focus click, type;
+          # plus the bounded in-session attach step. At most 3 rounds; stop once both trees composed.
           swiftc -O shaped/examples/shaped-text/tests/macos_ime_keys.swift -o "$RUNNER_TEMP/owner_ime_keys"
-          for v in owner:direct owner:direct owner:direct mine:direct; do
-            sel=${v%%:*}; launch=${v##*:}; src=nil
-            echo "::group::variant selector=$sel launch=$launch"
-            set +e
-            MACNATIVE_EVENT_SOURCE=$src python3 harness/verify/mac/verify_ime.py --launch "$launch" --selector "$sel" --owner-helper "$RUNNER_TEMP/owner_ime_keys" \
-              --binary "$RUNNER_TEMP/shaped-text" --helper "$RUNNER_TEMP/macnative" --sha "$SHAPED_SHA" \
-              --out "$RUNNER_TEMP/out/ime-$sel-$launch-$((++n))"
-            rc=$?
-            set -e
-            echo "::endgroup::"
-            echo "variant $v exit=$rc" | tee -a "$RUNNER_TEMP/out/ime-variants.txt"
-            # 0 pass, 1 composed but a check failed: stop. 4 never composed, 2 unavailable: next session.
-            [ $rc -eq 0 -o $rc -eq 1 ] && break
+          base_done=0; fix_done=0
+          for round in 1 2 3; do
+            for tree in baseline fix; do
+              if [ $tree = baseline ]; then bin="$RUNNER_TEMP/shaped-text-baseline"; sha=$SHAPED_BASELINE; [ $base_done = 1 ] && continue
+              else bin="$RUNNER_TEMP/shaped-text"; sha=$SHAPED_SHA; [ $fix_done = 1 ] && continue; fi
+              echo "::group::round $round $tree $sha"
+              set +e
+              MACNATIVE_EVENT_SOURCE=nil python3 harness/verify/mac/verify_ime.py --launch direct --selector owner \
+                --owner-helper "$RUNNER_TEMP/owner_ime_keys" --label "$tree-$sha" \
+                --binary "$bin" --helper "$RUNNER_TEMP/macnative" --sha "$sha" --out "$RUNNER_TEMP/out/ime-r$round-$tree"
+              rc=$?
+              set -e
+              echo "::endgroup::"
+              echo "round $round $tree $sha exit=$rc" | tee -a "$RUNNER_TEMP/out/ime-side-by-side.txt"
+              # 0 pass / 1 composed with a failing check: this tree has its evidence. 4 never composed.
+              if [ $rc -eq 0 -o $rc -eq 1 ]; then [ $tree = baseline ] && base_done=1 || fix_done=1; fi
+            done
+            [ $base_done = 1 -a $fix_done = 1 ] && break
           done
-          exit $rc
+          echo "baseline_composed=$base_done fix_composed=$fix_done" | tee -a "$RUNNER_TEMP/out/ime-side-by-side.txt"
 
       - name: "#183 shipped probe at the candidate SHA (owner's native_ime_probe.py)"
         id: shipped

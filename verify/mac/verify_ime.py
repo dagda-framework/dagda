@@ -79,7 +79,7 @@ class Run:
         self.out.mkdir(parents=True, exist_ok=True)
         self.helper = a.helper
         self.log_lines = []
-        self.report = {"binary": a.binary, "fixture_sha": a.sha, "steps": [], "checks": {}, "limits": []}
+        self.report = {"binary": a.binary, "fixture_sha": a.sha, "label": a.label, "steps": [], "checks": {}, "limits": []}
 
     def log(self, msg):
         line = f"[{time.strftime('%H:%M:%S')}] {msg}"
@@ -165,6 +165,56 @@ class Run:
         self.log(f"{label}: tis={src} composing={e['composing']} preedit={e['preedit']!r} caret_x={e['caret_x']} "
                  f"ime={e['ime']} ime_cursor={e['ime_cursor']} ime_windows={[(w['owner'], w['x'], w['y'], w['w'], w['h']) for w in new]}")
         return rec
+
+    def attach_ime(self):
+        """Bounded attach step. Probe with n; if it composes, that n starts the
+        case. If it commits Latin, Backspace restores the text and the next
+        user-level remedy is applied. Every attempt is recorded."""
+        att = {"attempts": [], "attached": False}
+        self.report["attach"] = att
+        pid = self.proc.pid
+        remedies = [
+            ("none", lambda: None),
+            ("JIS eisu then kana keys", lambda: self.nat("keys", "--pid", pid, "eisu", "sleep:300", "kana", "sleep:500", check=False)),
+            ("reactivate app (Finder, then fixture)", lambda: (self.nat("activate", self.original_front["pid"], check=False),
+                                                         time.sleep(0.5), self.nat("activate", pid, timeout=30, check=False))),
+            ("TIS toggle US -> Japanese while front", lambda: (self.nat("tis-select", "com.apple.keylayout.US", check=False),
+                                                              time.sleep(0.5), self.nat("tis-select", ROMAJI_MODE, check=False))),
+            ("menu bar input menu via AX: Hiragana", lambda: (self.nat("input-menu", "Hiragana", check=False),
+                                                             time.sleep(0.5), self.nat("activate", pid, timeout=30, check=False))),
+        ]
+        for name, remedy in remedies:
+            out = remedy()
+            time.sleep(0.8)
+            before = self.edits()[-1]
+            self.nat("keys", "--pid", pid, "n")
+            time.sleep(0.6)
+            e = self.edits()[-1]
+            rec = {"remedy": name, "remedy_out": str(out)[:400], "tis": self.nat("tis-current")["id"],
+                   "front": self.nat("front").get("pid"), "composing": e["composing"], "preedit": e["preedit"], "text": e["text"]}
+            att["attempts"].append(rec)
+            self.log(f"attach try [{name}]: composing={e['composing']} preedit={e['preedit']!r} tis={rec['tis']}")
+            if e["composing"]:
+                att["attached"], att["route"] = True, name
+                return
+            if e["text"] != before["text"]:
+                self.nat("keys", "--pid", pid, "delete")
+                time.sleep(0.4)
+                if self.edits()[-1]["text"] != INITIAL:
+                    raise RuntimeError(f"attach probe could not restore the initial text: {self.edits()[-1]['text']!r}")
+        att["route"] = None
+
+    def record_attached_n(self):
+        """The attach probe's n already composed: record it as the case's first step."""
+        e = self.edits()[-1]
+        rec = {"label": "key-n", "keys": ["n"], "tap": "cghidEventTap", "tis_after": self.nat("tis-current")["id"],
+               "composing": e["composing"], "preedit": e["preedit"], "preedit_caret": e.get("preedit_caret"),
+               "preedit_sel": [e.get("preedit_sel_start"), e.get("preedit_sel_len")], "clusters": e["clusters"], "sel_x": e["sel_x"],
+               "caret_x": e["caret_x"], "ime": e["ime"], "ime_cursor": e["ime_cursor"], "new_foreign_windows": [],
+               "appeared_this_step": [], "all_foreign_windows": self.foreign_windows(), "screenshot": self.shot("step-00-key-n"),
+               "event_source": "nil", "attach_probe": True}
+        self.report["steps"].append(rec)
+        self.log(f"key-n (attach probe): composing=True preedit={e['preedit']!r} caret_x={e['caret_x']} ime={e['ime']}")
 
     def painted_caret(self, label):
         """Blink diff: idle, then up to 8 window shots 220 ms apart; return the
@@ -347,9 +397,16 @@ class Run:
         time.sleep(0.5)
         self.baseline = {w["id"] for w in self.foreign_windows()}
         self.report["caret_before"] = self.painted_caret("before")
+        self.attach_ime()
         commits0 = len([l for l in self.lines() if l.startswith("COMMIT")])
+        self.comps0 = len([l for l in self.lines() if l.startswith("COMPOSITION")])
 
-        for k in "nihongo":
+        if not self.report["attach"]["attached"]:
+            self.report["checks"]["ime_attached_to_fixture"] = False
+            self.log("input method never attached to this fixture session; case not run")
+            return
+        self.record_attached_n()
+        for k in "ihongo":
             self.step(f"key-{k}", [k])
         self.report["caret_composing"] = self.painted_caret("composing")
         self.report["pre_convert_fullscreen"] = self.shot("pre-convert-fullscreen", full=True)
@@ -504,7 +561,7 @@ class Run:
             c["os_candidate_panel_observed_on_screen"] = False
 
         commits = [bytes.fromhex(l.split("=", 1)[1]).decode() for l in self.lines() if l.startswith("COMMIT")][commits0:]
-        comps = [l for l in self.lines() if l.startswith("COMPOSITION")]
+        comps = [l for l in self.lines() if l.startswith("COMPOSITION")][getattr(self, "comps0", 0):]
         self.report["commits"] = commits
         self.report["composition_lines"] = comps
         c["exactly_one_commit"] = len(commits) == 1
@@ -548,6 +605,7 @@ def main():
     ap.add_argument("--selector", choices=["owner", "mine"], default="owner",
                     help="owner: the fixture owner's macos_ime_keys select-japanese at the SHA under test")
     ap.add_argument("--owner-helper", default="")
+    ap.add_argument("--label", default="", help="tree label for the report, e.g. baseline-2162007 / fix-8731450")
     a = ap.parse_args()
     run = Run(a)
     code = 1
@@ -555,7 +613,7 @@ def main():
         run.run()
         checks = run.report["checks"]
         code = 0 if checks and all(checks.values()) else 1
-        if code and not run.report.get("preedit_progression"):
+        if code and not run.report.get("attach", {}).get("attached") and not run.report.get("preedit_progression"):
             code = 4  # the input method never composed in this session (cold IMK), retryable
     except Unavailable as e:
         run.report["unavailable"] = str(e)

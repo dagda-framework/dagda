@@ -26,6 +26,8 @@
 //   click --pid P <x> <y>       left click at global point (refuses unless P front)
 //   ax <pid> [depth]            Accessibility tree of the app's windows
 //   ax-press <pid> <title>      AXPress the first button with that title
+//   input-menu <title>          open the menu bar input menu (TextInputMenuAgent's
+//                               extras item) via AX and press the item <title>
 //   tis-japanese --pid P        select Kotoeri Romaji Japanese, trying each
 //                               legitimate route in turn and recording each
 //                               OSStatus and the resulting current source
@@ -335,6 +337,28 @@ case "tis-japanese":
     let r = selectJapanese(pid: pid)
     emit(r)
     exit((r["selected"] as? Bool) == true ? 0 : 4)
+case "input-menu":
+    guard let title = args.first else { fail("input-menu <title>") }
+    guard let agent = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.TextInputMenuAgent").first
+        ?? NSWorkspace.shared.runningApplications.first(where: { $0.localizedName == "TextInputMenuAgent" }) else { fail("TextInputMenuAgent not running") }
+    let app = AXUIElementCreateApplication(agent.processIdentifier)
+    guard let extras = axAttr(app, "AXExtrasMenuBar"), CFGetTypeID(extras) == AXUIElementGetTypeID() else { fail("no AXExtrasMenuBar on TextInputMenuAgent") }
+    let items = (axAttr(extras as! AXUIElement, "AXChildren") as? [AXUIElement]) ?? []
+    guard let item = items.first else { fail("input menu extra not found") }
+    let open = AXUIElementPerformAction(item, kAXPressAction as CFString)
+    RunLoop.current.run(until: Date().addingTimeInterval(0.8))
+    func find(_ el: AXUIElement, _ depth: Int) -> AXUIElement? {
+        if (axAttr(el, "AXRole") as? String) == "AXMenuItem", (axAttr(el, "AXTitle") as? String) == title { return el }
+        guard depth > 0, let kids = axAttr(el, "AXChildren") as? [AXUIElement] else { return nil }
+        for k in kids { if let f = find(k, depth - 1) { return f } }
+        return nil
+    }
+    guard let target = find(item, 6) else {
+        _ = AXUIElementPerformAction(item, "AXCancel" as CFString)
+        fail("menu item \(title) not found (open status \(open.rawValue))")
+    }
+    let st = AXUIElementPerformAction(target, kAXPressAction as CFString)
+    emit(["input_menu_open": Int(open.rawValue), "pressed": title, "status": Int(st.rawValue), "current": settle(), "front": frontmost()])
 case "front":
     emit(frontmost())
 case "activate":
