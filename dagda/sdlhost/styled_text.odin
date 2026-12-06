@@ -3,6 +3,7 @@ package sdlhost
 import "core:math"
 import "core:mem"
 import "core:strings"
+import "core:unicode"
 import "core:unicode/utf8"
 import "dagda:dagda"
 import sdl "vendor:sdl3"
@@ -42,6 +43,7 @@ host_resolve_styled_texts :: proc(h: ^Host) -> bool {
 	clear(&h.styled_text_aligns)
 	clear(&h.text_edit.typing_styles)
 	h.frame.styled_texts = nil
+	h.frame.wrap_text_targets = h.app.wrap_text_targets
 
 	for entry in h.app.typing_styles {
 		if typing_style_of(h.text_edit.typing_styles[:], entry.id) != nil {
@@ -63,7 +65,7 @@ host_resolve_styled_texts :: proc(h: ^Host) -> bool {
 		}
 	}
 
-	if len(h.app.styled_texts) == 0 && len(h.text_edit.typing_styles) == 0 {
+	if len(h.app.styled_texts) == 0 && len(h.text_edit.typing_styles) == 0 && len(h.app.wrap_text_targets) == 0 {
 		paragraph_cache_clear(&h.font.paragraph_cache)
 		return true
 	}
@@ -126,7 +128,7 @@ host_resolve_styled_texts :: proc(h: ^Host) -> bool {
 		}
 		align_count := len(h.styled_text_aligns) - align_start
 
-		if span_count == 0 && align_count == 0 && typing_style_of(h.text_edit.typing_styles[:], entry.id) == nil {
+		if span_count == 0 && align_count == 0 && !dagda.text_wraps(h.frame, entry.id) && typing_style_of(h.text_edit.typing_styles[:], entry.id) == nil {
 			continue
 		}
 		prev_p := len(pending)
@@ -155,6 +157,27 @@ host_resolve_styled_texts :: proc(h: ^Host) -> bool {
 		}
 		prev_p := len(pending)
 		p_count, p_err := append(&pending, Pending_Entry{id = ts.id})
+		if p_err != nil || p_count != 1 || len(pending) != prev_p + 1 {
+			clear(&h.styled_texts)
+			clear(&h.styled_text_spans)
+			clear(&h.styled_text_aligns)
+			return false
+		}
+	}
+
+	// Wrapped labels use the styled layout even without spans or alignments.
+	wrap_outer: for id in h.app.wrap_text_targets {
+		for seen in pending {
+			if seen.id == id {
+				continue wrap_outer
+			}
+		}
+		el, found := dagda.find(h.frame, id)
+		if !found || el.kind != .Label || el.window_overlay {
+			continue
+		}
+		prev_p := len(pending)
+		p_count, p_err := append(&pending, Pending_Entry{id = id})
 		if p_err != nil || p_count != 1 || len(pending) != prev_p + 1 {
 			clear(&h.styled_texts)
 			clear(&h.styled_text_spans)
@@ -230,6 +253,9 @@ Styled_Line :: struct {
 	origin_x:    f32, // relative to layout.text_x
 	has_preedit: bool,
 	display:     string, // the line's paragraph text (see Styled_Run)
+	// The paragraph continues on the next line (a soft wrap, see
+	// App.wrap_text_targets): byte_end is that line's byte_start, not a '\n'.
+	soft_end:    bool,
 }
 
 @(private = "package")
@@ -281,21 +307,15 @@ styled_run_line :: proc(font: ^Font, line: Styled_Line, run: Styled_Run) -> ^Sha
 // paragraph-context shaping, and placed in visual order (UAX #9 L2). to_disp
 // maps a run's own bytes to display bytes. Returns the line width. Without a
 // shaper or memory, runs keep their logical left-to-right placement.
+//
+// A soft-wrapped paragraph calls this once per visual line with that line's
+// display bytes [line_from, line_to) and only its runs: levels are still
+// resolved over the whole display (the paragraph), and the line rules (L1,
+// L2) apply to the visual line alone.
 @(private = "file")
-styled_line_bidi :: proc(layout: ^Styled_Text_Layout, font: ^Font, display: string, run_start: int, line_start, pre_at, pre_len, sel_end: int, has_pre: bool, fallback_w: f32) -> f32 {
+styled_line_bidi :: proc(layout: ^Styled_Text_Layout, font: ^Font, display: string, run_start: int, line_start, pre_at, pre_len, sel_end: int, has_pre: bool, fallback_w: f32, line_from := 0, line_to := -1) -> f32 {
 	runs := layout.runs[run_start:]
-	// Display offsets of each run.
-	for &run in runs {
-		switch {
-		case run.is_preedit:
-			run.disp_start, run.disp_end = pre_at, pre_at + pre_len
-		case has_pre && run.byte_start >= sel_end:
-			d := pre_at + pre_len - sel_end
-			run.disp_start, run.disp_end = run.byte_start + d, run.byte_end + d
-		case:
-			run.disp_start, run.disp_end = run.byte_start - line_start, run.byte_end - line_start
-		}
-	}
+	styled_runs_set_display(runs, line_start, pre_at, pre_len, sel_end, has_pre)
 	if shaper_get(font) == nil || len(display) == 0 || len(runs) == 0 {
 		return fallback_w
 	}
@@ -304,17 +324,13 @@ styled_line_bidi :: proc(layout: ^Styled_Text_Layout, font: ^Font, display: stri
 	orig, e2 := make([]dagda.Bidi_Class, n, context.temp_allocator)
 	classes, e3 := make([]dagda.Bidi_Class, n, context.temp_allocator)
 	levels, e4 := make([]u8, n, context.temp_allocator)
-	byte_level, e5 := make([]u8, len(display), context.temp_allocator)
-	pieces, e6 := make([dynamic]Styled_Run, 0, len(runs) + 4, context.temp_allocator)
 	defer {
 		delete(runes, context.temp_allocator)
 		delete(orig, context.temp_allocator)
 		delete(classes, context.temp_allocator)
 		delete(levels, context.temp_allocator)
-		delete(byte_level, context.temp_allocator)
-		delete(pieces)
 	}
-	if e1 != nil || e2 != nil || e3 != nil || e4 != nil || e5 != nil || e6 != nil {
+	if e1 != nil || e2 != nil || e3 != nil || e4 != nil {
 		return fallback_w
 	}
 	{
@@ -328,7 +344,47 @@ styled_line_bidi :: proc(layout: ^Styled_Text_Layout, font: ^Font, display: stri
 	if !ok {
 		return fallback_w
 	}
-	dagda.bidi_line_levels(orig, levels, 0, n, para)
+	cp_from := utf8.rune_count_in_string(display[:clamp(line_from, 0, len(display))])
+	cp_to := line_to < 0 ? n : utf8.rune_count_in_string(display[:clamp(line_to, 0, len(display))])
+	dagda.bidi_line_levels(orig, levels, cp_from, cp_to, para)
+	return styled_line_bidi_place(layout, font, display, run_start, levels, para, fallback_w)
+}
+
+// styled_runs_set_display sets each run's display byte range from its own
+// bytes: committed runs shift past a spliced preedit; the preedit run covers
+// the preedit. Idempotent.
+@(private = "file")
+styled_runs_set_display :: proc(runs: []Styled_Run, line_start, pre_at, pre_len, sel_end: int, has_pre: bool) {
+	for &run in runs {
+		switch {
+		case run.is_preedit:
+			run.disp_start, run.disp_end = pre_at, pre_at + pre_len
+		case has_pre && run.byte_start >= sel_end:
+			d := pre_at + pre_len - sel_end
+			run.disp_start, run.disp_end = run.byte_start + d, run.byte_end + d
+		case:
+			run.disp_start, run.disp_end = run.byte_start - line_start, run.byte_end - line_start
+		}
+	}
+}
+
+// styled_line_bidi_place splits runs [run_start:] where the resolved level
+// changes (on grapheme boundaries), measures the pieces with paragraph-context
+// shaping and places them in visual order. levels are per code point of
+// display, with the line rules already applied.
+@(private = "file")
+styled_line_bidi_place :: proc(layout: ^Styled_Text_Layout, font: ^Font, display: string, run_start: int, levels: []u8, para: u8, fallback_w: f32) -> f32 {
+	runs := layout.runs[run_start:]
+	byte_level, e5 := make([]u8, len(display), context.temp_allocator)
+	pieces, e6 := make([dynamic]Styled_Run, 0, len(runs) + 4, context.temp_allocator)
+	defer {
+		delete(byte_level, context.temp_allocator)
+		delete(pieces)
+	}
+	if e5 != nil || e6 != nil {
+		return fallback_w
+	}
+
 	{
 		// Bytes actually consumed per code point (invalid UTF-8 decodes as
 		// U+FFFD from one byte, whose encoded size would be 3).
@@ -402,6 +458,83 @@ styled_line_bidi :: proc(layout: ^Styled_Text_Layout, font: ^Font, display: stri
 	resize(&layout.runs, run_start + len(pieces))
 	copy(layout.runs[run_start:], pieces[:])
 	return pen
+}
+
+// styled_emit_line places one visual line at cur_y with its paragraph's
+// alignment and appends it to the layout.
+@(private = "file")
+styled_emit_line :: proc(layout: ^Styled_Text_Layout, line: Styled_Line, align: dagda.Label_H_Align, view_w: f32, cur_y: ^f32) {
+	ln := line
+	ln.y = cur_y^
+	ln.height = math.ceil(ln.max_px * 1.35)
+	switch align {
+	case .Left:   ln.origin_x = 0
+	case .Center: ln.origin_x = (view_w - ln.width) * 0.5
+	case .Right:  ln.origin_x = view_w - ln.width
+	}
+	append(&layout.lines, ln)
+	if ln.origin_x < layout.min_x {
+		layout.min_x = ln.origin_x
+	}
+	if ln.origin_x + ln.width > layout.max_x {
+		layout.max_x = ln.origin_x + ln.width
+	}
+	cur_y^ += ln.height
+}
+
+// styled_wrap_breaks finds where a soft-wrapped paragraph breaks: display
+// offsets at UAX #14 opportunities, packed by each cluster's advance from
+// paragraph-context shaping of its run (so a ligature's advance is split over
+// the clusters it covers, as when drawn). A spliced preedit [pre_from,
+// pre_from+pre_len) is one unbreakable cluster. Returns false without a
+// shaper or memory; the caller then keeps the paragraph on one line.
+@(private = "file")
+styled_wrap_breaks :: proc(font: ^Font, display: string, runs: []Styled_Run, max_w: f32, pre_from, pre_len: int, out: ^[dynamic]int) -> bool {
+	opps := make([dynamic]int, 0, 16, context.temp_allocator)
+	clusters := make([dynamic]Break_Cluster, 0, len(display), context.temp_allocator)
+	defer {
+		delete(opps)
+		delete(clusters)
+	}
+	if !text_break_opportunities(display, &opps) {
+		return false
+	}
+	if pre_from >= 0 {
+		kept := 0
+		for o in opps {
+			if o <= pre_from || o >= pre_from + pre_len {
+				opps[kept] = o
+				kept += 1
+			}
+		}
+		resize(&opps, kept)
+	}
+	for run in runs {
+		if run.disp_end <= run.disp_start {
+			continue
+		}
+		sl := shape_line_range(font, display, run.disp_start, run.disp_end, run.px, run.style)
+		if sl == nil {
+			return false
+		}
+		if run.is_preedit {
+			if _, err := append(&clusters, Break_Cluster{start = run.disp_start, width = sl.width}); err != nil {
+				return false
+			}
+			continue
+		}
+		for c in sl.clusters {
+			at := run.disp_start + c.start
+			if _, err := append(&clusters, Break_Cluster{
+				start = at,
+				width = c.x1 - c.x0,
+				space = unicode.is_space(utf8.rune_at_pos(display[at:], 0)),
+			}); err != nil {
+				return false
+			}
+		}
+	}
+	return break_clusters(clusters[:], opps[:], max_w, out)
 }
 
 @(private = "package")
@@ -746,39 +879,108 @@ styled_text_layout_build :: proc(
 					display = ""
 				}
 			}
-			pen_x = styled_line_bidi(&layout, font, display, run_start, line_start, pre_at, len(preedit), layout.sel_end, has_pre, pen_x)
-			run_end := len(layout.runs)
-			line_h := math.ceil(max_px * 1.35)
-			align := dagda.styled_text_align_of(styled, line_idx, default_align)
-			origin_x: f32 = 0
-			switch align {
-			case .Left:   origin_x = 0
-			case .Center: origin_x = (view_w - pen_x) * 0.5
-			case .Right:  origin_x = view_w - pen_x
+			// Soft wrap (App.wrap_text_targets): break the paragraph's display
+			// text into visual lines no wider than the text area.
+			breaks := make([dynamic]int, 0, 4, context.temp_allocator)
+			defer delete(breaks)
+			if dagda.text_wraps(frame, styled.id) && view_w > 0 && len(display) > 0 {
+				styled_runs_set_display(layout.runs[run_start:], line_start, pre_at, len(preedit), layout.sel_end, has_pre)
+				if !styled_wrap_breaks(font, display, layout.runs[run_start:], view_w, has_pre ? pre_at : -1, len(preedit), &breaks) {
+					clear(&breaks)
+				}
 			}
-
-			append(&layout.lines, Styled_Line{
-				paragraph   = line_idx,
-				byte_start  = line_start,
-				byte_end    = vis_byte_end,
-				run_start   = run_start,
-				run_end     = run_end,
-				y           = cur_y,
-				height      = line_h,
-				max_px      = max_px,
-				ascender    = max_asc,
-				width       = pen_x,
-				origin_x    = origin_x,
-				has_preedit = has_pre,
-				display     = display,
-			})
-			if origin_x < layout.min_x {
-				layout.min_x = origin_x
+			// The wrapped path needs a copy of the logical runs and room for
+			// every piece and line up front (each break splits at most one
+			// run); without memory the paragraph stays on one line.
+			n_logical := len(layout.runs) - run_start
+			logical: []Styled_Run
+			if len(breaks) > 0 {
+				err: mem.Allocator_Error
+				logical, err = make([]Styled_Run, n_logical, context.temp_allocator)
+				if err != nil ||
+				   reserve(&layout.runs, run_start + n_logical + len(breaks)) != nil || cap(layout.runs) < run_start + n_logical + len(breaks) ||
+				   reserve(&layout.lines, len(layout.lines) + len(breaks) + 1) != nil || cap(layout.lines) < len(layout.lines) + len(breaks) + 1 {
+					clear(&breaks)
+				} else {
+					copy(logical, layout.runs[run_start:])
+				}
 			}
-			if origin_x + pen_x > layout.max_x {
-				layout.max_x = origin_x + pen_x
+			defer delete(logical, context.temp_allocator)
+			if len(breaks) == 0 {
+				pen_x = styled_line_bidi(&layout, font, display, run_start, line_start, pre_at, len(preedit), layout.sel_end, has_pre, pen_x)
+				styled_emit_line(&layout, Styled_Line{
+					paragraph   = line_idx,
+					byte_start  = line_start,
+					byte_end    = vis_byte_end,
+					run_start   = run_start,
+					run_end     = len(layout.runs),
+					max_px      = max_px,
+					ascender    = max_asc,
+					width       = pen_x,
+					has_preedit = has_pre,
+					display     = display,
+				}, dagda.styled_text_align_of(styled, line_idx, default_align), view_w, &cur_y)
+			} else {
+				resize(&layout.runs, run_start)
+				align := dagda.styled_text_align_of(styled, line_idx, default_align)
+				seg_from := 0
+				for k in 0 ..= len(breaks) {
+					last := k == len(breaks)
+					seg_to := last ? len(display) : breaks[k]
+					seg_run_start := len(layout.runs)
+					seg_px, seg_asc, seg_w: f32 = 0, 0, 0
+					seg_pre := false
+					b_start, b_end := max(int), -1
+					for run in logical {
+						empty := run.disp_start == run.disp_end
+						inside := empty ? (run.disp_start >= seg_from && (run.disp_start < seg_to || last)) : (run.disp_end > seg_from && run.disp_start < seg_to)
+						if !inside {
+							continue
+						}
+						piece := run
+						if !run.is_preedit {
+							a := max(run.disp_start, seg_from)
+							e := min(run.disp_end, seg_to)
+							piece.byte_start = run.byte_start + (a - run.disp_start)
+							piece.byte_end = run.byte_start + (e - run.disp_start)
+							piece.disp_start, piece.disp_end = a, e
+							if a != run.disp_start || e != run.disp_end {
+								piece.width = font_measure_width_styled(font, layout.committed[piece.byte_start:piece.byte_end], piece.px, piece.style)
+							}
+							b_start = min(b_start, piece.byte_start)
+							b_end = max(b_end, piece.byte_end)
+						} else {
+							seg_pre = true
+						}
+						piece.x = seg_w
+						seg_w += piece.width
+						seg_px = max(seg_px, piece.px)
+						seg_asc = max(seg_asc, piece.ascender)
+						append(&layout.runs, piece)
+					}
+					if seg_px <= 0 {
+						seg_px, seg_asc = max_px, max_asc
+					}
+					if b_end < 0 {
+						b_start, b_end = layout.sel_start, layout.sel_start
+					}
+					w := styled_line_bidi(&layout, font, display, seg_run_start, line_start, pre_at, len(preedit), layout.sel_end, has_pre, seg_w, seg_from, seg_to)
+					styled_emit_line(&layout, Styled_Line{
+						paragraph   = line_idx,
+						byte_start  = k == 0 ? line_start : b_start,
+						byte_end    = last ? vis_byte_end : b_end,
+						run_start   = seg_run_start,
+						run_end     = len(layout.runs),
+						max_px      = seg_px,
+						ascender    = seg_asc,
+						width       = w,
+						has_preedit = seg_pre,
+						display     = display,
+						soft_end    = !last,
+					}, align, view_w, &cur_y)
+					seg_from = seg_to
+				}
 			}
-			cur_y += line_h
 		}
 
 		if rel_nl < 0 {
@@ -867,7 +1069,9 @@ styled_layout_caret :: proc(
 	off := clamp(caret_offset, 0, len(layout.committed))
 	target_line := len(layout.lines) - 1
 	for line, i in layout.lines {
-		if off >= line.byte_start && off <= line.byte_end {
+		// At a soft wrap the offset ends one line and starts the next: the
+		// caret belongs to the start of the next line.
+		if off >= line.byte_start && (off < line.byte_end || (off == line.byte_end && !line.soft_end)) {
 			target_line = i
 			break
 		}
@@ -909,7 +1113,13 @@ styled_layout_hit_test_line_x :: proc(layout: ^Styled_Text_Layout, font: ^Font, 
 	}
 	if sl := styled_run_line(font, line, run); sl != nil {
 		off, _ := shaped_hit_test(sl, local_x - run.x)
-		return run.byte_start + clamp(off, 0, run.byte_end - run.byte_start)
+		hit := run.byte_start + clamp(off, 0, run.byte_end - run.byte_start)
+		// The end of a soft-wrapped line is the start of the next one; keep a
+		// hit on this line before its last cluster (usually the hanging space).
+		if line.soft_end && hit >= line.byte_end && line.byte_end > line.byte_start {
+			hit = dagda.prev_grapheme_boundary(layout.committed, line.byte_end)
+		}
+		return hit
 	}
 	seg := layout.committed[run.byte_start:run.byte_end]
 	left := run.x
@@ -1045,7 +1255,7 @@ styled_text_layout_draw :: proc(
 					}
 				}
 			}
-			if layout.sel_end > line.byte_end {
+			if layout.sel_end > line.byte_end && !line.soft_end {
 				// The selected newline, past the line's paragraph-end edge.
 				end_x := draw_origin_x + styled_layout_offset_x_in_line(layout, &h.font, line, line.byte_end)
 				nl_rect := scale_frect(sdl.FRect{x = end_x, y = line_y - 3, w = max(line.max_px * 0.35, 6), h = caret_h}, scale_x, scale_y)

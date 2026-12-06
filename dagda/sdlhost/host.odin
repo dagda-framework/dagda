@@ -561,6 +561,17 @@ App :: struct {
 	// Preserves dagda.Styled_Text_Entry's 3-field layout; ignored over a
 	// non-empty selection. Refresh entries in the host-thread builder.
 	typing_styles: []Typing_Style_Entry,
+	// Optional borrowed list of Label element IDs whose text soft-wraps:
+	// each paragraph breaks into visual lines no wider than the element's
+	// text area, at UAX #14 line-break opportunities and never inside a
+	// grapheme cluster or ligature, with bidirectional levels still resolved
+	// over the whole paragraph. The text, its offsets and its paragraphs are
+	// unchanged; painting, caret placement, selection, hit testing and
+	// Up/Down movement use the visual lines. A listed element uses the styled
+	// text layout even without spans. Elements not listed (the default) keep
+	// one line per paragraph and scroll horizontally. Keep the backing array
+	// valid until run returns.
+	wrap_text_targets: []dagda.Object_Id,
 	// Borrowed for the run. Refresh entries in the host-thread canvas/view
 	// builder. The first entry with a matching editable ID and at least one
 	// color overrides the window-wide text/background for that field.
