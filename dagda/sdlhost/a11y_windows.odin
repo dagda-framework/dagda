@@ -399,6 +399,7 @@ win_a11y_apply_command :: proc(h: ^Host, cmd: Win_A11y_Command) -> bool {
 			handler   = h.app.handle,
 			user_data = h.app.user_data,
 			origin    = .Local,
+			host      = h,
 		}
 		applied := false
 		if el, found := dagda.find(h.frame, cmd.id); found && (.Activate in el.actions) {

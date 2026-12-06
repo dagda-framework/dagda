@@ -582,13 +582,10 @@ menu_reconcile_top :: proc(h: ^Host) {
 }
 
 menu_activate_local :: proc(h: ^Host, id: dagda.Object_Id) -> bool {
-	if handled, rebuild := action_control_activate(h, id, .Local); handled {
-		return rebuild
-	}
-	if h.app.handle == nil {
+	if h.app.handle == nil && h.app.on_action == nil {
 		return false
 	}
-	local_action := Action_Dispatch{handler = h.app.handle, user_data = h.app.user_data, origin = .Local}
+	local_action := Action_Dispatch{handler = h.app.handle, user_data = h.app.user_data, origin = .Local, host = h}
 	return action_dispatch_trampoline(&local_action, id, .Activate)
 }
 

@@ -69,6 +69,9 @@ Action_Dispatch :: struct {
 	handler:   dagda.Action_Handler,
 	user_data: rawptr,
 	origin:    Action_Origin,
+	// The host whose frame is being acted on. Mapped controls (#178),
+	// dropdown and color choices need it; nil falls back to dispatch_host.
+	host:      ^Host,
 }
 
 @(private="package")
@@ -77,31 +80,44 @@ action_dispatch_trampoline :: proc(user_data: rawptr, id: dagda.Object_Id, actio
 	if d == nil {
 		return false
 	}
+	h := d.host != nil ? d.host : dispatch_host
 	// A driver invoking a dropdown option chooses it through App.on_dropdown.
-	if d.origin == .Driver && dispatch_host != nil && action == .Activate {
-		if handled, accepted := dropdown_driver_choose(dispatch_host, id); handled {
+	if d.origin == .Driver && h != nil && action == .Activate {
+		if handled, accepted := dropdown_driver_choose(h, id); handled {
 			return accepted
 		}
-		if handled, accepted := color_picker_driver_choose(dispatch_host, id); handled {
+		if handled, accepted := color_picker_driver_choose(h, id); handled {
 			return accepted
 		}
 	}
 	// A control mapped to a named action performs it (#178).
-	if dispatch_host != nil && action == .Activate {
-		if handled, rebuild := action_control_activate(dispatch_host, id, d.origin); handled {
+	if h != nil && action == .Activate {
+		if handled, rebuild := action_control_activate(h, id, d.origin); handled {
 			return rebuild
 		}
 	}
+	return action_dispatch_handle(d, h, id, action)
+}
+
+// action_dispatch_handle calls the app's App.handle for id, with no
+// action-control mapping.
+@(private = "package")
+action_dispatch_handle :: proc(d: ^Action_Dispatch, h: ^Host, id: dagda.Object_Id, action: dagda.Action) -> bool {
 	if d.handler == nil {
 		return false
 	}
+	prev_host := dispatch_host
+	if h != nil {
+		dispatch_host = h
+	}
+	defer dispatch_host = prev_host
 	prev := dispatch_action_origin
 	dispatch_action_origin = d.origin
 	defer dispatch_action_origin = prev
 	scope := focus_restore_enter(true)
 	rebuild := d.handler(d.user_data, id, action)
-	if dispatch_host != nil && dispatch_host.text_cmd_needs_rebuild {
-		dispatch_host.text_cmd_needs_rebuild = false
+	if h != nil && h.text_cmd_needs_rebuild {
+		h.text_cmd_needs_rebuild = false
 		rebuild = true
 	}
 	focus_restore_leave(scope, rebuild)
@@ -2638,7 +2654,7 @@ host_dispatch_key_event :: proc(h: ^Host, ev: ^sdl.Event) -> (needs_rebuild: boo
 		return
 	}
 
-	local_action := Action_Dispatch{handler = h.app.handle, user_data = h.app.user_data, origin = .Local}
+	local_action := Action_Dispatch{handler = h.app.handle, user_data = h.app.user_data, origin = .Local, host = h}
 	local_handler: dagda.Action_Handler = h.app.handle != nil || h.app.on_action != nil ? action_dispatch_trampoline : nil
 	applied, redraw := focus_handle_event(&h.focus, h.frame, ev, local_handler, &local_action)
 	if h.focus.has_focus && h.text_edit.focused {
@@ -2995,7 +3011,7 @@ host_dispatch_mouse_event :: proc(h: ^Host, ev: ^sdl.Event) -> bool {
 				}
 			}
 			if !pres.suppress_click {
-				local_action := Action_Dispatch{handler = h.app.handle, user_data = h.app.user_data, origin = .Local}
+				local_action := Action_Dispatch{handler = h.app.handle, user_data = h.app.user_data, origin = .Local, host = h}
 				local_handler: dagda.Action_Handler = h.app.handle != nil || h.app.on_action != nil ? action_dispatch_trampoline : nil
 				if dagda.click(h.frame, {x = ev.button.x, y = ev.button.y}, local_handler, &local_action) == .Applied {
 					if !host_rebuild_frame(h) {
@@ -3037,7 +3053,7 @@ host_dispatch_mouse_event :: proc(h: ^Host, ev: ^sdl.Event) -> bool {
 				}
 			}
 			if !edge_capture && pres.consumed && !pres.suppress_click && pres.has_click_id {
-				local_action := Action_Dispatch{handler = h.app.handle, user_data = h.app.user_data, origin = .Local}
+				local_action := Action_Dispatch{handler = h.app.handle, user_data = h.app.user_data, origin = .Local, host = h}
 				local_handler: dagda.Action_Handler = h.app.handle != nil || h.app.on_action != nil ? action_dispatch_trampoline : nil
 				if pointer_try_activate(
 					h.frame,
@@ -3763,7 +3779,7 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 		if running && srv.active {
 			prev_host := dispatch_host
 			dispatch_host = &h
-			driver_action := Action_Dispatch{handler = h.app.handle, user_data = h.app.user_data, origin = .Driver}
+			driver_action := Action_Dispatch{handler = h.app.handle, user_data = h.app.user_data, origin = .Driver, host = &h}
 			driver_handler: dagda.Action_Handler = h.app.handle != nil || h.app.on_dropdown != nil || h.app.on_color != nil || h.app.on_action != nil ? action_dispatch_trampoline : nil
 			applied, rebuild_failed: bool
 			if h.app.edits.handler != nil {

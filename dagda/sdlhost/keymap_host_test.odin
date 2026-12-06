@@ -59,6 +59,8 @@ Km_State :: struct {
 	calls:       [dynamic]Km_Call,
 	keys:        int,
 	saves:       int,
+	save_origin: Action_Origin,
+	handled:     int, // every App.handle call
 	statuses:    int,
 	bad_status:  int,
 	last_error:  int,
@@ -114,8 +116,11 @@ km_host :: proc(t: ^testing.T, st: ^Km_State, h: ^Host, user_path: string = "") 
 			return {size = {640, 400}, elements = s.elements[:]}
 		},
 		handle           = proc(data: rawptr, id: dagda.Object_Id, action: dagda.Action) -> bool {
+			s := (^Km_State)(data)
+			s.handled += 1
 			if id == KM_MENU_SAVE && action == .Activate {
-				(^Km_State)(data).saves += 1
+				s.saves += 1
+				s.save_origin = dispatch_action_origin
 				return true
 			}
 			return false
@@ -776,4 +781,153 @@ test_keymap_user_file_missing_versus_unreadable :: proc(t: ^testing.T) {
 	testing.expect(t, os.remove(path) == nil)
 	testing.expect(t, keymap_poll_user(&h, 0, true))
 	testing.expect_value(t, menu_item_shortcut_label(&h, KM_MENU_UP), "Up")
+}
+
+// Review of 40d8f1c: keys, mapped controls and menu items, driver perform
+// and the actions listing must agree on whether an action can run, and how.
+@(test)
+test_keymap_mapped_controls_resolve_like_perform :: proc(t: ^testing.T) {
+	sync.mutex_guard(&sdl_test_mu)
+	if !sdl.Init({.VIDEO}) {
+		testing.expect(t, false, "SDL_Init failed")
+		return
+	}
+	defer sdl.Quit()
+	st: Km_State
+	h: Host
+	defer km_destroy(&st, &h)
+	if !testing.expect(t, km_host(t, &st, &h)) {
+		return
+	}
+	// The driver's own dispatch: the host travels in Action_Dispatch, so
+	// nothing depends on dispatch_host being set.
+	testing.expect(t, dispatch_host == nil)
+	drv := Action_Dispatch{handler = h.app.handle, user_data = h.app.user_data, origin = .Driver, host = &h}
+	invoke :: proc(h: ^Host, d: ^Action_Dispatch, id: dagda.Object_Id) -> dagda.Invoke_Result {
+		return dagda.invoke(h.frame, id, .Activate, action_dispatch_trampoline, d)
+	}
+	// Driver replies are heap strings; keep a temp copy.
+	op :: proc(t: ^testing.T, h: ^Host, line: string) -> (string, bool) {
+		r, a := km_op(t, h, line)
+		c := strings.clone(r, context.temp_allocator)
+		delete(r)
+		return c, a
+	}
+	listed :: proc(t: ^testing.T, h: ^Host, name: string) -> (found: bool, enabled: bool) {
+		reply, _ := km_op(t, h, `{"op":"actions"}`)
+		defer delete(reply)
+		v, _ := json.parse_string(reply, json.DEFAULT_SPECIFICATION, true, context.temp_allocator)
+		obj, _ := v.(json.Object)
+		acts, _ := obj["actions"].(json.Array)
+		for a in acts {
+			ao, _ := a.(json.Object)
+			if n, _ := ao["name"].(json.String); n == name {
+				en, _ := ao["enabled"].(json.Boolean)
+				return true, en
+			}
+		}
+		return false, false
+	}
+
+	// 1. A toolbar button mapped to dagda.save saves through File > Save,
+	// keeping the driver origin.
+	st.controls[1] = {id = KM_TOOL, action = "dagda.save"}
+	testing.expect_value(t, invoke(&h, &drv, KM_TOOL), dagda.Invoke_Result.Applied)
+	testing.expect_value(t, st.saves, 1)
+	testing.expect_value(t, st.save_origin, Action_Origin.Driver)
+	testing.expect_value(t, len(st.calls), 0)
+	// A local click does the same with the local origin.
+	testing.expect(t, menu_activate_local(&h, KM_TOOL))
+	testing.expect_value(t, st.saves, 2)
+	testing.expect_value(t, st.save_origin, Action_Origin.Local)
+	found, enabled := listed(t, &h, "dagda.save")
+	testing.expect(t, found && enabled)
+
+	// 2. Disabled File > Save: the mapped button, the key, perform and the
+	// listing all agree, and nothing saves.
+	st.items[1].enabled = false
+	testing.expect(t, invoke(&h, &drv, KM_TOOL) != .Applied)
+	testing.expect(t, !menu_activate_local(&h, KM_TOOL))
+	km_focus_row(&h, KM_ROW_A)
+	keys := st.keys
+	km_key(&h, sdl.K_S, dagda.primary_key_modifier() == .Cmd ? sdl.KMOD_LGUI : sdl.KMOD_LCTRL)
+	testing.expect_value(t, st.keys, keys) // consumed, not passed to on_key
+	reply, applied := op(t, &h, `{"op":"perform","action":"dagda.save"}`)
+	testing.expect(t, !applied && strings.contains(reply, "Action_Disabled"))
+	found, enabled = listed(t, &h, "dagda.save")
+	testing.expect(t, found && !enabled)
+	testing.expect_value(t, st.saves, 2)
+	testing.expect_value(t, len(st.calls), 0)
+	st.items[1].enabled = true
+
+	// 3. File > Save mapped to dagda.save itself is just that item: one save
+	// per choice, key or perform; no recursion.
+	st.controls[0] = {id = KM_MENU_SAVE, action = "dagda.save"}
+	testing.expect(t, menu_activate_local(&h, KM_MENU_SAVE))
+	testing.expect_value(t, st.saves, 3)
+	km_key(&h, sdl.K_S, dagda.primary_key_modifier() == .Cmd ? sdl.KMOD_LGUI : sdl.KMOD_LCTRL)
+	testing.expect_value(t, st.saves, 4)
+	_, applied = op(t, &h, `{"op":"perform","action":"dagda.save"}`)
+	testing.expect(t, applied)
+	testing.expect_value(t, st.saves, 5)
+	testing.expect_value(t, st.save_origin, Action_Origin.Driver)
+	testing.expect(t, invoke(&h, &drv, KM_TOOL) == .Applied) // the button still reaches it
+	testing.expect_value(t, st.saves, 6)
+
+	// 4. File > Save mapped to an app action: the shortcut and perform of
+	// dagda.save run that action, naming the item.
+	st.controls[0] = {id = KM_MENU_SAVE, action = "outline.move_down"}
+	_, applied = op(t, &h, `{"op":"perform","action":"dagda.save"}`)
+	testing.expect(t, applied)
+	testing.expect_value(t, st.saves, 6)
+	testing.expect_value(t, km_last(&st).name, "outline.move_down")
+	testing.expect_value(t, km_last(&st).control, KM_MENU_SAVE)
+	testing.expect_value(t, km_last(&st).origin, Action_Origin.Driver)
+	st.controls[0] = {id = KM_MENU_UP, action = "outline.move_up"}
+	clear(&st.calls)
+
+	// 5. A withdrawn or undeclared action: the button does nothing (no
+	// on_action, no App.handle), like perform, and it is not listed.
+	st.controls[1] = {id = KM_TOOL, action = "withdrawn.action"}
+	handled := st.handled
+	testing.expect(t, invoke(&h, &drv, KM_TOOL) != .Applied)
+	testing.expect(t, !menu_activate_local(&h, KM_TOOL))
+	testing.expect_value(t, len(st.calls), 0)
+	testing.expect_value(t, st.handled, handled)
+	reply, applied = op(t, &h, `{"op":"perform","action":"withdrawn.action"}`)
+	testing.expect(t, !applied && strings.contains(reply, "Unknown_Action"))
+	found, _ = listed(t, &h, "withdrawn.action")
+	testing.expect(t, !found)
+	// The same with the old dispatch_host-only dispatch the review used.
+	prev := dispatch_host
+	dispatch_host = &h
+	legacy := Action_Dispatch{handler = h.app.handle, user_data = h.app.user_data, origin = .Driver}
+	_ = invoke(&h, &legacy, KM_TOOL)
+	dispatch_host = prev
+	testing.expect_value(t, len(st.calls), 0)
+
+	// 5b. File > Save standing for a withdrawn app action is disabled: the
+	// key is consumed, nothing runs, perform says so.
+	st.controls[0] = {id = KM_MENU_SAVE, action = "withdrawn.action"}
+	handled = st.handled
+	reply, applied = op(t, &h, `{"op":"perform","action":"dagda.save"}`)
+	testing.expect(t, !applied && strings.contains(reply, "Action_Disabled"))
+	testing.expect(t, !menu_activate_local(&h, KM_MENU_SAVE))
+	testing.expect_value(t, st.handled, handled)
+	testing.expect_value(t, len(st.calls), 0)
+	st.controls[0] = {id = KM_MENU_UP, action = "outline.move_up"}
+
+	// 6. Without App.on_action, app actions are unknown everywhere, while a
+	// control mapped to a standard action still works through App.handle.
+	h.app.on_action = nil
+	st.controls[1] = {id = KM_TOOL, action = "slide.go", arg = "1"}
+	handled = st.handled
+	testing.expect(t, invoke(&h, &drv, KM_TOOL) != .Applied)
+	testing.expect_value(t, st.handled, handled)
+	reply, applied = op(t, &h, `{"op":"perform","action":"slide.go"}`)
+	testing.expect(t, !applied && strings.contains(reply, "Unknown_Action"))
+	st.controls[1] = {id = KM_TOOL, action = "dagda.save"}
+	testing.expect(t, invoke(&h, &drv, KM_TOOL) == .Applied)
+	testing.expect_value(t, st.saves, 7)
+	testing.expect_value(t, len(st.calls), 0)
 }

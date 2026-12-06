@@ -521,7 +521,7 @@ host_driver_line :: proc(h: ^Host, srv: ^driver.Server, line: string) -> (reply:
 	prev_host := dispatch_host
 	dispatch_host = h
 	defer dispatch_host = prev_host
-	driver_action := Action_Dispatch{handler = h.app.handle, user_data = h.app.user_data, origin = .Driver}
+	driver_action := Action_Dispatch{handler = h.app.handle, user_data = h.app.user_data, origin = .Driver, host = h}
 	driver_handler: dagda.Action_Handler = h.app.handle != nil || h.app.on_dropdown != nil || h.app.on_color != nil || h.app.on_action != nil ? action_dispatch_trampoline : nil
 	applied: bool
 	reply, applied = driver.server_dispatch_line(srv, host_driver_frame(h)^, driver_handler, &driver_action, h.app.edits, h.app.edits.handler != nil, line)

@@ -475,16 +475,99 @@ KEYMAP_CONTEXTS_MAX :: dagda.FOCUS_PATH_MAX
 // them and App.on_action is set.
 @(private = "package")
 keymap_action_known :: proc(data: rawptr, action: string) -> bool {
-	h := (^Host)(data)
-	if sc, std := standard_action_shortcut(action); std {
-		_, ok := menu_resolve_shortcut(h, sc)
-		return ok
+	return keymap_resolve_action((^Host)(data), action).kind != .Unknown
+}
+
+Keymap_Action_Kind :: enum {
+	Unknown,  // not performable: undeclared, no App.on_action, or a standard action no menu item claims
+	App,      // declared in App.actions, performed by App.on_action
+	Standard, // a dagda.* action, performed by activating the menu item that claims it
+}
+
+Keymap_Action_Target :: struct {
+	kind:    Keymap_Action_Kind,
+	enabled: bool,
+	item:    dagda.Object_Id, // .Standard: the claiming menu item
+}
+
+// keymap_resolve_action is the one answer to "can this action run, and
+// how": keys, mapped controls and menu items, driver perform and the
+// actions listing all use it.
+@(private = "package")
+keymap_resolve_action :: proc(h: ^Host, name: string) -> Keymap_Action_Target {
+	if h == nil {
+		return {}
+	}
+	if sc, std := standard_action_shortcut(name); std {
+		item, bound := menu_resolve_shortcut(h, sc)
+		if !bound {
+			return {}
+		}
+		// Known exactly while a menu item claims it, as the built-in
+		// shortcut always was (labels and conflict suppression unchanged).
+		// Performing it chooses that item.
+		id := item.info.id
+		enabled := item.enabled
+		if c, mapped := action_control_of(h, id); mapped {
+			if _, cstd := standard_action_shortcut(c.action); !cstd {
+				// The item stands for an app action: it runs only when
+				// that action can (app actions never recurse).
+				t := keymap_resolve_action(h, c.action)
+				enabled = enabled && t.kind == .App && t.enabled
+			}
+		}
+		return {kind = .Standard, enabled = enabled, item = id}
 	}
 	if h.app.on_action == nil {
-		return false
+		return {}
 	}
-	_, ok := keymap_find_action(h, action)
-	return ok
+	a, declared := keymap_find_action(h, name)
+	if !declared {
+		return {}
+	}
+	return {kind = .App, enabled = !a.disabled}
+}
+
+// keymap_perform runs inv.name if it resolves. A known but disabled action
+// is consumed without running.
+@(private = "package")
+keymap_perform :: proc(h: ^Host, inv: Action_Invocation) -> (consumed: bool, rebuild: bool) {
+	t := keymap_resolve_action(h, inv.name)
+	switch t.kind {
+	case .Unknown:
+		return false, false
+	case .App:
+		if !t.enabled {
+			return true, false
+		}
+		return true, keymap_invoke(h, inv)
+	case .Standard:
+		if !t.enabled {
+			return true, false
+		}
+		return true, menu_item_perform(h, t.item, inv)
+	}
+	return false, false
+}
+
+// menu_item_perform activates a standard action's menu item as choosing it
+// would: an item mapped to an app action runs that action; otherwise
+// App.handle gets the item. It never resolves a standard action again, so
+// an item mapped to its own standard action cannot recurse.
+@(private = "package")
+menu_item_perform :: proc(h: ^Host, item: dagda.Object_Id, inv: Action_Invocation) -> bool {
+	if c, mapped := action_control_of(h, item); mapped {
+		if _, std := standard_action_shortcut(c.action); !std {
+			next := inv
+			next.name = c.action
+			next.arg = c.arg
+			next.control = item
+			_, rebuild := keymap_perform(h, next)
+			return rebuild
+		}
+	}
+	d := Action_Dispatch{handler = h.app.handle, user_data = h.app.user_data, origin = inv.origin, host = h}
+	return action_dispatch_handle(&d, h, item, .Activate)
 }
 
 @(private = "package")
@@ -692,24 +775,7 @@ keymap_handle_late :: proc(h: ^Host, ev: ^sdl.Event) -> (consumed: bool, rebuild
 // standard action whose menu item is disabled, still consumes the key.
 @(private = "package")
 keymap_run_binding :: proc(h: ^Host, b: dagda.Key_Binding, repeat: bool) -> (consumed: bool, rebuild: bool) {
-	if sc, std := standard_action_shortcut(b.action); std {
-		item, bound := menu_resolve_shortcut(h, sc)
-		if !bound {
-			return false, false
-		}
-		if item.enabled && menu_activate_local(h, item.info.id) {
-			return true, true
-		}
-		return true, false
-	}
-	a, declared := keymap_find_action(h, b.action)
-	if !declared || h.app.on_action == nil {
-		return false, false
-	}
-	if a.disabled {
-		return true, false
-	}
-	return true, keymap_invoke(h, {name = b.action, arg = b.arg, origin = .Local, source = .Key, repeat = repeat})
+	return keymap_perform(h, {name = b.action, arg = b.arg, origin = .Local, source = .Key, repeat = repeat})
 }
 
 // keymap_invoke calls App.on_action with the same host-thread scope as
@@ -755,16 +821,21 @@ action_control_of :: proc(h: ^Host, id: dagda.Object_Id) -> (c: Action_Control, 
 @(private = "package")
 action_control_activate :: proc(h: ^Host, id: dagda.Object_Id, origin: Action_Origin) -> (handled: bool, rebuild: bool) {
 	c, ok := action_control_of(h, id)
-	if !ok || h.app.on_action == nil {
+	if !ok {
 		return false, false
 	}
-	if a, declared := keymap_find_action(h, c.action); declared && a.disabled {
-		return true, false
-	}
+	// The menu item that claims a standard action, mapped to that same
+	// action, is just that item: App.handle gets it.
 	if _, std := standard_action_shortcut(c.action); std {
-		return false, false // standard actions act through their menu item
+		if t := keymap_resolve_action(h, c.action); t.kind == .Standard && t.item == id {
+			return false, false
+		}
 	}
-	return true, keymap_invoke(h, {name = c.action, arg = c.arg, origin = origin, source = .Control, control = id})
+	// A mapped control always means its action. One that cannot run now
+	// (undeclared, withdrawn, disabled) does nothing; it never falls back
+	// to App.handle.
+	_, rebuild = keymap_perform(h, {name = c.action, arg = c.arg, origin = origin, source = .Control, control = id})
+	return true, rebuild
 }
 
 // keymap_label returns the stable label text for keys.
@@ -873,27 +944,14 @@ keymap_driver_op :: proc(ctx: rawptr, frame: dagda.Frame, req: driver.Request) -
 		}
 		arg = s
 	}
-	done: bool
-	if sc, std := standard_action_shortcut(name); std {
-		item, bound := menu_resolve_shortcut(h, sc)
-		if !bound {
-			return driver.reply_error("Unknown_Action"), false
-		}
-		if !item.enabled {
-			return driver.reply_error("Action_Disabled"), false
-		}
-		d := Action_Dispatch{handler = h.app.handle, user_data = h.app.user_data, origin = .Driver}
-		done = action_dispatch_trampoline(&d, item.info.id, .Activate)
-	} else {
-		a, declared := keymap_find_action(h, name)
-		if !declared || h.app.on_action == nil {
-			return driver.reply_error("Unknown_Action"), false
-		}
-		if a.disabled {
-			return driver.reply_error("Action_Disabled"), false
-		}
-		done = keymap_invoke(h, {name = name, arg = arg, origin = .Driver, source = .Name})
+	t := keymap_resolve_action(h, name)
+	if t.kind == .Unknown {
+		return driver.reply_error("Unknown_Action"), false
 	}
+	if !t.enabled {
+		return driver.reply_error("Action_Disabled"), false
+	}
+	_, done := keymap_perform(h, {name = name, arg = arg, origin = .Driver, source = .Name})
 	b := strings.builder_make()
 	strings.write_string(&b, "{\"ok\":true,\"action\":")
 	driver.write_json_string(&b, name)
@@ -1006,17 +1064,20 @@ keymap_actions_json :: proc(h: ^Host) -> string {
 		}
 		strings.write_string(b, "]}")
 	}
+	// Only what perform would accept is listed, with the same enabled.
 	for s in STANDARD_ACTIONS {
-		item, bound := menu_resolve_shortcut(h, s.shortcut)
-		if !bound {
+		t := keymap_resolve_action(h, s.name)
+		if t.kind != .Standard {
 			continue
 		}
-		write_action(&b, h, idx, contexts, s.name, s.label, item.enabled, item.info.id, &first)
+		write_action(&b, h, idx, contexts, s.name, s.label, t.enabled, t.item, &first)
 	}
-	if h.app.on_action != nil {
-		for a in h.app.actions {
-			write_action(&b, h, idx, contexts, a.name, a.label, !a.disabled, nil, &first)
+	for a in h.app.actions {
+		t := keymap_resolve_action(h, a.name)
+		if t.kind != .App {
+			continue
 		}
+		write_action(&b, h, idx, contexts, a.name, a.label, t.enabled, nil, &first)
 	}
 	strings.write_string(&b, "]}")
 	return strings.to_string(b)

@@ -206,6 +206,12 @@ def run(app, passed):
     assert app.shown("outline.move_up") == ("Up", ["Up"]), app.shown("outline.move_up")
     # The Next button performs move_down and its tooltip shows Down.
     assert app.shown("outline.move_down") == ("Down", ["Down", "Down"]), app.shown("outline.move_down")
+    # Clicking the mapped Next button performs outline.move_down.
+    app.click_role("toolbar.next")
+    expect_status(app, selected="Budget", last="outline.move_down/Control/Local")
+    app.click_role("outline.slide")  # Intro
+    app.key("down")
+    expect_status(app, selected="Plan")
     app.click_role("editor.notes")
     assert app.actions()["contexts"] == ["editor"]
     app.key("down")

@@ -582,7 +582,7 @@ a11y_activate_element :: proc(h: ^Host, id: dagda.Object_Id) -> bool {
 	prev_host := dispatch_host
 	dispatch_host = h
 	defer dispatch_host = prev_host
-	local_action := Action_Dispatch{handler = h.app.handle, user_data = h.app.user_data, origin = .Local}
+	local_action := Action_Dispatch{handler = h.app.handle, user_data = h.app.user_data, origin = .Local, host = h}
 	local_handler: dagda.Action_Handler = h.app.handle != nil || h.app.on_action != nil ? action_dispatch_trampoline : nil
 	if dagda.invoke(h.frame, id, .Activate, local_handler, &local_action) == .Applied {
 		if !host_rebuild_frame(h) {

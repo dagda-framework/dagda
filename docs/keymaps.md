@@ -55,10 +55,26 @@ borrowed for the whole run, like the other `App` tables.
 A `Named_Action` with `disabled = true` still consumes its keys but does not
 run. Driver `perform` refuses it with `Action_Disabled`.
 
-A mapped control (`App.action_controls`) calls `on_action` instead of
-`App.handle` when it is activated by click, Enter or Space, menu choice or a
-driver `invoke`. The control's menu row, or its tooltip when the tooltip has
-no `command`, shows the action's binding.
+A mapped control (`App.action_controls`) performs its action instead of
+calling `App.handle` when it is activated by click, Enter or Space, menu
+choice or a driver `invoke`. The control's menu row, or its tooltip when the
+tooltip has no `command`, shows the action's binding.
+
+Keys, controls, menu items, driver `perform` and the `actions` listing all
+use the same rule to decide whether an action can run:
+
+- An **app action** can run when it is declared in `App.actions` and
+  `App.on_action` is set. If it is declared `disabled`, it is known but does
+  not run.
+- A **standard action** (`dagda.save` …) can run while a `Menu_Shortcut`
+  item claims it. It is disabled while that item is disabled. Performing it
+  chooses that item. If the item is itself mapped to an app action, that
+  action runs, and `control` names the item. Otherwise `App.handle` gets the
+  item, with the caller's origin. An item mapped to its own standard action
+  is just that item, so there is no recursion.
+- **Anything else is unknown.** A control mapped to an unknown or disabled
+  action does nothing. It does not fall back to `App.handle`. Driver
+  `perform` refuses it, and `actions` does not list an unknown action.
 
 ## Keymap files
 
