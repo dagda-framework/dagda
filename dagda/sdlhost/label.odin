@@ -157,7 +157,7 @@ label_draw :: proc(h: ^Host, bounds: dagda.Rect, text: string, raw_style: dagda.
 				default_valign = default_valign,
 			)
 			defer styled_text_layout_destroy(&layout)
-			palette := editing_field_palette(host_editing_colors(h), color, {31, 36, 47, 255}, {})
+			palette := editing_field_palette(host_editing_colors(h), color, to_sdl_color(pal.label_fill.? or_else dagda.Color{31, 36, 47, 255}), {})
 			styled_text_layout_draw(&layout, h, bounds, palette, false, 0, 0, scale_x, scale_y)
 			return
 		}
