@@ -42,7 +42,7 @@ $result.installer_sha256 = (Get-FileHash $setup -Algorithm SHA256).Hash.ToLower(
 $sig = Get-AuthenticodeSignature $setup
 $result.installer_signer = "$($sig.SignerCertificate.Subject) ($($sig.Status))"
 $p = Start-Process -FilePath $setup -Wait -PassThru -ArgumentList @(
-  '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/CURRENTUSER', "/LOG=`"$(Join-Path $Out 'install.log')`"")
+  '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/CURRENTUSER', "/DIR=`"$installDir`"", "/LOG=`"$(Join-Path $Out 'install.log')`"")
 if ($p.ExitCode -ne 0 -or -not (Test-Path $exe)) { Fail "install exit $($p.ExitCode)" }
 $result.counter_sha256 = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLower()
 $result.open_command = (Get-ItemProperty 'HKCU:\Software\Classes\dev.dagda.Counter.dcounter\shell\open\command').'(default)'
