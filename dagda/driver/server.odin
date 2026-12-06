@@ -29,15 +29,36 @@ Socket_Poll_Result :: struct {
 	hup:   bool,
 }
 
+// Optional host hook for host-managed driver operations (such as inspecting
+// or answering a pending file dialog, capture, or permissions). Multiple hooks
+// can be registered with server_add_dispatch; they are consulted in
+// registration order until one returns handled == true.
+Extra_Dispatch_Proc :: #type proc(ctx: rawptr, line: string) -> (reply: string, applied: bool, handled: bool)
+
+Extra_Dispatch_Entry :: struct {
+	fn:  Extra_Dispatch_Proc,
+	ctx: rawptr,
+}
+
 // Server is a non-blocking Unix-domain socket server that runs on the host's
 // main thread so idle or partially written clients never stall UI rendering.
 Server :: struct {
-	active:         bool,
-	path:           string,
-	path_allocator: mem.Allocator,
-	listen_fd:      Socket_Handle,
-	identity:       Endpoint_Identity,
-	clients:        [dynamic]Client_Conn,
+	active:          bool,
+	path:            string,
+	path_allocator:  mem.Allocator,
+	listen_fd:       Socket_Handle,
+	identity:        Endpoint_Identity,
+	clients:         [dynamic]Client_Conn,
+	extra_dispatches: [dynamic]Extra_Dispatch_Entry,
+}
+
+// server_add_dispatch registers an extension dispatch hook without replacing
+// previously registered hooks.
+server_add_dispatch :: proc(srv: ^Server, fn: Extra_Dispatch_Proc, ctx: rawptr) {
+	if srv == nil || fn == nil {
+		return
+	}
+	append(&srv.extra_dispatches, Extra_Dispatch_Entry{fn = fn, ctx = ctx})
 }
 
 @(private = "package")
@@ -117,6 +138,8 @@ server_stop :: proc(srv: ^Server) {
 	}
 	delete(srv.clients)
 	srv.clients = nil
+	delete(srv.extra_dispatches)
+	srv.extra_dispatches = nil
 	if srv.listen_fd != INVALID_SOCKET_HANDLE {
 		close_socket(srv.listen_fd)
 		srv.listen_fd = INVALID_SOCKET_HANDLE
@@ -242,10 +265,21 @@ server_poll_source :: proc(
 						line := string(client.in_buf[:line_end])
 						reply: string
 						applied: bool
-						if use_edits {
-							reply, applied = dispatch_edits(frame^, handler, user_data, source, line)
-						} else {
-							reply, applied = dispatch(frame^, handler, user_data, line)
+						handled := false
+						for entry in srv.extra_dispatches {
+							if entry.fn != nil {
+								reply, applied, handled = entry.fn(entry.ctx, line)
+								if handled {
+									break
+								}
+							}
+						}
+						if !handled {
+							if use_edits {
+								reply, applied = dispatch_edits(frame^, handler, user_data, source, line)
+							} else {
+								reply, applied = dispatch(frame^, handler, user_data, line)
+							}
 						}
 
 						remaining := len(client.in_buf) - (nl + 1)

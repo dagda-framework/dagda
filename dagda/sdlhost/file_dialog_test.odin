@@ -1,0 +1,456 @@
+package sdlhost
+
+import "base:runtime"
+import "core:fmt"
+import "core:mem"
+import "core:os"
+import "core:strings"
+import "core:sync"
+import "core:testing"
+import "core:thread"
+import "core:time"
+import "dagda:dagda"
+import "dagda:dagda/driver"
+
+// Tests for GH #155: sdlhost.show_open_dialog / show_save_dialog,
+// host-thread callback delivery, cancel vs error distinction, multi-select,
+// builder/pending guards, teardown while pending, and driver dialog answers.
+
+@(private = "file")
+FD_OPEN_ID :: dagda.Object_Id(10)
+@(private = "file")
+FD_SAVE_ID :: dagda.Object_Id(11)
+
+@(private = "file")
+FD_App :: struct {
+	elements:         [2]dagda.Canvas_Element,
+	last_kind:        File_Dialog_Kind,
+	last_status:      File_Dialog_Status,
+	last_filter:      int,
+	last_error:       string,
+	last_paths:       [dynamic]string,
+	callbacks:        int,
+	try_in_builder:   bool,
+	in_builder_ok:    bool,
+	open_allow_many:  bool,
+}
+
+@(private = "file")
+fd_app_destroy :: proc(a: ^FD_App) {
+	for p in a.last_paths {
+		delete(p)
+	}
+	delete(a.last_paths)
+	delete(a.last_error)
+}
+
+@(private = "file")
+fd_on_result :: proc(data: rawptr, res: File_Dialog_Result) -> bool {
+	a := (^FD_App)(data)
+	a.callbacks += 1
+	a.last_kind = res.kind
+	a.last_status = res.status
+	a.last_filter = res.filter_index
+	delete(a.last_error)
+	a.last_error = strings.clone(res.error_message)
+	for p in a.last_paths {
+		delete(p)
+	}
+	clear(&a.last_paths)
+	for p in res.paths {
+		append(&a.last_paths, strings.clone(p))
+	}
+	return true
+}
+
+@(private = "file")
+fd_canvas :: proc(data: rawptr) -> dagda.Canvas {
+	a := (^FD_App)(data)
+	if a.try_in_builder {
+		a.in_builder_ok = show_open_dialog({title = "Bad"}, fd_on_result, a)
+	}
+	a.elements = {
+		{info = {id = FD_OPEN_ID, role = "cmd.open"}, kind = .Button, text = "Open...", bounds = {20, 20, 120, 40}},
+		{info = {id = FD_SAVE_ID, role = "cmd.save_as"}, kind = .Button, text = "Save As...", bounds = {160, 20, 120, 40}},
+	}
+	return {size = {360, 120}, elements = a.elements[:]}
+}
+
+@(private = "file")
+fd_handle :: proc(data: rawptr, id: dagda.Object_Id, action: dagda.Action) -> bool {
+	a := (^FD_App)(data)
+	if action != .Activate {
+		return false
+	}
+	filters := [2]File_Dialog_Filter{
+		{name = "Presentations", pattern = "vdeck;pptx"},
+		{name = "All files", pattern = "*"},
+	}
+	if id == FD_OPEN_ID {
+		return show_open_dialog({
+			title            = "Open Deck",
+			filters          = filters[:],
+			default_location = "/tmp",
+			default_name     = "deck.vdeck",
+			allow_many       = a.open_allow_many,
+		}, fd_on_result, a)
+	}
+	if id == FD_SAVE_ID {
+		return show_save_dialog({
+			title            = "Save Deck As",
+			filters          = filters[:],
+			default_location = "/tmp",
+			default_name     = "export.vdeck",
+		}, fd_on_result, a)
+	}
+	return false
+}
+
+@(test)
+test_file_dialog_guards_cancel_error_multiselect_and_teardown :: proc(t: ^testing.T) {
+	a: FD_App
+	a.open_allow_many = true
+	defer fd_app_destroy(&a)
+
+	h: Host
+	h.viewport = {360, 120}
+	h.app = {
+		user_data = &a,
+		canvas    = fd_canvas,
+		handle    = fd_handle,
+	}
+	defer {
+		file_dialog_destroy(&h.file_dialog)
+		dagda.frame_destroy(&h.driver_frame)
+		dagda.frame_destroy(&h.frame)
+	}
+	testing.expect(t, host_rebuild_frame(&h))
+
+	// Outside host callback -> returns false.
+	testing.expect(t, !show_open_dialog({title = "Outside"}, fd_on_result, &a))
+	testing.expect(t, !show_save_dialog({title = "Outside"}, fd_on_result, &a))
+
+	// Inside builder -> returns false.
+	a.try_in_builder = true
+	a.in_builder_ok = true
+	testing.expect(t, host_rebuild_frame(&h))
+	a.try_in_builder = false
+	testing.expect(t, !a.in_builder_ok)
+	testing.expect(t, !h.file_dialog.pending)
+
+	// No pending dialog -> driver query reports pending:false, answer fails cleanly.
+	r_none, _, h_none := host_driver_dialog_dispatch(&h, `{"op":"dialog"}`)
+	defer delete(r_none)
+	testing.expect(t, h_none)
+	testing.expect(t, strings.contains(r_none, `"pending":false`))
+
+	r_err, _, h_err := host_driver_dialog_dispatch(&h, `{"op":"dialog-answer","cancel":true}`)
+	defer delete(r_err)
+	testing.expect(t, h_err)
+	testing.expect(t, strings.contains(r_err, `"No_Pending_Dialog"`))
+
+	// Open multi-select dialog inside host callback; second concurrent open fails.
+	{
+		prev := dispatch_host
+		dispatch_host = &h
+		defer dispatch_host = prev
+		testing.expect(t, !show_open_dialog({title = "NilCb"}, nil, &a))
+		testing.expect(t, fd_handle(&a, FD_OPEN_ID, .Activate))
+		testing.expect(t, !fd_handle(&a, FD_SAVE_ID, .Activate)) // already pending
+	}
+
+	r_pend, _, _ := host_driver_dialog_dispatch(&h, `{"op":"dialog"}`)
+	defer delete(r_pend)
+	testing.expect(t, strings.contains(r_pend, `"pending":true`))
+	testing.expect(t, strings.contains(r_pend, `"kind":"open"`))
+	testing.expect(t, strings.contains(r_pend, `"allow_many":true`))
+
+	// Answer with 2 paths + filter index 0.
+	r_ok, app_ok, _ := host_driver_dialog_dispatch(&h, `{"op":"dialog-answer","paths":["/tmp/a.vdeck","/tmp/b.pptx"],"filter":0}`)
+	defer delete(r_ok)
+	testing.expect(t, app_ok)
+	testing.expect(t, strings.contains(r_ok, `"status":"ok"`))
+	testing.expect_value(t, a.callbacks, 1)
+	testing.expect_value(t, a.last_kind, File_Dialog_Kind.Open)
+	testing.expect_value(t, a.last_status, File_Dialog_Status.Ok)
+	testing.expect_value(t, a.last_filter, 0)
+	testing.expect_value(t, len(a.last_paths), 2)
+	testing.expect_value(t, a.last_paths[0], "/tmp/a.vdeck")
+	testing.expect_value(t, a.last_paths[1], "/tmp/b.pptx")
+	testing.expect(t, !h.file_dialog.pending)
+
+	// Save dialog rejects multiple paths, then accepts Cancel distinct from Error.
+	{
+		prev := dispatch_host
+		dispatch_host = &h
+		defer dispatch_host = prev
+		testing.expect(t, fd_handle(&a, FD_SAVE_ID, .Activate))
+	}
+	r_many, _, _ := host_driver_dialog_dispatch(&h, `{"op":"dialog-answer","paths":["/tmp/1.vdeck","/tmp/2.vdeck"]}`)
+	defer delete(r_many)
+	testing.expect(t, strings.contains(r_many, `"Too_Many_Paths"`))
+	testing.expect(t, h.file_dialog.pending) // still pending after invalid answer
+
+	r_cancel, _, _ := host_driver_dialog_dispatch(&h, `{"op":"dialog-answer","cancel":true}`)
+	defer delete(r_cancel)
+	testing.expect_value(t, a.callbacks, 2)
+	testing.expect_value(t, a.last_kind, File_Dialog_Kind.Save)
+	testing.expect_value(t, a.last_status, File_Dialog_Status.Cancelled)
+	testing.expect_value(t, len(a.last_paths), 0)
+	testing.expect_value(t, a.last_error, "")
+
+	// Error is distinct from Cancel.
+	{
+		prev := dispatch_host
+		dispatch_host = &h
+		defer dispatch_host = prev
+		testing.expect(t, fd_handle(&a, FD_SAVE_ID, .Activate))
+	}
+	r_fail, _, _ := host_driver_dialog_dispatch(&h, `{"op":"dialog-answer","error":"Portal unavailable"}`)
+	defer delete(r_fail)
+	testing.expect_value(t, a.callbacks, 3)
+	testing.expect_value(t, a.last_status, File_Dialog_Status.Error)
+	testing.expect_value(t, a.last_error, "Portal unavailable")
+
+	// Pending dialog torn down cleanly on host destroy without invoking callback.
+	{
+		prev := dispatch_host
+		dispatch_host = &h
+		defer dispatch_host = prev
+		testing.expect(t, fd_handle(rawptr(&a), FD_OPEN_ID, .Activate))
+	}
+	testing.expect(t, h.file_dialog.pending)
+	file_dialog_destroy(&h.file_dialog)
+	testing.expect(t, !h.file_dialog.pending)
+	testing.expect_value(t, a.callbacks, 3)
+}
+
+@(test)
+test_file_dialog_host_run_and_driver :: proc(t: ^testing.T) {
+	sync.mutex_guard(&sdl_test_mu)
+	Run_State :: struct {
+		app:       FD_App,
+		handle:    Rebuild_Handle,
+		done:      bool,
+		sock_path: string,
+		connected: bool,
+		open_ok:   bool,
+		save_ok:   bool,
+		worker:    ^thread.Thread,
+		watchdog:  ^thread.Thread,
+	}
+	rs: Run_State
+	rs.app.open_allow_many = false
+	defer fd_app_destroy(&rs.app)
+
+	tmp_dir, _ := os.temp_dir(context.temp_allocator)
+	sock_dir := fmt.tprintf("%s/dagda-fd-%d", tmp_dir, os.get_pid())
+	_ = os.make_directory(sock_dir)
+	defer _ = os.remove(sock_dir)
+	rs.sock_path = fmt.tprintf("%s/x.sock", sock_dir)
+	defer _ = os.remove(rs.sock_path)
+
+	app := App{
+		title     = "File Dialog Driver Test",
+		width     = 360,
+		height    = 120,
+		user_data = &rs,
+		canvas    = proc(d: rawptr) -> dagda.Canvas { return fd_canvas(&(^Run_State)(d).app) },
+		handle    = proc(d: rawptr, id: dagda.Object_Id, act: dagda.Action) -> bool { return fd_handle(&(^Run_State)(d).app, id, act) },
+		on_ready  = proc(d: rawptr, handle: Rebuild_Handle) {
+			s := (^Run_State)(d)
+			s.handle = handle
+			s.watchdog = thread.create_and_start_with_data(s, proc(p: rawptr) {
+				st := (^Run_State)(p)
+				for _ in 0 ..< 200 {
+					if sync.atomic_load_explicit(&st.done, .Acquire) {
+						return
+					}
+					time.sleep(10 * time.Millisecond)
+				}
+				request_close(st.handle)
+			})
+			s.worker = thread.create_and_start_with_data(s, proc(p: rawptr) {
+				st := (^Run_State)(p)
+				defer {
+					sync.atomic_store_explicit(&st.done, true, .Release)
+					request_close(st.handle)
+				}
+				fd, ok := driver.connect_unix(st.sock_path)
+				if !ok {
+					return
+				}
+				st.connected = true
+				defer driver.close_socket(fd)
+				reader := driver.Line_Reader{fd = fd}
+
+				roundtrip :: proc(fd: driver.Socket_Handle, r: ^driver.Line_Reader, req: string) -> (string, bool) {
+					if !driver.write_all(fd, req) { return "", false }
+					return driver.read_line(r)
+				}
+
+				// 1. Invoke Open..., verify pending, answer with path.
+				if line, rok := roundtrip(fd, &reader, "{\"op\":\"invoke\",\"id\":10,\"action\":\"activate\"}\n"); rok {
+					delete(line)
+				} else { return }
+				if line, rok := roundtrip(fd, &reader, "{\"op\":\"dialog\"}\n"); rok {
+					ok_p := strings.contains(line, `"pending":true`) && strings.contains(line, `"kind":"open"`)
+					delete(line)
+					if !ok_p { return }
+				} else { return }
+				if line, rok := roundtrip(fd, &reader, "{\"op\":\"dialog-answer\",\"path\":\"/tmp/picked.vdeck\"}\n"); rok {
+					st.open_ok = strings.contains(line, `"ok":true`)
+					delete(line)
+				} else { return }
+
+				// 2. Invoke Save As..., verify pending, answer with path.
+				if line, rok := roundtrip(fd, &reader, "{\"op\":\"invoke\",\"id\":11,\"action\":\"activate\"}\n"); rok {
+					delete(line)
+				} else { return }
+				if line, rok := roundtrip(fd, &reader, "{\"op\":\"dialog\"}\n"); rok {
+					ok_p := strings.contains(line, `"pending":true`) && strings.contains(line, `"kind":"save"`)
+					delete(line)
+					if !ok_p { return }
+				} else { return }
+				if line, rok := roundtrip(fd, &reader, "{\"op\":\"dialog-answer\",\"path\":\"/tmp/saved.vdeck\"}\n"); rok {
+					st.save_ok = strings.contains(line, `"ok":true`)
+					delete(line)
+				} else { return }
+			})
+		},
+	}
+
+	code := run(app, {socket_path = rs.sock_path})
+	sync.atomic_store_explicit(&rs.done, true, .Release)
+	if rs.worker != nil {
+		thread.join(rs.worker)
+		thread.destroy(rs.worker)
+	}
+	if rs.watchdog != nil {
+		thread.join(rs.watchdog)
+		thread.destroy(rs.watchdog)
+	}
+
+	testing.expect_value(t, code, 0)
+	testing.expect(t, rs.connected)
+	testing.expect(t, rs.open_ok)
+	testing.expect(t, rs.save_ok)
+	testing.expect_value(t, rs.app.callbacks, 2)
+	testing.expect_value(t, rs.app.last_kind, File_Dialog_Kind.Save)
+	testing.expect_value(t, rs.app.last_status, File_Dialog_Status.Ok)
+	testing.expect_value(t, len(rs.app.last_paths), 1)
+	testing.expect_value(t, rs.app.last_paths[0], "/tmp/saved.vdeck")
+}
+
+@(test)
+test_file_dialog_async_cb_partial_alloc_chaining_and_late_shutdown :: proc(t: ^testing.T) {
+	// 1. Native-like async completion via file_dialog_sdl_cb:
+	//    - saves box.allocator by value before host_complete_file_dialog frees box
+	//    - returning false from callback produces needs_rebuild == false
+	//    - chaining a Save dialog from inside Open callback works cleanly
+	Chain_State :: struct {
+		calls:       int,
+		last_status: File_Dialog_Status,
+		last_kind:   File_Dialog_Kind,
+		last_path:   string,
+		chain_save:  bool,
+		chained_ok:  bool,
+	}
+	cs: Chain_State
+	chain_cb :: proc(data: rawptr, res: File_Dialog_Result) -> bool {
+		s := (^Chain_State)(data)
+		s.calls += 1
+		s.last_status = res.status
+		s.last_kind = res.kind
+		delete(s.last_path)
+		s.last_path = len(res.paths) > 0 ? strings.clone(res.paths[0]) : ""
+		if s.chain_save && res.kind == .Open && res.status == .Ok {
+			s.chain_save = false
+			s.chained_ok = show_save_dialog({title = "Chained Save"}, chain_cb, s)
+		}
+		return false // decline rebuild
+	}
+	defer delete(cs.last_path)
+
+	h: Host
+	h.viewport = {320, 120}
+	defer file_dialog_destroy(&h.file_dialog)
+
+	box, _ := new(File_Dialog_Box)
+	box^ = {ref_count = 2, allocator = context.allocator, ctx = context}
+	h.file_dialog = {
+		pending   = true,
+		kind      = .Open,
+		cb        = chain_cb,
+		user_data = &cs,
+		allocator = context.allocator,
+		box       = box,
+	}
+	cs.chain_save = true
+
+	// Simulate async SDL callback thread delivering one path.
+	files := [2]cstring{"/tmp/async.vdeck", nil}
+	file_dialog_sdl_cb(box, raw_data(files[:]), 0)
+
+	// Poll on host thread: delivers result, frees box cleanly, chains Save dialog, declines rebuild.
+	needs_rebuild := host_poll_file_dialog(&h)
+	testing.expect(t, !needs_rebuild)
+	testing.expect_value(t, cs.calls, 1)
+	testing.expect_value(t, cs.last_status, File_Dialog_Status.Ok)
+	testing.expect_value(t, cs.last_path, "/tmp/async.vdeck")
+	testing.expect(t, cs.chained_ok)
+	testing.expect(t, h.file_dialog.pending && h.file_dialog.kind == .Save)
+	file_dialog_destroy(&h.file_dialog)
+
+	// 2. Partial allocation failure in file_dialog_sdl_cb:
+	//    Allow 1st path clone to succeed, fail 2nd -> must report .Error (never truncated .Ok) with zero leaks.
+	Budget_Alloc :: struct {
+		backing: runtime.Allocator,
+		limit:   int,
+		count:   int,
+	}
+	ba := Budget_Alloc{backing = context.allocator, limit = 2} // allows 1st path clone + dynamic array grow, fails 2nd path clone
+	budget_proc :: proc(allocator_data: rawptr, mode: mem.Allocator_Mode, size, alignment: int, old_memory: rawptr, old_size: int, loc: runtime.Source_Code_Location) -> ([]byte, mem.Allocator_Error) {
+		b := (^Budget_Alloc)(allocator_data)
+		if mode == .Alloc || mode == .Alloc_Non_Zeroed || mode == .Resize || mode == .Resize_Non_Zeroed {
+			if b.count >= b.limit {
+				return nil, .Out_Of_Memory
+			}
+			b.count += 1
+		}
+		return b.backing.procedure(b.backing.data, mode, size, alignment, old_memory, old_size, loc)
+	}
+	b_alloc := mem.Allocator{procedure = budget_proc, data = &ba}
+
+	box_oom, _ := new(File_Dialog_Box)
+	box_oom^ = {ref_count = 2, allocator = b_alloc, ctx = context}
+	h.file_dialog = {
+		pending   = true,
+		kind      = .Open,
+		cb        = chain_cb,
+		user_data = &cs,
+		allocator = context.allocator,
+		box       = box_oom,
+	}
+	two_files := [3]cstring{"/tmp/first.vdeck", "/tmp/second.vdeck", nil}
+	file_dialog_sdl_cb(box_oom, raw_data(two_files[:]), 0)
+	_ = host_poll_file_dialog(&h)
+	testing.expect_value(t, cs.calls, 2)
+	testing.expect_value(t, cs.last_status, File_Dialog_Status.Error)
+	testing.expect_value(t, cs.last_path, "")
+
+	// 3. Late async completion after host teardown: no callback, no crash, zero leaks.
+	box_late, _ := new(File_Dialog_Box)
+	box_late^ = {ref_count = 2, allocator = context.allocator, ctx = context}
+	h.file_dialog = {
+		pending   = true,
+		kind      = .Save,
+		cb        = chain_cb,
+		user_data = &cs,
+		allocator = context.allocator,
+		box       = box_late,
+	}
+	file_dialog_destroy(&h.file_dialog)
+	file_dialog_sdl_cb(box_late, raw_data(files[:]), 0)
+	testing.expect_value(t, cs.calls, 2) // callback NOT invoked after teardown
+}
