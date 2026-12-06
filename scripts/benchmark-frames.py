@@ -50,6 +50,12 @@ class Window:
         self.write(command)
         self.read("CONTROL_OK")
 
+    def checkpoint(self, frame):
+        self.write("frame-checkpoint")
+        frame.update(fields(self.read("CHECKPOINT ")))
+        assert int(frame["frames_after_drain"]) >= int(frame["frames"]), frame
+        assert int(frame["builds_after_drain"]) >= int(frame["builds"]), frame
+
     def measure(self, cause, command=""):
         self.write(f"frame-probe {cause}" + ("\n"+command if command else ""))
         self.read("CONTROL_OK frame-probe")
@@ -57,6 +63,7 @@ class Window:
         if frame["cause"].lower() != cause or frame["ok"] != "true":
             raise RuntimeError(frame)
         state = fields(self.read("MODEL "))
+        self.checkpoint(frame)
         return frame, state
 
 
@@ -83,6 +90,7 @@ def exercise(window, scene, count):
             frame, _ = window.measure("blink")
             verify(frame, 0, 1)
             assert frame["hidden"] == "true" and int(frame["styled_layouts"]) > 0, frame
+            assert int(frame["builds_after_drain"]) == 0, frame
             yield i, "caret-blink", frame
             frame, state = window.measure("text", "text z")
             verify(frame, 1, 1)
@@ -164,6 +172,7 @@ def main():
                 cold = fields(win.read("FRAME "))
                 elapsed = time.monotonic_ns()-win.start
                 assert cold["cause"] == "Startup" and cold["ok"] == "true", cold
+                win.checkpoint(cold)
                 rows.append(dict(run=run, index=0, workload="startup-"+scene, launch_to_observed_ns=elapsed, **cold))
                 for i, name, frame in exercise(win, scene, args.samples+meta["warmups"]):
                     if i >= meta["warmups"]:

@@ -22,10 +22,26 @@ when FRAME_PROBE {
 		builds, resolved, widths, styled_layouts, plain_labels, painted, visited: int,
 	}
 
+	@(thread_local, private="package")
+	probe_work: struct {
+		builds, frames, start_builds, start_frames: u64,
+		checkpoint_pending: bool,
+	}
+
+	@(private="package")
+	probe_checkpoint :: proc() {
+		if !probe_work.checkpoint_pending { return }
+		fmt.printf("CHECKPOINT builds_after_drain=%d frames_after_drain=%d\n",
+			probe_work.builds-probe_work.start_builds, probe_work.frames-probe_work.start_frames)
+		_ = os.flush(os.stdout)
+		probe_work.checkpoint_pending = false
+	}
+
 	@(private="package")
 	probe_begin :: proc(cause: Probe_Cause, input: u64) {
 		if probe.armed != cause { return }
 		now := sdl.GetTicksNS()
+		probe_work.start_builds, probe_work.start_frames = probe_work.builds, probe_work.frames
 		probe = {active=cause, saved_blink=probe.saved_blink, input=input > 0 ? input : now, dispatch=now}
 	}
 
@@ -50,6 +66,12 @@ when FRAME_PROBE {
 
 	@(private="package")
 	probe_control :: proc(h: ^Host, line: string) -> bool {
+		if line == "frame-checkpoint" {
+			// Reply at the end of this event-loop iteration, after any redraw
+			// requested by the already queued events has been submitted.
+			probe_work.checkpoint_pending = true
+			return true
+		}
 		if strings.has_prefix(line, "frame-size ") {
 			w, ht, ok := parse_size_arg(line[len("frame-size "):])
 			if ok && probe.armed == .Resize && sdl.SetWindowSize(h.window, w, ht) {

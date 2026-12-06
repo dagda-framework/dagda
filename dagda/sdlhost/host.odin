@@ -692,6 +692,7 @@ host_rebuild_frame :: proc(h: ^Host) -> bool {
 	builder_scope := focus_restore_enter(false)
 	// Keep the callback and resolver boundaries distinct for the opt-in probe.
 	when FRAME_PROBE {
+		probe_work.builds += 1
 		if probe.active != .None { probe.builds += 1 }
 	}
 	builder_start, resolver_start: u64
@@ -986,7 +987,10 @@ host_render :: proc(h: ^Host, screenshot_path := "") -> bool {
 		}
 	}
 	ok = sdl.RenderPresent(h.renderer) && ok
-	when FRAME_PROBE { if probe.active != .None { probe_finish(h, ok) } }
+	when FRAME_PROBE {
+		probe_work.frames += 1
+		if probe.active != .None { probe_finish(h, ok) }
+	}
 	h.needs_redraw = false
 	return ok
 }
@@ -2323,6 +2327,7 @@ host_handle_window_event :: proc(h: ^Host, ev: ^sdl.Event) -> bool {
 
 run :: proc(app: App, opts: Run_Options = {}) -> int {
 	when FRAME_PROBE {
+		probe_work = {}
 		probe = {armed=.Startup}
 		probe_begin(.Startup, 0)
 	}
@@ -2580,6 +2585,7 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 		if running && h.needs_redraw {
 			_ = host_present(&h)
 		}
+		when FRAME_PROBE { probe_checkpoint() }
 	}
 
 	rebuild_mark_closing(h.rebuild)
