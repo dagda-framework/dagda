@@ -15,7 +15,10 @@
 //   tis-enable <id>...          TISEnableInputSource for each id
 //   tis-select <id>             TISSelectInputSource, then report the current id
 //   front                       frontmost application pid/bundle
-//   activate <pid>              NSRunningApplication.activate
+//   activate <pid>              NSRunningApplication.activate; if macOS refuses
+//                               (cooperative activation), a real HID click on the
+//                               pid's own title bar, after checking via CGWindowList
+//                               that the topmost window at that point is the pid's
 //   windows [pid]               on-screen windows (all owners, or one pid)
 //   keys --pid P <spec>...      post keys; refuses unless pid P is frontmost
 //                               spec: n, return, space, escape, tab, cmd+o,
@@ -334,8 +337,25 @@ case "activate":
     guard let p = Int32(args.first ?? ""), let app = NSRunningApplication(processIdentifier: p) else { fail("activate: no such pid") }
     let ok = app.activate(options: [.activateAllWindows])
     var waited = 0
-    while frontPid() != p && waited < 50 { usleep(100_000); waited += 1 }
-    emit(["activate": Int(p), "requested_ok": ok, "front": frontmost()])
+    while frontPid() != p && waited < 20 { usleep(100_000); waited += 1 }
+    var route = "NSRunningApplication.activate"
+    if frontPid() != p {
+        let all = windows(nil)
+        if let w = all.first(where: { ($0["pid"] as! Int) == Int(p) && ($0["layer"] as! Int) == 0 && ($0["w"] as! Double) > 100 }) {
+            let x = (w["x"] as! Double) + (w["w"] as! Double) / 2, y = (w["y"] as! Double) + 12
+            let top = all.first { ($0["layer"] as! Int) == 0 && x >= ($0["x"] as! Double) && x < ($0["x"] as! Double) + ($0["w"] as! Double)
+                && y >= ($0["y"] as! Double) && y < ($0["y"] as! Double) + ($0["h"] as! Double) }
+            if let top = top, (top["pid"] as! Int) == Int(p) {
+                click(x, y)
+                route = "HID click on own title bar at (\(x), \(y))"
+                waited = 0
+                while frontPid() != p && waited < 30 { usleep(100_000); waited += 1 }
+            } else {
+                route = "activation refused; title bar covered by \(String(describing: top))"
+            }
+        }
+    }
+    emit(["activate": Int(p), "requested_ok": ok, "route": route, "front": frontmost()])
 case "windows":
     emit(["windows": windows(args.first.flatMap { Int32($0) })])
 case "keys":

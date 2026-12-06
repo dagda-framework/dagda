@@ -30,6 +30,9 @@ import sys
 import time
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import fixture_app  # noqa: E402
+
 ROMAJI_MODE = "com.apple.inputmethod.Kotoeri.RomajiTyping.Japanese"
 ENABLE = [
     "com.apple.inputmethod.Kotoeri.RomajiTyping",
@@ -89,12 +92,15 @@ class Run:
 
     # fixture -----------------------------------------------------------
     def start_fixture(self):
-        import os
         self.trace = self.out / "edit-trace.txt"
         self.stdout_path = self.out / "fixture-stdout.txt"
-        env = dict(os.environ, DAGDA_EDIT_TRACE=str(self.trace), SDL_VIDEODRIVER="cocoa")
-        self.fx_out = open(self.stdout_path, "wb")
-        self.proc = subprocess.Popen([self.a.binary], stdout=self.fx_out, stderr=subprocess.STDOUT, env=env)
+        for f in (self.trace, self.stdout_path):
+            f.unlink(missing_ok=True)
+        self.stdout_path.touch()
+        app, exe, sign = fixture_app.make_app(self.a.binary, "shaped-text", "dev.dagda.verify.shaped-text", self.out)
+        pid, cmd = fixture_app.launch(app, exe, {"DAGDA_EDIT_TRACE": str(self.trace), "SDL_VIDEODRIVER": "cocoa"}, self.stdout_path)
+        self.proc = fixture_app.Proc(pid)
+        self.report["launch"] = {"app": str(app), "bundle_id": "dev.dagda.verify.shaped-text", "codesign": sign, "open": cmd, "pid": pid}
 
     def lines(self):
         return self.stdout_path.read_text(encoding="utf-8", errors="replace").splitlines() if self.stdout_path.exists() else []
@@ -228,7 +234,7 @@ class Run:
         self.report["content_origin_global"] = self.content
         self.log(f"window: {self.win}; content origin (global pt) {self.content}")
 
-        act = self.nat("activate", self.proc.pid)
+        act = self.nat("activate", self.proc.pid, timeout=30)
         self.log(f"activate: {act}")
         if act["front"]["pid"] != self.proc.pid:
             raise Unavailable(f"fixture could not be made frontmost: {act}")
@@ -377,8 +383,6 @@ def main():
         if run.report.get("restore", {}).get("source_restored") is False:
             run.report["checks"]["input_source_restored"] = False
             code = code or 1
-        if getattr(run, "fx_out", None):
-            run.fx_out.close()
         run.report["exit"] = code
         (run.out / "ime-receipts.json").write_text(json.dumps(run.report, ensure_ascii=False, indent=2), encoding="utf-8")
         (run.out / "ime-receipts.log").write_text("\n".join(run.log_lines) + "\n", encoding="utf-8")

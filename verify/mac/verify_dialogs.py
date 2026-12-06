@@ -25,6 +25,9 @@ import sys
 import time
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import fixture_app  # noqa: E402
+
 LLDB_HOOK = '''
 import json, os
 def hit(frame, bp_loc, extra_args, internal_dict):
@@ -104,6 +107,15 @@ class Run:
         self.log(f"panel {label}: found={found} (AX dump {p.name}); out-of-process panel windows={others}")
         return found
 
+    def status_label(self):
+        """Public UI receipt: screenshot of the fixture window, whose status label
+        reads e.g. "open=1 save_as=1 | save:cancelled" after the callbacks."""
+        p = self.out / f"status-{len(self.report['events']):02d}.png"
+        wins = [w for w in self.nat("windows", self.proc.pid)["windows"] if w["layer"] == 0 and w["w"] > 100]
+        if wins:
+            subprocess.run(["screencapture", "-x", "-o", "-l", str(wins[0]["id"]), str(p)], timeout=15)
+        return str(p) if p.exists() else None
+
     def keys(self, label, *keys):
         r = self.nat("keys", "--pid", self.proc.pid, *keys)
         self.report["events"].append({"keys": label, "posted": r})
@@ -130,7 +142,7 @@ class Run:
         deadline = time.monotonic() + 30
         while time.monotonic() < deadline:
             t = (self.out / "lldb.log").read_text(errors="replace")
-            if "Process" in t and "resuming" in t:
+            if "resolved = 1" in t and "(lldb) process continue" in t and self.lldb.poll() is None:
                 self.log("lldb attached; breakpoint on on_file_dialog set")
                 return True
             if self.lldb.poll() is not None:
@@ -155,14 +167,22 @@ class Run:
         self.report["target_path"] = str(target)
 
         self.stdout_path = self.out / "fixture-stdout.txt"
-        self.fx_out = open(self.stdout_path, "wb")
-        self.proc = subprocess.Popen([self.a.binary], stdout=self.fx_out, stderr=subprocess.STDOUT,
-                                     env=dict(os.environ, SDL_VIDEODRIVER="cocoa"))
+        self.stdout_path.unlink(missing_ok=True)
+        self.stdout_path.touch()
+        app, exe, sign = fixture_app.make_app(self.a.binary, "file-shortcuts", "dev.dagda.verify.file-shortcuts", self.out)
+        pid, cmd = fixture_app.launch(app, exe, {"SDL_VIDEODRIVER": "cocoa"}, self.stdout_path)
+        self.proc = fixture_app.Proc(pid)
+        self.report["launch"] = {"app": str(app), "bundle_id": "dev.dagda.verify.file-shortcuts", "codesign": sign, "open": cmd, "pid": pid}
         if not self.wait(lambda: any(l.startswith("READY") for l in self.lines()), 30):
             raise RuntimeError("fixture never printed READY")
-        self.log(f"fixture pid={self.proc.pid} SDL_VIDEODRIVER=cocoa")
-        self.attach_lldb()
-        act = self.nat("activate", self.proc.pid)
+        self.log(f"fixture pid={self.proc.pid} launched via LaunchServices as {app.name}, SDL_VIDEODRIVER=cocoa")
+        self.lldb = None
+        if self.a.lldb:
+            self.attach_lldb()
+        self.report["status_label_before"] = self.status_label()
+        act = self.nat("activate", self.proc.pid, timeout=30)
+        self.report["activation"] = act
+        self.log(f"activate: {act}")
         if act["front"]["pid"] != self.proc.pid:
             raise Unavailable(f"fixture could not be made frontmost: {act}")
         time.sleep(0.5)
@@ -194,6 +214,7 @@ class Run:
         self.wait(lambda: any(l.startswith("DIALOG save") for l in self.dialogs()), 8)
         time.sleep(3.0)  # bounded settle: no duplicate or late callback may arrive
 
+        self.report["status_label_after"] = self.status_label()
         d = self.dialogs()
         self.report["dialog_lines"] = d
         self.report["fixture_stdout"] = self.lines()
@@ -205,7 +226,7 @@ class Run:
         c["save_once"] = sum(l.startswith("DIALOG save") for l in d) == 1
         acts = [l for l in self.lines() if l.startswith("ACTION ")]
         c["actions_local_open_then_save_as"] = acts == ["ACTION open id=41 origin=local", "ACTION save_as id=43 origin=local"]
-        if self.lldb:
+        if self.lldb is not None:
             hits = [json.loads(l) for l in self.hits.read_text().splitlines()] if self.hits.exists() else []
             self.report["lldb_hits"] = hits
             c["lldb_two_callback_hits"] = len(hits) == 2
@@ -229,6 +250,7 @@ def main():
     ap = argparse.ArgumentParser()
     for k in ("binary", "helper", "sha", "out"):
         ap.add_argument(f"--{k}", required=True)
+    ap.add_argument("--lldb", action="store_true", help="also record callback threads with lldb (optional)")
     a = ap.parse_args()
     run = Run(a)
     code = 1
@@ -242,8 +264,6 @@ def main():
         run.report["error"] = repr(e)
     finally:
         run.restore()
-        if getattr(run, "fx_out", None):
-            run.fx_out.close()
         run.report["exit"] = code
         (run.out / "dialog-receipts.json").write_text(json.dumps(run.report, ensure_ascii=False, indent=2), encoding="utf-8")
         (run.out / "dialog-receipts.log").write_text("\n".join(run.logs) + "\n", encoding="utf-8")
