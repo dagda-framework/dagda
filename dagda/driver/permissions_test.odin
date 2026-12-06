@@ -432,6 +432,8 @@ test_permissions_token_file_replacement_preserved :: proc(t: ^testing.T) {
 		_ = os.remove(moved_path)
 	}
 	testing.expect(t, os.exists(tok_path))
+	// A normal directory-inherited file (not created with our protected owner-only ACL/0600) must fail token_file_is_owner_only.
+	testing.expect(t, !token_file_is_owner_only(tok_path))
 	got, gerr := os.read_entire_file_from_path(tok_path, context.allocator)
 	testing.expect(t, gerr == nil)
 	defer delete(got)

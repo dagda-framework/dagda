@@ -13,6 +13,30 @@ SE_FILE_OBJECT :: win.DWORD(1)
 OWNER_SECURITY_INFORMATION :: win.DWORD(0x00000001)
 DACL_SECURITY_INFORMATION :: win.DWORD(0x00000004)
 FILE_FLAG_OPEN_REPARSE_POINT :: win.DWORD(0x00200000)
+SE_DACL_PRESENT :: win.WORD(0x0004)
+SE_DACL_PROTECTED :: win.WORD(0x1000)
+ACCESS_ALLOWED_ACE_TYPE :: u8(0)
+INHERITED_ACE :: u8(0x10)
+FILE_ALL_ACCESS :: win.DWORD(0x001F01FF)
+AclSizeInformation :: win.DWORD(2)
+
+ACL_SIZE_INFORMATION :: struct {
+	AceCount:      win.DWORD,
+	AclBytesInUse: win.DWORD,
+	AclBytesFree:  win.DWORD,
+}
+
+ACE_HEADER :: struct {
+	AceType:  u8,
+	AceFlags: u8,
+	AceSize:  win.WORD,
+}
+
+ACCESS_ALLOWED_ACE :: struct {
+	Header:   ACE_HEADER,
+	Mask:     win.DWORD,
+	SidStart: win.DWORD,
+}
 
 @(default_calling_convention = "system")
 foreign advapi32_sec {
@@ -28,14 +52,6 @@ foreign advapi32_sec {
 		SecurityDescriptorSize: ^win.ULONG,
 	) -> win.BOOL ---
 
-	ConvertSecurityDescriptorToStringSecurityDescriptorW :: proc(
-		SecurityDescriptor: win.PSECURITY_DESCRIPTOR,
-		RequestedStringSDRevision: win.DWORD,
-		SecurityInformation: win.DWORD,
-		StringSecurityDescriptor: ^win.wstring,
-		StringSecurityDescriptorLen: ^win.ULONG,
-	) -> win.BOOL ---
-
 	GetNamedSecurityInfoW :: proc(
 		pObjectName: win.LPCWSTR,
 		ObjectType: win.DWORD,
@@ -46,6 +62,30 @@ foreign advapi32_sec {
 		ppSacl: ^rawptr,
 		ppSecurityDescriptor: ^win.PSECURITY_DESCRIPTOR,
 	) -> win.DWORD ---
+
+	EqualSid :: proc(
+		pSid1: rawptr,
+		pSid2: rawptr,
+	) -> win.BOOL ---
+
+	GetSecurityDescriptorControl :: proc(
+		pSecurityDescriptor: win.PSECURITY_DESCRIPTOR,
+		pControl: ^win.WORD,
+		lpdwRevision: ^win.DWORD,
+	) -> win.BOOL ---
+
+	GetAclInformation :: proc(
+		pAcl: rawptr,
+		pAclInformation: rawptr,
+		nAclInformationLength: win.DWORD,
+		dwAclInformationClass: win.DWORD,
+	) -> win.BOOL ---
+
+	GetAce :: proc(
+		pAcl: rawptr,
+		dwAceIndex: win.DWORD,
+		pAce: ^rawptr,
+	) -> win.BOOL ---
 }
 
 // Winsock AF_UNIX transport: same --socket path interface
@@ -442,24 +482,47 @@ remove_private_token_file :: proc(path: string, h: ^Token_File_Handle) {
 	_ = win.DeleteFileW(wpath)
 }
 
-// token_file_is_owner_only verifies on Windows that path is owned by the
-// current user SID and has a protected (D:P, non-inheriting) DACL granting
-// access exclusively to that owner SID.
+// token_file_is_owner_only verifies on Windows using native security-descriptor
+// and ACL APIs that path is owned by the current user SID, has a protected
+// (non-inheriting) DACL, and contains exactly one non-inherited ALLOW ACE
+// granting FILE_ALL_ACCESS exclusively to that current user SID.
 token_file_is_owner_only :: proc(path: string) -> bool {
 	if len(path) == 0 {
 		return false
 	}
-	sid_str, ok_sid := current_user_sid_string()
-	if !ok_sid {
+
+	tok: win.HANDLE
+	if !win.OpenProcessToken(win.GetCurrentProcess(), win.TOKEN_QUERY, &tok) {
 		return false
 	}
-	defer delete(sid_str)
+	defer win.CloseHandle(tok)
+
+	needed: win.DWORD
+	_ = win.GetTokenInformation(tok, .TokenUser, nil, 0, &needed)
+	if needed == 0 {
+		return false
+	}
+	words := (int(needed) + size_of(uintptr) - 1) / size_of(uintptr)
+	tok_buf, berr := make([]uintptr, words)
+	if berr != nil || len(tok_buf) != words {
+		if len(tok_buf) > 0 { delete(tok_buf) }
+		return false
+	}
+	defer delete(tok_buf)
+	if !win.GetTokenInformation(tok, .TokenUser, raw_data(tok_buf), win.DWORD(words * size_of(uintptr)), &needed) {
+		return false
+	}
+	cur_sid := (^win.TOKEN_USER)(raw_data(tok_buf)).User.Sid
+	if cur_sid == nil {
+		return false
+	}
 
 	wpath := win.utf8_to_wstring(path)
 	if wpath == nil {
 		return false
 	}
 	owner_sid: win.PSID
+	dacl: rawptr
 	sd: win.PSECURITY_DESCRIPTOR
 	rc := GetNamedSecurityInfoW(
 		wpath,
@@ -467,47 +530,60 @@ token_file_is_owner_only :: proc(path: string) -> bool {
 		OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
 		&owner_sid,
 		nil,
-		nil,
+		&dacl,
 		nil,
 		&sd,
 	)
-	if rc != 0 || sd == nil || owner_sid == nil {
+	if rc != 0 || sd == nil || owner_sid == nil || dacl == nil {
+		fmt.eprintf("token_file_is_owner_only: GetNamedSecurityInfoW failed (rc=%d)\n", rc)
 		if sd != nil { win.LocalFree(sd) }
 		return false
 	}
 	defer win.LocalFree(sd)
 
-	owner_w: win.wstring
-	if !ConvertSidToStringSidW(owner_sid, &owner_w) || owner_w == nil {
-		fmt.eprintf("token_file_is_owner_only: ConvertSidToStringSidW failed (err=%d)\n", win.GetLastError())
+	if !EqualSid(owner_sid, cur_sid) {
+		fmt.eprintln("token_file_is_owner_only: file owner SID != current user SID")
 		return false
 	}
-	defer win.LocalFree(rawptr(owner_w))
-	owner_str, oerr := win.wstring_to_utf8_alloc(owner_w, -1, context.allocator)
-	if oerr != nil || owner_str != sid_str {
-		fmt.eprintf("token_file_is_owner_only: owner mismatch (got=%q want=%q)\n", owner_str, sid_str)
-		if len(owner_str) > 0 { delete(owner_str) }
-		return false
-	}
-	delete(owner_str)
 
-	dacl_w: win.wstring
-	if !ConvertSecurityDescriptorToStringSecurityDescriptorW(sd, SDDL_REVISION_1, DACL_SECURITY_INFORMATION, &dacl_w, nil) || dacl_w == nil {
+	control: win.WORD
+	revision: win.DWORD
+	if !GetSecurityDescriptorControl(sd, &control, &revision) {
+		fmt.eprintf("token_file_is_owner_only: GetSecurityDescriptorControl failed (err=%d)\n", win.GetLastError())
 		return false
 	}
-	defer win.LocalFree(rawptr(dacl_w))
-	dacl_str, derr := win.wstring_to_utf8_alloc(dacl_w, -1, context.allocator)
-	if derr != nil {
-		if len(dacl_str) > 0 { delete(dacl_str) }
+	if (control & SE_DACL_PRESENT) == 0 || (control & SE_DACL_PROTECTED) == 0 {
+		fmt.eprintf("token_file_is_owner_only: DACL not protected (control=0x%x)\n", control)
 		return false
 	}
-	defer delete(dacl_str)
 
-	expected, eerr := strings.concatenate({"D:P(A;;FA;;;", sid_str, ")"})
-	if eerr != nil {
-		if len(expected) > 0 { delete(expected) }
+	size_info: ACL_SIZE_INFORMATION
+	if !GetAclInformation(dacl, &size_info, size_of(ACL_SIZE_INFORMATION), AclSizeInformation) {
+		fmt.eprintf("token_file_is_owner_only: GetAclInformation failed (err=%d)\n", win.GetLastError())
 		return false
 	}
-	defer delete(expected)
-	return dacl_str == expected
+	if size_info.AceCount != 1 {
+		fmt.eprintf("token_file_is_owner_only: expected 1 ACE, got %d\n", size_info.AceCount)
+		return false
+	}
+
+	ace_ptr: rawptr
+	if !GetAce(dacl, 0, &ace_ptr) || ace_ptr == nil {
+		fmt.eprintf("token_file_is_owner_only: GetAce failed (err=%d)\n", win.GetLastError())
+		return false
+	}
+	ace := (^ACCESS_ALLOWED_ACE)(ace_ptr)
+	if ace.Header.AceType != ACCESS_ALLOWED_ACE_TYPE || (ace.Header.AceFlags & INHERITED_ACE) != 0 {
+		fmt.eprintf("token_file_is_owner_only: unexpected ACE type=%d flags=0x%x\n", ace.Header.AceType, ace.Header.AceFlags)
+		return false
+	}
+	if ace.Mask != FILE_ALL_ACCESS {
+		fmt.eprintf("token_file_is_owner_only: unexpected ACE mask=0x%x\n", ace.Mask)
+		return false
+	}
+	if !EqualSid(&ace.SidStart, cur_sid) {
+		fmt.eprintln("token_file_is_owner_only: ACE SID != current user SID")
+		return false
+	}
+	return true
 }
