@@ -2359,8 +2359,9 @@ host_shift_down :: proc(h: ^Host) -> bool {
 }
 
 // Key dispatch checks pointer cancellation, menus and menu shortcuts, then
-// focused text (including composition and field undo/redo). Tab traversal,
-// app undo/redo, button activation, and App.on_key follow in that order.
+// focused text (including composition and field undo/redo). Tab traversal
+// (focus scopes and tab order, focus_scope.odin), toolbar arrows, app
+// undo/redo, button activation, and App.on_key follow in that order.
 host_dispatch_key_event :: proc(h: ^Host, ev: ^sdl.Event) -> (needs_rebuild: bool, has_pending_edit: bool, pending_edit: dagda.Text_Edit) {
 	prev_host := dispatch_host
 	dispatch_host = h

@@ -82,6 +82,14 @@ jobs:
             SDL_VIDEODRIVER="$backend" python3 examples/shaped-text/tests/e2e_shaped_wrap.py
           done
 
+      - name: Run the focus scopes acceptance test on both headless backends
+        env:
+          SDL_AUDIODRIVER: dummy
+        run: |
+          for backend in dummy offscreen; do
+            SDL_VIDEODRIVER="$backend" python3 examples/focus-scopes/tests/e2e_focus_scopes.py
+          done
+
       - name: Run the word editing acceptance test on both headless backends
         env:
           SDL_AUDIODRIVER: dummy
