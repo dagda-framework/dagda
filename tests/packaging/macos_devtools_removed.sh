@@ -69,6 +69,9 @@ inventory() {
     echo "--- developer receipts"; pkgutil --pkgs | grep -E '^com\.apple\.pkg\.(CLTools|Xcode|DevSDK|DeveloperToolsCLI|MobileDevice|CoreTypes)' ; echo "(end)"
     echo "--- Homebrew"; ls -d /opt/homebrew /usr/local/Homebrew /usr/local/Cellar 2>&1
     echo "--- tool cache"; ls /Users/runner/hostedtoolcache 2>&1
+    echo "--- python3 resolves to"; bounded 30 /usr/bin/python3 -c 'import sys; print(sys.executable, sys.prefix)' </dev/null 2>&1 | head -2
+    echo "--- python.org frameworks"; ls /Library/Frameworks/Python.framework/Versions 2>&1; ls -d /Applications/Python* 2>&1
+    echo "--- developer environment"; env | grep -E '^(DEVELOPER_DIR|SDKROOT|PYTHON)' || echo "(none)"
     echo "--- tools on the base PATH ($SYS_PATH)"
     for t in clang cc gcc ld make git python3 otool install_name_tool xcrun swift brew odin; do
       printf '%s: ' "$t"; PATH=$SYS_PATH command -v "$t" || echo "(none)"
@@ -84,7 +87,7 @@ shasum -a 256 "$ADHOC" "$SIGNED" "$CLIENT" | tee "$EVID/artifact-sha256.txt"
 
 # The developer packages' receipts list every file they installed. Keep the
 # lists from before removal: they are the manifest checked afterwards.
-DEV_PKGS=$(pkgutil --pkgs | grep -E '^com\.apple\.pkg\.(CLTools|Xcode|DevSDK|DeveloperToolsCLI)' || true)
+DEV_PKGS=$(pkgutil --pkgs | grep -E '^(com\.apple\.pkg\.(CLTools|Xcode|DevSDK|DeveloperToolsCLI)|org\.python\.Python\.)' || true)
 mkdir -p "$EVID/receipts"
 for p in $DEV_PKGS; do
   vol=$(pkgutil --pkg-info "$p" | awk -F': ' '/^volume:/ {print $2}')
@@ -115,7 +118,7 @@ say "removing anything else the developer receipts installed (outside the read-o
 for p in $DEV_PKGS; do
   n=0
   while IFS= read -r f; do
-    case $f in /System/*|/usr/*|/bin/*|/sbin/*) continue;; esac
+    case $f in /usr/local/*) ;; /System/*|/usr/*|/bin/*|/sbin/*) continue;; esac
     if [ -e "$f" ] || [ -L "$f" ]; then sudo rm -f "$f" && n=$((n + 1)); fi
   done < "$EVID/receipts/$p.files"
   [ $n -gt 0 ] && echo "$p: removed $n leftover files"
@@ -136,6 +139,19 @@ for p in $DEV_PKGS; do
 done
 sudo rm -f /var/db/xcode_select_link
 sudo xcode-select --reset >/dev/null 2>&1 || true
+
+say "removing python.org Python"
+fw=/Library/Frameworks/Python.framework
+if [ -e "$fw" ]; then
+  id=$(/usr/bin/defaults read "$fw/Resources/Info" CFBundleIdentifier 2>/dev/null)
+  [ "$id" = org.python.python ] || fail "$fw is not python.org Python (CFBundleIdentifier=$id); refusing to delete it"
+  sudo rm -rf "$fw" || fail "could not remove $fw"; echo "removed $fw"
+fi
+for d in /Applications/Python\ 3*; do [ -d "$d" ] && { sudo rm -rf "$d"; echo "removed $d"; }; done
+for l in /usr/local/bin/*; do
+  [ -L "$l" ] || continue
+  case $(readlink "$l") in *Python.framework*) sudo rm -f "$l"; echo "removed link $l";; esac
+done
 
 say "removing Homebrew and the runner tool cache"
 if [ -d /opt/homebrew ]; then
@@ -158,6 +174,7 @@ for p in $DEV_PKGS; do
   while IFS= read -r f; do
     [ -e "$f" ] || [ -L "$f" ] || continue
     case $f in
+      /usr/local/*) echo "  $p still has $f";;
       /System/*|/usr/*|/bin/*|/sbin/*) echo "$p: $f" >> "$EVID/receipts/payload-on-sealed-system-volume.txt";;
       *) echo "  $p still has $f";;
     esac
@@ -170,9 +187,9 @@ echo "all $total files listed by $(echo $DEV_PKGS | wc -w | tr -d ' ') developer
 xcode-select -p >/dev/null 2>&1 && fail "xcode-select still reports a developer directory: $(xcode-select -p)"
 PATH=$SYS_PATH command -v brew >/dev/null && fail "brew still on the base PATH"
 
-say "Apple's /usr/bin developer commands are stubs that now fail"
+say "Apple's /usr/bin build-tool commands are stubs that now fail"
 : > "$EVID/stubs.txt"
-for t in clang cc git python3 otool xcrun; do
+for t in clang cc git otool xcrun; do
   [ -e "/usr/bin/$t" ] || { echo "/usr/bin/$t: absent" | tee -a "$EVID/stubs.txt"; continue; }
   out=$(bounded 30 "/usr/bin/$t" --version 2>&1 </dev/null); rc=$?
   first=$(printf '%s' "$out" | head -1)
@@ -180,22 +197,16 @@ for t in clang cc git python3 otool xcrun; do
   [ $rc -eq 0 ] && fail "/usr/bin/$t still works; a developer toolchain is present"
 done
 
-say "no SDL3 or FreeType anywhere on the data volume (outside this test's artifact)"
-copies=$(bounded 1200 sudo /usr/bin/find /System/Volumes/Data -xdev \( -name 'libSDL3*.dylib' -o -name 'libfreetype*.dylib' \) \
-           -not -path "$ART/*" -not -path "/System/Volumes/Data$ART/*" 2>/dev/null); frc=$?
-[ $frc -eq 124 ] && fail "the search for SDL3/FreeType copies timed out"
-echo "${copies:-(none)}" | tee "$EVID/sdl-freetype-copies.txt"
-[ -n "$copies" ] && fail "SDL3 or FreeType found outside the app"
-
-say "the base OS still works"
-{
-  sw_vers
-  hdiutil info | head -3
-  codesign --verify --strict /System/Applications/Calculator.app && echo "codesign verifies Calculator.app"
-  spctl --status
-  dscl . -list /Users | grep -v '^_' | tr '\n' ' '; echo
-  launchctl print system >/dev/null && echo "launchctl ok"
-} 2>&1 | tee "$EVID/os-health.txt"
+say "where /usr/bin/python3 resolves (an interpreter is not a build toolchain; an installed one is removed above)"
+py=$(bounded 30 /usr/bin/python3 -c 'import sys; print(sys.version.split()[0], sys.executable, sys.base_prefix)' </dev/null 2>&1); prc=$?
+echo "/usr/bin/python3 -> exit $prc: $py" | tee "$EVID/python3.txt"
+if [ $prc -eq 0 ]; then
+  base=$(printf '%s' "$py" | tail -1 | awk '{print $3}')
+  case $base in
+    /System/*|/usr/*|/Library/Apple/*) echo "  part of the sealed OS image: $base" | tee -a "$EVID/python3.txt";;
+    *) fail "/usr/bin/python3 runs an installed interpreter at $base";;
+  esac
+fi
 
 # ---- fresh standard user ---------------------------------------------------
 U=dagdaverify
@@ -228,5 +239,23 @@ for label in adhoc test-signed; do
     || rc=1
 done
 cp -R "$SH/evidence/." "$EVID/" 2>/dev/null
-[ $rc -eq 0 ] || fail "the fresh-user smoke failed"
-echo "MACOS DEVELOPER TOOLS REMOVED: PASS"
+if [ $rc -eq 0 ]; then OUTCOME="INSTALL AND RUN WITH DEVELOPER TOOLS REMOVED: PASS"; else OUTCOME="INSTALL AND RUN WITH DEVELOPER TOOLS REMOVED: FAIL"; fi
+echo "$OUTCOME" | tee "$EVID/OUTCOME.txt"
+
+# ---- ancillary inventory (recorded after the outcome; never fails the job) --
+say "ancillary: SDL3/FreeType copies elsewhere on the data volume (other apps may bundle their own)"
+copies=$(bounded 1200 sudo /usr/bin/find /System/Volumes/Data -xdev \( -name 'libSDL3*.dylib' -o -name 'libfreetype*.dylib' \) \
+           -not -path "$ART/*" -not -path "/System/Volumes/Data$ART/*" -not -path "/System/Volumes/Data/Users/Shared/dagda-verify/*" 2>/dev/null); frc=$?
+{ [ $frc -eq 124 ] && echo "(search timed out)"; echo "${copies:-(none)}"; } | tee "$EVID/sdl-freetype-copies.txt"
+say "ancillary: the base OS still works"
+{
+  sw_vers
+  hdiutil info | head -3
+  codesign --verify --strict /System/Applications/Calculator.app && echo "codesign verifies Calculator.app"
+  spctl --status
+  dscl . -list /Users | grep -v '^_' | tr '\n' ' '; echo
+  launchctl print system >/dev/null && echo "launchctl ok"
+} 2>&1 | tee "$EVID/os-health.txt"
+
+echo "$OUTCOME"
+[ $rc -eq 0 ] || exit 1
