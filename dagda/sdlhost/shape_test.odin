@@ -548,7 +548,12 @@ test_ime_area_cocoa_narrow_rect_in_wrapped_field :: proc(t: ^testing.T) {
 	}
 	defer sdl.DestroyWindow(window)
 	text := "Hi there مرحبا office السلام e\u0301 café ok"
-	bounds := dagda.Rect{x = 60, y = 320, width = 300, height = 200}
+	// Wide enough for line 0 to end before السلام under this machine's fonts.
+	bounds, measured := wrap_bounds_breaking_before(t, &font, {x = 60, y = 320, width = 2000, height = 200}, text, {id = 1},
+		len("Hi there مرحبا office "), len("Hi there مرحبا office السلام"))
+	if !measured {
+		return
+	}
 	elements := [1]dagda.Canvas_Element{{info = {id = 1, role = "w"}, kind = .Label, text = text, bounds = bounds}}
 	frame, ok := dagda.resolve_canvas({size = {width = 960, height = 560}, elements = elements[:]}, {width = 960, height = 560})
 	if !testing.expect(t, ok) {
@@ -610,10 +615,97 @@ test_ime_area_cocoa_narrow_rect_in_wrapped_field :: proc(t: ^testing.T) {
 	testing.expectf(t, abs(f32(area.x + cursor) - caret_x) <= 1.0, "cursor still at the caret %v", caret_x)
 }
 
+// A mixed-direction preedit is split by bidi into runs at level changes; the
+// IME clause extent is the union over every piece it covers, measured in
+// that piece's own bytes, not only the first piece.
+@(test)
+test_styled_preedit_extent_spans_bidi_split_preedit :: proc(t: ^testing.T) {
+	font: Font
+	if !shape_test_font(t, &font) {
+		return
+	}
+	defer font_destroy(&font)
+	text := "Hi "
+	preedit := "ab مرحبا cd"
+	layout := styled_text_layout_build(&font, {}, {0, 0, 600, 60}, text, {id = 1}, LABEL_TEXT_COLOR, true, preedit, len(text), len(text), len(preedit))
+	defer styled_text_layout_destroy(&layout)
+	if !testing.expect_value(t, len(layout.lines), 1) {
+		return
+	}
+	ln := layout.lines[0]
+	lo, hi := max(f32), min(f32)
+	pieces := 0
+	arabic_lo, arabic_hi: f32
+	for run in layout.runs[ln.run_start:ln.run_end] {
+		if run.is_preedit {
+			pieces += 1
+			x := layout.text_x + ln.origin_x + run.x
+			lo, hi = min(lo, x), max(hi, x + run.width)
+			if run.level % 2 == 1 {
+				arabic_lo, arabic_hi = x, x + run.width
+			}
+		}
+	}
+	if !testing.expectf(t, pieces >= 3, "the preedit is split into %d runs", pieces) {
+		return
+	}
+	// The whole preedit: every piece.
+	x0, x1, ok := styled_layout_preedit_extent(&layout, &font, 0, 0, len(preedit))
+	testing.expect(t, ok)
+	testing.expectf(t, abs(x0 - lo) < 0.5 && abs(x1 - hi) < 0.5, "extent %v..%v vs pieces %v..%v", x0, x1, lo, hi)
+	// A clause inside the Arabic piece only: inside that piece, not at its
+	// first byte's Latin neighbour.
+	a := len("ab ")
+	x0, x1, ok = styled_layout_preedit_extent(&layout, &font, 0, a, a + len("مرحبا"))
+	testing.expect(t, ok)
+	testing.expectf(t, x0 >= arabic_lo - 0.5 && x1 <= arabic_hi + 0.5 && x1 - x0 > (arabic_hi - arabic_lo) / 2,
+		"clause %v..%v inside the Arabic piece %v..%v", x0, x1, arabic_lo, arabic_hi)
+}
+
+// wrap_bounds_breaking_before returns bounds (x, y and height from base) whose
+// text area ends halfway through the word [word, word_end) of the paragraph,
+// measured with the fonts this machine has: greedy filling then always breaks
+// right before the word, whatever the platform's glyph advances. Advances
+// come from an unwrapped layout of the same styled entry (paragraph-context
+// shaping, styles applied), whose bidi runs split at both ends of the word.
+@(private = "file")
+wrap_bounds_breaking_before :: proc(
+	t: ^testing.T, font: ^Font, base: dagda.Rect, text: string, styled: dagda.Styled_Text_Entry, word, word_end: int,
+) -> (bounds: dagda.Rect, ok: bool) {
+	flat := styled_text_layout_build(font, {}, base, text, styled, LABEL_TEXT_COLOR)
+	defer styled_text_layout_destroy(&flat)
+	if !testing.expect_value(t, len(flat.lines), 1) {
+		return
+	}
+	before, through: f32
+	cut_start, cut_end := false, false
+	for run in flat.runs {
+		cut_start ||= run.byte_start == word
+		cut_end ||= run.byte_end == word_end
+		if run.byte_end <= word {
+			before += run.width
+		}
+		if run.byte_end <= word_end {
+			through += run.width
+		}
+	}
+	if !testing.expectf(t, cut_start && cut_end, "runs split at both ends of the word [%d, %d)", word, word_end) {
+		return
+	}
+	if !testing.expectf(t, through - before > 4, "the word has width (%v..%v)", before, through) {
+		return
+	}
+	bounds = base
+	bounds.width = base.width - flat.view_w + (before + through) / 2
+	return bounds, true
+}
+
 // A paragraph listed in Frame.wrap_text_targets breaks into visual lines that
 // tile it, each after a space (so the lam-alef ligature and e + U+0301 stay
-// whole), with the Arabic word that starts a continuation line still placed
-// right-to-left inside the paragraph's left-to-right line. The caret at a
+// whole). The field width is measured so the first break falls right before
+// السلام on every platform; the continuation line that word starts keeps the
+// paragraph's left-to-right order with the word itself right-to-left. A bold
+// span crossing that break is cut into a run on each line. The caret at a
 // soft break belongs to the next line; a hit right of a wrapped line stays on
 // it. Without the opt-in the same paragraph is one line.
 @(test)
@@ -623,9 +715,16 @@ test_styled_soft_wrap_layout :: proc(t: ^testing.T) {
 		return
 	}
 	defer font_destroy(&font)
-	text := "Hi there مرحبا office السلام é café ok"
-	styled := dagda.Styled_Text_Entry{id = 3}
-	bounds := dagda.Rect{0, 0, 300, 200}
+	text := "Hi there مرحبا office السلام e\u0301 café ok"
+	word := len("Hi there مرحبا office ")
+	word_end := len("Hi there مرحبا office السلام")
+	acute := len("Hi there مرحبا office السلام ")
+	spans := [1]dagda.Text_Style_Span{{start = len("Hi there مرحبا "), end = acute + len("e\u0301"), style = {bold = true}}}
+	styled := dagda.Styled_Text_Entry{id = 3, spans = spans[:]}
+	bounds, measured := wrap_bounds_breaking_before(t, &font, {0, 0, 2000, 200}, text, styled, word, word_end)
+	if !measured {
+		return
+	}
 
 	plain := styled_text_layout_build(&font, {}, bounds, text, styled, LABEL_TEXT_COLOR)
 	defer styled_text_layout_destroy(&plain)
@@ -638,46 +737,66 @@ test_styled_soft_wrap_layout :: proc(t: ^testing.T) {
 	if !testing.expect(t, len(layout.lines) >= 2) {
 		return
 	}
+	// Lines tile the paragraph, stack downwards, fit, and break after spaces
+	// on grapheme boundaries: never inside السلام (lam-alef) or e + U+0301.
 	testing.expect_value(t, layout.lines[0].byte_start, 0)
+	testing.expect_value(t, layout.lines[0].byte_end, word)
 	testing.expect_value(t, layout.lines[len(layout.lines) - 1].byte_end, len(text))
 	for i in 1 ..< len(layout.lines) {
 		prev, cur := layout.lines[i - 1], layout.lines[i]
 		testing.expect(t, prev.soft_end && prev.byte_end == cur.byte_start)
 		testing.expect_value(t, cur.paragraph, 0)
 		testing.expect_value(t, text[cur.byte_start - 1], ' ')
+		testing.expect(t, dagda.prev_grapheme_boundary(text, cur.byte_start + 1) == cur.byte_start)
+		testing.expect(t, !(cur.byte_start > word && cur.byte_start < word_end))
+		testing.expect(t, cur.byte_start != acute + 1)
 		testing.expect(t, cur.y > prev.y)
 	}
 	testing.expect(t, !layout.lines[len(layout.lines) - 1].soft_end)
 	for ln in layout.lines {
-		testing.expect(t, ln.width <= layout.view_w + 0.5)
-	}
-
-	// The continuation line that starts with السلام.
-	word := len("Hi there مرحبا office ")
-	word_end := len("Hi there مرحبا office السلام")
-	k := -1
-	for ln, i in layout.lines {
-		if ln.byte_start == word {
-			k = i
+		// Ink fits the text area; a soft line's trailing space hangs past it
+		// (Styled_Line.width includes it).
+		hang: f32
+		for run in layout.runs[ln.run_start:ln.run_end] {
+			if ln.soft_end && run.byte_end == ln.byte_end && text[ln.byte_end - 1] == ' ' {
+				hang = font_measure_width_styled(&font, " ", run.px, run.style)
+			}
+		}
+		testing.expectf(t, ln.width - hang <= layout.view_w + 0.5, "line [%d, %d): width %v, hanging %v, view %v",
+			ln.byte_start, ln.byte_end, ln.width, hang, layout.view_w)
+		// Every run lies inside its own line.
+		for run in layout.runs[ln.run_start:ln.run_end] {
+			testing.expectf(t, run.byte_start >= ln.byte_start && run.byte_end <= ln.byte_end,
+				"run [%d, %d) inside line [%d, %d)", run.byte_start, run.byte_end, ln.byte_start, ln.byte_end)
 		}
 	}
-	if !testing.expect(t, k > 0) {
-		return
+
+	// The bold span crosses the break: bold runs end line 0 at the break and
+	// start line 1 at it.
+	l0, l1 := layout.lines[0], layout.lines[1]
+	bold_end0, bold_start1 := false, false
+	for run in layout.runs[l0.run_start:l0.run_end] {
+		bold_end0 ||= run.style == .Bold && run.byte_end == word
 	}
-	ln := layout.lines[k]
+	for run in layout.runs[l1.run_start:l1.run_end] {
+		bold_start1 ||= run.style == .Bold && run.byte_start == word
+	}
+	testing.expect(t, bold_end0 && bold_start1, "the bold span is cut at the soft break")
+
+	// The continuation line keeps the paragraph's LTR order: السلام runs
+	// right-to-left and sits left of the Latin after it.
 	x_in :: proc(l: ^Styled_Text_Layout, f: ^Font, ln: Styled_Line, off: int) -> f32 {
 		return styled_layout_offset_x_in_line(l, f, ln, off)
 	}
-	// Right-to-left inside the word, and the whole word left of the Latin.
-	testing.expect(t, x_in(&layout, &font, ln, word + 2) > x_in(&layout, &font, ln, word + 4))
-	testing.expect(t, x_in(&layout, &font, ln, word + 2) < x_in(&layout, &font, ln, word_end + 2))
+	testing.expect(t, x_in(&layout, &font, l1, word + 2) > x_in(&layout, &font, l1, word + 4))
+	testing.expect(t, x_in(&layout, &font, l1, word + 2) < x_in(&layout, &font, l1, word_end + 2))
 
 	// Caret at the break: start of the next line.
-	_, _, _, _, caret_line := styled_layout_caret(&layout, &font, layout.lines[1].byte_start)
+	_, _, _, _, caret_line := styled_layout_caret(&layout, &font, l1.byte_start)
 	testing.expect_value(t, caret_line, 1)
 	// A hit right of the first line stays on it, before its hanging space.
 	hit := styled_layout_hit_test_line_x(&layout, &font, 0, layout.view_w + 50)
-	testing.expect(t, hit < layout.lines[0].byte_end)
+	testing.expect(t, hit < l0.byte_end)
 	_, _, _, _, hit_line := styled_layout_caret(&layout, &font, hit)
 	testing.expect_value(t, hit_line, 0)
 }
@@ -698,7 +817,10 @@ test_styled_soft_wrap_allocation_failures :: proc(t: ^testing.T) {
 	ids := [1]dagda.Object_Id{3}
 	frame := dagda.Frame{wrap_text_targets = ids[:]}
 	styled := dagda.Styled_Text_Entry{id = 3}
-	bounds := dagda.Rect{0, 0, 120, 200}
+	bounds, measured := wrap_bounds_breaking_before(t, &font, {0, 0, 2000, 200}, text, styled, len("Hi "), len("Hi السلام"))
+	if !measured {
+		return
+	}
 	{
 		warm := styled_text_layout_build(&font, frame, bounds, text, styled, LABEL_TEXT_COLOR)
 		testing.expect(t, len(warm.lines) >= 2)

@@ -461,36 +461,54 @@ styled_line_bidi_place :: proc(layout: ^Styled_Text_Layout, font: ^Font, display
 }
 
 // styled_layout_preedit_extent returns the window x extent of preedit bytes
-// [a, z) as painted: measured on the preedit run's paragraph-context shaped
-// line, on whichever visual line holds it, with the field scrolled by sx.
-// ok is false when the layout has no shaped preedit run.
+// [a, z) as painted, with the field scrolled by sx: the union over every
+// preedit run (bidi may split a mixed-direction preedit into pieces at level
+// changes), each measured on its own paragraph-context shaped line. The
+// preedit is one unbreakable cluster, so its pieces share one visual line.
+// ok is false when the layout has no shaped preedit run covering [a, z).
 @(private = "package")
 styled_layout_preedit_extent :: proc(layout: ^Styled_Text_Layout, font: ^Font, sx: f32, a, z: int) -> (x0, x1: f32, ok: bool) {
 	for ln in layout.lines {
 		if !ln.has_preedit {
 			continue
 		}
+		// The preedit's display start: the first byte of its first piece.
+		pre := max(int)
+		for run in layout.runs[ln.run_start:ln.run_end] {
+			if run.is_preedit {
+				pre = min(pre, run.disp_start)
+			}
+		}
+		if pre == max(int) {
+			continue
+		}
+		x0, x1 = max(f32), min(f32)
+		spans := make([dynamic]Shaped_Span, 0, 4, context.temp_allocator)
+		defer delete(spans)
 		for run in layout.runs[ln.run_start:ln.run_end] {
 			if !run.is_preedit {
 				continue
 			}
+			lo, hi := max(pre + a, run.disp_start), min(pre + z, run.disp_end)
+			if lo >= hi {
+				continue
+			}
 			sl := styled_run_line(font, ln, run)
 			if sl == nil {
-				return
+				return 0, 0, false
 			}
-			spans := make([dynamic]Shaped_Span, 0, 4, context.temp_allocator)
-			defer delete(spans)
-			shaped_selection_spans(sl, clamp(a, 0, len(sl.text)), clamp(z, 0, len(sl.text)), &spans)
-			if len(spans) == 0 {
-				return
-			}
-			x0, x1 = max(f32), min(f32)
-			for sp in spans {
-				x0, x1 = min(x0, sp.x0), max(x1, sp.x1)
-			}
+			clear(&spans)
+			shaped_selection_spans(sl, lo - run.disp_start, hi - run.disp_start, &spans)
 			origin := layout.text_x - sx + ln.origin_x + run.x
-			return origin + x0, origin + x1, true
+			for sp in spans {
+				x0, x1 = min(x0, origin + sp.x0), max(x1, origin + sp.x1)
+				ok = true
+			}
 		}
+		if !ok {
+			return 0, 0, false
+		}
+		return
 	}
 	return
 }
