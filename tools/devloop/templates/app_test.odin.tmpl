@@ -1,0 +1,70 @@
+package main
+
+// Model tests for {{TITLE}}. Run: odin test src -collection:dagda=<dagda>
+// (or let CI run them, .github/workflows/ci.yml).
+
+import "core:testing"
+
+@(test)
+greeting_uses_the_name :: proc(t: ^testing.T) {
+	app: App
+	app_init(&app)
+	testing.expect_value(t, greeting(&app), GREETING + ", world!")
+	testing.expect(t, commit(&app, NAME_FIELD_ID, "Ada"))
+	testing.expect_value(t, greeting(&app), GREETING + ", Ada!")
+}
+
+@(test)
+other_fields_and_long_names_are_refused :: proc(t: ^testing.T) {
+	app: App
+	app_init(&app)
+	testing.expect(t, !commit(&app, GREETING_ID, "x"))
+	long: [NAME_MAX + 1]u8
+	testing.expect(t, !commit(&app, NAME_FIELD_ID, string(long[:])))
+	testing.expect_value(t, name(&app), "")
+}
+
+@(test)
+clear_and_reset_empty_the_name :: proc(t: ^testing.T) {
+	app: App
+	app_init(&app)
+	_ = commit(&app, NAME_FIELD_ID, "Ada")
+	testing.expect(t, handle(&app, CLEAR_ID, .Activate))
+	testing.expect_value(t, name(&app), "")
+	_ = commit(&app, NAME_FIELD_ID, "Bo")
+	testing.expect(t, handle(&app, MENU_RESET_ID, .Activate))
+	testing.expect_value(t, name(&app), "")
+	testing.expect_value(t, app.clicks, 2)
+}
+
+@(test)
+dev_state_round_trips :: proc(t: ^testing.T) {
+	a: App
+	app_init(&a)
+	_ = commit(&a, NAME_FIELD_ID, "Grace\nHopper")
+	a.clicks = 7
+	saved: [dynamic]u8
+	defer delete(saved)
+	save_dev_state(&a, &saved)
+
+	b: App
+	app_init(&b)
+	restore_dev_state(&b, saved[:])
+	testing.expect_value(t, name(&b), "Grace\nHopper")
+	testing.expect_value(t, b.clicks, 7)
+
+	c: App
+	app_init(&c)
+	restore_dev_state(&c, transmute([]u8)string("not a number\nx"))
+	testing.expect_value(t, name(&c), "")
+}
+
+@(test)
+canvas_has_stable_roles :: proc(t: ^testing.T) {
+	app: App
+	app_init(&app)
+	frame := canvas(&app)
+	testing.expect_value(t, len(frame.elements), 4)
+	testing.expect_value(t, frame.elements[0].info.role, "{{IDENT}}.greeting")
+	testing.expect_value(t, frame.elements[1].info.id, NAME_FIELD_ID)
+}

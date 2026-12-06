@@ -628,6 +628,11 @@ App :: struct {
 	// driver clients changes (connect/auth or disconnect). Returning true
 	// rebuilds the frame so the UI can show whether an agent is connected.
 	on_driver_clients: proc(user_data: rawptr, connected_clients: int) -> bool,
+	// Optional: state the app keeps across `dagda dev` restarts
+	// (dev_state.odin, docs/dev-loop.md). Called only when the app runs under
+	// `dagda dev`; save at exit, restore before the first frame.
+	on_save_dev_state:    Dev_State_Save,
+	on_restore_dev_state: Dev_State_Restore,
 }
 
 Run_Options :: struct {
@@ -3168,6 +3173,10 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 	defer delete(h.styled_text_aligns)
 	defer scroll_destroy(&h.scroll)
 	defer host_report_composition(&h, {})
+	// Under `dagda dev`: restore the window and the app's state before the
+	// first frame; save them at exit while the window still exists.
+	dev := dev_session_begin(h.window, app, headless)
+	defer dev_session_end(&dev, h.window, app)
 
 	if !host_rebuild_frame(&h) {
 		return 1
@@ -3253,6 +3262,7 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 	if app.rebuild_handle != nil {
 		app.rebuild_handle^ = h.rebuild
 	}
+	dev_session_watch(&dev, h.rebuild)
 	if !headless {
 		_ = host_present(&h)
 	}

@@ -1,0 +1,308 @@
+package sdlhost
+
+// Development restarts (`dagda dev`, docs/dev-loop.md).
+//
+// `dagda dev` starts the app with two environment variables:
+//
+//	DAGDA_DEV_STATE  file the host restores from at startup and writes at exit
+//	DAGDA_DEV_STOP   file whose appearance asks the app to close
+//
+// The state file holds the window's position and size and, when the app
+// opts in through App.on_save_dev_state / App.on_restore_dev_state, bytes
+// the app chooses to keep across the restart. Neither variable set: none of
+// this runs. A headless run (--snap, --tree) never reads or writes either.
+//
+// The file is written only by a run that reached its first frame, so a
+// restarted build that fails during startup leaves the last good state for
+// the next one. Window placement follows the video driver: on Wayland an app
+// can neither read nor set its window position, so only size and the
+// maximized flag are kept there.
+
+import "base:runtime"
+import "core:encoding/base64"
+import "core:encoding/json"
+import "core:fmt"
+import "core:os"
+import "core:strings"
+import "core:sync"
+import "core:thread"
+import "core:time"
+import sdl "vendor:sdl3"
+
+DEV_STATE_ENV :: "DAGDA_DEV_STATE"
+DEV_STOP_ENV :: "DAGDA_DEV_STOP"
+DEV_STATE_FORMAT :: 1
+
+// Appends the app's state to `out`. Runs on the host thread at exit, after
+// the last frame, while the window still exists.
+Dev_State_Save :: proc(user_data: rawptr, out: ^[dynamic]u8)
+// Receives the bytes the previous run saved. Runs on the host thread before
+// the first frame is built, so the first view already shows the restored state.
+Dev_State_Restore :: proc(user_data: rawptr, data: []u8)
+
+Dev_Window_State :: struct {
+	x:         i32 `json:"x"`,
+	y:         i32 `json:"y"`,
+	width:     i32 `json:"width"`,
+	height:    i32 `json:"height"`,
+	// false when the video driver cannot report or place windows (Wayland).
+	position:  bool `json:"position"`,
+	maximized: bool `json:"maximized"`,
+}
+
+Dev_State_File :: struct {
+	format:    int `json:"format"`,
+	window:    Dev_Window_State `json:"window"`,
+	has_window: bool `json:"has_window"`,
+	// Standard base64 of the app's bytes; empty when the app did not opt in.
+	app_state: string `json:"app_state"`,
+}
+
+@(private)
+Dev_Session :: struct {
+	state_path: string,
+	stop_path:  string,
+	watcher:    ^thread.Thread,
+	quit:       bool,
+	handle:     Rebuild_Handle,
+	// Set once the first frame is built and the rebuild handle exists; a run
+	// that never got this far does not overwrite the state file.
+	ready:      bool,
+	// The window's size before any restore: the windowed size to keep when
+	// the first saved run exits maximized.
+	initial_w:  i32,
+	initial_h:  i32,
+}
+
+@(private)
+dev_env :: proc(name: string) -> string {
+	v, ok := os.lookup_env(name, context.allocator)
+	if !ok {
+		return ""
+	}
+	if len(v) == 0 {
+		delete(v)
+		return ""
+	}
+	return v
+}
+
+// Reads the state file written by the previous run. ok is false when there
+// is no file yet or it cannot be used (then the app starts as usual).
+dev_state_read :: proc(path: string, allocator := context.allocator) -> (st: Dev_State_File, ok: bool) {
+	data, err := os.read_entire_file(path, context.temp_allocator)
+	if err != nil {
+		return {}, false
+	}
+	if json.unmarshal(data, &st, allocator = allocator) != nil || st.format != DEV_STATE_FORMAT {
+		return {}, false
+	}
+	return st, true
+}
+
+// Writes st to path through a temporary file and a rename, so the next run
+// never reads half a file.
+dev_state_write :: proc(path: string, st: Dev_State_File) -> bool {
+	b := strings.builder_make(context.temp_allocator)
+	fmt.sbprintf(&b, `{{"format":%d,"has_window":%v,"window":{{"x":%d,"y":%d,"width":%d,"height":%d,"position":%v,"maximized":%v}},"app_state":`,
+		DEV_STATE_FORMAT, st.has_window, st.window.x, st.window.y, st.window.width, st.window.height, st.window.position, st.window.maximized)
+	// base64 output needs no JSON escaping.
+	fmt.sbprintf(&b, `"%s"}}`, st.app_state)
+	strings.write_byte(&b, '\n')
+	tmp := strings.concatenate({path, ".tmp"}, context.temp_allocator)
+	if os.write_entire_file(tmp, b.buf[:]) != nil {
+		return false
+	}
+	if os.rename(tmp, path) != nil {
+		_ = os.remove(tmp)
+		return false
+	}
+	return true
+}
+
+@(private)
+dev_position_supported :: proc() -> bool {
+	return string(sdl.GetCurrentVideoDriver()) != "wayland"
+}
+
+// Restores the window and the app's state, before the first frame. Returns
+// the session; it is inert when the environment variables are not set.
+@(private)
+dev_session_begin :: proc(window: ^sdl.Window, app: App, headless: bool) -> (s: Dev_Session) {
+	if headless {
+		return
+	}
+	return dev_session_begin_at(window, app, dev_env(DEV_STATE_ENV), dev_env(DEV_STOP_ENV))
+}
+
+// dev_session_begin with the paths given rather than read from the
+// environment (tests use it: the environment is shared by every thread).
+// Takes ownership of both strings.
+dev_session_begin_at :: proc(window: ^sdl.Window, app: App, state_path, stop_path: string) -> (s: Dev_Session) {
+	s.state_path = state_path
+	s.stop_path = stop_path
+	if len(s.state_path) == 0 {
+		return
+	}
+	_ = sdl.GetWindowSize(window, &s.initial_w, &s.initial_h)
+	st, ok := dev_state_read(s.state_path, context.temp_allocator)
+	if !ok {
+		fmt.eprintf("dagda dev: no saved state yet at %s\n", s.state_path)
+		return
+	}
+	if st.has_window {
+		// The windowed size and position first, so un-maximizing returns
+		// there; then maximize, which needs neither.
+		sized := st.window.width > 0 && st.window.height > 0
+		if sized {
+			_ = sdl.SetWindowSize(window, st.window.width, st.window.height)
+		}
+		placed := false
+		if sized && st.window.position && dev_position_supported() {
+			p := sdl.Point{st.window.x, st.window.y}
+			// Only onto a display that still exists.
+			if sdl.GetDisplayForPoint(p) != 0 {
+				placed = sdl.SetWindowPosition(window, st.window.x, st.window.y)
+			}
+		}
+		if st.window.maximized {
+			_ = sdl.MaximizeWindow(window)
+		}
+		_ = sdl.SyncWindow(window)
+		fmt.eprint("dagda dev: restored window")
+		if sized {
+			fmt.eprintf(" %dx%d", st.window.width, st.window.height)
+		}
+		if placed {
+			fmt.eprintf(" at %d,%d", st.window.x, st.window.y)
+		}
+		if st.window.maximized {
+			fmt.eprint(", maximized")
+		}
+		fmt.eprintln()
+	}
+	if len(st.app_state) > 0 && app.on_restore_dev_state != nil {
+		bytes, err := base64.decode(st.app_state, allocator = context.temp_allocator)
+		if err == nil {
+			app.on_restore_dev_state(app.user_data, bytes)
+			fmt.eprintf("dagda dev: restored %d bytes of app state\n", len(bytes))
+		} else {
+			fmt.eprintln("dagda dev: saved app state is not valid base64; ignored")
+		}
+	}
+	return
+}
+
+@(private)
+dev_watch_proc :: proc(t: ^thread.Thread) {
+	s := (^Dev_Session)(t.data)
+	for !sync.atomic_load_explicit(&s.quit, .Acquire) {
+		if os.exists(s.stop_path) {
+			_ = request_close(s.handle)
+			return
+		}
+		time.sleep(100 * time.Millisecond)
+	}
+}
+
+// Starts watching for the stop file once the rebuild handle exists.
+@(private)
+dev_session_watch :: proc(s: ^Dev_Session, handle: Rebuild_Handle) {
+	if len(s.state_path) == 0 && len(s.stop_path) == 0 {
+		return
+	}
+	s.handle = handle
+	s.ready = true
+	if len(s.stop_path) == 0 {
+		return
+	}
+	s.watcher = thread.create(dev_watch_proc)
+	if s.watcher == nil {
+		return
+	}
+	s.watcher.data = s
+	s.watcher.init_context = runtime.default_context()
+	thread.start(s.watcher)
+}
+
+// The window geometry to save. SDL reports a maximized window's maximized
+// size, not the size it returns to, so a maximized window keeps the previous
+// run's windowed geometry or, with none saved yet, the size this run opened
+// at (with no position). Never a zero size.
+dev_window_to_save :: proc(cur: Dev_Window_State, maximized: bool, prev: Dev_State_File, have_prev: bool, initial_w, initial_h: i32) -> Dev_Window_State {
+	if !maximized {
+		return cur
+	}
+	w: Dev_Window_State
+	if have_prev && prev.has_window && prev.window.width > 0 && prev.window.height > 0 {
+		w = prev.window
+	} else {
+		w = {width = initial_w, height = initial_h}
+	}
+	w.maximized = true
+	return w
+}
+
+// Stops the watcher and writes the state file. Runs at exit while the
+// window still exists.
+@(private)
+dev_session_end :: proc(s: ^Dev_Session, window: ^sdl.Window, app: App) {
+	if s.watcher != nil {
+		sync.atomic_store_explicit(&s.quit, true, .Release)
+		thread.join(s.watcher)
+		thread.destroy(s.watcher)
+		s.watcher = nil
+	}
+	defer {
+		delete(s.state_path)
+		delete(s.stop_path)
+	}
+	if len(s.state_path) == 0 || window == nil {
+		return
+	}
+	if !s.ready {
+		fmt.eprintf("dagda dev: startup did not reach the first frame; kept the previous state in %s\n", s.state_path)
+		return
+	}
+	st := Dev_State_File{format = DEV_STATE_FORMAT}
+	flags := sdl.GetWindowFlags(window)
+	if .FULLSCREEN not_in flags {
+		cur: Dev_Window_State
+		maximized := .MAXIMIZED in flags
+		if !maximized {
+			_ = sdl.GetWindowSize(window, &cur.width, &cur.height)
+			cur.position = dev_position_supported() && sdl.GetWindowPosition(window, &cur.x, &cur.y)
+		}
+		prev, have_prev := dev_state_read(s.state_path, context.temp_allocator)
+		st.window = dev_window_to_save(cur, maximized, prev, have_prev, s.initial_w, s.initial_h)
+		st.has_window = true
+	} else if prev, ok := dev_state_read(s.state_path, context.temp_allocator); ok {
+		// Fullscreen says nothing about the window; keep the last geometry.
+		st.window = prev.window
+		st.has_window = prev.has_window
+	}
+	saved_bytes := 0
+	if app.on_save_dev_state != nil {
+		raw := make([dynamic]u8, context.temp_allocator)
+		app.on_save_dev_state(app.user_data, &raw)
+		if len(raw) > 0 {
+			enc, err := base64.encode(raw[:], allocator = context.temp_allocator)
+			if err == nil {
+				st.app_state = enc
+				saved_bytes = len(raw)
+			}
+		}
+	}
+	if !dev_state_write(s.state_path, st) {
+		fmt.eprintf("dagda dev: could not write %s\n", s.state_path)
+		return
+	}
+	fmt.eprintf("dagda dev: saved window %dx%d", st.window.width, st.window.height)
+	if st.window.position {
+		fmt.eprintf(" at %d,%d", st.window.x, st.window.y)
+	}
+	if st.window.maximized {
+		fmt.eprint(", maximized")
+	}
+	fmt.eprintf(", %d bytes of app state\n", saved_bytes)
+}
