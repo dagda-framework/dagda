@@ -36,22 +36,20 @@ Text_Paragraph_Align :: struct {
 	align:     Label_H_Align,
 }
 
-// Styled_Text_Entry binds optional inline style spans, per-paragraph
-// alignments, and an optional typing style to a stable Label element ID
-// (editable or read-only).
+// Styled_Text_Entry binds optional inline style spans and per-paragraph
+// alignments to a stable Label element ID (editable or read-only).
 //
 // Storage lifetime: App.styled_texts, each entry's spans slice, and each
 // entry's paragraph_aligns slice are borrowed under the host's slice-borrowing
 // contract. Keep their backing arrays valid until sdlhost.run returns, and
 // refresh entries only from the host-thread view/canvas builder. The host
 // copies validated spans and alignments into frame-owned buffers on each
-// rebuild. Leaving spans, paragraph_aligns, and typing_style empty/nil leaves
-// a slot unbound (Object_Id 0 is valid).
+// rebuild. Leaving both spans and paragraph_aligns empty leaves a slot unbound
+// (Object_Id 0 is valid).
 Styled_Text_Entry :: struct {
 	id:               Object_Id,
 	spans:            []Text_Style_Span,
 	paragraph_aligns: []Text_Paragraph_Align,
-	typing_style:     Maybe(Text_Style), // optional insertion style at a collapsed caret (e.g. toggling Bold on an empty field)
 }
 
 // text_style_font_size returns the explicit font size when positive and finite.

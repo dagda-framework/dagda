@@ -7,30 +7,73 @@ import "core:unicode/utf8"
 import "dagda:dagda"
 import sdl "vendor:sdl3"
 
+// Typing_Style_Entry binds an optional insertion style override to an
+// editable Label element ID (for example after toggling Bold at an empty
+// caret or in an empty field). Borrowed for the run like App.styled_texts
+// and App.field_editing_colors: keep the backing array valid until
+// sdlhost.run returns, and refresh entries only from the host-thread builder.
+// Applied only at a collapsed caret; ignored over a non-empty selection.
+Typing_Style_Entry :: struct {
+	id:    dagda.Object_Id,
+	style: dagda.Text_Style,
+}
+
+@(private = "package")
+typing_style_of :: proc(entries: []Typing_Style_Entry, id: dagda.Object_Id) -> Maybe(dagda.Text_Style) {
+	for entry in entries {
+		if entry.id == id {
+			return entry.style
+		}
+	}
+	return nil
+}
+
 // host_resolve_styled_texts rebuilds the frame's validated styled-text table
-// from App.styled_texts. For each Label element present in the frame (editable
-// or read-only), it filters spans to valid grapheme-aligned committed UTF-8
-// ranges and filters paragraph alignments to valid hard-break paragraph
-// indices. First valid entry wins for a repeated element ID. Returns false on
-// allocation failure so host_rebuild_frame propagates the error cleanly.
+// from App.styled_texts and App.typing_styles. For each Label element present
+// in the frame (editable or read-only), it filters spans to valid
+// grapheme-aligned committed UTF-8 ranges and filters paragraph alignments to
+// valid hard-break paragraph indices. First valid entry wins for a repeated
+// element ID. Returns false on allocation failure so host_rebuild_frame
+// propagates the error cleanly.
 @(private = "package")
 host_resolve_styled_texts :: proc(h: ^Host) -> bool {
 	clear(&h.styled_texts)
 	clear(&h.styled_text_spans)
 	clear(&h.styled_text_aligns)
+	clear(&h.text_edit.typing_styles)
 	h.frame.styled_texts = nil
-	if len(h.app.styled_texts) == 0 {
+
+	for entry in h.app.typing_styles {
+		if typing_style_of(h.text_edit.typing_styles[:], entry.id) != nil {
+			continue
+		}
+		el, found := dagda.find(h.frame, entry.id)
+		if !found || el.kind != .Label || el.window_overlay {
+			continue
+		}
+		san := dagda.text_style_sanitize(entry.style)
+		if !dagda.text_style_is_set(san) {
+			continue
+		}
+		prev_t := len(h.text_edit.typing_styles)
+		t_cnt, t_err := append(&h.text_edit.typing_styles, Typing_Style_Entry{id = entry.id, style = san})
+		if t_err != nil || t_cnt != 1 || len(h.text_edit.typing_styles) != prev_t + 1 {
+			clear(&h.text_edit.typing_styles)
+			return false
+		}
+	}
+
+	if len(h.app.styled_texts) == 0 && len(h.text_edit.typing_styles) == 0 {
 		paragraph_cache_clear(&h.font.paragraph_cache)
 		return true
 	}
 
 	Pending_Entry :: struct {
-		id:           dagda.Object_Id,
-		span_start:   int,
-		span_count:   int,
-		align_start:  int,
-		align_count:  int,
-		typing_style: Maybe(dagda.Text_Style),
+		id:          dagda.Object_Id,
+		span_start:  int,
+		span_count:  int,
+		align_start: int,
+		align_count: int,
 	}
 	pending: [dynamic]Pending_Entry
 	defer delete(pending)
@@ -83,26 +126,35 @@ host_resolve_styled_texts :: proc(h: ^Host) -> bool {
 		}
 		align_count := len(h.styled_text_aligns) - align_start
 
-		resolved_typing: Maybe(dagda.Text_Style)
-		if ts, has_ts := entry.typing_style.?; has_ts {
-			san := dagda.text_style_sanitize(ts)
-			if dagda.text_style_is_set(san) {
-				resolved_typing = san
-			}
-		}
-
-		if span_count == 0 && align_count == 0 && resolved_typing == nil {
+		if span_count == 0 && align_count == 0 && typing_style_of(h.text_edit.typing_styles[:], entry.id) == nil {
 			continue
 		}
 		prev_p := len(pending)
 		p_count, p_err := append(&pending, Pending_Entry{
-			id           = entry.id,
-			span_start   = span_start,
-			span_count   = span_count,
-			align_start  = align_start,
-			align_count  = align_count,
-			typing_style = resolved_typing,
+			id          = entry.id,
+			span_start  = span_start,
+			span_count  = span_count,
+			align_start = align_start,
+			align_count = align_count,
 		})
+		if p_err != nil || p_count != 1 || len(pending) != prev_p + 1 {
+			clear(&h.styled_texts)
+			clear(&h.styled_text_spans)
+			clear(&h.styled_text_aligns)
+			return false
+		}
+	}
+
+	// Ensure fields with a typing_style but no spans/alignments still resolve
+	// a Styled_Text_Entry so empty-field preedit uses the styled layout path.
+	typing_outer: for ts in h.text_edit.typing_styles {
+		for seen in pending {
+			if seen.id == ts.id {
+				continue typing_outer
+			}
+		}
+		prev_p := len(pending)
+		p_count, p_err := append(&pending, Pending_Entry{id = ts.id})
 		if p_err != nil || p_count != 1 || len(pending) != prev_p + 1 {
 			clear(&h.styled_texts)
 			clear(&h.styled_text_spans)
@@ -120,7 +172,6 @@ host_resolve_styled_texts :: proc(h: ^Host) -> bool {
 			id               = p.id,
 			spans            = spans,
 			paragraph_aligns = aligns,
-			typing_style     = p.typing_style,
 		})
 		if alloc_err != nil || count != 1 || len(h.styled_texts) != prev_len + 1 {
 			clear(&h.styled_texts)
@@ -262,6 +313,7 @@ styled_resolve_insertion_style :: proc(
 	base_px: f32,
 	canvas_scale: f32,
 	base_color: sdl.Color,
+	typing_style: Maybe(dagda.Text_Style) = nil,
 ) -> Resolved_Run_Style {
 	res := Resolved_Run_Style{
 		px        = base_px,
@@ -281,7 +333,7 @@ styled_resolve_insertion_style :: proc(
 	} else if sel_start < len(committed) && committed[sel_start] != '\n' {
 		res, _ = styled_resolve_byte_style(styled.spans, sel_start, base_px, canvas_scale, base_color)
 	}
-	if ts, has_ts := styled.typing_style.?; has_ts {
+	if ts, has_ts := typing_style.?; has_ts {
 		bold := res.style == .Bold || res.style == .Bold_Italic
 		italic := res.style == .Italic || res.style == .Bold_Italic
 		if b, ok := ts.bold.?; ok { bold = b }
@@ -417,6 +469,7 @@ styled_text_layout_build :: proc(
 	default_px: f32 = 0,
 	default_align: dagda.Label_H_Align = .Left,
 	default_valign: dagda.Label_V_Align = .Top,
+	typing_style: Maybe(dagda.Text_Style) = nil,
 ) -> (layout: Styled_Text_Layout) {
 	when FRAME_PROBE { if probe.active != .None { probe.styled_layouts += 1 } }
 	tx, first_y, layout_base_px, _, view_w, view_h := text_edit_multiline_layout(frame, bounds)
@@ -475,7 +528,7 @@ styled_text_layout_build :: proc(
 				styled_append_committed_runs(&layout, font, committed, line_start, layout.sel_start, styled.spans, base_px, canvas_scale, base_color, &pen_x, &max_px, &max_asc)
 				// Measure transient IME preedit in the effective insertion style so
 				// glyphs, baseline, and caret match committed text on accept.
-				pre_style := styled_resolve_insertion_style(committed, styled, layout.sel_start, layout.sel_end, base_px, canvas_scale, base_color)
+				pre_style := styled_resolve_insertion_style(committed, styled, layout.sel_start, layout.sel_end, base_px, canvas_scale, base_color, typing_style)
 				pre_w := font_measure_width_styled(font, preedit, pre_style.px, pre_style.style)
 				pre_asc := font_ascender_styled(font, pre_style.px, pre_style.style)
 				append(&layout.runs, Styled_Run{

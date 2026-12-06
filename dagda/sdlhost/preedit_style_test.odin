@@ -32,7 +32,8 @@ PS_App :: struct {
 	unstyled_buf:  [128]u8,
 	spans:         [4]dagda.Text_Style_Span,
 	n_spans:       int,
-	typing_style:  Maybe(dagda.Text_Style),
+	typing_styles: [1]Typing_Style_Entry,
+	n_typing:      int,
 	styled:        [1]dagda.Styled_Text_Entry,
 	editable:      [2]dagda.Object_Id,
 	elements:      [2]dagda.Canvas_Element,
@@ -49,11 +50,9 @@ ps_set_text :: proc(a: ^PS_App, s: string) {
 @(private = "file")
 ps_canvas :: proc(data: rawptr) -> dagda.Canvas {
 	a := (^PS_App)(data)
-	a.styled = {{
-		id           = PS_FIELD_ID,
-		spans        = a.spans[:a.n_spans],
-		typing_style = a.typing_style,
-	}}
+	// Positional 3-field literal regression check: dagda.Styled_Text_Entry must
+	// keep its original 3 fields for backwards compatibility with existing callers.
+	a.styled = {dagda.Styled_Text_Entry{PS_FIELD_ID, a.spans[:a.n_spans], nil}}
 	a.elements = {
 		{info = {id = PS_FIELD_ID, role = "slide.styled"}, kind = .Label, text = a.text, bounds = {20, 20, 320, 72}},
 		{info = {id = PS_UNSTYLED_ID, role = "slide.plain"}, kind = .Label, text = a.unstyled_text, bounds = {20, 110, 320, 44}},
@@ -268,11 +267,9 @@ test_preedit_insertion_style_boundaries_utf8_empty_typing_and_mixed_selection ::
 	testing.expect(t, math.abs(s_utf8.px - 11) < 0.01)
 
 	// 3. Empty field with app-supplied typing_style (toggling Bold at empty caret).
-	entry_empty := dagda.Styled_Text_Entry{
-		id           = 1,
-		typing_style = dagda.Text_Style{bold = true, underline = true, font_size = f32(22), color = red},
-	}
-	s_empty := styled_resolve_insertion_style("", entry_empty, 0, 0, base_px, 1.0, base_col)
+	entry_empty := dagda.Styled_Text_Entry{1, nil, nil} // 3-field positional literal
+	ts_empty := dagda.Text_Style{bold = true, underline = true, font_size = f32(22), color = red}
+	s_empty := styled_resolve_insertion_style("", entry_empty, 0, 0, base_px, 1.0, base_col, ts_empty)
 	testing.expect_value(t, s_empty.style, Font_Style_Face.Bold)
 	testing.expect(t, s_empty.underline)
 	testing.expect(t, math.abs(s_empty.px - 22) < 0.01)
@@ -281,12 +278,8 @@ test_preedit_insertion_style_boundaries_utf8_empty_typing_and_mixed_selection ::
 
 	// 4. Mixed-style non-empty selection [1, 5) over "Hi Red" with typing_style set:
 	//    uses sel_start (1 -> Regular) and ignores typing_style to avoid mixed-selection confusion.
-	entry_mixed := dagda.Styled_Text_Entry{
-		id           = 1,
-		spans        = spans[:],
-		typing_style = dagda.Text_Style{italic = true},
-	}
-	s_mixed := styled_resolve_insertion_style("Hi Red", entry_mixed, 1, 5, base_px, 1.0, base_col)
+	entry_mixed := dagda.Styled_Text_Entry{1, spans[:], nil}
+	s_mixed := styled_resolve_insertion_style("Hi Red", entry_mixed, 1, 5, base_px, 1.0, base_col, dagda.Text_Style{italic = true})
 	testing.expect_value(t, s_mixed.style, Font_Style_Face.Regular)
 }
 
