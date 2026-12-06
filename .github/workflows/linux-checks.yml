@@ -250,6 +250,13 @@ jobs:
           SDL_VIDEODRIVER=dummy python3 examples/toolbar-dropdowns/tests/e2e_toolbar_dropdowns.py
           SDL_VIDEODRIVER=offscreen python3 examples/toolbar-dropdowns/tests/e2e_toolbar_dropdowns.py
 
+      - name: Run the toolbar colour picker acceptance test
+        env:
+          SDL_AUDIODRIVER: dummy
+        run: |
+          SDL_VIDEODRIVER=dummy python3 examples/toolbar-colors/tests/e2e_toolbar_colors.py
+          SDL_VIDEODRIVER=offscreen python3 examples/toolbar-colors/tests/e2e_toolbar_colors.py
+
       - name: Run the slide context menu acceptance test
         env:
           MENUS: "1"

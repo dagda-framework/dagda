@@ -253,7 +253,47 @@ write_dropdown :: proc(b: ^strings.Builder, dropdowns: []dagda.Dropdown_Entry, e
 	}
 }
 
-write_resolved_element :: proc(b: ^strings.Builder, el: dagda.Resolved_Element, has_canvas := false, canvas: dagda.Size = {}, style: dagda.Label_Style = {}, toggle: Maybe(dagda.Toggle_State) = nil, tooltips: []dagda.Tooltip_Entry = nil, menu_checks: []dagda.Menu_Check = nil, dropdowns: []dagda.Dropdown_Entry = nil) {
+// write_color_picker adds "color_picker":{"kind","expanded","enabled","value",
+// "alpha"} to a picker control (value is "#RRGGBBAA" or null; while expanded
+// also "view" and "draft") and "swatch":{"picker","color","selected"} to each
+// listed swatch. Other elements are unchanged.
+write_color_picker :: proc(b: ^strings.Builder, pickers: []dagda.Color_Picker_Entry, el: dagda.Resolved_Element) {
+	frame := dagda.Frame{color_pickers = pickers}
+	buf: [9]u8
+	if e, ok := dagda.color_picker_of(frame, el.info.id); ok {
+		strings.write_string(b, ",\"color_picker\":{\"kind\":")
+		write_json_string(b, e.kind == .Full ? "full" : "palette")
+		strings.write_string(b, e.expanded ? ",\"expanded\":true" : ",\"expanded\":false")
+		strings.write_string(b, e.disabled ? ",\"enabled\":false" : ",\"enabled\":true")
+		strings.write_string(b, e.alpha ? ",\"alpha\":true" : ",\"alpha\":false")
+		strings.write_string(b, ",\"value\":")
+		if v, has := e.value.?; has {
+			write_json_string(b, dagda.color_hex(buf[:], v, true))
+		} else {
+			strings.write_string(b, "null")
+		}
+		if e.expanded {
+			strings.write_string(b, ",\"view\":")
+			write_json_string(b, e.view == .Custom ? "custom" : "palette")
+			strings.write_string(b, ",\"draft\":")
+			write_json_string(b, dagda.color_hex(buf[:], e.draft, true))
+		}
+		strings.write_byte(b, '}')
+		return
+	}
+	if !el.window_overlay {
+		return
+	}
+	if e, sw, selected, ok := dagda.color_swatch_of(frame, el.info.id); ok {
+		strings.write_string(b, ",\"swatch\":{\"picker\":")
+		strings.write_u64(b, u64(e.id))
+		strings.write_string(b, ",\"color\":")
+		write_json_string(b, dagda.color_hex(buf[:], sw.color, true))
+		strings.write_string(b, selected ? ",\"selected\":true}" : ",\"selected\":false}")
+	}
+}
+
+write_resolved_element :: proc(b: ^strings.Builder, el: dagda.Resolved_Element, has_canvas := false, canvas: dagda.Size = {}, style: dagda.Label_Style = {}, toggle: Maybe(dagda.Toggle_State) = nil, tooltips: []dagda.Tooltip_Entry = nil, menu_checks: []dagda.Menu_Check = nil, dropdowns: []dagda.Dropdown_Entry = nil, color_pickers: []dagda.Color_Picker_Entry = nil) {
 	strings.write_string(b, "{\"id\":")
 	strings.write_u64(b, u64(el.info.id))
 	strings.write_string(b, ",\"role\":")
@@ -335,6 +375,7 @@ write_resolved_element :: proc(b: ^strings.Builder, el: dagda.Resolved_Element, 
 	write_menu_check(b, menu_checks, el)
 	write_tooltip(b, dagda.Frame{tooltips = tooltips}, el)
 	write_dropdown(b, dropdowns, el)
+	write_color_picker(b, color_pickers, el)
 	strings.write_string(b, ",\"actions\":[")
 	first := true
 	if .Activate in el.actions {
@@ -566,7 +607,7 @@ dispatch :: proc(
 				if i > 0 {
 					strings.write_byte(&b, ',')
 				}
-				write_resolved_element(&b, el, frame.has_canvas, frame.transform.canvas, dagda.label_style_of(frame, el.info.id), toggle_state_maybe(frame, el), frame.tooltips, frame.menu_checks, frame.dropdowns)
+				write_resolved_element(&b, el, frame.has_canvas, frame.transform.canvas, dagda.label_style_of(frame, el.info.id), toggle_state_maybe(frame, el), frame.tooltips, frame.menu_checks, frame.dropdowns, frame.color_pickers)
 			}
 			strings.write_string(&b, "]}")
 			return strings.to_string(b), false
@@ -591,7 +632,7 @@ dispatch :: proc(
 			if emitted > 0 {
 				strings.write_byte(&b, ',')
 			}
-			write_resolved_element(&b, el, frame.has_canvas, frame.transform.canvas, dagda.label_style_of(frame, el.info.id), toggle_state_maybe(frame, el), frame.tooltips, frame.menu_checks, frame.dropdowns)
+			write_resolved_element(&b, el, frame.has_canvas, frame.transform.canvas, dagda.label_style_of(frame, el.info.id), toggle_state_maybe(frame, el), frame.tooltips, frame.menu_checks, frame.dropdowns, frame.color_pickers)
 			emitted += 1
 		}
 		if emitted == 0 {

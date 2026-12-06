@@ -861,15 +861,20 @@ menu_handle_mouse_event :: proc(h: ^Host, ev: ^sdl.Event) -> (consumed: bool, ne
 // and all menu/context-menu items (with actual bounds when open and zero bounds
 // when closed) without turning them into Tab stops or canvas elements.
 host_driver_frame :: proc(h: ^Host) -> ^dagda.Frame {
-	if len(h.app.menus) == 0 && len(h.app.context_menus) == 0 && len(h.dropdown_entries) == 0 {
+	if len(h.app.menus) == 0 && len(h.app.context_menus) == 0 && len(h.dropdown_entries) == 0 && len(h.color_entries) == 0 {
 		return &h.frame
 	}
 	return &h.driver_frame
 }
 
-menu_id_used :: proc(elements: []dagda.Resolved_Element, menus: []Menu, contexts: []Context_Menu, id: dagda.Object_Id, options: []dagda.Dropdown_Option = nil) -> bool {
+menu_id_used :: proc(elements: []dagda.Resolved_Element, menus: []Menu, contexts: []Context_Menu, id: dagda.Object_Id, options: []dagda.Dropdown_Option = nil, swatches: []dagda.Color_Swatch = nil) -> bool {
 	for o in options {
 		if o.info.id == id {
+			return true
+		}
+	}
+	for s in swatches {
+		if s.info.id == id {
 			return true
 		}
 	}
@@ -901,7 +906,7 @@ host_sync_driver_frame :: proc(h: ^Host) {
 	h.hover.refresh_cursor = true
 	dagda.frame_destroy(&h.driver_frame)
 	clear(&h.driver_menu_checks)
-	if len(h.app.menus) == 0 && len(h.app.context_menus) == 0 && len(h.dropdown_entries) == 0 {
+	if len(h.app.menus) == 0 && len(h.app.context_menus) == 0 && len(h.dropdown_entries) == 0 && len(h.color_entries) == 0 {
 		return
 	}
 
@@ -915,6 +920,7 @@ host_sync_driver_frame :: proc(h: ^Host) {
 		total += len(ctx.items)
 	}
 	total += len(h.dropdown_options)
+	total += len(h.color_swatches)
 
 	elems, err := make([]dagda.Resolved_Element, total)
 	if err != nil || len(elems) != total {
@@ -942,7 +948,7 @@ host_sync_driver_frame :: proc(h: ^Host) {
 	// invoke commands.
 	next_title_id := max(u64) - 1
 	for m, i in h.app.menus[:title_count] {
-		for menu_id_used(elems[:n], h.app.menus, h.app.context_menus, dagda.Object_Id(next_title_id), h.dropdown_options[:]) {
+		for menu_id_used(elems[:n], h.app.menus, h.app.context_menus, dagda.Object_Id(next_title_id), h.dropdown_options[:], h.color_swatches[:]) {
 			next_title_id -= 1
 		}
 		tr := menu_bar_title_rect(h, i)
@@ -1008,6 +1014,23 @@ host_sync_driver_frame :: proc(h: ^Host) {
 			n += 1
 		}
 	}
+	// Swatches: a driver commits one by invoking .Activate. They have bounds
+	// only while their palette is showing.
+	color_rect := color_popup_rect(h)
+	for &e in h.color_entries {
+		showing := h.popup.kind == .Color && h.popup.owner_id == e.id && !h.color_popup.custom
+		for sw, i in e.swatches {
+			elems[n] = dagda.Resolved_Element{
+				info           = sw.info,
+				kind           = e.disabled ? .Label : .Button,
+				text           = sw.name,
+				bounds         = showing ? color_item_rect(h, &e, color_rect, i) : {},
+				actions        = e.disabled ? {} : {.Activate},
+				window_overlay = true,
+			}
+			n += 1
+		}
+	}
 
 	h.driver_frame = dagda.Frame{
 		elements   = elems[:n],
@@ -1021,6 +1044,7 @@ host_sync_driver_frame :: proc(h: ^Host) {
 		tooltips       = h.frame.tooltips,
 		menu_checks    = h.driver_menu_checks[:],
 		dropdowns      = h.frame.dropdowns,
+		color_pickers  = h.frame.color_pickers,
 	}
 }
 
