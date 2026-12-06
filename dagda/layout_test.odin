@@ -349,4 +349,44 @@ test_layout_width_dependent_measure_hints :: proc(t: ^testing.T) {
 		testing.expect(t, layout_compute(&cv, layout_row(children[:]), wrap_measure, &last_hint))
 		expect_rect(t, els[0].bounds, {0, 0, 240, 10}, "unconstrained natural row child")
 	}
+
+	// 7. Row child with Percent width (20% of 300 = 60) measures height at 60 (not 12).
+	{
+		els := [?]Canvas_Element{{info = {id = 1, role = "p"}, kind = .Label, text = "row-pct"}}
+		cv := Canvas{size = {300, 200}, elements = els[:]}
+		last_hint: f32 = -1
+		children := [?]Layout_Node{layout_element(0, width = layout_percent(20))}
+		testing.expect(t, layout_compute(&cv, layout_row(children[:]), wrap_measure, &last_hint))
+		testing.expect(t, approx(last_hint, 60))
+		expect_rect(t, els[0].bounds, {0, 0, 60, 40}, "row percent child")
+	}
+
+	// 8. Row child with flex-shrunk Fixed width (120 shrunk to 60) measures height at 60.
+	{
+		els := [?]Canvas_Element{{info = {id = 1, role = "p"}, kind = .Label, text = "row-shrink"}}
+		cv := Canvas{size = {60, 200}, elements = els[:]}
+		last_hint: f32 = -1
+		children := [?]Layout_Node{layout_element(0, width = layout_fixed(120), shrink = 1)}
+		testing.expect(t, layout_compute(&cv, layout_row(children[:]), wrap_measure, &last_hint))
+		testing.expect(t, approx(last_hint, 60))
+		expect_rect(t, els[0].bounds, {0, 0, 60, 40}, "row flex-shrunk fixed child")
+	}
+
+	// 9. Absolute child with Percent width (20% of 300 = 60) measures height at 60 (not 12).
+	{
+		els := [?]Canvas_Element{{info = {id = 1, role = "p"}, kind = .Label, text = "abs-pct"}}
+		cv := Canvas{size = {300, 200}, elements = els[:]}
+		last_hint: f32 = -1
+		abs_node := Layout_Node{
+			kind          = .Element,
+			position      = .Absolute,
+			element_index = 0,
+			width         = layout_percent(20),
+			bounds        = {10, 15, 0, 0},
+		}
+		children := [?]Layout_Node{abs_node}
+		testing.expect(t, layout_compute(&cv, layout_column(children[:]), wrap_measure, &last_hint))
+		testing.expect(t, approx(last_hint, 60))
+		expect_rect(t, els[0].bounds, {10, 15, 60, 40}, "absolute percent child")
+	}
 }
