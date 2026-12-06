@@ -962,3 +962,86 @@ test_multi_per_window_focus_scopes_and_notifications :: proc(t: ^testing.T) {
 	testing.expect(t, strings.contains(r_f2, `"role":"tb.second"`))
 	testing.expect(t, strings.contains(r_f2, `"role":"win2.toolbar"`))
 }
+
+@(test)
+test_multi_per_window_appearance_init_op_and_broadcast :: proc(t: ^testing.T) {
+	sync.mutex_guard(&sdl_test_mu)
+	if !sdl.Init({.VIDEO}) {
+		return
+	}
+	defer sdl.Quit()
+
+	Ap_Doc :: struct {
+		elements:  [1]dagda.Canvas_Element,
+		changes:   int,
+		last_wid:  Window_Id,
+		last_ap:   dagda.System_Appearance,
+	}
+	build_fn :: proc(ud: rawptr) -> dagda.Canvas {
+		d := (^Ap_Doc)(ud)
+		d.elements = {
+			{info = {id = 1, role = "doc.body"}, kind = .Label, text = "Theme", bounds = {10, 10, 180, 30}},
+		}
+		return {size = {240, 120}, elements = d.elements[:]}
+	}
+	on_ap_fn :: proc(ud: rawptr, ap: dagda.System_Appearance) {
+		d := (^Ap_Doc)(ud)
+		d.changes += 1
+		d.last_wid = current_window_id()
+		d.last_ap = ap
+	}
+
+	d1, d2: Ap_Doc
+	sess: Window_Session
+	sess.next_id = 1
+	sess.running = true
+	sess.video_driver = string(sdl.GetCurrentVideoDriver())
+	sess.app.last_window_policy = .Keep_Running
+	prev_sess := active_window_session
+	active_window_session = &sess
+	defer {
+		active_window_session = prev_sess
+		for i := len(sess.windows) - 1; i >= 0; i -= 1 {
+			multi_window_destroy(sess.windows[i])
+		}
+		delete(sess.windows)
+	}
+
+	testing.expect_value(t, multi_register_host_ops(&sess), driver.Host_Op_Error.None)
+	id1, _, ok1 := open_window(&sess, {title = "A", width = 240, height = 120, user_data = &d1, canvas = build_fn, on_appearance = on_ap_fn})
+	id2, _, ok2 := open_window(&sess, {title = "B", width = 240, height = 120, user_data = &d2, canvas = build_fn, on_appearance = on_ap_fn})
+	testing.expect(t, ok1 && ok2 && id1 == 1 && id2 == 2)
+	testing.expect(t, sess.windows[0].host.appearance.initialized)
+	testing.expect(t, sess.windows[1].host.appearance.initialized)
+
+	// Per-window appearance change on window 2 only.
+	{
+		prev_cb := callback_host
+		prev_wid := active_dispatch_window_id
+		callback_host = &sess.windows[1].host
+		active_dispatch_window_id = id2
+		changed, ok_ap := appearance_apply_control_line(&sess.windows[1].host, "scheme=light")
+		callback_host = prev_cb
+		active_dispatch_window_id = prev_wid
+		testing.expect(t, ok_ap && changed)
+		testing.expect(t, host_rebuild_frame(&sess.windows[1].host))
+	}
+	testing.expect_value(t, d1.changes, 0)
+	testing.expect_value(t, d2.changes, 1)
+	testing.expect_value(t, d2.last_wid, id2)
+	testing.expect_value(t, d2.last_ap.color_scheme, dagda.Color_Scheme.Light)
+
+	// Addressed {"op":"appearance"} reports each window's own appearance independently.
+	r_ap1, _, _, _ := test_multi_dispatch_driver(&sess.srv, &sess, `{"op":"appearance","window":1}`)
+	defer delete(r_ap1)
+	r_ap2, _, _, _ := test_multi_dispatch_driver(&sess.srv, &sess, `{"op":"appearance","window":2}`)
+	defer delete(r_ap2)
+	testing.expect(t, strings.contains(r_ap1, `"color_scheme":"dark"`))
+	testing.expect(t, strings.contains(r_ap2, `"color_scheme":"light"`))
+
+	// App-level SYSTEM_THEME_CHANGED broadcasts across all live windows safely.
+	theme_ev: sdl.Event
+	theme_ev.type = .SYSTEM_THEME_CHANGED
+	multi_dispatch_sdl_event(&sess, &theme_ev)
+	testing.expect(t, sess.running)
+}

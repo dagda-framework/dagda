@@ -343,7 +343,9 @@ open_window :: proc(session: ^Window_Session, app: App) -> (id: Window_Id, handl
 		active_dispatch_window_id = prev_wid
 	}
 
-	if !font_init(&h.font) {
+	video_driver := len(session.video_driver) > 0 ? session.video_driver : string(sdl.GetCurrentVideoDriver())
+	deterministic := appearance_is_headless_driver(video_driver)
+	if !font_init_ex(&h.font, appearance_use_system_fonts(deterministic)) {
 		multi_window_destroy(slot)
 		return 0, {}, false
 	}
@@ -363,6 +365,7 @@ open_window :: proc(session: ^Window_Session, app: App) -> (id: Window_Id, handl
 	}
 	slot.sdl_window_id = sdl.GetWindowID(h.window)
 	host_init_window_resources(h, session.opts.control_stdin, session.opts.reduced_motion)
+	appearance_init(h, deterministic)
 
 	if !host_rebuild_frame(h) {
 		multi_window_destroy(slot)
@@ -661,6 +664,15 @@ multi_op_focus :: proc(ctx: rawptr, frame: dagda.Frame, req: driver.Request) -> 
 }
 
 @(private = "file")
+multi_op_appearance :: proc(ctx: rawptr, frame: dagda.Frame, req: driver.Request) -> (string, bool) {
+	h, ok := multi_routed_host(ctx)
+	if !ok {
+		return driver.reply_error("Host_Unavailable"), false
+	}
+	return host_driver_appearance_op(h, frame, req)
+}
+
+@(private = "file")
 multi_op_input :: proc(ctx: rawptr, frame: dagda.Frame, req: driver.Request) -> (string, bool) {
 	h, ok := multi_routed_host(ctx)
 	if !ok {
@@ -702,6 +714,9 @@ multi_register_host_ops :: proc(session: ^Window_Session) -> driver.Host_Op_Erro
 		return err
 	}
 	if err := driver.server_register_op(&session.srv, {name = "focus", access = .Read, ctx = session, handle = multi_op_focus}); err != .None {
+		return err
+	}
+	if err := driver.server_register_op(&session.srv, {name = "appearance", access = .Read, ctx = session, handle = multi_op_appearance}); err != .None {
 		return err
 	}
 	if err := driver.server_register_op(&session.srv, {name = "input", access = .Mutate, ctx = session, handle = multi_op_input}); err != .None {
@@ -780,6 +795,14 @@ multi_tick_windows :: proc(session: ^Window_Session, ticks: u64, anim_dt_ms: f32
 		}
 		if session.running && !slot.closing && tooltip_update(h, ticks) {
 			h.needs_redraw = true
+		}
+		if session.running && !slot.closing && appearance_poll_periodic(h, ticks, session.video_driver) {
+			if !host_rebuild_frame(h) {
+				session.exit_code = 1
+				session.running = false
+			} else {
+				h.needs_redraw = true
+			}
 		}
 		if session.running && !slot.closing && anim_dt_ms > 0 {
 			_ = transition_advance(h, anim_dt_ms)
@@ -994,6 +1017,39 @@ multi_dispatch_sdl_event :: proc(session: ^Window_Session, ev: ^sdl.Event) {
 		}
 		if all_allowed {
 			session.running = false
+		}
+		return
+	}
+
+	// 2b. App-level SYSTEM_THEME_CHANGED: refresh appearance on every live window.
+	if ev.type == .SYSTEM_THEME_CHANGED {
+		multi_dispatch_enter(session)
+		defer multi_dispatch_leave(session)
+
+		for i := 0; session.running && i < len(session.windows); i += 1 {
+			slot := session.windows[i]
+			if slot.closing {
+				continue
+			}
+			h := &slot.host
+			prev_cb := callback_host
+			prev_wid := active_dispatch_window_id
+			callback_host = h
+			active_dispatch_window_id = slot.id
+			if appearance_refresh(h) && !slot.closing {
+				if !host_rebuild_frame(h) {
+					session.exit_code = 1
+					session.running = false
+				} else if !slot.closing {
+					h.needs_redraw = true
+				}
+			}
+			if session.running && !slot.closing && !host_sync_text_selection(h) {
+				session.exit_code = 1
+				session.running = false
+			}
+			callback_host = prev_cb
+			active_dispatch_window_id = prev_wid
 		}
 		return
 	}
