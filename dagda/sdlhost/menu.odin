@@ -861,13 +861,18 @@ menu_handle_mouse_event :: proc(h: ^Host, ev: ^sdl.Event) -> (consumed: bool, ne
 // and all menu/context-menu items (with actual bounds when open and zero bounds
 // when closed) without turning them into Tab stops or canvas elements.
 host_driver_frame :: proc(h: ^Host) -> ^dagda.Frame {
-	if len(h.app.menus) == 0 && len(h.app.context_menus) == 0 {
+	if len(h.app.menus) == 0 && len(h.app.context_menus) == 0 && len(h.dropdown_entries) == 0 {
 		return &h.frame
 	}
 	return &h.driver_frame
 }
 
-menu_id_used :: proc(elements: []dagda.Resolved_Element, menus: []Menu, contexts: []Context_Menu, id: dagda.Object_Id) -> bool {
+menu_id_used :: proc(elements: []dagda.Resolved_Element, menus: []Menu, contexts: []Context_Menu, id: dagda.Object_Id, options: []dagda.Dropdown_Option = nil) -> bool {
+	for o in options {
+		if o.info.id == id {
+			return true
+		}
+	}
 	for el in elements {
 		if el.info.id == id {
 			return true
@@ -896,7 +901,7 @@ host_sync_driver_frame :: proc(h: ^Host) {
 	h.hover.refresh_cursor = true
 	dagda.frame_destroy(&h.driver_frame)
 	clear(&h.driver_menu_checks)
-	if len(h.app.menus) == 0 && len(h.app.context_menus) == 0 {
+	if len(h.app.menus) == 0 && len(h.app.context_menus) == 0 && len(h.dropdown_entries) == 0 {
 		return
 	}
 
@@ -909,6 +914,7 @@ host_sync_driver_frame :: proc(h: ^Host) {
 	for ctx in h.app.context_menus {
 		total += len(ctx.items)
 	}
+	total += len(h.dropdown_options)
 
 	elems, err := make([]dagda.Resolved_Element, total)
 	if err != nil || len(elems) != total {
@@ -922,6 +928,13 @@ host_sync_driver_frame :: proc(h: ^Host) {
 		return
 	}
 	n := copy(elems, h.frame.elements)
+	// Drivers choose dropdown values by option ID; opening the list is the
+	// person's presentation state, so a .List control offers no action here.
+	for &el in elems[:n] {
+		if e, ok := dagda.dropdown_of(h.frame, el.info.id); ok && e.kind == .List {
+			el.actions = {}
+		}
+	}
 
 	// Assign synthetic non-colliding IDs for menu bar titles. Their validity is
 	// scoped to this driver frame only: drivers should rediscover titles by
@@ -929,7 +942,7 @@ host_sync_driver_frame :: proc(h: ^Host) {
 	// invoke commands.
 	next_title_id := max(u64) - 1
 	for m, i in h.app.menus[:title_count] {
-		for menu_id_used(elems[:n], h.app.menus, h.app.context_menus, dagda.Object_Id(next_title_id)) {
+		for menu_id_used(elems[:n], h.app.menus, h.app.context_menus, dagda.Object_Id(next_title_id), h.dropdown_options[:]) {
 			next_title_id -= 1
 		}
 		tr := menu_bar_title_rect(h, i)
@@ -977,6 +990,25 @@ host_sync_driver_frame :: proc(h: ^Host) {
 		}
 	}
 
+	// Options are listed whether or not their list is open, with row bounds
+	// only while open and scrolled into view; they are not Tab stops.
+	dd_popup, dd_rows := dropdown_popup_rect(h)
+	for e in h.dropdown_entries {
+		is_open := h.popup.kind == .Dropdown && h.popup.owner_id == e.id
+		for o, i in e.options {
+			choosable := !e.disabled && !o.disabled
+			elems[n] = dagda.Resolved_Element{
+				info           = o.info,
+				kind           = choosable ? .Button : .Label,
+				text           = o.text,
+				bounds         = is_open ? dropdown_row_rect(h, dd_popup, dd_rows, i) : {},
+				actions        = choosable ? {.Activate} : {},
+				window_overlay = true,
+			}
+			n += 1
+		}
+	}
+
 	h.driver_frame = dagda.Frame{
 		elements   = elems[:n],
 		allocator  = context.allocator,
@@ -988,6 +1020,7 @@ host_sync_driver_frame :: proc(h: ^Host) {
 		styled_texts   = h.frame.styled_texts,
 		tooltips       = h.frame.tooltips,
 		menu_checks    = h.driver_menu_checks[:],
+		dropdowns      = h.frame.dropdowns,
 	}
 }
 

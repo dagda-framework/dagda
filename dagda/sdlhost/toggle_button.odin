@@ -62,7 +62,16 @@ button_draw :: proc(
 
 	fill, border, text_col: sdl.Color
 	toggle_state, is_toggle := dagda.toggle_state_of(h.frame, el.info.id)
-	if !is_toggle {
+	dropdown, is_dropdown := dagda.dropdown_of(h.frame, el.info.id)
+	if is_dropdown && dropdown.disabled {
+		fill = {40, 44, 54, 255}
+		border = {70, 78, 94, 255}
+		text_col = DROPDOWN_DISABLED_TEXT
+	} else if is_dropdown {
+		fill = is_hovered || dropdown.expanded ? sdl.Color{52, 60, 78, 255} : sdl.Color{42, 49, 64, 255}
+		border = dropdown.expanded ? sdl.Color{118, 176, 255, 255} : sdl.Color{86, 98, 122, 255}
+		text_col = {236, 240, 248, 255}
+	} else if !is_toggle {
 		if is_pressed {
 			fill = {46, 98, 178, 255}
 		} else if is_hovered {
@@ -134,6 +143,12 @@ button_draw :: proc(
 	px := max(18 * text_scale, 11)
 	tw := font_measure_width(&h.font, el.text, px)
 	tx := rect.x + max((rect.w - tw) * 0.5, 12)
+	if is_dropdown {
+		// The value reads from the leading edge; the chevron takes the end.
+		zone := dropdown_chevron_zone({rect.x, rect.y, rect.w, rect.h})
+		dropdown_draw_chevron(h, zone, dropdown.expanded, text_col, scale_x, scale_y)
+		tx = rect.x + 10
+	}
 	ty := rect.y + (rect.h - px) * 0.5
 	font_draw_text(&h.font, r, el.text, tx, ty, px, text_col, scale_x, scale_y)
 }
