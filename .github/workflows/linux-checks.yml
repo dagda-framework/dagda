@@ -16,7 +16,7 @@ jobs:
       - name: Install SDL3, FreeType, a font, and the WebAssembly linker
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libsdl3-dev libfreetype-dev fonts-liberation fonts-nanum lld
+          sudo apt-get install -y --no-install-recommends libsdl3-dev libfreetype-dev fonts-liberation fonts-nanum fonts-noto-core fonts-noto-cjk lld
 
       - name: Install the pinned Odin compiler
         run: bash scripts/setup-odin.sh
@@ -36,6 +36,7 @@ jobs:
         env:
           SDL_VIDEODRIVER: dummy
           SDL_AUDIODRIVER: dummy
+          DAGDA_REQUIRE_SHAPING_FONTS: "1"
         run: |
           ./scripts/odin.sh test dagda -collection:dagda=.
           ./scripts/odin.sh test dagda/driver -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
@@ -49,6 +50,25 @@ jobs:
           ./scripts/odin.sh test examples/bullet-text -collection:dagda=.
           ./scripts/odin.sh test examples/paragraph-interleaving -collection:dagda=.
           ./scripts/odin.sh test examples/action-origin -collection:dagda=.
+
+      - name: Check UAX #9 against the complete Unicode 17.0.0 conformance files
+        run: |
+          ucd="$RUNNER_TEMP/ucd"
+          mkdir -p "$ucd"
+          curl --fail --location --retry 2 -o "$ucd/BidiCharacterTest.txt" https://www.unicode.org/Public/17.0.0/ucd/BidiCharacterTest.txt
+          curl --fail --location --retry 2 -o "$ucd/BidiTest.txt" https://www.unicode.org/Public/17.0.0/ucd/BidiTest.txt
+          (cd "$ucd" && printf '%s  %s\n' \
+            a3e6e905ab5afbe318a96df5401d0372a04cd73ef139ab5e3cf0ae241c255488 BidiCharacterTest.txt \
+            888bdfc8090652272d1f859cdb00ae659e2dc6c26740be61ef1d03998a687620 BidiTest.txt > SHA256SUMS && sha256sum -c SHA256SUMS)
+          DAGDA_UCD_DIR="$ucd" ./scripts/odin.sh test dagda -collection:dagda=. -define:ODIN_TEST_NAMES=dagda.test_bidi_conformance_full
+
+      - name: Run the shaped text acceptance test on both headless backends
+        env:
+          SDL_AUDIODRIVER: dummy
+        run: |
+          for backend in dummy offscreen; do
+            SDL_VIDEODRIVER="$backend" python3 examples/shaped-text/tests/e2e_shaped_text.py
+          done
 
       - name: Verify editing pixels at 1x and 2x on both headless backends
         env:
@@ -421,6 +441,15 @@ jobs:
             & C:\vcpkg\vcpkg.exe install sdl3:x64-windows freetype:x64-windows
           }
 
+      - name: Build kb_text_shape if the Odin release lacks it
+        shell: cmd
+        run: |
+          for /f "usebackq delims=" %%i in (`python -c "import json;print(json.load(open('dagda.lock'))['platforms']['windows-amd64']['version'])"`) do set "ODINVER=%%i"
+          if exist ".tools\odin-%ODINVER%\vendor\kb_text_shape\lib\kb_text_shape.lib" exit /b 0
+          for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VSINSTALL=%%i"
+          call "%VSINSTALL%\VC\Auxiliary\Build\vcvars64.bat" || exit /b 1
+          call ".tools\odin-%ODINVER%\vendor\kb_text_shape\src\build.bat" || exit /b 1
+
       - name: Verify FreeType struct layout against Windows headers
         shell: cmd
         run: |
@@ -480,3 +509,89 @@ jobs:
           $env:LIB = "C:\vcpkg\installed\x64-windows\lib;$env:LIB"
           $env:PATH = "C:\vcpkg\installed\x64-windows\bin;$env:PATH"
           python examples/shared-text/tests/e2e_shared_text.py build/shared-text-capture-win
+
+  macos-native-ime:
+    name: macOS native Japanese IME probe
+    runs-on: macos-15
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v4
+
+      - name: Install SDL3 and FreeType
+        run: brew install sdl3 freetype
+
+      - name: Install the pinned Odin compiler
+        run: bash scripts/setup-odin.sh
+
+      - name: Type Japanese through the macOS input method (TIS + CGEvent)
+        timeout-minutes: 10
+        run: |
+          sw_vers
+          python3 examples/shaped-text/tests/native_ime_probe.py --out "$RUNNER_TEMP/ime-probe"
+
+      - name: Keep the probe transcript
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-native-ime
+          path: ${{ runner.temp }}/ime-probe
+
+  windows-native-ime:
+    name: Windows native Japanese IME probe
+    runs-on: windows-2025
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v4
+
+      - name: Install the pinned Odin compiler
+        shell: pwsh
+        run: '& ./scripts/setup-odin.ps1'
+
+      - name: Cache vcpkg SDL3 and FreeType
+        uses: actions/cache@v4
+        with:
+          path: C:\vcpkg\installed\x64-windows
+          key: windows-2025-vcpkg-sdl3-freetype-v1
+
+      - name: Install SDL3 and FreeType (vcpkg)
+        shell: pwsh
+        run: |
+          if (-not (Test-Path 'C:\vcpkg\installed\x64-windows\lib\SDL3.lib') -or -not (Test-Path 'C:\vcpkg\installed\x64-windows\lib\freetype.lib')) {
+            & C:\vcpkg\vcpkg.exe install sdl3:x64-windows freetype:x64-windows
+          }
+
+      - name: Build kb_text_shape if the Odin release lacks it
+        shell: cmd
+        run: |
+          for /f "usebackq delims=" %%i in (`python -c "import json;print(json.load(open('dagda.lock'))['platforms']['windows-amd64']['version'])"`) do set "ODINVER=%%i"
+          if exist ".tools\odin-%ODINVER%\vendor\kb_text_shape\lib\kb_text_shape.lib" exit /b 0
+          for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VSINSTALL=%%i"
+          call "%VSINSTALL%\VC\Auxiliary\Build\vcvars64.bat" || exit /b 1
+          call ".tools\odin-%ODINVER%\vendor\kb_text_shape\src\build.bat" || exit /b 1
+
+      - name: Install the Japanese language and Microsoft IME (time-boxed)
+        shell: pwsh
+        timeout-minutes: 25
+        continue-on-error: true
+        run: |
+          Install-Language ja-JP -ErrorAction Stop
+          $list = Get-WinUserLanguageList
+          if (-not ($list | Where-Object LanguageTag -eq 'ja')) { $list.Add('ja-JP'); Set-WinUserLanguageList $list -Force }
+          Get-WinUserLanguageList | Format-List LanguageTag, InputMethodTips
+
+      - name: Type Japanese through the Microsoft IME (SendInput)
+        shell: pwsh
+        timeout-minutes: 10
+        run: |
+          $pin = (Get-Content -Raw dagda.lock | ConvertFrom-Json).platforms.'windows-amd64'
+          $env:ODIN = (Resolve-Path ".tools/odin-$($pin.version)/odin.exe").Path
+          $env:LIB = "C:\vcpkg\installed\x64-windows\lib;$env:LIB"
+          $env:PATH = "C:\vcpkg\installed\x64-windows\bin;$env:PATH"
+          python examples/shaped-text/tests/native_ime_probe.py --out "$env:RUNNER_TEMP/ime-probe"
+
+      - name: Keep the probe transcript
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-native-ime
+          path: ${{ runner.temp }}/ime-probe

@@ -666,6 +666,7 @@ Fullscreen_Ops :: struct {
 
 Host :: struct {
 	caret_blink: Caret_Blink,
+	edit_trace:  Edit_Trace,
 	hover: Hover_State,
 	app:           App,
 	window:        ^sdl.Window,
@@ -1210,6 +1211,7 @@ host_render :: proc(h: ^Host, screenshot_path := "") -> bool {
 	when FRAME_PROBE { if probe.active != .None { probe.draw_start = sdl.GetTicksNS() } }
 	host_draw(h)
 	text_edit_update_ime_area(&h.text_edit, h.window, &h.font, h.frame, h.app.text_edit, h.app.editable_text_targets, h.app.multiline_text_targets)
+	edit_trace_frame(h)
 	ok := true
 	if len(screenshot_path) > 0 {
 		ok = host_save_screenshot(h, screenshot_path)
@@ -2776,6 +2778,8 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 
 	h: Host
 	h.app = app
+	edit_trace_init(&h.edit_trace)
+	defer edit_trace_destroy(&h.edit_trace)
 	h.menu.highlighted = -1
 	prev_callback_host := callback_host
 	callback_host = &h

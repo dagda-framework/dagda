@@ -1,0 +1,359 @@
+#!/usr/bin/env python3
+"""Native Japanese IME acceptance probe for examples/shaped-text (#183).
+
+Unlike e2e_shaped_text.py (injected SDL preedit), this drives the real OS
+input method with OS-level input: Windows SendInput with the Microsoft
+Japanese IME, macOS CGEvent at the HID tap with the built-in Japanese input
+method selected through Text Input Sources (macos_ime_keys.swift). The
+fixture runs WITHOUT --control-stdin, so its native IME subscription stays
+active; its state is read from DAGDA_EDIT_TRACE and its COMMIT lines.
+
+Steps (both platforms):
+  1. build or take the fixture (--binary), launch it, wait for READY;
+  2. select Japanese input (Windows: switch the window to the 0411 layout and
+     open the IME; macOS: select ...Kotoeri.RomajiTyping.Japanese), and report
+     the actual active input source / layout;
+  3. click the field (caret at the end of "Hi مرحبا é ");
+  4. case "kana":    type n i h o n g o, Return  -> commits にほんご
+     case "convert": type n i h o n g o, Space, Return -> commits the first
+                     conversion candidate (日本語 expected; recorded as seen).
+Checks per case, from the trace: composition started; at least two distinct
+non-empty preedit updates, each kana (no Latin left once complete); during
+composition the IME anchor equals the caret x (ime.x + ime_cursor) and lies
+right of the committed text; the final COMMIT is the initial line + the
+committed kana/kanji; afterwards nothing is composing and the caret is at
+the end. The transcript (--out DIR) keeps the trace, stdout, and results.
+
+Exit: 0 all checks passed; 1 a check failed; 2 native input unavailable
+(no Japanese IME, no event permission) — reported, never counted as a pass.
+
+    python examples/shaped-text/tests/native_ime_probe.py --out ime-probe
+    python examples/shaped-text/tests/native_ime_probe.py --binary shaped-text.exe --out ime-probe
+"""
+import argparse
+import json
+import os
+import platform
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[3]
+HERE = Path(__file__).resolve().parent
+INITIAL = "Hi مرحبا é "
+KEYS = ["n", "i", "h", "o", "n", "g", "o"]
+
+
+class Unavailable(Exception):
+    pass
+
+
+def parse_edit(line):
+    out = {}
+    for tok in line.split()[1:]:
+        k, _, v = tok.partition("=")
+        out[k] = v
+    for k in ("seq", "field", "caret", "anchor", "preedit_cursor", "preedit_len", "ime_cursor"):
+        out[k] = int(out[k])
+    out["caret_x"] = float(out["caret_x"])
+    out["ime"] = [int(v) for v in out["ime"].split(",")]
+    for k in ("text_hex", "preedit_hex"):
+        out[k[:-4]] = "" if out[k] == "-" else bytes.fromhex(out[k]).decode()
+    out["composing"] = out["composing"] == "true"
+    out["focused"] = out["focused"] == "true"
+    return out
+
+
+def is_kana(s):
+    return all(0x3040 <= ord(c) <= 0x30FF or c == "ー" for c in s)
+
+
+def is_japanese(s):
+    return all(0x3040 <= ord(c) <= 0x30FF or 0x4E00 <= ord(c) <= 0x9FFF or c == "ー" for c in s)
+
+
+class Fixture:
+    def __init__(self, binary, out):
+        self.trace, self.stdout_path = out / "trace.txt", out / "stdout.txt"
+        for p in (self.trace, self.stdout_path):
+            p.unlink(missing_ok=True)
+        env = dict(os.environ, DAGDA_EDIT_TRACE=str(self.trace))
+        self.stdout = open(self.stdout_path, "wb")
+        self.proc = subprocess.Popen([str(binary)], stdout=self.stdout, stderr=subprocess.STDOUT, env=env)
+
+    def lines(self):
+        try:
+            return self.stdout_path.read_text(encoding="utf-8").splitlines()
+        except FileNotFoundError:
+            return []
+
+    def edits(self):
+        try:
+            text = self.trace.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return []
+        return [parse_edit(l) for l in text.splitlines() if l.startswith("EDIT ")]
+
+    def wait(self, pred, timeout=10.0):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            got = pred()
+            if got:
+                return got
+            if self.proc.poll() is not None:
+                raise RuntimeError(f"fixture exited {self.proc.returncode}: {self.lines()}")
+            time.sleep(0.05)
+        return None
+
+    def close(self):
+        if self.proc.poll() is None:
+            self.proc.terminate()
+            try:
+                self.proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                self.proc.kill()
+        self.stdout.close()
+
+
+# ---------------------------------------------------------------- macOS
+class Mac:
+    def __init__(self, out):
+        self.helper = out / "macos_ime_keys"
+        subprocess.run(["swiftc", "-O", "-o", str(self.helper), str(HERE / "macos_ime_keys.swift")], check=True)
+
+    def run(self, *args, check=True):
+        r = subprocess.run([str(self.helper), *map(str, args)], capture_output=True, text=True, timeout=30)
+        if check and r.returncode != 0:
+            raise Unavailable(f"{args}: {r.stdout.strip()} {r.stderr.strip()}")
+        return r.stdout.strip()
+
+    def prepare(self, fx):
+        trust = self.run("trust")
+        self.original = self.run("current").split("=", 1)[1]
+        info = {"trust": trust, "original_source": self.original}
+        if "post=false" in trust:
+            raise Unavailable(f"event posting not permitted: {trust}")
+        self.window = None
+        for _ in range(40):
+            out = self.run("window", fx.proc.pid, check=False)
+            if out.startswith("WINDOW ") and "none" not in out:
+                self.window = [float(v) for v in out.split()[1:]]
+                break
+            time.sleep(0.25)
+        if not self.window:
+            raise Unavailable("fixture window not found")
+        info["window"] = self.window
+        info["activate"] = self.run("activate", fx.proc.pid)
+        return info
+
+    def click(self, x, y, attempt):
+        wx, wy, _, wh = self.window
+        title = attempt * 28  # title bar height guess on retries
+        self.run("click", wx + x, wy + y + title)
+
+    def select_japanese(self):
+        out = self.run("select-japanese", check=False)
+        cur = self.run("current").split("=", 1)[1]
+        if "Japanese" not in cur:
+            raise Unavailable(f"Japanese input not selected: {out}; current={cur}")
+        return {"select": out, "source_id": cur}
+
+    def type(self, keys):
+        self.run("keys", *keys)
+
+    def restore(self):
+        if getattr(self, "original", None):
+            self.run("select", self.original, check=False)
+
+
+# ---------------------------------------------------------------- Windows
+class Win:
+    def __init__(self, out):
+        import ctypes
+        from ctypes import wintypes as wt
+        self.c, self.wt = ctypes, wt
+        self.u32, self.imm = ctypes.WinDLL("user32", use_last_error=True), ctypes.WinDLL("imm32")
+        self.u32.GetKeyboardLayout.restype = ctypes.c_void_p
+        self.imm.ImmGetDefaultIMEWnd.restype = wt.HWND
+        self.u32.SendMessageW.restype = ctypes.c_ssize_t
+        self.u32.SendMessageW.argtypes = [wt.HWND, wt.UINT, ctypes.c_size_t, ctypes.c_ssize_t]
+        self.u32.PostMessageW.argtypes = [wt.HWND, wt.UINT, ctypes.c_size_t, ctypes.c_ssize_t]
+
+    def find_window(self, pid):
+        c, wt = self.c, self.wt
+        found = []
+        proc = c.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
+
+        def cb(hwnd, _):
+            p = wt.DWORD()
+            self.u32.GetWindowThreadProcessId(hwnd, c.byref(p))
+            if p.value == pid and self.u32.IsWindowVisible(hwnd):
+                found.append(hwnd)
+            return True
+        self.u32.EnumWindows(proc(cb), 0)
+        return found[0] if found else None
+
+    def layout(self):
+        tid = self.u32.GetWindowThreadProcessId(self.hwnd, None)
+        return (self.u32.GetKeyboardLayout(tid) or 0) & 0xFFFFFFFF
+
+    def ime_open(self):
+        ime = self.imm.ImmGetDefaultIMEWnd(self.hwnd)
+        return bool(ime) and self.u32.SendMessageW(ime, 0x0283, 5, 0) != 0  # WM_IME_CONTROL, IMC_GETOPENSTATUS
+
+    def prepare(self, fx):
+        for _ in range(40):
+            self.hwnd = self.find_window(fx.proc.pid)
+            if self.hwnd:
+                break
+            time.sleep(0.25)
+        if not self.hwnd:
+            raise Unavailable("fixture window not found")
+        self.u32.SetForegroundWindow(self.hwnd)
+        self.original_layout = self.layout()
+        dpi = self.u32.GetDpiForWindow(self.hwnd) or 96
+        return {"hwnd": hex(self.hwnd), "original_layout": f"{self.original_layout:08x}", "dpi": dpi}
+
+    def click(self, x, y, attempt):
+        c, wt = self.c, self.wt
+        scale = [1.0, (self.u32.GetDpiForWindow(self.hwnd) or 96) / 96.0][attempt % 2]
+        pt = wt.POINT(int(x * scale), int(y * scale))
+        self.u32.ClientToScreen(self.hwnd, c.byref(pt))
+        self.u32.SetForegroundWindow(self.hwnd)
+        self.u32.SetCursorPos(pt.x, pt.y)
+        time.sleep(0.05)
+        self.u32.mouse_event(0x0002, 0, 0, 0, 0)  # LEFTDOWN
+        time.sleep(0.05)
+        self.u32.mouse_event(0x0004, 0, 0, 0, 0)  # LEFTUP
+
+    def select_japanese(self):
+        # WM_INPUTLANGCHANGEREQUEST to the Japanese keyboard layout (0411).
+        self.u32.PostMessageW(self.hwnd, 0x0050, 0, 0x04110411)
+        time.sleep(0.8)
+        lay = self.layout()
+        if lay & 0xFFFF != 0x0411:
+            raise Unavailable(f"Japanese layout not active (layout {lay:08x}); is the Microsoft IME installed?")
+        if not self.ime_open():
+            ime = self.imm.ImmGetDefaultIMEWnd(self.hwnd)
+            self.u32.SendMessageW(ime, 0x0283, 6, 1)  # IMC_SETOPENSTATUS
+            time.sleep(0.3)
+        if not self.ime_open():
+            self.type(["ime_on"])
+            time.sleep(0.3)
+        if not self.ime_open():
+            raise Unavailable(f"Japanese IME did not open (layout {lay:08x})")
+        return {"layout": f"{lay:08x}", "ime_open": True}
+
+    def type(self, keys):
+        vk = {"return": 0x0D, "space": 0x20, "escape": 0x1B, "ime_on": 0x16}
+        for k in keys:
+            code = vk.get(k, ord(k.upper()))
+            self.u32.keybd_event(code, 0, 0, 0)
+            time.sleep(0.05)
+            self.u32.keybd_event(code, 0, 2, 0)  # KEYEVENTF_KEYUP
+            time.sleep(0.15)
+
+    def restore(self):
+        if getattr(self, "hwnd", None) and getattr(self, "original_layout", 0):
+            self.u32.PostMessageW(self.hwnd, 0x0050, 0, self.original_layout)
+
+
+# ---------------------------------------------------------------- cases
+def run_case(fx, os_, name, keys, expect_commit, report):
+    res = {"case": name, "keys": keys, "checks": {}}
+    report["cases"].append(res)
+    before = fx.edits()[-1]
+    seq0, commits0 = before["seq"], len([l for l in fx.lines() if l.startswith("COMMIT")])
+    base_text = before["text"]
+    os_.type(keys)
+    fx.wait(lambda: len([l for l in fx.lines() if l.startswith("COMMIT")]) > commits0 and
+            not fx.edits()[-1]["composing"], timeout=8)
+    edits = [e for e in fx.edits() if e["seq"] > seq0]
+    composing = [e for e in edits if e["composing"]]
+    pre = []
+    for e in composing:
+        if e["preedit"] and (not pre or pre[-1] != e["preedit"]):
+            pre.append(e["preedit"])
+    res["preedit_updates"] = pre
+    commits = [bytes.fromhex(l.split("=", 1)[1]).decode() for l in fx.lines() if l.startswith("COMMIT")][commits0:]
+    res["commits"] = commits
+    c = res["checks"]
+    c["composition_started"] = bool(composing)
+    c["preedit_updates>=2"] = len(pre) >= 2
+    c["final_preedit_japanese"] = bool(pre) and is_japanese(pre[-1])
+    anchors = [abs(e["ime"][0] + e["ime_cursor"] - e["caret_x"]) <= 1.0 for e in composing]
+    c["ime_anchor_is_caret"] = bool(anchors) and all(anchors)
+    c["anchor_right_of_text"] = bool(composing) and all(e["caret_x"] >= before["caret_x"] - 0.5 for e in composing)
+    final = commits[-1] if commits else ""
+    added = final[len(base_text):] if final.startswith(base_text) else None
+    res["committed"] = added
+    c["commit_appends"] = added is not None and len(added) > 0
+    c["commit_expected"] = added == expect_commit if expect_commit else (added is not None and is_japanese(added) and len(added) > 0)
+    after = fx.edits()[-1]
+    c["not_composing_after"] = not after["composing"]
+    c["caret_at_end"] = after["caret"] == len(final.encode())
+    res["passed"] = all(c.values())
+    return res["passed"]
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--binary", help="prebuilt examples/shaped-text binary (default: build it)")
+    ap.add_argument("--out", default="ime-probe")
+    a = ap.parse_args()
+    out = Path(a.out).resolve()
+    out.mkdir(parents=True, exist_ok=True)
+    system = platform.system()
+    report = {"platform": platform.platform(), "system": system, "cases": []}
+    binary = Path(a.binary) if a.binary else out / ("shaped-text.exe" if system == "Windows" else "shaped-text")
+    if not a.binary:
+        odin = [str(ROOT / "scripts" / "odin.sh")] if system != "Windows" else [os.environ.get("ODIN", "odin")]
+        subprocess.run([*odin, "build", "examples/shaped-text", f"-collection:dagda={ROOT}", f"-out:{binary}"], cwd=ROOT, check=True)
+    git = subprocess.run(["git", "rev-parse", "HEAD"], cwd=ROOT, capture_output=True, text=True).stdout.strip()
+    report["head"] = git
+    code = 1
+    os_ = None
+    fx = Fixture(binary, out)
+    try:
+        os_ = Mac(out) if system == "Darwin" else Win(out) if system == "Windows" else None
+        if os_ is None:
+            raise Unavailable(f"no native IME driver for {system}")
+        ready = fx.wait(lambda: next((l for l in fx.lines() if l.startswith("READY")), None))
+        if not ready:
+            raise RuntimeError("no READY")
+        kv = dict(t.split("=", 1) for t in ready.split()[1:])
+        cx, cy = (int(v) for v in kv["click"].split(","))
+        report["prepare"] = os_.prepare(fx)
+        for attempt in range(4):
+            os_.click(cx, cy, attempt)
+            if fx.wait(lambda: fx.edits() and fx.edits()[-1]["focused"], timeout=1.5):
+                break
+        else:
+            raise Unavailable("could not focus the field with a native click")
+        report["focused"] = fx.edits()[-1]
+        report["input"] = os_.select_japanese()
+        ok1 = run_case(fx, os_, "kana", KEYS + ["return"], "にほんご", report)
+        ok2 = run_case(fx, os_, "convert", KEYS + ["space", "return"], None, report)
+        code = 0 if ok1 and ok2 else 1
+    except Unavailable as e:
+        report["unavailable"] = str(e)
+        code = 2
+    except Exception as e:  # noqa: BLE001 - recorded in the transcript
+        report["error"] = repr(e)
+        code = 1
+    finally:
+        if os_ is not None:
+            try:
+                os_.restore()
+            except Exception:  # noqa: BLE001
+                pass
+        fx.close()
+        report["exit"] = code
+        (out / "result.json").write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+        print(json.dumps(report, ensure_ascii=False, indent=2))
+    return code
+
+
+if __name__ == "__main__":
+    sys.exit(main())
