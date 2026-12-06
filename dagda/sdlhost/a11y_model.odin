@@ -239,8 +239,8 @@ a11y_title_key :: proc(m: ^A11y_Model, menu_index: int) -> A11y_Key {
 
 // a11y_open_menu_bar opens App.menus[index] as a press on its title does.
 a11y_open_menu_bar :: proc(h: ^Host, index: int) -> bool {
-	// Traced as "a11y_menu_open"; the id is the menu's index.
-	trace_assistive(h, "a11y_menu_open", dagda.Object_Id(max(index, 0)))
+	// Traced by menu_index: a menu title has no element id or revision.
+	trace_assistive_menu(h, "a11y_menu_open", index)
 	defer trace_assistive_done(h)
 	if index < 0 || index >= menu_bar_count(h) || menu_is_composing(h) {
 		trace_assistive_refused(h, index >= 0 && index < menu_bar_count(h) ? "composing" : "not_activatable")

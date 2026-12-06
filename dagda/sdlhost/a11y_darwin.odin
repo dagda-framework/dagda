@@ -103,23 +103,9 @@ A11y_State :: struct {
 	allocator:      runtime.Allocator,
 }
 
-@(private = "file")
-A11y_Mac_Action_Kind :: enum {
-	Press,
-	Focus,
-	Set_Value,
-	Set_Selection, // [start16, start16 + len16)
-	Replace_Selection,
-}
-
-@(private = "file")
-A11y_Mac_Action :: struct {
-	kind:    A11y_Mac_Action_Kind,
-	key:     A11y_Key,
-	text:    string, // owned by A11y_State.allocator
-	start16: int,
-	len16:   int,
-}
+// Queued requests are A11y_Request (a11y_actions.odin); text is owned by
+// A11y_State.allocator.
+A11y_Mac_Action :: A11y_Request
 
 // The running host whose window the adapter serves. sdlhost runs one window
 // per process; a later run starts a new generation.
@@ -281,22 +267,22 @@ is_text :: proc "contextless" (n: ^A11y_Model_Node) -> bool {
 
 @(private = "file")
 enabled :: proc "contextless" (n: ^A11y_Model_Node) -> bool {
-	return .Disabled not_in n.states
+	return a11y_node_enabled(n)
 }
 
 @(private = "file")
 can_press :: proc "contextless" (n: ^A11y_Model_Node) -> bool {
-	return n.can_activate && enabled(n)
+	return a11y_node_can_press(n)
 }
 
 @(private = "file")
 can_focus :: proc "contextless" (n: ^A11y_Model_Node) -> bool {
-	return n.key.kind == .Element && .Focusable in n.states && enabled(n)
+	return a11y_node_can_focus(n)
 }
 
 @(private = "file")
 can_edit :: proc "contextless" (n: ^A11y_Model_Node) -> bool {
-	return is_text(n) && enabled(n)
+	return a11y_node_can_edit(n)
 }
 
 @(private = "file")
@@ -617,7 +603,7 @@ text_for_field :: proc "c" (h: ^Host, n: ^A11y_Model_Node, value: Obj) -> (strin
 el_set_value :: proc "c" (self: Obj, _: objc.SEL, value: Obj) {
 	h, n := live_node(self)
 	trace_call("setAccessibilityValue:", n)
-	if n == nil || !can_edit(n) || refuse_while_composing(h, n) {return}
+	if n == nil || !can_edit(n) || refuse_while_composing(h, n, .Set_Value) {return}
 	text, ok := text_for_field(h, n, value)
 	if !ok {return}
 	context = g_context
@@ -629,9 +615,12 @@ el_set_value :: proc "c" (self: Obj, _: objc.SEL, value: Obj) {
 // selection until it commits (see a11y_actions.odin). a11y_poll checks again
 // when it applies a queued write.
 @(private = "file")
-refuse_while_composing :: proc "contextless" (h: ^Host, n: ^A11y_Model_Node) -> bool {
+refuse_while_composing :: proc "contextless" (h: ^Host, n: ^A11y_Model_Node, kind: A11y_Request_Kind) -> bool {
 	context = g_context
 	if !a11y_field_is_composing(h, n.id) {return false}
+	// AX calls run on the main thread, which is the host's: trace here, as
+	// the request never reaches a11y_poll.
+	a11y_trace_refused(h, kind, n.key, "composing")
 	raise_ax_error(AX_ERROR_CANNOT_COMPLETE, "dagda: the field has a live input method composition")
 	return true
 }
@@ -715,7 +704,13 @@ el_perform_press :: proc "c" (self: Obj, _: objc.SEL) -> bool {
 	trace_call("accessibilityPerformPress", n, n != nil && can_press(n) ? "queued" : "refused")
 	// A disabled or non-activatable node refuses here, and a11y_poll and
 	// a11y_activate_menu_item check again before anything dispatches.
-	if n == nil || !can_press(n) {return false}
+	if n == nil || !can_press(n) {
+		if n != nil {
+			context = g_context
+			a11y_trace_refused(h, .Press, n.key, enabled(n) ? "not_activatable" : "disabled", n.menu_index)
+		}
+		return false
+	}
 	context = g_context
 	return queue_action(h, {kind = .Press, key = n.key})
 }
@@ -744,7 +739,7 @@ el_selected_range :: proc "c" (self: Obj, _: objc.SEL) -> NS.Range {
 el_set_selected_range :: proc "c" (self: Obj, _: objc.SEL, r: NS.Range) {
 	h, n := live_node(self)
 	trace_call("setAccessibilitySelectedTextRange:", n)
-	if n == nil || !can_edit(n) || refuse_while_composing(h, n) {return}
+	if n == nil || !can_edit(n) || refuse_while_composing(h, n, .Set_Selection) {return}
 	total := NS.UInteger(a11y_utf16_len(n.value))
 	if r.location > total || r.length > total - r.location {
 		raise_ax_error(AX_ERROR_ILLEGAL_ARGUMENT, "dagda: range is outside the text")
@@ -769,7 +764,7 @@ el_selected_text :: proc "c" (self: Obj, _: objc.SEL) -> Obj {
 el_set_selected_text :: proc "c" (self: Obj, _: objc.SEL, value: Obj) {
 	h, n := live_node(self)
 	trace_call("setAccessibilitySelectedText:", n)
-	if n == nil || !can_edit(n) || refuse_while_composing(h, n) {return}
+	if n == nil || !can_edit(n) || refuse_while_composing(h, n, .Replace_Selection) {return}
 	text, ok := text_for_field(h, n, value)
 	if !ok {return}
 	context = g_context
@@ -1356,41 +1351,12 @@ a11y_poll :: proc(h: ^Host) {
 	}
 	for a in actions {
 		if st.rebuild_failed || !st.active {
-			break
+			a11y_trace_refused(h, a.kind, a.key, "host_failed")
+			continue
 		}
-		n := a11y_model_find(&st.model, a.key)
-		if n == nil {
-			continue // the node went away before the host got to it
-		}
-		switch a.kind {
-		case .Press:
-			if !can_press(n) {continue}
-			switch a.key.kind {
-			case .Element:
-				_ = a11y_action_activate(h, a.key.id)
-			case .Menu_Bar_Item:
-				_ = a11y_open_menu_bar(h, n.menu_index)
-			case .Menu_Item:
-				_ = a11y_activate_menu_item(h, a.key.id)
-			case .Menu:
-			}
-		case .Focus:
-			if can_focus(n) {_ = a11y_action_focus(h, a.key.id)}
-		case .Set_Value:
-			if el, found := dagda.find(h.frame, a.key.id); found && can_edit(n) {
-				_ = a11y_action_replace(h, a.key.id, 0, len(el.text), a.text)
-			}
-		case .Replace_Selection:
-			// One traced request: the focus it needs is part of the replace.
-			trace_assistive(h, "a11y_text_replace", a.key.id)
-			if can_edit(n) && a11y_action_focus(h, a.key.id) {
-				lo, hi := dagda.selection_bounds(&h.text_edit.session)
-				_ = a11y_action_replace(h, a.key.id, lo, hi, a.text)
-			}
-			trace_assistive_done(h)
-		case .Set_Selection:
-			if can_edit(n) {_ = a11y_action_select(h, a.key.id, a.start16, a.len16)}
-		}
+		// Checked again against the node as it is now; a request dropped
+		// here is traced as refused (a11y_apply_request).
+		a11y_apply_request(h, a, a11y_model_find(&st.model, a.key))
 	}
 	if st.active && !st.rebuild_failed {
 		if !host_sync_text_selection(h) {

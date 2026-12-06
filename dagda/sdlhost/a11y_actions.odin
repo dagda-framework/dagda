@@ -147,7 +147,7 @@ a11y_action_select :: proc(h: ^Host, id: dagda.Object_Id, start16: int, len16: i
 		return false // a11y_action_focus recorded why
 	}
 	el, found := dagda.find(h.frame, id)
-	if !found || dagda.is_composing(&h.text_edit.session) {
+	if !found || a11y_field_is_composing(h, id) {
 		trace_assistive_refused(h, !found ? "not_focusable" : "composing")
 		return false
 	}
@@ -158,4 +158,139 @@ a11y_action_select :: proc(h: ^Host, id: dagda.Object_Id, start16: int, len16: i
 	text_edit_update_ime_area(&h.text_edit, h.ime_window, &h.font, h.frame, h.app.text_edit, h.app.editable_text_targets, h.app.multiline_text_targets)
 	h.needs_redraw = true
 	return true
+}
+
+// --- Queued requests ----------------------------------------------------------
+//
+// An adapter whose platform calls arrive outside the host loop (macOS) checks
+// each request when it arrives, queues it, and applies it from a11y_poll with
+// a11y_apply_request, which checks it again against the node as it is then.
+// Every request either reaches a helper above (which traces it) or is
+// recorded as refused: a trace never loses a request the platform made.
+
+A11y_Request_Kind :: enum {
+	Press,
+	Focus,
+	Set_Value,
+	Set_Selection, // [start16, start16 + len16)
+	Replace_Selection,
+}
+
+A11y_Request :: struct {
+	kind:    A11y_Request_Kind,
+	key:     A11y_Key,
+	text:    string,
+	start16: int,
+	len16:   int,
+}
+
+a11y_node_enabled :: proc "contextless" (n: ^A11y_Model_Node) -> bool {
+	return .Disabled not_in n.states
+}
+
+a11y_node_can_press :: proc "contextless" (n: ^A11y_Model_Node) -> bool {
+	return n.can_activate && a11y_node_enabled(n)
+}
+
+a11y_node_can_focus :: proc "contextless" (n: ^A11y_Model_Node) -> bool {
+	return n.key.kind == .Element && .Focusable in n.states && a11y_node_enabled(n)
+}
+
+a11y_node_is_text :: proc "contextless" (n: ^A11y_Model_Node) -> bool {
+	return n.key.kind == .Element && .Editable in n.states
+}
+
+a11y_node_can_edit :: proc "contextless" (n: ^A11y_Model_Node) -> bool {
+	return a11y_node_is_text(n) && a11y_node_enabled(n)
+}
+
+// a11y_request_trace_kind is the trace kind of a request on a node of kind key.
+a11y_request_trace_kind :: proc(kind: A11y_Request_Kind, key: A11y_Node_Kind) -> string {
+	switch kind {
+	case .Press:
+		#partial switch key {
+		case .Menu_Bar_Item:
+			return "a11y_menu_open"
+		case .Menu_Item:
+			return "a11y_menu_activate"
+		}
+		return "a11y_activate"
+	case .Focus:
+		return "a11y_focus"
+	case .Set_Value, .Replace_Selection:
+		return "a11y_text_replace"
+	case .Set_Selection:
+		return "a11y_select"
+	}
+	return "a11y_activate"
+}
+
+// a11y_trace_refused records a request that is refused before it reaches a
+// helper (by the platform adapter's own check, or because its node changed
+// while it was queued): its input and its refusal, and nothing it would have
+// caused. A menu title is recorded by menu_index (its key id is synthetic).
+a11y_trace_refused :: proc(h: ^Host, kind: A11y_Request_Kind, key: A11y_Key, reason: string, menu_index := -1) {
+	name := a11y_request_trace_kind(kind, key.kind)
+	if key.kind == .Menu_Bar_Item {
+		trace_assistive_menu(h, name, menu_index)
+	} else {
+		trace_assistive(h, name, key.id)
+	}
+	trace_assistive_refused(h, reason)
+	trace_assistive_done(h)
+}
+
+// a11y_apply_request applies a queued request. n is the request's node as it
+// is now, nil when it went away while the request was queued.
+a11y_apply_request :: proc(h: ^Host, req: A11y_Request, n: ^A11y_Model_Node) {
+	if n == nil {
+		a11y_trace_refused(h, req.kind, req.key, "gone")
+		return
+	}
+	switch req.kind {
+	case .Press:
+		if !a11y_node_can_press(n) || n.key.kind == .Menu {
+			a11y_trace_refused(h, req.kind, n.key, a11y_node_enabled(n) ? "not_activatable" : "disabled", n.menu_index)
+			return
+		}
+		#partial switch n.key.kind {
+		case .Element:
+			_ = a11y_action_activate(h, n.key.id)
+		case .Menu_Bar_Item:
+			_ = a11y_open_menu_bar(h, n.menu_index)
+		case .Menu_Item:
+			_ = a11y_activate_menu_item(h, n.key.id)
+		}
+	case .Focus:
+		if !a11y_node_can_focus(n) {
+			a11y_trace_refused(h, req.kind, n.key, "not_focusable")
+			return
+		}
+		_ = a11y_action_focus(h, n.key.id)
+	case .Set_Value:
+		el, found := dagda.find(h.frame, n.key.id)
+		if !found || !a11y_node_can_edit(n) {
+			a11y_trace_refused(h, req.kind, n.key, "not_editable")
+			return
+		}
+		_ = a11y_action_replace(h, n.key.id, 0, len(el.text), req.text)
+	case .Replace_Selection:
+		if !a11y_node_can_edit(n) {
+			a11y_trace_refused(h, req.kind, n.key, "not_editable")
+			return
+		}
+		// One traced request: the focus it needs is part of the replace.
+		trace_assistive(h, "a11y_text_replace", n.key.id)
+		defer trace_assistive_done(h)
+		if a11y_action_focus(h, n.key.id) {
+			lo, hi := dagda.selection_bounds(&h.text_edit.session)
+			_ = a11y_action_replace(h, n.key.id, lo, hi, req.text)
+		}
+	case .Set_Selection:
+		if !a11y_node_can_edit(n) {
+			a11y_trace_refused(h, req.kind, n.key, "not_editable")
+			return
+		}
+		_ = a11y_action_select(h, n.key.id, req.start16, req.len16)
+	}
 }

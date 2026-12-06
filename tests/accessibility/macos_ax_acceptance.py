@@ -537,8 +537,17 @@ def phase_native(evidence, client_path, app, stock_app, step):
         cb, cause = ax_cause("commit", id=2, text="Hello café!")
         expect(isinstance(cause.get("revision"), int) and cb.get("revision") == cause["revision"] + 1,
                f"trace: commit revision {cb.get('revision')} should follow its cause's {cause.get('revision')}")
+        # The disabled Save press: no callback ever. If AppKit passed the
+        # press to the host (rather than refusing it itself, as it does for an
+        # element without AXPress), the trace shows it refused as disabled.
+        expect(not any(r["event"] == "callback" and r.get("id") == 101 for r in records), "trace: disabled Save caused a callback")
+        save_inputs = [r for r in records if r["event"] == "input" and r.get("source") == "accessibility" and r.get("id") == 101]
+        for r in save_inputs:
+            refusal = next((x for x in records if x["event"] == "input_refused" and x.get("input_line") == r["line"]), None)
+            expect(refusal is not None and refusal["event"] == "input_refused" and refusal["reason"] == "disabled",
+                   f"trace: Save press {r} not followed by a disabled refusal: {refusal}")
         (evidence / "run-trace.jsonl").write_text(run_trace.read_text(encoding="utf-8"))
-        step("native", "run-trace", records=len(records))
+        step("native", "run-trace", records=len(records), save_press_reached_host=bool(save_inputs))
         c.poll("menu closed", lambda: c.run("get", "title:New", expect_ok=False)[0] == 4)
         c.run("press", "title:View")
         wrap = c.poll("View > Word Wrap", lambda: c.element("title:Word Wrap"))

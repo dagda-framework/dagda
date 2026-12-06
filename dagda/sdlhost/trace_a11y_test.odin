@@ -129,3 +129,98 @@ test_trace_shared_a11y_actions :: proc(t: ^testing.T) {
 		}
 	}
 }
+
+// A queued request (macOS: AppKit queues, a11y_poll applies) whose node
+// changed or went away before it ran is recorded as an input and a refusal,
+// and causes no callback.
+@(test)
+test_trace_a11y_queued_request_dropped :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	dir, _ := os.make_directory_temp("", "dagda-trace-a11y-q-*", context.temp_allocator)
+	defer _ = os.remove_all(dir)
+	path := fmt.tprintf("%s/t.jsonl", dir)
+
+	a: TA_App
+	a.body = strings.clone("Hello")
+	a.editable = {2}
+	h: Host
+	h.viewport = {300, 160}
+	tr: Tracer
+	if !testing.expect(t, tracer_open(&tr, path)) { return }
+	tr.h = &h
+	h.app = tracer_wrap_app(&tr, {
+		user_data             = &a,
+		canvas                = ta_canvas,
+		handle                = ta_handle,
+		text_edit             = {enabled = true, on_commit = ta_commit},
+		editable_text_targets = a.editable[:],
+	})
+	prev := tracer_active
+	tracer_active = &tr
+	defer {
+		text_edit_destroy(&h.text_edit)
+		dagda.frame_destroy(&h.driver_frame)
+		delete(h.driver_menu_checks)
+		dagda.frame_destroy(&h.frame)
+		delete(a.body)
+	}
+	testing.expect(t, host_rebuild_frame(&h))
+
+	body := A11y_Model_Node{key = {id = 2, kind = .Element}}
+	body.id = 2
+	body.states = {.Editable, .Focusable}
+	disabled_body := body
+	disabled_body.states = {.Editable, .Focusable, .Disabled}
+	button := A11y_Model_Node{key = {id = 4, kind = .Element}}
+	button.id = 4
+	button.can_activate = true
+	disabled_button := button
+	disabled_button.states = {.Disabled}
+
+	// Queued while editable/enabled, applied after the node changed.
+	a11y_apply_request(&h, {kind = .Replace_Selection, key = body.key, text = "X"}, &disabled_body)
+	a11y_apply_request(&h, {kind = .Set_Value, key = body.key, text = "X"}, &disabled_body)
+	a11y_apply_request(&h, {kind = .Set_Selection, key = body.key, len16 = 1}, &disabled_body)
+	a11y_apply_request(&h, {kind = .Focus, key = body.key}, &disabled_body)
+	a11y_apply_request(&h, {kind = .Press, key = button.key}, &disabled_button)
+	a11y_apply_request(&h, {kind = .Press, key = button.key}, nil) // node gone
+	// The same request on the node as it was applies normally.
+	a11y_apply_request(&h, {kind = .Set_Value, key = body.key, text = "Hi"}, &body)
+	tracer_active = prev
+	tracer_close(&tr)
+	testing.expect_value(t, a.body, "Hi")
+	testing.expect_value(t, a.presses, 0)
+
+	data, _ := os.read_entire_file(path, context.temp_allocator)
+	got: [dynamic]string
+	got.allocator = context.temp_allocator
+	for line in strings.split_lines(strings.trim_space(string(data)), context.temp_allocator) {
+		v, err := json.parse_string(line, .JSON, true, context.temp_allocator)
+		if !testing.expect(t, err == .None) { return }
+		r := v.(json.Object)
+		switch string(r["event"].(json.String)) {
+		case "input":
+			append(&got, fmt.tprintf("input %s", r["kind"].(json.String)))
+		case "callback":
+			cause, _ := r["cause"].(json.Integer)
+			append(&got, fmt.tprintf("%s cause=%d", r["callback"].(json.String), cause))
+		case "input_refused":
+			append(&got, fmt.tprintf("refused %s", r["reason"].(json.String)))
+		}
+	}
+	want := []string{
+		"input a11y_text_replace", "refused not_editable", // Replace_Selection: one input, its reason
+		"input a11y_text_replace", "refused not_editable",
+		"input a11y_select", "refused not_editable",
+		"input a11y_focus", "refused not_focusable",
+		"input a11y_activate", "refused disabled",
+		"input a11y_activate", "refused gone",
+		"input a11y_text_replace", "commit cause=13",
+	}
+	testing.expectf(t, len(got) == len(want), "got %v", got)
+	for w, i in want {
+		if i < len(got) {
+			testing.expect_value(t, got[i], w)
+		}
+	}
+}

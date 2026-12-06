@@ -330,6 +330,24 @@ trace_assistive :: proc(h: ^Host, kind: string, id: dagda.Object_Id) {
 	t.cause, t.cause_driver = t.line, false
 }
 
+// trace_assistive_menu is trace_assistive for a request on a menu title,
+// which is named by its index in App.menus and has no element id.
+@(private = "package")
+trace_assistive_menu :: proc(h: ^Host, kind: string, menu_index: int) {
+	t := tracer_active
+	if t == nil || t.h != h {
+		return
+	}
+	t.assistive_depth += 1
+	if t.assistive_depth > 1 {
+		return
+	}
+	b := trace_begin(t, "input")
+	fmt.sbprintf(b, `,"origin":"local","source":"accessibility","kind":"%s","menu_index":%d`, kind, menu_index)
+	trace_end(t)
+	t.cause, t.cause_driver = t.line, false
+}
+
 // trace_assistive_refused records that the host refused the current
 // assistive request (reason: not_editable, composing, disabled,
 // not_activatable, invalid_edit, ...). Nothing it would have caused follows.
