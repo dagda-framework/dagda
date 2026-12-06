@@ -66,8 +66,8 @@ a11y_action_activate :: proc(h: ^Host, id: dagda.Object_Id) -> bool {
 		trace_assistive_refused(h, "not_activatable")
 		return false
 	}
-	local_action := Action_Dispatch{handler = h.app.handle, user_data = h.app.user_data, origin = .Local}
-	local_handler: dagda.Action_Handler = h.app.handle != nil || h.app.on_dropdown != nil || h.app.on_color != nil ? action_dispatch_trampoline : nil
+	local_action := Action_Dispatch{handler = h.app.handle, user_data = h.app.user_data, origin = .Local, host = h}
+	local_handler: dagda.Action_Handler = h.app.handle != nil || h.app.on_dropdown != nil || h.app.on_color != nil || h.app.on_action != nil ? action_dispatch_trampoline : nil
 	if dagda.invoke(h.frame, id, .Activate, local_handler, &local_action) != .Applied {
 		trace_assistive_refused(h, "not_activatable")
 		return false

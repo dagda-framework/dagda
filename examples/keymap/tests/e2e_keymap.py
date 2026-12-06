@@ -1,0 +1,303 @@
+#!/usr/bin/env python3
+"""Process acceptance for #178 (examples/keymap): named actions, key contexts
+and a live user keymap, driven with real injected keys and clicks
+(--control-stdin) and read back through the driver's actions op and the
+app's status line.
+
+  contexts  With a slide focused, Up and Down move the outline selection; with
+            the notes field focused they move the caret and leave the outline
+            alone. The Outline menu row shows the binding active for the focus.
+  standard  Primary+S still saves through File > Save (now dagda.save).
+  sequence  Primary+K Primary+S runs app.show_keymap once.
+  rebind    A user keymap file binding outline Move Up to Alt+Up (and
+            unbinding Up) is picked up live: Alt+Up moves, Up does not, and
+            the menu row and the actions op show the new binding.
+  invalid   A broken rewrite is reported and keeps the user bindings.
+  driver    perform runs an action with origin Driver; unknown names fail.
+
+Usage:
+    SDL_VIDEODRIVER=dummy python3 examples/keymap/tests/e2e_keymap.py
+    SDL_VIDEODRIVER=offscreen python3 examples/keymap/tests/e2e_keymap.py
+"""
+
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[3]
+WINDOWS = sys.platform == "win32"
+MACOS = sys.platform == "darwin"
+EXE = ".exe" if WINDOWS else ""
+TIMEOUT = 10.0
+CASES = ["contexts", "standard", "sequence", "rebind", "invalid", "driver"]
+ALT_UP = "Option+Up" if MACOS else "Alt+Up"
+
+
+def odin_command():
+    if os.environ.get("ODIN"):
+        return [os.environ["ODIN"]]
+    if WINDOWS:
+        return ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(ROOT / "scripts" / "odin.ps1")]
+    return [str(ROOT / "scripts" / "odin.sh")]
+
+
+class App:
+    """The fixture process: control-stdin plus a driver socket. A daemon pump
+    thread reads stdout (select() on a pipe is unavailable on Windows)."""
+
+    def __init__(self, binary, client, tmp, env):
+        self.client = client
+        self.socket = Path(tmp) / "keymap.sock"
+        self.keymap = Path(tmp) / "user-keymap.json"
+        self.err = open(Path(tmp) / "stderr.txt", "wb")
+        self.proc = subprocess.Popen([str(binary), "--user-keymap", str(self.keymap), "--control-stdin", "--socket", str(self.socket)],
+                                     stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.err, env=env)
+        self.lines, self.buf, self.eof = [], bytearray(), False
+        self.cond = threading.Condition()
+        threading.Thread(target=self._pump, daemon=True).start()
+        self.wait(lambda l: l == "READY")
+        deadline = time.monotonic() + TIMEOUT
+        while not self.socket.exists():
+            assert time.monotonic() < deadline, "no driver socket"
+            time.sleep(0.05)
+
+    def _pump(self):
+        fd = self.proc.stdout.fileno()
+        while True:
+            try:
+                chunk = os.read(fd, 65536)
+            except OSError:
+                chunk = b""
+            with self.cond:
+                if not chunk:
+                    self.eof = True
+                    self.cond.notify_all()
+                    return
+                self.buf.extend(chunk)
+                while (nl := self.buf.find(b"\n")) >= 0:
+                    self.lines.append(bytes(self.buf[:nl]).decode("utf-8").rstrip("\r"))
+                    del self.buf[: nl + 1]
+                self.cond.notify_all()
+
+    def wait(self, pred, start=0):
+        deadline = time.monotonic() + TIMEOUT
+        with self.cond:
+            while True:
+                for line in self.lines[start:]:
+                    if pred(line):
+                        return line
+                remaining = deadline - time.monotonic()
+                assert remaining > 0, f"timed out; last lines {self.lines[-5:]}"
+                assert not self.eof, "the app exited"
+                self.cond.wait(remaining)
+
+    def send(self, cmd):
+        """Sends one control line and waits until the host has handled it and
+        the frames it caused are built (window-info is answered after)."""
+        with self.cond:
+            start = len(self.lines)
+        self.proc.stdin.write((cmd + "\nwindow-info\n").encode("utf-8"))
+        self.proc.stdin.flush()
+        line = self.wait(lambda l: l.startswith("CONTROL_"), start)
+        assert line.startswith("CONTROL_OK"), (cmd, line)
+        self.wait(lambda l: l.startswith("CONTROL_") and "window-info" in l, start)
+
+    def key(self, name):
+        self.send(f"key {name}")
+
+    def driver(self, *args):
+        out = subprocess.run([str(self.client), str(self.socket), *args], capture_output=True,
+                             timeout=TIMEOUT, encoding="utf-8")
+        assert out.returncode == 0, (args, out.stdout, out.stderr)
+        return json.loads(out.stdout)
+
+    def focus(self):
+        reply = self.driver("raw", '{"op":"focus"}')
+        assert reply["ok"], reply
+        return [e["role"] for e in reply["path"]], reply
+
+    def element(self, role):
+        for el in self.driver("inspect")["elements"]:
+            if el.get("role") == role:
+                return el
+        return None
+
+    def status(self):
+        # key=value pairs; a value (the exported name) may contain spaces.
+        text = self.element("keymap.status")["text"]
+        return dict(re.findall(r"(\w+)=(.*?)(?= \w+=|$)", text))
+
+    def click_role(self, role):
+        b = self.element(role)["bounds"]
+        self.send(f"click {int(b['x'] + b['width'] / 2)} {int(b['y'] + b['height'] / 2)}")
+
+    def close(self):
+        if self.proc.poll() is None:
+            try:
+                self.proc.stdin.write(b"quit\n")
+                self.proc.stdin.flush()
+                self.proc.wait(timeout=5)
+            except (OSError, subprocess.TimeoutExpired):
+                self.proc.kill()
+                self.proc.wait(timeout=5)
+        self.err.close()
+
+
+    def actions(self):
+        reply = self.driver("raw", '{"op":"actions"}')
+        assert reply["ok"], reply
+        return reply
+
+    def shown(self, action):
+        """The shortcut text each control of an action shows right now."""
+        for a in self.actions()["actions"]:
+            if a["name"] == action:
+                return a.get("keys", ""), [c["shown"] for c in a.get("controls", [])]
+        raise AssertionError(f"no action {action}")
+
+    def write_keymap(self, text):
+        # A different size each time, so a coarse mtime cannot hide a change.
+        self.keymap.write_text(text, encoding="utf-8")
+
+    def lines_since(self, start, prefix):
+        with self.cond:
+            return [l for l in self.lines[start:] if l.startswith(prefix)]
+
+    def mark(self):
+        with self.cond:
+            return len(self.lines)
+
+
+def expect_status(app, **want):
+    deadline = time.monotonic() + TIMEOUT
+    while True:
+        got = app.status()
+        if all(got.get(k) == v for k, v in want.items()) or time.monotonic() > deadline:
+            assert all(got.get(k) == v for k, v in want.items()), (got, want)
+            return got
+        time.sleep(0.05)
+
+
+REBIND = """{"bindings": [
+  {"keys": "alt-up", "action": "outline.move_up", "context": "outline"},
+  {"keys": "up", "action": null, "context": "outline"}
+]}
+"""
+
+
+def run(app, passed):
+    # contexts
+    app.click_role("outline.slide")  # Intro: selects it and focuses the outline
+    path = [e["role"] for e in app.driver("raw", '{"op":"focus"}')["path"]]
+    assert path == ["outline.slide", "outline"], path
+    assert app.actions()["contexts"] == ["outline"]
+    app.key("down")
+    expect_status(app, selected="Plan", last="outline.move_down/Key/Local")
+    app.key("down")
+    expect_status(app, selected="Budget")
+    app.key("up")
+    expect_status(app, selected="Plan")
+    assert app.shown("outline.move_up") == ("Up", ["Up"]), app.shown("outline.move_up")
+    # The Next button performs move_down and its tooltip shows Down.
+    assert app.shown("outline.move_down") == ("Down", ["Down", "Down"]), app.shown("outline.move_down")
+    # Clicking the mapped Next button performs outline.move_down.
+    app.click_role("toolbar.next")
+    expect_status(app, selected="Budget", last="outline.move_down/Control/Local")
+    app.click_role("outline.slide")  # Intro
+    app.key("down")
+    expect_status(app, selected="Plan")
+    app.click_role("editor.notes")
+    assert app.actions()["contexts"] == ["editor"]
+    app.key("down")
+    app.key("up")
+    expect_status(app, selected="Plan")
+    # Outside the outline the binding is not active, so the row shows none.
+    assert app.shown("outline.move_up")[1] == [""], app.shown("outline.move_up")
+    passed.append("contexts")
+
+    # standard
+    m = app.mark()
+    app.key("primary+s")
+    app.wait(lambda l: l == "SAVED", m)
+    expect_status(app, saved="1")
+    passed.append("standard")
+
+    # sequence
+    app.key("primary+k")
+    expect_status(app, shown="0")
+    app.key("primary+s")
+    expect_status(app, shown="1", saved="1", last="app.show_keymap/Key/Local")
+    passed.append("sequence")
+
+    # rebind
+    m = app.mark()
+    app.write_keymap(REBIND)
+    app.wait(lambda l: l == "KEYMAP ok User", m)
+    app.click_role("outline.slide")  # Intro
+    expect_status(app, selected="Intro")
+    app.key("down")
+    expect_status(app, selected="Plan")
+    app.key("up")  # unbound in the outline now: nothing runs
+    expect_status(app, selected="Plan", last="outline.move_down/Key/Local")
+    app.key("alt+up")
+    expect_status(app, selected="Intro", last="outline.move_up/Key/Local")
+    app.key("down")
+    app.key("up")
+    expect_status(app, selected="Plan")
+    assert app.shown("outline.move_up") == (ALT_UP, [ALT_UP]), app.shown("outline.move_up")
+    binds = [a for a in app.actions()["actions"] if a["name"] == "outline.move_up"][0]["bindings"]
+    assert {(b["keys"], b["layer"], b["active"]) for b in binds} >= {(ALT_UP, "user", True)}, binds
+    passed.append("rebind")
+
+    # invalid
+    m = app.mark()
+    app.write_keymap('{"bindings": [{"keys": "hyper-q", "action": "outline.move_up"}]}  ')
+    line = app.wait(lambda l: l.startswith("KEYMAP error User"), m)
+    assert " 0 " in line, line
+    app.key("alt+up")
+    expect_status(app, selected="Intro")
+    assert app.shown("outline.move_up") == (ALT_UP, [ALT_UP]), app.shown("outline.move_up")
+    passed.append("invalid")
+
+    # driver
+    m = app.mark()
+    reply = app.driver("raw", '{"op":"perform","action":"outline.move_down"}')
+    assert reply["ok"], reply
+    app.wait(lambda l: l == "ACTION outline.move_down Name Driver", m)
+    expect_status(app, selected="Plan", last="outline.move_down/Name/Driver")
+    out = subprocess.run([str(app.client), str(app.socket), "raw", '{"op":"perform","action":"nope"}'],
+                         capture_output=True, timeout=TIMEOUT, encoding="utf-8")
+    assert "Unknown_Action" in out.stdout + out.stderr, (out.stdout, out.stderr)
+    passed.append("driver")
+
+
+def main():
+    driver = os.environ.get("SDL_VIDEODRIVER", "default")
+    env = dict(os.environ)
+    env.setdefault("SDL_AUDIODRIVER", "dummy")
+    passed = []
+    with tempfile.TemporaryDirectory() as tmp:
+        binary = Path(tmp) / f"keymap{EXE}"
+        client = Path(tmp) / f"dagda-client{EXE}"
+        for pkg, out in (("keymap", binary), ("dagda-client", client)):
+            subprocess.run([*odin_command(), "build", str(ROOT / "examples" / pkg), f"-collection:dagda={ROOT}",
+                            f"-out:{out}"], check=True)
+        app = App(binary, client, tmp, env)
+        try:
+            run(app, passed)
+        finally:
+            app.close()
+            missing = [c for c in CASES if c not in passed]
+            print(f"{driver}: {len(passed)}/{len(CASES)} passed: {' '.join(passed)}"
+                  + (f"; failed at {missing[0]}" if missing else ""))
+    return 0 if passed == CASES else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -262,16 +262,26 @@ menu_resolve_shortcut :: proc(h: ^Host, sc: Standard_Shortcut) -> (item: Menu_It
 // trailing edge of a menu-bar item row, or "" when the item has no unique
 // non-conflicting binding in the current frame. Disabled items still receive
 // their shortcut label.
+//
+// A standard shortcut shows the active binding of its dagda.* action, so a
+// user rebinding shows on the row. An item mapped in App.action_controls
+// shows the binding of its action that is active for the current focus
+// (#178). The strings are stable for the process's life.
 menu_item_shortcut_label :: proc(h: ^Host, item_id: dagda.Object_Id) -> string {
 	for entry in h.app.menu_shortcuts {
 		if entry.shortcut == .None || entry.item_id != item_id {
 			continue
 		}
 		if resolved, ok := menu_resolve_shortcut(h, entry.shortcut); ok && resolved.info.id == item_id {
-			return menu_shortcut_label(entry.shortcut)
+			if entry.shortcut == .Undo {
+				return menu_shortcut_label(.Undo) // display only; see Standard_Shortcut
+			}
+			if l := keymap_action_label(h, standard_action_name(entry.shortcut), "", false); len(l) > 0 {
+				return l
+			}
 		}
 	}
-	return ""
+	return keymap_control_label(h, item_id)
 }
 
 // menu_item_checked returns the checked state bound to a menu item in
@@ -572,10 +582,10 @@ menu_reconcile_top :: proc(h: ^Host) {
 }
 
 menu_activate_local :: proc(h: ^Host, id: dagda.Object_Id) -> bool {
-	if h.app.handle == nil {
+	if h.app.handle == nil && h.app.on_action == nil {
 		return false
 	}
-	local_action := Action_Dispatch{handler = h.app.handle, user_data = h.app.user_data, origin = .Local}
+	local_action := Action_Dispatch{handler = h.app.handle, user_data = h.app.user_data, origin = .Local, host = h}
 	return action_dispatch_trampoline(&local_action, id, .Activate)
 }
 
@@ -589,6 +599,7 @@ menu_is_composing :: proc(h: ^Host) -> bool {
 // standard menu-bar shortcuts (App.menu_shortcuts).
 menu_handle_key_event :: proc(h: ^Host, ev: ^sdl.Event) -> (consumed: bool, needs_rebuild: bool) {
 	if ev.type == .WINDOW_FOCUS_LOST {
+		keymap_cancel_pending(h)
 		if menu_close(h) {
 			h.needs_redraw = true
 		}
@@ -684,7 +695,15 @@ menu_handle_key_event :: proc(h: ^Host, ev: ^sdl.Event) -> (consumed: bool, need
 		return true, false
 	}
 
-	// Popup is closed: check keyboard opening shortcuts unless IME is composing.
+	// Popup is closed. A key that continues a started key sequence (#178)
+	// comes first; the keymap stage also ends a sequence when an IME
+	// composes.
+	if ev.type == .KEY_DOWN && h.keymap.pending_count > 0 || menu_is_composing(h) {
+		if consumed, rebuild := keymap_handle_early(h, ev); consumed || rebuild {
+			return consumed, rebuild
+		}
+	}
+	// Check keyboard opening shortcuts unless IME is composing.
 	if ev.type != .KEY_DOWN || ev.key.repeat || menu_is_composing(h) {
 		return false, false
 	}
@@ -744,17 +763,10 @@ menu_handle_key_event :: proc(h: ^Host, ev: ^sdl.Event) -> (consumed: bool, need
 		}
 	}
 
-	// Standard opt-in menu-bar shortcuts (Print, Save, Find, New, Open, Save As).
-	if sc, ok := menu_shortcut_from_key_event(ev); ok {
-		if item, bound := menu_resolve_shortcut(h, sc); bound {
-			if item.enabled && menu_activate_local(h, item.info.id) {
-				return true, true
-			}
-			return true, false
-		}
-	}
-
-	return false, false
+	// Standard opt-in menu-bar shortcuts (Print, Save, Find, New, Open, Save
+	// As, Bold, Italic, Underline) are the dagda.* actions of the keymap:
+	// their bindings, and any user rebinding, resolve here.
+	return keymap_handle_early(h, ev)
 }
 
 // menu_hover_row moves the highlight to the row under the pointer in an open
