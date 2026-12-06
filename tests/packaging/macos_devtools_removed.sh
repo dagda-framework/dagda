@@ -231,34 +231,32 @@ fi
 
 if want run; then
 [ -f "$EVID/REMOVAL-VERIFIED" ] || fail "the remove phase has not passed on this runner"
-# ---- fresh standard user ---------------------------------------------------
-U=dagdaverify
-say "creating a fresh standard user '$U'"
-dscl . -read "/Users/$U" >/dev/null 2>&1 && fail "user $U already exists"
-pw=$(LC_ALL=C tr -dc 'A-Za-z0-9' </dev/urandom | head -c 24)   # never printed; discarded with the runner
-sudo sysadminctl -addUser "$U" -fullName "Dagda Verify" -password "$pw" -home "/Users/$U" >/dev/null 2>&1 \
-  || fail "sysadminctl -addUser failed"
-unset pw
-sudo createhomedir -c -u "$U" >/dev/null 2>&1 || true
-dseditgroup -o checkmember -m "$U" admin >/dev/null 2>&1 && fail "$U is an admin"
-{ id "$U"; dscl . -read "/Users/$U" NFSHomeDirectory UserShell; echo "admin: no"; } | tee "$EVID/user.txt"
-
-SH=/Users/Shared/dagda-verify
-sudo rm -rf "$SH"; mkdir -p "$SH/evidence"
+# ---- install and run in a new, empty HOME ------------------------------------
+# No new account (sysadminctl stalled a hosted runner for 52 minutes in R4): the
+# runner account runs the app with a new, empty HOME, an empty environment
+# (env -i), the system PATH only, and no sudo.
+NEWHOME=$(mktemp -d /tmp/dagda-home.XXXXXX)
+SH=$(mktemp -d /tmp/dagda-run.XXXXXX)
+mkdir -p "$SH/evidence"
 cp "$ADHOC" "$SH/adhoc.dmg"; cp "$SIGNED" "$SH/test-signed.dmg"; cp "$CLIENT" "$SH/dagda-client"
 cp "$(dirname "$0")/macos_fresh_user_smoke.sh" "$SH/"
-chmod -R a+rX "$SH"; chmod 0777 "$SH/evidence"
+RUNENV="/usr/bin/env -i HOME=$NEWHOME USER=$(id -un) LOGNAME=$(id -un) PATH=$SYS_PATH TMPDIR=/tmp"
 
-say "the fresh user's environment has no working developer tools"
-sudo -u "$U" -H /usr/bin/env -i HOME="/Users/$U" USER="$U" PATH=$SYS_PATH /bin/bash -c \
-  'echo "user=$(id -un) home=$HOME PATH=$PATH"; for t in clang git python3 brew odin; do printf "%s: " $t; command -v $t || echo "(none)"; done' \
-  2>&1 | tee "$EVID/user-tools.txt"
+say "the run environment: new empty HOME, system PATH, no developer tools"
+{
+  echo "HOME $NEWHOME contains: $(ls -A "$NEWHOME" | wc -l | tr -d ' ') entries (no Applications, no Library)"
+  $RUNENV /bin/bash -c 'echo "user=$(id -un) uid=$(id -u) HOME=$HOME PATH=$PATH"; env | sort'
+  for t in clang cc gcc swift git make ld xcrun brew python3 odin; do
+    printf "%s: " $t
+    p=$($RUNENV /bin/bash -c "command -v $t" 2>/dev/null) || { echo "(not on PATH)"; continue; }
+    out=$(bounded 20 $RUNENV "$p" --version </dev/null 2>&1 | head -1); echo "$p -> ${out:-(no output)}"
+  done
+} 2>&1 | tee "$EVID/run-env.txt"
 
 rc=0
 for label in adhoc test-signed; do
-  say "install and run ($label) as $U"
-  sudo -u "$U" -H /usr/bin/env -i HOME="/Users/$U" USER="$U" LOGNAME="$U" PATH=$SYS_PATH \
-    /bin/bash "$SH/macos_fresh_user_smoke.sh" "$SH/$label.dmg" "$SH/dagda-client" "$SH/evidence" "$label" \
+  say "install and run ($label) in $NEWHOME"
+  bounded 240 $RUNENV /bin/bash "$SH/macos_fresh_user_smoke.sh" "$SH/$label.dmg" "$SH/dagda-client" "$SH/evidence" "$label" \
     || rc=1
 done
 cp -R "$SH/evidence/." "$EVID/" 2>/dev/null

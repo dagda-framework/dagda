@@ -12,7 +12,7 @@ on:
       artifact_run_id:
         description: Packaging run whose counter-macos artifact to install
         required: true
-        default: '47671489356'
+        default: '47676916553'
 
 permissions:
   contents: read
@@ -20,11 +20,11 @@ permissions:
 
 jobs:
   macos-devtools-removed:
-    name: Install and run with Xcode, CLT and Homebrew removed (hosted macOS 15, fresh user)
+    name: Install and run with Xcode, CLT and Homebrew removed (hosted macOS 15, new empty HOME)
     runs-on: macos-15
-    timeout-minutes: 75
+    timeout-minutes: 60
     env:
-      ARTIFACT_RUN_ID: ${{ github.event.inputs.artifact_run_id || '47671489356' }}
+      ARTIFACT_RUN_ID: ${{ github.event.inputs.artifact_run_id || '47676916553' }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -52,36 +52,19 @@ jobs:
           DAGDA_ALLOW_TOOLCHAIN_REMOVAL: this-ephemeral-runner
         run: /bin/bash tests/packaging/macos_devtools_removed.sh artifact "$RUNNER_TEMP/evidence" remove
 
-      - name: Install and run as a fresh standard user
-        timeout-minutes: 10
+      - name: Install and run in a new empty HOME (env -i, system PATH, no sudo)
+        timeout-minutes: 12
         env:
           DAGDA_ALLOW_TOOLCHAIN_REMOVAL: this-ephemeral-runner
         run: /bin/bash tests/packaging/macos_devtools_removed.sh artifact "$RUNNER_TEMP/evidence" run
 
       - name: Save removal and runtime evidence
         if: always()
+        timeout-minutes: 5
         uses: actions/upload-artifact@v4
         with:
           name: macos-no-devtools-evidence
           path: ${{ runner.temp }}/evidence
-          if-no-files-found: warn
-
-      - name: Ancillary inventory (informational)
-        if: always()
-        continue-on-error: true
-        timeout-minutes: 15
-        env:
-          DAGDA_ALLOW_TOOLCHAIN_REMOVAL: this-ephemeral-runner
-        run: |
-          mkdir -p "$RUNNER_TEMP/ancillary"
-          /bin/bash tests/packaging/macos_devtools_removed.sh artifact "$RUNNER_TEMP/ancillary" ancillary
-
-      - name: Save ancillary inventory
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: macos-no-devtools-ancillary
-          path: ${{ runner.temp }}/ancillary
           if-no-files-found: warn
 
   # A quick check of the smoke harness itself on an unmodified hosted Mac (developer
@@ -92,7 +75,7 @@ jobs:
     runs-on: macos-15
     timeout-minutes: 15
     env:
-      ARTIFACT_RUN_ID: ${{ github.event.inputs.artifact_run_id || '47671489356' }}
+      ARTIFACT_RUN_ID: ${{ github.event.inputs.artifact_run_id || '47676916553' }}
     steps:
       - uses: actions/checkout@v4
         with:
