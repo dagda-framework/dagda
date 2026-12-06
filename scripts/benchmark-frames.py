@@ -148,6 +148,8 @@ def main():
     parser.add_argument("--runs", type=int, default=3)
     parser.add_argument("--samples", type=int, default=36)
     parser.add_argument("--out", type=Path, default=ROOT/"build/frame-benchmark")
+    parser.add_argument("--define", action="append", default=[], metavar="NAME=VALUE",
+                        help="extra Odin -define for measurement-only builds (recorded in environment.json)")
     args = parser.parse_args()
     if not (1 <= args.runs <= 100 and 1 <= args.samples <= 1000):
         parser.error("use 1..100 runs and 1..1000 samples per workload per run")
@@ -156,14 +158,15 @@ def main():
     dest = args.out.resolve()
     dest.mkdir(exist_ok=True, parents=True)
     binary = dest/"editor-frame"
-    subprocess.run([ROOT/"scripts/odin.sh", "build", "tests/benchmarks/editor-frame", *FLAGS, f"-out:{binary}"],
+    flags = FLAGS + [f"-define:{d}" for d in args.define]
+    subprocess.run([ROOT/"scripts/odin.sh", "build", "tests/benchmarks/editor-frame", *flags, f"-out:{binary}"],
                    cwd=ROOT, check=True)
     def output(*args):
         return subprocess.check_output(args, cwd=ROOT, text=True).strip()
     meta = dict(sha=output("git", "rev-parse", "HEAD"), source_changes=output("git","status","--porcelain","--","dagda","dagda.lock","scripts/benchmark-frames.py","tests/benchmarks/editor-frame"),
                 compiler=output(ROOT/"scripts/odin.sh","report").split("bug report:")[-1].strip(),
                 sdl=output("pkg-config","--modversion","sdl3"), freetype=output("pkg-config","--modversion","freetype2"),
-                flags=FLAGS, runs=args.runs, samples=args.samples, warmups=3, loadavg_before=os.getloadavg())
+                flags=flags, runs=args.runs, samples=args.samples, warmups=3, loadavg_before=os.getloadavg())
     rows = []
     for run in range(1, args.runs+1):
         for scene in ("text", "canvas", "outline"):

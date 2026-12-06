@@ -1,0 +1,27 @@
+{
+  "sha": "69243d34760d357decc10dc2e6fb9fed553811d7",
+  "source_changes": "M dagda/sdlhost/host.odin\n M scripts/benchmark-frames.py",
+  "compiler": "Odin:    dev-2026-12-nightly:709b1cf\n\tOS:      Omarchy, Linux 7.2.15-4-omarchy\n\tCPU:     12th Gen Intel(R) Core(TM) i7-1270P\n\tRAM:     31747 MiB\n\tBackend: LLVM 20.1.8",
+  "sdl": "3.4.18",
+  "freetype": "26.7.20",
+  "flags": [
+    "-collection:dagda=.",
+    "-o:speed",
+    "-thread-count:4",
+    "-define:DAGDA_FRAME_PROBE=true",
+    "-define:DAGDA_BENCH_PAINT_ONLY_ID1=true"
+  ],
+  "runs": 1,
+  "samples": 36,
+  "warmups": 3,
+  "loadavg_before": [
+    3.6279296875,
+    10.72705078125,
+    14.3203125
+  ],
+  "loadavg_after": [
+    2.9775390625,
+    10.23388671875,
+    14.10107421875
+  ]
+}
