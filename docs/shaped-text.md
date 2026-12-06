@@ -62,7 +62,7 @@ The host gives SDL (`SDL_SetTextInputArea`) a rect and a cursor offset, from the
   - SDL 3.4's Cocoa backend answers `firstRectForCharacterRange` with the rect itself and ignores the cursor offset, so Kotoeri opens its candidate panel at the rect's left edge. A field-wide rect put it at the field's left edge.
   - The host therefore sets a narrow rect on the caret's line band. It starts at the clause the input method selected (SDL `TEXT_EDITING` start/length) and spans that clause. With no selection, a 1-point rect sits at the caret.
   - In styled and wrapped fields, the clause is measured as painted, on the visual line holding the preedit, across every bidi piece of a mixed-direction preedit.
-- **Verified with Kotoeri on hosted macOS 15** (plain field): the panel opens at the clause, within 3.3 points of its start; with the field-wide rect it opened 133 points to the left. For styled and wrapped fields, the clause rect is covered by unit tests only.
+- **Verified with Kotoeri on hosted macOS 15** (plain field): the panel opens at the clause, within 3.3 points of its start; with the field-wide rect it opened 133 points to the left. For styled and wrapped fields on macOS, the clause rect has unit-test coverage only.
 
 ## Bidirectional text
 
@@ -102,5 +102,5 @@ Data and tests:
 
 - **Wrapping is opt-in:** only elements listed in `App.wrap_text_targets` wrap. Other fields, multiline ones included, keep one visual line per paragraph.
 - **Wrapped fields, horizontal keys:** Left/Right order the whole unwrapped paragraph, so visual movement does not follow visual lines across a wrap. Home/End go to the hard line's ends.
-- **Native IME:** checked with Kotoeri on macOS and the Microsoft Japanese IME on Windows. On a wrapped continuation line it has unit-test coverage only.
+- **Native IME on a wrapped continuation line:** verified with the Microsoft Japanese IME on Windows 11: 日本語 and undo in the fixture's wrapped field (ID 3), at `d97b66c`. On macOS, the Cocoa clause rect on a continuation line has unit-test coverage only.
 - **Allocation failure:** shaping code checks every Odin allocation and falls back to unshaped layout on failure; a test fails each allocation in turn. The vendored kb_text_shape C code does not check all of its own allocations, e.g. `kbts_CreateShapeContext`.
