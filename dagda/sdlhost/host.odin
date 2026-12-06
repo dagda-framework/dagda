@@ -18,6 +18,11 @@ FRAME_PROBE :: ODIN_OS == .Linux && #config(DAGDA_FRAME_PROBE, false)
 View_Proc :: #type proc(user_data: rawptr) -> dagda.View
 Canvas_Proc :: #type proc(user_data: rawptr) -> dagda.Canvas
 
+Text_Caret_Movement :: enum u8 {
+	Visual,
+	Logical,
+}
+
 // Action_Origin identifies whether the currently executing Action_Handler was
 // triggered by local window input (pointer click, menu shortcut, or keyboard
 // Enter/Space) or by an external driver invoke request. Outside a host-delivered
@@ -491,6 +496,12 @@ App :: struct {
 	// blur behavior. Pressing another editable field follows existing field-switch
 	// and IME rules; open menus and captured pointer gestures keep precedence.
 	keep_text_focus_on_press: proc(user_data: rawptr, hit: Hover_Event) -> bool,
+	// Left and Right in an editable field move the caret by one grapheme
+	// cluster. .Visual (the default, as on macOS and Windows) moves it
+	// visually left or right, crossing direction runs in bidirectional text;
+	// .Logical moves it backward or forward in the text. Both are identical
+	// in single-direction text. Styled (rich) fields always move logically.
+	text_caret_movement: Text_Caret_Movement,
 	// Borrowed drawing tables. Refresh their entries in the host-thread builder.
 	graphics: []Graphic,
 	images:   []Image_Source,
@@ -550,6 +561,17 @@ App :: struct {
 	// Preserves dagda.Styled_Text_Entry's 3-field layout; ignored over a
 	// non-empty selection. Refresh entries in the host-thread builder.
 	typing_styles: []Typing_Style_Entry,
+	// Optional borrowed list of Label element IDs whose text soft-wraps:
+	// each paragraph breaks into visual lines no wider than the element's
+	// text area, at UAX #14 line-break opportunities and never inside a
+	// grapheme cluster or ligature, with bidirectional levels still resolved
+	// over the whole paragraph. The text, its offsets and its paragraphs are
+	// unchanged; painting, caret placement, selection, hit testing and
+	// Up/Down movement use the visual lines. A listed element uses the styled
+	// text layout even without spans. Elements not listed (the default) keep
+	// one line per paragraph and scroll horizontally. Keep the backing array
+	// valid until run returns.
+	wrap_text_targets: []dagda.Object_Id,
 	// Borrowed for the run. Refresh entries in the host-thread canvas/view
 	// builder. The first entry with a matching editable ID and at least one
 	// color overrides the window-wide text/background for that field.
@@ -716,6 +738,7 @@ Fullscreen_Ops :: struct {
 
 Host :: struct {
 	caret_blink: Caret_Blink,
+	edit_trace:  Edit_Trace,
 	hover: Hover_State,
 	app:           App,
 	window:        ^sdl.Window,
@@ -1272,6 +1295,7 @@ host_render :: proc(h: ^Host, screenshot_path := "") -> bool {
 	when FRAME_PROBE { if probe.active != .None { probe.draw_start = sdl.GetTicksNS() } }
 	host_draw(h)
 	text_edit_update_ime_area(&h.text_edit, h.window, &h.font, h.frame, h.app.text_edit, h.app.editable_text_targets, h.app.multiline_text_targets)
+	edit_trace_frame(h)
 	ok := true
 	if len(screenshot_path) > 0 {
 		ok = host_save_screenshot(h, screenshot_path)
@@ -2250,6 +2274,7 @@ host_dispatch_key_event :: proc(h: ^Host, ev: ^sdl.Event) -> (needs_rebuild: boo
 		}
 	}
 
+	h.text_edit.logical_arrows = h.app.text_caret_movement == .Logical
 	tres := text_edit_handle_event(
 		&h.text_edit,
 		h.ime_window,
@@ -2447,6 +2472,7 @@ host_dispatch_text_event :: proc(h: ^Host, ev: ^sdl.Event) -> bool {
 	if allowed, rebuild := control_popup_text_event(h, ev); !allowed {
 		return !rebuild || host_rebuild_frame(h)
 	}
+	h.text_edit.logical_arrows = h.app.text_caret_movement == .Logical
 	tres := text_edit_handle_event(
 		&h.text_edit,
 		h.ime_window,
@@ -2917,6 +2943,8 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 	}
 	h: Host
 	h.app = app
+	edit_trace_init(&h.edit_trace)
+	defer edit_trace_destroy(&h.edit_trace)
 	prev_tracer := tracer_active
 	if tracing {
 		tracer.h = &h

@@ -113,6 +113,12 @@ Text_Edit_State :: struct {
 	drag_target_id:  dagda.Object_Id,
 	has_preferred_x: bool,
 	preferred_x:     f32,
+	logical_arrows:  bool, // App.text_caret_movement == .Logical
+	// Bidirectional caret affinity (shape.odin), meaningful only while the
+	// caret is still at affinity_at; any other caret change reverts to .Auto.
+	affinity:        Caret_Affinity,
+	affinity_at:     int,
+
 	scroll_offsets:  map[dagda.Object_Id][2]f32,
 	typing_styles:   [dynamic]Typing_Style_Entry,
 	session:         dagda.Text_Session,
@@ -442,17 +448,16 @@ text_edit_content_metrics :: proc(
 			sel_start, sel_end := dagda.selection_bounds(&te.session)
 			sel_start = clamp(sel_start, 0, len(committed))
 			sel_end = clamp(sel_end, sel_start, len(committed))
-			prefix_w := font_measure_width(font, committed[:sel_start], px)
-			preedit_w := font_measure_width(font, te.session.preedit, px)
-			suffix_w := font_measure_width(font, committed[sel_end:], px)
-			caret_bytes := text_edit_preedit_caret_bytes(&te.session)
-			caret_pre_w := font_measure_width(font, te.session.preedit[:caret_bytes], px)
-			return prefix_w + preedit_w + suffix_w, prefix_w + caret_pre_w, 1, 0
+			// One shaped layout of the painted line (preedit spliced in).
+			display, spliced := splice_preedit(committed, sel_start, sel_end, te.session.preedit)
+			defer if spliced { delete(display) }
+			caret_bytes := spliced ? text_edit_preedit_caret_bytes(&te.session) : 0
+			return font_measure_width(font, display, px), text_caret_x(font, display, px, .Regular, sel_start + caret_bytes), 1, 0
 		}
 		content_w = font_measure_width(font, committed, px)
 		if is_active && te != nil {
 			caret_off := clamp(te.session.caret, 0, len(committed))
-			caret_content_x = font_measure_width(font, committed[:caret_off], px)
+			caret_content_x = text_caret_x(font, committed, px, .Regular, caret_off, text_edit_affinity(te))
 		}
 		return content_w, caret_content_x, 1, 0
 	}
@@ -484,12 +489,11 @@ text_edit_content_metrics :: proc(
 		if composing {
 			if line_idx == start_line {
 				end_line_end := dagda.line_end_offset(committed, sel_end)
-				prefix_w := font_measure_width(font, committed[line_start:sel_start], px)
-				preedit_w := font_measure_width(font, te.session.preedit, px)
-				suffix_w := font_measure_width(font, committed[sel_end:end_line_end], px)
-				content_w = max(content_w, prefix_w + preedit_w + suffix_w)
-				caret_bytes := text_edit_preedit_caret_bytes(&te.session)
-				caret_content_x = prefix_w + font_measure_width(font, te.session.preedit[:caret_bytes], px)
+				display, spliced := splice_preedit(committed[line_start:end_line_end], sel_start - line_start, sel_end - line_start, te.session.preedit)
+				defer if spliced { delete(display) }
+				content_w = max(content_w, font_measure_width(font, display, px))
+				caret_bytes := spliced ? text_edit_preedit_caret_bytes(&te.session) : 0
+				caret_content_x = text_caret_x(font, display, px, .Regular, sel_start - line_start + caret_bytes)
 				caret_line = start_line
 			} else if line_idx < start_line || line_idx > end_line {
 				lw := font_measure_width(font, committed[line_start:line_end], px)
@@ -511,7 +515,8 @@ text_edit_content_metrics :: proc(
 		caret_off := clamp(te.session.caret, 0, len(committed))
 		caret_line = text_edit_line_index_at(committed, caret_off)
 		ls := dagda.line_start_offset(committed, caret_off)
-		caret_content_x = font_measure_width(font, committed[ls:caret_off], px)
+		le := dagda.line_end_offset(committed, caret_off)
+		caret_content_x = text_caret_x(font, committed[ls:le], px, .Regular, caret_off - ls, text_edit_affinity(te))
 	}
 	return content_w, caret_content_x, total_lines, caret_line
 }
@@ -733,6 +738,137 @@ text_edit_destroy :: proc(te: ^Text_Edit_State) {
 	te.preferred_x = 0
 }
 
+// text_edit_preedit_line returns the painted line holding the preedit of a
+// plain (non-rich) field: the hard line around the selection with the preedit
+// spliced in at byte at, and origin, the window x of the line's start, placed
+// so its caret lands on caret_x (the same shaped geometry painting uses).
+// The caller deletes display when owned.
+@(private = "package")
+text_edit_preedit_line :: proc(
+	te: ^Text_Edit_State, font: ^Font, frame: dagda.Frame, bounds: dagda.Rect, text: string, caret_x: f32,
+) -> (display: string, owned: bool, at: int, origin: f32, px: f32, ok: bool) {
+	if !dagda.is_composing(&te.session) || len(te.session.preedit) == 0 {
+		return
+	}
+	_, _, px = text_edit_caret_pos(te, font, frame, bounds, text, te.session.multiline)
+	s := clamp(min(te.session.caret, te.session.anchor), 0, len(text))
+	e := clamp(max(te.session.caret, te.session.anchor), 0, len(text))
+	ls := s
+	for ls > 0 && text[ls - 1] != '\n' {
+		ls -= 1
+	}
+	le := e
+	for le < len(text) && text[le] != '\n' {
+		le += 1
+	}
+	display, owned = splice_preedit(text[ls:le], s - ls, e - ls, te.session.preedit)
+	if !owned {
+		return "", false, 0, 0, px, false
+	}
+	at = s - ls
+	origin = caret_x - text_caret_x(font, display, px, .Regular, at + text_edit_preedit_caret_bytes(&te.session), .Backward)
+	return display, owned, at, origin, px, true
+}
+
+// text_edit_active_clause_x returns the window-x extent of the clause the
+// input method selected inside the preedit (SDL TEXT_EDITING start/length),
+// or ok = false when there is none. In a styled (rich or soft-wrapped) field
+// it is the clause as painted, on the visual line that holds the preedit.
+@(private = "package")
+text_edit_active_clause_x :: proc(
+	te: ^Text_Edit_State, font: ^Font, frame: dagda.Frame, bounds: dagda.Rect, text: string, caret_x: f32,
+) -> (x0, x1: f32, ok: bool) {
+	ss, sl := te.session.preedit_start, te.session.preedit_length
+	if ss < 0 || sl <= 0 {
+		return
+	}
+	if rich, has_rich := dagda.styled_text_of(frame, te.active_id); has_rich {
+		// Styled (rich or soft-wrapped) fields: the clause as painted, on the
+		// visual line that holds the preedit.
+		if font == nil || !font.loaded || !dagda.is_composing(&te.session) {
+			return
+		}
+		sel_s, sel_e := dagda.selection_bounds(&te.session)
+		ts := typing_style_of(te.typing_styles[:], te.active_id)
+		layout := styled_text_layout_build(font, frame, bounds, text, rich, LABEL_TEXT_COLOR, true, te.session.preedit, sel_s, sel_e, text_edit_preedit_caret_bytes(&te.session), typing_style = ts)
+		defer styled_text_layout_destroy(&layout)
+		sx, _ := styled_layout_clamped_scroll(&layout, te, te.active_id)
+		preedit := te.session.preedit
+		return styled_layout_preedit_extent(&layout, font, sx, rune_offset_to_bytes(preedit, ss), rune_offset_to_bytes(preedit, ss + sl))
+	}
+	display, owned, at, origin, px, line_ok := text_edit_preedit_line(te, font, frame, bounds, text, caret_x)
+	defer if owned { delete(display) }
+	if !line_ok {
+		return
+	}
+	preedit := te.session.preedit
+	a := at + rune_offset_to_bytes(preedit, ss)
+	z := at + rune_offset_to_bytes(preedit, ss + sl)
+	spans := make([dynamic]Shaped_Span, 0, 4)
+	defer delete(spans)
+	text_spans(font, display, px, .Regular, a, z, &spans)
+	if len(spans) == 0 {
+		return
+	}
+	x0, x1 = max(f32), min(f32)
+	for sp in spans {
+		x0, x1 = min(x0, sp.x0), max(x1, sp.x1)
+	}
+	return origin + x0, origin + x1, true
+}
+
+// IME area shape. SDL's Cocoa backend answers firstRectForCharacterRange with
+// the text-input rect itself and ignores the cursor offset, so macOS input
+// methods (Kotoeri) place their candidate panel at the rect's left edge: a
+// field-wide rect puts it at the field's left. Under Cocoa the host gives a
+// narrow rect starting at the selected clause (or the caret). Other backends
+// keep the field-wide rect plus cursor offset, which they honor.
+@(private = "package", thread_local)
+ime_area_narrow_override: Maybe(bool) // tests
+
+@(private = "package")
+ime_area_narrow :: proc() -> bool {
+	if v, ok := ime_area_narrow_override.?; ok {
+		return v
+	}
+	drv := sdl.GetCurrentVideoDriver()
+	return drv != nil && string(drv) == "cocoa"
+}
+
+// ime_area_rect computes the SDL text-input rect and cursor offset. vis is
+// the field's visible rect, (caret_x, band_y, band_h) the caret's line band,
+// clause_x0/x1 the active clause (equal to caret_x when there is none).
+@(private = "package")
+ime_area_rect :: proc(vis: dagda.Rect, caret_x, band_y, band_h: f32, multiline, narrow: bool, clause_x0, clause_x1: f32) -> (area: sdl.Rect, cursor: c.int) {
+	switch {
+	case narrow:
+		x0 := clamp(min(clause_x0, caret_x), vis.x, vis.x + vis.width)
+		x1 := clamp(max(clause_x1, caret_x), x0, vis.x + vis.width)
+		area = sdl.Rect{
+			x = c.int(math.floor(x0)),
+			y = c.int(math.floor(band_y)),
+			w = max(c.int(math.ceil(x1 - math.floor(x0))), 1),
+			h = max(c.int(math.ceil(band_h)), 1),
+		}
+	case !multiline:
+		area = sdl.Rect{
+			x = c.int(math.floor(vis.x)),
+			y = c.int(math.floor(vis.y)),
+			w = max(c.int(math.ceil(vis.width)), 1),
+			h = max(c.int(math.ceil(vis.height)), 1),
+		}
+	case:
+		area = sdl.Rect{
+			x = c.int(math.floor(vis.x)),
+			y = c.int(math.floor(band_y)),
+			w = max(c.int(math.ceil(vis.width)), 1),
+			h = max(c.int(math.ceil(band_h)), 1),
+		}
+	}
+	cursor = c.int(math.round(caret_x)) - area.x
+	return
+}
+
 text_edit_update_ime_area :: proc(
 	te: ^Text_Edit_State,
 	window: ^sdl.Window,
@@ -757,26 +893,17 @@ text_edit_update_ime_area :: proc(
 	_, has_rich := dagda.styled_text_of(frame, te.active_id)
 	multiline := has_rich || te.session.multiline || text_edit_is_multiline(cfg, targets, multiline_targets, te.active_id)
 	caret_x, caret_y, px := text_edit_caret_pos(te, font, frame, el.bounds, el.text, multiline)
-	area: sdl.Rect
-	if !multiline {
-		area = sdl.Rect{
-			x = c.int(math.floor(vis.x)),
-			y = c.int(math.floor(vis.y)),
-			w = max(c.int(math.ceil(vis.width)), 1),
-			h = max(c.int(math.ceil(vis.height)), 1),
-		}
-	} else {
-		caret_h := px + 6
-		band_y := clamp(caret_y - 3, vis.y, vis.y + vis.height)
-		band_h := max(min(caret_h, vis.y + vis.height - band_y), 1)
-		area = sdl.Rect{
-			x = c.int(math.floor(vis.x)),
-			y = c.int(math.floor(band_y)),
-			w = max(c.int(math.ceil(vis.width)), 1),
-			h = max(c.int(math.ceil(band_h)), 1),
+	caret_h := px + 6
+	band_y := clamp(caret_y - 3, vis.y, vis.y + vis.height)
+	band_h := max(min(caret_h, vis.y + vis.height - band_y), 1)
+	narrow := ime_area_narrow()
+	cx0, cx1 := caret_x, caret_x
+	if narrow {
+		if a, z, ok := text_edit_active_clause_x(te, font, frame, el.bounds, el.text, caret_x); ok {
+			cx0, cx1 = a, z
 		}
 	}
-	cursor := c.int(math.round(caret_x)) - area.x
+	area, cursor := ime_area_rect(vis, caret_x, band_y, band_h, multiline, narrow, cx0, cx1)
 	_ = sdl.SetTextInputArea(window, &area, cursor)
 }
 
@@ -852,6 +979,7 @@ text_edit_hit_test_offset :: proc(
 	styled: dagda.Styled_Text_Entry = {},
 	has_styled := false,
 	zoomed := false,
+	affinity_out: ^Caret_Affinity = nil,
 ) -> int {
 	if font == nil || !font.loaded {
 		return 0
@@ -863,7 +991,9 @@ text_edit_hit_test_offset :: proc(
 	}
 	if !multiline {
 		text_x, _, px := text_edit_layout(frame, bounds, zoomed)
-		return font_hit_test_caret(font, text, px, point_x - (text_x - scroll_x))
+		offset, aff := text_hit_test(font, text, px, .Regular, point_x - (text_x - scroll_x))
+		if affinity_out != nil { affinity_out^ = aff }
+		return offset
 	}
 	text_x, first_line_y, px, line_h, _, _ := text_edit_multiline_layout(frame, bounds, zoomed)
 	num_lines := text_edit_line_count(text)
@@ -873,8 +1003,18 @@ text_edit_hit_test_offset :: proc(
 	if !ok {
 		return len(text)
 	}
-	rel := font_hit_test_caret(font, text[span.start:span.end], px, point_x - (text_x - scroll_x))
+	rel, aff := text_hit_test(font, text[span.start:span.end], px, .Regular, point_x - (text_x - scroll_x))
+	if affinity_out != nil { affinity_out^ = aff }
 	return span.start + rel
+}
+
+// text_edit_affinity is the caret's affinity if it was set for the current
+// caret offset, else .Auto.
+text_edit_affinity :: proc(te: ^Text_Edit_State) -> Caret_Affinity {
+	if te == nil || te.session.caret != te.affinity_at {
+		return .Auto
+	}
+	return te.affinity
 }
 
 // text_edit_click_id focuses target_id and places the caret at the clicked
@@ -916,10 +1056,12 @@ text_edit_click_id :: proc(
 	te.has_preferred_x = false
 	if font != nil && font.loaded {
 		rich, has_rich := dagda.styled_text_of(frame, target_id)
-		offset := text_edit_hit_test_offset(font, frame, el.bounds, el.text, click_sx, click_sy, click_x, click_y, multiline, rich, has_rich, el.zoomed)
+		aff: Caret_Affinity
+		offset := text_edit_hit_test_offset(font, frame, el.bounds, el.text, click_sx, click_sy, click_x, click_y, multiline, rich, has_rich, el.zoomed, &aff)
 		prev_caret := te.session.caret
 		prev_anchor := te.session.anchor
 		dagda.set_caret(&te.session, el.text, offset, extend_selection && was_same_field)
+		te.affinity, te.affinity_at = aff, te.session.caret
 		if te.session.caret != prev_caret || te.session.anchor != prev_anchor {
 			changed = true
 		}
@@ -1015,28 +1157,32 @@ text_edit_drag_move :: proc(
 	sx, sy := text_edit_clamped_scroll_2d(te, font, frame, te.drag_target_id, el.bounds, el.text, true, multiline)
 	rich, has_rich := dagda.styled_text_of(frame, te.drag_target_id)
 	offset: int
+	aff: Caret_Affinity
 	if !multiline && !has_rich {
 		text_x, _, px := text_edit_layout(frame, el.bounds, el.zoomed)
+		// Past the field's visual edges, the caret goes to the text's visual
+		// edge (the logical end on the left of a right-to-left line).
+		rel_x := move_x - (text_x - sx)
 		if move_x <= vis.x {
-			offset = 0
+			rel_x = -1e9
 		} else if move_x >= vis.x + vis.width {
-			offset = len(el.text)
-		} else {
-			offset = font_hit_test_caret(font, el.text, px, move_x - (text_x - sx))
+			rel_x = 1e9
 		}
+		offset, aff = text_hit_test(font, el.text, px, .Regular, rel_x)
 	} else {
 		if move_y <= vis.y && move_x <= vis.x {
 			offset = 0
 		} else if move_y >= vis.y + vis.height && move_x >= vis.x + vis.width {
 			offset = len(el.text)
 		} else {
-			offset = text_edit_hit_test_offset(font, frame, el.bounds, el.text, sx, sy, move_x, move_y, true, rich, has_rich, el.zoomed)
+			offset = text_edit_hit_test_offset(font, frame, el.bounds, el.text, sx, sy, move_x, move_y, true, rich, has_rich, el.zoomed, &aff)
 		}
 	}
 	te.has_preferred_x = false
 	prev_caret := te.session.caret
 	prev_sx, prev_sy := sx, sy
 	dagda.set_caret(&te.session, el.text, offset, true)
+	te.affinity, te.affinity_at = aff, te.session.caret
 	text_edit_update_ime_area(te, window, font, frame, cfg, targets, multiline_targets)
 	if te.session.caret != prev_caret || text_edit_scroll_x(te, te.drag_target_id) != prev_sx || text_edit_scroll_y(te, te.drag_target_id) != prev_sy {
 		return true
@@ -1317,7 +1463,8 @@ text_edit_move_vertical :: proc(
 	cur_line := text_edit_line_index_at(text, base_off)
 	if !te.has_preferred_x {
 		cur_start := dagda.line_start_offset(text, base_off)
-		te.preferred_x = font_measure_width(font, text[cur_start:base_off], px)
+		cur_end := dagda.line_end_offset(text, base_off)
+		te.preferred_x = text_caret_x(font, text[cur_start:cur_end], px, .Regular, base_off - cur_start)
 		te.has_preferred_x = true
 	}
 	num_lines := text_edit_line_count(text)
@@ -1335,6 +1482,121 @@ text_edit_move_vertical :: proc(
 	}
 	rel := font_hit_test_caret(font, text[span.start:span.end], px, te.preferred_x)
 	dagda.set_caret(&te.session, text, span.start + rel, extend_selection)
+	return true
+}
+
+// text_edit_move_visual moves the caret one cluster visually left (dir < 0)
+// or right in its hard line, using the line's shaped layout; in a styled
+// field (rich or soft-wrapped) one painted caret stop on its visual line
+// (styled_layout_visual_move). Without shift, a selection collapses to its
+// visually left or right end. Returns false when logical movement applies
+// instead (App opt-in, composition, or no shaping).
+text_edit_move_visual :: proc(
+	te: ^Text_Edit_State,
+	font: ^Font,
+	frame: dagda.Frame,
+	el: dagda.Resolved_Element,
+	multiline: bool,
+	dir: int,
+	shift: bool,
+) -> bool {
+	if te.logical_arrows || font == nil || !font.loaded || shaper_get(font) == nil {
+		return false
+	}
+	if rich, has_rich := dagda.styled_text_of(frame, te.active_id); has_rich {
+		return text_edit_move_visual_styled(te, font, frame, el, rich, dir, shift)
+	}
+	text := el.text
+	px: f32
+	if multiline {
+		_, _, px, _, _, _ = text_edit_multiline_layout(frame, el.bounds, el.zoomed)
+	} else {
+		_, _, px = text_edit_layout(frame, el.bounds, el.zoomed)
+	}
+	caret := clamp(te.session.caret, 0, len(text))
+	ls, le := dagda.line_start_offset(text, caret), dagda.line_end_offset(text, caret)
+	line := text[ls:le]
+	if !shift && dagda.has_selection(&te.session) {
+		a, b := dagda.selection_bounds(&te.session)
+		// Collapse to whichever end is visually further in dir (on the
+		// caret's line; across lines the logical end is also the visual one).
+		target := dir < 0 ? a : b
+		if a >= ls && b <= le {
+			xa := text_caret_x(font, line, px, .Regular, a - ls)
+			xb := text_caret_x(font, line, px, .Regular, b - ls)
+			if (dir < 0) == (xb < xa) {
+				target = b
+			} else {
+				target = a
+			}
+		}
+		te.session.caret, te.session.anchor = target, target
+		return true
+	}
+	rel, aff := text_visual_move(font, line, px, .Regular, caret - ls, text_edit_affinity(te), dir)
+	next := ls + rel
+	if next == caret && aff == text_edit_affinity(te) {
+		// At a visual line edge: continue to the adjacent line logically.
+		if dir < 0 && ls > 0 && caret == ls {
+			next = ls - 1
+		} else if dir > 0 && le < len(text) && caret == le {
+			next = le + 1
+		}
+	}
+	te.session.caret = next
+	te.affinity, te.affinity_at = aff, next
+	if !shift {
+		te.session.anchor = next
+	}
+	return true
+}
+
+// text_edit_move_visual_styled is text_edit_move_visual for a styled field,
+// on the same visual lines and painted caret positions as the drawing.
+@(private = "file")
+text_edit_move_visual_styled :: proc(
+	te: ^Text_Edit_State, font: ^Font, frame: dagda.Frame, el: dagda.Resolved_Element,
+	rich: dagda.Styled_Text_Entry, dir: int, shift: bool,
+) -> bool {
+	if dagda.is_composing(&te.session) {
+		return false
+	}
+	text := el.text
+	layout := styled_text_layout_build(font, frame, el.bounds, text, rich, LABEL_TEXT_COLOR)
+	defer styled_text_layout_destroy(&layout)
+	if len(layout.lines) == 0 {
+		return false
+	}
+	caret := clamp(te.session.caret, 0, len(text))
+	if !shift && dagda.has_selection(&te.session) {
+		a, b := dagda.selection_bounds(&te.session)
+		// Collapse to whichever end is visually further in dir when both
+		// are on one visual line. Across lines, to the end that lies that
+		// way in the paragraphs' reading order: Right reads forward in a
+		// left-to-right paragraph (the later end) and backward in a
+		// right-to-left one (the earlier end); Left the opposite.
+		xa, _, _, _, la := styled_layout_caret(&layout, font, a)
+		xb, _, _, _, lb := styled_layout_caret(&layout, font, b)
+		target: int
+		if la == lb {
+			target = (dir < 0) == (xb < xa) ? b : a
+		} else {
+			rtl := styled_line_rtl(&layout, font, la) && styled_line_rtl(&layout, font, lb)
+			target = (dir > 0) != rtl ? b : a
+		}
+		te.session.caret, te.session.anchor = target, target
+		te.affinity, te.affinity_at = .Auto, target
+		return true
+	}
+	next, ok := styled_layout_visual_move(&layout, font, caret, dir)
+	if !ok {
+		return false
+	}
+	te.session.caret = next
+	te.affinity, te.affinity_at = .Auto, next
+	if !shift {
+		te.session.anchor = next
+	}
 	return true
 }
 
@@ -1769,20 +2031,24 @@ text_edit_handle_event :: proc(
 			switch key {
 			case sdl.K_LEFT:
 				te.has_preferred_x = false
-				dagda.move_left(&te.session, el.text, shift)
+				if !text_edit_move_visual(te, font, frame, el, multiline, -1, shift) {
+					dagda.move_left(&te.session, el.text, shift)
+				}
 				text_edit_update_ime_area(te, window, font, frame, cfg, targets, multiline_targets)
 				res.consumed = true
 				res.needs_redraw = true
 				return res
 			case sdl.K_RIGHT:
 				te.has_preferred_x = false
-				dagda.move_right(&te.session, el.text, shift)
+				if !text_edit_move_visual(te, font, frame, el, multiline, 1, shift) {
+					dagda.move_right(&te.session, el.text, shift)
+				}
 				text_edit_update_ime_area(te, window, font, frame, cfg, targets, multiline_targets)
 				res.consumed = true
 				res.needs_redraw = true
 				return res
 			case sdl.K_UP:
-				if multiline {
+				if multiline || dagda.text_wraps(frame, te.active_id) {
 					_ = text_edit_move_vertical(te, font, frame, el.bounds, el.text, -1, shift)
 					text_edit_update_ime_area(te, window, font, frame, cfg, targets, multiline_targets)
 					res.needs_redraw = true
@@ -1790,7 +2056,7 @@ text_edit_handle_event :: proc(
 				res.consumed = true
 				return res
 			case sdl.K_DOWN:
-				if multiline {
+				if multiline || dagda.text_wraps(frame, te.active_id) {
 					_ = text_edit_move_vertical(te, font, frame, el.bounds, el.text, 1, shift)
 					text_edit_update_ime_area(te, window, font, frame, cfg, targets, multiline_targets)
 					res.needs_redraw = true
@@ -2035,41 +2301,14 @@ text_edit_draw :: proc(
 		sel_start, sel_end := dagda.selection_bounds(&h.text_edit.session)
 		sel_start = clamp(sel_start, 0, len(committed))
 		sel_end = clamp(sel_end, sel_start, len(committed))
-		prefix := committed[:sel_start]
-		selected := committed[sel_start:sel_end]
-		suffix := committed[sel_end:]
-
-		prefix_w := font_measure_width(&h.font, prefix, px)
-
 		if dagda.is_composing(&h.text_edit.session) {
 			preedit := h.text_edit.session.preedit
-			preedit_w := font_measure_width(&h.font, preedit, px)
-			pre_x := draw_x + prefix_w
-
-			// Preedit highlight background + underline.
-			pre_bg := scale_frect(sdl.FRect{x = pre_x - 2, y = ty - 3, w = max(preedit_w + 4, 6), h = caret_h}, scale_x, scale_y)
-			set_edit_color(r, palette.preedit_background)
-			sdl.RenderFillRect(r, &pre_bg)
-
-			underline := scale_frect(sdl.FRect{x = pre_x, y = ty + px + 2, w = max(preedit_w, 6), h = 2}, scale_x, scale_y)
-			set_edit_color(r, palette.preedit_underline)
-			sdl.RenderFillRect(r, &underline)
-
-			if len(prefix) > 0 {
-				font_draw_text(&h.font, r, prefix, draw_x, ty, px, palette.text, scale_x, scale_y)
-			}
-			if len(preedit) > 0 {
-				font_draw_text(&h.font, r, preedit, pre_x, ty, px, palette.preedit_text, scale_x, scale_y)
-			}
-			if len(suffix) > 0 {
-				font_draw_text(&h.font, r, suffix, pre_x + preedit_w, ty, px, palette.text, scale_x, scale_y)
-			}
+			display, spliced := splice_preedit(committed, sel_start, sel_end, preedit)
+			defer if spliced { delete(display) }
+			editing_draw_preedit_line(&h.font, r, display, sel_start, spliced ? len(preedit) : 0, draw_x, ty, px, caret_h, palette, scale_x, scale_y)
 		} else {
-			if len(selected) > 0 {
-				sel_w := font_measure_width(&h.font, selected, px)
-				sel_rect := scale_frect(sdl.FRect{x = draw_x + prefix_w, y = ty - 3, w = sel_w, h = caret_h}, scale_x, scale_y)
-				set_edit_color(r, palette.selection)
-				sdl.RenderFillRect(r, &sel_rect)
+			if sel_start < sel_end {
+				editing_draw_selection(&h.font, r, committed, sel_start, sel_end, draw_x, ty, px, caret_h, 0, palette, scale_x, scale_y)
 			}
 			if len(committed) > 0 {
 				baseline := ty + font_ascender_styled(&h.font, px, .Regular)
@@ -2127,44 +2366,17 @@ text_edit_draw :: proc(
 			if line_y + caret_h >= vis.y && line_y - 3 <= vis.y + vis.height {
 				if composing && line_idx == pre_start_line {
 					end_line_end := dagda.line_end_offset(committed, sel_end)
-					prefix := committed[line_start:sel_start]
 					preedit := h.text_edit.session.preedit
-					suffix := committed[sel_end:end_line_end]
-					prefix_w := font_measure_width(&h.font, prefix, mpx)
-					preedit_w := font_measure_width(&h.font, preedit, mpx)
-					pre_x := draw_x + prefix_w
-
-					pre_bg := scale_frect(sdl.FRect{x = pre_x - 2, y = line_y - 3, w = max(preedit_w + 4, 6), h = caret_h}, scale_x, scale_y)
-					set_edit_color(r, palette.preedit_background)
-					sdl.RenderFillRect(r, &pre_bg)
-
-					underline := scale_frect(sdl.FRect{x = pre_x, y = line_y + mpx + 2, w = max(preedit_w, 6), h = 2}, scale_x, scale_y)
-					set_edit_color(r, palette.preedit_underline)
-					sdl.RenderFillRect(r, &underline)
-
-					if len(prefix) > 0 {
-						font_draw_text(&h.font, r, prefix, draw_x, line_y, mpx, palette.text, scale_x, scale_y)
-					}
-					if len(preedit) > 0 {
-						font_draw_text(&h.font, r, preedit, pre_x, line_y, mpx, palette.preedit_text, scale_x, scale_y)
-					}
-					if len(suffix) > 0 {
-						font_draw_text(&h.font, r, suffix, pre_x + preedit_w, line_y, mpx, palette.text, scale_x, scale_y)
-					}
+					display, spliced := splice_preedit(committed[line_start:end_line_end], sel_start - line_start, sel_end - line_start, preedit)
+					defer if spliced { delete(display) }
+					editing_draw_preedit_line(&h.font, r, display, sel_start - line_start, spliced ? len(preedit) : 0, draw_x, line_y, mpx, caret_h, palette, scale_x, scale_y)
 				} else {
 					if focused && !composing && sel_start < sel_end && sel_end > line_start && sel_start <= line_end {
 						hl_s := clamp(sel_start, line_start, line_end)
 						hl_e := clamp(sel_end, line_start, line_end)
-						sel_x := draw_x + font_measure_width(&h.font, committed[line_start:hl_s], mpx)
-						sel_w := font_measure_width(&h.font, committed[hl_s:hl_e], mpx)
-						if sel_end > line_end {
-							sel_w += max(mpx * 0.35, 6)
-						}
-						if sel_w > 0 {
-							sel_rect := scale_frect(sdl.FRect{x = sel_x, y = line_y - 3, w = sel_w, h = caret_h}, scale_x, scale_y)
-							set_edit_color(r, palette.selection)
-							sdl.RenderFillRect(r, &sel_rect)
-						}
+						// A selection continuing past the line shows its newline.
+						newline_w: f32 = sel_end > line_end ? max(mpx * 0.35, 6) : 0
+						editing_draw_selection(&h.font, r, committed[line_start:line_end], hl_s - line_start, hl_e - line_start, draw_x, line_y, mpx, caret_h, newline_w, palette, scale_x, scale_y)
 					}
 
 					line_text := committed[line_start:line_end]

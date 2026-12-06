@@ -258,6 +258,7 @@ Font :: struct {
 	styled_faces: [Font_Style_Face]Fallback_Face,
 	fallbacks:    [dynamic]Fallback_Face,
 	glyphs:       map[Glyph_Key]Cached_Glyph,
+	shaper:       ^Shaper, // shaped-text state (shape.odin), loaded on first use
 }
 
 DEFAULT_FONT_PATHS :: [?]string{
@@ -276,6 +277,13 @@ DEFAULT_FONT_PATHS :: [?]string{
 }
 
 DEFAULT_FALLBACK_FONT_PATHS :: [?]string{
+	// Arabic (shaped text, #183). Arial and Segoe UI on Windows and the macOS
+	// system font already cover Arabic.
+	"/usr/share/fonts/noto/NotoSansArabic-Regular.ttf",
+	"/usr/share/fonts/truetype/noto/NotoSansArabic-Regular.ttf",
+	"/usr/share/fonts/google-noto/NotoSansArabic-Regular.ttf",
+	"/System/Library/Fonts/GeezaPro.ttc",
+	// Japanese and CJK.
 	"/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
 	"/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
 	"/usr/share/fonts/google-noto-cjk/NotoSansCJK-Regular.ttc",
@@ -291,6 +299,10 @@ DEFAULT_FALLBACK_FONT_PATHS :: [?]string{
 	"/System/Library/Fonts/Supplemental/Arial Unicode.ttf",
 	"/System/Library/Fonts/Hiragino Sans GB.ttc",
 	"C:/Windows/Fonts/malgun.ttf",
+	"/System/Library/Fonts/ヒラギノ角ゴシック W3.ttc",
+	"C:/Windows/Fonts/YuGothM.ttc",
+	"C:/Windows/Fonts/meiryo.ttc",
+	"C:/Windows/Fonts/msgothic.ttc",
 }
 
 font_init :: proc(font: ^Font) -> bool {
@@ -445,6 +457,7 @@ font_add_fallback_face :: proc(font: ^Font, path: string) -> bool {
 // font_destroy_textures releases all cached SDL textures while their owning
 // SDL_Renderer is still alive.
 font_destroy_textures :: proc(font: ^Font) {
+	font_shaper_destroy_textures(font)
 	for _, &g in font.glyphs {
 		if g.texture != nil {
 			sdl.DestroyTexture(g.texture)
@@ -458,6 +471,7 @@ font_destroy_textures :: proc(font: ^Font) {
 @(private = "package")
 font_clear_metrics :: proc(font: ^Font) {
 	paragraph_cache_clear(&font.paragraph_cache)
+	font_shaper_destroy(font)
 	font_destroy_textures(font)
 	for _, &g in font.glyphs {
 		delete(g.alpha, font.allocator)
@@ -546,7 +560,11 @@ copy_ft_bitmap_alpha :: proc(bmp: FT_Bitmap, allocator := context.allocator) -> 
 	if stride < w {
 		return nil, false
 	}
-	alpha = make([]u8, w * h, allocator)
+	err: mem.Allocator_Error
+	alpha, err = make([]u8, w * h, allocator)
+	if err != nil || len(alpha) != w * h {
+		return nil, false
+	}
 	for row in 0 ..< h {
 		src_row := pitch > 0 ? row * stride : (h - 1 - row) * stride
 		for col in 0 ..< w {
@@ -634,6 +652,9 @@ font_measure_width_styled :: proc(font: ^Font, text: string, px_height: f32, sty
 	if !font.loaded || len(text) == 0 {
 		return 0
 	}
+	if line := shape_line(font, text, px_height, style); line != nil {
+		return line.width
+	}
 	width: f32 = 0
 	for ch in text {
 		g := font_get_glyph_styled(font, ch, px_height, style)
@@ -656,7 +677,14 @@ font_measure_width :: proc(font: ^Font, text: string, px_height: f32) -> f32 {
 // If a pane scales the finished drawing, undo that transform first. If it
 // draws at a scaled font size, use that size and the rendered coordinates.
 font_hit_test_caret :: proc(font: ^Font, text: string, px_height, line_x: f32) -> int {
-	if line_x <= 0 || !font.loaded {
+	if !font.loaded {
+		return 0
+	}
+	if line := shape_line(font, text, px_height, .Regular); line != nil {
+		offset, _ := shaped_hit_test(line, line_x)
+		return offset
+	}
+	if line_x <= 0 {
 		return 0
 	}
 	left: f32
@@ -687,6 +715,9 @@ font_draw_text_baseline :: proc(
 ) -> f32 {
 	if !font.loaded || len(text) == 0 {
 		return 0
+	}
+	if line := shape_line(font, text, px_height, style); line != nil {
+		return shaped_draw(font, renderer, line, x, baseline, color, scale_x, scale_y)
 	}
 	pen_x := x
 	for ch in text {

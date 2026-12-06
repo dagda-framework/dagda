@@ -27,8 +27,19 @@ print(p['sha256'])
 PY
 )
 destination="$PWD/.tools/odin-${pin[0]}"
+# Shaped text (#183) links vendor:kb_text_shape. Release archives ship it for
+# macOS and Windows only; build the static library from the vendored source
+# elsewhere (idempotent).
+ensure_kb_text_shape() {
+  local vendor="$destination/vendor/kb_text_shape"
+  if [[ "$(uname -s)" == Linux && ! -f "$vendor/lib/kb_text_shape.a" ]]; then
+    ODIN_ROOT="$destination" sh "$vendor/src/build_unix.sh"
+    echo "Built $vendor/lib/kb_text_shape.a"
+  fi
+}
 if [[ -x "$destination/odin" ]]; then
   "$destination/odin" version
+  ensure_kb_text_shape
   exit 0
 fi
 mkdir -p .tools
@@ -65,5 +76,6 @@ PY
 )
 "$compiler/odin" version
 mv -- "$compiler" "$destination"
+ensure_kb_text_shape
 echo "Installed Odin at $destination/odin"
 echo 'Use ./scripts/odin.sh for the pinned compiler.'
