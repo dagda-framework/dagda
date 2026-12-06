@@ -16,6 +16,11 @@ FILE_FLAG_OPEN_REPARSE_POINT :: win.DWORD(0x00200000)
 
 @(default_calling_convention = "system")
 foreign advapi32_sec {
+	ConvertSidToStringSidW :: proc(
+		Sid: rawptr,
+		StringSid: ^win.wstring,
+	) -> win.BOOL ---
+
 	ConvertStringSecurityDescriptorToSecurityDescriptorW :: proc(
 		StringSecurityDescriptor: win.LPCWSTR,
 		StringSDRevision: win.DWORD,
@@ -243,6 +248,7 @@ restrict_socket_owner_only :: proc(path: string) {
 current_user_sid_string :: proc() -> (sid_str: string, ok: bool) {
 	tok: win.HANDLE
 	if !win.OpenProcessToken(win.GetCurrentProcess(), win.TOKEN_QUERY, &tok) {
+		fmt.eprintf("current_user_sid_string: OpenProcessToken failed (err=%d)\n", win.GetLastError())
 		return "", false
 	}
 	defer win.CloseHandle(tok)
@@ -250,23 +256,28 @@ current_user_sid_string :: proc() -> (sid_str: string, ok: bool) {
 	needed: win.DWORD
 	_ = win.GetTokenInformation(tok, .TokenUser, nil, 0, &needed)
 	if needed == 0 {
+		fmt.eprintf("current_user_sid_string: GetTokenInformation(size) failed (err=%d)\n", win.GetLastError())
 		return "", false
 	}
 	buf, berr := make([]u8, int(needed))
 	if berr != nil || len(buf) != int(needed) {
 		if len(buf) > 0 { delete(buf) }
+		fmt.eprintln("current_user_sid_string: alloc failed")
 		return "", false
 	}
 	defer delete(buf)
 	if !win.GetTokenInformation(tok, .TokenUser, raw_data(buf), needed, &needed) {
+		fmt.eprintf("current_user_sid_string: GetTokenInformation failed (err=%d)\n", win.GetLastError())
 		return "", false
 	}
 	tu := (^win.TOKEN_USER)(raw_data(buf))
 	if tu.User.Sid == nil {
+		fmt.eprintln("current_user_sid_string: nil User.Sid")
 		return "", false
 	}
 	sid_w: win.wstring
-	if !win.ConvertSidToStringSidW((^win.SID)(tu.User.Sid), &sid_w) || sid_w == nil {
+	if !ConvertSidToStringSidW(tu.User.Sid, &sid_w) || sid_w == nil {
+		fmt.eprintf("current_user_sid_string: ConvertSidToStringSidW failed (err=%d)\n", win.GetLastError())
 		return "", false
 	}
 	defer win.LocalFree(rawptr(sid_w))
@@ -274,6 +285,7 @@ current_user_sid_string :: proc() -> (sid_str: string, ok: bool) {
 	s, serr := win.wstring_to_utf8_alloc(sid_w, -1, context.allocator)
 	if serr != nil || len(s) == 0 {
 		if len(s) > 0 { delete(s) }
+		fmt.eprintln("current_user_sid_string: wstring_to_utf8_alloc failed")
 		return "", false
 	}
 	return s, true
@@ -302,7 +314,7 @@ write_private_token_file :: proc(path: string, token: string) -> (out_h: Token_F
 	}
 	defer delete(sid_str)
 
-	sddl, serr := strings.concatenate({"D:P(A;;FA;;;", sid_str, ")"})
+	sddl, serr := strings.concatenate({"O:", sid_str, "D:P(A;;FA;;;", sid_str, ")"})
 	if serr != nil || len(sddl) == 0 {
 		if len(sddl) > 0 { delete(sddl) }
 		return {}, false
@@ -311,16 +323,19 @@ write_private_token_file :: proc(path: string, token: string) -> (out_h: Token_F
 
 	sddl_w := win.utf8_to_wstring(sddl)
 	if sddl_w == nil {
+		fmt.eprintln("write_private_token_file: utf8_to_wstring(sddl) failed")
 		return {}, false
 	}
 	sd: win.PSECURITY_DESCRIPTOR
 	if !ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl_w, SDDL_REVISION_1, &sd, nil) || sd == nil {
+		fmt.eprintf("write_private_token_file: ConvertStringSecurityDescriptorToSecurityDescriptorW failed (err=%d)\n", win.GetLastError())
 		return {}, false
 	}
 	defer win.LocalFree(sd)
 
 	wpath := win.utf8_to_wstring(path)
 	if wpath == nil {
+		fmt.eprintln("write_private_token_file: utf8_to_wstring(path) failed")
 		return {}, false
 	}
 	sa := win.SECURITY_ATTRIBUTES{
@@ -462,12 +477,14 @@ token_file_is_owner_only :: proc(path: string) -> bool {
 	defer win.LocalFree(sd)
 
 	owner_w: win.wstring
-	if !win.ConvertSidToStringSidW((^win.SID)(owner_sid), &owner_w) || owner_w == nil {
+	if !ConvertSidToStringSidW(owner_sid, &owner_w) || owner_w == nil {
+		fmt.eprintf("token_file_is_owner_only: ConvertSidToStringSidW failed (err=%d)\n", win.GetLastError())
 		return false
 	}
 	defer win.LocalFree(rawptr(owner_w))
 	owner_str, oerr := win.wstring_to_utf8_alloc(owner_w, -1, context.allocator)
 	if oerr != nil || owner_str != sid_str {
+		fmt.eprintf("token_file_is_owner_only: owner mismatch (got=%q want=%q)\n", owner_str, sid_str)
 		if len(owner_str) > 0 { delete(owner_str) }
 		return false
 	}
