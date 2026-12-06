@@ -36,11 +36,18 @@ Ui :: struct {
 	a11y:          []sdlhost.Accessibility_Node,
 	hits:          []Hit,
 	scopes:        []Scope,
-	scope_members: []dagda.Object_Id,
+	scope_gens:    []int,          // scope_gen at scope_open, per scope
+	scope_log:     []Scope_Entry,  // memberships in declaration order
+	scope_members: []dagda.Object_Id, // scope_log grouped by scope (finish_scopes)
 
 	n_elements, n_graphics, n_label_styles, n_button_styles, n_toggles: int,
 	n_edit_targets, n_field_colors, n_placeholders, n_a11y, n_hits: int,
-	n_scopes, n_scope_members: int,
+	n_scopes, n_scope_log, n_open: int,
+	scope_gen: int,
+	// Scopes that enclose what is built next (open dialogs), innermost last.
+	open: [8]Scope_Ref,
+	// A table ran out of room inside the control being admitted.
+	failed: bool,
 
 	// Text the Ui formats itself (slider values), double-buffered so the
 	// previous frame's strings stay valid while the next one is built.
@@ -48,8 +55,9 @@ Ui :: struct {
 	text_used: int,
 	text_side: int,
 
-	// A control that ran out of room is dropped, never half-built; overflow
-	// says so (and ui_end leaves the canvas as built so far).
+	// A control that ran out of room in any table is dropped whole, in every
+	// table, never half-built; overflow says so (and ui_end leaves the canvas
+	// as built so far).
 	overflow: bool,
 
 	allocator: mem.Allocator,
@@ -104,6 +112,8 @@ ui_init :: proc(ui: ^Ui, scheme: Scheme, scale: f32 = 1, capacity := DEFAULT_CAP
 	ui.a11y = alloc(&ok, sdlhost.Accessibility_Node, c.elements, allocator)
 	ui.hits = alloc(&ok, Hit, c.elements, allocator)
 	ui.scopes = alloc(&ok, Scope, c.scopes, allocator)
+	ui.scope_gens = alloc(&ok, int, c.scopes, allocator)
+	ui.scope_log = alloc(&ok, Scope_Entry, c.scope_members, allocator)
 	ui.scope_members = alloc(&ok, dagda.Object_Id, c.scope_members, allocator)
 	ui.text[0] = alloc(&ok, u8, c.text_bytes, allocator)
 	ui.text[1] = alloc(&ok, u8, c.text_bytes, allocator)
@@ -130,6 +140,8 @@ ui_destroy :: proc(ui: ^Ui) {
 	delete(ui.hits, a)
 	delete(ui.scopes, a)
 	delete(ui.scope_members, a)
+	delete(ui.scope_log, a)
+	delete(ui.scope_gens, a)
 	delete(ui.text[0], a)
 	delete(ui.text[1], a)
 	ui^ = {}
@@ -166,14 +178,15 @@ ui_begin :: proc(ui: ^Ui, size: dagda.Size) {
 	ui.size = size
 	ui.n_elements, ui.n_graphics, ui.n_label_styles, ui.n_button_styles = 0, 0, 0, 0
 	ui.n_toggles, ui.n_edit_targets, ui.n_field_colors, ui.n_placeholders = 0, 0, 0, 0
-	ui.n_a11y, ui.n_hits, ui.n_scopes, ui.n_scope_members = 0, 0, 0, 0
-	ui.overflow = false
+	ui.n_a11y, ui.n_hits, ui.n_scopes, ui.n_scope_log, ui.n_open = 0, 0, 0, 0, 0
+	ui.overflow, ui.failed = false, false
 	ui.text_side = 1 - ui.text_side
 	ui.text_used = 0
 }
 
 // ui_end pads the tables and returns the canvas to give the host.
 ui_end :: proc(ui: ^Ui) -> dagda.Canvas {
+	finish_scopes(ui)
 	pad_tables(ui)
 	return {size = ui.size, elements = ui.elements[:ui.n_elements]}
 }
@@ -201,12 +214,62 @@ part_id :: proc(owner: dagda.Object_Id, part: u64) -> dagda.Object_Id {
 	return dagda.Object_Id(z ~ (z >> 31))
 }
 
-// --- table appends; each returns false (and sets overflow) when full ---
+// --- admission: a control is built whole or not at all -------------------
+
+// Mark is the state of every table before a control starts.
+@(private = "package")
+Mark :: struct {
+	n:           [14]int,
+	prev_failed: bool,
+}
+
+@(private = "package")
+counts :: proc(ui: ^Ui) -> [14]int {
+	return {
+		ui.n_elements, ui.n_graphics, ui.n_label_styles, ui.n_button_styles, ui.n_toggles,
+		ui.n_edit_targets, ui.n_field_colors, ui.n_placeholders, ui.n_a11y, ui.n_hits,
+		ui.n_scopes, ui.n_scope_log, ui.n_open, ui.text_used,
+	}
+}
+
+// control_begin starts admitting one control. Controls nest (a slider builds
+// a label): an inner failure fails the outer control too.
+@(private = "package")
+control_begin :: proc(ui: ^Ui) -> Mark {
+	m := Mark{n = counts(ui), prev_failed = ui.failed}
+	ui.failed = false
+	return m
+}
+
+// control_end keeps the control if every table had room for all of it, and
+// otherwise removes everything it added from every table. ok says which.
+@(private = "package")
+control_end :: proc(ui: ^Ui, m: Mark) -> (ok: bool) {
+	failed := ui.failed
+	if failed {
+		n := m.n
+		ui.n_elements, ui.n_graphics, ui.n_label_styles, ui.n_button_styles, ui.n_toggles = n[0], n[1], n[2], n[3], n[4]
+		ui.n_edit_targets, ui.n_field_colors, ui.n_placeholders, ui.n_a11y, ui.n_hits = n[5], n[6], n[7], n[8], n[9]
+		ui.n_scopes, ui.n_scope_log, ui.n_open, ui.text_used = n[10], n[11], n[12], n[13]
+		ui.overflow = true
+	}
+	ui.failed = m.prev_failed || failed
+	return !failed
+}
+
+// full records that a table had no room for the control being admitted.
+@(private = "package")
+full :: proc(ui: ^Ui) {
+	ui.failed = true
+	ui.overflow = true
+}
+
+// --- table appends; each calls full when out of room ---
 
 @(private = "package")
 room :: proc(ui: ^Ui, elements: int, graphics := 0) -> bool {
 	if ui.n_elements + elements > len(ui.elements) || ui.n_graphics + graphics > len(ui.graphics) || ui.n_hits + elements > len(ui.hits) {
-		ui.overflow = true
+		full(ui)
 		return false
 	}
 	return true
@@ -215,7 +278,7 @@ room :: proc(ui: ^Ui, elements: int, graphics := 0) -> bool {
 @(private = "package")
 add_element :: proc(ui: ^Ui, info: dagda.Object_Info, kind: dagda.Element_Kind, rect: dagda.Rect, text := "") {
 	if ui.n_elements >= len(ui.elements) {
-		ui.overflow = true
+		full(ui)
 		return
 	}
 	ui.elements[ui.n_elements] = {info = info, kind = kind, text = text, bounds = rect}
@@ -226,7 +289,7 @@ add_element :: proc(ui: ^Ui, info: dagda.Object_Info, kind: dagda.Element_Kind, 
 @(private = "package")
 add_shape :: proc(ui: ^Ui, id: dagda.Object_Id, role: string, kind: dagda.Element_Kind, rect: dagda.Rect, fill: Color, stroke: Color = {}, stroke_width: f32 = 0, radius: f32 = 0) {
 	if ui.n_graphics >= len(ui.graphics) {
-		ui.overflow = true
+		full(ui)
 		return
 	}
 	add_element(ui, {id = id, role = role}, kind, rect)
@@ -238,7 +301,7 @@ add_shape :: proc(ui: ^Ui, id: dagda.Object_Id, role: string, kind: dagda.Elemen
 @(private = "package")
 add_line :: proc(ui: ^Ui, id: dagda.Object_Id, role: string, a, b: dagda.Point, color: Color, width: f32) {
 	if ui.n_graphics >= len(ui.graphics) {
-		ui.overflow = true
+		full(ui)
 		return
 	}
 	// Pad the box by the stroke so the host's clip, which is the element's
@@ -258,7 +321,7 @@ add_line :: proc(ui: ^Ui, id: dagda.Object_Id, role: string, a, b: dagda.Point, 
 @(private = "package")
 add_label_style :: proc(ui: ^Ui, id: dagda.Object_Id, style: dagda.Label_Style) {
 	if ui.n_label_styles >= len(ui.label_styles) {
-		ui.overflow = true
+		full(ui)
 		return
 	}
 	ui.label_styles[ui.n_label_styles] = {id = id, style = style}
@@ -268,7 +331,7 @@ add_label_style :: proc(ui: ^Ui, id: dagda.Object_Id, style: dagda.Label_Style) 
 @(private = "package")
 add_button_style :: proc(ui: ^Ui, id: dagda.Object_Id, style: dagda.Button_Style) {
 	if ui.n_button_styles >= len(ui.button_styles) {
-		ui.overflow = true
+		full(ui)
 		return
 	}
 	ui.button_styles[ui.n_button_styles] = {id = id, style = style}
@@ -278,7 +341,7 @@ add_button_style :: proc(ui: ^Ui, id: dagda.Object_Id, style: dagda.Button_Style
 @(private = "package")
 add_toggle :: proc(ui: ^Ui, id: dagda.Object_Id, state: dagda.Toggle_State) {
 	if ui.n_toggles >= len(ui.toggles) {
-		ui.overflow = true
+		full(ui)
 		return
 	}
 	ui.toggles[ui.n_toggles] = {id = id, state = state}
@@ -288,7 +351,7 @@ add_toggle :: proc(ui: ^Ui, id: dagda.Object_Id, state: dagda.Toggle_State) {
 @(private = "package")
 add_a11y :: proc(ui: ^Ui, node: sdlhost.Accessibility_Node) {
 	if ui.n_a11y >= len(ui.a11y) {
-		ui.overflow = true
+		full(ui)
 		return
 	}
 	ui.a11y[ui.n_a11y] = node
@@ -298,7 +361,7 @@ add_a11y :: proc(ui: ^Ui, node: sdlhost.Accessibility_Node) {
 @(private = "package")
 add_hit :: proc(ui: ^Ui, hit: Hit) {
 	if ui.n_hits >= len(ui.hits) {
-		ui.overflow = true
+		full(ui)
 		return
 	}
 	ui.hits[ui.n_hits] = hit
@@ -311,7 +374,7 @@ add_hit :: proc(ui: ^Ui, hit: Hit) {
 keep_text :: proc(ui: ^Ui, s: string) -> string {
 	buf := ui.text[ui.text_side]
 	if ui.text_used + len(s) > len(buf) {
-		ui.overflow = true
+		full(ui)
 		return ""
 	}
 	copy(buf[ui.text_used:], s)
@@ -330,6 +393,8 @@ Text_Style :: enum u8 {
 }
 
 label :: proc(ui: ^Ui, info: dagda.Object_Info, rect: dagda.Rect, text: string, style := Text_Style.Body, align := dagda.Label_H_Align.Left) {
+	m := control_begin(ui)
+	defer control_end(ui, m)
 	t := ui.tokens
 	color := t.text
 	size := t.font_body
@@ -341,7 +406,7 @@ label :: proc(ui: ^Ui, info: dagda.Object_Info, rect: dagda.Rect, text: string, 
 	case .Danger: color, size = t.danger, t.font_small
 	}
 	if ui.n_label_styles >= len(ui.label_styles) {
-		ui.overflow = true
+		full(ui)
 		return
 	}
 	add_element(ui, info, .Label, rect, text)

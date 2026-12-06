@@ -23,7 +23,11 @@ twice and checks:
 Captures land in build/gallery-captures/<entry>/<theme>-<scale>x-<width>.png
 with their trees and a manifest.json (SHA-256 per capture) for CI to upload.
 
-Usage: python3 tests/controls/gallery_capture.py [--no-build] [--out DIR]
+The output directory may hold other files: the script writes only its own
+captures and manifest, and removes only what its previous manifest there
+lists, never anything else.
+
+Usage: python3 tests/controls/gallery_capture.py [--no-build] [--out DIR] [--entry NAME]...
 """
 
 import concurrent.futures
@@ -73,7 +77,7 @@ def snap(entry, theme, scale, width, png, tree):
 def one(job):
     index, entry, theme, scale, width, out, scratch = job
     name = f"{theme}-{scale}x-{width}"
-    dst = out / entry.replace("/", "-")
+    dst = out / slug(entry)
     dst.mkdir(parents=True, exist_ok=True)
     png, tree = dst / f"{name}.png", dst / f"{name}.json"
     png2, tree2 = scratch / f"{entry.replace('/', '-')}-{name}.png", scratch / f"{entry.replace('/', '-')}-{name}.json"
@@ -118,6 +122,51 @@ def one(job):
     return entry, name, hashlib.sha256(png.read_bytes()).hexdigest(), problems
 
 
+def slug(entry):
+    return entry.replace("/", "-")
+
+
+def generated_files(out, manifest):
+    """The files a manifest says this script wrote under out."""
+    files = []
+    if not isinstance(manifest, dict):
+        return files
+    for entry, shots in manifest.items():
+        if not isinstance(entry, str) or not isinstance(shots, dict):
+            continue
+        for name in shots:
+            if not isinstance(name, str):
+                continue
+            for ext in (".png", ".json"):
+                f = (out / slug(entry) / (name + ext)).resolve()
+                if f.parent.parent == out:  # never outside out/<entry>/
+                    files.append(f)
+    return files
+
+
+def remove_previous(out):
+    """Remove the captures the previous run's manifest lists, and the entry
+    directories it emptied; leave everything else in out alone."""
+    path = out / "manifest.json"
+    if not path.is_file():
+        return
+    try:
+        manifest = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return
+    dirs = set()
+    for f in generated_files(out, manifest):
+        if f.is_file():
+            f.unlink()
+        dirs.add(f.parent)
+    for d in dirs:
+        try:
+            d.rmdir()  # only if now empty
+        except OSError:
+            pass
+    path.unlink()
+
+
 def main():
     out = ROOT / "build" / "gallery-captures"
     if "--out" in sys.argv:
@@ -126,10 +175,19 @@ def main():
         (ROOT / "build").mkdir(exist_ok=True)
         subprocess.run(odin() + ["build", "examples/controls-gallery", "-collection:dagda=.", f"-out:{GALLERY}"], cwd=ROOT, check=True)
     entries = subprocess.run([str(GALLERY), "--list"], capture_output=True, text=True, check=True).stdout.split()
-    shutil.rmtree(out, ignore_errors=True)
-    out.mkdir(parents=True)
+    wanted = [sys.argv[i + 1] for i, a in enumerate(sys.argv[:-1]) if a == "--entry"]
+    unknown = [w for w in wanted if w not in entries]
+    if unknown:
+        print(f"unknown entries: {unknown}", file=sys.stderr)
+        return 2
+    if out.exists() and not out.is_dir():
+        print(f"--out {out} is not a directory", file=sys.stderr)
+        return 2
+    out.mkdir(parents=True, exist_ok=True)
+    remove_previous(out)
     scratch = Path(tempfile.mkdtemp(prefix="dagda-gallery-"))
-    jobs = [(i, e, t, s, w, out, scratch) for i, e in enumerate(entries) for t in THEMES for s in SCALES for w in WIDTHS]
+    jobs = [(i, e, t, s, w, out, scratch) for i, e in enumerate(entries) if not wanted or e in wanted
+            for t in THEMES for s in SCALES for w in WIDTHS]
     manifest, failed = {}, 0
     try:
         with concurrent.futures.ProcessPoolExecutor(max_workers=os.cpu_count() or 2) as pool:
@@ -141,7 +199,7 @@ def main():
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
     (out / "manifest.json").write_text(json.dumps(manifest, indent=1, sort_keys=True) + "\n", encoding="utf-8")
-    print(f"{len(jobs)} captures of {len(entries)} entries ({len(THEMES)} themes x {len(SCALES)} scales x {len(WIDTHS)} widths), "
+    print(f"{len(jobs)} captures of {len(manifest)} entries ({len(THEMES)} themes x {len(SCALES)} scales x {len(WIDTHS)} widths), "
           f"each taken twice: {failed} failed. Output: {out}")
     return 1 if failed else 0
 

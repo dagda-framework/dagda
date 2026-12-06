@@ -140,6 +140,7 @@ jobs:
           ./scripts/odin.sh check examples/controls-gallery -collection:dagda=. -target:darwin_arm64
           ./scripts/odin.sh check examples/controls-gallery -collection:dagda=. -target:windows_amd64
           python3 tests/controls/gallery_e2e.py
+          SDL_VIDEODRIVER=dummy python3 tests/controls/gallery_capture_out_test.py --no-build
           SDL_VIDEODRIVER=dummy python3 tests/controls/gallery_capture.py --no-build
 
       - name: Upload the control gallery captures

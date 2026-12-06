@@ -238,45 +238,115 @@ Scope :: struct {
 	axis:        Scope_Axis,
 }
 
-// scopes returns the focus scopes declared by the last build.
+// Scope_Ref names a scope opened in this build; the zero value names none.
+// A ref to a scope whose control was dropped matches nothing.
+Scope_Ref :: struct {
+	index, gen: int,
+}
+
+@(private = "package")
+Scope_Entry :: struct {
+	scope:   int,
+	id:      dagda.Object_Id,
+	initial: bool,
+}
+
+// scopes returns the focus scopes declared by the build, as #179 reads them:
+// members in declaration order, and a scope opened inside a dialog listed
+// as a member (child) of the dialog's modal scope, so a toolbar in a dialog
+// is both its own Toolbar stop and inside the modal trap.
 scopes :: proc(ui: ^Ui) -> []Scope {
+	finish_scopes(ui)
 	return ui.scopes[:ui.n_scopes]
 }
 
+// finish_scopes groups the membership log by scope, keeping declaration
+// order within each scope. initial is the last member declared initial.
 @(private = "package")
-scope_open :: proc(ui: ^Ui, id: dagda.Object_Id, role: string, kind: Scope_Kind, axis := Scope_Axis.Horizontal) -> int {
-	if ui.n_scopes >= len(ui.scopes) {
-		ui.overflow = true
-		return -1
+finish_scopes :: proc(ui: ^Ui) {
+	n := 0
+	for si in 0 ..< ui.n_scopes {
+		sc := &ui.scopes[si]
+		start := n
+		sc.has_initial, sc.initial = false, 0
+		for e in ui.scope_log[:ui.n_scope_log] {
+			if e.scope != si {
+				continue
+			}
+			ui.scope_members[n] = e.id
+			n += 1
+			if e.initial {
+				sc.initial, sc.has_initial = e.id, true
+			}
+		}
+		sc.members = ui.scope_members[start:n]
 	}
-	ui.scopes[ui.n_scopes] = {id = id, role = role, kind = kind, axis = axis, members = ui.scope_members[ui.n_scope_members:ui.n_scope_members]}
-	ui.n_scopes += 1
-	return ui.n_scopes - 1
 }
 
 @(private = "package")
-scope_add :: proc(ui: ^Ui, scope: int, member: dagda.Object_Id, initial := false) {
-	if scope < 0 {
+scope_valid :: proc(ui: ^Ui, ref: Scope_Ref) -> bool {
+	return ref.gen != 0 && ref.index < ui.n_scopes && ui.scope_gens[ref.index] == ref.gen
+}
+
+// scope_open declares a scope. Opened while a dialog is open, the new scope
+// becomes a member of the dialog's scope.
+@(private = "package")
+scope_open :: proc(ui: ^Ui, id: dagda.Object_Id, role: string, kind: Scope_Kind, axis := Scope_Axis.Horizontal) -> Scope_Ref {
+	if ui.n_scopes >= len(ui.scopes) {
+		full(ui)
+		return {}
+	}
+	enclosing, has_enclosing := innermost_open(ui)
+	ui.scope_gen += 1
+	ui.scopes[ui.n_scopes] = {id = id, role = role, kind = kind, axis = axis}
+	ui.scope_gens[ui.n_scopes] = ui.scope_gen
+	ref := Scope_Ref{ui.n_scopes, ui.scope_gen}
+	ui.n_scopes += 1
+	if has_enclosing {
+		scope_log(ui, enclosing.index, id, false)
+	}
+	return ref
+}
+
+@(private = "package")
+innermost_open :: proc(ui: ^Ui) -> (Scope_Ref, bool) {
+	for i := ui.n_open - 1; i >= 0; i -= 1 {
+		if scope_valid(ui, ui.open[i]) {
+			return ui.open[i], true
+		}
+	}
+	return {}, false
+}
+
+@(private = "package")
+scope_log :: proc(ui: ^Ui, index: int, id: dagda.Object_Id, initial: bool) {
+	if ui.n_scope_log >= len(ui.scope_log) {
+		full(ui)
 		return
 	}
-	if ui.n_scope_members >= len(ui.scope_members) {
-		ui.overflow = true
-		return
-	}
-	s := &ui.scopes[scope]
-	start := ui.n_scope_members - len(s.members)
-	// Members of one scope are contiguous: scopes do not interleave.
-	ui.scope_members[ui.n_scope_members] = member
-	ui.n_scope_members += 1
-	s.members = ui.scope_members[start:ui.n_scope_members]
-	if initial {
-		s.initial, s.has_initial = member, true
+	ui.scope_log[ui.n_scope_log] = {scope = index, id = id, initial = initial}
+	ui.n_scope_log += 1
+}
+
+// scope_add makes member part of scope; with no scope (the zero ref), of the
+// innermost open dialog, if any, so a checkbox or field built inside a dialog
+// is inside its focus trap.
+@(private = "package")
+scope_add :: proc(ui: ^Ui, scope: Scope_Ref, member: dagda.Object_Id, initial := false) {
+	if scope_valid(ui, scope) {
+		scope_log(ui, scope.index, member, initial)
+	} else if scope.gen == 0 {
+		if enclosing, ok := innermost_open(ui); ok {
+			scope_log(ui, enclosing.index, member, false)
+		}
 	}
 }
 
 // panel paints a surface with a border: a pane, a card, a group box.
 panel :: proc(ui: ^Ui, id: dagda.Object_Id, rect: dagda.Rect, role := "panel") {
 	t := ui.tokens
+	m := control_begin(ui)
+	defer control_end(ui, m)
 	add_shape(ui, id, role, .Rectangle, rect, t.surface, t.border, 1, px(t, t.radius))
 }
 
@@ -311,12 +381,15 @@ button_style :: proc(t: Tokens, v: Button_Variant, selected := false) -> dagda.B
 // button adds a push button. info is the element a click, Space/Enter or a
 // driver invoke activates; activate reports .Pressed with item = info.id.
 button :: proc(ui: ^Ui, info: dagda.Object_Info, rect: dagda.Rect, text: string, variant := Button_Variant.Standard) {
+	m := control_begin(ui)
+	defer control_end(ui, m)
 	if !room(ui, 1) {
 		return
 	}
 	add_element(ui, info, .Button, rect, text)
 	add_button_style(ui, info.id, button_style(ui.tokens, variant))
 	add_hit(ui, {id = info.id, kind = .Button, control = info.id})
+	scope_add(ui, {}, info.id)
 }
 
 // --- toolbar ------------------------------------------------------------
@@ -325,7 +398,7 @@ Toolbar :: struct {
 	info:   dagda.Object_Info,
 	rect:   dagda.Rect,
 	x:      f32,
-	scope:  int,
+	scope:  Scope_Ref,
 	count:  int,
 	hidden: int, // items left out because they did not fit
 }
@@ -334,8 +407,13 @@ Toolbar :: struct {
 // The toolbar is one Tab stop with Left/Right between items once #179 lands.
 toolbar_begin :: proc(ui: ^Ui, info: dagda.Object_Info, rect: dagda.Rect) -> Toolbar {
 	t := ui.tokens
+	m := control_begin(ui)
 	add_shape(ui, info.id, info.role, .Rectangle, rect, t.surface, t.border, 1)
-	return {info = info, rect = rect, x = rect.x + px(t, 6), scope = scope_open(ui, part_id(info.id, 1), info.role, .Toolbar)}
+	scope := scope_open(ui, part_id(info.id, 1), info.role, .Toolbar)
+	if !control_end(ui, m) {
+		scope = {}
+	}
+	return {info = info, rect = rect, x = rect.x + px(t, 6), scope = scope}
 }
 
 // toolbar_measure is the width toolbar_button gives an item of this text.
@@ -359,8 +437,9 @@ toolbar_button :: proc(ui: ^Ui, tb: ^Toolbar, info: dagda.Object_Info, text: str
 		return {}, false
 	}
 	r := dagda.Rect{tb.x, tb.rect.y + (tb.rect.height - h) / 2, w, h}
-	tb.x += w + px(t, 4)
+	m := control_begin(ui)
 	if !room(ui, 1) {
+		control_end(ui, m)
 		return r, false
 	}
 	on, is_toggle := toggled.?
@@ -373,6 +452,10 @@ toolbar_button :: proc(ui: ^Ui, tb: ^Toolbar, info: dagda.Object_Info, text: str
 		add_hit(ui, {id = info.id, kind = .Button, control = tb.info.id, index = tb.count})
 	}
 	scope_add(ui, tb.scope, info.id, tb.count == 0)
+	if !control_end(ui, m) {
+		return r, false
+	}
+	tb.x += w + px(t, 4)
 	tb.count += 1
 	return r, true
 }
@@ -383,6 +466,8 @@ toolbar_separator :: proc(ui: ^Ui, tb: ^Toolbar) {
 		return
 	}
 	x := tb.x + px(t, 2)
+	m := control_begin(ui)
+	defer control_end(ui, m)
 	add_shape(ui, part_id(tb.info.id, 100 + u64(tb.count)), "", .Rectangle, {x, tb.rect.y + px(t, 7), max(px(t, 1), 1), tb.rect.height - px(t, 14)}, t.border)
 	tb.x += px(t, 9)
 }
@@ -396,7 +481,7 @@ List :: struct {
 	outline: bool, // rows leave room for disclosures and indent by depth
 	rect:  dagda.Rect,
 	y:     f32,
-	scope: int,
+	scope: Scope_Ref,
 	count: int,
 }
 
@@ -404,8 +489,13 @@ List :: struct {
 // so leaves line up under their parents; a flat list leaves it out.
 list_begin :: proc(ui: ^Ui, info: dagda.Object_Info, rect: dagda.Rect, outline := false) -> List {
 	t := ui.tokens
+	m := control_begin(ui)
 	add_shape(ui, info.id, info.role, .Rectangle, rect, t.surface, t.border, 1, px(t, t.radius))
-	return {info = info, outline = outline, rect = rect, y = rect.y + px(t, 4), scope = scope_open(ui, part_id(info.id, 1), info.role, .Toolbar, .Vertical)}
+	scope := scope_open(ui, part_id(info.id, 1), info.role, .Toolbar, .Vertical)
+	if !control_end(ui, m) {
+		scope = {}
+	}
+	return {info = info, outline = outline, rect = rect, y = rect.y + px(t, 4), scope = scope}
 }
 
 // Disclosure says whether a row is an outline parent and if it is open.
@@ -427,7 +517,9 @@ list_row :: proc(ui: ^Ui, l: ^List, info: dagda.Object_Info, text: string, selec
 	h := px(t, t.row_h)
 	r := dagda.Rect{l.rect.x + inner, l.y, l.rect.width - 2 * inner, h}
 	l.y += h
+	m := control_begin(ui)
 	if !room(ui, 4, 3) {
+		control_end(ui, m)
 		return
 	}
 	indent := px(t, t.indent) * f32(depth)
@@ -461,8 +553,11 @@ list_row :: proc(ui: ^Ui, l: ^List, info: dagda.Object_Info, text: string, selec
 		add_button_style(ui, did, ds)
 		add_hit(ui, {id = did, kind = .Disclosure, control = l.info.id, index = l.count, checked = open, owner = info.id})
 		add_a11y(ui, {id = did, role = .Button, name = open ? "Collapse" : "Expand"})
+		scope_add(ui, {}, did)
 	}
-	l.count += 1
+	if control_end(ui, m) {
+		l.count += 1
+	}
 }
 
 list_end :: proc(ui: ^Ui, l: ^List) {}
@@ -481,6 +576,9 @@ tabs :: proc(ui: ^Ui, info: dagda.Object_Info, rect: dagda.Rect, items: []Tab, s
 	t := ui.tokens
 	strip_h := px(t, t.control_h) + px(t, 4)
 	panel := dagda.Rect{rect.x, rect.y + strip_h, rect.width, max(rect.height - strip_h, 0)}
+	content := dagda.Rect{panel.x + px(t, t.pad), panel.y + px(t, t.pad), max(panel.width - 2 * px(t, t.pad), 0), max(panel.height - 2 * px(t, t.pad), 0)}
+	m := control_begin(ui)
+	defer control_end(ui, m)
 	add_shape(ui, info.id, info.role, .Rectangle, panel, t.surface, t.border, 1)
 	scope := scope_open(ui, part_id(info.id, 1), info.role, .Toolbar)
 	n := max(len(items), 1)
@@ -488,7 +586,7 @@ tabs :: proc(ui: ^Ui, info: dagda.Object_Info, rect: dagda.Rect, items: []Tab, s
 	for item, i in items {
 		r := dagda.Rect{rect.x + f32(i) * w, rect.y, w, strip_h}
 		if !room(ui, 2, 1) {
-			return panel
+			return content
 		}
 		on := i == selected
 		add_element(ui, item.info, .Button, r, item.text)
@@ -507,7 +605,7 @@ tabs :: proc(ui: ^Ui, info: dagda.Object_Info, rect: dagda.Rect, items: []Tab, s
 			add_shape(ui, part_id(item.info.id, 1), "", .Rectangle, {r.x + px(t, 8), r.y + r.height - px(t, 3), r.width - px(t, 16), px(t, 3)}, t.accent, radius = px(t, 1.5))
 		}
 	}
-	return {panel.x + px(t, t.pad), panel.y + px(t, t.pad), max(panel.width - 2 * px(t, t.pad), 0), max(panel.height - 2 * px(t, t.pad), 0)}
+	return content
 }
 
 // --- checkbox and switch ----------------------------------------------------
@@ -517,6 +615,8 @@ tabs :: proc(ui: ^Ui, info: dagda.Object_Info, rect: dagda.Rect, items: []Tab, s
 // reports .Toggled with the new state (mixed toggles to checked).
 checkbox :: proc(ui: ^Ui, info: dagda.Object_Info, rect: dagda.Rect, text: string, state: dagda.Toggle_State) {
 	t := ui.tokens
+	m := control_begin(ui)
+	defer control_end(ui, m)
 	if !room(ui, 4, 3) {
 		return
 	}
@@ -538,12 +638,15 @@ checkbox :: proc(ui: ^Ui, info: dagda.Object_Info, rect: dagda.Rect, text: strin
 	add_button_style(ui, info.id, st)
 	add_toggle(ui, info.id, state)
 	add_hit(ui, {id = info.id, kind = .Toggle, control = info.id, checked = state == .On})
+	scope_add(ui, {}, info.id)
 }
 
 // toggle_switch adds an on/off switch with its label, the label leading and
 // the switch trailing. Same events and driver view as a checkbox.
 toggle_switch :: proc(ui: ^Ui, info: dagda.Object_Info, rect: dagda.Rect, text: string, on: bool) {
 	t := ui.tokens
+	m := control_begin(ui)
+	defer control_end(ui, m)
 	if !room(ui, 3, 2) {
 		return
 	}
@@ -559,6 +662,7 @@ toggle_switch :: proc(ui: ^Ui, info: dagda.Object_Info, rect: dagda.Rect, text: 
 	add_button_style(ui, info.id, st)
 	add_toggle(ui, info.id, on ? .On : .Off)
 	add_hit(ui, {id = info.id, kind = .Toggle, control = info.id, checked = on})
+	scope_add(ui, {}, info.id)
 }
 
 // --- slider --------------------------------------------------------------
@@ -569,6 +673,8 @@ toggle_switch :: proc(ui: ^Ui, info: dagda.Object_Info, rect: dagda.Rect, text: 
 // focused slider and pointer presses/drags report .Value_Changed.
 slider :: proc(ui: ^Ui, info: dagda.Object_Info, rect: dagda.Rect, value, lo, hi: f32, step: f32 = 0, format := "%.0f") {
 	t := ui.tokens
+	m := control_begin(ui)
+	defer control_end(ui, m)
 	if !room(ui, 5, 3) {
 		return
 	}
@@ -593,6 +699,7 @@ slider :: proc(ui: ^Ui, info: dagda.Object_Info, rect: dagda.Rect, value, lo, hi
 	vid := part_id(info.id, 3)
 	label(ui, {id = vid, role = "slider.value"}, {rect.x + rect.width - vw, rect.y, vw, rect.height}, text, .Body, .Right)
 	add_a11y(ui, {id = info.id, role = .Button, name = text})
+	scope_add(ui, {}, info.id)
 }
 
 // --- split pane ---------------------------------------------------------
@@ -618,6 +725,8 @@ split :: proc(ui: ^Ui, info: dagda.Object_Info, rect: dagda.Rect, ratio: f32, ve
 		d = {at, rect.y, g, rect.height}
 		second = {at + g, rect.y, rect.x + rect.width - at - g, rect.height}
 	}
+	m := control_begin(ui)
+	defer control_end(ui, m)
 	if !room(ui, 2, 1) {
 		return
 	}
@@ -629,6 +738,7 @@ split :: proc(ui: ^Ui, info: dagda.Object_Info, rect: dagda.Rect, ratio: f32, ve
 	add_button_style(ui, info.id, st)
 	add_hit(ui, {id = info.id, kind = .Divider, control = info.id, rect = rect, value = r, lo = lo, hi = 1 - lo, step = 0.01, vertical = vertical})
 	add_a11y(ui, {id = info.id, role = .Button, name = keep_text(ui, fmt.tprintf("Divider %.0f%%", r * 100))})
+	scope_add(ui, {}, info.id)
 	return
 }
 
@@ -639,7 +749,7 @@ Dialog :: struct {
 	panel:   dagda.Rect,
 	body:    dagda.Rect, // where the app places its content
 	buttons: f32,        // x of the next button, right to left
-	scope:   int,
+	scope:   Scope_Ref,
 }
 
 // dialog_begin covers the canvas with a scrim, which takes every pointer
@@ -651,13 +761,24 @@ dialog_begin :: proc(ui: ^Ui, info: dagda.Object_Info, title: string, size: dagd
 	w := min(px(t, size.width), ui.size.width - 2 * px(t, 16))
 	h := min(px(t, size.height), ui.size.height - 2 * px(t, 16))
 	panel := dagda.Rect{(ui.size.width - w) / 2, (ui.size.height - h) / 2, w, h}
+	m := control_begin(ui)
 	add_shape(ui, part_id(info.id, 1), "dialog.scrim", .Rectangle, {0, 0, ui.size.width, ui.size.height}, t.scrim)
 	add_shape(ui, info.id, info.role, .Rectangle, panel, t.surface_raised, t.border, 1, px(t, t.radius * 1.5))
 	p := px(t, t.pad) * 1.5
 	label(ui, {id = part_id(info.id, 2), role = "dialog.title"}, {panel.x + p, panel.y + p * 0.6, panel.width - 2 * p, px(t, 28)}, title, .Title)
 	bh := px(t, t.control_h)
 	body := dagda.Rect{panel.x + p, panel.y + p * 0.6 + px(t, 36), panel.width - 2 * p, panel.height - p * 0.6 - px(t, 36) - bh - 2 * p}
-	return {info = info, panel = panel, body = body, buttons = panel.x + panel.width - p, scope = scope_open(ui, info.id, info.role, .Modal)}
+	scope := scope_open(ui, info.id, info.role, .Modal)
+	if ui.n_open < len(ui.open) {
+		ui.open[ui.n_open] = scope
+		ui.n_open += 1
+	} else {
+		full(ui)
+	}
+	if !control_end(ui, m) {
+		scope = {}
+	}
+	return {info = info, panel = panel, body = body, buttons = panel.x + panel.width - p, scope = scope}
 }
 
 // dialog_button adds a footer button, laid out right to left (add the default
@@ -671,6 +792,8 @@ dialog_button :: proc(ui: ^Ui, d: ^Dialog, info: dagda.Object_Info, text: string
 	d.buttons -= w
 	r := dagda.Rect{d.buttons, d.panel.y + d.panel.height - p - bh, w, bh}
 	d.buttons -= px(t, t.gap)
+	m := control_begin(ui)
+	defer control_end(ui, m)
 	if !room(ui, 1) {
 		return
 	}
@@ -681,16 +804,30 @@ dialog_button :: proc(ui: ^Ui, d: ^Dialog, info: dagda.Object_Info, text: string
 	add_element(ui, info, .Button, r, text)
 	add_button_style(ui, info.id, button_style(t, v))
 	add_hit(ui, {id = info.id, kind = .Dialog_Button, control = d.info.id, cancel = is_cancel})
-	scope_add(ui, d.scope, info.id, is_default)
+	if scope_valid(ui, d.scope) {
+		scope_add(ui, d.scope, info.id, is_default)
+	}
 }
 
 // dialog_member lists an app element placed in the body (a field, a
 // checkbox) as part of the dialog's focus scope.
 dialog_member :: proc(ui: ^Ui, d: ^Dialog, id: dagda.Object_Id) {
-	scope_add(ui, d.scope, id)
+	if scope_valid(ui, d.scope) {
+		m := control_begin(ui)
+		scope_add(ui, d.scope, id)
+		control_end(ui, m)
+	}
 }
 
-dialog_end :: proc(ui: ^Ui, d: ^Dialog) {}
+// dialog_end closes the dialog: what is built after it is outside its scope.
+dialog_end :: proc(ui: ^Ui, d: ^Dialog) {
+	for i := ui.n_open - 1; i >= 0; i -= 1 {
+		if ui.open[i] == d.scope {
+			ui.n_open = i
+			break
+		}
+	}
+}
 
 // --- text input -----------------------------------------------------------
 
@@ -703,8 +840,10 @@ dialog_end :: proc(ui: ^Ui, d: ^Dialog) {}
 // the app's: it decides `error` from `value` in its model.
 text_input :: proc(ui: ^Ui, info: dagda.Object_Info, rect: dagda.Rect, caption, value: string, placeholder := "", error := "") {
 	t := ui.tokens
+	m := control_begin(ui)
+	defer control_end(ui, m)
 	if !room(ui, 4, 1) || ui.n_edit_targets >= len(ui.edit_targets) {
-		ui.overflow = true
+		full(ui)
 		return
 	}
 	cap_h := px(t, 20)
@@ -721,11 +860,18 @@ text_input :: proc(ui: ^Ui, info: dagda.Object_Info, rect: dagda.Rect, caption, 
 	if ui.n_field_colors < len(ui.field_colors) {
 		ui.field_colors[ui.n_field_colors] = {id = info.id, text = sdl_color(t.text), background = sdl_color(t.surface_sunken)}
 		ui.n_field_colors += 1
+	} else {
+		full(ui)
 	}
-	if len(placeholder) > 0 && ui.n_placeholders < len(ui.placeholders) {
-		ui.placeholders[ui.n_placeholders] = {id = info.id, text = placeholder, color = sdl_color(t.text_muted)}
-		ui.n_placeholders += 1
+	if len(placeholder) > 0 {
+		if ui.n_placeholders < len(ui.placeholders) {
+			ui.placeholders[ui.n_placeholders] = {id = info.id, text = placeholder, color = sdl_color(t.text_muted)}
+			ui.n_placeholders += 1
+		} else {
+			full(ui)
+		}
 	}
+	scope_add(ui, {}, info.id)
 	add_a11y(ui, {id = info.id, role = .Text_Field, name = caption})
 	if len(error) > 0 {
 		label(ui, {id = part_id(info.id, 2), role = "field.error"}, {rect.x, f.y + fh + px(t, 4), rect.width, cap_h}, error, .Danger)
