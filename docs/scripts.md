@@ -59,7 +59,7 @@ A target with only `"x"` and `"y"` is a logical window point.
 | Verb | Argument | What it does |
 | --- | --- | --- |
 | `click`, `right_click`, `move` | target | Injects pointer events at the centre of the element's `drawn` rectangle (or the point). |
-| `key` | `"tab"`, `"enter"`, `"primary+z"`, ... | Injects a key down and up. `primary+` is Command on macOS and Ctrl elsewhere; other names are the `--control-stdin` key names. |
+| `key` | `"tab"`, `"enter"`, `"primary+z"`, ... | Injects a key down and up. `primary+` is Command on macOS and Ctrl elsewhere; `word+` is Option on macOS and Ctrl elsewhere. With Left, Right, Up, Down, Home, End, Backspace or Delete, any of `ctrl+`, `shift+`, `alt+` and `cmd+` combine (`ctrl+shift+end`). Other names are the `--control-stdin` key names. |
 | `text` | string | Injects committed text input. |
 | `preedit` | string | Injects an IME composition (uncommitted). |
 | `invoke` | target, optional `"action"` | Sends `{"op":"invoke"}` for the element through the driver. |
@@ -128,7 +128,7 @@ literal above 18446744073709551615 (or a JSON number below
 | --- | --- |
 | `tap T`, `right-tap T`, `hover T` | `click`, `right_click`, `move` |
 | `type "text"` / `type T "text"` | `text` / `click` T, then `text` |
-| `key NAME [times N]` | `key`, N times (1 to 1000). Names are case-insensitive: `Enter`, `shift+Right`, `primary+z` |
+| `key NAME [times N]` | `key`, N times (1 to 1000). Names are case-insensitive: `Enter`, `shift+Right`, `primary+z`, `word+shift+left` |
 | `preedit "text"` | `preedit` |
 | `invoke T [ACTION] [-> refused ERROR]` | `invoke` |
 | `expect C` / `wait C [within N ms\|s]` | `expect` / `wait` |

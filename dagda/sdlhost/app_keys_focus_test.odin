@@ -267,11 +267,19 @@ test_app_key_up_down_delete_precedence_fields_menu_ime :: proc(t: ^testing.T) {
 	_ = send_key(&h, sdl.K_DOWN)
 	_ = send_key(&h, sdl.K_UP, sdl.KMOD_LSHIFT)
 	_ = send_key(&h, sdl.K_DOWN, sdl.KMOD_LCTRL)
-	_ = send_key(&h, sdl.K_DELETE, sdl.KMOD_LCTRL)
 	testing.expect_value(t, a.key_calls, 3)
 	// Plain Delete edits the text field without invoking on_key.
 	_ = send_key(&h, sdl.K_DELETE)
 	testing.expect_value(t, a.single_text, "acd")
+	testing.expect_value(t, a.key_calls, 3)
+	// Ctrl+Delete is the field's too: word Delete on Linux and Windows (#218),
+	// consumed without an edit on macOS (where word Delete is Option+Delete).
+	_ = send_key(&h, sdl.K_DELETE, sdl.KMOD_LCTRL)
+	when ODIN_OS == .Darwin {
+		testing.expect_value(t, a.single_text, "acd")
+	} else {
+		testing.expect_value(t, a.single_text, "a")
+	}
 	testing.expect_value(t, a.key_calls, 3)
 
 	// 4. Active IME composition retains precedence over Up, Down, Delete.

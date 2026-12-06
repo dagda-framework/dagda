@@ -420,7 +420,9 @@ App :: struct {
 	// Delete), after pointer, menu, text/IME, traversal, history shortcuts and
 	// button handling. In particular a focused button's Space-down (arming)
 	// and a focused editable field's Space, Home, End, four arrows (single-line
-	// or multiline) and Delete never reach this callback. Mods and repeat
+	// or multiline) and Delete never reach this callback, nor its word and
+	// text start/end chords (Ctrl+Left/Right/Home/End on Linux and Windows;
+	// Option+Left/Right and Command+Home/End/Up/Down on macOS). Mods and repeat
 	// describe this event. Return true to rebuild once for this event.
 	on_key: proc(user_data: rawptr, key: Key, mods: Key_Mods, repeat: bool) -> bool,
 	// Redo on the host thread outside a focused editable field. Primary+Shift+Z
@@ -1531,6 +1533,64 @@ parse_menu_shortcut_control_key :: proc(name: string) -> (key: sdl.Keycode, mod:
 	return key, mod, repeat_key, true
 }
 
+// parse_editing_control_key parses an editing chord name not in
+// push_sdl_key's table: modifiers joined by '+' (ctrl, shift, alt, cmd or
+// super, primary = Ctrl or Command on macOS, word = Ctrl or Option on macOS)
+// before one of left, right, up, down, home, end, backspace or delete, and an
+// optional trailing +repeat. Examples: ctrl+shift+left, word+backspace,
+// primary+end.
+@(private = "package")
+parse_editing_control_key :: proc(name: string) -> (key: sdl.Keycode, mod: sdl.Keymod, repeat_key: bool, ok: bool) {
+	seen_key := false
+	start := 0
+	for i := 0; i <= len(name); i += 1 {
+		if i < len(name) && name[i] != '+' {
+			continue
+		}
+		tok := name[start:i]
+		start = i + 1
+		if len(tok) == 0 {
+			return 0, {}, false, false
+		}
+		if seen_key {
+			if tok == "repeat" && !repeat_key && i == len(name) {
+				repeat_key = true
+				continue
+			}
+			return 0, {}, false, false
+		}
+		switch tok {
+		case "ctrl":           mod |= sdl.KMOD_LCTRL
+		case "shift":          mod |= sdl.KMOD_LSHIFT
+		case "alt", "option":  mod |= sdl.KMOD_LALT
+		case "cmd", "super":   mod |= sdl.KMOD_LGUI
+		case "primary":
+			when ODIN_OS == .Darwin {
+				mod |= sdl.KMOD_LGUI
+			} else {
+				mod |= sdl.KMOD_LCTRL
+			}
+		case "word":
+			when ODIN_OS == .Darwin {
+				mod |= sdl.KMOD_LALT
+			} else {
+				mod |= sdl.KMOD_LCTRL
+			}
+		case "left":      key, seen_key = sdl.K_LEFT, true
+		case "right":     key, seen_key = sdl.K_RIGHT, true
+		case "up":        key, seen_key = sdl.K_UP, true
+		case "down":      key, seen_key = sdl.K_DOWN, true
+		case "home":      key, seen_key = sdl.K_HOME, true
+		case "end":       key, seen_key = sdl.K_END, true
+		case "backspace": key, seen_key = sdl.K_BACKSPACE, true
+		case "delete":    key, seen_key = sdl.K_DELETE, true
+		case:
+			return 0, {}, false, false
+		}
+	}
+	return key, mod, repeat_key, seen_key
+}
+
 push_sdl_key :: proc(window: ^sdl.Window, name: string) -> bool {
 	win_id := sdl.GetWindowID(window)
 	key: sdl.Keycode
@@ -1683,6 +1743,10 @@ push_sdl_key :: proc(window: ^sdl.Window, name: string) -> bool {
 			key = sc_key
 			mod = sc_mod
 			repeat_key = sc_repeat
+		} else if ed_key, ed_mod, ed_repeat, ed_ok := parse_editing_control_key(name); ed_ok {
+			key = ed_key
+			mod = ed_mod
+			repeat_key = ed_repeat
 		} else {
 			return false
 		}
