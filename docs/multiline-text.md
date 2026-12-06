@@ -309,3 +309,9 @@ same actions use the Command modifier instead; this script's
 injected Control chords are its Linux form. A passing run
 ends with all 25 scenarios marked `PASS`.
 
+
+## Selection for formatting commands
+
+A formatting toolbar needs the active field ID, anchor, and caret as soon as the user changes the selection, including when the document bytes stay the same. Anchor and caret refer to grapheme boundaries in committed UTF-8 text. Their order preserves the direction of the selection. A collapsed selection identifies the insertion point for subsequent typing. Losing the editing target clears the selection reported to the app. The IME's cursor inside temporary marked text is separate.
+
+The acceptance case starts with `Sales grew 20%`. Drag backward from the end to the start of `grew`. The app should observe anchor 14 and caret 6 before any edit is committed. Activating a formatting control that preserves text focus should leave those endpoints intact. An unchanged rebuild should produce no additional selection notification. The same contract applies when the user changes the selection with the keyboard.
