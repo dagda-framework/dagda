@@ -3,6 +3,7 @@ package sdlhost
 import "core:encoding/json"
 import "core:math"
 import "core:strings"
+import "core:sync"
 import "core:testing"
 import "dagda:dagda"
 import "dagda:dagda/driver"
@@ -15,6 +16,11 @@ layout_test_pixel_rgb :: proc(surface: ^sdl.Surface, x, y: i32) -> [3]u8 {
 	return {r, g, b}
 }
 
+// Caller must hold sdl_test_mu and have SDL initialized.
+// Teardown order (LIFO defers on every return path):
+//   1. Destroy renderer-owned glyph textures and write mutated Font state back.
+//   2. Destroy the software renderer while its backing surface is still alive.
+//   3. Destroy the surface on failure (caller destroys it when ok == true).
 @(private = "file")
 layout_test_render_surface :: proc(
 	t: ^testing.T,
@@ -25,21 +31,28 @@ layout_test_render_surface :: proc(
 ) -> (surface: ^sdl.Surface, frame: dagda.Frame, tree_json: string, ok: bool) {
 	pw := i32(viewport.width) * pixel_scale
 	ph := i32(viewport.height) * pixel_scale
-	surface = sdl.CreateSurface(pw, ph, .RGBA32)
-	if surface == nil {
+	surf := sdl.CreateSurface(pw, ph, .RGBA32)
+	if surf == nil {
 		return nil, {}, "", false
 	}
-	renderer := sdl.CreateSoftwareRenderer(surface)
+	keep_surface := false
+	defer if !keep_surface {
+		sdl.DestroySurface(surf)
+	}
+
+	renderer := sdl.CreateSoftwareRenderer(surf)
 	if renderer == nil {
-		sdl.DestroySurface(surface)
 		return nil, {}, "", false
 	}
 	defer sdl.DestroyRenderer(renderer)
 
 	resolved, r_ok := dagda.resolve_canvas(canvas, viewport)
 	if !r_ok {
-		sdl.DestroySurface(surface)
 		return nil, {}, "", false
+	}
+	keep_frame := false
+	defer if !keep_frame {
+		dagda.frame_destroy(&resolved)
 	}
 
 	h := Host{
@@ -48,8 +61,11 @@ layout_test_render_surface :: proc(
 		frame    = resolved,
 		font     = font^,
 	}
+	defer {
+		font_destroy_textures(&h.font)
+		font^ = h.font
+	}
 	host_draw(&h)
-	// Do not destroy h.font because it is owned by the caller.
 	_ = sdl.RenderPresent(renderer)
 
 	// Verify host_tree JSON at this scale matches resolved bounds and pixels.
@@ -59,18 +75,19 @@ layout_test_render_surface :: proc(
 
 	info, info_ok := host_view_info(&h)
 	if !info_ok {
-		dagda.frame_destroy(&resolved)
-		sdl.DestroySurface(surface)
 		return nil, {}, "", false
 	}
 	b: strings.Builder
 	strings.builder_init(&b)
 	driver.write_tree(&b, h.frame, info)
-	return surface, resolved, strings.to_string(b), true
+	keep_surface = true
+	keep_frame = true
+	return surf, resolved, strings.to_string(b), true
 }
 
 @(test)
 test_sdlhost_layout_measured_text :: proc(t: ^testing.T) {
+	sync.mutex_guard(&sdl_test_mu)
 	font: Font
 	if !font_init(&font) {
 		return
@@ -102,6 +119,12 @@ test_sdlhost_layout_measured_text :: proc(t: ^testing.T) {
 
 @(test)
 test_sdlhost_layout_two_scale_resolve_and_pixels :: proc(t: ^testing.T) {
+	sync.mutex_guard(&sdl_test_mu)
+	if !testing.expect(t, sdl.Init({.VIDEO}), "SDL_Init(VIDEO)") {
+		return
+	}
+	defer sdl.Quit()
+
 	font: Font
 	if !font_init(&font) {
 		return

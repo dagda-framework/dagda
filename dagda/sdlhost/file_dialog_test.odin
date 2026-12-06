@@ -118,6 +118,7 @@ fd_test_call :: proc(t: ^testing.T, h: ^Host, line: string) -> (reply: string, a
 
 @(test)
 test_file_dialog_guards_cancel_error_multiselect_and_teardown :: proc(t: ^testing.T) {
+	sync.mutex_guard(&sdl_test_mu)
 	a: FD_App
 	a.open_allow_many = true
 	defer fd_app_destroy(&a)
@@ -352,6 +353,7 @@ test_file_dialog_host_run_and_driver :: proc(t: ^testing.T) {
 
 @(test)
 test_file_dialog_async_cb_partial_alloc_chaining_and_late_shutdown :: proc(t: ^testing.T) {
+	sync.mutex_guard(&sdl_test_mu)
 	// 1. Native-like async completion via file_dialog_sdl_cb:
 	//    - saves box.allocator by value before host_complete_file_dialog frees box
 	//    - returning false from callback produces needs_rebuild == false
@@ -596,6 +598,7 @@ test_file_dialog_driver_paths_allocator_failures :: proc(t: ^testing.T) {
 
 @(test)
 test_file_dialog_desktop_policy_and_late_completion :: proc(t: ^testing.T) {
+	sync.mutex_guard(&sdl_test_mu)
 	a: FD_App
 	a.open_allow_many = true
 	defer fd_app_destroy(&a)
