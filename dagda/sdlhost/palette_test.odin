@@ -215,3 +215,93 @@ test_palette_live_change_and_layering :: proc(t: ^testing.T) {
 	testing.expect_value(t, palette_pixel(ren, 380, 180), [4]u8{26, 31, 42, 255})
 	testing.expect_value(t, palette_pixel(ren, 60, 30), [4]u8{52, 108, 194, 255})
 }
+
+// One colour path (#151 with #170): explicit App.palette, then the system
+// appearance, then the legacy colours. A live system theme change moves
+// what the app's palette leaves unset and nothing it sets.
+@(test)
+test_palette_over_system_appearance_live :: proc(t: ^testing.T) {
+	sync.mutex_guard(&sdl_test_mu)
+	if !sdl.Init({.VIDEO}) {
+		testing.expect(t, false, "SDL_Init failed")
+		return
+	}
+	defer sdl.Quit()
+	win := sdl.CreateWindow("palette-appearance", 400, 200, {.HIDDEN})
+	if win == nil {
+		testing.expect(t, false, "CreateWindow failed")
+		return
+	}
+	defer sdl.DestroyWindow(win)
+	ren := sdl.CreateRenderer(win, nil)
+	if ren == nil {
+		testing.expect(t, false, "CreateRenderer failed")
+		return
+	}
+	defer sdl.DestroyRenderer(ren)
+
+	app: Palette_App
+	h: Host
+	h.window = win
+	h.renderer = ren
+	h.viewport = {400, 200}
+	h.menu.highlighted = -1
+	h.appearance = {initialized = true, headless = true, current = dagda.appearance_default()}
+	h.app = App{user_data = &app, canvas = palette_canvas}
+	if !font_init(&h.font) {
+		testing.expect(t, false, "font_init failed")
+		return
+	}
+	defer {
+		text_edit_destroy(&h.text_edit)
+		dagda.frame_destroy(&h.frame)
+		dagda.frame_destroy(&h.driver_frame)
+		delete(h.label_styles)
+		delete(h.button_styles)
+		font_destroy(&h.font)
+	}
+	testing.expect(t, host_rebuild_frame(&h))
+	draw :: proc(h: ^Host) {
+		host_draw(h)
+		_ = sdl.RenderPresent(h.renderer)
+	}
+	scheme :: proc(t: ^testing.T, h: ^Host, line: string) {
+		_, ok := appearance_apply_control_line(h, line)
+		testing.expect(t, ok, line)
+	}
+	SHEET :: [2]i32{380, 180}
+	sheet :: proc(ren: ^sdl.Renderer) -> [4]u8 { return palette_pixel(ren, SHEET.x, SHEET.y) }
+
+	// No app palette: the sheet follows the system scheme live.
+	scheme(t, &h, "scheme=dark")
+	draw(&h)
+	testing.expect_value(t, sheet(ren), [4]u8{26, 31, 42, 255})
+	scheme(t, &h, "scheme=light")
+	draw(&h)
+	testing.expect_value(t, sheet(ren), [4]u8{246, 248, 251, 255})
+	scheme(t, &h, "scheme=dark")
+	draw(&h)
+	testing.expect_value(t, sheet(ren), [4]u8{26, 31, 42, 255})
+
+	// An app palette that sets the sheet wins in either system scheme; the
+	// letterbox it leaves unset still follows the system.
+	pal := dagda.Palette{sheet = dagda.Color{240, 241, 243, 255}}
+	h.app.palette = &pal
+	scheme(t, &h, "scheme=dark")
+	draw(&h)
+	testing.expect_value(t, sheet(ren), [4]u8{240, 241, 243, 255})
+	testing.expect_value(t, host_palette(&h).letterbox, Maybe(dagda.Color)(dagda.Color{14, 16, 22, 255}))
+	scheme(t, &h, "scheme=light")
+	draw(&h)
+	testing.expect_value(t, sheet(ren), [4]u8{240, 241, 243, 255})
+	testing.expect_value(t, host_palette(&h).letterbox, Maybe(dagda.Color)(dagda.Color{228, 232, 238, 255}))
+
+	// The app switches its own theme live, then drops its palette: the
+	// system scheme (still light) takes the sheet back.
+	pal.sheet = dagda.Color{20, 21, 22, 255}
+	draw(&h)
+	testing.expect_value(t, sheet(ren), [4]u8{20, 21, 22, 255})
+	h.app.palette = nil
+	draw(&h)
+	testing.expect_value(t, sheet(ren), [4]u8{246, 248, 251, 255})
+}

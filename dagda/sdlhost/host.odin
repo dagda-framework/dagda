@@ -213,7 +213,11 @@ App :: struct {
 	view:       View_Proc,
 	canvas:     Canvas_Proc,
 	handle:     dagda.Action_Handler,
-	on_pointer: Pointer_Handler,
+	on_pointer:    Pointer_Handler,
+	// Optional callback invoked on the host thread when the desktop's system
+	// appearance (color scheme, accent, text scale, contrast, or reduced motion)
+	// changes. The host rebuilds the frame once after calling it.
+	on_appearance: Appearance_Change_Handler,
 	// Optional advertised-edit source for the --socket endpoint.
 	// When its handler is set, edits / preview / commit requests
 	// dispatch through it; when omitted, the endpoint keeps its
@@ -841,6 +845,7 @@ Host :: struct {
 	pointer:       Pointer_State,
 	drop:          Drop_State,
 	file_dialog:   File_Dialog_State,
+	appearance:    Appearance_State,
 	focus:         Focus_State,
 	text_edit:                 Text_Edit_State,
 	text_edit_had_text:        bool,
@@ -1257,7 +1262,23 @@ LEGACY_PALETTE :: dagda.Palette{
 // explicit App.palette, then the system appearance, then LEGACY_PALETTE.
 @(private = "package")
 host_base_palette :: proc(h: ^Host) -> dagda.Palette {
-	return LEGACY_PALETTE
+	base := LEGACY_PALETTE
+	if h == nil {
+		return base
+	}
+	// appearance_palette is LEGACY_PALETTE's colours when the scheme is dark
+	// or unknown, so dark and headless captures stay byte-identical.
+	ap := appearance_palette(h)
+	col :: proc(c: sdl.Color) -> Maybe(dagda.Color) {
+		return dagda.Color{c.r, c.g, c.b, c.a}
+	}
+	base.letterbox = col(ap.letterbox)
+	base.sheet = col(ap.canvas_bg)
+	base.background = col(ap.window_bg)
+	base.label_fill = col(ap.label_bg)
+	base.label_border = col(ap.label_border)
+	base.label_text = col(ap.label_text)
+	return base
 }
 
 // palette_over lays every colour top sets over base.
@@ -2217,6 +2238,25 @@ poll_control_stdin :: proc(
 				_ = os.flush(os.stdout)
 			} else {
 				fmt.println("CONTROL_ERR invalid resize")
+				_ = os.flush(os.stdout)
+			}
+		} else if strings.has_prefix(line, "appearance ") {
+			changed, ok_ap := appearance_apply_control_line(h, line[len("appearance "):])
+			if !ok_ap {
+				fmt.println("CONTROL_ERR invalid appearance")
+				_ = os.flush(os.stdout)
+			} else {
+				if changed {
+					if !host_rebuild_frame(h) {
+						fmt.println("CONTROL_ERR appearance rebuild failed")
+						_ = os.flush(os.stdout)
+						exit_code^ = 1
+						running^ = false
+						break
+					}
+					h.needs_redraw = true
+				}
+				fmt.println("CONTROL_OK appearance")
 				_ = os.flush(os.stdout)
 			}
 		} else if strings.has_prefix(line, "screenshot ") {
@@ -3331,10 +3371,7 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 	prev_callback_host := callback_host
 	callback_host = &h
 	defer callback_host = prev_callback_host
-	if !font_init(&h.font) {
-		return 1
-	}
-	defer font_destroy(&h.font)
+	headless := run_is_headless(opts)
 
 	when ODIN_OS == .Windows {
 		if app.text_edit.enabled {
@@ -3359,7 +3396,6 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 	// A headless run picks dummy video and the software renderer unless
 	// the caller chose; both guards give the caller's hints back on every
 	// exit, and a guard that cannot snapshot fails the startup.
-	headless := run_is_headless(opts)
 	video_hint, render_hint: Hint_Guard
 	defer hint_guard_restore(&render_hint)
 	defer hint_guard_restore(&video_hint)
@@ -3379,6 +3415,12 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 		return 1
 	}
 	defer sdl.Quit()
+
+	deterministic := headless || appearance_is_headless_driver(string(sdl.GetCurrentVideoDriver()))
+	if !font_init_ex(&h.font, appearance_use_system_fonts(deterministic)) {
+		return 1
+	}
+	defer font_destroy(&h.font)
 	if tracing {
 		tracer_watch(&tracer)
 	}
@@ -3455,6 +3497,7 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 	dev := dev_session_begin(h.window, app, headless)
 	defer dev_session_end(&dev, h.window, app)
 
+	appearance_init(&h, deterministic)
 	if !host_rebuild_frame(&h) {
 		return 1
 	}
@@ -3473,6 +3516,9 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 		return 1
 	}
 	if scroll_register_ops(&srv, &h) != .None {
+		return 1
+	}
+	if appearance_register_ops(&srv, &h) != .None {
 		return 1
 	}
 	script.srv = &srv
@@ -3682,8 +3728,27 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 						ev = next
 						continue
 					}
+				case .SYSTEM_THEME_CHANGED:
+					if appearance_refresh(&h) {
+						if !host_rebuild_frame(&h) {
+							exit_code = 1
+							running = false
+						} else {
+							h.needs_redraw = true
+						}
+					}
 				case .WINDOW_FOCUS_GAINED:
 					// Observed by a11y_sync on the host loop to track real window focus.
+					// Also refresh system appearance in case accessibility/motion settings
+					// changed while unfocused.
+					if appearance_refresh(&h) {
+						if !host_rebuild_frame(&h) {
+							exit_code = 1
+							running = false
+						} else {
+							h.needs_redraw = true
+						}
+					}
 				case .KEY_DOWN, .KEY_UP, .WINDOW_FOCUS_LOST:
 					needs_rebuild, has_pending_edit, pending_edit := host_dispatch_key_event(&h, &ev)
 					if needs_rebuild {
@@ -3726,6 +3791,14 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 			}
 		}
 		if running && host_poll_file_dialog(&h) {
+			if !host_rebuild_frame(&h) {
+				exit_code = 1
+				running = false
+			} else {
+				h.needs_redraw = true
+			}
+		}
+		if running && appearance_poll_periodic(&h, sdl.GetTicks(), string(sdl.GetCurrentVideoDriver())) {
 			if !host_rebuild_frame(&h) {
 				exit_code = 1
 				running = false
