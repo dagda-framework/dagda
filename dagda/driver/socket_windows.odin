@@ -280,38 +280,39 @@ current_user_sid_string :: proc() -> (sid_str: string, ok: bool) {
 
 // write_private_token_file creates a brand-new file at path with an explicit,
 // protected, owner-only DACL ("D:P(A;;FA;;;<current-user-sid>)") applied
-// atomically at creation time via SECURITY_ATTRIBUTES and CREATE_NEW.
+// atomically at creation time via SECURITY_ATTRIBUTES and CREATE_NEW, and
+// returns its volume/file-index identity so server_stop removes only this file.
 // Fails closed on any ACL, allocation, existing-file, or I/O error.
-write_private_token_file :: proc(path: string, token: string) -> bool {
+write_private_token_file :: proc(path: string, token: string) -> (id: Endpoint_Identity, ok: bool) {
 	if len(path) == 0 || len(token) == 0 {
-		return false
+		return {}, false
 	}
 	sid_str, ok_sid := current_user_sid_string()
 	if !ok_sid {
-		return false
+		return {}, false
 	}
 	defer delete(sid_str)
 
 	sddl, serr := strings.concatenate({"D:P(A;;FA;;;", sid_str, ")"})
 	if serr != nil || len(sddl) == 0 {
 		if len(sddl) > 0 { delete(sddl) }
-		return false
+		return {}, false
 	}
 	defer delete(sddl)
 
 	sddl_w := win.utf8_to_wstring(sddl)
 	if sddl_w == nil {
-		return false
+		return {}, false
 	}
 	sd: win.PSECURITY_DESCRIPTOR
 	if !ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl_w, SDDL_REVISION_1, &sd, nil) || sd == nil {
-		return false
+		return {}, false
 	}
 	defer win.LocalFree(sd)
 
 	wpath := win.utf8_to_wstring(path)
 	if wpath == nil {
-		return false
+		return {}, false
 	}
 	sa := win.SECURITY_ATTRIBUTES{
 		nLength              = size_of(win.SECURITY_ATTRIBUTES),
@@ -328,7 +329,7 @@ write_private_token_file :: proc(path: string, token: string) -> bool {
 		nil,
 	)
 	if h == win.INVALID_HANDLE_VALUE {
-		return false
+		return {}, false
 	}
 
 	data, derr := make([]u8, len(token) + 1)
@@ -336,7 +337,7 @@ write_private_token_file :: proc(path: string, token: string) -> bool {
 		if len(data) > 0 { delete(data) }
 		_ = win.CloseHandle(h)
 		_ = win.DeleteFileW(wpath)
-		return false
+		return {}, false
 	}
 	defer {
 		for i in 0 ..< len(data) { data[i] = 0 }
@@ -346,23 +347,55 @@ write_private_token_file :: proc(path: string, token: string) -> bool {
 	data[len(token)] = '\n'
 
 	written: win.DWORD
-	ok := win.WriteFile(h, raw_data(data), win.DWORD(len(data)), &written, nil) && int(written) == len(data)
+	wrote_ok := win.WriteFile(h, raw_data(data), win.DWORD(len(data)), &written, nil) && int(written) == len(data)
+	info: win.BY_HANDLE_FILE_INFORMATION
+	info_ok := wrote_ok && bool(win.GetFileInformationByHandle(h, &info))
 	_ = win.CloseHandle(h)
-	if !ok {
+	if !info_ok {
 		_ = win.DeleteFileW(wpath)
-		return false
+		return {}, false
 	}
-	return true
+	return {
+		volume = u64(info.dwVolumeSerialNumber),
+		index  = (u64(info.nFileIndexHigh) << 32) | u64(info.nFileIndexLow),
+		valid  = true,
+	}, true
 }
 
-remove_private_token_file :: proc(path: string) {
-	if len(path) == 0 {
+// remove_private_token_file removes path only if it still refers to the exact
+// volume/file-index identity created by this server launch.
+remove_private_token_file :: proc(path: string, id: Endpoint_Identity) {
+	if len(path) == 0 || !id.valid {
 		return
 	}
 	wpath := win.utf8_to_wstring(path)
-	if wpath != nil {
-		_ = win.DeleteFileW(wpath)
+	if wpath == nil {
+		return
 	}
+	h := win.CreateFileW(
+		wpath,
+		0,
+		win.FILE_SHARE_READ | win.FILE_SHARE_WRITE | win.FILE_SHARE_DELETE,
+		nil,
+		win.OPEN_EXISTING,
+		win.FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT,
+		nil,
+	)
+	if h == win.INVALID_HANDLE_VALUE {
+		return
+	}
+	info: win.BY_HANDLE_FILE_INFORMATION
+	ok_info := bool(win.GetFileInformationByHandle(h, &info))
+	_ = win.CloseHandle(h)
+	if !ok_info {
+		return
+	}
+	cur_vol := u64(info.dwVolumeSerialNumber)
+	cur_idx := (u64(info.nFileIndexHigh) << 32) | u64(info.nFileIndexLow)
+	if cur_vol != id.volume || cur_idx != id.index {
+		return
+	}
+	_ = win.DeleteFileW(wpath)
 }
 
 // token_file_is_owner_only verifies on Windows that path is owned by the

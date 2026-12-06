@@ -364,3 +364,40 @@ test_permissions_auth_scopes_preview_roles_and_host_ops :: proc(t: ^testing.T) {
 	server_stop(&srv)
 	testing.expect(t, !os.exists(tok_path))
 }
+
+@(test)
+test_permissions_token_file_replacement_preserved :: proc(t: ^testing.T) {
+	dir := fmt.aprintf("/tmp/dagda-perm-own-%d", os.get_pid())
+	defer delete(dir)
+	_ = os.make_directory(dir)
+	defer os.remove_all(dir)
+	sock_path := fmt.aprintf("%s/app.sock", dir)
+	defer delete(sock_path)
+	tok_path := fmt.aprintf("%s/launch.token", dir)
+	defer delete(tok_path)
+
+	srv: Server
+	policy := Policy{enabled = true, token_file = tok_path, token_file_scopes = {.Inspect}}
+	testing.expect(t, server_start_with_policy(&srv, sock_path, policy))
+	testing.expect(t, os.exists(tok_path))
+
+	// Replace tok_path with a sibling file while server is running.
+	testing.expect(t, os.remove(tok_path) == nil)
+	testing.expect(t, os.write_entire_file(tok_path, transmute([]u8)string("sibling-token\n")) == nil)
+
+	// Stopping the original server must NOT delete the replaced sibling file.
+	server_stop(&srv)
+	testing.expect(t, os.exists(tok_path))
+	got, gerr := os.read_entire_file_from_path(tok_path, context.allocator)
+	testing.expect(t, gerr == nil)
+	defer delete(got)
+	testing.expect_value(t, string(got), "sibling-token\n")
+
+	// After removing the sibling file, a normal rerun creates and cleans up its own token file.
+	testing.expect(t, os.remove(tok_path) == nil)
+	srv2: Server
+	testing.expect(t, server_start_with_policy(&srv2, sock_path, policy))
+	testing.expect(t, os.exists(tok_path) && token_file_is_owner_only(tok_path))
+	server_stop(&srv2)
+	testing.expect(t, !os.exists(tok_path))
+}

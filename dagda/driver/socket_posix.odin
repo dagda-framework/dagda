@@ -180,16 +180,16 @@ restrict_socket_owner_only :: proc(path: string) {
 }
 
 // write_private_token_file creates a brand-new owner-only (0600) file at path
-// without following symlinks and writes token + "\n". Fails if path already
-// exists, is a symlink, or allocation fails.
-write_private_token_file :: proc(path: string, token: string) -> bool {
+// without following symlinks, writes token + "\n", and returns its inode
+// identity so server_stop only removes the exact file this launch created.
+write_private_token_file :: proc(path: string, token: string) -> (id: Endpoint_Identity, ok: bool) {
 	if len(path) == 0 || len(token) == 0 {
-		return false
+		return {}, false
 	}
 	cpath_buf, cerr := make([]u8, len(path) + 1)
 	if cerr != nil || len(cpath_buf) != len(path) + 1 {
 		if len(cpath_buf) > 0 { delete(cpath_buf) }
-		return false
+		return {}, false
 	}
 	defer delete(cpath_buf)
 	copy(cpath_buf, path)
@@ -197,16 +197,19 @@ write_private_token_file :: proc(path: string, token: string) -> bool {
 
 	fd := posix.open(cpath, {.CREAT, .EXCL, .WRONLY, .NOFOLLOW}, {.IRUSR, .IWUSR})
 	if fd < 0 {
-		return false
+		return {}, false
 	}
 	data, derr := make([]u8, len(token) + 1)
 	if derr != nil || len(data) != len(token) + 1 {
 		if len(data) > 0 { delete(data) }
 		posix.close(fd)
 		_ = posix.unlink(cpath)
-		return false
+		return {}, false
 	}
-	defer delete(data)
+	defer {
+		for i in 0 ..< len(data) { data[i] = 0 }
+		delete(data)
+	}
 	copy(data, token)
 	data[len(token)] = '\n'
 
@@ -217,19 +220,27 @@ write_private_token_file :: proc(path: string, token: string) -> bool {
 		if n <= 0 {
 			posix.close(fd)
 			_ = posix.unlink(cpath)
-			return false
+			return {}, false
 		}
 		written += int(n)
 	}
+	st: posix.stat_t
+	if posix.fstat(fd, &st) != .OK {
+		posix.close(fd)
+		_ = posix.unlink(cpath)
+		return {}, false
+	}
 	if posix.close(fd) != .OK {
 		_ = posix.unlink(cpath)
-		return false
+		return {}, false
 	}
-	return true
+	return {dev = st.st_dev, ino = st.st_ino, valid = true}, true
 }
 
-remove_private_token_file :: proc(path: string) {
-	if len(path) == 0 {
+// remove_private_token_file removes path only if it still refers to the exact
+// file identity created by this server launch.
+remove_private_token_file :: proc(path: string, id: Endpoint_Identity) {
+	if len(path) == 0 || !id.valid {
 		return
 	}
 	cpath_buf, cerr := make([]u8, len(path) + 1)
@@ -239,7 +250,15 @@ remove_private_token_file :: proc(path: string) {
 	}
 	defer delete(cpath_buf)
 	copy(cpath_buf, path)
-	_ = posix.unlink(cstring(raw_data(cpath_buf)))
+	cpath := cstring(raw_data(cpath_buf))
+	st: posix.stat_t
+	if posix.lstat(cpath, &st) != .OK {
+		return
+	}
+	if st.st_dev != id.dev || st.st_ino != id.ino {
+		return
+	}
+	_ = posix.unlink(cpath)
 }
 
 token_file_is_owner_only :: proc(path: string) -> bool {

@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
-"""End-to-end process fixture for GH #175: authenticated driver & scoped permissions."""
+"""Cross-platform E2E fixture for GH #175: authenticated driver & scoped permissions.
+
+Uses compiled Odin clients (dagda-client + hold_client) rather than Python
+socket.AF_UNIX so the exact same suite runs on Linux, macOS, and Windows.
+"""
 
 import json
 import os
 import pathlib
-import socket
 import stat
 import subprocess
 import tempfile
@@ -14,30 +17,10 @@ ROOT = pathlib.Path(__file__).resolve().parents[3]
 ODIN = os.environ.get("ODIN") or str(ROOT / "scripts" / ("odin.ps1" if os.name == "nt" else "odin.sh"))
 EXAMPLE = ROOT / "examples" / "driver-permissions"
 CLIENT = ROOT / "examples" / "dagda-client"
+HOLDER = ROOT / "examples" / "driver-permissions" / "tests" / "hold_client"
 
 
-class DriverClient:
-    def __init__(self, sock_path: str) -> None:
-        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        self.sock.settimeout(5.0)
-        self.sock.connect(sock_path)
-        self.buf = b""
-
-    def call(self, req: dict) -> dict:
-        self.sock.sendall((json.dumps(req) + "\n").encode("utf-8"))
-        while b"\n" not in self.buf:
-            chunk = self.sock.recv(4096)
-            if not chunk:
-                raise EOFError("driver socket closed")
-            self.buf += chunk
-        line, self.buf = self.buf.split(b"\n", 1)
-        return json.loads(line.decode("utf-8"))
-
-    def close(self) -> None:
-        self.sock.close()
-
-
-def wait_ready(sock_path: str, token_path: str, proc: subprocess.Popen, timeout: float = 10.0) -> str:
+def wait_ready(sock_path: str, token_path: str, proc: subprocess.Popen, timeout: float = 10.0) -> None:
     deadline = time.time() + timeout
     while time.time() < deadline:
         if proc.poll() is not None:
@@ -45,9 +28,23 @@ def wait_ready(sock_path: str, token_path: str, proc: subprocess.Popen, timeout:
         if os.path.exists(sock_path) and os.path.exists(token_path):
             tok = pathlib.Path(token_path).read_text(encoding="utf-8").strip()
             if len(tok) == 64:
-                return tok
+                return
         time.sleep(0.05)
     raise TimeoutError("driver socket or token file never came up")
+
+
+def run_cli(client_bin: str, args: list[str], env: dict | None = None) -> tuple[int, dict]:
+    res = subprocess.run(
+        [client_bin] + args,
+        capture_output=True,
+        text=True,
+        env=env,
+        check=False,
+    )
+    out = res.stdout.strip()
+    if not out:
+        raise AssertionError(f"empty stdout from dagda-client {args}: rc={res.returncode} stderr={res.stderr!r}")
+    return res.returncode, json.loads(out)
 
 
 def text_by_role(resp: dict, role: str) -> str:
@@ -57,16 +54,52 @@ def text_by_role(resp: dict, role: str) -> str:
     raise AssertionError(f"role {role!r} not found in {resp}")
 
 
+def start_holder(holder_bin: str, token_path: str, sock_path: str) -> subprocess.Popen:
+    p = subprocess.Popen(
+        [holder_bin, "--token-file", token_path, sock_path],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    assert p.stdout is not None
+    line = p.stdout.readline().strip()
+    if line != "AUTHENTICATED":
+        err = p.stderr.read() if p.stderr else ""
+        p.kill()
+        raise AssertionError(f"holder failed to authenticate: stdout={line!r} stderr={err!r}")
+    return p
+
+
+def stop_holder(p: subprocess.Popen) -> None:
+    if p.stdin:
+        p.stdin.close()
+    try:
+        p.wait(timeout=3)
+    except subprocess.TimeoutExpired:
+        p.kill()
+        p.wait(timeout=3)
+
+
 def main() -> None:
     with tempfile.TemporaryDirectory(prefix="dagda-perm-e2e-") as tmp:
         ext = ".exe" if os.name == "nt" else ""
         binary = os.path.join(tmp, f"driver-permissions{ext}")
         client_bin = os.path.join(tmp, f"dagda-client{ext}")
+        holder_bin = os.path.join(tmp, f"hold-client{ext}")
         subprocess.check_call([ODIN, "build", str(EXAMPLE), f"-collection:dagda={ROOT}", f"-out:{binary}"])
         subprocess.check_call([ODIN, "build", str(CLIENT), f"-collection:dagda={ROOT}", f"-out:{client_bin}"])
+        subprocess.check_call([ODIN, "build", str(HOLDER), f"-collection:dagda={ROOT}", f"-out:{holder_bin}"])
 
         sock_path = os.path.join(tmp, "driver.sock")
         token_path = os.path.join(tmp, "launch.token")
+        wrong_tok_path = os.path.join(tmp, "wrong.token")
+        preview_tok_path = os.path.join(tmp, "preview.token")
+        edit_tok_path = os.path.join(tmp, "edit.token")
+        pathlib.Path(wrong_tok_path).write_text("wrong-token\n", encoding="utf-8")
+        pathlib.Path(preview_tok_path).write_text("preview-only-secret-token\n", encoding="utf-8")
+        pathlib.Path(edit_tok_path).write_text("edit-scoped-secret-token\n", encoding="utf-8")
+
         env = os.environ.copy()
         env.setdefault("SDL_VIDEODRIVER", "dummy")
         env.setdefault("SDL_AUDIODRIVER", "dummy")
@@ -80,107 +113,75 @@ def main() -> None:
             text=True,
             env=env,
         )
+        holders: list[subprocess.Popen] = []
         try:
-            launch_token = wait_ready(sock_path, token_path, proc)
+            wait_ready(sock_path, token_path, proc)
             if os.name != "nt":
                 mode = stat.S_IMODE(os.lstat(token_path).st_mode)
                 assert mode == 0o600, f"expected 0600 token file, got {oct(mode)}"
 
-            # 1. Unauthenticated client is rejected with Unauthorized.
-            unauth = DriverClient(sock_path)
-            resp = unauth.call({"op": "inspect"})
-            assert resp == {"ok": False, "error": "Unauthorized"}, resp
-            resp = unauth.call({"op": "auth", "token": "wrong-token"})
-            assert resp == {"ok": False, "error": "Unauthorized"}, resp
-            unauth.close()
+            # 1. Unauthenticated client and wrong-token client are rejected with Unauthorized.
+            rc, resp = run_cli(client_bin, [sock_path, "inspect"])
+            assert rc != 0 and resp == {"ok": False, "error": "Unauthorized"}, (rc, resp)
+            rc, resp = run_cli(client_bin, ["--token-file", wrong_tok_path, sock_path, "inspect"])
+            assert rc != 0 and resp == {"ok": False, "error": "Unauthorized"}, (rc, resp)
 
-            # 2. Per-launch inspect-only client authenticates, sees Agents connected: 1,
-            #    and is refused preview, commit, invoke, capture, trace, and dialog-open.
-            inspector = DriverClient(sock_path)
-            resp = inspector.call({"op": "auth", "token": launch_token})
-            assert resp.get("ok") and resp.get("scopes") == ["inspect"], resp
-
-            insp = inspector.call({"op": "inspect"})
-            assert insp.get("ok"), insp
+            # 2. Per-launch generated token allows inspect and tree via --token-file and DAGDA_TOKEN_FILE,
+            #    and refuses preview, commit, invoke, and capture with Permission_Denied.
+            rc, insp = run_cli(client_bin, ["--token-file", token_path, sock_path, "inspect"])
+            assert rc == 0 and insp.get("ok"), (rc, insp)
             assert text_by_role(insp, "doc.title") == "Initial Title"
             assert text_by_role(insp, "agent.status") == "Agents connected: 1"
 
-            # Registered view op "tree" is permitted under inspect scope, while "capture" is denied.
-            tree = inspector.call({"op": "tree"})
-            assert tree.get("ok") and "elements" in tree, tree
+            env_tok = os.environ.copy()
+            env_tok["DAGDA_TOKEN_FILE"] = token_path
+            rc, tree = run_cli(client_bin, [sock_path, "tree"], env=env_tok)
+            assert rc == 0 and tree.get("ok") and "elements" in tree, (rc, tree)
 
-            for denied in (
-                {"op": "preview", "id": 10, "edit": "set_title", "base_revision": 1, "argument": {"kind": "text", "text": "No"}},
-                {"op": "commit", "id": 10, "edit": "set_title", "base_revision": 1, "argument": {"kind": "text", "text": "No"}},
-                {"op": "invoke", "id": 30, "action": "activate"},
-                {"op": "capture"},
-                {"op": "trace"},
-                {"op": "dialog-open"},
+            for denied_args in (
+                [sock_path, "preview", "10", "set_title", "1", "text", "No"],
+                [sock_path, "commit", "10", "set_title", "1", "text", "No"],
+                [sock_path, "invoke", "30", "activate"],
+                [sock_path, "capture"],
             ):
-                r = inspector.call(denied)
-                assert r == {"ok": False, "error": "Permission_Denied"}, (denied, r)
+                rc, resp = run_cli(client_bin, denied_args, env=env_tok)
+                assert rc != 0 and resp == {"ok": False, "error": "Permission_Denied"}, (denied_args, rc, resp)
 
             # 3. Read-only preview client can preview without commit permission.
-            previewer = DriverClient(sock_path)
-            resp = previewer.call({"op": "auth", "token": "preview-only-secret-token"})
-            assert resp.get("ok") and set(resp.get("scopes", [])) == {"inspect", "preview"}, resp
-            r = previewer.call({"op": "preview", "id": 10, "edit": "set_title", "base_revision": 1, "argument": {"kind": "text", "text": "Draft"}})
-            assert r.get("ok"), r
-            r = previewer.call({"op": "commit", "id": 10, "edit": "set_title", "base_revision": 1, "argument": {"kind": "text", "text": "Draft"}})
-            assert r == {"ok": False, "error": "Permission_Denied"}, r
-            previewer.close()
+            rc, resp = run_cli(client_bin, ["--token-file", preview_tok_path, sock_path, "preview", "10", "set_title", "1", "text", "Draft"])
+            assert rc == 0 and resp.get("ok"), (rc, resp)
+            rc, resp = run_cli(client_bin, ["--token-file", preview_tok_path, sock_path, "commit", "10", "set_title", "1", "text", "Draft"])
+            assert rc != 0 and resp == {"ok": False, "error": "Permission_Denied"}, (rc, resp)
 
-            # 4. Edit-scoped client can commit edits and inspect updates.
-            editor = DriverClient(sock_path)
-            resp = editor.call({"op": "auth", "token": "edit-scoped-secret-token"})
-            assert resp.get("ok") and set(resp.get("scopes", [])) == {"inspect", "edit"}, resp
+            # 4. Edit-scoped client can commit edits; inspect reflects updated title.
+            rc, resp = run_cli(client_bin, ["--token-file", edit_tok_path, sock_path, "commit", "10", "set_title", "1", "text", "Authorized Edit"])
+            assert rc == 0 and resp.get("ok"), (rc, resp)
+            rc, insp = run_cli(client_bin, ["--token-file", token_path, sock_path, "inspect"])
+            assert rc == 0 and text_by_role(insp, "doc.title") == "Authorized Edit", (rc, insp)
 
-            insp = inspector.call({"op": "inspect"})
-            assert text_by_role(insp, "agent.status") == "Agents connected: 2"
+            # 5. Persistent authenticated connections update App.on_driver_clients count (1 -> 2 -> 1).
+            h1 = start_holder(holder_bin, token_path, sock_path)
+            holders.append(h1)
+            rc, insp = run_cli(client_bin, ["--token-file", token_path, sock_path, "inspect"])
+            # h1 + this transient dagda-client connection = 2 authenticated clients.
+            assert rc == 0 and text_by_role(insp, "agent.status") == "Agents connected: 2", (rc, insp)
 
-            r = editor.call({"op": "commit", "id": 10, "edit": "set_title", "base_revision": 1, "argument": {"kind": "text", "text": "Authorized Edit"}})
-            assert r.get("ok"), r
-
-            insp = inspector.call({"op": "inspect"})
-            assert text_by_role(insp, "doc.title") == "Authorized Edit"
-
-            editor.close()
-            # Give host loop a tick to observe disconnect and update agent count back to 1.
+            stop_holder(h1)
+            holders.clear()
             deadline = time.time() + 2.0
+            last = ""
             while time.time() < deadline:
-                insp = inspector.call({"op": "inspect"})
-                if text_by_role(insp, "agent.status") == "Agents connected: 1":
+                rc, insp = run_cli(client_bin, ["--token-file", token_path, sock_path, "inspect"])
+                last = text_by_role(insp, "agent.status")
+                if last == "Agents connected: 1":
                     break
                 time.sleep(0.03)
-            assert text_by_role(insp, "agent.status") == "Agents connected: 1"
-            inspector.close()
-
-            # 5. Compiled dagda-client authenticates via --token-file and DAGDA_TOKEN_FILE
-            #    on the same connection: permitted inspect succeeds, refused invoke fails with Permission_Denied.
-            cli_ok = subprocess.run(
-                [client_bin, "--token-file", token_path, sock_path, "inspect"],
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-            assert cli_ok.returncode == 0, (cli_ok.returncode, cli_ok.stdout, cli_ok.stderr)
-            cli_insp = json.loads(cli_ok.stdout.strip())
-            assert cli_insp.get("ok") and text_by_role(cli_insp, "doc.title") == "Authorized Edit", cli_insp
-
-            cli_env = os.environ.copy()
-            cli_env["DAGDA_TOKEN_FILE"] = token_path
-            cli_deny = subprocess.run(
-                [client_bin, sock_path, "invoke", "30", "activate"],
-                capture_output=True,
-                text=True,
-                env=cli_env,
-                check=False,
-            )
-            assert cli_deny.returncode != 0, (cli_deny.returncode, cli_deny.stdout, cli_deny.stderr)
-            assert json.loads(cli_deny.stdout.strip()) == {"ok": False, "error": "Permission_Denied"}, cli_deny.stdout
+            assert last == "Agents connected: 1", last
 
             print(f"ALL DRIVER-PERMISSIONS SCENARIOS PASSED ({env['SDL_VIDEODRIVER']})")
         finally:
+            for h in holders:
+                stop_holder(h)
             if proc.poll() is None:
                 proc.terminate()
                 try:
