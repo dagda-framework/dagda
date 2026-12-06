@@ -1741,18 +1741,18 @@ text_edit_handle_event :: proc(
 				if multiline {
 					_ = text_edit_move_vertical(te, font, frame, el.bounds, el.text, -1, shift)
 					text_edit_update_ime_area(te, window, font, frame, cfg, targets, multiline_targets)
-					res.consumed = true
 					res.needs_redraw = true
-					return res
 				}
+				res.consumed = true
+				return res
 			case sdl.K_DOWN:
 				if multiline {
 					_ = text_edit_move_vertical(te, font, frame, el.bounds, el.text, 1, shift)
 					text_edit_update_ime_area(te, window, font, frame, cfg, targets, multiline_targets)
-					res.consumed = true
 					res.needs_redraw = true
-					return res
 				}
+				res.consumed = true
+				return res
 			case sdl.K_HOME:
 				te.has_preferred_x = false
 				dagda.move_line_home(&te.session, el.text, shift)
