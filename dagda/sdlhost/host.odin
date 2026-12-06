@@ -3435,6 +3435,7 @@ host_destroy_window_resources :: proc(h: ^Host) {
 	delete(h.button_styles)
 	delete(h.label_styles)
 	dagda.frame_destroy(&h.frame)
+	keymap_state_destroy(&h.keymap)
 	delete(h.menu_walk_levels)
 	delete(h.driver_menu_tree)
 	delete(h.driver_menu_checks)

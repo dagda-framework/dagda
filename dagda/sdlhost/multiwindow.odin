@@ -582,8 +582,9 @@ multi_window_resolve :: proc(ctx: rawptr, has_window: bool, window_id: u64) -> (
 		handler   = h.app.handle,
 		user_data = h.app.user_data,
 		origin    = .Driver,
+		host      = h,
 	}
-	driver_handler: dagda.Action_Handler = h.app.handle != nil || h.app.on_dropdown != nil || h.app.on_color != nil ? action_dispatch_trampoline : nil
+	driver_handler: dagda.Action_Handler = h.app.handle != nil || h.app.on_dropdown != nil || h.app.on_color != nil || h.app.on_action != nil || len(h.app.action_controls) > 0 ? action_dispatch_trampoline : nil
 	return driver.Window_Target{
 		frame         = host_driver_frame(h)^,
 		handler       = driver_handler,
@@ -673,6 +674,15 @@ multi_op_appearance :: proc(ctx: rawptr, frame: dagda.Frame, req: driver.Request
 }
 
 @(private = "file")
+multi_op_keymap :: proc(ctx: rawptr, frame: dagda.Frame, req: driver.Request) -> (string, bool) {
+	h, ok := multi_routed_host(ctx)
+	if !ok {
+		return driver.reply_error("Host_Unavailable"), false
+	}
+	return keymap_driver_op(h, frame, req)
+}
+
+@(private = "file")
 multi_op_input :: proc(ctx: rawptr, frame: dagda.Frame, req: driver.Request) -> (string, bool) {
 	h, ok := multi_routed_host(ctx)
 	if !ok {
@@ -717,6 +727,12 @@ multi_register_host_ops :: proc(session: ^Window_Session) -> driver.Host_Op_Erro
 		return err
 	}
 	if err := driver.server_register_op(&session.srv, {name = "appearance", access = .Read, ctx = session, handle = multi_op_appearance}); err != .None {
+		return err
+	}
+	if err := driver.server_register_op(&session.srv, {name = "actions", access = .Read, ctx = session, handle = multi_op_keymap}); err != .None {
+		return err
+	}
+	if err := driver.server_register_op(&session.srv, {name = "perform", access = .Mutate, ctx = session, handle = multi_op_keymap}); err != .None {
 		return err
 	}
 	if err := driver.server_register_op(&session.srv, {name = "input", access = .Mutate, ctx = session, handle = multi_op_input}); err != .None {
@@ -796,12 +812,17 @@ multi_tick_windows :: proc(session: ^Window_Session, ticks: u64, anim_dt_ms: f32
 		if session.running && !slot.closing && tooltip_update(h, ticks) {
 			h.needs_redraw = true
 		}
-		if session.running && !slot.closing && appearance_poll_periodic(h, ticks, session.video_driver) {
+		if session.running && !slot.closing {
+			preferences_changed := appearance_poll_periodic(h, ticks, session.video_driver)
+			keymap_changed := false
 			if session.running && !slot.closing {
+				keymap_changed = keymap_tick(h, ticks)
+			}
+			if session.running && !slot.closing && (preferences_changed || keymap_changed) {
 				if !host_rebuild_frame(h) {
 					session.exit_code = 1
 					session.running = false
-				} else if !slot.closing {
+				} else {
 					h.needs_redraw = true
 				}
 			}
@@ -1261,7 +1282,7 @@ run_multi :: proc(app: Multi_App, opts: Run_Options = {}) -> int {
 			if (slot.host.a11y.active || (!opts.control_stdin && transition_has_active(&slot.host.transitions))) && wait_ms > 16 {
 				wait_ms = 16
 			}
-			wait_ms = tooltip_wait_ms(&slot.host.tooltip, now, caret_wait_ms(&slot.host.caret_blink, now, wait_ms, slot.host.text_edit.focused))
+			wait_ms = keymap_wait_ms(&slot.host, now, tooltip_wait_ms(&slot.host.tooltip, now, caret_wait_ms(&slot.host.caret_blink, now, wait_ms, slot.host.text_edit.focused)))
 		}
 
 		ev: sdl.Event

@@ -1,5 +1,7 @@
 package sdlhost
 
+import "core:fmt"
+import "core:os"
 import "core:strings"
 import "core:sync"
 import "core:testing"
@@ -1044,6 +1046,156 @@ test_multi_per_window_appearance_init_op_and_broadcast :: proc(t: ^testing.T) {
 	theme_ev.type = .SYSTEM_THEME_CHANGED
 	multi_dispatch_sdl_event(&sess, &theme_ev)
 	testing.expect(t, sess.running)
+}
+
+@(test)
+test_multiwindow_keymap_ops_tick_and_cleanup :: proc(t: ^testing.T) {
+	sync.mutex_guard(&sdl_test_mu)
+	if !testing.expect(t, sdl.Init({.VIDEO}), "SDL_Init(VIDEO)") {
+		return
+	}
+	defer sdl.Quit()
+
+	KM_Win :: struct {
+		name:            string,
+		pings:           int,
+		reloads:         int,
+		builds:          int,
+		close_on_reload: bool,
+		sess:            ^Window_Session,
+		win_id:          Window_Id,
+		elements:        [1]dagda.Canvas_Element,
+		actions:         [1]dagda.Named_Action,
+		action_controls: [1]Action_Control,
+	}
+
+	build_fn :: proc(ud: rawptr) -> dagda.Canvas {
+		d := (^KM_Win)(ud)
+		d.builds += 1
+		d.elements = {{info = {id = 1, role = "doc.ping_btn"}, kind = .Button, text = d.name, bounds = {10, 10, 120, 32}}}
+		return {size = {200, 80}, elements = d.elements[:]}
+	}
+
+	action_fn :: proc(ud: rawptr, inv: Action_Invocation) -> bool {
+		d := (^KM_Win)(ud)
+		if inv.name == "doc.ping" {
+			d.pings += 1
+			return true
+		}
+		return false
+	}
+
+	status_fn :: proc(ud: rawptr, st: Keymap_Status) {
+		d := (^KM_Win)(ud)
+		if st.ok && st.layer == .User {
+			d.reloads += 1
+			if d.close_on_reload && d.sess != nil && d.win_id != 0 {
+				_ = close_window(d.sess, d.win_id)
+			}
+		}
+	}
+
+	tmp_dir, _ := os.temp_dir(context.temp_allocator)
+	km_path := fmt.tprintf("%s/dagda-mw-km-%d.json", tmp_dir, os.get_pid())
+	_ = os.write_entire_file(km_path, transmute([]u8)string(`{"bindings":[{"keys":"primary-shift-p","action":"doc.ping"}]}`))
+	defer _ = os.remove(km_path)
+
+	sess: Window_Session
+	sess.next_id = 1
+	sess.running = true
+	sess.app.last_window_policy = .Keep_Running
+	prev_sess := active_window_session
+	active_window_session = &sess
+	defer {
+		active_window_session = prev_sess
+		for i := len(sess.windows) - 1; i >= 0; i -= 1 {
+			multi_window_destroy(sess.windows[i])
+		}
+		delete(sess.windows)
+	}
+	testing.expect_value(t, multi_register_host_ops(&sess), driver.Host_Op_Error.None)
+
+	da := KM_Win{
+		name            = "A",
+		actions         = {{name = "doc.ping", label = "Ping A"}},
+		action_controls = {{id = 1, action = "doc.ping"}},
+	}
+	db := KM_Win{
+		name            = "B",
+		actions         = {{name = "doc.ping", label = "Ping B"}},
+		action_controls = {{id = 1, action = "doc.ping"}},
+	}
+	id_a, _, ok_a := open_window(&sess, {
+		title            = "KM A",
+		width            = 200,
+		height           = 80,
+		user_data        = &da,
+		canvas           = build_fn,
+		actions          = da.actions[:],
+		action_controls  = da.action_controls[:],
+		on_action        = action_fn,
+		keymap           = `{"bindings":[{"keys":"primary-shift-p","action":"doc.ping"}]}`,
+	})
+	id_b, _, ok_b := open_window(&sess, {
+		title            = "KM B",
+		width            = 200,
+		height           = 80,
+		user_data        = &db,
+		canvas           = build_fn,
+		actions          = db.actions[:],
+		action_controls  = db.action_controls[:],
+		on_action        = action_fn,
+		keymap           = `{"bindings":[{"keys":"primary-shift-p","action":"doc.ping"}]}`,
+		user_keymap_path = km_path,
+		on_keymap_status = status_fn,
+	})
+	testing.expect(t, ok_a && ok_b && id_a == 1 && id_b == 2)
+	sess.has_active = true
+	sess.active_id = id_a
+
+	// Addressed driver `actions`, `perform`, and `appearance` target inactive window B without touching A.
+	r_act, _, _, _ := test_multi_dispatch_driver(&sess.srv, &sess, `{"op":"actions","window":2}`)
+	defer delete(r_act)
+	testing.expect(t, strings.contains(r_act, `"ok":true`) && strings.contains(r_act, `"doc.ping"`))
+
+	r_perf, _, _, _ := test_multi_dispatch_driver(&sess.srv, &sess, `{"op":"perform","window":2,"action":"doc.ping"}`)
+	defer delete(r_perf)
+	testing.expect(t, strings.contains(r_perf, `"ok":true`))
+	testing.expect_value(t, db.pings, 1)
+	testing.expect_value(t, da.pings, 0)
+
+	// Driver activate on an action_controls-mapped control in inactive B invokes B's on_action only.
+	r_click, _, _, _ := test_multi_dispatch_driver(&sess.srv, &sess, `{"op":"invoke","window":2,"id":1,"action":"activate"}`)
+	defer delete(r_click)
+	testing.expect(t, strings.contains(r_click, `"ok":true`))
+	testing.expect_value(t, db.pings, 2)
+	testing.expect_value(t, da.pings, 0)
+
+	r_ap, _, _, _ := test_multi_dispatch_driver(&sess.srv, &sess, `{"op":"appearance","window":2}`)
+	defer delete(r_ap)
+	testing.expect(t, strings.contains(r_ap, `"ok":true`))
+
+	// Inactive window B live keymap reload completes via multi_tick_windows without user input.
+	initial_reloads := db.reloads
+	testing.expect(t, initial_reloads >= 1)
+	now := sdl.GetTicks()
+	wait_b := keymap_wait_ms(&sess.windows[1].host, now, 10000)
+	testing.expect(t, wait_b <= 1000, "watched user keymap clamps wait_ms")
+	_ = os.write_entire_file(km_path, transmute([]u8)string(`{"bindings":[{"keys":"primary-shift-o","action":"doc.ping"}]}`))
+	multi_tick_windows(&sess, now + 1000, 0)
+	testing.expect_value(t, db.reloads, initial_reloads + 1)
+
+	// Closing window B from on_keymap_status during multi_tick_windows must not
+	// invoke an extra canvas rebuild, and must clean up keymap state with zero leaks.
+	db.sess = &sess
+	db.win_id = id_b
+	db.close_on_reload = true
+	builds_before_close := db.builds
+	_ = os.write_entire_file(km_path, transmute([]u8)string(`{"bindings":[{"keys":"primary-shift-k","action":"doc.ping"}]}`))
+	multi_tick_windows(&sess, now + 2000, 0)
+	testing.expect_value(t, db.reloads, initial_reloads + 2)
+	testing.expect_value(t, db.builds, builds_before_close)
+	testing.expect(t, !window_exists(&sess, id_b))
 }
 
 @(test)
