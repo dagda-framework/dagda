@@ -1,0 +1,10 @@
+{"steps": [
+  {"click": {"role": "note.title"}},
+  {"key": "primary+a"}, {"key": "left"}, {"key": "right"}, {"key": "right"},
+  {"click": {"role": "menu.title", "text": "File"}},
+  {"text": "Z", "name": "typing while the menu is open"},
+  {"key": "escape"},
+  {"text": "X"},
+  {"calls": [{"callback": "commit", "id": 1, "text": "abXcd"}]},
+  {"expect": {"role": "note.title", "text": "abXcd"}}
+]}

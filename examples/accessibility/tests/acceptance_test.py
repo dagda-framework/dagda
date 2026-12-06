@@ -215,7 +215,7 @@ def run_atspi_worker(bin_path: Path, video_driver: str) -> None:
             env["SDL_AUDIODRIVER"] = "dummy"
             env.pop("NO_AT_BRIDGE", None)
             proc = subprocess.Popen(
-                [str(bin_path), "--socket", sock_path, "--control-stdin"],
+                [str(bin_path), "--socket", sock_path, "--control-stdin", "--trace", os.path.join(td, "trace.jsonl")],
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
@@ -342,6 +342,21 @@ def run_atspi_worker(bin_path: Path, video_driver: str) -> None:
                 assert Atspi.Action.do_action(tbtn_node, 0)
                 t_lines = read_until(proc, q, lambda l: l.startswith("ACTION id=5 "))
                 assert "bold=true" in t_lines[-1], t_lines
+
+                # The run trace (#147) records assistive requests as local
+                # input from "accessibility" and attributes the callbacks.
+                records = [json.loads(l) for l in open(os.path.join(td, "trace.jsonl"), encoding="utf-8")]
+                by_line = {r["line"]: r for r in records}
+                def caused(callback, **want):
+                    for r in records:
+                        if r["event"] == "callback" and r["callback"] == callback and all(r.get(k) == v for k, v in want.items()):
+                            return by_line.get(r["cause"]) if r["cause"] else None
+                    return None
+                cause = caused("commit", id=2, text="Hello café 😀")
+                assert cause and cause["source"] == "accessibility" and cause["kind"] == "a11y_text_replace", cause
+                cause = caused("handle", id=4)
+                assert cause and cause["source"] == "accessibility" and cause["kind"] == "a11y_activate", cause
+                assert caused("handle", id=4, action_origin="local") is not None
                 assert "checked" in [s.value_nick for s in tbtn_node.get_state_set().get_states()]
 
                 # Keyboard Tab moves focus cleanly

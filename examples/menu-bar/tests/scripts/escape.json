@@ -1,0 +1,10 @@
+{"steps": [
+  {"click": {"role": "note.title"}, "name": "caret at ab|cd"},
+  {"key": "primary+a"}, {"key": "left"}, {"key": "right"}, {"key": "right"},
+  {"click": {"role": "menu.title", "text": "File"}, "name": "open File"},
+  {"wait": {"role": "cmd.stamp", "drawn": {}}},
+  {"key": "escape", "name": "Escape closes it"},
+  {"wait": {"role": "cmd.stamp", "drawn": null}},
+  {"text": "X", "name": "type at the caret"},
+  {"calls": [{"callback": "commit", "id": 1, "text": "abXcd"}]}
+]}

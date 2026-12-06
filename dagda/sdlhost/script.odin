@@ -1,0 +1,752 @@
+package sdlhost
+
+import "core:encoding/json"
+import "core:fmt"
+import "core:os"
+import "core:path/filepath"
+import "core:strings"
+import "dagda:dagda"
+import "dagda:dagda/driver"
+import sdl "vendor:sdl3"
+
+// Input scripts (issue #147, docs/scripts.md).
+//
+//	app --script steps.json [--trace run.jsonl]
+//
+// The app runs normally while the host plays the script's steps, one per
+// pass of its event loop, then exits: 0 when every step passed, 1 at the
+// first failed step, 2 when the script cannot be read. Input steps are pushed
+// into SDL's queue like --control-stdin input, so the app sees local input
+// (.Local); invoke and driver steps take the driver socket's own path
+// (server_dispatch_line), so it sees .Driver. Every step is bracketed in the
+// trace (trace.odin) by a "step" record and a "step_result" record; the
+// input, requests and callbacks it caused are the records between them.
+
+SCRIPT_WAIT_DEFAULT_MS :: 3000
+
+Script_Verb :: enum u8 {
+	Click,
+	Right_Click,
+	Move,
+	Key,
+	Text,
+	Preedit,
+	Invoke,
+	Driver,
+	Wait,
+	Expect,
+	Calls,
+	Snap,
+	Tree,
+}
+
+@(private = "file")
+SCRIPT_VERB_NAMES := [Script_Verb]string {
+	.Click       = "click",
+	.Right_Click = "right_click",
+	.Move        = "move",
+	.Key         = "key",
+	.Text        = "text",
+	.Preedit     = "preedit",
+	.Invoke      = "invoke",
+	.Driver      = "driver",
+	.Wait        = "wait",
+	.Expect      = "expect",
+	.Calls       = "calls",
+	.Snap        = "snap",
+	.Tree        = "tree",
+}
+
+Script_Step :: struct {
+	verb:       Script_Verb,
+	arg:        json.Value, // the verb's value; borrowed from Script_Run.root
+	name:       string,     // optional label
+	timeout_ms: u64,        // wait only
+	action:     string,     // invoke only; default "activate"
+	reply:      json.Value, // driver/invoke: expected reply subset; nil means {"ok":true}
+}
+
+Script_Run :: struct {
+	path:          string,
+	root:          json.Value,
+	steps:         [dynamic]Script_Step,
+	tracer:        ^Tracer, // always set while running; its file may be nil
+	// The step being played: 0 before the first, k is steps[k-1].
+	current:       int,
+	step_line:     int, // trace line of the current step's "step" record
+	waiting:       bool,
+	wait_start:    u64,
+	serial_before: u64,
+	done:          bool,
+	failed:        bool,
+	detail:        strings.Builder, // resolved target, reply: for step_result
+	error:         strings.Builder,
+	srv:           ^driver.Server,
+}
+
+// script_load reads and validates path. Errors are printed; ok=false means
+// the run must not start.
+script_load :: proc(run: ^Script_Run, path: string) -> bool {
+	run.path = path
+	data, rerr := os.read_entire_file(path, context.allocator)
+	if rerr != nil {
+		fmt.eprintf("script %s: cannot read: %v\n", path, rerr)
+		return false
+	}
+	defer delete(data)
+	value, perr := json.parse(data, .JSON, true)
+	if perr != .None {
+		fmt.eprintf("script %s: not JSON: %v\n", path, perr)
+		return false
+	}
+	run.root = value
+	list: json.Array
+	#partial switch v in value {
+	case json.Array:
+		list = v
+	case json.Object:
+		if steps, ok := v["steps"].(json.Array); ok {
+			list = steps
+		}
+	}
+	if list == nil {
+		fmt.eprintf("script %s: expected an array of steps or {{\"steps\": [...]}}\n", path)
+		return false
+	}
+	for raw, i in list {
+		step, err := script_parse_step(raw)
+		if len(err) > 0 {
+			fmt.eprintf("script %s: step %d: %s\n", path, i + 1, err)
+			return false
+		}
+		append(&run.steps, step)
+	}
+	strings.builder_init(&run.detail)
+	strings.builder_init(&run.error)
+	return true
+}
+
+@(private = "file")
+script_parse_step :: proc(raw: json.Value) -> (step: Script_Step, err: string) {
+	obj, is_obj := raw.(json.Object)
+	if !is_obj {
+		return {}, "a step is a JSON object such as {\"click\": {\"role\": \"counter.increment\"}}"
+	}
+	found := false
+	for key, value in obj {
+		switch key {
+		case "name":
+			s, ok := value.(json.String)
+			if !ok {
+				return {}, "\"name\" must be a string"
+			}
+			step.name = string(s)
+			continue
+		case "timeout_ms":
+			n, ok := json_number(value)
+			if !ok || n < 0 {
+				return {}, "\"timeout_ms\" must be a non-negative number"
+			}
+			step.timeout_ms = u64(n)
+			continue
+		case "action":
+			s, ok := value.(json.String)
+			if !ok {
+				return {}, "\"action\" must be a string"
+			}
+			step.action = string(s)
+			continue
+		case "reply":
+			step.reply = value
+			continue
+		}
+		verb, known := script_verb(key)
+		if !known {
+			return {}, fmt.tprintf("unknown key %q", key)
+		}
+		if found {
+			return {}, "a step has exactly one verb"
+		}
+		found = true
+		step.verb = verb
+		step.arg = value
+	}
+	if !found {
+		return {}, "a step needs a verb: click, right_click, move, key, text, preedit, invoke, driver, wait, expect, calls, snap or tree"
+	}
+	switch step.verb {
+	case .Key, .Text, .Preedit, .Snap, .Tree:
+		if _, ok := step.arg.(json.String); !ok {
+			return {}, fmt.tprintf("%q takes a string", SCRIPT_VERB_NAMES[step.verb])
+		}
+	case .Click, .Right_Click, .Move, .Invoke, .Wait, .Expect, .Driver:
+		if _, ok := step.arg.(json.Object); !ok {
+			return {}, fmt.tprintf("%q takes an object", SCRIPT_VERB_NAMES[step.verb])
+		}
+	case .Calls:
+		if _, ok := step.arg.(json.Array); !ok {
+			return {}, "\"calls\" takes an array of callback objects"
+		}
+	}
+	if step.verb == .Wait && step.timeout_ms == 0 {
+		step.timeout_ms = SCRIPT_WAIT_DEFAULT_MS
+	}
+	if len(step.action) == 0 {
+		step.action = "activate"
+	}
+	return step, ""
+}
+
+@(private = "file")
+script_verb :: proc(key: string) -> (Script_Verb, bool) {
+	for name, verb in SCRIPT_VERB_NAMES {
+		if name == key {
+			return verb, true
+		}
+	}
+	return .Click, false
+}
+
+script_destroy :: proc(run: ^Script_Run) {
+	delete(run.steps)
+	json.destroy_value(run.root)
+	strings.builder_destroy(&run.detail)
+	strings.builder_destroy(&run.error)
+	run^ = {}
+}
+
+@(private = "file")
+json_quote :: proc(s: string) -> string {
+	b: strings.Builder
+	strings.builder_init(&b, context.temp_allocator)
+	driver.write_json_string(&b, s)
+	return strings.to_string(b)
+}
+
+// --- JSON helpers -----------------------------------------------------------
+
+@(private = "file")
+json_number :: proc(v: json.Value) -> (f64, bool) {
+	#partial switch n in v {
+	case json.Integer:
+		return f64(n), true
+	case json.Float:
+		return f64(n), true
+	}
+	return 0, false
+}
+
+// json_subset reports whether every key of want is in got with a matching
+// value (recursively for objects; arrays match element by element and must
+// have the same length; numbers compare by value).
+json_subset :: proc(want, got: json.Value) -> bool {
+	#partial switch w in want {
+	case json.Object:
+		g, ok := got.(json.Object)
+		if !ok {
+			return false
+		}
+		for k, wv in w {
+			gv, has := g[k]
+			if !has || !json_subset(wv, gv) {
+				return false
+			}
+		}
+		return true
+	case json.Array:
+		g, ok := got.(json.Array)
+		if !ok || len(g) != len(w) {
+			return false
+		}
+		for i in 0 ..< len(w) {
+			if !json_subset(w[i], g[i]) {
+				return false
+			}
+		}
+		return true
+	case json.Integer, json.Float:
+		a, _ := json_number(want)
+		b, ok := json_number(got)
+		return ok && a == b
+	case json.String:
+		g, ok := got.(json.String)
+		return ok && string(g) == string(w)
+	case json.Boolean:
+		g, ok := got.(json.Boolean)
+		return ok && g == w
+	case json.Null:
+		_, ok := got.(json.Null)
+		return ok
+	}
+	return false
+}
+
+@(private = "file")
+json_text :: proc(v: json.Value) -> string {
+	data, err := json.marshal(v, {sort_maps_by_key = true}, context.temp_allocator)
+	if err != nil {
+		return "?"
+	}
+	return string(data)
+}
+
+// --- Steps -------------------------------------------------------------------
+
+@(private = "file")
+Script_Tree :: struct {
+	value:    json.Value,
+	elements: json.Array,
+}
+
+@(private = "file")
+script_tree :: proc(h: ^Host) -> (t: Script_Tree, ok: bool) {
+	info, has := host_view_info(h)
+	if !has {
+		return {}, false
+	}
+	b: strings.Builder
+	strings.builder_init(&b)
+	defer strings.builder_destroy(&b)
+	driver.write_tree(&b, host_driver_frame(h)^, info)
+	value, err := json.parse_string(strings.to_string(b), .JSON, true)
+	if err != .None {
+		return {}, false
+	}
+	obj, _ := value.(json.Object)
+	els, _ := obj["elements"].(json.Array)
+	return {value = value, elements = els}, true
+}
+
+// script_filter returns the elements matching sel: every key but "index" and
+// "missing" is a subset of the element's tree object.
+@(private = "file")
+script_matches :: proc(tree: Script_Tree, sel: json.Object) -> [dynamic]json.Object {
+	out := make([dynamic]json.Object, context.temp_allocator)
+	for el in tree.elements {
+		obj, _ := el.(json.Object)
+		match := true
+		for k, v in sel {
+			if k == "index" || k == "missing" {
+				continue
+			}
+			gv, has := obj[k]
+			if !has || !json_subset(v, gv) {
+				match = false
+				break
+			}
+		}
+		if match {
+			append(&out, obj)
+		}
+	}
+	return out
+}
+
+// script_pick resolves a target selector to one element.
+@(private = "file")
+script_pick :: proc(run: ^Script_Run, tree: Script_Tree, sel: json.Object) -> (el: json.Object, ok: bool) {
+	matches := script_matches(tree, sel)
+	index := 0
+	if n, has := json_number(sel["index"]); has {
+		index = int(n)
+	}
+	if index < 0 || index >= len(matches) {
+		fmt.sbprintf(&run.error, "no element matches %s (%d matched)", json_text(sel), len(matches))
+		return {}, false
+	}
+	return matches[index], true
+}
+
+@(private = "file")
+script_point :: proc(run: ^Script_Run, h: ^Host, sel: json.Object) -> (x, y: f32, id: i64, ok: bool) {
+	id = -1
+	px, has_x := json_number(sel["x"])
+	py, has_y := json_number(sel["y"])
+	if has_x && has_y && len(sel) == 2 {
+		return f32(px), f32(py), -1, true
+	}
+	tree, has_tree := script_tree(h)
+	if !has_tree {
+		fmt.sbprintf(&run.error, "the frame cannot be inspected")
+		return
+	}
+	defer json.destroy_value(tree.value)
+	el, found := script_pick(run, tree, sel)
+	if !found {
+		return
+	}
+	n, _ := json_number(el["id"])
+	id = i64(n)
+	drawn, is_drawn := el["drawn"].(json.Object)
+	if !is_drawn {
+		fmt.sbprintf(&run.error, "element %d (%s) is not drawn", id, json_text(el["role"]))
+		return
+	}
+	dx, _ := json_number(drawn["x"])
+	dy, _ := json_number(drawn["y"])
+	dw, _ := json_number(drawn["width"])
+	dh, _ := json_number(drawn["height"])
+	return f32(dx + dw / 2), f32(dy + dh / 2), id, true
+}
+
+// script_check evaluates an expect/wait condition: a selector that must
+// match (or, with "missing": true, must not).
+@(private = "file")
+script_check :: proc(run: ^Script_Run, h: ^Host, cond: json.Object, report: bool) -> bool {
+	tree, ok := script_tree(h)
+	if !ok {
+		if report {
+			fmt.sbprintf(&run.error, "the frame cannot be inspected")
+		}
+		return false
+	}
+	defer json.destroy_value(tree.value)
+	matches := script_matches(tree, cond)
+	missing, _ := cond["missing"].(json.Boolean)
+	index := 0
+	if n, has := json_number(cond["index"]); has {
+		index = int(n)
+	}
+	pass := missing ? len(matches) == 0 : index < len(matches)
+	if pass || !report {
+		return pass
+	}
+	if missing {
+		n, _ := json_number(matches[0]["id"])
+		fmt.sbprintf(&run.error, "expected no element matching %s, found id %d", json_text(cond), i64(n))
+		return false
+	}
+	// Name what differs on the elements the id/role part selects.
+	sel := make(json.Object, context.temp_allocator)
+	for k in ([?]string{"id", "role"}) {
+		if v, has := cond[k]; has {
+			sel[k] = v
+		}
+	}
+	candidates := script_matches(tree, sel)
+	fmt.sbprintf(&run.error, "expected %s", json_text(cond))
+	if len(candidates) == 0 {
+		fmt.sbprintf(&run.error, "; no element has %s", json_text(sel))
+		return false
+	}
+	el := candidates[min(index, len(candidates) - 1)]
+	for k, want in cond {
+		if k == "index" || k == "missing" || k == "id" || k == "role" {
+			continue
+		}
+		got, has := el[k]
+		if !has {
+			fmt.sbprintf(&run.error, "; %s is absent", k)
+		} else if !json_subset(want, got) {
+			fmt.sbprintf(&run.error, "; %s is %s", k, json_text(got))
+		}
+	}
+	return false
+}
+
+@(private = "file")
+script_calls_check :: proc(run: ^Script_Run, want: json.Array) -> bool {
+	pending := &run.tracer.pending
+	defer {
+		for c in pending {
+			delete(c)
+		}
+		clear(pending)
+	}
+	got := make([dynamic]json.Value, context.temp_allocator)
+	for c in pending {
+		v, _ := json.parse_string(c, .JSON, true, context.temp_allocator)
+		append(&got, v)
+	}
+	ok := len(got) == len(want)
+	if ok {
+		for i in 0 ..< len(want) {
+			if !json_subset(want[i], got[i]) {
+				ok = false
+				break
+			}
+		}
+	}
+	if !ok {
+		fmt.sbprintf(&run.error, "expected calls %s, got [", json_text(json.Value(want)))
+		for c, i in pending {
+			if i > 0 {
+				strings.write_byte(&run.error, ',')
+			}
+			strings.write_string(&run.error, c)
+		}
+		strings.write_byte(&run.error, ']')
+	}
+	return ok
+}
+
+@(private = "package")
+script_calls_check_for_test :: proc(run: ^Script_Run, want: json.Array) -> bool {
+	return script_calls_check(run, want)
+}
+
+// host_driver_line answers one driver request line in process, on the
+// socket's own path: the same routing, the .Driver origin, a rebuild when it
+// applied.
+host_driver_line :: proc(h: ^Host, srv: ^driver.Server, line: string) -> (reply: string, failed: bool) {
+	prev_host := dispatch_host
+	dispatch_host = h
+	defer dispatch_host = prev_host
+	driver_action := Action_Dispatch{handler = h.app.handle, user_data = h.app.user_data, origin = .Driver}
+	driver_handler: dagda.Action_Handler = h.app.handle != nil || h.app.on_dropdown != nil || h.app.on_color != nil ? action_dispatch_trampoline : nil
+	applied: bool
+	reply, applied = driver.server_dispatch_line(srv, host_driver_frame(h)^, driver_handler, &driver_action, h.app.edits, h.app.edits.handler != nil, line)
+	if applied {
+		if !host_rebuild_cb(h) {
+			return reply, true
+		}
+		h.needs_redraw = true
+	}
+	h.has_focus_restore = false
+	return reply, !host_sync_text_selection(h)
+}
+
+@(private = "file")
+script_driver :: proc(run: ^Script_Run, h: ^Host, step: Script_Step, line: string) -> (ok: bool, fatal: bool) {
+	reply, failed := host_driver_line(h, run.srv, line)
+	defer delete(reply)
+	strings.write_string(&run.detail, `,"reply":`)
+	trace_write_redacted(&run.detail, reply)
+	if failed {
+		fmt.sbprintf(&run.error, "the frame could not be rebuilt")
+		return false, true
+	}
+	got, err := json.parse_string(reply, .JSON, true, context.temp_allocator)
+	want := step.reply
+	if want == nil {
+		ok_obj := make(json.Object, context.temp_allocator)
+		ok_obj["ok"] = json.Boolean(true)
+		want = ok_obj
+	}
+	if err != .None || !json_subset(want, got) {
+		fmt.sbprintf(&run.error, "expected reply %s, got %s", json_text(want), reply)
+		return false, false
+	}
+	return true, false
+}
+
+@(private = "file")
+script_input_kind :: proc(verb: Script_Verb) -> string {
+	switch verb {
+	case .Click, .Right_Click, .Move, .Key, .Text, .Preedit:
+		return "local"
+	case .Invoke, .Driver:
+		return "driver"
+	case .Wait, .Expect, .Calls:
+		return "check"
+	case .Snap, .Tree:
+		return "checkpoint"
+	}
+	return ""
+}
+
+// script_begin runs step k (1-based). It returns false when the step failed
+// at once; a wait that is not yet true leaves run.waiting set.
+@(private = "file")
+script_begin :: proc(run: ^Script_Run, h: ^Host, k: int) -> (ok: bool, fatal: bool) {
+	step := run.steps[k - 1]
+	switch step.verb {
+	case .Click, .Right_Click, .Move:
+		sel := step.arg.(json.Object)
+		x, y, id, found := script_point(run, h, sel)
+		if !found {
+			return false, false
+		}
+		if id >= 0 {
+			fmt.sbprintf(&run.detail, `,"id":%d`, id)
+		}
+		fmt.sbprintf(&run.detail, `,"point":{{"x":%.2f,"y":%.2f}}`, x, y)
+		pushed: bool
+		#partial switch step.verb {
+		case .Click:       pushed = push_sdl_click(h.window, x, y)
+		case .Right_Click: pushed = push_sdl_right_click(h.window, x, y)
+		case .Move:        pushed = push_sdl_hover(h.window, x, y)
+		}
+		if !pushed {
+			fmt.sbprintf(&run.error, "SDL refused the event: %s", sdl.GetError())
+			return false, false
+		}
+	case .Key:
+		name := string(step.arg.(json.String))
+		// "primary+" is Command on macOS and Ctrl elsewhere, so one script
+		// runs on every desktop host.
+		if strings.has_prefix(name, "primary+") {
+			name = fmt.tprintf("%s+%s", ODIN_OS == .Darwin ? "cmd" : "ctrl", name[len("primary+"):])
+		}
+		if !push_sdl_key(h.window, name) {
+			fmt.sbprintf(&run.error, "unknown key %q", name)
+			return false, false
+		}
+	case .Text, .Preedit:
+		text := string(step.arg.(json.String))
+		pushed := step.verb == .Text ? push_sdl_text_input(h, text) : push_sdl_preedit(h, text)
+		if !pushed {
+			fmt.sbprintf(&run.error, "SDL refused the text event")
+			return false, false
+		}
+	case .Invoke:
+		sel := step.arg.(json.Object)
+		tree, has := script_tree(h)
+		if !has {
+			fmt.sbprintf(&run.error, "the frame cannot be inspected")
+			return false, false
+		}
+		el, found := script_pick(run, tree, sel)
+		n, _ := json_number(el["id"])
+		json.destroy_value(tree.value)
+		if !found {
+			return false, false
+		}
+		fmt.sbprintf(&run.detail, `,"id":%d`, u64(n))
+		line := fmt.tprintf(`{{"op":"invoke","id":%d,"action":%s}}`, u64(n), json_quote(step.action))
+		return script_driver(run, h, step, line)
+	case .Driver:
+		return script_driver(run, h, step, json_text(step.arg))
+	case .Wait:
+		if !script_check(run, h, step.arg.(json.Object), false) {
+			run.waiting = true
+			run.wait_start = sdl.GetTicks()
+		}
+	case .Expect:
+		return script_check(run, h, step.arg.(json.Object), true), false
+	case .Calls:
+		return script_calls_check(run, step.arg.(json.Array)), false
+	case .Snap, .Tree:
+		path := string(step.arg.(json.String))
+		info, has := host_view_info(h)
+		if !has {
+			fmt.sbprintf(&run.error, "the frame cannot be captured")
+			return false, false
+		}
+		data: []u8
+		captured: bool
+		b: strings.Builder
+		if step.verb == .Snap {
+			data, captured = host_capture_png(h, {width = info.pixel_width, height = info.pixel_height})
+		} else {
+			strings.builder_init(&b)
+			driver.write_tree(&b, host_driver_frame(h)^, info)
+			strings.write_byte(&b, '\n')
+			data, captured = b.buf[:], true
+		}
+		defer if step.verb == .Snap { delete(data) } else { strings.builder_destroy(&b) }
+		// A checkpoint makes its own directory (relative to the app's cwd).
+		if dir, _ := filepath.split(path); len(dir) > 0 {
+			_ = os.make_directory_all(dir)
+		}
+		if !captured || os.write_entire_file(path, data) != nil {
+			fmt.sbprintf(&run.error, "could not write %s", path)
+			return false, false
+		}
+	}
+	return true, false
+}
+
+// script_step_record writes the "step" record that opens step k.
+@(private = "file")
+script_step_record :: proc(run: ^Script_Run, k: int) {
+	t := run.tracer
+	step := run.steps[k - 1]
+	b := trace_begin(t, "step")
+	fmt.sbprintf(b, `,"step":%d,"verb":"%s","input":"%s"`, k, SCRIPT_VERB_NAMES[step.verb], script_input_kind(step.verb))
+	if len(step.name) > 0 {
+		strings.write_string(b, `,"name":`)
+		trace_quote(b, step.name)
+	}
+	strings.write_string(b, `,"arg":`)
+	trace_write_redacted(b, json_text(step.arg))
+	trace_end(t)
+	run.step_line = t.line
+}
+
+// script_finish writes the "step_result" record that closes the current step.
+@(private = "file")
+script_finish :: proc(run: ^Script_Run, h: ^Host, ok: bool) {
+	t := run.tracer
+	k := run.current
+	if k > 0 {
+		b := trace_begin(t, "step_result")
+		fmt.sbprintf(b, `,"step":%d,"verb":"%s","step_line":%d`, k, SCRIPT_VERB_NAMES[run.steps[k - 1].verb], run.step_line)
+		strings.write_string(b, strings.to_string(run.detail))
+		fmt.sbprintf(b, `,"frame_serial_before":%d,"ok":%v`, run.serial_before, ok)
+		if !ok {
+			strings.write_string(b, `,"error":`)
+			trace_quote(b, strings.to_string(run.error))
+		}
+		trace_end(t)
+	}
+	strings.builder_reset(&run.detail)
+}
+
+@(private = "file")
+script_fail :: proc(run: ^Script_Run, h: ^Host) {
+	k := run.current
+	step := run.steps[k - 1]
+	script_finish(run, h, false)
+	label := SCRIPT_VERB_NAMES[step.verb]
+	if len(step.name) > 0 {
+		fmt.eprintf("script %s: step %d (%s %q) failed: %s\n", run.path, k, label, step.name, strings.to_string(run.error))
+	} else {
+		fmt.eprintf("script %s: step %d (%s) failed: %s\n", run.path, k, label, strings.to_string(run.error))
+	}
+	if run.tracer.write_failed {
+		fmt.eprintf("  trace %s is incomplete (%v)\n", run.tracer.path, run.tracer.write_error)
+	} else if run.tracer.file != nil {
+		fmt.eprintf("  trace %s line %d (the step starts at line %d)\n", run.tracer.path, run.tracer.line, run.step_line)
+	}
+	run.failed = true
+	run.done = true
+}
+
+// script_tick advances the script by at most one step. The host calls it
+// once per pass of its event loop, after events and driver requests, so the
+// effects of an input step (events SDL delivers on the next pass) belong to
+// that step until the next one begins.
+script_tick :: proc(run: ^Script_Run, h: ^Host) -> (done: bool, exit_code: int) {
+	defer free_all(context.temp_allocator)
+	if run.done {
+		return true, run.failed ? 1 : 0
+	}
+	if run.waiting {
+		step := run.steps[run.current - 1]
+		if script_check(run, h, step.arg.(json.Object), false) {
+			run.waiting = false
+		} else if sdl.GetTicks() - run.wait_start >= step.timeout_ms {
+			strings.builder_reset(&run.error)
+			fmt.sbprintf(&run.error, "timed out after %d ms: ", step.timeout_ms)
+			_ = script_check(run, h, step.arg.(json.Object), true)
+			script_fail(run, h)
+			return true, 1
+		} else {
+			return false, 0
+		}
+	}
+	// Let SDL deliver what the previous step queued before the next begins.
+	if run.current > 0 && sdl.HasEvents(.FIRST, .LAST) {
+		return false, 0
+	}
+	script_finish(run, h, true)
+	if run.current >= len(run.steps) {
+		run.done = true
+		fmt.printf("script %s: %d steps passed\n", run.path, len(run.steps))
+		_ = os.flush(os.stdout)
+		return true, 0
+	}
+	run.current += 1
+	run.serial_before = h.frame_serial
+	strings.builder_reset(&run.error)
+	script_step_record(run, run.current)
+	trace_inject_source = .Script
+	ok, _ := script_begin(run, h, run.current)
+	trace_inject_source = .Device
+	if !ok {
+		script_fail(run, h)
+		return true, 1
+	}
+	return false, 0
+}

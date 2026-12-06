@@ -1,0 +1,14 @@
+{"steps": [
+  {"driver": {"op": "edits", "id": 7}, "reply": {"ok": true, "revision": 0}, "name": "revision 0 to start"},
+  {"click": {"role": "box.text"}, "name": "focus the text"},
+  {"key": "end"},
+  {"text": "X", "name": "type"},
+  {"calls": [{"callback": "commit", "id": 7, "text": "abcdX", "origin": "local", "revision": 1}]},
+  {"preedit": "か", "name": "IME composition starts"},
+  {"text": "か", "name": "IME commits"},
+  {"calls": [{"callback": "composition", "phase": "start", "id": 7, "app_callback": true, "revision": 1}, {"callback": "commit", "id": 7, "text": "abcdXか", "revision": 2}, {"callback": "composition", "phase": "end", "id": 7, "app_callback": true, "revision": 2}]},
+  {"driver": {"op": "commit", "id": 7, "edit": "set_rect", "base_revision": 2, "auth": {"token": "never-in-the-trace"}, "argument": {"kind": "rect", "rect": {"x": 120, "y": 90, "width": 300, "height": 150}}}, "name": "a driver edit at revision 2"},
+  {"driver": {"op": "edits", "id": 7}, "reply": {"revision": 3}},
+  {"driver": {"op": "commit", "id": 7, "edit": "set_rect", "base_revision": 2, "argument": {"kind": "rect", "rect": {"x": 0, "y": 0, "width": 50, "height": 50}}}, "reply": {"ok": false, "error": "Stale_Revision"}, "name": "a stale driver edit is refused"},
+  {"expect": {"id": 7, "text": "abcdXか"}}
+]}

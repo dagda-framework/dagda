@@ -42,6 +42,19 @@ Server :: struct {
 	// server_register_op or server_register_view.
 	host_ops:       [MAX_HOST_OPS]Host_Op,
 	host_op_count:  int,
+	// Optional; sees every request line and its reply (see Request_Observer).
+	observer:       Request_Observer,
+}
+
+// Request_Observer watches requests for a trace (sdlhost --trace). request
+// runs before the line is validated or dispatched, so callbacks the request
+// causes come after it; reply runs once the reply is made, before any
+// rebuild. line and reply are borrowed for the call only. Neither may answer,
+// change or block the request; the observer is not an authorization hook.
+Request_Observer :: struct {
+	ctx:     rawptr,
+	request: proc(ctx: rawptr, line: string),
+	reply:   proc(ctx: rawptr, line: string, reply: string, applied: bool),
 }
 
 @(private = "package")
@@ -131,6 +144,41 @@ server_stop :: proc(srv: ^Server) {
 	srv.path = ""
 	srv.path_allocator = {}
 	srv.active = false
+}
+
+// server_dispatch_line answers one request line exactly as a connected
+// client's: validated once by parse_request, then a registered host op, the
+// edit source (use_edits), or the built-in dispatch. The reply is owned by the
+// caller. It does not rebuild: when applied, the caller rebuilds the frame
+// before the next request, as server_poll does. Script runners use it so a
+// scripted driver request takes the socket's path.
+server_dispatch_line :: proc(
+	srv: ^Server,
+	frame: dagda.Frame,
+	handler: dagda.Action_Handler,
+	user_data: rawptr,
+	source: Edit_Source,
+	use_edits: bool,
+	line: string,
+) -> (reply: string, applied: bool) {
+	if srv.observer.request != nil {
+		srv.observer.request(srv.observer.ctx, line)
+	}
+	defer if srv.observer.reply != nil {
+		srv.observer.reply(srv.observer.ctx, line, reply, applied)
+	}
+	req, parsed := parse_request(line)
+	if !parsed {
+		return reply_error("Malformed_Request"), false
+	}
+	defer request_destroy(&req)
+	if host_op, is_host := find_host_op(srv, req.op); is_host {
+		return host_op.handle(host_op.ctx, frame, req)
+	}
+	if use_edits {
+		return dispatch_edits_op(frame, handler, user_data, source, req)
+	}
+	return dispatch_op(frame, handler, user_data, req)
 }
 
 // server_poll accepts connections, reads complete newline-delimited requests,
@@ -246,19 +294,7 @@ server_poll_source :: proc(
 						line := string(client.in_buf[:line_end])
 						reply: string
 						applied: bool
-						// One validated parse names the operation for every route.
-						if req, parsed := parse_request(line); !parsed {
-							reply = reply_error("Malformed_Request")
-						} else {
-							if host_op, is_host := find_host_op(srv, req.op); is_host {
-								reply, applied = host_op.handle(host_op.ctx, frame^, req)
-							} else if use_edits {
-								reply, applied = dispatch_edits_op(frame^, handler, user_data, source, req)
-							} else {
-								reply, applied = dispatch_op(frame^, handler, user_data, req)
-							}
-							request_destroy(&req)
-						}
+						reply, applied = server_dispatch_line(srv, frame^, handler, user_data, source, use_edits, line)
 
 						remaining := len(client.in_buf) - (nl + 1)
 						if remaining > 0 {

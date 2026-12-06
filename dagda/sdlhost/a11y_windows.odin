@@ -370,6 +370,20 @@ win_a11y_find_enabled_menu_item :: proc(h: ^Host, id: dagda.Object_Id) -> bool {
 
 @(private = "package")
 win_a11y_apply_command :: proc(h: ^Host, cmd: Win_A11y_Command) -> bool {
+	// Run traces (#147): one "accessibility" input per UIA request, on entry,
+	// with every refusal recorded (trace.odin, trace_assistive).
+	switch cmd.kind {
+	case .Activate:
+		menu_item := win_a11y_find_enabled_menu_item(h, cmd.id)
+		trace_assistive(h, menu_item ? "a11y_menu_activate" : "a11y_activate", cmd.id)
+	case .Set_Focus:
+		trace_assistive(h, "a11y_focus", cmd.id)
+	case .Set_Value:
+		trace_assistive(h, "a11y_text_replace", cmd.id)
+	case .Select_Text_Range:
+		trace_assistive(h, "a11y_select", cmd.id)
+	}
+	defer trace_assistive_done(h)
 	switch cmd.kind {
 	case .Activate:
 		// Preserve focused editable field & caret/selection across action dispatch
@@ -397,6 +411,9 @@ win_a11y_apply_command :: proc(h: ^Host, cmd: Win_A11y_Command) -> bool {
 			}
 		}
 		dispatch_host = prev_host
+		if !applied {
+			trace_assistive_refused(h, "not_activatable")
+		}
 		if applied {
 			if !host_rebuild_frame(h) {
 				h.a11y.rebuild_failed = true
@@ -430,6 +447,8 @@ win_a11y_apply_command :: proc(h: ^Host, cmd: Win_A11y_Command) -> bool {
 			h.focus.has_focus = true
 			h.focus.focused_id = cmd.id
 			h.needs_redraw = true
+		} else {
+			trace_assistive_refused(h, "not_focusable")
 		}
 		if h.a11y.win != nil && h.a11y.win.hwnd != nil {
 			_ = win.SetFocus(h.a11y.win.hwnd)
@@ -438,11 +457,13 @@ win_a11y_apply_command :: proc(h: ^Host, cmd: Win_A11y_Command) -> bool {
 	case .Set_Value:
 		if !text_edit_is_target(h.app.text_edit, h.app.editable_text_targets, cmd.id) ||
 		   h.app.text_edit.on_commit == nil {
+			trace_assistive_refused(h, "not_editable")
 			return true
 		}
 		// Respect live IME composition policy: never mutate committed text under
 		// an active composition on this field.
 		if h.text_edit.focused && h.text_edit.active_id == cmd.id && dagda.is_composing(&h.text_edit.session) {
+			trace_assistive_refused(h, "composing")
 			return true
 		}
 		el, found := dagda.find(h.frame, cmd.id)
@@ -458,6 +479,7 @@ win_a11y_apply_command :: proc(h: ^Host, cmd: Win_A11y_Command) -> bool {
 		defer dagda.text_session_destroy(&val_session)
 		edit := dagda.replace_range(&val_session, el.text, 0, len(el.text), cmd.text)
 		if edit.err != .None {
+			trace_assistive_refused(h, "invalid_edit")
 			return true
 		}
 		defer dagda.edit_destroy(&val_session, &edit)
@@ -491,15 +513,19 @@ win_a11y_apply_command :: proc(h: ^Host, cmd: Win_A11y_Command) -> bool {
 					}
 				}
 			}
+		} else {
+			trace_assistive_refused(h, "rejected_by_app")
 		}
 
 	case .Select_Text_Range:
 		if !text_edit_is_target(h.app.text_edit, h.app.editable_text_targets, cmd.id) {
+			trace_assistive_refused(h, "not_focusable")
 			return true
 		}
 		// Respect live IME composition policy: preserve preedit and existing range
 		// while composing on this field.
 		if h.text_edit.focused && h.text_edit.active_id == cmd.id && dagda.is_composing(&h.text_edit.session) {
+			trace_assistive_refused(h, "composing")
 			return true
 		}
 		if !h.text_edit.focused || h.text_edit.active_id != cmd.id {
