@@ -8,7 +8,7 @@ on:
 
 env:
   PR191_SHA: 6b1174b7c24d329795638104ce613a8f25b65a34   # #155 native dialogs (PR #191 head)
-  SHAPED_SHA: 8731450274431c52755ddfb907dc5370ff1226ad  # #183 Cocoa IME placement fix (local candidate, shipped as a bundle)
+  SHAPED_SHA: 19003e09320cd0f8c7171a44c319207ddcffd741  # #183 Cocoa IME placement fix, PR #200 head (IME code identical to 8731450, run 47668092133)
   SHAPED_BASELINE: 21620078990d789c14455e4fd119d75b830e0b2c  # last pre-fix candidate (same tree minus the Cocoa rect fix)
 
 jobs:
@@ -27,16 +27,15 @@ jobs:
           ref: ${{ env.PR191_SHA }}
           path: pr191
 
-      - name: Check out the #183 candidate at the exact SHA (from the bundle on this branch)
+      - name: Check out the #183 candidate and baseline (full history)
         uses: actions/checkout@v4
         with:
           ref: feat/shaped-text
           fetch-depth: 0
           path: shaped
 
-      - name: Apply the candidate bundle and pin the SHA
+      - name: Pin the candidate SHA and add the baseline worktree
         run: |
-          git -C shaped fetch "$GITHUB_WORKSPACE/harness/verify/mac/shaped-8731450.bundle" refs/heads/verify-tmp-8731450
           git -C shaped -c advice.detachedHead=false checkout "$SHAPED_SHA"
           git -C shaped worktree add --detach "$GITHUB_WORKSPACE/shaped-baseline" "$SHAPED_BASELINE"
 
@@ -78,7 +77,7 @@ jobs:
           (cd shaped && bash scripts/setup-odin.sh && ./scripts/odin.sh build examples/shaped-text -collection:dagda=. -out:"$RUNNER_TEMP/shaped-text")
           (cd shaped-baseline && bash scripts/setup-odin.sh && ./scripts/odin.sh build examples/shaped-text -collection:dagda=. -out:"$RUNNER_TEMP/shaped-text-baseline")
 
-      - name: "#183 side by side on one desktop: baseline 2162007 then fix 8731450, fresh fixture each"
+      - name: "#183 side by side on one desktop: baseline 2162007 then fix 19003e0, fresh fixture each"
         id: ime
         timeout-minutes: 20
         continue-on-error: true

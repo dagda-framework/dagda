@@ -187,6 +187,7 @@ class Run:
             out = remedy()
             time.sleep(0.8)
             before = self.edits()[-1]
+            comps_before = len([l for l in self.lines() if l.startswith("COMPOSITION")])
             self.nat("keys", "--pid", pid, "n")
             time.sleep(0.6)
             e = self.edits()[-1]
@@ -196,6 +197,7 @@ class Run:
             self.log(f"attach try [{name}]: composing={e['composing']} preedit={e['preedit']!r} tis={rec['tis']}")
             if e["composing"]:
                 att["attached"], att["route"] = True, name
+                att["comps_before_probe"] = comps_before  # the composing probe n opens the case's composition
                 return
             if e["text"] != before["text"]:
                 self.nat("keys", "--pid", pid, "delete")
@@ -399,7 +401,7 @@ class Run:
         self.report["caret_before"] = self.painted_caret("before")
         self.attach_ime()
         commits0 = len([l for l in self.lines() if l.startswith("COMMIT")])
-        self.comps0 = len([l for l in self.lines() if l.startswith("COMPOSITION")])
+        self.comps0 = self.report["attach"].get("comps_before_probe", len([l for l in self.lines() if l.startswith("COMPOSITION")]))
 
         if not self.report["attach"]["attached"]:
             self.report["checks"]["ime_attached_to_fixture"] = False
