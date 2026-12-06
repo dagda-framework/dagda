@@ -2,7 +2,7 @@ name: macOS desktop verification (temporary, v0.5.0)
 
 # Verification-only workflow on branch verify/v050-mac-desktop. Never merged.
 # This push: the maintained #200 probe with the 英数/かな re-attach step
-# (bb44079, shipped as a bundle on top of origin/feat/shaped-text 9de0aff),
+# (shipped as a bundle on top of origin/feat/shaped-text 9de0aff),
 # run three times with a fresh fixture each on one hosted desktop.
 # Earlier pushes ran the paired IME and dialog receipts (see git history).
 on:
@@ -10,7 +10,7 @@ on:
     branches: [verify/v050-mac-desktop]
 
 env:
-  PROBE_SHA: bb440793cb888b1cc441b693f0bdbefd79f63eea
+  PROBE_SHA: 76cce105ca3bc3cb02cc8f463ece7029fb8c1720
 
 jobs:
   mac-probe:
@@ -23,7 +23,7 @@ jobs:
         with: {ref: feat/shaped-text, fetch-depth: 0, path: shaped}
       - name: Pin the probe commit
         run: |
-          git -C shaped fetch "$GITHUB_WORKSPACE/harness/verify/mac/shaped-bb44079.bundle" refs/heads/verify-tmp-bb44079
+          git -C shaped fetch "$GITHUB_WORKSPACE/harness/verify/mac/shaped-probe.bundle" refs/heads/verify-tmp-probe
           git -C shaped -c advice.detachedHead=false checkout "$PROBE_SHA"
           test "$(git -C shaped rev-parse HEAD)" = "$PROBE_SHA"
           mkdir -p "$RUNNER_TEMP/out"
