@@ -11,7 +11,7 @@ import tempfile
 import time
 
 ROOT = pathlib.Path(__file__).resolve().parents[3]
-ODIN = str(ROOT / "scripts" / "odin.sh")
+ODIN = os.environ.get("ODIN") or str(ROOT / "scripts" / ("odin.ps1" if os.name == "nt" else "odin.sh"))
 EXAMPLE = ROOT / "examples" / "driver-permissions"
 CLIENT = ROOT / "examples" / "dagda-client"
 
@@ -59,8 +59,9 @@ def text_by_role(resp: dict, role: str) -> str:
 
 def main() -> None:
     with tempfile.TemporaryDirectory(prefix="dagda-perm-e2e-") as tmp:
-        binary = os.path.join(tmp, "driver-permissions")
-        client_bin = os.path.join(tmp, "dagda-client")
+        ext = ".exe" if os.name == "nt" else ""
+        binary = os.path.join(tmp, f"driver-permissions{ext}")
+        client_bin = os.path.join(tmp, f"dagda-client{ext}")
         subprocess.check_call([ODIN, "build", str(EXAMPLE), f"-collection:dagda={ROOT}", f"-out:{binary}"])
         subprocess.check_call([ODIN, "build", str(CLIENT), f"-collection:dagda={ROOT}", f"-out:{client_bin}"])
 
@@ -81,8 +82,9 @@ def main() -> None:
         )
         try:
             launch_token = wait_ready(sock_path, token_path, proc)
-            mode = stat.S_IMODE(os.lstat(token_path).st_mode)
-            assert mode == 0o600, f"expected 0600 token file, got {oct(mode)}"
+            if os.name != "nt":
+                mode = stat.S_IMODE(os.lstat(token_path).st_mode)
+                assert mode == 0o600, f"expected 0600 token file, got {oct(mode)}"
 
             # 1. Unauthenticated client is rejected with Unauthorized.
             unauth = DriverClient(sock_path)

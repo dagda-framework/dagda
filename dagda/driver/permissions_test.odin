@@ -121,11 +121,10 @@ test_permissions_auth_scopes_preview_roles_and_host_ops :: proc(t: ^testing.T) {
 	allowed_invoke := [1]string{"action.safe"}
 	allowed_edit := [1]string{"doc.title"}
 
-	use_token_file := ODIN_OS != .Windows
 	policy := Policy{
 		enabled                 = true,
 		tokens                  = grants[:],
-		token_file              = use_token_file ? tok_path : "",
+		token_file              = tok_path,
 		token_file_scopes       = {.Inspect},
 		allowed_invoke_roles    = allowed_invoke[:],
 		allowed_edit_roles      = allowed_edit[:],
@@ -140,17 +139,15 @@ test_permissions_auth_scopes_preview_roles_and_host_ops :: proc(t: ^testing.T) {
 		},
 	}
 
-	when ODIN_OS == .Windows {
-		// Generated token_file mode fails closed on Windows until verified with an explicit owner-only DACL.
-		fail_srv: Server
-		fail_policy := policy
-		fail_policy.token_file = tok_path
-		testing.expect(t, !server_start_with_policy(&fail_srv, sock_path, fail_policy))
-	}
-
 	srv: Server
 	testing.expect(t, server_start_with_policy(&srv, sock_path, policy))
 	defer server_stop(&srv)
+
+	// Attempting to start another server reusing an existing token_file fails closed on all OSs.
+	dup_sock := fmt.aprintf("%s/dup.sock", dir)
+	defer delete(dup_sock)
+	dup_srv: Server
+	testing.expect(t, !server_start_with_policy(&dup_srv, dup_sock, policy))
 
 	// Register incoming host ops (capture #146 and dialog #155/#191) to verify central enforcement before callbacks.
 	testing.expect_value(t, server_register_op(&srv, {
@@ -196,18 +193,16 @@ test_permissions_auth_scopes_preview_roles_and_host_ops :: proc(t: ^testing.T) {
 		handle = proc(_: rawptr, _: dagda.Frame, _: Request) -> (string, bool) { return "", false },
 	}), Host_Op_Error.Built_In)
 
-	// Verify per-launch token file on POSIX (64 hex chars, 0600 mode); use inspect-tok on Windows.
-	launch_tok := "inspect-tok"
-	tok_bytes: []u8
-	if use_token_file {
-		tok_err: os.Error
-		tok_bytes, tok_err = os.read_entire_file_from_path(tok_path, context.allocator)
-		testing.expect(t, tok_err == nil)
-		launch_tok = strings.trim_space(string(tok_bytes))
-		testing.expect_value(t, len(launch_tok), 64)
-		testing.expect(t, token_file_is_owner_only(tok_path))
+	// Verify per-launch token file on all OSs (64 hex chars + owner-only 0600 on POSIX / protected owner-only DACL on Windows).
+	tok_bytes, tok_err := os.read_entire_file_from_path(tok_path, context.allocator)
+	testing.expect(t, tok_err == nil)
+	defer {
+		for i in 0 ..< len(tok_bytes) { tok_bytes[i] = 0 }
+		delete(tok_bytes)
 	}
-	defer delete(tok_bytes)
+	launch_tok := strings.trim_space(string(tok_bytes))
+	testing.expect_value(t, len(launch_tok), 64)
+	testing.expect(t, token_file_is_owner_only(tok_path))
 
 	// Client 1: unauthenticated -> bad tokens -> per-launch inspect-only token.
 	c1, ok1 := connect_unix(sock_path)

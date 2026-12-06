@@ -403,6 +403,12 @@ jobs:
           SDL_AUDIODRIVER: dummy
         run: python3 examples/counter/tests/capture_test.py build/counter-capture-146
 
+      - name: Run the driver permissions acceptance test
+        env:
+          SDL_VIDEODRIVER: dummy
+          SDL_AUDIODRIVER: dummy
+        run: python3 examples/driver-permissions/tests/e2e_driver_permissions.py
+
       - name: Run the macOS shortcuts process check
         run: python3 examples/shared-text/tests/macos_shortcuts_test.py
 
@@ -527,3 +533,16 @@ jobs:
           $env:LIB = "C:\vcpkg\installed\x64-windows\lib;$env:LIB"
           $env:PATH = "C:\vcpkg\installed\x64-windows\bin;$env:PATH"
           python examples/shared-text/tests/e2e_shared_text.py build/shared-text-capture-win
+
+      - name: Run the driver permissions acceptance test on Windows
+        shell: pwsh
+        timeout-minutes: 5
+        env:
+          SDL_VIDEODRIVER: dummy
+          SDL_AUDIODRIVER: dummy
+        run: |
+          $pin = (Get-Content -Raw dagda.lock | ConvertFrom-Json).platforms.'windows-amd64'
+          $env:ODIN = (Resolve-Path ".tools/odin-$($pin.version)/odin.exe").Path
+          $env:LIB = "C:\vcpkg\installed\x64-windows\lib;$env:LIB"
+          $env:PATH = "C:\vcpkg\installed\x64-windows\bin;$env:PATH"
+          python examples/driver-permissions/tests/e2e_driver_permissions.py

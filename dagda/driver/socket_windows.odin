@@ -2,7 +2,45 @@
 package driver
 
 import "core:c"
+import "core:strings"
 import win "core:sys/windows"
+
+foreign import advapi32_sec "system:Advapi32.lib"
+
+SDDL_REVISION_1 :: win.DWORD(1)
+SE_FILE_OBJECT :: win.DWORD(1)
+OWNER_SECURITY_INFORMATION :: win.DWORD(0x00000001)
+DACL_SECURITY_INFORMATION :: win.DWORD(0x00000004)
+FILE_FLAG_OPEN_REPARSE_POINT :: win.DWORD(0x00200000)
+
+@(default_calling_convention = "system")
+foreign advapi32_sec {
+	ConvertStringSecurityDescriptorToSecurityDescriptorW :: proc(
+		StringSecurityDescriptor: win.LPCWSTR,
+		StringSDRevision: win.DWORD,
+		SecurityDescriptor: ^win.PSECURITY_DESCRIPTOR,
+		SecurityDescriptorSize: ^win.ULONG,
+	) -> win.BOOL ---
+
+	ConvertSecurityDescriptorToStringSecurityDescriptorW :: proc(
+		SecurityDescriptor: win.PSECURITY_DESCRIPTOR,
+		RequestedStringSDRevision: win.DWORD,
+		SecurityInformation: win.DWORD,
+		StringSecurityDescriptor: ^win.wstring,
+		StringSecurityDescriptorLen: ^win.ULONG,
+	) -> win.BOOL ---
+
+	GetNamedSecurityInfoW :: proc(
+		pObjectName: win.LPCWSTR,
+		ObjectType: win.DWORD,
+		SecurityInfo: win.DWORD,
+		ppsidOwner: ^win.PSID,
+		ppsidGroup: ^win.PSID,
+		ppDacl: ^rawptr,
+		ppSacl: ^rawptr,
+		ppSecurityDescriptor: ^win.PSECURITY_DESCRIPTOR,
+	) -> win.DWORD ---
+}
 
 // Winsock AF_UNIX transport: same --socket path interface
 // and newline wire protocol as POSIX. Odin's Windows
@@ -200,11 +238,121 @@ restrict_socket_owner_only :: proc(path: string) {
 	// Winsock AF_UNIX sockets inherit the user's directory ACL.
 }
 
-// write_private_token_file fails closed on Windows until an explicit
-// owner-only protected DACL creation path is implemented and verified on
-// Windows CI. Explicit Policy.tokens grants remain available cross-platform.
+@(private = "file")
+current_user_sid_string :: proc() -> (sid_str: string, ok: bool) {
+	tok: win.HANDLE
+	if !win.OpenProcessToken(win.GetCurrentProcess(), win.TOKEN_QUERY, &tok) {
+		return "", false
+	}
+	defer win.CloseHandle(tok)
+
+	needed: win.DWORD
+	_ = win.GetTokenInformation(tok, .TokenUser, nil, 0, &needed)
+	if needed == 0 {
+		return "", false
+	}
+	buf, berr := make([]u8, int(needed))
+	if berr != nil || len(buf) != int(needed) {
+		if len(buf) > 0 { delete(buf) }
+		return "", false
+	}
+	defer delete(buf)
+	if !win.GetTokenInformation(tok, .TokenUser, raw_data(buf), needed, &needed) {
+		return "", false
+	}
+	tu := (^win.TOKEN_USER)(raw_data(buf))
+	if tu.User.Sid == nil {
+		return "", false
+	}
+	sid_w: win.wstring
+	if !win.ConvertSidToStringSidW((^win.SID)(tu.User.Sid), &sid_w) || sid_w == nil {
+		return "", false
+	}
+	defer win.LocalFree(rawptr(sid_w))
+
+	s, serr := win.wstring_to_utf8_alloc(sid_w, -1, context.allocator)
+	if serr != nil || len(s) == 0 {
+		if len(s) > 0 { delete(s) }
+		return "", false
+	}
+	return s, true
+}
+
+// write_private_token_file creates a brand-new file at path with an explicit,
+// protected, owner-only DACL ("D:P(A;;FA;;;<current-user-sid>)") applied
+// atomically at creation time via SECURITY_ATTRIBUTES and CREATE_NEW.
+// Fails closed on any ACL, allocation, existing-file, or I/O error.
 write_private_token_file :: proc(path: string, token: string) -> bool {
-	return false
+	if len(path) == 0 || len(token) == 0 {
+		return false
+	}
+	sid_str, ok_sid := current_user_sid_string()
+	if !ok_sid {
+		return false
+	}
+	defer delete(sid_str)
+
+	sddl, serr := strings.concatenate({"D:P(A;;FA;;;", sid_str, ")"})
+	if serr != nil || len(sddl) == 0 {
+		if len(sddl) > 0 { delete(sddl) }
+		return false
+	}
+	defer delete(sddl)
+
+	sddl_w := win.utf8_to_wstring(sddl)
+	if sddl_w == nil {
+		return false
+	}
+	sd: win.PSECURITY_DESCRIPTOR
+	if !ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl_w, SDDL_REVISION_1, &sd, nil) || sd == nil {
+		return false
+	}
+	defer win.LocalFree(sd)
+
+	wpath := win.utf8_to_wstring(path)
+	if wpath == nil {
+		return false
+	}
+	sa := win.SECURITY_ATTRIBUTES{
+		nLength              = size_of(win.SECURITY_ATTRIBUTES),
+		lpSecurityDescriptor = sd,
+		bInheritHandle       = false,
+	}
+	h := win.CreateFileW(
+		wpath,
+		win.GENERIC_WRITE,
+		0,
+		&sa,
+		win.CREATE_NEW,
+		win.FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT,
+		nil,
+	)
+	if h == win.INVALID_HANDLE_VALUE {
+		return false
+	}
+
+	data, derr := make([]u8, len(token) + 1)
+	if derr != nil || len(data) != len(token) + 1 {
+		if len(data) > 0 { delete(data) }
+		_ = win.CloseHandle(h)
+		_ = win.DeleteFileW(wpath)
+		return false
+	}
+	defer {
+		for i in 0 ..< len(data) { data[i] = 0 }
+		delete(data)
+	}
+	copy(data, token)
+	data[len(token)] = '\n'
+
+	written: win.DWORD
+	ok := win.WriteFile(h, raw_data(data), win.DWORD(len(data)), &written, nil) && int(written) == len(data)
+	_ = win.CloseHandle(h)
+	if !ok {
+		_ = win.DeleteFileW(wpath)
+		return false
+	}
+	return true
 }
 
 remove_private_token_file :: proc(path: string) {
@@ -217,6 +365,70 @@ remove_private_token_file :: proc(path: string) {
 	}
 }
 
+// token_file_is_owner_only verifies on Windows that path is owned by the
+// current user SID and has a protected (D:P, non-inheriting) DACL granting
+// access exclusively to that owner SID.
 token_file_is_owner_only :: proc(path: string) -> bool {
-	return false
+	if len(path) == 0 {
+		return false
+	}
+	sid_str, ok_sid := current_user_sid_string()
+	if !ok_sid {
+		return false
+	}
+	defer delete(sid_str)
+
+	wpath := win.utf8_to_wstring(path)
+	if wpath == nil {
+		return false
+	}
+	owner_sid: win.PSID
+	sd: win.PSECURITY_DESCRIPTOR
+	rc := GetNamedSecurityInfoW(
+		wpath,
+		SE_FILE_OBJECT,
+		OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+		&owner_sid,
+		nil,
+		nil,
+		nil,
+		&sd,
+	)
+	if rc != 0 || sd == nil || owner_sid == nil {
+		if sd != nil { win.LocalFree(sd) }
+		return false
+	}
+	defer win.LocalFree(sd)
+
+	owner_w: win.wstring
+	if !win.ConvertSidToStringSidW((^win.SID)(owner_sid), &owner_w) || owner_w == nil {
+		return false
+	}
+	defer win.LocalFree(rawptr(owner_w))
+	owner_str, oerr := win.wstring_to_utf8_alloc(owner_w, -1, context.allocator)
+	if oerr != nil || owner_str != sid_str {
+		if len(owner_str) > 0 { delete(owner_str) }
+		return false
+	}
+	delete(owner_str)
+
+	dacl_w: win.wstring
+	if !ConvertSecurityDescriptorToStringSecurityDescriptorW(sd, SDDL_REVISION_1, DACL_SECURITY_INFORMATION, &dacl_w, nil) || dacl_w == nil {
+		return false
+	}
+	defer win.LocalFree(rawptr(dacl_w))
+	dacl_str, derr := win.wstring_to_utf8_alloc(dacl_w, -1, context.allocator)
+	if derr != nil {
+		if len(dacl_str) > 0 { delete(dacl_str) }
+		return false
+	}
+	defer delete(dacl_str)
+
+	expected, eerr := strings.concatenate({"D:P(A;;FA;;;", sid_str, ")"})
+	if eerr != nil {
+		if len(expected) > 0 { delete(expected) }
+		return false
+	}
+	defer delete(expected)
+	return dacl_str == expected
 }
