@@ -1,0 +1,349 @@
+package controls
+
+import "core:mem"
+import "dagda:dagda"
+import "dagda:dagda/sdlhost"
+
+// A Ui builds controls into app-owned, fixed-capacity tables. The host
+// borrows every App table once, at startup, with a fixed length (see
+// sdlhost.App), so the Ui allocates them once in ui_init, hands them to the
+// App in attach, refills them in every canvas build between ui_begin and
+// ui_end, and fills the unused slots with entries the host ignores.
+//
+// IDs: the element a person or a driver acts on always carries the
+// Object_Info the app passed (a button's ID, a row's item ID, a field's ID).
+// Parts that only paint (backgrounds, tracks, check marks) and secondary
+// labels get IDs derived from their control's ID with part_id, so they are
+// as stable as the control. The app keeps its own IDs distinct from these;
+// dagda.resolve rejects a frame with a duplicate ID, so a clash is loud.
+Ui :: struct {
+	tokens:  Tokens,
+	palette: dagda.Palette,
+	size:    dagda.Size,
+
+	// An ID that never names an element: padding for tables whose
+	// entries are matched by ID (graphics, edit targets, accessibility).
+	reserved_id: dagda.Object_Id,
+
+	elements:      []dagda.Canvas_Element,
+	graphics:      []sdlhost.Graphic,
+	label_styles:  []dagda.Label_Style_Entry,
+	button_styles: []dagda.Button_Style_Entry,
+	toggles:       []dagda.Toggle_Button,
+	edit_targets:  []dagda.Object_Id,
+	field_colors:  []sdlhost.Field_Editing_Colors,
+	placeholders:  []sdlhost.Text_Placeholder,
+	a11y:          []sdlhost.Accessibility_Node,
+	hits:          []Hit,
+	scopes:        []Scope,
+	scope_members: []dagda.Object_Id,
+
+	n_elements, n_graphics, n_label_styles, n_button_styles, n_toggles: int,
+	n_edit_targets, n_field_colors, n_placeholders, n_a11y, n_hits: int,
+	n_scopes, n_scope_members: int,
+
+	// Text the Ui formats itself (slider values), double-buffered so the
+	// previous frame's strings stay valid while the next one is built.
+	text:      [2][]u8,
+	text_used: int,
+	text_side: int,
+
+	// A control that ran out of room is dropped, never half-built; overflow
+	// says so (and ui_end leaves the canvas as built so far).
+	overflow: bool,
+
+	allocator: mem.Allocator,
+}
+
+Capacity :: struct {
+	elements:      int,
+	graphics:      int,
+	styles:        int, // label and button style entries each
+	toggles:       int,
+	edit_targets:  int,
+	scopes:        int,
+	scope_members: int,
+	text_bytes:    int,
+}
+
+DEFAULT_CAPACITY :: Capacity{
+	elements      = 1024,
+	graphics      = 512,
+	styles        = 512,
+	toggles       = 128,
+	edit_targets  = 64,
+	scopes        = 32,
+	scope_members = 512,
+	text_bytes    = 8192,
+}
+
+// DEFAULT_RESERVED_ID is the reserved ID unless the app chooses another.
+DEFAULT_RESERVED_ID :: dagda.Object_Id(0xDA6D_A0C0_FFFF_FFFF)
+
+ui_init :: proc(ui: ^Ui, scheme: Scheme, scale: f32 = 1, capacity := DEFAULT_CAPACITY, reserved_id := DEFAULT_RESERVED_ID, allocator := context.allocator) -> bool {
+	ui^ = {}
+	ui.allocator = allocator
+	ui.reserved_id = reserved_id
+	c := capacity
+	ok := true
+	alloc :: proc(ok: ^bool, $T: typeid, n: int, a: mem.Allocator) -> []T {
+		s, err := make([]T, max(n, 1), a)
+		if err != nil {
+			ok^ = false
+		}
+		return s
+	}
+	ui.elements = alloc(&ok, dagda.Canvas_Element, c.elements, allocator)
+	ui.graphics = alloc(&ok, sdlhost.Graphic, c.graphics, allocator)
+	ui.label_styles = alloc(&ok, dagda.Label_Style_Entry, c.styles, allocator)
+	ui.button_styles = alloc(&ok, dagda.Button_Style_Entry, c.styles, allocator)
+	ui.toggles = alloc(&ok, dagda.Toggle_Button, c.toggles, allocator)
+	ui.edit_targets = alloc(&ok, dagda.Object_Id, c.edit_targets, allocator)
+	ui.field_colors = alloc(&ok, sdlhost.Field_Editing_Colors, c.edit_targets, allocator)
+	ui.placeholders = alloc(&ok, sdlhost.Text_Placeholder, c.edit_targets, allocator)
+	ui.a11y = alloc(&ok, sdlhost.Accessibility_Node, c.elements, allocator)
+	ui.hits = alloc(&ok, Hit, c.elements, allocator)
+	ui.scopes = alloc(&ok, Scope, c.scopes, allocator)
+	ui.scope_members = alloc(&ok, dagda.Object_Id, c.scope_members, allocator)
+	ui.text[0] = alloc(&ok, u8, c.text_bytes, allocator)
+	ui.text[1] = alloc(&ok, u8, c.text_bytes, allocator)
+	if !ok {
+		ui_destroy(ui)
+		return false
+	}
+	set_theme(ui, scheme, scale)
+	pad_tables(ui)
+	return true
+}
+
+ui_destroy :: proc(ui: ^Ui) {
+	a := ui.allocator
+	delete(ui.elements, a)
+	delete(ui.graphics, a)
+	delete(ui.label_styles, a)
+	delete(ui.button_styles, a)
+	delete(ui.toggles, a)
+	delete(ui.edit_targets, a)
+	delete(ui.field_colors, a)
+	delete(ui.placeholders, a)
+	delete(ui.a11y, a)
+	delete(ui.hits, a)
+	delete(ui.scopes, a)
+	delete(ui.scope_members, a)
+	delete(ui.text[0], a)
+	delete(ui.text[1], a)
+	ui^ = {}
+}
+
+// set_theme switches the tokens and the palette the host reads through
+// App.palette. Call it on the host thread (a handler or the builder) and
+// rebuild; nothing else changes, so focus and text sessions survive.
+set_theme :: proc(ui: ^Ui, scheme: Scheme, scale: f32 = 1) {
+	ui.tokens = tokens(scheme, scale)
+	ui.palette = palette_of(ui.tokens)
+}
+
+// attach points the App's tables at the Ui. Call it once before
+// sdlhost.run; the App keeps these slice descriptors for the run. It turns
+// on text editing for the Ui's fields and leaves every other App field as
+// the app set it.
+attach :: proc(ui: ^Ui, app: ^sdlhost.App) {
+	app.graphics = ui.graphics
+	app.label_styles = ui.label_styles
+	app.button_styles = ui.button_styles
+	app.toggle_buttons = ui.toggles
+	app.editable_text_targets = ui.edit_targets
+	app.field_editing_colors = ui.field_colors
+	app.text_placeholders = ui.placeholders
+	app.accessibility_nodes = ui.a11y
+	app.palette = &ui.palette
+	app.text_edit.enabled = true
+}
+
+// ui_begin starts a build for a canvas of the given size (normally
+// sdlhost.current_viewport(), so one canvas unit is one window point).
+ui_begin :: proc(ui: ^Ui, size: dagda.Size) {
+	ui.size = size
+	ui.n_elements, ui.n_graphics, ui.n_label_styles, ui.n_button_styles = 0, 0, 0, 0
+	ui.n_toggles, ui.n_edit_targets, ui.n_field_colors, ui.n_placeholders = 0, 0, 0, 0
+	ui.n_a11y, ui.n_hits, ui.n_scopes, ui.n_scope_members = 0, 0, 0, 0
+	ui.overflow = false
+	ui.text_side = 1 - ui.text_side
+	ui.text_used = 0
+}
+
+// ui_end pads the tables and returns the canvas to give the host.
+ui_end :: proc(ui: ^Ui) -> dagda.Canvas {
+	pad_tables(ui)
+	return {size = ui.size, elements = ui.elements[:ui.n_elements]}
+}
+
+@(private = "package")
+pad_tables :: proc(ui: ^Ui) {
+	r := ui.reserved_id
+	for &g in ui.graphics[ui.n_graphics:] { g = {id = r} }
+	for &e in ui.label_styles[ui.n_label_styles:] { e = {id = r} }
+	for &e in ui.button_styles[ui.n_button_styles:] { e = {id = r} }
+	for &e in ui.toggles[ui.n_toggles:] { e = {id = r} }
+	for &e in ui.edit_targets[ui.n_edit_targets:] { e = r }
+	for &e in ui.field_colors[ui.n_field_colors:] { e = {id = r} }
+	for &e in ui.placeholders[ui.n_placeholders:] { e = {id = r} }
+	for &e in ui.a11y[ui.n_a11y:] { e = {id = r} }
+}
+
+// part_id derives the ID of a painted part of a control from the control's
+// ID: stable as long as the control's ID is, and spread over the 64-bit space
+// (SplitMix64) so it does not land on the app's small sequential IDs.
+part_id :: proc(owner: dagda.Object_Id, part: u64) -> dagda.Object_Id {
+	z := u64(owner) + 0x9E37_79B9_7F4A_7C15 * (part + 1)
+	z = (z ~ (z >> 30)) * 0xBF58_476D_1CE4_E5B9
+	z = (z ~ (z >> 27)) * 0x94D0_49BB_1331_11EB
+	return dagda.Object_Id(z ~ (z >> 31))
+}
+
+// --- table appends; each returns false (and sets overflow) when full ---
+
+@(private = "package")
+room :: proc(ui: ^Ui, elements: int, graphics := 0) -> bool {
+	if ui.n_elements + elements > len(ui.elements) || ui.n_graphics + graphics > len(ui.graphics) || ui.n_hits + elements > len(ui.hits) {
+		ui.overflow = true
+		return false
+	}
+	return true
+}
+
+@(private = "package")
+add_element :: proc(ui: ^Ui, info: dagda.Object_Info, kind: dagda.Element_Kind, rect: dagda.Rect, text := "") {
+	if ui.n_elements >= len(ui.elements) {
+		ui.overflow = true
+		return
+	}
+	ui.elements[ui.n_elements] = {info = info, kind = kind, text = text, bounds = rect}
+	ui.n_elements += 1
+}
+
+// add_shape adds a painted rectangle, rounded rectangle or ellipse.
+@(private = "package")
+add_shape :: proc(ui: ^Ui, id: dagda.Object_Id, role: string, kind: dagda.Element_Kind, rect: dagda.Rect, fill: Color, stroke: Color = {}, stroke_width: f32 = 0, radius: f32 = 0) {
+	if ui.n_graphics >= len(ui.graphics) {
+		ui.overflow = true
+		return
+	}
+	add_element(ui, {id = id, role = role}, kind, rect)
+	ui.graphics[ui.n_graphics] = {id = id, fill = fill, stroke = stroke, stroke_width = stroke_width, corner_radius = radius}
+	ui.n_graphics += 1
+}
+
+// add_line adds a stroke from start to end, both in canvas units.
+@(private = "package")
+add_line :: proc(ui: ^Ui, id: dagda.Object_Id, role: string, a, b: dagda.Point, color: Color, width: f32) {
+	if ui.n_graphics >= len(ui.graphics) {
+		ui.overflow = true
+		return
+	}
+	// Pad the box by the stroke so the host's clip, which is the element's
+	// box, covers the whole stroke even for a horizontal or vertical line.
+	m := max(width, 1)
+	x0, y0 := min(a.x, b.x) - m, min(a.y, b.y) - m
+	w, h := abs(b.x - a.x) + 2 * m, abs(b.y - a.y) + 2 * m
+	add_element(ui, {id = id, role = role}, .Line, {x0, y0, w, h})
+	ui.graphics[ui.n_graphics] = {
+		id = id, stroke = color, stroke_width = width,
+		start = {(a.x - x0) / w, (a.y - y0) / h},
+		end = {(b.x - x0) / w, (b.y - y0) / h},
+	}
+	ui.n_graphics += 1
+}
+
+@(private = "package")
+add_label_style :: proc(ui: ^Ui, id: dagda.Object_Id, style: dagda.Label_Style) {
+	if ui.n_label_styles >= len(ui.label_styles) {
+		ui.overflow = true
+		return
+	}
+	ui.label_styles[ui.n_label_styles] = {id = id, style = style}
+	ui.n_label_styles += 1
+}
+
+@(private = "package")
+add_button_style :: proc(ui: ^Ui, id: dagda.Object_Id, style: dagda.Button_Style) {
+	if ui.n_button_styles >= len(ui.button_styles) {
+		ui.overflow = true
+		return
+	}
+	ui.button_styles[ui.n_button_styles] = {id = id, style = style}
+	ui.n_button_styles += 1
+}
+
+@(private = "package")
+add_toggle :: proc(ui: ^Ui, id: dagda.Object_Id, state: dagda.Toggle_State) {
+	if ui.n_toggles >= len(ui.toggles) {
+		ui.overflow = true
+		return
+	}
+	ui.toggles[ui.n_toggles] = {id = id, state = state}
+	ui.n_toggles += 1
+}
+
+@(private = "package")
+add_a11y :: proc(ui: ^Ui, node: sdlhost.Accessibility_Node) {
+	if ui.n_a11y >= len(ui.a11y) {
+		ui.overflow = true
+		return
+	}
+	ui.a11y[ui.n_a11y] = node
+	ui.n_a11y += 1
+}
+
+@(private = "package")
+add_hit :: proc(ui: ^Ui, hit: Hit) {
+	if ui.n_hits >= len(ui.hits) {
+		ui.overflow = true
+		return
+	}
+	ui.hits[ui.n_hits] = hit
+	ui.n_hits += 1
+}
+
+// format copies a formatted string into the Ui's frame text buffer; the
+// string stays valid until the build after next. "" when full.
+@(private = "package")
+keep_text :: proc(ui: ^Ui, s: string) -> string {
+	buf := ui.text[ui.text_side]
+	if ui.text_used + len(s) > len(buf) {
+		ui.overflow = true
+		return ""
+	}
+	copy(buf[ui.text_used:], s)
+	out := string(buf[ui.text_used:ui.text_used + len(s)])
+	ui.text_used += len(s)
+	return out
+}
+
+// label adds a read-only text element in a token text style.
+Text_Style :: enum u8 {
+	Body,
+	Muted,
+	Small,
+	Title,
+	Danger,
+}
+
+label :: proc(ui: ^Ui, info: dagda.Object_Info, rect: dagda.Rect, text: string, style := Text_Style.Body, align := dagda.Label_H_Align.Left) {
+	t := ui.tokens
+	color := t.text
+	size := t.font_body
+	switch style {
+	case .Body:
+	case .Muted:  color = t.text_muted
+	case .Small:  color, size = t.text_muted, t.font_small
+	case .Title:  size = t.font_title
+	case .Danger: color, size = t.danger, t.font_small
+	}
+	if ui.n_label_styles >= len(ui.label_styles) {
+		ui.overflow = true
+		return
+	}
+	add_element(ui, info, .Label, rect, text)
+	add_label_style(ui, info.id, {box = .None, color = color, font_size = px(t, size), align = align, valign = .Middle})
+}

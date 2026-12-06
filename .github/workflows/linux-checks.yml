@@ -45,6 +45,7 @@ jobs:
           ./scripts/odin.sh test tests/bidi-conformance -collection:dagda=.
           ./scripts/odin.sh test dagda/driver -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
           ./scripts/odin.sh test dagda/sdlhost -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
+          ./scripts/odin.sh test dagda/controls -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
           ./scripts/odin.sh test benchmarks/outline -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
           ./scripts/odin.sh test examples/title-model -collection:dagda=.
           ./scripts/odin.sh test examples/title-driver -collection:dagda=.
@@ -124,6 +125,24 @@ jobs:
           SDL_AUDIODRIVER: dummy
           NO_AT_BRIDGE: "1"
         run: python3 examples/clipboard-drop/tests/e2e_clipboard_drop.py
+
+      - name: Drive the control gallery and capture every entry per theme, scale and width (#151)
+        env:
+          SDL_AUDIODRIVER: dummy
+          NO_AT_BRIDGE: "1"
+        run: |
+          ./scripts/odin.sh check examples/controls-gallery -collection:dagda=. -target:darwin_arm64
+          ./scripts/odin.sh check examples/controls-gallery -collection:dagda=. -target:windows_amd64
+          python3 tests/controls/gallery_e2e.py
+          SDL_VIDEODRIVER=dummy python3 tests/controls/gallery_capture.py --no-build
+
+      - name: Upload the control gallery captures
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: controls-gallery-captures
+          if-no-files-found: ignore
+          path: build/gallery-captures
 
       - name: Run the dagda CLI separate-process test and type-check it for macOS and Windows
         env:
