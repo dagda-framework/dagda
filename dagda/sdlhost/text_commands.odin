@@ -117,6 +117,7 @@ host_invoke_text_command :: proc(h: ^Host, cmd: Text_Command) -> bool {
 	case .Select_All: ev.key.key = sdl.K_A
 	}
 
+	h.text_edit.logical_arrows = h.app.text_caret_movement == .Logical
 	tres := text_edit_handle_event(
 		&h.text_edit,
 		h.ime_window,
