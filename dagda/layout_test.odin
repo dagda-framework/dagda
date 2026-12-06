@@ -269,3 +269,84 @@ test_layout_validation_and_many_children :: proc(t: ^testing.T) {
 		expect_rect(t, many_elems[i].bounds, {f32(i) * 10, 0, 10, 10}, "many child")
 	}
 }
+
+@(test)
+test_layout_width_dependent_measure_hints :: proc(t: ^testing.T) {
+	// Natural single-line size is 240x10; wraps into ceil(240 / max_width) lines of 10px when constrained.
+	wrap_measure :: proc(user_data: rawptr, el: Canvas_Element, max_width: f32) -> Size {
+		_ = el
+		if user_data != nil {
+			(^f32)(user_data)^ = max_width
+		}
+		if max_width > 0 && max_width < 240 {
+			lines := math.ceil(240 / max_width)
+			return {width = max_width, height = lines * 10}
+		}
+		return {width = 240, height = 10}
+	}
+
+	// 1. Fixed width (60) inside 300-wide column measures height at max_width=60 -> 60x40.
+	{
+		els := [?]Canvas_Element{{info = {id = 1, role = "p"}, kind = .Label, text = "wrapped"}}
+		cv := Canvas{size = {300, 200}, elements = els[:]}
+		last_hint: f32 = -1
+		children := [?]Layout_Node{layout_element(0, width = layout_fixed(60))}
+		testing.expect(t, layout_compute(&cv, layout_column(children[:]), wrap_measure, &last_hint))
+		testing.expect(t, approx(last_hint, 60))
+		expect_rect(t, els[0].bounds, {0, 0, 60, 40}, "fixed width wrap in column")
+	}
+
+	// 2. Percent width (20% of 300 = 60) inside 300-wide column measures height at 60 -> 60x40.
+	{
+		els := [?]Canvas_Element{{info = {id = 1, role = "p"}, kind = .Label, text = "wrapped"}}
+		cv := Canvas{size = {300, 200}, elements = els[:]}
+		children := [?]Layout_Node{layout_element(0, width = layout_percent(20))}
+		testing.expect(t, layout_compute(&cv, layout_column(children[:]), wrap_measure))
+		expect_rect(t, els[0].bounds, {0, 0, 60, 40}, "percent width wrap in column")
+	}
+
+	// 3. Auto width with max_width=60 inside 300-wide column measures height at 60 -> 60x40.
+	{
+		els := [?]Canvas_Element{{info = {id = 1, role = "p"}, kind = .Label, text = "wrapped"}}
+		cv := Canvas{size = {300, 200}, elements = els[:]}
+		children := [?]Layout_Node{layout_element(0, max_width = 60)}
+		testing.expect(t, layout_compute(&cv, layout_column(children[:]), wrap_measure))
+		expect_rect(t, els[0].bounds, {0, 0, 60, 40}, "max_width wrap in column")
+	}
+
+	// 4. Stretch alignment in a 60-wide column measures height at 60 -> 60x40.
+	{
+		els := [?]Canvas_Element{{info = {id = 1, role = "p"}, kind = .Label, text = "wrapped"}}
+		cv := Canvas{size = {60, 200}, elements = els[:]}
+		children := [?]Layout_Node{layout_element(0)}
+		testing.expect(t, layout_compute(&cv, layout_column(children[:], align = .Stretch), wrap_measure))
+		expect_rect(t, els[0].bounds, {0, 0, 60, 40}, "stretch wrap in column")
+	}
+
+	// 5. Nested padded column (width=80, padding=10 -> inner 60) inside 300-wide column.
+	{
+		els := [?]Canvas_Element{
+			{info = {id = 1, role = "p"}, kind = .Label, text = "wrapped"},
+			{info = {id = 2, role = "after"}, kind = .Button, text = "OK"},
+		}
+		cv := Canvas{size = {300, 200}, elements = els[:]}
+		inner := [?]Layout_Node{layout_element(0)}
+		outer := [?]Layout_Node{
+			layout_column(inner[:], padding = layout_padding_all(10), width = layout_fixed(80)),
+			layout_element(1, width = layout_fixed(80), height = layout_fixed(20)),
+		}
+		testing.expect(t, layout_compute(&cv, layout_column(outer[:]), wrap_measure))
+		expect_rect(t, els[0].bounds, {10, 10, 60, 40}, "nested column wrapped child")
+		expect_rect(t, els[1].bounds, {0, 60, 80, 20}, "sibling after nested wrapped column")
+	}
+
+	// 6. Unconstrained Auto child inside a Row keeps natural sizing (max_width=0 -> 240x10).
+	{
+		els := [?]Canvas_Element{{info = {id = 1, role = "p"}, kind = .Label, text = "natural"}}
+		cv := Canvas{size = {300, 200}, elements = els[:]}
+		last_hint: f32 = -1
+		children := [?]Layout_Node{layout_element(0)}
+		testing.expect(t, layout_compute(&cv, layout_row(children[:]), wrap_measure, &last_hint))
+		expect_rect(t, els[0].bounds, {0, 0, 240, 10}, "unconstrained natural row child")
+	}
+}

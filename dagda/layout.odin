@@ -278,13 +278,47 @@ layout_measure_element :: proc(ctx: ^Layout_Ctx, index: int, max_width: f32) -> 
 }
 
 @(private = "file")
-layout_intrinsic_size :: proc(ctx: ^Layout_Ctx, node: Layout_Node, max_width: f32, depth: int) -> Size {
+layout_effective_width_hint :: proc(node: Layout_Node, avail_w: f32, stretch_w: bool) -> f32 {
+	avail := layout_finite_nonneg(avail_w)
+	switch node.width.kind {
+	case .Fixed:
+		return layout_clamp_dim(node.width.value, node.min_width, node.max_width)
+	case .Percent:
+		if avail > 0 {
+			return layout_clamp_dim(avail * layout_finite_nonneg(node.width.value) / 100, node.min_width, node.max_width)
+		}
+		if node.max_width > 0 {
+			return layout_clamp_dim(node.max_width, node.min_width, node.max_width)
+		}
+		return 0
+	case .Auto:
+		if stretch_w && avail > 0 {
+			return layout_clamp_dim(avail, node.min_width, node.max_width)
+		}
+		max_w := layout_finite_nonneg(node.max_width)
+		if max_w > 0 && avail > 0 {
+			return layout_clamp_dim(min(avail, max_w), node.min_width, max_w)
+		}
+		if max_w > 0 {
+			return layout_clamp_dim(max_w, node.min_width, max_w)
+		}
+		if avail > 0 {
+			return layout_clamp_dim(avail, node.min_width, 0)
+		}
+		return 0
+	}
+	return 0
+}
+
+@(private = "file")
+layout_intrinsic_size :: proc(ctx: ^Layout_Ctx, node: Layout_Node, avail_w: f32, depth: int, stretch_w := false) -> Size {
 	if depth > LAYOUT_MAX_DEPTH {
 		return {}
 	}
+	eff_w := layout_effective_width_hint(node, avail_w, stretch_w)
 	switch node.kind {
 	case .Element:
-		measured := layout_measure_element(ctx, node.element_index, max_width)
+		measured := layout_measure_element(ctx, node.element_index, eff_w)
 		w: f32
 		switch node.width.kind {
 		case .Auto:    w = measured.width
@@ -308,11 +342,9 @@ layout_intrinsic_size :: proc(ctx: ^Layout_Ctx, node: Layout_Node, max_width: f3
 		pad_b := layout_finite_nonneg(node.padding.bottom)
 		gap := layout_finite_nonneg(node.gap)
 
-		inner_max_w: f32 = 0
-		if node.width.kind == .Fixed {
-			inner_max_w = max(layout_clamp_dim(node.width.value, node.min_width, node.max_width) - pad_l - pad_r, 0)
-		} else if max_width > 0 {
-			inner_max_w = max(max_width - pad_l - pad_r, 0)
+		inner_avail_w: f32 = 0
+		if eff_w > 0 {
+			inner_avail_w = max(eff_w - pad_l - pad_r, 0)
 		}
 
 		content_w: f32 = 0
@@ -322,8 +354,15 @@ layout_intrinsic_size :: proc(ctx: ^Layout_Ctx, node: Layout_Node, max_width: f3
 			if child.position != .Flow {
 				continue
 			}
-			child_hint_w := node.kind == .Column ? inner_max_w : 0
-			cs := layout_intrinsic_size(ctx, child, child_hint_w, depth + 1)
+			child_avail_w: f32 = 0
+			child_stretch_w := false
+			if node.kind == .Column {
+				child_avail_w = inner_avail_w
+				child_stretch_w = node.align == .Stretch
+			} else if child.width.kind == .Percent {
+				child_avail_w = inner_avail_w
+			}
+			cs := layout_intrinsic_size(ctx, child, child_avail_w, depth + 1, child_stretch_w)
 			if node.kind == .Row {
 				if flow_count > 0 {
 					content_w += gap
@@ -458,7 +497,8 @@ layout_place_node :: proc(ctx: ^Layout_Ctx, node: Layout_Node, rect: Rect, depth
 			intrinsic_main: f32 = 0
 			if main_spec.kind == .Auto {
 				hint_w := is_row ? 0 : inner_w
-				intr := layout_intrinsic_size(ctx, child, hint_w, depth + 1)
+				stretch_w := !is_row && node.align == .Stretch
+				intr := layout_intrinsic_size(ctx, child, hint_w, depth + 1, stretch_w)
 				intrinsic_main = is_row ? intr.width : intr.height
 			}
 			base := layout_resolve_axis(main_spec, main_avail, intrinsic_main, min_main, max_main)
@@ -608,7 +648,8 @@ layout_place_node :: proc(ctx: ^Layout_Ctx, node: Layout_Node, rect: Rect, depth
 					cross_size = layout_clamp_dim(cross_avail, min_cross, max_cross)
 				} else {
 					hint_w := is_row ? item.main_size : inner_w
-					intr := layout_intrinsic_size(ctx, child, hint_w, depth + 1)
+					stretch_w := is_row && item.main_size > 0
+					intr := layout_intrinsic_size(ctx, child, hint_w, depth + 1, stretch_w)
 					intr_cross := is_row ? intr.height : intr.width
 					cross_size = layout_clamp_dim(intr_cross, min_cross, max_cross)
 				}
@@ -669,23 +710,18 @@ layout_resolve_absolute :: proc(ctx: ^Layout_Ctx, node: Layout_Node, parent: Rec
 	x := parent.x + layout_finite(node.bounds.x)
 	y := parent.y + layout_finite(node.bounds.y)
 
-	need_intr_w := node.width.kind == .Auto && !(layout_finite_nonneg(node.bounds.width) > 0)
-	need_intr_h := node.height.kind == .Auto && !(layout_finite_nonneg(node.bounds.height) > 0)
-	intr: Size
-	if need_intr_w || need_intr_h {
-		intr = layout_intrinsic_size(ctx, node, parent.width, depth)
-	}
-
 	w_fallback := layout_finite_nonneg(node.bounds.width)
-	if w_fallback <= 0 {
-		w_fallback = intr.width
+	if node.width.kind == .Auto && !(w_fallback > 0) {
+		intr_w := layout_intrinsic_size(ctx, node, parent.width, depth)
+		w_fallback = intr_w.width
 	}
-	h_fallback := layout_finite_nonneg(node.bounds.height)
-	if h_fallback <= 0 {
-		h_fallback = intr.height
-	}
-
 	w := layout_resolve_axis(node.width, parent.width, w_fallback, node.min_width, node.max_width)
+
+	h_fallback := layout_finite_nonneg(node.bounds.height)
+	if node.height.kind == .Auto && !(h_fallback > 0) {
+		intr_h := layout_intrinsic_size(ctx, node, w, depth, w > 0)
+		h_fallback = intr_h.height
+	}
 	h := layout_resolve_axis(node.height, parent.height, h_fallback, node.min_height, node.max_height)
 	return {x = x, y = y, width = w, height = h}
 }
