@@ -1,0 +1,83 @@
+# Made by `dagda new`. Builds {{NAME}} against Dagda {{DAGDA_REF}} with
+# Dagda's pinned compiler, runs its tests, and renders its first frame
+# headlessly on Linux, macOS and Windows.
+name: CI
+
+on:
+  push:
+  pull_request:
+
+env:
+  DAGDA_REPOSITORY: dagda-framework/dagda
+  DAGDA_REF: {{DAGDA_REF}}
+
+jobs:
+  unix:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-15]  # ubuntu-latest: the runner Dagda's own CI installs libsdl3-dev on
+    runs-on: ${{ matrix.os }}
+    env:
+      SDL_VIDEODRIVER: dummy
+      SDL_AUDIODRIVER: dummy
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ env.DAGDA_REPOSITORY }}
+          ref: ${{ env.DAGDA_REF }}
+          path: .dagda-src
+      - name: Install SDL3, FreeType and a font (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libsdl3-dev libfreetype-dev fonts-liberation
+      - name: Install SDL3 and FreeType (macOS)
+        if: runner.os == 'macOS'
+        run: brew install sdl3 freetype
+      - name: Install Dagda's pinned Odin
+        run: bash .dagda-src/scripts/setup-odin.sh
+      - name: Test
+        run: .dagda-src/scripts/odin.sh test src -collection:dagda=.dagda-src
+      - name: Build
+        run: |
+          mkdir -p build
+          .dagda-src/scripts/odin.sh build src -collection:dagda=.dagda-src -out:build/{{NAME}}
+      - name: Render the first frame headlessly
+        run: |
+          ./build/{{NAME}} --snap build/{{NAME}}.png --tree build/{{NAME}}.json
+          grep -q '"role":"{{IDENT}}.greeting"' build/{{NAME}}.json
+          grep -q '"role":"{{IDENT}}.name"' build/{{NAME}}.json
+
+  windows:
+    runs-on: windows-2025
+    env:
+      SDL_VIDEODRIVER: dummy
+      SDL_AUDIODRIVER: dummy
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ env.DAGDA_REPOSITORY }}
+          ref: ${{ env.DAGDA_REF }}
+          path: .dagda-src
+      - name: Install SDL3 and FreeType (vcpkg)
+        shell: pwsh
+        run: '& C:\vcpkg\vcpkg.exe install sdl3:x64-windows freetype:x64-windows'
+      - name: Install Dagda's pinned Odin
+        shell: pwsh
+        run: '& ./.dagda-src/scripts/setup-odin.ps1'
+      - name: Test, build and render the first frame headlessly
+        shell: pwsh
+        run: |
+          $env:LIB = "C:\vcpkg\installed\x64-windows\lib;$env:LIB"
+          $env:PATH = "C:\vcpkg\installed\x64-windows\bin;$env:PATH"
+          & ./.dagda-src/scripts/odin.ps1 test src "-collection:dagda=.dagda-src"
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          New-Item -ItemType Directory -Force build | Out-Null
+          & ./.dagda-src/scripts/odin.ps1 build src "-collection:dagda=.dagda-src" "-out:build/{{NAME}}.exe"
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          & ./build/{{NAME}}.exe --snap build/{{NAME}}.png --tree build/{{NAME}}.json
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          if (-not (Select-String -Quiet -Pattern '"role":"{{IDENT}}.greeting"' build/{{NAME}}.json)) { exit 1 }

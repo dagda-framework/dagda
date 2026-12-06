@@ -1,0 +1,28 @@
+# {{TITLE}}
+
+A [Dagda](https://github.com/dagda-framework/dagda) app made by `dagda new`.
+
+```sh
+dagda dev          # build, run, and restart on every saved change
+```
+
+Edit `GREETING` in `src/main.odin` and save: the window restarts in a few
+seconds, in the same place and size, with the name you typed still in the
+field. A failed build leaves the running window alone and prints the
+compiler's errors; fix the source and save again.
+
+- `src/main.odin`: the app (a window, File and Help menus, an editable
+  name field, a button).
+- `src/app_test.odin`: tests for the app's model.
+- `dagda.json`: the project manifest `dagda dev` reads.
+- `.github/workflows/ci.yml`: tests, builds and renders the first frame on
+  Linux, macOS and Windows against Dagda `{{DAGDA_REF}}`.
+
+Without the CLI:
+
+```sh
+"$DAGDA/scripts/odin.sh" test src -collection:dagda="$DAGDA"
+mkdir -p build
+"$DAGDA/scripts/odin.sh" build src -collection:dagda="$DAGDA" -out:build/{{NAME}}
+./build/{{NAME}}
+```

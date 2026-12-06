@@ -1,0 +1,183 @@
+// {{TITLE}}: a Dagda app made by `dagda new`.
+//
+// One window with a menu bar, a greeting, one editable field and a
+// button. Every element has a stable ID and a dotted role, so a person
+// and an agent (`dagda inspect --app {{NAME}}`) reach the same handlers.
+//
+// Run it with `dagda dev`: edit GREETING below, save, and the window
+// restarts where it was, with the name you typed still in the field.
+package main
+
+import "core:fmt"
+import "core:os"
+import "core:strings"
+import "dagda:dagda"
+import "dagda:dagda/sdlhost"
+
+// Edit this and save while `dagda dev` runs.
+GREETING :: "Hello"
+
+NAME_FIELD_ID :: dagda.Object_Id(1)
+GREETING_ID :: dagda.Object_Id(2)
+CLEAR_ID :: dagda.Object_Id(3)
+STATUS_ID :: dagda.Object_Id(4)
+MENU_RESET_ID :: dagda.Object_Id(10)
+MENU_QUIT_ID :: dagda.Object_Id(11)
+MENU_ABOUT_ID :: dagda.Object_Id(12)
+
+SIZE :: dagda.Size{width = 640, height = 360}
+NAME_MAX :: 128
+
+// App is everything the window shows. The host borrows the slices and
+// strings below until the next rebuild, so they live here, not on the stack.
+App :: struct {
+	name_buf:     [NAME_MAX]u8,
+	name_len:     int,
+	clicks:       int,
+	status:       string,
+	greeting_buf: [256]u8,
+	status_buf:   [256]u8,
+	elements:     [4]dagda.Canvas_Element,
+	editable:     [1]dagda.Object_Id,
+	placeholders: [1]sdlhost.Text_Placeholder,
+	file_items:   [2]sdlhost.Menu_Item,
+	help_items:   [1]sdlhost.Menu_Item,
+	menus:        [2]sdlhost.Menu,
+	rebuild:      sdlhost.Rebuild_Handle,
+}
+
+name :: proc(app: ^App) -> string {
+	return string(app.name_buf[:app.name_len])
+}
+
+// set_name keeps at most NAME_MAX bytes; returns false if text is longer.
+set_name :: proc(app: ^App, text: string) -> bool {
+	if len(text) > NAME_MAX {
+		return false
+	}
+	app.name_len = copy(app.name_buf[:], text)
+	return true
+}
+
+greeting :: proc(app: ^App) -> string {
+	who := name(app)
+	if len(who) == 0 {
+		who = "world"
+	}
+	return fmt.bprintf(app.greeting_buf[:], "%s, %s!", GREETING, who)
+}
+
+canvas :: proc(user_data: rawptr) -> dagda.Canvas {
+	app := (^App)(user_data)
+	status := fmt.bprintf(app.status_buf[:], "%s Clicks: %d", app.status, app.clicks)
+	app.elements = {
+		{info = {id = GREETING_ID, role = "{{IDENT}}.greeting"}, kind = .Label, text = greeting(app), bounds = {32, 56, 576, 56}},
+		{info = {id = NAME_FIELD_ID, role = "{{IDENT}}.name"}, kind = .Label, text = name(app), bounds = {32, 136, 400, 44}},
+		{info = {id = CLEAR_ID, role = "{{IDENT}}.clear"}, kind = .Button, text = "Clear", bounds = {448, 136, 160, 44}},
+		{info = {id = STATUS_ID, role = "{{IDENT}}.status"}, kind = .Label, text = status, bounds = {32, 216, 576, 40}},
+	}
+	return {size = SIZE, elements = app.elements[:]}
+}
+
+handle :: proc(user_data: rawptr, id: dagda.Object_Id, action: dagda.Action) -> bool {
+	app := (^App)(user_data)
+	if action != .Activate {
+		return false
+	}
+	switch id {
+	case CLEAR_ID, MENU_RESET_ID:
+		app.name_len = 0
+		app.clicks += 1
+		app.status = "Cleared."
+	case MENU_ABOUT_ID:
+		app.status = "{{TITLE}}, made with Dagda."
+	case MENU_QUIT_ID:
+		_ = sdlhost.request_close(app.rebuild)
+	case:
+		return false
+	}
+	return true
+}
+
+commit :: proc(user_data: rawptr, field: dagda.Object_Id, new_text: string) -> bool {
+	app := (^App)(user_data)
+	if field != NAME_FIELD_ID || !set_name(app, new_text) {
+		return false
+	}
+	app.status = "Name saved."
+	return true
+}
+
+ready :: proc(user_data: rawptr, handle: sdlhost.Rebuild_Handle) {
+	(^App)(user_data).rebuild = handle
+}
+
+// Kept across `dagda dev` restarts: the name and the click count, one per
+// line. Window position and size are kept by the host.
+save_dev_state :: proc(user_data: rawptr, out: ^[dynamic]u8) {
+	app := (^App)(user_data)
+	append(out, ..transmute([]u8)fmt.tprintf("%d\n%s", app.clicks, name(app)))
+}
+
+restore_dev_state :: proc(user_data: rawptr, data: []u8) {
+	app := (^App)(user_data)
+	text := string(data)
+	nl := strings.index_byte(text, '\n')
+	if nl < 0 {
+		return
+	}
+	n := 0
+	for ch in text[:nl] {
+		if ch < '0' || ch > '9' {
+			return
+		}
+		n = n * 10 + int(ch - '0')
+	}
+	if set_name(app, text[nl + 1:]) {
+		app.clicks = n
+		app.status = "Restored."
+	}
+}
+
+app_init :: proc(app: ^App) {
+	app.status = "Type a name."
+	app.editable = {NAME_FIELD_ID}
+	app.placeholders = {{id = NAME_FIELD_ID, text = "Your name"}}
+	app.file_items = {
+		{info = {id = MENU_RESET_ID, role = "{{IDENT}}.menu.reset"}, text = "Reset", enabled = true},
+		{info = {id = MENU_QUIT_ID, role = "{{IDENT}}.menu.quit"}, text = "Quit", enabled = true},
+	}
+	app.help_items = {{info = {id = MENU_ABOUT_ID, role = "{{IDENT}}.menu.about"}, text = "About", enabled = true}}
+	app.menus = {
+		{text = "File", items = app.file_items[:]},
+		{text = "Help", items = app.help_items[:]},
+	}
+}
+
+main :: proc() {
+	state: App
+	app_init(&state)
+	opts, ok := sdlhost.parse_cli_args(os.args[1:])
+	if !ok {
+		fmt.eprintln("usage: {{NAME}} [--size WxH] [--socket PATH] [--control-stdin] [--snap FILE.png] [--tree FILE.json]")
+		os.exit(2)
+	}
+	app := sdlhost.App {
+		title                 = "{{TITLE}}",
+		width                 = i32(SIZE.width),
+		height                = i32(SIZE.height),
+		user_data             = &state,
+		canvas                = canvas,
+		handle                = handle,
+		on_ready              = ready,
+		text_edit             = {enabled = true, on_commit = commit},
+		editable_text_targets = state.editable[:],
+		text_placeholders     = state.placeholders[:],
+		menus                 = state.menus[:],
+		on_save_dev_state     = save_dev_state,
+		on_restore_dev_state  = restore_dev_state,
+	}
+	if code := sdlhost.run(app, opts); code != 0 {
+		os.exit(code)
+	}
+}
