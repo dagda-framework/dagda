@@ -78,14 +78,15 @@ label_draw :: proc(h: ^Host, bounds: dagda.Rect, text: string, raw_style: dagda.
 	style := has_id ? transition_label_style_of(h, id, raw_style, opacity) : raw_style
 	styled := dagda.label_style_is_set(style)
 	rect_px := scale_frect({x = bounds.x, y = bounds.y, w = bounds.width, h = bounds.height}, scale_x, scale_y)
+	pal := appearance_palette(h)
 	if (style.box.? or_else .Box) == .Box {
 		old_blend: sdl.BlendMode
 		if opacity < 1 {
 			sdl.GetRenderDrawBlendMode(r, &old_blend)
 			sdl.SetRenderDrawBlendMode(r, sdl.BLENDMODE_BLEND)
 		}
-		box_fill := transition_scale_sdl_alpha({31, 36, 47, 255}, opacity)
-		box_border := transition_scale_sdl_alpha({56, 65, 84, 255}, opacity)
+		box_fill := transition_scale_sdl_alpha(pal.label_bg, opacity)
+		box_border := transition_scale_sdl_alpha(pal.label_border, opacity)
 		sdl.SetRenderDrawColor(r, box_fill.r, box_fill.g, box_fill.b, box_fill.a)
 		sdl.RenderFillRect(r, &rect_px)
 		sdl.SetRenderDrawColor(r, box_border.r, box_border.g, box_border.b, box_border.a)
@@ -95,7 +96,7 @@ label_draw :: proc(h: ^Host, bounds: dagda.Rect, text: string, raw_style: dagda.
 		}
 	}
 
-	color := LABEL_TEXT_COLOR
+	color := pal.label_text
 	if c, ok := style.color.?; ok {
 		color = {c.r, c.g, c.b, c.a}
 	}
@@ -125,7 +126,7 @@ label_draw :: proc(h: ^Host, bounds: dagda.Rect, text: string, raw_style: dagda.
 				default_valign = default_valign,
 			)
 			defer styled_text_layout_destroy(&layout)
-			palette := editing_field_palette(h.app.editing_colors, color, {31, 36, 47, 255}, {})
+			palette := editing_field_palette(h.app.editing_colors, color, pal.label_bg, {})
 			styled_text_layout_draw(&layout, h, bounds, palette, false, 0, 0, scale_x, scale_y)
 			return
 		}

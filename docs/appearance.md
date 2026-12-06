@@ -1,0 +1,111 @@
+# System Appearance, Platform Fonts, and Text Rendering
+
+Dagda follows the desktop's appearance preferences and default UI font family on Linux, macOS, and Windows while keeping headless captures (`--snap`, `--tree`) and automated tests 100% deterministic.
+
+---
+
+## 1. System Appearance API
+
+### Pure Core Types (`package dagda`, `dagda/appearance.odin`)
+
+`package dagda` remains platform-neutral and `js_wasm32`-compatible:
+
+- `dagda.Color_Scheme`: `.Unspecified`, `.Light`, `.Dark`
+- `dagda.Contrast_Mode`: `.Normal`, `.High`
+- `dagda.System_Appearance`:
+  - `color_scheme: Color_Scheme`
+  - `accent: Color` (normalized to `APPEARANCE_DEFAULT_ACCENT` when `has_accent == false`)
+  - `has_accent: bool`
+  - `text_scale: f32` (clamped to `[0.5, 4.0]`, default `1.0`)
+  - `contrast: Contrast_Mode`
+  - `reduced_motion: bool` (shared preference consumed by transitions/animations, `#161`)
+
+### Host Accessors & Change Notification (`package sdlhost`)
+
+- `sdlhost.system_appearance() -> dagda.System_Appearance`: returns the host's current normalized appearance snapshot (safe inside `App.view`, `App.canvas`, `App.handle`, and `App.on_appearance`).
+- `sdlhost.reduced_motion() -> bool`: convenience accessor returning `system_appearance().reduced_motion`.
+- `sdlhost.default_font_path() -> string`: returns the primary font file path currently loaded by the host.
+- `App.on_appearance: proc(user_data: rawptr, appearance: dagda.System_Appearance)`: invoked on the host thread whenever the effective `System_Appearance` changes, followed by a single frame rebuild.
+
+### Change Detection
+
+Platform queries are factored out of `host.odin` into `appearance_linux.odin`, `appearance_darwin.odin`, and `appearance_windows.odin`:
+
+| Preference | Linux | macOS | Windows |
+| --- | --- | --- | --- |
+| Light / Dark | `SDL_GetSystemTheme()` + GSettings `color-scheme` | `SDL_GetSystemTheme()` | `SDL_GetSystemTheme()` + `AppsUseLightTheme` |
+| Accent colour | GSettings `accent-color` (GNOME 47+) | `NSGlobalDomain` `AppleAccentColor` | `DWM\AccentColor` |
+| Text scale | GSettings `text-scaling-factor` | `NSGlobalDomain` `UICTContentSizeCategoryName` / `ApplePreferredContentSizeCategoryName` when set; default `1.0` (macOS has no global text-scaling-factor float; display scale is HiDPI) | `Accessibility\TextScaleFactor` |
+| High contrast | GSettings `high-contrast` | `com.apple.universalaccess` `increaseContrast` | `SPI_GETHIGHCONTRAST` |
+| Reduced motion | GSettings `enable-animations == false` | `com.apple.universalaccess` `reduceMotion` | `SPI_GETCLIENTAREAANIMATION == 0` |
+
+Live changes are picked up on `SDL_EVENT_SYSTEM_THEME_CHANGED`, `SDL_EVENT_WINDOW_FOCUS_GAINED`, and a bounded 1-second periodic poll on live desktop video drivers (skipped on `dummy`, `offscreen`, and headless runs).
+
+> **Linux GSettings backend note**: Live mid-session updates for `reduced_motion` (`true → false`) and `text_scale` (`1.0 → 1.25 → 1.0`) in the same PID have been verified on X11 with the `dconf` GSettings backend. Backends that rely on a GLib main loop to dispatch file-monitor notifications (such as `GSETTINGS_BACKEND=keyfile`) may not deliver live updates without an active GLib main context.
+
+### Deterministic Overrides & Inspection
+
+- **Headless runs (`--snap` / `--tree`) and `dummy`/`offscreen` video drivers**: automatically pin to `dagda.appearance_default()` (`color_scheme = .Dark`, `contrast = .Normal`, `text_scale = 1.0`, `reduced_motion = false`, `has_accent = false`) and `DEFAULT_FONT_PATHS` so both headless snapshots and live `--socket` driver captures under `dummy`/`offscreen` stay pixel-identical across developer machines and CI runners.
+- **Environment overrides** (applied in both live and headless runs):
+  - `DAGDA_APPEARANCE_SCHEME=light|dark`
+  - `DAGDA_APPEARANCE_ACCENT=#RRGGBB|#RRGGBBAA|none`
+  - `DAGDA_APPEARANCE_TEXT_SCALE=<float in 0.5..4.0>`
+  - `DAGDA_APPEARANCE_CONTRAST=normal|high`
+  - `DAGDA_REDUCED_MOTION=1|0|true|false`
+- **Live test control (`--control-stdin`)**:
+  - `appearance scheme=light contrast=high reduced_motion=1 text_scale=1.25 accent=#ff6600`
+  - `appearance accent=none`
+  - `appearance reset`
+- **Driver inspection (`{"op":"appearance"}`, access `.Read`)**:
+  - Returns the live `System_Appearance` fields plus `"font_path"`.
+
+---
+
+## 2. Platform Font Defaults & Fallback Chain
+
+On live desktop runs, `sdlhost` resolves the platform's default UI font and fallback chain before falling back to `DEFAULT_FONT_PATHS` / `DEFAULT_FALLBACK_FONT_PATHS`:
+
+- **Linux (`appearance_linux.odin`)**: dynamically loads `libfontconfig.so.1` via `dlopen` (no new link-time dependency). On GNOME desktops (`XDG_CURRENT_DESKTOP` / `DESKTOP_SESSION`), it first reads `org.gnome.desktop.interface` `font-name` via `libgio-2.0.so.0`, parses the Pango font description (family, weight, slant, stretch, and size) into a Fontconfig pattern, and queries `FcFontSort` (if the configured family is not installed, Fontconfig substitutes its configured fallback family). When GNOME is absent, `font-name` is unset/unparseable, or Fontconfig yields no outline face for that pattern, it falls back to matching `"sans-serif:style=Regular"`. In all cases it selects the primary outline font and collects up to 16 deduplicated outline fallback fonts from `FcFontSort`, preserving each entry's Fontconfig `index` for `.ttc` font collections.
+- **macOS (`appearance_darwin.odin`)**: resolves the language-aware OS UI face via Core Text (`CTFontCreateUIFontForLanguage(kCTFontUIFontSystem, 0, nil)`) and its OS fallback cascade via `CTFontCopyDefaultCascadeListForLanguages`, matching `.ttc` collection faces by PostScript name (`FT_Get_Postscript_Name`). Fixed macOS paths are only used as a last resort.
+- **Windows (`appearance_windows.odin`)**: resolves the live Windows Fonts directory via `GetWindowsDirectoryW` (supporting non-`C:` installs), queries the OS UI family via `SPI_GETNONCLIENTMETRICS` (`lfMessageFont.lfFaceName`), resolves its file path through `HKLM`/`HKCU` `...\Windows NT\CurrentVersion\Fonts`, and reads the OS fallback chain from `HKLM\...\FontLink\SystemLink` (`REG_MULTI_SZ`), matching `.ttc` collection faces by face name. Fixed filenames under `<WinDir>\Fonts` are only used as a last resort.
+- **Other targets (`appearance_other.odin`)**: uses SDL's cross-platform theme query and preserves `DEFAULT_FONT_PATHS` / `DEFAULT_FALLBACK_FONT_PATHS`.
+
+Precedence order:
+1. `DAGDA_FONT` environment variable (always wins if set and valid).
+2. Platform system UI font (enabled by default on live desktop runs; disabled on headless `--snap`/`--tree` runs and `dummy`/`offscreen` video drivers unless `DAGDA_FONT_SYSTEM=1`; force-disabled anywhere with `DAGDA_FONT_SYSTEM=0`).
+3. `DEFAULT_FONT_PATHS` (Liberation Sans / DejaVu Sans / Helvetica / Arial).
+
+---
+
+## 3. Assessment: Core Text (macOS) and DirectWrite (Windows) behind `Font`
+
+Issue #170 asks us to assess whether native platform text rasterizers — **Core Text** on Apple platforms and **DirectWrite** on Windows — should sit behind Dagda's `Font` interface alongside FreeType.
+
+### Current Architecture
+
+Dagda's `sdlhost.Font` (`dagda/sdlhost/font.odin` + `shape.odin`) currently uses:
+- **FreeType** for outline loading, per-codepoint/per-glyph alpha bitmap rasterization (`FT_LOAD_RENDER`), and metrics.
+- **`vendor:kb_text_shape` (`kbts`)** (`shape.odin`, compiled directly into the host) for complex script shaping (Arabic, combining marks, RTL/BiDi runs, ligatures), initialized from the same font file and selected `.ttc` face index as FreeType.
+- An **8-bit grayscale alpha cache** (`Cached_Glyph.alpha: []u8`, uploaded to `SDL_Texture` with color modulation) shared by both the SDL renderer and software `--snap` captures.
+
+### Technical Evaluation
+
+| Dimension | FreeType + `kb_text_shape` (Current) | Core Text (macOS) | DirectWrite (Windows) |
+| --- | --- | --- | --- |
+| **System font fidelity** | Good once fed the real system font (`SFNS.ttf` / `segoeui.ttf`), but lacks Apple optical-size/weight stem darkening and Windows ClearType gamma/hinting curves. | Exact native macOS rendering (SF Pro optical sizing, AAT/OpenType shaping, automatic CoreText cascade list, color emoji). | Exact native Windows rendering (ClearType / grayscale Y-direction antialiasing, OpenType shaping, `IDWriteFontFallback`, COLR/CPAL color emoji). |
+| **Shaping & fallback** | OpenType shaping via `vendor:kb_text_shape` over the OS-discovered primary + fallback face list. | Built-in `CTLine` / `CTRun` shaping + OS fallback cascade. | Built-in `IDWriteTextLayout` / `IDWriteFontFallback`. |
+| **Color modulation & alpha textures** | Single-channel `alpha: []u8` integrates directly with SDL texture color modulation and software capture. | Grayscale `CGBitmapContext` maps cleanly to `alpha: []u8`; subpixel LCD requires dual-source blending or pre-composited background colour. | `DWRITE_TEXTURE_ALIASED_1x1` / `IDWriteGlyphRunAnalysis` grayscale maps to `alpha: []u8`; ClearType `3x1` RGB requires dual-source blending or known background. |
+| **Determinism (`--snap` / CI)** | Bit-identical across Linux/macOS/Windows when pinned to `DAGDA_FONT` / `DEFAULT_FONT_PATHS`. | Varies across macOS versions (Catalina/Ventura/Sonoma/Sequoia font smoothing changes). | Varies across Windows versions and ClearType registry settings. |
+| **Integration cost in Odin** | Already implemented and tested across all 3 OSes. | Medium (~400–600 LOC): C bindings to `CoreText` + `CoreGraphics` + `CoreFoundation`, no Obj-C required. | Medium-High (~600–900 LOC): COM vtable bindings for `IDWriteFactory`, `IDWriteFontCollection`, `IDWriteGlyphRunAnalysis` (no C++ headers in Odin). |
+
+### Recommendation
+
+1. **Keep FreeType + `kb_text_shape` as the default deterministic backend** for Linux, headless `--snap`/`--tree` captures, and CI tests.
+2. **Factor `Font` into a narrow rasterizer/shaper interface** in a follow-up PR before introducing native backends:
+   - `rasterize_glyph(face_id, glyph_id, px_height, style) -> (width, height, bearing_x, bearing_y, advance_x, alpha: []u8)`
+   - `shape_paragraph(text, px_height, style) -> []Shaped_Glyph`
+   This keeps `Paragraph_Cache`, `Cached_Glyph` texture upload, software capture, and hit-testing/caret geometry (`shape.odin`) completely backend-agnostic.
+3. **Adopt Core Text (macOS) and DirectWrite (Windows) incrementally on live desktop runs only**:
+   - Start with **grayscale alpha rasterization** (matching the existing `alpha: []u8` pipeline without requiring SDL dual-source blending) + native OS font fallback discovery (`CTFontCopyDefaultCascadeListForLanguages` / `IDWriteFontFallback`).
+   - Keep `DAGDA_TEXT_BACKEND=freetype` (and automatic FreeType selection on headless `--snap`) so cross-platform golden tests and deterministic captures never drift across OS updates.
+   - Defer subpixel LCD / ClearType until Dagda's renderer supports per-channel RGB alpha compositing over arbitrary backgrounds.

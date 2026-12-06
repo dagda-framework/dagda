@@ -122,6 +122,9 @@ host_reduced_motion :: proc(h: ^Host) -> bool {
 	case .Off: return false
 	case .Auto:
 	}
+	if h.appearance.initialized && .Reduced_Motion in h.appearance.override_mask {
+		return h.appearance.current.reduced_motion
+	}
 	if v, set := env_reduced_motion(); set {
 		return v
 	}
@@ -180,12 +183,13 @@ graphic_colors_target_of :: proc(graphics: []Graphic, id: dagda.Object_Id) -> (f
 }
 
 @(private = "file")
-label_color_target_of :: proc(frame: dagda.Frame, id: dagda.Object_Id) -> dagda.Color {
-	style := dagda.label_style_of(frame, id)
+label_color_target_of :: proc(h: ^Host, id: dagda.Object_Id) -> dagda.Color {
+	style := dagda.label_style_of(h.frame, id)
 	if c, ok := style.color.?; ok {
 		return c
 	}
-	return {LABEL_TEXT_COLOR.r, LABEL_TEXT_COLOR.g, LABEL_TEXT_COLOR.b, LABEL_TEXT_COLOR.a}
+	pal_text := appearance_palette(h).label_text
+	return {pal_text.r, pal_text.g, pal_text.b, pal_text.a}
 }
 
 @(private = "file")
@@ -271,7 +275,7 @@ transition_sync :: proc(h: ^Host) {
 		target_bounds := el.bounds
 		target_opacity := opacity_target_of(h.app.opacities, el.info.id)
 		target_fill, target_stroke := graphic_colors_target_of(h.app.graphics, el.info.id)
-		target_label_col := label_color_target_of(h.frame, el.info.id)
+		target_label_col := label_color_target_of(h, el.info.id)
 
 		if existing, found := &h.transitions.tracks[el.info.id]; found {
 			existing.seen = true
@@ -718,7 +722,8 @@ transition_label_style_of :: proc(h: ^Host, id: dagda.Object_Id, style: dagda.La
 		}
 	}
 	if opacity < 1 {
-		base := out.color.? or_else dagda.Color{LABEL_TEXT_COLOR.r, LABEL_TEXT_COLOR.g, LABEL_TEXT_COLOR.b, LABEL_TEXT_COLOR.a}
+		pal_text := appearance_palette(h).label_text
+		base := out.color.? or_else dagda.Color{pal_text.r, pal_text.g, pal_text.b, pal_text.a}
 		out.color = transition_scale_color_alpha(base, opacity)
 	}
 	return out
