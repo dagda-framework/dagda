@@ -202,6 +202,43 @@ test_a11y_sync_idle_dirty_tracking_temp_allocator_and_oom :: proc(t: ^testing.T)
 	testing.expect_value(t, h.a11y.sync_scans, 2)
 	testing.expect_value(t, caller_tmp, "caller-temp-data")
 
+	// Focused editable field: idle a11y_sync with unchanged caret/anchor bytes
+	// performs ZERO dagda.find / byte-to-codepoint conversions.
+	h.app.text_edit = {
+		enabled   = true,
+		on_commit = proc(user_data: rawptr, id: dagda.Object_Id, text: string) -> bool {
+			_ = user_data; _ = id; _ = text
+			return false // refuse commit
+		},
+	}
+	editable := [1]dagda.Object_Id{1}
+	h.app.editable_text_targets = editable[:]
+	h.text_edit.focused = true
+	h.text_edit.active_id = 1
+	h.text_edit.session.allocator = context.allocator
+	h.text_edit.session.caret = 3
+	h.text_edit.session.anchor = 3
+	a11y_sync(&h)
+	conv_after_focus := h.a11y.caret_conversions
+	testing.expect(t, conv_after_focus >= 1)
+	for _ in 0 ..< 10 {
+		a11y_sync(&h)
+	}
+	testing.expect_value(t, h.a11y.caret_conversions, conv_after_focus)
+	testing.expect_value(t, h.a11y.sync_scans, 2)
+
+	// App on_commit refusal leaves text and caret unchanged.
+	testing.expect(t, !a11y_apply_text_replace(&h, 1, 0, 6, "Refused"))
+	testing.expect_value(t, a.title, "Second")
+	testing.expect_value(t, h.text_edit.session.caret, 3)
+
+	// Active IME composition refuses accessibility text mutation.
+	_ = dagda.begin_composition(&h.text_edit.session, "に", 0, 1)
+	testing.expect(t, dagda.is_composing(&h.text_edit.session))
+	testing.expect(t, !a11y_apply_text_replace(&h, 1, 0, 6, "DuringIME"))
+	_ = dagda.cancel_composition(&h.text_edit.session)
+	text_edit_destroy(&h.text_edit)
+
 	// OOM during a11y_snapshot_capture fails cleanly with zero leaks.
 	Budget_Alloc :: struct {
 		backing: runtime.Allocator,

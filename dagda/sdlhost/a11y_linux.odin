@@ -203,15 +203,18 @@ A11y_State :: struct {
 	app_id:           i32,
 	window_active:    bool,
 	synced_once:      bool,
-	synced_frame_gen: u64,
-	sync_scans:       int,
-	has_focused:      bool,
-	focused_id:       dagda.Object_Id,
-	has_caret:        bool,
-	caret_id:         dagda.Object_Id,
-	caret_char:       int,
-	sel_start_char:   int,
-	sel_end_char:     int,
+	synced_frame_gen:  u64,
+	sync_scans:        int,
+	caret_conversions: int,
+	has_focused:       bool,
+	focused_id:        dagda.Object_Id,
+	has_caret:         bool,
+	caret_id:          dagda.Object_Id,
+	caret_byte:        int,
+	anchor_byte:       int,
+	caret_char:        int,
+	sel_start_char:    int,
+	sel_end_char:      int,
 	synced_menu_kind: Menu_Popup_Kind,
 	synced_menu_idx:  int,
 	synced_menu_hl:   bool,
@@ -588,13 +591,47 @@ a11y_activate_element :: proc(h: ^Host, id: dagda.Object_Id) -> bool {
 }
 
 @(private = "file")
+dbus_read_string :: proc(api: ^DBus_API, iter: ^DBus_Message_Iter, has_arg: bool) -> (string, bool) {
+	if !has_arg || api.message_iter_get_arg_type(iter) != DBUS_TYPE_STRING {
+		return "", false
+	}
+	cs: cstring
+	api.message_iter_get_basic(iter, &cs)
+	if cs == nil { return "", false }
+	return string(cs), true
+}
+
+@(private = "file")
+dbus_read_i32 :: proc(api: ^DBus_API, iter: ^DBus_Message_Iter, has_arg: bool) -> (i32, bool) {
+	if !has_arg || api.message_iter_get_arg_type(iter) != DBUS_TYPE_INT32 {
+		return 0, false
+	}
+	v: i32
+	api.message_iter_get_basic(iter, &v)
+	return v, true
+}
+
+@(private = "file")
+a11y_invalid_args :: proc(api: ^DBus_API, msg: rawptr, detail: cstring) -> rawptr {
+	return api.message_new_error(msg, "org.freedesktop.DBus.Error.InvalidArgs", detail)
+}
+
+@(private = "package")
 a11y_apply_text_replace :: proc(h: ^Host, id: dagda.Object_Id, start_char, end_char: int, inserted: string) -> bool {
 	if !text_edit_is_target(h.app.text_edit, h.app.editable_text_targets, id) || h.app.text_edit.on_commit == nil {
+		return false
+	}
+	// Respect live IME composition policy: never mutate committed text under an active composition.
+	if h.text_edit.focused && h.text_edit.active_id == id && dagda.is_composing(&h.text_edit.session) {
 		return false
 	}
 	if !a11y_focus_element(h, id) { return false }
 	el, found := dagda.find(h.frame, id)
 	if !found { return false }
+	char_len := a11y_utf8_char_count(el.text)
+	if start_char < 0 || end_char < start_char || end_char > char_len {
+		return false
+	}
 	sb := a11y_char_to_grapheme_byte_offset(el.text, start_char)
 	eb := a11y_char_to_grapheme_byte_offset(el.text, end_char)
 	if eb < sb { sb, eb = eb, sb }
@@ -1189,8 +1226,13 @@ a11y_handle_dbus_message :: proc "c" (conn: rawptr, msg: rawptr, user_data: rawp
 			_ = api.message_iter_append_basic(&it, DBUS_TYPE_INT32, &ec)
 		case "SetCaretOffset":
 			args: DBus_Message_Iter
-			off: i32
-			if api.message_iter_init(msg, &args) != 0 { api.message_iter_get_basic(&args, &off) }
+			off, ok_off := dbus_read_i32(api, &args, api.message_iter_init(msg, &args) != 0)
+			char_len := a11y_utf8_char_count(el.text)
+			if !ok_off || api.message_iter_next(&args) != 0 || int(off) < 0 || int(off) > char_len {
+				api.message_unref(reply)
+				reply = a11y_invalid_args(api, msg, "SetCaretOffset requires (i) within [0, characterCount]")
+				return .HANDLED
+			}
 			ok_s: DBus_Bool = 0
 			if .Editable in resolved.states && a11y_focus_element(h, el.info.id) {
 				dagda.set_caret(&h.text_edit.session, el.text, a11y_char_to_grapheme_byte_offset(el.text, int(off)), false)
@@ -1201,10 +1243,13 @@ a11y_handle_dbus_message :: proc "c" (conn: rawptr, msg: rawptr, user_data: rawp
 			_ = api.message_iter_append_basic(&it, DBUS_TYPE_BOOLEAN, &ok_s)
 		case "AddSelection":
 			args: DBus_Message_Iter
-			sc, ec: i32
-			if api.message_iter_init(msg, &args) != 0 {
-				api.message_iter_get_basic(&args, &sc)
-				if api.message_iter_next(&args) != 0 { api.message_iter_get_basic(&args, &ec) }
+			sc, ok1 := dbus_read_i32(api, &args, api.message_iter_init(msg, &args) != 0)
+			ec, ok2 := dbus_read_i32(api, &args, ok1 && api.message_iter_next(&args) != 0)
+			char_len := a11y_utf8_char_count(el.text)
+			if !ok1 || !ok2 || api.message_iter_next(&args) != 0 || int(sc) < 0 || int(ec) < int(sc) || int(ec) > char_len {
+				api.message_unref(reply)
+				reply = a11y_invalid_args(api, msg, "AddSelection requires (ii) within [0, characterCount]")
+				return .HANDLED
 			}
 			ok_s: DBus_Bool = 0
 			if .Editable in resolved.states && a11y_focus_element(h, el.info.id) {
@@ -1217,13 +1262,14 @@ a11y_handle_dbus_message :: proc "c" (conn: rawptr, msg: rawptr, user_data: rawp
 			_ = api.message_iter_append_basic(&it, DBUS_TYPE_BOOLEAN, &ok_s)
 		case "SetSelection":
 			args: DBus_Message_Iter
-			sn, sc, ec: i32
-			if api.message_iter_init(msg, &args) != 0 {
-				api.message_iter_get_basic(&args, &sn)
-				_ = api.message_iter_next(&args)
-				api.message_iter_get_basic(&args, &sc)
-				_ = api.message_iter_next(&args)
-				api.message_iter_get_basic(&args, &ec)
+			sn, ok1 := dbus_read_i32(api, &args, api.message_iter_init(msg, &args) != 0)
+			sc, ok2 := dbus_read_i32(api, &args, ok1 && api.message_iter_next(&args) != 0)
+			ec, ok3 := dbus_read_i32(api, &args, ok2 && api.message_iter_next(&args) != 0)
+			char_len := a11y_utf8_char_count(el.text)
+			if !ok1 || !ok2 || !ok3 || api.message_iter_next(&args) != 0 || int(sc) < 0 || int(ec) < int(sc) || int(ec) > char_len {
+				api.message_unref(reply)
+				reply = a11y_invalid_args(api, msg, "SetSelection requires (iii) with valid offsets")
+				return .HANDLED
 			}
 			ok_s: DBus_Bool = 0
 			if sn == 0 && .Editable in resolved.states && a11y_focus_element(h, el.info.id) {
@@ -1236,8 +1282,12 @@ a11y_handle_dbus_message :: proc "c" (conn: rawptr, msg: rawptr, user_data: rawp
 			_ = api.message_iter_append_basic(&it, DBUS_TYPE_BOOLEAN, &ok_s)
 		case "RemoveSelection":
 			args: DBus_Message_Iter
-			sn: i32
-			if api.message_iter_init(msg, &args) != 0 { api.message_iter_get_basic(&args, &sn) }
+			sn, ok1 := dbus_read_i32(api, &args, api.message_iter_init(msg, &args) != 0)
+			if !ok1 || api.message_iter_next(&args) != 0 {
+				api.message_unref(reply)
+				reply = a11y_invalid_args(api, msg, "RemoveSelection requires (i)")
+				return .HANDLED
+			}
 			ok_r: DBus_Bool = 0
 			if sn == 0 && h.text_edit.focused && h.text_edit.active_id == el.info.id {
 				h.text_edit.session.anchor = h.text_edit.session.caret
@@ -1259,33 +1309,38 @@ a11y_handle_dbus_message :: proc "c" (conn: rawptr, msg: rawptr, user_data: rawp
 		if reply == nil { return .HANDLED }
 		it: DBus_Message_Iter
 		api.message_iter_init_append(reply, &it)
+		char_len := a11y_utf8_char_count(el.text)
 		switch member {
 		case "SetTextContents":
 			args: DBus_Message_Iter
-			cnew: cstring
-			if api.message_iter_init(msg, &args) != 0 && api.message_iter_get_arg_type(&args) == DBUS_TYPE_STRING {
-				api.message_iter_get_basic(&args, &cnew)
+			new_text, ok1 := dbus_read_string(api, &args, api.message_iter_init(msg, &args) != 0)
+			if !ok1 || api.message_iter_next(&args) != 0 {
+				api.message_unref(reply)
+				reply = a11y_invalid_args(api, msg, "SetTextContents requires (s)")
+				return .HANDLED
 			}
-			ok_e: DBus_Bool = a11y_apply_text_replace(h, el.info.id, 0, a11y_utf8_char_count(el.text), cnew != nil ? string(cnew) : "") ? 1 : 0
+			ok_e: DBus_Bool = a11y_apply_text_replace(h, el.info.id, 0, char_len, new_text) ? 1 : 0
 			_ = api.message_iter_append_basic(&it, DBUS_TYPE_BOOLEAN, &ok_e)
 		case "InsertText":
 			args: DBus_Message_Iter
-			pos_c: i32
-			ct: cstring
-			if api.message_iter_init(msg, &args) != 0 {
-				api.message_iter_get_basic(&args, &pos_c)
-				if api.message_iter_next(&args) != 0 && api.message_iter_get_arg_type(&args) == DBUS_TYPE_STRING {
-					api.message_iter_get_basic(&args, &ct)
-				}
+			pos_c, ok1 := dbus_read_i32(api, &args, api.message_iter_init(msg, &args) != 0)
+			ins_text, ok2 := dbus_read_string(api, &args, ok1 && api.message_iter_next(&args) != 0)
+			_, ok3 := dbus_read_i32(api, &args, ok2 && api.message_iter_next(&args) != 0)
+			if !ok1 || !ok2 || !ok3 || api.message_iter_next(&args) != 0 || int(pos_c) < 0 || int(pos_c) > char_len {
+				api.message_unref(reply)
+				reply = a11y_invalid_args(api, msg, "InsertText requires (isi) with position in [0, characterCount]")
+				return .HANDLED
 			}
-			ok_e: DBus_Bool = a11y_apply_text_replace(h, el.info.id, int(pos_c), int(pos_c), ct != nil ? string(ct) : "") ? 1 : 0
+			ok_e: DBus_Bool = a11y_apply_text_replace(h, el.info.id, int(pos_c), int(pos_c), ins_text) ? 1 : 0
 			_ = api.message_iter_append_basic(&it, DBUS_TYPE_BOOLEAN, &ok_e)
 		case "DeleteText":
 			args: DBus_Message_Iter
-			sc, ec: i32
-			if api.message_iter_init(msg, &args) != 0 {
-				api.message_iter_get_basic(&args, &sc)
-				if api.message_iter_next(&args) != 0 { api.message_iter_get_basic(&args, &ec) }
+			sc, ok1 := dbus_read_i32(api, &args, api.message_iter_init(msg, &args) != 0)
+			ec, ok2 := dbus_read_i32(api, &args, ok1 && api.message_iter_next(&args) != 0)
+			if !ok1 || !ok2 || api.message_iter_next(&args) != 0 || int(sc) < 0 || int(ec) < int(sc) || int(ec) > char_len {
+				api.message_unref(reply)
+				reply = a11y_invalid_args(api, msg, "DeleteText requires (ii) within [0, characterCount]")
+				return .HANDLED
 			}
 			ok_e: DBus_Bool = a11y_apply_text_replace(h, el.info.id, int(sc), int(ec), "") ? 1 : 0
 			_ = api.message_iter_append_basic(&it, DBUS_TYPE_BOOLEAN, &ok_e)
@@ -1367,6 +1422,8 @@ a11y_snapshot_record_focus :: proc(h: ^Host) {
 		if el, found := dagda.find(h.frame, h.text_edit.active_id); found {
 			h.a11y.has_caret = true
 			h.a11y.caret_id = h.text_edit.active_id
+			h.a11y.caret_byte = h.text_edit.session.caret
+			h.a11y.anchor_byte = h.text_edit.session.anchor
 			h.a11y.caret_char = a11y_byte_to_char_offset(el.text, h.text_edit.session.caret)
 			sb, eb := dagda.selection_bounds(&h.text_edit.session)
 			h.a11y.sel_start_char = a11y_byte_to_char_offset(el.text, sb)
@@ -1533,16 +1590,31 @@ a11y_poll :: proc(h: ^Host) {
 a11y_sync :: proc(h: ^Host) {
 	if !h.a11y.active { return }
 
-	// Fast dirty check: on unchanged idle polls, neither clone strings nor
-	// rescan nodes, and never touch context.temp_allocator.
+	// Fast O(1) dirty check: check generation, window focus, focus ID, menu,
+	// and raw byte caret/anchor BEFORE scanning h.frame or converting UTF-8
+	// byte offsets to codepoints.
 	cur_win_active := a11y_window_is_focused(h)
 	cur_has_focus := h.text_edit.focused || h.focus.has_focus
 	cur_focus_id := h.text_edit.focused ? h.text_edit.active_id : h.focus.focused_id
+
+	frame_dirty := !h.a11y.synced_once || h.a11y.synced_frame_gen != h.frame_gen
+	win_dirty := h.a11y.window_active != cur_win_active
+	focus_dirty := h.a11y.has_focused != cur_has_focus || (cur_has_focus && h.a11y.focused_id != cur_focus_id)
+	menu_dirty := h.a11y.synced_menu_kind != h.menu.kind || h.a11y.synced_menu_idx != h.menu.menu_index ||
+	              h.a11y.synced_menu_hl != h.menu.has_highlighted || h.a11y.synced_menu_hlid != h.menu.highlighted_id
+	text_pos_dirty := h.text_edit.focused && (!h.a11y.has_caret || h.a11y.caret_id != h.text_edit.active_id ||
+	                  h.a11y.caret_byte != h.text_edit.session.caret || h.a11y.anchor_byte != h.text_edit.session.anchor)
+
+	if !frame_dirty && !win_dirty && !focus_dirty && !menu_dirty && !text_pos_dirty {
+		return
+	}
+
 	cur_has_caret := false
 	cur_caret_id: dagda.Object_Id
 	cur_cc, cur_ss, cur_se: int
-	if h.text_edit.focused {
+	if h.text_edit.focused && (frame_dirty || focus_dirty || text_pos_dirty) {
 		if el, found := dagda.find(h.frame, h.text_edit.active_id); found {
+			h.a11y.caret_conversions += 1
 			cur_has_caret = true
 			cur_caret_id = el.info.id
 			cur_cc = a11y_byte_to_char_offset(el.text, h.text_edit.session.caret)
@@ -1552,18 +1624,9 @@ a11y_sync :: proc(h: ^Host) {
 		}
 	}
 
-	frame_dirty := !h.a11y.synced_once || h.a11y.synced_frame_gen != h.frame_gen
-	win_dirty := h.a11y.window_active != cur_win_active
-	focus_dirty := h.a11y.has_focused != cur_has_focus || (cur_has_focus && h.a11y.focused_id != cur_focus_id)
 	caret_dirty := cur_has_caret && (!h.a11y.has_caret || h.a11y.caret_id != cur_caret_id || h.a11y.caret_char != cur_cc)
 	sel_dirty := cur_has_caret && ((h.a11y.has_caret && h.a11y.caret_id == cur_caret_id && (h.a11y.sel_start_char != h.a11y.sel_end_char)) || cur_ss != cur_se) &&
 	             (!h.a11y.has_caret || h.a11y.caret_id != cur_caret_id || h.a11y.sel_start_char != cur_ss || h.a11y.sel_end_char != cur_se)
-	menu_dirty := h.a11y.synced_menu_kind != h.menu.kind || h.a11y.synced_menu_idx != h.menu.menu_index ||
-	              h.a11y.synced_menu_hl != h.menu.has_highlighted || h.a11y.synced_menu_hlid != h.menu.highlighted_id
-
-	if !frame_dirty && !win_dirty && !focus_dirty && !caret_dirty && !sel_dirty && !menu_dirty {
-		return
-	}
 
 	if win_dirty {
 		h.a11y.window_active = cur_win_active

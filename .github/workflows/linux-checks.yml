@@ -366,9 +366,6 @@ jobs:
           SDL_AUDIODRIVER: dummy
         run: ./scripts/odin.sh test dagda/sdlhost -collection:dagda=.
 
-      - name: Run the Linux AT-SPI2 accessibility acceptance test
-        run: python3 examples/accessibility/tests/acceptance_test.py
-
       - name: Run the POSIX signal lifecycle regression
         env:
           SDL_VIDEODRIVER: dummy

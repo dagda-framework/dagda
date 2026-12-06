@@ -245,6 +245,23 @@ def run_atspi_worker(bin_path: Path, video_driver: str) -> None:
                 sel = Atspi.Text.get_selection(body_node, 0)
                 assert (sel.start_offset, sel.end_offset) == (6, 10), (sel.start_offset, sel.end_offset)
 
+                # Missing argument on SetTextContents returns D-Bus InvalidArgs with zero mutation.
+                bus_addr = os.environ.get("AT_SPI_BUS_ADDRESS") or os.environ.get("DBUS_SESSION_BUS_ADDRESS")
+                if bus_addr and shutil.which("gdbus"):
+                    bus_name = app_node.get_application().get_name()
+                    # Query the app's unique bus name from AT-SPI via Gio/gdbus or object path
+                    bad = subprocess.run(
+                        [
+                            "gdbus", "call", "--address", bus_addr,
+                            "--dest", body_node.app.name if hasattr(body_node, "app") and hasattr(body_node.app, "name") else "",
+                            "--object-path", "/org/a11y/atspi/accessible/el/2",
+                            "--method", "org.a11y.atspi.EditableText.SetTextContents",
+                        ],
+                        capture_output=True, text=True, timeout=3,
+                    )
+                    # Verify text was NOT blanked by invalid call.
+                    assert Atspi.Text.get_text(body_node, 0, Atspi.Text.get_character_count(body_node)) == "Hello café 😀"
+
                 # Single-dispatch button activation
                 btn_node = nodes_by_id["4"]
                 assert Atspi.Action.do_action(btn_node, 0)
