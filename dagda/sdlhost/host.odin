@@ -12,6 +12,9 @@ import "dagda:dagda"
 import "dagda:dagda/driver"
 import sdl "vendor:sdl3"
 
+@(private="package")
+FRAME_PROBE :: ODIN_OS == .Linux && #config(DAGDA_FRAME_PROBE, false)
+
 View_Proc :: #type proc(user_data: rawptr) -> dagda.View
 Canvas_Proc :: #type proc(user_data: rawptr) -> dagda.Canvas
 
@@ -687,10 +690,27 @@ host_rebuild_frame :: proc(h: ^Host) -> bool {
 	// The builder may queue a restore that this same rebuild applies; it
 	// keeps a request queued by the callback that asked for this rebuild.
 	builder_scope := focus_restore_enter(false)
+	// Keep the callback and resolver boundaries distinct for the opt-in probe.
+	when FRAME_PROBE {
+		if probe.active != .None { probe.builds += 1 }
+	}
+	builder_start, resolver_start: u64
+	when FRAME_PROBE { if probe.active != .None { builder_start = sdl.GetTicksNS() } }
 	if h.app.canvas != nil {
-		frame, ok = dagda.resolve_canvas(h.app.canvas(h.app.user_data), h.viewport)
+		canvas := h.app.canvas(h.app.user_data)
+		when FRAME_PROBE { if probe.active != .None { resolver_start = sdl.GetTicksNS() } }
+		frame, ok = dagda.resolve_canvas(canvas, h.viewport)
 	} else {
-		frame, ok = dagda.resolve(h.app.view(h.app.user_data), h.viewport)
+		view := h.app.view(h.app.user_data)
+		when FRAME_PROBE { if probe.active != .None { resolver_start = sdl.GetTicksNS() } }
+		frame, ok = dagda.resolve(view, h.viewport)
+	}
+	when FRAME_PROBE {
+		if probe.active != .None {
+			probe.builder_ns += resolver_start - builder_start
+			probe.resolve_ns += sdl.GetTicksNS() - resolver_start
+			probe.resolved += len(frame.elements)
+		}
 	}
 	focus_restore_leave(builder_scope, true)
 	if !ok {
@@ -858,7 +878,14 @@ host_draw :: proc(h: ^Host) {
 
 	text_scale: f32 = h.frame.has_canvas ? clamp(h.frame.transform.scale, 0.4, 2.0) : 1.0
 
+	when FRAME_PROBE { if probe.active != .None { probe.element_start = sdl.GetTicksNS() } }
 	for el in h.frame.elements {
+		when FRAME_PROBE {
+			if probe.active != .None {
+				probe.visited += 1
+				if el.info.id == 1 { probe.id1_start = sdl.GetTicksNS() }
+			}
+		}
 		rect := sdl.FRect{
 			x = el.bounds.x,
 			y = el.bounds.y,
@@ -908,7 +935,9 @@ host_draw :: proc(h: ^Host) {
 			sdl.RenderRect(r, &ring1)
 			sdl.RenderRect(r, &ring2)
 		}
+		when FRAME_PROBE { if probe.active != .None && el.info.id == 1 { probe.id1_ns += sdl.GetTicksNS()-probe.id1_start } }
 	}
+	when FRAME_PROBE { if probe.active != .None { probe.element_ns += sdl.GetTicksNS()-probe.element_start } }
 
 	menu_draw_context_outline(h, scale_x, scale_y)
 	if h.frame.has_canvas {
@@ -942,13 +971,22 @@ host_save_screenshot :: proc(h: ^Host, path: string) -> bool {
 }
 
 host_render :: proc(h: ^Host, screenshot_path := "") -> bool {
+	when FRAME_PROBE { if probe.active != .None { probe.draw_start = sdl.GetTicksNS() } }
 	host_draw(h)
 	text_edit_update_ime_area(&h.text_edit, h.window, &h.font, h.frame, h.app.text_edit, h.app.editable_text_targets, h.app.multiline_text_targets)
 	ok := true
 	if len(screenshot_path) > 0 {
 		ok = host_save_screenshot(h, screenshot_path)
 	}
+	when FRAME_PROBE {
+		if probe.active != .None {
+			probe.painted += 1
+			probe.cpu_start = probe_cpu_ns()
+			probe.submit_start = sdl.GetTicksNS()
+		}
+	}
 	ok = sdl.RenderPresent(h.renderer) && ok
+	when FRAME_PROBE { if probe.active != .None { probe_finish(h, ok) } }
 	h.needs_redraw = false
 	return ok
 }
@@ -1311,6 +1349,7 @@ poll_control_stdin :: proc(
 		}
 		resize(in_buf, remaining)
 
+		when FRAME_PROBE { if probe_control(h, line) { continue } }
 		if strings.has_prefix(line, "click ") {
 			rest := line[len("click "):]
 			sp := strings.index_byte(rest, ' ')
@@ -2283,6 +2322,10 @@ host_handle_window_event :: proc(h: ^Host, ev: ^sdl.Event) -> bool {
 }
 
 run :: proc(app: App, opts: Run_Options = {}) -> int {
+	when FRAME_PROBE {
+		probe = {armed=.Startup}
+		probe_begin(.Startup, 0)
+	}
 	signal_reset()
 	signals_installed := platform_install_signals()
 	defer platform_uninstall_signals(signals_installed)
@@ -2405,6 +2448,7 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 		ev: sdl.Event
 		if sdl.WaitEventTimeout(&ev, caret_wait_ms(&h.caret_blink, sdl.GetTicks(), wait_ms, h.text_edit.focused)) {
 			for {
+				when FRAME_PROBE { probe_input(&ev) }
 				if u32(ev.type) == h.rebuild.event_type && ev.user.data1 == rawptr(uintptr(h.rebuild.id)) {
 					wake := rebuild_consume_wake(h.rebuild)
 					if wake.close {
@@ -2529,7 +2573,10 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 			running = false
 		}
 
-		if h.text_edit.focused && caret_blink_tick(&h.caret_blink, sdl.GetTicks()) { h.needs_redraw = true }
+		if h.text_edit.focused && caret_blink_tick(&h.caret_blink, sdl.GetTicks()) {
+			when FRAME_PROBE { probe_begin(.Blink, probe.blink_due) }
+			h.needs_redraw = true
+		}
 		if running && h.needs_redraw {
 			_ = host_present(&h)
 		}
