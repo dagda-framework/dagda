@@ -152,6 +152,22 @@ Key :: enum { Left, Right, Escape, Space, PageUp, PageDown, Home, End, Up, Down,
 Key_Mod :: enum { Shift, Ctrl, Alt, GUI }
 Key_Mods :: bit_set[Key_Mod]
 
+// Zoom_Source names the input gesture that triggered App.on_zoom.
+Zoom_Source :: enum {
+	Wheel, // Ctrl+wheel (or Cmd+wheel on macOS)
+	Pinch, // SDL trackpad / touch pinch-update gesture
+}
+
+// Zoom_Event reports a user zoom gesture on the host thread.
+Zoom_Event :: struct {
+	source: Zoom_Source,
+	scale:  f32,         // multiplicative scale factor (> 1 zooms in, < 1 zooms out)
+	delta:  f32,         // signed wheel delta for .Wheel (positive zooms in); 0 for .Pinch
+	point:  dagda.Point, // anchor point in logical window coordinates
+}
+
+Zoom_Handler :: #type proc(user_data: rawptr, ev: Zoom_Event) -> bool
+
 // An optional color for a Frame or Handle identified by its stable document ID.
 Decoration_Color_Role :: enum { Default, Selection, Muted }
 Decoration_Color :: struct {
@@ -447,6 +463,16 @@ App :: struct {
 	// this table (or entries with state = nil) keep their existing appearance,
 	// inspect output, and behavior. Refresh entries in the host-thread builder.
 	toggle_buttons: []dagda.Toggle_Button,
+	// Optional borrowed pointer to region-scoped canvas zoom and pan state
+	// (scale, pan, region, and optional chrome_ids that stay unzoomed and
+	// unclipped). Pass once, keep its backing storage valid until run returns,
+	// and update only on the host thread (builder or callbacks). Leave nil or
+	// scale <= 0 to disable zoom and keep the default whole-canvas fit.
+	canvas_zoom: ^dagda.Canvas_Zoom,
+	// Optional callback invoked on the host thread for Ctrl+wheel (or
+	// Cmd+wheel on macOS) and SDL pinch-update gestures when no menu popup is
+	// open. Return true to request a frame rebuild.
+	on_zoom: Zoom_Handler,
 	// Optional borrowed table of tooltips for existing elements, typically
 	// toolbar controls (see dagda.Tooltip and tooltip.odin). Shown on pointer
 	// hover and on keyboard focus after a short delay; never takes focus or
@@ -783,7 +809,11 @@ host_rebuild_frame :: proc(h: ^Host) -> bool {
 	if h.app.canvas != nil {
 		canvas := h.app.canvas(h.app.user_data)
 		when FRAME_PROBE { if probe.active != .None { resolver_start = sdl.GetTicksNS() } }
-		frame, ok = dagda.resolve_canvas(canvas, h.viewport)
+		if h.app.canvas_zoom != nil {
+			frame, ok = dagda.resolve_canvas_zoom(canvas, h.viewport, h.app.canvas_zoom^)
+		} else {
+			frame, ok = dagda.resolve_canvas(canvas, h.viewport)
+		}
 	} else {
 		view := h.app.view(h.app.user_data)
 		when FRAME_PROBE { if probe.active != .None { resolver_start = sdl.GetTicksNS() } }
@@ -944,6 +974,8 @@ host_draw :: proc(h: ^Host) {
 	// physical output pixels so SDL_SetRenderClipRect / SDL_GetRenderClipRect
 	// preserve exact physical pixel edges (including odd rows/columns at 2x).
 	_ = sdl.SetRenderScale(r, 1, 1)
+	canvas_clip_px: sdl.Rect
+	zoom_clip_px: sdl.Rect
 	if h.frame.has_canvas {
 		// Distinct dark letterbox background outside the fitted canvas.
 		sdl.SetRenderDrawColor(r, 14, 16, 22, 255)
@@ -959,14 +991,24 @@ host_draw :: proc(h: ^Host) {
 		// Clip canvas sheet and element painting to the exact physical pixel
 		// rows/columns whose centers lie inside the fitted canvas, matching
 		// dagda.hit_test when pixel centers are mapped back to window points.
-		clip_px := canvas_clip_rect(fitted_px)
-		sdl.SetRenderClipRect(r, &clip_px)
-		if clip_px.w > 0 && clip_px.h > 0 {
+		canvas_clip_px = canvas_clip_rect(fitted_px)
+		if h.frame.has_zoom {
+			zr := h.frame.zoom_clip_window
+			zoom_px := sdl.FRect{
+				x = zr.x * scale_x,
+				y = zr.y * scale_y,
+				w = zr.width * scale_x,
+				h = zr.height * scale_y,
+			}
+			zoom_clip_px = intersect_sdl_rect(canvas_clip_rect(zoom_px), canvas_clip_px)
+		}
+		sdl.SetRenderClipRect(r, &canvas_clip_px)
+		if canvas_clip_px.w > 0 && canvas_clip_px.h > 0 {
 			sheet := sdl.FRect{
-				x = f32(clip_px.x),
-				y = f32(clip_px.y),
-				w = f32(clip_px.w),
-				h = f32(clip_px.h),
+				x = f32(canvas_clip_px.x),
+				y = f32(canvas_clip_px.y),
+				w = f32(canvas_clip_px.w),
+				h = f32(canvas_clip_px.h),
 			}
 			sdl.SetRenderDrawColor(r, 26, 31, 42, 255)
 			sdl.RenderFillRect(r, &sheet)
@@ -976,8 +1018,6 @@ host_draw :: proc(h: ^Host) {
 		sdl.RenderClear(r)
 	}
 
-	text_scale: f32 = h.frame.has_canvas ? clamp(h.frame.transform.scale, 0.4, 2.0) : 1.0
-
 	when FRAME_PROBE { if probe.active != .None { probe.element_start = sdl.GetTicksNS() } }
 	for el in h.frame.elements {
 		when FRAME_PROBE {
@@ -986,6 +1026,14 @@ host_draw :: proc(h: ^Host) {
 				if el.info.id == 1 { probe.id1_start = sdl.GetTicksNS() }
 			}
 		}
+		if h.frame.has_canvas && h.frame.has_zoom {
+			if el.zoomed {
+				sdl.SetRenderClipRect(r, &zoom_clip_px)
+			} else {
+				sdl.SetRenderClipRect(r, &canvas_clip_px)
+			}
+		}
+		el_text_scale := frame_text_scale(h.frame, el.zoomed)
 		rect := sdl.FRect{
 			x = el.bounds.x,
 			y = el.bounds.y,
@@ -1027,7 +1075,7 @@ host_draw :: proc(h: ^Host) {
 			}
 
 		case .Button:
-			button_draw(h, el, rect, rect_px, text_scale, scale_x, scale_y)
+			button_draw(h, el, rect, rect_px, el_text_scale, scale_x, scale_y)
 		}
 
 		// Visible focus ring around the keyboard-focused element.
@@ -1039,6 +1087,9 @@ host_draw :: proc(h: ^Host) {
 			sdl.RenderRect(r, &ring2)
 		}
 		when FRAME_PROBE { if probe.active != .None && el.info.id == 1 { probe.id1_ns += sdl.GetTicksNS()-probe.id1_start } }
+	}
+	if h.frame.has_canvas && h.frame.has_zoom {
+		sdl.SetRenderClipRect(r, &canvas_clip_px)
 	}
 	when FRAME_PROBE { if probe.active != .None { probe.element_ns += sdl.GetTicksNS()-probe.element_start } }
 
@@ -1633,6 +1684,65 @@ poll_control_stdin :: proc(
 			}
 			fmt.printf("CONTROL_OK screenshot=%s\n", path)
 			_ = os.flush(os.stdout)
+		} else if strings.has_prefix(line, "zoom-wheel ") {
+			rest := strings.trim_space(line[len("zoom-wheel "):])
+			fields := strings.fields(rest)
+			defer delete(fields)
+			dy: f32
+			ok_dy := false
+			if len(fields) >= 1 {
+				dy, ok_dy = strconv.parse_f32(fields[0])
+			}
+			px := h.viewport.width * 0.5
+			py := h.viewport.height * 0.5
+			ok_xy := true
+			if len(fields) >= 3 {
+				x, ok_x := strconv.parse_f32(fields[1])
+				y, ok_y := strconv.parse_f32(fields[2])
+				if ok_x && ok_y {
+					px, py = x, y
+				} else {
+					ok_xy = false
+				}
+			}
+			if ok_dy && ok_xy {
+				ev: sdl.Event
+				ev.type = .MOUSE_WHEEL
+				ev.wheel.windowID = sdl.GetWindowID(h.window)
+				ev.wheel.y = dy
+				ev.wheel.mouse_x = px
+				ev.wheel.mouse_y = py
+				if !host_dispatch_zoom_event(h, &ev, sdl.KMOD_LCTRL) {
+					fmt.println("CONTROL_ERR zoom-wheel rebuild failed")
+					_ = os.flush(os.stdout)
+					exit_code^ = 1
+					running^ = false
+					break
+				}
+				fmt.printf("CONTROL_OK zoom-wheel %.2f\n", dy)
+				_ = os.flush(os.stdout)
+			} else {
+				fmt.println("CONTROL_ERR invalid zoom-wheel")
+				_ = os.flush(os.stdout)
+			}
+		} else if strings.has_prefix(line, "pinch ") {
+			scale, ok_s := strconv.parse_f32(strings.trim_space(line[len("pinch "):]))
+			if ok_s && scale > 0 {
+				ev: sdl.Event
+				ev.type = .PINCH_UPDATE
+				ev.pinch.windowID = sdl.GetWindowID(h.window)
+				ev.pinch.scale = scale
+				if sdl.PushEvent(&ev) {
+					fmt.printf("CONTROL_OK pinch %.3f\n", scale)
+					_ = os.flush(os.stdout)
+				} else {
+					fmt.println("CONTROL_ERR push pinch failed")
+					_ = os.flush(os.stdout)
+				}
+			} else {
+				fmt.println("CONTROL_ERR invalid pinch")
+				_ = os.flush(os.stdout)
+			}
 		} else if line == "ime-area" {
 			area: sdl.Rect
 			cursor: c.int
@@ -2081,6 +2191,61 @@ host_dispatch_key_event :: proc(h: ^Host, ev: ^sdl.Event) -> (needs_rebuild: boo
 		focus_restore_leave(key_scope, needs_rebuild)
 	}
 	return
+}
+
+// host_dispatch_zoom_event routes Ctrl+wheel (or Cmd+wheel on macOS) and SDL
+// pinch-update gestures to App.on_zoom when no menu popup is open. Returns
+// false only if a requested frame rebuild failed.
+host_dispatch_zoom_event :: proc(h: ^Host, ev: ^sdl.Event, mod_override: Maybe(sdl.Keymod) = nil) -> bool {
+	if h.app.on_zoom == nil || menu_is_open(&h.menu) {
+		return true
+	}
+	ze: Zoom_Event
+	#partial switch ev.type {
+	case .MOUSE_WHEEL:
+		mods := mod_override.? or_else sdl.GetModState()
+		ctrl_or_primary := (mods & sdl.KMOD_CTRL) != {}
+		when ODIN_OS == .Darwin {
+			ctrl_or_primary = ctrl_or_primary || ((mods & sdl.KMOD_GUI) != {})
+		}
+		if !ctrl_or_primary {
+			return true
+		}
+		dy := ev.wheel.y
+		if ev.wheel.direction == .FLIPPED {
+			dy = -dy
+		}
+		if dy == 0 || math.is_nan(dy) || math.is_inf(dy) {
+			return true
+		}
+		ze = {
+			source = .Wheel,
+			scale  = clamp(math.pow(f32(1.1), dy), f32(0.1), f32(10.0)),
+			delta  = dy,
+			point  = {x = ev.wheel.mouse_x, y = ev.wheel.mouse_y},
+		}
+	case .PINCH_UPDATE:
+		s := ev.pinch.scale
+		if !(s > 0) || math.is_nan(s) || math.is_inf(s) {
+			return true
+		}
+		pt := h.hover.has_point ? h.hover.point : dagda.Point{x = h.viewport.width * 0.5, y = h.viewport.height * 0.5}
+		ze = {
+			source = .Pinch,
+			scale  = s,
+			delta  = 0,
+			point  = pt,
+		}
+	case:
+		return true
+	}
+	scope := focus_restore_enter(true)
+	changed := h.app.on_zoom(h.app.user_data, ze)
+	focus_restore_leave(scope, changed)
+	if changed {
+		return host_rebuild_frame(h)
+	}
+	return true
 }
 
 // host_dispatch_mouse_event routes MOUSE_MOTION, MOUSE_BUTTON_DOWN, and
@@ -2704,8 +2869,23 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 						exit_code = 1
 						running = false
 					}
-				case .WINDOW_MOUSE_ENTER, .WINDOW_MOUSE_LEAVE, .MOUSE_MOTION, .MOUSE_BUTTON_DOWN, .MOUSE_BUTTON_UP, .MOUSE_WHEEL:
+				case .WINDOW_MOUSE_ENTER, .WINDOW_MOUSE_LEAVE, .MOUSE_MOTION, .MOUSE_BUTTON_DOWN, .MOUSE_BUTTON_UP:
 					if !host_dispatch_mouse_event(&h, &ev) {
+						exit_code = 1
+						running = false
+					}
+				case .MOUSE_WHEEL:
+					if h.popup.kind == .Dropdown {
+						if !host_dispatch_mouse_event(&h, &ev) {
+							exit_code = 1
+							running = false
+						}
+					} else if !host_dispatch_zoom_event(&h, &ev) {
+						exit_code = 1
+						running = false
+					}
+				case .PINCH_UPDATE:
+					if !host_dispatch_zoom_event(&h, &ev) {
 						exit_code = 1
 						running = false
 					}

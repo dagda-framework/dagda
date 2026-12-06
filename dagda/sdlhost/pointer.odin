@@ -34,6 +34,7 @@ Pointer_State :: struct {
 	last_point:  dagda.Point,
 	moved:       bool,
 	region:      Edge_Region,
+	use_zoom:    bool,
 }
 
 // Pointer_Result summarizes how pointer_handle_event processed an SDL event.
@@ -114,7 +115,19 @@ pointer_handle_event :: proc(
 	case .MOUSE_BUTTON_DOWN:
 		if ev.button.button == sdl.BUTTON_LEFT {
 			win_p := dagda.Point{x = ev.button.x, y = ev.button.y}
-			canvas_p, in_canvas := dagda.window_point_to_canvas(frame.transform, win_p)
+			id, hit := dagda.hit_test(frame, win_p)
+			use_zoom := false
+			if frame.has_zoom {
+				if hit {
+					if el, ok := dagda.find(frame, id); ok {
+						use_zoom = el.zoomed
+					}
+				} else if dagda.contains(frame.zoom_clip_window, win_p) {
+					use_zoom = true
+				}
+			}
+			active_t := use_zoom ? frame.zoom_transform : frame.transform
+			canvas_p, in_canvas := dagda.window_point_to_canvas(active_t, win_p)
 			if !in_canvas {
 				return {}
 			}
@@ -123,7 +136,6 @@ pointer_handle_event :: proc(
 				res.cancelled = cancelled
 				res.changed = c
 			}
-			id, hit := dagda.hit_test(frame, win_p)
 			p.active = true
 			p.has_target = hit
 			p.target_id = hit ? id : 0
@@ -131,6 +143,7 @@ pointer_handle_event :: proc(
 			p.press_point = canvas_p
 			p.last_point = canvas_p
 			p.moved = false
+			p.use_zoom = use_zoom
 			if handler(user_data, {
 				phase      = .Press,
 				region     = p.region,
@@ -155,7 +168,8 @@ pointer_handle_event :: proc(
 		if !p.active {
 			return {}
 		}
-		canvas_p, ok := window_to_canvas_unclamped(frame.transform, {x = ev.motion.x, y = ev.motion.y})
+		active_t := (p.use_zoom && frame.has_zoom) ? frame.zoom_transform : frame.transform
+		canvas_p, ok := window_to_canvas_unclamped(active_t, {x = ev.motion.x, y = ev.motion.y})
 		if !ok {
 			res.consumed = true
 			return res
@@ -176,7 +190,8 @@ pointer_handle_event :: proc(
 
 	case .MOUSE_BUTTON_UP:
 		if ev.button.button == sdl.BUTTON_LEFT && p.active {
-			canvas_p, ok := window_to_canvas_unclamped(frame.transform, {x = ev.button.x, y = ev.button.y})
+			active_t := (p.use_zoom && frame.has_zoom) ? frame.zoom_transform : frame.transform
+			canvas_p, ok := window_to_canvas_unclamped(active_t, {x = ev.button.x, y = ev.button.y})
 			if !ok {
 				canvas_p = p.last_point
 			}

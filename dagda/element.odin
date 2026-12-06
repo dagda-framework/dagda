@@ -81,6 +81,7 @@ Resolved_Element :: struct {
 	canvas_bounds:  Rect,
 	actions:        Action_Set,
 	window_overlay: bool, // host chrome (menu bar / popup) painted in window coordinates over any canvas clip
+	zoomed:         bool, // true when resolved through Frame.zoom_transform (non-chrome element with Canvas.zoom active)
 }
 
 // A resolved frame. Element IDs are unique within a frame and
@@ -90,10 +91,14 @@ Resolved_Element :: struct {
 // points at stay owned by the app's view definitions, so a frame
 // must not outlive them or a rebuild of the view.
 Frame :: struct {
-	elements:  []Resolved_Element,
-	allocator: mem.Allocator,
-	transform: Canvas_Transform, // valid when has_canvas is set
-	has_canvas: bool,
+	elements:         []Resolved_Element,
+	allocator:        mem.Allocator,
+	transform:        Canvas_Transform, // valid when has_canvas is set
+	has_canvas:       bool,
+	has_zoom:         bool,             // valid when Canvas.zoom was active
+	zoom_transform:   Canvas_Transform, // effective transform for zoomed elements
+	zoom_clip_window: Rect,             // zoom region clipped to fitted canvas, in window coords
+	zoom_clip_canvas: Rect,             // zoom region clipped to canvas bounds, in canvas coords
 	// Resolved read-only label styles (see label_style_of). Borrowed, not
 	// owned: resolve and resolve_canvas leave it empty, a host fills it with
 	// storage it keeps alive as long as the frame, and frame_destroy does not
@@ -320,8 +325,13 @@ hit_test :: proc(frame: Frame, p: Point) -> (Object_Id, bool) {
 	}
 	for i := len(frame.elements) - 1; i >= 0; i -= 1 {
 		el := frame.elements[i]
-		if !el.window_overlay && !is_decoration(el.kind) && contains(el.bounds, p) {
-			return el.info.id, true
+		if !el.window_overlay && !is_decoration(el.kind) {
+			if el.zoomed && frame.has_zoom && !contains(frame.zoom_clip_window, p) {
+				continue
+			}
+			if contains(el.bounds, p) {
+				return el.info.id, true
+			}
 		}
 	}
 	return 0, false

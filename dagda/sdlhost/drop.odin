@@ -63,22 +63,36 @@ drop_destroy :: proc(d: ^Drop_State) {
 	d^ = {}
 }
 
-@(private = "file")
+@(private = "package")
 drop_map_point :: proc(h: ^Host, win_point: dagda.Point) -> (point: dagda.Point, in_canvas: bool, has_target: bool, target_id: dagda.Object_Id) {
 	point = win_point
 	in_canvas = true
+	target_id, has_target = dagda.hit_test(h.frame, win_point)
 	if h.frame.has_canvas {
-		t := h.frame.transform
-		fitted := dagda.Rect{
-			x      = t.offset.x,
-			y      = t.offset.y,
-			width  = t.canvas.width * t.scale,
-			height = t.canvas.height * t.scale,
+		use_zoom := false
+		if h.frame.has_zoom {
+			if has_target {
+				if el, ok := dagda.find(h.frame, target_id); ok {
+					use_zoom = el.zoomed
+				}
+			} else if dagda.contains(h.frame.zoom_clip_window, win_point) {
+				use_zoom = true
+			}
 		}
-		in_canvas = dagda.contains(fitted, win_point)
+		t := use_zoom ? h.frame.zoom_transform : h.frame.transform
+		if use_zoom {
+			in_canvas = dagda.contains(h.frame.zoom_clip_window, win_point)
+		} else {
+			fitted := dagda.Rect{
+				x      = t.offset.x,
+				y      = t.offset.y,
+				width  = t.canvas.width * t.scale,
+				height = t.canvas.height * t.scale,
+			}
+			in_canvas = dagda.contains(fitted, win_point)
+		}
 		point, _ = window_to_canvas_unclamped(t, win_point)
 	}
-	target_id, has_target = dagda.hit_test(h.frame, win_point)
 	return
 }
 
