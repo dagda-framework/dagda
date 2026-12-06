@@ -864,14 +864,8 @@ el_range_for_index :: proc "c" (self: Obj, _: objc.SEL, index: NS.Integer) -> NS
 	_, n := live_node(self)
 	if n == nil || !is_text(n) {return {}}
 	context = g_context
-	s := n.value
-	b := dagda.clamp_grapheme_boundary(s, a11y_utf16_offset_to_utf8_byte(s, int(index)))
-	if b >= len(s) {
-		return {NS.UInteger(a11y_utf16_len(s)), 0}
-	}
-	_, e := a11y_utf16_range_to_grapheme_bytes(s, a11y_utf8_byte_to_utf16_offset(s, b), 1)
-	a := a11y_utf8_byte_to_utf16_offset(s, b)
-	return {NS.UInteger(a), NS.UInteger(a11y_utf8_byte_to_utf16_offset(s, e) - a)}
+	loc, length := a11y_utf16_grapheme_range_at(n.value, int(index))
+	return {NS.UInteger(loc), NS.UInteger(length)}
 }
 
 // el_frame_for_range reports the caret rectangle for a collapsed range at the

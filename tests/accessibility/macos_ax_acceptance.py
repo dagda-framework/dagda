@@ -429,7 +429,31 @@ def phase_native(evidence, client_path, app, stock_app, step):
         expect(astral["AXNumberOfCharacters"] == 11, f"astral: {astral}")
         c.run("set-range", BODY, 4, 0)
         c.poll("caret inside a surrogate pair rounds down", lambda: c.element(BODY)["AXSelectedTextRange"] == {"location": 3, "length": 0})
-        step("native", "utf16", astral=astral["AXSelectedTextRange"])
+        # AXRangeForIndex: the grapheme under each UTF-16 index, through the
+        # AX server. An index on either surrogate half of 😀 (3, 4) or inside a
+        # ZWJ sequence names the whole grapheme, never an empty range.
+        def ranges_for(text):
+            got = {}
+            for i in range(len(text.encode("utf-16-le")) // 2 + 1):
+                r = c.run("range-for-index", BODY, i)[1]["range"]
+                got[i] = (r["location"], r["length"])
+            return got
+        hi_ranges = ranges_for("Hi 😀 there")
+        want = {i: (i, 1) for i in range(11)}
+        want.update({3: (3, 2), 4: (3, 2), 5: (5, 1), 11: (11, 0)})
+        expect(hi_ranges == want, f"AXRangeForIndex over 'Hi 😀 there': {hi_ranges}, want {want}")
+        zwj = "A\U0001F469\u200D\U0001F4BBB"  # A 👩‍💻 B: 1 + 5 + 1 UTF-16 units
+        c.run("set-value", BODY, zwj)
+        out.wait_for(lambda l: l == f"COMMIT id=2 text={zwj}", 5, "ZWJ COMMIT")
+        c.poll("ZWJ text", lambda: c.element(BODY).get("AXNumberOfCharacters") == 7)
+        zwj_ranges = ranges_for(zwj)
+        want_zwj = {0: (0, 1), **{i: (1, 5) for i in range(1, 6)}, 6: (6, 1), 7: (7, 0)}
+        expect(zwj_ranges == want_zwj, f"AXRangeForIndex over A👩‍💻B: {zwj_ranges}, want {want_zwj}")
+        c.run("set-range", BODY, 1, 1)  # ends between 👩's surrogate halves
+        zsel = c.poll("selection widened to the ZWJ grapheme",
+                      lambda: (lambda e: e if e.get("AXSelectedTextRange") == {"location": 1, "length": 5} else None)(c.element(BODY)))
+        step("native", "utf16", astral=astral["AXSelectedTextRange"], range_for_index={"Hi 😀 there": hi_ranges, "A👩‍💻B": zwj_ranges},
+             zwj_selection=zsel["AXSelectedTextRange"])
 
         # Press and toggle.
         c.run("press", SUBMIT)

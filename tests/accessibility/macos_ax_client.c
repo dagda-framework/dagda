@@ -12,6 +12,7 @@
 //   macos_ax_client set-value <pid> <identifier> <utf8 text>
 //   macos_ax_client set-range <pid> <identifier> <location> <length>
 //   macos_ax_client hit      <pid> <identifier>      (hit-tests the centre of the element's frame)
+//   macos_ax_client range-for-index <pid> <identifier> <index>   (AXRangeForIndex)
 //   macos_ax_client observe  <pid> <seconds> <identifier>...
 //
 // An <identifier> of the form title:<text> matches AXTitle (menu bar and menu items).
@@ -351,6 +352,21 @@ int main(int argc, char **argv) {
 		AXValueRef v = AXValueCreate(kAXValueCFRangeType, &r);
 		err = AXUIElementSetAttributeValue(el, kAXSelectedTextRangeAttribute, v);
 		CFRelease(v);
+	} else if (!strcmp(cmd, "range-for-index") && argc >= 5) {
+		long index = atol(argv[4]);
+		CFNumberRef n = CFNumberCreate(NULL, kCFNumberLongType, &index);
+		CFTypeRef v = NULL;
+		err = AXUIElementCopyParameterizedAttributeValue(el, kAXRangeForIndexParameterizedAttribute, n, &v);
+		CFRelease(n);
+		CFRange r = {0, 0};
+		if (err != kAXErrorSuccess || !v) return fail(5, "AXRangeForIndex", err);
+		if (CFGetTypeID(v) != AXValueGetTypeID() || !AXValueGetValue((AXValueRef)v, kAXValueCFRangeType, &r)) {
+			CFRelease(v);
+			return fail(5, "AXRangeForIndex is not a range", kAXErrorIllegalArgument);
+		}
+		CFRelease(v);
+		printf("{\"ok\":true,\"index\":%ld,\"range\":{\"location\":%ld,\"length\":%ld}}\n", index, (long)r.location, (long)r.length);
+		return 0;
 	} else if (!strcmp(cmd, "hit")) {
 		CFTypeRef frame = copy_attr(el, CFSTR("AXFrame"));
 		CGRect r = CGRectZero;
