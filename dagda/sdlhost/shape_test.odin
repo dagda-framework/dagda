@@ -413,3 +413,142 @@ test_styled_bidi_across_style_boundary :: proc(t: ^testing.T) {
 	cd_x := styled_layout_offset_x_in_line(&layout, &font, line, len(text) - 1)
 	testing.expect(t, ab_x < second_x && cd_x > first_x)
 }
+
+// A paragraph listed in Frame.wrap_text_targets breaks into visual lines that
+// tile it, each after a space (so the lam-alef ligature and e + U+0301 stay
+// whole), with the Arabic word that starts a continuation line still placed
+// right-to-left inside the paragraph's left-to-right line. The caret at a
+// soft break belongs to the next line; a hit right of a wrapped line stays on
+// it. Without the opt-in the same paragraph is one line.
+@(test)
+test_styled_soft_wrap_layout :: proc(t: ^testing.T) {
+	font: Font
+	if !shape_test_font(t, &font) {
+		return
+	}
+	defer font_destroy(&font)
+	text := "Hi there مرحبا office السلام é café ok"
+	styled := dagda.Styled_Text_Entry{id = 3}
+	bounds := dagda.Rect{0, 0, 300, 200}
+
+	plain := styled_text_layout_build(&font, {}, bounds, text, styled, LABEL_TEXT_COLOR)
+	defer styled_text_layout_destroy(&plain)
+	testing.expect_value(t, len(plain.lines), 1)
+
+	ids := [1]dagda.Object_Id{3}
+	frame := dagda.Frame{wrap_text_targets = ids[:]}
+	layout := styled_text_layout_build(&font, frame, bounds, text, styled, LABEL_TEXT_COLOR)
+	defer styled_text_layout_destroy(&layout)
+	if !testing.expect(t, len(layout.lines) >= 2) {
+		return
+	}
+	testing.expect_value(t, layout.lines[0].byte_start, 0)
+	testing.expect_value(t, layout.lines[len(layout.lines) - 1].byte_end, len(text))
+	for i in 1 ..< len(layout.lines) {
+		prev, cur := layout.lines[i - 1], layout.lines[i]
+		testing.expect(t, prev.soft_end && prev.byte_end == cur.byte_start)
+		testing.expect_value(t, cur.paragraph, 0)
+		testing.expect_value(t, text[cur.byte_start - 1], ' ')
+		testing.expect(t, cur.y > prev.y)
+	}
+	testing.expect(t, !layout.lines[len(layout.lines) - 1].soft_end)
+	for ln in layout.lines {
+		testing.expect(t, ln.width <= layout.view_w + 0.5)
+	}
+
+	// The continuation line that starts with السلام.
+	word := len("Hi there مرحبا office ")
+	word_end := len("Hi there مرحبا office السلام")
+	k := -1
+	for ln, i in layout.lines {
+		if ln.byte_start == word {
+			k = i
+		}
+	}
+	if !testing.expect(t, k > 0) {
+		return
+	}
+	ln := layout.lines[k]
+	x_in :: proc(l: ^Styled_Text_Layout, f: ^Font, ln: Styled_Line, off: int) -> f32 {
+		return styled_layout_offset_x_in_line(l, f, ln, off)
+	}
+	// Right-to-left inside the word, and the whole word left of the Latin.
+	testing.expect(t, x_in(&layout, &font, ln, word + 2) > x_in(&layout, &font, ln, word + 4))
+	testing.expect(t, x_in(&layout, &font, ln, word + 2) < x_in(&layout, &font, ln, word_end + 2))
+
+	// Caret at the break: start of the next line.
+	_, _, _, _, caret_line := styled_layout_caret(&layout, &font, layout.lines[1].byte_start)
+	testing.expect_value(t, caret_line, 1)
+	// A hit right of the first line stays on it, before its hanging space.
+	hit := styled_layout_hit_test_line_x(&layout, &font, 0, layout.view_w + 50)
+	testing.expect(t, hit < layout.lines[0].byte_end)
+	_, _, _, _, hit_line := styled_layout_caret(&layout, &font, hit)
+	testing.expect_value(t, hit_line, 0)
+}
+
+// Every allocation the wrapped layout path makes (layout storage, context
+// and temp scratch) fails once in turn, with the shaper itself warm (its own
+// failures are test_shape_allocation_failures_release_partial_state's): the
+// build returns a usable layout, wrapped or with the paragraph on one line,
+// and nothing leaks or is freed twice. A run with no failure wraps.
+@(test)
+test_styled_soft_wrap_allocation_failures :: proc(t: ^testing.T) {
+	font: Font
+	if !shape_test_font(t, &font) {
+		return
+	}
+	defer font_destroy(&font)
+	text := "Hi السلام e\u0301 ok"
+	ids := [1]dagda.Object_Id{3}
+	frame := dagda.Frame{wrap_text_targets = ids[:]}
+	styled := dagda.Styled_Text_Entry{id = 3}
+	bounds := dagda.Rect{0, 0, 120, 200}
+	{
+		warm := styled_text_layout_build(&font, frame, bounds, text, styled, LABEL_TEXT_COLOR)
+		testing.expect(t, len(warm.lines) >= 2)
+		styled_text_layout_destroy(&warm)
+	}
+	completed := false
+	runs := 0
+	for fail_at in 1 ..= 4000 {
+		// Shaped lines stay cached from the warm build (shaper storage);
+		// everything else is rebuilt under the failing allocator.
+		paragraph_cache_clear(&font.paragraph_cache)
+		track: mem.Tracking_Allocator
+		mem.tracking_allocator_init(&track, context.allocator)
+		st := Fail_Nth{backing = mem.tracking_allocator(&track), fail_at = fail_at}
+		failing := mem.Allocator{procedure = fail_nth_proc, data = &st}
+		lines := 0
+		{
+			context.allocator = failing
+			context.temp_allocator = failing
+			layout := styled_text_layout_build(&font, frame, bounds, text, styled, LABEL_TEXT_COLOR, allocator = failing)
+			lines = len(layout.lines)
+			for ln in layout.lines {
+				testing.expect(t, ln.run_start <= ln.run_end && ln.run_end <= len(layout.runs))
+			}
+			if lines > 0 {
+				_, _, _, _, _ = styled_layout_caret(&layout, &font, len(text))
+				_ = styled_layout_hit_test(&layout, &font, 0, 0, 60, 40)
+			}
+			styled_text_layout_destroy(&layout)
+		}
+		leaks := len(track.allocation_map)
+		bad := len(track.bad_free_array)
+		mem.tracking_allocator_destroy(&track)
+		testing.expectf(t, leaks == 0, "fail_at %d: %d allocations leaked", fail_at, leaks)
+		testing.expectf(t, bad == 0, "fail_at %d: %d bad frees", fail_at, bad)
+		runs += 1
+		if !st.failed {
+			testing.expectf(t, lines >= 2, "the run without failures wraps (%d lines)", lines)
+			completed = true
+			break
+		}
+		if leaks != 0 || bad != 0 {
+			break
+		}
+	}
+	paragraph_cache_clear(&font.paragraph_cache)
+	testing.expectf(t, completed, "a run without failures completed (after %d runs)", runs)
+	testing.expect(t, runs > 10, "the path makes many allocations, each failed once")
+}
