@@ -60,6 +60,9 @@ server_register_op :: proc(srv: ^Server, op: Host_Op) -> Host_Op_Error {
 	if len(op.name) == 0 || op.handle == nil {
 		return .Invalid
 	}
+	if op.name == "auth" {
+		return .Built_In
+	}
 	for b in BUILT_IN_OPS {
 		if b.name == op.name {
 			return .Built_In
