@@ -17,6 +17,9 @@ ID_MENU_SAVE      :: dagda.Object_Id(101)
 ID_MENU_WORD_WRAP :: dagda.Object_Id(102)
 
 App_State :: struct {
+	// Per-field edit revisions, bumped on every accepted commit and exposed
+	// through edits.revision_of so a --trace shows them (#147).
+	body_rev, title_rev: dagda.Revision,
 	body:         string,
 	title:        string,
 	submit_count: int,
@@ -94,14 +97,27 @@ on_commit :: proc(user_data: rawptr, id: dagda.Object_Id, text: string) -> bool 
 	case ID_BODY:
 		delete(s.body)
 		s.body = strings.clone(text)
+		s.body_rev += 1
 	case ID_TITLE:
 		delete(s.title)
 		s.title = strings.clone(text)
+		s.title_rev += 1
 	case:
 		return false
 	}
 	fmt.printf("COMMIT id=%d text=%s\n", id, text)
 	return true
+}
+
+revision_of :: proc(user_data: rawptr, id: dagda.Object_Id) -> (dagda.Revision, bool) {
+	s := (^App_State)(user_data)
+	switch id {
+	case ID_BODY:
+		return s.body_rev, true
+	case ID_TITLE:
+		return s.title_rev, true
+	}
+	return 0, false
 }
 
 on_handle :: proc(user_data: rawptr, id: dagda.Object_Id, action: dagda.Action) -> bool {
@@ -173,6 +189,7 @@ main :: proc() {
 		toggle_buttons         = s.toggles[:],
 		menus                  = s.menus[:],
 		menu_checks            = s.menu_checks[:],
+		edits                  = {revision_of = revision_of, user_data = &s},
 	}
 
 	code := sdlhost.run(app, opts)

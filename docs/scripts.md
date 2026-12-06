@@ -115,14 +115,27 @@ while it plays a step or a `--control-stdin` line, tags input as injected.
 - `script`: a `--script` step pushed it.
 - `control_stdin`: a `--control-stdin` line pushed it.
 - `device`: anything else, i.e. the platform's keyboard, pointer or IME.
-- `accessibility`: a request from an assistive technology (AT-SPI on Linux;
-  the UIA and NSAccessibility adapters use the same hook), recorded where the
-  host performs it, with the element `id`. Kinds, the same on every OS:
-  `a11y_activate`, `a11y_menu_activate`, `a11y_text_replace`, `a11y_focus`,
-  `a11y_select`. A request the host refuses (a composing field, a disabled
-  item, a non-editable target) is followed by an `input_refused` record with
-  `input_line` and `reason`, and causes nothing. It is not an SDL
-  event, so it is recorded where the host performs it.
+- `accessibility`: a request from an assistive technology, recorded where
+  the host performs it, with the element `id`: AT-SPI on Linux, UI
+  Automation on Windows, and NSAccessibility on macOS (through the shared
+  `a11y_action_*` and menu helpers). Kinds, the same on every OS:
+  `a11y_activate`, `a11y_menu_activate`, `a11y_menu_open`, `a11y_text_replace`,
+  `a11y_focus`, `a11y_select`. `a11y_menu_open` names the menu by
+  `menu_index` and has no `id` or `revision`. A helper used inside another
+  request (the focus a replace needs) belongs to that request. It is not an
+  SDL event, so it is recorded where the host performs it.
+
+  A request the host refuses is followed by an `input_refused` record with
+  `input_line` and `reason`, and causes nothing. Reasons: `composing`,
+  `disabled`, `not_editable`, `not_focusable`, `not_activatable`,
+  `invalid_edit`, `rejected_by_app`; on macOS also `gone` (the element went
+  away while the request was queued) and `host_failed` (a rebuild failed
+  earlier in the same batch). macOS queues each request and checks it twice,
+  when AppKit calls the host and again when the host applies it; a refusal at
+  either point is recorded. A request AppKit refuses itself, before calling
+  the host (for example a press on an element that offers no AXPress, or a
+  write to an attribute it does not mark settable), never reaches the host
+  and is not traced.
 
 All three are local input. Pointer motion from the device is not recorded (it
 would fill the trace); injected motion is. At most 512 tagged events can wait

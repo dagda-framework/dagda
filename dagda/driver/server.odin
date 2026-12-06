@@ -6,13 +6,18 @@ import "core:os"
 import "core:strings"
 import "dagda:dagda"
 
+MAX_CLIENTS :: 64
+MAX_REQUEST_BYTES :: 1 << 20 // 1 MiB per-connection input line cap
+
 Client_Conn :: struct {
-	fd:       Socket_Handle,
-	in_buf:   [dynamic]u8,
-	out_buf:  [dynamic]u8,
-	out_sent: int,
-	eof:      bool,
-	drop:     bool,
+	fd:            Socket_Handle,
+	in_buf:        [dynamic]u8,
+	out_buf:       [dynamic]u8,
+	out_sent:      int,
+	eof:           bool,
+	drop:          bool,
+	authenticated: bool,
+	scopes:        Scopes,
 }
 
 // Poll plumbing shared by server.odin.
@@ -32,18 +37,25 @@ Socket_Poll_Result :: struct {
 // Server is a non-blocking Unix-domain socket server that runs on the host's
 // main thread so idle or partially written clients never stall UI rendering.
 Server :: struct {
-	active:         bool,
-	path:           string,
-	path_allocator: mem.Allocator,
-	listen_fd:      Socket_Handle,
-	identity:       Endpoint_Identity,
-	clients:        [dynamic]Client_Conn,
+	active:                    bool,
+	path:                      string,
+	path_allocator:            mem.Allocator,
+	listen_fd:                 Socket_Handle,
+	identity:                  Endpoint_Identity,
+	clients:                   [dynamic]Client_Conn,
 	// Ops the host answers itself (see host_ops.odin), registered with
 	// server_register_op or server_register_view.
-	host_ops:       [MAX_HOST_OPS]Host_Op,
-	host_op_count:  int,
+	host_ops:                  [MAX_HOST_OPS]Host_Op,
+	host_op_count:             int,
+	policy:                    Policy,
+	has_generated_token:       bool,
+	generated_token_buf:       [64]u8,
+	generated_token_path:      string,
+	generated_token_handle:    Token_File_Handle,
+	generated_token_allocator: mem.Allocator,
+	authenticated_clients:     int,
 	// Optional; sees every request line and its reply (see Request_Observer).
-	observer:       Request_Observer,
+	observer:                  Request_Observer,
 }
 
 // Request_Observer watches requests for a trace (sdlhost --trace). request
@@ -78,6 +90,14 @@ compact_out_buf :: proc(client: ^Client_Conn) {
 }
 
 server_start :: proc(srv: ^Server, path: string) -> (started: bool) {
+	return server_start_with_policy(srv, path, {})
+}
+
+// server_start_with_policy starts the driver server on path and enables
+// authentication/authorization when policy.enabled is true. If
+// policy.token_file is set, a fresh 256-bit hex per-launch token is generated
+// and written owner-only (0600 on POSIX) before accepting connections.
+server_start_with_policy :: proc(srv: ^Server, path: string, policy: Policy) -> (started: bool) {
 	if os.exists(path) {
 		fmt.eprintf("socket path already exists: %s\n", path)
 		return false
@@ -97,20 +117,67 @@ server_start :: proc(srv: ^Server, path: string) -> (started: bool) {
 		fmt.eprintf("could not listen on %s\n", path)
 		return false
 	}
+	if policy.enabled {
+		restrict_socket_owner_only(path)
+	}
 	if !set_nonblocking_socket(listen_fd) {
 		close_socket(listen_fd)
 		remove_unix_owned(path, identity)
 		fmt.eprintf("could not configure non-blocking socket on %s\n", path)
 		return false
 	}
+
+	gen_buf: [64]u8
+	has_gen := false
+	owned_tok_path := ""
+	gen_tok_handle: Token_File_Handle
+	if policy.enabled && len(policy.token_file) > 0 {
+		if !generate_launch_token(&gen_buf) {
+			close_socket(listen_fd)
+			remove_unix_owned(path, identity)
+			fmt.eprintln("could not generate driver auth token")
+			return false
+		}
+		tok_handle, ok_tok := write_private_token_file(policy.token_file, string(gen_buf[:]))
+		if !ok_tok {
+			gen_buf = {}
+			close_socket(listen_fd)
+			remove_unix_owned(path, identity)
+			fmt.eprintf("could not write driver auth token file: %s\n", policy.token_file)
+			return false
+		}
+		tp, terr := strings.clone(policy.token_file, allocator)
+		if terr != nil || len(tp) != len(policy.token_file) {
+			gen_buf = {}
+			remove_private_token_file(policy.token_file, &tok_handle)
+			close_socket(listen_fd)
+			remove_unix_owned(path, identity)
+			return false
+		}
+		owned_tok_path = tp
+		gen_tok_handle = tok_handle
+		has_gen = true
+	}
+
 	srv.active = true
 	srv.path = owned_path
 	srv.path_allocator = allocator
 	srv.listen_fd = listen_fd
 	srv.identity = identity
+	srv.policy = policy
+	srv.has_generated_token = has_gen
+	srv.generated_token_buf = gen_buf
+	srv.generated_token_path = owned_tok_path
+	srv.generated_token_handle = gen_tok_handle
+	srv.generated_token_allocator = allocator
+	srv.authenticated_clients = 0
 	fmt.printf("Listening %s\n", srv.path)
 	_ = os.flush(os.stdout)
 	return true
+}
+
+server_authenticated_count :: proc(srv: ^Server) -> int {
+	return srv.authenticated_clients
 }
 
 client_destroy :: proc(client: ^Client_Conn) {
@@ -143,6 +210,16 @@ server_stop :: proc(srv: ^Server) {
 	delete(srv.path, srv.path_allocator)
 	srv.path = ""
 	srv.path_allocator = {}
+	if srv.has_generated_token {
+		remove_private_token_file(srv.generated_token_path, &srv.generated_token_handle)
+		delete(srv.generated_token_path, srv.generated_token_allocator)
+		srv.generated_token_path = ""
+		srv.generated_token_allocator = {}
+		srv.generated_token_buf = {}
+		srv.has_generated_token = false
+	}
+	srv.authenticated_clients = 0
+	srv.host_op_count = 0
 	srv.active = false
 }
 
@@ -160,18 +237,48 @@ server_dispatch_line :: proc(
 	source: Edit_Source,
 	use_edits: bool,
 	line: string,
+	client: ^Client_Conn = nil,
 ) -> (reply: string, applied: bool) {
+	req, parsed := parse_request(line)
+	defer if parsed { request_destroy(&req) }
+
+	// Redact auth requests (and any malformed line mentioning "token") before
+	// invoking the trace observer so secrets never reach trace logs while every
+	// external response—including Unauthorized and Permission_Denied—is still observed.
+	observed_line := line
+	if parsed && req.op == "auth" {
+		observed_line = `{"op":"auth","token":"[REDACTED]"}`
+	} else if !parsed && strings.contains(line, "\"token\"") {
+		observed_line = `{"redacted":true}`
+	}
 	if srv.observer.request != nil {
-		srv.observer.request(srv.observer.ctx, line)
+		srv.observer.request(srv.observer.ctx, observed_line)
 	}
 	defer if srv.observer.reply != nil {
-		srv.observer.reply(srv.observer.ctx, line, reply, applied)
+		srv.observer.reply(srv.observer.ctx, observed_line, reply, applied)
 	}
-	req, parsed := parse_request(line)
+
 	if !parsed {
 		return reply_error("Malformed_Request"), false
 	}
-	defer request_destroy(&req)
+	if client != nil && srv.policy.enabled {
+		if req.op == "auth" {
+			count_changed: bool
+			reply, count_changed = handle_auth_request(srv, client, req)
+			if count_changed && srv.policy.on_clients_changed != nil {
+				if srv.policy.on_clients_changed(srv.policy.on_clients_changed_data, srv.authenticated_clients) {
+					applied = true
+				}
+			}
+			return reply, applied
+		}
+		if !client.authenticated {
+			return reply_error("Unauthorized"), false
+		}
+		if ok_auth, err_code := authorize_request(srv, frame, client.scopes, req); !ok_auth {
+			return reply_error(err_code), false
+		}
+	}
 	if host_op, is_host := find_host_op(srv, req.op); is_host {
 		return host_op.handle(host_op.ctx, frame, req)
 	}
@@ -232,7 +339,7 @@ server_poll_source :: proc(
 		if !accepted {
 			break
 		}
-		if !set_nonblocking_socket(conn) {
+		if len(srv.clients) >= MAX_CLIENTS || !set_nonblocking_socket(conn) {
 			close_socket(conn)
 			continue
 		}
@@ -276,6 +383,16 @@ server_poll_source :: proc(
 				n, recv_err := socket_recv(client.fd, raw_data(read_buf[:]), len(read_buf))
 				if n > 0 {
 					append(&client.in_buf, ..read_buf[:n])
+					if len(client.in_buf) > MAX_REQUEST_BYTES {
+						err_reply := reply_error("Malformed_Request")
+						append(&client.out_buf, ..transmute([]u8)err_reply)
+						append(&client.out_buf, '\n')
+						queued_reply = true
+						delete(err_reply)
+						clear(&client.in_buf)
+						client.eof = true
+						break
+					}
 					for !rebuild_failed {
 						nl := -1
 						for j in 0 ..< len(client.in_buf) {
@@ -294,7 +411,7 @@ server_poll_source :: proc(
 						line := string(client.in_buf[:line_end])
 						reply: string
 						applied: bool
-						reply, applied = server_dispatch_line(srv, frame^, handler, user_data, source, use_edits, line)
+						reply, applied = server_dispatch_line(srv, frame^, handler, user_data, source, use_edits, line, client)
 
 						remaining := len(client.in_buf) - (nl + 1)
 						if remaining > 0 {
@@ -359,11 +476,23 @@ server_poll_source :: proc(
 		}
 
 		if client.drop || (client.eof && client.out_sent >= len(client.out_buf)) {
+			was_auth := client.authenticated
 			client_destroy(client)
 			ordered_remove(&srv.clients, i)
 			for k := i; k + 1 < len(poll_results); k += 1 {
 				poll_results[k] = poll_results[k + 1]
 				poll_requests[k] = poll_requests[k + 1]
+			}
+			if was_auth && srv.authenticated_clients > 0 {
+				srv.authenticated_clients -= 1
+				if srv.policy.on_clients_changed != nil {
+					if srv.policy.on_clients_changed(srv.policy.on_clients_changed_data, srv.authenticated_clients) {
+						any_applied = true
+						if rebuild_frame != nil && !rebuild_frame(rebuild_ctx) {
+							rebuild_failed = true
+						}
+					}
+				}
 			}
 			continue
 		}
