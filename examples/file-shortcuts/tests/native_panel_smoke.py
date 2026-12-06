@@ -127,43 +127,84 @@ def observe_and_cancel_macos(pid: int) -> str:
 
 
 def observe_and_cancel_windows(pid: int) -> str:
-    ps = f"""
-    Add-Type -AssemblyName UIAutomationClient
-    Add-Type -AssemblyName UIAutomationTypes
-    $deadline = (Get-Date).AddSeconds(8)
-    while ((Get-Date) -lt $deadline) {{
-      $cond = New-Object System.Windows.Automation.PropertyCondition(
-        [System.Windows.Automation.AutomationElement]::ProcessIdProperty, {pid}
-      )
-      $wins = [System.Windows.Automation.AutomationElement]::RootElement.FindAll(
-        [System.Windows.Automation.TreeScope]::Children, $cond
-      )
-      foreach ($w in $wins) {{
-        $cancelCond = New-Object System.Windows.Automation.AndCondition(
-          (New-Object System.Windows.Automation.PropertyCondition(
-            [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
-            [System.Windows.Automation.ControlType]::Button
-          )),
-          (New-Object System.Windows.Automation.PropertyCondition(
-            [System.Windows.Automation.AutomationElement]::NameProperty, "Cancel"
-          ))
-        )
-        $btn = $w.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $cancelCond)
-        if ($btn -ne $null) {{
-          $name = $w.Current.Name
-          $pat = $btn.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern)
-          $pat.Invoke()
-          Write-Output "uia-clicked-cancel:window=$name"
-          exit 0
-        }}
-      }}
-      Start-Sleep -Milliseconds 200
-    }}
-    Write-Output "uia-panel-not-found"
-    exit 1
-    """
-    res = subprocess.run(["powershell", "-NoProfile", "-Command", ps], capture_output=True, text=True, timeout=15)
-    return (res.stdout.strip() or res.stderr.strip() or f"ps-rc={res.returncode}")
+    import ctypes
+    from ctypes import wintypes
+
+    user32 = ctypes.windll.user32
+    WM_COMMAND = 0x0111
+    WM_CLOSE = 0x0010
+    BM_CLICK = 0x00F5
+    IDCANCEL = 2
+
+    def get_window_text(hwnd) -> str:
+        buf = ctypes.create_unicode_buffer(256)
+        user32.GetWindowTextW(hwnd, buf, 256)
+        return buf.value
+
+    def get_class_name(hwnd) -> str:
+        buf = ctypes.create_unicode_buffer(256)
+        user32.GetClassNameW(hwnd, buf, 256)
+        return buf.value
+
+    def enum_pid_windows() -> list[tuple[int, str, str, bool]]:
+        found: list[tuple[int, str, str, bool]] = []
+
+        @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+        def cb(hwnd, _lparam):
+            wpid = wintypes.DWORD(0)
+            user32.GetWindowThreadProcessId(hwnd, ctypes.byref(wpid))
+            if wpid.value == pid:
+                found.append((
+                    int(hwnd),
+                    get_class_name(hwnd),
+                    get_window_text(hwnd),
+                    bool(user32.IsWindowVisible(hwnd)),
+                ))
+            return True
+
+        user32.EnumWindows(cb, 0)
+        return found
+
+    def find_cancel_button(dlg_hwnd: int) -> tuple[int, str]:
+        # Standard IFileDialog / #32770 Cancel button has dialog control ID IDCANCEL (2).
+        btn = user32.GetDlgItem(dlg_hwnd, IDCANCEL)
+        if btn:
+            return int(btn), get_window_text(btn)
+
+        found_btn = [0, ""]
+
+        @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+        def child_cb(ch, _lparam):
+            cls = get_class_name(ch)
+            txt = get_window_text(ch)
+            if cls.lower() == "button" and ("cancel" in txt.lower() or user32.GetDlgCtrlID(ch) == IDCANCEL):
+                found_btn[0] = int(ch)
+                found_btn[1] = txt
+                return False
+            return True
+
+        user32.EnumChildWindows(dlg_hwnd, child_cb, 0)
+        return found_btn[0], found_btn[1]
+
+    deadline = time.monotonic() + 10.0
+    last_wins: list[tuple[int, str, str, bool]] = []
+    while time.monotonic() < deadline:
+        wins = enum_pid_windows()
+        last_wins = wins
+        for hwnd, cls, title, vis in wins:
+            if cls == "#32770" and vis:
+                btn_hwnd, btn_text = find_cancel_button(hwnd)
+                if btn_hwnd:
+                    user32.PostMessageW(btn_hwnd, BM_CLICK, 0, 0)
+                    time.sleep(0.3)
+                    if user32.IsWindowVisible(hwnd):
+                        user32.PostMessageW(hwnd, WM_COMMAND, IDCANCEL, btn_hwnd)
+                    return f"win32-dialog:class={cls},title={title!r},cancel_btn={btn_text!r},hwnd={hwnd}"
+                user32.PostMessageW(hwnd, WM_CLOSE, 0, 0)
+                return f"win32-dialog-close:class={cls},title={title!r},hwnd={hwnd}"
+        time.sleep(0.1)
+
+    return f"win32-panel-not-found:windows={last_wins!r}"
 
 
 def main() -> int:
@@ -221,6 +262,7 @@ def main() -> int:
                 evidence = observe_and_cancel_macos(proc.pid)
             else:
                 evidence = observe_and_cancel_windows(proc.pid)
+            print(f"NATIVE_SMOKE_OBSERVED platform={sys_name} evidence={evidence}", flush=True)
 
             lines = read_until(proc, q, lambda l: l.startswith("DIALOG open "), timeout=10.0)
             assert any("DIALOG open status=cancelled" in l for l in lines), f"evidence={evidence} lines={lines}"
