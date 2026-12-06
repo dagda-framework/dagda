@@ -63,6 +63,12 @@ button_draw :: proc(
 	fill, border, text_col: sdl.Color
 	toggle_state, is_toggle := dagda.toggle_state_of(h.frame, el.info.id)
 	dropdown, is_dropdown := dagda.dropdown_of(h.frame, el.info.id)
+	picker, is_picker := dagda.color_picker_of(h.frame, el.info.id)
+	if is_picker && !is_dropdown {
+		// A colour picker control draws like a list dropdown.
+		is_dropdown = true
+		dropdown = {id = picker.id, kind = .List, disabled = picker.disabled, expanded = picker.expanded}
+	}
 	if is_dropdown && dropdown.disabled {
 		fill = {40, 44, 54, 255}
 		border = {70, 78, 94, 255}
@@ -150,5 +156,9 @@ button_draw :: proc(
 		tx = rect.x + 10
 	}
 	ty := rect.y + (rect.h - px) * 0.5
+	if is_picker {
+		color_picker_draw_value(h, rect, picker, scale_x, scale_y)
+		ty -= 3
+	}
 	font_draw_text(&h.font, r, el.text, tx, ty, px, text_col, scale_x, scale_y)
 }
