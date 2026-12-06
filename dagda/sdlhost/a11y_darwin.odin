@@ -1381,10 +1381,13 @@ a11y_poll :: proc(h: ^Host) {
 				_ = a11y_action_replace(h, a.key.id, 0, len(el.text), a.text)
 			}
 		case .Replace_Selection:
+			// One traced request: the focus it needs is part of the replace.
+			trace_assistive(h, "a11y_text_replace", a.key.id)
 			if can_edit(n) && a11y_action_focus(h, a.key.id) {
 				lo, hi := dagda.selection_bounds(&h.text_edit.session)
 				_ = a11y_action_replace(h, a.key.id, lo, hi, a.text)
 			}
+			trace_assistive_done(h)
 		case .Set_Selection:
 			if can_edit(n) {_ = a11y_action_select(h, a.key.id, a.start16, a.len16)}
 		}

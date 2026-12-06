@@ -303,7 +303,8 @@ def phase_native(evidence, client_path, app, stock_app, step):
 
     sock_dir = tempfile.mkdtemp(prefix="dagda-ax-", dir="/tmp")  # short: sun_path is 104 bytes
     sock_path = Path(sock_dir) / "app.sock"
-    proc, out, err = launch(app, {"DAGDA_ACCESSIBILITY_TRACE": "2"}, args=("--socket", sock_path))
+    run_trace = Path(sock_dir) / "trace.jsonl"  # --trace (#147): the run's cause chain
+    proc, out, err = launch(app, {"DAGDA_ACCESSIBILITY_TRACE": "2"}, args=("--socket", sock_path, "--trace", run_trace))
     observer = notes = None
     try:
         out.wait_for(lambda l: l == "READY", 15, "READY")
@@ -513,6 +514,26 @@ def phase_native(evidence, client_path, app, stock_app, step):
         save_outcome = "platform-no-op" if save_press["ax_error"] == 0 else "ax-error"
         c.run("press", "title:New")
         expect(out.wait_for(lambda l: l.startswith("ACTION id=100"), 5, "New ACTION") == "ACTION id=100 origin=Local count=1", "New")
+        # The run trace attributes AX writes and presses: local input from
+        # "accessibility" (shared a11y_action_* helpers), causing the app's
+        # callbacks with local origin.
+        records = [json.loads(l) for l in run_trace.read_text(encoding="utf-8").splitlines()]
+        by_line = {r["line"]: r for r in records}
+        def ax_cause(callback, **want):
+            for r in records:
+                if r["event"] == "callback" and r["callback"] == callback and all(r.get(k) == v for k, v in want.items()):
+                    return r, by_line.get(r["cause"]) if r["cause"] else None
+            return None, None
+        for what, (cb, cause), kinds in (
+            ("commit id=2", ax_cause("commit", id=2, text="Hello café!"), ("a11y_text_replace",)),
+            ("submit", ax_cause("handle", id=4), ("a11y_activate",)),
+            ("File > New", ax_cause("handle", id=100), ("a11y_menu_activate",)),
+        ):
+            expect(cb is not None and cb["origin"] == "local" and cause is not None
+                   and cause["source"] == "accessibility" and cause["kind"] in kinds,
+                   f"trace: {what} should be caused by an accessibility {kinds} input: {cb} <- {cause}")
+        (evidence / "run-trace.jsonl").write_text(run_trace.read_text(encoding="utf-8"))
+        step("native", "run-trace", records=len(records))
         c.poll("menu closed", lambda: c.run("get", "title:New", expect_ok=False)[0] == 4)
         c.run("press", "title:View")
         wrap = c.poll("View > Word Wrap", lambda: c.element("title:Word Wrap"))

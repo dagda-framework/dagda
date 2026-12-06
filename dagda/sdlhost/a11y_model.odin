@@ -239,7 +239,11 @@ a11y_title_key :: proc(m: ^A11y_Model, menu_index: int) -> A11y_Key {
 
 // a11y_open_menu_bar opens App.menus[index] as a press on its title does.
 a11y_open_menu_bar :: proc(h: ^Host, index: int) -> bool {
+	// Traced as "a11y_menu_open"; the id is the menu's index.
+	trace_assistive(h, "a11y_menu_open", dagda.Object_Id(max(index, 0)))
+	defer trace_assistive_done(h)
 	if index < 0 || index >= menu_bar_count(h) || menu_is_composing(h) {
+		trace_assistive_refused(h, index >= 0 && index < menu_bar_count(h) ? "composing" : "not_activatable")
 		return false
 	}
 	menu_open_bar(h, index, true)
@@ -249,7 +253,10 @@ a11y_open_menu_bar :: proc(h: ^Host, index: int) -> bool {
 // a11y_activate_menu_item closes the menu and activates an enabled command
 // item of an open level, as a pointer release on it does.
 a11y_activate_menu_item :: proc(h: ^Host, id: dagda.Object_Id) -> bool {
+	trace_assistive(h, "a11y_menu_activate", id)
+	defer trace_assistive_done(h)
 	if !menu_is_open(&h.menu) || menu_item_is_submenu(h, id) {
+		trace_assistive_refused(h, "not_activatable")
 		return false
 	}
 	for level in 0 ..= h.menu.depth {
@@ -258,10 +265,12 @@ a11y_activate_menu_item :: proc(h: ^Host, id: dagda.Object_Id) -> bool {
 				continue
 			}
 			if !item.enabled {
+				trace_assistive_refused(h, "disabled")
 				return false
 			}
 			_ = menu_close(h)
 			if !menu_activate_local(h, id) {
+				trace_assistive_refused(h, "not_activatable")
 				return false
 			}
 			if !host_rebuild_frame(h) {
@@ -271,5 +280,6 @@ a11y_activate_menu_item :: proc(h: ^Host, id: dagda.Object_Id) -> bool {
 			return true
 		}
 	}
+	trace_assistive_refused(h, "not_activatable")
 	return false
 }

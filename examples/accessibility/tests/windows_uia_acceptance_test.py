@@ -10,6 +10,7 @@ down the host cleanly and verifies stale UIA element unavailability after
 teardown with zero duplicate action callbacks.
 """
 
+import json
 import os
 import pathlib
 import shutil
@@ -116,7 +117,7 @@ def main() -> int:
         env["SDL_AUDIODRIVER"] = "dummy"
 
         host = subprocess.Popen(
-            [str(host_exe), "--control-stdin"],
+            [str(host_exe), "--control-stdin", "--trace", str(tmp_dir / "trace.jsonl")],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -231,6 +232,27 @@ def main() -> int:
             )
         if any("disabled_unexpected=true" in l for l in lines):
             raise RuntimeError("Disabled menu item unexpectedly dispatched an action")
+
+        # 8. The run trace (#147) attributes UIA requests: local input with
+        #    source "accessibility", causing the commit and the actions.
+        records = [json.loads(l) for l in (tmp_dir / "trace.jsonl").read_text(encoding="utf-8").splitlines()]
+        by_line = {r["line"]: r for r in records}
+
+        def cause_of(callback, **want):
+            for r in records:
+                if r["event"] == "callback" and r["callback"] == callback and all(r.get(k) == v for k, v in want.items()):
+                    return by_line.get(r["cause"]) if r["cause"] else None
+            return None
+
+        for what, cause, kind in (
+            ("commit id=2", cause_of("commit", id=2), "a11y_text_replace"),
+            ("handle id=4", cause_of("handle", id=4), "a11y_activate"),
+            ("handle id=5", cause_of("handle", id=5), "a11y_activate"),
+        ):
+            if not cause or cause.get("source") != "accessibility" or cause.get("kind") != kind:
+                raise RuntimeError(f"Trace: {what} should be caused by a UIA {kind} input, got {cause}")
+        if records[-1]["event"] != "exit" or records[-1]["exit_code"] != 0:
+            raise RuntimeError(f"Trace did not end with a clean exit: {records[-1]}")
 
         print("PASS: Windows UI Automation acceptance test succeeded")
         return 0
