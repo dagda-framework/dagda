@@ -2276,10 +2276,11 @@ text_edit_draw :: proc(
 			break
 		}
 	}
-	palette := editing_field_palette(h.app.editing_colors, LABEL_TEXT_COLOR, base_bg, field)
+	editing := host_editing_colors(h)
+	palette := editing_field_palette(editing, LABEL_TEXT_COLOR, base_bg, field)
 	// A backward selection paints its highlight beneath the caret. The IME
 	// caret sits on the marked-text background even for a collapsed selection.
-	if focused && palette.field_override && h.app.editing_colors.caret == nil {
+	if focused && palette.field_override && editing.caret == nil {
 		if dagda.is_composing(&h.text_edit.session) {
 			palette.caret = palette.preedit_text
 		} else if h.text_edit.session.caret < h.text_edit.session.anchor {
