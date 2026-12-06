@@ -69,24 +69,25 @@ jobs:
 
       - name: "#183 OS receipts (independent): TIS + CGEvent, candidate window, painted caret"
         id: ime
-        timeout-minutes: 10
+        timeout-minutes: 14
         continue-on-error: true
         run: |
-          # Run 47663966913 ruled out launch mode and event source; vary the input-source selector.
-          rc=1
+          # Runs 47664531660 and 47664919261: the first sessions after Kotoeri is first selected get Latin (IMK cold start); retry the owner selector up to 3 sessions, then mine.
+          rc=1; n=0
           swiftc -O shaped/examples/shaped-text/tests/macos_ime_keys.swift -o "$RUNNER_TEMP/owner_ime_keys"
-          for v in owner:direct owner:app mine:direct; do
+          for v in owner:direct owner:direct owner:direct mine:direct; do
             sel=${v%%:*}; launch=${v##*:}; src=nil
             echo "::group::variant selector=$sel launch=$launch"
             set +e
             MACNATIVE_EVENT_SOURCE=$src python3 harness/verify/mac/verify_ime.py --launch "$launch" --selector "$sel" --owner-helper "$RUNNER_TEMP/owner_ime_keys" \
               --binary "$RUNNER_TEMP/shaped-text" --helper "$RUNNER_TEMP/macnative" --sha "$SHAPED_SHA" \
-              --out "$RUNNER_TEMP/out/ime-$sel-$launch"
+              --out "$RUNNER_TEMP/out/ime-$sel-$launch-$((++n))"
             rc=$?
             set -e
             echo "::endgroup::"
             echo "variant $v exit=$rc" | tee -a "$RUNNER_TEMP/out/ime-variants.txt"
-            [ $rc -eq 0 ] && break
+            # 0 pass, 1 composed but a check failed: stop. 4 never composed, 2 unavailable: next session.
+            [ $rc -eq 0 -o $rc -eq 1 ] && break
           done
           exit $rc
 

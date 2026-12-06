@@ -238,6 +238,36 @@ class Run:
             return {"bbox_px": None}
         return {"bbox_px": bb, "x0_pt": round(fx + bb[0] / scale, 2), "x1_pt": round(fx + bb[2] / scale, 2)}
 
+    def panel_from_pixels(self):
+        """Candidate panel rectangle (global points) from screen pixels: the solid
+        region that changed between the full-screen frames before Space and with
+        the candidate list open, below the field. CGWindowList does not list the
+        Kotoeri panel on macOS 15 (seen in run 47664919261)."""
+        try:
+            from PIL import Image, ImageChops
+        except ImportError:
+            return None
+        a, b = self.report.get("pre_convert_fullscreen"), self.report.get("candidate_fullscreen")
+        if not a or not b:
+            return None
+        A, B = Image.open(a).convert("RGB"), Image.open(b).convert("RGB")
+        scr = self.report["env"]["screens"][0]
+        scale = B.size[0] / scr["frame"][2]
+        gx, gy = self.content
+        fx, fy, fw, fh = FIELD
+        top = int((gy + fy + fh + 2) * scale)
+        bottom = int(B.size[1] - 80 * scale)  # above the Dock
+        m = ImageChops.difference(A.crop((0, top, B.size[0], bottom)), B.crop((0, top, B.size[0], bottom))).convert("L").point(lambda v: 255 if v > 40 else 0)
+        w, h = m.size
+        px = m.load()
+        cols = [x for x in range(w) if sum(1 for y in range(h) if px[x, y]) > 100 * scale]
+        rows = [y for y in range(h) if sum(1 for x in range(w) if px[x, y]) > 100 * scale]
+        if not cols or not rows:
+            return {"found": False}
+        return {"found": True, "x": round(min(cols) / scale, 1), "y": round((top + min(rows)) / scale, 1),
+                "w": round((max(cols) - min(cols) + 1) / scale, 1), "h": round((max(rows) - min(rows) + 1) / scale, 1),
+                "source": "full-screen pixel diff before Space vs candidate list open"}
+
     # main ----------------------------------------------------------------
     def run(self):
         env = self.nat("env")
@@ -322,9 +352,15 @@ class Run:
         for k in "nihongo":
             self.step(f"key-{k}", [k])
         self.report["caret_composing"] = self.painted_caret("composing")
+        self.report["pre_convert_fullscreen"] = self.shot("pre-convert-fullscreen", full=True)
         self.step("space-convert", ["space"])
         self.step("space-candidates", ["space"])
         self.report["candidate_fullscreen"] = self.shot("candidates-fullscreen", full=True)
+        self.report["candidate_trace"] = self.edits()[-1]
+        imk = subprocess.run(["pgrep", "-f", "JapaneseIM"], capture_output=True, text=True).stdout.split()
+        self.report["imk_pids"] = imk
+        for i, pid in enumerate(imk[:3]):
+            (self.out / f"ax-imk-{pid}.json").write_text(json.dumps(self.nat("ax", pid, 8, check=False), ensure_ascii=False, indent=1), encoding="utf-8")
         self.report["caret_converting"] = self.painted_caret("converting")
         last_composing = self.edits()[-1]
         for attempt in range(3):  # NATIVE_IME.md: Return, repeated until committed (at most 3)
@@ -441,7 +477,23 @@ class Run:
                     abs(w["x"] - w["comp_start_x_global"])) <= 40 for w in cands)
             self.report["ime_windows_near_field"] = [w["id"] for w in near]
         else:
-            c["os_candidate_window_observed"] = False
+            self.report["limits"].append("CGWindowList lists no IME panel window (Kotoeri panel hidden from the window list)")
+        panel = self.panel_from_pixels()
+        self.report["candidate_panel_pixels"] = panel
+        tr = self.report.get("candidate_trace") or {}
+        if panel and panel.get("found") and tr:
+            clause_x0 = gx + (tr["sel_x"][0] if tr.get("sel_x") else focus["caret_x"])
+            anchor = gx + tr["ime"][0] + tr["ime_cursor"]
+            area_x = gx + tr["ime"][0]
+            panel.update({"clause_x0_global": round(clause_x0, 2), "ime_anchor_global": round(anchor, 2), "ime_area_x_global": area_x,
+                          "field_bottom_global": gy + fy + fh, "dx_clause": round(panel["x"] - clause_x0, 1),
+                          "dx_anchor": round(panel["x"] - anchor, 1), "dx_area_origin": round(panel["x"] - area_x, 1),
+                          "top_below_field": round(panel["y"] - (gy + fy + fh), 1)})
+            c["os_candidate_panel_observed_on_screen"] = True
+            c["os_candidate_panel_below_field(0..60pt)"] = 0 <= panel["top_below_field"] <= 60
+            c["os_candidate_panel_x_at_clause_or_caret(<=40pt)"] = min(abs(panel["dx_clause"]), abs(panel["dx_anchor"])) <= 40
+        else:
+            c["os_candidate_panel_observed_on_screen"] = False
 
         commits = [bytes.fromhex(l.split("=", 1)[1]).decode() for l in self.lines() if l.startswith("COMMIT")][commits0:]
         comps = [l for l in self.lines() if l.startswith("COMPOSITION")]
@@ -495,6 +547,8 @@ def main():
         run.run()
         checks = run.report["checks"]
         code = 0 if checks and all(checks.values()) else 1
+        if code and not run.report.get("preedit_progression"):
+            code = 4  # the input method never composed in this session (cold IMK), retryable
     except Unavailable as e:
         run.report["unavailable"] = str(e)
         code = 2
