@@ -420,6 +420,14 @@ App :: struct {
 	// this table (or entries with state = nil) keep their existing appearance,
 	// inspect output, and behavior. Refresh entries in the host-thread builder.
 	toggle_buttons: []dagda.Toggle_Button,
+	// Optional borrowed table of tooltips for existing elements, typically
+	// toolbar controls (see dagda.Tooltip and tooltip.odin). Shown on pointer
+	// hover and on keyboard focus after a short delay; never takes focus or
+	// intercepts input. A command ID shows that command's active
+	// App.menu_shortcuts chord. Entries are readable through driver inspect and
+	// dagda.accessible_name whether or not the tooltip is shown. Refresh
+	// entries in the host-thread builder.
+	tooltips: []dagda.Tooltip,
 	// Optional observer of the focused editable field's selection (see
 	// Text_Selection). Called on the host thread after the event, driver
 	// command, or rebuild that changed it (for pipelined driver commands,
@@ -565,6 +573,8 @@ Host :: struct {
 	focus_restore_scope: bool,
 	label_styles:         [dynamic]dagda.Label_Style_Entry, // backs frame.label_styles
 	toggle_buttons:       [dynamic]dagda.Toggle_Button,     // backs frame.toggle_buttons
+	tooltips:             [dynamic]dagda.Tooltip_Entry,     // backs frame.tooltips
+	tooltip:              Tooltip_State,
 	styled_texts:         [dynamic]dagda.Styled_Text_Entry, // backs frame.styled_texts
 	styled_text_spans:    [dynamic]dagda.Text_Style_Span,
 	styled_text_aligns:   [dynamic]dagda.Text_Paragraph_Align,
@@ -762,6 +772,9 @@ host_rebuild_frame :: proc(h: ^Host) -> bool {
 	text_edit_reconcile(&h.text_edit, h.ime_window, &h.font, h.frame, h.app.text_edit, h.app.editable_text_targets, h.app.multiline_text_targets)
 	host_apply_focus_restore(h)
 	menu_reconcile(h)
+	if !host_resolve_tooltips(h) {
+		return false
+	}
 	host_sync_driver_frame(h)
 	host_report_composition(h, host_active_composition(h))
 	h.needs_redraw = true
@@ -949,6 +962,7 @@ host_draw :: proc(h: ^Host) {
 		sdl.SetRenderClipRect(r, nil)
 	}
 	menu_draw(h, scale_x, scale_y)
+	tooltip_draw(h, scale_x, scale_y)
 }
 
 host_present :: proc(h: ^Host) -> bool {
@@ -2431,6 +2445,7 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 	}
 	defer sdl.DestroyWindow(h.window)
 	if app.text_edit.enabled { h.caret_blink = caret_blink_init(h.window) }
+	h.tooltip = tooltip_init()
 	defer hover_destroy(&h.hover)
 	defer sdl.DestroyRenderer(h.renderer)
 	defer destroy_image_cache(&h)
@@ -2441,6 +2456,7 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 	defer dagda.frame_destroy(&h.frame)
 	defer delete(h.label_styles)
 	defer delete(h.toggle_buttons)
+	defer delete(h.tooltips)
 	defer delete(h.styled_texts)
 	defer delete(h.styled_text_spans)
 	defer delete(h.styled_text_aligns)
@@ -2484,7 +2500,8 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 
 	for running && !signal_is_stopped() {
 		ev: sdl.Event
-		if sdl.WaitEventTimeout(&ev, caret_wait_ms(&h.caret_blink, sdl.GetTicks(), wait_ms, h.text_edit.focused)) {
+		now := sdl.GetTicks()
+		if sdl.WaitEventTimeout(&ev, tooltip_wait_ms(&h.tooltip, now, caret_wait_ms(&h.caret_blink, now, wait_ms, h.text_edit.focused))) {
 			for {
 				when FRAME_PROBE { probe_input(&ev) }
 				if u32(ev.type) == h.rebuild.event_type && ev.user.data1 == rawptr(uintptr(h.rebuild.id)) {
@@ -2520,6 +2537,10 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 				if h.app.text_edit.enabled && caret_blink_event(&h.caret_blink, &ev, h.text_edit.dragging, sdl.GetTicks()) && h.text_edit.focused {
 					h.needs_redraw = true
 				}
+				if tooltip_observe_event(&h, &ev) {
+					// Escape dismissed a shown tooltip; nothing else sees it.
+					h.needs_redraw = true
+				} else {
 				#partial switch ev.type {
 				case .QUIT, .WINDOW_CLOSE_REQUESTED:
 					if host_close_allowed(&h) {
@@ -2563,6 +2584,7 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 							text_edit_apply_committed(&h.text_edit, h.ime_window, &h.font, h.frame, h.app.text_edit, &pending_edit, h.app.editable_text_targets, h.app.multiline_text_targets)
 						}
 					}
+				}
 				}
 				// A restore_text_focus whose callback did not rebuild is dropped.
 				h.has_focus_restore = false
@@ -2615,6 +2637,7 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 			when FRAME_PROBE { probe_begin(.Blink, probe.blink_due) }
 			h.needs_redraw = true
 		}
+		if running && tooltip_update(&h, sdl.GetTicks()) { h.needs_redraw = true }
 		if running && h.needs_redraw {
 			_ = host_present(&h)
 		}

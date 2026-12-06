@@ -108,6 +108,10 @@ Frame :: struct {
 	// fills it with storage it keeps alive as long as the frame, and
 	// frame_destroy does not free it.
 	styled_texts: []Styled_Text_Entry,
+	// Resolved tooltips (see tooltip_of). Borrowed, not owned: resolve and
+	// resolve_canvas leave it empty, a host fills it with storage it keeps
+	// alive as long as the frame, and frame_destroy does not free it.
+	tooltips: []Tooltip_Entry,
 }
 
 actions_for :: proc(kind: Element_Kind) -> Action_Set {
