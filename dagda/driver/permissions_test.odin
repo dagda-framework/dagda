@@ -161,6 +161,24 @@ test_permissions_auth_scopes_preview_roles_and_host_ops :: proc(t: ^testing.T) {
 		},
 	}), Host_Op_Error.None)
 	testing.expect_value(t, server_register_op(&srv, {
+		name   = "dialog",
+		access = .Read,
+		ctx    = &st,
+		handle = proc(ctx: rawptr, _: dagda.Frame, _: string) -> (string, bool) {
+			(^State)(ctx).dialog_calls += 1
+			return strings.clone(`{"ok":true,"pending":false}`), false
+		},
+	}), Host_Op_Error.None)
+	testing.expect_value(t, server_register_op(&srv, {
+		name   = "dialog-mode",
+		access = .Mutate,
+		ctx    = &st,
+		handle = proc(ctx: rawptr, _: dagda.Frame, _: string) -> (string, bool) {
+			(^State)(ctx).dialog_calls += 1
+			return strings.clone(`{"ok":true,"mode":"driver"}`), false
+		},
+	}), Host_Op_Error.None)
+	testing.expect_value(t, server_register_op(&srv, {
 		name   = "dialog-answer",
 		access = .Mutate,
 		ctx    = &st,
@@ -227,6 +245,8 @@ test_permissions_auth_scopes_preview_roles_and_host_ops :: proc(t: ^testing.T) {
 		`{"op":"capture"}`,
 		`{"op":"trace"}`,
 		`{"op":"script"}`,
+		`{"op":"dialog"}`,
+		`{"op":"dialog-mode","mode":"driver"}`,
 		`{"op":"dialog-answer","path":"/tmp/x"}`,
 		`{"op":"unknown-future-op"}`,
 	}) {
@@ -316,10 +336,16 @@ test_permissions_auth_scopes_preview_roles_and_host_ops :: proc(t: ^testing.T) {
 	delete(r)
 	testing.expect_value(t, st.capture_calls, 1)
 
+	r = perm_send_recv(t, &srv, &frame, action_h, &st, source, true, c4, `{"op":"dialog"}`)
+	testing.expect(t, strings.contains(r, `"ok":true`))
+	delete(r)
+	r = perm_send_recv(t, &srv, &frame, action_h, &st, source, true, c4, `{"op":"dialog-mode","mode":"driver"}`)
+	testing.expect(t, strings.contains(r, `"ok":true`))
+	delete(r)
 	r = perm_send_recv(t, &srv, &frame, action_h, &st, source, true, c4, `{"op":"dialog-answer","path":"/tmp/x"}`)
 	testing.expect(t, strings.contains(r, `"ok":true`))
 	delete(r)
-	testing.expect_value(t, st.dialog_calls, 1)
+	testing.expect_value(t, st.dialog_calls, 3)
 
 	// Trace client without Edit/Invoke cannot escalate via script child steps.
 	r = perm_send_recv(t, &srv, &frame, action_h, &st, source, true, c4, `{"op":"script","steps":[{"op":"commit","id":10,"edit":"set_text","base_revision":1,"argument":{"kind":"text","text":"Sneak"}}]}`)

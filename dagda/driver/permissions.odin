@@ -17,7 +17,7 @@ Scope :: enum u8 {
 	Edit,    // mutating edits: commit (and preview; further constrained by Policy.allowed_edit_roles)
 	Capture, // capture, screenshot
 	Trace,   // trace, script, run-script, replay, perf, logs
-	Dialog,  // dialog, file-dialog, dialog-open, dialog-save, dialog-answer, native-dialog
+	Dialog,  // dialog, dialog-mode, dialog-answer, file-dialog, dialog-open, dialog-save, native-dialog
 }
 
 Scopes :: bit_set[Scope]
@@ -73,7 +73,7 @@ required_scope_for_op :: proc(op: string) -> (scope: Scope, known: bool) {
 		return .Capture, true
 	case "trace", "script", "run-script", "replay", "perf", "logs":
 		return .Trace, true
-	case "dialog", "file-dialog", "dialog-open", "dialog-save", "dialog-answer", "native-dialog":
+	case "dialog", "dialog-mode", "dialog-answer", "file-dialog", "dialog-open", "dialog-save", "native-dialog":
 		return .Dialog, true
 	}
 	return .Inspect, false
