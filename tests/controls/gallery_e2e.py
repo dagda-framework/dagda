@@ -26,6 +26,7 @@ BUILD = ROOT / "build"
 EXE = ".exe" if os.name == "nt" else ""
 GALLERY = BUILD / ("controls-gallery" + EXE)
 DAGDA = BUILD / ("dagda" + EXE)
+CLIENT = BUILD / ("dagda-client" + EXE)
 DECODE_PNG = runpy.run_path(str(ROOT / "examples/label-style/tests/e2e_label_style.py"))["decode_png_rgb"]
 
 FAILS = []
@@ -47,7 +48,7 @@ def odin():
 
 def build():
     BUILD.mkdir(exist_ok=True)
-    for src, out in (("examples/controls-gallery", GALLERY), ("tools/dagda", DAGDA)):
+    for src, out in (("examples/controls-gallery", GALLERY), ("tools/dagda", DAGDA), ("examples/dagda-client", CLIENT)):
         subprocess.run(odin() + ["build", src, "-collection:dagda=.", f"-out:{out}"], cwd=ROOT, check=True)
 
 
@@ -99,13 +100,32 @@ class Session:
         self.invoke(rows[0]["id"])
         assert self.text("gallery.entry.title") == entry
 
-    def focus(self, id):
-        """Tab to element id from no focus (show() replaced the entry, so
-        focus on its elements was dropped): Tab stops are the elements with
-        the activate action, in declaration (inspect) order."""
-        stops = [e["id"] for e in self.elements() if "activate" in (e.get("actions") or [])]
-        assert id in stops, f"{id} is not a Tab stop"
-        self.key("tab", stops.index(id) + 1)
+    def path(self):
+        """The focused path from the #179 driver op, innermost first:
+        (ids, modal)."""
+        p = subprocess.run([str(CLIENT), str(self.sock), "raw", '{"op":"focus"}'],
+                           capture_output=True, text=True, encoding="utf-8", env=self.env, timeout=30)
+        out = json.loads(p.stdout)
+        assert out.get("ok"), out
+        return [e["id"] for e in out["path"]], out.get("modal")
+
+    def focused(self):
+        ids, _ = self.path()
+        return ids[0] if ids else None
+
+    def focus(self, id, limit=60):
+        """Tab until element id (or any of a list of IDs) has keyboard focus
+        (a toolbar, tab strip or list is one stop, entered at its member
+        focused last, else its initial member)."""
+        want = id if isinstance(id, list) else [id]
+        seen = []
+        for _ in range(limit):
+            f = self.focused()
+            if f in want:
+                return
+            seen.append(f)
+            self.key("tab")
+        raise AssertionError(f"Tab never reached {id}; focus went {seen[:12]}")
 
     def close(self):
         if self.proc.poll() is None:
@@ -242,6 +262,99 @@ def run(video):
         check(f"{video}: valid value clears the error",
               s.one(role="field.email")["text"] == "ada@example.com" and
               not any(e.get("role") == "field.error" for e in s.elements()), s.text("gallery.status"))
+
+        # Focus scopes (#179). The toolbar demo is one Tab stop entered at its
+        # first item; Right moves focus inside it, and Enter activates.
+        s.show("toolbar/commands")
+        items = [s.one(role=r)["id"] for r in ("format.undo", "format.redo", "format.bold")]
+        s.focus(items[0])
+        ids, _ = s.path()
+        check(f"{video}: toolbar item's path is item < toolbar scope", len(ids) == 2, ids)
+        s.key("right")
+        check(f"{video}: Right moves focus along the toolbar", s.focused() == items[1], s.focused())
+        s.key("enter")
+        check(f"{video}: Enter activates the focused toolbar item", s.text("gallery.status") == f"Pressed {items[1]}")
+        # Tab leaves the toolbar in one step, Shift+Tab comes back to the
+        # remembered member.
+        s.key("tab")
+        check(f"{video}: one Tab leaves the toolbar", s.focused() not in items + [s.one(role="format.italic")["id"], s.one(role="view.grid")["id"]], s.focused())
+        s.key("shift+tab")
+        check(f"{video}: Shift+Tab returns to the last focused item", s.focused() == items[1], s.focused())
+
+        # The chrome toolbar and the entry list are one stop each: a full Tab
+        # cycle visits far fewer stops than there are buttons.
+        s.show("button/standard")
+        seen = []
+        for _ in range(40):
+            s.key("tab")
+            f = s.focused()
+            if f in seen:
+                break
+            seen.append(f)
+        buttons = [e for e in s.elements() if "activate" in (e.get("actions") or [])]
+        rows = [e["id"] for e in buttons if e.get("role") == "gallery.entry"]
+        check(f"{video}: Tab cycle has one stop for the entry list", len([f for f in seen if f in rows]) == 1, seen)
+        check(f"{video}: Tab cycle is shorter than the button count", len(seen) < len(buttons) - 10, (len(seen), len(buttons)))
+
+        # Selection follows focus in the entry list: Down shows the next entry.
+        # Tab into it selects nothing; Down then shows the entry after the
+        # focused row, and Up the one before.
+        row = [f for f in seen if f in rows][0]
+        names = subprocess.run([str(GALLERY), "--list"], capture_output=True, text=True, check=True).stdout.split()
+        title = s.text("gallery.entry.title")
+        s.focus(row)
+        check(f"{video}: Tab into the entry list keeps the entry", s.text("gallery.entry.title") == title)
+        i = rows.index(s.focused())
+        s.key("down")
+        check(f"{video}: Down in the entry list focuses and shows the next entry",
+              s.focused() == rows[i + 1] and s.text("gallery.entry.title") == names[i + 1], (s.focused(), s.text("gallery.entry.title")))
+        s.key("up")
+        check(f"{video}: Up shows the entry before", s.text("gallery.entry.title") == names[i])
+
+        # Selection follows focus in a tab strip, and Home/End go to the ends.
+        s.show("tabs/basic")
+        tabs = [e["id"] for e in s.elements() if e.get("role") == "tab"]
+        s.focus(tabs)  # the strip, at the tab focused last
+        s.key("home")
+        check(f"{video}: Home focuses and selects the first tab",
+              s.focused() == tabs[0] and s.text("tab.content") == "General settings live here.", s.text("tab.content"))
+        s.key("end")
+        check(f"{video}: End focuses and selects the last tab",
+              s.focused() == tabs[-1] and s.text("tab.content") == "Advanced settings live here.")
+
+        # Outline rows: Right/Left (off the list's axis) open and close.
+        s.show("list/outline")
+        orow = [e for e in s.elements() if e.get("role") == "outline.row"][0]
+        s.focus(orow["id"])
+        s.key("left")
+        collapsed = [e["text"] for e in s.elements() if e.get("role") == "outline.row"]
+        s.key("right")
+        expanded = [e["text"] for e in s.elements() if e.get("role") == "outline.row"]
+        check(f"{video}: Left closes and Right opens the focused outline row",
+              len(collapsed) < len(expanded) and s.focused() == orow["id"], (collapsed, expanded))
+
+        # The dialog is a modal scope: opening it from the keyboard moves focus
+        # to its default button, Tab stays inside, Escape closes it and returns
+        # focus to the opener.
+        s.show("dialog/confirm")
+        if any(e.get("role") == "dialog.delete" for e in s.elements()):
+            s.key("escape")
+        opener = s.one(role="gallery.open-dialog")["id"]
+        s.focus(opener)
+        s.key("enter")
+        ids, modal = s.path()
+        confirm, cancel = s.one(role="dialog.confirm")["id"], s.one(role="dialog.cancel")["id"]
+        check(f"{video}: the dialog opens with focus on its default button",
+              ids and ids[0] == confirm and modal == s.one(role="dialog.delete")["id"], (ids, modal))
+        stops = []
+        for _ in range(4):
+            s.key("tab")
+            stops.append(s.focused())
+        check(f"{video}: Tab stays inside the dialog", set(stops) == {confirm, cancel}, stops)
+        s.key("escape")
+        ids, modal = s.path()
+        check(f"{video}: Escape closes the dialog and focus returns to the opener",
+              modal is None and ids and ids[0] == opener, (ids, modal))
 
         # Themes reach the pixels: the sheet colour in a corner.
         for theme_id, sheet in ((12, (0x16, 0x19, 0x1F)), (11, (0xF4, 0xF5, 0xF7))):

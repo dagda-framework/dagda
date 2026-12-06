@@ -462,6 +462,12 @@ apply_event :: proc(m: ^Model, ev: controls.Event) -> bool {
 		m.tab = ev.index
 		set_status(m, "Tab %d", ev.index)
 	case .Row_Selected:
+		if ev.control == SIDEBAR {
+			// Arrowing through the entry list shows each entry in turn.
+			m.entry = int(ev.item - row_id(0))
+			set_status(m, "Showing %s", entry_name(m.entry))
+			return true
+		}
 		if name == "list/flat" {
 			m.flat_selected = ev.item
 		} else {
@@ -493,6 +499,17 @@ apply_event :: proc(m: ^Model, ev: controls.Event) -> bool {
 on_key :: proc(user_data: rawptr, key: sdlhost.Key, mods: sdlhost.Key_Mods, repeat: bool) -> bool {
 	m := (^Model)(user_data)
 	ev, ok := controls.key(&m.ui, key, mods, sdlhost.current_focused_button())
+	if !ok {
+		return false
+	}
+	return apply_event(m, ev)
+}
+
+// on_focus_change makes selection follow keyboard focus in tab strips and
+// lists (the host moves focus on their arrow keys).
+on_focus_change :: proc(user_data: rawptr, change: sdlhost.Focus_Change) -> bool {
+	m := (^Model)(user_data)
+	ev, ok := controls.focus_changed(&m.ui, change)
 	if !ok {
 		return false
 	}
@@ -586,6 +603,7 @@ main :: proc() {
 		handle     = handle,
 		on_key     = on_key,
 		on_pointer = on_pointer,
+		on_focus_change = on_focus_change,
 		text_edit  = {on_commit = on_commit},
 	}
 	controls.attach(&m.ui, &app)

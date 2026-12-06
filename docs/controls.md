@@ -65,6 +65,12 @@ on_pointer :: proc(user_data: rawptr, pe: sdlhost.Pointer_Event) -> bool {
 	return apply(m, ev)
 }
 
+on_focus_change :: proc(user_data: rawptr, change: sdlhost.Focus_Change) -> bool {
+	m := (^Model)(user_data)
+	ev := controls.focus_changed(&m.ui, change) or_return
+	return apply(m, ev)
+}
+
 apply :: proc(m: ^Model, ev: controls.Event) -> bool {
 	switch ev.item {
 	case 101: m.bold = ev.checked
@@ -78,7 +84,8 @@ main :: proc() {
 	m.zoom = 100
 	controls.ui_init(&m.ui, .Light)
 	app := sdlhost.App{title = "Editor", width = 800, height = 600, user_data = m,
-		canvas = canvas, handle = handle, on_key = on_key, on_pointer = on_pointer}
+		canvas = canvas, handle = handle, on_key = on_key, on_pointer = on_pointer,
+		on_focus_change = on_focus_change}
 	controls.attach(&m.ui, &app)
 	sdlhost.run(app)
 }
@@ -87,12 +94,14 @@ main :: proc() {
 Your model owns every piece of control state: which tab or row is selected,
 whether a box is checked, a slider's value. A control reports what happened as
 a `controls.Event`. You update the model, and the next build draws the
-result. `activate`, `key` and `pointer` return `ok = false` for elements the
-`Ui` did not build, so your own elements are handled as before.
+result. `activate`, `key`, `pointer` and `focus_changed` return `ok = false`
+for elements the `Ui` did not build, so your own elements are handled as
+before.
 
 `attach` sets `graphics`, `label_styles`, `button_styles`, `toggle_buttons`,
 `editable_text_targets`, `field_editing_colors`, `text_placeholders`,
-`accessibility_nodes` and `palette`. It also turns on `text_edit.enabled`. If
+`accessibility_nodes`, `focus_scopes` and `palette`. It also turns on
+`text_edit.enabled`. If
 your app uses one of those tables for elements of its own, build them through
 the `Ui` too, or keep them out of the controls' window.
 
@@ -111,14 +120,14 @@ tables, or point `App.button_styles` and the others at the `Ui`'s. Route
 | Control | Call | Event | Keys (focused) |
 | --- | --- | --- | --- |
 | Button | `button(ui, info, rect, text, variant)`: `.Standard`, `.Primary`, `.Danger`, `.Quiet` | `.Pressed` | Space, Enter |
-| Toolbar | `toolbar_begin`, `toolbar_button` (`toggled` makes it a toggle item), `toolbar_separator`, `toolbar_end` | `.Pressed`, or `.Toggled` with `checked` | Space, Enter |
-| List and outline | `list_begin(..., outline)`, `list_row(..., selected, depth, disclosure)`, `list_end` | `.Row_Selected`; a disclosure gives `.Row_Expanded` with the row's ID in `item` | Up/Down, Home/End select |
-| Tabs | `tabs(ui, info, rect, items, selected)`, which returns the panel's content rect | `.Tab_Selected` with `index` | Left/Right, Home/End select |
+| Toolbar | `toolbar_begin`, `toolbar_button` (`toggled` makes it a toggle item), `toolbar_separator`, `toolbar_end` | `.Pressed`, or `.Toggled` with `checked` | Left/Right, Home/End move focus; Space, Enter |
+| List and outline | `list_begin(..., outline)`, `list_row(..., selected, depth, disclosure)`, `list_end` | `.Row_Selected`; a disclosure gives `.Row_Expanded` with the row's ID in `item` | Up/Down, Home/End move focus and select; Right/Left open and close an outline row |
+| Tabs | `tabs(ui, info, rect, items, selected)`, which returns the panel's content rect | `.Tab_Selected` with `index` | Left/Right, Home/End move focus and select |
 | Checkbox | `checkbox(ui, info, rect, text, state)`: `.Off`, `.On`, `.Mixed` | `.Toggled` | Space, Enter |
 | Switch | `toggle_switch(ui, info, rect, text, on)` | `.Toggled` | Space, Enter |
 | Slider | `slider(ui, info, rect, value, lo, hi, step, format)` | `.Value_Changed` with `value` | arrows step, Page Up/Down a tenth, Home/End |
 | Split pane | `split(ui, info, rect, ratio, vertical, min_ratio)`, which returns both panes | `.Value_Changed` with the ratio | Left/Right (Up/Down when vertical) |
-| Dialog | `dialog_begin`, `dialog_button(..., is_default, is_cancel)`, `dialog_member`, `dialog_end` | `.Pressed`; `.Dismissed` from Escape or the cancel button | Escape |
+| Dialog | `dialog_begin`, `dialog_button(..., is_default, is_cancel)`, `dialog_member`, `dialog_end` | `.Pressed`; `.Dismissed` from Escape or the cancel button | Tab stays inside; Escape |
 | Text input | `text_input(ui, info, rect, caption, value, placeholder, error)` | your `text_edit.on_commit` | the host's text editing |
 | Label, panel | `label(ui, info, rect, text, style)`, `panel(ui, id, rect)` | none | none |
 
@@ -209,34 +218,45 @@ built-in colours.
 ## Keyboard and focus scopes
 
 Every interactive part of a control is a host button or field, so Tab and
-Shift+Tab reach it and Space or Enter activates it. Arrows, Home/End and
-Page Up/Down reach `controls.key` from `App.on_key` when the control has
-keyboard focus.
+Shift+Tab reach it and Space or Enter activates it. Sliders, split dividers
+and outline rows take their other keys through `controls.key` from
+`App.on_key`.
 
-Each control that is one keyboard group also declares a focus scope in
-`controls.scopes(ui)`:
+Each control that is one keyboard group declares a focus scope
+(`dagda.Focus_Scope`, see [focus-scopes.md](focus-scopes.md)). `attach`
+hands them to `App.focus_scopes`, and `controls.scopes(ui)` returns the
+ones the last build declared:
 
-- a toolbar, a tab strip and a list each declare a `Toolbar` scope: one Tab
-  stop, arrows move inside it, and its initial member is the first item or
-  the selected tab or row;
-- a dialog declares a `Modal` scope, with its default button as initial focus.
-  Everything focusable built between `dialog_begin` and `dialog_end` is
-  inside it. A button, checkbox, slider or field becomes a member. A toolbar,
-  tab strip or list becomes a child scope, so it is still one Tab stop
-  inside the modal's trap. Members keep their declaration order, even when
-  the dialog's buttons come before and after the toolbar.
+- **Toolbar scopes:** a toolbar, a tab strip and a list each declare one
+  (`Horizontal`, `Horizontal` and `Vertical`). Each is one Tab stop. The
+  arrows on its axis and Home/End move focus between its members, and never
+  reach `on_key`. Tab back in returns to the member focused last, else the
+  initial one: the first item, or the selected tab or row. Off-axis keys
+  still reach `on_key`, so Right and Left open and close a focused outline
+  row.
+- **Modal scope:** a dialog declares one. When it opens, focus moves to its
+  default button, Tab stays inside it, and presses outside it are inert.
+  When it closes, focus returns to the element that opened it. Everything
+  focusable built between `dialog_begin` and `dialog_end` is inside it: a
+  button, checkbox, slider or field is a member, and a toolbar, tab strip
+  or list is a child scope, still one Tab stop inside the trap. Members
+  keep their declaration order, even when the dialog's buttons come before
+  and after a toolbar. Escape reaches `on_key` from a focused button and
+  dismisses through `controls.key`. A focused field keeps Escape, so Tab to
+  a button first.
 
-With #179, arrows on a Toolbar scope's axis move focus and do not reach
-`on_key`. To make the selection of tabs or list rows follow focus, select
-the member reported by `App.on_focus_change` (`entered = true`). Keep
-sliders and split dividers out of toolbars: their arrows would move focus
-instead of the value.
+**Selection follows focus** in tab strips and lists. When an arrow moves
+focus to an unselected tab or row, `controls.focus_changed` (from
+`App.on_focus_change`) reports `.Tab_Selected` or `.Row_Selected`.
+Entering the strip or list by Tab, Shift+Tab or a press selects nothing.
+The host enters at the member focused last, and that member need not be
+the selection if the selection changed another way, for example through a
+driver `invoke`. A press on a member selects it through `activate`, as
+before.
 
-These mirror `dagda.Focus_Scope` from #179 field for field. Until #179 lands,
-the host does not read them, and every control element is its own Tab stop.
-Once it lands, `attach` passes them to `App.focus_scopes`. That makes a
-toolbar or tab strip one Tab stop, traps Tab inside an open dialog, and
-returns focus to the opener when the dialog closes.
+Keep sliders and split dividers out of toolbars: their arrows would move
+focus instead of the value. A scope's ID is `part_id(control, 1)` for a
+toolbar, tab strip or list, and the dialog's own ID for a dialog.
 
 ## Capturing the gallery
 
@@ -253,14 +273,20 @@ capture twice and checks the following:
 
 CI uploads the captures as `controls-gallery-captures`, with a
 `manifest.json` of SHA-256 sums. `tests/controls/gallery_e2e.py` drives the
-gallery from a separate process through the `dagda` CLI, on both headless
-backends.
+gallery from a separate process through the `dagda` CLI and the driver's
+`focus` op, on both headless backends. It covers the following:
+
+- Tab traversal, with the toolbars and the entry list as one stop each;
+- toolbar arrows, Enter on a focused item, and Shift+Tab back to the
+  member focused last;
+- selection following focus in the entry list and the tab strip;
+- outline rows opened and closed with Right and Left;
+- the dialog's trap and its focus return to the opener.
 
 ## Known gaps
 
-- **Focus scopes:** toolbar, tab strip and list arrow-key focus movement,
-  and the dialog focus trap and focus return, wait for #179. Until then, the
-  arrow keys change the selection or value but do not move the focus ring.
+- **Escape in a dialog field:** a focused field keeps Escape (#179), so it
+  does not dismiss the dialog until focus is on a button.
 - **Field text size:** an editable field paints its text at the host's 24
   points (scaled by the canvas), whatever the token font size. Text inputs
   are therefore 40 points tall, against 32 for buttons. A per-field font

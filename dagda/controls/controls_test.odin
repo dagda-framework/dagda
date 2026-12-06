@@ -483,3 +483,100 @@ test_interleaved_scopes_nest :: proc(t: ^testing.T) {
 		}
 	}
 }
+
+// Through #179's own path code (dagda/focus_scope.odin): the interleaved dialog and toolbar give the
+// toolbar items a path toolbar -> modal, and the dialog's buttons and
+// checkbox the modal; the table validates.
+@(test)
+test_scopes_through_179_focus_path :: proc(t: ^testing.T) {
+	ui: Ui
+	testing.expect(t, ui_init(&ui, .Light))
+	defer ui_destroy(&ui)
+	ui_begin(&ui, {800, 600})
+	dlg := dialog_begin(&ui, {100, "dialog"}, "Preferences", {580, 450})
+	dialog_button(&ui, &dlg, {101, "reset"}, "Reset")
+	bar := toolbar_begin(&ui, {200, "fmt"}, {140, 140, 500, 50})
+	_, _ = toolbar_button(&ui, &bar, {201, "bold"}, "Bold")
+	_, _ = toolbar_button(&ui, &bar, {202, "italic"}, "Italic")
+	toolbar_end(&ui, &bar)
+	checkbox(&ui, {300, "opt"}, {140, 200, 300, 30}, "Option", .Off)
+	dialog_button(&ui, &dlg, {102, "cancel"}, "Cancel", is_default = true, is_cancel = true)
+	dialog_end(&ui, &dlg)
+	button(&ui, {400, "outside"}, {0, 0, 80, 30}, "Out")
+	c := ui_end(&ui)
+
+	els := make([]dagda.Resolved_Element, len(c.elements))
+	defer delete(els)
+	for e, i in c.elements {
+		els[i] = {info = e.info, kind = e.kind, bounds = e.bounds}
+		if e.kind == .Button {
+			els[i].actions = {.Activate}
+		}
+	}
+	f := dagda.Frame{elements = els, focus_scopes = ui.scopes}
+	testing.expect_value(t, dagda.focus_scopes_validate(ui.scopes), dagda.Focus_Scope_Error.None)
+
+	p, ok := dagda.focus_path_of(f, 201)
+	testing.expect(t, ok)
+	testing.expect_value(t, p.count, 3)
+	testing.expect(t, p.entries[1].id == part_id(200, 1) && p.entries[1].kind == .Toolbar)
+	testing.expect(t, p.entries[2].id == 100 && p.entries[2].kind == .Modal)
+	for id in ([?]dagda.Object_Id{101, 102, 300}) {
+		p, ok = dagda.focus_path_of(f, id)
+		testing.expectf(t, ok && p.count == 2 && p.entries[1].id == 100, "%d: %v", id, p.entries[:p.count])
+	}
+	p, ok = dagda.focus_path_of(f, 400)
+	testing.expect(t, ok && p.count == 1, "a button after dialog_end is outside every scope")
+	for id in ([?]dagda.Object_Id{101, 201, 202, 300, 102}) {
+		testing.expectf(t, dagda.focus_scope_contains(f, 100, id), "modal contains %d", id)
+	}
+	testing.expect(t, !dagda.focus_scope_contains(f, 100, 400))
+	m, has := dagda.focus_active_modal(f)
+	testing.expect(t, has && m == 100)
+}
+
+// Selection follows focus: entering an unselected tab or row reports the
+// selection; entering the selected one, a scope, or leaving reports nothing.
+@(test)
+test_focus_changed_selects :: proc(t: ^testing.T) {
+	ui: Ui
+	testing.expect(t, ui_init(&ui, .Light))
+	defer ui_destroy(&ui)
+	ui_begin(&ui, {800, 600})
+	items := [?]Tab{{{11, "tab"}, "A"}, {{12, "tab"}, "B"}}
+	_ = tabs(&ui, {10, "tabs"}, {0, 0, 400, 200}, items[:], 0)
+	l := list_begin(&ui, {20, "list"}, {0, 300, 300, 200}, outline = true)
+	list_row(&ui, &l, {21, "row"}, "One", selected = true, disclosure = .Expanded)
+	list_row(&ui, &l, {22, "row"}, "Two", disclosure = .Collapsed)
+	list_end(&ui, &l)
+	_ = ui_end(&ui)
+
+	ev, ok := focus_changed(&ui, {id = 12, entered = true})
+	testing.expect(t, ok && ev.kind == .Tab_Selected && ev.item == 12 && ev.index == 1 && ev.control == 10)
+	_, ok = focus_changed(&ui, {id = 11, entered = true})
+	testing.expect(t, !ok, "the selected tab")
+	_, ok = focus_changed(&ui, {id = 12, entered = false})
+	testing.expect(t, !ok, "leaving")
+	_, ok = focus_changed(&ui, {id = part_id(10, 1), is_scope = true, entered = true})
+	testing.expect(t, !ok, "a scope")
+	ev, ok = focus_changed(&ui, {id = 22, entered = true})
+	testing.expect(t, ok && ev.kind == .Row_Selected && ev.item == 22)
+	// Entering the list (its scope first) selects nothing.
+	_, ok = focus_changed(&ui, {id = part_id(20, 1), is_scope = true, entered = true})
+	testing.expect(t, !ok)
+	_, ok = focus_changed(&ui, {id = 22, entered = true})
+	testing.expect(t, !ok, "Tab into the list lands on its last focused row without selecting it")
+	ev, ok = focus_changed(&ui, {id = 22, entered = true})
+	testing.expect(t, ok, "a move inside the list selects again")
+
+	// Right and Left (off a vertical list's axis) open and close rows.
+	focused :: proc(id: dagda.Object_Id) -> sdlhost.Focused_Button {
+		return {focused = true, id = id}
+	}
+	ev, ok = key(&ui, .Right, {}, focused(22))
+	testing.expect(t, ok && ev.kind == .Row_Expanded && ev.item == 22 && ev.checked)
+	_, ok = key(&ui, .Right, {}, focused(21))
+	testing.expect(t, !ok, "already open")
+	ev, ok = key(&ui, .Left, {}, focused(21))
+	testing.expect(t, ok && ev.kind == .Row_Expanded && ev.item == 21 && !ev.checked)
+}

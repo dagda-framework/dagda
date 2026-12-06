@@ -48,6 +48,8 @@ Ui :: struct {
 	open: [8]Scope_Ref,
 	// A table ran out of room inside the control being admitted.
 	failed: bool,
+	// The scope focus last entered (focus_changed), until its member's change.
+	entering: dagda.Object_Id,
 
 	// Text the Ui formats itself (slider values), double-buffered so the
 	// previous frame's strings stay valid while the next one is built.
@@ -169,6 +171,7 @@ attach :: proc(ui: ^Ui, app: ^sdlhost.App) {
 	app.text_placeholders = ui.placeholders
 	app.accessibility_nodes = ui.a11y
 	app.palette = &ui.palette
+	app.focus_scopes = ui.scopes
 	app.text_edit.enabled = true
 }
 
@@ -202,6 +205,8 @@ pad_tables :: proc(ui: ^Ui) {
 	for &e in ui.field_colors[ui.n_field_colors:] { e = {id = r} }
 	for &e in ui.placeholders[ui.n_placeholders:] { e = {id = r} }
 	for &e in ui.a11y[ui.n_a11y:] { e = {id = r} }
+	// Unused scopes name no element and list no members: never live.
+	for &e in ui.scopes[ui.n_scopes:] { e = {id = r} }
 }
 
 // part_id derives the ID of a painted part of a control from the control's

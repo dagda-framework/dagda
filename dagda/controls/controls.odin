@@ -96,8 +96,10 @@ activate :: proc(ui: ^Ui, id: dagda.Object_Id) -> (ev: Event, ok: bool) {
 
 // key translates an unconsumed key (App.on_key) for the focused control:
 // arrows, Home/End and PageUp/PageDown step a focused slider or split
-// divider, Escape dismisses the open dialog, Left/Right on a focused tab and
-// Up/Down on a focused row select the neighbour. focused is the keyboard
+// divider, Escape dismisses the open dialog, Right and Left open and close
+// a focused outline row. Left/Right on a tab and Up/Down on a row select the
+// neighbour only when the app passes no focus scopes; with them the host
+// moves focus and focus_changed selects. focused is the keyboard
 // focus (sdlhost.current_focused_button() inside on_key).
 key :: proc(ui: ^Ui, k: sdlhost.Key, mods: sdlhost.Key_Mods, focused: sdlhost.Focused_Button) -> (ev: Event, ok: bool) {
 	if k == .Escape {
@@ -140,6 +142,16 @@ key :: proc(ui: ^Ui, k: sdlhost.Key, mods: sdlhost.Key_Mods, focused: sdlhost.Fo
 		}
 		return {kind = .Value_Changed, control = h.control, item = h.id, value = v}, true
 	case .Tab, .Row:
+		if h.kind == .Row && (k == .Left || k == .Right) {
+			// Off the list's axis, so these reach on_key even with focus
+			// scopes: Right opens a closed outline row, Left closes an open one.
+			for d in ui.hits[:ui.n_hits] {
+				if d.kind == .Disclosure && d.owner == h.id && d.checked == (k == .Left) {
+					return {kind = .Row_Expanded, control = d.control, item = h.id, index = h.index, checked = k == .Right}, true
+				}
+			}
+			return {}, false
+		}
 		lo_i, hi_i := max(int), min(int)
 		for c in ui.hits[:ui.n_hits] {
 			if c.kind == h.kind && c.control == h.control {
@@ -167,6 +179,32 @@ key :: proc(ui: ^Ui, k: sdlhost.Key, mods: sdlhost.Key_Mods, focused: sdlhost.Fo
 	case .Button, .Toggle, .Disclosure, .Dialog_Button:
 	}
 	return {}, false
+}
+
+// focus_changed translates App.on_focus_change. With focus scopes the host
+// moves focus along a tab strip or list on its arrow keys, so selection
+// follows those moves: focus moving to a tab or row that is not selected
+// reports .Tab_Selected or .Row_Selected, as activating it would. Entering
+// the strip or list (Tab, Shift+Tab, a press) selects nothing: the host
+// enters at the member focused last, which need not be the selection if it
+// changed another way. Return the event's handling result from
+// on_focus_change, to rebuild.
+focus_changed :: proc(ui: ^Ui, change: sdlhost.Focus_Change) -> (ev: Event, ok: bool) {
+	if !change.entered {
+		return {}, false
+	}
+	if change.is_scope {
+		// Scope entries come before the member's, outermost first.
+		ui.entering = change.id
+		return {}, false
+	}
+	entering := ui.entering
+	ui.entering = 0
+	h := find_hit(ui, change.id) or_return
+	if (h.kind != .Tab && h.kind != .Row) || h.checked || entering == part_id(h.control, 1) {
+		return {}, false
+	}
+	return {kind = h.kind == .Tab ? .Tab_Selected : .Row_Selected, control = h.control, item = h.id, index = h.index}, true
 }
 
 // pointer translates App.on_pointer presses and drags on a slider or split
@@ -209,34 +247,21 @@ snap :: proc(v, lo, hi, step: f32) -> f32 {
 
 // --- focus scopes (#179) ----------------------------------------------------
 
-// Scope mirrors dagda.Focus_Scope from #179 (focus scopes and tab order),
-// which has not landed yet. Each control that is one group for the keyboard
-// declares one here: a toolbar, a tab strip and a list are Toolbar scopes (one
-// Tab stop, arrows inside), a dialog is a Modal scope that traps focus with
-// its default button as initial focus. Until #179 lands the host ignores them
-// and every control element is its own Tab stop; once it lands, attach copies
-// them into App.focus_scopes.
-Scope_Kind :: enum u8 {
-	Group,
-	Toolbar,
-	Modal,
-}
-
-Scope_Axis :: enum u8 {
-	Horizontal,
-	Vertical,
-	Both,
-}
-
-Scope :: struct {
-	id:          dagda.Object_Id,
-	role:        string,
-	kind:        Scope_Kind,
-	members:     []dagda.Object_Id,
-	initial:     dagda.Object_Id,
-	has_initial: bool,
-	axis:        Scope_Axis,
-}
+// Each control that is one group for the keyboard declares a #179 focus
+// scope (dagda.Focus_Scope), which attach hands to App.focus_scopes:
+//
+//   - a toolbar, a tab strip and a list are Toolbar scopes: one Tab stop, the
+//     arrows on their axis (and Home/End) move focus between members, and
+//     Tab back in returns to the member last focused, else the initial one
+//     (the first item, the selected tab or row);
+//   - a dialog is a Modal scope: focus moves to its default button when it
+//     opens, Tab stays inside, presses outside are inert, and focus returns
+//     to the opener when it closes. A scope or focusable control built
+//     between dialog_begin and dialog_end is a member, so a toolbar in a
+//     dialog is a nested Toolbar inside the trap.
+Scope :: dagda.Focus_Scope
+Scope_Kind :: dagda.Focus_Scope_Kind
+Scope_Axis :: dagda.Focus_Axis
 
 // Scope_Ref names a scope opened in this build; the zero value names none.
 // A ref to a scope whose control was dropped matches nothing.
@@ -251,10 +276,9 @@ Scope_Entry :: struct {
 	initial: bool,
 }
 
-// scopes returns the focus scopes declared by the build, as #179 reads them:
-// members in declaration order, and a scope opened inside a dialog listed
-// as a member (child) of the dialog's modal scope, so a toolbar in a dialog
-// is both its own Toolbar stop and inside the modal trap.
+// scopes returns the focus scopes declared by the build (the live part of
+// App.focus_scopes): members in declaration order, and a scope opened inside
+// a dialog listed as a member (a child scope) of the dialog's modal scope.
 scopes :: proc(ui: ^Ui) -> []Scope {
 	finish_scopes(ui)
 	return ui.scopes[:ui.n_scopes]
@@ -528,7 +552,7 @@ list_row :: proc(ui: ^Ui, l: ^List, info: dagda.Object_Info, text: string, selec
 	st := button_style(t, .Quiet, selected)
 	st.align, st.inset, st.corner_radius = .Left, text_x, px(t, 4)
 	add_button_style(ui, info.id, st)
-	add_hit(ui, {id = info.id, kind = .Row, control = l.info.id, index = l.count})
+	add_hit(ui, {id = info.id, kind = .Row, control = l.info.id, index = l.count, checked = selected})
 	scope_add(ui, l.scope, info.id, selected || l.count == 0)
 	if disclosure != .None {
 		dz := px(t, 18)
