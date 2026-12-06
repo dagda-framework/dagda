@@ -80,8 +80,11 @@ Resolved_Element :: struct {
 	bounds:         Rect,
 	canvas_bounds:  Rect,
 	actions:        Action_Set,
-	window_overlay: bool, // host chrome (menu bar / popup) painted in window coordinates over any canvas clip
-	zoomed:         bool, // true when resolved through Frame.zoom_transform (non-chrome element with Canvas.zoom active)
+	window_overlay:      bool, // host chrome (menu bar / popup) painted in window coordinates over any canvas clip
+	zoomed:              bool, // true when resolved through Frame.zoom_transform (non-chrome element with Canvas.zoom active)
+	has_clip:            bool, // true when clipped to a scroll container viewport
+	clip_window:         Rect, // scroll container clip rectangle in logical window coordinates
+	scroll_container_id: Object_Id, // owning scroll container ID when has_clip is true
 }
 
 // A resolved frame. Element IDs are unique within a frame and
@@ -143,6 +146,10 @@ Frame :: struct {
 	// with storage it keeps alive as long as the frame, and frame_destroy does
 	// not free it.
 	wrap_text_targets: []Object_Id,
+	// Resolved scroll containers (see scroll_container_of). Borrowed, not owned:
+	// resolve and resolve_canvas leave it empty, a host fills it with storage
+	// it keeps alive as long as the frame, and frame_destroy does not free it.
+	scroll_containers: []Resolved_Scroll_Container,
 }
 
 actions_for :: proc(kind: Element_Kind) -> Action_Set {
@@ -344,6 +351,9 @@ hit_test :: proc(frame: Frame, p: Point) -> (Object_Id, bool) {
 		el := frame.elements[i]
 		if !el.window_overlay && !is_decoration(el.kind) {
 			if el.zoomed && frame.has_zoom && !contains(frame.zoom_clip_window, p) {
+				continue
+			}
+			if el.has_clip && !contains(el.clip_window, p) {
 				continue
 			}
 			if contains_rotated(el.bounds, p, rotation_of(frame, el.info.id)) {

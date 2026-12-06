@@ -613,6 +613,13 @@ App :: struct {
 	// entries in the host-thread builder. Elements omitted from this table keep
 	// their default semantic role, accessible name, and host-derived states.
 	accessibility_nodes: []Accessibility_Node,
+	// Optional borrowed table of scroll containers and virtualized list specs
+	// (see dagda.Scroll_Container in dagda/scroll.odin). Refresh entries in
+	// the host-thread builder. The host owns each container's scroll offset
+	// across rebuilds, shifts child_ids from content coordinates into canvas
+	// and window coordinates, clips painting and hit-testing, draws scrollbars,
+	// and exposes driver scroll ops.
+	scroll_containers: []dagda.Scroll_Container,
 	// Optional opt-in driver authentication and per-operation authorization
 	// policy (see driver.Policy). Leaving enabled=false preserves baseline
 	// unauthenticated local driver access.
@@ -805,6 +812,7 @@ Host :: struct {
 	// popups) changed, so accessibility adapters rescan their node list.
 	frame_gen:   u64,
 	a11y:        A11y_State,
+	scroll:      Scroll_State,
 }
 
 @(private="package")
@@ -980,6 +988,10 @@ host_rebuild_frame :: proc(h: ^Host) -> bool {
 		return false
 	}
 	h.frame = frame
+	if !host_resolve_scroll_containers(h) {
+		h.has_focus_restore = false
+		return false
+	}
 	host_resolve_label_styles(h)
 	if !host_resolve_toggle_buttons(h) {
 		h.has_focus_restore = false
@@ -1186,12 +1198,24 @@ host_draw :: proc(h: ^Host) {
 				if el.info.id == 1 { probe.id1_start = sdl.GetTicksNS() }
 			}
 		}
-		if h.frame.has_canvas && h.frame.has_zoom {
-			if el.zoomed {
-				sdl.SetRenderClipRect(r, &zoom_clip_px)
-			} else {
-				sdl.SetRenderClipRect(r, &canvas_clip_px)
+		if h.frame.has_canvas {
+			base_clip := h.frame.has_zoom && el.zoomed ? zoom_clip_px : canvas_clip_px
+			if el.has_clip {
+				cr := el.clip_window
+				el_clip_px := intersect_sdl_rect(
+					canvas_clip_rect(scale_frect({cr.x, cr.y, cr.width, cr.height}, scale_x, scale_y)),
+					base_clip,
+				)
+				sdl.SetRenderClipRect(r, &el_clip_px)
+			} else if h.frame.has_zoom || len(h.frame.scroll_containers) > 0 {
+				sdl.SetRenderClipRect(r, &base_clip)
 			}
+		} else if el.has_clip {
+			cr := el.clip_window
+			el_clip_px := canvas_clip_rect(scale_frect({cr.x, cr.y, cr.width, cr.height}, scale_x, scale_y))
+			sdl.SetRenderClipRect(r, &el_clip_px)
+		} else if len(h.frame.scroll_containers) > 0 {
+			sdl.SetRenderClipRect(r, nil)
 		}
 		el_text_scale := frame_text_scale(h.frame, el.zoomed)
 		rect := sdl.FRect{
@@ -1253,9 +1277,12 @@ host_draw :: proc(h: ^Host) {
 		}
 		when FRAME_PROBE { if probe.active != .None && el.info.id == 1 { probe.id1_ns += sdl.GetTicksNS()-probe.id1_start } }
 	}
-	if h.frame.has_canvas && h.frame.has_zoom {
+	if h.frame.has_canvas && (h.frame.has_zoom || len(h.frame.scroll_containers) > 0) {
 		sdl.SetRenderClipRect(r, &canvas_clip_px)
+	} else if !h.frame.has_canvas && len(h.frame.scroll_containers) > 0 {
+		sdl.SetRenderClipRect(r, nil)
 	}
+	scroll_draw_bars(h, scale_x, scale_y)
 	when FRAME_PROBE { if probe.active != .None { probe.element_ns += sdl.GetTicksNS()-probe.element_start } }
 
 	menu_draw_context_outline(h, scale_x, scale_y)
@@ -1883,6 +1910,48 @@ poll_control_stdin :: proc(
 			}
 			fmt.printf("CONTROL_OK screenshot=%s\n", path)
 			_ = os.flush(os.stdout)
+		} else if strings.has_prefix(line, "wheel ") {
+			rest := strings.trim_space(line[len("wheel "):])
+			fields := strings.fields(rest)
+			defer delete(fields)
+			dy: f32
+			dx: f32
+			ok_dy := false
+			if len(fields) >= 1 {
+				dy, ok_dy = strconv.parse_f32(fields[0])
+			}
+			px := h.viewport.width * 0.5
+			py := h.viewport.height * 0.5
+			ok_xy := true
+			if len(fields) >= 3 {
+				x, ok_x := strconv.parse_f32(fields[1])
+				y, ok_y := strconv.parse_f32(fields[2])
+				if ok_x && ok_y {
+					px, py = x, y
+				} else {
+					ok_xy = false
+				}
+			}
+			if len(fields) >= 4 {
+				vdx, ok_dx := strconv.parse_f32(fields[3])
+				if ok_dx { dx = vdx } else { ok_xy = false }
+			}
+			if ok_dy && ok_xy {
+				ev: sdl.Event
+				ev.type = .MOUSE_WHEEL
+				ev.wheel.windowID = sdl.GetWindowID(h.window)
+				ev.wheel.x = dx
+				ev.wheel.y = dy
+				ev.wheel.mouse_x = px
+				ev.wheel.mouse_y = py
+				ev.wheel.direction = .NORMAL
+				_ = sdl.PushEvent(&ev)
+				fmt.printf("CONTROL_OK wheel %.2f\n", dy)
+				_ = os.flush(os.stdout)
+			} else {
+				fmt.println("CONTROL_ERR invalid wheel")
+				_ = os.flush(os.stdout)
+			}
 		} else if strings.has_prefix(line, "zoom-wheel ") {
 			rest := strings.trim_space(line[len("zoom-wheel "):])
 			fields := strings.fields(rest)
@@ -2361,7 +2430,7 @@ host_dispatch_key_event :: proc(h: ^Host, ev: ^sdl.Event) -> (needs_rebuild: boo
 			}
 		}
 	}
-	if h.app.on_key != nil && ev.type == .KEY_DOWN {
+	if ev.type == .KEY_DOWN && (h.app.on_key != nil || len(h.frame.scroll_containers) > 0) {
 		key: Key
 		switch ev.key.key {
 		case sdl.K_LEFT:                   key = .Left
@@ -2383,18 +2452,25 @@ host_dispatch_key_event :: proc(h: ^Host, ev: ^sdl.Event) -> (needs_rebuild: boo
 		if ev.key.mod & sdl.KMOD_CTRL  != {} { mods += {.Ctrl} }
 		if ev.key.mod & sdl.KMOD_ALT   != {} { mods += {.Alt} }
 		if ev.key.mod & sdl.KMOD_GUI   != {} { mods += {.GUI} }
-		prev_focused := dispatch_focused_button
-		dispatch_focused_button = host_focused_button(h)
-		key_scope := focus_restore_enter(true)
-		if h.app.on_key(h.app.user_data, key, mods, ev.key.repeat) {
+		handled_by_app := false
+		if h.app.on_key != nil {
+			prev_focused := dispatch_focused_button
+			dispatch_focused_button = host_focused_button(h)
+			key_scope := focus_restore_enter(true)
+			if h.app.on_key(h.app.user_data, key, mods, ev.key.repeat) {
+				needs_rebuild = true
+				handled_by_app = true
+			}
+			if h.text_cmd_needs_rebuild {
+				h.text_cmd_needs_rebuild = false
+				needs_rebuild = true
+			}
+			dispatch_focused_button = prev_focused
+			focus_restore_leave(key_scope, needs_rebuild)
+		}
+		if !handled_by_app && scroll_handle_key(h, key, mods) {
 			needs_rebuild = true
 		}
-		if h.text_cmd_needs_rebuild {
-			h.text_cmd_needs_rebuild = false
-			needs_rebuild = true
-		}
-		dispatch_focused_button = prev_focused
-		focus_restore_leave(key_scope, needs_rebuild)
 	}
 	return
 }
@@ -2572,6 +2648,15 @@ host_dispatch_mouse_event :: proc(h: ^Host, ev: ^sdl.Event) -> bool {
 		}
 	}
 	if menu_consumed { return true }
+	if !captured {
+		scroll_consumed, scroll_rebuild := scroll_handle_mouse(h, ev)
+		if scroll_rebuild {
+			if !host_rebuild_frame(h) {
+				return false
+			}
+		}
+		if scroll_consumed { return true }
+	}
 	#partial switch ev.type {
 	case .WINDOW_MOUSE_ENTER:
 		if h.window != nil && sdl.GetMouseFocus() == h.window {
@@ -3068,6 +3153,7 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 	defer delete(h.styled_texts)
 	defer delete(h.styled_text_spans)
 	defer delete(h.styled_text_aligns)
+	defer scroll_destroy(&h.scroll)
 	defer host_report_composition(&h, {})
 
 	if !host_rebuild_frame(&h) {
@@ -3082,6 +3168,9 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 	// Registered on every run, like the view ops, so a script's driver steps
 	// can see and answer dialogs (#191) as a socket client can.
 	if file_dialog_register_ops(&srv, &h) != .None {
+		return 1
+	}
+	if scroll_register_ops(&srv, &h) != .None {
 		return 1
 	}
 	script.srv = &srv
@@ -3227,9 +3316,15 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 							exit_code = 1
 							running = false
 						}
-					} else if !host_dispatch_zoom_event(&h, &ev) {
-						exit_code = 1
-						running = false
+					} else {
+						scroll_consumed, scroll_ok := scroll_handle_wheel(&h, &ev)
+						if !scroll_ok {
+							exit_code = 1
+							running = false
+						} else if !scroll_consumed && !host_dispatch_zoom_event(&h, &ev) {
+							exit_code = 1
+							running = false
+						}
 					}
 				case .PINCH_UPDATE:
 					if !host_dispatch_zoom_event(&h, &ev) {
@@ -3286,6 +3381,14 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 		}
 
 		if running { hover_flush(&h) }
+		if running && scroll_ensure_focused_visible(&h) {
+			if !host_rebuild_frame(&h) {
+				exit_code = 1
+				running = false
+			} else {
+				h.needs_redraw = true
+			}
+		}
 		if running && host_poll_file_dialog(&h) {
 			if !host_rebuild_frame(&h) {
 				exit_code = 1

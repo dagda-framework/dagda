@@ -103,6 +103,14 @@ jobs:
           SDL_AUDIODRIVER: dummy
         run: python3 dagda/sdlhost/tests/signal_lifecycle_test.py
 
+      - name: Run the virtual-list 10,000-row scroll acceptance test (#154)
+        env:
+          SDL_AUDIODRIVER: dummy
+          NO_AT_BRIDGE: "1"
+        run: |
+          SDL_VIDEODRIVER=dummy python3 examples/virtual-list/tests/e2e_virtual_list.py
+          SDL_VIDEODRIVER=offscreen python3 examples/virtual-list/tests/e2e_virtual_list.py
+
       - name: Run the file-shortcuts native dialog e2e test
         env:
           SDL_AUDIODRIVER: dummy
@@ -454,6 +462,13 @@ jobs:
           SDL_VIDEODRIVER: dummy
           SDL_AUDIODRIVER: dummy
         run: python3 examples/counter/tests/capture_test.py build/counter-capture-146
+
+      - name: Run the virtual-list 10,000-row scroll acceptance test (#154)
+        env:
+          SDL_VIDEODRIVER: dummy
+          SDL_AUDIODRIVER: dummy
+          NO_AT_BRIDGE: "1"
+        run: python3 examples/virtual-list/tests/e2e_virtual_list.py
 
       - name: Run the file-shortcuts native dialog e2e test
         env:
