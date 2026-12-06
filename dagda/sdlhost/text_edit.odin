@@ -1571,13 +1571,18 @@ text_edit_move_visual_styled :: proc(
 	if !shift && dagda.has_selection(&te.session) {
 		a, b := dagda.selection_bounds(&te.session)
 		// Collapse to whichever end is visually further in dir when both
-		// are on one visual line; across lines the logical end is also the
-		// visual one.
-		target := dir < 0 ? a : b
+		// are on one visual line. Across lines, to the end that lies that
+		// way in the paragraphs' reading order: Right reads forward in a
+		// left-to-right paragraph (the later end) and backward in a
+		// right-to-left one (the earlier end); Left the opposite.
 		xa, _, _, _, la := styled_layout_caret(&layout, font, a)
 		xb, _, _, _, lb := styled_layout_caret(&layout, font, b)
+		target: int
 		if la == lb {
 			target = (dir < 0) == (xb < xa) ? b : a
+		} else {
+			rtl := styled_line_rtl(&layout, font, la) && styled_line_rtl(&layout, font, lb)
+			target = (dir > 0) != rtl ? b : a
 		}
 		te.session.caret, te.session.anchor = target, target
 		te.affinity, te.affinity_at = .Auto, target

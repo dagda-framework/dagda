@@ -1076,3 +1076,65 @@ test_styled_visual_move_key_path :: proc(t: ^testing.T) {
 		testing.expect_value(t, next, start)
 	}
 }
+
+// Without Shift, a selection spanning two visual lines of one paragraph
+// collapses to the end that lies in the arrow's direction in reading order,
+// without a further move: in a right-to-left paragraph Left collapses to the
+// later end and Right to the earlier; a left-to-right paragraph the
+// opposite.
+@(test)
+test_styled_visual_collapse_across_wrapped_lines :: proc(t: ^testing.T) {
+	font: Font
+	if !shape_test_font(t, &font) {
+		return
+	}
+	defer font_destroy(&font)
+	Case :: struct {
+		text: string,
+		rtl:  bool,
+	}
+	cases := [2]Case{
+		{"مرحبا بكم في المكتب الجديد يا صديقي العزيز", true},
+		{"Hello there my dear friend and welcome to the office", false},
+	}
+	for cs in cases {
+		flat := styled_text_layout_build(&font, {}, {0, 0, 4000, 400}, cs.text, {id = 1}, LABEL_TEXT_COLOR)
+		pad, full := 4000 - flat.view_w, flat.lines[0].width
+		styled_text_layout_destroy(&flat)
+		bounds := dagda.Rect{x = 60, y = 40, width = pad + full * 0.6, height = 300}
+		elements := [1]dagda.Canvas_Element{{info = {id = 1, role = "w"}, kind = .Label, text = cs.text, bounds = bounds}}
+		frame, ok := dagda.resolve_canvas({size = {width = 960, height = 560}, elements = elements[:]}, {width = 960, height = 560})
+		if !testing.expect(t, ok) {
+			return
+		}
+		defer dagda.frame_destroy(&frame)
+		ids := [1]dagda.Object_Id{1}
+		styled := [1]dagda.Styled_Text_Entry{{id = 1}}
+		frame.styled_texts = styled[:]
+		frame.wrap_text_targets = ids[:]
+		el, _ := dagda.find(frame, 1)
+		layout := styled_text_layout_build(&font, frame, el.bounds, cs.text, styled[0], LABEL_TEXT_COLOR)
+		defer styled_text_layout_destroy(&layout)
+		if !testing.expectf(t, len(layout.lines) >= 2, "%q wraps", cs.text) {
+			continue
+		}
+		testing.expect_value(t, styled_line_rtl(&layout, &font, 0), cs.rtl)
+		// From the start of the paragraph to its end: lines 0 and last.
+		a, b := 0, len(cs.text)
+		for dir in ([2]int{-1, 1}) {
+			te: Text_Edit_State
+			defer text_edit_destroy(&te)
+			te.session.allocator = context.allocator
+			te.active_id = 1
+			dagda.set_caret(&te.session, cs.text, a, false)
+			dagda.set_caret(&te.session, cs.text, b, true)
+			testing.expect(t, dagda.has_selection(&te.session))
+			testing.expect(t, text_edit_move_visual(&te, &font, frame, el, false, dir, false))
+			later := (dir < 0) == cs.rtl
+			want := later ? b : a
+			testing.expectf(t, te.session.caret == want && te.session.anchor == want,
+				"%s paragraph, %s: collapsed to %d (anchor %d), want %d", cs.rtl ? "RTL" : "LTR", dir < 0 ? "Left" : "Right",
+				te.session.caret, te.session.anchor, want)
+		}
+	}
+}
