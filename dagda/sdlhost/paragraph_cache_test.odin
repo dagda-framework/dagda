@@ -188,6 +188,19 @@ test_paragraph_cache_limits_allocation_and_face_changes :: proc(t: ^testing.T) {
 	defer styled_text_layout_destroy(&fresh)
 	testing.expect_value(t, warm.lines[0].width, fresh.lines[0].width)
 	testing.expect(t, glyph_equal(font_get_glyph(&font, '한', warm.base_px), font_get_glyph(&ref, '한', fresh.base_px)))
+
+	// Replace the primary with its fallback while its old styled siblings
+	// and cached metrics are live. The replacement happens in another scope.
+	{
+		context.allocator = mem.tracking_allocator(&visiting)
+		testing.expect(t, font_load_face(&font, font.fallbacks[0].path))
+	}
+	testing.expect_value(t, len(visiting.allocation_map), 0)
+	font_destroy(&ref)
+	if !testing.expect(t, font_init_with_paths(&ref, fallback)) { return }
+	for face in Font_Style_Face {
+		testing.expect(t, glyph_equal(font_get_glyph_styled(&font, 'W', 30, face), font_get_glyph_styled(&ref, 'W', 30, face)))
+	}
 }
 
 @(test)

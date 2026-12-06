@@ -399,15 +399,21 @@ font_load_face :: proc(font: ^Font, path: string) -> bool {
 	}
 	cpath := strings.clone_to_cstring(path)
 	defer delete(cpath)
-	if FT_New_Face(font.lib, cpath, 0, &font.face) != 0 {
+	candidate: FT_Face
+	if FT_New_Face(font.lib, cpath, 0, &candidate) != 0 { return false }
+	if font.allocator.procedure == nil { font.allocator = context.allocator }
+	// path may be borrowed from the current font. Acquire it before replacing
+	// the old primary and its siblings, keeping failed loads transactional.
+	owned, err := strings.clone(path, font.allocator)
+	if err != nil || len(owned) != len(path) {
+		delete(owned, font.allocator)
+		FT_Done_Face(candidate)
 		return false
 	}
 	font_clear_metrics(font)
-	font.allocator = context.allocator
-	font.loaded = true
-	font.font_path = strings.clone(path)
-	font.current_px = 0
-	font_load_styled_siblings(font, path)
+	font_clear_primary(font)
+	font.face, font.font_path, font.loaded = candidate, owned, true
+	font_load_styled_siblings(font, owned)
 	return true
 }
 
@@ -471,6 +477,7 @@ font_destroy_textures :: proc(font: ^Font) {
 }
 
 // Both intrinsic advances and rasterized glyphs depend on the face set.
+@(private = "package")
 font_clear_metrics :: proc(font: ^Font) {
 	paragraph_cache_clear(&font.paragraph_cache)
 	font_destroy_textures(font)
@@ -481,9 +488,8 @@ font_clear_metrics :: proc(font: ^Font) {
 	font.glyphs = nil
 }
 
-font_destroy :: proc(font: ^Font) {
-	font_clear_metrics(font)
-	font.paragraph_cache = {}
+@(private = "package")
+font_clear_primary :: proc(font: ^Font) {
 	delete(font.font_path, font.allocator)
 	font.font_path = ""
 	for &sf in font.styled_faces {
@@ -495,6 +501,14 @@ font_destroy :: proc(font: ^Font) {
 		}
 		sf.current_px = 0
 	}
+	if font.face != nil { FT_Done_Face(font.face) }
+	font.face = nil
+	font.current_px = 0
+}
+
+font_destroy :: proc(font: ^Font) {
+	font_clear_metrics(font)
+	font_clear_primary(font)
 	for &fb in font.fallbacks {
 		delete(fb.path, font.allocator)
 		if fb.face != nil {
@@ -503,16 +517,8 @@ font_destroy :: proc(font: ^Font) {
 		}
 	}
 	delete(font.fallbacks)
-	if font.face != nil {
-		FT_Done_Face(font.face)
-		font.face = nil
-	}
-	if font.lib != nil {
-		FT_Done_FreeType(font.lib)
-		font.lib = nil
-	}
-	font.loaded = false
-	font.allocator = {}
+	if font.lib != nil { FT_Done_FreeType(font.lib) }
+	font^ = {}
 }
 
 font_set_size :: proc(font: ^Font, px_height: u32) {
