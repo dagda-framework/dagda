@@ -99,6 +99,10 @@ Frame :: struct {
 	// storage it keeps alive as long as the frame, and frame_destroy does not
 	// free it.
 	label_styles: []Label_Style_Entry,
+	// Resolved toggle button states (see toggle_state_of). Borrowed, not owned:
+	// resolve and resolve_canvas leave it empty, a host fills it with storage
+	// it keeps alive as long as the frame, and frame_destroy does not free it.
+	toggle_buttons: []Toggle_Button,
 }
 
 actions_for :: proc(kind: Element_Kind) -> Action_Set {

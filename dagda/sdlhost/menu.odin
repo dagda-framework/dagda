@@ -910,8 +910,9 @@ host_sync_driver_frame :: proc(h: ^Host) {
 		allocator  = context.allocator,
 		transform  = h.frame.transform,
 		has_canvas = h.frame.has_canvas,
-		// Borrowed from the host like h.frame's; menu chrome has no style.
-		label_styles = h.frame.label_styles,
+		// Borrowed from the host like h.frame's; menu chrome has no style or toggle state.
+		label_styles   = h.frame.label_styles,
+		toggle_buttons = h.frame.toggle_buttons,
 	}
 }
 

@@ -411,6 +411,11 @@ App :: struct {
 	// Borrowed drawing tables. Refresh their entries in the host-thread builder.
 	graphics: []Graphic,
 	images:   []Image_Source,
+	// Optional borrowed table of persistent off/on/mixed states for existing
+	// .Button elements (see dagda.Toggle_Button). Ordinary buttons omitted from
+	// this table (or entries with state = nil) keep their existing appearance,
+	// inspect output, and behavior. Refresh entries in the host-thread builder.
+	toggle_buttons: []dagda.Toggle_Button,
 }
 
 Run_Options :: struct {
@@ -535,6 +540,7 @@ Host :: struct {
 	focus_restore_id:    dagda.Object_Id,
 	focus_restore_scope: bool,
 	label_styles:         [dynamic]dagda.Label_Style_Entry, // backs frame.label_styles
+	toggle_buttons:       [dynamic]dagda.Toggle_Button,     // backs frame.toggle_buttons
 	image_cache: [dynamic]Cached_Image,
 }
 
@@ -674,6 +680,10 @@ host_rebuild_frame :: proc(h: ^Host) -> bool {
 	}
 	h.frame = frame
 	host_resolve_label_styles(h)
+	if !host_resolve_toggle_buttons(h) {
+		h.has_focus_restore = false
+		return false
+	}
 	prune_image_cache(h)
 	// An external replacement of the composing field's text
 	// is decided here, synchronously on the host thread,
@@ -857,25 +867,7 @@ host_draw :: proc(h: ^Host) {
 			}
 
 		case .Button:
-			is_pressed := (h.has_pressed && h.pressed_id == el.info.id) ||
-			              (h.focus.has_space_pending && h.focus.space_pending_id == el.info.id)
-			is_hovered := h.has_hovered && h.hovered_id == el.info.id
-			if is_pressed {
-				sdl.SetRenderDrawColor(r, 46, 98, 178, 255)
-			} else if is_hovered {
-				sdl.SetRenderDrawColor(r, 64, 124, 214, 255)
-			} else {
-				sdl.SetRenderDrawColor(r, 52, 108, 194, 255)
-			}
-			sdl.RenderFillRect(r, &rect_px)
-			sdl.SetRenderDrawColor(r, 118, 176, 255, 255)
-			sdl.RenderRect(r, &rect_px)
-
-			px := max(18 * text_scale, 11)
-			tw := font_measure_width(&h.font, el.text, px)
-			tx := rect.x + max((rect.w - tw) * 0.5, 12)
-			ty := rect.y + (rect.h - px) * 0.5
-			font_draw_text(&h.font, r, el.text, tx, ty, px, sdl.Color{248, 250, 255, 255}, scale_x, scale_y)
+			button_draw(h, el, rect, rect_px, text_scale, scale_x, scale_y)
 		}
 
 		// Visible focus ring around the keyboard-focused element.
@@ -2328,6 +2320,7 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 	defer dagda.frame_destroy(&h.driver_frame)
 	defer dagda.frame_destroy(&h.frame)
 	defer delete(h.label_styles)
+	defer delete(h.toggle_buttons)
 	defer host_report_composition(&h, {})
 
 	if !host_rebuild_frame(&h) {
