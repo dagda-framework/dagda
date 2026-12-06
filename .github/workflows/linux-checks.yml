@@ -200,6 +200,13 @@ jobs:
       - name: Run the application key test
         run: python3 examples/app-keys/tests/e2e_app_keys.py
 
+      - name: Run the canvas keys and focus selection test
+        env:
+          SDL_AUDIODRIVER: dummy
+        run: |
+          SDL_VIDEODRIVER=dummy python3 examples/canvas-keys-focus/tests/e2e_canvas_keys_focus.py
+          SDL_VIDEODRIVER=offscreen python3 examples/canvas-keys-focus/tests/e2e_canvas_keys_focus.py
+
       - name: Run the action origin test
         env:
           SDL_VIDEODRIVER: dummy
