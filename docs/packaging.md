@@ -1,0 +1,239 @@
+# Package, sign and release a Dagda app
+
+`scripts/dagda-package.py` turns a built Dagda app into something a person
+can install on a machine with no developer tools:
+
+| Platform | Deliverable | Also produced |
+| --- | --- | --- |
+| Linux x86-64 | `<exe>-<version>-x86_64.AppImage` (one file, runs without installing) | `<exe>-<version>-linux-x86_64.tar.gz`: the same files as a prefix tree with `install.sh` / `uninstall.sh`, desktop entry, MIME type and icons |
+| macOS (Apple Silicon) | `<exe>-<version>-macos-arm64.dmg` holding `<Name>.app` | the `.app` itself |
+| Windows x64 | `<exe>-<version>-windows-x64-setup.exe` (Inno Setup installer) | the app folder and a portable `.zip` |
+
+Each package carries the app's SDL3, FreeType and their dependencies, an
+icon, the document types the app declares, and the license files the
+packager could find (`THIRD-PARTY.txt`). It uses only the Python 3.9+
+standard library, so the same script works for every app built on Dagda.
+
+## 1. Describe the app: `package.json`
+
+Keep one manifest beside your app. The counter's is
+[`examples/counter/package.json`](../examples/counter/package.json):
+
+```json
+{
+  "id": "dev.dagda.Counter",
+  "name": "Dagda Counter",
+  "executable": "counter",
+  "version": "0.5.0",
+  "publisher": "Dagda contributors",
+  "summary": "A one-button counter built with Dagda",
+  "icons": ["../../assets/brand/app-icon/dagda-d-256.png", "../../assets/brand/app-icon/dagda-d-512.png"],
+  "categories": ["Utility"],
+  "document_types": [
+    {"name": "Dagda Counter document", "mime": "application/x-dagda-counter",
+     "extensions": ["dcounter"], "uti": "dev.dagda.counter-document"}
+  ],
+  "opens_files": false,
+  "windows": {"app_id": "{D903B6A1-1139-4165-88F4-1022CAC20C44}"},
+  "macos": {"minimum_system_version": "13.0", "category": "public.app-category.utilities"},
+  "linux": {"fonts": ["auto"]}
+}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `id` | Reverse-DNS identifier. Becomes the macOS bundle ID, the Linux desktop file and icon name, and the SDL app ID (so docks match windows to the entry). Never change it after release. |
+| `executable` | File name of the built binary, without `.exe`. |
+| `version` | `MAJOR.MINOR.PATCH[-PRERELEASE]`. Override per build with `--version`, e.g. from a git tag. |
+| `icons` | Square PNGs, at least one of 256 px or larger. Each size goes into the `.icns`, the `.ico` (256 px and below) and the Linux hicolor theme; no resampling is done. |
+| `document_types` | File types the app owns: a MIME type (Linux, Windows `Content Type`), extensions, and a UTI (macOS). Registered by every installer. |
+| `opens_files` | `true` if the app accepts a document path as its first argument. Adds `%f` to the Linux `Exec` line and `"%1"` to the Windows open command. Leave it `false` until your app parses that argument: `sdlhost.parse_cli_args` rejects unknown arguments today. |
+| `windows.app_id` | A GUID made once (`python3 -c "import uuid; print('{%s}' % str(uuid.uuid4()).upper())"`). Windows uses it to recognise upgrades; never change it. |
+| `linux.fonts` | `["auto"]` bundles Liberation Sans from the build machine; or list `.ttf` paths. The launcher points `DAGDA_FONT` at it unless the user set one. macOS and Windows use their system fonts. |
+
+## 2. Build, then package
+
+Build the app as usual (see [first-app.md](first-app.md)), with
+optimisations on. Then run the packager from your project, using your
+Dagda checkout's copy:
+
+```sh
+# Linux (needs patchelf; desktop-file-validate is used if installed)
+python3 "$DAGDA/scripts/dagda-package.py" linux --manifest package.json --binary my-app --out dist
+
+# macOS (Xcode Command Line Tools; the system /usr/bin/python3 is enough)
+python3 "$DAGDA/scripts/dagda-package.py" macos --manifest package.json --binary my-app --out dist
+```
+
+```powershell
+# Windows (MSVC build tools for the VC runtime, Inno Setup 6 for the installer)
+python "$env:DAGDA\scripts\dagda-package.py" windows --manifest package.json --binary my-app.exe `
+  --dll-dir C:\vcpkg\installed\x64-windows\bin --out dist --require-installer
+```
+
+On Linux the first run downloads the pinned `appimagetool` and AppImage
+runtime into `$DAGDA/.tools/appimage` and checks their SHA-256 against
+[`scripts/dagda_package/tools.py`](../scripts/dagda_package/tools.py). Pass
+`--no-appimage` to build only the prefix tree and tarball.
+
+**The output directory.** `--out` must be new, empty, or an earlier
+dagda-package output (it holds a `.dagda-package-out` marker). Anything else
+is refused, so a mistaken `--out .` or `--out ~` cannot delete your files.
+Inside it, only the packager's own staging folders (`staging/…`) and its own
+output files are ever replaced, and never through a symbolic link.
+
+What each step does:
+
+- **Linux.** `ldd` finds every library the app needs. Only glibc, the
+  GL/EGL/Vulkan loaders (which must match the GPU driver) and
+  `libstdc++`/`libgcc_s` stay with the host. Everything else is copied beside
+  the app with `RUNPATH=$ORIGIN`. That includes the audio and display client
+  libraries a distribution's SDL3 may hard-link: Ubuntu's links ALSA,
+  PulseAudio, X11, Wayland, xkbcommon, libdecor, libdrm and libgbm (45
+  libraries for the counter), while Arch's loads them at run time (7
+  libraries). The prefix tree becomes the
+  AppImage's `usr/`. The binary only runs on glibc as new as the build
+  machine's, so build on the oldest distribution you support.
+- **macOS.** `otool` walks every non-system dylib. Each is copied to
+  `Contents/Frameworks`, rewritten to load through `@executable_path` /
+  `@loader_path`, and build-machine rpaths are removed. Two different dylibs
+  with one file name are an error, not a silent substitution. The packager
+  then checks that no load command points outside the bundle or the OS,
+  signs inside-out, and builds the `.dmg`.
+- **Windows.** A PE import walk finds every DLL that is not part of
+  Windows, in `--dll-dir` and the Visual C++ redist folder, which is shipped
+  app-locally. `check-windows` repeats that proof on any folder:
+  `python scripts/dagda-package.py check-windows <folder>`. The installer is
+  per-user by default, adds a Start menu entry, registers the document
+  types under `Software\Classes`, and has an uninstaller.
+
+## 3. Signing and notarization
+
+There are three levels, and only the last one is trusted by other people's
+machines:
+
+| Level | macOS | Windows | Who runs it |
+| --- | --- | --- | --- |
+| Unsigned / ad hoc | Always signed ad hoc (`codesign -s -`), which Apple Silicon requires in order to run at all. Gatekeeper blocks it on a machine that downloaded it. | Unsigned. SmartScreen warns. | Default; CI |
+| Test identity | A throwaway self-signed certificate ([`macos_test_identity.sh`](../tests/packaging/macos_test_identity.sh)), with hardened runtime. Gatekeeper still blocks it. | A throwaway self-signed certificate ([`windows_test_certificate.ps1`](../tests/packaging/windows_test_certificate.ps1)), via signtool and Inno Setup's SignTool. Windows reports it untrusted. | CI only, to exercise the signing code path |
+| Publisher | Developer ID Application certificate + Apple notarization + stapled ticket | The publisher's code signing certificate, with an RFC 3161 timestamp | The publisher, opt-in |
+
+The packager never prints a credential. Every value below is read from the
+environment or the keychain/certificate store, and redacted from logs and
+error messages. Keep these values in the publisher's own machine, or in a
+protected deployment environment, never in the repository.
+
+**macOS, publisher signing and notarization:**
+
+```sh
+export DAGDA_MACOS_SIGN_IDENTITY="Developer ID Application: Example Ltd (TEAMID1234)"
+# Once, on the publisher's Mac (stores the credentials in the keychain):
+#   xcrun notarytool store-credentials dagda-notary --apple-id … --team-id …
+export DAGDA_NOTARY_PROFILE=dagda-notary
+python3 "$DAGDA/scripts/dagda-package.py" macos --manifest package.json --binary my-app --out dist --notarize
+```
+
+In CI, use an App Store Connect API key instead of a profile:
+`DAGDA_NOTARY_KEY` (path to the `.p8`), `DAGDA_NOTARY_KEY_ID`,
+`DAGDA_NOTARY_ISSUER`, and `DAGDA_MACOS_KEYCHAIN` for a keychain you
+imported the certificate into. With an identity, the packager signs with
+the hardened runtime and a secure timestamp. `--notarize` then submits the
+`.dmg`, waits, fails unless Apple answers `Accepted`, and staples the
+ticket to the `.dmg` and the `.app`. Check the result with
+`spctl --assess --type execute -vv "<Name>.app"`, which must say
+`accepted, source=Notarized Developer ID`.
+
+**Windows, publisher signing:** either a certificate in the Windows
+certificate store, by thumbprint:
+
+```powershell
+$env:DAGDA_WINDOWS_SIGN_SHA1 = '<thumbprint>'
+$env:DAGDA_TIMESTAMP_URL = 'http://timestamp.digicert.com'   # your CA's RFC 3161 server
+```
+
+or, for keys held in a hardware token or a cloud signing service, a sign
+command as a JSON array with `{file}` where the file goes. The packager runs
+it for the app, every unsigned bundled DLL, the installer and the
+uninstaller:
+
+```powershell
+$env:DAGDA_WINDOWS_SIGN_COMMAND = '["signtool.exe","sign","/fd","sha256","/tr","http://timestamp.acs.microsoft.com","/td","sha256","/dlib","<provider dlib>","/dmdf","<metadata.json>","{file}"]'
+```
+
+DLLs that already carry a signature, such as Microsoft's VC runtime, are
+left as they are.
+
+## 4. Versions and upgrades
+
+- Release with a new `version` (or `--version`). macOS gets it as
+  `CFBundleShortVersionString`. `CFBundleVersion` and the Windows file
+  version get its numeric part, which must grow with every release.
+- **Windows** upgrades in place because `windows.app_id` stays the same.
+  Each version installs a `.dagda-installed-files` list. On upgrade, setup
+  deletes only the files the previous version listed that the new one no
+  longer ships. Files the user or another program put in the folder are
+  kept, and the uninstaller keeps them too.
+- **macOS** upgrades by replacing the `.app` in `/Applications`.
+- **Linux**: a new AppImage replaces the old file. `install.sh` from the
+  tarball runs the previous version's `uninstall.sh` first (it removes only
+  the files that version recorded) and then installs. Per user by default
+  (`~/.local`); `sudo PREFIX=/usr/local sh install.sh` for everyone.
+- Changing `id`, `windows.app_id` or the document UTIs breaks the upgrade
+  path and file associations. Treat them as permanent.
+
+## 5. What CI proves
+
+[`.github/workflows/packaging.yml`](../.github/workflows/packaging.yml)
+packages the counter on each OS. A **separate job on a fresh runner** then
+installs the uploaded artifacts and drives the installed app from a
+separately built `dagda-client` with
+[`packaged_counter_smoke.py`](../tests/packaging/packaged_counter_smoke.py).
+That smoke:
+
+1. starts the installed app and waits for it to listen on its socket;
+2. has the client inspect `counter.value` = 0 and discover
+   `counter.increment`'s ID, bounds and `activate` action;
+3. clicks the button's centre through SDL's event queue → 1;
+4. has the client invoke `activate` → 2;
+5. screenshots the window and checks the PNG has rendered content (the
+   bundled FreeType and font drew the text);
+6. reads the running process's loaded libraries and requires SDL3 and
+   FreeType (and on Windows the VC runtime) to come from the package's own
+   library directory, found from where the app's executable is actually
+   mapped, and nothing from developer-tool locations;
+7. sends `quit` and requires exit status 0.
+
+| Job | Host | Also checks |
+| --- | --- | --- |
+| package-linux | Ubuntu runner (has system SDL3) | packager unit tests; the AppImage run through FUSE still loads the bundled SDL3/FreeType rather than the system's |
+| clean-linux | stock `ubuntu:<runner release>` containers, proven free of SDL3, FreeType, ALSA, PulseAudio, X11, Wayland, xkbcommon, fonts and compilers | AppImage (no-FUSE extract-and-run mode); `install.sh` into `~/.local`; `ldd` resolves into the bundle; then, with only shared-mime-info/desktop-file-utils/gio added: desktop entry validates, `.dcounter` resolves to `application/x-dagda-counter` with the app as handler, reinstall replaces in place, uninstall leaves nothing |
+| package-macos / clean-macos | macOS 15 runners; the clean one launches the app under `sandbox-exec` with reads of Homebrew, `/usr/local`, Xcode and `/Library/Developer` denied (nothing on the host is changed; safe to run on a personal Mac, where it installs into a temp folder instead of `/Applications`) | `.dmg` mounts and installs to `/Applications` (hosted runner only, refused if already present); `codesign --verify --deep --strict`; ad hoc vs. test-certificate leaf; LaunchServices registers the UTI; Gatekeeper **rejects** both (expected); nothing mapped from Homebrew, `/usr/local`, Xcode or `/Library/Developer` |
+| package-windows / clean-windows | Windows Server 2025 runners; the clean one has no vcpkg packages and no SDL3/FreeType on PATH | unsigned zip in a path with spaces passes `check-windows` and runs; test-signed installer installs per user into a path with spaces; signer of exe, DLLs, installer and uninstaller is the test certificate (reported untrusted, expected), VC runtime keeps Microsoft's valid signature; `.dcounter` association and Start menu entry; upgrade 0.5.0 → 0.5.1 keeps an unrelated `user-sentinel.dll` and removes only a file the previous version owned; uninstall removes app, association and entry and keeps the sentinel |
+
+**Not proven by CI, needs publisher evidence:**
+
+- **Trusted signatures.** Gatekeeper acceptance of a notarized Developer ID
+  app, and Windows/SmartScreen acceptance of a publisher-signed installer,
+  need the publisher's certificates and Apple account. Run the commands in
+  section 3 and keep the `spctl` and `Get-AuthenticodeSignature` output as
+  release evidence.
+- **Truly clean machines.** Hosted macOS and Windows runners ship Xcode and
+  Visual Studio. CI hides the package managers and proves nothing is
+  *loaded* from those tools, but it does not boot a fresh OS install. One
+  manual run per platform on a fresh VM or machine, plus a browser download
+  (to get the quarantine / Mark-of-the-Web behaviour), completes the
+  picture.
+- **Licenses.** The packager copies the license files it can find and marks
+  any it could not (`NOT FOUND` in `THIRD-PARTY.txt`). Review them before
+  distributing.
+
+## Known limits
+
+- Apple Silicon only on macOS; x86-64 only for the AppImage.
+- The Windows counter is a console-subsystem program, so a console window
+  opens beside it. A shipped GUI app should be built with
+  `-subsystem:windows`, and its own `.exe` icon embedded with Odin's
+  `-resource:` flag. The installer and shortcuts already use the manifest
+  icon.
+- Only Liberation Sans is bundled on Linux. CJK fallback fonts come from the
+  system when present.

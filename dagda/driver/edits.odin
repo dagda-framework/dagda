@@ -123,29 +123,28 @@ dispatch_edits :: proc(
 	source: Edit_Source,
 	line: string,
 ) -> (reply: string, applied: bool) {
-	// Decide whether this is an edit operation; everything else
-	// (inspect / invoke) keeps the existing dispatch behavior.
-	// The op name is copied out before the probe value is
-	// destroyed, since get_string only borrows its storage.
-	op_buf: [16]u8
-	op_len := 0
-	is_edit_op := false
-	probe, probe_err := json.parse_string(line, .JSON, true)
-	if probe_err == .None {
-		if probe_obj, is_obj := probe.(json.Object); is_obj {
-			op, _ := get_string(probe_obj, "op")
-			if (op == "edits" || op == "preview" || op == "commit") && len(op) <= len(op_buf) {
-				copy(op_buf[:], op)
-				op_len = len(op)
-				is_edit_op = true
-			}
-		}
-		json.destroy_value(probe)
+	req, ok := parse_request(line)
+	if !ok {
+		return reply_error("Malformed_Request"), false
 	}
-	if is_edit_op {
-		return dispatch_edit_op(source, line, string(op_buf[:op_len]))
+	defer request_destroy(&req)
+	return dispatch_edits_op(frame, handler, user_data, source, req)
+}
+
+// dispatch_edits_op is dispatch_edits for a request parse_request already
+// validated: edits / preview / commit go to the edit source, everything else
+// to dispatch_op.
+dispatch_edits_op :: proc(
+	frame: dagda.Frame,
+	handler: dagda.Action_Handler,
+	user_data: rawptr,
+	source: Edit_Source,
+	req: Request,
+) -> (reply: string, applied: bool) {
+	if req.op == "edits" || req.op == "preview" || req.op == "commit" {
+		return dispatch_edit_request(source, req)
 	}
-	return dispatch(frame, handler, user_data, line)
+	return dispatch_op(frame, handler, user_data, req)
 }
 
 // validate_live_edit_preconditions runs the shared precondition checks for
@@ -186,20 +185,22 @@ validate_live_edit_preconditions :: proc(
 	return "", true
 }
 
+// dispatch_edit_op answers one edits / preview / commit line. op is the
+// operation the caller already read; the line is validated again here.
 dispatch_edit_op :: proc(source: Edit_Source, line: string, op: string) -> (string, bool) {
-	if !utf8.valid_string(line) || len(strings.trim_space(line)) == 0 || !single_object(line) {
+	req, ok := parse_request(line)
+	if !ok || req.op != op {
+		if ok {
+			request_destroy(&req)
+		}
 		return reply_error("Malformed_Request"), false
 	}
-	value, parse_err := json.parse_string(line, .JSON, true)
-	if parse_err != .None {
-		return reply_error("Malformed_Request"), false
-	}
-	defer json.destroy_value(value)
-	obj, is_obj := value.(json.Object)
-	if !is_obj {
-		return reply_error("Malformed_Request"), false
-	}
+	defer request_destroy(&req)
+	return dispatch_edit_request(source, req)
+}
 
+dispatch_edit_request :: proc(source: Edit_Source, req: Request) -> (string, bool) {
+	obj, op, line := req.obj, req.op, req.line
 	raw_id, _, ok_id := extract_top_level_u64(line, "id")
 	if !ok_id {
 		return reply_error("Malformed_Request"), false

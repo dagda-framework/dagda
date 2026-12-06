@@ -31,6 +31,15 @@ SOCK=$SOCK_DIR/counter.sock
 ./build/dagda-client "$SOCK" inspect counter.value
 ```
 
+## Package
+
+[`package.json`](package.json) describes the counter for
+`scripts/dagda-package.py`, which builds an AppImage and prefix tarball on
+Linux, a `.dmg` on macOS and an installer on Windows. See
+[Package, sign and release a Dagda app](../../docs/packaging.md); CI
+installs each package on a separate clean runner and drives it with
+`dagda-client` (`.github/workflows/packaging.yml`).
+
 ## Acceptance test
 
 ```sh

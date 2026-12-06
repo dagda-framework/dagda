@@ -38,6 +38,10 @@ Server :: struct {
 	listen_fd:      Socket_Handle,
 	identity:       Endpoint_Identity,
 	clients:        [dynamic]Client_Conn,
+	// Ops the host answers itself (see host_ops.odin), registered with
+	// server_register_op or server_register_view.
+	host_ops:       [MAX_HOST_OPS]Host_Op,
+	host_op_count:  int,
 }
 
 @(private = "package")
@@ -242,10 +246,18 @@ server_poll_source :: proc(
 						line := string(client.in_buf[:line_end])
 						reply: string
 						applied: bool
-						if use_edits {
-							reply, applied = dispatch_edits(frame^, handler, user_data, source, line)
+						// One validated parse names the operation for every route.
+						if req, parsed := parse_request(line); !parsed {
+							reply = reply_error("Malformed_Request")
 						} else {
-							reply, applied = dispatch(frame^, handler, user_data, line)
+							if host_op, is_host := find_host_op(srv, req.op); is_host {
+								reply, applied = host_op.handle(host_op.ctx, frame^, req)
+							} else if use_edits {
+								reply, applied = dispatch_edits_op(frame^, handler, user_data, source, req)
+							} else {
+								reply, applied = dispatch_op(frame^, handler, user_data, req)
+							}
+							request_destroy(&req)
 						}
 
 						remaining := len(client.in_buf) - (nl + 1)
