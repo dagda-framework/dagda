@@ -122,11 +122,24 @@ test_editable_placeholder_pixels_preedit_commit_and_palette :: proc(t: ^testing.
 	blank_px := ph_capture(t, &h, surface)
 	defer delete(blank_px)
 
-	// 2. Enable text_placeholders: empty single-line and multiline fields render placeholder glyphs.
-	h.app.text_placeholders = a.placeholders[:]
+	// 2. Check each empty field individually (single-line only, multiline only, and both)
+	//    so a broken single-only or multiline-only renderer cannot pass.
+	h.app.text_placeholders = a.placeholders[:1] // single-line only
+	single_only_ph_px := ph_capture(t, &h, surface)
+	defer delete(single_only_ph_px)
+	testing.expect(t, !bytes.equal(blank_px, single_only_ph_px))
+
+	h.app.text_placeholders = a.placeholders[1:] // multiline only
+	multi_only_ph_px := ph_capture(t, &h, surface)
+	defer delete(multi_only_ph_px)
+	testing.expect(t, !bytes.equal(blank_px, multi_only_ph_px))
+
+	h.app.text_placeholders = a.placeholders[:] // both
 	ph_px := ph_capture(t, &h, surface)
 	defer delete(ph_px)
 	testing.expect(t, !bytes.equal(blank_px, ph_px))
+	testing.expect(t, !bytes.equal(single_only_ph_px, ph_px))
+	testing.expect(t, !bytes.equal(multi_only_ph_px, ph_px))
 
 	// Per-field color derivation blends light bg (240) and dark fg (20) -> grey (130).
 	pal := editing_field_palette(h.app.editing_colors, LABEL_TEXT_COLOR, {31, 36, 47, 255}, a.field_colors[0])
@@ -172,11 +185,12 @@ test_editable_placeholder_pixels_preedit_commit_and_palette :: proc(t: ^testing.
 
 	typed_with_ph_px := ph_capture(t, &h, surface)
 	defer delete(typed_with_ph_px)
-	h.app.text_placeholders = nil
+	// Hold multiline placeholder constant and verify typed single-line field renders
+	// identically with or without its placeholder entry.
+	h.app.text_placeholders = a.placeholders[1:]
 	typed_no_ph_px := ph_capture(t, &h, surface)
 	defer delete(typed_no_ph_px)
-	// Because multiline field (PH_MULTI_ID) is still empty, restore single-only comparison
-	// by verifying PH_SINGLE_ID's committed text is "H" and contains no placeholder.
+	testing.expect(t, bytes.equal(typed_with_ph_px, typed_no_ph_px))
 	testing.expect(t, !strings.contains(a.single_text, "Click to add"))
 }
 
