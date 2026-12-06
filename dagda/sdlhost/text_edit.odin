@@ -442,17 +442,16 @@ text_edit_content_metrics :: proc(
 			sel_start, sel_end := dagda.selection_bounds(&te.session)
 			sel_start = clamp(sel_start, 0, len(committed))
 			sel_end = clamp(sel_end, sel_start, len(committed))
-			prefix_w := font_measure_width(font, committed[:sel_start], px)
-			preedit_w := font_measure_width(font, te.session.preedit, px)
-			suffix_w := font_measure_width(font, committed[sel_end:], px)
+			// One shaped layout of the painted line (preedit spliced in).
+			display := splice_preedit(committed, sel_start, sel_end, te.session.preedit)
+			defer delete(display)
 			caret_bytes := text_edit_preedit_caret_bytes(&te.session)
-			caret_pre_w := font_measure_width(font, te.session.preedit[:caret_bytes], px)
-			return prefix_w + preedit_w + suffix_w, prefix_w + caret_pre_w, 1, 0
+			return font_measure_width(font, display, px), text_caret_x(font, display, px, .Regular, sel_start + caret_bytes), 1, 0
 		}
 		content_w = font_measure_width(font, committed, px)
 		if is_active && te != nil {
 			caret_off := clamp(te.session.caret, 0, len(committed))
-			caret_content_x = font_measure_width(font, committed[:caret_off], px)
+			caret_content_x = text_caret_x(font, committed, px, .Regular, caret_off)
 		}
 		return content_w, caret_content_x, 1, 0
 	}
@@ -484,12 +483,11 @@ text_edit_content_metrics :: proc(
 		if composing {
 			if line_idx == start_line {
 				end_line_end := dagda.line_end_offset(committed, sel_end)
-				prefix_w := font_measure_width(font, committed[line_start:sel_start], px)
-				preedit_w := font_measure_width(font, te.session.preedit, px)
-				suffix_w := font_measure_width(font, committed[sel_end:end_line_end], px)
-				content_w = max(content_w, prefix_w + preedit_w + suffix_w)
+				display := splice_preedit(committed[line_start:end_line_end], sel_start - line_start, sel_end - line_start, te.session.preedit)
+				defer delete(display)
+				content_w = max(content_w, font_measure_width(font, display, px))
 				caret_bytes := text_edit_preedit_caret_bytes(&te.session)
-				caret_content_x = prefix_w + font_measure_width(font, te.session.preedit[:caret_bytes], px)
+				caret_content_x = text_caret_x(font, display, px, .Regular, sel_start - line_start + caret_bytes)
 				caret_line = start_line
 			} else if line_idx < start_line || line_idx > end_line {
 				lw := font_measure_width(font, committed[line_start:line_end], px)
@@ -511,7 +509,8 @@ text_edit_content_metrics :: proc(
 		caret_off := clamp(te.session.caret, 0, len(committed))
 		caret_line = text_edit_line_index_at(committed, caret_off)
 		ls := dagda.line_start_offset(committed, caret_off)
-		caret_content_x = font_measure_width(font, committed[ls:caret_off], px)
+		le := dagda.line_end_offset(committed, caret_off)
+		caret_content_x = text_caret_x(font, committed[ls:le], px, .Regular, caret_off - ls)
 	}
 	return content_w, caret_content_x, total_lines, caret_line
 }
@@ -1317,7 +1316,8 @@ text_edit_move_vertical :: proc(
 	cur_line := text_edit_line_index_at(text, base_off)
 	if !te.has_preferred_x {
 		cur_start := dagda.line_start_offset(text, base_off)
-		te.preferred_x = font_measure_width(font, text[cur_start:base_off], px)
+		cur_end := dagda.line_end_offset(text, base_off)
+		te.preferred_x = text_caret_x(font, text[cur_start:cur_end], px, .Regular, base_off - cur_start)
 		te.has_preferred_x = true
 	}
 	num_lines := text_edit_line_count(text)
@@ -2035,41 +2035,14 @@ text_edit_draw :: proc(
 		sel_start, sel_end := dagda.selection_bounds(&h.text_edit.session)
 		sel_start = clamp(sel_start, 0, len(committed))
 		sel_end = clamp(sel_end, sel_start, len(committed))
-		prefix := committed[:sel_start]
-		selected := committed[sel_start:sel_end]
-		suffix := committed[sel_end:]
-
-		prefix_w := font_measure_width(&h.font, prefix, px)
-
 		if dagda.is_composing(&h.text_edit.session) {
 			preedit := h.text_edit.session.preedit
-			preedit_w := font_measure_width(&h.font, preedit, px)
-			pre_x := draw_x + prefix_w
-
-			// Preedit highlight background + underline.
-			pre_bg := scale_frect(sdl.FRect{x = pre_x - 2, y = ty - 3, w = max(preedit_w + 4, 6), h = caret_h}, scale_x, scale_y)
-			set_edit_color(r, palette.preedit_background)
-			sdl.RenderFillRect(r, &pre_bg)
-
-			underline := scale_frect(sdl.FRect{x = pre_x, y = ty + px + 2, w = max(preedit_w, 6), h = 2}, scale_x, scale_y)
-			set_edit_color(r, palette.preedit_underline)
-			sdl.RenderFillRect(r, &underline)
-
-			if len(prefix) > 0 {
-				font_draw_text(&h.font, r, prefix, draw_x, ty, px, palette.text, scale_x, scale_y)
-			}
-			if len(preedit) > 0 {
-				font_draw_text(&h.font, r, preedit, pre_x, ty, px, palette.preedit_text, scale_x, scale_y)
-			}
-			if len(suffix) > 0 {
-				font_draw_text(&h.font, r, suffix, pre_x + preedit_w, ty, px, palette.text, scale_x, scale_y)
-			}
+			display := splice_preedit(committed, sel_start, sel_end, preedit)
+			defer delete(display)
+			editing_draw_preedit_line(&h.font, r, display, sel_start, len(preedit), draw_x, ty, px, caret_h, palette, scale_x, scale_y)
 		} else {
-			if len(selected) > 0 {
-				sel_w := font_measure_width(&h.font, selected, px)
-				sel_rect := scale_frect(sdl.FRect{x = draw_x + prefix_w, y = ty - 3, w = sel_w, h = caret_h}, scale_x, scale_y)
-				set_edit_color(r, palette.selection)
-				sdl.RenderFillRect(r, &sel_rect)
+			if sel_start < sel_end {
+				editing_draw_selection(&h.font, r, committed, sel_start, sel_end, draw_x, ty, px, caret_h, 0, palette, scale_x, scale_y)
 			}
 			if len(committed) > 0 {
 				baseline := ty + font_ascender_styled(&h.font, px, .Regular)
@@ -2127,44 +2100,17 @@ text_edit_draw :: proc(
 			if line_y + caret_h >= vis.y && line_y - 3 <= vis.y + vis.height {
 				if composing && line_idx == pre_start_line {
 					end_line_end := dagda.line_end_offset(committed, sel_end)
-					prefix := committed[line_start:sel_start]
 					preedit := h.text_edit.session.preedit
-					suffix := committed[sel_end:end_line_end]
-					prefix_w := font_measure_width(&h.font, prefix, mpx)
-					preedit_w := font_measure_width(&h.font, preedit, mpx)
-					pre_x := draw_x + prefix_w
-
-					pre_bg := scale_frect(sdl.FRect{x = pre_x - 2, y = line_y - 3, w = max(preedit_w + 4, 6), h = caret_h}, scale_x, scale_y)
-					set_edit_color(r, palette.preedit_background)
-					sdl.RenderFillRect(r, &pre_bg)
-
-					underline := scale_frect(sdl.FRect{x = pre_x, y = line_y + mpx + 2, w = max(preedit_w, 6), h = 2}, scale_x, scale_y)
-					set_edit_color(r, palette.preedit_underline)
-					sdl.RenderFillRect(r, &underline)
-
-					if len(prefix) > 0 {
-						font_draw_text(&h.font, r, prefix, draw_x, line_y, mpx, palette.text, scale_x, scale_y)
-					}
-					if len(preedit) > 0 {
-						font_draw_text(&h.font, r, preedit, pre_x, line_y, mpx, palette.preedit_text, scale_x, scale_y)
-					}
-					if len(suffix) > 0 {
-						font_draw_text(&h.font, r, suffix, pre_x + preedit_w, line_y, mpx, palette.text, scale_x, scale_y)
-					}
+					display := splice_preedit(committed[line_start:end_line_end], sel_start - line_start, sel_end - line_start, preedit)
+					defer delete(display)
+					editing_draw_preedit_line(&h.font, r, display, sel_start - line_start, len(preedit), draw_x, line_y, mpx, caret_h, palette, scale_x, scale_y)
 				} else {
 					if focused && !composing && sel_start < sel_end && sel_end > line_start && sel_start <= line_end {
 						hl_s := clamp(sel_start, line_start, line_end)
 						hl_e := clamp(sel_end, line_start, line_end)
-						sel_x := draw_x + font_measure_width(&h.font, committed[line_start:hl_s], mpx)
-						sel_w := font_measure_width(&h.font, committed[hl_s:hl_e], mpx)
-						if sel_end > line_end {
-							sel_w += max(mpx * 0.35, 6)
-						}
-						if sel_w > 0 {
-							sel_rect := scale_frect(sdl.FRect{x = sel_x, y = line_y - 3, w = sel_w, h = caret_h}, scale_x, scale_y)
-							set_edit_color(r, palette.selection)
-							sdl.RenderFillRect(r, &sel_rect)
-						}
+						// A selection continuing past the line shows its newline.
+						newline_w: f32 = sel_end > line_end ? max(mpx * 0.35, 6) : 0
+						editing_draw_selection(&h.font, r, committed[line_start:line_end], hl_s - line_start, hl_e - line_start, draw_x, line_y, mpx, caret_h, newline_w, palette, scale_x, scale_y)
 					}
 
 					line_text := committed[line_start:line_end]

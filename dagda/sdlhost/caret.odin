@@ -96,13 +96,70 @@ editing_draw_run :: proc(
 	if palette.field_override && start < end {
 		selected := editing_ink(color, palette.selection)
 		if selected != color {
-			pen := x + font_draw_text_baseline(font, r, text[:start], x, baseline, px, style, color, scale_x, scale_y)
-			pen += font_draw_text_baseline(font, r, text[start:end], pen, baseline, px, style, selected, scale_x, scale_y)
-			font_draw_text_baseline(font, r, text[end:], pen, baseline, px, style, color, scale_x, scale_y)
+			ranges := [1]Color_Range{{start, end, selected}}
+			text_draw_colored(font, r, text, x, baseline, px, style, color, ranges[:], scale_x, scale_y)
 			return
 		}
 	}
 	font_draw_text_baseline(font, r, text, x, baseline, px, style, color, scale_x, scale_y)
+}
+
+// editing_draw_selection fills the selection highlight of bytes [a, b) of
+// one line drawn at x: one rectangle per visual span (bidirectional text can
+// split a logical selection). extra_w widens the visually last span (a
+// selected newline).
+@(private = "package")
+editing_draw_selection :: proc(
+	font: ^Font, r: ^sdl.Renderer, text: string, a, b: int, x, y, px, h, extra_w: f32,
+	palette: Editing_Draw_Palette, scale_x, scale_y: f32,
+) {
+	spans := make([dynamic]Shaped_Span, 0, 4)
+	defer delete(spans)
+	text_spans(font, text, px, .Regular, a, b, &spans)
+	if extra_w > 0 {
+		end_x := text_caret_x(font, text, px, .Regular, len(text))
+		append(&spans, Shaped_Span{end_x, end_x + extra_w})
+	}
+	set_edit_color(r, palette.selection)
+	for sp in spans {
+		if sp.x1 > sp.x0 {
+			rect := scale_frect(sdl.FRect{x = x + sp.x0, y = y - 3, w = sp.x1 - sp.x0, h = h}, scale_x, scale_y)
+			sdl.RenderFillRect(r, &rect)
+		}
+	}
+}
+
+// editing_draw_preedit_line paints a line whose bytes [pre_start,
+// pre_start + pre_len) are the preedit: its background and underline per
+// visual span, then the whole line shaped once (so the preedit joins its
+// neighbours) with the preedit clusters in the preedit color.
+@(private = "package")
+editing_draw_preedit_line :: proc(
+	font: ^Font, r: ^sdl.Renderer, display: string, pre_start, pre_len: int, x, y, px, h: f32,
+	palette: Editing_Draw_Palette, scale_x, scale_y: f32,
+) {
+	spans := make([dynamic]Shaped_Span, 0, 4)
+	defer delete(spans)
+	text_spans(font, display, px, .Regular, pre_start, pre_start + pre_len, &spans)
+	if len(spans) == 0 {
+		cx := text_caret_x(font, display, px, .Regular, pre_start)
+		append(&spans, Shaped_Span{cx, cx})
+	}
+	for sp in spans {
+		bg := scale_frect(sdl.FRect{x = x + sp.x0 - 2, y = y - 3, w = max(sp.x1 - sp.x0 + 4, 6), h = h}, scale_x, scale_y)
+		set_edit_color(r, palette.preedit_background)
+		sdl.RenderFillRect(r, &bg)
+	}
+	for sp in spans {
+		ul := scale_frect(sdl.FRect{x = x + sp.x0, y = y + px + 2, w = max(sp.x1 - sp.x0, 6), h = 2}, scale_x, scale_y)
+		set_edit_color(r, palette.preedit_underline)
+		sdl.RenderFillRect(r, &ul)
+	}
+	if len(display) > 0 {
+		ranges := [1]Color_Range{{pre_start, pre_start + pre_len, palette.preedit_text}}
+		baseline := y + font_ascender_styled(font, px, .Regular)
+		text_draw_colored(font, r, display, x, baseline, px, .Regular, palette.text, ranges[:], scale_x, scale_y)
+	}
 }
 
 Caret_Blink :: struct {
