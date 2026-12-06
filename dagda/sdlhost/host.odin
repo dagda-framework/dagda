@@ -18,6 +18,11 @@ FRAME_PROBE :: ODIN_OS == .Linux && #config(DAGDA_FRAME_PROBE, false)
 View_Proc :: #type proc(user_data: rawptr) -> dagda.View
 Canvas_Proc :: #type proc(user_data: rawptr) -> dagda.Canvas
 
+Text_Caret_Movement :: enum u8 {
+	Visual,
+	Logical,
+}
+
 // Action_Origin identifies whether the currently executing Action_Handler was
 // triggered by local window input (pointer click, menu shortcut, or keyboard
 // Enter/Space) or by an external driver invoke request. Outside a host-delivered
@@ -471,6 +476,12 @@ App :: struct {
 	// blur behavior. Pressing another editable field follows existing field-switch
 	// and IME rules; open menus and captured pointer gestures keep precedence.
 	keep_text_focus_on_press: proc(user_data: rawptr, hit: Hover_Event) -> bool,
+	// Left and Right in an editable field move the caret by one grapheme
+	// cluster. .Visual (the default, as on macOS and Windows) moves it
+	// visually left or right, crossing direction runs in bidirectional text;
+	// .Logical moves it backward or forward in the text. Both are identical
+	// in single-direction text. Styled (rich) fields always move logically.
+	text_caret_movement: Text_Caret_Movement,
 	// Borrowed drawing tables. Refresh their entries in the host-thread builder.
 	graphics: []Graphic,
 	images:   []Image_Source,
@@ -2144,6 +2155,7 @@ host_dispatch_key_event :: proc(h: ^Host, ev: ^sdl.Event) -> (needs_rebuild: boo
 		}
 	}
 
+	h.text_edit.logical_arrows = h.app.text_caret_movement == .Logical
 	tres := text_edit_handle_event(
 		&h.text_edit,
 		h.ime_window,
@@ -2335,6 +2347,7 @@ host_dispatch_text_event :: proc(h: ^Host, ev: ^sdl.Event) -> bool {
 	if allowed, rebuild := control_popup_text_event(h, ev); !allowed {
 		return !rebuild || host_rebuild_frame(h)
 	}
+	h.text_edit.logical_arrows = h.app.text_caret_movement == .Logical
 	tres := text_edit_handle_event(
 		&h.text_edit,
 		h.ime_window,

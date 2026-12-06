@@ -677,7 +677,8 @@ font_hit_test_caret :: proc(font: ^Font, text: string, px_height, line_x: f32) -
 		return 0
 	}
 	if line := shape_line(font, text, px_height, .Regular); line != nil {
-		return shaped_hit_test(line, line_x)
+		offset, _ := shaped_hit_test(line, line_x)
+		return offset
 	}
 	if line_x <= 0 {
 		return 0
