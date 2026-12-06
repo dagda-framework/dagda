@@ -58,6 +58,8 @@ Tokens :: struct {
 	pad:        f32, // inner padding
 	gap:        f32, // between controls
 	indent:     f32, // per outline depth
+
+	high_contrast: bool,
 }
 
 @(private = "file")
@@ -73,8 +75,10 @@ rgba :: proc(hex: u32, a: u8) -> Color {
 }
 
 // tokens returns the token set for a scheme at a UI scale (1 = 100%). A scale
-// that is not a positive finite number is treated as 1.
-tokens :: proc(scheme: Scheme, scale: f32 = 1) -> Tokens {
+// that is not a positive finite number is treated as 1. high_contrast (the
+// system's contrast preference, #170) draws every outline in the strong
+// border colour and secondary text in the body text colour.
+tokens :: proc(scheme: Scheme, scale: f32 = 1, high_contrast := false) -> Tokens {
 	s := scale
 	if !(s > 0) || s > 16 {
 		s = 1
@@ -140,7 +144,19 @@ tokens :: proc(scheme: Scheme, scale: f32 = 1) -> Tokens {
 		t.danger_text = rgb(0x1B0A0A)
 		t.focus = rgb(0x60A5FA)
 	}
+	if high_contrast {
+		t.high_contrast = true
+		t.border = t.border_strong
+		t.text_muted = t.text
+	}
 	return t
+}
+
+// scheme_for is the scheme that follows the system appearance (#170): light
+// when the system asks for light, dark otherwise (dark is also what headless
+// runs pin to).
+scheme_for :: proc(a: dagda.System_Appearance) -> Scheme {
+	return a.color_scheme == .Light ? .Light : .Dark
 }
 
 // px scales a metric token (or any canvas-unit length) by the token scale.

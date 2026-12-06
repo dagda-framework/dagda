@@ -57,8 +57,10 @@ class Session:
         self.tmp = tmp
         self.sock = tmp / "g.sock"
         self.env = dict(os.environ, SDL_VIDEODRIVER=video, SDL_AUDIODRIVER="dummy", DAGDA_RUNTIME_DIR=str(tmp / "rt"))
-        self.proc = subprocess.Popen([str(GALLERY), "--socket", str(self.sock), "--size", "960x640"],
-                                     env=self.env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        # --control-stdin lets the test change the system appearance (#170).
+        self.proc = subprocess.Popen([str(GALLERY), "--socket", str(self.sock), "--size", "960x640", "--control-stdin"],
+                                     env=self.env, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                                     stderr=subprocess.PIPE, text=True)
         deadline = time.monotonic() + 20
         while not self.sock.exists():
             if self.proc.poll() is not None or time.monotonic() > deadline:
@@ -100,6 +102,14 @@ class Session:
         self.invoke(rows[0]["id"])
         assert self.text("gallery.entry.title") == entry
 
+    def system(self, settings):
+        """Set the system appearance as the host sees it, then wait for the
+        rebuild it triggers to show in the window."""
+        self.proc.stdin.write(f"appearance {settings}\n")
+        self.proc.stdin.flush()
+        time.sleep(0.5)
+        self.cli("inspect")
+
     def path(self):
         """The focused path from the #179 driver op, innermost first:
         (ids, modal)."""
@@ -129,6 +139,10 @@ class Session:
 
     def close(self):
         if self.proc.poll() is None:
+            try:
+                self.proc.stdin.close()
+            except OSError:
+                pass
             self.proc.terminate()
             try:
                 self.proc.wait(10)
@@ -355,6 +369,30 @@ def run(video):
         ids, modal = s.path()
         check(f"{video}: Escape closes the dialog and focus returns to the opener",
               modal is None and ids and ids[0] == opener, (ids, modal))
+
+        # The theme follows the system appearance until one is chosen; the
+        # explicit choice then holds against system changes; System follows
+        # again. Headless runs start from the dark default.
+        LIGHT, DARK = (0xF4, 0xF5, 0xF7), (0x16, 0x19, 0x1F)
+        def sheet():
+            png = tmp / "sheet.png"
+            s.cli("capture", "--out", str(png))
+            return pixel(png, 955, 635)
+        check(f"{video}: follows the (dark) system theme at start", sheet() == DARK, sheet())
+        check(f"{video}: System is on at start", s.one(role="gallery.theme.system").get("toggle") == "on")
+        s.system("scheme=light")
+        check(f"{video}: a live system switch to light reaches the pixels", sheet() == LIGHT, sheet())
+        s.invoke(12)  # Dark, explicitly
+        s.system("scheme=light")
+        check(f"{video}: an explicit Dark holds against the light system", sheet() == DARK, sheet())
+        check(f"{video}: Dark is the chosen theme", s.one(role="gallery.theme.dark").get("toggle") == "on" and
+              s.one(role="gallery.theme.system").get("toggle") == "off")
+        s.invoke(18)  # System
+        check(f"{video}: System follows the light system again", sheet() == LIGHT, sheet())
+        s.system("contrast=high")
+        check(f"{video}: high contrast keeps the theme", sheet() == LIGHT, sheet())
+        s.system("reset")
+        check(f"{video}: reset returns to the dark default", sheet() == DARK, sheet())
 
         # Themes reach the pixels: the sheet colour in a corner.
         for theme_id, sheet in ((12, (0x16, 0x19, 0x1F)), (11, (0xF4, 0xF5, 0xF7))):

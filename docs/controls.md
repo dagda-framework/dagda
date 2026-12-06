@@ -195,6 +195,22 @@ Both sets meet WCAG 2.2 AA, and `test_tokens_meet_contrast_floors` enforces
 it: 4.5:1 for text on every surface it is drawn on, and 3:1 for the focus
 ring, control outlines and accent fills.
 
+### Following the system appearance
+
+`controls.follow_system(ui, scale)` sets the theme from the system appearance
+(#170): its light or dark scheme (`scheme_for`), and its high contrast
+preference. Call it from the canvas builder while the app has no theme of its
+own; the host rebuilds when the appearance changes. When the app (or its user)
+picks a scheme, call `set_theme(ui, scheme, scale, high_contrast)` instead, and
+the system no longer moves the scheme. The gallery follows the system until
+Light or Dark is chosen (or `--theme` is passed); its System button follows
+again. Contrast always follows the system: high contrast draws every outline
+in `border_strong` and secondary text in `text`, and still meets the floors
+above. Headless runs pin the system to dark, so captures stay deterministic.
+`attach` makes the `Ui`'s palette `App.palette`, an explicit app palette, so
+the host paints the window in the controls' colours, never over them in the
+system's own; `follow_system` is what keeps the two in step.
+
 `palette_of(tokens)` fills `dagda.Palette`, which `attach` hands to
 `App.palette`. That makes the sheet, letterbox, unstyled labels and buttons,
 the focus ring and editable fields follow the theme as well. Any app can use

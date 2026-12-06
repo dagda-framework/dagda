@@ -12,7 +12,7 @@ twice and checks:
   - the tree names the entry (title) and has unique element IDs;
   - the entry's own controls (IDs 10000 + 100 * entry + n) are present;
   - nothing is left out at narrow widths or large scales: the gallery's
-    browsing, theme and scale controls (IDs 11-17) and the toolbar demo's
+    browsing, theme and scale controls (IDs 11-18) and the toolbar demo's
     commands are in every tree, and every element that can be activated lies
     wholly inside the window;
   - the picture is not blank and its sheet colour is the theme's (the
@@ -51,7 +51,7 @@ THEMES = {"light": (0xF4, 0xF5, 0xF7), "dark": (0x16, 0x19, 0x1F)}
 SCRIMMED = {"light": (144, 148, 158), "dark": (9, 11, 13)}
 SCALES = ["1", "1.5", "2"]
 PIXEL_WIDTH = 480
-CHROME_IDS = [11, 12, 13, 14, 15, 16, 17]
+CHROME_IDS = [11, 12, 13, 14, 15, 16, 17, 18]
 # Stable IDs an entry must always expose, wherever it wraps.
 ENTRY_IDS = {"toolbar/commands": [10402, 10403, 10404, 10405, 10406]}
 WIDTHS = [480, 960]

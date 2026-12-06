@@ -152,9 +152,21 @@ ui_destroy :: proc(ui: ^Ui) {
 // set_theme switches the tokens and the palette the host reads through
 // App.palette. Call it on the host thread (a handler or the builder) and
 // rebuild; nothing else changes, so focus and text sessions survive.
-set_theme :: proc(ui: ^Ui, scheme: Scheme, scale: f32 = 1) {
-	ui.tokens = tokens(scheme, scale)
+set_theme :: proc(ui: ^Ui, scheme: Scheme, scale: f32 = 1, high_contrast := false) {
+	ui.tokens = tokens(scheme, scale, high_contrast)
 	ui.palette = palette_of(ui.tokens)
+}
+
+// follow_system sets the theme from the system appearance (#170): its light
+// or dark scheme and its contrast preference, at the given scale. Call it
+// from the canvas builder (or on_appearance) while the app has no explicit
+// theme of its own; an app that picks a scheme calls set_theme instead, and
+// the system no longer moves it. The Ui's palette is App.palette, which the
+// host paints over the system's own colours, so the window always matches
+// the controls.
+follow_system :: proc(ui: ^Ui, scale: f32 = 1) {
+	a := sdlhost.system_appearance()
+	set_theme(ui, scheme_for(a), scale, a.contrast == .High)
 }
 
 // attach points the App's tables at the Ui. Call it once before

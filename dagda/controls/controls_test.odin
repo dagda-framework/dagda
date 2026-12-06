@@ -25,8 +25,8 @@ contrast :: proc(a, b: Color) -> f64 {
 // that marks a checked box or the slider's value (1.4.11, non-text).
 @(test)
 test_tokens_meet_contrast_floors :: proc(t: ^testing.T) {
-	for scheme in Scheme {
-		k := tokens(scheme)
+	for hc in ([?]bool{false, true}) do for scheme in Scheme {
+		k := tokens(scheme, 1, hc)
 		Pair :: struct { name: string, a, b: Color, floor: f64 }
 		pairs := [?]Pair{
 			{"text/surface", k.text, k.surface, 4.5},
@@ -53,7 +53,7 @@ test_tokens_meet_contrast_floors :: proc(t: ^testing.T) {
 		}
 		for p in pairs {
 			c := contrast(p.a, p.b)
-			testing.expectf(t, c >= p.floor, "%v %s contrast %.2f < %.1f", scheme, p.name, c, p.floor)
+			testing.expectf(t, c >= p.floor, "%v (high contrast %v) %s contrast %.2f < %.1f", scheme, hc, p.name, c, p.floor)
 		}
 	}
 }
@@ -579,4 +579,23 @@ test_focus_changed_selects :: proc(t: ^testing.T) {
 	testing.expect(t, !ok, "already open")
 	ev, ok = key(&ui, .Left, {}, focused(21))
 	testing.expect(t, ok && ev.kind == .Row_Expanded && ev.item == 21 && !ev.checked)
+}
+
+// The system appearance (#170) picks the scheme; high contrast draws every
+// outline at 3:1 or better and secondary text as body text.
+@(test)
+test_tokens_follow_system_appearance :: proc(t: ^testing.T) {
+	a := dagda.appearance_default()
+	testing.expect_value(t, scheme_for(a), Scheme.Dark)
+	a.color_scheme = .Light
+	testing.expect_value(t, scheme_for(a), Scheme.Light)
+	a.color_scheme = .Unspecified
+	testing.expect_value(t, scheme_for(a), Scheme.Dark)
+	for scheme in Scheme {
+		k := tokens(scheme, 1, true)
+		testing.expect(t, k.high_contrast && k.border == k.border_strong && k.text_muted == k.text)
+		testing.expect(t, contrast(k.border, k.surface) >= 3)
+		n := tokens(scheme)
+		testing.expect(t, !n.high_contrast && n.border != n.border_strong)
+	}
 }

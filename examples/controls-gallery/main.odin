@@ -54,6 +54,7 @@ OUTLINE_SLOTS :: [?]int{0, -1, -1, 1, 2, 3, -1}
 TOOLBAR :: dagda.Object_Id(10)
 THEME_LIGHT :: dagda.Object_Id(11)
 THEME_DARK :: dagda.Object_Id(12)
+THEME_SYSTEM :: dagda.Object_Id(18)
 PREV :: dagda.Object_Id(13)
 NEXT :: dagda.Object_Id(14)
 SCALE_100 :: dagda.Object_Id(15)
@@ -105,6 +106,9 @@ Model :: struct {
 	ui:     controls.Ui,
 	entry:  int,
 	scheme: controls.Scheme,
+	// The theme follows the system appearance (#170) until one is chosen
+	// with --theme or the Light/Dark buttons; System follows it again.
+	follow_system: bool,
 	scale:  f32,
 
 	bold, italic, grid: bool,
@@ -131,6 +135,7 @@ set_status :: proc(m: ^Model, format: string, args: ..any) {
 
 model_init :: proc(m: ^Model) {
 	m.scale = 1
+	m.follow_system = true
 	m.flat_selected = cid(entry_index("list/flat"), 2)
 	m.outline_selected = cid(entry_index("list/outline"), 1)
 	m.expanded = {true, false, true, false}
@@ -168,7 +173,7 @@ canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 	}
 	controls.ui_begin(ui, size)
 	// The gallery's own chrome stays at 100%; --scale applies to the entry.
-	controls.set_theme(ui, m.scheme, 1)
+	theme(m, 1)
 	t := ui.tokens
 	p := controls.px(t, t.pad)
 	entries := ENTRIES
@@ -177,8 +182,9 @@ canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 		{info = {PREV, "gallery.previous"}, text = "Previous"},
 		{info = {NEXT, "gallery.next"}, text = "Next"},
 		{separator = true},
-		{info = {THEME_LIGHT, "gallery.theme.light"}, text = "Light", toggle = m.scheme == .Light},
-		{info = {THEME_DARK, "gallery.theme.dark"}, text = "Dark", toggle = m.scheme == .Dark},
+		{info = {THEME_LIGHT, "gallery.theme.light"}, text = "Light", toggle = !m.follow_system && m.scheme == .Light},
+		{info = {THEME_DARK, "gallery.theme.dark"}, text = "Dark", toggle = !m.follow_system && m.scheme == .Dark},
+		{info = {THEME_SYSTEM, "gallery.theme.system"}, text = "System", toggle = m.follow_system},
 		{separator = true},
 		{info = {SCALE_100, "gallery.scale.100"}, text = "100%", toggle = m.scale == 1},
 		{info = {SCALE_150, "gallery.scale.150"}, text = "150%", toggle = m.scale == 1.5},
@@ -204,9 +210,9 @@ canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 	controls.label(ui, {NOTE, "gallery.entry.note"}, {body.x, body.y + controls.px(t, 28), body.width, controls.px(t, 22)}, e.note, .Muted)
 	status_h := controls.px(t, 22)
 	stage := dagda.Rect{body.x, body.y + controls.px(t, 60), body.width, body.height - controls.px(t, 60) - status_h - controls.px(t, 8)}
-	controls.set_theme(ui, m.scheme, m.scale)
+	theme(m, m.scale)
 	build_entry(m, m.entry, stage)
-	controls.set_theme(ui, m.scheme, 1)
+	theme(m, 1)
 	controls.label(ui, {STATUS, "gallery.status"}, {body.x, body.y + body.height - status_h, body.width, status_h}, m.status, .Small)
 	return controls.ui_end(ui)
 }
@@ -389,8 +395,18 @@ outline_visible :: proc(m: ^Model, nodes: []$T, slot: []int, i: int) -> bool {
 
 // --- input ----------------------------------------------------------------
 
+// theme sets the Ui's tokens: the system's scheme while following it, else
+// the chosen one; contrast always follows the system's preference.
+theme :: proc(m: ^Model, scale: f32) {
+	a := sdlhost.system_appearance()
+	if m.follow_system {
+		m.scheme = controls.scheme_for(a)
+	}
+	controls.set_theme(&m.ui, m.scheme, scale, a.contrast == .High)
+}
+
 apply_theme :: proc(m: ^Model) {
-	controls.set_theme(&m.ui, m.scheme, m.scale)
+	theme(m, m.scale)
 }
 
 handle :: proc(user_data: rawptr, id: dagda.Object_Id, action: dagda.Action) -> bool {
@@ -406,8 +422,14 @@ handle :: proc(user_data: rawptr, id: dagda.Object_Id, action: dagda.Action) -> 
 		return true
 	case THEME_LIGHT, THEME_DARK:
 		m.scheme = id == THEME_LIGHT ? .Light : .Dark
+		m.follow_system = false
 		apply_theme(m)
 		set_status(m, "Theme %v", m.scheme)
+		return true
+	case THEME_SYSTEM:
+		m.follow_system = true
+		apply_theme(m)
+		set_status(m, "Theme follows the system (%v)", m.scheme)
 		return true
 	case SCALE_100, SCALE_150, SCALE_200:
 		m.scale = id == SCALE_100 ? 1 : id == SCALE_150 ? 1.5 : 2
@@ -567,8 +589,8 @@ main :: proc() {
 		case a == "--theme" && i + 1 < len(args):
 			i += 1
 			switch args[i] {
-			case "light": m.scheme = .Light
-			case "dark":  m.scheme = .Dark
+			case "light": m.scheme, m.follow_system = .Light, false
+			case "dark":  m.scheme, m.follow_system = .Dark, false
 			case:
 				fmt.eprintfln("controls-gallery: --theme is light or dark")
 				os.exit(2)
