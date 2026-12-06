@@ -96,7 +96,8 @@ shasum -a 256 "$ADHOC" "$SIGNED" "$CLIENT" | tee "$EVID/artifact-sha256.txt"
 
 # The developer packages' receipts list every file they installed. Keep the
 # lists from before removal: they are the manifest checked afterwards.
-DEV_PKGS=$(pkgutil --pkgs | grep -E '^(com\.apple\.pkg\.(CLTools|Xcode|DevSDK|DeveloperToolsCLI)|org\.python\.Python\.)' || true)
+DEV_PKGS=$(pkgutil --pkgs | grep -E '^(com\.apple\.pkg\.(CLTools|Xcode|DevSDK|DeveloperToolsCLI))' || true)
+# python.org Python is not a build toolchain and stays installed (inventoried, not removed).
 mkdir -p "$EVID/receipts"
 for p in $DEV_PKGS; do
   vol=$(pkgutil --pkg-info "$p" | awk -F': ' '/^volume:/ {print $2}')
@@ -106,18 +107,6 @@ for p in $DEV_PKGS; do
   done > "$EVID/receipts/$p.files"
   echo "receipt $p: $(wc -l < "$EVID/receipts/$p.files" | tr -d ' ') files"
 done
-
-# Identify the python.org framework now, before the receipt-driven removal
-# deletes its Info.plist.
-PYFW=/Library/Frameworks/Python.framework
-PYFW_ID=""
-if [ -e "$PYFW" ]; then
-  for v in "$PYFW"/Versions/*/Resources/Info.plist "$PYFW/Resources/Info.plist"; do
-    [ -f "$v" ] || continue
-    PYFW_ID=$(plutil -extract CFBundleIdentifier raw -o - "$v" 2>/dev/null) && break
-  done
-  echo "python framework at $PYFW: CFBundleIdentifier=${PYFW_ID:-unknown}"
-fi
 
 # ---- remove ----------------------------------------------------------------
 say "removing Xcode"
@@ -160,20 +149,6 @@ for p in $DEV_PKGS; do
 done
 sudo rm -f /var/db/xcode_select_link
 sudo xcode-select --reset >/dev/null 2>&1 || true
-
-say "removing python.org Python"
-if [ -e "$PYFW" ]; then
-  if [ "$PYFW_ID" = org.python.python ]; then
-    sudo rm -rf "$PYFW" && echo "removed the rest of $PYFW"
-  else
-    echo "left $PYFW in place (CFBundleIdentifier ${PYFW_ID:-unknown} before removal); inventoried after the outcome"
-  fi
-fi
-for d in /Applications/Python\ 3*; do [ -d "$d" ] && { sudo rm -rf "$d"; echo "removed $d"; }; done
-for l in /usr/local/bin/*; do
-  [ -L "$l" ] || continue
-  case $(readlink "$l") in *Python.framework*) sudo rm -f "$l"; echo "removed link $l";; esac
-done
 
 say "removing Homebrew and the runner tool cache"
 if [ -d /opt/homebrew ]; then
@@ -239,6 +214,8 @@ NEWHOME=$(mktemp -d /tmp/dagda-home.XXXXXX)
 SH=$(mktemp -d /tmp/dagda-run.XXXXXX)
 mkdir -p "$SH/evidence"
 cp "$ADHOC" "$SH/adhoc.dmg"; cp "$SIGNED" "$SH/test-signed.dmg"; cp "$CLIENT" "$SH/dagda-client"
+# actions/download-artifact drops ZIP file modes, so restore the client's x bit.
+chmod +x "$SH/dagda-client"; [ -x "$SH/dagda-client" ] || fail "$SH/dagda-client is not executable"
 cp "$(dirname "$0")/macos_fresh_user_smoke.sh" "$SH/"
 RUNENV="/usr/bin/env -i HOME=$NEWHOME USER=$(id -un) LOGNAME=$(id -un) PATH=$SYS_PATH TMPDIR=/tmp"
 
