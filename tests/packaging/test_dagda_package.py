@@ -325,6 +325,53 @@ class StaticNoticeTests(unittest.TestCase):
                     manifest.load(write_manifest(Path(t), notices=[bad]))
                 self.assertIn(message, str(cm.exception))
 
+    def test_same_file_names_and_components_never_overwrite(self):
+        with tempfile.TemporaryDirectory() as t:
+            t = Path(t)
+            (t / "repo").mkdir()
+            repo = self.fake_repo(t / "repo")
+            entries = []
+            contents = {"lib-a": b"lib-a: MIT\n", "lib-b": b"lib-b: BSD-2-Clause\n",
+                        "lib-c": b"lib-c: Zlib\n", "lib-d": b"lib-d: ISC\n"}
+            components = {"lib-a": "Parser", "lib-b": "Parser", "lib-c": "parser", "lib-d": "PARSER"}
+            for lib, data in contents.items():
+                (t / lib / "LICENSES").mkdir(parents=True)
+                (t / lib / "LICENSES" / "LICENSE").write_bytes(data)
+                entries.append({"component": components[lib], "file": str(t / lib / "LICENSES" / "LICENSE")})
+            m = manifest.load(write_manifest(t, notices=entries))
+            out = t / "out"
+            lines = []
+            notices.add_static_notices(lines, m, out / "licenses", "licenses/", "counter.exe", repo)
+
+            refs = [l.split("license: ", 1)[1] for l in lines if l.strip().startswith("license: ")]
+            self.assertEqual(len(refs), 3 + len(contents))     # Dagda, Odin, Unicode-3.0, then the four
+            self.assertEqual(len({r.lower() for r in refs}), len(refs), refs)
+            self.assertEqual(sorted(p.name for p in (out / "licenses").iterdir()), sorted(r.split("/")[-1] for r in refs))
+            want = [(repo / "LICENSE").read_bytes(), (repo / ".tools/odin-dev-test/LICENSE").read_bytes(),
+                    (repo / "LICENSES/Unicode-3.0.txt").read_bytes()] + list(contents.values())
+            for ref, data in zip(refs, want):
+                self.assertEqual((out / ref).read_bytes(), data, ref)
+            # The same inputs give the same names.
+            again = []
+            notices.add_static_notices(again, m, t / "out2" / "licenses", "licenses/", "counter.exe", repo)
+            self.assertEqual(again, lines)
+
+    def test_collision_with_an_existing_license_file_is_refused_before_copying(self):
+        with tempfile.TemporaryDirectory() as t:
+            t = Path(t)
+            (t / "repo").mkdir()
+            repo = self.fake_repo(t / "repo")
+            m = manifest.load(write_manifest(t))
+            lic = t / "out" / "licenses"
+            lic.mkdir(parents=True)
+            first = notices.static_notice_names(notices.static_notices([], repo))[1]
+            (lic / first.upper()).write_bytes(b"bundled library notice")
+            with self.assertRaises(PackagingError) as cm:
+                notices.add_static_notices([], m, lic, "licenses/", "counter.exe", repo)
+            self.assertIn("collides", str(cm.exception))
+            self.assertEqual(sorted(p.name for p in lic.iterdir()), [first.upper()])   # nothing copied
+            self.assertEqual((lic / first.upper()).read_bytes(), b"bundled library notice")
+
 
 class RepositoryNoticeTests(unittest.TestCase):
     # Odin vendor packages that are only bindings to a shared library the

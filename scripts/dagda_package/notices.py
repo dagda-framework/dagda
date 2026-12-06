@@ -59,13 +59,32 @@ def static_notices(app_notices: list[Notice], repo: Path = REPO) -> list[Notice]
     return found
 
 
+def static_notice_names(found: list[Notice]) -> list[str]:
+    """Deterministic, unique file names: an ordinal keeps two notices apart even when
+    their components and file names match, or differ only in case (Windows, macOS)."""
+    return [f"static-{i:02d}--{_slug(n.component)}--{n.file.name}" for i, n in enumerate(found, 1)]
+
+
 def add_static_notices(lines: list[str], m, licenses_dir: Path, rel_prefix: str, exe_name: str,
                        repo: Path = REPO) -> None:
-    """Copy the static notices into licenses_dir and describe them in THIRD-PARTY lines."""
+    """Copy the static notices into licenses_dir and describe them in THIRD-PARTY lines.
+
+    Every destination is checked before anything is copied: a name that matches,
+    ignoring case, another notice or a license file already in licenses_dir is an
+    error, never an overwrite.
+    """
     from .util import copy_file
+    found = static_notices(m.notices, repo)
+    names = static_notice_names(found)
+    taken = {p.name.lower(): p.name for p in licenses_dir.iterdir()} if licenses_dir.is_dir() else {}
+    for n, name in zip(found, names):
+        key = name.lower()
+        if key in taken:
+            raise PackagingError(f"notice file name {name!r} for {n.component} collides with {taken[key]!r} "
+                                 f"in {licenses_dir}; nothing was overwritten")
+        taken[key] = name
     lines += ["", f"Compiled into {exe_name}:", ""]
-    for n in static_notices(m.notices, repo):
-        name = f"static--{n.file.name}" if n.file.parent.name == "LICENSES" else f"static--{_slug(n.component)}--{n.file.name}"
+    for n, name in zip(found, names):
         copy_file(n.file, licenses_dir / name, 0o644)
         lines.append(n.component)
         lines.append(f"    license: {rel_prefix}{name}")
