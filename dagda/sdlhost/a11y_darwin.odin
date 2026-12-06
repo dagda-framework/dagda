@@ -65,6 +65,8 @@ foreign appkit {
 	NSAccessibilityPostNotification :: proc(element: Obj, notification: Obj) ---
 	NSAccessibilityPostNotificationWithUserInfo :: proc(element: Obj, notification: Obj, user_info: Obj) ---
 	NSAccessibilityRoleDescription :: proc(role: Obj, subrole: Obj) -> Obj ---
+	NSAccessibilityException: Obj // NSString constants
+	NSAccessibilityErrorCodeExceptionInfo: Obj
 }
 
 @(default_calling_convention = "c")
@@ -911,18 +913,49 @@ el_attribute_settable :: proc "c" (self: Obj, _: objc.SEL, attribute: Obj) -> bo
 	return cs != nil && attribute_settable(n, string(cs))
 }
 
-// The legacy setter entry point: refuse anything the contract does not allow
-// instead of letting NSObject's bridge reach a stored property.
+// The legacy setter is the entry point AppKit's accessibility server uses for
+// AXUIElementSetAttributeValue. Its return type is void, so returning quietly
+// reports kAXErrorSuccess to the client. A write the contract refuses raises
+// NSAccessibilityException with NSAccessibilityErrorCodeExceptionInfo, which
+// the server catches and returns as that AX error, as AppKit's own controls
+// do. Odin emits unwind tables on darwin, so the exception unwinds through
+// this frame, which holds nothing to clean up.
 @(private = "file")
 Set_Value_For_Attribute_Proc :: #type proc "c" (self: Obj, cmd: objc.SEL, value: Obj, attribute: Obj)
 @(private = "file")
 g_super_set_value_for_attribute: rawptr
+
+@(private = "file")
+AX_ERROR_ILLEGAL_ARGUMENT :: -25201
+@(private = "file")
+AX_ERROR_INVALID_UI_ELEMENT :: -25202
+@(private = "file")
+AX_ERROR_ATTRIBUTE_UNSUPPORTED :: -25205
+
+@(private = "file")
+raise_ax_error :: proc "contextless" (code: int, reason: string) {
+	keys := [1]Obj{NSAccessibilityErrorCodeExceptionInfo}
+	vals := [1]Obj{ns_number(code)}
+	exc := send(Obj, lookup_class("NSException"), "exceptionWithName:reason:userInfo:", NSAccessibilityException, ns_string(reason), ns_dictionary(vals[:], keys[:]))
+	send(nil, exc, "raise")
+}
+
 @(private = "file")
 el_set_value_for_attribute :: proc "c" (self: Obj, cmd: objc.SEL, value: Obj, attribute: Obj) {
 	_, n := live_node(self)
-	if n == nil || !is_kind_of(attribute, "NSString") {return}
-	cs := send(cstring, attribute, "UTF8String")
-	if cs == nil || !attribute_settable(n, string(cs)) {return}
+	if n == nil {
+		raise_ax_error(AX_ERROR_INVALID_UI_ELEMENT, "dagda: element is gone")
+		return
+	}
+	cs: cstring
+	if is_kind_of(attribute, "NSString") {cs = send(cstring, attribute, "UTF8String")}
+	if cs == nil || !attribute_settable(n, string(cs)) {
+		// A value the node reports but does not accept is an illegal
+		// argument; an attribute it does not have is unsupported.
+		readable := cs != nil && (string(cs) == "AXValue" || string(cs) == "AXFocused" || (is_text(n) && (string(cs) == "AXSelectedTextRange" || string(cs) == "AXSelectedText")))
+		raise_ax_error(readable ? AX_ERROR_ILLEGAL_ARGUMENT : AX_ERROR_ATTRIBUTE_UNSUPPORTED, "dagda: attribute is not settable on this node")
+		return
+	}
 	(Set_Value_For_Attribute_Proc)(g_super_set_value_for_attribute)(self, cmd, value, attribute)
 }
 

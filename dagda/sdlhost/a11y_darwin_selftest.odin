@@ -13,6 +13,19 @@ package sdlhost
 // case where the process running the tests may not read other processes
 // (no TCC grant); the external AXUIElement client stays the primary check.
 //
+// The walk mirrors what AppKit's accessibility server publishes to a client:
+// children are flattened with NSAccessibilityUnignoredChildren, so SDL's
+// ignored content view is skipped exactly as the external AXUIElement tree
+// shows it (elements directly under AXWindow).
+//
+// Refused writes. The legacy accessibilitySetValue:forAttribute: raises
+// NSAccessibilityException for a refused write (the AX server turns it into
+// the client's AX error; the external phase checks that code). Odin cannot
+// catch it, so in-process the probe checks the refusal the server consults
+// (accessibilityIsAttributeSettable:, isAccessibilitySelectorAllowed:,
+// respondsToSelector:) and calls the protocol setters directly, which must
+// leave the node unchanged.
+//
 // One stage runs per host loop turn, from a11y_poll, so writes queued by a
 // stage are applied by the host before the next stage reads them. Results go
 // to stderr as "a11y-appkit: ok|FAIL <check> <detail>" and end with
@@ -31,6 +44,12 @@ when DAGDA_A11Y_APPKIT_SELFTEST {
 
 @(private = "file")
 SObj :: ^NS.Object
+
+foreign import selftest_appkit "system:AppKit.framework"
+@(private = "file", default_calling_convention = "c")
+foreign selftest_appkit {
+	NSAccessibilityUnignoredChildren :: proc(children: SObj) -> SObj ---
+}
 
 @(private = "file")
 ssend :: intrinsics.objc_send
@@ -113,8 +132,9 @@ press :: proc(o: SObj) {
 }
 
 @(private = "file")
-children :: proc(o: SObj) -> []SObj {
-	arr := attr(o, "AXChildren")
+unignored :: proc(arr: SObj) -> []SObj {
+	if !is_class(arr, "NSArray") {return nil}
+	arr := NSAccessibilityUnignoredChildren(arr)
 	if !is_class(arr, "NSArray") {return nil}
 	n := int(ssend(NS.UInteger, arr, "count"))
 	out := make([]SObj, n, context.temp_allocator)
@@ -125,10 +145,29 @@ children :: proc(o: SObj) -> []SObj {
 }
 
 @(private = "file")
+children :: proc(o: SObj) -> []SObj {return unignored(attr(o, "AXChildren"))}
+
+// app_window is the fixture's window among NSApp's AXWindows.
+@(private = "file")
 app_window :: proc() -> SObj {
-	wins := attr(nsapp(), "AXWindows")
-	if !is_class(wins, "NSArray") || ssend(NS.UInteger, wins, "count") == 0 {return nil}
-	return ssend(SObj, wins, "objectAtIndex:", NS.UInteger(0))
+	wins := unignored(attr(nsapp(), "AXWindows"))
+	for w in wins {
+		if attr_text(w, "AXTitle") == "Dagda Accessibility" {return w}
+	}
+	return len(wins) > 0 ? wins[0] : nil
+}
+
+@(private = "file")
+dump :: proc(o: SObj, depth := 0) {
+	if o == nil || depth > 6 {return}
+	fmt.eprintf("a11y-appkit: tree %*s%s id=%s title=%s desc=%s\n", depth * 2, "", attr_text(o, "AXRole"), attr_text(o, "AXIdentifier"), attr_text(o, "AXTitle"), attr_text(o, "AXDescription"))
+	for c in children(o) {dump(c, depth + 1)}
+}
+
+@(private = "file")
+allowed :: proc(o: SObj, selector: cstring) -> bool {
+	sel := objc.sel_registerName(selector)
+	return o != nil && (ssend(bool, o, "respondsToSelector:", sel) || ssend(bool, o, "isAccessibilitySelectorAllowed:", sel))
 }
 
 // find walks AppKit's tree from the window, by attribute value.
@@ -176,7 +215,14 @@ appkit_selftest_step :: proc(h: ^Host) {
 	case 0:
 		heading, body, title := by_id("canvas.heading"), by_id("canvas.body"), by_id("canvas.title")
 		submit, bold := by_id("canvas.submit"), by_id("toolbar.bold")
-		if !check(heading != nil && body != nil && title != nil && submit != nil && bold != nil, "tree", "all five canvas elements under AXWindows[0]") {return}
+		if heading == nil || body == nil || title == nil || submit == nil || bold == nil {
+			if st.turns < 4 * 20 {return} // the window may not be published yet
+			fmt.eprintf("a11y-appkit: tree windows=%d\n", len(unignored(attr(nsapp(), "AXWindows"))))
+			dump(app_window())
+			check(false, "tree", "all five canvas elements under the fixture's AXWindow")
+			return
+		}
+		check(true, "tree", "all five canvas elements under the fixture's AXWindow, after", st.turns, "turns")
 		check(attr_text(heading, "AXRole") == "AXHeading" && int_of(attr(heading, "AXValue")) == 1 && attr_text(heading, "AXDescription") == "Accessibility Demo", "heading", attr_text(heading, "AXRole"), attr_text(heading, "AXDescription"))
 		check(attr_text(body, "AXRole") == "AXTextArea" && attr_text(body, "AXValue") == "Hello café" && attr_text(body, "AXDescription") == "Document body", "body", attr_text(body, "AXRole"), attr_text(body, "AXValue"))
 		check(attr_text(title, "AXRole") == "AXTextField" && attr_text(title, "AXValue") == "Draft", "title-field", attr_text(title, "AXRole"))
@@ -185,11 +231,14 @@ appkit_selftest_step :: proc(h: ^Host) {
 		check(find(app_window(), "AXTitle", "File") != nil && find(app_window(), "AXTitle", "View") != nil, "menu-bar-items", "File and View")
 		// The contract: read-only nodes refuse every write.
 		check(!settable(heading, "AXValue") && !settable(heading, "AXFocused") && !settable(heading, "AXSelectedTextRange") && !settable(heading, "AXSelectedText") && !has_action(heading, "AXPress"), "heading-read-only")
+		check(!allowed(heading, "setAccessibilityValue:") && !allowed(heading, "setAccessibilityFocused:") && !allowed(heading, "setAccessibilitySelectedTextRange:") && !allowed(heading, "setAccessibilitySelectedText:") && !allowed(heading, "accessibilityPerformPress"), "heading-selectors-refused")
 		check(settable(body, "AXValue") && settable(body, "AXSelectedTextRange") && settable(body, "AXFocused"), "body-writable")
 		check(settable(submit, "AXFocused") && !settable(submit, "AXValue") && !settable(submit, "AXSelectedText"), "button-contract")
-		set_attr(heading, "AXValue", nsstr("hijack"))
-		set_attr(heading, "AXFocused", yes)
-		set_attr(heading, "AXSelectedTextRange", ssend(SObj, cls("NSValue"), "valueWithRange:", NS.Range{0, 1}))
+		// Direct protocol setter calls bypass the selector checks; the
+		// setters recheck the contract and must change nothing.
+		ssend(nil, heading, "setAccessibilityValue:", nsstr("hijack"))
+		ssend(nil, heading, "setAccessibilityFocused:", bool(true))
+		ssend(nil, heading, "setAccessibilitySelectedTextRange:", NS.Range{0, 1})
 	case 1:
 		heading := by_id("canvas.heading")
 		focused := attr(nsapp(), "AXFocusedUIElement")

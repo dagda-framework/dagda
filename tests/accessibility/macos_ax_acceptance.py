@@ -222,11 +222,18 @@ def phase_native(evidence, client_path, app, step):
         notes.wait_for(lambda l: '"observing"' in l, 10, "observer start")
 
         # Writes to the read-only heading are refused and change nothing.
+        # Each write must fail with an AX error. The adapter raises
+        # kAXErrorIllegalArgument (-25201) for an attribute the heading has
+        # but does not accept and kAXErrorAttributeUnsupported (-25205) for
+        # one it does not have; the codes AppKit returns are recorded.
         refusals = {}
         for args in (("set-value", HEADING, "hijack"), ("focus", HEADING), ("set-range", HEADING, 0, 1)):
             code, doc = c.run(*args, expect_ok=False)
-            expect(code != 0 and not doc.get("ok"), f"{args[0]} on the heading was accepted: {doc}")
-            refusals[args[0]] = doc.get("ax_error")
+            refusals[args[0]] = {"exit": code, "ok": doc.get("ok", False), "ax_error": doc.get("ax_error")}
+        expect(proc.poll() is None, f"the fixture exited after a refused write: {err.lines[-20:]}")
+        accepted = {k: v for k, v in refusals.items() if v["ok"] or v["exit"] == 0}
+        expect(not accepted, f"heading writes reported success by AXUIElementSetAttributeValue: {refusals}")
+        expect(all(isinstance(v["ax_error"], int) and v["ax_error"] < 0 for v in refusals.values()), f"AX error codes: {refusals}")
         time.sleep(0.3)
         h2 = c.element(HEADING)
         expect(h2.get("AXValue") == 1 and h2.get("AXDescription") == "Accessibility Demo" and h2.get("AXFocused") is False, f"heading changed: {h2}")
