@@ -383,6 +383,11 @@ def main():
             raise RuntimeError("no READY")
         kv = dict(t.split("=", 1) for t in ready.split()[1:])
         cx, cy = (int(v) for v in kv["click"].split(","))
+        if system == "Darwin":
+            # Select the input source before the fixture is activated and
+            # focused: an app that is already active with an open text input
+            # context kept the previous source in CI (keys arrived as Latin).
+            report["input"] = os_.select_japanese()
         report["prepare"] = os_.prepare(fx)
         for attempt in range(4):
             os_.click(cx, cy, attempt)
@@ -391,7 +396,12 @@ def main():
         else:
             raise Unavailable("could not focus the field with a native click")
         report["focused"] = fx.edits()[-1]
-        report["input"] = os_.select_japanese()
+        if system == "Darwin":
+            report["input_after_focus"] = os_.run("current")
+            if "Japanese" not in report["input_after_focus"]:
+                report["reselect"] = os_.select_japanese()
+        else:
+            report["input"] = os_.select_japanese()
         ok1 = run_case(fx, os_, "compose", KEYS, "return", report)
         ok2 = run_case(fx, os_, "convert", KEYS + ["space"], "return", report)
         code = 0 if ok1 and ok2 else 1
