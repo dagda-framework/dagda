@@ -340,24 +340,33 @@ font_init_with_paths :: proc(font: ^Font, primary_path: string, fallback_paths: 
 	return true
 }
 
-font_try_load_styled_face :: proc(font: ^Font, style: Font_Style_Face, path: string) -> bool {
-	if len(path) == 0 || font.styled_faces[style].face != nil {
-		return false
-	}
-	cpath, err := strings.clone_to_cstring(path)
-	if err != nil {
-		return false
-	}
-	defer delete(cpath)
+// Open the native face and acquire its lifetime-owned path before publishing
+// either. A host allocator can decline a request with an empty result.
+@(private = "package")
+font_open_face :: proc(lib: FT_Library, path: string, owner: mem.Allocator) -> (Fallback_Face, bool) {
+	if len(path) == 0 { return {}, false }
+	buf, buf_err := make([]u8, len(path) + 1)
+	defer delete(buf)
+	if buf_err != nil || len(buf) != len(path) + 1 { return {}, false }
+	copy(buf, path)
+	buf[len(path)] = 0
 	face: FT_Face
-	if FT_New_Face(font.lib, cpath, 0, &face) != 0 {
-		return false
+	if FT_New_Face(lib, cstring(raw_data(buf)), 0, &face) != 0 { return {}, false }
+	owned, err := strings.clone(path, owner)
+	if err != nil || len(owned) != len(path) {
+		delete(owned, owner)
+		FT_Done_Face(face)
+		return {}, false
 	}
+	return {face = face, path = owned}, true
+}
+
+font_try_load_styled_face :: proc(font: ^Font, style: Font_Style_Face, path: string) -> bool {
+	if font.styled_faces[style].face != nil { return false }
+	candidate, ok := font_open_face(font.lib, path, font.allocator)
+	if !ok { return false }
 	font_clear_metrics(font)
-	font.styled_faces[style] = Fallback_Face{
-		face = face,
-		path = strings.clone(path, font.allocator),
-	}
+	font.styled_faces[style] = candidate
 	return true
 }
 
@@ -394,26 +403,17 @@ font_load_styled_siblings :: proc(font: ^Font, base_path: string) {
 }
 
 font_load_face :: proc(font: ^Font, path: string) -> bool {
-	if len(path) == 0 {
-		return false
-	}
-	cpath := strings.clone_to_cstring(path)
-	defer delete(cpath)
-	candidate: FT_Face
-	if FT_New_Face(font.lib, cpath, 0, &candidate) != 0 { return false }
-	if font.allocator.procedure == nil { font.allocator = context.allocator }
+	owner := font.allocator
+	if owner.procedure == nil { owner = context.allocator }
 	// path may be borrowed from the current font. Acquire it before replacing
-	// the old primary and its siblings, keeping failed loads transactional.
-	owned, err := strings.clone(path, font.allocator)
-	if err != nil || len(owned) != len(path) {
-		delete(owned, font.allocator)
-		FT_Done_Face(candidate)
-		return false
-	}
+	// the old primary and its siblings or publishing the candidate allocator.
+	candidate, ok := font_open_face(font.lib, path, owner)
+	if !ok { return false }
 	font_clear_metrics(font)
 	font_clear_primary(font)
-	font.face, font.font_path, font.loaded = candidate, owned, true
-	font_load_styled_siblings(font, owned)
+	font.allocator = owner
+	font.face, font.font_path, font.loaded = candidate.face, candidate.path, true
+	font_load_styled_siblings(font, candidate.path)
 	return true
 }
 
@@ -429,35 +429,13 @@ font_add_fallback_face :: proc(font: ^Font, path: string) -> bool {
 			return false
 		}
 	}
-	cpath_buf, cpath_err := make([]u8, len(path) + 1)
-	if cpath_err != nil || len(cpath_buf) != len(path) + 1 {
-		delete(cpath_buf)
-		return false
-	}
-	defer delete(cpath_buf)
-	copy(cpath_buf, path)
-	cpath_buf[len(path)] = 0
-	cpath := cstring(raw_data(cpath_buf))
-	face: FT_Face
-	if FT_New_Face(font.lib, cpath, 0, &face) != 0 {
-		return false
-	}
-	path_buf, path_err := make([]u8, len(path), font.allocator)
-	if path_err != nil || len(path_buf) != len(path) {
-		delete(path_buf, font.allocator)
-		FT_Done_Face(face)
-		return false
-	}
-	copy(path_buf, path)
-	cloned_path := string(path_buf)
+	candidate, ok := font_open_face(font.lib, path, font.allocator)
+	if !ok { return false }
 	if font.fallbacks.allocator.procedure == nil { font.fallbacks.allocator = font.allocator }
 	prev_len := len(font.fallbacks)
-	if _, append_err := append(&font.fallbacks, Fallback_Face{
-		face = face,
-		path = cloned_path,
-	}); append_err != nil || len(font.fallbacks) != prev_len + 1 {
-		delete(cloned_path, font.allocator)
-		FT_Done_Face(face)
+	if _, err := append(&font.fallbacks, candidate); err != nil || len(font.fallbacks) != prev_len + 1 {
+		delete(candidate.path, font.allocator)
+		FT_Done_Face(candidate.face)
 		return false
 	}
 	font_clear_metrics(font)

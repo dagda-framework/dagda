@@ -203,28 +203,67 @@ test_paragraph_cache_limits_allocation_and_face_changes :: proc(t: ^testing.T) {
 	}
 }
 
+@(private = "file")
+Paragraph_Test_Fault :: struct {
+	backing: runtime.Allocator,
+	refuse_size: int,
+	failures: int,
+}
+
+@(private = "file")
+paragraph_refuse_size :: proc(data: rawptr, mode: runtime.Allocator_Mode, size, alignment: int, old: rawptr, old_size: int, loc := #caller_location) -> ([]byte, runtime.Allocator_Error) {
+	fault := (^Paragraph_Test_Fault)(data)
+	if size == fault.refuse_size && (mode == .Alloc || mode == .Alloc_Non_Zeroed) {
+		fault.failures += 1
+		return nil, nil
+	}
+	return fault.backing.procedure(fault.backing.data, mode, size, alignment, old, old_size, loc)
+}
+
 @(test)
 test_paragraph_cache_retries_after_partial_allocation :: proc(t: ^testing.T) {
-	Fault :: struct {
-		backing: runtime.Allocator,
-		refuse_size: int,
-	}
-	refuse_once :: proc(data: rawptr, mode: runtime.Allocator_Mode, size, alignment: int, old: rawptr, old_size: int, loc := #caller_location) -> ([]byte, runtime.Allocator_Error) {
-		fault := (^Fault)(data)
-		if size == fault.refuse_size && (mode == .Alloc || mode == .Alloc_Non_Zeroed) {
-			fault.refuse_size = -1
-			return nil, nil
-		}
-		return fault.backing.procedure(fault.backing.data, mode, size, alignment, old, old_size, loc)
-	}
 	for size in ([?]int{3, 3 * size_of(Paragraph_Cluster)}) {
-		fault := Fault{context.allocator, size}
+		fault := Paragraph_Test_Fault{backing = context.allocator, refuse_size = size}
 		cache: Paragraph_Cache
 		defer paragraph_cache_clear(&cache)
-		field := paragraph_cache_field(&cache, 1, {refuse_once, &fault})
+		field := paragraph_cache_field(&cache, 1, {paragraph_refuse_size, &fault})
 		testing.expect(t, paragraph_cache_clusters(field, 0, "abc") == nil)
-		testing.expect_value(t, fault.refuse_size, -1)
+		testing.expect_value(t, fault.failures, 1)
+		fault.refuse_size = -1
 		testing.expect_value(t, field.lines[0].text, "")
 		testing.expect_value(t, len(paragraph_cache_clusters(field, 0, "abc")), 3)
+	}
+}
+
+@(test)
+test_font_path_allocation_failures_allow_retry :: proc(t: ^testing.T) {
+	sync.mutex_guard(&sdl_test_mu)
+	path, _, found := find_primary_and_hangul_pair()
+	if !testing.expect(t, found) { return }
+	for size in ([?]int{len(path) + 1, len(path)}) {
+		fault := Paragraph_Test_Fault{backing = context.allocator, refuse_size = size}
+		visiting := runtime.Allocator{paragraph_refuse_size, &fault}
+		primary: Font
+		{
+			context.allocator = visiting
+			testing.expect(t, !font_init_with_paths(&primary, path))
+		}
+		testing.expect(t, primary.allocator.procedure == nil)
+		testing.expect_value(t, fault.failures, 1)
+		if !testing.expect(t, font_init_with_paths(&primary, path)) { return }
+		font_destroy(&primary)
+
+		styled := Font{allocator = visiting}
+		if !testing.expect(t, FT_Init_FreeType(&styled.lib) == 0) { return }
+		defer font_destroy(&styled)
+		{
+			context.allocator = visiting
+			testing.expect(t, !font_try_load_styled_face(&styled, .Italic, path))
+		}
+		testing.expect_value(t, fault.failures, 2)
+		testing.expect(t, styled.styled_faces[.Italic].face == nil)
+		fault.refuse_size = -1
+		testing.expect(t, font_try_load_styled_face(&styled, .Italic, path))
+		testing.expect_value(t, styled.styled_faces[.Italic].path, path)
 	}
 }
