@@ -352,10 +352,10 @@ styled_text_layout_build :: proc(
 	if default_px > 0 && default_valign == .Top {
 		text_scale := frame_text_scale(frame, zoomed)
 		pad_y := max(12 * text_scale, zoomed ? 3 : 8)
-		vis := text_edit_visible_rect(frame, bounds, zoomed)
-		pad_top := min(pad_y, max((vis.height - math.ceil(base_px * 1.35)) * 0.5, 0))
-		first_y = vis.y + pad_top
-		view_h = max(vis.height - 2 * pad_top, 0)
+		box := (zoomed && frame.has_zoom) ? bounds : text_edit_visible_rect(frame, bounds, zoomed)
+		pad_top := min(pad_y, max((box.height - math.ceil(base_px * 1.35)) * 0.5, 0))
+		first_y = box.y + pad_top
+		view_h = max(box.height - 2 * pad_top, 0)
 	}
 	canvas_scale := frame_canvas_scale(frame, zoomed)
 	layout = {

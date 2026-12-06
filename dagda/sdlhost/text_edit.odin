@@ -354,26 +354,28 @@ text_edit_visible_rect :: proc(frame: dagda.Frame, rect: dagda.Rect, zoomed := f
 
 // text_edit_layout returns the exact rendered text origin and pixel height
 // shared by painting, click/drag hit-testing, scrolling, and IME candidate
-// placement, sized to the actually visible field interior.
+// placement. When zoomed && frame.has_zoom, layout derives origin and width
+// from the transformed full element rect so panning moves glyphs with the box
+// while rendering and IME candidate rects clip to the visible region.
 text_edit_layout :: proc(frame: dagda.Frame, rect: dagda.Rect, zoomed := false) -> (text_x: f32, text_y: f32, px: f32) {
 	text_scale := frame_text_scale(frame, zoomed)
 	px = max(24 * text_scale, zoomed ? 6 : 12)
 	pad_x := max(16 * text_scale, zoomed ? 4 : 10)
-	vis := text_edit_visible_rect(frame, rect, zoomed)
-	pad := min(pad_x, max((vis.width - TEXT_EDIT_CARET_WIDTH) * 0.5, 0))
-	text_x = vis.x + pad
+	box := (zoomed && frame.has_zoom) ? rect : text_edit_visible_rect(frame, rect, zoomed)
+	pad := min(pad_x, max((box.width - TEXT_EDIT_CARET_WIDTH) * 0.5, 0))
+	text_x = box.x + pad
 	text_y = rect.y + (rect.height - px) * 0.5
 	return
 }
 
-// text_edit_view_width returns the horizontal visible text width inside the
-// actually visible field interior of rect.
+// text_edit_view_width returns the horizontal visible text width inside rect
+// (or the transformed full element rect when zoomed && frame.has_zoom).
 text_edit_view_width :: proc(frame: dagda.Frame, rect: dagda.Rect, zoomed := false) -> f32 {
 	text_scale := frame_text_scale(frame, zoomed)
 	pad_x := max(16 * text_scale, zoomed ? 4 : 10)
-	vis := text_edit_visible_rect(frame, rect, zoomed)
-	pad := min(pad_x, max((vis.width - TEXT_EDIT_CARET_WIDTH) * 0.5, 0))
-	return max(vis.width - 2 * pad, 0)
+	box := (zoomed && frame.has_zoom) ? rect : text_edit_visible_rect(frame, rect, zoomed)
+	pad := min(pad_x, max((box.width - TEXT_EDIT_CARET_WIDTH) * 0.5, 0))
+	return max(box.width - 2 * pad, 0)
 }
 
 // text_edit_multiline_layout returns the shared top-aligned line geometry for
@@ -392,13 +394,13 @@ text_edit_multiline_layout :: proc(frame: dagda.Frame, rect: dagda.Rect, zoomed 
 	line_h = math.ceil(px * 1.35)
 	pad_x := max(16 * text_scale, zoomed ? 4 : 10)
 	pad_y := max(12 * text_scale, zoomed ? 3 : 8)
-	vis := text_edit_visible_rect(frame, rect, zoomed)
-	pad := min(pad_x, max((vis.width - TEXT_EDIT_CARET_WIDTH) * 0.5, 0))
-	pad_top := min(pad_y, max((vis.height - line_h) * 0.5, 0))
-	text_x = vis.x + pad
-	first_line_y = vis.y + pad_top
-	view_w = max(vis.width - 2 * pad, 0)
-	view_h = max(vis.height - 2 * pad_top, 0)
+	box := (zoomed && frame.has_zoom) ? rect : text_edit_visible_rect(frame, rect, zoomed)
+	pad := min(pad_x, max((box.width - TEXT_EDIT_CARET_WIDTH) * 0.5, 0))
+	pad_top := min(pad_y, max((box.height - line_h) * 0.5, 0))
+	text_x = box.x + pad
+	first_line_y = box.y + pad_top
+	view_w = max(box.width - 2 * pad, 0)
+	view_h = max(box.height - 2 * pad_top, 0)
 	return
 }
 

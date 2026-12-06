@@ -172,26 +172,34 @@ def run_all(binary, client):
             hits_expected += 1
             assert w.status()["hits"] == hits_expected, (scale, w.status())
 
-            # Click zoomed editable field, verify IME area sits inside its zoomed window bounds, and edit text.
+            # Click near the start vs further right inside zoomed field to verify
+            # pointer caret placement and distinct IME candidate X at differing offsets.
             field = w.find("zoom.field")
             fb = field["bounds"]
             assert abs(fb["width"] - 220 * scale) < 0.5, (scale, fb)
-            fx = max(fb["x"] + 8, 10)
             fy = fb["y"] + fb["height"] / 2
-            w.send(f"click {int(fx)} {int(fy)}")
+            w.send(f"click {int(fb['x'] + 2)} {int(fy)}")
             w.settle()
-            ime = w.ime_area()
-            assert ime["w"] > 0 and ime["h"] > 0, (scale, ime)
-            assert ime["y"] >= int(fb["y"]) - 2 and ime["y"] <= int(fb["y"] + fb["height"]) + 2, (scale, ime, fb)
-            w.send(f"key {PRIMARY}+a")
             w.settle()
-            w.send("key right")
+            ime_start = w.ime_area()
+            assert ime_start["w"] > 0 and ime_start["h"] > 0, (scale, ime_start)
+            assert ime_start["y"] >= int(fb["y"]) - 2 and ime_start["y"] <= int(fb["y"] + fb["height"]) + 2, (scale, ime_start, fb)
+
+            # Click past the first few glyphs (no select-all shortcut!) and verify candidate X increases.
+            w.send(f"click {int(fb['x'] + fb['width'] * 0.45)} {int(fy)}")
             w.settle()
+            w.settle()
+            ime_mid = w.ime_area()
+            assert ime_mid["x"] + ime_mid["cursor"] > ime_start["x"] + ime_start["cursor"], (scale, ime_start, ime_mid)
+
+            # Type marker directly at the pointer-placed caret (must land inside/after prefix, not at index 0).
+            before_text = w.find("zoom.field")["text"]
             w.send(f"text {marker}")
             w.settle()
-            assert w.find("zoom.field")["text"].endswith(marker), (scale, w.find("zoom.field"))
+            after_text = w.find("zoom.field")["text"]
+            assert len(after_text) == len(before_text) + 1 and marker in after_text[1:], (scale, before_text, after_text)
 
-        assert w.find("zoom.field")["text"] == "helloABC", w.find("zoom.field")
+        assert all(m in w.find("zoom.field")["text"] for m in ("A", "B", "C")), w.find("zoom.field")
         print("PASS: 50%, 100%, and 200% zoom shape hits, text editing, IME geometry, and chrome isolation")
 
         # 2. Panning at 200%: zoomed shape extending behind chrome bar cannot be hit inside chrome bar.

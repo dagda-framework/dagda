@@ -161,7 +161,7 @@ label_draw :: proc(h: ^Host, bounds: dagda.Rect, text: string, style: dagda.Labe
 	}
 
 	// The geometry of text_edit_multiline_layout, at the chosen size.
-	vis := text_edit_visible_rect(h.frame, bounds, zoomed)
+	vis := (zoomed && h.frame.has_zoom) ? bounds : text_edit_visible_rect(h.frame, bounds, zoomed)
 	line_h := math.ceil(px * 1.35)
 	pad := min(pad_x, max((vis.width - TEXT_EDIT_CARET_WIDTH) * 0.5, 0))
 	pad_top := min(pad_y, max((vis.height - line_h) * 0.5, 0))

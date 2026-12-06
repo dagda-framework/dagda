@@ -101,6 +101,9 @@ test_canvas_zoom_crisp_text_pointer_driver_and_gestures :: proc(t: ^testing.T) {
 	}
 	defer {
 		text_edit_destroy(&h.text_edit)
+		delete(h.styled_texts)
+		delete(h.styled_text_spans)
+		delete(h.styled_text_aligns)
 		dagda.frame_destroy(&h.driver_frame)
 		dagda.frame_destroy(&h.frame)
 		font_destroy(&h.font)
@@ -180,4 +183,122 @@ test_canvas_zoom_crisp_text_pointer_driver_and_gestures :: proc(t: ^testing.T) {
 	testing.expect(t, host_dispatch_zoom_event(&h, &pinch))
 	testing.expect_value(t, a.zoom_calls, 2)
 	_ = menu_close(&h)
+}
+
+@(test)
+test_canvas_zoom_clipped_pan_moves_glyphs_and_pointer_caret :: proc(t: ^testing.T) {
+	sync.mutex_guard(&sdl_test_mu)
+	a: CZ_App
+	n := copy(a.buf[:], "WWWW\nline2")
+	a.text = string(a.buf[:n])
+	a.chrome_ids = {CZ_CHROME_ID}
+	a.editable = {CZ_FIELD_ID}
+	multiline_ids := [1]dagda.Object_Id{CZ_FIELD_ID}
+	spans := [1]dagda.Text_Style_Span{{start = 0, end = 4, style = {bold = true}}}
+	styled := [1]dagda.Styled_Text_Entry{{id = CZ_FIELD_ID, spans = spans[:]}}
+	// Place field so at 200% zoom it crosses both the left and top edges of region {100, 80, 600, 400}.
+	a.zoom = {scale = 2.0, pan = {120, 70}, region = {100, 80, 600, 400}, chrome_ids = a.chrome_ids[:]}
+
+	h: Host
+	h.viewport = {800, 500}
+	h.app = App{
+		title                  = "Zoom pan regression",
+		width                  = 800,
+		height                 = 500,
+		user_data              = &a,
+		canvas                 = cz_canvas,
+		canvas_zoom            = &a.zoom,
+		text_edit              = {enabled = true, on_commit = cz_commit},
+		editable_text_targets  = a.editable[:],
+		multiline_text_targets = multiline_ids[:],
+		styled_texts           = styled[:],
+	}
+	if !font_init(&h.font) {
+		testing.expect(t, false, "font_init failed")
+		return
+	}
+	defer {
+		text_edit_destroy(&h.text_edit)
+		delete(h.styled_texts)
+		delete(h.styled_text_spans)
+		delete(h.styled_text_aligns)
+		dagda.frame_destroy(&h.driver_frame)
+		dagda.frame_destroy(&h.frame)
+		font_destroy(&h.font)
+	}
+
+	testing.expect(t, host_rebuild_frame(&h))
+	el0, ok0 := dagda.find(h.frame, CZ_FIELD_ID)
+	testing.expect(t, ok0 && el0.zoomed)
+	// Confirm the field is partially clipped on both left and top of zoom_clip_window.
+	testing.expect(t, el0.bounds.x < h.frame.zoom_clip_window.x)
+	testing.expect(t, el0.bounds.y < h.frame.zoom_clip_window.y)
+	tx0, ty0, _ := text_edit_layout(h.frame, el0.bounds, el0.zoomed)
+	mtx0, mty0, _, _, mvw0, _ := text_edit_multiline_layout(h.frame, el0.bounds, el0.zoomed)
+	rich0, has_rich0 := dagda.styled_text_of(h.frame, CZ_FIELD_ID)
+	testing.expect(t, has_rich0)
+	sl0 := styled_text_layout_build(&h.font, h.frame, el0.bounds, el0.text, rich0, LABEL_TEXT_COLOR)
+	defer styled_text_layout_destroy(&sl0)
+
+	// Pan by (+10, +7.5) in canvas coords -> at scale 2.0, window bounds move by (-20, -15).
+	a.zoom.pan.x += 10
+	a.zoom.pan.y += 7.5
+	testing.expect(t, host_rebuild_frame(&h))
+	el1, ok1 := dagda.find(h.frame, CZ_FIELD_ID)
+	testing.expect(t, ok1)
+	testing.expect(t, math.abs((el1.bounds.x - el0.bounds.x) - (-20)) < 0.01)
+	testing.expect(t, math.abs((el1.bounds.y - el0.bounds.y) - (-15)) < 0.01)
+
+	tx1, ty1, _ := text_edit_layout(h.frame, el1.bounds, el1.zoomed)
+	mtx1, mty1, _, _, mvw1, _ := text_edit_multiline_layout(h.frame, el1.bounds, el1.zoomed)
+	rich1, _ := dagda.styled_text_of(h.frame, CZ_FIELD_ID)
+	sl1 := styled_text_layout_build(&h.font, h.frame, el1.bounds, el1.text, rich1, LABEL_TEXT_COLOR)
+	defer styled_text_layout_destroy(&sl1)
+
+	// Single-line, multiline, and styled glyph origins all move by exact (-20, -15); view_w stays constant.
+	testing.expect(t, math.abs((tx1 - tx0) - (-20)) < 0.01)
+	testing.expect(t, math.abs((ty1 - ty0) - (-15)) < 0.01)
+	testing.expect(t, math.abs((mtx1 - mtx0) - (-20)) < 0.01)
+	testing.expect(t, math.abs((mty1 - mty0) - (-15)) < 0.01)
+	testing.expect(t, math.abs(mvw1 - mvw0) < 0.01)
+	testing.expect(t, math.abs((sl1.text_x - sl0.text_x) - (-20)) < 0.01)
+	testing.expect(t, math.abs((sl1.first_line_y - sl0.first_line_y) - (-15)) < 0.01)
+
+	// Now un-pan to 200% with plain single-line text "WWWW" and verify clicking between glyph 1 and 2
+	// places the caret at byte 2, typing "|" yields "WW|WW", and caret X differs across offsets.
+	h.app.styled_texts = nil
+	h.app.multiline_text_targets = nil
+	n2 := copy(a.buf[:], "WWWW")
+	a.text = string(a.buf[:n2])
+	a.zoom.pan = {0, 0}
+	testing.expect(t, host_rebuild_frame(&h))
+	el2, _ := dagda.find(h.frame, CZ_FIELD_ID)
+	tx2, ty2, px2 := text_edit_layout(h.frame, el2.bounds, el2.zoomed)
+	w_two := font_measure_width(&h.font, "WW", px2)
+
+	// Click directly at the boundary after "WW" (tx2 + w_two).
+	click: sdl.Event
+	click.type = .MOUSE_BUTTON_DOWN
+	click.button.button = sdl.BUTTON_LEFT
+	click.button.down = true
+	click.button.x = tx2 + w_two
+	click.button.y = ty2 + px2 * 0.5
+	testing.expect(t, host_dispatch_mouse_event(&h, &click))
+	up := click
+	up.type = .MOUSE_BUTTON_UP
+	up.button.down = false
+	testing.expect(t, host_dispatch_mouse_event(&h, &up))
+	testing.expect(t, h.text_edit.focused && h.text_edit.active_id == CZ_FIELD_ID)
+	testing.expect_value(t, h.text_edit.session.caret, 2)
+	cx_at_2, _, _ := text_edit_caret_pos(&h.text_edit, &h.font, h.frame, el2.bounds, el2.text, false)
+
+	// Type "|" -> must land between the second and third W -> "WW|WW".
+	typed: sdl.Event
+	typed.type = .TEXT_INPUT
+	typed.text.text = "|"
+	testing.expect(t, host_dispatch_text_event(&h, &typed))
+	testing.expect_value(t, a.text, "WW|WW")
+	el3, _ := dagda.find(h.frame, CZ_FIELD_ID)
+	cx_at_3, _, _ := text_edit_caret_pos(&h.text_edit, &h.font, h.frame, el3.bounds, el3.text, false)
+	testing.expect(t, cx_at_3 > cx_at_2)
 }
