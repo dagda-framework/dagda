@@ -1,0 +1,275 @@
+package sdlhost
+
+// One accessibility model for every desktop adapter (AT-SPI, NSAccessibility,
+// UI Automation). Proposed for the shared contract in a11y.odin.
+//
+// Cost. The node list is rebuilt only when Host.frame_gen changes, and
+// host_sync_driver_frame bumps that serial. It runs after every frame rebuild
+// and whenever a menu, dropdown or colour popup opens or closes. Every other
+// call is O(1) apart from a focus change, which touches two nodes. It compares
+// focus, the focused field's selection and the window's active state, and
+// allocates nothing.
+//
+// Content. Canvas elements come from the resolved frame, menus from the
+// resolved driver overlay: the menu-bar titles, and for each open level a
+// Menu container holding its items with their enabled, checked and
+// highlighted (focused) state. Dropdown option rows and colour swatches are
+// not yet modelled.
+
+import sdl "vendor:sdl3"
+import "dagda:dagda"
+
+A11y_Node_Kind :: enum u8 {
+	Element,       // canvas element; key.id is its Object_Id
+	Menu_Bar_Item, // a menu-bar title (driver role "menu.title")
+	Menu,          // an open menu level; key.id is its parent's id
+	Menu_Item,     // an item of an open menu level
+}
+
+A11y_Key :: struct {
+	id:   dagda.Object_Id,
+	kind: A11y_Node_Kind,
+}
+
+A11y_Model_Node :: struct {
+	using node: Resolved_A11y_Node,
+	key:        A11y_Key,
+	has_parent: bool,
+	parent:     A11y_Key, // window when has_parent is false
+	menu_index: int,      // Menu_Bar_Item: index into App.menus
+}
+
+A11y_Selection :: struct {
+	active: bool,
+	id:     dagda.Object_Id,
+	anchor: int, // UTF-8 bytes
+	caret:  int,
+}
+
+A11y_Change :: enum {
+	Structure,     // nodes, names, values or states other than focus changed
+	Focus,         // focus moved; old_focus/focus hold both ends
+	Selection,     // caret or selection moved in the focused field
+	Window_Active, // the window gained or lost keyboard focus
+}
+A11y_Changes :: bit_set[A11y_Change]
+
+A11y_Model :: struct {
+	built:         bool,
+	serial:        u64,
+	nodes:         [dynamic]A11y_Model_Node, // strings borrow h.frame / h.driver_frame / App
+	window_active: bool,
+	has_focus:     bool,
+	focus:         A11y_Key,
+	had_focus:     bool, // previous focus, valid after a .Focus change
+	old_focus:     A11y_Key,
+	selection:     A11y_Selection,
+}
+
+a11y_model_destroy :: proc(m: ^A11y_Model) {
+	delete(m.nodes)
+	m^ = {}
+}
+
+a11y_model_find :: proc "contextless" (m: ^A11y_Model, key: A11y_Key) -> ^A11y_Model_Node {
+	for &n in m.nodes {
+		if n.key == key {
+			return &n
+		}
+	}
+	return nil
+}
+
+a11y_is_exposed_element :: proc (el: dagda.Resolved_Element) -> bool {
+	return !dagda.is_decoration(el.kind) && !el.window_overlay
+}
+
+// a11y_current_focus reports what has keyboard focus: the highlighted item of
+// an open menu, else the focused text field, else the focused element.
+a11y_current_focus :: proc (h: ^Host) -> (A11y_Key, bool) {
+	if menu_is_open(&h.menu) {
+		level := h.menu.depth
+		if level > 0 && h.menu.sub[level - 1].has_highlighted {
+			return {h.menu.sub[level - 1].highlighted_id, .Menu_Item}, true
+		}
+		if level == 0 && h.menu.has_highlighted {
+			return {h.menu.highlighted_id, .Menu_Item}, true
+		}
+	}
+	if h.text_edit.focused {
+		return {h.text_edit.active_id, .Element}, true
+	}
+	if h.focus.has_focus {
+		return {h.focus.focused_id, .Element}, true
+	}
+	return {}, false
+}
+
+a11y_current_selection :: proc (h: ^Host) -> A11y_Selection {
+	if !h.text_edit.focused {
+		return {}
+	}
+	return {true, h.text_edit.active_id, h.text_edit.session.anchor, h.text_edit.session.caret}
+}
+
+a11y_window_active :: proc(h: ^Host) -> bool {
+	return h.window != nil && .INPUT_FOCUS in sdl.GetWindowFlags(h.window)
+}
+
+// a11y_model_update brings m up to date with h and reports what changed.
+// The first call reports .Structure.
+a11y_model_update :: proc(h: ^Host, m: ^A11y_Model) -> (changes: A11y_Changes) {
+	if !m.built || m.serial != h.frame_gen {
+		a11y_model_build(h, m)
+		changes += {.Structure}
+	}
+	focus, has_focus := a11y_current_focus(h)
+	if has_focus != m.has_focus || (has_focus && focus != m.focus) {
+		if old := a11y_model_find(m, m.focus); m.has_focus && old != nil {
+			old.states -= {.Focused}
+		}
+		if cur := a11y_model_find(m, focus); has_focus && cur != nil {
+			cur.states += {.Focused}
+		}
+		m.had_focus, m.old_focus = m.has_focus, m.focus
+		m.has_focus, m.focus = has_focus, focus
+		changes += {.Focus}
+	}
+	sel := a11y_current_selection(h)
+	if sel != m.selection {
+		m.selection = sel
+		changes += {.Selection}
+	}
+	if active := a11y_window_active(h); active != m.window_active {
+		m.window_active = active
+		changes += {.Window_Active}
+	}
+	return
+}
+
+@(private = "file")
+a11y_model_build :: proc(h: ^Host, m: ^A11y_Model) {
+	m.built = true
+	m.serial = h.frame_gen
+	clear(&m.nodes)
+	for el in h.frame.elements {
+		if a11y_is_exposed_element(el) {
+			append(&m.nodes, A11y_Model_Node{node = a11y_resolve_element(h, el), key = {el.info.id, .Element}})
+		}
+	}
+
+	// Menu-bar titles, from the resolved driver overlay (synthetic IDs that
+	// are stable while App.menus is).
+	title_index := 0
+	for el in h.driver_frame.elements {
+		if !el.window_overlay || el.info.role != "menu.title" {
+			continue
+		}
+		open := h.menu.kind == .Menu_Bar && h.menu.menu_index == title_index
+		append(&m.nodes, A11y_Model_Node{
+			node = {
+				id = el.info.id, role = .Menu, driver_role = el.info.role, name = el.text,
+				bounds = el.bounds, can_activate = !open,
+				states = {.Enabled, .Sensitive, .Visible, .Showing},
+			},
+			key = {el.info.id, .Menu_Bar_Item},
+			menu_index = title_index,
+		})
+		title_index += 1
+	}
+
+	// Open menu levels: a Menu container per level, then its items. Bounds
+	// and enabled/checked state come from the driver overlay.
+	if menu_is_open(&h.menu) {
+		for level in 0 ..= h.menu.depth {
+			container := A11y_Model_Node{
+				node = {role = .Menu, bounds = menu_level_rect(h, level), states = {.Enabled, .Sensitive, .Visible, .Showing}},
+			}
+			if level == 0 {
+				if h.menu.kind == .Menu_Bar {
+					title := a11y_title_key(m, h.menu.menu_index)
+					container.key = {title.id, .Menu}
+					container.has_parent, container.parent = true, title
+					container.name = h.app.menus[h.menu.menu_index].text
+				} else {
+					container.key = {h.menu.context_id, .Menu}
+				}
+			} else {
+				parent := h.menu.sub[level - 1].parent_id
+				container.key = {parent, .Menu}
+				container.has_parent, container.parent = true, {parent, .Menu_Item}
+			}
+			container.id = container.key.id
+			append(&m.nodes, container)
+			for item in menu_level_items(h, level) {
+				n := a11y_resolve_menu_item(h, item)
+				if el, ok := dagda.find(h.driver_frame, item.info.id); ok {
+					n.bounds = el.bounds
+				}
+				if menu_item_is_submenu(h, item.info.id) {
+					n.can_activate = false // opens a level; never a command
+				}
+				append(&m.nodes, A11y_Model_Node{node = n, key = {item.info.id, .Menu_Item}, has_parent = true, parent = container.key})
+			}
+		}
+	}
+
+	// Keep the previously reported focus on the new nodes; the caller's
+	// delta step then moves it, so a focus change that arrives with a
+	// rebuild is still reported as .Focus.
+	for &n in m.nodes {
+		n.states -= {.Focused}
+	}
+	if m.has_focus {
+		if n := a11y_model_find(m, m.focus); n != nil {
+			n.states += {.Focused}
+		}
+	}
+}
+
+@(private = "file")
+a11y_title_key :: proc(m: ^A11y_Model, menu_index: int) -> A11y_Key {
+	for n in m.nodes {
+		if n.key.kind == .Menu_Bar_Item && n.menu_index == menu_index {
+			return n.key
+		}
+	}
+	return {}
+}
+
+// a11y_open_menu_bar opens App.menus[index] as a press on its title does.
+a11y_open_menu_bar :: proc(h: ^Host, index: int) -> bool {
+	if index < 0 || index >= menu_bar_count(h) || menu_is_composing(h) {
+		return false
+	}
+	menu_open_bar(h, index, true)
+	return menu_is_open(&h.menu)
+}
+
+// a11y_activate_menu_item closes the menu and activates an enabled command
+// item of an open level, as a pointer release on it does.
+a11y_activate_menu_item :: proc(h: ^Host, id: dagda.Object_Id) -> bool {
+	if !menu_is_open(&h.menu) || menu_item_is_submenu(h, id) {
+		return false
+	}
+	for level in 0 ..= h.menu.depth {
+		for item in menu_level_items(h, level) {
+			if item.info.id != id {
+				continue
+			}
+			if !item.enabled {
+				return false
+			}
+			_ = menu_close(h)
+			if !menu_activate_local(h, id) {
+				return false
+			}
+			if !host_rebuild_frame(h) {
+				h.a11y.rebuild_failed = true
+				return false
+			}
+			return true
+		}
+	}
+	return false
+}

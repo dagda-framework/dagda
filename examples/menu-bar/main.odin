@@ -222,5 +222,7 @@ main :: proc() {
 	} else {
 		app.on_pointer = pointer
 	}
-	sdlhost.run(app, opts)
+	if code := sdlhost.run(app, opts); code != 0 {
+		os.exit(code)
+	}
 }

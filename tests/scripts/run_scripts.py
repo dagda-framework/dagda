@@ -1,0 +1,282 @@
+#!/usr/bin/env python3
+"""Runs the example input scripts (issue #147) and a deliberate failure.
+
+    python3 tests/scripts/run_scripts.py [--only counter,menu-bar] [evidence-dir]
+
+Each app is built once and run as `app --script steps.json --trace run.jsonl`.
+The app plays the steps itself and exits 0 when all pass, so this file only
+builds, runs and checks the trace's shape. Then:
+
+- it breaks one expectation on purpose (counter) and one driver edit
+  (box-edit: a base revision made stale by the user's own IME commit) and
+  checks that the failure names the step and the trace line that records it,
+  and that the records before it explain the failure;
+- it traces a live, unscripted box-edit session driven by --control-stdin
+  and the driver socket together (not on Windows), and checks provenance,
+  origins, causes, revisions, the IME callback order and redaction;
+- a script with an unknown verb is refused before the window opens.
+
+SDL_VIDEODRIVER chooses the backend (dummy by default). Traces and snapshots
+are kept in the evidence directory; binaries go in a temporary directory.
+"""
+
+import argparse
+import json
+import os
+import subprocess
+import sys
+import re
+import shutil
+import socket
+import tempfile
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+ODIN = os.environ.get("ODIN") or str(ROOT / "scripts" / "odin.sh")
+EXE = ".exe" if os.name == "nt" else ""
+
+# app -> (build defines, scripts). undo-chord checks the Ctrl+Z label, so it
+# is not run on macOS (Cmd+Z there).
+APPS = {
+    "counter": ([], ["examples/counter/tests/scripts/counter.json"]),
+    "menu-bar": (["-define:MENUS=true"], [
+        "examples/menu-bar/tests/scripts/escape.json",
+        "examples/menu-bar/tests/scripts/typing-while-open.json",
+        "examples/menu-bar/tests/scripts/down-enter.json",
+    ]),
+    "undo-chord": ([], ["examples/undo-chord/tests/scripts/undo-chord.json"]),
+    "box-edit": ([], ["examples/box-edit/tests/scripts/box-edit.json"]),
+    "file-shortcuts": ([], ["examples/file-shortcuts/tests/scripts/open-dialog.json"]),
+}
+
+
+def check(name: str, ok: bool, detail="") -> None:
+    print(f"{'PASS' if ok else 'FAIL'} {name}" + (f": {detail}" if detail and not ok else ""))
+    if not ok:
+        raise SystemExit(1)
+
+
+def play(app: Path, script: Path, trace: Path, timeout=60) -> subprocess.CompletedProcess:
+    """Plays script with the app's cwd in a fresh directory beside the trace,
+    so relative snap/tree checkpoints land in the evidence directory and
+    never depend on (or write into) the checkout."""
+    cwd = trace.with_suffix("")
+    shutil.rmtree(cwd, ignore_errors=True)
+    cwd.mkdir(parents=True)
+    return subprocess.run([str(app), "--script", str(script.resolve()), "--trace", str(trace)],
+                          capture_output=True, text=True, timeout=timeout, cwd=cwd)
+
+
+def read_trace(trace: Path) -> list[dict]:
+    records = [json.loads(line) for line in trace.read_text(encoding="utf-8").splitlines()]
+    for n, rec in enumerate(records, 1):
+        assert rec["line"] == n, rec
+    assert records[0]["event"] == "start", records[0]
+    return records
+
+
+def steps_of(records: list[dict]) -> list[dict]:
+    return [r for r in records if r["event"] == "step_result"]
+
+
+def check_broken(name, proc, trace, step, verb, error_part) -> list[dict]:
+    """The run failed at step, said so, and pointed at the trace line that
+    records it; returns the trace records."""
+    print(proc.stderr.strip())
+    check(f"{name}: exits 1", proc.returncode == 1, proc.returncode)
+    check(f"{name}: names the failing step", f"step {step} ({verb}" in proc.stderr and "failed" in proc.stderr, proc.stderr)
+    check(f"{name}: shows what was found", error_part in proc.stderr, proc.stderr)
+    records = read_trace(trace)
+    m = re.search(r"trace (.+) line (\d+) \(the step starts at line (\d+)\)", proc.stderr)
+    check(f"{name}: points at a trace line", m is not None and Path(m.group(1)) == trace, proc.stderr)
+    result, start = records[int(m.group(2)) - 1], records[int(m.group(3)) - 1]
+    check(f"{name}: that line is step {step}'s failed result",
+          result["event"] == "step_result" and result["step"] == step and result["ok"] is False and error_part in result["error"], result)
+    check(f"{name}: the step it names starts there",
+          start["event"] == "step" and start["step"] == step and result["step_line"] == start["line"], start)
+    check(f"{name}: earlier steps passed and none ran after it",
+          all(r["ok"] for r in steps_of(records)[:-1]) and len(steps_of(records)) == step
+          and records[-1]["event"] == "exit" and records[-1]["exit_code"] == 1, records[-1])
+    return records
+
+
+def live_session(app: Path, out: Path) -> None:
+    """A real session with no script: --control-stdin input and driver socket
+    requests interleaved, traced."""
+    trace = out / "box-edit-live.jsonl"
+    with tempfile.TemporaryDirectory(prefix="dagda-live.") as tmp:
+        sock_path = os.path.join(tmp, "s")
+        proc = subprocess.Popen([str(app), "--socket", sock_path, "--control-stdin", "--trace", str(trace)],
+                                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, cwd=ROOT)
+        try:
+            deadline = time.monotonic() + 10
+            while not os.path.exists(sock_path):
+                assert proc.poll() is None and time.monotonic() < deadline, "app did not start"
+                time.sleep(0.02)
+            conn = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            conn.settimeout(5)
+            conn.connect(sock_path)
+            reader = conn.makefile("r", encoding="utf-8")
+
+            def driver(req: dict) -> dict:
+                conn.sendall((json.dumps(req) + "\n").encode())
+                return json.loads(reader.readline())
+
+            def stdin(line: str) -> None:
+                proc.stdin.write(line + "\n")
+                proc.stdin.flush()
+
+            def wait_revision(want: int) -> None:
+                end = time.monotonic() + 5
+                while driver({"op": "edits", "id": 7})["revision"] != want:
+                    assert time.monotonic() < end, f"revision never reached {want}"
+                    time.sleep(0.02)
+
+            box = driver({"op": "inspect", "id": 7})["elements"][0]["bounds"]
+            stdin(f"click {box['x'] + box['width'] / 2} {box['y'] + box['height'] / 2}")
+            stdin("key end")
+            stdin("text X")
+            wait_revision(1)
+            stdin("preedit か")
+            stdin("text か")
+            wait_revision(2)
+            reply = driver({"op": "commit", "id": 7, "edit": "set_rect", "base_revision": 2,
+                            "argument": {"kind": "rect", "rect": {"x": 120, "y": 90, "width": 300, "height": 150}},
+                            "session": {"authorization": "Bearer live-secret"}})
+            check("live: the driver edit applies", reply.get("ok") is True and reply.get("revision") == 3, reply)
+            conn.close()
+            stdin("quit")
+            proc.wait(timeout=10)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+    text = trace.read_text(encoding="utf-8")
+    check("live: credentials are not in the trace", "live-secret" not in text and "Bearer" not in text)
+    records = read_trace(trace)
+    check("live: start and exit records", records[0]["script"] is None and records[0]["socket"] and records[0]["control_stdin"]
+          and records[0]["revisions"] and records[-1]["event"] == "exit" and records[-1]["exit_code"] == 0, (records[0], records[-1]))
+    by_line = {r["line"]: r for r in records}
+    inputs = [r for r in records if r["event"] == "input"]
+    check("live: stdin input is local, from control_stdin",
+          inputs and all(r["origin"] == "local" and r["source"] == "control_stdin" for r in inputs), {r["source"] for r in inputs})
+    calls = [r for r in records if r["event"] == "callback"]
+    commits = [r for r in calls if r["callback"] == "commit"]
+    check("live: typing commits locally, caused by the text input, with the new revision",
+          len(commits) == 2 and all(c["origin"] == "local" and by_line[c["cause"]]["kind"] == "text" for c in commits)
+          and [c["revision"] for c in commits] == [1, 2], commits)
+    ime = [(r["callback"], r.get("phase")) for r in calls if r["callback"] in ("commit", "composition")][1:]
+    check("live: IME order is start, commit, end", ime == [("composition", "start"), ("commit", None), ("composition", "end")], ime)
+    edits = [r for r in calls if r["callback"] == "edit"]
+    check("live: the driver edit callback has driver origin and its request as cause",
+          len(edits) == 1 and edits[0]["origin"] == "driver" and edits[0]["action_origin"] == "none" and edits[0]["revision"] == 3
+          and by_line[edits[0]["cause"]]["event"] == "driver_request"
+          and by_line[edits[0]["cause"]]["source"] == "socket", edits)
+    req = by_line[edits[0]["cause"]]["request"]
+    check("live: the traced request is redacted, not dropped", req["session"] == "[redacted]" and req["base_revision"] == 2, req)
+    replies = [r for r in records if r["event"] == "driver_reply"]
+    check("live: every driver reply names its request line",
+          replies and all(by_line[r["request_line"]]["event"] == "driver_request" for r in replies))
+    print(f"live session trace: {trace}")
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--only", help="comma-separated apps to run")
+    parser.add_argument("out", nargs="?", help="evidence directory (default build/scripts-<driver>)")
+    parser.add_argument("--out", dest="out_flag", help="same as the positional evidence directory")
+    opts = parser.parse_args()
+    opts.out = opts.out_flag or opts.out
+    os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
+    os.environ.setdefault("SDL_AUDIODRIVER", "dummy")
+    driver = os.environ["SDL_VIDEODRIVER"]
+    out = Path(opts.out or ROOT / "build" / f"scripts-{driver}").resolve()
+    out.mkdir(parents=True, exist_ok=True)
+    chosen = opts.only.split(",") if opts.only else list(APPS)
+
+    with tempfile.TemporaryDirectory(prefix="dagda-scripts-bin.") as tmp:
+        bins = {}
+        for name in chosen:
+            defines, _ = APPS[name]
+            bins[name] = Path(tmp) / f"{name}{EXE}"
+            subprocess.check_call([ODIN, "build", f"examples/{name}", "-collection:dagda=.", *defines, f"-out:{bins[name]}"], cwd=ROOT)
+
+        for name in chosen:
+            for script in APPS[name][1]:
+                stem = Path(script).stem
+                trace = out / f"{name}-{stem}.jsonl"
+                proc = play(bins[name], ROOT / script, trace)
+                check(f"{name} {stem}: exits 0", proc.returncode == 0, proc.stderr.strip())
+                steps = len(json.loads((ROOT / script).read_text(encoding="utf-8"))["steps"])
+                records = read_trace(trace)
+                results = steps_of(records)
+                check(f"{name} {stem}: a passing result per step, then exit 0",
+                      len(results) == steps and all(r["ok"] for r in results)
+                      and records[-1]["event"] == "exit" and records[-1]["exit_code"] == 0, (len(results), steps))
+                sources = {r["source"] for r in records if r["event"] == "input"}
+                check(f"{name} {stem}: its input is tagged as the script's", sources == {"script"}, sources)
+                if name == "counter":
+                    snap = trace.with_suffix("") / "checkpoints" / "counter.png"
+                    check("counter: the snap checkpoint made its directory in the run directory",
+                          snap.read_bytes()[:8] == b"\x89PNG\r\n\x1a\n", snap)
+
+        # A deliberately broken expectation: counter step 8 expects "4",
+        # the window shows "3".
+        if "counter" in chosen:
+            good = json.loads((ROOT / "examples/counter/tests/scripts/counter.json").read_text(encoding="utf-8"))
+            bad = json.loads(json.dumps(good))
+            assert bad["steps"][7] == {"expect": {"role": "counter.value", "text": "3"}}
+            bad["steps"][7]["expect"]["text"] = "4"
+            bad_path = Path(tmp) / "broken-counter.json"
+            bad_path.write_text(json.dumps(bad), encoding="utf-8")
+            trace = out / "counter-broken.jsonl"
+            proc = play(bins["counter"], bad_path, trace)
+            check_broken("broken counter", proc, trace, 8, "expect", 'text is "3"')
+
+            if Path("/dev/full").exists():
+                full = subprocess.run([str(bins["counter"]), "--script", str((ROOT / APPS["counter"][1][0]).resolve()), "--trace", "/dev/full"],
+                                      capture_output=True, text=True, timeout=60, cwd=tmp)
+                check("a script whose trace cannot be written fails with a diagnostic",
+                      full.returncode == 1 and "/dev/full: write failed" in full.stderr and "stopped at step" in full.stderr,
+                      (full.returncode, full.stderr))
+                live = subprocess.run([str(bins["counter"]), "--control-stdin", "--trace", "/dev/full"], input="quit\n",
+                                      capture_output=True, text=True, timeout=60, cwd=tmp)
+                check("a live run whose trace cannot be written exits non-zero with a diagnostic",
+                      live.returncode == 1 and "/dev/full: write failed" in live.stderr, (live.returncode, live.stderr))
+
+            bad_verb = Path(tmp) / "bad-verb.json"
+            bad_verb.write_text(json.dumps({"steps": [{"expect": {"id": 1}}, {"tap": {"id": 2}}]}), encoding="utf-8")
+            proc = play(bins["counter"], bad_verb, out / "counter-bad-verb.jsonl")
+            check("a script with an unknown verb is refused before it runs",
+                  proc.returncode == 2 and 'step 2: unknown key "tap"' in proc.stderr, (proc.returncode, proc.stderr))
+        if "box-edit" in chosen:
+            # The driver edit is written against revision 1, but the user's
+            # own IME commit (step 7) moved the box to revision 2.
+            good = json.loads((ROOT / "examples/box-edit/tests/scripts/box-edit.json").read_text(encoding="utf-8"))
+            bad = json.loads(json.dumps(good))
+            assert bad["steps"][8]["driver"]["base_revision"] == 2
+            bad["steps"][8]["driver"]["base_revision"] = 1
+            bad["steps"][8]["name"] = "a driver edit written against revision 1"
+            bad_path = Path(tmp) / "broken-box-edit.json"
+            bad_path.write_text(json.dumps(bad, ensure_ascii=False), encoding="utf-8")
+            trace = out / "box-edit-broken.jsonl"
+            proc = play(bins["box-edit"], bad_path, trace)
+            records = check_broken("broken box-edit", proc, trace, 9, "driver", "Stale_Revision")
+            before = records[: next(i for i, r in enumerate(records) if r["event"] == "step" and r["step"] == 9)]
+            last_commit = [r for r in before if r["event"] == "callback" and r["callback"] == "commit"][-1]
+            check("broken box-edit: the trace shows the local IME commit that made revision 2",
+                  last_commit["origin"] == "local" and last_commit["revision"] == 2
+                  and records[last_commit["cause"] - 1]["source"] == "script", last_commit)
+            check("broken box-edit: and the refused driver request, redacted",
+                  any(r["event"] == "driver_request" and r["request"].get("auth") == "[redacted]" for r in records)
+                  and "never-in-the-trace" not in trace.read_text(encoding="utf-8"))
+            if os.name != "nt":
+                live_session(bins["box-edit"], out)
+
+    print(f"All script checks passed. Evidence: {out}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
