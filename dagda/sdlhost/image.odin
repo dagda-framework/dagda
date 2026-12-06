@@ -8,7 +8,8 @@ import sdl "vendor:sdl3"
 
 // Asset IDs identify immutable pixel content across elements and rebuilds.
 // Publish a new ID for new pixels. Removing the ID from App.images evicts
-// its texture on the next rebuild. Raw input is tightly packed RGBA8.
+// its texture on the next rebuild. Empty byte slices are unused slots,
+// including when id is zero. Raw input is tightly packed RGBA8.
 Image_Source :: struct {
 	id: u64,
 	format: enum {RGBA, PNG, JPEG},
@@ -31,7 +32,7 @@ destroy_image_cache :: proc(h: ^Host) {
 prune_image_cache :: proc(h: ^Host) {
 	outer: for i := len(h.image_cache)-1; i >= 0; i -= 1 {
 		for src in h.app.images {
-			if src.id == h.image_cache[i].id { continue outer }
+			if len(src.bytes) != 0 && src.id == h.image_cache[i].id { continue outer }
 		}
 		sdl.DestroyTexture(h.image_cache[i].texture)
 		unordered_remove(&h.image_cache, i)
@@ -84,7 +85,7 @@ cached_image :: proc(h: ^Host, id: u64) -> Cached_Image {
 		if item.id == id { return item }
 	}
 	for src in h.app.images {
-		if src.id != id { continue }
+		if len(src.bytes) == 0 || src.id != id { continue }
 		item := load_image(h.renderer, src)
 		if item.texture == nil { return {} }
 		count, err := append(&h.image_cache, item)

@@ -73,4 +73,18 @@ test_graphic_texture_cache_across_rebuilds :: proc(t: ^testing.T) {
 	sdl.FlushRenderer(r)
 	testing.expect(t, sdl.ReadSurfacePixel(surface, 8, 8, &color.r, &color.g, &color.b, &color.a))
 	testing.expect_value(t, color, sdl.Color{110,120,130,255})
+
+	// A running app refreshes its borrowed slots in place. An empty slot
+	// neither owns ID zero nor shadows a later live asset with that ID.
+	h.app.images = sources[:]
+	sources[0] = {}
+	sources[1] = {id=0, format=.RGBA, width=1, height=1, bytes=raw[:]}
+	graphics[0].image_id = 0
+	testing.expect(t, host_rebuild_frame(&h))
+	host_draw(&h)
+	if !testing.expect_value(t, len(h.image_cache), 1) { return }
+	testing.expect_value(t, h.image_cache[0].id, u64(0))
+	sources[1] = {}
+	testing.expect(t, host_rebuild_frame(&h))
+	testing.expect_value(t, len(h.image_cache), 0)
 }
