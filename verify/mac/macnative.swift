@@ -109,6 +109,7 @@ func windows(_ pid: Int32?) -> [[String: Any]] {
             "owner": (w[kCGWindowOwnerName as String] as? String) ?? "",
             "name": (w[kCGWindowName as String] as? String) ?? "",
             "layer": (w[kCGWindowLayer as String] as? Int) ?? 0,
+            "alpha": (w[kCGWindowAlpha as String] as? Double) ?? 1,
             "x": (b["X"] as? Double) ?? 0, "y": (b["Y"] as? Double) ?? 0,
             "w": (b["Width"] as? Double) ?? 0, "h": (b["Height"] as? Double) ?? 0,
         ])

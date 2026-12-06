@@ -40,7 +40,7 @@ ENABLE = [
     "com.apple.inputmethod.Kotoeri.KanaTyping",
     "com.apple.inputmethod.Kotoeri.KanaTyping.Japanese",
 ]
-INITIAL = "Hi مرحبا é "
+INITIAL = "Hi \u0645\u0631\u062d\u0628\u0627 e\u0301 "  # e + U+0301, as the fixture
 FIELD = (60, 120, 840, 72)
 CONTENT = (960, 400)
 
@@ -157,6 +157,7 @@ class Run:
             "preedit_sel": [e.get("preedit_sel_start"), e.get("preedit_sel_len")], "clusters": e["clusters"], "sel_x": e["sel_x"],
             "caret_x": e["caret_x"], "ime": e["ime"], "ime_cursor": e["ime_cursor"],
             "new_foreign_windows": new, "appeared_this_step": [w for w in new if w["id"] not in before],
+            "all_foreign_windows": self.foreign_windows(),
             "screenshot": self.shot(f"step-{len(self.report['steps']):02d}-{label}"),
         }
         rec["event_source"] = posted.get("source")
@@ -249,7 +250,7 @@ class Run:
         if self.a.selector == "mine":
             self.report["tis_enable"] = self.nat("tis-enable", *ENABLE, check=False)
         self.report["tis_list"] = [s for s in self.nat("tis-list")["sources"] if "Kotoeri" in s["id"] or s["selected"]]
-        self.log(f"tis enable: {self.report['tis_enable']}")
+        self.log(f"tis enable: {self.report.get('tis_enable', 'skipped (owner selector)')}")
 
         # Warm the input method before the fixture exists: the first selection of
         # Kotoeri in a login session starts its IMK server; a text input context
@@ -407,19 +408,26 @@ class Run:
         gx, gy = self.content
         fx, fy, fw, fh = FIELD
         ime_wins = {}
+        system_owners = {"Window Server", "Dock", "Finder", "SystemUIServer", "Control Center", "Spotlight", "Notification Center", "WindowManager"}
         for s in steps[:-1]:
-            for w in s["new_foreign_windows"]:
-                if w["name"] == "StatusIndicator":
+            for w in s["all_foreign_windows"]:
+                if w["owner"] in system_owners or w.get("alpha", 1) == 0 or w["w"] < 40 or w["h"] < 40:
                     continue
-                ime_wins.setdefault(w["id"], dict(w, first_seen=s["label"], anchor_x_global=gx + s["ime"][0] + s["ime_cursor"],
-                                                   comp_start_x_global=gx + focus["caret_x"],
-                                                   sel_x_global=[gx + v for v in s["sel_x"]] if s.get("sel_x") else None,
-                                                   field_global=[gx + fx, gy + fy, fw, fh]))
+                # A panel the input method shows near the field: overlaps the band from the field down.
+                if not (w["y"] < gy + fy + fh + 300 and w["y"] + w["h"] > gy + fy and w["x"] < gx + fx + fw and w["x"] + w["w"] > gx):
+                    continue
+                key = (w["id"], w["x"], w["y"], w["w"], w["h"])
+                ime_wins.setdefault(key, dict(w, first_seen=s["label"], preedit=s["preedit"], anchor_x_global=gx + s["ime"][0] + s["ime_cursor"],
+                                              comp_start_x_global=gx + focus["caret_x"],
+                                              area_x_global=gx + s["ime"][0],
+                                              sel_x_global=[gx + v for v in s["sel_x"]] if s.get("sel_x") else None,
+                                              field_global=[gx + fx, gy + fy, fw, fh]))
         cands = list(ime_wins.values())
         for w in cands:
             w["dx_from_composition_start"] = round(w["x"] - w["comp_start_x_global"], 1)
             w["dx_from_ime_anchor"] = round(w["x"] - w["anchor_x_global"], 1)
             w["top_minus_field_bottom"] = round(w["y"] - (gy + fy + fh), 1)
+            w["dx_from_ime_area_x"] = round(w["x"] - w["area_x_global"], 1)
             if w.get("sel_x_global"):
                 w["dx_from_selected_clause_x0"] = round(w["x"] - w["sel_x_global"][0], 1)
         self.report["ime_windows"] = cands
@@ -427,6 +435,10 @@ class Run:
             near = [w for w in cands if -60 <= w["dx_from_composition_start"] and w["x"] <= gx + fx + fw
                     and -fh - 10 <= w["top_minus_field_bottom"] <= 60]
             c["os_candidate_window_placed_at_field_text"] = bool(near)
+            # #183 asks for the IME window at the caret / converting clause, not at the field origin.
+            c["os_candidate_window_x_at_clause_or_caret(<=40pt)"] = any(
+                min(abs(w["x"] - w["anchor_x_global"]), abs(w["x"] - (w["sel_x_global"] or [w["anchor_x_global"]])[0]),
+                    abs(w["x"] - w["comp_start_x_global"])) <= 40 for w in cands)
             self.report["ime_windows_near_field"] = [w["id"] for w in near]
         else:
             c["os_candidate_window_observed"] = False
