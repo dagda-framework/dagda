@@ -98,6 +98,18 @@ for p in $DEV_PKGS; do
   echo "receipt $p: $(wc -l < "$EVID/receipts/$p.files" | tr -d ' ') files"
 done
 
+# Identify the python.org framework now, before the receipt-driven removal
+# deletes its Info.plist.
+PYFW=/Library/Frameworks/Python.framework
+PYFW_ID=""
+if [ -e "$PYFW" ]; then
+  for v in "$PYFW"/Versions/*/Resources/Info.plist "$PYFW/Resources/Info.plist"; do
+    [ -f "$v" ] || continue
+    PYFW_ID=$(plutil -extract CFBundleIdentifier raw -o - "$v" 2>/dev/null) && break
+  done
+  echo "python framework at $PYFW: CFBundleIdentifier=${PYFW_ID:-unknown}"
+fi
+
 # ---- remove ----------------------------------------------------------------
 say "removing Xcode"
 for app in /Applications/Xcode*.app; do
@@ -141,11 +153,9 @@ sudo rm -f /var/db/xcode_select_link
 sudo xcode-select --reset >/dev/null 2>&1 || true
 
 say "removing python.org Python"
-fw=/Library/Frameworks/Python.framework
-if [ -e "$fw" ]; then
-  id=$(/usr/bin/defaults read "$fw/Resources/Info" CFBundleIdentifier 2>/dev/null)
-  [ "$id" = org.python.python ] || fail "$fw is not python.org Python (CFBundleIdentifier=$id); refusing to delete it"
-  sudo rm -rf "$fw" || fail "could not remove $fw"; echo "removed $fw"
+if [ -e "$PYFW" ]; then
+  [ "$PYFW_ID" = org.python.python ] || fail "$PYFW was not python.org Python before removal (CFBundleIdentifier=${PYFW_ID:-unknown}); refusing to delete it"
+  sudo rm -rf "$PYFW" || fail "could not remove $PYFW"; echo "removed the rest of $PYFW"
 fi
 for d in /Applications/Python\ 3*; do [ -d "$d" ] && { sudo rm -rf "$d"; echo "removed $d"; }; done
 for l in /usr/local/bin/*; do
