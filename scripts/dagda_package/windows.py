@@ -35,6 +35,7 @@ iphlpapi kernel32 kernelbase mf mfplat mfreadwrite mmdevapi msvcrt ncrypt netapi
 normaliz ntdll ole32 oleaut32 opengl32 powrprof propsys psapi rpcrt4 sechost secur32
 setupapi shcore shell32 shlwapi sspicli ucrtbase user32 userenv uxtheme version
 windowscodecs winhttp wininet winmm winspool.drv ws2_32 wtsapi32 xinput1_4
+credui dnsapi imagehlp mpr msimg32 oleacc shfolder usp10 wintrust
 """.split()}
 
 # The Visual C++ runtime is not part of Windows; ship it app-locally
