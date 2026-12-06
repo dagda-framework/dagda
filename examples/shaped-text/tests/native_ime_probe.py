@@ -49,6 +49,22 @@ KEYS = ["n", "i", "h", "o", "n", "g", "o"]
 FIXTURE_HEIGHT = 560  # examples/shaped-text window content height (points)
 FIELD = (60.0, 120.0, 840.0, 72.0)  # examples/shaped-text field ID 1 bounds (points)
 PANEL_TOLERANCE = 48.0  # points between the panel's left edge and the clause start
+# Input-method panels sit by the text, never in the menu bar. Window Server's
+# StatusIndicator (10x18 at the top of the screen) and Cursor windows come and
+# go while typing, so a "new window" alone is not a candidate panel.
+PANEL_MIN_SIZE = (40.0, 20.0)
+NOT_PANEL_OWNERS = {"Window_Server"}
+
+
+def panel_rejection(w, field_top):
+    """Why a CGWindowList window is not an input-method panel, or None."""
+    if w["owner"] in NOT_PANEL_OWNERS:
+        return "owned by Window Server (status indicator / cursor)"
+    if w["w"] < PANEL_MIN_SIZE[0] or w["h"] < PANEL_MIN_SIZE[1]:
+        return f"smaller than {PANEL_MIN_SIZE[0]:.0f}x{PANEL_MIN_SIZE[1]:.0f} points"
+    if w["y"] < field_top - 4:
+        return "starts above the field (menu bar area)"
+    return None
 
 
 class Unavailable(Exception):
@@ -353,9 +369,16 @@ def run_case(fx, os_, name, keys, accept, report):
         # Device geometry: input-method windows that appeared while composing,
         # against the clause in screen points (app geometry + content origin).
         seen = {w["num"] for w in baseline}
-        panels = [dict(w, source="cgwindowlist") for w in os_.others(fx.proc.pid)
-                  if w["num"] not in seen and w["w"] > 4 and w["h"] > 4]
         ox, oy = os_.content_origin()
+        panels, ignored = [], []
+        for w in os_.others(fx.proc.pid):
+            if w["num"] in seen:
+                continue
+            why = panel_rejection(w, oy + FIELD[1])
+            if why:
+                ignored.append(dict(w, source="cgwindowlist", ignored=why))
+            else:
+                panels.append(dict(w, source="cgwindowlist"))
         sel = shown.get("sel_x")
         clause_x = (sel[0] if sel else shown["caret_x"]) + ox
         field_x = FIELD[0] + ox  # the field's left edge, where a field-wide rect put the panel
@@ -369,14 +392,21 @@ def run_case(fx, os_, name, keys, accept, report):
         res["device"] = {"content_origin": [ox, oy], "field_bottom_screen_y": oy + FIELD[1] + FIELD[3],
                          "clause_screen_x": clause_x,
                          "caret_screen_x": shown["caret_x"] + ox, "field_left_screen_x": field_x,
-                         "ime_rect_app": shown["ime"], "panels": panels}
+                         "ime_rect_app": shown["ime"], "panels": panels, "ignored_windows": ignored}
+        # Space asks the input method to convert and show its candidates: then
+        # a panel must be observed and placed at the clause. Plain typing does
+        # not request one; a panel that appears anyway is still checked.
+        requested = "space" in keys
+        res["device"]["candidate_list_requested"] = requested
+        if requested:
+            res["checks"]["candidate_panel_observed"] = bool(panels)
         if panels:
             p = min(panels, key=lambda w: abs(w["x"] - clause_x))
             res["device"]["nearest_panel"] = p
             res["checks"]["candidate_panel_at_clause"] = abs(p["x"] - clause_x) <= PANEL_TOLERANCE
             res["checks"]["candidate_panel_not_at_field_left"] = abs(p["x"] - field_x) > PANEL_TOLERANCE or abs(clause_x - field_x) <= PANEL_TOLERANCE
         else:
-            res["device"]["nearest_panel"] = None  # no panel observed: recorded, not a pass
+            res["device"]["nearest_panel"] = None  # recorded; a failure when the list was requested
     res["shown_before_accept"] = {k: shown[k] for k in ("preedit", "preedit_sel_start", "preedit_sel_len",
                                                         "preedit_caret", "caret_x", "ime", "ime_cursor",
                                                         "preedit_clusters", "preedit_sel_x", "composing")}
