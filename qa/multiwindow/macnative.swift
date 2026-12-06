@@ -403,6 +403,24 @@ case "click":
     requireFront(pid, "click")
     click(x, y)
     emit(["clicked": [x, y], "tap": "cghidEventTap"])
+case "drag":
+    // Left-button drag at the HID tap (down, dragged steps, up), e.g. a title bar.
+    let pid = takePid()
+    guard args.count == 4, let x1 = Double(args[0]), let y1 = Double(args[1]), let x2 = Double(args[2]), let y2 = Double(args[3]) else { fail("drag --pid P x1 y1 x2 y2") }
+    requireFront(pid, "drag")
+    let a = CGPoint(x: x1, y: y1)
+    post(CGEvent(mouseEventSource: hid, mouseType: .mouseMoved, mouseCursorPosition: a, mouseButton: .left))
+    usleep(100_000)
+    post(CGEvent(mouseEventSource: hid, mouseType: .leftMouseDown, mouseCursorPosition: a, mouseButton: .left))
+    usleep(150_000)
+    for i in 1...20 {
+        let t = Double(i) / 20
+        post(CGEvent(mouseEventSource: hid, mouseType: .leftMouseDragged, mouseCursorPosition: CGPoint(x: x1 + (x2 - x1) * t, y: y1 + (y2 - y1) * t), mouseButton: .left))
+        usleep(25_000)
+    }
+    usleep(150_000)
+    post(CGEvent(mouseEventSource: hid, mouseType: .leftMouseUp, mouseCursorPosition: CGPoint(x: x2, y: y2), mouseButton: .left))
+    emit(["dragged": [x1, y1, x2, y2], "tap": "cghidEventTap"])
 case "ax":
     guard let p = Int32(args.first ?? "") else { fail("ax <pid> [depth]") }
     let depth = args.count > 1 ? Int(args[1]) ?? 10 : 10

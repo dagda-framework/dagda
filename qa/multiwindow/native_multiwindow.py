@@ -13,6 +13,9 @@ The driver socket is used only to edit document B and to read state.
 
 Stages (each recorded in result.json; the first failure names its stage):
   launch           both windows on screen, driver lists two windows
+  arrange          both windows open at the same place, B on top: drag B by
+                   its title bar (OS mouse drag) below A so neither covers
+                   the other, as a person would
   focus-a          OS click on A's body; OS says A is the focused window
   type-a           OS keys End, q into A -> A body "Doc A initialq"
   driver-edit-b    driver commit on window B while A has OS focus
@@ -188,6 +191,17 @@ class Mac:
     def activate(self):
         return self.h("activate", self.pid)
 
+    def rect(self, title):
+        w = self.window(title)
+        return w["frame"] if w else None
+
+    def drag_title(self, title, dx, dy):
+        x, y, wd, _ = self.rect(title)
+        if self.os_focus()["front_pid"] != self.pid:
+            self.ev.note(activate=self.activate())
+        sx, sy = x + 120, y + 14  # title bar, clear of the traffic lights
+        return self.h("drag", "--pid", self.pid, sx, sy, sx + dx, sy + dy)
+
     def click_body(self, title):
         w = self.window(title)
         expect(w is not None, f"no AX window {title!r}")
@@ -305,6 +319,28 @@ class Win:
         f = self.os_focus()
         return f["keyboard_focus"] if f["front_is_fixture"] and f["keyboard_focus"] == f["foreground"] else None
 
+    def rect(self, title):
+        hwnd = self.window(title)
+        if not hwnd:
+            return None
+        r = self.wt.RECT()
+        self.u32.GetWindowRect(hwnd, self.c.byref(r))
+        return [r.left, r.top, r.right - r.left, r.bottom - r.top]
+
+    def drag_title(self, title, dx, dy):
+        x, y, wd, _ = self.rect(title)
+        sx, sy = x + 120, y + 14  # caption, clear of the icon and buttons
+        self.u32.SetCursorPos(sx, sy)
+        time.sleep(0.1)
+        self.u32.mouse_event(0x0002, 0, 0, 0, 0)  # LEFTDOWN
+        time.sleep(0.15)
+        for i in range(1, 21):
+            self.u32.SetCursorPos(int(sx + dx * i / 20), int(sy + dy * i / 20))
+            time.sleep(0.025)
+        time.sleep(0.15)
+        self.u32.mouse_event(0x0004, 0, 0, 0, 0)  # LEFTUP
+        return {"dragged": [sx, sy, sx + dx, sy + dy], "route": "SetCursorPos + mouse_event"}
+
     def click_body(self, title):
         c, wt = self.c, self.wt
         hwnd = self.window(title)
@@ -382,6 +418,18 @@ def scenario(be, drv, ev, sock, log):
     wa, wb = ids[TITLE_A], ids[TITLE_B]
     until("both windows on screen (OS)", lambda: be.window(TITLE_A) and be.window(TITLE_B), timeout=15)
     ev.note(driver_windows=wins, os_focus=be.os_focus(), bodies=bodies())
+    ev.passed()
+
+    ev.begin("arrange")
+    ra, rb = be.rect(TITLE_A), be.rect(TITLE_B)
+    ev.note(rect_a=ra, rect_b=rb, overlap=overlaps(ra, rb), os_focus=be.os_focus(), screenshot=be.screenshot("launch"))
+    if overlaps(ra, rb):
+        dx, dy = 20 - rb[0], ra[1] + ra[3] + 15 - rb[1]
+        ev.note(drag=be.drag_title(TITLE_B, dx, dy))
+        until("B moved clear of A", lambda: not overlaps(be.rect(TITLE_A), be.rect(TITLE_B)) or None)
+    ev.note(rect_a=be.rect(TITLE_A), rect_b=be.rect(TITLE_B), driver=drv.windows(), bodies=bodies(),
+            screenshot=be.screenshot("arranged"))
+    expect(len(drv.windows()["windows"]) == 2 and bodies() == ("Doc A initial", "Doc B initial"), "moving B changed state")
     ev.passed()
 
     ev.begin("focus-a")
@@ -499,6 +547,10 @@ def scenario(be, drv, ev, sock, log):
     ev.note(route=route, socket_exists=os.path.exists(sock), log=read(log),
             crash_reports=sorted(p.name for p in pathlib.Path.home().glob("Library/Logs/DiagnosticReports/DagdaMultiwindowQA*")))
     ev.passed()
+
+
+def overlaps(a, b):
+    return a[0] < b[0] + b[2] and b[0] < a[0] + a[2] and a[1] < b[1] + b[3] and b[1] < a[1] + a[3]
 
 
 def read(path):
