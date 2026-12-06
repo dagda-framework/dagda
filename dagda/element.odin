@@ -120,6 +120,74 @@ actions_for :: proc(kind: Element_Kind) -> Action_Set {
 	return {}
 }
 
+// Small frames stay on an allocation-free pairwise scan so normal decks pay
+// no hash-table allocation or setup cost; larger frames switch to a single
+// open-addressed table allocated from the caller's allocator.
+@(private = "package")
+UNIQUE_ID_LINEAR_THRESHOLD :: 32
+
+@(private = "package")
+resolved_ids_unique :: proc(elements: []Resolved_Element, allocator: mem.Allocator) -> bool {
+	n := len(elements)
+	if n <= 1 {
+		return true
+	}
+	if n <= UNIQUE_ID_LINEAR_THRESHOLD {
+		for element, i in elements {
+			id := element.info.id
+			for prev in elements[:i] {
+				if prev.info.id == id {
+					return false
+				}
+			}
+		}
+		return true
+	}
+	if n > max(int) / 4 {
+		return false
+	}
+	cap := 64
+	for cap < n * 2 {
+		cap <<= 1
+	}
+	slots, err := make([]Object_Id, cap, allocator)
+	if err != nil || len(slots) != cap {
+		if len(slots) > 0 {
+			delete(slots, allocator)
+		}
+		return false
+	}
+	defer delete(slots, allocator)
+
+	mask := u64(cap - 1)
+	seen_zero := false
+	for element in elements {
+		id := element.info.id
+		if id == 0 {
+			if seen_zero {
+				return false
+			}
+			seen_zero = true
+			continue
+		}
+		h := u64(id) * 0x9e3779b97f4a7c15
+		h ~= h >> 32
+		idx := int(h & mask)
+		for {
+			cur := slots[idx]
+			if cur == 0 {
+				slots[idx] = id
+				break
+			}
+			if cur == id {
+				return false
+			}
+			idx = int((u64(idx) + 1) & mask)
+		}
+	}
+	return true
+}
+
 // resolve lays the view out for a viewport. This first slice
 // stacks elements vertically with a fixed margin and row height:
 // enough to place a label above a button, nothing more.
@@ -130,16 +198,11 @@ actions_for :: proc(kind: Element_Kind) -> Action_Set {
 // rejected here rather than resolved ambiguously downstream.
 resolve :: proc(view: View, viewport: Size, allocator := context.allocator) -> (Frame, bool) {
 	elements, err := make([]Resolved_Element, len(view.elements), allocator)
-	if err != nil {
-		return {}, false
-	}
-	for element, i in view.elements {
-		for prev in view.elements[:i] {
-			if prev.info.id == element.info.id {
-				delete(elements, allocator)
-				return {}, false
-			}
+	if err != nil || len(elements) != len(view.elements) {
+		if len(elements) > 0 {
+			delete(elements, allocator)
 		}
+		return {}, false
 	}
 	margin: f32 = 16
 	row_height: f32 = 40
@@ -158,6 +221,10 @@ resolve :: proc(view: View, viewport: Size, allocator := context.allocator) -> (
 			canvas_bounds = bounds,
 			actions = actions_for(element.kind),
 		}
+	}
+	if !resolved_ids_unique(elements, allocator) {
+		delete(elements, allocator)
+		return {}, false
 	}
 	return {elements = elements, allocator = allocator}, true
 }

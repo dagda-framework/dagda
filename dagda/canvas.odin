@@ -81,16 +81,11 @@ window_point_to_canvas :: proc(t: Canvas_Transform, p: Point) -> (Point, bool) {
 // A zero-sized viewport resolves safely with empty window bounds.
 resolve_canvas :: proc(canvas: Canvas, viewport: Size, allocator := context.allocator) -> (Frame, bool) {
 	elements, err := make([]Resolved_Element, len(canvas.elements), allocator)
-	if err != nil {
-		return {}, false
-	}
-	for element, i in canvas.elements {
-		for prev in canvas.elements[:i] {
-			if prev.info.id == element.info.id {
-				delete(elements, allocator)
-				return {}, false
-			}
+	if err != nil || len(elements) != len(canvas.elements) {
+		if len(elements) > 0 {
+			delete(elements, allocator)
 		}
+		return {}, false
 	}
 	transform := canvas_transform(canvas.size, viewport)
 	for element, i in canvas.elements {
@@ -102,6 +97,10 @@ resolve_canvas :: proc(canvas: Canvas, viewport: Size, allocator := context.allo
 			canvas_bounds = element.bounds,
 			actions = actions_for(element.kind),
 		}
+	}
+	if !resolved_ids_unique(elements, allocator) {
+		delete(elements, allocator)
+		return {}, false
 	}
 	return {elements = elements, allocator = allocator, transform = transform, has_canvas = true}, true
 }
