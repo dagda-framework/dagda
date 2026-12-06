@@ -17,6 +17,7 @@ Paragraph_Cluster :: struct {
 	style: Font_Style_Face,
 	px:    f32,
 	width: f32,
+	ascender: f32,
 }
 
 Cached_Paragraph :: struct {

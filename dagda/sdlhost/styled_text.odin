@@ -248,17 +248,15 @@ styled_append_committed_runs :: proc(
 	open_start := seg_start
 	open_end := seg_start
 	open_style: Resolved_Run_Style
-	open_width: f32 = 0
+	open_width, open_asc: f32
 
 	flush_run :: proc(
 		layout: ^Styled_Text_Layout,
-		font: ^Font,
 		start, end: int,
 		st: Resolved_Run_Style,
-		w: f32,
+		w, asc: f32,
 		pen_x, max_px, max_asc: ^f32,
 	) {
-		asc := font_ascender_styled(font, st.px, st.style)
 		append(&layout.runs, Styled_Run{
 			byte_start = start,
 			byte_end   = end,
@@ -299,28 +297,25 @@ styled_append_committed_runs :: proc(
 			measured = true
 			if cached != nil {
 				cached[i].px, cached[i].style, cached[i].width = st.px, st.style, cw
+				cached[i].ascender = font_ascender_styled(font, st.px, st.style)
 			}
 		}
-		if !has_open {
+		if !has_open || st != open_style {
+			if has_open {
+				flush_run(layout, open_start, open_end, open_style, open_width, open_asc, pen_x, max_px, max_asc)
+			}
 			has_open = true
 			open_start = abs_start
-			open_end = abs_end
 			open_style = st
-			open_width = cw
-		} else if st == open_style && abs_start == open_end {
-			open_end = abs_end
-			open_width += cw
-		} else {
-			flush_run(layout, font, open_start, open_end, open_style, open_width, pen_x, max_px, max_asc)
-			open_start = abs_start
-			open_end = abs_end
-			open_style = st
-			open_width = cw
+			open_width = 0
+			open_asc = cached != nil ? cached[i].ascender : font_ascender_styled(font, st.px, st.style)
 		}
+		open_end = abs_end
+		open_width += cw
 		abs_start = abs_end
 	}
 	if has_open {
-		flush_run(layout, font, open_start, open_end, open_style, open_width, pen_x, max_px, max_asc)
+		flush_run(layout, open_start, open_end, open_style, open_width, open_asc, pen_x, max_px, max_asc)
 	}
 	return
 }
