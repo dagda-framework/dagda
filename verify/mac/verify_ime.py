@@ -388,7 +388,15 @@ class Run:
         c["preedit_is_kana_after_typing"] = is_japanese(typing[-1]["preedit"])
         comp = [s for s in steps if s["composing"]]
         c["trace_ime_anchor_eq_caret_x"] = bool(comp) and all(abs(s["ime"][0] + s["ime_cursor"] - s["caret_x"]) <= 1.0 for s in comp)
-        c["ime_area_is_field"] = bool(comp) and all(tuple(s["ime"][:4]) == FIELD for s in comp)
+        # 8731450: under Cocoa the IME rect is narrowed to start at the active clause
+        # (or the caret when nothing is selected) on the caret line, inside the field.
+        def area_ok(s):
+            x, y, w, h = s["ime"]
+            start = s["sel_x"][0] if s.get("sel_x") else s["caret_x"]
+            fx_, fy_, fw_, fh_ = FIELD
+            return abs(x - int(start)) <= 1 and fx_ <= x and x + w <= fx_ + fw_ and fy_ <= y and y + h <= fy_ + fh_
+        c["ime_area_starts_at_clause_or_caret_in_field(<=1pt)"] = bool(comp) and all(area_ok(s) for s in comp)
+        self.report["ime_areas"] = [{"label": s["label"], "ime": s["ime"], "ime_cursor": s["ime_cursor"], "sel_x": s.get("sel_x"), "caret_x": s["caret_x"]} for s in comp]
         c["anchor_right_of_committed_text"] = bool(comp) and all(s["caret_x"] >= focus["caret_x"] - 0.5 for s in comp)
 
         # Cluster geometry (trace) on every composing step.
