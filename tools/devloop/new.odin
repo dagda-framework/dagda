@@ -3,6 +3,7 @@ package devloop
 // `dagda new PATH [--dagda DIR]`: a buildable starter app (#152).
 
 import "core:fmt"
+import vmem "core:mem/virtual"
 import "core:os"
 import "core:strings"
 
@@ -118,7 +119,14 @@ json_quote :: proc(b: ^strings.Builder, s: string) {
 GITIGNORE :: "build/\n.dagda/\n"
 
 cmd_new :: proc(argv: []string) -> int {
-	args, json := strip_json(argv, context.temp_allocator)
+	// Everything new allocates lives in one arena freed on every return.
+	scratch: vmem.Arena
+	if vmem.arena_init_growing(&scratch) != nil {
+		return emit_error({command = "new"}, {"Io_Error", "io", "out of memory", ""})
+	}
+	defer vmem.arena_destroy(&scratch)
+	context.allocator = vmem.arena_allocator(&scratch)
+	args, json := strip_json(argv)
 	r := Cli_Result{json = json, command = "new"}
 	path, dagda_flag: string
 	for i := 0; i < len(args); i += 1 {

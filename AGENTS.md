@@ -62,6 +62,11 @@ Open the PNG to look at it. For the same app state, fonts and window size, two
 change and one taken after it show exactly what moved. Details:
 [docs/capture.md](docs/capture.md).
 
+The `dagda` command ([docs/cli.md](docs/cli.md)) does the same with
+discovery: start the app with `--driver` instead of a socket path, then
+select apps and elements by name, role or text, wait, and read one JSON
+result with stable error codes and exit codes.
+
 `dagda-client` with no arguments prints its other commands (`hit-test`,
 `edits`, `preview`, `commit`). To drive real pointer and keyboard input,
 start the app with `--control-stdin` and write `click X Y`, `key NAME`,
