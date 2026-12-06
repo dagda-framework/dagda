@@ -300,14 +300,17 @@ test_text_commands_menu_toolbar_fallback_and_ime :: proc(t: ^testing.T) {
 test_text_commands_host_run_and_driver :: proc(t: ^testing.T) {
 	sync.mutex_guard(&sdl_test_mu)
 	Run_State :: struct {
-		app:        TC_App,
-		handle:     Rebuild_Handle,
-		done:       bool,
-		sock_path:  string,
-		connected:  bool,
-		pasted_ok:  bool,
-		worker:     ^thread.Thread,
-		watchdog:   ^thread.Thread,
+		app:                 TC_App,
+		handle:              Rebuild_Handle,
+		done:                bool,
+		field_focused:       bool,
+		selection_collapsed: bool,
+		sock_path:           string,
+		connected:           bool,
+		invokes_ok:          bool,
+		pasted_ok:           bool,
+		worker:              ^thread.Thread,
+		watchdog:            ^thread.Thread,
 	}
 	rs: Run_State
 	tc_init_app(&rs.app, "Alpha")
@@ -330,7 +333,17 @@ test_text_commands_host_run_and_driver :: proc(t: ^testing.T) {
 		editable_text_targets    = rs.app.editable[:],
 		menus                    = rs.app.menus[:],
 		keep_text_focus_on_press = tc_keep_focus,
-		on_ready                 = proc(d: rawptr, handle: Rebuild_Handle) {
+		on_text_selection        = proc(d: rawptr, sel: Text_Selection) -> bool {
+			s := (^Run_State)(d)
+			if sel.active && sel.id == TC_FIELD_ID {
+				sync.atomic_store_explicit(&s.field_focused, true, .Release)
+				if sel.anchor == sel.caret && sel.caret == len("Alpha") {
+					sync.atomic_store_explicit(&s.selection_collapsed, true, .Release)
+				}
+			}
+			return false
+		},
+		on_ready = proc(d: rawptr, handle: Rebuild_Handle) {
 			s := (^Run_State)(d)
 			s.handle = handle
 			s.watchdog = thread.create_and_start_with_data(s, proc(p: rawptr) {
@@ -349,7 +362,15 @@ test_text_commands_host_run_and_driver :: proc(t: ^testing.T) {
 					sync.atomic_store_explicit(&st.done, true, .Release)
 					request_close(st.handle)
 				}
-				// Focus the editable field via Tab, then invoke Select All, Copy, Right, Paste via driver menu items.
+				wait_flag :: proc(flag: ^bool) -> bool {
+					for _ in 0 ..< 150 {
+						if sync.atomic_load_explicit(flag, .Acquire) {
+							return true
+						}
+						time.sleep(5 * time.Millisecond)
+					}
+					return false
+				}
 				push_key :: proc(k: sdl.Keycode) {
 					ev: sdl.Event
 					ev.type = .KEY_DOWN
@@ -358,7 +379,11 @@ test_text_commands_host_run_and_driver :: proc(t: ^testing.T) {
 					ev.type = .KEY_UP
 					_ = sdl.PushEvent(&ev)
 				}
+				// Focus field via Tab and wait deterministically on on_text_selection.
 				push_key(sdl.K_TAB)
+				if !wait_flag(&st.field_focused) {
+					return
+				}
 
 				fd, ok := driver.connect_unix(st.sock_path)
 				if !ok {
@@ -373,27 +398,41 @@ test_text_commands_host_run_and_driver :: proc(t: ^testing.T) {
 					return driver.read_line(r)
 				}
 
+				// Invoke Select All and Copy via Edit menu items, asserting each reply.
 				for cmd in ([?]string{
 					"{\"op\":\"invoke\",\"id\":23,\"action\":\"activate\"}\n", // Select All
 					"{\"op\":\"invoke\",\"id\":21,\"action\":\"activate\"}\n", // Copy
 				}) {
-					if line, rok := roundtrip(fd, &reader, cmd); rok {
-						delete(line)
-					} else {
+					line, rok := roundtrip(fd, &reader, cmd)
+					if !rok {
+						return
+					}
+					ok_reply := strings.contains(line, `"ok":true`)
+					delete(line)
+					if !ok_reply {
 						return
 					}
 				}
-				// Collapse selection to end with Right arrow, then Paste via menu item -> "AlphaAlpha"
+
+				// Collapse selection to end with Right and wait deterministically on on_text_selection.
+				sync.atomic_store_explicit(&st.selection_collapsed, false, .Release)
 				push_key(sdl.K_RIGHT)
-				// Wait briefly via an inspect round-trip so the queued Right key processes before Paste.
-				if line, rok := roundtrip(fd, &reader, "{\"op\":\"inspect\",\"role\":\"doc.field\"}\n"); rok {
-					delete(line)
-				}
-				if line, rok := roundtrip(fd, &reader, "{\"op\":\"invoke\",\"id\":22,\"action\":\"activate\"}\n"); rok {
-					delete(line)
-				} else {
+				if !wait_flag(&st.selection_collapsed) {
 					return
 				}
+
+				// Paste via Edit menu item -> "AlphaAlpha", asserting ok reply.
+				paste_line, prok := roundtrip(fd, &reader, "{\"op\":\"invoke\",\"id\":22,\"action\":\"activate\"}\n")
+				if !prok {
+					return
+				}
+				paste_ok_reply := strings.contains(paste_line, `"ok":true`)
+				delete(paste_line)
+				if !paste_ok_reply {
+					return
+				}
+				st.invokes_ok = true
+
 				if line, rok := roundtrip(fd, &reader, "{\"op\":\"inspect\",\"role\":\"doc.field\"}\n"); rok {
 					st.pasted_ok = strings.contains(line, `"text":"AlphaAlpha"`)
 					delete(line)
@@ -415,6 +454,7 @@ test_text_commands_host_run_and_driver :: proc(t: ^testing.T) {
 
 	testing.expect_value(t, code, 0)
 	testing.expect(t, rs.connected)
+	testing.expect(t, rs.invokes_ok)
 	testing.expect(t, rs.pasted_ok)
 	testing.expect_value(t, rs.app.text, "AlphaAlpha")
 }
