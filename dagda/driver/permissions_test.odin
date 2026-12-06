@@ -57,16 +57,22 @@ perm_send_recv :: proc(t: ^testing.T, srv: ^Server, frame: ^dagda.Frame, handler
 }
 
 @(private = "file")
+perm_join :: proc(elems: []string) -> string {
+	p, _ := filepath.join(elems, context.allocator)
+	return p
+}
+
+@(private = "file")
 perm_temp_dir :: proc(prefix: string) -> string {
 	name := fmt.aprintf("%s-%d", prefix, os.get_pid())
 	defer delete(name)
 	base, err := os.temp_dir(context.allocator)
 	if err != nil || len(base) == 0 {
 		if len(base) > 0 { delete(base) }
-		return filepath.join({"/tmp", name})
+		return perm_join({"/tmp", name})
 	}
 	defer delete(base)
-	return filepath.join({base, name})
+	return perm_join({base, name})
 }
 
 @(test)
@@ -75,9 +81,9 @@ test_permissions_auth_scopes_preview_roles_and_host_ops :: proc(t: ^testing.T) {
 	defer delete(dir)
 	_ = os.make_directory(dir)
 	defer os.remove_all(dir)
-	sock_path := filepath.join({dir, "app.sock"})
+	sock_path := perm_join({dir, "app.sock"})
 	defer delete(sock_path)
-	tok_path := filepath.join({dir, "launch.token"})
+	tok_path := perm_join({dir, "launch.token"})
 	defer delete(tok_path)
 
 	TITLE_ID :: dagda.Object_Id(10)
@@ -167,7 +173,7 @@ test_permissions_auth_scopes_preview_roles_and_host_ops :: proc(t: ^testing.T) {
 	defer server_stop(&srv)
 
 	// Attempting to start another server reusing an existing token_file fails closed on all OSs.
-	dup_sock := filepath.join({dir, "dup.sock"})
+	dup_sock := perm_join({dir, "dup.sock"})
 	defer delete(dup_sock)
 	dup_srv: Server
 	testing.expect(t, !server_start_with_policy(&dup_srv, dup_sock, policy))
@@ -396,9 +402,9 @@ test_permissions_token_file_replacement_preserved :: proc(t: ^testing.T) {
 	defer delete(dir)
 	_ = os.make_directory(dir)
 	defer os.remove_all(dir)
-	sock_path := filepath.join({dir, "app.sock"})
+	sock_path := perm_join({dir, "app.sock"})
 	defer delete(sock_path)
-	tok_path := filepath.join({dir, "launch.token"})
+	tok_path := perm_join({dir, "launch.token"})
 	defer delete(tok_path)
 
 	srv: Server
@@ -411,7 +417,7 @@ test_permissions_token_file_replacement_preserved :: proc(t: ^testing.T) {
 	// Replace tok_path with a sibling file while server is running.
 	// On POSIX unlink+create tests immediate inode reuse protection; on Windows
 	// rename+create moves the pinned file aside while keeping its handle open.
-	moved_path := filepath.join({dir, "old.token"})
+	moved_path := perm_join({dir, "old.token"})
 	defer delete(moved_path)
 	when ODIN_OS == .Windows {
 		testing.expect(t, os.rename(tok_path, moved_path) == nil)

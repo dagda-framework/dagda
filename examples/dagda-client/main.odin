@@ -19,6 +19,7 @@ usage :: proc() {
 	fmt.eprintln("       dagda-client [--token-file <path>] <socket-path> preview <id> <edit> <base_revision> rect <x> <y> <width> <height>")
 	fmt.eprintln("       dagda-client [--token-file <path>] <socket-path> commit  <id> <edit> <base_revision> text <text>")
 	fmt.eprintln("       dagda-client [--token-file <path>] <socket-path> commit  <id> <edit> <base_revision> rect <x> <y> <width> <height>")
+	fmt.eprintln("       dagda-client [--token-file <path>] <socket-path> raw     <json>")
 	fmt.eprintln("       (or set DAGDA_TOKEN_FILE=<path> to authenticate before issuing the command)")
 }
 
@@ -55,6 +56,12 @@ run_client :: proc() -> int {
 	out_path := ""
 
 	switch cmd {
+	case "raw":
+		if len(args) != 3 {
+			usage()
+			return 2
+		}
+		strings.write_string(&b, args[2])
 	case "tree":
 		if len(args) != 2 {
 			usage()

@@ -74,6 +74,13 @@ jobs:
           SDL_AUDIODRIVER: dummy
         run: python3 dagda/sdlhost/tests/signal_lifecycle_test.py
 
+      - name: Run the file-shortcuts native dialog e2e test
+        env:
+          SDL_AUDIODRIVER: dummy
+        run: |
+          SDL_VIDEODRIVER=dummy python3 examples/file-shortcuts/tests/dialog_e2e_test.py
+          SDL_VIDEODRIVER=offscreen python3 examples/file-shortcuts/tests/dialog_e2e_test.py
+
       - name: Build the title window and counter example
         run: |
           mkdir -p build
@@ -412,6 +419,15 @@ jobs:
           SDL_AUDIODRIVER: dummy
         run: python3 examples/counter/tests/capture_test.py build/counter-capture-146
 
+      - name: Run the file-shortcuts native dialog e2e test
+        env:
+          SDL_VIDEODRIVER: dummy
+          SDL_AUDIODRIVER: dummy
+        run: python3 examples/file-shortcuts/tests/dialog_e2e_test.py
+
+      - name: Run the macOS native NSOpenPanel appearance and cancel smoke
+        run: python3 examples/file-shortcuts/tests/native_panel_smoke.py
+
       - name: Run the driver permissions acceptance test
         env:
           SDL_VIDEODRIVER: dummy
@@ -529,6 +545,29 @@ jobs:
           $env:LIB = "C:\vcpkg\installed\x64-windows\lib;$env:LIB"
           $env:PATH = "C:\vcpkg\installed\x64-windows\bin;$env:PATH"
           & ./scripts/odin.ps1 test dagda/sdlhost "-collection:dagda=."
+
+      - name: Run the file-shortcuts dialog e2e test on Windows
+        shell: pwsh
+        timeout-minutes: 5
+        env:
+          SDL_VIDEODRIVER: dummy
+          SDL_AUDIODRIVER: dummy
+        run: |
+          $pin = (Get-Content -Raw dagda.lock | ConvertFrom-Json).platforms.'windows-amd64'
+          $env:ODIN = (Resolve-Path ".tools/odin-$($pin.version)/odin.exe").Path
+          $env:LIB = "C:\vcpkg\installed\x64-windows\lib;$env:LIB"
+          $env:PATH = "C:\vcpkg\installed\x64-windows\bin;$env:PATH"
+          python examples/file-shortcuts/tests/dialog_e2e_test.py
+
+      - name: Run the Windows native IFileDialog appearance and cancel smoke
+        shell: pwsh
+        timeout-minutes: 5
+        run: |
+          $pin = (Get-Content -Raw dagda.lock | ConvertFrom-Json).platforms.'windows-amd64'
+          $env:ODIN = (Resolve-Path ".tools/odin-$($pin.version)/odin.exe").Path
+          $env:LIB = "C:\vcpkg\installed\x64-windows\lib;$env:LIB"
+          $env:PATH = "C:\vcpkg\installed\x64-windows\bin;$env:PATH"
+          python examples/file-shortcuts/tests/native_panel_smoke.py
 
       - name: Run the shared-text acceptance test on Windows
         shell: pwsh

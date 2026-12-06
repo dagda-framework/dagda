@@ -728,6 +728,7 @@ Host :: struct {
 	pressed_id:    dagda.Object_Id,
 	pointer:       Pointer_State,
 	drop:          Drop_State,
+	file_dialog:   File_Dialog_State,
 	focus:         Focus_State,
 	text_edit:                 Text_Edit_State,
 	text_edit_had_text:        bool,
@@ -2970,6 +2971,7 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 	// Release cached glyph textures before DestroyRenderer frees the renderer.
 	defer font_destroy_textures(&h.font)
 	defer drop_destroy(&h.drop)
+	defer file_dialog_destroy(&h.file_dialog)
 	defer host_clear_pending_text_cmd_edit(&h)
 	defer text_edit_destroy(&h.text_edit)
 	defer dagda.frame_destroy(&h.driver_frame)
@@ -3016,6 +3018,9 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 		}
 		h.view_source = host_view_source(&h)
 		if driver.server_register_view(&srv, &h.view_source) != .None {
+			return 1
+		}
+		if file_dialog_register_ops(&srv, &h) != .None {
 			return 1
 		}
 	}
@@ -3181,6 +3186,14 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 		}
 
 		if running { hover_flush(&h) }
+		if running && host_poll_file_dialog(&h) {
+			if !host_rebuild_frame(&h) {
+				exit_code = 1
+				running = false
+			} else {
+				h.needs_redraw = true
+			}
+		}
 
 		if running && srv.active {
 			prev_host := dispatch_host

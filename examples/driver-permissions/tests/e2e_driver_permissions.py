@@ -138,6 +138,15 @@ def main() -> None:
             rc, tree = run_cli(client_bin, [sock_path, "tree"], env=env_tok)
             assert rc == 0 and tree.get("ok") and "elements" in tree, (rc, tree)
 
+            # Explicit --token-file and DAGDA_TOKEN_FILE both work with the raw subcommand:
+            # read-scoped tree succeeds while dialog / dialog-answer are refused without Dialog scope.
+            rc, raw_tree = run_cli(client_bin, ["--token-file", token_path, sock_path, "raw", '{"op":"tree"}'])
+            assert rc == 0 and raw_tree.get("ok") and "elements" in raw_tree, (rc, raw_tree)
+            rc, raw_dlg = run_cli(client_bin, ["--token-file", token_path, sock_path, "raw", '{"op":"dialog"}'])
+            assert rc != 0 and raw_dlg == {"ok": False, "error": "Permission_Denied"}, (rc, raw_dlg)
+            rc, raw_ans = run_cli(client_bin, [sock_path, "raw", '{"op":"dialog-answer","cancel":true}'], env=env_tok)
+            assert rc != 0 and raw_ans == {"ok": False, "error": "Permission_Denied"}, (rc, raw_ans)
+
             for denied_args in (
                 [sock_path, "preview", "10", "set_title", "1", "text", "No"],
                 [sock_path, "commit", "10", "set_title", "1", "text", "No"],
