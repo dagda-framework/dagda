@@ -207,8 +207,9 @@ foreign freetype {
 	FT_New_Face        :: proc(library: FT_Library, filepathname: cstring, face_index: c.long, aface: ^FT_Face) -> FT_Error ---
 	FT_Done_Face       :: proc(face: FT_Face) -> FT_Error ---
 	FT_Set_Pixel_Sizes :: proc(face: FT_Face, pixel_width: u32, pixel_height: u32) -> FT_Error ---
-	FT_Get_Char_Index  :: proc(face: FT_Face, charcode: c.ulong) -> u32 ---
-	FT_Load_Glyph      :: proc(face: FT_Face, glyph_index: u32, load_flags: i32) -> FT_Error ---
+	FT_Get_Char_Index      :: proc(face: FT_Face, charcode: c.ulong) -> u32 ---
+	FT_Load_Glyph          :: proc(face: FT_Face, glyph_index: u32, load_flags: i32) -> FT_Error ---
+	FT_Get_Postscript_Name :: proc(face: FT_Face) -> cstring ---
 }
 
 Font_Style_Face :: enum u8 {
@@ -294,6 +295,10 @@ DEFAULT_FALLBACK_FONT_PATHS :: [?]string{
 }
 
 font_init :: proc(font: ^Font) -> bool {
+	return font_init_ex(font, false)
+}
+
+font_init_ex :: proc(font: ^Font, use_system_fonts: bool) -> bool {
 	if FT_Init_FreeType(&font.lib) != 0 {
 		fmt.eprintln("FT_Init_FreeType failed")
 		return false
@@ -302,6 +307,19 @@ font_init :: proc(font: ^Font) -> bool {
 	if custom_path, ok := os.lookup_env("DAGDA_FONT", context.allocator); ok {
 		defer delete(custom_path)
 		if font_load_face(font, custom_path) {
+			loaded = true
+		}
+	}
+	sys_fonts: Platform_Font_List
+	has_sys_fonts := false
+	if use_system_fonts {
+		sys_fonts, has_sys_fonts = platform_system_fonts()
+	}
+	defer if has_sys_fonts {
+		platform_font_list_destroy(&sys_fonts)
+	}
+	if !loaded && has_sys_fonts && len(sys_fonts.primary) > 0 {
+		if font_load_face(font, sys_fonts.primary) {
 			loaded = true
 		}
 	}
@@ -318,6 +336,11 @@ font_init :: proc(font: ^Font) -> bool {
 		font.lib = nil
 		fmt.eprintln("No TrueType font found. Set DAGDA_FONT or install ttf-liberation / fonts-liberation.")
 		return false
+	}
+	if has_sys_fonts {
+		for path in sys_fonts.fallbacks {
+			_ = font_add_fallback_face(font, path)
+		}
 	}
 	for path in DEFAULT_FALLBACK_FONT_PATHS {
 		_ = font_add_fallback_face(font, path)

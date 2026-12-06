@@ -74,14 +74,15 @@ label_draw :: proc(h: ^Host, bounds: dagda.Rect, text: string, style: dagda.Labe
 	r := h.renderer
 	styled := dagda.label_style_is_set(style)
 	rect_px := scale_frect({x = bounds.x, y = bounds.y, w = bounds.width, h = bounds.height}, scale_x, scale_y)
+	pal := appearance_palette(h)
 	if (style.box.? or_else .Box) == .Box {
-		sdl.SetRenderDrawColor(r, 31, 36, 47, 255)
+		sdl.SetRenderDrawColor(r, pal.label_bg.r, pal.label_bg.g, pal.label_bg.b, pal.label_bg.a)
 		sdl.RenderFillRect(r, &rect_px)
-		sdl.SetRenderDrawColor(r, 56, 65, 84, 255)
+		sdl.SetRenderDrawColor(r, pal.label_border.r, pal.label_border.g, pal.label_border.b, pal.label_border.a)
 		sdl.RenderRect(r, &rect_px)
 	}
 
-	color := LABEL_TEXT_COLOR
+	color := pal.label_text
 	if c, ok := style.color.?; ok {
 		color = {c.r, c.g, c.b, c.a}
 	}

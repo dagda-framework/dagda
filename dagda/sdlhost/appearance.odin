@@ -1,0 +1,466 @@
+package sdlhost
+
+import "core:encoding/json"
+import "core:fmt"
+import "core:os"
+import "core:strconv"
+import "core:strings"
+import "dagda:dagda"
+import "dagda:dagda/driver"
+import sdl "vendor:sdl3"
+
+// System appearance, reduced motion, and platform font defaults (issue #170,
+// coordinated with #161 reduced motion).
+//
+// Platform-specific OS queries are factored into appearance_linux.odin,
+// appearance_darwin.odin, and appearance_windows.odin so host.odin stays free
+// of OS-specific code.
+//
+// Deterministic test overrides (checked after platform query, before delivery):
+//   DAGDA_APPEARANCE_SCHEME=light|dark
+//   DAGDA_APPEARANCE_ACCENT=#RRGGBB|#RRGGBBAA
+//   DAGDA_APPEARANCE_TEXT_SCALE=<float in 0.5..4.0>
+//   DAGDA_APPEARANCE_CONTRAST=normal|high
+//   DAGDA_REDUCED_MOTION=1|true|0|false
+//
+// Headless runs (--snap / --tree) pin to dagda.appearance_default() plus any
+// explicit env overrides above so captures remain deterministic across hosts.
+
+APPEARANCE_POLL_INTERVAL_MS :: u64(1000)
+
+// Appearance_Change_Handler is invoked on the host thread when the system
+// appearance changes. The host rebuilds the frame once after notifying the app.
+Appearance_Change_Handler :: #type proc(user_data: rawptr, appearance: dagda.System_Appearance)
+
+@(private = "package")
+Appearance_Override_Mask :: enum u8 {
+	Scheme,
+	Accent,
+	Text_Scale,
+	Contrast,
+	Reduced_Motion,
+}
+@(private = "package")
+Appearance_Override_Set :: bit_set[Appearance_Override_Mask]
+
+@(private = "package")
+Appearance_State :: struct {
+	initialized:    bool,
+	headless:       bool,
+	current:        dagda.System_Appearance,
+	override_mask:  Appearance_Override_Set,
+	override_val:   dagda.System_Appearance,
+	last_poll_ms:   u64,
+}
+
+@(private = "package")
+Platform_Font_List :: struct {
+	primary:   string,
+	fallbacks: [dynamic]string,
+}
+
+@(private = "package")
+platform_font_list_destroy :: proc(l: ^Platform_Font_List) {
+	delete(l.primary)
+	for f in l.fallbacks {
+		delete(f)
+	}
+	delete(l.fallbacks)
+	l^ = {}
+}
+
+// system_appearance returns the host's current normalized System_Appearance.
+// Safe to call from App.view/canvas builders and host callbacks. Outside a
+// live host, returns dagda.appearance_default() with any env overrides applied.
+system_appearance :: proc() -> dagda.System_Appearance {
+	h := dispatch_host != nil ? dispatch_host : callback_host
+	if h != nil && h.appearance.initialized {
+		return h.appearance.current
+	}
+	return appearance_apply_env_overrides(dagda.appearance_default())
+}
+
+// reduced_motion reports whether the user prefers reduced motion (from OS
+// accessibility settings, DAGDA_REDUCED_MOTION, or --control-stdin override).
+// Provided as the shared query contract for #161 transitions and animations.
+reduced_motion :: proc() -> bool {
+	return system_appearance().reduced_motion
+}
+
+// default_font_path returns the primary font file path loaded by the active
+// host, or "" outside a live host.
+default_font_path :: proc() -> string {
+	h := dispatch_host != nil ? dispatch_host : callback_host
+	if h == nil || !h.font.loaded {
+		return ""
+	}
+	return h.font.font_path
+}
+
+// Loaded_Font_Info reports metadata directly from the live primary FT_Face
+// currently used by the host for text rendering.
+Loaded_Font_Info :: struct {
+	path:       string,
+	face_index: int,
+	family:     string,
+	style:      string,
+	postscript: string,
+}
+
+// loaded_font_info reads the primary font path and live FT_Face metadata
+// (face_index, family_name, style_name, PostScript name) from the active host.
+loaded_font_info :: proc() -> (info: Loaded_Font_Info, ok: bool) {
+	h := dispatch_host != nil ? dispatch_host : callback_host
+	if h == nil || !h.font.loaded || h.font.face == nil {
+		return {}, false
+	}
+	face := h.font.face
+	info.path = h.font.font_path
+	info.face_index = int(face.face_index)
+	if face.family_name != nil {
+		info.family = string(face.family_name)
+	}
+	if face.style_name != nil {
+		info.style = string(face.style_name)
+	}
+	if ps := FT_Get_Postscript_Name(face); ps != nil {
+		info.postscript = string(ps)
+	}
+	return info, true
+}
+
+@(private = "package")
+Appearance_Palette :: struct {
+	letterbox:    sdl.Color,
+	canvas_bg:    sdl.Color,
+	window_bg:    sdl.Color,
+	label_bg:     sdl.Color,
+	label_border: sdl.Color,
+	label_text:   sdl.Color,
+}
+
+// appearance_palette returns the host chrome colors for the active color scheme.
+// Dark (and headless default) preserves the exact legacy RGB values so existing
+// --snap tests remain byte-identical.
+@(private = "package")
+appearance_palette :: proc(h: ^Host) -> Appearance_Palette {
+	if h != nil && h.appearance.initialized && h.appearance.current.color_scheme == .Light {
+		if h.appearance.current.contrast == .High {
+			return {
+				letterbox    = {235, 238, 242, 255},
+				canvas_bg    = {255, 255, 255, 255},
+				window_bg    = {255, 255, 255, 255},
+				label_bg     = {248, 249, 252, 255},
+				label_border = {24, 28, 36, 255},
+				label_text   = {0, 0, 0, 255},
+			}
+		}
+		return {
+			letterbox    = {228, 232, 238, 255},
+			canvas_bg    = {246, 248, 251, 255},
+			window_bg    = {244, 246, 250, 255},
+			label_bg     = {255, 255, 255, 255},
+			label_border = {206, 212, 222, 255},
+			label_text   = {20, 24, 32, 255},
+		}
+	}
+	return {
+		letterbox    = {14, 16, 22, 255},
+		canvas_bg    = {26, 31, 42, 255},
+		window_bg    = {22, 25, 32, 255},
+		label_bg     = {31, 36, 47, 255},
+		label_border = {56, 65, 84, 255},
+		label_text   = LABEL_TEXT_COLOR,
+	}
+}
+
+@(private = "package")
+appearance_parse_hex_color :: proc(s: string) -> (c: dagda.Color, ok: bool) {
+	t := strings.trim_space(s)
+	if strings.has_prefix(t, "#") {
+		t = t[1:]
+	}
+	if len(t) != 6 && len(t) != 8 {
+		return {}, false
+	}
+	parse_byte :: proc(h: string) -> (u8, bool) {
+		v, parsed := strconv.parse_u64_of_base(h, 16)
+		if !parsed || v > 255 {
+			return 0, false
+		}
+		return u8(v), true
+	}
+	r, ok_r := parse_byte(t[0:2])
+	g, ok_g := parse_byte(t[2:4])
+	b, ok_b := parse_byte(t[4:6])
+	a: u8 = 255
+	ok_a := true
+	if len(t) == 8 {
+		a, ok_a = parse_byte(t[6:8])
+	}
+	if !ok_r || !ok_g || !ok_b || !ok_a {
+		return {}, false
+	}
+	return {r, g, b, a}, true
+}
+
+@(private = "package")
+appearance_parse_bool :: proc(s: string) -> (val: bool, ok: bool) {
+	t := strings.trim_space(s)
+	switch t {
+	case "1", "true", "TRUE", "True", "yes", "on":
+		return true, true
+	case "0", "false", "FALSE", "False", "no", "off":
+		return false, true
+	}
+	return false, false
+}
+
+@(private = "package")
+appearance_apply_env_overrides :: proc(base: dagda.System_Appearance) -> dagda.System_Appearance {
+	out := base
+	if v, ok := os.lookup_env("DAGDA_APPEARANCE_SCHEME", context.allocator); ok {
+		defer delete(v)
+		switch strings.trim_space(v) {
+		case "light", "LIGHT", "Light": out.color_scheme = .Light
+		case "dark", "DARK", "Dark":    out.color_scheme = .Dark
+		}
+	}
+	if v, ok := os.lookup_env("DAGDA_APPEARANCE_ACCENT", context.allocator); ok {
+		defer delete(v)
+		tv := strings.trim_space(v)
+		if tv == "none" || tv == "NONE" || tv == "None" {
+			out.has_accent = false
+		} else if col, col_ok := appearance_parse_hex_color(tv); col_ok {
+			out.accent = col
+			out.has_accent = true
+		}
+	}
+	if v, ok := os.lookup_env("DAGDA_APPEARANCE_TEXT_SCALE", context.allocator); ok {
+		defer delete(v)
+		if f, fok := strconv.parse_f32(strings.trim_space(v)); fok {
+			out.text_scale = f
+		}
+	}
+	if v, ok := os.lookup_env("DAGDA_APPEARANCE_CONTRAST", context.allocator); ok {
+		defer delete(v)
+		switch strings.trim_space(v) {
+		case "high", "HIGH", "High", "1", "true":   out.contrast = .High
+		case "normal", "NORMAL", "Normal", "0", "false": out.contrast = .Normal
+		}
+	}
+	if v, ok := os.lookup_env("DAGDA_REDUCED_MOTION", context.allocator); ok {
+		defer delete(v)
+		if b, bok := appearance_parse_bool(v); bok {
+			out.reduced_motion = b
+		}
+	}
+	return dagda.appearance_normalize(out)
+}
+
+@(private = "file")
+appearance_apply_control_overrides :: proc(s: ^Appearance_State, base: dagda.System_Appearance) -> dagda.System_Appearance {
+	out := base
+	if .Scheme in s.override_mask         { out.color_scheme = s.override_val.color_scheme }
+	if .Accent in s.override_mask         { out.accent = s.override_val.accent; out.has_accent = s.override_val.has_accent }
+	if .Text_Scale in s.override_mask     { out.text_scale = s.override_val.text_scale }
+	if .Contrast in s.override_mask       { out.contrast = s.override_val.contrast }
+	if .Reduced_Motion in s.override_mask { out.reduced_motion = s.override_val.reduced_motion }
+	return dagda.appearance_normalize(out)
+}
+
+@(private = "package")
+appearance_sdl_color_scheme :: proc() -> dagda.Color_Scheme {
+	#partial switch sdl.GetSystemTheme() {
+	case .LIGHT: return .Light
+	case .DARK:  return .Dark
+	}
+	return .Unspecified
+}
+
+@(private = "package")
+appearance_query_effective :: proc(s: ^Appearance_State) -> dagda.System_Appearance {
+	base: dagda.System_Appearance
+	if s.headless {
+		base = dagda.appearance_default()
+	} else {
+		base = platform_query_appearance()
+		if base.color_scheme == .Unspecified {
+			base.color_scheme = .Dark
+		}
+	}
+	with_env := appearance_apply_env_overrides(base)
+	return appearance_apply_control_overrides(s, with_env)
+}
+
+@(private = "package")
+appearance_use_system_fonts :: proc(headless: bool) -> bool {
+	if v, ok := os.lookup_env("DAGDA_FONT_SYSTEM", context.allocator); ok {
+		defer delete(v)
+		if b, bok := appearance_parse_bool(v); bok {
+			return b
+		}
+	}
+	return !headless
+}
+
+@(private = "package")
+appearance_init :: proc(h: ^Host, headless: bool) {
+	h.appearance = {
+		initialized  = true,
+		headless     = headless,
+		last_poll_ms = sdl.GetTicks(),
+	}
+	h.appearance.current = appearance_query_effective(&h.appearance)
+}
+
+// appearance_refresh re-queries the OS appearance (plus overrides) and, if
+// anything changed, updates h.appearance.current, notifies App.on_appearance,
+// and returns true so the host rebuilds the frame.
+@(private = "package")
+appearance_refresh :: proc(h: ^Host) -> bool {
+	if !h.appearance.initialized {
+		return false
+	}
+	next := appearance_query_effective(&h.appearance)
+	if dagda.appearance_equal(h.appearance.current, next) {
+		return false
+	}
+	h.appearance.current = next
+	if h.app.on_appearance != nil {
+		prev_host := dispatch_host
+		dispatch_host = h
+		defer dispatch_host = prev_host
+		h.app.on_appearance(h.app.user_data, next)
+	}
+	return true
+}
+
+// appearance_poll_periodic checks for OS appearance changes that SDL does not
+// deliver as SDL_EVENT_SYSTEM_THEME_CHANGED (such as reduced motion, high
+// contrast, text scale, or accent colour) at a bounded 1s cadence on live
+// desktop runs. Skipped on headless runs and dummy/offscreen video drivers.
+@(private = "package")
+appearance_poll_periodic :: proc(h: ^Host, now_ms: u64, video_driver: string) -> bool {
+	if !h.appearance.initialized || h.appearance.headless {
+		return false
+	}
+	if video_driver == "dummy" || video_driver == "offscreen" {
+		return false
+	}
+	if now_ms < h.appearance.last_poll_ms + APPEARANCE_POLL_INTERVAL_MS {
+		return false
+	}
+	h.appearance.last_poll_ms = now_ms
+	return appearance_refresh(h)
+}
+
+// appearance_apply_control_line handles `--control-stdin` lines of the form:
+//   appearance scheme=light|dark contrast=normal|high reduced_motion=0|1 text_scale=1.25 accent=#rrggbb
+//   appearance reset
+@(private = "package")
+appearance_apply_control_line :: proc(h: ^Host, args_str: string) -> (changed: bool, ok: bool) {
+	fields := strings.fields(args_str)
+	defer delete(fields)
+	if len(fields) == 0 {
+		return false, false
+	}
+	next_mask := h.appearance.override_mask
+	next_val := h.appearance.override_val
+	for f in fields {
+		if f == "reset" {
+			next_mask = {}
+			next_val = {}
+			continue
+		}
+		eq := strings.index_byte(f, '=')
+		if eq <= 0 || eq + 1 >= len(f) {
+			return false, false
+		}
+		k := f[:eq]
+		v := f[eq + 1:]
+		switch k {
+		case "scheme":
+			switch v {
+			case "light": next_val.color_scheme = .Light
+			case "dark":  next_val.color_scheme = .Dark
+			case: return false, false
+			}
+			next_mask += {.Scheme}
+		case "contrast":
+			switch v {
+			case "normal": next_val.contrast = .Normal
+			case "high":   next_val.contrast = .High
+			case: return false, false
+			}
+			next_mask += {.Contrast}
+		case "reduced_motion":
+			b, bok := appearance_parse_bool(v)
+			if !bok { return false, false }
+			next_val.reduced_motion = b
+			next_mask += {.Reduced_Motion}
+		case "text_scale":
+			tf, tok := strconv.parse_f32(v)
+			if !tok { return false, false }
+			next_val.text_scale = tf
+			next_mask += {.Text_Scale}
+		case "accent":
+			if v == "none" {
+				next_val.has_accent = false
+				next_val.accent = dagda.APPEARANCE_DEFAULT_ACCENT
+			} else {
+				col, cok := appearance_parse_hex_color(v)
+				if !cok { return false, false }
+				next_val.accent = col
+				next_val.has_accent = true
+			}
+			next_mask += {.Accent}
+		case:
+			return false, false
+		}
+	}
+	h.appearance.override_mask = next_mask
+	h.appearance.override_val = next_val
+	return appearance_refresh(h), true
+}
+
+// --- Driver read-only op: {"op":"appearance"} (.Read / .Inspect) ---
+
+@(private = "package")
+appearance_register_ops :: proc(srv: ^driver.Server, h: ^Host) -> driver.Host_Op_Error {
+	if srv == nil || h == nil {
+		return .Invalid
+	}
+	return driver.server_register_op(srv, {
+		name   = "appearance",
+		access = .Read,
+		ctx    = h,
+		handle = host_driver_appearance_op,
+	})
+}
+
+@(private = "package")
+host_driver_appearance_op :: proc(ctx: rawptr, frame: dagda.Frame, req: driver.Request) -> (reply: string, applied: bool) {
+	_ = frame
+	_ = req
+	h := (^Host)(ctx)
+	if h == nil {
+		return driver.reply_error("Host_Unavailable"), false
+	}
+	ap := h.appearance.current
+	b: strings.Builder
+	strings.builder_init(&b)
+	strings.write_string(&b, "{\"ok\":true,\"color_scheme\":")
+	driver.write_json_string(&b, dagda.color_scheme_name(ap.color_scheme))
+	strings.write_string(&b, ",\"contrast\":")
+	driver.write_json_string(&b, dagda.contrast_mode_name(ap.contrast))
+	strings.write_string(&b, ap.reduced_motion ? ",\"reduced_motion\":true" : ",\"reduced_motion\":false")
+	strings.write_string(&b, ",\"text_scale\":")
+	driver.write_f32_exact(&b, ap.text_scale)
+	strings.write_string(&b, ap.has_accent ? ",\"has_accent\":true" : ",\"has_accent\":false")
+	fmt.sbprintf(&b, ",\"accent\":\"#%02x%02x%02x%02x\"", ap.accent.r, ap.accent.g, ap.accent.b, ap.accent.a)
+	strings.write_string(&b, ",\"font_path\":")
+	driver.write_json_string(&b, h.font.loaded ? h.font.font_path : "")
+	strings.write_byte(&b, '}')
+	return strings.to_string(b), false
+}
