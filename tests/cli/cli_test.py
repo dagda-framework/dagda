@@ -33,6 +33,7 @@ skipped: signals, file modes, a clean SIGTERM exit, and the fake apps
 
 import json
 import os
+import shutil
 import signal
 import socket
 import stat
@@ -70,7 +71,9 @@ def build(pkg, out):
 
 class Env:
     def __init__(self):
-        self.tmp = Path(tempfile.mkdtemp(prefix="dagda-cli-test."))
+        # Short: socket paths live here, and AF_UNIX allows ~104 bytes
+        # (macOS runners' TMPDIR alone is ~50). Private (0700) either way.
+        self.tmp = Path(tempfile.mkdtemp(prefix="dct.", dir="/tmp" if POSIX else None))
         self.rt = self.tmp / "rt"
         self.rt.mkdir(mode=0o700)
         os.chmod(self.rt, 0o700)
@@ -285,6 +288,7 @@ class FakeApp:
     """A driver socket that answers about/inspect but misbehaves on mutation."""
 
     def __init__(self, path, mode, extra_elements=0, input_reply=None, about_extra=None):
+        assert len(str(path).encode()) < 100, f"socket path too long for AF_UNIX: {path}"
         self.mode = mode
         self.input_reply = input_reply
         self.about_extra = about_extra if about_extra is not None else {"input_queued": 1, "input_done": 0}
@@ -364,8 +368,8 @@ def test_may_have_applied(e: Env):
         ("marker not queued", {"ok": True, "kind": "key", "seq": 1, "tracked": False}, {"input_queued": 1, "input_done": 1}),
         ("no input_done", {"ok": True, "kind": "key", "seq": 1}, {"input_queued": 1}),
     )
-    for name, input_reply, about in cases:
-        path = e.tmp / f"fake-ack-{len(name)}-{name.replace(' ', '')}.sock"
+    for i, (name, input_reply, about) in enumerate(cases):
+        path = e.tmp / f"ack{i}.sock"
         fake = FakeApp(path, "refuse", input_reply=input_reply, about_extra=about)
         rc, out, _ = e.dagda("input", "key", "enter", "--socket", str(path), "--timeout", "1", "--json")
         err = error_of(out)
@@ -373,15 +377,15 @@ def test_may_have_applied(e: Env):
               and err.get("may_have_applied") is True, out)
         fake.close()
     # Success needs input_done to reach this input's seq.
-    path = e.tmp / "fake-ack-ok.sock"
+    path = e.tmp / "ack-late.sock"
     fake = FakeApp(path, "refuse", input_reply={"ok": True, "kind": "key", "seq": 3, "tracked": True},
                    about_extra={"input_queued": 3, "input_done": 2})
     rc, out, _ = e.dagda("input", "key", "enter", "--socket", str(path), "--timeout", "1", "--json")
     check("input: an earlier seq handled is not this one", rc == 1 and error_of(out).get("code") == "Timeout", out)
     fake.close()
-    fake = FakeApp(e.tmp / "fake-ack-ok2.sock", "refuse", input_reply={"ok": True, "kind": "key", "seq": 3, "tracked": True},
+    fake = FakeApp(e.tmp / "ack-ok.sock", "refuse", input_reply={"ok": True, "kind": "key", "seq": 3, "tracked": True},
                    about_extra={"input_queued": 3, "input_done": 3})
-    rc, out, _ = e.dagda("input", "key", "enter", "--socket", str(e.tmp / "fake-ack-ok2.sock"), "--timeout", "1", "--json")
+    rc, out, _ = e.dagda("input", "key", "enter", "--socket", str(e.tmp / "ack-ok.sock"), "--timeout", "1", "--json")
     check("input: handled once input_done reaches seq", rc == 0 and out["result"]["seq"] == 3, out)
     fake.close()
 
@@ -570,6 +574,7 @@ def main():
         test_doctor(e)
     finally:
         e.stop_all()
+        shutil.rmtree(e.tmp, ignore_errors=True)
     if failures:
         print(f"{len(failures)} FAILED: {failures}")
         return 1
