@@ -16,7 +16,7 @@ ODIN = ROOT / "scripts/odin.sh"
 
 
 def summarize(rows):
-    print("mode      rows operation  painted  p50 ms  p95 ms  p99 ms  allocs/frame  live KiB")
+    print("mode      rows operation submitted  p50 ms  p95 ms  p99 ms  allocs/frame  live KiB")
     for mode, count, op in dict.fromkeys((r["mode"], r["rows"], r["operation"]) for r in rows):
         group = [r for r in rows if (r["mode"], r["rows"], r["operation"]) == (mode, count, op)]
         times = sorted(int(r["frame_ns"]) / 1e6 for r in group)
