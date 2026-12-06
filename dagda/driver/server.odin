@@ -320,6 +320,34 @@ server_poll_edits :: proc(
 	return server_poll_source(srv, frame, handler, user_data, source, true, rebuild_ctx, rebuild_frame)
 }
 
+@(private = "file")
+Single_Window_Router :: struct {
+	frame:         ^dagda.Frame,
+	handler:       dagda.Action_Handler,
+	user_data:     rawptr,
+	source:        Edit_Source,
+	use_edits:     bool,
+	rebuild_ctx:   rawptr,
+	rebuild_frame: proc(ctx: rawptr) -> bool,
+}
+
+@(private = "file")
+single_window_resolve :: proc(ctx: rawptr, has_window: bool, window_id: u64) -> (Window_Target, string, bool) {
+	r := (^Single_Window_Router)(ctx)
+	if has_window && window_id != 1 {
+		return {}, "Unknown_Window", false
+	}
+	return Window_Target{
+		frame         = r.frame^,
+		handler       = r.handler,
+		user_data     = r.user_data,
+		source        = r.source,
+		use_edits     = r.use_edits,
+		rebuild_ctx   = r.rebuild_ctx,
+		rebuild_frame = r.rebuild_frame,
+	}, "", true
+}
+
 server_poll_source :: proc(
 	srv: ^Server,
 	frame: ^dagda.Frame,
@@ -329,6 +357,24 @@ server_poll_source :: proc(
 	use_edits: bool,
 	rebuild_ctx: rawptr,
 	rebuild_frame: proc(ctx: rawptr) -> bool,
+) -> (any_applied: bool, rebuild_failed: bool) {
+	router := Single_Window_Router{
+		frame         = frame,
+		handler       = handler,
+		user_data     = user_data,
+		source        = source,
+		use_edits     = use_edits,
+		rebuild_ctx   = rebuild_ctx,
+		rebuild_frame = rebuild_frame,
+	}
+	return server_poll_internal(srv, &router, single_window_resolve)
+}
+
+@(private = "package")
+server_poll_internal :: proc(
+	srv: ^Server,
+	router_ctx: rawptr,
+	resolve: Window_Resolve_Proc,
 ) -> (any_applied: bool, rebuild_failed: bool) {
 	if !srv.active {
 		return false, false
@@ -409,9 +455,13 @@ server_poll_source :: proc(
 							line_end -= 1
 						}
 						line := string(client.in_buf[:line_end])
-						reply: string
-						applied: bool
-						reply, applied = server_dispatch_line(srv, frame^, handler, user_data, source, use_edits, line, client)
+						reply, applied, req_rebuild_ctx, req_rebuild_frame := server_dispatch_line_routed(
+							srv,
+							router_ctx,
+							resolve,
+							line,
+							client,
+						)
 
 						remaining := len(client.in_buf) - (nl + 1)
 						if remaining > 0 {
@@ -421,7 +471,7 @@ server_poll_source :: proc(
 
 						if applied {
 							any_applied = true
-							if rebuild_frame != nil && !rebuild_frame(rebuild_ctx) {
+							if req_rebuild_frame != nil && !req_rebuild_frame(req_rebuild_ctx) {
 								delete(reply)
 								err_reply := reply_error("Frame_Invalid")
 								append(&client.out_buf, ..transmute([]u8)err_reply)
@@ -488,8 +538,12 @@ server_poll_source :: proc(
 				if srv.policy.on_clients_changed != nil {
 					if srv.policy.on_clients_changed(srv.policy.on_clients_changed_data, srv.authenticated_clients) {
 						any_applied = true
-						if rebuild_frame != nil && !rebuild_frame(rebuild_ctx) {
-							rebuild_failed = true
+						if resolve != nil {
+							if t, _, ok_t := resolve(router_ctx, false, 0); ok_t && t.rebuild_frame != nil {
+								if !t.rebuild_frame(t.rebuild_ctx) {
+									rebuild_failed = true
+								}
+							}
 						}
 					}
 				}

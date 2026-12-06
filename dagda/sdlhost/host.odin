@@ -2046,7 +2046,16 @@ poll_control_stdin :: proc(
 		return
 	}
 	append(in_buf, ..tmp[:n])
+	poll_control_stdin_lines(h, in_buf, running, exit_code)
+}
 
+@(private = "package")
+poll_control_stdin_lines :: proc(
+	h: ^Host,
+	in_buf: ^[dynamic]u8,
+	running: ^bool,
+	exit_code: ^int,
+) {
 	for {
 		nl := -1
 		for j in 0 ..< len(in_buf^) {
@@ -3383,6 +3392,156 @@ host_handle_window_event :: proc(h: ^Host, ev: ^sdl.Event) -> bool {
 	return true
 }
 
+// host_init_window_resources initializes per-window host state after
+// SDL_CreateWindowAndRenderer succeeds. Shared by single-window run and
+// multi-window open_window so new per-Host subsystems apply to every window.
+@(private = "package")
+host_init_window_resources :: proc(h: ^Host, control_stdin: bool, reduced_motion := false) {
+	h.ime_window = control_stdin ? nil : h.window
+	if control_stdin {
+		h.clipboard = memory_clipboard_interface(&h.mem_clipboard)
+	}
+	if reduced_motion {
+		h.reduced_motion_override = .On
+	}
+	if h.app.text_edit.enabled {
+		h.caret_blink = caret_blink_init(h.window)
+	}
+	h.tooltip = tooltip_init()
+}
+
+// host_destroy_window_resources releases all per-window host resources in
+// teardown order (glyph textures before renderer, renderer before window).
+// Shared by single-window run and multi-window teardown so new per-Host
+// allocations (#179, #161, #170, #178) cannot drift between modes.
+@(private = "package")
+host_destroy_window_resources :: proc(h: ^Host) {
+	host_report_composition(h, {})
+	scroll_destroy(&h.scroll)
+	delete(h.styled_text_aligns)
+	delete(h.styled_text_spans)
+	delete(h.styled_texts)
+	delete(h.rotations)
+	delete(h.color_swatches)
+	delete(h.color_entries)
+	delete(h.dropdown_options)
+	delete(h.dropdown_entries)
+	delete(h.tooltips)
+	delete(h.focus_scopes)
+	delete(h.open_modals)
+	delete(h.toolbar_memory)
+	delete(h.toggle_buttons)
+	delete(h.button_styles)
+	delete(h.label_styles)
+	dagda.frame_destroy(&h.frame)
+	delete(h.menu_walk_levels)
+	delete(h.driver_menu_tree)
+	delete(h.driver_menu_checks)
+	dagda.frame_destroy(&h.driver_frame)
+	text_edit_destroy(&h.text_edit)
+	host_clear_pending_text_cmd_edit(h)
+	file_dialog_destroy(&h.file_dialog)
+	drop_destroy(&h.drop)
+	// Release cached glyph textures before DestroyRenderer frees the renderer.
+	font_destroy_textures(&h.font)
+	destroy_image_cache(h)
+	if h.renderer != nil {
+		sdl.DestroyRenderer(h.renderer)
+		h.renderer = nil
+	}
+	hover_destroy(&h.hover)
+	if h.window != nil {
+		sdl.DestroyWindow(h.window)
+		h.window = nil
+	}
+	host_clear_control_cstrs(h)
+	delete(h.queued_control_cstrs)
+	host_clear_control_drops(h)
+	delete(h.queued_control_drops)
+	transition_state_destroy(&h.transitions)
+	memory_clipboard_destroy(&h.mem_clipboard)
+}
+
+// host_dispatch_window_event_body handles one per-window SDL event (everything
+// except app-level QUIT and WINDOW_CLOSE_REQUESTED, which depend on single- vs
+// multi-window close policy). Shared by run and run_multi.
+@(private = "package")
+host_dispatch_window_event_body :: proc(
+	h: ^Host,
+	ev: ^sdl.Event,
+	video_driver: string,
+	next_ev: ^sdl.Event,
+) -> (ok: bool, has_next: bool) {
+	if h.app.text_edit.enabled && caret_blink_event(&h.caret_blink, ev, h.text_edit.dragging, sdl.GetTicks()) && h.text_edit.focused {
+		h.needs_redraw = true
+	}
+	if tooltip_observe_event(h, ev) {
+		// Escape dismissed a shown tooltip; nothing else sees it.
+		h.needs_redraw = true
+		return true, false
+	}
+	if h.control_drop_event_type != 0 && u32(ev.type) == h.control_drop_event_type {
+		return host_dispatch_control_drop_event(h, ev), false
+	}
+	#partial switch ev.type {
+	case .WINDOW_EXPOSED, .WINDOW_RESIZED, .WINDOW_PIXEL_SIZE_CHANGED, .WINDOW_ENTER_FULLSCREEN, .WINDOW_LEAVE_FULLSCREEN:
+		return host_handle_window_event(h, ev), false
+	case .WINDOW_MOUSE_ENTER, .WINDOW_MOUSE_LEAVE, .MOUSE_MOTION, .MOUSE_BUTTON_DOWN, .MOUSE_BUTTON_UP:
+		return host_dispatch_mouse_event(h, ev), false
+	case .MOUSE_WHEEL:
+		if h.popup.kind == .Dropdown {
+			return host_dispatch_mouse_event(h, ev), false
+		}
+		scroll_consumed, scroll_ok := scroll_handle_wheel(h, ev)
+		if !scroll_ok {
+			return false, false
+		}
+		if !scroll_consumed {
+			return host_dispatch_zoom_event(h, ev), false
+		}
+		return true, false
+	case .PINCH_UPDATE:
+		return host_dispatch_zoom_event(h, ev), false
+	case .DROP_BEGIN, .DROP_POSITION, .DROP_FILE, .DROP_TEXT, .DROP_COMPLETE:
+		return host_dispatch_drop_event(h, ev), false
+	case .TEXT_EDITING, .TEXT_INPUT:
+		return host_dispatch_queued_text_event(h, ev, video_driver, next_ev)
+	case .SYSTEM_THEME_CHANGED:
+		if appearance_refresh(h) {
+			if !host_rebuild_frame(h) {
+				return false, false
+			}
+			h.needs_redraw = true
+		}
+		return true, false
+	case .WINDOW_FOCUS_GAINED:
+		// Observed by a11y_sync on the host loop to track real window focus.
+		// Also refresh system appearance in case accessibility/motion settings
+		// changed while unfocused.
+		if appearance_refresh(h) {
+			if !host_rebuild_frame(h) {
+				return false, false
+			}
+			h.needs_redraw = true
+		}
+		return true, false
+	case .KEY_DOWN, .KEY_UP, .WINDOW_FOCUS_LOST:
+		needs_rebuild, has_pending_edit, pending_edit := host_dispatch_key_event(h, ev)
+		if needs_rebuild {
+			if !host_rebuild_frame(h) {
+				if has_pending_edit {
+					dagda.edit_destroy(&h.text_edit.session, &pending_edit)
+				}
+				return false, false
+			} else if has_pending_edit {
+				text_edit_apply_committed(&h.text_edit, h.ime_window, &h.font, h.frame, h.app.text_edit, &pending_edit, h.app.editable_text_targets, h.app.multiline_text_targets)
+			}
+		}
+		return true, false
+	}
+	return true, false
+}
+
 run :: proc(app: App, opts: Run_Options = {}) -> int {
 	when FRAME_PROBE {
 		probe_work = {}
@@ -3503,56 +3662,8 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 		fmt.eprintf("SDL_CreateWindowAndRenderer failed: %s\n", sdl.GetError())
 		return 1
 	}
-	h.ime_window = opts.control_stdin ? nil : h.window
-	if opts.control_stdin {
-		h.clipboard = memory_clipboard_interface(&h.mem_clipboard)
-	}
-	defer memory_clipboard_destroy(&h.mem_clipboard)
-	defer {
-		host_clear_control_cstrs(&h)
-		delete(h.queued_control_cstrs)
-		host_clear_control_drops(&h)
-		delete(h.queued_control_drops)
-		transition_state_destroy(&h.transitions)
-	}
-	if opts.reduced_motion {
-		h.reduced_motion_override = .On
-	}
-	defer sdl.DestroyWindow(h.window)
-	if app.text_edit.enabled { h.caret_blink = caret_blink_init(h.window) }
-	h.tooltip = tooltip_init()
-	defer hover_destroy(&h.hover)
-	defer sdl.DestroyRenderer(h.renderer)
-	defer destroy_image_cache(&h)
-	// Release cached glyph textures before DestroyRenderer frees the renderer.
-	defer font_destroy_textures(&h.font)
-	defer drop_destroy(&h.drop)
-	defer file_dialog_destroy(&h.file_dialog)
-	defer host_clear_pending_text_cmd_edit(&h)
-	defer text_edit_destroy(&h.text_edit)
-	defer dagda.frame_destroy(&h.driver_frame)
-	defer delete(h.driver_menu_checks)
-	defer delete(h.driver_menu_tree)
-	defer delete(h.menu_walk_levels)
-	defer dagda.frame_destroy(&h.frame)
-	defer keymap_state_destroy(&h.keymap)
-	defer delete(h.label_styles)
-	defer delete(h.button_styles)
-	defer delete(h.toggle_buttons)
-	defer delete(h.tooltips)
-	defer delete(h.focus_scopes)
-	defer delete(h.open_modals)
-	defer delete(h.toolbar_memory)
-	defer delete(h.dropdown_entries)
-	defer delete(h.dropdown_options)
-	defer delete(h.color_entries)
-	defer delete(h.color_swatches)
-	defer delete(h.rotations)
-	defer delete(h.styled_texts)
-	defer delete(h.styled_text_spans)
-	defer delete(h.styled_text_aligns)
-	defer scroll_destroy(&h.scroll)
-	defer host_report_composition(&h, {})
+	host_init_window_resources(&h, opts.control_stdin, opts.reduced_motion)
+	defer host_destroy_window_resources(&h)
 	// Under `dagda dev`: restore the window and the app's state before the
 	// first frame; save them at exit while the window still exists.
 	dev := dev_session_begin(h.window, app, headless)
@@ -3580,6 +3691,9 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 		return 1
 	}
 	if keymap_register_ops(&srv, &h) != .None || appearance_register_ops(&srv, &h) != .None {
+		return 1
+	}
+	if host_register_windows_op(&srv, &h) != .None {
 		return 1
 	}
 	script.srv = &srv
@@ -3721,20 +3835,7 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 				if tracing {
 					trace_input(&tracer, &ev)
 				}
-				if h.app.text_edit.enabled && caret_blink_event(&h.caret_blink, &ev, h.text_edit.dragging, sdl.GetTicks()) && h.text_edit.focused {
-					h.needs_redraw = true
-				}
-				if tooltip_observe_event(&h, &ev) {
-					// Escape dismissed a shown tooltip; nothing else sees it.
-					h.needs_redraw = true
-				} else if h.control_drop_event_type != 0 && u32(ev.type) == h.control_drop_event_type {
-					if !host_dispatch_control_drop_event(&h, &ev) {
-						exit_code = 1
-						running = false
-					}
-				} else {
-				#partial switch ev.type {
-				case .QUIT, .WINDOW_CLOSE_REQUESTED:
+				if ev.type == .QUIT || ev.type == .WINDOW_CLOSE_REQUESTED {
 					if host_close_allowed(&h) {
 						running = false
 					} else if !host_rebuild_frame(&h) {
@@ -3743,87 +3844,16 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 					} else {
 						_ = host_present(&h)
 					}
-				case .WINDOW_EXPOSED, .WINDOW_RESIZED, .WINDOW_PIXEL_SIZE_CHANGED, .WINDOW_ENTER_FULLSCREEN, .WINDOW_LEAVE_FULLSCREEN:
-					if !host_handle_window_event(&h, &ev) {
-						exit_code = 1
-						running = false
-					}
-				case .WINDOW_MOUSE_ENTER, .WINDOW_MOUSE_LEAVE, .MOUSE_MOTION, .MOUSE_BUTTON_DOWN, .MOUSE_BUTTON_UP:
-					if !host_dispatch_mouse_event(&h, &ev) {
-						exit_code = 1
-						running = false
-					}
-				case .MOUSE_WHEEL:
-					if h.popup.kind == .Dropdown {
-						if !host_dispatch_mouse_event(&h, &ev) {
-							exit_code = 1
-							running = false
-						}
-					} else {
-						scroll_consumed, scroll_ok := scroll_handle_wheel(&h, &ev)
-						if !scroll_ok {
-							exit_code = 1
-							running = false
-						} else if !scroll_consumed && !host_dispatch_zoom_event(&h, &ev) {
-							exit_code = 1
-							running = false
-						}
-					}
-				case .PINCH_UPDATE:
-					if !host_dispatch_zoom_event(&h, &ev) {
-						exit_code = 1
-						running = false
-					}
-				case .DROP_BEGIN, .DROP_POSITION, .DROP_FILE, .DROP_TEXT, .DROP_COMPLETE:
-					if !host_dispatch_drop_event(&h, &ev) {
-						exit_code = 1
-						running = false
-					}
-				case .TEXT_EDITING, .TEXT_INPUT:
+				} else {
 					next: sdl.Event
-					ok, has_next := host_dispatch_queued_text_event(&h, &ev, video_driver, &next)
-					if !ok {
+					ev_ok, has_next := host_dispatch_window_event_body(&h, &ev, video_driver, &next)
+					if !ev_ok {
 						exit_code = 1
 						running = false
 					} else if has_next {
 						ev = next
 						continue
 					}
-				case .SYSTEM_THEME_CHANGED:
-					if appearance_refresh(&h) {
-						if !host_rebuild_frame(&h) {
-							exit_code = 1
-							running = false
-						} else {
-							h.needs_redraw = true
-						}
-					}
-				case .WINDOW_FOCUS_GAINED:
-					// Observed by a11y_sync on the host loop to track real window focus.
-					// Also refresh system appearance in case accessibility/motion settings
-					// changed while unfocused.
-					if appearance_refresh(&h) {
-						if !host_rebuild_frame(&h) {
-							exit_code = 1
-							running = false
-						} else {
-							h.needs_redraw = true
-						}
-					}
-				case .KEY_DOWN, .KEY_UP, .WINDOW_FOCUS_LOST:
-					needs_rebuild, has_pending_edit, pending_edit := host_dispatch_key_event(&h, &ev)
-					if needs_rebuild {
-						if !host_rebuild_frame(&h) {
-							if has_pending_edit {
-								dagda.edit_destroy(&h.text_edit.session, &pending_edit)
-							}
-							exit_code = 1
-							running = false
-						} else if has_pending_edit {
-							text_edit_apply_committed(&h.text_edit, h.ime_window, &h.font, h.frame, h.app.text_edit, &pending_edit, h.app.editable_text_targets, h.app.multiline_text_targets)
-						}
-					}
-				}
 				}
 				// A restore_text_focus whose callback did not rebuild is dropped.
 				h.has_focus_restore = false
