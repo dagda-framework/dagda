@@ -87,7 +87,8 @@ Data and tests:
 ## Caret movement
 
 - At a direction boundary one logical offset has two visual positions. `Caret_Affinity` records which one the caret is at.
-- Left and Right move visually by default.
+- Left and Right move visually by default in plain (unstyled) fields.
+- In styled and wrapped fields, Left and Right currently move logically; see Known limits.
 - `App.text_caret_movement = .Logical` restores logical movement.
 - Shift extends the selection in either mode.
 
@@ -101,6 +102,6 @@ Data and tests:
 ## Known limits
 
 - **Wrapping is opt-in:** only elements listed in `App.wrap_text_targets` wrap. Other fields, multiline ones included, keep one visual line per paragraph.
-- **Wrapped fields, horizontal keys:** Left/Right order the whole unwrapped paragraph, so visual movement does not follow visual lines across a wrap. Home/End go to the hard line's ends.
+- **Styled and wrapped fields, horizontal keys:** Left/Right move logically (byte order). In mixed-direction text, a step can land on a non-adjacent visual position. Home/End go to the hard line's ends.
 - **Native IME on a wrapped continuation line:** verified with the Microsoft Japanese IME on Windows 11: 日本語 and undo in the fixture's wrapped field (ID 3), at `d97b66c`. On macOS, the Cocoa clause rect on a continuation line has unit-test coverage only.
 - **Allocation failure:** shaping code checks every Odin allocation and falls back to unshaped layout on failure; a test fails each allocation in turn. The vendored kb_text_shape C code does not check all of its own allocations, e.g. `kbts_CreateShapeContext`.
