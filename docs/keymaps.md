@@ -172,8 +172,8 @@ began. Otherwise nothing runs.
 
 ## Live reload
 
-The host checks `user_keymap_path` every `KEYMAP_POLL_MS` (250 ms), using
-the file's size and modification time. Every load is staged: the host parses
+The host checks `user_keymap_path` every `KEYMAP_POLL_MS` (250 ms) and reloads
+when the file's contents change. Every load is staged: the host parses
 a new map and builds a new index first, and replaces the old ones only if
 both succeed.
 

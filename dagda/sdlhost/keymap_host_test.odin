@@ -6,6 +6,7 @@ import "core:os"
 import "core:strings"
 import "core:sync"
 import "core:testing"
+import "core:time"
 import "dagda:dagda"
 import "dagda:dagda/driver"
 import sdl "vendor:sdl3"
@@ -721,8 +722,16 @@ test_keymap_user_file_missing_versus_unreadable :: proc(t: ^testing.T) {
 		return
 	}
 	defer sdl.Quit()
-	_, missing := keymap_file_stamp(km_temp_path("never-created"))
-	testing.expect_value(t, missing, Keymap_File_State.Missing)
+	// A never-created user keymap file is treated as an empty user layer
+	// without error callbacks.
+	missing_st: Km_State
+	missing_h: Host
+	defer km_destroy(&missing_st, &missing_h)
+	if !testing.expect(t, km_host(t, &missing_st, &missing_h, km_temp_path("never-created"))) {
+		return
+	}
+	testing.expect_value(t, missing_st.bad_status, 0)
+	testing.expect_value(t, missing_h.keymap.user_state, Keymap_File_State.Missing)
 
 	dir := fmt.tprintf("%s.d", km_temp_path("perm"))
 	testing.expect(t, os.make_directory(dir) == nil)
@@ -751,12 +760,11 @@ test_keymap_user_file_missing_versus_unreadable :: proc(t: ^testing.T) {
 
 	when ODIN_OS != .Windows {
 		if os.get_uid() != 0 { // root ignores permissions
-			// stat fails with EACCES: keep the map, report once.
+			// Directory lacks execute permission (EACCES): keep the map, report once.
 			testing.expect(t, os.chmod(dir, {}) == nil)
-			_, state := keymap_file_stamp(path)
-			testing.expect_value(t, state, Keymap_File_State.Error)
 			bad := st.bad_status
 			testing.expect(t, !keymap_poll_user(&h, 0, true))
+			testing.expect_value(t, h.keymap.user_state, Keymap_File_State.Error)
 			testing.expect_value(t, st.bad_status, bad + 1)
 			testing.expect(t, !keymap_poll_user(&h, h.keymap.user_next_poll))
 			testing.expect_value(t, st.bad_status, bad + 1)
@@ -930,4 +938,96 @@ test_keymap_mapped_controls_resolve_like_perform :: proc(t: ^testing.T) {
 	testing.expect(t, invoke(&h, &drv, KM_TOOL) == .Applied)
 	testing.expect_value(t, st.saves, 7)
 	testing.expect_value(t, len(st.calls), 0)
+}
+
+@(test)
+test_keymap_reload_same_size_same_mtime_and_no_spam :: proc(t: ^testing.T) {
+	sync.mutex_guard(&sdl_test_mu)
+	if !sdl.Init({.VIDEO}) {
+		testing.expect(t, false, "SDL_Init failed")
+		return
+	}
+	defer sdl.Quit()
+
+	path := km_temp_path("same-stamp")
+	defer _ = os.remove(path)
+
+	// All four payloads have the exact same byte length (59 bytes).
+	payload_a := `{"bindings":[{"keys":"ctrl-shift-a","action":"dagda.save"}]}`
+	payload_b := `{"bindings":[{"keys":"ctrl-shift-b","action":"dagda.save"}]}`
+	payload_bad := `{"bindings":[{"keys":"hyper-xxxx-b","action":"dagda.save"}]}`
+	payload_c := `{"bindings":[{"keys":"ctrl-shift-c","action":"dagda.save"}]}`
+	testing.expect_value(t, len(payload_a), len(payload_b))
+	testing.expect_value(t, len(payload_a), len(payload_bad))
+	testing.expect_value(t, len(payload_a), len(payload_c))
+
+	km_write(t, path, payload_a)
+	// Apply a whole-second mtime before capturing the reference stat so
+	// os.chtimes (microsecond precision on macOS) matches identically across
+	// Linux, macOS, and Windows.
+	fixed_mtime := time.Time{_nsec = 1_700_000_000 * i64(time.Second)}
+	testing.expect(t, os.chtimes(path, fixed_mtime, fixed_mtime) == nil)
+	orig_fi, orig_err := os.stat(path, context.allocator)
+	testing.expect(t, orig_err == nil)
+	orig_size := orig_fi.size
+	orig_mtime := orig_fi.modification_time
+	os.file_info_delete(orig_fi, context.allocator)
+
+	st: Km_State
+	h: Host
+	defer km_destroy(&st, &h)
+	if !testing.expect(t, km_host(t, &st, &h, path)) {
+		return
+	}
+
+	// 1. Unchanged valid file must not reload or spam callbacks.
+	base_statuses := st.statuses
+	base_bad := st.bad_status
+	testing.expect(t, !keymap_poll_user(&h, h.keymap.user_next_poll))
+	testing.expect(t, !keymap_poll_user(&h, h.keymap.user_next_poll))
+	testing.expect_value(t, st.statuses, base_statuses)
+	testing.expect_value(t, st.bad_status, base_bad)
+
+	// 2. Same-size, same-mtime valid replacement reloads on the next poll.
+	km_write(t, path, payload_b)
+	testing.expect(t, os.chtimes(path, orig_mtime, orig_mtime) == nil)
+	fi_b, err_b := os.stat(path, context.allocator)
+	testing.expect(t, err_b == nil && fi_b.size == orig_size && fi_b.modification_time == orig_mtime)
+	os.file_info_delete(fi_b, context.allocator)
+	testing.expect(t, keymap_poll_user(&h, h.keymap.user_next_poll))
+	testing.expect_value(t, st.statuses, base_statuses + 1)
+	testing.expect_value(t, st.bad_status, base_bad)
+	saves := st.saves
+	km_key(&h, sdl.K_B, sdl.KMOD_LCTRL | sdl.KMOD_LSHIFT)
+	testing.expect_value(t, st.saves, saves + 1)
+
+	// 3. Same-size, same-mtime invalid replacement keeps last-good bindings
+	//    and reports the error once; repeated polls do not spam callbacks.
+	km_write(t, path, payload_bad)
+	testing.expect(t, os.chtimes(path, orig_mtime, orig_mtime) == nil)
+	fi_bad, err_bad := os.stat(path, context.allocator)
+	testing.expect(t, err_bad == nil && fi_bad.size == orig_size && fi_bad.modification_time == orig_mtime)
+	os.file_info_delete(fi_bad, context.allocator)
+	testing.expect(t, !keymap_poll_user(&h, h.keymap.user_next_poll))
+	testing.expect_value(t, st.statuses, base_statuses + 2)
+	testing.expect_value(t, st.bad_status, base_bad + 1)
+	testing.expect(t, !keymap_poll_user(&h, h.keymap.user_next_poll))
+	testing.expect(t, !keymap_poll_user(&h, h.keymap.user_next_poll))
+	testing.expect_value(t, st.statuses, base_statuses + 2)
+	testing.expect_value(t, st.bad_status, base_bad + 1)
+	// Last-good binding (ctrl-shift-b) still works.
+	km_key(&h, sdl.K_B, sdl.KMOD_LCTRL | sdl.KMOD_LSHIFT)
+	testing.expect_value(t, st.saves, saves + 2)
+
+	// 4. Same-size, same-mtime valid recovery reloads immediately.
+	km_write(t, path, payload_c)
+	testing.expect(t, os.chtimes(path, orig_mtime, orig_mtime) == nil)
+	fi_c, err_c := os.stat(path, context.allocator)
+	testing.expect(t, err_c == nil && fi_c.size == orig_size && fi_c.modification_time == orig_mtime)
+	os.file_info_delete(fi_c, context.allocator)
+	testing.expect(t, keymap_poll_user(&h, h.keymap.user_next_poll))
+	testing.expect_value(t, st.statuses, base_statuses + 3)
+	testing.expect_value(t, st.bad_status, base_bad + 1)
+	km_key(&h, sdl.K_C, sdl.KMOD_LCTRL | sdl.KMOD_LSHIFT)
+	testing.expect_value(t, st.saves, saves + 3)
 }
