@@ -140,6 +140,8 @@ if err := title_model.commit(&model, target, "Revenue grew 12%"); err != .None {
 
 In the final line of the demo, retrying the original target returns `Stale_Revision`. Checking the revision before writing gives the caller a chance to read the new headline and reconsider its edit. [Full example](examples/shared-title/main.odin) · [Title model](examples/title-model/title_model.odin) · [Title window](examples/title-window/README.md) · [Local driver](examples/title-driver/README.md) · [Dagda core](dagda/core.odin)
 
+For native editor frame timings and work counts, see [Editor input through SDL frame submission](docs/benchmarks/editor-frame/README.md).
+
 ## Where this goes next
 
 The desktop API keeps an object's meaning alongside its geometry. A chart can expose its series and layout constraints. A view can report where the legend landed and whether a label was clipped. An agent editing the chart could inspect the series, invoke a typed action, and check a rendered preview. An agent testing the UI could reach the same action through keyboard input or a drag. Each window would keep its own focus, selection, and text composition.
