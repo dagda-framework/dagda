@@ -1,0 +1,83 @@
+# AGENTS.md
+
+Dagda is a native UI framework for Odin. An app declares elements with
+stable IDs and semantic roles; a person clicks them in an SDL3 window
+and an agent reaches the same handler through the local driver socket.
+
+Start with [docs/first-app.md](docs/first-app.md) (the counter, step by
+step) and [examples/counter/main.odin](examples/counter/main.odin) (the
+same app, in the tree). An installable skill for building apps is in
+[skills/dagda-app/SKILL.md](skills/dagda-app/SKILL.md).
+
+## Build and test
+
+Prerequisites (Python 3, curl, tar, SDL3, FreeType, a sans-serif font)
+are listed per platform in
+[docs/first-app.md#prerequisites](docs/first-app.md#prerequisites).
+From the repository root:
+
+```sh
+bash scripts/setup-odin.sh   # pinned compiler from dagda.lock, into .tools/
+mkdir -p build
+./scripts/odin.sh build examples/counter -collection:dagda=. -out:build/counter
+./scripts/odin.sh build examples/dagda-client -collection:dagda=. -out:build/dagda-client
+SDL_VIDEODRIVER=dummy ./scripts/odin.sh test dagda -collection:dagda=.
+```
+
+`.github/workflows/linux-checks.yml` lists every other test suite and
+acceptance test CI runs; run the ones near the code you touched.
+
+## Check your work through the driver
+
+Compiling is not checking. Start the real app on a socket and query it
+from a separate `dagda-client` process. This works without a display:
+
+```sh
+SOCK_DIR=$(mktemp -d /tmp/dagda-app.XXXXXX)
+SOCK=$SOCK_DIR/app.sock
+SDL_VIDEODRIVER=dummy ./build/counter --socket "$SOCK" &
+APP=$!
+for _ in $(seq 100); do [ -S "$SOCK" ] && break; sleep 0.1; done
+./build/dagda-client "$SOCK" inspect                      # every element: id, role, kind, text, bounds, actions
+./build/dagda-client "$SOCK" invoke 2 activate            # same handler a click reaches
+./build/dagda-client "$SOCK" inspect counter.value | grep '"text":"1"'
+kill "$APP"; wait "$APP"                                  # exits 0 and removes its socket
+rmdir "$SOCK_DIR"
+```
+
+`dagda-client` with no arguments prints its other commands (`hit-test`,
+`edits`, `preview`, `commit`). To drive real pointer and keyboard input,
+start the app with `--control-stdin` and write `click X Y`, `key NAME`,
+`text STRING` or `quit` lines to its stdin, as
+[examples/counter/tests/acceptance_test.py](examples/counter/tests/acceptance_test.py)
+does.
+
+## Rules an app must follow
+
+- **Pinned compiler.** Always build with `./scripts/odin.sh`
+  (`scripts/odin.ps1` on Windows), never a system `odin`. The version
+  is pinned in `dagda.lock`; do not edit it.
+- **Stable IDs.** Each element's `Object_Id` names one thing for the
+  app's lifetime: the same ID on every rebuild, resize and reorder.
+  Never derive it from a loop index or position. Give it a dotted
+  role (`counter.value`) that agents can find with `inspect <role>`.
+- **Borrowed storage.** `View`, `Element` text and roles, and every
+  slice or table passed in `sdlhost.App` are borrowed, not copied.
+  A view must stay valid until the next rebuild; `App` tables until
+  `sdlhost.run` returns. Keep both in fields of your app struct, as the
+  counter does with `elements` and `label_buf` (`fmt.bprintf` into an
+  app-owned buffer). Never return a slice of a proc-local array.
+- **Host thread.** View and canvas builders, `handle`, and the `on_*`
+  callbacks run on the host thread, which is the only writer of the
+  borrowed arrays. A worker thread updates the app model under its own
+  lock and calls `sdlhost.request_rebuild(handle)`; it never calls
+  SDL or host procs. See [examples/worker-rebuild](examples/worker-rebuild/).
+- **One handler.** A click and a driver `invoke` reach the same
+  `handle` proc. Do not add an agent-only code path.
+
+## Repository map
+
+- `dagda/` core types (`element.odin`, `core.odin`), `dagda/sdlhost/`
+  the SDL3 window host, `dagda/driver/` the socket driver.
+- `examples/` one directory per feature, most with `tests/`.
+- `docs/` feature guides; `tests/docs/` runs the published commands.
