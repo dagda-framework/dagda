@@ -400,6 +400,7 @@ appearance_init :: proc(h: ^Host, headless: bool) {
 		last_poll_ms = sdl.GetTicks(),
 	}
 	h.appearance.current = appearance_query_effective(&h.appearance)
+	h.system_reduced_motion = h.appearance.current.reduced_motion
 }
 
 // appearance_refresh re-queries the OS appearance (plus overrides) and, if
@@ -415,6 +416,10 @@ appearance_refresh :: proc(h: ^Host) -> bool {
 		return false
 	}
 	h.appearance.current = next
+	h.system_reduced_motion = next.reduced_motion
+	if host_reduced_motion(h) {
+		_ = transition_advance(h, 0)
+	}
 	if h.app.on_appearance != nil {
 		prev_host := dispatch_host
 		dispatch_host = h

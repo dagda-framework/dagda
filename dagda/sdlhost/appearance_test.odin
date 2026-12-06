@@ -3,9 +3,11 @@ package sdlhost
 import "core:mem"
 import "core:os"
 import "core:strings"
+import "core:sync"
 import "core:testing"
 import "dagda:dagda"
 import "dagda:dagda/driver"
+import sdl "vendor:sdl3"
 
 @(test)
 test_appearance_parse_hex_color :: proc(t: ^testing.T) {
@@ -252,4 +254,159 @@ test_shaper_preserves_nonzero_ttc_face_index :: proc(t: ^testing.T) {
 			}
 		}
 	}
+}
+
+@(test)
+test_appearance_reduced_motion_snaps_inflight_transition_and_precedence :: proc(t: ^testing.T) {
+	sync.mutex_guard(&sdl_test_mu)
+	if !testing.expect(t, sdl.Init({.VIDEO}), "SDL_Init(VIDEO)") {
+		return
+	}
+	defer sdl.Quit()
+
+	State :: struct {
+		open:     bool,
+		elements: [1]dagda.Canvas_Element,
+	}
+	st: State
+	specs := [?]dagda.Element_Transition{
+		{id = 1, curve = dagda.transition_linear(200), properties = {.Geometry, .Opacity}},
+	}
+	opacities := [?]dagda.Element_Opacity{
+		{id = 1, opacity = 1.0},
+	}
+
+	h: Host
+	h.viewport = {240, 120}
+	h.app = {
+		user_data      = &st,
+		reduced_motion = .Auto,
+		transitions    = specs[:],
+		opacities      = opacities[:],
+		canvas         = proc(ud: rawptr) -> dagda.Canvas {
+			s := (^State)(ud)
+			w: f32 = s.open ? 180 : 40
+			s.elements[0] = {info = {id = 1, role = "box"}, kind = .Label, text = "Hi", bounds = {10, 20, w, 40}}
+			return {size = {240, 120}, elements = s.elements[:]}
+		},
+	}
+	defer {
+		transition_state_destroy(&h.transitions)
+		dagda.frame_destroy(&h.driver_frame)
+		dagda.frame_destroy(&h.frame)
+	}
+
+	appearance_init(&h, true)
+	prev := dispatch_host
+	dispatch_host = &h
+	defer dispatch_host = prev
+
+	// Start closed, toggle open, advance 100ms (mid-flight: width = 110).
+	testing.expect(t, !current_reduced_motion(), "default reduced motion should be false")
+	testing.expect(t, host_rebuild_frame(&h))
+	st.open = true
+	opacities[0].opacity = 0.25
+	testing.expect(t, host_rebuild_frame(&h))
+	testing.expect(t, transition_advance(&h, 100))
+	testing.expect(t, transition_has_active(&h.transitions), "transition should be in-flight at 100ms")
+
+	// Live appearance reduced_motion=1 must update current_reduced_motion() AND immediately snap in-flight transition.
+	changed, ok := appearance_apply_control_line(&h, "reduced_motion=1")
+	testing.expect(t, ok && changed)
+	testing.expect(t, reduced_motion(), "appearance reduced_motion should be true")
+	testing.expect(t, current_reduced_motion(), "current_reduced_motion must agree with live appearance")
+	testing.expect(t, !transition_has_active(&h.transitions), "in-flight transition must snap immediately when reduced motion turns on")
+	el1, _ := dagda.find(h.frame, 1)
+	testing.expect_value(t, transition_bounds_of(&h, 1, el1.bounds).width, f32(180))
+	testing.expect_value(t, transition_opacity_of(&h, 1), f32(0.25))
+
+	// Explicit App.reduced_motion = .Off overrides appearance reduced_motion=1.
+	h.app.reduced_motion = .Off
+	testing.expect(t, !current_reduced_motion(), "App.reduced_motion=.Off must override appearance reduced_motion=1")
+
+	// Explicit window/runtime override (.On) overrides App.reduced_motion=.Off.
+	testing.expect(t, set_reduced_motion(.On))
+	testing.expect(t, current_reduced_motion(), "set_reduced_motion(.On) must override App.reduced_motion=.Off")
+
+	// Returning both overrides to .Auto restores live appearance preference.
+	testing.expect(t, set_reduced_motion(.Auto))
+	h.app.reduced_motion = .Auto
+	testing.expect(t, current_reduced_motion(), "Auto overrides should fall back to live appearance reduced_motion=1")
+
+	changed, ok = appearance_apply_control_line(&h, "reduced_motion=0")
+	testing.expect(t, ok && changed)
+	testing.expect(t, !current_reduced_motion(), "current_reduced_motion must clear when appearance reduced_motion=0")
+}
+
+@(test)
+test_light_mode_label_palette_fractional_opacity :: proc(t: ^testing.T) {
+	sync.mutex_guard(&sdl_test_mu)
+	if !testing.expect(t, sdl.Init({.VIDEO}), "SDL_Init(VIDEO)") {
+		return
+	}
+	defer sdl.Quit()
+
+	surf := sdl.CreateSurface(240, 120, .RGBA32)
+	if !testing.expect(t, surf != nil, "CreateSurface") {
+		return
+	}
+	defer sdl.DestroySurface(surf)
+	ren := sdl.CreateSoftwareRenderer(surf)
+	if !testing.expect(t, ren != nil, "CreateSoftwareRenderer") {
+		return
+	}
+	defer sdl.DestroyRenderer(ren)
+
+	elements := [1]dagda.Canvas_Element{
+		{info = {id = 1, role = "lbl"}, kind = .Label, text = "Light", bounds = {20, 20, 160, 50}},
+	}
+	opacities := [1]dagda.Element_Opacity{
+		{id = 1, opacity = 0.5},
+	}
+
+	h: Host
+	h.renderer = ren
+	h.viewport = {240, 120}
+	if !testing.expect(t, font_init(&h.font), "font_init") {
+		return
+	}
+	defer {
+		font_destroy_textures(&h.font)
+		font_destroy(&h.font)
+		transition_state_destroy(&h.transitions)
+		dagda.frame_destroy(&h.driver_frame)
+		dagda.frame_destroy(&h.frame)
+	}
+	h.app = {
+		user_data = &elements,
+		opacities = opacities[:],
+		canvas    = proc(ud: rawptr) -> dagda.Canvas {
+			els := (^[1]dagda.Canvas_Element)(ud)
+			return {size = {240, 120}, elements = els[:]}
+		},
+	}
+
+	appearance_init(&h, true)
+	changed, ok := appearance_apply_control_line(&h, "scheme=light contrast=normal")
+	testing.expect(t, ok && changed)
+	testing.expect(t, host_rebuild_frame(&h))
+
+	// Default label text color at fractional opacity in light mode must scale
+	// light-mode dark text ({20, 24, 32}), NOT legacy dark-mode white ({240, 244, 250}).
+	pal := appearance_palette(&h)
+	resolved := transition_label_style_of(&h, 1, {}, 0.5)
+	c, has_c := resolved.color.?
+	testing.expect(t, has_c, "fractional opacity should produce explicit scaled color")
+	testing.expect_value(t, c.r, pal.label_text.r)
+	testing.expect_value(t, c.g, pal.label_text.g)
+	testing.expect_value(t, c.b, pal.label_text.b)
+	testing.expect(t, c.a >= 127 && c.a <= 128, "expected ~50% alpha")
+
+	// Rendered label box fill in light mode at 0.5 opacity blends pal.label_bg (255,255,255)
+	// over pal.canvas_bg (246,248,251), producing bright pixels (>= 248), never dark-mode {31,36,47}.
+	host_draw(&h)
+	_ = sdl.RenderPresent(ren)
+	r, g, b, a: u8
+	_ = sdl.ReadSurfacePixel(surf, 25, 25, &r, &g, &b, &a)
+	testing.expect(t, r >= 245 && g >= 245 && b >= 245, "light-mode label box at 0.5 opacity should remain light")
 }
