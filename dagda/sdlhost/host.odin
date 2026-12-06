@@ -1975,8 +1975,9 @@ host_dispatch_mouse_event :: proc(h: ^Host, ev: ^sdl.Event) -> bool {
 			} else {
 				hover_set_cursor(h, hover_shape(h, hover))
 			}
-			if h.app.text_edit.enabled && region == .Interior {
-				if hit && text_edit_is_target(h.app.text_edit, h.app.editable_text_targets, id) {
+			if h.app.text_edit.enabled {
+				editable := hit && text_edit_is_target(h.app.text_edit, h.app.editable_text_targets, id)
+				if editable && region == .Interior {
 					_ = focus_clear(&h.focus)
 					started, changed := text_edit_press_id(&h.text_edit, h.ime_window, &h.font, h.frame, h.app.text_edit, id, ev.button.x, h.app.editable_text_targets, host_shift_down(h), ev.button.y, h.app.multiline_text_targets)
 					if changed {
@@ -1985,7 +1986,7 @@ host_dispatch_mouse_event :: proc(h: ^Host, ev: ^sdl.Event) -> bool {
 					if !started || zoned {
 						return true
 					}
-				} else if h.text_edit.focused {
+				} else if !editable && h.text_edit.focused {
 					keep := h.app.keep_text_focus_on_press != nil && h.app.keep_text_focus_on_press(h.app.user_data, hover)
 					if !keep && text_edit_blur(&h.text_edit, h.ime_window) {
 						h.needs_redraw = true
