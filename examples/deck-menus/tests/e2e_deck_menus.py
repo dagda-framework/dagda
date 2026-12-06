@@ -13,6 +13,7 @@ DAGDA_REPO points at a Dagda checkout when this file lives outside one, and
 ODIN at a compiler when the checkout has none installed.
 """
 
+import contextlib
 import json
 import os
 import subprocess
@@ -37,17 +38,20 @@ LIGHT, DARK, APPLY = 10, 11, 12
 
 
 class Fixture:
-    def __init__(self, app: Path, client: Path, out: Path) -> None:
+    def __init__(self, app: Path, client: Path, out: Path, sock_dir: Path) -> None:
         self.client, self.out = client, out
-        self.sock_dir = Path(tempfile.mkdtemp(prefix="dagda-deck."))
-        os.chmod(self.sock_dir, 0o700)
-        self.sock = self.sock_dir / "deck.sock"
+        os.chmod(sock_dir, 0o700)
+        self.sock = sock_dir / "deck.sock"
+        self.lines: list[str] = []
         self.proc = subprocess.Popen([str(app), "--size", "640x360", "--socket", str(self.sock), "--control-stdin"],
                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0, cwd=ROOT)
-        self.reader = DeadlineLineReader(self.proc.stdout)
-        self.lines: list[str] = []
-        ready = self.reader.read_line("startup", timeout=10.0)
-        assert ready == f"Listening {self.sock}", ready
+        try:
+            self.reader = DeadlineLineReader(self.proc.stdout)
+            ready = self.reader.read_line("startup", timeout=10.0)
+            assert ready == f"Listening {self.sock}", ready
+        except BaseException:
+            stop_process(self.proc)  # never leave the window running
+            raise
 
     def control(self, command: str) -> str:
         self.proc.stdin.write((command + "\n").encode("utf-8"))
@@ -104,9 +108,13 @@ class Fixture:
         return decode_png_rgb(path)
 
     def close(self) -> int:
+        """Quit the window and return its exit status, or -1 if it would not
+        quit cleanly; the child is always stopped."""
         try:
             self.control("quit")
             return self.proc.wait(timeout=5)
+        except Exception:
+            return -1
         finally:
             stop_process(self.proc)
 
@@ -205,17 +213,21 @@ def main() -> int:
     out = Path(sys.argv[1]) if len(sys.argv) > 1 else ROOT / "build" / f"deck-menus-{os.environ['SDL_VIDEODRIVER']}"
     out = out.resolve()
     out.mkdir(parents=True, exist_ok=True)
-    bin_dir = Path(tempfile.mkdtemp(prefix="dagda-deck-bin."))
-    app, client = bin_dir / f"deck-menus{EXE}", bin_dir / f"dagda-client{EXE}"
-    for name, path in (("deck-menus", app), ("dagda-client", client)):
-        subprocess.check_call([ODIN, "build", f"examples/{name}", "-collection:dagda=.", f"-out:{path}"], cwd=ROOT)
-    print(f"SDL_VIDEODRIVER={os.environ['SDL_VIDEODRIVER']} evidence={out}")
-    f = Fixture(app, client, out)
-    try:
-        scenario(f)
-    finally:
-        code = f.close()
-    check("window exits 0", code == 0, code)
+    # Binaries and the socket live in temporary directories removed on every
+    # exit path; only the screenshots in `out` are kept.
+    with contextlib.ExitStack() as stack:
+        bin_dir = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="dagda-deck-bin.")))
+        sock_dir = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="dagda-deck.")))
+        app, client = bin_dir / f"deck-menus{EXE}", bin_dir / f"dagda-client{EXE}"
+        for name, path in (("deck-menus", app), ("dagda-client", client)):
+            subprocess.check_call([ODIN, "build", f"examples/{name}", "-collection:dagda=.", f"-out:{path}"], cwd=ROOT)
+        print(f"SDL_VIDEODRIVER={os.environ['SDL_VIDEODRIVER']} evidence={out}")
+        f = Fixture(app, client, out, sock_dir)
+        try:
+            scenario(f)
+        finally:
+            code = f.close()  # stops the child before its directories go away
+        check("window exits 0", code == 0, code)
     print("All deck-menus checks passed.")
     return 0
 
