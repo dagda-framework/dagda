@@ -61,13 +61,14 @@ hover_target :: proc(h: ^Host, p: dagda.Point) -> (ev: Hover_Event, has_zone: bo
 		ev.point, _ = window_to_canvas_unclamped(h.frame.transform, p)
 	}
 	ev.target_id, ev.has_target = dagda.hit_test(h.frame, p)
-	if !ev.has_target || !h.frame.has_canvas || h.app.on_pointer == nil ||
-	   !text_edit_is_target(h.app.text_edit, h.app.editable_text_targets, ev.target_id) {
+	if !ev.has_target || !h.frame.has_canvas || h.app.on_pointer == nil {
 		return
 	}
 	for zone in h.app.edge_zones {
 		if zone.id != ev.target_id || (zone.band <= 0 && zone.handle_size <= 0) { continue }
 		el, _ := dagda.find(h.frame, ev.target_id)
+		if (el.kind not_in bit_set[dagda.Element_Kind]{.Rectangle, .Ellipse, .Line, .Image}) &&
+		   !text_edit_is_target(h.app.text_edit, h.app.editable_text_targets, ev.target_id) { return }
 		r := el.canvas_bounds
 		has_zone = true
 		if zone.handle_size > 0 {

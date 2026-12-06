@@ -36,7 +36,8 @@ Keep_Focus_App :: struct {
 	comp_events:    [dynamic]KF_Comp_Event,
 	editable_ids:   [2]dagda.Object_Id,
 	edge_zones:     [1]Edge_Zone,
-	elements:       [4]dagda.Canvas_Element,
+	elements:       [5]dagda.Canvas_Element,
+	include_shape:  bool,
 }
 
 @(private = "file")
@@ -66,8 +67,13 @@ kf_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 		{info = {id = KF_OUT_BTN, role = "btn.out"}, kind = .Button, text = "Out", bounds = {x = 40, y = 260, width = 120, height = 40}},
 		// Status-bar region is y >= 400: empty space on left, actionable button on right.
 		{info = {id = KF_BTN, role = "bar.btn"}, kind = .Button, text = "Bar", bounds = {x = 460, y = 416, width = 140, height = 44}},
+		{info = {id = 5, role = "shape"}, kind = .Rectangle, bounds = {x = 200, y = 340, width = 140, height = 100}},
 	}
-	return {size = {width = 640, height = 480}, elements = a.elements[:]}
+	elements := a.elements[:4]
+	if a.include_shape {
+		elements = a.elements[:]
+	}
+	return {size = {width = 640, height = 480}, elements = elements}
 }
 
 @(private = "file")
@@ -394,4 +400,36 @@ test_keep_text_focus_precedence_and_field_switch :: proc(t: ^testing.T) {
 	kf_click(t, &h, 120, 430) // inside bar, but menu popup is open!
 	testing.expect_value(t, a.hook_calls, 0)
 	testing.expect(t, !menu_is_open(&h.menu))
+}
+
+@(test)
+test_shape_edges_apply_text_focus_policy :: proc(t: ^testing.T) {
+	for with_hook in ([?]bool{false, true}) {
+		a: Keep_Focus_App
+		kf_init(&a)
+		a.include_shape = true
+		defer kf_destroy(&a)
+		h := kf_make_host(t, &a, with_hook)
+		defer {
+			text_edit_destroy(&h.text_edit)
+			dagda.frame_destroy(&h.driver_frame)
+			dagda.frame_destroy(&h.frame)
+		}
+		a.edge_zones[0] = {id=5, band=8, handle_size=8}
+		h.app.edge_zones = a.edge_zones[:]
+		h.app.on_pointer = kf_pointer
+		for press, i in ([?]struct {x, y: f32, region: Edge_Region}{{222,342,.Border}, {338,438,.SE}}) {
+			testing.expect(t, text_edit_focus_id(&h.text_edit, nil, nil, h.frame, h.app.text_edit, KF_FIELD_1, h.app.editable_text_targets))
+			kf_click(t, &h, press.x, press.y)
+			kept := with_hook && press.y >= KF_BAR_Y
+			testing.expect_value(t, h.text_edit.focused, kept)
+			if with_hook {
+				testing.expect_value(t, a.hook_calls, i+1)
+				testing.expect_value(t, a.last_hit.region, press.region)
+				testing.expect_value(t, a.last_hit.target_id, dagda.Object_Id(5))
+			}
+			kf_type(t, &h, "X")
+			testing.expect_value(t, a.commit_count, kept ? 1 : 0)
+		}
+	}
 }

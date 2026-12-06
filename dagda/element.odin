@@ -11,6 +11,10 @@ Element_Kind :: enum {
 	Button,
 	Frame,  // stroked selection rectangle
 	Handle, // filled square centered in its bounds
+	Rectangle,
+	Ellipse,
+	Line,
+	Image,
 }
 
 // Frame and Handle are visual overlays. They are inspectable by ID and role,
@@ -99,7 +103,7 @@ Frame :: struct {
 
 actions_for :: proc(kind: Element_Kind) -> Action_Set {
 	switch kind {
-	case .Label, .Frame, .Handle:
+	case .Label, .Frame, .Handle, .Rectangle, .Ellipse, .Line, .Image:
 		return {}
 	case .Button:
 		return {.Activate}

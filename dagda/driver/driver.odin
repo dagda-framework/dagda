@@ -66,6 +66,10 @@ kind_name :: proc(kind: dagda.Element_Kind) -> string {
 		return "frame"
 	case .Handle:
 		return "handle"
+	case .Rectangle: return "rectangle"
+	case .Ellipse:    return "ellipse"
+	case .Line:       return "line"
+	case .Image:      return "image"
 	}
 	return "unknown"
 }

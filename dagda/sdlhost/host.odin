@@ -408,6 +408,9 @@ App :: struct {
 	// blur behavior. Pressing another editable field follows existing field-switch
 	// and IME rules; open menus and captured pointer gestures keep precedence.
 	keep_text_focus_on_press: proc(user_data: rawptr, hit: Hover_Event) -> bool,
+	// Borrowed drawing tables. Refresh their entries in the host-thread builder.
+	graphics: []Graphic,
+	images:   []Image_Source,
 }
 
 Run_Options :: struct {
@@ -532,6 +535,7 @@ Host :: struct {
 	focus_restore_id:    dagda.Object_Id,
 	focus_restore_scope: bool,
 	label_styles:         [dynamic]dagda.Label_Style_Entry, // backs frame.label_styles
+	image_cache: [dynamic]Cached_Image,
 }
 
 @(private="package")
@@ -670,6 +674,7 @@ host_rebuild_frame :: proc(h: ^Host) -> bool {
 	}
 	h.frame = frame
 	host_resolve_label_styles(h)
+	prune_image_cache(h)
 	// An external replacement of the composing field's text
 	// is decided here, synchronously on the host thread,
 	// before focus/session reconciliation, painting, or any
@@ -822,6 +827,8 @@ host_draw :: proc(h: ^Host) {
 		}
 		rect_px := scale_frect(rect, scale_x, scale_y)
 		switch el.kind {
+		case .Rectangle, .Ellipse, .Line, .Image:
+			graphic_draw(h, el, rect_px, scale_x, scale_y)
 		case .Frame, .Handle:
 			role: Decoration_Color_Role
 			for tint in h.app.decoration_colors {
@@ -1968,8 +1975,9 @@ host_dispatch_mouse_event :: proc(h: ^Host, ev: ^sdl.Event) -> bool {
 			} else {
 				hover_set_cursor(h, hover_shape(h, hover))
 			}
-			if h.app.text_edit.enabled && region == .Interior {
-				if hit && text_edit_is_target(h.app.text_edit, h.app.editable_text_targets, id) {
+			if h.app.text_edit.enabled {
+				editable := hit && text_edit_is_target(h.app.text_edit, h.app.editable_text_targets, id)
+				if editable && region == .Interior {
 					_ = focus_clear(&h.focus)
 					started, changed := text_edit_press_id(&h.text_edit, h.ime_window, &h.font, h.frame, h.app.text_edit, id, ev.button.x, h.app.editable_text_targets, host_shift_down(h), ev.button.y, h.app.multiline_text_targets)
 					if changed {
@@ -1978,7 +1986,7 @@ host_dispatch_mouse_event :: proc(h: ^Host, ev: ^sdl.Event) -> bool {
 					if !started || zoned {
 						return true
 					}
-				} else if h.text_edit.focused {
+				} else if !editable && h.text_edit.focused {
 					keep := h.app.keep_text_focus_on_press != nil && h.app.keep_text_focus_on_press(h.app.user_data, hover)
 					if !keep && text_edit_blur(&h.text_edit, h.ime_window) {
 						h.needs_redraw = true
@@ -2313,6 +2321,7 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 	if app.text_edit.enabled { h.caret_blink = caret_blink_init(h.window) }
 	defer hover_destroy(&h.hover)
 	defer sdl.DestroyRenderer(h.renderer)
+	defer destroy_image_cache(&h)
 	// Release cached glyph textures before DestroyRenderer frees the renderer.
 	defer font_destroy_textures(&h.font)
 	defer text_edit_destroy(&h.text_edit)

@@ -214,6 +214,13 @@ jobs:
           python3 examples/fullscreen-present/tests/e2e_fullscreen_present.py
           SDL_VIDEODRIVER=offscreen python3 examples/fullscreen-present/tests/e2e_fullscreen_present.py
 
+      - name: Check shape and image pixels and gestures
+        env:
+          SDL_AUDIODRIVER: dummy
+        run: |
+          SDL_VIDEODRIVER=dummy python3 examples/shapes/tests/e2e_shapes.py
+          SDL_VIDEODRIVER=offscreen python3 examples/shapes/tests/e2e_shapes.py
+
       - name: Run the label style pixel acceptance test
         env:
           SDL_VIDEODRIVER: dummy
