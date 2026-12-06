@@ -847,3 +847,118 @@ test_multi_per_window_transition_ticks_and_cleanup :: proc(t: ^testing.T) {
 	testing.expect_value(t, b2_end.x, f32(110))
 	testing.expect(t, !transition_has_active(&sess.windows[1].host.transitions))
 }
+
+@(test)
+test_multi_per_window_focus_scopes_and_notifications :: proc(t: ^testing.T) {
+	sync.mutex_guard(&sdl_test_mu)
+	if !sdl.Init({.VIDEO}) {
+		return
+	}
+	defer sdl.Quit()
+
+	Focus_Doc :: struct {
+		elements:    [2]dagda.Canvas_Element,
+		tb_members:  [2]dagda.Object_Id,
+		scopes:      [1]dagda.Focus_Scope,
+		scope_role:  string,
+		enter_count: int,
+		last_id:     dagda.Object_Id,
+		last_wid:    Window_Id,
+	}
+	build_fn :: proc(ud: rawptr) -> dagda.Canvas {
+		d := (^Focus_Doc)(ud)
+		d.elements = {
+			{info = {id = 1, role = "tb.first"}, kind = .Button, text = "First", bounds = {10, 10, 80, 30}},
+			{info = {id = 2, role = "tb.second"}, kind = .Button, text = "Second", bounds = {100, 10, 80, 30}},
+		}
+		d.tb_members = {1, 2}
+		d.scopes = {{
+			id      = 50,
+			role    = d.scope_role,
+			kind    = .Toolbar,
+			members = d.tb_members[:],
+			axis    = .Horizontal,
+		}}
+		return {size = {240, 120}, elements = d.elements[:]}
+	}
+	on_focus_fn :: proc(ud: rawptr, change: Focus_Change) -> bool {
+		d := (^Focus_Doc)(ud)
+		if change.entered && !change.is_scope {
+			d.enter_count += 1
+			d.last_id = change.id
+			d.last_wid = current_window_id()
+		}
+		return false
+	}
+
+	d1 := Focus_Doc{scope_role = "win1.toolbar"}
+	d2 := Focus_Doc{scope_role = "win2.toolbar"}
+	sess: Window_Session
+	sess.next_id = 1
+	sess.running = true
+	sess.app.last_window_policy = .Keep_Running
+	prev_sess := active_window_session
+	active_window_session = &sess
+	defer {
+		active_window_session = prev_sess
+		for i := len(sess.windows) - 1; i >= 0; i -= 1 {
+			multi_window_destroy(sess.windows[i])
+		}
+		delete(sess.windows)
+	}
+
+	testing.expect_value(t, multi_register_host_ops(&sess), driver.Host_Op_Error.None)
+	id1, _, ok1 := open_window(&sess, {
+		title           = "Win1",
+		width           = 240,
+		height          = 120,
+		user_data       = &d1,
+		canvas          = build_fn,
+		focus_scopes    = d1.scopes[:],
+		on_focus_change = on_focus_fn,
+	})
+	id2, _, ok2 := open_window(&sess, {
+		title           = "Win2",
+		width           = 240,
+		height          = 120,
+		user_data       = &d2,
+		canvas          = build_fn,
+		focus_scopes    = d2.scopes[:],
+		on_focus_change = on_focus_fn,
+	})
+	testing.expect(t, ok1 && ok2 && id1 == 1 && id2 == 2)
+
+	// Tab in window 1 focuses tb.first inside win1.toolbar; window 2 remains unfocused.
+	tab1: sdl.Event
+	tab1.type = .KEY_DOWN
+	tab1.key.windowID = sess.windows[0].sdl_window_id
+	tab1.key.key = sdl.K_TAB
+	multi_dispatch_sdl_event(&sess, &tab1)
+	testing.expect_value(t, d1.enter_count, 1)
+	testing.expect_value(t, d1.last_id, dagda.Object_Id(1))
+	testing.expect_value(t, d1.last_wid, id1)
+	testing.expect_value(t, d2.enter_count, 0)
+
+	// Tab then Right arrow in window 2 focuses tb.second inside win2.toolbar; window 1 stays on tb.first.
+	tab2 := tab1
+	tab2.key.windowID = sess.windows[1].sdl_window_id
+	multi_dispatch_sdl_event(&sess, &tab2)
+	right2: sdl.Event
+	right2.type = .KEY_DOWN
+	right2.key.windowID = sess.windows[1].sdl_window_id
+	right2.key.key = sdl.K_RIGHT
+	multi_dispatch_sdl_event(&sess, &right2)
+	testing.expect_value(t, d2.last_id, dagda.Object_Id(2))
+	testing.expect_value(t, d2.last_wid, id2)
+	testing.expect_value(t, d1.last_id, dagda.Object_Id(1))
+
+	// Addressed {"op":"focus"} reports each window's independent focused path.
+	r_f1, _, _, _ := test_multi_dispatch_driver(&sess.srv, &sess, `{"op":"focus","window":1}`)
+	defer delete(r_f1)
+	r_f2, _, _, _ := test_multi_dispatch_driver(&sess.srv, &sess, `{"op":"focus","window":2}`)
+	defer delete(r_f2)
+	testing.expect(t, strings.contains(r_f1, `"role":"tb.first"`))
+	testing.expect(t, strings.contains(r_f1, `"role":"win1.toolbar"`))
+	testing.expect(t, strings.contains(r_f2, `"role":"tb.second"`))
+	testing.expect(t, strings.contains(r_f2, `"role":"win2.toolbar"`))
+}
