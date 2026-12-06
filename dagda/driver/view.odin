@@ -116,10 +116,10 @@ element_view :: proc(frame: dagda.Frame, info: View_Info, el: dagda.Resolved_Ele
 			v.clip = rect_intersect(v.clip, frame.zoom_clip_window)
 			clip_px = pixel_intersect(clip_px, pixel_centers(frame.zoom_clip_window, sx, sy))
 		}
-		if el.has_clip {
-			v.clip = rect_intersect(v.clip, el.clip_window)
-			clip_px = pixel_intersect(clip_px, pixel_centers(el.clip_window, sx, sy))
-		}
+	}
+	if !el.window_overlay && el.has_clip {
+		v.clip = rect_intersect(v.clip, el.clip_window)
+		clip_px = pixel_intersect(clip_px, pixel_centers(el.clip_window, sx, sy))
 	}
 	box := dagda.rotated_aabb(el.bounds, dagda.rotation_of(frame, el.info.id))
 	v.drawn = rect_intersect(box, v.clip)

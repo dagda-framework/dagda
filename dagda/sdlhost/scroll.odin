@@ -217,11 +217,31 @@ host_resolve_scroll_containers :: proc(h: ^Host) -> bool {
 		scroll_set_raw_offset(&h.scroll, sc.id, clamped)
 		mx := dagda.scroll_max_offset(content, vp_size)
 
-		vp_win := vp_canvas
+		vp_win_base := vp_canvas
 		if h.frame.has_canvas {
-			vp_win = dagda.canvas_rect_to_window(h.frame.transform, vp_canvas)
+			vp_win_base = dagda.canvas_rect_to_window(h.frame.transform, vp_canvas)
 		}
-		vp_win = rect_intersect_f32(vp_win, fitted_win)
+		vp_win_base = rect_intersect_f32(vp_win_base, fitted_win)
+
+		vp_win_zoom := vp_win_base
+		container_zoomed := false
+		if h.frame.has_canvas && h.frame.has_zoom {
+			vp_win_zoom = rect_intersect_f32(
+				dagda.canvas_rect_to_window(h.frame.zoom_transform, vp_canvas),
+				h.frame.zoom_clip_window,
+			)
+			if el_sc, found_sc := dagda.find(h.frame, sc.id); found_sc && el_sc.zoomed {
+				container_zoomed = true
+			} else if len(sc.child_ids) > 0 {
+				for cid in sc.child_ids {
+					if el_c, found_c := dagda.find(h.frame, cid); found_c && el_c.zoomed {
+						container_zoomed = true
+						break
+					}
+				}
+			}
+		}
+		vp_win := container_zoomed ? vp_win_zoom : vp_win_base
 
 		vis_rows: dagda.Virtual_Row_Range
 		if sc.virtual_list.row_count > 0 && sc.virtual_list.row_height > 0 {
@@ -279,7 +299,7 @@ host_resolve_scroll_containers :: proc(h: ^Host) -> bool {
 					el.bounds = shifted
 				}
 				el.has_clip = true
-				el.clip_window = vp_win
+				el.clip_window = (el.zoomed && h.frame.has_zoom) ? vp_win_zoom : vp_win_base
 				el.scroll_container_id = sc.id
 			}
 		}

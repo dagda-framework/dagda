@@ -312,3 +312,113 @@ test_scroll_virtual_list_reorder_preserves_stable_offscreen_id :: proc(t: ^testi
 	testing.expect_value(t, a.activated_id, target_id)
 	testing.expect_value(t, a.activated_row, 4500)
 }
+
+@(test)
+test_scroll_flow_view_clip_and_driver_element_view_at_2x :: proc(t: ^testing.T) {
+	// Non-canvas flow View frame: scroll clip must apply identically in
+	// dagda.hit_test, host_draw, and driver.element_view (1x and 2x).
+	parent := dagda.Rect{10, 20, 100, 40}
+	child := dagda.Resolved_Element{
+		info                = {1, "row"},
+		kind                = .Button,
+		bounds              = {10, 5, 100, 30},
+		has_clip            = true,
+		clip_window         = parent,
+		scroll_container_id = 7,
+	}
+	frame := dagda.Frame{elements = []dagda.Resolved_Element{child}}
+	info_2x := driver.View_Info{window = {200, 100}, pixel_width = 400, pixel_height = 200}
+
+	v := driver.element_view(frame, info_2x, child)
+	testing.expect(t, v.visible)
+	testing.expect_value(t, v.drawn, dagda.Rect{10, 20, 100, 15})
+	testing.expect_value(t, v.drawn_pixels, driver.Pixel_Rect{x = 20, y = 40, width = 200, height = 30})
+
+	// Point above scroll clip misses; point inside clipped portion hits.
+	_, stray_hit := dagda.hit_test(frame, {12, 10})
+	testing.expect(t, !stray_hit)
+	hit_id, in_hit := dagda.hit_test(frame, {12, 25})
+	testing.expect(t, in_hit)
+	testing.expect_value(t, hit_id, dagda.Object_Id(1))
+}
+
+@(test)
+test_scroll_zoomed_container_and_zero_viewport_fallback :: proc(t: ^testing.T) {
+	// 1. Zero-sized Scroll_Container.viewport falls back to element[id].canvas_bounds
+	//    (supporting #149 layout containers sizing the scroll container).
+	// 2. Under Canvas_Zoom (scale = 2.0), container viewport_window, child bounds,
+	//    clip_window, hit_test, and driver.element_view all use the zoomed transform.
+	Zoom_Scroll_App :: struct {
+		elements:   [2]dagda.Canvas_Element,
+		child_ids:  [1]dagda.Object_Id,
+		containers: [1]dagda.Scroll_Container,
+		zoom:       dagda.Canvas_Zoom,
+	}
+	a: Zoom_Scroll_App
+	a.zoom = {scale = 2.0, pan = {0, 0}, region = {0, 0, 200, 200}}
+	h: Host
+	h.viewport = {200, 200}
+	h.app = {
+		user_data         = &a,
+		canvas_zoom       = &a.zoom,
+		scroll_containers = a.containers[:],
+		canvas            = proc(d: rawptr) -> dagda.Canvas {
+			ap := (^Zoom_Scroll_App)(d)
+			// Container element (id=50) laid out at (50, 50, 100, 60); Scroll_Container.viewport is zero!
+			ap.elements[0] = {
+				info   = {id = 50, role = "scroll.box"},
+				kind   = .Rectangle,
+				bounds = {50, 50, 100, 60},
+			}
+			// Child button (id=51) in content coords: (0, 0, 80, 40)
+			ap.elements[1] = {
+				info   = {id = 51, role = "scroll.item"},
+				kind   = .Button,
+				text   = "Zoomed",
+				bounds = {0, 0, 80, 40},
+			}
+			ap.child_ids[0] = 51
+			ap.containers[0] = {
+				id           = 50,
+				viewport     = {}, // zero -> adopts element[50].canvas_bounds (50, 50, 100, 60)
+				content_size = {100, 200},
+				child_ids    = ap.child_ids[:],
+			}
+			return {size = {200, 200}, elements = ap.elements[:]}
+		},
+	}
+	defer {
+		scroll_destroy(&h.scroll)
+		dagda.frame_destroy(&h.driver_frame)
+		dagda.frame_destroy(&h.frame)
+	}
+	testing.expect(t, host_rebuild_frame(&h))
+
+	// Container inherited (50, 50, 100, 60) in canvas coords; at 2x zoom about (100, 100),
+	// canvas (50, 50) maps to window (0, 0) and size (100, 60) maps to (200, 120).
+	sc, ok_sc := dagda.scroll_container_of(h.frame, 50)
+	testing.expect(t, ok_sc)
+	testing.expect_value(t, sc.viewport_canvas, dagda.Rect{50, 50, 100, 60})
+	testing.expect_value(t, sc.viewport_window, dagda.Rect{0, 0, 200, 120})
+
+	// Scroll down by 20 canvas pts -> child y shifts from 50 to 30 in canvas coords -> window y = -40, height = 80.
+	testing.expect(t, host_scroll_set_offset(&h, 50, {0, 20}))
+	testing.expect(t, host_rebuild_frame(&h))
+
+	el, found := dagda.find(h.frame, 51)
+	testing.expect(t, found)
+	testing.expect(t, el.has_clip)
+	testing.expect_value(t, el.clip_window, dagda.Rect{0, 0, 200, 120})
+	testing.expect_value(t, el.bounds, dagda.Rect{0, -40, 160, 80})
+
+	// driver.element_view clips child to (0, 0, 160, 40) matching zoomed clip_window!
+	v := driver.element_view(h.frame, {window = {200, 200}, pixel_width = 200, pixel_height = 200}, el)
+	testing.expect(t, v.visible)
+	testing.expect_value(t, v.drawn, dagda.Rect{0, 0, 160, 40})
+
+	// Hit-test inside clipped zoomed bounds (10, 10) hits child 51; outside (10, 50) hits container 50, not 51.
+	hid, hok := dagda.hit_test(h.frame, {10, 10})
+	testing.expect(t, hok && hid == 51)
+	hid2, _ := dagda.hit_test(h.frame, {10, 50})
+	testing.expect(t, hid2 != 51)
+}
