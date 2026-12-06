@@ -138,6 +138,11 @@ Frame :: struct {
 	// fills it with storage it keeps alive as long as the frame, and
 	// frame_destroy does not free it.
 	rotations: []Element_Rotation,
+	// IDs of styled text elements that soft-wrap (see text_wraps). Borrowed,
+	// not owned: resolve and resolve_canvas leave it empty, a host fills it
+	// with storage it keeps alive as long as the frame, and frame_destroy does
+	// not free it.
+	wrap_text_targets: []Object_Id,
 }
 
 actions_for :: proc(kind: Element_Kind) -> Action_Set {

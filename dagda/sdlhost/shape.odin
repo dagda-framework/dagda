@@ -912,6 +912,87 @@ shaped_visual_move :: proc(line: ^Shaped_Line, offset: int, affinity: Caret_Affi
 	}
 }
 
+// Break_Cluster is one grapheme cluster offered to break_clusters: its byte
+// offset in the paragraph, its advance, and whether it is whitespace (which
+// may hang past the line end instead of forcing a break).
+@(private = "package")
+Break_Cluster :: struct {
+	start: int,
+	width: f32,
+	space: bool,
+}
+
+// text_break_opportunities appends the byte offsets in (0, len(text)) where
+// kb_text_shape reports a soft line-break opportunity (UAX #14), in order.
+@(private = "package")
+text_break_opportunities :: proc(text: string, out: ^[dynamic]int) -> (ok: bool) {
+	ok = true
+	if len(text) == 0 {
+		return
+	}
+	state: kbts.break_state
+	kbts.BreakBegin(&state, .DONT_KNOW, .NORMAL, {})
+	collect :: proc(state: ^kbts.break_state, n: int, out: ^[dynamic]int, ok: ^bool) {
+		for brk in kbts.Break(state) {
+			if .LINE_SOFT in brk.Flags && int(brk.Position) > 0 && int(brk.Position) < n {
+				if _, err := append(out, int(brk.Position)); err != nil {
+					ok^ = false
+				}
+			}
+		}
+	}
+	for r, idx in text {
+		size := utf8.rune_size(r)
+		kbts.BreakAddCodepoint(&state, r, c.int(size), b32(idx + size == len(text)))
+		collect(&state, len(text), out, &ok)
+	}
+	kbts.BreakEnd(&state)
+	collect(&state, len(text), out, &ok)
+	return
+}
+
+// break_clusters is the greedy line filler shared by shaped_break_lines and
+// soft-wrapped styled text: clusters (in logical order, with their shaped
+// advances) are packed into lines no wider than max_width, breaking only at
+// an opportunity that falls on a cluster start. A word wider than max_width
+// is broken at the cluster that overflows, never inside a cluster (so a
+// ligature or combining sequence stays whole); trailing whitespace hangs.
+// Appends the byte offset where each new line starts (excluding the first).
+@(private = "package")
+break_clusters :: proc(clusters: []Break_Cluster, opportunities: []int, max_width: f32, out: ^[dynamic]int) -> (ok: bool) {
+	if len(clusters) == 0 {
+		return true
+	}
+	line_start := clusters[0].start
+	width: f32 = 0
+	last_ok := -1
+	oi := 0
+	for cl, ci in clusters {
+		for oi < len(opportunities) && opportunities[oi] <= cl.start {
+			if opportunities[oi] == cl.start {
+				last_ok = cl.start
+			}
+			oi += 1
+		}
+		if width + cl.width > max_width && cl.start > line_start && !cl.space {
+			brk := last_ok > line_start ? last_ok : cl.start
+			if _, err := append(out, brk); err != nil {
+				return false
+			}
+			line_start = brk
+			width = 0
+			for c2 in clusters[:ci] {
+				if c2.start >= brk {
+					width += c2.width
+				}
+			}
+			last_ok = -1
+		}
+		width += cl.width
+	}
+	return true
+}
+
 // shaped_break_lines splits the line into pieces no wider than max_width,
 // breaking only where kb_text_shape reports a soft line-break opportunity
 // (UAX #14), and always on a cluster boundary; a cluster or word wider than
@@ -927,59 +1008,20 @@ shaped_break_lines :: proc(line: ^Shaped_Line, max_width: f32, out: ^[dynamic]in
 	if op_err != nil {
 		return false
 	}
-	ok = true
-	{
-		state: kbts.break_state
-		kbts.BreakBegin(&state, .DONT_KNOW, .NORMAL, {})
-		for r, idx in line.text {
-			size := utf8.rune_size(r)
-			kbts.BreakAddCodepoint(&state, r, c.int(size), b32(idx + size == len(line.text)))
-			for brk in kbts.Break(&state) {
-				if .LINE_SOFT in brk.Flags && int(brk.Position) > 0 && int(brk.Position) < len(line.text) {
-					if _, err := append(&opportunities, int(brk.Position)); err != nil {
-						ok = false
-					}
-				}
-			}
-		}
-		kbts.BreakEnd(&state)
-		for brk in kbts.Break(&state) {
-			if .LINE_SOFT in brk.Flags && int(brk.Position) > 0 && int(brk.Position) < len(line.text) {
-				if _, err := append(&opportunities, int(brk.Position)); err != nil {
-					ok = false
-				}
-			}
+	ok = text_break_opportunities(line.text, &opportunities)
+	clusters, cl_err := make([]Break_Cluster, len(line.clusters))
+	defer delete(clusters)
+	if cl_err != nil {
+		return false
+	}
+	for c, i in line.clusters {
+		clusters[i] = {
+			start = c.start,
+			width = c.x1 - c.x0,
+			space = unicode.is_space(utf8.rune_at_pos(line.text[c.start:], 0)),
 		}
 	}
-	line_start := 0
-	width: f32 = 0
-	last_ok := -1
-	oi := 0
-	for c in line.clusters {
-		for oi < len(opportunities) && opportunities[oi] <= c.start {
-			if opportunities[oi] == c.start && shaped_cluster_starting(line, c.start) >= 0 {
-				last_ok = c.start
-			}
-			oi += 1
-		}
-		w := c.x1 - c.x0
-		if width + w > max_width && c.start > line_start && !unicode.is_space(utf8.rune_at_pos(line.text[c.start:], 0)) {
-			brk := last_ok > line_start ? last_ok : c.start
-			if _, err := append(out, brk); err != nil {
-				return false
-			}
-			line_start = brk
-			width = 0
-			for c2 in line.clusters {
-				if c2.start >= brk && c2.start < c.start {
-					width += c2.x1 - c2.x0
-				}
-			}
-			last_ok = -1
-		}
-		width += w
-	}
-	return ok
+	return break_clusters(clusters, opportunities[:], max_width, out) && ok
 }
 
 // --- Rasterizing and drawing ---------------------------------------------

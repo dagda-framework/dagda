@@ -1986,7 +1986,7 @@ text_edit_handle_event :: proc(
 				res.needs_redraw = true
 				return res
 			case sdl.K_UP:
-				if multiline {
+				if multiline || dagda.text_wraps(frame, te.active_id) {
 					_ = text_edit_move_vertical(te, font, frame, el.bounds, el.text, -1, shift)
 					text_edit_update_ime_area(te, window, font, frame, cfg, targets, multiline_targets)
 					res.needs_redraw = true
@@ -1994,7 +1994,7 @@ text_edit_handle_event :: proc(
 				res.consumed = true
 				return res
 			case sdl.K_DOWN:
-				if multiline {
+				if multiline || dagda.text_wraps(frame, te.active_id) {
 					_ = text_edit_move_vertical(te, font, frame, el.bounds, el.text, 1, shift)
 					text_edit_update_ime_area(te, window, font, frame, cfg, targets, multiline_targets)
 					res.needs_redraw = true

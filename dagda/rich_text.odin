@@ -114,6 +114,17 @@ styled_text_of :: proc(frame: Frame, id: Object_Id) -> (entry: Styled_Text_Entry
 	return {}, false
 }
 
+// text_wraps reports whether the element soft-wraps its paragraphs into
+// visual lines no wider than its text area (sdlhost.App.wrap_text_targets).
+text_wraps :: proc(frame: Frame, id: Object_Id) -> bool {
+	for item in frame.wrap_text_targets {
+		if item == id {
+			return true
+		}
+	}
+	return false
+}
+
 // styled_text_align_of returns the resolved horizontal alignment for a
 // hard-break paragraph index, or default_align if none was declared.
 styled_text_align_of :: proc(entry: Styled_Text_Entry, paragraph: int, default_align: Label_H_Align = .Left) -> Label_H_Align {
