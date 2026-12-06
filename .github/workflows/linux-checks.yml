@@ -534,6 +534,12 @@ jobs:
           $env:PATH = "C:\vcpkg\installed\x64-windows\bin;$env:PATH"
           python examples/shared-text/tests/e2e_shared_text.py build/shared-text-capture-win
 
+      - name: Run the driver permissions unit tests on Windows
+        shell: pwsh
+        timeout-minutes: 5
+        run: |
+          & ./scripts/odin.ps1 test dagda/driver "-collection:dagda=." -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
+
       - name: Run the driver permissions acceptance test on Windows
         shell: pwsh
         timeout-minutes: 5

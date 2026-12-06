@@ -48,9 +48,21 @@ perm_send_recv :: proc(t: ^testing.T, srv: ^Server, frame: ^dagda.Frame, handler
 	return strings.clone(string(out[:]))
 }
 
+@(private = "file")
+perm_temp_dir :: proc(prefix: string) -> string {
+	base, err := os.temp_dir(context.allocator)
+	if err != nil || len(base) == 0 {
+		if len(base) > 0 { delete(base) }
+		return fmt.aprintf("/tmp/%s-%d", prefix, os.get_pid())
+	}
+	defer delete(base)
+	trimmed := strings.trim_right(base, "/\\")
+	return fmt.aprintf("%s/%s-%d", trimmed, prefix, os.get_pid())
+}
+
 @(test)
 test_permissions_auth_scopes_preview_roles_and_host_ops :: proc(t: ^testing.T) {
-	dir := fmt.aprintf("/tmp/dagda-perm-%d", os.get_pid())
+	dir := perm_temp_dir("dp")
 	defer delete(dir)
 	_ = os.make_directory(dir)
 	defer os.remove_all(dir)
@@ -367,7 +379,7 @@ test_permissions_auth_scopes_preview_roles_and_host_ops :: proc(t: ^testing.T) {
 
 @(test)
 test_permissions_token_file_replacement_preserved :: proc(t: ^testing.T) {
-	dir := fmt.aprintf("/tmp/dagda-perm-own-%d", os.get_pid())
+	dir := perm_temp_dir("dpo")
 	defer delete(dir)
 	_ = os.make_directory(dir)
 	defer os.remove_all(dir)
