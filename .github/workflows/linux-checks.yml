@@ -463,6 +463,13 @@ jobs:
           SDL_VIDEODRIVER=dummy python3 examples/styled-edit/tests/e2e_styled_edit.py
           SDL_VIDEODRIVER=offscreen python3 examples/styled-edit/tests/e2e_styled_edit.py
 
+      - name: Run the multiwindow acceptance test (#180)
+        env:
+          SDL_AUDIODRIVER: dummy
+        run: |
+          SDL_VIDEODRIVER=dummy python3 examples/multiwindow/tests/e2e_multiwindow.py
+          SDL_VIDEODRIVER=offscreen python3 examples/multiwindow/tests/e2e_multiwindow.py
+
   macos-arm64-checks:
     name: macOS ARM64 counter
     runs-on: macos-15
@@ -568,6 +575,12 @@ jobs:
 
       - name: Run the macOS accessibility acceptance (native AX client + in-process AppKit)
         run: python3 tests/accessibility/macos_ax_acceptance.py --evidence build/macos-ax
+
+      - name: Run the multiwindow acceptance test on macOS (#180)
+        env:
+          SDL_VIDEODRIVER: dummy
+          SDL_AUDIODRIVER: dummy
+        run: python3 examples/multiwindow/tests/e2e_multiwindow.py
 
       - name: Upload the macOS accessibility evidence
         if: always()
@@ -778,6 +791,19 @@ jobs:
           $env:LIB = "C:\vcpkg\installed\x64-windows\lib;$env:LIB"
           $env:PATH = "C:\vcpkg\installed\x64-windows\bin;$env:PATH"
           python examples/accessibility/tests/windows_uia_acceptance_test.py
+
+      - name: Run the multiwindow acceptance test on Windows (#180)
+        shell: pwsh
+        timeout-minutes: 5
+        env:
+          SDL_VIDEODRIVER: dummy
+          SDL_AUDIODRIVER: dummy
+        run: |
+          $pin = (Get-Content -Raw dagda.lock | ConvertFrom-Json).platforms.'windows-amd64'
+          $env:ODIN = (Resolve-Path ".tools/odin-$($pin.version)/odin.exe").Path
+          $env:LIB = "C:\vcpkg\installed\x64-windows\lib;$env:LIB"
+          $env:PATH = "C:\vcpkg\installed\x64-windows\bin;$env:PATH"
+          python examples/multiwindow/tests/e2e_multiwindow.py
 
       - name: Run the driver permissions unit tests on Windows
         shell: pwsh

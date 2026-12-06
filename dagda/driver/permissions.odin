@@ -68,7 +68,7 @@ scope_name :: proc(s: Scope) -> string {
 // Host_Op access classes or fail closed.
 required_scope_for_op :: proc(op: string) -> (scope: Scope, known: bool) {
 	switch op {
-	case "inspect", "hit-test", "edits", "tree":
+	case "inspect", "hit-test", "edits", "tree", "windows":
 		return .Inspect, true
 	case "preview":
 		return .Preview, true
