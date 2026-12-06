@@ -264,7 +264,7 @@ jobs:
           SDL_AUDIODRIVER: dummy
         run: python3 examples/slide-menu/tests/e2e_slide_menu.py
 
-      - name: Run the checked menu items acceptance test
+      - name: Run the checked menu items and submenus acceptance test
         env:
           SDL_AUDIODRIVER: dummy
         run: |
