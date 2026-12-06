@@ -56,10 +56,10 @@ Data and tests:
 
 ## Building downstream
 
-The Odin release archives ship `kb_text_shape` prebuilt for macOS. Elsewhere, build it once:
+`vendor:kb_text_shape` needs its static library next to the pinned compiler.
 
-- `bash scripts/setup-odin.sh` does it on Linux (`vendor/kb_text_shape/src/build_unix.sh`).
-- On Windows, run `vendor\kb_text_shape\src\build.bat` from a Visual Studio x64 prompt if `lib\kb_text_shape.lib` is missing.
+- **Windows and macOS:** the pinned Odin archives ship it (`vendor/kb_text_shape/lib/kb_text_shape.lib` and `lib/darwin/kb_text_shape.a`). `scripts/setup-odin.ps1` and `scripts/setup-odin.sh` need no extra step.
+- **Linux:** the archive has only the C source. `bash scripts/setup-odin.sh` builds `lib/kb_text_shape.a` with `vendor/kb_text_shape/src/build_unix.sh`. It does this on a fresh install and on an existing one, and needs `cc` and `ar`.
 
 ## Known limits
 

@@ -442,15 +442,6 @@ jobs:
             & C:\vcpkg\vcpkg.exe install sdl3:x64-windows freetype:x64-windows
           }
 
-      - name: Build kb_text_shape if the Odin release lacks it
-        shell: cmd
-        run: |
-          for /f "usebackq delims=" %%i in (`python -c "import json;print(json.load(open('dagda.lock'))['platforms']['windows-amd64']['version'])"`) do set "ODINVER=%%i"
-          if exist ".tools\odin-%ODINVER%\vendor\kb_text_shape\lib\kb_text_shape.lib" exit /b 0
-          for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VSINSTALL=%%i"
-          call "%VSINSTALL%\VC\Auxiliary\Build\vcvars64.bat" || exit /b 1
-          call ".tools\odin-%ODINVER%\vendor\kb_text_shape\src\build.bat" || exit /b 1
-
       - name: Verify FreeType struct layout against Windows headers
         shell: cmd
         run: |
@@ -560,15 +551,6 @@ jobs:
           if (-not (Test-Path 'C:\vcpkg\installed\x64-windows\lib\SDL3.lib') -or -not (Test-Path 'C:\vcpkg\installed\x64-windows\lib\freetype.lib')) {
             & C:\vcpkg\vcpkg.exe install sdl3:x64-windows freetype:x64-windows
           }
-
-      - name: Build kb_text_shape if the Odin release lacks it
-        shell: cmd
-        run: |
-          for /f "usebackq delims=" %%i in (`python -c "import json;print(json.load(open('dagda.lock'))['platforms']['windows-amd64']['version'])"`) do set "ODINVER=%%i"
-          if exist ".tools\odin-%ODINVER%\vendor\kb_text_shape\lib\kb_text_shape.lib" exit /b 0
-          for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VSINSTALL=%%i"
-          call "%VSINSTALL%\VC\Auxiliary\Build\vcvars64.bat" || exit /b 1
-          call ".tools\odin-%ODINVER%\vendor\kb_text_shape\src\build.bat" || exit /b 1
 
       - name: Install the Japanese language and Microsoft IME (time-boxed)
         shell: pwsh

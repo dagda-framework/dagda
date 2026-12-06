@@ -330,11 +330,16 @@ styled_line_bidi :: proc(layout: ^Styled_Text_Layout, font: ^Font, display: stri
 	}
 	dagda.bidi_line_levels(orig, levels, 0, n, para)
 	{
+		// Bytes actually consumed per code point (invalid UTF-8 decodes as
+		// U+FFFD from one byte, whose encoded size would be 3).
 		k := 0
-		for r, i in display {
-			for b in 0 ..< utf8.rune_size(r) {
-				byte_level[i + b] = levels[k]
+		for i := 0; i < len(display); {
+			_, size := utf8.decode_rune_in_string(display[i:])
+			size = max(size, 1)
+			for b in i ..< min(i + size, len(display)) {
+				byte_level[b] = levels[k]
 			}
+			i += size
 			k += 1
 		}
 	}
@@ -389,13 +394,13 @@ styled_line_bidi :: proc(layout: ^Styled_Text_Layout, font: ^Font, display: stri
 		pieces[i].x = pen
 		pen += pieces[i].width
 	}
-	// Replace the line's runs (logical order kept in the array).
-	resize(&layout.runs, run_start)
-	for pc in pieces {
-		if _, err := append(&layout.runs, pc); err != nil {
-			break
-		}
+	// Replace the line's runs (logical order kept in the array). Reserve
+	// first, so a failed growth leaves the logical layout untouched.
+	if err := reserve(&layout.runs, run_start + len(pieces)); err != nil || cap(layout.runs) < run_start + len(pieces) {
+		return fallback_w
 	}
+	resize(&layout.runs, run_start + len(pieces))
+	copy(layout.runs[run_start:], pieces[:])
 	return pen
 }
 

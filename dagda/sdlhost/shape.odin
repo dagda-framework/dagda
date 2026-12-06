@@ -484,12 +484,14 @@ shape_line_build :: proc(font: ^Font, s: ^Shaper, line: ^Shaped_Line, start: int
 	cp_end := cp_start + len(cp_cluster)
 	dagda.bidi_line_levels(orig, levels, cp_start, cp_end, para_level)
 	line.rtl = para_level % 2 == 1
-	for &c, ci in clusters {
-		// The level of the cluster's first code point.
-		for k in 0 ..< len(cp_cluster) {
-			if int(cp_cluster[k]) == ci {
-				c.rtl = levels[cp_start + k] % 2 == 1
-				break
+	// Each cluster's direction is the level of its first code point (one
+	// forward pass: code points are in cluster order).
+	{
+		prev := -1
+		for ci, k in cp_cluster {
+			if int(ci) != prev {
+				clusters[ci].rtl = levels[cp_start + k] % 2 == 1
+				prev = int(ci)
 			}
 		}
 	}
