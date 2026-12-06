@@ -354,6 +354,8 @@ def run_atspi_worker(bin_path: Path, video_driver: str) -> None:
                     return None
                 cause = caused("commit", id=2, text="Hello café 😀")
                 assert cause and cause["source"] == "accessibility" and cause["kind"] == "a11y_text_replace", cause
+                commit = next(r for r in records if r["event"] == "callback" and r["callback"] == "commit" and r.get("text") == "Hello café 😀")
+                assert isinstance(cause.get("revision"), int) and commit["revision"] == cause["revision"] + 1, (cause, commit)
                 cause = caused("handle", id=4)
                 assert cause and cause["source"] == "accessibility" and cause["kind"] == "a11y_activate", cause
                 assert caused("handle", id=4, action_origin="local") is not None

@@ -115,11 +115,13 @@ while it plays a step or a `--control-stdin` line, tags input as injected.
 - `script`: a `--script` step pushed it.
 - `control_stdin`: a `--control-stdin` line pushed it.
 - `device`: anything else, i.e. the platform's keyboard, pointer or IME.
-- `accessibility`: a request from an assistive technology (AT-SPI on Linux;
-  the UIA and NSAccessibility adapters use the same hook), recorded where the
-  host performs it, with the element `id`. Kinds, the same on every OS:
-  `a11y_activate`, `a11y_menu_activate`, `a11y_text_replace`, `a11y_focus`,
-  `a11y_select`. A request the host refuses (a composing field, a disabled
+- `accessibility`: a request from an assistive technology, recorded where
+  the host performs it, with the element `id`: AT-SPI on Linux, UI
+  Automation on Windows, and NSAccessibility on macOS (through the shared
+  `a11y_action_*` and menu helpers). Kinds, the same on every OS:
+  `a11y_activate`, `a11y_menu_activate`, `a11y_menu_open` (id is the menu's
+  index), `a11y_text_replace`, `a11y_focus`, `a11y_select`. A helper used
+  inside another request (the focus a replace needs) belongs to that request. A request the host refuses (a composing field, a disabled
   item, a non-editable target) is followed by an `input_refused` record with
   `input_line` and `reason`, and causes nothing. It is not an SDL
   event, so it is recorded where the host performs it.
