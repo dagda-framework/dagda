@@ -9,7 +9,7 @@ on:
     branches: [test/v070-native-appearance]
 
 env:
-  FEATURE_SHA: dd0ac3e918ca136768016750453df2696be92d90  # #170 candidate = PR #224 head (refs/pull/224/head)
+  FEATURE_SHA: dee7193415cfed647a82d2a038adce2b04110f4a  # #170 candidate = PR #224 head (refs/pull/224/head)
 
 jobs:
   macos:
