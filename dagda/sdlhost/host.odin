@@ -1864,6 +1864,12 @@ push_sdl_key :: proc(window: ^sdl.Window, name: string) -> bool {
 			key = ed_key
 			mod = ed_mod
 			repeat_key = ed_repeat
+		} else if km_key, km_mod, km_repeat, km_ok := parse_keymap_control_key(name); km_ok {
+			// Any keystroke a keymap can name (#178): "ctrl+k", "f6",
+			// "primary+shift+s", "alt+up+repeat".
+			key = km_key
+			mod = km_mod
+			repeat_key = km_repeat
 		} else {
 			return false
 		}

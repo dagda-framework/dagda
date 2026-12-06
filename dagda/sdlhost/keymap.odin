@@ -2,6 +2,7 @@ package sdlhost
 
 import "base:runtime"
 import "core:encoding/json"
+import "core:mem"
 import "core:os"
 import "core:sync"
 import "core:strings"
@@ -194,6 +195,10 @@ Keymap_State :: struct {
 	pending_deadline: u64,
 	fallback:         dagda.Key_Binding,
 	has_fallback:     bool,
+	// The focused path when the sequence started. A sequence (and its
+	// fallback) belongs to that focus: any change cancels it unrun.
+	pending_path:     dagda.Focus_Path,
+	pending_focused:  bool,
 
 	app_synced: bool,
 }
@@ -314,13 +319,23 @@ keymap_poll_user :: proc(h: ^Host, now: u64, force := false) -> bool {
 		}
 		return false
 	}
-	stamp, exists := keymap_file_stamp(path)
+	stamp, state := keymap_file_stamp(path)
+	if state == .Error {
+		// Unreadable (permissions, I/O): keep the last good user bindings
+		// and retry at the next poll.
+		if force || path != k.user_path || k.user_stamp != {} {
+			keymap_report(h, {layer = .User, path = path, ok = false, error = {binding = -1, message = "cannot read the keymap file"}})
+		}
+		k.user_path = path
+		k.user_stamp = {}
+		return false
+	}
 	if !force && path == k.user_path && stamp == k.user_stamp {
 		return false
 	}
 	k.user_path = path
 	k.user_stamp = stamp
-	if !exists {
+	if state == .Missing {
 		if k.custom && len(k.user.bindings) > 0 {
 			return keymap_clear_layer(h, .User)
 		}
@@ -328,6 +343,9 @@ keymap_poll_user :: proc(h: ^Host, now: u64, force := false) -> bool {
 	}
 	data, rerr := os.read_entire_file_from_path(path, context.allocator)
 	if rerr != nil {
+		// Unreadable after all: keep the last good bindings; forget the
+		// stamp so the next poll tries again.
+		k.user_stamp = {}
 		keymap_report(h, {layer = .User, path = path, ok = false, error = {binding = -1, message = "cannot read the keymap file"}})
 		return false
 	}
@@ -336,13 +354,21 @@ keymap_poll_user :: proc(h: ^Host, now: u64, force := false) -> bool {
 }
 
 @(private = "package")
-keymap_file_stamp :: proc(path: string) -> (stamp: Keymap_File_Stamp, exists: bool) {
+Keymap_File_State :: enum { Found, Missing, Error }
+
+// keymap_file_stamp distinguishes a file that does not exist (an empty
+// user layer) from one that cannot be read (keep the last good layer).
+@(private = "package")
+keymap_file_stamp :: proc(path: string) -> (stamp: Keymap_File_Stamp, state: Keymap_File_State) {
 	fi, err := os.stat(path, context.allocator)
 	if err != nil {
-		return {}, false
+		if err == os.General_Error.Not_Exist {
+			return {}, .Missing
+		}
+		return {}, .Error
 	}
 	defer os.file_info_delete(fi, context.allocator)
-	return {size = fi.size, modified = fi.modification_time}, true
+	return {size = fi.size, modified = fi.modification_time}, .Found
 }
 
 // keymap_wait_ms bounds the event wait so a pending sequence times out and
@@ -367,8 +393,11 @@ keymap_wait_ms :: proc(h: ^Host, now: u64, wait: i32) -> i32 {
 @(private = "package")
 keymap_tick :: proc(h: ^Host, now: u64) -> (rebuild: bool) {
 	k := &h.keymap
-	if k.pending_count > 0 && menu_is_open(&h.menu) {
-		keymap_cancel_pending(h) // an open menu owns the keys now
+	if k.pending_count > 0 && !keymap_pending_valid(h) {
+		// Focus moved, a composition began or a menu opened: the sequence
+		// and its fallback belonged to the old state; nothing runs.
+		keymap_cancel_pending(h)
+		h.needs_redraw = true
 	}
 	if k.pending_count > 0 && now >= k.pending_deadline {
 		fb, has := k.fallback, k.has_fallback
@@ -383,12 +412,35 @@ keymap_tick :: proc(h: ^Host, now: u64) -> (rebuild: bool) {
 	return rebuild
 }
 
+// keymap_pending_valid reports whether a started sequence may still
+// continue or run its fallback: focus is on the same path, no IME composes
+// and no menu is open.
+@(private = "package")
+keymap_pending_valid :: proc(h: ^Host) -> bool {
+	k := &h.keymap
+	if k.pending_count == 0 || menu_is_composing(h) || menu_is_open(&h.menu) {
+		return false
+	}
+	path, focused := host_focus_path(h)
+	if focused != k.pending_focused || path.count != k.pending_path.count {
+		return false
+	}
+	for e, i in path.entries[:path.count] {
+		if e.id != k.pending_path.entries[i].id || e.is_scope != k.pending_path.entries[i].is_scope {
+			return false
+		}
+	}
+	return true
+}
+
 @(private = "package")
 keymap_cancel_pending :: proc(h: ^Host) {
 	k := &h.keymap
 	k.pending_count = 0
 	k.has_fallback = false
 	k.fallback = {}
+	k.pending_path = {}
+	k.pending_focused = false
 }
 
 // keymap_contexts writes the key context names on the focused path into
@@ -541,6 +593,7 @@ keymap_push_pending :: proc(h: ^Host, ks: dagda.Keystroke, r: dagda.Key_Lookup) 
 		k.pending_count += 1
 	}
 	k.pending_deadline = sdl.GetTicks() + KEYMAP_SEQUENCE_TIMEOUT_MS
+	k.pending_path, k.pending_focused = host_focus_path(h)
 	k.has_fallback = r.exact
 	k.fallback = r.binding
 	h.needs_redraw = true
@@ -559,6 +612,9 @@ keymap_handle_early :: proc(h: ^Host, ev: ^sdl.Event) -> (consumed: bool, rebuil
 		return false, false
 	}
 	ks, named := keystroke_from_event(ev)
+	if k.pending_count > 0 && !keymap_pending_valid(h) {
+		keymap_cancel_pending(h) // started under another focus: drop it unrun
+	}
 	if k.pending_count > 0 {
 		if !named {
 			return false, false // a modifier press keeps the sequence going
@@ -875,6 +931,35 @@ keymap_actions_json :: proc(h: ^Host) -> string {
 		driver.write_json_string(b, label)
 		strings.write_string(b, ",\"enabled\":")
 		strings.write_string(b, enabled ? "true" : "false")
+		// Each menu item or control that performs the action, with the
+		// shortcut text its menu row or tooltip shows right now.
+		strings.write_string(b, ",\"controls\":[")
+		nc := 0
+		if id, has := item.?; has {
+			strings.write_string(b, "{\"id\":")
+			strings.write_u64(b, u64(id))
+			strings.write_string(b, ",\"shown\":")
+			driver.write_json_string(b, menu_item_shortcut_label(h, id))
+			strings.write_byte(b, '}')
+			nc += 1
+		}
+		for c in h.app.action_controls {
+			if c.action != name {
+				continue
+			}
+			if nc > 0 { strings.write_byte(b, ',') }
+			nc += 1
+			strings.write_string(b, "{\"id\":")
+			strings.write_u64(b, u64(c.id))
+			if len(c.arg) > 0 {
+				strings.write_string(b, ",\"arg\":")
+				driver.write_json_string(b, c.arg)
+			}
+			strings.write_string(b, ",\"shown\":")
+			driver.write_json_string(b, menu_item_shortcut_label(h, c.id))
+			strings.write_byte(b, '}')
+		}
+		strings.write_byte(b, ']')
 		if id, has := item.?; has {
 			strings.write_string(b, ",\"item\":")
 			strings.write_u64(b, u64(id))
@@ -935,4 +1020,78 @@ keymap_actions_json :: proc(h: ^Host) -> string {
 	}
 	strings.write_string(&b, "]}")
 	return strings.to_string(b)
+}
+
+// parse_keymap_control_key reads a control-stdin or script key name in
+// keymap syntax (one keystroke, '+' or '-' separated, optional "+repeat").
+@(private = "package")
+parse_keymap_control_key :: proc(name: string) -> (key: sdl.Keycode, mod: sdl.Keymod, repeat: bool, ok: bool) {
+	text := name
+	if strings.has_suffix(text, "+repeat") {
+		text = text[:len(text) - len("+repeat")]
+		repeat = true
+	}
+	// Parse errors are formatted into a stack buffer: this runs once per
+	// control line in the host loop.
+	buf: [256]u8
+	arena: mem.Arena
+	mem.arena_init(&arena, buf[:])
+	ks, err := dagda.keystroke_parse(text, mem.arena_allocator(&arena))
+	if err != "" {
+		return 0, {}, false, false
+	}
+	key, ok = keycode_of_key_name(ks.key)
+	if !ok {
+		return 0, {}, false, false
+	}
+	if .Ctrl in ks.mods  { mod |= sdl.KMOD_LCTRL }
+	if .Alt in ks.mods   { mod |= sdl.KMOD_LALT }
+	if .Shift in ks.mods { mod |= sdl.KMOD_LSHIFT }
+	if .Cmd in ks.mods   { mod |= sdl.KMOD_LGUI }
+	return key, mod, repeat, true
+}
+
+@(private = "package")
+keycode_of_key_name :: proc(name: string) -> (k: sdl.Keycode, ok: bool) {
+	for n, i in dagda.KEY_NAMES {
+		if n != name {
+			continue
+		}
+		switch {
+		case i < 26: return sdl.Keycode(u32(sdl.K_A) + u32(i)), true
+		case i < 36: return sdl.Keycode(u32(sdl.K_0) + u32(i - 26)), true
+		case i < 48: return sdl.Keycode(u32(sdl.K_F1) + u32(i - 36)), true
+		case i < 60: return sdl.Keycode(u32(sdl.K_F13) + u32(i - 48)), true
+		}
+		break
+	}
+	switch name {
+	case "up":           return sdl.K_UP, true
+	case "down":         return sdl.K_DOWN, true
+	case "left":         return sdl.K_LEFT, true
+	case "right":        return sdl.K_RIGHT, true
+	case "home":         return sdl.K_HOME, true
+	case "end":          return sdl.K_END, true
+	case "pageup":       return sdl.K_PAGEUP, true
+	case "pagedown":     return sdl.K_PAGEDOWN, true
+	case "enter":        return sdl.K_RETURN, true
+	case "escape":       return sdl.K_ESCAPE, true
+	case "space":        return sdl.K_SPACE, true
+	case "tab":          return sdl.K_TAB, true
+	case "backspace":    return sdl.K_BACKSPACE, true
+	case "delete":       return sdl.K_DELETE, true
+	case "insert":       return sdl.K_INSERT, true
+	case "minus":        return sdl.K_MINUS, true
+	case "equal":        return sdl.K_EQUALS, true
+	case "comma":        return sdl.K_COMMA, true
+	case "period":       return sdl.K_PERIOD, true
+	case "slash":        return sdl.K_SLASH, true
+	case "semicolon":    return sdl.K_SEMICOLON, true
+	case "quote":        return sdl.K_APOSTROPHE, true
+	case "bracketleft":  return sdl.K_LEFTBRACKET, true
+	case "bracketright": return sdl.K_RIGHTBRACKET, true
+	case "backslash":    return sdl.K_BACKSLASH, true
+	case "backquote":    return sdl.K_GRAVE, true
+	}
+	return 0, false
 }

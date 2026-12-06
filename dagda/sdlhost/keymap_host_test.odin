@@ -558,10 +558,22 @@ test_keymap_controls_tooltips_and_driver_ops :: proc(t: ^testing.T) {
 				testing.expect(t, bact)
 				testing.expect_value(t, blayer, "app")
 			}
+			// The menu row shows the binding active for the focused outline.
+			cs, _ := ao["controls"].(json.Array)
+			testing.expect_value(t, len(cs), 1)
+			if len(cs) == 1 {
+				c, _ := cs[0].(json.Object)
+				cid, _ := c["id"].(json.Integer)
+				shown, _ := c["shown"].(json.String)
+				testing.expect_value(t, cid, i64(KM_MENU_UP))
+				testing.expect_value(t, shown, "Up")
+			}
 		case "dagda.save":
 			found_save = true
 			item, _ := ao["item"].(json.Integer)
 			testing.expect_value(t, item, i64(KM_MENU_SAVE))
+			cs, _ := ao["controls"].(json.Array)
+			testing.expect_value(t, len(cs), 1)
 		case "app.disabled":
 			found_disabled = true
 			en, has := ao["enabled"].(json.Boolean)
@@ -607,4 +619,161 @@ km_op :: proc(t: ^testing.T, h: ^Host, line: string) -> (reply: string, applied:
 	dispatch_host = h
 	defer dispatch_host = prev
 	return keymap_driver_op(h, h.frame, req)
+}
+
+@(test)
+test_keymap_key_names_round_trip_sdl_and_control_names :: proc(t: ^testing.T) {
+	for name in dagda.KEY_NAMES {
+		k, ok := keycode_of_key_name(name)
+		testing.expectf(t, ok, "no keycode for %q", name)
+		ev: sdl.Event
+		ev.type = .KEY_DOWN
+		ev.key.key = k
+		ks, named := keystroke_from_event(&ev)
+		testing.expectf(t, named && ks.key == name, "%q -> %v -> %q", name, k, ks.key)
+	}
+	key, mod, repeat, ok := parse_keymap_control_key("ctrl+shift+k")
+	testing.expect(t, ok && key == sdl.K_K && mod == sdl.KMOD_LCTRL | sdl.KMOD_LSHIFT && !repeat)
+	key, mod, repeat, ok = parse_keymap_control_key("alt-up+repeat")
+	testing.expect(t, ok && key == sdl.K_UP && mod == sdl.KMOD_LALT && repeat)
+	key, mod, _, ok = parse_keymap_control_key("primary+f6")
+	testing.expect(t, ok && key == sdl.K_F6)
+	when ODIN_OS == .Darwin {
+		testing.expect_value(t, mod, sdl.KMOD_LGUI)
+	} else {
+		testing.expect_value(t, mod, sdl.KMOD_LCTRL)
+	}
+	_, _, _, ok = parse_keymap_control_key("hyper+k")
+	testing.expect(t, !ok)
+	// Keypad Enter is Enter to a keymap.
+	ev: sdl.Event
+	ev.type = .KEY_DOWN
+	ev.key.key = sdl.K_KP_ENTER
+	ev.key.mod = sdl.KMOD_LSHIFT | sdl.KMOD_CAPS | sdl.KMOD_NUM
+	ks, named := keystroke_from_event(&ev)
+	testing.expect(t, named && ks.key == "enter" && ks.mods == {.Shift})
+	ev.key.key = sdl.K_LSHIFT
+	_, named = keystroke_from_event(&ev)
+	testing.expect(t, !named)
+}
+
+// Review of 1f9d34b: a sequence started in one focus must never run its
+// fallback after focus moves or a composition begins, even when it times
+// out with no further key; in the same focus the fallback still runs.
+@(test)
+test_keymap_sequence_fallback_belongs_to_its_focus :: proc(t: ^testing.T) {
+	sync.mutex_guard(&sdl_test_mu)
+	if !sdl.Init({.VIDEO}) {
+		testing.expect(t, false, "SDL_Init failed")
+		return
+	}
+	defer sdl.Quit()
+	for which in 0 ..< 4 {
+		st: Km_State
+		h: Host
+		if !testing.expect(t, km_host(t, &st, &h)) {
+			km_destroy(&st, &h)
+			return
+		}
+		km_focus_field(&h)
+		km_key(&h, sdl.K_K, sdl.KMOD_LCTRL)
+		testing.expect_value(t, h.keymap.pending_count, 1)
+		testing.expect(t, h.keymap.has_fallback)
+		switch which {
+		case 0: km_focus_row(&h, KM_ROW_A)                                            // focus moved to the outline
+		case 1: _ = dagda.begin_composition(&h.text_edit.session, "に", 0, 1)          // preedit, no key event
+		case 2: menu_open_bar(&h, 0, false)                                           // a menu opened by pointer
+		case 3:                                                                         // same focus: fallback runs
+		}
+		_ = keymap_tick(&h, h.keymap.pending_deadline + 1)
+		testing.expect_value(t, h.keymap.pending_count, 0)
+		if which == 3 {
+			testing.expect_value(t, len(st.calls), 1)
+			testing.expect_value(t, km_last(&st).name, "editor.kill_line")
+		} else {
+			testing.expectf(t, len(st.calls) == 0, "case %d ran %v", which, st.calls[:])
+		}
+		// A key after a focus change is not a continuation either.
+		if which == 0 {
+			km_focus_field(&h)
+			km_key(&h, sdl.K_K, sdl.KMOD_LCTRL)
+			km_focus_row(&h, KM_ROW_B)
+			km_key(&h, sdl.K_C, sdl.KMOD_LCTRL)
+			testing.expect_value(t, len(st.calls), 0)
+			testing.expect_value(t, h.keymap.pending_count, 0)
+		}
+		km_destroy(&st, &h)
+	}
+}
+
+// A missing user file is an empty layer; one that cannot be stat'ed or read
+// keeps the last good bindings.
+@(test)
+test_keymap_user_file_missing_versus_unreadable :: proc(t: ^testing.T) {
+	sync.mutex_guard(&sdl_test_mu)
+	if !sdl.Init({.VIDEO}) {
+		testing.expect(t, false, "SDL_Init failed")
+		return
+	}
+	defer sdl.Quit()
+	_, missing := keymap_file_stamp(km_temp_path("never-created"))
+	testing.expect_value(t, missing, Keymap_File_State.Missing)
+
+	dir := fmt.tprintf("%s.d", km_temp_path("perm"))
+	testing.expect(t, os.make_directory(dir) == nil)
+	path := fmt.tprintf("%s/keymap.json", dir)
+	defer {
+		when ODIN_OS != .Windows {
+			_ = os.chmod(dir, {.Read_User, .Write_User, .Execute_User})
+			_ = os.chmod(path, {.Read_User, .Write_User})
+		}
+		_ = os.remove(path)
+		_ = os.remove(dir)
+	}
+	km_write(t, path, `{"bindings": [
+		{"keys": "alt-up", "action": "outline.move_up", "context": "outline"},
+		{"keys": "up", "action": null, "context": "outline"}
+	]}`)
+	st: Km_State
+	h: Host
+	defer km_destroy(&st, &h)
+	if !testing.expect(t, km_host(t, &st, &h, path)) {
+		return
+	}
+	km_focus_row(&h, KM_ROW_A)
+	alt_up := ODIN_OS == .Darwin ? "Option+Up" : "Alt+Up"
+	testing.expect_value(t, menu_item_shortcut_label(&h, KM_MENU_UP), alt_up)
+
+	when ODIN_OS != .Windows {
+		if os.get_uid() != 0 { // root ignores permissions
+			// stat fails with EACCES: keep the map, report once.
+			testing.expect(t, os.chmod(dir, {}) == nil)
+			_, state := keymap_file_stamp(path)
+			testing.expect_value(t, state, Keymap_File_State.Error)
+			bad := st.bad_status
+			testing.expect(t, !keymap_poll_user(&h, 0, true))
+			testing.expect_value(t, st.bad_status, bad + 1)
+			testing.expect(t, !keymap_poll_user(&h, h.keymap.user_next_poll))
+			testing.expect_value(t, st.bad_status, bad + 1)
+			testing.expect_value(t, menu_item_shortcut_label(&h, KM_MENU_UP), alt_up)
+			km_key(&h, sdl.K_UP, sdl.KMOD_LALT)
+			testing.expect_value(t, km_last(&st).name, "outline.move_up")
+			testing.expect(t, os.chmod(dir, {.Read_User, .Write_User, .Execute_User}) == nil)
+
+			// stat works but the read fails: keep the map too.
+			testing.expect(t, os.chmod(path, {}) == nil)
+			testing.expect(t, !keymap_poll_user(&h, 0, true))
+			testing.expect_value(t, menu_item_shortcut_label(&h, KM_MENU_UP), alt_up)
+			testing.expect(t, os.chmod(path, {.Read_User, .Write_User}) == nil)
+
+			// Readable again: picked up by an ordinary poll.
+			testing.expect(t, keymap_poll_user(&h, h.keymap.user_next_poll))
+			testing.expect_value(t, menu_item_shortcut_label(&h, KM_MENU_UP), alt_up)
+		}
+	}
+
+	// Deleted: an empty user layer, so the app default Up is back.
+	testing.expect(t, os.remove(path) == nil)
+	testing.expect(t, keymap_poll_user(&h, 0, true))
+	testing.expect_value(t, menu_item_shortcut_label(&h, KM_MENU_UP), "Up")
 }
