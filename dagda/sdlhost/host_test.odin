@@ -1676,6 +1676,7 @@ test_active_composition_query_distinguishes_none_and_id_zero :: proc(t: ^testing
 
 @(test)
 test_canvas_editable_text_click_places_caret_at_two_viewports :: proc(t: ^testing.T) {
+	sync.mutex_guard(&sdl_test_mu)
 	font: Font
 	if !font_init(&font) {
 		return
@@ -2060,6 +2061,7 @@ test_clipboard_copy_declines_nul_preserving_memory_backend_and_state :: proc(t: 
 
 @(test)
 test_mouse_drag_selection_grapheme_bounds_clamping_composition_and_canvas_drag :: proc(t: ^testing.T) {
+	sync.mutex_guard(&sdl_test_mu)
 	Drag_App :: struct {
 		title:        string,
 		rev:          u64,
@@ -2265,6 +2267,7 @@ test_mouse_drag_selection_grapheme_bounds_clamping_composition_and_canvas_drag :
 
 @(test)
 test_editable_canvas_press_notifies_on_pointer_rebuilds_and_keeps_drag_target :: proc(t: ^testing.T) {
+	sync.mutex_guard(&sdl_test_mu)
 	Deck_App :: struct {
 		titles:         [2]string,
 		selected_slide: int,
@@ -2562,6 +2565,7 @@ test_release_rebuild_runs_before_activation_and_propagates_failure :: proc(t: ^t
 
 @(test)
 test_editable_canvas_press_preserves_full_pointer_gesture_lifecycle :: proc(t: ^testing.T) {
+	sync.mutex_guard(&sdl_test_mu)
 	Recorded_Ev :: struct {
 		phase:      Pointer_Phase,
 		has_target: bool,
@@ -2765,6 +2769,7 @@ test_editable_canvas_press_preserves_full_pointer_gesture_lifecycle :: proc(t: ^
 
 @(test)
 test_shift_click_extends_shrinks_reverses_switches_field_and_respects_ime_and_pointer :: proc(t: ^testing.T) {
+	sync.mutex_guard(&sdl_test_mu)
 	Recorded_Ev :: struct {
 		phase:      Pointer_Phase,
 		has_target: bool,
@@ -3489,6 +3494,7 @@ test_partly_visible_left_and_right_clipped_fields_scroll_click_and_ime :: proc(t
 
 @(test)
 test_scroll_offsets_bounded_on_empty_frame_blur_ineligible_and_replacements :: proc(t: ^testing.T) {
+	sync.mutex_guard(&sdl_test_mu)
 	Prune_App :: struct {
 		active_id: dagda.Object_Id,
 		empty:     bool,

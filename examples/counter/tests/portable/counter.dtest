@@ -1,0 +1,19 @@
+# The counter by pointer, driver and keyboard (#166). Run:
+#   build/counter --script examples/counter/tests/portable/counter.dtest
+
+test "a click adds one"
+  expect text "counter.value" == "0"
+  tap "counter.increment"
+  expect text "counter.value" == "1"
+
+test "a driver invoke reaches the same handler"
+  invoke "counter.increment"
+  expect text "counter.value" == "2"
+  invoke #2
+  expect text "counter.value" == "3"
+
+test "the keyboard does too"
+  key Tab
+  key Space
+  expect text "counter.value" == "4"
+  capture "checkpoints/counter.png"

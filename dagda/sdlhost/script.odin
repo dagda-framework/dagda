@@ -4,6 +4,7 @@ import "core:encoding/json"
 import "core:fmt"
 import "core:os"
 import "core:path/filepath"
+import "core:strconv"
 import "core:strings"
 import "dagda:dagda"
 import "dagda:dagda/driver"
@@ -82,6 +83,10 @@ Script_Run :: struct {
 	detail:        strings.Builder, // resolved target, reply: for step_result
 	error:         strings.Builder,
 	srv:           ^driver.Server,
+	// A portable test (.dtest, #166): its source (kept for sources' strings)
+	// and where each step came from.
+	source:        string,
+	sources:       [dynamic]Portable_Source,
 }
 
 // script_load reads and validates path. Errors are printed; ok=false means
@@ -94,8 +99,24 @@ script_load :: proc(run: ^Script_Run, path: string) -> bool {
 		return false
 	}
 	defer delete(data)
-	value, perr := json.parse(data, .JSON, true)
-	if perr != .None {
+	if strings.has_suffix(path, ".dtest") {
+		run.source = strings.clone(string(data))
+		compiled := strings.builder_make(context.temp_allocator)
+		if line, err := portable_compile(run.source, &compiled, &run.sources); len(err) > 0 {
+			fmt.eprintf("test %s:%d: %s\n", path, line, err)
+			return false
+		}
+		delete(data) // the source is kept as run.source; the deferred delete frees the compiled text
+		data = transmute([]u8)strings.clone(strings.to_string(compiled))
+	}
+	_, bad, lossless := json_lossless_integers(string(data))
+	if !lossless {
+		fmt.eprintf("script %s: the number %s is outside the range of object IDs and integers (-9223372036854775808..18446744073709551615)\n", path, bad)
+		return false
+	}
+	value, parsed := json_parse(string(data))
+	if !parsed {
+		_, perr := json.parse(data, .JSON, true, context.temp_allocator)
 		fmt.eprintf("script %s: not JSON: %v\n", path, perr)
 		return false
 	}
@@ -136,11 +157,11 @@ script_parse_step :: proc(raw: json.Value) -> (step: Script_Step, err: string) {
 	for key, value in obj {
 		switch key {
 		case "name":
-			s, ok := value.(json.String)
+			s, ok := json_source_string(value)
 			if !ok {
 				return {}, "\"name\" must be a string"
 			}
-			step.name = string(s)
+			step.name = s
 			continue
 		case "timeout_ms":
 			n, ok := json_number(value)
@@ -150,11 +171,11 @@ script_parse_step :: proc(raw: json.Value) -> (step: Script_Step, err: string) {
 			step.timeout_ms = u64(n)
 			continue
 		case "action":
-			s, ok := value.(json.String)
+			s, ok := json_source_string(value)
 			if !ok {
 				return {}, "\"action\" must be a string"
 			}
-			step.action = string(s)
+			step.action = s
 			continue
 		case "reply":
 			step.reply = value
@@ -176,9 +197,12 @@ script_parse_step :: proc(raw: json.Value) -> (step: Script_Step, err: string) {
 	}
 	switch step.verb {
 	case .Key, .Text, .Preedit, .Snap, .Tree:
-		if _, ok := step.arg.(json.String); !ok {
+		// A number above max(i64) is a json.String inside the pass: refused.
+		s, ok := json_source_string(step.arg)
+		if !ok {
 			return {}, fmt.tprintf("%q takes a string", SCRIPT_VERB_NAMES[step.verb])
 		}
+		step.arg = json.String(s) // borrows the parsed string
 	case .Click, .Right_Click, .Move, .Invoke, .Wait, .Expect, .Driver:
 		if _, ok := step.arg.(json.Object); !ok {
 			return {}, fmt.tprintf("%q takes an object", SCRIPT_VERB_NAMES[step.verb])
@@ -209,6 +233,8 @@ script_verb :: proc(key: string) -> (Script_Verb, bool) {
 
 script_destroy :: proc(run: ^Script_Run) {
 	delete(run.steps)
+	delete(run.sources)
+	delete(run.source)
 	json.destroy_value(run.root)
 	strings.builder_destroy(&run.detail)
 	strings.builder_destroy(&run.error)
@@ -264,10 +290,17 @@ json_subset :: proc(want, got: json.Value) -> bool {
 			}
 		}
 		return true
-	case json.Integer, json.Float:
-		a, _ := json_number(want)
-		b, ok := json_number(got)
-		return ok && a == b
+	case json.Integer:
+		// Integers (object IDs) compare exactly: through f64, IDs above 2^53
+		// would collide with their neighbours.
+		if g, is_int := got.(json.Integer); is_int {
+			return g == w
+		}
+		b, ok := got.(json.Float)
+		return ok && f64(b) == f64(w) && i64(f64(b)) == i64(w)
+	case json.Float:
+		b, ok := json_number(got) // geometry stays fractional
+		return ok && f64(w) == b
 	case json.String:
 		g, ok := got.(json.String)
 		return ok && string(g) == string(w)
@@ -283,11 +316,9 @@ json_subset :: proc(want, got: json.Value) -> bool {
 
 @(private = "file")
 json_text :: proc(v: json.Value) -> string {
-	data, err := json.marshal(v, {sort_maps_by_key = true}, context.temp_allocator)
-	if err != nil {
-		return "?"
-	}
-	return string(data)
+	b := strings.builder_make(context.temp_allocator)
+	json_write_value(&b, v)
+	return strings.to_string(b)
 }
 
 // --- Steps -------------------------------------------------------------------
@@ -308,8 +339,8 @@ script_tree :: proc(h: ^Host) -> (t: Script_Tree, ok: bool) {
 	strings.builder_init(&b)
 	defer strings.builder_destroy(&b)
 	driver.write_tree(&b, host_driver_frame(h)^, info)
-	value, err := json.parse_string(strings.to_string(b), .JSON, true)
-	if err != .None {
+	value, parsed := json_parse(strings.to_string(b))
+	if !parsed {
 		return {}, false
 	}
 	obj, _ := value.(json.Object)
@@ -358,12 +389,11 @@ script_pick :: proc(run: ^Script_Run, tree: Script_Tree, sel: json.Object) -> (e
 }
 
 @(private = "file")
-script_point :: proc(run: ^Script_Run, h: ^Host, sel: json.Object) -> (x, y: f32, id: i64, ok: bool) {
-	id = -1
+script_point :: proc(run: ^Script_Run, h: ^Host, sel: json.Object) -> (x, y: f32, id: u64, has_id: bool, ok: bool) {
 	px, has_x := json_number(sel["x"])
 	py, has_y := json_number(sel["y"])
 	if has_x && has_y && len(sel) == 2 {
-		return f32(px), f32(py), -1, true
+		return f32(px), f32(py), 0, false, true
 	}
 	tree, has_tree := script_tree(h)
 	if !has_tree {
@@ -375,18 +405,17 @@ script_point :: proc(run: ^Script_Run, h: ^Host, sel: json.Object) -> (x, y: f32
 	if !found {
 		return
 	}
-	n, _ := json_number(el["id"])
-	id = i64(n)
+	id, has_id = json_id(el["id"])
 	drawn, is_drawn := el["drawn"].(json.Object)
 	if !is_drawn {
 		fmt.sbprintf(&run.error, "element %d (%s) is not drawn", id, json_text(el["role"]))
-		return
+		return x, y, id, has_id, false
 	}
 	dx, _ := json_number(drawn["x"])
 	dy, _ := json_number(drawn["y"])
 	dw, _ := json_number(drawn["width"])
 	dh, _ := json_number(drawn["height"])
-	return f32(dx + dw / 2), f32(dy + dh / 2), id, true
+	return f32(dx + dw / 2), f32(dy + dh / 2), id, has_id, true
 }
 
 // script_check evaluates an expect/wait condition: a selector that must
@@ -412,8 +441,8 @@ script_check :: proc(run: ^Script_Run, h: ^Host, cond: json.Object, report: bool
 		return pass
 	}
 	if missing {
-		n, _ := json_number(matches[0]["id"])
-		fmt.sbprintf(&run.error, "expected no element matching %s, found id %d", json_text(cond), i64(n))
+		nid, _ := json_id(matches[0]["id"])
+		fmt.sbprintf(&run.error, "expected no element matching %s, found id %d", json_text(cond), nid)
 		return false
 	}
 	// Name what differs on the elements the id/role part selects.
@@ -455,7 +484,7 @@ script_calls_check :: proc(run: ^Script_Run, want: json.Array) -> bool {
 	}
 	got := make([dynamic]json.Value, context.temp_allocator)
 	for c in pending {
-		v, _ := json.parse_string(c, .JSON, true, context.temp_allocator)
+		v, _ := json_parse(c, context.temp_allocator)
 		append(&got, v)
 	}
 	ok := len(got) == len(want)
@@ -516,14 +545,14 @@ script_driver :: proc(run: ^Script_Run, h: ^Host, step: Script_Step, line: strin
 		fmt.sbprintf(&run.error, "the frame could not be rebuilt")
 		return false, true
 	}
-	got, err := json.parse_string(reply, .JSON, true, context.temp_allocator)
+	got, parsed := json_parse(reply, context.temp_allocator)
 	want := step.reply
 	if want == nil {
 		ok_obj := make(json.Object, context.temp_allocator)
 		ok_obj["ok"] = json.Boolean(true)
 		want = ok_obj
 	}
-	if err != .None || !json_subset(want, got) {
+	if !parsed || !json_subset(want, got) {
 		fmt.sbprintf(&run.error, "expected reply %s, got %s", json_text(want), reply)
 		return false, false
 	}
@@ -553,11 +582,11 @@ script_begin :: proc(run: ^Script_Run, h: ^Host, k: int) -> (ok: bool, fatal: bo
 	switch step.verb {
 	case .Click, .Right_Click, .Move:
 		sel := step.arg.(json.Object)
-		x, y, id, found := script_point(run, h, sel)
+		x, y, id, has_id, found := script_point(run, h, sel)
 		if !found {
 			return false, false
 		}
-		if id >= 0 {
+		if has_id {
 			fmt.sbprintf(&run.detail, `,"id":%d`, id)
 		}
 		fmt.sbprintf(&run.detail, `,"point":{{"x":%.2f,"y":%.2f}}`, x, y)
@@ -597,16 +626,40 @@ script_begin :: proc(run: ^Script_Run, h: ^Host, k: int) -> (ok: bool, fatal: bo
 			return false, false
 		}
 		el, found := script_pick(run, tree, sel)
-		n, _ := json_number(el["id"])
+		n, _ := json_id(el["id"])
 		json.destroy_value(tree.value)
 		if !found {
 			return false, false
 		}
-		fmt.sbprintf(&run.detail, `,"id":%d`, u64(n))
-		line := fmt.tprintf(`{{"op":"invoke","id":%d,"action":%s}}`, u64(n), json_quote(step.action))
+		fmt.sbprintf(&run.detail, `,"id":%d`, n)
+		line := fmt.tprintf(`{{"op":"invoke","id":%d,"action":%s}}`, n, json_quote(step.action))
 		return script_driver(run, h, step, line)
 	case .Driver:
-		return script_driver(run, h, step, json_text(step.arg))
+		req, is_obj := step.arg.(json.Object)
+		sel, by_selector := req["id"].(json.Object)
+		if !is_obj || !by_selector {
+			return script_driver(run, h, step, json_text(step.arg))
+		}
+		// "id": {selector} names the element as a target does; the request
+		// goes out with the ID it resolves to now.
+		tree, has_tree := script_tree(h)
+		if !has_tree {
+			fmt.sbprintf(&run.error, "the frame cannot be inspected")
+			return false, false
+		}
+		el, found := script_pick(run, tree, sel)
+		n, _ := json_id(el["id"])
+		json.destroy_value(tree.value)
+		if !found {
+			return false, false
+		}
+		fmt.sbprintf(&run.detail, `,"id":%d`, n)
+		resolved := make(json.Object, context.temp_allocator)
+		for k, v in req {
+			resolved[k] = v
+		}
+		resolved["id"] = json_id_value(n)
+		return script_driver(run, h, step, json_text(json.Value(resolved)))
 	case .Wait:
 		if !script_check(run, h, step.arg.(json.Object), false) {
 			run.waiting = true
@@ -689,10 +742,16 @@ script_fail :: proc(run: ^Script_Run, h: ^Host) {
 	step := run.steps[k - 1]
 	script_finish(run, h, false)
 	label := SCRIPT_VERB_NAMES[step.verb]
-	if len(step.name) > 0 {
+	if k - 1 < len(run.sources) {
+		src := run.sources[k - 1]
+		fmt.eprintf("test %s:%d failed (%s, step %d): %s\n  %s\n", run.path, src.line, src.test, k, src.text, strings.to_string(run.error))
+	} else if len(step.name) > 0 {
 		fmt.eprintf("script %s: step %d (%s %q) failed: %s\n", run.path, k, label, step.name, strings.to_string(run.error))
 	} else {
 		fmt.eprintf("script %s: step %d (%s) failed: %s\n", run.path, k, label, strings.to_string(run.error))
+	}
+	if png, captured := script_capture_failure(run, h); captured {
+		fmt.eprintf("  capture %s\n", png)
 	}
 	if run.tracer.write_failed {
 		fmt.eprintf("  trace %s is incomplete (%v)\n", run.tracer.path, run.tracer.write_error)
@@ -701,6 +760,31 @@ script_fail :: proc(run: ^Script_Run, h: ^Host) {
 	}
 	run.failed = true
 	run.done = true
+}
+
+// script_capture_failure writes a PNG of the window as the failed step left
+// it, NAME.failure.png in the app's working directory (NAME is the script's
+// file name without its extension).
+@(private = "file")
+script_capture_failure :: proc(run: ^Script_Run, h: ^Host) -> (path: string, ok: bool) {
+	info, has := host_view_info(h)
+	if !has {
+		return "", false
+	}
+	data, captured := host_capture_png(h, {width = info.pixel_width, height = info.pixel_height})
+	if !captured {
+		return "", false
+	}
+	defer delete(data)
+	name := fmt.tprintf("%s.failure.png", filepath.stem(run.path))
+	if os.write_entire_file(name, data) != nil {
+		return "", false
+	}
+	// Print where it is, wherever the app was started from.
+	if abs, err := filepath.abs(name, context.temp_allocator); err == nil {
+		return abs, true
+	}
+	return name, true
 }
 
 // script_tick advances the script by at most one step. The host calls it
@@ -733,7 +817,17 @@ script_tick :: proc(run: ^Script_Run, h: ^Host) -> (done: bool, exit_code: int) 
 	script_finish(run, h, true)
 	if run.current >= len(run.steps) {
 		run.done = true
-		fmt.printf("script %s: %d steps passed\n", run.path, len(run.steps))
+		if len(run.sources) > 0 {
+			tests := 0
+			for src, i in run.sources {
+				if i == 0 || src.test != run.sources[i - 1].test {
+					tests += 1
+				}
+			}
+			fmt.printf("test %s: %d tests (%d steps) passed\n", run.path, tests, len(run.steps))
+		} else {
+			fmt.printf("script %s: %d steps passed\n", run.path, len(run.steps))
+		}
 		_ = os.flush(os.stdout)
 		return true, 0
 	}

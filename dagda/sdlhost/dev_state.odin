@@ -132,8 +132,15 @@ dev_session_begin :: proc(window: ^sdl.Window, app: App, headless: bool) -> (s: 
 	if headless {
 		return
 	}
-	s.state_path = dev_env(DEV_STATE_ENV)
-	s.stop_path = dev_env(DEV_STOP_ENV)
+	return dev_session_begin_at(window, app, dev_env(DEV_STATE_ENV), dev_env(DEV_STOP_ENV))
+}
+
+// dev_session_begin with the paths given rather than read from the
+// environment (tests use it: the environment is shared by every thread).
+// Takes ownership of both strings.
+dev_session_begin_at :: proc(window: ^sdl.Window, app: App, state_path, stop_path: string) -> (s: Dev_Session) {
+	s.state_path = state_path
+	s.stop_path = stop_path
 	if len(s.state_path) == 0 {
 		return
 	}

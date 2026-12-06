@@ -417,19 +417,15 @@ trace_redact :: proc(v: ^json.Value) -> int {
 // trace_write_redacted writes line as JSON with credentials redacted.
 @(private = "package")
 trace_write_redacted :: proc(b: ^strings.Builder, line: string) {
-	v, err := json.parse_string(line, .JSON, true)
-	if err != .None {
+	// Exact IDs over the whole u64 range, and strings as written: json_u64.odin.
+	v, ok := json_parse(line)
+	if !ok {
 		fmt.sbprintf(b, `{{"unparsed_bytes":%d}}`, len(line))
 		return
 	}
 	defer json.destroy_value(v)
 	trace_redact(&v)
-	data, merr := json.marshal(v, {sort_maps_by_key = true}, context.temp_allocator)
-	if merr != nil {
-		fmt.sbprintf(b, `{{"unparsed_bytes":%d}}`, len(line))
-		return
-	}
-	strings.write_string(b, string(data))
+	json_write_value(b, v)
 }
 
 @(private = "file")

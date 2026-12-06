@@ -68,6 +68,7 @@ box_test_mouse :: proc(h: ^Host, kind: sdl.EventType, p: dagda.Point) -> bool {
 
 @(test)
 test_editable_cursor_changes_only_on_transition :: proc(t: ^testing.T) {
+	sync.mutex_guard(&sdl_test_mu)
 	s: Box_Input_Test
 	h, ok := box_test_host(t, &s)
 	if !ok { return }
@@ -90,6 +91,7 @@ test_editable_cursor_changes_only_on_transition :: proc(t: ^testing.T) {
 
 @(test)
 test_box_hover_coalescing_and_leave :: proc(t: ^testing.T) {
+	sync.mutex_guard(&sdl_test_mu)
 	s: Box_Input_Test
 	h, ok := box_test_host(t, &s)
 	if !ok { return }
@@ -126,6 +128,7 @@ test_box_hover_coalescing_and_leave :: proc(t: ^testing.T) {
 
 @(test)
 test_box_handle_capture_and_escape_preserve_text_session :: proc(t: ^testing.T) {
+	sync.mutex_guard(&sdl_test_mu)
 	s: Box_Input_Test
 	h, ok := box_test_host(t, &s)
 	if !ok { return }
