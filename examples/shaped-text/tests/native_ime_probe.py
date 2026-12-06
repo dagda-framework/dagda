@@ -326,6 +326,44 @@ def settle(fx, quiet=0.6, timeout=6.0):
     return fx.edits()[-1]
 
 
+# Kotoeri's attachment to a freshly focused session is intermittent on hosted
+# macOS runners: TIS reports Japanese but keys arrive as Latin. Pressing the
+# JIS 英数 then かな keys inside the session attaches it (verification runs
+# 47668092133 and 47668702576). Each remedy is followed by a one-key probe.
+ATTACH_REMEDIES = ["none", "eisu+kana", "reselect+eisu+kana", "eisu+kana"]
+
+
+def attach_ime(fx, os_, report):
+    """Probe with one `n` until it composes, trying ATTACH_REMEDIES in order.
+    The probe is removed with Delete (preedit or committed Latin) before the
+    cases run. Never attaching is recorded, not raised: the cases then fail
+    on composing=false."""
+    tries = []
+    report["ime_attach"] = {"attached": False, "attempt": None, "tries": tries}
+    for i, remedy in enumerate(ATTACH_REMEDIES):
+        t = {"attempt": i, "remedy": remedy}
+        tries.append(t)
+        if "reselect" in remedy:
+            try:
+                t["reselect"] = os_.select_japanese()
+            except Unavailable as e:
+                t["reselect"] = f"failed: {e}"
+        if "eisu" in remedy:
+            os_.type(["eisu", "kana"])
+            settle(fx)
+        before = settle(fx)
+        os_.type(["n"])
+        probe = settle(fx)
+        t["composing"], t["preedit"] = probe["composing"], probe["preedit"]
+        os_.type(["delete"])
+        after = settle(fx)
+        t["restored"] = not after["composing"] and after["text"] == before["text"]
+        if probe["composing"]:
+            report["ime_attach"].update(attached=True, attempt=i)
+            return True
+    return False
+
+
 def geometry_problems(e):
     """Checks one composing frame's geometry; returns a list of problems."""
     out = []
@@ -379,8 +417,17 @@ def run_case(fx, os_, name, keys, accept, report):
                 ignored.append(dict(w, source="cgwindowlist", ignored=why))
             else:
                 panels.append(dict(w, source="cgwindowlist"))
-        sel = shown.get("sel_x")
-        clause_x = (sel[0] if sel else shown["caret_x"]) + ox
+        # Reference x for a panel: the selected clause when converting;
+        # otherwise the start of the composition, where Kotoeri's predictive
+        # list opens (it appears in plain typing once words have been learned).
+        sel, clusters = shown.get("sel_x"), shown.get("clusters")
+        if sel:
+            ref, clause_x = "clause", sel[0]
+        elif clusters:
+            ref, clause_x = "composition_start", clusters[0][0]
+        else:
+            ref, clause_x = "caret", shown["caret_x"]
+        clause_x += ox
         field_x = FIELD[0] + ox  # the field's left edge, where a field-wide rect put the panel
         if snapped:
             # Changes below the field between the two screenshots: the
@@ -398,6 +445,7 @@ def run_case(fx, os_, name, keys, accept, report):
         # not request one; a panel that appears anyway is still checked.
         requested = "space" in keys
         res["device"]["candidate_list_requested"] = requested
+        res["device"]["panel_reference"] = ref
         if requested:
             res["checks"]["candidate_panel_observed"] = bool(panels)
         if panels:
@@ -497,12 +545,15 @@ def main():
                 report["reselect"] = os_.select_japanese()
         else:
             report["input"] = os_.select_japanese()
+        if system == "Darwin":
+            attach_ime(fx, os_, report)
         ok1 = run_case(fx, os_, "compose", KEYS, "return", report)
         ok2 = run_case(fx, os_, "convert", KEYS + ["space"], "return", report)
         # A second Space opens Kotoeri's candidate list: the panel whose
         # placement follows the IME rect (#183 Cocoa candidate placement).
         ok3 = run_case(fx, os_, "candidates", KEYS + ["space", "space"], "return", report)
-        code = 0 if ok1 and ok2 and ok3 else 1
+        attached = system != "Darwin" or report["ime_attach"]["attached"]
+        code = 0 if attached and ok1 and ok2 and ok3 else 1
     except Unavailable as e:
         report["unavailable"] = str(e)
         code = 2
