@@ -128,6 +128,13 @@ jobs:
           SDL_AUDIODRIVER: dummy
         run: python3 examples/counter/tests/acceptance_test.py build/counter-capture
 
+      - name: Capture the counter through the driver and headless (#146)
+        env:
+          SDL_AUDIODRIVER: dummy
+        run: |
+          SDL_VIDEODRIVER=dummy python3 examples/counter/tests/capture_test.py build/counter-capture-146-dummy
+          SDL_VIDEODRIVER=offscreen python3 examples/counter/tests/capture_test.py build/counter-capture-146-offscreen
+
       - name: Run the agent preview acceptance test
         env:
           SDL_VIDEODRIVER: dummy
@@ -369,6 +376,12 @@ jobs:
           SDL_AUDIODRIVER: dummy
         run: python3 dagda/sdlhost/tests/signal_lifecycle_test.py
 
+      - name: Capture the counter through the driver and headless (#146)
+        env:
+          SDL_VIDEODRIVER: dummy
+          SDL_AUDIODRIVER: dummy
+        run: python3 examples/counter/tests/capture_test.py build/counter-capture-146
+
       - name: Run the macOS shortcuts process check
         run: python3 examples/shared-text/tests/macos_shortcuts_test.py
 
@@ -443,6 +456,19 @@ jobs:
           $env:LIB = "C:\vcpkg\installed\x64-windows\lib;$env:LIB"
           $env:PATH = "C:\vcpkg\installed\x64-windows\bin;$env:PATH"
           python examples/counter/tests/acceptance_test.py build/counter-capture-win
+
+      - name: Capture the counter through the driver and headless on Windows (#146)
+        shell: pwsh
+        timeout-minutes: 5
+        env:
+          SDL_VIDEODRIVER: dummy
+          SDL_AUDIODRIVER: dummy
+        run: |
+          $pin = (Get-Content -Raw dagda.lock | ConvertFrom-Json).platforms.'windows-amd64'
+          $env:ODIN = (Resolve-Path ".tools/odin-$($pin.version)/odin.exe").Path
+          $env:LIB = "C:\vcpkg\installed\x64-windows\lib;$env:LIB"
+          $env:PATH = "C:\vcpkg\installed\x64-windows\bin;$env:PATH"
+          python examples/counter/tests/capture_test.py build/counter-capture-146-win
 
       - name: Test Windows console-handler lifetime
         shell: pwsh

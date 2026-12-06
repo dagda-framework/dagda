@@ -1,0 +1,204 @@
+# Seeing what the window draws
+
+`inspect` tells an agent which elements exist and what they say. It cannot
+tell it that a label overflows, that a button is clipped off the canvas, or
+that a colour is wrong. For that, Dagda can return the pixels the host
+actually painted, through the driver or from a headless run.
+
+## Check your own change with `--snap`
+
+Any Dagda app built on `sdlhost.run` and `sdlhost.parse_cli_args` accepts:
+
+```sh
+./scripts/odin.sh build examples/counter -collection:dagda=. -out:build/counter
+build/counter --snap build/counter.png --tree build/counter.json
+```
+
+The app builds its first frame, calls `on_ready`, handles the rebuilds and
+window events that startup queued, writes the PNG and the tree, and exits 0.
+It needs no display server: unless the environment (`SDL_VIDEO_DRIVER`, or
+its legacy spelling `SDL_VIDEODRIVER`) or the embedding process (an
+`SDL_HINT_VIDEO_DRIVER` it set) says otherwise, it uses
+SDL's `offscreen` video driver, falling back to `dummy`. Likewise it uses the
+`software` renderer unless `SDL_RENDER_DRIVER` or `SDL_HINT_RENDER_DRIVER`
+names another one. The host only fills hints that are unset, through the
+guard that already protects `SDL_QUIT_ON_LAST_WINDOW_CLOSE`. When the run
+ends, including after a failed startup, a hint it filled is unset again. A
+value the caller programmed, which `SDL_Quit` would otherwise drop, is put
+back at the caller's priority, so an `OVERRIDE` stays an `OVERRIDE`. If the
+host cannot copy the caller's value, the run fails before `SDL_Init`, with
+the hints untouched.
+
+The host's own clock stays at launch: the caret is drawn steadily, nothing
+blinks, and no tooltip delay elapses. Two headless runs therefore write
+byte-identical PNGs **when the app's content is deterministic and the
+configuration is the same**: the same fonts installed, window size, display
+density, renderer, SDL version and environment. The host cannot freeze what
+an app derives from its own sources. A clock the app reads, random numbers,
+files, the network, or state that a background thread changes after startup
+all reach the pixels unchanged. An agent can therefore:
+
+1. snapshot before a change: `app --snap before.png --tree before.json`;
+2. make the change and rebuild;
+3. snapshot again, and look at `after.png`. A byte comparison proves nothing
+   moved; when something did, the tree says which element and where.
+
+To check one element, find it in the tree and crop the PNG to its
+`drawn_pixels`. For example, in Python:
+
+```python
+tree = json.load(open("after.json"))
+label = next(el for el in tree["elements"] if el["role"] == "counter.value")
+print(label["text"], label["drawn"], label["drawn_pixels"])
+```
+
+`--snap` and `--tree` may be given together or alone; they cannot be combined
+with `--socket` or `--control-stdin` (a headless run exits after one frame).
+
+## Through the driver
+
+A running app started with `--socket PATH` answers two more requests. Both
+are read-only.
+
+```sh
+dagda-client PATH tree
+dagda-client PATH capture --out window.png
+dagda-client PATH capture 2 --out button.png    # one element, by object ID
+```
+
+### `{"op":"tree"}`
+
+```json
+{"ok":true,"frame_serial":3,
+ "window":{"width":360,"height":180},
+ "pixels":{"width":720,"height":360},
+ "scale":{"x":2,"y":2},
+ "elements":[{ ...the element exactly as inspect reports it...,
+   "clip":{"x":0,"y":0,"width":360,"height":180},
+   "drawn":{"x":16,"y":16,"width":328,"height":40},
+   "drawn_pixels":{"x":32,"y":32,"width":656,"height":80}}]}
+```
+
+- `frame_serial` counts the host's frame rebuilds. It grows after every
+  change, so a capture can be matched to the state it shows.
+- `window` is the logical window size: the space of `bounds`, `hit-test` and
+  the `--control-stdin` pointer commands.
+- `pixels` is the render output, the size of a full capture. `scale` is
+  pixels per logical point (2 on a high-density display).
+- `clip` is the logical rectangle the element is painted under: the window
+  for host chrome (menus, popups) and apps without a canvas, the fitted
+  canvas for canvas elements, and the canvas and zoom region together for
+  zoomed elements.
+- `drawn` is where the element is painted, in logical points: its bounds (the
+  axis-aligned box of a rotated element) clipped by `clip` and the window.
+- `drawn_pixels` is the same in output pixels: every pixel the element's
+  rectangle touches, rounded outward, inside the clip's pixels. Clip edges use
+  the host's own rule (a pixel is inside when its centre is), so the
+  rectangle stops exactly where painting stops.
+- Both are `null` for an element that paints nothing: zero size (a closed
+  menu's items) or clipped away.
+
+The tree is the `inspect` reply with these keys added; `inspect` itself is
+unchanged. The `--tree` file has exactly this shape.
+
+### `{"op":"capture"}` and `{"op":"capture","id":N}`
+
+The host paints the current frame with its renderer, reads the pixels back,
+presents them (so the window shows what was captured), and replies. A capture
+is not input and does not rebuild the frame. Keyboard focus, text focus,
+selection, an IME composition, pointer, menu and popup state are left as
+they were, no app callback runs, and no event is queued. `frame_serial` is
+unchanged by it.
+
+```json
+{"ok":true,"frame_serial":3,"window":{...},"pixels":{...},"scale":{...},
+ "id":2,
+ "format":"png","encoding":"base64",
+ "rect":{"x":16,"y":64,"width":328,"height":40},
+ "rect_pixels":{"x":32,"y":128,"width":656,"height":80},
+ "width":656,"height":80,
+ "data":"iVBORw0KGgo..."}
+```
+
+Without `id` the PNG is the whole window and `rect` is the window. With `id`
+it is cropped to that element's `drawn_pixels`. `width` and `height` are the
+PNG's own size. `dagda-client ... --out FILE` decodes `data` into `FILE` and
+prints the reply with `"out":FILE` in its place.
+
+Errors: `Unknown_Object` (no such ID), `Not_Drawn` (the element paints
+nothing), `Malformed_Request` (an `id` that is not an unsigned integer),
+`Capture_Failed` (the renderer could not read back or encode), and
+`Capture_Unavailable` from a dispatcher without a host renderer (such as
+`driver.dispatch` over a bare frame).
+
+### Pixels depend on the renderer
+
+A capture is what this renderer painted. The software renderer paints the
+same bytes for the same frame; a GPU renderer may antialias glyphs differently, so
+compare captures taken with the same `SDL_RENDER_DRIVER`. With
+`SDL_RENDER_DRIVER=software`, a driver capture of a running window is
+byte-identical to a headless `--snap` of the same state.
+
+## For hosts: one registry of host operations
+
+`tree` and `capture` are *host operations*: the pure frame cannot answer them.
+A host registers each such op once on its `driver.Server`:
+
+```odin
+h.view_source = host_view_source(&h)
+driver.server_register_view(&srv, &h.view_source) // registers "tree" and "capture"
+driver.server_register_op(&srv, {name = "dialog", access = .Read, ctx = &h, handle = dialog_op})
+```
+
+- A name is registered once per server. A second registration of the same
+  name, or of a built-in op (`inspect`, `invoke`, ...), is refused
+  (`Duplicate`, `Built_In`), so two features cannot silently replace each
+  other's handler.
+- Every request is read once by `driver.scan_request`, which checks that the
+  line is one JSON object and returns its top-level `"op"` with JSON escapes
+  decoded. The server, `dispatch`, `dispatch_edits`, registered handlers and
+  an authorization gate all route on that one value, so they cannot disagree:
+  `{"op":"capt\u0075re"}` is a capture everywhere. A request with no string
+  `"op"`, or with two top-level `"op"` keys (in any spelling), answers
+  `Malformed_Request` and reaches no handler. Ordinary requests cost the same
+  as before: one scan and one parse.
+- A handler that reports `applied` makes the server rebuild before replying,
+  as after an `invoke`.
+
+## For driver authorization (#175)
+
+Every op, built-in or registered, has an access class.
+`driver.request_access(&srv, line)` returns the class of a request line from
+the same canonical scan the router uses (and `driver.op_access(&srv, op)` the
+class of a name). The server does not enforce it yet; it is the one place an
+authorization gate decides whether a connection may run a request:
+
+| Class | Ops | Why |
+| --- | --- | --- |
+| `Read` | `inspect`, `hit-test`, `edits`, `tree` | semantic state the app chose to expose |
+| `Capture` | `capture` | pixels show everything painted, including content an app keeps out of its semantic tree |
+| `Mutate` | `invoke`, `preview`, `commit` | change app state |
+
+A gate should check the class before the handler runs and answer a denied
+request with its own error code, without dispatching it. Capture is a
+separate class so an app can allow inspection but not screenshots.
+
+Driver mutations reach the app with `current_action_origin() == .Driver`.
+Input injected through `--control-stdin` (and #147 scripts) enters SDL's
+event queue as ordinary input, so the app sees `.Local`. The two stay
+distinguishable, and a gate on the driver socket does not cover
+`--control-stdin`, which only the launching process can write to.
+
+## Limits
+
+- `drawn_pixels` covers the element's rectangle. The keyboard focus ring,
+  painted up to 3 points outside it, is not included; capture the window, or a
+  parent, to see it.
+- An editable label that has focus is drawn unrotated, while `drawn` still
+  reports the rotated box.
+- Element styles beyond `Label_Style` (button colours, decoration tints) are
+  not in the tree yet; the pixels show them.
+- Headless runs settle only what startup queued (up to 256 events). A rebuild
+  that an app requests later from another thread is not waited for.
+- Captures are base64 in one reply line: a 4K window at 2x can be several
+  megabytes.
