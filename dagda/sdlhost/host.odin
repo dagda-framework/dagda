@@ -1958,10 +1958,13 @@ host_dispatch_key_event :: proc(h: ^Host, ev: ^sdl.Event) -> (needs_rebuild: boo
 		if ev.key.mod & sdl.KMOD_CTRL  != {} { mods += {.Ctrl} }
 		if ev.key.mod & sdl.KMOD_ALT   != {} { mods += {.Alt} }
 		if ev.key.mod & sdl.KMOD_GUI   != {} { mods += {.GUI} }
+		prev_focused := dispatch_focused_button
+		dispatch_focused_button = host_focused_button(h)
 		key_scope := focus_restore_enter(true)
 		if h.app.on_key(h.app.user_data, key, mods, ev.key.repeat) {
 			needs_rebuild = true
 		}
+		dispatch_focused_button = prev_focused
 		focus_restore_leave(key_scope, needs_rebuild)
 	}
 	return
