@@ -1516,3 +1516,47 @@ test_multi_cross_window_close_veto_routing :: proc(t: ^testing.T) {
 	testing.expect_value(t, sess.exit_code, 0)
 	testing.expect_value(t, current_window_id(), Window_Id(0))
 }
+
+@(test)
+test_multi_window_releases_button_styles :: proc(t: ^testing.T) {
+	sync.mutex_guard(&sdl_test_mu)
+	if !testing.expect(t, sdl.Init({.VIDEO})) {
+		return
+	}
+	defer sdl.Quit()
+
+	Styled_Doc :: struct {
+		elems: [1]dagda.Canvas_Element,
+	}
+	build_fn :: proc(ud: rawptr) -> dagda.Canvas {
+		d := (^Styled_Doc)(ud)
+		d.elems = {{info = {id = 1, role = "button"}, kind = .Button, text = "Styled", bounds = {10, 10, 90, 40}}}
+		return {size = {240, 120}, elements = d.elems[:]}
+	}
+
+	app: Styled_Doc
+	styles := [1]dagda.Button_Style_Entry{{id = 1, style = {fill = {12, 34, 56, 255}}}}
+	sess := Window_Session{running = true, next_id = 1}
+	sess.app.last_window_policy = .Keep_Running
+	defer {
+		for i := len(sess.windows) - 1; i >= 0; i -= 1 {
+			multi_window_destroy(sess.windows[i])
+		}
+		delete(sess.windows)
+	}
+
+	id, _, ok := open_window(&sess, {
+		title         = "Styled",
+		width         = 240,
+		height        = 120,
+		user_data     = &app,
+		canvas        = build_fn,
+		button_styles = styles[:],
+	})
+	if !testing.expect(t, ok) {
+		return
+	}
+	testing.expect_value(t, len(sess.windows[0].host.button_styles), 1)
+	testing.expect(t, close_window(&sess, id, true))
+	testing.expect_value(t, len(sess.windows), 0)
+}
