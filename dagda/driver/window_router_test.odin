@@ -174,8 +174,10 @@ test_auth_connect_and_disconnect_rebuild_immediate_inspect :: proc(t: ^testing.T
 		sock_dir, _ = filepath.join({base_tmp, dir_name}, context.allocator)
 	}
 	defer delete(sock_dir)
-	_ = os.make_directory(sock_dir)
-	defer os.remove_all(sock_dir)
+	if !testing.expect(t, os.make_directory(sock_dir) == nil) {
+		return
+	}
+	defer _ = os.remove(sock_dir)
 	sock_path, _ := filepath.join({sock_dir, "app.sock"}, context.allocator)
 	defer delete(sock_path)
 
@@ -219,6 +221,9 @@ test_auth_connect_and_disconnect_rebuild_immediate_inspect :: proc(t: ^testing.T
 			break
 		}
 		time.sleep(2 * time.Millisecond)
+	}
+	if !testing.expect(t, app.clients == 1 && app.rebuilds >= 2) {
+		return
 	}
 	reader := Line_Reader{fd = fd}
 	r_auth, ok_a := read_line(&reader)
