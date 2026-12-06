@@ -200,6 +200,7 @@ hover_flush :: proc(h: ^Host) -> bool {
 	}
 	if notify && h.app.on_hover != nil {
 		h.app.on_hover(h.app.user_data, ev)
+		if h.closing { return false }
 		h.needs_redraw = true
 	}
 	if captured { return false }

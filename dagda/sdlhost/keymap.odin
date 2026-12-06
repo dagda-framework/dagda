@@ -1,12 +1,12 @@
 package sdlhost
 
 import "base:runtime"
+import "core:crypto/sha2"
 import "core:encoding/json"
 import "core:mem"
 import "core:os"
 import "core:sync"
 import "core:strings"
-import "core:time"
 import "dagda:dagda"
 import "dagda:dagda/driver"
 import sdl "vendor:sdl3"
@@ -187,7 +187,8 @@ Keymap_State :: struct {
 	app_source: string, // the App.keymap text last parsed (borrowed from App)
 
 	user_path:      string, // the path last loaded (borrowed from App)
-	user_stamp:     Keymap_File_Stamp,
+	user_state:     Keymap_File_State,
+	user_hash:      [sha2.DIGEST_SIZE_256]u8,
 	user_next_poll: u64,
 
 	pending:          [dagda.KEY_SEQUENCE_MAX]dagda.Keystroke,
@@ -211,12 +212,6 @@ keymap_index :: proc(h: ^Host) -> ^dagda.Keymap_Index {
 		return &h.keymap.index
 	}
 	return &keymap_global.index
-}
-
-@(private = "package")
-Keymap_File_Stamp :: struct {
-	size:     i64,
-	modified: time.Time,
 }
 
 @(private = "package")
@@ -297,10 +292,22 @@ keymap_sync_app_layer :: proc(h: ^Host) {
 	}
 }
 
-// keymap_poll_user reloads App.user_keymap_path when its size or
-// modification time changed, at most every KEYMAP_POLL_MS. A missing file
-// is an empty user layer; an unreadable or invalid one keeps the last good
-// user bindings. Returns true when the bindings changed.
+@(private = "package")
+Keymap_File_State :: enum { Unloaded, Found, Missing, Error }
+
+@(private = "file")
+keymap_content_digest :: proc(data: []u8) -> (digest: [sha2.DIGEST_SIZE_256]u8) {
+	ctx: sha2.Context_256
+	sha2.init_256(&ctx)
+	sha2.update(&ctx, data)
+	sha2.final(&ctx, digest[:])
+	return
+}
+
+// keymap_poll_user reloads App.user_keymap_path when its contents changed,
+// at most every KEYMAP_POLL_MS. A missing file is an empty user layer; an
+// unreadable or invalid one keeps the last good user bindings. Returns true
+// when the bindings changed.
 @(private = "package")
 keymap_poll_user :: proc(h: ^Host, now: u64, force := false) -> bool {
 	k := &h.keymap
@@ -312,63 +319,47 @@ keymap_poll_user :: proc(h: ^Host, now: u64, force := false) -> bool {
 	if len(path) == 0 {
 		if len(k.user_path) > 0 {
 			k.user_path = ""
-			k.user_stamp = {}
+			k.user_state = .Unloaded
+			k.user_hash = {}
 			if k.custom && len(k.user.bindings) > 0 {
 				return keymap_clear_layer(h, .User)
 			}
 		}
 		return false
 	}
-	stamp, state := keymap_file_stamp(path)
-	if state == .Error {
+	data, rerr := os.read_entire_file_from_path(path, context.allocator)
+	if rerr != nil {
+		if rerr == os.General_Error.Not_Exist {
+			if !force && path == k.user_path && k.user_state == .Missing {
+				return false
+			}
+			k.user_path = path
+			k.user_state = .Missing
+			k.user_hash = {}
+			if k.custom && len(k.user.bindings) > 0 {
+				return keymap_clear_layer(h, .User)
+			}
+			return false
+		}
 		// Unreadable (permissions, I/O): keep the last good user bindings
-		// and retry at the next poll.
-		if force || path != k.user_path || k.user_stamp != {} {
+		// and retry at the next poll, reporting once per unreadable stretch.
+		if force || path != k.user_path || k.user_state != .Error {
 			keymap_report(h, {layer = .User, path = path, ok = false, error = {binding = -1, message = "cannot read the keymap file"}})
 		}
 		k.user_path = path
-		k.user_stamp = {}
-		return false
-	}
-	if !force && path == k.user_path && stamp == k.user_stamp {
-		return false
-	}
-	k.user_path = path
-	k.user_stamp = stamp
-	if state == .Missing {
-		if k.custom && len(k.user.bindings) > 0 {
-			return keymap_clear_layer(h, .User)
-		}
-		return false
-	}
-	data, rerr := os.read_entire_file_from_path(path, context.allocator)
-	if rerr != nil {
-		// Unreadable after all: keep the last good bindings; forget the
-		// stamp so the next poll tries again.
-		k.user_stamp = {}
-		keymap_report(h, {layer = .User, path = path, ok = false, error = {binding = -1, message = "cannot read the keymap file"}})
+		k.user_state = .Error
+		k.user_hash = {}
 		return false
 	}
 	defer delete(data)
-	return keymap_stage_layer(h, .User, string(data), path)
-}
-
-@(private = "package")
-Keymap_File_State :: enum { Found, Missing, Error }
-
-// keymap_file_stamp distinguishes a file that does not exist (an empty
-// user layer) from one that cannot be read (keep the last good layer).
-@(private = "package")
-keymap_file_stamp :: proc(path: string) -> (stamp: Keymap_File_Stamp, state: Keymap_File_State) {
-	fi, err := os.stat(path, context.allocator)
-	if err != nil {
-		if err == os.General_Error.Not_Exist {
-			return {}, .Missing
-		}
-		return {}, .Error
+	digest := keymap_content_digest(data)
+	if !force && path == k.user_path && k.user_state == .Found && digest == k.user_hash {
+		return false
 	}
-	defer os.file_info_delete(fi, context.allocator)
-	return {size = fi.size, modified = fi.modification_time}, .Found
+	k.user_path = path
+	k.user_state = .Found
+	k.user_hash = digest
+	return keymap_stage_layer(h, .User, string(data), path)
 }
 
 // keymap_wait_ms bounds the event wait so a pending sequence times out and

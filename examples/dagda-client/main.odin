@@ -8,7 +8,8 @@ import "core:strings"
 import "dagda:dagda/driver"
 
 usage :: proc() {
-	fmt.eprintln("usage: dagda-client [--token-file <path>] <socket-path> inspect [role]")
+	fmt.eprintln("usage: dagda-client [--token-file <path>] <socket-path> windows")
+	fmt.eprintln("       dagda-client [--token-file <path>] <socket-path> [--window <id>] inspect [role]")
 	fmt.eprintln("       dagda-client [--token-file <path>] <socket-path> invoke  <id> <action>")
 	fmt.eprintln("       dagda-client [--token-file <path>] <socket-path> hit-test <x> <y>  (logical window coordinates, as in inspect bounds)")
 	fmt.eprintln("       dagda-client [--token-file <path>] <socket-path> tree")
@@ -19,7 +20,7 @@ usage :: proc() {
 	fmt.eprintln("       dagda-client [--token-file <path>] <socket-path> preview <id> <edit> <base_revision> rect <x> <y> <width> <height>")
 	fmt.eprintln("       dagda-client [--token-file <path>] <socket-path> commit  <id> <edit> <base_revision> text <text>")
 	fmt.eprintln("       dagda-client [--token-file <path>] <socket-path> commit  <id> <edit> <base_revision> rect <x> <y> <width> <height>")
-	fmt.eprintln("       dagda-client [--token-file <path>] <socket-path> raw     <json>")
+	fmt.eprintln("       dagda-client [--token-file <path>] <socket-path> [--window <id>] raw <json>")
 	fmt.eprintln("       (or set DAGDA_TOKEN_FILE=<path> to authenticate before issuing the command)")
 }
 
@@ -48,7 +49,30 @@ run_client :: proc() -> int {
 		usage()
 		return 2
 	}
-	path, cmd := args[0], args[1]
+	path := args[0]
+	rest := args[1:]
+	has_window := false
+	window_id: u64
+	if len(rest) >= 2 && rest[0] == "--window" {
+		wid, ok_w := strconv.parse_u64(rest[1])
+		if !ok_w {
+			usage()
+			return 2
+		}
+		has_window = true
+		window_id = wid
+		rest = rest[2:]
+	}
+	if len(rest) < 1 {
+		usage()
+		return 2
+	}
+	// Shift args so existing switch cases index args[1] = cmd, args[2...] = params.
+	args = make([]string, 1 + len(rest))
+	defer delete(args)
+	args[0] = path
+	copy(args[1:], rest)
+	cmd := args[1]
 
 	b: strings.Builder
 	strings.builder_init(&b)
@@ -56,12 +80,45 @@ run_client :: proc() -> int {
 	out_path := ""
 
 	switch cmd {
+	case "windows":
+		if len(args) != 2 || has_window {
+			usage()
+			return 2
+		}
+		strings.write_string(&b, "{\"op\":\"windows\"}")
 	case "raw":
 		if len(args) != 3 {
 			usage()
 			return 2
 		}
-		strings.write_string(&b, args[2])
+		if has_window {
+			raw_wid, has_json_wid, ok_json_wid := driver.extract_optional_window_id(args[2])
+			if has_json_wid {
+				if !ok_json_wid {
+					fmt.eprintln("dagda-client: invalid JSON \"window\" field combined with --window")
+					return 2
+				}
+				if raw_wid != window_id {
+					fmt.eprintf("dagda-client: conflicting --window %d and JSON \"window\":%d\n", window_id, raw_wid)
+					return 2
+				}
+				strings.write_string(&b, args[2])
+			} else {
+				trimmed := strings.trim_space(args[2])
+				if len(trimmed) < 2 || trimmed[0] != '{' || trimmed[len(trimmed)-1] != '}' {
+					fmt.eprintln("dagda-client: --window requires a JSON object payload for raw")
+					return 2
+				}
+				inner := strings.trim_space(trimmed[1:len(trimmed)-1])
+				if len(inner) == 0 {
+					fmt.sbprintf(&b, "{{\"window\":%d}}", window_id)
+				} else {
+					fmt.sbprintf(&b, "{{\"window\":%d,%s}}", window_id, inner)
+				}
+			}
+		} else {
+			strings.write_string(&b, args[2])
+		}
 	case "tree":
 		if len(args) != 2 {
 			usage()
@@ -192,6 +249,18 @@ run_client :: proc() -> int {
 	case:
 		usage()
 		return 2
+	}
+
+	if has_window && cmd != "raw" && cmd != "windows" {
+		built := strings.to_string(b)
+		if len(built) >= 2 && built[0] == '{' {
+			wb: strings.Builder
+			strings.builder_init(&wb)
+			fmt.sbprintf(&wb, "{{\"window\":%d,", window_id)
+			strings.write_string(&wb, built[1:])
+			strings.builder_destroy(&b)
+			b = wb
+		}
 	}
 
 	fd, ok := driver.connect_unix(path)
