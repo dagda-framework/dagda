@@ -51,10 +51,18 @@ Files left by apps that crashed or were killed are removed by the next
 | `--socket PATH` | that socket, registered or not |
 | `--latest` | of several matches, the most recently started |
 | `--wait SECONDS` | keep looking (and, with a selector, for the element) until then |
+| `--allow-stale` | drive a development build even if its sources changed since it was built |
 
 With no option every registered app matches. One match is used; none
 fails with `No_App`, several with `Ambiguous_App` and the candidates
 listed (unless `--latest`).
+
+A development build (`dagda dev`, or a rebuild command `dagda` prints)
+records the sources it was built from, and reports them in its `about`
+reply. After discovery and before sending the requested command, `dagda`
+checks the sources again. It refuses a stale build with `Stale_Build`, and
+when the source scan succeeds, with the exact rebuild command; otherwise
+with a hint. See [Stale builds](stale-builds.md).
 
 ## Pick the element
 
@@ -155,6 +163,7 @@ sent, the app answered it (yes or no), or the command only reads.
 | `Bad_Arguments` | the command line is wrong (exit 2) |
 | `No_App`, `Ambiguous_App` | no app, or several, match the target options |
 | `Connect_Failed`, `Connection_Lost` | the socket refused or closed |
+| `Stale_Build` | a development build's sources changed since it was built; carries `rebuild` ([Stale builds](stale-builds.md)) |
 | `Unauthorized`, `Permission_Denied` | no or wrong token; scope or allowlist refuses |
 | `No_Element`, `Ambiguous_Element` | the selector matches none, or several |
 | `Not_Visible`, `Covered` | a pointer selector's element cannot be hit |

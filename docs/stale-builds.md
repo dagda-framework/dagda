@@ -29,11 +29,15 @@ odin build PKG_DIR -collection:dagda=DAGDA -out:EXE \
 
 ## The check
 
-Every CLI command that connects to an app runs the check first: `inspect`,
+Every CLI command that connects to an app runs the check: `inspect`,
 `capture`, `invoke`, `edit`, `input` and `wait`. `list`, `doctor` and
-`version` don't. The CLI fingerprints `source_dir` again and compares the
-result with the build's. If they differ, or the sources can't be read, the
-command fails before anything is sent to the app:
+`version` don't. Discovery has already asked the app who it is (the
+read-only `about` request, which is where `build` comes from); the check
+runs after that and before the requested command is sent. The CLI
+fingerprints `source_dir` again and compares the result with the build's.
+If they differ, or the sources can't be fully fingerprinted (unreadable, or
+nested deeper than the source scan goes), the command fails without sending
+the requested command:
 
 ```json
 {"ok":false,"command":"invoke","app":{...,"build":{...}},
@@ -53,6 +57,12 @@ command fails before anything is sent to the app:
   Windows), so it can be pasted as printed, even for paths that contain
   spaces, quotes or `$`.
 - **`rebuild_argv`:** the same command as an argument list, for programs.
+- **When there is no rebuild command:** `rebuild` and `rebuild_argv` are
+  given only when the source scan succeeded and the build's Dagda checkout
+  and pinned compiler were found. Otherwise the error leaves them out:
+  `source_fingerprint` is `""` when the scan was incomplete, and `hint` says
+  what to rebuild from where, or that `--allow-stale` drives the build
+  anyway.
 
 The rebuild command rebuilds the same executable from the current sources,
 with the Dagda checkout and pinned compiler the app was built with. To use

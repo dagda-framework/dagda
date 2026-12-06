@@ -65,7 +65,9 @@ check_build :: proc(o: ^Options, t: ^Target) -> (err: Cli_Error, failed: bool) {
 	name := len(t.app) > 0 ? t.app : "the app"
 	err = {code = "Stale_Build", phase = "connect"}
 	if len(now) == 0 {
-		err.message = fmt.tprintf("cannot read the sources %s was built from (%s), so its build cannot be checked", name, dir)
+		// devloop.source_fingerprint is "" when the scan is incomplete
+		// (unreadable, or nested too deep): not known to be fresh.
+		err.message = fmt.tprintf("cannot fingerprint the sources %s was built from (%s: unreadable, or nested deeper than the source scan), so its build cannot be checked", name, dir)
 		err.hint = "pass --allow-stale to drive this build anyway"
 	} else {
 		err.message = fmt.tprintf("%s was built from older sources than %s", name, dir)
