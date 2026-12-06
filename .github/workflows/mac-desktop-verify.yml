@@ -1,147 +1,53 @@
 name: macOS desktop verification (temporary, v0.5.0)
 
 # Verification-only workflow on branch verify/v050-mac-desktop. Never merged.
-# Exact targets under test are pinned below; each push of this branch is one run.
+# This push: the maintained #200 probe with the 英数/かな re-attach step
+# (bb44079, shipped as a bundle on top of origin/feat/shaped-text 9de0aff),
+# run three times with a fresh fixture each on one hosted desktop.
+# Earlier pushes ran the paired IME and dialog receipts (see git history).
 on:
   push:
     branches: [verify/v050-mac-desktop]
 
 env:
-  PR191_SHA: 6b1174b7c24d329795638104ce613a8f25b65a34   # #155 native dialogs (PR #191 head)
-  SHAPED_SHA: d97b66c929feed9c5f6766911192a709571bf213  # #183 integrated wrapped feature (local; shipped as a bundle); contains the Cocoa IME fix
-  SHAPED_BASELINE: 21620078990d789c14455e4fd119d75b830e0b2c  # last pre-fix candidate (same tree minus the Cocoa rect fix)
+  PROBE_SHA: bb440793cb888b1cc441b693f0bdbefd79f63eea
 
 jobs:
-  mac-desktop:
+  mac-probe:
     runs-on: macos-15
-    timeout-minutes: 45
+    timeout-minutes: 40
     steps:
-      - name: Check out the verification harness
-        uses: actions/checkout@v4
-        with:
-          path: harness
-
-      - name: Check out PR #191 at the exact SHA
-        uses: actions/checkout@v4
-        with:
-          ref: ${{ env.PR191_SHA }}
-          path: pr191
-
-      - name: Check out the #183 candidate and baseline (full history)
-        uses: actions/checkout@v4
-        with:
-          ref: feat/shaped-text
-          fetch-depth: 0
-          path: shaped
-
-      - name: Pin the candidate SHA and add the baseline worktree
+      - uses: actions/checkout@v4
+        with: {path: harness}
+      - uses: actions/checkout@v4
+        with: {ref: feat/shaped-text, fetch-depth: 0, path: shaped}
+      - name: Pin the probe commit
         run: |
-          git -C shaped fetch "$GITHUB_WORKSPACE/harness/verify/mac/shaped-d97b66c.bundle" refs/heads/verify-tmp-d97b66c
-          git -C shaped -c advice.detachedHead=false checkout "$SHAPED_SHA"
-          git -C shaped worktree add --detach "$GITHUB_WORKSPACE/shaped-baseline" "$SHAPED_BASELINE"
-
-      - name: Record OS, image and exact SHAs
-        run: |
+          git -C shaped fetch "$GITHUB_WORKSPACE/harness/verify/mac/shaped-bb44079.bundle" refs/heads/verify-tmp-bb44079
+          git -C shaped -c advice.detachedHead=false checkout "$PROBE_SHA"
+          test "$(git -C shaped rev-parse HEAD)" = "$PROBE_SHA"
           mkdir -p "$RUNNER_TEMP/out"
-          {
-            echo "harness=$(git -C harness rev-parse HEAD)"
-            echo "pr191=$(git -C pr191 rev-parse HEAD)"
-            echo "shaped=$(git -C shaped rev-parse HEAD)"
-            echo "image=$ImageOS $ImageVersion"
-            sw_vers; uname -a; xcodebuild -version | head -2
-          } | tee "$RUNNER_TEMP/out/provenance.txt"
-          test "$(git -C pr191 rev-parse HEAD)" = "$PR191_SHA"
-          echo "shaped_baseline=$(git -C shaped-baseline rev-parse HEAD)" | tee -a "$RUNNER_TEMP/out/provenance.txt"
-          test "$(git -C shaped rev-parse HEAD)" = "$SHAPED_SHA"
-          test "$(git -C shaped-baseline rev-parse HEAD)" = "$SHAPED_BASELINE"
-
-      - name: Install SDL3, FreeType, Pillow; enable the debugger
+          { echo "probe=$(git -C shaped rev-parse HEAD)"; echo "image=$ImageOS $ImageVersion"; sw_vers; } | tee "$RUNNER_TEMP/out/provenance.txt"
+      - name: Install SDL3 and FreeType
         timeout-minutes: 8
-        run: |
-          brew install sdl3 freetype
-          brew list --versions sdl3 freetype | tee -a "$RUNNER_TEMP/out/provenance.txt"
-          python3 -m pip install --break-system-packages --quiet pillow || python3 -m pip install --quiet pillow
-          sudo DevToolsSecurity -enable || true
-
-      - name: Build the native helper and record trust and input sources
-        timeout-minutes: 5
-        run: |
-          swiftc -O harness/verify/mac/macnative.swift -o "$RUNNER_TEMP/macnative"
-          "$RUNNER_TEMP/macnative" env | tee "$RUNNER_TEMP/out/env-before.json"
-          "$RUNNER_TEMP/macnative" tis-list > "$RUNNER_TEMP/out/tis-list-before.json"
-          defaults read com.apple.HIToolbox > "$RUNNER_TEMP/out/hitoolbox-before.txt" 2>&1 || true
-
-      - name: Build fixtures
+        run: brew install sdl3 freetype
+      - name: Build the fixture
         timeout-minutes: 10
-        run: |
-          (cd pr191 && bash scripts/setup-odin.sh && ./scripts/odin.sh build examples/file-shortcuts -collection:dagda=. -debug -out:"$RUNNER_TEMP/file-shortcuts")
-          (cd shaped && bash scripts/setup-odin.sh && ./scripts/odin.sh build examples/shaped-text -collection:dagda=. -out:"$RUNNER_TEMP/shaped-text")
-          (cd shaped-baseline && bash scripts/setup-odin.sh && ./scripts/odin.sh build examples/shaped-text -collection:dagda=. -out:"$RUNNER_TEMP/shaped-text-baseline")
-
-      - name: "#183 side by side on one desktop: baseline 2162007 then integrated d97b66c, fresh fixture each"
-        id: ime
+        run: cd shaped && bash scripts/setup-odin.sh && ./scripts/odin.sh build examples/shaped-text -collection:dagda=. -out:"$RUNNER_TEMP/shaped-text"
+      - name: Probe three times, fresh fixture each
         timeout-minutes: 20
-        continue-on-error: true
-        run: |
-          # Same replay for both trees; each session restores the input source and front app.
-          # Selection order that composed before (runs 47664919261, 47665510031): select, focus click, type;
-          # plus the bounded in-session attach step. At most 3 rounds; stop once both trees composed.
-          swiftc -O shaped/examples/shaped-text/tests/macos_ime_keys.swift -o "$RUNNER_TEMP/owner_ime_keys"
-          base_done=0; fix_done=0
-          for round in 1 2 3; do
-            for tree in baseline fix; do
-              if [ $tree = baseline ]; then bin="$RUNNER_TEMP/shaped-text-baseline"; sha=$SHAPED_BASELINE; ch=400; [ $base_done = 1 ] && continue
-              else bin="$RUNNER_TEMP/shaped-text"; sha=$SHAPED_SHA; ch=560; [ $fix_done = 1 ] && continue; fi
-              echo "::group::round $round $tree $sha"
-              set +e
-              MACNATIVE_EVENT_SOURCE=nil python3 harness/verify/mac/verify_ime.py --launch direct --selector owner \
-                --owner-helper "$RUNNER_TEMP/owner_ime_keys" --label "$tree-$sha" --content-height $ch \
-                --binary "$bin" --helper "$RUNNER_TEMP/macnative" --sha "$sha" --out "$RUNNER_TEMP/out/ime-r$round-$tree"
-              rc=$?
-              set -e
-              echo "::endgroup::"
-              echo "round $round $tree $sha exit=$rc" | tee -a "$RUNNER_TEMP/out/ime-side-by-side.txt"
-              # 0 pass / 1 composed with a failing check: this tree has its evidence. 4 never composed.
-              if [ $rc -eq 0 -o $rc -eq 1 ]; then [ $tree = baseline ] && base_done=1 || fix_done=1; fi
-            done
-            [ $base_done = 1 -a $fix_done = 1 ] && break
-          done
-          echo "baseline_composed=$base_done fix_composed=$fix_done" | tee -a "$RUNNER_TEMP/out/ime-side-by-side.txt"
-
-      - name: "#183 shipped probe at the candidate SHA (owner's native_ime_probe.py)"
-        id: shipped
-        timeout-minutes: 5
-        continue-on-error: true
         working-directory: shaped
         run: |
-          python3 examples/shaped-text/tests/native_ime_probe.py --binary "$RUNNER_TEMP/shaped-text" --out "$RUNNER_TEMP/out/shipped-probe"
-
-      - name: "#155 real Cocoa Open (space path) and Save As (cancel), once-only host callback"
-        id: dialogs
-        timeout-minutes: 5
-        continue-on-error: true
-        run: |
-          python3 harness/verify/mac/verify_dialogs.py --binary "$RUNNER_TEMP/file-shortcuts" \
-            --helper "$RUNNER_TEMP/macnative" --sha "$PR191_SHA" --out "$RUNNER_TEMP/out/dialogs"
-
-      - name: Record state after (input source and frontmost restored?)
-        if: always()
-        run: |
-          "$RUNNER_TEMP/macnative" env | tee "$RUNNER_TEMP/out/env-after.json" || true
-          defaults read com.apple.HIToolbox > "$RUNNER_TEMP/out/hitoolbox-after.txt" 2>&1 || true
-
+          for i in 1 2 3; do
+            set +e
+            python3 examples/shaped-text/tests/native_ime_probe.py --binary "$RUNNER_TEMP/shaped-text" --out "$RUNNER_TEMP/out/probe-$i" > "$RUNNER_TEMP/out/probe-$i.log" 2>&1
+            rc=$?
+            set -e
+            echo "probe $i exit=$rc" | tee -a "$RUNNER_TEMP/out/summary.txt"
+            python3 -c "import json,sys;r=json.load(open(sys.argv[1]));print(json.dumps(r.get('ime_attach'),ensure_ascii=False))" "$RUNNER_TEMP/out/probe-$i/result.json" | tee -a "$RUNNER_TEMP/out/summary.txt" || true
+          done
+          ! grep -q "exit=[^0]" "$RUNNER_TEMP/out/summary.txt"
       - name: Upload receipts
         if: always()
         uses: actions/upload-artifact@v4
-        with:
-          name: mac-desktop-receipts
-          path: ${{ runner.temp }}/out
-          retention-days: 30
-
-      - name: Verdict
-        if: always()
-        run: |
-          echo "ime receipts: ${{ steps.ime.outcome }}"
-          echo "shipped probe: ${{ steps.shipped.outcome }}"
-          echo "dialogs: ${{ steps.dialogs.outcome }}"
-          test "${{ steps.ime.outcome }}" = success -a "${{ steps.dialogs.outcome }}" = success
+        with: {name: mac-probe-receipts, path: "${{ runner.temp }}/out", retention-days: 30}
