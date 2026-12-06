@@ -35,16 +35,25 @@ def odin_cmd() -> list[str]:
     return [str(ODIN_SH)]
 
 
-def driver_call(client_bin: Path, sock_path: str, req: dict) -> dict:
+def driver_call(client_bin: Path, sock_path: str, req: dict, allow_error: bool = False) -> dict:
     proc = subprocess.run(
         [str(client_bin), sock_path, "raw", json.dumps(req)],
         capture_output=True,
         text=True,
         timeout=5.0,
     )
-    if proc.returncode != 0:
-        raise AssertionError(f"dagda-client failed ({proc.returncode}): {proc.stderr.strip()}")
-    return json.loads(proc.stdout.strip())
+    out = proc.stdout.strip()
+    if proc.returncode == 0:
+        if not out:
+            raise AssertionError(f"dagda-client returned empty stdout (stderr={proc.stderr.strip()!r})")
+        return json.loads(out)
+    if allow_error and proc.returncode == 1 and out:
+        data = json.loads(out)
+        if isinstance(data, dict) and data.get("ok") is False:
+            return data
+    raise AssertionError(
+        f"dagda-client failed (rc={proc.returncode}, stdout={out!r}, stderr={proc.stderr.strip()!r})"
+    )
 
 
 def start_reader(stream):
@@ -205,7 +214,7 @@ def main() -> int:
             assert st["ok"] and st["pending"] and st["native_open"] and st["kind"] == "open", st
 
             # Desktop policy: driver cannot bypass a genuinely open native OS panel.
-            refused = driver_call(client_bin, sock_path, {"op": "dialog-answer", "cancel": True})
+            refused = driver_call(client_bin, sock_path, {"op": "dialog-answer", "cancel": True}, allow_error=True)
             assert not refused.get("ok") and refused.get("error") == "Native_Dialog_Open", refused
 
             if sys_name == "Darwin":
