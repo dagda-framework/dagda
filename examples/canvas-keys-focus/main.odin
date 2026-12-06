@@ -110,7 +110,7 @@ on_key :: proc(data: rawptr, key: sdlhost.Key, mods: sdlhost.Key_Mods, repeat: b
 			s.box_deleted += 1
 		}
 		return true
-	case .Left, .Right, .Escape, .Space, .PageUp, .PageDown, .Home, .End:
+	case .Left, .Right, .Escape, .Space, .PageUp, .PageDown, .Home, .End, .Enter:
 		return false
 	}
 	return false

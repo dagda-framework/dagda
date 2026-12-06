@@ -3,7 +3,6 @@ package driver
 import "core:crypto"
 import "core:encoding/json"
 import "core:strings"
-import "core:unicode/utf8"
 import "dagda:dagda"
 
 // Scope names a permission class a driver client may hold.
@@ -69,7 +68,7 @@ required_scope_for_op :: proc(op: string) -> (scope: Scope, known: bool) {
 		return .Invoke, true
 	case "commit":
 		return .Edit, true
-	case "capture", "screenshot":
+	case "capture", "screenshot", "snap", "snapshot":
 		return .Capture, true
 	case "trace", "script", "run-script", "replay", "perf", "logs":
 		return .Trace, true
@@ -121,18 +120,6 @@ role_in_allowlist :: proc(role: string, allowed: []string) -> bool {
 	return false
 }
 
-// parse_request_op validates a single JSON object line and extracts its unique
-// top-level "op" string. Ambiguous requests with duplicate top-level "op" keys
-// or non-string "op" values are rejected so permission checks, host extensions,
-// and built-in dispatch always agree on one operation identity.
-@(private = "package")
-parse_request_op :: proc(line: string) -> (op: string, valid_json: bool) {
-	if !utf8.valid_string(line) || len(strings.trim_space(line)) == 0 || !single_object(line) {
-		return "", false
-	}
-	return request_op(line)
-}
-
 @(private = "package")
 write_scopes_reply :: proc(scopes: Scopes) -> string {
 	b: strings.Builder
@@ -152,20 +139,12 @@ write_scopes_reply :: proc(scopes: Scopes) -> string {
 	return strings.to_string(b)
 }
 
-// handle_auth_request processes {"op":"auth","token":"..."} against the
-// server's generated per-launch token and configured Token_Grants.
+// handle_auth_request processes {"op":"auth","token":"..."} from a canonical
+// parsed Request against the server's generated per-launch token and configured
+// Token_Grants.
 @(private = "package")
-handle_auth_request :: proc(srv: ^Server, client: ^Client_Conn, line: string) -> (reply: string, count_changed: bool) {
-	value, parse_err := json.parse_string(line, .JSON, true)
-	if parse_err != .None {
-		return reply_error("Malformed_Request"), false
-	}
-	defer json.destroy_value(value)
-	obj, is_obj := value.(json.Object)
-	if !is_obj {
-		return reply_error("Malformed_Request"), false
-	}
-	token, has_token := get_string(obj, "token")
+handle_auth_request :: proc(srv: ^Server, client: ^Client_Conn, req: Request) -> (reply: string, count_changed: bool) {
+	token, has_token := get_string(req.obj, "token")
 	if !has_token || len(token) == 0 {
 		return reply_error("Unauthorized"), false
 	}
@@ -206,17 +185,18 @@ handle_auth_request :: proc(srv: ^Server, client: ^Client_Conn, line: string) ->
 }
 
 // authorize_request checks whether an authenticated client holding scopes may
-// execute op against frame under srv.policy (checking built-in op scopes,
-// registered Host_Op access classes, and role allowlists).
+// execute canonical req against frame under srv.policy (checking built-in op
+// scopes, registered Host_Op access classes, role allowlists, and script child
+// operations).
 @(private = "package")
 authorize_request :: proc(
 	srv: ^Server,
 	frame: dagda.Frame,
 	scopes: Scopes,
-	op: string,
-	line: string,
+	req: Request,
 ) -> (allowed: bool, err_code: string) {
 	policy := srv.policy
+	op := req.op
 	req_scope, known := required_scope_for_op(op)
 	if !known {
 		// Fall back to registered Host_Op access class; unknown ops fail closed.
@@ -239,7 +219,7 @@ authorize_request :: proc(
 	}
 
 	if op == "invoke" && len(policy.allowed_invoke_roles) > 0 {
-		id_val, found_id, ok_id := extract_top_level_u64(line, "id")
+		id_val, found_id, ok_id := extract_top_level_u64(req.line, "id")
 		if found_id && ok_id {
 			if el, found := dagda.find(frame, dagda.Object_Id(id_val)); found {
 				if !role_in_allowlist(el.info.role, policy.allowed_invoke_roles) {
@@ -250,7 +230,7 @@ authorize_request :: proc(
 	}
 
 	if (op == "preview" || op == "commit") && len(policy.allowed_edit_roles) > 0 {
-		id_val, found_id, ok_id := extract_top_level_u64(line, "id")
+		id_val, found_id, ok_id := extract_top_level_u64(req.line, "id")
 		if found_id && ok_id {
 			if el, found := dagda.find(frame, dagda.Object_Id(id_val)); found {
 				if !role_in_allowlist(el.info.role, policy.allowed_edit_roles) {
@@ -264,7 +244,7 @@ authorize_request :: proc(
 	// every child op must also be authorized under the client's scopes and
 	// role allowlists (no privilege escalation through script dispatch).
 	if op == "script" || op == "run-script" || op == "replay" {
-		if !authorize_script_children(srv, frame, scopes, line) {
+		if !authorize_script_children(srv, frame, scopes, req.obj) {
 			return false, "Permission_Denied"
 		}
 	}
@@ -273,16 +253,7 @@ authorize_request :: proc(
 }
 
 @(private = "file")
-authorize_script_children :: proc(srv: ^Server, frame: dagda.Frame, scopes: Scopes, line: string) -> bool {
-	value, parse_err := json.parse_string(line, .JSON, true)
-	if parse_err != .None {
-		return false
-	}
-	defer json.destroy_value(value)
-	obj, is_obj := value.(json.Object)
-	if !is_obj {
-		return false
-	}
+authorize_script_children :: proc(srv: ^Server, frame: dagda.Frame, scopes: Scopes, obj: json.Object) -> bool {
 	for field_name in ([2]string{"steps", "ops"}) {
 		raw_list, has_list := obj[field_name]
 		if !has_list {

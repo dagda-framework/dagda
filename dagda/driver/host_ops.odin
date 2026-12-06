@@ -1,7 +1,5 @@
 package driver
 
-import "core:encoding/json"
-import "core:strings"
 import "dagda:dagda"
 
 // Host operations are driver requests a host answers itself, because the
@@ -10,9 +8,9 @@ import "dagda:dagda"
 // server routes a request whose "op" names a registered op to its handler and
 // every other request to the ordinary dispatch, unchanged.
 //
-// Every op, built-in or registered, has an access class. When Policy.enabled
-// is true, driver authorization (#175) checks every request centrally before
-// invoking either a registered Host_Op or ordinary dispatch.
+// Every op, built-in or registered, has an access class. The server does not
+// enforce it yet: it is the single point where driver authorization (#175)
+// decides whether a connection may run a request.
 
 Op_Access :: enum u8 {
 	Read,    // observes semantic state: inspect, hit-test, tree, edits
@@ -20,10 +18,11 @@ Op_Access :: enum u8 {
 	Mutate,  // changes app state: invoke, preview, commit, answering a dialog
 }
 
-// Host_Op_Proc answers one request line for a registered op. The reply is
-// owned by the caller (as dispatch's). applied reports a state change: the
+// Host_Op_Proc answers one request for a registered op. req is already
+// validated and parsed (see parse_request): read arguments from req.obj; it
+// is freed after the call. The reply is owned by the caller (as dispatch's). applied reports a state change: the
 // server then rebuilds the frame before replying, as after an invoke.
-Host_Op_Proc :: #type proc(ctx: rawptr, frame: dagda.Frame, line: string) -> (reply: string, applied: bool)
+Host_Op_Proc :: #type proc(ctx: rawptr, frame: dagda.Frame, req: Request) -> (reply: string, applied: bool)
 
 Host_Op :: struct {
 	name:   string, // the request's "op" value; must outlive the server
@@ -50,13 +49,13 @@ BUILT_IN_OPS :: [?]struct {
 	{"hit-test", .Read},
 	{"edits", .Read},
 	{"invoke", .Mutate},
-	{"preview", .Read},
+	{"preview", .Mutate},
 	{"commit", .Mutate},
 }
 
 // server_register_op adds op to srv. A name can be registered once per
-// server, and never one of the built-in ops (or "auth"), so two host features
-// cannot silently replace each other's handler.
+// server, and never one of the built-in ops, so two host features cannot
+// silently replace each other's handler.
 server_register_op :: proc(srv: ^Server, op: Host_Op) -> Host_Op_Error {
 	if len(op.name) == 0 || op.handle == nil {
 		return .Invalid
@@ -98,91 +97,27 @@ op_access :: proc(srv: ^Server, op: string) -> (access: Op_Access, ok: bool) {
 	return .Read, false
 }
 
-// request_op returns the unique top-level "op" string of a request line; the
-// caller deletes it. Nested "op" keys are ignored. Ambiguous requests with
-// duplicate top-level "op" keys or non-string "op" values return ok=false so
-// authorization, host extensions, and built-in dispatch share one identity.
-request_op :: proc(line: string, allocator := context.allocator) -> (op: string, ok: bool) {
-	t := json.make_tokenizer(line, .JSON, true)
-	depth := 0
-	key_matches := false
-	pending := false
-	found := false
-	result := ""
-	for {
-		token, err := json.get_token(&t)
-		if token.kind == .EOF {
-			if found {
-				return result, true
-			}
-			return "", false
-		}
-		if err != .None {
-			if found {
-				delete(result, allocator)
-			}
-			return "", false
-		}
-		if pending {
-			pending = false
-			if depth == 1 {
-				if token.kind != .String || found {
-					if found {
-						delete(result, allocator)
-					}
-					return "", false
-				}
-				v, perr := json.parse_string(token.text, .JSON, true, allocator)
-				if perr != .None {
-					return "", false
-				}
-				s, is_str := v.(json.String)
-				if !is_str {
-					json.destroy_value(v, allocator)
-					return "", false
-				}
-				result = string(s)
-				found = true
-			}
-		}
-		#partial switch token.kind {
-		case .Open_Brace, .Open_Bracket:
-			depth += 1
-		case .Close_Brace, .Close_Bracket:
-			depth -= 1
-		case .String:
-			if depth == 1 {
-				key_matches = is_key_name(token.text, "op")
-			}
-		case .Colon:
-			if depth == 1 && key_matches {
-				pending = true
-			}
-			key_matches = false
-		}
-	}
-}
-
-// find_host_op_by_name returns the registered host op matching a validated
-// top-level op name.
-find_host_op_by_name :: proc(srv: ^Server, name: string) -> (op: Host_Op, ok: bool) {
+// find_host_op returns the registered op named op, the canonical name
+// parse_request returned for a request.
+find_host_op :: proc(srv: ^Server, op: string) -> (host_op: Host_Op, ok: bool) {
 	for h in srv.host_ops[:srv.host_op_count] {
-		if h.name == name {
+		if h.name == op {
 			return h, true
 		}
 	}
 	return {}, false
 }
 
-// find_host_op returns the registered op a request line names.
-find_host_op :: proc(srv: ^Server, line: string) -> (op: Host_Op, ok: bool) {
-	if srv.host_op_count == 0 {
-		return {}, false
+// request_access is what an authorization gate (#175) asks before a request
+// runs: the canonical op of line and its access class. scanned is false for a
+// request the server answers Malformed_Request without dispatching; known is
+// false for an op neither built in nor registered (Unknown_Operation).
+request_access :: proc(srv: ^Server, line: string) -> (access: Op_Access, known: bool, scanned: bool) {
+	req, ok := parse_request(line)
+	if !ok {
+		return .Read, false, false
 	}
-	name, has := request_op(line)
-	if !has {
-		return {}, false
-	}
-	defer delete(name)
-	return find_host_op_by_name(srv, name)
+	defer request_destroy(&req)
+	access, known = op_access(srv, req.op)
+	return access, known, true
 }

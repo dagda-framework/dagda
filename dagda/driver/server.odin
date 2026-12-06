@@ -43,6 +43,8 @@ Server :: struct {
 	listen_fd:                 Socket_Handle,
 	identity:                  Endpoint_Identity,
 	clients:                   [dynamic]Client_Conn,
+	// Ops the host answers itself (see host_ops.odin), registered with
+	// server_register_op or server_register_view.
 	host_ops:                  [MAX_HOST_OPS]Host_Op,
 	host_op_count:             int,
 	policy:                    Policy,
@@ -330,42 +332,40 @@ server_poll_source :: proc(
 						line := string(client.in_buf[:line_end])
 						reply: string
 						applied: bool
-						handled := false
-
-						// Validate one unambiguous top-level "op" identity shared by
-						// authorization, registered host extensions, and built-in dispatch.
-						op_name, valid_op := parse_request_op(line)
-						defer if valid_op { delete(op_name) }
-						if !valid_op {
+						// One validated parse names the operation for authorization,
+						// registered host extensions, and built-in dispatch.
+						if req, parsed := parse_request(line); !parsed {
 							reply = reply_error("Malformed_Request")
-							handled = true
-						} else if srv.policy.enabled {
-							if op_name == "auth" {
-								count_changed: bool
-								reply, count_changed = handle_auth_request(srv, client, line)
-								if count_changed && srv.policy.on_clients_changed != nil {
-									if srv.policy.on_clients_changed(srv.policy.on_clients_changed_data, srv.authenticated_clients) {
-										applied = true
+						} else {
+							handled := false
+							if srv.policy.enabled {
+								if req.op == "auth" {
+									count_changed: bool
+									reply, count_changed = handle_auth_request(srv, client, req)
+									if count_changed && srv.policy.on_clients_changed != nil {
+										if srv.policy.on_clients_changed(srv.policy.on_clients_changed_data, srv.authenticated_clients) {
+											applied = true
+										}
 									}
+									handled = true
+								} else if !client.authenticated {
+									reply = reply_error("Unauthorized")
+									handled = true
+								} else if ok_auth, err_code := authorize_request(srv, frame^, client.scopes, req); !ok_auth {
+									reply = reply_error(err_code)
+									handled = true
 								}
-								handled = true
-							} else if !client.authenticated {
-								reply = reply_error("Unauthorized")
-								handled = true
-							} else if ok_auth, err_code := authorize_request(srv, frame^, client.scopes, op_name, line); !ok_auth {
-								reply = reply_error(err_code)
-								handled = true
 							}
-						}
-
-						if !handled {
-							if host_op, has_op := find_host_op_by_name(srv, op_name); has_op {
-								reply, applied = host_op.handle(host_op.ctx, frame^, line)
-							} else if use_edits {
-								reply, applied = dispatch_edits(frame^, handler, user_data, source, line)
-							} else {
-								reply, applied = dispatch(frame^, handler, user_data, line)
+							if !handled {
+								if host_op, is_host := find_host_op(srv, req.op); is_host {
+									reply, applied = host_op.handle(host_op.ctx, frame^, req)
+								} else if use_edits {
+									reply, applied = dispatch_edits_op(frame^, handler, user_data, source, req)
+								} else {
+									reply, applied = dispatch_op(frame^, handler, user_data, req)
+								}
 							}
+							request_destroy(&req)
 						}
 
 						remaining := len(client.in_buf) - (nl + 1)

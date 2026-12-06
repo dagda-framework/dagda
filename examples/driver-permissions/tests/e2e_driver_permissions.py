@@ -100,6 +100,10 @@ def main() -> None:
             assert text_by_role(insp, "doc.title") == "Initial Title"
             assert text_by_role(insp, "agent.status") == "Agents connected: 1"
 
+            # Registered view op "tree" is permitted under inspect scope, while "capture" is denied.
+            tree = inspector.call({"op": "tree"})
+            assert tree.get("ok") and "elements" in tree, tree
+
             for denied in (
                 {"op": "preview", "id": 10, "edit": "set_title", "base_revision": 1, "argument": {"kind": "text", "text": "No"}},
                 {"op": "commit", "id": 10, "edit": "set_title", "base_revision": 1, "argument": {"kind": "text", "text": "No"}},

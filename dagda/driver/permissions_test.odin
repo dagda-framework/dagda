@@ -150,12 +150,12 @@ test_permissions_auth_scopes_preview_roles_and_host_ops :: proc(t: ^testing.T) {
 	testing.expect(t, server_start_with_policy(&srv, sock_path, policy))
 	defer server_stop(&srv)
 
-	// Register incoming host ops (capture #146 and dialog #155) to verify central enforcement before callbacks.
+	// Register incoming host ops (capture #146 and dialog #155/#191) to verify central enforcement before callbacks.
 	testing.expect_value(t, server_register_op(&srv, {
 		name   = "capture",
 		access = .Capture,
 		ctx    = &st,
-		handle = proc(ctx: rawptr, _: dagda.Frame, _: string) -> (string, bool) {
+		handle = proc(ctx: rawptr, _: dagda.Frame, _: Request) -> (string, bool) {
 			(^State)(ctx).capture_calls += 1
 			return strings.clone(`{"ok":true,"png":"stub"}`), false
 		},
@@ -164,7 +164,7 @@ test_permissions_auth_scopes_preview_roles_and_host_ops :: proc(t: ^testing.T) {
 		name   = "dialog",
 		access = .Read,
 		ctx    = &st,
-		handle = proc(ctx: rawptr, _: dagda.Frame, _: string) -> (string, bool) {
+		handle = proc(ctx: rawptr, _: dagda.Frame, _: Request) -> (string, bool) {
 			(^State)(ctx).dialog_calls += 1
 			return strings.clone(`{"ok":true,"pending":false}`), false
 		},
@@ -173,7 +173,7 @@ test_permissions_auth_scopes_preview_roles_and_host_ops :: proc(t: ^testing.T) {
 		name   = "dialog-mode",
 		access = .Mutate,
 		ctx    = &st,
-		handle = proc(ctx: rawptr, _: dagda.Frame, _: string) -> (string, bool) {
+		handle = proc(ctx: rawptr, _: dagda.Frame, _: Request) -> (string, bool) {
 			(^State)(ctx).dialog_calls += 1
 			return strings.clone(`{"ok":true,"mode":"driver"}`), false
 		},
@@ -182,7 +182,7 @@ test_permissions_auth_scopes_preview_roles_and_host_ops :: proc(t: ^testing.T) {
 		name   = "dialog-answer",
 		access = .Mutate,
 		ctx    = &st,
-		handle = proc(ctx: rawptr, _: dagda.Frame, _: string) -> (string, bool) {
+		handle = proc(ctx: rawptr, _: dagda.Frame, _: Request) -> (string, bool) {
 			(^State)(ctx).dialog_calls += 1
 			return strings.clone(`{"ok":true,"answered":true}`), false
 		},
@@ -191,7 +191,7 @@ test_permissions_auth_scopes_preview_roles_and_host_ops :: proc(t: ^testing.T) {
 	testing.expect_value(t, server_register_op(&srv, {
 		name   = "auth",
 		access = .Read,
-		handle = proc(_: rawptr, _: dagda.Frame, _: string) -> (string, bool) { return "", false },
+		handle = proc(_: rawptr, _: dagda.Frame, _: Request) -> (string, bool) { return "", false },
 	}), Host_Op_Error.Built_In)
 
 	// Verify per-launch token file on POSIX (64 hex chars, 0600 mode); use inspect-tok on Windows.
