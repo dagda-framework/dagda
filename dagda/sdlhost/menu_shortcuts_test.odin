@@ -236,6 +236,7 @@ shortcut_max_luminance_in_rect :: proc(surface: ^sdl.Surface, x0, y0, x1, y1: i3
 // in B (proving both window-scoped dispatch and focus/caret preservation).
 @(test)
 test_menu_shortcuts_two_hosts_isolation_and_caret :: proc(t: ^testing.T) {
+	sync.mutex_guard(&sdl_test_mu)
 	viewport := dagda.Size{width = 480, height = 300}
 	state_a, state_b: Shortcut_Test_App
 	host_a, ok_a := shortcut_test_setup(t, &state_a, viewport)
@@ -398,6 +399,7 @@ test_menu_shortcuts_save_find_disabled_and_driver :: proc(t: ^testing.T) {
 // commit), key-up, repeat, and extra modifiers (Shift, Alt, non-primary).
 @(test)
 test_menu_shortcuts_precedence_and_modifiers :: proc(t: ^testing.T) {
+	sync.mutex_guard(&sdl_test_mu)
 	viewport := dagda.Size{width = 480, height = 300}
 	state: Shortcut_Test_App
 	h, ok := shortcut_test_setup(t, &state, viewport)
@@ -491,6 +493,7 @@ test_menu_shortcuts_precedence_and_modifiers :: proc(t: ^testing.T) {
 // it, and two different items claiming the same chord activates neither.
 @(test)
 test_menu_shortcuts_rebuild_and_conflicts :: proc(t: ^testing.T) {
+	sync.mutex_guard(&sdl_test_mu)
 	viewport := dagda.Size{width = 480, height = 300}
 	state: Shortcut_Test_App
 	h, ok := shortcut_test_setup(t, &state, viewport)
@@ -896,6 +899,7 @@ SC_SAVE_AS_ID :: dagda.Object_Id(112)
 // precedence; labels use the platform's chord text.
 @(test)
 test_menu_shortcuts_file_commands_new_open_save_as :: proc(t: ^testing.T) {
+	sync.mutex_guard(&sdl_test_mu)
 	viewport := dagda.Size{width = 480, height = 300}
 	state: Shortcut_Test_App
 	h, ok := shortcut_test_setup(t, &state, viewport)
@@ -1095,6 +1099,7 @@ SC_CLASH_ID :: dagda.Object_Id(123)
 // and chord labels follow the active platform binding.
 @(test)
 test_menu_shortcuts_format_commands_bold_italic_underline :: proc(t: ^testing.T) {
+	sync.mutex_guard(&sdl_test_mu)
 	viewport := dagda.Size{width = 480, height = 300}
 	state: Shortcut_Test_App
 	h, ok := shortcut_test_setup(t, &state, viewport)
