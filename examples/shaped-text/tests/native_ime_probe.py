@@ -46,7 +46,7 @@ ROOT = Path(__file__).resolve().parents[3]
 HERE = Path(__file__).resolve().parent
 INITIAL = "Hi مرحبا é "
 KEYS = ["n", "i", "h", "o", "n", "g", "o"]
-FIXTURE_HEIGHT = 400  # examples/shaped-text window content height (points)
+FIXTURE_HEIGHT = 560  # examples/shaped-text window content height (points)
 FIELD = (60.0, 120.0, 840.0, 72.0)  # examples/shaped-text field ID 1 bounds (points)
 PANEL_TOLERANCE = 48.0  # points between the panel's left edge and the clause start
 
