@@ -3,32 +3,43 @@ package sdlhost
 
 // macOS NSAccessibility adapter.
 //
-// Projects the platform-neutral Resolved_A11y_Node snapshot (a11y.odin) onto
-// AppKit accessibility elements inside SDL's Cocoa window:
+// Projects the shared A11y_Model (a11y_model.odin) onto AppKit inside SDL's
+// Cocoa window:
 //
 //   AXApplication
 //     AXWindow (SDL's NSWindow)
 //       SDL content view (ignored, so its children are promoted to the window)
-//         one DagdaAccessibilityElement per exposed Object_Id
+//         one DagdaAccessibilityElement per model node: canvas elements,
+//         menu-bar titles (AXMenuBarItem) and, while a menu is open,
+//         AXMenu > AXMenuItem from the resolved driver overlay
 //
 // Threading. SDL runs the Cocoa event loop on the main thread, which is the
 // host thread, so AppKit calls these methods on the host thread while SDL
-// pumps events. Getters read the snapshot built by a11y_sync. Requests that
-// change state (press, focus, value, selection) are queued and applied by
-// a11y_poll on the next loop turn, outside the event pump, through the same
-// focus, dagda.invoke and on_commit paths as pointer and keyboard input.
+// pumps events. Getters read the model. Requests that change state (press,
+// focus, value, selection) are queued and applied by a11y_poll on the next
+// loop turn, outside the event pump, through the same focus, dagda.invoke,
+// menu and on_commit paths as pointer and keyboard input.
+//
+// Cost. a11y_sync asks the model what changed. With nothing changed it
+// returns without touching AppKit or allocating. Element objects and child
+// arrays are rebuilt only on a structure change.
+//
+// Contract. A node accepts only what its role allows: respondsToSelector:,
+// isAccessibilitySelectorAllowed: and accessibilityIsAttributeSettable:
+// report the same rules, and every setter checks them again. NSAccessibility
+// Element itself implements every setter, so without this AppKit reports any
+// attribute settable on any element.
 //
 // SDL views. The adapter adds guarded accessibilityChildren,
 // accessibilityHitTest: and accessibilityFocusedUIElement methods to the
-// classes of SDL's content view, window and IME responder. Each method acts
-// only for the objects of the running host and otherwise calls the
-// implementation the class had before. a11y_destroy turns them back into
-// pass-throughs and releases every element. The classes and methods
-// themselves stay registered for the life of the process.
+// classes of SDL's content view, window and IME responder. Each acts only for
+// the objects of the running host and otherwise calls the implementation the
+// class had before. a11y_destroy turns them into pass-throughs and releases
+// every element; the classes and methods stay registered for the process.
 //
 // Text offsets. AppKit text ranges count UTF-16 code units. Dagda offsets
 // are UTF-8 bytes on grapheme boundaries. Conversions clamp to the text and
-// round inward to grapheme boundaries before reaching dagda.Text_Session.
+// round to grapheme boundaries before reaching dagda.Text_Session.
 //
 // Opt out with DAGDA_ACCESSIBILITY=0. Other SDL video drivers (dummy,
 // offscreen) leave the adapter inactive. DAGDA_ACCESSIBILITY_TRACE=1 prints
@@ -71,29 +82,22 @@ send :: intrinsics.objc_send
 A11y_State :: struct {
 	active:         bool,
 	rebuild_failed: bool,
+	trace:          bool,
 	window:         Obj, // SDL's NSWindow, owned by SDL
 	view:           Obj, // its content view, owned by SDL
 	generation:     u64, // stamps this run's elements; stale elements answer nothing
-	nodes:          [dynamic]Resolved_A11y_Node, // strings borrowed from h.frame
-	elements:       map[dagda.Object_Id]Obj, // retained DagdaAccessibilityElement per id
-	children:       Obj, // retained NSArray of elements in frame order
-	prev_values:    map[dagda.Object_Id]string, // cloned, for change notifications
-	prev_names:     map[dagda.Object_Id]string, // cloned
-	has_prev_focus: bool,
-	prev_focus:     dagda.Object_Id,
-	prev_selection: A11y_Mac_Selection,
+	model:          A11y_Model,
+	elements:       map[A11y_Key]Obj, // retained DagdaAccessibilityElement per node
+	root_children:  Obj, // retained NSArray: nodes without a parent
+	child_arrays:   map[A11y_Key]Obj, // retained NSArray per parent with children
+	prev_values:    map[A11y_Key]string, // cloned, for change notifications
+	prev_names:     map[A11y_Key]string, // cloned
 	synced:         bool,
-	trace:          bool,
 	actions:        [dynamic]A11y_Mac_Action,
+	// Reused scratch, so structure changes allocate only on growth.
+	scratch_keys:   [dynamic]A11y_Key,
+	scratch_objs:   [dynamic]Obj,
 	allocator:      runtime.Allocator,
-}
-
-@(private = "file")
-A11y_Mac_Selection :: struct {
-	active: bool,
-	id:     dagda.Object_Id,
-	anchor: int,
-	caret:  int,
 }
 
 @(private = "file")
@@ -108,14 +112,14 @@ A11y_Mac_Action_Kind :: enum {
 @(private = "file")
 A11y_Mac_Action :: struct {
 	kind:    A11y_Mac_Action_Kind,
-	id:      dagda.Object_Id,
+	key:     A11y_Key,
 	text:    string, // owned by A11y_State.allocator
 	start16: int,
 	len16:   int,
 }
 
-// The single running host whose window the adapter serves. sdlhost runs one
-// window per process; a later run starts a new generation.
+// The running host whose window the adapter serves. sdlhost runs one window
+// per process; a later run starts a new generation.
 @(private = "file")
 g_host: ^Host
 @(private = "file")
@@ -123,18 +127,26 @@ g_context: runtime.Context
 @(private = "file")
 g_generation: u64
 
-// Classes registered and SDL classes patched, once per process.
 @(private = "file")
 g_element_class: objc.Class
 @(private = "file")
 g_ivar_id_offset: int
 @(private = "file")
+g_ivar_kind_offset: int
+@(private = "file")
 g_ivar_gen_offset: int
+// NSAccessibilityElement's implementations, for selectors the element class overrides.
+@(private = "file")
+g_super_responds: rawptr
+@(private = "file")
+g_super_attribute_value: rawptr
+@(private = "file")
+g_super_attribute_names: rawptr
 
 @(private = "file")
 Patched_Class :: struct {
 	cls:      objc.Class,
-	children: rawptr, // original IMPs
+	children: rawptr, // previous IMPs
 	hit:      rawptr,
 	focus:    rawptr,
 }
@@ -144,7 +156,7 @@ g_patched: [8]Patched_Class
 g_patched_count: int
 
 // ---------------------------------------------------------------------------
-// Small Objective-C helpers
+// Objective-C helpers
 
 @(private = "file")
 lookup_class :: proc "contextless" (name: cstring) -> Obj {
@@ -186,8 +198,12 @@ is_kind_of :: proc "contextless" (o: Obj, class_name: cstring) -> bool {
 	return o != nil && cls != nil && send(bool, o, "isKindOfClass:", cls)
 }
 
-// odin_string_from returns a clone of an NSString or NSAttributedString, or
-// false for anything else.
+@(private = "file")
+ns_equal :: proc "contextless" (a: Obj, b: Obj) -> bool {
+	return a != nil && b != nil && send(bool, a, "isEqualToString:", b)
+}
+
+// odin_string_from returns a clone of an NSString or NSAttributedString.
 @(private = "file")
 odin_string_from :: proc(value: Obj, allocator: runtime.Allocator) -> (string, bool) {
 	str := value
@@ -223,7 +239,7 @@ post :: proc "contextless" (element: Obj, $name: cstring) {
 }
 
 // ---------------------------------------------------------------------------
-// UTF-16 <-> UTF-8 offsets (AppKit counts UTF-16 code units)
+// UTF-16 <-> UTF-8 offsets (AppKit and UI Automation count UTF-16 units)
 
 a11y_utf16_len :: proc "contextless" (s: string) -> int {
 	n := 0
@@ -282,7 +298,6 @@ a11y_utf16_range_to_bytes :: proc(s: string, location: int, length: int) -> (sta
 	raw_end := a11y_utf16_to_byte(s, location + length)
 	end = dagda.clamp_grapheme_boundary(s, raw_end)
 	if end < raw_end {
-		// Round up: walk to the next boundary after end.
 		for end < len(s) {
 			_, size := utf8.decode_rune_in_string(s[end:])
 			if size <= 0 {break}
@@ -298,44 +313,61 @@ a11y_utf16_range_to_bytes :: proc(s: string, location: int, length: int) -> (sta
 }
 
 // ---------------------------------------------------------------------------
-// Snapshot lookups
+// Element identity
 
 @(private = "file")
-node_of :: proc "contextless" (st: ^A11y_State, id: dagda.Object_Id) -> ^Resolved_A11y_Node {
-	for &n in st.nodes {
-		if n.id == id {
-			return &n
-		}
-	}
-	return nil
+element_key :: proc "contextless" (self: Obj) -> (A11y_Key, u64) {
+	base := uintptr(rawptr(self))
+	id := dagda.Object_Id((^u64)(base + uintptr(g_ivar_id_offset))^)
+	kind := A11y_Node_Kind((^u8)(base + uintptr(g_ivar_kind_offset))^)
+	gen := (^u64)(base + uintptr(g_ivar_gen_offset))^
+	return {id, kind}, gen
 }
 
 @(private = "file")
-is_text_role :: proc "contextless" (n: ^Resolved_A11y_Node) -> bool {
-	return .Editable in n.states
+retire_element :: proc "contextless" (el: Obj) {
+	(^u64)(uintptr(rawptr(el)) + uintptr(g_ivar_gen_offset))^ = 0
 }
 
+// live_node returns the model node behind an element object, or nil if the
+// element belongs to a previous run or was retired, the adapter is
+// inactive, or the call is not on the host thread.
 @(private = "file")
-is_exposed :: proc(el: dagda.Resolved_Element) -> bool {
-	return !dagda.is_decoration(el.kind) && !el.window_overlay
-}
-
-// live_node returns the snapshot node behind an element object, or nil if the
-// element belongs to a previous run, the adapter is inactive, or the call is
-// not on the host thread.
-@(private = "file")
-live_node :: proc "contextless" (self: Obj) -> (^Host, ^Resolved_A11y_Node) {
+live_node :: proc "contextless" (self: Obj) -> (^Host, ^A11y_Model_Node) {
 	h := g_host
 	if h == nil || !h.a11y.active || pthread_main_np() == 0 {
 		return nil, nil
 	}
-	base := uintptr(rawptr(self))
-	gen := (^u64)(base + uintptr(g_ivar_gen_offset))^
+	key, gen := element_key(self)
 	if gen != h.a11y.generation {
 		return nil, nil
 	}
-	id := dagda.Object_Id((^u64)(base + uintptr(g_ivar_id_offset))^)
-	return h, node_of(&h.a11y, id)
+	return h, a11y_model_find(&h.a11y.model, key)
+}
+
+@(private = "file")
+is_text :: proc "contextless" (n: ^A11y_Model_Node) -> bool {
+	return n.key.kind == .Element && .Editable in n.states
+}
+
+@(private = "file")
+enabled :: proc "contextless" (n: ^A11y_Model_Node) -> bool {
+	return .Disabled not_in n.states
+}
+
+@(private = "file")
+can_press :: proc "contextless" (n: ^A11y_Model_Node) -> bool {
+	return n.can_activate && enabled(n)
+}
+
+@(private = "file")
+can_focus :: proc "contextless" (n: ^A11y_Model_Node) -> bool {
+	return n.key.kind == .Element && .Focusable in n.states && enabled(n)
+}
+
+@(private = "file")
+can_edit :: proc "contextless" (n: ^A11y_Model_Node) -> bool {
+	return is_text(n) && enabled(n)
 }
 
 @(private = "file")
@@ -344,6 +376,65 @@ selection_of :: proc "contextless" (h: ^Host, id: dagda.Object_Id) -> (anchor: i
 		return 0, 0, false
 	}
 	return h.text_edit.session.anchor, h.text_edit.session.caret, true
+}
+
+// ---------------------------------------------------------------------------
+// The node contract: what each node accepts
+
+@(private = "file")
+TEXT_SELECTORS :: [?]string{
+	"accessibilityNumberOfCharacters",
+	"accessibilitySelectedTextRange",
+	"accessibilitySelectedText",
+	"accessibilityInsertionPointLineNumber",
+	"accessibilityVisibleCharacterRange",
+	"accessibilityStringForRange:",
+	"accessibilityAttributedStringForRange:",
+	"accessibilityLineForIndex:",
+	"accessibilityRangeForLine:",
+	"accessibilityRangeForIndex:",
+	"accessibilityFrameForRange:",
+}
+
+// contract_allows answers for the selectors the contract governs. governed
+// is false for every other selector, which keeps its default.
+@(private = "file")
+contract_allows :: proc "contextless" (n: ^A11y_Model_Node, name: string) -> (allowed: bool, governed: bool) {
+	switch name {
+	case "accessibilityPerformPress":
+		return can_press(n), true
+	case "setAccessibilityFocused:":
+		return can_focus(n), true
+	case "setAccessibilityValue:", "setAccessibilitySelectedTextRange:", "setAccessibilitySelectedText:":
+		return can_edit(n), true
+	}
+	for s in TEXT_SELECTORS {
+		if s == name {
+			return is_text(n), true
+		}
+	}
+	// NSAccessibilityElement implements every other property setter
+	// (setAccessibilityLabel:, setAccessibilityRole:, ...): none are offered.
+	if has_prefix(name, "setAccessibility") {
+		return false, true
+	}
+	return false, false
+}
+
+@(private = "file")
+has_prefix :: proc "contextless" (s, prefix: string) -> bool {
+	return len(s) >= len(prefix) && s[:len(prefix)] == prefix
+}
+
+@(private = "file")
+attribute_settable :: proc "contextless" (n: ^A11y_Model_Node, attribute: string) -> bool {
+	switch attribute {
+	case "AXValue", "AXSelectedTextRange", "AXSelectedText":
+		return can_edit(n)
+	case "AXFocused":
+		return can_focus(n)
+	}
+	return false
 }
 
 // ---------------------------------------------------------------------------
@@ -380,103 +471,113 @@ screen_point_to_window :: proc "contextless" (st: ^A11y_State, p: NS.Point) -> (
 // Role mapping
 
 @(private = "file")
-role_string :: proc "contextless" (n: ^Resolved_A11y_Node) -> Obj {
-	if n.is_toggle {
-		return (Obj)(NS.AT("AXCheckBox"))
-	}
-	if n.is_menu_item {
-		return (Obj)(NS.AT("AXMenuItem"))
-	}
-	switch n.role {
-	case .Heading:
-		return (Obj)(NS.AT("AXHeading"))
-	case .Button:
-		return (Obj)(NS.AT("AXButton"))
-	case .Menu:
-		return (Obj)(NS.AT("AXMenu"))
-	case .Menu_Item:
-		return (Obj)(NS.AT("AXMenuItem"))
-	case .Text_Field:
-		if .Editable in n.states {
-			return .Multi_Line in n.states ? (Obj)(NS.AT("AXTextArea")) : (Obj)(NS.AT("AXTextField"))
-		}
-		return (Obj)(NS.AT("AXStaticText"))
-	case .Paragraph:
-		if .Editable in n.states {
-			return .Single_Line in n.states ? (Obj)(NS.AT("AXTextField")) : (Obj)(NS.AT("AXTextArea"))
-		}
-		return (Obj)(NS.AT("AXStaticText"))
-	case .Label, .Auto:
-		if .Editable in n.states {
-			return .Multi_Line in n.states ? (Obj)(NS.AT("AXTextArea")) : (Obj)(NS.AT("AXTextField"))
-		}
-		return (Obj)(NS.AT("AXStaticText"))
-	}
-	return (Obj)(NS.AT("AXStaticText"))
+Mac_Role :: enum {
+	Static_Text,
+	Heading,
+	Text_Field,
+	Text_Area,
+	Button,
+	Toggle,
+	Menu_Bar_Item,
+	Menu,
+	Menu_Item,
 }
 
 @(private = "file")
-subrole_string :: proc "contextless" (n: ^Resolved_A11y_Node) -> Obj {
-	if n.is_toggle {
-		return (Obj)(NS.AT("AXToggle"))
+mac_role :: proc "contextless" (n: ^A11y_Model_Node) -> Mac_Role {
+	switch n.key.kind {
+	case .Menu_Bar_Item:
+		return .Menu_Bar_Item
+	case .Menu:
+		return .Menu
+	case .Menu_Item:
+		return .Menu_Item
+	case .Element:
 	}
-	return nil
+	if n.is_toggle {
+		return .Toggle
+	}
+	if .Editable in n.states {
+		return .Multi_Line in n.states ? .Text_Area : .Text_Field
+	}
+	#partial switch n.role {
+	case .Heading:
+		return .Heading
+	case .Button:
+		return .Button
+	case .Menu_Item:
+		return .Menu_Item
+	}
+	return .Static_Text
+}
+
+@(private = "file")
+role_string :: proc "contextless" (r: Mac_Role) -> Obj {
+	switch r {
+	case .Static_Text:   return (Obj)(NS.AT("AXStaticText"))
+	case .Heading:       return (Obj)(NS.AT("AXHeading"))
+	case .Text_Field:    return (Obj)(NS.AT("AXTextField"))
+	case .Text_Area:     return (Obj)(NS.AT("AXTextArea"))
+	case .Button:        return (Obj)(NS.AT("AXButton"))
+	case .Toggle:        return (Obj)(NS.AT("AXCheckBox"))
+	case .Menu_Bar_Item: return (Obj)(NS.AT("AXMenuBarItem"))
+	case .Menu:          return (Obj)(NS.AT("AXMenu"))
+	case .Menu_Item:     return (Obj)(NS.AT("AXMenuItem"))
+	}
+	return (Obj)(NS.AT("AXUnknown"))
 }
 
 // ---------------------------------------------------------------------------
-// DagdaAccessibilityElement methods. Every method starts with live_node and
-// answers nothing useful for a stale element.
+// DagdaAccessibilityElement methods. Each starts with live_node and answers
+// nothing useful for a stale element.
 
 @(private = "file")
 el_role :: proc "c" (self: Obj, _: objc.SEL) -> Obj {
 	_, n := live_node(self)
 	if n == nil {return (Obj)(NS.AT("AXUnknown"))}
-	return role_string(n)
+	return role_string(mac_role(n))
 }
 
 @(private = "file")
 el_subrole :: proc "c" (self: Obj, _: objc.SEL) -> Obj {
 	_, n := live_node(self)
-	if n == nil {return nil}
-	return subrole_string(n)
+	if n == nil || mac_role(n) != .Toggle {return nil}
+	return (Obj)(NS.AT("AXToggle"))
 }
 
 @(private = "file")
 el_role_description :: proc "c" (self: Obj, _: objc.SEL) -> Obj {
 	_, n := live_node(self)
 	if n == nil {return nil}
-	if n.role == .Heading && !n.is_toggle {
+	#partial switch r := mac_role(n); r {
+	case .Heading:
 		return (Obj)(NS.AT("heading"))
-	}
-	if n.is_toggle {
+	case .Toggle:
 		return (Obj)(NS.AT("toggle button"))
+	case:
+		return NSAccessibilityRoleDescription(role_string(r), nil)
 	}
-	return NSAccessibilityRoleDescription(role_string(n), subrole_string(n))
 }
 
 @(private = "file")
 el_label :: proc "c" (self: Obj, _: objc.SEL) -> Obj {
 	_, n := live_node(self)
-	if n == nil {return nil}
-	// Static text speaks its value; giving it a label too would read it twice.
-	if len(n.name) == 0 || (role_string(n) == (Obj)(NS.AT("AXStaticText")) && n.name == n.value) {
-		return nil
-	}
+	if n == nil || len(n.name) == 0 {return nil}
+	// Static text speaks its value; a matching label would read it twice.
+	if mac_role(n) == .Static_Text && n.name == n.value {return nil}
 	return ns_string(n.name)
 }
 
 @(private = "file")
-el_identifier :: proc "c" (self: Obj, _: objc.SEL) -> Obj {
+el_title :: proc "c" (self: Obj, _: objc.SEL) -> Obj {
 	_, n := live_node(self)
 	if n == nil {return nil}
-	// The app's driver role keeps app semantics (e.g. "canvas.title")
-	// beside the platform role; fall back to the stable object ID.
-	if len(n.driver_role) > 0 {
-		return ns_string(n.driver_role)
+	// Menu bar items and menu items carry their text as AXTitle, as AppKit's do.
+	#partial switch mac_role(n) {
+	case .Menu_Bar_Item, .Menu_Item, .Menu:
+		return ns_string(n.name)
 	}
-	context = g_context
-	buf: [32]u8
-	return ns_string(strings.concatenate({"dagda.", u64_to_string(buf[:], u64(n.id))}, context.temp_allocator))
+	return nil
 }
 
 @(private = "file")
@@ -493,22 +594,40 @@ u64_to_string :: proc "contextless" (buf: []u8, v: u64) -> string {
 }
 
 @(private = "file")
+el_identifier :: proc "c" (self: Obj, _: objc.SEL) -> Obj {
+	_, n := live_node(self)
+	if n == nil {return nil}
+	// The app's driver role keeps app semantics (e.g. "canvas.title") beside
+	// the platform role; an open menu level and unnamed elements fall back
+	// to the stable object ID.
+	if n.key.kind != .Menu && len(n.driver_role) > 0 && n.driver_role != "menu.title" {
+		return ns_string(n.driver_role)
+	}
+	context = g_context
+	buf: [32]u8
+	prefix := "dagda."
+	#partial switch n.key.kind {
+	case .Menu:          prefix = "dagda.menu."
+	case .Menu_Bar_Item: prefix = "dagda.menubar."
+	}
+	return ns_string(strings.concatenate({prefix, u64_to_string(buf[:], u64(n.id))}, context.temp_allocator))
+}
+
+@(private = "file")
 el_value :: proc "c" (self: Obj, _: objc.SEL) -> Obj {
 	_, n := live_node(self)
 	if n == nil {return nil}
-	if n.is_toggle {
+	#partial switch mac_role(n) {
+	case .Toggle:
 		return ns_number(.Indeterminate in n.states ? 2 : (.Checked in n.states ? 1 : 0))
-	}
-	if n.role == .Heading && .Editable not_in n.states {
+	case .Heading:
 		return ns_number(max(n.level, 0))
-	}
-	if n.is_menu_item || n.role == .Button {
-		return nil
-	}
-	if .Editable in n.states || len(n.value) > 0 {
+	case .Text_Field, .Text_Area:
 		return ns_string(n.value)
+	case .Static_Text:
+		return ns_string(len(n.value) > 0 ? n.value : n.name)
 	}
-	return ns_string(n.name)
+	return nil
 }
 
 @(private = "file")
@@ -524,17 +643,20 @@ queue_action :: proc(h: ^Host, action: A11y_Mac_Action) -> bool {
 @(private = "file")
 el_set_value :: proc "c" (self: Obj, _: objc.SEL, value: Obj) {
 	h, n := live_node(self)
-	if n == nil || !is_text_role(n) {return}
+	if n == nil || !can_edit(n) {return}
 	context = g_context
 	text, ok := odin_string_from(value, h.a11y.allocator)
 	if !ok {return}
-	queue_action(h, {kind = .Set_Value, id = n.id, text = text})
+	queue_action(h, {kind = .Set_Value, key = n.key, text = text})
 }
 
 @(private = "file")
 el_parent :: proc "c" (self: Obj, _: objc.SEL) -> Obj {
 	h, n := live_node(self)
 	if n == nil {return nil}
+	if n.has_parent {
+		if p, ok := h.a11y.elements[n.parent]; ok {return p}
+	}
 	return h.a11y.window
 }
 
@@ -543,6 +665,14 @@ el_window :: proc "c" (self: Obj, _: objc.SEL) -> Obj {
 	h, n := live_node(self)
 	if n == nil {return nil}
 	return h.a11y.window
+}
+
+@(private = "file")
+el_children :: proc "c" (self: Obj, _: objc.SEL) -> Obj {
+	h, n := live_node(self)
+	if n == nil {return nil}
+	if arr, ok := h.a11y.child_arrays[n.key]; ok {return arr}
+	return nil
 }
 
 @(private = "file")
@@ -561,7 +691,7 @@ el_is_element :: proc "c" (self: Obj, _: objc.SEL) -> bool {
 @(private = "file")
 el_is_enabled :: proc "c" (self: Obj, _: objc.SEL) -> bool {
 	_, n := live_node(self)
-	return n != nil && .Disabled not_in n.states
+	return n != nil && enabled(n)
 }
 
 @(private = "file")
@@ -573,72 +703,66 @@ el_is_focused :: proc "c" (self: Obj, _: objc.SEL) -> bool {
 @(private = "file")
 el_set_focused :: proc "c" (self: Obj, _: objc.SEL, focused: bool) {
 	h, n := live_node(self)
-	if n == nil || !focused || .Focusable not_in n.states {return}
+	if n == nil || !focused || !can_focus(n) {return}
 	context = g_context
-	queue_action(h, {kind = .Focus, id = n.id})
+	queue_action(h, {kind = .Focus, key = n.key})
 }
 
 @(private = "file")
 el_perform_press :: proc "c" (self: Obj, _: objc.SEL) -> bool {
 	h, n := live_node(self)
-	if n == nil || !n.can_activate || .Disabled in n.states {return false}
+	if n == nil || !can_press(n) {return false}
 	context = g_context
-	return queue_action(h, {kind = .Press, id = n.id})
+	return queue_action(h, {kind = .Press, key = n.key})
 }
 
-@(private = "file")
-el_children :: proc "c" (self: Obj, _: objc.SEL) -> Obj {
-	return nil
-}
-
-// Text: AppKit text attributes, in UTF-16 code units.
+// Text attributes, in UTF-16 code units.
 
 @(private = "file")
 el_number_of_characters :: proc "c" (self: Obj, _: objc.SEL) -> NS.Integer {
 	_, n := live_node(self)
-	if n == nil || !is_text_role(n) {return 0}
+	if n == nil || !is_text(n) {return 0}
 	return NS.Integer(a11y_utf16_len(n.value))
 }
 
 @(private = "file")
 el_selected_range :: proc "c" (self: Obj, _: objc.SEL) -> NS.Range {
 	h, n := live_node(self)
-	if n == nil || !is_text_role(n) {return {}}
+	if n == nil || !is_text(n) {return {}}
 	anchor, caret, ok := selection_of(h, n.id)
 	if !ok {return {}}
-	lo, hi := min(anchor, caret), max(anchor, caret)
-	a := a11y_byte_to_utf16(n.value, lo)
-	b := a11y_byte_to_utf16(n.value, hi)
+	a := a11y_byte_to_utf16(n.value, min(anchor, caret))
+	b := a11y_byte_to_utf16(n.value, max(anchor, caret))
 	return {NS.UInteger(a), NS.UInteger(b - a)}
 }
 
 @(private = "file")
 el_set_selected_range :: proc "c" (self: Obj, _: objc.SEL, r: NS.Range) {
 	h, n := live_node(self)
-	if n == nil || !is_text_role(n) {return}
+	if n == nil || !can_edit(n) {return}
 	context = g_context
-	queue_action(h, {kind = .Set_Selection, id = n.id, start16 = int(r.location), len16 = int(r.length)})
+	queue_action(h, {kind = .Set_Selection, key = n.key, start16 = int(r.location), len16 = int(r.length)})
 }
 
 @(private = "file")
 el_selected_text :: proc "c" (self: Obj, _: objc.SEL) -> Obj {
 	h, n := live_node(self)
-	if n == nil || !is_text_role(n) {return nil}
+	if n == nil || !is_text(n) {return nil}
 	anchor, caret, ok := selection_of(h, n.id)
 	if !ok {return ns_string("")}
-	lo, hi := min(anchor, caret), max(anchor, caret)
-	lo, hi = clamp(lo, 0, len(n.value)), clamp(hi, 0, len(n.value))
+	lo := clamp(min(anchor, caret), 0, len(n.value))
+	hi := clamp(max(anchor, caret), 0, len(n.value))
 	return ns_string(n.value[lo:hi])
 }
 
 @(private = "file")
 el_set_selected_text :: proc "c" (self: Obj, _: objc.SEL, value: Obj) {
 	h, n := live_node(self)
-	if n == nil || !is_text_role(n) {return}
+	if n == nil || !can_edit(n) {return}
 	context = g_context
 	text, ok := odin_string_from(value, h.a11y.allocator)
 	if !ok {return}
-	queue_action(h, {kind = .Replace_Selection, id = n.id, text = text})
+	queue_action(h, {kind = .Replace_Selection, key = n.key, text = text})
 }
 
 @(private = "file")
@@ -653,7 +777,7 @@ line_of_byte :: proc "contextless" (s: string, b: int) -> int {
 @(private = "file")
 el_insertion_line :: proc "c" (self: Obj, _: objc.SEL) -> NS.Integer {
 	h, n := live_node(self)
-	if n == nil || !is_text_role(n) {return 0}
+	if n == nil || !is_text(n) {return 0}
 	_, caret, ok := selection_of(h, n.id)
 	if !ok {return 0}
 	return NS.Integer(line_of_byte(n.value, caret))
@@ -662,12 +786,12 @@ el_insertion_line :: proc "c" (self: Obj, _: objc.SEL) -> NS.Integer {
 @(private = "file")
 el_visible_range :: proc "c" (self: Obj, _: objc.SEL) -> NS.Range {
 	_, n := live_node(self)
-	if n == nil || !is_text_role(n) {return {}}
+	if n == nil || !is_text(n) {return {}}
 	return {0, NS.UInteger(a11y_utf16_len(n.value))}
 }
 
 @(private = "file")
-range_text :: proc "contextless" (n: ^Resolved_A11y_Node, r: NS.Range) -> (string, bool) {
+range_text :: proc "contextless" (n: ^A11y_Model_Node, r: NS.Range) -> (string, bool) {
 	total := a11y_utf16_len(n.value)
 	if int(r.location) > total || int(r.location + r.length) > total {
 		return "", false
@@ -680,7 +804,7 @@ range_text :: proc "contextless" (n: ^Resolved_A11y_Node, r: NS.Range) -> (strin
 @(private = "file")
 el_string_for_range :: proc "c" (self: Obj, _: objc.SEL, r: NS.Range) -> Obj {
 	_, n := live_node(self)
-	if n == nil || !is_text_role(n) {return nil}
+	if n == nil || !is_text(n) {return nil}
 	s, ok := range_text(n, r)
 	if !ok {return nil}
 	return ns_string(s)
@@ -689,7 +813,7 @@ el_string_for_range :: proc "c" (self: Obj, _: objc.SEL, r: NS.Range) -> Obj {
 @(private = "file")
 el_attributed_string_for_range :: proc "c" (self: Obj, _: objc.SEL, r: NS.Range) -> Obj {
 	_, n := live_node(self)
-	if n == nil || !is_text_role(n) {return nil}
+	if n == nil || !is_text(n) {return nil}
 	s, ok := range_text(n, r)
 	if !ok {return nil}
 	attr := send(Obj, lookup_class("NSAttributedString"), "alloc")
@@ -700,14 +824,14 @@ el_attributed_string_for_range :: proc "c" (self: Obj, _: objc.SEL, r: NS.Range)
 @(private = "file")
 el_line_for_index :: proc "c" (self: Obj, _: objc.SEL, index: NS.Integer) -> NS.Integer {
 	_, n := live_node(self)
-	if n == nil || !is_text_role(n) {return 0}
+	if n == nil || !is_text(n) {return 0}
 	return NS.Integer(line_of_byte(n.value, a11y_utf16_to_byte(n.value, int(index))))
 }
 
 @(private = "file")
 el_range_for_line :: proc "c" (self: Obj, _: objc.SEL, line: NS.Integer) -> NS.Range {
 	_, n := live_node(self)
-	if n == nil || !is_text_role(n) || line < 0 {return {}}
+	if n == nil || !is_text(n) || line < 0 {return {}}
 	s := n.value
 	start, current := 0, 0
 	for current < int(line) {
@@ -721,40 +845,33 @@ el_range_for_line :: proc "c" (self: Obj, _: objc.SEL, line: NS.Integer) -> NS.R
 		end = start + idx + 1 // include the line break, as NSTextView does
 	}
 	a := a11y_byte_to_utf16(s, start)
-	b := a11y_byte_to_utf16(s, end)
-	return {NS.UInteger(a), NS.UInteger(b - a)}
+	return {NS.UInteger(a), NS.UInteger(a11y_byte_to_utf16(s, end) - a)}
 }
 
 @(private = "file")
 el_range_for_index :: proc "c" (self: Obj, _: objc.SEL, index: NS.Integer) -> NS.Range {
 	_, n := live_node(self)
-	if n == nil || !is_text_role(n) {return {}}
+	if n == nil || !is_text(n) {return {}}
 	context = g_context
 	s := n.value
 	b := dagda.clamp_grapheme_boundary(s, a11y_utf16_to_byte(s, int(index)))
 	if b >= len(s) {
 		return {NS.UInteger(a11y_utf16_len(s)), 0}
 	}
-	e := b
-	for e < len(s) {
-		_, size := utf8.decode_rune_in_string(s[e:])
-		if size <= 0 {break}
-		e += size
-		if dagda.clamp_grapheme_boundary(s, e) == e {break}
-	}
+	_, e := a11y_utf16_range_to_bytes(s, a11y_byte_to_utf16(s, b), 1)
 	a := a11y_byte_to_utf16(s, b)
 	return {NS.UInteger(a), NS.UInteger(a11y_byte_to_utf16(s, e) - a)}
 }
 
-// el_frame_for_range reports the caret rectangle when the range starts at the
+// el_frame_for_range reports the caret rectangle for a collapsed range at the
 // caret of the focused field, and the field's bounds otherwise.
 @(private = "file")
 el_frame_for_range :: proc "c" (self: Obj, _: objc.SEL, r: NS.Range) -> NS.Rect {
 	h, n := live_node(self)
 	if n == nil {return {}}
 	context = g_context
-	if _, caret, ok := selection_of(h, n.id); ok && is_text_role(n) {
-		if a11y_utf16_to_byte(n.value, int(r.location)) == caret && r.length == 0 {
+	if _, caret, ok := selection_of(h, n.id); ok && is_text(n) && r.length == 0 {
+		if a11y_utf16_to_byte(n.value, int(r.location)) == caret {
 			cx, cy, px := text_edit_caret_pos(&h.text_edit, &h.font, h.frame, n.bounds, n.value, .Multi_Line in n.states)
 			return window_rect_to_screen(&h.a11y, {x = cx, y = cy, width = 1, height = max(px, 1)})
 		}
@@ -762,36 +879,80 @@ el_frame_for_range :: proc "c" (self: Obj, _: objc.SEL, r: NS.Range) -> NS.Rect 
 	return window_rect_to_screen(&h.a11y, n.bounds)
 }
 
-// isAccessibilitySelectorAllowed: keeps the attribute and action lists
-// honest: text attributes only on editable text, AXPress only when the
-// element can be activated, a settable value only on editable text.
 @(private = "file")
 el_selector_allowed :: proc "c" (self: Obj, _: objc.SEL, sel: objc.SEL) -> bool {
 	_, n := live_node(self)
 	if n == nil {return false}
-	name := string(objc.sel_getName(sel))
-	switch name {
-	case "accessibilityPerformPress":
-		return n.can_activate && .Disabled not_in n.states
-	case "setAccessibilityFocused:":
-		return .Focusable in n.states
-	case "setAccessibilityValue:",
-	     "accessibilityNumberOfCharacters",
-	     "accessibilitySelectedTextRange",
-	     "setAccessibilitySelectedTextRange:",
-	     "accessibilitySelectedText",
-	     "setAccessibilitySelectedText:",
-	     "accessibilityInsertionPointLineNumber",
-	     "accessibilityVisibleCharacterRange",
-	     "accessibilityStringForRange:",
-	     "accessibilityAttributedStringForRange:",
-	     "accessibilityLineForIndex:",
-	     "accessibilityRangeForLine:",
-	     "accessibilityRangeForIndex:",
-	     "accessibilityFrameForRange:":
-		return is_text_role(n)
+	allowed, governed := contract_allows(n, string(objc.sel_getName(sel)))
+	return !governed || allowed
+}
+
+// respondsToSelector: is what AppKit's attribute bridge consults to decide
+// settability and the action list, so it follows the contract too.
+@(private = "file")
+Responds_Proc :: #type proc "c" (self: Obj, cmd: objc.SEL, sel: objc.SEL) -> bool
+@(private = "file")
+el_responds :: proc "c" (self: Obj, cmd: objc.SEL, sel: objc.SEL) -> bool {
+	if _, n := live_node(self); n != nil {
+		if allowed, governed := contract_allows(n, string(objc.sel_getName(sel))); governed {
+			return allowed
+		}
+	} else if has_prefix(string(objc.sel_getName(sel)), "setAccessibility") || objc.sel_getName(sel) == "accessibilityPerformPress" {
+		return false // a stale element accepts nothing
 	}
-	return true
+	return (Responds_Proc)(g_super_responds)(self, cmd, sel)
+}
+
+@(private = "file")
+el_attribute_settable :: proc "c" (self: Obj, _: objc.SEL, attribute: Obj) -> bool {
+	_, n := live_node(self)
+	if n == nil || !is_kind_of(attribute, "NSString") {return false}
+	cs := send(cstring, attribute, "UTF8String")
+	return cs != nil && attribute_settable(n, string(cs))
+}
+
+// The legacy setter entry point: refuse anything the contract does not allow
+// instead of letting NSObject's bridge reach a stored property.
+@(private = "file")
+Set_Value_For_Attribute_Proc :: #type proc "c" (self: Obj, cmd: objc.SEL, value: Obj, attribute: Obj)
+@(private = "file")
+g_super_set_value_for_attribute: rawptr
+@(private = "file")
+el_set_value_for_attribute :: proc "c" (self: Obj, cmd: objc.SEL, value: Obj, attribute: Obj) {
+	_, n := live_node(self)
+	if n == nil || !is_kind_of(attribute, "NSString") {return}
+	cs := send(cstring, attribute, "UTF8String")
+	if cs == nil || !attribute_settable(n, string(cs)) {return}
+	(Set_Value_For_Attribute_Proc)(g_super_set_value_for_attribute)(self, cmd, value, attribute)
+}
+
+// AXMenuItemMarkChar has no NSAccessibility protocol property; checked menu
+// items add it through the legacy attribute methods.
+@(private = "file")
+Attribute_Value_Proc :: #type proc "c" (self: Obj, cmd: objc.SEL, attribute: Obj) -> Obj
+@(private = "file")
+Attribute_Names_Proc :: #type proc "c" (self: Obj, cmd: objc.SEL) -> Obj
+
+@(private = "file")
+has_mark :: proc "contextless" (n: ^A11y_Model_Node) -> bool {
+	return n.key.kind == .Menu_Item && .Checked in n.states
+}
+
+@(private = "file")
+el_attribute_value :: proc "c" (self: Obj, cmd: objc.SEL, attribute: Obj) -> Obj {
+	if _, n := live_node(self); n != nil && ns_equal(attribute, (Obj)(NS.AT("AXMenuItemMarkChar"))) {
+		return has_mark(n) ? (Obj)(NS.AT("✓")) : nil
+	}
+	return (Attribute_Value_Proc)(g_super_attribute_value)(self, cmd, attribute)
+}
+
+@(private = "file")
+el_attribute_names :: proc "c" (self: Obj, cmd: objc.SEL) -> Obj {
+	names := (Attribute_Names_Proc)(g_super_attribute_names)(self, cmd)
+	if _, n := live_node(self); n != nil && n.key.kind == .Menu_Item && names != nil {
+		return send(Obj, names, "arrayByAddingObject:", (Obj)(NS.AT("AXMenuItemMarkChar")))
+	}
+	return names
 }
 
 @(private = "file")
@@ -803,6 +964,10 @@ register_element_class :: proc() -> bool {
 	if super == nil {
 		return false
 	}
+	g_super_responds = rawptr(objc.class_getMethodImplementation(super, objc.sel_registerName("respondsToSelector:")))
+	g_super_attribute_value = rawptr(objc.class_getMethodImplementation(super, objc.sel_registerName("accessibilityAttributeValue:")))
+	g_super_attribute_names = rawptr(objc.class_getMethodImplementation(super, objc.sel_registerName("accessibilityAttributeNames")))
+	g_super_set_value_for_attribute = rawptr(objc.class_getMethodImplementation(super, objc.sel_registerName("accessibilitySetValue:forAttribute:")))
 	cls := objc.objc_lookUpClass("DagdaAccessibilityElement")
 	if cls == nil {
 		cls = objc.objc_allocateClassPair(super, "DagdaAccessibilityElement", 0)
@@ -811,6 +976,7 @@ register_element_class :: proc() -> bool {
 		}
 		ok := objc.class_addIvar(cls, "dagdaObjectId", 8, 3, "Q")
 		ok &= objc.class_addIvar(cls, "dagdaGeneration", 8, 3, "Q")
+		ok &= objc.class_addIvar(cls, "dagdaNodeKind", 1, 0, "C")
 		if !ok {
 			objc.objc_disposeClassPair(cls)
 			return false
@@ -827,6 +993,7 @@ register_element_class :: proc() -> bool {
 			{"accessibilitySubrole", rawptr(el_subrole), "@@:"},
 			{"accessibilityRoleDescription", rawptr(el_role_description), "@@:"},
 			{"accessibilityLabel", rawptr(el_label), "@@:"},
+			{"accessibilityTitle", rawptr(el_title), "@@:"},
 			{"accessibilityIdentifier", rawptr(el_identifier), "@@:"},
 			{"accessibilityValue", rawptr(el_value), "@@:"},
 			{"setAccessibilityValue:", rawptr(el_set_value), "v@:@"},
@@ -854,6 +1021,11 @@ register_element_class :: proc() -> bool {
 			{"accessibilityRangeForIndex:", rawptr(el_range_for_index), RANGE + "@:q"},
 			{"accessibilityFrameForRange:", rawptr(el_frame_for_range), RECT + "@:" + RANGE},
 			{"isAccessibilitySelectorAllowed:", rawptr(el_selector_allowed), "B@::"},
+			{"respondsToSelector:", rawptr(el_responds), "B@::"},
+			{"accessibilityIsAttributeSettable:", rawptr(el_attribute_settable), "B@:@"},
+			{"accessibilitySetValue:forAttribute:", rawptr(el_set_value_for_attribute), "v@:@@"},
+			{"accessibilityAttributeValue:", rawptr(el_attribute_value), "@@:@"},
+			{"accessibilityAttributeNames", rawptr(el_attribute_names), "@@:"},
 		}
 		for m in methods {
 			if !objc.class_addMethod(cls, objc.sel_registerName(m.sel), objc.IMP(m.imp), m.types) {
@@ -865,24 +1037,26 @@ register_element_class :: proc() -> bool {
 	}
 	id_ivar := objc.class_getInstanceVariable(cls, "dagdaObjectId")
 	gen_ivar := objc.class_getInstanceVariable(cls, "dagdaGeneration")
-	if id_ivar == nil || gen_ivar == nil {
+	kind_ivar := objc.class_getInstanceVariable(cls, "dagdaNodeKind")
+	if id_ivar == nil || gen_ivar == nil || kind_ivar == nil {
 		return false
 	}
 	g_ivar_id_offset = int(objc.ivar_getOffset(id_ivar))
 	g_ivar_gen_offset = int(objc.ivar_getOffset(gen_ivar))
+	g_ivar_kind_offset = int(objc.ivar_getOffset(kind_ivar))
 	g_element_class = cls
 	return true
 }
 
 @(private = "file")
-element_create :: proc(st: ^A11y_State, id: dagda.Object_Id) -> Obj {
-	o := send(Obj, (Obj)(g_element_class), "alloc")
-	o = send(Obj, o, "init")
+element_create :: proc(st: ^A11y_State, key: A11y_Key) -> Obj {
+	o := send(Obj, send(Obj, (Obj)(g_element_class), "alloc"), "init")
 	if o == nil {
 		return nil
 	}
 	base := uintptr(rawptr(o))
-	(^u64)(base + uintptr(g_ivar_id_offset))^ = u64(id)
+	(^u64)(base + uintptr(g_ivar_id_offset))^ = u64(key.id)
+	(^u8)(base + uintptr(g_ivar_kind_offset))^ = u8(key.kind)
 	(^u64)(base + uintptr(g_ivar_gen_offset))^ = st.generation
 	return o
 }
@@ -912,33 +1086,42 @@ patched_entry :: proc "contextless" (self: Obj) -> ^Patched_Class {
 }
 
 @(private = "file")
-host_for_view :: proc "contextless" (self: Obj) -> ^Host {
+active_host :: proc "contextless" () -> ^Host {
 	h := g_host
-	if h == nil || !h.a11y.active || pthread_main_np() == 0 || self != h.a11y.view {
+	if h == nil || !h.a11y.active || pthread_main_np() == 0 {
 		return nil
 	}
 	return h
 }
 
 @(private = "file")
+view_in_host :: proc "contextless" (h: ^Host, o: Obj) -> bool {
+	if o == h.a11y.view {return true}
+	return h.a11y.view != nil && is_kind_of(o, "NSView") && send(bool, o, "isDescendantOf:", h.a11y.view)
+}
+
+@(private = "file")
 view_children :: proc "c" (self: Obj, cmd: objc.SEL) -> Obj {
-	if h := host_for_view(self); h != nil && h.a11y.children != nil {
-		return h.a11y.children
+	if h := active_host(); h != nil && self == h.a11y.view && h.a11y.root_children != nil {
+		return h.a11y.root_children
 	}
 	entry := patched_entry(self)
 	if entry == nil || entry.children == nil {return nil}
 	return (Children_Proc)(entry.children)(self, cmd)
 }
 
+// view_hit_test serves SDL's content view and IME responder (which SDL places
+// over the focused field): the topmost node under the point.
 @(private = "file")
 view_hit_test :: proc "c" (self: Obj, cmd: objc.SEL, p: NS.Point) -> Obj {
-	if h := host_for_view(self); h != nil {
+	if h := active_host(); h != nil && view_in_host(h, self) {
 		x, y := screen_point_to_window(&h.a11y, p)
-		// Topmost wins: later elements paint over earlier ones.
-		#reverse for n in h.a11y.nodes {
+		// Later nodes paint over earlier ones; menus come last.
+		#reverse for n in h.a11y.model.nodes {
 			b := n.bounds
-			if x >= b.x && y >= b.y && x < b.x + b.width && y < b.y + b.height {
-				if el, ok := h.a11y.elements[n.id]; ok {
+			if b.width > 0 && b.height > 0 && x >= b.x && y >= b.y && x < b.x + b.width && y < b.y + b.height {
+				if n.key.kind == .Menu {continue} // prefer the item under the point
+				if el, ok := h.a11y.elements[n.key]; ok {
 					return el
 				}
 			}
@@ -949,36 +1132,18 @@ view_hit_test :: proc "c" (self: Obj, cmd: objc.SEL, p: NS.Point) -> Obj {
 	return (Hit_Proc)(entry.hit)(self, cmd, p)
 }
 
-@(private = "file")
-focused_element :: proc "contextless" (h: ^Host) -> Obj {
-	for &n in h.a11y.nodes {
-		if .Focused in n.states {
-			if el, ok := h.a11y.elements[n.id]; ok {
-				return el
-			}
-		}
-	}
-	return nil
-}
-
 // any_focus serves accessibilityFocusedUIElement for SDL's window, content
-// view and IME responder: the focused Dagda element if there is one.
+// view and IME responder: the focused node if there is one.
 @(private = "file")
 any_focus :: proc "c" (self: Obj, cmd: objc.SEL) -> Obj {
-	h := g_host
-	if h != nil && h.a11y.active && pthread_main_np() != 0 && (self == h.a11y.view || self == h.a11y.window || view_in_host(h, self)) {
-		if el := focused_element(h); el != nil {
+	if h := active_host(); h != nil && (self == h.a11y.window || view_in_host(h, self)) && h.a11y.model.has_focus {
+		if el, ok := h.a11y.elements[h.a11y.model.focus]; ok {
 			return el
 		}
 	}
 	entry := patched_entry(self)
 	if entry == nil || entry.focus == nil {return nil}
 	return (Focus_Proc)(entry.focus)(self, cmd)
-}
-
-@(private = "file")
-view_in_host :: proc "contextless" (h: ^Host, o: Obj) -> bool {
-	return h.a11y.view != nil && is_kind_of(o, "NSView") && send(bool, o, "isDescendantOf:", h.a11y.view)
 }
 
 // patch_class adds or replaces the guarded methods on cls, keeping the
@@ -993,8 +1158,6 @@ patch_class :: proc(cls: objc.Class, children: bool, hit: bool, focus: bool) -> 
 	if g_patched_count == len(g_patched) {
 		return false
 	}
-	entry := Patched_Class{cls = cls}
-	RECT_PT :: "@@:{CGPoint=dd}"
 	install :: proc(cls: objc.Class, name: cstring, imp: rawptr, types: cstring) -> rawptr {
 		sel := objc.sel_registerName(name)
 		original := rawptr(objc.class_getMethodImplementation(cls, sel))
@@ -1003,8 +1166,9 @@ patch_class :: proc(cls: objc.Class, children: bool, hit: bool, focus: bool) -> 
 		}
 		return original
 	}
+	entry := Patched_Class{cls = cls}
 	if children {entry.children = install(cls, "accessibilityChildren", rawptr(view_children), "@@:")}
-	if hit {entry.hit = install(cls, "accessibilityHitTest:", rawptr(view_hit_test), RECT_PT)}
+	if hit {entry.hit = install(cls, "accessibilityHitTest:", rawptr(view_hit_test), "@@:{CGPoint=dd}")}
 	if focus {entry.focus = install(cls, "accessibilityFocusedUIElement", rawptr(any_focus), "@@:")}
 	g_patched[g_patched_count] = entry
 	g_patched_count += 1
@@ -1012,7 +1176,8 @@ patch_class :: proc(cls: objc.Class, children: bool, hit: bool, focus: bool) -> 
 }
 
 // patch_first_responder covers SDL's IME responder view, which becomes first
-// responder while text input is active, so AppKit asks it for the focus.
+// responder while text input is active, so AppKit asks it for focus and it
+// sits over the focused field for hit tests.
 @(private = "file")
 patch_first_responder :: proc(h: ^Host) {
 	fr := send(Obj, h.a11y.window, "firstResponder")
@@ -1020,7 +1185,7 @@ patch_first_responder :: proc(h: ^Host) {
 		return
 	}
 	if patched_entry(fr) == nil {
-		_ = patch_class(objc.object_getClass((objc.id)(fr)), false, false, true)
+		_ = patch_class(objc.object_getClass((objc.id)(fr)), false, true, true)
 	}
 }
 
@@ -1032,17 +1197,13 @@ a11y_init :: proc(h: ^Host) {
 	if h.a11y.active || h.window == nil {
 		return
 	}
-	if v := os.get_env("DAGDA_ACCESSIBILITY", context.temp_allocator); v == "0" {
+	if os.get_env("DAGDA_ACCESSIBILITY", context.temp_allocator) == "0" {
 		return
 	}
-	if string(sdl.GetCurrentVideoDriver()) != "cocoa" {
+	if string(sdl.GetCurrentVideoDriver()) != "cocoa" || pthread_main_np() == 0 || g_host != nil {
 		return
 	}
-	if pthread_main_np() == 0 || g_host != nil {
-		return
-	}
-	props := sdl.GetWindowProperties(h.window)
-	window := (Obj)(sdl.GetPointerProperty(props, sdl.PROP_WINDOW_COCOA_WINDOW_POINTER, nil))
+	window := (Obj)(sdl.GetPointerProperty(sdl.GetWindowProperties(h.window), sdl.PROP_WINDOW_COCOA_WINDOW_POINTER, nil))
 	if window == nil {
 		return
 	}
@@ -1058,21 +1219,22 @@ a11y_init :: proc(h: ^Host) {
 	}
 	g_generation += 1
 	g_context = context
-	h.a11y.allocator = context.allocator
-	h.a11y.window = window
-	h.a11y.view = view
-	h.a11y.generation = g_generation
-	h.a11y.active = true
-	h.a11y.trace = os.get_env("DAGDA_ACCESSIBILITY_TRACE", context.temp_allocator) == "1"
+	st := &h.a11y
+	st.allocator = context.allocator
+	st.window = window
+	st.view = view
+	st.generation = g_generation
+	st.trace = os.get_env("DAGDA_ACCESSIBILITY_TRACE", context.temp_allocator) == "1"
+	st.active = true
 	g_host = h
 	a11y_sync(h)
-	if h.a11y.trace {
+	if st.trace {
 		fmt.eprintf(
-			"a11y-macos: active generation=%d window=%s view=%s elements=%d\n",
-			h.a11y.generation,
+			"a11y-macos: active generation=%d window=%s view=%s nodes=%d\n",
+			st.generation,
 			objc.object_getClassName((objc.id)(window)),
 			objc.object_getClassName((objc.id)(view)),
-			len(h.a11y.elements),
+			len(st.model.nodes),
 		)
 	}
 }
@@ -1085,8 +1247,8 @@ a11y_destroy :: proc(h: ^Host) {
 	}
 	pool := pool_push()
 	defer pool_pop(pool)
-	// Tell clients every element is gone, then retire them: stale elements
-	// answer nothing even if a client still holds them.
+	// Tell clients every element is gone, then retire them: a client still
+	// holding one gets no answers.
 	for _, el in st.elements {
 		post(el, "AXUIElementDestroyed")
 	}
@@ -1094,43 +1256,45 @@ a11y_destroy :: proc(h: ^Host) {
 	g_host = nil
 	released := 0
 	for _, el in st.elements {
-		(^u64)(uintptr(rawptr(el)) + uintptr(g_ivar_gen_offset))^ = 0
+		retire_element(el)
 		send(nil, el, "release")
 		released += 1
 	}
-	delete(st.elements)
+	if st.root_children != nil {send(nil, st.root_children, "release")}
+	for _, arr in st.child_arrays {send(nil, arr, "release")}
 	if st.trace {
 		fmt.eprintf("a11y-macos: teardown generation=%d released=%d pending_actions=%d\n", st.generation, released, len(st.actions))
 	}
-	if st.children != nil {
-		send(nil, st.children, "release")
-	}
-	for _, v in st.prev_values {delete(v, st.allocator)}
+	context.allocator = st.allocator
+	delete(st.elements)
+	delete(st.child_arrays)
+	for _, v in st.prev_values {delete(v)}
 	delete(st.prev_values)
-	for _, v in st.prev_names {delete(v, st.allocator)}
+	for _, v in st.prev_names {delete(v)}
 	delete(st.prev_names)
 	for a in st.actions {
-		if len(a.text) > 0 {delete(a.text, st.allocator)}
+		if len(a.text) > 0 {delete(a.text)}
 	}
 	delete(st.actions)
-	delete(st.nodes)
+	delete(st.scratch_keys)
+	delete(st.scratch_objs)
+	a11y_model_destroy(&st.model)
 	st^ = {}
 }
 
 @(private = "package")
 a11y_poll :: proc(h: ^Host) {
 	st := &h.a11y
-	if !st.active {
+	when DAGDA_A11Y_APPKIT_SELFTEST {
+		if st.active {appkit_selftest_step(h)}
+	}
+	if !st.active || len(st.actions) == 0 {
 		return
 	}
 	pool := pool_push()
 	defer pool_pop(pool)
-	patch_first_responder(h)
-	if len(st.actions) == 0 {
-		return
-	}
 	// Apply in arrival order. Handlers may rebuild and resync, which never
-	// queues more actions (only AppKit calls do), so the slice is stable.
+	// queues more actions (only AppKit calls do).
 	actions := st.actions
 	st.actions = {}
 	defer {
@@ -1143,23 +1307,35 @@ a11y_poll :: proc(h: ^Host) {
 		if st.rebuild_failed || !st.active {
 			break
 		}
+		n := a11y_model_find(&st.model, a.key)
+		if n == nil {
+			continue // the node went away before the host got to it
+		}
 		switch a.kind {
 		case .Press:
-			_ = mac_activate(h, a.id)
+			if !can_press(n) {continue}
+			switch a.key.kind {
+			case .Element:
+				_ = mac_activate(h, a.key.id)
+			case .Menu_Bar_Item:
+				_ = a11y_open_menu_bar(h, n.menu_index)
+			case .Menu_Item:
+				_ = a11y_activate_menu_item(h, a.key.id)
+			case .Menu:
+			}
 		case .Focus:
-			_ = mac_focus(h, a.id)
+			if can_focus(n) {_ = mac_focus(h, a.key.id)}
 		case .Set_Value:
-			el, found := dagda.find(h.frame, a.id)
-			if found {
-				_ = mac_replace(h, a.id, 0, len(el.text), a.text)
+			if el, found := dagda.find(h.frame, a.key.id); found && can_edit(n) {
+				_ = mac_replace(h, a.key.id, 0, len(el.text), a.text)
 			}
 		case .Replace_Selection:
-			if mac_focus(h, a.id) {
+			if can_edit(n) && mac_focus(h, a.key.id) {
 				lo, hi := dagda.selection_bounds(&h.text_edit.session)
-				_ = mac_replace(h, a.id, lo, hi, a.text)
+				_ = mac_replace(h, a.key.id, lo, hi, a.text)
 			}
 		case .Set_Selection:
-			_ = mac_select(h, a.id, a.start16, a.len16)
+			if can_edit(n) {_ = mac_select(h, a.key.id, a.start16, a.len16)}
 		}
 	}
 	if st.active && !st.rebuild_failed {
@@ -1176,105 +1352,120 @@ a11y_sync :: proc(h: ^Host) {
 	if !st.active {
 		return
 	}
+	context.allocator = st.allocator
+	changes := a11y_model_update(h, &st.model)
+	if changes == {} {
+		return // steady state: no AppKit calls, no allocation
+	}
 	pool := pool_push()
 	defer pool_pop(pool)
-	context.allocator = st.allocator
+	m := &st.model
 
-	clear(&st.nodes)
-	for el in h.frame.elements {
-		if is_exposed(el) {
-			append(&st.nodes, a11y_resolve_element(h, el))
-		}
+	value_changed_focused := false
+	if .Structure in changes {
+		value_changed_focused = reconcile(st)
 	}
+	if .Structure in changes || .Focus in changes {
+		patch_first_responder(h)
+	}
+	// Focus notifications only while the window is active; reactivation
+	// re-announces the current focus.
+	if m.has_focus && m.window_active && (.Focus in changes || .Window_Active in changes) && st.synced {
+		post(st.elements[m.focus], "AXFocusedUIElementChanged")
+	}
+	if .Selection in changes && m.selection.active && st.synced && !value_changed_focused {
+		post(st.elements[{m.selection.id, .Element}], "AXSelectedTextChanged")
+	}
+	st.synced = true
+}
 
-	// Reconcile element objects by stable ID.
+// reconcile brings element objects, child arrays and name/value
+// notifications in line with a rebuilt model. It returns whether the focused
+// field's value changed.
+@(private = "file")
+reconcile :: proc(st: ^A11y_State) -> (value_changed_focused: bool) {
+	m := &st.model
 	changed_set := false
-	seen := make(map[dagda.Object_Id]bool, len(st.nodes), context.temp_allocator)
-	for n in st.nodes {
-		seen[n.id] = true
-		if _, ok := st.elements[n.id]; !ok {
-			if el := element_create(st, n.id); el != nil {
-				st.elements[n.id] = el
-				changed_set = true
-				if st.synced {post(el, "AXCreated")}
+	for n in m.nodes {
+		if _, ok := st.elements[n.key]; ok {continue}
+		if el := element_create(st, n.key); el != nil {
+			st.elements[n.key] = el
+			changed_set = true
+			if st.synced {
+				if n.key.kind == .Menu {post(el, "AXMenuOpened")} else {post(el, "AXCreated")}
 			}
 		}
 	}
-	removed := make([dynamic]dagda.Object_Id, context.temp_allocator)
-	for id in st.elements {
-		if !seen[id] {append(&removed, id)}
+	clear(&st.scratch_keys)
+	for key in st.elements {
+		if a11y_model_find(m, key) == nil {append(&st.scratch_keys, key)}
 	}
-	for id in removed {
-		el := st.elements[id]
-		post(el, "AXUIElementDestroyed")
-		(^u64)(uintptr(rawptr(el)) + uintptr(g_ivar_gen_offset))^ = 0
+	for key in st.scratch_keys {
+		el := st.elements[key]
+		if key.kind == .Menu {post(el, "AXMenuClosed")} else {post(el, "AXUIElementDestroyed")}
+		retire_element(el)
 		send(nil, el, "release")
-		delete_key(&st.elements, id)
-		if v, ok := st.prev_values[id]; ok {delete(v); delete_key(&st.prev_values, id)}
-		if v, ok := st.prev_names[id]; ok {delete(v); delete_key(&st.prev_names, id)}
+		delete_key(&st.elements, key)
+		if v, ok := st.prev_values[key]; ok {delete(v); delete_key(&st.prev_values, key)}
+		if v, ok := st.prev_names[key]; ok {delete(v); delete_key(&st.prev_names, key)}
 		changed_set = true
 	}
-	if changed_set || st.children == nil {
-		objs := make([dynamic]Obj, 0, len(st.nodes), context.temp_allocator)
-		for n in st.nodes {
-			if el, ok := st.elements[n.id]; ok {append(&objs, el)}
-		}
-		if st.children != nil {send(nil, st.children, "release")}
-		st.children = send(Obj, ns_array(objs[:]), "retain")
+	if changed_set || st.root_children == nil {
+		rebuild_children(st)
 		if st.synced {post(st.window, "AXLayoutChanged")}
 	}
 
-	// Change notifications: name and value per element, then focus, then
-	// selection of the focused field.
-	value_changed_focused := false
-	for &n in st.nodes {
-		el := st.elements[n.id]
+	for &n in m.nodes {
+		el := st.elements[n.key]
 		if el == nil {continue}
-		if prev, ok := st.prev_names[n.id]; !ok || prev != n.name {
+		if prev, ok := st.prev_names[n.key]; !ok || prev != n.name {
 			if ok {delete(prev)}
-			st.prev_names[n.id] = strings.clone(n.name)
+			st.prev_names[n.key] = strings.clone(n.name)
 			if ok && st.synced {post(el, "AXTitleChanged")}
 		}
-		if prev, ok := st.prev_values[n.id]; !ok || prev != n.value {
+		if prev, ok := st.prev_values[n.key]; !ok || prev != n.value {
 			if ok && st.synced {
 				post_value_changed(el, &n, prev)
 				if .Focused in n.states {value_changed_focused = true}
 			}
 			if ok {delete(prev)}
-			st.prev_values[n.id] = strings.clone(n.value)
+			st.prev_values[n.key] = strings.clone(n.value)
 		}
 	}
+	return
+}
 
-	has_focus := false
-	focus_id: dagda.Object_Id
-	for n in st.nodes {
-		if .Focused in n.states {
-			has_focus, focus_id = true, n.id
-			break
+@(private = "file")
+rebuild_children :: proc(st: ^A11y_State) {
+	m := &st.model
+	if st.root_children != nil {send(nil, st.root_children, "release")}
+	for _, arr in st.child_arrays {send(nil, arr, "release")}
+	clear(&st.child_arrays)
+	collect :: proc(st: ^A11y_State, has_parent: bool, parent: A11y_Key) -> Obj {
+		clear(&st.scratch_objs)
+		for n in st.model.nodes {
+			if n.has_parent != has_parent || (has_parent && n.parent != parent) {continue}
+			if el, ok := st.elements[n.key]; ok {append(&st.scratch_objs, el)}
+		}
+		if has_parent && len(st.scratch_objs) == 0 {return nil}
+		return send(Obj, ns_array(st.scratch_objs[:]), "retain")
+	}
+	st.root_children = collect(st, false, {})
+	for n in m.nodes {
+		if !n.has_parent {continue}
+		if _, done := st.child_arrays[n.parent]; done {continue}
+		if arr := collect(st, true, n.parent); arr != nil {
+			st.child_arrays[n.parent] = arr
 		}
 	}
-	if has_focus && (!st.has_prev_focus || st.prev_focus != focus_id) {
-		post(st.elements[focus_id], "AXFocusedUIElementChanged")
-	}
-	st.has_prev_focus, st.prev_focus = has_focus, focus_id
-
-	sel: A11y_Mac_Selection
-	if h.text_edit.focused {
-		sel = {true, h.text_edit.active_id, h.text_edit.session.anchor, h.text_edit.session.caret}
-	}
-	if sel.active && sel != st.prev_selection && st.synced && !value_changed_focused {
-		post(st.elements[sel.id], "AXSelectedTextChanged")
-	}
-	st.prev_selection = sel
-	st.synced = true
 }
 
 // post_value_changed posts AXValueChanged. For an edited text field it adds
 // the AXTextStateChangeType / AXTextChangeValues user info that WebKit and
 // Chromium send, which VoiceOver uses for typing echo.
 @(private = "file")
-post_value_changed :: proc(el: Obj, n: ^Resolved_A11y_Node, prev: string) {
-	if !is_text_role(n) {
+post_value_changed :: proc(el: Obj, n: ^A11y_Model_Node, prev: string) {
+	if !is_text(n) {
 		post(el, "AXValueChanged")
 		return
 	}
@@ -1308,13 +1499,13 @@ post_value_changed :: proc(el: Obj, n: ^Resolved_A11y_Node, prev: string) {
 
 // ---------------------------------------------------------------------------
 // Actions, applied on the host thread from a11y_poll.
-// TODO(shared contract): move focus/activate/replace into a11y.odin so every
-// adapter uses one implementation (the Linux prototype has the same three).
+// TODO(shared contract): move focus/activate/replace/select into a11y.odin so
+// every adapter uses one implementation (the Linux prototype has the same).
 
 @(private = "file")
 mac_focus :: proc(h: ^Host, id: dagda.Object_Id) -> bool {
 	el, found := dagda.find(h.frame, id)
-	if !found || !is_exposed(el) {
+	if !found || !a11y_is_exposed_element(el) {
 		return false
 	}
 	if text_edit_is_target(h.app.text_edit, h.app.editable_text_targets, id) {
@@ -1341,7 +1532,7 @@ mac_focus :: proc(h: ^Host, id: dagda.Object_Id) -> bool {
 @(private = "file")
 mac_activate :: proc(h: ^Host, id: dagda.Object_Id) -> bool {
 	el, found := dagda.find(h.frame, id)
-	if !found || !is_exposed(el) || .Activate not_in el.actions {
+	if !found || !a11y_is_exposed_element(el) || .Activate not_in el.actions {
 		return false
 	}
 	local_action := Action_Dispatch{handler = h.app.handle, user_data = h.app.user_data, origin = .Local}

@@ -1,31 +1,38 @@
 #!/usr/bin/env python3
 """Native macOS accessibility acceptance for the Dagda Cocoa adapter (#150).
 
-Runs the accessibility fixture in a real Cocoa window and inspects it from a
-separate process with macos_ax_client, which uses the AXUIElement API that
-VoiceOver and Accessibility Inspector use. It checks:
+Two phases, each reported on its own:
 
-  1. the tree: window, heading (level 1), editable paragraph, button, with
-     platform roles, names, values, frames and the app's driver roles as
-     AXIdentifier;
-  2. AX focus moves keyboard focus into the paragraph, and the application's
-     AXFocusedUIElement follows;
-  3. AXSelectedTextRange round-trips in UTF-16 units, including an astral
-     character (a surrogate pair);
-  4. setting AXValue commits through the app's on_commit, and AXValueChanged
-     carries the typing-feedback user info VoiceOver reads;
-  5. AXPress activates the button once through the host thread (the app logs
-     the action and its origin), and AXTitleChanged follows the new label;
-  6. hit-testing the button's centre returns the button;
-  7. SIGTERM shuts the window down with exit 0, the adapter's teardown line
-     reports every element released, and clients see the elements destroyed.
+native-ax (primary). Runs examples/accessibility in a real Cocoa window and
+checks it from a separate process with macos_ax_client, which uses the
+AXUIElement API that VoiceOver and Accessibility Inspector use:
+  tree      window > heading (level 1), text area, text field, button, toggle,
+            menu-bar items; names, values, frames; driver roles as AXIdentifier
+  contract  settable attributes and actions per node; writes to the read-only
+            heading (AXValue, AXFocused, AXSelectedTextRange) are refused by
+            AppKit and change nothing
+  focus     AXFocused moves keyboard focus; AXFocusedUIElement follows
+  text      UTF-16 selection incl. a surrogate pair; AXValue commits through
+            on_commit; AXValueChanged carries the typing-feedback user info
+  actions   AXPress on a button and a toggle, once each, origin Local
+  hit test  the button's centre returns the button
+  menus     AXPress on File opens AXMenu > AXMenuItem from the driver overlay;
+            the highlighted item is focused; a disabled item refuses AXPress;
+            New dispatches and closes; View > Word Wrap shows its check mark
+  teardown  SIGTERM exits 0 and the adapter releases every element
+Needs the process tree to be trusted for accessibility (TCC). Without it the
+phase reports tcc-skip.
 
-    python3 tests/accessibility/macos_ax_acceptance.py [--evidence DIR]
+in-process-appkit. Runs the fixture built with
+-define:DAGDA_A11Y_APPKIT_SELFTEST=true, which walks AppKit's own
+accessibility API from NSApp inside the app (independent of the adapter's
+model) through the same checks, and needs no TCC grant.
 
-Requires macOS, SDL3 with the Cocoa video driver, a pinned Odin (ODIN), clang,
-and accessibility permission for the process tree running this script
-(System Settings > Privacy & Security > Accessibility). Without permission it
-exits 3 with the reason; pass --allow-untrusted to exit 0 instead.
+    python3 tests/accessibility/macos_ax_acceptance.py [--evidence DIR] [--allow-tcc-skip]
+
+Exit 0 when in-process-appkit passes and native-ax passes (or reports
+tcc-skip with --allow-tcc-skip); 3 for a tcc-skip without that flag; 1 on any
+failure. result.json in the evidence directory records both outcomes.
 """
 import argparse
 import json
@@ -39,9 +46,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 ODIN = os.environ.get("ODIN") or str(ROOT / "scripts" / "odin.sh")
-HEADING = "doc.heading"
-PARAGRAPH = "doc.paragraph"
-BUTTON = "doc.action"
+HEADING, BODY, TITLE, SUBMIT, BOLD = "canvas.heading", "canvas.body", "canvas.title", "canvas.submit", "toolbar.bold"
+GH = os.environ.get("GITHUB_ACTIONS") == "true"
 
 
 class Failure(Exception):
@@ -57,9 +63,8 @@ class LineReader:
 
     def _pump(self, stream):
         for raw in iter(stream.readline, b""):
-            line = raw.decode(errors="replace").rstrip("\r\n")
             with self.cond:
-                self.lines.append(line)
+                self.lines.append(raw.decode(errors="replace").rstrip("\r\n"))
                 self.cond.notify_all()
 
     def wait_for(self, predicate, timeout, what):
@@ -71,29 +76,37 @@ class LineReader:
                         return line
                 left = deadline - time.monotonic()
                 if left <= 0:
-                    raise Failure(f"timed out after {timeout}s waiting for {what}; {self.name} so far: {self.lines[-20:]}")
+                    raise Failure(f"timed out after {timeout}s waiting for {what}; {self.name}: {self.lines[-20:]}")
                 self.cond.wait(left)
 
+    def count(self, prefix):
+        with self.cond:
+            return len([l for l in self.lines if l.startswith(prefix)])
 
-def build(evidence):
-    out = evidence / "bin"
+
+def build(out, selftest):
     out.mkdir(parents=True, exist_ok=True)
-    app = out / "accessibility-fixture"
+    app = out / ("accessibility-selftest" if selftest else "accessibility")
+    cmd = [ODIN, "build", str(ROOT / "examples" / "accessibility"), "-collection:dagda=" + str(ROOT), "-out:" + str(app)]
+    if selftest:
+        cmd.append("-define:DAGDA_A11Y_APPKIT_SELFTEST=true")
+    subprocess.run(cmd, check=True)
+    return app
+
+
+def build_client(out):
     client = out / "macos_ax_client"
-    subprocess.run([ODIN, "build", str(ROOT / "examples" / "accessibility"), "-collection:dagda=" + str(ROOT), "-out:" + str(app)], check=True)
     subprocess.run(
         ["clang", "-Wall", "-Wextra", "-Werror", "-O1", str(Path(__file__).with_name("macos_ax_client.c")),
          "-framework", "ApplicationServices", "-framework", "CoreFoundation", "-o", str(client)],
         check=True,
     )
-    return app, client
+    return client
 
 
 class Client:
     def __init__(self, path, pid, log):
-        self.path = str(path)
-        self.pid = str(pid)
-        self.log = log
+        self.path, self.pid, self.log = str(path), str(pid), log
 
     def run(self, *args, expect_ok=True):
         argv = [self.path, args[0]] + ([self.pid] if args[0] != "trusted" else []) + [str(a) for a in args[1:]]
@@ -109,8 +122,7 @@ class Client:
         return p.returncode, doc
 
     def element(self, ident):
-        _, doc = self.run("get", ident)
-        return doc["element"]
+        return self.run("get", ident)[1]["element"]
 
     def poll(self, what, fn, timeout=5.0):
         deadline = time.monotonic() + timeout
@@ -118,7 +130,7 @@ class Client:
         while time.monotonic() < deadline:
             try:
                 last = fn()
-                if last is not None and last is not False:
+                if last:
                     return last
             except Failure as e:
                 last = str(e)
@@ -137,158 +149,257 @@ def expect(cond, message):
         raise Failure(message)
 
 
+def launch(app, extra_env=None):
+    env = dict(os.environ)
+    env.pop("SDL_VIDEODRIVER", None)  # the real Cocoa driver
+    env["DAGDA_ACCESSIBILITY_TRACE"] = "1"
+    env.update(extra_env or {})
+    proc = subprocess.Popen([str(app)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
+    return proc, LineReader(proc.stdout, "stdout"), LineReader(proc.stderr, "stderr")
+
+
+def stop(proc, err, nodes_expected):
+    proc.send_signal(signal.SIGTERM)
+    code = proc.wait(timeout=10)
+    expect(code == 0, f"fixture exit code {code}; stderr: {err.lines[-20:]}")
+    line = err.wait_for(lambda l: l.startswith("a11y-macos: teardown"), 2, "teardown line")
+    expect(f"released={nodes_expected}" in line and "pending_actions=0" in line, f"teardown: {line}")
+    return line
+
+
+def save(evidence, name, lines):
+    (evidence / name).write_text("\n".join(lines) + "\n")
+
+
+# ---------------------------------------------------------------------------
+
+def phase_native(evidence, client_path, app, step):
+    log = []
+    trusted = Client(client_path, 0, log).run("trusted", expect_ok=False)[1].get("trusted")
+    print(f"AXIsProcessTrusted: {trusted}", flush=True)
+    if not trusted:
+        return "tcc-skip", "AXIsProcessTrusted() is false for this process tree"
+
+    proc, out, err = launch(app)
+    observer = notes = None
+    try:
+        out.wait_for(lambda l: l == "READY", 15, "READY")
+        step("native", "adapter-active", line=err.wait_for(lambda l: l.startswith("a11y-macos: active"), 5, "adapter start"))
+        c = Client(client_path, proc.pid, log)
+
+        def find_tree():
+            doc = c.run("tree")[1]
+            nodes = {n.get("AXIdentifier"): n for n in walk(doc["tree"]) if n.get("AXIdentifier")}
+            return (doc["tree"], nodes) if {HEADING, BODY, TITLE, SUBMIT, BOLD} <= nodes.keys() else None
+        tree, nodes = c.poll("the fixture's elements in the AX tree", find_tree, timeout=10)
+        (evidence / "native-tree.json").write_text(json.dumps(tree, indent=2, ensure_ascii=False))
+        window = next((n for n in tree.get("children", []) if n.get("AXRole") == "AXWindow"), None)
+        expect(window is not None, "no AXWindow")
+        in_window = list(walk(window))
+        expect({HEADING, BODY, TITLE, SUBMIT, BOLD} <= {n.get("AXIdentifier") for n in in_window}, "elements are not inside the AXWindow")
+        titles = {n.get("AXTitle"): n for n in in_window if n.get("AXRole") == "AXMenuBarItem"}
+        expect({"File", "View"} <= titles.keys(), f"menu bar items: {list(titles)}")
+        h, b, t, s, bold = nodes[HEADING], nodes[BODY], nodes[TITLE], nodes[SUBMIT], nodes[BOLD]
+        expect(h.get("AXRole") == "AXHeading" and h.get("AXValue") == 1 and h.get("AXDescription") == "Accessibility Demo" and h.get("AXRoleDescription") == "heading", f"heading: {h}")
+        expect(b.get("AXRole") == "AXTextArea" and b.get("AXValue") == "Hello café" and b.get("AXDescription") == "Document body" and b.get("AXNumberOfCharacters") == 10, f"body: {b}")
+        expect(t.get("AXRole") == "AXTextField" and t.get("AXValue") == "Draft" and t.get("AXDescription") == "Document title", f"title field: {t}")
+        expect(s.get("AXRole") == "AXButton" and s.get("AXDescription") == "Submit" and "AXPress" in s.get("actions", []), f"submit: {s}")
+        expect(bold.get("AXRole") == "AXCheckBox" and bold.get("AXSubrole") == "AXToggle" and bold.get("AXValue") == 0, f"bold: {bold}")
+        for n in (h, b, t, s, bold):
+            f = n.get("AXFrame") or {}
+            expect(f.get("w", 0) > 0 and f.get("h", 0) > 0, f"frame: {n}")
+        expect(abs(s["AXFrame"]["y"] - h["AXFrame"]["y"] - (264 - 48)) < 1.5, f"frames keep layout offsets: {h['AXFrame']} {s['AXFrame']}")
+        step("native", "tree", heading=h["AXFrame"], body=b["AXFrame"], submit=s["AXFrame"])
+
+        # The node contract, as AppKit's accessibility server reports it.
+        expect(h.get("settable") == [] and h.get("actions") == [], f"heading settable/actions: {h.get('settable')} {h.get('actions')}")
+        expect(set(b.get("settable", [])) == {"AXValue", "AXFocused", "AXSelectedTextRange", "AXSelectedText"}, f"body settable: {b.get('settable')}")
+        expect(s.get("settable") == ["AXFocused"] and bold.get("settable") == ["AXFocused"], f"button settable: {s.get('settable')} {bold.get('settable')}")
+        step("native", "contract", heading=h.get("settable"), body=sorted(b.get("settable")), button=s.get("settable"))
+
+        observer = subprocess.Popen([str(client_path), "observe", str(proc.pid), "60", BODY, SUBMIT, HEADING, BOLD], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        notes = LineReader(observer.stdout, "observer")
+        notes.wait_for(lambda l: '"observing"' in l, 10, "observer start")
+
+        # Writes to the read-only heading are refused and change nothing.
+        refusals = {}
+        for args in (("set-value", HEADING, "hijack"), ("focus", HEADING), ("set-range", HEADING, 0, 1)):
+            code, doc = c.run(*args, expect_ok=False)
+            expect(code != 0 and not doc.get("ok"), f"{args[0]} on the heading was accepted: {doc}")
+            refusals[args[0]] = doc.get("ax_error")
+        time.sleep(0.3)
+        h2 = c.element(HEADING)
+        expect(h2.get("AXValue") == 1 and h2.get("AXDescription") == "Accessibility Demo" and h2.get("AXFocused") is False, f"heading changed: {h2}")
+        expect(out.count("COMMIT") == 0, f"a refused write committed: {out.lines}")
+        focused_doc = c.run("focused", expect_ok=False)[1]
+        expect((focused_doc.get("focused") or {}).get("AXIdentifier") != HEADING, f"heading took focus: {focused_doc}")
+        step("native", "write-refusal", ax_errors=refusals)
+
+        # Focus.
+        c.run("focus", BODY)
+        c.poll("body AXFocused", lambda: c.element(BODY).get("AXFocused") is True)
+        c.poll("application AXFocusedUIElement", lambda: c.run("focused")[1]["focused"].get("AXIdentifier") == BODY)
+        notes.wait_for(lambda l: "AXFocusedUIElementChanged" in l and BODY in l, 5, "AXFocusedUIElementChanged for the body")
+        step("native", "focus")
+
+        # Selection in UTF-16 units.
+        c.run("set-range", BODY, 6, 4)
+        sel = c.poll("selection café", lambda: (lambda e: e if e.get("AXSelectedText") == "café" else None)(c.element(BODY)))
+        expect(sel["AXSelectedTextRange"] == {"location": 6, "length": 4}, f"range: {sel}")
+        notes.wait_for(lambda l: "AXSelectedTextChanged" in l, 5, "AXSelectedTextChanged")
+        step("native", "selection", range=sel["AXSelectedTextRange"])
+
+        # Value -> on_commit, with typing feedback.
+        c.run("set-value", BODY, "Hello café!")
+        commit = out.wait_for(lambda l: l.startswith("COMMIT id=2"), 5, "COMMIT")
+        expect(commit == "COMMIT id=2 text=Hello café!", f"commit: {commit}")
+        typed = json.loads(notes.wait_for(lambda l: "AXValueChanged" in l and BODY in l and "AXTextChangeValues" in l, 5, "typing user info"))
+        expect(typed["info"]["AXTextChangeValues"][0] == {"AXTextEditType": 3, "AXTextChangeValue": "!"}, f"typing: {typed}")
+        c.poll("AXValue after commit", lambda: c.element(BODY).get("AXValue") == "Hello café!")
+        step("native", "value-commit", commit=commit, notification=typed["info"])
+
+        c.run("set-value", BODY, "Hi 😀 there")
+        out.wait_for(lambda l: l == "COMMIT id=2 text=Hi 😀 there", 5, "astral COMMIT")
+        c.run("set-range", BODY, 3, 2)
+        astral = c.poll("astral selection", lambda: (lambda e: e if e.get("AXSelectedText") == "😀" else None)(c.element(BODY)))
+        expect(astral["AXNumberOfCharacters"] == 11, f"astral: {astral}")
+        c.run("set-range", BODY, 4, 0)
+        c.poll("caret inside a surrogate pair rounds down", lambda: c.element(BODY)["AXSelectedTextRange"] == {"location": 3, "length": 0})
+        step("native", "utf16", astral=astral["AXSelectedTextRange"])
+
+        # Press and toggle.
+        c.run("press", SUBMIT)
+        expect(out.wait_for(lambda l: l.startswith("ACTION id=4"), 5, "submit ACTION") == "ACTION id=4 origin=Local count=1", f"submit: {out.lines}")
+        c.run("press", BOLD)
+        expect(out.wait_for(lambda l: l.startswith("ACTION id=5"), 5, "bold ACTION") == "ACTION id=5 origin=Local bold=true", f"bold: {out.lines}")
+        c.poll("bold AXValue 1", lambda: c.element(BOLD).get("AXValue") == 1)
+        notes.wait_for(lambda l: "AXValueChanged" in l and BOLD in l, 5, "AXValueChanged for the toggle")
+        time.sleep(0.3)
+        expect(out.count("ACTION id=4") == 1 and out.count("ACTION id=5") == 1, f"one action each: {out.lines}")
+        step("native", "press")
+
+        hit = c.run("hit", SUBMIT)[1]["hit"]
+        expect(hit.get("AXIdentifier") == SUBMIT, f"hit: {hit}")
+        step("native", "hit-test")
+
+        # Menus from the driver overlay.
+        c.run("press", "title:File")
+        new = c.poll("File > New", lambda: c.element("title:New"))
+        save_item = c.element("title:Save")
+        expect(new.get("AXRole") == "AXMenuItem" and new.get("AXEnabled") is True and "AXPress" in new.get("actions", []), f"New: {new}")
+        expect(save_item.get("AXEnabled") is False and "AXPress" not in save_item.get("actions", []), f"Save: {save_item}")
+        focused = c.run("focused")[1]["focused"]
+        expect(focused.get("AXTitle") == "New", f"highlighted item is not focused: {focused}")
+        code, doc = c.run("press", "title:Save", expect_ok=False)
+        expect(code != 0, f"disabled Save accepted AXPress: {doc}")
+        time.sleep(0.3)
+        expect(out.count("ACTION id=101") == 0, "disabled Save dispatched")
+        c.run("press", "title:New")
+        expect(out.wait_for(lambda l: l.startswith("ACTION id=100"), 5, "New ACTION") == "ACTION id=100 origin=Local count=1", "New")
+        c.poll("menu closed", lambda: c.run("get", "title:New", expect_ok=False)[0] == 4)
+        c.run("press", "title:View")
+        wrap = c.poll("View > Word Wrap", lambda: c.element("title:Word Wrap"))
+        expect(wrap.get("AXMenuItemMarkChar") == "✓", f"Word Wrap: {wrap}")
+        c.run("press", "title:Word Wrap")
+        out.wait_for(lambda l: l == "ACTION id=102 origin=Local word_wrap=false", 5, "Word Wrap ACTION")
+        step("native", "menus", save_press_refused=doc.get("ax_error"))
+
+        teardown = stop(proc, err, 7)  # 5 canvas elements + 2 menu-bar items
+        expect(not c.run("get", SUBMIT, expect_ok=False)[1].get("ok"), "elements reachable after exit")
+        time.sleep(0.5)
+        destroyed = sorted({json.loads(l).get("identifier") or "?" for l in notes.lines if "AXUIElementDestroyed" in l})
+        step("native", "teardown", line=teardown, destroyed_notifications=destroyed)
+        return "pass", ""
+    except Failure as e:
+        return "fail", str(e)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+        if observer is not None:
+            observer.terminate()
+            try:
+                observer.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                observer.kill()
+            save(evidence, "native-notifications.jsonl", notes.lines)
+        (evidence / "native-client-log.json").write_text(json.dumps(log, indent=2, ensure_ascii=False))
+        save(evidence, "native-fixture-stdout.txt", out.lines)
+        save(evidence, "native-fixture-stderr.txt", err.lines)
+
+
+def phase_in_process(evidence, app, step):
+    proc, out, err = launch(app)
+    try:
+        out.wait_for(lambda l: l == "READY", 15, "READY")
+        final = err.wait_for(lambda l: l.startswith("a11y-appkit: PASS") or l.startswith("a11y-appkit: FAIL"), 30, "self-test result")
+        checks = [l for l in err.lines if l.startswith("a11y-appkit: ")]
+        if not final.startswith("a11y-appkit: PASS"):
+            raise Failure(final)
+        for want in ("ACTION id=4 origin=Local count=1", "ACTION id=5 origin=Local bold=true", "ACTION id=100 origin=Local count=1",
+                     "ACTION id=102 origin=Local word_wrap=false", "COMMIT id=2 text=Hello café!"):
+            out.wait_for(lambda l, w=want: l == w, 3, want)
+        expect(out.count("ACTION id=101") == 0 and out.count("COMMIT") == 1, f"unexpected dispatch: {out.lines}")
+        teardown = stop(proc, err, 7)
+        step("in-process", "appkit", checks=len(checks) - 1, result=final, teardown=teardown)
+        return "pass", ""
+    except Failure as e:
+        return "fail", str(e)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+        save(evidence, "inprocess-fixture-stdout.txt", out.lines)
+        save(evidence, "inprocess-fixture-stderr.txt", err.lines)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--evidence", default=str(ROOT / "build" / "macos-ax"))
-    ap.add_argument("--allow-untrusted", action="store_true")
+    ap.add_argument("--allow-tcc-skip", action="store_true")
     args = ap.parse_args()
     if sys.platform != "darwin":
         print("macOS only")
         return 2
     evidence = Path(args.evidence)
     evidence.mkdir(parents=True, exist_ok=True)
-    app_path, client_path = build(evidence)
-    log = []
-    summary = {"steps": []}
+    bin_dir = evidence / "bin"
+    app = build(bin_dir, selftest=False)
+    selftest_app = build(bin_dir, selftest=True)
+    client = build_client(bin_dir)
 
-    def step(name, **data):
-        summary["steps"].append({"step": name, **data})
-        print(f"PASS {name}" + (f" {json.dumps(data, ensure_ascii=False)}" if data else ""), flush=True)
+    steps = []
 
-    trusted = Client(client_path, 0, log).run("trusted", expect_ok=False)[1]
-    print(f"AXIsProcessTrusted: {trusted.get('trusted')}", flush=True)
-    if not trusted.get("trusted"):
-        print("SKIP: this process is not trusted for accessibility; a native AX client cannot read other apps.")
-        return 0 if args.allow_untrusted else 3
+    def step(phase, name, **data):
+        steps.append({"phase": phase, "step": name, **data})
+        print(f"PASS {phase}/{name}" + (f" {json.dumps(data, ensure_ascii=False)}" if data else ""), flush=True)
 
-    env = dict(os.environ)
-    env.pop("SDL_VIDEODRIVER", None)  # the real Cocoa driver
-    env["DAGDA_ACCESSIBILITY_TRACE"] = "1"
-    proc = subprocess.Popen([str(app_path)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
-    out = LineReader(proc.stdout, "stdout")
-    err = LineReader(proc.stderr, "stderr")
-    observer = None
-    code = 1
-    try:
-        out.wait_for(lambda l: l == "READY", 15, "READY")
-        active = err.wait_for(lambda l: l.startswith("a11y-macos: active"), 5, "adapter start line")
-        step("adapter-active", line=active)
-        c = Client(client_path, proc.pid, log)
+    in_process, in_process_why = phase_in_process(evidence, selftest_app, step)
+    native, native_why = phase_native(evidence, client, app, step)
+    result = {"native_ax": native, "native_ax_detail": native_why, "in_process_appkit": in_process,
+              "in_process_appkit_detail": in_process_why, "steps": steps}
+    (evidence / "result.json").write_text(json.dumps(result, indent=2, ensure_ascii=False))
 
-        # 1. Tree.
-        def find_tree():
-            _, doc = c.run("tree")
-            nodes = {n.get("AXIdentifier"): n for n in walk(doc["tree"]) if n.get("AXIdentifier")}
-            return (doc["tree"], nodes) if {HEADING, PARAGRAPH, BUTTON} <= nodes.keys() else None
-        tree, nodes = c.poll("the fixture's elements in the AX tree", find_tree, timeout=10)
-        (evidence / "tree.json").write_text(json.dumps(tree, indent=2, ensure_ascii=False))
-        windows = [n for n in tree.get("children", []) if n.get("AXRole") == "AXWindow"]
-        expect(windows, f"no AXWindow under the application: {[n.get('AXRole') for n in tree.get('children', [])]}")
-        win_ids = {n.get("AXIdentifier") for n in walk(windows[0])}
-        expect({HEADING, PARAGRAPH, BUTTON} <= win_ids, f"elements are not inside the AXWindow: {win_ids}")
-        h, p, b = nodes[HEADING], nodes[PARAGRAPH], nodes[BUTTON]
-        expect(h.get("AXRole") == "AXHeading" and h.get("AXValue") == 1, f"heading: {h}")
-        expect(h.get("AXDescription") == "Dagda Accessibility Prototype", f"heading name: {h}")
-        expect(h.get("AXRoleDescription") == "heading", f"heading role description: {h}")
-        expect(p.get("AXRole") == "AXTextArea" and p.get("AXValue") == "Hello café", f"paragraph: {p}")
-        expect(p.get("AXDescription") == "Document paragraph", f"paragraph name: {p}")
-        expect(p.get("AXNumberOfCharacters") == 10, f"paragraph length (UTF-16): {p}")
-        expect({"AXValue", "AXSelectedTextRange", "AXFocused"} <= set(p.get("settable", [])), f"paragraph settable: {p}")
-        expect(b.get("AXRole") == "AXButton" and b.get("AXDescription") == "Submit (0)", f"button: {b}")
-        expect("AXPress" in b.get("actions", []), f"button actions: {b}")
-        expect("AXPress" not in h.get("actions", []) and "AXValue" not in h.get("settable", []), f"heading is read-only: {h}")
-        for n in (h, p, b):
-            f = n.get("AXFrame") or {}
-            expect(f.get("w", 0) > 0 and f.get("h", 0) > 0, f"frame: {n}")
-        expect(abs(b["AXFrame"]["y"] - h["AXFrame"]["y"] - (316 - 24)) < 1.5, f"frames keep layout offsets: {h['AXFrame']} {b['AXFrame']}")
-        step("tree", heading=h["AXFrame"], paragraph=p["AXFrame"], button=b["AXFrame"])
-
-        observer = subprocess.Popen([str(client_path), "observe", str(proc.pid), "30", PARAGRAPH, BUTTON, HEADING], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        notes = LineReader(observer.stdout, "observer")
-        notes.wait_for(lambda l: '"observing"' in l, 10, "observer start")
-
-        # 2. Focus.
-        c.run("focus", PARAGRAPH)
-        c.poll("paragraph AXFocused", lambda: c.element(PARAGRAPH).get("AXFocused") is True)
-        focused = c.poll("application AXFocusedUIElement", lambda: (lambda d: d["focused"] if d["focused"].get("AXIdentifier") == PARAGRAPH else None)(c.run("focused")[1]))
-        notes.wait_for(lambda l: "AXFocusedUIElementChanged" in l and PARAGRAPH in l, 5, "AXFocusedUIElementChanged for the paragraph")
-        step("focus", focused_role=focused.get("AXRole"))
-
-        # 3. Selection in UTF-16 units.
-        c.run("set-range", PARAGRAPH, 6, 4)
-        sel = c.poll("selection café", lambda: (lambda e: e if e.get("AXSelectedText") == "café" else None)(c.element(PARAGRAPH)))
-        expect(sel["AXSelectedTextRange"] == {"location": 6, "length": 4}, f"range: {sel}")
-        notes.wait_for(lambda l: "AXSelectedTextChanged" in l, 5, "AXSelectedTextChanged")
-        step("selection", range=sel["AXSelectedTextRange"], text=sel["AXSelectedText"])
-
-        # 4. Value -> on_commit, with typing feedback.
-        c.run("set-value", PARAGRAPH, "Hello café!")
-        commit = out.wait_for(lambda l: l.startswith("COMMIT id=2"), 5, "COMMIT from on_commit")
-        expect(commit == "COMMIT id=2 rev=1 text=Hello café!", f"commit line: {commit}")
-        typed = notes.wait_for(lambda l: "AXValueChanged" in l and PARAGRAPH in l and "AXTextChangeValues" in l, 5, "AXValueChanged with AXTextChangeValues")
-        typed_doc = json.loads(typed)
-        change = typed_doc["info"]["AXTextChangeValues"][0]
-        expect(change == {"AXTextEditType": 3, "AXTextChangeValue": "!"} or change == {"AXTextChangeValue": "!", "AXTextEditType": 3}, f"typing change: {typed_doc}")
-        c.poll("AXValue after commit", lambda: c.element(PARAGRAPH).get("AXValue") == "Hello café!")
-        step("value-commit", commit=commit, notification=typed_doc["info"])
-
-        # Astral character: 😀 is two UTF-16 units.
-        c.run("set-value", PARAGRAPH, "Hi 😀 there")
-        out.wait_for(lambda l: l == "COMMIT id=2 rev=2 text=Hi 😀 there", 5, "astral COMMIT")
-        c.run("set-range", PARAGRAPH, 3, 2)
-        astral = c.poll("selection of the astral character", lambda: (lambda e: e if e.get("AXSelectedText") == "😀" else None)(c.element(PARAGRAPH)))
-        expect(astral["AXNumberOfCharacters"] == 11 and astral["AXSelectedTextRange"] == {"location": 3, "length": 2}, f"astral: {astral}")
-        # A range that splits the surrogate pair widens to the whole character.
-        c.run("set-range", PARAGRAPH, 4, 0)
-        split = c.poll("caret inside a surrogate pair rounds down", lambda: (lambda e: e if e["AXSelectedTextRange"] == {"location": 3, "length": 0} else None)(c.element(PARAGRAPH)))
-        step("utf16", astral=astral["AXSelectedTextRange"], split_caret=split["AXSelectedTextRange"])
-
-        # 5. Press.
-        c.run("press", BUTTON)
-        action = out.wait_for(lambda l: l.startswith("ACTION id=3"), 5, "ACTION from the button")
-        expect(action == "ACTION id=3 count=1 origin=Local", f"action line: {action}")
-        c.poll("button label after press", lambda: c.element(BUTTON).get("AXDescription") == "Submit (1)")
-        notes.wait_for(lambda l: "AXTitleChanged" in l and BUTTON in l, 5, "AXTitleChanged for the button")
-        time.sleep(0.3)
-        expect(len([l for l in out.lines if l.startswith("ACTION")]) == 1, f"one action only: {out.lines}")
-        step("press", action=action)
-
-        # 6. Hit test.
-        _, hit = c.run("hit", BUTTON)
-        expect(hit["hit"].get("AXIdentifier") == BUTTON, f"hit test: {hit}")
-        step("hit-test", role=hit["hit"].get("AXRole"))
-
-        # 7. Teardown.
-        proc.send_signal(signal.SIGTERM)
-        code = proc.wait(timeout=10)
-        expect(code == 0, f"fixture exit code {code}; stderr: {err.lines[-20:]}")
-        teardown = err.wait_for(lambda l: l.startswith("a11y-macos: teardown"), 2, "teardown line")
-        expect("released=3" in teardown and "pending_actions=0" in teardown, f"teardown: {teardown}")
-        _, after = c.run("get", BUTTON, expect_ok=False)
-        expect(not after.get("ok"), f"elements still reachable after exit: {after}")
-        time.sleep(0.5)
-        destroyed = [json.loads(l).get("identifier") for l in notes.lines if "AXUIElementDestroyed" in l]
-        step("teardown", exit=code, line=teardown, destroyed_notifications=destroyed)
-        return 0
-    except Failure as e:
-        print(f"FAIL {e}", flush=True)
+    labels = {"pass": "PASS (external AXUIElement client, AXIsProcessTrusted=true)",
+              "tcc-skip": "TCC SKIP (not trusted for accessibility; external client could not read the app)",
+              "fail": "FAIL"}
+    print(f"RESULT native-ax: {labels[native]} {native_why}".rstrip(), flush=True)
+    print(f"RESULT in-process-appkit: {in_process.upper()} {in_process_why}".rstrip(), flush=True)
+    if GH:
+        kind = {"pass": "notice", "tcc-skip": "warning", "fail": "error"}[native]
+        print(f"::{kind} title=native-ax {native}::{labels[native]} {native_why}".rstrip())
+        print(f"::{'notice' if in_process == 'pass' else 'error'} title=in-process-appkit {in_process}::{in_process_why or 'AppKit accessibility API walked from NSApp in-process'}")
+        summary = os.environ.get("GITHUB_STEP_SUMMARY")
+        if summary:
+            with open(summary, "a") as f:
+                f.write("### macOS accessibility\n\n| phase | outcome | detail |\n|---|---|---|\n")
+                f.write(f"| native-ax (external AXUIElement) | **{native}** | {native_why} |\n")
+                f.write(f"| in-process-appkit | **{in_process}** | {in_process_why} |\n")
+    if in_process != "pass" or native == "fail":
         return 1
-    finally:
-        if proc.poll() is None:
-            proc.kill()
-            proc.wait()
-        if observer is not None:
-            if observer.poll() is None:
-                observer.terminate()
-                try:
-                    observer.wait(timeout=5)
-                except subprocess.TimeoutExpired:
-                    observer.kill()
-            (evidence / "notifications.jsonl").write_text("\n".join(notes.lines) + "\n")
-        (evidence / "client-log.json").write_text(json.dumps(log, indent=2, ensure_ascii=False))
-        (evidence / "fixture-stdout.txt").write_text("\n".join(out.lines) + "\n")
-        (evidence / "fixture-stderr.txt").write_text("\n".join(err.lines) + "\n")
-        (evidence / "summary.json").write_text(json.dumps(summary, indent=2, ensure_ascii=False))
+    if native == "tcc-skip":
+        return 0 if args.allow_tcc_skip else 3
+    return 0
 
 
 if __name__ == "__main__":

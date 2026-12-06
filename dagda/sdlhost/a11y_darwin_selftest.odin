@@ -1,0 +1,247 @@
+#+build darwin
+package sdlhost
+
+// In-process AppKit accessibility probe for the examples/accessibility
+// fixture, compiled only with -define:DAGDA_A11Y_APPKIT_SELFTEST=true.
+//
+// It is independent of the adapter's model and element map: it starts at
+// NSApp and uses only AppKit's own accessibility API
+// (accessibilityAttributeValue:, accessibilityIsAttributeSettable:,
+// accessibilitySetValue:forAttribute:, accessibilityPerformAction:,
+// accessibilityActionNames, accessibilityHitTest:), the same entry points
+// AppKit's accessibility server calls for an external client. It covers the
+// case where the process running the tests may not read other processes
+// (no TCC grant); the external AXUIElement client stays the primary check.
+//
+// One stage runs per host loop turn, from a11y_poll, so writes queued by a
+// stage are applied by the host before the next stage reads them. Results go
+// to stderr as "a11y-appkit: ok|FAIL <check> <detail>" and end with
+// "a11y-appkit: PASS checks=N" or a FAIL line.
+
+import "base:intrinsics"
+import "core:c"
+import "core:fmt"
+import "core:strings"
+import NS "core:sys/darwin/Foundation"
+import objc "core:sys/darwin/ObjectiveC"
+
+DAGDA_A11Y_APPKIT_SELFTEST :: #config(DAGDA_A11Y_APPKIT_SELFTEST, false)
+
+when DAGDA_A11Y_APPKIT_SELFTEST {
+
+@(private = "file")
+SObj :: ^NS.Object
+
+@(private = "file")
+ssend :: intrinsics.objc_send
+
+@(private = "file")
+Selftest :: struct {
+	stage:  int,
+	turns:  int,
+	checks: int,
+	done:   bool,
+}
+
+@(private = "file")
+g_selftest: Selftest
+
+@(private = "file")
+cls :: proc(name: cstring) -> SObj {
+	return (SObj)(objc.objc_lookUpClass(name))
+}
+
+@(private = "file")
+nsapp :: proc() -> SObj {
+	return ssend(SObj, cls("NSApplication"), "sharedApplication")
+}
+
+@(private = "file")
+nsstr :: proc(s: string) -> SObj {
+	o := ssend(SObj, cls("NSString"), "alloc")
+	o = ssend(SObj, o, "initWithBytes:length:encoding:", raw_data(s), NS.UInteger(len(s)), NS.UInteger(4))
+	return ssend(SObj, o, "autorelease")
+}
+
+@(private = "file")
+attr :: proc(o: SObj, name: string) -> SObj {
+	if o == nil {return nil}
+	return ssend(SObj, o, "accessibilityAttributeValue:", nsstr(name))
+}
+
+@(private = "file")
+is_class :: proc(o: SObj, name: cstring) -> bool {
+	return o != nil && ssend(bool, o, "isKindOfClass:", cls(name))
+}
+
+@(private = "file")
+text_of :: proc(o: SObj) -> string {
+	if !is_class(o, "NSString") {return "<nil>"}
+	cs := ssend(cstring, o, "UTF8String")
+	return cs == nil ? "<nil>" : strings.clone(string(cs), context.temp_allocator)
+}
+
+@(private = "file")
+int_of :: proc(o: SObj) -> int {
+	if !is_class(o, "NSNumber") {return -1}
+	return int(ssend(c.longlong, o, "longLongValue"))
+}
+
+@(private = "file")
+attr_text :: proc(o: SObj, name: string) -> string {return text_of(attr(o, name))}
+
+@(private = "file")
+settable :: proc(o: SObj, name: string) -> bool {
+	return o != nil && ssend(bool, o, "accessibilityIsAttributeSettable:", nsstr(name))
+}
+
+@(private = "file")
+has_action :: proc(o: SObj, name: string) -> bool {
+	if o == nil {return false}
+	names := ssend(SObj, o, "accessibilityActionNames")
+	return names != nil && ssend(bool, names, "containsObject:", nsstr(name))
+}
+
+@(private = "file")
+set_attr :: proc(o: SObj, name: string, value: SObj) {
+	if o != nil {ssend(nil, o, "accessibilitySetValue:forAttribute:", value, nsstr(name))}
+}
+
+@(private = "file")
+press :: proc(o: SObj) {
+	if o != nil {ssend(nil, o, "accessibilityPerformAction:", nsstr("AXPress"))}
+}
+
+@(private = "file")
+children :: proc(o: SObj) -> []SObj {
+	arr := attr(o, "AXChildren")
+	if !is_class(arr, "NSArray") {return nil}
+	n := int(ssend(NS.UInteger, arr, "count"))
+	out := make([]SObj, n, context.temp_allocator)
+	for i in 0 ..< n {
+		out[i] = ssend(SObj, arr, "objectAtIndex:", NS.UInteger(i))
+	}
+	return out
+}
+
+@(private = "file")
+app_window :: proc() -> SObj {
+	wins := attr(nsapp(), "AXWindows")
+	if !is_class(wins, "NSArray") || ssend(NS.UInteger, wins, "count") == 0 {return nil}
+	return ssend(SObj, wins, "objectAtIndex:", NS.UInteger(0))
+}
+
+// find walks AppKit's tree from the window, by attribute value.
+@(private = "file")
+find :: proc(root: SObj, attribute: string, want: string, depth := 0) -> SObj {
+	if root == nil || depth > 6 {return nil}
+	if attr_text(root, attribute) == want {return root}
+	for child in children(root) {
+		if hit := find(child, attribute, want, depth + 1); hit != nil {return hit}
+	}
+	return nil
+}
+
+@(private = "file")
+by_id :: proc(ident: string) -> SObj {return find(app_window(), "AXIdentifier", ident)}
+
+@(private = "file")
+check :: proc(ok: bool, name: string, args: ..any) -> bool {
+	g_selftest.checks += 1
+	detail := fmt.tprint(..args)
+	if ok {
+		fmt.eprintf("a11y-appkit: ok %s %s\n", name, detail)
+	} else {
+		fmt.eprintf("a11y-appkit: FAIL %s %s\n", name, detail)
+		g_selftest.done = true
+	}
+	return ok
+}
+
+@(private = "file")
+same :: proc(a, b: SObj) -> bool {
+	return a != nil && b != nil && ssend(bool, a, "isEqual:", b)
+}
+
+appkit_selftest_step :: proc(h: ^Host) {
+	st := &g_selftest
+	if st.done {return}
+	st.turns += 1
+	if st.turns % 4 != 0 {return} // let queued actions apply between stages
+	pool := ssend(SObj, ssend(SObj, cls("NSAutoreleasePool"), "alloc"), "init")
+	defer ssend(nil, pool, "drain")
+
+	yes := ssend(SObj, cls("NSNumber"), "numberWithBool:", bool(true))
+	switch st.stage {
+	case 0:
+		heading, body, title := by_id("canvas.heading"), by_id("canvas.body"), by_id("canvas.title")
+		submit, bold := by_id("canvas.submit"), by_id("toolbar.bold")
+		if !check(heading != nil && body != nil && title != nil && submit != nil && bold != nil, "tree", "all five canvas elements under AXWindows[0]") {return}
+		check(attr_text(heading, "AXRole") == "AXHeading" && int_of(attr(heading, "AXValue")) == 1 && attr_text(heading, "AXDescription") == "Accessibility Demo", "heading", attr_text(heading, "AXRole"), attr_text(heading, "AXDescription"))
+		check(attr_text(body, "AXRole") == "AXTextArea" && attr_text(body, "AXValue") == "Hello café" && attr_text(body, "AXDescription") == "Document body", "body", attr_text(body, "AXRole"), attr_text(body, "AXValue"))
+		check(attr_text(title, "AXRole") == "AXTextField" && attr_text(title, "AXValue") == "Draft", "title-field", attr_text(title, "AXRole"))
+		check(attr_text(submit, "AXRole") == "AXButton" && has_action(submit, "AXPress"), "submit", attr_text(submit, "AXDescription"))
+		check(attr_text(bold, "AXRole") == "AXCheckBox" && attr_text(bold, "AXSubrole") == "AXToggle" && int_of(attr(bold, "AXValue")) == 0, "bold-toggle", int_of(attr(bold, "AXValue")))
+		check(find(app_window(), "AXTitle", "File") != nil && find(app_window(), "AXTitle", "View") != nil, "menu-bar-items", "File and View")
+		// The contract: read-only nodes refuse every write.
+		check(!settable(heading, "AXValue") && !settable(heading, "AXFocused") && !settable(heading, "AXSelectedTextRange") && !settable(heading, "AXSelectedText") && !has_action(heading, "AXPress"), "heading-read-only")
+		check(settable(body, "AXValue") && settable(body, "AXSelectedTextRange") && settable(body, "AXFocused"), "body-writable")
+		check(settable(submit, "AXFocused") && !settable(submit, "AXValue") && !settable(submit, "AXSelectedText"), "button-contract")
+		set_attr(heading, "AXValue", nsstr("hijack"))
+		set_attr(heading, "AXFocused", yes)
+		set_attr(heading, "AXSelectedTextRange", ssend(SObj, cls("NSValue"), "valueWithRange:", NS.Range{0, 1}))
+	case 1:
+		heading := by_id("canvas.heading")
+		focused := attr(nsapp(), "AXFocusedUIElement")
+		check(int_of(attr(heading, "AXValue")) == 1 && attr_text(heading, "AXDescription") == "Accessibility Demo" && !same(focused, heading), "heading-writes-refused", "value", int_of(attr(heading, "AXValue")))
+		set_attr(by_id("canvas.body"), "AXFocused", yes)
+	case 2:
+		focused := attr(nsapp(), "AXFocusedUIElement")
+		check(attr_text(focused, "AXIdentifier") == "canvas.body", "focus", attr_text(focused, "AXIdentifier"))
+		set_attr(by_id("canvas.body"), "AXSelectedTextRange", ssend(SObj, cls("NSValue"), "valueWithRange:", NS.Range{6, 4}))
+	case 3:
+		body := by_id("canvas.body")
+		r := ssend(NS.Range, attr(body, "AXSelectedTextRange"), "rangeValue")
+		check(attr_text(body, "AXSelectedText") == "café" && r.location == 6 && r.length == 4, "selection-utf16", attr_text(body, "AXSelectedText"), r)
+		set_attr(body, "AXValue", nsstr("Hello café!"))
+	case 4:
+		check(attr_text(by_id("canvas.body"), "AXValue") == "Hello café!", "value-commit", attr_text(by_id("canvas.body"), "AXValue"))
+		press(by_id("canvas.submit"))
+		press(by_id("toolbar.bold"))
+	case 5:
+		check(int_of(attr(by_id("toolbar.bold"), "AXValue")) == 1, "toggle-press", int_of(attr(by_id("toolbar.bold"), "AXValue")))
+		submit := by_id("canvas.submit")
+		frame := ssend(NS.Rect, attr(submit, "AXFrame"), "rectValue")
+		centre := NS.Point{frame.origin.x + frame.size.width / 2, frame.origin.y + frame.size.height / 2}
+		hit := ssend(SObj, nsapp(), "accessibilityHitTest:", centre)
+		check(same(hit, submit), "hit-test", attr_text(hit, "AXIdentifier"))
+		press(find(app_window(), "AXTitle", "File"))
+	case 6:
+		file := find(app_window(), "AXTitle", "File")
+		menu := find(file, "AXRole", "AXMenu")
+		new_item, save := find(menu, "AXTitle", "New"), find(menu, "AXTitle", "Save")
+		if !check(menu != nil && new_item != nil && save != nil, "menu-open", "AXMenuBarItem File > AXMenu > New, Save") {return}
+		focused := attr(nsapp(), "AXFocusedUIElement")
+		check(attr_text(new_item, "AXRole") == "AXMenuItem" && has_action(new_item, "AXPress") && same(focused, new_item), "menu-item-enabled-highlighted", attr_text(focused, "AXTitle"))
+		enabled := attr(save, "AXEnabled")
+		check(is_class(enabled, "NSNumber") && !ssend(bool, enabled, "boolValue") && !has_action(save, "AXPress"), "menu-item-disabled", "no AXPress offered")
+		// (The external phase proves AppKit refuses AXPress on it.)
+	case 7:
+		file := find(app_window(), "AXTitle", "File")
+		check(find(file, "AXRole", "AXMenu") != nil, "menu-stays-open")
+		press(find(find(file, "AXRole", "AXMenu"), "AXTitle", "New"))
+	case 8:
+		check(find(find(app_window(), "AXTitle", "File"), "AXRole", "AXMenu") == nil, "menu-item-press-closes")
+		press(find(app_window(), "AXTitle", "View"))
+	case 9:
+		wrap := find(find(find(app_window(), "AXTitle", "View"), "AXRole", "AXMenu"), "AXTitle", "Word Wrap")
+		check(attr_text(wrap, "AXMenuItemMarkChar") == "✓", "menu-item-checked", attr_text(wrap, "AXMenuItemMarkChar"))
+		press(wrap)
+	case 10:
+		fmt.eprintf("a11y-appkit: PASS checks=%d\n", st.checks)
+		st.done = true
+	}
+	st.stage += 1
+}
+
+} // when DAGDA_A11Y_APPKIT_SELFTEST

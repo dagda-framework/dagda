@@ -14,6 +14,8 @@
 //   macos_ax_client hit      <pid> <identifier>      (hit-tests the centre of the element's frame)
 //   macos_ax_client observe  <pid> <seconds> <identifier>...
 //
+// An <identifier> of the form title:<text> matches AXTitle (menu bar and menu items).
+//
 // Exit status: 0 on success, 2 on usage errors, 3 when the process is not
 // trusted for accessibility, 4 when an element is missing, 5 when an AX call
 // fails. Build: clang -framework ApplicationServices -framework CoreFoundation
@@ -132,7 +134,7 @@ static int string_attr_equals(AXUIElementRef el, CFStringRef attr, const char *w
 static const char *ATTRS[] = {
 	"AXRole", "AXSubrole", "AXRoleDescription", "AXTitle", "AXDescription", "AXValue",
 	"AXIdentifier", "AXFocused", "AXEnabled", "AXFrame", "AXNumberOfCharacters",
-	"AXSelectedTextRange", "AXSelectedText", "AXInsertionPointLineNumber",
+	"AXSelectedTextRange", "AXSelectedText", "AXInsertionPointLineNumber", "AXMenuItemMarkChar",
 };
 
 static void print_actions(AXUIElementRef el) {
@@ -195,8 +197,10 @@ static void print_element(AXUIElementRef el, int depth, int max_depth) {
 }
 
 // find_by_identifier walks the tree depth-first; returns a retained element.
+// "title:<text>" matches AXTitle instead of AXIdentifier.
 static AXUIElementRef find_by_identifier(AXUIElementRef el, const char *ident, int depth) {
-	if (string_attr_equals(el, kAXIdentifierAttribute, ident)) { CFRetain(el); return el; }
+	int by_title = strncmp(ident, "title:", 6) == 0;
+	if (by_title ? string_attr_equals(el, kAXTitleAttribute, ident + 6) : string_attr_equals(el, kAXIdentifierAttribute, ident)) { CFRetain(el); return el; }
 	if (depth > 8) return NULL;
 	CFTypeRef kids = copy_attr(el, kAXChildrenAttribute);
 	AXUIElementRef found = NULL;

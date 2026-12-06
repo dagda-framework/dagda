@@ -414,7 +414,7 @@ jobs:
       - name: Run the Cocoa caret probe with native macOS CGEvent pointer clicks
         run: python3 examples/shared-text/tests/cocoa_caret_probe.py --require-driver cocoa --input-mode native
 
-      - name: Run the native macOS accessibility acceptance (AXUIElement client)
+      - name: Run the macOS accessibility acceptance (native AX client + in-process AppKit)
         run: python3 tests/accessibility/macos_ax_acceptance.py --evidence build/macos-ax
 
       - name: Upload the macOS accessibility evidence
