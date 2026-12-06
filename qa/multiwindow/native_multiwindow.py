@@ -466,7 +466,7 @@ def scenario(be, drv, ev, sock, log):
     ev.passed()
 
     ev.begin("driver-edit-b")
-    rev_b = drv.run("edits", window=wb)
+    rev_b = drv.run("edits", 1, window=wb)
     commit = drv.run("commit", 1, "set_body", 0, "text", "remote B", window=wb)
     ev.note(edits_b=rev_b, commit=commit)
     until("B body 'remote B'", lambda: bodies()[1] == "remote B" or None)
