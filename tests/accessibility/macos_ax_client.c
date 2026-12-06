@@ -291,18 +291,39 @@ int main(int argc, char **argv) {
 			"AXValueChanged", "AXSelectedTextChanged", "AXFocusedUIElementChanged",
 			"AXTitleChanged", "AXUIElementDestroyed", "AXCreated", "AXLayoutChanged",
 		};
-		// Register on the application (focus and creation) and on each named element.
-		for (size_t i = 0; i < sizeof NOTES / sizeof *NOTES; i++) {
+		// Register on the application (focus and creation) and on each named
+		// element, and report where each registration landed: the element's
+		// identifier and role as the server answers them, and the
+		// AXObserverAddNotification result per notification.
+		size_t note_count = sizeof NOTES / sizeof *NOTES;
+		for (size_t i = 0; i < note_count; i++) {
 			CFStringRef n = CFStringCreateWithCString(NULL, NOTES[i], kCFStringEncodingUTF8);
 			AXObserverAddNotification(obs, app, n, NULL);
-			for (int a = 4; a < argc; a++) {
-				AXUIElementRef el = find_by_identifier(app, argv[a], 0);
-				if (el) { AXObserverAddNotification(obs, el, n, NULL); CFRelease(el); }
-			}
 			CFRelease(n);
 		}
+		printf("{\"observing\":true,\"registered\":[");
+		for (int a = 4; a < argc; a++) {
+			AXUIElementRef el = find_by_identifier(app, argv[a], 0);
+			printf("%s{\"requested\":", a > 4 ? "," : ""); json_string(argv[a]);
+			if (!el) { fputs(",\"found\":false}", stdout); continue; }
+			CFTypeRef ident = copy_attr(el, kAXIdentifierAttribute);
+			fputs(",\"found\":true,\"identifier\":", stdout); json_value(ident, 0);
+			if (ident) CFRelease(ident);
+			CFTypeRef role = copy_attr(el, kAXRoleAttribute);
+			fputs(",\"role\":", stdout); json_value(role, 0);
+			if (role) CFRelease(role);
+			fputs(",\"results\":{", stdout);
+			for (size_t i = 0; i < note_count; i++) {
+				CFStringRef n = CFStringCreateWithCString(NULL, NOTES[i], kCFStringEncodingUTF8);
+				AXError e = AXObserverAddNotification(obs, el, n, NULL);
+				CFRelease(n);
+				printf("%s\"%s\":%d", i ? "," : "", NOTES[i], (int)e);
+			}
+			fputs("}}", stdout);
+			CFRelease(el);
+		}
+		puts("]}");
 		CFRunLoopAddSource(CFRunLoopGetCurrent(), AXObserverGetRunLoopSource(obs), kCFRunLoopDefaultMode);
-		puts("{\"observing\":true}");
 		fflush(stdout);
 		CFRunLoopRunInMode(kCFRunLoopDefaultMode, seconds, false);
 		puts("{\"done\":true}");

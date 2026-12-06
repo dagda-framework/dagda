@@ -326,7 +326,17 @@ def phase_native(evidence, client_path, app, stock_app, step):
 
         observer = subprocess.Popen([str(client_path), "observe", str(proc.pid), "60", BODY, SUBMIT, HEADING, BOLD], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         notes = LineReader(observer.stdout, "observer")
-        notes.wait_for(lambda l: '"observing"' in l, 10, "observer start")
+        started = json.loads(notes.wait_for(lambda l: '"observing"' in l, 10, "observer start"))
+        # Each observer must sit on the node it was asked for: found by its
+        # identifier, answering that identifier and its role, and accepting
+        # the registrations the checks below wait on.
+        registered = {r["requested"]: r for r in started.get("registered", [])}
+        for ident in (BODY, SUBMIT, HEADING, BOLD):
+            r = registered.get(ident) or {}
+            res = r.get("results") or {}
+            expect(r.get("found") and r.get("identifier") == ident and res.get("AXValueChanged") == 0 and res.get("AXUIElementDestroyed") == 0,
+                   f"observer registration for {ident}: {r}")
+        step("native", "observers", registered={k: {"role": v.get("role"), "results": v.get("results")} for k, v in registered.items()})
 
         # Writes to the read-only heading: compared with AppKit's own
         # read-only label (the platform baseline), and checked against the
@@ -407,13 +417,25 @@ def phase_native(evidence, client_path, app, stock_app, step):
         # Press and toggle.
         c.run("press", SUBMIT)
         expect(out.wait_for(lambda l: l.startswith("ACTION id=4"), 5, "submit ACTION") == "ACTION id=4 origin=Local count=1", f"submit: {out.lines}")
-        c.run("press", BOLD)
-        expect(out.wait_for(lambda l: l.startswith("ACTION id=5"), 5, "bold ACTION") == "ACTION id=5 origin=Local bold=true", f"bold: {out.lines}")
-        c.poll("bold AXValue 1", lambda: c.element(BOLD).get("AXValue") == 1)
-        notes.wait_for(lambda l: "AXValueChanged" in l and BOLD in l, 5, "AXValueChanged for the toggle")
+        # The toggle: each press flips the app's state once (its ACTION line),
+        # AXValue follows, and the toggle node posts AXValueChanged whose
+        # value, read by the observer when the notification arrives, is
+        # already the new state.
+        def bold_changes(value):
+            return [json.loads(l) for l in notes.lines if '"AXValueChanged"' in l and f'"identifier":"{BOLD}"' in l
+                    and json.loads(l).get("value") == value]
+        toggles = []
+        for want, state in ((1, "true"), (0, "false")):
+            seen = len(bold_changes(want))
+            c.run("press", BOLD)
+            line = f"ACTION id=5 origin=Local bold={state}"
+            out.wait_for(lambda l, line=line: l == line, 5, line)
+            c.poll(f"bold AXValue {want}", lambda want=want: c.element(BOLD).get("AXValue") == want)
+            notes.wait_for(lambda l, want=want, seen=seen: len(bold_changes(want)) > seen, 5, f"AXValueChanged on {BOLD} with value {want}")
+            toggles.append(bold_changes(want)[-1])
         time.sleep(0.3)
-        expect(out.count("ACTION id=4") == 1 and out.count("ACTION id=5") == 1, f"one action each: {out.lines}")
-        step("native", "press")
+        expect(out.count("ACTION id=4") == 1 and out.count("ACTION id=5") == 2, f"one action per press: {out.lines}")
+        step("native", "press", toggle_notifications=[{"value": n["value"], "role": n["role"]} for n in toggles])
 
         hit = c.run("hit", SUBMIT)[1]["hit"]
         expect(hit.get("AXIdentifier") == SUBMIT, f"hit: {hit}")

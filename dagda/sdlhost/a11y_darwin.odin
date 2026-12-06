@@ -95,6 +95,7 @@ A11y_State :: struct {
 	child_arrays:   map[A11y_Key]Obj, // retained NSArray per parent with children
 	prev_values:    map[A11y_Key]string, // cloned, for change notifications
 	prev_names:     map[A11y_Key]string, // cloned
+	prev_numbers:   map[A11y_Key]int,    // numeric AXValue (toggle state, heading level) last reported
 	synced:         bool,
 	actions:        [dynamic]A11y_Mac_Action,
 	// Reused scratch, so structure changes allocate only on growth.
@@ -621,16 +622,29 @@ el_value :: proc "c" (self: Obj, _: objc.SEL) -> Obj {
 	_, n := live_node(self)
 	if n == nil {return nil}
 	#partial switch mac_role(n) {
-	case .Toggle:
-		return ns_number(.Indeterminate in n.states ? 2 : (.Checked in n.states ? 1 : 0))
-	case .Heading:
-		return ns_number(max(n.level, 0))
+	case .Toggle, .Heading:
+		return ns_number(numeric_value(n))
 	case .Text_Field, .Text_Area:
 		return ns_string(n.value)
 	case .Static_Text:
 		return ns_string(len(n.value) > 0 ? n.value : n.name)
 	}
 	return nil
+}
+
+// numeric_value is the number el_value reports for a node, or -1 when its
+// AXValue is not a number. A change posts AXValueChanged: a toggle's state
+// lives in its states, not in its text value, so the text comparison alone
+// never notices a press.
+@(private = "file")
+numeric_value :: proc "contextless" (n: ^A11y_Model_Node) -> int {
+	#partial switch mac_role(n) {
+	case .Toggle:
+		return .Indeterminate in n.states ? 2 : (.Checked in n.states ? 1 : 0)
+	case .Heading:
+		return max(n.level, 0)
+	}
+	return -1
 }
 
 @(private = "file")
@@ -1372,6 +1386,7 @@ a11y_destroy :: proc(h: ^Host) {
 	delete(st.prev_values)
 	for _, v in st.prev_names {delete(v)}
 	delete(st.prev_names)
+	delete(st.prev_numbers)
 	for a in st.actions {
 		if len(a.text) > 0 {delete(a.text)}
 	}
@@ -1508,6 +1523,7 @@ reconcile :: proc(st: ^A11y_State) -> (value_changed_focused: bool) {
 		delete_key(&st.elements, key)
 		if v, ok := st.prev_values[key]; ok {delete(v); delete_key(&st.prev_values, key)}
 		if v, ok := st.prev_names[key]; ok {delete(v); delete_key(&st.prev_names, key)}
+		delete_key(&st.prev_numbers, key)
 		changed_set = true
 	}
 	if changed_set || st.root_children == nil {
@@ -1523,8 +1539,14 @@ reconcile :: proc(st: ^A11y_State) -> (value_changed_focused: bool) {
 			st.prev_names[n.key] = strings.clone(n.name)
 			if ok && st.synced {post(el, "AXTitleChanged")}
 		}
+		if num := numeric_value(&n); num >= 0 {
+			if prev, ok := st.prev_numbers[n.key]; !ok || prev != num {
+				st.prev_numbers[n.key] = num
+				if ok && st.synced {post(el, "AXValueChanged")}
+			}
+		}
 		if prev, ok := st.prev_values[n.key]; !ok || prev != n.value {
-			if ok && st.synced {
+			if ok && st.synced && numeric_value(&n) < 0 { // a numeric AXValue is reported above
 				post_value_changed(el, &n, prev)
 				if .Focused in n.states {value_changed_focused = true}
 			}
