@@ -133,6 +133,11 @@ Frame :: struct {
 	// Resolved submenu structure of menu items (see menu_tree_of). Borrowed,
 	// not owned, like menu_checks.
 	menu_tree: []Menu_Tree_Entry,
+	// Resolved per-element clockwise rotations in degrees (see rotation_of).
+	// Borrowed, not owned: resolve and resolve_canvas leave it empty, a host
+	// fills it with storage it keeps alive as long as the frame, and
+	// frame_destroy does not free it.
+	rotations: []Element_Rotation,
 }
 
 actions_for :: proc(kind: Element_Kind) -> Action_Set {
@@ -336,7 +341,7 @@ hit_test :: proc(frame: Frame, p: Point) -> (Object_Id, bool) {
 			if el.zoomed && frame.has_zoom && !contains(frame.zoom_clip_window, p) {
 				continue
 			}
-			if contains(el.bounds, p) {
+			if contains_rotated(el.bounds, p, rotation_of(frame, el.info.id)) {
 				return el.info.id, true
 			}
 		}

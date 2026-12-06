@@ -1169,6 +1169,7 @@ host_sync_driver_frame :: proc(h: ^Host) {
 		menu_tree      = h.driver_menu_tree[:],
 		dropdowns      = h.frame.dropdowns,
 		color_pickers  = h.frame.color_pickers,
+		rotations      = h.frame.rotations,
 	}
 }
 

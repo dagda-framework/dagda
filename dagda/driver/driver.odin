@@ -403,6 +403,10 @@ write_resolved_element :: proc(b: ^strings.Builder, frame: dagda.Frame, el: dagd
 	write_tooltip(b, frame, el)
 	write_dropdown(b, frame, el)
 	write_color_picker(b, frame, el)
+	if angle := dagda.rotation_of(frame, el.info.id); angle != 0 {
+		strings.write_string(b, ",\"rotation\":")
+		write_f32_exact(b, angle)
+	}
 	strings.write_string(b, ",\"actions\":[")
 	first := true
 	if .Activate in el.actions {
