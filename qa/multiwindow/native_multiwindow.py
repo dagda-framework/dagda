@@ -406,6 +406,27 @@ def scenario(be, drv, ev, sock, log):
     def bodies():
         return drv.text(wa, "doc.body"), drv.text(wb, "doc.body")
 
+    def want_bodies(want, what=None):
+        seen = []
+        def check():
+            seen[:] = [bodies()]
+            return seen[0] == want or None
+        try:
+            until(what or f"bodies {want}", check)
+        except StageFailure as e:
+            raise StageFailure(f"{e}; bodies were {seen[0] if seen else None}, want {want}")
+
+    def focus_field(title):
+        # A click on an inactive window activates it; the field takes the
+        # caret from a click once the window is active (Cocoa first-mouse
+        # rule, and SDL on Windows). Both clicks are OS input.
+        first = be.click_body(title)
+        until(f"OS focus on {title}", lambda: be.focused_title() == title or None)
+        time.sleep(0.7)  # not a double click
+        second = be.click_body(title)
+        time.sleep(0.3)
+        return {"activate_click": first, "field_click": second, "os_focus": be.os_focus()}
+
     def status(w):
         return drv.text(w, "doc.status")
 
@@ -433,15 +454,14 @@ def scenario(be, drv, ev, sock, log):
     ev.passed()
 
     ev.begin("focus-a")
-    ev.note(click=be.click_body(TITLE_A))
-    until("OS focus on A", lambda: be.focused_title() == TITLE_A or None)
+    ev.note(focus=focus_field(TITLE_A))
     until("driver active window A", lambda: drv.windows()["active_window"] == wa or None)
     ev.note(os_focus=be.os_focus(), driver_active=drv.windows()["active_window"])
     ev.passed()
 
     ev.begin("type-a")
     ev.note(keys=be.keys("end", "q"))
-    until("A body 'Doc A initialq'", lambda: bodies() == ("Doc A initialq", "Doc B initial") or None)
+    want_bodies(("Doc A initialq", "Doc B initial"), "A body 'Doc A initialq'")
     ev.note(bodies=bodies())
     ev.passed()
 
@@ -461,7 +481,7 @@ def scenario(be, drv, ev, sock, log):
     expect(active == wa, f"driver active window moved to {active}")
     expect(bodies() == ("Doc A initialq", "remote B"), f"bodies {bodies()}")
     ev.note(keys=be.keys("x"))
-    until("x at A's caret", lambda: bodies() == ("Doc A initialqx", "remote B") or None)
+    want_bodies(("Doc A initialqx", "remote B"), "x at A's caret")
     ev.note(screenshot=be.screenshot("after-driver-edit-b"), os_focus=be.os_focus())
     ev.passed()
 
@@ -470,7 +490,7 @@ def scenario(be, drv, ev, sock, log):
     until("A saved=1", lambda: "saved=1" in status(wa) or None)
     expect("saved=0" in status(wb), f"Save reached B: {status(wb)}")
     ev.note(keys=be.keys("primary+z"))
-    until("A undo", lambda: bodies() == ("Doc A initialq", "remote B") or None)
+    want_bodies(("Doc A initialq", "remote B"), "A undo")
     time.sleep(0.3)
     expect(bodies()[1] == "remote B" and "saved=0" in status(wb), f"B changed: {bodies()} {status(wb)}")
     expect(be.focused_title() == TITLE_A, f"OS focus left A: {be.os_focus()}")
@@ -478,22 +498,20 @@ def scenario(be, drv, ev, sock, log):
     ev.passed()
 
     ev.begin("focus-b")
-    ev.note(click=be.click_body(TITLE_B))
-    until("OS focus on B", lambda: be.focused_title() == TITLE_B or None)
+    ev.note(focus=focus_field(TITLE_B))
     until("driver active window B", lambda: drv.windows()["active_window"] == wb or None)
     ev.note(keys=be.keys("end", "y"))
-    until("y in B", lambda: bodies() == ("Doc A initialq", "remote By") or None)
+    want_bodies(("Doc A initialq", "remote By"), "y in B")
     ev.note(keys=be.keys("primary+s"))
     until("B saved=1", lambda: "saved=1" in status(wb) or None)
     expect("saved=1" in status(wa), f"A's save count changed: {status(wa)}")
     ev.note(keys=be.keys("primary+z"))
-    until("B undo", lambda: bodies() == ("Doc A initialq", "remote B") or None)
+    want_bodies(("Doc A initialq", "remote B"), "B undo")
     ev.note(status_a=status(wa), status_b=status(wb), os_focus=be.os_focus())
     ev.passed()
 
     ev.begin("close-a")
-    ev.note(click=be.click_body(TITLE_A))
-    until("OS focus on A", lambda: be.focused_title() == TITLE_A or None)
+    ev.note(focus=focus_field(TITLE_A))
     ev.note(close=be.close(TITLE_A))
     until("driver lists only B", lambda: [w["id"] for w in drv.windows()["windows"]] == [wb] or None)
     until("A gone from the OS", lambda: be.window(TITLE_A) is None or None)
@@ -501,8 +519,7 @@ def scenario(be, drv, ev, sock, log):
     ev.note(driver=drv.windows(), os_focus=be.os_focus(), body_b=drv.text(wb, "doc.body"), log=read(log))
     expect(drv.text(wb, "doc.body") == "remote B", "B's document changed")
     # B is still usable by OS input.
-    ev.note(click=be.click_body(TITLE_B))
-    until("OS focus on B", lambda: be.focused_title() == TITLE_B or None)
+    ev.note(focus=focus_field(TITLE_B))
     ev.note(keys=be.keys("end", "y"))
     until("B takes typing after A closed", lambda: drv.text(wb, "doc.body") == "remote By" or None)
     ev.passed()
@@ -582,6 +599,8 @@ def main():
         ev.note(traceback=traceback.format_exc().splitlines()[-6:])
         try:
             ev.note(os_focus=be.os_focus(), screenshot=be.screenshot("failure"), log=read(log))
+            ev.note(driver_state={w["title"]: {r: drv.text(w["id"], r) for r in ("doc.body", "doc.status")}
+                                  for w in drv.windows()["windows"]})
         except Exception as e2:
             ev.note(diagnostics_error=str(e2))
     finally:
