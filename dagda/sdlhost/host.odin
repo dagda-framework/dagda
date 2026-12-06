@@ -300,7 +300,7 @@ App :: struct {
 	// are unaffected.
 	menus_hidden:   ^bool,
 	// Optional opt-in standard keyboard shortcuts (Print, Save, Find, New,
-	// Open, Save As) bound to
+	// Open, Save As, Bold, Italic, Underline) bound to
 	// app-owned menu-bar item IDs in menus. Borrowed under the same
 	// slice-borrowing and host-thread refresh rules as menus and context_menus:
 	// pass the slice once, keep its backing array valid until run returns, and
@@ -315,7 +315,8 @@ App :: struct {
 	// on that chord and neither row displays the shortcut label.
 	//
 	// Shortcuts use the host's primary-modifier rule (Ctrl on Windows/Linux,
-	// Command/GUI on macOS) with P, S, F, N, or O, or Shift+S for Save As, on
+	// Command/GUI on macOS) with P, S, F, N, O, B, I, or U, or Shift+S for
+	// Save As, on
 	// initial non-repeat key-down. They ignore key-up, repeat, Alt and the
 	// non-primary modifier, and Shift on any key but S; primary+S is only
 	// Save and primary+Shift+S only Save As, so both can be bound. Open
@@ -1075,6 +1076,15 @@ parse_menu_shortcut_control_key :: proc(name: string) -> (key: sdl.Keycode, mod:
 			seen_key = true
 		case "o":
 			key = sdl.K_O
+			seen_key = true
+		case "b":
+			key = sdl.K_B
+			seen_key = true
+		case "i":
+			key = sdl.K_I
+			seen_key = true
+		case "u":
+			key = sdl.K_U
 			seen_key = true
 		case:
 			return 0, {}, false, false
