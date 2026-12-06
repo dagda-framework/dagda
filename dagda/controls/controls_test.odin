@@ -314,3 +314,172 @@ test_overflow_is_reported :: proc(t: ^testing.T) {
 	_, found := find_hit(&f.ui, 2)
 	testing.expect(t, !found)
 }
+
+// --- admission is atomic across every table (review of #227) ---------------
+
+@(private = "file")
+Tables :: [14]int
+
+// admit_case builds control 0, then control 1 with one table too small for
+// it, and checks that control 1 left nothing behind in any table.
+@(private = "file")
+admit_case :: proc(t: ^testing.T, name: string, cap: Capacity, build: proc(ui: ^Ui, which: int), dropped_id: dagda.Object_Id) {
+	ui: Ui
+	testing.expect(t, ui_init(&ui, .Light, capacity = cap), name)
+	defer ui_destroy(&ui)
+	ui_begin(&ui, {800, 600})
+	build(&ui, 0)
+	after_first := counts(&ui)
+	testing.expect(t, !ui.overflow, name)
+	build(&ui, 1)
+	testing.expectf(t, ui.overflow, "%s: overflow is reported", name)
+	testing.expectf(t, counts(&ui) == after_first, "%s: the dropped control left entries: %v -> %v", name, after_first, counts(&ui))
+	c := ui_end(&ui)
+	for e in c.elements {
+		testing.expectf(t, e.info.id != dropped_id, "%s: dropped element %d is in the canvas", name, dropped_id)
+	}
+	_, active := activate(&ui, dropped_id)
+	testing.expectf(t, !active, "%s: dropped control %d still activates", name, dropped_id)
+	for s in scopes(&ui) {
+		for mem in s.members {
+			testing.expectf(t, mem != dropped_id, "%s: dropped control %d is a scope member", name, dropped_id)
+		}
+	}
+	// The next build, with nothing too big, is whole again.
+	ui_begin(&ui, {800, 600})
+	build(&ui, 0)
+	_ = ui_end(&ui)
+	testing.expect(t, !ui.overflow, name)
+}
+
+@(private = "file")
+shared_bar: Toolbar
+@(private = "file")
+shared_t: ^testing.T
+
+@(test)
+test_admission_is_atomic_per_table :: proc(t: ^testing.T) {
+	shared_t = t
+	cap := DEFAULT_CAPACITY
+	cap.styles = 1
+	admit_case(t, "button styles", cap, proc(ui: ^Ui, i: int) {
+		button(ui, {dagda.Object_Id(1 + i), "b"}, {0, f32(i) * 40, 100, 30}, "B")
+	}, 2)
+
+	cap = DEFAULT_CAPACITY
+	cap.toggles = 1
+	admit_case(t, "toggles", cap, proc(ui: ^Ui, i: int) {
+		checkbox(ui, {dagda.Object_Id(1 + i), "c"}, {0, f32(i) * 40, 200, 30}, "C", .On)
+	}, 2)
+
+	cap = DEFAULT_CAPACITY
+	cap.toggles = 1
+	admit_case(t, "toolbar toggle item", cap, proc(ui: ^Ui, i: int) {
+		if i == 0 {
+			shared_bar = toolbar_begin(ui, {50, "bar"}, {0, 100, 600, 40})
+		}
+		_, ok := toolbar_button(ui, &shared_bar, {dagda.Object_Id(1 + i), "item"}, "Item", i == 0)
+		testing.expect(shared_t, ok == (i == 0))
+	}, 2)
+
+	cap = DEFAULT_CAPACITY
+	cap.scopes = 1
+	admit_case(t, "scopes", cap, proc(ui: ^Ui, i: int) {
+		d := dialog_begin(ui, {dagda.Object_Id(100 + i), "dlg"}, "Title", {300, 200})
+		dialog_end(ui, &d)
+	}, 101)
+
+	cap = DEFAULT_CAPACITY
+	cap.scope_members = 1
+	admit_case(t, "scope members", cap, proc(ui: ^Ui, i: int) {
+		if i == 0 {
+			shared_bar = toolbar_begin(ui, {50, "bar"}, {0, 100, 600, 40})
+		}
+		_, ok := toolbar_button(ui, &shared_bar, {dagda.Object_Id(1 + i), "item"}, "Item")
+		testing.expect(shared_t, ok == (i == 0))
+	}, 2)
+
+	cap = DEFAULT_CAPACITY
+	cap.text_bytes = 3
+	admit_case(t, "text bytes", cap, proc(ui: ^Ui, i: int) {
+		slider(ui, {dagda.Object_Id(1 + i), "s"}, {0, f32(i) * 40, 300, 30}, i == 0 ? 5 : 100, 0, 100)
+	}, 2)
+
+	cap = DEFAULT_CAPACITY
+	cap.edit_targets = 1
+	admit_case(t, "edit targets", cap, proc(ui: ^Ui, i: int) {
+		text_input(ui, {dagda.Object_Id(1 + i), "f"}, {0, f32(i) * 80, 300, 70}, "Name", "x", "placeholder")
+	}, 2)
+
+	cap = DEFAULT_CAPACITY
+	cap.graphics = 3
+	admit_case(t, "graphics", cap, proc(ui: ^Ui, i: int) {
+		checkbox(ui, {dagda.Object_Id(1 + i), "c"}, {0, f32(i) * 40, 200, 30}, "C", .On)
+	}, 2)
+}
+
+// The review's own case: two styles are needed, one fits.
+@(test)
+test_review_capacity_is_atomic :: proc(t: ^testing.T) {
+	ui: Ui
+	cap := DEFAULT_CAPACITY
+	cap.styles = 1
+	testing.expect(t, ui_init(&ui, .Light, capacity = cap))
+	defer ui_destroy(&ui)
+	ui_begin(&ui, {480, 640})
+	button(&ui, {1, "first"}, {0, 0, 100, 25}, "A")
+	button(&ui, {2, "second"}, {0, 30, 100, 25}, "B")
+	canvas := ui_end(&ui)
+	testing.expect(t, ui.overflow)
+	testing.expect_value(t, len(canvas.elements), 1)
+	_, active := activate(&ui, 2)
+	testing.expect(t, !active, "dropped button must not activate")
+}
+
+// A toolbar built between a dialog's buttons: the dialog keeps both buttons
+// and gains the toolbar as a child scope (#179 nesting: a member that names
+// a scope), and the toolbar keeps its own members.
+@(test)
+test_interleaved_scopes_nest :: proc(t: ^testing.T) {
+	ui: Ui
+	testing.expect(t, ui_init(&ui, .Light))
+	defer ui_destroy(&ui)
+	ui_begin(&ui, {800, 600})
+	dlg := dialog_begin(&ui, {100, "dialog"}, "Preferences", {580, 450})
+	dialog_button(&ui, &dlg, {101, "reset"}, "Reset")
+	bar := toolbar_begin(&ui, {200, "fmt"}, {140, 140, 500, 50})
+	_, ok1 := toolbar_button(&ui, &bar, {201, "bold"}, "Bold")
+	_, ok2 := toolbar_button(&ui, &bar, {202, "italic"}, "Italic")
+	testing.expect(t, ok1 && ok2)
+	toolbar_end(&ui, &bar)
+	checkbox(&ui, {300, "opt"}, {140, 200, 300, 30}, "Option", .Off)
+	dialog_button(&ui, &dlg, {102, "cancel"}, "Cancel", is_default = true, is_cancel = true)
+	dialog_end(&ui, &dlg)
+	button(&ui, {400, "outside"}, {0, 0, 80, 30}, "Out")
+	_ = ui_end(&ui)
+
+	s := scopes(&ui)
+	testing.expect_value(t, len(s), 2)
+	modal, toolbar := s[0], s[1]
+	testing.expect(t, modal.kind == .Modal && modal.id == 100)
+	testing.expect_value(t, len(modal.members), 4)
+	if len(modal.members) == 4 {
+		testing.expect_value(t, modal.members[0], dagda.Object_Id(101))
+		testing.expect_value(t, modal.members[1], part_id(200, 1)) // the toolbar scope
+		testing.expect_value(t, modal.members[2], dagda.Object_Id(300))
+		testing.expect_value(t, modal.members[3], dagda.Object_Id(102))
+	}
+	testing.expect_value(t, modal.initial, dagda.Object_Id(102))
+	testing.expect(t, toolbar.kind == .Toolbar && toolbar.id == part_id(200, 1))
+	testing.expect_value(t, len(toolbar.members), 2)
+	if len(toolbar.members) == 2 {
+		testing.expect_value(t, toolbar.members[0], dagda.Object_Id(201))
+		testing.expect_value(t, toolbar.members[1], dagda.Object_Id(202))
+	}
+	// A button built after dialog_end is in no scope.
+	for sc in s {
+		for m in sc.members {
+			testing.expect(t, m != 400)
+		}
+	}
+}

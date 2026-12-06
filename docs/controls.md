@@ -128,6 +128,12 @@ the panel. The app decides whether a text input's value is valid and passes
 the message as `error`. The field is then outlined in the danger colour and
 the message is shown under it.
 
+A control is built whole or not at all. If any table (elements, painted
+parts, styles, toggles, edit targets, scopes and members, formatted text)
+lacks room for all of it, nothing it added stays in any table. It is not
+drawn and it cannot be activated. `ui.overflow` reports the drop; raise the
+matching `Capacity` field.
+
 The toolbar lays its items left to right. An item that does not fit is left
 out: it is neither painted nor reachable. `toolbar_button` returns
 `ok = false` for it, and `Toolbar.hidden` counts what was left out. Offer
@@ -214,6 +220,17 @@ Each control that is one keyboard group also declares a focus scope in
   stop, arrows move inside it, and its initial member is the first item or
   the selected tab or row;
 - a dialog declares a `Modal` scope, with its default button as initial focus.
+  Everything focusable built between `dialog_begin` and `dialog_end` is
+  inside it. A button, checkbox, slider or field becomes a member. A toolbar,
+  tab strip or list becomes a child scope, so it is still one Tab stop
+  inside the modal's trap. Members keep their declaration order, even when
+  the dialog's buttons come before and after the toolbar.
+
+With #179, arrows on a Toolbar scope's axis move focus and do not reach
+`on_key`. To make the selection of tabs or list rows follow focus, select
+the member reported by `App.on_focus_change` (`entered = true`). Keep
+sliders and split dividers out of toolbars: their arrows would move focus
+instead of the value.
 
 These mirror `dagda.Focus_Scope` from #179 field for field. Until #179 lands,
 the host does not read them, and every control element is its own Tab stop.
