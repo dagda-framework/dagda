@@ -20,6 +20,7 @@ host_resolve_styled_texts :: proc(h: ^Host) -> bool {
 	clear(&h.styled_text_aligns)
 	h.frame.styled_texts = nil
 	if len(h.app.styled_texts) == 0 {
+		paragraph_cache_clear(&h.font.paragraph_cache)
 		return true
 	}
 
@@ -118,6 +119,7 @@ host_resolve_styled_texts :: proc(h: ^Host) -> bool {
 		}
 	}
 	h.frame.styled_texts = h.styled_texts[:]
+	paragraph_cache_prune(&h.font.paragraph_cache, h.frame)
 	return true
 }
 
@@ -193,14 +195,17 @@ styled_resolve_byte_style :: proc(
 	base_px: f32,
 	canvas_scale: f32,
 	base_color: sdl.Color,
-) -> Resolved_Run_Style {
+) -> (resolved: Resolved_Run_Style, next_change: int) {
+	next_change = max(int)
 	bold := false
 	italic := false
 	underline := false
 	px := base_px
 	col := base_color
 	for span in spans {
+		if span.start > offset { next_change = min(next_change, span.start) }
 		if span.start <= offset && offset < span.end {
+			next_change = min(next_change, span.end)
 			if b, ok := span.style.bold.?; ok { bold = b }
 			if it, ok := span.style.italic.?; ok { italic = it }
 			if ul, ok := span.style.underline.?; ok { underline = ul }
@@ -217,7 +222,7 @@ styled_resolve_byte_style :: proc(
 		style     = font_style_face(bold, italic),
 		underline = underline,
 		color     = col,
-	}
+	}, next_change
 }
 
 @(private = "package")
@@ -232,7 +237,8 @@ styled_append_committed_runs :: proc(
 	pen_x: ^f32,
 	max_px: ^f32,
 	max_asc: ^f32,
-) {
+	cached: []Paragraph_Cluster = nil,
+) -> (measured: bool) {
 	if seg_start >= seg_end {
 		return
 	}
@@ -270,15 +276,31 @@ styled_append_committed_runs :: proc(
 		if asc > max_asc^ { max_asc^ = asc }
 	}
 
-	for {
-		cluster, g, ok := utf8.decode_grapheme_iterate(&it)
-		if !ok {
-			break
+	st: Resolved_Run_Style
+	next_change := -1
+	abs_start := seg_start
+	for i := 0; abs_start < seg_end; i += 1 {
+		abs_end := abs_start
+		if cached != nil {
+			abs_end = seg_start + int(cached[i].end)
+		} else {
+			cluster, _, ok := utf8.decode_grapheme_iterate(&it)
+			if !ok { break }
+			abs_end += len(cluster)
 		}
-		abs_start := seg_start + g.byte_index
-		abs_end := abs_start + len(cluster)
-		st := styled_resolve_byte_style(spans, abs_start, base_px, canvas_scale, base_color)
-		cw := font_measure_width_styled(font, cluster, st.px, st.style)
+		if abs_start >= next_change {
+			st, next_change = styled_resolve_byte_style(spans, abs_start, base_px, canvas_scale, base_color)
+		}
+		cw: f32
+		if cached != nil && cached[i].px == st.px && cached[i].style == st.style {
+			cw = cached[i].width
+		} else {
+			cw = font_measure_width_styled(font, committed[abs_start:abs_end], st.px, st.style)
+			measured = true
+			if cached != nil {
+				cached[i].px, cached[i].style, cached[i].width = st.px, st.style, cw
+			}
+		}
 		if !has_open {
 			has_open = true
 			open_start = abs_start
@@ -295,10 +317,12 @@ styled_append_committed_runs :: proc(
 			open_style = st
 			open_width = cw
 		}
+		abs_start = abs_end
 	}
 	if has_open {
 		flush_run(layout, font, open_start, open_end, open_style, open_width, pen_x, max_px, max_asc)
 	}
+	return
 }
 
 // styled_text_layout_build builds the ONE shared measured layout used by both
@@ -355,6 +379,7 @@ styled_text_layout_build :: proc(
 	start_line := composing ? text_edit_line_index_at(committed, layout.sel_start) : -1
 	end_line := composing ? text_edit_line_index_at(committed, layout.sel_end) : -1
 
+	field := paragraph_cache_field(&font.paragraph_cache, styled.id)
 	base_asc := font_ascender_styled(font, base_px, .Regular)
 	cur_y: f32 = 0
 	line_idx := 0
@@ -364,7 +389,6 @@ styled_text_layout_build :: proc(
 		line_end := rel_nl >= 0 ? line_start + rel_nl : len(committed)
 
 		if !(composing && line_idx > start_line && line_idx <= end_line) {
-			when #config(DAGDA_PARAGRAPH_BENCH, false) { paragraph_bench_measurements += 1 }
 			run_start := len(layout.runs)
 			pen_x: f32 = 0
 			max_px: f32 = base_px
@@ -373,6 +397,7 @@ styled_text_layout_build :: proc(
 			has_pre := false
 
 			if composing && line_idx == start_line {
+				when ODIN_TEST && #config(DAGDA_PARAGRAPH_BENCH, false) { paragraph_bench_measurements += 1 }
 				has_pre = true
 				vis_byte_end = dagda.line_end_offset(committed, layout.sel_end)
 				styled_append_committed_runs(&layout, font, committed, line_start, layout.sel_start, styled.spans, base_px, canvas_scale, base_color, &pen_x, &max_px, &max_asc)
@@ -395,11 +420,15 @@ styled_text_layout_build :: proc(
 				if pre_asc > max_asc { max_asc = pre_asc }
 				styled_append_committed_runs(&layout, font, committed, layout.sel_end, vis_byte_end, styled.spans, base_px, canvas_scale, base_color, &pen_x, &max_px, &max_asc)
 			} else {
+				cached := paragraph_cache_clusters(field, line_idx, committed[line_start:line_end])
 				// If the line has runs, size the line to the runs' max_px (not forced up to base_px if all runs are smaller).
 				if line_start < line_end {
 					max_px = 0
 					max_asc = 0
-					styled_append_committed_runs(&layout, font, committed, line_start, line_end, styled.spans, base_px, canvas_scale, base_color, &pen_x, &max_px, &max_asc)
+					measured := styled_append_committed_runs(&layout, font, committed, line_start, line_end, styled.spans, base_px, canvas_scale, base_color, &pen_x, &max_px, &max_asc, cached)
+					when ODIN_TEST && #config(DAGDA_PARAGRAPH_BENCH, false) {
+						if measured { paragraph_bench_measurements += 1 }
+					}
 					if max_px <= 0 {
 						max_px = base_px
 						max_asc = base_asc

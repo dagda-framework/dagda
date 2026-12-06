@@ -11,7 +11,7 @@ import sdl "vendor:sdl3"
 @(private = "file")
 ST_TEXT :: "Cafe\u0301 Big\nRight"
 
-@(private = "file")
+@(private = "package")
 ST_Fixture :: struct {
 	text:          string,
 	editable:      bool,
@@ -23,7 +23,7 @@ ST_Fixture :: struct {
 	elements:      [1]dagda.Canvas_Element,
 }
 
-@(private = "file")
+@(private = "package")
 st_fixture_init :: proc(f: ^ST_Fixture, editable: bool) {
 	// "Cafe\u0301" = bytes 0..6 ('C','a','f','e',0xCC,0x81), " Big" = bytes 6..10, '\n' = 10, "Right" = 11..16.
 	f^ = {
@@ -48,7 +48,7 @@ st_fixture_init :: proc(f: ^ST_Fixture, editable: bool) {
 	}
 }
 
-@(private = "file")
+@(private = "package")
 st_fixture_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 	f := (^ST_Fixture)(user_data)
 	f.elements[0] = {

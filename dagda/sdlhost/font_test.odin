@@ -85,7 +85,7 @@ face_lacks_all :: proc(font: ^Font, runes: []rune) -> bool {
 	return true
 }
 
-@(private = "file")
+@(private = "package")
 find_primary_and_hangul_pair :: proc() -> (primary_path: string, secondary_path: string, ok: bool) {
 	runes := TEST_HANGUL_RUNES
 	for path in DEFAULT_FONT_PATHS {
@@ -137,7 +137,7 @@ snapshot_surface_region :: proc(surface: ^sdl.Surface, x0, y0, w, h: i32, alloca
 	return out
 }
 
-@(private = "file")
+@(private = "package")
 glyph_equal :: proc(a, b: ^Cached_Glyph) -> bool {
 	return a.width == b.width &&
 		a.height == b.height &&

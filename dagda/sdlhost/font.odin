@@ -247,6 +247,7 @@ Fallback_Face :: struct {
 }
 
 Font :: struct {
+	paragraph_cache: Paragraph_Cache,
 	lib:          FT_Library,
 	face:         FT_Face,
 	loaded:       bool,
@@ -350,6 +351,7 @@ font_try_load_styled_face :: proc(font: ^Font, style: Font_Style_Face, path: str
 	if FT_New_Face(font.lib, cpath, 0, &face) != 0 {
 		return false
 	}
+	font_clear_metrics(font)
 	font.styled_faces[style] = Fallback_Face{
 		face = face,
 		path = strings.clone(path),
@@ -398,6 +400,8 @@ font_load_face :: proc(font: ^Font, path: string) -> bool {
 	if FT_New_Face(font.lib, cpath, 0, &font.face) != 0 {
 		return false
 	}
+	font_clear_metrics(font)
+	font.paragraph_cache.allocator = context.allocator
 	font.loaded = true
 	font.font_path = strings.clone(path)
 	font.current_px = 0
@@ -447,6 +451,7 @@ font_add_fallback_face :: proc(font: ^Font, path: string) -> bool {
 		FT_Done_Face(face)
 		return false
 	}
+	font_clear_metrics(font)
 	return true
 }
 
@@ -462,12 +467,20 @@ font_destroy_textures :: proc(font: ^Font) {
 	}
 }
 
-font_destroy :: proc(font: ^Font) {
+// Both intrinsic advances and rasterized glyphs depend on the face set.
+font_clear_metrics :: proc(font: ^Font) {
+	paragraph_cache_clear(&font.paragraph_cache)
 	font_destroy_textures(font)
 	for _, &g in font.glyphs {
 		delete(g.alpha)
 	}
 	delete(font.glyphs)
+	font.glyphs = nil
+}
+
+font_destroy :: proc(font: ^Font) {
+	font_clear_metrics(font)
+	font.paragraph_cache = {}
 	delete(font.font_path)
 	font.font_path = ""
 	for &sf in font.styled_faces {
