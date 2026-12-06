@@ -1,0 +1,35 @@
+{
+  "$comment": "Packaging manifest for dagda-package; see docs/packaging.md. Paths are relative to this file.",
+  "id": "dev.dagda.Counter",
+  "name": "Dagda Counter",
+  "executable": "counter",
+  "version": "0.5.0",
+  "publisher": "Dagda contributors",
+  "summary": "A one-button counter built with Dagda",
+  "icons": [
+    "../../assets/brand/app-icon/dagda-d-32.png",
+    "../../assets/brand/app-icon/dagda-d-128.png",
+    "../../assets/brand/app-icon/dagda-d-256.png",
+    "../../assets/brand/app-icon/dagda-d-512.png"
+  ],
+  "categories": ["Utility"],
+  "document_types": [
+    {
+      "name": "Dagda Counter document",
+      "mime": "application/x-dagda-counter",
+      "extensions": ["dcounter"],
+      "uti": "dev.dagda.counter-document"
+    }
+  ],
+  "opens_files": false,
+  "windows": {
+    "app_id": "{D903B6A1-1139-4165-88F4-1022CAC20C44}"
+  },
+  "macos": {
+    "minimum_system_version": "13.0",
+    "category": "public.app-category.utilities"
+  },
+  "linux": {
+    "fonts": ["auto"]
+  }
+}

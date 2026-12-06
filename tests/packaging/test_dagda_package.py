@@ -1,0 +1,363 @@
+#!/usr/bin/env python3
+"""Unit tests for scripts/dagda_package that run on any host.
+
+    python3 tests/packaging/test_dagda_package.py
+
+Set DAGDA_TEST_PE to a built .exe to also check the PE import reader
+against a real binary (the Windows CI job does).
+"""
+import io
+import json
+import os
+import plistlib
+import sys
+import tempfile
+import unittest
+from contextlib import redirect_stdout
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "scripts"))
+
+from dagda_package import icons, linux, macos, manifest, pe, windows  # noqa: E402
+from dagda_package.util import OUT_MARKER, PackagingError, fresh_dir, prepare_out, remove_output, run  # noqa: E402
+
+COUNTER = ROOT / "examples" / "counter" / "package.json"
+
+
+def write_manifest(tmp: Path, **changes) -> Path:
+    data = json.loads(COUNTER.read_text())
+    data["icons"] = [str((COUNTER.parent / p).resolve()) for p in data["icons"]]
+    for k, v in changes.items():
+        if v is None:
+            data.pop(k, None)
+        else:
+            data[k] = v
+    p = tmp / "package.json"
+    p.write_text(json.dumps(data))
+    return p
+
+
+class ManifestTests(unittest.TestCase):
+    def test_counter_manifest_loads(self):
+        m = manifest.load(COUNTER)
+        self.assertEqual(m.id, "dev.dagda.Counter")
+        self.assertEqual(sorted(m.icons), [32, 128, 256, 512])
+        self.assertEqual(m.dotted_numeric_version, "0.5.0")
+        self.assertEqual(m.document_types[0].extensions, ["dcounter"])
+
+    def test_version_override_and_prerelease(self):
+        m = manifest.load(COUNTER, "1.2.3-rc.1")
+        self.assertEqual(m.version, "1.2.3-rc.1")
+        self.assertEqual(m.dotted_numeric_version, "1.2.3")
+
+    def test_rejections(self):
+        cases = {
+            "id": ("Counter", "reverse-DNS"),
+            "version": ("1.2", "MAJOR.MINOR.PATCH"),
+            "executable": ("my app", "plain file name"),
+            "windows": ({"app_id": "not-a-guid"}, "GUID"),
+            "surprise": (1, "unknown field"),
+        }
+        for key, (value, message) in cases.items():
+            with self.subTest(key=key), tempfile.TemporaryDirectory() as t:
+                with self.assertRaises(PackagingError) as cm:
+                    manifest.load(write_manifest(Path(t), **{key: value}))
+                self.assertIn(message, str(cm.exception))
+
+    def test_icons_must_include_256(self):
+        with tempfile.TemporaryDirectory() as t:
+            small = [str(ROOT / "assets/brand/app-icon/dagda-d-32.png")]
+            with self.assertRaises(PackagingError):
+                manifest.load(write_manifest(Path(t), icons=small))
+
+
+class IconTests(unittest.TestCase):
+    def test_ico_round_trip_skips_sizes_over_256(self):
+        m = manifest.load(COUNTER)
+        with tempfile.TemporaryDirectory() as t:
+            out = icons.write_ico(m.icons, Path(t) / "a.ico")
+            entries = icons.read_ico(out)
+        self.assertEqual([s for s, _ in entries], [32, 128, 256])
+        for size, blob in entries:
+            self.assertEqual(blob, m.icons[size].read_bytes())
+
+    def test_icns_round_trip(self):
+        m = manifest.load(COUNTER)
+        with tempfile.TemporaryDirectory() as t:
+            out = icons.write_icns(m.icons, Path(t) / "a.icns")
+            entries = icons.read_icns(out)
+        self.assertEqual([k for k, _ in entries], [b"icp5", b"ic07", b"ic08", b"ic09"])
+        self.assertEqual(entries[-1][1], m.icons[512].read_bytes())
+
+
+class LinuxTests(unittest.TestCase):
+    def test_parse_ldd(self):
+        text = """\tlinux-vdso.so.1 (0x1)
+\tlibSDL3.so.0 => /usr/lib/libSDL3.so.0 (0x2)
+\tlibmissing.so.1 => not found
+\t/lib64/ld-linux-x86-64.so.2 => /usr/lib64/ld-linux-x86-64.so.2 (0x3)
+"""
+        found, missing = linux.parse_ldd(text)
+        self.assertEqual(missing, ["libmissing.so.1"])
+        self.assertIn("ld-linux-x86-64.so.2", found)
+        self.assertEqual(found["libSDL3.so.0"], Path("/usr/lib/libSDL3.so.0"))
+
+    def test_host_libraries_are_not_bundled(self):
+        for name in ["libc.so.6", "libm.so.6", "ld-linux-x86-64.so.2", "libmvec.so.1", "libGL.so.1",
+                     "libEGL.so.1", "libGLX.so.0", "libvulkan.so.1", "libstdc++.so.6", "libgcc_s.so.1"]:
+            self.assertTrue(linux.is_host_library(name), name)
+
+    def test_distro_sdl3_hard_dependencies_are_bundled(self):
+        # The NEEDED closure of Ubuntu 26.04's libSDL3.so.0 and libfreetype.so.6.
+        # A clean host may lack every one of these, so none may be left to it.
+        ubuntu_closure = """libFLAC.so.14 libX11-xcb.so.1 libX11.so.6 libXau.so.6 libXcursor.so.1
+            libXdmcp.so.6 libXext.so.6 libXfixes.so.3 libXi.so.6 libXrandr.so.2 libXrender.so.1
+            libXss.so.1 libXtst.so.6 libapparmor.so.1 libasound.so.2 libasyncns.so.0
+            libbrotlicommon.so.1 libbrotlidec.so.1 libbz2.so.1.0 libdbus-1.so.3 libdecor-0.so.0
+            libdrm.so.2 libexpat.so.1 libffi.so.8 libfribidi.so.0 libgbm.so.1 libmp3lame.so.0
+            libmpg123.so.0 libogg.so.0 libopus.so.0 libpng16.so.16 libpulse.so.0
+            libpulsecommon-17.0.so libsndfile.so.1 libsystemd.so.0 libvorbis.so.0 libvorbisenc.so.2
+            libwayland-client.so.0 libwayland-cursor.so.0 libwayland-egl.so.1 libxcb.so.1
+            libxkbcommon.so.0 libz.so.1 libSDL3.so.0 libfreetype.so.6""".split()
+        for name in ubuntu_closure:
+            self.assertFalse(linux.is_host_library(name), name)
+
+    def test_desktop_entry_and_mime(self):
+        m = manifest.load(COUNTER)
+        d = linux.desktop_entry(m)
+        self.assertIn("Exec=@PREFIX@/bin/counter\n", d)
+        self.assertIn("Icon=dev.dagda.Counter\n", d)
+        self.assertIn("MimeType=application/x-dagda-counter;\n", d)
+        m.opens_files = True
+        self.assertIn("Exec=@PREFIX@/bin/counter %f\n", linux.desktop_entry(m))
+        x = linux.mime_xml(m)
+        self.assertIn('<mime-type type="application/x-dagda-counter">', x)
+        self.assertIn('<glob pattern="*.dcounter"/>', x)
+
+    def test_launcher_sets_font_and_app_id_only_when_unset(self):
+        sh = linux.launcher(manifest.load(COUNTER), "LiberationSans-Regular.ttf")
+        self.assertIn('if [ -z "${DAGDA_FONT:-}" ]', sh)
+        self.assertIn("SDL_APP_ID=dev.dagda.Counter", sh)
+        self.assertTrue(sh.rstrip().endswith('exec "$app_dir/counter" "$@"'))
+
+
+class MacTests(unittest.TestCase):
+    def test_info_plist(self):
+        m = manifest.load(COUNTER, "0.6.1-beta.2")
+        p = plistlib.loads(plistlib.dumps(macos.info_plist(m)))
+        self.assertEqual(p["CFBundleIdentifier"], "dev.dagda.Counter")
+        self.assertEqual(p["CFBundleShortVersionString"], "0.6.1-beta.2")
+        self.assertEqual(p["CFBundleVersion"], "0.6.1")
+        self.assertEqual(p["CFBundleExecutable"], "counter")
+        self.assertEqual(p["CFBundleDocumentTypes"][0]["LSItemContentTypes"], ["dev.dagda.counter-document"])
+        tags = p["UTExportedTypeDeclarations"][0]["UTTypeTagSpecification"]
+        self.assertEqual(tags["public.filename-extension"], ["dcounter"])
+
+    def test_parse_otool(self):
+        text = """/x/counter:
+\t/opt/homebrew/opt/sdl3/lib/libSDL3.0.dylib (compatibility version 1.0.0, current version 1.0.0)
+\t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1351.0.0)
+"""
+        self.assertEqual(macos.parse_otool_l(text),
+                         ["/opt/homebrew/opt/sdl3/lib/libSDL3.0.dylib", "/usr/lib/libSystem.B.dylib"])
+
+
+    def test_duplicate_dylib_basenames_are_rejected(self):
+        found = {}
+        macos.add_unique(found, "libz.1.dylib", Path("/opt/homebrew/Cellar/zlib/1.3/lib/libz.1.dylib"), Path("a"))
+        macos.add_unique(found, "libz.1.dylib", Path("/opt/homebrew/Cellar/zlib/1.3/lib/libz.1.dylib"), Path("b"))
+        with self.assertRaises(PackagingError) as cm:
+            macos.add_unique(found, "libz.1.dylib", Path("/usr/local/lib/libz.1.dylib"), Path("c"))
+        self.assertIn("two different libraries are both named libz.1.dylib", str(cm.exception))
+        self.assertEqual(found["libz.1.dylib"], Path("/opt/homebrew/Cellar/zlib/1.3/lib/libz.1.dylib"))
+
+
+class WindowsTests(unittest.TestCase):
+    def test_vswhere_paths_with_spaces(self):
+        out = ("C:\\Program Files\\Microsoft Visual Studio\\2022\\Enterprise\r\n"
+               "D:\\VS Build Tools\\2022\r\n\r\n")
+        self.assertEqual(windows.parse_vswhere_paths(out), [
+            "C:\\Program Files\\Microsoft Visual Studio\\2022\\Enterprise",
+            "D:\\VS Build Tools\\2022",
+        ])
+
+    def test_upgrade_cleanup_only_touches_previously_owned_files(self):
+        with tempfile.TemporaryDirectory() as t:
+            stage = Path(t) / "My App"
+            (stage / "licenses").mkdir(parents=True)
+            for f in ["counter.exe", "SDL3.dll", "licenses/SDL3--copyright"]:
+                (stage / f).write_text("x")
+            owned = windows.owned_file_list(stage)
+        self.assertEqual(owned, [".dagda-installed-files", "counter.exe", "licenses\\SDL3--copyright", "SDL3.dll"])
+        m = manifest.load(COUNTER)
+        s = windows.inno_script(m, Path("C:/Build Dir/stage"), Path("C:/Build Dir/out"), "counter.ico",
+                                sign=False, owned_files=owned)
+        self.assertNotIn("[InstallDelete]", s)
+        self.assertNotIn("*.dll", s)
+        self.assertIn("[Code]", s)
+        self.assertIn("if CompareText(F, 'SDL3.dll') = 0 then Result := True;", s)
+        self.assertIn("ExpandConstant('{app}\\.dagda-installed-files')", s)
+        self.assertIn("SafeRelative(F) and not ShippedByThisVersion(F)", s)
+        self.assertIn("Pos('..', F) = 0", s)
+        self.assertIn(f'Source: "{Path("C:/Build Dir/stage")}\\*"', s)   # spaces survive, either separator
+
+    def test_check_folder_verifies_os_classification_against_system_dir(self):
+        imports = {
+            "counter.exe": ["KERNEL32.dll", "SDL3.dll", "api-ms-win-crt-runtime-l1-1-0.dll"],
+            "SDL3.dll": ["USER32.dll", "VCRUNTIME140.dll"],
+            "unins000.exe": ["mpr.dll", "msimg32.dll", "kernel32.dll"],
+        }
+        real_read = windows.pe.read
+        windows.pe.read = lambda p: pe.PEInfo(machine=0x8664, imports=imports.get(Path(p).name, []),
+                                             has_signature=False)
+        try:
+            with tempfile.TemporaryDirectory() as t:
+                app, sys32 = Path(t) / "App With Spaces", Path(t) / "System32"
+                app.mkdir(); sys32.mkdir()
+                for n in ["counter.exe", "SDL3.dll", "unins000.exe"]:
+                    (app / n).write_bytes(b"MZ")
+                # No system dir: classification alone; the VC runtime is missing from the folder.
+                self.assertEqual(windows.check_folder(app), ["SDL3.dll -> VCRUNTIME140.dll"])
+                (app / "vcruntime140.dll").write_bytes(b"MZ")
+                self.assertEqual(windows.check_folder(app), [])
+                # With a system dir, every OS-classified import must exist there (API sets excepted).
+                for n in ["kernel32.dll", "user32.dll", "mpr.dll"]:
+                    (sys32 / n).write_bytes(b"MZ")
+                problems = windows.check_folder(app, sys32)
+                self.assertEqual(len(problems), 1)
+                self.assertIn("unins000.exe -> msimg32.dll (classified as part of Windows, but not in", problems[0])
+                (sys32 / "MSIMG32.DLL").write_bytes(b"MZ")
+                self.assertEqual(windows.check_folder(app, sys32), [])
+                self.assertEqual(windows.os_imports(app), ["kernel32.dll", "mpr.dll", "msimg32.dll", "user32.dll"])
+        finally:
+            windows.pe.read = real_read
+
+    def test_os_dlls(self):
+        # mpr/msimg32: imported by Inno Setup's unins000.exe, which sits in the installed folder.
+        for name in ["KERNEL32.dll", "api-ms-win-crt-runtime-l1-1-0.dll", "USER32.dll", "ucrtbase.dll",
+                     "mpr.dll", "MSIMG32.dll"]:
+            self.assertTrue(windows.is_os_dll(name), name)
+        for name in ["SDL3.dll", "freetype.dll", "VCRUNTIME140.dll", "MSVCP140.dll", "zlib1.dll"]:
+            self.assertFalse(windows.is_os_dll(name), name)
+
+    def test_inno_script(self):
+        m = manifest.load(COUNTER)
+        s = windows.inno_script(m, Path("C:/stage"), Path("C:/out"), "counter.ico", sign=False)
+        self.assertIn("AppId={{" + m.windows_app_id[1:], s)
+        self.assertIn("PrivilegesRequired=lowest", s)
+        self.assertIn("ChangesAssociations=yes", s)
+        self.assertIn('Subkey: "Software\\Classes\\.dcounter\\OpenWithProgids"', s)
+        self.assertIn('ValueData: """{app}\\counter.exe"""', s)
+        self.assertNotIn("SignTool", s)
+        self.assertIn("SignTool=dagda", windows.inno_script(m, Path("C:/s"), Path("C:/o"), "c.ico", sign=True))
+
+    def test_sign_command_validation(self):
+        self.assertIsNone(windows.sign_command(None, None, None))
+        cmd = windows.sign_command(None, json.dumps(["tool", "sign", "{file}"]), None)
+        self.assertEqual(cmd, ["tool", "sign", "{file}"])
+        for bad in ["not json", json.dumps(["tool", "sign"]), json.dumps("tool {file}")]:
+            with self.assertRaises(PackagingError):
+                windows.sign_command(None, bad, None)
+
+    def test_inno_sign_param(self):
+        p = windows._inno_sign_param([r"C:\Program Files\x\signtool.exe", "sign", "/sha1", "AB", "{file}"])
+        self.assertEqual(p, r"dagda=$qC:\Program Files\x\signtool.exe$q sign /sha1 AB $f")
+
+    @unittest.skipUnless(os.environ.get("DAGDA_TEST_PE"), "set DAGDA_TEST_PE to a built .exe")
+    def test_pe_reader_on_real_binary(self):
+        info = pe.read(Path(os.environ["DAGDA_TEST_PE"]))
+        names = [n.lower() for n in info.imports]
+        self.assertEqual(info.machine, 0x8664)
+        self.assertIn("sdl3.dll", names)
+        self.assertIn("kernel32.dll", names)
+
+
+class OutputOwnershipTests(unittest.TestCase):
+    def test_refuses_unmarked_non_empty_directory(self):
+        with tempfile.TemporaryDirectory() as t:
+            (Path(t) / "precious.txt").write_text("keep me")
+            with self.assertRaises(PackagingError):
+                prepare_out(Path(t))
+            self.assertEqual((Path(t) / "precious.txt").read_text(), "keep me")
+
+    def test_new_or_empty_directory_is_claimed_and_reusable(self):
+        with tempfile.TemporaryDirectory() as t:
+            out = prepare_out(Path(t) / "dist")
+            self.assertTrue((out / OUT_MARKER).is_file())
+            stage = fresh_dir(out / "staging" / "app", out)
+            (stage / "f").write_text("x")
+            out2 = prepare_out(out)                      # second run reuses its own directory
+            fresh_dir(out2 / "staging" / "app", out2)
+            self.assertFalse((stage / "f").exists())
+
+    def test_never_removes_outside_or_through_symlinks(self):
+        with tempfile.TemporaryDirectory() as t:
+            root = Path(t)
+            victim = root / "victim"
+            victim.mkdir()
+            (victim / "data").write_text("keep")
+            out = prepare_out(root / "dist")
+            for bad in [root / "victim", out, out / ".." / "victim"]:
+                with self.assertRaises(PackagingError):
+                    remove_output(bad, out)
+            os.symlink(victim, out / "link")
+            with self.assertRaises(PackagingError):
+                fresh_dir(out / "link" / "sub", out)
+            with self.assertRaises(PackagingError):
+                remove_output(out / "link", out)
+            self.assertEqual((victim / "data").read_text(), "keep")
+            link_out = root / "linked-out"
+            os.symlink(victim, link_out)
+            with self.assertRaises(PackagingError):
+                prepare_out(link_out)
+
+
+class FileWriterTests(unittest.TestCase):
+    """The helpers every packager writes through, run on this interpreter.
+
+    The macOS job runs these with /usr/bin/python3 (3.9) before packaging,
+    so an API newer than the oldest supported Python fails here first.
+    """
+
+    def test_write_text_uses_lf_and_mode(self):
+        from dagda_package.util import copy_file, write_text
+        with tempfile.TemporaryDirectory() as t:
+            p = write_text(Path(t) / "a" / "launcher", "line1\nline2\n", 0o755)
+            self.assertEqual(p.read_bytes(), b"line1\nline2\n")
+            self.assertTrue(os.access(p, os.X_OK) or os.name == "nt")
+            q = copy_file(p, Path(t) / "b" / "copy", 0o644)
+            self.assertEqual(q.read_bytes(), b"line1\nline2\n")
+
+    def test_generated_files_write_on_this_python(self):
+        from dagda_package.util import write_text
+        m = manifest.load(COUNTER)
+        with tempfile.TemporaryDirectory() as t:
+            d = Path(t)
+            write_text(d / "x.desktop", linux.desktop_entry(m))
+            write_text(d / "x.xml", linux.mime_xml(m))
+            write_text(d / "x.iss", windows.inno_script(m, d, d, "c.ico", sign=False,
+                                                         owned_files=["counter.exe"]))
+            with open(d / "Info.plist", "wb") as f:
+                plistlib.dump(macos.info_plist(m), f)
+            icons.write_icns(m.icons, d / "x.icns")
+            icons.write_ico(m.icons, d / "x.ico")
+            self.assertEqual(plistlib.loads((d / "Info.plist").read_bytes())["CFBundleExecutable"], "counter")
+
+
+class RedactionTests(unittest.TestCase):
+    def test_secrets_never_reach_the_log_or_error(self):
+        secret = "s3cr3t-value"
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            run([sys.executable, "-c", "pass", secret], secrets=[secret])
+            with self.assertRaises(PackagingError) as cm:
+                run([sys.executable, "-c", f"import sys; print({secret!r}); sys.exit(3)", secret],
+                    secrets=[secret], capture=True)
+        self.assertNotIn(secret, buf.getvalue())
+        self.assertNotIn(secret, str(cm.exception))
+        self.assertIn("***", str(cm.exception))
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
