@@ -543,6 +543,22 @@ App :: struct {
 	// dagda.accessible_name whether or not the tooltip is shown. Refresh
 	// entries in the host-thread builder.
 	tooltips: []dagda.Tooltip,
+	// Optional borrowed table of focus scopes (#179, docs/focus-scopes.md):
+	// Group, Toolbar (one Tab stop, arrow keys inside) and Modal (traps focus,
+	// returns it to the opener on close) scopes over element IDs and child
+	// scopes. A scope is live while it contains an element in the frame, so a
+	// dialog's Modal scope is open exactly while its elements are. Same
+	// borrowing and host-thread refresh contract as tooltips. A table with a
+	// cycle or nesting deeper than dagda.FOCUS_SCOPE_DEPTH_MAX is rejected
+	// for the frame (no scopes; see Frame.focus_scope_error).
+	focus_scopes: []dagda.Focus_Scope,
+	// Optional borrowed explicit tab order (dagda.Tab_Index): positive
+	// indices first, ascending; then unlisted elements in declaration order;
+	// negative indices leave Tab order.
+	tab_order: []dagda.Tab_Index,
+	// Optional observer of focus moves between elements and scopes (see
+	// Focus_Change_Handler). Return true to rebuild the frame.
+	on_focus_change: Focus_Change_Handler,
 	// Optional observer of the focused editable field's selection (see
 	// Text_Selection). Called on the host thread after the event, driver
 	// command, or rebuild that changed it (for pipelined driver commands,
@@ -840,6 +856,11 @@ Host :: struct {
 	rebuild:       Rebuild_Handle,
 	reported_composition: Active_Composition,
 	reported_selection:   Text_Selection, // last value passed to App.on_text_selection
+	focus_scopes:         [dynamic]dagda.Focus_Scope, // backs frame.focus_scopes (live scopes)
+	focus_scope_error_reported: dagda.Focus_Scope_Error,
+	open_modals:          [dynamic]Open_Modal,         // innermost last
+	toolbar_memory:       [dynamic]Toolbar_Memory,
+	reported_focus_path:  dagda.Focus_Path,            // last path reported to App.on_focus_change
 	// A restore_text_focus request for the next frame rebuild, accepted only
 	// while focus_restore_scope is set (App.handle, App.on_key, the builder).
 	has_focus_restore:   bool,
@@ -1096,7 +1117,12 @@ host_rebuild_frame :: proc(h: ^Host) -> bool {
 		h.pending_text_cmd_edit = {}
 		text_edit_apply_committed(&h.text_edit, h.ime_window, &h.font, h.frame, h.app.text_edit, &pending, h.app.editable_text_targets, h.app.multiline_text_targets)
 	}
+	app_restore := h.has_focus_restore
 	host_apply_focus_restore(h)
+	if !host_resolve_focus_scopes(h) {
+		return false
+	}
+	host_reconcile_modals(h, app_restore && h.text_edit.focused)
 	menu_reconcile(h)
 	control_popup_reconcile(h)
 	if !host_resolve_tooltips(h) {
@@ -2410,82 +2436,6 @@ is_initial_redo :: proc(ev: ^sdl.Event) -> bool {
 	return ev.key.key == sdl.K_Z && shift
 }
 
-// host_step_keyboard_focus moves the single keyboard target forward (Tab) or
-// backward (Shift+Tab) through buttons and configured editable text fields in
-// frame declaration order, skipping passive labels and wrapping at both ends.
-host_step_keyboard_focus :: proc(h: ^Host, backward: bool) -> bool {
-	has_cur := false
-	cur_id: dagda.Object_Id
-	if h.text_edit.focused {
-		has_cur = true
-		cur_id = h.text_edit.active_id
-	} else if h.focus.has_focus {
-		has_cur = true
-		cur_id = h.focus.focused_id
-	}
-
-	first_idx := -1
-	last_idx := -1
-	cur_idx := -1
-	for el, i in h.frame.elements {
-		if !is_tab_target(el, h.app.text_edit, h.app.editable_text_targets) {
-			continue
-		}
-		if first_idx < 0 {
-			first_idx = i
-		}
-		last_idx = i
-		if has_cur && el.info.id == cur_id {
-			cur_idx = i
-		}
-	}
-
-	if first_idx < 0 {
-		c1 := focus_clear(&h.focus)
-		c2 := text_edit_blur(&h.text_edit, h.ime_window)
-		return c1 || c2
-	}
-
-	next_idx := first_idx
-	if cur_idx < 0 {
-		next_idx = backward ? last_idx : first_idx
-	} else if !backward {
-		next_idx = first_idx
-		for i := cur_idx + 1; i < len(h.frame.elements); i += 1 {
-			if is_tab_target(h.frame.elements[i], h.app.text_edit, h.app.editable_text_targets) {
-				next_idx = i
-				break
-			}
-		}
-	} else {
-		next_idx = last_idx
-		for i := cur_idx - 1; i >= 0; i -= 1 {
-			if is_tab_target(h.frame.elements[i], h.app.text_edit, h.app.editable_text_targets) {
-				next_idx = i
-				break
-			}
-		}
-	}
-
-	next_el := h.frame.elements[next_idx]
-	if text_edit_is_target(h.app.text_edit, h.app.editable_text_targets, next_el.info.id) {
-		c1 := focus_clear(&h.focus)
-		c2 := text_edit_focus_id(&h.text_edit, h.ime_window, &h.font, h.frame, h.app.text_edit, next_el.info.id, h.app.editable_text_targets, h.app.multiline_text_targets)
-		return c1 || c2
-	}
-
-	c1 := text_edit_blur(&h.text_edit, h.ime_window)
-	c2 := focus_cancel_pending_space(&h.focus)
-	// A button took keyboard focus: the field's session is not coming back.
-	h.text_edit.has_saved = false
-	if !h.focus.has_focus || h.focus.focused_id != next_el.info.id {
-		h.focus.has_focus = true
-		h.focus.focused_id = next_el.info.id
-		return true
-	}
-	return c1 || c2
-}
-
 // host_shift_down reports Shift modifier state at the current point in the
 // dispatched event stream rather than SDL_GetModState(), which can already
 // reflect later queued key events before an earlier click is drained.
@@ -2494,8 +2444,9 @@ host_shift_down :: proc(h: ^Host) -> bool {
 }
 
 // Key dispatch checks pointer cancellation, menus and menu shortcuts, then
-// focused text (including composition and field undo/redo). Tab traversal,
-// app undo/redo, button activation, and App.on_key follow in that order.
+// focused text (including composition and field undo/redo). Tab traversal
+// (focus scopes and tab order, focus_scope.odin), toolbar arrows, app
+// undo/redo, button activation, and App.on_key follow in that order.
 host_dispatch_key_event :: proc(h: ^Host, ev: ^sdl.Event) -> (needs_rebuild: bool, has_pending_edit: bool, pending_edit: dagda.Text_Edit) {
 	prev_host := dispatch_host
 	dispatch_host = h
@@ -2594,6 +2545,13 @@ host_dispatch_key_event :: proc(h: ^Host, ev: ^sdl.Event) -> (needs_rebuild: boo
 	if ev.type == .KEY_DOWN && ev.key.key == sdl.K_TAB && (ev.key.mod & (sdl.KMOD_CTRL | sdl.KMOD_ALT | sdl.KMOD_GUI)) == {} {
 		shift := (ev.key.mod & sdl.KMOD_SHIFT) != {}
 		if host_step_keyboard_focus(h, shift) {
+			h.needs_redraw = true
+		}
+		return
+	}
+	// A focused button in a Toolbar scope: arrows, Home and End move inside it.
+	if consumed, changed := host_toolbar_arrow(h, ev); consumed {
+		if changed {
 			h.needs_redraw = true
 		}
 		return
@@ -2922,6 +2880,12 @@ host_dispatch_mouse_event :: proc(h: ^Host, ev: ^sdl.Event) -> bool {
 			} else {
 				hover_set_cursor(h, hover_shape(h, hover))
 			}
+			// An open modal makes presses outside it inert, including on empty
+			// canvas (#179).
+			if host_press_blocked(h, hit, id, hover_over_menu(h, h.hover.point)) {
+				h.needs_redraw = true
+				return true
+			}
 			if h.app.text_edit.enabled {
 				editable := hit && text_edit_is_target(h.app.text_edit, h.app.editable_text_targets, id)
 				if editable && region == .Interior {
@@ -2935,9 +2899,22 @@ host_dispatch_mouse_event :: proc(h: ^Host, ev: ^sdl.Event) -> bool {
 					}
 				} else if !editable && h.text_edit.focused {
 					keep := h.app.keep_text_focus_on_press != nil && h.app.keep_text_focus_on_press(h.app.user_data, hover)
+					// In an open modal, a press on a passive element (its
+					// panel, a label) keeps the field and its preedit: focus
+					// has nowhere else to go inside the trap (#179).
+					if !keep && host_press_keeps_modal_text(h, hit, id) {
+						keep = true
+					}
 					if !keep && text_edit_blur(&h.text_edit, h.ime_window) {
 						h.needs_redraw = true
 					}
+				}
+			}
+			// A focusable element in a focus scope takes keyboard focus on
+			// press, unless an editable field kept text focus (#179).
+			if hit && !h.text_edit.focused && host_press_takes_focus(h, id) {
+				if host_set_keyboard_focus(h, id) {
+					h.needs_redraw = true
 				}
 			}
 			h.has_pressed = hit
@@ -3375,6 +3352,9 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 	defer delete(h.label_styles)
 	defer delete(h.toggle_buttons)
 	defer delete(h.tooltips)
+	defer delete(h.focus_scopes)
+	defer delete(h.open_modals)
+	defer delete(h.toolbar_memory)
 	defer delete(h.dropdown_entries)
 	defer delete(h.dropdown_options)
 	defer delete(h.color_entries)

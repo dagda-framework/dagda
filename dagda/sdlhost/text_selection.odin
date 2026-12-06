@@ -64,7 +64,8 @@ host_text_selection :: proc(h: ^Host) -> Text_Selection {
 @(private = "file")
 SELECTION_SYNC_LIMIT :: 4
 
-// host_sync_text_selection reports a changed selection to
+// host_sync_text_selection reports focus changes (host_sync_focus), then a
+// changed selection to
 // App.on_text_selection and rebuilds when the observer asks for it. The run
 // loop calls it after every dispatched event, rebuild wake, driver poll, and
 // control-stdin batch, and host_rebuild_cb calls it after each applied driver
@@ -72,6 +73,10 @@ SELECTION_SYNC_LIMIT :: 4
 // only if a requested rebuild failed.
 @(private = "package")
 host_sync_text_selection :: proc(h: ^Host) -> bool {
+	// Focus notifications (#179) run at the same points, first.
+	if !host_sync_focus(h) {
+		return false
+	}
 	if h.app.on_text_selection == nil {
 		return true
 	}
