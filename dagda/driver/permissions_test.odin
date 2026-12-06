@@ -61,6 +61,7 @@ test_permissions_auth_scopes_preview_roles_and_host_ops :: proc(t: ^testing.T) {
 
 	TITLE_ID :: dagda.Object_Id(10)
 	NOTES_ID :: dagda.Object_Id(11)
+	OFF_FRAME_ID :: dagda.Object_Id(99)
 	SAFE_BTN :: dagda.Object_Id(20)
 	DANGER_BTN :: dagda.Object_Id(21)
 
@@ -95,12 +96,13 @@ test_permissions_auth_scopes_preview_roles_and_host_ops :: proc(t: ^testing.T) {
 		return .Applied
 	}
 	rev_of :: proc(data: rawptr, id: dagda.Object_Id) -> (dagda.Revision, bool) {
-		return 1, id == TITLE_ID || id == NOTES_ID
+		return 1, id == TITLE_ID || id == NOTES_ID || id == OFF_FRAME_ID
 	}
 
-	edits := [2]dagda.Advertised_Edit{
+	edits := [3]dagda.Advertised_Edit{
 		{object_id = TITLE_ID, edit = "set_text", argument = .Text},
 		{object_id = NOTES_ID, edit = "set_text", argument = .Text},
+		{object_id = OFF_FRAME_ID, edit = "set_text", argument = .Text},
 	}
 	source := Edit_Source{
 		edits       = edits[:],
@@ -307,6 +309,12 @@ test_permissions_auth_scopes_preview_roles_and_host_ops :: proc(t: ^testing.T) {
 	testing.expect_value(t, st.commits, 1)
 
 	r = perm_send_recv(t, &srv, &frame, action_h, &st, source, true, c3, `{"op":"commit","id":11,"edit":"set_text","base_revision":1,"argument":{"kind":"text","text":"Nope"}}`)
+	testing.expect(t, strings.contains(r, `"Permission_Denied"`))
+	delete(r)
+	testing.expect_value(t, st.commits, 1)
+
+	// Edit source target beyond frame.elements must fail closed under allowed_edit_roles.
+	r = perm_send_recv(t, &srv, &frame, action_h, &st, source, true, c3, `{"op":"commit","id":99,"edit":"set_text","base_revision":1,"argument":{"kind":"text","text":"OffFrame"}}`)
 	testing.expect(t, strings.contains(r, `"Permission_Denied"`))
 	delete(r)
 	testing.expect_value(t, st.commits, 1)

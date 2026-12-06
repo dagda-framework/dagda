@@ -13,6 +13,7 @@ import time
 ROOT = pathlib.Path(__file__).resolve().parents[3]
 ODIN = str(ROOT / "scripts" / "odin.sh")
 EXAMPLE = ROOT / "examples" / "driver-permissions"
+CLIENT = ROOT / "examples" / "dagda-client"
 
 
 class DriverClient:
@@ -59,7 +60,9 @@ def text_by_role(resp: dict, role: str) -> str:
 def main() -> None:
     with tempfile.TemporaryDirectory(prefix="dagda-perm-e2e-") as tmp:
         binary = os.path.join(tmp, "driver-permissions")
+        client_bin = os.path.join(tmp, "dagda-client")
         subprocess.check_call([ODIN, "build", str(EXAMPLE), f"-collection:dagda={ROOT}", f"-out:{binary}"])
+        subprocess.check_call([ODIN, "build", str(CLIENT), f"-collection:dagda={ROOT}", f"-out:{client_bin}"])
 
         sock_path = os.path.join(tmp, "driver.sock")
         token_path = os.path.join(tmp, "launch.token")
@@ -149,6 +152,30 @@ def main() -> None:
                 time.sleep(0.03)
             assert text_by_role(insp, "agent.status") == "Agents connected: 1"
             inspector.close()
+
+            # 5. Compiled dagda-client authenticates via --token-file and DAGDA_TOKEN_FILE
+            #    on the same connection: permitted inspect succeeds, refused invoke fails with Permission_Denied.
+            cli_ok = subprocess.run(
+                [client_bin, "--token-file", token_path, sock_path, "inspect"],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            assert cli_ok.returncode == 0, (cli_ok.returncode, cli_ok.stdout, cli_ok.stderr)
+            cli_insp = json.loads(cli_ok.stdout.strip())
+            assert cli_insp.get("ok") and text_by_role(cli_insp, "doc.title") == "Authorized Edit", cli_insp
+
+            cli_env = os.environ.copy()
+            cli_env["DAGDA_TOKEN_FILE"] = token_path
+            cli_deny = subprocess.run(
+                [client_bin, sock_path, "invoke", "30", "activate"],
+                capture_output=True,
+                text=True,
+                env=cli_env,
+                check=False,
+            )
+            assert cli_deny.returncode != 0, (cli_deny.returncode, cli_deny.stdout, cli_deny.stderr)
+            assert json.loads(cli_deny.stdout.strip()) == {"ok": False, "error": "Permission_Denied"}, cli_deny.stdout
 
             print(f"ALL DRIVER-PERMISSIONS SCENARIOS PASSED ({env['SDL_VIDEODRIVER']})")
         finally:

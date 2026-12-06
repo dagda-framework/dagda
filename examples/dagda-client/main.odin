@@ -8,25 +8,46 @@ import "core:strings"
 import "dagda:dagda/driver"
 
 usage :: proc() {
-	fmt.eprintln("usage: dagda-client <socket-path> inspect [role]")
-	fmt.eprintln("       dagda-client <socket-path> invoke  <id> <action>")
-	fmt.eprintln("       dagda-client <socket-path> hit-test <x> <y>  (logical window coordinates, as in inspect bounds)")
-	fmt.eprintln("       dagda-client <socket-path> tree")
-	fmt.eprintln("       dagda-client <socket-path> capture [id] [--out file.png]")
-	fmt.eprintln("       dagda-client <socket-path> edits   <id>")
-	fmt.eprintln("       dagda-client <socket-path> preview <id> <edit> <base_revision> text <text>")
-	fmt.eprintln("       dagda-client <socket-path> preview <id> <edit> <base_revision> none")
-	fmt.eprintln("       dagda-client <socket-path> preview <id> <edit> <base_revision> rect <x> <y> <width> <height>")
-	fmt.eprintln("       dagda-client <socket-path> commit  <id> <edit> <base_revision> text <text>")
-	fmt.eprintln("       dagda-client <socket-path> commit  <id> <edit> <base_revision> rect <x> <y> <width> <height>")
+	fmt.eprintln("usage: dagda-client [--token-file <path>] <socket-path> inspect [role]")
+	fmt.eprintln("       dagda-client [--token-file <path>] <socket-path> invoke  <id> <action>")
+	fmt.eprintln("       dagda-client [--token-file <path>] <socket-path> hit-test <x> <y>  (logical window coordinates, as in inspect bounds)")
+	fmt.eprintln("       dagda-client [--token-file <path>] <socket-path> tree")
+	fmt.eprintln("       dagda-client [--token-file <path>] <socket-path> capture [id] [--out file.png]")
+	fmt.eprintln("       dagda-client [--token-file <path>] <socket-path> edits   <id>")
+	fmt.eprintln("       dagda-client [--token-file <path>] <socket-path> preview <id> <edit> <base_revision> text <text>")
+	fmt.eprintln("       dagda-client [--token-file <path>] <socket-path> preview <id> <edit> <base_revision> none")
+	fmt.eprintln("       dagda-client [--token-file <path>] <socket-path> preview <id> <edit> <base_revision> rect <x> <y> <width> <height>")
+	fmt.eprintln("       dagda-client [--token-file <path>] <socket-path> commit  <id> <edit> <base_revision> text <text>")
+	fmt.eprintln("       dagda-client [--token-file <path>] <socket-path> commit  <id> <edit> <base_revision> rect <x> <y> <width> <height>")
+	fmt.eprintln("       (or set DAGDA_TOKEN_FILE=<path> to authenticate before issuing the command)")
 }
 
 run_client :: proc() -> int {
-	if len(os.args) < 3 {
+	args := os.args[1:]
+	token_file := ""
+	env_token_file := ""
+	has_env_token_file := false
+	defer if has_env_token_file { delete(env_token_file) }
+
+	if len(args) >= 2 && args[0] == "--token-file" {
+		if len(args[1]) == 0 {
+			usage()
+			return 2
+		}
+		token_file = args[1]
+		args = args[2:]
+	} else {
+		env_token_file, has_env_token_file = os.lookup_env_alloc("DAGDA_TOKEN_FILE", context.allocator)
+		if has_env_token_file && len(env_token_file) > 0 {
+			token_file = env_token_file
+		}
+	}
+
+	if len(args) < 2 {
 		usage()
 		return 2
 	}
-	path, cmd := os.args[1], os.args[2]
+	path, cmd := args[0], args[1]
 
 	b: strings.Builder
 	strings.builder_init(&b)
@@ -35,7 +56,7 @@ run_client :: proc() -> int {
 
 	switch cmd {
 	case "tree":
-		if len(os.args) != 3 {
+		if len(args) != 2 {
 			usage()
 			return 2
 		}
@@ -44,11 +65,11 @@ run_client :: proc() -> int {
 		// dagda-client <sock> capture [id] [--out file.png]
 		has_id := false
 		id: u64
-		for i := 3; i < len(os.args); i += 1 {
-			if os.args[i] == "--out" && i + 1 < len(os.args) && len(out_path) == 0 {
+		for i := 2; i < len(args); i += 1 {
+			if args[i] == "--out" && i + 1 < len(args) && len(out_path) == 0 {
 				i += 1
-				out_path = os.args[i]
-			} else if v, ok_v := strconv.parse_u64(os.args[i]); ok_v && !has_id {
+				out_path = args[i]
+			} else if v, ok_v := strconv.parse_u64(args[i]); ok_v && !has_id {
 				id, has_id = v, true
 			} else {
 				usage()
@@ -61,35 +82,35 @@ run_client :: proc() -> int {
 			strings.write_string(&b, "{\"op\":\"capture\"}")
 		}
 	case "inspect":
-		if len(os.args) == 3 {
+		if len(args) == 2 {
 			strings.write_string(&b, "{\"op\":\"inspect\"}")
-		} else if len(os.args) == 4 {
+		} else if len(args) == 3 {
 			strings.write_string(&b, "{\"op\":\"inspect\",\"role\":")
-			driver.write_json_string(&b, os.args[3])
+			driver.write_json_string(&b, args[2])
 			strings.write_byte(&b, '}')
 		} else {
 			usage()
 			return 2
 		}
 	case "invoke":
-		if len(os.args) != 5 {
+		if len(args) != 4 {
 			usage()
 			return 2
 		}
-		id, ok_id := strconv.parse_u64(os.args[3])
+		id, ok_id := strconv.parse_u64(args[2])
 		if !ok_id {
 			usage()
 			return 2
 		}
 		fmt.sbprintf(&b, "{{\"op\":\"invoke\",\"id\":%d,\"action\":", id)
-		driver.write_json_string(&b, os.args[4])
+		driver.write_json_string(&b, args[3])
 		strings.write_byte(&b, '}')
 	case "edits":
-		if len(os.args) != 4 {
+		if len(args) != 3 {
 			usage()
 			return 2
 		}
-		id, ok_id := strconv.parse_u64(os.args[3])
+		id, ok_id := strconv.parse_u64(args[2])
 		if !ok_id {
 			usage()
 			return 2
@@ -98,42 +119,42 @@ run_client :: proc() -> int {
 	case "preview", "commit":
 		// dagda-client <sock> preview|commit <id> <edit> <base_revision> text <text>
 		// dagda-client <sock> preview|commit <id> <edit> <base_revision> rect <x> <y> <w> <h>
-		if len(os.args) < 7 {
+		if len(args) < 6 {
 			usage()
 			return 2
 		}
-		id, ok_id := strconv.parse_u64(os.args[3])
-		rev, ok_rev := strconv.parse_u64(os.args[5])
+		id, ok_id := strconv.parse_u64(args[2])
+		rev, ok_rev := strconv.parse_u64(args[4])
 		if !ok_id || !ok_rev {
 			usage()
 			return 2
 		}
 		fmt.sbprintf(&b, "{{\"op\":%q,\"id\":%d,\"edit\":", cmd, id)
-		driver.write_json_string(&b, os.args[4])
+		driver.write_json_string(&b, args[3])
 		fmt.sbprintf(&b, ",\"base_revision\":%d,\"argument\":", rev)
-		switch os.args[6] {
+		switch args[5] {
 		case "none":
-			if len(os.args) != 7 {
+			if len(args) != 6 {
 				usage()
 				return 2
 			}
 			strings.write_string(&b, "{\"kind\":\"none\"}")
 		case "text":
-			if len(os.args) != 8 {
+			if len(args) != 7 {
 				usage()
 				return 2
 			}
 			strings.write_string(&b, "{\"kind\":\"text\",\"text\":")
-			driver.write_json_string(&b, os.args[7])
+			driver.write_json_string(&b, args[6])
 			strings.write_byte(&b, '}')
 		case "rect":
-			if len(os.args) != 11 {
+			if len(args) != 10 {
 				usage()
 				return 2
 			}
 			nums: [4]f64
 			for i in 0 ..< 4 {
-				v, ok_num := strconv.parse_f64(os.args[7 + i])
+				v, ok_num := strconv.parse_f64(args[6 + i])
 				if !ok_num {
 					usage()
 					return 2
@@ -147,12 +168,12 @@ run_client :: proc() -> int {
 		}
 		strings.write_byte(&b, '}')
 	case "hit-test":
-		if len(os.args) != 5 {
+		if len(args) != 4 {
 			usage()
 			return 2
 		}
-		x, ok_x := strconv.parse_f64(os.args[3])
-		y, ok_y := strconv.parse_f64(os.args[4])
+		x, ok_x := strconv.parse_f64(args[2])
+		y, ok_y := strconv.parse_f64(args[3])
 		// Coordinates must be finite f32 window coordinates,
 		// matching the wire decoder's range.
 		max_coord := f64(transmute(f32)u32(0x7F7FFFFF)) // exact f32 maximum, widened
@@ -173,13 +194,53 @@ run_client :: proc() -> int {
 	}
 	defer driver.close_socket(fd)
 
+	reader := driver.Line_Reader{fd = fd}
+	if len(token_file) > 0 {
+		tok_bytes, tok_err := os.read_entire_file_from_path(token_file, context.allocator)
+		if tok_err != nil {
+			fmt.eprintf("could not read token file %s\n", token_file)
+			return 1
+		}
+		defer {
+			for i in 0 ..< len(tok_bytes) { tok_bytes[i] = 0 }
+			delete(tok_bytes)
+		}
+		tok := strings.trim_space(string(tok_bytes))
+		if len(tok) == 0 {
+			fmt.eprintln("token file is empty")
+			return 1
+		}
+		auth_b: strings.Builder
+		strings.builder_init(&auth_b)
+		defer {
+			for i in 0 ..< len(auth_b.buf) { auth_b.buf[i] = 0 }
+			strings.builder_destroy(&auth_b)
+		}
+		strings.write_string(&auth_b, "{\"op\":\"auth\",\"token\":")
+		driver.write_json_string(&auth_b, tok)
+		strings.write_string(&auth_b, "}\n")
+		if !driver.write_all(fd, strings.to_string(auth_b)) {
+			fmt.eprintln("could not send auth request")
+			return 1
+		}
+		auth_reply, has_auth := driver.read_line(&reader)
+		if !has_auth {
+			fmt.eprintln("no auth reply from host")
+			return 1
+		}
+		defer delete(auth_reply)
+		if !strings.contains(auth_reply, "\"ok\":true") {
+			fmt.println(auth_reply)
+			return 1
+		}
+	}
+
 	request := strings.to_string(b)
 	if !driver.write_all(fd, request) || !driver.write_all(fd, "\n") {
 		fmt.eprintln("could not send request")
 		return 1
 	}
 
-	reader := driver.Line_Reader{fd = fd}
 	reply, has_reply := driver.read_line(&reader)
 	if !has_reply {
 		fmt.eprintln("no reply from host")
