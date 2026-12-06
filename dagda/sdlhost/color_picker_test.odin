@@ -174,6 +174,8 @@ cp_destroy :: proc(h: ^Host, a: ^CP_App) {
 	delete(h.color_entries)
 	delete(h.color_swatches)
 	delete(h.driver_menu_checks)
+	delete(h.driver_menu_tree)
+	delete(h.menu_walk_levels)
 	delete(a.events)
 	delete(a.body)
 }
@@ -783,7 +785,8 @@ test_color_picker_blocks_zoom_while_open :: proc(t: ^testing.T) {
 }
 
 // ID uniqueness across tables: a swatch is dropped when its ID belongs to a
-// menu item or a dropdown option, and synthetic menu title IDs skip swatches.
+// menu item, an item of a nested submenu (two levels down) or a dropdown
+// option, and synthetic menu title IDs skip swatches.
 @(test)
 test_color_picker_id_uniqueness :: proc(t: ^testing.T) {
 	sync.mutex_guard(&sdl_test_mu)
@@ -791,15 +794,25 @@ test_color_picker_id_uniqueness :: proc(t: ^testing.T) {
 	h := cp_host(&a)
 	defer cp_destroy(&h, &a)
 	TITLE_ID :: dagda.Object_Id(max(u64) - 1) // the first synthetic title ID
-	items := [1]Menu_Item{{info = {id = CP_TEXT_SW, role = "edit.cut"}, text = "Cut", enabled = true}}
+	items := [2]Menu_Item{
+		{info = {id = CP_TEXT_SW, role = "edit.cut"}, text = "Cut", enabled = true},
+		{info = {id = 600, role = "edit.arrange"}, text = "Arrange", enabled = true},
+	}
 	menus := [1]Menu{{text = "Edit", items = items[:]}}
 	h.app.menus = menus[:]
+	level1 := [1]Menu_Item{{info = {id = 601, role = "edit.align"}, text = "Align", enabled = true}}
+	level2 := [1]Menu_Item{{info = {id = 777, role = "edit.align.left"}, text = "Left", enabled = true}}
+	subs := [2]Submenu{{item_id = 600, items = level1[:]}, {item_id = 601, items = level2[:]}}
+	h.app.submenus = subs[:]
 	opts := [1]dagda.Dropdown_Option{{info = {id = CP_TEXT_SW + 2, role = "size.option"}, text = "12"}}
 	dds := [1]dagda.Dropdown{{id = CP_PLAIN, kind = .List, options = opts[:]}}
 	h.app.dropdowns = dds[:]
 	// A swatch that takes the first synthetic title ID.
-	@(static) extra: [1]dagda.Color_Swatch
-	extra = {{info = {id = TITLE_ID, role = "x.swatch"}, color = {1, 1, 1, 255}, name = "Edge"}}
+	@(static) extra: [2]dagda.Color_Swatch
+	extra = {
+		{info = {id = TITLE_ID, role = "x.swatch"}, color = {1, 1, 1, 255}, name = "Edge"},
+		{info = {id = 777, role = "x.swatch"}, color = {2, 2, 2, 255}, name = "Nested clash"},
+	}
 	pickers := [1]dagda.Color_Picker{{id = CP_FILL, kind = .Palette, swatches = extra[:]}}
 	if !testing.expect(t, font_init(&h.font)) { return }
 	testing.expect(t, host_rebuild_frame(&h)) // the builder fills a.pickers
@@ -815,6 +828,9 @@ test_color_picker_id_uniqueness :: proc(t: ^testing.T) {
 	defer h.app.canvas = saved
 	testing.expect(t, host_rebuild_frame(&h))
 
+	fill, _ := dagda.color_picker_of(h.frame, CP_FILL)
+	testing.expect_value(t, len(fill.swatches), 1) // 777 is a second-level submenu item
+	testing.expect(t, fill.swatches[0].info.id == TITLE_ID)
 	text, _ := dagda.color_picker_of(h.frame, CP_TEXT)
 	testing.expect_value(t, len(text.swatches), 1) // 500 is a menu item, 502 a dropdown option
 	testing.expect(t, text.swatches[0].info.id == CP_TEXT_SW + 1)
@@ -827,6 +843,8 @@ test_color_picker_id_uniqueness :: proc(t: ^testing.T) {
 	for id, count in seen {
 		testing.expectf(t, count == 1, "id %v listed %d times", id, count)
 	}
+	nested, nested_found := dagda.find(frame, 777)
+	testing.expect(t, nested_found && nested.text == "Left") // the submenu item keeps it
 	title, found := dagda.find(frame, TITLE_ID)
 	testing.expect(t, found && title.text == "Edge") // the swatch kept its ID
 	_, has_title := seen[TITLE_ID - 1]
