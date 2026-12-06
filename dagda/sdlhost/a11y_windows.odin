@@ -1,0 +1,517 @@
+#+build windows
+package sdlhost
+
+import "core:os"
+import win "core:sys/windows"
+import "dagda:dagda"
+import sdl "vendor:sdl3"
+
+// Native Windows UI Automation (UIA) host adapter for Dagda's SDL3 host.
+// Connects the platform-neutral Resolved_A11y_Node contract (a11y.odin) to the
+// COM/UIA provider engine (a11y_windows_provider.odin) via WM_GETOBJECT.
+
+@(private = "file")
+Win_A11y_Sync_Key :: struct {
+	initialized:      bool,
+	frame_gen:        u64,
+	viewport:         dagda.Size,
+	origin_x:         i32,
+	origin_y:         i32,
+	client_w:         i32,
+	client_h:         i32,
+	focus_has:        bool,
+	focus_id:         dagda.Object_Id,
+	te_focused:       bool,
+	te_active_id:     dagda.Object_Id,
+	te_anchor:        int,
+	te_caret:         int,
+	menu_open:        bool,
+	menu_kind:        Menu_Popup_Kind,
+	menu_index:       int,
+	menu_ctx_index:   int,
+	menu_depth:       int,
+	menu_hi_index:    int,
+	menu_hi_has:      bool,
+	menu_hi_id:       dagda.Object_Id,
+}
+
+A11y_State :: struct {
+	active:         bool,
+	rebuild_failed: bool,
+	win:            ^Win_A11y_State,
+	pending_cmds:   [dynamic]Win_A11y_Command,
+	last_sync_key:  Win_A11y_Sync_Key,
+}
+
+@(private = "file")
+win_a11y_wake_host :: proc(user_data: rawptr) {
+	handle := (^Rebuild_Handle)(user_data)
+	if handle != nil && handle.event_type != 0 {
+		request_rebuild(handle^)
+	}
+}
+
+@(private = "file")
+win_a11y_is_exposed_element :: proc(el: dagda.Resolved_Element) -> bool {
+	#partial switch el.kind {
+	case .Label, .Button:
+		return true
+	}
+	return false
+}
+
+@(private = "file")
+win_a11y_map_role :: proc(role: Accessibility_Role) -> Win_A11y_Role {
+	switch role {
+	case .Auto, .Label: return .Label
+	case .Heading:      return .Heading
+	case .Paragraph:    return .Paragraph
+	case .Button:       return .Button
+	case .Text_Field:   return .Text_Field
+	case .Menu:         return .Menu
+	case .Menu_Item:    return .Menu_Item
+	}
+	return .Label
+}
+
+@(private = "file")
+win_a11y_map_flags :: proc(rn: Resolved_A11y_Node) -> Win_A11y_Flags {
+	flags: Win_A11y_Flags
+	if .Enabled in rn.states       { flags += {.Enabled} }
+	if .Visible in rn.states       { flags += {.Visible} }
+	if .Focusable in rn.states     { flags += {.Focusable} }
+	if .Focused in rn.states       { flags += {.Focused} }
+	if .Editable in rn.states      { flags += {.Editable} }
+	if .Multi_Line in rn.states    { flags += {.Multi_Line} }
+	if .Checked in rn.states       { flags += {.Checked} }
+	if .Indeterminate in rn.states { flags += {.Indeterminate} }
+	if .Disabled in rn.states      { flags += {.Disabled} }
+	if rn.can_activate             { flags += {.Can_Activate} }
+	if rn.is_toggle                { flags += {.Is_Toggle} }
+	if rn.is_menu_item             { flags += {.Is_Menu_Item} }
+	return flags
+}
+
+@(private = "package")
+a11y_init :: proc(h: ^Host) {
+	if h == nil || h.window == nil {
+		return
+	}
+	if val, ok := os.lookup_env("DAGDA_ACCESSIBILITY", context.allocator); ok {
+		disabled := val == "0"
+		delete(val)
+		if disabled {
+			return
+		}
+	}
+	// Only attach when SDL is using the real Win32 video backend (not dummy/offscreen).
+	if string(sdl.GetCurrentVideoDriver()) != "windows" {
+		return
+	}
+	props := sdl.GetWindowProperties(h.window)
+	hwnd := win.HWND(sdl.GetPointerProperty(props, sdl.PROP_WINDOW_WIN32_HWND_POINTER, nil))
+	if hwnd == nil {
+		return
+	}
+
+	title := len(h.app.title) > 0 ? h.app.title : "Dagda"
+	// Use the process-lifetime Win32 heap allocator so OS-retained COM providers
+	// remain safe to release on arbitrary RPC threads even after sdlhost.run returns.
+	state := win_a11y_state_create(
+		hwnd,
+		title,
+		win_a11y_wake_host,
+		&h.rebuild,
+		load_uia = true,
+		allocator = win_a11y_process_heap_allocator(),
+	)
+	if state == nil || state.uia == nil {
+		if state != nil {
+			win_a11y_state_teardown(state)
+		}
+		return
+	}
+	h.a11y.win = state
+	h.a11y.active = true
+	h.a11y.last_sync_key = {}
+	a11y_sync(h)
+}
+
+@(private = "package")
+a11y_destroy :: proc(h: ^Host) {
+	if h == nil {
+		return
+	}
+	if h.a11y.win != nil {
+		win_a11y_commands_clear(h.a11y.win, &h.a11y.pending_cmds)
+		delete(h.a11y.pending_cmds)
+		h.a11y.pending_cmds = nil
+		win_a11y_state_teardown(h.a11y.win)
+		h.a11y.win = nil
+	}
+	h.a11y.active = false
+	h.a11y.rebuild_failed = false
+	h.a11y.last_sync_key = {}
+}
+
+@(private = "package")
+a11y_sync :: proc(h: ^Host) {
+	if h == nil || !h.a11y.active || h.a11y.win == nil {
+		return
+	}
+
+	hwnd := h.a11y.win.hwnd
+	origin := win.POINT{0, 0}
+	client_w: i32 = 0
+	client_h: i32 = 0
+	scale_x: f64 = 1.0
+	scale_y: f64 = 1.0
+	if hwnd != nil {
+		_ = win.ClientToScreen(hwnd, &origin)
+		rc: win.RECT
+		if win.GetClientRect(hwnd, &rc) {
+			client_w = rc.right - rc.left
+			client_h = rc.bottom - rc.top
+			if h.viewport.width > 0 {
+				scale_x = f64(client_w) / f64(h.viewport.width)
+			}
+			if h.viewport.height > 0 {
+				scale_y = f64(client_h) / f64(h.viewport.height)
+			}
+		}
+	}
+
+	menu_open := menu_is_open(&h.menu)
+	hi_idx := -1
+	hi_has := false
+	hi_id: dagda.Object_Id
+	if menu_open {
+		hi_idx, hi_has, hi_id = menu_level_highlight(h, h.menu.depth)
+	}
+
+	// Pure O(1) idle gate: frame_gen increments on every host_rebuild_frame;
+	// scalar focus, caret/selection, window geometry, and menu overlay fields
+	// catch all live changes between rebuilds without iterating elements.
+	key := Win_A11y_Sync_Key{
+		initialized    = true,
+		frame_gen      = h.frame_gen,
+		viewport       = h.viewport,
+		origin_x       = origin.x,
+		origin_y       = origin.y,
+		client_w       = client_w,
+		client_h       = client_h,
+		focus_has      = h.focus.has_focus,
+		focus_id       = h.focus.focused_id,
+		te_focused     = h.text_edit.focused,
+		te_active_id   = h.text_edit.active_id,
+		te_anchor      = h.text_edit.focused ? h.text_edit.session.anchor : 0,
+		te_caret       = h.text_edit.focused ? h.text_edit.session.caret : 0,
+		menu_open      = menu_open,
+		menu_kind      = h.menu.kind,
+		menu_index     = h.menu.menu_index,
+		menu_ctx_index = h.menu.context_index,
+		menu_depth     = h.menu.depth,
+		menu_hi_index  = hi_idx,
+		menu_hi_has    = hi_has,
+		menu_hi_id     = hi_id,
+	}
+	if h.a11y.last_sync_key == key {
+		return
+	}
+
+	inputs := make([dynamic]Win_A11y_Node_Input, 0, len(h.frame.elements) + 8, context.temp_allocator)
+	has_focus := false
+	focused_id: dagda.Object_Id
+
+	for el in h.frame.elements {
+		if !win_a11y_is_exposed_element(el) {
+			continue
+		}
+		rn := a11y_resolve_element(h, el)
+		flags := win_a11y_map_flags(rn)
+		if .Focused in flags {
+			has_focus = true
+			focused_id = rn.id
+		}
+
+		sel_start_utf16 := 0
+		sel_end_utf16 := 0
+		if h.text_edit.focused && h.text_edit.active_id == el.info.id {
+			s0 := min(h.text_edit.session.anchor, h.text_edit.session.caret)
+			s1 := max(h.text_edit.session.anchor, h.text_edit.session.caret)
+			sel_start_utf16 = a11y_utf8_byte_to_utf16_offset(rn.value, s0)
+			sel_end_utf16 = a11y_utf8_byte_to_utf16_offset(rn.value, s1)
+		}
+
+		screen_rect := UIA_Rect{
+			left   = f64(origin.x) + f64(rn.bounds.x) * scale_x,
+			top    = f64(origin.y) + f64(rn.bounds.y) * scale_y,
+			width  = f64(rn.bounds.width) * scale_x,
+			height = f64(rn.bounds.height) * scale_y,
+		}
+
+		append(&inputs, Win_A11y_Node_Input{
+			id              = rn.id,
+			role            = win_a11y_map_role(rn.role),
+			driver_role     = rn.driver_role,
+			name            = rn.name,
+			value           = rn.value,
+			level           = rn.level,
+			screen_rect     = screen_rect,
+			flags           = flags,
+			sel_start_utf16 = sel_start_utf16,
+			sel_end_utf16   = sel_end_utf16,
+		})
+	}
+
+	// Emit currently open menu popup levels (menu bar, context menu, and open
+	// submenus) with their resolved overlay bounds, visibility, and deepest-level
+	// highlighted focus.
+	emitted_menu_ids := make(map[dagda.Object_Id]struct{}, 16, context.temp_allocator)
+	if menu_open {
+		for level := 0; level <= h.menu.depth; level += 1 {
+			popup := menu_level_rect(h, level)
+			items := menu_level_items(h, level)
+			lvl_hi, lvl_has_hi, _ := menu_level_highlight(h, level)
+			for item, item_idx in items {
+				if item.info.id in emitted_menu_ids {
+					continue
+				}
+				emitted_menu_ids[item.info.id] = {}
+				rn := a11y_resolve_menu_item(h, item)
+				row := menu_level_item_rect(h, level, popup, item_idx)
+				flags := win_a11y_map_flags(rn)
+				if row.width > 0 && row.height > 0 {
+					flags += {.Visible}
+				} else {
+					flags -= {.Visible}
+				}
+				if level == h.menu.depth && item.enabled && lvl_has_hi && lvl_hi == item_idx {
+					flags += {.Focused}
+					has_focus = true
+					focused_id = item.info.id
+				}
+				append(&inputs, Win_A11y_Node_Input{
+					id          = rn.id,
+					role        = win_a11y_map_role(rn.role),
+					driver_role = rn.driver_role,
+					name        = rn.name,
+					screen_rect = {
+						left   = f64(origin.x) + f64(row.x) * scale_x,
+						top    = f64(origin.y) + f64(row.y) * scale_y,
+						width  = f64(row.width) * scale_x,
+						height = f64(row.height) * scale_y,
+					},
+					flags       = flags,
+				})
+			}
+		}
+	}
+
+	// Keep closed menu-bar items discoverable in the tree as offscreen.
+	for menu, menu_idx in h.app.menus {
+		for item, item_idx in menu.items {
+			if item.info.id in emitted_menu_ids {
+				continue
+			}
+			rn := a11y_resolve_menu_item(h, item, menu_idx, item_idx)
+			flags := win_a11y_map_flags(rn)
+			flags -= {.Visible}
+			append(&inputs, Win_A11y_Node_Input{
+				id          = rn.id,
+				role        = win_a11y_map_role(rn.role),
+				driver_role = rn.driver_role,
+				name        = rn.name,
+				flags       = flags,
+			})
+		}
+	}
+
+	title := len(h.app.title) > 0 ? h.app.title : "Dagda"
+	if win_a11y_update_snapshot(h.a11y.win, title, inputs[:], has_focus, focused_id) {
+		h.a11y.last_sync_key = key
+	}
+}
+
+@(private = "file")
+win_a11y_find_enabled_menu_item :: proc(h: ^Host, id: dagda.Object_Id) -> bool {
+	if menu_is_open(&h.menu) {
+		for level := 0; level <= h.menu.depth; level += 1 {
+			for item in menu_level_items(h, level) {
+				if item.info.id == id {
+					return item.enabled
+				}
+			}
+		}
+	}
+	for menu in h.app.menus {
+		for item in menu.items {
+			if item.info.id == id {
+				return item.enabled
+			}
+		}
+	}
+	for cm in h.app.context_menus {
+		for item in cm.items {
+			if item.info.id == id {
+				return item.enabled
+			}
+		}
+	}
+	for sm in h.app.submenus {
+		for item in sm.items {
+			if item.info.id == id {
+				return item.enabled
+			}
+		}
+	}
+	return false
+}
+
+@(private = "package")
+a11y_poll :: proc(h: ^Host) {
+	if h == nil || !h.a11y.active || h.a11y.win == nil {
+		return
+	}
+
+	win_a11y_drain_commands(h.a11y.win, &h.a11y.pending_cmds)
+	if len(h.a11y.pending_cmds) == 0 {
+		return
+	}
+	defer win_a11y_commands_clear(h.a11y.win, &h.a11y.pending_cmds)
+
+	for cmd in h.a11y.pending_cmds {
+		switch cmd.kind {
+		case .Activate:
+			// Preserve focused editable field & caret/selection across action dispatch
+			// (e.g. toggling Bold while an editable paragraph is focused).
+			had_te := h.text_edit.focused
+			te_id := h.text_edit.active_id
+			te_anchor := had_te ? h.text_edit.session.anchor : 0
+			te_caret := had_te ? h.text_edit.session.caret : 0
+
+			prev_host := dispatch_host
+			dispatch_host = h
+			local_action := Action_Dispatch{
+				handler   = h.app.handle,
+				user_data = h.app.user_data,
+				origin    = .Local,
+			}
+			applied := false
+			if el, found := dagda.find(h.frame, cmd.id); found && (.Activate in el.actions) {
+				if dagda.invoke(h.frame, cmd.id, .Activate, action_dispatch_trampoline, &local_action) == .Applied {
+					applied = true
+				}
+			} else if win_a11y_find_enabled_menu_item(h, cmd.id) {
+				if action_dispatch_trampoline(&local_action, cmd.id, .Activate) {
+					applied = true
+				}
+			}
+			dispatch_host = prev_host
+			if applied {
+				if !host_rebuild_frame(h) {
+					h.a11y.rebuild_failed = true
+					return
+				}
+				if had_te && h.text_edit.focused && h.text_edit.active_id == te_id {
+					if el, ok := dagda.find(h.frame, te_id); ok {
+						h.text_edit.session.anchor = dagda.clamp_grapheme_boundary(el.text, te_anchor)
+						h.text_edit.session.caret = dagda.clamp_grapheme_boundary(el.text, te_caret)
+					}
+				}
+			}
+
+		case .Set_Focus:
+			if text_edit_is_target(h.app.text_edit, h.app.editable_text_targets, cmd.id) {
+				_ = focus_clear(&h.focus)
+				if text_edit_focus_id(
+					&h.text_edit,
+					h.ime_window,
+					&h.font,
+					h.frame,
+					h.app.text_edit,
+					cmd.id,
+					h.app.editable_text_targets,
+					h.app.multiline_text_targets,
+				) {
+					h.needs_redraw = true
+				}
+			} else if el, found := dagda.find(h.frame, cmd.id); found && is_focusable(el) {
+				_ = text_edit_blur(&h.text_edit, h.ime_window)
+				h.focus.has_focus = true
+				h.focus.focused_id = cmd.id
+				h.needs_redraw = true
+			}
+			if h.a11y.win.hwnd != nil {
+				_ = win.SetFocus(h.a11y.win.hwnd)
+			}
+
+		case .Set_Value:
+			if text_edit_is_target(h.app.text_edit, h.app.editable_text_targets, cmd.id) &&
+			   h.app.text_edit.on_commit != nil {
+				was_focused := h.text_edit.focused && h.text_edit.active_id == cmd.id
+				if h.app.text_edit.on_commit(h.app.user_data, cmd.id, cmd.text) {
+					if !host_rebuild_frame(h) {
+						h.a11y.rebuild_failed = true
+						return
+					}
+					if was_focused {
+						if !h.text_edit.focused || h.text_edit.active_id != cmd.id {
+							_ = text_edit_focus_id(
+								&h.text_edit,
+								h.ime_window,
+								&h.font,
+								h.frame,
+								h.app.text_edit,
+								cmd.id,
+								h.app.editable_text_targets,
+								h.app.multiline_text_targets,
+							)
+						}
+						if h.text_edit.focused && h.text_edit.active_id == cmd.id {
+							if el, found := dagda.find(h.frame, cmd.id); found {
+								end_byte := dagda.clamp_grapheme_boundary(el.text, len(el.text))
+								h.text_edit.session.anchor = end_byte
+								h.text_edit.session.caret = end_byte
+								h.needs_redraw = true
+							}
+						}
+					}
+				}
+			}
+
+		case .Select_Text_Range:
+			if text_edit_is_target(h.app.text_edit, h.app.editable_text_targets, cmd.id) {
+				if !h.text_edit.focused || h.text_edit.active_id != cmd.id {
+					_ = focus_clear(&h.focus)
+					_ = text_edit_focus_id(
+						&h.text_edit,
+						h.ime_window,
+						&h.font,
+						h.frame,
+						h.app.text_edit,
+						cmd.id,
+						h.app.editable_text_targets,
+						h.app.multiline_text_targets,
+					)
+				}
+				if h.text_edit.focused && h.text_edit.active_id == cmd.id {
+					if el, found := dagda.find(h.frame, cmd.id); found {
+						start_byte := a11y_utf16_offset_to_grapheme_byte(el.text, cmd.sel_start_utf16)
+						end_byte := a11y_utf16_offset_to_grapheme_byte(el.text, cmd.sel_end_utf16)
+						h.text_edit.session.anchor = start_byte
+						h.text_edit.session.caret = end_byte
+						h.needs_redraw = true
+					}
+				}
+			}
+		}
+	}
+
+	if !host_sync_text_selection(h) {
+		h.a11y.rebuild_failed = true
+		return
+	}
+	// Immediately reflect focus/selection/value changes in the UIA snapshot.
+	a11y_sync(h)
+}
