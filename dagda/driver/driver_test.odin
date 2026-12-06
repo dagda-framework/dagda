@@ -1105,3 +1105,34 @@ test_inspect_toggle_buttons :: proc(t: ^testing.T) {
 	defer delete(lbl_rep)
 	testing.expect_value(t, lbl_rep, `{"ok":true,"elements":[{"id":5,"role":"lbl","kind":"label","text":"Text","bounds":{"x":16,"y":208,"width":288,"height":40},"actions":[]}]}`)
 }
+
+@(test)
+test_inspect_menu_checks :: proc(t: ^testing.T) {
+	// Items with a bound state expose "checked":true|false before "actions",
+	// enabled (button) or disabled (label). Everything else serializes
+	// exactly as before, including an entry whose state is unbound.
+	c: Test_Counter
+	elements := []dagda.Element{
+		{info = {id = 1, role = "light"}, kind = .Button, text = "Light"},
+		{info = {id = 2, role = "dark"}, kind = .Button, text = "Dark"},
+		{info = {id = 3, role = "apply"}, kind = .Button, text = "Apply"},
+		{info = {id = 4, role = "hc"}, kind = .Label, text = "High Contrast"},
+	}
+	frame, ok := dagda.resolve({elements = elements}, {width = 320, height = 300})
+	testing.expect(t, ok)
+	defer dagda.frame_destroy(&frame)
+	frame.menu_checks = []dagda.Menu_Check{{id = 1, checked = false}, {id = 2, checked = true}, {id = 3}, {id = 4, checked = true}}
+
+	light, _ := dispatch(frame, test_counter_handle, &c, `{"op":"inspect","role":"light"}`)
+	defer delete(light)
+	testing.expect_value(t, light, `{"ok":true,"elements":[{"id":1,"role":"light","kind":"button","text":"Light","bounds":{"x":16,"y":16,"width":288,"height":40},"checked":false,"actions":["activate"]}]}`)
+	dark, _ := dispatch(frame, test_counter_handle, &c, `{"op":"inspect","role":"dark"}`)
+	defer delete(dark)
+	testing.expect_value(t, dark, `{"ok":true,"elements":[{"id":2,"role":"dark","kind":"button","text":"Dark","bounds":{"x":16,"y":64,"width":288,"height":40},"checked":true,"actions":["activate"]}]}`)
+	apply, _ := dispatch(frame, test_counter_handle, &c, `{"op":"inspect","role":"apply"}`)
+	defer delete(apply)
+	testing.expect_value(t, apply, `{"ok":true,"elements":[{"id":3,"role":"apply","kind":"button","text":"Apply","bounds":{"x":16,"y":112,"width":288,"height":40},"actions":["activate"]}]}`)
+	hc, _ := dispatch(frame, test_counter_handle, &c, `{"op":"inspect","role":"hc"}`)
+	defer delete(hc)
+	testing.expect_value(t, hc, `{"ok":true,"elements":[{"id":4,"role":"hc","kind":"label","text":"High Contrast","bounds":{"x":16,"y":160,"width":288,"height":40},"checked":true,"actions":[]}]}`)
+}

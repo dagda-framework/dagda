@@ -286,6 +286,15 @@ App :: struct {
 	// .Local or .Driver origin.
 	menus:          []Menu,
 	context_menus:  []Context_Menu,
+	// Optional borrowed table of checked states for menu bar and context
+	// menu items (see dagda.Menu_Check). A checked item shows a check mark in
+	// a leading column; driver inspect reports "checked":true|false for every
+	// item with a bound entry. Items omitted from this table (or entries with
+	// checked = nil) keep their existing appearance, inspect output, and
+	// behavior, and a popup with no bound item keeps its existing layout.
+	// Refresh entries in the host-thread builder; the mark follows on the
+	// next rebuild.
+	menu_checks:    []dagda.Menu_Check,
 	// Optional app-owned flag that hides the menu bar, for example while a
 	// presentation takes the whole window. Borrowed like the slices above: the
 	// pointed-to bool stays valid until run returns and is written only from
@@ -544,6 +553,7 @@ Host :: struct {
 	font:          Font,
 	frame:         dagda.Frame,
 	driver_frame:  dagda.Frame,
+	driver_menu_checks: [dynamic]dagda.Menu_Check, // backs driver_frame.menu_checks
 	viewport:                  dagda.Size,
 	fullscreen:                bool,
 	has_fullscreen_request:    bool,
@@ -2453,6 +2463,7 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 	defer font_destroy_textures(&h.font)
 	defer text_edit_destroy(&h.text_edit)
 	defer dagda.frame_destroy(&h.driver_frame)
+	defer delete(h.driver_menu_checks)
 	defer dagda.frame_destroy(&h.frame)
 	defer delete(h.label_styles)
 	defer delete(h.toggle_buttons)
