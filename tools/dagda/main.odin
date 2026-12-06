@@ -107,12 +107,24 @@ run :: proc(args: []string) -> int {
 		return EXIT_BAD_ARGS
 	}
 	// new and dev own their argv (the dev loop is long-running and has its
-	// own argument rules, including passing arguments through to the app).
+	// own argument rules, including passing arguments through to the app
+	// after --). A --json given before the command word is forwarded to them
+	// as their first argument; nothing after the command word is touched.
+	lead := 0
+	for lead < len(args) && args[lead] == "--json" {
+		lead += 1
+	}
+	if lead < len(args) && (args[lead] == "new" || args[lead] == "dev") {
+		rest := args[lead + 1:]
+		if lead > 0 {
+			forwarded := make([dynamic]string, 0, len(rest) + 1)
+			append(&forwarded, "--json")
+			append(&forwarded, ..rest)
+			rest = forwarded[:]
+		}
+		return args[lead] == "new" ? devloop.cmd_new(rest) : devloop.cmd_dev(rest)
+	}
 	switch args[0] {
-	case "new":
-		return devloop.cmd_new(args[1:])
-	case "dev":
-		return devloop.cmd_dev(args[1:])
 	case "help", "-h", "--help":
 		usage()
 		return EXIT_OK

@@ -205,7 +205,9 @@ def test_commands(e: Env, counter):
     check("input click: handled", rc == 0 and out["result"]["seq"] >= 1 and out["result"]["id"] == 2, out)
     rc, out, _ = e.dagda("inspect", *pid, "--role", "counter.value", "--json")
     check("input click took effect before returning", out["result"]["elements"][0]["text"] == str(before + 1), out)
-    rc, out, _ = e.dagda("input", "click", *pid, "--x", "180", "--y", "84", "--json")
+    b = e.dagda("inspect", *pid, "--role", "counter.increment", "--json")[1]["result"]["elements"][0]["bounds"]
+    bx, by = b["x"] + b["width"] / 2, b["y"] + b["height"] / 2
+    rc, out, _ = e.dagda("input", "click", *pid, "--x", str(bx), "--y", str(by), "--json")
     rc2, out2, _ = e.dagda("wait", *pid, "--role", "counter.value", "--text-is", str(before + 2), "--json")
     check("input click by coordinates", rc == 0 and rc2 == 0, (out, out2))
 
@@ -502,8 +504,11 @@ def test_pointer_targeting(e: Env):
     check("the covering element is clickable", rc == 0 and count() == "edge=1 off=0 under=0 over=1", out)
     rc, _, _ = e.dagda("invoke", *pid, "--role", "clip.off", "--json")
     check("invoke still reaches a clipped element", rc == 0 and count() == "edge=1 off=1 under=0 over=1", count())
-    rc, out, _ = e.dagda("input", "click", *pid, "--x", "96", "--y", "80", "--json")
-    check("explicit --x/--y is sent as given", rc == 0 and out["result"]["x"] == 96 and count() == "edge=1 off=1 under=0 over=2", count())
+    tree = e.dagda("inspect", *pid, "--role", "clip.over", "--tree", "--json")[1]["result"]["elements"][0]["drawn"]
+    ox, oy = tree["x"] + tree["width"] / 2, tree["y"] + tree["height"] / 2
+    rc, out, _ = e.dagda("input", "click", *pid, "--x", str(ox), "--y", str(oy), "--json")
+    check("explicit --x/--y is sent as given", rc == 0 and out["result"]["x"] == ox and out["result"]["y"] == oy
+          and count() == "edge=1 off=1 under=0 over=2", (out, count()))
     app.terminate()
     app.wait(10)
 
