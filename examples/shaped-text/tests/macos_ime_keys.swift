@@ -12,9 +12,11 @@
 //   swift macos_ime_keys.swift keys n i h o n g o return
 //   swift macos_ime_keys.swift trust                 -> TRUST post=<b> ax=<b>
 //   swift macos_ime_keys.swift others <pid>          -> OTHER num layer owner x y w h
+//   swift macos_ime_keys.swift diffbox <a.png> <b.png> <min_y> -> DIFFBOX x y w h pixels=N scale=S (points)
 import AppKit
 import ApplicationServices
 import Carbon
+import ImageIO
 
 func sourceID(_ s: TISInputSource) -> String {
     guard let p = TISGetInputSourceProperty(s, kTISPropertyInputSourceID) else { return "?" }
@@ -127,6 +129,39 @@ case "others":
         let layer = w[kCGWindowLayer as String] as? Int ?? 0
         print("OTHER \(num) \(layer) \(owner) \(b["X"]!) \(b["Y"]!) \(b["Width"]!) \(b["Height"]!)")
     }
+case "diffbox":
+    // diffbox <before.png> <after.png> <min_y_points>: the bounding box, in
+    // screen points, of pixels that changed below min_y. Input-method panels
+    // are not in CGWindowList on hosted macOS 15, so a before/after
+    // screenshot diff is the device-geometry measurement.
+    func load(_ path: String) -> (CGImage, [UInt8])? {
+        guard let src = CGImageSourceCreateWithURL(URL(fileURLWithPath: path) as CFURL, nil),
+              let img = CGImageSourceCreateImageAtIndex(src, 0, nil) else { return nil }
+        var buf = [UInt8](repeating: 0, count: img.width * img.height * 4)
+        let ctx = CGContext(data: &buf, width: img.width, height: img.height, bitsPerComponent: 8,
+                            bytesPerRow: img.width * 4, space: CGColorSpaceCreateDeviceRGB(),
+                            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        ctx.draw(img, in: CGRect(x: 0, y: 0, width: img.width, height: img.height))
+        return (img, buf)
+    }
+    guard let (a, pa) = load(rest[0]), let (b, pb) = load(rest[1]), a.width == b.width, a.height == b.height else {
+        print("DIFFBOX error"); exit(1)
+    }
+    let scale = Double(a.width) / Double(CGDisplayBounds(CGMainDisplayID()).width)
+    let minRow = Int(Double(rest[2])! * scale)
+    var x0 = Int.max, y0 = Int.max, x1 = -1, y1 = -1, n = 0
+    for y in max(minRow, 0) ..< a.height {
+        for x in 0 ..< a.width {
+            let i = (y * a.width + x) * 4
+            let d = max(abs(Int(pa[i]) - Int(pb[i])), abs(Int(pa[i + 1]) - Int(pb[i + 1])), abs(Int(pa[i + 2]) - Int(pb[i + 2])))
+            if d > 24 {
+                n += 1
+                x0 = min(x0, x); y0 = min(y0, y); x1 = max(x1, x); y1 = max(y1, y)
+            }
+        }
+    }
+    if n == 0 { print("DIFFBOX none scale=\(scale)"); exit(0) }
+    print("DIFFBOX \(Double(x0) / scale) \(Double(y0) / scale) \(Double(x1 - x0 + 1) / scale) \(Double(y1 - y0 + 1) / scale) pixels=\(n) scale=\(scale)")
 case "activate":
     let ok = NSRunningApplication(processIdentifier: Int32(rest[0])!)?.activate(options: [.activateAllWindows]) ?? false
     print("ACTIVATE \(ok)")

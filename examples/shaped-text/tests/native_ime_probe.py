@@ -47,6 +47,7 @@ HERE = Path(__file__).resolve().parent
 INITIAL = "Hi مرحبا é "
 KEYS = ["n", "i", "h", "o", "n", "g", "o"]
 FIXTURE_HEIGHT = 400  # examples/shaped-text window content height (points)
+FIELD = (60.0, 120.0, 840.0, 72.0)  # examples/shaped-text field ID 1 bounds (points)
 PANEL_TOLERANCE = 48.0  # points between the panel's left edge and the clause start
 
 
@@ -174,6 +175,17 @@ class Mac:
                 out.append({"num": int(f[1]), "layer": int(f[2]), "owner": f[3],
                             "x": float(f[4]), "y": float(f[5]), "w": float(f[6]), "h": float(f[7])})
         return out
+
+    def snap(self, path):
+        """Full-screen screenshot (screencapture works on hosted runners)."""
+        subprocess.run(["screencapture", "-x", str(path)], check=False, timeout=20)
+        return Path(path).exists()
+
+    def diffbox(self, a, b, min_y):
+        f = self.run("diffbox", str(a), str(b), f"{min_y:.1f}", check=False).split()
+        if len(f) >= 5 and f[0] == "DIFFBOX" and f[1] not in ("none", "error"):
+            return {"x": float(f[1]), "y": float(f[2]), "w": float(f[3]), "h": float(f[4]), "raw": " ".join(f)}
+        return {"none": " ".join(f)}
 
     def content_origin(self):
         """Screen points of the fixture's content (0,0): the window bounds
@@ -330,18 +342,32 @@ def run_case(fx, os_, name, keys, accept, report):
     seq0, commits0 = before["seq"], len(commits_of(fx))
     base_text = before["text"]
     baseline = os_.others(fx.proc.pid) if hasattr(os_, "others") else None
+    shot_dir = Path(report["out"])
+    before_png = shot_dir / f"{name}-before.png"
+    snapped = hasattr(os_, "snap") and os_.snap(before_png)
     os_.type(keys)
     shown = settle(fx)
+    after_png = shot_dir / f"{name}-composing.png"
+    snapped = snapped and os_.snap(after_png)
     if baseline is not None:
         # Device geometry: input-method windows that appeared while composing,
         # against the clause in screen points (app geometry + content origin).
         seen = {w["num"] for w in baseline}
-        panels = [w for w in os_.others(fx.proc.pid) if w["num"] not in seen and w["w"] > 4 and w["h"] > 4]
+        panels = [dict(w, source="cgwindowlist") for w in os_.others(fx.proc.pid)
+                  if w["num"] not in seen and w["w"] > 4 and w["h"] > 4]
         ox, oy = os_.content_origin()
         sel = shown.get("sel_x")
         clause_x = (sel[0] if sel else shown["caret_x"]) + ox
-        field_x = shown["ime"][0] + ox  # the field-wide rect's left edge (non-Cocoa rect)
-        res["device"] = {"content_origin": [ox, oy], "clause_screen_x": clause_x,
+        field_x = FIELD[0] + ox  # the field's left edge, where a field-wide rect put the panel
+        if snapped:
+            # Changes below the field between the two screenshots: the
+            # candidate panel (the preedit itself is inside the field).
+            box = os_.diffbox(before_png, after_png, oy + FIELD[1] + FIELD[3] + 2)
+            if "x" in box:
+                box["source"] = "screenshot-diff"
+                panels = panels + [box]
+        res["device"] = {"content_origin": [ox, oy], "field_bottom_screen_y": oy + FIELD[1] + FIELD[3],
+                         "clause_screen_x": clause_x,
                          "caret_screen_x": shown["caret_x"] + ox, "field_left_screen_x": field_x,
                          "ime_rect_app": shown["ime"], "panels": panels}
         if panels:
@@ -403,7 +429,7 @@ def main():
     out = Path(a.out).resolve()
     out.mkdir(parents=True, exist_ok=True)
     system = platform.system()
-    report = {"platform": platform.platform(), "system": system, "cases": []}
+    report = {"platform": platform.platform(), "system": system, "cases": [], "out": str(out)}
     binary = Path(a.binary) if a.binary else out / ("shaped-text.exe" if system == "Windows" else "shaped-text")
     if not a.binary:
         odin = [str(ROOT / "scripts" / "odin.sh")] if system != "Windows" else [os.environ.get("ODIN", "odin")]
@@ -443,7 +469,10 @@ def main():
             report["input"] = os_.select_japanese()
         ok1 = run_case(fx, os_, "compose", KEYS, "return", report)
         ok2 = run_case(fx, os_, "convert", KEYS + ["space"], "return", report)
-        code = 0 if ok1 and ok2 else 1
+        # A second Space opens Kotoeri's candidate list: the panel whose
+        # placement follows the IME rect (#183 Cocoa candidate placement).
+        ok3 = run_case(fx, os_, "candidates", KEYS + ["space", "space"], "return", report)
+        code = 0 if ok1 and ok2 and ok3 else 1
     except Unavailable as e:
         report["unavailable"] = str(e)
         code = 2
