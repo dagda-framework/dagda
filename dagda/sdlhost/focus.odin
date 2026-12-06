@@ -12,6 +12,37 @@ Focus_State :: struct {
 	space_pending_id:  dagda.Object_Id,
 }
 
+// Focused_Button identifies the keyboard-focused focusable element (such as a
+// canvas or flow button) during an App.on_key callback. An explicit focused
+// flag is used because Object_Id(0) is a valid element ID.
+Focused_Button :: struct {
+	focused: bool,
+	id:      dagda.Object_Id,
+}
+
+@(private = "package", thread_local)
+dispatch_focused_button: Focused_Button
+
+// current_focused_button reports the keyboard-focused button of the host
+// window currently executing App.on_key on this thread, or
+// Focused_Button{focused = false, id = 0} outside that callback (including
+// during subsequent frame rebuilds, action handlers, or on other threads),
+// when no button has focus, or when an editable field has focus.
+current_focused_button :: proc() -> Focused_Button {
+	return dispatch_focused_button
+}
+
+@(private = "package")
+host_focused_button :: proc(h: ^Host) -> Focused_Button {
+	if h == nil || h.text_edit.focused || !h.focus.has_focus {
+		return {}
+	}
+	if el, found := dagda.find(h.frame, h.focus.focused_id); found && is_focusable(el) {
+		return {focused = true, id = h.focus.focused_id}
+	}
+	return {}
+}
+
 is_focusable :: proc(el: dagda.Resolved_Element) -> bool {
 	return .Activate in el.actions
 }

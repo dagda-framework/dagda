@@ -290,6 +290,15 @@ App :: struct {
 	// .Local or .Driver origin.
 	menus:          []Menu,
 	context_menus:  []Context_Menu,
+	// Optional borrowed table of checked states for menu bar and context
+	// menu items (see dagda.Menu_Check). A checked item shows a check mark in
+	// a leading column; driver inspect reports "checked":true|false for every
+	// item with a bound entry. Items omitted from this table (or entries with
+	// checked = nil) keep their existing appearance, inspect output, and
+	// behavior, and a popup with no bound item keeps its existing layout.
+	// Refresh entries in the host-thread builder; the mark follows on the
+	// next rebuild.
+	menu_checks:    []dagda.Menu_Check,
 	// Optional app-owned flag that hides the menu bar, for example while a
 	// presentation takes the whole window. Borrowed like the slices above: the
 	// pointed-to bool stays valid until run returns and is written only from
@@ -334,6 +343,11 @@ App :: struct {
 	// returns true; a disabled item receives zero callbacks while still showing
 	// its platform shortcut at the trailing edge of its open menu row (without
 	// altering item.text or driver-visible identity).
+	//
+	// .Undo is display-only: it labels an item (and any tooltip whose command
+	// is that item) with the built-in undo chord, Ctrl+Z or Command+Z, but the
+	// chord never activates the item. Primary+Z keeps its existing route, the
+	// focused text field first and then on_undo, so one press undoes once.
 	menu_shortcuts: []Menu_Shortcut,
 	// Called on the host thread for an unconsumed navigation or edit key-down
 	// (Left, Right, Escape, Space, PageUp, PageDown, Home, End, Up, Down,
@@ -451,6 +465,13 @@ App :: struct {
 	// builder. The first entry with a matching editable ID and at least one
 	// color overrides the window-wide text/background for that field.
 	field_editing_colors: []Field_Editing_Colors,
+	// Optional callback invoked on the host thread when one or more files are
+	// dropped onto the window. Paths are borrowed only for the callback.
+	// Return true to request one frame rebuild.
+	on_file_drop: proc(user_data: rawptr, ev: File_Drop_Event) -> bool,
+	// Optional drag-over hover feedback (Enter, Move, Leave) while an external
+	// drop gesture moves over the window. Return true to request one rebuild.
+	on_drop_hover: proc(user_data: rawptr, ev: Drop_Hover_Event) -> bool,
 }
 
 Run_Options :: struct {
@@ -548,6 +569,7 @@ Host :: struct {
 	font:          Font,
 	frame:         dagda.Frame,
 	driver_frame:  dagda.Frame,
+	driver_menu_checks: [dynamic]dagda.Menu_Check, // backs driver_frame.menu_checks
 	viewport:                  dagda.Size,
 	fullscreen:                bool,
 	has_fullscreen_request:    bool,
@@ -558,6 +580,7 @@ Host :: struct {
 	has_pressed:   bool,
 	pressed_id:    dagda.Object_Id,
 	pointer:       Pointer_State,
+	drop:          Drop_State,
 	focus:         Focus_State,
 	text_edit:                 Text_Edit_State,
 	text_edit_had_text:        bool,
@@ -1978,6 +2001,8 @@ host_dispatch_key_event :: proc(h: ^Host, ev: ^sdl.Event) -> (needs_rebuild: boo
 		if ev.key.mod & sdl.KMOD_CTRL  != {} { mods += {.Ctrl} }
 		if ev.key.mod & sdl.KMOD_ALT   != {} { mods += {.Alt} }
 		if ev.key.mod & sdl.KMOD_GUI   != {} { mods += {.GUI} }
+		prev_focused := dispatch_focused_button
+		dispatch_focused_button = host_focused_button(h)
 		key_scope := focus_restore_enter(true)
 		if h.app.on_key(h.app.user_data, key, mods, ev.key.repeat) {
 			needs_rebuild = true
@@ -1986,6 +2011,7 @@ host_dispatch_key_event :: proc(h: ^Host, ev: ^sdl.Event) -> (needs_rebuild: boo
 			h.text_cmd_needs_rebuild = false
 			needs_rebuild = true
 		}
+		dispatch_focused_button = prev_focused
 		focus_restore_leave(key_scope, needs_rebuild)
 	}
 	return
@@ -2488,9 +2514,11 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 	defer destroy_image_cache(&h)
 	// Release cached glyph textures before DestroyRenderer frees the renderer.
 	defer font_destroy_textures(&h.font)
+	defer drop_destroy(&h.drop)
 	defer host_clear_pending_text_cmd_edit(&h)
 	defer text_edit_destroy(&h.text_edit)
 	defer dagda.frame_destroy(&h.driver_frame)
+	defer delete(h.driver_menu_checks)
 	defer dagda.frame_destroy(&h.frame)
 	defer delete(h.label_styles)
 	defer delete(h.toggle_buttons)
@@ -2596,6 +2624,11 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 					}
 				case .WINDOW_MOUSE_ENTER, .WINDOW_MOUSE_LEAVE, .MOUSE_MOTION, .MOUSE_BUTTON_DOWN, .MOUSE_BUTTON_UP:
 					if !host_dispatch_mouse_event(&h, &ev) {
+						exit_code = 1
+						running = false
+					}
+				case .DROP_BEGIN, .DROP_POSITION, .DROP_FILE, .DROP_TEXT, .DROP_COMPLETE:
+					if !host_dispatch_drop_event(&h, &ev) {
 						exit_code = 1
 						running = false
 					}
