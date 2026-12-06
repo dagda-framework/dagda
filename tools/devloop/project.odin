@@ -201,11 +201,17 @@ source_dir_skipped :: proc(name: string) -> bool {
 	return strings.has_prefix(name, ".") || name == "build"
 }
 
-// The sources under pkg_dir, sorted by rel in byte order; nil if pkg_dir is
-// unreadable.
+// The sources under pkg_dir, sorted by rel in byte order. Fails closed: nil
+// if any directory in the tree cannot be read, or if app directories nest
+// deeper than SOURCE_MAX_DEPTH, so nothing is ever reported for an
+// incomplete set (the fingerprint is then "", which never matches a build).
 source_files :: proc(pkg_dir: string, allocator := context.allocator) -> []Source_File {
 	out := make([dynamic]Source_File, allocator)
 	if !collect_sources(pkg_dir, "", 0, &out, allocator) {
+		for f in out {
+			delete(f.rel, allocator)
+			delete(f.fullpath, allocator)
+		}
 		delete(out)
 		return nil
 	}
@@ -227,8 +233,11 @@ collect_sources :: proc(dir: string, rel_dir: string, depth: int, out: ^[dynamic
 				append(out, Source_File{strings.clone(rel, allocator), strings.clone(f.fullpath, allocator), f.size, f.modification_time})
 			}
 		case .Directory:
-			if !source_dir_skipped(f.name) && depth < SOURCE_MAX_DEPTH {
-				_ = collect_sources(f.fullpath, rel, depth + 1, out, allocator)
+			if source_dir_skipped(f.name) {
+				continue
+			}
+			if depth + 1 > SOURCE_MAX_DEPTH || !collect_sources(f.fullpath, rel, depth + 1, out, allocator) {
+				return false
 			}
 		}
 	}

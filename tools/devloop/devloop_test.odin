@@ -1,6 +1,7 @@
 package devloop
 
 import "core:encoding/json"
+import "core:log"
 import "core:os"
 import "core:strings"
 import "core:testing"
@@ -158,8 +159,10 @@ test_build_command_carries_the_fingerprint :: proc(t: ^testing.T) {
 	plain := build_command(tc, "/p/src", "/p/out", "", context.temp_allocator)
 	testing.expect_value(t, len(plain), 5)
 	when ODIN_OS == .Windows {
-		testing.expect_value(t, command_line({"odin", `C:\a b\x`, `say "hi"`, `end\`, "-out:C:\\x"}, context.temp_allocator),
-			`odin "C:\a b\x" "say \"hi\"" "end\\" -out:C:\x`)
+		// A trailing backslash is literal unless a quote follows it, so a
+		// bare `end\` stays bare; inside quotes it is doubled.
+		testing.expect_value(t, command_line({"odin", `C:\a b\x`, `say "hi"`, `end\`, `C:\a b\`, "-out:C:\\x"}, context.temp_allocator),
+			`odin "C:\a b\x" "say \"hi\"" end\ "C:\a b\\" -out:C:\x`)
 	} else {
 		testing.expect_value(t, command_line({"odin", "build", "my dir", "it's", "$HOME`x`", "-out:/a/b"}, context.temp_allocator),
 			`odin build 'my dir' 'it'\''s' '$HOME` + "`x`" + `' -out:/a/b`)
@@ -207,4 +210,100 @@ test_snapshots_see_changes :: proc(t: ^testing.T) {
 	c := take_snapshot(dir)
 	defer snapshot_destroy(&c)
 	testing.expect(t, !snapshot_equal(a, c))
+}
+
+// An incomplete scan is never a fingerprint: an unreadable app directory or
+// app directories nested past the limit give "" (and no file list).
+@(test)
+test_source_scan_fails_closed :: proc(t: ^testing.T) {
+	dir := temp_dir(t)
+	defer os.remove_all(dir)
+	write(dir, "main.odin", "package main\n")
+	// Nesting to exactly the limit is fine; one more level is not.
+	deep := strings.builder_make(context.temp_allocator)
+	for _ in 0 ..< SOURCE_MAX_DEPTH {
+		strings.write_string(&deep, "d/")
+	}
+	write(dir, strings.concatenate({strings.to_string(deep), "x.odin"}, context.temp_allocator), "package x\n")
+	testing.expect(t, source_fingerprint(dir, context.temp_allocator) != "")
+	write(dir, strings.concatenate({strings.to_string(deep), "d/y.odin"}, context.temp_allocator), "package y\n")
+	testing.expect_value(t, source_fingerprint(dir, context.temp_allocator), "")
+	testing.expect(t, source_files(dir, context.temp_allocator) == nil)
+	_ = os.remove_all(strings.concatenate({dir, "/d"}, context.temp_allocator))
+	testing.expect(t, source_fingerprint(dir, context.temp_allocator) != "")
+
+	when ODIN_OS != .Windows {
+		write(dir, "model/model.odin", "package model\n")
+		model := strings.concatenate({dir, "/model"}, context.temp_allocator)
+		_ = os.chmod(model, {})
+		defer _ = os.chmod(model, os.Permissions_Default_Directory)
+		if _, err := os.read_all_directory_by_path(model, context.temp_allocator); err != nil {
+			testing.expect_value(t, source_fingerprint(dir, context.temp_allocator), "")
+		} // else running as root, which reads it anyway
+	}
+}
+
+// --json results and errors, through the real entry points, own all their
+// memory on every path (run with -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true).
+@(test)
+test_json_entry_points :: proc(t: ^testing.T) {
+	dir := temp_dir(t)
+	defer os.remove_all(dir)
+	root := strings.concatenate({dir, "/root"}, context.temp_allocator)
+	write(root, "dagda.lock", `{"format":1,"odin":{"version":"v"},"platforms":{}}`)
+	write(root, "dagda/sdlhost/x.odin", "package sdlhost\n")
+	proj := strings.concatenate({dir, "/json-app"}, context.temp_allocator)
+	testing.expect_value(t, cmd_new({"--json", proj, "--dagda", root}), int(Exit_Code.Ok))
+	testing.expect(t, os.exists(strings.concatenate({proj, "/src/main.odin"}, context.temp_allocator)))
+	testing.expect_value(t, cmd_new({proj, "--json", "--dagda", root}), int(Exit_Code.Failed)) // Project_Exists
+	testing.expect_value(t, cmd_new({"--json", strings.concatenate({dir, "/Bad"}, context.temp_allocator)}), int(Exit_Code.Bad_Arguments))
+	testing.expect_value(t, cmd_dev({"--json", strings.concatenate({dir, "/root"}, context.temp_allocator)}), int(Exit_Code.Failed)) // No_Project
+	testing.expect_value(t, cmd_dev({"--json", proj, "--dagda", root}), int(Exit_Code.Failed)) // No_Compiler
+}
+
+// The quoted line, run by the real shell, gives back the same argv: cmd.exe
+// (from a batch file) on Windows, /bin/sh elsewhere. Uses python as the argv
+// echo; skipped when it is not installed.
+@(test)
+test_command_line_round_trips_through_the_shell :: proc(t: ^testing.T) {
+	dir := temp_dir(t)
+	defer os.remove_all(dir)
+	out := strings.concatenate({dir, "/argv.json"}, context.temp_allocator)
+	script := "import sys,json;f=open(sys.argv[1],chr(119));f.write(json.dumps(sys.argv[2:]))"
+	want: []string
+	when ODIN_OS == .Windows {
+		want = {`C:\a b\x`, `say "hi"`, `end\`, `C:\a b\`, `-out:C:\x`, `it's`, "a&b|c"}
+		python := "python"
+	} else {
+		want = {"/a b/x", `say "hi"`, `end\`, "it's", "$HOME`x`", "a;b|c&d", "", "-out:/x"}
+		python := "python3"
+	}
+	if st, _, _, err := os.process_exec({command = {python, "-c", "pass"}}, context.temp_allocator); err != nil || st.exit_code != 0 {
+		log.infof("skipped: %s is not available", python)
+		return
+	}
+	argv := make([dynamic]string, context.temp_allocator)
+	append(&argv, python, "-c", script, out)
+	append(&argv, ..want)
+	line := command_line(argv[:], context.temp_allocator)
+	when ODIN_OS == .Windows {
+		bat := strings.concatenate({dir, "/run.cmd"}, context.temp_allocator)
+		_ = os.write_entire_file(bat, transmute([]u8)strings.concatenate({"@", line, "\r\n"}, context.temp_allocator))
+		st, so, se, err := os.process_exec({command = {"cmd.exe", "/d", "/c", bat}}, context.temp_allocator)
+	} else {
+		st, so, se, err := os.process_exec({command = {"/bin/sh", "-c", line}}, context.temp_allocator)
+	}
+	if !testing.expectf(t, err == nil && st.exit_code == 0, "shell failed: %v %v %s %s (line: %s)", err, st, so, se, line) {
+		return
+	}
+	data, rerr := os.read_entire_file(out, context.temp_allocator)
+	if !testing.expect(t, rerr == nil) { return }
+	got: []string
+	if !testing.expect(t, json.unmarshal(data, &got, allocator = context.temp_allocator) == nil) { return }
+	testing.expect_value(t, len(got), len(want))
+	for w, i in want {
+		if i < len(got) {
+			testing.expectf(t, got[i] == w, "arg %d: got %q, want %q (line: %s)", i, got[i], w, line)
+		}
+	}
 }

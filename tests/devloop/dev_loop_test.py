@@ -244,9 +244,9 @@ def main():
     r = subprocess.run([cli, "new", os.path.join(work, "Bad_Name")], capture_output=True, text=True)
     if r.returncode != 2:
         fail(f"dagda new Bad_Name: exit {r.returncode}")
-    r = subprocess.run([cli, "dev", project, "--json"], capture_output=True, text=True)
-    if r.returncode != 2:
-        fail(f"dagda dev --json: exit {r.returncode}")
+    r = subprocess.run([cli, "dev", "--json", "--no-such-option", project], capture_output=True, text=True, timeout=30)
+    if r.returncode != 2 or json.loads(r.stdout)["error"]["code"] != "Bad_Arguments":
+        fail(f"dagda dev --json with a bad option: exit {r.returncode} {r.stdout}")
 
     print("== dagda dev: first build and start", flush=True)
     dev = Dev(cli, project, sock, {"DAGDA_TEST_SLOW": slow, "DAGDA_TEST_STARTED": started})

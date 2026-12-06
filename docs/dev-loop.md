@@ -50,7 +50,9 @@ parents. It builds the package, starts the app, and then watches the sources.
   reached its first frame, so a build that crashes or fails to open its
   window leaves the last good state for the next one.
 - **Ctrl+C** (or SIGTERM) reaches the app too. The app saves its state and
-  exits, and `dev` exits 0.
+  exits, and `dev` exits 0. Ctrl+C is how a dev session normally ends,
+  so it is not the `Cancelled` result (exit 3) that other `dagda`
+  commands report when they are interrupted (docs/cli.md).
 - **Arguments after `--`** go to the app unchanged, for example
   `dagda dev -- --driver` so that `dagda list` and `dagda inspect --app my-app`
   find it. Each build lands in its own slot directory
@@ -71,7 +73,12 @@ including app-owned packages nested in it (`src/model`, imported by
   editor or tool caches;
 - directories named `build`.
 
-A build's own output therefore never looks like a change. Nothing outside
+A build's own output therefore never looks like a change.
+
+The scan fails closed: if any directory in the tree cannot be read, or
+app directories nest more than 16 levels deep, there is no fingerprint
+(`""`). `dev` then reports that it cannot read every source and retries,
+and a stale-build check treats the build as not known to be fresh. Nothing outside
 the package directory is watched: not the Dagda checkout, and not the
 compiler's libraries.
 
@@ -174,7 +181,7 @@ whose save format changed.
 ## Checking it
 
 ```sh
-./scripts/odin.sh test tools/devloop -collection:dagda=.
+./scripts/odin.sh test tools/devloop -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
 python3 tests/devloop/dev_owner_test.py build/dagda                      # one dev per project, --json
 python3 tests/devloop/scaffold_ci_test.py build/dagda                    # the generated CI's steps
 python3 tests/devloop/dev_loop_test.py build/dagda build/dagda-client    # the full loop (Linux, macOS)

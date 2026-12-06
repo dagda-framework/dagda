@@ -9,7 +9,9 @@ package devloop
 // the app to close (DAGDA_DEV_STOP), waits for it to save its window and
 // state (DAGDA_DEV_STATE), and starts the new build, which restores them.
 
+import "base:runtime"
 import "core:fmt"
+import vmem "core:mem/virtual"
 import "core:os"
 import "core:strings"
 import "core:time"
@@ -217,6 +219,17 @@ stop_child :: proc(c: ^Child, paths: Dev_Paths) -> (graceful: bool, code: int) {
 // (ok, with counts of builds and restarts) or when it cannot start (an
 // error). Arguments after `--` go to the app unchanged, --json included.
 cmd_dev :: proc(argv: []string) -> int {
+	// Everything the session sets up once (arguments, project, toolchain,
+	// paths) lives in one arena that is freed on every return. The loop's
+	// per-build and per-poll data use the heap and the temp allocator, which
+	// it frees itself, so a long session does not grow.
+	session: vmem.Arena
+	if vmem.arena_init_growing(&session) != nil {
+		return emit_error({command = "dev"}, {"Io_Error", "io", "out of memory", ""})
+	}
+	defer vmem.arena_destroy(&session)
+	context.allocator = vmem.arena_allocator(&session)
+	heap := runtime.heap_allocator()
 	args, json := strip_json(argv) // not temp: the loop frees the temp allocator, and app_args point here
 	r := Cli_Result{json = json, command = "dev"}
 	for a in args {
@@ -292,12 +305,12 @@ cmd_dev :: proc(argv: []string) -> int {
 	// next even if nothing is saved after it.
 	built_fp := ""
 	have_built := false
-	defer delete(built_fp)
+	defer delete(built_fp, heap)
 	for {
 		free_all(context.temp_allocator)
 		fp := source_fingerprint(project.pkg_dir, context.temp_allocator)
 		if len(fp) == 0 {
-			dev_log("cannot read %s; retrying", project.pkg_dir)
+			dev_log("cannot read every source under %s (an unreadable directory, or directories nested more than %d deep); retrying", project.pkg_dir, SOURCE_MAX_DEPTH)
 			time.sleep(time.Second)
 			if interrupt_seen() {
 				_, _ = stop_child(&child, paths)
@@ -310,8 +323,8 @@ cmd_dev :: proc(argv: []string) -> int {
 			ok, took := build(tc, project, out, fp)
 			builds += 1
 			if !ok { failed_builds += 1 }
-			delete(built_fp)
-			built_fp = strings.clone(fp)
+			delete(built_fp, heap)
+			built_fp = strings.clone(fp, heap)
 			have_built = true
 			changed_since := source_fingerprint(project.pkg_dir, context.temp_allocator) != built_fp
 			if !ok {
@@ -362,7 +375,7 @@ cmd_dev :: proc(argv: []string) -> int {
 // already differ, for example after a save made during the build.
 @(private)
 wait_for_change :: proc(child: ^Child, paths: Dev_Paths, opts: Dev_Options, project: Project, built_fp: string) -> (interrupted: bool) {
-	snap := take_snapshot(project.pkg_dir)
+	snap := take_snapshot(project.pkg_dir, runtime.heap_allocator())
 	defer snapshot_destroy(&snap)
 	if !settled_and_changed(project, built_fp) {
 		for {
@@ -394,7 +407,7 @@ wait_for_change :: proc(child: ^Child, paths: Dev_Paths, opts: Dev_Options, proj
 			}
 			// Touched but unchanged: watch from here.
 			snapshot_destroy(&snap)
-			snap = take_snapshot(project.pkg_dir)
+			snap = take_snapshot(project.pkg_dir, runtime.heap_allocator())
 		}
 	}
 	return false

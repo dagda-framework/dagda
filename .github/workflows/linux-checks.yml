@@ -126,7 +126,7 @@ jobs:
           SDL_VIDEODRIVER: dummy
         run: |
           mkdir -p build
-          ./scripts/odin.sh test tools/devloop -collection:dagda=.
+          ./scripts/odin.sh test tools/devloop -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
           ./scripts/odin.sh build tools/dagda -collection:dagda=. -out:build/dagda
           ./scripts/odin.sh build examples/dagda-client -collection:dagda=. -out:build/dagda-client
           ./scripts/odin.sh check tools/devloop -collection:dagda=. -no-entry-point -target:darwin_arm64
@@ -516,7 +516,7 @@ jobs:
           SDL_AUDIODRIVER: dummy
         run: |
           mkdir -p build
-          ./scripts/odin.sh test tools/devloop -collection:dagda=.
+          ./scripts/odin.sh test tools/devloop -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
           ./scripts/odin.sh build tools/dagda -collection:dagda=. -out:build/dagda
           ./scripts/odin.sh build examples/dagda-client -collection:dagda=. -out:build/dagda-client
           python3 tests/devloop/dev_owner_test.py build/dagda
@@ -680,7 +680,7 @@ jobs:
           $env:LIB = "C:\vcpkg\installed\x64-windows\lib;$env:LIB"
           $env:PATH = "C:\vcpkg\installed\x64-windows\bin;$env:PATH"
           New-Item -ItemType Directory -Force build | Out-Null
-          & ./scripts/odin.ps1 test tools/devloop "-collection:dagda=."
+          & ./scripts/odin.ps1 test tools/devloop "-collection:dagda=." "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true"
           if ($LASTEXITCODE -ne 0) { exit 1 }
           & ./scripts/odin.ps1 build tools/dagda "-collection:dagda=." "-out:build/dagda.exe"
           if ($LASTEXITCODE -ne 0) { exit 1 }
