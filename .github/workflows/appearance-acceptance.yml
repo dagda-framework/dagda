@@ -9,7 +9,7 @@ on:
     branches: [test/v070-native-appearance]
 
 env:
-  FEATURE_SHA: bc50863a2e5714b42c612430a0e516e3bed54b19  # #170 candidate (shared object DB; shipped as verify/appearance/feature-170.bundle)
+  FEATURE_SHA: bc50863a2e5714b42c612430a0e516e3bed54b19  # #170 candidate = PR #224 head (refs/pull/224/head)
 
 jobs:
   macos:
@@ -37,14 +37,14 @@ jobs:
         timeout-minutes: 6
         continue-on-error: true
         run: python3 verify/appearance/verify_theme.py --helper "$RUNNER_TEMP/macappearance" --probe-exe "$RUNNER_TEMP/theme_probe" --out "$RUNNER_TEMP/out/probe" --label probe probe
-      - name: "Check out and build the #170 candidate examples/appearance"
+      - name: "Check out the #170 candidate (PR #224 head) at the exact SHA"
+        uses: actions/checkout@v4
+        with: {ref: "${{ env.FEATURE_SHA }}", path: feature}
+      - name: "Build the #170 candidate examples/appearance"
         run: |
-          git clone -q --no-checkout "$GITHUB_WORKSPACE" "$RUNNER_TEMP/feature"
-          git -C "$RUNNER_TEMP/feature" fetch -q "$GITHUB_WORKSPACE/verify/appearance/feature-170.bundle" refs/heads/verify-tmp-170
-          git -C "$RUNNER_TEMP/feature" -c advice.detachedHead=false checkout -q "$FEATURE_SHA"
-          test "$(git -C "$RUNNER_TEMP/feature" rev-parse HEAD)" = "$FEATURE_SHA"
-          echo "feature=$(git -C "$RUNNER_TEMP/feature" rev-parse HEAD)" | tee -a "$RUNNER_TEMP/out/provenance.txt"
-          cd "$RUNNER_TEMP/feature" && ln -s "$GITHUB_WORKSPACE/.tools" .tools && ./scripts/odin.sh build examples/appearance -collection:dagda=. -out:"$RUNNER_TEMP/appearance"
+          test "$(git -C feature rev-parse HEAD)" = "$FEATURE_SHA"
+          echo "feature=$(git -C feature rev-parse HEAD)" | tee -a "$RUNNER_TEMP/out/provenance.txt"
+          cd feature && ln -s "$GITHUB_WORKSPACE/.tools" .tools && ./scripts/odin.sh build examples/appearance -collection:dagda=. -out:"$RUNNER_TEMP/appearance"
       - name: "#170 acceptance: the same running examples/appearance follows a real light/dark switch; UI font identity"
         id: feature
         timeout-minutes: 6
@@ -99,19 +99,19 @@ jobs:
           $env:PATH = "C:\vcpkg\installed\x64-windows\bin;$env:PATH"
           python verify/appearance/verify_theme.py --helper verify/appearance/winappearance.ps1 --probe-exe "$env:RUNNER_TEMP/theme_probe.exe" --out "$env:RUNNER_TEMP/out/probe" --label probe probe
           exit $LASTEXITCODE
-      - name: "Check out and build the #170 candidate examples/appearance"
+      - name: "Check out the #170 candidate (PR #224 head) at the exact SHA"
+        uses: actions/checkout@v4
+        with: {ref: "${{ env.FEATURE_SHA }}", path: feature}
+      - name: "Build the #170 candidate examples/appearance"
         shell: pwsh
         run: |
-          git clone -q --no-checkout "$env:GITHUB_WORKSPACE" "$env:RUNNER_TEMP/feature"
-          git -C "$env:RUNNER_TEMP/feature" fetch -q "$env:GITHUB_WORKSPACE/verify/appearance/feature-170.bundle" refs/heads/verify-tmp-170
-          git -C "$env:RUNNER_TEMP/feature" -c advice.detachedHead=false checkout -q "$env:FEATURE_SHA"
-          $got = git -C "$env:RUNNER_TEMP/feature" rev-parse HEAD
+          $got = git -C feature rev-parse HEAD
           if ($got -ne $env:FEATURE_SHA) { throw "candidate is $got" }
           "feature=$got" | Tee-Object -Append "$env:RUNNER_TEMP/out/provenance.txt"
           $pin = (Get-Content -Raw dagda.lock | ConvertFrom-Json).platforms.'windows-amd64'
           $odin = (Resolve-Path ".tools/odin-$($pin.version)/odin.exe").Path
           $env:LIB = "C:\vcpkg\installed\x64-windows\lib;$env:LIB"
-          Push-Location "$env:RUNNER_TEMP/feature"
+          Push-Location feature
           & $odin build examples/appearance -collection:dagda=. "-out:$env:RUNNER_TEMP/appearance.exe"
           if ($LASTEXITCODE -ne 0) { throw "build failed" }
           Pop-Location
