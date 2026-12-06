@@ -63,6 +63,17 @@ json_lossless_integers :: proc(data: string) -> (out: string, bad: string, ok: b
 }
 
 
+// json_source_string is a string the input actually wrote: not a tagged
+// integer (which is a json.String only inside the pass), with an escaped
+// NUL-initial string unwrapped. Read typed string fields with this.
+json_source_string :: proc(v: json.Value) -> (string, bool) {
+	s, ok := v.(json.String)
+	if !ok || strings.has_prefix(string(s), U64_TAG) {
+		return "", false
+	}
+	return json_str(string(s)), true
+}
+
 // json_str is the input's string for a string value from the pass.
 json_str :: proc(s: string) -> string {
 	if strings.has_prefix(s, "\x00\x00") {
@@ -151,4 +162,3 @@ json_id_value :: proc(id: u64) -> json.Value {
 	}
 	return json.String(fmt.tprintf("%s%d", U64_TAG, id))
 }
-

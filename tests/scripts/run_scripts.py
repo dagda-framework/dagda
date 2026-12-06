@@ -134,6 +134,20 @@ def stable_ids(app: Path, out: Path, tmp: Path) -> None:
     proc = run("marker-diag.json", json.dumps({"steps": [{"expect": {"id": 2**64 - 1, "text": "\x00u64:1"}}]}))
     check("stable IDs: a failure prints tag-shaped text as the string it is",
           proc.returncode == 1 and '"text":"\\u0000u64:1"' in proc.stderr and 'text is "\\u0000u64:18446744073709551614"' in proc.stderr, proc.stderr)
+    for field, step in (("text", {"text": 9223372036854775809}), ("key", {"key": 18446744073709551615}),
+                        ("preedit", {"preedit": 9223372036854775808}), ("snap", {"snap": 9223372036854775808}),
+                        ("tree", {"tree": 9223372036854775808}), ("text", {"text": 7})):
+        proc = run(f"typed-{field}.json", json.dumps({"steps": [step]}))
+        check(f"stable IDs: {field} with a number ({list(step.values())[0]}) is refused, however large",
+              proc.returncode == 2 and f'"{field}" takes a string' in proc.stderr, (proc.returncode, proc.stderr))
+    for field in ("name", "action"):
+        proc = run(f"typed-{field}.json", json.dumps({"steps": [{"invoke": {"role": "low.increment"}, field: 9223372036854775809}]}))
+        check(f"stable IDs: \"{field}\" with a number above i64 is refused",
+              proc.returncode == 2 and f'"{field}" must be a string' in proc.stderr and "ACTIVATE" not in proc.stdout, (proc.returncode, proc.stderr))
+    proc = run("typed-nul.json", json.dumps({"steps": [{"invoke": {"role": "low.increment"}, "name": "\x00u64:9 a real name"},
+                                                    {"expect": {"role": "low.value", "text": "1"}}]}))
+    check("stable IDs: a real string shaped like the tag is still accepted as a name",
+          proc.returncode == 0, (proc.returncode, proc.stderr))
     proc = run("over-literal.dtest", 'test "too big"\n  invoke #18446744073709551616\n')
     check("stable IDs: a literal ID above max(u64) is refused at its line",
           proc.returncode == 2 and "over-literal.dtest:2: object ID #18446744073709551616 is above 18446744073709551615" in proc.stderr, proc.stderr)

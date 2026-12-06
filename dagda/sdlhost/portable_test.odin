@@ -192,3 +192,21 @@ test_json_u64_strings_round_trip :: proc(t: ^testing.T) {
 	trace_write_redacted(&r, src)
 	testing.expect_value(t, strings.to_string(r), src)
 }
+
+// Typed string fields take only strings the script wrote: a number stays a
+// number even above max(i64), where the pass makes it a tagged json.String.
+@(test)
+test_json_source_string_refuses_tagged_numbers :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	v, ok := json_parse(`[9223372036854775809, "plain", "\u0000u64:9", 7]`, context.temp_allocator)
+	testing.expect(t, ok)
+	a := v.(json.Array)
+	_, is_str := json_source_string(a[0])
+	testing.expect(t, !is_str)
+	s1, ok1 := json_source_string(a[1])
+	testing.expect(t, ok1 && s1 == "plain")
+	s2, ok2 := json_source_string(a[2])
+	testing.expect(t, ok2 && s2 == "\x00u64:9") // real text shaped like a tag
+	_, ok3 := json_source_string(a[3])
+	testing.expect(t, !ok3)
+}

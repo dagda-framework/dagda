@@ -157,11 +157,11 @@ script_parse_step :: proc(raw: json.Value) -> (step: Script_Step, err: string) {
 	for key, value in obj {
 		switch key {
 		case "name":
-			s, ok := value.(json.String)
+			s, ok := json_source_string(value)
 			if !ok {
 				return {}, "\"name\" must be a string"
 			}
-			step.name = json_str(string(s))
+			step.name = s
 			continue
 		case "timeout_ms":
 			n, ok := json_number(value)
@@ -171,11 +171,11 @@ script_parse_step :: proc(raw: json.Value) -> (step: Script_Step, err: string) {
 			step.timeout_ms = u64(n)
 			continue
 		case "action":
-			s, ok := value.(json.String)
+			s, ok := json_source_string(value)
 			if !ok {
 				return {}, "\"action\" must be a string"
 			}
-			step.action = json_str(string(s))
+			step.action = s
 			continue
 		case "reply":
 			step.reply = value
@@ -197,11 +197,12 @@ script_parse_step :: proc(raw: json.Value) -> (step: Script_Step, err: string) {
 	}
 	switch step.verb {
 	case .Key, .Text, .Preedit, .Snap, .Tree:
-		s, ok := step.arg.(json.String)
+		// A number above max(i64) is a json.String inside the pass: refused.
+		s, ok := json_source_string(step.arg)
 		if !ok {
 			return {}, fmt.tprintf("%q takes a string", SCRIPT_VERB_NAMES[step.verb])
 		}
-		step.arg = json.String(json_str(string(s))) // borrows the parsed string
+		step.arg = json.String(s) // borrows the parsed string
 	case .Click, .Right_Click, .Move, .Invoke, .Wait, .Expect, .Driver:
 		if _, ok := step.arg.(json.Object); !ok {
 			return {}, fmt.tprintf("%q takes an object", SCRIPT_VERB_NAMES[step.verb])
