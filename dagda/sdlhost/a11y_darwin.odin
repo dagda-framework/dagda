@@ -51,7 +51,6 @@ import "core:c"
 import "core:fmt"
 import "core:os"
 import "core:strings"
-import "core:unicode/utf8"
 import objc "core:sys/darwin/ObjectiveC"
 import NS "core:sys/darwin/Foundation"
 import sdl "vendor:sdl3"
@@ -240,80 +239,6 @@ post :: proc "contextless" (element: Obj, $name: cstring) {
 	if element != nil {
 		NSAccessibilityPostNotification(element, (Obj)(NS.AT(name)))
 	}
-}
-
-// ---------------------------------------------------------------------------
-// UTF-16 <-> UTF-8 offsets (AppKit and UI Automation count UTF-16 units)
-
-a11y_utf16_len :: proc "contextless" (s: string) -> int {
-	n := 0
-	for r in s {
-		n += r >= 0x10000 ? 2 : 1
-	}
-	return n
-}
-
-// a11y_byte_to_utf16 converts a UTF-8 byte offset to UTF-16 code units. An
-// offset inside a multi-byte sequence counts from the sequence's start.
-a11y_byte_to_utf16 :: proc "contextless" (s: string, byte_offset: int) -> int {
-	target := clamp(byte_offset, 0, len(s))
-	n, pos := 0, 0
-	for pos < target {
-		r, size := utf8.decode_rune_in_string(s[pos:])
-		if size <= 0 || pos + size > target {
-			break
-		}
-		n += r >= 0x10000 ? 2 : 1
-		pos += size
-	}
-	return n
-}
-
-// a11y_utf16_to_byte converts UTF-16 code units to a UTF-8 byte offset,
-// clamping to the text. An offset between the halves of a surrogate pair maps
-// to the start of that character.
-a11y_utf16_to_byte :: proc "contextless" (s: string, utf16_offset: int) -> int {
-	if utf16_offset <= 0 {
-		return 0
-	}
-	n, pos := 0, 0
-	for pos < len(s) {
-		r, size := utf8.decode_rune_in_string(s[pos:])
-		if size <= 0 {
-			break
-		}
-		units := r >= 0x10000 ? 2 : 1
-		if n + units > utf16_offset {
-			break
-		}
-		n += units
-		pos += size
-	}
-	return pos
-}
-
-// a11y_utf16_range_to_bytes converts an AppKit range to grapheme-aligned
-// UTF-8 bytes: the start rounds down and the end rounds up to a boundary.
-a11y_utf16_range_to_bytes :: proc(s: string, location: int, length: int) -> (start: int, end: int) {
-	start = dagda.clamp_grapheme_boundary(s, a11y_utf16_to_byte(s, location))
-	if length <= 0 {
-		return start, start // a caret stays collapsed
-	}
-	raw_end := a11y_utf16_to_byte(s, location + length)
-	end = dagda.clamp_grapheme_boundary(s, raw_end)
-	if end < raw_end {
-		for end < len(s) {
-			_, size := utf8.decode_rune_in_string(s[end:])
-			if size <= 0 {break}
-			next := end + size
-			if dagda.clamp_grapheme_boundary(s, next) == next {
-				end = next
-				break
-			}
-			end = next
-		}
-	}
-	return start, max(start, end)
 }
 
 // ---------------------------------------------------------------------------
@@ -692,11 +617,23 @@ text_for_field :: proc "c" (h: ^Host, n: ^A11y_Model_Node, value: Obj) -> (strin
 el_set_value :: proc "c" (self: Obj, _: objc.SEL, value: Obj) {
 	h, n := live_node(self)
 	trace_call("setAccessibilityValue:", n)
-	if n == nil || !can_edit(n) {return}
+	if n == nil || !can_edit(n) || refuse_while_composing(h, n) {return}
 	text, ok := text_for_field(h, n, value)
 	if !ok {return}
 	context = g_context
 	queue_action(h, {kind = .Set_Value, key = n.key, text = text})
+}
+
+// refuse_while_composing raises kAXErrorCannotComplete for a write to the
+// field that holds a live IME preedit: the input method owns its text and
+// selection until it commits (see a11y_actions.odin). a11y_poll checks again
+// when it applies a queued write.
+@(private = "file")
+refuse_while_composing :: proc "contextless" (h: ^Host, n: ^A11y_Model_Node) -> bool {
+	context = g_context
+	if !a11y_field_is_composing(h, n.id) {return false}
+	raise_ax_error(AX_ERROR_CANNOT_COMPLETE, "dagda: the field has a live input method composition")
+	return true
 }
 
 // trace_call records a write request when DAGDA_ACCESSIBILITY_TRACE=2, so
@@ -775,6 +712,9 @@ el_set_focused :: proc "c" (self: Obj, _: objc.SEL, focused: bool) {
 @(private = "file")
 el_perform_press :: proc "c" (self: Obj, _: objc.SEL) -> bool {
 	h, n := live_node(self)
+	trace_call("accessibilityPerformPress", n, n != nil && can_press(n) ? "queued" : "refused")
+	// A disabled or non-activatable node refuses here, and a11y_poll and
+	// a11y_activate_menu_item check again before anything dispatches.
 	if n == nil || !can_press(n) {return false}
 	context = g_context
 	return queue_action(h, {kind = .Press, key = n.key})
@@ -786,7 +726,7 @@ el_perform_press :: proc "c" (self: Obj, _: objc.SEL) -> bool {
 el_number_of_characters :: proc "c" (self: Obj, _: objc.SEL) -> NS.Integer {
 	_, n := live_node(self)
 	if n == nil || !is_text(n) {return 0}
-	return NS.Integer(a11y_utf16_len(n.value))
+	return NS.Integer(a11y_u16_len(n.value))
 }
 
 @(private = "file")
@@ -795,8 +735,8 @@ el_selected_range :: proc "c" (self: Obj, _: objc.SEL) -> NS.Range {
 	if n == nil || !is_text(n) {return {}}
 	anchor, caret, ok := selection_of(h, n.id)
 	if !ok {return {}}
-	a := a11y_byte_to_utf16(n.value, min(anchor, caret))
-	b := a11y_byte_to_utf16(n.value, max(anchor, caret))
+	a := a11y_u16_from_byte(n.value, min(anchor, caret))
+	b := a11y_u16_from_byte(n.value, max(anchor, caret))
 	return {NS.UInteger(a), NS.UInteger(b - a)}
 }
 
@@ -804,8 +744,8 @@ el_selected_range :: proc "c" (self: Obj, _: objc.SEL) -> NS.Range {
 el_set_selected_range :: proc "c" (self: Obj, _: objc.SEL, r: NS.Range) {
 	h, n := live_node(self)
 	trace_call("setAccessibilitySelectedTextRange:", n)
-	if n == nil || !can_edit(n) {return}
-	total := NS.UInteger(a11y_utf16_len(n.value))
+	if n == nil || !can_edit(n) || refuse_while_composing(h, n) {return}
+	total := NS.UInteger(a11y_u16_len(n.value))
 	if r.location > total || r.length > total - r.location {
 		raise_ax_error(AX_ERROR_ILLEGAL_ARGUMENT, "dagda: range is outside the text")
 		return
@@ -829,7 +769,7 @@ el_selected_text :: proc "c" (self: Obj, _: objc.SEL) -> Obj {
 el_set_selected_text :: proc "c" (self: Obj, _: objc.SEL, value: Obj) {
 	h, n := live_node(self)
 	trace_call("setAccessibilitySelectedText:", n)
-	if n == nil || !can_edit(n) {return}
+	if n == nil || !can_edit(n) || refuse_while_composing(h, n) {return}
 	text, ok := text_for_field(h, n, value)
 	if !ok {return}
 	context = g_context
@@ -858,17 +798,17 @@ el_insertion_line :: proc "c" (self: Obj, _: objc.SEL) -> NS.Integer {
 el_visible_range :: proc "c" (self: Obj, _: objc.SEL) -> NS.Range {
 	_, n := live_node(self)
 	if n == nil || !is_text(n) {return {}}
-	return {0, NS.UInteger(a11y_utf16_len(n.value))}
+	return {0, NS.UInteger(a11y_u16_len(n.value))}
 }
 
 @(private = "file")
 range_text :: proc "contextless" (n: ^A11y_Model_Node, r: NS.Range) -> (string, bool) {
-	total := a11y_utf16_len(n.value)
+	total := a11y_u16_len(n.value)
 	if int(r.location) > total || int(r.location + r.length) > total {
 		return "", false
 	}
-	a := a11y_utf16_to_byte(n.value, int(r.location))
-	b := a11y_utf16_to_byte(n.value, int(r.location + r.length))
+	a := a11y_u16_to_byte(n.value, int(r.location))
+	b := a11y_u16_to_byte(n.value, int(r.location + r.length))
 	return n.value[a:max(a, b)], true
 }
 
@@ -896,7 +836,7 @@ el_attributed_string_for_range :: proc "c" (self: Obj, _: objc.SEL, r: NS.Range)
 el_line_for_index :: proc "c" (self: Obj, _: objc.SEL, index: NS.Integer) -> NS.Integer {
 	_, n := live_node(self)
 	if n == nil || !is_text(n) {return 0}
-	return NS.Integer(line_of_byte(n.value, a11y_utf16_to_byte(n.value, int(index))))
+	return NS.Integer(line_of_byte(n.value, a11y_u16_to_byte(n.value, int(index))))
 }
 
 @(private = "file")
@@ -915,8 +855,8 @@ el_range_for_line :: proc "c" (self: Obj, _: objc.SEL, line: NS.Integer) -> NS.R
 	if idx := strings.index_byte(s[start:], '\n'); idx >= 0 {
 		end = start + idx + 1 // include the line break, as NSTextView does
 	}
-	a := a11y_byte_to_utf16(s, start)
-	return {NS.UInteger(a), NS.UInteger(a11y_byte_to_utf16(s, end) - a)}
+	a := a11y_u16_from_byte(s, start)
+	return {NS.UInteger(a), NS.UInteger(a11y_u16_from_byte(s, end) - a)}
 }
 
 @(private = "file")
@@ -925,13 +865,13 @@ el_range_for_index :: proc "c" (self: Obj, _: objc.SEL, index: NS.Integer) -> NS
 	if n == nil || !is_text(n) {return {}}
 	context = g_context
 	s := n.value
-	b := dagda.clamp_grapheme_boundary(s, a11y_utf16_to_byte(s, int(index)))
+	b := dagda.clamp_grapheme_boundary(s, a11y_u16_to_byte(s, int(index)))
 	if b >= len(s) {
-		return {NS.UInteger(a11y_utf16_len(s)), 0}
+		return {NS.UInteger(a11y_u16_len(s)), 0}
 	}
-	_, e := a11y_utf16_range_to_bytes(s, a11y_byte_to_utf16(s, b), 1)
-	a := a11y_byte_to_utf16(s, b)
-	return {NS.UInteger(a), NS.UInteger(a11y_byte_to_utf16(s, e) - a)}
+	_, e := a11y_u16_range_to_bytes(s, a11y_u16_from_byte(s, b), 1)
+	a := a11y_u16_from_byte(s, b)
+	return {NS.UInteger(a), NS.UInteger(a11y_u16_from_byte(s, e) - a)}
 }
 
 // el_frame_for_range reports the caret rectangle for a collapsed range at the
@@ -942,7 +882,7 @@ el_frame_for_range :: proc "c" (self: Obj, _: objc.SEL, r: NS.Range) -> NS.Rect 
 	if n == nil {return {}}
 	context = g_context
 	if _, caret, ok := selection_of(h, n.id); ok && is_text(n) && r.length == 0 {
-		if a11y_utf16_to_byte(n.value, int(r.location)) == caret {
+		if a11y_u16_to_byte(n.value, int(r.location)) == caret {
 			cx, cy, px := text_edit_caret_pos(&h.text_edit, &h.font, h.frame, n.bounds, n.value, .Multi_Line in n.states)
 			return window_rect_to_screen(&h.a11y, {x = cx, y = cy, width = 1, height = max(px, 1)})
 		}
@@ -1001,6 +941,8 @@ AX_ERROR_ILLEGAL_ARGUMENT :: -25201
 AX_ERROR_INVALID_UI_ELEMENT :: -25202
 @(private = "file")
 AX_ERROR_ATTRIBUTE_UNSUPPORTED :: -25205
+@(private = "file")
+AX_ERROR_CANNOT_COMPLETE :: -25204
 
 @(private = "file")
 raise_ax_error :: proc "contextless" (code: int, reason: string) {
@@ -1431,7 +1373,7 @@ a11y_poll :: proc(h: ^Host) {
 			if !can_press(n) {continue}
 			switch a.key.kind {
 			case .Element:
-				_ = mac_activate(h, a.key.id)
+				_ = a11y_action_activate(h, a.key.id)
 			case .Menu_Bar_Item:
 				_ = a11y_open_menu_bar(h, n.menu_index)
 			case .Menu_Item:
@@ -1439,18 +1381,18 @@ a11y_poll :: proc(h: ^Host) {
 			case .Menu:
 			}
 		case .Focus:
-			if can_focus(n) {_ = mac_focus(h, a.key.id)}
+			if can_focus(n) {_ = a11y_action_focus(h, a.key.id)}
 		case .Set_Value:
 			if el, found := dagda.find(h.frame, a.key.id); found && can_edit(n) {
-				_ = mac_replace(h, a.key.id, 0, len(el.text), a.text)
+				_ = a11y_action_replace(h, a.key.id, 0, len(el.text), a.text)
 			}
 		case .Replace_Selection:
-			if can_edit(n) && mac_focus(h, a.key.id) {
+			if can_edit(n) && a11y_action_focus(h, a.key.id) {
 				lo, hi := dagda.selection_bounds(&h.text_edit.session)
-				_ = mac_replace(h, a.key.id, lo, hi, a.text)
+				_ = a11y_action_replace(h, a.key.id, lo, hi, a.text)
 			}
 		case .Set_Selection:
-			if can_edit(n) {_ = mac_select(h, a.key.id, a.start16, a.len16)}
+			if can_edit(n) {_ = a11y_action_select(h, a.key.id, a.start16, a.len16)}
 		}
 	}
 	if st.active && !st.rebuild_failed {
@@ -1617,114 +1559,4 @@ post_value_changed :: proc(el: Obj, n: ^A11y_Model_Node, prev: string) {
 	info_keys := [2]Obj{(Obj)(NS.AT("AXTextStateChangeType")), (Obj)(NS.AT("AXTextChangeValues"))}
 	info_vals := [2]Obj{ns_number(AX_TEXT_STATE_CHANGE_TYPE_EDIT), ns_array(changes[:count])}
 	NSAccessibilityPostNotificationWithUserInfo(el, (Obj)(NS.AT("AXValueChanged")), ns_dictionary(info_vals[:], info_keys[:]))
-}
-
-// ---------------------------------------------------------------------------
-// Actions, applied on the host thread from a11y_poll.
-// TODO(shared contract): move focus/activate/replace/select into a11y.odin so
-// every adapter uses one implementation (the Linux prototype has the same).
-
-@(private = "file")
-mac_focus :: proc(h: ^Host, id: dagda.Object_Id) -> bool {
-	el, found := dagda.find(h.frame, id)
-	if !found || !a11y_is_exposed_element(el) {
-		return false
-	}
-	if text_edit_is_target(h.app.text_edit, h.app.editable_text_targets, id) {
-		_ = focus_clear(&h.focus)
-		if !h.text_edit.focused || h.text_edit.active_id != id {
-			if !text_edit_focus_id(&h.text_edit, h.ime_window, &h.font, h.frame, h.app.text_edit, id, h.app.editable_text_targets, h.app.multiline_text_targets) {
-				return false
-			}
-		}
-		h.needs_redraw = true
-		return true
-	}
-	if is_focusable(el) {
-		_ = text_edit_blur(&h.text_edit, h.ime_window)
-		_ = focus_cancel_pending_space(&h.focus)
-		h.focus.has_focus = true
-		h.focus.focused_id = id
-		h.needs_redraw = true
-		return true
-	}
-	return false
-}
-
-@(private = "file")
-mac_activate :: proc(h: ^Host, id: dagda.Object_Id) -> bool {
-	el, found := dagda.find(h.frame, id)
-	if !found || !a11y_is_exposed_element(el) || .Activate not_in el.actions {
-		return false
-	}
-	local_action := Action_Dispatch{handler = h.app.handle, user_data = h.app.user_data, origin = .Local}
-	local_handler: dagda.Action_Handler = h.app.handle != nil || h.app.on_dropdown != nil || h.app.on_color != nil ? action_dispatch_trampoline : nil
-	if dagda.invoke(h.frame, id, .Activate, local_handler, &local_action) != .Applied {
-		return false
-	}
-	if !host_rebuild_frame(h) {
-		h.a11y.rebuild_failed = true
-		return false
-	}
-	h.needs_redraw = true
-	return true
-}
-
-// mac_replace replaces committed bytes [start, end) of id through the app's
-// on_commit, as typed input does, then rebuilds.
-@(private = "file")
-mac_replace :: proc(h: ^Host, id: dagda.Object_Id, start: int, end: int, inserted: string) -> bool {
-	if h.app.text_edit.on_commit == nil || !mac_focus(h, id) {
-		return false
-	}
-	el, found := dagda.find(h.frame, id)
-	if !found {
-		return false
-	}
-	if !text_edit_is_multiline(h.app.text_edit, h.app.editable_text_targets, h.app.multiline_text_targets, id) && strings.contains_any(inserted, "\r\n") {
-		return false
-	}
-	lo := dagda.clamp_grapheme_boundary(el.text, min(start, end))
-	hi := dagda.clamp_grapheme_boundary(el.text, max(start, end))
-	edit := dagda.replace_range(&h.text_edit.session, el.text, lo, hi, inserted)
-	if edit.err != .None {
-		dagda.edit_destroy(&h.text_edit.session, &edit)
-		return false
-	}
-	if !edit.changed {
-		dagda.set_caret(&h.text_edit.session, el.text, edit.caret, false)
-		dagda.edit_destroy(&h.text_edit.session, &edit)
-		h.needs_redraw = true
-		return true
-	}
-	if !h.app.text_edit.on_commit(h.app.user_data, id, edit.text) {
-		dagda.edit_destroy(&h.text_edit.session, &edit)
-		return false
-	}
-	if !host_rebuild_frame(h) {
-		dagda.edit_destroy(&h.text_edit.session, &edit)
-		h.a11y.rebuild_failed = true
-		return false
-	}
-	text_edit_apply_committed(&h.text_edit, h.ime_window, &h.font, h.frame, h.app.text_edit, &edit, h.app.editable_text_targets, h.app.multiline_text_targets)
-	h.needs_redraw = true
-	return true
-}
-
-@(private = "file")
-mac_select :: proc(h: ^Host, id: dagda.Object_Id, start16: int, len16: int) -> bool {
-	if !mac_focus(h, id) {
-		return false
-	}
-	el, found := dagda.find(h.frame, id)
-	if !found || dagda.is_composing(&h.text_edit.session) {
-		return false
-	}
-	lo, hi := a11y_utf16_range_to_bytes(el.text, start16, len16)
-	dagda.set_caret(&h.text_edit.session, el.text, lo, false)
-	dagda.set_caret(&h.text_edit.session, el.text, hi, true)
-	h.text_edit.has_preferred_x = false
-	text_edit_update_ime_area(&h.text_edit, h.ime_window, &h.font, h.frame, h.app.text_edit, h.app.editable_text_targets, h.app.multiline_text_targets)
-	h.needs_redraw = true
-	return true
 }
