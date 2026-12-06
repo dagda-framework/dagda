@@ -154,8 +154,11 @@ sudo xcode-select --reset >/dev/null 2>&1 || true
 
 say "removing python.org Python"
 if [ -e "$PYFW" ]; then
-  [ "$PYFW_ID" = org.python.python ] || fail "$PYFW was not python.org Python before removal (CFBundleIdentifier=${PYFW_ID:-unknown}); refusing to delete it"
-  sudo rm -rf "$PYFW" || fail "could not remove $PYFW"; echo "removed the rest of $PYFW"
+  if [ "$PYFW_ID" = org.python.python ]; then
+    sudo rm -rf "$PYFW" && echo "removed the rest of $PYFW"
+  else
+    echo "left $PYFW in place (CFBundleIdentifier ${PYFW_ID:-unknown} before removal); inventoried after the outcome"
+  fi
 fi
 for d in /Applications/Python\ 3*; do [ -d "$d" ] && { sudo rm -rf "$d"; echo "removed $d"; }; done
 for l in /usr/local/bin/*; do
@@ -199,7 +202,7 @@ PATH=$SYS_PATH command -v brew >/dev/null && fail "brew still on the base PATH"
 
 say "Apple's /usr/bin build-tool commands are stubs that now fail"
 : > "$EVID/stubs.txt"
-for t in clang cc git otool xcrun; do
+for t in clang cc gcc c++ ld make swift git otool install_name_tool lipo xcrun; do
   [ -e "/usr/bin/$t" ] || { echo "/usr/bin/$t: absent" | tee -a "$EVID/stubs.txt"; continue; }
   out=$(bounded 30 "/usr/bin/$t" --version 2>&1 </dev/null); rc=$?
   first=$(printf '%s' "$out" | head -1)
@@ -207,16 +210,12 @@ for t in clang cc git otool xcrun; do
   [ $rc -eq 0 ] && fail "/usr/bin/$t still works; a developer toolchain is present"
 done
 
-say "where /usr/bin/python3 resolves (an interpreter is not a build toolchain; an installed one is removed above)"
-py=$(bounded 30 /usr/bin/python3 -c 'import sys; print(sys.version.split()[0], sys.executable, sys.base_prefix)' </dev/null 2>&1); prc=$?
-echo "/usr/bin/python3 -> exit $prc: $py" | tee "$EVID/python3.txt"
-if [ $prc -eq 0 ]; then
-  base=$(printf '%s' "$py" | tail -1 | awk '{print $3}')
-  case $base in
-    /System/*|/usr/*|/Library/Apple/*) echo "  part of the sealed OS image: $base" | tee -a "$EVID/python3.txt";;
-    *) fail "/usr/bin/python3 runs an installed interpreter at $base";;
-  esac
-fi
+say "no SDK: xcrun cannot find one and no MacOSX*.sdk remains"
+if out=$(bounded 30 /usr/bin/xcrun --show-sdk-path 2>&1 </dev/null); then fail "xcrun still reports an SDK: $out"; fi
+echo "xcrun --show-sdk-path -> fails: $(printf '%s' "$out" | head -1)" | tee "$EVID/sdk.txt"
+sdks=$(ls -d /Library/Developer/CommandLineTools/SDKs/*.sdk /Applications/Xcode*.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/*.sdk 2>/dev/null)
+[ -n "$sdks" ] && fail "SDKs remain: $sdks"
+echo "no MacOSX SDK directories" | tee -a "$EVID/sdk.txt"
 
 # ---- fresh standard user ---------------------------------------------------
 U=dagdaverify
@@ -257,6 +256,13 @@ say "ancillary: SDL3/FreeType copies elsewhere on the data volume (other apps ma
 copies=$(bounded 1200 sudo /usr/bin/find /System/Volumes/Data -xdev \( -name 'libSDL3*.dylib' -o -name 'libfreetype*.dylib' \) \
            -not -path "$ART/*" -not -path "/System/Volumes/Data$ART/*" -not -path "/System/Volumes/Data/Users/Shared/dagda-verify/*" 2>/dev/null); frc=$?
 { [ $frc -eq 124 ] && echo "(search timed out)"; echo "${copies:-(none)}"; } | tee "$EVID/sdl-freetype-copies.txt"
+say "ancillary: Python left on the machine (an interpreter cannot compile or link a Dagda app)"
+{
+  echo "/usr/bin/python3: $(bounded 30 /usr/bin/python3 -c 'import sys; print(sys.version.split()[0], sys.executable, sys.base_prefix)' </dev/null 2>&1 | tail -1)"
+  ls -la /Library/Frameworks/Python.framework 2>&1 | head -5
+  ls /usr/local/bin 2>/dev/null | grep -i python || echo "(no python in /usr/local/bin)"
+} 2>&1 | tee "$EVID/python-inventory.txt"
+
 say "ancillary: the base OS still works"
 {
   sw_vers
