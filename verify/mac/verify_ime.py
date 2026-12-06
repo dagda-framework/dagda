@@ -213,6 +213,21 @@ class Run:
         self.report["tis_list"] = [s for s in self.nat("tis-list")["sources"] if "Kotoeri" in s["id"] or s["selected"]]
         self.log(f"tis enable: {self.report['tis_enable']}")
 
+        # Warm the input method before the fixture exists: the first selection of
+        # Kotoeri in a login session starts its IMK server; a text input context
+        # created before that keeps sending Latin keys (seen in run 47663313640).
+        warm = {"select": self.nat("tis-select", ROMAJI_MODE, check=False)}
+        deadline = time.monotonic() + 15
+        procs = ""
+        while time.monotonic() < deadline and "JapaneseIM" not in procs:
+            procs = subprocess.run(["pgrep", "-lf", "JapaneseIM"], capture_output=True, text=True).stdout
+            time.sleep(0.3)
+        warm["imk_process"] = procs.strip()
+        warm["restore"] = self.nat("tis-select", self.original_source, check=False).get("current", {}).get("id")
+        self.report["imk_warmup"] = warm
+        self.log(f"IMK warm-up: {json.dumps(warm, ensure_ascii=False)[:600]}")
+        if "JapaneseIM" not in procs:
+            self.report["limits"].append("JapaneseIM process not observed within 15 s of selection")
         self.start_fixture()
         ready = self.wait(lambda: next((l for l in self.lines() if l.startswith("READY")), None), 30)
         if not ready:
