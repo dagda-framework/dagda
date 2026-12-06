@@ -680,7 +680,10 @@ host_rebuild_frame :: proc(h: ^Host) -> bool {
 	}
 	h.frame = frame
 	host_resolve_label_styles(h)
-	host_resolve_toggle_buttons(h)
+	if !host_resolve_toggle_buttons(h) {
+		h.has_focus_restore = false
+		return false
+	}
 	prune_image_cache(h)
 	// An external replacement of the composing field's text
 	// is decided here, synchronously on the host thread,

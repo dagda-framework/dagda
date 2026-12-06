@@ -8,12 +8,14 @@ import sdl "vendor:sdl3"
 // this frame with an explicit valid Toggle_State (nil state leaves a slot
 // unbound); the first valid entry wins for a repeated ID. Painting, driver
 // inspect, and semantic/accessibility adapters all read the resolved table.
+// Returns false if allocation fails so the host fails the rebuild rather than
+// silently degrading a toggle button into an ordinary button.
 @(private = "package")
-host_resolve_toggle_buttons :: proc(h: ^Host) {
+host_resolve_toggle_buttons :: proc(h: ^Host) -> bool {
 	clear(&h.toggle_buttons)
 	h.frame.toggle_buttons = nil
 	if len(h.app.toggle_buttons) == 0 {
-		return
+		return true
 	}
 	outer: for entry in h.app.toggle_buttons {
 		state, has := entry.state.?
@@ -29,9 +31,16 @@ host_resolve_toggle_buttons :: proc(h: ^Host) {
 		if !found || el.kind != .Button || el.window_overlay {
 			continue
 		}
-		_, _ = append(&h.toggle_buttons, dagda.Toggle_Button{id = entry.id, state = state})
+		prev_len := len(h.toggle_buttons)
+		count, alloc_err := append(&h.toggle_buttons, dagda.Toggle_Button{id = entry.id, state = state})
+		if alloc_err != nil || count != 1 || len(h.toggle_buttons) != prev_len + 1 {
+			clear(&h.toggle_buttons)
+			h.frame.toggle_buttons = nil
+			return false
+		}
 	}
 	h.frame.toggle_buttons = h.toggle_buttons[:]
+	return true
 }
 
 // button_draw paints ordinary buttons identically to before, and paints

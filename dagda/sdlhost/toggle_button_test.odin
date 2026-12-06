@@ -1,5 +1,6 @@
 package sdlhost
 
+import "core:mem"
 import "core:strings"
 import "core:sync"
 import "core:testing"
@@ -305,4 +306,37 @@ test_toggle_button_activations_origins_and_selection_retention :: proc(t: ^testi
 	testing.expect_value(t, a.last_origin, Action_Origin.Local)
 	st3, ok3 := dagda.toggle_state_of(h.frame, TB_BOLD_ID)
 	testing.expect(t, ok3 && st3 == .On)
+}
+
+@(test)
+test_toggle_button_resolve_alloc_failure_fails_rebuild :: proc(t: ^testing.T) {
+	a := Toggle_Test_App{
+		text         = "abcd",
+		bold_state   = .Mixed,
+		editable_ids = {TB_FIELD_ID},
+	}
+	h := Host{
+		app = App{
+			title          = "Toggle Alloc Failure",
+			width          = 240,
+			height         = 160,
+			user_data      = &a,
+			canvas         = tb_canvas,
+			handle         = tb_handle,
+			toggle_buttons = a.toggles[:],
+		},
+		viewport = {width = 240, height = 160},
+	}
+	h.toggle_buttons.allocator = mem.nil_allocator()
+	defer {
+		delete(h.label_styles)
+		dagda.frame_destroy(&h.driver_frame)
+		dagda.frame_destroy(&h.frame)
+	}
+
+	// Allocation failure while resolving one valid Mixed button (ID 0) must fail
+	// the rebuild instead of silently degrading the toggle into an ordinary button.
+	testing.expect(t, !host_rebuild_frame(&h))
+	testing.expect_value(t, len(h.toggle_buttons), 0)
+	testing.expect(t, h.frame.toggle_buttons == nil)
 }
