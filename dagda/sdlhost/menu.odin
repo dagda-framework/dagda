@@ -91,6 +91,10 @@ Menu_State :: struct {
 	// Set when a MOUSE_BUTTON_DOWN was consumed by the menu bar or popup so
 	// the matching MOUSE_BUTTON_UP is also swallowed cleanly.
 	swallow_up:      bool,
+	// Open submenus below the top popup: sub[k] is level k+1, opened by the
+	// highlighted item of level k (see submenu.odin).
+	depth:           int,
+	sub:             [MENU_MAX_DEPTH]Menu_Level,
 }
 
 MENU_BAR_HEIGHT :: f32(32)
@@ -225,19 +229,28 @@ menu_resolve_shortcut :: proc(h: ^Host, sc: Standard_Shortcut) -> (item: Menu_It
 	if sc == .None || len(h.app.menus) == 0 || len(h.app.menu_shortcuts) == 0 {
 		return {}, false
 	}
+	// Context menus never take shortcuts. Items inside menu bar submenus do;
+	// a row that opens a submenu is not a command and never matches. An item
+	// reached twice through a shared submenu is still one item.
 	found := false
 	matched: Menu_Item
-	for m in h.app.menus {
-		for it in m.items {
-			if !menu_shortcuts_claims(h.app.menu_shortcuts, it.info.id, sc) {
+	w := Menu_Walk{root_limit = len(h.app.menus)}
+	for v in menu_walk_next(h, &w) {
+		it := v.item
+		if !menu_shortcuts_claims(h.app.menu_shortcuts, it.info.id, sc) {
+			continue
+		}
+		if _, opens := menu_submenu_items(h, it.info.id); opens {
+			continue
+		}
+		if found {
+			if matched.info.id == it.info.id {
 				continue
 			}
-			if found {
-				return {}, false
-			}
-			found = true
-			matched = it
+			return {}, false
 		}
+		found = true
+		matched = it
 	}
 	if !found {
 		return {}, false
@@ -319,6 +332,7 @@ menu_close :: proc(h: ^Host) -> bool {
 		return false
 	}
 	h.menu.kind = .None
+	h.menu.depth = 0
 	h.menu.menu_index = 0
 	h.menu.context_index = 0
 	h.menu.context_id = 0
@@ -427,19 +441,7 @@ menu_popup_rect :: proc(h: ^Host) -> dagda.Rect {
 	if h.menu.kind == .None || len(items) == 0 {
 		return {}
 	}
-	w := MENU_POPUP_MIN_W
-	gutter := menu_items_checkable(h, items) ? MENU_CHECK_GUTTER : 0
-	for item in items {
-		tw := font_measure_width(&h.font, item.text, MENU_FONT_PX)
-		row_w := math.ceil(tw) + MENU_ITEM_PAD_X * 2 + gutter
-		if h.menu.kind == .Menu_Bar {
-			if shortcut := menu_item_shortcut_label(h, item.info.id); len(shortcut) > 0 {
-				sw := font_measure_width(&h.font, shortcut, MENU_FONT_PX)
-				row_w += MENU_SHORTCUT_GAP + math.ceil(sw)
-			}
-		}
-		w = max(w, row_w)
-	}
+	w := menu_items_width(h, items)
 	ht := f32(len(items)) * MENU_ITEM_HEIGHT + MENU_POPUP_PAD_Y * 2
 
 	vp_w := h.viewport.width > 0 ? h.viewport.width : 960
@@ -493,6 +495,7 @@ menu_open_bar :: proc(h: ^Host, index: int, highlight_first: bool) {
 		return
 	}
 	h.menu.kind = .Menu_Bar
+	h.menu.depth = 0
 	h.menu.menu_index = index
 	h.menu.context_index = 0
 	h.menu.context_id = 0
@@ -508,6 +511,7 @@ menu_open_context :: proc(h: ^Host, ctx_index: int, anchor: dagda.Point, highlig
 	}
 	ctx := h.app.context_menus[ctx_index]
 	h.menu.kind = .Context
+	h.menu.depth = 0
 	h.menu.context_index = ctx_index
 	h.menu.context_id = ctx.target_id
 	h.menu.anchor = anchor
@@ -535,6 +539,11 @@ menu_reconcile_highlight :: proc(h: ^Host, items: []Menu_Item) {
 }
 
 menu_reconcile :: proc(h: ^Host) {
+	menu_reconcile_top(h)
+	menu_reconcile_levels(h)
+}
+
+menu_reconcile_top :: proc(h: ^Host) {
 	switch h.menu.kind {
 	case .None:
 		return
@@ -590,31 +599,42 @@ menu_handle_key_event :: proc(h: ^Host, ev: ^sdl.Event) -> (consumed: bool, need
 		if ev.type != .KEY_DOWN {
 			return true, false
 		}
-		key := ev.key.key
-		items := menu_active_items(h)
+		// Arrows and Enter act on one open level: the deepest, or its parent's
+		// level when the pointer opened it without highlighting a row.
+		level := menu_key_level(h)
+		items := menu_level_items(h, level)
+		hi, has_hi, _ := menu_level_highlight(h, level)
+		if !has_hi {
+			hi = -1
+		}
 
-		switch key {
+		switch ev.key.key {
 		case sdl.K_ESCAPE:
+			// Closes the whole chain, like choosing a command.
 			_ = menu_close(h)
 			return true, false
 
-		case sdl.K_DOWN:
-			next := menu_step_enabled(items, h.menu.highlighted, +1)
-			if next != h.menu.highlighted {
-				menu_set_highlight(h, items, next)
-				h.needs_redraw = true
-			}
-			return true, false
-
-		case sdl.K_UP:
-			next := menu_step_enabled(items, h.menu.highlighted, -1)
-			if next != h.menu.highlighted {
-				menu_set_highlight(h, items, next)
+		case sdl.K_DOWN, sdl.K_UP:
+			next := menu_step_enabled(items, hi, ev.key.key == sdl.K_DOWN ? +1 : -1)
+			if next != hi {
+				menu_level_set_highlight(h, level, items, next)
+				menu_truncate(h, level)
 				h.needs_redraw = true
 			}
 			return true, false
 
 		case sdl.K_RIGHT:
+			if hi >= 0 && hi < len(items) && items[hi].enabled && menu_item_opens(h, level, items[hi].info.id) {
+				if h.menu.depth > level {
+					// Opened by hover: move into it.
+					sub := menu_level_items(h, level + 1)
+					menu_level_set_highlight(h, level + 1, sub, menu_first_enabled(sub))
+					h.needs_redraw = true
+				} else {
+					_ = menu_open_submenu(h, level, hi, true)
+				}
+				return true, false
+			}
 			if n := menu_bar_count(h); h.menu.kind == .Menu_Bar && n > 0 {
 				next_menu := (h.menu.menu_index + 1) % n
 				menu_open_bar(h, next_menu, h.menu.highlighted >= 0)
@@ -622,6 +642,11 @@ menu_handle_key_event :: proc(h: ^Host, ev: ^sdl.Event) -> (consumed: bool, need
 			return true, false
 
 		case sdl.K_LEFT:
+			if h.menu.depth > 0 {
+				// Closes the deepest submenu; its parent row stays highlighted.
+				menu_truncate(h, h.menu.depth - 1)
+				return true, false
+			}
 			if n := menu_bar_count(h); h.menu.kind == .Menu_Bar && n > 0 {
 				next_menu := (h.menu.menu_index - 1 + n) % n
 				menu_open_bar(h, next_menu, h.menu.highlighted >= 0)
@@ -632,8 +657,17 @@ menu_handle_key_event :: proc(h: ^Host, ev: ^sdl.Event) -> (consumed: bool, need
 			if ev.key.repeat {
 				return true, false
 			}
-			hi := h.menu.highlighted
 			if hi >= 0 && hi < len(items) && items[hi].enabled {
+				if menu_item_opens(h, level, items[hi].info.id) {
+					if h.menu.depth > level {
+						sub := menu_level_items(h, level + 1)
+						menu_level_set_highlight(h, level + 1, sub, menu_first_enabled(sub))
+						h.needs_redraw = true
+					} else {
+						_ = menu_open_submenu(h, level, hi, true)
+					}
+					return true, false
+				}
 				item_id := items[hi].info.id
 				_ = menu_close(h)
 				if menu_activate_local(h, item_id) {
@@ -720,6 +754,39 @@ menu_handle_key_event :: proc(h: ^Host, ev: ^sdl.Event) -> (consumed: bool, need
 	return false, false
 }
 
+// menu_hover_row moves the highlight to the row under the pointer in an open
+// level. A row that opens a submenu opens it at once (keeping it if it is
+// already open); any other enabled row closes deeper levels. A disabled row
+// or the popup's padding clears the highlight only on the deepest level, so
+// an open chain never loses the row that opened it.
+menu_hover_row :: proc(h: ^Host, level: int, index: int) {
+	items := menu_level_items(h, level)
+	next := (index >= 0 && index < len(items) && items[index].enabled) ? index : -1
+	if next < 0 {
+		if level == h.menu.depth {
+			if hi, has, _ := menu_level_highlight(h, level); has && hi >= 0 {
+				menu_level_set_highlight(h, level, items, -1)
+				h.needs_redraw = true
+			}
+		}
+		return
+	}
+	id := items[next].info.id
+	if menu_item_opens(h, level, id) {
+		if h.menu.depth > level && h.menu.sub[level].parent_id == id {
+			menu_truncate(h, level + 1)
+		} else {
+			_ = menu_open_submenu(h, level, next, false)
+		}
+		return
+	}
+	if hi, has, _ := menu_level_highlight(h, level); !has || hi != next {
+		menu_level_set_highlight(h, level, items, next)
+		h.needs_redraw = true
+	}
+	menu_truncate(h, level)
+}
+
 menu_hit_bar_title :: proc(h: ^Host, p: dagda.Point) -> int {
 	for i in 0 ..< menu_bar_count(h) {
 		if dagda.contains(menu_bar_title_rect(h, i), p) {
@@ -756,14 +823,9 @@ menu_handle_mouse_event :: proc(h: ^Host, ev: ^sdl.Event) -> (consumed: bool, ne
 		if !menu_is_open(&h.menu) {
 			return false, false
 		}
-		in_popup, item_idx := menu_hit_popup_item(h, p)
+		level, in_popup, item_idx := menu_hit_levels(h, p)
 		if in_popup {
-			items := menu_active_items(h)
-			next := (item_idx >= 0 && item_idx < len(items) && items[item_idx].enabled) ? item_idx : -1
-			if next != h.menu.highlighted {
-				menu_set_highlight(h, items, next)
-				h.needs_redraw = true
-			}
+			menu_hover_row(h, level, item_idx)
 			return true, false
 		}
 		if h.menu.kind == .Menu_Bar && menu_bar_visible(h) {
@@ -781,12 +843,19 @@ menu_handle_mouse_event :: proc(h: ^Host, ev: ^sdl.Event) -> (consumed: bool, ne
 
 		if ev.button.button == sdl.BUTTON_LEFT {
 			if menu_is_open(&h.menu) {
-				in_popup, item_idx := menu_hit_popup_item(h, p)
+				level, in_popup, item_idx := menu_hit_levels(h, p)
 				if in_popup {
 					h.menu.swallow_up = true
-					items := menu_active_items(h)
+					items := menu_level_items(h, level)
 					if item_idx >= 0 && item_idx < len(items) && items[item_idx].enabled {
 						item_id := items[item_idx].info.id
+						if menu_item_opens(h, level, item_id) {
+							// A row that opens a submenu is not a command.
+							if !(h.menu.depth > level && h.menu.sub[level].parent_id == item_id) {
+								_ = menu_open_submenu(h, level, item_idx, false)
+							}
+							return true, false
+						}
 						_ = menu_close(h)
 						if menu_activate_local(h, item_id) {
 							return true, true
@@ -867,7 +936,10 @@ host_driver_frame :: proc(h: ^Host) -> ^dagda.Frame {
 	return &h.driver_frame
 }
 
-menu_id_used :: proc(elements: []dagda.Resolved_Element, menus: []Menu, contexts: []Context_Menu, id: dagda.Object_Id, options: []dagda.Dropdown_Option = nil) -> bool {
+// menu_id_used reports whether id is taken by a frame element, a menu or
+// context menu item, an item of any bound submenu, or a dropdown option. Menu
+// items, submenu items and dropdown options share one ID namespace.
+menu_id_used :: proc(elements: []dagda.Resolved_Element, menus: []Menu, contexts: []Context_Menu, submenus: []Submenu, id: dagda.Object_Id, options: []dagda.Dropdown_Option = nil) -> bool {
 	for o in options {
 		if o.info.id == id {
 			return true
@@ -892,6 +964,13 @@ menu_id_used :: proc(elements: []dagda.Resolved_Element, menus: []Menu, contexts
 			}
 		}
 	}
+	for sub in submenus {
+		for item in sub.items {
+			if item.info.id == id {
+				return true
+			}
+		}
+	}
 	return false
 }
 
@@ -901,29 +980,37 @@ host_sync_driver_frame :: proc(h: ^Host) {
 	h.hover.refresh_cursor = true
 	dagda.frame_destroy(&h.driver_frame)
 	clear(&h.driver_menu_checks)
+	clear(&h.driver_menu_tree)
 	if len(h.app.menus) == 0 && len(h.app.context_menus) == 0 && len(h.dropdown_entries) == 0 {
 		return
 	}
 
-	// Titles are listed only while the bar is visible; items always are.
+	// Titles are listed only while the bar is visible; items always are,
+	// including every reachable submenu item.
 	title_count := menu_bar_count(h)
-	total := len(h.frame.elements) + title_count
-	for m in h.app.menus {
-		total += len(m.items)
+	visits := 0
+	{
+		w: Menu_Walk
+		for _ in menu_walk_next(h, &w) {
+			visits += 1
+		}
 	}
-	for ctx in h.app.context_menus {
-		total += len(ctx.items)
-	}
-	total += len(h.dropdown_options)
+	total := len(h.frame.elements) + title_count + visits + len(h.dropdown_options)
 
 	elems, err := make([]dagda.Resolved_Element, total)
 	if err != nil || len(elems) != total {
 		delete(elems)
 		return
 	}
-	// Publish the whole checked-state table or no driver frame at all, as for
-	// the element storage above, so inspect never reports a partial table.
-	if !menu_driver_resolve_checks(h) {
+	// The side tables are sized once for every visit and checked for both
+	// the error and the resulting length (an allocator can report no error
+	// and hand back nothing), then filled by index and shrunk, which never
+	// allocates. If either cannot be sized, no driver frame is published, as
+	// for the element storage above, so inspect never reports partial state.
+	if !menu_driver_size_table(&h.driver_menu_checks, len(h.app.menu_checks) > 0 ? visits : 0) ||
+	   !menu_driver_size_table(&h.driver_menu_tree, len(h.app.submenus) > 0 ? visits : 0) {
+		clear(&h.driver_menu_checks)
+		clear(&h.driver_menu_tree)
 		delete(elems)
 		return
 	}
@@ -942,7 +1029,7 @@ host_sync_driver_frame :: proc(h: ^Host) {
 	// invoke commands.
 	next_title_id := max(u64) - 1
 	for m, i in h.app.menus[:title_count] {
-		for menu_id_used(elems[:n], h.app.menus, h.app.context_menus, dagda.Object_Id(next_title_id), h.dropdown_options[:]) {
+		for menu_id_used(elems[:n], h.app.menus, h.app.context_menus, h.app.submenus, dagda.Object_Id(next_title_id), h.dropdown_options[:]) {
 			next_title_id -= 1
 		}
 		tr := menu_bar_title_rect(h, i)
@@ -957,36 +1044,51 @@ host_sync_driver_frame :: proc(h: ^Host) {
 		next_title_id -= 1
 	}
 
-	popup := menu_popup_rect(h)
-	for m, mi in h.app.menus {
-		is_open := h.menu.kind == .Menu_Bar && h.menu.menu_index == mi
-		for item, ii in m.items {
-			b := is_open ? menu_popup_item_rect(h, popup, ii) : dagda.Rect{}
-			elems[n] = dagda.Resolved_Element{
-				info           = item.info,
-				kind           = item.enabled ? .Button : .Label,
-				text           = item.text,
-				bounds         = b,
-				actions        = item.enabled ? {.Activate} : {},
-				window_overlay = true,
+	// Every reachable item once, in declaration order with each submenu's
+	// items right after the item that opens it, with zero bounds; open levels
+	// get their bounds below.
+	items_start := n
+	n_checks, n_tree := 0, 0
+	w: Menu_Walk
+	walk: for v in menu_walk_next(h, &w) {
+		item := v.item
+		for el in elems[items_start:n] {
+			if el.info.id == item.info.id {
+				continue walk
 			}
-			n += 1
+		}
+		opens := v.opens
+		elems[n] = dagda.Resolved_Element{
+			info           = item.info,
+			kind           = item.enabled ? .Button : .Label,
+			text           = item.text,
+			actions        = item.enabled && !opens ? {.Activate} : {},
+			window_overlay = true,
+		}
+		n += 1
+		if checked, ok := menu_item_checked(h, item.info.id); ok && n_checks < len(h.driver_menu_checks) {
+			h.driver_menu_checks[n_checks] = {id = item.info.id, checked = checked}
+			n_checks += 1
+		}
+		if (opens || v.has_parent) && n_tree < len(h.driver_menu_tree) {
+			h.driver_menu_tree[n_tree] = {id = item.info.id, parent = v.parent, has_parent = v.has_parent, submenu = opens}
+			n_tree += 1
 		}
 	}
+	_ = resize(&h.driver_menu_checks, n_checks) // shrink only
+	_ = resize(&h.driver_menu_tree, n_tree)
 
-	for ctx, ci in h.app.context_menus {
-		is_open := h.menu.kind == .Context && h.menu.context_index == ci
-		for item, ii in ctx.items {
-			b := is_open ? menu_popup_item_rect(h, popup, ii) : dagda.Rect{}
-			elems[n] = dagda.Resolved_Element{
-				info           = item.info,
-				kind           = item.enabled ? .Button : .Label,
-				text           = item.text,
-				bounds         = b,
-				actions        = item.enabled ? {.Activate} : {},
-				window_overlay = true,
+	if menu_is_open(&h.menu) {
+		for level in 0 ..= h.menu.depth {
+			popup := menu_level_rect(h, level)
+			for item, i in menu_level_items(h, level) {
+				for &el in elems[items_start:n] {
+					if el.info.id == item.info.id {
+						el.bounds = menu_level_item_rect(h, level, popup, i)
+						break
+					}
+				}
 			}
-			n += 1
 		}
 	}
 
@@ -1024,73 +1126,24 @@ host_sync_driver_frame :: proc(h: ^Host) {
 		styled_texts   = h.frame.styled_texts,
 		tooltips       = h.frame.tooltips,
 		menu_checks    = h.driver_menu_checks[:],
+		menu_tree      = h.driver_menu_tree[:],
 		dropdowns      = h.frame.dropdowns,
 	}
 }
 
-// menu_driver_resolve_checks fills h.driver_menu_checks with the checked
-// state of every current menu bar and context menu item that has a bound
-// App.menu_checks entry, once per ID. It sizes the table in one step for every
-// bound item and checks both the error and the resulting length (an allocator
-// can report no error and still hand back nothing), fills it by index, then
-// shrinks it to the entries written, which never allocates. The table is
-// either complete, or empty with false returned. Entries for IDs that are not
-// current menu items are never copied, and nothing survives an earlier sync.
+// menu_driver_size_table sets a side table's length to n in one step and
+// reports whether it really has n entries.
 @(private = "file")
-menu_driver_resolve_checks :: proc(h: ^Host) -> bool {
-	clear(&h.driver_menu_checks)
-	if len(h.app.menu_checks) == 0 {
+menu_driver_size_table :: proc(table: ^[dynamic]$T, n: int) -> bool {
+	clear(table)
+	if n == 0 {
 		return true
 	}
-	bound := 0
-	for m in h.app.menus {
-		for item in m.items {
-			if _, ok := menu_item_checked(h, item.info.id); ok { bound += 1 }
-		}
-	}
-	for ctx in h.app.context_menus {
-		for item in ctx.items {
-			if _, ok := menu_item_checked(h, item.info.id); ok { bound += 1 }
-		}
-	}
-	if bound == 0 {
-		return true
-	}
-	if err := resize(&h.driver_menu_checks, bound); err != nil || len(h.driver_menu_checks) != bound {
-		clear(&h.driver_menu_checks)
+	if err := resize(table, n); err != nil || len(table) != n {
+		clear(table)
 		return false
 	}
-	k := 0
-	for m in h.app.menus {
-		for item in m.items {
-			k = menu_driver_check_fill(h, item.info.id, k)
-		}
-	}
-	for ctx in h.app.context_menus {
-		for item in ctx.items {
-			k = menu_driver_check_fill(h, item.info.id, k)
-		}
-	}
-	resize(&h.driver_menu_checks, k) // shrink only
 	return true
-}
-
-// menu_driver_check_fill writes one item's entry at index k unless the item
-// has no bound state or its ID already took an earlier slot, and returns the
-// next free index.
-@(private = "file")
-menu_driver_check_fill :: proc(h: ^Host, item_id: dagda.Object_Id, k: int) -> int {
-	checked, ok := menu_item_checked(h, item_id)
-	if !ok {
-		return k
-	}
-	for entry in h.driver_menu_checks[:k] {
-		if entry.id == item_id {
-			return k
-		}
-	}
-	h.driver_menu_checks[k] = {id = item_id, checked = checked}
-	return k + 1
 }
 
 // Distinct colors for menu chrome, highlighted items, and disabled items.
@@ -1263,14 +1316,27 @@ menu_draw :: proc(h: ^Host, scale_x, scale_y: f32) {
 		}
 	}
 
-	// 2. Open popup overlay (menu bar dropdown or context menu).
+	// 2. Open popups: the menu bar dropdown or context menu, then each open
+	// submenu over its parent.
 	if !menu_is_open(&h.menu) {
 		return
 	}
-	popup := menu_popup_rect(h)
-	items := menu_active_items(h)
+	for level in 0 ..= h.menu.depth {
+		sdl.SetRenderClipRect(r, &win_clip)
+		menu_draw_level(h, level, win_clip, scale_x, scale_y)
+	}
+}
+
+menu_draw_level :: proc(h: ^Host, level: int, win_clip: sdl.Rect, scale_x, scale_y: f32) {
+	r := h.renderer
+	popup := menu_level_rect(h, level)
+	items := menu_level_items(h, level)
 	if popup.width <= 0 || popup.height <= 0 || len(items) == 0 {
 		return
+	}
+	hi, has_hi, _ := menu_level_highlight(h, level)
+	if !has_hi {
+		hi = -1
 	}
 
 	popup_px := scale_frect({x = popup.x, y = popup.y, w = popup.width, h = popup.height}, scale_x, scale_y)
@@ -1287,9 +1353,9 @@ menu_draw :: proc(h: ^Host, scale_x, scale_y: f32) {
 
 	gutter := menu_items_checkable(h, items) ? MENU_CHECK_GUTTER : 0
 	for item, i in items {
-		ir := menu_popup_item_rect(h, popup, i)
+		ir := menu_level_item_rect(h, level, popup, i)
 		ir_px := scale_frect({x = ir.x, y = ir.y, w = ir.width, h = ir.height}, scale_x, scale_y)
-		highlighted := item.enabled && h.menu.highlighted == i
+		highlighted := item.enabled && hi == i
 		if highlighted {
 			sdl.SetRenderDrawColor(r, MENU_ITEM_HIGHLIGHT_BG.r, MENU_ITEM_HIGHLIGHT_BG.g, MENU_ITEM_HIGHLIGHT_BG.b, MENU_ITEM_HIGHLIGHT_BG.a)
 			sdl.RenderFillRect(r, &ir_px)
@@ -1300,6 +1366,13 @@ menu_draw :: proc(h: ^Host, scale_x, scale_y: f32) {
 		}
 		tx := ir.x + MENU_ITEM_PAD_X - 2 + gutter
 		ty := ir.y + (ir.height - MENU_FONT_PX) * 0.5
+		if menu_item_opens(h, level, item.info.id) {
+			// A row that opens a submenu shows an arrow instead of a shortcut.
+			menu_draw_submenu_arrow(r, ir, color, scale_x, scale_y)
+			label_max_w := max(popup.x + popup.width - MENU_ITEM_PAD_X - MENU_SUBMENU_ARROW_COL - tx, 0)
+			menu_draw_fitted_label(&h.font, r, item.text, tx, ty, label_max_w, color, scale_x, scale_y, &popup_clip)
+			continue
+		}
 		shortcut := h.menu.kind == .Menu_Bar ? menu_item_shortcut_label(h, item.info.id) : ""
 		if len(shortcut) > 0 {
 			sw := math.ceil(font_measure_width(&h.font, shortcut, MENU_FONT_PX))

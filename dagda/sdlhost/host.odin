@@ -324,6 +324,19 @@ App :: struct {
 	// Refresh entries in the host-thread builder; the mark follows on the
 	// next rebuild.
 	menu_checks:    []dagda.Menu_Check,
+	// Optional borrowed table of submenus (see Submenu in submenu.odin). An
+	// item whose ID has a bound entry opens that list beside its row instead
+	// of running a command: on hover, a click, Right, or Enter. Left closes
+	// the deepest submenu; Escape, or choosing a command at any depth, closes
+	// the whole chain. Submenu items take shortcuts, checks, and enabled
+	// state like any other item and may bind submenus of their own, up to
+	// MENU_MAX_DEPTH levels. Driver inspect lists every reachable item, open
+	// or not, with "submenu":true on items that open one and "menu_parent"
+	// on items inside one; menus without submenus inspect exactly as before.
+	// Open submenus follow their parent items by ID across rebuilds and close
+	// when a parent disappears, is disabled, or loses its entry. Refresh
+	// entries in the host-thread builder.
+	submenus:       []Submenu,
 	// Optional app-owned flag that hides the menu bar, for example while a
 	// presentation takes the whole window. Borrowed like the slices above: the
 	// pointed-to bool stays valid until run returns and is written only from
@@ -620,6 +633,7 @@ Host :: struct {
 	frame:         dagda.Frame,
 	driver_frame:  dagda.Frame,
 	driver_menu_checks: [dynamic]dagda.Menu_Check, // backs driver_frame.menu_checks
+	driver_menu_tree:   [dynamic]dagda.Menu_Tree_Entry, // backs driver_frame.menu_tree
 	viewport:                  dagda.Size,
 	fullscreen:                bool,
 	has_fullscreen_request:    bool,
@@ -2764,6 +2778,7 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 	defer text_edit_destroy(&h.text_edit)
 	defer dagda.frame_destroy(&h.driver_frame)
 	defer delete(h.driver_menu_checks)
+	defer delete(h.driver_menu_tree)
 	defer dagda.frame_destroy(&h.frame)
 	defer delete(h.label_styles)
 	defer delete(h.toggle_buttons)

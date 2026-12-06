@@ -1136,3 +1136,29 @@ test_inspect_menu_checks :: proc(t: ^testing.T) {
 	defer delete(hc)
 	testing.expect_value(t, hc, `{"ok":true,"elements":[{"id":4,"role":"hc","kind":"label","text":"High Contrast","bounds":{"x":16,"y":160,"width":288,"height":40},"checked":true,"actions":[]}]}`)
 }
+
+@(test)
+test_inspect_menu_tree :: proc(t: ^testing.T) {
+	// A submenu row reports "submenu":true; an item inside one reports its
+	// "menu_parent"; a row that is both reports both; others are unchanged.
+	c: Test_Counter
+	elements := []dagda.Element{
+		{info = {id = 1, role = "plain"}, kind = .Button, text = "Plain"},
+		{info = {id = 2, role = "parent"}, kind = .Button, text = "Arrange"},
+		{info = {id = 3, role = "both"}, kind = .Button, text = "Align"},
+		{info = {id = 4, role = "leaf"}, kind = .Button, text = "Center"},
+	}
+	frame, ok := dagda.resolve({elements = elements}, {width = 320, height = 300})
+	testing.expect(t, ok)
+	defer dagda.frame_destroy(&frame)
+	frame.menu_tree = []dagda.Menu_Tree_Entry{{id = 2, submenu = true}, {id = 3, parent = 2, has_parent = true, submenu = true}, {id = 4, parent = 3, has_parent = true}}
+	plain, _ := dispatch(frame, test_counter_handle, &c, `{"op":"inspect","role":"plain"}`)
+	defer delete(plain)
+	testing.expect_value(t, plain, `{"ok":true,"elements":[{"id":1,"role":"plain","kind":"button","text":"Plain","bounds":{"x":16,"y":16,"width":288,"height":40},"actions":["activate"]}]}`)
+	both, _ := dispatch(frame, test_counter_handle, &c, `{"op":"inspect","role":"both"}`)
+	defer delete(both)
+	testing.expect_value(t, both, `{"ok":true,"elements":[{"id":3,"role":"both","kind":"button","text":"Align","bounds":{"x":16,"y":112,"width":288,"height":40},"submenu":true,"menu_parent":2,"actions":["activate"]}]}`)
+	leaf, _ := dispatch(frame, test_counter_handle, &c, `{"op":"inspect","role":"leaf"}`)
+	defer delete(leaf)
+	testing.expect_value(t, leaf, `{"ok":true,"elements":[{"id":4,"role":"leaf","kind":"button","text":"Center","bounds":{"x":16,"y":160,"width":288,"height":40},"menu_parent":3,"actions":["activate"]}]}`)
+}
