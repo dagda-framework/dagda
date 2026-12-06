@@ -11,6 +11,8 @@ Dagda is an experimental native UI framework for Odin, designed for applications
 
 **Shipping one?** [Package, sign and release a Dagda app](docs/packaging.md) — an AppImage, a macOS `.dmg` and a Windows installer that run on machines without developer tools.
 
+**Upgrading one?** [Upgrade notes](docs/upgrading.md) — what to change in your app when a Dagda release changes an API it uses, starting with the `sdlhost.Key.Enter` member added in v0.5.0.
+
 **Coding agent?** Read [AGENTS.md](AGENTS.md); the installable app-authoring skill is [skills/dagda-app](skills/dagda-app/SKILL.md).
 
 Today, on Linux and Apple Silicon macOS, one SDL3 window shows an editable slide title backed by a shared title model, and a terminal client can inspect, preview, and commit a rename over a local socket while a second client watches committed changes. Typing, text composition, and keyboard undo in the window operate on the same model, and the window keeps keyboard focus when an external edit lands. Windows x64 support is a developer preview: the native counter, the generic driver, and shared-text editing run there (verified on a Windows x64 CI runner with injected input), and the [PowerShell walkthrough](docs/first-app.md#on-windows-powershell) in the first-app guide is the way in.
