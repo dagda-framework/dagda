@@ -757,6 +757,9 @@ Host :: struct {
 	image_cache: [dynamic]Cached_Image,
 	frame_gen:   u64,
 	a11y:        A11y_State,
+	// Bumped by host_sync_driver_frame: the frame or its overlay (menus,
+	// popups) changed, so accessibility adapters rebuild their node list.
+	a11y_serial: u64,
 }
 
 @(private="package")
