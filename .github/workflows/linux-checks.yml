@@ -268,6 +268,14 @@ jobs:
           python3 examples/selection-observer/tests/e2e_selection_observer.py
           SDL_VIDEODRIVER=offscreen python3 examples/selection-observer/tests/e2e_selection_observer.py
 
+      - name: Run the styled edit boundaries acceptance test
+        env:
+          SDL_AUDIODRIVER: dummy
+        run: |
+          ./scripts/odin.sh test examples/styled-edit -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
+          SDL_VIDEODRIVER=dummy python3 examples/styled-edit/tests/e2e_styled_edit.py
+          SDL_VIDEODRIVER=offscreen python3 examples/styled-edit/tests/e2e_styled_edit.py
+
   macos-arm64-checks:
     name: macOS ARM64 counter
     runs-on: macos-15
