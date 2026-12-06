@@ -130,26 +130,32 @@ primary_key_modifier :: proc() -> Key_Modifier {
 
 @(private = "file")
 modifier_from_name :: proc(name: string) -> (m: Key_Modifier, ok: bool) {
-	switch strings.to_lower(name, context.temp_allocator) {
-	case "ctrl", "control":
-		return .Ctrl, true
-	case "alt", "option", "opt":
-		return .Alt, true
-	case "shift":
-		return .Shift, true
-	case "cmd", "command", "super", "win", "meta", "gui":
-		return .Cmd, true
-	case "primary", "mod":
-		return primary_key_modifier(), true
+	NAMES :: [?]struct {
+		name: string,
+		mod:  Key_Modifier,
+		primary: bool,
+	}{
+		{"ctrl", .Ctrl, false}, {"control", .Ctrl, false},
+		{"alt", .Alt, false}, {"option", .Alt, false}, {"opt", .Alt, false},
+		{"shift", .Shift, false},
+		{"cmd", .Cmd, false}, {"command", .Cmd, false}, {"super", .Cmd, false},
+		{"win", .Cmd, false}, {"meta", .Cmd, false}, {"gui", .Cmd, false},
+		{"primary", .Ctrl, true}, {"mod", .Ctrl, true},
+	}
+	for n in NAMES {
+		if strings.equal_fold(n.name, name) {
+			return n.primary ? primary_key_modifier() : n.mod, true
+		}
 	}
 	return {}, false
 }
 
 // keystroke_parse reads one keystroke such as "ctrl-k", "alt+up" or
 // "primary-shift-s". Modifiers and the key are joined by '-' or '+'.
-keystroke_parse :: proc(text: string) -> (ks: Keystroke, err: string) {
+// err is "" on success; otherwise it is allocated with allocator.
+keystroke_parse :: proc(text: string, allocator := context.allocator) -> (ks: Keystroke, err: string) {
 	if len(text) == 0 {
-		return {}, "empty keystroke"
+		return {}, fmt.aprint("empty keystroke", allocator = allocator)
 	}
 	rest := text
 	for {
@@ -166,33 +172,34 @@ keystroke_parse :: proc(text: string) -> (ks: Keystroke, err: string) {
 		part := rest[:sep]
 		m, ok := modifier_from_name(part)
 		if !ok {
-			return {}, fmt.tprintf("unknown modifier %q in %q", part, text)
+			return {}, fmt.aprintf("unknown modifier %q in %q", part, text, allocator = allocator)
 		}
 		if m in ks.mods {
-			return {}, fmt.tprintf("modifier %q repeated in %q", part, text)
+			return {}, fmt.aprintf("modifier %q repeated in %q", part, text, allocator = allocator)
 		}
 		ks.mods += {m}
 		rest = rest[sep + 1:]
 	}
 	key, ok := key_name_canonical(rest)
 	if !ok {
-		return {}, fmt.tprintf("unknown key %q in %q", rest, text)
+		return {}, fmt.aprintf("unknown key %q in %q", rest, text, allocator = allocator)
 	}
 	ks.key = key
 	return ks, ""
 }
 
 // key_sequence_parse reads space-separated keystrokes ("ctrl-k ctrl-s").
-key_sequence_parse :: proc(text: string) -> (seq: Key_Sequence, err: string) {
+// err is "" on success; otherwise it is allocated with allocator.
+key_sequence_parse :: proc(text: string, allocator := context.allocator) -> (seq: Key_Sequence, err: string) {
 	rest := strings.trim_space(text)
 	if len(rest) == 0 {
-		return {}, "empty keys"
+		return {}, fmt.aprint("empty keys", allocator = allocator)
 	}
 	for part in strings.fields_iterator(&rest) {
 		if seq.count == KEY_SEQUENCE_MAX {
-			return {}, fmt.tprintf("more than %d keystrokes in %q", KEY_SEQUENCE_MAX, text)
+			return {}, fmt.aprintf("more than %d keystrokes in %q", KEY_SEQUENCE_MAX, text, allocator = allocator)
 		}
-		ks, e := keystroke_parse(part)
+		ks, e := keystroke_parse(part, allocator)
 		if e != "" {
 			return {}, e
 		}
@@ -361,19 +368,30 @@ keymap_parse :: proc(
 		km.layer = layer
 	}
 	fail :: proc(index: int, msg: string, allocator: mem.Allocator) -> Keymap_Error {
-		return {binding = index, message = strings.clone(msg, allocator)}
+		m, _ := strings.clone(msg, allocator)
+		return {binding = index, message = m}
 	}
+	OOM :: "out of memory"
 
-	if aerr := virtual.arena_init_growing(&km.arena); aerr != nil {
-		return fail(-1, "out of memory", error_allocator), false
+	// Every temporary allocation of this call lives in scratch, released on
+	// return whatever the outcome; the caller's temp allocator is untouched.
+	scratch_arena: virtual.Arena
+	if virtual.arena_init_growing(&scratch_arena) != nil {
+		return fail(-1, OOM, error_allocator), false
+	}
+	defer virtual.arena_destroy(&scratch_arena)
+	scratch := virtual.arena_allocator(&scratch_arena)
+
+	if virtual.arena_init_growing(&km.arena) != nil {
+		return fail(-1, OOM, error_allocator), false
 	}
 	km.ready = true
 	alloc := virtual.arena_allocator(&km.arena)
 	km.bindings = make([dynamic]Key_Binding, alloc)
 
-	root, jerr := json.parse_string(data, json.DEFAULT_SPECIFICATION, true, context.temp_allocator)
+	root, jerr := json.parse_string(data, json.DEFAULT_SPECIFICATION, true, scratch)
 	if jerr != nil {
-		return fail(-1, fmt.tprintf("not valid JSON: %v", jerr), error_allocator), false
+		return fail(-1, fmt.aprintf("not valid JSON: %v", jerr, allocator = scratch), error_allocator), false
 	}
 	obj, is_obj := root.(json.Object)
 	if !is_obj {
@@ -392,14 +410,14 @@ keymap_parse :: proc(
 			switch k {
 			case "keys", "action", "context", "arg", "platform":
 			case:
-				return fail(i, fmt.tprintf("unknown field %q", k), error_allocator), false
+				return fail(i, fmt.aprintf("unknown field %q", k, allocator = scratch), error_allocator), false
 			}
 		}
 		keys_text, has_keys := e["keys"].(json.String)
 		if !has_keys {
 			return fail(i, "\"keys\" must be a string", error_allocator), false
 		}
-		seq, perr := key_sequence_parse(keys_text)
+		seq, perr := key_sequence_parse(keys_text, scratch)
 		if perr != "" {
 			return fail(i, perr, error_allocator), false
 		}
@@ -436,17 +454,21 @@ keymap_parse :: proc(
 		if p, has := e["platform"]; has {
 			matches := false
 			names: [dynamic]string
-			names.allocator = context.temp_allocator
+			names.allocator = scratch
 			#partial switch pv in p {
 			case json.String:
-				append(&names, pv)
+				if _, aerr := append(&names, pv); aerr != nil {
+					return fail(i, OOM, error_allocator), false
+				}
 			case json.Array:
 				for x in pv {
 					xs, is_str := x.(json.String)
 					if !is_str {
 						return fail(i, "\"platform\" must be a string or a list of strings", error_allocator), false
 					}
-					append(&names, xs)
+					if _, aerr := append(&names, xs); aerr != nil {
+						return fail(i, OOM, error_allocator), false
+					}
 				}
 			case:
 				return fail(i, "\"platform\" must be a string or a list of strings", error_allocator), false
@@ -455,7 +477,7 @@ keymap_parse :: proc(
 				switch n {
 				case "linux", "macos", "windows":
 				case:
-					return fail(i, fmt.tprintf("unknown platform %q", n), error_allocator), false
+					return fail(i, fmt.aprintf("unknown platform %q", n, allocator = scratch), error_allocator), false
 				}
 				if n == platform_name() {
 					matches = true
@@ -465,14 +487,22 @@ keymap_parse :: proc(
 				continue
 			}
 		}
-		append(&km.bindings, Key_Binding{
-			keys    = seq,
-			key_context = strings.clone(ctx, alloc),
-			action  = strings.clone(action, alloc),
-			arg     = strings.clone(arg, alloc),
-			layer   = layer,
-			order   = i,
-		})
+		c_ctx, e1 := strings.clone(ctx, alloc)
+		c_action, e2 := strings.clone(action, alloc)
+		c_arg, e3 := strings.clone(arg, alloc)
+		if e1 != nil || e2 != nil || e3 != nil {
+			return fail(i, OOM, error_allocator), false
+		}
+		if _, aerr := append(&km.bindings, Key_Binding{
+			keys        = seq,
+			key_context = c_ctx,
+			action      = c_action,
+			arg         = c_arg,
+			layer       = layer,
+			order       = i,
+		}); aerr != nil {
+			return fail(i, OOM, error_allocator), false
+		}
 	}
 	return {}, true
 }
@@ -491,10 +521,18 @@ keymap_index_destroy :: proc(idx: ^Keymap_Index) {
 
 // keymap_index_build rebuilds idx from maps (any order). For each context
 // and key sequence, the entry from the highest layer wins, and within a
-// layer the last entry wins. A winning unbinding leaves nothing.
-keymap_index_build :: proc(idx: ^Keymap_Index, maps: []^Keymap) -> mem.Allocator_Error {
-	clear(&idx.bindings)
-	all := make([dynamic]Key_Binding, context.temp_allocator)
+// layer the last entry wins. A winning unbinding leaves nothing. The new
+// table is staged: on an allocation error idx keeps its previous contents.
+// idx.bindings uses allocator (context.allocator by default).
+keymap_index_build :: proc(idx: ^Keymap_Index, maps: []^Keymap, allocator := context.allocator) -> (err: mem.Allocator_Error) {
+	total := 0
+	for km in maps {
+		if km != nil {
+			total += len(km.bindings)
+		}
+	}
+	all := make([dynamic]Key_Binding, 0, total, allocator) or_return
+	defer delete(all)
 	for km in maps {
 		if km == nil {
 			continue
@@ -502,6 +540,10 @@ keymap_index_build :: proc(idx: ^Keymap_Index, maps: []^Keymap) -> mem.Allocator
 		for b in km.bindings {
 			append(&all, b) or_return
 		}
+	}
+	next := make([dynamic]Key_Binding, 0, total, allocator) or_return
+	defer if err != nil {
+		delete(next)
 	}
 	// Highest precedence first: layer descending, then order descending.
 	n := len(all)
@@ -521,8 +563,10 @@ keymap_index_build :: proc(idx: ^Keymap_Index, maps: []^Keymap) -> mem.Allocator
 		if len(b.action) == 0 {
 			continue
 		}
-		append(&idx.bindings, b) or_return
+		append(&next, b) or_return
 	}
+	delete(idx.bindings)
+	idx.bindings = next
 	return nil
 }
 

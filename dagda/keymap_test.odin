@@ -1,6 +1,7 @@
 #+build !js
 package dagda
 
+import "core:mem"
 import "core:testing"
 
 @(private = "file")
@@ -40,20 +41,20 @@ test_keymap_keystroke_parse_aliases_and_errors :: proc(t: ^testing.T) {
 		testing.expect_value(t, ks.mods, Key_Modifiers{.Ctrl})
 	}
 
-	_, err = keystroke_parse("hyper-k")
+	_, err = keystroke_parse("hyper-k", context.temp_allocator)
 	testing.expect(t, err != "")
-	_, err = keystroke_parse("ctrl-ctrl-k")
+	_, err = keystroke_parse("ctrl-ctrl-k", context.temp_allocator)
 	testing.expect(t, err != "")
-	_, err = keystroke_parse("ctrl-")
+	_, err = keystroke_parse("ctrl-", context.temp_allocator)
 	testing.expect(t, err != "")
-	_, err = keystroke_parse("ctrl-nosuchkey")
+	_, err = keystroke_parse("ctrl-nosuchkey", context.temp_allocator)
 	testing.expect(t, err != "")
 
 	s := seq_of(t, "  ctrl-k   ctrl-s ")
 	testing.expect_value(t, s.count, 2)
-	_, err = key_sequence_parse("a b c d e")
+	_, err = key_sequence_parse("a b c d e", context.temp_allocator)
 	testing.expect(t, err != "")
-	_, err = key_sequence_parse("   ")
+	_, err = key_sequence_parse("   ", context.temp_allocator)
 	testing.expect(t, err != "")
 }
 
@@ -310,4 +311,111 @@ test_keymap_binding_for_active_and_fallback :: proc(t: ^testing.T) {
 	testing.expect(t, found && !active)
 	_, _, found = keymap_binding_for(&idx, nil, "no.such")
 	testing.expect(t, !found)
+}
+
+// Counts every call; used as context.temp_allocator to prove parsing and
+// index builds never touch the caller's temp arena.
+@(private = "file")
+Call_Counter :: struct {
+	calls:   int,
+	backing: mem.Allocator,
+}
+
+@(private = "file")
+counting_allocator_proc :: proc(
+	data: rawptr,
+	mode: mem.Allocator_Mode,
+	size, alignment: int,
+	old_memory: rawptr,
+	old_size: int,
+	loc := #caller_location,
+) -> ([]byte, mem.Allocator_Error) {
+	c := (^Call_Counter)(data)
+	c.calls += 1
+	return c.backing.procedure(c.backing.data, mode, size, alignment, old_memory, old_size, loc)
+}
+
+// Fails every allocation after the first `budget` calls.
+@(private = "file")
+Budget :: struct {
+	left:    int,
+	backing: mem.Allocator,
+}
+
+@(private = "file")
+budget_allocator_proc :: proc(
+	data: rawptr,
+	mode: mem.Allocator_Mode,
+	size, alignment: int,
+	old_memory: rawptr,
+	old_size: int,
+	loc := #caller_location,
+) -> ([]byte, mem.Allocator_Error) {
+	b := (^Budget)(data)
+	if mode == .Alloc || mode == .Alloc_Non_Zeroed || mode == .Resize || mode == .Resize_Non_Zeroed {
+		if b.left <= 0 {
+			return nil, .Out_Of_Memory
+		}
+		b.left -= 1
+	}
+	return b.backing.procedure(b.backing.data, mode, size, alignment, old_memory, old_size, loc)
+}
+
+GOOD_KEYMAP :: `{"bindings": [
+	{"keys": "alt-up", "action": "outline.move_up", "context": "outline"},
+	{"keys": "up", "action": null, "context": "outline"},
+	{"keys": "ctrl-k ctrl-s", "action": "app.keymap", "platform": ["linux", "macos", "windows"]}
+]}`
+
+@(test)
+test_keymap_repeated_reload_uses_no_temp_allocator_and_no_leaks :: proc(t: ^testing.T) {
+	counter := Call_Counter{backing = context.temp_allocator}
+	context.temp_allocator = mem.Allocator{counting_allocator_proc, &counter}
+
+	km: Keymap
+	defer keymap_destroy(&km)
+	idx: Keymap_Index
+	defer keymap_index_destroy(&idx)
+	maps := [?]^Keymap{&km}
+	bad := [?]string{
+		"not json",
+		`{"bindings": [{"keys": "hyper-up", "action": "a"}]}`,
+		`{"bindings": [{"keys": "up", "action": "a", "platform": "beos"}]}`,
+		`{"bindings": [{"keys": "a b c d e", "action": "a"}]}`,
+	}
+	for round in 0 ..< 200 {
+		_, ok := keymap_parse(&km, GOOD_KEYMAP, .User)
+		testing.expect(t, ok)
+		testing.expect(t, keymap_index_build(&idx, maps[:]) == nil)
+		testing.expect_value(t, len(idx.bindings), 2)
+		err, bad_ok := keymap_parse(&km, bad[round % len(bad)], .User)
+		testing.expect(t, !bad_ok)
+		testing.expect(t, len(err.message) > 0)
+		delete(err.message)
+	}
+	testing.expect_value(t, counter.calls, 0)
+	// The test runner's tracking allocator reports anything left allocated.
+}
+
+@(test)
+test_keymap_index_build_failure_keeps_previous_index :: proc(t: ^testing.T) {
+	km: Keymap
+	defer keymap_destroy(&km)
+	_, ok := keymap_parse(&km, GOOD_KEYMAP, .User)
+	testing.expect(t, ok)
+	idx: Keymap_Index
+	defer keymap_index_destroy(&idx)
+	maps := [?]^Keymap{&km}
+	testing.expect(t, keymap_index_build(&idx, maps[:]) == nil)
+	before := len(idx.bindings)
+	testing.expect_value(t, before, 2)
+
+	for budget in 0 ..< 2 {
+		b := Budget{left = budget, backing = context.allocator}
+		err := keymap_index_build(&idx, maps[:], mem.Allocator{budget_allocator_proc, &b})
+		testing.expect(t, err != nil)
+		testing.expect_value(t, len(idx.bindings), before)
+		r := lookup_text(&idx, []string{"outline"}, "alt-up")
+		testing.expect(t, r.exact)
+	}
 }
