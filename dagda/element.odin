@@ -120,6 +120,14 @@ Frame :: struct {
 	// resolve_canvas leave it empty, a host fills it with storage it keeps
 	// alive as long as the frame, and frame_destroy does not free it.
 	tooltips: []Tooltip_Entry,
+	// Focus scopes and explicit tab order (see focus_scope.odin). Borrowed,
+	// not owned: resolve and resolve_canvas leave them empty, a host fills
+	// them with a validated table it keeps alive as long as the frame, and
+	// frame_destroy does not free them. focus_scope_error is set (and
+	// focus_scopes left empty) when the declared table was rejected.
+	focus_scopes:      []Focus_Scope,
+	tab_order:         []Tab_Index,
+	focus_scope_error: Focus_Scope_Error,
 	// Resolved dropdowns (see dropdown_of). Borrowed, not owned: resolve and
 	// resolve_canvas leave it empty, a host fills it with storage it keeps
 	// alive as long as the frame, and frame_destroy does not free it.

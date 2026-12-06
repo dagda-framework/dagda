@@ -132,6 +132,9 @@ host_headless :: proc(h: ^Host, opts: Run_Options) -> int {
 	if !host_sync_text_selection(h) {
 		return 1
 	}
+	if opts.virtual_time_ms > 0 {
+		_ = transition_advance(h, opts.virtual_time_ms)
+	}
 	code := 0
 	if len(opts.tree_path) > 0 {
 		info, ok := host_view_info(h)

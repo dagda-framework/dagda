@@ -83,6 +83,14 @@ jobs:
             SDL_VIDEODRIVER="$backend" python3 examples/shaped-text/tests/e2e_shaped_wrap.py
           done
 
+      - name: Run the focus scopes acceptance test on both headless backends
+        env:
+          SDL_AUDIODRIVER: dummy
+        run: |
+          for backend in dummy offscreen; do
+            SDL_VIDEODRIVER="$backend" python3 examples/focus-scopes/tests/e2e_focus_scopes.py
+          done
+
       - name: Run the word editing acceptance test on both headless backends
         env:
           SDL_AUDIODRIVER: dummy
@@ -125,6 +133,12 @@ jobs:
           SDL_AUDIODRIVER: dummy
           NO_AT_BRIDGE: "1"
         run: python3 examples/clipboard-drop/tests/e2e_clipboard_drop.py
+
+      - name: Run the animated-panel transitions acceptance test (#161)
+        env:
+          SDL_AUDIODRIVER: dummy
+          NO_AT_BRIDGE: "1"
+        run: python3 examples/animated-panel/tests/e2e_animated_panel.py
 
       - name: Drive the control gallery and capture every entry per theme, scale and width (#151)
         env:
@@ -542,6 +556,13 @@ jobs:
           NO_AT_BRIDGE: "1"
         run: python3 examples/clipboard-drop/tests/e2e_clipboard_drop.py
 
+      - name: Run the animated-panel transitions acceptance test (#161)
+        env:
+          SDL_VIDEODRIVER: dummy
+          SDL_AUDIODRIVER: dummy
+          NO_AT_BRIDGE: "1"
+        run: python3 examples/animated-panel/tests/e2e_animated_panel.py
+
       - name: Run the file-shortcuts native dialog e2e test
         env:
           SDL_VIDEODRIVER: dummy
@@ -751,6 +772,7 @@ jobs:
           $env:PATH = "C:\vcpkg\installed\x64-windows\bin;$env:PATH"
           python examples/virtual-list/tests/e2e_virtual_list.py
           python examples/clipboard-drop/tests/e2e_clipboard_drop.py
+          python examples/animated-panel/tests/e2e_animated_panel.py
 
       - name: Run the file-shortcuts dialog e2e test on Windows
         shell: pwsh
