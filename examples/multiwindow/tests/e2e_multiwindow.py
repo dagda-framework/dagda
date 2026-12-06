@@ -259,6 +259,59 @@ def run_keep_running_scenario(app_exe: pathlib.Path, client_exe: pathlib.Path, t
             proc.wait(timeout=5)
 
 
+def run_driver_discovery_scenario(app_exe: pathlib.Path, client_exe: pathlib.Path, tmp_dir: pathlib.Path) -> None:
+    """Verifies --driver registers the multi-window app for discovery and unregisters on exit."""
+    runtime_dir = tmp_dir / "runtime"
+    runtime_dir.mkdir(exist_ok=True)
+    if sys.platform != "win32":
+        os.chmod(runtime_dir, 0o700)
+
+    env = os.environ.copy()
+    env.setdefault("SDL_VIDEODRIVER", "dummy")
+    env.setdefault("SDL_AUDIODRIVER", "dummy")
+    env["DAGDA_RUNTIME_DIR"] = str(runtime_dir)
+
+    proc = subprocess.Popen(
+        [str(app_exe), "--driver", "--control-stdin"],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+        env=env,
+    )
+    record_path = runtime_dir / f"{proc.pid}.json"
+    try:
+        deadline = time.monotonic() + 10.0
+        while time.monotonic() < deadline:
+            if record_path.exists():
+                break
+            if proc.poll() is not None:
+                out, err = proc.communicate(timeout=2)
+                raise RuntimeError(f"--driver exited early ({proc.returncode}):\nout={out}\nerr={err}")
+            time.sleep(0.05)
+        assert record_path.exists(), f"Registry record not created at {record_path}"
+
+        rec = json.loads(record_path.read_text(encoding="utf-8"))
+        assert rec.get("pid") == proc.pid, f"Unexpected pid in registry record: {rec}"
+        assert rec.get("title") == "Document A", f"Unexpected title in registry record: {rec}"
+        sock = rec.get("socket", "")
+        assert sock, f"Missing socket in registry record: {rec}"
+
+        wins = wait_for_windows(client_exe, sock, 2)
+        assert wins["active_window"] in (1, 2), f"Unexpected active_window: {wins}"
+
+        send_control(proc, "quit")
+        out, err = proc.communicate(timeout=10)
+        if proc.returncode != 0:
+            raise RuntimeError(f"--driver quit exited {proc.returncode}\nout={out}\nerr={err}")
+        assert not record_path.exists(), f"Registry record was not cleaned up on exit: {record_path}"
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=5)
+
+
 def main() -> int:
     odin = find_odin()
     ext = ".exe" if sys.platform == "win32" else ""
@@ -280,6 +333,7 @@ def main() -> int:
 
         run_two_doc_scenario(app_exe, client_exe, tmp_dir)
         run_keep_running_scenario(app_exe, client_exe, tmp_dir)
+        run_driver_discovery_scenario(app_exe, client_exe, tmp_dir)
         print("PASS: multiwindow acceptance test succeeded")
         return 0
 

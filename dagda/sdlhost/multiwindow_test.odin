@@ -7,6 +7,29 @@ import "dagda:dagda"
 import "dagda:dagda/driver"
 import sdl "vendor:sdl3"
 
+@(private = "file")
+test_multi_dispatch_driver :: proc(
+	srv: ^driver.Server,
+	sess: ^Window_Session,
+	line: string,
+) -> (
+	reply: string,
+	applied: bool,
+	rebuild_ctx: rawptr,
+	rebuild_frame: proc(ctx: rawptr) -> bool,
+) {
+	prev_host := dispatch_host
+	prev_cb := callback_host
+	prev_wid := active_dispatch_window_id
+	defer {
+		dispatch_host = prev_host
+		callback_host = prev_cb
+		active_dispatch_window_id = prev_wid
+		sess.routed_slot = nil
+	}
+	return driver.server_dispatch_line_routed(srv, sess, multi_window_resolve, line)
+}
+
 @(test)
 test_multi_effective_last_window_policy :: proc(t: ^testing.T) {
 	testing.expect_value(t, multi_effective_last_window_policy(.Platform_Default, .Linux), Last_Window_Policy.Quit)
@@ -133,13 +156,13 @@ test_multi_open_close_focus_and_shared_menus :: proc(t: ^testing.T) {
 	// Route a driver invoke to inactive window 2 (Doc B); active window 1's focus & caret stay untouched!
 	srv: driver.Server
 	testing.expect_value(t, driver.server_register_op(&srv, {name = "windows", access = .Read, ctx = &sess, handle = multi_op_windows}), driver.Host_Op_Error.None)
-	r_wins, _, _, _ := driver.server_dispatch_line_routed(&srv, &sess, multi_window_resolve, `{"op":"windows"}`)
+	r_wins, _, _, _ := test_multi_dispatch_driver(&srv, &sess, `{"op":"windows"}`)
 	defer delete(r_wins)
 	testing.expect(t, strings.contains(r_wins, `"active_window":1`))
 	testing.expect(t, strings.contains(r_wins, `"title":"Doc A"`))
 	testing.expect(t, strings.contains(r_wins, `"title":"Doc B"`))
 
-	r_inv, applied, _, _ := driver.server_dispatch_line_routed(&srv, &sess, multi_window_resolve, `{"op":"invoke","window":2,"id":2,"action":"activate"}`)
+	r_inv, applied, _, _ := test_multi_dispatch_driver(&srv, &sess, `{"op":"invoke","window":2,"id":2,"action":"activate"}`)
 	defer delete(r_inv)
 	testing.expect(t, applied)
 	testing.expect_value(t, doc_a.saves, 0)
@@ -238,7 +261,7 @@ test_multi_reentrant_self_close_from_handle :: proc(t: ^testing.T) {
 	// Invoke window 1's self-closing button through driver dispatch while dispatch_depth > 0.
 	srv: driver.Server
 	multi_dispatch_enter(&sess)
-	r_close, applied, rb_ctx, rb_fn := driver.server_dispatch_line_routed(&srv, &sess, multi_window_resolve, `{"op":"invoke","window":1,"id":2,"action":"activate"}`)
+	r_close, applied, rb_ctx, rb_fn := test_multi_dispatch_driver(&srv, &sess, `{"op":"invoke","window":1,"id":2,"action":"activate"}`)
 	defer delete(r_close)
 	testing.expect(t, applied)
 	// Query semantics immediately reflect window 1 closing while slot destruction is deferred.
@@ -255,7 +278,397 @@ test_multi_reentrant_self_close_from_handle :: proc(t: ^testing.T) {
 	testing.expect(t, window_exists(&sess, id2))
 	act, has_act := active_window(&sess)
 	testing.expect(t, has_act && act == id2)
-	r_insp, _, _, _ := driver.server_dispatch_line_routed(&srv, &sess, multi_window_resolve, `{"op":"inspect","window":2,"role":"doc.body"}`)
+	r_insp, _, _, _ := test_multi_dispatch_driver(&srv, &sess, `{"op":"inspect","window":2,"role":"doc.body"}`)
 	defer delete(r_insp)
 	testing.expect(t, strings.contains(r_insp, `"text":"Two"`))
+}
+
+@(test)
+test_multi_on_ready_self_close :: proc(t: ^testing.T) {
+	sync.mutex_guard(&sdl_test_mu)
+	if !sdl.Init({.VIDEO}) {
+		return
+	}
+	defer sdl.Quit()
+
+	Ready_Self_Close :: struct {
+		elements:    [1]dagda.Canvas_Element,
+		ready_calls: int,
+		ready_wid:   Window_Id,
+		closed_wid:  Window_Id,
+		closed_n:    int,
+		published:   Rebuild_Handle,
+	}
+	build_fn :: proc(ud: rawptr) -> dagda.Canvas {
+		d := (^Ready_Self_Close)(ud)
+		d.elements = {
+			{info = {id = 1, role = "doc.body"}, kind = .Label, text = "SelfClose", bounds = {10, 10, 180, 30}},
+		}
+		return {size = {240, 120}, elements = d.elements[:]}
+	}
+	on_ready_fn :: proc(ud: rawptr, handle: Rebuild_Handle) {
+		_ = handle
+		d := (^Ready_Self_Close)(ud)
+		d.ready_calls += 1
+		d.ready_wid = current_window_id()
+		if s := current_window_session(); s != nil {
+			_ = close_window(s, current_window_id())
+		}
+	}
+
+	state: Ready_Self_Close
+	sess: Window_Session
+	sess.next_id = 1
+	sess.running = true
+	sess.app = {
+		user_data          = &state,
+		last_window_policy = .Keep_Running,
+		on_window_closed   = proc(ud: rawptr, wid: Window_Id, remaining: int) {
+			_ = remaining
+			d := (^Ready_Self_Close)(ud)
+			d.closed_wid = wid
+			d.closed_n += 1
+		},
+	}
+	prev_sess := active_window_session
+	active_window_session = &sess
+	defer {
+		active_window_session = prev_sess
+		for i := len(sess.windows) - 1; i >= 0; i -= 1 {
+			multi_window_destroy(sess.windows[i])
+		}
+		delete(sess.windows)
+	}
+
+	// Call open_window at dispatch_depth == 0 (the same depth as Multi_App.on_start).
+	// on_ready closes the window; multi_dispatch_leave frees slot before open_window returns.
+	testing.expect_value(t, sess.dispatch_depth, 0)
+	id, handle, ok := open_window(&sess, {
+		title          = "Transient",
+		width          = 240,
+		height         = 120,
+		user_data      = &state,
+		canvas         = build_fn,
+		on_ready       = on_ready_fn,
+		rebuild_handle = &state.published,
+	})
+	testing.expect(t, !ok)
+	testing.expect_value(t, id, Window_Id(0))
+	testing.expect_value(t, handle.id, u64(0))
+	testing.expect_value(t, handle.event_type, u32(0))
+	testing.expect_value(t, state.published.id, u64(0))
+	testing.expect_value(t, state.published.event_type, u32(0))
+	testing.expect_value(t, state.ready_calls, 1)
+	testing.expect_value(t, state.ready_wid, Window_Id(1))
+	testing.expect_value(t, state.closed_n, 1)
+	testing.expect_value(t, state.closed_wid, Window_Id(1))
+	testing.expect_value(t, window_count(&sess), 0)
+	testing.expect_value(t, len(sess.windows), 0)
+}
+
+@(test)
+test_multi_hover_open_and_close_window :: proc(t: ^testing.T) {
+	sync.mutex_guard(&sdl_test_mu)
+	if !sdl.Init({.VIDEO}) {
+		return
+	}
+	defer sdl.Quit()
+
+	Hover_Doc :: struct {
+		elements:            [1]dagda.Canvas_Element,
+		hover_calls:         int,
+		seen_wid:            Window_Id,
+		pointer_shape_calls: int,
+		close_self_on_hover: bool,
+		open_child_on_hover: bool,
+		child_doc:           ^Hover_Doc,
+		opened_child_id:     Window_Id,
+	}
+	build_fn :: proc(ud: rawptr) -> dagda.Canvas {
+		d := (^Hover_Doc)(ud)
+		d.elements = {
+			{info = {id = 1, role = "doc.body"}, kind = .Label, text = "Hover", bounds = {10, 10, 180, 30}},
+		}
+		return {size = {240, 120}, elements = d.elements[:]}
+	}
+	on_hover_fn :: proc(ud: rawptr, ev: Hover_Event) {
+		_ = ev
+		d := (^Hover_Doc)(ud)
+		d.hover_calls += 1
+		d.seen_wid = current_window_id()
+		s := current_window_session()
+		if s == nil {
+			return
+		}
+		if d.open_child_on_hover && d.child_doc != nil {
+			cid, _, ok := open_window(s, {
+				title     = "Child",
+				width     = 240,
+				height    = 120,
+				user_data = d.child_doc,
+				canvas    = build_fn,
+			})
+			if ok {
+				d.opened_child_id = cid
+			}
+		}
+		if d.close_self_on_hover {
+			_ = close_window(s, current_window_id())
+		}
+	}
+	pointer_shape_fn :: proc(ud: rawptr, ev: Hover_Event) -> Pointer_Shape {
+		_ = ev
+		d := (^Hover_Doc)(ud)
+		d.pointer_shape_calls += 1
+		return .Default
+	}
+
+	child_doc: Hover_Doc
+	doc_a := Hover_Doc{close_self_on_hover = true, open_child_on_hover = true, child_doc = &child_doc}
+	doc_b: Hover_Doc
+
+	sess: Window_Session
+	sess.next_id = 1
+	sess.running = true
+	sess.app.last_window_policy = .Keep_Running
+	prev_sess := active_window_session
+	active_window_session = &sess
+	defer {
+		active_window_session = prev_sess
+		for i := len(sess.windows) - 1; i >= 0; i -= 1 {
+			multi_window_destroy(sess.windows[i])
+		}
+		delete(sess.windows)
+	}
+
+	id_a, _, ok_a := open_window(&sess, {
+		title         = "A",
+		width         = 240,
+		height        = 120,
+		user_data     = &doc_a,
+		canvas        = build_fn,
+		on_hover      = on_hover_fn,
+		pointer_shape = pointer_shape_fn,
+	})
+	id_b, _, ok_b := open_window(&sess, {
+		title         = "B",
+		width         = 240,
+		height        = 120,
+		user_data     = &doc_b,
+		canvas        = build_fn,
+		on_hover      = on_hover_fn,
+		pointer_shape = pointer_shape_fn,
+	})
+	testing.expect(t, ok_a && ok_b)
+
+	// Queue pending hover on both A and B.
+	sess.windows[0].host.hover.has_point = true
+	sess.windows[0].host.hover.point = {20, 20}
+	sess.windows[0].host.hover.pending = true
+	sess.windows[1].host.hover.has_point = true
+	sess.windows[1].host.hover.point = {20, 20}
+	sess.windows[1].host.hover.pending = true
+
+	multi_flush_hover(&sess)
+
+	// A ran with its own Window_Id, opened Child, closed itself, and skipped pointer_shape after self-close.
+	testing.expect_value(t, doc_a.hover_calls, 1)
+	testing.expect_value(t, doc_a.seen_wid, id_a)
+	testing.expect_value(t, doc_a.pointer_shape_calls, 0)
+	testing.expect(t, doc_a.opened_child_id != 0)
+	// B still ran with its own Window_Id and updated its cursor.
+	testing.expect_value(t, doc_b.hover_calls, 1)
+	testing.expect_value(t, doc_b.seen_wid, id_b)
+	testing.expect_value(t, doc_b.pointer_shape_calls, 1)
+	// A is destroyed; B and Child remain open.
+	testing.expect(t, !window_exists(&sess, id_a))
+	testing.expect(t, window_exists(&sess, id_b))
+	testing.expect(t, window_exists(&sess, doc_a.opened_child_id))
+	testing.expect_value(t, len(sess.windows), 2)
+}
+
+@(test)
+test_multi_addressed_host_ops :: proc(t: ^testing.T) {
+	sync.mutex_guard(&sdl_test_mu)
+	if !sdl.Init({.VIDEO}) {
+		return
+	}
+	defer sdl.Quit()
+
+	Scroll_Doc :: struct {
+		elements:  [10]dagda.Canvas_Element,
+		child_ids: [10]dagda.Object_Id,
+		scrolls:   [1]dagda.Scroll_Container,
+	}
+	build_scroll :: proc(ud: rawptr) -> dagda.Canvas {
+		d := (^Scroll_Doc)(ud)
+		for i in 0 ..< len(d.elements) {
+			id := dagda.Object_Id(100 + i)
+			d.elements[i] = {
+				info   = {id = id, role = "list.row"},
+				kind   = .Button,
+				text   = "Row",
+				bounds = {0, f32(i) * 40, 200, 36},
+			}
+			d.child_ids[i] = id
+		}
+		d.scrolls[0] = {
+			id           = 1,
+			role         = "list.scroll",
+			viewport     = {10, 10, 200, 100},
+			content_size = {200, 400},
+			child_ids    = d.child_ids[:],
+		}
+		return {size = {240, 140}, elements = d.elements[:]}
+	}
+
+	d1, d2: Scroll_Doc
+	sess: Window_Session
+	sess.next_id = 1
+	sess.running = true
+	sess.app.last_window_policy = .Keep_Running
+	prev_sess := active_window_session
+	active_window_session = &sess
+	defer {
+		active_window_session = prev_sess
+		for i := len(sess.windows) - 1; i >= 0; i -= 1 {
+			multi_window_destroy(sess.windows[i])
+		}
+		delete(sess.windows)
+	}
+
+	testing.expect_value(t, multi_register_host_ops(&sess), driver.Host_Op_Error.None)
+	id1, _, ok1 := open_window(&sess, {title = "First", width = 240, height = 140, user_data = &d1, canvas = build_scroll, scroll_containers = d1.scrolls[:]})
+	id2, _, ok2 := open_window(&sess, {title = "Second", width = 240, height = 140, user_data = &d2, canvas = build_scroll, scroll_containers = d2.scrolls[:]})
+	testing.expect(t, ok1 && ok2 && id1 == 1 && id2 == 2)
+
+	// 1. Addressed "about" returns each window's own title.
+	r_ab1, _, _, _ := test_multi_dispatch_driver(&sess.srv, &sess, `{"op":"about","window":1}`)
+	defer delete(r_ab1)
+	r_ab2, _, _, _ := test_multi_dispatch_driver(&sess.srv, &sess, `{"op":"about","window":2}`)
+	defer delete(r_ab2)
+	testing.expect(t, strings.contains(r_ab1, `"title":"First"`))
+	testing.expect(t, strings.contains(r_ab2, `"title":"Second"`))
+
+	// 2. Addressed "dialog-mode" and "dialog" affect only window 2.
+	r_dm2, _, _, _ := test_multi_dispatch_driver(&sess.srv, &sess, `{"op":"dialog-mode","window":2,"automated":true}`)
+	defer delete(r_dm2)
+	testing.expect(t, strings.contains(r_dm2, `"automated":true`))
+	r_dg1, _, _, _ := test_multi_dispatch_driver(&sess.srv, &sess, `{"op":"dialog","window":1}`)
+	defer delete(r_dg1)
+	r_dg2, _, _, _ := test_multi_dispatch_driver(&sess.srv, &sess, `{"op":"dialog","window":2}`)
+	defer delete(r_dg2)
+	testing.expect(t, strings.contains(r_dg1, `"automated":false`))
+	testing.expect(t, strings.contains(r_dg2, `"automated":true`))
+
+	// 3. Addressed "scroll-set" and "scroll" mutate window 2 only; window 1 stays at offset 0.
+	r_ss2, applied_ss, rb_ctx, rb_fn := test_multi_dispatch_driver(&sess.srv, &sess, `{"op":"scroll-set","window":2,"id":1,"y":120}`)
+	defer delete(r_ss2)
+	testing.expect(t, applied_ss)
+	if rb_fn != nil {
+		testing.expect(t, rb_fn(rb_ctx))
+	}
+	r_sc1, _, _, _ := test_multi_dispatch_driver(&sess.srv, &sess, `{"op":"scroll","window":1,"id":1}`)
+	defer delete(r_sc1)
+	r_sc2, _, _, _ := test_multi_dispatch_driver(&sess.srv, &sess, `{"op":"scroll","window":2,"id":1}`)
+	defer delete(r_sc2)
+	testing.expect(t, strings.contains(r_sc1, `"offset":{"x":0,"y":0}`))
+	testing.expect(t, strings.contains(r_sc2, `"offset":{"x":0,"y":120}`))
+
+	// 4. Addressed "input" queues marker on window 2 and advances driver_input_done on window 2 only.
+	r_in2, _, _, _ := test_multi_dispatch_driver(&sess.srv, &sess, `{"op":"input","window":2,"kind":"move","x":20,"y":20}`)
+	defer delete(r_in2)
+	testing.expect(t, strings.contains(r_in2, `"ok":true`))
+	testing.expect_value(t, sess.windows[0].host.driver_input_queued, u64(0))
+	testing.expect_value(t, sess.windows[1].host.driver_input_queued, u64(1))
+	ev: sdl.Event
+	for sdl.PollEvent(&ev) {
+		multi_dispatch_sdl_event(&sess, &ev)
+	}
+	testing.expect_value(t, sess.windows[0].host.driver_input_done, u64(0))
+	testing.expect_value(t, sess.windows[1].host.driver_input_done, u64(1))
+	r_ab2_after, _, _, _ := test_multi_dispatch_driver(&sess.srv, &sess, `{"op":"about","window":2}`)
+	defer delete(r_ab2_after)
+	testing.expect(t, strings.contains(r_ab2_after, `"input_done":1`))
+}
+
+@(test)
+test_multi_pinch_routing_and_quit_reentrancy :: proc(t: ^testing.T) {
+	sync.mutex_guard(&sdl_test_mu)
+	if !sdl.Init({.VIDEO}) {
+		return
+	}
+	defer sdl.Quit()
+
+	Pinch_Doc :: struct {
+		elements:         [1]dagda.Canvas_Element,
+		pinch_calls:      int,
+		last_scale:       f32,
+		close_on_request: bool,
+	}
+	build_fn :: proc(ud: rawptr) -> dagda.Canvas {
+		d := (^Pinch_Doc)(ud)
+		d.elements = {
+			{info = {id = 1, role = "doc.body"}, kind = .Label, text = "Pinch", bounds = {10, 10, 180, 30}},
+		}
+		return {size = {240, 120}, elements = d.elements[:]}
+	}
+	on_zoom_fn :: proc(ud: rawptr, ev: Zoom_Event) -> bool {
+		d := (^Pinch_Doc)(ud)
+		if ev.source == .Pinch {
+			d.pinch_calls += 1
+			d.last_scale = ev.scale
+			return true
+		}
+		return false
+	}
+	on_close_req_fn :: proc(ud: rawptr) -> bool {
+		d := (^Pinch_Doc)(ud)
+		if d.close_on_request {
+			if s := current_window_session(); s != nil {
+				_ = close_window(s, current_window_id(), force = true)
+			}
+			return false
+		}
+		return true
+	}
+
+	d1: Pinch_Doc
+	d2 := Pinch_Doc{close_on_request = true}
+	sess: Window_Session
+	sess.next_id = 1
+	sess.running = true
+	sess.app.last_window_policy = .Keep_Running
+	prev_sess := active_window_session
+	active_window_session = &sess
+	defer {
+		active_window_session = prev_sess
+		for i := len(sess.windows) - 1; i >= 0; i -= 1 {
+			multi_window_destroy(sess.windows[i])
+		}
+		delete(sess.windows)
+	}
+
+	id1, _, ok1 := open_window(&sess, {title = "A", width = 240, height = 120, user_data = &d1, canvas = build_fn, on_zoom = on_zoom_fn, on_close_request = on_close_req_fn})
+	id2, _, ok2 := open_window(&sess, {title = "B", width = 240, height = 120, user_data = &d2, canvas = build_fn, on_zoom = on_zoom_fn, on_close_request = on_close_req_fn})
+	testing.expect(t, ok1 && ok2 && id1 == 1 && id2 == 2)
+
+	// Pinch on inactive window B must route to B, not active window A.
+	pinch: sdl.Event
+	pinch.type = .PINCH_UPDATE
+	pinch.pinch.windowID = sess.windows[1].sdl_window_id
+	pinch.pinch.scale = 1.25
+	multi_dispatch_sdl_event(&sess, &pinch)
+	testing.expect_value(t, d1.pinch_calls, 0)
+	testing.expect_value(t, d2.pinch_calls, 1)
+	testing.expect_value(t, d2.last_scale, f32(1.25))
+
+	// App-wide QUIT where window 2's on_close_request closes window 2 re-entrantly:
+	// guarded by dispatch_depth so iteration stays safe and window 2 is cleanly destroyed.
+	quit_ev: sdl.Event
+	quit_ev.type = .QUIT
+	multi_dispatch_sdl_event(&sess, &quit_ev)
+	testing.expect(t, !window_exists(&sess, id2))
+	testing.expect(t, window_exists(&sess, id1))
+	testing.expect_value(t, len(sess.windows), 1)
 }

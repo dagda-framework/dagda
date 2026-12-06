@@ -63,7 +63,7 @@ host_app_name :: proc() -> string {
 	return driver.app_name_of_exe(exe)
 }
 
-@(private = "file")
+@(private = "package")
 host_about_op :: proc(ctx: rawptr, frame: dagda.Frame, req: driver.Request) -> (reply: string, applied: bool) {
 	h := (^Host)(ctx)
 	b: strings.Builder
@@ -185,11 +185,12 @@ host_input_op :: proc(ctx: rawptr, frame: dagda.Frame, req: driver.Request) -> (
 	return strings.to_string(b), false
 }
 
-// host_register_app writes this process's registry record for socket_path
-// and returns the absolute socket path it recorded (owned; "" when the
-// registry is unavailable, which is reported and otherwise harmless).
+// host_register_app_title writes this process's registry record for socket_path
+// with the given display title and returns the absolute socket path it recorded
+// (owned; "" when the registry is unavailable, which is reported and otherwise
+// harmless).
 @(private = "package")
-host_register_app :: proc(h: ^Host, socket_path: string, auth: bool) -> string {
+host_register_app_title :: proc(title: string, socket_path: string, auth: bool) -> string {
 	abs_socket := socket_path
 	if !filepath_is_abs(socket_path) {
 		if cwd, err := os.get_working_directory(context.temp_allocator); err == nil {
@@ -200,7 +201,7 @@ host_register_app :: proc(h: ^Host, socket_path: string, auth: bool) -> string {
 	rec := driver.Registry_Record{
 		pid        = os.get_pid(),
 		app        = host_app_name(),
-		title      = len(h.app.title) > 0 ? h.app.title : "Dagda",
+		title      = len(title) > 0 ? title : "Dagda",
 		exe        = exe,
 		socket     = abs_socket,
 		started_ms = i64(time.time_to_unix_nano(time.now()) / 1_000_000),
@@ -211,6 +212,14 @@ host_register_app :: proc(h: ^Host, socket_path: string, auth: bool) -> string {
 		return ""
 	}
 	return strings.clone(abs_socket)
+}
+
+// host_register_app writes this process's registry record for socket_path
+// and returns the absolute socket path it recorded (owned; "" when the
+// registry is unavailable, which is reported and otherwise harmless).
+@(private = "package")
+host_register_app :: proc(h: ^Host, socket_path: string, auth: bool) -> string {
+	return host_register_app_title(h.app.title, socket_path, auth)
 }
 
 @(private = "file")

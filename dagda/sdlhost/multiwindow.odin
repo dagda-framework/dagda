@@ -265,11 +265,21 @@ multi_window_destroy :: proc(slot: ^Window_Slot) {
 	h := &slot.host
 	prev_cb := callback_host
 	prev_wid := active_dispatch_window_id
+	if prev_cb == h {
+		prev_cb = nil
+		prev_wid = 0
+	}
+	if dispatch_host == h {
+		dispatch_host = nil
+	}
 	callback_host = h
 	active_dispatch_window_id = slot.id
 	defer {
 		callback_host = prev_cb
 		active_dispatch_window_id = prev_wid
+		if dispatch_host == h {
+			dispatch_host = nil
+		}
 	}
 
 	if h.rebuild.event_type != 0 {
@@ -288,6 +298,9 @@ multi_window_destroy :: proc(slot: ^Window_Slot) {
 // builds and presents its initial frame, invokes app.on_ready, and returns its
 // stable Window_Id and Rebuild_Handle. If app.menus is empty and
 // Multi_App.shared_menus is set, the window inherits the shared menu bar.
+// If app.on_ready closes the window before returning, open_window clears
+// app.rebuild_handle^ (if set) and returns (0, {}, false) rather than a dead
+// handle.
 open_window :: proc(session: ^Window_Session, app: App) -> (id: Window_Id, handle: Rebuild_Handle, ok: bool) {
 	if session == nil {
 		return 0, {}, false
@@ -377,13 +390,25 @@ open_window :: proc(session: ^Window_Session, app: App) -> (id: Window_Id, handl
 		session.active_id = slot.id
 	}
 
+	win_id := slot.id
+	out_handle := h.rebuild
+	rebuild_handle_out := h.app.rebuild_handle
+
 	_ = host_present(h)
+	closed_in_ready := false
 	if h.app.on_ready != nil {
 		multi_dispatch_enter(session)
-		h.app.on_ready(h.app.user_data, h.rebuild)
+		h.app.on_ready(h.app.user_data, out_handle)
+		closed_in_ready = slot.closing
 		multi_dispatch_leave(session)
 	}
-	return slot.id, h.rebuild, true
+	if closed_in_ready {
+		if rebuild_handle_out != nil {
+			rebuild_handle_out^ = {}
+		}
+		return 0, {}, false
+	}
+	return win_id, out_handle, true
 }
 
 @(private = "file")
@@ -393,6 +418,7 @@ multi_close_window_now :: proc(session: ^Window_Session, id: Window_Id) -> bool 
 		return false
 	}
 	slot.closing = true
+	slot.host.closing = true
 	session.has_closing = true
 	if session.routed_slot == slot {
 		session.routed_slot = nil
@@ -589,6 +615,121 @@ multi_view_source :: proc(s: ^Window_Session) -> driver.View_Source {
 	}
 }
 
+@(private = "file")
+multi_routed_host :: proc(ctx: rawptr) -> (^Host, bool) {
+	sess := (^Window_Session)(ctx)
+	if sess == nil || sess.routed_slot == nil || sess.routed_slot.closing {
+		return nil, false
+	}
+	return &sess.routed_slot.host, true
+}
+
+@(private = "file")
+multi_op_dialog :: proc(ctx: rawptr, frame: dagda.Frame, req: driver.Request) -> (string, bool) {
+	h, ok := multi_routed_host(ctx)
+	if !ok {
+		return driver.reply_error("Host_Unavailable"), false
+	}
+	return host_driver_dialog_op(h, frame, req)
+}
+
+@(private = "file")
+multi_op_scroll :: proc(ctx: rawptr, frame: dagda.Frame, req: driver.Request) -> (string, bool) {
+	h, ok := multi_routed_host(ctx)
+	if !ok {
+		return driver.reply_error("Host_Unavailable"), false
+	}
+	return host_driver_scroll_op(h, frame, req)
+}
+
+@(private = "file")
+multi_op_about :: proc(ctx: rawptr, frame: dagda.Frame, req: driver.Request) -> (string, bool) {
+	h, ok := multi_routed_host(ctx)
+	if !ok {
+		return driver.reply_error("Host_Unavailable"), false
+	}
+	return host_about_op(h, frame, req)
+}
+
+@(private = "file")
+multi_op_input :: proc(ctx: rawptr, frame: dagda.Frame, req: driver.Request) -> (string, bool) {
+	h, ok := multi_routed_host(ctx)
+	if !ok {
+		return driver.reply_error("Host_Unavailable"), false
+	}
+	return host_input_op(h, frame, req)
+}
+
+// multi_register_host_ops registers app-scope "windows" and every per-window
+// host op (view, dialog, CLI, scroll) on session.srv so multi-window apps
+// support the same driver and CLI surface as single-window run.
+@(private = "package")
+multi_register_host_ops :: proc(session: ^Window_Session) -> driver.Host_Op_Error {
+	if session == nil {
+		return .Invalid
+	}
+	if err := driver.server_register_op(&session.srv, {
+		name   = "windows",
+		access = .Read,
+		ctx    = session,
+		handle = multi_op_windows,
+	}); err != .None {
+		return err
+	}
+	session.view_source = multi_view_source(session)
+	if err := driver.server_register_view(&session.srv, &session.view_source); err != .None {
+		return err
+	}
+	if err := driver.server_register_op(&session.srv, {name = "dialog", access = .Read, ctx = session, handle = multi_op_dialog}); err != .None {
+		return err
+	}
+	if err := driver.server_register_op(&session.srv, {name = "dialog-mode", access = .Mutate, ctx = session, handle = multi_op_dialog}); err != .None {
+		return err
+	}
+	if err := driver.server_register_op(&session.srv, {name = "dialog-answer", access = .Mutate, ctx = session, handle = multi_op_dialog}); err != .None {
+		return err
+	}
+	if err := driver.server_register_op(&session.srv, {name = "about", access = .Read, ctx = session, handle = multi_op_about}); err != .None {
+		return err
+	}
+	if err := driver.server_register_op(&session.srv, {name = "input", access = .Mutate, ctx = session, handle = multi_op_input}); err != .None {
+		return err
+	}
+	if err := driver.server_register_op(&session.srv, {name = "scroll", access = .Read, ctx = session, handle = multi_op_scroll}); err != .None {
+		return err
+	}
+	if err := driver.server_register_op(&session.srv, {name = "scroll-set", access = .Mutate, ctx = session, handle = multi_op_scroll}); err != .None {
+		return err
+	}
+	return driver.server_register_op(&session.srv, {name = "scroll-into-view", access = .Mutate, ctx = session, handle = multi_op_scroll})
+}
+
+// multi_flush_hover dispatches pending hover callbacks and cursor updates across
+// all live windows with per-window callback context and re-entrancy protection
+// so App.on_hover can safely open or close windows.
+@(private = "package")
+multi_flush_hover :: proc(session: ^Window_Session) {
+	if session == nil || !session.running {
+		return
+	}
+	multi_dispatch_enter(session)
+	defer multi_dispatch_leave(session)
+	for i := 0; session.running && i < len(session.windows); i += 1 {
+		slot := session.windows[i]
+		if slot.closing {
+			continue
+		}
+		h := &slot.host
+		prev_cb := callback_host
+		prev_wid := active_dispatch_window_id
+		callback_host = h
+		active_dispatch_window_id = slot.id
+		_ = hover_flush(h)
+		callback_host = prev_cb
+		active_dispatch_window_id = prev_wid
+	}
+}
+
 // Single-window "windows" op so single-window apps expose the same protocol.
 @(private = "package")
 host_register_windows_op :: proc(srv: ^driver.Server, h: ^Host) -> driver.Host_Op_Error {
@@ -629,12 +770,16 @@ sdl_event_window_id :: proc(ev: ^sdl.Event) -> sdl.WindowID {
 		return ev.text.windowID
 	case .TEXT_EDITING:
 		return ev.edit.windowID
+	case .TEXT_EDITING_CANDIDATES:
+		return ev.edit_candidates.windowID
 	case .MOUSE_MOTION:
 		return ev.motion.windowID
 	case .MOUSE_BUTTON_DOWN, .MOUSE_BUTTON_UP:
 		return ev.button.windowID
 	case .MOUSE_WHEEL:
 		return ev.wheel.windowID
+	case .PINCH_BEGIN, .PINCH_UPDATE, .PINCH_END:
+		return ev.pinch.windowID
 	case .DROP_BEGIN, .DROP_POSITION, .DROP_FILE, .DROP_TEXT, .DROP_COMPLETE:
 		return ev.drop.windowID
 	}
@@ -652,11 +797,21 @@ multi_dispatch_event_to_slot :: proc(session: ^Window_Session, slot: ^Window_Slo
 	h := &slot.host
 	prev_cb := callback_host
 	prev_wid := active_dispatch_window_id
+	if prev_cb == h {
+		prev_cb = nil
+		prev_wid = 0
+	}
+	if dispatch_host == h {
+		dispatch_host = nil
+	}
 	callback_host = h
 	active_dispatch_window_id = slot.id
 	defer {
 		callback_host = prev_cb
 		active_dispatch_window_id = prev_wid
+		if dispatch_host == h {
+			dispatch_host = nil
+		}
 	}
 
 	if ev.type == .WINDOW_CLOSE_REQUESTED {
@@ -686,13 +841,27 @@ multi_dispatch_event_to_slot :: proc(session: ^Window_Session, slot: ^Window_Slo
 	}
 }
 
-@(private = "file")
+@(private = "package")
 multi_dispatch_sdl_event :: proc(session: ^Window_Session, ev: ^sdl.Event) {
-	// 1. Check per-window rebuild wake events first.
-	for slot in session.windows {
+	// 1. Check per-window driver input markers, control-drop events, and rebuild wake events first.
+	for i := 0; i < len(session.windows); i += 1 {
+		slot := session.windows[i]
+		if slot.closing {
+			continue
+		}
+		if host_consume_input_marker(&slot.host, ev) {
+			return
+		}
+		if slot.host.control_drop_event_type != 0 && u32(ev.type) == slot.host.control_drop_event_type {
+			multi_dispatch_event_to_slot(session, slot, ev)
+			return
+		}
 		if slot.host.rebuild.event_type != 0 &&
 		   u32(ev.type) == slot.host.rebuild.event_type &&
 		   ev.user.data1 == rawptr(uintptr(slot.host.rebuild.id)) {
+			multi_dispatch_enter(session)
+			defer multi_dispatch_leave(session)
+
 			wake := rebuild_consume_wake(slot.host.rebuild)
 			if wake.close {
 				_ = multi_close_window_now(session, slot.id)
@@ -703,46 +872,57 @@ multi_dispatch_sdl_event :: proc(session: ^Window_Session, ev: ^sdl.Event) {
 			prev_wid := active_dispatch_window_id
 			callback_host = h
 			active_dispatch_window_id = slot.id
+			defer {
+				callback_host = prev_cb
+				active_dispatch_window_id = prev_wid
+			}
 			need_rebuild := wake.rebuild
 			if wake.fullscreen_requested {
 				if host_apply_fullscreen_request(h, wake.fullscreen_target) {
 					need_rebuild = true
 				}
 			}
-			if need_rebuild {
+			if need_rebuild && !slot.closing {
 				if !host_rebuild_frame(h) {
 					session.exit_code = 1
 					session.running = false
-				} else {
+				} else if !slot.closing {
 					_ = host_present(h)
 				}
 			}
-			if session.running && !host_sync_text_selection(h) {
+			if session.running && !slot.closing && !host_sync_text_selection(h) {
 				session.exit_code = 1
 				session.running = false
 			}
-			callback_host = prev_cb
-			active_dispatch_window_id = prev_wid
 			return
 		}
 	}
 
 	// 2. App-level QUIT (Cmd+Q / platform quit): ask every open window's close guard.
 	if ev.type == .QUIT {
+		multi_dispatch_enter(session)
+		defer multi_dispatch_leave(session)
+
 		all_allowed := true
 		for i := len(session.windows) - 1; i >= 0; i -= 1 {
+			if !session.running {
+				break
+			}
 			slot := session.windows[i]
+			if slot.closing {
+				continue
+			}
 			prev_cb := callback_host
 			prev_wid := active_dispatch_window_id
 			callback_host = &slot.host
 			active_dispatch_window_id = slot.id
 			allowed := host_close_allowed(&slot.host)
-			if !allowed {
+			if !allowed && !slot.closing {
 				all_allowed = false
 				if !host_rebuild_frame(&slot.host) {
 					session.exit_code = 1
 					session.running = false
-				} else {
+				} else if !slot.closing {
 					_ = host_present(&slot.host)
 				}
 			}
@@ -893,17 +1073,8 @@ run_multi :: proc(app: Multi_App, opts: Run_Options = {}) -> int {
 		delete(session.windows)
 	}
 
-	// Register app-scope "windows" op and per-window "tree"/"capture" view ops.
-	if driver.server_register_op(&session.srv, {
-		name   = "windows",
-		access = .Read,
-		ctx    = &session,
-		handle = multi_op_windows,
-	}) != .None {
-		return 1
-	}
-	session.view_source = multi_view_source(&session)
-	if driver.server_register_view(&session.srv, &session.view_source) != .None {
+	// Register app-scope "windows" and per-window host ops (view, dialog, CLI, scroll).
+	if multi_register_host_ops(&session) != .None {
 		return 1
 	}
 
@@ -940,6 +1111,21 @@ run_multi :: proc(app: Multi_App, opts: Run_Options = {}) -> int {
 		}
 	}
 
+	registered_socket := ""
+	if len(socket_path) > 0 {
+		reg_title := host_app_name()
+		if act, has_act := multi_active_slot(&session); has_act && len(act.host.app.title) > 0 {
+			reg_title = act.host.app.title
+		} else if len(session.windows) > 0 && len(session.windows[0].host.app.title) > 0 {
+			reg_title = session.windows[0].host.app.title
+		}
+		registered_socket = host_register_app_title(reg_title, socket_path, session.srv.policy.enabled)
+	}
+	defer if len(registered_socket) > 0 {
+		driver.registry_unregister(os.get_pid(), registered_socket)
+		delete(registered_socket)
+	}
+
 	control_buf: [dynamic]u8
 	defer delete(control_buf)
 
@@ -967,9 +1153,7 @@ run_multi :: proc(app: Multi_App, opts: Run_Options = {}) -> int {
 		}
 
 		if session.running {
-			for slot in session.windows {
-				hover_flush(&slot.host)
-			}
+			multi_flush_hover(&session)
 		}
 
 		if session.running && session.srv.active {

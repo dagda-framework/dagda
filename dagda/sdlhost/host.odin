@@ -907,6 +907,7 @@ Host :: struct {
 	reduced_motion_override: Reduced_Motion_Override,
 	system_reduced_motion:   bool,
 	needs_redraw:         bool,
+	closing:              bool, // set by multi-window close before deferred teardown
 	frame_serial:         u64, // rebuilds so far; tree and capture report it
 	// Driver input (#148): input ops queued, and markers handled (see
 	// driver_cli.odin). Equal once every queued input has been handled.
