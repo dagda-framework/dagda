@@ -454,31 +454,51 @@ multi_close_window_now :: proc(session: ^Window_Session, id: Window_Id) -> bool 
 }
 
 // close_window closes a live window from the host thread. When force is false,
-// App.on_close_request is consulted first (if set).
+// App.on_close_request is consulted first (if set), running as that window:
+// current_window_id() and the callback host name it, whichever window asked.
+// A refusal rebuilds and presents the window in the same context. The request
+// may itself close the window (for example close_window(..., force = true)
+// after saving) and return false; the window then stays closed and is not
+// rebuilt. Returns true when the window closed, false when it stays open.
 close_window :: proc(session: ^Window_Session, id: Window_Id, force := false) -> bool {
 	slot, _, found := multi_find_slot(session, id)
 	if !found {
 		return false
 	}
-	if !force {
-		prev_cb := callback_host
-		prev_wid := active_dispatch_window_id
-		callback_host = &slot.host
-		active_dispatch_window_id = slot.id
-		allowed := host_close_allowed(&slot.host)
+	if force {
+		return multi_close_window_now(session, id)
+	}
+
+	// Keep the slot alive across on_close_request and the veto rebuild: the
+	// request may close this window or others re-entrantly, and destruction
+	// must wait until the window's context is no longer in use.
+	multi_dispatch_enter(session)
+	defer multi_dispatch_leave(session)
+	prev_cb := callback_host
+	prev_wid := active_dispatch_window_id
+	callback_host = &slot.host
+	active_dispatch_window_id = slot.id
+	defer {
 		callback_host = prev_cb
 		active_dispatch_window_id = prev_wid
-		if !allowed {
-			if !host_rebuild_frame(&slot.host) {
-				session.exit_code = 1
-				session.running = false
-			} else {
-				_ = host_present(&slot.host)
-			}
-			return false
-		}
 	}
-	return multi_close_window_now(session, id)
+
+	allowed := host_close_allowed(&slot.host)
+	if slot.closing {
+		return true
+	}
+	if allowed {
+		return multi_close_window_now(session, id)
+	}
+	if !host_rebuild_frame(&slot.host) {
+		session.exit_code = 1
+		session.running = false
+	} else if !slot.closing {
+		_ = host_present(&slot.host)
+	}
+	// The guard keeps the slot alive, so this also reports a close made
+	// during the veto rebuild.
+	return slot.closing
 }
 
 // focus_window makes id the active window on the host thread, delivering

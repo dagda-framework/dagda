@@ -1257,3 +1257,262 @@ test_multi_periodic_appearance_self_close :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(sess.windows), 0)
 	testing.expect_value(t, d.builds, builds_before)
 }
+
+@(private = "file")
+Close_Route_Mode :: enum {
+	Allow,
+	Veto,
+	Self_Close,
+}
+
+@(private = "file")
+Close_Route_Doc :: struct {
+	body:           string,
+	mode:           Close_Route_Mode,
+	builds:         int,
+	last_build_wid: Window_Id,
+	requests:       int,
+	request_wid:    Window_Id,
+	// Window 1's button closes this window (non-forced) from its own handler.
+	close_target:   Window_Id,
+	close_result:   bool,
+	wid_after:      Window_Id,
+	elements:       [2]dagda.Canvas_Element,
+}
+
+@(private = "file")
+close_route_build :: proc(ud: rawptr) -> dagda.Canvas {
+	d := (^Close_Route_Doc)(ud)
+	d.builds += 1
+	d.last_build_wid = current_window_id()
+	d.elements = {
+		{info = {id = 1, role = "doc.body"}, kind = .Label, text = d.body, bounds = {10, 10, 200, 30}},
+		{info = {id = 2, role = "doc.close_other"}, kind = .Button, text = "Close other", bounds = {10, 50, 120, 30}},
+	}
+	return {size = {240, 120}, elements = d.elements[:]}
+}
+
+@(private = "file")
+close_route_handle :: proc(ud: rawptr, id: dagda.Object_Id, act: dagda.Action) -> bool {
+	d := (^Close_Route_Doc)(ud)
+	if act == .Activate && id == 2 && d.close_target != 0 {
+		d.close_result = close_window(current_window_session(), d.close_target)
+		d.wid_after = current_window_id()
+		return true
+	}
+	return false
+}
+
+@(private = "file")
+close_route_request :: proc(ud: rawptr) -> bool {
+	d := (^Close_Route_Doc)(ud)
+	d.requests += 1
+	d.request_wid = current_window_id()
+	switch d.mode {
+	case .Allow:
+		return true
+	case .Veto:
+		d.body = "Unsaved changes"
+		return false
+	case .Self_Close:
+		// Save, then close this window directly and decline the host's close.
+		_ = close_window(current_window_session(), current_window_id(), force = true)
+		return false
+	}
+	return true
+}
+
+@(private = "file")
+close_route_open :: proc(t: ^testing.T, sess: ^Window_Session, d: ^Close_Route_Doc, title: string) -> Window_Id {
+	id, _, ok := open_window(sess, {
+		title            = title,
+		width            = 240,
+		height           = 120,
+		user_data        = d,
+		canvas           = close_route_build,
+		handle           = close_route_handle,
+		on_close_request = close_route_request,
+	})
+	testing.expect(t, ok)
+	return id
+}
+
+@(private = "file")
+close_route_on_closed :: proc(ud: rawptr, wid: Window_Id, remaining: int) {
+	_ = remaining
+	n := (^[dynamic]Window_Id)(ud)
+	append(n, wid)
+}
+
+@(private = "file")
+close_route_request_event :: proc(sess: ^Window_Session, id: Window_Id) {
+	sdl_id: sdl.WindowID
+	for w in sess.windows {
+		if !w.closing && w.id == id {
+			sdl_id = w.sdl_window_id
+		}
+	}
+	if sdl_id == 0 {
+		return
+	}
+	ev: sdl.Event
+	ev.type = .WINDOW_CLOSE_REQUESTED
+	ev.window.windowID = sdl_id
+	multi_dispatch_sdl_event(sess, &ev)
+}
+
+// A native WINDOW_CLOSE_REQUESTED consults on_close_request with the closing
+// window's context: allow closes it, a veto rebuilds and keeps it, and a
+// request that closes its own window and returns false (as the app-wide Quit
+// path allows) closes it without rebuilding the closed document.
+@(test)
+test_multi_native_close_request_veto_and_self_close :: proc(t: ^testing.T) {
+	sync.mutex_guard(&sdl_test_mu)
+	if !testing.expect(t, sdl.Init({.VIDEO})) {
+		return
+	}
+	defer sdl.Quit()
+
+	closed: [dynamic]Window_Id
+	defer delete(closed)
+	sess := Window_Session{running = true, next_id = 1}
+	sess.app = {user_data = &closed, last_window_policy = .Keep_Running, on_window_closed = close_route_on_closed}
+	prev_sess := active_window_session
+	active_window_session = &sess
+	defer {
+		active_window_session = prev_sess
+		for i := len(sess.windows) - 1; i >= 0; i -= 1 {
+			multi_window_destroy(sess.windows[i])
+		}
+		delete(sess.windows)
+	}
+
+	keep := Close_Route_Doc{body = "Keep", mode = .Veto}
+	self := Close_Route_Doc{body = "Self", mode = .Self_Close}
+	plain := Close_Route_Doc{body = "Plain", mode = .Allow}
+	id_keep := close_route_open(t, &sess, &keep, "Keep")
+	id_self := close_route_open(t, &sess, &self, "Self")
+	id_plain := close_route_open(t, &sess, &plain, "Plain")
+	testing.expect_value(t, window_count(&sess), 3)
+
+	// Veto: the window stays, is rebuilt in its own context, and shows the new body.
+	builds := keep.builds
+	close_route_request_event(&sess, id_keep)
+	testing.expect_value(t, keep.requests, 1)
+	testing.expect_value(t, keep.request_wid, id_keep)
+	testing.expect(t, window_exists(&sess, id_keep))
+	testing.expect_value(t, keep.builds, builds + 1)
+	testing.expect_value(t, keep.last_build_wid, id_keep)
+	testing.expect_value(t, len(closed), 0)
+
+	// Self-close then false: closed once, never rebuilt after closing.
+	builds = self.builds
+	close_route_request_event(&sess, id_self)
+	testing.expect_value(t, self.requests, 1)
+	testing.expect_value(t, self.request_wid, id_self)
+	testing.expect(t, !window_exists(&sess, id_self))
+	testing.expect_value(t, self.builds, builds)
+	testing.expect_value(t, len(closed), 1)
+	if len(closed) == 1 {
+		testing.expect_value(t, closed[0], id_self)
+	}
+
+	// Allow: closes normally.
+	close_route_request_event(&sess, id_plain)
+	testing.expect_value(t, plain.requests, 1)
+	testing.expect(t, !window_exists(&sess, id_plain))
+	testing.expect_value(t, len(closed), 2)
+
+	// The same self-close called directly from the top level (no outer
+	// dispatch) must not touch the slot after it is destroyed.
+	again := Close_Route_Doc{body = "Again", mode = .Self_Close}
+	id_again := close_route_open(t, &sess, &again, "Again")
+	builds = again.builds
+	testing.expect(t, close_window(&sess, id_again))
+	testing.expect(t, !window_exists(&sess, id_again))
+	testing.expect_value(t, again.builds, builds)
+	testing.expect_value(t, len(closed), 3)
+
+	testing.expect(t, sess.running)
+	testing.expect_value(t, sess.exit_code, 0)
+	testing.expect_value(t, len(sess.windows), 1)
+	testing.expect_value(t, current_window_id(), Window_Id(0))
+	testing.expect(t, callback_host == nil)
+}
+
+// Window A's handler closes window B. B's on_close_request and its veto
+// rebuild run with B's window context and B's host; A's context is restored
+// when close_window returns, whether B vetoes or closes itself.
+@(test)
+test_multi_cross_window_close_veto_routing :: proc(t: ^testing.T) {
+	sync.mutex_guard(&sdl_test_mu)
+	if !testing.expect(t, sdl.Init({.VIDEO})) {
+		return
+	}
+	defer sdl.Quit()
+
+	closed: [dynamic]Window_Id
+	defer delete(closed)
+	sess := Window_Session{running = true, next_id = 1}
+	sess.app = {user_data = &closed, last_window_policy = .Keep_Running, on_window_closed = close_route_on_closed}
+	prev_sess := active_window_session
+	active_window_session = &sess
+	defer {
+		active_window_session = prev_sess
+		for i := len(sess.windows) - 1; i >= 0; i -= 1 {
+			multi_window_destroy(sess.windows[i])
+		}
+		delete(sess.windows)
+	}
+
+	a := Close_Route_Doc{body = "A", mode = .Allow}
+	b := Close_Route_Doc{body = "B", mode = .Veto}
+	id_a := close_route_open(t, &sess, &a, "A")
+	id_b := close_route_open(t, &sess, &b, "B")
+	a.close_target = id_b
+
+	testing.expect_value(t, multi_register_host_ops(&sess), driver.Host_Op_Error.None)
+
+	// B vetoes: B is rebuilt as B, A is not rebuilt by the veto, and A's
+	// handler sees its own window id again afterwards.
+	a_builds, b_builds := a.builds, b.builds
+	r1, applied1, _, _ := test_multi_dispatch_driver(&sess.srv, &sess, `{"op":"invoke","window":1,"id":2,"action":"activate"}`)
+	defer delete(r1)
+	testing.expect(t, applied1)
+	testing.expect(t, !a.close_result)
+	testing.expect_value(t, a.wid_after, id_a)
+	testing.expect_value(t, b.requests, 1)
+	testing.expect_value(t, b.request_wid, id_b)
+	testing.expect_value(t, b.builds, b_builds + 1)
+	testing.expect_value(t, b.last_build_wid, id_b)
+	testing.expect_value(t, a.builds, a_builds)
+	testing.expect(t, window_exists(&sess, id_b))
+	testing.expect_value(t, len(closed), 0)
+	r_b, _, _, _ := test_multi_dispatch_driver(&sess.srv, &sess, `{"op":"inspect","window":2,"role":"doc.body"}`)
+	defer delete(r_b)
+	testing.expect(t, strings.contains(r_b, `"text":"Unsaved changes"`))
+
+	// B closes itself during the request and declines: B is gone, never
+	// rebuilt after closing, A keeps its context and stays open.
+	b.mode = .Self_Close
+	a.close_result = false
+	a.wid_after = 0
+	b_builds = b.builds
+	r2, applied2, _, _ := test_multi_dispatch_driver(&sess.srv, &sess, `{"op":"invoke","window":1,"id":2,"action":"activate"}`)
+	defer delete(r2)
+	testing.expect(t, applied2)
+	testing.expect(t, a.close_result)
+	testing.expect_value(t, a.wid_after, id_a)
+	testing.expect_value(t, b.requests, 2)
+	testing.expect_value(t, b.request_wid, id_b)
+	testing.expect_value(t, b.builds, b_builds)
+	testing.expect(t, !window_exists(&sess, id_b))
+	testing.expect(t, window_exists(&sess, id_a))
+	testing.expect_value(t, len(closed), 1)
+	act, has_act := active_window(&sess)
+	testing.expect(t, has_act && act == id_a)
+
+	testing.expect(t, sess.running)
+	testing.expect_value(t, sess.exit_code, 0)
+	testing.expect_value(t, current_window_id(), Window_Id(0))
+}
