@@ -7,6 +7,7 @@ package main
 // composition lifecycle) and the app turns those events into transactions.
 
 import "core:strings"
+import "core:unicode/utf8"
 import "dagda:dagda"
 
 Style_Flag :: enum u8 {
@@ -124,23 +125,28 @@ clamp_offset :: proc(d: ^Doc, pos: int) -> int {
 // base character, so the app never reports a style the host cannot paint.
 snap_runs_to_graphemes :: proc(d: ^Doc) {
 	if len(d.runs) <= 1 { return }
-	styles := make([]Style, len(d.text), context.temp_allocator)
-	at := 0
-	for r in d.runs {
-		for i in at ..< at + r.length { styles[i] = r.style }
-		at += r.length
+	// One forward pass: a grapheme iterator over the text and a monotonic
+	// cursor over the old runs. Each cluster takes the style of the run that
+	// holds its first byte; adjacent equal styles coalesce as they are emitted.
+	out := make([dynamic]Run, 0, len(d.runs))
+	ri, run_end := 0, d.runs[0].length
+	it := utf8.decode_grapheme_iterator_make(d.text)
+	for {
+		text, g, ok := utf8.decode_grapheme_iterate(&it)
+		if !ok { break }
+		for g.byte_index >= run_end && ri + 1 < len(d.runs) {
+			ri += 1
+			run_end += d.runs[ri].length
+		}
+		style := d.runs[ri].style
+		if n := len(out); n > 0 && out[n - 1].style == style {
+			out[n - 1].length += len(text)
+		} else {
+			append(&out, Run{length = len(text), style = style})
+		}
 	}
-	for start := 0; start < len(d.text); {
-		end := dagda.next_grapheme_boundary(d.text, start)
-		if end <= start { end = len(d.text) }
-		for i in start ..< end { styles[i] = styles[start] }
-		start = end
-	}
-	clear(&d.runs)
-	for st in styles {
-		append(&d.runs, Run{length = 1, style = st})
-	}
-	normalize(&d.runs)
+	delete(d.runs)
+	d.runs = out
 }
 
 // clear_typing_if_moved drops a pending typing style once the caret leaves

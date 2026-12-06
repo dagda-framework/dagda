@@ -219,3 +219,35 @@ test_typing_style_cleared_by_moving_kept_while_stationary :: proc(t: ^testing.T)
 	clear_typing_if_moved(&d, false, 0, 0) // focus left the field
 	testing.expect(t, !d.has_typing)
 }
+
+// The snap pass is one forward walk: clusters take their first byte's run,
+// equal neighbours coalesce, and the run array stays sized to runs, not bytes.
+@(test)
+test_snap_runs_single_pass :: proc(t: ^testing.T) {
+	d: Doc
+	doc_init(&d, "aé̂b日本c")
+	defer doc_destroy(&d)
+	clear(&d.runs)
+	// a | e (bold) | U+0301 (italic) | U+0302 b (bold) | 日 (plain) | 本c (bold)
+	append(&d.runs, Run{1, {}}, Run{1, {.Bold}}, Run{2, {.Italic}}, Run{3, {.Bold}}, Run{3, {}}, Run{4, {.Bold}})
+	snap_runs_to_graphemes(&d)
+	want := [?]Run{{1, {}}, {6, {.Bold}}, {3, {}}, {4, {.Bold}}}
+	testing.expect_value(t, len(d.runs), len(want))
+	for w, i in want {
+		if i < len(d.runs) { testing.expect_value(t, d.runs[i], w) }
+	}
+	testing.expect(t, cap(d.runs) <= 6)
+
+	big: Doc
+	doc_init(&big, "")
+	defer doc_destroy(&big)
+	for i in 0 ..< 300 {
+		replace(&big, len(big.text), len(big.text), "é ")
+		if i % 2 == 0 { _ = toggle_flag(&big, len(big.text) - 4, len(big.text), .Bold) }
+	}
+	testing.expect_value(t, len(big.text), 1200)
+	testing.expect(t, cap(big.runs) < 4 * 301)
+	total := 0
+	for r in big.runs { total += r.length }
+	testing.expect_value(t, total, len(big.text))
+}
