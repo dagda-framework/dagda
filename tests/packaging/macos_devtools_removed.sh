@@ -50,9 +50,11 @@ SYS_PATH=/usr/bin:/bin:/usr/sbin:/sbin
 bounded() {
   local secs=$1; shift
   "$@" & local pid=$!
-  ( sleep "$secs"; kill -9 "$pid" 2>/dev/null ) & local killer=$!
+  # The timer's stdio goes to /dev/null: inside $(...) a timer that held the
+  # capture pipe would keep it open, and the caller would wait the full $secs.
+  ( sleep "$secs"; kill -9 "$pid" 2>/dev/null ) </dev/null >/dev/null 2>&1 & local killer=$!
   wait "$pid"; local rc=$?
-  kill "$killer" 2>/dev/null; wait "$killer" 2>/dev/null
+  pkill -P "$killer" 2>/dev/null; kill "$killer" 2>/dev/null; wait "$killer" 2>/dev/null
   [ $rc -eq 137 ] && return 124
   return $rc
 }

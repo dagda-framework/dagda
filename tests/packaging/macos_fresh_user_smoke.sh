@@ -43,32 +43,47 @@ APP_PID=$!
 exec 3>"$IN"
 
 NLINE=0
-next_line() {   # next stdout line of the app, waiting up to $2 seconds
+LINE=
+# Sets LINE to the app's next stdout line, waiting up to $2 seconds. Call it
+# directly, never as $(next_line ...): a command substitution runs in a subshell,
+# which would lose the NLINE update and reread the same line next time.
+next_line() {
   local i=0 want=$((NLINE + 1)) l
+  LINE=
   while [ $i -lt $(( $2 * 10 )) ]; do
     l=$(sed -n "${want}p" "$OUT")
-    if [ -n "$l" ]; then NLINE=$want; printf '%s' "$l"; return 0; fi
+    if [ -n "$l" ]; then NLINE=$want; LINE=$l; return 0; fi
     kill -0 "$APP_PID" 2>/dev/null || { echo "app exited: $(cat "$W/err")" >&2; return 1; }
     sleep 0.1; i=$((i + 1))
   done
   echo "timeout waiting for line $want ($1)" >&2; return 1
 }
 client() { "$CLIENT" "$SOCK" "$@" 2>&1 | tail -1 > "$W/j"; }
+# plutil reads the client's JSON reply directly; a reply it cannot parse fails here.
 jget() { plutil -extract "$1" raw -o - "$W/j" 2>/dev/null; }
-control() { echo "$1" >&3; r=$(next_line "$1" 15) || fail "no reply to $1"; case $r in CONTROL_OK*) ;; *) fail "$1 -> $r";; esac; }
+jcheck() { plutil -lint -s "$W/j" >/dev/null 2>&1 || plutil -convert xml1 -o /dev/null "$W/j" || fail "client reply is not JSON plutil can read: $(cat "$W/j")"; }
+control() {
+  echo "$1" >&3
+  next_line "$1" 15 || fail "no reply to $1"
+  case $LINE in CONTROL_OK*) echo "    $1 -> $LINE";; *) fail "$1 -> $LINE";; esac
+}
 wait_value() {
   local i=0
   while [ $i -lt 100 ]; do client inspect counter.value; [ "$(jget elements.0.text)" = "$1" ] && return 0; sleep 0.05; i=$((i+1)); done
   fail "counter.value never became $1 ($(cat "$W/j"))"
 }
 
-ready=$(next_line startup 30) || fail "no startup line"
-[ "$ready" = "Listening $SOCK" ] || fail "unexpected startup line: $ready"
-echo "[1] app started: $ready (pid $APP_PID)"
+next_line startup 30 || fail "no startup line"
+[ "$LINE" = "Listening $SOCK" ] || fail "unexpected startup line: $LINE"
+echo "[1] app started: $LINE (pid $APP_PID)"
 
 client inspect counter.value
+jcheck
+cp "$W/j" "$EVID/$LABEL-inspect-value.json"
 [ "$(jget ok)" = true ] && [ "$(jget elements.0.text)" = 0 ] || fail "inspect counter.value: $(cat "$W/j")"
 client inspect counter.increment
+jcheck
+cp "$W/j" "$EVID/$LABEL-inspect-increment.json"
 ID=$(jget elements.0.id); KIND=$(jget elements.0.kind)
 X=$(jget elements.0.bounds.x); Y=$(jget elements.0.bounds.y); BW=$(jget elements.0.bounds.width); BH=$(jget elements.0.bounds.height)
 [ "$KIND" = button ] || fail "counter.increment kind $KIND"
@@ -106,8 +121,13 @@ other=$(grep -v -E "^($FW|/System/|/usr/lib/)" "$EVID/$LABEL-loaded.txt" | grep 
 [ -z "$other" ] || fail "loaded from outside the app and the OS: $other"
 echo "[6] $(wc -l < "$EVID/$LABEL-loaded.txt" | tr -d ' ') mapped libraries/frameworks, each from the app's Frameworks, /System or /usr/lib"
 
-echo quit >&3
+control quit
 i=0; while kill -0 "$APP_PID" 2>/dev/null && [ $i -lt 150 ]; do sleep 0.1; i=$((i+1)); done
+if kill -0 "$APP_PID" 2>/dev/null; then
+  # Never wait on a process that did not exit: kill it so wait returns.
+  kill -9 "$APP_PID" 2>/dev/null; wait "$APP_PID" 2>/dev/null; APP_PID=
+  fail "app still running 15 s after quit was acknowledged"
+fi
 wait "$APP_PID"; code=$?
 APP_PID=
 [ $code -eq 0 ] || fail "app exited $code after quit"

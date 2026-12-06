@@ -12,7 +12,7 @@ on:
       artifact_run_id:
         description: Packaging run whose counter-macos artifact to install
         required: true
-        default: '47663872102'
+        default: '47671489356'
 
 permissions:
   contents: read
@@ -24,7 +24,7 @@ jobs:
     runs-on: macos-15
     timeout-minutes: 75
     env:
-      ARTIFACT_RUN_ID: ${{ github.event.inputs.artifact_run_id || '47663872102' }}
+      ARTIFACT_RUN_ID: ${{ github.event.inputs.artifact_run_id || '47671489356' }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -56,4 +56,40 @@ jobs:
         with:
           name: macos-no-devtools-evidence
           path: ${{ runner.temp }}/evidence
+          if-no-files-found: warn
+
+  # A quick check of the smoke harness itself on an unmodified hosted Mac (developer
+  # tools still installed), so a harness fault shows up without waiting for the
+  # removal job. It is not evidence of a machine without developer tools.
+  smoke-harness-check:
+    name: Smoke harness check (hosted macOS 15, developer tools still installed)
+    runs-on: macos-15
+    timeout-minutes: 15
+    env:
+      ARTIFACT_RUN_ID: ${{ github.event.inputs.artifact_run_id || '47671489356' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: tests/packaging
+      - uses: actions/download-artifact@v4
+        with:
+          name: counter-macos
+          path: artifact
+          run-id: ${{ env.ARTIFACT_RUN_ID }}
+          github-token: ${{ github.token }}
+      - name: Install and run each .dmg with the smoke harness
+        run: |
+          chmod +x artifact/build/dagda-client
+          mkdir -p "$RUNNER_TEMP/harness"
+          rc=0
+          for label in adhoc test-signed; do
+            dmg=$(ls artifact/dist/macos-$label/*.dmg | head -1)
+            /bin/bash tests/packaging/macos_fresh_user_smoke.sh "$dmg" "$PWD/artifact/build/dagda-client" "$RUNNER_TEMP/harness" "$label" || rc=1
+          done
+          exit $rc
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: macos-smoke-harness-check
+          path: ${{ runner.temp }}/harness
           if-no-files-found: warn
