@@ -367,6 +367,104 @@ test_multi_on_ready_self_close :: proc(t: ^testing.T) {
 }
 
 @(test)
+test_multi_on_ready_self_close_replacement_handle :: proc(t: ^testing.T) {
+	sync.mutex_guard(&sdl_test_mu)
+	if !sdl.Init({.VIDEO}) {
+		return
+	}
+	defer sdl.Quit()
+
+	Replace_State :: struct {
+		elements:         [1]dagda.Canvas_Element,
+		published:        Rebuild_Handle,
+		old_handle:       Rebuild_Handle,
+		replacement_id:   Window_Id,
+		replacement_ok:   bool,
+		replacement_builds: int,
+	}
+	build_fn :: proc(ud: rawptr) -> dagda.Canvas {
+		d := (^Replace_State)(ud)
+		if current_window_id() == d.replacement_id && d.replacement_id != 0 {
+			d.replacement_builds += 1
+		}
+		d.elements = {
+			{info = {id = 1, role = "doc.body"}, kind = .Label, text = "Replace", bounds = {10, 10, 180, 30}},
+		}
+		return {size = {240, 120}, elements = d.elements[:]}
+	}
+	on_ready_close :: proc(ud: rawptr, handle: Rebuild_Handle) {
+		d := (^Replace_State)(ud)
+		d.old_handle = handle
+		if s := current_window_session(); s != nil {
+			_ = close_window(s, current_window_id())
+		}
+	}
+
+	state: Replace_State
+	sess: Window_Session
+	sess.next_id = 1
+	sess.running = true
+	sess.app = {
+		user_data          = &state,
+		last_window_policy = .Keep_Running,
+		on_window_closed   = proc(ud: rawptr, wid: Window_Id, remaining: int) {
+			_ = remaining
+			d := (^Replace_State)(ud)
+			if wid == 1 {
+				if s := current_window_session(); s != nil {
+					rid, _, rok := open_window(s, {
+						title          = "Replacement",
+						width          = 240,
+						height         = 120,
+						user_data      = d,
+						canvas         = build_fn,
+						rebuild_handle = &d.published,
+					})
+					d.replacement_id = rid
+					d.replacement_ok = rok
+				}
+			}
+		},
+	}
+	prev_sess := active_window_session
+	active_window_session = &sess
+	defer {
+		active_window_session = prev_sess
+		for i := len(sess.windows) - 1; i >= 0; i -= 1 {
+			multi_window_destroy(sess.windows[i])
+		}
+		delete(sess.windows)
+	}
+
+	id, handle, ok := open_window(&sess, {
+		title          = "Initial",
+		width          = 240,
+		height         = 120,
+		user_data      = &state,
+		canvas         = build_fn,
+		on_ready       = on_ready_close,
+		rebuild_handle = &state.published,
+	})
+	testing.expect(t, !ok)
+	testing.expect_value(t, id, Window_Id(0))
+	testing.expect_value(t, handle.id, u64(0))
+	testing.expect(t, state.replacement_ok)
+	testing.expect_value(t, state.replacement_id, Window_Id(2))
+	testing.expect(t, state.published.id != 0)
+	testing.expect(t, state.published.id != state.old_handle.id)
+	testing.expect(t, window_exists(&sess, state.replacement_id))
+
+	// request_rebuild on the replacement's preserved handle must succeed and rebuild it.
+	builds_before := state.replacement_builds
+	testing.expect_value(t, request_rebuild(state.published), Rebuild_Result.Posted)
+	ev: sdl.Event
+	for sdl.PollEvent(&ev) {
+		multi_dispatch_sdl_event(&sess, &ev)
+	}
+	testing.expect(t, state.replacement_builds > builds_before)
+}
+
+@(test)
 test_multi_hover_open_and_close_window :: proc(t: ^testing.T) {
 	sync.mutex_guard(&sdl_test_mu)
 	if !sdl.Init({.VIDEO}) {

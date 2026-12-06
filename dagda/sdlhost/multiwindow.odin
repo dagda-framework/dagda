@@ -400,12 +400,12 @@ open_window :: proc(session: ^Window_Session, app: App) -> (id: Window_Id, handl
 		multi_dispatch_enter(session)
 		h.app.on_ready(h.app.user_data, out_handle)
 		closed_in_ready = slot.closing
+		if closed_in_ready && rebuild_handle_out != nil && rebuild_handle_out^ == out_handle {
+			rebuild_handle_out^ = {}
+		}
 		multi_dispatch_leave(session)
 	}
 	if closed_in_ready {
-		if rebuild_handle_out != nil {
-			rebuild_handle_out^ = {}
-		}
 		return 0, {}, false
 	}
 	return win_id, out_handle, true
