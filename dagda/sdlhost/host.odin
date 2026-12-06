@@ -431,6 +431,10 @@ App :: struct {
 	// and paragraph_aligns valid until run returns and refresh them only from
 	// the host-thread builder. Invalid or mid-grapheme spans are ignored.
 	styled_texts: []dagda.Styled_Text_Entry,
+	// Borrowed for the run. Refresh entries in the host-thread canvas/view
+	// builder. The first entry with a matching editable ID and at least one
+	// color overrides the window-wide text/background for that field.
+	field_editing_colors: []Field_Editing_Colors,
 }
 
 Run_Options :: struct {
