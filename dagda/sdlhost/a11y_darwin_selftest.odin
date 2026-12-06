@@ -260,6 +260,18 @@ check :: proc(ok: bool, name: string, args: ..any) -> bool {
 	return ok
 }
 
+// code_points spells a string as U+XXXX, so an encoding fault is visible in
+// the log instead of printing as mojibake.
+@(private = "file")
+code_points :: proc(s: string) -> string {
+	b := strings.builder_make(context.temp_allocator)
+	for r, i in s {
+		if i > 0 {strings.write_byte(&b, ' ')}
+		fmt.sbprintf(&b, "U+%04X", r)
+	}
+	return strings.to_string(b)
+}
+
 @(private = "file")
 same :: proc(a, b: SObj) -> bool {
 	return a != nil && b != nil && ssend(bool, a, "isEqual:", b)
@@ -347,7 +359,8 @@ appkit_selftest_step :: proc(h: ^Host) {
 		press(find(app_window(), "AXTitle", "View"))
 	case 9:
 		wrap := find(find(find(app_window(), "AXTitle", "View"), "AXRole", "AXMenu"), "AXTitle", "Word Wrap")
-		check(attr_text(wrap, "AXMenuItemMarkChar") == "✓", "menu-item-checked", attr_text(wrap, "AXMenuItemMarkChar"))
+		mark := attr_text(wrap, "AXMenuItemMarkChar")
+		check(mark == "\u2713", "menu-item-checked", code_points(mark))
 		press(wrap)
 	case 10:
 		fmt.eprintf("a11y-appkit: PASS checks=%d\n", st.checks)

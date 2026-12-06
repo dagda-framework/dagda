@@ -85,6 +85,7 @@ A11y_State :: struct {
 	active:         bool,
 	rebuild_failed: bool,
 	trace:          bool,
+	trace_calls:    bool, // DAGDA_ACCESSIBILITY_TRACE=2: also log write entry points
 	window:         Obj, // SDL's NSWindow, owned by SDL
 	view:           Obj, // its content view, owned by SDL
 	generation:     u64, // stamps this run's elements; stale elements answer nothing
@@ -642,14 +643,60 @@ queue_action :: proc(h: ^Host, action: A11y_Mac_Action) -> bool {
 	return true
 }
 
+// Writes. A node the contract does not let a client write never offers the
+// setter (see contract_allows), and a direct call is a no-op, as for AppKit's
+// stock read-only controls. An editable field validates the request now and
+// raises an AX error for one it would reject, because the client depends on
+// knowing the write did not happen: kAXErrorIllegalArgument for a value
+// that is not a string or a line break in a single-line field, a range
+// outside the text, and so on. The accepted write is applied by a11y_poll.
+
+// text_for_field returns the string a client wrote into an editable field,
+// or raises kAXErrorIllegalArgument (freeing nothing: no allocation happens
+// before the raise).
+@(private = "file")
+text_for_field :: proc "c" (h: ^Host, n: ^A11y_Model_Node, value: Obj) -> (string, bool) {
+	str := value
+	if is_kind_of(value, "NSAttributedString") {str = send(Obj, value, "string")}
+	if !is_kind_of(str, "NSString") {
+		raise_ax_error(AX_ERROR_ILLEGAL_ARGUMENT, "dagda: a text field takes a string")
+		return "", false
+	}
+	if .Multi_Line not_in n.states {
+		breaks := send(Obj, lookup_class("NSCharacterSet"), "newlineCharacterSet")
+		found := send(NS.Range, str, "rangeOfCharacterFromSet:", breaks)
+		if found.location != NS.UInteger(NS.NotFound) {
+			raise_ax_error(AX_ERROR_ILLEGAL_ARGUMENT, "dagda: a single-line field takes no line break")
+			return "", false
+		}
+	}
+	context = g_context
+	return odin_string_from(str, h.a11y.allocator)
+}
+
 @(private = "file")
 el_set_value :: proc "c" (self: Obj, _: objc.SEL, value: Obj) {
 	h, n := live_node(self)
+	trace_call("setAccessibilityValue:", n)
 	if n == nil || !can_edit(n) {return}
-	context = g_context
-	text, ok := odin_string_from(value, h.a11y.allocator)
+	text, ok := text_for_field(h, n, value)
 	if !ok {return}
+	context = g_context
 	queue_action(h, {kind = .Set_Value, key = n.key, text = text})
+}
+
+// trace_call records a write request when DAGDA_ACCESSIBILITY_TRACE=2, so
+// the acceptance can show which entry point AppKit's server used.
+@(private = "file")
+trace_call :: proc "contextless" (what: string, n: ^A11y_Model_Node, detail := "") {
+	h := g_host
+	if h == nil || !h.a11y.trace_calls {return}
+	context = g_context
+	if n == nil {
+		fmt.eprintf("a11y-macos: call %s node=<stale> %s\n", what, detail)
+	} else {
+		fmt.eprintf("a11y-macos: call %s node=%v:%d role=%s %s\n", what, n.key.kind, u64(n.id), n.driver_role, detail)
+	}
 }
 
 @(private = "file")
@@ -705,6 +752,7 @@ el_is_focused :: proc "c" (self: Obj, _: objc.SEL) -> bool {
 @(private = "file")
 el_set_focused :: proc "c" (self: Obj, _: objc.SEL, focused: bool) {
 	h, n := live_node(self)
+	trace_call("setAccessibilityFocused:", n)
 	if n == nil || !focused || !can_focus(n) {return}
 	context = g_context
 	queue_action(h, {kind = .Focus, key = n.key})
@@ -741,7 +789,13 @@ el_selected_range :: proc "c" (self: Obj, _: objc.SEL) -> NS.Range {
 @(private = "file")
 el_set_selected_range :: proc "c" (self: Obj, _: objc.SEL, r: NS.Range) {
 	h, n := live_node(self)
+	trace_call("setAccessibilitySelectedTextRange:", n)
 	if n == nil || !can_edit(n) {return}
+	total := NS.UInteger(a11y_utf16_len(n.value))
+	if r.location > total || r.length > total - r.location {
+		raise_ax_error(AX_ERROR_ILLEGAL_ARGUMENT, "dagda: range is outside the text")
+		return
+	}
 	context = g_context
 	queue_action(h, {kind = .Set_Selection, key = n.key, start16 = int(r.location), len16 = int(r.length)})
 }
@@ -760,10 +814,11 @@ el_selected_text :: proc "c" (self: Obj, _: objc.SEL) -> Obj {
 @(private = "file")
 el_set_selected_text :: proc "c" (self: Obj, _: objc.SEL, value: Obj) {
 	h, n := live_node(self)
+	trace_call("setAccessibilitySelectedText:", n)
 	if n == nil || !can_edit(n) {return}
-	context = g_context
-	text, ok := odin_string_from(value, h.a11y.allocator)
+	text, ok := text_for_field(h, n, value)
 	if !ok {return}
+	context = g_context
 	queue_action(h, {kind = .Replace_Selection, key = n.key, text = text})
 }
 
@@ -910,6 +965,7 @@ el_attribute_settable :: proc "c" (self: Obj, _: objc.SEL, attribute: Obj) -> bo
 	_, n := live_node(self)
 	if n == nil || !is_kind_of(attribute, "NSString") {return false}
 	cs := send(cstring, attribute, "UTF8String")
+	trace_call("accessibilityIsAttributeSettable:", n, string(cs))
 	return cs != nil && attribute_settable(n, string(cs))
 }
 
@@ -943,6 +999,11 @@ raise_ax_error :: proc "contextless" (code: int, reason: string) {
 @(private = "file")
 el_set_value_for_attribute :: proc "c" (self: Obj, cmd: objc.SEL, value: Obj, attribute: Obj) {
 	_, n := live_node(self)
+	if g_host != nil && g_host.a11y.trace_calls {
+		name: cstring
+		if is_kind_of(attribute, "NSString") {name = send(cstring, attribute, "UTF8String")}
+		trace_call("accessibilitySetValue:forAttribute:", n, string(name))
+	}
 	if n == nil {
 		raise_ax_error(AX_ERROR_INVALID_UI_ELEMENT, "dagda: element is gone")
 		return
@@ -966,6 +1027,8 @@ Attribute_Value_Proc :: #type proc "c" (self: Obj, cmd: objc.SEL, attribute: Obj
 @(private = "file")
 Attribute_Names_Proc :: #type proc "c" (self: Obj, cmd: objc.SEL) -> Obj
 
+MENU_CHECK_MARK :: "\u2713" // ✓, as AppKit's own checked menu items report it
+
 @(private = "file")
 has_mark :: proc "contextless" (n: ^A11y_Model_Node) -> bool {
 	return n.key.kind == .Menu_Item && .Checked in n.states
@@ -974,7 +1037,9 @@ has_mark :: proc "contextless" (n: ^A11y_Model_Node) -> bool {
 @(private = "file")
 el_attribute_value :: proc "c" (self: Obj, cmd: objc.SEL, attribute: Obj) -> Obj {
 	if _, n := live_node(self); n != nil && ns_equal(attribute, (Obj)(NS.AT("AXMenuItemMarkChar"))) {
-		return has_mark(n) ? (Obj)(NS.AT("✓")) : nil
+		// NS.AT builds a constant string without UTF-8 decoding, so a
+		// non-ASCII literal would reach clients as mojibake.
+		return has_mark(n) ? ns_string(MENU_CHECK_MARK) : nil
 	}
 	return (Attribute_Value_Proc)(g_super_attribute_value)(self, cmd, attribute)
 }
@@ -1257,7 +1322,9 @@ a11y_init :: proc(h: ^Host) {
 	st.window = window
 	st.view = view
 	st.generation = g_generation
-	st.trace = os.get_env("DAGDA_ACCESSIBILITY_TRACE", context.temp_allocator) == "1"
+	trace_level := os.get_env("DAGDA_ACCESSIBILITY_TRACE", context.temp_allocator)
+	st.trace = trace_level == "1" || trace_level == "2"
+	st.trace_calls = trace_level == "2"
 	st.active = true
 	g_host = h
 	a11y_sync(h)

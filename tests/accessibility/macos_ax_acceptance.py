@@ -8,9 +8,13 @@ checks it from a separate process with macos_ax_client, which uses the
 AXUIElement API that VoiceOver and Accessibility Inspector use:
   tree      window > heading (level 1), text area, text field, button, toggle,
             menu-bar items; names, values, frames; driver roles as AXIdentifier
-  contract  settable attributes and actions per node; writes to the read-only
-            heading (AXValue, AXFocused, AXSelectedTextRange) are refused by
-            AppKit and change nothing
+  contract  settable attributes and actions per node
+  writes    the read-only heading's writes (AXValue, AXFocused,
+            AXSelectedTextRange) change nothing in the app (no rebuild, text,
+            commit or focus) and return what AppKit returns for its own
+            read-only label (macos_stock_controls.m, the platform baseline);
+            writes an editable field rejects (a line break into the
+            single-line title, a range past the end) return an AX error
   focus     AXFocused moves keyboard focus; AXFocusedUIElement follows
   text      UTF-16 selection incl. a surrogate pair; AXValue commits through
             on_commit; AXValueChanged carries the typing-feedback user info
@@ -104,6 +108,16 @@ def build_client(out):
         check=True,
     )
     return client
+
+
+def build_stock(out):
+    stock = out / "macos_stock_controls"
+    subprocess.run(
+        ["clang", "-fobjc-arc", "-Wall", "-O1", str(Path(__file__).with_name("macos_stock_controls.m")),
+         "-framework", "AppKit", "-o", str(stock)],
+        check=True,
+    )
+    return stock
 
 
 class Client:
@@ -207,6 +221,40 @@ def check_geometry(ax_nodes, window, tree, menu_titles):
     return {"content_origin": {"x": ox, "y": oy, "title_bar": oy - w["y"]}, "window": w, "elements": rows}
 
 
+def stock_baseline(stock_app, client_path, log, evidence):
+    """What AppKit itself returns for the same writes on its stock controls,
+    with their underlying state (stringValue, first responder, selection)
+    before and after, from the app's own STATE lines."""
+    proc = subprocess.Popen([str(stock_app)], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    out = LineReader(proc.stdout, "stock-stdout")
+    try:
+        out.wait_for(lambda l: l == "READY", 15, "stock READY")
+        c = Client(client_path, proc.pid, log)
+        c.poll("stock controls in the AX tree", lambda: c.run("get", "stock.label", expect_ok=False)[0] == 0, timeout=10)
+        state = lambda: json.loads([l for l in out.lines if l.startswith("STATE ")][-1][6:])
+        result = {"label": {}, "field": {}}
+        before = state()
+        for args in (("set-value", "stock.label", "hijack"), ("focus", "stock.label"), ("set-range", "stock.label", 0, 1)):
+            code, doc = c.run(*args, expect_ok=False)
+            result["label"][args[0]] = {"exit": code, "ax_error": doc.get("ax_error", 0 if doc.get("ok") else None)}
+        time.sleep(0.4)
+        after = state()
+        expect(after["label"] == before["label"] == "Stock label" and after["first_responder"] != "stock.label",
+               f"stock label changed under a write: {before} -> {after}")
+        result["label_state"] = {"before": before, "after": after}
+        code, doc = c.run("set-value", "stock.field", "two\nlines", expect_ok=False)
+        time.sleep(0.4)
+        result["field"]["set-value-line-break"] = {"exit": code, "ax_error": doc.get("ax_error", 0 if doc.get("ok") else None), "after": state()["field"]}
+        return result
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+        save(evidence, "stock-stdout.txt", out.lines)
+
+
 def stop(proc, err, nodes_expected):
     proc.send_signal(signal.SIGTERM)
     code = proc.wait(timeout=10)
@@ -222,16 +270,23 @@ def save(evidence, name, lines):
 
 # ---------------------------------------------------------------------------
 
-def phase_native(evidence, client_path, app, step):
+def phase_native(evidence, client_path, app, stock_app, step):
     log = []
     trusted = Client(client_path, 0, log).run("trusted", expect_ok=False)[1].get("trusted")
     print(f"AXIsProcessTrusted: {trusted}", flush=True)
     if not trusted:
         return "tcc-skip", "AXIsProcessTrusted() is false for this process tree"
 
+    try:
+        stock = stock_baseline(stock_app, client_path, log, evidence)
+    except Failure as e:
+        return "fail", f"stock baseline: {e}"
+    (evidence / "stock-baseline.json").write_text(json.dumps(stock, indent=2))
+    step("native", "stock-baseline", label=stock["label"], field=stock["field"])
+
     sock_dir = tempfile.mkdtemp(prefix="dagda-ax-", dir="/tmp")  # short: sun_path is 104 bytes
     sock_path = Path(sock_dir) / "app.sock"
-    proc, out, err = launch(app, args=("--socket", sock_path))
+    proc, out, err = launch(app, {"DAGDA_ACCESSIBILITY_TRACE": "2"}, args=("--socket", sock_path))
     observer = notes = None
     try:
         out.wait_for(lambda l: l == "READY", 15, "READY")
@@ -273,26 +328,49 @@ def phase_native(evidence, client_path, app, step):
         notes = LineReader(observer.stdout, "observer")
         notes.wait_for(lambda l: '"observing"' in l, 10, "observer start")
 
-        # Writes to the read-only heading are refused and change nothing.
-        # Each write must fail with an AX error. The adapter raises
-        # kAXErrorIllegalArgument (-25201) for an attribute the heading has
-        # but does not accept and kAXErrorAttributeUnsupported (-25205) for
-        # one it does not have; the codes AppKit returns are recorded.
-        refusals = {}
+        # Writes to the read-only heading: compared with AppKit's own
+        # read-only label (the platform baseline), and checked against the
+        # app's underlying state, not only what AX reports. A write the
+        # heading does not accept must change nothing: no rebuild (driver
+        # frame_serial), no element text, no commit or action, no focus. Its
+        # AX result must match what AppKit returns for its stock label,
+        # which is a platform no-op (kAXErrorSuccess) or an AX error.
+        before = driver_tree(sock_path)
+        heading_writes = {}
         for args in (("set-value", HEADING, "hijack"), ("focus", HEADING), ("set-range", HEADING, 0, 1)):
             code, doc = c.run(*args, expect_ok=False)
-            refusals[args[0]] = {"exit": code, "ok": doc.get("ok", False), "ax_error": doc.get("ax_error")}
+            heading_writes[args[0]] = {"exit": code, "ax_error": doc.get("ax_error", 0 if doc.get("ok") else None)}
         expect(proc.poll() is None, f"the fixture exited after a refused write: {err.lines[-20:]}")
-        accepted = {k: v for k, v in refusals.items() if v["ok"] or v["exit"] == 0}
-        expect(not accepted, f"heading writes reported success by AXUIElementSetAttributeValue: {refusals}")
-        expect(all(isinstance(v["ax_error"], int) and v["ax_error"] < 0 for v in refusals.values()), f"AX error codes: {refusals}")
-        time.sleep(0.3)
+        time.sleep(0.4)
+        after = driver_tree(sock_path)
+        texts = lambda t: {el["role"]: el["text"] for el in t["elements"]}
+        expect(after["frame_serial"] == before["frame_serial"], f"a refused write rebuilt the frame: {before['frame_serial']} -> {after['frame_serial']}")
+        expect(texts(after) == texts(before), "a refused write changed element text")
+        expect(out.count("COMMIT") == 0 and out.count("ACTION") == 0, f"a refused write reached the app: {out.lines}")
         h2 = c.element(HEADING)
         expect(h2.get("AXValue") == 1 and h2.get("AXDescription") == "Accessibility Demo" and h2.get("AXFocused") is False, f"heading changed: {h2}")
-        expect(out.count("COMMIT") == 0, f"a refused write committed: {out.lines}")
         focused_doc = c.run("focused", expect_ok=False)[1]
         expect((focused_doc.get("focused") or {}).get("AXIdentifier") != HEADING, f"heading took focus: {focused_doc}")
-        step("native", "write-refusal", ax_errors=refusals)
+        mismatched = {k: (v["ax_error"], stock["label"][k]["ax_error"]) for k, v in heading_writes.items() if v["ax_error"] != stock["label"][k]["ax_error"]}
+        expect(not mismatched, f"heading write results differ from AppKit's stock label (dagda, stock): {mismatched}")
+        outcome = "platform-no-op" if all(v["ax_error"] == 0 for v in heading_writes.values()) else "ax-error"
+        step("native", "read-only-writes", outcome=outcome, heading=heading_writes, stock_label=stock["label"],
+             frame_serial=after["frame_serial"])
+
+        # Writes an editable field rejects: the caller depends on knowing, so
+        # each returns an AX error and changes nothing. A line break into the
+        # single-line title, and a selection range past the end of the body.
+        field_writes = {}
+        code, doc = c.run("set-value", TITLE, "two\nlines", expect_ok=False)
+        field_writes["title-line-break"] = {"exit": code, "ax_error": doc.get("ax_error", 0 if doc.get("ok") else None)}
+        code, doc = c.run("set-range", BODY, 0, 999, expect_ok=False)
+        field_writes["body-range-past-end"] = {"exit": code, "ax_error": doc.get("ax_error", 0 if doc.get("ok") else None)}
+        time.sleep(0.4)
+        after2 = driver_tree(sock_path)
+        expect(all(isinstance(v["ax_error"], int) and v["ax_error"] < 0 for v in field_writes.values()), f"rejected field writes reported success: {field_writes}")
+        expect(texts(after2) == texts(before) and out.count("COMMIT") == 0, f"a rejected field write changed the app: {out.lines}")
+        expect(c.element(TITLE).get("AXValue") == "Draft", "title changed")
+        step("native", "field-write-rejection", writes=field_writes, stock_field_line_break=stock["field"]["set-value-line-break"])
 
         # Focus.
         c.run("focus", BODY)
@@ -358,7 +436,8 @@ def phase_native(evidence, client_path, app, step):
         c.poll("menu closed", lambda: c.run("get", "title:New", expect_ok=False)[0] == 4)
         c.run("press", "title:View")
         wrap = c.poll("View > Word Wrap", lambda: c.element("title:Word Wrap"))
-        expect(wrap.get("AXMenuItemMarkChar") == "✓", f"Word Wrap: {wrap}")
+        mark = wrap.get("AXMenuItemMarkChar") or ""
+        expect(mark == "\u2713", f"Word Wrap AXMenuItemMarkChar {[f'U+{ord(ch):04X}' for ch in mark]}: {wrap}")
         c.run("press", "title:Word Wrap")
         out.wait_for(lambda l: l == "ACTION id=102 origin=Local word_wrap=false", 5, "Word Wrap ACTION")
         step("native", "menus", save_press_refused=doc.get("ax_error"))
@@ -426,6 +505,7 @@ def main():
     app = build(bin_dir, selftest=False)
     selftest_app = build(bin_dir, selftest=True)
     client = build_client(bin_dir)
+    stock = build_stock(bin_dir)
 
     steps = []
 
@@ -434,7 +514,7 @@ def main():
         print(f"PASS {phase}/{name}" + (f" {json.dumps(data, ensure_ascii=False)}" if data else ""), flush=True)
 
     in_process, in_process_why = phase_in_process(evidence, selftest_app, step)
-    native, native_why = phase_native(evidence, client, app, step)
+    native, native_why = phase_native(evidence, client, app, stock, step)
     result = {"native_ax": native, "native_ax_detail": native_why, "in_process_appkit": in_process,
               "in_process_appkit_detail": in_process_why, "steps": steps}
     (evidence / "result.json").write_text(json.dumps(result, indent=2, ensure_ascii=False))
