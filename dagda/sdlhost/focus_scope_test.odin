@@ -491,3 +491,79 @@ test_focus_scopes_review_minimal_cases :: proc(t: ^testing.T) {
 		testing.expect(t, h.text_edit.focused)
 	}
 }
+
+// A Modal is a boundary for toolbars (review of b4829b6): Toolbar 44 lists
+// button 11 and Modal 55; the modal holds buttons 12 and 13 and its own
+// Toolbar 66 (14, 15). The outer toolbar must not collapse the modal's
+// buttons into one stop, nor steer them with its arrows, while the toolbar
+// inside the modal is still one stop with arrows inside it.
+@(test)
+test_focus_scopes_modal_inside_toolbar :: proc(t: ^testing.T) {
+	h: Host
+	defer delete(h.toolbar_memory)
+	els := [?]dagda.Resolved_Element{
+		{info = {id = 11}, kind = .Button, actions = {.Activate}}, {info = {id = 12}, kind = .Button, actions = {.Activate}}, {info = {id = 13}, kind = .Button, actions = {.Activate}},
+		{info = {id = 14}, kind = .Button, actions = {.Activate}}, {info = {id = 15}, kind = .Button, actions = {.Activate}},
+	}
+	outer := [?]dagda.Object_Id{11, 55}
+	dialog := [?]dagda.Object_Id{12, 13, 66}
+	inner := [?]dagda.Object_Id{14, 15}
+	scopes := [?]dagda.Focus_Scope{
+		{id = 44, kind = .Toolbar, members = outer[:]},
+		{id = 55, kind = .Modal, members = dialog[:]},
+		{id = 66, kind = .Toolbar, members = inner[:]},
+	}
+	h.frame.elements = els[:]
+	h.frame.focus_scopes = scopes[:]
+	focused :: proc(h: ^Host) -> dagda.Object_Id {
+		id, ok := host_focused_id(h)
+		return ok ? id : 0
+	}
+	arrow :: proc(h: ^Host, key: sdl.Keycode) -> bool {
+		ev: sdl.Event
+		ev.type = .KEY_DOWN
+		ev.key.key = key
+		consumed, _ := host_toolbar_arrow(h, &ev)
+		return consumed
+	}
+
+	testing.expect_value(t, dagda.focus_outer_toolbar(h.frame, 12), -1)
+	testing.expect_value(t, dagda.focus_inner_toolbar(h.frame, 12), -1)
+	testing.expect_value(t, dagda.focus_outer_toolbar(h.frame, 14), 2)
+	testing.expect_value(t, dagda.focus_outer_toolbar(h.frame, 11), 0)
+	testing.expect(t, !dagda.focus_toolbar_member(h.frame, 0, 12), "the outer toolbar stops at the modal")
+
+	// Forward: 12, 13, the inner toolbar's one stop (14), then wrap to 12.
+	_ = host_set_keyboard_focus(&h, 12)
+	for want in ([?]dagda.Object_Id{13, 14, 12, 13}) {
+		_ = host_step_keyboard_focus(&h, false)
+		testing.expect_value(t, focused(&h), want)
+	}
+	// Arrows on a modal button not in an inner toolbar: not the outer toolbar's.
+	_ = host_set_keyboard_focus(&h, 12)
+	for key in ([?]sdl.Keycode{sdl.K_RIGHT, sdl.K_LEFT, sdl.K_HOME, sdl.K_END}) {
+		testing.expect(t, !arrow(&h, key), "outer toolbar arrows must not consume keys on modal buttons")
+		testing.expect_value(t, focused(&h), 12)
+	}
+	// Inside the inner toolbar: arrows wrap over 14 and 15 only.
+	_ = host_set_keyboard_focus(&h, 14)
+	for step in ([?]struct{key: sdl.Keycode, want: dagda.Object_Id}{
+		{sdl.K_RIGHT, 15}, {sdl.K_RIGHT, 14}, {sdl.K_LEFT, 15}, {sdl.K_HOME, 14}, {sdl.K_END, 15},
+	}) {
+		testing.expect(t, arrow(&h, step.key), "inner toolbar arrows")
+		testing.expect_value(t, focused(&h), step.want)
+	}
+	// Reverse from 12: the inner toolbar's stop (14), 13, 12, and wrap.
+	_ = host_set_keyboard_focus(&h, 12)
+	for want in ([?]dagda.Object_Id{14, 13, 12, 14}) {
+		_ = host_step_keyboard_focus(&h, true)
+		testing.expect_value(t, focused(&h), want)
+	}
+
+	// With the modal closed, the outer toolbar is one Tab stop again.
+	h.frame.elements = els[:1]
+	h.frame.focus_scopes = scopes[:1] // the host resolves only live scopes
+	_ = host_set_keyboard_focus(&h, 11)
+	_ = host_step_keyboard_focus(&h, false)
+	testing.expect_value(t, focused(&h), 11)
+}

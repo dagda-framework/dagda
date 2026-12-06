@@ -201,31 +201,59 @@ focus_active_modal :: proc(frame: Frame) -> (scope_id: Object_Id, ok: bool) {
 	return 0, false
 }
 
+// A Modal scope is a boundary for toolbars: a toolbar outside a modal never
+// collapses or steers the modal's elements, while toolbars inside the modal
+// work as usual. The toolbar procs below walk outward from an element and
+// stop at the first Modal scope.
+
 // focus_outer_toolbar is the outermost Toolbar scope containing element id
-// (the one that is a single Tab stop), or -1.
+// without crossing a Modal boundary (the one that is a single Tab stop), or -1.
 focus_outer_toolbar :: proc(frame: Frame, id: Object_Id) -> int {
 	found := -1
 	si := focus_innermost_scope(frame, id)
 	for steps := 0; si >= 0 && steps <= len(frame.focus_scopes); steps += 1 {
-		if frame.focus_scopes[si].kind == .Toolbar {
-			found = si
+		switch frame.focus_scopes[si].kind {
+		case .Modal:   return found
+		case .Toolbar: found = si
+		case .Group:
 		}
 		si = focus_parent_scope(frame, si)
 	}
 	return found
 }
 
-// focus_inner_toolbar is the innermost Toolbar scope containing element id,
-// whose arrow keys apply, or -1.
+// focus_inner_toolbar is the innermost Toolbar scope containing element id
+// without crossing a Modal boundary, whose arrow keys apply, or -1.
 focus_inner_toolbar :: proc(frame: Frame, id: Object_Id) -> int {
 	si := focus_innermost_scope(frame, id)
 	for steps := 0; si >= 0 && steps <= len(frame.focus_scopes); steps += 1 {
-		if frame.focus_scopes[si].kind == .Toolbar {
-			return si
+		switch frame.focus_scopes[si].kind {
+		case .Modal:   return -1
+		case .Toolbar: return si
+		case .Group:
 		}
 		si = focus_parent_scope(frame, si)
 	}
 	return -1
+}
+
+// focus_toolbar_member reports whether element id belongs to toolbar scope
+// index ti for toolbar purposes: inside it without crossing a Modal boundary.
+focus_toolbar_member :: proc(frame: Frame, ti: int, id: Object_Id) -> bool {
+	if ti < 0 || ti >= len(frame.focus_scopes) {
+		return false
+	}
+	si := focus_innermost_scope(frame, id)
+	for steps := 0; si >= 0 && steps <= len(frame.focus_scopes); steps += 1 {
+		if si == ti {
+			return true
+		}
+		if frame.focus_scopes[si].kind == .Modal {
+			return false
+		}
+		si = focus_parent_scope(frame, si)
+	}
+	return false
 }
 
 // tab_index_of is id's explicit tab index in frame, or 0.

@@ -242,20 +242,20 @@ host_in_modal :: proc(h: ^Host, id: dagda.Object_Id) -> bool {
 @(private = "file")
 host_toolbar_stop :: proc(h: ^Host, ti: int, fallback: dagda.Object_Id) -> dagda.Object_Id {
 	scope := h.frame.focus_scopes[ti]
-	usable :: proc(h: ^Host, scope: dagda.Focus_Scope, id: dagda.Object_Id) -> bool {
+	usable :: proc(h: ^Host, ti: int, id: dagda.Object_Id) -> bool {
 		el, found := dagda.find(h.frame, id)
 		return found && is_tab_target(el, h.app.text_edit, h.app.editable_text_targets) &&
-			dagda.focus_scope_contains(h.frame, scope.id, id) && host_in_modal(h, id)
+			dagda.focus_toolbar_member(h.frame, ti, id) && host_in_modal(h, id)
 	}
-	if cur, ok := host_focused_id(h); ok && usable(h, scope, cur) {
+	if cur, ok := host_focused_id(h); ok && usable(h, ti, cur) {
 		return cur
 	}
 	for m in h.toolbar_memory {
-		if m.scope == scope.id && usable(h, scope, m.member) {
+		if m.scope == scope.id && usable(h, ti, m.member) {
 			return m.member
 		}
 	}
-	if scope.has_initial && usable(h, scope, scope.initial) {
+	if scope.has_initial && usable(h, ti, scope.initial) {
 		return scope.initial
 	}
 	return fallback
@@ -390,7 +390,7 @@ host_toolbar_arrow :: proc(h: ^Host, ev: ^sdl.Event) -> (consumed: bool, changed
 	at := -1
 	for el in h.frame.elements {
 		id := el.info.id
-		if !is_tab_target(el, h.app.text_edit, h.app.editable_text_targets) || !dagda.focus_scope_contains(h.frame, scope.id, id) || !host_in_modal(h, id) {
+		if !is_tab_target(el, h.app.text_edit, h.app.editable_text_targets) || !dagda.focus_toolbar_member(h.frame, ti, id) || !host_in_modal(h, id) {
 			continue
 		}
 		if id == cur {

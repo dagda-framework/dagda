@@ -54,6 +54,10 @@ sdlhost.run({..., focus_scopes = app.scopes[:], on_focus_change = on_focus_chang
 - **Toolbar keys:** the toolbar's arrows apply when one of its buttons has
   focus. A field inside a toolbar keeps its own arrows. Toolbar arrow keys
   never reach `App.on_key`; keys off the toolbar's axis still do.
+- **Modals inside toolbars:** a Modal is a boundary for toolbars. A modal
+  listed in a toolbar is not folded into that toolbar's stop, and the
+  toolbar's arrows don't move between the modal's controls. A toolbar
+  *inside* the modal is still one stop with its own arrows.
 - **Explicit order:** `App.tab_order: []dagda.Tab_Index` puts index > 0
   first, ascending, with ties in declaration order. Unlisted elements (index
   0) follow in declaration order. A negative index takes an element out of
