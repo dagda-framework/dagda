@@ -27,6 +27,43 @@ Details of the layout:
 - Styled (rich) text splits its style runs where the embedding level changes, and shapes each piece in its line's paragraph context.
 - Pieces are placed in visual order, so bidi crosses style boundaries correctly.
 
+## Soft wrap
+
+Wrapping is opt-in per element. List the IDs of the Label elements whose text should wrap in `App.wrap_text_targets`:
+
+```odin
+wrap_ids := [1]dagda.Object_Id{NOTES_ID}
+code := sdlhost.run({
+	// ...
+	text_edit             = {enabled = true, on_commit = commit},
+	editable_text_targets = editable_ids[:],
+	wrap_text_targets     = wrap_ids[:], // borrowed; keep the array valid until run returns
+}, opts)
+```
+
+How a listed element wraps:
+
+- **Where lines break:** each paragraph breaks into visual lines no wider than the element's text area, at UAX #14 opportunities. A break never falls inside a grapheme cluster or a ligature. A preedit is one unbreakable cluster.
+- **Bidi:** levels are still resolved over the whole paragraph, and L1–L2 reordering is applied per visual line. An Arabic word that starts a continuation line stays right-to-left inside a left-to-right paragraph.
+- **Text is unchanged:** byte offsets, paragraphs and commits stay the same. Painting, caret, selection, hit testing and Up/Down movement use the visual lines.
+- **Caret at a soft break:** it sits at the start of the next line. A click right of a wrapped line stays on that line, before its trailing space.
+- **Layout path:** a listed element uses the styled layout even without style spans. Styled elements wrap their runs, and a span that crosses a break becomes one run on each side.
+- **Builder code:** it can ask `dagda.text_wraps(frame, id)`, which reads `Frame.wrap_text_targets`.
+- **Unlisted elements (the default):** one line per paragraph, with horizontal scrolling.
+
+`examples/shaped-text` has a wrapped mixed-script field (ID 3), and `tests/e2e_shaped_wrap.py` checks its layout, breaks, bidi, hit testing, movement and composition.
+
+## IME area
+
+The host gives SDL (`SDL_SetTextInputArea`) a rect and a cursor offset, from the same geometry used for painting. `ime.x + cursor` is always the caret's x.
+
+- **Windows, X11, Wayland and others:** the rect is the field (single-line) or the caret's line band across the field (multiline), and the cursor offset places the caret.
+- **macOS (the `cocoa` video driver):**
+  - SDL 3.4's Cocoa backend answers `firstRectForCharacterRange` with the rect itself and ignores the cursor offset, so Kotoeri opens its candidate panel at the rect's left edge. A field-wide rect put it at the field's left edge.
+  - The host therefore sets a narrow rect on the caret's line band. It starts at the clause the input method selected (SDL `TEXT_EDITING` start/length) and spans that clause. With no selection, a 1-point rect sits at the caret.
+  - In styled and wrapped fields, the clause is measured as painted, on the visual line holding the preedit, across every bidi piece of a mixed-direction preedit.
+- **Verified with Kotoeri on hosted macOS 15** (plain field): the panel opens at the clause, within 3.3 points of its start; with the field-wide rect it opened 133 points to the left. For styled and wrapped fields, the clause rect is covered by unit tests only.
+
 ## Bidirectional text
 
 `dagda/bidi.odin` implements the Unicode Bidirectional Algorithm (UAX #9):
@@ -63,5 +100,7 @@ Data and tests:
 
 ## Known limits
 
-- **No automatic wrapping:** Dagda does not wrap lines yet. `shaped_break_lines` (UAX #14 opportunities, cluster-safe) and `shape_line_range` are the building blocks, tested but not wired to element layout.
+- **Wrapping is opt-in:** only elements listed in `App.wrap_text_targets` wrap. Other fields, multiline ones included, keep one visual line per paragraph.
+- **Wrapped fields, horizontal keys:** Left/Right order the whole unwrapped paragraph, so visual movement does not follow visual lines across a wrap. Home/End go to the hard line's ends.
+- **Native IME:** checked with Kotoeri on macOS and the Microsoft Japanese IME on Windows. On a wrapped continuation line it has unit-test coverage only.
 - **Allocation failure:** shaping code checks every Odin allocation and falls back to unshaped layout on failure; a test fails each allocation in turn. The vendored kb_text_shape C code does not check all of its own allocations, e.g. `kbts_CreateShapeContext`.
