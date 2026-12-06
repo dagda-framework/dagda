@@ -634,6 +634,7 @@ Host :: struct {
 	driver_frame:  dagda.Frame,
 	driver_menu_checks: [dynamic]dagda.Menu_Check, // backs driver_frame.menu_checks
 	driver_menu_tree:   [dynamic]dagda.Menu_Tree_Entry, // backs driver_frame.menu_tree
+	menu_walk_levels:   [dynamic]u8, // one per App.submenus entry, for one Menu_Walk at a time
 	viewport:                  dagda.Size,
 	fullscreen:                bool,
 	has_fullscreen_request:    bool,
@@ -2779,6 +2780,7 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 	defer dagda.frame_destroy(&h.driver_frame)
 	defer delete(h.driver_menu_checks)
 	defer delete(h.driver_menu_tree)
+	defer delete(h.menu_walk_levels)
 	defer dagda.frame_destroy(&h.frame)
 	defer delete(h.label_styles)
 	defer delete(h.toggle_buttons)

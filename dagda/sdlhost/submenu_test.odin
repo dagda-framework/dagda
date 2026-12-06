@@ -134,6 +134,7 @@ sm_destroy :: proc(h: ^Host, a: ^SM_App) {
 	dagda.frame_destroy(&h.driver_frame)
 	delete(h.driver_menu_checks)
 	delete(h.driver_menu_tree)
+	delete(h.menu_walk_levels)
 	dagda.frame_destroy(&h.frame)
 	delete(a.activations)
 }
@@ -513,11 +514,166 @@ test_submenu_cycles_sharing_and_depth_limit :: proc(t: ^testing.T) {
 	testing.expect_value(t, h.menu.sub[MENU_MAX_DEPTH - 1].highlighted_id, last)
 	testing.expect(t, !menu_item_opens(&h, MENU_MAX_DEPTH, last), "no level past the limit")
 	testing.expect(t, sm_open(&h, last))
-	testing.expect(t, strings.contains(sm_inspect(t, &h, last), `"actions":["activate"]`))
+	// Its submenu cannot open there, and a submenu row is never a command:
+	// inert locally, no action for a driver.
+	testing.expect(t, strings.contains(sm_inspect(t, &h, last), `"submenu":true,"menu_parent":1006,"actions":[]`), sm_inspect(t, &h, last))
 	_, beyond := dagda.find(host_driver_frame(&h)^, last + 1)
 	testing.expect(t, !beyond, "items past the depth limit are not reachable")
+	before := len(a.activations)
 	sm_key(t, &h, sdl.K_RETURN)
-	testing.expect_value(t, a.activations[len(a.activations) - 1], last)
+	testing.expect_value(t, len(a.activations), before)
+	testing.expect_value(t, h.menu.depth, MENU_MAX_DEPTH)
+	_ = menu_close(&h)
+}
+
+// sm_listed returns whether id is in the driver frame and whether a driver
+// can activate it.
+@(private = "file")
+sm_listed :: proc(h: ^Host, id: dagda.Object_Id) -> (listed: bool, activatable: bool) {
+	el, found := dagda.find(host_driver_frame(h)^, id)
+	return found, found && .Activate in el.actions
+}
+
+// Review of 48a9028: the walker stopped expanding after 256 submenus while a
+// person could still open the 257th. 300 independent one-level parents in
+// one menu: every parent and leaf is exported, no parent is a command, and
+// the last opens and activates locally.
+@(test)
+test_submenu_wide_discovery_matches_local :: proc(t: ^testing.T) {
+	sync.mutex_guard(&sdl_test_mu)
+	a: SM_App
+	h, ok := sm_setup(t, &a)
+	if !ok { return }
+	defer sm_destroy(&h, &a)
+
+	WIDE :: 300
+	roots := make([]Menu_Item, WIDE)
+	defer delete(roots)
+	leaves := make([]Menu_Item, WIDE)
+	defer delete(leaves)
+	bindings := make([]Submenu, WIDE)
+	defer delete(bindings)
+	for i in 0 ..< WIDE {
+		roots[i] = {{id = dagda.Object_Id(10_000 + i), role = "wide.parent"}, "Parent", true}
+		leaves[i] = {{id = dagda.Object_Id(20_000 + i), role = "wide.leaf"}, "Leaf", true}
+		bindings[i] = {roots[i].info.id, leaves[i:i + 1]}
+	}
+	menus := [1]Menu{{"Wide", roots}}
+	h.app.menus = menus[:]
+	h.app.submenus = bindings
+	h.app.menu_shortcuts = nil
+	testing.expect(t, host_rebuild_frame(&h))
+
+	// The walker itself, as in the review's reproduction.
+	w: Menu_Walk
+	opened, leaf_seen := 0, 0
+	for v in menu_walk_next(&h, &w) {
+		if v.opens { opened += 1 }
+		if v.has_parent { leaf_seen += 1 }
+	}
+	testing.expect(t, !w.failed)
+	testing.expect_value(t, opened, WIDE)
+	testing.expect_value(t, leaf_seen, WIDE)
+
+	for i in 0 ..< WIDE {
+		parent, leaf := roots[i].info.id, leaves[i].info.id
+		testing.expect(t, menu_item_opens(&h, 0, parent))
+		p_listed, p_act := sm_listed(&h, parent)
+		l_listed, l_act := sm_listed(&h, leaf)
+		if !p_listed || p_act || !l_listed || !l_act {
+			testing.expectf(t, false, "parent %v listed=%v activatable=%v, leaf listed=%v activatable=%v", parent, p_listed, p_act, l_listed, l_act)
+			break
+		}
+	}
+	last := dagda.Object_Id(10_000 + WIDE - 1)
+	testing.expect_value(t, sm_inspect(t, &h, last), `{"id":10299,"role":"wide.parent","kind":"button","text":"Parent","bounds":{"x":0,"y":0,"width":0,"height":0},"visible_canvas_bounds":null,"canvas_bounds":{"x":0,"y":0,"width":0,"height":0},"submenu":true,"actions":[]}`)
+	testing.expect(t, strings.contains(sm_inspect(t, &h, 20_299), `"menu_parent":10299,"actions":["activate"]`))
+	testing.expect_value(t, len(host_driver_frame(&h).menu_tree), 2 * WIDE)
+
+	// Locally: open the 300th parent and choose its leaf.
+	menu_open_bar(&h, 0, true)
+	testing.expect(t, menu_open_submenu(&h, 0, WIDE - 1, true))
+	testing.expect_value(t, h.menu.sub[0].highlighted_id, dagda.Object_Id(20_299))
+	sm_key(t, &h, sdl.K_RETURN)
+	testing.expect_value(t, a.activations[len(a.activations) - 1], dagda.Object_Id(20_299))
+	// A driver cannot activate the parent.
+	reply, _ := driver.dispatch(host_driver_frame(&h)^, sm_handle, &a, `{"op":"invoke","id":10299,"action":"activate"}`)
+	defer delete(reply)
+	testing.expect(t, strings.contains(reply, `"ok":false`), reply)
+}
+
+// A submenu first met deep in one menu and again at the top of another
+// expands at its shallowest level, so everything a person can open below the
+// shallow one is exported, and nothing they cannot.
+@(test)
+test_submenu_expands_at_minimum_level :: proc(t: ^testing.T) {
+	sync.mutex_guard(&sdl_test_mu)
+	a: SM_App
+	h, ok := sm_setup(t, &a)
+	if !ok { return }
+	defer sm_destroy(&h, &a)
+
+	// File: New > D1 > ... > D6 > X (X at level 7).
+	// Slide: X > Y1 > ... > Y8 > Z (X at level 0; Y8 at level 8 cannot open).
+	X :: dagda.Object_Id(3000)
+	D :: 3100
+	Y :: 3200
+	Z :: dagda.Object_Id(3300)
+	d_items: [6][1]Menu_Item
+	y_items: [8][1]Menu_Item
+	x_item := [1]Menu_Item{{{id = X, role = "x"}, "X", true}}
+	z_item := [1]Menu_Item{{{id = Z, role = "z"}, "Z", true}}
+	subs: [6 + 1 + 8 + 1]Submenu
+	nsub := 0
+	for i in 0 ..< 6 {
+		d_items[i] = {{{id = dagda.Object_Id(D + i + 1), role = "d"}, "D", true}}
+		subs[nsub] = {i == 0 ? SM_NEW : dagda.Object_Id(D + i), d_items[i][:]}
+		nsub += 1
+	}
+	subs[nsub] = {dagda.Object_Id(D + 6), x_item[:]}
+	nsub += 1
+	for i in 0 ..< 8 {
+		y_items[i] = {{{id = dagda.Object_Id(Y + i + 1), role = "y"}, "Y", true}}
+		subs[nsub] = {i == 0 ? X : dagda.Object_Id(Y + i), y_items[i][:]}
+		nsub += 1
+	}
+	subs[nsub] = {dagda.Object_Id(Y + 8), z_item[:]}
+	slide := [1]Menu_Item{{{id = X, role = "x"}, "X", true}}
+	menus := [2]Menu{{"File", a.file[:]}, {"Slide", slide[:]}}
+	h.app.menus = menus[:]
+	h.app.submenus = subs[:]
+	h.app.menu_shortcuts = nil
+	testing.expect(t, host_rebuild_frame(&h))
+
+	// Every Y is exported, Y8 as an inert submenu row; Z is not reachable.
+	for i in 1 ..= 8 {
+		listed, _ := sm_listed(&h, dagda.Object_Id(Y + i))
+		testing.expectf(t, listed, "Y%d is reachable from Slide > X and must be listed", i)
+	}
+	_, y8_act := sm_listed(&h, dagda.Object_Id(Y + 8))
+	testing.expect(t, !y8_act)
+	z_listed, _ := sm_listed(&h, Z)
+	testing.expect(t, !z_listed)
+	// X is listed once, under its first parent in declaration order.
+	testing.expect(t, strings.contains(sm_inspect(t, &h, X), `"submenu":true,"menu_parent":3106,"actions":[]`), sm_inspect(t, &h, X))
+
+	// Locally from Slide, Right eight times reaches Y8, which does not open.
+	menu_open_bar(&h, 1, true)
+	for _ in 0 ..< MENU_MAX_DEPTH {
+		sm_key(t, &h, sdl.K_RIGHT)
+	}
+	testing.expect_value(t, h.menu.depth, MENU_MAX_DEPTH)
+	testing.expect_value(t, h.menu.sub[MENU_MAX_DEPTH - 1].highlighted_id, dagda.Object_Id(Y + 8))
+	testing.expect(t, sm_open(&h, dagda.Object_Id(Y + 8)))
+	_ = menu_close(&h)
+	// From File, X at level 7 still opens one level: Y1 at level 8.
+	menu_open_bar(&h, 0, true)
+	for _ in 0 ..< MENU_MAX_DEPTH {
+		sm_key(t, &h, sdl.K_RIGHT)
+	}
+	testing.expect_value(t, h.menu.depth, MENU_MAX_DEPTH)
+	testing.expect_value(t, h.menu.sub[MENU_MAX_DEPTH - 1].highlighted_id, dagda.Object_Id(Y + 1))
+	_ = menu_close(&h)
 }
 
 @(test)
@@ -615,6 +771,27 @@ test_submenu_tree_publishes_whole_or_nothing :: proc(t: ^testing.T) {
 	// Title, Content, Section, Front, Back, Left, Center, Fade.
 	testing.expect_value(t, len(host_driver_frame(&h).menu_tree), 12)
 	testing.expect_value(t, len(host_driver_frame(&h).menu_checks), 3)
+
+	// If the walk's per-binding levels cannot be sized, no driver frame is
+	// published (so no parent is exported as a command) and a nested
+	// command's shortcut matches nothing.
+	for alloc in ([?]mem.Allocator{{procedure = sm_refusing_allocator}, mem.nil_allocator()}) {
+		delete(h.menu_walk_levels)
+		h.menu_walk_levels = make([dynamic]u8, 0, 0, alloc)
+		host_sync_driver_frame(&h)
+		df = host_driver_frame(&h)
+		testing.expect(t, len(df.elements) == 0 && len(df.menu_tree) == 0 && len(df.menu_checks) == 0)
+		_, matched := menu_resolve_shortcut(&h, .Bold)
+		testing.expect(t, !matched)
+		before := len(a.activations)
+		sm_key(t, &h, sdl.K_B, primary_modifier())
+		testing.expect_value(t, len(a.activations), before)
+	}
+	delete(h.menu_walk_levels)
+	h.menu_walk_levels = nil
+	testing.expect(t, host_rebuild_frame(&h))
+	_, matched := menu_resolve_shortcut(&h, .Bold)
+	testing.expect(t, matched)
 
 	// Without submenus the table is empty and the frame keeps the old shape.
 	h.app.submenus = nil

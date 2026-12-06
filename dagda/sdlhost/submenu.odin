@@ -21,9 +21,6 @@ Submenu :: struct {
 // popup. An item at the deepest level, or whose submenu would reopen one of
 // its own ancestors, is an ordinary item.
 MENU_MAX_DEPTH :: 8
-// MENU_MAX_EXPANDED bounds how many distinct submenus one walk of the menu
-// tree expands, so a pathological table stays linear.
-MENU_MAX_EXPANDED :: 256
 
 MENU_SUBMENU_ARROW_COL :: f32(24) // trailing column reserved for the arrow
 MENU_SUBMENU_ARROW_W :: f32(5)
@@ -41,12 +38,27 @@ Menu_Level :: struct {
 
 // menu_submenu_items returns the items bound to item_id in App.submenus.
 menu_submenu_items :: proc(h: ^Host, item_id: dagda.Object_Id) -> (items: []Menu_Item, ok: bool) {
-	for entry in h.app.submenus {
+	_, items, ok = menu_submenu_binding(h, item_id)
+	return
+}
+
+// menu_submenu_binding returns the index and items of the binding for
+// item_id: the first entry with that ID and at least one item.
+menu_submenu_binding :: proc(h: ^Host, item_id: dagda.Object_Id) -> (index: int, items: []Menu_Item, ok: bool) {
+	for entry, i in h.app.submenus {
 		if entry.item_id == item_id && len(entry.items) > 0 {
-			return entry.items, true
+			return i, entry.items, true
 		}
 	}
-	return nil, false
+	return -1, nil, false
+}
+
+// menu_item_is_submenu reports whether item_id has a bound submenu. Such a
+// row is never a command, wherever it appears: where it cannot open (inside
+// its own chain, or at MENU_MAX_DEPTH) it is inert.
+menu_item_is_submenu :: proc(h: ^Host, item_id: dagda.Object_Id) -> bool {
+	_, _, ok := menu_submenu_binding(h, item_id)
+	return ok
 }
 
 // menu_items_have_submenu reports whether any of items opens a submenu, which
@@ -283,21 +295,39 @@ menu_hit_levels :: proc(h: ^Host, p: dagda.Point) -> (level: int, in_popup: bool
 }
 
 // Menu_Walk visits every menu bar and context menu item, then the items of
-// each submenu right after the item that opens it, in declaration order.
-// Each distinct submenu is expanded once, at most MENU_MAX_DEPTH levels deep
-// and never inside itself, so cycles and shared submenus stay finite. An
-// item reached a second time through a shared submenu is visited again
-// without expanding; callers that list items skip repeated IDs.
+// each submenu right after the item that opens it, in declaration order. It
+// reaches exactly the items some open chain can show, however many submenus
+// there are:
+//
+// Locally an item at level L opens its submenu when L < MENU_MAX_DEPTH and it
+// is not one of the items that opened the levels above. So an item is shown
+// at level L exactly when a path of distinct IDs of length L leads to it from
+// a top popup; a shortest such path never repeats an ID. The walk first finds
+// each binding's minimum level (level by level, like a breadth-first search)
+// and then, depth first, expands each binding once, at an occurrence on that
+// level, which reaches every item along shortest paths and nothing else.
+// Cycles and shared submenus stay finite. An item reached again through a
+// shared submenu is visited again without expanding; callers that list items
+// skip repeated IDs.
+//
+// The per-binding levels live in Host.menu_walk_levels, sized from
+// App.submenus when the walk starts; one walk runs at a time per host. If
+// they cannot be sized, the walk visits nothing and sets failed, and callers
+// must not publish or act on a partial result.
 Menu_Walk :: struct {
 	stack:      [MENU_MAX_DEPTH + 1]Menu_Walk_Frame,
 	n:          int,
 	root:       int,
-	expanded:   [MENU_MAX_EXPANDED]dagda.Object_Id,
-	n_expanded: int,
 	// When positive, only the first root_limit roots are walked (menu bar
 	// menus come before context menus).
 	root_limit: int,
+	started:    bool,
+	failed:     bool,
+	levels:     []u8, // per binding: minimum level, or a MENU_WALK_* marker
 }
+
+@(private = "file") MENU_WALK_UNREACHED :: u8(0xFF)
+@(private = "file") MENU_WALK_EXPANDED :: u8(0xFE)
 
 Menu_Walk_Frame :: struct {
 	items:  []Menu_Item,
@@ -312,14 +342,78 @@ Menu_Walk_Item :: struct {
 	opens:      bool, // this visit expanded the item's submenu
 }
 
+// menu_walk_roots returns how many roots (menu bar menus, then context
+// menus) a walk covers.
+@(private = "file")
+menu_walk_roots :: proc(h: ^Host, w: ^Menu_Walk) -> int {
+	n := len(h.app.menus) + len(h.app.context_menus)
+	return w.root_limit > 0 ? min(n, w.root_limit) : n
+}
+
+@(private = "file")
+menu_walk_root_items :: proc(h: ^Host, root: int) -> []Menu_Item {
+	nm := len(h.app.menus)
+	return root < nm ? h.app.menus[root].items : h.app.context_menus[root - nm].items
+}
+
+// menu_walk_start sizes the per-binding levels and fills in each binding's
+// minimum level, or reports failure.
+@(private = "file")
+menu_walk_start :: proc(h: ^Host, w: ^Menu_Walk) -> bool {
+	nb := len(h.app.submenus)
+	clear(&h.menu_walk_levels)
+	if nb == 0 {
+		w.levels = nil
+		return true
+	}
+	if err := resize(&h.menu_walk_levels, nb); err != nil || len(h.menu_walk_levels) != nb {
+		clear(&h.menu_walk_levels)
+		return false
+	}
+	w.levels = h.menu_walk_levels[:]
+	for &l in w.levels {
+		l = MENU_WALK_UNREACHED
+	}
+	for r in 0 ..< menu_walk_roots(h, w) {
+		for item in menu_walk_root_items(h, r) {
+			if b, _, ok := menu_submenu_binding(h, item.info.id); ok {
+				w.levels[b] = 0
+			}
+		}
+	}
+	// A binding at level L shows its items at level L + 1, where they can
+	// open only while L + 1 < MENU_MAX_DEPTH.
+	for level in 0 ..< MENU_MAX_DEPTH - 1 {
+		for b in 0 ..< nb {
+			if w.levels[b] != u8(level) {
+				continue
+			}
+			for item in h.app.submenus[b].items {
+				if c, _, ok := menu_submenu_binding(h, item.info.id); ok && w.levels[c] == MENU_WALK_UNREACHED {
+					w.levels[c] = u8(level + 1)
+				}
+			}
+		}
+	}
+	return true
+}
+
 menu_walk_next :: proc(h: ^Host, w: ^Menu_Walk) -> (out: Menu_Walk_Item, ok: bool) {
+	if !w.started {
+		w.started = true
+		if !menu_walk_start(h, w) {
+			w.failed = true
+		}
+	}
+	if w.failed {
+		return {}, false
+	}
 	for {
 		if w.n == 0 {
-			nm, nc := len(h.app.menus), len(h.app.context_menus)
-			if w.root >= nm + nc || (w.root_limit > 0 && w.root >= w.root_limit) {
+			if w.root >= menu_walk_roots(h, w) {
 				return {}, false
 			}
-			items := w.root < nm ? h.app.menus[w.root].items : h.app.context_menus[w.root - nm].items
+			items := menu_walk_root_items(h, w.root)
 			w.root += 1
 			w.stack[0] = {items = items}
 			w.n = 1
@@ -334,22 +428,12 @@ menu_walk_next :: proc(h: ^Host, w: ^Menu_Walk) -> (out: Menu_Walk_Item, ok: boo
 		top.i += 1
 		out.has_parent = w.n > 1
 		out.parent = top.parent
-		id := out.item.info.id
-		if sub, has := menu_submenu_items(h, id); has && w.n <= MENU_MAX_DEPTH && w.n_expanded < MENU_MAX_EXPANDED {
-			seen := false
-			for e in w.expanded[:w.n_expanded] {
-				if e == id {
-					seen = true
-					break
-				}
-			}
-			if !seen {
-				w.expanded[w.n_expanded] = id
-				w.n_expanded += 1
-				w.stack[w.n] = {items = sub, parent = id}
-				w.n += 1
-				out.opens = true
-			}
+		level := w.n - 1
+		if b, sub, has := menu_submenu_binding(h, out.item.info.id); has && level < MENU_MAX_DEPTH && w.levels[b] == u8(level) {
+			w.levels[b] = MENU_WALK_EXPANDED
+			w.stack[w.n] = {items = sub, parent = out.item.info.id}
+			w.n += 1
+			out.opens = true
 		}
 		return out, true
 	}

@@ -25,7 +25,7 @@ app := sdlhost.App{
 ```
 
 - **Unbound slots**: `items = nil` (or empty) leaves a slot unbound, so a fixed-size backing array can clear an entry in place. The first bound entry wins for a repeated ID.
-- **Scope**: Menu bar menus and context menus can both contain submenus. Up to `MENU_MAX_DEPTH` (8) levels open below a top popup. An item that would open past that depth, or reopen one of its own ancestors, is an ordinary command at that position. Cycles and shared submenus are safe.
+- **Scope**: Menu bar menus and context menus can both contain submenus. Up to `MENU_MAX_DEPTH` (8) levels open below a top popup. There is no limit on how many submenus are bound. Where a submenu row cannot open (at the depth limit, or inside its own chain), it is drawn dimmed and is inert. Cycles and shared submenus are safe.
 - **A row that opens a submenu is not a command.** It shows a trailing arrow instead of a shortcut, never calls `App.handle`, and never matches a shortcut bound to it.
 
 ## Interaction
@@ -39,7 +39,7 @@ app := sdlhost.App{
 
 ## Driver `inspect`
 
-Every reachable item is listed once, whether its submenu is open or not. Items appear in declaration order, with each submenu's items right after the item that opens it. Closed items have zero bounds. A row that opens a submenu has `"submenu":true` and `"actions":[]`, so `invoke` refuses it. An item inside a submenu has `"menu_parent":<id>`. If a submenu is shared between parents, that is its first parent in declaration order. Drivers activate nested commands directly by ID, without opening anything. Menus without submenus inspect exactly as before. Semantic adapters read the same structure with `dagda.menu_tree_of(frame, id)`. Like the checked-state table, the driver frame's tree is published whole or not at all.
+Every item that some open chain can show is listed once, whether its submenu is open or not, and nothing else. Items appear in declaration order, with each submenu's items right after the item that opens it. Closed items have zero bounds. A submenu row has `"submenu":true` and `"actions":[]` wherever it appears, so `invoke` refuses it. An item inside a submenu has `"menu_parent":<id>`. If a submenu is shared between parents, that is its first parent in declaration order. Drivers activate nested commands directly by ID, without opening anything. Menus without submenus inspect exactly as before. Semantic adapters read the same structure with `dagda.menu_tree_of(frame, id)`. Like the checked-state table, the driver frame's tree is published whole or not at all.
 
 ## Example and acceptance test
 

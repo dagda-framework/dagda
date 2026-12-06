@@ -240,7 +240,7 @@ menu_resolve_shortcut :: proc(h: ^Host, sc: Standard_Shortcut) -> (item: Menu_It
 		if !menu_shortcuts_claims(h.app.menu_shortcuts, it.info.id, sc) {
 			continue
 		}
-		if _, opens := menu_submenu_items(h, it.info.id); opens {
+		if menu_item_is_submenu(h, it.info.id) {
 			continue
 		}
 		if found {
@@ -252,8 +252,8 @@ menu_resolve_shortcut :: proc(h: ^Host, sc: Standard_Shortcut) -> (item: Menu_It
 		found = true
 		matched = it
 	}
-	if !found {
-		return {}, false
+	if !found || w.failed {
+		return {}, false // a walk that could not run matches nothing
 	}
 	return matched, true
 }
@@ -668,6 +668,9 @@ menu_handle_key_event :: proc(h: ^Host, ev: ^sdl.Event) -> (consumed: bool, need
 					}
 					return true, false
 				}
+				if menu_item_is_submenu(h, items[hi].info.id) {
+					return true, false // inert: cannot open here, never a command
+				}
 				item_id := items[hi].info.id
 				_ = menu_close(h)
 				if menu_activate_local(h, item_id) {
@@ -856,6 +859,9 @@ menu_handle_mouse_event :: proc(h: ^Host, ev: ^sdl.Event) -> (consumed: bool, ne
 							}
 							return true, false
 						}
+						if menu_item_is_submenu(h, item_id) {
+							return true, false // inert: cannot open here, never a command
+						}
 						_ = menu_close(h)
 						if menu_activate_local(h, item_id) {
 							return true, true
@@ -994,6 +1000,9 @@ host_sync_driver_frame :: proc(h: ^Host) {
 		for _ in menu_walk_next(h, &w) {
 			visits += 1
 		}
+		if w.failed {
+			return // no driver frame rather than one missing submenu items
+		}
 	}
 	total := len(h.frame.elements) + title_count + visits + len(h.dropdown_options)
 
@@ -1057,12 +1066,14 @@ host_sync_driver_frame :: proc(h: ^Host) {
 				continue walk
 			}
 		}
-		opens := v.opens
+		// Whether a row is a submenu is a property of its ID, not of where
+		// the walk met it, so a parent is never exported as a command.
+		is_submenu := menu_item_is_submenu(h, item.info.id)
 		elems[n] = dagda.Resolved_Element{
 			info           = item.info,
 			kind           = item.enabled ? .Button : .Label,
 			text           = item.text,
-			actions        = item.enabled && !opens ? {.Activate} : {},
+			actions        = item.enabled && !is_submenu ? {.Activate} : {},
 			window_overlay = true,
 		}
 		n += 1
@@ -1070,10 +1081,16 @@ host_sync_driver_frame :: proc(h: ^Host) {
 			h.driver_menu_checks[n_checks] = {id = item.info.id, checked = checked}
 			n_checks += 1
 		}
-		if (opens || v.has_parent) && n_tree < len(h.driver_menu_tree) {
-			h.driver_menu_tree[n_tree] = {id = item.info.id, parent = v.parent, has_parent = v.has_parent, submenu = opens}
+		if (is_submenu || v.has_parent) && n_tree < len(h.driver_menu_tree) {
+			h.driver_menu_tree[n_tree] = {id = item.info.id, parent = v.parent, has_parent = v.has_parent, submenu = is_submenu}
 			n_tree += 1
 		}
+	}
+	if w.failed {
+		clear(&h.driver_menu_checks)
+		clear(&h.driver_menu_tree)
+		delete(elems)
+		return
 	}
 	_ = resize(&h.driver_menu_checks, n_checks) // shrink only
 	_ = resize(&h.driver_menu_tree, n_tree)
@@ -1361,13 +1378,17 @@ menu_draw_level :: proc(h: ^Host, level: int, win_clip: sdl.Rect, scale_x, scale
 			sdl.RenderFillRect(r, &ir_px)
 		}
 		color := item.enabled ? MENU_ITEM_ENABLED_TEXT : MENU_ITEM_DISABLED_TEXT
+		is_submenu := menu_item_is_submenu(h, item.info.id)
+		if is_submenu && !menu_item_opens(h, level, item.info.id) {
+			color = MENU_ITEM_DISABLED_TEXT // inert here: inside its own chain or at the depth limit
+		}
 		if checked, ok := menu_item_checked(h, item.info.id); ok && checked {
 			menu_draw_check_mark(r, ir, color, scale_x, scale_y)
 		}
 		tx := ir.x + MENU_ITEM_PAD_X - 2 + gutter
 		ty := ir.y + (ir.height - MENU_FONT_PX) * 0.5
-		if menu_item_opens(h, level, item.info.id) {
-			// A row that opens a submenu shows an arrow instead of a shortcut.
+		if is_submenu {
+			// A submenu row shows an arrow instead of a shortcut.
 			menu_draw_submenu_arrow(r, ir, color, scale_x, scale_y)
 			label_max_w := max(popup.x + popup.width - MENU_ITEM_PAD_X - MENU_SUBMENU_ARROW_COL - tx, 0)
 			menu_draw_fitted_label(&h.font, r, item.text, tx, ty, label_max_w, color, scale_x, scale_y, &popup_clip)
