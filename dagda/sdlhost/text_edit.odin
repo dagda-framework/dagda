@@ -772,17 +772,29 @@ text_edit_preedit_line :: proc(
 
 // text_edit_active_clause_x returns the window-x extent of the clause the
 // input method selected inside the preedit (SDL TEXT_EDITING start/length),
-// or ok = false when there is none (or the field is rich text).
+// or ok = false when there is none. In a styled (rich or soft-wrapped) field
+// it is the clause as painted, on the visual line that holds the preedit.
 @(private = "package")
 text_edit_active_clause_x :: proc(
 	te: ^Text_Edit_State, font: ^Font, frame: dagda.Frame, bounds: dagda.Rect, text: string, caret_x: f32,
 ) -> (x0, x1: f32, ok: bool) {
-	if _, rich := dagda.styled_text_of(frame, te.active_id); rich {
-		return
-	}
 	ss, sl := te.session.preedit_start, te.session.preedit_length
 	if ss < 0 || sl <= 0 {
 		return
+	}
+	if rich, has_rich := dagda.styled_text_of(frame, te.active_id); has_rich {
+		// Styled (rich or soft-wrapped) fields: the clause as painted, on the
+		// visual line that holds the preedit.
+		if font == nil || !font.loaded || !dagda.is_composing(&te.session) {
+			return
+		}
+		sel_s, sel_e := dagda.selection_bounds(&te.session)
+		ts := typing_style_of(te.typing_styles[:], te.active_id)
+		layout := styled_text_layout_build(font, frame, bounds, text, rich, LABEL_TEXT_COLOR, true, te.session.preedit, sel_s, sel_e, text_edit_preedit_caret_bytes(&te.session), typing_style = ts)
+		defer styled_text_layout_destroy(&layout)
+		sx, _ := styled_layout_clamped_scroll(&layout, te, te.active_id)
+		preedit := te.session.preedit
+		return styled_layout_preedit_extent(&layout, font, sx, rune_offset_to_bytes(preedit, ss), rune_offset_to_bytes(preedit, ss + sl))
 	}
 	display, owned, at, origin, px, line_ok := text_edit_preedit_line(te, font, frame, bounds, text, caret_x)
 	defer if owned { delete(display) }
