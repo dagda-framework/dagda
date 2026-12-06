@@ -172,6 +172,13 @@ jobs:
           SDL_VIDEODRIVER=dummy python3 examples/toggle-buttons/tests/e2e_toggle_buttons.py
           SDL_VIDEODRIVER=offscreen python3 examples/toggle-buttons/tests/e2e_toggle_buttons.py
 
+      - name: Run the styled text acceptance test
+        env:
+          SDL_AUDIODRIVER: dummy
+        run: |
+          SDL_VIDEODRIVER=dummy python3 examples/styled-text/tests/e2e_styled_text.py
+          SDL_VIDEODRIVER=offscreen python3 examples/styled-text/tests/e2e_styled_text.py
+
       - name: Run the composition conflict test
         env:
           SDL_VIDEODRIVER: dummy

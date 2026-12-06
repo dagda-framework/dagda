@@ -70,7 +70,7 @@ label_line_count :: proc(text: string) -> int {
 // single-line and multiline paths, so overflow never paints outside its box.
 // The canvas clip set by host_draw and the output scale always apply.
 @(private = "package")
-label_draw :: proc(h: ^Host, bounds: dagda.Rect, text: string, style: dagda.Label_Style, scale_x, scale_y: f32) {
+label_draw :: proc(h: ^Host, bounds: dagda.Rect, text: string, style: dagda.Label_Style, scale_x, scale_y: f32, id: dagda.Object_Id = 0, has_id := false) {
 	r := h.renderer
 	styled := dagda.label_style_is_set(style)
 	rect_px := scale_frect({x = bounds.x, y = bounds.y, w = bounds.width, h = bounds.height}, scale_x, scale_y)
@@ -84,6 +84,36 @@ label_draw :: proc(h: ^Host, bounds: dagda.Rect, text: string, style: dagda.Labe
 	color := LABEL_TEXT_COLOR
 	if c, ok := style.color.?; ok {
 		color = {c.r, c.g, c.b, c.a}
+	}
+	if has_id {
+		if rich, has_rich := dagda.styled_text_of(h.frame, id); has_rich {
+			prev_clip, prev_clip_enabled := text_box_push_interior_clip(r, bounds, scale_x, scale_y)
+			defer text_box_pop_clip(r, prev_clip, prev_clip_enabled)
+			default_px: f32 = 0
+			if size, ok := dagda.label_style_font_size(style); ok {
+				default_px = size * (h.frame.has_canvas ? h.frame.transform.scale : 1)
+			}
+			default_align := style.align.? or_else dagda.Label_H_Align.Left
+			default_valign := dagda.Label_V_Align.Top
+			if styled {
+				default_valign = style.valign.? or_else (label_is_multiline(text) ? dagda.Label_V_Align.Top : dagda.Label_V_Align.Middle)
+			}
+			layout := styled_text_layout_build(
+				&h.font,
+				h.frame,
+				bounds,
+				text,
+				rich,
+				color,
+				default_px = default_px,
+				default_align = default_align,
+				default_valign = default_valign,
+			)
+			defer styled_text_layout_destroy(&layout)
+			palette := editing_palette(h.app.editing_colors, color, {31, 36, 47, 255})
+			styled_text_layout_draw(&layout, h, bounds, palette, false, 0, 0, scale_x, scale_y)
+			return
+		}
 	}
 	text_scale: f32 = h.frame.has_canvas ? clamp(h.frame.transform.scale, 0.4, 2.0) : 1.0
 	px := max(24 * text_scale, 12)

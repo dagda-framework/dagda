@@ -103,6 +103,11 @@ Frame :: struct {
 	// resolve and resolve_canvas leave it empty, a host fills it with storage
 	// it keeps alive as long as the frame, and frame_destroy does not free it.
 	toggle_buttons: []Toggle_Button,
+	// Resolved styled text runs and paragraph alignments (see styled_text_of).
+	// Borrowed, not owned: resolve and resolve_canvas leave it empty, a host
+	// fills it with storage it keeps alive as long as the frame, and
+	// frame_destroy does not free it.
+	styled_texts: []Styled_Text_Entry,
 }
 
 actions_for :: proc(kind: Element_Kind) -> Action_Set {

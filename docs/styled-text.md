@@ -1,0 +1,60 @@
+# Styled text layout
+
+Applications can supply inline character formatting (bold, italic, underline, font size, and colour) on grapheme-aligned committed UTF-8 byte ranges plus horizontal alignment per hard-break paragraph (`\n`-separated). Dagda lays out both editable fields and read-only presentation labels through one shared measured layout engine so glyph placement, hit-testing, caret geometry, selection bounds, scrolling, and IME candidate positioning always agree.
+
+Fields omitted from `sdlhost.App.styled_texts` (or entries with no valid spans and no valid paragraph alignments) keep their exact plain-field layout and appearance.
+
+## API
+
+```odin
+spans := [?]dagda.Text_Style_Span{
+	{start = 0, end = 6, style = {bold = true, underline = true, font_size = 18, color = dagda.Color{255, 210, 90, 255}}},
+	{start = 6, end = 10, style = {italic = true, font_size = 34, color = dagda.Color{110, 220, 255, 255}}},
+}
+aligns := [?]dagda.Text_Paragraph_Align{
+	{paragraph = 0, align = .Left},
+	{paragraph = 1, align = .Right},
+}
+styled := [?]dagda.Styled_Text_Entry{
+	{id = BODY_ID, spans = spans[:], paragraph_aligns = aligns[:]},
+}
+
+app := sdlhost.App{
+	// ...
+	styled_texts = styled[:],
+}
+```
+
+- **`dagda.Text_Style`**: optional (`Maybe`) `bold`, `italic`, `underline`, `font_size`, and `color`. Omitted (`nil`) fields inherit the field's default style. `font_size` is in logical points (canvas units for a canvas frame, scaled by the canvas transform; window points for a flow frame).
+- **`dagda.Text_Style_Span`**: applies `style` to committed UTF-8 byte range `[start, end)`. When multiple valid spans overlap, later spans override earlier spans field-by-field (only explicit non-`nil` fields override).
+- **`dagda.Text_Paragraph_Align`**: sets horizontal alignment (`.Left`, `.Center`, `.Right`) for 0-based hard-break paragraph `paragraph`. Later valid entries for the same paragraph win.
+- **`dagda.Styled_Text_Entry`**: binds `spans` and `paragraph_aligns` to a stable `Label` element ID (editable or read-only). Leaving both slices empty leaves a slot unbound (`Object_Id(0)` is valid).
+
+## Storage lifetime
+
+`App.styled_texts`, each entry's `spans` slice, and each entry's `paragraph_aligns` slice follow Dagda's slice-borrowing contract:
+
+- `sdlhost.run` copies the top-level slice descriptor at startup and reads the backing arrays on the host thread during rebuilds.
+- Keep the backing arrays valid until `sdlhost.run` returns, and mutate them only from the host-thread view or canvas builder.
+- On each rebuild, the host validates and copies active spans and paragraph alignments into frame-owned storage (`Frame.styled_texts`). If allocation fails while resolving the table, `host_rebuild_frame` returns `false` through the normal failed-rebuild path.
+
+## Invalid-range behavior
+
+Invalid entries are ignored deterministically without crashing or partially styling a grapheme:
+
+- A span is ignored if `start < 0`, `start >= end`, `end > len(text)`, `text` is invalid UTF-8, either `start` or `end` does not lie on a grapheme cluster boundary (for example splitting a decomposed sequence like `e` + `U+0301`), or no valid style field remains after dropping non-positive/non-finite `font_size`.
+- A paragraph alignment is ignored if `paragraph < 0`, `paragraph >= line_count(text)`, or `align` is not a valid `Label_H_Align`.
+- Non-`Label` elements, missing IDs, and duplicate entries after the first valid entry for an ID are ignored.
+
+## Document styles vs. transient IME decorations
+
+Document styles apply only to committed UTF-8 text. An active IME composition replaces the selected committed range visually with a single transient preedit run rendered with its own preedit background and IME underline; it never mutates or inherits document underlines or colours.
+
+## Fixture and verification
+
+See [examples/styled-text](../examples/styled-text/) for a two-paragraph fixture with mixed font sizes, Left/Right paragraph alignment, and a decomposed grapheme (`e` + `U+0301`) at a style boundary:
+
+```sh
+SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy python3 examples/styled-text/tests/e2e_styled_text.py
+SDL_VIDEODRIVER=offscreen SDL_AUDIODRIVER=dummy python3 examples/styled-text/tests/e2e_styled_text.py
+```
