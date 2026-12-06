@@ -155,6 +155,37 @@ when ODIN_OS == .Linux {
 		testing.expect(t, os.exists(list.primary.path), "resolved primary font path should exist on disk")
 		testing.expect(t, list.primary.face_index >= 0, "fontconfig face_index should be non-negative")
 	}
+
+	@(test)
+	test_linux_pango_font_desc_and_desktop_detection :: proc(t: ^testing.T) {
+		Case :: struct {
+			desc:     string,
+			expected: string,
+			ok:       bool,
+		}
+		cases := [?]Case{
+			{"Liberation Serif 13", "Liberation Serif:style=Regular", true},
+			{"Noto Sans CJK JP Bold Italic 11", "Noto Sans CJK JP:weight=bold:slant=italic", true},
+			{"Inter Semi-Bold Oblique 10.5px", "Inter:weight=semibold:slant=oblique", true},
+			{"Cantarell, Sans 11", "Cantarell:style=Regular", true},
+			{"IBM Plex Sans Condensed Medium 12pt", "IBM Plex Sans:weight=medium", true},
+			{"", "", false},
+			{"13", "", false},
+		}
+		for tc in cases {
+			got, ok := linux_format_fc_pattern(tc.desc)
+			defer delete(got)
+			testing.expect_value(t, ok, tc.ok)
+			if tc.ok {
+				testing.expect_value(t, got, tc.expected)
+			}
+		}
+
+		testing.expect(t, linux_is_gnome_desktop_value("GNOME"))
+		testing.expect(t, linux_is_gnome_desktop_value("ubuntu:GNOME"))
+		testing.expect(t, !linux_is_gnome_desktop_value("Hyprland"))
+		testing.expect(t, !linux_is_gnome_desktop_value(""))
+	}
 }
 
 @(test)
