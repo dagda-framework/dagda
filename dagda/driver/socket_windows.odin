@@ -259,14 +259,15 @@ current_user_sid_string :: proc() -> (sid_str: string, ok: bool) {
 		fmt.eprintf("current_user_sid_string: GetTokenInformation(size) failed (err=%d)\n", win.GetLastError())
 		return "", false
 	}
-	buf, berr := make([]u8, int(needed))
-	if berr != nil || len(buf) != int(needed) {
+	words := (int(needed) + size_of(uintptr) - 1) / size_of(uintptr)
+	buf, berr := make([]uintptr, words)
+	if berr != nil || len(buf) != words {
 		if len(buf) > 0 { delete(buf) }
 		fmt.eprintln("current_user_sid_string: alloc failed")
 		return "", false
 	}
 	defer delete(buf)
-	if !win.GetTokenInformation(tok, .TokenUser, raw_data(buf), needed, &needed) {
+	if !win.GetTokenInformation(tok, .TokenUser, raw_data(buf), win.DWORD(words * size_of(uintptr)), &needed) {
 		fmt.eprintf("current_user_sid_string: GetTokenInformation failed (err=%d)\n", win.GetLastError())
 		return "", false
 	}
