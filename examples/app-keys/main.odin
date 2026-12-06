@@ -71,7 +71,7 @@ on_key :: proc(data: rawptr, key: sdlhost.Key, mods: sdlhost.Key_Mods, repeat: b
 	case .End:
 		s.key_calls += 1
 		s.slide = 6
-	case .Up, .Down, .Delete:
+	case .Up, .Down, .Delete, .Enter:
 		return false
 	}
 	return true

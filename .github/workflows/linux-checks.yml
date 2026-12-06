@@ -135,6 +135,13 @@ jobs:
           SDL_AUDIODRIVER: dummy
         run: python3 examples/counter/tests/acceptance_test.py build/counter-capture
 
+      - name: Capture the counter through the driver and headless (#146)
+        env:
+          SDL_AUDIODRIVER: dummy
+        run: |
+          SDL_VIDEODRIVER=dummy python3 examples/counter/tests/capture_test.py build/counter-capture-146-dummy
+          SDL_VIDEODRIVER=offscreen python3 examples/counter/tests/capture_test.py build/counter-capture-146-offscreen
+
       - name: Run the agent preview acceptance test
         env:
           SDL_VIDEODRIVER: dummy
@@ -278,6 +285,20 @@ jobs:
           SDL_VIDEODRIVER=dummy python3 examples/toolbar-colors/tests/e2e_toolbar_colors.py
           SDL_VIDEODRIVER=offscreen python3 examples/toolbar-colors/tests/e2e_toolbar_colors.py
 
+      - name: Run the slide sorter viewport acceptance test
+        env:
+          SDL_AUDIODRIVER: dummy
+        run: |
+          SDL_VIDEODRIVER=dummy python3 examples/slide-sorter/tests/e2e_slide_sorter.py
+          SDL_VIDEODRIVER=offscreen python3 examples/slide-sorter/tests/e2e_slide_sorter.py
+
+      - name: Run the slide sorter click-count and Enter acceptance test
+        env:
+          SDL_AUDIODRIVER: dummy
+        run: |
+          SDL_VIDEODRIVER=dummy python3 examples/slide-sorter-input/tests/e2e_slide_sorter_input.py
+          SDL_VIDEODRIVER=offscreen python3 examples/slide-sorter-input/tests/e2e_slide_sorter_input.py
+
       - name: Run the slide context menu acceptance test
         env:
           MENUS: "1"
@@ -376,6 +397,12 @@ jobs:
           SDL_AUDIODRIVER: dummy
         run: python3 dagda/sdlhost/tests/signal_lifecycle_test.py
 
+      - name: Capture the counter through the driver and headless (#146)
+        env:
+          SDL_VIDEODRIVER: dummy
+          SDL_AUDIODRIVER: dummy
+        run: python3 examples/counter/tests/capture_test.py build/counter-capture-146
+
       - name: Run the file-shortcuts native dialog e2e test
         env:
           SDL_VIDEODRIVER: dummy
@@ -459,6 +486,19 @@ jobs:
           $env:LIB = "C:\vcpkg\installed\x64-windows\lib;$env:LIB"
           $env:PATH = "C:\vcpkg\installed\x64-windows\bin;$env:PATH"
           python examples/counter/tests/acceptance_test.py build/counter-capture-win
+
+      - name: Capture the counter through the driver and headless on Windows (#146)
+        shell: pwsh
+        timeout-minutes: 5
+        env:
+          SDL_VIDEODRIVER: dummy
+          SDL_AUDIODRIVER: dummy
+        run: |
+          $pin = (Get-Content -Raw dagda.lock | ConvertFrom-Json).platforms.'windows-amd64'
+          $env:ODIN = (Resolve-Path ".tools/odin-$($pin.version)/odin.exe").Path
+          $env:LIB = "C:\vcpkg\installed\x64-windows\lib;$env:LIB"
+          $env:PATH = "C:\vcpkg\installed\x64-windows\bin;$env:PATH"
+          python examples/counter/tests/capture_test.py build/counter-capture-146-win
 
       - name: Test Windows console-handler lifetime
         shell: pwsh

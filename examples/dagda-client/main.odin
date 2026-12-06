@@ -1,5 +1,6 @@
 package main
 
+import "core:encoding/base64"
 import "core:fmt"
 import "core:os"
 import "core:strconv"
@@ -10,6 +11,8 @@ usage :: proc() {
 	fmt.eprintln("usage: dagda-client <socket-path> inspect [role]")
 	fmt.eprintln("       dagda-client <socket-path> invoke  <id> <action>")
 	fmt.eprintln("       dagda-client <socket-path> hit-test <x> <y>  (logical window coordinates, as in inspect bounds)")
+	fmt.eprintln("       dagda-client <socket-path> tree")
+	fmt.eprintln("       dagda-client <socket-path> capture [id] [--out file.png]")
 	fmt.eprintln("       dagda-client <socket-path> edits   <id>")
 	fmt.eprintln("       dagda-client <socket-path> preview <id> <edit> <base_revision> text <text>")
 	fmt.eprintln("       dagda-client <socket-path> preview <id> <edit> <base_revision> none")
@@ -29,6 +32,7 @@ run_client :: proc() -> int {
 	b: strings.Builder
 	strings.builder_init(&b)
 	defer strings.builder_destroy(&b)
+	out_path := ""
 
 	switch cmd {
 	case "raw":
@@ -37,6 +41,32 @@ run_client :: proc() -> int {
 			return 2
 		}
 		strings.write_string(&b, os.args[3])
+	case "tree":
+		if len(os.args) != 3 {
+			usage()
+			return 2
+		}
+		strings.write_string(&b, "{\"op\":\"tree\"}")
+	case "capture":
+		// dagda-client <sock> capture [id] [--out file.png]
+		has_id := false
+		id: u64
+		for i := 3; i < len(os.args); i += 1 {
+			if os.args[i] == "--out" && i + 1 < len(os.args) && len(out_path) == 0 {
+				i += 1
+				out_path = os.args[i]
+			} else if v, ok_v := strconv.parse_u64(os.args[i]); ok_v && !has_id {
+				id, has_id = v, true
+			} else {
+				usage()
+				return 2
+			}
+		}
+		if has_id {
+			fmt.sbprintf(&b, "{{\"op\":\"capture\",\"id\":%d}}", id)
+		} else {
+			strings.write_string(&b, "{\"op\":\"capture\"}")
+		}
 	case "inspect":
 		if len(os.args) == 3 {
 			strings.write_string(&b, "{\"op\":\"inspect\"}")
@@ -163,8 +193,42 @@ run_client :: proc() -> int {
 		return 1
 	}
 	defer delete(reply)
+	if len(out_path) > 0 && strings.has_prefix(reply, "{\"ok\":true") {
+		return write_capture(reply, out_path)
+	}
 	fmt.println(reply)
 	return strings.contains(reply, "\"ok\":true") ? 0 : 1
+}
+
+// write_capture decodes a capture reply's PNG into path and prints the reply
+// with "data" replaced by "out":path.
+write_capture :: proc(reply: string, path: string) -> int {
+	marker :: ",\"data\":\""
+	start := strings.index(reply, marker)
+	if start < 0 || !strings.has_suffix(reply, "\"}") {
+		fmt.eprintln("capture reply has no data")
+		return 1
+	}
+	encoded := reply[start + len(marker):len(reply) - 2]
+	png, err := base64.decode(encoded)
+	if err != nil {
+		fmt.eprintln("capture data is not base64")
+		return 1
+	}
+	defer delete(png)
+	if os.write_entire_file(path, png) != nil {
+		fmt.eprintf("could not write %s\n", path)
+		return 1
+	}
+	b: strings.Builder
+	strings.builder_init(&b)
+	defer strings.builder_destroy(&b)
+	strings.write_string(&b, reply[:start])
+	strings.write_string(&b, ",\"out\":")
+	driver.write_json_string(&b, path)
+	strings.write_byte(&b, '}')
+	fmt.println(strings.to_string(b))
+	return 0
 }
 
 main :: proc() {

@@ -763,25 +763,29 @@ file_dialog_parse_driver_paths :: proc(
 }
 
 // file_dialog_register_ops registers the dialog host operations on srv using
-// the shared named-op registry (aligned with #146 and #175).
+// the canonical named-op registry (aligned with #146 and #175).
 @(private = "package")
-file_dialog_register_ops :: proc(srv: ^driver.Server, h: ^Host) {
+file_dialog_register_ops :: proc(srv: ^driver.Server, h: ^Host) -> driver.Host_Op_Error {
 	if srv == nil || h == nil {
-		return
+		return .Invalid
 	}
-	_ = driver.server_register_op(srv, {
+	if err := driver.server_register_op(srv, {
 		name   = "dialog",
 		access = .Read,
 		ctx    = h,
 		handle = host_driver_dialog_op,
-	})
-	_ = driver.server_register_op(srv, {
+	}); err != .None {
+		return err
+	}
+	if err := driver.server_register_op(srv, {
 		name   = "dialog-mode",
 		access = .Mutate,
 		ctx    = h,
 		handle = host_driver_dialog_op,
-	})
-	_ = driver.server_register_op(srv, {
+	}); err != .None {
+		return err
+	}
+	return driver.server_register_op(srv, {
 		name   = "dialog-answer",
 		access = .Mutate,
 		ctx    = h,
@@ -790,24 +794,17 @@ file_dialog_register_ops :: proc(srv: ^driver.Server, h: ^Host) {
 }
 
 // host_driver_dialog_op handles registered dialog host ops ("dialog",
-// "dialog-mode", and "dialog-answer") over the --socket driver.
+// "dialog-mode", and "dialog-answer") over the --socket driver using the
+// canonical pre-parsed driver.Request.
 @(private = "package")
-host_driver_dialog_op :: proc(ctx: rawptr, frame: dagda.Frame, op: string, line: string) -> (reply: string, applied: bool) {
+host_driver_dialog_op :: proc(ctx: rawptr, frame: dagda.Frame, req: driver.Request) -> (reply: string, applied: bool) {
 	_ = frame
 	h := (^Host)(ctx)
 	if h == nil {
 		return driver.reply_error("Host_Unavailable"), false
 	}
-	parsed, err := json.parse_string(line)
-	if err != nil {
-		return driver.reply_error("Malformed_Request"), false
-	}
-	defer json.destroy_value(parsed)
-
-	obj, is_obj := parsed.(json.Object)
-	if !is_obj {
-		return driver.reply_error("Malformed_Request"), false
-	}
+	op := req.op
+	obj := req.obj
 
 	if op == "dialog" {
 		info := file_dialog_pending_info(h)

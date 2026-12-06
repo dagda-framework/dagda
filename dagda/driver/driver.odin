@@ -454,96 +454,77 @@ single_object :: proc(line: string) -> bool {
 	}
 }
 
-// scan_request is the one reading of a request's operation that every
-// router uses: the server, dispatch, dispatch_edits, host operations and any
-// authorization gate. In a single tokenizer pass it checks that line is valid
-// UTF-8 holding exactly one JSON object, and returns the object's top-level
-// "op" with JSON escapes decoded ("capt\u0075re" is "capture"), owned by
-// allocator. ok is false for anything else: not one object, no "op", an "op"
-// that is not a string, or more than one top-level "op" (spelled alike or
-// escaped differently), which would leave the operation ambiguous. Requests
-// that fail answer Malformed_Request.
-scan_request :: proc(line: string, allocator := context.allocator) -> (op: string, ok: bool) {
-	if !utf8.valid_string(line) {
-		return "", false
+// Request is one validated driver request: the whole line parsed once as a
+// JSON object, with its top-level "op". Every router reads this value (the
+// server, dispatch, dispatch_edits, registered host operations and an
+// authorization gate), so they cannot disagree about which operation a line
+// asks for, and no handler runs on a line that is not valid JSON.
+Request :: struct {
+	line:  string,      // the request line, borrowed
+	op:    string,      // top-level "op", escapes decoded; borrowed from value
+	obj:   json.Object, // the parsed object; borrowed from value
+	value: json.Value,  // owned; release with request_destroy
+}
+
+// parse_request validates line completely and parses it once. ok is false
+// (the request answers Malformed_Request and reaches no handler) for invalid
+// UTF-8, anything that is not exactly one JSON object, a missing or
+// non-string "op", and more than one top-level "op" (spelled alike or with
+// different escapes), which would leave the operation ambiguous. JSON
+// escapes are decoded: {"op":"capt\u0075re"} is a capture.
+parse_request :: proc(line: string, allocator := context.allocator) -> (req: Request, ok: bool) {
+	if !utf8.valid_string(line) || !single_top_level_op(line) {
+		return {}, false
+	}
+	value, err := json.parse_string(line, .JSON, true, allocator)
+	if err != .None {
+		return {}, false
+	}
+	obj, is_obj := value.(json.Object)
+	op, has_op := get_string(obj, "op")
+	if !is_obj || !has_op {
+		json.destroy_value(value, allocator)
+		return {}, false
+	}
+	return {line = line, op = op, obj = obj, value = value}, true
+}
+
+request_destroy :: proc(req: ^Request) {
+	json.destroy_value(req.value)
+	req^ = {}
+}
+
+// single_top_level_op is the token pass parse_request runs before parsing:
+// exactly one value, an object, with at most one top-level key that decodes
+// to "op". The JSON parser keeps only one of two equal keys, so a duplicate
+// has to be caught here.
+@(private = "file")
+single_top_level_op :: proc(line: string) -> bool {
+	if !single_object(line) {
+		return false
 	}
 	t := json.make_tokenizer(line, .JSON, true)
 	depth := 0
-	started := false
 	expect_key := false
-	key_is_op := false
-	value_is_op := false
-	found := false
-	defer if !ok && found {
-		delete(op, allocator)
-		op = ""
-	}
+	ops := 0
 	for {
 		token, err := json.get_token(&t)
-		if token.kind == .EOF {
-			ok = started && depth == 0 && found
-			return
-		}
-		if err != .None || token.kind == .Invalid || token.kind == .Ident {
-			return
-		}
-		if !started {
-			if token.kind != .Open_Brace {
-				return
-			}
-			started = true
-			depth = 1
-			expect_key = true
-			continue
-		}
-		if depth == 0 {
-			return // a second value after the object
-		}
-		if value_is_op {
-			value_is_op = false
-			if token.kind != .String {
-				return
-			}
-			v, perr := json.parse_string(token.text, .JSON, true, allocator)
-			if perr != .None {
-				return
-			}
-			s, is_str := v.(json.String)
-			if !is_str {
-				json.destroy_value(v, allocator)
-				return
-			}
-			op = string(s)
-			found = true
-			continue
+		if token.kind == .EOF || err != .None {
+			return ops <= 1
 		}
 		#partial switch token.kind {
 		case .Open_Brace, .Open_Bracket:
 			depth += 1
+			expect_key = depth == 1 && token.kind == .Open_Brace
 		case .Close_Brace, .Close_Bracket:
 			depth -= 1
-			if depth < 0 {
-				return
-			}
-		case .String:
-			if depth == 1 && expect_key {
-				key_is_op = is_key_name(token.text, "op")
-			}
-		case .Colon:
-			if depth == 1 {
-				if key_is_op {
-					if found {
-						return // a second top-level "op"
-					}
-					value_is_op = true
-				}
-				key_is_op = false
-				expect_key = false
-			}
 		case .Comma:
-			if depth == 1 {
-				expect_key = true
+			expect_key = depth == 1
+		case .String:
+			if depth == 1 && expect_key && is_key_name(token.text, "op") {
+				ops += 1
 			}
+			expect_key = false
 		}
 	}
 }
@@ -702,24 +683,22 @@ dispatch :: proc(
 	user_data: rawptr,
 	line: string,
 ) -> (reply: string, applied: bool) {
-	if !utf8.valid_string(line) || len(strings.trim_space(line)) == 0 || !single_object(line) {
+	req, ok := parse_request(line)
+	if !ok {
 		return reply_error("Malformed_Request"), false
 	}
-	value, parse_err := json.parse_string(line, .JSON, true)
-	if parse_err != .None {
-		return reply_error("Malformed_Request"), false
-	}
-	defer json.destroy_value(value)
+	defer request_destroy(&req)
+	return dispatch_op(frame, handler, user_data, req)
+}
 
-	obj, is_obj := value.(json.Object)
-	if !is_obj {
-		return reply_error("Malformed_Request"), false
-	}
-	op, has_op := get_string(obj, "op")
-	if !has_op {
-		return reply_error("Malformed_Request"), false
-	}
-
+// dispatch_op is dispatch for a request parse_request already validated.
+dispatch_op :: proc(
+	frame: dagda.Frame,
+	handler: dagda.Action_Handler,
+	user_data: rawptr,
+	req: Request,
+) -> (reply: string, applied: bool) {
+	obj, op, line := req.obj, req.op, req.line
 	switch op {
 	case "inspect":
 		role_val, has_role_key := obj["role"]

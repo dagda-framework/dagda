@@ -108,6 +108,14 @@ fd_handle :: proc(data: rawptr, id: dagda.Object_Id, action: dagda.Action) -> bo
 	return false
 }
 
+@(private = "file")
+fd_test_call :: proc(t: ^testing.T, h: ^Host, line: string) -> (reply: string, applied: bool) {
+	req, ok := driver.parse_request(line)
+	testing.expect(t, ok)
+	defer driver.request_destroy(&req)
+	return host_driver_dialog_op(h, h.frame, req)
+}
+
 @(test)
 test_file_dialog_guards_cancel_error_multiselect_and_teardown :: proc(t: ^testing.T) {
 	a: FD_App
@@ -141,11 +149,11 @@ test_file_dialog_guards_cancel_error_multiselect_and_teardown :: proc(t: ^testin
 	testing.expect(t, !h.file_dialog.pending)
 
 	// No pending dialog -> driver query reports pending:false, answer fails cleanly.
-	r_none, _ := host_driver_dialog_op(&h, h.frame, "dialog", `{"op":"dialog"}`)
+	r_none, _ := fd_test_call(t, &h, `{"op":"dialog"}`)
 	defer delete(r_none)
 	testing.expect(t, strings.contains(r_none, `"pending":false`))
 
-	r_err, _ := host_driver_dialog_op(&h, h.frame, "dialog-answer", `{"op":"dialog-answer","cancel":true}`)
+	r_err, _ := fd_test_call(t, &h, `{"op":"dialog-answer","cancel":true}`)
 	defer delete(r_err)
 	testing.expect(t, strings.contains(r_err, `"No_Pending_Dialog"`))
 
@@ -159,14 +167,14 @@ test_file_dialog_guards_cancel_error_multiselect_and_teardown :: proc(t: ^testin
 		testing.expect(t, !fd_handle(&a, FD_SAVE_ID, .Activate)) // already pending
 	}
 
-	r_pend, _ := host_driver_dialog_op(&h, h.frame, "dialog", `{"op":"dialog"}`)
+	r_pend, _ := fd_test_call(t, &h, `{"op":"dialog"}`)
 	defer delete(r_pend)
 	testing.expect(t, strings.contains(r_pend, `"pending":true`))
 	testing.expect(t, strings.contains(r_pend, `"kind":"open"`))
 	testing.expect(t, strings.contains(r_pend, `"allow_many":true`))
 
 	// Answer with 2 paths + filter index 0.
-	r_ok, app_ok := host_driver_dialog_op(&h, h.frame, "dialog-answer", `{"op":"dialog-answer","paths":["/tmp/a.vdeck","/tmp/b.pptx"],"filter":0}`)
+	r_ok, app_ok := fd_test_call(t, &h, `{"op":"dialog-answer","paths":["/tmp/a.vdeck","/tmp/b.pptx"],"filter":0}`)
 	defer delete(r_ok)
 	testing.expect(t, app_ok)
 	testing.expect(t, strings.contains(r_ok, `"status":"ok"`))
@@ -186,12 +194,12 @@ test_file_dialog_guards_cancel_error_multiselect_and_teardown :: proc(t: ^testin
 		defer dispatch_host = prev
 		testing.expect(t, fd_handle(&a, FD_SAVE_ID, .Activate))
 	}
-	r_many, _ := host_driver_dialog_op(&h, h.frame, "dialog-answer", `{"op":"dialog-answer","paths":["/tmp/1.vdeck","/tmp/2.vdeck"]}`)
+	r_many, _ := fd_test_call(t, &h, `{"op":"dialog-answer","paths":["/tmp/1.vdeck","/tmp/2.vdeck"]}`)
 	defer delete(r_many)
 	testing.expect(t, strings.contains(r_many, `"Too_Many_Paths"`))
 	testing.expect(t, h.file_dialog.pending) // still pending after invalid answer
 
-	r_cancel, _ := host_driver_dialog_op(&h, h.frame, "dialog-answer", `{"op":"dialog-answer","cancel":true}`)
+	r_cancel, _ := fd_test_call(t, &h, `{"op":"dialog-answer","cancel":true}`)
 	defer delete(r_cancel)
 	testing.expect_value(t, a.callbacks, 2)
 	testing.expect_value(t, a.last_kind, File_Dialog_Kind.Save)
@@ -206,7 +214,7 @@ test_file_dialog_guards_cancel_error_multiselect_and_teardown :: proc(t: ^testin
 		defer dispatch_host = prev
 		testing.expect(t, fd_handle(&a, FD_SAVE_ID, .Activate))
 	}
-	r_fail, _ := host_driver_dialog_op(&h, h.frame, "dialog-answer", `{"op":"dialog-answer","error":"Portal unavailable"}`)
+	r_fail, _ := fd_test_call(t, &h, `{"op":"dialog-answer","error":"Portal unavailable"}`)
 	defer delete(r_fail)
 	testing.expect_value(t, a.callbacks, 3)
 	testing.expect_value(t, a.last_status, File_Dialog_Status.Error)
@@ -608,7 +616,7 @@ test_file_dialog_desktop_policy_and_late_completion :: proc(t: ^testing.T) {
 
 	// 1. Named op registry alignment with #146/#175.
 	srv: driver.Server
-	file_dialog_register_ops(&srv, &h)
+	testing.expect_value(t, file_dialog_register_ops(&srv, &h), driver.Host_Op_Error.None)
 	acc_dlg, ok_dlg := driver.op_access(&srv, "dialog")
 	testing.expect(t, ok_dlg && acc_dlg == .Read)
 	acc_mode, ok_mode := driver.op_access(&srv, "dialog-mode")
@@ -633,13 +641,13 @@ test_file_dialog_desktop_policy_and_late_completion :: proc(t: ^testing.T) {
 		box         = box,
 	}
 
-	r_blk, _ := host_driver_dialog_op(&h, h.frame, "dialog-answer", `{"op":"dialog-answer","path":"/tmp/nope.md"}`)
+	r_blk, _ := fd_test_call(t, &h, `{"op":"dialog-answer","path":"/tmp/nope.md"}`)
 	defer delete(r_blk)
 	testing.expect(t, strings.contains(r_blk, `"Native_Dialog_Open"`))
 	testing.expect_value(t, a.callbacks, 0)
 	testing.expect(t, h.file_dialog.pending && h.file_dialog.native_open)
 
-	r_mblk, _ := host_driver_dialog_op(&h, h.frame, "dialog-mode", `{"op":"dialog-mode","automated":true}`)
+	r_mblk, _ := fd_test_call(t, &h, `{"op":"dialog-mode","automated":true}`)
 	defer delete(r_mblk)
 	testing.expect(t, strings.contains(r_mblk, `"Native_Dialog_Open"`))
 
@@ -657,15 +665,15 @@ test_file_dialog_desktop_policy_and_late_completion :: proc(t: ^testing.T) {
 	testing.expect_value(t, a.callbacks, 1)
 
 	// 3. Explicit automated mode and pre-armed answer policy.
-	r_auto, _ := host_driver_dialog_op(&h, h.frame, "dialog-mode", `{"op":"dialog-mode","automated":true}`)
+	r_auto, _ := fd_test_call(t, &h, `{"op":"dialog-mode","automated":true}`)
 	defer delete(r_auto)
 	testing.expect(t, strings.contains(r_auto, `"automated":true`))
 
-	r_arm, _ := host_driver_dialog_op(&h, h.frame, "dialog-answer", `{"op":"dialog-answer","arm":true,"paths":["/tmp/p1.vdeck","/tmp/p2.vdeck"],"filter":1}`)
+	r_arm, _ := fd_test_call(t, &h, `{"op":"dialog-answer","arm":true,"paths":["/tmp/p1.vdeck","/tmp/p2.vdeck"],"filter":1}`)
 	defer delete(r_arm)
 	testing.expect(t, strings.contains(r_arm, `"armed":true`))
 
-	r_q, _ := host_driver_dialog_op(&h, h.frame, "dialog", `{"op":"dialog"}`)
+	r_q, _ := fd_test_call(t, &h, `{"op":"dialog"}`)
 	defer delete(r_q)
 	testing.expect(t, strings.contains(r_q, `"automated":true`))
 	testing.expect(t, strings.contains(r_q, `"armed":true`))
