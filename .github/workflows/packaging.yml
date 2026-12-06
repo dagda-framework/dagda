@@ -1,0 +1,255 @@
+name: Packaging
+
+# Packages the counter on each OS, then installs and runs the result on a
+# separate, fresh runner that never built anything (see docs/packaging.md,
+# "What CI proves"). No job here uses a publisher credential: macOS builds
+# are signed ad hoc and with a throwaway self-signed test identity, Windows
+# builds are unsigned and signed with a throwaway self-signed test
+# certificate. Production signing and notarization are opt-in steps a
+# publisher runs with their own credentials.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  package-linux:
+    name: Package Linux (AppImage + prefix)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build dependencies, patchelf, desktop-file-utils and FUSE
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libsdl3-dev libfreetype-dev fonts-liberation \
+            patchelf desktop-file-utils fuse3
+
+      - name: Install the pinned Odin compiler
+        run: bash scripts/setup-odin.sh
+
+      - name: Run the packager unit tests
+        run: python3 tests/packaging/test_dagda_package.py
+
+      - name: Build the counter and a separate dagda-client
+        run: |
+          mkdir -p build
+          ./scripts/odin.sh build examples/counter -collection:dagda=. -o:speed -out:build/counter
+          ./scripts/odin.sh build examples/dagda-client -collection:dagda=. -out:build/dagda-client
+
+      - name: Package the counter
+        run: python3 scripts/dagda-package.py linux --manifest examples/counter/package.json --binary build/counter --out dist/linux
+
+      - name: Run the AppImage through FUSE on this host (system SDL3/FreeType present, bundle must win)
+        env:
+          SDL_VIDEODRIVER: dummy
+          SDL_AUDIODRIVER: dummy
+        run: |
+          appimage=$(ls dist/linux/*.AppImage)
+          python3 tests/packaging/packaged_counter_smoke.py --client build/dagda-client \
+            --socket "$RUNNER_TEMP/fuse.sock" --capture-dir "$RUNNER_TEMP" \
+            --loaded-libs 'for p in /proc/[0-9]*; do [ "$(cat $p/comm 2>/dev/null)" = counter ] && cat $p/maps; done; true' \
+            --expect-lib-root /tmp/.mount_ \
+            -- "$appimage"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: counter-linux
+          if-no-files-found: error
+          path: |
+            dist/linux/*.AppImage
+            dist/linux/*.tar.gz
+            build/dagda-client
+
+  clean-linux:
+    name: Clean Linux install and run
+    needs: package-linux
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: tests/packaging
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: counter-linux
+          path: artifact
+
+      - name: Install and run in pristine containers of this runner's Ubuntu release
+        run: |
+          image="ubuntu:$(. /etc/os-release && echo "$VERSION_ID")"
+          chmod +x artifact/build/dagda-client
+          bash tests/packaging/linux_clean_host.sh artifact/dist/linux artifact/build/dagda-client "$image"
+
+  package-macos:
+    name: Package macOS (.app + .dmg)
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install SDL3 and FreeType
+        run: brew install sdl3 freetype
+
+      - name: Install the pinned Odin compiler
+        run: bash scripts/setup-odin.sh
+
+      - name: Run the packager unit tests with the system Python
+        run: /usr/bin/python3 tests/packaging/test_dagda_package.py
+
+      - name: Build the counter and a separate dagda-client
+        run: |
+          mkdir -p build
+          ./scripts/odin.sh build examples/counter -collection:dagda=. -o:speed -out:build/counter
+          ./scripts/odin.sh build examples/dagda-client -collection:dagda=. -out:build/dagda-client
+          otool -L build/counter build/dagda-client
+
+      - name: Package, signed ad hoc
+        run: /usr/bin/python3 scripts/dagda-package.py macos --manifest examples/counter/package.json --binary build/counter --out dist/macos-adhoc
+
+      - name: Create a throwaway test signing identity (not a publisher credential)
+        run: bash tests/packaging/macos_test_identity.sh "$RUNNER_TEMP/test-identity"
+
+      - name: Package, signed with the test identity (hardened runtime, no timestamp)
+        run: |
+          /usr/bin/python3 scripts/dagda-package.py macos --manifest examples/counter/package.json \
+            --binary build/counter --out dist/macos-test-signed --no-timestamp
+          cp "$RUNNER_TEMP/test-identity/test-signing.pem" dist/macos-test-signed/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: counter-macos
+          if-no-files-found: error
+          path: |
+            dist/macos-adhoc/*.dmg
+            dist/macos-test-signed/*.dmg
+            dist/macos-test-signed/test-signing.pem
+            build/dagda-client
+
+  clean-macos:
+    name: Clean macOS install and run
+    needs: package-macos
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: tests/packaging
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: counter-macos
+          path: artifact
+
+      - name: Install from the ad hoc .dmg and run with Homebrew hidden
+        run: |
+          chmod +x artifact/build/dagda-client
+          bash tests/packaging/macos_clean_host.sh artifact/dist/macos-adhoc/*.dmg artifact/build/dagda-client adhoc
+
+      - name: Install from the test-signed .dmg and run with Homebrew hidden
+        run: |
+          bash tests/packaging/macos_clean_host.sh artifact/dist/macos-test-signed/*.dmg artifact/build/dagda-client \
+            test-signed artifact/dist/macos-test-signed/test-signing.pem
+
+  package-windows:
+    name: Package Windows (folder, zip, installer)
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install the pinned Odin compiler
+        shell: pwsh
+        run: '& ./scripts/setup-odin.ps1'
+
+      - name: Cache vcpkg SDL3 and FreeType
+        uses: actions/cache@v4
+        with:
+          path: C:\vcpkg\installed
+          key: windows-2025-vcpkg-sdl3-freetype-packaging-v1
+
+      - name: Install SDL3 and FreeType (vcpkg)
+        shell: pwsh
+        run: |
+          if (-not (Test-Path 'C:\vcpkg\installed\x64-windows\lib\SDL3.lib') -or -not (Test-Path 'C:\vcpkg\installed\x64-windows\lib\freetype.lib')) {
+            & C:\vcpkg\vcpkg.exe install sdl3:x64-windows freetype:x64-windows
+          }
+
+      - name: Install Inno Setup if the image lacks it
+        shell: pwsh
+        run: |
+          $iscc = 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe'
+          if (-not (Test-Path $iscc)) { choco install innosetup --version=6.4.3 -y --no-progress }
+          if (-not (Test-Path $iscc)) { throw 'ISCC.exe not found after install' }
+          (Get-Item $iscc).VersionInfo.ProductVersion
+
+      - name: Build the counter and a separate dagda-client
+        shell: pwsh
+        run: |
+          $env:LIB = "C:\vcpkg\installed\x64-windows\lib;$env:LIB"
+          New-Item -ItemType Directory -Force build | Out-Null
+          & ./scripts/odin.ps1 build examples/counter "-collection:dagda=." -o:speed "-out:build/counter.exe"
+          & ./scripts/odin.ps1 build examples/dagda-client "-collection:dagda=." "-out:build/dagda-client.exe"
+
+      - name: Run the packager unit tests, including the PE reader on the real counter.exe
+        shell: pwsh
+        env:
+          DAGDA_TEST_PE: build/counter.exe
+        run: python tests/packaging/test_dagda_package.py
+
+      - name: Package, unsigned
+        shell: pwsh
+        run: |
+          python scripts/dagda-package.py windows --manifest examples/counter/package.json --binary build/counter.exe `
+            --dll-dir C:\vcpkg\installed\x64-windows\bin --out dist/windows-unsigned --require-installer
+
+      - name: Create a throwaway test signing certificate (not a publisher credential)
+        shell: pwsh
+        run: '& ./tests/packaging/windows_test_certificate.ps1 -OutDir dist/windows-test-signed'
+
+      - name: Package, signed with the test certificate (this version and a later one, for the upgrade test)
+        shell: pwsh
+        run: |
+          python scripts/dagda-package.py windows --manifest examples/counter/package.json --binary build/counter.exe `
+            --dll-dir C:\vcpkg\installed\x64-windows\bin --out dist/windows-test-signed --require-installer
+          python scripts/dagda-package.py windows --manifest examples/counter/package.json --binary build/counter.exe `
+            --dll-dir C:\vcpkg\installed\x64-windows\bin --out dist/windows-upgrade --require-installer --version 0.5.1
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: counter-windows
+          if-no-files-found: error
+          path: |
+            dist/windows-unsigned/*.zip
+            dist/windows-unsigned/*-setup.exe
+            dist/windows-test-signed/*-setup.exe
+            dist/windows-test-signed/test-signing.cer
+            dist/windows-upgrade/*-setup.exe
+            build/dagda-client.exe
+
+  clean-windows:
+    name: Clean Windows install, upgrade and uninstall
+    needs: package-windows
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            tests/packaging
+            scripts
+            examples/counter
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: counter-windows
+          path: artifact
+
+      - name: Install, run, upgrade and uninstall
+        shell: pwsh
+        run: |
+          $upgrade = (Get-ChildItem artifact/dist/windows-upgrade/*-setup.exe).FullName
+          & ./tests/packaging/windows_clean_host.ps1 -Unsigned artifact/dist/windows-unsigned `
+            -Signed artifact/dist/windows-test-signed -Upgrade $upgrade `
+            -Client artifact/build/dagda-client.exe -TestCert artifact/dist/windows-test-signed/test-signing.cer
