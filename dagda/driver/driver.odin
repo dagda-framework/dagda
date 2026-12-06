@@ -171,6 +171,18 @@ write_toggle_state :: proc(b: ^strings.Builder, toggle: Maybe(dagda.Toggle_State
 	}
 }
 
+// write_menu_check adds "checked":true|false only for a menu item with a
+// resolved checked state (see dagda.menu_check_of), enabled or not. Ordinary
+// commands and other elements omit the key so existing consumers see no
+// change.
+write_menu_check :: proc(b: ^strings.Builder, table: []dagda.Menu_Check, el: dagda.Resolved_Element) {
+	checked, ok := dagda.menu_check_lookup(table, el.info.id)
+	if !ok {
+		return
+	}
+	strings.write_string(b, checked ? ",\"checked\":true" : ",\"checked\":false")
+}
+
 toggle_state_maybe :: proc(frame: dagda.Frame, el: dagda.Resolved_Element) -> Maybe(dagda.Toggle_State) {
 	if el.kind != .Button {
 		return nil
@@ -302,6 +314,7 @@ write_resolved_element :: proc(b: ^strings.Builder, frame: dagda.Frame, el: dagd
 	}
 	write_label_style(b, dagda.label_style_of(frame, el.info.id))
 	write_toggle_state(b, toggle_state_maybe(frame, el))
+	write_menu_check(b, frame.menu_checks, el)
 	write_tooltip(b, frame, el)
 	strings.write_string(b, ",\"actions\":[")
 	first := true

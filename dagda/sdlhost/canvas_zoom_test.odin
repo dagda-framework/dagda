@@ -148,6 +148,14 @@ test_canvas_zoom_crisp_text_pointer_driver_and_gestures :: proc(t: ^testing.T) {
 	up.button.down = false
 	testing.expect(t, host_dispatch_mouse_event(&h, &up))
 
+	// File drop over the same zoomed shape matches document coords; drop over chrome uses base coords.
+	drop_pt, drop_in, drop_hit, drop_id := drop_map_point(&h, {down.button.x, down.button.y})
+	testing.expect(t, drop_in && drop_hit && drop_id == CZ_SHAPE_ID)
+	testing.expect(t, math.abs(drop_pt.x - 260) < 0.5 && math.abs(drop_pt.y - 220) < 0.5)
+	ch_pt, ch_in, ch_hit, ch_id := drop_map_point(&h, {100, 40})
+	testing.expect(t, ch_in && ch_hit && ch_id == CZ_CHROME_ID)
+	testing.expect(t, math.abs(ch_pt.x - 100) < 0.5 && math.abs(ch_pt.y - 40) < 0.5)
+
 	// 3. Ctrl+wheel and Pinch dispatch to App.on_zoom; wheel without Ctrl or with open menu does not.
 	a.zoom.scale = 1.0
 	a.zoom.pan = {0, 0}

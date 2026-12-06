@@ -243,12 +243,26 @@ jobs:
           SDL_VIDEODRIVER=dummy python3 examples/toolbar-tooltips/tests/e2e_toolbar_tooltips.py
           SDL_VIDEODRIVER=offscreen python3 examples/toolbar-tooltips/tests/e2e_toolbar_tooltips.py
 
+      - name: Run the undo chord acceptance test
+        env:
+          SDL_AUDIODRIVER: dummy
+        run: |
+          SDL_VIDEODRIVER=dummy python3 examples/undo-chord/tests/e2e_undo_chord.py
+          SDL_VIDEODRIVER=offscreen python3 examples/undo-chord/tests/e2e_undo_chord.py
+
       - name: Run the slide context menu acceptance test
         env:
           MENUS: "1"
           SDL_VIDEODRIVER: dummy
           SDL_AUDIODRIVER: dummy
         run: python3 examples/slide-menu/tests/e2e_slide_menu.py
+
+      - name: Run the checked menu items acceptance test
+        env:
+          SDL_AUDIODRIVER: dummy
+        run: |
+          SDL_VIDEODRIVER=dummy python3 examples/deck-menus/tests/e2e_deck_menus.py
+          SDL_VIDEODRIVER=offscreen python3 examples/deck-menus/tests/e2e_deck_menus.py
 
       - name: Run the current-display fullscreen acceptance test
         env:
