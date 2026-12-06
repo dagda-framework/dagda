@@ -10,7 +10,7 @@ on:
     branches: [test/v070-native-multiwindow]
 
 env:
-  TARGET_SHA: ca47eec129de7a1edcd9fd96b4366449b235af76
+  TARGET_SHA: 53fc717bec4777bdc6937406ebd0e83b44dfffa7
 
 jobs:
   macos:
