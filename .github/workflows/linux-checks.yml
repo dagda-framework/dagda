@@ -382,6 +382,9 @@ jobs:
           SDL_AUDIODRIVER: dummy
         run: python3 examples/file-shortcuts/tests/dialog_e2e_test.py
 
+      - name: Run the macOS native NSOpenPanel appearance and cancel smoke
+        run: python3 examples/file-shortcuts/tests/native_panel_smoke.py
+
       - name: Run the macOS shortcuts process check
         run: python3 examples/shared-text/tests/macos_shortcuts_test.py
 
@@ -493,6 +496,16 @@ jobs:
           $env:LIB = "C:\vcpkg\installed\x64-windows\lib;$env:LIB"
           $env:PATH = "C:\vcpkg\installed\x64-windows\bin;$env:PATH"
           python examples/file-shortcuts/tests/dialog_e2e_test.py
+
+      - name: Run the Windows native IFileDialog appearance and cancel smoke
+        shell: pwsh
+        timeout-minutes: 5
+        run: |
+          $pin = (Get-Content -Raw dagda.lock | ConvertFrom-Json).platforms.'windows-amd64'
+          $env:ODIN = (Resolve-Path ".tools/odin-$($pin.version)/odin.exe").Path
+          $env:LIB = "C:\vcpkg\installed\x64-windows\lib;$env:LIB"
+          $env:PATH = "C:\vcpkg\installed\x64-windows\bin;$env:PATH"
+          python examples/file-shortcuts/tests/native_panel_smoke.py
 
       - name: Run the shared-text acceptance test on Windows
         shell: pwsh

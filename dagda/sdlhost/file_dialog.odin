@@ -87,9 +87,10 @@ File_Dialog_Armed :: struct {
 }
 
 // File_Dialog_Box is shared between the host thread and SDL's async native
-// dialog callback thread. It is freed only when ref_count reaches 0, so
-// closing the window while a native OS dialog is still open never causes a
-// use-after-free.
+// dialog callback thread. It is owned by a process-lifetime, thread-safe
+// allocator (runtime.heap_allocator()) and uses runtime.default_context() in
+// the SDL callback so late completion after sdlhost.run returns (when the
+// caller's allocator/context lifetime has ended) never touches host memory.
 @(private = "package")
 File_Dialog_Box :: struct {
 	mu:            sync.Mutex,
@@ -101,8 +102,8 @@ File_Dialog_Box :: struct {
 	filter_index:  int,
 	error_message: string,
 	wake_event:    u32, // SDL user event type to wake WaitEventTimeout without forcing a rebuild
+	wake_id:       u64, // Rebuild_Handle.id of the owning host so stale wakes never match a later host
 	allocator:     runtime.Allocator,
-	ctx:           runtime.Context,
 	c_title:       cstring,
 	c_location:    cstring,
 	c_filters:     []sdl.DialogFileFilter,
@@ -170,11 +171,13 @@ file_dialog_sdl_cb :: proc "c" (userdata: rawptr, filelist: [^]cstring, filter: 
 	if box == nil {
 		return
 	}
-	context = box.ctx
+	// Never restore a saved host/app Odin context: SDL may invoke this callback
+	// on another thread and after sdlhost.run returns.
+	context = runtime.default_context()
 	alloc := box.allocator
-
-	wake_event: u32
-	should_wake := false
+	if alloc.procedure == nil {
+		alloc = runtime.heap_allocator()
+	}
 
 	sync.mutex_lock(&box.mu)
 	if !box.closed && !box.completed {
@@ -226,18 +229,17 @@ file_dialog_sdl_cb :: proc "c" (userdata: rawptr, filelist: [^]cstring, filter: 
 			}
 		}
 		box.completed = true
-		wake_event = box.wake_event
-		should_wake = true
+		// Push the wake event while holding box.mu so teardown setting
+		// box.closed cannot race ahead of PushEvent. Tag data1 with wake_id
+		// (Rebuild_Handle.id) so a stale wake never matches a subsequent host.
+		if box.wake_event != 0 {
+			ev: sdl.Event
+			ev.type = sdl.EventType(box.wake_event)
+			ev.user.data1 = rawptr(uintptr(box.wake_id))
+			_ = sdl.PushEvent(&ev)
+		}
 	}
 	sync.mutex_unlock(&box.mu)
-
-	// Wake WaitEventTimeout without requesting an unconditional frame rebuild;
-	// host_poll_file_dialog will rebuild only if the app callback returns true.
-	if should_wake && wake_event != 0 {
-		ev: sdl.Event
-		ev.type = sdl.EventType(wake_event)
-		_ = sdl.PushEvent(&ev)
-	}
 	file_dialog_box_release(box)
 }
 
@@ -326,6 +328,7 @@ file_dialog_build_native_box :: proc(
 	loc: string,
 	filters: []File_Dialog_Filter,
 	wake_event: u32,
+	wake_id: u64,
 	alloc: runtime.Allocator,
 ) -> (box: ^File_Dialog_Box, ok: bool) {
 	b, box_err := new(File_Dialog_Box, alloc)
@@ -335,8 +338,8 @@ file_dialog_build_native_box :: proc(
 	b^ = {
 		ref_count  = 1,
 		wake_event = wake_event,
+		wake_id    = wake_id,
 		allocator  = alloc,
-		ctx        = context,
 	}
 	b.c_filter_strs.allocator = alloc
 	defer if !ok {
@@ -523,13 +526,14 @@ file_dialog_start :: proc(
 			filter_index  = filter_idx,
 			error_message = err_msg,
 			wake_event    = h.rebuild.event_type,
+			wake_id       = h.rebuild.id,
 			allocator     = alloc,
-			ctx           = context,
 		}
 		h.file_dialog.box = box
 		if box.wake_event != 0 {
 			ev: sdl.Event
 			ev.type = sdl.EventType(box.wake_event)
+			ev.user.data1 = rawptr(uintptr(box.wake_id))
 			_ = sdl.PushEvent(&ev)
 		}
 		return true
@@ -548,7 +552,9 @@ file_dialog_start :: proc(
 		return true
 	}
 
-	box, box_ok := file_dialog_build_native_box(title, loc, filters, h.rebuild.event_type, alloc)
+	// Native in-flight box uses process-lifetime, thread-safe heap ownership
+	// independent of the host/app allocator.
+	box, box_ok := file_dialog_build_native_box(title, loc, filters, h.rebuild.event_type, h.rebuild.id, runtime.heap_allocator())
 	if !box_ok {
 		file_dialog_clear_local(&h.file_dialog)
 		return false

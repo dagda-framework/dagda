@@ -377,7 +377,7 @@ test_file_dialog_async_cb_partial_alloc_chaining_and_late_shutdown :: proc(t: ^t
 	defer file_dialog_destroy(&h.file_dialog)
 
 	box, _ := new(File_Dialog_Box)
-	box^ = {ref_count = 2, allocator = context.allocator, ctx = context}
+	box^ = {ref_count = 2, allocator = context.allocator}
 	h.file_dialog = {
 		pending   = true,
 		kind      = .Open,
@@ -423,7 +423,7 @@ test_file_dialog_async_cb_partial_alloc_chaining_and_late_shutdown :: proc(t: ^t
 	b_alloc := mem.Allocator{procedure = budget_proc, data = &ba}
 
 	box_oom, _ := new(File_Dialog_Box)
-	box_oom^ = {ref_count = 2, allocator = b_alloc, ctx = context}
+	box_oom^ = {ref_count = 2, allocator = b_alloc}
 	h.file_dialog = {
 		pending   = true,
 		kind      = .Open,
@@ -441,7 +441,7 @@ test_file_dialog_async_cb_partial_alloc_chaining_and_late_shutdown :: proc(t: ^t
 
 	// 3. Late async completion after host teardown: no callback, no crash, zero leaks.
 	box_late, _ := new(File_Dialog_Box)
-	box_late^ = {ref_count = 2, allocator = context.allocator, ctx = context}
+	box_late^ = {ref_count = 2, allocator = context.allocator}
 	h.file_dialog = {
 		pending   = true,
 		kind      = .Save,
@@ -484,7 +484,7 @@ test_file_dialog_native_setup_allocator_failures :: proc(t: ^testing.T) {
 	for limit in 0 ..< 32 {
 		ba := Budget_Alloc{backing = context.allocator, limit = limit}
 		b_alloc := mem.Allocator{procedure = budget_proc, data = &ba}
-		box, ok := file_dialog_build_native_box("Open Deck", "/tmp/deck.vdeck", filters[:], 0, b_alloc)
+		box, ok := file_dialog_build_native_box("Open Deck", "/tmp/deck.vdeck", filters[:], 0, 0, b_alloc)
 		if ok {
 			testing.expect(t, box != nil)
 			testing.expect_value(t, len(box.c_filters), 2)
@@ -507,7 +507,7 @@ test_file_dialog_native_setup_allocator_failures :: proc(t: ^testing.T) {
 		win := sdl.CreateWindow("Props Test", 200, 120, {})
 		if win != nil {
 			defer sdl.DestroyWindow(win)
-			box, ok := file_dialog_build_native_box("Open Deck", "/tmp/deck.vdeck", filters[:], 0, context.allocator)
+			box, ok := file_dialog_build_native_box("Open Deck", "/tmp/deck.vdeck", filters[:], 0, 0, context.allocator)
 			testing.expect(t, ok && box != nil)
 			defer file_dialog_box_release(box)
 			props, pok := file_dialog_configure_props(win, .Open, true, box)
@@ -622,7 +622,7 @@ test_file_dialog_desktop_policy_and_late_completion :: proc(t: ^testing.T) {
 	//    dialog-answer and dialog-mode refuse with Native_Dialog_Open instead of
 	//    calling the app while the modal OS panel stays open.
 	box, _ := new(File_Dialog_Box)
-	box^ = {ref_count = 3, allocator = context.allocator, ctx = context} // +1 extra ref to test duplicate/late cb
+	box^ = {ref_count = 3, allocator = context.allocator} // +1 extra ref to test duplicate/late cb
 	h.file_dialog = {
 		pending     = true,
 		native_open = true,
@@ -685,4 +685,70 @@ test_file_dialog_desktop_policy_and_late_completion :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(a.last_paths), 2)
 	testing.expect_value(t, a.last_paths[0], "/tmp/p1.vdeck")
 	testing.expect_value(t, a.last_paths[1], "/tmp/p2.vdeck")
+}
+
+@(test)
+test_file_dialog_retired_host_allocator_and_no_stale_wake :: proc(t: ^testing.T) {
+	// A host/app allocator that remains addressable in memory after sdlhost.run
+	// returns, but is logically retired. Any post-run native SDL callback on an
+	// in-flight File_Dialog_Box MUST NOT touch the retired host allocator, MUST
+	// NOT invoke the app callback, and MUST NOT wake a subsequent host.
+	Retiring_Alloc :: struct {
+		backing:           runtime.Allocator,
+		retired:           bool,
+		post_retire_calls: int,
+	}
+	retiring_proc :: proc(allocator_data: rawptr, mode: mem.Allocator_Mode, size, alignment: int, old_memory: rawptr, old_size: int, loc: runtime.Source_Code_Location) -> ([]byte, mem.Allocator_Error) {
+		r := (^Retiring_Alloc)(allocator_data)
+		if r.retired {
+			r.post_retire_calls += 1
+		}
+		return r.backing.procedure(r.backing.data, mode, size, alignment, old_memory, old_size, loc)
+	}
+	ra := Retiring_Alloc{backing = context.allocator}
+	r_alloc := mem.Allocator{procedure = retiring_proc, data = &ra}
+
+	a: FD_App
+	defer fd_app_destroy(&a)
+
+	h: Host
+	h.viewport = {320, 120}
+	h.file_dialog.allocator = r_alloc
+	h.rebuild = {event_type = 0, id = 42}
+
+	filters := [1]File_Dialog_Filter{{name = "Decks", pattern = "vdeck"}}
+	// Native box is built with process-lifetime runtime.heap_allocator()
+	// independent of the host allocator r_alloc.
+	box, ok := file_dialog_build_native_box("Open", "/tmp/a.vdeck", filters[:], h.rebuild.event_type, h.rebuild.id, runtime.heap_allocator())
+	testing.expect(t, ok && box != nil)
+	box.ref_count = 2
+
+	title_s, _ := strings.clone("Open", r_alloc)
+	loc_s, _ := strings.clone("/tmp/a.vdeck", r_alloc)
+	h.file_dialog.pending = true
+	h.file_dialog.native_open = true
+	h.file_dialog.kind = .Open
+	h.file_dialog.title = title_s
+	h.file_dialog.default_location = loc_s
+	h.file_dialog.cb = fd_on_result
+	h.file_dialog.user_data = &a
+	h.file_dialog.box = box
+
+	// Host exits and destroys its local dialog state; caller's allocator retires.
+	file_dialog_destroy(&h.file_dialog)
+	ra.retired = true
+
+	// Late SDL callback fires on another thread after sdlhost.run has returned.
+	late_files := [2]cstring{"/tmp/late_after_run.vdeck", nil}
+	file_dialog_sdl_cb(box, raw_data(late_files[:]), 0)
+
+	testing.expect_value(t, ra.post_retire_calls, 0)
+	testing.expect_value(t, a.callbacks, 0)
+
+	// A subsequent host with a new rebuild ID has no pending dialog and receives no stale wake/callback.
+	h2: Host
+	h2.rebuild = {event_type = 0, id = 43}
+	defer file_dialog_destroy(&h2.file_dialog)
+	testing.expect(t, !host_poll_file_dialog(&h2))
+	testing.expect_value(t, a.callbacks, 0)
 }

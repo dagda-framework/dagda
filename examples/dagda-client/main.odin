@@ -16,6 +16,7 @@ usage :: proc() {
 	fmt.eprintln("       dagda-client <socket-path> preview <id> <edit> <base_revision> rect <x> <y> <width> <height>")
 	fmt.eprintln("       dagda-client <socket-path> commit  <id> <edit> <base_revision> text <text>")
 	fmt.eprintln("       dagda-client <socket-path> commit  <id> <edit> <base_revision> rect <x> <y> <width> <height>")
+	fmt.eprintln("       dagda-client <socket-path> raw     <json>")
 }
 
 run_client :: proc() -> int {
@@ -30,6 +31,12 @@ run_client :: proc() -> int {
 	defer strings.builder_destroy(&b)
 
 	switch cmd {
+	case "raw":
+		if len(os.args) != 4 {
+			usage()
+			return 2
+		}
+		strings.write_string(&b, os.args[3])
 	case "inspect":
 		if len(os.args) == 3 {
 			strings.write_string(&b, "{\"op\":\"inspect\"}")
