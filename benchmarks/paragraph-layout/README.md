@@ -1,10 +1,10 @@
 # Reusing paragraph layout
 
-Dagda caches measured grapheme advances and ascenders in the SDL host. On a warm 128-paragraph document, typing or resizing the styled prefix of one paragraph remeasures one paragraph. Recoloring it or moving the caret remeasures zero. The previous host measured all 128 paragraphs on each of five to seven layout passes per input.
+Dagda caches measured grapheme advances and ascenders in the SDL host. On a warm 128-paragraph document, typing in a paragraph or resizing its styled prefix remeasures one paragraph. Recoloring it or moving the caret remeasures zero. The previous host measured all 128 paragraphs on each of five to seven layout passes per input.
 
 ## Measurements
 
-The table gives median milliseconds from input to software present across 36 warm samples per operation and variant. The span lookup column isolates a smaller change that resolves style again only at a span boundary. The cached timing uses that same lookup with the paragraph cache enabled. The [raw samples](linux-samples.csv) include every timing, successful allocation request, requested byte count, and paragraph measurement count, plus a cold first frame for each process.
+The table gives median milliseconds from input to software present across 36 warm samples per operation and variant. The span lookup column isolates a smaller change that resolves style again only at a span boundary. The cached timing uses that same lookup with the paragraph cache enabled. Each [raw sample](linux-samples.csv) records elapsed time, allocation calls, total requested bytes and paragraph measurements. Each process also records its cold first frame.
 
 | Input | Original ms | Span lookup ms | With cache ms | Paragraphs measured, original → cache | Allocation calls, original → cache |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -13,7 +13,7 @@ The table gives median milliseconds from input to software present across 36 war
 | Size | 75.23 | 62.32 | 56.46 | 640 → 1 | 57 → 57 |
 | Caret | 24.20 | 11.56 | 6.19 | 640 → 0 | 55 → 55 |
 
-Keep the cache. Compared with span lookup alone it saved a median 5.37 ms on caret movement and 8.08 ms on typing. All three runs showed the same direction for every warm operation. A caret move still assembles five positioned layouts and requests 190,080 bytes of temporary storage. Rebuilds still validate all 128 spans. These are substantial remaining costs on this fixture.
+Keep the cache. Adding the cache to span lookup reduced median latency by 5.37 ms on caret movement and 8.08 ms on typing. All three runs showed the same direction for every warm operation. A caret move still assembles five positioned layouts and requests 190,080 bytes of temporary storage. Each timed rebuild also validates all 128 spans.
 
 The cold frame paid for admission with 407 allocation calls and 383,366 requested bytes, compared with 146 calls and 249,222 bytes on the original. Its three cached frame times were 120.17, 59.41, and 54.60 ms. Warm typing used two additional allocations to replace the edited paragraph's copy and cluster array. The other warm operations added no allocation calls.
 
