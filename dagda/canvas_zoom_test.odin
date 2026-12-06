@@ -83,4 +83,21 @@ test_canvas_zoom_region_pan_chrome_and_letterbox_hits :: proc(t: ^testing.T) {
 		testing.expect(t, !fb.has_zoom)
 		frame_destroy(&fb)
 	}
+
+	// Off-sheet zoomed element (x = -40..-10) at 50% zoom must NOT be hittable even though
+	// its transformed window rect falls inside the unshrunk zoom.region.
+	off_elems := [2]Canvas_Element{
+		{info = {id = CHROME_ID, role = "chrome.bar"}, kind = .Button, text = "Bar", bounds = {0, 0, 800, 80}},
+		{info = {id = Object_Id(99), role = "off.btn"}, kind = .Button, text = "Off", bounds = {-40, 200, 30, 40}},
+	}
+	off_c := Canvas{size = {800, 500}, elements = off_elems[:]}
+	fo, ok_o := resolve_canvas_zoom(off_c, {800, 500}, {scale = 0.5, pan = {0, 0}, region = region, chrome_ids = chrome[:]})
+	testing.expect(t, ok_o)
+	defer frame_destroy(&fo)
+	off_b := fo.elements[1].bounds
+	off_center := Point{off_b.x + off_b.width * 0.5, off_b.y + off_b.height * 0.5}
+	_, in_doc := window_point_to_canvas(fo.zoom_transform, off_center)
+	testing.expect(t, !in_doc)
+	_, off_hit := hit_test(fo, off_center)
+	testing.expect(t, !off_hit)
 }

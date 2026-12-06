@@ -120,6 +120,16 @@ canvas_zoom_transform :: proc(base: Canvas_Transform, zoom: Canvas_Zoom) -> (zt:
 		canvas   = base.canvas,
 		viewport = base.viewport,
 	}
+	// Intersect the region viewport with the transformed document sheet so
+	// zoomed painting and hit-testing agree with window_point_to_canvas and
+	// visible_canvas_bounds (e.g. at 50% zoom, off-sheet elements cannot be
+	// hit or painted in the zoomed-out margin outside [0, canvas.size)).
+	sheet_win := canvas_rect_to_window(zt, {0, 0, base.canvas.width, base.canvas.height})
+	ix0 := max(clip_win.x, sheet_win.x)
+	iy0 := max(clip_win.y, sheet_win.y)
+	ix1 := min(clip_win.x + clip_win.width, sheet_win.x + sheet_win.width)
+	iy1 := min(clip_win.y + clip_win.height, sheet_win.y + sheet_win.height)
+	clip_win = {x = ix0, y = iy0, width = max(ix1 - ix0, 0), height = max(iy1 - iy0, 0)}
 	return zt, clip_win, clip_canvas, true
 }
 
