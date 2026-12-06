@@ -1,6 +1,8 @@
 package sdlhost
 
 import "core:c"
+import "core:math"
+import "dagda:dagda"
 import sdl "vendor:sdl3"
 
 // Set individual colors to override the field palette. Omitted accents are
@@ -9,26 +11,98 @@ Editing_Colors :: struct {
 	text, background, caret, selection, preedit_background, focus_border: Maybe(sdl.Color),
 }
 
+Field_Editing_Colors :: struct {
+	id:               dagda.Object_Id,
+	text, background: Maybe(sdl.Color),
+}
+
 Editing_Palette :: struct {
 	text, background, caret, selection, preedit_background, focus_border: sdl.Color,
 }
 
+@(private = "package")
+Editing_Draw_Palette :: struct {
+	using palette: Editing_Palette,
+	preedit_text, preedit_underline: sdl.Color,
+	field_override: bool,
+}
+
+// Prefer the app's ink when readable. Otherwise use the higher-contrast
+// opaque black or white, based on relative sRGB luminance.
+@(private = "package")
+editing_ink :: proc(preferred, background: sdl.Color) -> sdl.Color {
+	luminance :: proc(c: sdl.Color) -> f64 {
+		linear :: proc(byte: u8) -> f64 {
+			s := f64(byte) / 255
+			return s <= 0.04045 ? s / 12.92 : math.pow((s + 0.055) / 1.055, 2.4)
+		}
+		return 0.2126*linear(c.r) + 0.7152*linear(c.g) + 0.0722*linear(c.b)
+	}
+	ink := preferred
+	ink.a = 255
+	a, b := luminance(ink) + 0.05, luminance(background) + 0.05
+	if max(a, b) >= 4.5 * min(a, b) { return ink }
+	return b / 0.05 > 1.05 / b ? sdl.Color{0, 0, 0, 255} : sdl.Color{255, 255, 255, 255}
+}
+
 editing_palette :: proc(colors: Editing_Colors, text, background: sdl.Color) -> Editing_Palette {
-	fg := colors.text.(sdl.Color) or_else text
-	bg := colors.background.(sdl.Color) or_else background
+	return editing_field_palette(colors, text, background, {}).palette
+}
+
+@(private = "package")
+editing_field_palette :: proc(colors: Editing_Colors, text, background: sdl.Color, field: Field_Editing_Colors) -> Editing_Draw_Palette {
 	mix :: proc(a, b: sdl.Color, percent: u32) -> sdl.Color {
 		channel :: proc(x, y: u8, p: u32) -> u8 {
 			return u8((u32(x)*(100-p) + u32(y)*p + 50)/100)
 		}
 		return {channel(a.r, b.r, percent), channel(a.g, b.g, percent), channel(a.b, b.b, percent), 255}
 	}
-	return {
-		text = fg, background = bg,
-		caret             = colors.caret.(sdl.Color) or_else fg,
-		selection         = colors.selection.(sdl.Color) or_else mix(bg, fg, 40),
-		preedit_background = colors.preedit_background.(sdl.Color) or_else mix(bg, fg, 20),
-		focus_border      = colors.focus_border.(sdl.Color) or_else mix(bg, fg, 65),
+	custom := field.text != nil || field.background != nil
+	fg := field.text.? or_else (colors.text.? or_else text)
+	bg := field.background.? or_else (colors.background.? or_else background)
+	ink := fg
+	if custom { ink = editing_ink(fg, bg) }
+	preedit_bg := colors.preedit_background.? or_else mix(bg, ink, 20)
+	preedit_text := sdl.Color{255, 244, 196, 255}
+	preedit_underline := sdl.Color{255, 206, 84, 255}
+	if custom {
+		preedit_text = editing_ink(fg, preedit_bg)
+		preedit_underline = preedit_text
 	}
+	return {
+		palette = {
+			text               = fg,
+			background         = bg,
+			caret              = colors.caret.? or_else ink,
+			selection          = colors.selection.? or_else mix(bg, ink, 40),
+			preedit_background = preedit_bg,
+			focus_border       = colors.focus_border.? or_else mix(bg, ink, 65),
+		},
+		preedit_text       = preedit_text,
+		preedit_underline  = preedit_underline,
+		field_override     = custom,
+	}
+}
+
+// Draw a contiguous run at its original baseline. Only split the run when
+// the highlight would hide its ink; offsets are relative to this run.
+@(private = "package")
+editing_draw_run :: proc(
+	font: ^Font, r: ^sdl.Renderer, text: string, x, baseline, px: f32,
+	style: Font_Style_Face, color: sdl.Color, palette: Editing_Draw_Palette,
+	sel_start, sel_end: int, scale_x, scale_y: f32,
+) {
+	start, end := clamp(sel_start, 0, len(text)), clamp(sel_end, 0, len(text))
+	if palette.field_override && start < end {
+		selected := editing_ink(color, palette.selection)
+		if selected != color {
+			pen := x + font_draw_text_baseline(font, r, text[:start], x, baseline, px, style, color, scale_x, scale_y)
+			pen += font_draw_text_baseline(font, r, text[start:end], pen, baseline, px, style, selected, scale_x, scale_y)
+			font_draw_text_baseline(font, r, text[end:], pen, baseline, px, style, color, scale_x, scale_y)
+			return
+		}
+	}
+	font_draw_text_baseline(font, r, text, x, baseline, px, style, color, scale_x, scale_y)
 }
 
 Caret_Blink :: struct {

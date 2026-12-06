@@ -387,7 +387,6 @@ styled_text_layout_build :: proc(
 					ascender   = pre_asc,
 					style      = .Regular,
 					underline  = false,
-					color      = sdl.Color{255, 244, 196, 255},
 					is_preedit = true,
 				})
 				pen_x += pre_w
@@ -618,7 +617,7 @@ styled_text_layout_draw :: proc(
 	layout: ^Styled_Text_Layout,
 	h: ^Host,
 	bounds: dagda.Rect,
-	palette: Editing_Palette,
+	palette: Editing_Draw_Palette,
 	focused: bool,
 	sx, sy: f32,
 	scale_x, scale_y: f32,
@@ -665,16 +664,16 @@ styled_text_layout_draw :: proc(
 				sdl.RenderFillRect(r, &pre_bg)
 
 				ime_ul := scale_frect(sdl.FRect{x = run_x, y = line_y + line.max_px + 2, w = max(run.width, 6), h = 2}, scale_x, scale_y)
-				sdl.SetRenderDrawColor(r, 255, 206, 84, 255)
+				set_edit_color(r, palette.preedit_underline)
 				sdl.RenderFillRect(r, &ime_ul)
 
 				if len(layout.preedit) > 0 {
-					_ = font_draw_text_baseline(&h.font, r, layout.preedit, run_x, baseline, run.px, run.style, run.color, scale_x, scale_y)
+					_ = font_draw_text_baseline(&h.font, r, layout.preedit, run_x, baseline, run.px, run.style, palette.preedit_text, scale_x, scale_y)
 				}
 			} else {
 				seg := layout.committed[run.byte_start:run.byte_end]
 				if len(seg) > 0 {
-					_ = font_draw_text_baseline(&h.font, r, seg, run_x, baseline, run.px, run.style, run.color, scale_x, scale_y)
+					editing_draw_run(&h.font, r, seg, run_x, baseline, run.px, run.style, run.color, palette, layout.sel_start - run.byte_start, layout.sel_end - run.byte_start, scale_x, scale_y)
 				}
 				if run.underline && run.width > 0 {
 					ul_y := math.floor(baseline) + max(math.round(run.px * 0.12), 2)
