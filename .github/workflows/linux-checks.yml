@@ -275,8 +275,8 @@ jobs:
         env:
           SDL_AUDIODRIVER: dummy
         run: |
-          SDL_VIDEODRIVER=dummy python3 examples/slide-sorter/tests/e2e_slide_sorter.py
-          SDL_VIDEODRIVER=offscreen python3 examples/slide-sorter/tests/e2e_slide_sorter.py
+          SDL_VIDEODRIVER=dummy python3 examples/slide-sorter-input/tests/e2e_slide_sorter_input.py
+          SDL_VIDEODRIVER=offscreen python3 examples/slide-sorter-input/tests/e2e_slide_sorter_input.py
 
       - name: Run the slide context menu acceptance test
         env:

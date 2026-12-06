@@ -12,7 +12,7 @@ import time
 
 ROOT = pathlib.Path(__file__).resolve().parents[3]
 ODIN = str(ROOT / "scripts" / "odin.sh")
-EXAMPLE = ROOT / "examples" / "slide-sorter"
+EXAMPLE = ROOT / "examples" / "slide-sorter-input"
 
 
 def send_driver(sock_path: str, req: dict) -> dict:
