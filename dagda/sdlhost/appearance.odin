@@ -1,5 +1,7 @@
 package sdlhost
 
+import "base:runtime"
+import "core:c"
 import "core:encoding/json"
 import "core:fmt"
 import "core:os"
@@ -54,19 +56,95 @@ Appearance_State :: struct {
 }
 
 @(private = "package")
+Platform_Font_Ref :: struct {
+	path:       string,
+	face_index: c.long, // >= 0: explicit TTC/font face index; < 0: match face_hint inside collection
+	face_hint:  string, // optional PostScript or family name for TTC face matching
+}
+
+@(private = "package")
 Platform_Font_List :: struct {
-	primary:   string,
-	fallbacks: [dynamic]string,
+	primary:   Platform_Font_Ref,
+	fallbacks: [dynamic]Platform_Font_Ref,
+}
+
+@(private = "package")
+platform_font_ref_destroy :: proc(r: ^Platform_Font_Ref) {
+	delete(r.path)
+	delete(r.face_hint)
+	r^ = {}
 }
 
 @(private = "package")
 platform_font_list_destroy :: proc(l: ^Platform_Font_List) {
-	delete(l.primary)
-	for f in l.fallbacks {
-		delete(f)
+	platform_font_ref_destroy(&l.primary)
+	for &f in l.fallbacks {
+		platform_font_ref_destroy(&f)
 	}
 	delete(l.fallbacks)
 	l^ = {}
+}
+
+@(private = "package")
+platform_font_ref_same :: proc(a, b: Platform_Font_Ref) -> bool {
+	if a.path != b.path { return false }
+	if a.face_index >= 0 && b.face_index >= 0 {
+		return a.face_index == b.face_index
+	}
+	if len(a.face_hint) > 0 || len(b.face_hint) > 0 {
+		return a.face_hint == b.face_hint
+	}
+	return a.face_index == b.face_index
+}
+
+@(private = "package")
+platform_font_list_set_primary :: proc(l: ^Platform_Font_List, path: string, face_index: c.long = 0, face_hint: string = "") -> bool {
+	if len(path) == 0 { return false }
+	p_clone, perr := strings.clone(path)
+	if perr != nil || len(p_clone) != len(path) {
+		delete(p_clone)
+		return false
+	}
+	h_clone: string
+	if len(face_hint) > 0 {
+		herr: runtime.Allocator_Error
+		h_clone, herr = strings.clone(face_hint)
+		if herr != nil || len(h_clone) != len(face_hint) {
+			delete(h_clone)
+			delete(p_clone)
+			return false
+		}
+	}
+	platform_font_ref_destroy(&l.primary)
+	l.primary = {path = p_clone, face_index = face_index, face_hint = h_clone}
+	return true
+}
+
+@(private = "package")
+platform_font_list_add_fallback :: proc(l: ^Platform_Font_List, path: string, face_index: c.long = 0, face_hint: string = "") -> bool {
+	if len(path) == 0 { return false }
+	probe := Platform_Font_Ref{path = path, face_index = face_index, face_hint = face_hint}
+	if platform_font_ref_same(l.primary, probe) { return false }
+	for existing in l.fallbacks {
+		if platform_font_ref_same(existing, probe) { return false }
+	}
+	p_clone, perr := strings.clone(path)
+	if perr != nil || len(p_clone) != len(path) {
+		delete(p_clone)
+		return false
+	}
+	h_clone: string
+	if len(face_hint) > 0 {
+		herr: runtime.Allocator_Error
+		h_clone, herr = strings.clone(face_hint)
+		if herr != nil || len(h_clone) != len(face_hint) {
+			delete(h_clone)
+			delete(p_clone)
+			return false
+		}
+	}
+	append(&l.fallbacks, Platform_Font_Ref{path = p_clone, face_index = face_index, face_hint = h_clone})
+	return true
 }
 
 // system_appearance returns the host's current normalized System_Appearance.
@@ -294,14 +372,19 @@ appearance_query_effective :: proc(s: ^Appearance_State) -> dagda.System_Appeara
 }
 
 @(private = "package")
-appearance_use_system_fonts :: proc(headless: bool) -> bool {
+appearance_is_headless_driver :: proc(video_driver: string) -> bool {
+	return video_driver == "dummy" || video_driver == "offscreen"
+}
+
+@(private = "package")
+appearance_use_system_fonts :: proc(deterministic: bool) -> bool {
 	if v, ok := os.lookup_env("DAGDA_FONT_SYSTEM", context.allocator); ok {
 		defer delete(v)
 		if b, bok := appearance_parse_bool(v); bok {
 			return b
 		}
 	}
-	return !headless
+	return !deterministic
 }
 
 @(private = "package")

@@ -72,7 +72,7 @@ build_canvas :: proc(ud: rawptr) -> dagda.Canvas {
 		st.change_count, st.click_count)
 
 	vp, ok := sdlhost.current_viewport()
-	size := ok ? vp : dagda.Size{560, 280}
+	size := ok ? vp : dagda.Size{760, 420}
 
 	st.elements = {
 		{info = {id = ID_TITLE, role = "appearance.title"}, kind = .Label, text = "System Appearance & Platform Font"},
@@ -92,9 +92,9 @@ build_canvas :: proc(ud: rawptr) -> dagda.Canvas {
 		dagda.layout_element(3, width = dagda.layout_percent(100)),
 		dagda.layout_element(4, width = dagda.layout_percent(100)),
 		dagda.layout_element(5, width = dagda.layout_percent(100)),
-		dagda.layout_element(6, width = dagda.layout_percent(100), max_width = 180),
+		dagda.layout_element(6, width = dagda.layout_percent(100), max_width = 200),
 	}
-	root := dagda.layout_column(items[:], gap = 8, padding = dagda.layout_padding_all(18))
+	root := dagda.layout_column(items[:], gap = 6, padding = dagda.layout_padding_all(14))
 	_ = sdlhost.layout_canvas(&canvas, root)
 	return canvas
 }
@@ -123,8 +123,8 @@ main :: proc() {
 	}
 	app := sdlhost.App{
 		title         = "Dagda — System Appearance",
-		width         = 560,
-		height        = 280,
+		width         = 760,
+		height        = 420,
 		user_data     = &st,
 		canvas        = build_canvas,
 		handle        = handle_action,

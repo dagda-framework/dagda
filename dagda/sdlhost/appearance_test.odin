@@ -148,7 +148,8 @@ when ODIN_OS == .Linux {
 		list, ok := platform_system_fonts()
 		defer platform_font_list_destroy(&list)
 		testing.expect(t, ok, "Linux fontconfig should resolve a system UI font")
-		testing.expect(t, len(list.primary) > 0, "primary font path should be non-empty")
-		testing.expect(t, os.exists(list.primary), "resolved primary font path should exist on disk")
+		testing.expect(t, len(list.primary.path) > 0, "primary font path should be non-empty")
+		testing.expect(t, os.exists(list.primary.path), "resolved primary font path should exist on disk")
+		testing.expect(t, list.primary.face_index >= 0, "fontconfig face_index should be non-negative")
 	}
 }

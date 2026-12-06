@@ -35,15 +35,17 @@ Platform queries are factored out of `host.odin` into `appearance_linux.odin`, `
 | --- | --- | --- | --- |
 | Light / Dark | `SDL_GetSystemTheme()` + GSettings `color-scheme` | `SDL_GetSystemTheme()` | `SDL_GetSystemTheme()` + `AppsUseLightTheme` |
 | Accent colour | GSettings `accent-color` (GNOME 47+) | `NSGlobalDomain` `AppleAccentColor` | `DWM\AccentColor` |
-| Text scale | GSettings `text-scaling-factor` | Default `1.0` (display scale via HiDPI) | `Accessibility\TextScaleFactor` |
+| Text scale | GSettings `text-scaling-factor` | `NSGlobalDomain` `UICTContentSizeCategoryName` / `ApplePreferredContentSizeCategoryName` when set; default `1.0` (macOS has no global text-scaling-factor float; display scale is HiDPI) | `Accessibility\TextScaleFactor` |
 | High contrast | GSettings `high-contrast` | `com.apple.universalaccess` `increaseContrast` | `SPI_GETHIGHCONTRAST` |
 | Reduced motion | GSettings `enable-animations == false` | `com.apple.universalaccess` `reduceMotion` | `SPI_GETCLIENTAREAANIMATION == 0` |
 
 Live changes are picked up on `SDL_EVENT_SYSTEM_THEME_CHANGED`, `SDL_EVENT_WINDOW_FOCUS_GAINED`, and a bounded 1-second periodic poll on live desktop video drivers (skipped on `dummy`, `offscreen`, and headless runs).
 
+> **Linux GSettings backend note**: Live mid-session updates for `reduced_motion` (`true → false`) and `text_scale` (`1.0 → 1.25 → 1.0`) in the same PID have been verified on X11 with the `dconf` GSettings backend. Backends that rely on a GLib main loop to dispatch file-monitor notifications (such as `GSETTINGS_BACKEND=keyfile`) may not deliver live updates without an active GLib main context.
+
 ### Deterministic Overrides & Inspection
 
-- **Headless runs (`--snap` / `--tree`)**: pin to `dagda.appearance_default()` (`color_scheme = .Dark`, `contrast = .Normal`, `text_scale = 1.0`, `reduced_motion = false`, `has_accent = false`) so captures stay identical across developer machines and CI runners.
+- **Headless runs (`--snap` / `--tree`) and `dummy`/`offscreen` video drivers**: automatically pin to `dagda.appearance_default()` (`color_scheme = .Dark`, `contrast = .Normal`, `text_scale = 1.0`, `reduced_motion = false`, `has_accent = false`) and `DEFAULT_FONT_PATHS` so both headless snapshots and live `--socket` driver captures under `dummy`/`offscreen` stay pixel-identical across developer machines and CI runners.
 - **Environment overrides** (applied in both live and headless runs):
   - `DAGDA_APPEARANCE_SCHEME=light|dark`
   - `DAGDA_APPEARANCE_ACCENT=#RRGGBB|#RRGGBBAA|none`
@@ -63,9 +65,10 @@ Live changes are picked up on `SDL_EVENT_SYSTEM_THEME_CHANGED`, `SDL_EVENT_WINDO
 
 On live desktop runs, `sdlhost` resolves the platform's default UI font and fallback chain before falling back to `DEFAULT_FONT_PATHS` / `DEFAULT_FALLBACK_FONT_PATHS`:
 
-- **Linux (`appearance_linux.odin`)**: dynamically loads `libfontconfig.so.1` via `dlopen` (no new link-time dependency), matches `"sans-serif:style=Regular"`, selects the primary outline font, and collects up to 16 deduplicated outline fallback fonts from `FcFontSort`.
-- **macOS (`appearance_darwin.odin`)**: selects Apple's system UI font (`SFNS.ttf` / `SFNSText.ttf` / `HelveticaNeue.ttc`) plus macOS script fallbacks (`GeezaPro`, `Hiragino`, `AppleSDGothicNeo`, `PingFang`, `Arial Unicode`).
-- **Windows (`appearance_windows.odin`)**: selects `Segoe UI` (`C:/Windows/Fonts/segoeui.ttf`) plus Windows script fallbacks (`YuGothM`, `malgun`, `msyh`, `meiryo`, `msgothic`, `arial`).
+- **Linux (`appearance_linux.odin`)**: dynamically loads `libfontconfig.so.1` via `dlopen` (no new link-time dependency), matches `"sans-serif:style=Regular"`, selects the primary outline font, and collects up to 16 deduplicated outline fallback fonts from `FcFontSort`, preserving each entry's fontconfig `index` for `.ttc` font collections.
+- **macOS (`appearance_darwin.odin`)**: resolves the language-aware OS UI face via Core Text (`CTFontCreateUIFontForLanguage(kCTFontUIFontSystem, 0, nil)`) and its OS fallback cascade via `CTFontCopyDefaultCascadeListForLanguages`, matching `.ttc` collection faces by PostScript name (`FT_Get_Postscript_Name`). Fixed macOS paths are only used as a last resort.
+- **Windows (`appearance_windows.odin`)**: resolves the live Windows Fonts directory via `GetWindowsDirectoryW` (supporting non-`C:` installs), queries the OS UI family via `SPI_GETNONCLIENTMETRICS` (`lfMessageFont.lfFaceName`), resolves its file path through `HKLM`/`HKCU` `...\Windows NT\CurrentVersion\Fonts`, and reads the OS fallback chain from `HKLM\...\FontLink\SystemLink` (`REG_MULTI_SZ`), matching `.ttc` collection faces by face name. Fixed filenames under `<WinDir>\Fonts` are only used as a last resort.
+- **Other targets (`appearance_other.odin`)**: uses SDL's cross-platform theme query and preserves `DEFAULT_FONT_PATHS` / `DEFAULT_FALLBACK_FONT_PATHS`.
 
 Precedence order:
 1. `DAGDA_FONT` environment variable (always wins if set and valid).

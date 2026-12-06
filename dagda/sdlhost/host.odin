@@ -3211,10 +3211,6 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 	callback_host = &h
 	defer callback_host = prev_callback_host
 	headless := run_is_headless(opts)
-	if !font_init_ex(&h.font, appearance_use_system_fonts(headless)) {
-		return 1
-	}
-	defer font_destroy(&h.font)
 
 	when ODIN_OS == .Windows {
 		if app.text_edit.enabled {
@@ -3258,6 +3254,12 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 		return 1
 	}
 	defer sdl.Quit()
+
+	deterministic := headless || appearance_is_headless_driver(string(sdl.GetCurrentVideoDriver()))
+	if !font_init_ex(&h.font, appearance_use_system_fonts(deterministic)) {
+		return 1
+	}
+	defer font_destroy(&h.font)
 	if tracing {
 		tracer_watch(&tracer)
 	}
@@ -3326,7 +3328,7 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 	dev := dev_session_begin(h.window, app, headless)
 	defer dev_session_end(&dev, h.window, app)
 
-	appearance_init(&h, headless)
+	appearance_init(&h, deterministic)
 	if !host_rebuild_frame(&h) {
 		return 1
 	}

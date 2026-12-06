@@ -318,8 +318,8 @@ font_init_ex :: proc(font: ^Font, use_system_fonts: bool) -> bool {
 	defer if has_sys_fonts {
 		platform_font_list_destroy(&sys_fonts)
 	}
-	if !loaded && has_sys_fonts && len(sys_fonts.primary) > 0 {
-		if font_load_face(font, sys_fonts.primary) {
+	if !loaded && has_sys_fonts && len(sys_fonts.primary.path) > 0 {
+		if font_load_face(font, sys_fonts.primary.path, sys_fonts.primary.face_index, sys_fonts.primary.face_hint) {
 			loaded = true
 		}
 	}
@@ -338,8 +338,8 @@ font_init_ex :: proc(font: ^Font, use_system_fonts: bool) -> bool {
 		return false
 	}
 	if has_sys_fonts {
-		for path in sys_fonts.fallbacks {
-			_ = font_add_fallback_face(font, path)
+		for fb in sys_fonts.fallbacks {
+			_ = font_add_fallback_face(font, fb.path, fb.face_index, fb.face_hint)
 		}
 	}
 	for path in DEFAULT_FALLBACK_FONT_PATHS {
@@ -363,18 +363,48 @@ font_init_with_paths :: proc(font: ^Font, primary_path: string, fallback_paths: 
 	return true
 }
 
+@(private = "file")
+ft_face_matches_hint :: proc(face: FT_Face, hint: string) -> bool {
+	if face == nil || len(hint) == 0 { return false }
+	if ps := FT_Get_Postscript_Name(face); ps != nil {
+		if strings.equal_fold(string(ps), hint) { return true }
+	}
+	if face.family_name != nil {
+		if strings.equal_fold(string(face.family_name), hint) { return true }
+	}
+	return false
+}
+
 // Open the native face and acquire its lifetime-owned path before publishing
 // either. A host allocator can decline a request with an empty result.
+// When face_index >= 0, opens that exact TTC/font face index. When face_index < 0
+// and face_hint is non-empty, scans collection faces to match PostScript or
+// family name (falling back to face 0 if no face matches).
 @(private = "package")
-font_open_face :: proc(lib: FT_Library, path: string, owner: mem.Allocator) -> (Fallback_Face, bool) {
+font_open_face :: proc(lib: FT_Library, path: string, owner: mem.Allocator, face_index: c.long = 0, face_hint: string = "") -> (Fallback_Face, bool) {
 	if len(path) == 0 { return {}, false }
 	buf, buf_err := make([]u8, len(path) + 1)
 	defer delete(buf)
 	if buf_err != nil || len(buf) != len(path) + 1 { return {}, false }
 	copy(buf, path)
 	buf[len(path)] = 0
+	cpath := cstring(raw_data(buf))
+	req_idx := face_index >= 0 ? face_index : c.long(0)
 	face: FT_Face
-	if FT_New_Face(lib, cstring(raw_data(buf)), 0, &face) != 0 { return {}, false }
+	if FT_New_Face(lib, cpath, req_idx, &face) != 0 { return {}, false }
+	if face_index < 0 && len(face_hint) > 0 && face.num_faces > 1 && !ft_face_matches_hint(face, face_hint) {
+		limit := min(face.num_faces, c.long(64))
+		for idx := c.long(1); idx < limit; idx += 1 {
+			probe: FT_Face
+			if FT_New_Face(lib, cpath, idx, &probe) != 0 { continue }
+			if ft_face_matches_hint(probe, face_hint) {
+				FT_Done_Face(face)
+				face = probe
+				break
+			}
+			FT_Done_Face(probe)
+		}
+	}
 	owned, err := strings.clone(path, owner)
 	if err != nil || len(owned) != len(path) {
 		delete(owned, owner)
@@ -425,12 +455,12 @@ font_load_styled_siblings :: proc(font: ^Font, base_path: string) {
 	}
 }
 
-font_load_face :: proc(font: ^Font, path: string) -> bool {
+font_load_face :: proc(font: ^Font, path: string, face_index: c.long = 0, face_hint: string = "") -> bool {
 	owner := font.allocator
 	if owner.procedure == nil { owner = context.allocator }
 	// path may be borrowed from the current font. Acquire it before replacing
 	// the old primary and its siblings or publishing the candidate allocator.
-	candidate, ok := font_open_face(font.lib, path, owner)
+	candidate, ok := font_open_face(font.lib, path, owner, face_index, face_hint)
 	if !ok { return false }
 	font_clear_metrics(font)
 	font_clear_primary(font)
@@ -440,20 +470,35 @@ font_load_face :: proc(font: ^Font, path: string) -> bool {
 	return true
 }
 
-font_add_fallback_face :: proc(font: ^Font, path: string) -> bool {
+font_add_fallback_face :: proc(font: ^Font, path: string, face_index: c.long = 0, face_hint: string = "") -> bool {
 	if !font.loaded || font.lib == nil || len(path) == 0 {
 		return false
 	}
-	if path == font.font_path {
+	if face_index >= 0 {
+		if path == font.font_path && font.face != nil && font.face.face_index == face_index {
+			return false
+		}
+		for fb in font.fallbacks {
+			if fb.path == path && fb.face != nil && fb.face.face_index == face_index {
+				return false
+			}
+		}
+	}
+	candidate, ok := font_open_face(font.lib, path, font.allocator, face_index, face_hint)
+	if !ok { return false }
+	// Deduplicate by resolved (path, face_index) after collection matching.
+	if candidate.path == font.font_path && font.face != nil && candidate.face.face_index == font.face.face_index {
+		delete(candidate.path, font.allocator)
+		FT_Done_Face(candidate.face)
 		return false
 	}
 	for fb in font.fallbacks {
-		if fb.path == path {
+		if fb.path == candidate.path && fb.face != nil && fb.face.face_index == candidate.face.face_index {
+			delete(candidate.path, font.allocator)
+			FT_Done_Face(candidate.face)
 			return false
 		}
 	}
-	candidate, ok := font_open_face(font.lib, path, font.allocator)
-	if !ok { return false }
 	if font.fallbacks.allocator.procedure == nil { font.fallbacks.allocator = font.allocator }
 	prev_len := len(font.fallbacks)
 	if _, err := append(&font.fallbacks, candidate); err != nil || len(font.fallbacks) != prev_len + 1 {

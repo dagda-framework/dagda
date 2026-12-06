@@ -130,6 +130,7 @@ platform_system_fonts :: proc() -> (list: Platform_Font_List, ok: bool) {
 	fc_default_sub := cast(proc "c" (rawptr))dynlib.symbol_address(lib, "FcDefaultSubstitute")
 	fc_font_sort := cast(proc "c" (rawptr, rawptr, c.int, ^rawptr, ^c.int) -> ^FcFontSet)dynlib.symbol_address(lib, "FcFontSort")
 	fc_get_str := cast(proc "c" (rawptr, cstring, c.int, ^cstring) -> c.int)dynlib.symbol_address(lib, "FcPatternGetString")
+	fc_get_int := cast(proc "c" (rawptr, cstring, c.int, ^c.int) -> c.int)dynlib.symbol_address(lib, "FcPatternGetInteger")
 	fc_set_destroy := cast(proc "c" (^FcFontSet))dynlib.symbol_address(lib, "FcFontSetDestroy")
 	fc_pat_destroy := cast(proc "c" (rawptr))dynlib.symbol_address(lib, "FcPatternDestroy")
 	fc_cfg_destroy := cast(proc "c" (rawptr))dynlib.symbol_address(lib, "FcConfigDestroy")
@@ -169,27 +170,24 @@ platform_system_fonts :: proc() -> (list: Platform_Font_List, ok: bool) {
 		if strings.has_suffix(path, ".pcf") || strings.has_suffix(path, ".pcf.gz") || strings.has_suffix(path, ".bdf") {
 			continue
 		}
-		if len(list.primary) == 0 {
-			if cloned, cerr := strings.clone(path); cerr == nil && len(cloned) == len(path) {
-				list.primary = cloned
+		face_idx: c.long = 0
+		if fc_get_int != nil {
+			fc_idx: c.int
+			if fc_get_int(fset.fonts[i], "index", 0, &fc_idx) == 0 && fc_idx >= 0 {
+				face_idx = c.long(fc_idx)
 			}
+		}
+		if len(list.primary.path) == 0 {
+			_ = platform_font_list_set_primary(&list, path, face_idx)
 			continue
 		}
 		if len(list.fallbacks) >= MAX_FALLBACKS {
 			break
 		}
-		if path == list.primary { continue }
-		dup := false
-		for existing in list.fallbacks {
-			if existing == path { dup = true; break }
-		}
-		if dup { continue }
-		if cloned, cerr := strings.clone(path); cerr == nil && len(cloned) == len(path) {
-			append(&list.fallbacks, cloned)
-		}
+		_ = platform_font_list_add_fallback(&list, path, face_idx)
 	}
 
-	if len(list.primary) == 0 {
+	if len(list.primary.path) == 0 {
 		platform_font_list_destroy(&list)
 		return {}, false
 	}
