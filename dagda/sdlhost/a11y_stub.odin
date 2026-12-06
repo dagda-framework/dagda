@@ -1,9 +1,9 @@
 #+build !linux
+#+build !windows
 package sdlhost
 
-// Platform accessibility adapter seam for non-Linux targets.
-// macOS NSAccessibility and Windows UI Automation adapters are not yet
-// implemented; non-Linux platforms compile no-ops and retain existing behavior.
+// Platform accessibility adapter seam for targets without a native adapter.
+// Linux uses a11y_linux.odin (AT-SPI2) and Windows uses a11y_windows.odin (UIA).
 
 A11y_State :: struct {
 	active:         bool,
