@@ -22,6 +22,9 @@ public static class Appear {
     public int iMenuWidth, iMenuHeight; public LOGFONTW lfMenuFont, lfStatusFont, lfMessageFont; public int iPaddedBorderWidth; }
   [DllImport("user32.dll", CharSet=CharSet.Unicode, SetLastError=true)]
   public static extern bool SystemParametersInfoW(uint a, uint b, ref NONCLIENTMETRICSW m, uint c);
+  [DllImport("user32.dll", SetLastError=true)]
+  public static extern bool SystemParametersInfoW(uint a, uint b, ref int v, uint c);
+  public static int ClientAreaAnimation() { int v = -1; SystemParametersInfoW(0x1042, 0, ref v, 0); return v; }
   public static NONCLIENTMETRICSW Metrics() { var m = new NONCLIENTMETRICSW(); m.cbSize = (uint)Marshal.SizeOf(m);
     if (!SystemParametersInfoW(0x29, m.cbSize, ref m, 0)) throw new Exception("SPI_GETNONCLIENTMETRICS " + Marshal.GetLastWin32Error()); return m; }
 }
@@ -29,7 +32,9 @@ public static class Appear {
 $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize'
 function Get-State {
   $p = Get-ItemProperty -Path $key -ErrorAction SilentlyContinue
+  $anim = [Appear]::ClientAreaAnimation()
   [ordered]@{ AppsUseLightTheme = $p.AppsUseLightTheme; SystemUsesLightTheme = $p.SystemUsesLightTheme;
+              SPI_GETCLIENTAREAANIMATION = $anim; reduced_motion = ($anim -eq 0);
               scheme = $(if ($p.AppsUseLightTheme -eq 0) { 'dark' } else { 'light' }) }
 }
 function Broadcast {

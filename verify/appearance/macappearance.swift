@@ -17,7 +17,11 @@ func state() -> [String: Any] {
         ?? (CFPreferencesCopyAppValue("AppleInterfaceStyle" as CFString, kCFPreferencesAnyApplication) as? String)
     _ = NSApplication.shared
     let eff = NSApp.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua])?.rawValue ?? "?"
+    let rmPref = CFPreferencesCopyAppValue("reduceMotion" as CFString, "com.apple.universalaccess" as CFString)
+    let rmWorkspace = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
     return ["AppleInterfaceStyle": style ?? "(unset)", "effective": eff,
+            "reduce_motion_pref": rmPref.map { "\($0)" } ?? "(unset)",
+            "reduced_motion": rmWorkspace,
             "scheme": eff == NSAppearance.Name.darkAqua.rawValue ? "dark" : "light"]
 }
 

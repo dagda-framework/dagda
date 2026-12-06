@@ -211,6 +211,10 @@ def main():
 
         # The OS scheme read by a separate helper must equal what the app reported first.
         c["initial_scheme_equals_os"] = first == original.get("scheme")
+        rm = re.search(r"\breduced_motion=(\d)", report["initial_observed"] or "")
+        if rm:
+            report["reduced_motion_app_vs_os"] = {"app": rm.group(1) == "1", "os": original.get("reduced_motion")}
+            c["reduced_motion_equals_os"] = (rm.group(1) == "1") == bool(original.get("reduced_motion"))
         c["changes_reported_by_on_appearance"] = (not a.dagda_font_line) or sum(
             1 for _, l in app.lines if "event=changed" in l) >= 2
         if a.dagda_font_line:
