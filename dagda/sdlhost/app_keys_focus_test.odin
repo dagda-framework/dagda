@@ -171,7 +171,6 @@ akf_has_outline :: proc(h: ^Host) -> bool {
 
 @(private = "file")
 akf_setup :: proc(t: ^testing.T, a: ^AKF_App) -> (Host, bool) {
-	sync.mutex_guard(&sdl_test_mu)
 	n1 := copy(a.single_buf[:], "abcd")
 	a.single_text = string(a.single_buf[:n1])
 	n2 := copy(a.multi_buf[:], "line1\nline2")
@@ -219,6 +218,7 @@ akf_teardown :: proc(h: ^Host) {
 
 @(test)
 test_app_key_up_down_delete_precedence_fields_menu_ime :: proc(t: ^testing.T) {
+	sync.mutex_guard(&sdl_test_mu)
 	a: AKF_App
 	h, ok := akf_setup(t, &a)
 	if !ok { return }
@@ -310,6 +310,7 @@ test_app_key_up_down_delete_precedence_fields_menu_ime :: proc(t: ^testing.T) {
 
 @(test)
 test_text_selection_observer_clears_box_outline_on_focus_move :: proc(t: ^testing.T) {
+	sync.mutex_guard(&sdl_test_mu)
 	a: AKF_App
 	h, ok := akf_setup(t, &a)
 	if !ok { return }
@@ -369,7 +370,44 @@ test_text_selection_observer_clears_box_outline_on_focus_move :: proc(t: ^testin
 	testing.expect(t, !h.text_edit.focused)
 	testing.expect(t, !a.last_sel.active)
 
-	// 3. Re-select box A, then focus field B via restore_text_focus: next frame omits outline.
+	// 3. Re-select box A, then Tab into field B: next frame omits outline,
+	//    field B is focused, and typing a marker lands at B's caret.
+	a.box_selected = true
+	testing.expect(t, host_rebuild_frame(&h))
+	testing.expect(t, akf_has_outline(&h))
+	tab_ev: sdl.Event
+	tab_ev.type = .KEY_DOWN
+	tab_ev.key.key = sdl.K_TAB
+	rebuild, _, pending := host_dispatch_key_event(&h, &tab_ev)
+	dagda.edit_destroy(&h.text_edit.session, &pending)
+	if rebuild {
+		testing.expect(t, host_rebuild_frame(&h))
+	}
+	testing.expect(t, host_sync_text_selection(&h))
+	testing.expect(t, !akf_has_outline(&h))
+	testing.expect(t, h.text_edit.focused && h.text_edit.active_id == AKF_SINGLE_ID)
+	marker_tab: sdl.Event
+	marker_tab.type = .TEXT_INPUT
+	marker_tab.text.text = "M"
+	testing.expect(t, host_dispatch_text_event(&h, &marker_tab))
+	testing.expect_value(t, a.single_text, "ab한cdM")
+
+	// 4. Driver-triggered app restore (dagda.Action only offers .Activate;
+	//    direct driver focus on a label is intentionally unsupported, so a
+	//    driver triggers focus moves via an app command calling
+	//    restore_text_focus). Set field text to "abcd" with caret at ab|cd,
+	//    blur by clicking empty space, re-select box A, then run the
+	//    driver-rebuild path (host_rebuild_cb) after restore_text_focus:
+	//    the very next frame omits box.outline and typing "Z" yields "abZcd".
+	n_reset := copy(a.single_buf[:], "abcd")
+	a.single_text = string(a.single_buf[:n_reset])
+	testing.expect(t, host_rebuild_frame(&h))
+	h.text_edit.session.anchor = 2
+	h.text_edit.session.caret = 2
+	testing.expect(t, host_dispatch_mouse_event(&h, &empty_click))
+	testing.expect(t, host_sync_text_selection(&h))
+	testing.expect(t, !h.text_edit.focused)
+
 	a.box_selected = true
 	testing.expect(t, host_rebuild_frame(&h))
 	testing.expect(t, akf_has_outline(&h))
@@ -379,8 +417,13 @@ test_text_selection_observer_clears_box_outline_on_focus_move :: proc(t: ^testin
 	scope := focus_restore_enter(true)
 	testing.expect(t, restore_text_focus(AKF_SINGLE_ID))
 	focus_restore_leave(scope, true)
-	testing.expect(t, host_rebuild_frame(&h))
-	testing.expect(t, host_sync_text_selection(&h))
+	testing.expect(t, host_rebuild_cb(&h))
 	testing.expect(t, !akf_has_outline(&h))
 	testing.expect(t, h.text_edit.focused && h.text_edit.active_id == AKF_SINGLE_ID)
+	testing.expect_value(t, h.text_edit.session.caret, 2)
+	marker_drv: sdl.Event
+	marker_drv.type = .TEXT_INPUT
+	marker_drv.text.text = "Z"
+	testing.expect(t, host_dispatch_text_event(&h, &marker_drv))
+	testing.expect_value(t, a.single_text, "abZcd")
 }

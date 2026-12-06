@@ -94,6 +94,18 @@ class Window:
         out = subprocess.check_output([str(self.client), str(self.socket), "inspect"], text=True, timeout=10)
         return json.loads(out)
 
+    def invoke(self, role, action="activate"):
+        el = self.find(role)
+        assert el is not None, f"role {role!r} not found"
+        out = subprocess.check_output(
+            [str(self.client), str(self.socket), "invoke", str(el["id"]), action],
+            text=True,
+            timeout=10,
+        )
+        reply = json.loads(out)
+        assert reply.get("ok"), reply
+        return reply
+
     def find(self, role):
         for el in self.inspect().get("elements", []):
             if el.get("role") == role:
@@ -247,6 +259,56 @@ def run_all(binary, client):
         st = w.status()
         assert st["focus_active"] == 0 and st["focus_id"] == 0, st
         print("PASS: Selection observer clears box outline on focus move and reports focus loss")
+    finally:
+        w.close()
+
+    # Scenario 4: Tab from selected box into an editable field clears box.outline
+    # in the very next inspected frame and places focus/caret in field.single.
+    w = Window(binary, client)
+    try:
+        w.click("box.a")
+        assert w.find("box.outline") is not None
+        assert w.status()["sel"] == 1
+
+        w.send("key tab")
+        w.settle()
+        assert w.find("box.outline") is None
+        st = w.status()
+        assert st["sel"] == 0 and st["focus_active"] == 1 and st["focus_id"] == 10, st
+        w.send("text M")
+        w.settle()
+        assert w.find("field.single")["text"] == "abcdM", w.find("field.single")
+        print("PASS: Tab from selected box into field clears outline in next frame and moves caret")
+    finally:
+        w.close()
+
+    # Scenario 5: Driver-triggered app restore (dagda.Action only offers .Activate;
+    # direct driver focus on a label is intentionally unsupported, so driver focus
+    # moves go through an app command calling restore_text_focus).
+    w = Window(binary, client)
+    try:
+        # Focus field.single and place caret at ab|cd.
+        w.click("field.single")
+        for cmd in (f"key {PRIMARY_MOD}+a", "key left", "key right", "key right"):
+            w.send(cmd)
+            w.settle()
+
+        # Click box.a: field.single blurs (saving caret at ab|cd) and box.outline appears.
+        w.click("box.a")
+        assert w.find("box.outline") is not None
+        st = w.status()
+        assert st["sel"] == 1 and st["focus_active"] == 0, st
+
+        # Driver invokes cmd.restore -> App.handle calls restore_text_focus(SINGLE_ID).
+        # The very next inspected frame omits box.outline and restores field.single at ab|cd.
+        w.invoke("cmd.restore", "activate")
+        assert w.find("box.outline") is None
+        st = w.status()
+        assert st["sel"] == 0 and st["focus_active"] == 1 and st["focus_id"] == 10, st
+        w.send("text Z")
+        w.settle()
+        assert w.find("field.single")["text"] == "abZcd", w.find("field.single")
+        print("PASS: Driver-triggered restore_text_focus clears outline in next frame and restores caret")
     finally:
         w.close()
 

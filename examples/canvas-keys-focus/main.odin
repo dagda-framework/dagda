@@ -17,6 +17,7 @@ BOX_ID :: dagda.Object_Id(12)
 OUTLINE_ID :: dagda.Object_Id(13)
 STATUS_ID :: dagda.Object_Id(14)
 MENU_ITEM_ID :: dagda.Object_Id(20)
+RESTORE_CMD_ID :: dagda.Object_Id(21)
 
 SIZE :: dagda.Size{width = 640, height = 360}
 
@@ -37,7 +38,7 @@ State :: struct {
 	elements:     [5]dagda.Canvas_Element,
 	editable:     [2]dagda.Object_Id,
 	multiline:    [1]dagda.Object_Id,
-	menu_items:   [1]sdlhost.Menu_Item,
+	menu_items:   [2]sdlhost.Menu_Item,
 	menus:        [1]sdlhost.Menu,
 }
 
@@ -80,6 +81,9 @@ handle :: proc(data: rawptr, id: dagda.Object_Id, action: dagda.Action) -> bool 
 	if id == BOX_ID {
 		s.box_selected = true
 		return true
+	}
+	if id == RESTORE_CMD_ID {
+		return sdlhost.restore_text_focus(SINGLE_ID)
 	}
 	return false
 }
@@ -159,7 +163,10 @@ main :: proc() {
 	s.last_key = "none"
 	s.editable = {SINGLE_ID, MULTI_ID}
 	s.multiline = {MULTI_ID}
-	s.menu_items = {{info = {id = MENU_ITEM_ID, role = "cmd.item"}, text = "Item", enabled = true}}
+	s.menu_items = {
+		{info = {id = MENU_ITEM_ID, role = "cmd.item"}, text = "Item", enabled = true},
+		{info = {id = RESTORE_CMD_ID, role = "cmd.restore"}, text = "Restore", enabled = true},
+	}
 	s.menus = {{text = "Edit", items = s.menu_items[:]}}
 
 	os.exit(sdlhost.run({
