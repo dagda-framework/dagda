@@ -1,0 +1,60 @@
+// macOS appearance helper for #170 acceptance (verification only).
+//   get                      -> JSON: AppleInterfaceStyle default, NSApp effective appearance
+//   set-osascript dark|light -> System Events "appearance preferences" (the Settings path)
+//   set-defaults dark|light  -> defaults AppleInterfaceStyle + AppleInterfaceThemeChangedNotification
+//   font                     -> JSON: system UI font name, family and file URL (Core Text)
+import AppKit
+import CoreText
+import Foundation
+
+func emit(_ obj: [String: Any]) {
+    let data = try! JSONSerialization.data(withJSONObject: obj, options: [.sortedKeys])
+    print(String(data: data, encoding: .utf8)!)
+}
+
+func state() -> [String: Any] {
+    let style = UserDefaults(suiteName: UserDefaults.globalDomain)?.string(forKey: "AppleInterfaceStyle")
+        ?? (CFPreferencesCopyAppValue("AppleInterfaceStyle" as CFString, kCFPreferencesAnyApplication) as? String)
+    _ = NSApplication.shared
+    let eff = NSApp.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua])?.rawValue ?? "?"
+    return ["AppleInterfaceStyle": style ?? "(unset)", "effective": eff,
+            "scheme": eff == NSAppearance.Name.darkAqua.rawValue ? "dark" : "light"]
+}
+
+let args = Array(CommandLine.arguments.dropFirst())
+guard let cmd = args.first else { print("usage: get|set-osascript|set-defaults|font"); exit(2) }
+switch cmd {
+case "get":
+    emit(state())
+case "set-osascript":
+    let dark = args.count > 1 && args[1] == "dark"
+    let src = "tell application \"System Events\" to tell appearance preferences to set dark mode to \(dark)"
+    var err: NSDictionary?
+    let ok = NSAppleScript(source: src)?.executeAndReturnError(&err) != nil
+    emit(["route": "osascript", "requested": dark ? "dark" : "light", "ok": ok,
+          "error": err.map { "\($0)" } ?? ""])
+    exit(ok ? 0 : 1)
+case "set-defaults":
+    let dark = args.count > 1 && args[1] == "dark"
+    CFPreferencesSetAppValue("AppleInterfaceStyle" as CFString, dark ? ("Dark" as CFString) : nil,
+                             kCFPreferencesAnyApplication)
+    let synced = CFPreferencesAppSynchronize(kCFPreferencesAnyApplication)
+    DistributedNotificationCenter.default().postNotificationName(
+        NSNotification.Name("AppleInterfaceThemeChangedNotification"), object: nil, userInfo: nil,
+        deliverImmediately: true)
+    emit(["route": "defaults+notification", "requested": dark ? "dark" : "light", "synced": synced])
+case "font":
+    let f = NSFont.systemFont(ofSize: NSFont.systemFontSize)
+    let ct = f as CTFont
+    let url = CTFontCopyAttribute(ct, kCTFontURLAttribute) as? URL
+    let traits = CTFontGetSymbolicTraits(ct)
+    emit(["source": "NSFont.systemFont + Core Text",
+          "postscript": CTFontCopyPostScriptName(ct) as String,
+          "family": CTFontCopyFamilyName(ct) as String,
+          "full_name": CTFontCopyFullName(ct) as String,
+          "style": (CTFontCopyName(ct, kCTFontStyleNameKey) as String?) ?? "",
+          "bold": traits.contains(.traitBold), "size": f.pointSize,
+          "file": url?.path ?? ""])
+default:
+    print("unknown \(cmd)"); exit(2)
+}

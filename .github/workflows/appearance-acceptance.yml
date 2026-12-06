@@ -1,0 +1,99 @@
+name: "#170 native appearance acceptance (temporary)"
+
+# Verification-only workflow on branch test/v070-native-appearance; never merged.
+# Each push runs the prerequisite probe (real SDL3 window, real OS light/dark
+# switch, OS UI font reference) on disposable macOS and Windows runners.
+# The feature step runs only when FEATURE_SHA names a #170 commit.
+on:
+  push:
+    branches: [test/v070-native-appearance]
+
+env:
+  FEATURE_SHA: ""
+
+jobs:
+  macos:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Provenance
+        run: |
+          mkdir -p "$RUNNER_TEMP/out"
+          { echo "harness=$(git rev-parse HEAD)"; echo "image=$ImageOS $ImageVersion"; sw_vers; } | tee "$RUNNER_TEMP/out/provenance.txt"
+      - name: Install SDL3, FreeType, fontTools; Odin
+        timeout-minutes: 10
+        run: |
+          brew install sdl3 freetype
+          python3 -m pip install --break-system-packages --quiet fonttools || python3 -m pip install --quiet fonttools
+          bash scripts/setup-odin.sh
+          brew list --versions sdl3 | tee -a "$RUNNER_TEMP/out/provenance.txt"
+      - name: Build the probe and helper
+        run: |
+          ./scripts/odin.sh build verify/appearance/theme_probe -out:verify/appearance/theme_probe
+          swiftc -O verify/appearance/macappearance.swift -o "$RUNNER_TEMP/macappearance"
+      - name: "Prerequisite: real light/dark switch observed by one running SDL window"
+        id: probe
+        timeout-minutes: 6
+        continue-on-error: true
+        run: python3 verify/appearance/verify_theme.py --helper "$RUNNER_TEMP/macappearance" --out "$RUNNER_TEMP/out/probe" --label probe probe
+      - name: Runner state after
+        if: always()
+        run: |
+          "$RUNNER_TEMP/macappearance" get | tee "$RUNNER_TEMP/out/state-after.json"
+          defaults read -g AppleInterfaceStyle 2>&1 | tee -a "$RUNNER_TEMP/out/state-after.json" || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: appearance-macos, path: "${{ runner.temp }}/out", retention-days: 30}
+      - name: Verdict
+        if: always()
+        run: test "${{ steps.probe.outcome }}" = success
+
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Provenance
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force "$env:RUNNER_TEMP/out" | Out-Null
+          "harness=$(git rev-parse HEAD)`nimage=$env:ImageOS $env:ImageVersion`n$([Environment]::OSVersion.VersionString)`n$((Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion').DisplayVersion) build $((Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion').CurrentBuild)`nuser=$env:USERNAME session=$((Get-Process -Id $PID).SessionId)" | Tee-Object "$env:RUNNER_TEMP/out/provenance.txt"
+      - name: Install the pinned Odin compiler
+        shell: pwsh
+        run: '& ./scripts/setup-odin.ps1'
+      - name: Install SDL3 and FreeType (vcpkg); fontTools
+        shell: pwsh
+        timeout-minutes: 15
+        run: |
+          if (-not (Test-Path 'C:\vcpkg\installed\x64-windows\lib\SDL3.lib')) { & C:\vcpkg\vcpkg.exe install sdl3:x64-windows freetype:x64-windows }
+          python -m pip install --quiet fonttools
+      - name: Build the probe
+        shell: pwsh
+        run: |
+          $pin = (Get-Content -Raw dagda.lock | ConvertFrom-Json).platforms.'windows-amd64'
+          $odin = (Resolve-Path ".tools/odin-$($pin.version)/odin.exe").Path
+          $env:LIB = "C:\vcpkg\installed\x64-windows\lib;$env:LIB"
+          & $odin build verify/appearance/theme_probe -out:verify/appearance/theme_probe.exe
+          if ($LASTEXITCODE -ne 0) { throw "build failed" }
+      - name: "Prerequisite: real light/dark switch observed by one running SDL window"
+        id: probe
+        shell: pwsh
+        timeout-minutes: 6
+        continue-on-error: true
+        env: {PYTHONIOENCODING: utf-8}
+        run: |
+          $env:PATH = "C:\vcpkg\installed\x64-windows\bin;$env:PATH"
+          python verify/appearance/verify_theme.py --helper verify/appearance/winappearance.ps1 --out "$env:RUNNER_TEMP/out/probe" --label probe probe
+          exit $LASTEXITCODE
+      - name: Runner state after
+        if: always()
+        shell: pwsh
+        run: '& ./verify/appearance/winappearance.ps1 get | Tee-Object "$env:RUNNER_TEMP/out/state-after.json"'
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: appearance-windows, path: "${{ runner.temp }}/out", retention-days: 30}
+      - name: Verdict
+        if: always()
+        shell: pwsh
+        run: if ('${{ steps.probe.outcome }}' -ne 'success') { exit 1 }
