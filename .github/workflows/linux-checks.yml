@@ -32,6 +32,9 @@ jobs:
       - name: Run the first-app guide smoke test
         run: python3 tests/docs/first_app_smoke.py
 
+      - name: Run the AGENTS.md and app-authoring skill smoke test
+        run: python3 tests/docs/agent_guide_smoke.py
+
       - name: Run the Odin test suites
         env:
           SDL_VIDEODRIVER: dummy
@@ -377,6 +380,9 @@ jobs:
 
       - name: Run the first-app guide smoke test
         run: python3 tests/docs/first_app_smoke.py
+
+      - name: Run the AGENTS.md and app-authoring skill smoke test
+        run: python3 tests/docs/agent_guide_smoke.py
 
       - name: Run the SDL host test suite
         env:
