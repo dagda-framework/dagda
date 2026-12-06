@@ -104,11 +104,15 @@ def window_fit(h, pid, shot, out_png):
     crop = im.crop(box)
     crop.save(out_png)
     W, H = crop.size
-    bg = crop.getpixel((W - 3, H - 3))
+    # macOS windows have ~10 pt rounded bottom corners where the desktop shows
+    # through: sample the background at the bottom centre and skip a 16 px
+    # band at each corner when scanning.
+    bg = crop.getpixel((W // 2, H - 5))
     far = lambda p: max(abs(p[i] - bg[i]) for i in range(3)) > 24
     px = crop.load()
-    last_row = max((y for y in range(H - 2) if any(far(px[x, y]) for x in range(2, W - 2, 2))), default=-1)
-    last_col = max((x for x in range(W - 2) if any(far(px[x, y]) for y in range(2, H - 2, 2))), default=-1)
+    k = 16
+    last_row = max((y for y in range(H - 2) if any(far(px[x, y]) for x in range(k, W - k, 2))), default=-1)
+    last_col = max((x for x in range(W - 2) if any(far(px[x, y]) for y in range(k, H - k, 2))), default=-1)
     return {"window": win, "crop_px": [W, H], "background": bg,
             "bottom_margin_px": H - 1 - last_row, "right_margin_px": W - 1 - last_col}
 
