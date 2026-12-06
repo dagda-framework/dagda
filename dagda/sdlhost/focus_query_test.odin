@@ -217,16 +217,17 @@ test_current_focused_button_tab_shift_tab_rebuild_and_scope :: proc(t: ^testing.
 test_current_focused_button_host_run_and_driver :: proc(t: ^testing.T) {
 	sync.mutex_guard(&sdl_test_mu)
 	Run_State :: struct {
-		app:           FKB_App,
-		handle:        Rebuild_Handle,
-		is_ready:      bool,
-		done:          bool,
-		sock_path:     string,
-		connected:     bool,
-		wrote:         bool,
-		read_ok:       bool,
-		inspect_ok:    bool,
-		saw_up_id:     Focused_Button,
+		app:        FKB_App,
+		handle:     Rebuild_Handle,
+		done:       bool,
+		sock_path:  string,
+		connected:  bool,
+		wrote:      bool,
+		read_ok:    bool,
+		inspect_ok: bool,
+		saw_up_id:  Focused_Button,
+		worker:     ^thread.Thread,
+		watchdog:   ^thread.Thread,
 	}
 	rs: Run_State
 	rs.app.headline = "Deck"
@@ -239,70 +240,6 @@ test_current_focused_button_host_run_and_driver :: proc(t: ^testing.T) {
 	defer _ = os.remove(sock_dir)
 	rs.sock_path = fmt.tprintf("%s/x.sock", sock_dir)
 	defer _ = os.remove(rs.sock_path)
-
-	driver_thread := thread.create_and_start_with_data(&rs, proc(p: rawptr) {
-		s := (^Run_State)(p)
-		ready := false
-		for _ in 0 ..< 300 {
-			if sync.atomic_load_explicit(&s.is_ready, .Acquire) {
-				ready = true
-				break
-			}
-			time.sleep(5 * time.Millisecond)
-		}
-		if !ready {
-			return
-		}
-		defer {
-			// Bounded fallback close so a failure never strands the host.
-			closed := false
-			for _ in 0 ..< 100 {
-				if sync.atomic_load_explicit(&s.done, .Acquire) {
-					closed = true
-					break
-				}
-				time.sleep(5 * time.Millisecond)
-			}
-			if !closed {
-				request_close(s.handle)
-			}
-		}
-
-		fd, ok := driver.connect_unix(s.sock_path)
-		if !ok {
-			return
-		}
-		s.connected = true
-		defer driver.close_socket(fd)
-
-		if !driver.write_all(fd, "{\"op\":\"inspect\",\"role\":\"slide.thumb\"}\n") {
-			return
-		}
-		s.wrote = true
-		reader := driver.Line_Reader{fd = fd}
-		line, rok := driver.read_line(&reader)
-		if !rok {
-			return
-		}
-		defer delete(line)
-		s.read_ok = true
-		s.inspect_ok = strings.contains(line, `"ok":true`) &&
-			strings.contains(line, `"id":0`) &&
-			strings.contains(line, `"id":1`)
-
-		// Push Tab, Tab (focus thumb 2), Up -> on_key handles Up and closes.
-		push_key :: proc(k: sdl.Keycode) {
-			ev: sdl.Event
-			ev.type = .KEY_DOWN
-			ev.key.key = k
-			_ = sdl.PushEvent(&ev)
-			ev.type = .KEY_UP
-			_ = sdl.PushEvent(&ev)
-		}
-		push_key(sdl.K_TAB)
-		push_key(sdl.K_TAB)
-		push_key(sdl.K_UP)
-	})
 
 	app := App{
 		title                 = "Focus Query Test",
@@ -326,14 +263,72 @@ test_current_focused_button_host_run_and_driver :: proc(t: ^testing.T) {
 		on_ready              = proc(d: rawptr, handle: Rebuild_Handle) {
 			s := (^Run_State)(d)
 			s.handle = handle
-			sync.atomic_store_explicit(&s.is_ready, true, .Release)
+			// Independent watchdog guarantees host closes even if driver I/O stalls.
+			s.watchdog = thread.create_and_start_with_data(s, proc(p: rawptr) {
+				st := (^Run_State)(p)
+				for _ in 0 ..< 200 {
+					if sync.atomic_load_explicit(&st.done, .Acquire) {
+						return
+					}
+					time.sleep(10 * time.Millisecond)
+				}
+				request_close(st.handle)
+			})
+			s.worker = thread.create_and_start_with_data(s, proc(p: rawptr) {
+				st := (^Run_State)(p)
+				fd, ok := driver.connect_unix(st.sock_path)
+				if !ok {
+					sync.atomic_store_explicit(&st.done, true, .Release)
+					request_close(st.handle)
+					return
+				}
+				st.connected = true
+				defer driver.close_socket(fd)
+
+				if !driver.write_all(fd, "{\"op\":\"inspect\",\"role\":\"slide.thumb\"}\n") {
+					sync.atomic_store_explicit(&st.done, true, .Release)
+					request_close(st.handle)
+					return
+				}
+				st.wrote = true
+				reader := driver.Line_Reader{fd = fd}
+				line, rok := driver.read_line(&reader)
+				if !rok {
+					sync.atomic_store_explicit(&st.done, true, .Release)
+					request_close(st.handle)
+					return
+				}
+				defer delete(line)
+				st.read_ok = true
+				st.inspect_ok = strings.contains(line, `"ok":true`) &&
+					strings.contains(line, `"id":0`) &&
+					strings.contains(line, `"id":1`)
+
+				push_key :: proc(k: sdl.Keycode) {
+					ev: sdl.Event
+					ev.type = .KEY_DOWN
+					ev.key.key = k
+					_ = sdl.PushEvent(&ev)
+					ev.type = .KEY_UP
+					_ = sdl.PushEvent(&ev)
+				}
+				push_key(sdl.K_TAB)
+				push_key(sdl.K_TAB)
+				push_key(sdl.K_UP)
+			})
 		},
 	}
 
 	code := run(app, {socket_path = rs.sock_path})
 	sync.atomic_store_explicit(&rs.done, true, .Release)
-	thread.join(driver_thread)
-	thread.destroy(driver_thread)
+	if rs.worker != nil {
+		thread.join(rs.worker)
+		thread.destroy(rs.worker)
+	}
+	if rs.watchdog != nil {
+		thread.join(rs.watchdog)
+		thread.destroy(rs.watchdog)
+	}
 
 	testing.expect_value(t, code, 0)
 	testing.expect(t, rs.connected)
