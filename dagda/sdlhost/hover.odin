@@ -57,10 +57,21 @@ hover_over_menu :: proc(h: ^Host, p: dagda.Point) -> bool {
 
 hover_target :: proc(h: ^Host, p: dagda.Point) -> (ev: Hover_Event, has_zone: bool) {
 	ev.point = p
-	if h.frame.has_canvas {
-		ev.point, _ = window_to_canvas_unclamped(h.frame.transform, p)
-	}
 	ev.target_id, ev.has_target = dagda.hit_test(h.frame, p)
+	if h.frame.has_canvas {
+		use_zoom := false
+		if h.frame.has_zoom {
+			if ev.has_target {
+				if el, ok := dagda.find(h.frame, ev.target_id); ok {
+					use_zoom = el.zoomed
+				}
+			} else if dagda.contains(h.frame.zoom_clip_window, p) {
+				use_zoom = true
+			}
+		}
+		t := use_zoom ? h.frame.zoom_transform : h.frame.transform
+		ev.point, _ = window_to_canvas_unclamped(t, p)
+	}
 	if !ev.has_target || !h.frame.has_canvas || h.app.on_pointer == nil {
 		return
 	}

@@ -209,6 +209,13 @@ jobs:
           SDL_VIDEODRIVER=dummy python3 examples/canvas-keys-focus/tests/e2e_canvas_keys_focus.py
           SDL_VIDEODRIVER=offscreen python3 examples/canvas-keys-focus/tests/e2e_canvas_keys_focus.py
 
+      - name: Run the canvas zoom acceptance test
+        env:
+          SDL_AUDIODRIVER: dummy
+        run: |
+          SDL_VIDEODRIVER=dummy python3 examples/canvas-zoom/tests/e2e_canvas_zoom.py
+          SDL_VIDEODRIVER=offscreen python3 examples/canvas-zoom/tests/e2e_canvas_zoom.py
+
       - name: Run the action origin test
         env:
           SDL_VIDEODRIVER: dummy

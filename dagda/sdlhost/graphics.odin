@@ -121,7 +121,7 @@ graphic_draw :: proc(h: ^Host, el: dagda.Resolved_Element, b: sdl.FRect, sx, sy:
 		sdl.GetRenderDrawBlendMode(r, &old_blend)
 		sdl.SetRenderDrawBlendMode(r, sdl.BLENDMODE_BLEND)
 		defer sdl.SetRenderDrawBlendMode(r, old_blend)
-		scale := h.frame.has_canvas ? h.frame.transform.scale : 1
+		scale := frame_canvas_scale(h.frame, el.zoomed)
 		if el.kind == .Line {
 			draw_line(r, b, g, scale*sx, scale*sy)
 		} else {

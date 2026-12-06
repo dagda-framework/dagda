@@ -179,6 +179,7 @@ Styled_Text_Layout :: struct {
 	sel_start:           int,
 	sel_end:             int,
 	preedit_caret_bytes: int,
+	zoomed:              bool,
 }
 
 @(private = "package")
@@ -345,17 +346,18 @@ styled_text_layout_build :: proc(
 	default_valign: dagda.Label_V_Align = .Top,
 ) -> (layout: Styled_Text_Layout) {
 	when FRAME_PROBE { if probe.active != .None { probe.styled_layouts += 1 } }
-	tx, first_y, layout_base_px, _, view_w, view_h := text_edit_multiline_layout(frame, bounds)
+	zoomed := frame_element_zoomed(frame, styled.id)
+	tx, first_y, layout_base_px, _, view_w, view_h := text_edit_multiline_layout(frame, bounds, zoomed)
 	base_px := default_px > 0 ? default_px : layout_base_px
 	if default_px > 0 && default_valign == .Top {
-		text_scale: f32 = frame.has_canvas ? clamp(frame.transform.scale, 0.4, 2.0) : 1.0
-		pad_y := max(12 * text_scale, 8)
-		vis := text_edit_visible_rect(frame, bounds)
+		text_scale := frame_text_scale(frame, zoomed)
+		pad_y := max(12 * text_scale, zoomed ? 3 : 8)
+		vis := text_edit_visible_rect(frame, bounds, zoomed)
 		pad_top := min(pad_y, max((vis.height - math.ceil(base_px * 1.35)) * 0.5, 0))
 		first_y = vis.y + pad_top
 		view_h = max(vis.height - 2 * pad_top, 0)
 	}
-	canvas_scale: f32 = frame.has_canvas ? frame.transform.scale : 1.0
+	canvas_scale := frame_canvas_scale(frame, zoomed)
 	layout = {
 		text_x              = tx,
 		first_line_y        = first_y,
@@ -368,6 +370,7 @@ styled_text_layout_build :: proc(
 		sel_start           = clamp(sel_start, 0, len(committed)),
 		sel_end             = clamp(sel_end, clamp(sel_start, 0, len(committed)), len(committed)),
 		preedit_caret_bytes = clamp(preedit_caret_bytes, 0, len(preedit)),
+		zoomed              = zoomed,
 	}
 	layout.lines.allocator = allocator
 	layout.runs.allocator = allocator
@@ -649,7 +652,7 @@ styled_text_layout_draw :: proc(
 	scale_x, scale_y: f32,
 ) {
 	r := h.renderer
-	vis := text_edit_visible_rect(h.frame, bounds)
+	vis := text_edit_visible_rect(h.frame, bounds, layout.zoomed)
 	draw_origin_x := layout.text_x - sx
 	draw_origin_y := layout.first_line_y - sy
 

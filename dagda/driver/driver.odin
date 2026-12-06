@@ -211,7 +211,7 @@ write_tooltip :: proc(b: ^strings.Builder, frame: dagda.Frame, el: dagda.Resolve
 	strings.write_byte(b, '}')
 }
 
-write_resolved_element :: proc(b: ^strings.Builder, el: dagda.Resolved_Element, has_canvas := false, canvas: dagda.Size = {}, style: dagda.Label_Style = {}, toggle: Maybe(dagda.Toggle_State) = nil, tooltips: []dagda.Tooltip_Entry = nil) {
+write_resolved_element :: proc(b: ^strings.Builder, frame: dagda.Frame, el: dagda.Resolved_Element) {
 	strings.write_string(b, "{\"id\":")
 	strings.write_u64(b, u64(el.info.id))
 	strings.write_string(b, ",\"role\":")
@@ -229,40 +229,52 @@ write_resolved_element :: proc(b: ^strings.Builder, el: dagda.Resolved_Element, 
 	strings.write_string(b, ",\"height\":")
 	write_f32_exact(b, el.bounds.height)
 	strings.write_byte(b, '}')
-	if has_canvas {
+	if frame.has_canvas {
+		canvas := frame.transform.canvas
 		// visible_canvas_bounds is the read-only intersection of
-		// the element's canvas rectangle with the canvas sheet,
-		// or null when that intersection has no area. On any axis
-		// that fits inside the sheet, the declared origin and
-		// size are preserved exactly, even when the other axis
-		// is clipped.
+		// the element's canvas rectangle with the visible canvas
+		// area (the zoomed region mapped back to canvas space when
+		// el.zoomed, otherwise the full canvas sheet), or null when
+		// that intersection has no area.
 		cb := el.canvas_bounds
-		// Compare each extent with the space remaining on its
-		// axis instead of summing origin + size, whose rounding
-		// could hide a far-edge overrun.
 		vis_x, vis_w: f32
-		if cb.x >= 0 {
-			remaining := canvas.width - cb.x
-			if cb.width <= remaining {
-				vis_x, vis_w = cb.x, cb.width
-			} else {
-				vis_x, vis_w = cb.x, remaining
-			}
-		} else {
-			vis_x = 0
-			vis_w = min(cb.width + cb.x, canvas.width)
-		}
 		vis_y, vis_h: f32
-		if cb.y >= 0 {
-			remaining := canvas.height - cb.y
-			if cb.height <= remaining {
-				vis_y, vis_h = cb.y, cb.height
-			} else {
-				vis_y, vis_h = cb.y, remaining
-			}
+		if el.zoomed && frame.has_zoom && frame.zoom_transform.scale > 0 {
+			zt := frame.zoom_transform
+			zw := frame.zoom_clip_window
+			cx0 := max((zw.x - zt.offset.x) / zt.scale, 0)
+			cy0 := max((zw.y - zt.offset.y) / zt.scale, 0)
+			cx1 := min((zw.x + zw.width - zt.offset.x) / zt.scale, canvas.width)
+			cy1 := min((zw.y + zw.height - zt.offset.y) / zt.scale, canvas.height)
+			ix0 := max(cb.x, cx0)
+			iy0 := max(cb.y, cy0)
+			ix1 := min(cb.x + cb.width, cx1)
+			iy1 := min(cb.y + cb.height, cy1)
+			vis_x, vis_w = ix0, ix1 - ix0
+			vis_y, vis_h = iy0, iy1 - iy0
 		} else {
-			vis_y = 0
-			vis_h = min(cb.height + cb.y, canvas.height)
+			if cb.x >= 0 {
+				remaining := canvas.width - cb.x
+				if cb.width <= remaining {
+					vis_x, vis_w = cb.x, cb.width
+				} else {
+					vis_x, vis_w = cb.x, remaining
+				}
+			} else {
+				vis_x = 0
+				vis_w = min(cb.width + cb.x, canvas.width)
+			}
+			if cb.y >= 0 {
+				remaining := canvas.height - cb.y
+				if cb.height <= remaining {
+					vis_y, vis_h = cb.y, cb.height
+				} else {
+					vis_y, vis_h = cb.y, remaining
+				}
+			} else {
+				vis_y = 0
+				vis_h = min(cb.height + cb.y, canvas.height)
+			}
 		}
 		strings.write_string(b, ",\"visible_canvas_bounds\":")
 		if vis_w <= 0 || vis_h <= 0 {
@@ -288,9 +300,9 @@ write_resolved_element :: proc(b: ^strings.Builder, el: dagda.Resolved_Element, 
 		write_f32_exact(b, el.canvas_bounds.height)
 		strings.write_byte(b, '}')
 	}
-	write_label_style(b, style)
-	write_toggle_state(b, toggle)
-	write_tooltip(b, dagda.Frame{tooltips = tooltips}, el)
+	write_label_style(b, dagda.label_style_of(frame, el.info.id))
+	write_toggle_state(b, toggle_state_maybe(frame, el))
+	write_tooltip(b, frame, el)
 	strings.write_string(b, ",\"actions\":[")
 	first := true
 	if .Activate in el.actions {
@@ -522,7 +534,7 @@ dispatch :: proc(
 				if i > 0 {
 					strings.write_byte(&b, ',')
 				}
-				write_resolved_element(&b, el, frame.has_canvas, frame.transform.canvas, dagda.label_style_of(frame, el.info.id), toggle_state_maybe(frame, el), frame.tooltips)
+				write_resolved_element(&b, frame, el)
 			}
 			strings.write_string(&b, "]}")
 			return strings.to_string(b), false
@@ -547,7 +559,7 @@ dispatch :: proc(
 			if emitted > 0 {
 				strings.write_byte(&b, ',')
 			}
-			write_resolved_element(&b, el, frame.has_canvas, frame.transform.canvas, dagda.label_style_of(frame, el.info.id), toggle_state_maybe(frame, el), frame.tooltips)
+			write_resolved_element(&b, frame, el)
 			emitted += 1
 		}
 		if emitted == 0 {

@@ -85,13 +85,14 @@ label_draw :: proc(h: ^Host, bounds: dagda.Rect, text: string, style: dagda.Labe
 	if c, ok := style.color.?; ok {
 		color = {c.r, c.g, c.b, c.a}
 	}
+	zoomed := has_id && frame_element_zoomed(h.frame, id)
 	if has_id {
 		if rich, has_rich := dagda.styled_text_of(h.frame, id); has_rich {
 			prev_clip, prev_clip_enabled := text_box_push_interior_clip(r, bounds, scale_x, scale_y)
 			defer text_box_pop_clip(r, prev_clip, prev_clip_enabled)
 			default_px: f32 = 0
 			if size, ok := dagda.label_style_font_size(style); ok {
-				default_px = size * (h.frame.has_canvas ? h.frame.transform.scale : 1)
+				default_px = size * frame_canvas_scale(h.frame, zoomed)
 			}
 			default_align := style.align.? or_else dagda.Label_H_Align.Left
 			default_valign := dagda.Label_V_Align.Top
@@ -116,16 +117,17 @@ label_draw :: proc(h: ^Host, bounds: dagda.Rect, text: string, style: dagda.Labe
 		}
 	}
 	when FRAME_PROBE { if probe.active != .None { probe.plain_labels += 1 } }
-	text_scale: f32 = h.frame.has_canvas ? clamp(h.frame.transform.scale, 0.4, 2.0) : 1.0
-	px := max(24 * text_scale, 12)
+	text_scale := frame_text_scale(h.frame, zoomed)
+	min_px: f32 = zoomed ? 6 : 12
+	px := max(24 * text_scale, min_px)
 	if size, ok := dagda.label_style_font_size(style); ok {
-		px = size * (h.frame.has_canvas ? h.frame.transform.scale : 1)
+		px = size * frame_canvas_scale(h.frame, zoomed)
 	}
 	if !(px > 0) {
 		return
 	}
-	pad_x := max(16 * text_scale, 10)
-	pad_y := max(12 * text_scale, 8)
+	pad_x := max(16 * text_scale, zoomed ? 4 : 10)
+	pad_y := max(12 * text_scale, zoomed ? 3 : 8)
 
 	if !label_is_multiline(text) {
 		// The interior clip lives for this whole draw scope (a defer inside
@@ -159,7 +161,7 @@ label_draw :: proc(h: ^Host, bounds: dagda.Rect, text: string, style: dagda.Labe
 	}
 
 	// The geometry of text_edit_multiline_layout, at the chosen size.
-	vis := text_edit_visible_rect(h.frame, bounds)
+	vis := text_edit_visible_rect(h.frame, bounds, zoomed)
 	line_h := math.ceil(px * 1.35)
 	pad := min(pad_x, max((vis.width - TEXT_EDIT_CARET_WIDTH) * 0.5, 0))
 	pad_top := min(pad_y, max((vis.height - line_h) * 0.5, 0))
