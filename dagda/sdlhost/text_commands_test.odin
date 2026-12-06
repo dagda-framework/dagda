@@ -43,8 +43,11 @@ TC_App :: struct {
 	fallback_cpys: int,
 	fallback_psts: int,
 	fallback_alls: int,
-	commits:       int,
-	other_thread:  Text_Command_State,
+	commits:         int,
+	rebuilds:        int,
+	try_cmd_in_view: bool,
+	cmd_in_view_ok:  bool,
+	other_thread:    Text_Command_State,
 }
 
 @(private = "file")
@@ -64,8 +67,12 @@ tc_init_app :: proc(a: ^TC_App, initial: string) {
 @(private = "file")
 tc_canvas :: proc(data: rawptr) -> dagda.Canvas {
 	a := (^TC_App)(data)
+	a.rebuilds += 1
 	st := current_text_command_state()
 	a.last_state = st
+	if a.try_cmd_in_view {
+		a.cmd_in_view_ok = invoke_text_command(.Cut)
+	}
 	// App refreshes menu item enablement from current_text_command_state().
 	if st.has_field {
 		a.edit_items[0].enabled = st.has_selection && !st.composing
@@ -236,22 +243,39 @@ test_text_commands_menu_toolbar_fallback_and_ime :: proc(t: ^testing.T) {
 	// Select "world" (bytes 6..11) and Cut via menu -> field becomes "Hello ", clipboard becomes "world".
 	h.text_edit.session.anchor = 6
 	h.text_edit.session.caret = 11
+	rebuilds_before_cut := a.rebuilds
 	{
 		prev := dispatch_host
 		dispatch_host = &h
 		defer dispatch_host = prev
 		testing.expect(t, menu_activate_local(&h, TC_MENU_CUT_ID))
+		testing.expect(t, host_rebuild_frame(&h))
 	}
+	testing.expect_value(t, a.rebuilds, rebuilds_before_cut + 1) // exactly one rebuild, not two
 	testing.expect_value(t, a.text, "Hello ")
+	testing.expect_value(t, h.text_edit.session.caret, 6)
 	clip2, clip2_ok := clipboard_get(h.clipboard)
 	defer delete(clip2)
 	testing.expect(t, clip2_ok)
 	testing.expect_value(t, clip2, "world")
 
-	// Paste via toolbar button -> field becomes "Hello world".
+	// Paste via toolbar button (handle returns true) -> exactly ONE rebuild and caret lands at end.
+	rebuilds_before_paste := a.rebuilds
 	testing.expect(t, press_tb(&h, 140, 116)) // TC_TB_PASTE_ID
+	testing.expect_value(t, a.rebuilds, rebuilds_before_paste + 1) // single normal rebuild
 	testing.expect_value(t, a.text, "Hello world")
+	testing.expect_value(t, h.text_edit.session.caret, len("Hello world"))
 	testing.expect(t, h.text_edit.focused)
+
+	// invoke_text_command inside App.canvas/view is disallowed (returns false, no recursion/mutation).
+	a.try_cmd_in_view = true
+	a.cmd_in_view_ok = true
+	h.text_edit.session.anchor = 0
+	h.text_edit.session.caret = 5
+	testing.expect(t, host_rebuild_frame(&h))
+	a.try_cmd_in_view = false
+	testing.expect(t, !a.cmd_in_view_ok)
+	testing.expect_value(t, a.text, "Hello world")
 
 	// 4. Active IME composition: query reports composing=true and invoke_text_command
 	//    suppresses Cut/Paste without mutating preedit or committed text.

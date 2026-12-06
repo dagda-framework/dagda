@@ -27,6 +27,9 @@ Text_Command_State :: struct {
 	composing:     bool,            // focused field has an active IME preedit
 }
 
+@(private = "package", thread_local)
+dispatch_in_builder: bool
+
 @(private = "file")
 clipboard_has_text :: proc(cb: Clipboard) -> bool {
 	if cb.get != nil {
@@ -75,16 +78,24 @@ host_text_command_state :: proc(h: ^Host) -> Text_Command_State {
 
 // current_text_command_state queries the focused editable field and clipboard
 // state of the host window currently dispatching a host-thread callback on
-// this thread (such as App.view, App.canvas, App.handle, App.on_key, or
-// App.on_text_selection). Returns the zero value outside host callbacks or on
-// other threads.
+// this thread. Permitted call sites: App.view, App.canvas, App.handle,
+// App.on_key, and App.on_text_selection. Read-only; returns the zero value
+// outside host callbacks or on other threads.
 current_text_command_state :: proc() -> Text_Command_State {
 	return host_text_command_state(dispatch_host)
 }
 
 @(private = "package")
+host_clear_pending_text_cmd_edit :: proc(h: ^Host) {
+	if h != nil && h.has_pending_text_cmd_edit {
+		dagda.edit_destroy(&h.text_edit.session, &h.pending_text_cmd_edit)
+		h.has_pending_text_cmd_edit = false
+	}
+}
+
+@(private = "package")
 host_invoke_text_command :: proc(h: ^Host, cmd: Text_Command) -> bool {
-	if h == nil || !h.text_edit.focused {
+	if h == nil || dispatch_in_builder || !h.text_edit.focused {
 		return false
 	}
 	_, found := dagda.find(h.frame, h.text_edit.active_id)
@@ -125,20 +136,12 @@ host_invoke_text_command :: proc(h: ^Host, cmd: Text_Command) -> bool {
 		h.needs_redraw = true
 	}
 	if tres.needs_rebuild {
-		if host_rebuild_frame(h) && tres.has_pending_edit {
-			text_edit_apply_committed(
-				&h.text_edit,
-				h.ime_window,
-				&h.font,
-				h.frame,
-				h.app.text_edit,
-				&tres.pending_edit,
-				h.app.editable_text_targets,
-				h.app.multiline_text_targets,
-			)
-		} else if tres.has_pending_edit {
-			dagda.edit_destroy(&h.text_edit.session, &tres.pending_edit)
+		host_clear_pending_text_cmd_edit(h)
+		if tres.has_pending_edit {
+			h.pending_text_cmd_edit = tres.pending_edit
+			h.has_pending_text_cmd_edit = true
 		}
+		h.text_cmd_needs_rebuild = true
 		h.needs_redraw = true
 	}
 	return tres.consumed
@@ -149,11 +152,16 @@ host_invoke_text_command :: proc(h: ^Host, cmd: Text_Command) -> bool {
 // rules as the keyboard shortcuts (App.on_text_before_commit, multiline newline
 // normalization, clipboard, and IME composition precedence).
 //
+// Permitted call sites: host-thread action and key callbacks (App.handle,
+// App.on_key). Not permitted inside App.view or App.canvas builders (returns
+// false without mutating or rebuilding). Any committed Cut/Paste edit and its
+// caret update are applied at the single normal rebuild following the callback.
+//
 // Returns true when a focused editable field owns the command (including while
 // composing or when the command is a no-op such as Copy without a selection).
-// Returns false when no editable field is focused (or outside a host callback),
-// allowing the application to run its own fallback command (for example,
-// copying a selected canvas shape).
+// Returns false when no editable field is focused, inside a builder, or
+// outside a host callback, allowing the application to run its own fallback
+// command (for example, copying a selected canvas shape).
 invoke_text_command :: proc(cmd: Text_Command) -> bool {
 	return host_invoke_text_command(dispatch_host, cmd)
 }
