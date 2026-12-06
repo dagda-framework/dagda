@@ -460,6 +460,41 @@ styled_line_bidi_place :: proc(layout: ^Styled_Text_Layout, font: ^Font, display
 	return pen
 }
 
+// styled_layout_preedit_extent returns the window x extent of preedit bytes
+// [a, z) as painted: measured on the preedit run's paragraph-context shaped
+// line, on whichever visual line holds it, with the field scrolled by sx.
+// ok is false when the layout has no shaped preedit run.
+@(private = "package")
+styled_layout_preedit_extent :: proc(layout: ^Styled_Text_Layout, font: ^Font, sx: f32, a, z: int) -> (x0, x1: f32, ok: bool) {
+	for ln in layout.lines {
+		if !ln.has_preedit {
+			continue
+		}
+		for run in layout.runs[ln.run_start:ln.run_end] {
+			if !run.is_preedit {
+				continue
+			}
+			sl := styled_run_line(font, ln, run)
+			if sl == nil {
+				return
+			}
+			spans := make([dynamic]Shaped_Span, 0, 4, context.temp_allocator)
+			defer delete(spans)
+			shaped_selection_spans(sl, clamp(a, 0, len(sl.text)), clamp(z, 0, len(sl.text)), &spans)
+			if len(spans) == 0 {
+				return
+			}
+			x0, x1 = max(f32), min(f32)
+			for sp in spans {
+				x0, x1 = min(x0, sp.x0), max(x1, sp.x1)
+			}
+			origin := layout.text_x - sx + ln.origin_x + run.x
+			return origin + x0, origin + x1, true
+		}
+	}
+	return
+}
+
 // styled_emit_line places one visual line at cur_y with its paragraph's
 // alignment and appends it to the layout.
 @(private = "file")

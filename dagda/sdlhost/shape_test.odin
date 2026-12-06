@@ -528,6 +528,88 @@ test_ime_area_cocoa_narrow_rect_follows_selected_clause :: proc(t: ^testing.T) {
 	testing.expect(t, abs(f32(area.x + cursor) - caret_x) <= 1.0)
 }
 
+// Cocoa narrow IME rect in a soft-wrapped field: with the caret on a
+// continuation line, the IME-selected clause (語版 of 日本語版) gives the
+// text-input rect its x at the clause start as painted on that visual line,
+// and its y and height are that line's caret band, not the first line's.
+@(test)
+test_ime_area_cocoa_narrow_rect_in_wrapped_field :: proc(t: ^testing.T) {
+	font: Font
+	if !shape_test_font(t, &font) {
+		return
+	}
+	defer font_destroy(&font)
+	sync.mutex_guard(&sdl_test_mu)
+	// Runs after the window is destroyed and before the lock is released.
+	defer sdl.FlushEvents(.FIRST, .LAST)
+	window := sdl.CreateWindow("ime-wrap", 960, 560, {.HIDDEN})
+	if !testing.expect(t, window != nil) {
+		return
+	}
+	defer sdl.DestroyWindow(window)
+	text := "Hi there مرحبا office السلام e\u0301 café ok"
+	bounds := dagda.Rect{x = 60, y = 320, width = 300, height = 200}
+	elements := [1]dagda.Canvas_Element{{info = {id = 1, role = "w"}, kind = .Label, text = text, bounds = bounds}}
+	frame, ok := dagda.resolve_canvas({size = {width = 960, height = 560}, elements = elements[:]}, {width = 960, height = 560})
+	if !testing.expect(t, ok) {
+		return
+	}
+	defer dagda.frame_destroy(&frame)
+	ids := [1]dagda.Object_Id{1}
+	styled := [1]dagda.Styled_Text_Entry{{id = 1}}
+	frame.styled_texts = styled[:]
+	frame.wrap_text_targets = ids[:]
+	cfg := Editable_Text_Config{enabled = true}
+	te: Text_Edit_State
+	defer text_edit_destroy(&te)
+	te.session.allocator = context.allocator
+	testing.expect(t, text_edit_focus_id(&te, window, &font, frame, cfg, 1, ids[:]))
+	dagda.set_caret(&te.session, text, len(text), false)
+	preedit := "日本語版"
+	testing.expect_value(t, dagda.begin_composition(&te.session, preedit, 2, 2), dagda.Edit_Error.None)
+	defer ime_area_narrow_override = nil
+	ime_area_narrow_override = true
+	text_edit_update_ime_area(&te, window, &font, frame, cfg, ids[:])
+	area: sdl.Rect
+	cursor: c.int
+	testing.expect(t, sdl.GetTextInputArea(window, &area, &cursor))
+
+	// The painted layout: the preedit sits on a continuation line.
+	sel_s, sel_e := dagda.selection_bounds(&te.session)
+	layout := styled_text_layout_build(&font, frame, bounds, text, styled[0], LABEL_TEXT_COLOR, true, preedit, sel_s, sel_e, text_edit_preedit_caret_bytes(&te.session))
+	defer styled_text_layout_destroy(&layout)
+	sx, sy := styled_layout_clamped_scroll(&layout, &te, 1)
+	k := -1
+	for ln, i in layout.lines {
+		if ln.has_preedit {
+			k = i
+		}
+	}
+	if !testing.expectf(t, k > 0, "preedit on a continuation line (line %d of %d)", k, len(layout.lines)) {
+		return
+	}
+	ln := layout.lines[k]
+	clause_x: f32 = -1
+	for run in layout.runs[ln.run_start:ln.run_end] {
+		if run.is_preedit {
+			if sl := styled_run_line(&font, ln, run); sl != nil {
+				clause_x = layout.text_x - sx + ln.origin_x + run.x + shaped_caret_x(sl, len("日本"), .Forward)
+			}
+		}
+	}
+	if !testing.expect(t, clause_x > bounds.x) {
+		return
+	}
+	testing.expectf(t, abs(f32(area.x) - math.floor(clause_x)) < 0.5, "rect x %d at the painted clause start %v", area.x, clause_x)
+	band_y := layout.first_line_y - sy + ln.y - 3
+	testing.expectf(t, abs(f32(area.y) - math.floor(band_y)) < 0.5, "rect y %d is line %d's band at %v", area.y, k, band_y)
+	testing.expectf(t, abs(f32(area.h) - math.ceil(ln.max_px + 6)) <= 1, "rect height %d is the caret band", area.h)
+	first_band := layout.first_line_y - sy + layout.lines[0].y - 3
+	testing.expect(t, f32(area.y) > first_band + 1, "below the first line")
+	caret_x, _, _ := text_edit_caret_pos(&te, &font, frame, bounds, text, true)
+	testing.expectf(t, abs(f32(area.x + cursor) - caret_x) <= 1.0, "cursor still at the caret %v", caret_x)
+}
+
 // A paragraph listed in Frame.wrap_text_targets breaks into visual lines that
 // tile it, each after a space (so the lam-alef ligature and e + U+0301 stay
 // whole), with the Arabic word that starts a continuation line still placed

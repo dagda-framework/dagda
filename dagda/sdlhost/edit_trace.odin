@@ -177,17 +177,8 @@ edit_trace_styled :: proc(b: ^strings.Builder, h: ^Host, line, range_start, rang
 				fmt.sbprintf(b, "%s%.2f:%.2f", i == 0 ? "" : ",", origin + c.x0, origin + c.x1)
 			}
 			ss, sn := te.session.preedit_start, te.session.preedit_length
-			spans := make([dynamic]Shaped_Span, 0, 4)
-			defer delete(spans)
-			if ss >= 0 && sn > 0 {
-				shaped_selection_spans(sl, rune_offset_to_bytes(preedit, ss), rune_offset_to_bytes(preedit, ss + sn), &spans)
-			}
-			if len(spans) > 0 {
-				x0, x1 := max(f32), min(f32)
-				for sp in spans {
-					x0, x1 = min(x0, sp.x0), max(x1, sp.x1)
-				}
-				fmt.sbprintf(b, " preedit_sel_x=%.2f:%.2f", origin + x0, origin + x1)
+			if x0, x1, has := styled_layout_preedit_extent(&layout, &h.font, sx, rune_offset_to_bytes(preedit, ss), rune_offset_to_bytes(preedit, ss + sn)); ss >= 0 && sn > 0 && has {
+				fmt.sbprintf(b, " preedit_sel_x=%.2f:%.2f", x0, x1)
 			} else {
 				strings.write_string(b, " preedit_sel_x=-")
 			}
