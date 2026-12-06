@@ -412,19 +412,37 @@ host_toolbar_arrow :: proc(h: ^Host, ev: ^sdl.Event) -> (consumed: bool, changed
 	return true, host_set_keyboard_focus(h, members[next])
 }
 
-// host_press_blocked reports whether a primary press on element id is inert
-// because a modal is open and id is outside it. Host chrome (menus, popups)
-// is never blocked.
+// host_press_blocked reports whether a primary press is inert because a modal
+// is open: on an element outside it, or on no element at all (empty canvas),
+// so the press can neither activate anything nor blur a field or end a
+// preedit inside the modal. Host chrome (menus, popups) is never blocked.
 @(private = "package")
-host_press_blocked :: proc(h: ^Host, id: dagda.Object_Id) -> bool {
+host_press_blocked :: proc(h: ^Host, hit: bool, id: dagda.Object_Id, over_chrome: bool) -> bool {
 	if _, has_modal := dagda.focus_active_modal(h.frame); !has_modal {
 		return false
+	}
+	if over_chrome {
+		return false
+	}
+	if !hit {
+		return true
 	}
 	el, found := dagda.find(h.frame, id)
 	if !found || el.window_overlay {
 		return false
 	}
 	return !host_in_modal(h, id)
+}
+
+// host_press_keeps_modal_text reports whether a press inside the open modal
+// on a passive element (not focusable, not editable) leaves text focus alone.
+@(private = "package")
+host_press_keeps_modal_text :: proc(h: ^Host, hit: bool, id: dagda.Object_Id) -> bool {
+	if _, has_modal := dagda.focus_active_modal(h.frame); !has_modal || !hit {
+		return false
+	}
+	el, found := dagda.find(h.frame, id)
+	return found && !is_tab_target(el, h.app.text_edit, h.app.editable_text_targets)
 }
 
 // host_press_takes_focus reports whether a primary press on element id gives
@@ -499,28 +517,36 @@ host_focus_into_modal :: proc(h: ^Host, modal: dagda.Object_Id) -> bool {
 }
 
 // host_reconcile_modals runs at the end of every frame rebuild, after focus
-// and text-session reconciliation. Modals that closed are popped and focus
-// returns to the opener of the outermost one that closed, if focus has
-// nowhere else to be; modals that opened are pushed with the current focus as
-// their opener; and focus is kept inside the active modal.
+// and text-session reconciliation. A modal closes when its scope is no longer
+// a live Modal (its elements left the frame, or it became modeless while its
+// elements stay). While a modal is open the trap keeps focus inside the
+// topmost one, so when the topmost modals close, focus returns to the opener
+// of the lowest of them, the one whose opener is outside all of them, even if
+// a child still has focus. An explicit restore_text_focus applied by the same
+// rebuild (app_restored) wins. A modal below an open one that closes is just
+// forgotten. Modals that opened are pushed with the current focus as their
+// opener, and focus is kept inside the active modal.
 @(private = "package")
-host_reconcile_modals :: proc(h: ^Host) {
+host_reconcile_modals :: proc(h: ^Host, app_restored := false) {
 	declared :: proc(h: ^Host, scope: dagda.Object_Id) -> bool {
 		s, ok := dagda.focus_scope_of(h.frame, scope)
 		return ok && s.kind == .Modal
 	}
 	restore: Focus_Opener
+	top := true
 	for i := len(h.open_modals) - 1; i >= 0; i -= 1 {
-		if !declared(h, h.open_modals[i].scope) {
-			restore = h.open_modals[i].opener
-			ordered_remove(&h.open_modals, i)
+		if declared(h, h.open_modals[i].scope) {
+			top = false
+			continue
 		}
+		if top {
+			restore = h.open_modals[i].opener
+		}
+		ordered_remove(&h.open_modals, i)
 	}
-	if restore.kind != .None {
-		if _, focused := host_focused_id(h); !focused {
-			if host_restore_opener(h, restore) {
-				h.needs_redraw = true
-			}
+	if restore.kind != .None && !app_restored {
+		if host_restore_opener(h, restore) {
+			h.needs_redraw = true
 		}
 	}
 	opened := false

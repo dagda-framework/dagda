@@ -1091,11 +1091,12 @@ host_rebuild_frame :: proc(h: ^Host) -> bool {
 		h.pending_text_cmd_edit = {}
 		text_edit_apply_committed(&h.text_edit, h.ime_window, &h.font, h.frame, h.app.text_edit, &pending, h.app.editable_text_targets, h.app.multiline_text_targets)
 	}
+	app_restore := h.has_focus_restore
 	host_apply_focus_restore(h)
 	if !host_resolve_focus_scopes(h) {
 		return false
 	}
-	host_reconcile_modals(h)
+	host_reconcile_modals(h, app_restore && h.text_edit.focused)
 	menu_reconcile(h)
 	control_popup_reconcile(h)
 	if !host_resolve_tooltips(h) {
@@ -2793,8 +2794,9 @@ host_dispatch_mouse_event :: proc(h: ^Host, ev: ^sdl.Event) -> bool {
 			} else {
 				hover_set_cursor(h, hover_shape(h, hover))
 			}
-			// An open modal makes presses outside it inert (#179).
-			if hit && host_press_blocked(h, id) {
+			// An open modal makes presses outside it inert, including on empty
+			// canvas (#179).
+			if host_press_blocked(h, hit, id, hover_over_menu(h, h.hover.point)) {
 				h.needs_redraw = true
 				return true
 			}
@@ -2811,6 +2813,12 @@ host_dispatch_mouse_event :: proc(h: ^Host, ev: ^sdl.Event) -> bool {
 					}
 				} else if !editable && h.text_edit.focused {
 					keep := h.app.keep_text_focus_on_press != nil && h.app.keep_text_focus_on_press(h.app.user_data, hover)
+					// In an open modal, a press on a passive element (its
+					// panel, a label) keeps the field and its preedit: focus
+					// has nowhere else to go inside the trap (#179).
+					if !keep && host_press_keeps_modal_text(h, hit, id) {
+						keep = true
+					}
 					if !keep && text_edit_blur(&h.text_edit, h.ime_window) {
 						h.needs_redraw = true
 					}
