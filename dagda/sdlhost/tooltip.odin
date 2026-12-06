@@ -22,7 +22,9 @@ import sdl "vendor:sdl3"
 // The chord comes from the command's active binding in App.menu_shortcuts,
 // through the same resolver and labels as menu rows (menu_item_shortcut_label),
 // so a changed, removed, or conflicting binding updates the tooltip on the
-// next rebuild.
+// next rebuild. A tooltip without a command on an element that
+// App.action_controls maps to a named action shows that action's binding
+// for the current focus (#178).
 
 TOOLTIP_DEFAULT_DELAY_MS :: u64(500)
 TOOLTIP_WARM_MS :: u64(300)
@@ -91,6 +93,9 @@ host_resolve_tooltips :: proc(h: ^Host) -> bool {
 		shortcut := ""
 		if cmd, has := t.command.?; has {
 			shortcut = menu_item_shortcut_label(h, cmd)
+		} else {
+			// An element mapped to a named action shows its binding (#178).
+			shortcut = keymap_control_label(h, t.id)
 		}
 		if _, err := append(&h.tooltips, dagda.Tooltip_Entry{id = t.id, text = t.text, shortcut = shortcut}); err != nil {
 			clear(&h.tooltips)

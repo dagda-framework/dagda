@@ -86,6 +86,12 @@ action_dispatch_trampoline :: proc(user_data: rawptr, id: dagda.Object_Id, actio
 			return accepted
 		}
 	}
+	// A control mapped to a named action performs it (#178).
+	if dispatch_host != nil && action == .Activate {
+		if handled, rebuild := action_control_activate(dispatch_host, id, d.origin); handled {
+			return rebuild
+		}
+	}
 	if d.handler == nil {
 		return false
 	}
@@ -419,6 +425,26 @@ App :: struct {
 	// chord never activates the item. Primary+Z keeps its existing route, the
 	// focused text field first and then on_undo, so one press undoes once.
 	menu_shortcuts: []Menu_Shortcut,
+	// Named actions and keymaps (#178, docs/keymaps.md). actions declares the
+	// app's commands; keys bound to them in keymap (JSON, borrowed; parsed
+	// once, on the first rebuild) or in the user file at
+	// user_keymap_path (reloaded when it changes) call on_action. A binding
+	// with a "context" applies while an element or focus scope named in
+	// key_contexts is on the focused path, innermost first. action_controls
+	// makes a menu item or element perform an action: activating it calls
+	// on_action instead of handle, and its menu row or tooltip shows the
+	// action's active binding. on_keymap_status reports each load; a failed
+	// load keeps the previous bindings. A binding never takes a key from an
+	// open menu or popup, an IME composition, a focused text field's editing
+	// keys, Tab, toolbar arrows, undo/redo/paste or a focused button; it wins
+	// over on_key.
+	actions:          []dagda.Named_Action,
+	on_action:        Action_Handler,
+	action_controls:  []Action_Control,
+	key_contexts:     []Key_Context,
+	keymap:           string,
+	user_keymap_path: string,
+	on_keymap_status: proc(user_data: rawptr, status: Keymap_Status),
 	// Called on the host thread for an unconsumed navigation or edit key-down
 	// (Left, Right, Escape, Space, PageUp, PageDown, Home, End, Up, Down,
 	// Delete), after pointer, menu, text/IME, traversal, history shortcuts and
@@ -841,6 +867,7 @@ Host :: struct {
 	pending_text_cmd_edit:     dagda.Text_Edit,
 	text_cmd_needs_rebuild:    bool,
 	menu:          Menu_State,
+	keymap:        Keymap_State,
 	lshift_held:   bool,
 	rshift_held:   bool,
 	clipboard:               Clipboard,
@@ -988,6 +1015,10 @@ host_rebuild_frame :: proc(h: ^Host) -> bool {
 		sdl.GetWindowSize(h.window, &w, &height)
 		h.viewport = {width = f32(w), height = f32(height)}
 	}
+	// Keymaps (#178): App.keymap on the first rebuild, then the user file
+	// whenever it changed (polled, so labels below are current).
+	keymap_sync_app_layer(h)
+	_ = keymap_poll_user(h, sdl.GetTicks())
 	// The mapper's old text is the session-owned snapshot
 	// taken at composition start (and advanced after each
 	// successful remap), so it stays valid even when the
@@ -2602,7 +2633,7 @@ host_dispatch_key_event :: proc(h: ^Host, ev: ^sdl.Event) -> (needs_rebuild: boo
 	}
 
 	local_action := Action_Dispatch{handler = h.app.handle, user_data = h.app.user_data, origin = .Local}
-	local_handler: dagda.Action_Handler = h.app.handle != nil ? action_dispatch_trampoline : nil
+	local_handler: dagda.Action_Handler = h.app.handle != nil || h.app.on_action != nil ? action_dispatch_trampoline : nil
 	applied, redraw := focus_handle_event(&h.focus, h.frame, ev, local_handler, &local_action)
 	if h.focus.has_focus && h.text_edit.focused {
 		_ = text_edit_blur(&h.text_edit, h.ime_window)
@@ -2636,6 +2667,13 @@ host_dispatch_key_event :: proc(h: ^Host, ev: ^sdl.Event) -> (needs_rebuild: boo
 				return
 			}
 		}
+	}
+	// Key bindings (#178) for keys every earlier stage left alone.
+	if consumed, rebuild := keymap_handle_late(h, ev); consumed || rebuild {
+		if rebuild {
+			needs_rebuild = true
+		}
+		return
 	}
 	if ev.type == .KEY_DOWN && (h.app.on_key != nil || len(h.frame.scroll_containers) > 0) {
 		key: Key
@@ -2952,7 +2990,7 @@ host_dispatch_mouse_event :: proc(h: ^Host, ev: ^sdl.Event) -> bool {
 			}
 			if !pres.suppress_click {
 				local_action := Action_Dispatch{handler = h.app.handle, user_data = h.app.user_data, origin = .Local}
-				local_handler: dagda.Action_Handler = h.app.handle != nil ? action_dispatch_trampoline : nil
+				local_handler: dagda.Action_Handler = h.app.handle != nil || h.app.on_action != nil ? action_dispatch_trampoline : nil
 				if dagda.click(h.frame, {x = ev.button.x, y = ev.button.y}, local_handler, &local_action) == .Applied {
 					if !host_rebuild_frame(h) {
 						return false
@@ -2994,7 +3032,7 @@ host_dispatch_mouse_event :: proc(h: ^Host, ev: ^sdl.Event) -> bool {
 			}
 			if !edge_capture && pres.consumed && !pres.suppress_click && pres.has_click_id {
 				local_action := Action_Dispatch{handler = h.app.handle, user_data = h.app.user_data, origin = .Local}
-				local_handler: dagda.Action_Handler = h.app.handle != nil ? action_dispatch_trampoline : nil
+				local_handler: dagda.Action_Handler = h.app.handle != nil || h.app.on_action != nil ? action_dispatch_trampoline : nil
 				if pointer_try_activate(
 					h.frame,
 					{x = ev.button.x, y = ev.button.y},
@@ -3376,6 +3414,7 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 	defer delete(h.driver_menu_tree)
 	defer delete(h.menu_walk_levels)
 	defer dagda.frame_destroy(&h.frame)
+	defer keymap_state_destroy(&h.keymap)
 	defer delete(h.label_styles)
 	defer delete(h.toggle_buttons)
 	defer delete(h.tooltips)
@@ -3418,7 +3457,7 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 	if scroll_register_ops(&srv, &h) != .None {
 		return 1
 	}
-	if appearance_register_ops(&srv, &h) != .None {
+	if keymap_register_ops(&srv, &h) != .None || appearance_register_ops(&srv, &h) != .None {
 		return 1
 	}
 	script.srv = &srv
@@ -3518,7 +3557,7 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 		if !opts.control_stdin && transition_has_active(&h.transitions) && eff_wait_ms > 16 {
 			eff_wait_ms = 16
 		}
-		if sdl.WaitEventTimeout(&ev, tooltip_wait_ms(&h.tooltip, now, caret_wait_ms(&h.caret_blink, now, eff_wait_ms, h.text_edit.focused))) {
+		if sdl.WaitEventTimeout(&ev, keymap_wait_ms(&h, now, tooltip_wait_ms(&h.tooltip, now, caret_wait_ms(&h.caret_blink, now, eff_wait_ms, h.text_edit.focused)))) {
 			for {
 				when FRAME_PROBE { probe_input(&ev) }
 				if host_consume_input_marker(&h, &ev) {
@@ -3698,7 +3737,15 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 				h.needs_redraw = true
 			}
 		}
-		if running && appearance_poll_periodic(&h, sdl.GetTicks(), string(sdl.GetCurrentVideoDriver())) {
+		// System appearance changes, and key sequences time out and the
+		// user keymap reloads (#178): both are evaluated, then one rebuild.
+		preferences_changed, keymap_changed: bool
+		if running {
+			now := sdl.GetTicks()
+			preferences_changed = appearance_poll_periodic(&h, now, string(sdl.GetCurrentVideoDriver()))
+			keymap_changed = keymap_tick(&h, now)
+		}
+		if running && (preferences_changed || keymap_changed) {
 			if !host_rebuild_frame(&h) {
 				exit_code = 1
 				running = false
@@ -3711,7 +3758,7 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 			prev_host := dispatch_host
 			dispatch_host = &h
 			driver_action := Action_Dispatch{handler = h.app.handle, user_data = h.app.user_data, origin = .Driver}
-			driver_handler: dagda.Action_Handler = h.app.handle != nil || h.app.on_dropdown != nil || h.app.on_color != nil ? action_dispatch_trampoline : nil
+			driver_handler: dagda.Action_Handler = h.app.handle != nil || h.app.on_dropdown != nil || h.app.on_color != nil || h.app.on_action != nil ? action_dispatch_trampoline : nil
 			applied, rebuild_failed: bool
 			if h.app.edits.handler != nil {
 				applied, rebuild_failed = driver.server_poll_edits(&srv, host_driver_frame(&h), driver_handler, &driver_action, h.app.edits, &h, host_rebuild_cb)
