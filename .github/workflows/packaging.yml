@@ -111,6 +111,12 @@ jobs:
       - name: Run the dagda CLI separate-process test natively
         run: python3 tests/cli/cli_test.py
 
+      - name: Run the stale build acceptance test natively (#167)
+        env:
+          SDL_VIDEODRIVER: dummy
+          SDL_AUDIODRIVER: dummy
+        run: python3 tests/stale-build/stale_build_test.py
+
       - name: Package, signed ad hoc
         run: /usr/bin/python3 scripts/dagda-package.py macos --manifest examples/counter/package.json --binary build/counter --out dist/macos-adhoc
 

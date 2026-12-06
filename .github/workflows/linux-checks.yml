@@ -135,6 +135,14 @@ jobs:
           python3 tests/devloop/scaffold_ci_test.py build/dagda
           python3 tests/devloop/dev_loop_test.py build/dagda build/dagda-client
 
+      - name: Run the stale build acceptance test on both headless backends (#167)
+        env:
+          SDL_AUDIODRIVER: dummy
+        run: |
+          for backend in dummy offscreen; do
+            SDL_VIDEODRIVER="$backend" python3 tests/stale-build/stale_build_test.py
+          done
+
       - name: Run the file-shortcuts native dialog e2e test
         env:
           SDL_AUDIODRIVER: dummy

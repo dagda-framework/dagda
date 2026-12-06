@@ -80,7 +80,19 @@ host_about_op :: proc(ctx: rawptr, frame: dagda.Frame, req: driver.Request) -> (
 	}
 	strings.write_string(&b, `,"windows":[{"title":`)
 	driver.write_json_string(&b, title)
-	fmt.sbprintf(&b, `,"width":%d,"height":%d,"pixel_width":%d,"pixel_height":%d}]}`, ww, wh, pw, ph)
+	fmt.sbprintf(&b, `,"width":%d,"height":%d,"pixel_width":%d,"pixel_height":%d}]`, ww, wh, pw, ph)
+	// A development build says which sources it was built from (#167,
+	// build_info.odin); the CLI refuses to drive it once they change.
+	if info, dev := build_info(); dev {
+		strings.write_string(&b, `,"build":{"fingerprint":`)
+		driver.write_json_string(&b, info.fingerprint)
+		strings.write_string(&b, `,"source_dir":`)
+		driver.write_json_string(&b, info.source_dir)
+		strings.write_string(&b, `,"dagda_root":`)
+		driver.write_json_string(&b, info.dagda_root)
+		strings.write_byte(&b, '}')
+	}
+	strings.write_byte(&b, '}')
 	return strings.to_string(b), false
 }
 

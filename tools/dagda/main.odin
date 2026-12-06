@@ -28,6 +28,8 @@ Cli_Error :: struct {
 	hint:             string,
 	app_error:        string, // the driver's error name, for App_Error and friends
 	candidates:       string, // raw JSON array, for Ambiguous_* and No_App
+	rebuild:          string,   // Stale_Build: the command that rebuilds the app (stale.odin)
+	rebuild_argv:     []string,
 }
 
 Options :: struct {
@@ -40,6 +42,7 @@ Options :: struct {
 	app:          string,
 	window:       string,
 	latest:       bool,
+	allow_stale:  bool, // drive a dev build whose sources changed since (stale.odin)
 	wait_s:       f64,
 	timeout_s:    f64,
 	token_file:   string,
@@ -93,6 +96,7 @@ usage :: proc() {
 target:   --socket PATH | --pid N | --app NAME | --window TEXT  [--latest] [--wait SECONDS]
 selector: --id N | --role ROLE | --text TEXT   (combine to narrow)
 other:    --json  --timeout SECONDS (default 10)  --token-file PATH (or DAGDA_TOKEN_FILE)
+          --allow-stale  drive a dev build even if its sources changed after it was built
 exit:     0 ok, 1 failed, 2 bad arguments, 3 cancelled
 `)
 }
@@ -198,6 +202,8 @@ parse_options :: proc(o: ^Options, args: []string) -> (err: Cli_Error, bad: bool
 		switch name {
 		case "--json":
 			o.json = true
+		case "--allow-stale":
+			o.allow_stale = true
 		case "--latest":
 			o.latest = true
 		case "--tree":
@@ -308,7 +314,9 @@ write_target :: proc(b: ^strings.Builder, t: ^Target) {
 	driver.write_json_string(b, t.title)
 	strings.write_string(b, `,"socket":`)
 	driver.write_json_string(b, t.socket)
-	fmt.sbprintf(b, `,"auth":%v}`, t.auth)
+	fmt.sbprintf(b, `,"auth":%v`, t.auth)
+	write_build(b, t)
+	strings.write_byte(b, '}')
 }
 
 emit_ok :: proc(o: ^Options, t: ^Target, result: string, human: string) -> int {
@@ -321,6 +329,7 @@ emit_ok :: proc(o: ^Options, t: ^Target, result: string, human: string) -> int {
 		write_target(&b, t)
 		strings.write_string(&b, `,"result":`)
 		strings.write_string(&b, result)
+		write_stale(&b, t)
 		strings.write_string(&b, "}\n")
 		write_stdout(strings.to_string(b))
 	} else if len(human) > 0 {
@@ -367,6 +376,7 @@ emit_error :: proc(o: ^Options, t: ^Target, e: Cli_Error, result := "") -> int {
 			strings.write_string(&b, `,"candidates":`)
 			strings.write_string(&b, e.candidates)
 		}
+		write_stale_error(&b, t, e)
 		strings.write_byte(&b, '}')
 		if len(result) > 0 {
 			strings.write_string(&b, `,"result":`)
@@ -382,6 +392,9 @@ emit_error :: proc(o: ^Options, t: ^Target, e: Cli_Error, result := "") -> int {
 		}
 		if len(e.candidates) > 0 {
 			fmt.eprintf("  candidates: %s\n", e.candidates)
+		}
+		if len(e.rebuild) > 0 {
+			fmt.eprintf("  rebuild with:\n%s\n", e.rebuild)
 		}
 		if len(e.hint) > 0 {
 			fmt.eprintf("  hint: %s\n", e.hint)
