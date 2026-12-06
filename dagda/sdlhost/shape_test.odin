@@ -4,6 +4,7 @@ import "core:mem"
 import "core:os"
 import "core:testing"
 import "core:unicode/utf8"
+import "dagda:dagda"
 
 // Shaped text (#183) on real fonts: Liberation Sans (Latin), Noto Sans
 // Arabic, Noto Sans CJK. CI installs them; set DAGDA_REQUIRE_SHAPING_FONTS=1
@@ -357,4 +358,58 @@ test_shape_allocation_failures_release_partial_state :: proc(t: ^testing.T) {
 	}
 	testing.expectf(t, completed, "a run without failures completed (after %d runs)", runs)
 	testing.expect(t, runs > 20, "the path makes many allocations, each failed once")
+}
+
+// Bidi across a style boundary: a larger font size covers the second half of
+// an Arabic word. The word still reads right to left as one unit: its
+// logically later (styled) half is placed to the left, and caret, hit test
+// and selection agree across the boundary.
+@(test)
+test_styled_bidi_across_style_boundary :: proc(t: ^testing.T) {
+	font: Font
+	if !shape_test_font(t, &font) {
+		return
+	}
+	defer font_destroy(&font)
+	text := "ab مرحبا cd"
+	split := len("ab مر")
+	word_end := len("ab مرحبا")
+	spans := [1]dagda.Text_Style_Span{{start = split, end = word_end, style = {font_size = 30}}}
+	styled := dagda.Styled_Text_Entry{id = 7, spans = spans[:]}
+	layout := styled_text_layout_build(&font, {}, {0, 0, 600, 80}, text, styled, LABEL_TEXT_COLOR)
+	defer styled_text_layout_destroy(&layout)
+	if !testing.expect_value(t, len(layout.lines), 1) {
+		return
+	}
+	line := layout.lines[0]
+	x_of_run :: proc(layout: ^Styled_Text_Layout, line: Styled_Line, byte: int) -> (f32, bool) {
+		for run in layout.runs[line.run_start:line.run_end] {
+			if !run.is_preedit && byte >= run.byte_start && byte < run.byte_end {
+				return run.x, run.level % 2 == 1
+			}
+		}
+		return -1, false
+	}
+	first_x, first_rtl := x_of_run(&layout, line, len("ab "))
+	second_x, second_rtl := x_of_run(&layout, line, split)
+	testing.expect(t, first_rtl && second_rtl, "both halves are right-to-left runs")
+	testing.expectf(t, second_x < first_x, "styled second half (x=%v) is left of the first (x=%v)", second_x, first_x)
+	// Caret x decreases strictly through the word, across the style boundary.
+	prev := styled_layout_offset_x_in_line(&layout, &font, line, len("ab م"))
+	for o := len("ab م") + 2; o < word_end; o += 2 {
+		x := styled_layout_offset_x_in_line(&layout, &font, line, o)
+		testing.expectf(t, x < prev, "offset %d at %v is left of %v", o, x, prev)
+		prev = x
+	}
+	// Hit testing each interior caret position returns that offset.
+	for o := len("ab م"); o < word_end; o += 2 {
+		x := styled_layout_offset_x_in_line(&layout, &font, line, o)
+		hit := styled_layout_hit_test_line_x(&layout, &font, 0, x)
+		hx := styled_layout_offset_x_in_line(&layout, &font, line, hit)
+		testing.expectf(t, abs(hx - x) < 0.5, "offset %d (x %v) hit %d (x %v)", o, x, hit, hx)
+	}
+	// Latin after the word is to its right; Latin before it to its left.
+	ab_x := styled_layout_offset_x_in_line(&layout, &font, line, 1)
+	cd_x := styled_layout_offset_x_in_line(&layout, &font, line, len(text) - 1)
+	testing.expect(t, ab_x < second_x && cd_x > first_x)
 }
