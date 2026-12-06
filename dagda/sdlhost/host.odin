@@ -411,6 +411,14 @@ App :: struct {
 	// Borrowed drawing tables. Refresh their entries in the host-thread builder.
 	graphics: []Graphic,
 	images:   []Image_Source,
+	// Optional observer of the focused editable field's selection (see
+	// Text_Selection). Called on the host thread after the event, driver
+	// poll, or rebuild that changed it, including caret-only and
+	// selection-only changes that commit no text, and once with
+	// active = false when the field loses text focus or leaves the frame.
+	// Never called twice in a row with the same value. Return true to
+	// rebuild the frame, for example to repaint a toolbar.
+	on_text_selection: proc(user_data: rawptr, selection: Text_Selection) -> bool,
 }
 
 Run_Options :: struct {
@@ -529,6 +537,7 @@ Host :: struct {
 	needs_redraw:         bool,
 	rebuild:       Rebuild_Handle,
 	reported_composition: Active_Composition,
+	reported_selection:   Text_Selection, // last value passed to App.on_text_selection
 	// A restore_text_focus request for the next frame rebuild, accepted only
 	// while focus_restore_scope is set (App.handle, App.on_key, the builder).
 	has_focus_restore:   bool,
@@ -2391,6 +2400,10 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 							_ = host_present(&h)
 						}
 					}
+					if running && !host_sync_text_selection(&h) {
+						exit_code = 1
+						running = false
+					}
 					if !running || !sdl.PollEvent(&ev) {
 						break
 					}
@@ -2445,6 +2458,11 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 				}
 				// A restore_text_focus whose callback did not rebuild is dropped.
 				h.has_focus_restore = false
+				// After the drop above, so an observer's rebuild cannot apply it.
+				if running && !host_sync_text_selection(&h) {
+					exit_code = 1
+					running = false
+				}
 				if !running || !sdl.PollEvent(&ev) {
 					break
 				}
@@ -2467,6 +2485,9 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 			}
 			dispatch_host = prev_host
 			h.has_focus_restore = false
+			if !rebuild_failed && !host_sync_text_selection(&h) {
+				rebuild_failed = true
+			}
 			if rebuild_failed {
 				exit_code = 1
 				running = false
@@ -2476,6 +2497,10 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 		}
 		if running && opts.control_stdin {
 			poll_control_stdin(&h, &control_buf, &running, &exit_code)
+		}
+		if running && !host_sync_text_selection(&h) {
+			exit_code = 1
+			running = false
 		}
 
 		if h.text_edit.focused && caret_blink_tick(&h.caret_blink, sdl.GetTicks()) { h.needs_redraw = true }

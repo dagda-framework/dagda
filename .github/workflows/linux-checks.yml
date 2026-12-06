@@ -237,6 +237,14 @@ jobs:
           python3 examples/focus-restore/tests/e2e_focus_restore.py
           SDL_VIDEODRIVER=offscreen python3 examples/focus-restore/tests/e2e_focus_restore.py
 
+      - name: Run the text selection observer acceptance test
+        env:
+          SDL_VIDEODRIVER: dummy
+          SDL_AUDIODRIVER: dummy
+        run: |
+          python3 examples/selection-observer/tests/e2e_selection_observer.py
+          SDL_VIDEODRIVER=offscreen python3 examples/selection-observer/tests/e2e_selection_observer.py
+
   macos-arm64-checks:
     name: macOS ARM64 counter
     runs-on: macos-15
