@@ -1741,18 +1741,18 @@ text_edit_handle_event :: proc(
 				if multiline {
 					_ = text_edit_move_vertical(te, font, frame, el.bounds, el.text, -1, shift)
 					text_edit_update_ime_area(te, window, font, frame, cfg, targets, multiline_targets)
-					res.consumed = true
 					res.needs_redraw = true
-					return res
 				}
+				res.consumed = true
+				return res
 			case sdl.K_DOWN:
 				if multiline {
 					_ = text_edit_move_vertical(te, font, frame, el.bounds, el.text, 1, shift)
 					text_edit_update_ime_area(te, window, font, frame, cfg, targets, multiline_targets)
-					res.consumed = true
 					res.needs_redraw = true
-					return res
 				}
+				res.consumed = true
+				return res
 			case sdl.K_HOME:
 				te.has_preferred_x = false
 				dagda.move_line_home(&te.session, el.text, shift)
@@ -1892,7 +1892,23 @@ text_edit_draw :: proc(
 	tx, ty, px := text_edit_layout(h.frame, bounds)
 
 	base_bg := focused ? sdl.Color{34, 41, 56, 255} : sdl.Color{31, 36, 47, 255}
-	palette := editing_palette(h.app.editing_colors, {240, 244, 250, 255}, base_bg)
+	field: Field_Editing_Colors
+	for entry in h.app.field_editing_colors {
+		if entry.id == id && (entry.text != nil || entry.background != nil) {
+			field = entry
+			break
+		}
+	}
+	palette := editing_field_palette(h.app.editing_colors, LABEL_TEXT_COLOR, base_bg, field)
+	// A backward selection paints its highlight beneath the caret. The IME
+	// caret sits on the marked-text background even for a collapsed selection.
+	if focused && palette.field_override && h.app.editing_colors.caret == nil {
+		if dagda.is_composing(&h.text_edit.session) {
+			palette.caret = palette.preedit_text
+		} else if h.text_edit.session.caret < h.text_edit.session.anchor {
+			palette.caret = editing_ink(palette.text, palette.selection)
+		}
+	}
 	set_edit_color(r, palette.background)
 	sdl.RenderFillRect(r, &box_px)
 	if !focused {
@@ -1968,14 +1984,14 @@ text_edit_draw :: proc(
 			sdl.RenderFillRect(r, &pre_bg)
 
 			underline := scale_frect(sdl.FRect{x = pre_x, y = ty + px + 2, w = max(preedit_w, 6), h = 2}, scale_x, scale_y)
-			sdl.SetRenderDrawColor(r, 255, 206, 84, 255)
+			set_edit_color(r, palette.preedit_underline)
 			sdl.RenderFillRect(r, &underline)
 
 			if len(prefix) > 0 {
 				font_draw_text(&h.font, r, prefix, draw_x, ty, px, palette.text, scale_x, scale_y)
 			}
 			if len(preedit) > 0 {
-				font_draw_text(&h.font, r, preedit, pre_x, ty, px, sdl.Color{255, 244, 196, 255}, scale_x, scale_y)
+				font_draw_text(&h.font, r, preedit, pre_x, ty, px, palette.preedit_text, scale_x, scale_y)
 			}
 			if len(suffix) > 0 {
 				font_draw_text(&h.font, r, suffix, pre_x + preedit_w, ty, px, palette.text, scale_x, scale_y)
@@ -1988,7 +2004,8 @@ text_edit_draw :: proc(
 				sdl.RenderFillRect(r, &sel_rect)
 			}
 			if len(committed) > 0 {
-				font_draw_text(&h.font, r, committed, draw_x, ty, px, palette.text, scale_x, scale_y)
+				baseline := ty + font_ascender_styled(&h.font, px, .Regular)
+				editing_draw_run(&h.font, r, committed, draw_x, baseline, px, .Regular, palette.text, palette, sel_start, sel_end, scale_x, scale_y)
 			}
 		}
 
@@ -2048,14 +2065,14 @@ text_edit_draw :: proc(
 					sdl.RenderFillRect(r, &pre_bg)
 
 					underline := scale_frect(sdl.FRect{x = pre_x, y = line_y + mpx + 2, w = max(preedit_w, 6), h = 2}, scale_x, scale_y)
-					sdl.SetRenderDrawColor(r, 255, 206, 84, 255)
+					set_edit_color(r, palette.preedit_underline)
 					sdl.RenderFillRect(r, &underline)
 
 					if len(prefix) > 0 {
 						font_draw_text(&h.font, r, prefix, draw_x, line_y, mpx, palette.text, scale_x, scale_y)
 					}
 					if len(preedit) > 0 {
-						font_draw_text(&h.font, r, preedit, pre_x, line_y, mpx, sdl.Color{255, 244, 196, 255}, scale_x, scale_y)
+						font_draw_text(&h.font, r, preedit, pre_x, line_y, mpx, palette.preedit_text, scale_x, scale_y)
 					}
 					if len(suffix) > 0 {
 						font_draw_text(&h.font, r, suffix, pre_x + preedit_w, line_y, mpx, palette.text, scale_x, scale_y)
@@ -2078,7 +2095,8 @@ text_edit_draw :: proc(
 
 					line_text := committed[line_start:line_end]
 					if len(line_text) > 0 {
-						font_draw_text(&h.font, r, line_text, draw_x, line_y, mpx, palette.text, scale_x, scale_y)
+						baseline := line_y + font_ascender_styled(&h.font, mpx, .Regular)
+						editing_draw_run(&h.font, r, line_text, draw_x, baseline, mpx, .Regular, palette.text, palette, sel_start - line_start, sel_end - line_start, scale_x, scale_y)
 					}
 				}
 			}

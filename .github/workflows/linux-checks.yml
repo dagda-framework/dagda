@@ -40,6 +40,7 @@ jobs:
           ./scripts/odin.sh test dagda -collection:dagda=.
           ./scripts/odin.sh test dagda/driver -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
           ./scripts/odin.sh test dagda/sdlhost -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
+          ./scripts/odin.sh test benchmarks/outline -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
           ./scripts/odin.sh test examples/title-model -collection:dagda=.
           ./scripts/odin.sh test examples/title-driver -collection:dagda=.
           ./scripts/odin.sh test examples/title-window -collection:dagda=.
@@ -201,6 +202,13 @@ jobs:
       - name: Run the application key test
         run: python3 examples/app-keys/tests/e2e_app_keys.py
 
+      - name: Run the canvas keys and focus selection test
+        env:
+          SDL_AUDIODRIVER: dummy
+        run: |
+          SDL_VIDEODRIVER=dummy python3 examples/canvas-keys-focus/tests/e2e_canvas_keys_focus.py
+          SDL_VIDEODRIVER=offscreen python3 examples/canvas-keys-focus/tests/e2e_canvas_keys_focus.py
+
       - name: Run the action origin test
         env:
           SDL_VIDEODRIVER: dummy
@@ -273,6 +281,14 @@ jobs:
         run: |
           python3 examples/selection-observer/tests/e2e_selection_observer.py
           SDL_VIDEODRIVER=offscreen python3 examples/selection-observer/tests/e2e_selection_observer.py
+
+      - name: Run the styled edit boundaries acceptance test
+        env:
+          SDL_AUDIODRIVER: dummy
+        run: |
+          ./scripts/odin.sh test examples/styled-edit -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
+          SDL_VIDEODRIVER=dummy python3 examples/styled-edit/tests/e2e_styled_edit.py
+          SDL_VIDEODRIVER=offscreen python3 examples/styled-edit/tests/e2e_styled_edit.py
 
   macos-arm64-checks:
     name: macOS ARM64 counter

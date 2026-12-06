@@ -31,6 +31,44 @@ app.editing_colors.preedit_background = sdl.Color{60, 71, 102, 255}
 app.editing_colors.focus_border       = sdl.Color{110, 174, 250, 255}
 ```
 
+### Per-field colors
+
+Supply `App.field_editing_colors` to change the foreground or background of
+individual editable labels. For example, a slide editor can keep a two-entry
+array in its app state and refresh it in the canvas builder:
+
+```odin
+// In the app state:
+field_colors: [2]sdlhost.Field_Editing_Colors,
+
+// In the host-thread builder, using the current slide design:
+state.field_colors = {
+    {id = TITLE_ID, text = state.title_color, background = state.slide_background},
+    {id = BODY_ID,  text = state.body_color,  background = state.slide_background},
+}
+
+// When constructing sdlhost.App:
+field_editing_colors = state.field_colors[:],
+```
+
+`run` borrows the array at its original address and length until it returns.
+When the design changes, request a rebuild and update the entries in the
+host-thread builder. The next paint uses the new colors for focused and
+unfocused fields. A palette-only rebuild preserves bounds, insertion point,
+selection direction and IME composition, and makes no text edit.
+
+Each entry accepts `Maybe(sdl.Color)` for `text` and `background`. An omitted
+component inherits `editing_colors` and then the host default. To remove an
+override, clear both components or assign `{}` to the entry. Empty entries
+are skipped. For duplicate IDs the first nonempty entry wins, including for
+ID zero. Explicit inline span colors still override the field foreground.
+
+Omitted editing accents follow the field colors. The host uses contrasting
+ink for the caret, selected glyphs, and IME marks when needed. Explicit
+window-wide caret, selection, focus border and preedit background colors
+still take precedence. An editable field with no override keeps the
+window's original appearance. Read-only labels use `App.label_styles`.
+
 ## Wiring
 
 ```odin

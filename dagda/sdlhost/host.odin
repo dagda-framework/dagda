@@ -12,6 +12,9 @@ import "dagda:dagda"
 import "dagda:dagda/driver"
 import sdl "vendor:sdl3"
 
+@(private="package")
+FRAME_PROBE :: ODIN_OS == .Linux && #config(DAGDA_FRAME_PROBE, false)
+
 View_Proc :: #type proc(user_data: rawptr) -> dagda.View
 Canvas_Proc :: #type proc(user_data: rawptr) -> dagda.Canvas
 
@@ -132,7 +135,7 @@ Composition_Remap_Handler :: #type proc(user_data: rawptr, field_id: dagda.Objec
 
 // Navigation keys available to an application after host input handling.
 // Existing values keep their ordinals; new keys are appended.
-Key :: enum { Left, Right, Escape, Space, PageUp, PageDown, Home, End }
+Key :: enum { Left, Right, Escape, Space, PageUp, PageDown, Home, End, Up, Down, Delete }
 Key_Mod :: enum { Shift, Ctrl, Alt, GUI }
 Key_Mods :: bit_set[Key_Mod]
 
@@ -328,13 +331,13 @@ App :: struct {
 	// its platform shortcut at the trailing edge of its open menu row (without
 	// altering item.text or driver-visible identity).
 	menu_shortcuts: []Menu_Shortcut,
-	// Called on the host thread for an unconsumed navigation key-down
-	// (Left, Right, Escape, Space, PageUp, PageDown, Home, End), after
-	// pointer, menu, text/IME, traversal, history shortcuts and button
-	// handling. In particular a focused button's Space-down (arming) and
-	// a focused editable field's plain Space, Home, and End never reach this
-	// callback. Mods and repeat describe this event. Return true to
-	// rebuild once for this event.
+	// Called on the host thread for an unconsumed navigation or edit key-down
+	// (Left, Right, Escape, Space, PageUp, PageDown, Home, End, Up, Down,
+	// Delete), after pointer, menu, text/IME, traversal, history shortcuts and
+	// button handling. In particular a focused button's Space-down (arming)
+	// and a focused editable field's Space, Home, End, four arrows (single-line
+	// or multiline) and Delete never reach this callback. Mods and repeat
+	// describe this event. Return true to rebuild once for this event.
 	on_key: proc(user_data: rawptr, key: Key, mods: Key_Mods, repeat: bool) -> bool,
 	// Redo on the host thread outside a focused editable field. Primary+Shift+Z
 	// on all hosts, also Ctrl+Y on Windows. Return true to request a rebuild.
@@ -440,6 +443,10 @@ App :: struct {
 	// and paragraph_aligns valid until run returns and refresh them only from
 	// the host-thread builder. Invalid or mid-grapheme spans are ignored.
 	styled_texts: []dagda.Styled_Text_Entry,
+	// Borrowed for the run. Refresh entries in the host-thread canvas/view
+	// builder. The first entry with a matching editable ID and at least one
+	// color overrides the window-wide text/background for that field.
+	field_editing_colors: []Field_Editing_Colors,
 }
 
 Run_Options :: struct {
@@ -697,10 +704,28 @@ host_rebuild_frame :: proc(h: ^Host) -> bool {
 	// The builder may queue a restore that this same rebuild applies; it
 	// keeps a request queued by the callback that asked for this rebuild.
 	builder_scope := focus_restore_enter(false)
+	// Keep the callback and resolver boundaries distinct for the opt-in probe.
+	when FRAME_PROBE {
+		probe_work.builds += 1
+		if probe.active != .None { probe.builds += 1 }
+	}
+	builder_start, resolver_start: u64
+	when FRAME_PROBE { if probe.active != .None { builder_start = sdl.GetTicksNS() } }
 	if h.app.canvas != nil {
-		frame, ok = dagda.resolve_canvas(h.app.canvas(h.app.user_data), h.viewport)
+		canvas := h.app.canvas(h.app.user_data)
+		when FRAME_PROBE { if probe.active != .None { resolver_start = sdl.GetTicksNS() } }
+		frame, ok = dagda.resolve_canvas(canvas, h.viewport)
 	} else {
-		frame, ok = dagda.resolve(h.app.view(h.app.user_data), h.viewport)
+		view := h.app.view(h.app.user_data)
+		when FRAME_PROBE { if probe.active != .None { resolver_start = sdl.GetTicksNS() } }
+		frame, ok = dagda.resolve(view, h.viewport)
+	}
+	when FRAME_PROBE {
+		if probe.active != .None {
+			probe.builder_ns += resolver_start - builder_start
+			probe.resolve_ns += sdl.GetTicksNS() - resolver_start
+			probe.resolved += len(frame.elements)
+		}
 	}
 	focus_restore_leave(builder_scope, true)
 	if !ok {
@@ -871,7 +896,14 @@ host_draw :: proc(h: ^Host) {
 
 	text_scale: f32 = h.frame.has_canvas ? clamp(h.frame.transform.scale, 0.4, 2.0) : 1.0
 
+	when FRAME_PROBE { if probe.active != .None { probe.element_start = sdl.GetTicksNS() } }
 	for el in h.frame.elements {
+		when FRAME_PROBE {
+			if probe.active != .None {
+				probe.visited += 1
+				if el.info.id == 1 { probe.id1_start = sdl.GetTicksNS() }
+			}
+		}
 		rect := sdl.FRect{
 			x = el.bounds.x,
 			y = el.bounds.y,
@@ -921,7 +953,9 @@ host_draw :: proc(h: ^Host) {
 			sdl.RenderRect(r, &ring1)
 			sdl.RenderRect(r, &ring2)
 		}
+		when FRAME_PROBE { if probe.active != .None && el.info.id == 1 { probe.id1_ns += sdl.GetTicksNS()-probe.id1_start } }
 	}
+	when FRAME_PROBE { if probe.active != .None { probe.element_ns += sdl.GetTicksNS()-probe.element_start } }
 
 	menu_draw_context_outline(h, scale_x, scale_y)
 	if h.frame.has_canvas {
@@ -956,13 +990,25 @@ host_save_screenshot :: proc(h: ^Host, path: string) -> bool {
 }
 
 host_render :: proc(h: ^Host, screenshot_path := "") -> bool {
+	when FRAME_PROBE { if probe.active != .None { probe.draw_start = sdl.GetTicksNS() } }
 	host_draw(h)
 	text_edit_update_ime_area(&h.text_edit, h.window, &h.font, h.frame, h.app.text_edit, h.app.editable_text_targets, h.app.multiline_text_targets)
 	ok := true
 	if len(screenshot_path) > 0 {
 		ok = host_save_screenshot(h, screenshot_path)
 	}
+	when FRAME_PROBE {
+		if probe.active != .None {
+			probe.painted += 1
+			probe.cpu_start = probe_cpu_ns()
+			probe.submit_start = sdl.GetTicksNS()
+		}
+	}
 	ok = sdl.RenderPresent(h.renderer) && ok
+	when FRAME_PROBE {
+		probe_work.frames += 1
+		if probe.active != .None { probe_finish(h, ok) }
+	}
 	h.needs_redraw = false
 	return ok
 }
@@ -1135,8 +1181,14 @@ push_sdl_key :: proc(window: ^sdl.Window, name: string) -> bool {
 		key = sdl.K_RIGHT
 	case "up":
 		key = sdl.K_UP
+	case "up+repeat":
+		key = sdl.K_UP
+		repeat_key = true
 	case "down":
 		key = sdl.K_DOWN
+	case "down+repeat":
+		key = sdl.K_DOWN
+		repeat_key = true
 	case "shift+left":
 		key = sdl.K_LEFT
 		mod = sdl.KMOD_LSHIFT
@@ -1149,6 +1201,12 @@ push_sdl_key :: proc(window: ^sdl.Window, name: string) -> bool {
 	case "shift+down":
 		key = sdl.K_DOWN
 		mod = sdl.KMOD_LSHIFT
+	case "ctrl+up":
+		key = sdl.K_UP
+		mod = sdl.KMOD_LCTRL
+	case "alt+down":
+		key = sdl.K_DOWN
+		mod = sdl.KMOD_LALT
 	case "pageup":
 		key = sdl.K_PAGEUP
 	case "pagedown":
@@ -1167,6 +1225,12 @@ push_sdl_key :: proc(window: ^sdl.Window, name: string) -> bool {
 		key = sdl.K_BACKSPACE
 	case "delete":
 		key = sdl.K_DELETE
+	case "delete+repeat":
+		key = sdl.K_DELETE
+		repeat_key = true
+	case "ctrl+delete":
+		key = sdl.K_DELETE
+		mod = sdl.KMOD_LCTRL
 	case "ctrl+a":
 		key = sdl.K_A
 		mod = sdl.KMOD_LCTRL
@@ -1325,6 +1389,7 @@ poll_control_stdin :: proc(
 		}
 		resize(in_buf, remaining)
 
+		when FRAME_PROBE { if probe_control(h, line) { continue } }
 		if strings.has_prefix(line, "click ") {
 			rest := line[len("click "):]
 			sp := strings.index_byte(rest, ' ')
@@ -1846,25 +1911,36 @@ host_dispatch_key_event :: proc(h: ^Host, ev: ^sdl.Event) -> (needs_rebuild: boo
 		return
 	}
 	// A focused button arms on Space-down and activates on
-	// Space-up, and a focused editable field owns Space as
-	// text input: neither may also reach the app as a
-	// navigation key. (Home/End in a focused field were
-	// already consumed by the text stage above, and menus
-	// and IME composition consumed their keys earlier.)
-	if ev.type == .KEY_DOWN && ev.key.key == sdl.K_SPACE && (h.focus.has_space_pending || h.text_edit.focused) {
-		return
+	// Space-up, and a focused editable field owns Space, all four
+	// arrows, and Delete: none of these may also reach the app as
+	// an application key. (Plain arrows, Home, End, and Delete in
+	// a focused field were already consumed by the text stage above,
+	// and menus and IME composition consumed their keys earlier.)
+	if ev.type == .KEY_DOWN {
+		if ev.key.key == sdl.K_SPACE && (h.focus.has_space_pending || h.text_edit.focused) {
+			return
+		}
+		if h.text_edit.focused {
+			switch ev.key.key {
+			case sdl.K_LEFT, sdl.K_RIGHT, sdl.K_UP, sdl.K_DOWN, sdl.K_DELETE:
+				return
+			}
+		}
 	}
 	if h.app.on_key != nil && ev.type == .KEY_DOWN {
 		key: Key
 		switch ev.key.key {
-		case sdl.K_LEFT:    key = .Left
-		case sdl.K_RIGHT:   key = .Right
-		case sdl.K_ESCAPE:  key = .Escape
-		case sdl.K_SPACE:   key = .Space
-		case sdl.K_PAGEUP:  key = .PageUp
+		case sdl.K_LEFT:     key = .Left
+		case sdl.K_RIGHT:    key = .Right
+		case sdl.K_ESCAPE:   key = .Escape
+		case sdl.K_SPACE:    key = .Space
+		case sdl.K_PAGEUP:   key = .PageUp
 		case sdl.K_PAGEDOWN: key = .PageDown
-		case sdl.K_HOME:    key = .Home
-		case sdl.K_END:     key = .End
+		case sdl.K_HOME:     key = .Home
+		case sdl.K_END:      key = .End
+		case sdl.K_UP:       key = .Up
+		case sdl.K_DOWN:     key = .Down
+		case sdl.K_DELETE:   key = .Delete
 		case: return
 		}
 		mods: Key_Mods
@@ -2297,6 +2373,11 @@ host_handle_window_event :: proc(h: ^Host, ev: ^sdl.Event) -> bool {
 }
 
 run :: proc(app: App, opts: Run_Options = {}) -> int {
+	when FRAME_PROBE {
+		probe_work = {}
+		probe = {armed=.Startup}
+		probe_begin(.Startup, 0)
+	}
 	signal_reset()
 	signals_installed := platform_install_signals()
 	defer platform_uninstall_signals(signals_installed)
@@ -2422,6 +2503,7 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 		now := sdl.GetTicks()
 		if sdl.WaitEventTimeout(&ev, tooltip_wait_ms(&h.tooltip, now, caret_wait_ms(&h.caret_blink, now, wait_ms, h.text_edit.focused))) {
 			for {
+				when FRAME_PROBE { probe_input(&ev) }
 				if u32(ev.type) == h.rebuild.event_type && ev.user.data1 == rawptr(uintptr(h.rebuild.id)) {
 					wake := rebuild_consume_wake(h.rebuild)
 					if wake.close {
@@ -2551,11 +2633,15 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 			running = false
 		}
 
-		if h.text_edit.focused && caret_blink_tick(&h.caret_blink, sdl.GetTicks()) { h.needs_redraw = true }
+		if h.text_edit.focused && caret_blink_tick(&h.caret_blink, sdl.GetTicks()) {
+			when FRAME_PROBE { probe_begin(.Blink, probe.blink_due) }
+			h.needs_redraw = true
+		}
 		if running && tooltip_update(&h, sdl.GetTicks()) { h.needs_redraw = true }
 		if running && h.needs_redraw {
 			_ = host_present(&h)
 		}
+		when FRAME_PROBE { probe_checkpoint() }
 	}
 
 	rebuild_mark_closing(h.rebuild)

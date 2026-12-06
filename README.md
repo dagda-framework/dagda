@@ -36,6 +36,8 @@ Then follow [Build your first native Dagda app](docs/first-app.md) for the Dagda
 
 ### Linux
 
+For repeated native counter and editor measurements, see [Build and runtime footprint](docs/benchmarks/README.md).
+
 From a clean checkout on Linux x86-64 you need the tools the pinned Odin installer uses (Python 3, curl, tar, sha256sum) plus SDL3, FreeType, and a sans-serif TrueType font:
 
 ```sh
@@ -139,6 +141,8 @@ if err := title_model.commit(&model, target, "Revenue grew 12%"); err != .None {
 ```
 
 In the final line of the demo, retrying the original target returns `Stale_Revision`. Checking the revision before writing gives the caller a chance to read the new headline and reconsider its edit. [Full example](examples/shared-title/main.odin) · [Title model](examples/title-model/title_model.odin) · [Title window](examples/title-window/README.md) · [Local driver](examples/title-driver/README.md) · [Dagda core](dagda/core.odin)
+
+For native editor frame timings and work counts, see [Editor input through SDL frame submission](docs/benchmarks/editor-frame/README.md).
 
 ## Where this goes next
 
