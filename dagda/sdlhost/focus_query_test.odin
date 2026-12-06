@@ -2,6 +2,7 @@ package sdlhost
 
 import "core:fmt"
 import "core:os"
+import "core:strings"
 import "core:sync"
 import "core:testing"
 import "core:thread"
@@ -216,46 +217,80 @@ test_current_focused_button_tab_shift_tab_rebuild_and_scope :: proc(t: ^testing.
 test_current_focused_button_host_run_and_driver :: proc(t: ^testing.T) {
 	sync.mutex_guard(&sdl_test_mu)
 	Run_State :: struct {
-		app:       FKB_App,
-		handle:    Rebuild_Handle,
-		ready:     sync.Atomic_Mutex,
-		is_ready:  bool,
-		sock_path: string,
-		saw_up_id: Focused_Button,
+		app:           FKB_App,
+		handle:        Rebuild_Handle,
+		is_ready:      bool,
+		done:          bool,
+		sock_path:     string,
+		connected:     bool,
+		wrote:         bool,
+		read_ok:       bool,
+		inspect_ok:    bool,
+		saw_up_id:     Focused_Button,
 	}
 	rs: Run_State
 	rs.app.headline = "Deck"
 	rs.app.active_slide = 2
 	rs.app.editable = {FKB_HEADLINE}
 
-	pid := os.get_pid()
-	dir := fmt.aprintf("/tmp/dagda-fkb-%d", pid)
-	defer delete(dir)
-	_ = os.make_directory(dir)
-	defer _ = os.remove(dir)
-	rs.sock_path = fmt.aprintf("%s/fkb.sock", dir)
-	defer delete(rs.sock_path)
+	tmp_dir, _ := os.temp_dir(context.temp_allocator)
+	sock_dir := fmt.tprintf("%s/dagda-fkb-%d", tmp_dir, os.get_pid())
+	_ = os.make_directory(sock_dir)
+	defer _ = os.remove(sock_dir)
+	rs.sock_path = fmt.tprintf("%s/x.sock", sock_dir)
 	defer _ = os.remove(rs.sock_path)
 
 	driver_thread := thread.create_and_start_with_data(&rs, proc(p: rawptr) {
 		s := (^Run_State)(p)
+		ready := false
 		for _ in 0 ..< 300 {
 			if sync.atomic_load_explicit(&s.is_ready, .Acquire) {
+				ready = true
 				break
 			}
 			time.sleep(5 * time.Millisecond)
 		}
-		// Verify driver inspect sees both thumbnail buttons while host runs.
-		fd, ok := driver.connect_unix(s.sock_path)
-		if ok {
-			_ = driver.write_all(fd, "{\"op\":\"inspect\",\"role\":\"slide.thumb\"}\n")
-			reader := driver.Line_Reader{fd = fd}
-			if line, rok := driver.read_line(&reader); rok {
-				delete(line)
-			}
-			driver.close_socket(fd)
+		if !ready {
+			return
 		}
-		// Push Tab, Tab (focus thumb 2), Up -> should report FKB_THUMB_2, then close.
+		defer {
+			// Bounded fallback close so a failure never strands the host.
+			closed := false
+			for _ in 0 ..< 100 {
+				if sync.atomic_load_explicit(&s.done, .Acquire) {
+					closed = true
+					break
+				}
+				time.sleep(5 * time.Millisecond)
+			}
+			if !closed {
+				request_close(s.handle)
+			}
+		}
+
+		fd, ok := driver.connect_unix(s.sock_path)
+		if !ok {
+			return
+		}
+		s.connected = true
+		defer driver.close_socket(fd)
+
+		if !driver.write_all(fd, "{\"op\":\"inspect\",\"role\":\"slide.thumb\"}\n") {
+			return
+		}
+		s.wrote = true
+		reader := driver.Line_Reader{fd = fd}
+		line, rok := driver.read_line(&reader)
+		if !rok {
+			return
+		}
+		defer delete(line)
+		s.read_ok = true
+		s.inspect_ok = strings.contains(line, `"ok":true`) &&
+			strings.contains(line, `"id":0`) &&
+			strings.contains(line, `"id":1`)
+
+		// Push Tab, Tab (focus thumb 2), Up -> on_key handles Up and closes.
 		push_key :: proc(k: sdl.Keycode) {
 			ev: sdl.Event
 			ev.type = .KEY_DOWN
@@ -267,8 +302,6 @@ test_current_focused_button_host_run_and_driver :: proc(t: ^testing.T) {
 		push_key(sdl.K_TAB)
 		push_key(sdl.K_TAB)
 		push_key(sdl.K_UP)
-		time.sleep(40 * time.Millisecond)
-		request_close(s.handle)
 	})
 
 	app := App{
@@ -283,6 +316,8 @@ test_current_focused_button_host_run_and_driver :: proc(t: ^testing.T) {
 			res := fkb_on_key(&s.app, key, mods, repeat)
 			if key == .Up {
 				s.saw_up_id = s.app.last_focused
+				sync.atomic_store_explicit(&s.done, true, .Release)
+				request_close(s.handle)
 			}
 			return res
 		},
@@ -296,10 +331,15 @@ test_current_focused_button_host_run_and_driver :: proc(t: ^testing.T) {
 	}
 
 	code := run(app, {socket_path = rs.sock_path})
+	sync.atomic_store_explicit(&rs.done, true, .Release)
 	thread.join(driver_thread)
 	thread.destroy(driver_thread)
 
 	testing.expect_value(t, code, 0)
+	testing.expect(t, rs.connected)
+	testing.expect(t, rs.wrote)
+	testing.expect(t, rs.read_ok)
+	testing.expect(t, rs.inspect_ok)
 	testing.expect_value(t, rs.saw_up_id, Focused_Button{focused = true, id = FKB_THUMB_2})
 	testing.expect_value(t, rs.app.active_slide, 1)
 }
