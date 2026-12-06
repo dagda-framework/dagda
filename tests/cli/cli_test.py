@@ -17,6 +17,8 @@ processes only through `dagda` subprocesses and their JSON:
 - v0.5.0 auth: token files only, Unauthorized and Permission_Denied, the
   token never printed; the registry directory's safety checks and stale
   record cleanup; dagda-client still working on a --driver socket;
+- pointer selectors aim at the painted rectangle (tree "drawn") and refuse
+  clipped or covered targets without sending anything;
 - full-width u64 object IDs (menu titles count down from max(u64)) round-trip
   exactly, matching dagda-client, and select by --id, role and text;
 - dagda doctor's shape, and its display check really initialising SDL video
@@ -24,6 +26,9 @@ processes only through `dagda` subprocesses and their JSON:
 
 Run from the repository root:  python3 tests/cli/cli_test.py
 Every app runs with SDL_VIDEODRIVER=dummy and a private DAGDA_RUNTIME_DIR.
+On Windows (set ODIN to the pinned odin.exe) the POSIX-only cases are
+skipped: signals, file modes, a clean SIGTERM exit, and the fake apps
+(Python has no AF_UNIX there).
 """
 
 import json
@@ -40,6 +45,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 ODIN = os.environ.get("ODIN") or str(ROOT / "scripts" / "odin.sh")
+POSIX = os.name != "nt"
+HAS_AF_UNIX = hasattr(socket, "AF_UNIX")
 EXE = ".exe" if os.name == "nt" else ""
 BUILD = ROOT / "build" / "cli-test"
 
@@ -81,7 +88,7 @@ class Env:
 
     def dagda(self, *args, env=None, timeout=30):
         p = subprocess.run([str(BUILD / ("dagda" + EXE)), *args], cwd=ROOT, env=env or self.env,
-                           capture_output=True, text=True, timeout=timeout)
+                           capture_output=True, encoding="utf-8", timeout=timeout)
         out = None
         if "--json" in args:
             lines = p.stdout.splitlines()
@@ -131,7 +138,8 @@ def test_targets(e: Env, first):
           rc == 0 and len(apps) == 1 and apps[0]["pid"] == first.pid and apps[0]["app"] == "counter"
           and apps[0]["windows"][0]["width"] > 0 and apps[0]["socket"].endswith(".sock"), out)
     rec = e.rt / f"{first.pid}.json"
-    check("registry record is 0600", stat.S_IMODE(rec.stat().st_mode) == 0o600)
+    if POSIX:
+        check("registry record is 0600", stat.S_IMODE(rec.stat().st_mode) == 0o600)
 
     second = e.start("counter", "--driver")
     e.dagda("wait", "--pid", str(second.pid), "--wait", "15")
@@ -157,16 +165,23 @@ def test_targets(e: Env, first):
     check("killed app is not listed", rc == 0 and [a["pid"] for a in out["result"]["apps"]] == [first.pid], out)
     check("killed app's record removed", not (e.rt / f"{second.pid}.json").exists())
 
-    # A clean exit removes the record itself.
+    # A clean exit removes the record itself (SIGTERM is a clean exit; on
+    # Windows terminate() is TerminateProcess, covered by the killed case).
+    if not POSIX:
+        return test_targets_client(e, first)
     third = e.start("counter", "--driver")
     e.dagda("wait", "--pid", str(third.pid), "--wait", "15")
     third.send_signal(signal.SIGTERM)
     check("app exits 0", third.wait(10) == 0)
     check("clean exit removes record and socket", not (e.rt / f"{third.pid}.json").exists() and not (e.rt / f"{third.pid}.sock").exists())
 
+    test_targets_client(e, first)
+
+
+def test_targets_client(e: Env, first):
     # dagda-client is unchanged and works on a --driver socket.
     p = subprocess.run([str(BUILD / ("dagda-client" + EXE)), str(e.rt / f"{first.pid}.sock"), "inspect", "counter.value"],
-                       capture_output=True, text=True, timeout=10)
+                       capture_output=True, encoding="utf-8", timeout=10)
     check("dagda-client still works", p.returncode == 0 and '"role":"counter.value"' in p.stdout, p.stdout + p.stderr)
 
 
@@ -267,8 +282,10 @@ def test_auth(e: Env):
 class FakeApp:
     """A driver socket that answers about/inspect but misbehaves on mutation."""
 
-    def __init__(self, path, mode, extra_elements=0):
+    def __init__(self, path, mode, extra_elements=0, input_reply=None, about_extra=None):
         self.mode = mode
+        self.input_reply = input_reply
+        self.about_extra = about_extra if about_extra is not None else {"input_queued": 1, "input_done": 0}
         self.extra = [{"id": 1000 + i, "role": "fake.filler", "kind": "label", "text": "x" * 64,
                        "bounds": {"x": 0, "y": 0, "width": 1, "height": 1}, "actions": []} for i in range(extra_elements)]
         self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -296,7 +313,7 @@ class FakeApp:
             req = json.loads(raw)
             op = req["op"]
             if op == "about":
-                reply = {"ok": True, "pid": 1, "app": "fake", "title": "Fake", "input_queued": 1, "input_done": 0, "windows": []}
+                reply = {"ok": True, "pid": 1, "app": "fake", "title": "Fake", "windows": [], **self.about_extra}
             elif op == "inspect":
                 reply = {"ok": True, "elements": [{"id": 5, "role": "fake.button", "kind": "button", "text": "Go",
                                                    "bounds": {"x": 0, "y": 0, "width": 10, "height": 10}, "actions": ["activate"]}] + self.extra}
@@ -306,7 +323,7 @@ class FakeApp:
                 conn.close()
                 return
             elif op == "input":
-                reply = {"ok": True, "kind": req["kind"], "seq": 1}
+                reply = self.input_reply if self.input_reply is not None else {"ok": True, "kind": req["kind"], "seq": 1}
             else:
                 reply = {"ok": False, "error": "Unknown_Action"}
             f.write((json.dumps(reply) + "\n").encode())
@@ -317,6 +334,9 @@ class FakeApp:
 
 
 def test_may_have_applied(e: Env):
+    if not HAS_AF_UNIX:
+        print("SKIP fake-app cases: no AF_UNIX in this Python")
+        return
     for mode, code in (("hang", "Timeout"), ("close", "Connection_Lost"), ("refuse", "App_Error")):
         path = e.tmp / f"fake-{mode}.sock"
         fake = FakeApp(path, mode)
@@ -335,11 +355,39 @@ def test_may_have_applied(e: Env):
     err = error_of(out)
     check("input not handled in time: Timeout, may_have_applied", rc == 1 and err.get("code") == "Timeout" and err.get("may_have_applied") is True, out)
     fake.close()
+    # Acknowledgement missing or refused: never reported as handled.
+    cases = (
+        ("no seq", {"ok": True, "kind": "key"}, None),
+        ("seq 0", {"ok": True, "kind": "key", "seq": 0}, None),
+        ("marker not queued", {"ok": True, "kind": "key", "seq": 1, "tracked": False}, {"input_queued": 1, "input_done": 1}),
+        ("no input_done", {"ok": True, "kind": "key", "seq": 1}, {"input_queued": 1}),
+    )
+    for name, input_reply, about in cases:
+        path = e.tmp / f"fake-ack-{len(name)}-{name.replace(' ', '')}.sock"
+        fake = FakeApp(path, "refuse", input_reply=input_reply, about_extra=about)
+        rc, out, _ = e.dagda("input", "key", "enter", "--socket", str(path), "--timeout", "1", "--json")
+        err = error_of(out)
+        check(f"input {name}: Unconfirmed, may_have_applied", rc == 1 and err.get("code") == "Unconfirmed"
+              and err.get("may_have_applied") is True, out)
+        fake.close()
+    # Success needs input_done to reach this input's seq.
+    path = e.tmp / "fake-ack-ok.sock"
+    fake = FakeApp(path, "refuse", input_reply={"ok": True, "kind": "key", "seq": 3, "tracked": True},
+                   about_extra={"input_queued": 3, "input_done": 2})
+    rc, out, _ = e.dagda("input", "key", "enter", "--socket", str(path), "--timeout", "1", "--json")
+    check("input: an earlier seq handled is not this one", rc == 1 and error_of(out).get("code") == "Timeout", out)
+    fake.close()
+    fake = FakeApp(e.tmp / "fake-ack-ok2.sock", "refuse", input_reply={"ok": True, "kind": "key", "seq": 3, "tracked": True},
+                   about_extra={"input_queued": 3, "input_done": 3})
+    rc, out, _ = e.dagda("input", "key", "enter", "--socket", str(e.tmp / "fake-ack-ok2.sock"), "--timeout", "1", "--json")
+    check("input: handled once input_done reaches seq", rc == 0 and out["result"]["seq"] == 3, out)
+    fake.close()
 
 
 def test_bounded_wait_memory(e: Env):
     """A long element --wait against a large inspect reply must not grow per retry."""
-    if not hasattr(os, "wait4"):
+    if not hasattr(os, "wait4") or not HAS_AF_UNIX:
+        print("SKIP bounded wait memory: needs wait4 and AF_UNIX")
         return
     path = e.tmp / "fake-big.sock"
     fake = FakeApp(path, "refuse", extra_elements=8000)  # ~1.4 MB per inspect reply
@@ -362,13 +410,14 @@ def test_arguments_and_cancel(e: Env):
     rc, _, p = e.dagda()
     check("no arguments: usage, exit 2", rc == 2 and "usage" in p.stderr)
 
-    p = subprocess.Popen([str(BUILD / ("dagda" + EXE)), "wait", "--app", "never", "--wait", "30", "--json"],
-                         cwd=ROOT, env=e.env, stdout=subprocess.PIPE, text=True)
-    time.sleep(0.5)
-    p.send_signal(signal.SIGINT)
-    stdout, _ = p.communicate(timeout=10)
-    out = json.loads(stdout)
-    check("SIGINT: exit 3, Cancelled", p.returncode == 3 and error_of(out).get("code") == "Cancelled", stdout)
+    if POSIX:
+        p = subprocess.Popen([str(BUILD / ("dagda" + EXE)), "wait", "--app", "never", "--wait", "30", "--json"],
+                             cwd=ROOT, env=e.env, stdout=subprocess.PIPE, encoding="utf-8")
+        time.sleep(0.5)
+        p.send_signal(signal.SIGINT)
+        stdout, _ = p.communicate(timeout=10)
+        out = json.loads(stdout)
+        check("SIGINT: exit 3, Cancelled", p.returncode == 3 and error_of(out).get("code") == "Cancelled", stdout)
 
     start = time.monotonic()
     rc, out, _ = e.dagda("wait", "--app", "never", "--wait", "1", "--json")
@@ -377,6 +426,9 @@ def test_arguments_and_cancel(e: Env):
 
 
 def test_registry_safety(e: Env):
+    if not POSIX:
+        print("SKIP registry directory modes: POSIX only")
+        return
     loose = e.tmp / "loose"
     loose.mkdir()
     os.chmod(loose, 0o755)
@@ -404,7 +456,7 @@ def test_wide_ids(e: Env):
     rc, _, _ = e.dagda("wait", *pid, "--role", "wide.bump", "--wait", "15")
     sock = str(e.rt / f"{app.pid}.sock")
     legacy = json.loads(subprocess.run([str(BUILD / ("dagda-client" + EXE)), sock, "inspect"],
-                                       capture_output=True, text=True, timeout=10).stdout)
+                                       capture_output=True, encoding="utf-8", timeout=10).stdout)
     rc, out, p = e.dagda("inspect", *pid, "--json")
     ours = out["result"]["elements"]
     check("u64 IDs: inspect elements equal dagda-client's exactly", rc == 0 and ours == legacy["elements"], (ours, legacy))
@@ -422,6 +474,36 @@ def test_wide_ids(e: Env):
     check("menu command and bump each ran once", out["result"]["elements"][0]["text"] == "11", out)
     rc, out, _ = e.dagda("inspect", *pid, "--id", str(2**64), "--json")
     check("--id beyond u64: Bad_Arguments", rc == 2, out)
+    app.terminate()
+    app.wait(10)
+
+
+def test_pointer_targeting(e: Env):
+    """Pointer selectors aim at what is painted and refuse what a press would miss."""
+    app = e.start("clipped", "--driver")
+    pid = ["--pid", str(app.pid)]
+    e.dagda("wait", *pid, "--role", "clip.count", "--wait", "15")
+
+    def count():
+        return e.dagda("inspect", *pid, "--role", "clip.count", "--json")[1]["result"]["elements"][0]["text"]
+
+    rc, out, _ = e.dagda("input", "click", *pid, "--role", "clip.edge", "--json")
+    check("partially clipped: click lands in the painted part", rc == 0 and 150 <= out["result"]["y"] < 180, out)
+    check("partially clipped: activated once", count() == "edge=1 off=0 under=0 over=0", count())
+    rc, out, _ = e.dagda("input", "click", *pid, "--role", "clip.off", "--json")
+    err = error_of(out)
+    check("fully clipped: Not_Visible, nothing sent", rc == 1 and err.get("code") == "Not_Visible"
+          and err.get("phase") == "resolve" and err.get("may_have_applied") is False, out)
+    rc, out, _ = e.dagda("input", "click", *pid, "--role", "clip.under", "--json")
+    err = error_of(out)
+    check("covered: Covered, nothing sent", rc == 1 and err.get("code") == "Covered" and err.get("may_have_applied") is False, out)
+    check("refused clicks activated nothing", count() == "edge=1 off=0 under=0 over=0", count())
+    rc, out, _ = e.dagda("input", "click", *pid, "--role", "clip.over", "--json")
+    check("the covering element is clickable", rc == 0 and count() == "edge=1 off=0 under=0 over=1", out)
+    rc, _, _ = e.dagda("invoke", *pid, "--role", "clip.off", "--json")
+    check("invoke still reaches a clipped element", rc == 0 and count() == "edge=1 off=1 under=0 over=1", count())
+    rc, out, _ = e.dagda("input", "click", *pid, "--x", "96", "--y", "80", "--json")
+    check("explicit --x/--y is sent as given", rc == 0 and out["result"]["x"] == 96 and count() == "edge=1 off=1 under=0 over=2", count())
     app.terminate()
     app.wait(10)
 
@@ -462,13 +544,10 @@ def test_doctor(e: Env):
 
 
 def main():
-    if os.name == "nt":
-        print("SKIP: the separate-process CLI test uses POSIX signals and modes; Windows is type-checked only")
-        return 0
     BUILD.mkdir(parents=True, exist_ok=True)
     for pkg, name in (("tools/dagda", "dagda"), ("examples/counter", "counter"),
                       ("examples/multiline-text", "multiline-text"), ("examples/dagda-client", "dagda-client"),
-                      ("tests/cli/wide-ids", "wide-ids")):
+                      ("tests/cli/wide-ids", "wide-ids"), ("tests/cli/clipped", "clipped")):
         build(pkg, BUILD / (name + EXE))
     e = Env()
     try:
@@ -482,6 +561,7 @@ def main():
         test_arguments_and_cancel(e)
         test_registry_safety(e)
         test_wide_ids(e)
+        test_pointer_targeting(e)
         test_doctor(e)
     finally:
         e.stop_all()

@@ -19,12 +19,27 @@ import sdl "vendor:sdl3"
 //                   SDL's queue as a person's would (callbacks see
 //                   current_action_origin() == .Local; traces tag them
 //                   "driver_input"), followed by a marker event. The reply
-//                   carries "seq"; once about's "input_done" reaches it, the
-//                   host has handled that input and rebuilt.
+//                   carries "seq" and "tracked"; once about's "input_done"
+//                   reaches seq, the host has handled that input and
+//                   rebuilt. "tracked":false means the marker could not be
+//                   queued: the input may still be handled, but nothing will
+//                   report it.
 
 // Code of the marker event, sent on the host's rebuild event type.
 @(private = "package")
 DRIVER_INPUT_MARKER :: i32(0x44494e50) // "DINP"
+
+// host_consume_input_marker handles a driver-input marker event: every input
+// queued before it has been handled (SDL's queue is FIFO). It returns false
+// for any other event.
+@(private = "package")
+host_consume_input_marker :: proc(h: ^Host, ev: ^sdl.Event) -> bool {
+	if u32(ev.type) != h.rebuild.event_type || ev.user.data1 != rawptr(uintptr(h.rebuild.id)) || ev.user.code != DRIVER_INPUT_MARKER {
+		return false
+	}
+	h.driver_input_done = max(h.driver_input_done, u64(uintptr(ev.user.data2)))
+	return true
+}
 
 @(private = "package")
 host_register_cli_ops :: proc(srv: ^driver.Server, h: ^Host) -> driver.Host_Op_Error {
@@ -81,7 +96,7 @@ input_error :: proc(code: string, detail: string) -> string {
 	return strings.to_string(b)
 }
 
-@(private = "file")
+@(private = "package")
 host_input_op :: proc(ctx: rawptr, frame: dagda.Frame, req: driver.Request) -> (reply: string, applied: bool) {
 	h := (^Host)(ctx)
 	if h.window == nil || h.rebuild.event_type == 0 {
@@ -141,16 +156,15 @@ host_input_op :: proc(ctx: rawptr, frame: dagda.Frame, req: driver.Request) -> (
 		data1    = rawptr(uintptr(h.rebuild.id)),
 		data2    = rawptr(uintptr(seq)),
 	}
-	if !sdl.PushEvent(&marker) {
-		// The input is queued; without the marker nothing reports when it
-		// was handled, so count it done now.
-		h.driver_input_done = seq
-	}
+	// Without the marker nothing will report when the input was handled:
+	// say so ("tracked":false) rather than claim it, and never advance
+	// input_done for it.
+	tracked := sdl.PushEvent(&marker)
 	b: strings.Builder
 	strings.builder_init(&b)
 	strings.write_string(&b, `{"ok":true,"kind":`)
 	driver.write_json_string(&b, kind)
-	fmt.sbprintf(&b, `,"seq":%d}`, seq)
+	fmt.sbprintf(&b, `,"seq":%d,"tracked":%v}`, seq, tracked)
 	return strings.to_string(b), false
 }
 

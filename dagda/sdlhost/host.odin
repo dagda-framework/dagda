@@ -3194,10 +3194,7 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 		if sdl.WaitEventTimeout(&ev, tooltip_wait_ms(&h.tooltip, now, caret_wait_ms(&h.caret_blink, now, wait_ms, h.text_edit.focused))) {
 			for {
 				when FRAME_PROBE { probe_input(&ev) }
-				if u32(ev.type) == h.rebuild.event_type && ev.user.data1 == rawptr(uintptr(h.rebuild.id)) && ev.user.code == DRIVER_INPUT_MARKER {
-					// Every input a driver queued before this marker has
-					// been handled (SDL's queue is FIFO).
-					h.driver_input_done = max(h.driver_input_done, u64(uintptr(ev.user.data2)))
+				if host_consume_input_marker(&h, &ev) {
 					if !running || !sdl.PollEvent(&ev) {
 						break
 					}

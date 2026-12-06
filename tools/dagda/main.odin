@@ -10,7 +10,8 @@ import "core:strings"
 import "dagda:dagda/driver"
 import "dagda:tools/devloop"
 
-DAGDA_VERSION :: #config(DAGDA_VERSION, "0.6.0-dev")
+// The release version; snapshots override it with -define:DAGDA_VERSION=...
+DAGDA_VERSION :: #config(DAGDA_VERSION, "0.6.0")
 
 // Exit codes (stable).
 EXIT_OK        :: 0

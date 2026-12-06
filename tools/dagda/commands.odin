@@ -320,16 +320,37 @@ run_input :: proc(o: ^Options, t: ^Target, c: ^Conn, wait: Deadline) -> int {
 	case "click", "double-click", "right-click", "move":
 		x, y := o.x, o.y
 		if has_selector(o) {
-			matches, e, bad := resolve_elements(o, c, wait, true)
+			// Aim at what is painted, not the layout bounds: a scrolled or
+			// clipped element's bounds can lie partly outside its clip, and
+			// a click there lands on something else.
+			matches, e, bad := resolve_elements(o, c, wait, true, tree = true)
 			if bad {
 				return emit_error(o, t, e)
 			}
+			el := matches[0]
 			ok: bool
-			x, y, ok = element_centre(matches[0])
+			x, y, ok = element_rect_centre(el, "drawn")
 			if !ok {
-				return emit_error(o, t, {code = "No_Element", phase = "resolve", message = "the element has no on-screen bounds to click"})
+				return emit_error(o, t, {code = "Not_Visible", phase = "resolve",
+					message = fmt.tprintf("element %d is not painted anywhere (clipped or scrolled out of view)", el.id),
+					hint = "scroll it into view first, use dagda invoke for its action, or give --x/--y"})
 			}
-			fmt.sbprintf(&result, `,"id":%d`, matches[0].id)
+			// Confirm the element is what a press there would hit.
+			hit, he, hbad := request(c, fmt.tprintf(`{{"op":"hit-test","x":%g,"y":%g}}`, x, y), false)
+			if hbad {
+				return emit_error(o, t, he)
+			}
+			hit_id, hit_found, hit_ok := driver.extract_top_level_u64(hit, "id")
+			if !hit_found || !hit_ok || hit_id != el.id {
+				what := "nothing"
+				if hit_found && hit_ok {
+					what = fmt.tprintf("element %d", hit_id)
+				}
+				return emit_error(o, t, {code = "Covered", phase = "resolve",
+					message = fmt.tprintf("a press at (%g, %g), the middle of element %d's visible area, would hit %s", x, y, el.id, what),
+					hint = "uncover it first, use dagda invoke for its action, or give --x/--y"})
+			}
+			fmt.sbprintf(&result, `,"id":%d`, el.id)
 		}
 		fmt.sbprintf(&b, `,"x":%g,"y":%g`, x, y)
 		fmt.sbprintf(&result, `,"x":%g,"y":%g`, x, y)
@@ -345,10 +366,22 @@ run_input :: proc(o: ^Options, t: ^Target, c: ^Conn, wait: Deadline) -> int {
 	if bad {
 		return emit_error(o, t, e)
 	}
+	// From here the input is queued in the app: any failure to confirm that
+	// it was handled leaves its outcome unknown.
+	unconfirmed :: proc(message: string) -> Cli_Error {
+		return {code = "Unconfirmed", phase = "reply", may_have_applied = true, message = message,
+			hint = "inspect before retrying: the input may or may not have been handled"}
+	}
 	v, _ := json.parse_string(reply, parse_integers = true)
 	obj, _ := v.(json.Object)
-	seq, _ := obj["seq"].(json.Integer)
-	// The input is queued in the app; wait until the app reports it handled.
+	seq, has_seq := obj["seq"].(json.Integer)
+	if !has_seq || seq <= 0 {
+		return emit_error(o, t, unconfirmed("the app accepted the input without a sequence number to confirm it by"))
+	}
+	if tracked, has_tracked := obj["tracked"].(json.Boolean); has_tracked && !tracked {
+		return emit_error(o, t, unconfirmed("the app queued the input but could not queue its completion marker"))
+	}
+	// Wait until the app reports the input handled.
 	deadline := deadline_in(o.timeout_s)
 	for {
 		about, ae, abad := request(c, `{"op":"about"}`, false)
@@ -359,7 +392,10 @@ run_input :: proc(o: ^Options, t: ^Target, c: ^Conn, wait: Deadline) -> int {
 		}
 		av, _ := json.parse_string(about, parse_integers = true)
 		ao, _ := av.(json.Object)
-		done, _ := ao["input_done"].(json.Integer)
+		done, has_done := ao["input_done"].(json.Integer)
+		if !has_done {
+			return emit_error(o, t, unconfirmed("the app does not report handled input (no input_done in about)"))
+		}
 		if done >= seq {
 			break
 		}

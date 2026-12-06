@@ -447,8 +447,11 @@ resolve_elements :: proc(o: ^Options, c: ^Conn, wait: Deadline, need_one: bool, 
 	}
 }
 
-element_centre :: proc(el: Element) -> (x, y: f64, ok: bool) {
-	bounds, has := el.obj["bounds"].(json.Object)
+// element_rect_centre is the centre of one of the element's rectangles
+// ("bounds", or "drawn" from tree); ok is false when it is absent, null or
+// empty.
+element_rect_centre :: proc(el: Element, key: string) -> (x, y: f64, ok: bool) {
+	bounds, has := el.obj[key].(json.Object)
 	if !has {
 		return 0, 0, false
 	}

@@ -1,0 +1,45 @@
+# The dagda CLI's separate-process test (tests/cli/cli_test.py) on native
+# Windows: discovery, inspect, invoke, edit, input, capture, auth, u64 IDs,
+# pointer targeting and doctor (including an invalid SDL_VIDEODRIVER). The
+# POSIX-only cases (signals, file modes, AF_UNIX fake apps) skip themselves.
+name: CLI checks (Windows)
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  cli-windows:
+    name: Windows dagda CLI test
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v4
+
+      - name: Install the pinned Odin compiler
+        shell: pwsh
+        run: '& ./scripts/setup-odin.ps1'
+
+      - name: Install SDL3 and FreeType (vcpkg)
+        shell: pwsh
+        run: |
+          if (-not (Test-Path 'C:\vcpkg\installed\x64-windows\lib\SDL3.lib') -or -not (Test-Path 'C:\vcpkg\installed\x64-windows\lib\freetype.lib')) {
+            & C:\vcpkg\vcpkg.exe install sdl3:x64-windows freetype:x64-windows
+          }
+
+      - name: Run the dagda CLI separate-process test
+        shell: pwsh
+        env:
+          PYTHONIOENCODING: utf-8
+          SDL_AUDIODRIVER: dummy
+        run: |
+          $pin = (Get-Content -Raw dagda.lock | ConvertFrom-Json).platforms.'windows-amd64'
+          $env:ODIN = (Resolve-Path ".tools/odin-$($pin.version)/odin.exe").Path
+          $env:LIB = "C:\vcpkg\installed\x64-windows\lib;$env:LIB"
+          $env:PATH = "C:\vcpkg\installed\x64-windows\bin;$env:PATH"
+          python tests/cli/cli_test.py
