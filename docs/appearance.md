@@ -65,14 +65,14 @@ Live changes are picked up on `SDL_EVENT_SYSTEM_THEME_CHANGED`, `SDL_EVENT_WINDO
 
 On live desktop runs, `sdlhost` resolves the platform's default UI font and fallback chain before falling back to `DEFAULT_FONT_PATHS` / `DEFAULT_FALLBACK_FONT_PATHS`:
 
-- **Linux (`appearance_linux.odin`)**: dynamically loads `libfontconfig.so.1` via `dlopen` (no new link-time dependency), matches `"sans-serif:style=Regular"`, selects the primary outline font, and collects up to 16 deduplicated outline fallback fonts from `FcFontSort`, preserving each entry's fontconfig `index` for `.ttc` font collections.
+- **Linux (`appearance_linux.odin`)**: dynamically loads `libfontconfig.so.1` via `dlopen` (no new link-time dependency). On GNOME desktops (`XDG_CURRENT_DESKTOP` / `DESKTOP_SESSION`), it first reads `org.gnome.desktop.interface` `font-name` via `libgio-2.0.so.0`, parses the Pango font description (family, weight, slant, stretch, and size) into a Fontconfig pattern, and queries `FcFontSort` (if the configured family is not installed, Fontconfig substitutes its configured fallback family). When GNOME is absent, `font-name` is unset/unparseable, or Fontconfig yields no outline face for that pattern, it falls back to matching `"sans-serif:style=Regular"`. In all cases it selects the primary outline font and collects up to 16 deduplicated outline fallback fonts from `FcFontSort`, preserving each entry's Fontconfig `index` for `.ttc` font collections.
 - **macOS (`appearance_darwin.odin`)**: resolves the language-aware OS UI face via Core Text (`CTFontCreateUIFontForLanguage(kCTFontUIFontSystem, 0, nil)`) and its OS fallback cascade via `CTFontCopyDefaultCascadeListForLanguages`, matching `.ttc` collection faces by PostScript name (`FT_Get_Postscript_Name`). Fixed macOS paths are only used as a last resort.
 - **Windows (`appearance_windows.odin`)**: resolves the live Windows Fonts directory via `GetWindowsDirectoryW` (supporting non-`C:` installs), queries the OS UI family via `SPI_GETNONCLIENTMETRICS` (`lfMessageFont.lfFaceName`), resolves its file path through `HKLM`/`HKCU` `...\Windows NT\CurrentVersion\Fonts`, and reads the OS fallback chain from `HKLM\...\FontLink\SystemLink` (`REG_MULTI_SZ`), matching `.ttc` collection faces by face name. Fixed filenames under `<WinDir>\Fonts` are only used as a last resort.
 - **Other targets (`appearance_other.odin`)**: uses SDL's cross-platform theme query and preserves `DEFAULT_FONT_PATHS` / `DEFAULT_FALLBACK_FONT_PATHS`.
 
 Precedence order:
 1. `DAGDA_FONT` environment variable (always wins if set and valid).
-2. Platform system UI font (enabled by default on live runs; disabled on headless `--snap`/`--tree` runs unless `DAGDA_FONT_SYSTEM=1`; force-disabled anywhere with `DAGDA_FONT_SYSTEM=0`).
+2. Platform system UI font (enabled by default on live desktop runs; disabled on headless `--snap`/`--tree` runs and `dummy`/`offscreen` video drivers unless `DAGDA_FONT_SYSTEM=1`; force-disabled anywhere with `DAGDA_FONT_SYSTEM=0`).
 3. `DEFAULT_FONT_PATHS` (Liberation Sans / DejaVu Sans / Helvetica / Arial).
 
 ---
