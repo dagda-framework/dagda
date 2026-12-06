@@ -39,6 +39,26 @@ current_action_origin :: proc() -> Action_Origin {
 	return dispatch_action_origin
 }
 
+// current_viewport reports the logical size, in window points, of the host
+// window whose App.view or App.canvas builder is executing on this thread:
+// the exact viewport the frame being built is resolved against. It is set for
+// every build, including the first frame and the rebuild after each resize or
+// fullscreen change, so a builder can choose a width-dependent layout (for
+// example a column count) and, for a canvas, declare canvas.size equal to it
+// for a 1:1 map between canvas and window points. Outside a builder
+// (handlers, other callbacks, other threads) it returns ok = false. The size
+// can be zero while a window is minimized; a visible menu bar overlays the top
+// MENU_BAR_HEIGHT points of it rather than shrinking it.
+current_viewport :: proc() -> (size: dagda.Size, ok: bool) {
+	// host_rebuild_frame scopes dispatch_host and dispatch_in_builder around
+	// the builder (saving and restoring both, so nested hosts unwind), and
+	// h.viewport is not written while the builder runs.
+	if !dispatch_in_builder || dispatch_host == nil {
+		return {}, false
+	}
+	return dispatch_host.viewport, true
+}
+
 @(private="package")
 Action_Dispatch :: struct {
 	handler:   dagda.Action_Handler,
