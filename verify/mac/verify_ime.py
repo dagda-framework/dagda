@@ -55,8 +55,14 @@ def is_japanese(s):
 
 def parse_edit(line):
     out = dict(t.split("=", 1) for t in line.split()[1:])
-    for k in ("seq", "field", "caret", "anchor", "preedit_cursor", "preedit_len", "ime_cursor"):
-        out[k] = int(out[k])
+    for k in ("seq", "field", "caret", "anchor", "ime_cursor", "preedit_sel_start", "preedit_sel_len", "preedit_caret"):
+        if k in out:
+            out[k] = int(out[k])
+    def spans(v):
+        return [] if v in (None, "-", "") else [tuple(float(x) for x in p.split(":")) for p in v.split(",")]
+    out["clusters"] = spans(out.get("preedit_clusters"))
+    sx = spans(out.get("preedit_sel_x"))
+    out["sel_x"] = sx[0] if sx else None
     out["caret_x"] = float(out["caret_x"])
     out["ime"] = [int(v) for v in out["ime"].split(",")]
     for k in ("text_hex", "preedit_hex"):
@@ -147,7 +153,8 @@ class Run:
         new = [w for w in self.foreign_windows() if w["id"] not in self.baseline]
         rec = {
             "label": label, "keys": keys, "tap": posted.get("tap"), "tis_after": src,
-            "composing": e["composing"], "preedit": e["preedit"], "preedit_cursor": e["preedit_cursor"],
+            "composing": e["composing"], "preedit": e["preedit"], "preedit_caret": e.get("preedit_caret"),
+            "preedit_sel": [e.get("preedit_sel_start"), e.get("preedit_sel_len")], "clusters": e["clusters"], "sel_x": e["sel_x"],
             "caret_x": e["caret_x"], "ime": e["ime"], "ime_cursor": e["ime_cursor"],
             "new_foreign_windows": new, "appeared_this_step": [w for w in new if w["id"] not in before],
             "screenshot": self.shot(f"step-{len(self.report['steps']):02d}-{label}"),
@@ -186,7 +193,8 @@ class Run:
             bb = d.getbbox()
             if bb:
                 cols.add((bb[0], bb[2], bb[1], bb[3]))
-        res = {"label": label, "scale": scale, "title_bar_pt": round(title, 2), "diff_boxes_px": sorted(cols)}
+        res = {"label": label, "scale": scale, "title_bar_pt": round(title, 2), "diff_boxes_px": sorted(cols),
+               "trace": self.edits()[-1], "shots": [str(self.out / f"caret-{label}-{i}.png") for i in range(len(shots))]}
         if cols:
             x0 = min(c[0] for c in cols)
             x1 = max(c[1] for c in cols)
@@ -208,6 +216,27 @@ class Run:
             res["annotated"] = str(p)
         return res
 
+    def preedit_ink(self, before, during):
+        """x extent (window points) of pixels that differ between a frame before
+        composition and one during it, inside the field band: the painted
+        preedit (glyphs, underline, caret)."""
+        try:
+            from PIL import Image, ImageChops
+        except ImportError:
+            return None
+        if not before or not during:
+            return None
+        a = Image.open(before["shots"][0]).convert("RGB")
+        b = Image.open(during["shots"][0]).convert("RGB")
+        scale, title = before["scale"], before["title_bar_pt"]
+        fx, fy, fw, fh = FIELD
+        box = (int(fx * scale), int((title + fy) * scale), int((fx + fw) * scale), int((title + fy + fh) * scale))
+        d = ImageChops.difference(a.crop(box), b.crop(box)).convert("L").point(lambda v: 255 if v > 40 else 0)
+        bb = d.getbbox()
+        if not bb:
+            return {"bbox_px": None}
+        return {"bbox_px": bb, "x0_pt": round(fx + bb[0] / scale, 2), "x1_pt": round(fx + bb[2] / scale, 2)}
+
     # main ----------------------------------------------------------------
     def run(self):
         env = self.nat("env")
@@ -217,25 +246,29 @@ class Run:
         self.log(f"env: {json.dumps(env, ensure_ascii=False)}")
         if not env["post_event_access"]:
             raise Unavailable("CGPreflightPostEventAccess=false")
-        self.report["tis_enable"] = self.nat("tis-enable", *ENABLE, check=False)
+        if self.a.selector == "mine":
+            self.report["tis_enable"] = self.nat("tis-enable", *ENABLE, check=False)
         self.report["tis_list"] = [s for s in self.nat("tis-list")["sources"] if "Kotoeri" in s["id"] or s["selected"]]
         self.log(f"tis enable: {self.report['tis_enable']}")
 
         # Warm the input method before the fixture exists: the first selection of
         # Kotoeri in a login session starts its IMK server; a text input context
         # created before that keeps sending Latin keys (seen in run 47663313640).
-        warm = {"select": self.nat("tis-select", ROMAJI_MODE, check=False)}
-        deadline = time.monotonic() + 15
-        procs = ""
-        while time.monotonic() < deadline and "JapaneseIM" not in procs:
-            procs = subprocess.run(["pgrep", "-lf", "JapaneseIM"], capture_output=True, text=True).stdout
-            time.sleep(0.3)
-        warm["imk_process"] = procs.strip()
-        warm["restore"] = self.nat("tis-select", self.original_source, check=False).get("current", {}).get("id")
-        self.report["imk_warmup"] = warm
-        self.log(f"IMK warm-up: {json.dumps(warm, ensure_ascii=False)[:600]}")
-        if "JapaneseIM" not in procs:
-            self.report["limits"].append("JapaneseIM process not observed within 15 s of selection")
+        warm = {"select": self.nat("tis-select", ROMAJI_MODE, check=False)} if self.a.selector == "mine" else None
+        if warm is None:
+            self.report["imk_warmup"] = "skipped (owner selector: no extra enable/select before launch)"
+        if warm is not None:
+            deadline = time.monotonic() + 15
+            procs = ""
+            while time.monotonic() < deadline and "JapaneseIM" not in procs:
+                procs = subprocess.run(["pgrep", "-lf", "JapaneseIM"], capture_output=True, text=True).stdout
+                time.sleep(0.3)
+            warm["imk_process"] = procs.strip()
+            warm["restore"] = self.nat("tis-select", self.original_source, check=False).get("current", {}).get("id")
+            self.report["imk_warmup"] = warm
+            self.log(f"IMK warm-up: {json.dumps(warm, ensure_ascii=False)[:600]}")
+            if "JapaneseIM" not in procs:
+                self.report["limits"].append("JapaneseIM process not observed within 15 s of selection")
         self.start_fixture()
         ready = self.wait(lambda: next((l for l in self.lines() if l.startswith("READY")), None), 30)
         if not ready:
@@ -268,7 +301,12 @@ class Run:
         self.report["focused"] = focus
         self.log(f"focused: caret={focus['caret']} caret_x={focus['caret_x']} text={focus['text']!r}")
 
-        sel = self.nat("tis-japanese", "--pid", self.proc.pid, check=False, timeout=40)
+        if self.a.selector == "owner":
+            r = subprocess.run([self.a.owner_helper, "select-japanese"], capture_output=True, text=True, timeout=40)
+            sel = {"owner_helper_output": r.stdout.strip().splitlines(), "rc": r.returncode, "current": self.nat("tis-current"),
+                   "front": self.nat("front")}
+        else:
+            sel = self.nat("tis-japanese", "--pid", self.proc.pid, check=False, timeout=40)
         self.report["tis_select"] = sel
         self.log(f"tis-japanese: {json.dumps(sel, ensure_ascii=False)}")
         if sel.get("current", {}).get("id") != ROMAJI_MODE:
@@ -288,8 +326,12 @@ class Run:
         self.report["candidate_fullscreen"] = self.shot("candidates-fullscreen", full=True)
         self.report["caret_converting"] = self.painted_caret("converting")
         last_composing = self.edits()[-1]
-        self.step("return-commit", ["return"])
-        self.wait(lambda: len([l for l in self.lines() if l.startswith("COMMIT")]) > commits0, 5)
+        for attempt in range(3):  # NATIVE_IME.md: Return, repeated until committed (at most 3)
+            self.step(f"return-{attempt + 1}", ["return"])
+            if self.wait(lambda: len([l for l in self.lines() if l.startswith("COMMIT")]) > commits0, 3):
+                break
+            last_composing = self.edits()[-1]
+        self.report["returns_needed"] = attempt + 1
         time.sleep(2.0)  # bounded settle, then count: exactly one commit expected
         self.report["caret_after"] = self.painted_caret("after")
         self.check(focus, last_composing, commits0)
@@ -312,20 +354,54 @@ class Run:
         c["ime_area_is_field"] = bool(comp) and all(tuple(s["ime"][:4]) == FIELD for s in comp)
         c["anchor_right_of_committed_text"] = bool(comp) and all(s["caret_x"] >= focus["caret_x"] - 0.5 for s in comp)
 
+        # Cluster geometry (trace) on every composing step.
+        geo = []
+        for s in comp:
+            cl, pc_ = s["clusters"], s.get("preedit_caret")
+            prob = []
+            if len(cl) != len(s["preedit"]):
+                prob.append(f"{len(cl)} clusters for {len(s['preedit'])} runes")
+            if cl and abs(cl[0][0] - focus["caret_x"]) > 0.5:
+                prob.append(f"first cluster x0 {cl[0][0]} != insertion x {focus['caret_x']}")
+            for (a0, a1), (b0, b1) in zip(cl, cl[1:]):
+                if abs(a1 - b0) > 0.5 or a1 < a0:
+                    prob.append(f"non-contiguous {a0}:{a1} {b0}:{b1}")
+            if cl and pc_ is not None:
+                edge = cl[0][0] if pc_ == 0 else cl[min(pc_, len(cl)) - 1][1]
+                if abs(edge - s["caret_x"]) > 0.5:
+                    prob.append(f"caret_x {s['caret_x']} not at cluster edge {edge} (preedit_caret={pc_})")
+            geo.append({"label": s["label"], "preedit": s["preedit"], "sel": s["preedit_sel"], "preedit_caret": pc_,
+                        "clusters": cl, "sel_x": s["sel_x"], "caret_x": s["caret_x"], "problems": prob})
+        self.report["preedit_geometry"] = geo
+        c["clusters_contiguous_from_insertion_and_caret_on_edge"] = bool(geo) and not any(g["problems"] for g in geo)
+
+        # Painted preedit ink (screen pixels) vs cluster extents.
+        ink = {}
+        for label in ("composing", "converting"):
+            st = self.report.get(f"caret_{label}") or {}
+            r = self.preedit_ink(self.report.get("caret_before"), st)
+            tr = st.get("trace") or {}
+            if r and r.get("bbox_px") and tr.get("clusters"):
+                r["clusters_x0"], r["clusters_x1"] = tr["clusters"][0][0], tr["clusters"][-1][1]
+                r["ok"] = abs(r["x0_pt"] - r["clusters_x0"]) <= 3.0 and abs(r["x1_pt"] - max(r["clusters_x1"], tr["caret_x"] + 1)) <= 3.0
+                c[f"painted_preedit_extent_matches_clusters_{label}(<=3pt)"] = r["ok"]
+            ink[label] = r
+        self.report["preedit_ink"] = ink
+
+        # Painted caret (screen pixels) vs the trace frame captured with it.
+        for label in ("composing", "converting", "after"):
+            st = self.report.get(f"caret_{label}") or {}
+            tr = st.get("trace")
+            if "painted_caret_x_pt" in st and tr:
+                c[f"painted_caret_eq_trace_caret_x_{label}(<=2pt)"] = abs(st["painted_caret_x_pt"] - tr["caret_x"]) <= 2.0
+                c[f"painted_caret_eq_ime_anchor_{label}(<=2pt)"] = abs(st["painted_caret_x_pt"] - (tr["ime"][0] + tr["ime_cursor"])) <= 2.0
+
         # Painted caret (screen pixels) vs trace caret during composition.
         for key in ("caret_before", "caret_composing", "caret_converting", "caret_after"):
             r = self.report.get(key) or {}
             if "painted_caret_x_pt" not in r:
                 self.report["limits"].append(f"{key}: no blink difference captured in the field band")
-        pc = self.report.get("caret_composing") or {}
-        if "painted_caret_x_pt" in pc:
-            ref = typing[-1]
-            c["painted_caret_matches_trace_caret_x_composing(<=2pt)"] = abs(pc["painted_caret_x_pt"] - ref["caret_x"]) <= 2.0
-            c["painted_caret_matches_ime_anchor_composing(<=2pt)"] = abs(pc["painted_caret_x_pt"] - (ref["ime"][0] + ref["ime_cursor"])) <= 2.0
-        pa = self.report.get("caret_after") or {}
         final_edit = self.edits()[-1]
-        if "painted_caret_x_pt" in pa:
-            c["painted_caret_matches_trace_after_commit(<=2pt)"] = abs(pa["painted_caret_x_pt"] - final_edit["caret_x"]) <= 2.0
 
         # IME-owned windows: the OS placement of prediction / candidate panels.
         gx, gy = self.content
@@ -333,13 +409,19 @@ class Run:
         ime_wins = {}
         for s in steps[:-1]:
             for w in s["new_foreign_windows"]:
+                if w["name"] == "StatusIndicator":
+                    continue
                 ime_wins.setdefault(w["id"], dict(w, first_seen=s["label"], anchor_x_global=gx + s["ime"][0] + s["ime_cursor"],
-                                                   comp_start_x_global=gx + focus["caret_x"]))
+                                                   comp_start_x_global=gx + focus["caret_x"],
+                                                   sel_x_global=[gx + v for v in s["sel_x"]] if s.get("sel_x") else None,
+                                                   field_global=[gx + fx, gy + fy, fw, fh]))
         cands = list(ime_wins.values())
         for w in cands:
             w["dx_from_composition_start"] = round(w["x"] - w["comp_start_x_global"], 1)
             w["dx_from_ime_anchor"] = round(w["x"] - w["anchor_x_global"], 1)
             w["top_minus_field_bottom"] = round(w["y"] - (gy + fy + fh), 1)
+            if w.get("sel_x_global"):
+                w["dx_from_selected_clause_x0"] = round(w["x"] - w["sel_x_global"][0], 1)
         self.report["ime_windows"] = cands
         if cands:
             near = [w for w in cands if -60 <= w["dx_from_composition_start"] and w["x"] <= gx + fx + fw
@@ -391,6 +473,9 @@ def main():
     ap.add_argument("--sha", required=True)
     ap.add_argument("--out", required=True)
     ap.add_argument("--launch", choices=["app", "direct"], default="app")
+    ap.add_argument("--selector", choices=["owner", "mine"], default="owner",
+                    help="owner: the fixture owner's macos_ime_keys select-japanese at the SHA under test")
+    ap.add_argument("--owner-helper", default="")
     a = ap.parse_args()
     run = Run(a)
     code = 1
