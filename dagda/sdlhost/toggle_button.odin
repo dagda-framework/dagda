@@ -158,6 +158,7 @@ button_draw :: proc(
 				bar_x = rect.x + (rect.w - bar_w) * 0.5
 				bar_col = {222, 200, 255, 255}
 			}
+			bar_col = transition_scale_sdl_alpha(bar_col, opacity)
 			bar_px := scale_frect({bar_x, rect.y + rect.h - 2 - bar_h, bar_w, bar_h}, scale_x, scale_y)
 			sdl.SetRenderDrawColor(r, bar_col.r, bar_col.g, bar_col.b, bar_col.a)
 			sdl.RenderFillRect(r, &bar_px)
@@ -175,7 +176,7 @@ button_draw :: proc(
 	}
 	ty := rect.y + (rect.h - px) * 0.5
 	if is_picker {
-		color_picker_draw_value(h, rect, picker, scale_x, scale_y)
+		color_picker_draw_value(h, rect, picker, scale_x, scale_y, opacity)
 		ty -= 3
 	}
 	font_draw_text(&h.font, r, el.text, tx, ty, px, text_col, scale_x, scale_y)

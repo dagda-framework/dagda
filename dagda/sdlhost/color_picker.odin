@@ -977,12 +977,13 @@ color_fill_checked :: proc(r: ^sdl.Renderer, rect: dagda.Rect, c: dagda.Color, s
 // color_picker_draw_value paints the current colour as a bar along the
 // bottom of a picker control (an outline only when there is no value).
 @(private = "package")
-color_picker_draw_value :: proc(h: ^Host, rect: sdl.FRect, e: dagda.Color_Picker_Entry, scale_x, scale_y: f32) {
+color_picker_draw_value :: proc(h: ^Host, rect: sdl.FRect, e: dagda.Color_Picker_Entry, scale_x, scale_y: f32, opacity: f32 = 1) {
 	bar := dagda.Rect{rect.x + 6, rect.y + rect.h - 9, max(rect.w - 12 - DROPDOWN_CHEVRON_W, 4), 5}
 	if v, ok := e.value.?; ok {
-		color_fill_checked(h.renderer, bar, v, scale_x, scale_y)
+		scaled := transition_scale_color_alpha(v, opacity)
+		color_fill_checked(h.renderer, bar, scaled, scale_x, scale_y)
 	} else {
-		outline(h.renderer, bar, {120, 128, 146, 255}, scale_x, scale_y)
+		outline(h.renderer, bar, transition_scale_sdl_alpha({120, 128, 146, 255}, opacity), scale_x, scale_y)
 	}
 }
 

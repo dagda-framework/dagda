@@ -48,7 +48,7 @@ host_resolve_rotations :: proc(h: ^Host) -> bool {
 // degrees about dst's centre using SDL_RenderGeometry, matching the exact
 // rotation pipeline used for shapes across software and GPU SDL3 renderers.
 @(private = "package")
-render_texture_rotated_quad :: proc(r: ^sdl.Renderer, tex: ^sdl.Texture, dst: sdl.FRect, angle: f32) -> bool {
+render_texture_rotated_quad :: proc(r: ^sdl.Renderer, tex: ^sdl.Texture, dst: sdl.FRect, angle: f32, opacity: f32 = 1) -> bool {
 	rad := angle * (math.PI / 180.0)
 	cs := math.cos(rad)
 	sn := math.sin(rad)
@@ -58,12 +58,12 @@ render_texture_rotated_quad :: proc(r: ^sdl.Renderer, tex: ^sdl.Texture, dst: sd
 		dy := p.y - c.y
 		return {c.x + dx * cs - dy * sn, c.y + dx * sn + dy * cs}
 	}
-	white := sdl.FColor{1, 1, 1, 1}
+	tint := sdl.FColor{1, 1, 1, clamp(opacity, 0, 1)}
 	verts := [4]sdl.Vertex{
-		{position = rot({dst.x, dst.y}, center, cs, sn), color = white, tex_coord = {0, 0}},
-		{position = rot({dst.x + dst.w, dst.y}, center, cs, sn), color = white, tex_coord = {1, 0}},
-		{position = rot({dst.x + dst.w, dst.y + dst.h}, center, cs, sn), color = white, tex_coord = {1, 1}},
-		{position = rot({dst.x, dst.y + dst.h}, center, cs, sn), color = white, tex_coord = {0, 1}},
+		{position = rot({dst.x, dst.y}, center, cs, sn), color = tint, tex_coord = {0, 0}},
+		{position = rot({dst.x + dst.w, dst.y}, center, cs, sn), color = tint, tex_coord = {1, 0}},
+		{position = rot({dst.x + dst.w, dst.y + dst.h}, center, cs, sn), color = tint, tex_coord = {1, 1}},
+		{position = rot({dst.x, dst.y + dst.h}, center, cs, sn), color = tint, tex_coord = {0, 1}},
 	}
 	indices := [6]c.int{0, 1, 2, 0, 2, 3}
 	return sdl.RenderGeometry(r, tex, raw_data(verts[:]), len(verts), raw_data(indices[:]), len(indices))
@@ -71,7 +71,7 @@ render_texture_rotated_quad :: proc(r: ^sdl.Renderer, tex: ^sdl.Texture, dst: sd
 
 // draw_rotated_label renders an unfocused label or editable field into a
 // temporary transparent target texture at full physical pixel resolution and
-// blits it rotated clockwise about its centre.
+// blits it rotated clockwise about its centre with optional opacity.
 @(private = "package")
 draw_rotated_label :: proc(
 	h: ^Host,
@@ -80,6 +80,7 @@ draw_rotated_label :: proc(
 	angle: f32,
 	is_edit: bool,
 	scale_x, scale_y: f32,
+	opacity: f32 = 1,
 ) -> bool {
 	if !(rect_px.w > 0 && rect_px.h > 0) {
 		return false
@@ -131,6 +132,80 @@ draw_rotated_label :: proc(
 		sdl.SetRenderClipRect(r, nil)
 	}
 
-	_ = render_texture_rotated_quad(r, tex, rect_px, angle)
+	_ = render_texture_rotated_quad(r, tex, rect_px, angle, opacity)
 	return true
+}
+
+// draw_label_with_opacity renders an axis-aligned editable or rich-styled label
+// into a temporary transparent target texture at full physical pixel resolution
+// and blits it with texture alpha modulation so every sub-primitive (field box,
+// selection, caret, preedit, dropdown chevron, styled spans) fades uniformly.
+@(private = "package")
+draw_label_with_opacity :: proc(
+	h: ^Host,
+	el: dagda.Resolved_Element,
+	bounds: dagda.Rect,
+	rect_px: sdl.FRect,
+	is_edit: bool,
+	is_focused: bool,
+	scale_x, scale_y: f32,
+	opacity: f32,
+) -> bool {
+	if !(rect_px.w > 0 && rect_px.h > 0) {
+		return false
+	}
+	tw := max(c.int(math.ceil(rect_px.w)), 1)
+	th := max(c.int(math.ceil(rect_px.h)), 1)
+	r := h.renderer
+	tex := sdl.CreateTexture(r, .RGBA8888, .TARGET, tw, th)
+	if tex == nil {
+		return false
+	}
+	defer sdl.DestroyTexture(tex)
+	_ = sdl.SetTextureBlendMode(tex, sdl.BLENDMODE_BLEND)
+
+	prev_target := sdl.GetRenderTarget(r)
+	prev_clip: sdl.Rect
+	had_clip := sdl.RenderClipEnabled(r)
+	if had_clip {
+		sdl.GetRenderClipRect(r, &prev_clip)
+	}
+
+	if !sdl.SetRenderTarget(r, tex) {
+		return false
+	}
+	sdl.SetRenderClipRect(r, nil)
+	sdl.SetRenderDrawColor(r, 0, 0, 0, 0)
+	sdl.RenderClear(r)
+
+	saved_frame := h.frame
+	base_s := h.frame.transform.scale > 0 ? h.frame.transform.scale : f32(1)
+	h.frame.transform.offset = {0, 0}
+	h.frame.transform.canvas = {bounds.width / base_s, bounds.height / base_s}
+	h.frame.transform.viewport = {bounds.width, bounds.height}
+	if h.frame.has_zoom {
+		h.frame.zoom_clip_window = {0, 0, bounds.width, bounds.height}
+	}
+	local_bounds := dagda.Rect{x = 0, y = 0, width = bounds.width, height = bounds.height}
+	local_el := el
+	local_el.bounds = local_bounds
+	if is_edit {
+		text_edit_draw(h, el.info.id, local_bounds, el.text, is_focused, scale_x, scale_y)
+		if dd, is_dd := dagda.dropdown_of(h.frame, el.info.id); is_dd {
+			dropdown_draw_editable_chevron(h, local_el, dd, scale_x, scale_y)
+		}
+	} else {
+		label_draw(h, local_bounds, el.text, dagda.label_style_of(h.frame, el.info.id), scale_x, scale_y, el.info.id, true)
+	}
+	h.frame = saved_frame
+
+	_ = sdl.SetRenderTarget(r, prev_target)
+	if had_clip {
+		sdl.SetRenderClipRect(r, &prev_clip)
+	} else {
+		sdl.SetRenderClipRect(r, nil)
+	}
+	_ = sdl.SetTextureAlphaMod(tex, u8(clamp(math.round(opacity * 255), 0, 255)))
+	dst := rect_px
+	return sdl.RenderTexture(r, tex, nil, &dst)
 }

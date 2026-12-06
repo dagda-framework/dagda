@@ -4,6 +4,7 @@ import "core:c"
 import "core:image"
 import _ "core:image/jpeg"
 import _ "core:image/png"
+import "core:math"
 import sdl "vendor:sdl3"
 
 // Asset IDs identify immutable pixel content across elements and rebuilds.
@@ -98,7 +99,8 @@ cached_image :: proc(h: ^Host, id: u64) -> Cached_Image {
 	return {}
 }
 
-draw_image :: proc(h: ^Host, g: Graphic, bounds: sdl.FRect, sx, sy: f32, angle: f32 = 0) {
+draw_image :: proc(h: ^Host, g: Graphic, bounds: sdl.FRect, sx, sy: f32, angle: f32 = 0, opacity: f32 = 1) {
+	if opacity <= 0 { return }
 	item := cached_image(h, g.image_id)
 	if item.texture == nil { return }
 	dest := bounds
@@ -109,8 +111,17 @@ draw_image :: proc(h: ^Host, g: Graphic, bounds: sdl.FRect, sx, sy: f32, angle: 
 		dest.y += (bounds.h-dest.h)/2
 	}
 	if angle != 0 {
-		_ = render_texture_rotated_quad(h.renderer, item.texture, dest, angle)
+		_ = render_texture_rotated_quad(h.renderer, item.texture, dest, angle, opacity)
 	} else {
+		prev_alpha: u8 = 255
+		mod_alpha := opacity < 1
+		if mod_alpha {
+			_ = sdl.GetTextureAlphaMod(item.texture, &prev_alpha)
+			_ = sdl.SetTextureAlphaMod(item.texture, u8(clamp(math.round(opacity * 255), 0, 255)))
+		}
+		defer if mod_alpha {
+			_ = sdl.SetTextureAlphaMod(item.texture, prev_alpha)
+		}
 		sdl.RenderTexture(h.renderer, item.texture, nil, &dest)
 	}
 }

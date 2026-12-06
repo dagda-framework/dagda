@@ -1322,8 +1322,11 @@ host_draw :: proc(h: ^Host) {
 			angle := dagda.rotation_of(h.frame, el.info.id)
 			is_edit := text_edit_is_target(h.app.text_edit, h.app.editable_text_targets, el.info.id)
 			is_focused := is_edit && h.text_edit.focused && h.text_edit.active_id == el.info.id
-			if angle != 0 && !is_focused && draw_rotated_label(h, el, rect_px, angle, is_edit, scale_x, scale_y) {
+			_, has_rich := dagda.styled_text_of(h.frame, el.info.id)
+			if angle != 0 && !is_focused && draw_rotated_label(h, el, rect_px, angle, is_edit, scale_x, scale_y, el_opacity) {
 				// Painted rotated into offscreen target texture.
+			} else if el_opacity < 1 && (is_edit || has_rich) && draw_label_with_opacity(h, el, el_bounds, rect_px, is_edit, is_focused, scale_x, scale_y, el_opacity) {
+				// Painted into offscreen target texture with uniform opacity.
 			} else if is_edit {
 				text_edit_draw(h, el.info.id, el_bounds, el.text, is_focused, scale_x, scale_y)
 				if dd, is_dd := dagda.dropdown_of(h.frame, el.info.id); is_dd {
@@ -1339,11 +1342,20 @@ host_draw :: proc(h: ^Host) {
 
 		// Visible focus ring around the keyboard-focused element.
 		if h.focus.has_focus && h.focus.focused_id == el.info.id {
-			sdl.SetRenderDrawColor(r, 255, 206, 84, 255)
+			ring_col := transition_scale_sdl_alpha({255, 206, 84, 255}, el_opacity)
+			old_ring_blend: sdl.BlendMode
+			if el_opacity < 1 {
+				sdl.GetRenderDrawBlendMode(r, &old_ring_blend)
+				sdl.SetRenderDrawBlendMode(r, sdl.BLENDMODE_BLEND)
+			}
+			sdl.SetRenderDrawColor(r, ring_col.r, ring_col.g, ring_col.b, ring_col.a)
 			ring1 := scale_frect(sdl.FRect{x = rect.x - 3, y = rect.y - 3, w = rect.w + 6, h = rect.h + 6}, scale_x, scale_y)
 			ring2 := scale_frect(sdl.FRect{x = rect.x - 2, y = rect.y - 2, w = rect.w + 4, h = rect.h + 4}, scale_x, scale_y)
 			sdl.RenderRect(r, &ring1)
 			sdl.RenderRect(r, &ring2)
+			if el_opacity < 1 {
+				sdl.SetRenderDrawBlendMode(r, old_ring_blend)
+			}
 		}
 		when FRAME_PROBE { if probe.active != .None && el.info.id == 1 { probe.id1_ns += sdl.GetTicksNS()-probe.id1_start } }
 	}

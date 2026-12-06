@@ -345,3 +345,130 @@ test_transition_color_spring_small_delta_and_midflight_agreement :: proc(t: ^tes
 	final_g := transition_graphic_of(&h, 1, state.graphics[0], 1)
 	testing.expect_value(t, final_g.fill.r, u8(101))
 }
+
+@(test)
+test_transition_opacity_across_image_shared_cache_editable_rotated_and_button :: proc(t: ^testing.T) {
+	sync.mutex_guard(&sdl_test_mu)
+	if !testing.expect(t, sdl.Init({.VIDEO}), "SDL_Init(VIDEO)") {
+		return
+	}
+	defer sdl.Quit()
+
+	red_rgba := [16]u8{
+		255, 0, 0, 255, 255, 0, 0, 255,
+		255, 0, 0, 255, 255, 0, 0, 255,
+	}
+
+	Op_App :: struct {
+		half:      bool,
+		elements:  [5]dagda.Canvas_Element,
+		images:    [1]Image_Source,
+		graphics:  [2]Graphic,
+		editable:  [1]dagda.Object_Id,
+		rotations: [1]dagda.Element_Rotation,
+		opacities: [5]dagda.Element_Opacity,
+	}
+
+	build :: proc(data: rawptr) -> dagda.Canvas {
+		a := (^Op_App)(data)
+		op: f32 = a.half ? 0.5 : 1.0
+		a.elements = {
+			{info = {id = 1, role = "img.a"}, kind = .Image, bounds = {10, 10, 40, 40}},
+			{info = {id = 2, role = "img.b"}, kind = .Image, bounds = {60, 10, 40, 40}},
+			{info = {id = 3, role = "edit.lbl"}, kind = .Label, text = "Edit", bounds = {10, 60, 90, 36}},
+			{info = {id = 4, role = "rot.lbl"}, kind = .Label, text = "Rot", bounds = {120, 60, 90, 36}},
+			{info = {id = 5, role = "btn.ring"}, kind = .Button, text = "Btn", bounds = {120, 10, 90, 36}},
+		}
+		a.graphics = {
+			{id = 1, image_id = 77},
+			{id = 2, image_id = 77}, // shares the SAME cached texture as id=1
+		}
+		a.editable = {3}
+		a.rotations = {{id = 4, angle_degrees = 12}}
+		// id=2 stays at 1.0 to prove id=1's 0.5 alpha does not leak on the shared cached texture.
+		a.opacities = {
+			{id = 1, opacity = op},
+			{id = 2, opacity = 1.0},
+			{id = 3, opacity = op},
+			{id = 4, opacity = op},
+			{id = 5, opacity = op},
+		}
+		return {size = {240, 120}, elements = a.elements[:]}
+	}
+
+	surf := sdl.CreateSurface(240, 120, .RGBA32)
+	if !testing.expect(t, surf != nil) {
+		return
+	}
+	defer sdl.DestroySurface(surf)
+	ren := sdl.CreateSoftwareRenderer(surf)
+	if !testing.expect(t, ren != nil) {
+		return
+	}
+	defer sdl.DestroyRenderer(ren)
+
+	state := Op_App{
+		images = {{id = 77, format = .RGBA, width = 2, height = 2, bytes = red_rgba[:]}},
+	}
+	h: Host
+	h.renderer = ren
+	h.viewport = {240, 120}
+	h.focus = {has_focus = true, focused_id = 5}
+	h.app = {
+		user_data             = &state,
+		canvas                = build,
+		images                = state.images[:],
+		graphics              = state.graphics[:],
+		editable_text_targets = state.editable[:],
+		rotations             = state.rotations[:],
+		opacities             = state.opacities[:],
+		text_edit             = {enabled = true},
+	}
+	defer {
+		destroy_image_cache(&h)
+		text_edit_destroy(&h.text_edit)
+		dagda.frame_destroy(&h.driver_frame)
+		dagda.frame_destroy(&h.frame)
+		delete(h.rotations)
+	}
+
+	px :: proc(s: ^sdl.Surface, x, y: i32) -> [3]u8 {
+		r, g, b, a: u8
+		_ = sdl.ReadSurfacePixel(s, x, y, &r, &g, &b, &a)
+		return {r, g, b}
+	}
+
+	// Render at opacity = 1.0
+	state.half = false
+	testing.expect(t, host_rebuild_frame(&h))
+	host_draw(&h)
+	_ = sdl.RenderPresent(ren)
+	img_a_full := px(surf, 30, 30)
+	edit_full := px(surf, 15, 78)
+	rot_full := px(surf, 165, 78)
+	btn_full := px(surf, 125, 28)
+	ring_full := px(surf, 117, 28)
+
+	// Render at opacity = 0.5 (img.b stays at 1.0 on the same cached texture)
+	state.half = true
+	testing.expect(t, host_rebuild_frame(&h))
+	host_draw(&h)
+	_ = sdl.RenderPresent(ren)
+	img_a_half := px(surf, 30, 30)
+	img_b_after := px(surf, 80, 30)
+	edit_half := px(surf, 15, 78)
+	rot_half := px(surf, 165, 78)
+	btn_half := px(surf, 125, 28)
+	ring_half := px(surf, 117, 28)
+
+	// 1. Image at 0.5 blends red down from 255; shared cached image at 1.0 stays pure (255, 0, 0).
+	testing.expect_value(t, img_a_full, [3]u8{255, 0, 0})
+	testing.expect(t, img_a_half[0] < 180 && img_a_half != img_a_full)
+	testing.expect_value(t, img_b_after, [3]u8{255, 0, 0})
+
+	// 2. Editable label, rotated label, button, and focus ring all fade at 0.5.
+	testing.expect(t, edit_half != edit_full)
+	testing.expect(t, rot_half != rot_full)
+	testing.expect(t, btn_half != btn_full)
+	testing.expect(t, ring_half != ring_full)
+}

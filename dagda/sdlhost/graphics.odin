@@ -232,7 +232,7 @@ graphic_draw :: proc(h: ^Host, el: dagda.Resolved_Element, b: sdl.FRect, sx, sy:
 		g := transition_graphic_of(h, el.info.id, g_raw, opacity)
 		r := h.renderer
 		if el.kind == .Image {
-			draw_image(h, g, b, sx, sy, angle)
+			draw_image(h, g, b, sx, sy, angle, opacity)
 			return
 		}
 		// Bound raster work to visible pixels; expand clip to rotated AABB when rotated.
