@@ -1,0 +1,92 @@
+# Real Microsoft Japanese IME probe for shaped text (#183), on request only.
+#
+# Not part of pull-request CI: hosted Windows images have no Japanese
+# language pack, and installing one takes ~25 minutes, often without an IME
+# at the end. Run it from the Actions tab (or `gh workflow run`) on a runner
+# that already has the Microsoft Japanese IME, or let it try a time-boxed
+# install on a hosted image.
+#
+# Result: the job summary states PASSED, FAILED or UNAVAILABLE.
+#   native_ime_probe.py exit 0 = passed, 1 = failed, 2 = unavailable (no
+#   Japanese IME could be selected). UNAVAILABLE fails the job only when
+#   require_ime is set.
+name: Native IME probe (Windows)
+
+on:
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: Runner label (e.g. a self-hosted Windows 11 runner with the Japanese IME)
+        default: windows-2025
+        type: string
+      install_language:
+        description: Try Install-Language ja-JP first (time-boxed; hosted images)
+        default: false
+        type: boolean
+      require_ime:
+        description: Fail the job when no Japanese IME is available
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+jobs:
+  windows-native-ime:
+    name: Windows native Japanese IME probe
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 45
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v4
+
+      - name: Install the pinned Odin compiler
+        shell: pwsh
+        run: '& ./scripts/setup-odin.ps1'
+
+      - name: Install SDL3 and FreeType (vcpkg)
+        shell: pwsh
+        run: |
+          if (-not (Test-Path 'C:\vcpkg\installed\x64-windows\lib\SDL3.lib') -or -not (Test-Path 'C:\vcpkg\installed\x64-windows\lib\freetype.lib')) {
+            & C:\vcpkg\vcpkg.exe install sdl3:x64-windows freetype:x64-windows
+          }
+
+      - name: Install the Japanese language and Microsoft IME (time-boxed)
+        if: inputs.install_language
+        shell: pwsh
+        timeout-minutes: 25
+        continue-on-error: true
+        run: |
+          Install-Language ja-JP -ErrorAction Stop
+          $list = Get-WinUserLanguageList
+          if (-not ($list | Where-Object LanguageTag -eq 'ja')) { $list.Add('ja-JP'); Set-WinUserLanguageList $list -Force }
+          Get-WinUserLanguageList | Format-List LanguageTag, InputMethodTips
+
+      - name: Type Japanese through the Microsoft IME (SendInput)
+        id: probe
+        shell: pwsh
+        timeout-minutes: 10
+        env:
+          PYTHONIOENCODING: utf-8
+        run: |
+          [System.Environment]::OSVersion.VersionString
+          $pin = (Get-Content -Raw dagda.lock | ConvertFrom-Json).platforms.'windows-amd64'
+          $env:ODIN = (Resolve-Path ".tools/odin-$($pin.version)/odin.exe").Path
+          $env:LIB = "C:\vcpkg\installed\x64-windows\lib;$env:LIB"
+          $env:PATH = "C:\vcpkg\installed\x64-windows\bin;$env:PATH"
+          python examples/shaped-text/tests/native_ime_probe.py --out "$env:RUNNER_TEMP/ime-probe"
+          $code = $LASTEXITCODE
+          $status = @{0 = 'PASSED'; 1 = 'FAILED'; 2 = 'UNAVAILABLE'}[$code]
+          if (-not $status) { $status = "ERROR (exit $code)" }
+          "## Windows native Japanese IME: $status" >> $env:GITHUB_STEP_SUMMARY
+          "Commit $env:GITHUB_SHA on runner '${{ inputs.runner }}'. Transcript: artifact windows-native-ime." >> $env:GITHUB_STEP_SUMMARY
+          "status=$status" >> $env:GITHUB_OUTPUT
+          if ($code -eq 2 -and '${{ inputs.require_ime }}' -ne 'true') { exit 0 }
+          exit $code
+
+      - name: Keep the probe transcript
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-native-ime
+          path: ${{ runner.temp }}/ime-probe

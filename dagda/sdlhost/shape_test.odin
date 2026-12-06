@@ -18,13 +18,26 @@ import sdl "vendor:sdl3"
 SHAPE_LATIN := [?]string{
 	"/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
 	"/usr/share/fonts/liberation/LiberationSans-Regular.ttf",
+	"C:/Windows/Fonts/arial.ttf",
+	"/System/Library/Fonts/Supplemental/Arial.ttf",
 }
 @(private = "file")
-SHAPE_FALLBACKS := [?]string{
-	"/usr/share/fonts/truetype/noto/NotoSansArabic-Regular.ttf",
-	"/usr/share/fonts/noto/NotoSansArabic-Regular.ttf",
-	"/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
-	"/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
+Shape_Fallback :: struct {
+	path:   string,
+	script: enum {Arabic, CJK},
+}
+// The first present font per script is used.
+@(private = "file")
+SHAPE_FALLBACKS := [?]Shape_Fallback{
+	{"/usr/share/fonts/truetype/noto/NotoSansArabic-Regular.ttf", .Arabic},
+	{"/usr/share/fonts/noto/NotoSansArabic-Regular.ttf", .Arabic},
+	{"C:/Windows/Fonts/segoeui.ttf", .Arabic},
+	{"/System/Library/Fonts/GeezaPro.ttc", .Arabic},
+	{"/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc", .CJK},
+	{"/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc", .CJK},
+	{"C:/Windows/Fonts/YuGothM.ttc", .CJK},
+	{"C:/Windows/Fonts/msgothic.ttc", .CJK},
+	{"/System/Library/Fonts/Hiragino Sans GB.ttc", .CJK},
 }
 
 @(private = "file")
@@ -39,16 +52,16 @@ shape_test_font :: proc(t: ^testing.T, font: ^Font) -> bool {
 	fallbacks := make([dynamic]string, 0, 4)
 	defer delete(fallbacks)
 	arabic, cjk := false, false
-	for p in SHAPE_FALLBACKS {
-		if os.exists(p) {
-			append(&fallbacks, p)
-			arabic ||= len(p) > 0 && contains(p, "Arabic")
-			cjk ||= contains(p, "CJK")
+	for f in SHAPE_FALLBACKS {
+		have := f.script == .Arabic ? &arabic : &cjk
+		if !have^ && os.exists(f.path) {
+			append(&fallbacks, f.path)
+			have^ = true
 		}
 	}
 	if latin == "" || !arabic || !cjk {
 		required := os.get_env("DAGDA_REQUIRE_SHAPING_FONTS", context.temp_allocator) == "1"
-		testing.expect(t, !required, "shaping fonts missing (install fonts-liberation fonts-noto-core fonts-noto-cjk)")
+		testing.expect(t, !required, "shaping fonts missing (Linux: install fonts-liberation fonts-noto-core fonts-noto-cjk)")
 		return false
 	}
 	if !testing.expect(t, font_init_with_paths(font, latin, fallbacks[:])) {

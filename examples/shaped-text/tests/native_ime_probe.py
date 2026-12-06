@@ -458,8 +458,12 @@ def main():
                 pass
         fx.close()
         report["exit"] = code
+        # unavailable (2) means no Japanese IME was driven: never a pass.
+        report["status"] = {0: "passed", 1: "failed", 2: "unavailable"}.get(code, "error")
         (out / "result.json").write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
-        print(json.dumps(report, ensure_ascii=False, indent=2))
+        # Console: ASCII-escaped, so a cp1252 Windows console can print it
+        # (the UTF-8 file above is the readable transcript).
+        print(json.dumps(report, ensure_ascii=True, indent=2))
     return code
 
 

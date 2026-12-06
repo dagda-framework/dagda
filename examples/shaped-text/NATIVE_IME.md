@@ -78,3 +78,21 @@ Then check these visually:
   - Restores the original source afterwards.
 - Writes `DIR/result.json` (per-case checks, preedit updates seen, commit), plus `trace.txt` and `stdout.txt`.
 - Exit codes: 0 pass, 1 a check failed, 2 native input unavailable (reported, never a pass).
+
+## In CI
+
+- **macOS:** the `macos-native-ime` job in `linux-checks.yml` runs the probe on every PR. Hosted macOS images ship Kotoeri, so it selects `com.apple.inputmethod.Kotoeri.RomajiTyping.Japanese` and types with CGEvent.
+- **Windows:** hosted images have no Japanese IME, and `Install-Language ja-JP` takes about 25 minutes. The Windows probe therefore runs only on request, via `native-ime-windows.yml`:
+
+  ```
+  gh workflow run native-ime-windows.yml --ref <branch> -f runner=<label> [-f install_language=true] [-f require_ime=true]
+  ```
+
+  The job summary reads PASSED, FAILED or UNAVAILABLE. UNAVAILABLE means no Japanese IME could be selected; it is not a pass.
+- Normal Windows CI still runs the deterministic shaping, bidi, caret and IME-rect tests in the sdlhost suite, with `DAGDA_REQUIRE_SHAPING_FONTS=1`.
+
+## IME rect on macOS
+
+SDL's Cocoa backend answers `firstRectForCharacterRange` with the text-input rect and ignores the cursor offset. Kotoeri places its candidate panel from that rect. So under the `cocoa` video driver, the host sets a narrow rect on the caret's line band, starting at the IME-selected clause (or at the caret when nothing is selected). Other backends keep the field-wide rect plus the cursor offset.
+
+The probe records input-method windows that appear while composing (`device.panels`, screen points) against the clause's screen x (`device.clause_screen_x`, which is app x plus the content origin), and checks that the panel is within 48 pt of the clause.
