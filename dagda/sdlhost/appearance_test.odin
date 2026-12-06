@@ -1,5 +1,6 @@
 package sdlhost
 
+import "core:mem"
 import "core:os"
 import "core:strings"
 import "core:testing"
@@ -151,5 +152,104 @@ when ODIN_OS == .Linux {
 		testing.expect(t, len(list.primary.path) > 0, "primary font path should be non-empty")
 		testing.expect(t, os.exists(list.primary.path), "resolved primary font path should exist on disk")
 		testing.expect(t, list.primary.face_index >= 0, "fontconfig face_index should be non-negative")
+	}
+}
+
+@(test)
+test_platform_font_list_add_fallback_oom :: proc(t: ^testing.T) {
+	fail_proc :: proc(
+		allocator_data: rawptr,
+		mode: mem.Allocator_Mode,
+		size, alignment: int,
+		old_memory: rawptr,
+		old_size: int,
+		location := #caller_location,
+	) -> ([]byte, mem.Allocator_Error) {
+		_ = allocator_data; _ = size; _ = alignment; _ = old_memory; _ = old_size; _ = location
+		if mode == .Free || mode == .Free_All {
+			return nil, nil
+		}
+		return nil, .Out_Of_Memory
+	}
+
+	list: Platform_Font_List
+	defer platform_font_list_destroy(&list)
+	// Force append(&list.fallbacks, ...) to fail while path/hint clones succeed
+	// on the test's tracking allocator, verifying both clones are freed with zero leaks.
+	list.fallbacks.allocator = mem.Allocator{procedure = fail_proc}
+
+	ok := platform_font_list_add_fallback(&list, "/usr/share/fonts/example.ttc", -1, "ExampleHint")
+	testing.expect(t, !ok, "platform_font_list_add_fallback must return false on append OOM")
+	testing.expect_value(t, len(list.fallbacks), 0)
+}
+
+@(test)
+test_shaper_preserves_nonzero_ttc_face_index :: proc(t: ^testing.T) {
+	ttc_candidates := [?]string{
+		"/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
+		"/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+		"/usr/share/fonts/google-noto-cjk/NotoSansCJK-Regular.ttc",
+		"/usr/share/fonts/google-noto-sans-cjk-fonts/NotoSansCJK-Regular.ttc",
+	}
+	ttc_path := ""
+	for p in ttc_candidates {
+		if os.exists(p) {
+			ttc_path = p
+			break
+		}
+	}
+	if len(ttc_path) == 0 {
+		return
+	}
+
+	// Primary face 0 (JP) vs face 2 (SC) for '骨' (U+9AA8): distinct glyphs in NotoSansCJK-Regular.ttc.
+	f0, f2: Font
+	testing.expect(t, FT_Init_FreeType(&f0.lib) == 0, "FT_Init_FreeType f0")
+	defer font_destroy(&f0)
+	testing.expect(t, FT_Init_FreeType(&f2.lib) == 0, "FT_Init_FreeType f2")
+	defer font_destroy(&f2)
+
+	testing.expect(t, font_load_face(&f0, ttc_path, 0), "load TTC face 0")
+	testing.expect(t, font_load_face(&f2, ttc_path, 2), "load TTC face 2")
+	testing.expect_value(t, f0.face.face_index, 0)
+	testing.expect_value(t, f2.face.face_index, 2)
+
+	ft_gid0 := FT_Get_Char_Index(f0.face, '骨')
+	ft_gid2 := FT_Get_Char_Index(f2.face, '骨')
+	testing.expect(t, ft_gid0 != 0 && ft_gid2 != 0 && ft_gid0 != ft_gid2, "expected distinct FT glyph IDs for JP face 0 vs SC face 2")
+
+	l0 := shape_line(&f0, "骨", 24, .Regular)
+	l2 := shape_line(&f2, "骨", 24, .Regular)
+
+	testing.expect(t, l0 != nil && l2 != nil, "expected shaped lines for U+9AA8")
+	if l0 != nil && l2 != nil {
+		testing.expect(t, len(l0.glyphs) == 1 && len(l2.glyphs) == 1, "expected 1 shaped glyph for U+9AA8")
+		if len(l0.glyphs) == 1 && len(l2.glyphs) == 1 {
+			testing.expect_value(t, u32(l0.glyphs[0].id), ft_gid0)
+			testing.expect_value(t, u32(l2.glyphs[0].id), ft_gid2)
+			testing.expect(t, l0.glyphs[0].id != l2.glyphs[0].id, "shaper must preserve nonzero primary TTC face_index")
+		}
+	}
+
+	// Fallback face with nonzero index (Latin primary + SC face 2 fallback).
+	fb_font: Font
+	if font_init(&fb_font) {
+		defer font_destroy(&fb_font)
+		// Clear default fallbacks so our explicit face_index=2 fallback shapes '骨'.
+		for fb in fb_font.fallbacks {
+			if fb.face != nil { FT_Done_Face(fb.face) }
+			delete(fb.path, fb_font.allocator)
+		}
+		clear(&fb_font.fallbacks)
+		font_clear_metrics(&fb_font)
+		testing.expect(t, font_add_fallback_face(&fb_font, ttc_path, 2), "add TTC fallback face 2")
+		lfb := shape_line(&fb_font, "骨", 24, .Regular)
+		testing.expect(t, lfb != nil, "expected fallback shaped line for U+9AA8")
+		if lfb != nil {
+			testing.expect_value(t, len(lfb.glyphs), 1)
+			if len(lfb.glyphs) == 1 {
+				testing.expect_value(t, u32(lfb.glyphs[0].id), ft_gid2)
+			}
+		}
 	}
 }

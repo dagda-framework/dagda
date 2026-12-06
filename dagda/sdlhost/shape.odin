@@ -128,7 +128,7 @@ shape_kbts_allocator :: proc(owner: ^mem.Allocator) -> ^mem.Allocator {
 }
 
 @(private = "file")
-shape_face_load :: proc(sf: ^Shape_Face, path: string, alloc: ^mem.Allocator) -> bool {
+shape_face_load :: proc(sf: ^Shape_Face, path: string, face_index: int, alloc: ^mem.Allocator) -> bool {
 	if len(path) == 0 {
 		return false
 	}
@@ -137,7 +137,8 @@ shape_face_load :: proc(sf: ^Shape_Face, path: string, alloc: ^mem.Allocator) ->
 		return false
 	}
 	fn, fd := kbts.AllocatorFromOdinAllocator(shape_kbts_allocator(alloc))
-	kb := kbts.FontFromMemory(data, 0, fn, fd)
+	idx := face_index >= 0 ? face_index : 0
+	kb := kbts.FontFromMemory(data, i32(idx), fn, fd)
 	if !kbts.FontIsValid(&kb) {
 		delete(data, alloc^)
 		return false
@@ -182,13 +183,15 @@ shaper_get :: proc(font: ^Font) -> ^Shaper {
 	font.shaper = s
 	context.allocator = owner
 	s.primary.fallback = -1
-	if !shape_face_load(&s.primary, font.font_path, &s.allocator) {
+	primary_idx := font.face != nil && font.face.face_index >= 0 ? int(font.face.face_index) : 0
+	if !shape_face_load(&s.primary, font.font_path, primary_idx, &s.allocator) {
 		s.failed = true
 		return nil
 	}
 	for style in Font_Style_Face {
 		if style != .Regular && font.styled_faces[style].face != nil {
-			if shape_face_load(&s.styled[style], font.styled_faces[style].path, &s.allocator) {
+			styled_idx := font.styled_faces[style].face.face_index >= 0 ? int(font.styled_faces[style].face.face_index) : 0
+			if shape_face_load(&s.styled[style], font.styled_faces[style].path, styled_idx, &s.allocator) {
 				s.styled[style].styled, s.styled[style].fallback = style, -1
 			}
 		}
@@ -214,7 +217,8 @@ shaper_load_fallbacks :: proc(font: ^Font, s: ^Shaper) {
 		if err != nil || sf == nil {
 			continue
 		}
-		if !shape_face_load(sf, fb.path, &s.allocator) {
+		fb_idx := fb.face != nil && fb.face.face_index >= 0 ? int(fb.face.face_index) : 0
+		if !shape_face_load(sf, fb.path, fb_idx, &s.allocator) {
 			free(sf, owner)
 			continue
 		}

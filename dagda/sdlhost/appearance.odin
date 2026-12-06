@@ -143,7 +143,12 @@ platform_font_list_add_fallback :: proc(l: ^Platform_Font_List, path: string, fa
 			return false
 		}
 	}
-	append(&l.fallbacks, Platform_Font_Ref{path = p_clone, face_index = face_index, face_hint = h_clone})
+	prev_len := len(l.fallbacks)
+	if _, err := append(&l.fallbacks, Platform_Font_Ref{path = p_clone, face_index = face_index, face_hint = h_clone}); err != nil || len(l.fallbacks) != prev_len + 1 {
+		delete(p_clone)
+		delete(h_clone)
+		return false
+	}
 	return true
 }
 

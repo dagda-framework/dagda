@@ -85,22 +85,22 @@ Issue #170 asks us to assess whether native platform text rasterizers — **Core
 
 Dagda's `sdlhost.Font` (`dagda/sdlhost/font.odin` + `shape.odin`) currently uses:
 - **FreeType** for outline loading, per-codepoint/per-glyph alpha bitmap rasterization (`FT_LOAD_RENDER`), and metrics.
-- **HarfBuzz** (`shape.odin`, optional/dynamic) for complex script shaping (Arabic, combining marks, RTL/BiDi runs, ligatures).
+- **`vendor:kb_text_shape` (`kbts`)** (`shape.odin`, compiled directly into the host) for complex script shaping (Arabic, combining marks, RTL/BiDi runs, ligatures), initialized from the same font file and selected `.ttc` face index as FreeType.
 - An **8-bit grayscale alpha cache** (`Cached_Glyph.alpha: []u8`, uploaded to `SDL_Texture` with color modulation) shared by both the SDL renderer and software `--snap` captures.
 
 ### Technical Evaluation
 
-| Dimension | FreeType + HarfBuzz (Current) | Core Text (macOS) | DirectWrite (Windows) |
+| Dimension | FreeType + `kb_text_shape` (Current) | Core Text (macOS) | DirectWrite (Windows) |
 | --- | --- | --- | --- |
 | **System font fidelity** | Good once fed the real system font (`SFNS.ttf` / `segoeui.ttf`), but lacks Apple optical-size/weight stem darkening and Windows ClearType gamma/hinting curves. | Exact native macOS rendering (SF Pro optical sizing, AAT/OpenType shaping, automatic CoreText cascade list, color emoji). | Exact native Windows rendering (ClearType / grayscale Y-direction antialiasing, OpenType shaping, `IDWriteFontFallback`, COLR/CPAL color emoji). |
-| **Shaping & fallback** | Requires explicit fallback list + HarfBuzz. | Built-in `CTLine` / `CTRun` shaping + OS fallback cascade. | Built-in `IDWriteTextLayout` / `IDWriteFontFallback`. |
+| **Shaping & fallback** | OpenType shaping via `vendor:kb_text_shape` over the OS-discovered primary + fallback face list. | Built-in `CTLine` / `CTRun` shaping + OS fallback cascade. | Built-in `IDWriteTextLayout` / `IDWriteFontFallback`. |
 | **Color modulation & alpha textures** | Single-channel `alpha: []u8` integrates directly with SDL texture color modulation and software capture. | Grayscale `CGBitmapContext` maps cleanly to `alpha: []u8`; subpixel LCD requires dual-source blending or pre-composited background colour. | `DWRITE_TEXTURE_ALIASED_1x1` / `IDWriteGlyphRunAnalysis` grayscale maps to `alpha: []u8`; ClearType `3x1` RGB requires dual-source blending or known background. |
 | **Determinism (`--snap` / CI)** | Bit-identical across Linux/macOS/Windows when pinned to `DAGDA_FONT` / `DEFAULT_FONT_PATHS`. | Varies across macOS versions (Catalina/Ventura/Sonoma/Sequoia font smoothing changes). | Varies across Windows versions and ClearType registry settings. |
 | **Integration cost in Odin** | Already implemented and tested across all 3 OSes. | Medium (~400–600 LOC): C bindings to `CoreText` + `CoreGraphics` + `CoreFoundation`, no Obj-C required. | Medium-High (~600–900 LOC): COM vtable bindings for `IDWriteFactory`, `IDWriteFontCollection`, `IDWriteGlyphRunAnalysis` (no C++ headers in Odin). |
 
 ### Recommendation
 
-1. **Keep FreeType + HarfBuzz as the default deterministic backend** for Linux, headless `--snap`/`--tree` captures, and CI tests.
+1. **Keep FreeType + `kb_text_shape` as the default deterministic backend** for Linux, headless `--snap`/`--tree` captures, and CI tests.
 2. **Factor `Font` into a narrow rasterizer/shaper interface** in a follow-up PR before introducing native backends:
    - `rasterize_glyph(face_id, glyph_id, px_height, style) -> (width, height, bearing_x, bearing_y, advance_x, alpha: []u8)`
    - `shape_paragraph(text, px_height, style) -> []Shaped_Glyph`
