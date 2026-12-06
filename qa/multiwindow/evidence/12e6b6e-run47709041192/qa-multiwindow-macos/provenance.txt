@@ -1,0 +1,6 @@
+target=12e6b6e7547cbd9dec8581f6843ad5f2274cc3f2
+harness=b2dc7d3a4031e0e753cd7d135a30de308f31675c
+image=macos15 20261130.0572.1
+ProductName:		macOS
+ProductVersion:		15.8.2
+BuildVersion:		24H232

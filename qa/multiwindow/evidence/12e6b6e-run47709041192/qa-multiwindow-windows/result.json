@@ -1,0 +1,593 @@
+{
+  "platform": "win32",
+  "stages": [
+    {
+      "stage": "launch",
+      "status": "pass",
+      "observations": [
+        {
+          "env": {
+            "dpi_system": 96,
+            "session_foreground": "C:\\ProgramData\\GitHub\\HostedComputeAgent\\hosted-compute-agent"
+          }
+        },
+        {
+          "pid": 9336,
+          "video_driver": "windows (SDL default)",
+          "SDL_VIDEODRIVER": null
+        },
+        {
+          "driver_windows": {
+            "ok": true,
+            "active_window": 2,
+            "windows": [
+              {
+                "id": 1,
+                "title": "Document A",
+                "active": false,
+                "width": 480,
+                "height": 180
+              },
+              {
+                "id": 2,
+                "title": "Document B",
+                "active": true,
+                "width": 480,
+                "height": 180
+              }
+            ]
+          },
+          "os_focus": {
+            "foreground": "Document B",
+            "foreground_pid": 9336,
+            "front_is_fixture": true,
+            "keyboard_focus": "Document B",
+            "active": "Document B",
+            "windows": [
+              "Document A",
+              "Document B"
+            ]
+          },
+          "bodies": [
+            "Doc A initial",
+            "Doc B initial"
+          ]
+        }
+      ]
+    },
+    {
+      "stage": "arrange",
+      "status": "pass",
+      "observations": [
+        {
+          "rect_a": [
+            264,
+            239,
+            496,
+            219
+          ],
+          "rect_b": [
+            264,
+            239,
+            496,
+            219
+          ],
+          "overlap": true,
+          "os_focus": {
+            "foreground": "Document B",
+            "foreground_pid": 9336,
+            "front_is_fixture": true,
+            "keyboard_focus": "Document B",
+            "active": "Document B",
+            "windows": [
+              "Document A",
+              "Document B"
+            ]
+          },
+          "screenshot": "launch.png"
+        },
+        {
+          "drag": {
+            "dragged": [
+              384,
+              253,
+              140,
+              487
+            ],
+            "route": "SetCursorPos + mouse_event"
+          }
+        },
+        {
+          "rect_a": [
+            264,
+            239,
+            496,
+            219
+          ],
+          "rect_b": [
+            20,
+            473,
+            496,
+            219
+          ],
+          "driver": {
+            "ok": true,
+            "active_window": 2,
+            "windows": [
+              {
+                "id": 1,
+                "title": "Document A",
+                "active": false,
+                "width": 480,
+                "height": 180
+              },
+              {
+                "id": 2,
+                "title": "Document B",
+                "active": true,
+                "width": 480,
+                "height": 180
+              }
+            ]
+          },
+          "bodies": [
+            "Doc A initial",
+            "Doc B initial"
+          ],
+          "screenshot": "arranged.png"
+        }
+      ]
+    },
+    {
+      "stage": "focus-a",
+      "status": "pass",
+      "observations": [
+        {
+          "focus": {
+            "activate_click": {
+              "screen_point": [
+                672,
+                338
+              ],
+              "client": [
+                480,
+                180
+              ],
+              "scale": 1.0,
+              "route": "SetCursorPos + mouse_event"
+            },
+            "field_click": {
+              "screen_point": [
+                672,
+                338
+              ],
+              "client": [
+                480,
+                180
+              ],
+              "scale": 1.0,
+              "route": "SetCursorPos + mouse_event"
+            },
+            "os_focus": {
+              "foreground": "Document A",
+              "foreground_pid": 9336,
+              "front_is_fixture": true,
+              "keyboard_focus": "Document A",
+              "active": "Document A",
+              "windows": [
+                "Document A",
+                "Document B"
+              ]
+            }
+          }
+        },
+        {
+          "os_focus": {
+            "foreground": "Document A",
+            "foreground_pid": 9336,
+            "front_is_fixture": true,
+            "keyboard_focus": "Document A",
+            "active": "Document A",
+            "windows": [
+              "Document A",
+              "Document B"
+            ]
+          },
+          "driver_active": 1
+        }
+      ]
+    },
+    {
+      "stage": "type-a",
+      "status": "pass",
+      "observations": [
+        {
+          "keys": {
+            "posted": [
+              "end",
+              "q"
+            ],
+            "route": "keybd_event"
+          }
+        },
+        {
+          "bodies": [
+            "Doc A initialq",
+            "Doc B initial"
+          ]
+        }
+      ]
+    },
+    {
+      "stage": "driver-edit-b",
+      "status": "pass",
+      "observations": [
+        {
+          "edits_b": {
+            "ok": true,
+            "id": 1,
+            "revision": 0,
+            "edits": [
+              {
+                "name": "set_body",
+                "argument": "text"
+              }
+            ]
+          },
+          "commit": {
+            "ok": true,
+            "id": 1,
+            "edit": "set_body",
+            "revision": 1
+          }
+        }
+      ]
+    },
+    {
+      "stage": "a-keeps-focus",
+      "status": "pass",
+      "observations": [
+        {
+          "os_focus": {
+            "foreground": "Document A",
+            "foreground_pid": 9336,
+            "front_is_fixture": true,
+            "keyboard_focus": "Document A",
+            "active": "Document A",
+            "windows": [
+              "Document A",
+              "Document B"
+            ]
+          },
+          "driver_active": 1,
+          "bodies": [
+            "Doc A initialq",
+            "remote B"
+          ]
+        },
+        {
+          "keys": {
+            "posted": [
+              "x"
+            ],
+            "route": "keybd_event"
+          }
+        },
+        {
+          "screenshot": "after-driver-edit-b.png",
+          "os_focus": {
+            "foreground": "Document A",
+            "foreground_pid": 9336,
+            "front_is_fixture": true,
+            "keyboard_focus": "Document A",
+            "active": "Document A",
+            "windows": [
+              "Document A",
+              "Document B"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "stage": "save-undo-a",
+      "status": "pass",
+      "observations": [
+        {
+          "keys": {
+            "posted": [
+              "primary+s"
+            ],
+            "route": "keybd_event"
+          }
+        },
+        {
+          "keys": {
+            "posted": [
+              "primary+z"
+            ],
+            "route": "keybd_event"
+          }
+        },
+        {
+          "status_a": "DocA saved=1 rev=3",
+          "status_b": "DocB saved=0 rev=1",
+          "bodies": [
+            "Doc A initialq",
+            "remote B"
+          ]
+        }
+      ]
+    },
+    {
+      "stage": "focus-b",
+      "status": "pass",
+      "observations": [
+        {
+          "focus": {
+            "activate_click": {
+              "screen_point": [
+                428,
+                572
+              ],
+              "client": [
+                480,
+                180
+              ],
+              "scale": 1.0,
+              "route": "SetCursorPos + mouse_event"
+            },
+            "field_click": {
+              "screen_point": [
+                428,
+                572
+              ],
+              "client": [
+                480,
+                180
+              ],
+              "scale": 1.0,
+              "route": "SetCursorPos + mouse_event"
+            },
+            "os_focus": {
+              "foreground": "Document B",
+              "foreground_pid": 9336,
+              "front_is_fixture": true,
+              "keyboard_focus": "Document B",
+              "active": "Document B",
+              "windows": [
+                "Document A",
+                "Document B"
+              ]
+            }
+          }
+        },
+        {
+          "keys": {
+            "posted": [
+              "end",
+              "y"
+            ],
+            "route": "keybd_event"
+          }
+        },
+        {
+          "keys": {
+            "posted": [
+              "primary+s"
+            ],
+            "route": "keybd_event"
+          }
+        },
+        {
+          "keys": {
+            "posted": [
+              "primary+z"
+            ],
+            "route": "keybd_event"
+          }
+        },
+        {
+          "status_a": "DocA saved=1 rev=3",
+          "status_b": "DocB saved=1 rev=3",
+          "os_focus": {
+            "foreground": "Document B",
+            "foreground_pid": 9336,
+            "front_is_fixture": true,
+            "keyboard_focus": "Document B",
+            "active": "Document B",
+            "windows": [
+              "Document A",
+              "Document B"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "stage": "close-a",
+      "status": "pass",
+      "observations": [
+        {
+          "focus": {
+            "activate_click": {
+              "screen_point": [
+                672,
+                338
+              ],
+              "client": [
+                480,
+                180
+              ],
+              "scale": 1.0,
+              "route": "SetCursorPos + mouse_event"
+            },
+            "field_click": {
+              "screen_point": [
+                672,
+                338
+              ],
+              "client": [
+                480,
+                180
+              ],
+              "scale": 1.0,
+              "route": "SetCursorPos + mouse_event"
+            },
+            "os_focus": {
+              "foreground": "Document A",
+              "foreground_pid": 9336,
+              "front_is_fixture": true,
+              "keyboard_focus": "Document A",
+              "active": "Document A",
+              "windows": [
+                "Document A",
+                "Document B"
+              ]
+            }
+          }
+        },
+        {
+          "close": {
+            "posted": [
+              "alt+f4"
+            ],
+            "route": "Alt+F4 (keybd_event) with the window in the foreground"
+          }
+        },
+        {
+          "driver": {
+            "ok": true,
+            "active_window": 2,
+            "windows": [
+              {
+                "id": 2,
+                "title": "Document B",
+                "active": true,
+                "width": 480,
+                "height": 180
+              }
+            ]
+          },
+          "os_focus": {
+            "foreground": "Document B",
+            "foreground_pid": 9336,
+            "front_is_fixture": true,
+            "keyboard_focus": "Document B",
+            "active": "Document B",
+            "windows": [
+              "Document B"
+            ]
+          },
+          "body_b": "remote B",
+          "log": [
+            "Listening C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\dmw-x4yg_dnz\\app.sock",
+            "READY win_a=1 win_b=2",
+            "EDIT window=1 doc=DocA rev=1 text=Doc A initialq",
+            "DRIVER_COMMIT window=2 doc=DocB rev=1 text=remote B",
+            "EDIT window=1 doc=DocA rev=2 text=Doc A initialqx",
+            "SAVE window=1 doc=DocA saves=1 text=Doc A initialqx",
+            "UNDO window=1 doc=DocA rev=3 text=Doc A initialq",
+            "EDIT window=2 doc=DocB rev=2 text=remote By",
+            "SAVE window=2 doc=DocB saves=1 text=remote By",
+            "UNDO window=2 doc=DocB rev=3 text=remote B",
+            "CLOSED window=1 remaining=1"
+          ]
+        },
+        {
+          "focus": {
+            "activate_click": {
+              "screen_point": [
+                428,
+                572
+              ],
+              "client": [
+                480,
+                180
+              ],
+              "scale": 1.0,
+              "route": "SetCursorPos + mouse_event"
+            },
+            "field_click": {
+              "screen_point": [
+                428,
+                572
+              ],
+              "client": [
+                480,
+                180
+              ],
+              "scale": 1.0,
+              "route": "SetCursorPos + mouse_event"
+            },
+            "os_focus": {
+              "foreground": "Document B",
+              "foreground_pid": 9336,
+              "front_is_fixture": true,
+              "keyboard_focus": "Document B",
+              "active": "Document B",
+              "windows": [
+                "Document B"
+              ]
+            }
+          }
+        },
+        {
+          "keys": {
+            "posted": [
+              "end",
+              "y"
+            ],
+            "route": "keybd_event"
+          }
+        }
+      ]
+    },
+    {
+      "stage": "close-last-b",
+      "status": "pass",
+      "observations": [
+        {
+          "close": {
+            "posted": [
+              "alt+f4"
+            ],
+            "route": "Alt+F4 (keybd_event) with the window in the foreground"
+          }
+        },
+        {
+          "exit_code": 0,
+          "socket_exists": false,
+          "log": [
+            "Listening C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\dmw-x4yg_dnz\\app.sock",
+            "READY win_a=1 win_b=2",
+            "EDIT window=1 doc=DocA rev=1 text=Doc A initialq",
+            "DRIVER_COMMIT window=2 doc=DocB rev=1 text=remote B",
+            "EDIT window=1 doc=DocA rev=2 text=Doc A initialqx",
+            "SAVE window=1 doc=DocA saves=1 text=Doc A initialqx",
+            "UNDO window=1 doc=DocA rev=3 text=Doc A initialq",
+            "EDIT window=2 doc=DocB rev=2 text=remote By",
+            "SAVE window=2 doc=DocB saves=1 text=remote By",
+            "UNDO window=2 doc=DocB rev=3 text=remote B",
+            "CLOSED window=1 remaining=1",
+            "EDIT window=2 doc=DocB rev=4 text=remote By",
+            "CLOSED window=2 remaining=0"
+          ]
+        }
+      ]
+    }
+  ],
+  "failed_stage": null,
+  "summary": {
+    "launch": "pass",
+    "arrange": "pass",
+    "focus-a": "pass",
+    "type-a": "pass",
+    "driver-edit-b": "pass",
+    "a-keeps-focus": "pass",
+    "save-undo-a": "pass",
+    "focus-b": "pass",
+    "close-a": "pass",
+    "close-last-b": "pass"
+  }
+}
