@@ -416,6 +416,12 @@ App :: struct {
 	// this table (or entries with state = nil) keep their existing appearance,
 	// inspect output, and behavior. Refresh entries in the host-thread builder.
 	toggle_buttons: []dagda.Toggle_Button,
+	// Optional borrowed table of inline character styles and per-paragraph
+	// alignments for Label elements (editable or read-only; see
+	// dagda.Styled_Text_Entry). Keep backing arrays for styled_texts, spans,
+	// and paragraph_aligns valid until run returns and refresh them only from
+	// the host-thread builder. Invalid or mid-grapheme spans are ignored.
+	styled_texts: []dagda.Styled_Text_Entry,
 }
 
 Run_Options :: struct {
@@ -541,6 +547,9 @@ Host :: struct {
 	focus_restore_scope: bool,
 	label_styles:         [dynamic]dagda.Label_Style_Entry, // backs frame.label_styles
 	toggle_buttons:       [dynamic]dagda.Toggle_Button,     // backs frame.toggle_buttons
+	styled_texts:         [dynamic]dagda.Styled_Text_Entry, // backs frame.styled_texts
+	styled_text_spans:    [dynamic]dagda.Text_Style_Span,
+	styled_text_aligns:   [dynamic]dagda.Text_Paragraph_Align,
 	image_cache: [dynamic]Cached_Image,
 }
 
@@ -681,6 +690,10 @@ host_rebuild_frame :: proc(h: ^Host) -> bool {
 	h.frame = frame
 	host_resolve_label_styles(h)
 	if !host_resolve_toggle_buttons(h) {
+		h.has_focus_restore = false
+		return false
+	}
+	if !host_resolve_styled_texts(h) {
 		h.has_focus_restore = false
 		return false
 	}
@@ -863,7 +876,7 @@ host_draw :: proc(h: ^Host) {
 			if text_edit_is_target(h.app.text_edit, h.app.editable_text_targets, el.info.id) {
 				text_edit_draw(h, el.info.id, el.bounds, el.text, h.text_edit.focused && h.text_edit.active_id == el.info.id, scale_x, scale_y)
 			} else {
-				label_draw(h, el.bounds, el.text, dagda.label_style_of(h.frame, el.info.id), scale_x, scale_y)
+				label_draw(h, el.bounds, el.text, dagda.label_style_of(h.frame, el.info.id), scale_x, scale_y, el.info.id, true)
 			}
 
 		case .Button:
@@ -2321,6 +2334,9 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 	defer dagda.frame_destroy(&h.frame)
 	defer delete(h.label_styles)
 	defer delete(h.toggle_buttons)
+	defer delete(h.styled_texts)
+	defer delete(h.styled_text_spans)
+	defer delete(h.styled_text_aligns)
 	defer host_report_composition(&h, {})
 
 	if !host_rebuild_frame(&h) {

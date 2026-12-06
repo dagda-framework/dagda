@@ -492,6 +492,22 @@ text_edit_clamped_scroll_2d :: proc(
 	if font == nil || !font.loaded {
 		return 0, 0
 	}
+	if rich, has_rich := dagda.styled_text_of(frame, id); has_rich {
+		composing := is_active && te != nil && dagda.is_composing(&te.session)
+		sel_s, sel_e := 0, 0
+		preedit := ""
+		pre_caret := 0
+		if is_active && te != nil {
+			sel_s, sel_e = dagda.selection_bounds(&te.session)
+			if composing {
+				preedit = te.session.preedit
+				pre_caret = text_edit_preedit_caret_bytes(&te.session)
+			}
+		}
+		layout := styled_text_layout_build(font, frame, bounds, committed, rich, LABEL_TEXT_COLOR, composing, preedit, sel_s, sel_e, pre_caret)
+		defer styled_text_layout_destroy(&layout)
+		return styled_layout_clamped_scroll(&layout, te, id)
+	}
 	content_w, _, total_lines, _ := text_edit_content_metrics(te, font, frame, bounds, committed, is_active, multiline)
 	if !multiline {
 		view_w := text_edit_view_width(frame, bounds)
@@ -530,6 +546,16 @@ text_edit_sync_scroll :: proc(
 	}
 	el, found := dagda.find(frame, te.active_id)
 	if !found {
+		return
+	}
+	if rich, has_rich := dagda.styled_text_of(frame, te.active_id); has_rich {
+		composing := dagda.is_composing(&te.session)
+		sel_s, sel_e := dagda.selection_bounds(&te.session)
+		preedit := composing ? te.session.preedit : ""
+		pre_caret := composing ? text_edit_preedit_caret_bytes(&te.session) : 0
+		layout := styled_text_layout_build(font, frame, el.bounds, el.text, rich, LABEL_TEXT_COLOR, composing, preedit, sel_s, sel_e, pre_caret)
+		defer styled_text_layout_destroy(&layout)
+		styled_layout_sync_scroll(&layout, font, te, te.active_id)
 		return
 	}
 	multiline := te.session.multiline || text_edit_is_multiline(cfg, targets, multiline_targets, te.active_id)
@@ -594,6 +620,23 @@ text_edit_caret_pos :: proc(
 	committed: string,
 	multiline := false,
 ) -> (caret_x: f32, caret_y: f32, px: f32) {
+	if te != nil && te.focused {
+		if rich, has_rich := dagda.styled_text_of(frame, te.active_id); has_rich {
+			tx, first_line_y, base_px, _, _, _ := text_edit_multiline_layout(frame, bounds)
+			if font == nil || !font.loaded {
+				return tx, first_line_y, base_px
+			}
+			composing := dagda.is_composing(&te.session)
+			sel_s, sel_e := dagda.selection_bounds(&te.session)
+			preedit := composing ? te.session.preedit : ""
+			pre_caret := composing ? text_edit_preedit_caret_bytes(&te.session) : 0
+			layout := styled_text_layout_build(font, frame, bounds, committed, rich, LABEL_TEXT_COLOR, composing, preedit, sel_s, sel_e, pre_caret)
+			defer styled_text_layout_destroy(&layout)
+			sx, sy := styled_layout_clamped_scroll(&layout, te, te.active_id)
+			cx, cy, cpx, _, _ := styled_layout_caret(&layout, font, te.session.caret)
+			return layout.text_x - sx + cx, layout.first_line_y - sy + cy, cpx
+		}
+	}
 	if !multiline {
 		tx, ty, single_px := text_edit_layout(frame, bounds)
 		if font == nil || !font.loaded {
@@ -668,7 +711,8 @@ text_edit_update_ime_area :: proc(
 		return
 	}
 	vis := text_edit_visible_rect(frame, el.bounds)
-	multiline := te.session.multiline || text_edit_is_multiline(cfg, targets, multiline_targets, te.active_id)
+	_, has_rich := dagda.styled_text_of(frame, te.active_id)
+	multiline := has_rich || te.session.multiline || text_edit_is_multiline(cfg, targets, multiline_targets, te.active_id)
 	caret_x, caret_y, px := text_edit_caret_pos(te, font, frame, el.bounds, el.text, multiline)
 	area: sdl.Rect
 	if !multiline {
@@ -762,9 +806,16 @@ text_edit_hit_test_offset :: proc(
 	scroll_x, scroll_y: f32,
 	point_x, point_y: f32,
 	multiline: bool,
+	styled: dagda.Styled_Text_Entry = {},
+	has_styled := false,
 ) -> int {
 	if font == nil || !font.loaded {
 		return 0
+	}
+	if has_styled {
+		layout := styled_text_layout_build(font, frame, bounds, text, styled, LABEL_TEXT_COLOR)
+		defer styled_text_layout_destroy(&layout)
+		return styled_layout_hit_test(&layout, font, scroll_x, scroll_y, point_x, point_y)
 	}
 	if !multiline {
 		text_x, _, px := text_edit_layout(frame, bounds)
@@ -820,7 +871,8 @@ text_edit_click_id :: proc(
 	}
 	te.has_preferred_x = false
 	if font != nil && font.loaded {
-		offset := text_edit_hit_test_offset(font, frame, el.bounds, el.text, click_sx, click_sy, click_x, click_y, multiline)
+		rich, has_rich := dagda.styled_text_of(frame, target_id)
+		offset := text_edit_hit_test_offset(font, frame, el.bounds, el.text, click_sx, click_sy, click_x, click_y, multiline, rich, has_rich)
 		prev_caret := te.session.caret
 		prev_anchor := te.session.anchor
 		dagda.set_caret(&te.session, el.text, offset, extend_selection && was_same_field)
@@ -917,8 +969,9 @@ text_edit_drag_move :: proc(
 	multiline := te.session.multiline || text_edit_is_multiline(cfg, targets, multiline_targets, te.drag_target_id)
 	vis := text_edit_visible_rect(frame, el.bounds)
 	sx, sy := text_edit_clamped_scroll_2d(te, font, frame, te.drag_target_id, el.bounds, el.text, true, multiline)
+	rich, has_rich := dagda.styled_text_of(frame, te.drag_target_id)
 	offset: int
-	if !multiline {
+	if !multiline && !has_rich {
 		text_x, _, px := text_edit_layout(frame, el.bounds)
 		if move_x <= vis.x {
 			offset = 0
@@ -933,7 +986,7 @@ text_edit_drag_move :: proc(
 		} else if move_y >= vis.y + vis.height && move_x >= vis.x + vis.width {
 			offset = len(el.text)
 		} else {
-			offset = text_edit_hit_test_offset(font, frame, el.bounds, el.text, sx, sy, move_x, move_y, true)
+			offset = text_edit_hit_test_offset(font, frame, el.bounds, el.text, sx, sy, move_x, move_y, true, rich, has_rich)
 		}
 	}
 	te.has_preferred_x = false
@@ -1183,6 +1236,32 @@ text_edit_move_vertical :: proc(
 ) -> bool {
 	if font == nil || !font.loaded {
 		return false
+	}
+	if rich, has_rich := dagda.styled_text_of(frame, te.active_id); has_rich {
+		layout := styled_text_layout_build(font, frame, bounds, text, rich, LABEL_TEXT_COLOR)
+		defer styled_text_layout_destroy(&layout)
+		base_off := clamp(te.session.caret, 0, len(text))
+		if !extend_selection && dagda.has_selection(&te.session) {
+			sel_s, sel_e := dagda.selection_bounds(&te.session)
+			base_off = delta_line < 0 ? sel_s : sel_e
+			te.has_preferred_x = false
+		}
+		cx, _, _, _, cur_line := styled_layout_caret(&layout, font, base_off)
+		if !te.has_preferred_x {
+			te.preferred_x = cx
+			te.has_preferred_x = true
+		}
+		target_line := cur_line + delta_line
+		if target_line < 0 || target_line >= len(layout.lines) {
+			if !extend_selection && dagda.has_selection(&te.session) {
+				dagda.set_caret(&te.session, text, base_off, false)
+				return true
+			}
+			return false
+		}
+		target_off := styled_layout_hit_test_line_x(&layout, font, target_line, te.preferred_x)
+		dagda.set_caret(&te.session, text, target_off, extend_selection)
+		return true
 	}
 	_, _, px, _, _, _ := text_edit_multiline_layout(frame, bounds)
 	base_off := clamp(te.session.caret, 0, len(text))
@@ -1828,6 +1907,28 @@ text_edit_draw :: proc(
 
 	prev_clip, prev_clip_enabled := text_box_push_interior_clip(r, bounds, scale_x, scale_y)
 	defer text_box_pop_clip(r, prev_clip, prev_clip_enabled)
+
+	if rich, has_rich := dagda.styled_text_of(h.frame, id); has_rich {
+		composing := focused && dagda.is_composing(&h.text_edit.session)
+		sel_s, sel_e := 0, 0
+		preedit := ""
+		pre_caret := 0
+		if focused {
+			sel_s, sel_e = dagda.selection_bounds(&h.text_edit.session)
+			if composing {
+				preedit = h.text_edit.session.preedit
+				pre_caret = text_edit_preedit_caret_bytes(&h.text_edit.session)
+			}
+		}
+		layout := styled_text_layout_build(&h.font, h.frame, bounds, committed, rich, palette.text, composing, preedit, sel_s, sel_e, pre_caret)
+		defer styled_text_layout_destroy(&layout)
+		if focused {
+			styled_layout_sync_scroll(&layout, &h.font, &h.text_edit, id)
+		}
+		sx, sy := styled_layout_clamped_scroll(&layout, &h.text_edit, id)
+		styled_text_layout_draw(&layout, h, bounds, palette, focused, sx, sy, scale_x, scale_y)
+		return
+	}
 
 	multiline := text_edit_is_multiline(h.app.text_edit, h.app.editable_text_targets, h.app.multiline_text_targets, id)
 

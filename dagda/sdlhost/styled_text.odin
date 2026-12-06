@@ -1,0 +1,671 @@
+package sdlhost
+
+import "core:math"
+import "core:mem"
+import "core:strings"
+import "core:unicode/utf8"
+import "dagda:dagda"
+import sdl "vendor:sdl3"
+
+// host_resolve_styled_texts rebuilds the frame's validated styled-text table
+// from App.styled_texts. For each Label element present in the frame (editable
+// or read-only), it filters spans to valid grapheme-aligned committed UTF-8
+// ranges and filters paragraph alignments to valid hard-break paragraph
+// indices. First valid entry wins for a repeated element ID. Returns false on
+// allocation failure so host_rebuild_frame propagates the error cleanly.
+@(private = "package")
+host_resolve_styled_texts :: proc(h: ^Host) -> bool {
+	clear(&h.styled_texts)
+	clear(&h.styled_text_spans)
+	clear(&h.styled_text_aligns)
+	h.frame.styled_texts = nil
+	if len(h.app.styled_texts) == 0 {
+		return true
+	}
+
+	Pending_Entry :: struct {
+		id:          dagda.Object_Id,
+		span_start:  int,
+		span_count:  int,
+		align_start: int,
+		align_count: int,
+	}
+	pending: [dynamic]Pending_Entry
+	defer delete(pending)
+
+	outer: for entry in h.app.styled_texts {
+		for seen in pending {
+			if seen.id == entry.id {
+				continue outer
+			}
+		}
+		el, found := dagda.find(h.frame, entry.id)
+		if !found || el.kind != .Label || el.window_overlay {
+			continue
+		}
+		span_start := len(h.styled_text_spans)
+		for span in entry.spans {
+			if !dagda.text_style_span_valid(el.text, span) {
+				continue
+			}
+			sanitized := dagda.Text_Style_Span{
+				start = span.start,
+				end   = span.end,
+				style = dagda.text_style_sanitize(span.style),
+			}
+			prev_len := len(h.styled_text_spans)
+			count, alloc_err := append(&h.styled_text_spans, sanitized)
+			if alloc_err != nil || count != 1 || len(h.styled_text_spans) != prev_len + 1 {
+				clear(&h.styled_texts)
+				clear(&h.styled_text_spans)
+				clear(&h.styled_text_aligns)
+				return false
+			}
+		}
+		span_count := len(h.styled_text_spans) - span_start
+
+		para_count := text_edit_line_count(el.text)
+		align_start := len(h.styled_text_aligns)
+		for pa in entry.paragraph_aligns {
+			if pa.paragraph < 0 || pa.paragraph >= para_count || !dagda.label_h_align_valid(pa.align) {
+				continue
+			}
+			prev_len := len(h.styled_text_aligns)
+			count, alloc_err := append(&h.styled_text_aligns, pa)
+			if alloc_err != nil || count != 1 || len(h.styled_text_aligns) != prev_len + 1 {
+				clear(&h.styled_texts)
+				clear(&h.styled_text_spans)
+				clear(&h.styled_text_aligns)
+				return false
+			}
+		}
+		align_count := len(h.styled_text_aligns) - align_start
+
+		if span_count == 0 && align_count == 0 {
+			continue
+		}
+		prev_p := len(pending)
+		p_count, p_err := append(&pending, Pending_Entry{
+			id          = entry.id,
+			span_start  = span_start,
+			span_count  = span_count,
+			align_start = align_start,
+			align_count = align_count,
+		})
+		if p_err != nil || p_count != 1 || len(pending) != prev_p + 1 {
+			clear(&h.styled_texts)
+			clear(&h.styled_text_spans)
+			clear(&h.styled_text_aligns)
+			return false
+		}
+	}
+
+	// Materialize slices after all span/align appends finish so backing pointers are stable.
+	for p in pending {
+		spans := p.span_count > 0 ? h.styled_text_spans[p.span_start:p.span_start + p.span_count] : nil
+		aligns := p.align_count > 0 ? h.styled_text_aligns[p.align_start:p.align_start + p.align_count] : nil
+		prev_len := len(h.styled_texts)
+		count, alloc_err := append(&h.styled_texts, dagda.Styled_Text_Entry{
+			id               = p.id,
+			spans            = spans,
+			paragraph_aligns = aligns,
+		})
+		if alloc_err != nil || count != 1 || len(h.styled_texts) != prev_len + 1 {
+			clear(&h.styled_texts)
+			clear(&h.styled_text_spans)
+			clear(&h.styled_text_aligns)
+			return false
+		}
+	}
+	h.frame.styled_texts = h.styled_texts[:]
+	return true
+}
+
+@(private = "package")
+Resolved_Run_Style :: struct {
+	px:        f32,
+	style:     Font_Style_Face,
+	underline: bool,
+	color:     sdl.Color,
+}
+
+@(private = "package")
+Styled_Run :: struct {
+	byte_start: int,
+	byte_end:   int,
+	x:          f32, // relative to line.origin_x
+	width:      f32,
+	px:         f32,
+	ascender:   f32,
+	style:      Font_Style_Face,
+	underline:  bool,
+	color:      sdl.Color,
+	is_preedit: bool,
+}
+
+@(private = "package")
+Styled_Line :: struct {
+	paragraph:   int,
+	byte_start:  int,
+	byte_end:    int,
+	run_start:   int,
+	run_end:     int,
+	y:           f32,
+	height:      f32,
+	max_px:      f32,
+	ascender:    f32,
+	width:       f32,
+	origin_x:    f32, // relative to layout.text_x
+	has_preedit: bool,
+}
+
+@(private = "package")
+Styled_Text_Layout :: struct {
+	text_x:              f32,
+	first_line_y:        f32,
+	base_px:             f32,
+	view_w:              f32,
+	view_h:              f32,
+	total_height:        f32,
+	max_x:               f32,
+	lines:               [dynamic]Styled_Line,
+	runs:                [dynamic]Styled_Run,
+	committed:           string,
+	preedit:             string,
+	composing:           bool,
+	sel_start:           int,
+	sel_end:             int,
+	preedit_caret_bytes: int,
+}
+
+@(private = "package")
+styled_text_layout_destroy :: proc(layout: ^Styled_Text_Layout) {
+	delete(layout.lines)
+	delete(layout.runs)
+	layout^ = {}
+}
+
+@(private = "package")
+styled_resolve_byte_style :: proc(
+	spans: []dagda.Text_Style_Span,
+	offset: int,
+	base_px: f32,
+	canvas_scale: f32,
+	base_color: sdl.Color,
+) -> Resolved_Run_Style {
+	bold := false
+	italic := false
+	underline := false
+	px := base_px
+	col := base_color
+	for span in spans {
+		if span.start <= offset && offset < span.end {
+			if b, ok := span.style.bold.?; ok { bold = b }
+			if it, ok := span.style.italic.?; ok { italic = it }
+			if ul, ok := span.style.underline.?; ok { underline = ul }
+			if sz, ok := dagda.text_style_font_size(span.style); ok {
+				px = max(sz * canvas_scale, 1)
+			}
+			if c, ok := span.style.color.?; ok {
+				col = {c.r, c.g, c.b, c.a}
+			}
+		}
+	}
+	return {
+		px        = px,
+		style     = font_style_face(bold, italic),
+		underline = underline,
+		color     = col,
+	}
+}
+
+@(private = "package")
+styled_append_committed_runs :: proc(
+	layout: ^Styled_Text_Layout,
+	font: ^Font,
+	committed: string,
+	seg_start, seg_end: int,
+	spans: []dagda.Text_Style_Span,
+	base_px, canvas_scale: f32,
+	base_color: sdl.Color,
+	pen_x: ^f32,
+	max_px: ^f32,
+	max_asc: ^f32,
+) {
+	if seg_start >= seg_end {
+		return
+	}
+	seg := committed[seg_start:seg_end]
+	it := utf8.decode_grapheme_iterator_make(seg)
+	has_open := false
+	open_start := seg_start
+	open_end := seg_start
+	open_style: Resolved_Run_Style
+	open_width: f32 = 0
+
+	flush_run :: proc(
+		layout: ^Styled_Text_Layout,
+		font: ^Font,
+		start, end: int,
+		st: Resolved_Run_Style,
+		w: f32,
+		pen_x, max_px, max_asc: ^f32,
+	) {
+		asc := font_ascender_styled(font, st.px, st.style)
+		append(&layout.runs, Styled_Run{
+			byte_start = start,
+			byte_end   = end,
+			x          = pen_x^,
+			width      = w,
+			px         = st.px,
+			ascender   = asc,
+			style      = st.style,
+			underline  = st.underline,
+			color      = st.color,
+			is_preedit = false,
+		})
+		pen_x^ += w
+		if st.px > max_px^ { max_px^ = st.px }
+		if asc > max_asc^ { max_asc^ = asc }
+	}
+
+	for {
+		cluster, g, ok := utf8.decode_grapheme_iterate(&it)
+		if !ok {
+			break
+		}
+		abs_start := seg_start + g.byte_index
+		abs_end := abs_start + len(cluster)
+		st := styled_resolve_byte_style(spans, abs_start, base_px, canvas_scale, base_color)
+		cw := font_measure_width_styled(font, cluster, st.px, st.style)
+		if !has_open {
+			has_open = true
+			open_start = abs_start
+			open_end = abs_end
+			open_style = st
+			open_width = cw
+		} else if st == open_style && abs_start == open_end {
+			open_end = abs_end
+			open_width += cw
+		} else {
+			flush_run(layout, font, open_start, open_end, open_style, open_width, pen_x, max_px, max_asc)
+			open_start = abs_start
+			open_end = abs_end
+			open_style = st
+			open_width = cw
+		}
+	}
+	if has_open {
+		flush_run(layout, font, open_start, open_end, open_style, open_width, pen_x, max_px, max_asc)
+	}
+}
+
+// styled_text_layout_build builds the ONE shared measured layout used by both
+// editable fields and read-only presentation for painting, hit-testing, caret,
+// selection, vertical navigation, scrolling, and IME candidate positioning.
+@(private = "package")
+styled_text_layout_build :: proc(
+	font: ^Font,
+	frame: dagda.Frame,
+	bounds: dagda.Rect,
+	committed: string,
+	styled: dagda.Styled_Text_Entry,
+	base_color: sdl.Color,
+	composing := false,
+	preedit := "",
+	sel_start := 0,
+	sel_end := 0,
+	preedit_caret_bytes := 0,
+	allocator := context.allocator,
+) -> (layout: Styled_Text_Layout) {
+	tx, first_y, base_px, _, view_w, view_h := text_edit_multiline_layout(frame, bounds)
+	canvas_scale: f32 = frame.has_canvas ? frame.transform.scale : 1.0
+	layout = {
+		text_x              = tx,
+		first_line_y        = first_y,
+		base_px             = base_px,
+		view_w              = view_w,
+		view_h              = view_h,
+		committed           = committed,
+		preedit             = preedit,
+		composing           = composing,
+		sel_start           = clamp(sel_start, 0, len(committed)),
+		sel_end             = clamp(sel_end, clamp(sel_start, 0, len(committed)), len(committed)),
+		preedit_caret_bytes = clamp(preedit_caret_bytes, 0, len(preedit)),
+	}
+	layout.lines.allocator = allocator
+	layout.runs.allocator = allocator
+
+	start_line := composing ? text_edit_line_index_at(committed, layout.sel_start) : -1
+	end_line := composing ? text_edit_line_index_at(committed, layout.sel_end) : -1
+
+	base_asc := font_ascender_styled(font, base_px, .Regular)
+	cur_y: f32 = 0
+	line_idx := 0
+	line_start := 0
+	for {
+		rel_nl := strings.index_byte(committed[line_start:], '\n')
+		line_end := rel_nl >= 0 ? line_start + rel_nl : len(committed)
+
+		if !(composing && line_idx > start_line && line_idx <= end_line) {
+			run_start := len(layout.runs)
+			pen_x: f32 = 0
+			max_px: f32 = base_px
+			max_asc: f32 = base_asc
+			vis_byte_end := line_end
+			has_pre := false
+
+			if composing && line_idx == start_line {
+				has_pre = true
+				vis_byte_end = dagda.line_end_offset(committed, layout.sel_end)
+				styled_append_committed_runs(&layout, font, committed, line_start, layout.sel_start, styled.spans, base_px, canvas_scale, base_color, &pen_x, &max_px, &max_asc)
+				// Transient IME preedit run stays separate from document styles.
+				pre_w := font_measure_width_styled(font, preedit, base_px, .Regular)
+				pre_asc := font_ascender_styled(font, base_px, .Regular)
+				append(&layout.runs, Styled_Run{
+					byte_start = 0,
+					byte_end   = len(preedit),
+					x          = pen_x,
+					width      = pre_w,
+					px         = base_px,
+					ascender   = pre_asc,
+					style      = .Regular,
+					underline  = false,
+					color      = sdl.Color{255, 244, 196, 255},
+					is_preedit = true,
+				})
+				pen_x += pre_w
+				if base_px > max_px { max_px = base_px }
+				if pre_asc > max_asc { max_asc = pre_asc }
+				styled_append_committed_runs(&layout, font, committed, layout.sel_end, vis_byte_end, styled.spans, base_px, canvas_scale, base_color, &pen_x, &max_px, &max_asc)
+			} else {
+				// If the line has runs, size the line to the runs' max_px (not forced up to base_px if all runs are smaller).
+				if line_start < line_end {
+					max_px = 0
+					max_asc = 0
+					styled_append_committed_runs(&layout, font, committed, line_start, line_end, styled.spans, base_px, canvas_scale, base_color, &pen_x, &max_px, &max_asc)
+					if max_px <= 0 {
+						max_px = base_px
+						max_asc = base_asc
+					}
+				}
+			}
+
+			run_end := len(layout.runs)
+			line_h := math.ceil(max_px * 1.35)
+			align := dagda.styled_text_align_of(styled, line_idx, .Left)
+			origin_x: f32 = 0
+			switch align {
+			case .Left:   origin_x = 0
+			case .Center: origin_x = (view_w - pen_x) * 0.5
+			case .Right:  origin_x = view_w - pen_x
+			}
+
+			append(&layout.lines, Styled_Line{
+				paragraph   = line_idx,
+				byte_start  = line_start,
+				byte_end    = vis_byte_end,
+				run_start   = run_start,
+				run_end     = run_end,
+				y           = cur_y,
+				height      = line_h,
+				max_px      = max_px,
+				ascender    = max_asc,
+				width       = pen_x,
+				origin_x    = origin_x,
+				has_preedit = has_pre,
+			})
+			if origin_x + pen_x > layout.max_x {
+				layout.max_x = origin_x + pen_x
+			}
+			cur_y += line_h
+		}
+
+		if rel_nl < 0 {
+			break
+		}
+		line_start = line_end + 1
+		line_idx += 1
+	}
+	layout.total_height = cur_y
+	return layout
+}
+
+// styled_layout_offset_x_in_line returns X relative to layout.text_x for a
+// committed byte offset on line.
+@(private = "package")
+styled_layout_offset_x_in_line :: proc(layout: ^Styled_Text_Layout, font: ^Font, line: Styled_Line, offset: int) -> f32 {
+	off := clamp(offset, line.byte_start, line.byte_end)
+	for run in layout.runs[line.run_start:line.run_end] {
+		if run.is_preedit {
+			continue
+		}
+		if off <= run.byte_start {
+			return line.origin_x + run.x
+		}
+		if off < run.byte_end {
+			rel_w := font_measure_width_styled(font, layout.committed[run.byte_start:off], run.px, run.style)
+			return line.origin_x + run.x + rel_w
+		}
+	}
+	return line.origin_x + line.width
+}
+
+// styled_layout_caret returns caret geometry relative to (layout.text_x, layout.first_line_y).
+@(private = "package")
+styled_layout_caret :: proc(
+	layout: ^Styled_Text_Layout,
+	font: ^Font,
+	caret_offset: int,
+) -> (rel_x: f32, rel_y: f32, px: f32, line_h: f32, line_idx: int) {
+	if len(layout.lines) == 0 {
+		return 0, 0, layout.base_px, math.ceil(layout.base_px * 1.35), 0
+	}
+	if layout.composing {
+		for line, i in layout.lines {
+			if line.has_preedit {
+				for run in layout.runs[line.run_start:line.run_end] {
+					if run.is_preedit {
+						pre_w := font_measure_width_styled(font, layout.preedit[:layout.preedit_caret_bytes], run.px, run.style)
+						return line.origin_x + run.x + pre_w, line.y, line.max_px, line.height, i
+					}
+				}
+				return line.origin_x, line.y, line.max_px, line.height, i
+			}
+		}
+	}
+	off := clamp(caret_offset, 0, len(layout.committed))
+	target_line := len(layout.lines) - 1
+	for line, i in layout.lines {
+		if off >= line.byte_start && off <= line.byte_end {
+			target_line = i
+			break
+		}
+	}
+	line := layout.lines[target_line]
+	return styled_layout_offset_x_in_line(layout, font, line, off), line.y, line.max_px, line.height, target_line
+}
+
+// styled_layout_hit_test_line_x hit-tests target_rel_x (relative to layout.text_x)
+// against line_idx, returning the nearest grapheme cluster byte boundary.
+@(private = "package")
+styled_layout_hit_test_line_x :: proc(layout: ^Styled_Text_Layout, font: ^Font, line_idx: int, target_rel_x: f32) -> int {
+	if len(layout.lines) == 0 {
+		return 0
+	}
+	idx := clamp(line_idx, 0, len(layout.lines) - 1)
+	line := layout.lines[idx]
+	local_x := target_rel_x - line.origin_x
+	if local_x <= 0 {
+		return line.byte_start
+	}
+	for run in layout.runs[line.run_start:line.run_end] {
+		if run.is_preedit {
+			continue
+		}
+		if local_x <= run.x + run.width {
+			seg := layout.committed[run.byte_start:run.byte_end]
+			left := run.x
+			it := utf8.decode_grapheme_iterator_make(seg)
+			for {
+				cluster, g, ok := utf8.decode_grapheme_iterate(&it)
+				if !ok {
+					break
+				}
+				adv := font_measure_width_styled(font, cluster, run.px, run.style)
+				if local_x < left + adv * 0.5 {
+					return run.byte_start + g.byte_index
+				}
+				left += adv
+			}
+			return run.byte_end
+		}
+	}
+	return line.byte_end
+}
+
+@(private = "package")
+styled_layout_hit_test :: proc(
+	layout: ^Styled_Text_Layout,
+	font: ^Font,
+	scroll_x, scroll_y: f32,
+	point_x, point_y: f32,
+) -> int {
+	if len(layout.lines) == 0 {
+		return 0
+	}
+	rel_y := point_y - (layout.first_line_y - scroll_y)
+	line_idx := 0
+	if rel_y < 0 {
+		line_idx = 0
+	} else {
+		line_idx = len(layout.lines) - 1
+		for line, i in layout.lines {
+			if rel_y < line.y + line.height {
+				line_idx = i
+				break
+			}
+		}
+	}
+	rel_x := point_x - (layout.text_x - scroll_x)
+	return styled_layout_hit_test_line_x(layout, font, line_idx, rel_x)
+}
+
+@(private = "package")
+styled_layout_clamped_scroll :: proc(layout: ^Styled_Text_Layout, te: ^Text_Edit_State, id: dagda.Object_Id) -> (sx, sy: f32) {
+	max_sx := max(layout.max_x + TEXT_EDIT_CARET_WIDTH - layout.view_w, 0)
+	max_sy := max(layout.total_height - layout.view_h, 0)
+	return clamp(text_edit_scroll_x(te, id), 0, max_sx), clamp(text_edit_scroll_y(te, id), 0, max_sy)
+}
+
+@(private = "package")
+styled_layout_sync_scroll :: proc(layout: ^Styled_Text_Layout, font: ^Font, te: ^Text_Edit_State, id: dagda.Object_Id) {
+	if te == nil {
+		return
+	}
+	max_sx := max(layout.max_x + TEXT_EDIT_CARET_WIDTH - layout.view_w, 0)
+	max_sy := max(layout.total_height - layout.view_h, 0)
+	sx := clamp(text_edit_scroll_x(te, id), 0, max_sx)
+	sy := clamp(text_edit_scroll_y(te, id), 0, max_sy)
+
+	cx, cy, _, line_h, _ := styled_layout_caret(layout, font, te.session.caret)
+	if cx < sx {
+		sx = cx
+	} else if cx + TEXT_EDIT_CARET_WIDTH > sx + layout.view_w {
+		sx = cx + TEXT_EDIT_CARET_WIDTH - layout.view_w
+	}
+	sx = clamp(sx, 0, max_sx)
+
+	if cy < sy {
+		sy = cy
+	} else if cy + line_h > sy + layout.view_h {
+		sy = cy + line_h - layout.view_h
+	}
+	sy = clamp(sy, 0, max_sy)
+	te.scroll_offsets[id] = {sx, sy}
+}
+
+// styled_text_layout_draw renders the unified layout for both editable fields
+// (focused=true/false) and read-only presentation (focused=false, sx=0, sy=0).
+@(private = "package")
+styled_text_layout_draw :: proc(
+	layout: ^Styled_Text_Layout,
+	h: ^Host,
+	bounds: dagda.Rect,
+	palette: Editing_Palette,
+	focused: bool,
+	sx, sy: f32,
+	scale_x, scale_y: f32,
+) {
+	r := h.renderer
+	vis := text_edit_visible_rect(h.frame, bounds)
+	draw_origin_x := layout.text_x - sx
+	draw_origin_y := layout.first_line_y - sy
+
+	for line in layout.lines {
+		line_y := draw_origin_y + line.y
+		caret_h := line.max_px + 6
+		if line_y + caret_h < vis.y || line_y - 3 > vis.y + vis.height {
+			continue
+		}
+
+		// 1. Selection highlight (focused, not composing).
+		if focused && !layout.composing && layout.sel_start < layout.sel_end &&
+		   layout.sel_end > line.byte_start && layout.sel_start <= line.byte_end {
+			hl_s := clamp(layout.sel_start, line.byte_start, line.byte_end)
+			hl_e := clamp(layout.sel_end, line.byte_start, line.byte_end)
+			x0 := draw_origin_x + styled_layout_offset_x_in_line(layout, &h.font, line, hl_s)
+			x1 := draw_origin_x + styled_layout_offset_x_in_line(layout, &h.font, line, hl_e)
+			sel_w := x1 - x0
+			if layout.sel_end > line.byte_end {
+				sel_w += max(line.max_px * 0.35, 6)
+			}
+			if sel_w > 0 {
+				sel_rect := scale_frect(sdl.FRect{x = x0, y = line_y - 3, w = sel_w, h = caret_h}, scale_x, scale_y)
+				set_edit_color(r, palette.selection)
+				sdl.RenderFillRect(r, &sel_rect)
+			}
+		}
+
+		// 2. Runs aligned on the line's shared baseline.
+		baseline := line_y + line.ascender
+		line_x := draw_origin_x + line.origin_x
+		for run in layout.runs[line.run_start:line.run_end] {
+			run_x := line_x + run.x
+			if run.is_preedit {
+				// Transient IME preedit decoration: strictly separate from document styles.
+				pre_bg := scale_frect(sdl.FRect{x = run_x - 2, y = line_y - 3, w = max(run.width + 4, 6), h = caret_h}, scale_x, scale_y)
+				set_edit_color(r, palette.preedit_background)
+				sdl.RenderFillRect(r, &pre_bg)
+
+				ime_ul := scale_frect(sdl.FRect{x = run_x, y = line_y + line.max_px + 2, w = max(run.width, 6), h = 2}, scale_x, scale_y)
+				sdl.SetRenderDrawColor(r, 255, 206, 84, 255)
+				sdl.RenderFillRect(r, &ime_ul)
+
+				if len(layout.preedit) > 0 {
+					_ = font_draw_text_baseline(&h.font, r, layout.preedit, run_x, baseline, run.px, run.style, run.color, scale_x, scale_y)
+				}
+			} else {
+				seg := layout.committed[run.byte_start:run.byte_end]
+				if len(seg) > 0 {
+					_ = font_draw_text_baseline(&h.font, r, seg, run_x, baseline, run.px, run.style, run.color, scale_x, scale_y)
+				}
+				if run.underline && run.width > 0 {
+					ul_y := math.floor(baseline) + max(math.round(run.px * 0.12), 2)
+					ul_h := max(math.round(run.px * 0.06), 1)
+					ul_rect := scale_frect(sdl.FRect{x = run_x, y = ul_y, w = run.width, h = ul_h}, scale_x, scale_y)
+					sdl.SetRenderDrawColor(r, run.color.r, run.color.g, run.color.b, run.color.a)
+					sdl.RenderFillRect(r, &ul_rect)
+				}
+			}
+		}
+	}
+
+	// 3. Caret (focused, visible blink phase).
+	if focused && !h.caret_blink.hidden {
+		cx, cy, cpx, _, _ := styled_layout_caret(layout, &h.font, h.text_edit.session.caret)
+		caret_rect := scale_frect(sdl.FRect{x = draw_origin_x + cx, y = draw_origin_y + cy - 3, w = TEXT_EDIT_CARET_WIDTH, h = cpx + 6}, scale_x, scale_y)
+		set_edit_color(r, palette.caret)
+		sdl.RenderFillRect(r, &caret_rect)
+	}
+}

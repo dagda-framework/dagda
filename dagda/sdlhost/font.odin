@@ -209,9 +209,24 @@ foreign freetype {
 	FT_Load_Glyph      :: proc(face: FT_Face, glyph_index: u32, load_flags: i32) -> FT_Error ---
 }
 
+Font_Style_Face :: enum u8 {
+	Regular,
+	Bold,
+	Italic,
+	Bold_Italic,
+}
+
+font_style_face :: proc(bold, italic: bool) -> Font_Style_Face {
+	if bold && italic { return .Bold_Italic }
+	if bold { return .Bold }
+	if italic { return .Italic }
+	return .Regular
+}
+
 Glyph_Key :: struct {
 	codepoint: rune,
 	px_height: u32,
+	style:     Font_Style_Face,
 }
 
 Cached_Glyph :: struct {
@@ -232,13 +247,14 @@ Fallback_Face :: struct {
 }
 
 Font :: struct {
-	lib:        FT_Library,
-	face:       FT_Face,
-	loaded:     bool,
-	font_path:  string,
-	current_px: u32,
-	fallbacks:  [dynamic]Fallback_Face,
-	glyphs:     map[Glyph_Key]Cached_Glyph,
+	lib:          FT_Library,
+	face:         FT_Face,
+	loaded:       bool,
+	font_path:    string,
+	current_px:   u32,
+	styled_faces: [Font_Style_Face]Fallback_Face,
+	fallbacks:    [dynamic]Fallback_Face,
+	glyphs:       map[Glyph_Key]Cached_Glyph,
 }
 
 DEFAULT_FONT_PATHS :: [?]string{
@@ -321,6 +337,58 @@ font_init_with_paths :: proc(font: ^Font, primary_path: string, fallback_paths: 
 	return true
 }
 
+font_try_load_styled_face :: proc(font: ^Font, style: Font_Style_Face, path: string) -> bool {
+	if len(path) == 0 || font.styled_faces[style].face != nil {
+		return false
+	}
+	cpath, err := strings.clone_to_cstring(path)
+	if err != nil {
+		return false
+	}
+	defer delete(cpath)
+	face: FT_Face
+	if FT_New_Face(font.lib, cpath, 0, &face) != 0 {
+		return false
+	}
+	font.styled_faces[style] = Fallback_Face{
+		face = face,
+		path = strings.clone(path),
+	}
+	return true
+}
+
+font_load_styled_siblings :: proc(font: ^Font, base_path: string) {
+	Replacement_Pair :: struct {
+		from:        string,
+		bold:        string,
+		italic:      string,
+		bold_italic: string,
+	}
+	patterns := [?]Replacement_Pair{
+		{"-Regular.ttf", "-Bold.ttf", "-Italic.ttf", "-BoldItalic.ttf"},
+		{"-Regular.otf", "-Bold.otf", "-Italic.otf", "-BoldItalic.otf"},
+		{"DejaVuSans.ttf", "DejaVuSans-Bold.ttf", "DejaVuSans-Oblique.ttf", "DejaVuSans-BoldOblique.ttf"},
+		{"Arial.ttf", "Arial Bold.ttf", "Arial Italic.ttf", "Arial Bold Italic.ttf"},
+		{"arial.ttf", "arialbd.ttf", "ariali.ttf", "arialbi.ttf"},
+		{"segoeui.ttf", "segoeuib.ttf", "segoeuii.ttf", "segoeuiz.ttf"},
+	}
+	for p in patterns {
+		if strings.has_suffix(base_path, p.from) {
+			prefix := base_path[:len(base_path) - len(p.from)]
+			b := strings.concatenate({prefix, p.bold})
+			i := strings.concatenate({prefix, p.italic})
+			bi := strings.concatenate({prefix, p.bold_italic})
+			defer delete(b)
+			defer delete(i)
+			defer delete(bi)
+			_ = font_try_load_styled_face(font, .Bold, b)
+			_ = font_try_load_styled_face(font, .Italic, i)
+			_ = font_try_load_styled_face(font, .Bold_Italic, bi)
+			return
+		}
+	}
+}
+
 font_load_face :: proc(font: ^Font, path: string) -> bool {
 	if len(path) == 0 {
 		return false
@@ -333,6 +401,7 @@ font_load_face :: proc(font: ^Font, path: string) -> bool {
 	font.loaded = true
 	font.font_path = strings.clone(path)
 	font.current_px = 0
+	font_load_styled_siblings(font, path)
 	return true
 }
 
@@ -401,6 +470,15 @@ font_destroy :: proc(font: ^Font) {
 	delete(font.glyphs)
 	delete(font.font_path)
 	font.font_path = ""
+	for &sf in font.styled_faces {
+		delete(sf.path)
+		sf.path = ""
+		if sf.face != nil {
+			FT_Done_Face(sf.face)
+			sf.face = nil
+		}
+		sf.current_px = 0
+	}
 	for &fb in font.fallbacks {
 		delete(fb.path)
 		if fb.face != nil {
@@ -427,13 +505,27 @@ font_set_size :: proc(font: ^Font, px_height: u32) {
 	}
 }
 
-font_ascender :: proc(font: ^Font, px_height: f32) -> f32 {
+font_ascender_styled :: proc(font: ^Font, px_height: f32, style: Font_Style_Face) -> f32 {
 	if !font.loaded {
 		return px_height
 	}
 	px := u32(max(math.round(px_height), 1))
+	if style != .Regular {
+		sf := &font.styled_faces[style]
+		if sf.face != nil {
+			if sf.current_px != px {
+				_ = FT_Set_Pixel_Sizes(sf.face, 0, px)
+				sf.current_px = px
+			}
+			return f32(sf.face.size.metrics.ascender) / 64.0
+		}
+	}
 	font_set_size(font, px)
 	return f32(font.face.size.metrics.ascender) / 64.0
+}
+
+font_ascender :: proc(font: ^Font, px_height: f32) -> f32 {
+	return font_ascender_styled(font, px_height, .Regular)
 }
 
 copy_ft_bitmap_alpha :: proc(bmp: FT_Bitmap, allocator := context.allocator) -> (alpha: []u8, ok: bool) {
@@ -463,7 +555,20 @@ copy_ft_bitmap_alpha :: proc(bmp: FT_Bitmap, allocator := context.allocator) -> 
 	return alpha, true
 }
 
-font_resolve_glyph :: proc(font: ^Font, ch: rune, px: u32) -> (face: FT_Face, glyph_idx: u32) {
+font_resolve_glyph_styled :: proc(font: ^Font, ch: rune, px: u32, style: Font_Style_Face) -> (face: FT_Face, glyph_idx: u32) {
+	if style != .Regular {
+		sf := &font.styled_faces[style]
+		if sf.face != nil {
+			idx := FT_Get_Char_Index(sf.face, c.ulong(ch))
+			if idx != 0 {
+				if sf.current_px != px {
+					_ = FT_Set_Pixel_Sizes(sf.face, 0, px)
+					sf.current_px = px
+				}
+				return sf.face, idx
+			}
+		}
+	}
 	glyph_idx = FT_Get_Char_Index(font.face, c.ulong(ch))
 	if glyph_idx != 0 {
 		font_set_size(font, px)
@@ -483,13 +588,17 @@ font_resolve_glyph :: proc(font: ^Font, ch: rune, px: u32) -> (face: FT_Face, gl
 	return font.face, 0
 }
 
-font_get_glyph :: proc(font: ^Font, ch: rune, px_height: f32) -> ^Cached_Glyph {
+font_resolve_glyph :: proc(font: ^Font, ch: rune, px: u32) -> (face: FT_Face, glyph_idx: u32) {
+	return font_resolve_glyph_styled(font, ch, px, .Regular)
+}
+
+font_get_glyph_styled :: proc(font: ^Font, ch: rune, px_height: f32, style: Font_Style_Face) -> ^Cached_Glyph {
 	px := u32(max(math.round(px_height), 1))
-	key := Glyph_Key{codepoint = ch, px_height = px}
+	key := Glyph_Key{codepoint = ch, px_height = px, style = style}
 	if g, ok := &font.glyphs[key]; ok {
 		return g
 	}
-	face, glyph_idx := font_resolve_glyph(font, ch, px)
+	face, glyph_idx := font_resolve_glyph_styled(font, ch, px, style)
 	if FT_Load_Glyph(face, glyph_idx, FT_LOAD_RENDER) != 0 {
 		font.glyphs[key] = Cached_Glyph{advance_x = px_height * 0.5}
 		return &font.glyphs[key]
@@ -513,16 +622,24 @@ font_get_glyph :: proc(font: ^Font, ch: rune, px_height: f32) -> ^Cached_Glyph {
 	return &font.glyphs[key]
 }
 
-font_measure_width :: proc(font: ^Font, text: string, px_height: f32) -> f32 {
+font_get_glyph :: proc(font: ^Font, ch: rune, px_height: f32) -> ^Cached_Glyph {
+	return font_get_glyph_styled(font, ch, px_height, .Regular)
+}
+
+font_measure_width_styled :: proc(font: ^Font, text: string, px_height: f32, style: Font_Style_Face) -> f32 {
 	if !font.loaded || len(text) == 0 {
 		return 0
 	}
 	width: f32 = 0
 	for ch in text {
-		g := font_get_glyph(font, ch, px_height)
+		g := font_get_glyph_styled(font, ch, px_height, style)
 		width += g.advance_x
 	}
 	return width
+}
+
+font_measure_width :: proc(font: ^Font, text: string, px_height: f32) -> f32 {
+	return font_measure_width_styled(font, text, px_height, .Regular)
 }
 
 // Return the nearest caret in a single left-to-right line of UTF-8 text,
@@ -553,12 +670,13 @@ font_hit_test_caret :: proc(font: ^Font, text: string, px_height, line_x: f32) -
 	}
 }
 
-font_draw_text :: proc(
+font_draw_text_baseline :: proc(
 	font: ^Font,
 	renderer: ^sdl.Renderer,
 	text: string,
-	x, y: f32,
+	x, baseline: f32,
 	px_height: f32,
+	style: Font_Style_Face,
 	color: sdl.Color,
 	scale_x: f32 = 1.0,
 	scale_y: f32 = 1.0,
@@ -566,10 +684,9 @@ font_draw_text :: proc(
 	if !font.loaded || len(text) == 0 {
 		return 0
 	}
-	baseline := y + font_ascender(font, px_height)
 	pen_x := x
 	for ch in text {
-		g := font_get_glyph(font, ch, px_height)
+		g := font_get_glyph_styled(font, ch, px_height, style)
 		if g.width > 0 && g.height > 0 && len(g.alpha) > 0 {
 			if g.texture == nil || g.tex_renderer != renderer {
 				if g.texture != nil {
@@ -604,4 +721,21 @@ font_draw_text :: proc(
 		pen_x += g.advance_x
 	}
 	return pen_x - x
+}
+
+font_draw_text :: proc(
+	font: ^Font,
+	renderer: ^sdl.Renderer,
+	text: string,
+	x, y: f32,
+	px_height: f32,
+	color: sdl.Color,
+	scale_x: f32 = 1.0,
+	scale_y: f32 = 1.0,
+) -> f32 {
+	if !font.loaded || len(text) == 0 {
+		return 0
+	}
+	baseline := y + font_ascender_styled(font, px_height, .Regular)
+	return font_draw_text_baseline(font, renderer, text, x, baseline, px_height, .Regular, color, scale_x, scale_y)
 }
