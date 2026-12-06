@@ -1,0 +1,66 @@
+# A composition in paragraph B survives a remote insertion and driver edits
+# to the heading (#64, #166); the same scenario as
+# tests/e2e_paragraph_interleaving.py. Run:
+#   build/paragraph-interleaving --size 640x400 --script examples/paragraph-interleaving/tests/portable/paragraph-interleaving.dtest
+
+test "an unchanged rename is refused the same at preview and commit"
+  expect text "paragraph.writer" == "Write OLD here"
+  expect text "heading" == "Report"
+  expect revision "heading" == 0
+  preview "heading" rename rev 0 "Report" -> refused Not_Handled
+  commit "heading" rename rev 0 "Report" -> refused Not_Handled
+  expect revision "heading" == 0
+  expect text "heading" == "Report"
+  expect text "status" == "starts=0 ends=0 heading_history=0 writer_history=0"
+
+test "a composition in B survives a remote paragraph and a heading commit"
+  tap "paragraph.writer"
+  key primary+a
+  key Left
+  key Right times 6
+  key shift+Right times 3
+  preedit "ㅎ"
+  preedit "하"
+  wait text "paragraph.inserted" == "Remote paragraph"
+  expect text #3 == "Write OLD here"
+  preview "heading" rename rev 0 "Agent report"
+  expect revision "heading" == 0
+  expect text "heading" == "Report"
+  expect text "status" == "starts=1 ends=0 heading_history=0 writer_history=0"
+  commit "heading" rename rev 0 "Agent report"
+  expect revision "heading" == 1
+  expect text "heading" == "Agent report"
+  expect text "status" == "starts=1 ends=0 heading_history=1 writer_history=0"
+  type "한"
+  expect text "status" == "starts=1 ends=1 heading_history=1 writer_history=1"
+  expect text #3 == "Write 한 here"
+  type "!"
+  expect text "paragraph.writer" == "Write 한! here"
+
+test "undo in the heading leaves both paragraphs"
+  tap "heading"
+  key primary+z
+  expect text "heading" == "Report"
+  expect text "paragraph.inserted" == "Remote paragraph"
+  expect text "paragraph.writer" == "Write 한! here"
+
+test "a superseded preview is refused as stale"
+  preview "heading" rename rev 2 "Old proposal"
+  key primary+a
+  type "Human report"
+  expect text "heading" == "Human report"
+  expect revision "heading" == 3
+  expect text "status" == "starts=1 ends=1 heading_history=1 writer_history=2"
+  commit "heading" rename rev 2 "Old proposal" -> refused Stale_Revision
+  expect text "status" == "starts=1 ends=1 heading_history=1 writer_history=2"
+  expect text "heading" == "Human report"
+  expect revision "heading" == 3
+
+test "while the heading composes, preview works and commit is refused"
+  preedit "é"
+  preview "heading" rename rev 3 "While composing"
+  expect revision "heading" == 3
+  expect text "heading" == "Human report"
+  commit "heading" rename rev 3 "While composing" -> refused Busy_Composing
+  expect text "status" == "starts=1 ends=1 heading_history=1 writer_history=2"
+  expect text "heading" == "Human report"
