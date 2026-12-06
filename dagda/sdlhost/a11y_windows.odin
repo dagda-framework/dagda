@@ -369,121 +369,108 @@ win_a11y_find_enabled_menu_item :: proc(h: ^Host, id: dagda.Object_Id) -> bool {
 }
 
 @(private = "package")
-a11y_poll :: proc(h: ^Host) {
-	if h == nil || !h.a11y.active || h.a11y.win == nil {
-		return
-	}
+win_a11y_apply_command :: proc(h: ^Host, cmd: Win_A11y_Command) -> bool {
+	switch cmd.kind {
+	case .Activate:
+		// Preserve focused editable field & caret/selection across action dispatch
+		// (e.g. toggling Bold while an editable paragraph is focused).
+		had_te := h.text_edit.focused
+		te_id := h.text_edit.active_id
+		te_anchor := had_te ? h.text_edit.session.anchor : 0
+		te_caret := had_te ? h.text_edit.session.caret : 0
 
-	win_a11y_drain_commands(h.a11y.win, &h.a11y.pending_cmds)
-	if len(h.a11y.pending_cmds) == 0 {
-		return
-	}
-	defer win_a11y_commands_clear(h.a11y.win, &h.a11y.pending_cmds)
-
-	for cmd in h.a11y.pending_cmds {
-		switch cmd.kind {
-		case .Activate:
-			// Preserve focused editable field & caret/selection across action dispatch
-			// (e.g. toggling Bold while an editable paragraph is focused).
-			had_te := h.text_edit.focused
-			te_id := h.text_edit.active_id
-			te_anchor := had_te ? h.text_edit.session.anchor : 0
-			te_caret := had_te ? h.text_edit.session.caret : 0
-
-			prev_host := dispatch_host
-			dispatch_host = h
-			local_action := Action_Dispatch{
-				handler   = h.app.handle,
-				user_data = h.app.user_data,
-				origin    = .Local,
+		prev_host := dispatch_host
+		dispatch_host = h
+		local_action := Action_Dispatch{
+			handler   = h.app.handle,
+			user_data = h.app.user_data,
+			origin    = .Local,
+		}
+		applied := false
+		if el, found := dagda.find(h.frame, cmd.id); found && (.Activate in el.actions) {
+			if dagda.invoke(h.frame, cmd.id, .Activate, action_dispatch_trampoline, &local_action) == .Applied {
+				applied = true
 			}
-			applied := false
-			if el, found := dagda.find(h.frame, cmd.id); found && (.Activate in el.actions) {
-				if dagda.invoke(h.frame, cmd.id, .Activate, action_dispatch_trampoline, &local_action) == .Applied {
-					applied = true
-				}
-			} else if win_a11y_find_enabled_menu_item(h, cmd.id) {
-				if action_dispatch_trampoline(&local_action, cmd.id, .Activate) {
-					applied = true
-				}
+		} else if win_a11y_find_enabled_menu_item(h, cmd.id) {
+			if action_dispatch_trampoline(&local_action, cmd.id, .Activate) {
+				applied = true
 			}
-			dispatch_host = prev_host
-			if applied {
-				if !host_rebuild_frame(h) {
-					h.a11y.rebuild_failed = true
-					return
-				}
-				if had_te && h.text_edit.focused && h.text_edit.active_id == te_id {
-					if el, ok := dagda.find(h.frame, te_id); ok {
-						h.text_edit.session.anchor = dagda.clamp_grapheme_boundary(el.text, te_anchor)
-						h.text_edit.session.caret = dagda.clamp_grapheme_boundary(el.text, te_caret)
-					}
+		}
+		dispatch_host = prev_host
+		if applied {
+			if !host_rebuild_frame(h) {
+				h.a11y.rebuild_failed = true
+				return false
+			}
+			if had_te && h.text_edit.focused && h.text_edit.active_id == te_id {
+				if el, ok := dagda.find(h.frame, te_id); ok {
+					h.text_edit.session.anchor = dagda.clamp_grapheme_boundary(el.text, te_anchor)
+					h.text_edit.session.caret = dagda.clamp_grapheme_boundary(el.text, te_caret)
 				}
 			}
+		}
 
-		case .Set_Focus:
-			if text_edit_is_target(h.app.text_edit, h.app.editable_text_targets, cmd.id) {
-				_ = focus_clear(&h.focus)
-				if text_edit_focus_id(
-					&h.text_edit,
-					h.ime_window,
-					&h.font,
-					h.frame,
-					h.app.text_edit,
-					cmd.id,
-					h.app.editable_text_targets,
-					h.app.multiline_text_targets,
-				) {
-					h.needs_redraw = true
-				}
-			} else if el, found := dagda.find(h.frame, cmd.id); found && is_focusable(el) {
-				_ = text_edit_blur(&h.text_edit, h.ime_window)
-				h.focus.has_focus = true
-				h.focus.focused_id = cmd.id
+	case .Set_Focus:
+		if text_edit_is_target(h.app.text_edit, h.app.editable_text_targets, cmd.id) {
+			_ = focus_clear(&h.focus)
+			if text_edit_focus_id(
+				&h.text_edit,
+				h.ime_window,
+				&h.font,
+				h.frame,
+				h.app.text_edit,
+				cmd.id,
+				h.app.editable_text_targets,
+				h.app.multiline_text_targets,
+			) {
 				h.needs_redraw = true
 			}
-			if h.a11y.win.hwnd != nil {
-				_ = win.SetFocus(h.a11y.win.hwnd)
-			}
+		} else if el, found := dagda.find(h.frame, cmd.id); found && is_focusable(el) {
+			_ = text_edit_blur(&h.text_edit, h.ime_window)
+			h.focus.has_focus = true
+			h.focus.focused_id = cmd.id
+			h.needs_redraw = true
+		}
+		if h.a11y.win != nil && h.a11y.win.hwnd != nil {
+			_ = win.SetFocus(h.a11y.win.hwnd)
+		}
 
-		case .Set_Value:
-			if text_edit_is_target(h.app.text_edit, h.app.editable_text_targets, cmd.id) &&
-			   h.app.text_edit.on_commit != nil {
-				was_focused := h.text_edit.focused && h.text_edit.active_id == cmd.id
-				if h.app.text_edit.on_commit(h.app.user_data, cmd.id, cmd.text) {
-					if !host_rebuild_frame(h) {
-						h.a11y.rebuild_failed = true
-						return
-					}
-					if was_focused {
-						if !h.text_edit.focused || h.text_edit.active_id != cmd.id {
-							_ = text_edit_focus_id(
-								&h.text_edit,
-								h.ime_window,
-								&h.font,
-								h.frame,
-								h.app.text_edit,
-								cmd.id,
-								h.app.editable_text_targets,
-								h.app.multiline_text_targets,
-							)
-						}
-						if h.text_edit.focused && h.text_edit.active_id == cmd.id {
-							if el, found := dagda.find(h.frame, cmd.id); found {
-								end_byte := dagda.clamp_grapheme_boundary(el.text, len(el.text))
-								h.text_edit.session.anchor = end_byte
-								h.text_edit.session.caret = end_byte
-								h.needs_redraw = true
-							}
-						}
-					}
-				}
+	case .Set_Value:
+		if !text_edit_is_target(h.app.text_edit, h.app.editable_text_targets, cmd.id) ||
+		   h.app.text_edit.on_commit == nil {
+			return true
+		}
+		// Respect live IME composition policy: never mutate committed text under
+		// an active composition on this field.
+		if h.text_edit.focused && h.text_edit.active_id == cmd.id && dagda.is_composing(&h.text_edit.session) {
+			return true
+		}
+		el, found := dagda.find(h.frame, cmd.id)
+		if !found {
+			return true
+		}
+		// Validate through dagda.replace_range so single-line newline refusal
+		// and text validation match normal editing and Linux AT-SPI2.
+		multiline := text_edit_is_multiline(h.app.text_edit, h.app.editable_text_targets, h.app.multiline_text_targets, cmd.id)
+		was_focused := h.text_edit.focused && h.text_edit.active_id == cmd.id
+		val_session: dagda.Text_Session
+		dagda.text_session_init(&val_session, el.text, context.allocator, multiline)
+		defer dagda.text_session_destroy(&val_session)
+		edit := dagda.replace_range(&val_session, el.text, 0, len(el.text), cmd.text)
+		if edit.err != .None {
+			return true
+		}
+		defer dagda.edit_destroy(&val_session, &edit)
+		if !edit.changed {
+			return true
+		}
+		if h.app.text_edit.on_commit(h.app.user_data, cmd.id, edit.text) {
+			if !host_rebuild_frame(h) {
+				h.a11y.rebuild_failed = true
+				return false
 			}
-
-		case .Select_Text_Range:
-			if text_edit_is_target(h.app.text_edit, h.app.editable_text_targets, cmd.id) {
+			if was_focused {
 				if !h.text_edit.focused || h.text_edit.active_id != cmd.id {
-					_ = focus_clear(&h.focus)
 					_ = text_edit_focus_id(
 						&h.text_edit,
 						h.ime_window,
@@ -496,15 +483,66 @@ a11y_poll :: proc(h: ^Host) {
 					)
 				}
 				if h.text_edit.focused && h.text_edit.active_id == cmd.id {
-					if el, found := dagda.find(h.frame, cmd.id); found {
-						start_byte := a11y_utf16_offset_to_grapheme_byte(el.text, cmd.sel_start_utf16)
-						end_byte := a11y_utf16_offset_to_grapheme_byte(el.text, cmd.sel_end_utf16)
-						h.text_edit.session.anchor = start_byte
+					if el2, ok2 := dagda.find(h.frame, cmd.id); ok2 {
+						end_byte := dagda.clamp_grapheme_boundary(el2.text, len(el2.text))
+						h.text_edit.session.anchor = end_byte
 						h.text_edit.session.caret = end_byte
 						h.needs_redraw = true
 					}
 				}
 			}
+		}
+
+	case .Select_Text_Range:
+		if !text_edit_is_target(h.app.text_edit, h.app.editable_text_targets, cmd.id) {
+			return true
+		}
+		// Respect live IME composition policy: preserve preedit and existing range
+		// while composing on this field.
+		if h.text_edit.focused && h.text_edit.active_id == cmd.id && dagda.is_composing(&h.text_edit.session) {
+			return true
+		}
+		if !h.text_edit.focused || h.text_edit.active_id != cmd.id {
+			_ = focus_clear(&h.focus)
+			_ = text_edit_focus_id(
+				&h.text_edit,
+				h.ime_window,
+				&h.font,
+				h.frame,
+				h.app.text_edit,
+				cmd.id,
+				h.app.editable_text_targets,
+				h.app.multiline_text_targets,
+			)
+		}
+		if h.text_edit.focused && h.text_edit.active_id == cmd.id && !dagda.is_composing(&h.text_edit.session) {
+			if el, found := dagda.find(h.frame, cmd.id); found {
+				start_byte := a11y_utf16_offset_to_grapheme_byte(el.text, cmd.sel_start_utf16)
+				end_byte := a11y_utf16_offset_to_grapheme_byte(el.text, cmd.sel_end_utf16)
+				h.text_edit.session.anchor = start_byte
+				h.text_edit.session.caret = end_byte
+				h.needs_redraw = true
+			}
+		}
+	}
+	return true
+}
+
+@(private = "package")
+a11y_poll :: proc(h: ^Host) {
+	if h == nil || !h.a11y.active || h.a11y.win == nil {
+		return
+	}
+
+	win_a11y_drain_commands(h.a11y.win, &h.a11y.pending_cmds)
+	if len(h.a11y.pending_cmds) == 0 {
+		return
+	}
+	defer win_a11y_commands_clear(h.a11y.win, &h.a11y.pending_cmds)
+
+	for cmd in h.a11y.pending_cmds {
+		if !win_a11y_apply_command(h, cmd) {
+			return
 		}
 	}
 

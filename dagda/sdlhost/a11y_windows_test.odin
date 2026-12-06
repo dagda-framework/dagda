@@ -2,6 +2,7 @@
 package sdlhost
 
 import "base:runtime"
+import "core:strings"
 import "core:testing"
 import win "core:sys/windows"
 import "dagda:dagda"
@@ -381,4 +382,101 @@ test_win_a11y_process_heap_allocator_provider_lifecycle :: proc(t: ^testing.T) {
 	if child_frag != nil {
 		_ = child_frag.vtbl.Release(child_frag)
 	}
+}
+
+@(test)
+test_win_a11y_preedit_and_singleline_newline_guards :: proc(t: ^testing.T) {
+	Guard_App :: struct {
+		single:   string,
+		multi:    string,
+		commits:  int,
+		elements: [2]dagda.Canvas_Element,
+		editable: [2]dagda.Object_Id,
+		multiline: [1]dagda.Object_Id,
+	}
+	a: Guard_App
+	a.single = strings.clone("Title")
+	a.multi = strings.clone("Body")
+	defer delete(a.single)
+	defer delete(a.multi)
+	a.editable = {1, 2}
+	a.multiline = {2}
+
+	h: Host
+	h.viewport = {400, 200}
+	h.app = {
+		user_data = &a,
+		canvas = proc(d: rawptr) -> dagda.Canvas {
+			ap := (^Guard_App)(d)
+			ap.elements = {
+				{info = {id = 1, role = "field.single"}, kind = .Label, text = ap.single, bounds = {10, 10, 200, 30}},
+				{info = {id = 2, role = "field.multi"}, kind = .Label, text = ap.multi, bounds = {10, 50, 200, 80}},
+			}
+			return {size = {400, 200}, elements = ap.elements[:]}
+		},
+		text_edit = {
+			enabled = true,
+			on_commit = proc(d: rawptr, id: dagda.Object_Id, text: string) -> bool {
+				ap := (^Guard_App)(d)
+				ap.commits += 1
+				if id == 1 {
+					delete(ap.single)
+					ap.single = strings.clone(text)
+					return true
+				}
+				if id == 2 {
+					delete(ap.multi)
+					ap.multi = strings.clone(text)
+					return true
+				}
+				return false
+			},
+		},
+		editable_text_targets  = a.editable[:],
+		multiline_text_targets = a.multiline[:],
+	}
+	defer {
+		text_edit_destroy(&h.text_edit)
+		dagda.frame_destroy(&h.driver_frame)
+		delete(h.driver_menu_checks)
+		delete(h.driver_menu_tree)
+		dagda.frame_destroy(&h.frame)
+	}
+	testing.expect(t, host_rebuild_frame(&h))
+
+	// 1. Single-line field must refuse newlines, matching normal text editing.
+	testing.expect(t, win_a11y_apply_command(&h, {kind = .Set_Value, id = 1, text = "Line1\nLine2"}))
+	testing.expect_value(t, a.commits, 0)
+	testing.expect_value(t, a.single, "Title")
+
+	testing.expect(t, win_a11y_apply_command(&h, {kind = .Set_Value, id = 1, text = "Line1\r\nLine2"}))
+	testing.expect_value(t, a.commits, 0)
+	testing.expect_value(t, a.single, "Title")
+
+	// Multiline field accepts newlines.
+	testing.expect(t, win_a11y_apply_command(&h, {kind = .Set_Value, id = 2, text = "Line1\nLine2"}))
+	testing.expect_value(t, a.commits, 1)
+	testing.expect_value(t, a.multi, "Line1\nLine2")
+
+	// 2. Active same-field IME composition: refuse Set_Value and Select_Text_Range,
+	//    preserving live preedit and existing anchor/caret.
+	testing.expect(t, text_edit_focus_id(&h.text_edit, nil, &h.font, h.frame, h.app.text_edit, 2, a.editable[:], a.multiline[:]))
+	h.text_edit.session.anchor = 1
+	h.text_edit.session.caret = 4
+	testing.expect_value(t, dagda.begin_composition(&h.text_edit.session, "か", 0, 1), dagda.Edit_Error.None)
+	testing.expect(t, dagda.is_composing(&h.text_edit.session))
+
+	testing.expect(t, win_a11y_apply_command(&h, {kind = .Set_Value, id = 2, text = "Overwrite"}))
+	testing.expect_value(t, a.commits, 1)
+	testing.expect_value(t, a.multi, "Line1\nLine2")
+	testing.expect(t, dagda.is_composing(&h.text_edit.session))
+	testing.expect_value(t, h.text_edit.session.preedit, "か")
+	testing.expect_value(t, h.text_edit.session.anchor, 1)
+	testing.expect_value(t, h.text_edit.session.caret, 4)
+
+	testing.expect(t, win_a11y_apply_command(&h, {kind = .Select_Text_Range, id = 2, sel_start_utf16 = 0, sel_end_utf16 = 2}))
+	testing.expect(t, dagda.is_composing(&h.text_edit.session))
+	testing.expect_value(t, h.text_edit.session.preedit, "か")
+	testing.expect_value(t, h.text_edit.session.anchor, 1)
+	testing.expect_value(t, h.text_edit.session.caret, 4)
 }

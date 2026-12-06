@@ -82,6 +82,10 @@ def main() -> int:
     if sys.platform != "win32":
         print("Skipping Windows UIA acceptance test on non-Windows platform")
         return 0
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    if hasattr(sys.stderr, "reconfigure"):
+        sys.stderr.reconfigure(encoding="utf-8", errors="replace")
 
     odin = find_odin()
     with tempfile.TemporaryDirectory(prefix="dagda-win-uia-") as tmp:
