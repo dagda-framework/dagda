@@ -17,6 +17,11 @@ Scope :: enum u8 {
 	Capture, // capture, screenshot
 	Trace,   // trace, script, run-script, replay, perf, logs
 	Dialog,  // dialog, dialog-mode, dialog-answer, file-dialog, dialog-open, dialog-save, native-dialog
+	// Input: synthetic local input (click, key, text) through the input host
+	// op (#148). It reaches whatever a person could, so it is never implied by
+	// another scope, and is refused outright while the policy sets role
+	// allowlists (input cannot be confined to listed roles).
+	Input,
 }
 
 Scopes :: bit_set[Scope]
@@ -53,6 +58,7 @@ scope_name :: proc(s: Scope) -> string {
 	case .Capture: return "capture"
 	case .Trace:   return "trace"
 	case .Dialog:  return "dialog"
+	case .Input:   return "input"
 	}
 	return ""
 }
@@ -76,6 +82,8 @@ required_scope_for_op :: proc(op: string) -> (scope: Scope, known: bool) {
 		return .Trace, true
 	case "dialog", "dialog-mode", "dialog-answer", "file-dialog", "dialog-open", "dialog-save", "native-dialog":
 		return .Dialog, true
+	case "input":
+		return .Input, true
 	}
 	return .Inspect, false
 }
@@ -220,6 +228,10 @@ authorize_request :: proc(
 		return false, "Permission_Denied"
 	}
 
+	if req_scope == .Input && (len(policy.allowed_invoke_roles) > 0 || len(policy.allowed_edit_roles) > 0) {
+		return false, "Permission_Denied"
+	}
+
 	if op == "invoke" && len(policy.allowed_invoke_roles) > 0 {
 		id_val, found_id, ok_id := extract_top_level_u64(req.line, "id")
 		if !found_id || !ok_id {
@@ -291,6 +303,9 @@ authorize_script_children :: proc(srv: ^Server, frame: dagda.Frame, scopes: Scop
 					return false
 				}
 			} else if !(req_scope in scopes) {
+				return false
+			}
+			if req_scope == .Input && (len(srv.policy.allowed_invoke_roles) > 0 || len(srv.policy.allowed_edit_roles) > 0) {
 				return false
 			}
 			if child_op == "invoke" && len(srv.policy.allowed_invoke_roles) > 0 {

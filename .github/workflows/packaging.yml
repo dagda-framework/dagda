@@ -108,6 +108,9 @@ jobs:
           ./scripts/odin.sh build examples/dagda-client -collection:dagda=. -out:build/dagda-client
           otool -L build/counter build/dagda-client
 
+      - name: Run the dagda CLI separate-process test natively
+        run: python3 tests/cli/cli_test.py
+
       - name: Package, signed ad hoc
         run: /usr/bin/python3 scripts/dagda-package.py macos --manifest examples/counter/package.json --binary build/counter --out dist/macos-adhoc
 

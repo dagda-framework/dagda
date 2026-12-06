@@ -41,6 +41,7 @@ Trace_Source :: enum u8 {
 	Device,
 	Control_Stdin,
 	Script,
+	Driver_Input, // a driver input op (#148)
 }
 
 @(private = "file")
@@ -48,6 +49,7 @@ TRACE_SOURCE_NAMES := [Trace_Source]string {
 	.Device        = "device",
 	.Control_Stdin = "control_stdin",
 	.Script        = "script",
+	.Driver_Input  = "driver_input",
 }
 
 // TRACE_PENDING_INPUT bounds input events tagged but not yet handled; older
