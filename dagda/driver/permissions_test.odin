@@ -2,6 +2,7 @@ package driver
 
 import "core:fmt"
 import "core:os"
+import "core:path/filepath"
 import "core:strings"
 import "core:testing"
 import "core:time"
@@ -12,13 +13,20 @@ perm_send_recv :: proc(t: ^testing.T, srv: ^Server, frame: ^dagda.Frame, handler
 	line := fmt.aprintf("%s\n", req)
 	defer delete(line)
 	sent := 0
+	send_start := time.tick_now()
 	for sent < len(line) {
 		n, err := socket_send(fd, raw_data(line[sent:]), len(line) - sent)
 		if n > 0 {
 			sent += n
-		} else {
-			testing.expect(t, err == .Again)
+		} else if err == .Again {
+			if time.tick_since(send_start) >= 2 * time.Second {
+				testing.expect(t, false, "perm_send_recv send timeout")
+				return strings.clone("")
+			}
 			time.sleep(2 * time.Millisecond)
+		} else {
+			testing.expect(t, false, "perm_send_recv permanent send error")
+			return strings.clone("")
 		}
 	}
 
@@ -50,14 +58,15 @@ perm_send_recv :: proc(t: ^testing.T, srv: ^Server, frame: ^dagda.Frame, handler
 
 @(private = "file")
 perm_temp_dir :: proc(prefix: string) -> string {
+	name := fmt.aprintf("%s-%d", prefix, os.get_pid())
+	defer delete(name)
 	base, err := os.temp_dir(context.allocator)
 	if err != nil || len(base) == 0 {
 		if len(base) > 0 { delete(base) }
-		return fmt.aprintf("/tmp/%s-%d", prefix, os.get_pid())
+		return filepath.join({"/tmp", name})
 	}
 	defer delete(base)
-	trimmed := strings.trim_right(base, "/\\")
-	return fmt.aprintf("%s/%s-%d", trimmed, prefix, os.get_pid())
+	return filepath.join({base, name})
 }
 
 @(test)
@@ -66,9 +75,9 @@ test_permissions_auth_scopes_preview_roles_and_host_ops :: proc(t: ^testing.T) {
 	defer delete(dir)
 	_ = os.make_directory(dir)
 	defer os.remove_all(dir)
-	sock_path := fmt.aprintf("%s/app.sock", dir)
+	sock_path := filepath.join({dir, "app.sock"})
 	defer delete(sock_path)
-	tok_path := fmt.aprintf("%s/launch.token", dir)
+	tok_path := filepath.join({dir, "launch.token"})
 	defer delete(tok_path)
 
 	TITLE_ID :: dagda.Object_Id(10)
@@ -152,11 +161,13 @@ test_permissions_auth_scopes_preview_roles_and_host_ops :: proc(t: ^testing.T) {
 	}
 
 	srv: Server
-	testing.expect(t, server_start_with_policy(&srv, sock_path, policy))
+	if !testing.expect(t, server_start_with_policy(&srv, sock_path, policy)) {
+		return
+	}
 	defer server_stop(&srv)
 
 	// Attempting to start another server reusing an existing token_file fails closed on all OSs.
-	dup_sock := fmt.aprintf("%s/dup.sock", dir)
+	dup_sock := filepath.join({dir, "dup.sock"})
 	defer delete(dup_sock)
 	dup_srv: Server
 	testing.expect(t, !server_start_with_policy(&dup_srv, dup_sock, policy))
@@ -218,7 +229,9 @@ test_permissions_auth_scopes_preview_roles_and_host_ops :: proc(t: ^testing.T) {
 
 	// Client 1: unauthenticated -> bad tokens -> per-launch inspect-only token.
 	c1, ok1 := connect_unix(sock_path)
-	testing.expect(t, ok1)
+	if !testing.expect(t, ok1) {
+		return
+	}
 	testing.expect(t, set_nonblocking_socket(c1))
 	defer close_socket(c1)
 
@@ -383,20 +396,22 @@ test_permissions_token_file_replacement_preserved :: proc(t: ^testing.T) {
 	defer delete(dir)
 	_ = os.make_directory(dir)
 	defer os.remove_all(dir)
-	sock_path := fmt.aprintf("%s/app.sock", dir)
+	sock_path := filepath.join({dir, "app.sock"})
 	defer delete(sock_path)
-	tok_path := fmt.aprintf("%s/launch.token", dir)
+	tok_path := filepath.join({dir, "launch.token"})
 	defer delete(tok_path)
 
 	srv: Server
 	policy := Policy{enabled = true, token_file = tok_path, token_file_scopes = {.Inspect}}
-	testing.expect(t, server_start_with_policy(&srv, sock_path, policy))
+	if !testing.expect(t, server_start_with_policy(&srv, sock_path, policy)) {
+		return
+	}
 	testing.expect(t, os.exists(tok_path))
 
 	// Replace tok_path with a sibling file while server is running.
 	// On POSIX unlink+create tests immediate inode reuse protection; on Windows
 	// rename+create moves the pinned file aside while keeping its handle open.
-	moved_path := fmt.aprintf("%s/old.token", dir)
+	moved_path := filepath.join({dir, "old.token"})
 	defer delete(moved_path)
 	when ODIN_OS == .Windows {
 		testing.expect(t, os.rename(tok_path, moved_path) == nil)

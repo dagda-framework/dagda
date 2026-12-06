@@ -2,6 +2,7 @@
 package driver
 
 import "core:c"
+import "core:fmt"
 import "core:strings"
 import win "core:sys/windows"
 
@@ -329,7 +330,7 @@ write_private_token_file :: proc(path: string, token: string) -> (out_h: Token_F
 	}
 	fh := win.CreateFileW(
 		wpath,
-		win.GENERIC_WRITE,
+		win.GENERIC_WRITE | win.FILE_READ_ATTRIBUTES,
 		win.FILE_SHARE_READ | win.FILE_SHARE_DELETE,
 		&sa,
 		win.CREATE_NEW,
@@ -337,6 +338,7 @@ write_private_token_file :: proc(path: string, token: string) -> (out_h: Token_F
 		nil,
 	)
 	if fh == win.INVALID_HANDLE_VALUE {
+		fmt.eprintf("write_private_token_file: CreateFileW failed (err=%d)\n", win.GetLastError())
 		return {}, false
 	}
 
@@ -356,9 +358,15 @@ write_private_token_file :: proc(path: string, token: string) -> (out_h: Token_F
 
 	written: win.DWORD
 	wrote_ok := win.WriteFile(fh, raw_data(data), win.DWORD(len(data)), &written, nil) && int(written) == len(data)
+	if !wrote_ok {
+		fmt.eprintf("write_private_token_file: WriteFile failed (err=%d)\n", win.GetLastError())
+	}
 	_ = win.FlushFileBuffers(fh)
 	info: win.BY_HANDLE_FILE_INFORMATION
 	info_ok := wrote_ok && bool(win.GetFileInformationByHandle(fh, &info))
+	if wrote_ok && !info_ok {
+		fmt.eprintf("write_private_token_file: GetFileInformationByHandle failed (err=%d)\n", win.GetLastError())
+	}
 	if !info_ok {
 		_ = win.DeleteFileW(wpath)
 		_ = win.CloseHandle(fh)
