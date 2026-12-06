@@ -226,6 +226,32 @@ set_edit_color :: proc(r: ^sdl.Renderer, color: sdl.Color) {
 	sdl.SetRenderDrawColor(r, color.r, color.g, color.b, color.a)
 }
 
+// fill_rect_with_alpha fills rect with color, composited over what is already
+// drawn when color is not opaque: a transparent or translucent field
+// background (Field_Editing_Colors / Editing_Colors.background) shows the
+// picture behind it. SDL's default draw blend mode is NONE, which would
+// write the color and its alpha straight into the target (black where alpha
+// is dropped). The caller's draw blend mode is restored. Opaque colors fill
+// exactly as before, without touching the blend mode.
+@(private = "package")
+fill_rect_with_alpha :: proc(r: ^sdl.Renderer, rect: ^sdl.FRect, color: sdl.Color) {
+	set_edit_color(r, color)
+	if color.a == 255 {
+		sdl.RenderFillRect(r, rect)
+		return
+	}
+	if color.a == 0 {
+		return // nothing to composite
+	}
+	previous: sdl.BlendMode
+	if !sdl.GetRenderDrawBlendMode(r, &previous) {
+		previous = {}
+	}
+	_ = sdl.SetRenderDrawBlendMode(r, sdl.BLENDMODE_BLEND)
+	sdl.RenderFillRect(r, rect)
+	_ = sdl.SetRenderDrawBlendMode(r, previous)
+}
+
 // Wake at the next phase boundary or idle cutoff, while preserving earlier
 // deadlines for the socket, control stream and shutdown signal.
 caret_wait_ms :: proc(b: ^Caret_Blink, now: u64, maximum: c.int, focused: bool) -> c.int {
