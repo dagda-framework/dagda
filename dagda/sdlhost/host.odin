@@ -66,6 +66,10 @@ action_dispatch_trampoline :: proc(user_data: rawptr, id: dagda.Object_Id, actio
 	defer dispatch_action_origin = prev
 	scope := focus_restore_enter(true)
 	rebuild := d.handler(d.user_data, id, action)
+	if dispatch_host != nil && dispatch_host.text_cmd_needs_rebuild {
+		dispatch_host.text_cmd_needs_rebuild = false
+		rebuild = true
+	}
 	focus_restore_leave(scope, rebuild)
 	return rebuild
 }
@@ -598,7 +602,11 @@ Host :: struct {
 	pointer:       Pointer_State,
 	drop:          Drop_State,
 	focus:         Focus_State,
-	text_edit:     Text_Edit_State,
+	text_edit:                 Text_Edit_State,
+	text_edit_had_text:        bool,
+	has_pending_text_cmd_edit: bool,
+	pending_text_cmd_edit:     dagda.Text_Edit,
+	text_cmd_needs_rebuild:    bool,
 	menu:          Menu_State,
 	lshift_held:   bool,
 	rshift_held:   bool,
@@ -742,6 +750,12 @@ host_rebuild_frame :: proc(h: ^Host) -> bool {
 		}
 	}
 
+	h.text_edit_had_text = false
+	if h.text_edit.focused {
+		if el, found := dagda.find(h.frame, h.text_edit.active_id); found {
+			h.text_edit_had_text = len(el.text) > 0
+		}
+	}
 	// Release the previous frame before rebuilding the app view/canvas so no
 	// frame outlives borrowed label/role storage.
 	dagda.frame_destroy(&h.frame)
@@ -749,6 +763,11 @@ host_rebuild_frame :: proc(h: ^Host) -> bool {
 	ok: bool
 	// The builder may queue a restore that this same rebuild applies; it
 	// keeps a request queued by the callback that asked for this rebuild.
+	prev_host := dispatch_host
+	dispatch_host = h
+	defer dispatch_host = prev_host
+	prev_builder := dispatch_in_builder
+	dispatch_in_builder = true
 	builder_scope := focus_restore_enter(false)
 	// Keep the callback and resolver boundaries distinct for the opt-in probe.
 	when FRAME_PROBE {
@@ -773,8 +792,10 @@ host_rebuild_frame :: proc(h: ^Host) -> bool {
 			probe.resolved += len(frame.elements)
 		}
 	}
+	dispatch_in_builder = prev_builder
 	focus_restore_leave(builder_scope, true)
 	if !ok {
+		host_clear_pending_text_cmd_edit(h)
 		h.has_focus_restore = false
 		fmt.eprintln("dagda.resolve failed")
 		return false
@@ -820,6 +841,12 @@ host_rebuild_frame :: proc(h: ^Host) -> bool {
 	}
 	_ = focus_reconcile(&h.focus, h.frame)
 	text_edit_reconcile(&h.text_edit, h.ime_window, &h.font, h.frame, h.app.text_edit, h.app.editable_text_targets, h.app.multiline_text_targets)
+	if h.has_pending_text_cmd_edit {
+		pending := h.pending_text_cmd_edit
+		h.has_pending_text_cmd_edit = false
+		h.pending_text_cmd_edit = {}
+		text_edit_apply_committed(&h.text_edit, h.ime_window, &h.font, h.frame, h.app.text_edit, &pending, h.app.editable_text_targets, h.app.multiline_text_targets)
+	}
 	host_apply_focus_restore(h)
 	menu_reconcile(h)
 	dropdown_reconcile(h)
@@ -1870,6 +1897,9 @@ host_shift_down :: proc(h: ^Host) -> bool {
 // focused text (including composition and field undo/redo). Tab traversal,
 // app undo/redo, button activation, and App.on_key follow in that order.
 host_dispatch_key_event :: proc(h: ^Host, ev: ^sdl.Event) -> (needs_rebuild: bool, has_pending_edit: bool, pending_edit: dagda.Text_Edit) {
+	prev_host := dispatch_host
+	dispatch_host = h
+	defer dispatch_host = prev_host
 	defer host_report_composition(h, host_active_composition(h))
 	#partial switch ev.type {
 	case .KEY_DOWN:
@@ -2039,6 +2069,10 @@ host_dispatch_key_event :: proc(h: ^Host, ev: ^sdl.Event) -> (needs_rebuild: boo
 		if h.app.on_key(h.app.user_data, key, mods, ev.key.repeat) {
 			needs_rebuild = true
 		}
+		if h.text_cmd_needs_rebuild {
+			h.text_cmd_needs_rebuild = false
+			needs_rebuild = true
+		}
 		dispatch_focused_button = prev_focused
 		focus_restore_leave(key_scope, needs_rebuild)
 	}
@@ -2119,6 +2153,9 @@ host_dispatch_queued_text_event :: proc(h: ^Host, ev: ^sdl.Event, video_driver: 
 }
 
 host_dispatch_mouse_event :: proc(h: ^Host, ev: ^sdl.Event) -> bool {
+	prev_host := dispatch_host
+	dispatch_host = h
+	defer dispatch_host = prev_host
 	defer host_report_composition(h, host_active_composition(h))
 	#partial switch ev.type {
 	case .MOUSE_MOTION:
@@ -2554,6 +2591,7 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 	// Release cached glyph textures before DestroyRenderer frees the renderer.
 	defer font_destroy_textures(&h.font)
 	defer drop_destroy(&h.drop)
+	defer host_clear_pending_text_cmd_edit(&h)
 	defer text_edit_destroy(&h.text_edit)
 	defer dagda.frame_destroy(&h.driver_frame)
 	defer delete(h.driver_menu_checks)

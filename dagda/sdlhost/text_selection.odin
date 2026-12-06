@@ -75,6 +75,9 @@ host_sync_text_selection :: proc(h: ^Host) -> bool {
 	if h.app.on_text_selection == nil {
 		return true
 	}
+	prev_host := dispatch_host
+	dispatch_host = h
+	defer dispatch_host = prev_host
 	for _ in 0 ..< SELECTION_SYNC_LIMIT {
 		current := host_text_selection(h)
 		if current == h.reported_selection {
