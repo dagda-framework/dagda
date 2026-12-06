@@ -1,0 +1,147 @@
+# Upgrading
+
+Changes between releases that can stop an existing app from compiling or
+change what it receives. Each section says what changed, how to fix your
+code and how to check the fix.
+
+## v0.5.0: `sdlhost.Key.Enter`
+
+### What changed
+
+`sdlhost.Key` has a new last member, `.Enter`:
+
+```odin
+Key :: enum { Left, Right, Escape, Space, PageUp, PageDown, Home, End, Up, Down, Delete, Enter }
+```
+
+Return and keypad Enter both arrive as `.Enter`. They reach `App.on_key`
+only when nothing described in [When `on_key` receives
+Enter](#when-on_key-receives-enter) uses them first. The existing members
+keep their values, and `.Enter` is 11. The enum is the same in v0.5.1 and
+v0.6.0.
+
+### The compile error
+
+In Odin, a `switch` over an enum without `#partial` must list every
+member. A handler written for v0.4 therefore stops compiling when only
+the Dagda pin changes:
+
+```odin
+handled :: proc(k: sdlhost.Key) -> bool {
+    switch k {
+    case .Left, .Right, .Escape, .Space, .PageUp, .PageDown, .Home, .End, .Up, .Down, .Delete: return true
+    }
+    return false
+}
+```
+
+```text
+main.odin(6:5) Unhandled switch case: Enter	Suggestion: Was '#partial switch' wanted?
+```
+
+### Fix: decline Enter
+
+Add an `.Enter` case that returns `false`. This is all a pin-only upgrade
+needs. It keeps the v0.4 behaviour, because no Dagda key handling runs
+after `App.on_key` declines Enter. Scrolling containers use only the
+arrows, Page Up, Page Down, Home and End.
+
+```odin
+handled :: proc(k: sdlhost.Key) -> bool {
+	switch k {
+	case .Left, .Right, .Escape, .Space, .PageUp, .PageDown, .Home, .End, .Up, .Down, .Delete:
+		return true
+	case .Enter:
+		return false // new in v0.5.0; declining keeps the v0.4 behaviour
+	}
+	return false
+}
+```
+
+Apply the same change to every exhaustive `switch` over `sdlhost.Key`. If
+a callback passes the key to helpers, each helper with its own `switch`
+needs it too.
+
+`#partial switch` also compiles. It routes `.Enter` to the code after the
+switch, so check what that code returns. It also turns off the compiler
+check for any key added later. Use it only if you prefer that trade-off.
+
+### Optional: use Enter
+
+To make Enter do something, such as opening the selected slide, handle it
+and return `true`. `repeat` is true for key-repeat events. `mods` holds
+the modifiers, so Shift+Enter and Ctrl+Enter can be told apart from plain
+Enter:
+
+```odin
+on_key :: proc(data: rawptr, key: sdlhost.Key, mods: sdlhost.Key_Mods, repeat: bool) -> bool {
+	s := (^State)(data)
+	switch key {
+	case .Left, .Right, .Escape, .Space, .PageUp, .PageDown, .Home, .End, .Up, .Down, .Delete:
+		return false // ... existing navigation ...
+	case .Enter:
+		if repeat || mods != {} || s.selected == 0 {
+			return false
+		}
+		s.opened = s.selected
+		return true
+	}
+	return false
+}
+```
+
+[examples/slide-sorter-input](../examples/slide-sorter-input/main.odin)
+opens a selected thumbnail this way. Its end-to-end test drives it through
+real key input.
+
+### When `on_key` receives Enter
+
+On each key press, the host offers Enter to the following in order. The
+first one that uses it consumes it, and `App.on_key` is never called:
+
+1. **An open dropdown list or colour picker.** Enter chooses the
+   highlighted entry or commits the draft. See
+   [dropdowns](dropdowns.md#while-the-list-is-open) and
+   [colour pickers](color-picker.md#input).
+2. **An open menu.** Enter runs the highlighted command, or opens a
+   submenu ([submenus](submenus.md)).
+3. **A dropdown or colour picker control with keyboard focus.** Plain
+   Enter opens a list dropdown or a colour picker. In an editable
+   dropdown, it submits the typed text as `.Text`.
+4. **A focused text field.** During an IME composition, Enter belongs to
+   the composition. In a multiline field, Enter and Shift+Enter insert a
+   newline through the normal commit path (`App.on_text_before_commit`,
+   then `text_edit.on_commit`). Ctrl, Alt or Cmd/Super+Enter inserts
+   nothing. A single-line field consumes Enter without changing its text.
+   In every case, nothing reaches `on_key`.
+5. **A button or toggle button with keyboard focus** (any element with
+   the `.Activate` action). Enter activates it through `App.handle` with
+   `.Activate` and origin `.Local`, with or without modifiers. The element
+   still owns Enter when the key repeats (no second activation) and when
+   `handle` declines.
+6. **Otherwise, `App.on_key(.Enter, mods, repeat)`.**
+
+Keyboard focus is not pointer focus. Clicking a button runs it but does
+not give it keyboard focus, so Enter after a click still reaches
+`on_key`. A button gets keyboard focus from Tab or Shift+Tab, or from an
+accessibility client. A press that opens a dropdown or colour picker
+also gives that control keyboard focus. It keeps that focus until one of these happens:
+
+- Tab moves on, or moves into a text field.
+- The person clicks into an editable field.
+- A rebuild removes the button or its `.Activate` action.
+
+Clicking a canvas element or another button does not move keyboard
+focus. After someone tabs to a toolbar button and then clicks a
+thumbnail, Enter still activates the toolbar button.
+
+### Check the upgrade
+
+1. Build with the pinned compiler. The `Unhandled switch case: Enter`
+   error should be gone.
+2. Send Enter through the real input path. With `--control-stdin`, write
+   `key enter` (Return) or `key kp_enter` (keypad Enter) to the app's
+   stdin. In a [script](scripts.md), use a `key` step named `enter` or
+   `kp_enter`.
+3. Confirm the key does what the list above says for that focus state.
+   The host's own checks are in `dagda/sdlhost/click_enter_test.odin`.
