@@ -55,6 +55,7 @@ APPS = {
     "box-edit": ([], ["examples/box-edit/tests/scripts/box-edit.json"]),
     "file-shortcuts": ([], ["examples/file-shortcuts/tests/scripts/open-dialog.json"]),
     "paragraph-interleaving": ([], []),
+    "stable-ids": ([], ["tests/scripts/stable-ids/stable-ids.json"]),
 }
 
 
@@ -69,7 +70,10 @@ PORTABLE = {
     "counter": "examples/counter/tests/portable/counter.dtest",
     "menu-bar": "examples/menu-bar/tests/portable/menu-bar.dtest",
     "paragraph-interleaving": "examples/paragraph-interleaving/tests/portable/paragraph-interleaving.dtest",
+    "stable-ids": "tests/scripts/stable-ids/stable-ids.dtest",
 }
+# Apps that are not examples.
+APP_DIR = {"stable-ids": "tests/scripts/stable-ids"}
 # Extra arguments an app is started with (as its e2e test starts it).
 APP_ARGS = {"paragraph-interleaving": ["--size", "640x400"]}
 
@@ -83,6 +87,59 @@ def play(app: Path, script: Path, trace: Path, timeout=60) -> subprocess.Complet
     cwd.mkdir(parents=True)
     return subprocess.run([str(app), *APP_ARGS.get(app.stem, []), "--script", str(script.resolve()), "--trace", str(trace)],
                           capture_output=True, text=True, timeout=timeout, cwd=cwd)
+
+
+def stable_ids(app: Path, out: Path, tmp: Path) -> None:
+    """Object IDs are exact over the whole u64 range: adjacent IDs above 2^53
+    (one f64), around 2^63 (the end of i64), and the host's generated menu
+    title (max(u64)-1) in the same frame as the app's own IDs, in steps,
+    results, driver requests and callbacks."""
+    low_value, low_button, top = 9007199254740992, 9007199254740993, 9223372036854775807
+    big_value, big_button, ping, title = 2**63, 2**63 + 1, 2**63 + 2, 2**64 - 2
+    records = read_trace(out / "stable-ids-portable.jsonl")  # played above
+    first = steps_of(records)[0]
+    check("stable IDs: the trace records the exact ID the role resolved to", first.get("id") == low_button, first)
+    handled = [r["id"] for r in records if r["event"] == "callback" and r["callback"] == "handle"]
+    check("stable IDs: every action reached the intended element, never a neighbour",
+          set(handled) == {low_button, top, big_button, ping} and low_value not in handled and big_value not in handled, handled)
+    clicked = [r for r in steps_of(records) if r["verb"] == "click" and r.get("id") == title]
+    step_args = [r["arg"] for r in records if r["event"] == "step"]
+    requests = [r["request"]["id"] for r in records if r["event"] == "driver_request"]
+    check("stable IDs: the generated menu title is tapped by its literal ID and traced exactly",
+          len(clicked) == 2 and {"id": title} in step_args, (clicked, step_args))  # by role, then by literal
+    check("stable IDs: driver requests above i64 are traced exactly",
+          big_button in requests and ping in requests and all(isinstance(i, int) and i >= 0 for i in requests), requests)
+
+    # Text that begins with the runner's internal ID tag stays text, beside
+    # the full-width ID max(u64), in steps, names and driver requests.
+    marker = "\x00u64:18446744073709551614"
+    jrec = read_trace(out / "stable-ids-stable-ids.jsonl")
+    args = {r["name"]: r["arg"] for r in jrec if r["event"] == "step" and "name" in r}
+    check("stable IDs: text shaped like the ID tag round-trips as text beside ID max(u64)",
+          args.get("\x00u64:1 text that looks like a tag, at max(u64)") == {"id": 2**64 - 1, "role": "marker.text", "text": marker}
+          and args.get("a string ID is not the number") == {"id": "\x00u64:18446744073709551615", "missing": True}
+          and args.get("a number is not the text") == {"text": 18446744073709551614, "missing": True}, args)
+    notes = [r["request"] for r in jrec if r["event"] == "driver_request" and "note" in r["request"]]
+    check("stable IDs: a driver request carrying that text is traced as written",
+          notes == [{"op": "edits", "id": 2**64 - 1, "note": "\x00u64:5"}], notes)
+
+    def run(name, text):
+        path = tmp / name
+        path.write_text(text, encoding="utf-8")
+        return play(app, path, out / f"stable-ids-{path.stem}.jsonl")
+
+    proc = run("text-mismatch.dtest", f'test "an ID with another element\'s text"\n  invoke #{low_value} with text "Low"\n')
+    check("stable IDs: #id with text must match both, or nothing is invoked",
+          proc.returncode == 1 and "no element matches" in proc.stderr and "ACTIVATE" not in proc.stdout, (proc.returncode, proc.stderr))
+    proc = run("marker-diag.json", json.dumps({"steps": [{"expect": {"id": 2**64 - 1, "text": "\x00u64:1"}}]}))
+    check("stable IDs: a failure prints tag-shaped text as the string it is",
+          proc.returncode == 1 and '"text":"\\u0000u64:1"' in proc.stderr and 'text is "\\u0000u64:18446744073709551614"' in proc.stderr, proc.stderr)
+    proc = run("over-literal.dtest", 'test "too big"\n  invoke #18446744073709551616\n')
+    check("stable IDs: a literal ID above max(u64) is refused at its line",
+          proc.returncode == 2 and "over-literal.dtest:2: object ID #18446744073709551616 is above 18446744073709551615" in proc.stderr, proc.stderr)
+    proc = run("over-literal.json", '{"steps": [{"invoke": {"id": 18446744073709551616}}]}')
+    check("stable IDs: a JSON script number outside i64 and u64 is refused before it runs",
+          proc.returncode == 2 and "the number 18446744073709551616 is outside" in proc.stderr, proc.stderr)
 
 
 def read_trace(trace: Path) -> list[dict]:
@@ -217,7 +274,7 @@ def main() -> int:
         for name in chosen:
             defines, _ = APPS[name]
             bins[name] = Path(tmp) / f"{name}{EXE}"
-            subprocess.check_call([ODIN, "build", f"examples/{name}", "-collection:dagda=.", *defines, f"-out:{bins[name]}"], cwd=ROOT)
+            subprocess.check_call([ODIN, "build", APP_DIR.get(name, f"examples/{name}"), "-collection:dagda=.", *defines, f"-out:{bins[name]}"], cwd=ROOT)
 
         for name in chosen:
             for script in APPS[name][1]:
@@ -232,7 +289,9 @@ def main() -> int:
                       len(results) == steps and all(r["ok"] for r in results)
                       and records[-1]["event"] == "exit" and records[-1]["exit_code"] == 0, (len(results), steps))
                 sources = {r["source"] for r in records if r["event"] == "input"}
-                check(f"{name} {stem}: its input is tagged as the script's", sources == {"script"}, sources)
+                # stable-ids.json is driver requests only: it has no input.
+                check(f"{name} {stem}: its input is tagged as the script's",
+                      sources == {"script"} or (name == "stable-ids" and not sources), sources)
                 if name == "counter":
                     snap = trace.with_suffix("") / "checkpoints" / "counter.png"
                     check("counter: the snap checkpoint made its directory in the run directory",
@@ -299,6 +358,9 @@ def main() -> int:
             proc = play(bins["paragraph-interleaving"], typo, out / "paragraph-typo.jsonl")
             check("a portable test that does not compile is refused at its line",
                   proc.returncode == 2 and 'typo.dtest:3: unknown step "press"' in proc.stderr, (proc.returncode, proc.stderr))
+
+        if "stable-ids" in chosen:
+            stable_ids(bins["stable-ids"], out, Path(tmp))
 
         # A deliberately broken expectation: counter step 8 expects "4",
         # the window shows "3".

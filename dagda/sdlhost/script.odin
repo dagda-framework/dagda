@@ -4,6 +4,7 @@ import "core:encoding/json"
 import "core:fmt"
 import "core:os"
 import "core:path/filepath"
+import "core:strconv"
 import "core:strings"
 import "dagda:dagda"
 import "dagda:dagda/driver"
@@ -108,8 +109,14 @@ script_load :: proc(run: ^Script_Run, path: string) -> bool {
 		delete(data) // the source is kept as run.source; the deferred delete frees the compiled text
 		data = transmute([]u8)strings.clone(strings.to_string(compiled))
 	}
-	value, perr := json.parse(data, .JSON, true)
-	if perr != .None {
+	_, bad, lossless := json_lossless_integers(string(data))
+	if !lossless {
+		fmt.eprintf("script %s: the number %s is outside the range of object IDs and integers (-9223372036854775808..18446744073709551615)\n", path, bad)
+		return false
+	}
+	value, parsed := json_parse(string(data))
+	if !parsed {
+		_, perr := json.parse(data, .JSON, true, context.temp_allocator)
 		fmt.eprintf("script %s: not JSON: %v\n", path, perr)
 		return false
 	}
@@ -154,7 +161,7 @@ script_parse_step :: proc(raw: json.Value) -> (step: Script_Step, err: string) {
 			if !ok {
 				return {}, "\"name\" must be a string"
 			}
-			step.name = string(s)
+			step.name = json_str(string(s))
 			continue
 		case "timeout_ms":
 			n, ok := json_number(value)
@@ -168,7 +175,7 @@ script_parse_step :: proc(raw: json.Value) -> (step: Script_Step, err: string) {
 			if !ok {
 				return {}, "\"action\" must be a string"
 			}
-			step.action = string(s)
+			step.action = json_str(string(s))
 			continue
 		case "reply":
 			step.reply = value
@@ -190,9 +197,11 @@ script_parse_step :: proc(raw: json.Value) -> (step: Script_Step, err: string) {
 	}
 	switch step.verb {
 	case .Key, .Text, .Preedit, .Snap, .Tree:
-		if _, ok := step.arg.(json.String); !ok {
+		s, ok := step.arg.(json.String)
+		if !ok {
 			return {}, fmt.tprintf("%q takes a string", SCRIPT_VERB_NAMES[step.verb])
 		}
+		step.arg = json.String(json_str(string(s))) // borrows the parsed string
 	case .Click, .Right_Click, .Move, .Invoke, .Wait, .Expect, .Driver:
 		if _, ok := step.arg.(json.Object); !ok {
 			return {}, fmt.tprintf("%q takes an object", SCRIPT_VERB_NAMES[step.verb])
@@ -280,10 +289,17 @@ json_subset :: proc(want, got: json.Value) -> bool {
 			}
 		}
 		return true
-	case json.Integer, json.Float:
-		a, _ := json_number(want)
-		b, ok := json_number(got)
-		return ok && a == b
+	case json.Integer:
+		// Integers (object IDs) compare exactly: through f64, IDs above 2^53
+		// would collide with their neighbours.
+		if g, is_int := got.(json.Integer); is_int {
+			return g == w
+		}
+		b, ok := got.(json.Float)
+		return ok && f64(b) == f64(w) && i64(f64(b)) == i64(w)
+	case json.Float:
+		b, ok := json_number(got) // geometry stays fractional
+		return ok && f64(w) == b
 	case json.String:
 		g, ok := got.(json.String)
 		return ok && string(g) == string(w)
@@ -299,11 +315,9 @@ json_subset :: proc(want, got: json.Value) -> bool {
 
 @(private = "file")
 json_text :: proc(v: json.Value) -> string {
-	data, err := json.marshal(v, {sort_maps_by_key = true}, context.temp_allocator)
-	if err != nil {
-		return "?"
-	}
-	return string(data)
+	b := strings.builder_make(context.temp_allocator)
+	json_write_value(&b, v)
+	return strings.to_string(b)
 }
 
 // --- Steps -------------------------------------------------------------------
@@ -324,8 +338,8 @@ script_tree :: proc(h: ^Host) -> (t: Script_Tree, ok: bool) {
 	strings.builder_init(&b)
 	defer strings.builder_destroy(&b)
 	driver.write_tree(&b, host_driver_frame(h)^, info)
-	value, err := json.parse_string(strings.to_string(b), .JSON, true)
-	if err != .None {
+	value, parsed := json_parse(strings.to_string(b))
+	if !parsed {
 		return {}, false
 	}
 	obj, _ := value.(json.Object)
@@ -374,12 +388,11 @@ script_pick :: proc(run: ^Script_Run, tree: Script_Tree, sel: json.Object) -> (e
 }
 
 @(private = "file")
-script_point :: proc(run: ^Script_Run, h: ^Host, sel: json.Object) -> (x, y: f32, id: i64, ok: bool) {
-	id = -1
+script_point :: proc(run: ^Script_Run, h: ^Host, sel: json.Object) -> (x, y: f32, id: u64, has_id: bool, ok: bool) {
 	px, has_x := json_number(sel["x"])
 	py, has_y := json_number(sel["y"])
 	if has_x && has_y && len(sel) == 2 {
-		return f32(px), f32(py), -1, true
+		return f32(px), f32(py), 0, false, true
 	}
 	tree, has_tree := script_tree(h)
 	if !has_tree {
@@ -391,18 +404,17 @@ script_point :: proc(run: ^Script_Run, h: ^Host, sel: json.Object) -> (x, y: f32
 	if !found {
 		return
 	}
-	n, _ := json_number(el["id"])
-	id = i64(n)
+	id, has_id = json_id(el["id"])
 	drawn, is_drawn := el["drawn"].(json.Object)
 	if !is_drawn {
 		fmt.sbprintf(&run.error, "element %d (%s) is not drawn", id, json_text(el["role"]))
-		return
+		return x, y, id, has_id, false
 	}
 	dx, _ := json_number(drawn["x"])
 	dy, _ := json_number(drawn["y"])
 	dw, _ := json_number(drawn["width"])
 	dh, _ := json_number(drawn["height"])
-	return f32(dx + dw / 2), f32(dy + dh / 2), id, true
+	return f32(dx + dw / 2), f32(dy + dh / 2), id, has_id, true
 }
 
 // script_check evaluates an expect/wait condition: a selector that must
@@ -428,8 +440,8 @@ script_check :: proc(run: ^Script_Run, h: ^Host, cond: json.Object, report: bool
 		return pass
 	}
 	if missing {
-		n, _ := json_number(matches[0]["id"])
-		fmt.sbprintf(&run.error, "expected no element matching %s, found id %d", json_text(cond), i64(n))
+		nid, _ := json_id(matches[0]["id"])
+		fmt.sbprintf(&run.error, "expected no element matching %s, found id %d", json_text(cond), nid)
 		return false
 	}
 	// Name what differs on the elements the id/role part selects.
@@ -471,7 +483,7 @@ script_calls_check :: proc(run: ^Script_Run, want: json.Array) -> bool {
 	}
 	got := make([dynamic]json.Value, context.temp_allocator)
 	for c in pending {
-		v, _ := json.parse_string(c, .JSON, true, context.temp_allocator)
+		v, _ := json_parse(c, context.temp_allocator)
 		append(&got, v)
 	}
 	ok := len(got) == len(want)
@@ -532,14 +544,14 @@ script_driver :: proc(run: ^Script_Run, h: ^Host, step: Script_Step, line: strin
 		fmt.sbprintf(&run.error, "the frame could not be rebuilt")
 		return false, true
 	}
-	got, err := json.parse_string(reply, .JSON, true, context.temp_allocator)
+	got, parsed := json_parse(reply, context.temp_allocator)
 	want := step.reply
 	if want == nil {
 		ok_obj := make(json.Object, context.temp_allocator)
 		ok_obj["ok"] = json.Boolean(true)
 		want = ok_obj
 	}
-	if err != .None || !json_subset(want, got) {
+	if !parsed || !json_subset(want, got) {
 		fmt.sbprintf(&run.error, "expected reply %s, got %s", json_text(want), reply)
 		return false, false
 	}
@@ -569,11 +581,11 @@ script_begin :: proc(run: ^Script_Run, h: ^Host, k: int) -> (ok: bool, fatal: bo
 	switch step.verb {
 	case .Click, .Right_Click, .Move:
 		sel := step.arg.(json.Object)
-		x, y, id, found := script_point(run, h, sel)
+		x, y, id, has_id, found := script_point(run, h, sel)
 		if !found {
 			return false, false
 		}
-		if id >= 0 {
+		if has_id {
 			fmt.sbprintf(&run.detail, `,"id":%d`, id)
 		}
 		fmt.sbprintf(&run.detail, `,"point":{{"x":%.2f,"y":%.2f}}`, x, y)
@@ -613,13 +625,13 @@ script_begin :: proc(run: ^Script_Run, h: ^Host, k: int) -> (ok: bool, fatal: bo
 			return false, false
 		}
 		el, found := script_pick(run, tree, sel)
-		n, _ := json_number(el["id"])
+		n, _ := json_id(el["id"])
 		json.destroy_value(tree.value)
 		if !found {
 			return false, false
 		}
-		fmt.sbprintf(&run.detail, `,"id":%d`, u64(n))
-		line := fmt.tprintf(`{{"op":"invoke","id":%d,"action":%s}}`, u64(n), json_quote(step.action))
+		fmt.sbprintf(&run.detail, `,"id":%d`, n)
+		line := fmt.tprintf(`{{"op":"invoke","id":%d,"action":%s}}`, n, json_quote(step.action))
 		return script_driver(run, h, step, line)
 	case .Driver:
 		req, is_obj := step.arg.(json.Object)
@@ -635,17 +647,17 @@ script_begin :: proc(run: ^Script_Run, h: ^Host, k: int) -> (ok: bool, fatal: bo
 			return false, false
 		}
 		el, found := script_pick(run, tree, sel)
-		n, _ := json_number(el["id"])
+		n, _ := json_id(el["id"])
 		json.destroy_value(tree.value)
 		if !found {
 			return false, false
 		}
-		fmt.sbprintf(&run.detail, `,"id":%d`, u64(n))
+		fmt.sbprintf(&run.detail, `,"id":%d`, n)
 		resolved := make(json.Object, context.temp_allocator)
 		for k, v in req {
 			resolved[k] = v
 		}
-		resolved["id"] = json.Integer(i64(n))
+		resolved["id"] = json_id_value(n)
 		return script_driver(run, h, step, json_text(json.Value(resolved)))
 	case .Wait:
 		if !script_check(run, h, step.arg.(json.Object), false) {

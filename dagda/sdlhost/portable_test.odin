@@ -110,3 +110,85 @@ test_portable_key_times_bounds :: proc(t: ^testing.T) {
 	}
 	compile_err(t, "test \"a\"\n  key Right times\n", 2, "how many times")
 }
+
+// Object IDs compare exactly: 2^53 and 2^53+1 are one f64. Geometry
+// (floats) still compares by value.
+@(test)
+test_script_ids_compare_exactly :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	testing.expect(t, !json_subset(json.Integer(9007199254740992), json.Integer(9007199254740993)))
+	testing.expect(t, json_subset(json.Integer(9007199254740993), json.Integer(9007199254740993)))
+	testing.expect(t, !json_subset(json.Integer(9223372036854775806), json.Integer(max(i64))))
+	testing.expect(t, !json_subset(json.Integer(9007199254740993), json.Float(9007199254740992))) // the float is 2^53
+	testing.expect(t, json_subset(json.Float(10.5), json.Float(10.5)))
+	testing.expect(t, json_subset(json.Integer(10), json.Float(10)))
+}
+
+// A driver request's #id keeps its `with text` (resolved and checked at run
+// time); a bare #id is sent as is; IDs above 2^63-1 are refused at the line.
+@(test)
+test_portable_request_id_forms :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	_ = compile_ok(t, "test \"a\"\n  preview #9007199254740993 with text \"Low\" rename rev 0 \"x\"\n  expect revision #9223372036854775807 == 2\n", `{"steps":[
+		{"driver":{"op":"preview","id":{"id":9007199254740993,"text":"Low"},"edit":"rename","base_revision":0,"argument":{"kind":"text","text":"x"}},"name":"preview #9007199254740993 with text \"Low\" rename rev 0 \"x\""},
+		{"driver":{"op":"edits","id":9223372036854775807},"reply":{"ok":true,"revision":2},"name":"expect revision #9223372036854775807 == 2"}
+	]}`)
+	_ = compile_ok(t, "test \"a\"\n  tap #18446744073709551615\n", `{"steps":[{"click":{"id":18446744073709551615},"name":"tap #18446744073709551615"}]}`)
+	compile_err(t, "test \"a\"\n  invoke #18446744073709551616\n", 2, "above 18446744073709551615")
+	compile_err(t, "test \"a\"\n  tap #0x10\n", 2, "not an object ID")
+}
+
+// Integers above max(i64) (object IDs up to max(u64)) survive the JSON
+// round trip as a tagged value: they match exactly and print as numbers.
+@(test)
+test_json_u64_lossless :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	text, _, ok := json_lossless_integers(`{"id":18446744073709551614,"x":-3,"n":[9223372036854775808,1.5]}`)
+	testing.expect(t, ok)
+	v, err := json.parse_string(text, .JSON, true, context.temp_allocator)
+	testing.expect(t, err == .None)
+	obj := v.(json.Object)
+	id, has := json_id(obj["id"])
+	testing.expect(t, has && id == max(u64) - 1)
+	other, _, _ := json_lossless_integers(`18446744073709551615`)
+	w, _ := json.parse_string(other, .JSON, true, context.temp_allocator)
+	testing.expect(t, !json_subset(w, obj["id"])) // max(u64) is not max(u64)-1
+	testing.expect(t, json_subset(json_id_value(max(u64) - 1), obj["id"]))
+	wb := strings.builder_make(context.temp_allocator)
+	json_write_value(&wb, v)
+	testing.expect_value(t, strings.to_string(wb), `{"id":18446744073709551614,"n":[9223372036854775808,1.5],"x":-3}`)
+	_, bad, refused := json_lossless_integers(`{"id":18446744073709551616}`)
+	testing.expect(t, !refused && bad == "18446744073709551616")
+	_, bad, refused = json_lossless_integers(`{"id":-9223372036854775809}`)
+	testing.expect(t, !refused && bad == "-9223372036854775809")
+
+	// The trace keeps them exact too.
+	b := strings.builder_make(context.temp_allocator)
+	trace_write_redacted(&b, `{"op":"invoke","id":18446744073709551614,"auth":{"token":"x"}}`)
+	testing.expect_value(t, strings.to_string(b), `{"auth":"[redacted]","id":18446744073709551614,"op":"invoke"}`)
+}
+
+// Strings, including ones that begin with the tag's own bytes, survive the
+// pass unchanged next to a full-width ID: they never become IDs, and IDs
+// never become strings.
+@(test)
+test_json_u64_strings_round_trip :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	src := `{"\u0000u64:7":"\u0000u64:18446744073709551615","id":18446744073709551615,"nul":"\u0000\u0000x","plain":"u64:1"}`
+	v, ok := json_parse(src, context.temp_allocator)
+	testing.expect(t, ok)
+	obj := v.(json.Object)
+	id, is_id := json_id(obj["id"])
+	testing.expect(t, is_id && id == max(u64))
+	_, text_is_id := json_id(obj["\x00\x00u64:7"])
+	testing.expect(t, !text_is_id) // a string that looks like the tag is still text
+	testing.expect_value(t, json_str(string(obj["\x00\x00u64:7"].(json.String))), "\x00u64:18446744073709551615")
+	testing.expect_value(t, json_str(string(obj["nul"].(json.String))), "\x00\x00x")
+	testing.expect(t, !json_subset(obj["id"], obj["\x00\x00u64:7"]))
+	b := strings.builder_make(context.temp_allocator)
+	json_write_value(&b, v)
+	testing.expect_value(t, strings.to_string(b), src)
+	r := strings.builder_make(context.temp_allocator)
+	trace_write_redacted(&r, src)
+	testing.expect_value(t, strings.to_string(r), src)
+}

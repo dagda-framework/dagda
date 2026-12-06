@@ -115,6 +115,15 @@ A **target** is a `"role"` or an object ID such as `#12`, optionally followed
 by `with text "..."`: `tap "menu.title" with text "File"`. The first match
 is used.
 
+**Object IDs are matched exactly**, as integers over the whole `u64`
+range, in `.dtest` and JSON scripts alike, and the trace records them
+exactly (geometry stays fractional). That includes the IDs the host
+generates for menu titles, which count down from 18446744073709551614. A
+literal above 18446744073709551615 (or a JSON number below
+-9223372036854775808) is refused when the script loads, exit 2.
+`#id with text "..."` must match both, including in `preview`, `commit` and
+`expect revision`.
+
 | Step | Compiles to |
 | --- | --- |
 | `tap T`, `right-tap T`, `hover T` | `click`, `right_click`, `move` |

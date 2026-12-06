@@ -96,8 +96,15 @@ tokenize :: proc(line: string) -> (toks: [dynamic]Tok, err: string) {
 			if len(word) == 1 {
 				return toks, "'#' needs an object ID, as in #12"
 			}
-			if _, ok := strconv.parse_u64(word[1:]); !ok {
+			digits := true
+			for ch in word[1:] {
+				digits = digits && '0' <= ch && ch <= '9'
+			}
+			if !digits {
 				return toks, fmt.tprintf("%q is not an object ID; write #12", word)
+			}
+			if _, ok := strconv.parse_u64(word[1:]); !ok {
+				return toks, fmt.tprintf("object ID %s is above %d, the largest object ID", word, max(u64))
 			}
 			append(&toks, Tok{.Id, word[1:]})
 		} else {
@@ -237,7 +244,9 @@ condition :: proc(c: ^Line_Cursor, b: ^strings.Builder) -> bool {
 @(private = "file")
 request_id :: proc(c: ^Line_Cursor, b: ^strings.Builder) -> bool {
 	strings.write_string(b, `"id":`)
-	if t, ok := peek(c); ok && t.kind == .Id {
+	// A bare #id is sent as is; with `with text` it is a selector, resolved
+	// (and so checked) like any target.
+	if t, ok := peek(c); ok && t.kind == .Id && !(c.at + 1 < len(c.toks) && c.toks[c.at + 1].kind == .Word && c.toks[c.at + 1].text == "with") {
 		c.at += 1
 		strings.write_string(b, t.text)
 		return true
