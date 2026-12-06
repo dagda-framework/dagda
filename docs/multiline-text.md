@@ -188,6 +188,47 @@ at a stable address for the whole run and only refresh their
 entries from the host-thread builder. Reassigning a local
 variable to a new slice after startup changes nothing.
 
+## Word movement and word deletion
+
+A focused field, single-line or multiline, moves and deletes by words:
+
+| Action | Linux and Windows | macOS |
+| --- | --- | --- |
+| Previous word start / next word end | Ctrl+Left / Ctrl+Right | Option+Left / Option+Right |
+| Extend the selection by words | add Shift | add Shift |
+| Delete back to the previous word start | Ctrl+Backspace | Option+Backspace |
+| Delete forward to the next word end | Ctrl+Delete | Option+Delete |
+| Start / end of the text | Ctrl+Home / Ctrl+End | Command+Home / End, Command+Up / Down |
+
+- **Words:** Unicode word boundaries (UAX #29) on grapheme boundaries.
+  Whitespace and punctuation between words are skipped, so in
+  `Quarterly review — café notes` with the caret at the end, word Left stops
+  at the start of `notes`. A hard line break separates words; a soft wrap
+  does not. Han and Kana have no dictionary segmentation: each ideograph is a
+  word.
+- **Bidirectional text:** word movement follows the same convention as plain
+  Left and Right. By default it is visual: word Left goes to the next word
+  edge to the left as painted, so on `Hello مرحبا بالعالم world` it visits the
+  Arabic words right to left. With `App.text_caret_movement = .Logical` it
+  goes to the previous word start in text order. Word deletion is always
+  logical.
+- **One edit:** a word deletion is one proposal and one `on_commit`, so one
+  undo restores it. Its `Text_Edit_Proposal.source` is `.Backspace` or
+  `.Delete`, with `range_start`/`range_end` covering the word. With a
+  selection, both delete the selection.
+- **Precedence:** an open menu and an active IME composition see these keys
+  first, as with every editing key. The focused field consumes the chords, so
+  `App.on_key` doesn't receive them; Ctrl+Alt (AltGr) and other modifier
+  combinations are not word chords.
+
+`examples/word-editing` is the fixture. Its acceptance test injects the
+chords as `word+left`, `word+shift+right`, `word+backspace` (Ctrl, or Option on
+macOS) and `ctrl+end` or `cmd+end`:
+
+```sh
+SDL_VIDEODRIVER=dummy python3 examples/word-editing/tests/e2e_word_editing.py
+```
+
 ## Routing Undo and Redo
 
 For a focused field, wire `App.text_edit.on_undo` and `App.on_text_redo`.

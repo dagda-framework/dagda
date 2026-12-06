@@ -2027,6 +2027,62 @@ text_edit_handle_event :: proc(
 			return res
 		}
 
+		// Word movement, word deletion and text start/end (text_word.odin).
+		// The field consumes these chords; App.on_key does not see them.
+		if cmd, extend := text_edit_chord_command(key, mod); cmd != .None {
+			switch cmd {
+			case .None:
+			case .Word_Left, .Word_Right:
+				text_edit_move_word(te, font, frame, el, multiline, cmd == .Word_Left ? -1 : 1, extend)
+				text_edit_update_ime_area(te, window, font, frame, cfg, targets, multiline_targets)
+				res.needs_redraw = true
+			case .Text_Start, .Text_End:
+				te.has_preferred_x = false
+				target := cmd == .Text_Start ? 0 : len(el.text)
+				dagda.set_caret(&te.session, el.text, target, extend)
+				te.affinity, te.affinity_at = .Auto, target
+				text_edit_update_ime_area(te, window, font, frame, cfg, targets, multiline_targets)
+				res.needs_redraw = true
+			case .Delete_Word_Backward, .Delete_Word_Forward:
+				// One edit, so one undo: a selection is deleted as by
+				// Backspace/Delete; otherwise back to the previous word
+				// start or forward to the next word end. The proposal's
+				// source is Backspace or Delete with the word as its range.
+				te.has_preferred_x = false
+				backward := cmd == .Delete_Word_Backward
+				start, end := dagda.selection_bounds(&te.session)
+				if start == end {
+					caret := clamp(te.session.caret, 0, len(el.text))
+					if backward {
+						start, end = text_prev_word_start(el.text, caret), caret
+					} else {
+						start, end = caret, text_next_word_end(el.text, caret)
+					}
+				}
+				if start < end {
+					edit := dagda.replace_range(&te.session, el.text, start, end, "")
+					proposal := Text_Edit_Proposal{
+						field_id       = te.active_id,
+						source         = backward ? .Backspace : .Delete,
+						current_text   = el.text,
+						range_start    = start,
+						range_end      = end,
+						anchor         = te.session.anchor,
+						caret          = te.session.caret,
+						inserted_text  = "",
+						proposed_text  = edit.changed ? edit.text : el.text,
+						proposed_caret = edit.caret,
+					}
+					commit_proposal(te, cfg, user_data, el.text, &edit, proposal, on_before_commit, false, &res)
+					if !res.needs_rebuild {
+						text_edit_update_ime_area(te, window, font, frame, cfg, targets, multiline_targets)
+					}
+				}
+			}
+			res.consumed = true
+			return res
+		}
+
 		if !ctrl && !alt_or_gui {
 			switch key {
 			case sdl.K_LEFT:
