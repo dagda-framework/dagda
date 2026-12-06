@@ -111,6 +111,12 @@ jobs:
           SDL_VIDEODRIVER=dummy python3 examples/virtual-list/tests/e2e_virtual_list.py
           SDL_VIDEODRIVER=offscreen python3 examples/virtual-list/tests/e2e_virtual_list.py
 
+      - name: Run the MIME clipboard and control-stdin file-drop acceptance test (#214)
+        env:
+          SDL_AUDIODRIVER: dummy
+          NO_AT_BRIDGE: "1"
+        run: python3 examples/clipboard-drop/tests/e2e_clipboard_drop.py
+
       - name: Run the dagda CLI separate-process test and type-check it for macOS and Windows
         env:
           SDL_AUDIODRIVER: dummy
@@ -502,6 +508,13 @@ jobs:
           NO_AT_BRIDGE: "1"
         run: python3 examples/virtual-list/tests/e2e_virtual_list.py
 
+      - name: Run the MIME clipboard and control-stdin file-drop acceptance test (#214)
+        env:
+          SDL_VIDEODRIVER: dummy
+          SDL_AUDIODRIVER: dummy
+          NO_AT_BRIDGE: "1"
+        run: python3 examples/clipboard-drop/tests/e2e_clipboard_drop.py
+
       - name: Run the file-shortcuts native dialog e2e test
         env:
           SDL_VIDEODRIVER: dummy
@@ -710,6 +723,7 @@ jobs:
           $env:LIB = "C:\vcpkg\installed\x64-windows\lib;$env:LIB"
           $env:PATH = "C:\vcpkg\installed\x64-windows\bin;$env:PATH"
           python examples/virtual-list/tests/e2e_virtual_list.py
+          python examples/clipboard-drop/tests/e2e_clipboard_drop.py
 
       - name: Run the file-shortcuts dialog e2e test on Windows
         shell: pwsh

@@ -1,5 +1,7 @@
 package sdlhost
 
+import "core:math"
+import "core:strconv"
 import "core:strings"
 import "dagda:dagda"
 import sdl "vendor:sdl3"
@@ -120,6 +122,9 @@ host_dispatch_drop_event :: proc(h: ^Host, ev: ^sdl.Event) -> bool {
 	if h.window != nil && ev.drop.windowID != 0 && ev.drop.windowID != sdl.GetWindowID(h.window) {
 		return true
 	}
+	prev_host := dispatch_host
+	dispatch_host = h
+	defer dispatch_host = prev_host
 
 	needs_rebuild := false
 	#partial switch ev.type {
@@ -221,4 +226,97 @@ host_dispatch_drop_event :: proc(h: ^Host, ev: ^sdl.Event) -> bool {
 		h.needs_redraw = true
 	}
 	return true
+}
+
+// parse_control_drop parses `<x> <y> <path>` for the --control-stdin `drop`
+// command. Paths may contain spaces.
+@(private = "package")
+parse_control_drop :: proc(rest: string) -> (x: f32, y: f32, path: string, ok: bool) {
+	s := strings.trim_left_space(rest)
+	sp1 := strings.index_byte(s, ' ')
+	if sp1 <= 0 {
+		return 0, 0, "", false
+	}
+	xv, ok_x := strconv.parse_f32(s[:sp1])
+	if !ok_x || math.is_nan(xv) || math.is_inf(xv) {
+		return 0, 0, "", false
+	}
+	s2 := strings.trim_left_space(s[sp1 + 1:])
+	sp2 := strings.index_byte(s2, ' ')
+	if sp2 <= 0 {
+		return 0, 0, "", false
+	}
+	yv, ok_y := strconv.parse_f32(s2[:sp2])
+	if !ok_y || math.is_nan(yv) || math.is_inf(yv) {
+		return 0, 0, "", false
+	}
+	p := strings.trim_left_space(s2[sp2 + 1:])
+	p = strings.trim_right(p, "\r")
+	if len(p) == 0 || strings.index_byte(p, 0) >= 0 {
+		return 0, 0, "", false
+	}
+	return xv, yv, p, true
+}
+
+// push_sdl_file_drop queues a complete SDL3 drop sequence (DROP_BEGIN,
+// DROP_POSITION, DROP_FILE, DROP_COMPLETE) onto the SDL event queue so
+// --control-stdin drops traverse the exact same host_dispatch_drop_event path
+// as OS drag-and-drop events.
+@(private = "package")
+push_sdl_file_drop :: proc(h: ^Host, x, y: f32, path: string) -> bool {
+	if h == nil || len(path) == 0 || strings.index_byte(path, 0) >= 0 {
+		return false
+	}
+	cstr, err := strings.clone_to_cstring(path)
+	if err != nil || cstr == nil {
+		delete(cstr)
+		return false
+	}
+	prev_len := len(h.queued_control_cstrs)
+	_, append_err := append(&h.queued_control_cstrs, cstr)
+	if append_err != nil || len(h.queued_control_cstrs) != prev_len + 1 {
+		delete(cstr)
+		return false
+	}
+
+	win_id: sdl.WindowID = h.window != nil ? sdl.GetWindowID(h.window) : 0
+
+	begin_ev: sdl.Event
+	begin_ev.type = .DROP_BEGIN
+	begin_ev.drop.windowID = win_id
+	if !sdl.PushEvent(&begin_ev) {
+		_ = pop(&h.queued_control_cstrs)
+		delete(cstr)
+		return false
+	}
+
+	pos_ev: sdl.Event
+	pos_ev.type = .DROP_POSITION
+	pos_ev.drop.windowID = win_id
+	pos_ev.drop.x = x
+	pos_ev.drop.y = y
+	if !sdl.PushEvent(&pos_ev) {
+		_ = pop(&h.queued_control_cstrs)
+		delete(cstr)
+		return false
+	}
+
+	file_ev: sdl.Event
+	file_ev.type = .DROP_FILE
+	file_ev.drop.windowID = win_id
+	file_ev.drop.x = x
+	file_ev.drop.y = y
+	file_ev.drop.data = cstr
+	if !sdl.PushEvent(&file_ev) {
+		_ = pop(&h.queued_control_cstrs)
+		delete(cstr)
+		return false
+	}
+
+	complete_ev: sdl.Event
+	complete_ev.type = .DROP_COMPLETE
+	complete_ev.drop.windowID = win_id
+	complete_ev.drop.x = x
+	complete_ev.drop.y = y
+	return sdl.PushEvent(&complete_ev)
 }
