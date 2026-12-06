@@ -54,7 +54,11 @@ button_draw :: proc(
 	rect: sdl.FRect,
 	rect_px: sdl.FRect,
 	text_scale, scale_x, scale_y: f32,
+	opacity: f32 = 1,
 ) {
+	if opacity <= 0 {
+		return
+	}
 	r := h.renderer
 	is_pressed := (h.has_pressed && h.pressed_id == el.info.id) ||
 	              (h.focus.has_space_pending && h.focus.space_pending_id == el.info.id)
@@ -122,6 +126,20 @@ button_draw :: proc(
 		}
 	}
 
+	if opacity < 1 {
+		fill = transition_scale_sdl_alpha(fill, opacity)
+		border = transition_scale_sdl_alpha(border, opacity)
+		text_col = transition_scale_sdl_alpha(text_col, opacity)
+	}
+	old_blend: sdl.BlendMode
+	if opacity < 1 {
+		sdl.GetRenderDrawBlendMode(r, &old_blend)
+		sdl.SetRenderDrawBlendMode(r, sdl.BLENDMODE_BLEND)
+	}
+	defer if opacity < 1 {
+		sdl.SetRenderDrawBlendMode(r, old_blend)
+	}
+
 	rect_draw := rect_px
 	sdl.SetRenderDrawColor(r, fill.r, fill.g, fill.b, fill.a)
 	sdl.RenderFillRect(r, &rect_draw)
@@ -140,6 +158,7 @@ button_draw :: proc(
 				bar_x = rect.x + (rect.w - bar_w) * 0.5
 				bar_col = {222, 200, 255, 255}
 			}
+			bar_col = transition_scale_sdl_alpha(bar_col, opacity)
 			bar_px := scale_frect({bar_x, rect.y + rect.h - 2 - bar_h, bar_w, bar_h}, scale_x, scale_y)
 			sdl.SetRenderDrawColor(r, bar_col.r, bar_col.g, bar_col.b, bar_col.a)
 			sdl.RenderFillRect(r, &bar_px)
@@ -157,7 +176,7 @@ button_draw :: proc(
 	}
 	ty := rect.y + (rect.h - px) * 0.5
 	if is_picker {
-		color_picker_draw_value(h, rect, picker, scale_x, scale_y)
+		color_picker_draw_value(h, rect, picker, scale_x, scale_y, opacity)
 		ty -= 3
 	}
 	font_draw_text(&h.font, r, el.text, tx, ty, px, text_col, scale_x, scale_y)

@@ -641,6 +641,15 @@ App :: struct {
 	// "image/png" or "image/jpeg". Return true when the app handled the paste
 	// and needs a frame rebuild.
 	on_paste: proc(user_data: rawptr) -> bool,
+	// Optional borrowed per-element transition specs (see dagda.Element_Transition)
+	// and per-element opacities (see dagda.Element_Opacity). Elements omitted
+	// from transitions change immediately; elements omitted from opacities draw
+	// at full opacity (1.0). Refresh entries in the host-thread builder.
+	transitions:    []dagda.Element_Transition,
+	opacities:      []dagda.Element_Opacity,
+	// Optional reduced-motion override for transitions (.Auto follows
+	// Run_Options.reduced_motion, DAGDA_REDUCED_MOTION, and system appearance).
+	reduced_motion: Reduced_Motion_Override,
 }
 
 Run_Options :: struct {
@@ -661,6 +670,10 @@ Run_Options :: struct {
 	// then exit 0 when all passed, 1 at the first failure.
 	script_path:     string,
 	trace_path:      string,
+	// Optional deterministic virtual clock advance (ms) for headless captures
+	// (--virtual-time <ms>) and reduced-motion override (--reduced-motion).
+	virtual_time_ms: f32,
+	reduced_motion:  bool,
 }
 
 parse_size_arg :: proc(s: string) -> (w: i32, h: i32, ok: bool) {
@@ -727,6 +740,15 @@ parse_cli_args :: proc(args: []string) -> (opts: Run_Options, ok: bool) {
 		} else if arg == "--trace" && i + 1 < len(args) && len(args[i + 1]) > 0 {
 			i += 1
 			opts.trace_path = args[i]
+		} else if arg == "--virtual-time" && i + 1 < len(args) {
+			i += 1
+			vt, ok_vt := strconv.parse_f32(args[i])
+			if !ok_vt || math.is_nan(vt) || math.is_inf(vt) || vt < 0 {
+				return {}, false
+			}
+			opts.virtual_time_ms = vt
+		} else if arg == "--reduced-motion" {
+			opts.reduced_motion = true
 		} else {
 			return {}, false
 		}
@@ -805,6 +827,9 @@ Host :: struct {
 	queued_control_cstrs:    [dynamic]cstring,
 	control_drop_event_type: u32,
 	queued_control_drops:    [dynamic]^Queued_Control_Drop,
+	transitions:             Transition_State,
+	reduced_motion_override: Reduced_Motion_Override,
+	system_reduced_motion:   bool,
 	needs_redraw:         bool,
 	frame_serial:         u64, // rebuilds so far; tree and capture report it
 	// Driver input (#148): input ops queued, and markers handled (see
@@ -1037,6 +1062,7 @@ host_rebuild_frame :: proc(h: ^Host) -> bool {
 		h.has_focus_restore = false
 		return false
 	}
+	transition_sync(h)
 	prune_image_cache(h)
 	// An external replacement of the composing field's text
 	// is decided here, synchronously on the host thread,
@@ -1245,17 +1271,22 @@ host_draw :: proc(h: ^Host) {
 		} else if len(h.frame.scroll_containers) > 0 {
 			sdl.SetRenderClipRect(r, nil)
 		}
+		el_opacity := transition_opacity_of(h, el.info.id)
+		if el_opacity <= 0 {
+			continue
+		}
+		el_bounds := transition_bounds_of(h, el.info.id, el.bounds)
 		el_text_scale := frame_text_scale(h.frame, el.zoomed)
 		rect := sdl.FRect{
-			x = el.bounds.x,
-			y = el.bounds.y,
-			w = el.bounds.width,
-			h = el.bounds.height,
+			x = el_bounds.x,
+			y = el_bounds.y,
+			w = el_bounds.width,
+			h = el_bounds.height,
 		}
 		rect_px := scale_frect(rect, scale_x, scale_y)
 		switch el.kind {
 		case .Rectangle, .Ellipse, .Line, .Image:
-			graphic_draw(h, el, rect_px, scale_x, scale_y)
+			graphic_draw(h, el, rect_px, scale_x, scale_y, el_opacity)
 		case .Frame, .Handle:
 			role: Decoration_Color_Role
 			for tint in h.app.decoration_colors {
@@ -1264,11 +1295,19 @@ host_draw :: proc(h: ^Host) {
 					break
 				}
 			}
+			col: sdl.Color
 			switch role {
-			case .Default:   sdl.SetRenderDrawColor(r, 200, 207, 219, 255)
-			case .Selection: sdl.SetRenderDrawColor(r, 118, 176, 255, 255)
-			case .Muted:     sdl.SetRenderDrawColor(r, 126, 136, 154, 255)
+			case .Default:   col = {200, 207, 219, 255}
+			case .Selection: col = {118, 176, 255, 255}
+			case .Muted:     col = {126, 136, 154, 255}
 			}
+			col = transition_scale_sdl_alpha(col, el_opacity)
+			old_blend: sdl.BlendMode
+			if el_opacity < 1 {
+				sdl.GetRenderDrawBlendMode(r, &old_blend)
+				sdl.SetRenderDrawBlendMode(r, sdl.BLENDMODE_BLEND)
+			}
+			sdl.SetRenderDrawColor(r, col.r, col.g, col.b, col.a)
 			if el.kind == .Frame {
 				sdl.RenderRect(r, &rect_px)
 			} else {
@@ -1276,32 +1315,47 @@ host_draw :: proc(h: ^Host) {
 				square := scale_frect({rect.x + (rect.w-side)/2, rect.y + (rect.h-side)/2, side, side}, scale_x, scale_y)
 				sdl.RenderFillRect(r, &square)
 			}
+			if el_opacity < 1 {
+				sdl.SetRenderDrawBlendMode(r, old_blend)
+			}
 		case .Label:
 			angle := dagda.rotation_of(h.frame, el.info.id)
 			is_edit := text_edit_is_target(h.app.text_edit, h.app.editable_text_targets, el.info.id)
 			is_focused := is_edit && h.text_edit.focused && h.text_edit.active_id == el.info.id
-			if angle != 0 && !is_focused && draw_rotated_label(h, el, rect_px, angle, is_edit, scale_x, scale_y) {
+			_, has_rich := dagda.styled_text_of(h.frame, el.info.id)
+			if angle != 0 && !is_focused && draw_rotated_label(h, el, rect_px, angle, is_edit, scale_x, scale_y, el_opacity) {
 				// Painted rotated into offscreen target texture.
+			} else if el_opacity < 1 && (is_edit || has_rich) && draw_label_with_opacity(h, el, el_bounds, rect_px, is_edit, is_focused, scale_x, scale_y, el_opacity) {
+				// Painted into offscreen target texture with uniform opacity.
 			} else if is_edit {
-				text_edit_draw(h, el.info.id, el.bounds, el.text, is_focused, scale_x, scale_y)
+				text_edit_draw(h, el.info.id, el_bounds, el.text, is_focused, scale_x, scale_y)
 				if dd, is_dd := dagda.dropdown_of(h.frame, el.info.id); is_dd {
 					dropdown_draw_editable_chevron(h, el, dd, scale_x, scale_y)
 				}
 			} else {
-				label_draw(h, el.bounds, el.text, dagda.label_style_of(h.frame, el.info.id), scale_x, scale_y, el.info.id, true)
+				label_draw(h, el_bounds, el.text, dagda.label_style_of(h.frame, el.info.id), scale_x, scale_y, el.info.id, true, el_opacity)
 			}
 
 		case .Button:
-			button_draw(h, el, rect, rect_px, el_text_scale, scale_x, scale_y)
+			button_draw(h, el, rect, rect_px, el_text_scale, scale_x, scale_y, el_opacity)
 		}
 
 		// Visible focus ring around the keyboard-focused element.
 		if h.focus.has_focus && h.focus.focused_id == el.info.id {
-			sdl.SetRenderDrawColor(r, 255, 206, 84, 255)
+			ring_col := transition_scale_sdl_alpha({255, 206, 84, 255}, el_opacity)
+			old_ring_blend: sdl.BlendMode
+			if el_opacity < 1 {
+				sdl.GetRenderDrawBlendMode(r, &old_ring_blend)
+				sdl.SetRenderDrawBlendMode(r, sdl.BLENDMODE_BLEND)
+			}
+			sdl.SetRenderDrawColor(r, ring_col.r, ring_col.g, ring_col.b, ring_col.a)
 			ring1 := scale_frect(sdl.FRect{x = rect.x - 3, y = rect.y - 3, w = rect.w + 6, h = rect.h + 6}, scale_x, scale_y)
 			ring2 := scale_frect(sdl.FRect{x = rect.x - 2, y = rect.y - 2, w = rect.w + 4, h = rect.h + 4}, scale_x, scale_y)
 			sdl.RenderRect(r, &ring1)
 			sdl.RenderRect(r, &ring2)
+			if el_opacity < 1 {
+				sdl.SetRenderDrawBlendMode(r, old_ring_blend)
+			}
 		}
 		when FRAME_PROBE { if probe.active != .None && el.info.id == 1 { probe.id1_ns += sdl.GetTicksNS()-probe.id1_start } }
 	}
@@ -1976,6 +2030,37 @@ poll_control_stdin :: proc(
 				_ = os.flush(os.stdout)
 			} else {
 				fmt.println("CONTROL_ERR clipboard failed")
+				_ = os.flush(os.stdout)
+			}
+		} else if strings.has_prefix(line, "advance ") {
+			dt_ms, ok_dt := strconv.parse_f32(strings.trim_space(line[len("advance "):]))
+			if ok_dt && !math.is_nan(dt_ms) && !math.is_inf(dt_ms) && dt_ms >= 0 {
+				_ = transition_advance(h, dt_ms)
+				_ = host_render(h)
+				fmt.printf("CONTROL_OK advance %.2f\n", dt_ms)
+				_ = os.flush(os.stdout)
+			} else {
+				fmt.println("CONTROL_ERR invalid advance")
+				_ = os.flush(os.stdout)
+			}
+		} else if strings.has_prefix(line, "reduced-motion ") {
+			mode := strings.trim_space(line[len("reduced-motion "):])
+			ok_mode := true
+			switch mode {
+			case "on":   h.reduced_motion_override = .On
+			case "off":  h.reduced_motion_override = .Off
+			case "auto": h.reduced_motion_override = .Auto
+			case:        ok_mode = false
+			}
+			if ok_mode {
+				if host_reduced_motion(h) {
+					_ = transition_advance(h, 0)
+					_ = host_render(h)
+				}
+				fmt.printf("CONTROL_OK reduced-motion %s\n", mode)
+				_ = os.flush(os.stdout)
+			} else {
+				fmt.println("CONTROL_ERR invalid reduced-motion")
 				_ = os.flush(os.stdout)
 			}
 		} else if strings.has_prefix(line, "drop ") {
@@ -3265,6 +3350,10 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 		delete(h.queued_control_cstrs)
 		host_clear_control_drops(&h)
 		delete(h.queued_control_drops)
+		transition_state_destroy(&h.transitions)
+	}
+	if opts.reduced_motion {
+		h.reduced_motion_override = .On
 	}
 	defer sdl.DestroyWindow(h.window)
 	if app.text_edit.enabled { h.caret_blink = caret_blink_init(h.window) }
@@ -3409,11 +3498,16 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 		wait_ms = 1 // a script step per pass
 	}
 	video_driver := string(sdl.GetCurrentVideoDriver())
+	last_anim_tick := sdl.GetTicks()
 
 	for running && !signal_is_stopped() {
 		ev: sdl.Event
 		now := sdl.GetTicks()
-		if sdl.WaitEventTimeout(&ev, tooltip_wait_ms(&h.tooltip, now, caret_wait_ms(&h.caret_blink, now, wait_ms, h.text_edit.focused))) {
+		eff_wait_ms := wait_ms
+		if !opts.control_stdin && transition_has_active(&h.transitions) && eff_wait_ms > 16 {
+			eff_wait_ms = 16
+		}
+		if sdl.WaitEventTimeout(&ev, tooltip_wait_ms(&h.tooltip, now, caret_wait_ms(&h.caret_blink, now, eff_wait_ms, h.text_edit.focused))) {
 			for {
 				when FRAME_PROBE { probe_input(&ev) }
 				if host_consume_input_marker(&h, &ev) {
@@ -3596,6 +3690,13 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 				running = false
 			} else if applied {
 				h.needs_redraw = true
+			}
+		}
+		if running && !opts.control_stdin {
+			anim_now := sdl.GetTicks()
+			if anim_now > last_anim_tick {
+				_ = transition_advance(&h, f32(anim_now - last_anim_tick))
+				last_anim_tick = anim_now
 			}
 		}
 		if running && opts.control_stdin {

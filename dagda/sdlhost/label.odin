@@ -70,15 +70,29 @@ label_line_count :: proc(text: string) -> int {
 // single-line and multiline paths, so overflow never paints outside its box.
 // The canvas clip set by host_draw and the output scale always apply.
 @(private = "package")
-label_draw :: proc(h: ^Host, bounds: dagda.Rect, text: string, style: dagda.Label_Style, scale_x, scale_y: f32, id: dagda.Object_Id = 0, has_id := false) {
+label_draw :: proc(h: ^Host, bounds: dagda.Rect, text: string, raw_style: dagda.Label_Style, scale_x, scale_y: f32, id: dagda.Object_Id = 0, has_id := false, opacity: f32 = 1) {
+	if opacity <= 0 {
+		return
+	}
 	r := h.renderer
+	style := has_id ? transition_label_style_of(h, id, raw_style, opacity) : raw_style
 	styled := dagda.label_style_is_set(style)
 	rect_px := scale_frect({x = bounds.x, y = bounds.y, w = bounds.width, h = bounds.height}, scale_x, scale_y)
 	if (style.box.? or_else .Box) == .Box {
-		sdl.SetRenderDrawColor(r, 31, 36, 47, 255)
+		old_blend: sdl.BlendMode
+		if opacity < 1 {
+			sdl.GetRenderDrawBlendMode(r, &old_blend)
+			sdl.SetRenderDrawBlendMode(r, sdl.BLENDMODE_BLEND)
+		}
+		box_fill := transition_scale_sdl_alpha({31, 36, 47, 255}, opacity)
+		box_border := transition_scale_sdl_alpha({56, 65, 84, 255}, opacity)
+		sdl.SetRenderDrawColor(r, box_fill.r, box_fill.g, box_fill.b, box_fill.a)
 		sdl.RenderFillRect(r, &rect_px)
-		sdl.SetRenderDrawColor(r, 56, 65, 84, 255)
+		sdl.SetRenderDrawColor(r, box_border.r, box_border.g, box_border.b, box_border.a)
 		sdl.RenderRect(r, &rect_px)
+		if opacity < 1 {
+			sdl.SetRenderDrawBlendMode(r, old_blend)
+		}
 	}
 
 	color := LABEL_TEXT_COLOR
