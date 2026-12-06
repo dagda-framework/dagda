@@ -1010,10 +1010,14 @@ host_sync_driver_frame :: proc(h: ^Host) {
 	}
 
 	h.driver_frame = dagda.Frame{
-		elements   = elems[:n],
-		allocator  = context.allocator,
-		transform  = h.frame.transform,
-		has_canvas = h.frame.has_canvas,
+		elements         = elems[:n],
+		allocator        = context.allocator,
+		transform        = h.frame.transform,
+		has_canvas       = h.frame.has_canvas,
+		has_zoom         = h.frame.has_zoom,
+		zoom_transform   = h.frame.zoom_transform,
+		zoom_clip_window = h.frame.zoom_clip_window,
+		zoom_clip_canvas = h.frame.zoom_clip_canvas,
 		// Borrowed from the host like h.frame's; menu chrome has no style or toggle state.
 		label_styles   = h.frame.label_styles,
 		toggle_buttons = h.frame.toggle_buttons,

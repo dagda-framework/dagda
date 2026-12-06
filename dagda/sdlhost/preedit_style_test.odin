@@ -419,3 +419,110 @@ test_preedit_insertion_style_host_run_and_driver :: proc(t: ^testing.T) {
 	testing.expect_value(t, rs.app.text, "ReXd")
 	testing.expect_value(t, rs.app.spans[0].end, 4)
 }
+
+@(test)
+test_preedit_insertion_style_under_canvas_zoom_and_placeholder :: proc(t: ^testing.T) {
+	sync.mutex_guard(&sdl_test_mu)
+	testing.expect(t, sdl.Init({.VIDEO}))
+	defer sdl.Quit()
+
+	surface := sdl.CreateSurface(360, 180, .RGBA32)
+	testing.expect(t, surface != nil)
+	defer sdl.DestroySurface(surface)
+	renderer := sdl.CreateSoftwareRenderer(surface)
+	testing.expect(t, renderer != nil)
+	defer sdl.DestroyRenderer(renderer)
+
+	a: PS_App
+	ps_set_text(&a, "Red")
+	a.editable = {PS_FIELD_ID, PS_UNSTYLED_ID}
+	a.spans[0] = {start = 0, end = 3, style = {bold = true, italic = true, font_size = f32(18)}}
+	a.n_spans = 1
+	a.extend_span0 = true
+
+	zoom := dagda.Canvas_Zoom{scale = 2.0, pan = {0, 0}, region = {0, 0, 360, 180}}
+	placeholders := [1]Text_Placeholder{{id = PS_FIELD_ID, text = "Add title"}}
+
+	h: Host
+	h.viewport = {360, 180}
+	h.renderer = renderer
+	testing.expect(t, font_init(&h.font))
+	defer {
+		font_destroy_textures(&h.font)
+		font_destroy(&h.font)
+		text_edit_destroy(&h.text_edit)
+		dagda.frame_destroy(&h.driver_frame)
+		dagda.frame_destroy(&h.frame)
+		delete(h.styled_texts)
+		delete(h.styled_text_spans)
+		delete(h.styled_text_aligns)
+	}
+	h.app = {
+		user_data             = &a,
+		canvas                = ps_canvas,
+		canvas_zoom           = &zoom,
+		text_edit             = {enabled = true, on_commit = ps_commit},
+		editable_text_targets = a.editable[:],
+		styled_texts          = a.styled[:],
+		text_placeholders     = placeholders[:],
+	}
+	testing.expect(t, host_rebuild_frame(&h))
+	testing.expect(t, text_edit_focus_id(&h.text_edit, h.ime_window, &h.font, h.frame, h.app.text_edit, PS_FIELD_ID, h.app.editable_text_targets, nil))
+	dagda.set_caret(&h.text_edit.session, a.text, 2, false)
+
+	// Under 2.0x zoom, preedit "X" scales font_size 18 -> 36px and keeps caret exact across accept.
+	ev_pre: sdl.Event
+	ev_pre.type = .TEXT_EDITING
+	ev_pre.edit.text = "X"
+	ev_pre.edit.start = 1
+	ev_pre.edit.length = 0
+	testing.expect(t, host_dispatch_text_event(&h, &ev_pre))
+
+	el, _ := dagda.find(h.frame, PS_FIELD_ID)
+	rich, _ := dagda.styled_text_of(h.frame, PS_FIELD_ID)
+	sel_s, sel_e := dagda.selection_bounds(&h.text_edit.session)
+	pre_layout := styled_text_layout_build(&h.font, h.frame, el.bounds, el.text, rich, LABEL_TEXT_COLOR, true, "X", sel_s, sel_e, 1)
+	defer styled_text_layout_destroy(&pre_layout)
+	pre_px: f32 = 0
+	for run in pre_layout.runs {
+		if run.is_preedit {
+			pre_px = run.px
+			testing.expect_value(t, run.style, Font_Style_Face.Bold_Italic)
+		}
+	}
+	testing.expect(t, math.abs(pre_px - 36) < 0.01)
+
+	cx_pre, cy_pre, cpx_pre := text_edit_caret_pos(&h.text_edit, &h.font, h.frame, el.bounds, el.text, false)
+	ev_acc: sdl.Event
+	ev_acc.type = .TEXT_INPUT
+	ev_acc.text.text = "X"
+	testing.expect(t, host_dispatch_text_event(&h, &ev_acc))
+	el_post, _ := dagda.find(h.frame, PS_FIELD_ID)
+	cx_post, cy_post, cpx_post := text_edit_caret_pos(&h.text_edit, &h.font, h.frame, el_post.bounds, el_post.text, false)
+	testing.expect(t, math.abs(cx_pre - cx_post) < 0.01)
+	testing.expect(t, math.abs(cy_pre - cy_post) < 0.01)
+	testing.expect(t, math.abs(cpx_pre - cpx_post) < 0.01)
+
+	// Empty zoomed field with typing_style + placeholder: placeholder shows when empty and hides on preedit.
+	ps_set_text(&a, "")
+	a.n_spans = 0
+	a.typing_styles[0] = {id = PS_FIELD_ID, style = {bold = true, font_size = f32(18)}}
+	h.app.typing_styles = a.typing_styles[:1]
+	testing.expect(t, host_rebuild_frame(&h))
+
+	ph_empty_px := ps_capture(t, &h, surface)
+	defer delete(ph_empty_px)
+	h.app.text_placeholders = nil
+	blank_empty_px := ps_capture(t, &h, surface)
+	defer delete(blank_empty_px)
+	testing.expect(t, !bytes.equal(ph_empty_px, blank_empty_px))
+
+	h.app.text_placeholders = placeholders[:]
+	testing.expect(t, host_dispatch_text_event(&h, &ev_pre))
+	pre_with_ph := ps_capture(t, &h, surface)
+	defer delete(pre_with_ph)
+	h.app.text_placeholders = nil
+	pre_no_ph := ps_capture(t, &h, surface)
+	defer delete(pre_no_ph)
+	testing.expect(t, bytes.equal(pre_with_ph, pre_no_ph))
+}
