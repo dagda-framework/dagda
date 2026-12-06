@@ -30,13 +30,13 @@ jobs:
           brew list --versions sdl3 | tee -a "$RUNNER_TEMP/out/provenance.txt"
       - name: Build the probe and helper
         run: |
-          ./scripts/odin.sh build verify/appearance/theme_probe -out:verify/appearance/theme_probe
+          ./scripts/odin.sh build verify/appearance/theme_probe -out:"$RUNNER_TEMP/theme_probe"
           swiftc -O verify/appearance/macappearance.swift -o "$RUNNER_TEMP/macappearance"
       - name: "Prerequisite: real light/dark switch observed by one running SDL window"
         id: probe
         timeout-minutes: 6
         continue-on-error: true
-        run: python3 verify/appearance/verify_theme.py --helper "$RUNNER_TEMP/macappearance" --out "$RUNNER_TEMP/out/probe" --label probe probe
+        run: python3 verify/appearance/verify_theme.py --helper "$RUNNER_TEMP/macappearance" --probe-exe "$RUNNER_TEMP/theme_probe" --out "$RUNNER_TEMP/out/probe" --label probe probe
       - name: Runner state after
         if: always()
         run: |
@@ -74,7 +74,7 @@ jobs:
           $pin = (Get-Content -Raw dagda.lock | ConvertFrom-Json).platforms.'windows-amd64'
           $odin = (Resolve-Path ".tools/odin-$($pin.version)/odin.exe").Path
           $env:LIB = "C:\vcpkg\installed\x64-windows\lib;$env:LIB"
-          & $odin build verify/appearance/theme_probe -out:verify/appearance/theme_probe.exe
+          & $odin build verify/appearance/theme_probe "-out:$env:RUNNER_TEMP/theme_probe.exe"
           if ($LASTEXITCODE -ne 0) { throw "build failed" }
       - name: "Prerequisite: real light/dark switch observed by one running SDL window"
         id: probe
@@ -84,7 +84,7 @@ jobs:
         env: {PYTHONIOENCODING: utf-8}
         run: |
           $env:PATH = "C:\vcpkg\installed\x64-windows\bin;$env:PATH"
-          python verify/appearance/verify_theme.py --helper verify/appearance/winappearance.ps1 --out "$env:RUNNER_TEMP/out/probe" --label probe probe
+          python verify/appearance/verify_theme.py --helper verify/appearance/winappearance.ps1 --probe-exe "$env:RUNNER_TEMP/theme_probe.exe" --out "$env:RUNNER_TEMP/out/probe" --label probe probe
           exit $LASTEXITCODE
       - name: Runner state after
         if: always()

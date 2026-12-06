@@ -143,6 +143,7 @@ def main():
     ap.add_argument("--out", required=True)
     ap.add_argument("--label", default="")
     ap.add_argument("--wait", type=float, default=10.0, help="seconds to wait for each observed change")
+    ap.add_argument("--probe-exe", default="", help="built theme_probe executable (for --app probe)")
     ap.add_argument("--dagda-font-line", default="", help="regex prefix of the Dagda line reporting the loaded font")
     ap.add_argument("app", nargs=argparse.REMAINDER)
     a = ap.parse_args()
@@ -168,7 +169,7 @@ def main():
 
         cmd = a.app[1:] if a.app and a.app[0] == "--" else a.app
         if cmd == ["probe"]:
-            exe = HERE / ("theme_probe.exe" if SYSTEM == "Windows" else "theme_probe")
+            exe = a.probe_exe or str(HERE / ("theme_probe.exe" if SYSTEM == "Windows" else "theme_probe"))
             cmd = [str(exe), str(stop), "180"]
         report["command"] = cmd
         app = App(cmd, env, out)
