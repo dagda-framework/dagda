@@ -39,6 +39,26 @@ current_action_origin :: proc() -> Action_Origin {
 	return dispatch_action_origin
 }
 
+// current_viewport reports the logical size, in window points, of the host
+// window whose App.view or App.canvas builder is executing on this thread:
+// the exact viewport the frame being built is resolved against. It is set for
+// every build, including the first frame and the rebuild after each resize or
+// fullscreen change, so a builder can choose a width-dependent layout (for
+// example a column count) and, for a canvas, declare canvas.size equal to it
+// for a 1:1 map between canvas and window points. Outside a builder
+// (handlers, other callbacks, other threads) it returns ok = false. The size
+// can be zero while a window is minimized; a visible menu bar overlays the top
+// MENU_BAR_HEIGHT points of it rather than shrinking it.
+current_viewport :: proc() -> (size: dagda.Size, ok: bool) {
+	// host_rebuild_frame scopes dispatch_host and dispatch_in_builder around
+	// the builder (saving and restoring both, so nested hosts unwind), and
+	// h.viewport is not written while the builder runs.
+	if !dispatch_in_builder || dispatch_host == nil {
+		return {}, false
+	}
+	return dispatch_host.viewport, true
+}
+
 @(private="package")
 Action_Dispatch :: struct {
 	handler:   dagda.Action_Handler,
@@ -151,7 +171,7 @@ Composition_Remap_Handler :: #type proc(user_data: rawptr, field_id: dagda.Objec
 
 // Navigation keys available to an application after host input handling.
 // Existing values keep their ordinals; new keys are appended.
-Key :: enum { Left, Right, Escape, Space, PageUp, PageDown, Home, End, Up, Down, Delete }
+Key :: enum { Left, Right, Escape, Space, PageUp, PageDown, Home, End, Up, Down, Delete, Enter }
 Key_Mod :: enum { Shift, Ctrl, Alt, GUI }
 Key_Mods :: bit_set[Key_Mod]
 
@@ -573,6 +593,10 @@ Run_Options :: struct {
 	control_stdin: bool,
 	width:         i32,
 	height:        i32,
+	// Headless run (see docs/capture.md): settle the first frame, write a PNG
+	// of it and/or its driver tree, and exit without an event loop.
+	snap_path:     string,
+	tree_path:     string,
 }
 
 parse_size_arg :: proc(s: string) -> (w: i32, h: i32, ok: bool) {
@@ -622,9 +646,19 @@ parse_cli_args :: proc(args: []string) -> (opts: Run_Options, ok: bool) {
 			opts.height = h
 		} else if arg == "--control-stdin" {
 			opts.control_stdin = true
+		} else if arg == "--snap" && i + 1 < len(args) && len(args[i + 1]) > 0 {
+			i += 1
+			opts.snap_path = args[i]
+		} else if arg == "--tree" && i + 1 < len(args) && len(args[i + 1]) > 0 {
+			i += 1
+			opts.tree_path = args[i]
 		} else {
 			return {}, false
 		}
+	}
+	// A headless run exits after its first frame: nothing could drive it.
+	if run_is_headless(opts) && (opts.control_stdin || len(opts.socket_path) > 0) {
+		return {}, false
 	}
 	return opts, true
 }
@@ -690,6 +724,8 @@ Host :: struct {
 	mem_clipboard:        Memory_Clipboard,
 	queued_control_cstrs: [dynamic]cstring,
 	needs_redraw:         bool,
+	frame_serial:         u64, // rebuilds so far; tree and capture report it
+	view_source:          driver.View_Source, // registered on the driver server
 	rebuild:       Rebuild_Handle,
 	reported_composition: Active_Composition,
 	reported_selection:   Text_Selection, // last value passed to App.on_text_selection
@@ -945,6 +981,7 @@ host_rebuild_frame :: proc(h: ^Host) -> bool {
 	if !host_resolve_rotations(h) {
 		return false
 	}
+	h.frame_serial += 1
 	host_sync_driver_frame(h)
 	host_report_composition(h, host_active_composition(h))
 	h.needs_redraw = true
@@ -1219,17 +1256,21 @@ host_render :: proc(h: ^Host, screenshot_path := "") -> bool {
 	return ok
 }
 
-push_sdl_button_kind :: proc(window: ^sdl.Window, x, y: f32, down: bool, button: u8) -> bool {
+push_sdl_button_clicks :: proc(window: ^sdl.Window, x, y: f32, down: bool, button: u8, clicks: u8) -> bool {
 	win_id := sdl.GetWindowID(window)
 	ev: sdl.Event
 	ev.type = down ? .MOUSE_BUTTON_DOWN : .MOUSE_BUTTON_UP
 	ev.button.windowID = win_id
 	ev.button.button = button
 	ev.button.down = down
-	ev.button.clicks = 1
+	ev.button.clicks = clicks
 	ev.button.x = x
 	ev.button.y = y
 	return sdl.PushEvent(&ev)
+}
+
+push_sdl_button_kind :: proc(window: ^sdl.Window, x, y: f32, down: bool, button: u8) -> bool {
+	return push_sdl_button_clicks(window, x, y, down, button, 1)
 }
 
 push_sdl_button :: proc(window: ^sdl.Window, x, y: f32, down: bool) -> bool {
@@ -1243,6 +1284,21 @@ push_sdl_click :: proc(window: ^sdl.Window, x, y: f32) -> bool {
 		return false
 	}
 	return push_sdl_button(window, x, y, false)
+}
+
+// push_sdl_double_click injects a native two-click sequence (clicks=1 down/up
+// followed by clicks=2 down/up) into SDL3's event queue.
+push_sdl_double_click :: proc(window: ^sdl.Window, x, y: f32) -> bool {
+	if !push_sdl_button_clicks(window, x, y, true, sdl.BUTTON_LEFT, 1) {
+		return false
+	}
+	if !push_sdl_button_clicks(window, x, y, false, sdl.BUTTON_LEFT, 1) {
+		return false
+	}
+	if !push_sdl_button_clicks(window, x, y, true, sdl.BUTTON_LEFT, 2) {
+		return false
+	}
+	return push_sdl_button_clicks(window, x, y, false, sdl.BUTTON_LEFT, 2)
 }
 
 push_sdl_right_click :: proc(window: ^sdl.Window, x, y: f32) -> bool {
@@ -1612,6 +1668,20 @@ poll_control_stdin :: proc(
 					_ = os.flush(os.stdout)
 				} else {
 					fmt.println("CONTROL_ERR invalid click")
+					_ = os.flush(os.stdout)
+				}
+			}
+		} else if strings.has_prefix(line, "double-click ") {
+			rest := line[len("double-click "):]
+			sp := strings.index_byte(rest, ' ')
+			if sp >= 0 {
+				x, ok_x := strconv.parse_f32(rest[:sp])
+				y, ok_y := strconv.parse_f32(rest[sp + 1:])
+				if ok_x && ok_y && push_sdl_double_click(h.window, x, y) {
+					fmt.printf("CONTROL_OK double-click %.2f %.2f\n", x, y)
+					_ = os.flush(os.stdout)
+				} else {
+					fmt.println("CONTROL_ERR invalid double-click")
 					_ = os.flush(os.stdout)
 				}
 			}
@@ -2208,14 +2278,19 @@ host_dispatch_key_event :: proc(h: ^Host, ev: ^sdl.Event) -> (needs_rebuild: boo
 		needs_rebuild = true
 		return
 	}
-	// A focused button arms on Space-down and activates on
-	// Space-up, and a focused editable field owns Space, all four
-	// arrows, and Delete: none of these may also reach the app as
-	// an application key. (Plain arrows, Home, End, and Delete in
-	// a focused field were already consumed by the text stage above,
-	// and menus and IME composition consumed their keys earlier.)
+	// A focused button arms on Space-down and activates on Space-up, and
+	// owns Return/keypad Enter (including repeats and declined activations);
+	// a focused editable field owns Space, Return/keypad Enter, all four
+	// arrows, and Delete: none of these may also reach the app as an
+	// application key. (Plain arrows, Home, End, Delete, and Return/keypad
+	// Enter in a focused field were already consumed by the text stage above,
+	// and menus, open control popups, and IME composition consumed their keys
+	// earlier.)
 	if ev.type == .KEY_DOWN {
 		if ev.key.key == sdl.K_SPACE && (h.focus.has_space_pending || h.text_edit.focused) {
+			return
+		}
+		if (ev.key.key == sdl.K_RETURN || ev.key.key == sdl.K_KP_ENTER) && (h.focus.has_focus || h.text_edit.focused) {
 			return
 		}
 		if h.text_edit.focused {
@@ -2228,17 +2303,18 @@ host_dispatch_key_event :: proc(h: ^Host, ev: ^sdl.Event) -> (needs_rebuild: boo
 	if h.app.on_key != nil && ev.type == .KEY_DOWN {
 		key: Key
 		switch ev.key.key {
-		case sdl.K_LEFT:     key = .Left
-		case sdl.K_RIGHT:    key = .Right
-		case sdl.K_ESCAPE:   key = .Escape
-		case sdl.K_SPACE:    key = .Space
-		case sdl.K_PAGEUP:   key = .PageUp
-		case sdl.K_PAGEDOWN: key = .PageDown
-		case sdl.K_HOME:     key = .Home
-		case sdl.K_END:      key = .End
-		case sdl.K_UP:       key = .Up
-		case sdl.K_DOWN:     key = .Down
-		case sdl.K_DELETE:   key = .Delete
+		case sdl.K_LEFT:                   key = .Left
+		case sdl.K_RIGHT:                  key = .Right
+		case sdl.K_ESCAPE:                 key = .Escape
+		case sdl.K_SPACE:                  key = .Space
+		case sdl.K_PAGEUP:                 key = .PageUp
+		case sdl.K_PAGEDOWN:               key = .PageDown
+		case sdl.K_HOME:                   key = .Home
+		case sdl.K_END:                    key = .End
+		case sdl.K_UP:                     key = .Up
+		case sdl.K_DOWN:                   key = .Down
+		case sdl.K_DELETE:                 key = .Delete
+		case sdl.K_RETURN, sdl.K_KP_ENTER: key = .Enter
 		case: return
 		}
 		mods: Key_Mods
@@ -2566,25 +2642,33 @@ host_dispatch_mouse_event :: proc(h: ^Host, ev: ^sdl.Event) -> bool {
 // Quit_Hint_Override remembers the caller's SDL_QUIT_ON_LAST_WINDOW_CLOSE
 // while a run with App.on_close_request holds it at "0".
 @(private="package")
-Quit_Hint_Override :: struct {
-	active:    bool,              // the run changed the hint and must restore it
+// Hint_Guard changes one SDL hint for a run and gives the caller's value
+// back afterwards, at the caller's priority (see hint_guard_set).
+Hint_Guard :: struct {
+	name:      cstring,
+	active:    bool,              // the run wrote the hint and must restore it
 	had_prev:  bool,              // the caller had a value (set in code or in the environment)
 	prev:      cstring,           // that value, NUL-terminated, owned through allocator
 	priority:  sdl.HintPriority,  // lowest priority that could replace it
 	allocator: runtime.Allocator,
 }
 
-// quit_hint_override holds SDL_QUIT_ON_LAST_WINDOW_CLOSE at "0" for a run.
-// It first takes an owned copy of the caller's value and returns ok=false,
-// with SDL unchanged, when it cannot; run then reports a failed startup.
+Quit_Hint_Override :: Hint_Guard
+
+// hint_guard_set writes value to the hint name for a run, or, with
+// fill_only, writes it only when the hint is unset and otherwise rewrites the
+// caller's own value in place. Either way it first takes an owned copy of
+// the caller's value and returns ok=false, with SDL unchanged, when it
+// cannot; run then reports a failed startup.
 //
-// SDL exposes no priority getter, so the override probes priorities from
-// lowest to highest. The first one SDL accepts is the lowest that can
-// replace the caller's value: the caller's own priority for a value set in
-// code, or OVERRIDE for one from the environment. quit_hint_restore writes
-// the value back at that priority, so a caller's OVERRIDE still wins over a
-// conflicting environment value and a lower-priority write is still refused.
-// The value is saved even when it is already "0", because run ends with
+// SDL exposes no priority getter, so the guard probes priorities from lowest
+// to highest. The first one SDL accepts is the lowest that can replace the
+// caller's value: the caller's own priority for a value set in code, or
+// OVERRIDE for one from the environment (SDL reads SDL_VIDEO_DRIVER and the
+// legacy SDL_VIDEODRIVER alike). hint_guard_restore writes the value back at
+// that priority, so a caller's OVERRIDE still wins over a conflicting
+// environment value and a lower-priority write is still refused. The value is
+// saved even when the run does not change it, because run ends with
 // SDL_Quit, which clears hints set in code. The saved copy is the
 // NUL-terminated string the restore hands to SDL, so teardown never
 // allocates.
@@ -2595,12 +2679,13 @@ Quit_Hint_Override :: struct {
 // that; the code value is not written back, which shows only if the
 // environment value later changes or is removed.
 @(private="package")
-quit_hint_override :: proc(allocator := context.allocator) -> (o: Quit_Hint_Override, ok: bool) {
+hint_guard_set :: proc(name: cstring, value: cstring, fill_only := false, allocator := context.allocator) -> (o: Hint_Guard, ok: bool) {
+	o.name = name
 	o.allocator = allocator
-	if cur := sdl.GetHint(sdl.HINT_QUIT_ON_LAST_WINDOW_CLOSE); cur != nil {
-		value := string(cur)
-		prev, err := strings.clone_to_cstring(value, allocator)
-		if err != nil || prev == nil || string(prev) != value {
+	if cur := sdl.GetHint(name); cur != nil {
+		v := string(cur)
+		prev, err := strings.clone_to_cstring(v, allocator)
+		if err != nil || prev == nil || string(prev) != v {
 			if prev != nil {
 				delete(prev, allocator)
 			}
@@ -2609,8 +2694,12 @@ quit_hint_override :: proc(allocator := context.allocator) -> (o: Quit_Hint_Over
 		o.prev = prev
 		o.had_prev = true
 	}
+	target := value
+	if fill_only && o.had_prev {
+		target = o.prev
+	}
 	for priority in sdl.HintPriority {
-		if sdl.SetHintWithPriority(sdl.HINT_QUIT_ON_LAST_WINDOW_CLOSE, "0", priority) {
+		if sdl.SetHintWithPriority(name, target, priority) {
 			o.priority = priority
 			o.active = true
 			return o, true
@@ -2622,27 +2711,38 @@ quit_hint_override :: proc(allocator := context.allocator) -> (o: Quit_Hint_Over
 	return {}, false
 }
 
-// quit_hint_restore puts the caller's value back after the run (deferred so
-// it runs after SDL_Quit and after a failed SDL_Init). ResetHint drops the
+// hint_guard_restore puts the caller's value back after the run (deferred
+// so it runs after SDL_Quit and after a failed SDL_Init). ResetHint drops the
 // run's value and falls back to the environment or SDL's default; when that
 // differs from what the caller had, the value is written again at the
-// priority quit_hint_override found.
+// priority hint_guard_set found.
 @(private="package")
-quit_hint_restore :: proc(o: ^Quit_Hint_Override) {
+hint_guard_restore :: proc(o: ^Hint_Guard) {
 	if !o.active {
 		return
 	}
-	_ = sdl.ResetHint(sdl.HINT_QUIT_ON_LAST_WINDOW_CLOSE)
+	_ = sdl.ResetHint(o.name)
 	if o.had_prev {
-		after := sdl.GetHint(sdl.HINT_QUIT_ON_LAST_WINDOW_CLOSE)
+		after := sdl.GetHint(o.name)
 		if after == nil || string(after) != string(o.prev) {
-			_ = sdl.SetHintWithPriority(sdl.HINT_QUIT_ON_LAST_WINDOW_CLOSE, o.prev, o.priority)
+			_ = sdl.SetHintWithPriority(o.name, o.prev, o.priority)
 		}
 	}
 	if o.prev != nil {
 		delete(o.prev, o.allocator)
 	}
 	o^ = {}
+}
+
+// quit_hint_override holds SDL_QUIT_ON_LAST_WINDOW_CLOSE at "0" for a run.
+@(private="package")
+quit_hint_override :: proc(allocator := context.allocator) -> (o: Quit_Hint_Override, ok: bool) {
+	return hint_guard_set(sdl.HINT_QUIT_ON_LAST_WINDOW_CLOSE, "0", false, allocator)
+}
+
+@(private="package")
+quit_hint_restore :: proc(o: ^Quit_Hint_Override) {
+	hint_guard_restore(o)
 }
 
 // host_close_allowed asks App.on_close_request, when set, whether a
@@ -2792,6 +2892,24 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 		}
 	}
 	defer quit_hint_restore(&quit_hint)
+	// A headless run picks dummy video and the software renderer unless
+	// the caller chose; both guards give the caller's hints back on every
+	// exit, and a guard that cannot snapshot fails the startup.
+	headless := run_is_headless(opts)
+	video_hint, render_hint: Hint_Guard
+	defer hint_guard_restore(&render_hint)
+	defer hint_guard_restore(&video_hint)
+	if headless {
+		ok: bool
+		video_hint, ok = hint_guard_set(sdl.HINT_VIDEO_DRIVER, HEADLESS_VIDEO_DRIVER, true)
+		if ok {
+			render_hint, ok = hint_guard_set(sdl.HINT_RENDER_DRIVER, HEADLESS_RENDER_DRIVER, true)
+		}
+		if !ok {
+			fmt.eprintf("could not hold the SDL video and render hints for a headless run: %s\n", sdl.GetError())
+			return 1
+		}
+	}
 	if !sdl.Init({.VIDEO}) {
 		fmt.eprintf("SDL_Init failed: %s\n", sdl.GetError())
 		return 1
@@ -2860,6 +2978,10 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 		if !driver.server_start(&srv, opts.socket_path) {
 			return 1
 		}
+		h.view_source = host_view_source(&h)
+		if driver.server_register_view(&srv, &h.view_source) != .None {
+			return 1
+		}
 	}
 	defer driver.server_stop(&srv)
 
@@ -2874,9 +2996,17 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 	if app.rebuild_handle != nil {
 		app.rebuild_handle^ = h.rebuild
 	}
-	_ = host_present(&h)
+	if !headless {
+		_ = host_present(&h)
+	}
 	if app.on_ready != nil {
 		app.on_ready(app.user_data, h.rebuild)
+	}
+	if headless {
+		code := host_headless(&h, opts)
+		rebuild_mark_closing(h.rebuild)
+		rebuild_unregister(h.rebuild)
+		return code
 	}
 
 	control_buf: [dynamic]u8
