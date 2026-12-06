@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Drives the deck-menus fixture through a running window.
+"""Drives the deck-menus fixture through a running window: checked menu
+items (#126) and submenus three levels deep (#134).
 
     SDL_VIDEODRIVER=dummy python3 examples/deck-menus/tests/e2e_deck_menus.py
     SDL_VIDEODRIVER=offscreen python3 examples/deck-menus/tests/e2e_deck_menus.py
@@ -35,6 +36,11 @@ MARK_RGB = (242, 246, 252)
 CHECK_X0, CHECK_X1 = 11, 25
 
 LIGHT, DARK, APPLY = 10, 11, 12
+LAYOUT, ARRANGE, DELETE = 20, 21, 22
+L_TITLE, L_CONTENT, L_SECTION = 30, 31, 32
+FRONT, BACK, ALIGN = 40, 41, 42
+A_LEFT, A_CENTER = 50, 51
+HIGHLIGHT_RGB = (58, 118, 212)  # sdlhost MENU_ITEM_HIGHLIGHT_BG
 
 
 class Fixture:
@@ -185,7 +191,7 @@ def scenario(f: Fixture) -> None:
     f.control("key f10")
     f.control("key up")
     f.control("key enter")
-    els = f.wait("apply counted", lambda e: e[2]["text"].endswith("applied=1"))
+    els = f.wait("apply counted", lambda e: "applied=1 " in e[2]["text"])
     check("ordinary command: activates once, choice unchanged, no checked key",
           f.drain() == ["ACTION apply origin=local"] and checked(els, DARK) is True and "checked" not in els[APPLY])
 
@@ -207,6 +213,94 @@ def scenario(f: Fixture) -> None:
     check("menus never take the title field's keyboard", f.drain() == ["COMMIT text=DeckX", "COMMIT text=DeckXY"])
 
 
+def is_open(els: dict, el_id: int) -> bool:
+    return els[el_id]["bounds"]["width"] > 0
+
+
+def submenu_scenario(f: Fixture, scale: float) -> None:
+    """#134: Slide > Layout and Slide > Arrange > Align, three levels."""
+    els = f.by_id()
+    check("inspect: parents say submenu and have no action",
+          all(els[k].get("submenu") is True and els[k]["actions"] == [] for k in (LAYOUT, ARRANGE, ALIGN)),
+          {k: els[k] for k in (LAYOUT, ARRANGE, ALIGN)})
+    check("inspect: nested items name their parent; the current layout is checked",
+          els[L_TITLE].get("menu_parent") == LAYOUT and els[ALIGN].get("menu_parent") == ARRANGE
+          and els[A_CENTER].get("menu_parent") == ALIGN and checked(els, L_TITLE) is True
+          and checked(els, L_SECTION) is False, {k: els[k] for k in (L_TITLE, L_SECTION, A_CENTER)})
+    check("inspect: top-level commands keep the old shape",
+          "submenu" not in els[DELETE] and "menu_parent" not in els[DELETE] and "menu_parent" not in els[LAYOUT])
+    check("inspect: closed submenus list their items with zero bounds",
+          not any(is_open(els, k) for k in (L_TITLE, FRONT, A_CENTER)))
+
+    # Pointer: open Slide, hover Layout (opens), move in, click Section Header.
+    f.click_el(f.title("Slide"))
+    els = f.wait("Slide open", lambda e: is_open(e, LAYOUT))
+    f.move_el(els[LAYOUT])
+    els = f.wait("Layout opened by hover", lambda e: is_open(e, L_SECTION))
+    check("pointer: the submenu opens beside its parent row",
+          els[L_TITLE]["bounds"]["x"] >= els[LAYOUT]["bounds"]["x"] + els[LAYOUT]["bounds"]["width"] - 8
+          and els[L_TITLE]["bounds"]["y"] == els[LAYOUT]["bounds"]["y"])
+    f.move_el(els[L_SECTION])
+    f.click_el(els[L_SECTION])
+    els = f.wait("Section checked", lambda e: checked(e, L_SECTION) is True)
+    check("pointer: one local activation, the whole chain closes, the check moves",
+          f.drain() == ["ACTION layout-section origin=local"] and not is_open(els, LAYOUT)
+          and not is_open(els, L_SECTION) and checked(els, L_TITLE) is False)
+
+    # Pointer, three levels: hover Arrange, then Align, screenshot the chain.
+    f.click_el(f.title("Slide"))
+    els = f.wait("Slide open", lambda e: is_open(e, ARRANGE))
+    f.move_el(els[ARRANGE])
+    els = f.wait("Arrange open", lambda e: is_open(e, ALIGN))
+    f.move_el(els[ALIGN])
+    els = f.wait("Align open", lambda e: is_open(e, A_CENTER))
+    f.move_el(els[A_CENTER])
+    w, h, rgb = f.screenshot("slide-arrange-align.png")
+    b = els[A_CENTER]["bounds"]
+    x, y = int((b["x"] + b["width"] - 12) * scale), int((b["y"] + b["height"] / 2) * scale)
+    i = (y * w + x) * 3
+    check("screenshot: the third level paints its highlighted row",
+          rgb_close((rgb[i], rgb[i + 1], rgb[i + 2]), HIGHLIGHT_RGB, tol=2), (rgb[i], rgb[i + 1], rgb[i + 2]))
+    f.control("key escape")
+    els = f.wait("chain closed", lambda e: not is_open(e, A_CENTER) and not is_open(e, ARRANGE))
+    check("Escape closes the whole chain and runs nothing", f.drain() == [])
+
+    # Keyboard: F10, Right to Slide, Down to Arrange, Right in, Down skips the
+    # disabled Send to Back, Right into Align, Left back out, Right, Down, Enter.
+    f.control("key f10")
+    f.control("key right")
+    f.control("key down")
+    f.control("key right")
+    els = f.wait("Arrange open by keyboard", lambda e: is_open(e, FRONT))
+    f.control("key down")
+    f.control("key right")
+    els = f.wait("Align open by keyboard", lambda e: is_open(e, A_LEFT))
+    f.control("key left")
+    els = f.wait("Left closes only Align", lambda e: not is_open(e, A_LEFT) and is_open(e, FRONT))
+    f.control("key right")
+    f.control("key down")
+    f.control("key enter")
+    els = f.wait("all closed", lambda e: not is_open(e, ARRANGE))
+    check("keyboard: Enter three levels down runs Center once", f.drain() == ["ACTION align-center origin=local"])
+
+    # The nested command's shortcut works with every menu closed.
+    f.control(f"key {PRIMARY}+b")
+    check("shortcut: a nested command's chord activates it once", f.drain() == ["ACTION align-center origin=local"])
+
+    # Driver: invoke a nested command directly; a parent is not a command.
+    reply = f.invoke(L_CONTENT)
+    check("driver: invoking a nested command succeeds", reply.get("ok") is True, reply)
+    f.wait("Content checked", lambda e: checked(e, L_CONTENT) is True)
+    check("driver: one driver activation", f.drain() == ["ACTION layout-content origin=driver"])
+    reply = f.invoke(LAYOUT)
+    check("driver: a parent cannot be invoked", reply.get("ok") is False, reply)
+    check("driver: nothing ran", f.drain() == [])
+
+    # The title field kept the keyboard throughout.
+    f.control("text Z")
+    check("submenus never take the title field's keyboard", f.drain() == ["COMMIT text=DeckXYZ"])
+
+
 def main() -> int:
     os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
     os.environ.setdefault("SDL_AUDIODRIVER", "dummy")
@@ -225,6 +319,10 @@ def main() -> int:
         f = Fixture(app, client, out, sock_dir)
         try:
             scenario(f)
+            info = f.control("window-info")
+            win = info.split(" win=")[1].split(" ")[0].split("x")
+            out_px = info.split(" output=")[1].split(" ")[0].split("x")
+            submenu_scenario(f, int(out_px[0]) / int(win[0]))
         finally:
             code = f.close()  # stops the child before its directories go away
         check("window exits 0", code == 0, code)

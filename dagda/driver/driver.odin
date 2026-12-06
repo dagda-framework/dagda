@@ -183,6 +183,22 @@ write_menu_check :: proc(b: ^strings.Builder, table: []dagda.Menu_Check, el: dag
 	strings.write_string(b, checked ? ",\"checked\":true" : ",\"checked\":false")
 }
 
+// write_menu_tree adds "submenu":true for a menu item that opens a submenu
+// and "menu_parent":<id> for an item inside one (see dagda.menu_tree_of).
+// Top-level items without a submenu, and other elements, omit both keys.
+write_menu_tree :: proc(b: ^strings.Builder, table: []dagda.Menu_Tree_Entry, el: dagda.Resolved_Element) {
+	entry, ok := dagda.menu_tree_lookup(table, el.info.id)
+	if !ok {
+		return
+	}
+	if entry.submenu {
+		strings.write_string(b, ",\"submenu\":true")
+	}
+	if entry.has_parent {
+		fmt.sbprintf(b, ",\"menu_parent\":%d", u64(entry.parent))
+	}
+}
+
 toggle_state_maybe :: proc(frame: dagda.Frame, el: dagda.Resolved_Element) -> Maybe(dagda.Toggle_State) {
 	if el.kind != .Button {
 		return nil
@@ -344,6 +360,7 @@ write_resolved_element :: proc(b: ^strings.Builder, frame: dagda.Frame, el: dagd
 	write_label_style(b, dagda.label_style_of(frame, el.info.id))
 	write_toggle_state(b, toggle_state_maybe(frame, el))
 	write_menu_check(b, frame.menu_checks, el)
+	write_menu_tree(b, frame.menu_tree, el)
 	write_tooltip(b, frame, el)
 	write_dropdown(b, frame, el)
 	if angle := dagda.rotation_of(frame, el.info.id); angle != 0 {

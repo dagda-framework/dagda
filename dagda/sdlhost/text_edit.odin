@@ -114,6 +114,7 @@ Text_Edit_State :: struct {
 	has_preferred_x: bool,
 	preferred_x:     f32,
 	scroll_offsets:  map[dagda.Object_Id][2]f32,
+	typing_styles:   [dynamic]Typing_Style_Entry,
 	session:         dagda.Text_Session,
 	// Session-owned snapshot of the composing field's
 	// committed text, cloned at composition start and
@@ -540,7 +541,8 @@ text_edit_clamped_scroll_2d :: proc(
 				pre_caret = text_edit_preedit_caret_bytes(&te.session)
 			}
 		}
-		layout := styled_text_layout_build(font, frame, bounds, committed, rich, LABEL_TEXT_COLOR, composing, preedit, sel_s, sel_e, pre_caret)
+		ts := te != nil ? typing_style_of(te.typing_styles[:], id) : nil
+		layout := styled_text_layout_build(font, frame, bounds, committed, rich, LABEL_TEXT_COLOR, composing, preedit, sel_s, sel_e, pre_caret, typing_style = ts)
 		defer styled_text_layout_destroy(&layout)
 		return styled_layout_clamped_scroll(&layout, te, id)
 	}
@@ -590,7 +592,8 @@ text_edit_sync_scroll :: proc(
 		sel_s, sel_e := dagda.selection_bounds(&te.session)
 		preedit := composing ? te.session.preedit : ""
 		pre_caret := composing ? text_edit_preedit_caret_bytes(&te.session) : 0
-		layout := styled_text_layout_build(font, frame, el.bounds, el.text, rich, LABEL_TEXT_COLOR, composing, preedit, sel_s, sel_e, pre_caret)
+		ts := typing_style_of(te.typing_styles[:], te.active_id)
+		layout := styled_text_layout_build(font, frame, el.bounds, el.text, rich, LABEL_TEXT_COLOR, composing, preedit, sel_s, sel_e, pre_caret, typing_style = ts)
 		defer styled_text_layout_destroy(&layout)
 		styled_layout_sync_scroll(&layout, font, te, te.active_id)
 		return
@@ -668,7 +671,8 @@ text_edit_caret_pos :: proc(
 			sel_s, sel_e := dagda.selection_bounds(&te.session)
 			preedit := composing ? te.session.preedit : ""
 			pre_caret := composing ? text_edit_preedit_caret_bytes(&te.session) : 0
-			layout := styled_text_layout_build(font, frame, bounds, committed, rich, LABEL_TEXT_COLOR, composing, preedit, sel_s, sel_e, pre_caret)
+			ts := typing_style_of(te.typing_styles[:], te.active_id)
+			layout := styled_text_layout_build(font, frame, bounds, committed, rich, LABEL_TEXT_COLOR, composing, preedit, sel_s, sel_e, pre_caret, typing_style = ts)
 			defer styled_text_layout_destroy(&layout)
 			sx, sy := styled_layout_clamped_scroll(&layout, te, te.active_id)
 			cx, cy, cpx, _, _ := styled_layout_caret(&layout, font, te.session.caret)
@@ -718,6 +722,7 @@ text_edit_destroy :: proc(te: ^Text_Edit_State) {
 	text_edit_snapshot_clear(te)
 	dagda.text_session_destroy(&te.session)
 	delete(te.scroll_offsets)
+	delete(te.typing_styles)
 	te.scroll_offsets = nil
 	te.has_saved = false
 	te.focused = false
@@ -1996,7 +2001,8 @@ text_edit_draw :: proc(
 				font_draw_text(&h.font, r, ph_entry.text, tx, ty, px, ph_color, scale_x, scale_y)
 			}
 		}
-		layout := styled_text_layout_build(&h.font, h.frame, bounds, committed, rich, palette.text, composing, preedit, sel_s, sel_e, pre_caret)
+		ts := typing_style_of(h.text_edit.typing_styles[:], id)
+		layout := styled_text_layout_build(&h.font, h.frame, bounds, committed, rich, palette.text, composing, preedit, sel_s, sel_e, pre_caret, typing_style = ts)
 		defer styled_text_layout_destroy(&layout)
 		if focused {
 			styled_layout_sync_scroll(&layout, &h.font, &h.text_edit, id)

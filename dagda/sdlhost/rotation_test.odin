@@ -1,9 +1,11 @@
 package sdlhost
 
 import "core:mem"
+import "core:strings"
 import "core:sync"
 import "core:testing"
 import "dagda:dagda"
+import "dagda:dagda/driver"
 import sdl "vendor:sdl3"
 
 // Minimal valid 1x1 bright-green uncompressed PNG (RGBA 0, 255, 0, 255).
@@ -266,4 +268,57 @@ test_zoomed_styled_multiline_placeholder_uses_zoom_layout :: proc(t: ^testing.T)
 	testing.expect(t, px_zoomed > px_base * 1.5)
 	host_draw(&h)
 	_ = sdl.RenderPresent(ren)
+}
+
+@(test)
+test_driver_frame_retains_menu_tree_and_rotations :: proc(t: ^testing.T) {
+	RECT_ID :: dagda.Object_Id(50)
+	SUB_PARENT_ID :: dagda.Object_Id(500)
+	SUB_CHILD_ID :: dagda.Object_Id(501)
+	S :: struct {
+		elems: [1]dagda.Canvas_Element,
+	}
+	st := S{elems = {{info = {id = RECT_ID, role = "rot.rect"}, kind = .Rectangle, bounds = {80, 80, 120, 60}}}}
+	rots := [1]dagda.Element_Rotation{{id = RECT_ID, angle_degrees = 45}}
+	top_items := [1]Menu_Item{{{id = SUB_PARENT_ID, role = "menu.arrange"}, "Arrange", true}}
+	sub_items := [1]Menu_Item{{{id = SUB_CHILD_ID, role = "menu.front"}, "Bring to Front", true}}
+	menus := [1]Menu{{"Slide", top_items[:]}}
+	submenus := [1]Submenu{{SUB_PARENT_ID, sub_items[:]}}
+
+	h: Host
+	h.viewport = {480, 320}
+	h.app = App{
+		title     = "rot-submenu",
+		width     = 480,
+		height    = 320,
+		user_data = &st,
+		canvas    = proc(data: rawptr) -> dagda.Canvas {
+			s := (^S)(data)
+			return {size = {480, 320}, elements = s.elems[:]}
+		},
+		menus     = menus[:],
+		submenus  = submenus[:],
+		rotations = rots[:],
+	}
+	defer {
+		delete(h.rotations)
+		delete(h.driver_menu_checks)
+		delete(h.driver_menu_tree)
+		delete(h.menu_walk_levels)
+		dagda.frame_destroy(&h.driver_frame)
+		dagda.frame_destroy(&h.frame)
+	}
+	testing.expect(t, host_rebuild_frame(&h))
+	df := host_driver_frame(&h)
+	testing.expect_value(t, dagda.rotation_of(df^, RECT_ID), f32(45))
+	parent_entry, pok := dagda.menu_tree_of(df^, SUB_PARENT_ID)
+	testing.expect(t, pok && parent_entry.submenu && !parent_entry.has_parent)
+	child_entry, cok := dagda.menu_tree_of(df^, SUB_CHILD_ID)
+	testing.expect(t, cok && child_entry.has_parent && child_entry.parent == SUB_PARENT_ID && !child_entry.submenu)
+
+	resp, _ := driver.dispatch(df^, nil, nil, `{"op":"inspect"}`)
+	defer delete(resp)
+	testing.expect(t, strings.contains(resp, `"rotation":45`))
+	testing.expect(t, strings.contains(resp, `"submenu":true`))
+	testing.expect(t, strings.contains(resp, `"menu_parent":500`))
 }
