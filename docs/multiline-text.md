@@ -309,3 +309,44 @@ same actions use the Command modifier instead; this script's
 injected Control chords are its Linux form. A passing run
 ends with all 25 scenarios marked `PASS`.
 
+
+## Selection for formatting commands
+
+A formatting toolbar needs the active field ID, anchor, and caret as soon as the user changes the selection, including when the document bytes stay the same. Anchor and caret refer to grapheme boundaries in committed UTF-8 text. Their order preserves the direction of the selection. A collapsed selection identifies the insertion point for subsequent typing. Losing the editing target clears the selection reported to the app. The IME's cursor inside temporary marked text is separate.
+
+The acceptance case starts with `Sales grew 20%`. Drag backward from the end to the start of `grew`. The app should observe anchor 14 and caret 6 before any edit is committed. Activating a formatting control that preserves text focus should leave those endpoints intact. An unchanged rebuild should produce no additional selection notification. The same contract applies when the user changes the selection with the keyboard.
+
+### API: `App.on_text_selection`
+
+```odin
+on_text_selection: proc(user_data: rawptr, selection: sdlhost.Text_Selection) -> bool
+
+Text_Selection :: struct {
+	active:        bool,           // false: no editable field has text focus; the rest is zero
+	id:            dagda.Object_Id, // may be 0, a valid ID; test active
+	anchor:        int,            // committed UTF-8 bytes, grapheme boundaries,
+	caret:         int,            // caret < anchor is a backward selection
+	composing:     bool,
+	preedit_start: int,            // UTF-8 bytes into the preedit text itself,
+	preedit_end:   int,            // zero unless composing
+}
+```
+
+The observer is opt-in. When it is nil, nothing changes for existing apps.
+
+- **When it runs.** The host calls it on the host thread after the event, driver poll, or rebuild that changed the value. That includes pointer drags, Shift+arrow and other keyboard moves, and clicks that only move the caret, none of which commit text.
+- **Driver commands.** When several driver commands arrive in one socket write, the host runs the observer after each applied command, including any rebuild the observer asks for. The next command, such as an `inspect`, therefore already sees the new selection and the repainted toolbar.
+- **No repeats.** It is never called twice in a row with the same value. An unchanged rebuild produces no call, and neither does a click on a control that keeps text focus through `keep_text_focus_on_press`.
+- **Losing the field.** When the field loses text focus or leaves the frame, the host calls it once with `active = false`. Switching straight from one field to another produces one call, carrying the new field.
+- **Repainting.** Return true to rebuild the frame, for example to repaint a toolbar. The host compares again after that rebuild, so an observer that repaints does not call itself again. If the app's own rebuilds keep moving the selection, the host stops after four rounds in one pass and reports what remains at the next one.
+- **Preedit.** Anchor and caret never include an IME preedit. `composing` and the preedit offsets describe the IME's cursor or target clause inside its temporary marked text. A preedit update changes them; committing the text moves the caret.
+- **Toolbar commands.** A command reads the same committed selection with `sdlhost.saved_text_focus()`, as the example's Bold button does.
+- **Restoring focus.** `restore_text_focus` returns false inside the observer.
+- **Shutdown.** The observer is not called at shutdown.
+
+`examples/selection-observer` shows the toolbar pattern. Its acceptance test covers the backward drag (anchor 14, caret 6 on field 0), the Bold toolbar click, unchanged rebuilds, keyboard moves, preedit, blur, removal, and switching fields. Run it on both video drivers:
+
+```sh
+SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy python3 examples/selection-observer/tests/e2e_selection_observer.py
+SDL_VIDEODRIVER=offscreen SDL_AUDIODRIVER=dummy python3 examples/selection-observer/tests/e2e_selection_observer.py
+```
