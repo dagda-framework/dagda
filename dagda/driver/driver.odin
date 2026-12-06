@@ -223,6 +223,35 @@ write_tooltip :: proc(b: ^strings.Builder, frame: dagda.Frame, el: dagda.Resolve
 	strings.write_byte(b, '}')
 }
 
+// write_dropdown adds "dropdown":{"kind","expanded","enabled","selected"} to a
+// control with a resolved dropdown (selected is an option ID or null; the
+// value is the element's own text), and "option":{"dropdown","selected"} to
+// each listed option. Other elements are unchanged.
+write_dropdown :: proc(b: ^strings.Builder, frame: dagda.Frame, el: dagda.Resolved_Element) {
+	if e, ok := dagda.dropdown_of(frame, el.info.id); ok {
+		strings.write_string(b, ",\"dropdown\":{\"kind\":")
+		write_json_string(b, e.kind == .Editable ? "editable" : "list")
+		strings.write_string(b, e.expanded ? ",\"expanded\":true" : ",\"expanded\":false")
+		strings.write_string(b, e.disabled ? ",\"enabled\":false" : ",\"enabled\":true")
+		strings.write_string(b, ",\"selected\":")
+		if sel, has := e.selected.?; has {
+			strings.write_u64(b, u64(sel))
+		} else {
+			strings.write_string(b, "null")
+		}
+		strings.write_byte(b, '}')
+		return
+	}
+	if !el.window_overlay {
+		return
+	}
+	if e, _, selected, ok := dagda.dropdown_option_of(frame, el.info.id); ok {
+		strings.write_string(b, ",\"option\":{\"dropdown\":")
+		strings.write_u64(b, u64(e.id))
+		strings.write_string(b, selected ? ",\"selected\":true}" : ",\"selected\":false}")
+	}
+}
+
 write_resolved_element :: proc(b: ^strings.Builder, frame: dagda.Frame, el: dagda.Resolved_Element) {
 	strings.write_string(b, "{\"id\":")
 	strings.write_u64(b, u64(el.info.id))
@@ -316,6 +345,7 @@ write_resolved_element :: proc(b: ^strings.Builder, frame: dagda.Frame, el: dagd
 	write_toggle_state(b, toggle_state_maybe(frame, el))
 	write_menu_check(b, frame.menu_checks, el)
 	write_tooltip(b, frame, el)
+	write_dropdown(b, frame, el)
 	strings.write_string(b, ",\"actions\":[")
 	first := true
 	if .Activate in el.actions {

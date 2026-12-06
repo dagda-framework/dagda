@@ -49,7 +49,16 @@ Action_Dispatch :: struct {
 @(private="package")
 action_dispatch_trampoline :: proc(user_data: rawptr, id: dagda.Object_Id, action: dagda.Action) -> bool {
 	d := (^Action_Dispatch)(user_data)
-	if d == nil || d.handler == nil {
+	if d == nil {
+		return false
+	}
+	// A driver invoking a dropdown option chooses it through App.on_dropdown.
+	if d.origin == .Driver && dispatch_host != nil && action == .Activate {
+		if handled, accepted := dropdown_driver_choose(dispatch_host, id); handled {
+			return accepted
+		}
+	}
+	if d.handler == nil {
 		return false
 	}
 	prev := dispatch_action_origin
@@ -494,6 +503,17 @@ App :: struct {
 	// Optional drag-over hover feedback (Enter, Move, Leave) while an external
 	// drop gesture moves over the window. Return true to request one rebuild.
 	on_drop_hover: proc(user_data: rawptr, ev: Drop_Hover_Event) -> bool,
+	// Optional borrowed table of dropdowns (combo boxes) bound to existing
+	// controls (see dagda.Dropdown and docs/dropdowns.md): a .List dropdown on
+	// a .Button, or an .Editable dropdown on a single-line editable field.
+	// Refresh entries, options and selections in the host-thread builder; the
+	// open list follows its control and option IDs across rebuilds.
+	dropdowns: []dagda.Dropdown,
+	// Called on the host thread when the person chooses an option, submits or
+	// reverts an .Editable dropdown's text, or a driver invokes an option's
+	// .Activate. current_action_origin() reports .Local or .Driver during the
+	// call. The host rebuilds after every local choice whatever the result.
+	on_dropdown: proc(user_data: rawptr, choice: Dropdown_Choice) -> Dropdown_Result,
 }
 
 Run_Options :: struct {
@@ -624,6 +644,9 @@ Host :: struct {
 	toggle_buttons:       [dynamic]dagda.Toggle_Button,     // backs frame.toggle_buttons
 	tooltips:             [dynamic]dagda.Tooltip_Entry,     // backs frame.tooltips
 	tooltip:              Tooltip_State,
+	popup:                Control_Popup,                    // open dropdown list
+	dropdown_entries:     [dynamic]dagda.Dropdown_Entry,    // backs frame.dropdowns
+	dropdown_options:     [dynamic]dagda.Dropdown_Option,   // validated options of dropdown_entries
 	styled_texts:         [dynamic]dagda.Styled_Text_Entry, // backs frame.styled_texts
 	styled_text_spans:    [dynamic]dagda.Text_Style_Span,
 	styled_text_aligns:   [dynamic]dagda.Text_Paragraph_Align,
@@ -796,6 +819,10 @@ host_rebuild_frame :: proc(h: ^Host) -> bool {
 		h.has_focus_restore = false
 		return false
 	}
+	if !host_resolve_dropdowns(h) {
+		h.has_focus_restore = false
+		return false
+	}
 	prune_image_cache(h)
 	// An external replacement of the composing field's text
 	// is decided here, synchronously on the host thread,
@@ -825,6 +852,7 @@ host_rebuild_frame :: proc(h: ^Host) -> bool {
 	text_edit_reconcile(&h.text_edit, h.ime_window, &h.font, h.frame, h.app.text_edit, h.app.editable_text_targets, h.app.multiline_text_targets)
 	host_apply_focus_restore(h)
 	menu_reconcile(h)
+	dropdown_reconcile(h)
 	if !host_resolve_tooltips(h) {
 		return false
 	}
@@ -1008,6 +1036,9 @@ host_draw :: proc(h: ^Host) {
 		case .Label:
 			if text_edit_is_target(h.app.text_edit, h.app.editable_text_targets, el.info.id) {
 				text_edit_draw(h, el.info.id, el.bounds, el.text, h.text_edit.focused && h.text_edit.active_id == el.info.id, scale_x, scale_y)
+				if dd, is_dd := dagda.dropdown_of(h.frame, el.info.id); is_dd {
+					dropdown_draw_editable_chevron(h, el, dd, scale_x, scale_y)
+				}
 			} else {
 				label_draw(h, el.bounds, el.text, dagda.label_style_of(h.frame, el.info.id), scale_x, scale_y, el.info.id, true)
 			}
@@ -1036,6 +1067,7 @@ host_draw :: proc(h: ^Host) {
 		sdl.SetRenderClipRect(r, nil)
 	}
 	menu_draw(h, scale_x, scale_y)
+	dropdown_draw_popup(h, scale_x, scale_y)
 	tooltip_draw(h, scale_x, scale_y)
 }
 
@@ -1281,6 +1313,11 @@ push_sdl_key :: proc(window: ^sdl.Window, name: string) -> bool {
 	case "alt+down":
 		key = sdl.K_DOWN
 		mod = sdl.KMOD_LALT
+	case "alt+up":
+		key = sdl.K_UP
+		mod = sdl.KMOD_LALT
+	case "f4":
+		key = sdl.K_F4
 	case "pageup":
 		key = sdl.K_PAGEUP
 	case "pagedown":
@@ -1971,12 +2008,37 @@ host_dispatch_key_event :: proc(h: ^Host, ev: ^sdl.Event) -> (needs_rebuild: boo
 		return
 	}
 
-	menu_consumed, menu_rebuild := menu_handle_key_event(h, ev)
+	// An open dropdown list sees keys before the (closed) menus; otherwise
+	// menus and their shortcuts come first.
+	popup_first := control_popup_is_open(h)
+	if popup_first {
+		consumed, rebuild := dropdown_handle_key_event(h, ev)
+		if rebuild {
+			needs_rebuild = true
+		}
+		if consumed {
+			return
+		}
+	}
+	// Menus never open over an open list, even from keys its field keeps.
+	menu_consumed, menu_rebuild: bool
+	if !popup_first {
+		menu_consumed, menu_rebuild = menu_handle_key_event(h, ev)
+	}
 	if menu_rebuild {
 		needs_rebuild = true
 	}
 	if menu_consumed {
 		return
+	}
+	if !popup_first {
+		consumed, rebuild := dropdown_handle_key_event(h, ev)
+		if rebuild {
+			needs_rebuild = true
+		}
+		if consumed {
+			return
+		}
 	}
 
 	tres := text_edit_handle_event(
@@ -2161,6 +2223,9 @@ host_dispatch_text_event :: proc(h: ^Host, ev: ^sdl.Event) -> bool {
 	if menu_is_open(&h.menu) && !menu_is_composing(h) {
 		return true
 	}
+	if !dropdown_text_event_allowed(h, ev) {
+		return true
+	}
 	tres := text_edit_handle_event(
 		&h.text_edit,
 		h.ime_window,
@@ -2238,7 +2303,18 @@ host_dispatch_mouse_event :: proc(h: ^Host, ev: ^sdl.Event) -> bool {
 	captured := h.text_edit.dragging || (h.pointer.active && h.pointer.region != .Interior)
 	menu_consumed, menu_rebuild: bool
 	if !captured || (ev.type != .MOUSE_MOTION && ev.type != .MOUSE_BUTTON_UP) {
-		menu_consumed, menu_rebuild = menu_handle_mouse_event(h, ev)
+		// An open dropdown list owns the pointer; a closed one only takes
+		// presses that menus did not.
+		popup_first := control_popup_is_open(h)
+		if popup_first {
+			menu_consumed, menu_rebuild = dropdown_handle_mouse_event(h, ev)
+		}
+		if !menu_consumed {
+			menu_consumed, menu_rebuild = menu_handle_mouse_event(h, ev)
+		}
+		if !menu_consumed && !popup_first {
+			menu_consumed, menu_rebuild = dropdown_handle_mouse_event(h, ev)
+		}
 	}
 	if menu_rebuild {
 		if !host_rebuild_frame(h) {
@@ -2650,6 +2726,8 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 	defer delete(h.label_styles)
 	defer delete(h.toggle_buttons)
 	defer delete(h.tooltips)
+	defer delete(h.dropdown_entries)
+	defer delete(h.dropdown_options)
 	defer delete(h.styled_texts)
 	defer delete(h.styled_text_spans)
 	defer delete(h.styled_text_aligns)
@@ -2754,7 +2832,17 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 						exit_code = 1
 						running = false
 					}
-				case .MOUSE_WHEEL, .PINCH_UPDATE:
+				case .MOUSE_WHEEL:
+					if h.popup.kind == .Dropdown {
+						if !host_dispatch_mouse_event(&h, &ev) {
+							exit_code = 1
+							running = false
+						}
+					} else if !host_dispatch_zoom_event(&h, &ev) {
+						exit_code = 1
+						running = false
+					}
+				case .PINCH_UPDATE:
 					if !host_dispatch_zoom_event(&h, &ev) {
 						exit_code = 1
 						running = false
@@ -2809,7 +2897,7 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 			prev_host := dispatch_host
 			dispatch_host = &h
 			driver_action := Action_Dispatch{handler = h.app.handle, user_data = h.app.user_data, origin = .Driver}
-			driver_handler: dagda.Action_Handler = h.app.handle != nil ? action_dispatch_trampoline : nil
+			driver_handler: dagda.Action_Handler = h.app.handle != nil || h.app.on_dropdown != nil ? action_dispatch_trampoline : nil
 			applied, rebuild_failed: bool
 			if h.app.edits.handler != nil {
 				applied, rebuild_failed = driver.server_poll_edits(&srv, host_driver_frame(&h), driver_handler, &driver_action, h.app.edits, &h, host_rebuild_cb)

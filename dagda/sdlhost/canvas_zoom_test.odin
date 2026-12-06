@@ -1,9 +1,11 @@
 package sdlhost
 
 import "core:math"
+import "core:strings"
 import "core:sync"
 import "core:testing"
 import "dagda:dagda"
+import "dagda:dagda/driver"
 import sdl "vendor:sdl3"
 
 @(private = "file")
@@ -191,6 +193,34 @@ test_canvas_zoom_crisp_text_pointer_driver_and_gestures :: proc(t: ^testing.T) {
 	testing.expect(t, host_dispatch_zoom_event(&h, &pinch))
 	testing.expect_value(t, a.zoom_calls, 2)
 	_ = menu_close(&h)
+
+	// 4. Combined assertion: zoom + chrome dropdown + checked menu item all survive in
+	//    driver inspect, inspect-role, and hit-test through the same augmented Frame.
+	dd_opts := [1]dagda.Dropdown_Option{{info = {id = 50, role = "dd.opt"}, text = "100%"}}
+	dropdowns := [1]dagda.Dropdown{{id = CZ_CHROME_ID, kind = .List, options = dd_opts[:], selected = dagda.Object_Id(50)}}
+	checks := [1]dagda.Menu_Check{{id = CZ_MENU_ITEM_ID, checked = true}}
+	h.app.dropdowns = dropdowns[:]
+	h.app.menu_checks = checks[:]
+	a.zoom.scale = 2.0
+	a.zoom.pan = {0, 0}
+	testing.expect(t, host_rebuild_frame(&h))
+	defer {
+		delete(h.dropdown_entries)
+		delete(h.dropdown_options)
+		delete(h.driver_menu_checks)
+	}
+	df := host_driver_frame(&h)^
+	testing.expect(t, df.has_zoom && len(df.dropdowns) == 1 && len(df.menu_checks) == 1)
+	rep_all, _ := driver.dispatch(df, nil, nil, `{"op":"inspect"}`)
+	defer delete(rep_all)
+	testing.expect(t, strings.contains(rep_all, `"dropdown":{"kind":"list"`))
+	testing.expect(t, strings.contains(rep_all, `"checked":true`))
+	rep_role, _ := driver.dispatch(df, nil, nil, `{"op":"inspect","role":"chrome.btn"}`)
+	defer delete(rep_role)
+	testing.expect(t, strings.contains(rep_role, `"dropdown":{"kind":"list"`))
+	rep_hit_ch, _ := driver.dispatch(df, nil, nil, `{"op":"hit-test","x":100,"y":40}`)
+	defer delete(rep_hit_ch)
+	testing.expect(t, strings.contains(rep_hit_ch, `"id":1`))
 }
 
 @(test)

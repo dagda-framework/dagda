@@ -52,7 +52,7 @@ Hover_State :: struct {
 
 // Window menus own the whole painted bar, including gaps between titles.
 hover_over_menu :: proc(h: ^Host, p: dagda.Point) -> bool {
-	return menu_is_open(&h.menu) || (menu_bar_visible(h) && dagda.contains({0, 0, h.viewport.width, MENU_BAR_HEIGHT}, p))
+	return menu_is_open(&h.menu) || control_popup_is_open(h) || (menu_bar_visible(h) && dagda.contains({0, 0, h.viewport.width, MENU_BAR_HEIGHT}, p))
 }
 
 hover_target :: proc(h: ^Host, p: dagda.Point) -> (ev: Hover_Event, has_zone: bool) {
