@@ -1924,8 +1924,20 @@ text_edit_draw :: proc(
 	prev_clip, prev_clip_enabled := text_box_push_interior_clip(r, bounds, scale_x, scale_y)
 	defer text_box_pop_clip(r, prev_clip, prev_clip_enabled)
 
+	is_composing_now := focused && dagda.is_composing(&h.text_edit.session)
+	ph_entry: Text_Placeholder
+	show_placeholder := false
+	ph_color: sdl.Color
+	if len(committed) == 0 && !is_composing_now {
+		if entry, ok := text_placeholder_of(h.app.text_placeholders, id); ok {
+			ph_entry = entry
+			show_placeholder = true
+			ph_color = text_placeholder_color(entry, palette)
+		}
+	}
+
 	if rich, has_rich := dagda.styled_text_of(h.frame, id); has_rich {
-		composing := focused && dagda.is_composing(&h.text_edit.session)
+		composing := is_composing_now
 		sel_s, sel_e := 0, 0
 		preedit := ""
 		pre_caret := 0
@@ -1934,6 +1946,14 @@ text_edit_draw :: proc(
 			if composing {
 				preedit = h.text_edit.session.preedit
 				pre_caret = text_edit_preedit_caret_bytes(&h.text_edit.session)
+			}
+		}
+		if show_placeholder {
+			if text_edit_is_multiline(h.app.text_edit, h.app.editable_text_targets, h.app.multiline_text_targets, id) {
+				mtx, first_line_y, mpx, line_h, _, _ := text_edit_multiline_layout(h.frame, bounds)
+				text_placeholder_draw_multiline(h, ph_entry.text, mtx, first_line_y, mpx, line_h, text_edit_visible_rect(h.frame, bounds), ph_color, scale_x, scale_y)
+			} else {
+				font_draw_text(&h.font, r, ph_entry.text, tx, ty, px, ph_color, scale_x, scale_y)
 			}
 		}
 		layout := styled_text_layout_build(&h.font, h.frame, bounds, committed, rich, palette.text, composing, preedit, sel_s, sel_e, pre_caret)
@@ -1954,6 +1974,8 @@ text_edit_draw :: proc(
 			draw_x := tx - scroll
 			if len(committed) > 0 {
 				font_draw_text(&h.font, r, committed, draw_x, ty, px, palette.text, scale_x, scale_y)
+			} else if show_placeholder {
+				font_draw_text(&h.font, r, ph_entry.text, tx, ty, px, ph_color, scale_x, scale_y)
 			}
 			return
 		}
@@ -2006,6 +2028,8 @@ text_edit_draw :: proc(
 			if len(committed) > 0 {
 				baseline := ty + font_ascender_styled(&h.font, px, .Regular)
 				editing_draw_run(&h.font, r, committed, draw_x, baseline, px, .Regular, palette.text, palette, sel_start, sel_end, scale_x, scale_y)
+			} else if show_placeholder {
+				font_draw_text(&h.font, r, ph_entry.text, draw_x, ty, px, ph_color, scale_x, scale_y)
 			}
 		}
 
@@ -2028,7 +2052,11 @@ text_edit_draw :: proc(
 	draw_x := mtx - sx
 	caret_h := mpx + 6
 
-	composing := focused && dagda.is_composing(&h.text_edit.session)
+	if show_placeholder {
+		text_placeholder_draw_multiline(h, ph_entry.text, draw_x, first_line_y - sy, mpx, line_h, vis, ph_color, scale_x, scale_y)
+	}
+
+	composing := is_composing_now
 	sel_start, sel_end := 0, 0
 	if focused {
 		sel_start, sel_end = dagda.selection_bounds(&h.text_edit.session)

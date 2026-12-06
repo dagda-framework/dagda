@@ -492,6 +492,10 @@ App :: struct {
 	// .Activate. current_action_origin() reports .Local or .Driver during the
 	// call. The host rebuilds after every local choice whatever the result.
 	on_dropdown: proc(user_data: rawptr, choice: Dropdown_Choice) -> Dropdown_Result,
+	// Optional borrowed table of visual placeholder text drawn inside empty
+	// editable fields (see Text_Placeholder). Hidden from the first keystroke
+	// or IME preedit, and never part of committed text, driver values, or undo.
+	text_placeholders: []Text_Placeholder,
 }
 
 Run_Options :: struct {
