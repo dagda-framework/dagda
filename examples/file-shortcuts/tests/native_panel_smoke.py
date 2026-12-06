@@ -248,24 +248,27 @@ def main() -> int:
         try:
             read_until(proc, q, lambda l: l == "READY", timeout=10.0)
 
-            inv = driver_call(client_bin, sock_path, {"op": "invoke", "id": 41, "action": "activate"})
-            assert inv.get("ok"), inv
+            evidences = {}
+            for kind, cmd_id in (("open", 41), ("save", 43)):
+                inv = driver_call(client_bin, sock_path, {"op": "invoke", "id": cmd_id, "action": "activate"})
+                assert inv.get("ok"), (kind, inv)
 
-            st = driver_call(client_bin, sock_path, {"op": "dialog"})
-            assert st["ok"] and st["pending"] and st["native_open"] and st["kind"] == "open", st
+                st = driver_call(client_bin, sock_path, {"op": "dialog"})
+                assert st["ok"] and st["pending"] and st["native_open"] and st["kind"] == kind, (kind, st)
 
-            # Desktop policy: driver cannot bypass a genuinely open native OS panel.
-            refused = driver_call(client_bin, sock_path, {"op": "dialog-answer", "cancel": True}, allow_error=True)
-            assert not refused.get("ok") and refused.get("error") == "Native_Dialog_Open", refused
+                # Desktop policy: driver cannot bypass a genuinely open native OS panel.
+                refused = driver_call(client_bin, sock_path, {"op": "dialog-answer", "cancel": True}, allow_error=True)
+                assert not refused.get("ok") and refused.get("error") == "Native_Dialog_Open", (kind, refused)
 
-            if sys_name == "Darwin":
-                evidence = observe_and_cancel_macos(proc.pid)
-            else:
-                evidence = observe_and_cancel_windows(proc.pid)
-            print(f"NATIVE_SMOKE_OBSERVED platform={sys_name} evidence={evidence}", flush=True)
+                if sys_name == "Darwin":
+                    evidence = observe_and_cancel_macos(proc.pid)
+                else:
+                    evidence = observe_and_cancel_windows(proc.pid)
+                evidences[kind] = evidence
+                print(f"NATIVE_SMOKE_OBSERVED platform={sys_name} kind={kind} evidence={evidence}", flush=True)
 
-            lines = read_until(proc, q, lambda l: l.startswith("DIALOG open "), timeout=10.0)
-            assert any("DIALOG open status=cancelled" in l for l in lines), f"evidence={evidence} lines={lines}"
+                lines = read_until(proc, q, lambda l, k=kind: l.startswith(f"DIALOG {k} "), timeout=10.0)
+                assert any(f"DIALOG {kind} status=cancelled" in l for l in lines), f"kind={kind} evidence={evidence} lines={lines}"
 
             proc.stdin.write(b"quit\n")
             proc.stdin.flush()
@@ -274,7 +277,8 @@ def main() -> int:
 
             print(
                 f"PASS NATIVE_SMOKE platform={sys_name} video_driver={video_driver} "
-                f"native_open=true driver_refused=Native_Dialog_Open panel_observed={evidence} "
+                f"native_open=true driver_refused=Native_Dialog_Open "
+                f"open_observed={evidences['open']} save_observed={evidences['save']} "
                 f"cancel_status=cancelled"
             )
         finally:
