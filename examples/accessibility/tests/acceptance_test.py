@@ -74,24 +74,89 @@ def start_reader(stream):
     return q
 
 
-def read_until(proc, q: queue.Queue, predicate, timeout=5.0):
+def start_stderr_collector(stream) -> list[str]:
+    lines: list[str] = []
+
+    def _pump():
+        try:
+            for raw in iter(stream.readline, b""):
+                lines.append(raw.decode("utf-8", errors="replace").rstrip("\r\n"))
+        except Exception:
+            pass
+
+    threading.Thread(target=_pump, daemon=True).start()
+    return lines
+
+
+def read_until(proc, q: queue.Queue, predicate, timeout=5.0, err_lines=None, extra_diag=None):
     lines = []
     deadline = time.monotonic() + timeout
+    def diag() -> str:
+        parts = [f"saw={lines!r}", f"rc={proc.poll()!r}"]
+        if err_lines is not None:
+            parts.append(f"stderr={err_lines!r}")
+        if extra_diag is not None:
+            parts.append(extra_diag())
+        return " ".join(parts)
+
     while True:
         rem = deadline - time.monotonic()
         if rem <= 0:
-            raise AssertionError(f"Timed out waiting for line; saw {lines}")
+            raise AssertionError(f"Timed out after {timeout:.1f}s waiting for line; {diag()}")
         try:
             line = q.get(timeout=min(0.1, rem))
         except queue.Empty:
             if proc.poll() is not None:
-                raise AssertionError(f"Exited early ({proc.returncode}): {proc.stderr.read().decode(errors='replace')}")
+                time.sleep(0.05)
+                raise AssertionError(f"Exited early; {diag()}")
             continue
         if line is None:
-            raise AssertionError(f"EOF before match; saw {lines}")
+            time.sleep(0.05)
+            raise AssertionError(f"EOF before match; {diag()}")
         lines.append(line)
         if predicate(line):
             return lines
+
+
+def wait_for_registry(reg_proc, reg_err: list[str], timeout: float = 8.0) -> None:
+    from gi.repository import Gio, GLib
+
+    bus_addr = os.environ.get("AT_SPI_BUS_ADDRESS") or os.environ.get("DBUS_SESSION_BUS_ADDRESS")
+    if not bus_addr:
+        raise AssertionError("AT_SPI_BUS_ADDRESS / DBUS_SESSION_BUS_ADDRESS not set")
+
+    flags = Gio.DBusConnectionFlags.AUTHENTICATION_CLIENT | Gio.DBusConnectionFlags.MESSAGE_BUS_CONNECTION
+    conn = Gio.DBusConnection.new_for_address_sync(bus_addr, flags, None, None)
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if reg_proc.poll() is not None:
+            time.sleep(0.05)
+            raise AssertionError(
+                f"at-spi2-registryd exited early (rc={reg_proc.returncode}, stderr={reg_err!r})"
+            )
+        try:
+            res = conn.call_sync(
+                "org.freedesktop.DBus",
+                "/org/freedesktop/DBus",
+                "org.freedesktop.DBus",
+                "NameHasOwner",
+                GLib.Variant("(s)", ("org.a11y.atspi.Registry",)),
+                GLib.VariantType("(b)"),
+                Gio.DBusCallFlags.NONE,
+                500,
+                None,
+            )
+            if res.unpack()[0]:
+                conn.close_sync(None)
+                return
+        except Exception:
+            pass
+        time.sleep(0.05)
+    conn.close_sync(None)
+    raise AssertionError(
+        f"Timed out after {timeout:.1f}s waiting for org.a11y.atspi.Registry on {bus_addr!r} "
+        f"(reg_rc={reg_proc.poll()!r}, reg_stderr={reg_err!r})"
+    )
 
 
 def run_fallback_checks(bin_path: Path) -> None:
@@ -113,12 +178,13 @@ def run_fallback_checks(bin_path: Path) -> None:
             env=env,
         )
         q = start_reader(proc.stdout)
+        err_lines = start_stderr_collector(proc.stderr)
         try:
-            read_until(proc, q, lambda l: l == "READY")
+            read_until(proc, q, lambda l: l == "READY", timeout=15.0, err_lines=err_lines)
             proc.stdin.write(b"quit\n")
             proc.stdin.flush()
             rc = proc.wait(timeout=5)
-            assert rc == 0, f"[{label}] exit {rc}: {proc.stderr.read().decode(errors='replace')}"
+            assert rc == 0, f"[{label}] exit {rc}: stderr={err_lines!r}"
         finally:
             if proc.poll() is None:
                 proc.kill()
@@ -136,11 +202,12 @@ def run_atspi_worker(bin_path: Path, video_driver: str) -> None:
     reg_proc = subprocess.Popen(
         [registryd, "--dbus-name=org.a11y.atspi.Registry"],
         stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
     )
-    time.sleep(0.3)
+    reg_err = start_stderr_collector(reg_proc.stderr)
 
     try:
+        wait_for_registry(reg_proc, reg_err, timeout=8.0)
         with tempfile.TemporaryDirectory(prefix="dagda-a11y-") as td:
             sock_path = os.path.join(td, "x.sock")
             env = os.environ.copy()
@@ -155,12 +222,14 @@ def run_atspi_worker(bin_path: Path, video_driver: str) -> None:
                 env=env,
             )
             q = start_reader(proc.stdout)
+            err_lines = start_stderr_collector(proc.stderr)
+            reg_diag = lambda: f"video={video_driver} reg_rc={reg_proc.poll()!r} reg_stderr={reg_err!r}"
             try:
-                read_until(proc, q, lambda l: l == "READY")
+                read_until(proc, q, lambda l: l == "READY", timeout=15.0, err_lines=err_lines, extra_diag=reg_diag)
 
                 # 1. Verify scripted inspect_atspi.py dumps full JSON tree.
                 dump_out = subprocess.check_output(
-                    [sys.executable, str(INSPECT_PY), "--app-name", "Dagda Accessibility", "--timeout", "5"],
+                    [sys.executable, str(INSPECT_PY), "--app-name", "Dagda Accessibility", "--timeout", "10"],
                     env=env,
                     text=True,
                 )
@@ -283,17 +352,21 @@ def run_atspi_worker(bin_path: Path, video_driver: str) -> None:
                 proc.stdin.write(b"quit\n")
                 proc.stdin.flush()
                 rc = proc.wait(timeout=5)
-                assert rc == 0, f"[{video_driver}] exit {rc}: {proc.stderr.read().decode(errors='replace')}"
+                assert rc == 0, f"[{video_driver}] exit {rc}: stderr={err_lines!r}"
             finally:
                 if proc.poll() is None:
                     proc.kill()
                     proc.wait(timeout=3)
     finally:
-        reg_proc.terminate()
-        try:
+        if reg_proc.poll() is None:
+            reg_proc.terminate()
+            try:
+                reg_proc.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                reg_proc.kill()
+                reg_proc.wait(timeout=3)
+        else:
             reg_proc.wait(timeout=3)
-        except subprocess.TimeoutExpired:
-            reg_proc.kill()
     print(f"PASS: AT-SPI2 acceptance ({video_driver})")
 
 
