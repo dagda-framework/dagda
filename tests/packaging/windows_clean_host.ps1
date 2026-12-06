@@ -37,6 +37,10 @@ $manifest = Get-Content -Raw (Join-Path $repo 'examples\counter\package.json') |
 $appGuid = $manifest.windows.app_id
 $testThumb = (New-Object System.Security.Cryptography.X509Certificates.X509Certificate2 (Resolve-Path $TestCert).Path).Thumbprint
 $Client = (Resolve-Path $Client).Path
+# Resolve tools by full path now: PATH is reduced to Windows' own
+# directories before anything is installed or run (see the clean checks).
+$python = (Get-Command python).Source
+$powershell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
 
 $work = Join-Path $env:RUNNER_TEMP 'dagda clean host'
 $installDir = Join-Path $env:LOCALAPPDATA 'Programs\Dagda Test Apps\Dagda Counter'
@@ -51,12 +55,13 @@ function Invoke-Smoke($exe, $label) {
   New-Item -ItemType Directory -Path $sockDir | Out-Null
   $capture = Join-Path $work "capture $label"
   New-Item -ItemType Directory -Force -Path $capture | Out-Null
-  $listCmd = 'powershell -NoProfile -Command "(Get-Process -Id {pid}).Modules | ForEach-Object FileName"'
+  $listCmd = "`"$powershell`" -NoProfile -Command `"(Get-Process -Id {pid}).Modules | ForEach-Object FileName`""
   $env:SDL_VIDEODRIVER = 'dummy'; $env:SDL_AUDIODRIVER = 'dummy'
-  & python $smoke --client $Client --socket (Join-Path $sockDir 'c.sock') --capture-dir $capture `
+  & $python $smoke --client $Client --socket (Join-Path $sockDir 'c.sock') --capture-dir $capture `
     --loaded-libs $listCmd --bundled sdl3 --bundled freetype --bundled vcruntime140 `
     --expect-lib-root ((Split-Path $exe) + '\') `
     --forbid-prefix 'C:\vcpkg' `
+    --forbid-prefix 'C:\hostedtoolcache' `
     --forbid-prefix 'C:\Program Files\Microsoft Visual Studio' `
     --forbid-prefix 'C:\Program Files (x86)\Microsoft Visual Studio' `
     --forbid-prefix 'C:\Program Files (x86)\Windows Kits' `
@@ -89,14 +94,34 @@ function Install($setup, $label) {
 
 Write-Host '== clean host checks'
 [System.Environment]::OSVersion | Format-List
-foreach ($dll in 'SDL3.dll', 'freetype.dll') {
-  & where.exe $dll 2>$null
-  if ($LASTEXITCODE -eq 0) { Fail "$dll is on PATH" }
+# Hosted runners put toolchains on PATH, and some ship their own copies of
+# these DLLs (Temurin's JDK carries freetype.dll). Record them, then give
+# this script and every process it starts - installer, app, uninstaller -
+# a PATH of Windows' own directories only. Only this process's environment
+# changes; nothing machine-wide is touched.
+foreach ($dir in ($env:PATH -split ';' | Where-Object { $_ })) {
+  foreach ($dll in 'SDL3.dll', 'freetype.dll') {
+    $hit = Join-Path $dir $dll
+    if (Test-Path -LiteralPath $hit) { Write-Host "  on the runner PATH, excluded from the app's environment: $hit" }
+  }
+}
+$cleanPath = @(
+  (Join-Path $env:SystemRoot 'System32'),
+  $env:SystemRoot,
+  (Join-Path $env:SystemRoot 'System32\Wbem'),
+  (Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0')
+)
+$env:PATH = $cleanPath -join ';'
+Write-Host "  PATH for the rest of this run: $env:PATH"
+foreach ($dir in $cleanPath) {
+  foreach ($dll in 'SDL3.dll', 'freetype.dll') {
+    if (Test-Path -LiteralPath (Join-Path $dir $dll)) { Fail "$dll is reachable in $dir" }
+  }
 }
 foreach ($f in 'C:\vcpkg\installed\x64-windows\bin\SDL3.dll', 'C:\vcpkg\installed\x64-windows\bin\freetype.dll') {
   if (Test-Path $f) { Fail "$f exists on this runner" }
 }
-Write-Host 'SDL3 and FreeType are not on PATH and not in vcpkg'
+Write-Host '  SDL3.dll and freetype.dll are not reachable through PATH or System32, and not in vcpkg'
 
 Write-Host '== unsigned portable zip, unpacked to a path with spaces'
 $zip = Get-ChildItem -Path $Unsigned -Filter '*-windows-x64.zip' | Select-Object -First 1
@@ -104,7 +129,7 @@ if (-not $zip) { Fail "no zip in $Unsigned" }
 $portable = Join-Path $work 'Portable Apps'
 Expand-Archive -Path $zip.FullName -DestinationPath $portable
 $pdir = (Get-ChildItem -Directory $portable | Select-Object -First 1).FullName
-& python $packager check-windows $pdir
+& $python $packager check-windows $pdir
 if ($LASTEXITCODE -ne 0) { Fail 'unsigned folder has unresolved imports' }
 $st = (Get-AuthenticodeSignature (Join-Path $pdir 'counter.exe')).Status
 if ($st -ne 'NotSigned') { Fail "unsigned build's counter.exe reports $st" }
@@ -118,7 +143,7 @@ Assert-Signer $setup.FullName $testThumb
 Install $setup.FullName 'first' | Out-Null
 $exe = Join-Path $installDir 'counter.exe'
 if (-not (Test-Path $exe)) { Fail "$exe was not installed" }
-& python $packager check-windows $installDir
+& $python $packager check-windows $installDir
 if ($LASTEXITCODE -ne 0) { Fail 'installed folder has unresolved imports' }
 Assert-Signer $exe $testThumb
 Assert-Signer (Join-Path $installDir 'SDL3.dll') $testThumb
