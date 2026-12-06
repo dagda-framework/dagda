@@ -54,6 +54,19 @@ Server :: struct {
 	generated_token_handle:    Token_File_Handle,
 	generated_token_allocator: mem.Allocator,
 	authenticated_clients:     int,
+	// Optional; sees every request line and its reply (see Request_Observer).
+	observer:                  Request_Observer,
+}
+
+// Request_Observer watches requests for a trace (sdlhost --trace). request
+// runs before the line is validated or dispatched, so callbacks the request
+// causes come after it; reply runs once the reply is made, before any
+// rebuild. line and reply are borrowed for the call only. Neither may answer,
+// change or block the request; the observer is not an authorization hook.
+Request_Observer :: struct {
+	ctx:     rawptr,
+	request: proc(ctx: rawptr, line: string),
+	reply:   proc(ctx: rawptr, line: string, reply: string, applied: bool),
 }
 
 @(private = "package")
@@ -214,6 +227,71 @@ server_stop :: proc(srv: ^Server) {
 	srv.active = false
 }
 
+// server_dispatch_line answers one request line exactly as a connected
+// client's: validated once by parse_request, then a registered host op, the
+// edit source (use_edits), or the built-in dispatch. The reply is owned by the
+// caller. It does not rebuild: when applied, the caller rebuilds the frame
+// before the next request, as server_poll does. Script runners use it so a
+// scripted driver request takes the socket's path.
+server_dispatch_line :: proc(
+	srv: ^Server,
+	frame: dagda.Frame,
+	handler: dagda.Action_Handler,
+	user_data: rawptr,
+	source: Edit_Source,
+	use_edits: bool,
+	line: string,
+	client: ^Client_Conn = nil,
+) -> (reply: string, applied: bool) {
+	req, parsed := parse_request(line)
+	defer if parsed { request_destroy(&req) }
+
+	// Redact auth requests (and any malformed line mentioning "token") before
+	// invoking the trace observer so secrets never reach trace logs while every
+	// external response—including Unauthorized and Permission_Denied—is still observed.
+	observed_line := line
+	if parsed && req.op == "auth" {
+		observed_line = `{"op":"auth","token":"[REDACTED]"}`
+	} else if !parsed && strings.contains(line, "\"token\"") {
+		observed_line = `{"redacted":true}`
+	}
+	if srv.observer.request != nil {
+		srv.observer.request(srv.observer.ctx, observed_line)
+	}
+	defer if srv.observer.reply != nil {
+		srv.observer.reply(srv.observer.ctx, observed_line, reply, applied)
+	}
+
+	if !parsed {
+		return reply_error("Malformed_Request"), false
+	}
+	if client != nil && srv.policy.enabled {
+		if req.op == "auth" {
+			count_changed: bool
+			reply, count_changed = handle_auth_request(srv, client, req)
+			if count_changed && srv.policy.on_clients_changed != nil {
+				if srv.policy.on_clients_changed(srv.policy.on_clients_changed_data, srv.authenticated_clients) {
+					applied = true
+				}
+			}
+			return reply, applied
+		}
+		if !client.authenticated {
+			return reply_error("Unauthorized"), false
+		}
+		if ok_auth, err_code := authorize_request(srv, frame, client.scopes, req); !ok_auth {
+			return reply_error(err_code), false
+		}
+	}
+	if host_op, is_host := find_host_op(srv, req.op); is_host {
+		return host_op.handle(host_op.ctx, frame, req)
+	}
+	if use_edits {
+		return dispatch_edits_op(frame, handler, user_data, source, req)
+	}
+	return dispatch_op(frame, handler, user_data, req)
+}
+
 // server_poll accepts connections, reads complete newline-delimited requests,
 // dispatches them against the current frame, and flushes replies. When an
 // invoke applies, rebuild_frame is called immediately before queueing the reply
@@ -337,41 +415,7 @@ server_poll_source :: proc(
 						line := string(client.in_buf[:line_end])
 						reply: string
 						applied: bool
-						// One validated parse names the operation for authorization,
-						// registered host extensions, and built-in dispatch.
-						if req, parsed := parse_request(line); !parsed {
-							reply = reply_error("Malformed_Request")
-						} else {
-							handled := false
-							if srv.policy.enabled {
-								if req.op == "auth" {
-									count_changed: bool
-									reply, count_changed = handle_auth_request(srv, client, req)
-									if count_changed && srv.policy.on_clients_changed != nil {
-										if srv.policy.on_clients_changed(srv.policy.on_clients_changed_data, srv.authenticated_clients) {
-											applied = true
-										}
-									}
-									handled = true
-								} else if !client.authenticated {
-									reply = reply_error("Unauthorized")
-									handled = true
-								} else if ok_auth, err_code := authorize_request(srv, frame^, client.scopes, req); !ok_auth {
-									reply = reply_error(err_code)
-									handled = true
-								}
-							}
-							if !handled {
-								if host_op, is_host := find_host_op(srv, req.op); is_host {
-									reply, applied = host_op.handle(host_op.ctx, frame^, req)
-								} else if use_edits {
-									reply, applied = dispatch_edits_op(frame^, handler, user_data, source, req)
-								} else {
-									reply, applied = dispatch_op(frame^, handler, user_data, req)
-								}
-							}
-							request_destroy(&req)
-						}
+						reply, applied = server_dispatch_line(srv, frame^, handler, user_data, source, use_edits, line, client)
 
 						remaining := len(client.in_buf) - (nl + 1)
 						if remaining > 0 {

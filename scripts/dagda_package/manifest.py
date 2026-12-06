@@ -46,6 +46,7 @@ class Manifest:
     macos_category: str = "public.app-category.productivity"
     opens_files: bool = False
     linux_fonts: list[str] = field(default_factory=lambda: ["auto"])
+    notices: list = field(default_factory=list)
 
     @property
     def numeric_version(self) -> tuple[int, int, int]:
@@ -80,7 +81,7 @@ def load(path: str | Path, version_override: str | None = None) -> Manifest:
         raise PackagingError(f"{path}: the manifest must be a JSON object")
     where = str(path)
     known = {"id", "name", "executable", "version", "publisher", "summary", "icons",
-             "categories", "document_types", "opens_files", "windows", "macos", "linux", "$comment"}
+             "categories", "document_types", "opens_files", "windows", "macos", "linux", "notices", "$comment"}
     unknown = sorted(set(data) - known)
     if unknown:
         raise PackagingError(f"{where}: unknown field(s): {', '.join(unknown)}")
@@ -138,6 +139,20 @@ def load(path: str | Path, version_override: str | None = None) -> Manifest:
     if not isinstance(fonts, list) or not all(isinstance(f, str) for f in fonts):
         raise PackagingError(f"{where}: linux.fonts must be a list of paths, \"auto\" or empty")
 
+    from .notices import Notice
+    notices = []
+    raw_notices = data.get("notices", [])
+    if not isinstance(raw_notices, list):
+        raise PackagingError(f"{where}: \"notices\" must be a list of {{\"component\", \"file\"}} objects")
+    for i, n in enumerate(raw_notices):
+        nw = f"{where}: notices[{i}]"
+        if not isinstance(n, dict) or set(n) - {"component", "file"}:
+            raise PackagingError(f"{nw}: must be an object with \"component\" and \"file\"")
+        nf = (path.parent / _req(n, "file", nw)).resolve()
+        if not nf.is_file():
+            raise PackagingError(f"{nw}: license file not found: {nf}")
+        notices.append(Notice(_req(n, "component", nw), nf))
+
     return Manifest(
         path=path,
         id=app_id,
@@ -154,4 +169,5 @@ def load(path: str | Path, version_override: str | None = None) -> Manifest:
         macos_category=mac.get("category", "public.app-category.productivity"),
         opens_files=bool(data.get("opens_files", False)),
         linux_fonts=[str((path.parent / f).resolve()) if f != "auto" else f for f in fonts],
+        notices=notices,
     )

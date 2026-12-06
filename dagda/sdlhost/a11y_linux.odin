@@ -573,7 +573,12 @@ a11y_focus_element :: proc(h: ^Host, id: dagda.Object_Id) -> bool {
 @(private = "file")
 a11y_activate_element :: proc(h: ^Host, id: dagda.Object_Id) -> bool {
 	el, found := dagda.find(h.frame, id)
-	if !found || !a11y_is_exposed_element(el) || .Activate not_in el.actions { return false }
+	trace_assistive(h, "a11y_activate", id)
+	defer trace_assistive_done(h)
+	if !found || !a11y_is_exposed_element(el) || .Activate not_in el.actions {
+		trace_assistive_refused(h, "not_activatable")
+		return false
+	}
 	prev_host := dispatch_host
 	dispatch_host = h
 	defer dispatch_host = prev_host
@@ -618,11 +623,15 @@ a11y_invalid_args :: proc(api: ^DBus_API, msg: rawptr, detail: cstring) -> rawpt
 
 @(private = "package")
 a11y_apply_text_replace :: proc(h: ^Host, id: dagda.Object_Id, start_char, end_char: int, inserted: string) -> bool {
+	trace_assistive(h, "a11y_text_replace", id)
+	defer trace_assistive_done(h)
 	if !text_edit_is_target(h.app.text_edit, h.app.editable_text_targets, id) || h.app.text_edit.on_commit == nil {
+		trace_assistive_refused(h, "not_editable")
 		return false
 	}
 	// Respect live IME composition policy: never mutate committed text under an active composition.
 	if h.text_edit.focused && h.text_edit.active_id == id && dagda.is_composing(&h.text_edit.session) {
+		trace_assistive_refused(h, "composing")
 		return false
 	}
 	if !a11y_focus_element(h, id) { return false }
@@ -636,7 +645,10 @@ a11y_apply_text_replace :: proc(h: ^Host, id: dagda.Object_Id, start_char, end_c
 	eb := a11y_char_to_grapheme_byte_offset(el.text, end_char)
 	if eb < sb { sb, eb = eb, sb }
 	edit := dagda.replace_range(&h.text_edit.session, el.text, sb, eb, inserted)
-	if edit.err != .None { return false }
+	if edit.err != .None {
+		trace_assistive_refused(h, "invalid_edit")
+		return false
+	}
 	if !edit.changed {
 		dagda.set_caret(&h.text_edit.session, el.text, edit.caret, false)
 		h.needs_redraw = true
@@ -644,6 +656,7 @@ a11y_apply_text_replace :: proc(h: ^Host, id: dagda.Object_Id, start_char, end_c
 		return true
 	}
 	if !h.app.text_edit.on_commit(h.app.user_data, id, edit.text) {
+		trace_assistive_refused(h, "rejected_by_app")
 		dagda.edit_destroy(&h.text_edit.session, &edit)
 		return false
 	}
@@ -1100,7 +1113,14 @@ a11y_handle_dbus_message :: proc "c" (conn: rawptr, msg: rawptr, user_data: rawp
 				_ = api.message_iter_close_container(&it, &st)
 			}
 		case "GrabFocus":
+			if node_kind == .Element {
+				trace_assistive(h, "a11y_focus", el.info.id)
+			}
 			ok_f: DBus_Bool = (node_kind == .Element && a11y_focus_element(h, el.info.id)) ? 1 : 0
+			if node_kind == .Element {
+				if ok_f == 0 { trace_assistive_refused(h, "not_focusable") }
+				trace_assistive_done(h)
+			}
 			_ = api.message_iter_append_basic(&it, DBUS_TYPE_BOOLEAN, &ok_f)
 		case "GetLayer":
 			layer := node_kind == .Window ? ATSPI_LAYER_WINDOW : ATSPI_LAYER_WIDGET
@@ -1146,6 +1166,8 @@ a11y_handle_dbus_message :: proc "c" (conn: rawptr, msg: rawptr, user_data: rawp
 				if node_kind == .Element {
 					ok_act = a11y_activate_element(h, el.info.id) ? 1 : 0
 				} else if node_kind == .Menu_Item {
+					trace_assistive(h, "a11y_menu_activate", resolved.id)
+					defer trace_assistive_done(h)
 					prev_host := dispatch_host
 					dispatch_host = h
 					defer dispatch_host = prev_host

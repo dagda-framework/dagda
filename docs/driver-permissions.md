@@ -56,4 +56,10 @@ When `Policy.token_file` (or `--auth-token-file <path>`) is set:
 ```sh
 dagda-client --token-file /path/to/launch.token /path/to/app.sock inspect
 DAGDA_TOKEN_FILE=/path/to/launch.token dagda-client /path/to/app.sock tree
+dagda-client --token-file /path/to/launch.token /path/to/app.sock raw '{"op":"tree"}'
 ```
+
+## Traces and Launcher-Owned Scripts
+
+- **Trace redaction**: when `--trace` is active, the driver observer records every external request and response (including `Unauthorized` and `Permission_Denied` refusals) while redacting `"auth"` token payloads (`{"op":"auth","token":"[REDACTED]"}`) so launch tokens never appear in trace files.
+- **Launcher-owned scripts (`--script`)**: scripts supplied directly on the launching command line are trusted as launcher-owned and execute through `server_dispatch_line` without an external socket `Client_Conn` (so they are not blocked by external client token auth). External socket clients sending `script` / `run-script` / `replay` remain subject to `.Trace` plus every child operation's scope and role allowlist.

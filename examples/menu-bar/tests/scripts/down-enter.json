@@ -1,0 +1,15 @@
+{"steps": [
+  {"click": {"role": "note.title"}},
+  {"key": "primary+a"}, {"key": "left"}, {"key": "right"}, {"key": "right"},
+  {"click": {"role": "menu.title", "text": "File"}},
+  {"key": "down"}, {"key": "enter", "name": "Down then Enter runs the first item"},
+  {"text": "X", "name": "the field has the keyboard back"},
+  {"calls": [
+    {"callback": "handle", "id": 10, "origin": "local"},
+    {"callback": "commit", "id": 1, "text": "abXcd"}
+  ]},
+  {"invoke": {"role": "cmd.mark"}, "name": "a driver runs Mark"},
+  {"calls": [{"callback": "handle", "id": 12, "origin": "driver"}]},
+  {"invoke": {"role": "cmd.locked"}, "reply": {"ok": false, "error": "Unsupported_Action"}, "name": "a disabled item refuses"},
+  {"calls": []}
+]}

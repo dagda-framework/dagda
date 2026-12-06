@@ -24,6 +24,7 @@ from pathlib import Path
 from . import pe
 from .icons import write_ico
 from .manifest import Manifest
+from .notices import add_static_notices
 from .util import PackagingError, copy_file, env_value, fresh_dir, log, remove_output, run, write_text
 
 # DLLs every supported Windows (10 1809+ / 11, x64) provides. They are
@@ -338,8 +339,8 @@ def package(m: Manifest, binary: Path, out: Path, *, dll_dirs: list[Path], insta
         copy_file(src, stage / src.name, 0o755)
         notices.append(f"{src.name}  (from {src})")
         if key.startswith(VC_RUNTIME_PREFIXES):
-            notices.append("    license: Microsoft Visual C++ runtime, redistributed app-locally under the "
-                           "Visual Studio license terms (see the redist folder's license files)")
+            notices.append("    license: Microsoft Visual C++ runtime, a Distributable Code file redistributed "
+                           "app-locally under the Microsoft Visual Studio license terms")
             continue
         lic = _vcpkg_licenses(src)
         for f in lic:
@@ -351,6 +352,7 @@ def package(m: Manifest, binary: Path, out: Path, *, dll_dirs: list[Path], insta
     log(f"bundled {len(dlls)} DLLs: {', '.join(sorted(p.name for p in dlls.values())) or 'none'}")
     icon = f"{m.executable}.ico"
     write_ico(m.icons, stage / icon)
+    add_static_notices(notices, m, stage / "licenses", "licenses/", f"{m.executable}.exe")
     write_text(stage / "THIRD-PARTY.txt", "\n".join(notices) + "\n")
     owned = owned_file_list(stage)
     write_text(stage / OWNED_LIST, "\r\n".join(owned) + "\r\n")

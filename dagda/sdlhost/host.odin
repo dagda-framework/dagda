@@ -611,6 +611,10 @@ Run_Options :: struct {
 	// of it and/or its driver tree, and exit without an event loop.
 	snap_path:       string,
 	tree_path:       string,
+	// Input script and its trace (see docs/scripts.md): play the steps,
+	// then exit 0 when all passed, 1 at the first failure.
+	script_path:     string,
+	trace_path:      string,
 }
 
 parse_size_arg :: proc(s: string) -> (w: i32, h: i32, ok: bool) {
@@ -669,12 +673,18 @@ parse_cli_args :: proc(args: []string) -> (opts: Run_Options, ok: bool) {
 		} else if arg == "--tree" && i + 1 < len(args) && len(args[i + 1]) > 0 {
 			i += 1
 			opts.tree_path = args[i]
+		} else if arg == "--script" && i + 1 < len(args) && len(args[i + 1]) > 0 {
+			i += 1
+			opts.script_path = args[i]
+		} else if arg == "--trace" && i + 1 < len(args) && len(args[i + 1]) > 0 {
+			i += 1
+			opts.trace_path = args[i]
 		} else {
 			return {}, false
 		}
 	}
 	// A headless run exits after its first frame: nothing could drive it.
-	if run_is_headless(opts) && (opts.control_stdin || len(opts.socket_path) > 0 || len(opts.auth_token_file) > 0) {
+	if run_is_headless(opts) && (opts.control_stdin || len(opts.socket_path) > 0 || len(opts.auth_token_file) > 0 || len(opts.script_path) > 0 || len(opts.trace_path) > 0) {
 		return {}, false
 	}
 	return opts, true
@@ -768,12 +778,17 @@ Host :: struct {
 	styled_text_spans:    [dynamic]dagda.Text_Style_Span,
 	styled_text_aligns:   [dynamic]dagda.Text_Paragraph_Align,
 	image_cache: [dynamic]Cached_Image,
+	// Bumped by host_sync_driver_frame: the frame or its overlay (menus,
+	// popups) changed, so accessibility adapters rescan their node list.
 	frame_gen:   u64,
 	a11y:        A11y_State,
 }
 
 @(private="package")
 host_report_composition :: proc(h: ^Host, current: Active_Composition) {
+	if tracer_active != nil && tracer_active.h == h {
+		trace_composition(tracer_active, current)
+	}
 	previous := h.reported_composition
 	if !previous.active && current.active && h.app.text_version_of != nil &&
 		h.text_edit.has_composition_snapshot && !h.text_edit.has_snapshot_version {
@@ -1002,8 +1017,7 @@ host_rebuild_frame :: proc(h: ^Host) -> bool {
 		return false
 	}
 	h.frame_serial += 1
-	host_sync_driver_frame(h)
-	h.frame_gen += 1
+	host_sync_driver_frame(h) // bumps frame_gen
 	a11y_sync(h)
 	host_report_composition(h, host_active_composition(h))
 	h.needs_redraw = true
@@ -2883,8 +2897,38 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 	signals_installed := platform_install_signals()
 	defer platform_uninstall_signals(signals_installed)
 
+	script: Script_Run
+	if len(opts.script_path) > 0 {
+		if !script_load(&script, opts.script_path) {
+			script_destroy(&script)
+			return 2
+		}
+	}
+	defer script_destroy(&script)
+	// A trace (or a script, whose calls steps read the callback records) puts
+	// the tracer in front of the app's callbacks for the whole run. This defer
+	// is registered before any host teardown, so it runs after it: callbacks
+	// made while the host shuts down are still traced, and nothing traced can
+	// run once tracer_active is cleared.
+	tracer: Tracer
+	tracing := len(opts.trace_path) > 0 || len(opts.script_path) > 0
+	if len(opts.trace_path) > 0 && !tracer_open(&tracer, opts.trace_path) {
+		return 2
+	}
 	h: Host
 	h.app = app
+	prev_tracer := tracer_active
+	if tracing {
+		tracer.h = &h
+		h.app = tracer_wrap_app(&tracer, app)
+		tracer_active = &tracer
+		script.tracer = &tracer
+		tracer.collect_calls = len(opts.script_path) > 0
+	}
+	defer if tracing {
+		tracer_active = prev_tracer
+		tracer_close(&tracer)
+	}
 	h.menu.highlighted = -1
 	prev_callback_host := callback_host
 	callback_host = &h
@@ -2937,6 +2981,12 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 		return 1
 	}
 	defer sdl.Quit()
+	if tracing {
+		tracer_watch(&tracer)
+	}
+	defer if tracing {
+		tracer_unwatch(&tracer)
+	}
 
 	title_cstr := strings.clone_to_cstring(len(app.title) > 0 ? app.title : "Dagda")
 	defer delete(title_cstr)
@@ -2997,6 +3047,26 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 	}
 
 	srv: driver.Server
+	h.view_source = host_view_source(&h)
+	if driver.server_register_view(&srv, &h.view_source) != .None {
+		return 1
+	}
+	// Registered on every run, like the view ops, so a script's driver steps
+	// can see and answer dialogs (#191) as a socket client can.
+	if file_dialog_register_ops(&srv, &h) != .None {
+		return 1
+	}
+	script.srv = &srv
+	if tracing {
+		srv.observer = tracer_observer(&tracer)
+		b := trace_begin(&tracer, "start")
+		strings.write_string(b, `,"script":`)
+		if len(opts.script_path) > 0 { trace_quote(b, opts.script_path) } else { strings.write_string(b, "null") }
+		fmt.sbprintf(b, `,"socket":%v,"control_stdin":%v,"video_driver":`, len(opts.socket_path) > 0, opts.control_stdin)
+		trace_quote(b, string(sdl.GetCurrentVideoDriver()))
+		fmt.sbprintf(b, `,"revisions":%v`, app.edits.revision_of != nil)
+		trace_end(&tracer)
+	}
 	if len(opts.socket_path) > 0 {
 		policy := app.driver_policy
 		if len(opts.auth_token_file) > 0 {
@@ -3015,13 +3085,6 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 			if !driver.server_start(&srv, opts.socket_path) {
 				return 1
 			}
-		}
-		h.view_source = host_view_source(&h)
-		if driver.server_register_view(&srv, &h.view_source) != .None {
-			return 1
-		}
-		if file_dialog_register_ops(&srv, &h) != .None {
-			return 1
 		}
 	}
 	defer driver.server_stop(&srv)
@@ -3059,6 +3122,9 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 	running := true
 	exit_code := 0
 	wait_ms: c.int = (srv.active || opts.control_stdin || h.a11y.active) ? 16 : 100
+	if len(opts.script_path) > 0 {
+		wait_ms = 1 // a script step per pass
+	}
 	video_driver := string(sdl.GetCurrentVideoDriver())
 
 	for running && !signal_is_stopped() {
@@ -3096,6 +3162,9 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 						break
 					}
 					continue
+				}
+				if tracing {
+					trace_input(&tracer, &ev)
 				}
 				if h.app.text_edit.enabled && caret_blink_event(&h.caret_blink, &ev, h.text_edit.dragging, sdl.GetTicks()) && h.text_edit.focused {
 					h.needs_redraw = true
@@ -3178,6 +3247,9 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 					exit_code = 1
 					running = false
 				}
+				if tracing {
+					trace_input_done(&tracer)
+				}
 				if !running || !sdl.PollEvent(&ev) {
 					break
 				}
@@ -3219,7 +3291,21 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 			}
 		}
 		if running && opts.control_stdin {
+			trace_inject_source = .Control_Stdin
 			poll_control_stdin(&h, &control_buf, &running, &exit_code)
+			trace_inject_source = .Device
+		}
+		if running && len(opts.script_path) > 0 {
+			if done, code := script_tick(&script, &h); done {
+				exit_code = code
+				running = false
+			}
+			// A script's trace is its evidence: stop at the first lost record.
+			if running && trace_failed(&tracer) {
+				fmt.eprintf("script %s: stopped at step %d: the trace could not be written\n", opts.script_path, script.current)
+				exit_code = 1
+				running = false
+			}
 		}
 		if running && !host_sync_text_selection(&h) {
 			exit_code = 1
@@ -3245,6 +3331,17 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 		when FRAME_PROBE { probe_checkpoint() }
 	}
 
+	if tracing {
+		b := trace_begin(&tracer, "exit")
+		fmt.sbprintf(b, `,"exit_code":%d,"signal":%v`, exit_code, signal_is_stopped())
+		trace_end(&tracer)
+		// Close now, so a failed write or close decides the exit code.
+		// Records after "exit" (host teardown) are not written.
+		tracer_finish(&tracer)
+		if trace_failed(&tracer) && exit_code == 0 {
+			exit_code = 1
+		}
+	}
 	rebuild_mark_closing(h.rebuild)
 	rebuild_unregister(h.rebuild)
 	return exit_code

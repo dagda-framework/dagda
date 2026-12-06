@@ -648,6 +648,7 @@ host_complete_file_dialog :: proc(
 		error_message = error_message,
 	}
 	needs_rebuild = cb(cb_data, res)
+	trace_file_dialog(h, res, needs_rebuild)
 	focus_restore_leave(scope, needs_rebuild)
 	return true, needs_rebuild
 }
