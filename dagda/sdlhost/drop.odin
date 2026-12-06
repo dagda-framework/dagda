@@ -258,65 +258,118 @@ parse_control_drop :: proc(rest: string) -> (x: f32, y: f32, path: string, ok: b
 	return xv, yv, p, true
 }
 
-// push_sdl_file_drop queues a complete SDL3 drop sequence (DROP_BEGIN,
-// DROP_POSITION, DROP_FILE, DROP_COMPLETE) onto the SDL event queue so
-// --control-stdin drops traverse the exact same host_dispatch_drop_event path
-// as OS drag-and-drop events.
+@(private = "package")
+Queued_Control_Drop :: struct {
+	x:    f32,
+	y:    f32,
+	path: cstring,
+}
+
+@(private = "package")
+host_clear_control_drops :: proc(h: ^Host) {
+	if h == nil {
+		return
+	}
+	for d in h.queued_control_drops {
+		if d != nil {
+			delete(d.path)
+			free(d)
+		}
+	}
+	clear(&h.queued_control_drops)
+}
+
+// push_sdl_file_drop queues a single owned SDL user event representing a
+// complete file drop (all-or-nothing, preserving FIFO input ordering). When
+// popped in the host event loop, host_dispatch_control_drop_event delivers the
+// full DROP_BEGIN -> DROP_POSITION -> DROP_FILE -> DROP_COMPLETE sequence
+// through host_dispatch_drop_event.
 @(private = "package")
 push_sdl_file_drop :: proc(h: ^Host, x, y: f32, path: string) -> bool {
 	if h == nil || len(path) == 0 || strings.index_byte(path, 0) >= 0 {
 		return false
 	}
+	if h.control_drop_event_type == 0 {
+		ev_type := sdl.RegisterEvents(1)
+		if ev_type == 0 || ev_type == max(u32) {
+			return false
+		}
+		h.control_drop_event_type = ev_type
+	}
+
 	cstr, err := strings.clone_to_cstring(path)
 	if err != nil || cstr == nil {
 		delete(cstr)
 		return false
 	}
-	prev_len := len(h.queued_control_cstrs)
-	_, append_err := append(&h.queued_control_cstrs, cstr)
-	if append_err != nil || len(h.queued_control_cstrs) != prev_len + 1 {
+	payload, p_err := new(Queued_Control_Drop)
+	if p_err != nil || payload == nil {
 		delete(cstr)
+		free(payload)
+		return false
+	}
+	payload^ = {x = x, y = y, path = cstr}
+
+	prev_len := len(h.queued_control_drops)
+	_, append_err := append(&h.queued_control_drops, payload)
+	if append_err != nil || len(h.queued_control_drops) != prev_len + 1 {
+		delete(cstr)
+		free(payload)
 		return false
 	}
 
-	win_id: sdl.WindowID = h.window != nil ? sdl.GetWindowID(h.window) : 0
-
-	begin_ev: sdl.Event
-	begin_ev.type = .DROP_BEGIN
-	begin_ev.drop.windowID = win_id
-	if !sdl.PushEvent(&begin_ev) {
-		_ = pop(&h.queued_control_cstrs)
+	ev: sdl.Event
+	ev.type = sdl.EventType(h.control_drop_event_type)
+	ev.user.windowID = h.window != nil ? sdl.GetWindowID(h.window) : 0
+	ev.user.data1 = payload
+	if !sdl.PushEvent(&ev) {
+		_ = pop(&h.queued_control_drops)
 		delete(cstr)
+		free(payload)
 		return false
 	}
+	return true
+}
 
-	pos_ev: sdl.Event
-	pos_ev.type = .DROP_POSITION
-	pos_ev.drop.windowID = win_id
-	pos_ev.drop.x = x
-	pos_ev.drop.y = y
-	if !sdl.PushEvent(&pos_ev) {
-		_ = pop(&h.queued_control_cstrs)
-		delete(cstr)
-		return false
+// host_dispatch_control_drop_event delivers a queued synthetic control-stdin
+// drop event through host_dispatch_drop_event as a complete drop sequence.
+@(private = "package")
+host_dispatch_control_drop_event :: proc(h: ^Host, ev: ^sdl.Event) -> bool {
+	if h == nil || ev == nil || ev.user.data1 == nil {
+		return true
+	}
+	payload := (^Queued_Control_Drop)(ev.user.data1)
+	win_id := ev.user.windowID
+
+	seq := [4]sdl.Event{
+		{type = .DROP_BEGIN},
+		{type = .DROP_POSITION},
+		{type = .DROP_FILE},
+		{type = .DROP_COMPLETE},
+	}
+	for &sub in seq {
+		sub.drop.windowID = win_id
+		sub.drop.x = payload.x
+		sub.drop.y = payload.y
+	}
+	seq[2].drop.data = payload.path
+
+	ok := true
+	for &sub in seq {
+		if !host_dispatch_drop_event(h, &sub) {
+			ok = false
+			break
+		}
 	}
 
-	file_ev: sdl.Event
-	file_ev.type = .DROP_FILE
-	file_ev.drop.windowID = win_id
-	file_ev.drop.x = x
-	file_ev.drop.y = y
-	file_ev.drop.data = cstr
-	if !sdl.PushEvent(&file_ev) {
-		_ = pop(&h.queued_control_cstrs)
-		delete(cstr)
-		return false
+	// Remove and free payload now that delivery has completed.
+	for item, i in h.queued_control_drops {
+		if item == payload {
+			ordered_remove(&h.queued_control_drops, i)
+			break
+		}
 	}
-
-	complete_ev: sdl.Event
-	complete_ev.type = .DROP_COMPLETE
-	complete_ev.drop.windowID = win_id
-	complete_ev.drop.x = x
-	complete_ev.drop.y = y
-	return sdl.PushEvent(&complete_ev)
+	delete(payload.path)
+	free(payload)
+	return ok
 }

@@ -798,9 +798,11 @@ Host :: struct {
 	menu:          Menu_State,
 	lshift_held:   bool,
 	rshift_held:   bool,
-	clipboard:            Clipboard,
-	mem_clipboard:        Memory_Clipboard,
-	queued_control_cstrs: [dynamic]cstring,
+	clipboard:               Clipboard,
+	mem_clipboard:           Memory_Clipboard,
+	queued_control_cstrs:    [dynamic]cstring,
+	control_drop_event_type: u32,
+	queued_control_drops:    [dynamic]^Queued_Control_Drop,
 	needs_redraw:         bool,
 	frame_serial:         u64, // rebuilds so far; tree and capture report it
 	// Driver input (#148): input ops queued, and markers handled (see
@@ -3197,6 +3199,8 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 	defer {
 		host_clear_control_cstrs(&h)
 		delete(h.queued_control_cstrs)
+		host_clear_control_drops(&h)
+		delete(h.queued_control_drops)
 	}
 	defer sdl.DestroyWindow(h.window)
 	if app.text_edit.enabled { h.caret_blink = caret_blink_init(h.window) }
@@ -3393,6 +3397,11 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 				if tooltip_observe_event(&h, &ev) {
 					// Escape dismissed a shown tooltip; nothing else sees it.
 					h.needs_redraw = true
+				} else if h.control_drop_event_type != 0 && u32(ev.type) == h.control_drop_event_type {
+					if !host_dispatch_control_drop_event(&h, &ev) {
+						exit_code = 1
+						running = false
+					}
 				} else {
 				#partial switch ev.type {
 				case .QUIT, .WINDOW_CLOSE_REQUESTED:

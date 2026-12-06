@@ -1324,7 +1324,8 @@ Clipboard :: struct {
 @(private="package")
 Memory_Clipboard :: struct {
 	text:      string,
-	entries:   [dynamic]Memory_Clipboard_Entry,
+	mime_type: string,
+	data:      []u8,
 	allocator: mem.Allocator,
 }
 
@@ -1340,7 +1341,7 @@ memory_clipboard_set :: proc(ctx: rawptr, text: string) -> bool {
 		return false
 	}
 	delete(mc.text, alloc)
-	memory_clipboard_clear_entries(mc)
+	memory_clipboard_clear_data(mc)
 	mc.text = cloned
 	mc.allocator = alloc
 	return true
@@ -1366,8 +1367,7 @@ memory_clipboard_destroy :: proc(mc: ^Memory_Clipboard) {
 	}
 	alloc := mc.allocator.procedure != nil ? mc.allocator : context.allocator
 	delete(mc.text, alloc)
-	memory_clipboard_clear_entries(mc)
-	delete(mc.entries)
+	memory_clipboard_clear_data(mc)
 	mc^ = {}
 }
 

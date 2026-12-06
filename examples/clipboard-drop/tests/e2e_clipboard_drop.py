@@ -77,7 +77,7 @@ def read_until(proc, q: queue.Queue, predicate, timeout: float = 10.0) -> list[s
 
 
 def client(client_bin: Path, sock_path: str, *args: str) -> dict:
-    p = subprocess.run([str(client_bin), sock_path, *args], capture_output=True, text=True, timeout=10.0)
+    p = subprocess.run([str(client_bin), sock_path, *args], capture_output=True, text=True, encoding="utf-8", timeout=10.0)
     assert p.returncode == 0, (args, p.stdout, p.stderr)
     return json.loads(p.stdout.strip())
 

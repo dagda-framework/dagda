@@ -7,8 +7,8 @@ import sdl "vendor:sdl3"
 // Binary MIME clipboard support for sdlhost (GH #214).
 //
 // Desktop mode backs binary queries and reads with SDL3's SDL_HasClipboardData /
-// SDL_GetClipboardData / SDL_SetClipboardData. Headless/test mode (--control-stdin
-// or unit tests using Memory_Clipboard) uses deterministic in-memory storage.
+// SDL_GetClipboardData. Headless/test mode (--control-stdin or unit tests using
+// Memory_Clipboard) uses deterministic in-memory storage.
 //
 // Byte ownership:
 //   clipboard_data returns a freshly allocated []u8 owned by the caller using
@@ -28,28 +28,21 @@ Clipboard_Get_Data_Proc :: #type proc(ctx: rawptr, mime_type: string, allocator:
 @(private = "package")
 Clipboard_Set_Data_Proc :: #type proc(ctx: rawptr, mime_type: string, data: []u8) -> bool
 
-@(private = "package")
-Memory_Clipboard_Entry :: struct {
-	mime_type: string,
-	data:      []u8,
-}
-
 @(private = "file")
 valid_mime_type :: proc(mime_type: string) -> bool {
 	return len(mime_type) > 0 && strings.index_byte(mime_type, 0) < 0
 }
 
 @(private = "package")
-memory_clipboard_clear_entries :: proc(mc: ^Memory_Clipboard) {
+memory_clipboard_clear_data :: proc(mc: ^Memory_Clipboard) {
 	if mc == nil {
 		return
 	}
 	alloc := mc.allocator.procedure != nil ? mc.allocator : context.allocator
-	for entry in mc.entries {
-		delete(entry.mime_type, alloc)
-		delete(entry.data, alloc)
-	}
-	clear(&mc.entries)
+	delete(mc.mime_type, alloc)
+	delete(mc.data, alloc)
+	mc.mime_type = ""
+	mc.data = nil
 }
 
 @(private = "package")
@@ -59,6 +52,8 @@ memory_clipboard_set_data :: proc(ctx: rawptr, mime_type: string, data: []u8) ->
 		return false
 	}
 	alloc := mc.allocator.procedure != nil ? mc.allocator : context.allocator
+	// Stage all allocations before replacing prior clipboard contents so OOM
+	// leaves previous text or MIME data intact.
 	cloned_mime, mime_err := strings.clone(mime_type, alloc)
 	if mime_err != nil || len(cloned_mime) != len(mime_type) {
 		delete(cloned_mime, alloc)
@@ -73,24 +68,13 @@ memory_clipboard_set_data :: proc(ctx: rawptr, mime_type: string, data: []u8) ->
 	copy(cloned_data, data)
 
 	// Setting binary clipboard data replaces any previous text or MIME contents,
-	// matching OS/SDL_SetClipboardData semantics.
+	// matching OS clipboard semantics.
 	delete(mc.text, alloc)
 	mc.text = ""
-	memory_clipboard_clear_entries(mc)
+	memory_clipboard_clear_data(mc)
+	mc.mime_type = cloned_mime
+	mc.data = cloned_data
 	mc.allocator = alloc
-	if mc.entries.allocator.procedure == nil {
-		mc.entries.allocator = alloc
-	}
-	prev_len := len(mc.entries)
-	_, app_err := append(&mc.entries, Memory_Clipboard_Entry{
-		mime_type = cloned_mime,
-		data      = cloned_data,
-	})
-	if app_err != nil || len(mc.entries) != prev_len + 1 {
-		delete(cloned_mime, alloc)
-		delete(cloned_data, alloc)
-		return false
-	}
 	return true
 }
 
@@ -100,12 +84,7 @@ memory_clipboard_has_data :: proc(ctx: rawptr, mime_type: string) -> bool {
 	if mc == nil || !valid_mime_type(mime_type) {
 		return false
 	}
-	for entry in mc.entries {
-		if entry.mime_type == mime_type && len(entry.data) > 0 {
-			return true
-		}
-	}
-	return false
+	return mc.mime_type == mime_type && len(mc.data) > 0
 }
 
 @(private = "package")
@@ -114,59 +93,16 @@ memory_clipboard_get_data :: proc(ctx: rawptr, mime_type: string, allocator := c
 	if mc == nil || !valid_mime_type(mime_type) {
 		return nil, false
 	}
-	for entry in mc.entries {
-		if entry.mime_type == mime_type && len(entry.data) > 0 {
-			out, err := make([]u8, len(entry.data), allocator)
-			if err != nil || len(out) != len(entry.data) {
-				delete(out, allocator)
-				return nil, false
-			}
-			copy(out, entry.data)
-			return out, true
-		}
+	if mc.mime_type != mime_type || len(mc.data) == 0 {
+		return nil, false
 	}
-	return nil, false
-}
-
-// Single contiguous sdl.malloc allocation for SDL_SetClipboardData callbacks:
-// [SDL_Clipboard_Header | mime bytes (NUL-terminated) | payload bytes]
-@(private = "file")
-SDL_Clipboard_Header :: struct {
-	mime_len: uint,
-	data_len: uint,
-}
-
-@(private = "file")
-sdl_clipboard_data_cb :: proc "c" (userdata: rawptr, mime_type: cstring, size: ^uint) -> rawptr {
-	if size != nil {
-		size^ = 0
+	out, err := make([]u8, len(mc.data), allocator)
+	if err != nil || len(out) != len(mc.data) {
+		delete(out, allocator)
+		return nil, false
 	}
-	if userdata == nil || mime_type == nil {
-		return nil
-	}
-	hdr := (^SDL_Clipboard_Header)(userdata)
-	base := ([^]u8)(userdata)
-	mime_ptr := base[size_of(SDL_Clipboard_Header):]
-	req := ([^]u8)(mime_type)
-	for i := uint(0); i < hdr.mime_len; i += 1 {
-		if req[i] != mime_ptr[i] {
-			return nil
-		}
-	}
-	if req[hdr.mime_len] != 0 {
-		return nil
-	}
-	if size != nil {
-		size^ = hdr.data_len
-	}
-	return &base[size_of(SDL_Clipboard_Header) + hdr.mime_len + 1]
-}
-
-@(private = "file")
-sdl_clipboard_cleanup_cb :: proc "c" (userdata: rawptr) {
-	if userdata != nil {
-		sdl.free(userdata)
-	}
+	copy(out, mc.data)
+	return out, true
 }
 
 @(private = "package")
@@ -227,6 +163,9 @@ clipboard_get_data :: proc(cb: Clipboard, mime_type: string, allocator := contex
 	return out, true
 }
 
+// clipboard_set_data seeds binary MIME data into an in-memory/custom clipboard
+// backend (used by --control-stdin `clipboard-file` and unit tests). Desktop
+// binary clipboard access in sdlhost is read-only.
 @(private = "package")
 clipboard_set_data :: proc(cb: Clipboard, mime_type: string, data: []u8) -> bool {
 	if !valid_mime_type(mime_type) || len(data) == 0 {
@@ -235,29 +174,7 @@ clipboard_set_data :: proc(cb: Clipboard, mime_type: string, data: []u8) -> bool
 	if cb.set_data != nil {
 		return cb.set_data(cb.ctx, mime_type, data)
 	}
-	if cb.get != nil || cb.set != nil {
-		return false
-	}
-	total := uint(size_of(SDL_Clipboard_Header)) + uint(len(mime_type)) + 1 + uint(len(data))
-	buf := sdl.malloc(total)
-	if buf == nil {
-		return false
-	}
-	hdr := (^SDL_Clipboard_Header)(buf)
-	hdr.mime_len = uint(len(mime_type))
-	hdr.data_len = uint(len(data))
-	base := ([^]u8)(buf)
-	mem.copy(&base[size_of(SDL_Clipboard_Header)], raw_data(mime_type), len(mime_type))
-	base[size_of(SDL_Clipboard_Header) + len(mime_type)] = 0
-	mem.copy(&base[size_of(SDL_Clipboard_Header) + len(mime_type) + 1], raw_data(data), len(data))
-
-	mime_cstr := cstring(&base[size_of(SDL_Clipboard_Header)])
-	mimes := [1]cstring{mime_cstr}
-	if !sdl.SetClipboardData(sdl_clipboard_data_cb, sdl_clipboard_cleanup_cb, buf, raw_data(mimes[:]), 1) {
-		sdl.free(buf)
-		return false
-	}
-	return true
+	return false
 }
 
 // has_clipboard_data reports whether the active host window's clipboard

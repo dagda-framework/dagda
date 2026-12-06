@@ -1,6 +1,7 @@
 package sdlhost
 
 import "core:bytes"
+import "core:mem"
 import "core:strings"
 import "core:sync"
 import "core:testing"
@@ -63,6 +64,15 @@ test_memory_clipboard_mime_and_text_exclusivity :: proc(t: ^testing.T) {
 	testing.expect(t, clipboard_set_data(cb, MIME_IMAGE_PNG, TEST_PNG_BYTES[:]))
 	txt2, ok_txt2 := clipboard_get(cb)
 	testing.expect(t, !ok_txt2 && len(txt2) == 0)
+
+	// Allocation failure when setting MIME data preserves previous text intact.
+	testing.expect(t, clipboard_set(cb, "previous"))
+	prev_alloc := mc.allocator
+	mc.allocator = mem.nil_allocator()
+	testing.expect(t, !memory_clipboard_set_data(&mc, MIME_IMAGE_PNG, TEST_PNG_BYTES[:]))
+	mc.allocator = prev_alloc
+	testing.expect_value(t, mc.text, "previous")
+	testing.expect(t, !clipboard_has_data(cb, MIME_IMAGE_PNG))
 }
 
 @(test)
@@ -172,6 +182,26 @@ test_on_paste_routing_unfocused_vs_focused_text_field :: proc(t: ^testing.T) {
 	testing.expect(t, strings.contains(app_state.field_text, "pasted"))
 }
 
+@(private = "file")
+test_static_png_cb :: proc "c" (userdata: rawptr, mime_type: cstring, size: ^uint) -> rawptr {
+	_ = userdata
+	_ = mime_type
+	if size != nil {
+		size^ = len(TEST_PNG_BYTES)
+	}
+	return &TEST_PNG_BYTES[0]
+}
+
+@(private = "file")
+test_static_jpeg_cb :: proc "c" (userdata: rawptr, mime_type: cstring, size: ^uint) -> rawptr {
+	_ = userdata
+	_ = mime_type
+	if size != nil {
+		size^ = len(TEST_JPEG_BYTES)
+	}
+	return &TEST_JPEG_BYTES[0]
+}
+
 @(test)
 test_desktop_sdl_clipboard_mime_roundtrip :: proc(t: ^testing.T) {
 	sync.mutex_guard(&sdl_test_mu)
@@ -183,9 +213,11 @@ test_desktop_sdl_clipboard_mime_roundtrip :: proc(t: ^testing.T) {
 		sdl.Quit()
 	}
 
-	// Zero Clipboard uses SDL3 desktop clipboard APIs directly.
+	// Zero Clipboard uses SDL3 desktop clipboard read APIs directly.
+	// Seed SDL3 directly using static immutable callbacks (no heap alloc/cleanup).
 	cb: Clipboard
-	testing.expect(t, clipboard_set_data(cb, MIME_IMAGE_PNG, TEST_PNG_BYTES[:]))
+	png_mimes := [1]cstring{"image/png"}
+	testing.expect(t, sdl.SetClipboardData(test_static_png_cb, nil, nil, raw_data(png_mimes[:]), 1))
 	testing.expect(t, clipboard_has_data(cb, MIME_IMAGE_PNG))
 	testing.expect(t, !clipboard_has_data(cb, MIME_IMAGE_JPEG))
 
@@ -194,14 +226,18 @@ test_desktop_sdl_clipboard_mime_roundtrip :: proc(t: ^testing.T) {
 	defer delete(got_png)
 	testing.expect(t, bytes.equal(got_png, TEST_PNG_BYTES[:]))
 
-	// Overwrite with JPEG and verify cleanup of previous PNG payload.
-	testing.expect(t, clipboard_set_data(cb, MIME_IMAGE_JPEG, TEST_JPEG_BYTES[:]))
+	// Overwrite with JPEG and verify exact bytes and PNG absence.
+	jpg_mimes := [1]cstring{"image/jpeg"}
+	testing.expect(t, sdl.SetClipboardData(test_static_jpeg_cb, nil, nil, raw_data(jpg_mimes[:]), 1))
 	testing.expect(t, clipboard_has_data(cb, MIME_IMAGE_JPEG))
 	testing.expect(t, !clipboard_has_data(cb, MIME_IMAGE_PNG))
 	got_jpg, ok_jpg := clipboard_get_data(cb, MIME_IMAGE_JPEG)
 	testing.expect(t, ok_jpg)
 	defer delete(got_jpg)
 	testing.expect(t, bytes.equal(got_jpg, TEST_JPEG_BYTES[:]))
+
+	// Desktop clipboard_set_data is intentionally unsupported (read-only desktop API).
+	testing.expect(t, !clipboard_set_data(cb, MIME_IMAGE_PNG, TEST_PNG_BYTES[:]))
 }
 
 @(test)
@@ -280,21 +316,40 @@ test_control_drop_parse_and_dispatch :: proc(t: ^testing.T) {
 	defer {
 		host_clear_control_cstrs(&h)
 		delete(h.queued_control_cstrs)
+		host_clear_control_drops(&h)
+		delete(h.queued_control_drops)
 		drop_destroy(&h.drop)
 		dagda.frame_destroy(&h.driver_frame)
 		dagda.frame_destroy(&h.frame)
 	}
 	testing.expect(t, host_rebuild_frame(&h))
 
+	// All-or-nothing: when SDL rejects pushing the synthetic drop event, no
+	// drop events remain queued and queued_control_drops is cleaned up.
 	sdl.FlushEvents(.FIRST, .LAST)
+	reject_all := proc "c" (data: rawptr, ev: ^sdl.Event) -> bool {
+		_ = data
+		_ = ev
+		return false
+	}
+	sdl.SetEventFilter(reject_all, nil)
+	testing.expect(t, !push_sdl_file_drop(&h, 10, 20, "rejected.png"))
+	sdl.SetEventFilter(nil, nil)
+	testing.expect_value(t, len(h.queued_control_drops), 0)
+	testing.expect(t, !sdl.HasEvent(.DROP_BEGIN))
+	testing.expect(t, !sdl.HasEvent(.DROP_FILE))
+	testing.expect(t, !sdl.HasEvent(sdl.EventType(h.control_drop_event_type)))
+
+	// Successful queue + dispatch through host_dispatch_control_drop_event.
 	testing.expect(t, push_sdl_file_drop(&h, 150, 100, "/tmp/my folder/photo 1.png"))
+	testing.expect_value(t, len(h.queued_control_drops), 1)
 	ev: sdl.Event
 	for sdl.PollEvent(&ev) {
-		#partial switch ev.type {
-		case .DROP_BEGIN, .DROP_POSITION, .DROP_FILE, .DROP_TEXT, .DROP_COMPLETE:
-			testing.expect(t, host_dispatch_drop_event(&h, &ev))
+		if h.control_drop_event_type != 0 && u32(ev.type) == h.control_drop_event_type {
+			testing.expect(t, host_dispatch_control_drop_event(&h, &ev))
 		}
 	}
+	testing.expect_value(t, len(h.queued_control_drops), 0)
 
 	testing.expect_value(t, dc.drop_calls, 1)
 	testing.expect(t, dc.hover_hits >= 1)
