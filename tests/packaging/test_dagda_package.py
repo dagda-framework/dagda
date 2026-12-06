@@ -104,10 +104,23 @@ class LinuxTests(unittest.TestCase):
         self.assertEqual(found["libSDL3.so.0"], Path("/usr/lib/libSDL3.so.0"))
 
     def test_host_libraries_are_not_bundled(self):
-        for name in ["libc.so.6", "libm.so.6", "ld-linux-x86-64.so.2", "libGL.so.1", "libX11.so.6",
-                     "libwayland-client.so.0", "libstdc++.so.6", "libasound.so.2", "libudev.so.1"]:
+        for name in ["libc.so.6", "libm.so.6", "ld-linux-x86-64.so.2", "libmvec.so.1", "libGL.so.1",
+                     "libEGL.so.1", "libGLX.so.0", "libvulkan.so.1", "libstdc++.so.6", "libgcc_s.so.1"]:
             self.assertTrue(linux.is_host_library(name), name)
-        for name in ["libSDL3.so.0", "libfreetype.so.6", "libpng16.so.16", "libz.so.1", "libbrotlidec.so.1"]:
+
+    def test_distro_sdl3_hard_dependencies_are_bundled(self):
+        # The NEEDED closure of Ubuntu 26.04's libSDL3.so.0 and libfreetype.so.6.
+        # A clean host may lack every one of these, so none may be left to it.
+        ubuntu_closure = """libFLAC.so.14 libX11-xcb.so.1 libX11.so.6 libXau.so.6 libXcursor.so.1
+            libXdmcp.so.6 libXext.so.6 libXfixes.so.3 libXi.so.6 libXrandr.so.2 libXrender.so.1
+            libXss.so.1 libXtst.so.6 libapparmor.so.1 libasound.so.2 libasyncns.so.0
+            libbrotlicommon.so.1 libbrotlidec.so.1 libbz2.so.1.0 libdbus-1.so.3 libdecor-0.so.0
+            libdrm.so.2 libexpat.so.1 libffi.so.8 libfribidi.so.0 libgbm.so.1 libmp3lame.so.0
+            libmpg123.so.0 libogg.so.0 libopus.so.0 libpng16.so.16 libpulse.so.0
+            libpulsecommon-17.0.so libsndfile.so.1 libsystemd.so.0 libvorbis.so.0 libvorbisenc.so.2
+            libwayland-client.so.0 libwayland-cursor.so.0 libwayland-egl.so.1 libxcb.so.1
+            libxkbcommon.so.0 libz.so.1 libSDL3.so.0 libfreetype.so.6""".split()
+        for name in ubuntu_closure:
             self.assertFalse(linux.is_host_library(name), name)
 
     def test_desktop_entry_and_mime(self):
@@ -187,7 +200,7 @@ class WindowsTests(unittest.TestCase):
         self.assertIn("ExpandConstant('{app}\\.dagda-installed-files')", s)
         self.assertIn("SafeRelative(F) and not ShippedByThisVersion(F)", s)
         self.assertIn("Pos('..', F) = 0", s)
-        self.assertIn('Source: "C:/Build Dir/stage\\*"', s)
+        self.assertIn(f'Source: "{Path("C:/Build Dir/stage")}\\*"', s)   # spaces survive, either separator
 
     def test_os_dlls(self):
         for name in ["KERNEL32.dll", "api-ms-win-crt-runtime-l1-1-0.dll", "USER32.dll", "ucrtbase.dll"]:
@@ -265,6 +278,38 @@ class OutputOwnershipTests(unittest.TestCase):
             os.symlink(victim, link_out)
             with self.assertRaises(PackagingError):
                 prepare_out(link_out)
+
+
+class FileWriterTests(unittest.TestCase):
+    """The helpers every packager writes through, run on this interpreter.
+
+    The macOS job runs these with /usr/bin/python3 (3.9) before packaging,
+    so an API newer than the oldest supported Python fails here first.
+    """
+
+    def test_write_text_uses_lf_and_mode(self):
+        from dagda_package.util import copy_file, write_text
+        with tempfile.TemporaryDirectory() as t:
+            p = write_text(Path(t) / "a" / "launcher", "line1\nline2\n", 0o755)
+            self.assertEqual(p.read_bytes(), b"line1\nline2\n")
+            self.assertTrue(os.access(p, os.X_OK) or os.name == "nt")
+            q = copy_file(p, Path(t) / "b" / "copy", 0o644)
+            self.assertEqual(q.read_bytes(), b"line1\nline2\n")
+
+    def test_generated_files_write_on_this_python(self):
+        from dagda_package.util import write_text
+        m = manifest.load(COUNTER)
+        with tempfile.TemporaryDirectory() as t:
+            d = Path(t)
+            write_text(d / "x.desktop", linux.desktop_entry(m))
+            write_text(d / "x.xml", linux.mime_xml(m))
+            write_text(d / "x.iss", windows.inno_script(m, d, d, "c.ico", sign=False,
+                                                         owned_files=["counter.exe"]))
+            with open(d / "Info.plist", "wb") as f:
+                plistlib.dump(macos.info_plist(m), f)
+            icons.write_icns(m.icons, d / "x.icns")
+            icons.write_ico(m.icons, d / "x.ico")
+            self.assertEqual(plistlib.loads((d / "Info.plist").read_bytes())["CFBundleExecutable"], "counter")
 
 
 class RedactionTests(unittest.TestCase):

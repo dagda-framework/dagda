@@ -54,11 +54,16 @@ trap cleanup EXIT
 read -r -d '' CLEAN_CHECK <<'EOF' || true
 echo "-- proving the image is clean"
 if ldconfig -p | grep -E 'libSDL3|libfreetype'; then echo "image already has SDL3/FreeType"; exit 1; fi
+# Distribution SDL3 builds may hard-link these; the package must carry them,
+# so the baseline must not provide them.
+if ldconfig -p | grep -E 'libasound\.so|libX11\.so|libwayland-client\.so|libpulse\.so|libxkbcommon\.so'; then
+  echo "image already has audio/display client libraries"; exit 1
+fi
 for t in cc gcc clang odin; do
   if command -v "$t" >/dev/null 2>&1; then echo "image has a compiler: $t"; exit 1; fi
 done
 if [ -d /usr/share/fonts ] && find /usr/share/fonts -name '*.tt[fc]' | grep -q .; then echo "image has fonts"; exit 1; fi
-echo "no SDL3, no FreeType, no fonts, no compiler"
+echo "no SDL3, no FreeType, no ALSA/Pulse/X11/Wayland/xkbcommon, no fonts, no compiler"
 EOF
 
 # Print the memory maps of the counter process, wherever it is in the tree.

@@ -72,7 +72,10 @@ def make_writable(path: Path) -> None:
 
 def write_text(path: Path, text: str, mode: int = 0o644) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text, encoding="utf-8", newline="\n")
+    # open(newline=) rather than Path.write_text(newline=), which needs
+    # Python 3.10; macOS ships 3.9 as /usr/bin/python3.
+    with open(path, "w", encoding="utf-8", newline="\n") as f:
+        f.write(text)
     os.chmod(path, mode)
     return path
 

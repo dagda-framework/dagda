@@ -84,11 +84,14 @@ output files are ever replaced, and never through a symbolic link.
 
 What each step does:
 
-- **Linux.** `ldd` finds every library the app needs. glibc, the graphics,
-  display and audio stacks, and `libstdc++`/`libgcc_s` stay with the host
-  system, because they must match its drivers and loader. Everything else
-  (SDL3, FreeType, libpng, zlib, bzip2, brotli for the counter) is copied
-  beside the app with `RUNPATH=$ORIGIN`. The prefix tree becomes the
+- **Linux.** `ldd` finds every library the app needs. Only glibc, the
+  GL/EGL/Vulkan loaders (which must match the GPU driver) and
+  `libstdc++`/`libgcc_s` stay with the host. Everything else is copied beside
+  the app with `RUNPATH=$ORIGIN`. That includes the audio and display client
+  libraries a distribution's SDL3 may hard-link: Ubuntu's links ALSA,
+  PulseAudio, X11, Wayland, xkbcommon, libdecor, libdrm and libgbm (45
+  libraries for the counter), while Arch's loads them at run time (7
+  libraries). The prefix tree becomes the
   AppImage's `usr/`. The binary only runs on glibc as new as the build
   machine's, so build on the oldest distribution you support.
 - **macOS.** `otool` walks every non-system dylib. Each is copied to
@@ -203,8 +206,8 @@ That smoke:
 | Job | Host | Also checks |
 | --- | --- | --- |
 | package-linux | Ubuntu runner (has system SDL3) | packager unit tests; the AppImage run through FUSE still loads the bundled SDL3/FreeType rather than the system's |
-| clean-linux | stock `ubuntu:<runner release>` containers, proven free of SDL3, FreeType, fonts and compilers | AppImage (no-FUSE extract-and-run mode); `install.sh` into `~/.local`; `ldd` resolves into the bundle; then, with only shared-mime-info/desktop-file-utils/gio added: desktop entry validates, `.dcounter` resolves to `application/x-dagda-counter` with the app as handler, reinstall replaces in place, uninstall leaves nothing |
-| package-macos / clean-macos | macOS 15 runners; the clean one renames `/opt/homebrew` away for the run | `.dmg` mounts and installs to `/Applications`; `codesign --verify --deep --strict`; ad hoc vs. test-certificate leaf; LaunchServices registers the UTI; Gatekeeper **rejects** both (expected); nothing mapped from Homebrew, `/usr/local`, Xcode or `/Library/Developer` |
+| clean-linux | stock `ubuntu:<runner release>` containers, proven free of SDL3, FreeType, ALSA, PulseAudio, X11, Wayland, xkbcommon, fonts and compilers | AppImage (no-FUSE extract-and-run mode); `install.sh` into `~/.local`; `ldd` resolves into the bundle; then, with only shared-mime-info/desktop-file-utils/gio added: desktop entry validates, `.dcounter` resolves to `application/x-dagda-counter` with the app as handler, reinstall replaces in place, uninstall leaves nothing |
+| package-macos / clean-macos | macOS 15 runners; the clean one launches the app under `sandbox-exec` with reads of Homebrew, `/usr/local`, Xcode and `/Library/Developer` denied (nothing on the host is changed; safe to run on a personal Mac, where it installs into a temp folder instead of `/Applications`) | `.dmg` mounts and installs to `/Applications` (hosted runner only, refused if already present); `codesign --verify --deep --strict`; ad hoc vs. test-certificate leaf; LaunchServices registers the UTI; Gatekeeper **rejects** both (expected); nothing mapped from Homebrew, `/usr/local`, Xcode or `/Library/Developer` |
 | package-windows / clean-windows | Windows Server 2025 runners; the clean one has no vcpkg packages and no SDL3/FreeType on PATH | unsigned zip in a path with spaces passes `check-windows` and runs; test-signed installer installs per user into a path with spaces; signer of exe, DLLs, installer and uninstaller is the test certificate (reported untrusted, expected), VC runtime keeps Microsoft's valid signature; `.dcounter` association and Start menu entry; upgrade 0.5.0 → 0.5.1 keeps an unrelated `user-sentinel.dll` and removes only a file the previous version owned; uninstall removes app, association and entry and keeps the sentinel |
 
 **Not proven by CI, needs publisher evidence:**

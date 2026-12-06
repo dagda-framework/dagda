@@ -27,20 +27,26 @@ from xml.sax.saxutils import escape
 from .manifest import Manifest
 from .util import PackagingError, copy_file, fresh_dir, log, remove_output, run, write_text
 
-# Libraries the host system must provide. Bundling these breaks apps:
-# glibc must match the kernel-facing loader, and the display, GPU and
-# audio stacks must match the host's drivers and servers. SDL3 opens
-# most of these at run time with dlopen() anyway.
+# Libraries the host system must provide; everything else the app links
+# is bundled. Kept deliberately short, because a distribution's SDL3 may
+# hard-link its whole display and audio stack: Ubuntu's links ALSA,
+# PulseAudio, X11, Wayland, xkbcommon, libdecor, libdrm and libgbm, while
+# Arch's opens them with dlopen(). Those client libraries have stable ABIs
+# and are bundled, so the app starts even where they are absent.
+#
+# Left to the host:
+# - glibc, which must match the system's dynamic loader;
+# - the GL/EGL/Vulkan loaders, which must match the installed GPU driver
+#   (SDL3 opens them with dlopen() when a window needs them);
+# - libgcc_s and libstdc++, present on every glibc system and shared with
+#   GPU drivers, which break if an older copy is loaded first.
 HOST_LIBRARY_PATTERNS = [
     r"ld-linux.*", r"libc\.so.*", r"libm\.so.*", r"libdl\.so.*", r"libpthread\.so.*",
     r"librt\.so.*", r"libutil\.so.*", r"libresolv\.so.*", r"libanl\.so.*", r"libmvec\.so.*",
     r"libnsl\.so.*", r"libnss_.*", r"libthread_db\.so.*", r"libBrokenLocale\.so.*",
     r"libstdc\+\+\.so.*", r"libgcc_s\.so.*",
     r"libGL\.so.*", r"libGLX.*", r"libGLdispatch\.so.*", r"libOpenGL\.so.*", r"libEGL\.so.*",
-    r"libGLES.*", r"libvulkan\.so.*", r"libdrm\.so.*", r"libgbm\.so.*",
-    r"libX11.*", r"libxcb.*", r"libXau\.so.*", r"libXdmcp\.so.*", r"libwayland-.*",
-    r"libasound\.so.*", r"libpulse.*", r"libjack\.so.*", r"libpipewire-.*",
-    r"libudev\.so.*", r"libdbus-1\.so.*", r"libsystemd\.so.*",
+    r"libGLES.*", r"libvulkan\.so.*",
 ]
 _HOST_RE = re.compile("^(" + "|".join(HOST_LIBRARY_PATTERNS) + ")$")
 

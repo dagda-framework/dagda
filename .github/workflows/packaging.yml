@@ -144,12 +144,12 @@ jobs:
           name: counter-macos
           path: artifact
 
-      - name: Install from the ad hoc .dmg and run with Homebrew hidden
+      - name: Install from the ad hoc .dmg and run isolated from Homebrew and developer libraries
         run: |
           chmod +x artifact/build/dagda-client
           bash tests/packaging/macos_clean_host.sh artifact/dist/macos-adhoc/*.dmg artifact/build/dagda-client adhoc
 
-      - name: Install from the test-signed .dmg and run with Homebrew hidden
+      - name: Install from the test-signed .dmg and run isolated from Homebrew and developer libraries
         run: |
           bash tests/packaging/macos_clean_host.sh artifact/dist/macos-test-signed/*.dmg artifact/build/dagda-client \
             test-signed artifact/dist/macos-test-signed/test-signing.pem
