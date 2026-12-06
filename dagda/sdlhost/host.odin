@@ -555,7 +555,8 @@ Host :: struct {
 	pressed_id:    dagda.Object_Id,
 	pointer:       Pointer_State,
 	focus:         Focus_State,
-	text_edit:     Text_Edit_State,
+	text_edit:          Text_Edit_State,
+	text_edit_had_text: bool,
 	menu:          Menu_State,
 	lshift_held:   bool,
 	rshift_held:   bool,
@@ -696,6 +697,12 @@ host_rebuild_frame :: proc(h: ^Host) -> bool {
 		}
 	}
 
+	h.text_edit_had_text = false
+	if h.text_edit.focused {
+		if el, found := dagda.find(h.frame, h.text_edit.active_id); found {
+			h.text_edit_had_text = len(el.text) > 0
+		}
+	}
 	// Release the previous frame before rebuilding the app view/canvas so no
 	// frame outlives borrowed label/role storage.
 	dagda.frame_destroy(&h.frame)
@@ -703,6 +710,9 @@ host_rebuild_frame :: proc(h: ^Host) -> bool {
 	ok: bool
 	// The builder may queue a restore that this same rebuild applies; it
 	// keeps a request queued by the callback that asked for this rebuild.
+	prev_host := dispatch_host
+	dispatch_host = h
+	defer dispatch_host = prev_host
 	builder_scope := focus_restore_enter(false)
 	// Keep the callback and resolver boundaries distinct for the opt-in probe.
 	when FRAME_PROBE {
@@ -1810,6 +1820,9 @@ host_shift_down :: proc(h: ^Host) -> bool {
 // focused text (including composition and field undo/redo). Tab traversal,
 // app undo/redo, button activation, and App.on_key follow in that order.
 host_dispatch_key_event :: proc(h: ^Host, ev: ^sdl.Event) -> (needs_rebuild: bool, has_pending_edit: bool, pending_edit: dagda.Text_Edit) {
+	prev_host := dispatch_host
+	dispatch_host = h
+	defer dispatch_host = prev_host
 	defer host_report_composition(h, host_active_composition(h))
 	#partial switch ev.type {
 	case .KEY_DOWN:
@@ -2028,6 +2041,9 @@ host_dispatch_queued_text_event :: proc(h: ^Host, ev: ^sdl.Event, video_driver: 
 }
 
 host_dispatch_mouse_event :: proc(h: ^Host, ev: ^sdl.Event) -> bool {
+	prev_host := dispatch_host
+	dispatch_host = h
+	defer dispatch_host = prev_host
 	defer host_report_composition(h, host_active_composition(h))
 	#partial switch ev.type {
 	case .MOUSE_MOTION:
