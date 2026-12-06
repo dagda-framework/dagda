@@ -98,7 +98,7 @@ cached_image :: proc(h: ^Host, id: u64) -> Cached_Image {
 	return {}
 }
 
-draw_image :: proc(h: ^Host, g: Graphic, bounds: sdl.FRect, sx, sy: f32) {
+draw_image :: proc(h: ^Host, g: Graphic, bounds: sdl.FRect, sx, sy: f32, angle: f32 = 0) {
 	item := cached_image(h, g.image_id)
 	if item.texture == nil { return }
 	dest := bounds
@@ -108,5 +108,9 @@ draw_image :: proc(h: ^Host, g: Graphic, bounds: sdl.FRect, sx, sy: f32) {
 		dest.x += (bounds.w-dest.w)/2
 		dest.y += (bounds.h-dest.h)/2
 	}
-	sdl.RenderTexture(h.renderer, item.texture, nil, &dest)
+	if angle != 0 {
+		_ = render_texture_rotated_quad(h.renderer, item.texture, dest, angle)
+	} else {
+		sdl.RenderTexture(h.renderer, item.texture, nil, &dest)
+	}
 }

@@ -1025,6 +1025,7 @@ host_sync_driver_frame :: proc(h: ^Host) {
 		tooltips       = h.frame.tooltips,
 		menu_checks    = h.driver_menu_checks[:],
 		dropdowns      = h.frame.dropdowns,
+		rotations      = h.frame.rotations,
 	}
 }
 

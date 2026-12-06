@@ -1990,8 +1990,8 @@ text_edit_draw :: proc(
 		}
 		if show_placeholder {
 			if text_edit_is_multiline(h.app.text_edit, h.app.editable_text_targets, h.app.multiline_text_targets, id) {
-				mtx, first_line_y, mpx, line_h, _, _ := text_edit_multiline_layout(h.frame, bounds)
-				text_placeholder_draw_multiline(h, ph_entry.text, mtx, first_line_y, mpx, line_h, text_edit_visible_rect(h.frame, bounds), ph_color, scale_x, scale_y)
+				mtx, first_line_y, mpx, line_h, _, _ := text_edit_multiline_layout(h.frame, bounds, zoomed)
+				text_placeholder_draw_multiline(h, ph_entry.text, mtx, first_line_y, mpx, line_h, text_edit_visible_rect(h.frame, bounds, zoomed), ph_color, scale_x, scale_y)
 			} else {
 				font_draw_text(&h.font, r, ph_entry.text, tx, ty, px, ph_color, scale_x, scale_y)
 			}

@@ -473,6 +473,19 @@ App :: struct {
 	// Cmd+wheel on macOS) and SDL pinch-update gestures when no menu popup is
 	// open. Return true to request a frame rebuild.
 	on_zoom: Zoom_Handler,
+	// Optional borrowed table of per-element clockwise rotation angles (in
+	// degrees, about the element's centre) for Rectangle, Ellipse, Line,
+	// Image, and Label elements. Same slice-borrowing and host-thread refresh
+	// contract as label_styles, toggle_buttons, styled_texts, and tooltips
+	// (Object_Id 0 is valid; first entry wins for duplicate IDs; non-finite
+	// or 0 angles are omitted).
+	//
+	// Rotated text editing limitation: when a rotated editable field is
+	// focused for live text editing, caret placement, selection highlights,
+	// and IME candidate geometry operate in axis-aligned bounds. Apps should
+	// temporarily un-rotate the focused field (set its angle to 0 while
+	// focused, e.g. via App.on_text_selection) and restore its angle on blur.
+	rotations: []dagda.Element_Rotation,
 	// Optional borrowed table of tooltips for existing elements, typically
 	// toolbar controls (see dagda.Tooltip and tooltip.odin). Shown on pointer
 	// hover and on keyboard focus after a short delay; never takes focus or
@@ -659,6 +672,7 @@ Host :: struct {
 	popup:                Control_Popup,                    // open dropdown list
 	dropdown_entries:     [dynamic]dagda.Dropdown_Entry,    // backs frame.dropdowns
 	dropdown_options:     [dynamic]dagda.Dropdown_Option,   // validated options of dropdown_entries
+	rotations:            [dynamic]dagda.Element_Rotation,  // backs frame.rotations
 	styled_texts:         [dynamic]dagda.Styled_Text_Entry, // backs frame.styled_texts
 	styled_text_spans:    [dynamic]dagda.Text_Style_Span,
 	styled_text_aligns:   [dynamic]dagda.Text_Paragraph_Align,
@@ -887,6 +901,9 @@ host_rebuild_frame :: proc(h: ^Host) -> bool {
 	if !host_resolve_tooltips(h) {
 		return false
 	}
+	if !host_resolve_rotations(h) {
+		return false
+	}
 	host_sync_driver_frame(h)
 	host_report_composition(h, host_active_composition(h))
 	h.needs_redraw = true
@@ -1065,8 +1082,13 @@ host_draw :: proc(h: ^Host) {
 				sdl.RenderFillRect(r, &square)
 			}
 		case .Label:
-			if text_edit_is_target(h.app.text_edit, h.app.editable_text_targets, el.info.id) {
-				text_edit_draw(h, el.info.id, el.bounds, el.text, h.text_edit.focused && h.text_edit.active_id == el.info.id, scale_x, scale_y)
+			angle := dagda.rotation_of(h.frame, el.info.id)
+			is_edit := text_edit_is_target(h.app.text_edit, h.app.editable_text_targets, el.info.id)
+			is_focused := is_edit && h.text_edit.focused && h.text_edit.active_id == el.info.id
+			if angle != 0 && !is_focused && draw_rotated_label(h, el, rect_px, angle, is_edit, scale_x, scale_y) {
+				// Painted rotated into offscreen target texture.
+			} else if is_edit {
+				text_edit_draw(h, el.info.id, el.bounds, el.text, is_focused, scale_x, scale_y)
 				if dd, is_dd := dagda.dropdown_of(h.frame, el.info.id); is_dd {
 					dropdown_draw_editable_chevron(h, el, dd, scale_x, scale_y)
 				}
@@ -2770,6 +2792,7 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 	defer delete(h.tooltips)
 	defer delete(h.dropdown_entries)
 	defer delete(h.dropdown_options)
+	defer delete(h.rotations)
 	defer delete(h.styled_texts)
 	defer delete(h.styled_text_spans)
 	defer delete(h.styled_text_aligns)
