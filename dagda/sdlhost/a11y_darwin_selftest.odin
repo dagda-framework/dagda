@@ -5,13 +5,14 @@ package sdlhost
 // fixture, compiled only with -define:DAGDA_A11Y_APPKIT_SELFTEST=true.
 //
 // It is independent of the adapter's model and element map: it starts at
-// NSApp and uses only AppKit's own accessibility API
-// (accessibilityAttributeValue:, accessibilityIsAttributeSettable:,
-// accessibilitySetValue:forAttribute:, accessibilityPerformAction:,
-// accessibilityActionNames, accessibilityHitTest:), the same entry points
-// AppKit's accessibility server calls for an external client. It covers the
-// case where the process running the tests may not read other processes
-// (no TCC grant); the external AXUIElement client stays the primary check.
+// NSApp and uses only AppKit's NSAccessibility protocol, the API AppKit's
+// accessibility server calls to answer an external client (getters such as
+// accessibilityRole and accessibilityChildren; settability and actions as
+// respondsToSelector: + isAccessibilitySelectorAllowed:; writes through the
+// allowed setters; accessibilityPerformPress; accessibilityHitTest:). It
+// covers the case where the process running the tests may not read other
+// processes (no TCC grant); the external AXUIElement client stays the
+// primary check.
 //
 // The walk mirrors what AppKit's accessibility server publishes to a client:
 // children are flattened with NSAccessibilityUnignoredChildren, so SDL's
@@ -22,9 +23,8 @@ package sdlhost
 // NSAccessibilityException for a refused write (the AX server turns it into
 // the client's AX error; the external phase checks that code). Odin cannot
 // catch it, so in-process the probe checks the refusal the server consults
-// (accessibilityIsAttributeSettable:, isAccessibilitySelectorAllowed:,
-// respondsToSelector:) and calls the protocol setters directly, which must
-// leave the node unchanged.
+// (respondsToSelector:, isAccessibilitySelectorAllowed:) and calls the
+// protocol setters directly, which must leave the node unchanged.
 //
 // One stage runs per host loop turn, from a11y_poll, so writes queued by a
 // stage are applied by the host before the next stage reads them. Results go
@@ -82,10 +82,101 @@ nsstr :: proc(s: string) -> SObj {
 	return ssend(SObj, o, "autorelease")
 }
 
+// The NSAccessibility protocol getter behind each attribute the probe reads.
+// AppKit's accessibility server answers a client through these for an
+// NSAccessibilityElement; the legacy accessibilityAttributeValue: on such an
+// element reads NSAccessibilityElement's stored properties instead, which is
+// why an earlier probe saw <nil> for every attribute of nodes the external
+// client read correctly. Only AXMenuItemMarkChar, which has no protocol
+// property, goes through accessibilityAttributeValue:.
 @(private = "file")
 attr :: proc(o: SObj, name: string) -> SObj {
 	if o == nil {return nil}
+	responds :: proc(o: SObj, sel: cstring) -> bool {
+		return ssend(bool, o, "respondsToSelector:", objc.sel_registerName(sel))
+	}
+	get :: proc(o: SObj, $sel: cstring) -> SObj {
+		return responds(o, sel) ? ssend(SObj, o, sel) : nil
+	}
+	boolean :: proc(o: SObj, $sel: cstring) -> SObj {
+		if !responds(o, sel) {return nil}
+		return ssend(SObj, cls("NSNumber"), "numberWithBool:", ssend(bool, o, sel))
+	}
+	switch name {
+	case "AXRole":              return get(o, "accessibilityRole")
+	case "AXSubrole":           return get(o, "accessibilitySubrole")
+	case "AXRoleDescription":   return get(o, "accessibilityRoleDescription")
+	case "AXIdentifier":        return get(o, "accessibilityIdentifier")
+	case "AXTitle":             return get(o, "accessibilityTitle")
+	case "AXDescription":       return get(o, "accessibilityLabel")
+	case "AXValue":             return get(o, "accessibilityValue")
+	case "AXChildren":          return get(o, "accessibilityChildren")
+	case "AXWindows":           return get(o, "accessibilityWindows")
+	case "AXFocusedUIElement":  return get(o, "accessibilityFocusedUIElement")
+	case "AXSelectedText":      return get(o, "accessibilitySelectedText")
+	case "AXEnabled":           return boolean(o, "isAccessibilityEnabled")
+	case "AXFocused":           return boolean(o, "isAccessibilityFocused")
+	case "AXSelectedTextRange":
+		if !responds(o, "accessibilitySelectedTextRange") {return nil}
+		return ssend(SObj, cls("NSValue"), "valueWithRange:", ssend(NS.Range, o, "accessibilitySelectedTextRange"))
+	case "AXFrame":
+		if !responds(o, "accessibilityFrame") {return nil}
+		return ssend(SObj, cls("NSValue"), "valueWithRect:", ssend(NS.Rect, o, "accessibilityFrame"))
+	}
 	return ssend(SObj, o, "accessibilityAttributeValue:", nsstr(name))
+}
+
+// allowed is the server's test for a protocol selector: the object implements
+// it and allows it.
+@(private = "file")
+allowed :: proc(o: SObj, selector: cstring) -> bool {
+	sel := objc.sel_registerName(selector)
+	return o != nil && ssend(bool, o, "respondsToSelector:", sel) && ssend(bool, o, "isAccessibilitySelectorAllowed:", sel)
+}
+
+// refused: the object neither implements nor allows the selector, so neither
+// check can let a write through.
+@(private = "file")
+refused :: proc(o: SObj, selector: cstring) -> bool {
+	sel := objc.sel_registerName(selector)
+	return o != nil && !ssend(bool, o, "respondsToSelector:", sel) && !ssend(bool, o, "isAccessibilitySelectorAllowed:", sel)
+}
+
+@(private = "file")
+setter_of :: proc(name: string) -> cstring {
+	switch name {
+	case "AXValue":             return "setAccessibilityValue:"
+	case "AXFocused":           return "setAccessibilityFocused:"
+	case "AXSelectedTextRange": return "setAccessibilitySelectedTextRange:"
+	case "AXSelectedText":      return "setAccessibilitySelectedText:"
+	}
+	return "setAccessibilityUnknownAttribute:"
+}
+
+@(private = "file")
+settable :: proc(o: SObj, name: string) -> bool {return allowed(o, setter_of(name))}
+
+@(private = "file")
+has_action :: proc(o: SObj, name: string) -> bool {
+	return name == "AXPress" && allowed(o, "accessibilityPerformPress")
+}
+
+// set_attr writes as the server does: through the protocol setter, only when
+// it is allowed.
+@(private = "file")
+set_attr :: proc(o: SObj, name: string, value: SObj) {
+	if !settable(o, name) {return}
+	switch name {
+	case "AXFocused":           ssend(nil, o, "setAccessibilityFocused:", ssend(bool, value, "boolValue"))
+	case "AXSelectedTextRange": ssend(nil, o, "setAccessibilitySelectedTextRange:", ssend(NS.Range, value, "rangeValue"))
+	case "AXValue":             ssend(nil, o, "setAccessibilityValue:", value)
+	case "AXSelectedText":      ssend(nil, o, "setAccessibilitySelectedText:", value)
+	}
+}
+
+@(private = "file")
+press :: proc(o: SObj) {
+	if has_action(o, "AXPress") {ssend(bool, o, "accessibilityPerformPress")}
 }
 
 @(private = "file")
@@ -108,28 +199,6 @@ int_of :: proc(o: SObj) -> int {
 
 @(private = "file")
 attr_text :: proc(o: SObj, name: string) -> string {return text_of(attr(o, name))}
-
-@(private = "file")
-settable :: proc(o: SObj, name: string) -> bool {
-	return o != nil && ssend(bool, o, "accessibilityIsAttributeSettable:", nsstr(name))
-}
-
-@(private = "file")
-has_action :: proc(o: SObj, name: string) -> bool {
-	if o == nil {return false}
-	names := ssend(SObj, o, "accessibilityActionNames")
-	return names != nil && ssend(bool, names, "containsObject:", nsstr(name))
-}
-
-@(private = "file")
-set_attr :: proc(o: SObj, name: string, value: SObj) {
-	if o != nil {ssend(nil, o, "accessibilitySetValue:forAttribute:", value, nsstr(name))}
-}
-
-@(private = "file")
-press :: proc(o: SObj) {
-	if o != nil {ssend(nil, o, "accessibilityPerformAction:", nsstr("AXPress"))}
-}
 
 @(private = "file")
 unignored :: proc(arr: SObj) -> []SObj {
@@ -162,12 +231,6 @@ dump :: proc(o: SObj, depth := 0) {
 	if o == nil || depth > 6 {return}
 	fmt.eprintf("a11y-appkit: tree %*s%s id=%s title=%s desc=%s\n", depth * 2, "", attr_text(o, "AXRole"), attr_text(o, "AXIdentifier"), attr_text(o, "AXTitle"), attr_text(o, "AXDescription"))
 	for c in children(o) {dump(c, depth + 1)}
-}
-
-@(private = "file")
-allowed :: proc(o: SObj, selector: cstring) -> bool {
-	sel := objc.sel_registerName(selector)
-	return o != nil && (ssend(bool, o, "respondsToSelector:", sel) || ssend(bool, o, "isAccessibilitySelectorAllowed:", sel))
 }
 
 // find walks AppKit's tree from the window, by attribute value.
@@ -231,7 +294,7 @@ appkit_selftest_step :: proc(h: ^Host) {
 		check(find(app_window(), "AXTitle", "File") != nil && find(app_window(), "AXTitle", "View") != nil, "menu-bar-items", "File and View")
 		// The contract: read-only nodes refuse every write.
 		check(!settable(heading, "AXValue") && !settable(heading, "AXFocused") && !settable(heading, "AXSelectedTextRange") && !settable(heading, "AXSelectedText") && !has_action(heading, "AXPress"), "heading-read-only")
-		check(!allowed(heading, "setAccessibilityValue:") && !allowed(heading, "setAccessibilityFocused:") && !allowed(heading, "setAccessibilitySelectedTextRange:") && !allowed(heading, "setAccessibilitySelectedText:") && !allowed(heading, "accessibilityPerformPress"), "heading-selectors-refused")
+		check(refused(heading, "setAccessibilityValue:") && refused(heading, "setAccessibilityFocused:") && refused(heading, "setAccessibilitySelectedTextRange:") && refused(heading, "setAccessibilitySelectedText:") && refused(heading, "accessibilityPerformPress"), "heading-selectors-refused")
 		check(settable(body, "AXValue") && settable(body, "AXSelectedTextRange") && settable(body, "AXFocused"), "body-writable")
 		check(settable(submit, "AXFocused") && !settable(submit, "AXValue") && !settable(submit, "AXSelectedText"), "button-contract")
 		// Direct protocol setter calls bypass the selector checks; the

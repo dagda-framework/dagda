@@ -38,6 +38,8 @@ import argparse
 import json
 import os
 import signal
+import socket
+import tempfile
 import subprocess
 import sys
 import threading
@@ -149,13 +151,60 @@ def expect(cond, message):
         raise Failure(message)
 
 
-def launch(app, extra_env=None):
+def launch(app, extra_env=None, args=()):
     env = dict(os.environ)
     env.pop("SDL_VIDEODRIVER", None)  # the real Cocoa driver
     env["DAGDA_ACCESSIBILITY_TRACE"] = "1"
     env.update(extra_env or {})
-    proc = subprocess.Popen([str(app)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
+    proc = subprocess.Popen([str(app), *map(str, args)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
     return proc, LineReader(proc.stdout, "stdout"), LineReader(proc.stderr, "stderr")
+
+
+def driver_tree(sock_path):
+    """The app's own view of where each element is painted (driver "tree",
+    logical window points), independent of the accessibility adapter."""
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as c:
+        c.settimeout(10)
+        c.connect(str(sock_path))
+        c.sendall(b'{"op":"tree"}\n')
+        buf = b""
+        while not buf.endswith(b"\n"):
+            chunk = c.recv(65536)
+            if not chunk:
+                break
+            buf += chunk
+    doc = json.loads(buf)
+    expect(doc.get("ok") is not False and "elements" in doc, f"driver tree: {str(doc)[:400]}")
+    return doc
+
+
+def check_geometry(ax_nodes, window, tree, menu_titles):
+    """Every canvas element's and menu-bar title's AX frame is its painted
+    rectangle in window points, offset by one content-area origin shared by
+    all of them; that origin is the window's left edge and the bottom of its
+    title bar (AX window height minus the app's logical height)."""
+    painted = {el["role"]: el.get("drawn") or el["bounds"] for el in tree["elements"]}
+    for el in tree["elements"]:
+        if el["role"] == "menu.title":
+            painted["title:" + el["text"]] = el.get("drawn") or el["bounds"]
+    targets = [(r, ax_nodes.get(r)) for r in (HEADING, BODY, TITLE, SUBMIT, BOLD)]
+    targets += [("title:" + t, n) for t, n in menu_titles.items()]
+    expect(len(menu_titles) >= 2, f"menu-bar titles in the AX tree: {list(menu_titles)}")
+    rows, offsets = {}, []
+    for role, node in targets:
+        expect(role in painted and node is not None, f"{role}: painted {role in painted}, in AX tree {node is not None}")
+        p, f = painted[role], node["AXFrame"]
+        expect(abs(f["w"] - p["width"]) < 1.01 and abs(f["h"] - p["height"]) < 1.01, f"{role} size: AX {f} vs painted {p}")
+        offsets.append((f["x"] - p["x"], f["y"] - p["y"]))
+        rows[role] = {"ax": f, "painted": p}
+    ox, oy = offsets[0]
+    expect(all(abs(x - ox) < 1.01 and abs(y - oy) < 1.01 for x, y in offsets), f"elements disagree on the content origin: {offsets}")
+    w = window["AXFrame"]
+    title_bar = w["h"] - tree["window"]["height"]
+    expect(abs(w["w"] - tree["window"]["width"]) < 1.01 and 0 <= title_bar < 64, f"AXWindow {w} vs logical window {tree['window']}")
+    expect(abs(ox - w["x"]) < 1.01 and abs(oy - (w["y"] + title_bar)) < 1.01,
+           f"content origin {ox, oy} is not the AXWindow {w} below its {title_bar}pt title bar")
+    return {"content_origin": {"x": ox, "y": oy, "title_bar": oy - w["y"]}, "window": w, "elements": rows}
 
 
 def stop(proc, err, nodes_expected):
@@ -180,7 +229,9 @@ def phase_native(evidence, client_path, app, step):
     if not trusted:
         return "tcc-skip", "AXIsProcessTrusted() is false for this process tree"
 
-    proc, out, err = launch(app)
+    sock_dir = tempfile.mkdtemp(prefix="dagda-ax-", dir="/tmp")  # short: sun_path is 104 bytes
+    sock_path = Path(sock_dir) / "app.sock"
+    proc, out, err = launch(app, args=("--socket", sock_path))
     observer = notes = None
     try:
         out.wait_for(lambda l: l == "READY", 15, "READY")
@@ -208,8 +259,9 @@ def phase_native(evidence, client_path, app, step):
         for n in (h, b, t, s, bold):
             f = n.get("AXFrame") or {}
             expect(f.get("w", 0) > 0 and f.get("h", 0) > 0, f"frame: {n}")
-        expect(abs(s["AXFrame"]["y"] - h["AXFrame"]["y"] - (264 - 48)) < 1.5, f"frames keep layout offsets: {h['AXFrame']} {s['AXFrame']}")
-        step("native", "tree", heading=h["AXFrame"], body=b["AXFrame"], submit=s["AXFrame"])
+        geometry = check_geometry(nodes, window, driver_tree(sock_path), {k: v for k, v in titles.items() if k})
+        (evidence / "native-geometry.json").write_text(json.dumps(geometry, indent=2))
+        step("native", "tree", geometry=geometry["content_origin"])
 
         # The node contract, as AppKit's accessibility server reports it.
         expect(h.get("settable") == [] and h.get("actions") == [], f"heading settable/actions: {h.get('settable')} {h.get('actions')}")
