@@ -1,0 +1,185 @@
+#!/bin/bash
+# Install and run the packaged counter on a macOS runner with the developer
+# toolchain removed, as a freshly created standard (non-admin) user.
+#
+#   macos_devtools_removed.sh <artifact-dir> <evidence-dir>
+#
+# <artifact-dir> holds an already built counter-macos artifact
+# (dist/macos-adhoc/*.dmg, dist/macos-test-signed/*.dmg, build/dagda-client).
+#
+# THIS SCRIPT DELETES Xcode, the Command Line Tools, /Library/Developer,
+# Homebrew and the runner tool cache. It refuses to run anywhere but a
+# GitHub-hosted macOS runner (which is destroyed after the job) with
+# DAGDA_ALLOW_TOOLCHAIN_REMOVAL=this-ephemeral-runner set by the workflow.
+# Never run it on a Mac you use.
+#
+# What it proves: the machine started as GitHub's hosted macOS image, and
+# by the time the app runs the toolchain is gone, not just hidden: no
+# Xcode, no Command Line Tools (receipts forgotten, /usr/bin/clang and
+# friends are only Apple's stubs and fail), no Homebrew, no SDL3 or
+# FreeType anywhere on the data volume except inside the app. It is not a
+# factory-fresh macOS install.
+#
+# Everything after the removal uses only programs from the base OS: bash
+# 3.2, hdiutil, ditto, plutil, sips, lsof, codesign, spctl, sysadminctl.
+set -u
+
+ART=${1:?artifact dir}
+EVID=${2:?evidence dir}
+fail() { echo "FAIL: $*" >&2; exit 1; }
+say() { echo "== $*"; }
+
+# ---- guards --------------------------------------------------------------
+[ "$(uname -s)" = Darwin ] || fail "not macOS"
+[ "${GITHUB_ACTIONS:-}" = true ] || fail "not GitHub Actions"
+[ "${RUNNER_ENVIRONMENT:-}" = github-hosted ] || fail "not a GitHub-hosted runner (RUNNER_ENVIRONMENT=${RUNNER_ENVIRONMENT:-unset})"
+case "${ImageOS:-}" in macos*) ;; *) fail "ImageOS=${ImageOS:-unset} is not a hosted macOS image";; esac
+[ "${DAGDA_ALLOW_TOOLCHAIN_REMOVAL:-}" = this-ephemeral-runner ] || fail "DAGDA_ALLOW_TOOLCHAIN_REMOVAL is not set by the workflow"
+[ "$(id -un)" = runner ] && [ -d /Users/runner/work ] || fail "not the hosted runner account"
+sudo -n true 2>/dev/null || fail "needs passwordless sudo (hosted runner)"
+
+ART=$(cd "$ART" && pwd)
+mkdir -p "$EVID" && EVID=$(cd "$EVID" && pwd)
+ADHOC=$(ls "$ART"/dist/macos-adhoc/*.dmg 2>/dev/null | head -1)
+SIGNED=$(ls "$ART"/dist/macos-test-signed/*.dmg 2>/dev/null | head -1)
+CLIENT="$ART/build/dagda-client"
+[ -f "$ADHOC" ] && [ -f "$SIGNED" ] && [ -f "$CLIENT" ] || fail "artifact incomplete in $ART"
+SYS_PATH=/usr/bin:/bin:/usr/sbin:/sbin
+
+# Run a command with a time limit using only bash; prints its output, returns its status (124 on timeout).
+bounded() {
+  local secs=$1; shift
+  "$@" & local pid=$!
+  ( sleep "$secs"; kill -9 "$pid" 2>/dev/null ) & local killer=$!
+  wait "$pid"; local rc=$?
+  kill "$killer" 2>/dev/null; wait "$killer" 2>/dev/null
+  [ $rc -eq 137 ] && return 124
+  return $rc
+}
+
+inventory() {
+  local f="$EVID/$1"
+  {
+    echo "# $1"
+    sw_vers
+    echo "ImageOS=${ImageOS:-} ImageVersion=${ImageVersion:-}"
+    echo "--- xcode-select -p"; xcode-select -p 2>&1; echo "exit $?"
+    echo "--- Xcode apps"; ls -d /Applications/Xcode*.app 2>&1
+    echo "--- /Library/Developer"; ls /Library/Developer 2>&1
+    echo "--- developer receipts"; pkgutil --pkgs | grep -E '^com\.apple\.pkg\.(CLTools|Xcode|DevSDK|DeveloperToolsCLI|MobileDevice|CoreTypes)' ; echo "(end)"
+    echo "--- Homebrew"; ls -d /opt/homebrew /usr/local/Homebrew /usr/local/Cellar 2>&1
+    echo "--- tool cache"; ls /Users/runner/hostedtoolcache 2>&1
+    echo "--- tools on the base PATH ($SYS_PATH)"
+    for t in clang cc gcc ld make git python3 otool install_name_tool xcrun swift brew odin; do
+      printf '%s: ' "$t"; PATH=$SYS_PATH command -v "$t" || echo "(none)"
+    done
+  } > "$f" 2>&1
+  cat "$f"
+}
+
+# ---- before ----------------------------------------------------------------
+say "started as GitHub's hosted image ${ImageOS:-} ${ImageVersion:-}; inventory before removal"
+inventory before-removal.txt
+shasum -a 256 "$ADHOC" "$SIGNED" "$CLIENT" | tee "$EVID/artifact-sha256.txt"
+
+# ---- remove ----------------------------------------------------------------
+say "removing Xcode"
+for app in /Applications/Xcode*.app; do
+  [ -e "$app" ] || continue
+  if [ -L "$app" ]; then sudo rm -f "$app"; echo "removed link $app"; continue; fi
+  id=$(/usr/bin/defaults read "$app/Contents/Info" CFBundleIdentifier 2>/dev/null)
+  [ "$id" = com.apple.dt.Xcode ] || fail "$app is not Xcode (CFBundleIdentifier=$id); refusing to delete it"
+  sudo rm -rf "$app" || fail "could not remove $app"
+  echo "removed $app"
+done
+
+say "removing the Command Line Tools and /Library/Developer"
+for d in /Library/Developer/CommandLineTools /Library/Developer; do
+  [ -L "$d" ] && fail "$d is a symlink; refusing"
+  [ -e "$d" ] && { sudo rm -rf "$d" || fail "could not remove $d"; echo "removed $d"; }
+done
+for p in $(pkgutil --pkgs | grep -E '^com\.apple\.pkg\.(CLTools|Xcode|DevSDK|DeveloperToolsCLI)'); do
+  sudo pkgutil --forget "$p" >/dev/null && echo "forgot receipt $p"
+done
+sudo rm -f /var/db/xcode_select_link
+sudo xcode-select --reset >/dev/null 2>&1 || true
+
+say "removing Homebrew and the runner tool cache"
+if [ -d /opt/homebrew ]; then
+  [ -x /opt/homebrew/bin/brew ] || fail "/opt/homebrew has no bin/brew; refusing to delete an unknown prefix"
+  sudo rm -rf /opt/homebrew || fail "could not remove /opt/homebrew"; echo "removed /opt/homebrew"
+fi
+for d in /usr/local/Homebrew /usr/local/Cellar /usr/local/Caskroom /usr/local/opt /Users/runner/hostedtoolcache; do
+  [ -e "$d" ] && { sudo rm -rf "$d" || fail "could not remove $d"; echo "removed $d"; }
+done
+
+# ---- after: assert the toolchain is absent ----------------------------------
+say "inventory after removal"
+inventory after-removal.txt
+ls -d /Applications/Xcode*.app >/dev/null 2>&1 && fail "an Xcode app is still present"
+[ -e /Library/Developer ] && fail "/Library/Developer still present"
+[ -e /opt/homebrew ] && fail "/opt/homebrew still present"
+pkgutil --pkgs | grep -qE '^com\.apple\.pkg\.(CLTools|Xcode)' && fail "developer package receipts remain"
+xcode-select -p >/dev/null 2>&1 && fail "xcode-select still reports a developer directory: $(xcode-select -p)"
+PATH=$SYS_PATH command -v brew >/dev/null && fail "brew still on the base PATH"
+
+say "Apple's /usr/bin developer commands are stubs that now fail"
+: > "$EVID/stubs.txt"
+for t in clang cc git python3 otool xcrun; do
+  [ -e "/usr/bin/$t" ] || { echo "/usr/bin/$t: absent" | tee -a "$EVID/stubs.txt"; continue; }
+  out=$(bounded 30 "/usr/bin/$t" --version 2>&1 </dev/null); rc=$?
+  first=$(printf '%s' "$out" | head -1)
+  echo "/usr/bin/$t --version -> exit $rc: $first" | tee -a "$EVID/stubs.txt"
+  [ $rc -eq 0 ] && fail "/usr/bin/$t still works; a developer toolchain is present"
+done
+
+say "no SDL3 or FreeType anywhere on the data volume (outside this test's artifact)"
+copies=$(bounded 1200 sudo /usr/bin/find /System/Volumes/Data -xdev \( -name 'libSDL3*.dylib' -o -name 'libfreetype*.dylib' \) \
+           -not -path "$ART/*" -not -path "/System/Volumes/Data$ART/*" 2>/dev/null); frc=$?
+[ $frc -eq 124 ] && fail "the search for SDL3/FreeType copies timed out"
+echo "${copies:-(none)}" | tee "$EVID/sdl-freetype-copies.txt"
+[ -n "$copies" ] && fail "SDL3 or FreeType found outside the app"
+
+say "the base OS still works"
+{
+  sw_vers
+  hdiutil info | head -3
+  codesign --verify --strict /System/Applications/Calculator.app && echo "codesign verifies Calculator.app"
+  spctl --status
+  dscl . -list /Users | grep -v '^_' | tr '\n' ' '; echo
+  launchctl print system >/dev/null && echo "launchctl ok"
+} 2>&1 | tee "$EVID/os-health.txt"
+
+# ---- fresh standard user ---------------------------------------------------
+U=dagdaverify
+say "creating a fresh standard user '$U'"
+dscl . -read "/Users/$U" >/dev/null 2>&1 && fail "user $U already exists"
+pw=$(LC_ALL=C tr -dc 'A-Za-z0-9' </dev/urandom | head -c 24)   # never printed; discarded with the runner
+sudo sysadminctl -addUser "$U" -fullName "Dagda Verify" -password "$pw" -home "/Users/$U" >/dev/null 2>&1 \
+  || fail "sysadminctl -addUser failed"
+unset pw
+sudo createhomedir -c -u "$U" >/dev/null 2>&1 || true
+dseditgroup -o checkmember -m "$U" admin >/dev/null 2>&1 && fail "$U is an admin"
+{ id "$U"; dscl . -read "/Users/$U" NFSHomeDirectory UserShell; echo "admin: no"; } | tee "$EVID/user.txt"
+
+SH=/Users/Shared/dagda-verify
+sudo rm -rf "$SH"; mkdir -p "$SH/evidence"
+cp "$ADHOC" "$SH/adhoc.dmg"; cp "$SIGNED" "$SH/test-signed.dmg"; cp "$CLIENT" "$SH/dagda-client"
+cp "$(dirname "$0")/macos_fresh_user_smoke.sh" "$SH/"
+chmod -R a+rX "$SH"; chmod 0777 "$SH/evidence"
+
+say "the fresh user's environment has no working developer tools"
+sudo -u "$U" -H /usr/bin/env -i HOME="/Users/$U" USER="$U" PATH=$SYS_PATH /bin/bash -c \
+  'echo "user=$(id -un) home=$HOME PATH=$PATH"; for t in clang git python3 brew odin; do printf "%s: " $t; command -v $t || echo "(none)"; done' \
+  2>&1 | tee "$EVID/user-tools.txt"
+
+rc=0
+for label in adhoc test-signed; do
+  say "install and run ($label) as $U"
+  sudo -u "$U" -H /usr/bin/env -i HOME="/Users/$U" USER="$U" LOGNAME="$U" PATH=$SYS_PATH \
+    /bin/bash "$SH/macos_fresh_user_smoke.sh" "$SH/$label.dmg" "$SH/dagda-client" "$SH/evidence" "$label" \
+    || rc=1
+done
+cp -R "$SH/evidence/." "$EVID/" 2>/dev/null
+[ $rc -eq 0 ] || fail "the fresh-user smoke failed"
+echo "MACOS DEVELOPER TOOLS REMOVED: PASS"

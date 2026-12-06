@@ -1,0 +1,59 @@
+# Standalone evidence for #174, kept off routine CI: it deletes the developer
+# toolchain from a disposable GitHub-hosted runner, then installs an
+# already built counter .dmg as a fresh standard user and drives it.
+# Nothing here builds the app; the artifact comes from an earlier Packaging run.
+name: Verify macOS install without developer tools
+
+on:
+  push:
+    branches: [verify/174-macos-no-devtools]
+  workflow_dispatch:
+    inputs:
+      artifact_run_id:
+        description: Packaging run whose counter-macos artifact to install
+        required: true
+        default: '47663872102'
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  macos-devtools-removed:
+    name: Install and run with Xcode, CLT and Homebrew removed (hosted macOS 15, fresh user)
+    runs-on: macos-15
+    timeout-minutes: 75
+    env:
+      ARTIFACT_RUN_ID: ${{ github.event.inputs.artifact_run_id || '47663872102' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: tests/packaging
+
+      - name: Download the already built counter-macos artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: counter-macos
+          path: artifact
+          run-id: ${{ env.ARTIFACT_RUN_ID }}
+          github-token: ${{ github.token }}
+
+      - name: Record where the artifact came from
+        run: |
+          echo "artifact: counter-macos from run $ARTIFACT_RUN_ID"
+          gh run view "$ARTIFACT_RUN_ID" -R "$GITHUB_REPOSITORY" --json headSha,headBranch,event,createdAt \
+            --jq '"built by run \(env.ARTIFACT_RUN_ID) at \(.headSha) (\(.headBranch), \(.event), \(.createdAt))"'
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+      - name: Remove Xcode, Command Line Tools and Homebrew; install and run as a fresh standard user
+        env:
+          DAGDA_ALLOW_TOOLCHAIN_REMOVAL: this-ephemeral-runner
+        run: /bin/bash tests/packaging/macos_devtools_removed.sh artifact "$RUNNER_TEMP/evidence"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: macos-no-devtools-evidence
+          path: ${{ runner.temp }}/evidence
+          if-no-files-found: warn
