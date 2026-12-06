@@ -268,6 +268,45 @@ write_dropdown :: proc(b: ^strings.Builder, frame: dagda.Frame, el: dagda.Resolv
 	}
 }
 
+// write_color_picker adds "color_picker":{"kind","expanded","enabled","value",
+// "alpha"} to a picker control (value is "#RRGGBBAA" or null; while expanded
+// also "view" and "draft") and "swatch":{"picker","color","selected"} to each
+// listed swatch. Other elements are unchanged.
+write_color_picker :: proc(b: ^strings.Builder, frame: dagda.Frame, el: dagda.Resolved_Element) {
+	buf: [9]u8
+	if e, ok := dagda.color_picker_of(frame, el.info.id); ok {
+		strings.write_string(b, ",\"color_picker\":{\"kind\":")
+		write_json_string(b, e.kind == .Full ? "full" : "palette")
+		strings.write_string(b, e.expanded ? ",\"expanded\":true" : ",\"expanded\":false")
+		strings.write_string(b, e.disabled ? ",\"enabled\":false" : ",\"enabled\":true")
+		strings.write_string(b, e.alpha ? ",\"alpha\":true" : ",\"alpha\":false")
+		strings.write_string(b, ",\"value\":")
+		if v, has := e.value.?; has {
+			write_json_string(b, dagda.color_hex(buf[:], v, true))
+		} else {
+			strings.write_string(b, "null")
+		}
+		if e.expanded {
+			strings.write_string(b, ",\"view\":")
+			write_json_string(b, e.view == .Custom ? "custom" : "palette")
+			strings.write_string(b, ",\"draft\":")
+			write_json_string(b, dagda.color_hex(buf[:], e.draft, true))
+		}
+		strings.write_byte(b, '}')
+		return
+	}
+	if !el.window_overlay {
+		return
+	}
+	if e, sw, selected, ok := dagda.color_swatch_of(frame, el.info.id); ok {
+		strings.write_string(b, ",\"swatch\":{\"picker\":")
+		strings.write_u64(b, u64(e.id))
+		strings.write_string(b, ",\"color\":")
+		write_json_string(b, dagda.color_hex(buf[:], sw.color, true))
+		strings.write_string(b, selected ? ",\"selected\":true}" : ",\"selected\":false}")
+	}
+}
+
 write_resolved_element :: proc(b: ^strings.Builder, frame: dagda.Frame, el: dagda.Resolved_Element) {
 	strings.write_string(b, "{\"id\":")
 	strings.write_u64(b, u64(el.info.id))
@@ -363,6 +402,7 @@ write_resolved_element :: proc(b: ^strings.Builder, frame: dagda.Frame, el: dagd
 	write_menu_tree(b, frame.menu_tree, el)
 	write_tooltip(b, frame, el)
 	write_dropdown(b, frame, el)
+	write_color_picker(b, frame, el)
 	strings.write_string(b, ",\"actions\":[")
 	first := true
 	if .Activate in el.actions {
