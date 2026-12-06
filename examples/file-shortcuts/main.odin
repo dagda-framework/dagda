@@ -23,6 +23,7 @@ package main
 
 import "core:fmt"
 import "core:os"
+import "core:strings"
 import "dagda:dagda"
 import "dagda:dagda/sdlhost"
 
@@ -36,25 +37,50 @@ SAVE_AS_ID :: dagda.Object_Id(43)
 SIZE :: dagda.Size{width = 640, height = 360}
 
 Doc_App :: struct {
-	text:       string,
-	buf:        [256]u8,
-	counts:     [4]int,
-	status:     [96]u8,
-	elements:   [2]dagda.Canvas_Element,
-	editable:   [1]dagda.Object_Id,
-	file_items: [4]sdlhost.Menu_Item,
-	menus:      [1]sdlhost.Menu,
-	shortcuts:  [4]sdlhost.Menu_Shortcut,
+	text:        string,
+	buf:         [256]u8,
+	counts:      [4]int,
+	status:      [160]u8,
+	last_dialog: string,
+	dialog_buf:  [128]u8,
+	elements:    [2]dagda.Canvas_Element,
+	editable:    [1]dagda.Object_Id,
+	file_items:  [4]sdlhost.Menu_Item,
+	menus:       [1]sdlhost.Menu,
+	shortcuts:   [4]sdlhost.Menu_Shortcut,
 }
 
 canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 	app := (^Doc_App)(user_data)
-	status := fmt.bprintf(app.status[:], "new=%d open=%d save=%d save_as=%d", app.counts[0], app.counts[1], app.counts[2], app.counts[3])
+	status := len(app.last_dialog) > 0 \
+		? fmt.bprintf(app.status[:], "new=%d open=%d save=%d save_as=%d | %s", app.counts[0], app.counts[1], app.counts[2], app.counts[3], app.last_dialog) \
+		: fmt.bprintf(app.status[:], "new=%d open=%d save=%d save_as=%d", app.counts[0], app.counts[1], app.counts[2], app.counts[3])
 	app.elements = {
 		{info = {id = TITLE_ID, role = "doc.title"}, kind = .Label, text = app.text, bounds = {40, 80, 560, 56}},
 		{info = {id = STATUS_ID, role = "doc.status"}, kind = .Label, text = status, bounds = {40, 200, 560, 48}},
 	}
 	return {size = SIZE, elements = app.elements[:]}
+}
+
+on_file_dialog :: proc(user_data: rawptr, res: sdlhost.File_Dialog_Result) -> bool {
+	app := (^Doc_App)(user_data)
+	kind_str := res.kind == .Open ? "open" : "save"
+	status_str: string
+	switch res.status {
+	case .Ok:        status_str = "ok"
+	case .Cancelled: status_str = "cancelled"
+	case .Error:     status_str = "error"
+	}
+	joined := strings.join(res.paths, ",", context.temp_allocator)
+	if res.status == .Error {
+		fmt.printf("DIALOG %s status=error error=%s\n", kind_str, res.error_message)
+		app.last_dialog = fmt.bprintf(app.dialog_buf[:], "%s:error", kind_str)
+	} else {
+		fmt.printf("DIALOG %s status=%s paths=%s\n", kind_str, status_str, joined)
+		app.last_dialog = fmt.bprintf(app.dialog_buf[:], "%s:%s", kind_str, status_str)
+	}
+	_ = os.flush(os.stdout)
+	return true
 }
 
 handle :: proc(user_data: rawptr, id: dagda.Object_Id, action: dagda.Action) -> bool {
@@ -87,6 +113,25 @@ handle :: proc(user_data: rawptr, id: dagda.Object_Id, action: dagda.Action) -> 
 		origin = "none"
 	}
 	fmt.printf("ACTION %s id=%d origin=%s\n", name, u64(id), origin)
+	_ = os.flush(os.stdout)
+	filters := [2]sdlhost.File_Dialog_Filter{
+		{name = "Documents", pattern = "txt;md;vdeck"},
+		{name = "All files", pattern = "*"},
+	}
+	if id == OPEN_ID {
+		_ = sdlhost.show_open_dialog({
+			title        = "Open Document",
+			filters      = filters[:],
+			default_name = "untitled.txt",
+			allow_many   = true,
+		}, on_file_dialog, app)
+	} else if id == SAVE_AS_ID {
+		_ = sdlhost.show_save_dialog({
+			title        = "Save Document As",
+			filters      = filters[:],
+			default_name = "untitled.txt",
+		}, on_file_dialog, app)
+	}
 	return true
 }
 
@@ -103,6 +148,7 @@ commit :: proc(user_data: rawptr, field: dagda.Object_Id, new_text: string) -> b
 
 ready :: proc(_: rawptr, _: sdlhost.Rebuild_Handle) {
 	fmt.println("READY")
+	_ = os.flush(os.stdout)
 }
 
 main :: proc() {
