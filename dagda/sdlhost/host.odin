@@ -593,6 +593,10 @@ Run_Options :: struct {
 	control_stdin: bool,
 	width:         i32,
 	height:        i32,
+	// Headless run (see docs/capture.md): settle the first frame, write a PNG
+	// of it and/or its driver tree, and exit without an event loop.
+	snap_path:     string,
+	tree_path:     string,
 }
 
 parse_size_arg :: proc(s: string) -> (w: i32, h: i32, ok: bool) {
@@ -642,9 +646,19 @@ parse_cli_args :: proc(args: []string) -> (opts: Run_Options, ok: bool) {
 			opts.height = h
 		} else if arg == "--control-stdin" {
 			opts.control_stdin = true
+		} else if arg == "--snap" && i + 1 < len(args) && len(args[i + 1]) > 0 {
+			i += 1
+			opts.snap_path = args[i]
+		} else if arg == "--tree" && i + 1 < len(args) && len(args[i + 1]) > 0 {
+			i += 1
+			opts.tree_path = args[i]
 		} else {
 			return {}, false
 		}
+	}
+	// A headless run exits after its first frame: nothing could drive it.
+	if run_is_headless(opts) && (opts.control_stdin || len(opts.socket_path) > 0) {
+		return {}, false
 	}
 	return opts, true
 }
@@ -710,6 +724,8 @@ Host :: struct {
 	mem_clipboard:        Memory_Clipboard,
 	queued_control_cstrs: [dynamic]cstring,
 	needs_redraw:         bool,
+	frame_serial:         u64, // rebuilds so far; tree and capture report it
+	view_source:          driver.View_Source, // registered on the driver server
 	rebuild:       Rebuild_Handle,
 	reported_composition: Active_Composition,
 	reported_selection:   Text_Selection, // last value passed to App.on_text_selection
@@ -965,6 +981,7 @@ host_rebuild_frame :: proc(h: ^Host) -> bool {
 	if !host_resolve_rotations(h) {
 		return false
 	}
+	h.frame_serial += 1
 	host_sync_driver_frame(h)
 	host_report_composition(h, host_active_composition(h))
 	h.needs_redraw = true
@@ -2625,25 +2642,33 @@ host_dispatch_mouse_event :: proc(h: ^Host, ev: ^sdl.Event) -> bool {
 // Quit_Hint_Override remembers the caller's SDL_QUIT_ON_LAST_WINDOW_CLOSE
 // while a run with App.on_close_request holds it at "0".
 @(private="package")
-Quit_Hint_Override :: struct {
-	active:    bool,              // the run changed the hint and must restore it
+// Hint_Guard changes one SDL hint for a run and gives the caller's value
+// back afterwards, at the caller's priority (see hint_guard_set).
+Hint_Guard :: struct {
+	name:      cstring,
+	active:    bool,              // the run wrote the hint and must restore it
 	had_prev:  bool,              // the caller had a value (set in code or in the environment)
 	prev:      cstring,           // that value, NUL-terminated, owned through allocator
 	priority:  sdl.HintPriority,  // lowest priority that could replace it
 	allocator: runtime.Allocator,
 }
 
-// quit_hint_override holds SDL_QUIT_ON_LAST_WINDOW_CLOSE at "0" for a run.
-// It first takes an owned copy of the caller's value and returns ok=false,
-// with SDL unchanged, when it cannot; run then reports a failed startup.
+Quit_Hint_Override :: Hint_Guard
+
+// hint_guard_set writes value to the hint name for a run, or, with
+// fill_only, writes it only when the hint is unset and otherwise rewrites the
+// caller's own value in place. Either way it first takes an owned copy of
+// the caller's value and returns ok=false, with SDL unchanged, when it
+// cannot; run then reports a failed startup.
 //
-// SDL exposes no priority getter, so the override probes priorities from
-// lowest to highest. The first one SDL accepts is the lowest that can
-// replace the caller's value: the caller's own priority for a value set in
-// code, or OVERRIDE for one from the environment. quit_hint_restore writes
-// the value back at that priority, so a caller's OVERRIDE still wins over a
-// conflicting environment value and a lower-priority write is still refused.
-// The value is saved even when it is already "0", because run ends with
+// SDL exposes no priority getter, so the guard probes priorities from lowest
+// to highest. The first one SDL accepts is the lowest that can replace the
+// caller's value: the caller's own priority for a value set in code, or
+// OVERRIDE for one from the environment (SDL reads SDL_VIDEO_DRIVER and the
+// legacy SDL_VIDEODRIVER alike). hint_guard_restore writes the value back at
+// that priority, so a caller's OVERRIDE still wins over a conflicting
+// environment value and a lower-priority write is still refused. The value is
+// saved even when the run does not change it, because run ends with
 // SDL_Quit, which clears hints set in code. The saved copy is the
 // NUL-terminated string the restore hands to SDL, so teardown never
 // allocates.
@@ -2654,12 +2679,13 @@ Quit_Hint_Override :: struct {
 // that; the code value is not written back, which shows only if the
 // environment value later changes or is removed.
 @(private="package")
-quit_hint_override :: proc(allocator := context.allocator) -> (o: Quit_Hint_Override, ok: bool) {
+hint_guard_set :: proc(name: cstring, value: cstring, fill_only := false, allocator := context.allocator) -> (o: Hint_Guard, ok: bool) {
+	o.name = name
 	o.allocator = allocator
-	if cur := sdl.GetHint(sdl.HINT_QUIT_ON_LAST_WINDOW_CLOSE); cur != nil {
-		value := string(cur)
-		prev, err := strings.clone_to_cstring(value, allocator)
-		if err != nil || prev == nil || string(prev) != value {
+	if cur := sdl.GetHint(name); cur != nil {
+		v := string(cur)
+		prev, err := strings.clone_to_cstring(v, allocator)
+		if err != nil || prev == nil || string(prev) != v {
 			if prev != nil {
 				delete(prev, allocator)
 			}
@@ -2668,8 +2694,12 @@ quit_hint_override :: proc(allocator := context.allocator) -> (o: Quit_Hint_Over
 		o.prev = prev
 		o.had_prev = true
 	}
+	target := value
+	if fill_only && o.had_prev {
+		target = o.prev
+	}
 	for priority in sdl.HintPriority {
-		if sdl.SetHintWithPriority(sdl.HINT_QUIT_ON_LAST_WINDOW_CLOSE, "0", priority) {
+		if sdl.SetHintWithPriority(name, target, priority) {
 			o.priority = priority
 			o.active = true
 			return o, true
@@ -2681,27 +2711,38 @@ quit_hint_override :: proc(allocator := context.allocator) -> (o: Quit_Hint_Over
 	return {}, false
 }
 
-// quit_hint_restore puts the caller's value back after the run (deferred so
-// it runs after SDL_Quit and after a failed SDL_Init). ResetHint drops the
+// hint_guard_restore puts the caller's value back after the run (deferred
+// so it runs after SDL_Quit and after a failed SDL_Init). ResetHint drops the
 // run's value and falls back to the environment or SDL's default; when that
 // differs from what the caller had, the value is written again at the
-// priority quit_hint_override found.
+// priority hint_guard_set found.
 @(private="package")
-quit_hint_restore :: proc(o: ^Quit_Hint_Override) {
+hint_guard_restore :: proc(o: ^Hint_Guard) {
 	if !o.active {
 		return
 	}
-	_ = sdl.ResetHint(sdl.HINT_QUIT_ON_LAST_WINDOW_CLOSE)
+	_ = sdl.ResetHint(o.name)
 	if o.had_prev {
-		after := sdl.GetHint(sdl.HINT_QUIT_ON_LAST_WINDOW_CLOSE)
+		after := sdl.GetHint(o.name)
 		if after == nil || string(after) != string(o.prev) {
-			_ = sdl.SetHintWithPriority(sdl.HINT_QUIT_ON_LAST_WINDOW_CLOSE, o.prev, o.priority)
+			_ = sdl.SetHintWithPriority(o.name, o.prev, o.priority)
 		}
 	}
 	if o.prev != nil {
 		delete(o.prev, o.allocator)
 	}
 	o^ = {}
+}
+
+// quit_hint_override holds SDL_QUIT_ON_LAST_WINDOW_CLOSE at "0" for a run.
+@(private="package")
+quit_hint_override :: proc(allocator := context.allocator) -> (o: Quit_Hint_Override, ok: bool) {
+	return hint_guard_set(sdl.HINT_QUIT_ON_LAST_WINDOW_CLOSE, "0", false, allocator)
+}
+
+@(private="package")
+quit_hint_restore :: proc(o: ^Quit_Hint_Override) {
+	hint_guard_restore(o)
 }
 
 // host_close_allowed asks App.on_close_request, when set, whether a
@@ -2851,6 +2892,24 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 		}
 	}
 	defer quit_hint_restore(&quit_hint)
+	// A headless run picks dummy video and the software renderer unless
+	// the caller chose; both guards give the caller's hints back on every
+	// exit, and a guard that cannot snapshot fails the startup.
+	headless := run_is_headless(opts)
+	video_hint, render_hint: Hint_Guard
+	defer hint_guard_restore(&render_hint)
+	defer hint_guard_restore(&video_hint)
+	if headless {
+		ok: bool
+		video_hint, ok = hint_guard_set(sdl.HINT_VIDEO_DRIVER, HEADLESS_VIDEO_DRIVER, true)
+		if ok {
+			render_hint, ok = hint_guard_set(sdl.HINT_RENDER_DRIVER, HEADLESS_RENDER_DRIVER, true)
+		}
+		if !ok {
+			fmt.eprintf("could not hold the SDL video and render hints for a headless run: %s\n", sdl.GetError())
+			return 1
+		}
+	}
 	if !sdl.Init({.VIDEO}) {
 		fmt.eprintf("SDL_Init failed: %s\n", sdl.GetError())
 		return 1
@@ -2919,6 +2978,10 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 		if !driver.server_start(&srv, opts.socket_path) {
 			return 1
 		}
+		h.view_source = host_view_source(&h)
+		if driver.server_register_view(&srv, &h.view_source) != .None {
+			return 1
+		}
 	}
 	defer driver.server_stop(&srv)
 
@@ -2933,9 +2996,17 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 	if app.rebuild_handle != nil {
 		app.rebuild_handle^ = h.rebuild
 	}
-	_ = host_present(&h)
+	if !headless {
+		_ = host_present(&h)
+	}
 	if app.on_ready != nil {
 		app.on_ready(app.user_data, h.rebuild)
+	}
+	if headless {
+		code := host_headless(&h, opts)
+		rebuild_mark_closing(h.rebuild)
+		rebuild_unregister(h.rebuild)
+		return code
 	}
 
 	control_buf: [dynamic]u8

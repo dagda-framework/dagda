@@ -109,6 +109,15 @@ Commit   revision 1: Revenue grew 12%
 Retry    Stale_Revision (document still reads "Revenue grew 12%")
 ```
 
+## See what the window draws
+
+`app --snap a.png --tree a.json` renders any Dagda app's first frame
+headlessly, with no display server, and writes the PNG and a tree of where
+each element is painted. Two runs of an app with deterministic content and the
+same fonts and configuration write byte-identical PNGs. A running app
+started with `--socket` answers `dagda-client PATH capture [id] --out a.png` and
+`dagda-client PATH tree`. See [docs/capture.md](docs/capture.md).
+
 ## Read the Odin
 
 The example discovers the title by its semantic role. Dagda supplies the target, which carries the discovered object ID and the document revision the caller saw. The title model owns both strings.

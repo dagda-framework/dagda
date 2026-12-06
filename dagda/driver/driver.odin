@@ -454,6 +454,81 @@ single_object :: proc(line: string) -> bool {
 	}
 }
 
+// Request is one validated driver request: the whole line parsed once as a
+// JSON object, with its top-level "op". Every router reads this value (the
+// server, dispatch, dispatch_edits, registered host operations and an
+// authorization gate), so they cannot disagree about which operation a line
+// asks for, and no handler runs on a line that is not valid JSON.
+Request :: struct {
+	line:  string,      // the request line, borrowed
+	op:    string,      // top-level "op", escapes decoded; borrowed from value
+	obj:   json.Object, // the parsed object; borrowed from value
+	value: json.Value,  // owned; release with request_destroy
+}
+
+// parse_request validates line completely and parses it once. ok is false
+// (the request answers Malformed_Request and reaches no handler) for invalid
+// UTF-8, anything that is not exactly one JSON object, a missing or
+// non-string "op", and more than one top-level "op" (spelled alike or with
+// different escapes), which would leave the operation ambiguous. JSON
+// escapes are decoded: {"op":"capt\u0075re"} is a capture.
+parse_request :: proc(line: string, allocator := context.allocator) -> (req: Request, ok: bool) {
+	if !utf8.valid_string(line) || !single_top_level_op(line) {
+		return {}, false
+	}
+	value, err := json.parse_string(line, .JSON, true, allocator)
+	if err != .None {
+		return {}, false
+	}
+	obj, is_obj := value.(json.Object)
+	op, has_op := get_string(obj, "op")
+	if !is_obj || !has_op {
+		json.destroy_value(value, allocator)
+		return {}, false
+	}
+	return {line = line, op = op, obj = obj, value = value}, true
+}
+
+request_destroy :: proc(req: ^Request) {
+	json.destroy_value(req.value)
+	req^ = {}
+}
+
+// single_top_level_op is the token pass parse_request runs before parsing:
+// exactly one value, an object, with at most one top-level key that decodes
+// to "op". The JSON parser keeps only one of two equal keys, so a duplicate
+// has to be caught here.
+@(private = "file")
+single_top_level_op :: proc(line: string) -> bool {
+	if !single_object(line) {
+		return false
+	}
+	t := json.make_tokenizer(line, .JSON, true)
+	depth := 0
+	expect_key := false
+	ops := 0
+	for {
+		token, err := json.get_token(&t)
+		if token.kind == .EOF || err != .None {
+			return ops <= 1
+		}
+		#partial switch token.kind {
+		case .Open_Brace, .Open_Bracket:
+			depth += 1
+			expect_key = depth == 1 && token.kind == .Open_Brace
+		case .Close_Brace, .Close_Bracket:
+			depth -= 1
+		case .Comma:
+			expect_key = depth == 1
+		case .String:
+			if depth == 1 && expect_key && is_key_name(token.text, "op") {
+				ops += 1
+			}
+			expect_key = false
+		}
+	}
+}
+
 get_string :: proc(obj: json.Object, key: string) -> (string, bool) {
 	v, ok := obj[key]
 	if !ok {
@@ -608,24 +683,22 @@ dispatch :: proc(
 	user_data: rawptr,
 	line: string,
 ) -> (reply: string, applied: bool) {
-	if !utf8.valid_string(line) || len(strings.trim_space(line)) == 0 || !single_object(line) {
+	req, ok := parse_request(line)
+	if !ok {
 		return reply_error("Malformed_Request"), false
 	}
-	value, parse_err := json.parse_string(line, .JSON, true)
-	if parse_err != .None {
-		return reply_error("Malformed_Request"), false
-	}
-	defer json.destroy_value(value)
+	defer request_destroy(&req)
+	return dispatch_op(frame, handler, user_data, req)
+}
 
-	obj, is_obj := value.(json.Object)
-	if !is_obj {
-		return reply_error("Malformed_Request"), false
-	}
-	op, has_op := get_string(obj, "op")
-	if !has_op {
-		return reply_error("Malformed_Request"), false
-	}
-
+// dispatch_op is dispatch for a request parse_request already validated.
+dispatch_op :: proc(
+	frame: dagda.Frame,
+	handler: dagda.Action_Handler,
+	user_data: rawptr,
+	req: Request,
+) -> (reply: string, applied: bool) {
+	obj, op, line := req.obj, req.op, req.line
 	switch op {
 	case "inspect":
 		role_val, has_role_key := obj["role"]
