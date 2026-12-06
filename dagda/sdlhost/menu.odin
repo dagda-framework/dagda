@@ -33,13 +33,14 @@ Context_Menu :: struct {
 
 // Standard_Shortcut identifies an opt-in platform-standard keyboard shortcut
 // that an app may bind to a menu-bar item via App.menu_shortcuts. On Windows
-// and Linux these map to Ctrl+P, Ctrl+S, Ctrl+F, Ctrl+N, Ctrl+O, and
-// Ctrl+Shift+S; on macOS they map to Command+P, Command+S, Command+F,
-// Command+N, Command+O, and Command+Shift+S. Save and Save_As are told apart
-// by Shift alone: primary+S is only ever Save and primary+Shift+S is only
-// ever Save_As, so both may be bound at once. The zero value (.None) leaves
-// a backing-array slot unbound so a host-thread builder can clear a binding
-// in place without relying on a sentinel Object_Id (Object_Id 0 is valid).
+// and Linux these map to Ctrl+P, Ctrl+S, Ctrl+F, Ctrl+N, Ctrl+O, Ctrl+Shift+S,
+// Ctrl+B, Ctrl+I, and Ctrl+U; on macOS they map to Command+P, Command+S,
+// Command+F, Command+N, Command+O, Command+Shift+S, Command+B, Command+I, and
+// Command+U. Save and Save_As are told apart by Shift alone: primary+S is only
+// ever Save and primary+Shift+S is only ever Save_As, so both may be bound at
+// once. The zero value (.None) leaves a backing-array slot unbound so a
+// host-thread builder can clear a binding in place without relying on a
+// sentinel Object_Id (Object_Id 0 is valid).
 // New values are appended, so existing values keep their numbers.
 Standard_Shortcut :: enum {
 	None,
@@ -49,6 +50,9 @@ Standard_Shortcut :: enum {
 	New,
 	Open,
 	Save_As,
+	Bold,
+	Italic,
+	Underline,
 }
 
 // Menu_Shortcut associates a standard keyboard shortcut with an app-owned
@@ -111,6 +115,12 @@ menu_shortcut_label :: proc(sc: Standard_Shortcut) -> string {
 			return "Cmd+O"
 		case .Save_As:
 			return "Cmd+Shift+S"
+		case .Bold:
+			return "Cmd+B"
+		case .Italic:
+			return "Cmd+I"
+		case .Underline:
+			return "Cmd+U"
 		}
 	} else {
 		switch sc {
@@ -128,6 +138,12 @@ menu_shortcut_label :: proc(sc: Standard_Shortcut) -> string {
 			return "Ctrl+O"
 		case .Save_As:
 			return "Ctrl+Shift+S"
+		case .Bold:
+			return "Ctrl+B"
+		case .Italic:
+			return "Ctrl+I"
+		case .Underline:
+			return "Ctrl+U"
 		}
 	}
 	return ""
@@ -159,6 +175,12 @@ menu_shortcut_from_key_event :: proc(ev: ^sdl.Event) -> (sc: Standard_Shortcut, 
 		return .New, true
 	case sdl.K_O:
 		return .Open, true
+	case sdl.K_B:
+		return .Bold, true
+	case sdl.K_I:
+		return .Italic, true
+	case sdl.K_U:
+		return .Underline, true
 	}
 	return .None, false
 }

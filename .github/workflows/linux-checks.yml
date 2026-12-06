@@ -75,6 +75,7 @@ jobs:
           ./scripts/odin.sh build examples/canvas-slide -collection:dagda=. -out:build/canvas-slide
           ./scripts/odin.sh build examples/dagda-client -collection:dagda=. -out:build/dagda-client
           ./scripts/odin.sh build examples/file-shortcuts -collection:dagda=. -out:build/file-shortcuts
+          ./scripts/odin.sh build examples/format-shortcuts -collection:dagda=. -out:build/format-shortcuts
 
       - name: Check the shared-title example output
         run: |
@@ -205,6 +206,13 @@ jobs:
           SDL_VIDEODRIVER: dummy
           SDL_AUDIODRIVER: dummy
         run: python3 examples/menu-bar/tests/e2e_menu_bar.py
+
+      - name: Run the format shortcuts acceptance test
+        env:
+          SDL_AUDIODRIVER: dummy
+        run: |
+          SDL_VIDEODRIVER=dummy python3 examples/format-shortcuts/tests/e2e_format_shortcuts.py
+          SDL_VIDEODRIVER=offscreen python3 examples/format-shortcuts/tests/e2e_format_shortcuts.py
 
       - name: Run the slide context menu acceptance test
         env:
