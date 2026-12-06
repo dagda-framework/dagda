@@ -42,6 +42,13 @@ Context_Menu :: struct {
 // host-thread builder can clear a binding in place without relying on a
 // sentinel Object_Id (Object_Id 0 is valid).
 // New values are appended, so existing values keep their numbers.
+//
+// Undo names the host's built-in undo chord (primary+Z: Ctrl+Z, or Command+Z
+// on macOS) for display only. Binding it to an item, typically Edit > Undo,
+// shows the chord on that row and in any dagda.Tooltip whose command is that
+// item, including driver inspect. The key itself keeps its existing route:
+// the focused text field undoes first, then App.on_undo. The binding never
+// activates the item, so one press still undoes exactly once.
 Standard_Shortcut :: enum {
 	None,
 	Print,
@@ -53,6 +60,7 @@ Standard_Shortcut :: enum {
 	Bold,
 	Italic,
 	Underline,
+	Undo,
 }
 
 // Menu_Shortcut associates a standard keyboard shortcut with an app-owned
@@ -97,6 +105,12 @@ MENU_POPUP_PAD_Y :: f32(4)
 MENU_POPUP_MIN_W :: f32(180)
 MENU_ITEM_PAD_X :: f32(16)
 MENU_SHORTCUT_GAP :: f32(24)
+// Leading column reserved for check marks, only in a popup that has at least
+// one item with a bound App.menu_checks entry.
+MENU_CHECK_GUTTER :: f32(20)
+MENU_CHECK_X :: f32(12) // mark's left edge from the item row's left edge
+MENU_CHECK_W :: f32(12)
+MENU_CHECK_H :: f32(9)
 
 menu_shortcut_label :: proc(sc: Standard_Shortcut) -> string {
 	when ODIN_OS == .Darwin {
@@ -121,6 +135,8 @@ menu_shortcut_label :: proc(sc: Standard_Shortcut) -> string {
 			return "Cmd+I"
 		case .Underline:
 			return "Cmd+U"
+		case .Undo:
+			return "Cmd+Z"
 		}
 	} else {
 		switch sc {
@@ -144,11 +160,16 @@ menu_shortcut_label :: proc(sc: Standard_Shortcut) -> string {
 			return "Ctrl+I"
 		case .Underline:
 			return "Ctrl+U"
+		case .Undo:
+			return "Ctrl+Z"
 		}
 	}
 	return ""
 }
 
+// menu_shortcut_from_key_event maps a key press to the shortcut whose bound
+// item it activates. It never returns .Undo: primary+Z stays with the text
+// field and App.on_undo (see host_dispatch_key_event).
 menu_shortcut_from_key_event :: proc(ev: ^sdl.Event) -> (sc: Standard_Shortcut, ok: bool) {
 	if ev.type != .KEY_DOWN || ev.key.repeat {
 		return .None, false
@@ -238,6 +259,27 @@ menu_item_shortcut_label :: proc(h: ^Host, item_id: dagda.Object_Id) -> string {
 		}
 	}
 	return ""
+}
+
+// menu_item_checked returns the checked state bound to a menu item in
+// App.menu_checks (first bound entry wins), or ok=false for an ordinary
+// command.
+menu_item_checked :: proc(h: ^Host, item_id: dagda.Object_Id) -> (checked: bool, ok: bool) {
+	return dagda.menu_check_lookup(h.app.menu_checks, item_id)
+}
+
+// menu_items_checkable reports whether any item in a popup has a bound
+// checked state, which is when the popup reserves its check column.
+menu_items_checkable :: proc(h: ^Host, items: []Menu_Item) -> bool {
+	if len(h.app.menu_checks) == 0 {
+		return false
+	}
+	for item in items {
+		if _, ok := menu_item_checked(h, item.info.id); ok {
+			return true
+		}
+	}
+	return false
 }
 
 menu_is_open :: proc(m: ^Menu_State) -> bool {
@@ -386,9 +428,10 @@ menu_popup_rect :: proc(h: ^Host) -> dagda.Rect {
 		return {}
 	}
 	w := MENU_POPUP_MIN_W
+	gutter := menu_items_checkable(h, items) ? MENU_CHECK_GUTTER : 0
 	for item in items {
 		tw := font_measure_width(&h.font, item.text, MENU_FONT_PX)
-		row_w := math.ceil(tw) + MENU_ITEM_PAD_X * 2
+		row_w := math.ceil(tw) + MENU_ITEM_PAD_X * 2 + gutter
 		if h.menu.kind == .Menu_Bar {
 			if shortcut := menu_item_shortcut_label(h, item.info.id); len(shortcut) > 0 {
 				sw := font_measure_width(&h.font, shortcut, MENU_FONT_PX)
@@ -852,6 +895,7 @@ host_sync_driver_frame :: proc(h: ^Host) {
 	// under a stationary pointer. Refresh its shape without sending on_hover.
 	h.hover.refresh_cursor = true
 	dagda.frame_destroy(&h.driver_frame)
+	clear(&h.driver_menu_checks)
 	if len(h.app.menus) == 0 && len(h.app.context_menus) == 0 {
 		return
 	}
@@ -868,6 +912,12 @@ host_sync_driver_frame :: proc(h: ^Host) {
 
 	elems, err := make([]dagda.Resolved_Element, total)
 	if err != nil || len(elems) != total {
+		delete(elems)
+		return
+	}
+	// Publish the whole checked-state table or no driver frame at all, as for
+	// the element storage above, so inspect never reports a partial table.
+	if !menu_driver_resolve_checks(h) {
 		delete(elems)
 		return
 	}
@@ -937,7 +987,73 @@ host_sync_driver_frame :: proc(h: ^Host) {
 		toggle_buttons = h.frame.toggle_buttons,
 		styled_texts   = h.frame.styled_texts,
 		tooltips       = h.frame.tooltips,
+		menu_checks    = h.driver_menu_checks[:],
 	}
+}
+
+// menu_driver_resolve_checks fills h.driver_menu_checks with the checked
+// state of every current menu bar and context menu item that has a bound
+// App.menu_checks entry, once per ID. It sizes the table in one step for every
+// bound item and checks both the error and the resulting length (an allocator
+// can report no error and still hand back nothing), fills it by index, then
+// shrinks it to the entries written, which never allocates. The table is
+// either complete, or empty with false returned. Entries for IDs that are not
+// current menu items are never copied, and nothing survives an earlier sync.
+@(private = "file")
+menu_driver_resolve_checks :: proc(h: ^Host) -> bool {
+	clear(&h.driver_menu_checks)
+	if len(h.app.menu_checks) == 0 {
+		return true
+	}
+	bound := 0
+	for m in h.app.menus {
+		for item in m.items {
+			if _, ok := menu_item_checked(h, item.info.id); ok { bound += 1 }
+		}
+	}
+	for ctx in h.app.context_menus {
+		for item in ctx.items {
+			if _, ok := menu_item_checked(h, item.info.id); ok { bound += 1 }
+		}
+	}
+	if bound == 0 {
+		return true
+	}
+	if err := resize(&h.driver_menu_checks, bound); err != nil || len(h.driver_menu_checks) != bound {
+		clear(&h.driver_menu_checks)
+		return false
+	}
+	k := 0
+	for m in h.app.menus {
+		for item in m.items {
+			k = menu_driver_check_fill(h, item.info.id, k)
+		}
+	}
+	for ctx in h.app.context_menus {
+		for item in ctx.items {
+			k = menu_driver_check_fill(h, item.info.id, k)
+		}
+	}
+	resize(&h.driver_menu_checks, k) // shrink only
+	return true
+}
+
+// menu_driver_check_fill writes one item's entry at index k unless the item
+// has no bound state or its ID already took an earlier slot, and returns the
+// next free index.
+@(private = "file")
+menu_driver_check_fill :: proc(h: ^Host, item_id: dagda.Object_Id, k: int) -> int {
+	checked, ok := menu_item_checked(h, item_id)
+	if !ok {
+		return k
+	}
+	for entry in h.driver_menu_checks[:k] {
+		if entry.id == item_id {
+			return k
+		}
+	}
+	h.driver_menu_checks[k] = {id = item_id, checked = checked}
+	return k + 1
 }
 
 // Distinct colors for menu chrome, highlighted items, and disabled items.
@@ -1058,6 +1174,26 @@ menu_draw_fitted_label :: proc(
 	_ = font_draw_text(font, r, ellipsis, x + drawn_w, y, MENU_FONT_PX, color, scale_x, scale_y)
 }
 
+// menu_draw_check_mark paints a check mark in the leading column of an item
+// row, in the row's text color, about two logical points thick.
+menu_draw_check_mark :: proc(r: ^sdl.Renderer, row: dagda.Rect, color: sdl.Color, scale_x, scale_y: f32) {
+	x0 := row.x + MENU_CHECK_X
+	cy := row.y + row.height * 0.5
+	pts := [3][2]f32{
+		{x0, cy},
+		{x0 + MENU_CHECK_W * 0.35, cy + MENU_CHECK_H * 0.5},
+		{x0 + MENU_CHECK_W, cy - MENU_CHECK_H * 0.5},
+	}
+	set_edit_color(r, color)
+	thick := max(int(math.round(2 * scale_y)), 2)
+	for k in 0 ..< thick {
+		for seg in 0 ..< 2 {
+			a, b := pts[seg], pts[seg + 1]
+			_ = sdl.RenderLine(r, a[0] * scale_x, a[1] * scale_y + f32(k), b[0] * scale_x, b[1] * scale_y + f32(k))
+		}
+	}
+}
+
 menu_draw :: proc(h: ^Host, scale_x, scale_y: f32) {
 	bar_visible := menu_bar_visible(h)
 	if !bar_visible && !menu_is_open(&h.menu) {
@@ -1112,6 +1248,7 @@ menu_draw :: proc(h: ^Host, scale_x, scale_y: f32) {
 	sdl.SetRenderDrawColor(r, MENU_POPUP_BG.r, MENU_POPUP_BG.g, MENU_POPUP_BG.b, MENU_POPUP_BG.a)
 	sdl.RenderFillRect(r, &popup_px)
 
+	gutter := menu_items_checkable(h, items) ? MENU_CHECK_GUTTER : 0
 	for item, i in items {
 		ir := menu_popup_item_rect(h, popup, i)
 		ir_px := scale_frect({x = ir.x, y = ir.y, w = ir.width, h = ir.height}, scale_x, scale_y)
@@ -1121,7 +1258,10 @@ menu_draw :: proc(h: ^Host, scale_x, scale_y: f32) {
 			sdl.RenderFillRect(r, &ir_px)
 		}
 		color := item.enabled ? MENU_ITEM_ENABLED_TEXT : MENU_ITEM_DISABLED_TEXT
-		tx := ir.x + MENU_ITEM_PAD_X - 2
+		if checked, ok := menu_item_checked(h, item.info.id); ok && checked {
+			menu_draw_check_mark(r, ir, color, scale_x, scale_y)
+		}
+		tx := ir.x + MENU_ITEM_PAD_X - 2 + gutter
 		ty := ir.y + (ir.height - MENU_FONT_PX) * 0.5
 		shortcut := h.menu.kind == .Menu_Bar ? menu_item_shortcut_label(h, item.info.id) : ""
 		if len(shortcut) > 0 {
