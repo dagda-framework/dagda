@@ -90,6 +90,15 @@ jobs:
             SDL_VIDEODRIVER="$backend" python3 examples/focus-scopes/tests/e2e_focus_scopes.py
           done
 
+      - name: Run the keymap acceptance test on both headless backends (#178)
+        timeout-minutes: 5
+        env:
+          SDL_AUDIODRIVER: dummy
+        run: |
+          for backend in dummy offscreen; do
+            SDL_VIDEODRIVER="$backend" python3 examples/keymap/tests/e2e_keymap.py
+          done
+
       - name: Run the word editing acceptance test on both headless backends
         env:
           SDL_AUDIODRIVER: dummy
@@ -545,6 +554,13 @@ jobs:
           NO_AT_BRIDGE: "1"
         run: python3 examples/appearance/tests/e2e_appearance.py
 
+      - name: Run the keymap acceptance test (#178)
+        timeout-minutes: 5
+        env:
+          SDL_VIDEODRIVER: dummy
+          SDL_AUDIODRIVER: dummy
+        run: python3 examples/keymap/tests/e2e_keymap.py
+
       - name: Run the MIME clipboard and control-stdin file-drop acceptance test (#214)
         env:
           SDL_VIDEODRIVER: dummy
@@ -770,6 +786,20 @@ jobs:
           python examples/appearance/tests/e2e_appearance.py
           python examples/clipboard-drop/tests/e2e_clipboard_drop.py
           python examples/animated-panel/tests/e2e_animated_panel.py
+
+      - name: Run the keymap acceptance test on Windows (#178)
+        shell: pwsh
+        timeout-minutes: 5
+        env:
+          SDL_VIDEODRIVER: dummy
+          SDL_AUDIODRIVER: dummy
+        run: |
+          $pin = (Get-Content -Raw dagda.lock | ConvertFrom-Json).platforms.'windows-amd64'
+          $env:ODIN = (Resolve-Path ".tools/odin-$($pin.version)/odin.exe").Path
+          $env:LIB = "C:\vcpkg\installed\x64-windows\lib;$env:LIB"
+          $env:PATH = "C:\vcpkg\installed\x64-windows\bin;$env:PATH"
+          python examples/keymap/tests/e2e_keymap.py
+          if ($LASTEXITCODE -ne 0) { exit 1 }
 
       - name: Run the file-shortcuts dialog e2e test on Windows
         shell: pwsh

@@ -1,0 +1,234 @@
+# Named actions and keymaps
+
+An app names what it can do (`outline.move_up`, `app.show_keymap`), and data
+decides which keys run each action. The host supplies the following, all
+using the same names:
+
+- **key bindings** that follow focus: Up moves an outline while a slide is
+  focused, and the caret while a text field is focused;
+- **sequences** such as Ctrl+K Ctrl+S;
+- a **user keymap file**, reloaded while the app runs;
+- **menu rows and tooltips** that show the binding active right now;
+- **driver ops**, so tests and agents can list and perform actions by name.
+
+`examples/keymap` shows all of it: an outline and a notes field, an Outline
+menu, a Next button and a user keymap file.
+
+## Declaring actions
+
+```odin
+app.actions = {
+	{name = "outline.move_up", label = "Move Up"},
+	{name = "outline.move_down", label = "Move Down"},
+	{name = "app.show_keymap", label = "Keyboard Shortcuts"},
+}
+app.contexts = {{id = OUTLINE_ID, name = "outline"}, {id = NOTES_ID, name = "editor"}}
+app.controls = {
+	{id = MENU_UP_ID, action = "outline.move_up"},
+	{id = NEXT_BUTTON_ID, action = "outline.move_down"},
+}
+sdlhost.run({
+	...,
+	actions          = app.actions[:],
+	on_action        = on_action,
+	key_contexts     = app.contexts[:],
+	action_controls  = app.controls[:],
+	keymap           = APP_KEYMAP,         // the app's default bindings (JSON)
+	user_keymap_path = user_keymap,        // optional; "" for none
+	on_keymap_status = on_keymap_status,   // optional
+})
+```
+
+`on_action` receives a `sdlhost.Action_Invocation`:
+
+| field | meaning |
+| --- | --- |
+| `name`, `arg` | the action, and the binding's or control's `arg` |
+| `source` | `.Key` (a binding), `.Control` (a mapped menu item or element), `.Name` (driver `perform`) |
+| `origin` | `.Local` or `.Driver`, as for `App.handle` |
+| `control` | the menu item or element, when `source == .Control` |
+| `repeat` | a key-repeat event |
+
+Return true when the app changed, as from `App.handle`. The tables are
+borrowed for the whole run, like the other `App` tables.
+
+A `Named_Action` with `disabled = true` still consumes its keys but does not
+run. Driver `perform` refuses it with `Action_Disabled`.
+
+A mapped control (`App.action_controls`) calls `on_action` instead of
+`App.handle` when it is activated by click, Enter or Space, menu choice or a
+driver `invoke`. The control's menu row, or its tooltip when the tooltip has
+no `command`, shows the action's binding.
+
+## Keymap files
+
+The app's `keymap` string and the user file have the same format:
+
+```json
+{"bindings": [
+  {"keys": "up", "action": "outline.move_up", "context": "outline"},
+  {"keys": "primary-k primary-s", "action": "app.show_keymap"},
+  {"keys": "ctrl-1", "action": "slide.go", "arg": "1"},
+  {"keys": "alt-up", "action": "outline.move_up", "context": "outline", "platform": ["linux", "windows"]},
+  {"keys": "up", "action": null, "context": "outline"}
+]}
+```
+
+- **keys:** up to four keystrokes separated by spaces. A keystroke has
+  modifiers and a key joined by `-` or `+`.
+  - Modifiers are `ctrl`, `alt` (or `option`), `shift`, `cmd` (or `super`,
+    `win`) and `primary`. `primary` is Cmd on macOS and Ctrl elsewhere.
+  - Keys are `a`–`z`, `0`–`9`, `f1`–`f24`, `up`, `down`, `left`, `right`,
+    `home`, `end`, `pageup`, `pagedown`, `enter`, `escape`, `space`, `tab`,
+    `backspace`, `delete`, `insert`, `minus`, `equal`, `comma`, `period`,
+    `slash`, `semicolon`, `quote`, `bracketleft`, `bracketright`,
+    `backslash` and `backquote`.
+  - Keypad Enter is `enter`.
+- **action:** an action name, or `null` to **unbind** these keys in this
+  context, which removes a binding from a lower layer. It is required.
+- **context:** optional. It is a name from `App.key_contexts`. A binding with
+  no context applies everywhere.
+- **arg:** optional. It is passed to `on_action`.
+- **platform:** optional. Give `linux`, `macos` or `windows`, or a list of
+  them. The binding is ignored on other platforms.
+
+Unknown fields and keys are errors. An error names the index of the binding
+that caused it.
+
+## Which binding runs
+
+There are three **layers**:
+
+1. **standard**: the `dagda.*` actions below;
+2. **app**: `App.keymap`;
+3. **user**: the user file.
+
+For the same keys in the same context, the higher layer wins. Within one
+layer, the later binding wins.
+
+**Contexts follow focus.** The host reads the #179 focused path innermost
+first: the focused element, then each scope around it. Each ID that
+`App.key_contexts` names is a context. The innermost context with a binding
+for the keys wins, and bindings without a context come last. In the example,
+a focused slide's path is *slide → outline scope*, so `"context":
+"outline"` matches. A focused notes field's path is just the field, so
+`"context": "editor"` matches. Drivers can read the path with
+`{"op":"focus"}`. See `docs/focus-scopes.md`.
+
+**Routing order** for a key press:
+
+1. An open menu, popup or dropdown.
+2. Standard actions (`dagda.save` …), at the place the built-in shortcuts
+   always resolved: before the text field, never while an IME composes,
+   never on key repeat.
+3. The focused text field's editing keys, including arrows, Home/End,
+   Backspace and Escape. A field keeps these, so `"up"` in the outline never
+   fires inside the notes field.
+4. Tab, toolbar arrows (#179), undo/redo/paste, and Enter/Space on a focused
+   button.
+5. **App and user bindings.** Holding a single-key binding repeats it; a
+   sequence never repeats.
+6. `App.on_key`.
+
+An IME composition owns the keyboard. No binding runs while one is active.
+
+## Sequences
+
+The first key of a sequence starts it. While it is pending, the next key
+either continues it or ends it, and is never typed into a field. A pending
+sequence ends unrun when any of these happens:
+
+- `KEYMAP_SEQUENCE_TIMEOUT_MS` (1 s) passes with no next key;
+- a key that continues nothing is pressed;
+- focus moves;
+- an IME composition starts;
+- a menu opens;
+- the window loses focus.
+
+A modifier press alone keeps it pending.
+
+If the keys so far are also a complete binding, it is a **fallback**. For
+example, an editor binds Ctrl+K to *kill line* and Ctrl+K Ctrl+C to
+*comment*. The fallback runs at the timeout, or when the next key continues
+nothing; that key is then handled normally. The fallback runs only if focus
+is unchanged, no composition started and no menu opened since the sequence
+began. Otherwise nothing runs.
+
+## Live reload
+
+The host checks `user_keymap_path` every `KEYMAP_POLL_MS` (250 ms), using
+the file's size and modification time. Every load is staged: the host parses
+a new map and builds a new index first, and replaces the old ones only if
+both succeed.
+
+| file | result |
+| --- | --- |
+| valid | the new user bindings apply at once |
+| invalid JSON or a bad binding | reported; the last good user bindings stay |
+| exists but cannot be read (permissions, I/O) | reported; the last good user bindings stay; retried at the next poll |
+| does not exist (never created, or deleted) | an empty user layer: app and standard bindings apply |
+
+`on_keymap_status` hears each outcome as a `Keymap_Status{layer, path, ok,
+error}`. `App.keymap` is parsed once, at the first frame, and is reported
+the same way.
+
+## Menus and tooltips
+
+A menu row mapped to an action shows that action's binding **for the current
+focus**. In the example, Outline > Move Up shows `Up` while a slide is
+focused. After a user file rebinds it, the row shows `Alt+Up` (`Option+Up`
+on macOS). While the notes field is focused it shows nothing, because no
+outline binding is active there.
+
+Labels use the platform's names (`Ctrl+K Ctrl+S`, `Cmd+K Cmd+S`). A
+sequence shows every key.
+
+## Standard actions
+
+`Menu_Shortcut` entries keep working unchanged. Their shortcuts are now
+standard-layer bindings of these actions:
+
+| action | keys |
+| --- | --- |
+| `dagda.print` | primary-p |
+| `dagda.save` | primary-s |
+| `dagda.find` | primary-f |
+| `dagda.new` | primary-n |
+| `dagda.open` | primary-o |
+| `dagda.save_as` | primary-shift-s |
+| `dagda.bold` | primary-b |
+| `dagda.italic` | primary-i |
+| `dagda.underline` | primary-u |
+
+A standard action is active only while a menu item claims it through
+`Menu_Shortcut`. Running it activates that item exactly as the shortcut did
+before; if two items claim the same shortcut, neither runs. A user or app
+keymap can rebind a standard action or unbind it with `null`. Undo and redo
+stay with the text field and the app.
+
+## Driver ops
+
+```sh
+dagda-client SOCKET raw '{"op":"actions"}'
+dagda-client SOCKET raw '{"op":"perform","action":"outline.move_down"}'
+dagda-client SOCKET raw '{"op":"perform","action":"slide.go","arg":"3"}'
+```
+
+`actions` (Read) returns:
+
+- `contexts`: the active contexts, innermost first;
+- `pending`: the sequence typed so far;
+- one entry per action, with:
+  - `name`, `label`, `enabled`;
+  - `keys`: the binding active now, as a label;
+  - `bindings`: every binding, with `keys`, `context`, `layer` and `active`;
+  - `controls`: each mapped item or element, with `shown`, the shortcut
+    text its menu row or tooltip shows now;
+  - `item`: for standard actions, the menu item that claims it.
+
+`perform` (Mutate) calls `on_action` with `source = .Name` and `origin =
+.Driver`. Standard actions activate their menu item. Its errors are
+`Missing_Action`, `Unknown_Action`, `Action_Disabled` and `Invalid_Arg`.
+
+Control-stdin and input scripts accept any keystroke in keymap syntax, such
+as `key primary+k` or `key alt+up+repeat`.
