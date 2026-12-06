@@ -116,6 +116,11 @@ Frame :: struct {
 	// resolve_canvas leave it empty, a host fills it with storage it keeps
 	// alive as long as the frame, and frame_destroy does not free it.
 	dropdowns: []Dropdown_Entry,
+	// Resolved checked states of menu items (see menu_check_of). Borrowed, not
+	// owned: resolve and resolve_canvas leave it empty, a host fills it with
+	// storage it keeps alive as long as the frame, and frame_destroy does not
+	// free it.
+	menu_checks: []Menu_Check,
 }
 
 actions_for :: proc(kind: Element_Kind) -> Action_Set {

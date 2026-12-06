@@ -191,6 +191,7 @@ dd_destroy :: proc(h: ^Host, a: ^DD_App) {
 	delete(h.styled_text_aligns)
 	delete(h.dropdown_entries)
 	delete(h.dropdown_options)
+	delete(h.driver_menu_checks)
 	for c in a.choices {
 		delete(c.choice.text)
 	}
@@ -737,4 +738,43 @@ test_dropdown_rendering_two_scales :: proc(t: ^testing.T) {
 		sel := dropdown_row_rect(&h, popup, rows, 1)
 		testing.expect_value(t, at(surface, sel.x + 5, sel.y + sel.height * 0.5, s), DROPDOWN_SELECTED_MARK)
 	}
+}
+
+// Merge with #138: one driver frame reports a checked menu item and a
+// dropdown with its options, through full inspect, inspect by role, and
+// lookup by ID.
+@(test)
+test_dropdown_and_menu_checks_in_one_driver_frame :: proc(t: ^testing.T) {
+	sync.mutex_guard(&sdl_test_mu)
+	a: DD_App
+	h := dd_host(&a)
+	defer dd_destroy(&h, &a)
+	items := [1]Menu_Item{{info = {id = 900, role = "view.ruler"}, text = "Ruler", enabled = true}}
+	menus := [1]Menu{{text = "View", items = items[:]}}
+	checks := [1]dagda.Menu_Check{{id = 900, checked = true}}
+	h.app.menus = menus[:]
+	h.app.menu_checks = checks[:]
+	if !testing.expect(t, font_init(&h.font)) { return }
+	if !testing.expect(t, host_rebuild_frame(&h)) { return }
+
+	frame := host_driver_frame(&h)^
+	checked, has_check := dagda.menu_check_of(frame, 900)
+	testing.expect(t, has_check && checked)
+	_, opt, selected, has_opt := dagda.dropdown_option_of(frame, DD_SIZE_OPT + 1)
+	testing.expect(t, has_opt && selected && opt.text == "12")
+	_, found_item := dagda.find(frame, 900)
+	_, found_opt := dagda.find(frame, DD_SIZE_OPT + 1)
+	testing.expect(t, found_item && found_opt)
+
+	all, _ := driver.dispatch(frame, nil, nil, `{"op":"inspect"}`)
+	defer delete(all)
+	testing.expect(t, strings.contains(all, `"role":"view.ruler","kind":"button","text":"Ruler","bounds":{"x":0,"y":0,"width":0,"height":0},"visible_canvas_bounds":null,"canvas_bounds":{"x":0,"y":0,"width":0,"height":0},"checked":true,"actions":["activate"]}`))
+	testing.expect(t, strings.contains(all, `"dropdown":{"kind":"list","expanded":false,"enabled":true,"selected":101},"actions":[]}`))
+	testing.expect(t, strings.contains(all, `"option":{"dropdown":10,"selected":true},"actions":["activate"]}`))
+	ruler, _ := driver.dispatch(frame, nil, nil, `{"op":"inspect","role":"view.ruler"}`)
+	defer delete(ruler)
+	testing.expect(t, strings.contains(ruler, `"checked":true`))
+	size, _ := driver.dispatch(frame, nil, nil, `{"op":"inspect","role":"fmt.size"}`)
+	defer delete(size)
+	testing.expect(t, strings.contains(size, `"dropdown":{"kind":"list"`))
 }

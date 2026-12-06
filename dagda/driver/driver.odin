@@ -171,6 +171,18 @@ write_toggle_state :: proc(b: ^strings.Builder, toggle: Maybe(dagda.Toggle_State
 	}
 }
 
+// write_menu_check adds "checked":true|false only for a menu item with a
+// resolved checked state (see dagda.menu_check_of), enabled or not. Ordinary
+// commands and other elements omit the key so existing consumers see no
+// change.
+write_menu_check :: proc(b: ^strings.Builder, table: []dagda.Menu_Check, el: dagda.Resolved_Element) {
+	checked, ok := dagda.menu_check_lookup(table, el.info.id)
+	if !ok {
+		return
+	}
+	strings.write_string(b, checked ? ",\"checked\":true" : ",\"checked\":false")
+}
+
 toggle_state_maybe :: proc(frame: dagda.Frame, el: dagda.Resolved_Element) -> Maybe(dagda.Toggle_State) {
 	if el.kind != .Button {
 		return nil
@@ -241,7 +253,7 @@ write_dropdown :: proc(b: ^strings.Builder, dropdowns: []dagda.Dropdown_Entry, e
 	}
 }
 
-write_resolved_element :: proc(b: ^strings.Builder, el: dagda.Resolved_Element, has_canvas := false, canvas: dagda.Size = {}, style: dagda.Label_Style = {}, toggle: Maybe(dagda.Toggle_State) = nil, tooltips: []dagda.Tooltip_Entry = nil, dropdowns: []dagda.Dropdown_Entry = nil) {
+write_resolved_element :: proc(b: ^strings.Builder, el: dagda.Resolved_Element, has_canvas := false, canvas: dagda.Size = {}, style: dagda.Label_Style = {}, toggle: Maybe(dagda.Toggle_State) = nil, tooltips: []dagda.Tooltip_Entry = nil, menu_checks: []dagda.Menu_Check = nil, dropdowns: []dagda.Dropdown_Entry = nil) {
 	strings.write_string(b, "{\"id\":")
 	strings.write_u64(b, u64(el.info.id))
 	strings.write_string(b, ",\"role\":")
@@ -320,6 +332,7 @@ write_resolved_element :: proc(b: ^strings.Builder, el: dagda.Resolved_Element, 
 	}
 	write_label_style(b, style)
 	write_toggle_state(b, toggle)
+	write_menu_check(b, menu_checks, el)
 	write_tooltip(b, dagda.Frame{tooltips = tooltips}, el)
 	write_dropdown(b, dropdowns, el)
 	strings.write_string(b, ",\"actions\":[")
@@ -553,7 +566,7 @@ dispatch :: proc(
 				if i > 0 {
 					strings.write_byte(&b, ',')
 				}
-				write_resolved_element(&b, el, frame.has_canvas, frame.transform.canvas, dagda.label_style_of(frame, el.info.id), toggle_state_maybe(frame, el), frame.tooltips, frame.dropdowns)
+				write_resolved_element(&b, el, frame.has_canvas, frame.transform.canvas, dagda.label_style_of(frame, el.info.id), toggle_state_maybe(frame, el), frame.tooltips, frame.menu_checks, frame.dropdowns)
 			}
 			strings.write_string(&b, "]}")
 			return strings.to_string(b), false
@@ -578,7 +591,7 @@ dispatch :: proc(
 			if emitted > 0 {
 				strings.write_byte(&b, ',')
 			}
-			write_resolved_element(&b, el, frame.has_canvas, frame.transform.canvas, dagda.label_style_of(frame, el.info.id), toggle_state_maybe(frame, el), frame.tooltips, frame.dropdowns)
+			write_resolved_element(&b, el, frame.has_canvas, frame.transform.canvas, dagda.label_style_of(frame, el.info.id), toggle_state_maybe(frame, el), frame.tooltips, frame.menu_checks, frame.dropdowns)
 			emitted += 1
 		}
 		if emitted == 0 {
