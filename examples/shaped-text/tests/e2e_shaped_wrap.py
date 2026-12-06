@@ -20,6 +20,13 @@ DAGDA_EDIT_TRACE (caret byte, caret x/y, visual line and its byte range).
            boundaries (never inside e + U+0301), near the click; a click
            right of a wrapped line stays on that line.
   move     Down and Up cross the wrap with the caret kept near its x.
+  arrows   Left and Right move visually on the painted visual lines: from the
+           paragraph's first caret stop, Right steps to the adjacent painted
+           stop on the same line (never skipping one a click finds, never
+           leftwards, so inside مرحبا and السلام it moves right on screen),
+           crosses each wrap from the right edge to the next line's left
+           edge, reaches every stop and the paragraph's end, and stops
+           there; Left retraces the same stops exactly in reverse.
   compose  preedit and committed text on a wrapped line stay inside the
            field, on the caret's visual line; the edit re-wraps.
   default  the plain single-line field still scrolls horizontally on one line.
@@ -41,7 +48,7 @@ from e2e_shaped_text import ODIN, ROOT, Fixture, boundaries  # noqa: E402
 
 WRAP_TEXT = "Hi there مرحبا office السلام é café ok"
 ARABIC_WORD = "السلام"
-CHECKS = ("layout", "breaks", "bidi", "hit", "move", "compose", "default")
+CHECKS = ("layout", "breaks", "bidi", "hit", "move", "arrows", "compose", "default")
 
 
 def parse(line):
@@ -210,6 +217,50 @@ def run(binary, env, tmp):
         s2 = state(f)
         assert s2["line"] == 0 and s2["caret"] == s0["caret"], (s0, s2)
         passed.append("move")
+
+        # Painted caret stops per visual line, found by clicking across it.
+        painted = []
+        for ln, top in enumerate(tops):
+            st = {}
+            for x in range(fx + 1, fx + fw, 2):
+                f.send(f"click {x} {int(top) + 10}")
+                s = state(f)
+                if s["line"] == ln:
+                    st.setdefault(s["caret"], s["caret_x"])
+            painted.append(st)
+
+        def sweep(key, start):
+            seq = [start]
+            for _ in range(sum(len(p) for p in painted) + 4):
+                f.send(f"key {key}")
+                s = state(f)
+                if (s["line"], s["caret"]) == seq[-1][:2]:
+                    return seq
+                seq.append((s["line"], s["caret"], s["caret_x"]))
+            raise AssertionError((f"{key} sweep did not stop", seq))
+
+        first = min(painted[0].items(), key=lambda kv: kv[1])
+        f.send(f"click {int(first[1])} {int(tops[0]) + 10}")
+        s = state(f)
+        assert (s["line"], s["caret"]) == (0, 0), ("start at the paragraph's first stop", s)
+        right = sweep("right", (0, 0, s["caret_x"]))
+        for (l0, c0, x0), (l1, c1, x1) in zip(right, right[1:]):
+            xs = painted[l0].values()
+            if l1 == l0:
+                assert x1 >= x0 - 0.5, ("Right never moves left", (l0, c0, x0), (l1, c1, x1))
+                skipped = [x for x in xs if x0 + 0.5 < x < x1 - 0.5]
+                assert not skipped, ("Right skips no painted stop", (l0, c0, x0), (l1, c1, x1), skipped)
+            else:
+                assert l1 == l0 + 1, ("Right crosses to the next line", (l0, c0), (l1, c1))
+                assert x0 >= max(xs) - 0.5, ("from the line's right edge", (l0, c0, x0), max(xs))
+                assert x1 <= min(painted[l1].values()) + 0.5, ("to the next line's left edge", (l1, c1, x1))
+        reached = {(l, c) for l, c, _ in right}
+        missing = [(ln, c) for ln, st in enumerate(painted) for c in st if (ln, c) not in reached]
+        assert not missing, ("Right reaches every painted stop", missing)
+        assert right[-1][:2] == (len(ranges) - 1, len(text_b)), ("Right ends at the paragraph's end", right[-1])
+        left = sweep("left", right[-1])
+        assert [v[:2] for v in left] == [v[:2] for v in reversed(right)], ("Left retraces Right", left, right)
+        passed.append("arrows")
 
         f.send(f"click {fx + 2} {int(tops[-1]) + 10}")
         s = state(f)

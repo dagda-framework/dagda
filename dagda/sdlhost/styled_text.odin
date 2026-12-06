@@ -2,6 +2,7 @@ package sdlhost
 
 import "core:math"
 import "core:mem"
+import "core:slice"
 import "core:strings"
 import "core:unicode"
 import "core:unicode/utf8"
@@ -1131,6 +1132,145 @@ styled_layout_caret :: proc(
 	}
 	line := layout.lines[target_line]
 	return styled_layout_offset_x_in_line(layout, font, line, off), line.y, line.max_px, line.height, target_line
+}
+
+Styled_Caret_Stop :: struct {
+	x:      f32, // as painted (styled_layout_offset_x_in_line)
+	offset: int,
+}
+
+// styled_line_caret_stops appends the caret stops of visual line line_idx,
+// sorted left to right: every committed cluster boundary the line owns (a
+// soft line's end belongs to the next line), each at the x where the caret
+// is painted for it (styled_layout_offset_x_in_line's rule: the run an offset
+// starts or falls in, else the run it ends, so a run's end is a stop of its
+// own only where no run starts). One pass over each run's shaped clusters;
+// offsets are unique by construction. Offsets with the same x keep logical
+// order. Returns false without memory.
+@(private = "package")
+styled_line_caret_stops :: proc(layout: ^Styled_Text_Layout, font: ^Font, line_idx: int, out: ^[dynamic]Styled_Caret_Stop) -> bool {
+	clear(out)
+	ln := layout.lines[line_idx]
+	owns :: proc(ln: Styled_Line, off: int) -> bool {
+		return off >= ln.byte_start && (off < ln.byte_end || (off == ln.byte_end && !ln.soft_end))
+	}
+	starts_run :: proc(layout: ^Styled_Text_Layout, ln: Styled_Line, off: int) -> bool {
+		for run in layout.runs[ln.run_start:ln.run_end] {
+			if !run.is_preedit && run.byte_start == off && run.byte_end > off {
+				return true
+			}
+		}
+		return false
+	}
+	add :: proc(ln: Styled_Line, out: ^[dynamic]Styled_Caret_Stop, x: f32, off: int) -> bool {
+		if !owns(ln, off) {
+			return true
+		}
+		_, err := append(out, Styled_Caret_Stop{x, off})
+		return err == nil
+	}
+	any_run := false
+	for run in layout.runs[ln.run_start:ln.run_end] {
+		if run.is_preedit || run.byte_end <= run.byte_start {
+			continue
+		}
+		any_run = true
+		at_end := !starts_run(layout, ln, run.byte_end)
+		if sl := styled_run_line(font, ln, run); sl != nil && len(sl.clusters) > 0 {
+			base := ln.origin_x + run.x
+			for c in sl.clusters {
+				// Leading edge (shaped_caret_x, .Forward at a cluster start).
+				if !add(ln, out, base + (c.rtl ? c.x1 : c.x0), run.byte_start + c.start) {
+					return false
+				}
+			}
+			if at_end {
+				last := sl.clusters[len(sl.clusters) - 1]
+				if !add(ln, out, base + (last.rtl ? last.x0 : last.x1), run.byte_end) {
+					return false
+				}
+			}
+			continue
+		}
+		// Unshaped: grapheme boundaries, measured as painted.
+		for off := run.byte_start; off < run.byte_end; off = dagda.next_grapheme_boundary(layout.committed, off) {
+			if !add(ln, out, styled_layout_offset_x_in_line(layout, font, ln, off), off) {
+				return false
+			}
+		}
+		if at_end && !add(ln, out, styled_layout_offset_x_in_line(layout, font, ln, run.byte_end), run.byte_end) {
+			return false
+		}
+	}
+	if !any_run && !add(ln, out, styled_layout_offset_x_in_line(layout, font, ln, ln.byte_start), ln.byte_start) {
+		return false
+	}
+	slice.sort_by(out[:], proc(a, b: Styled_Caret_Stop) -> bool {
+		return a.x < b.x || (a.x == b.x && a.offset < b.offset)
+	})
+	return true
+}
+
+// styled_line_rtl reports the direction of the paragraph visual line
+// line_idx belongs to.
+@(private = "package")
+styled_line_rtl :: proc(layout: ^Styled_Text_Layout, font: ^Font, line_idx: int) -> bool {
+	ln := layout.lines[line_idx]
+	if len(ln.display) == 0 {
+		return false
+	}
+	if sl := shape_line(font, ln.display, ln.max_px, .Regular); sl != nil {
+		return sl.rtl
+	}
+	return false
+}
+
+// styled_layout_visual_move returns the caret offset one painted stop left
+// (dir < 0) or right of caret, on its visual line. Off a line's edge it
+// continues on the visual line that comes logically next in that direction
+// (next for Right in a left-to-right paragraph, previous in a right-to-left
+// one), entering at its opposite edge, so a sweep visits every stop of every
+// line. At the first or last line's edge the caret stays. ok is false
+// without memory (the caller moves logically).
+@(private = "package")
+styled_layout_visual_move :: proc(layout: ^Styled_Text_Layout, font: ^Font, caret, dir: int) -> (next: int, ok: bool) {
+	if len(layout.lines) == 0 {
+		return caret, true
+	}
+	cx, _, _, _, li := styled_layout_caret(layout, font, caret)
+	stops := make([dynamic]Styled_Caret_Stop, 0, 64, context.temp_allocator)
+	defer delete(stops)
+	if !styled_line_caret_stops(layout, font, li, &stops) || len(stops) == 0 {
+		return caret, false
+	}
+	i := -1
+	for s, k in stops {
+		if s.offset == caret {
+			i = k
+			break
+		}
+	}
+	if i < 0 {
+		// Not on a stop (inside a cluster): the nearest painted one.
+		best := max(f32)
+		for s, k in stops {
+			if d := abs(s.x - cx); d < best {
+				best, i = d, k
+			}
+		}
+	}
+	if j := i + (dir < 0 ? -1 : 1); j >= 0 && j < len(stops) {
+		return stops[j].offset, true
+	}
+	forward := (dir > 0) != styled_line_rtl(layout, font, li)
+	to := li + (forward ? 1 : -1)
+	if to < 0 || to >= len(layout.lines) {
+		return caret, true
+	}
+	if !styled_line_caret_stops(layout, font, to, &stops) || len(stops) == 0 {
+		return caret, false
+	}
+	return dir > 0 ? stops[0].offset : stops[len(stops) - 1].offset, true
 }
 
 // styled_layout_hit_test_line_x hit-tests target_rel_x (relative to layout.text_x)

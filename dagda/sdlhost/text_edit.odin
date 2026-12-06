@@ -1486,10 +1486,11 @@ text_edit_move_vertical :: proc(
 }
 
 // text_edit_move_visual moves the caret one cluster visually left (dir < 0)
-// or right in its hard line, using the line's shaped layout. Without
-// shift, a selection collapses to its visually left or right end. Returns
-// false when logical movement applies instead (App opt-in, styled fields,
-// or no shaping).
+// or right in its hard line, using the line's shaped layout; in a styled
+// field (rich or soft-wrapped) one painted caret stop on its visual line
+// (styled_layout_visual_move). Without shift, a selection collapses to its
+// visually left or right end. Returns false when logical movement applies
+// instead (App opt-in, composition, or no shaping).
 text_edit_move_visual :: proc(
 	te: ^Text_Edit_State,
 	font: ^Font,
@@ -1502,8 +1503,8 @@ text_edit_move_visual :: proc(
 	if te.logical_arrows || font == nil || !font.loaded || shaper_get(font) == nil {
 		return false
 	}
-	if _, rich := dagda.styled_text_of(frame, te.active_id); rich {
-		return false
+	if rich, has_rich := dagda.styled_text_of(frame, te.active_id); has_rich {
+		return text_edit_move_visual_styled(te, font, frame, el, rich, dir, shift)
 	}
 	text := el.text
 	px: f32
@@ -1544,6 +1545,50 @@ text_edit_move_visual :: proc(
 	}
 	te.session.caret = next
 	te.affinity, te.affinity_at = aff, next
+	if !shift {
+		te.session.anchor = next
+	}
+	return true
+}
+
+// text_edit_move_visual_styled is text_edit_move_visual for a styled field,
+// on the same visual lines and painted caret positions as the drawing.
+@(private = "file")
+text_edit_move_visual_styled :: proc(
+	te: ^Text_Edit_State, font: ^Font, frame: dagda.Frame, el: dagda.Resolved_Element,
+	rich: dagda.Styled_Text_Entry, dir: int, shift: bool,
+) -> bool {
+	if dagda.is_composing(&te.session) {
+		return false
+	}
+	text := el.text
+	layout := styled_text_layout_build(font, frame, el.bounds, text, rich, LABEL_TEXT_COLOR)
+	defer styled_text_layout_destroy(&layout)
+	if len(layout.lines) == 0 {
+		return false
+	}
+	caret := clamp(te.session.caret, 0, len(text))
+	if !shift && dagda.has_selection(&te.session) {
+		a, b := dagda.selection_bounds(&te.session)
+		// Collapse to whichever end is visually further in dir when both
+		// are on one visual line; across lines the logical end is also the
+		// visual one.
+		target := dir < 0 ? a : b
+		xa, _, _, _, la := styled_layout_caret(&layout, font, a)
+		xb, _, _, _, lb := styled_layout_caret(&layout, font, b)
+		if la == lb {
+			target = (dir < 0) == (xb < xa) ? b : a
+		}
+		te.session.caret, te.session.anchor = target, target
+		te.affinity, te.affinity_at = .Auto, target
+		return true
+	}
+	next, ok := styled_layout_visual_move(&layout, font, caret, dir)
+	if !ok {
+		return false
+	}
+	te.session.caret = next
+	te.affinity, te.affinity_at = .Auto, next
 	if !shift {
 		te.session.anchor = next
 	}

@@ -5,6 +5,8 @@ import "core:math"
 import "core:sync"
 import "core:mem"
 import "core:os"
+import "core:slice"
+import "core:strings"
 import "core:testing"
 import "core:unicode/utf8"
 import "dagda:dagda"
@@ -869,4 +871,208 @@ test_styled_soft_wrap_allocation_failures :: proc(t: ^testing.T) {
 	paragraph_cache_clear(&font.paragraph_cache)
 	testing.expectf(t, completed, "a run without failures completed (after %d runs)", runs)
 	testing.expect(t, runs > 10, "the path makes many allocations, each failed once")
+}
+
+// visual_sweep presses dir from caret until it stops moving and returns the
+// offsets visited (start included); fails after limit presses.
+@(private = "file")
+visual_sweep :: proc(t: ^testing.T, layout: ^Styled_Text_Layout, font: ^Font, caret, dir, limit: int) -> (seq: [dynamic]int) {
+	seq = make([dynamic]int, 0, limit + 1, context.temp_allocator)
+	c := caret
+	append(&seq, c)
+	for _ in 0 ..< limit {
+		next, ok := styled_layout_visual_move(layout, font, c, dir)
+		if !testing.expect(t, ok) || next == c {
+			return
+		}
+		c = next
+		append(&seq, c)
+	}
+	testing.expectf(t, false, "sweep did not stop after %d presses", limit)
+	return
+}
+
+// Visual Left/Right in a soft-wrapped styled field (#183) step between the
+// painted caret stops of the current visual line, left to right in screen
+// order, and off a line's edge continue on the logically adjacent visual line
+// at its opposite edge. For a left-to-right paragraph whose Arabic run
+// straddles the wraps, and a right-to-left one whose Latin run does, at
+// several measured widths: Right from the document's visual start and Left
+// back visit every stop of every line exactly once, in screen order line by
+// line, end at the document edges and stay there.
+@(test)
+test_styled_visual_move_across_soft_wraps :: proc(t: ^testing.T) {
+	font: Font
+	if !shape_test_font(t, &font) {
+		return
+	}
+	defer font_destroy(&font)
+	Case :: struct {
+		text:         string,
+		run_lo, run_hi: string, // the opposite-direction run straddling wraps
+		rtl:          bool,
+	}
+	cases := [2]Case{
+		{"Hi there مرحبا بكم في المكتب الجديد يا صديقي today ok fine", "مرحبا", "صديقي", false},
+		{"مرحبا بكم hello there big world of text today في المكتب الجديد", "hello", "today", true},
+	}
+	ids := [1]dagda.Object_Id{1}
+	frame := dagda.Frame{wrap_text_targets = ids[:]}
+	straddled, three := false, false
+	for cs in cases {
+		lo := len(cs.text[:strings.index(cs.text, cs.run_lo)])
+		hi := len(cs.text[:strings.index(cs.text, cs.run_hi)]) + len(cs.run_hi)
+		flat := styled_text_layout_build(&font, {}, {0, 0, 4000, 400}, cs.text, {id = 1}, LABEL_TEXT_COLOR)
+		pad := 4000 - flat.view_w
+		full := flat.lines[0].width
+		styled_text_layout_destroy(&flat)
+		for k in 0 ..< 12 {
+			bounds := dagda.Rect{0, 0, pad + full * (0.24 + 0.05 * f32(k)), 400}
+			layout := styled_text_layout_build(&font, frame, bounds, cs.text, {id = 1}, LABEL_TEXT_COLOR)
+			defer styled_text_layout_destroy(&layout)
+			n := len(layout.lines)
+			if n < 2 {
+				continue
+			}
+			three ||= n >= 3
+			for ln in layout.lines[1:] {
+				straddled ||= ln.byte_start > lo && ln.byte_start < hi
+			}
+			// Expected screen order: lines in logical order, each left to
+			// right for Right in an LTR paragraph; reversed for RTL.
+			want := make([dynamic]int, 0, 128, context.temp_allocator)
+			stops := make([dynamic]Styled_Caret_Stop, 0, 64, context.temp_allocator)
+			for li in 0 ..< n {
+				testing.expect(t, styled_line_caret_stops(&layout, &font, li, &stops))
+				testing.expect_value(t, styled_line_rtl(&layout, &font, li), cs.rtl)
+				for st, j in stops {
+					if j > 0 {
+						testing.expectf(t, st.x >= stops[j - 1].x, "stops sorted on line %d", li)
+					}
+					// Independent of the stop builder: where the caret is
+					// painted for this offset.
+					px_x, _, _, _, px_line := styled_layout_caret(&layout, &font, st.offset)
+					testing.expectf(t, px_line == li && abs(px_x - st.x) < 0.01,
+						"stop %d on line %d at x %v; painted on line %d at x %v", st.offset, li, st.x, px_line, px_x)
+				}
+				line_order := make([dynamic]int, 0, len(stops), context.temp_allocator)
+				for st in stops {
+					append(&line_order, st.offset)
+				}
+				if cs.rtl {
+					slice.reverse(line_order[:])
+				}
+				append(&want, ..line_order[:])
+			}
+			// The stops are exactly the committed grapheme boundaries,
+			// enumerated independently.
+			graphemes := make([dynamic]int, 0, 128, context.temp_allocator)
+			for off := 0; ; off = dagda.next_grapheme_boundary(cs.text, off) {
+				append(&graphemes, off)
+				if off >= len(cs.text) {
+					break
+				}
+			}
+			all := slice.clone(want[:], context.temp_allocator)
+			slice.sort(all)
+			testing.expectf(t, slice.equal(all, graphemes[:]), "%q width %v: stops %v, grapheme boundaries %v", cs.text, bounds.width, all, graphemes[:])
+			// LTR: Right walks want; RTL: Left walks want.
+			fwd := cs.rtl ? -1 : 1
+			got := visual_sweep(t, &layout, &font, want[0], fwd, len(want) + 4)
+			testing.expectf(t, slice.equal(got[:], want[:]), "%q width %v: forward sweep %v, painted order %v", cs.text, bounds.width, got[:], want[:])
+			back := visual_sweep(t, &layout, &font, want[len(want) - 1], -fwd, len(want) + 4)
+			slice.reverse(back[:])
+			testing.expectf(t, slice.equal(back[:], want[:]), "%q width %v: backward sweep is the exact reverse", cs.text, bounds.width)
+			// Document edges hold.
+			e0, _ := styled_layout_visual_move(&layout, &font, want[0], -fwd)
+			e1, _ := styled_layout_visual_move(&layout, &font, want[len(want) - 1], fwd)
+			testing.expect_value(t, e0, want[0])
+			testing.expect_value(t, e1, want[len(want) - 1])
+			// Every boundary offset is reachable: the document's ends included.
+			testing.expect(t, slice.contains(want[:], 0) && slice.contains(want[:], len(cs.text)))
+		}
+	}
+	testing.expect(t, straddled, "some width puts a wrap inside the opposite-direction run")
+	testing.expect(t, three, "some width gives three or more lines")
+}
+
+// The key path: Left/Right in a wrapped field move visually (inside السلام,
+// Right moves the caret right on screen, where logical movement would move it
+// left); Shift extends from the anchor; without Shift a selection collapses
+// to its visual end; .Logical, composition and allocation failure fall back
+// to logical movement.
+@(test)
+test_styled_visual_move_key_path :: proc(t: ^testing.T) {
+	font: Font
+	if !shape_test_font(t, &font) {
+		return
+	}
+	defer font_destroy(&font)
+	text := "Hi there مرحبا office السلام e\u0301 café ok"
+	bounds, measured := wrap_bounds_breaking_before(t, &font, {x = 60, y = 320, width = 2000, height = 200}, text, {id = 1},
+		len("Hi there مرحبا office "), len("Hi there مرحبا office السلام"))
+	if !measured {
+		return
+	}
+	elements := [1]dagda.Canvas_Element{{info = {id = 1, role = "w"}, kind = .Label, text = text, bounds = bounds}}
+	frame, ok := dagda.resolve_canvas({size = {width = 960, height = 560}, elements = elements[:]}, {width = 960, height = 560})
+	if !testing.expect(t, ok) {
+		return
+	}
+	defer dagda.frame_destroy(&frame)
+	ids := [1]dagda.Object_Id{1}
+	styled := [1]dagda.Styled_Text_Entry{{id = 1}}
+	frame.styled_texts = styled[:]
+	frame.wrap_text_targets = ids[:]
+	el, _ := dagda.find(frame, 1)
+	te: Text_Edit_State
+	defer text_edit_destroy(&te)
+	te.session.allocator = context.allocator
+	te.active_id = 1
+	layout := styled_text_layout_build(&font, frame, el.bounds, text, styled[0], LABEL_TEXT_COLOR)
+	defer styled_text_layout_destroy(&layout)
+	x_of :: proc(l: ^Styled_Text_Layout, f: ^Font, off: int) -> f32 {
+		x, _, _, _, _ := styled_layout_caret(l, f, off)
+		return x
+	}
+	w := len("Hi there مرحبا office ")
+	start := w + len("السلا") // inside the RTL word
+	dagda.set_caret(&te.session, text, start, false)
+	testing.expect(t, text_edit_move_visual(&te, &font, frame, el, false, 1, false))
+	testing.expectf(t, x_of(&layout, &font, te.session.caret) > x_of(&layout, &font, start), "Right moves right on screen (%d -> %d)", start, te.session.caret)
+	testing.expect(t, te.session.caret < start, "inside RTL text that is logically backwards")
+	testing.expect_value(t, te.session.anchor, te.session.caret)
+
+	// Shift extends from the anchor (inside café, away from line edges).
+	start = len("Hi there مرحبا office السلام e\u0301 caf")
+	dagda.set_caret(&te.session, text, start, false)
+	testing.expect(t, text_edit_move_visual(&te, &font, frame, el, false, -1, true))
+	testing.expect_value(t, te.session.anchor, start)
+	testing.expect(t, te.session.caret != start)
+	testing.expect(t, text_edit_move_visual(&te, &font, frame, el, false, -1, true))
+	testing.expect_value(t, te.session.anchor, start)
+	// Without Shift the selection collapses to its visually left end.
+	a, b := dagda.selection_bounds(&te.session)
+	testing.expect(t, text_edit_move_visual(&te, &font, frame, el, false, -1, false))
+	testing.expect(t, !dagda.has_selection(&te.session))
+	testing.expectf(t, abs(x_of(&layout, &font, te.session.caret) - min(x_of(&layout, &font, a), x_of(&layout, &font, b))) < 0.5,
+		"collapsed to the left end of [%d, %d)", a, b)
+
+	// .Logical opts out; so does composition.
+	te.logical_arrows = true
+	testing.expect(t, !text_edit_move_visual(&te, &font, frame, el, false, 1, false))
+	te.logical_arrows = false
+	dagda.set_caret(&te.session, text, start, false)
+	testing.expect_value(t, dagda.begin_composition(&te.session, "にほ", 2, 0), dagda.Edit_Error.None)
+	testing.expect(t, !text_edit_move_visual(&te, &font, frame, el, false, 1, false))
+	dagda.cancel_composition(&te.session)
+
+	// Without memory for the stops the move reports failure (logical fallback)
+	// and leaves the caret alone.
+	{
+		context.temp_allocator = mem.nil_allocator()
+		next, moved := styled_layout_visual_move(&layout, &font, start, 1)
+		testing.expect(t, !moved)
+		testing.expect_value(t, next, start)
+	}
 }
