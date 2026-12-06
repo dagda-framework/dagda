@@ -473,6 +473,13 @@ test_ime_area_cocoa_narrow_rect_follows_selected_clause :: proc(t: ^testing.T) {
 	}
 	defer font_destroy(&font)
 	sync.mutex_guard(&sdl_test_mu)
+	// Own the SDL video lifetime: CreateWindow would otherwise initialize
+	// VIDEO implicitly and leave it running for later tests (capture_test's
+	// failed-startup check then sees a live video driver).
+	if !testing.expect(t, sdl.Init({.VIDEO}), "SDL_Init(VIDEO)") {
+		return
+	}
+	defer sdl.Quit()
 	// Runs after the window is destroyed and before the lock is released, so
 	// its window and text-input events don't reach the next SDL test's queue.
 	defer sdl.FlushEvents(.FIRST, .LAST)
@@ -542,6 +549,13 @@ test_ime_area_cocoa_narrow_rect_in_wrapped_field :: proc(t: ^testing.T) {
 	}
 	defer font_destroy(&font)
 	sync.mutex_guard(&sdl_test_mu)
+	// Own the SDL video lifetime: CreateWindow would otherwise initialize
+	// VIDEO implicitly and leave it running for later tests (capture_test's
+	// failed-startup check then sees a live video driver).
+	if !testing.expect(t, sdl.Init({.VIDEO}), "SDL_Init(VIDEO)") {
+		return
+	}
+	defer sdl.Quit()
 	// Runs after the window is destroyed and before the lock is released.
 	defer sdl.FlushEvents(.FIRST, .LAST)
 	window := sdl.CreateWindow("ime-wrap", 960, 560, {.HIDDEN})
