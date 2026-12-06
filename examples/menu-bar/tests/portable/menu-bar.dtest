@@ -1,0 +1,39 @@
+# The menu bar (build with -define:MENUS=true), #166. Run:
+#   build/menu-bar --script examples/menu-bar/tests/portable/menu-bar.dtest
+
+test "Escape closes a menu and the caret is where it was"
+  tap "note.title"
+  key primary+a
+  key Left
+  key Right
+  key Right
+  tap "menu.title" with text "File"
+  wait shown "cmd.stamp"
+  key Escape
+  wait hidden "cmd.stamp"
+  type "X"
+  expect text "note.title" == "abXcd"
+
+test "typing while a menu is open does not reach the field"
+  tap "menu.title" with text "File"
+  wait shown "cmd.stamp"
+  type "Z"
+  key Escape
+  wait hidden "cmd.stamp"
+  expect text "note.title" == "abXcd"
+
+test "Down then Enter runs the first item"
+  tap "menu.title" with text "File"
+  wait shown "cmd.stamp"
+  key Down
+  key Enter
+  wait hidden "cmd.stamp"
+  expect text "note.status" == "stamp=1 mark=0 flip=0 trim=0 bump=0"
+  type "Y"
+  expect text "note.title" == "abXYcd"
+
+test "a driver runs Mark; a disabled item refuses"
+  invoke "cmd.mark"
+  expect text "note.status" == "stamp=1 mark=1 flip=0 trim=0 bump=0"
+  invoke "cmd.locked" -> refused Unsupported_Action
+  expect text "note.status" == "stamp=1 mark=1 flip=0 trim=0 bump=0"

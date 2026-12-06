@@ -82,6 +82,10 @@ Script_Run :: struct {
 	detail:        strings.Builder, // resolved target, reply: for step_result
 	error:         strings.Builder,
 	srv:           ^driver.Server,
+	// A portable test (.dtest, #166): its source (kept for sources' strings)
+	// and where each step came from.
+	source:        string,
+	sources:       [dynamic]Portable_Source,
 }
 
 // script_load reads and validates path. Errors are printed; ok=false means
@@ -94,6 +98,16 @@ script_load :: proc(run: ^Script_Run, path: string) -> bool {
 		return false
 	}
 	defer delete(data)
+	if strings.has_suffix(path, ".dtest") {
+		run.source = strings.clone(string(data))
+		compiled := strings.builder_make(context.temp_allocator)
+		if line, err := portable_compile(run.source, &compiled, &run.sources); len(err) > 0 {
+			fmt.eprintf("test %s:%d: %s\n", path, line, err)
+			return false
+		}
+		delete(data) // the source is kept as run.source; the deferred delete frees the compiled text
+		data = transmute([]u8)strings.clone(strings.to_string(compiled))
+	}
 	value, perr := json.parse(data, .JSON, true)
 	if perr != .None {
 		fmt.eprintf("script %s: not JSON: %v\n", path, perr)
@@ -209,6 +223,8 @@ script_verb :: proc(key: string) -> (Script_Verb, bool) {
 
 script_destroy :: proc(run: ^Script_Run) {
 	delete(run.steps)
+	delete(run.sources)
+	delete(run.source)
 	json.destroy_value(run.root)
 	strings.builder_destroy(&run.detail)
 	strings.builder_destroy(&run.error)
@@ -606,7 +622,31 @@ script_begin :: proc(run: ^Script_Run, h: ^Host, k: int) -> (ok: bool, fatal: bo
 		line := fmt.tprintf(`{{"op":"invoke","id":%d,"action":%s}}`, u64(n), json_quote(step.action))
 		return script_driver(run, h, step, line)
 	case .Driver:
-		return script_driver(run, h, step, json_text(step.arg))
+		req, is_obj := step.arg.(json.Object)
+		sel, by_selector := req["id"].(json.Object)
+		if !is_obj || !by_selector {
+			return script_driver(run, h, step, json_text(step.arg))
+		}
+		// "id": {selector} names the element as a target does; the request
+		// goes out with the ID it resolves to now.
+		tree, has_tree := script_tree(h)
+		if !has_tree {
+			fmt.sbprintf(&run.error, "the frame cannot be inspected")
+			return false, false
+		}
+		el, found := script_pick(run, tree, sel)
+		n, _ := json_number(el["id"])
+		json.destroy_value(tree.value)
+		if !found {
+			return false, false
+		}
+		fmt.sbprintf(&run.detail, `,"id":%d`, u64(n))
+		resolved := make(json.Object, context.temp_allocator)
+		for k, v in req {
+			resolved[k] = v
+		}
+		resolved["id"] = json.Integer(i64(n))
+		return script_driver(run, h, step, json_text(json.Value(resolved)))
 	case .Wait:
 		if !script_check(run, h, step.arg.(json.Object), false) {
 			run.waiting = true
@@ -689,10 +729,16 @@ script_fail :: proc(run: ^Script_Run, h: ^Host) {
 	step := run.steps[k - 1]
 	script_finish(run, h, false)
 	label := SCRIPT_VERB_NAMES[step.verb]
-	if len(step.name) > 0 {
+	if k - 1 < len(run.sources) {
+		src := run.sources[k - 1]
+		fmt.eprintf("test %s:%d failed (%s, step %d): %s\n  %s\n", run.path, src.line, src.test, k, src.text, strings.to_string(run.error))
+	} else if len(step.name) > 0 {
 		fmt.eprintf("script %s: step %d (%s %q) failed: %s\n", run.path, k, label, step.name, strings.to_string(run.error))
 	} else {
 		fmt.eprintf("script %s: step %d (%s) failed: %s\n", run.path, k, label, strings.to_string(run.error))
+	}
+	if png, captured := script_capture_failure(run, h); captured {
+		fmt.eprintf("  capture %s\n", png)
 	}
 	if run.tracer.write_failed {
 		fmt.eprintf("  trace %s is incomplete (%v)\n", run.tracer.path, run.tracer.write_error)
@@ -701,6 +747,31 @@ script_fail :: proc(run: ^Script_Run, h: ^Host) {
 	}
 	run.failed = true
 	run.done = true
+}
+
+// script_capture_failure writes a PNG of the window as the failed step left
+// it, NAME.failure.png in the app's working directory (NAME is the script's
+// file name without its extension).
+@(private = "file")
+script_capture_failure :: proc(run: ^Script_Run, h: ^Host) -> (path: string, ok: bool) {
+	info, has := host_view_info(h)
+	if !has {
+		return "", false
+	}
+	data, captured := host_capture_png(h, {width = info.pixel_width, height = info.pixel_height})
+	if !captured {
+		return "", false
+	}
+	defer delete(data)
+	name := fmt.tprintf("%s.failure.png", filepath.stem(run.path))
+	if os.write_entire_file(name, data) != nil {
+		return "", false
+	}
+	// Print where it is, wherever the app was started from.
+	if abs, err := filepath.abs(name, context.temp_allocator); err == nil {
+		return abs, true
+	}
+	return name, true
 }
 
 // script_tick advances the script by at most one step. The host calls it
@@ -733,7 +804,17 @@ script_tick :: proc(run: ^Script_Run, h: ^Host) -> (done: bool, exit_code: int) 
 	script_finish(run, h, true)
 	if run.current >= len(run.steps) {
 		run.done = true
-		fmt.printf("script %s: %d steps passed\n", run.path, len(run.steps))
+		if len(run.sources) > 0 {
+			tests := 0
+			for src, i in run.sources {
+				if i == 0 || src.test != run.sources[i - 1].test {
+					tests += 1
+				}
+			}
+			fmt.printf("test %s: %d tests (%d steps) passed\n", run.path, tests, len(run.steps))
+		} else {
+			fmt.printf("script %s: %d steps passed\n", run.path, len(run.steps))
+		}
 		_ = os.flush(os.stdout)
 		return true, 0
 	}

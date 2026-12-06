@@ -16,6 +16,12 @@ builds, runs and checks the trace's shape. Then:
   origins, causes, revisions, the IME callback order and redaction;
 - a script with an unknown verb is refused before the window opens.
 
+It also plays the portable tests (issue #166: `*.dtest`, the short language
+compiled to the same steps) for counter, menu-bar and paragraph-interleaving,
+breaks one paragraph-interleaving expectation on purpose and checks that the
+failure names the file, line and test, the expected and actual values, and a
+PNG capture of the window; and checks that a compile error names its line.
+
 SDL_VIDEODRIVER chooses the backend (dummy by default). Traces and snapshots
 are kept in the evidence directory; binaries go in a temporary directory.
 """
@@ -48,6 +54,7 @@ APPS = {
     "undo-chord": ([], ["examples/undo-chord/tests/scripts/undo-chord.json"]),
     "box-edit": ([], ["examples/box-edit/tests/scripts/box-edit.json"]),
     "file-shortcuts": ([], ["examples/file-shortcuts/tests/scripts/open-dialog.json"]),
+    "paragraph-interleaving": ([], []),
 }
 
 
@@ -57,6 +64,16 @@ def check(name: str, ok: bool, detail="") -> None:
         raise SystemExit(1)
 
 
+# Portable tests (#166): one authored file per app, the same on every host.
+PORTABLE = {
+    "counter": "examples/counter/tests/portable/counter.dtest",
+    "menu-bar": "examples/menu-bar/tests/portable/menu-bar.dtest",
+    "paragraph-interleaving": "examples/paragraph-interleaving/tests/portable/paragraph-interleaving.dtest",
+}
+# Extra arguments an app is started with (as its e2e test starts it).
+APP_ARGS = {"paragraph-interleaving": ["--size", "640x400"]}
+
+
 def play(app: Path, script: Path, trace: Path, timeout=60) -> subprocess.CompletedProcess:
     """Plays script with the app's cwd in a fresh directory beside the trace,
     so relative snap/tree checkpoints land in the evidence directory and
@@ -64,7 +81,7 @@ def play(app: Path, script: Path, trace: Path, timeout=60) -> subprocess.Complet
     cwd = trace.with_suffix("")
     shutil.rmtree(cwd, ignore_errors=True)
     cwd.mkdir(parents=True)
-    return subprocess.run([str(app), "--script", str(script.resolve()), "--trace", str(trace)],
+    return subprocess.run([str(app), *APP_ARGS.get(app.stem, []), "--script", str(script.resolve()), "--trace", str(trace)],
                           capture_output=True, text=True, timeout=timeout, cwd=cwd)
 
 
@@ -220,6 +237,68 @@ def main() -> int:
                     snap = trace.with_suffix("") / "checkpoints" / "counter.png"
                     check("counter: the snap checkpoint made its directory in the run directory",
                           snap.read_bytes()[:8] == b"\x89PNG\r\n\x1a\n", snap)
+
+        for name in chosen:
+            if name not in PORTABLE:
+                continue
+            test = ROOT / PORTABLE[name]
+            trace = out / f"{name}-portable.jsonl"
+            proc = play(bins[name], test, trace)
+            check(f"{name} portable: exits 0", proc.returncode == 0, proc.stderr.strip())
+            m = re.search(r"test .*: (\d+) tests \((\d+) steps\) passed", proc.stdout)
+            check(f"{name} portable: reports its tests and steps", m is not None, proc.stdout)
+            records = read_trace(trace)
+            results = steps_of(records)
+            check(f"{name} portable: a passing result per compiled step, then exit 0",
+                  len(results) == int(m.group(2)) and all(r["ok"] for r in results)
+                  and records[-1]["event"] == "exit" and records[-1]["exit_code"] == 0, (len(results), m.group(2)))
+            sources = {r["source"] for r in records if r["event"] == "input"}
+            check(f"{name} portable: its input is tagged as the script's", sources == {"script"}, sources)
+
+        if "paragraph-interleaving" in chosen:
+            # Break one expectation: after the agent's commit the heading is
+            # at revision 1; the broken copy expects 2.
+            good = (ROOT / PORTABLE["paragraph-interleaving"]).read_text(encoding="utf-8").splitlines()
+            line = good.index('  expect revision "heading" == 1') + 1
+            bad = list(good)
+            bad[line - 1] = '  expect revision "heading" == 2'
+            bad_path = Path(tmp) / "broken-paragraph.dtest"
+            bad_path.write_text("\n".join(bad) + "\n", encoding="utf-8")
+            trace = out / "paragraph-broken.jsonl"
+            proc = play(bins["paragraph-interleaving"], bad_path, trace)
+            head = f"broken-paragraph.dtest:{line} failed (test \"a composition in B survives a remote paragraph and a heading commit\""
+            check("broken portable test: exits 1 naming the file, line and test",
+                  proc.returncode == 1 and head in proc.stderr, (proc.returncode, proc.stderr))
+            check("broken portable test: prints the step, expected and actual",
+                  'expect revision "heading" == 2' in proc.stderr
+                  and 'expected reply {"ok":true,"revision":2}' in proc.stderr and '"revision":1' in proc.stderr, proc.stderr)
+            capture = trace.with_suffix("") / "broken-paragraph.failure.png"
+            check("broken portable test: prints and writes a PNG capture of the window",
+                  f"capture {capture.resolve()}" in proc.stderr
+                  and capture.read_bytes()[:8] == b"\x89PNG\r\n\x1a\n", capture)
+            records = read_trace(trace)
+            failed = [r for r in steps_of(records) if not r["ok"]]
+            check("broken portable test: the trace ends with that step failing",
+                  len(failed) == 1 and records[-1]["event"] == "exit" and records[-1]["exit_code"] == 1, failed)
+
+            # The same failure without --trace: the report and the capture do
+            # not depend on a trace file.
+            cwd = out / "paragraph-broken-notrace"
+            shutil.rmtree(cwd, ignore_errors=True)
+            cwd.mkdir(parents=True)
+            proc = subprocess.run([str(bins["paragraph-interleaving"]), *APP_ARGS["paragraph-interleaving"], "--script", str(bad_path)],
+                                  capture_output=True, text=True, timeout=60, cwd=cwd)
+            capture = cwd / "broken-paragraph.failure.png"
+            check("broken portable test without --trace: the same report, expected and actual, and a capture",
+                  proc.returncode == 1 and head in proc.stderr and 'expected reply {"ok":true,"revision":2}' in proc.stderr
+                  and '"revision":1' in proc.stderr and str(capture.resolve()) in proc.stderr and " trace " not in proc.stderr
+                  and capture.read_bytes()[:8] == b"\x89PNG\r\n\x1a\n", proc.stderr)
+
+            typo = Path(tmp) / "typo.dtest"
+            typo.write_text('test "typo"\n  tap "status"\n  press "status"\n', encoding="utf-8")
+            proc = play(bins["paragraph-interleaving"], typo, out / "paragraph-typo.jsonl")
+            check("a portable test that does not compile is refused at its line",
+                  proc.returncode == 2 and 'typo.dtest:3: unknown step "press"' in proc.stderr, (proc.returncode, proc.stderr))
 
         # A deliberately broken expectation: counter step 8 expects "4",
         # the window shows "3".
