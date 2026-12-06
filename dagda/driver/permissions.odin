@@ -29,8 +29,10 @@ Token_Grant :: struct {
 }
 
 // Policy configures per-launch driver authentication and per-operation
-// authorization. The zero value (enabled == false) preserves unauthenticated
-// local driver access for existing apps and tests.
+// authorization. Policy and its token grants are fixed for the lifetime of a
+// running Server; stop and restart the server to reconfigure them. The zero
+// value (enabled == false) preserves unauthenticated local driver access for
+// existing apps and tests.
 Policy :: struct {
 	enabled:                 bool,
 	tokens:                  []Token_Grant,

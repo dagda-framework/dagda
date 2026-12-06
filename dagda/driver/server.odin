@@ -176,10 +176,6 @@ server_start_with_policy :: proc(srv: ^Server, path: string, policy: Policy) -> 
 	return true
 }
 
-server_set_policy :: proc(srv: ^Server, policy: Policy) {
-	srv.policy = policy
-}
-
 server_authenticated_count :: proc(srv: ^Server) -> int {
 	return srv.authenticated_clients
 }

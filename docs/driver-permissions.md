@@ -6,6 +6,8 @@ When an app enables `driver.Policy`, every driver connection must authenticate b
 
 ## Opt-In Configuration
 
+`Policy` and its token grants are launch-scoped and fixed for the lifetime of a running `Server`; stop and restart the server to reconfigure them.
+
 Configure `driver_policy` and optional `on_driver_clients` on `sdlhost.App`, or pass `--auth-token-file <path>` on the command line:
 
 ```odin
