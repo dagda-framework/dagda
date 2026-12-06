@@ -31,15 +31,15 @@ Cached_Paragraph_Field :: struct {
 }
 
 Paragraph_Cache :: struct {
-	fields:    [PARAGRAPH_CACHE_FIELDS]Cached_Paragraph_Field,
-	allocator: mem.Allocator,
+	fields: [PARAGRAPH_CACHE_FIELDS]Cached_Paragraph_Field,
+	disabled: bool, // fresh-layout reference in tests
 }
 
-paragraph_cache_trim :: proc(cache: ^Paragraph_Cache, field: ^Cached_Paragraph_Field, count: int) {
+paragraph_cache_trim :: proc(field: ^Cached_Paragraph_Field, count: int) {
 	for len(field.lines) > count {
 		line := pop(&field.lines)
-		delete(line.text, cache.allocator)
-		delete(line.clusters, cache.allocator)
+		delete(line.text, field.lines.allocator)
+		delete(line.clusters, field.lines.allocator)
 	}
 	if count == 0 {
 		delete(field.lines)
@@ -48,7 +48,7 @@ paragraph_cache_trim :: proc(cache: ^Paragraph_Cache, field: ^Cached_Paragraph_F
 }
 
 paragraph_cache_clear :: proc(cache: ^Paragraph_Cache) {
-	for &field in cache.fields { paragraph_cache_trim(cache, &field, 0) }
+	for &field in cache.fields { paragraph_cache_trim(&field, 0) }
 }
 
 paragraph_cache_prune :: proc(cache: ^Paragraph_Cache, frame: dagda.Frame) {
@@ -57,12 +57,13 @@ paragraph_cache_prune :: proc(cache: ^Paragraph_Cache, frame: dagda.Frame) {
 		_, styled := dagda.styled_text_of(frame, field.id)
 		el, present := dagda.find(frame, field.id)
 		count := present && styled ? text_edit_line_count(el.text) : 0
-		paragraph_cache_trim(cache, &field, count)
+		paragraph_cache_trim(&field, count)
 	}
 }
 
-paragraph_cache_field :: proc(cache: ^Paragraph_Cache, id: dagda.Object_Id) -> ^Cached_Paragraph_Field {
-	if cache.allocator.procedure == nil { return nil }
+paragraph_cache_field :: proc(cache: ^Paragraph_Cache, id: dagda.Object_Id, allocator: mem.Allocator) -> ^Cached_Paragraph_Field {
+	when ODIN_TEST { if cache.disabled { return nil } }
+	if allocator.procedure == nil { return nil }
 	free: ^Cached_Paragraph_Field
 	for &field in cache.fields {
 		if len(field.lines) > 0 && field.id == id { return &field }
@@ -70,7 +71,7 @@ paragraph_cache_field :: proc(cache: ^Paragraph_Cache, id: dagda.Object_Id) -> ^
 	}
 	if free != nil {
 		free.id = id
-		free.lines.allocator = cache.allocator
+		free.lines.allocator = allocator
 	}
 	return free
 }
@@ -83,7 +84,7 @@ paragraph_cache_clusters :: proc(field: ^Cached_Paragraph_Field, index: int, tex
 		if len(text) == 0 || len(text) > PARAGRAPH_CACHE_LINE_BYTES { return nil }
 		if index >= cap(field.lines) {
 			capacity := min(PARAGRAPH_CACHE_LINES, max(index + 1, 8, 2 * cap(field.lines)))
-			if err := reserve(&field.lines, capacity); err != nil { return nil }
+			if err := reserve(&field.lines, capacity); err != nil || cap(field.lines) < capacity { return nil }
 		}
 		resize(&field.lines, index + 1)
 	}
@@ -95,11 +96,15 @@ paragraph_cache_clusters :: proc(field: ^Cached_Paragraph_Field, index: int, tex
 	p^ = {}
 	if len(text) == 0 || len(text) > PARAGRAPH_CACHE_LINE_BYTES { return nil }
 	owned, copy_err := strings.clone(text, allocator)
-	if copy_err != nil { return nil }
+	if copy_err != nil || len(owned) != len(text) {
+		delete(owned, allocator)
+		return nil
+	}
 	// A zero px marks an unmeasured cluster.
 	count, _, _ := utf8.grapheme_count(text)
 	clusters, err := make([]Paragraph_Cluster, count, allocator)
-	if err != nil {
+	if err != nil || len(clusters) != count {
+		delete(clusters, allocator)
 		delete(owned, allocator)
 		return nil
 	}

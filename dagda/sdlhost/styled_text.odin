@@ -374,7 +374,7 @@ styled_text_layout_build :: proc(
 	start_line := composing ? text_edit_line_index_at(committed, layout.sel_start) : -1
 	end_line := composing ? text_edit_line_index_at(committed, layout.sel_end) : -1
 
-	field := paragraph_cache_field(&font.paragraph_cache, styled.id)
+	field := paragraph_cache_field(&font.paragraph_cache, styled.id, font.allocator)
 	base_asc := font_ascender_styled(font, base_px, .Regular)
 	cur_y: f32 = 0
 	line_idx := 0

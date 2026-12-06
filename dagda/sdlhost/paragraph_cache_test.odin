@@ -1,5 +1,6 @@
 package sdlhost
 
+import "base:runtime"
 import "core:bytes"
 import "core:c"
 import "core:mem"
@@ -89,10 +90,9 @@ test_cached_paragraph_frames_match_fresh_layout :: proc(t: ^testing.T) {
 		compare :: proc(t: ^testing.T, h: ^Host, s: ^sdl.Surface) {
 			cached := sample_paragraph_frame(t, h, s)
 			defer delete(cached.pixels)
-			saved := h.font.paragraph_cache
-			h.font.paragraph_cache = {}
+			h.font.paragraph_cache.disabled = true
 			fresh := sample_paragraph_frame(t, h, s)
-			h.font.paragraph_cache = saved
+			h.font.paragraph_cache.disabled = false
 			defer delete(fresh.pixels)
 			testing.expect(t, bytes.equal(cached.pixels, fresh.pixels))
 			testing.expect_value(t, cached.hits, fresh.hits)
@@ -131,7 +131,7 @@ test_cached_paragraph_frames_match_fresh_layout :: proc(t: ^testing.T) {
 		f.text = "short"
 		f.styled_list[0].paragraph_aligns = f.aligns[:1]
 		testing.expect(t, host_rebuild_frame(&h))
-		field := paragraph_cache_field(&h.font.paragraph_cache, 1)
+		field := paragraph_cache_field(&h.font.paragraph_cache, 1, h.font.allocator)
 		testing.expect_value(t, len(field.lines), 1)
 		h.app.styled_texts = nil
 		testing.expect(t, host_rebuild_frame(&h))
@@ -141,19 +141,19 @@ test_cached_paragraph_frames_match_fresh_layout :: proc(t: ^testing.T) {
 
 @(test)
 test_paragraph_cache_limits_allocation_and_face_changes :: proc(t: ^testing.T) {
-	cache := Paragraph_Cache{allocator = context.allocator}
+	cache: Paragraph_Cache
 	defer paragraph_cache_clear(&cache)
 	for i in 0 ..< PARAGRAPH_CACHE_FIELDS {
-		f := paragraph_cache_field(&cache, dagda.Object_Id(i))
+		f := paragraph_cache_field(&cache, dagda.Object_Id(i), context.allocator)
 		if !testing.expect(t, f != nil) { return }
 		testing.expect_value(t, len(paragraph_cache_clusters(f, PARAGRAPH_CACHE_LINES - 1, "x")), 1)
 		testing.expect(t, paragraph_cache_clusters(f, PARAGRAPH_CACHE_LINES, "x") == nil)
 		long: [PARAGRAPH_CACHE_LINE_BYTES + 1]byte
 		testing.expect(t, paragraph_cache_clusters(f, 0, string(long[:])) == nil)
 	}
-	testing.expect(t, paragraph_cache_field(&cache, 1000) == nil)
-	no_mem := Paragraph_Cache{allocator = mem.nil_allocator()}
-	f := paragraph_cache_field(&no_mem, 1)
+	testing.expect(t, paragraph_cache_field(&cache, 1000, context.allocator) == nil)
+	no_mem: Paragraph_Cache
+	f := paragraph_cache_field(&no_mem, 1, mem.nil_allocator())
 	testing.expect(t, paragraph_cache_clusters(f, 0, "x") == nil)
 	testing.expect_value(t, len(f.lines), 0)
 
@@ -169,7 +169,18 @@ test_paragraph_cache_limits_allocation_and_face_changes :: proc(t: ^testing.T) {
 	styled := dagda.Styled_Text_Entry{id = 3}
 	cold := styled_text_layout_build(&font, {}, bounds, "한글", styled, LABEL_TEXT_COLOR)
 	defer styled_text_layout_destroy(&cold)
-	testing.expect(t, font_add_fallback_face(&font, fallback))
+	// Invalidate the warm cache from an unrelated allocator scope. Persistent
+	// glyph bitmaps, fallback paths and paragraph storage belong to the font.
+	visiting: mem.Tracking_Allocator
+	mem.tracking_allocator_init(&visiting, context.allocator)
+	defer mem.tracking_allocator_destroy(&visiting)
+	{
+		context.allocator = mem.tracking_allocator(&visiting)
+		_ = font_get_glyph(&font, 'A', cold.base_px)
+		testing.expect(t, font_add_fallback_face(&font, fallback))
+		_ = font_get_glyph(&font, '한', cold.base_px)
+	}
+	testing.expect_value(t, len(visiting.allocation_map), 0)
 	for entry in font.paragraph_cache.fields { testing.expect_value(t, len(entry.lines), 0) }
 	warm := styled_text_layout_build(&font, {}, bounds, "한글", styled, LABEL_TEXT_COLOR)
 	defer styled_text_layout_destroy(&warm)
@@ -177,4 +188,30 @@ test_paragraph_cache_limits_allocation_and_face_changes :: proc(t: ^testing.T) {
 	defer styled_text_layout_destroy(&fresh)
 	testing.expect_value(t, warm.lines[0].width, fresh.lines[0].width)
 	testing.expect(t, glyph_equal(font_get_glyph(&font, '한', warm.base_px), font_get_glyph(&ref, '한', fresh.base_px)))
+}
+
+@(test)
+test_paragraph_cache_retries_after_partial_allocation :: proc(t: ^testing.T) {
+	Fault :: struct {
+		backing: runtime.Allocator,
+		refuse_size: int,
+	}
+	refuse_once :: proc(data: rawptr, mode: runtime.Allocator_Mode, size, alignment: int, old: rawptr, old_size: int, loc := #caller_location) -> ([]byte, runtime.Allocator_Error) {
+		fault := (^Fault)(data)
+		if size == fault.refuse_size && (mode == .Alloc || mode == .Alloc_Non_Zeroed) {
+			fault.refuse_size = -1
+			return nil, nil
+		}
+		return fault.backing.procedure(fault.backing.data, mode, size, alignment, old, old_size, loc)
+	}
+	for size in ([?]int{3, 3 * size_of(Paragraph_Cluster)}) {
+		fault := Fault{context.allocator, size}
+		cache: Paragraph_Cache
+		defer paragraph_cache_clear(&cache)
+		field := paragraph_cache_field(&cache, 1, {refuse_once, &fault})
+		testing.expect(t, paragraph_cache_clusters(field, 0, "abc") == nil)
+		testing.expect_value(t, fault.refuse_size, -1)
+		testing.expect_value(t, field.lines[0].text, "")
+		testing.expect_value(t, len(paragraph_cache_clusters(field, 0, "abc")), 3)
+	}
 }

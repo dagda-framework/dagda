@@ -90,7 +90,7 @@ when #config(DAGDA_PARAGRAPH_BENCH, false) {
 		if !testing.expect(t, font_init(&h.font)) { return }
 		when !#config(DAGDA_PARAGRAPH_BASELINE, false) {
 			if _, fresh := os.lookup_env("DAGDA_BENCH_FRESH", context.temp_allocator); fresh {
-				h.font.paragraph_cache.allocator = {}
+				h.font.paragraph_cache.disabled = true
 			}
 		}
 		defer {

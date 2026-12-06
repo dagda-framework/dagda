@@ -3,6 +3,7 @@ package sdlhost
 import "core:c"
 import "core:fmt"
 import "core:math"
+import "core:mem"
 import "core:os"
 import "core:strings"
 import "core:unicode/utf8"
@@ -248,6 +249,7 @@ Fallback_Face :: struct {
 
 Font :: struct {
 	paragraph_cache: Paragraph_Cache,
+	allocator:    mem.Allocator, // persistent font, glyph, and paragraph storage
 	lib:          FT_Library,
 	face:         FT_Face,
 	loaded:       bool,
@@ -354,7 +356,7 @@ font_try_load_styled_face :: proc(font: ^Font, style: Font_Style_Face, path: str
 	font_clear_metrics(font)
 	font.styled_faces[style] = Fallback_Face{
 		face = face,
-		path = strings.clone(path),
+		path = strings.clone(path, font.allocator),
 	}
 	return true
 }
@@ -401,7 +403,7 @@ font_load_face :: proc(font: ^Font, path: string) -> bool {
 		return false
 	}
 	font_clear_metrics(font)
-	font.paragraph_cache.allocator = context.allocator
+	font.allocator = context.allocator
 	font.loaded = true
 	font.font_path = strings.clone(path)
 	font.current_px = 0
@@ -434,20 +436,21 @@ font_add_fallback_face :: proc(font: ^Font, path: string) -> bool {
 	if FT_New_Face(font.lib, cpath, 0, &face) != 0 {
 		return false
 	}
-	path_buf, path_err := make([]u8, len(path))
+	path_buf, path_err := make([]u8, len(path), font.allocator)
 	if path_err != nil || len(path_buf) != len(path) {
-		delete(path_buf)
+		delete(path_buf, font.allocator)
 		FT_Done_Face(face)
 		return false
 	}
 	copy(path_buf, path)
 	cloned_path := string(path_buf)
+	if font.fallbacks.allocator.procedure == nil { font.fallbacks.allocator = font.allocator }
 	prev_len := len(font.fallbacks)
 	if _, append_err := append(&font.fallbacks, Fallback_Face{
 		face = face,
 		path = cloned_path,
 	}); append_err != nil || len(font.fallbacks) != prev_len + 1 {
-		delete(cloned_path)
+		delete(cloned_path, font.allocator)
 		FT_Done_Face(face)
 		return false
 	}
@@ -472,7 +475,7 @@ font_clear_metrics :: proc(font: ^Font) {
 	paragraph_cache_clear(&font.paragraph_cache)
 	font_destroy_textures(font)
 	for _, &g in font.glyphs {
-		delete(g.alpha)
+		delete(g.alpha, font.allocator)
 	}
 	delete(font.glyphs)
 	font.glyphs = nil
@@ -481,10 +484,10 @@ font_clear_metrics :: proc(font: ^Font) {
 font_destroy :: proc(font: ^Font) {
 	font_clear_metrics(font)
 	font.paragraph_cache = {}
-	delete(font.font_path)
+	delete(font.font_path, font.allocator)
 	font.font_path = ""
 	for &sf in font.styled_faces {
-		delete(sf.path)
+		delete(sf.path, font.allocator)
 		sf.path = ""
 		if sf.face != nil {
 			FT_Done_Face(sf.face)
@@ -493,7 +496,7 @@ font_destroy :: proc(font: ^Font) {
 		sf.current_px = 0
 	}
 	for &fb in font.fallbacks {
-		delete(fb.path)
+		delete(fb.path, font.allocator)
 		if fb.face != nil {
 			FT_Done_Face(fb.face)
 			fb.face = nil
@@ -509,6 +512,7 @@ font_destroy :: proc(font: ^Font) {
 		font.lib = nil
 	}
 	font.loaded = false
+	font.allocator = {}
 }
 
 font_set_size :: proc(font: ^Font, px_height: u32) {
@@ -611,6 +615,8 @@ font_get_glyph_styled :: proc(font: ^Font, ch: rune, px_height: f32, style: Font
 	if g, ok := &font.glyphs[key]; ok {
 		return g
 	}
+	// The next draw or a face change can run in a different allocator scope.
+	context.allocator = font.allocator
 	face, glyph_idx := font_resolve_glyph_styled(font, ch, px, style)
 	if FT_Load_Glyph(face, glyph_idx, FT_LOAD_RENDER) != 0 {
 		font.glyphs[key] = Cached_Glyph{advance_x = px_height * 0.5}
