@@ -36,6 +36,8 @@ Then follow [Build your first native Dagda app](docs/first-app.md) for the Dagda
 
 ### Linux
 
+For repeated native counter and editor measurements, see [Build and runtime footprint](docs/benchmarks/README.md).
+
 From a clean checkout on Linux x86-64 you need the tools the pinned Odin installer uses (Python 3, curl, tar, sha256sum) plus SDL3, FreeType, and a sans-serif TrueType font:
 
 ```sh

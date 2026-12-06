@@ -840,6 +840,19 @@ test_menu_shortcuts_control_stdin_keys :: proc(t: ^testing.T) {
 		{"primary+o", true, sdl.K_O, expected_primary, false},
 		{"primary+shift+s", true, sdl.K_S, expected_primary | sdl.KMOD_LSHIFT, false},
 		{"primary+shift+s+repeat", true, sdl.K_S, expected_primary | sdl.KMOD_LSHIFT, true},
+		{"ctrl+b", true, sdl.K_B, sdl.KMOD_LCTRL, false},
+		{"ctrl+i", true, sdl.K_I, sdl.KMOD_LCTRL, false},
+		{"ctrl+u", true, sdl.K_U, sdl.KMOD_LCTRL, false},
+		{"cmd+b", true, sdl.K_B, sdl.KMOD_LGUI, false},
+		{"cmd+i", true, sdl.K_I, sdl.KMOD_LGUI, false},
+		{"cmd+u", true, sdl.K_U, sdl.KMOD_LGUI, false},
+		{"primary+b", true, sdl.K_B, expected_primary, false},
+		{"primary+i", true, sdl.K_I, expected_primary, false},
+		{"primary+u", true, sdl.K_U, expected_primary, false},
+		{"primary+b+repeat", true, sdl.K_B, expected_primary, true},
+		{"primary+shift+b", true, sdl.K_B, expected_primary | sdl.KMOD_LSHIFT, false},
+		{"primary+alt+i", true, sdl.K_I, expected_primary | sdl.KMOD_LALT, false},
+		{"ctrl+super+u", true, sdl.K_U, sdl.KMOD_LCTRL | sdl.KMOD_LGUI, false},
 		// Rejected by menu-shortcut parser (handled elsewhere or invalid):
 		{"alt+f", false, 0, {}, false},
 		{"p", false, 0, {}, false},
@@ -849,6 +862,10 @@ test_menu_shortcuts_control_stdin_keys :: proc(t: ^testing.T) {
 		{"shift+p", false, 0, {}, false},
 		{"shift+s", false, 0, {}, false},
 		{"n", false, 0, {}, false},
+		{"b", false, 0, {}, false},
+		{"i", false, 0, {}, false},
+		{"u", false, 0, {}, false},
+		{"shift+b", false, 0, {}, false},
 	}
 
 	for tc in cases {
@@ -1058,4 +1075,212 @@ test_menu_shortcuts_file_commands_new_open_save_as :: proc(t: ^testing.T) {
 	testing.expect_value(t, menu_item_shortcut_label(&h, SC_OPEN_ID), menu_shortcut_label(.Open))
 	testing.expect_value(t, menu_item_shortcut_label(&h, SC_SAVE_ID), menu_shortcut_label(.Save))
 	testing.expect_value(t, menu_item_shortcut_label(&h, SC_SAVE_AS_ID), menu_shortcut_label(.Save_As))
+}
+
+@(private = "file")
+SC_BOLD_ID :: dagda.Object_Id(120)
+@(private = "file")
+SC_ITALIC_ID :: dagda.Object_Id(121)
+@(private = "file")
+SC_UNDERLINE_ID :: dagda.Object_Id(122)
+@(private = "file")
+SC_CLASH_ID :: dagda.Object_Id(123)
+
+// Bold, Italic and Underline bound to app-owned menu commands: each chord
+// activates only its own item, once, with .Local origin, through the same
+// App.handle path a menu click uses. Focused text keeps its directional
+// selection (anchor > caret) and caret so typing replaces the selection.
+// Unbound, disabled, colliding, repeat, key-up, Shift, Alt, non-primary
+// modifier, open menu, and active IME composition all produce zero activations,
+// and chord labels follow the active platform binding.
+@(test)
+test_menu_shortcuts_format_commands_bold_italic_underline :: proc(t: ^testing.T) {
+	viewport := dagda.Size{width = 480, height = 300}
+	state: Shortcut_Test_App
+	h, ok := shortcut_test_setup(t, &state, viewport)
+	if !ok { return }
+	defer shortcut_test_teardown(&h, &state)
+
+	items := [?]Menu_Item{
+		{info = {id = SC_BOLD_ID, role = "cmd.bold"}, text = "Bold", enabled = true},
+		{info = {id = SC_ITALIC_ID, role = "cmd.italic"}, text = "Italic", enabled = true},
+		{info = {id = SC_UNDERLINE_ID, role = "cmd.underline"}, text = "Underline", enabled = true},
+		{info = {id = SC_CLASH_ID, role = "cmd.clash"}, text = "Extra", enabled = true},
+	}
+	menus := [?]Menu{{text = "Format", items = items[:]}}
+	shortcuts := [?]Menu_Shortcut{
+		{item_id = SC_BOLD_ID, shortcut = .Bold},
+		{item_id = SC_ITALIC_ID, shortcut = .Italic},
+		{item_id = SC_UNDERLINE_ID, shortcut = .Underline},
+		{item_id = SC_CLASH_ID, shortcut = .None},
+	}
+	h.app.menus = menus[:]
+	h.app.menu_shortcuts = shortcuts[:]
+	testing.expect(t, host_rebuild_frame(&h))
+	state.rebuilds = 0
+
+	// New enum values are appended after Save_As without renumbering.
+	testing.expect_value(t, int(Standard_Shortcut.Bold), 7)
+	testing.expect_value(t, int(Standard_Shortcut.Italic), 8)
+	testing.expect_value(t, int(Standard_Shortcut.Underline), 9)
+
+	// Backward selection "bc" in "abcd" (anchor 3, caret 1).
+	testing.expect(t, text_edit_focus_id(&h.text_edit, nil, nil, h.frame, h.app.text_edit, SC_FIELD_ID, h.app.editable_text_targets))
+	h.text_edit.session.anchor = 3
+	h.text_edit.session.caret = 1
+
+	primary := primary_modifier()
+
+	// 1. Bold, Italic, Underline each activate once locally via App.handle.
+	testing.expect(t, shortcut_dispatch_key(t, &h, .KEY_DOWN, sdl.K_B, primary))
+	testing.expect(t, shortcut_dispatch_key(t, &h, .KEY_DOWN, sdl.K_I, primary))
+	testing.expect(t, shortcut_dispatch_key(t, &h, .KEY_DOWN, sdl.K_U, primary))
+	want := [?]Shortcut_Action_Entry{
+		{id = SC_BOLD_ID, action = .Activate, origin = .Local},
+		{id = SC_ITALIC_ID, action = .Activate, origin = .Local},
+		{id = SC_UNDERLINE_ID, action = .Activate, origin = .Local},
+	}
+	testing.expect_value(t, len(state.actions), len(want))
+	for got, i in state.actions[:min(len(state.actions), len(want))] {
+		testing.expectf(t, got == want[i], "action %d = %v, want %v", i, got, want[i])
+	}
+	testing.expect_value(t, state.rebuilds, 3)
+
+	// Clicking Bold in the open Format menu reaches the same command ID.
+	menu_open_bar(&h, 0, false)
+	popup := menu_popup_rect(&h)
+	click_rect := menu_popup_item_rect(&h, popup, 0)
+	down: sdl.Event
+	down.type = .MOUSE_BUTTON_DOWN
+	down.button.button = sdl.BUTTON_LEFT
+	down.button.down = true
+	down.button.x = click_rect.x + 10
+	down.button.y = click_rect.y + click_rect.height * 0.5
+	testing.expect(t, host_dispatch_mouse_event(&h, &down))
+	up := down
+	up.type = .MOUSE_BUTTON_UP
+	up.button.down = false
+	testing.expect(t, host_dispatch_mouse_event(&h, &up))
+	testing.expect_value(t, len(state.actions), 4)
+	if len(state.actions) == 4 {
+		testing.expect_value(t, state.actions[3], Shortcut_Action_Entry{id = SC_BOLD_ID, action = .Activate, origin = .Local})
+	}
+	testing.expect(t, !menu_is_open(&h.menu))
+
+	// 2. Focus, directional selection (anchor=3, caret=1) survive: typing replaces "bc".
+	testing.expect(t, h.text_edit.focused && h.text_edit.active_id == SC_FIELD_ID)
+	testing.expect_value(t, h.text_edit.session.anchor, 3)
+	testing.expect_value(t, h.text_edit.session.caret, 1)
+	typed: sdl.Event
+	typed.type = .TEXT_INPUT
+	typed.text.text = "X"
+	testing.expect(t, host_dispatch_text_event(&h, &typed))
+	testing.expect_value(t, state.text, "aXd")
+
+	// 3. Ignored: key-up, repeat, Shift, Alt, non-primary modifier.
+	before := len(state.actions)
+	rebuilds_before := state.rebuilds
+	testing.expect(t, !shortcut_dispatch_key(t, &h, .KEY_UP, sdl.K_B, primary))
+	testing.expect(t, !shortcut_dispatch_key(t, &h, .KEY_UP, sdl.K_I, primary))
+	testing.expect(t, !shortcut_dispatch_key(t, &h, .KEY_UP, sdl.K_U, primary))
+	testing.expect(t, !shortcut_dispatch_key(t, &h, .KEY_DOWN, sdl.K_B, primary, repeat = true))
+	testing.expect(t, !shortcut_dispatch_key(t, &h, .KEY_DOWN, sdl.K_I, primary, repeat = true))
+	testing.expect(t, !shortcut_dispatch_key(t, &h, .KEY_DOWN, sdl.K_U, primary, repeat = true))
+	testing.expect(t, !shortcut_dispatch_key(t, &h, .KEY_DOWN, sdl.K_B, primary | sdl.KMOD_LSHIFT))
+	testing.expect(t, !shortcut_dispatch_key(t, &h, .KEY_DOWN, sdl.K_I, primary | sdl.KMOD_LSHIFT))
+	testing.expect(t, !shortcut_dispatch_key(t, &h, .KEY_DOWN, sdl.K_U, primary | sdl.KMOD_LSHIFT))
+	testing.expect(t, !shortcut_dispatch_key(t, &h, .KEY_DOWN, sdl.K_B, primary | sdl.KMOD_LALT))
+	testing.expect(t, !shortcut_dispatch_key(t, &h, .KEY_DOWN, sdl.K_I, primary | non_primary_modifier()))
+	testing.expect(t, !shortcut_dispatch_key(t, &h, .KEY_DOWN, sdl.K_U, non_primary_modifier()))
+	testing.expect_value(t, len(state.actions), before)
+	testing.expect_value(t, state.rebuilds, rebuilds_before)
+
+	// 4. Unbound shortcut: clearing Underline produces zero callbacks and hides its label.
+	shortcuts[2].shortcut = .None
+	testing.expect(t, host_rebuild_frame(&h))
+	rebuilds_before = state.rebuilds
+	testing.expect(t, !shortcut_dispatch_key(t, &h, .KEY_DOWN, sdl.K_U, primary))
+	testing.expect_value(t, len(state.actions), before)
+	testing.expect_value(t, state.rebuilds, rebuilds_before)
+	testing.expect_value(t, menu_item_shortcut_label(&h, SC_UNDERLINE_ID), "")
+	testing.expect(t, shortcut_dispatch_key(t, &h, .KEY_DOWN, sdl.K_B, primary))
+	testing.expect_value(t, state.actions[len(state.actions) - 1].id, SC_BOLD_ID)
+	shortcuts[2].shortcut = .Underline
+	testing.expect(t, host_rebuild_frame(&h))
+
+	// 5. Disabled command: Italic receives zero callbacks and zero rebuilds, while keeping its label.
+	items[1].enabled = false
+	testing.expect(t, host_rebuild_frame(&h))
+	before = len(state.actions)
+	rebuilds_before = state.rebuilds
+	testing.expect(t, !shortcut_dispatch_key(t, &h, .KEY_DOWN, sdl.K_I, primary))
+	testing.expect_value(t, len(state.actions), before)
+	testing.expect_value(t, state.rebuilds, rebuilds_before)
+	testing.expect_value(t, menu_item_shortcut_label(&h, SC_ITALIC_ID), menu_shortcut_label(.Italic))
+	items[1].enabled = true
+	testing.expect(t, host_rebuild_frame(&h))
+
+	// 6. Collision suppression: two items claiming Bold suppress activation and labels for both.
+	shortcuts[3].shortcut = .Bold
+	testing.expect(t, host_rebuild_frame(&h))
+	before = len(state.actions)
+	rebuilds_before = state.rebuilds
+	testing.expect(t, !shortcut_dispatch_key(t, &h, .KEY_DOWN, sdl.K_B, primary))
+	testing.expect_value(t, len(state.actions), before)
+	testing.expect_value(t, state.rebuilds, rebuilds_before)
+	testing.expect_value(t, menu_item_shortcut_label(&h, SC_BOLD_ID), "")
+	testing.expect_value(t, menu_item_shortcut_label(&h, SC_CLASH_ID), "")
+	testing.expect(t, shortcut_dispatch_key(t, &h, .KEY_DOWN, sdl.K_I, primary))
+	testing.expect_value(t, state.actions[len(state.actions) - 1].id, SC_ITALIC_ID)
+	shortcuts[3].shortcut = .None
+	testing.expect(t, host_rebuild_frame(&h))
+
+	// 7. Open menu popup retains precedence over Bold, Italic, and Underline.
+	menu_open_bar(&h, 0, true)
+	before = len(state.actions)
+	testing.expect(t, !shortcut_dispatch_key(t, &h, .KEY_DOWN, sdl.K_B, primary))
+	testing.expect(t, !shortcut_dispatch_key(t, &h, .KEY_DOWN, sdl.K_I, primary))
+	testing.expect(t, !shortcut_dispatch_key(t, &h, .KEY_DOWN, sdl.K_U, primary))
+	testing.expect(t, menu_is_open(&h.menu))
+	testing.expect_value(t, len(state.actions), before)
+	_ = shortcut_dispatch_key(t, &h, .KEY_DOWN, sdl.K_ESCAPE)
+	testing.expect(t, !menu_is_open(&h.menu))
+
+	// 8. Active IME composition retains precedence and commits once.
+	pre: sdl.Event
+	pre.type = .TEXT_EDITING
+	pre.edit.text = "か"
+	pre.edit.start = 1
+	pre.edit.length = 0
+	testing.expect(t, host_dispatch_text_event(&h, &pre))
+	testing.expect(t, dagda.is_composing(&h.text_edit.session))
+	testing.expect(t, !shortcut_dispatch_key(t, &h, .KEY_DOWN, sdl.K_B, primary))
+	testing.expect(t, !shortcut_dispatch_key(t, &h, .KEY_DOWN, sdl.K_I, primary))
+	testing.expect(t, !shortcut_dispatch_key(t, &h, .KEY_DOWN, sdl.K_U, primary))
+	testing.expect_value(t, len(state.actions), before)
+	testing.expect(t, dagda.is_composing(&h.text_edit.session))
+	commits_before := state.commits
+	fin: sdl.Event
+	fin.type = .TEXT_INPUT
+	fin.text.text = "か"
+	testing.expect(t, host_dispatch_text_event(&h, &fin))
+	testing.expect_value(t, state.commits, commits_before + 1)
+	testing.expect(t, !dagda.is_composing(&h.text_edit.session))
+	testing.expect(t, shortcut_dispatch_key(t, &h, .KEY_DOWN, sdl.K_U, primary))
+	testing.expect_value(t, state.actions[len(state.actions) - 1].id, SC_UNDERLINE_ID)
+
+	// 9. Platform chord labels reflect the active binding.
+	when ODIN_OS == .Darwin {
+		testing.expect_value(t, menu_shortcut_label(.Bold), "Cmd+B")
+		testing.expect_value(t, menu_shortcut_label(.Italic), "Cmd+I")
+		testing.expect_value(t, menu_shortcut_label(.Underline), "Cmd+U")
+	} else {
+		testing.expect_value(t, menu_shortcut_label(.Bold), "Ctrl+B")
+		testing.expect_value(t, menu_shortcut_label(.Italic), "Ctrl+I")
+		testing.expect_value(t, menu_shortcut_label(.Underline), "Ctrl+U")
+	}
+	testing.expect_value(t, menu_item_shortcut_label(&h, SC_BOLD_ID), menu_shortcut_label(.Bold))
+	testing.expect_value(t, menu_item_shortcut_label(&h, SC_ITALIC_ID), menu_shortcut_label(.Italic))
+	testing.expect_value(t, menu_item_shortcut_label(&h, SC_UNDERLINE_ID), menu_shortcut_label(.Underline))
+	testing.expect_value(t, menu_item_shortcut_label(&h, SC_CLASH_ID), "")
 }
