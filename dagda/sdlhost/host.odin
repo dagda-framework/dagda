@@ -566,13 +566,22 @@ App :: struct {
 	// current_action_origin() reports .Local or .Driver. The host rebuilds
 	// after every local event.
 	on_color: proc(user_data: rawptr, ev: Color_Event) -> Color_Result,
+	// Optional opt-in driver authentication and per-operation authorization
+	// policy (see driver.Policy). Leaving enabled=false preserves baseline
+	// unauthenticated local driver access.
+	driver_policy: driver.Policy,
+	// Optional host-thread callback invoked when the number of authenticated
+	// driver clients changes (connect/auth or disconnect). Returning true
+	// rebuilds the frame so the UI can show whether an agent is connected.
+	on_driver_clients: proc(user_data: rawptr, connected_clients: int) -> bool,
 }
 
 Run_Options :: struct {
-	socket_path:   string,
-	control_stdin: bool,
-	width:         i32,
-	height:        i32,
+	socket_path:     string,
+	control_stdin:   bool,
+	width:           i32,
+	height:          i32,
+	auth_token_file: string,
 }
 
 parse_size_arg :: proc(s: string) -> (w: i32, h: i32, ok: bool) {
@@ -622,6 +631,9 @@ parse_cli_args :: proc(args: []string) -> (opts: Run_Options, ok: bool) {
 			opts.height = h
 		} else if arg == "--control-stdin" {
 			opts.control_stdin = true
+		} else if arg == "--auth-token-file" && i + 1 < len(args) {
+			i += 1
+			opts.auth_token_file = args[i]
 		} else {
 			return {}, false
 		}
@@ -2857,8 +2869,23 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 
 	srv: driver.Server
 	if len(opts.socket_path) > 0 {
-		if !driver.server_start(&srv, opts.socket_path) {
-			return 1
+		policy := app.driver_policy
+		if len(opts.auth_token_file) > 0 {
+			policy.enabled = true
+			policy.token_file = opts.auth_token_file
+		}
+		if app.on_driver_clients != nil && policy.on_clients_changed == nil {
+			policy.on_clients_changed = app.on_driver_clients
+			policy.on_clients_changed_data = app.user_data
+		}
+		if policy.enabled {
+			if !driver.server_start_with_policy(&srv, opts.socket_path, policy) {
+				return 1
+			}
+		} else {
+			if !driver.server_start(&srv, opts.socket_path) {
+				return 1
+			}
 		}
 	}
 	defer driver.server_stop(&srv)

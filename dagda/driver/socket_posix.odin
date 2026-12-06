@@ -170,3 +170,93 @@ connect_unix :: proc(path: string) -> (Socket_Handle, bool) {
 	}
 	return fd, true
 }
+
+restrict_socket_owner_only :: proc(path: string) {
+	buf: [128]u8
+	cpath := path_cstring(path, &buf)
+	if cpath != nil {
+		_ = posix.chmod(cpath, {.IRUSR, .IWUSR})
+	}
+}
+
+// write_private_token_file creates a brand-new owner-only (0600) file at path
+// without following symlinks and writes token + "\n". Fails if path already
+// exists, is a symlink, or allocation fails.
+write_private_token_file :: proc(path: string, token: string) -> bool {
+	if len(path) == 0 || len(token) == 0 {
+		return false
+	}
+	cpath_buf, cerr := make([]u8, len(path) + 1)
+	if cerr != nil || len(cpath_buf) != len(path) + 1 {
+		if len(cpath_buf) > 0 { delete(cpath_buf) }
+		return false
+	}
+	defer delete(cpath_buf)
+	copy(cpath_buf, path)
+	cpath := cstring(raw_data(cpath_buf))
+
+	fd := posix.open(cpath, {.CREAT, .EXCL, .WRONLY, .NOFOLLOW}, {.IRUSR, .IWUSR})
+	if fd < 0 {
+		return false
+	}
+	data, derr := make([]u8, len(token) + 1)
+	if derr != nil || len(data) != len(token) + 1 {
+		if len(data) > 0 { delete(data) }
+		posix.close(fd)
+		_ = posix.unlink(cpath)
+		return false
+	}
+	defer delete(data)
+	copy(data, token)
+	data[len(token)] = '\n'
+
+	written := 0
+	for written < len(data) {
+		rem := len(data) - written
+		n := posix.write(fd, raw_data(data[written:]), c.size_t(rem))
+		if n <= 0 {
+			posix.close(fd)
+			_ = posix.unlink(cpath)
+			return false
+		}
+		written += int(n)
+	}
+	if posix.close(fd) != .OK {
+		_ = posix.unlink(cpath)
+		return false
+	}
+	return true
+}
+
+remove_private_token_file :: proc(path: string) {
+	if len(path) == 0 {
+		return
+	}
+	cpath_buf, cerr := make([]u8, len(path) + 1)
+	if cerr != nil || len(cpath_buf) != len(path) + 1 {
+		if len(cpath_buf) > 0 { delete(cpath_buf) }
+		return
+	}
+	defer delete(cpath_buf)
+	copy(cpath_buf, path)
+	_ = posix.unlink(cstring(raw_data(cpath_buf)))
+}
+
+token_file_is_owner_only :: proc(path: string) -> bool {
+	if len(path) == 0 {
+		return false
+	}
+	cpath_buf, cerr := make([]u8, len(path) + 1)
+	if cerr != nil || len(cpath_buf) != len(path) + 1 {
+		if len(cpath_buf) > 0 { delete(cpath_buf) }
+		return false
+	}
+	defer delete(cpath_buf)
+	copy(cpath_buf, path)
+	st: posix.stat_t
+	if posix.lstat(cstring(raw_data(cpath_buf)), &st) != .OK {
+		return false
+	}
+	perm := st.st_mode & {.IRUSR, .IWUSR, .IXUSR, .IRGRP, .IWGRP, .IXGRP, .IROTH, .IWOTH, .IXOTH}
+	return perm == {.IRUSR, .IWUSR}
+}

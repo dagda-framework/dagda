@@ -195,3 +195,28 @@ connect_unix :: proc(path: string) -> (Socket_Handle, bool) {
 	}
 	return fd, true
 }
+
+restrict_socket_owner_only :: proc(path: string) {
+	// Winsock AF_UNIX sockets inherit the user's directory ACL.
+}
+
+// write_private_token_file fails closed on Windows until an explicit
+// owner-only protected DACL creation path is implemented and verified on
+// Windows CI. Explicit Policy.tokens grants remain available cross-platform.
+write_private_token_file :: proc(path: string, token: string) -> bool {
+	return false
+}
+
+remove_private_token_file :: proc(path: string) {
+	if len(path) == 0 {
+		return
+	}
+	wpath := win.utf8_to_wstring(path)
+	if wpath != nil {
+		_ = win.DeleteFileW(wpath)
+	}
+}
+
+token_file_is_owner_only :: proc(path: string) -> bool {
+	return false
+}

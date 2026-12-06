@@ -96,6 +96,13 @@ jobs:
       - name: Run the hit-test client test
         run: python3 dagda/driver/tests/hit_test_test.py
 
+      - name: Run the driver permissions acceptance test
+        env:
+          SDL_AUDIODRIVER: dummy
+        run: |
+          SDL_VIDEODRIVER=dummy python3 examples/driver-permissions/tests/e2e_driver_permissions.py
+          SDL_VIDEODRIVER=offscreen python3 examples/driver-permissions/tests/e2e_driver_permissions.py
+
       - name: Run the worker rebuild acceptance test
         env:
           SDL_VIDEODRIVER: dummy
