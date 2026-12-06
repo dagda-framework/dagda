@@ -245,6 +245,23 @@ def stock_baseline(stock_app, client_path, log, evidence):
         code, doc = c.run("set-value", "stock.field", "two\nlines", expect_ok=False)
         time.sleep(0.4)
         result["field"]["set-value-line-break"] = {"exit": code, "ax_error": doc.get("ax_error", 0 if doc.get("ok") else None), "after": state()["field"]}
+
+        # A normal disabled AppKit menu item, and an enabled one on the same
+        # counting action as a control: what AXPress returns for each, and
+        # whether the action ran (the app's own counter).
+        menu = {}
+        disabled = c.element("title:Stock Disabled Item")
+        expect(disabled.get("AXEnabled") is False, f"stock disabled item: {disabled}")
+        before_count = state()["menu_actions"]
+        code, doc = c.run("press", "title:Stock Disabled Item", expect_ok=False)
+        time.sleep(0.5)
+        menu["disabled"] = {"exit": code, "ax_error": doc.get("ax_error", 0 if doc.get("ok") else None),
+                            "actions": disabled.get("actions"), "callbacks": state()["menu_actions"] - before_count}
+        expect(menu["disabled"]["callbacks"] == 0, f"AppKit ran a disabled item's action: {menu}")
+        code, doc = c.run("press", "title:Stock Enabled Item", expect_ok=False)
+        c.poll("stock enabled item action", lambda: state()["menu_actions"] == before_count + 1, timeout=5)
+        menu["enabled"] = {"exit": code, "ax_error": doc.get("ax_error", 0 if doc.get("ok") else None), "callbacks": 1}
+        result["menu_item"] = menu
         return result
     finally:
         proc.terminate()
@@ -282,7 +299,7 @@ def phase_native(evidence, client_path, app, stock_app, step):
     except Failure as e:
         return "fail", f"stock baseline: {e}"
     (evidence / "stock-baseline.json").write_text(json.dumps(stock, indent=2))
-    step("native", "stock-baseline", label=stock["label"], field=stock["field"])
+    step("native", "stock-baseline", label=stock["label"], field=stock["field"], menu_item=stock["menu_item"])
 
     sock_dir = tempfile.mkdtemp(prefix="dagda-ax-", dir="/tmp")  # short: sun_path is 104 bytes
     sock_path = Path(sock_dir) / "app.sock"
@@ -449,10 +466,27 @@ def phase_native(evidence, client_path, app, stock_app, step):
         expect(save_item.get("AXEnabled") is False and "AXPress" not in save_item.get("actions", []), f"Save: {save_item}")
         focused = c.run("focused")[1]["focused"]
         expect(focused.get("AXTitle") == "New", f"highlighted item is not focused: {focused}")
+        # Pressing the disabled Save: compared with AppKit's own disabled
+        # menu item (the platform baseline) and checked against the app: its
+        # callback never runs, and Save, its actions and the open menu are
+        # exactly as before (driver tree of the overlay, highlight, focus).
+        menu_before = driver_tree(sock_path)
+        commands_before = out.count("ACTION")
         code, doc = c.run("press", "title:Save", expect_ok=False)
-        expect(code != 0, f"disabled Save accepted AXPress: {doc}")
-        time.sleep(0.3)
-        expect(out.count("ACTION id=101") == 0, "disabled Save dispatched")
+        save_press = {"exit": code, "ax_error": doc.get("ax_error", 0 if doc.get("ok") else None)}
+        expect(proc.poll() is None, f"the fixture exited after pressing Save: {err.lines[-20:]}")
+        time.sleep(0.5)
+        menu_after = driver_tree(sock_path)
+        expect(out.count("ACTION id=101") == 0 and out.count("ACTION") == commands_before, f"disabled Save dispatched: {out.lines}")
+        overlay = lambda t: sorted((el["role"], el["text"], json.dumps(el.get("drawn") or el["bounds"], sort_keys=True)) for el in t["elements"])
+        expect(overlay(menu_after) == overlay(menu_before), "pressing Save changed the menu overlay")
+        save_after = c.element("title:Save")
+        expect(save_after.get("AXEnabled") is False and save_after.get("actions") == [] and save_after.get("settable") == [], f"Save after the press: {save_after}")
+        expect(c.element("title:New").get("AXEnabled") is True, "File menu closed or changed after pressing Save")
+        expect(c.run("focused")[1]["focused"].get("AXTitle") == "New", "highlight moved after pressing Save")
+        expect(save_press["ax_error"] == stock["menu_item"]["disabled"]["ax_error"],
+               f"Save AXPress result {save_press} differs from AppKit's disabled menu item {stock['menu_item']['disabled']}")
+        save_outcome = "platform-no-op" if save_press["ax_error"] == 0 else "ax-error"
         c.run("press", "title:New")
         expect(out.wait_for(lambda l: l.startswith("ACTION id=100"), 5, "New ACTION") == "ACTION id=100 origin=Local count=1", "New")
         c.poll("menu closed", lambda: c.run("get", "title:New", expect_ok=False)[0] == 4)
@@ -462,7 +496,8 @@ def phase_native(evidence, client_path, app, stock_app, step):
         expect(mark == "\u2713", f"Word Wrap AXMenuItemMarkChar {[f'U+{ord(ch):04X}' for ch in mark]}: {wrap}")
         c.run("press", "title:Word Wrap")
         out.wait_for(lambda l: l == "ACTION id=102 origin=Local word_wrap=false", 5, "Word Wrap ACTION")
-        step("native", "menus", save_press_refused=doc.get("ax_error"))
+        step("native", "menus", save_press=save_press, save_outcome=save_outcome, stock_disabled_item=stock["menu_item"]["disabled"],
+             callbacks_for_save=0)
 
         teardown = stop(proc, err, 7)  # 5 canvas elements + 2 menu-bar items
         expect(not c.run("get", SUBMIT, expect_ok=False)[1].get("ok"), "elements reachable after exit")
