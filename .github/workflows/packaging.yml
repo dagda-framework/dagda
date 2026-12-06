@@ -188,10 +188,13 @@ jobs:
       - name: Build the counter and a separate dagda-client
         shell: pwsh
         run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true   # a failing native command fails the step
           $env:LIB = "C:\vcpkg\installed\x64-windows\lib;$env:LIB"
           New-Item -ItemType Directory -Force build | Out-Null
           & ./scripts/odin.ps1 build examples/counter "-collection:dagda=." -o:speed "-out:build/counter.exe"
           & ./scripts/odin.ps1 build examples/dagda-client "-collection:dagda=." "-out:build/dagda-client.exe"
+          foreach ($f in 'build/counter.exe', 'build/dagda-client.exe') { if (-not (Test-Path $f)) { throw "$f was not built" } }
 
       - name: Run the packager unit tests, including the PE reader on the real counter.exe
         shell: pwsh
@@ -207,15 +210,51 @@ jobs:
 
       - name: Create a throwaway test signing certificate (not a publisher credential)
         shell: pwsh
-        run: '& ./tests/packaging/windows_test_certificate.ps1 -OutDir dist/windows-test-signed'
+        # Kept outside every packager output directory: --out must be new or the packager's own.
+        run: '& ./tests/packaging/windows_test_certificate.ps1 -OutDir dist/test-certificate'
 
       - name: Package, signed with the test certificate (this version and a later one, for the upgrade test)
         shell: pwsh
         run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true   # a failing native command fails the step
           python scripts/dagda-package.py windows --manifest examples/counter/package.json --binary build/counter.exe `
             --dll-dir C:\vcpkg\installed\x64-windows\bin --out dist/windows-test-signed --require-installer
           python scripts/dagda-package.py windows --manifest examples/counter/package.json --binary build/counter.exe `
             --dll-dir C:\vcpkg\installed\x64-windows\bin --out dist/windows-upgrade --require-installer --version 0.5.1
+
+      - name: Read back every output and its signature before upload
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $thumb = (New-Object System.Security.Cryptography.X509Certificates.X509Certificate2 `
+            (Resolve-Path dist/test-certificate/test-signing.cer).Path).Thumbprint
+          if ($thumb -ne $env:DAGDA_WINDOWS_SIGN_SHA1) { throw 'exported certificate does not match the signing thumbprint' }
+          $expect = @{
+            'dist/windows-unsigned/counter-0.5.0-windows-x64.zip'          = $null
+            'dist/windows-unsigned/counter-0.5.0-windows-x64-setup.exe'    = 'unsigned'
+            'dist/windows-unsigned/staging/counter-0.5.0-windows-x64/counter.exe' = 'unsigned'
+            'dist/windows-test-signed/counter-0.5.0-windows-x64-setup.exe' = 'test'
+            'dist/windows-test-signed/staging/counter-0.5.0-windows-x64/counter.exe' = 'test'
+            'dist/windows-test-signed/staging/counter-0.5.0-windows-x64/SDL3.dll'    = 'test'
+            'dist/windows-upgrade/counter-0.5.1-windows-x64-setup.exe'     = 'test'
+            'build/dagda-client.exe'                                       = $null
+          }
+          foreach ($path in ($expect.Keys | Sort-Object)) {
+            if (-not (Test-Path -LiteralPath $path)) {
+              Get-ChildItem -Recurse dist | ForEach-Object { Write-Host "  have: $($_.FullName)" }
+              throw "expected output missing: $path"
+            }
+            $want = $expect[$path]
+            if (-not $want) { Write-Host "present: $path"; continue }
+            $sig = Get-AuthenticodeSignature -LiteralPath $path
+            if ($want -eq 'unsigned') {
+              if ($sig.Status -ne 'NotSigned') { throw "$path should be unsigned, is $($sig.Status)" }
+            } elseif ($sig.SignerCertificate.Thumbprint -ne $thumb) {
+              throw "$path is not signed by the test certificate (status $($sig.Status))"
+            }
+            Write-Host "read back: $path -> $want (status $($sig.Status))"
+          }
 
       - uses: actions/upload-artifact@v4
         with:
@@ -225,8 +264,8 @@ jobs:
             dist/windows-unsigned/*.zip
             dist/windows-unsigned/*-setup.exe
             dist/windows-test-signed/*-setup.exe
-            dist/windows-test-signed/test-signing.cer
             dist/windows-upgrade/*-setup.exe
+            dist/test-certificate/test-signing.cer
             build/dagda-client.exe
 
   clean-windows:
@@ -249,7 +288,9 @@ jobs:
       - name: Install, run, upgrade and uninstall
         shell: pwsh
         run: |
+          $ErrorActionPreference = 'Stop'
+          Get-ChildItem -Recurse artifact | ForEach-Object { Write-Host "artifact: $($_.FullName)" }
           $upgrade = (Get-ChildItem artifact/dist/windows-upgrade/*-setup.exe).FullName
           & ./tests/packaging/windows_clean_host.ps1 -Unsigned artifact/dist/windows-unsigned `
             -Signed artifact/dist/windows-test-signed -Upgrade $upgrade `
-            -Client artifact/build/dagda-client.exe -TestCert artifact/dist/windows-test-signed/test-signing.cer
+            -Client artifact/build/dagda-client.exe -TestCert artifact/dist/test-certificate/test-signing.cer
