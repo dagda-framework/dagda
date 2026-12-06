@@ -633,6 +633,12 @@ App :: struct {
 	// `dagda dev`; save at exit, restore before the first frame.
 	on_save_dev_state:    Dev_State_Save,
 	on_restore_dev_state: Dev_State_Restore,
+	// Optional primary+V paste hook, called on the host thread when no focused
+	// editable text field consumed the paste shortcut. Inside on_paste, call
+	// has_clipboard_data / clipboard_data to read binary MIME payloads such as
+	// "image/png" or "image/jpeg". Return true when the app handled the paste
+	// and needs a frame rebuild.
+	on_paste: proc(user_data: rawptr) -> bool,
 }
 
 Run_Options :: struct {
@@ -792,9 +798,11 @@ Host :: struct {
 	menu:          Menu_State,
 	lshift_held:   bool,
 	rshift_held:   bool,
-	clipboard:            Clipboard,
-	mem_clipboard:        Memory_Clipboard,
-	queued_control_cstrs: [dynamic]cstring,
+	clipboard:               Clipboard,
+	mem_clipboard:           Memory_Clipboard,
+	queued_control_cstrs:    [dynamic]cstring,
+	control_drop_event_type: u32,
+	queued_control_drops:    [dynamic]^Queued_Control_Drop,
 	needs_redraw:         bool,
 	frame_serial:         u64, // rebuilds so far; tree and capture report it
 	// Driver input (#148): input ops queued, and markers handled (see
@@ -1870,6 +1878,32 @@ poll_control_stdin :: proc(
 				fmt.println("CONTROL_ERR preedit failed")
 				_ = os.flush(os.stdout)
 			}
+		} else if strings.has_prefix(line, "clipboard-file ") {
+			rest := strings.trim_space(line[len("clipboard-file "):])
+			sp := strings.index_byte(rest, ' ')
+			if sp <= 0 {
+				fmt.println("CONTROL_ERR invalid clipboard-file")
+				_ = os.flush(os.stdout)
+			} else {
+				mime := rest[:sp]
+				path := strings.trim_left_space(rest[sp + 1:])
+				if len(path) == 0 {
+					fmt.println("CONTROL_ERR invalid clipboard-file")
+					_ = os.flush(os.stdout)
+				} else if data, read_err := os.read_entire_file(path, context.allocator); read_err != nil {
+					fmt.println("CONTROL_ERR clipboard-file read failed")
+					_ = os.flush(os.stdout)
+				} else {
+					defer delete(data)
+					if clipboard_set_data(h.clipboard, mime, data) {
+						fmt.printf("CONTROL_OK clipboard-file %s %d\n", mime, len(data))
+						_ = os.flush(os.stdout)
+					} else {
+						fmt.println("CONTROL_ERR clipboard-file failed")
+						_ = os.flush(os.stdout)
+					}
+				}
+			}
 		} else if strings.has_prefix(line, "clipboard ") {
 			decoded := decode_control_escapes(line[len("clipboard "):])
 			defer delete(decoded)
@@ -1878,6 +1912,15 @@ poll_control_stdin :: proc(
 				_ = os.flush(os.stdout)
 			} else {
 				fmt.println("CONTROL_ERR clipboard failed")
+				_ = os.flush(os.stdout)
+			}
+		} else if strings.has_prefix(line, "drop ") {
+			x, y, path, ok_drop := parse_control_drop(line[len("drop "):])
+			if ok_drop && push_sdl_file_drop(h, x, y, path) {
+				fmt.printf("CONTROL_OK drop %.2f %.2f\n", x, y)
+				_ = os.flush(os.stdout)
+			} else {
+				fmt.println("CONTROL_ERR invalid drop")
 				_ = os.flush(os.stdout)
 			}
 		} else if strings.has_prefix(line, "text ") {
@@ -2190,6 +2233,14 @@ has_primary_modifier :: proc(mod: sdl.Keymod) -> bool {
 		(mod & (sdl.KMOD_ALT | non_primary_modifier())) == {}
 }
 
+is_initial_paste :: proc(ev: ^sdl.Event) -> bool {
+	return ev.type == .KEY_DOWN &&
+		!ev.key.repeat &&
+		ev.key.key == sdl.K_V &&
+		has_primary_modifier(ev.key.mod) &&
+		(ev.key.mod & sdl.KMOD_SHIFT) == {}
+}
+
 is_initial_ctrl_z :: proc(ev: ^sdl.Event) -> bool {
 	return ev.type == .KEY_DOWN &&
 		!ev.key.repeat &&
@@ -2407,6 +2458,12 @@ host_dispatch_key_event :: proc(h: ^Host, ev: ^sdl.Event) -> (needs_rebuild: boo
 	}
 	if history_handler != nil {
 		if history_handler(h.app.user_data) {
+			needs_rebuild = true
+		}
+		return
+	}
+	if is_initial_paste(ev) && h.app.on_paste != nil {
+		if h.app.on_paste(h.app.user_data) {
 			needs_rebuild = true
 		}
 		return
@@ -3142,6 +3199,8 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 	defer {
 		host_clear_control_cstrs(&h)
 		delete(h.queued_control_cstrs)
+		host_clear_control_drops(&h)
+		delete(h.queued_control_drops)
 	}
 	defer sdl.DestroyWindow(h.window)
 	if app.text_edit.enabled { h.caret_blink = caret_blink_init(h.window) }
@@ -3338,6 +3397,11 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 				if tooltip_observe_event(&h, &ev) {
 					// Escape dismissed a shown tooltip; nothing else sees it.
 					h.needs_redraw = true
+				} else if h.control_drop_event_type != 0 && u32(ev.type) == h.control_drop_event_type {
+					if !host_dispatch_control_drop_event(&h, &ev) {
+						exit_code = 1
+						running = false
+					}
 				} else {
 				#partial switch ev.type {
 				case .QUIT, .WINDOW_CLOSE_REQUESTED:

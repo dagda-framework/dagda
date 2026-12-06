@@ -1,5 +1,7 @@
 package sdlhost
 
+import "core:math"
+import "core:strconv"
 import "core:strings"
 import "dagda:dagda"
 import sdl "vendor:sdl3"
@@ -120,6 +122,9 @@ host_dispatch_drop_event :: proc(h: ^Host, ev: ^sdl.Event) -> bool {
 	if h.window != nil && ev.drop.windowID != 0 && ev.drop.windowID != sdl.GetWindowID(h.window) {
 		return true
 	}
+	prev_host := dispatch_host
+	dispatch_host = h
+	defer dispatch_host = prev_host
 
 	needs_rebuild := false
 	#partial switch ev.type {
@@ -221,4 +226,150 @@ host_dispatch_drop_event :: proc(h: ^Host, ev: ^sdl.Event) -> bool {
 		h.needs_redraw = true
 	}
 	return true
+}
+
+// parse_control_drop parses `<x> <y> <path>` for the --control-stdin `drop`
+// command. Paths may contain spaces.
+@(private = "package")
+parse_control_drop :: proc(rest: string) -> (x: f32, y: f32, path: string, ok: bool) {
+	s := strings.trim_left_space(rest)
+	sp1 := strings.index_byte(s, ' ')
+	if sp1 <= 0 {
+		return 0, 0, "", false
+	}
+	xv, ok_x := strconv.parse_f32(s[:sp1])
+	if !ok_x || math.is_nan(xv) || math.is_inf(xv) {
+		return 0, 0, "", false
+	}
+	s2 := strings.trim_left_space(s[sp1 + 1:])
+	sp2 := strings.index_byte(s2, ' ')
+	if sp2 <= 0 {
+		return 0, 0, "", false
+	}
+	yv, ok_y := strconv.parse_f32(s2[:sp2])
+	if !ok_y || math.is_nan(yv) || math.is_inf(yv) {
+		return 0, 0, "", false
+	}
+	p := strings.trim_left_space(s2[sp2 + 1:])
+	p = strings.trim_right(p, "\r")
+	if len(p) == 0 || strings.index_byte(p, 0) >= 0 {
+		return 0, 0, "", false
+	}
+	return xv, yv, p, true
+}
+
+@(private = "package")
+Queued_Control_Drop :: struct {
+	x:    f32,
+	y:    f32,
+	path: cstring,
+}
+
+@(private = "package")
+host_clear_control_drops :: proc(h: ^Host) {
+	if h == nil {
+		return
+	}
+	for d in h.queued_control_drops {
+		if d != nil {
+			delete(d.path)
+			free(d)
+		}
+	}
+	clear(&h.queued_control_drops)
+}
+
+// push_sdl_file_drop queues a single owned SDL user event representing a
+// complete file drop (all-or-nothing, preserving FIFO input ordering). When
+// popped in the host event loop, host_dispatch_control_drop_event delivers the
+// full DROP_BEGIN -> DROP_POSITION -> DROP_FILE -> DROP_COMPLETE sequence
+// through host_dispatch_drop_event.
+@(private = "package")
+push_sdl_file_drop :: proc(h: ^Host, x, y: f32, path: string) -> bool {
+	if h == nil || len(path) == 0 || strings.index_byte(path, 0) >= 0 {
+		return false
+	}
+	if h.control_drop_event_type == 0 {
+		ev_type := sdl.RegisterEvents(1)
+		if ev_type == 0 || ev_type == max(u32) {
+			return false
+		}
+		h.control_drop_event_type = ev_type
+	}
+
+	cstr, err := strings.clone_to_cstring(path)
+	if err != nil || cstr == nil {
+		delete(cstr)
+		return false
+	}
+	payload, p_err := new(Queued_Control_Drop)
+	if p_err != nil || payload == nil {
+		delete(cstr)
+		free(payload)
+		return false
+	}
+	payload^ = {x = x, y = y, path = cstr}
+
+	prev_len := len(h.queued_control_drops)
+	_, append_err := append(&h.queued_control_drops, payload)
+	if append_err != nil || len(h.queued_control_drops) != prev_len + 1 {
+		delete(cstr)
+		free(payload)
+		return false
+	}
+
+	ev: sdl.Event
+	ev.type = sdl.EventType(h.control_drop_event_type)
+	ev.user.windowID = h.window != nil ? sdl.GetWindowID(h.window) : 0
+	ev.user.data1 = payload
+	if !sdl.PushEvent(&ev) {
+		_ = pop(&h.queued_control_drops)
+		delete(cstr)
+		free(payload)
+		return false
+	}
+	return true
+}
+
+// host_dispatch_control_drop_event delivers a queued synthetic control-stdin
+// drop event through host_dispatch_drop_event as a complete drop sequence.
+@(private = "package")
+host_dispatch_control_drop_event :: proc(h: ^Host, ev: ^sdl.Event) -> bool {
+	if h == nil || ev == nil || ev.user.data1 == nil {
+		return true
+	}
+	payload := (^Queued_Control_Drop)(ev.user.data1)
+	win_id := ev.user.windowID
+
+	seq := [4]sdl.Event{
+		{type = .DROP_BEGIN},
+		{type = .DROP_POSITION},
+		{type = .DROP_FILE},
+		{type = .DROP_COMPLETE},
+	}
+	for &sub in seq {
+		sub.drop.windowID = win_id
+		sub.drop.x = payload.x
+		sub.drop.y = payload.y
+	}
+	seq[2].drop.data = payload.path
+
+	ok := true
+	for &sub in seq {
+		if !host_dispatch_drop_event(h, &sub) {
+			ok = false
+			break
+		}
+	}
+
+	// Remove and free payload now that delivery has completed.
+	for item, i in h.queued_control_drops {
+		if item == payload {
+			ordered_remove(&h.queued_control_drops, i)
+			break
+		}
+	}
+	delete(payload.path)
+	free(payload)
+	return ok
 }
