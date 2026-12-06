@@ -65,8 +65,6 @@ test_dev_session_saves_only_after_the_first_frame :: proc(t: ^testing.T) {
 	dir, _ := os.make_directory_temp("", "dagda-dev-session-*", context.temp_allocator)
 	defer os.remove_all(dir)
 	path, _ := os.join_path({dir, "state.json"}, context.temp_allocator)
-	os.set_env(DEV_STATE_ENV, path)
-	defer os.unset_env(DEV_STATE_ENV)
 
 	data := Dev_Test_App{saved = "kept"}
 	app := App{user_data = &data,
@@ -85,7 +83,8 @@ test_dev_session_saves_only_after_the_first_frame :: proc(t: ^testing.T) {
 	defer sdl.DestroyWindow(window)
 
 	// Restore: maximized with no size keeps the opening size and restores the bytes.
-	s := dev_session_begin(window, app, false)
+	// Paths passed in, not through the environment, which every test thread shares.
+	s := dev_session_begin_at(window, app, strings.clone(path), "")
 	w, h: i32
 	_ = sdl.GetWindowSize(window, &w, &h)
 	testing.expect(t, w > 0 && h > 0)
@@ -98,7 +97,7 @@ test_dev_session_saves_only_after_the_first_frame :: proc(t: ^testing.T) {
 	testing.expect_value(t, after.app_state, "b2xk")
 
 	// A run that reached its first frame saves.
-	s = dev_session_begin(window, app, false)
+	s = dev_session_begin_at(window, app, strings.clone(path), "")
 	dev_session_watch(&s, {})
 	data.saved = "new"
 	dev_session_end(&s, window, app)
@@ -110,4 +109,5 @@ test_dev_session_saves_only_after_the_first_frame :: proc(t: ^testing.T) {
 	// Headless runs neither read nor write.
 	s = dev_session_begin(window, app, true)
 	testing.expect_value(t, s.state_path, "")
+	dev_session_end(&s, window, app)
 }
