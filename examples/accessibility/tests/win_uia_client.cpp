@@ -641,6 +641,54 @@ int main(int argc, char** argv) {
 	}
 	std::printf("OK: Bold TogglePattern.Toggle transitioned Off -> On\n");
 
+	// 8b. Verify focused body + preserved UTF-16 selection [6..13] AFTER Bold Toggle
+	//     (with ProviderOptions_ProviderOwnsSetFocus on virtual child nodes).
+	{
+		BOOL post_focused = FALSE;
+		HRESULT hr_pf = el_body->get_CurrentHasKeyboardFocus(&post_focused);
+		IUIAutomationElement* pfoc = nullptr;
+		std::wstring pfoc_id;
+		if (SUCCEEDED(uia->GetFocusedElement(&pfoc)) && pfoc) {
+			pfoc_id = get_auto_id(pfoc);
+			pfoc->Release();
+		}
+		IUIAutomationTextPattern* tp3 = nullptr;
+		int s3 = -1, e3 = -1;
+		std::wstring ss3;
+		if (SUCCEEDED(el_body->GetCurrentPatternAs(UIA_TextPatternId, IID_IUIAutomationTextPattern, (void**)&tp3)) && tp3) {
+			IUIAutomationTextRange* dr3 = nullptr;
+			IUIAutomationTextRangeArray* arr3 = nullptr;
+			if (SUCCEEDED(tp3->get_DocumentRange(&dr3)) && dr3 && SUCCEEDED(tp3->GetSelection(&arr3)) && arr3) {
+				int len3 = 0;
+				arr3->get_Length(&len3);
+				if (len3 == 1) {
+					IUIAutomationTextRange* r3 = nullptr;
+					if (SUCCEEDED(arr3->GetElement(0, &r3)) && r3) {
+						r3->CompareEndpoints(TextPatternRangeEndpoint_Start, dr3, TextPatternRangeEndpoint_Start, &s3);
+						r3->CompareEndpoints(TextPatternRangeEndpoint_End, dr3, TextPatternRangeEndpoint_Start, &e3);
+						BSTR sb3 = nullptr;
+						r3->GetText(-1, &sb3);
+						ss3 = bstr_to_wstr(sb3);
+						if (sb3) SysFreeString(sb3);
+						r3->Release();
+					}
+				}
+			}
+			if (arr3) arr3->Release();
+			if (dr3) dr3->Release();
+			tp3->Release();
+		}
+		std::printf("TRACE post-Bold toggle: body_focused=%d uia_focused='%s' sel=[%d..%d] text='%s'\n",
+			(int)post_focused, w2utf8(pfoc_id).c_str(), s3, e3, w2utf8(ss3).c_str());
+		if (FAILED(hr_pf) || !post_focused || pfoc_id != L"canvas.body" || ss3 != expected_sel || s3 != 6 || e3 != 13) {
+			fail("Body focus or established UTF-16 selection [6..13] changed after Bold Toggle");
+			release_nodes();
+			cleanup();
+			return 1;
+		}
+		std::printf("OK: focus and established UTF-16 selection [6..13] preserved after Bold Toggle\n");
+	}
+
 	// 8. Optionally hold stale UIA element across host teardown and verify unavailable behavior.
 	if (verify_stale_on_stdin) {
 		std::printf("READY_FOR_TEARDOWN\n");
