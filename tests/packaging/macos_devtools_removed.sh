@@ -82,10 +82,23 @@ say "started as GitHub's hosted image ${ImageOS:-} ${ImageVersion:-}; inventory 
 inventory before-removal.txt
 shasum -a 256 "$ADHOC" "$SIGNED" "$CLIENT" | tee "$EVID/artifact-sha256.txt"
 
+# The developer packages' receipts list every file they installed. Keep the
+# lists from before removal: they are the manifest checked afterwards.
+DEV_PKGS=$(pkgutil --pkgs | grep -E '^com\.apple\.pkg\.(CLTools|Xcode|DevSDK|DeveloperToolsCLI)' || true)
+mkdir -p "$EVID/receipts"
+for p in $DEV_PKGS; do
+  vol=$(pkgutil --pkg-info "$p" | awk -F': ' '/^volume:/ {print $2}')
+  loc=$(pkgutil --pkg-info "$p" | awk -F': ' '/^location:/ {print $2}')
+  pkgutil --only-files --files "$p" | while IFS= read -r rel; do
+    printf '%s\n' "${vol%/}/${loc:+$loc/}$rel" | sed 's|//*|/|g'
+  done > "$EVID/receipts/$p.files"
+  echo "receipt $p: $(wc -l < "$EVID/receipts/$p.files" | tr -d ' ') files"
+done
+
 # ---- remove ----------------------------------------------------------------
 say "removing Xcode"
 for app in /Applications/Xcode*.app; do
-  [ -e "$app" ] || continue
+  [ -e "$app" ] || [ -L "$app" ] || continue   # a link whose target is already gone is still removed
   if [ -L "$app" ]; then sudo rm -f "$app"; echo "removed link $app"; continue; fi
   id=$(/usr/bin/defaults read "$app/Contents/Info" CFBundleIdentifier 2>/dev/null)
   [ "$id" = com.apple.dt.Xcode ] || fail "$app is not Xcode (CFBundleIdentifier=$id); refusing to delete it"
@@ -98,8 +111,28 @@ for d in /Library/Developer/CommandLineTools /Library/Developer; do
   [ -L "$d" ] && fail "$d is a symlink; refusing"
   [ -e "$d" ] && { sudo rm -rf "$d" || fail "could not remove $d"; echo "removed $d"; }
 done
-for p in $(pkgutil --pkgs | grep -E '^com\.apple\.pkg\.(CLTools|Xcode|DevSDK|DeveloperToolsCLI)'); do
-  sudo pkgutil --forget "$p" >/dev/null && echo "forgot receipt $p"
+say "removing anything else the developer receipts installed (outside the read-only system volume)"
+for p in $DEV_PKGS; do
+  n=0
+  while IFS= read -r f; do
+    case $f in /System/*|/usr/*|/bin/*|/sbin/*) continue;; esac
+    if [ -e "$f" ] || [ -L "$f" ]; then sudo rm -f "$f" && n=$((n + 1)); fi
+  done < "$EVID/receipts/$p.files"
+  [ $n -gt 0 ] && echo "$p: removed $n leftover files"
+done
+say "deleting the developer receipts"
+for p in $DEV_PKGS; do
+  out=$(sudo pkgutil --forget "$p" 2>&1)
+  for d in /var/db/receipts /Library/Apple/System/Library/Receipts; do
+    for ext in bom plist; do
+      [ -e "$d/$p.$ext" ] && { sudo rm -f "$d/$p.$ext" 2>/dev/null || echo "  cannot delete $d/$p.$ext (protected)"; }
+    done
+  done
+  if pkgutil --pkg-info "$p" >/dev/null 2>&1; then
+    echo "$p: receipt still registered (pkgutil --forget said: ${out:-nothing})" | tee -a "$EVID/receipts/remaining.txt"
+  else
+    echo "$p: receipt deleted"
+  fi
 done
 sudo rm -f /var/db/xcode_select_link
 sudo xcode-select --reset >/dev/null 2>&1 || true
@@ -119,7 +152,21 @@ inventory after-removal.txt
 ls -d /Applications/Xcode*.app >/dev/null 2>&1 && fail "an Xcode app is still present"
 [ -e /Library/Developer ] && fail "/Library/Developer still present"
 [ -e /opt/homebrew ] && fail "/opt/homebrew still present"
-pkgutil --pkgs | grep -qE '^com\.apple\.pkg\.(CLTools|Xcode)' && fail "developer package receipts remain"
+say "every file the developer receipts list is gone"
+: > "$EVID/receipts/payload-on-sealed-system-volume.txt"
+for p in $DEV_PKGS; do
+  while IFS= read -r f; do
+    [ -e "$f" ] || [ -L "$f" ] || continue
+    case $f in
+      /System/*|/usr/*|/bin/*|/sbin/*) echo "$p: $f" >> "$EVID/receipts/payload-on-sealed-system-volume.txt";;
+      *) echo "  $p still has $f";;
+    esac
+  done < "$EVID/receipts/$p.files"
+done | tee "$EVID/receipts/payload-remaining.txt"
+echo "listed files present on the read-only system volume (part of the OS image, not removable): $(wc -l < "$EVID/receipts/payload-on-sealed-system-volume.txt" | tr -d ' ')"
+[ -s "$EVID/receipts/payload-remaining.txt" ] && fail "files installed by the developer packages remain (see receipts/payload-remaining.txt)"
+total=$(cat "$EVID"/receipts/*.files 2>/dev/null | wc -l | tr -d ' ')
+echo "all $total files listed by $(echo $DEV_PKGS | wc -w | tr -d ' ') developer receipts are absent"
 xcode-select -p >/dev/null 2>&1 && fail "xcode-select still reports a developer directory: $(xcode-select -p)"
 PATH=$SYS_PATH command -v brew >/dev/null && fail "brew still on the base PATH"
 
