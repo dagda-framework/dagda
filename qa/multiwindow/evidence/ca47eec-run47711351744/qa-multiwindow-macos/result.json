@@ -1,0 +1,781 @@
+{
+  "platform": "darwin",
+  "stages": [
+    {
+      "stage": "launch",
+      "status": "pass",
+      "observations": [
+        {
+          "env": {
+            "ax_trusted": true,
+            "frontmost": {
+              "bundle": "com.apple.finder",
+              "name": "Finder",
+              "pid": 334
+            },
+            "input_source": {
+              "bundle": "com.apple.keyboardlayout.all",
+              "category": "TISCategoryKeyboardInputSource",
+              "enabled": true,
+              "id": "com.apple.keylayout.US",
+              "mode": "",
+              "name": "U.S.",
+              "selectable": true,
+              "selected": true,
+              "type": "TISTypeKeyboardLayout"
+            },
+            "listen_event_access": true,
+            "os": "Version 15.8.2 (Build 24H232)",
+            "post_event_access": true,
+            "screen_capture_access": true,
+            "screens": [
+              {
+                "frame": [
+                  0,
+                  0,
+                  1024,
+                  768
+                ],
+                "scale": 1
+              }
+            ]
+          }
+        },
+        {
+          "launch": [
+            "open",
+            "-n",
+            "-F",
+            "--stdout",
+            "/Users/runner/work/_temp/out/fixture.log",
+            "--stderr",
+            "/Users/runner/work/_temp/out/fixture.log",
+            "/tmp/dmw-x7mvj8u1/DagdaMultiwindowQA.app",
+            "--args",
+            "--socket",
+            "/tmp/dmw-x7mvj8u1/app.sock"
+          ],
+          "pid": 1933,
+          "codesign_rc": 0,
+          "video_driver": "cocoa (LaunchServices .app)"
+        },
+        {
+          "driver_windows": {
+            "ok": true,
+            "active_window": 2,
+            "windows": [
+              {
+                "id": 1,
+                "title": "Document A",
+                "active": false,
+                "width": 480,
+                "height": 180
+              },
+              {
+                "id": 2,
+                "title": "Document B",
+                "active": true,
+                "width": 480,
+                "height": 180
+              }
+            ]
+          },
+          "os_focus": {
+            "front_pid": 1933,
+            "front_is_fixture": true,
+            "focused_window": "Document B",
+            "main": [
+              "Document B"
+            ],
+            "ax_windows": [
+              "Document B",
+              "Document A"
+            ]
+          },
+          "bodies": [
+            "Doc A initial",
+            "Doc B initial"
+          ]
+        }
+      ]
+    },
+    {
+      "stage": "arrange",
+      "status": "pass",
+      "observations": [
+        {
+          "rect_a": [
+            272,
+            247,
+            480,
+            208
+          ],
+          "rect_b": [
+            272,
+            247,
+            480,
+            208
+          ],
+          "overlap": true,
+          "os_focus": {
+            "front_pid": 1933,
+            "front_is_fixture": true,
+            "focused_window": "Document B",
+            "main": [
+              "Document B"
+            ],
+            "ax_windows": [
+              "Document B",
+              "Document A"
+            ]
+          },
+          "screenshot": "launch.png"
+        },
+        {
+          "drag": {
+            "dragged": [
+              392,
+              261,
+              140,
+              484
+            ],
+            "tap": "cghidEventTap"
+          }
+        },
+        {
+          "rect_a": [
+            272,
+            247,
+            480,
+            208
+          ],
+          "rect_b": [
+            8,
+            482,
+            480,
+            208
+          ],
+          "driver": {
+            "ok": true,
+            "active_window": 2,
+            "windows": [
+              {
+                "id": 1,
+                "title": "Document A",
+                "active": false,
+                "width": 480,
+                "height": 180
+              },
+              {
+                "id": 2,
+                "title": "Document B",
+                "active": true,
+                "width": 480,
+                "height": 180
+              }
+            ]
+          },
+          "bodies": [
+            "Doc A initial",
+            "Doc B initial"
+          ],
+          "screenshot": "arranged.png"
+        }
+      ]
+    },
+    {
+      "stage": "focus-a",
+      "status": "pass",
+      "observations": [
+        {
+          "focus": {
+            "activate_click": {
+              "clicked": [
+                672,
+                343
+              ],
+              "tap": "cghidEventTap",
+              "window_frame": [
+                272,
+                247,
+                480,
+                208
+              ],
+              "title_bar": 28
+            },
+            "field_click": {
+              "clicked": [
+                672,
+                343
+              ],
+              "tap": "cghidEventTap",
+              "window_frame": [
+                272,
+                247,
+                480,
+                208
+              ],
+              "title_bar": 28
+            },
+            "os_focus": {
+              "front_pid": 1933,
+              "front_is_fixture": true,
+              "focused_window": "Document A",
+              "main": [
+                "Document A"
+              ],
+              "ax_windows": [
+                "Document A",
+                "Document B"
+              ]
+            }
+          }
+        },
+        {
+          "os_focus": {
+            "front_pid": 1933,
+            "front_is_fixture": true,
+            "focused_window": "Document A",
+            "main": [
+              "Document A"
+            ],
+            "ax_windows": [
+              "Document A",
+              "Document B"
+            ]
+          },
+          "driver_active": 1
+        }
+      ]
+    },
+    {
+      "stage": "type-a",
+      "status": "pass",
+      "observations": [
+        {
+          "keys": {
+            "front": {
+              "bundle": "dev.dagda.qa.multiwindow",
+              "name": "DagdaMultiwindowQA",
+              "pid": 1933
+            },
+            "posted": [
+              "end",
+              "q"
+            ],
+            "source": "nil",
+            "tap": "cghidEventTap"
+          }
+        },
+        {
+          "bodies": [
+            "Doc A initialq",
+            "Doc B initial"
+          ]
+        }
+      ]
+    },
+    {
+      "stage": "driver-edit-b",
+      "status": "pass",
+      "observations": [
+        {
+          "edits_b": {
+            "ok": true,
+            "id": 1,
+            "revision": 0,
+            "edits": [
+              {
+                "name": "set_body",
+                "argument": "text"
+              }
+            ]
+          },
+          "commit": {
+            "ok": true,
+            "id": 1,
+            "edit": "set_body",
+            "revision": 1
+          }
+        }
+      ]
+    },
+    {
+      "stage": "a-keeps-focus",
+      "status": "pass",
+      "observations": [
+        {
+          "os_focus": {
+            "front_pid": 1933,
+            "front_is_fixture": true,
+            "focused_window": "Document A",
+            "main": [
+              "Document A"
+            ],
+            "ax_windows": [
+              "Document A",
+              "Document B"
+            ]
+          },
+          "driver_active": 1,
+          "bodies": [
+            "Doc A initialq",
+            "remote B"
+          ]
+        },
+        {
+          "keys": {
+            "front": {
+              "bundle": "dev.dagda.qa.multiwindow",
+              "name": "DagdaMultiwindowQA",
+              "pid": 1933
+            },
+            "posted": [
+              "x"
+            ],
+            "source": "nil",
+            "tap": "cghidEventTap"
+          }
+        },
+        {
+          "screenshot": "after-driver-edit-b.png",
+          "os_focus": {
+            "front_pid": 1933,
+            "front_is_fixture": true,
+            "focused_window": "Document A",
+            "main": [
+              "Document A"
+            ],
+            "ax_windows": [
+              "Document A",
+              "Document B"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "stage": "save-undo-a",
+      "status": "pass",
+      "observations": [
+        {
+          "keys": {
+            "front": {
+              "bundle": "dev.dagda.qa.multiwindow",
+              "name": "DagdaMultiwindowQA",
+              "pid": 1933
+            },
+            "posted": [
+              "cmd+s"
+            ],
+            "source": "nil",
+            "tap": "cghidEventTap"
+          }
+        },
+        {
+          "keys": {
+            "front": {
+              "bundle": "dev.dagda.qa.multiwindow",
+              "name": "DagdaMultiwindowQA",
+              "pid": 1933
+            },
+            "posted": [
+              "cmd+z"
+            ],
+            "source": "nil",
+            "tap": "cghidEventTap"
+          }
+        },
+        {
+          "status_a": "DocA saved=1 rev=3",
+          "status_b": "DocB saved=0 rev=1",
+          "bodies": [
+            "Doc A initialq",
+            "remote B"
+          ]
+        }
+      ]
+    },
+    {
+      "stage": "focus-b",
+      "status": "pass",
+      "observations": [
+        {
+          "focus": {
+            "activate_click": {
+              "clicked": [
+                408,
+                578
+              ],
+              "tap": "cghidEventTap",
+              "window_frame": [
+                8,
+                482,
+                480,
+                208
+              ],
+              "title_bar": 28
+            },
+            "field_click": {
+              "clicked": [
+                408,
+                578
+              ],
+              "tap": "cghidEventTap",
+              "window_frame": [
+                8,
+                482,
+                480,
+                208
+              ],
+              "title_bar": 28
+            },
+            "os_focus": {
+              "front_pid": 1933,
+              "front_is_fixture": true,
+              "focused_window": "Document B",
+              "main": [
+                "Document B"
+              ],
+              "ax_windows": [
+                "Document B",
+                "Document A"
+              ]
+            }
+          }
+        },
+        {
+          "keys": {
+            "front": {
+              "bundle": "dev.dagda.qa.multiwindow",
+              "name": "DagdaMultiwindowQA",
+              "pid": 1933
+            },
+            "posted": [
+              "end",
+              "y"
+            ],
+            "source": "nil",
+            "tap": "cghidEventTap"
+          }
+        },
+        {
+          "keys": {
+            "front": {
+              "bundle": "dev.dagda.qa.multiwindow",
+              "name": "DagdaMultiwindowQA",
+              "pid": 1933
+            },
+            "posted": [
+              "cmd+s"
+            ],
+            "source": "nil",
+            "tap": "cghidEventTap"
+          }
+        },
+        {
+          "keys": {
+            "front": {
+              "bundle": "dev.dagda.qa.multiwindow",
+              "name": "DagdaMultiwindowQA",
+              "pid": 1933
+            },
+            "posted": [
+              "cmd+z"
+            ],
+            "source": "nil",
+            "tap": "cghidEventTap"
+          }
+        },
+        {
+          "status_a": "DocA saved=1 rev=3",
+          "status_b": "DocB saved=1 rev=3",
+          "os_focus": {
+            "front_pid": 1933,
+            "front_is_fixture": true,
+            "focused_window": "Document B",
+            "main": [
+              "Document B"
+            ],
+            "ax_windows": [
+              "Document B",
+              "Document A"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "stage": "close-a",
+      "status": "pass",
+      "observations": [
+        {
+          "focus": {
+            "activate_click": {
+              "clicked": [
+                672,
+                343
+              ],
+              "tap": "cghidEventTap",
+              "window_frame": [
+                272,
+                247,
+                480,
+                208
+              ],
+              "title_bar": 28
+            },
+            "field_click": {
+              "clicked": [
+                672,
+                343
+              ],
+              "tap": "cghidEventTap",
+              "window_frame": [
+                272,
+                247,
+                480,
+                208
+              ],
+              "title_bar": 28
+            },
+            "os_focus": {
+              "front_pid": 1933,
+              "front_is_fixture": true,
+              "focused_window": "Document A",
+              "main": [
+                "Document A"
+              ],
+              "ax_windows": [
+                "Document A",
+                "Document B"
+              ]
+            }
+          }
+        },
+        {
+          "close": {
+            "route": "HID click on the window's close button",
+            "detail": {
+              "clicked": [
+                286,
+                261
+              ],
+              "tap": "cghidEventTap"
+            }
+          }
+        },
+        {
+          "driver": {
+            "ok": true,
+            "active_window": 2,
+            "windows": [
+              {
+                "id": 2,
+                "title": "Document B",
+                "active": true,
+                "width": 480,
+                "height": 180
+              }
+            ]
+          },
+          "os_focus": {
+            "front_pid": 1933,
+            "front_is_fixture": true,
+            "focused_window": "Document B",
+            "main": [
+              "Document B"
+            ],
+            "ax_windows": [
+              "Document B"
+            ]
+          },
+          "body_b": "remote B",
+          "log": [
+            "Listening /tmp/dmw-x7mvj8u1/app.sock",
+            "READY win_a=1 win_b=2",
+            "EDIT window=1 doc=DocA rev=1 text=Doc A initialq",
+            "DRIVER_COMMIT window=2 doc=DocB rev=1 text=remote B",
+            "EDIT window=1 doc=DocA rev=2 text=Doc A initialqx",
+            "SAVE window=1 doc=DocA saves=1 text=Doc A initialqx",
+            "UNDO window=1 doc=DocA rev=3 text=Doc A initialq",
+            "EDIT window=2 doc=DocB rev=2 text=remote By",
+            "SAVE window=2 doc=DocB saves=1 text=remote By",
+            "UNDO window=2 doc=DocB rev=3 text=remote B",
+            "CLOSED window=1 remaining=1"
+          ]
+        },
+        {
+          "focus": {
+            "activate_click": {
+              "clicked": [
+                408,
+                578
+              ],
+              "tap": "cghidEventTap",
+              "window_frame": [
+                8,
+                482,
+                480,
+                208
+              ],
+              "title_bar": 28
+            },
+            "field_click": {
+              "clicked": [
+                408,
+                578
+              ],
+              "tap": "cghidEventTap",
+              "window_frame": [
+                8,
+                482,
+                480,
+                208
+              ],
+              "title_bar": 28
+            },
+            "os_focus": {
+              "front_pid": 1933,
+              "front_is_fixture": true,
+              "focused_window": "Document B",
+              "main": [
+                "Document B"
+              ],
+              "ax_windows": [
+                "Document B"
+              ]
+            }
+          }
+        },
+        {
+          "keys": {
+            "front": {
+              "bundle": "dev.dagda.qa.multiwindow",
+              "name": "DagdaMultiwindowQA",
+              "pid": 1933
+            },
+            "posted": [
+              "end",
+              "y"
+            ],
+            "source": "nil",
+            "tap": "cghidEventTap"
+          }
+        }
+      ]
+    },
+    {
+      "stage": "close-last-b",
+      "status": "pass",
+      "observations": [
+        {
+          "close": {
+            "route": "HID click on the window's close button",
+            "detail": {
+              "clicked": [
+                22,
+                496
+              ],
+              "tap": "cghidEventTap"
+            }
+          }
+        },
+        {
+          "alive": true,
+          "socket_exists": true,
+          "driver": {
+            "ok": true,
+            "active_window": null,
+            "windows": []
+          },
+          "inspect_without_window": {
+            "ok": false,
+            "error": "No_Active_Window"
+          },
+          "os": {
+            "app_frontmost": true,
+            "focused_window": null,
+            "front": {
+              "bundle": "dev.dagda.qa.multiwindow",
+              "name": "DagdaMultiwindowQA",
+              "pid": 1933
+            },
+            "pid": 1933,
+            "trusted": true,
+            "windows": []
+          },
+          "log": [
+            "Listening /tmp/dmw-x7mvj8u1/app.sock",
+            "READY win_a=1 win_b=2",
+            "EDIT window=1 doc=DocA rev=1 text=Doc A initialq",
+            "DRIVER_COMMIT window=2 doc=DocB rev=1 text=remote B",
+            "EDIT window=1 doc=DocA rev=2 text=Doc A initialqx",
+            "SAVE window=1 doc=DocA saves=1 text=Doc A initialqx",
+            "UNDO window=1 doc=DocA rev=3 text=Doc A initialq",
+            "EDIT window=2 doc=DocB rev=2 text=remote By",
+            "SAVE window=2 doc=DocB saves=1 text=remote By",
+            "UNDO window=2 doc=DocB rev=3 text=remote B",
+            "CLOSED window=1 remaining=1",
+            "EDIT window=2 doc=DocB rev=4 text=remote By",
+            "CLOSED window=2 remaining=0"
+          ]
+        }
+      ]
+    },
+    {
+      "stage": "explicit-quit",
+      "status": "pass",
+      "observations": [
+        {
+          "keys": {
+            "front": {
+              "bundle": "",
+              "name": "DagdaMultiwindowQA",
+              "pid": 1933
+            },
+            "posted": [
+              "cmd+q"
+            ],
+            "source": "nil",
+            "tap": "cghidEventTap"
+          }
+        },
+        {
+          "route": "Cmd+Q via HID",
+          "socket_exists": false,
+          "log": [
+            "Listening /tmp/dmw-x7mvj8u1/app.sock",
+            "READY win_a=1 win_b=2",
+            "EDIT window=1 doc=DocA rev=1 text=Doc A initialq",
+            "DRIVER_COMMIT window=2 doc=DocB rev=1 text=remote B",
+            "EDIT window=1 doc=DocA rev=2 text=Doc A initialqx",
+            "SAVE window=1 doc=DocA saves=1 text=Doc A initialqx",
+            "UNDO window=1 doc=DocA rev=3 text=Doc A initialq",
+            "EDIT window=2 doc=DocB rev=2 text=remote By",
+            "SAVE window=2 doc=DocB saves=1 text=remote By",
+            "UNDO window=2 doc=DocB rev=3 text=remote B",
+            "CLOSED window=1 remaining=1",
+            "EDIT window=2 doc=DocB rev=4 text=remote By",
+            "CLOSED window=2 remaining=0"
+          ],
+          "crash_reports": []
+        }
+      ]
+    }
+  ],
+  "failed_stage": null,
+  "summary": {
+    "launch": "pass",
+    "arrange": "pass",
+    "focus-a": "pass",
+    "type-a": "pass",
+    "driver-edit-b": "pass",
+    "a-keeps-focus": "pass",
+    "save-undo-a": "pass",
+    "focus-b": "pass",
+    "close-a": "pass",
+    "close-last-b": "pass",
+    "explicit-quit": "pass"
+  }
+}
