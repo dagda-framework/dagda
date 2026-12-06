@@ -167,6 +167,7 @@ Styled_Text_Layout :: struct {
 	view_w:              f32,
 	view_h:              f32,
 	total_height:        f32,
+	min_x:               f32,
 	max_x:               f32,
 	lines:               [dynamic]Styled_Line,
 	runs:                [dynamic]Styled_Run,
@@ -303,6 +304,9 @@ styled_append_committed_runs :: proc(
 // styled_text_layout_build builds the ONE shared measured layout used by both
 // editable fields and read-only presentation for painting, hit-testing, caret,
 // selection, vertical navigation, scrolling, and IME candidate positioning.
+// Optional default_px, default_align, and default_valign let read-only labels
+// inherit their resolved Label_Style defaults while explicit span and
+// paragraph overrides still apply locally.
 @(private = "package")
 styled_text_layout_build :: proc(
 	font: ^Font,
@@ -317,8 +321,20 @@ styled_text_layout_build :: proc(
 	sel_end := 0,
 	preedit_caret_bytes := 0,
 	allocator := context.allocator,
+	default_px: f32 = 0,
+	default_align: dagda.Label_H_Align = .Left,
+	default_valign: dagda.Label_V_Align = .Top,
 ) -> (layout: Styled_Text_Layout) {
-	tx, first_y, base_px, _, view_w, view_h := text_edit_multiline_layout(frame, bounds)
+	tx, first_y, layout_base_px, _, view_w, view_h := text_edit_multiline_layout(frame, bounds)
+	base_px := default_px > 0 ? default_px : layout_base_px
+	if default_px > 0 && default_valign == .Top {
+		text_scale: f32 = frame.has_canvas ? clamp(frame.transform.scale, 0.4, 2.0) : 1.0
+		pad_y := max(12 * text_scale, 8)
+		vis := text_edit_visible_rect(frame, bounds)
+		pad_top := min(pad_y, max((vis.height - math.ceil(base_px * 1.35)) * 0.5, 0))
+		first_y = vis.y + pad_top
+		view_h = max(vis.height - 2 * pad_top, 0)
+	}
 	canvas_scale: f32 = frame.has_canvas ? frame.transform.scale : 1.0
 	layout = {
 		text_x              = tx,
@@ -393,7 +409,7 @@ styled_text_layout_build :: proc(
 
 			run_end := len(layout.runs)
 			line_h := math.ceil(max_px * 1.35)
-			align := dagda.styled_text_align_of(styled, line_idx, .Left)
+			align := dagda.styled_text_align_of(styled, line_idx, default_align)
 			origin_x: f32 = 0
 			switch align {
 			case .Left:   origin_x = 0
@@ -415,6 +431,9 @@ styled_text_layout_build :: proc(
 				origin_x    = origin_x,
 				has_preedit = has_pre,
 			})
+			if origin_x < layout.min_x {
+				layout.min_x = origin_x
+			}
 			if origin_x + pen_x > layout.max_x {
 				layout.max_x = origin_x + pen_x
 			}
@@ -428,6 +447,11 @@ styled_text_layout_build :: proc(
 		line_idx += 1
 	}
 	layout.total_height = cur_y
+	if default_valign == .Middle && len(layout.lines) > 0 {
+		last := layout.lines[len(layout.lines) - 1]
+		block_h := layout.total_height - (last.height - last.max_px)
+		layout.first_line_y = bounds.y + (bounds.height - block_h) * 0.5
+	}
 	return layout
 }
 
@@ -553,9 +577,10 @@ styled_layout_hit_test :: proc(
 
 @(private = "package")
 styled_layout_clamped_scroll :: proc(layout: ^Styled_Text_Layout, te: ^Text_Edit_State, id: dagda.Object_Id) -> (sx, sy: f32) {
+	min_sx := min(layout.min_x, 0)
 	max_sx := max(layout.max_x + TEXT_EDIT_CARET_WIDTH - layout.view_w, 0)
 	max_sy := max(layout.total_height - layout.view_h, 0)
-	return clamp(text_edit_scroll_x(te, id), 0, max_sx), clamp(text_edit_scroll_y(te, id), 0, max_sy)
+	return clamp(text_edit_scroll_x(te, id), min_sx, max_sx), clamp(text_edit_scroll_y(te, id), 0, max_sy)
 }
 
 @(private = "package")
@@ -563,9 +588,10 @@ styled_layout_sync_scroll :: proc(layout: ^Styled_Text_Layout, font: ^Font, te: 
 	if te == nil {
 		return
 	}
+	min_sx := min(layout.min_x, 0)
 	max_sx := max(layout.max_x + TEXT_EDIT_CARET_WIDTH - layout.view_w, 0)
 	max_sy := max(layout.total_height - layout.view_h, 0)
-	sx := clamp(text_edit_scroll_x(te, id), 0, max_sx)
+	sx := clamp(text_edit_scroll_x(te, id), min_sx, max_sx)
 	sy := clamp(text_edit_scroll_y(te, id), 0, max_sy)
 
 	cx, cy, _, line_h, _ := styled_layout_caret(layout, font, te.session.caret)
@@ -574,7 +600,7 @@ styled_layout_sync_scroll :: proc(layout: ^Styled_Text_Layout, font: ^Font, te: 
 	} else if cx + TEXT_EDIT_CARET_WIDTH > sx + layout.view_w {
 		sx = cx + TEXT_EDIT_CARET_WIDTH - layout.view_w
 	}
-	sx = clamp(sx, 0, max_sx)
+	sx = clamp(sx, min_sx, max_sx)
 
 	if cy < sy {
 		sy = cy
