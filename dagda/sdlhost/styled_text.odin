@@ -364,6 +364,7 @@ styled_text_layout_build :: proc(
 		line_end := rel_nl >= 0 ? line_start + rel_nl : len(committed)
 
 		if !(composing && line_idx > start_line && line_idx <= end_line) {
+			when #config(DAGDA_PARAGRAPH_BENCH, false) { paragraph_bench_measurements += 1 }
 			run_start := len(layout.runs)
 			pen_x: f32 = 0
 			max_px: f32 = base_px
