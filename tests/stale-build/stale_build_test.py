@@ -113,6 +113,17 @@ def shell(command: str, cwd: Path) -> int:
     return subprocess.run(command, shell=True, cwd=cwd).returncode
 
 
+def rebuild_stopped(command: str, cwd: Path):
+    """Runs the printed rebuild command once the app has exited. Windows can
+    keep a terminated process's image locked for a moment, so it gets a few
+    tries there; anywhere else the first must succeed."""
+    for attempt in range(10 if WINDOWS else 1):
+        if shell(command, cwd) == 0:
+            return
+        time.sleep(1)
+    raise AssertionError(f"rebuild failed: {command}")
+
+
 def expect_stale(env, pid, args, pkg, exe):
     code, out = env.dagda(*args, check_exit=1)
     err = out["error"]
@@ -121,7 +132,11 @@ def expect_stale(env, pid, args, pkg, exe):
     assert err["source_dir"] == str(pkg), err
     assert err["source_fingerprint"] not in ("", err["build_fingerprint"]), err
     argv = err["rebuild_argv"]
-    assert f"-out:{exe}" in argv and f"-define:DAGDA_SOURCE_DIR={pkg}" in argv, argv
+    # The app reports its executable as the OS resolves it (/private/var on
+    # macOS, long names for 8.3 temp paths on Windows): compare files.
+    outs = [a[len("-out:"):] for a in argv if a.startswith("-out:")]
+    assert len(outs) == 1 and os.path.samefile(outs[0], exe), argv
+    assert f"-define:DAGDA_SOURCE_DIR={pkg}" in argv, argv
     assert f"-define:DAGDA_SOURCE_FINGERPRINT={err['source_fingerprint']}" in argv, argv
     if not WINDOWS:
         assert shlex.split(err["rebuild"]) == argv, (err["rebuild"], argv)
@@ -163,7 +178,7 @@ def run(tmp: Path, passed: list):
             assert shell(err["rebuild"], tmp) != 0, "Windows replaced a running executable"
     finally:
         env.stop(proc)
-    assert shell(err["rebuild"], tmp) == 0, err["rebuild"]
+    rebuild_stopped(err["rebuild"], tmp)
     fp = err["source_fingerprint"]
     passed.append("bootstrap")
 
@@ -211,7 +226,7 @@ def run(tmp: Path, passed: list):
         env.stop(proc)
 
     # rebuild: as printed, after stopping the app; fresh after restart.
-    assert shell(err["rebuild"], tmp) == 0, err["rebuild"]
+    rebuild_stopped(err["rebuild"], tmp)
     proc = env.start(exe)
     try:
         pid = str(proc.pid)
