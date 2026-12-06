@@ -42,7 +42,7 @@ ENABLE = [
 ]
 INITIAL = "Hi \u0645\u0631\u062d\u0628\u0627 e\u0301 "  # e + U+0301, as the fixture
 FIELD = (60, 120, 840, 72)
-CONTENT = (960, 400)
+CONTENT = [960, 400]  # overridden by --content-height (d97b66c: 560)
 
 
 class Unavailable(Exception):
@@ -369,6 +369,10 @@ class Run:
             raise Unavailable("fixture window not on screen (CGWindowList)")
         self.win = wins[0]
         self.content = (self.win["x"], self.win["y"] + self.win["h"] - CONTENT[1])
+        self.report["content_size"] = CONTENT
+        self.report["title_bar_pt_from_window"] = self.win["h"] - CONTENT[1]
+        if self.win["w"] != CONTENT[0] or self.win["h"] - CONTENT[1] != 28:
+            raise RuntimeError(f"window {self.win['w']}x{self.win['h']} does not match content {CONTENT} + 28 pt title bar")
         self.report["window"] = self.win
         self.report["content_origin_global"] = self.content
         self.log(f"window: {self.win}; content origin (global pt) {self.content}")
@@ -607,8 +611,10 @@ def main():
     ap.add_argument("--selector", choices=["owner", "mine"], default="owner",
                     help="owner: the fixture owner's macos_ime_keys select-japanese at the SHA under test")
     ap.add_argument("--owner-helper", default="")
+    ap.add_argument("--content-height", type=int, default=400)
     ap.add_argument("--label", default="", help="tree label for the report, e.g. baseline-2162007 / fix-8731450")
     a = ap.parse_args()
+    CONTENT[1] = a.content_height
     run = Run(a)
     code = 1
     try:

@@ -8,7 +8,7 @@ on:
 
 env:
   PR191_SHA: 6b1174b7c24d329795638104ce613a8f25b65a34   # #155 native dialogs (PR #191 head)
-  SHAPED_SHA: 19003e09320cd0f8c7171a44c319207ddcffd741  # #183 Cocoa IME placement fix, PR #200 head (IME code identical to 8731450, run 47668092133)
+  SHAPED_SHA: d97b66c929feed9c5f6766911192a709571bf213  # #183 integrated wrapped feature (local; shipped as a bundle); contains the Cocoa IME fix
   SHAPED_BASELINE: 21620078990d789c14455e4fd119d75b830e0b2c  # last pre-fix candidate (same tree minus the Cocoa rect fix)
 
 jobs:
@@ -36,6 +36,7 @@ jobs:
 
       - name: Pin the candidate SHA and add the baseline worktree
         run: |
+          git -C shaped fetch "$GITHUB_WORKSPACE/harness/verify/mac/shaped-d97b66c.bundle" refs/heads/verify-tmp-d97b66c
           git -C shaped -c advice.detachedHead=false checkout "$SHAPED_SHA"
           git -C shaped worktree add --detach "$GITHUB_WORKSPACE/shaped-baseline" "$SHAPED_BASELINE"
 
@@ -77,7 +78,7 @@ jobs:
           (cd shaped && bash scripts/setup-odin.sh && ./scripts/odin.sh build examples/shaped-text -collection:dagda=. -out:"$RUNNER_TEMP/shaped-text")
           (cd shaped-baseline && bash scripts/setup-odin.sh && ./scripts/odin.sh build examples/shaped-text -collection:dagda=. -out:"$RUNNER_TEMP/shaped-text-baseline")
 
-      - name: "#183 side by side on one desktop: baseline 2162007 then fix 19003e0, fresh fixture each"
+      - name: "#183 side by side on one desktop: baseline 2162007 then integrated d97b66c, fresh fixture each"
         id: ime
         timeout-minutes: 20
         continue-on-error: true
@@ -89,12 +90,12 @@ jobs:
           base_done=0; fix_done=0
           for round in 1 2 3; do
             for tree in baseline fix; do
-              if [ $tree = baseline ]; then bin="$RUNNER_TEMP/shaped-text-baseline"; sha=$SHAPED_BASELINE; [ $base_done = 1 ] && continue
-              else bin="$RUNNER_TEMP/shaped-text"; sha=$SHAPED_SHA; [ $fix_done = 1 ] && continue; fi
+              if [ $tree = baseline ]; then bin="$RUNNER_TEMP/shaped-text-baseline"; sha=$SHAPED_BASELINE; ch=400; [ $base_done = 1 ] && continue
+              else bin="$RUNNER_TEMP/shaped-text"; sha=$SHAPED_SHA; ch=560; [ $fix_done = 1 ] && continue; fi
               echo "::group::round $round $tree $sha"
               set +e
               MACNATIVE_EVENT_SOURCE=nil python3 harness/verify/mac/verify_ime.py --launch direct --selector owner \
-                --owner-helper "$RUNNER_TEMP/owner_ime_keys" --label "$tree-$sha" \
+                --owner-helper "$RUNNER_TEMP/owner_ime_keys" --label "$tree-$sha" --content-height $ch \
                 --binary "$bin" --helper "$RUNNER_TEMP/macnative" --sha "$sha" --out "$RUNNER_TEMP/out/ime-r$round-$tree"
               rc=$?
               set -e
