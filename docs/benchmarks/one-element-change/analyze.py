@@ -3,10 +3,12 @@
 
 Reads samples.csv files written by scripts/benchmark-frames.py and prints,
 per canvas workload: the affected region, nearest-rank p50/p95 input-to-submit
-time, the element paint loop, the share spent on the 399 unaffected shapes
-(elements_ns - id1_ns, per sample), and that share as a fraction of the
-frame. With --compare, it also reports the change in p50/p95 against a second
-sample set (for example the paint-only-changed upper-bound build).
+time, the element paint loop, the time spent on the other 399 shapes
+(elements_ns - id1_ns, per sample; unaffected for drag and colour, moved by
+resize), and that as a fraction of the frame. With --compare, it also reports
+the p50/p95 difference against a second sample set (for example the
+paint-only-changed skip build). That difference is an optimistic comparison
+for skipping those draw calls on this fixture, not a hard bound.
 
     python3 docs/benchmarks/one-element-change/analyze.py docs/benchmarks/editor-frame/samples.csv
     python3 docs/benchmarks/one-element-change/analyze.py full-*.csv --compare bound-*.csv
@@ -50,10 +52,10 @@ def ms(ns):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("samples", nargs="+", help="samples.csv files for the full path")
-    ap.add_argument("--compare", nargs="+", help="samples.csv files for the upper-bound build")
+    ap.add_argument("--compare", nargs="+", help="samples.csv files for the skip build")
     args = ap.parse_args()
     groups = load(args.samples)
-    print("| Workload | Samples | Affected region | Share of window | Input p50 | Input p95 | Element loop p50 | Unaffected paint p50 | Unaffected p95 | Unaffected / input (median) | Submit p50 |")
+    print("| Workload | Samples | Affected region | Share of window | Input p50 | Input p95 | Element loop p50 | Other shapes p50 | Other shapes p95 | Other shapes / input (median) | Submit p50 |")
     print("| --- | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |")
     for name in REGION:
         rows = groups.get(name, [])
@@ -70,7 +72,7 @@ def main():
     if args.compare:
         other_groups = load(args.compare)
         print()
-        print("| Workload | Full p50 | Bound p50 | Full p95 | Bound p95 | p95 saved | Submit p50 full / bound |")
+        print("| Workload | Full p50 | Skip p50 | Full p95 | Skip p95 | p95 difference | Submit p50 full / skip |")
         print("| --- | ---: | ---: | ---: | ---: | ---: | ---: |")
         for name in REGION:
             a, b = groups.get(name, []), other_groups.get(name, [])

@@ -4,12 +4,12 @@
 # Needs Linux x86-64 with the pinned Odin compiler (./scripts/odin.sh) and the
 # native prerequisites in docs/first-app.md, Python 3.10+, Git and pkg-config.
 # Alternates ROUNDS rounds of the unmodified (full repaint) build and the
-# measurement-only upper-bound build, one fresh process per scene and build,
+# measurement-only skip build (paint only the changed shape), one fresh process per scene and build,
 # SAMPLES warmed samples per workload per round, so both builds see the same
 # machine conditions.
 #
 # OUT must not exist yet (default: a new timestamped directory under build/);
-# nothing is ever deleted. The upper-bound patch is applied only for its build
+# nothing is ever deleted. The skip patch is applied only for its build
 # and reverse-applied afterwards, also on error or interrupt, and only while
 # this script knows it applied it; other edits in the checkout are untouched.
 set -eu
@@ -23,7 +23,7 @@ if [ -e "$OUT" ]; then
 	exit 1
 fi
 if ! git apply -p1 --check "$PATCH"; then
-	echo "the upper-bound patch does not apply to this checkout" >&2
+	echo "the skip patch does not apply to this checkout" >&2
 	exit 1
 fi
 mkdir -p "$OUT"

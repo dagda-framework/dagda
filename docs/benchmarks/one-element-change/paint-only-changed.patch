@@ -6,7 +6,7 @@ index 3eff7be..a493272 100644
  				if el.info.id == 1 { probe.id1_start = sdl.GetTicksNS() }
  			}
  		}
-+		// Measurement only (#109 upper bound): of the shapes, paint just element 1,
++		// Measurement only (#109 skip comparison): of the shapes, paint just element 1,
 +		// the one that changes, as an ideal incremental painter would.
 +		when #config(DAGDA_BENCH_PAINT_ONLY_ID1, false) { if el.kind == .Rectangle && el.info.id != 1 { continue } }
  		rect := sdl.FRect{
