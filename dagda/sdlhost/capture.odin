@@ -89,13 +89,16 @@ host_view_source :: proc(h: ^Host) -> driver.View_Source {
 	return {ctx = h, info = host_view_info, capture = host_capture_png}
 }
 
-// A headless run uses SDL's offscreen video driver (dummy where offscreen is
-// not built in) and the software renderer, so it needs no display server and
-// the same content paints the same pixels. run sets them through
+// A headless run uses SDL's dummy video driver and the software renderer, so
+// it needs no display server or GPU and the same content paints the same
+// pixels. Dummy, not offscreen: SDL's offscreen driver needs EGL/GLES to
+// create a window, which macOS lacks, and its selection succeeds before the
+// window fails, so a driver list cannot fall back. run sets both through
 // hint_guard_set with fill_only: a hint the caller programmed, or
 // SDL_VIDEO_DRIVER / SDL_VIDEODRIVER / SDL_RENDER_DRIVER in the environment,
-// is kept, and every hint is given back as the caller had it.
-HEADLESS_VIDEO_DRIVER :: "offscreen,dummy"
+// is kept (SDL_VIDEODRIVER=offscreen still selects offscreen), and every hint
+// is given back as the caller had it.
+HEADLESS_VIDEO_DRIVER :: "dummy"
 HEADLESS_RENDER_DRIVER :: "software"
 
 // host_headless settles the first frame and writes the requested files. The

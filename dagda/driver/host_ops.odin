@@ -18,11 +18,11 @@ Op_Access :: enum u8 {
 	Mutate,  // changes app state: invoke, preview, commit, answering a dialog
 }
 
-// Host_Op_Proc answers one request line for a registered op; op is the
-// canonical name scan_request read, line the whole request (already checked
-// to be one JSON object). The reply is owned by the caller (as dispatch's). applied reports a state change: the
+// Host_Op_Proc answers one request for a registered op. req is already
+// validated and parsed (see parse_request): read arguments from req.obj; it
+// is freed after the call. The reply is owned by the caller (as dispatch's). applied reports a state change: the
 // server then rebuilds the frame before replying, as after an invoke.
-Host_Op_Proc :: #type proc(ctx: rawptr, frame: dagda.Frame, op: string, line: string) -> (reply: string, applied: bool)
+Host_Op_Proc :: #type proc(ctx: rawptr, frame: dagda.Frame, req: Request) -> (reply: string, applied: bool)
 
 Host_Op :: struct {
 	name:   string, // the request's "op" value; must outlive the server
@@ -95,7 +95,7 @@ op_access :: proc(srv: ^Server, op: string) -> (access: Op_Access, ok: bool) {
 }
 
 // find_host_op returns the registered op named op, the canonical name
-// scan_request returned for a request.
+// parse_request returned for a request.
 find_host_op :: proc(srv: ^Server, op: string) -> (host_op: Host_Op, ok: bool) {
 	for h in srv.host_ops[:srv.host_op_count] {
 		if h.name == op {
@@ -110,11 +110,11 @@ find_host_op :: proc(srv: ^Server, op: string) -> (host_op: Host_Op, ok: bool) {
 // request the server answers Malformed_Request without dispatching; known is
 // false for an op neither built in nor registered (Unknown_Operation).
 request_access :: proc(srv: ^Server, line: string) -> (access: Op_Access, known: bool, scanned: bool) {
-	op, ok := scan_request(line)
+	req, ok := parse_request(line)
 	if !ok {
 		return .Read, false, false
 	}
-	defer delete(op)
-	access, known = op_access(srv, op)
+	defer request_destroy(&req)
+	access, known = op_access(srv, req.op)
 	return access, known, true
 }

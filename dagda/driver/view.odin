@@ -216,26 +216,26 @@ server_register_view :: proc(srv: ^Server, view: ^View_Source) -> Host_Op_Error 
 }
 
 @(private = "file")
-view_op :: proc(ctx: rawptr, frame: dagda.Frame, op: string, line: string) -> (reply: string, applied: bool) {
-	return dispatch_view(frame, (^View_Source)(ctx)^, line), false
+view_op :: proc(ctx: rawptr, frame: dagda.Frame, req: Request) -> (reply: string, applied: bool) {
+	return dispatch_view_request(frame, (^View_Source)(ctx)^, req), false
 }
 
 // dispatch_view answers tree and capture. The reply is owned by the caller.
 dispatch_view :: proc(frame: dagda.Frame, view: View_Source, line: string) -> (reply: string) {
-	op, scanned := scan_request(line)
-	if !scanned || (op != "tree" && op != "capture") {
-		if scanned {
-			delete(op)
-		}
+	req, parsed := parse_request(line)
+	if !parsed {
 		return reply_error("Malformed_Request")
 	}
-	defer delete(op)
-	value, parse_err := json.parse_string(line, .JSON, true)
-	if parse_err != .None {
+	defer request_destroy(&req)
+	return dispatch_view_request(frame, view, req)
+}
+
+// dispatch_view_request answers a validated tree or capture request.
+dispatch_view_request :: proc(frame: dagda.Frame, view: View_Source, req: Request) -> (reply: string) {
+	op, obj, line := req.op, req.obj, req.line
+	if op != "tree" && op != "capture" {
 		return reply_error("Malformed_Request")
 	}
-	defer json.destroy_value(value)
-	obj, _ := value.(json.Object)
 	if view.info == nil {
 		return reply_error("Capture_Unavailable")
 	}

@@ -19,7 +19,9 @@ window events that startup queued, writes the PNG and the tree, and exits 0.
 It needs no display server: unless the environment (`SDL_VIDEO_DRIVER`, or
 its legacy spelling `SDL_VIDEODRIVER`) or the embedding process (an
 `SDL_HINT_VIDEO_DRIVER` it set) says otherwise, it uses
-SDL's `offscreen` video driver, falling back to `dummy`. Likewise it uses the
+SDL's `dummy` video driver, which needs no display server or GPU on Linux,
+macOS or Windows (`SDL_VIDEODRIVER=offscreen` also works where SDL can create
+an EGL context, as on Linux). Likewise it uses the
 `software` renderer unless `SDL_RENDER_DRIVER` or `SDL_HINT_RENDER_DRIVER`
 names another one. The host only fills hints that are unset, through the
 guard that already protects `SDL_QUIT_ON_LAST_WINDOW_CLOSE`. When the run
@@ -154,14 +156,17 @@ driver.server_register_op(&srv, {name = "dialog", access = .Read, ctx = &h, hand
   name, or of a built-in op (`inspect`, `invoke`, ...), is refused
   (`Duplicate`, `Built_In`), so two features cannot silently replace each
   other's handler.
-- Every request is read once by `driver.scan_request`, which checks that the
-  line is one JSON object and returns its top-level `"op"` with JSON escapes
-  decoded. The server, `dispatch`, `dispatch_edits`, registered handlers and
-  an authorization gate all route on that one value, so they cannot disagree:
-  `{"op":"capt\u0075re"}` is a capture everywhere. A request with no string
-  `"op"`, or with two top-level `"op"` keys (in any spelling), answers
-  `Malformed_Request` and reaches no handler. Ordinary requests cost the same
-  as before: one scan and one parse.
+- Every request is validated and parsed once by `driver.parse_request`. It
+  must be exactly one JSON object, by the full JSON grammar, with one string
+  top-level `"op"` (JSON escapes decoded). The resulting `driver.Request`
+  (`op`, the parsed `obj`, the `line`) is what the server, `dispatch`,
+  `dispatch_edits`, registered handlers and an authorization gate all read, so
+  they cannot disagree: `{"op":"capt\u0075re"}` is a capture everywhere. A
+  request that is not valid JSON, has no string `"op"`, or has two top-level
+  `"op"` keys in any spelling answers `Malformed_Request`, and no handler or
+  gate runs. Handlers read their arguments from `req.obj` and do not parse the
+  line again. Ordinary requests cost the same as before: one token pass and
+  one parse.
 - A handler that reports `applied` makes the server rebuild before replying,
   as after an `invoke`.
 
@@ -169,7 +174,7 @@ driver.server_register_op(&srv, {name = "dialog", access = .Read, ctx = &h, hand
 
 Every op, built-in or registered, has an access class.
 `driver.request_access(&srv, line)` returns the class of a request line from
-the same canonical scan the router uses (and `driver.op_access(&srv, op)` the
+the same validated parse the router uses (and `driver.op_access(&srv, op)` the
 class of a name). The server does not enforce it yet; it is the one place an
 authorization gate decides whether a connection may run a request:
 

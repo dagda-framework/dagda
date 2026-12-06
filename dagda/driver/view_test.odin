@@ -178,8 +178,22 @@ test_view_tree_and_capture_replies :: proc(t: ^testing.T) {
 	delete(r)
 }
 
+// Balanced brackets and a string "op", but not JSON. Each must be refused
+// before any registered handler or gate sees it.
 @(private = "file")
-vt_noop :: proc(ctx: rawptr, frame: dagda.Frame, op: string, line: string) -> (string, bool) {
+MALFORMED_PUNCTUATION := [?]string{
+	`{"op":"poke",}`,
+	`{"op" "poke"}`,
+	`{"op":"poke",,"x":1}`,
+	`{"op":"poke":"x"}`,
+	`{"op":"poke","x":[1,]}`,
+	`{"op":"poke","x":{"a" 1}}`,
+	`{,"op":"poke"}`,
+	`{"op":"poke"]`,
+}
+
+@(private = "file")
+vt_noop :: proc(ctx: rawptr, frame: dagda.Frame, req: Request) -> (string, bool) {
 	(^int)(ctx)^ += 1
 	return strings.clone(`{"ok":true,"host":true}`), true
 }
@@ -208,12 +222,12 @@ test_host_op_registry :: proc(t: ^testing.T) {
 	testing.expect(t, !ok)
 
 	routed :: proc(srv: ^Server, line: string) -> string {
-		op, scanned := scan_request(line)
-		if !scanned {
+		req, parsed := parse_request(line)
+		if !parsed {
 			return "<malformed>"
 		}
-		defer delete(op)
-		h, ok := find_host_op(srv, op)
+		defer request_destroy(&req)
+		h, ok := find_host_op(srv, req.op)
 		return ok ? h.name : ""
 	}
 	testing.expect_value(t, routed(&srv, `{"op":"capture","id":3}`), "capture")
@@ -235,6 +249,10 @@ test_host_op_registry :: proc(t: ^testing.T) {
 	testing.expect_value(t, routed(&srv, `{"id":3}`), "<malformed>")
 	testing.expect_value(t, routed(&srv, `["op","capture"]`), "<malformed>")
 	testing.expect_value(t, routed(&srv, ``), "<malformed>")
+	// Complete JSON grammar, not only balanced tokens.
+	for line in MALFORMED_PUNCTUATION {
+		testing.expect_value(t, routed(&srv, line), "<malformed>")
+	}
 
 	known, scanned: bool
 	access, known, scanned = request_access(&srv, `{"op":"capt\u0075re"}`)
@@ -245,6 +263,11 @@ test_host_op_registry :: proc(t: ^testing.T) {
 	testing.expect(t, scanned && !known)
 	_, _, scanned = request_access(&srv, `{"op":"tree","op":"invoke"}`)
 	testing.expect(t, !scanned)
+	for line in MALFORMED_PUNCTUATION {
+		_, _, scanned = request_access(&srv, line)
+		testing.expect(t, !scanned, line)
+	}
+	testing.expect_value(t, n, 0) // no handler ran for any line above
 
 	for i in srv.host_op_count ..< MAX_HOST_OPS {
 		testing.expect_value(t, server_register_op(&srv, {name = fmt.tprintf("op%d", i), handle = vt_noop}), Host_Op_Error.None)
@@ -289,7 +312,7 @@ test_host_ops_through_server :: proc(t: ^testing.T) {
 	fd, conn_ok := connect_unix(sock_path)
 	testing.expect(t, conn_ok)
 	defer posix.close(fd)
-	testing.expect(t, write_all(fd, "{\"op\":\"capture\",\"id\":2}\n{\"op\":\"inspect\",\"role\":\"counter.value\"}\n{\"op\":\"poke\"}\n{\"op\":\"tree\"}\n{\"op\":\"po\\u006be\"}\n{\"op\":\"poke\",\"op\":\"inspect\"}\n{\"op\":\"invoke\",\"op\":\"inspect\",\"id\":2,\"action\":\"activate\"}\n{\"op\":\"inspect\"\n"))
+	testing.expect(t, write_all(fd, "{\"op\":\"capture\",\"id\":2}\n{\"op\":\"inspect\",\"role\":\"counter.value\"}\n{\"op\":\"poke\"}\n{\"op\":\"tree\"}\n{\"op\":\"po\\u006be\"}\n{\"op\":\"poke\",\"op\":\"inspect\"}\n{\"op\":\"invoke\",\"op\":\"inspect\",\"id\":2,\"action\":\"activate\"}\n{\"op\":\"inspect\"\n{\"op\":\"poke\",}\n{\"op\" \"poke\"}\n{\"op\":\"poke\",\"x\":[1,]}\n"))
 	for _ in 0 ..< 2 {
 		_, failed := server_poll(&srv, &s.frame, test_counter_handle, &s.counter, &s, rebuild)
 		testing.expect(t, !failed)
@@ -304,6 +327,9 @@ test_host_ops_through_server :: proc(t: ^testing.T) {
 		`{"ok":false,"error":"Malformed_Request"}`, // two ops: neither runs
 		`{"ok":false,"error":"Malformed_Request"}`,
 		`{"ok":false,"error":"Malformed_Request"}`, // truncated ordinary request
+		`{"ok":false,"error":"Malformed_Request"}`, // malformed punctuation: no handler
+		`{"ok":false,"error":"Malformed_Request"}`,
+		`{"ok":false,"error":"Malformed_Request"}`,
 	}
 	for want in expect_prefix {
 		line, got := read_line(&r)
@@ -317,7 +343,7 @@ test_host_ops_through_server :: proc(t: ^testing.T) {
 	testing.expect_value(t, fake.last_rect, Pixel_Rect{16, 64, 328, 40})
 }
 
-// The built-in dispatchers read the op through scan_request too, so a
+// The built-in dispatchers read the op through parse_request too, so a
 // request every router sees the same way: escapes decode, a duplicate op is
 // refused before any handler runs.
 @(test)

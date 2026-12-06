@@ -123,29 +123,28 @@ dispatch_edits :: proc(
 	source: Edit_Source,
 	line: string,
 ) -> (reply: string, applied: bool) {
-	op, ok := scan_request(line)
+	req, ok := parse_request(line)
 	if !ok {
 		return reply_error("Malformed_Request"), false
 	}
-	defer delete(op)
-	return dispatch_edits_op(frame, handler, user_data, source, op, line)
+	defer request_destroy(&req)
+	return dispatch_edits_op(frame, handler, user_data, source, req)
 }
 
-// dispatch_edits_op is dispatch_edits for a line scan_request already
-// accepted, with its op: edits / preview / commit go to the edit source,
-// everything else to dispatch_op.
+// dispatch_edits_op is dispatch_edits for a request parse_request already
+// validated: edits / preview / commit go to the edit source, everything else
+// to dispatch_op.
 dispatch_edits_op :: proc(
 	frame: dagda.Frame,
 	handler: dagda.Action_Handler,
 	user_data: rawptr,
 	source: Edit_Source,
-	op: string,
-	line: string,
+	req: Request,
 ) -> (reply: string, applied: bool) {
-	if op == "edits" || op == "preview" || op == "commit" {
-		return dispatch_edit_op(source, line, op)
+	if req.op == "edits" || req.op == "preview" || req.op == "commit" {
+		return dispatch_edit_request(source, req)
 	}
-	return dispatch_op(frame, handler, user_data, op, line)
+	return dispatch_op(frame, handler, user_data, req)
 }
 
 // validate_live_edit_preconditions runs the shared precondition checks for
@@ -186,17 +185,22 @@ validate_live_edit_preconditions :: proc(
 	return "", true
 }
 
+// dispatch_edit_op answers one edits / preview / commit line. op is the
+// operation the caller already read; the line is validated again here.
 dispatch_edit_op :: proc(source: Edit_Source, line: string, op: string) -> (string, bool) {
-	value, parse_err := json.parse_string(line, .JSON, true)
-	if parse_err != .None {
+	req, ok := parse_request(line)
+	if !ok || req.op != op {
+		if ok {
+			request_destroy(&req)
+		}
 		return reply_error("Malformed_Request"), false
 	}
-	defer json.destroy_value(value)
-	obj, is_obj := value.(json.Object)
-	if !is_obj {
-		return reply_error("Malformed_Request"), false
-	}
+	defer request_destroy(&req)
+	return dispatch_edit_request(source, req)
+}
 
+dispatch_edit_request :: proc(source: Edit_Source, req: Request) -> (string, bool) {
+	obj, op, line := req.obj, req.op, req.line
 	raw_id, _, ok_id := extract_top_level_u64(line, "id")
 	if !ok_id {
 		return reply_error("Malformed_Request"), false

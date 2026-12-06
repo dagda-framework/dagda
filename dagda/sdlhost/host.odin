@@ -2833,7 +2833,7 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 		}
 	}
 	defer quit_hint_restore(&quit_hint)
-	// A headless run picks offscreen video and the software renderer unless
+	// A headless run picks dummy video and the software renderer unless
 	// the caller chose; both guards give the caller's hints back on every
 	// exit, and a guard that cannot snapshot fails the startup.
 	headless := run_is_headless(opts)

@@ -246,18 +246,18 @@ server_poll_source :: proc(
 						line := string(client.in_buf[:line_end])
 						reply: string
 						applied: bool
-						// One scan names the operation for every route.
-						if op, scanned := scan_request(line); !scanned {
+						// One validated parse names the operation for every route.
+						if req, parsed := parse_request(line); !parsed {
 							reply = reply_error("Malformed_Request")
 						} else {
-							if host_op, is_host := find_host_op(srv, op); is_host {
-								reply, applied = host_op.handle(host_op.ctx, frame^, op, line)
+							if host_op, is_host := find_host_op(srv, req.op); is_host {
+								reply, applied = host_op.handle(host_op.ctx, frame^, req)
 							} else if use_edits {
-								reply, applied = dispatch_edits_op(frame^, handler, user_data, source, op, line)
+								reply, applied = dispatch_edits_op(frame^, handler, user_data, source, req)
 							} else {
-								reply, applied = dispatch_op(frame^, handler, user_data, op, line)
+								reply, applied = dispatch_op(frame^, handler, user_data, req)
 							}
-							delete(op)
+							request_destroy(&req)
 						}
 
 						remaining := len(client.in_buf) - (nl + 1)
