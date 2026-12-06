@@ -151,7 +151,7 @@ Composition_Remap_Handler :: #type proc(user_data: rawptr, field_id: dagda.Objec
 
 // Navigation keys available to an application after host input handling.
 // Existing values keep their ordinals; new keys are appended.
-Key :: enum { Left, Right, Escape, Space, PageUp, PageDown, Home, End, Up, Down, Delete }
+Key :: enum { Left, Right, Escape, Space, PageUp, PageDown, Home, End, Up, Down, Delete, Enter }
 Key_Mod :: enum { Shift, Ctrl, Alt, GUI }
 Key_Mods :: bit_set[Key_Mod]
 
@@ -1219,17 +1219,21 @@ host_render :: proc(h: ^Host, screenshot_path := "") -> bool {
 	return ok
 }
 
-push_sdl_button_kind :: proc(window: ^sdl.Window, x, y: f32, down: bool, button: u8) -> bool {
+push_sdl_button_clicks :: proc(window: ^sdl.Window, x, y: f32, down: bool, button: u8, clicks: u8) -> bool {
 	win_id := sdl.GetWindowID(window)
 	ev: sdl.Event
 	ev.type = down ? .MOUSE_BUTTON_DOWN : .MOUSE_BUTTON_UP
 	ev.button.windowID = win_id
 	ev.button.button = button
 	ev.button.down = down
-	ev.button.clicks = 1
+	ev.button.clicks = clicks
 	ev.button.x = x
 	ev.button.y = y
 	return sdl.PushEvent(&ev)
+}
+
+push_sdl_button_kind :: proc(window: ^sdl.Window, x, y: f32, down: bool, button: u8) -> bool {
+	return push_sdl_button_clicks(window, x, y, down, button, 1)
 }
 
 push_sdl_button :: proc(window: ^sdl.Window, x, y: f32, down: bool) -> bool {
@@ -1243,6 +1247,21 @@ push_sdl_click :: proc(window: ^sdl.Window, x, y: f32) -> bool {
 		return false
 	}
 	return push_sdl_button(window, x, y, false)
+}
+
+// push_sdl_double_click injects a native two-click sequence (clicks=1 down/up
+// followed by clicks=2 down/up) into SDL3's event queue.
+push_sdl_double_click :: proc(window: ^sdl.Window, x, y: f32) -> bool {
+	if !push_sdl_button_clicks(window, x, y, true, sdl.BUTTON_LEFT, 1) {
+		return false
+	}
+	if !push_sdl_button_clicks(window, x, y, false, sdl.BUTTON_LEFT, 1) {
+		return false
+	}
+	if !push_sdl_button_clicks(window, x, y, true, sdl.BUTTON_LEFT, 2) {
+		return false
+	}
+	return push_sdl_button_clicks(window, x, y, false, sdl.BUTTON_LEFT, 2)
 }
 
 push_sdl_right_click :: proc(window: ^sdl.Window, x, y: f32) -> bool {
@@ -1612,6 +1631,20 @@ poll_control_stdin :: proc(
 					_ = os.flush(os.stdout)
 				} else {
 					fmt.println("CONTROL_ERR invalid click")
+					_ = os.flush(os.stdout)
+				}
+			}
+		} else if strings.has_prefix(line, "double-click ") {
+			rest := line[len("double-click "):]
+			sp := strings.index_byte(rest, ' ')
+			if sp >= 0 {
+				x, ok_x := strconv.parse_f32(rest[:sp])
+				y, ok_y := strconv.parse_f32(rest[sp + 1:])
+				if ok_x && ok_y && push_sdl_double_click(h.window, x, y) {
+					fmt.printf("CONTROL_OK double-click %.2f %.2f\n", x, y)
+					_ = os.flush(os.stdout)
+				} else {
+					fmt.println("CONTROL_ERR invalid double-click")
 					_ = os.flush(os.stdout)
 				}
 			}
@@ -2208,14 +2241,19 @@ host_dispatch_key_event :: proc(h: ^Host, ev: ^sdl.Event) -> (needs_rebuild: boo
 		needs_rebuild = true
 		return
 	}
-	// A focused button arms on Space-down and activates on
-	// Space-up, and a focused editable field owns Space, all four
-	// arrows, and Delete: none of these may also reach the app as
-	// an application key. (Plain arrows, Home, End, and Delete in
-	// a focused field were already consumed by the text stage above,
-	// and menus and IME composition consumed their keys earlier.)
+	// A focused button arms on Space-down and activates on Space-up, and
+	// owns Return/keypad Enter (including repeats and declined activations);
+	// a focused editable field owns Space, Return/keypad Enter, all four
+	// arrows, and Delete: none of these may also reach the app as an
+	// application key. (Plain arrows, Home, End, Delete, and Return/keypad
+	// Enter in a focused field were already consumed by the text stage above,
+	// and menus, open control popups, and IME composition consumed their keys
+	// earlier.)
 	if ev.type == .KEY_DOWN {
 		if ev.key.key == sdl.K_SPACE && (h.focus.has_space_pending || h.text_edit.focused) {
+			return
+		}
+		if (ev.key.key == sdl.K_RETURN || ev.key.key == sdl.K_KP_ENTER) && (h.focus.has_focus || h.text_edit.focused) {
 			return
 		}
 		if h.text_edit.focused {
@@ -2228,17 +2266,18 @@ host_dispatch_key_event :: proc(h: ^Host, ev: ^sdl.Event) -> (needs_rebuild: boo
 	if h.app.on_key != nil && ev.type == .KEY_DOWN {
 		key: Key
 		switch ev.key.key {
-		case sdl.K_LEFT:     key = .Left
-		case sdl.K_RIGHT:    key = .Right
-		case sdl.K_ESCAPE:   key = .Escape
-		case sdl.K_SPACE:    key = .Space
-		case sdl.K_PAGEUP:   key = .PageUp
-		case sdl.K_PAGEDOWN: key = .PageDown
-		case sdl.K_HOME:     key = .Home
-		case sdl.K_END:      key = .End
-		case sdl.K_UP:       key = .Up
-		case sdl.K_DOWN:     key = .Down
-		case sdl.K_DELETE:   key = .Delete
+		case sdl.K_LEFT:                   key = .Left
+		case sdl.K_RIGHT:                  key = .Right
+		case sdl.K_ESCAPE:                 key = .Escape
+		case sdl.K_SPACE:                  key = .Space
+		case sdl.K_PAGEUP:                 key = .PageUp
+		case sdl.K_PAGEDOWN:               key = .PageDown
+		case sdl.K_HOME:                   key = .Home
+		case sdl.K_END:                    key = .End
+		case sdl.K_UP:                     key = .Up
+		case sdl.K_DOWN:                   key = .Down
+		case sdl.K_DELETE:                 key = .Delete
+		case sdl.K_RETURN, sdl.K_KP_ENTER: key = .Enter
 		case: return
 		}
 		mods: Key_Mods

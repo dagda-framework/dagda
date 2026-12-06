@@ -21,6 +21,17 @@ Pointer_Event :: struct {
 	region:     Edge_Region, // captured at press; Interior for ordinary gestures
 }
 
+@(thread_local, private = "file")
+dispatch_pointer_clicks: u8
+
+// current_pointer_clicks returns the platform click count (1 for a single
+// press, 2 for a double-click, ...) while executing an App.on_pointer .Press
+// callback on this thread, and 0 on .Move, .Release, .Cancel, or outside
+// App.on_pointer.
+current_pointer_clicks :: proc() -> u8 {
+	return dispatch_pointer_clicks
+}
+
 // Pointer_Handler receives canvas pointer gesture events and returns true
 // when application state changed and the host should rebuild the frame.
 Pointer_Handler :: #type proc(user_data: rawptr, ev: Pointer_Event) -> bool
@@ -71,7 +82,10 @@ pointer_cancel :: proc(
 	}
 	p^ = {}
 	if handler != nil {
+		prev_clicks := dispatch_pointer_clicks
+		dispatch_pointer_clicks = 0
 		changed = handler(user_data, pe)
+		dispatch_pointer_clicks = prev_clicks
 	}
 	return true, changed
 }
@@ -144,13 +158,18 @@ pointer_handle_event :: proc(
 			p.last_point = canvas_p
 			p.moved = false
 			p.use_zoom = use_zoom
-			if handler(user_data, {
+			clicks := ev.button.clicks > 0 ? ev.button.clicks : 1
+			prev_clicks := dispatch_pointer_clicks
+			dispatch_pointer_clicks = clicks
+			changed := handler(user_data, {
 				phase      = .Press,
 				region     = p.region,
 				has_target = hit,
 				target_id  = p.target_id,
 				point      = canvas_p,
-			}) {
+			})
+			dispatch_pointer_clicks = prev_clicks
+			if changed {
 				res.changed = true
 			}
 			res.suppress_click = true
@@ -178,6 +197,8 @@ pointer_handle_event :: proc(
 			p.moved = true
 		}
 		p.last_point = canvas_p
+		prev_clicks := dispatch_pointer_clicks
+		dispatch_pointer_clicks = 0
 		res.changed = handler(user_data, {
 			phase      = .Move,
 			region     = p.region,
@@ -185,6 +206,7 @@ pointer_handle_event :: proc(
 			target_id  = p.target_id,
 			point      = canvas_p,
 		})
+		dispatch_pointer_clicks = prev_clicks
 		res.consumed = true
 		return res
 
@@ -209,7 +231,10 @@ pointer_handle_event :: proc(
 				point      = canvas_p,
 			}
 			p^ = {}
+			prev_clicks := dispatch_pointer_clicks
+			dispatch_pointer_clicks = 0
 			res.changed = handler(user_data, pe)
+			dispatch_pointer_clicks = prev_clicks
 			res.consumed = true
 			if !was_moved && had_target {
 				res.has_click_id = true
