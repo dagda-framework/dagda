@@ -120,6 +120,14 @@ jobs:
           SDL_VIDEODRIVER=dummy python3 examples/virtual-list/tests/e2e_virtual_list.py
           SDL_VIDEODRIVER=offscreen python3 examples/virtual-list/tests/e2e_virtual_list.py
 
+      - name: Run the system appearance and reduced-motion acceptance test (#170)
+        env:
+          SDL_AUDIODRIVER: dummy
+          NO_AT_BRIDGE: "1"
+        run: |
+          SDL_VIDEODRIVER=dummy python3 examples/appearance/tests/e2e_appearance.py
+          SDL_VIDEODRIVER=offscreen python3 examples/appearance/tests/e2e_appearance.py
+
       - name: Run the MIME clipboard and control-stdin file-drop acceptance test (#214)
         env:
           SDL_AUDIODRIVER: dummy
@@ -542,6 +550,13 @@ jobs:
           NO_AT_BRIDGE: "1"
         run: python3 examples/virtual-list/tests/e2e_virtual_list.py
 
+      - name: Run the system appearance and reduced-motion acceptance test (#170)
+        env:
+          SDL_VIDEODRIVER: dummy
+          SDL_AUDIODRIVER: dummy
+          NO_AT_BRIDGE: "1"
+        run: python3 examples/appearance/tests/e2e_appearance.py
+
       - name: Run the MIME clipboard and control-stdin file-drop acceptance test (#214)
         env:
           SDL_VIDEODRIVER: dummy
@@ -764,6 +779,7 @@ jobs:
           $env:LIB = "C:\vcpkg\installed\x64-windows\lib;$env:LIB"
           $env:PATH = "C:\vcpkg\installed\x64-windows\bin;$env:PATH"
           python examples/virtual-list/tests/e2e_virtual_list.py
+          python examples/appearance/tests/e2e_appearance.py
           python examples/clipboard-drop/tests/e2e_clipboard_drop.py
           python examples/animated-panel/tests/e2e_animated_panel.py
 
