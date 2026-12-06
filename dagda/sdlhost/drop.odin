@@ -40,17 +40,18 @@ File_Drop_Event :: struct {
 
 @(private = "package")
 Drop_State :: struct {
-	in_batch:  bool,
-	hovering:  bool,
-	has_point: bool,
-	point:     dagda.Point, // last logical window point seen during the drop
-	paths:     [dynamic]string,
+	in_batch:     bool,
+	batch_failed: bool,
+	hovering:     bool,
+	point:        dagda.Point, // last logical window point seen during the drop
+	paths:        [dynamic]string,
 }
 
 @(private = "package")
 drop_clear_paths :: proc(d: ^Drop_State) {
+	alloc := d.paths.allocator.procedure != nil ? d.paths.allocator : context.allocator
 	for p in d.paths {
-		delete(p)
+		delete(p, alloc)
 	}
 	clear(&d.paths)
 }
@@ -111,14 +112,13 @@ host_dispatch_drop_event :: proc(h: ^Host, ev: ^sdl.Event) -> bool {
 	case .DROP_BEGIN:
 		drop_clear_paths(&h.drop)
 		h.drop.in_batch = true
+		h.drop.batch_failed = false
 		h.drop.hovering = false
-		h.drop.has_point = false
 		h.drop.point = {}
 
 	case .DROP_POSITION:
 		win_point := dagda.Point{x = ev.drop.x, y = ev.drop.y}
 		h.drop.point = win_point
-		h.drop.has_point = true
 		phase: Drop_Phase = h.drop.hovering ? .Move : .Enter
 		h.drop.hovering = true
 		if h.app.on_drop_hover != nil {
@@ -135,39 +135,44 @@ host_dispatch_drop_event :: proc(h: ^Host, ev: ^sdl.Event) -> bool {
 		}
 
 	case .DROP_FILE:
-		if ev.drop.x != 0 || ev.drop.y != 0 || !h.drop.has_point {
-			h.drop.point = {x = ev.drop.x, y = ev.drop.y}
-			h.drop.has_point = true
+		// SDL3 DropEvent.x/y are always valid on DROP_FILE, including {0, 0}.
+		h.drop.point = {x = ev.drop.x, y = ev.drop.y}
+		if h.app.on_file_drop == nil || ev.drop.data == nil {
+			break
 		}
-		if ev.drop.data != nil {
-			path := string(ev.drop.data)
-			if len(path) > 0 {
-				if h.drop.in_batch {
-					cloned, err := strings.clone(path)
-					if err == nil {
-						append(&h.drop.paths, cloned)
-					}
-				} else {
-					single := [1]string{path}
-					if drop_deliver_files(h, single[:], h.drop.point) {
-						needs_rebuild = true
-					}
-				}
+		path := string(ev.drop.data)
+		if len(path) == 0 {
+			break
+		}
+		if h.drop.in_batch {
+			if h.drop.batch_failed {
+				break
+			}
+			alloc := h.drop.paths.allocator.procedure != nil ? h.drop.paths.allocator : context.allocator
+			cloned, clone_err := strings.clone(path, alloc)
+			if clone_err != nil || len(cloned) != len(path) {
+				delete(cloned, alloc)
+				drop_clear_paths(&h.drop)
+				h.drop.batch_failed = true
+				break
+			}
+			prev_len := len(h.drop.paths)
+			_, app_err := append(&h.drop.paths, cloned)
+			if app_err != nil || len(h.drop.paths) != prev_len + 1 {
+				delete(cloned, alloc)
+				drop_clear_paths(&h.drop)
+				h.drop.batch_failed = true
+			}
+		} else {
+			single := [1]string{path}
+			if drop_deliver_files(h, single[:], h.drop.point) {
+				needs_rebuild = true
 			}
 		}
 
 	case .DROP_TEXT:
-		// Preserve text drops into a focused editable field without
-		// invoking on_file_drop.
-		if ev.drop.data != nil && h.text_edit.focused {
-			text_ev: sdl.Event
-			text_ev.type = .TEXT_INPUT
-			text_ev.text.windowID = ev.drop.windowID
-			text_ev.text.text = ev.drop.data
-			if !host_dispatch_text_event(h, &text_ev) {
-				return false
-			}
-		}
+		// Preserve preexisting v0.4.0 behavior: DROP_TEXT is not routed into
+		// editable fields and does not invoke on_file_drop.
 
 	case .DROP_COMPLETE:
 		if h.drop.hovering {
@@ -185,14 +190,14 @@ host_dispatch_drop_event :: proc(h: ^Host, ev: ^sdl.Event) -> bool {
 				}
 			}
 		}
-		if len(h.drop.paths) > 0 {
+		if !h.drop.batch_failed && len(h.drop.paths) > 0 {
 			if drop_deliver_files(h, h.drop.paths[:], h.drop.point) {
 				needs_rebuild = true
 			}
 		}
 		drop_clear_paths(&h.drop)
 		h.drop.in_batch = false
-		h.drop.has_point = false
+		h.drop.batch_failed = false
 	}
 
 	if needs_rebuild {

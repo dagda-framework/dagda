@@ -1,7 +1,9 @@
 package sdlhost
 
+import "base:runtime"
 import "core:fmt"
 import "core:math"
+import "core:mem"
 import "core:os"
 import "core:strings"
 import "core:sync"
@@ -194,17 +196,57 @@ test_file_drop_canvas_letterbox_batch_hover_and_text_coexistence :: proc(t: ^tes
 	testing.expect_value(t, a.dropped_paths[0], "/tmp/standalone.pptx")
 	testing.expect_value(t, a.last_tgt, DRP_PANEL_ID)
 
-	// 4. DROP_TEXT coexistence: focus editable field, drop text -> inserts into field,
-	//    does NOT invoke on_file_drop.
+	// 4. DROP_TEXT preserves preexisting v0.4.0 behavior: neither mutates the
+	//    focused editable field nor invokes on_file_drop.
 	testing.expect(t, text_edit_focus_id(&h.text_edit, h.ime_window, &h.font, h.frame, h.app.text_edit, DRP_FIELD_ID, h.app.editable_text_targets, nil))
 	testing.expect(t, send_drop(&h, .DROP_BEGIN))
 	testing.expect(t, send_drop(&h, .DROP_TEXT, 250, 60, "dropped"))
 	testing.expect(t, send_drop(&h, .DROP_COMPLETE))
 	testing.expect_value(t, a.drop_calls, 3) // unchanged
-	testing.expect_value(t, a.field_text, "Hi dropped")
-	testing.expect_value(t, a.commits, 1)
+	testing.expect_value(t, a.field_text, "Hi ")
+	testing.expect_value(t, a.commits, 0)
 
-	// 5. Partial batch cleaned up without leaks on drop_destroy.
+	// 5. DROP_FILE at {0, 0} after a nonzero DROP_POSITION uses {0, 0} (left
+	//    letterbox -> canvas x=-100, in_canvas=false, has_target=false) and
+	//    never retains the previous nonzero position.
+	testing.expect(t, send_drop(&h, .DROP_BEGIN))
+	testing.expect(t, send_drop(&h, .DROP_POSITION, 350, 120))
+	testing.expect(t, send_drop(&h, .DROP_FILE, 0, 0, "/tmp/origin.png"))
+	testing.expect(t, send_drop(&h, .DROP_COMPLETE))
+	testing.expect_value(t, a.drop_calls, 4)
+	testing.expect(t, math.abs(a.last_point.x - (-100)) < 0.01 && math.abs(a.last_point.y) < 0.01)
+	testing.expect(t, !a.last_in_canvas)
+	testing.expect(t, !a.last_has_tgt)
+
+	// 6. When on_file_drop is nil, DROP_FILE does not allocate or buffer paths.
+	saved_cb := h.app.on_file_drop
+	h.app.on_file_drop = nil
+	testing.expect(t, send_drop(&h, .DROP_BEGIN))
+	testing.expect(t, send_drop(&h, .DROP_FILE, 150, 50, "/tmp/ignored.png"))
+	testing.expect_value(t, len(h.drop.paths), 0)
+	testing.expect(t, send_drop(&h, .DROP_COMPLETE))
+	h.app.on_file_drop = saved_cb
+
+	// 7. Failing allocator during multi-path batch drops cleanly with no leak
+	//    and delivers no partial batch.
+	fail_alloc := mem.Allocator{
+		procedure = proc(_: rawptr, mode: mem.Allocator_Mode, _: int, _: int, _: rawptr, _: int, _: runtime.Source_Code_Location) -> ([]byte, mem.Allocator_Error) {
+			if mode == .Free || mode == .Free_All {
+				return nil, nil
+			}
+			return nil, .Out_Of_Memory
+		},
+	}
+	drop_destroy(&h.drop)
+	h.drop.paths.allocator = fail_alloc
+	testing.expect(t, send_drop(&h, .DROP_BEGIN))
+	testing.expect(t, send_drop(&h, .DROP_FILE, 150, 50, "/tmp/oom1.png"))
+	testing.expect(t, send_drop(&h, .DROP_FILE, 150, 50, "/tmp/oom2.png"))
+	testing.expect(t, send_drop(&h, .DROP_COMPLETE))
+	testing.expect_value(t, a.drop_calls, 4) // no partial batch delivered
+	drop_destroy(&h.drop)
+
+	// 8. Partial batch cleaned up without leaks on drop_destroy.
 	testing.expect(t, send_drop(&h, .DROP_BEGIN))
 	testing.expect(t, send_drop(&h, .DROP_FILE, 150, 50, "/tmp/aborted.png"))
 	testing.expect_value(t, len(h.drop.paths), 1)
