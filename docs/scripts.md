@@ -82,6 +82,87 @@ and an `Action_Handler` sees `current_action_origin() == .Local`. `invoke` and
 the same validation, routing and rebuild), so it sees `.Driver`. The trace
 records both, below.
 
+## Portable tests (`.dtest`)
+
+A file ending in `.dtest` is a short test (#166) that the host compiles to the
+steps above when it loads it, so it runs through the same runtime, with the
+same flags, on Linux, macOS and Windows:
+
+```sh
+build/counter --script examples/counter/tests/portable/counter.dtest
+```
+
+```text
+# A comment: '#' not followed by a digit.
+test "a click adds one"
+  expect text "counter.value" == "0"
+  tap "counter.increment"
+  expect text "counter.value" == "1"
+
+test "a driver invoke reaches the same handler"
+  invoke "counter.increment"
+  expect text "counter.value" == "2"
+```
+
+**One app, one state.** A file runs in one app process, from top to bottom.
+A `test "name"` line starts a named section; it does not restart the app or
+reset anything, so each test starts from the state the previous one left
+(the counter's second test expects `2` because the first clicked once). To
+start from a fresh app, put the test in its own file. Indentation is for
+reading only.
+
+A **target** is a `"role"` or an object ID such as `#12`, optionally followed
+by `with text "..."`: `tap "menu.title" with text "File"`. The first match
+is used.
+
+**Object IDs are matched exactly**, as integers over the whole `u64`
+range, in `.dtest` and JSON scripts alike, and the trace records them
+exactly (geometry stays fractional). That includes the IDs the host
+generates for menu titles, which count down from 18446744073709551614. A
+literal above 18446744073709551615 (or a JSON number below
+-9223372036854775808) is refused when the script loads, exit 2.
+`#id with text "..."` must match both, including in `preview`, `commit` and
+`expect revision`.
+
+| Step | Compiles to |
+| --- | --- |
+| `tap T`, `right-tap T`, `hover T` | `click`, `right_click`, `move` |
+| `type "text"` / `type T "text"` | `text` / `click` T, then `text` |
+| `key NAME [times N]` | `key`, N times (1 to 1000). Names are case-insensitive: `Enter`, `shift+Right`, `primary+z` |
+| `preedit "text"` | `preedit` |
+| `invoke T [ACTION] [-> refused ERROR]` | `invoke` |
+| `expect C` / `wait C [within N ms\|s]` | `expect` / `wait` |
+| `expect revision T == N` | `driver` `{"op":"edits"}`, reply `{"ok":true,"revision":N}` |
+| `preview T EDIT rev N "text" [-> refused ERROR]` | `driver` `{"op":"preview"}` with a text argument |
+| `commit T EDIT rev N "text" [-> refused ERROR]` | `driver` `{"op":"commit"}` with a text argument |
+| `capture "path"`, `dump "path"` | `snap`, `tree` |
+
+A condition C is `text T == "..."`, `T` (it exists), `tree has T`,
+`tree missing T` (no such element), `shown T` (painted) or `hidden T` (in
+the tree, not painted: a closed menu's items). Driver requests given a role
+target are sent with the ID that role resolves to when the step runs.
+
+A file that does not compile is refused before the window opens, exit 2:
+`test typo.dtest:3: unknown step "press"; steps are ...`.
+
+**When a test fails**, with or without `--trace`, the run stops and exits 1.
+It prints the file and line, the test, the step as written, what was expected
+and what was found, and the absolute path of a PNG of the window as the step
+left it (`NAME.failure.png` in the app's working directory; every script
+failure writes one):
+
+```text
+test broken-paragraph.dtest:31 failed (test "a composition in B survives a remote paragraph and a heading commit", step 30): expect revision "heading" == 2
+  expected reply {"ok":true,"revision":2}, got {"ok":true,"id":1,"revision":1,"edits":[{"name":"rename","argument":"text"}]}
+  capture /home/me/run/broken-paragraph.failure.png
+  trace run.jsonl line 105 (the step starts at line 102)
+```
+
+The trace line is printed only with `--trace`. The examples are
+`examples/{counter,menu-bar,paragraph-interleaving}/tests/portable/*.dtest`;
+`tests/scripts/run_scripts.py` plays them and the failure above on every CI
+host.
+
 ## The trace
 
 JSON Lines: one record per thing that happened, in the order it happened.

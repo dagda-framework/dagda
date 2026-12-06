@@ -1,0 +1,44 @@
+# Adjacent object IDs above 2^53 and at 2^63-1 resolve exactly (#166 review).
+
+test "by role: the button, never the label beside it"
+  invoke "low.increment"
+  expect text "low.value" == "1"
+  tap "low.increment"
+  expect text "low.value" == "2"
+
+test "by literal ID"
+  invoke #9007199254740993
+  expect text #9007199254740992 == "3"
+  invoke #9007199254740992 -> refused Unsupported_Action
+  expect text "low.value" == "3"
+
+test "an ID with text must match both"
+  invoke #9007199254740993 with text "Low"
+  expect text "low.value" == "4"
+
+test "the largest addressable ID"
+  invoke "high.increment"
+  invoke #9223372036854775807
+  tap #9223372036854775807
+  expect text #9223372036854775806 == "3"
+  expect text "low.value" == "4"
+
+test "IDs above 2^63, by role and by literal"
+  invoke "big.increment"
+  invoke #9223372036854775809
+  tap "big.increment"
+  expect text #9223372036854775808 == "3 ping=0"
+  invoke #9223372036854775808 -> refused Unsupported_Action
+
+test "the generated menu title (max(u64)-1) and an app item in the same frame"
+  tap "menu.title" with text "Tools"
+  wait shown "tools.ping"
+  tap "tools.ping"
+  wait hidden "tools.ping"
+  tap #18446744073709551614
+  wait shown #9223372036854775810
+  key Escape
+  wait hidden "tools.ping"
+  invoke #9223372036854775810
+  expect text "big.value" == "3 ping=2"
+  expect text "low.value" == "4"

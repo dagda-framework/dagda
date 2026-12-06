@@ -1,0 +1,18 @@
+{"steps": [
+  {"invoke": {"id": 9007199254740993}, "name": "the button by its exact ID"},
+  {"expect": {"id": 9007199254740992, "text": "1"}},
+  {"invoke": {"id": 9223372036854775807}},
+  {"expect": {"id": 9223372036854775806, "text": "1"}},
+  {"invoke": {"id": 9223372036854775809}, "name": "an ID above i64"},
+  {"click": {"id": 18446744073709551614}, "name": "the generated menu title"},
+  {"wait": {"id": 9223372036854775810, "drawn": {}}},
+  {"click": {"role": "tools.ping"}},
+  {"expect": {"id": 9223372036854775808, "text": "1 ping=1"}},
+  {"expect": {"id": 18446744073709551615, "role": "marker.text", "text": "\u0000u64:18446744073709551614"}, "name": "\u0000u64:1 text that looks like a tag, at max(u64)"},
+  {"expect": {"id": "\u0000u64:18446744073709551615", "missing": true}, "name": "a string ID is not the number"},
+  {"expect": {"text": 18446744073709551614, "missing": true}, "name": "a number is not the text"},
+  {"driver": {"op": "edits", "id": 18446744073709551615, "note": "\u0000u64:5"}, "reply": {"ok": false}, "name": "a request carrying that text is traced as written"},
+  {"calls": [{"callback": "handle", "id": 9007199254740993, "origin": "driver"},
+  {"callback": "handle", "id": 9223372036854775807, "origin": "driver"},
+  {"callback": "handle", "id": 9223372036854775809, "origin": "driver"},
+  {"callback": "handle", "id": 9223372036854775810, "origin": "local"}]}]}

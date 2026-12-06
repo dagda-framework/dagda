@@ -526,7 +526,7 @@ jobs:
         env:
           SDL_VIDEODRIVER: dummy
           SDL_AUDIODRIVER: dummy
-        run: python3 tests/scripts/run_scripts.py --only counter,menu-bar,box-edit,file-shortcuts build/scripts-macos
+        run: python3 tests/scripts/run_scripts.py --only counter,menu-bar,box-edit,file-shortcuts,paragraph-interleaving,stable-ids build/scripts-macos
 
       - name: Run the macOS shortcuts process check
         run: python3 examples/shared-text/tests/macos_shortcuts_test.py
