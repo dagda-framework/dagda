@@ -301,8 +301,9 @@ test_styled_text_hit_test_caret_selection_and_ime :: proc(t: ^testing.T) {
 		testing.expect_value(t, h.text_edit.session.caret, off)
 	}
 
-	// 2. Active IME preedit over a styled selection ("Big" at 7..10) keeps transient
-	//    IME decorations separate from document styles and moves caret inside preedit.
+	// 2. Active IME preedit over a styled selection ("Big" at 7..10, Italic)
+	//    inherits the insertion style at sel_start (#145) while keeping transient
+	//    IME decorations (run.is_preedit) and moving the caret inside preedit.
 	dagda.set_caret(&h.text_edit.session, el.text, 7, false)
 	dagda.set_caret(&h.text_edit.session, el.text, 10, true)
 	testing.expect_value(t, dagda.begin_composition(&h.text_edit.session, "kanji", 0, 5), dagda.Edit_Error.None)
@@ -317,7 +318,7 @@ test_styled_text_hit_test_caret_selection_and_ime :: proc(t: ^testing.T) {
 		if run.is_preedit {
 			found_preedit = true
 			testing.expect(t, !run.underline)
-			testing.expect_value(t, run.style, Font_Style_Face.Regular)
+			testing.expect_value(t, run.style, Font_Style_Face.Italic)
 		}
 	}
 	testing.expect(t, found_preedit)
