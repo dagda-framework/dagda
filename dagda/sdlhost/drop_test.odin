@@ -216,11 +216,12 @@ test_file_drop_host_run_and_driver :: proc(t: ^testing.T) {
 	Run_State :: struct {
 		app:        Drop_Test_App,
 		handle:     Rebuild_Handle,
-		is_ready:   bool,
 		done:       bool,
 		sock_path:  string,
 		connected:  bool,
 		inspect_ok: bool,
+		worker:     ^thread.Thread,
+		watchdog:   ^thread.Thread,
 	}
 	rs: Run_State
 	rs.app.field_text = "Body"
@@ -233,63 +234,6 @@ test_file_drop_host_run_and_driver :: proc(t: ^testing.T) {
 	defer _ = os.remove(sock_dir)
 	rs.sock_path = fmt.tprintf("%s/x.sock", sock_dir)
 	defer _ = os.remove(rs.sock_path)
-
-	worker := thread.create_and_start_with_data(&rs, proc(p: rawptr) {
-		s := (^Run_State)(p)
-		ready := false
-		for _ in 0 ..< 300 {
-			if sync.atomic_load_explicit(&s.is_ready, .Acquire) {
-				ready = true
-				break
-			}
-			time.sleep(5 * time.Millisecond)
-		}
-		if !ready {
-			return
-		}
-		defer {
-			closed := false
-			for _ in 0 ..< 100 {
-				if sync.atomic_load_explicit(&s.done, .Acquire) {
-					closed = true
-					break
-				}
-				time.sleep(5 * time.Millisecond)
-			}
-			if !closed {
-				request_close(s.handle)
-			}
-		}
-
-		fd, ok := driver.connect_unix(s.sock_path)
-		if !ok {
-			return
-		}
-		s.connected = true
-		defer driver.close_socket(fd)
-
-		if driver.write_all(fd, "{\"op\":\"inspect\",\"role\":\"drop.slide\"}\n") {
-			reader := driver.Line_Reader{fd = fd}
-			if line, rok := driver.read_line(&reader); rok {
-				s.inspect_ok = strings.contains(line, `"ok":true`) && strings.contains(line, `"id":1`)
-				delete(line)
-			}
-		}
-
-		push_drop :: proc(kind: sdl.EventType, x: f32 = 0, y: f32 = 0, data: cstring = nil) {
-			ev: sdl.Event
-			ev.type = kind
-			ev.drop.x = x
-			ev.drop.y = y
-			ev.drop.data = data
-			_ = sdl.PushEvent(&ev)
-		}
-		push_drop(.DROP_BEGIN)
-		push_drop(.DROP_POSITION, 250, 120)
-		push_drop(.DROP_FILE, 250, 120, "/tmp/slide-img-1.png")
-		push_drop(.DROP_FILE, 250, 120, "/tmp/slide-img-2.png")
-		push_drop(.DROP_COMPLETE)
-	})
 
 	app := App{
 		title                 = "File Drop Test",
@@ -309,14 +253,62 @@ test_file_drop_host_run_and_driver :: proc(t: ^testing.T) {
 		on_ready = proc(d: rawptr, handle: Rebuild_Handle) {
 			s := (^Run_State)(d)
 			s.handle = handle
-			sync.atomic_store_explicit(&s.is_ready, true, .Release)
+			s.watchdog = thread.create_and_start_with_data(s, proc(p: rawptr) {
+				st := (^Run_State)(p)
+				for _ in 0 ..< 200 {
+					if sync.atomic_load_explicit(&st.done, .Acquire) {
+						return
+					}
+					time.sleep(10 * time.Millisecond)
+				}
+				request_close(st.handle)
+			})
+			s.worker = thread.create_and_start_with_data(s, proc(p: rawptr) {
+				st := (^Run_State)(p)
+				fd, ok := driver.connect_unix(st.sock_path)
+				if !ok {
+					sync.atomic_store_explicit(&st.done, true, .Release)
+					request_close(st.handle)
+					return
+				}
+				st.connected = true
+				defer driver.close_socket(fd)
+
+				if driver.write_all(fd, "{\"op\":\"inspect\",\"role\":\"drop.slide\"}\n") {
+					reader := driver.Line_Reader{fd = fd}
+					if line, rok := driver.read_line(&reader); rok {
+						st.inspect_ok = strings.contains(line, `"ok":true`) && strings.contains(line, `"id":1`)
+						delete(line)
+					}
+				}
+
+				push_drop :: proc(kind: sdl.EventType, x: f32 = 0, y: f32 = 0, data: cstring = nil) {
+					ev: sdl.Event
+					ev.type = kind
+					ev.drop.x = x
+					ev.drop.y = y
+					ev.drop.data = data
+					_ = sdl.PushEvent(&ev)
+				}
+				push_drop(.DROP_BEGIN)
+				push_drop(.DROP_POSITION, 250, 120)
+				push_drop(.DROP_FILE, 250, 120, "/tmp/slide-img-1.png")
+				push_drop(.DROP_FILE, 250, 120, "/tmp/slide-img-2.png")
+				push_drop(.DROP_COMPLETE)
+			})
 		},
 	}
 
 	code := run(app, {socket_path = rs.sock_path})
 	sync.atomic_store_explicit(&rs.done, true, .Release)
-	thread.join(worker)
-	thread.destroy(worker)
+	if rs.worker != nil {
+		thread.join(rs.worker)
+		thread.destroy(rs.worker)
+	}
+	if rs.watchdog != nil {
+		thread.join(rs.watchdog)
+		thread.destroy(rs.watchdog)
+	}
 
 	testing.expect_value(t, code, 0)
 	testing.expect(t, rs.connected)
