@@ -68,6 +68,11 @@ def fake_root(work):
     return root
 
 
+# The projects name the fake root in dagda.json; an inherited DAGDA_ROOT
+# would win over it.
+os.environ.pop("DAGDA_ROOT", None)
+
+
 def start(cli, project, log):
     return subprocess.Popen([cli, "dev", project, "--poll", "50"], stdout=log, stderr=subprocess.STDOUT,
                             stdin=subprocess.DEVNULL, start_new_session=True)

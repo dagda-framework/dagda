@@ -33,6 +33,7 @@ Usage: dev_loop_test.py CLI DAGDA_CLIENT [PARENT_DIR]
 POSIX only (it signals a process group); SDL_VIDEODRIVER defaults to dummy.
 """
 
+import atexit
 import json
 import os
 import queue
@@ -47,6 +48,31 @@ import time
 REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 
 
+LIVE_DEVS = []
+
+
+def stop_live_devs():
+    """On any exit, Ctrl+C every dev this test started (its process group,
+    so the app too), then kill what is left: a failed run leaves nothing."""
+    for p in LIVE_DEVS:
+        if p.poll() is None:
+            try:
+                os.killpg(p.pid, signal.SIGINT)
+            except ProcessLookupError:
+                pass
+    for p in LIVE_DEVS:
+        try:
+            p.wait(20)
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(p.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+
+
+atexit.register(stop_live_devs)
+
+
 def fail(msg):
     print(f"FAIL: {msg}", flush=True)
     sys.exit(1)
@@ -55,6 +81,9 @@ def fail(msg):
 class Dev:
     def __init__(self, cli, project, sock, extra_env=None, app_args=None):
         env = dict(os.environ)
+        # The project names its Dagda root (the held-compiler stand-in) in
+        # dagda.json; an inherited DAGDA_ROOT would win over it.
+        env.pop("DAGDA_ROOT", None)
         env.update(extra_env or {})
         env.setdefault("SDL_VIDEODRIVER", "dummy")
         env.setdefault("SDL_AUDIODRIVER", "dummy")
@@ -62,6 +91,7 @@ class Dev:
             [cli, "dev", project, "--poll", "100", "--"] + (app_args or ["--control-stdin", "--socket", sock]),
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
             text=True, bufsize=1, env=env, start_new_session=True)
+        LIVE_DEVS.append(self.proc)
         self.lines = queue.Queue()
         self.log = []
         threading.Thread(target=self._read, daemon=True).start()
@@ -193,7 +223,7 @@ def change_during_build(dev, main_odin, slow, started, first, second, want_text,
     if os.path.exists(started):
         os.remove(started)
     first()
-    deadline = time.monotonic() + 30
+    deadline = time.monotonic() + 300  # the held build compiles first; slow on a loaded machine
     while not os.path.exists(started):
         if time.monotonic() > deadline:
             fail(f"{what}: the slowed build never started")
@@ -269,7 +299,10 @@ def main():
     print("== edit GREETING and save: restart with the new text, same window, same name", flush=True)
     t0 = time.monotonic()
     edit(main_odin, 'GREETING :: "Hello"', 'GREETING :: "Howdy"')
-    dev.expect(lambda l: "restarted in" in l, "restart")
+    line = dev.expect(lambda l: "restarted in" in l, "restart")
+    swap = float(line.rsplit("restarted in ", 1)[1].rstrip("s"))
+    if swap > 5:
+        fail(f"closing the old app and starting the new build took {swap}s")
     dev.expect(lambda l: l == f"Listening {sock}", "app socket after restart")
     wait_text(dc, sock, "loop_demo.greeting", "Howdy, Ada!")
     took = time.monotonic() - t0
@@ -279,7 +312,9 @@ def main():
         fail(f"window size changed across the restart: {before.get('win')} -> {after.get('win')}")
     if before.get("pos") and after.get("pos") != before.get("pos"):
         fail(f"window position changed across the restart: {before.get('pos')} -> {after.get('pos')}")
-    if took > 30:
+    # took includes the build, which a loaded machine slows; the swap itself
+    # ("restarted in") is checked below.
+    if took > 300:
         fail(f"restart took {took:.1f}s")
 
     print("== save a syntax error: the build fails, the running app is untouched", flush=True)
