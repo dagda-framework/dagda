@@ -325,3 +325,203 @@ test_styled_text_hit_test_caret_selection_and_ime :: proc(t: ^testing.T) {
 	pre_cx, pre_cy, _ := text_edit_caret_pos(&h.text_edit, &h.font, h.frame, el.bounds, el.text, true)
 	testing.expect(t, pre_cx > el.bounds.x && pre_cy >= el.bounds.y)
 }
+
+@(test)
+test_styled_text_overflowing_aligned_scroll_home_end_hit_test_and_ime :: proc(t: ^testing.T) {
+	sync.mutex_guard(&sdl_test_mu)
+	if !sdl.Init({.VIDEO}) {
+		testing.fail_now(t, "SDL_Init failed")
+	}
+	defer sdl.Quit()
+
+	window := sdl.CreateWindow("Overflow Aligned Scroll", 480, 220, {})
+	if window == nil {
+		testing.fail_now(t, "SDL_CreateWindow failed")
+	}
+	defer sdl.DestroyWindow(window)
+
+	// 100 'W' chars (~2200pt wide) in a 440pt field, plus a short second paragraph "hi".
+	long_w: [103]u8
+	for i in 0 ..< 100 { long_w[i] = 'W' }
+	long_w[100] = '\n'
+	long_w[101] = 'h'
+	long_w[102] = 'i'
+	text := string(long_w[:])
+
+	for align in ([?]dagda.Label_H_Align{.Right, .Center}) {
+		f: ST_Fixture
+		st_fixture_init(&f, true)
+		f.text = text
+		f.aligns = {
+			{paragraph = 0, align = align},
+			{paragraph = 1, align = align},
+		}
+		f.styled_list[0] = {
+			id               = 1,
+			spans            = nil,
+			paragraph_aligns = f.aligns[:],
+		}
+
+		h := Host{
+			window     = window,
+			ime_window = window,
+			app = App{
+				title                  = "Overflow Aligned",
+				width                  = 480,
+				height                 = 220,
+				user_data              = &f,
+				canvas                 = st_fixture_canvas,
+				text_edit              = {enabled = true},
+				editable_text_targets  = f.editable_ids[:],
+				multiline_text_targets = f.multiline_ids[:],
+				styled_texts           = f.styled_list[:],
+			},
+			viewport = {width = 480, height = 220},
+		}
+		defer {
+			font_destroy(&h.font)
+			delete(h.styled_texts); delete(h.styled_text_spans); delete(h.styled_text_aligns)
+			delete(h.toggle_buttons); delete(h.label_styles)
+			text_edit_destroy(&h.text_edit)
+			dagda.frame_destroy(&h.driver_frame); dagda.frame_destroy(&h.frame)
+		}
+		if !testing.expect(t, font_init(&h.font)) { return }
+		testing.expect(t, host_rebuild_frame(&h))
+		testing.expect(t, text_edit_focus_id(&h.text_edit, window, &h.font, h.frame, h.app.text_edit, 1, h.app.editable_text_targets, h.app.multiline_text_targets))
+
+		el, found := dagda.find(h.frame, 1)
+		testing.expect(t, found)
+		tx, _, _, _, view_w, _ := text_edit_multiline_layout(h.frame, el.bounds)
+
+		// Check Home (0), End (100) of overflowing paragraph 0, and Home (101), End (103) of short paragraph 1.
+		for target_off in ([?]int{0, 100, 101, 103}) {
+			dagda.set_caret(&h.text_edit.session, el.text, target_off, false)
+			text_edit_update_ime_area(&h.text_edit, window, &h.font, h.frame, h.app.text_edit, h.app.editable_text_targets, h.app.multiline_text_targets)
+			cx, cy, cpx := text_edit_caret_pos(&h.text_edit, &h.font, h.frame, el.bounds, el.text, true)
+			testing.expect(t, cx >= tx - 1 && cx <= tx + view_w + 1)
+
+			// IME candidate area cursor must also lie inside the field width.
+			area: sdl.Rect
+			cursor: c.int
+			testing.expect(t, sdl.GetTextInputArea(window, &area, &cursor))
+			testing.expect(t, cursor >= 0 && cursor <= area.w)
+
+			// Click hit-testing at the scrolled caret must land back on target_off!
+			_ = text_edit_click_id(&h.text_edit, window, &h.font, h.frame, h.app.text_edit, 1, cx, h.app.editable_text_targets, false, cy + cpx * 0.5, h.app.multiline_text_targets)
+			testing.expect_value(t, h.text_edit.session.caret, target_off)
+		}
+	}
+}
+
+@(test)
+test_styled_text_preserves_label_style_defaults_on_partial_span :: proc(t: ^testing.T) {
+	sync.mutex_guard(&sdl_test_mu)
+	w, ht := c.int(480), c.int(220)
+	surf_plain := sdl.CreateSurface(w, ht, .RGBA32)
+	surf_under := sdl.CreateSurface(w, ht, .RGBA32)
+	if !testing.expect(t, surf_plain != nil && surf_under != nil) {
+		if surf_plain != nil { sdl.DestroySurface(surf_plain) }
+		if surf_under != nil { sdl.DestroySurface(surf_under) }
+		return
+	}
+	defer sdl.DestroySurface(surf_plain)
+	defer sdl.DestroySurface(surf_under)
+
+	r_plain := sdl.CreateSoftwareRenderer(surf_plain)
+	r_under := sdl.CreateSoftwareRenderer(surf_under)
+	if !testing.expect(t, r_plain != nil && r_under != nil) {
+		if r_plain != nil { sdl.DestroyRenderer(r_plain) }
+		if r_under != nil { sdl.DestroyRenderer(r_under) }
+		return
+	}
+	defer sdl.DestroyRenderer(r_plain)
+	defer sdl.DestroyRenderer(r_under)
+
+	Label_Case :: struct {
+		el:     [1]dagda.Canvas_Element,
+		styles: [1]dagda.Label_Style_Entry,
+		spans:  [1]dagda.Text_Style_Span,
+		rich:   [1]dagda.Styled_Text_Entry,
+	}
+	make_canvas :: proc(ud: rawptr) -> dagda.Canvas {
+		lc := (^Label_Case)(ud)
+		lc.el[0] = {info = {id = 1, role = "title"}, kind = .Label, text = "TITLE", bounds = {x = 20, y = 20, width = 440, height = 180}}
+		return {size = {width = 480, height = 220}, elements = lc.el[:]}
+	}
+
+	lc := Label_Case{
+		styles = {{id = 1, style = {font_size = 48, align = .Center, valign = .Middle}}},
+		spans  = {{start = 0, end = 1, style = {underline = true}}},
+	}
+	lc.rich[0] = {id = 1, spans = lc.spans[:]}
+
+	hp := Host{
+		renderer = r_plain,
+		app = App{
+			title        = "Plain 48pt Title",
+			width        = 480,
+			height       = 220,
+			user_data    = &lc,
+			canvas       = make_canvas,
+			label_styles = lc.styles[:],
+		},
+		viewport = {width = 480, height = 220},
+	}
+	hu := Host{
+		renderer = r_under,
+		app = App{
+			title        = "Underlined 48pt Title",
+			width        = 480,
+			height       = 220,
+			user_data    = &lc,
+			canvas       = make_canvas,
+			label_styles = lc.styles[:],
+			styled_texts = lc.rich[:],
+		},
+		viewport = {width = 480, height = 220},
+	}
+	defer {
+		font_destroy(&hp.font)
+		delete(hp.label_styles); delete(hp.toggle_buttons); delete(hp.styled_texts); delete(hp.styled_text_spans); delete(hp.styled_text_aligns)
+		dagda.frame_destroy(&hp.driver_frame); dagda.frame_destroy(&hp.frame)
+
+		font_destroy(&hu.font)
+		delete(hu.label_styles); delete(hu.toggle_buttons); delete(hu.styled_texts); delete(hu.styled_text_spans); delete(hu.styled_text_aligns)
+		dagda.frame_destroy(&hu.driver_frame); dagda.frame_destroy(&hu.frame)
+	}
+	if !testing.expect(t, font_init(&hp.font) && font_init(&hu.font)) { return }
+	testing.expect(t, host_rebuild_frame(&hp) && host_rebuild_frame(&hu))
+	host_draw(&hp); sdl.FlushRenderer(r_plain)
+	host_draw(&hu); sdl.FlushRenderer(r_under)
+
+	// Measure ink bounding box inside the label interior (x=24..456, y=24..y_limit).
+	// Background fill is {31, 36, 47, 255}.
+	ink_bounds :: proc(s: ^sdl.Surface, y_limit := 196) -> (x0, y0, x1, y1: int) {
+		x0, y0, x1, y1 = 9999, 9999, -1, -1
+		for y in 24 ..< y_limit {
+			for x in 24 ..< 456 {
+				px: sdl.Color
+				_ = sdl.ReadSurfacePixel(s, c.int(x), c.int(y), &px.r, &px.g, &px.b, &px.a)
+				if px.r > 60 || px.g > 65 || px.b > 80 {
+					if x < x0 { x0 = x }
+					if y < y0 { y0 = y }
+					if x > x1 { x1 = x }
+					if y > y1 { y1 = y }
+				}
+			}
+		}
+		return
+	}
+
+	px0, py0, px1, py1 := ink_bounds(surf_plain)
+	// Glyph ink bounds (above the underline band) must match the unstyled 48pt centered TITLE bit-for-bit!
+	gx0, gy0, gx1, gy1 := ink_bounds(surf_under, py1 + 1)
+	_, _, _, uy1 := ink_bounds(surf_under)
+
+	testing.expect(t, px0 > 140 && py0 > 70)
+	testing.expect_value(t, gx0, px0)
+	testing.expect_value(t, gy0, py0)
+	testing.expect_value(t, gx1, px1)
+	testing.expect_value(t, gy1, py1)
+	testing.expect(t, uy1 > py1) // underline painted below baseline under 'T'
+}

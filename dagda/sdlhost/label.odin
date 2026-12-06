@@ -89,7 +89,26 @@ label_draw :: proc(h: ^Host, bounds: dagda.Rect, text: string, style: dagda.Labe
 		if rich, has_rich := dagda.styled_text_of(h.frame, id); has_rich {
 			prev_clip, prev_clip_enabled := text_box_push_interior_clip(r, bounds, scale_x, scale_y)
 			defer text_box_pop_clip(r, prev_clip, prev_clip_enabled)
-			layout := styled_text_layout_build(&h.font, h.frame, bounds, text, rich, color)
+			default_px: f32 = 0
+			if size, ok := dagda.label_style_font_size(style); ok {
+				default_px = size * (h.frame.has_canvas ? h.frame.transform.scale : 1)
+			}
+			default_align := style.align.? or_else dagda.Label_H_Align.Left
+			default_valign := dagda.Label_V_Align.Top
+			if styled {
+				default_valign = style.valign.? or_else (label_is_multiline(text) ? dagda.Label_V_Align.Top : dagda.Label_V_Align.Middle)
+			}
+			layout := styled_text_layout_build(
+				&h.font,
+				h.frame,
+				bounds,
+				text,
+				rich,
+				color,
+				default_px = default_px,
+				default_align = default_align,
+				default_valign = default_valign,
+			)
 			defer styled_text_layout_destroy(&layout)
 			palette := editing_palette(h.app.editing_colors, color, {31, 36, 47, 255})
 			styled_text_layout_draw(&layout, h, bounds, palette, false, 0, 0, scale_x, scale_y)
