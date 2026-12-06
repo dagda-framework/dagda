@@ -448,11 +448,52 @@ test_dropdown_pointer_choose_outside_click_and_text_focus :: proc(t: ^testing.T)
 	dd_click(&h, dd_centre(&h, DD_SIZE))
 	dd_click(&h, dd_centre(&h, DD_SIZE))
 	testing.expect(t, !dd_expanded(&h, DD_SIZE))
-	// Without keep_text_focus_on_press the field blurs like any button press.
+	// Kept text focus: after Escape the keyboard is still in the document.
+	dd_click(&h, dd_centre(&h, DD_SIZE))
+	dd_key(&h, sdl.K_ESCAPE)
+	testing.expect(t, h.text_edit.focused && h.text_edit.active_id == DD_FIELD)
+	testing.expect(t, !h.focus.has_focus)
+	testing.expect_value(t, h.text_edit.session.anchor, 6)
+	// Without keep_text_focus_on_press the press moves focus to the control.
 	a.keep_focus = false
 	dd_click(&h, dd_centre(&h, DD_SIZE))
 	testing.expect(t, !h.text_edit.focused)
+	testing.expect(t, h.focus.has_focus && h.focus.focused_id == DD_SIZE)
 	dd_key(&h, sdl.K_ESCAPE)
+}
+
+// Review (#142): a pointer-opened list must return the keyboard to its
+// control, not to the button focused before the press.
+@(test)
+test_dropdown_pointer_open_focuses_control :: proc(t: ^testing.T) {
+	sync.mutex_guard(&sdl_test_mu)
+	a: DD_App
+	h, ok := dd_setup(t, &a)
+	defer dd_destroy(&h, &a)
+	if !ok { return }
+	h.focus = {has_focus = true, focused_id = DD_PLAIN}
+	dd_click(&h, dd_centre(&h, DD_SIZE))
+	testing.expect(t, dd_expanded(&h, DD_SIZE))
+	testing.expect(t, h.focus.has_focus && h.focus.focused_id == DD_SIZE)
+	dd_key(&h, sdl.K_ESCAPE)
+	dd_key(&h, sdl.K_RETURN)
+	testing.expect(t, dd_expanded(&h, DD_SIZE))
+	testing.expect_value(t, a.activates, 0)
+	dd_key(&h, sdl.K_ESCAPE)
+
+	// .Editable: a chevron press gives the field text focus.
+	h.focus = {has_focus = true, focused_id = DD_PLAIN}
+	el, _ := dagda.find(h.frame, DD_ZOOM)
+	dd_click(&h, {el.bounds.x + el.bounds.width - 4, el.bounds.y + 10})
+	testing.expect(t, dd_expanded(&h, DD_ZOOM))
+	testing.expect(t, !h.focus.has_focus)
+	testing.expect(t, h.text_edit.focused && h.text_edit.active_id == DD_ZOOM)
+	dd_key(&h, sdl.K_ESCAPE)
+	dd_key(&h, sdl.K_RETURN) // now submits the field's text
+	if testing.expect_value(t, len(a.choices), 1) {
+		testing.expect_value(t, a.choices[0].choice.kind, Dropdown_Choice_Kind.Text)
+	}
+	testing.expect_value(t, a.activates, 0)
 }
 
 @(test)

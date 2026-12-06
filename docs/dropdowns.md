@@ -118,10 +118,13 @@ Tooltips are hidden while a list is open.
 
 ## Focus
 
-Opening, choosing and cancelling never move keyboard focus or end the focused text session (caret, selection, preedit). Focus is therefore wherever it was when the list opened:
+Choosing and cancelling never move keyboard focus or end the focused text session (caret, selection, preedit). Focus is wherever the open left it:
 
-- **Keyboard opening:** focus is on the control, so Enter reopens it after Escape.
-- **Pointer opening:** a press on a dropdown follows the same rule as any button press. A focused text field blurs, unless `App.keep_text_focus_on_press` returns true for that press. Toolbars normally return true, so the document keeps its caret and selection while the person picks a size.
+- **Keyboard opening:** focus is already on the control. After Escape, Enter reopens the list.
+- **Pointer opening:** an opening press focuses the control, so the keyboard returns to it when the list closes.
+  - A `.List` control takes keyboard focus. Any focused text field blurs, and a previously focused button loses focus.
+  - An `.Editable` chevron press gives its field text focus.
+- **Exception:** when a text field is focused and `App.keep_text_focus_on_press` returns true for that press, the field keeps focus, caret, selection and preedit. Toolbars over a document normally do this, so the person can pick a size without losing their place.
 
 ## Local and driver paths
 

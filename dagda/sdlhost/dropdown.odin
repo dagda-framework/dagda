@@ -666,13 +666,7 @@ dropdown_handle_mouse_event :: proc(h: ^Host, ev: ^sdl.Event) -> (consumed: bool
 		if !ok {
 			return false, false
 		}
-		if h.text_edit.focused && h.text_edit.active_id != e.id {
-			hover, _ := hover_target(h, p)
-			keep := h.app.keep_text_focus_on_press != nil && h.app.keep_text_focus_on_press(h.app.user_data, hover)
-			if !keep && text_edit_blur(&h.text_edit, h.ime_window) {
-				h.needs_redraw = true
-			}
-		}
+		dropdown_focus_on_press(h, e, p)
 		dropdown_open(h, e)
 		h.popup.swallow_up = true
 		return true, false
@@ -685,6 +679,36 @@ dropdown_handle_mouse_event :: proc(h: ^Host, ev: ^sdl.Event) -> (consumed: bool
 		return control_popup_is_open(h), false
 	}
 	return false, false
+}
+
+// dropdown_focus_on_press moves focus to the control a press opens, so the
+// keyboard returns there when the list closes: keyboard focus on a .List
+// button, text focus on an .Editable field. The one exception is a focused
+// text field that App.keep_text_focus_on_press keeps for this press (a
+// toolbar over a document): it keeps focus, caret, selection and preedit.
+@(private = "file")
+dropdown_focus_on_press :: proc(h: ^Host, e: ^dagda.Dropdown_Entry, p: dagda.Point) {
+	if h.text_edit.focused && h.text_edit.active_id == e.id {
+		return
+	}
+	if h.text_edit.focused {
+		hover, _ := hover_target(h, p)
+		if h.app.keep_text_focus_on_press != nil && h.app.keep_text_focus_on_press(h.app.user_data, hover) {
+			return
+		}
+	}
+	h.needs_redraw = true
+	switch e.kind {
+	case .None:
+	case .List:
+		_ = text_edit_blur(&h.text_edit, h.ime_window)
+		_ = focus_cancel_pending_space(&h.focus)
+		h.focus.has_focus = true
+		h.focus.focused_id = e.id
+	case .Editable:
+		_ = focus_clear(&h.focus)
+		_ = text_edit_focus_id(&h.text_edit, h.ime_window, &h.font, h.frame, h.app.text_edit, e.id, h.app.editable_text_targets, h.app.multiline_text_targets)
+	}
 }
 
 // dropdown_draw_chevron paints the open/closed arrow centred in zone.
