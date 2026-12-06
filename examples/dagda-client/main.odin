@@ -20,7 +20,7 @@ usage :: proc() {
 	fmt.eprintln("       dagda-client [--token-file <path>] <socket-path> preview <id> <edit> <base_revision> rect <x> <y> <width> <height>")
 	fmt.eprintln("       dagda-client [--token-file <path>] <socket-path> commit  <id> <edit> <base_revision> text <text>")
 	fmt.eprintln("       dagda-client [--token-file <path>] <socket-path> commit  <id> <edit> <base_revision> rect <x> <y> <width> <height>")
-	fmt.eprintln("       dagda-client [--token-file <path>] <socket-path> raw     <json>")
+	fmt.eprintln("       dagda-client [--token-file <path>] <socket-path> [--window <id>] raw <json>")
 	fmt.eprintln("       (or set DAGDA_TOKEN_FILE=<path> to authenticate before issuing the command)")
 }
 
@@ -91,7 +91,34 @@ run_client :: proc() -> int {
 			usage()
 			return 2
 		}
-		strings.write_string(&b, args[2])
+		if has_window {
+			raw_wid, has_json_wid, ok_json_wid := driver.extract_optional_window_id(args[2])
+			if has_json_wid {
+				if !ok_json_wid {
+					fmt.eprintln("dagda-client: invalid JSON \"window\" field combined with --window")
+					return 2
+				}
+				if raw_wid != window_id {
+					fmt.eprintf("dagda-client: conflicting --window %d and JSON \"window\":%d\n", window_id, raw_wid)
+					return 2
+				}
+				strings.write_string(&b, args[2])
+			} else {
+				trimmed := strings.trim_space(args[2])
+				if len(trimmed) < 2 || trimmed[0] != '{' || trimmed[len(trimmed)-1] != '}' {
+					fmt.eprintln("dagda-client: --window requires a JSON object payload for raw")
+					return 2
+				}
+				inner := strings.trim_space(trimmed[1:len(trimmed)-1])
+				if len(inner) == 0 {
+					fmt.sbprintf(&b, "{{\"window\":%d}}", window_id)
+				} else {
+					fmt.sbprintf(&b, "{{\"window\":%d,%s}}", window_id, inner)
+				}
+			}
+		} else {
+			strings.write_string(&b, args[2])
+		}
 	case "tree":
 		if len(args) != 2 {
 			usage()

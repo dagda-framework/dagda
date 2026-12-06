@@ -22,6 +22,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[3]
@@ -39,13 +40,66 @@ def find_odin() -> str:
     raise RuntimeError("Could not locate Odin compiler")
 
 
-def run_client(client_exe: pathlib.Path, sock: str, *args: str, allow_error: bool = False) -> dict:
+class FixtureCapture:
+    """Drains a fixture's stdout/stderr in background threads to avoid pipe
+    stalls on Windows and to attach full fixture logs on any failure."""
+
+    def __init__(self, proc: subprocess.Popen) -> None:
+        self.proc = proc
+        self.stdout_lines: list[str] = []
+        self.stderr_lines: list[str] = []
+        self._lock = threading.Lock()
+        self._ready = threading.Event()
+        self._t_out = threading.Thread(target=self._drain, args=(proc.stdout, self.stdout_lines, True), daemon=True)
+        self._t_err = threading.Thread(target=self._drain, args=(proc.stderr, self.stderr_lines, False), daemon=True)
+        self._t_out.start()
+        self._t_err.start()
+
+    def _drain(self, stream, dest: list[str], watch_ready: bool) -> None:
+        if stream is None:
+            return
+        try:
+            for line in stream:
+                with self._lock:
+                    dest.append(line)
+                if watch_ready and line.startswith("READY "):
+                    self._ready.set()
+        except Exception:
+            pass
+
+    def wait_ready(self, timeout: float = 10.0) -> None:
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if self._ready.wait(timeout=0.05):
+                return
+            if self.proc.poll() is not None:
+                raise RuntimeError(f"Fixture exited early (rc={self.proc.returncode})\n{self.summary()}")
+        raise RuntimeError(f"Timed out waiting for fixture READY line\n{self.summary()}")
+
+    def summary(self) -> str:
+        with self._lock:
+            out = "".join(self.stdout_lines)
+            err = "".join(self.stderr_lines)
+        return f"fixture rc={self.proc.poll()}\n--- fixture stdout ---\n{out}--- fixture stderr ---\n{err}"
+
+    def join(self, timeout: float = 2.0) -> None:
+        self._t_out.join(timeout=timeout)
+        self._t_err.join(timeout=timeout)
+
+
+def run_client(
+    client_exe: pathlib.Path,
+    sock: str,
+    *args: str,
+    allow_error: bool = False,
+    timeout: float = 10.0,
+) -> dict:
     proc = subprocess.run(
         [str(client_exe), sock, *args],
         capture_output=True,
         text=True,
         encoding="utf-8",
-        timeout=15,
+        timeout=timeout,
     )
     if proc.returncode != 0 and not allow_error:
         raise RuntimeError(
@@ -55,18 +109,30 @@ def run_client(client_exe: pathlib.Path, sock: str, *args: str, allow_error: boo
     return json.loads(proc.stdout.strip())
 
 
-def wait_for_windows(client_exe: pathlib.Path, sock: str, expected_count: int, timeout: float = 10.0) -> dict:
+def wait_for_windows(
+    client_exe: pathlib.Path,
+    sock: str,
+    expected_count: int,
+    timeout: float = 10.0,
+    cap: FixtureCapture | None = None,
+) -> dict:
     deadline = time.monotonic() + timeout
     last_err = None
     while time.monotonic() < deadline:
+        if cap is not None and cap.proc.poll() is not None:
+            raise RuntimeError(
+                f"Fixture exited while waiting for {expected_count} windows (rc={cap.proc.returncode})\n{cap.summary()}"
+            )
+        remaining = max(1.0, min(5.0, deadline - time.monotonic()))
         try:
-            res = run_client(client_exe, sock, "windows")
+            res = run_client(client_exe, sock, "windows", timeout=remaining)
             if res.get("ok") and len(res.get("windows", [])) == expected_count:
                 return res
         except Exception as e:
             last_err = e
         time.sleep(0.05)
-    raise RuntimeError(f"Timed out waiting for {expected_count} windows (last_err={last_err})")
+    extra = f"\n{cap.summary()}" if cap is not None else ""
+    raise RuntimeError(f"Timed out waiting for {expected_count} windows (last_err={last_err}){extra}")
 
 
 def wait_for_body(client_exe: pathlib.Path, sock: str, window_id: int, expected: str, timeout: float = 5.0) -> None:
@@ -118,9 +184,11 @@ def run_two_doc_scenario(app_exe: pathlib.Path, client_exe: pathlib.Path, tmp_di
         encoding="utf-8",
         env=env,
     )
+    cap = FixtureCapture(proc)
     try:
-        # 1. Verify two windows exist via {"op":"windows"} and focus Document A.
-        wins = wait_for_windows(client_exe, sock, 2)
+        # 1. Wait for READY, verify two windows exist via {"op":"windows"}, and focus Document A.
+        cap.wait_ready(timeout=10.0)
+        wins = wait_for_windows(client_exe, sock, 2, cap=cap)
         titles = [w["title"] for w in wins["windows"]]
         assert titles == ["Document A", "Document B"], f"Unexpected titles: {titles}"
         send_control(proc, "focus-window 1")
@@ -134,6 +202,36 @@ def run_two_doc_scenario(app_exe: pathlib.Path, client_exe: pathlib.Path, tmp_di
         # Verify per-window Object_Id=1 scoping in both windows.
         wait_for_body(client_exe, sock, 1, "Doc A initial")
         wait_for_body(client_exe, sock, 2, "Doc B initial")
+
+        # 1b. Verify dagda-client --window works with `raw`, preserves unqualified `raw`
+        #     passthrough, and rejects conflicting --window / JSON "window" before touching the socket.
+        raw_w2 = run_client(client_exe, sock, "--window", "2", "raw", '{"op":"inspect","role":"doc.body"}')
+        assert raw_w2["elements"][0]["text"] == "Doc B initial", f"--window 2 raw hit wrong window: {raw_w2}"
+        raw_unqual = run_client(client_exe, sock, "raw", '{"op":"inspect","role":"doc.body"}')
+        assert raw_unqual["elements"][0]["text"] == "Doc A initial", f"unqualified raw failed: {raw_unqual}"
+        raw_match = run_client(client_exe, sock, "--window", "2", "raw", '{"op":"inspect","role":"doc.body","window":2}')
+        assert raw_match["elements"][0]["text"] == "Doc B initial", f"matching --window + JSON window failed: {raw_match}"
+
+        conflict = subprocess.run(
+            [str(client_exe), sock, "--window", "2", "raw", '{"op":"invoke","id":10,"action":"activate","window":1}'],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=10,
+        )
+        assert conflict.returncode == 2, f"Expected exit 2 on conflicting window IDs, got {conflict.returncode}: {conflict.stderr}"
+        assert "conflicting" in conflict.stderr.lower(), f"Expected conflict diagnostic in stderr: {conflict.stderr}"
+        non_obj = subprocess.run(
+            [str(client_exe), sock, "--window", "2", "raw", "not-json"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=10,
+        )
+        assert non_obj.returncode == 2, f"Expected exit 2 on non-object --window raw, got {non_obj.returncode}: {non_obj.stderr}"
+        # Confirm neither window was mutated by the rejected commands.
+        wait_for_status(client_exe, sock, 1, "saved=0")
+        wait_for_status(client_exe, sock, 2, "saved=0")
 
         # 2. Click into active Document A's editor (20..460, 48..88) and type.
         send_control(proc, "click 200 68")
@@ -212,13 +310,19 @@ def run_two_doc_scenario(app_exe: pathlib.Path, client_exe: pathlib.Path, tmp_di
 
         # 7. Close Document B (last window) -> process exits cleanly with code 0.
         send_control(proc, "close-window 2")
-        out, err = proc.communicate(timeout=10)
-        if proc.returncode != 0:
-            raise RuntimeError(f"Expected exit 0 after closing last window, got {proc.returncode}\nout={out}\nerr={err}")
+        rc = proc.wait(timeout=10)
+        cap.join()
+        if rc != 0:
+            raise RuntimeError(f"Expected exit 0 after closing last window, got {rc}\n{cap.summary()}")
+    except Exception as exc:
+        if "fixture stdout" not in str(exc):
+            raise RuntimeError(f"{exc}\n{cap.summary()}") from exc
+        raise
     finally:
         if proc.poll() is None:
             proc.kill()
             proc.wait(timeout=5)
+        cap.join()
 
 
 def run_keep_running_scenario(app_exe: pathlib.Path, client_exe: pathlib.Path, tmp_dir: pathlib.Path) -> None:
@@ -237,12 +341,14 @@ def run_keep_running_scenario(app_exe: pathlib.Path, client_exe: pathlib.Path, t
         encoding="utf-8",
         env=env,
     )
+    cap = FixtureCapture(proc)
     try:
-        wait_for_windows(client_exe, sock, 2)
+        cap.wait_ready(timeout=10.0)
+        wait_for_windows(client_exe, sock, 2, cap=cap)
         send_control(proc, "close-window 1")
-        wait_for_windows(client_exe, sock, 1)
+        wait_for_windows(client_exe, sock, 1, cap=cap)
         send_control(proc, "close-window 2")
-        wins_zero = wait_for_windows(client_exe, sock, 0)
+        wins_zero = wait_for_windows(client_exe, sock, 0, cap=cap)
         assert wins_zero["active_window"] is None
         assert proc.poll() is None, "Process exited early under --last-window-policy=keep"
 
@@ -250,13 +356,19 @@ def run_keep_running_scenario(app_exe: pathlib.Path, client_exe: pathlib.Path, t
         assert not no_act.get("ok") and no_act.get("error") == "No_Active_Window", f"Expected No_Active_Window: {no_act}"
 
         send_control(proc, "quit")
-        out, err = proc.communicate(timeout=10)
-        if proc.returncode != 0:
-            raise RuntimeError(f"Keep_Running quit exited {proc.returncode}\nout={out}\nerr={err}")
+        rc = proc.wait(timeout=10)
+        cap.join()
+        if rc != 0:
+            raise RuntimeError(f"Keep_Running quit exited {rc}\n{cap.summary()}")
+    except Exception as exc:
+        if "fixture stdout" not in str(exc):
+            raise RuntimeError(f"{exc}\n{cap.summary()}") from exc
+        raise
     finally:
         if proc.poll() is None:
             proc.kill()
             proc.wait(timeout=5)
+        cap.join()
 
 
 def run_driver_discovery_scenario(app_exe: pathlib.Path, client_exe: pathlib.Path, tmp_dir: pathlib.Path) -> None:
@@ -281,16 +393,17 @@ def run_driver_discovery_scenario(app_exe: pathlib.Path, client_exe: pathlib.Pat
         env=env,
     )
     record_path = runtime_dir / f"{proc.pid}.json"
+    cap = FixtureCapture(proc)
     try:
+        cap.wait_ready(timeout=10.0)
         deadline = time.monotonic() + 10.0
         while time.monotonic() < deadline:
             if record_path.exists():
                 break
             if proc.poll() is not None:
-                out, err = proc.communicate(timeout=2)
-                raise RuntimeError(f"--driver exited early ({proc.returncode}):\nout={out}\nerr={err}")
+                raise RuntimeError(f"--driver exited early ({proc.returncode})\n{cap.summary()}")
             time.sleep(0.05)
-        assert record_path.exists(), f"Registry record not created at {record_path}"
+        assert record_path.exists(), f"Registry record not created at {record_path}\n{cap.summary()}"
 
         rec = json.loads(record_path.read_text(encoding="utf-8"))
         assert rec.get("pid") == proc.pid, f"Unexpected pid in registry record: {rec}"
@@ -298,18 +411,24 @@ def run_driver_discovery_scenario(app_exe: pathlib.Path, client_exe: pathlib.Pat
         sock = rec.get("socket", "")
         assert sock, f"Missing socket in registry record: {rec}"
 
-        wins = wait_for_windows(client_exe, sock, 2)
+        wins = wait_for_windows(client_exe, sock, 2, cap=cap)
         assert wins["active_window"] in (1, 2), f"Unexpected active_window: {wins}"
 
         send_control(proc, "quit")
-        out, err = proc.communicate(timeout=10)
-        if proc.returncode != 0:
-            raise RuntimeError(f"--driver quit exited {proc.returncode}\nout={out}\nerr={err}")
+        rc = proc.wait(timeout=10)
+        cap.join()
+        if rc != 0:
+            raise RuntimeError(f"--driver quit exited {rc}\n{cap.summary()}")
         assert not record_path.exists(), f"Registry record was not cleaned up on exit: {record_path}"
+    except Exception as exc:
+        if "fixture stdout" not in str(exc):
+            raise RuntimeError(f"{exc}\n{cap.summary()}") from exc
+        raise
     finally:
         if proc.poll() is None:
             proc.kill()
             proc.wait(timeout=5)
+        cap.join()
 
 
 def main() -> int:
