@@ -162,9 +162,20 @@ def run_scenario(bin_path: Path, client_bin: Path, video_driver: str) -> None:
             act_moved = read_until(proc, q, lambda l: l.startswith("ACTIVATED "))
             assert any("ACTIVATED row=4500 rec=9000 id=10000 origin=Driver" in l for l in act_moved), act_moved
 
-            # 6. Hit-test outside the scroll container clip misses even if overscan row bounds extend there.
-            hit_out = driver_call(client_bin, sock_path, {"op": "hit-test", "x": 100, "y": 390})
-            assert hit_out["ok"] and not hit_out.get("hit", False), hit_out
+            # 6. Exact clip hit-test check at offset.y=0:
+            #    Container viewport is y in [56, 376); row 9 (id=1009) spans [344, 374)
+            #    and overscan row 10 (id=1010) spans [376, 406) in unclipped bounds.
+            #    A point just inside (y=360) must hit exact id 1009; a point inside
+            #    overscan row 10's unclipped bounds (y=382) must return id=None!
+            s0 = driver_call(client_bin, sock_path, {"op": "scroll-set", "id": 100, "y": 0})
+            assert s0["ok"] and s0["offset"]["y"] == 0, s0
+            insp_top = driver_call(client_bin, sock_path, {"op": "inspect", "role": "outline.row"})
+            assert any(e["id"] == 1010 for e in insp_top["elements"]), "overscan row 10 expected"
+
+            hit_in = driver_call(client_bin, sock_path, {"op": "hit-test", "x": 100, "y": 360})
+            assert hit_in["ok"] and hit_in["id"] == 1009, hit_in
+            hit_out = driver_call(client_bin, sock_path, {"op": "hit-test", "x": 100, "y": 382})
+            assert hit_out["ok"] and hit_out["id"] is None, hit_out
 
             proc.stdin.write(b"quit\n")
             proc.stdin.flush()
