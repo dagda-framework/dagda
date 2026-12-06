@@ -224,11 +224,12 @@ draw_line :: proc(r: ^sdl.Renderer, b: sdl.FRect, g: Graphic, sx, sy: f32, angle
 	sdl.RenderGeometry(r, nil, raw_data(verts[:]), len(verts), raw_data(indices[:]), len(indices))
 }
 
-graphic_draw :: proc(h: ^Host, el: dagda.Resolved_Element, b: sdl.FRect, sx, sy: f32) {
-	if !(b.w > 0 && b.h > 0) { return }
+graphic_draw :: proc(h: ^Host, el: dagda.Resolved_Element, b: sdl.FRect, sx, sy: f32, opacity: f32 = 1) {
+	if !(b.w > 0 && b.h > 0) || opacity <= 0 { return }
 	angle := dagda.rotation_of(h.frame, el.info.id)
-	for g in h.app.graphics {
-		if g.id != el.info.id { continue }
+	for g_raw in h.app.graphics {
+		if g_raw.id != el.info.id { continue }
+		g := transition_graphic_of(h, el.info.id, g_raw, opacity)
 		r := h.renderer
 		if el.kind == .Image {
 			draw_image(h, g, b, sx, sy, angle)

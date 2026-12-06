@@ -54,7 +54,11 @@ button_draw :: proc(
 	rect: sdl.FRect,
 	rect_px: sdl.FRect,
 	text_scale, scale_x, scale_y: f32,
+	opacity: f32 = 1,
 ) {
+	if opacity <= 0 {
+		return
+	}
 	r := h.renderer
 	is_pressed := (h.has_pressed && h.pressed_id == el.info.id) ||
 	              (h.focus.has_space_pending && h.focus.space_pending_id == el.info.id)
@@ -120,6 +124,20 @@ button_draw :: proc(
 			border = {196, 170, 255, 255}
 			text_col = {246, 242, 255, 255}
 		}
+	}
+
+	if opacity < 1 {
+		fill = transition_scale_sdl_alpha(fill, opacity)
+		border = transition_scale_sdl_alpha(border, opacity)
+		text_col = transition_scale_sdl_alpha(text_col, opacity)
+	}
+	old_blend: sdl.BlendMode
+	if opacity < 1 {
+		sdl.GetRenderDrawBlendMode(r, &old_blend)
+		sdl.SetRenderDrawBlendMode(r, sdl.BLENDMODE_BLEND)
+	}
+	defer if opacity < 1 {
+		sdl.SetRenderDrawBlendMode(r, old_blend)
 	}
 
 	rect_draw := rect_px
