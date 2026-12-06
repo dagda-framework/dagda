@@ -53,12 +53,20 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
     try:
         if args.cmd == "check-windows":
-            from .windows import check_folder
-            problems = check_folder(Path(args.folder))
+            import os
+            from .windows import check_folder, os_imports
+            folder = Path(args.folder)
+            system_dir = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" if host_os() == "windows" else None
+            problems = check_folder(folder, system_dir)
             for p in problems:
                 print(f"unresolved: {p}")
             if problems:
                 return 1
+            used = os_imports(folder)
+            if system_dir:
+                log(f"verified in {system_dir}: {', '.join(used)}")
+            else:
+                log(f"treated as part of Windows (not verified on this host): {', '.join(used)}")
             log(f"{args.folder}: every import is bundled or part of Windows")
             return 0
 

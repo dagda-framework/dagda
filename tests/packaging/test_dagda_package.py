@@ -202,6 +202,37 @@ class WindowsTests(unittest.TestCase):
         self.assertIn("Pos('..', F) = 0", s)
         self.assertIn(f'Source: "{Path("C:/Build Dir/stage")}\\*"', s)   # spaces survive, either separator
 
+    def test_check_folder_verifies_os_classification_against_system_dir(self):
+        imports = {
+            "counter.exe": ["KERNEL32.dll", "SDL3.dll", "api-ms-win-crt-runtime-l1-1-0.dll"],
+            "SDL3.dll": ["USER32.dll", "VCRUNTIME140.dll"],
+            "unins000.exe": ["mpr.dll", "msimg32.dll", "kernel32.dll"],
+        }
+        real_read = windows.pe.read
+        windows.pe.read = lambda p: pe.PEInfo(machine=0x8664, imports=imports.get(Path(p).name, []),
+                                             has_signature=False)
+        try:
+            with tempfile.TemporaryDirectory() as t:
+                app, sys32 = Path(t) / "App With Spaces", Path(t) / "System32"
+                app.mkdir(); sys32.mkdir()
+                for n in ["counter.exe", "SDL3.dll", "unins000.exe"]:
+                    (app / n).write_bytes(b"MZ")
+                # No system dir: classification alone; the VC runtime is missing from the folder.
+                self.assertEqual(windows.check_folder(app), ["SDL3.dll -> VCRUNTIME140.dll"])
+                (app / "vcruntime140.dll").write_bytes(b"MZ")
+                self.assertEqual(windows.check_folder(app), [])
+                # With a system dir, every OS-classified import must exist there (API sets excepted).
+                for n in ["kernel32.dll", "user32.dll", "mpr.dll"]:
+                    (sys32 / n).write_bytes(b"MZ")
+                problems = windows.check_folder(app, sys32)
+                self.assertEqual(len(problems), 1)
+                self.assertIn("unins000.exe -> msimg32.dll (classified as part of Windows, but not in", problems[0])
+                (sys32 / "MSIMG32.DLL").write_bytes(b"MZ")
+                self.assertEqual(windows.check_folder(app, sys32), [])
+                self.assertEqual(windows.os_imports(app), ["kernel32.dll", "mpr.dll", "msimg32.dll", "user32.dll"])
+        finally:
+            windows.pe.read = real_read
+
     def test_os_dlls(self):
         # mpr/msimg32: imported by Inno Setup's unins000.exe, which sits in the installed folder.
         for name in ["KERNEL32.dll", "api-ms-win-crt-runtime-l1-1-0.dll", "USER32.dll", "ucrtbase.dll",

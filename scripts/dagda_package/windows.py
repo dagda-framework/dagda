@@ -98,17 +98,38 @@ def dll_closure(exe: Path, search: list[Path]) -> dict[str, Path]:
     return found
 
 
-def check_folder(folder: Path) -> list[str]:
-    """Static proof the folder runs on a clean Windows: return unresolved imports."""
+def check_folder(folder: Path, system_dir: Path | None = None) -> list[str]:
+    """Static proof the folder runs on a clean Windows: return unresolved imports.
+
+    With `system_dir` (on Windows, %SystemRoot%\\System32), every import
+    classified as part of Windows must also exist there, so the OS list is
+    checked against the machine rather than trusted. API-set names
+    (api-ms-win-*, ext-ms-*) are virtual and resolved by the loader.
+    """
     present = {p.name.lower() for p in folder.iterdir() if p.is_file()}
+    system = {p.name.lower() for p in system_dir.iterdir()} if system_dir else None
     problems = []
     for f in sorted(folder.iterdir()):
         if f.suffix.lower() not in (".exe", ".dll"):
             continue
         for name in pe.read(f).imports:
-            if not is_os_dll(name) and name.lower() not in present:
+            key = name.lower()
+            if key in present:
+                continue
+            if not is_os_dll(name):
                 problems.append(f"{f.name} -> {name}")
+            elif system is not None and not key.startswith(("api-ms-win-", "ext-ms-")) and key not in system:
+                problems.append(f"{f.name} -> {name} (classified as part of Windows, but not in {system_dir})")
     return problems
+
+
+def os_imports(folder: Path) -> list[str]:
+    """Every import of the folder's binaries that is treated as part of Windows (for evidence logs)."""
+    names = set()
+    for f in folder.iterdir():
+        if f.suffix.lower() in (".exe", ".dll"):
+            names |= {n.lower() for n in pe.read(f).imports if is_os_dll(n)}
+    return sorted(n for n in names if not n.startswith(("api-ms-win-", "ext-ms-")))
 
 
 def _vcpkg_licenses(dll: Path) -> list[Path]:
@@ -333,7 +354,8 @@ def package(m: Manifest, binary: Path, out: Path, *, dll_dirs: list[Path], insta
     write_text(stage / "THIRD-PARTY.txt", "\n".join(notices) + "\n")
     owned = owned_file_list(stage)
     write_text(stage / OWNED_LIST, "\r\n".join(owned) + "\r\n")
-    problems = check_folder(stage)
+    system_dir = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" if os.name == "nt" else None
+    problems = check_folder(stage, system_dir)
     if problems:
         raise PackagingError("unresolved imports in the app folder:\n  " + "\n  ".join(problems))
     log(f"checked {top}: every import is bundled or part of Windows")
