@@ -57,6 +57,9 @@ action_dispatch_trampoline :: proc(user_data: rawptr, id: dagda.Object_Id, actio
 		if handled, accepted := dropdown_driver_choose(dispatch_host, id); handled {
 			return accepted
 		}
+		if handled, accepted := color_picker_driver_choose(dispatch_host, id); handled {
+			return accepted
+		}
 	}
 	if d.handler == nil {
 		return false
@@ -553,6 +556,16 @@ App :: struct {
 	// editable fields (see Text_Placeholder). Hidden from the first keystroke
 	// or IME preedit, and never part of committed text, driver values, or undo.
 	text_placeholders: []Text_Placeholder,
+	// Optional borrowed table of colour pickers bound to existing .Button
+	// controls (see dagda.Color_Picker and docs/color-picker.md). Refresh
+	// entries, swatches and values in the host-thread builder.
+	color_pickers: []dagda.Color_Picker,
+	// Called on the host thread while a picker is open (.Preview, as the
+	// person browses), when a colour is chosen (.Commit, also from a driver
+	// invoking a swatch), and when the picker closes without one (.Cancel).
+	// current_action_origin() reports .Local or .Driver. The host rebuilds
+	// after every local event.
+	on_color: proc(user_data: rawptr, ev: Color_Event) -> Color_Result,
 }
 
 Run_Options :: struct {
@@ -692,6 +705,10 @@ Host :: struct {
 	popup:                Control_Popup,                    // open dropdown list
 	dropdown_entries:     [dynamic]dagda.Dropdown_Entry,    // backs frame.dropdowns
 	dropdown_options:     [dynamic]dagda.Dropdown_Option,   // validated options of dropdown_entries
+	color_entries:        [dynamic]dagda.Color_Picker_Entry, // backs frame.color_pickers
+	color_swatches:       [dynamic]dagda.Color_Swatch,       // validated swatches of color_entries
+	color_popup:          Color_Popup_State,                 // open colour picker
+	color_pending_cancel: Maybe(dagda.Object_Id),            // .Cancel owed after a rebuild closed a picker
 	rotations:            [dynamic]dagda.Element_Rotation,  // backs frame.rotations
 	styled_texts:         [dynamic]dagda.Styled_Text_Entry, // backs frame.styled_texts
 	styled_text_spans:    [dynamic]dagda.Text_Style_Span,
@@ -882,6 +899,10 @@ host_rebuild_frame :: proc(h: ^Host) -> bool {
 		h.has_focus_restore = false
 		return false
 	}
+	if !host_resolve_color_pickers(h) {
+		h.has_focus_restore = false
+		return false
+	}
 	prune_image_cache(h)
 	// An external replacement of the composing field's text
 	// is decided here, synchronously on the host thread,
@@ -917,7 +938,7 @@ host_rebuild_frame :: proc(h: ^Host) -> bool {
 	}
 	host_apply_focus_restore(h)
 	menu_reconcile(h)
-	dropdown_reconcile(h)
+	control_popup_reconcile(h)
 	if !host_resolve_tooltips(h) {
 		return false
 	}
@@ -927,6 +948,12 @@ host_rebuild_frame :: proc(h: ^Host) -> bool {
 	host_sync_driver_frame(h)
 	host_report_composition(h, host_active_composition(h))
 	h.needs_redraw = true
+	// A picker this rebuild closed owes the app one .Cancel; deliver it now
+	// and rebuild once more so the dropped preview shows. The second rebuild
+	// cannot owe another (no picker is open).
+	if color_picker_flush_cancel(h) {
+		return host_rebuild_frame(h)
+	}
 	return true
 }
 
@@ -1140,7 +1167,7 @@ host_draw :: proc(h: ^Host) {
 		sdl.SetRenderClipRect(r, nil)
 	}
 	menu_draw(h, scale_x, scale_y)
-	dropdown_draw_popup(h, scale_x, scale_y)
+	control_popup_draw(h, scale_x, scale_y)
 	tooltip_draw(h, scale_x, scale_y)
 }
 
@@ -2088,7 +2115,7 @@ host_dispatch_key_event :: proc(h: ^Host, ev: ^sdl.Event) -> (needs_rebuild: boo
 	// menus and their shortcuts come first.
 	popup_first := control_popup_is_open(h)
 	if popup_first {
-		consumed, rebuild := dropdown_handle_key_event(h, ev)
+		consumed, rebuild := control_popup_handle_key_event(h, ev)
 		if rebuild {
 			needs_rebuild = true
 		}
@@ -2108,7 +2135,7 @@ host_dispatch_key_event :: proc(h: ^Host, ev: ^sdl.Event) -> (needs_rebuild: boo
 		return
 	}
 	if !popup_first {
-		consumed, rebuild := dropdown_handle_key_event(h, ev)
+		consumed, rebuild := control_popup_handle_key_event(h, ev)
 		if rebuild {
 			needs_rebuild = true
 		}
@@ -2236,10 +2263,12 @@ host_dispatch_key_event :: proc(h: ^Host, ev: ^sdl.Event) -> (needs_rebuild: boo
 }
 
 // host_dispatch_zoom_event routes Ctrl+wheel (or Cmd+wheel on macOS) and SDL
-// pinch-update gestures to App.on_zoom when no menu popup is open. Returns
-// false only if a requested frame rebuild failed.
+// pinch-update gestures to App.on_zoom when no menu popup or control popup
+// (dropdown list, colour picker) is open: the open popup is anchored to its
+// control and owns the pointer. Returns false only if a requested frame
+// rebuild failed.
 host_dispatch_zoom_event :: proc(h: ^Host, ev: ^sdl.Event, mod_override: Maybe(sdl.Keymod) = nil) -> bool {
-	if h.app.on_zoom == nil || menu_is_open(&h.menu) {
+	if h.app.on_zoom == nil || menu_is_open(&h.menu) || control_popup_is_open(h) {
 		return true
 	}
 	ze: Zoom_Event
@@ -2303,8 +2332,8 @@ host_dispatch_text_event :: proc(h: ^Host, ev: ^sdl.Event) -> bool {
 	if menu_is_open(&h.menu) && !menu_is_composing(h) {
 		return true
 	}
-	if !dropdown_text_event_allowed(h, ev) {
-		return true
+	if allowed, rebuild := control_popup_text_event(h, ev); !allowed {
+		return !rebuild || host_rebuild_frame(h)
 	}
 	tres := text_edit_handle_event(
 		&h.text_edit,
@@ -2390,13 +2419,13 @@ host_dispatch_mouse_event :: proc(h: ^Host, ev: ^sdl.Event) -> bool {
 		// presses that menus did not.
 		popup_first := control_popup_is_open(h)
 		if popup_first {
-			menu_consumed, menu_rebuild = dropdown_handle_mouse_event(h, ev)
+			menu_consumed, menu_rebuild = control_popup_handle_mouse_event(h, ev)
 		}
 		if !menu_consumed {
 			menu_consumed, menu_rebuild = menu_handle_mouse_event(h, ev)
 		}
 		if !menu_consumed && !popup_first {
-			menu_consumed, menu_rebuild = dropdown_handle_mouse_event(h, ev)
+			menu_consumed, menu_rebuild = control_popup_handle_mouse_event(h, ev)
 		}
 	}
 	if menu_rebuild {
@@ -2814,6 +2843,8 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 	defer delete(h.tooltips)
 	defer delete(h.dropdown_entries)
 	defer delete(h.dropdown_options)
+	defer delete(h.color_entries)
+	defer delete(h.color_swatches)
 	defer delete(h.rotations)
 	defer delete(h.styled_texts)
 	defer delete(h.styled_text_spans)
@@ -2984,7 +3015,7 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 			prev_host := dispatch_host
 			dispatch_host = &h
 			driver_action := Action_Dispatch{handler = h.app.handle, user_data = h.app.user_data, origin = .Driver}
-			driver_handler: dagda.Action_Handler = h.app.handle != nil || h.app.on_dropdown != nil ? action_dispatch_trampoline : nil
+			driver_handler: dagda.Action_Handler = h.app.handle != nil || h.app.on_dropdown != nil || h.app.on_color != nil ? action_dispatch_trampoline : nil
 			applied, rebuild_failed: bool
 			if h.app.edits.handler != nil {
 				applied, rebuild_failed = driver.server_poll_edits(&srv, host_driver_frame(&h), driver_handler, &driver_action, h.app.edits, &h, host_rebuild_cb)
