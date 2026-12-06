@@ -115,6 +115,7 @@ label_draw :: proc(h: ^Host, bounds: dagda.Rect, text: string, style: dagda.Labe
 			return
 		}
 	}
+	when FRAME_PROBE { if probe.active != .None { probe.plain_labels += 1 } }
 	text_scale: f32 = h.frame.has_canvas ? clamp(h.frame.transform.scale, 0.4, 2.0) : 1.0
 	px := max(24 * text_scale, 12)
 	if size, ok := dagda.label_style_font_size(style); ok {

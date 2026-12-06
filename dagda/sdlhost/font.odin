@@ -627,6 +627,7 @@ font_get_glyph :: proc(font: ^Font, ch: rune, px_height: f32) -> ^Cached_Glyph {
 }
 
 font_measure_width_styled :: proc(font: ^Font, text: string, px_height: f32, style: Font_Style_Face) -> f32 {
+	when FRAME_PROBE { if probe.active != .None { probe.widths += 1 } }
 	if !font.loaded || len(text) == 0 {
 		return 0
 	}

@@ -325,6 +325,7 @@ styled_text_layout_build :: proc(
 	default_align: dagda.Label_H_Align = .Left,
 	default_valign: dagda.Label_V_Align = .Top,
 ) -> (layout: Styled_Text_Layout) {
+	when FRAME_PROBE { if probe.active != .None { probe.styled_layouts += 1 } }
 	tx, first_y, layout_base_px, _, view_w, view_h := text_edit_multiline_layout(frame, bounds)
 	base_px := default_px > 0 ? default_px : layout_base_px
 	if default_px > 0 && default_valign == .Top {

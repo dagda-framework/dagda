@@ -1,0 +1,26 @@
+{
+  "sha": "c40d6e327338d3429a28978ccfd30b28f457f337",
+  "source_changes": "",
+  "compiler": "Odin:    dev-2026-12-nightly:709b1cf\n\tOS:      Omarchy, Linux 7.2.15-4-omarchy\n\tCPU:     12th Gen Intel(R) Core(TM) i7-1270P\n\tRAM:     31747 MiB\n\tBackend: LLVM 20.1.8",
+  "sdl": "3.4.18",
+  "freetype": "26.7.20",
+  "flags": [
+    "-collection:dagda=.",
+    "-o:speed",
+    "-thread-count:4",
+    "-define:DAGDA_FRAME_PROBE=true"
+  ],
+  "runs": 3,
+  "samples": 36,
+  "warmups": 3,
+  "loadavg_before": [
+    12.00390625,
+    13.875,
+    12.49853515625
+  ],
+  "loadavg_after": [
+    14.38037109375,
+    14.58984375,
+    12.8349609375
+  ]
+}
