@@ -12,6 +12,8 @@ import sdl "vendor:sdl3"
 //
 //   {"op":"about"}  Read. Who this app is: pid, app name, window, and how
 //                   far it has handled injected input.
+//   {"op":"focus"}  Read. The focused path, innermost first (#179,
+//                   focus_scope.odin host_focus_op).
 //   {"op":"input","kind":"click"|"double-click"|"right-click"|"move","x":X,"y":Y}
 //   {"op":"input","kind":"key","key":NAME}
 //   {"op":"input","kind":"text","text":STRING}
@@ -44,6 +46,9 @@ host_consume_input_marker :: proc(h: ^Host, ev: ^sdl.Event) -> bool {
 @(private = "package")
 host_register_cli_ops :: proc(srv: ^driver.Server, h: ^Host) -> driver.Host_Op_Error {
 	if err := driver.server_register_op(srv, {name = "about", access = .Read, ctx = h, handle = host_about_op}); err != .None {
+		return err
+	}
+	if err := driver.server_register_op(srv, {name = "focus", access = .Read, ctx = h, handle = host_focus_op}); err != .None {
 		return err
 	}
 	return driver.server_register_op(srv, {name = "input", access = .Mutate, ctx = h, handle = host_input_op})
