@@ -1061,3 +1061,47 @@ test_inspect_label_style :: proc(t: ^testing.T) {
 	defer delete(full)
 	testing.expect_value(t, full, `{"ok":true,"elements":[{"id":3,"role":"full","kind":"label","text":"C","bounds":{"x":16,"y":112,"width":288,"height":40},"style":{"box":"none","color":{"r":255,"g":206,"b":84,"a":128},"font_size":40.5,"align":"center","valign":"middle"},"actions":[]}]}`)
 }
+
+@(test)
+test_inspect_toggle_buttons :: proc(t: ^testing.T) {
+	// Ordinary buttons serialize identically to before (no "toggle" key).
+	// Toggle buttons expose "toggle":"off"|"on"|"mixed" before "actions".
+	// Non-button elements ignore toggle entries even if their ID appears.
+	c: Test_Counter
+	elements := []dagda.Element{
+		{info = {id = 1, role = "plain"}, kind = .Button, text = "Plain"},
+		{info = {id = 2, role = "bold"}, kind = .Button, text = "Bold"},
+		{info = {id = 3, role = "italic"}, kind = .Button, text = "Italic"},
+		{info = {id = 4, role = "under"}, kind = .Button, text = "Underline"},
+		{info = {id = 5, role = "lbl"}, kind = .Label, text = "Text"},
+	}
+	frame, ok := dagda.resolve({elements = elements}, {width = 320, height = 300})
+	testing.expect(t, ok)
+	defer dagda.frame_destroy(&frame)
+	frame.toggle_buttons = []dagda.Toggle_Button{
+		{id = 2, state = .Off},
+		{id = 3, state = .On},
+		{id = 4, state = .Mixed},
+		{id = 5, state = .On}, // non-button must omit "toggle"
+	}
+
+	plain, _ := dispatch(frame, test_counter_handle, &c, `{"op":"inspect","role":"plain"}`)
+	defer delete(plain)
+	testing.expect_value(t, plain, `{"ok":true,"elements":[{"id":1,"role":"plain","kind":"button","text":"Plain","bounds":{"x":16,"y":16,"width":288,"height":40},"actions":["activate"]}]}`)
+
+	off_rep, _ := dispatch(frame, test_counter_handle, &c, `{"op":"inspect","role":"bold"}`)
+	defer delete(off_rep)
+	testing.expect_value(t, off_rep, `{"ok":true,"elements":[{"id":2,"role":"bold","kind":"button","text":"Bold","bounds":{"x":16,"y":64,"width":288,"height":40},"toggle":"off","actions":["activate"]}]}`)
+
+	on_rep, _ := dispatch(frame, test_counter_handle, &c, `{"op":"inspect","role":"italic"}`)
+	defer delete(on_rep)
+	testing.expect_value(t, on_rep, `{"ok":true,"elements":[{"id":3,"role":"italic","kind":"button","text":"Italic","bounds":{"x":16,"y":112,"width":288,"height":40},"toggle":"on","actions":["activate"]}]}`)
+
+	mix_rep, _ := dispatch(frame, test_counter_handle, &c, `{"op":"inspect","role":"under"}`)
+	defer delete(mix_rep)
+	testing.expect_value(t, mix_rep, `{"ok":true,"elements":[{"id":4,"role":"under","kind":"button","text":"Underline","bounds":{"x":16,"y":160,"width":288,"height":40},"toggle":"mixed","actions":["activate"]}]}`)
+
+	lbl_rep, _ := dispatch(frame, test_counter_handle, &c, `{"op":"inspect","role":"lbl"}`)
+	defer delete(lbl_rep)
+	testing.expect_value(t, lbl_rep, `{"ok":true,"elements":[{"id":5,"role":"lbl","kind":"label","text":"Text","bounds":{"x":16,"y":208,"width":288,"height":40},"actions":[]}]}`)
+}

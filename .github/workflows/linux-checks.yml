@@ -165,6 +165,13 @@ jobs:
           SDL_VIDEODRIVER=dummy python3 examples/chrome-focus/tests/e2e_chrome_focus.py
           SDL_VIDEODRIVER=offscreen python3 examples/chrome-focus/tests/e2e_chrome_focus.py
 
+      - name: Run the toggle buttons acceptance test
+        env:
+          SDL_AUDIODRIVER: dummy
+        run: |
+          SDL_VIDEODRIVER=dummy python3 examples/toggle-buttons/tests/e2e_toggle_buttons.py
+          SDL_VIDEODRIVER=offscreen python3 examples/toggle-buttons/tests/e2e_toggle_buttons.py
+
       - name: Run the composition conflict test
         env:
           SDL_VIDEODRIVER: dummy

@@ -155,7 +155,33 @@ write_label_style :: proc(b: ^strings.Builder, s: dagda.Label_Style) {
 	strings.write_byte(b, '}')
 }
 
-write_resolved_element :: proc(b: ^strings.Builder, el: dagda.Resolved_Element, has_canvas := false, canvas: dagda.Size = {}, style: dagda.Label_Style = {}) {
+// write_toggle_state adds "toggle":"off"|"on"|"mixed" only when the element
+// has a resolved toggle state. Ordinary buttons and non-button elements omit
+// the key so existing consumers see no change.
+write_toggle_state :: proc(b: ^strings.Builder, toggle: Maybe(dagda.Toggle_State)) {
+	state, ok := toggle.?
+	if !ok {
+		return
+	}
+	strings.write_string(b, ",\"toggle\":")
+	switch state {
+	case .Off:   write_json_string(b, "off")
+	case .On:    write_json_string(b, "on")
+	case .Mixed: write_json_string(b, "mixed")
+	}
+}
+
+toggle_state_maybe :: proc(frame: dagda.Frame, el: dagda.Resolved_Element) -> Maybe(dagda.Toggle_State) {
+	if el.kind != .Button {
+		return nil
+	}
+	if state, ok := dagda.toggle_state_of(frame, el.info.id); ok {
+		return state
+	}
+	return nil
+}
+
+write_resolved_element :: proc(b: ^strings.Builder, el: dagda.Resolved_Element, has_canvas := false, canvas: dagda.Size = {}, style: dagda.Label_Style = {}, toggle: Maybe(dagda.Toggle_State) = nil) {
 	strings.write_string(b, "{\"id\":")
 	strings.write_u64(b, u64(el.info.id))
 	strings.write_string(b, ",\"role\":")
@@ -233,6 +259,7 @@ write_resolved_element :: proc(b: ^strings.Builder, el: dagda.Resolved_Element, 
 		strings.write_byte(b, '}')
 	}
 	write_label_style(b, style)
+	write_toggle_state(b, toggle)
 	strings.write_string(b, ",\"actions\":[")
 	first := true
 	if .Activate in el.actions {
@@ -464,7 +491,7 @@ dispatch :: proc(
 				if i > 0 {
 					strings.write_byte(&b, ',')
 				}
-				write_resolved_element(&b, el, frame.has_canvas, frame.transform.canvas, dagda.label_style_of(frame, el.info.id))
+				write_resolved_element(&b, el, frame.has_canvas, frame.transform.canvas, dagda.label_style_of(frame, el.info.id), toggle_state_maybe(frame, el))
 			}
 			strings.write_string(&b, "]}")
 			return strings.to_string(b), false
@@ -489,7 +516,7 @@ dispatch :: proc(
 			if emitted > 0 {
 				strings.write_byte(&b, ',')
 			}
-			write_resolved_element(&b, el, frame.has_canvas, frame.transform.canvas, dagda.label_style_of(frame, el.info.id))
+			write_resolved_element(&b, el, frame.has_canvas, frame.transform.canvas, dagda.label_style_of(frame, el.info.id), toggle_state_maybe(frame, el))
 			emitted += 1
 		}
 		if emitted == 0 {
