@@ -11,7 +11,7 @@
 // app's runs and paragraph alignment.
 //
 // The Bold toolbar button keeps text focus and shows Off, On or Mixed for the
-// live selection. Center aligns the caret's paragraph. "Italic Sales" is a
+// live selection. Center aligns the caret's paragraph. "Italic Sales" (the first word) is a
 // style-only change used to rebuild during a composition. Primary+Z undoes
 // and primary+Shift+Z (Ctrl+Y on Windows) redoes whole transactions.
 //
@@ -69,7 +69,11 @@ say :: proc(format: string, args: ..any) {
 
 sel_range :: proc(s: ^App_State) -> (lo, hi: int, ok: bool) {
 	if !s.sel.active || s.sel.id != DOC { return 0, 0, false }
-	return min(s.sel.anchor, s.sel.caret), max(s.sel.anchor, s.sel.caret), true
+	// The observation can be one rebuild behind the text (Backspace at the
+	// end, undo to a shorter document): reconcile it with the model as it is
+	// now, on grapheme boundaries.
+	a, c := clamp_offset(&s.doc, s.sel.anchor), clamp_offset(&s.doc, s.sel.caret)
+	return min(a, c), max(a, c), true
 }
 
 canvas :: proc(user_data: rawptr) -> dagda.Canvas {
@@ -99,8 +103,8 @@ canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 
 // publish_styles hands the model to the #101 layout: one span per styled
 // run and one alignment per paragraph. Spans sit on run boundaries, which
-// are always grapheme boundaries because every edit and style range comes
-// from the host's grapheme-aligned session offsets.
+// the model keeps on grapheme boundaries of the committed text (see
+// snap_runs_to_graphemes and clamp_offset).
 publish_styles :: proc(s: ^App_State) {
 	clear(&s.spans)
 	clear(&s.aligns)
@@ -138,7 +142,7 @@ handle :: proc(user_data: rawptr, id: dagda.Object_Id, action: dagda.Action) -> 
 		return true
 	case ITALIC_SALES:
 		// Style only: the committed text and selection do not change.
-		_ = toggle_flag(&s.doc, 0, min(5, len(s.doc.text)), .Italic)
+		_ = toggle_flag(&s.doc, 0, first_word_end(s.doc.text), .Italic)
 		say("STYLE %s", describe(&s.doc, context.temp_allocator))
 		return true
 	}
@@ -148,6 +152,10 @@ handle :: proc(user_data: rawptr, id: dagda.Object_Id, action: dagda.Action) -> 
 on_selection :: proc(user_data: rawptr, sel: sdlhost.Text_Selection) -> bool {
 	s := (^App_State)(user_data)
 	s.sel = sel
+	// A pending typing style belongs to the caret where it was set: moving
+	// away (even back again) or selecting drops it; a repaint or a
+	// composition at that caret keeps it.
+	clear_typing_if_moved(&s.doc, sel.active && sel.id == DOC, sel.anchor, sel.caret)
 	return true // repaint the Bold state and status
 }
 

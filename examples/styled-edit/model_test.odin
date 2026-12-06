@@ -123,3 +123,99 @@ test_multibyte_insert_keeps_runs_on_boundaries :: proc(t: ^testing.T) {
 	for r in d.runs { total += r.length }
 	testing.expect_value(t, total, len(d.text))
 }
+
+// Review finding 1: offsets observed before a rebuild can be past the end.
+@(test)
+test_stale_offsets_after_shrinking_are_clamped :: proc(t: ^testing.T) {
+	d: Doc
+	fixture(&d)
+	defer doc_destroy(&d)
+	replace(&d, 13, 14, "") // Backspace at the end
+	expect_doc(t, &d, "[L] Sales grew *20*")
+	testing.expect_value(t, range_state(&d, 14, 14, .Bold), Flag_State.On) // stale caret
+	testing.expect_value(t, insertion_style(&d, 14, 14), Style{.Bold})
+	testing.expect_value(t, range_state(&d, 6, 99, .Bold), Flag_State.Mixed)
+	testing.expect(t, !toggle_flag(&d, 14, 14, .Italic))
+	set_align(&d, 14, .Right)
+	replace(&d, 13, 13, "!")
+	testing.expect(t, undo(&d))
+	testing.expect(t, undo(&d))
+	testing.expect(t, undo(&d))
+	expect_doc(t, &d, "[L] Sales grew *20%*")
+	replace(&d, 14, 14, "!!")
+	testing.expect(t, undo(&d)) // to a shorter document: caret 16 is stale
+	testing.expect_value(t, range_state(&d, 16, 16, .Bold), Flag_State.On)
+	testing.expect_value(t, range_state(&d, 6, 16, .Bold), Flag_State.Mixed) // stale end clamped to 14
+}
+
+// Review finding 2: a fixed byte offset can land inside a character.
+@(test)
+test_first_word_end_is_a_grapheme_boundary :: proc(t: ^testing.T) {
+	testing.expect_value(t, first_word_end("Sales grew 20%"), 5)
+	testing.expect_value(t, first_word_end("日本"), 6)
+	testing.expect_value(t, first_word_end("日本 x"), 6)
+	testing.expect_value(t, first_word_end("ét\nx"), 4)
+	d: Doc
+	doc_init(&d, "日本")
+	defer doc_destroy(&d)
+	testing.expect(t, toggle_flag(&d, 0, 5, .Italic)) // mid-character end snaps back
+	expect_doc(t, &d, "[L] _日_本")
+	testing.expect(t, toggle_flag(&d, 0, first_word_end(d.text), .Italic))
+	expect_doc(t, &d, "[L] _日本_")
+}
+
+// Review finding 3: a combining mark merges into the cluster before it.
+// Policy: the whole cluster takes its base character's style.
+@(test)
+test_merged_cluster_takes_base_style :: proc(t: ^testing.T) {
+	d: Doc
+	fixture(&d)
+	defer doc_destroy(&d)
+	testing.expect(t, !toggle_flag(&d, 1, 1, .Bold)) // Bold on at a plain caret
+	replace(&d, 1, 1, "́")                       // joins the S
+	testing.expect_value(t, d.text, "Śales grew 20%")
+	expect_doc(t, &d, "[L] Śales grew *20%*")
+	testing.expect_value(t, range_state(&d, 3, 3, .Bold), Flag_State.Off)
+	at := 0
+	for r in d.runs {
+		testing.expect_value(t, clamp_offset(&d, at), at)
+		at += r.length
+	}
+	// Bold after a bold base: the mark joins and stays bold.
+	replace(&d, 16, 16, "́")
+	expect_doc(t, &d, "[L] Śales grew *20%́*")
+	testing.expect(t, undo(&d))
+	testing.expect(t, undo(&d))
+	expect_doc(t, &d, "[L] Sales grew *20%*")
+	testing.expect(t, redo(&d))
+	expect_doc(t, &d, "[L] Śales grew *20%*")
+	testing.expect(t, redo(&d))
+	expect_doc(t, &d, "[L] Śales grew *20%́*")
+}
+
+// Review finding 4: leaving the caret's offset clears the typing style.
+@(test)
+test_typing_style_cleared_by_moving_kept_while_stationary :: proc(t: ^testing.T) {
+	d: Doc
+	fixture(&d)
+	defer doc_destroy(&d)
+	_ = toggle_flag(&d, 1, 1, .Bold)
+	clear_typing_if_moved(&d, true, 1, 1) // repaint or composition start
+	testing.expect(t, d.has_typing)
+	clear_typing_if_moved(&d, true, 0, 0) // Left
+	clear_typing_if_moved(&d, true, 1, 1) // Right, back again
+	testing.expect(t, !d.has_typing)
+	replace(&d, 1, 1, "X")
+	expect_doc(t, &d, "[L] SXales grew *20%*")
+
+	_ = toggle_flag(&d, 2, 2, .Bold)
+	clear_typing_if_moved(&d, true, 2, 2) // composing at the caret
+	replace(&d, 2, 2, "日本")             // the IME commit keeps the style
+	expect_doc(t, &d, "[L] SX*日本*ales grew *20%*")
+	_ = toggle_flag(&d, 0, 0, .Bold)
+	clear_typing_if_moved(&d, true, 0, 3) // a selection drops it
+	testing.expect(t, !d.has_typing)
+	_ = toggle_flag(&d, 0, 0, .Bold)
+	clear_typing_if_moved(&d, false, 0, 0) // focus left the field
+	testing.expect(t, !d.has_typing)
+}

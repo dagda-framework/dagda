@@ -7,6 +7,7 @@ package main
 // composition lifecycle) and the app turns those events into transactions.
 
 import "core:strings"
+import "dagda:dagda"
 
 Style_Flag :: enum u8 {
 	Bold,
@@ -109,6 +110,56 @@ split_at :: proc(runs: ^[dynamic]Run, pos: int) -> (index: int) {
 	return len(runs)
 }
 
+// clamp_offset maps any offset onto a grapheme boundary of the current text.
+// Offsets observed before a rebuild can be stale (Backspace at the end, an
+// undo to a shorter document), so every app-side use goes through this.
+clamp_offset :: proc(d: ^Doc, pos: int) -> int {
+	return dagda.clamp_grapheme_boundary(d.text, pos)
+}
+
+// snap_runs_to_graphemes resolves run boundaries against the committed text.
+// An edit can merge clusters (a combining mark typed after a base letter
+// joins it), leaving a boundary inside a grapheme that the layout would
+// ignore. Policy: a whole cluster takes the style of its first byte, its
+// base character, so the app never reports a style the host cannot paint.
+snap_runs_to_graphemes :: proc(d: ^Doc) {
+	if len(d.runs) <= 1 { return }
+	styles := make([]Style, len(d.text), context.temp_allocator)
+	at := 0
+	for r in d.runs {
+		for i in at ..< at + r.length { styles[i] = r.style }
+		at += r.length
+	}
+	for start := 0; start < len(d.text); {
+		end := dagda.next_grapheme_boundary(d.text, start)
+		if end <= start { end = len(d.text) }
+		for i in start ..< end { styles[i] = styles[start] }
+		start = end
+	}
+	clear(&d.runs)
+	for st in styles {
+		append(&d.runs, Run{length = 1, style = st})
+	}
+	normalize(&d.runs)
+}
+
+// clear_typing_if_moved drops a pending typing style once the caret leaves
+// the offset where it was set, or a selection appears. Staying put (a
+// repaint, or a composition starting at that caret) keeps it.
+clear_typing_if_moved :: proc(d: ^Doc, active: bool, anchor, caret: int) {
+	if d.has_typing && (!active || anchor != caret || caret != d.typing_at) {
+		d.has_typing = false
+	}
+}
+
+// first_word_end is the end of the first word (up to a space or paragraph
+// break) on a grapheme boundary.
+first_word_end :: proc(text: string) -> int {
+	end := len(text)
+	if i := strings.index_any(text, " \n"); i >= 0 { end = i }
+	return dagda.clamp_grapheme_boundary(text, end)
+}
+
 style_at :: proc(d: ^Doc, pos: int) -> Style {
 	at := 0
 	for r in d.runs {
@@ -126,7 +177,8 @@ Flag_State :: enum {
 	Mixed,
 }
 
-range_state :: proc(d: ^Doc, lo, hi: int, flag: Style_Flag) -> Flag_State {
+range_state :: proc(d: ^Doc, lo_in, hi_in: int, flag: Style_Flag) -> Flag_State {
+	lo, hi := clamp_offset(d, lo_in), clamp_offset(d, hi_in)
 	if lo >= hi {
 		return flag in insertion_style(d, lo, lo) ? .On : .Off
 	}
@@ -151,7 +203,8 @@ range_state :: proc(d: ^Doc, lo, hi: int, flag: Style_Flag) -> Flag_State {
 //   - an insertion takes the style of the character before it, or the one
 //     after it at the start of a paragraph, so typing at the end of a bold
 //     word stays bold and typing just before it does not.
-insertion_style :: proc(d: ^Doc, lo, hi: int) -> Style {
+insertion_style :: proc(d: ^Doc, lo_in, hi_in: int) -> Style {
+	lo, hi := clamp_offset(d, lo_in), clamp_offset(d, hi_in)
 	if d.has_typing && lo == hi && d.typing_at == lo {
 		return d.typing
 	}
@@ -207,11 +260,13 @@ replace :: proc(d: ^Doc, lo, hi: int, inserted: string) {
 	delete(d.text)
 	d.text = next
 	d.has_typing = false
+	snap_runs_to_graphemes(d)
 }
 
 // set_flag is one style-only transaction over [lo, hi): Off or Mixed turns
 // the flag on, On turns it off. A collapsed range only sets the typing style.
-toggle_flag :: proc(d: ^Doc, lo, hi: int, flag: Style_Flag) -> (changed_spans: bool) {
+toggle_flag :: proc(d: ^Doc, lo_in, hi_in: int, flag: Style_Flag) -> (changed_spans: bool) {
+	lo, hi := clamp_offset(d, lo_in), clamp_offset(d, hi_in)
 	on := range_state(d, lo, hi, flag) != .On
 	if lo >= hi {
 		d.typing = insertion_style(d, lo, lo)
@@ -230,7 +285,7 @@ toggle_flag :: proc(d: ^Doc, lo, hi: int, flag: Style_Flag) -> (changed_spans: b
 }
 
 set_align :: proc(d: ^Doc, pos: int, align: Align) {
-	p := paragraph_index(d.text, pos)
+	p := paragraph_index(d.text, clamp_offset(d, pos))
 	if d.paras[p] == align { return }
 	push_undo(d)
 	d.paras[p] = align

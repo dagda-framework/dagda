@@ -49,7 +49,7 @@ ODIN = os.environ.get("ODIN") or str(ROOT / "scripts" / "odin.sh")
 TIMEOUT = 5.0
 ITALIC_SALES = 12
 ORIGINAL = "[L] Sales grew *20%*"
-CASES = 8
+CASES = 12
 FIELD = (40, 40, 680, 240)  # canvas x0, y0, x1, y1 of the editable field
 decode_png_rgb = runpy.run_path(str(ROOT / "examples/shared-text/tests/e2e_shared_text.py"))["decode_png_rgb"]
 
@@ -278,6 +278,67 @@ def run(binary, client, env, tmp, scale):
         assert w.events(start, "PROPOSE", "COMMIT", "COMPOSITION") == [
             "COMPOSITION start", "COMPOSITION end"], w.lines[start:]
         passed.append("ime-cancel")
+
+        # end-backspace (review 1): the observed caret is one rebuild behind
+        # a shrinking model. Backspace at the end, then undo to a shorter text.
+        w.send("key ctrl+z", "key ctrl+z")
+        expect(w, ORIGINAL)
+        w.click(670, 60)
+        expect(w, ORIGINAL, "sel 14-14", "on")
+        w.send("key backspace")
+        expect(w, "[L] Sales grew *20*", "sel 13-13", "on")
+        w.send("text !!")
+        expect(w, "[L] Sales grew *20!!*", "sel 15-15")
+        w.send("key ctrl+z")
+        expect(w, "[L] Sales grew *20*", None, "on")
+        w.send("key ctrl+z")
+        expect(w, ORIGINAL, None, "on")
+        assert w.proc.poll() is None
+        passed.append("end-backspace")
+
+        # word-range (review 2): Italic Sales on "日本" covers whole characters.
+        w.send("key home", "key shift+end")
+        expect(w, ORIGINAL, "sel 0-14")
+        w.send("text 日本")
+        expect(w, "[L] 日本", "sel 6-6")
+        w.client_call("invoke", str(ITALIC_SALES), "activate")
+        expect(w, "[L] _日本_", "sel 6-6")  # inspect JSON decodes as UTF-8
+        w.send("key ctrl+z", "key ctrl+z")
+        expect(w, ORIGINAL)
+        passed.append("word-range")
+
+        # merged-cluster (review 3): a combining mark typed with Bold on after a
+        # plain S joins it; the cluster keeps its base style, and the toolbar agrees.
+        caret_to(w, 1)
+        expect(w, ORIGINAL, "sel 1-1", "off")
+        w.click(100, 418)
+        expect(w, ORIGINAL, "sel 1-1", "on")
+        w.send("text ́")
+        expect(w, "[L] Śales grew *20%*", "sel 3-3", "off")
+        w.send("key ctrl+z")
+        expect(w, ORIGINAL)
+        w.send("key ctrl+shift+z")
+        expect(w, "[L] Śales grew *20%*")
+        w.send("key ctrl+z")
+        expect(w, ORIGINAL)
+        passed.append("merged-cluster")
+
+        # typing-moved (review 4): leaving and returning drops the typing style;
+        # a stationary composition keeps it.
+        caret_to(w, 1)
+        w.click(100, 418)
+        expect(w, ORIGINAL, "sel 1-1", "on")
+        w.send("key left", "key right")
+        expect(w, ORIGINAL, "sel 1-1", "off")
+        w.send("text X")
+        expect(w, "[L] SXales grew *20%*", "sel 2-2", "off")
+        w.click(100, 418)
+        expect(w, None, "sel 2-2", "on")
+        w.send("preedit 日本")
+        expect(w, None, "sel 2-2 ime", "on")
+        w.send("text 日本")
+        expect(w, "[L] SX*日本*ales grew *20%*", "sel 8-8", "on")
+        passed.append("typing-moved")
     finally:
         w.close()
     return passed
