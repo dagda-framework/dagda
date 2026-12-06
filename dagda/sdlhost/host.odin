@@ -413,7 +413,8 @@ App :: struct {
 	images:   []Image_Source,
 	// Optional observer of the focused editable field's selection (see
 	// Text_Selection). Called on the host thread after the event, driver
-	// poll, or rebuild that changed it, including caret-only and
+	// command, or rebuild that changed it (for pipelined driver commands,
+	// before the next one is dispatched), including caret-only and
 	// selection-only changes that commit no text, and once with
 	// active = false when the field loses text focus or leaves the frame.
 	// Never called twice in a row with the same value. Return true to
@@ -718,8 +719,14 @@ host_rebuild_frame :: proc(h: ^Host) -> bool {
 	return true
 }
 
+// The driver calls this after each applied command and dispatches the next
+// pipelined command against the frame it leaves. The selection observer and
+// any rebuild it asks for therefore run here, so the next command sees the
+// app state that matches the new focus. A refused restore_text_focus request
+// was already dropped when its App.handle call returned false.
 host_rebuild_cb :: proc(ctx: rawptr) -> bool {
-	return host_rebuild_frame((^Host)(ctx))
+	h := (^Host)(ctx)
+	return host_rebuild_frame(h) && host_sync_text_selection(h)
 }
 
 // canvas_clip_rect returns the exact integer pixel clip rectangle whose pixel

@@ -335,6 +335,7 @@ Text_Selection :: struct {
 The observer is opt-in. When it is nil, nothing changes for existing apps.
 
 - **When it runs.** The host calls it on the host thread after the event, driver poll, or rebuild that changed the value. That includes pointer drags, Shift+arrow and other keyboard moves, and clicks that only move the caret, none of which commit text.
+- **Driver commands.** When several driver commands arrive in one socket write, the host runs the observer after each applied command, including any rebuild the observer asks for. The next command, such as an `inspect`, therefore already sees the new selection and the repainted toolbar.
 - **No repeats.** It is never called twice in a row with the same value. An unchanged rebuild produces no call, and neither does a click on a control that keeps text focus through `keep_text_focus_on_press`.
 - **Losing the field.** When the field loses text focus or leaves the frame, the host calls it once with `active = false`. Switching straight from one field to another produces one call, carrying the new field.
 - **Repainting.** Return true to rebuild the frame, for example to repaint a toolbar. The host compares again after that rebuild, so an observer that repaints does not call itself again. If the app's own rebuilds keep moving the selection, the host stops after four rounds in one pass and reports what remains at the next one.

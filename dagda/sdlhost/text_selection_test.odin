@@ -5,6 +5,7 @@ import "core:strings"
 import "core:sync"
 import "core:testing"
 import "dagda:dagda"
+import "dagda:dagda/driver"
 import sdl "vendor:sdl3"
 
 // Field ID zero is valid and is the one under test.
@@ -16,6 +17,10 @@ SEL_OTHER :: dagda.Object_Id(1)
 SEL_TOOL :: dagda.Object_Id(2)
 @(private = "file")
 SEL_OUT :: dagda.Object_Id(3)
+@(private = "file")
+SEL_REMOVE :: dagda.Object_Id(4) // toggles the main field out of the frame
+@(private = "file")
+SEL_RESTORE :: dagda.Object_Id(5) // asks restore_text_focus(SEL_FIELD)
 @(private = "file")
 SEL_BAR_Y :: f32(400)
 
@@ -32,8 +37,10 @@ Sel_App :: struct {
 	tool_focus:   Text_Focus,
 	tool_focus_ok: bool,
 	tool_label:   string,
+	restore_rebuild: bool, // what the Restore button's handler returns
+	restore_queued:  bool,
 	ids:          [2]dagda.Object_Id,
-	elements:     [4]dagda.Canvas_Element,
+	elements:     [6]dagda.Canvas_Element,
 }
 
 @(private = "file")
@@ -49,9 +56,11 @@ sel_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 		{info = {id = SEL_OTHER, role = "field.other"}, kind = .Label, text = a.other, bounds = {x = 40, y = 140, width = 560, height = 80}},
 		{info = {id = SEL_OUT, role = "btn.out"}, kind = .Button, text = "Out", bounds = {x = 40, y = 260, width = 120, height = 40}},
 		{info = {id = SEL_TOOL, role = "bar.bold"}, kind = .Button, text = a.tool_label, bounds = {x = 460, y = 416, width = 140, height = 44}},
+		{info = {id = SEL_REMOVE, role = "btn.remove"}, kind = .Button, text = "Remove", bounds = {x = 200, y = 260, width = 120, height = 40}},
+		{info = {id = SEL_RESTORE, role = "btn.restore"}, kind = .Button, text = "Restore", bounds = {x = 360, y = 260, width = 120, height = 40}},
 		{info = {id = SEL_FIELD, role = "field.main"}, kind = .Label, text = a.text, bounds = {x = 40, y = 40, width = 560, height = 80}},
 	}
-	n := a.include ? 4 : 3
+	n := a.include ? 6 : 5
 	return {size = {width = 640, height = 480}, elements = a.elements[:n]}
 }
 
@@ -75,8 +84,18 @@ sel_commit :: proc(user_data: rawptr, id: dagda.Object_Id, new_text: string) -> 
 @(private = "file")
 sel_action :: proc(user_data: rawptr, id: dagda.Object_Id, action: dagda.Action) -> bool {
 	a := (^Sel_App)(user_data)
-	if action != .Activate || id != SEL_TOOL {
-		return id == SEL_OUT
+	switch id {
+	case SEL_OUT:
+		return true
+	case SEL_REMOVE:
+		a.include = !a.include
+		return true
+	case SEL_RESTORE:
+		a.restore_queued = restore_text_focus(SEL_FIELD)
+		return a.restore_rebuild
+	case SEL_TOOL:
+	case:
+		return false
 	}
 	a.tool_hits += 1
 	a.tool_focus, a.tool_focus_ok = saved_text_focus()
@@ -188,6 +207,22 @@ sel_text :: proc(t: ^testing.T, h: ^Host, kind: sdl.EventType, text: cstring, st
 	}
 	testing.expect(t, host_dispatch_text_event(h, &ev))
 	testing.expect(t, host_sync_text_selection(h))
+}
+
+// One pipelined driver request, as server_poll handles it: dispatch through
+// the host's trampoline, then the per-command rebuild callback when the
+// action applied. The next request would be dispatched right after this.
+@(private = "file")
+sel_driver_invoke :: proc(t: ^testing.T, h: ^Host, id: dagda.Object_Id) -> (applied: bool) {
+	d := Action_Dispatch{handler = h.app.handle, user_data = h.app.user_data, origin = .Driver}
+	line := fmt.tprintf(`{{"op":"invoke","id":%d,"action":"activate"}}`, id)
+	reply: string
+	reply, applied = driver.dispatch(host_driver_frame(h)^, action_dispatch_trampoline, &d, line)
+	delete(reply)
+	if applied {
+		testing.expect(t, host_rebuild_cb(h))
+	}
+	return applied
 }
 
 // Window x of the boundary before byte offset k in the main field.
@@ -390,4 +425,77 @@ test_text_selection_opt_in_and_no_rebuild_on_false :: proc(t: ^testing.T) {
 		testing.expect_value(t, sel_last(&a), Text_Selection{active = true, id = SEL_FIELD, anchor = 2, caret = 1})
 		testing.expect_value(t, a.builds, builds)
 	}
+}
+
+// A pipelined Remove is fully reconciled, observer and toolbar repaint
+// included, before the driver dispatches its next command.
+@(test)
+test_text_selection_driver_command_boundary :: proc(t: ^testing.T) {
+	sync.mutex_guard(&sdl_test_mu)
+	a: Sel_App
+	h: Host
+	ok := sel_make(t, &h, &a, "Sales grew 20%")
+	defer sel_destroy(&h, &a)
+	if !ok { return }
+	sel_click(t, &h, sel_x(&h, &a, 14) + 2, 80)
+	sel_key(t, &h, sdl.K_LEFT, sdl.KMOD_LSHIFT)
+	tool, _ := dagda.find(h.frame, SEL_TOOL)
+	testing.expect_value(t, tool.text, "B 14-13")
+
+	n := len(a.seen)
+	testing.expect(t, sel_driver_invoke(t, &h, SEL_REMOVE))
+	// No run-loop sync has happened yet: this is what the next pipelined
+	// command (for example an inspect) sees.
+	_, still := dagda.find(h.frame, SEL_FIELD)
+	testing.expect(t, !still)
+	testing.expect_value(t, len(a.seen), n + 1)
+	testing.expect_value(t, sel_last(&a), Text_Selection{})
+	tool, _ = dagda.find(h.frame, SEL_TOOL)
+	testing.expect_value(t, tool.text, "B")
+	frame := host_driver_frame(&h)
+	el, found := dagda.find(frame^, SEL_TOOL)
+	testing.expect(t, found)
+	testing.expect_value(t, el.text, "B")
+
+	// The field returns unfocused: nothing to report.
+	testing.expect(t, sel_driver_invoke(t, &h, SEL_REMOVE))
+	testing.expect_value(t, len(a.seen), n + 1)
+	sel_no_repeats(t, &a)
+}
+
+// A restore request refused by its own handler (returns false) is not
+// applied by the observer sync of a later, unrelated driver rebuild. One that
+// is accepted is applied and reported before the next driver command.
+@(test)
+test_text_selection_driver_refused_restore :: proc(t: ^testing.T) {
+	sync.mutex_guard(&sdl_test_mu)
+	a: Sel_App
+	h: Host
+	ok := sel_make(t, &h, &a, "Sales grew 20%")
+	defer sel_destroy(&h, &a)
+	if !ok { return }
+	sel_mouse(t, &h, .MOUSE_BUTTON_DOWN, sel_x(&h, &a, 14) + 2, 80)
+	sel_mouse(t, &h, .MOUSE_MOTION, sel_x(&h, &a, 6) + 1, 80)
+	sel_mouse(t, &h, .MOUSE_BUTTON_UP, sel_x(&h, &a, 6) + 1, 80)
+	testing.expect_value(t, sel_last(&a), Text_Selection{active = true, id = SEL_FIELD, anchor = 14, caret = 6})
+	sel_click(t, &h, 100, 280) // Out blurs and saves the session
+	testing.expect_value(t, sel_last(&a), Text_Selection{})
+	n := len(a.seen)
+
+	a.restore_rebuild = false
+	testing.expect(t, !sel_driver_invoke(t, &h, SEL_RESTORE))
+	testing.expect(t, a.restore_queued)
+	testing.expect(t, sel_driver_invoke(t, &h, SEL_OUT)) // unrelated rebuild
+	testing.expect(t, !h.text_edit.focused)
+	testing.expect_value(t, len(a.seen), n)
+
+	a.restore_rebuild = true
+	testing.expect(t, sel_driver_invoke(t, &h, SEL_RESTORE))
+	testing.expect(t, a.restore_queued)
+	testing.expect(t, h.text_edit.focused)
+	testing.expect_value(t, len(a.seen), n + 1)
+	testing.expect_value(t, sel_last(&a), Text_Selection{active = true, id = SEL_FIELD, anchor = 14, caret = 6})
+	tool, _ := dagda.find(h.frame, SEL_TOOL)
+	testing.expect_value(t, tool.text, "B 14-6")
+	sel_no_repeats(t, &a)
 }

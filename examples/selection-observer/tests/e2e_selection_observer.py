@@ -15,6 +15,8 @@ true, so the toolbar status label repaints; inspect reads that label.
   blur       Done blurs: one inactive notification.
   removal    Removing the focused field: one inactive notification, nothing on
              later rebuilds or when the field returns.
+  pipelined  Remove and inspect in one socket write: the inspect already sees
+             the cleared selection and the repainted toolbar.
   switch     Clicking the other field reports field 1 directly.
 
 Every SELECTION line differs from the one before it.
@@ -28,6 +30,7 @@ import json
 import os
 import select
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -84,6 +87,24 @@ class Window:
         resp = json.loads(out)
         assert resp.get("ok") is True, resp
         return resp
+
+    def batch(self, *requests):
+        """Send several driver requests in ONE socket write and return the
+        decoded replies, in order."""
+        payload = "".join(json.dumps(r) + "\n" for r in requests).encode()
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
+            conn.settimeout(TIMEOUT)
+            conn.connect(str(self.sock))
+            conn.sendall(payload)
+            data = b""
+            while data.count(b"\n") < len(requests):
+                chunk = conn.recv(65536)
+                if not chunk:
+                    break
+                data += chunk
+        replies = [json.loads(line) for line in data.decode().splitlines()]
+        assert len(replies) == len(requests), replies
+        return replies
 
     def status(self):
         """Round trip through the driver (a barrier for injected input) and
@@ -207,6 +228,22 @@ def run(binary, client, env, tmp):
         assert w.selections()[n:] == [sel(False, 0, 0, 0)], w.selections()[n:]
         passed.append("removal")
 
+        # pipelined: Remove and inspect in one socket write. The observer and
+        # the toolbar rebuild it asks for run before the inspect is answered.
+        w.send(f"click 590 {FIELD_Y}")
+        w.send("key shift+left")
+        assert w.status()[0] == "Selected 20-17", w.status()[0]
+        n = len(w.selections())
+        invoked, inspected = w.batch({"op": "invoke", "id": REMOVE, "action": "activate"}, {"op": "inspect"})
+        assert invoked.get("ok") is True, invoked
+        roles = {e["role"]: e for e in inspected["elements"]}
+        assert "headline" not in roles, roles.keys()
+        assert roles["toolbar.status"]["text"] == "No selection", roles["toolbar.status"]["text"]
+        assert w.status()[0] == "No selection"
+        assert w.selections()[n:] == [sel(False, 0, 0, 0)], w.selections()[n:]
+        w.client_call("invoke", str(REMOVE), "activate")  # bring the headline back
+        passed.append("pipelined")
+
         # switch: headline, then straight to the notes field (ID 1).
         w.send(f"click 590 {FIELD_Y}")
         assert w.status()[0] == "Caret 20"
@@ -234,8 +271,8 @@ def main():
         passed = run(binary, client, env, tmp)
     for name in passed:
         print(f"PASS {env['SDL_VIDEODRIVER']} {name}")
-    print(f"{len(passed)}/8 selection observer cases passed on {env['SDL_VIDEODRIVER']}")
-    return 0 if len(passed) == 8 else 1
+    print(f"{len(passed)}/9 selection observer cases passed on {env['SDL_VIDEODRIVER']}")
+    return 0 if len(passed) == 9 else 1
 
 
 if __name__ == "__main__":

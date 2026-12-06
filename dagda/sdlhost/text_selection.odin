@@ -67,7 +67,9 @@ SELECTION_SYNC_LIMIT :: 4
 // host_sync_text_selection reports a changed selection to
 // App.on_text_selection and rebuilds when the observer asks for it. The run
 // loop calls it after every dispatched event, rebuild wake, driver poll, and
-// control-stdin batch. It returns false only if a requested rebuild failed.
+// control-stdin batch, and host_rebuild_cb calls it after each applied driver
+// command, before the next pipelined command is dispatched. It returns false
+// only if a requested rebuild failed.
 @(private = "package")
 host_sync_text_selection :: proc(h: ^Host) -> bool {
 	if h.app.on_text_selection == nil {
