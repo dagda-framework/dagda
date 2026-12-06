@@ -18,6 +18,17 @@ tips = {
 - No chord when the command is unbound, or when two items claim the same chord.
 - Resolved on every rebuild, so changing or removing a binding in the builder updates the tooltip, even while it is shown.
 
+### Undo
+
+The host's built-in undo chord (primary+Z) runs the focused text field's undo, or `App.on_undo` outside a field; it never activates a menu item. To show that chord for an Undo command, bind the item to `Standard_Shortcut.Undo`:
+
+```odin
+shortcuts = {{item_id = EDIT_UNDO, shortcut = .Undo}, {item_id = FILE_SAVE, shortcut = .Save}}
+tips      = {{id = TOOLBAR_UNDO, text = "Undo", command = EDIT_UNDO}}
+```
+
+The Edit > Undo row and every tooltip whose `command` is that item show Ctrl+Z (Cmd+Z on macOS), and driver `inspect` reports it as the tooltip's `"shortcut"`. The binding is display-only: the key keeps its existing route and precedence (open menu, IME composition, focused field, then `App.on_undo`), so one press undoes exactly once and never also activates the item. Choosing the item from its menu, clicking a toolbar button, or a driver `invoke` still activates it through `App.handle` as usual. The item's enabled state does not gate the key, and the usual conflict rule applies when two items claim `.Undo`. See [examples/undo-chord](../examples/undo-chord/).
+
 ## When it shows
 
 - **Pointer:** after the pointer rests on the control for the delay (500 ms; `DAGDA_TOOLTIP_DELAY_MS` overrides it). The control is found by hit-testing the current frame at the pointer, so a rebuild that moves a control away from a stationary pointer hides its tooltip.

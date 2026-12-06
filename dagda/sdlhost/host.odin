@@ -330,6 +330,11 @@ App :: struct {
 	// returns true; a disabled item receives zero callbacks while still showing
 	// its platform shortcut at the trailing edge of its open menu row (without
 	// altering item.text or driver-visible identity).
+	//
+	// .Undo is display-only: it labels an item (and any tooltip whose command
+	// is that item) with the built-in undo chord, Ctrl+Z or Command+Z, but the
+	// chord never activates the item. Primary+Z keeps its existing route, the
+	// focused text field first and then on_undo, so one press undoes once.
 	menu_shortcuts: []Menu_Shortcut,
 	// Called on the host thread for an unconsumed navigation or edit key-down
 	// (Left, Right, Escape, Space, PageUp, PageDown, Home, End, Up, Down,
