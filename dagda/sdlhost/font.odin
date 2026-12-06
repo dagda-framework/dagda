@@ -7,6 +7,7 @@ import "core:mem"
 import "core:os"
 import "core:strings"
 import "core:unicode/utf8"
+import "dagda:dagda"
 import sdl "vendor:sdl3"
 
 when ODIN_OS == .Windows {
@@ -261,20 +262,7 @@ Font :: struct {
 	shaper:       ^Shaper, // shaped-text state (shape.odin), loaded on first use
 }
 
-DEFAULT_FONT_PATHS :: [?]string{
-	"/usr/share/fonts/liberation/LiberationSans-Regular.ttf",
-	"/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
-	"/usr/share/fonts/liberation-sans/LiberationSans-Regular.ttf",
-	"/usr/share/fonts/TTF/DejaVuSans.ttf",
-	"/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-	"/usr/share/fonts/noto/NotoSans-Regular.ttf",
-	"/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
-	"/System/Library/Fonts/Supplemental/Arial.ttf",
-	"/System/Library/Fonts/Supplemental/Arial Unicode.ttf",
-	"/Library/Fonts/LiberationSans-Regular.ttf",
-	"C:/Windows/Fonts/arial.ttf",
-	"C:/Windows/Fonts/segoeui.ttf",
-}
+DEFAULT_FONT_PATHS :: dagda.DEFAULT_FONT_PATHS
 
 DEFAULT_FALLBACK_FONT_PATHS :: [?]string{
 	// Arabic (shaped text, #183). Arial and Segoe UI on Windows and the macOS

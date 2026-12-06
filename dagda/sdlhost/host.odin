@@ -629,6 +629,10 @@ Run_Options :: struct {
 	width:           i32,
 	height:          i32,
 	auth_token_file: string,
+	// --driver (#148): open the driver socket in the per-user registry
+	// directory (<dir>/<pid>.sock; see driver.registry_dir) and register the
+	// app there so the dagda CLI can find it. Exclusive with --socket.
+	driver_auto:     bool,
 	// Headless run (see docs/capture.md): settle the first frame, write a PNG
 	// of it and/or its driver tree, and exit without an event loop.
 	snap_path:       string,
@@ -686,6 +690,8 @@ parse_cli_args :: proc(args: []string) -> (opts: Run_Options, ok: bool) {
 			opts.height = h
 		} else if arg == "--control-stdin" {
 			opts.control_stdin = true
+		} else if arg == "--driver" {
+			opts.driver_auto = true
 		} else if arg == "--auth-token-file" && i + 1 < len(args) {
 			i += 1
 			opts.auth_token_file = args[i]
@@ -706,7 +712,10 @@ parse_cli_args :: proc(args: []string) -> (opts: Run_Options, ok: bool) {
 		}
 	}
 	// A headless run exits after its first frame: nothing could drive it.
-	if run_is_headless(opts) && (opts.control_stdin || len(opts.socket_path) > 0 || len(opts.auth_token_file) > 0 || len(opts.script_path) > 0 || len(opts.trace_path) > 0) {
+	if run_is_headless(opts) && (opts.control_stdin || len(opts.socket_path) > 0 || opts.driver_auto || len(opts.auth_token_file) > 0 || len(opts.script_path) > 0 || len(opts.trace_path) > 0) {
+		return {}, false
+	}
+	if opts.driver_auto && len(opts.socket_path) > 0 {
 		return {}, false
 	}
 	return opts, true
@@ -776,6 +785,10 @@ Host :: struct {
 	queued_control_cstrs: [dynamic]cstring,
 	needs_redraw:         bool,
 	frame_serial:         u64, // rebuilds so far; tree and capture report it
+	// Driver input (#148): input ops queued, and markers handled (see
+	// driver_cli.odin). Equal once every queued input has been handled.
+	driver_input_queued:  u64,
+	driver_input_done:    u64,
 	view_source:          driver.View_Source, // registered on the driver server
 	rebuild:       Rebuild_Handle,
 	reported_composition: Active_Composition,
@@ -3084,6 +3097,9 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 	if file_dialog_register_ops(&srv, &h) != .None {
 		return 1
 	}
+	if host_register_cli_ops(&srv, &h) != .None {
+		return 1
+	}
 	script.srv = &srv
 	if tracing {
 		srv.observer = tracer_observer(&tracer)
@@ -3095,7 +3111,16 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 		fmt.sbprintf(b, `,"revisions":%v`, app.edits.revision_of != nil)
 		trace_end(&tracer)
 	}
-	if len(opts.socket_path) > 0 {
+	socket_path := opts.socket_path
+	if opts.driver_auto {
+		auto_path, has_auto := driver.registry_socket_path(os.get_pid(), context.temp_allocator)
+		if !has_auto {
+			fmt.eprintln("dagda: --driver: no private runtime directory for the driver socket (set DAGDA_RUNTIME_DIR)")
+			return 1
+		}
+		socket_path = auto_path
+	}
+	if len(socket_path) > 0 {
 		policy := app.driver_policy
 		if len(opts.auth_token_file) > 0 {
 			policy.enabled = true
@@ -3106,16 +3131,24 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 			policy.on_clients_changed_data = app.user_data
 		}
 		if policy.enabled {
-			if !driver.server_start_with_policy(&srv, opts.socket_path, policy) {
+			if !driver.server_start_with_policy(&srv, socket_path, policy) {
 				return 1
 			}
 		} else {
-			if !driver.server_start(&srv, opts.socket_path) {
+			if !driver.server_start(&srv, socket_path) {
 				return 1
 			}
 		}
 	}
 	defer driver.server_stop(&srv)
+	registered_socket := ""
+	if len(socket_path) > 0 {
+		registered_socket = host_register_app(&h, socket_path, srv.policy.enabled)
+	}
+	defer if len(registered_socket) > 0 {
+		driver.registry_unregister(os.get_pid(), registered_socket)
+		delete(registered_socket)
+	}
 
 	a11y_init(&h)
 	defer a11y_destroy(&h)
@@ -3161,6 +3194,15 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 		if sdl.WaitEventTimeout(&ev, tooltip_wait_ms(&h.tooltip, now, caret_wait_ms(&h.caret_blink, now, wait_ms, h.text_edit.focused))) {
 			for {
 				when FRAME_PROBE { probe_input(&ev) }
+				if u32(ev.type) == h.rebuild.event_type && ev.user.data1 == rawptr(uintptr(h.rebuild.id)) && ev.user.code == DRIVER_INPUT_MARKER {
+					// Every input a driver queued before this marker has
+					// been handled (SDL's queue is FIFO).
+					h.driver_input_done = max(h.driver_input_done, u64(uintptr(ev.user.data2)))
+					if !running || !sdl.PollEvent(&ev) {
+						break
+					}
+					continue
+				}
 				if u32(ev.type) == h.rebuild.event_type && ev.user.data1 == rawptr(uintptr(h.rebuild.id)) {
 					wake := rebuild_consume_wake(h.rebuild)
 					if wake.close {

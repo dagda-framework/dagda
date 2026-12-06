@@ -44,6 +44,7 @@ When `Policy.token_file` (or `--auth-token-file <path>`) is set:
 | `.Capture` | `capture`, `screenshot`, `snap`, `snapshot` (and registered `.Capture` host ops) |
 | `.Trace` | `trace`, `script`, `run-script`, `replay`, `perf`, `logs` |
 | `.Dialog` | `dialog`, `dialog-mode`, `dialog-answer`, `file-dialog`, `dialog-open`, `dialog-save`, `native-dialog` |
+| `.Input` | `input`: synthetic local pointer, key and text input (`dagda input`, [cli.md](cli.md)). Never implied by another scope, and refused whenever `allowed_invoke_roles` or `allowed_edit_roles` is set, because input reaches whatever a person could. |
 
 - Unauthenticated requests and invalid/empty tokens return `{"ok":false,"error":"Unauthorized"}`.
 - Disallowed or unknown operations return `{"ok":false,"error":"Permission_Denied"}`.

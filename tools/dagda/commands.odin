@@ -1,0 +1,376 @@
+package main
+
+import "core:encoding/base64"
+import "core:encoding/json"
+import "core:fmt"
+import "core:os"
+import "core:strings"
+import "dagda:dagda/driver"
+
+cmd_list :: proc(o: ^Options) -> int {
+	if len(o.socket) > 0 {
+		return emit_error(o, nil, bad_args("list reads the registry; --socket does not apply"))
+	}
+	records, _ := driver.registry_list()
+	b: strings.Builder
+	strings.builder_init(&b)
+	h: strings.Builder
+	strings.builder_init(&h)
+	strings.write_string(&b, `{"apps":[`)
+	n := 0
+	for r in records {
+		if !target_matches(o, r) {
+			continue
+		}
+		if n > 0 {
+			strings.write_byte(&b, ',')
+		}
+		n += 1
+		fmt.sbprintf(&b, `{{"pid":%d,"app":`, r.pid)
+		driver.write_json_string(&b, r.app)
+		strings.write_string(&b, `,"title":`)
+		driver.write_json_string(&b, r.title)
+		strings.write_string(&b, `,"socket":`)
+		driver.write_json_string(&b, r.socket)
+		strings.write_string(&b, `,"exe":`)
+		driver.write_json_string(&b, r.exe)
+		fmt.sbprintf(&b, `,"started_ms":%d,"auth":%v,"windows":`, r.started_ms, r.auth)
+		windows := list_windows(o, r)
+		strings.write_string(&b, windows)
+		strings.write_byte(&b, '}')
+		fmt.sbprintf(&h, "%-8d %-16s %-30q %s%s\n", r.pid, r.app, r.title, r.socket, r.auth ? "  (auth)" : "")
+	}
+	strings.write_string(&b, "]}")
+	if n == 0 {
+		strings.write_string(&h, "no running apps registered (start one with --driver)\n")
+	}
+	return emit_ok(o, nil, strings.to_string(b), strings.to_string(h))
+}
+
+// list_windows asks a listed app for its windows (about), briefly; an app
+// that needs a token, or does not answer, is reported with its title only.
+list_windows :: proc(o: ^Options, r: driver.Registry_Record) -> string {
+	fallback := fmt.tprintf(`[{{"title":%s}}]`, quote(r.title))
+	if r.auth && len(o.token_file) == 0 {
+		return fallback
+	}
+	c, ok := conn_open(r.socket, min(o.timeout_s, 2))
+	if !ok {
+		return fallback
+	}
+	defer conn_close(&c)
+	if _, bad := authenticate(&c, o.token_file); bad {
+		return fallback
+	}
+	reply, _, bad := request(&c, `{"op":"about"}`, false)
+	if bad {
+		return fallback
+	}
+	v, perr := json.parse_string(reply, parse_integers = true)
+	if perr != nil {
+		return fallback
+	}
+	obj, _ := v.(json.Object)
+	windows, has := obj["windows"]
+	if !has {
+		return fallback
+	}
+	return value_string(windows)
+}
+
+quote :: proc(s: string) -> string {
+	b: strings.Builder
+	strings.builder_init(&b)
+	driver.write_json_string(&b, s)
+	return strings.to_string(b)
+}
+
+cmd_with_app :: proc(o: ^Options) -> int {
+	// Validate arguments before touching any app.
+	switch o.command {
+	case "invoke", "edit":
+		if !has_selector(o) {
+			return emit_error(o, nil, bad_args(fmt.tprintf("%s needs an element: --id, --role or --text", o.command)))
+		}
+	case "capture":
+		if len(o.out) == 0 {
+			return emit_error(o, nil, bad_args("capture needs --out FILE.png"))
+		}
+	case "input":
+		if len(o.positional) == 0 {
+			return emit_error(o, nil, bad_args("input needs a kind: click, double-click, right-click, move, key or text"))
+		}
+		switch o.positional[0] {
+		case "click", "double-click", "right-click", "move":
+			if has_selector(o) == (o.has_x || o.has_y) || (o.has_x != o.has_y) {
+				return emit_error(o, nil, bad_args("pointer input needs an element (--id/--role/--text) or --x X --y Y, not both"))
+			}
+		case "key", "text":
+			if len(o.positional) != 2 {
+				return emit_error(o, nil, bad_args(fmt.tprintf("input %s needs exactly one argument", o.positional[0])))
+			}
+		case:
+			return emit_error(o, nil, bad_args(fmt.tprintf("unknown input kind %q", o.positional[0])))
+		}
+	}
+	if o.command == "edit" {
+		kinds := int(o.has_set_text) + int(o.has_rect) + int(o.none)
+		if kinds != 1 {
+			return emit_error(o, nil, bad_args("edit needs exactly one of --set-text TEXT, --rect X Y W H, --none"))
+		}
+	}
+	if o.command != "input" && len(o.positional) > 0 {
+		return emit_error(o, nil, bad_args(fmt.tprintf("unexpected argument %q", o.positional[0])))
+	}
+
+	wait := deadline_in(o.wait_s)
+	t, c, err, failed := connect_target(o, wait)
+	if failed {
+		return emit_error(o, len(t.socket) > 0 ? &t : nil, err)
+	}
+	defer conn_close(&c)
+
+	switch o.command {
+	case "inspect": return run_inspect(o, &t, &c, wait)
+	case "capture": return run_capture(o, &t, &c, wait)
+	case "invoke":  return run_invoke(o, &t, &c, wait)
+	case "edit":    return run_edit(o, &t, &c, wait)
+	case "input":   return run_input(o, &t, &c, wait)
+	case "wait":    return run_wait(o, &t, &c, wait)
+	}
+	return EXIT_FAILED
+}
+
+elements_result :: proc(elements: []Element) -> (result: string, human: string) {
+	b: strings.Builder
+	strings.builder_init(&b)
+	h: strings.Builder
+	strings.builder_init(&h)
+	strings.write_string(&b, `{"elements":[`)
+	for el, i in elements {
+		if i > 0 {
+			strings.write_byte(&b, ',')
+		}
+		strings.write_string(&b, el.raw)
+		element_human(&h, el)
+	}
+	strings.write_string(&b, "]}")
+	return strings.to_string(b), strings.to_string(h)
+}
+
+run_inspect :: proc(o: ^Options, t: ^Target, c: ^Conn, wait: Deadline) -> int {
+	if !has_selector(o) {
+		elements, e, bad := fetch_elements(c, o.tree)
+		if bad {
+			return emit_error(o, t, e)
+		}
+		result, human := elements_result(elements[:])
+		return emit_ok(o, t, result, human)
+	}
+	matches, e, bad := resolve_elements(o, c, wait, false, o.tree)
+	if bad {
+		return emit_error(o, t, e)
+	}
+	result, human := elements_result(matches[:])
+	return emit_ok(o, t, result, human)
+}
+
+run_wait :: proc(o: ^Options, t: ^Target, c: ^Conn, wait: Deadline) -> int {
+	if !has_selector(o) && !o.has_text_is {
+		return emit_ok(o, t, "{}", fmt.tprintf("%s (pid %d) is up", t.app, t.pid))
+	}
+	matches, e, bad := resolve_elements(o, c, wait, false)
+	if bad {
+		return emit_error(o, t, e)
+	}
+	h: strings.Builder
+	strings.builder_init(&h)
+	element_human(&h, matches[0])
+	return emit_ok(o, t, fmt.tprintf(`{{"element":%s}}`, matches[0].raw), strings.to_string(h))
+}
+
+run_invoke :: proc(o: ^Options, t: ^Target, c: ^Conn, wait: Deadline) -> int {
+	matches, e, bad := resolve_elements(o, c, wait, true)
+	if bad {
+		return emit_error(o, t, e)
+	}
+	id := matches[0].id
+	action := len(o.action) > 0 ? o.action : "activate"
+	line := fmt.tprintf(`{{"op":"invoke","id":%d,"action":%s}}`, id, quote(action))
+	reply, re, rbad := request(c, line, true)
+	if rbad {
+		return emit_error(o, t, re)
+	}
+	return emit_ok(o, t, fmt.tprintf(`{{"id":%d,"action":%s,"reply":%s}}`, id, quote(action), reply), fmt.tprintf("invoked %s on %d", action, id))
+}
+
+run_capture :: proc(o: ^Options, t: ^Target, c: ^Conn, wait: Deadline) -> int {
+	line := `{"op":"capture"}`
+		if has_selector(o) {
+		matches, e, bad := resolve_elements(o, c, wait, true)
+		if bad {
+			return emit_error(o, t, e)
+		}
+		line = fmt.tprintf(`{{"op":"capture","id":%d}}`, matches[0].id)
+	}
+	reply, e, bad := request(c, line, false)
+	if bad {
+		return emit_error(o, t, e)
+	}
+	marker :: `,"data":"`
+	start := strings.index(reply, marker)
+	if start < 0 || !strings.has_suffix(reply, `"}`) {
+		return emit_error(o, t, {code = "App_Error", phase = "reply", message = "the capture reply has no image data"})
+	}
+	png, derr := base64.decode(reply[start + len(marker):len(reply) - 2])
+	if derr != nil {
+		return emit_error(o, t, {code = "App_Error", phase = "reply", message = "the capture data is not base64"})
+	}
+	if werr := os.write_entire_file(o.out, png); werr != nil {
+		return emit_error(o, t, {code = "Write_Failed", phase = "output", message = fmt.tprintf("cannot write %s", o.out)})
+	}
+	// The reply's metadata (sizes, frame serial, element), without the data,
+	// plus where the PNG went.
+	result := fmt.tprintf(`%s,"out":%s}`, reply[:start], quote(o.out))
+	result = strings.concatenate({`{`, result[len(`{"ok":true,`):]}) if strings.has_prefix(result, `{"ok":true,`) else result
+	return emit_ok(o, t, result, fmt.tprintf("wrote %s (%d bytes)", o.out, len(png)))
+}
+
+run_edit :: proc(o: ^Options, t: ^Target, c: ^Conn, wait: Deadline) -> int {
+	matches, e, bad := resolve_elements(o, c, wait, true)
+	if bad {
+		return emit_error(o, t, e)
+	}
+	id := matches[0].id
+	reply, re, rbad := request(c, fmt.tprintf(`{{"op":"edits","id":%d}}`, id), false)
+	if rbad {
+		return emit_error(o, t, re)
+	}
+	v, _ := json.parse_string(reply, parse_integers = true)
+	obj, _ := v.(json.Object)
+	revision, _ := obj["revision"].(json.Integer)
+	edits, _ := obj["edits"].(json.Array)
+	kind := o.has_set_text ? "text" : o.has_rect ? "rect" : "none"
+	chosen := ""
+	names: [dynamic]string
+	for ed in edits {
+		eo, _ := ed.(json.Object)
+		name, _ := eo["name"].(json.String)
+		arg, _ := eo["argument"].(json.String)
+		if len(o.edit) > 0 {
+			if string(name) == o.edit {
+				if string(arg) != kind {
+					return emit_error(o, t, {code = "No_Edit", phase = "resolve",
+						message = fmt.tprintf("edit %q takes a %s argument, not %s", o.edit, string(arg), kind)})
+				}
+				chosen = o.edit
+			}
+		} else if string(arg) == kind {
+			append(&names, string(name))
+		}
+	}
+	if len(o.edit) == 0 {
+		if len(names) == 1 {
+			chosen = names[0]
+		} else if len(names) > 1 {
+			b: strings.Builder
+			strings.builder_init(&b)
+			strings.write_byte(&b, '[')
+			for n, i in names {
+				if i > 0 { strings.write_byte(&b, ',') }
+				driver.write_json_string(&b, n)
+			}
+			strings.write_byte(&b, ']')
+			return emit_error(o, t, {code = "Ambiguous_Edit", phase = "resolve",
+				message = fmt.tprintf("element %d has %d edits that take %s", id, len(names), kind),
+				candidates = strings.to_string(b), hint = "choose one with --edit NAME"})
+		}
+	}
+	if len(chosen) == 0 {
+		return emit_error(o, t, {code = "No_Edit", phase = "resolve",
+			message = len(o.edit) > 0 ? fmt.tprintf("element %d has no edit %q", id, o.edit) : fmt.tprintf("element %d has no edit that takes %s", id, kind),
+			hint = fmt.tprintf("its edits: %s", value_string(edits))})
+	}
+	rev := o.has_revision ? o.revision : i64(revision)
+	arg: string
+	switch kind {
+	case "text": arg = fmt.tprintf(`{{"kind":"text","text":%s}}`, quote(o.set_text))
+	case "rect": arg = fmt.tprintf(`{{"kind":"rect","rect":{{"x":%g,"y":%g,"width":%g,"height":%g}}}}`, o.rect[0], o.rect[1], o.rect[2], o.rect[3])
+	case:        arg = `{"kind":"none"}`
+	}
+	op := o.preview ? "preview" : "commit"
+	line := fmt.tprintf(`{{"op":"%s","id":%d,"edit":%s,"base_revision":%d,"argument":%s}}`, op, id, quote(chosen), rev, arg)
+	result_reply, ce, cbad := request(c, line, !o.preview)
+	if cbad {
+		return emit_error(o, t, ce)
+	}
+	return emit_ok(o, t, fmt.tprintf(`{{"id":%d,"edit":%s,"revision":%d,"preview":%v,"reply":%s}}`, id, quote(chosen), rev, o.preview, result_reply),
+		fmt.tprintf("%s %s on %d at revision %d", o.preview ? "previewed" : "committed", chosen, id, rev))
+}
+
+run_input :: proc(o: ^Options, t: ^Target, c: ^Conn, wait: Deadline) -> int {
+	kind := o.positional[0]
+	b: strings.Builder
+	strings.builder_init(&b)
+	fmt.sbprintf(&b, `{{"op":"input","kind":%s`, quote(kind))
+	result: strings.Builder
+	strings.builder_init(&result)
+	fmt.sbprintf(&result, `{{"kind":%s`, quote(kind))
+	switch kind {
+	case "click", "double-click", "right-click", "move":
+		x, y := o.x, o.y
+		if has_selector(o) {
+			matches, e, bad := resolve_elements(o, c, wait, true)
+			if bad {
+				return emit_error(o, t, e)
+			}
+			ok: bool
+			x, y, ok = element_centre(matches[0])
+			if !ok {
+				return emit_error(o, t, {code = "No_Element", phase = "resolve", message = "the element has no on-screen bounds to click"})
+			}
+			fmt.sbprintf(&result, `,"id":%d`, matches[0].id)
+		}
+		fmt.sbprintf(&b, `,"x":%g,"y":%g`, x, y)
+		fmt.sbprintf(&result, `,"x":%g,"y":%g`, x, y)
+	case "key":
+		fmt.sbprintf(&b, `,"key":%s`, quote(o.positional[1]))
+		fmt.sbprintf(&result, `,"key":%s`, quote(o.positional[1]))
+	case "text":
+		fmt.sbprintf(&b, `,"text":%s`, quote(o.positional[1]))
+		fmt.sbprintf(&result, `,"text":%s`, quote(o.positional[1]))
+	}
+	strings.write_byte(&b, '}')
+	reply, e, bad := request(c, strings.to_string(b), true)
+	if bad {
+		return emit_error(o, t, e)
+	}
+	v, _ := json.parse_string(reply, parse_integers = true)
+	obj, _ := v.(json.Object)
+	seq, _ := obj["seq"].(json.Integer)
+	// The input is queued in the app; wait until the app reports it handled.
+	deadline := deadline_in(o.timeout_s)
+	for {
+		about, ae, abad := request(c, `{"op":"about"}`, false)
+		if abad {
+			ae.may_have_applied = true
+			ae.message = fmt.tprintf("the input was queued, then: %s", ae.message)
+			return emit_error(o, t, ae)
+		}
+		av, _ := json.parse_string(about, parse_integers = true)
+		ao, _ := av.(json.Object)
+		done, _ := ao["input_done"].(json.Integer)
+		if done >= seq {
+			break
+		}
+		if passed(deadline) {
+			return emit_error(o, t, {code = "Timeout", phase = "reply", may_have_applied = true,
+				message = fmt.tprintf("the app did not handle the input within %gs (--timeout)", o.timeout_s)})
+		}
+		if !pause(10) {
+			return emit_error(o, t, {code = "Cancelled", phase = "reply", may_have_applied = true, message = "cancelled after the input was queued"})
+		}
+	}
+	fmt.sbprintf(&result, `,"seq":%d}`, seq)
+	return emit_ok(o, t, strings.to_string(result), fmt.tprintf("%s handled", kind))
+}

@@ -103,6 +103,14 @@ jobs:
           SDL_AUDIODRIVER: dummy
         run: python3 dagda/sdlhost/tests/signal_lifecycle_test.py
 
+      - name: Run the dagda CLI separate-process test and type-check it for macOS and Windows
+        env:
+          SDL_AUDIODRIVER: dummy
+        run: |
+          python3 tests/cli/cli_test.py
+          ./scripts/odin.sh check tools/dagda -collection:dagda=. -target:darwin_arm64
+          ./scripts/odin.sh check tools/dagda -collection:dagda=. -target:windows_amd64
+
       - name: Run the file-shortcuts native dialog e2e test
         env:
           SDL_AUDIODRIVER: dummy
