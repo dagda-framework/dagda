@@ -1,0 +1,51 @@
+# Standalone evidence for #174, kept off routine CI. On a disposable
+# GitHub-hosted Windows runner: install the already built test-signed counter
+# per user, open a .dcounter file through the shell, and close the app's own
+# SDL window with WM_CLOSE. Nothing here builds the app.
+name: Verify Windows shell open and window close
+
+on:
+  push:
+    branches: [verify/174-stock-windows]
+    paths: [tests/packaging/windows_shell_open_close.ps1, .github/workflows/verify-windows-shell-open-close.yml]
+  workflow_dispatch:
+    inputs:
+      artifact_run_id:
+        description: Packaging run whose counter-windows artifact to install
+        required: true
+        default: '47671489356'
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  shell-open-close:
+    name: Shell-open a .dcounter file, WM_CLOSE the counter's own window (hosted Windows)
+    runs-on: windows-2022
+    timeout-minutes: 15
+    env:
+      ARTIFACT_RUN_ID: ${{ github.event.inputs.artifact_run_id || '47671489356' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: tests/packaging
+      - uses: actions/download-artifact@v4
+        with:
+          name: counter-windows
+          path: artifact
+          run-id: ${{ env.ARTIFACT_RUN_ID }}
+          github-token: ${{ github.token }}
+      - name: Record where the artifact came from
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh run view $env:ARTIFACT_RUN_ID -R $env:GITHUB_REPOSITORY --json headSha,headBranch --jq '"counter-windows from run \(env.ARTIFACT_RUN_ID) at \(.headSha) (\(.headBranch))"'
+      - name: Install, shell-open, WM_CLOSE
+        shell: powershell
+        run: .\tests\packaging\windows_shell_open_close.ps1 -Artifacts artifact -Out "$env:RUNNER_TEMP\shell-open"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-shell-open-close-evidence
+          path: ${{ runner.temp }}/shell-open
