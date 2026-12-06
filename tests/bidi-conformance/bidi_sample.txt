@@ -1,5 +1,6 @@
-# Sample of Unicode 17.0.0 BidiCharacterTest.txt (UCD, (c) Unicode, Inc.;
-# Unicode License v3). Every 60th case plus cases with isolates, explicit
+# Sample of Unicode 17.0.0 BidiCharacterTest.txt, from the Unicode Character
+# Database, Copyright (c) 1991-2026 Unicode, Inc., Unicode License v3 (see
+# LICENSES/Unicode-3.0.txt). Every 60th case plus cases with isolates, explicit
 # embeddings/overrides, brackets, or Arabic-Indic digits, capped per kind.
 05D0 05D1 0028 05D2 05D3 005B 0026 0065 0066 005D 002E 0029 0067 0068;0;0;1 1 0 1 1 0 0 0 0 0 0 0 0 0;1 0 2 4 3 5 6 7 8 9 10 11 12 13
 05D0 05D1 0028 05D2 05D3 005B 0026 0065 0066 005D 002E 0029 0067 0068;1;1;1 1 1 1 1 1 1 2 2 1 1 1 2 2;12 13 11 10 9 7 8 6 5 4 3 2 1 0

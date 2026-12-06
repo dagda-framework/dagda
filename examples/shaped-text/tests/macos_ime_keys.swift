@@ -31,16 +31,46 @@ func allSources() -> [TISInputSource] {
     (TISCreateInputSourceList(nil, true).takeRetainedValue() as NSArray) as! [TISInputSource]
 }
 
+func strProp(_ s: TISInputSource, _ key: CFString) -> String {
+    guard let p = TISGetInputSourceProperty(s, key) else { return "" }
+    return Unmanaged<CFString>.fromOpaque(p).takeUnretainedValue() as String
+}
+
+// Selecting an input mode (e.g. ...RomajiTyping.Japanese) needs its parent
+// input method enabled first: TISEnableInputSource on the mode itself can
+// fail with paramErr (-50). Enable and select the parent, then the mode;
+// every status is printed so a failure is diagnosable.
 func select(_ id: String) -> Int32 {
-    guard let src = allSources().first(where: { sourceID($0) == id }) else {
+    let all = allSources()
+    guard let src = all.first(where: { sourceID($0) == id }) else {
         print("TIS missing id=\(id)"); return 2
     }
-    if !boolProp(src, kTISPropertyInputSourceIsEnabled) {
-        let st = TISEnableInputSource(src)
-        print("TIS enable id=\(id) status=\(st)")
+    let bundle = strProp(src, kTISPropertyBundleID)
+    let type = strProp(src, kTISPropertyInputSourceType)
+    print("TIS target id=\(id) type=\(type) bundle=\(bundle) enabled=\(boolProp(src, kTISPropertyInputSourceIsEnabled)) selectable=\(boolProp(src, kTISPropertyInputSourceIsSelectCapable))")
+    if type == (kTISTypeKeyboardInputMode as String) {
+        for parent in all where strProp(parent, kTISPropertyBundleID) == bundle && sourceID(parent) != id &&
+            strProp(parent, kTISPropertyInputSourceType) != (kTISTypeKeyboardInputMode as String) {
+            if !boolProp(parent, kTISPropertyInputSourceIsEnabled) {
+                print("TIS enable parent=\(sourceID(parent)) status=\(TISEnableInputSource(parent))")
+            }
+            if boolProp(parent, kTISPropertyInputSourceIsSelectCapable) {
+                print("TIS select parent=\(sourceID(parent)) status=\(TISSelectInputSource(parent))")
+            }
+        }
     }
-    let st = TISSelectInputSource(src)
+    if !boolProp(src, kTISPropertyInputSourceIsEnabled) {
+        print("TIS enable id=\(id) status=\(TISEnableInputSource(src))")
+    }
+    var st = TISSelectInputSource(src)
     Thread.sleep(forTimeInterval: 0.5)
+    if current() != id {
+        // Re-read the list: enabling can create the selectable instance.
+        if let fresh = allSources().first(where: { sourceID($0) == id }) {
+            st = TISSelectInputSource(fresh)
+            Thread.sleep(forTimeInterval: 0.5)
+        }
+    }
     let now = current()
     print("TIS select id=\(id) status=\(st) current=\(now)")
     return now == id ? 0 : 3

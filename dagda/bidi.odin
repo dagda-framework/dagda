@@ -8,6 +8,7 @@ package dagda
 // conformance is tested against the UCD's BidiCharacterTest.txt and
 // BidiTest.txt (bidi_test.odin).
 
+import "core:slice"
 import "core:unicode/utf8"
 
 Bidi_Class :: enum u8 {
@@ -85,8 +86,9 @@ bidi_first_strong_level :: proc(classes: []Bidi_Class, from, to: int, stop_at_pd
 // the line rules L1-L2). classes is modified in place to the resolved types;
 // orig receives the original classes (both len(runes)). levels receives one
 // level per code point; removed characters (bidi_removed) get the level of
-// their embedding. Returns the paragraph level.
-bidi_resolve :: proc(runes: []rune, dir: Bidi_Direction, orig, classes: []Bidi_Class, levels: []u8) -> u8 {
+// their embedding. Returns the paragraph level, and ok = false only when
+// scratch memory could not be allocated (levels are then unspecified).
+bidi_resolve :: proc(runes: []rune, dir: Bidi_Direction, orig, classes: []Bidi_Class, levels: []u8) -> (para: u8, ok: bool) {
 	for r, i in runes {
 		orig[i] = bidi_class(r)
 		classes[i] = orig[i]
@@ -96,9 +98,8 @@ bidi_resolve :: proc(runes: []rune, dir: Bidi_Direction, orig, classes: []Bidi_C
 
 // bidi_resolve_classes is bidi_resolve with classes already in orig (and
 // copied into classes); runes is used for bracket pairs and may be nil.
-bidi_resolve_classes :: proc(runes: []rune, dir: Bidi_Direction, orig, classes: []Bidi_Class, levels: []u8) -> u8 {
+bidi_resolve_classes :: proc(runes: []rune, dir: Bidi_Direction, orig, classes: []Bidi_Class, levels: []u8) -> (para: u8, ok: bool) {
 	n := len(classes)
-	para: u8
 	switch dir {
 	case .LTR:
 		para = 0
@@ -108,29 +109,49 @@ bidi_resolve_classes :: proc(runes: []rune, dir: Bidi_Direction, orig, classes: 
 		para = bidi_first_strong_level(orig, 0, n) == 1 ? 1 : 0
 	}
 	if n == 0 {
-		return para
+		return para, true
 	}
 
+	// All scratch memory up front, checked once: index tables carved from one
+	// block (each n ints), run table, embedding levels.
+	Run :: struct {
+		first, last: int, // indices into kept
+	}
+	scratch, s_err := make([]int, 6 * n)
+	defer delete(scratch)
+	run_table, r_err := make([]Run, n)
+	defer delete(run_table)
+	embed, e_err := make([]u8, n)
+	defer delete(embed)
+	pair_scratch, p_err := make([][2]int, n)
+	defer delete(pair_scratch)
+	if s_err != nil || r_err != nil || e_err != nil || p_err != nil {
+		return para, false
+	}
+	match_pdi := scratch[0 * n:1 * n]
+	matched_by := scratch[1 * n:2 * n]
+	iso_stack := scratch[2 * n:3 * n]
+	kept_buf := scratch[3 * n:4 * n]
+	run_of := scratch[4 * n:5 * n] // text index of a run's first char -> run
+	seq_buf := scratch[5 * n:6 * n]
+
 	// Matching PDI for each isolate initiator (BD9), and the reverse.
-	match_pdi := make([]int, n)
-	defer delete(match_pdi)
-	matched_by := make([]int, n)
-	defer delete(matched_by)
 	{
-		stack := make([dynamic]int, 0, 8)
-		defer delete(stack)
+		depth := 0
 		for i in 0 ..< n {
-			match_pdi[i], matched_by[i] = -1, -1
+			match_pdi[i], matched_by[i], run_of[i] = -1, -1, -1
 		}
 		for i in 0 ..< n {
 			c := orig[i]
 			if is_isolate_initiator(c) {
-				append(&stack, i)
-			} else if c == .PDI && len(stack) > 0 {
-				o := pop(&stack)
+				iso_stack[depth] = i
+				depth += 1
+			} else if c == .PDI && depth > 0 {
+				depth -= 1
+				o := iso_stack[depth]
 				match_pdi[o], matched_by[i] = i, o
 			} else if c == .B {
-				clear(&stack)
+				depth = 0
 			}
 		}
 	}
@@ -220,70 +241,64 @@ bidi_resolve_classes :: proc(runes: []rune, dir: Bidi_Direction, orig, classes: 
 
 	// X10: level runs over the retained characters, linked into isolating
 	// run sequences through matching isolate initiators and PDIs.
-	kept := make([dynamic]int, 0, n)
-	defer delete(kept)
+	nk := 0
 	for i in 0 ..< n {
 		if !bidi_removed(orig[i]) {
-			append(&kept, i)
+			kept_buf[nk] = i
+			nk += 1
 		}
 	}
-	if len(kept) == 0 {
-		return para
+	kept := kept_buf[:nk]
+	if nk == 0 {
+		return para, true
 	}
-	Run :: struct {
-		first, last: int, // indices into kept
-	}
-	runs := make([dynamic]Run, 0, 8)
-	defer delete(runs)
+	nr := 0
 	{
 		start := 0
-		for k in 1 ..= len(kept) {
-			if k == len(kept) || levels[kept[k]] != levels[kept[k - 1]] {
-				append(&runs, Run{start, k - 1})
+		for k in 1 ..= nk {
+			if k == nk || levels[kept[k]] != levels[kept[k - 1]] {
+				run_table[nr] = Run{start, k - 1}
+				nr += 1
 				start = k
 			}
 		}
 	}
-	run_of := make(map[int]int) // text index of a run's first char -> run
-	defer delete(run_of)
+	runs := run_table[:nr]
 	for r, ri in runs {
 		run_of[kept[r.first]] = ri
 	}
-	seq := make([dynamic]int, 0, n) // text indices of one sequence
-	defer delete(seq)
 	// sos/eos compare embedding levels from X1-X8, not levels I1-I2 has
 	// already raised in an earlier sequence.
-	embed := make([]u8, n)
-	defer delete(embed)
 	copy(embed, levels)
 	for r in runs {
 		first := kept[r.first]
 		if orig[first] == .PDI && matched_by[first] >= 0 {
 			continue // appended to the sequence of its initiator
 		}
-		clear(&seq)
+		ns := 0
 		cur := r
 		for {
 			for k in cur.first ..= cur.last {
-				append(&seq, kept[k])
+				seq_buf[ns] = kept[k]
+				ns += 1
 			}
 			last := kept[cur.last]
 			if !is_isolate_initiator(orig[last]) || match_pdi[last] < 0 {
 				break
 			}
-			ri, ok := run_of[match_pdi[last]]
-			if !ok {
+			ri := run_of[match_pdi[last]]
+			if ri < 0 {
 				break
 			}
 			cur = runs[ri]
 		}
-		bidi_resolve_sequence(seq[:], kept[:], runes, orig, classes, levels, embed, para, match_pdi)
+		bidi_resolve_sequence(seq_buf[:ns], kept, runes, orig, classes, levels, embed, para, match_pdi, pair_scratch)
 	}
-	return para
+	return para, true
 }
 
 @(private = "file")
-bidi_resolve_sequence :: proc(seq, kept: []int, runes: []rune, orig, classes: []Bidi_Class, levels, embed: []u8, para: u8, match_pdi: []int) {
+bidi_resolve_sequence :: proc(seq, kept: []int, runes: []rune, orig, classes: []Bidi_Class, levels, embed: []u8, para: u8, match_pdi: []int, pair_scratch: [][2]int) {
 	level := embed[seq[0]]
 	// sos / eos from the neighbouring retained characters.
 	prev_level := para
@@ -398,11 +413,8 @@ bidi_resolve_sequence :: proc(seq, kept: []int, runes: []rune, orig, classes: []
 
 	// N0: bracket pairs (BD16).
 	if runes != nil {
-		Pair :: struct {
-			open, close: int, // positions in seq
-		}
-		pairs := make([dynamic]Pair, 0, 4)
-		defer delete(pairs)
+		// Pairs as [open, close] positions in seq; at most one per character.
+		np := 0
 		Open :: struct {
 			close: u32,
 			pos:   int,
@@ -442,7 +454,8 @@ bidi_resolve_sequence :: proc(seq, kept: []int, runes: []rune, orig, classes: []
 				if canon(p[1]) == r {
 					for d := depth - 1; d >= 0; d -= 1 {
 						if stack[d].close == r {
-							append(&pairs, Pair{stack[d].pos, k})
+							pair_scratch[np] = {stack[d].pos, k}
+							np += 1
 							depth = d
 							break
 						}
@@ -452,16 +465,11 @@ bidi_resolve_sequence :: proc(seq, kept: []int, runes: []rune, orig, classes: []
 			}
 		}
 		if overflow {
-			clear(&pairs)
+			np = 0
 		}
+		pairs := pair_scratch[:np]
 		// In order of opening positions.
-		for i in 1 ..< len(pairs) {
-			j := i
-			for j > 0 && pairs[j - 1].open > pairs[j].open {
-				pairs[j - 1], pairs[j] = pairs[j], pairs[j - 1]
-				j -= 1
-			}
-		}
+		slice.sort_by(pairs, proc(a, b: [2]int) -> bool { return a[0] < b[0] })
 		strong_of :: proc(c: Bidi_Class) -> Bidi_Class {
 			#partial switch c {
 			case .L:
@@ -473,7 +481,7 @@ bidi_resolve_sequence :: proc(seq, kept: []int, runes: []rune, orig, classes: []
 		}
 		for p in pairs {
 			found_e, found_o := false, false
-			for k in p.open + 1 ..< p.close {
+			for k in p[0] + 1 ..< p[1] {
 				s := strong_of(t(classes, seq, k)^)
 				if s == e {
 					found_e = true
@@ -486,7 +494,7 @@ bidi_resolve_sequence :: proc(seq, kept: []int, runes: []rune, orig, classes: []
 				dir = e
 			} else if found_o {
 				ctx := sos
-				for k := p.open - 1; k >= 0; k -= 1 {
+				for k := p[0] - 1; k >= 0; k -= 1 {
 					s := strong_of(t(classes, seq, k)^)
 					if s != .ON {
 						ctx = s
@@ -498,7 +506,7 @@ bidi_resolve_sequence :: proc(seq, kept: []int, runes: []rune, orig, classes: []
 			if dir == .ON {
 				continue
 			}
-			for k in ([2]int{p.open, p.close}) {
+			for k in p {
 				t(classes, seq, k)^ = dir
 				for j in k + 1 ..< m {
 					if orig[seq[j]] != .NSM {

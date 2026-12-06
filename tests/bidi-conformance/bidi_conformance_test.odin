@@ -1,10 +1,13 @@
-package dagda
+// UAX #9 conformance for dagda/bidi.odin. A separate package so that core
+// dagda stays free of core:os (it must build for js_wasm32).
+package bidi_conformance
 
 import "core:log"
 import "core:os"
 import "core:strconv"
 import "core:strings"
 import "core:testing"
+import "dagda:dagda"
 
 // UAX #9 conformance. The committed sample (testdata/bidi_sample.txt) always
 // runs; set DAGDA_UCD_DIR to a directory holding the Unicode 17.0.0
@@ -17,28 +20,29 @@ Bidi_Tally :: struct {
 }
 
 @(private = "file")
-bidi_check :: proc(t: ^testing.T, runes: []rune, orig_in: []Bidi_Class, dir: Bidi_Direction, want_para: int, want_levels: []int, want_order: []int, tally: ^Bidi_Tally, label: string) {
+bidi_check :: proc(t: ^testing.T, runes: []rune, orig_in: []dagda.Bidi_Class, dir: dagda.Bidi_Direction, want_para: int, want_levels: []int, want_order: []int, tally: ^Bidi_Tally, label: string) {
 	n := len(orig_in)
-	orig := make([]Bidi_Class, n)
+	orig := make([]dagda.Bidi_Class, n)
 	defer delete(orig)
-	classes := make([]Bidi_Class, n)
+	classes := make([]dagda.Bidi_Class, n)
 	defer delete(classes)
 	levels := make([]u8, n)
 	defer delete(levels)
 	copy(orig, orig_in)
 	copy(classes, orig_in)
-	para := bidi_resolve_classes(runes, dir, orig, classes, levels)
-	bidi_line_levels(orig, levels, 0, n, para)
+	para, resolved := dagda.bidi_resolve_classes(runes, dir, orig, classes, levels)
+	testing.expect(t, resolved)
+	dagda.bidi_line_levels(orig, levels, 0, n, para)
 	skip := make([]bool, n)
 	defer delete(skip)
 	kept := 0
 	for c, i in orig {
-		skip[i] = bidi_removed(c)
+		skip[i] = dagda.bidi_removed(c)
 		if !skip[i] { kept += 1 }
 	}
 	order := make([]int, kept)
 	defer delete(order)
-	got_order := bidi_visual_order(levels, order, skip)
+	got_order := dagda.bidi_visual_order(levels, order, skip)
 	ok := want_para < 0 || int(para) == want_para
 	for w, i in want_levels {
 		if w >= 0 && int(levels[i]) != w {
@@ -95,14 +99,14 @@ run_character_test :: proc(t: ^testing.T, data: string) -> Bidi_Tally {
 		}
 		cps := strings.fields(f[0])
 		runes := make([]rune, len(cps))
-		orig := make([]Bidi_Class, len(cps))
+		orig := make([]dagda.Bidi_Class, len(cps))
 		for c, i in cps {
 			v, _ := strconv.parse_int(c, 16)
 			runes[i] = rune(v)
-			orig[i] = bidi_class(runes[i])
+			orig[i] = dagda.bidi_class(runes[i])
 		}
 		d, _ := strconv.parse_int(f[1])
-		dirs := [3]Bidi_Direction{.LTR, .RTL, .Auto}
+		dirs := [3]dagda.Bidi_Direction{.LTR, .RTL, .Auto}
 		dir := dirs[clamp(d, 0, 2)]
 		para, _ := strconv.parse_int(f[2])
 		lv := parse_ints(f[3], true)
@@ -118,8 +122,8 @@ run_character_test :: proc(t: ^testing.T, data: string) -> Bidi_Tally {
 }
 
 @(private = "file")
-class_by_name :: proc(s: string) -> (Bidi_Class, bool) {
-	for c in Bidi_Class {
+class_by_name :: proc(s: string) -> (dagda.Bidi_Class, bool) {
+	for c in dagda.Bidi_Class {
 		buf: [8]u8
 		name := strings.to_upper(strings.trim_space(s), context.temp_allocator)
 		_ = buf
@@ -131,8 +135,8 @@ class_by_name :: proc(s: string) -> (Bidi_Class, bool) {
 }
 
 @(private = "file")
-fmt_class :: proc(c: Bidi_Class) -> string {
-	names := [Bidi_Class]string{
+fmt_class :: proc(c: dagda.Bidi_Class) -> string {
+	names := [dagda.Bidi_Class]string{
 		.L = "L", .R = "R", .AL = "AL", .EN = "EN", .ES = "ES", .ET = "ET", .AN = "AN", .CS = "CS", .NSM = "NSM",
 		.BN = "BN", .B = "B", .S = "S", .WS = "WS", .ON = "ON", .LRE = "LRE", .LRO = "LRO", .RLE = "RLE",
 		.RLO = "RLO", .PDF = "PDF", .LRI = "LRI", .RLI = "RLI", .FSI = "FSI", .PDI = "PDI",
@@ -171,12 +175,12 @@ run_class_test :: proc(t: ^testing.T, data: string) -> Bidi_Tally {
 			continue
 		}
 		names := strings.fields(ln[:semi])
-		classes := make([]Bidi_Class, len(names))
+		classes := make([]dagda.Bidi_Class, len(names))
 		for nm, i in names {
 			classes[i], _ = class_by_name(nm)
 		}
 		bits, _ := strconv.parse_int(strings.trim_space(ln[semi + 1:]))
-		for dir, bit in ([3]Bidi_Direction{.Auto, .LTR, .RTL}) {
+		for dir, bit in ([3]dagda.Bidi_Direction{.Auto, .LTR, .RTL}) {
 			if bits & (1 << uint(bit)) != 0 {
 				bidi_check(t, nil, classes, dir, -1, levels, order, &tally, ln)
 			}
@@ -190,7 +194,7 @@ run_class_test :: proc(t: ^testing.T, data: string) -> Bidi_Tally {
 
 @(test)
 test_bidi_conformance_sample :: proc(t: ^testing.T) {
-	data, err := os.read_entire_file("dagda/testdata/bidi_sample.txt", context.allocator)
+	data, err := os.read_entire_file("tests/bidi-conformance/bidi_sample.txt", context.allocator)
 	if !testing.expect(t, err == nil, "dagda/testdata/bidi_sample.txt (run tests from the repository root)") {
 		return
 	}

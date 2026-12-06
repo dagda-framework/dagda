@@ -108,8 +108,23 @@ Shaper :: struct {
 	full:      [Font_Style_Face]^kbts.shape_context, // plus fallbacks
 	fallbacks_loaded: bool,
 	lines:     map[Shape_Key]^Shaped_Line,
+	uncached:  ^Shaped_Line, // see shape_line_range
+	no_glyph:  Cached_Glyph, // see shaped_glyph_store
 	glyphs:    map[Shaped_Glyph_Key]Cached_Glyph,
 	failed:    bool,
+}
+
+// kb_text_shape (vendored C) does not check every internal allocation (e.g.
+// kbts_CreateShapeContext dereferences its allocation unchecked), so an
+// allocator that fails inside it crashes in C. Its allocations normally use
+// the shaper's allocator; tests that fail Odin-side allocations one by one
+// point this at a non-failing tracking allocator instead.
+@(private = "package", thread_local)
+shape_kbts_allocator_override: ^mem.Allocator
+
+@(private = "file")
+shape_kbts_allocator :: proc(owner: ^mem.Allocator) -> ^mem.Allocator {
+	return shape_kbts_allocator_override != nil ? shape_kbts_allocator_override : owner
 }
 
 @(private = "file")
@@ -121,7 +136,7 @@ shape_face_load :: proc(sf: ^Shape_Face, path: string, alloc: ^mem.Allocator) ->
 	if err != nil || len(data) == 0 {
 		return false
 	}
-	fn, fd := kbts.AllocatorFromOdinAllocator(alloc)
+	fn, fd := kbts.AllocatorFromOdinAllocator(shape_kbts_allocator(alloc))
 	kb := kbts.FontFromMemory(data, 0, fn, fd)
 	if !kbts.FontIsValid(&kb) {
 		delete(data, alloc^)
@@ -195,14 +210,17 @@ shaper_load_fallbacks :: proc(font: ^Font, s: ^Shaper) {
 	owner := s.allocator
 	context.allocator = owner
 	for fb, fi in font.fallbacks {
-		sf := new(Shape_Face, owner)
-		if sf == nil {
+		sf, err := new(Shape_Face, owner)
+		if err != nil || sf == nil {
 			continue
 		}
-		if shape_face_load(sf, fb.path, &s.allocator) {
-			sf.fallback = fi
-			append(&s.fallbacks, sf)
-		} else {
+		if !shape_face_load(sf, fb.path, &s.allocator) {
+			free(sf, owner)
+			continue
+		}
+		sf.fallback = fi
+		if _, append_err := append(&s.fallbacks, sf); append_err != nil {
+			shape_face_free(sf, owner)
 			free(sf, owner)
 		}
 	}
@@ -214,7 +232,7 @@ shaper_context :: proc(s: ^Shaper, style: Font_Style_Face, with_fallbacks: bool)
 	if slot^ != nil {
 		return slot^
 	}
-	fn, fd := kbts.AllocatorFromOdinAllocator(&s.allocator)
+	fn, fd := kbts.AllocatorFromOdinAllocator(shape_kbts_allocator(&s.allocator))
 	ctx := kbts.CreateShapeContext(fn, fd)
 	if ctx == nil {
 		return nil
@@ -244,6 +262,9 @@ font_shaper_destroy :: proc(font: ^Font) {
 	}
 	shaper_clear_lines(s)
 	delete(s.lines)
+	if s.uncached != nil {
+		shaped_line_free(s, s.uncached)
+	}
 	for _, &g in s.glyphs {
 		if g.texture != nil {
 			sdl.DestroyTexture(g.texture)
@@ -293,10 +314,7 @@ font_shaper_destroy_textures :: proc(font: ^Font) {
 @(private = "file")
 shaper_clear_lines :: proc(s: ^Shaper) {
 	for _, line in s.lines {
-		delete(line.para, s.allocator)
-		delete(line.glyphs, s.allocator)
-		delete(line.clusters, s.allocator)
-		free(line, s.allocator)
+		shaped_line_free(s, line)
 	}
 	clear(&s.lines)
 }
@@ -343,39 +361,73 @@ shape_line_range :: proc(font: ^Font, para: string, start, end: int, px_height: 
 	if len(s.lines) >= SHAPE_CACHE_LINES {
 		shaper_clear_lines(s)
 	}
-	line := new(Shaped_Line)
-	if line == nil {
+	// A layout that could not be cached (the map insert failed) lives until
+	// the next call.
+	if s.uncached != nil {
+		shaped_line_free(s, s.uncached)
+		s.uncached = nil
+	}
+	line, line_err := new(Shaped_Line)
+	if line_err != nil || line == nil {
 		return nil
 	}
-	line.para = clone_string(para, s.allocator)
-	line.text = line.para[a:b]
-	line.px, line.style = px, style
-	if !shape_line_build(font, s, line, a, f32(px), style, dir) {
-		delete(line.para)
-		delete(line.glyphs)
-		delete(line.clusters)
+	para_copy, ok := clone_string(para, s.allocator)
+	if !ok {
 		free(line)
 		return nil
 	}
+	line.para = para_copy
+	line.text = line.para[a:b]
+	line.px, line.style = px, style
+	if !shape_line_build(font, s, line, a, f32(px), style, dir) {
+		shaped_line_free(s, line)
+		return nil
+	}
 	key.text = line.para
-	s.lines[key] = line
+	if _, insert_err := map_insert(&s.lines, key, line); insert_err != nil || key not_in s.lines {
+		s.uncached = line
+	}
 	return line
 }
 
 @(private = "file")
-clone_string :: proc(s: string, a: mem.Allocator) -> string {
-	b := make([]u8, len(s), a)
+shaped_line_free :: proc(s: ^Shaper, line: ^Shaped_Line) {
+	delete(line.para, s.allocator)
+	delete(line.glyphs, s.allocator)
+	delete(line.clusters, s.allocator)
+	free(line, s.allocator)
+}
+
+@(private = "file")
+clone_string :: proc(s: string, a: mem.Allocator) -> (string, bool) {
+	if len(s) == 0 {
+		return "", true
+	}
+	b, err := make([]u8, len(s), a)
+	if err != nil || len(b) != len(s) {
+		return "", false
+	}
 	copy(b, s)
-	return string(b)
+	return string(b), true
 }
 
 @(private = "file")
 shape_line_build :: proc(font: ^Font, s: ^Shaper, line: ^Shaped_Line, start: int, px: f32, style: Font_Style_Face, dir: dagda.Bidi_Direction) -> bool {
 	text := line.text
 	// Grapheme clusters, and code point index -> cluster index.
-	clusters := make([dynamic]Shaped_Cluster, 0, len(text))
-	cp_cluster := make([dynamic]i32, 0, len(text))
+	// Every allocation is checked: on failure the partial layout is released
+	// (line.clusters / line.glyphs by the caller) and the text falls back to
+	// unshaped measurement.
+	clusters, cl_err := make([dynamic]Shaped_Cluster, 0, len(text))
+	if cl_err != nil {
+		return false
+	}
+	cp_cluster, cp_err := make([dynamic]i32, 0, len(text))
 	defer delete(cp_cluster)
+	if cp_err != nil {
+		delete(clusters)
+		return false
+	}
 	{
 		it := utf8.decode_grapheme_iterator_make(text)
 		for {
@@ -386,29 +438,48 @@ shape_line_build :: proc(font: ^Font, s: ^Shaper, line: ^Shaped_Line, start: int
 			if len(clusters) > 0 {
 				clusters[len(clusters) - 1].end = g.byte_index
 			}
-			append(&clusters, Shaped_Cluster{start = g.byte_index, end = len(text), x0 = -1, x1 = -1})
+			if _, err := append(&clusters, Shaped_Cluster{start = g.byte_index, end = len(text), x0 = -1, x1 = -1}); err != nil {
+				delete(clusters)
+				return false
+			}
 		}
 		ci := -1
 		for _, i in text {
 			for ci + 1 < len(clusters) && clusters[ci + 1].start <= i {
 				ci += 1
 			}
-			append(&cp_cluster, i32(max(ci, 0)))
+			if _, err := append(&cp_cluster, i32(max(ci, 0))); err != nil {
+				delete(clusters)
+				return false
+			}
 		}
 	}
 	line.clusters = clusters[:]
 
 	// UAX #9 over the whole paragraph, then L1 on this line's code points.
-	runes := utf8.string_to_runes(line.para)
+	n := utf8.rune_count_in_string(line.para)
+	runes, r_err := make([]rune, n)
 	defer delete(runes)
-	n := len(runes)
-	orig := make([]dagda.Bidi_Class, n)
+	orig, o_err := make([]dagda.Bidi_Class, n)
 	defer delete(orig)
-	classes := make([]dagda.Bidi_Class, n)
+	classes, c_err := make([]dagda.Bidi_Class, n)
 	defer delete(classes)
-	levels := make([]u8, n)
+	levels, l_err := make([]u8, n)
 	defer delete(levels)
-	para_level := dagda.bidi_resolve(runes, dir, orig, classes, levels)
+	if r_err != nil || o_err != nil || c_err != nil || l_err != nil {
+		return false
+	}
+	{
+		k := 0
+		for r in line.para {
+			runes[k] = r
+			k += 1
+		}
+	}
+	para_level, resolved := dagda.bidi_resolve(runes, dir, orig, classes, levels)
+	if !resolved {
+		return false
+	}
 	cp_start := utf8.rune_count_in_string(line.para[:start])
 	cp_end := cp_start + len(cp_cluster)
 	dagda.bidi_line_levels(orig, levels, cp_start, cp_end, para_level)
@@ -438,13 +509,20 @@ shape_line_build :: proc(font: ^Font, s: ^Shaper, line: ^Shaped_Line, start: int
 	// with each right-to-left run's glyphs reversed, so flip those back.
 	// Explicit bidi controls (embeddings, overrides, isolates) and boundary
 	// neutrals draw nothing.
-	raw := make([dynamic]Raw_Glyph, 0, len(cp_cluster))
+	raw, raw_err := make([dynamic]Raw_Glyph, 0, len(cp_cluster))
 	defer delete(raw)
+	if raw_err != nil {
+		return false
+	}
 	Run_Span :: struct {
 		first, count, min_cp: int,
 	}
-	spans := make([dynamic]Run_Span, 0, 8)
+	spans, sp_err := make([dynamic]Run_Span, 0, 8)
 	defer delete(spans)
+	if sp_err != nil {
+		return false
+	}
+	alloc_failed := false
 	for run in kbts.ShapeRun(ctx) {
 		run := run
 		face := shaper_face_of(s, run.Font)
@@ -460,7 +538,7 @@ shape_line_build :: proc(font: ^Font, s: ^Shaper, line: ^Shaped_Line, start: int
 				continue
 			}
 			scale := face != nil ? px / face.upem : 0
-			append(&raw, Raw_Glyph{
+			if _, err := append(&raw, Raw_Glyph{
 				face     = face,
 				id       = g.Id,
 				cp       = cp,
@@ -468,41 +546,54 @@ shape_line_build :: proc(font: ^Font, s: ^Shaper, line: ^Shaped_Line, start: int
 				offset_x = f32(g.OffsetX) * scale,
 				offset_y = f32(g.OffsetY) * scale,
 				advance  = f32(g.AdvanceX) * scale,
-			})
+			}); err != nil {
+				alloc_failed = true
+			}
 			min_cp = min(min_cp, cp)
 		}
 		if run.Direction == .KBTS_DIRECTION_RTL {
 			slice.reverse(raw[first:])
 		}
 		if len(raw) > first {
-			append(&spans, Run_Span{first, len(raw) - first, min_cp})
+			if _, err := append(&spans, Run_Span{first, len(raw) - first, min_cp}); err != nil {
+				alloc_failed = true
+			}
 		}
 	}
-	if kbts.ShapeError(ctx) != .NONE {
+	if alloc_failed || kbts.ShapeError(ctx) != .NONE {
 		return false
 	}
 	// Runs in logical order, then UAX #9 L2 at glyph granularity.
 	slice.sort_by(spans[:], proc(p, q: Run_Span) -> bool { return p.min_cp < q.min_cp })
-	logical := make([dynamic]Raw_Glyph, 0, len(raw))
+	logical, lg_err := make([]Raw_Glyph, len(raw))
 	defer delete(logical)
-	for sp in spans {
-		append(&logical, ..raw[sp.first:sp.first + sp.count])
-	}
-	glyph_levels := make([]u8, len(logical))
+	glyph_levels, gl_err := make([]u8, len(raw))
 	defer delete(glyph_levels)
+	order, or_err := make([]int, len(raw))
+	defer delete(order)
+	glyphs, g_err := make([]Shaped_Glyph, len(raw))
+	if lg_err != nil || gl_err != nil || or_err != nil || g_err != nil {
+		delete(glyphs)
+		return false
+	}
+	{
+		k := 0
+		for sp in spans {
+			copy(logical[k:], raw[sp.first:sp.first + sp.count])
+			k += sp.count
+		}
+	}
 	for g, k in logical {
 		glyph_levels[k] = g.level
 	}
-	order := make([]int, len(logical))
-	defer delete(order)
 	visual := dagda.bidi_visual_order(glyph_levels, order)
 
-	glyphs := make([dynamic]Shaped_Glyph, 0, len(logical))
+	line.glyphs = glyphs
 	pen: f32 = 0
-	for gi in visual {
+	for gi, vk in visual {
 		g := logical[gi]
 		ci := int(cp_cluster[g.cp])
-		append(&glyphs, Shaped_Glyph{face = g.face, id = g.id, x = pen + g.offset_x, y = g.offset_y, cluster = i32(ci)})
+		glyphs[vk] = Shaped_Glyph{face = g.face, id = g.id, x = pen + g.offset_x, y = g.offset_y, cluster = i32(ci)}
 		cl := &clusters[ci]
 		left, right := pen, pen + max(g.advance, 0)
 		if cl.x0 < 0 {
@@ -512,7 +603,6 @@ shape_line_build :: proc(font: ^Font, s: ^Shaper, line: ^Shaped_Line, start: int
 		}
 		pen += g.advance
 	}
-	line.glyphs = glyphs[:]
 	line.width = pen
 
 	// Clusters holding only bidi controls draw nothing: give them a zero-width
@@ -770,31 +860,27 @@ shaped_visual_move :: proc(line: ^Shaped_Line, offset: int, affinity: Caret_Affi
 		return offset, affinity
 	}
 	cl := line.clusters
-	order := make([]int, n)
-	defer delete(order)
-	for i in 0 ..< n {
-		order[i] = i
-	}
-	for i in 1 ..< n {
-		j := i
-		for j > 0 && cl[order[j - 1]].x0 > cl[order[j]].x0 {
-			order[j - 1], order[j] = order[j], order[j - 1]
-			j -= 1
-		}
-	}
 	// Visual caret stops: the left edge of the leftmost cluster, then the
-	// right edge of every cluster, left to right.
+	// right edge of every cluster, left to right. Without memory for them
+	// the caret stays put (the caller's logical fallback does not apply).
 	Stop :: struct {
 		offset: int,
 		aff:    Caret_Affinity,
 		x:      f32,
 	}
-	stops := make([]Stop, n + 1)
+	order, o_err := make([]Shaped_Cluster, n)
+	defer delete(order)
+	stops, s_err := make([]Stop, n + 1)
 	defer delete(stops)
-	c0 := cl[order[0]]
+	if o_err != nil || s_err != nil {
+		return offset, affinity
+	}
+	copy(order, cl)
+	slice.stable_sort_by(order, proc(a, b: Shaped_Cluster) -> bool { return a.x0 < b.x0 })
+	c0 := order[0]
 	stops[0] = {c0.rtl ? c0.end : c0.start, c0.rtl ? .Backward : .Forward, c0.x0}
 	for k in 0 ..< n {
-		c := cl[order[k]]
+		c := order[k]
 		stops[k + 1] = {c.rtl ? c.start : c.end, c.rtl ? .Forward : .Backward, c.x1}
 	}
 	cx := shaped_caret_x(line, offset, affinity)
@@ -830,13 +916,16 @@ shaped_visual_move :: proc(line: ^Shaped_Line, offset: int, affinity: Caret_Affi
 // max_width is placed alone rather than split. Returns the byte offsets
 // where each new line starts (excluding 0).
 @(private = "package")
-shaped_break_lines :: proc(line: ^Shaped_Line, max_width: f32, out: ^[dynamic]int) {
+shaped_break_lines :: proc(line: ^Shaped_Line, max_width: f32, out: ^[dynamic]int) -> (ok: bool) {
 	if len(line.text) == 0 {
-		return
+		return true
 	}
-	// Logical advance of each cluster.
-	opportunities := make([dynamic]int, 0, 16)
+	opportunities, op_err := make([dynamic]int, 0, 16)
 	defer delete(opportunities)
+	if op_err != nil {
+		return false
+	}
+	ok = true
 	{
 		state: kbts.break_state
 		kbts.BreakBegin(&state, .DONT_KNOW, .NORMAL, {})
@@ -845,14 +934,18 @@ shaped_break_lines :: proc(line: ^Shaped_Line, max_width: f32, out: ^[dynamic]in
 			kbts.BreakAddCodepoint(&state, r, c.int(size), b32(idx + size == len(line.text)))
 			for brk in kbts.Break(&state) {
 				if .LINE_SOFT in brk.Flags && int(brk.Position) > 0 && int(brk.Position) < len(line.text) {
-					append(&opportunities, int(brk.Position))
+					if _, err := append(&opportunities, int(brk.Position)); err != nil {
+						ok = false
+					}
 				}
 			}
 		}
 		kbts.BreakEnd(&state)
 		for brk in kbts.Break(&state) {
 			if .LINE_SOFT in brk.Flags && int(brk.Position) > 0 && int(brk.Position) < len(line.text) {
-				append(&opportunities, int(brk.Position))
+				if _, err := append(&opportunities, int(brk.Position)); err != nil {
+					ok = false
+				}
 			}
 		}
 	}
@@ -870,7 +963,9 @@ shaped_break_lines :: proc(line: ^Shaped_Line, max_width: f32, out: ^[dynamic]in
 		w := c.x1 - c.x0
 		if width + w > max_width && c.start > line_start && !unicode.is_space(utf8.rune_at_pos(line.text[c.start:], 0)) {
 			brk := last_ok > line_start ? last_ok : c.start
-			append(out, brk)
+			if _, err := append(out, brk); err != nil {
+				return false
+			}
 			line_start = brk
 			width = 0
 			for c2 in line.clusters {
@@ -882,6 +977,7 @@ shaped_break_lines :: proc(line: ^Shaped_Line, max_width: f32, out: ^[dynamic]in
 		}
 		width += w
 	}
+	return ok
 }
 
 // --- Rasterizing and drawing ---------------------------------------------
@@ -911,8 +1007,7 @@ shaped_glyph_get :: proc(font: ^Font, s: ^Shaper, face: ^Shape_Face, id: u16, px
 		font_set_size(font, px)
 	}
 	if ft == nil || FT_Load_Glyph(ft, u32(id), FT_LOAD_RENDER) != 0 {
-		s.glyphs[key] = {}
-		return &s.glyphs[key]
+		return shaped_glyph_store(s, key, {})
 	}
 	slot := ft.glyph
 	bmp := slot.bitmap
@@ -921,8 +1016,20 @@ shaped_glyph_get :: proc(font: ^Font, s: ^Shaper, face: ^Shape_Face, id: u16, px
 	if ok && len(alpha) > 0 {
 		w, h = int(bmp.width), int(bmp.rows)
 	}
-	s.glyphs[key] = Cached_Glyph{width = w, height = h, bearing_x = int(slot.bitmap_left), bearing_y = int(slot.bitmap_top), alpha = alpha}
-	return &s.glyphs[key]
+	return shaped_glyph_store(s, key, Cached_Glyph{width = w, height = h, bearing_x = int(slot.bitmap_left), bearing_y = int(slot.bitmap_top), alpha = alpha})
+}
+
+// shaped_glyph_store caches g; if the map cannot grow, g is released and an
+// empty glyph (drawn as nothing) is returned instead of a dangling entry.
+@(private = "file")
+shaped_glyph_store :: proc(s: ^Shaper, key: Shaped_Glyph_Key, g: Cached_Glyph) -> ^Cached_Glyph {
+	ptr, err := map_insert(&s.glyphs, key, g)
+	if err != nil || ptr == nil {
+		delete(g.alpha, s.allocator)
+		s.no_glyph = {}
+		return &s.no_glyph
+	}
+	return ptr
 }
 
 // shaped_draw paints a shaped line with its left edge at x and its baseline
@@ -964,7 +1071,10 @@ shaped_draw :: proc(
 			if g.texture != nil {
 				sdl.DestroyTexture(g.texture)
 			}
-			pixels := make([]u32, g.width * g.height)
+			pixels, px_err := make([]u32, g.width * g.height)
+			if px_err != nil {
+				continue
+			}
 			for i in 0 ..< len(g.alpha) {
 				pixels[i] = (u32(g.alpha[i]) << 24) | 0x00FFFFFF
 			}
@@ -997,16 +1107,26 @@ shaped_draw :: proc(
 // no shaper (no font parsed), they fall back to per-code-point measurement.
 
 // splice_preedit returns the painted line while composing: the committed
-// line with bytes [start, end) replaced by the preedit. The caller deletes it.
+// line with bytes [start, end) replaced by the preedit. When owned is true
+// the caller deletes it; when the copy cannot be allocated it returns the
+// committed line unchanged (owned = false) and callers paint without the
+// preedit rather than index a missing buffer.
 @(private = "package")
-splice_preedit :: proc(line: string, start, end: int, preedit: string) -> string {
+splice_preedit :: proc(line: string, start, end: int, preedit: string) -> (display: string, owned: bool) {
 	s, e := clamp(start, 0, len(line)), clamp(end, 0, len(line))
 	e = max(e, s)
-	b := make([]u8, s + len(preedit) + len(line) - e)
+	n := s + len(preedit) + len(line) - e
+	if n == 0 {
+		return "", false
+	}
+	b, err := make([]u8, n)
+	if err != nil || len(b) != n {
+		return line, false
+	}
 	copy(b, line[:s])
 	copy(b[s:], preedit)
 	copy(b[s + len(preedit):], line[e:])
-	return string(b)
+	return string(b), true
 }
 
 // text_caret_x is the caret x for a logical byte offset in text.
@@ -1031,7 +1151,7 @@ text_spans :: proc(font: ^Font, text: string, px: f32, style: Font_Style_Face, a
 		return
 	}
 	x0 := font_measure_width_styled(font, text[:lo], px, style)
-	append(out, Shaped_Span{x0, x0 + font_measure_width_styled(font, text[lo:hi], px, style)})
+	_, _ = append(out, Shaped_Span{x0, x0 + font_measure_width_styled(font, text[lo:hi], px, style)})
 }
 
 // text_visual_move moves offset one cluster visually left (dir < 0) or

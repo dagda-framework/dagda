@@ -14,15 +14,18 @@ Steps (both platforms):
      open the IME; macOS: select ...Kotoeri.RomajiTyping.Japanese), and report
      the actual active input source / layout;
   3. click the field (caret at the end of "Hi مرحبا é ");
-  4. case "kana":    type n i h o n g o, Return  -> commits にほんご
-     case "convert": type n i h o n g o, Space, Return -> commits the first
-                     conversion candidate (日本語 expected; recorded as seen).
+  4. case "compose": type n i h o n g o, then Return until the IME commits
+     case "convert": type n i h o n g o, Space, then Return until it commits
+     (at most 3 presses; the count is recorded). The expected commit is the
+     candidate the IME was showing before acceptance (live conversion or the
+     user dictionary decide it, e.g. 日本語 or にほんご), never hard-coded.
 Checks per case, from the trace: composition started; at least two distinct
-non-empty preedit updates, each kana (no Latin left once complete); during
-composition the IME anchor equals the caret x (ime.x + ime_cursor) and lies
-right of the committed text; the final COMMIT is the initial line + the
-committed kana/kanji; afterwards nothing is composing and the caret is at
-the end. The transcript (--out DIR) keeps the trace, stdout, and results.
+preedit updates; a Japanese candidate shown before acceptance; on every
+composing frame the IME anchor equals the caret x, the caret lies on a
+preedit cluster edge at the end of the IME-selected clause, and preedit
+cluster extents are contiguous left to right; exactly one COMMIT, equal to
+the initial line + the shown candidate; afterwards nothing is composing and
+the caret is at the end. result.json keeps every composing frame. The transcript (--out DIR) keeps the trace, stdout, and results.
 
 Exit: 0 all checks passed; 1 a check failed; 2 native input unavailable
 (no Japanese IME, no event permission) — reported, never counted as a pass.
@@ -54,19 +57,18 @@ def parse_edit(line):
     for tok in line.split()[1:]:
         k, _, v = tok.partition("=")
         out[k] = v
-    for k in ("seq", "field", "caret", "anchor", "preedit_cursor", "preedit_len", "ime_cursor"):
+    for k in ("seq", "field", "caret", "anchor", "preedit_sel_start", "preedit_sel_len", "preedit_caret", "ime_cursor"):
         out[k] = int(out[k])
     out["caret_x"] = float(out["caret_x"])
     out["ime"] = [int(v) for v in out["ime"].split(",")]
+    out["clusters"] = [] if out["preedit_clusters"] == "-" else [
+        tuple(float(v) for v in c.split(":")) for c in out["preedit_clusters"].split(",")]
+    out["sel_x"] = None if out["preedit_sel_x"] == "-" else tuple(float(v) for v in out["preedit_sel_x"].split(":"))
     for k in ("text_hex", "preedit_hex"):
         out[k[:-4]] = "" if out[k] == "-" else bytes.fromhex(out[k]).decode()
     out["composing"] = out["composing"] == "true"
     out["focused"] = out["focused"] == "true"
     return out
-
-
-def is_kana(s):
-    return all(0x3040 <= ord(c) <= 0x30FF or c == "ー" for c in s)
 
 
 def is_japanese(s):
@@ -260,15 +262,68 @@ class Win:
 
 
 # ---------------------------------------------------------------- cases
-def run_case(fx, os_, name, keys, expect_commit, report):
+def commits_of(fx):
+    return [bytes.fromhex(l.split("=", 1)[1]).decode() for l in fx.lines() if l.startswith("COMMIT")]
+
+
+def settle(fx, quiet=0.6, timeout=6.0):
+    """Wait until the trace stops changing for `quiet` seconds."""
+    deadline = time.monotonic() + timeout
+    last, since = None, time.monotonic()
+    while time.monotonic() < deadline:
+        e = fx.edits()
+        seq = e[-1]["seq"] if e else 0
+        if seq != last:
+            last, since = seq, time.monotonic()
+        elif time.monotonic() - since >= quiet:
+            break
+        time.sleep(0.05)
+    return fx.edits()[-1]
+
+
+def geometry_problems(e):
+    """Checks one composing frame's geometry; returns a list of problems."""
+    out = []
+    if abs(e["ime"][0] + e["ime_cursor"] - e["caret_x"]) > 1.0:
+        out.append("IME anchor is not the caret")
+    cl = e["clusters"]
+    if cl:
+        if len(cl) != len(list(e["preedit"])) and not any(0x300 <= ord(c) <= 0x36F for c in e["preedit"]):
+            out.append(f"{len(cl)} cluster extents for {len(e['preedit'])} code points")
+        edges = {round(x, 1) for c in cl for x in c}
+        if not any(abs(e["caret_x"] - x) <= 1.0 for x in edges):
+            out.append("caret not on a preedit cluster edge")
+        for (a0, a1), (b0, b1) in zip(cl, cl[1:]):
+            if a1 < a0 or abs(b0 - a1) > 1.0:
+                out.append("preedit clusters not contiguous left to right")
+                break
+        if e["sel_x"] and abs(e["sel_x"][1] - e["caret_x"]) > 1.0:
+            out.append("caret is not at the end of the IME-selected clause")
+    return out
+
+
+def run_case(fx, os_, name, keys, accept, report):
+    """Type keys, then press `accept` until the input method commits (at
+    most 3 times). The expected commit is the candidate the IME was showing
+    (the last preedit), not a hard-coded string: live conversion and the
+    user's dictionary decide it."""
     res = {"case": name, "keys": keys, "checks": {}}
     report["cases"].append(res)
     before = fx.edits()[-1]
-    seq0, commits0 = before["seq"], len([l for l in fx.lines() if l.startswith("COMMIT")])
+    seq0, commits0 = before["seq"], len(commits_of(fx))
     base_text = before["text"]
     os_.type(keys)
-    fx.wait(lambda: len([l for l in fx.lines() if l.startswith("COMMIT")]) > commits0 and
-            not fx.edits()[-1]["composing"], timeout=8)
+    shown = settle(fx)
+    res["shown_before_accept"] = {k: shown[k] for k in ("preedit", "preedit_sel_start", "preedit_sel_len",
+                                                        "preedit_caret", "caret_x", "ime", "ime_cursor",
+                                                        "preedit_clusters", "preedit_sel_x", "composing")}
+    candidate = shown["preedit"] if shown["composing"] else None
+    presses = 0
+    while presses < 3 and len(commits_of(fx)) == commits0:
+        os_.type([accept])
+        presses += 1
+        settle(fx)
+    res["accept_presses"] = presses
     edits = [e for e in fx.edits() if e["seq"] > seq0]
     composing = [e for e in edits if e["composing"]]
     pre = []
@@ -276,21 +331,25 @@ def run_case(fx, os_, name, keys, expect_commit, report):
         if e["preedit"] and (not pre or pre[-1] != e["preedit"]):
             pre.append(e["preedit"])
     res["preedit_updates"] = pre
-    commits = [bytes.fromhex(l.split("=", 1)[1]).decode() for l in fx.lines() if l.startswith("COMMIT")][commits0:]
+    res["frames"] = [{k: e[k] for k in ("preedit", "preedit_sel_start", "preedit_sel_len", "preedit_caret",
+                                        "caret_x", "ime_cursor", "preedit_clusters", "preedit_sel_x")}
+                     for e in composing]
+    problems = sorted({p for e in composing for p in geometry_problems(e)})
+    res["geometry_problems"] = problems
+    commits = commits_of(fx)[commits0:]
     res["commits"] = commits
     c = res["checks"]
     c["composition_started"] = bool(composing)
     c["preedit_updates>=2"] = len(pre) >= 2
-    c["final_preedit_japanese"] = bool(pre) and is_japanese(pre[-1])
-    anchors = [abs(e["ime"][0] + e["ime_cursor"] - e["caret_x"]) <= 1.0 for e in composing]
-    c["ime_anchor_is_caret"] = bool(anchors) and all(anchors)
+    c["candidate_shown_before_accept"] = bool(candidate) and is_japanese(candidate)
+    c["preedit_geometry"] = bool(composing) and not problems
     c["anchor_right_of_text"] = bool(composing) and all(e["caret_x"] >= before["caret_x"] - 0.5 for e in composing)
+    c["one_commit"] = len(commits) == 1
     final = commits[-1] if commits else ""
     added = final[len(base_text):] if final.startswith(base_text) else None
     res["committed"] = added
-    c["commit_appends"] = added is not None and len(added) > 0
-    c["commit_expected"] = added == expect_commit if expect_commit else (added is not None and is_japanese(added) and len(added) > 0)
-    after = fx.edits()[-1]
+    c["commit_is_shown_candidate"] = added is not None and added == candidate
+    after = settle(fx)
     c["not_composing_after"] = not after["composing"]
     c["caret_at_end"] = after["caret"] == len(final.encode())
     res["passed"] = all(c.values())
@@ -333,8 +392,8 @@ def main():
             raise Unavailable("could not focus the field with a native click")
         report["focused"] = fx.edits()[-1]
         report["input"] = os_.select_japanese()
-        ok1 = run_case(fx, os_, "kana", KEYS + ["return"], "にほんご", report)
-        ok2 = run_case(fx, os_, "convert", KEYS + ["space", "return"], None, report)
+        ok1 = run_case(fx, os_, "compose", KEYS, "return", report)
+        ok2 = run_case(fx, os_, "convert", KEYS + ["space"], "return", report)
         code = 0 if ok1 and ok2 else 1
     except Unavailable as e:
         report["unavailable"] = str(e)

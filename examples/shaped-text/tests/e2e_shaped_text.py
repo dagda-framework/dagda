@@ -43,10 +43,13 @@ def parse_edit(line):
     for tok in line.split()[1:]:
         k, _, v = tok.partition("=")
         out[k] = v
-    for k in ("seq", "field", "caret", "anchor", "preedit_cursor", "preedit_len", "ime_cursor"):
+    for k in ("seq", "field", "caret", "anchor", "preedit_sel_start", "preedit_sel_len", "preedit_caret", "ime_cursor"):
         out[k] = int(out[k])
     out["caret_x"] = float(out["caret_x"])
     out["ime"] = [int(v) for v in out["ime"].split(",")]
+    out["clusters"] = [] if out["preedit_clusters"] == "-" else [
+        tuple(float(v) for v in c.split(":")) for c in out["preedit_clusters"].split(",")]
+    out["sel_x"] = None if out["preedit_sel_x"] == "-" else tuple(float(v) for v in out["preedit_sel_x"].split(":"))
     for k in ("text_hex", "preedit_hex"):
         out[k[:-4]] = "" if out[k] == "-" else bytes.fromhex(out[k]).decode()
     out["composing"] = out["composing"] == "true"
@@ -145,6 +148,17 @@ def run(binary, env):
             f.send(f"preedit {pre}")
             s = f.state()
             assert s["composing"] and s["preedit"] == pre, s
+            # Injected preedit selects the whole preedit: caret at its end,
+            # one cluster extent per kana, left to right, contiguous.
+            assert s["preedit_sel_start"] == 0 and s["preedit_sel_len"] == len(pre), s
+            assert s["preedit_caret"] == len(pre), s
+            cl = s["clusters"]
+            assert len(cl) == len(pre), (cl, pre)
+            assert abs(cl[0][0] - xs[0]) <= 1.0, ("preedit starts at the insertion point", cl, xs)
+            for (a0, a1), (b0, b1) in zip(cl, cl[1:]):
+                assert a1 > a0 and abs(b0 - a1) <= 0.5, ("clusters ordered and contiguous", cl)
+            assert abs(cl[-1][1] - s["caret_x"]) <= 1.0, ("caret at the last cluster edge", cl, s)
+            assert s["sel_x"] and abs(s["sel_x"][1] - s["caret_x"]) <= 1.0, s
             assert s["caret_x"] > xs[-1], ("caret moves right while composing", pre, s, xs)
             anchor_matches(s)
             xs.append(s["caret_x"])

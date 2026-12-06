@@ -207,6 +207,12 @@ Styled_Run :: struct {
 	color:             sdl.Color,
 	is_preedit:        bool,
 	preedit_use_color: bool,
+	// Bytes [disp_start, disp_end) of the line's display text (the hard line
+	// with any preedit spliced in), which is one UAX #9 paragraph; level is
+	// the run's embedding level (runs are split where it changes).
+	disp_start:        int,
+	disp_end:          int,
+	level:             u8,
 }
 
 @(private = "package")
@@ -223,6 +229,7 @@ Styled_Line :: struct {
 	width:       f32,
 	origin_x:    f32, // relative to layout.text_x
 	has_preedit: bool,
+	display:     string, // the line's paragraph text (see Styled_Run)
 }
 
 @(private = "package")
@@ -244,13 +251,152 @@ Styled_Text_Layout :: struct {
 	sel_end:             int,
 	preedit_caret_bytes: int,
 	zoomed:              bool,
+	pre_display:         string, // owned display text of the preedit line
+	allocator:           mem.Allocator,
 }
 
 @(private = "package")
 styled_text_layout_destroy :: proc(layout: ^Styled_Text_Layout) {
 	delete(layout.lines)
 	delete(layout.runs)
+	if len(layout.pre_display) > 0 {
+		delete(layout.pre_display, layout.allocator)
+	}
 	layout^ = {}
+}
+
+// styled_run_line returns the shaped layout of a run: its display bytes
+// shaped with the line's paragraph context (nil without a shaper).
+@(private = "package")
+styled_run_line :: proc(font: ^Font, line: Styled_Line, run: Styled_Run) -> ^Shaped_Line {
+	if len(line.display) == 0 || run.disp_end <= run.disp_start {
+		return nil
+	}
+	return shape_line_range(font, line.display, run.disp_start, run.disp_end, run.px, run.style)
+}
+
+// styled_line_bidi lays out the runs [run_start:] of one line bidirectionally:
+// levels are resolved over display (the whole line, one paragraph), runs are
+// split where the level changes (on cluster boundaries), measured with
+// paragraph-context shaping, and placed in visual order (UAX #9 L2). to_disp
+// maps a run's own bytes to display bytes. Returns the line width. Without a
+// shaper or memory, runs keep their logical left-to-right placement.
+@(private = "file")
+styled_line_bidi :: proc(layout: ^Styled_Text_Layout, font: ^Font, display: string, run_start: int, line_start, pre_at, pre_len, sel_end: int, has_pre: bool, fallback_w: f32) -> f32 {
+	runs := layout.runs[run_start:]
+	// Display offsets of each run.
+	for &run in runs {
+		switch {
+		case run.is_preedit:
+			run.disp_start, run.disp_end = pre_at, pre_at + pre_len
+		case has_pre && run.byte_start >= sel_end:
+			d := pre_at + pre_len - sel_end
+			run.disp_start, run.disp_end = run.byte_start + d, run.byte_end + d
+		case:
+			run.disp_start, run.disp_end = run.byte_start - line_start, run.byte_end - line_start
+		}
+	}
+	if shaper_get(font) == nil || len(display) == 0 || len(runs) == 0 {
+		return fallback_w
+	}
+	n := utf8.rune_count_in_string(display)
+	runes, e1 := make([]rune, n, context.temp_allocator)
+	orig, e2 := make([]dagda.Bidi_Class, n, context.temp_allocator)
+	classes, e3 := make([]dagda.Bidi_Class, n, context.temp_allocator)
+	levels, e4 := make([]u8, n, context.temp_allocator)
+	byte_level, e5 := make([]u8, len(display), context.temp_allocator)
+	pieces, e6 := make([dynamic]Styled_Run, 0, len(runs) + 4, context.temp_allocator)
+	defer {
+		delete(runes, context.temp_allocator)
+		delete(orig, context.temp_allocator)
+		delete(classes, context.temp_allocator)
+		delete(levels, context.temp_allocator)
+		delete(byte_level, context.temp_allocator)
+		delete(pieces)
+	}
+	if e1 != nil || e2 != nil || e3 != nil || e4 != nil || e5 != nil || e6 != nil {
+		return fallback_w
+	}
+	{
+		k := 0
+		for r in display {
+			runes[k] = r
+			k += 1
+		}
+	}
+	para, ok := dagda.bidi_resolve(runes, .Auto, orig, classes, levels)
+	if !ok {
+		return fallback_w
+	}
+	dagda.bidi_line_levels(orig, levels, 0, n, para)
+	{
+		k := 0
+		for r, i in display {
+			for b in 0 ..< utf8.rune_size(r) {
+				byte_level[i + b] = levels[k]
+			}
+			k += 1
+		}
+	}
+	// Split at level changes on grapheme boundaries.
+	for run in runs {
+		piece := run
+		piece.level = byte_level[clamp(run.disp_start, 0, len(display) - 1)] if run.disp_start < len(display) else u8(para)
+		seg := display[run.disp_start:run.disp_end]
+		it := utf8.decode_grapheme_iterator_make(seg)
+		for {
+			_, g, more := utf8.decode_grapheme_iterate(&it)
+			if !more {
+				break
+			}
+			at := run.disp_start + g.byte_index
+			lv := byte_level[at]
+			if at > piece.disp_start && lv != piece.level {
+				cut := piece
+				cut.disp_end = at
+				cut.byte_end = cut.byte_start + (at - cut.disp_start)
+				if _, err := append(&pieces, cut); err != nil {
+					return fallback_w
+				}
+				piece.byte_start = cut.byte_end
+				piece.disp_start = at
+				piece.level = lv
+			}
+		}
+		if _, err := append(&pieces, piece); err != nil {
+			return fallback_w
+		}
+	}
+	// Widths from paragraph-context shaping; then L2 over the pieces.
+	piece_levels, e7 := make([]u8, len(pieces), context.temp_allocator)
+	order, e8 := make([]int, len(pieces), context.temp_allocator)
+	defer {
+		delete(piece_levels, context.temp_allocator)
+		delete(order, context.temp_allocator)
+	}
+	if e7 != nil || e8 != nil {
+		return fallback_w
+	}
+	for &pc, i in pieces {
+		if sl := shape_line_range(font, display, pc.disp_start, pc.disp_end, pc.px, pc.style); sl != nil {
+			pc.width = sl.width
+		}
+		piece_levels[i] = pc.level
+	}
+	visual := dagda.bidi_visual_order(piece_levels, order)
+	pen: f32 = 0
+	for i in visual {
+		pieces[i].x = pen
+		pen += pieces[i].width
+	}
+	// Replace the line's runs (logical order kept in the array).
+	resize(&layout.runs, run_start)
+	for pc in pieces {
+		if _, err := append(&layout.runs, pc); err != nil {
+			break
+		}
+	}
+	return pen
 }
 
 @(private = "package")
@@ -501,6 +647,7 @@ styled_text_layout_build :: proc(
 	}
 	layout.lines.allocator = allocator
 	layout.runs.allocator = allocator
+	layout.allocator = allocator
 
 	start_line := composing ? text_edit_line_index_at(committed, layout.sel_start) : -1
 	end_line := composing ? text_edit_line_index_at(committed, layout.sel_end) : -1
@@ -572,6 +719,29 @@ styled_text_layout_build :: proc(
 				}
 			}
 
+			// Bidirectional placement over the line's display text.
+			display := committed[line_start:line_end]
+			pre_at := 0
+			if has_pre {
+				pre_at = layout.sel_start - line_start
+				spliced, owned := splice_preedit(committed[line_start:vis_byte_end], pre_at, layout.sel_end - line_start, preedit)
+				if owned {
+					cloned, err := strings.clone(spliced, allocator)
+					delete(spliced)
+					if err == nil {
+						if len(layout.pre_display) > 0 {
+							delete(layout.pre_display, allocator)
+						}
+						layout.pre_display = cloned
+						display = cloned
+					} else {
+						display = ""
+					}
+				} else {
+					display = ""
+				}
+			}
+			pen_x = styled_line_bidi(&layout, font, display, run_start, line_start, pre_at, len(preedit), layout.sel_end, has_pre, pen_x)
 			run_end := len(layout.runs)
 			line_h := math.ceil(max_px * 1.35)
 			align := dagda.styled_text_align_of(styled, line_idx, default_align)
@@ -595,6 +765,7 @@ styled_text_layout_build :: proc(
 				width       = pen_x,
 				origin_x    = origin_x,
 				has_preedit = has_pre,
+				display     = display,
 			})
 			if origin_x < layout.min_x {
 				layout.min_x = origin_x
@@ -625,19 +796,39 @@ styled_text_layout_build :: proc(
 @(private = "package")
 styled_layout_offset_x_in_line :: proc(layout: ^Styled_Text_Layout, font: ^Font, line: Styled_Line, offset: int) -> f32 {
 	off := clamp(offset, line.byte_start, line.byte_end)
-	for run in layout.runs[line.run_start:line.run_end] {
+	// The run holding the offset: the one it starts or falls inside, else the
+	// one it ends (a run's logical start/end is its visual left or right edge
+	// depending on its direction).
+	pick := -1
+	for run, i in layout.runs[line.run_start:line.run_end] {
 		if run.is_preedit {
 			continue
 		}
-		if off <= run.byte_start {
-			return line.origin_x + run.x
+		if off >= run.byte_start && off < run.byte_end {
+			pick = line.run_start + i
+			break
 		}
-		if off < run.byte_end {
-			rel_w := font_measure_width_styled(font, layout.committed[run.byte_start:off], run.px, run.style)
-			return line.origin_x + run.x + rel_w
+		if off == run.byte_end && pick < 0 {
+			pick = line.run_start + i
 		}
 	}
-	return line.origin_x + line.width
+	if pick < 0 {
+		// Empty line, or an offset with no committed run: the paragraph's
+		// starting edge.
+		if len(line.display) > 0 {
+			if sl := shape_line(font, line.display, line.max_px, .Regular); sl != nil && sl.rtl {
+				return line.origin_x + line.width
+			}
+		}
+		return line.origin_x + (off <= line.byte_start ? 0 : line.width)
+	}
+	run := layout.runs[pick]
+	if sl := styled_run_line(font, line, run); sl != nil {
+		aff: Caret_Affinity = off == run.byte_end ? .Backward : .Forward
+		return line.origin_x + run.x + shaped_caret_x(sl, off - run.byte_start, aff)
+	}
+	rel_w := font_measure_width_styled(font, layout.committed[run.byte_start:off], run.px, run.style)
+	return line.origin_x + run.x + rel_w
 }
 
 // styled_layout_caret returns caret geometry relative to (layout.text_x, layout.first_line_y).
@@ -655,7 +846,12 @@ styled_layout_caret :: proc(
 			if line.has_preedit {
 				for run in layout.runs[line.run_start:line.run_end] {
 					if run.is_preedit {
-						pre_w := font_measure_width_styled(font, layout.preedit[:layout.preedit_caret_bytes], run.px, run.style)
+						pre_w: f32
+						if sl := styled_run_line(font, line, run); sl != nil {
+							pre_w = shaped_caret_x(sl, layout.preedit_caret_bytes, .Backward)
+						} else {
+							pre_w = font_measure_width_styled(font, layout.preedit[:layout.preedit_caret_bytes], run.px, run.style)
+						}
 						return line.origin_x + run.x + pre_w, line.y, line.max_px, line.height, i
 					}
 				}
@@ -685,32 +881,46 @@ styled_layout_hit_test_line_x :: proc(layout: ^Styled_Text_Layout, font: ^Font, 
 	idx := clamp(line_idx, 0, len(layout.lines) - 1)
 	line := layout.lines[idx]
 	local_x := target_rel_x - line.origin_x
-	if local_x <= 0 {
+	// The run under local_x in visual order (clamped to the line's edges).
+	pick := -1
+	best := max(f32)
+	for run, i in layout.runs[line.run_start:line.run_end] {
+		d: f32 = 0
+		if local_x < run.x {
+			d = run.x - local_x
+		} else if local_x > run.x + run.width {
+			d = local_x - (run.x + run.width)
+		}
+		if d < best {
+			best, pick = d, line.run_start + i
+		}
+	}
+	if pick < 0 {
 		return line.byte_start
 	}
-	for run in layout.runs[line.run_start:line.run_end] {
-		if run.is_preedit {
-			continue
-		}
-		if local_x <= run.x + run.width {
-			seg := layout.committed[run.byte_start:run.byte_end]
-			left := run.x
-			it := utf8.decode_grapheme_iterator_make(seg)
-			for {
-				cluster, g, ok := utf8.decode_grapheme_iterate(&it)
-				if !ok {
-					break
-				}
-				adv := font_measure_width_styled(font, cluster, run.px, run.style)
-				if local_x < left + adv * 0.5 {
-					return run.byte_start + g.byte_index
-				}
-				left += adv
-			}
-			return run.byte_end
-		}
+	run := layout.runs[pick]
+	if run.is_preedit {
+		return clamp(layout.sel_start, line.byte_start, line.byte_end)
 	}
-	return line.byte_end
+	if sl := styled_run_line(font, line, run); sl != nil {
+		off, _ := shaped_hit_test(sl, local_x - run.x)
+		return run.byte_start + clamp(off, 0, run.byte_end - run.byte_start)
+	}
+	seg := layout.committed[run.byte_start:run.byte_end]
+	left := run.x
+	it := utf8.decode_grapheme_iterator_make(seg)
+	for {
+		cluster, g, ok := utf8.decode_grapheme_iterate(&it)
+		if !ok {
+			break
+		}
+		adv := font_measure_width_styled(font, cluster, run.px, run.style)
+		if local_x < left + adv * 0.5 {
+			return run.byte_start + g.byte_index
+		}
+		left += adv
+	}
+	return run.byte_end
 }
 
 @(private = "package")
@@ -805,16 +1015,36 @@ styled_text_layout_draw :: proc(
 		   layout.sel_end > line.byte_start && layout.sel_start <= line.byte_end {
 			hl_s := clamp(layout.sel_start, line.byte_start, line.byte_end)
 			hl_e := clamp(layout.sel_end, line.byte_start, line.byte_end)
-			x0 := draw_origin_x + styled_layout_offset_x_in_line(layout, &h.font, line, hl_s)
-			x1 := draw_origin_x + styled_layout_offset_x_in_line(layout, &h.font, line, hl_e)
-			sel_w := x1 - x0
-			if layout.sel_end > line.byte_end {
-				sel_w += max(line.max_px * 0.35, 6)
+			set_edit_color(r, palette.selection)
+			// One rectangle per visual span of each run the selection covers
+			// (bidirectional text splits a logical range).
+			spans := make([dynamic]Shaped_Span, 0, 4, context.temp_allocator)
+			defer delete(spans)
+			for run in layout.runs[line.run_start:line.run_end] {
+				if run.is_preedit || hl_e <= run.byte_start || hl_s >= run.byte_end {
+					continue
+				}
+				a, b := max(hl_s, run.byte_start), min(hl_e, run.byte_end)
+				clear(&spans)
+				if sl := styled_run_line(&h.font, line, run); sl != nil {
+					shaped_selection_spans(sl, a - run.byte_start, b - run.byte_start, &spans)
+				} else {
+					x0 := font_measure_width_styled(&h.font, layout.committed[run.byte_start:a], run.px, run.style)
+					x1 := x0 + font_measure_width_styled(&h.font, layout.committed[a:b], run.px, run.style)
+					append(&spans, Shaped_Span{x0, x1})
+				}
+				for sp in spans {
+					if sp.x1 > sp.x0 {
+						sel_rect := scale_frect(sdl.FRect{x = draw_origin_x + line.origin_x + run.x + sp.x0, y = line_y - 3, w = sp.x1 - sp.x0, h = caret_h}, scale_x, scale_y)
+						sdl.RenderFillRect(r, &sel_rect)
+					}
+				}
 			}
-			if sel_w > 0 {
-				sel_rect := scale_frect(sdl.FRect{x = x0, y = line_y - 3, w = sel_w, h = caret_h}, scale_x, scale_y)
-				set_edit_color(r, palette.selection)
-				sdl.RenderFillRect(r, &sel_rect)
+			if layout.sel_end > line.byte_end {
+				// The selected newline, past the line's paragraph-end edge.
+				end_x := draw_origin_x + styled_layout_offset_x_in_line(layout, &h.font, line, line.byte_end)
+				nl_rect := scale_frect(sdl.FRect{x = end_x, y = line_y - 3, w = max(line.max_px * 0.35, 6), h = caret_h}, scale_x, scale_y)
+				sdl.RenderFillRect(r, &nl_rect)
 			}
 		}
 
@@ -835,7 +1065,11 @@ styled_text_layout_draw :: proc(
 
 				if len(layout.preedit) > 0 {
 					pre_col := run.preedit_use_color ? run.color : palette.preedit_text
-					_ = font_draw_text_baseline(&h.font, r, layout.preedit, run_x, baseline, run.px, run.style, pre_col, scale_x, scale_y)
+					if sl := styled_run_line(&h.font, line, run); sl != nil {
+						_ = shaped_draw(&h.font, r, sl, run_x, baseline, pre_col, scale_x, scale_y)
+					} else {
+						_ = font_draw_text_baseline(&h.font, r, layout.preedit, run_x, baseline, run.px, run.style, pre_col, scale_x, scale_y)
+					}
 					if run.underline && run.width > 0 {
 						ul_y := math.floor(baseline) + max(math.round(run.px * 0.12), 2)
 						ul_h := max(math.round(run.px * 0.06), 1)
@@ -846,7 +1080,9 @@ styled_text_layout_draw :: proc(
 				}
 			} else {
 				seg := layout.committed[run.byte_start:run.byte_end]
-				if len(seg) > 0 {
+				if sl := styled_run_line(&h.font, line, run); sl != nil {
+					editing_draw_shaped_run(&h.font, r, sl, run_x, baseline, run.color, palette, layout.sel_start - run.byte_start, layout.sel_end - run.byte_start, scale_x, scale_y)
+				} else if len(seg) > 0 {
 					editing_draw_run(&h.font, r, seg, run_x, baseline, run.px, run.style, run.color, palette, layout.sel_start - run.byte_start, layout.sel_end - run.byte_start, scale_x, scale_y)
 				}
 				if run.underline && run.width > 0 {

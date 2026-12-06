@@ -3,6 +3,7 @@ package sdlhost
 import "core:fmt"
 import "core:os"
 import "core:strings"
+import "core:unicode/utf8"
 import "dagda:dagda"
 import sdl "vendor:sdl3"
 
@@ -12,8 +13,18 @@ import sdl "vendor:sdl3"
 //
 //   EDIT seq=<n> field=<id> focused=<bool> composing=<bool>
 //        text_hex=<committed UTF-8> caret=<byte> anchor=<byte>
-//        preedit_hex=<UTF-8> preedit_cursor=<rune> preedit_len=<runes>
-//        caret_x=<window points> ime=<x>,<y>,<w>,<h> ime_cursor=<x offset>
+//        preedit_hex=<UTF-8> preedit_sel_start=<rune> preedit_sel_len=<runes>
+//        preedit_caret=<rune> caret_x=<window points> ime=<x>,<y>,<w>,<h>
+//        ime_cursor=<x offset> preedit_clusters=<x0:x1,...|-> preedit_sel_x=<x0:x1|->
+//
+// preedit_sel_start/len are SDL_TextEditingEvent start/length: the range the
+// input method selected inside the preedit (the clause being converted), or
+// -1 when unset. preedit_caret is the rune index the host draws the caret and
+// anchors the IME at: start + length (the end of the selected clause), or the
+// preedit's end when start is unset. preedit_clusters gives, in window
+// points, the visual extent of each preedit grapheme (logical order), and
+// preedit_sel_x the extent of the selected clause, both measured on the same
+// shaped line that paints the preedit (plain fields; "-" for rich text).
 //
 // The ime values are what SDL_GetTextInputArea reports: the rectangle and
 // caret offset the host gave the OS input method, so a candidate window is
@@ -77,8 +88,13 @@ edit_trace_frame :: proc(h: ^Host) {
 	hex_into(&b, text)
 	fmt.sbprintf(&b, " caret=%d anchor=%d preedit_hex=", te.session.caret, te.session.anchor)
 	hex_into(&b, te.session.preedit)
-	fmt.sbprintf(&b, " preedit_cursor=%d preedit_len=%d caret_x=%.2f ime=%d,%d,%d,%d ime_cursor=%d",
-		te.session.preedit_start, te.session.preedit_length, caret_x, area.x, area.y, area.w, area.h, cursor)
+	caret_rune := -1
+	if dagda.is_composing(&te.session) {
+		caret_rune = utf8.rune_count_in_string(te.session.preedit[:text_edit_preedit_caret_bytes(&te.session)])
+	}
+	fmt.sbprintf(&b, " preedit_sel_start=%d preedit_sel_len=%d preedit_caret=%d caret_x=%.2f ime=%d,%d,%d,%d ime_cursor=%d",
+		te.session.preedit_start, te.session.preedit_length, caret_rune, caret_x, area.x, area.y, area.w, area.h, cursor)
+	edit_trace_preedit_geometry(&b, h, text, caret_x)
 	state := strings.to_string(b)
 	if state == string(t.last[:]) {
 		return
@@ -94,4 +110,74 @@ edit_trace_frame :: proc(h: ^Host) {
 	}
 	append(&t.buf, line)
 	_ = os.write_entire_file(t.path, t.buf[:])
+}
+
+// edit_trace_preedit_geometry appends preedit_clusters and preedit_sel_x for a
+// plain (non-rich) field: the preedit line is spliced and shaped exactly as
+// painting does, and placed so that its caret lands on caret_x.
+@(private = "file")
+edit_trace_preedit_geometry :: proc(b: ^strings.Builder, h: ^Host, text: string, caret_x: f32) {
+	te := &h.text_edit
+	_, rich := dagda.styled_text_of(h.frame, te.active_id)
+	if !dagda.is_composing(&te.session) || rich || len(te.session.preedit) == 0 {
+		strings.write_string(b, " preedit_clusters=- preedit_sel_x=-")
+		return
+	}
+	el, found := dagda.find(h.frame, te.active_id)
+	if !found {
+		strings.write_string(b, " preedit_clusters=- preedit_sel_x=-")
+		return
+	}
+	_, _, px := text_edit_caret_pos(te, &h.font, h.frame, el.bounds, text, te.session.multiline)
+	s := clamp(min(te.session.caret, te.session.anchor), 0, len(text))
+	e := clamp(max(te.session.caret, te.session.anchor), 0, len(text))
+	ls := s
+	for ls > 0 && text[ls - 1] != '\n' {
+		ls -= 1
+	}
+	le := e
+	for le < len(text) && text[le] != '\n' {
+		le += 1
+	}
+	preedit := te.session.preedit
+	display, owned := splice_preedit(text[ls:le], s - ls, e - ls, preedit)
+	defer if owned { delete(display) }
+	if !owned {
+		strings.write_string(b, " preedit_clusters=- preedit_sel_x=-")
+		return
+	}
+	at := s - ls
+	origin := caret_x - text_caret_x(&h.font, display, px, .Regular, at + text_edit_preedit_caret_bytes(&te.session), .Backward)
+	spans := make([dynamic]Shaped_Span, 0, 4)
+	defer delete(spans)
+	extent :: proc(font: ^Font, display: string, px: f32, a, b: int, spans: ^[dynamic]Shaped_Span) -> (f32, f32) {
+		clear(spans)
+		text_spans(font, display, px, .Regular, a, b, spans)
+		x0, x1 := max(f32), min(f32)
+		for sp in spans {
+			x0, x1 = min(x0, sp.x0), max(x1, sp.x1)
+		}
+		return x0, x1
+	}
+	strings.write_string(b, " preedit_clusters=")
+	it := utf8.decode_grapheme_iterator_make(preedit)
+	first := true
+	for {
+		cluster, g, ok := utf8.decode_grapheme_iterate(&it)
+		if !ok {
+			break
+		}
+		x0, x1 := extent(&h.font, display, px, at + g.byte_index, at + g.byte_index + len(cluster), &spans)
+		fmt.sbprintf(b, "%s%.2f:%.2f", first ? "" : ",", origin + x0, origin + x1)
+		first = false
+	}
+	ss, sl := te.session.preedit_start, te.session.preedit_length
+	if ss >= 0 && sl > 0 {
+		a := rune_offset_to_bytes(preedit, ss)
+		z := rune_offset_to_bytes(preedit, ss + sl)
+		x0, x1 := extent(&h.font, display, px, at + a, at + z, &spans)
+		fmt.sbprintf(b, " preedit_sel_x=%.2f:%.2f", origin + x0, origin + x1)
+	} else {
+		strings.write_string(b, " preedit_sel_x=-")
+	}
 }

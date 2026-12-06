@@ -104,6 +104,25 @@ editing_draw_run :: proc(
 	font_draw_text_baseline(font, r, text, x, baseline, px, style, color, scale_x, scale_y)
 }
 
+// editing_draw_shaped_run is editing_draw_run for a run already shaped in its
+// paragraph context (styled text): selected clusters take the selection ink.
+@(private = "package")
+editing_draw_shaped_run :: proc(
+	font: ^Font, r: ^sdl.Renderer, line: ^Shaped_Line, x, baseline: f32,
+	color: sdl.Color, palette: Editing_Draw_Palette, sel_start, sel_end: int, scale_x, scale_y: f32,
+) {
+	start, end := clamp(sel_start, 0, len(line.text)), clamp(sel_end, 0, len(line.text))
+	if palette.field_override && start < end {
+		selected := editing_ink(color, palette.selection)
+		if selected != color {
+			ranges := [1]Color_Range{{start, end, selected}}
+			_ = shaped_draw(font, r, line, x, baseline, color, scale_x, scale_y, ranges[:])
+			return
+		}
+	}
+	_ = shaped_draw(font, r, line, x, baseline, color, scale_x, scale_y)
+}
+
 // editing_draw_selection fills the selection highlight of bytes [a, b) of
 // one line drawn at x: one rectangle per visual span (bidirectional text can
 // split a logical selection). extra_w widens the visually last span (a

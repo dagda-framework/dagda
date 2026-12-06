@@ -449,9 +449,9 @@ text_edit_content_metrics :: proc(
 			sel_start = clamp(sel_start, 0, len(committed))
 			sel_end = clamp(sel_end, sel_start, len(committed))
 			// One shaped layout of the painted line (preedit spliced in).
-			display := splice_preedit(committed, sel_start, sel_end, te.session.preedit)
-			defer delete(display)
-			caret_bytes := text_edit_preedit_caret_bytes(&te.session)
+			display, spliced := splice_preedit(committed, sel_start, sel_end, te.session.preedit)
+			defer if spliced { delete(display) }
+			caret_bytes := spliced ? text_edit_preedit_caret_bytes(&te.session) : 0
 			return font_measure_width(font, display, px), text_caret_x(font, display, px, .Regular, sel_start + caret_bytes), 1, 0
 		}
 		content_w = font_measure_width(font, committed, px)
@@ -489,10 +489,10 @@ text_edit_content_metrics :: proc(
 		if composing {
 			if line_idx == start_line {
 				end_line_end := dagda.line_end_offset(committed, sel_end)
-				display := splice_preedit(committed[line_start:end_line_end], sel_start - line_start, sel_end - line_start, te.session.preedit)
-				defer delete(display)
+				display, spliced := splice_preedit(committed[line_start:end_line_end], sel_start - line_start, sel_end - line_start, te.session.preedit)
+				defer if spliced { delete(display) }
 				content_w = max(content_w, font_measure_width(font, display, px))
-				caret_bytes := text_edit_preedit_caret_bytes(&te.session)
+				caret_bytes := spliced ? text_edit_preedit_caret_bytes(&te.session) : 0
 				caret_content_x = text_caret_x(font, display, px, .Regular, sel_start - line_start + caret_bytes)
 				caret_line = start_line
 			} else if line_idx < start_line || line_idx > end_line {
@@ -2131,9 +2131,9 @@ text_edit_draw :: proc(
 		sel_end = clamp(sel_end, sel_start, len(committed))
 		if dagda.is_composing(&h.text_edit.session) {
 			preedit := h.text_edit.session.preedit
-			display := splice_preedit(committed, sel_start, sel_end, preedit)
-			defer delete(display)
-			editing_draw_preedit_line(&h.font, r, display, sel_start, len(preedit), draw_x, ty, px, caret_h, palette, scale_x, scale_y)
+			display, spliced := splice_preedit(committed, sel_start, sel_end, preedit)
+			defer if spliced { delete(display) }
+			editing_draw_preedit_line(&h.font, r, display, sel_start, spliced ? len(preedit) : 0, draw_x, ty, px, caret_h, palette, scale_x, scale_y)
 		} else {
 			if sel_start < sel_end {
 				editing_draw_selection(&h.font, r, committed, sel_start, sel_end, draw_x, ty, px, caret_h, 0, palette, scale_x, scale_y)
@@ -2195,9 +2195,9 @@ text_edit_draw :: proc(
 				if composing && line_idx == pre_start_line {
 					end_line_end := dagda.line_end_offset(committed, sel_end)
 					preedit := h.text_edit.session.preedit
-					display := splice_preedit(committed[line_start:end_line_end], sel_start - line_start, sel_end - line_start, preedit)
-					defer delete(display)
-					editing_draw_preedit_line(&h.font, r, display, sel_start - line_start, len(preedit), draw_x, line_y, mpx, caret_h, palette, scale_x, scale_y)
+					display, spliced := splice_preedit(committed[line_start:end_line_end], sel_start - line_start, sel_end - line_start, preedit)
+					defer if spliced { delete(display) }
+					editing_draw_preedit_line(&h.font, r, display, sel_start - line_start, spliced ? len(preedit) : 0, draw_x, line_y, mpx, caret_h, palette, scale_x, scale_y)
 				} else {
 					if focused && !composing && sel_start < sel_end && sel_end > line_start && sel_start <= line_end {
 						hl_s := clamp(sel_start, line_start, line_end)

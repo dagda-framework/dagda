@@ -39,6 +39,7 @@ jobs:
           DAGDA_REQUIRE_SHAPING_FONTS: "1"
         run: |
           ./scripts/odin.sh test dagda -collection:dagda=.
+          ./scripts/odin.sh test tests/bidi-conformance -collection:dagda=.
           ./scripts/odin.sh test dagda/driver -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
           ./scripts/odin.sh test dagda/sdlhost -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
           ./scripts/odin.sh test benchmarks/outline -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
@@ -60,7 +61,7 @@ jobs:
           (cd "$ucd" && printf '%s  %s\n' \
             a3e6e905ab5afbe318a96df5401d0372a04cd73ef139ab5e3cf0ae241c255488 BidiCharacterTest.txt \
             888bdfc8090652272d1f859cdb00ae659e2dc6c26740be61ef1d03998a687620 BidiTest.txt > SHA256SUMS && sha256sum -c SHA256SUMS)
-          DAGDA_UCD_DIR="$ucd" ./scripts/odin.sh test dagda -collection:dagda=. -define:ODIN_TEST_NAMES=dagda.test_bidi_conformance_full
+          DAGDA_UCD_DIR="$ucd" ./scripts/odin.sh test tests/bidi-conformance -collection:dagda=.
 
       - name: Run the shaped text acceptance test on both headless backends
         env:

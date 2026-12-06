@@ -17,40 +17,50 @@ only. This protocol checks the real OS input method.
   - `COMPOSITION start|end field=1`.
   - `COMMIT text_hex=…`.
 
-## IME anchor and caret
+## IME anchor, caret and preedit geometry
 
 Set `DAGDA_EDIT_TRACE=<file>` (or `-` for stdout). Each frame whose editing state changed appends:
 
     EDIT seq=N field=1 focused=true composing=true text_hex=… caret=18 anchor=18
-         preedit_hex=… preedit_cursor=R preedit_len=R caret_x=X ime=x,y,w,h ime_cursor=C
+         preedit_hex=… preedit_sel_start=S preedit_sel_len=L preedit_caret=R
+         caret_x=X ime=x,y,w,h ime_cursor=C preedit_clusters=x0:x1,… preedit_sel_x=x0:x1
 
-- `ime` and `ime_cursor` are what `SDL_GetTextInputArea` returns, i.e. what the host gave the OS IME.
-- The candidate window should appear at window x `ime.x + ime_cursor`. That always equals `caret_x`, the right edge of the preedit's caret position.
-- For the single-line field, the y band is the field: `ime=60,120,840,72`.
+- **`preedit_sel_start`/`preedit_sel_len`:** SDL's `TEXT_EDITING` start/length, i.e. the range the input method marks inside the preedit (the clause being converted). `-1` means unset.
+- **`preedit_caret`:** the rune where the host draws the caret and anchors the IME.
+  - With a selection set, it is `start + length`, the end of the selected clause.
+  - Without one, it is the end of the preedit.
+  - So `日本語版` with start 0 and length 4 puts the caret at the end.
+- **`caret_x`** equals `ime.x + ime_cursor`, which is what `SDL_GetTextInputArea` reports to the OS.
+- **`preedit_clusters`:** window-x extents of every preedit grapheme, in logical order.
+- **`preedit_sel_x`:** the extent of the selected clause.
+- Both come from the same shaped line that paints the preedit, so the caret is always one of the cluster edges.
 
 ## Expected results
 
-| Case | Keys (Japanese input, Romaji) | Preedit | Commit appended |
+| Case | Keys (Japanese input, Romaji) | Accept | Commit appended |
 | --- | --- | --- | --- |
-| kana | `n i h o n g o` Return | grows: に → にh → にほ → … → にほんご, underlined, right of `é ` | `にほんご` |
-| convert | `n i h o n g o` Space Return | にほんご, then the candidate (`日本語` expected) | the chosen candidate |
+| compose | `n i h o n g o` | Return, repeated until committed (at most 3) | the candidate shown before Return |
+| convert | `n i h o n g o` Space | Return, repeated until committed (at most 3) | the candidate shown before Return |
 
-At every step during composition:
+The commit is not hard-coded. Live conversion and the user dictionary decide it, e.g. `日本語` (macOS live conversion) or `にほんご`.
 
-- The caret and IME anchor sit at the preedit cursor.
+On every composing frame:
+
+- The caret and IME anchor sit on a preedit cluster edge, at the end of the IME-selected clause.
+- Cluster extents run contiguously left to right from the insertion point.
 - The Arabic word stays joined and right-to-left.
 - `é` stays one cluster.
 
 After the commit:
 
-- `composing=false`.
-- The caret is at the end of the text (byte 30 after にほんご).
+- Exactly one `COMMIT` has been emitted, equal to the starting text plus the shown candidate.
+- `composing=false`, and the caret is at the end of the text.
 
 Then check these visually:
 
-- Left arrow walks visually through the text: through the Arabic word, the logical offset increases as the caret moves left.
+- Left arrow walks visually: through the Arabic word, the logical offset increases as the caret moves left.
 - Shift+Left selects.
-- Clicking between `e` and the accent is impossible: the caret snaps to a cluster edge.
+- The caret never lands between `e` and the accent.
 
 ## Automated native probe
 

@@ -560,7 +560,11 @@ copy_ft_bitmap_alpha :: proc(bmp: FT_Bitmap, allocator := context.allocator) -> 
 	if stride < w {
 		return nil, false
 	}
-	alpha = make([]u8, w * h, allocator)
+	err: mem.Allocator_Error
+	alpha, err = make([]u8, w * h, allocator)
+	if err != nil || len(alpha) != w * h {
+		return nil, false
+	}
 	for row in 0 ..< h {
 		src_row := pitch > 0 ? row * stride : (h - 1 - row) * stride
 		for col in 0 ..< w {

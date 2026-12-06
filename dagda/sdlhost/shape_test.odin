@@ -1,5 +1,6 @@
 package sdlhost
 
+import "core:mem"
 import "core:os"
 import "core:testing"
 import "core:unicode/utf8"
@@ -237,7 +238,7 @@ test_shape_line_breaks_keep_clusters :: proc(t: ^testing.T) {
 	}
 	breaks := make([dynamic]int)
 	defer delete(breaks)
-	shaped_break_lines(line, 70, &breaks)
+	testing.expect(t, shaped_break_lines(line, 70, &breaks))
 	testing.expect(t, len(breaks) >= 3, "wraps into several lines")
 	starts := make(map[int]bool)
 	defer delete(starts)
@@ -247,4 +248,113 @@ test_shape_line_breaks_keep_clusters :: proc(t: ^testing.T) {
 	for b in breaks {
 		testing.expectf(t, starts[b], "break %d is a cluster boundary", b)
 	}
+}
+
+// A wrapper allocator that fails exactly the fail_at-th allocation or resize
+// and passes everything else to a tracking allocator.
+@(private = "file")
+Fail_Nth :: struct {
+	backing: mem.Allocator,
+	count:   int,
+	fail_at: int,
+	failed:  bool,
+}
+
+@(private = "file")
+fail_nth_proc :: proc(data: rawptr, mode: mem.Allocator_Mode, size, alignment: int, old_memory: rawptr, old_size: int, loc := #caller_location) -> ([]byte, mem.Allocator_Error) {
+	st := (^Fail_Nth)(data)
+	#partial switch mode {
+	case .Alloc, .Alloc_Non_Zeroed, .Resize, .Resize_Non_Zeroed:
+		st.count += 1
+		if st.count == st.fail_at {
+			st.failed = true
+			return nil, .Out_Of_Memory
+		}
+	}
+	return st.backing.procedure(st.backing.data, mode, size, alignment, old_memory, old_size, loc)
+}
+
+// Every allocation the shaping path makes (font parsing, fallback loading,
+// contexts, bidi scratch, the line cache, glyph cache, selection, visual
+// moves, line breaking, preedit splicing) is failed in turn. Each run must
+// either produce a consistent layout or report no layout, never index a
+// missing buffer, and leave nothing allocated once the shaper is destroyed.
+@(test)
+test_shape_allocation_failures_release_partial_state :: proc(t: ^testing.T) {
+	font: Font
+	if !shape_test_font(t, &font) {
+		return
+	}
+	defer font_destroy(&font)
+	text := "Hi ⁧مرحبا (12)⁩ é 漢字"
+	// Warm the Font's own unshaped caches (fallback faces and per-code-point
+	// glyphs, persistent Font storage) with the normal allocator, so the
+	// failing allocator sees only the shaping path and its fallbacks.
+	{
+		off := Shaper{failed = true}
+		font_shaper_destroy(&font)
+		font.shaper = &off
+		_ = font_measure_width_styled(&font, text, 20, .Regular)
+		font.shaper = nil
+	}
+	completed := false
+	runs := 0
+	for fail_at in 1 ..= 4000 {
+		font_shaper_destroy(&font)
+		track: mem.Tracking_Allocator
+		mem.tracking_allocator_init(&track, context.allocator)
+		st := Fail_Nth{backing = mem.tracking_allocator(&track), fail_at = fail_at}
+		failing := mem.Allocator{procedure = fail_nth_proc, data = &st}
+		// kb_text_shape's own allocations: tracked, never failed (see
+		// shape_kbts_allocator_override).
+		kb_alloc := mem.tracking_allocator(&track)
+		shape_kbts_allocator_override = &kb_alloc
+		saved := font.allocator
+		font.allocator = failing
+		{
+			context.allocator = failing
+			line := shape_line(&font, text, 20, .Regular)
+			if line != nil {
+				testing.expect(t, len(line.clusters) > 0 && len(line.glyphs) > 0)
+				for c in line.clusters {
+					testing.expect(t, c.x0 >= 0 && c.x1 >= c.x0)
+				}
+				_ = shaped_caret_x(line, len("Hi "), .Forward)
+				_, _ = shaped_hit_test(line, line.width / 2)
+				spans := make([dynamic]Shaped_Span, failing)
+				shaped_selection_spans(line, 1, len(text) - 1, &spans)
+				delete(spans)
+				_, _ = shaped_visual_move(line, len(text), .Auto, -1)
+				breaks := make([dynamic]int, failing)
+				_ = shaped_break_lines(line, 60, &breaks)
+				delete(breaks)
+				// Wrapped continuation of the same paragraph.
+				_ = shape_line_range(&font, text, len("Hi "), len(text), 20, .Regular)
+			}
+			display, owned := splice_preedit(text, 4, 4, "にほ")
+			testing.expect(t, owned || display == text)
+			if owned {
+				delete(display)
+			}
+			_ = text_caret_x(&font, text, 20, .Regular, len(text))
+		}
+		font_shaper_destroy(&font)
+		shape_kbts_allocator_override = nil
+		font.allocator = saved
+		leaks := len(track.allocation_map)
+		bad := len(track.bad_free_array)
+		mem.tracking_allocator_destroy(&track)
+		testing.expectf(t, leaks == 0, "fail_at %d: %d allocations leaked", fail_at, leaks)
+		testing.expectf(t, bad == 0, "fail_at %d: %d bad frees", fail_at, bad)
+		runs += 1
+		if !st.failed {
+			completed = true
+			break
+		}
+		if leaks != 0 || bad != 0 {
+			break
+		}
+	}
+	testing.expectf(t, completed, "a run without failures completed (after %d runs)", runs)
+	testing.expect(t, runs > 20, "the path makes many allocations, each failed once")
 }
