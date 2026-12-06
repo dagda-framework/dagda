@@ -422,3 +422,105 @@ test_scroll_zoomed_container_and_zero_viewport_fallback :: proc(t: ^testing.T) {
 	hid2, _ := dagda.hit_test(h.frame, {10, 50})
 	testing.expect(t, hid2 != 51)
 }
+
+@(test)
+test_scroll_driver_full_u64_ids_and_invalid_tokens :: proc(t: ^testing.T) {
+	// Container ID and virtualized row IDs above 2^63-1 (full u64 range).
+	HIGH_CID  :: dagda.Object_Id(max(u64) - 10)          // 18446744073709551605
+	HIGH_BASE :: dagda.Object_Id((u64(1) << 63) + 100)   // 9223372036854775908
+	// Row 9000 -> 9223372036854784908
+
+	High_Id_App :: struct {
+		elements:   [32]dagda.Canvas_Element,
+		child_ids:  [32]dagda.Object_Id,
+		containers: [1]dagda.Scroll_Container,
+	}
+	a: High_Id_App
+	h: Host
+	h.viewport = {320, 240}
+	h.app = {
+		user_data         = &a,
+		scroll_containers = a.containers[:],
+		canvas            = proc(d: rawptr) -> dagda.Canvas {
+			ap := (^High_Id_App)(d)
+			vis := scroll_visible_rows(HIGH_CID, 160, 10000, 32, overscan = 1)
+			count := min(vis.count, len(ap.elements))
+			for i in 0 ..< count {
+				row := vis.first + i
+				id := dagda.Object_Id(u64(HIGH_BASE) + u64(row))
+				ap.elements[i] = {
+					info   = {id = id, role = "outline.row"},
+					kind   = .Button,
+					text   = "Row",
+					bounds = {0, f32(row) * 32, 260, 32},
+				}
+				ap.child_ids[i] = id
+			}
+			ap.containers[0] = {
+				id           = HIGH_CID,
+				role         = "outline.scroll",
+				viewport     = {20, 40, 280, 160},
+				content_size = {280, vis.total_height},
+				child_ids    = ap.child_ids[:count],
+				virtual_list = {
+					row_count    = 10000,
+					row_height   = 32,
+					first_row_id = HIGH_BASE,
+					has_row_ids  = true,
+				},
+			}
+			return {size = {320, 240}, elements = ap.elements[:count]}
+		},
+	}
+	defer {
+		scroll_destroy(&h.scroll)
+		dagda.frame_destroy(&h.driver_frame)
+		dagda.frame_destroy(&h.frame)
+	}
+	testing.expect(t, host_rebuild_frame(&h))
+
+	// 1. Positive round-trips with full-width u64 container & row IDs (> 2^63-1) + fractional y.
+	r_get, _ := scroll_test_call(t, &h, `{"op":"scroll","id":18446744073709551605}`)
+	defer delete(r_get)
+	testing.expect(t, strings.contains(r_get, `"id":18446744073709551605`))
+
+	r_set, set_app := scroll_test_call(t, &h, `{"op":"scroll-set","id":18446744073709551605,"y":12.5}`)
+	defer delete(r_set)
+	testing.expect(t, set_app)
+	testing.expect(t, strings.contains(r_set, `"y":12.5`))
+	testing.expect(t, host_rebuild_frame(&h))
+
+	r_rev, rev_app := scroll_test_call(t, &h, `{"op":"scroll-into-view","id":9223372036854784908}`)
+	defer delete(r_rev)
+	testing.expect(t, rev_app)
+	testing.expect(t, strings.contains(r_rev, `"row":9000`))
+	testing.expect(t, strings.contains(r_rev, `"id":9223372036854784908`))
+	testing.expect(t, host_rebuild_frame(&h))
+	_, found_high := dagda.find(h.frame, dagda.Object_Id(u64(HIGH_BASE) + 9000))
+	testing.expect(t, found_high)
+
+	r_row, row_app := scroll_test_call(t, &h, `{"op":"scroll-into-view","container":18446744073709551605,"row":100}`)
+	defer delete(r_row)
+	testing.expect(t, row_app)
+	testing.expect(t, strings.contains(r_row, `"row":100`))
+
+	// 2. Reject decimals, negatives, strings, and u64 overflow (> max(u64)) with zero mutation.
+	bad_cases := [?]string{
+		`{"op":"scroll","id":1.5}`,
+		`{"op":"scroll","id":-1}`,
+		`{"op":"scroll","id":"18446744073709551605"}`,
+		`{"op":"scroll","id":18446744073709551616}`,
+		`{"op":"scroll-set","id":1.5,"y":10}`,
+		`{"op":"scroll-set","id":18446744073709551616,"y":10}`,
+		`{"op":"scroll-into-view","id":1.5}`,
+		`{"op":"scroll-into-view","id":-5}`,
+		`{"op":"scroll-into-view","container":18446744073709551605,"row":2.5}`,
+		`{"op":"scroll-into-view","container":18446744073709551605,"row":-1}`,
+	}
+	for bad in bad_cases {
+		rep, app := scroll_test_call(t, &h, bad)
+		testing.expect(t, !app)
+		testing.expect(t, strings.contains(rep, `"ok":false`))
+		delete(rep)
+	}
+}

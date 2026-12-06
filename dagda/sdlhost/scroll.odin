@@ -641,21 +641,6 @@ json_number_f32 :: proc(v: json.Value) -> (f32, bool) {
 }
 
 @(private = "file")
-json_u64 :: proc(v: json.Value) -> (u64, bool) {
-	switch n in v {
-	case json.Integer:
-		if n < 0 { return 0, false }
-		return u64(n), true
-	case json.Float:
-		if n < 0 || math.is_nan(n) || math.is_inf(n) || math.trunc(n) != n { return 0, false }
-		return u64(n), true
-	case json.Null, json.Boolean, json.String, json.Array, json.Object:
-		return 0, false
-	}
-	return 0, false
-}
-
-@(private = "file")
 write_scroll_container_json :: proc(b: ^strings.Builder, sc: dagda.Resolved_Scroll_Container) {
 	strings.write_string(b, "{\"id\":")
 	strings.write_u64(b, u64(sc.id))
@@ -734,8 +719,7 @@ host_driver_scroll_op :: proc(ctx: rawptr, frame: dagda.Frame, req: driver.Reque
 	}
 
 	if req.op == "scroll" {
-		if id_val, has_id := req.obj["id"]; has_id {
-			cid, ok_id := json_u64(id_val)
+		if cid, has_id, ok_id := driver.extract_top_level_u64(req.line, "id"); has_id {
 			if !ok_id {
 				return driver.reply_error("Invalid_Id"), false
 			}
@@ -762,8 +746,7 @@ host_driver_scroll_op :: proc(ctx: rawptr, frame: dagda.Frame, req: driver.Reque
 	}
 
 	if req.op == "scroll-set" {
-		id_val, has_id := req.obj["id"]
-		cid, ok_id := json_u64(id_val)
+		cid, has_id, ok_id := driver.extract_top_level_u64(req.line, "id")
 		if !has_id || !ok_id {
 			return driver.reply_error("Invalid_Id"), false
 		}
@@ -804,10 +787,8 @@ host_driver_scroll_op :: proc(ctx: rawptr, frame: dagda.Frame, req: driver.Reque
 
 	if req.op == "scroll-into-view" {
 		// Form 1: {"op":"scroll-into-view","container":<cid>,"row":<index>}
-		if c_val, has_c := req.obj["container"]; has_c {
-			cid, ok_c := json_u64(c_val)
-			r_val, has_r := req.obj["row"]
-			row_u, ok_r := json_u64(r_val)
+		if cid, has_c, ok_c := driver.extract_top_level_u64(req.line, "container"); has_c {
+			row_u, has_r, ok_r := driver.extract_top_level_u64(req.line, "row")
 			if !ok_c || !has_r || !ok_r {
 				return driver.reply_error("Invalid_Scroll_Target"), false
 			}
@@ -843,8 +824,7 @@ host_driver_scroll_op :: proc(ctx: rawptr, frame: dagda.Frame, req: driver.Reque
 		// Form 2: {"op":"scroll-into-view","id":<element_id>}
 		// Works for both materialized children AND unbuilt virtualized rows
 		// whose stable ID falls within a container's Virtual_List_Spec range.
-		id_val, has_id := req.obj["id"]
-		raw_id, ok_id := json_u64(id_val)
+		raw_id, has_id, ok_id := driver.extract_top_level_u64(req.line, "id")
 		if !has_id || !ok_id {
 			return driver.reply_error("Invalid_Id"), false
 		}
