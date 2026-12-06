@@ -138,7 +138,7 @@ int main(int argc, char** argv) {
 	}
 
 	int exit_code = 1;
-	IUIAutomation* uia = nullptr;
+	IUIAutomation2* uia = nullptr;
 	IUIAutomationTreeWalker* walker = nullptr;
 	IUIAutomationElement* win_el = nullptr;
 
@@ -149,9 +149,20 @@ int main(int argc, char** argv) {
 		CoUninitialize();
 	};
 
-	hr = CoCreateInstance(CLSID_CUIAutomation, nullptr, CLSCTX_INPROC_SERVER, IID_IUIAutomation, (void**)&uia);
+	hr = CoCreateInstance(CLSID_CUIAutomation8, nullptr, CLSCTX_INPROC_SERVER, IID_IUIAutomation2, (void**)&uia);
 	if (FAILED(hr) || !uia) {
-		fail("CoCreateInstance(CLSID_CUIAutomation) failed", hr);
+		fail("CoCreateInstance(CLSID_CUIAutomation8, IID_IUIAutomation2) failed", hr);
+		cleanup();
+		return 1;
+	}
+	// Disable client-side AutoSetFocus (defaults to TRUE in UIA) so pattern
+	// calls (Invoke/Toggle/SetValue) do not synthesize SetFocus on the target
+	// before invoking Dagda's provider, letting us verify that Dagda preserves
+	// focus and caret/selection across native accessibility actions while
+	// explicit SetFocus() calls still move focus.
+	hr = uia->put_AutoSetFocus(FALSE);
+	if (FAILED(hr)) {
+		fail("IUIAutomation2::put_AutoSetFocus(FALSE) failed", hr);
 		cleanup();
 		return 1;
 	}
