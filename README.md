@@ -120,6 +120,13 @@ same fonts and configuration write byte-identical PNGs. A running app
 started with `--socket` answers `dagda-client PATH capture [id] --out a.png` and
 `dagda-client PATH tree`. See [docs/capture.md](docs/capture.md).
 
+`app --trace run.jsonl` records a run as JSON Lines: each input event with
+where it came from (device, `--control-stdin`, script), each driver request
+(credentials redacted), and the app callbacks each caused, with the edit
+revision. `app --script steps.json` plays clicks, keys, text, IME
+composition, driver requests, waits and expectations in the running window; a
+failed step names itself and its trace line. See [docs/scripts.md](docs/scripts.md).
+
 ## Read the Odin
 
 The example discovers the title by its semantic role. Dagda supplies the target, which carries the discovered object ID and the document revision the caller saw. The title model owns both strings.

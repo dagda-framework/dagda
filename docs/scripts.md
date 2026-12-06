@@ -1,0 +1,234 @@
+# Input scripts and run traces
+
+Any Dagda app built on `sdlhost.run` and `sdlhost.parse_cli_args` can write a
+trace of what happened in a run, and can play a JSON script:
+
+```sh
+# Any session: real input, --control-stdin lines, driver socket requests.
+build/box-edit --socket /tmp/box.sock --control-stdin --trace build/live.jsonl
+# A scripted run (the trace is optional).
+build/counter --script examples/counter/tests/scripts/counter.json --trace build/counter.jsonl
+```
+
+`--trace` works with or without `--script`, but not with the headless
+`--snap`/`--tree` runs.
+
+The window opens as usual (set `SDL_VIDEODRIVER=dummy` for no display). The
+host plays one step per pass of its event loop and exits **0** when every step
+passed, **1** at the first failing step (later steps do not run), and **2**
+when the script cannot be read. It needs no Python, no `--control-stdin`
+parsing, and no polling loops in the test.
+
+## A script
+
+```json
+{"steps": [
+  {"expect": {"role": "counter.value", "text": "0"}},
+  {"click": {"role": "counter.increment"}, "name": "click the button"},
+  {"expect": {"role": "counter.value", "text": "1"}},
+  {"invoke": {"role": "counter.increment"}, "name": "a driver invokes it"},
+  {"key": "tab"},
+  {"key": "space"},
+  {"calls": [
+    {"callback": "handle", "id": 2, "origin": "local"},
+    {"callback": "handle", "id": 2, "origin": "driver"},
+    {"callback": "handle", "id": 2, "origin": "local"}
+  ]},
+  {"snap": "build/counter.png"}
+]}
+```
+
+A script is `{"steps": [...]}` (or the array alone). Each step is an object
+with exactly one verb, plus an optional `"name"` that failures and the trace
+repeat.
+
+### Targets and conditions
+
+Elements are found in the driver tree (`{"op":"tree"}`; see
+[capture.md](capture.md)), so a selector can use anything `inspect` reports:
+`id`, `role`, `text`, `toggle`, `checked`, `tooltip`, `drawn`, ... Every key
+must match; objects match by subset, arrays element by element, numbers by
+value. `"index": n` picks the n-th match (default the first).
+`"drawn": {}` means "painted somewhere"; `"drawn": null` means "not painted"
+(a closed menu's items).
+
+A target with only `"x"` and `"y"` is a logical window point.
+
+### Verbs
+
+| Verb | Argument | What it does |
+| --- | --- | --- |
+| `click`, `right_click`, `move` | target | Injects pointer events at the centre of the element's `drawn` rectangle (or the point). |
+| `key` | `"tab"`, `"enter"`, `"primary+z"`, ... | Injects a key down and up. `primary+` is Command on macOS and Ctrl elsewhere; other names are the `--control-stdin` key names. |
+| `text` | string | Injects committed text input. |
+| `preedit` | string | Injects an IME composition (uncommitted). |
+| `invoke` | target, optional `"action"` | Sends `{"op":"invoke"}` for the element through the driver. |
+| `driver` | a driver request object | Sends any driver request (`preview`, `commit`, `edits`, `capture`, ...). |
+| `wait` | condition, optional `"timeout_ms"` (3000) | Passes as soon as the condition holds; fails at the timeout. |
+| `expect` | condition, or `{..., "missing": true}` | Passes only if the condition holds now. |
+| `calls` | array of callback objects | The callbacks since the previous `calls` step, in order, each matching by subset; the count must be exact. |
+| `snap`, `tree` | path | Writes a PNG of the window, or the tree JSON. A relative path is from the app's working directory; missing directories are created. |
+
+`invoke` and `driver` steps expect a reply matching `{"ok":true}`; give
+`"reply": {...}` to expect something else, for example
+`{"ok": false, "error": "Unsupported_Action"}`.
+
+### Local input and driver actions stay distinct
+
+Input steps (`click`, `key`, `text`, ...) enter SDL's event queue exactly like
+`--control-stdin` lines, so the host's focus, menus, IME and shortcuts all run
+and an `Action_Handler` sees `current_action_origin() == .Local`. `invoke` and
+`driver` steps take the driver socket's own path (`driver.server_dispatch_line`:
+the same validation, routing and rebuild), so it sees `.Driver`. The trace
+records both, below.
+
+## The trace
+
+JSON Lines: one record per thing that happened, in the order it happened.
+Every record has `line` (its 1-based line number), `event`, `t_ms` (SDL ticks)
+and `frame_serial`.
+
+`frame_serial` is the host's frame build counter (see
+[capture.md](capture.md)): it shows whether something rebuilt the frame. It
+is **not** a document revision. When the app supplies `edits.revision_of`,
+every record that names an object also has `revision`: that object's current
+revision (`null` when the app has no `revision_of` or does not know the id).
+
+| `event` | What | Fields |
+| --- | --- | --- |
+| `start` | The run began. | `script` (or null), `socket`, `control_stdin`, `video_driver`, `revisions` (whether `revision_of` is set) |
+| `input` | The host is about to handle an input event. | `origin` (`local`), `source`, `kind` (`key_down`/`key_up` with `key`, `mods`, `repeat`; `text`; `preedit` with `start`, `length`; `pointer_down`/`pointer_up` with `button`, `clicks`, `x`, `y`; `pointer_move`; `wheel`; `pinch`; `drop`; `close_request`; `focus_lost`), `focus` (the focused text field or null) and its `revision` |
+| `driver_request` | A driver request arrived. | `origin` (`driver`), `source` (`socket` or `script`), `request` (redacted) |
+| `driver_reply` | Its reply, before any rebuild. | `request_line`, `applied`, `reply` (redacted) |
+| `callback` | The host called the app. | `callback`, `origin`, `cause`, `action_origin`, the arguments, `result`, `revision` |
+| `step`, `step_result` | A script step began and ended. | `step`, `verb`, `name`, `arg` / `step_line`, `id`, `point`, `reply`, `frame_serial_before`, `ok`, `error` |
+| `exit` | The run ended. | `exit_code`, `signal` |
+
+### Where input came from
+
+Every input event is tagged as it enters SDL's queue (an SDL event watch,
+which runs on the thread that queues the event), and the tag is matched when
+the host handles it. The source is per thread: only the host's own thread,
+while it plays a step or a `--control-stdin` line, tags input as injected.
+
+- `script`: a `--script` step pushed it.
+- `control_stdin`: a `--control-stdin` line pushed it.
+- `device`: anything else, i.e. the platform's keyboard, pointer or IME.
+
+All three are local input. Pointer motion from the device is not recorded (it
+would fill the trace); injected motion is. At most 512 tagged events can wait
+in the queue; beyond that the oldest tags are dropped and those events are
+reported as `device`.
+
+### Callbacks and their cause
+
+`cause` is the line of the `input` or `driver_request` record being handled
+when the callback ran, and `origin` follows it: `local` for input, `driver`
+for a request. A callback with no traced cause (a timer, a rebuild wake,
+shutdown) has `origin` and `cause` null. `action_origin` is what
+`current_action_origin()` returned to the app at that moment: `local` or
+`driver` inside an `Action_Handler`, `none` elsewhere (for example in a
+driver edit handler or `on_commit`), as that API documents.
+
+Traced callbacks: `handle`, `undo`, `redo`, `commit`, `text_undo`,
+`text_redo`, `key` (`App.on_key`), `dropdown`, `color`, `close_request`,
+`edit` (`edits.handler`, the driver's preview/commit) and `composition`.
+Selection, hover, pointer and present notifications are not traced; they fire
+on most frames.
+
+`composition` records an IME composition starting and ending (`phase`). With
+`App.on_composition` set, the record is the app's own notification
+(`app_callback: true`), in the order the app sees it: on commit, `start`,
+then `commit`, then `end`. Without it, the host's transitions are recorded at
+the same points (`app_callback: false`).
+
+```json
+{"line":21,"event":"input","origin":"local","source":"script","kind":"preedit","text":"か","start":0,"length":1,"focus":7,"revision":1,...}
+{"line":22,"event":"callback","callback":"composition","origin":"local","cause":21,"action_origin":"none","id":7,"phase":"start","app_callback":true,"revision":1,...}
+{"line":25,"event":"input","origin":"local","source":"script","kind":"text","text":"か","focus":7,"revision":1,...}
+{"line":26,"event":"callback","callback":"commit","origin":"local","cause":25,"action_origin":"none","id":7,"text":"abcdXか","result":true,"revision":2,...}
+{"line":27,"event":"callback","callback":"composition","origin":"local","cause":25,"action_origin":"none","id":7,"phase":"end","app_callback":true,"revision":2,...}
+{"line":32,"event":"driver_request","origin":"driver","source":"script","request":{"op":"commit","id":7,"edit":"set_rect","base_revision":2,"auth":"[redacted]",...},...}
+{"line":33,"event":"callback","callback":"edit","origin":"driver","cause":32,"action_origin":"none","id":7,"edit":"set_rect","base_revision":2,"result":"Applied","revision":3,...}
+```
+
+### What the trace keeps out
+
+- **Credentials.** In driver requests, replies and script step arguments,
+  every value whose key contains `auth`, `token`, `secret`, `password`,
+  `passwd`, `credential`, `cookie`, `session`, `signature`, `api_key`,
+  `apikey`, `bearer` or `private_key` (any case) is replaced by
+  `"[redacted]"`, at any depth. A request that is not JSON is recorded only
+  as `{"unparsed_bytes": N}`.
+- **App pointers.** Callback arguments are copied into the record while the
+  callback runs; the trace keeps no `user_data`, no borrowed strings, nothing
+  of the app's after the call returns. A plain `--trace` keeps nothing in
+  memory once a record is written; only a `--script` run keeps the callback
+  records since its last `calls` step. The tracer is installed before the
+  window opens and removed only after the host's own teardown, so no callback
+  can reach a removed tracer; records after `exit` (host teardown) are not
+  written.
+
+Typed text and IME text are recorded as they are: do not trace a session in
+which someone types a password into the app.
+
+### A trace that cannot be written
+
+Every record is checked when written and when the file is closed. On the
+first failure (a full disk, `--trace /dev/full`) the host prints
+`trace PATH: write failed at line N: ERROR; the trace is incomplete`, stops
+writing, and the run exits 1 even if everything else passed. A script stops
+at once (`stopped at step K: the trace could not be written`); a live session
+keeps running and exits 1 when it ends.
+
+## When a step fails
+
+The run stops at once and prints the step, what was expected and what was
+found, and the trace line of its `step_result`:
+
+```text
+script broken-box-edit.json: step 9 (driver "a driver edit written against revision 1") failed: expected reply {"ok":true}, got {"ok":false,"error":"Stale_Revision","revision":2}
+  trace build/box-edit-broken.jsonl line 35 (the step starts at line 31)
+```
+
+Lines 31 to 35 are everything the step caused (its redacted request and the
+reply); the lines before them show why: the user's IME commit at revision 2,
+caused by a script `text` input. The last record is `exit` with code 1.
+
+## Examples
+
+- `examples/counter/tests/scripts/counter.json`: the counter acceptance test
+  (pointer, driver, keyboard).
+- `examples/menu-bar/tests/scripts/*.json`: the menu-bar e2e scenarios
+  "Escape closes a menu and the caret is where it was", "typing while a menu
+  is open does not reach the field", and "Down then Enter runs the first item"
+  (build with `-define:MENUS=true`).
+- `examples/undo-chord/tests/scripts/undo-chord.json`: the whole undo-chord
+  e2e, including the callbacks that prove a single undo.
+- `examples/box-edit/tests/scripts/box-edit.json`: typing, an IME composition
+  (start, commit, end), revisions, a driver edit carrying a credential, and a
+  stale driver edit refused.
+
+`tests/scripts/run_scripts.py` builds them and plays every script. It breaks
+a counter expectation and the box-edit driver revision on purpose and checks
+each failure points at the right step and trace line. It also traces a live,
+unscripted box-edit session (`--control-stdin` input and driver socket
+requests together) and checks the provenance, origins, causes, revisions, IME
+order and redaction.
+
+## Limits
+
+- Device input is tagged `device` by elimination (it was not pushed by the
+  host). CI has no physical input, so that path is covered by a unit test of
+  the tagging, not by a real keyboard.
+- Other `App` callbacks (pointer, selection, hover, file drops, file dialogs)
+  are not traced.
+
+- Waits run on wall time with a timeout. A driver-controlled clock (#164)
+  would let scripts advance time instead.
+- A step that starts work on another thread (a background rebuild) is only
+  waited for by a later `wait` step.
+- There is no image strip or video of the checkpoints yet; `snap` writes
+  single PNGs.
+- `--script` cannot be combined with `--snap`/`--tree`; use `snap`/`tree`
+  steps instead.
