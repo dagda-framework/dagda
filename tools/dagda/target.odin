@@ -18,6 +18,7 @@ Target :: struct {
 	exe:    string,
 	auth:   bool,
 	about:  json.Object, // the about reply, when the app answered it
+	stale:  Stale,       // set when the build is stale (stale.odin)
 }
 
 target_matches :: proc(o: ^Options, r: driver.Registry_Record) -> bool {

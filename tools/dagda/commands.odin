@@ -129,6 +129,12 @@ cmd_with_app :: proc(o: ^Options) -> int {
 		return emit_error(o, len(t.socket) > 0 ? &t : nil, err)
 	}
 	defer conn_close(&c)
+	if err, failed := check_build(o, &t); failed {
+		return emit_error(o, &t, err)
+	}
+	if t.stale.stale && !o.json {
+		fmt.eprintf("dagda %s: warning: %s was built from older sources than %s (--allow-stale)\n", o.command, len(t.app) > 0 ? t.app : "the app", t.stale.source_dir)
+	}
 
 	switch o.command {
 	case "inspect": return run_inspect(o, &t, &c, wait)
