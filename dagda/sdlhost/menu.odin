@@ -42,6 +42,13 @@ Context_Menu :: struct {
 // host-thread builder can clear a binding in place without relying on a
 // sentinel Object_Id (Object_Id 0 is valid).
 // New values are appended, so existing values keep their numbers.
+//
+// Undo names the host's built-in undo chord (primary+Z: Ctrl+Z, or Command+Z
+// on macOS) for display only. Binding it to an item, typically Edit > Undo,
+// shows the chord on that row and in any dagda.Tooltip whose command is that
+// item, including driver inspect. The key itself keeps its existing route:
+// the focused text field undoes first, then App.on_undo. The binding never
+// activates the item, so one press still undoes exactly once.
 Standard_Shortcut :: enum {
 	None,
 	Print,
@@ -53,6 +60,7 @@ Standard_Shortcut :: enum {
 	Bold,
 	Italic,
 	Underline,
+	Undo,
 }
 
 // Menu_Shortcut associates a standard keyboard shortcut with an app-owned
@@ -127,6 +135,8 @@ menu_shortcut_label :: proc(sc: Standard_Shortcut) -> string {
 			return "Cmd+I"
 		case .Underline:
 			return "Cmd+U"
+		case .Undo:
+			return "Cmd+Z"
 		}
 	} else {
 		switch sc {
@@ -150,11 +160,16 @@ menu_shortcut_label :: proc(sc: Standard_Shortcut) -> string {
 			return "Ctrl+I"
 		case .Underline:
 			return "Ctrl+U"
+		case .Undo:
+			return "Ctrl+Z"
 		}
 	}
 	return ""
 }
 
+// menu_shortcut_from_key_event maps a key press to the shortcut whose bound
+// item it activates. It never returns .Undo: primary+Z stays with the text
+// field and App.on_undo (see host_dispatch_key_event).
 menu_shortcut_from_key_event :: proc(ev: ^sdl.Event) -> (sc: Standard_Shortcut, ok: bool) {
 	if ev.type != .KEY_DOWN || ev.key.repeat {
 		return .None, false

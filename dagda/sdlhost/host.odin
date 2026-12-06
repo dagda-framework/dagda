@@ -348,6 +348,11 @@ App :: struct {
 	// returns true; a disabled item receives zero callbacks while still showing
 	// its platform shortcut at the trailing edge of its open menu row (without
 	// altering item.text or driver-visible identity).
+	//
+	// .Undo is display-only: it labels an item (and any tooltip whose command
+	// is that item) with the built-in undo chord, Ctrl+Z or Command+Z, but the
+	// chord never activates the item. Primary+Z keeps its existing route, the
+	// focused text field first and then on_undo, so one press undoes once.
 	menu_shortcuts: []Menu_Shortcut,
 	// Called on the host thread for an unconsumed navigation or edit key-down
 	// (Left, Right, Escape, Space, PageUp, PageDown, Home, End, Up, Down,
@@ -465,6 +470,13 @@ App :: struct {
 	// builder. The first entry with a matching editable ID and at least one
 	// color overrides the window-wide text/background for that field.
 	field_editing_colors: []Field_Editing_Colors,
+	// Optional callback invoked on the host thread when one or more files are
+	// dropped onto the window. Paths are borrowed only for the callback.
+	// Return true to request one frame rebuild.
+	on_file_drop: proc(user_data: rawptr, ev: File_Drop_Event) -> bool,
+	// Optional drag-over hover feedback (Enter, Move, Leave) while an external
+	// drop gesture moves over the window. Return true to request one rebuild.
+	on_drop_hover: proc(user_data: rawptr, ev: Drop_Hover_Event) -> bool,
 	// Optional borrowed table of dropdowns (combo boxes) bound to existing
 	// controls (see dagda.Dropdown and docs/dropdowns.md): a .List dropdown on
 	// a .Button, or an .Editable dropdown on a single-line editable field.
@@ -584,6 +596,7 @@ Host :: struct {
 	has_pressed:   bool,
 	pressed_id:    dagda.Object_Id,
 	pointer:       Pointer_State,
+	drop:          Drop_State,
 	focus:         Focus_State,
 	text_edit:     Text_Edit_State,
 	menu:          Menu_State,
@@ -2540,6 +2553,7 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 	defer destroy_image_cache(&h)
 	// Release cached glyph textures before DestroyRenderer frees the renderer.
 	defer font_destroy_textures(&h.font)
+	defer drop_destroy(&h.drop)
 	defer text_edit_destroy(&h.text_edit)
 	defer dagda.frame_destroy(&h.driver_frame)
 	defer delete(h.driver_menu_checks)
@@ -2650,6 +2664,11 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 					}
 				case .WINDOW_MOUSE_ENTER, .WINDOW_MOUSE_LEAVE, .MOUSE_MOTION, .MOUSE_BUTTON_DOWN, .MOUSE_BUTTON_UP, .MOUSE_WHEEL:
 					if !host_dispatch_mouse_event(&h, &ev) {
+						exit_code = 1
+						running = false
+					}
+				case .DROP_BEGIN, .DROP_POSITION, .DROP_FILE, .DROP_TEXT, .DROP_COMPLETE:
+					if !host_dispatch_drop_event(&h, &ev) {
 						exit_code = 1
 						running = false
 					}
