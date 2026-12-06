@@ -51,7 +51,7 @@ Server :: struct {
 	has_generated_token:       bool,
 	generated_token_buf:       [64]u8,
 	generated_token_path:      string,
-	generated_token_identity:  Endpoint_Identity,
+	generated_token_handle:    Token_File_Handle,
 	generated_token_allocator: mem.Allocator,
 	authenticated_clients:     int,
 }
@@ -117,7 +117,7 @@ server_start_with_policy :: proc(srv: ^Server, path: string, policy: Policy) -> 
 	gen_buf: [64]u8
 	has_gen := false
 	owned_tok_path := ""
-	gen_tok_id: Endpoint_Identity
+	gen_tok_handle: Token_File_Handle
 	if policy.enabled && len(policy.token_file) > 0 {
 		if !generate_launch_token(&gen_buf) {
 			close_socket(listen_fd)
@@ -125,7 +125,7 @@ server_start_with_policy :: proc(srv: ^Server, path: string, policy: Policy) -> 
 			fmt.eprintln("could not generate driver auth token")
 			return false
 		}
-		tok_id, ok_tok := write_private_token_file(policy.token_file, string(gen_buf[:]))
+		tok_handle, ok_tok := write_private_token_file(policy.token_file, string(gen_buf[:]))
 		if !ok_tok {
 			gen_buf = {}
 			close_socket(listen_fd)
@@ -136,13 +136,13 @@ server_start_with_policy :: proc(srv: ^Server, path: string, policy: Policy) -> 
 		tp, terr := strings.clone(policy.token_file, allocator)
 		if terr != nil || len(tp) != len(policy.token_file) {
 			gen_buf = {}
-			remove_private_token_file(policy.token_file, tok_id)
+			remove_private_token_file(policy.token_file, &tok_handle)
 			close_socket(listen_fd)
 			remove_unix_owned(path, identity)
 			return false
 		}
 		owned_tok_path = tp
-		gen_tok_id = tok_id
+		gen_tok_handle = tok_handle
 		has_gen = true
 	}
 
@@ -155,7 +155,7 @@ server_start_with_policy :: proc(srv: ^Server, path: string, policy: Policy) -> 
 	srv.has_generated_token = has_gen
 	srv.generated_token_buf = gen_buf
 	srv.generated_token_path = owned_tok_path
-	srv.generated_token_identity = gen_tok_id
+	srv.generated_token_handle = gen_tok_handle
 	srv.generated_token_allocator = allocator
 	srv.authenticated_clients = 0
 	fmt.printf("Listening %s\n", srv.path)
@@ -202,10 +202,9 @@ server_stop :: proc(srv: ^Server) {
 	srv.path = ""
 	srv.path_allocator = {}
 	if srv.has_generated_token {
-		remove_private_token_file(srv.generated_token_path, srv.generated_token_identity)
+		remove_private_token_file(srv.generated_token_path, &srv.generated_token_handle)
 		delete(srv.generated_token_path, srv.generated_token_allocator)
 		srv.generated_token_path = ""
-		srv.generated_token_identity = {}
 		srv.generated_token_allocator = {}
 		srv.generated_token_buf = {}
 		srv.has_generated_token = false

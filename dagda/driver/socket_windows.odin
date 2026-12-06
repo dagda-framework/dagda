@@ -278,12 +278,20 @@ current_user_sid_string :: proc() -> (sid_str: string, ok: bool) {
 	return s, true
 }
 
+Token_File_Handle :: struct {
+	handle: win.HANDLE,
+	volume: u64,
+	index:  u64,
+	valid:  bool,
+}
+
 // write_private_token_file creates a brand-new file at path with an explicit,
 // protected, owner-only DACL ("D:P(A;;FA;;;<current-user-sid>)") applied
 // atomically at creation time via SECURITY_ATTRIBUTES and CREATE_NEW, and
-// returns its volume/file-index identity so server_stop removes only this file.
+// keeps an open handle (FILE_SHARE_READ | FILE_SHARE_DELETE) pinned until
+// remove_private_token_file so NTFS cannot reuse its file index.
 // Fails closed on any ACL, allocation, existing-file, or I/O error.
-write_private_token_file :: proc(path: string, token: string) -> (id: Endpoint_Identity, ok: bool) {
+write_private_token_file :: proc(path: string, token: string) -> (out_h: Token_File_Handle, ok: bool) {
 	if len(path) == 0 || len(token) == 0 {
 		return {}, false
 	}
@@ -319,24 +327,24 @@ write_private_token_file :: proc(path: string, token: string) -> (id: Endpoint_I
 		lpSecurityDescriptor = sd,
 		bInheritHandle       = false,
 	}
-	h := win.CreateFileW(
+	fh := win.CreateFileW(
 		wpath,
 		win.GENERIC_WRITE,
-		0,
+		win.FILE_SHARE_READ | win.FILE_SHARE_DELETE,
 		&sa,
 		win.CREATE_NEW,
 		win.FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT,
 		nil,
 	)
-	if h == win.INVALID_HANDLE_VALUE {
+	if fh == win.INVALID_HANDLE_VALUE {
 		return {}, false
 	}
 
 	data, derr := make([]u8, len(token) + 1)
 	if derr != nil || len(data) != len(token) + 1 {
 		if len(data) > 0 { delete(data) }
-		_ = win.CloseHandle(h)
 		_ = win.DeleteFileW(wpath)
+		_ = win.CloseHandle(fh)
 		return {}, false
 	}
 	defer {
@@ -347,15 +355,17 @@ write_private_token_file :: proc(path: string, token: string) -> (id: Endpoint_I
 	data[len(token)] = '\n'
 
 	written: win.DWORD
-	wrote_ok := win.WriteFile(h, raw_data(data), win.DWORD(len(data)), &written, nil) && int(written) == len(data)
+	wrote_ok := win.WriteFile(fh, raw_data(data), win.DWORD(len(data)), &written, nil) && int(written) == len(data)
+	_ = win.FlushFileBuffers(fh)
 	info: win.BY_HANDLE_FILE_INFORMATION
-	info_ok := wrote_ok && bool(win.GetFileInformationByHandle(h, &info))
-	_ = win.CloseHandle(h)
+	info_ok := wrote_ok && bool(win.GetFileInformationByHandle(fh, &info))
 	if !info_ok {
 		_ = win.DeleteFileW(wpath)
+		_ = win.CloseHandle(fh)
 		return {}, false
 	}
 	return {
+		handle = fh,
 		volume = u64(info.dwVolumeSerialNumber),
 		index  = (u64(info.nFileIndexHigh) << 32) | u64(info.nFileIndexLow),
 		valid  = true,
@@ -363,16 +373,26 @@ write_private_token_file :: proc(path: string, token: string) -> (id: Endpoint_I
 }
 
 // remove_private_token_file removes path only if it still refers to the exact
-// volume/file-index identity created by this server launch.
-remove_private_token_file :: proc(path: string, id: Endpoint_Identity) {
-	if len(path) == 0 || !id.valid {
+// pinned volume/file-index created by this server launch, then closes the
+// pinned handle.
+remove_private_token_file :: proc(path: string, h: ^Token_File_Handle) {
+	if h == nil || !h.valid {
+		return
+	}
+	defer {
+		if h.handle != win.INVALID_HANDLE_VALUE {
+			_ = win.CloseHandle(h.handle)
+		}
+		h^ = {}
+	}
+	if len(path) == 0 {
 		return
 	}
 	wpath := win.utf8_to_wstring(path)
 	if wpath == nil {
 		return
 	}
-	h := win.CreateFileW(
+	probe := win.CreateFileW(
 		wpath,
 		0,
 		win.FILE_SHARE_READ | win.FILE_SHARE_WRITE | win.FILE_SHARE_DELETE,
@@ -381,18 +401,18 @@ remove_private_token_file :: proc(path: string, id: Endpoint_Identity) {
 		win.FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT,
 		nil,
 	)
-	if h == win.INVALID_HANDLE_VALUE {
+	if probe == win.INVALID_HANDLE_VALUE {
 		return
 	}
 	info: win.BY_HANDLE_FILE_INFORMATION
-	ok_info := bool(win.GetFileInformationByHandle(h, &info))
-	_ = win.CloseHandle(h)
+	ok_info := bool(win.GetFileInformationByHandle(probe, &info))
+	_ = win.CloseHandle(probe)
 	if !ok_info {
 		return
 	}
 	cur_vol := u64(info.dwVolumeSerialNumber)
 	cur_idx := (u64(info.nFileIndexHigh) << 32) | u64(info.nFileIndexLow)
-	if cur_vol != id.volume || cur_idx != id.index {
+	if cur_vol != h.volume || cur_idx != h.index {
 		return
 	}
 	_ = win.DeleteFileW(wpath)

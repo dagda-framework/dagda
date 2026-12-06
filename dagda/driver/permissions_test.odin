@@ -394,11 +394,22 @@ test_permissions_token_file_replacement_preserved :: proc(t: ^testing.T) {
 	testing.expect(t, os.exists(tok_path))
 
 	// Replace tok_path with a sibling file while server is running.
-	testing.expect(t, os.remove(tok_path) == nil)
+	// On POSIX unlink+create tests immediate inode reuse protection; on Windows
+	// rename+create moves the pinned file aside while keeping its handle open.
+	moved_path := fmt.aprintf("%s/old.token", dir)
+	defer delete(moved_path)
+	when ODIN_OS == .Windows {
+		testing.expect(t, os.rename(tok_path, moved_path) == nil)
+	} else {
+		testing.expect(t, os.remove(tok_path) == nil)
+	}
 	testing.expect(t, os.write_entire_file(tok_path, transmute([]u8)string("sibling-token\n")) == nil)
 
 	// Stopping the original server must NOT delete the replaced sibling file.
 	server_stop(&srv)
+	when ODIN_OS == .Windows {
+		_ = os.remove(moved_path)
+	}
 	testing.expect(t, os.exists(tok_path))
 	got, gerr := os.read_entire_file_from_path(tok_path, context.allocator)
 	testing.expect(t, gerr == nil)
