@@ -1,0 +1,14 @@
+diff --git i/dagda/sdlhost/host.odin w/dagda/sdlhost/host.odin
+index 3eff7be..a493272 100644
+--- i/dagda/sdlhost/host.odin
++++ w/dagda/sdlhost/host.odin
+@@ -891,6 +891,9 @@ host_draw :: proc(h: ^Host) {
+ 				if el.info.id == 1 { probe.id1_start = sdl.GetTicksNS() }
+ 			}
+ 		}
++		// Measurement only (#109 upper bound): of the shapes, paint just element 1,
++		// the one that changes, as an ideal incremental painter would.
++		when #config(DAGDA_BENCH_PAINT_ONLY_ID1, false) { if el.kind == .Rectangle && el.info.id != 1 { continue } }
+ 		rect := sdl.FRect{
+ 			x = el.bounds.x,
+ 			y = el.bounds.y,
