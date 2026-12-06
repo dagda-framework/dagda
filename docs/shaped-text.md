@@ -87,8 +87,13 @@ Data and tests:
 ## Caret movement
 
 - At a direction boundary one logical offset has two visual positions. `Caret_Affinity` records which one the caret is at.
-- Left and Right move visually by default in plain (unstyled) fields.
-- In styled and wrapped fields, Left and Right currently move logically; see Known limits.
+- Left and Right move visually by default, one caret stop at a time:
+  - **Plain fields:** on the hard line's shaped layout.
+  - **Styled and wrapped fields:** on the painted visual line, the same layout used for drawing, caret and hit testing.
+  - **At a visual line's edge:** the caret continues on the line that comes logically next in that direction (the next line for Right in a left-to-right paragraph, the previous one in a right-to-left paragraph), entering at that line's opposite edge. A sweep therefore reaches every offset of a mixed-direction paragraph in both directions.
+  - **No memory for the layout:** the caret moves logically instead.
+- Without Shift, a selection collapses to its visually left or right end.
+- While a composition is active, arrows are left to the input method.
 - `App.text_caret_movement = .Logical` restores logical movement.
 - Shift extends the selection in either mode.
 
@@ -102,6 +107,6 @@ Data and tests:
 ## Known limits
 
 - **Wrapping is opt-in:** only elements listed in `App.wrap_text_targets` wrap. Other fields, multiline ones included, keep one visual line per paragraph.
-- **Styled and wrapped fields, horizontal keys:** Left/Right move logically (byte order). In mixed-direction text, a step can land on a non-adjacent visual position. Home/End go to the hard line's ends.
+- **Home/End** go to the hard line's ends, not the visual line's, in wrapped fields.
 - **Native IME on a wrapped continuation line:** verified with the Microsoft Japanese IME on Windows 11: 日本語 and undo in the fixture's wrapped field (ID 3), at `d97b66c`. On macOS, the Cocoa clause rect on a continuation line has unit-test coverage only.
 - **Allocation failure:** shaping code checks every Odin allocation and falls back to unshaped layout on failure; a test fails each allocation in turn. The vendored kb_text_shape C code does not check all of its own allocations, e.g. `kbts_CreateShapeContext`.
