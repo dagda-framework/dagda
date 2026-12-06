@@ -141,6 +141,13 @@ jobs:
           SDL_AUDIODRIVER: dummy
         run: python3 examples/counter/tests/acceptance_test.py build/counter-capture
 
+      - name: Play the example input scripts and check their traces (#147)
+        env:
+          SDL_AUDIODRIVER: dummy
+        run: |
+          SDL_VIDEODRIVER=dummy python3 tests/scripts/run_scripts.py build/scripts-dummy
+          SDL_VIDEODRIVER=offscreen python3 tests/scripts/run_scripts.py build/scripts-offscreen
+
       - name: Capture the counter through the driver and headless (#146)
         env:
           SDL_AUDIODRIVER: dummy
@@ -421,6 +428,12 @@ jobs:
       - name: Run the macOS native NSOpenPanel appearance and cancel smoke
         run: python3 examples/file-shortcuts/tests/native_panel_smoke.py
 
+      - name: Play the counter, menu-bar, box-edit and dialog scripts and trace a live session (#147)
+        env:
+          SDL_VIDEODRIVER: dummy
+          SDL_AUDIODRIVER: dummy
+        run: python3 tests/scripts/run_scripts.py --only counter,menu-bar,box-edit,file-shortcuts build/scripts-macos
+
       - name: Run the macOS shortcuts process check
         run: python3 examples/shared-text/tests/macos_shortcuts_test.py
 
@@ -508,6 +521,19 @@ jobs:
           $env:LIB = "C:\vcpkg\installed\x64-windows\lib;$env:LIB"
           $env:PATH = "C:\vcpkg\installed\x64-windows\bin;$env:PATH"
           python examples/counter/tests/capture_test.py build/counter-capture-146-win
+
+      - name: Play the example input scripts on Windows (#147)
+        shell: pwsh
+        timeout-minutes: 5
+        env:
+          SDL_VIDEODRIVER: dummy
+          SDL_AUDIODRIVER: dummy
+        run: |
+          $pin = (Get-Content -Raw dagda.lock | ConvertFrom-Json).platforms.'windows-amd64'
+          $env:ODIN = (Resolve-Path ".tools/odin-$($pin.version)/odin.exe").Path
+          $env:LIB = "C:\vcpkg\installed\x64-windows\lib;$env:LIB"
+          $env:PATH = "C:\vcpkg\installed\x64-windows\bin;$env:PATH"
+          python tests/scripts/run_scripts.py build/scripts-win
 
       - name: Test Windows console-handler lifetime
         shell: pwsh

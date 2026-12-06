@@ -1,0 +1,10 @@
+{"steps": [
+  {"key": "primary+o", "name": "the Open shortcut asks for a dialog"},
+  {"driver": {"op": "dialog"}, "reply": {"ok": true, "pending": true, "kind": "open", "allow_many": true}},
+  {"driver": {"op": "dialog-answer", "paths": ["/tmp/first.md", "/tmp/second.txt"]}, "reply": {"ok": true, "status": "ok"}, "name": "a driver answers it"},
+  {"calls": [
+    {"callback": "handle", "id": 41, "origin": "local"},
+    {"callback": "file_dialog", "origin": "driver", "kind": "Open", "status": "Ok", "path_count": 2}
+  ]},
+  {"driver": {"op": "dialog"}, "reply": {"ok": true, "pending": false}}
+]}

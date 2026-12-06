@@ -1,0 +1,16 @@
+{"steps": [
+  {"expect": {"role": "counter.value", "text": "0"}},
+  {"click": {"role": "counter.increment"}, "name": "click the button"},
+  {"expect": {"role": "counter.value", "text": "1"}},
+  {"invoke": {"role": "counter.increment"}, "name": "a driver invokes it"},
+  {"expect": {"role": "counter.value", "text": "2"}},
+  {"key": "tab"},
+  {"key": "space"},
+  {"expect": {"role": "counter.value", "text": "3"}},
+  {"calls": [
+    {"callback": "handle", "id": 2, "origin": "local"},
+    {"callback": "handle", "id": 2, "origin": "driver"},
+    {"callback": "handle", "id": 2, "origin": "local"}
+  ]},
+  {"snap": "checkpoints/counter.png", "name": "a checkpoint relative to the run directory"}
+]}
