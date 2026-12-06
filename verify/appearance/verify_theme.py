@@ -209,23 +209,38 @@ def main():
         pid_lines = [l for _, l in app.lines if re.search(r"\bpid=\d+", l)]
         report["pid_lines"] = pid_lines[:3]
 
+        # The OS scheme read by a separate helper must equal what the app reported first.
+        c["initial_scheme_equals_os"] = first == original.get("scheme")
+        c["changes_reported_by_on_appearance"] = (not a.dagda_font_line) or sum(
+            1 for _, l in app.lines if "event=changed" in l) >= 2
         if a.dagda_font_line:
             fl = next((l for _, l in app.lines if re.match(a.dagda_font_line, l)), None)
             report["dagda_font_line"] = fl
-            kv = dict(re.findall(r'(\w+)="([^"]*)"', fl or "")) | dict(re.findall(r'(\w+)=(\S+)', fl or ""))
+            kv = {}
+            for k, v in re.findall(r'(\w+)=("(?:[^"\\]|\\.)*"|\S+)', fl or ""):
+                kv[k] = json.loads(v) if v.startswith('"') else v
             report["dagda_font"] = kv
-            loaded = kv.get("font_path") or kv.get("path", "")
-            report["dagda_font_name_table"] = name_table(loaded)
-            fam_os = ref.get("family", "")
-            faces = report["dagda_font_name_table"].get("faces", [])
-            fams_file = {f["family"] for f in faces} | {f["typographic_family"] for f in faces}
-            ps_file = {f["postscript"] for f in faces}
-            c["loaded_file_is_os_ui_font_file"] = bool(ref.get("file")) and Path(loaded).resolve() == Path(ref["file"]).resolve()
-            c["loaded_family_reported_matches_os"] = kv.get("family", "").strip() in {fam_os, *fams_file} and bool(kv.get("family"))
-            # macOS names its UI font ".AppleSystemUIFont" to apps; the file's own names are compared too.
-            c["loaded_file_names_match_os_reference"] = bool(faces) and (
-                fam_os in fams_file or ref.get("postscript", "") in ps_file
-                or {f["postscript"] for f in ref.get("name_table", {}).get("faces", [])} & ps_file != set())
+            loaded = kv.get("path", "")
+            idx = int(kv.get("face_index", 0) or 0)
+            nt = name_table(loaded)
+            report["dagda_font_file_name_table"] = nt
+            face = (nt.get("faces") or [None])[idx] if idx < len(nt.get("faces") or []) else None
+            # 1. Dagda's report describes the file it opened (read independently with fontTools).
+            c["reported_face_matches_opened_file"] = bool(face) and kv.get("postscript") == face["postscript"] \
+                and kv.get("family") in {face["family"], face["typographic_family"]} \
+                and kv.get("style") in {face["subfamily"], face["typographic_subfamily"]}
+            # 2. That face is the OS UI font: PostScript name and family against the OS reference
+            #    (Core Text / SPI_GETNONCLIENTMETRICS) and the OS reference file's own names.
+            ref_faces = ref.get("name_table", {}).get("faces", [])
+            os_ps = {ref.get("postscript", "")} | {f["postscript"] for f in ref_faces}
+            os_fam = {ref.get("family", "")} | {f["family"] for f in ref_faces} | {f["typographic_family"] for f in ref_faces}
+            os_ps.discard(""); os_fam.discard("")
+            report["os_identity"] = {"postscript": sorted(os_ps), "family": sorted(os_fam)}
+            c["loaded_postscript_is_os_ui_font"] = kv.get("postscript") in os_ps
+            c["loaded_family_is_os_ui_font"] = kv.get("family") in os_fam
+            c["loaded_style_is_regular"] = kv.get("style", "").lower() in {"regular", ref.get("style", "").lower()}
+            report["loaded_file_is_os_reference_file"] = bool(ref.get("file")) and bool(loaded) and \
+                Path(loaded).resolve() == Path(ref["file"]).resolve()
         code = 0 if all(c.values()) else 1
     except Exception as e:  # noqa: BLE001
         report["error"] = repr(e)
