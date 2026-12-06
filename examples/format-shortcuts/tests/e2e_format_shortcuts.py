@@ -123,15 +123,21 @@ class Window:
         self.client = client
         self.tmpdir = Path(tempfile.mkdtemp(prefix="dagda-fmt-sock-"))
         self.socket = self.tmpdir / "fmt.sock"
+        self.proc = None
+        self.fd = None
+        self.buf = bytearray()
+        self.events = []
         env = os.environ.copy()
         if extra_env:
             env.update(extra_env)
         args = [str(binary), "--size", "640x360", "--control-stdin", "--socket", str(self.socket)]
-        self.proc = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=env)
-        self.fd = self.proc.stdout.fileno()
-        self.buf = bytearray()
-        self.events = []
-        self._wait_ready()
+        try:
+            self.proc = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=env)
+            self.fd = self.proc.stdout.fileno()
+            self._wait_ready()
+        except BaseException:
+            self.close()
+            raise
 
     def _read_line(self, timeout=5.0):
         deadline = time.monotonic() + timeout
@@ -152,8 +158,12 @@ class Window:
                 self.buf.extend(chunk)
 
     def _wait_ready(self):
+        deadline = time.monotonic() + 10.0
         while True:
-            line = self._read_line(timeout=10.0)
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError("timed out waiting for READY")
+            line = self._read_line(timeout=remaining)
             if line == "READY":
                 return
             self._record(line)
@@ -174,7 +184,7 @@ class Window:
         self.proc.stdin.flush()
 
     def client_json(self, *args):
-        out = subprocess.check_output([str(self.client), str(self.socket), *args], text=True)
+        out = subprocess.check_output([str(self.client), str(self.socket), *args], text=True, timeout=10)
         return json.loads(out)
 
     def settle(self):
@@ -195,15 +205,18 @@ class Window:
         raise RuntimeError(f"element {what!r} not found in inspect: {data}")
 
     def close(self):
-        if self.proc.poll() is None:
-            try:
-                self.proc.terminate()
-                self.proc.wait(timeout=3)
-            except Exception:
-                self.proc.kill()
-                self.proc.wait(timeout=3)
-        self.proc.stdin.close()
-        self.proc.stdout.close()
+        if self.proc is not None:
+            if self.proc.poll() is None:
+                try:
+                    self.proc.terminate()
+                    self.proc.wait(timeout=3)
+                except Exception:
+                    self.proc.kill()
+                    self.proc.wait(timeout=3)
+            if self.proc.stdin is not None:
+                self.proc.stdin.close()
+            if self.proc.stdout is not None:
+                self.proc.stdout.close()
         shutil.rmtree(self.tmpdir, ignore_errors=True)
 
 
