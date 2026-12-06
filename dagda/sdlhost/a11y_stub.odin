@@ -1,3 +1,4 @@
+#+build !darwin
 #+build !linux
 package sdlhost
 

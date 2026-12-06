@@ -3,7 +3,7 @@ package sdlhost
 // One accessibility model for every desktop adapter (AT-SPI, NSAccessibility,
 // UI Automation). Proposed for the shared contract in a11y.odin.
 //
-// Cost. The node list is rebuilt only when Host.a11y_serial changes, and
+// Cost. The node list is rebuilt only when Host.frame_gen changes, and
 // host_sync_driver_frame bumps that serial. It runs after every frame rebuild
 // and whenever a menu, dropdown or colour popup opens or closes. Every other
 // call is O(1) apart from a focus change, which touches two nodes. It compares
@@ -119,7 +119,7 @@ a11y_window_active :: proc(h: ^Host) -> bool {
 // a11y_model_update brings m up to date with h and reports what changed.
 // The first call reports .Structure.
 a11y_model_update :: proc(h: ^Host, m: ^A11y_Model) -> (changes: A11y_Changes) {
-	if !m.built || m.serial != h.a11y_serial {
+	if !m.built || m.serial != h.frame_gen {
 		a11y_model_build(h, m)
 		changes += {.Structure}
 	}
@@ -150,7 +150,7 @@ a11y_model_update :: proc(h: ^Host, m: ^A11y_Model) -> (changes: A11y_Changes) {
 @(private = "file")
 a11y_model_build :: proc(h: ^Host, m: ^A11y_Model) {
 	m.built = true
-	m.serial = h.a11y_serial
+	m.serial = h.frame_gen
 	clear(&m.nodes)
 	for el in h.frame.elements {
 		if a11y_is_exposed_element(el) {

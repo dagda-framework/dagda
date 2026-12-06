@@ -755,11 +755,10 @@ Host :: struct {
 	styled_text_spans:    [dynamic]dagda.Text_Style_Span,
 	styled_text_aligns:   [dynamic]dagda.Text_Paragraph_Align,
 	image_cache: [dynamic]Cached_Image,
+	// Bumped by host_sync_driver_frame: the frame or its overlay (menus,
+	// popups) changed, so accessibility adapters rescan their node list.
 	frame_gen:   u64,
 	a11y:        A11y_State,
-	// Bumped by host_sync_driver_frame: the frame or its overlay (menus,
-	// popups) changed, so accessibility adapters rebuild their node list.
-	a11y_serial: u64,
 }
 
 @(private="package")
@@ -992,8 +991,7 @@ host_rebuild_frame :: proc(h: ^Host) -> bool {
 		return false
 	}
 	h.frame_serial += 1
-	host_sync_driver_frame(h)
-	h.frame_gen += 1
+	host_sync_driver_frame(h) // bumps frame_gen
 	a11y_sync(h)
 	host_report_composition(h, host_active_composition(h))
 	h.needs_redraw = true
