@@ -25,6 +25,23 @@ public static class Appear {
   [DllImport("user32.dll", SetLastError=true)]
   public static extern bool SystemParametersInfoW(uint a, uint b, ref int v, uint c);
   public static int ClientAreaAnimation() { int v = -1; SystemParametersInfoW(0x1042, 0, ref v, 0); return v; }
+  [StructLayout(LayoutKind.Sequential)] public struct RECT { public int L, T, R, B; }
+  public delegate bool EnumProc(IntPtr h, IntPtr l);
+  [DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc f, IntPtr l);
+  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
+  [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr h, out RECT r);
+  [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X, Y; }
+  [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr h, ref POINT p);
+  [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr h);
+  public static string Client(uint want) {
+    string res = null;
+    EnumWindows((h, l) => { uint p; GetWindowThreadProcessId(h, out p);
+      if (p == want && IsWindowVisible(h)) { RECT r; GetClientRect(h, out r); var o = new POINT();
+        ClientToScreen(h, ref o);
+        if (r.R > 100) { res = o.X + " " + o.Y + " " + r.R + " " + r.B + " " + GetDpiForWindow(h); return false; } }
+      return true; }, IntPtr.Zero);
+    return res; }
   public static NONCLIENTMETRICSW Metrics() { var m = new NONCLIENTMETRICSW(); m.cbSize = (uint)Marshal.SizeOf(m);
     if (!SystemParametersInfoW(0x29, m.cbSize, ref m, 0)) throw new Exception("SPI_GETNONCLIENTMETRICS " + Marshal.GetLastWin32Error()); return m; }
 }
@@ -67,6 +84,11 @@ switch ($Cmd) {
     $file = $(if ($entry) { $(if ([IO.Path]::IsPathRooted($entry.Value)) { $entry.Value } else { Join-Path $env:WINDIR ('Fonts\' + $entry.Value) }) } else { '' })
     [ordered]@{ source = 'SPI_GETNONCLIENTMETRICS lfMessageFont'; family = $f.lfFaceName; weight = $f.lfWeight;
                 height = $f.lfHeight; registry_entry = $(if ($entry) { $entry.Name } else { '' }); file = $file } | ConvertTo-Json -Compress
+  }
+  'window' {
+    $c = [Appear]::Client([uint32]$Arg)
+    if (-not $c) { '{"none":true}' } else { $f = $c.Split(' ')
+      [ordered]@{ x = [int]$f[0]; y = [int]$f[1]; w = [int]$f[2]; h = [int]$f[3]; dpi = [int]$f[4]; scale = 1; title_bar = 0; client = $true } | ConvertTo-Json -Compress }
   }
   'shot' {
     Add-Type -AssemblyName System.Windows.Forms, System.Drawing

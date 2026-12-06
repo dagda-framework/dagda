@@ -59,6 +59,18 @@ case "font":
           "style": (CTFontCopyName(ct, kCTFontStyleNameKey) as String?) ?? "",
           "bold": traits.contains(.traitBold), "size": f.pointSize,
           "file": url?.path ?? ""])
+case "window":
+    // window <pid>: the on-screen bounds (points) of that process's largest layer-0 window
+    let pid = Int32(args[1])!
+    let info = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as! [[String: Any]]
+    var best: [String: CGFloat]? = nil
+    for w in info where (w[kCGWindowOwnerPID as String] as? Int32) == pid && (w[kCGWindowLayer as String] as? Int) == 0 {
+        let b = w[kCGWindowBounds as String] as! [String: CGFloat]
+        if best == nil || b["Width"]! * b["Height"]! > best!["Width"]! * best!["Height"]! { best = b }
+    }
+    let scale = NSScreen.main?.backingScaleFactor ?? 1
+    if let b = best { emit(["x": b["X"]!, "y": b["Y"]!, "w": b["Width"]!, "h": b["Height"]!, "scale": scale, "title_bar": 28]) }
+    else { emit(["none": true]) }
 default:
     print("unknown \(cmd)"); exit(2)
 }

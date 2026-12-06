@@ -85,6 +85,34 @@ class Helper:
         return Path(path).exists()
 
 
+def window_fit(h, pid, shot, out_png):
+    """Crop the app's content area from a full-screen shot and measure how far
+    the lowest and rightmost non-background pixels are from the content edges
+    (screen pixels). Labels that overflow reach the bottom edge (margin ~0)."""
+    try:
+        from PIL import Image
+    except ImportError:
+        return {"error": "Pillow not installed"}
+    win = h.run("window", str(pid), check=False)
+    if "x" not in win:
+        return {"error": f"window not found: {win}"}
+    im = Image.open(shot).convert("RGB")
+    sc = float(win.get("scale", 1))
+    top = win["y"] + win.get("title_bar", 0)
+    box = [int(win["x"] * sc), int(top * sc), int((win["x"] + win["w"]) * sc), int((win["y"] + win["h"]) * sc)]
+    box[2], box[3] = min(box[2], im.width), min(box[3], im.height)
+    crop = im.crop(box)
+    crop.save(out_png)
+    W, H = crop.size
+    bg = crop.getpixel((W - 3, H - 3))
+    far = lambda p: max(abs(p[i] - bg[i]) for i in range(3)) > 24
+    px = crop.load()
+    last_row = max((y for y in range(H - 2) if any(far(px[x, y]) for x in range(2, W - 2, 2))), default=-1)
+    last_col = max((x for x in range(W - 2) if any(far(px[x, y]) for y in range(2, H - 2, 2))), default=-1)
+    return {"window": win, "crop_px": [W, H], "background": bg,
+            "bottom_margin_px": H - 1 - last_row, "right_margin_px": W - 1 - last_col}
+
+
 def name_table(path):
     try:
         from fontTools.ttLib import TTFont, TTCollection
@@ -144,6 +172,7 @@ def main():
     ap.add_argument("--label", default="")
     ap.add_argument("--wait", type=float, default=10.0, help="seconds to wait for each observed change")
     ap.add_argument("--probe-exe", default="", help="built theme_probe executable (for --app probe)")
+    ap.add_argument("--check-fit", action="store_true", help="measure the app window in each screenshot")
     ap.add_argument("--dagda-font-line", default="", help="regex prefix of the Dagda line reporting the loaded font")
     ap.add_argument("app", nargs=argparse.REMAINDER)
     a = ap.parse_args()
@@ -181,6 +210,9 @@ def main():
             return
         time.sleep(1.5)
         h.shot(out / f"0-initial-{first}.png")
+        fits = report.setdefault("fit", {})
+        pid = app.proc.pid
+        fits["0-initial"] = window_fit(h, pid, out / f"0-initial-{first}.png", out / f"0-initial-{first}-window.png")
         target = "light" if first == "dark" else "dark"
         routes = ["set-osascript", "set-defaults"] if SYSTEM == "Darwin" else ["registry"]
         used = None
@@ -202,7 +234,13 @@ def main():
             step["observed"] = bool(seen)
             time.sleep(1.5)
             h.shot(out / f"{n}-after-{scheme}.png")
+            fits[f"{n}-after-{scheme}"] = window_fit(h, pid, out / f"{n}-after-{scheme}.png", out / f"{n}-after-{scheme}-window.png")
         report["route"] = used
+        if a.check_fit:
+            ok = [f for f in fits.values() if "bottom_margin_px" in f]
+            c["window_measured_every_state"] = len(ok) == len(fits) == 3
+            c["content_clear_of_window_bottom"] = bool(ok) and all(f["bottom_margin_px"] >= 6 for f in ok)
+            c["content_clear_of_window_right"] = bool(ok) and all(f["right_margin_px"] >= 6 for f in ok)
         c["same_process_alive"] = app.proc.poll() is None
         c["observed_switch_to_" + target] = report["steps"][0]["observed"]
         c["observed_switch_back_to_" + first] = report["steps"][1]["observed"]
