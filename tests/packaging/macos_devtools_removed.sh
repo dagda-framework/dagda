@@ -26,6 +26,12 @@ set -u
 
 ART=${1:?artifact dir}
 EVID=${2:?evidence dir}
+# Phase: remove (inventory, removal, absence checks), run (fresh user install
+# and launch), ancillary (informational scans), or all. Separate workflow steps
+# run them in order, so runtime evidence is saved before the slow scans.
+PHASE=${3:-all}
+case $PHASE in remove|run|ancillary|all) ;; *) echo "unknown phase $PHASE" >&2; exit 2;; esac
+want() { [ "$PHASE" = all ] || [ "$PHASE" = "$1" ]; }
 fail() { echo "FAIL: $*" >&2; exit 1; }
 say() { echo "== $*"; }
 
@@ -82,6 +88,7 @@ inventory() {
   cat "$f"
 }
 
+if want remove; then
 # ---- before ----------------------------------------------------------------
 say "started as GitHub's hosted image ${ImageOS:-} ${ImageVersion:-}; inventory before removal"
 inventory before-removal.txt
@@ -219,6 +226,11 @@ sdks=$(ls -d /Library/Developer/CommandLineTools/SDKs/*.sdk /Applications/Xcode*
 [ -n "$sdks" ] && fail "SDKs remain: $sdks"
 echo "no MacOSX SDK directories" | tee -a "$EVID/sdk.txt"
 
+touch "$EVID/REMOVAL-VERIFIED"
+fi
+
+if want run; then
+[ -f "$EVID/REMOVAL-VERIFIED" ] || fail "the remove phase has not passed on this runner"
 # ---- fresh standard user ---------------------------------------------------
 U=dagdaverify
 say "creating a fresh standard user '$U'"
@@ -253,7 +265,11 @@ cp -R "$SH/evidence/." "$EVID/" 2>/dev/null
 if [ $rc -eq 0 ]; then OUTCOME="INSTALL AND RUN WITH DEVELOPER TOOLS REMOVED: PASS"; else OUTCOME="INSTALL AND RUN WITH DEVELOPER TOOLS REMOVED: FAIL"; fi
 echo "$OUTCOME" | tee "$EVID/OUTCOME.txt"
 
+[ "$PHASE" = run ] && { [ $rc -eq 0 ] || exit 1; exit 0; }
+fi
+
 # ---- ancillary inventory (recorded after the outcome; never fails the job) --
+if want ancillary; then
 say "ancillary: SDL3/FreeType copies elsewhere on the data volume (other apps may bundle their own)"
 copies=$(bounded 1200 sudo /usr/bin/find /System/Volumes/Data -xdev \( -name 'libSDL3*.dylib' -o -name 'libfreetype*.dylib' \) \
            -not -path "$ART/*" -not -path "/System/Volumes/Data$ART/*" -not -path "/System/Volumes/Data/Users/Shared/dagda-verify/*" 2>/dev/null); frc=$?
@@ -275,5 +291,8 @@ say "ancillary: the base OS still works"
   launchctl print system >/dev/null && echo "launchctl ok"
 } 2>&1 | tee "$EVID/os-health.txt"
 
+fi
+
+[ "$PHASE" = all ] || exit 0
 echo "$OUTCOME"
 [ $rc -eq 0 ] || exit 1

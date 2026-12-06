@@ -46,16 +46,42 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
 
-      - name: Remove Xcode, Command Line Tools and Homebrew; install and run as a fresh standard user
+      - name: Inventory, remove Xcode, CLT and Homebrew, assert the toolchain is absent
+        timeout-minutes: 40
         env:
           DAGDA_ALLOW_TOOLCHAIN_REMOVAL: this-ephemeral-runner
-        run: /bin/bash tests/packaging/macos_devtools_removed.sh artifact "$RUNNER_TEMP/evidence"
+        run: /bin/bash tests/packaging/macos_devtools_removed.sh artifact "$RUNNER_TEMP/evidence" remove
 
-      - uses: actions/upload-artifact@v4
+      - name: Install and run as a fresh standard user
+        timeout-minutes: 10
+        env:
+          DAGDA_ALLOW_TOOLCHAIN_REMOVAL: this-ephemeral-runner
+        run: /bin/bash tests/packaging/macos_devtools_removed.sh artifact "$RUNNER_TEMP/evidence" run
+
+      - name: Save removal and runtime evidence
         if: always()
+        uses: actions/upload-artifact@v4
         with:
           name: macos-no-devtools-evidence
           path: ${{ runner.temp }}/evidence
+          if-no-files-found: warn
+
+      - name: Ancillary inventory (informational)
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 15
+        env:
+          DAGDA_ALLOW_TOOLCHAIN_REMOVAL: this-ephemeral-runner
+        run: |
+          mkdir -p "$RUNNER_TEMP/ancillary"
+          /bin/bash tests/packaging/macos_devtools_removed.sh artifact "$RUNNER_TEMP/ancillary" ancillary
+
+      - name: Save ancillary inventory
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-no-devtools-ancillary
+          path: ${{ runner.temp }}/ancillary
           if-no-files-found: warn
 
   # A quick check of the smoke harness itself on an unmodified hosted Mac (developer
