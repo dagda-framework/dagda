@@ -120,7 +120,7 @@ host_resolve_tooltips :: proc(h: ^Host) -> bool {
 @(private = "package")
 tooltip_desired :: proc(h: ^Host) -> (id: dagda.Object_Id, ok: bool) {
 	t := &h.tooltip
-	if len(h.tooltips) == 0 || t.unfocused || menu_is_open(&h.menu) || h.has_pressed || h.text_edit.dragging || h.pointer.active {
+	if len(h.tooltips) == 0 || t.unfocused || menu_is_open(&h.menu) || control_popup_is_open(h) || h.has_pressed || h.text_edit.dragging || h.pointer.active {
 		return 0, false
 	}
 	switch t.modality {

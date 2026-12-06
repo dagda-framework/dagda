@@ -236,6 +236,13 @@ jobs:
           SDL_VIDEODRIVER=dummy python3 examples/toolbar-tooltips/tests/e2e_toolbar_tooltips.py
           SDL_VIDEODRIVER=offscreen python3 examples/toolbar-tooltips/tests/e2e_toolbar_tooltips.py
 
+      - name: Run the toolbar dropdowns acceptance test
+        env:
+          SDL_AUDIODRIVER: dummy
+        run: |
+          SDL_VIDEODRIVER=dummy python3 examples/toolbar-dropdowns/tests/e2e_toolbar_dropdowns.py
+          SDL_VIDEODRIVER=offscreen python3 examples/toolbar-dropdowns/tests/e2e_toolbar_dropdowns.py
+
       - name: Run the slide context menu acceptance test
         env:
           MENUS: "1"
