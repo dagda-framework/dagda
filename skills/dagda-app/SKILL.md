@@ -18,15 +18,20 @@ the checkout root.
 
 1. **Set up once.** Install the prerequisites in
    `docs/first-app.md#prerequisites`, then `bash scripts/setup-odin.sh`.
-2. **Copy the counter.** Make the app its own package directory:
+2. **Pick the app directory** and set `APP_DIR` to it.
+   - *Changing an existing app:* set `APP_DIR` to its directory and
+     edit its files in place. Do not copy anything over them.
+   - *New app:* copy the counter into a new, unused directory. Plain
+     `mkdir` fails if the directory exists, and `&&` then stops the
+     `cp`, so an existing app is never overwritten:
 
    ```sh
-   NAME=my-app
-   mkdir -p "apps/$NAME" build
-   cp examples/counter/main.odin "apps/$NAME/main.odin"
+   APP_DIR=apps/my-app
+   mkdir -p "$(dirname "$APP_DIR")" build
+   mkdir "$APP_DIR" && cp examples/counter/main.odin "$APP_DIR/main.odin"
    ```
 
-3. **Change the model, view and handler** in `apps/$NAME/main.odin`.
+3. **Change the model, view and handler** in `$APP_DIR`.
    Keep the shape: an app struct that owns all state and backing
    storage, a view proc that fills `elements` from it, and one
    `handle` proc for actions. Element kinds are in
@@ -35,7 +40,9 @@ the checkout root.
 4. **Build with the pinned compiler** and fix every error:
 
    ```sh
-   ./scripts/odin.sh build "apps/$NAME" -collection:dagda=. -out:"build/$NAME"
+   mkdir -p build
+   BIN=build/$(basename "$APP_DIR")
+   ./scripts/odin.sh build "$APP_DIR" -collection:dagda=. -out:"$BIN"
    ./scripts/odin.sh build examples/dagda-client -collection:dagda=. -out:build/dagda-client
    ```
 
@@ -47,13 +54,13 @@ the checkout root.
    ```sh
    SOCK_DIR=$(mktemp -d /tmp/dagda-app.XXXXXX)
    SOCK=$SOCK_DIR/app.sock
-   SDL_VIDEODRIVER=dummy "./build/$NAME" --socket "$SOCK" &
-   APP=$!
+   SDL_VIDEODRIVER=dummy "./$BIN" --socket "$SOCK" &
+   PID=$!
    for _ in $(seq 100); do [ -S "$SOCK" ] && break; sleep 0.1; done
    ./build/dagda-client "$SOCK" inspect
    ./build/dagda-client "$SOCK" invoke 2 activate
    ./build/dagda-client "$SOCK" inspect counter.value | grep '"text":"1"'
-   kill "$APP"; wait "$APP"
+   kill "$PID"; wait "$PID"
    rmdir "$SOCK_DIR"
    ```
 
@@ -66,15 +73,17 @@ the checkout root.
 
 ## Common mistakes
 
-- Calling a system `odin`, or changing `dagda.lock`. Use
-  `./scripts/odin.sh`; the build needs `-collection:dagda=.`.
+- Calling a system `odin`. Use `./scripts/odin.sh`; the build needs
+  `-collection:dagda=.`. App work never changes `dagda.lock`; see
+  AGENTS.md for a deliberate compiler upgrade.
 - IDs taken from a loop index, so they shift when a list changes.
   Store each item's ID with the item.
 - Returning `elements[:]` of a local array, or text formatted into a
   local buffer. The view is borrowed; back it with app struct fields.
 - Changing app state or calling SDL from a worker thread. Update the
-  model under a lock and call `sdlhost.request_rebuild`
-  (`examples/worker-rebuild`).
+  model under a lock and call `sdlhost.request_rebuild`, one of the
+  few procs safe from any thread (`examples/worker-rebuild`).
+- Copying the counter over an app that already exists.
 - A separate code path for agents. Clicks and `invoke` share `handle`.
 - Waiting on a window with no display. Set `SDL_VIDEODRIVER=dummy`.
 - Leaving the app running. `kill` it (it exits 0 and removes its
@@ -82,6 +91,19 @@ the checkout root.
 
 ## Installing this skill
 
-Copy this directory into your agent's skills folder, for example
-`cp -r skills/dagda-app ~/.claude/skills/` (Claude Code, all projects)
-or `.claude/skills/` in your own app's repository.
+Copy this directory into your agent's skills folder. For Claude Code,
+for all projects (use `.claude/skills/` in a repository instead to
+scope it to that project):
+
+```sh
+mkdir -p ~/.claude/skills
+cp -R skills/dagda-app ~/.claude/skills/
+```
+
+Other agents read the same `SKILL.md` format from their own folder.
+For example, Codex (optional):
+
+```sh
+mkdir -p "${CODEX_HOME:-$HOME/.codex}/skills"
+cp -R skills/dagda-app "${CODEX_HOME:-$HOME/.codex}/skills/"
+```

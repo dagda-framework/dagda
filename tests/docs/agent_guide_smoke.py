@@ -9,11 +9,20 @@ commands an agent is told to run are the commands CI runs, including
 the `grep` that asserts the driver saw the count change.
 
 The temporary root holds symlinks to the real checkout's sources plus
-its own build/ and apps/ directories, which start absent; the caller's
-checkout is never written. Relative links in both documents must
-resolve, and the skill must carry `name` and `description`
-frontmatter.
+its own build/ and apps/ directories, which start absent; HOME is a
+fresh empty directory, so the skill's install blocks must work with no
+skills folder yet and must leave an exact copy of skills/dagda-app in
+the Claude Code and Codex folders. The caller's checkout and home are
+never written.
+
+The skill's new-app copy block also runs against an existing app (a
+sentinel main.odin plus another file), both under `bash -e` and in a
+plain shell as an agent would type it: it must leave the app intact.
+
+Relative links in both documents must resolve, and the skill must
+carry `name` and `description` frontmatter.
 """
+import filecmp
 import os
 import re
 import shutil
@@ -49,6 +58,51 @@ def check_frontmatter(text):
     assert len(keys.get("description", "").strip()) > 40, "skill description is missing or too short"
 
 
+def make_root(path):
+    path.mkdir()
+    for name in SOURCES:
+        (path / name).symlink_to(ROOT / name, target_is_directory=(ROOT / name).is_dir())
+    return path
+
+
+def clean_env(home):
+    env = {k: v for k, v in os.environ.items() if not k.startswith("SDL_") and k != "CODEX_HOME"}
+    env["HOME"] = str(home)
+    return env
+
+
+def same_tree(a, b):
+    cmp = filecmp.dircmp(a, b)
+    if cmp.left_only or cmp.right_only or cmp.diff_files or cmp.funny_files:
+        return False
+    return all(same_tree(a / d, b / d) for d in cmp.common_dirs)
+
+
+def check_installed(home):
+    src = ROOT / "skills" / "dagda-app"
+    for dest in (home / ".claude" / "skills" / "dagda-app", home / ".codex" / "skills" / "dagda-app"):
+        assert dest.is_dir() and same_tree(src, dest), f"skill not installed as a copy at {dest}"
+    print("agent guide smoke: skill installed into a fresh HOME for Claude Code and Codex")
+
+
+def check_copy_keeps_existing_app(blocks, tmp):
+    copy = [b for b in blocks if "cp examples/counter/main.odin" in b]
+    assert len(copy) == 1, "expected one new-app copy block in the skill"
+    for shell in (["bash", "-e", "-c"], ["bash", "-c"]):
+        root = make_root(tmp / f"sentinel-{len(shell)}")
+        app = root / "apps" / "my-app"
+        app.mkdir(parents=True)
+        sentinel = "package main // sentinel: existing app\n"
+        (app / "main.odin").write_text(sentinel)
+        (app / "model.odin").write_text("package main\n")
+        home = tmp / f"home-sentinel-{len(shell)}"
+        home.mkdir()
+        subprocess.run([*shell, copy[0]], cwd=root, env=clean_env(home), stderr=subprocess.DEVNULL)
+        assert (app / "main.odin").read_text() == sentinel, f"{shell}: copy block overwrote an existing app"
+        assert sorted(p.name for p in app.iterdir()) == ["main.odin", "model.odin"], f"{shell}: app files changed"
+    print("agent guide smoke: new-app copy block left an existing app untouched")
+
+
 def run_doc(doc, tmp):
     text = doc.read_text()
     check_links(doc, text)
@@ -57,12 +111,10 @@ def run_doc(doc, tmp):
     blocks = sh_blocks(text)
     assert blocks, f"{doc} has no sh blocks"
 
-    root = tmp / doc.stem.lower()
-    root.mkdir()
-    for name in SOURCES:
-        (root / name).symlink_to(ROOT / name, target_is_directory=(ROOT / name).is_dir())
-
-    env = {k: v for k, v in os.environ.items() if not k.startswith("SDL_")}
+    root = make_root(tmp / doc.stem.lower())
+    home = tmp / f"home-{doc.stem.lower()}"
+    home.mkdir()
+    env = clean_env(home)
     proc = subprocess.Popen(["bash", "-e", "-o", "pipefail", "-c", "\n".join(blocks)],
                             cwd=root, env=env, start_new_session=True)
     try:
@@ -74,6 +126,9 @@ def run_doc(doc, tmp):
             pass
     assert status == 0, f"{doc.relative_to(ROOT)}: published commands exited {status}"
     print(f"agent guide smoke: {doc.relative_to(ROOT)} ran {len(blocks)} sh blocks")
+    if doc.name == "SKILL.md":
+        check_installed(home)
+        check_copy_keeps_existing_app(blocks, tmp)
 
 
 def main():

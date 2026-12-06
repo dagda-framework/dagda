@@ -52,11 +52,11 @@ start the app with `--control-stdin` and write `click X Y`, `key NAME`,
 [examples/counter/tests/acceptance_test.py](examples/counter/tests/acceptance_test.py)
 does.
 
-## Rules an app must follow
+## Rules for app code
 
-- **Pinned compiler.** Always build with `./scripts/odin.sh`
-  (`scripts/odin.ps1` on Windows), never a system `odin`. The version
-  is pinned in `dagda.lock`; do not edit it.
+These apply to any Dagda app, whether in `examples/`, `apps/` or your
+own project.
+
 - **Stable IDs.** Each element's `Object_Id` names one thing for the
   app's lifetime: the same ID on every rebuild, resize and reorder.
   Never derive it from a loop index or position. Give it a dotted
@@ -69,11 +69,31 @@ does.
   app-owned buffer). Never return a slice of a proc-local array.
 - **Host thread.** View and canvas builders, `handle`, and the `on_*`
   callbacks run on the host thread, which is the only writer of the
-  borrowed arrays. A worker thread updates the app model under its own
-  lock and calls `sdlhost.request_rebuild(handle)`; it never calls
-  SDL or host procs. See [examples/worker-rebuild](examples/worker-rebuild/).
+  borrowed arrays. From another thread, call only the procs documented
+  as safe from any thread: `sdlhost.request_rebuild`, `request_close`
+  and `request_fullscreen` in `dagda/sdlhost/rebuild.odin`. A worker
+  updates the model under its own lock, then requests a rebuild; it
+  never touches SDL, the borrowed arrays or other host procs. See
+  [examples/worker-rebuild](examples/worker-rebuild/).
 - **One handler.** A click and a driver `invoke` reach the same
   `handle` proc. Do not add an agent-only code path.
+
+## Rules for changes to this repository
+
+- **Pinned compiler.** Build and test with `./scripts/odin.sh`
+  (`scripts/odin.ps1` on Windows), never a system `odin`. Leave
+  `dagda.lock` alone unless the task is to change the compiler pin.
+  That change updates every platform entry in `dagda.lock` (URL,
+  sha256, version) and the `.tools/odin-<version>` path in both
+  `scripts/odin.sh` and `scripts/odin.ps1`, and passes CI on Linux,
+  macOS and Windows.
+- **Published commands are tested.** A command in `AGENTS.md`,
+  `skills/` or `docs/first-app.md` runs in `tests/docs/`. If you
+  change one, run `python3 tests/docs/agent_guide_smoke.py` or
+  `python3 tests/docs/first_app_smoke.py`.
+- **Features come with an example and a test.** Follow the existing
+  `examples/<feature>/` plus `tests/` pattern and add the test to
+  `.github/workflows/linux-checks.yml`.
 
 ## Repository map
 
