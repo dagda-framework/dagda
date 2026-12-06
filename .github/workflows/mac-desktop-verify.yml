@@ -1,0 +1,114 @@
+name: macOS desktop verification (temporary, v0.5.0)
+
+# Verification-only workflow on branch verify/v050-mac-desktop. Never merged.
+# Exact targets under test are pinned below; each push of this branch is one run.
+on:
+  push:
+    branches: [verify/v050-mac-desktop]
+
+env:
+  PR191_SHA: 6b1174b7c24d329795638104ce613a8f25b65a34   # #155 native dialogs (PR #191 head)
+  SHAPED_SHA: 555840b5d0faba4526f60ef95fb6aeeb8b8d4c55  # #183 shaped-text candidate (PR #200)
+
+jobs:
+  mac-desktop:
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - name: Check out the verification harness
+        uses: actions/checkout@v4
+        with:
+          path: harness
+
+      - name: Check out PR #191 at the exact SHA
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ env.PR191_SHA }}
+          path: pr191
+
+      - name: Check out the #183 candidate at the exact SHA
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ env.SHAPED_SHA }}
+          path: shaped
+
+      - name: Record OS, image and exact SHAs
+        run: |
+          mkdir -p "$RUNNER_TEMP/out"
+          {
+            echo "harness=$(git -C harness rev-parse HEAD)"
+            echo "pr191=$(git -C pr191 rev-parse HEAD)"
+            echo "shaped=$(git -C shaped rev-parse HEAD)"
+            echo "image=$ImageOS $ImageVersion"
+            sw_vers; uname -a; xcodebuild -version | head -2
+          } | tee "$RUNNER_TEMP/out/provenance.txt"
+          test "$(git -C pr191 rev-parse HEAD)" = "$PR191_SHA"
+          test "$(git -C shaped rev-parse HEAD)" = "$SHAPED_SHA"
+
+      - name: Install SDL3, FreeType, Pillow; enable the debugger
+        timeout-minutes: 8
+        run: |
+          brew install sdl3 freetype
+          brew list --versions sdl3 freetype | tee -a "$RUNNER_TEMP/out/provenance.txt"
+          python3 -m pip install --break-system-packages --quiet pillow || python3 -m pip install --quiet pillow
+          sudo DevToolsSecurity -enable || true
+
+      - name: Build the native helper and record trust and input sources
+        timeout-minutes: 5
+        run: |
+          swiftc -O harness/verify/mac/macnative.swift -o "$RUNNER_TEMP/macnative"
+          "$RUNNER_TEMP/macnative" env | tee "$RUNNER_TEMP/out/env-before.json"
+          "$RUNNER_TEMP/macnative" tis-list > "$RUNNER_TEMP/out/tis-list-before.json"
+          defaults read com.apple.HIToolbox > "$RUNNER_TEMP/out/hitoolbox-before.txt" 2>&1 || true
+
+      - name: Build fixtures
+        timeout-minutes: 10
+        run: |
+          (cd pr191 && bash scripts/setup-odin.sh && ./scripts/odin.sh build examples/file-shortcuts -collection:dagda=. -debug -out:"$RUNNER_TEMP/file-shortcuts")
+          (cd shaped && bash scripts/setup-odin.sh && ./scripts/odin.sh build examples/shaped-text -collection:dagda=. -out:"$RUNNER_TEMP/shaped-text")
+
+      - name: "#183 OS receipts (independent): TIS + HID CGEvent, candidate window, painted caret"
+        id: ime
+        timeout-minutes: 6
+        continue-on-error: true
+        run: |
+          python3 harness/verify/mac/verify_ime.py --binary "$RUNNER_TEMP/shaped-text" \
+            --helper "$RUNNER_TEMP/macnative" --sha "$SHAPED_SHA" --out "$RUNNER_TEMP/out/ime"
+
+      - name: "#183 shipped probe at the candidate SHA (owner's native_ime_probe.py)"
+        id: shipped
+        timeout-minutes: 5
+        continue-on-error: true
+        working-directory: shaped
+        run: |
+          python3 examples/shaped-text/tests/native_ime_probe.py --binary "$RUNNER_TEMP/shaped-text" --out "$RUNNER_TEMP/out/shipped-probe"
+
+      - name: "#155 real Cocoa Open (space path) and Save As (cancel), once-only host callback"
+        id: dialogs
+        timeout-minutes: 5
+        continue-on-error: true
+        run: |
+          python3 harness/verify/mac/verify_dialogs.py --binary "$RUNNER_TEMP/file-shortcuts" \
+            --helper "$RUNNER_TEMP/macnative" --sha "$PR191_SHA" --out "$RUNNER_TEMP/out/dialogs"
+
+      - name: Record state after (input source and frontmost restored?)
+        if: always()
+        run: |
+          "$RUNNER_TEMP/macnative" env | tee "$RUNNER_TEMP/out/env-after.json" || true
+          defaults read com.apple.HIToolbox > "$RUNNER_TEMP/out/hitoolbox-after.txt" 2>&1 || true
+
+      - name: Upload receipts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mac-desktop-receipts
+          path: ${{ runner.temp }}/out
+          retention-days: 30
+
+      - name: Verdict
+        if: always()
+        run: |
+          echo "ime receipts: ${{ steps.ime.outcome }}"
+          echo "shipped probe: ${{ steps.shipped.outcome }}"
+          echo "dialogs: ${{ steps.dialogs.outcome }}"
+          test "${{ steps.ime.outcome }}" = success -a "${{ steps.dialogs.outcome }}" = success
