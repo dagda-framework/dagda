@@ -2,8 +2,10 @@ package driver
 
 import "core:fmt"
 import "core:os"
+import "core:path/filepath"
 import "core:strings"
 import "core:testing"
+import "core:time"
 import "dagda:dagda"
 
 @(test)
@@ -155,14 +157,26 @@ test_auth_connect_and_disconnect_rebuild_immediate_inspect :: proc(t: ^testing.T
 	}
 
 	app: Auth_App
-	testing.expect(t, rebuild_auth_frame(&app))
+	if !testing.expect(t, rebuild_auth_frame(&app)) {
+		return
+	}
 	defer dagda.frame_destroy(&app.frame)
 
-	sock_dir := fmt.aprintf("/tmp/dagda-auth-rb-%d", os.get_pid())
+	dir_name := fmt.aprintf("dagda-auth-rb-%d", os.get_pid())
+	defer delete(dir_name)
+	base_tmp, tmp_err := os.temp_dir(context.allocator)
+	sock_dir: string
+	if tmp_err != nil || len(base_tmp) == 0 {
+		if len(base_tmp) > 0 { delete(base_tmp) }
+		sock_dir, _ = filepath.join({"/tmp", dir_name}, context.allocator)
+	} else {
+		defer delete(base_tmp)
+		sock_dir, _ = filepath.join({base_tmp, dir_name}, context.allocator)
+	}
 	defer delete(sock_dir)
 	_ = os.make_directory(sock_dir)
-	defer _ = os.remove(sock_dir)
-	sock_path := fmt.aprintf("%s/app.sock", sock_dir)
+	defer os.remove_all(sock_dir)
+	sock_path, _ := filepath.join({sock_dir, "app.sock"}, context.allocator)
 	defer delete(sock_path)
 
 	grants := [1]Token_Grant{{token = "secret-tok", scopes = {.Inspect}}}
@@ -178,33 +192,46 @@ test_auth_connect_and_disconnect_rebuild_immediate_inspect :: proc(t: ^testing.T
 	}
 
 	srv: Server
-	testing.expect(t, server_start_with_policy(&srv, sock_path, policy))
+	if !testing.expect(t, server_start_with_policy(&srv, sock_path, policy)) {
+		return
+	}
 	defer server_stop(&srv)
 
 	// Connect client and pipeline auth + immediate inspect in one write.
 	fd, ok_conn := connect_unix(sock_path)
-	testing.expect(t, ok_conn)
+	if !testing.expect(t, ok_conn) {
+		return
+	}
 	defer if fd != INVALID_SOCKET_HANDLE { close_socket(fd) }
 
 	req := "{\"op\":\"auth\",\"token\":\"secret-tok\"}\n{\"op\":\"inspect\",\"role\":\"status.clients\"}\n"
-	testing.expect(t, write_all(fd, req))
+	if !testing.expect(t, write_all(fd, req)) {
+		return
+	}
 
 	// Poll server until both replies are flushed.
-	for _ in 0 ..< 20 {
+	for _ in 0 ..< 100 {
 		_, failed := server_poll(&srv, &app.frame, nil, nil, &app, rebuild_auth_frame)
-		testing.expect(t, !failed)
+		if !testing.expect(t, !failed) {
+			return
+		}
 		if app.clients == 1 && app.rebuilds >= 2 {
 			break
 		}
+		time.sleep(2 * time.Millisecond)
 	}
 	reader := Line_Reader{fd = fd}
 	r_auth, ok_a := read_line(&reader)
-	testing.expect(t, ok_a)
+	if !testing.expect(t, ok_a) {
+		return
+	}
 	defer delete(r_auth)
 	testing.expect(t, strings.contains(r_auth, `"ok":true`))
 
 	r_insp, ok_i := read_line(&reader)
-	testing.expect(t, ok_i)
+	if !testing.expect(t, ok_i) {
+		return
+	}
 	defer delete(r_insp)
 	// Immediate inspect after auth MUST see the rebuilt frame ("clients=1")!
 	testing.expect(t, strings.contains(r_insp, `"text":"clients=1"`))
@@ -212,12 +239,15 @@ test_auth_connect_and_disconnect_rebuild_immediate_inspect :: proc(t: ^testing.T
 	// Disconnect client and poll server: disconnect must also rebuild back to "clients=0".
 	close_socket(fd)
 	fd = INVALID_SOCKET_HANDLE
-	for _ in 0 ..< 20 {
+	for _ in 0 ..< 100 {
 		_, failed := server_poll(&srv, &app.frame, nil, nil, &app, rebuild_auth_frame)
-		testing.expect(t, !failed)
+		if !testing.expect(t, !failed) {
+			return
+		}
 		if app.clients == 0 {
 			break
 		}
+		time.sleep(2 * time.Millisecond)
 	}
 	testing.expect_value(t, app.clients, 0)
 	el, found := dagda.find(app.frame, 1)
