@@ -11,6 +11,7 @@
 //   swift macos_ime_keys.swift click <x> <y>         (global points)
 //   swift macos_ime_keys.swift keys n i h o n g o return
 //   swift macos_ime_keys.swift trust                 -> TRUST post=<b> ax=<b>
+//   swift macos_ime_keys.swift others <pid>          -> OTHER num layer owner x y w h
 import AppKit
 import ApplicationServices
 import Carbon
@@ -115,6 +116,17 @@ case "window":
         exit(0)
     }
     print("WINDOW none"); exit(2)
+case "others":
+    // On-screen windows not owned by <pid>: input-method panels appear here.
+    let pid = Int32(rest[0])!
+    let info = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as! [[String: Any]]
+    for w in info where (w[kCGWindowOwnerPID as String] as? Int32) != pid {
+        let b = w[kCGWindowBounds as String] as! [String: CGFloat]
+        let owner = (w[kCGWindowOwnerName as String] as? String ?? "?").replacingOccurrences(of: " ", with: "_")
+        let num = w[kCGWindowNumber as String] as? Int ?? 0
+        let layer = w[kCGWindowLayer as String] as? Int ?? 0
+        print("OTHER \(num) \(layer) \(owner) \(b["X"]!) \(b["Y"]!) \(b["Width"]!) \(b["Height"]!)")
+    }
 case "activate":
     let ok = NSRunningApplication(processIdentifier: Int32(rest[0])!)?.activate(options: [.activateAllWindows]) ?? false
     print("ACTIVATE \(ok)")

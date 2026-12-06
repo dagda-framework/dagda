@@ -46,6 +46,8 @@ ROOT = Path(__file__).resolve().parents[3]
 HERE = Path(__file__).resolve().parent
 INITIAL = "Hi مرحبا é "
 KEYS = ["n", "i", "h", "o", "n", "g", "o"]
+FIXTURE_HEIGHT = 400  # examples/shaped-text window content height (points)
+PANEL_TOLERANCE = 48.0  # points between the panel's left edge and the clause start
 
 
 class Unavailable(Exception):
@@ -163,6 +165,21 @@ class Mac:
 
     def type(self, keys):
         self.run("keys", *keys)
+
+    def others(self, pid):
+        out = []
+        for line in self.run("others", pid, check=False).splitlines():
+            f = line.split()
+            if len(f) == 8 and f[0] == "OTHER":
+                out.append({"num": int(f[1]), "layer": int(f[2]), "owner": f[3],
+                            "x": float(f[4]), "y": float(f[5]), "w": float(f[6]), "h": float(f[7])})
+        return out
+
+    def content_origin(self):
+        """Screen points of the fixture's content (0,0): the window bounds
+        include the title bar above a content area of the fixture's height."""
+        wx, wy, _, wh = self.window
+        return wx, wy + (wh - FIXTURE_HEIGHT)
 
     def restore(self):
         if getattr(self, "original", None):
@@ -309,11 +326,31 @@ def run_case(fx, os_, name, keys, accept, report):
     user's dictionary decide it."""
     res = {"case": name, "keys": keys, "checks": {}}
     report["cases"].append(res)
-    before = fx.edits()[-1]
+    before = settle(fx)
     seq0, commits0 = before["seq"], len(commits_of(fx))
     base_text = before["text"]
+    baseline = os_.others(fx.proc.pid) if hasattr(os_, "others") else None
     os_.type(keys)
     shown = settle(fx)
+    if baseline is not None:
+        # Device geometry: input-method windows that appeared while composing,
+        # against the clause in screen points (app geometry + content origin).
+        seen = {w["num"] for w in baseline}
+        panels = [w for w in os_.others(fx.proc.pid) if w["num"] not in seen and w["w"] > 4 and w["h"] > 4]
+        ox, oy = os_.content_origin()
+        sel = shown.get("sel_x")
+        clause_x = (sel[0] if sel else shown["caret_x"]) + ox
+        field_x = shown["ime"][0] + ox  # the field-wide rect's left edge (non-Cocoa rect)
+        res["device"] = {"content_origin": [ox, oy], "clause_screen_x": clause_x,
+                         "caret_screen_x": shown["caret_x"] + ox, "field_left_screen_x": field_x,
+                         "ime_rect_app": shown["ime"], "panels": panels}
+        if panels:
+            p = min(panels, key=lambda w: abs(w["x"] - clause_x))
+            res["device"]["nearest_panel"] = p
+            res["checks"]["candidate_panel_at_clause"] = abs(p["x"] - clause_x) <= PANEL_TOLERANCE
+            res["checks"]["candidate_panel_not_at_field_left"] = abs(p["x"] - field_x) > PANEL_TOLERANCE or abs(clause_x - field_x) <= PANEL_TOLERANCE
+        else:
+            res["device"]["nearest_panel"] = None  # no panel observed: recorded, not a pass
     res["shown_before_accept"] = {k: shown[k] for k in ("preedit", "preedit_sel_start", "preedit_sel_len",
                                                         "preedit_caret", "caret_x", "ime", "ime_cursor",
                                                         "preedit_clusters", "preedit_sel_x", "composing")}
@@ -339,6 +376,8 @@ def run_case(fx, os_, name, keys, accept, report):
     commits = commits_of(fx)[commits0:]
     res["commits"] = commits
     c = res["checks"]
+    c["ime_rect_is_narrow_at_clause_on_cocoa"] = (not hasattr(os_, "others")) or all(
+        e["ime"][2] < 200 and (e["sel_x"] is None or abs(e["ime"][0] - int(e["sel_x"][0])) <= 1) for e in composing)
     c["composition_started"] = bool(composing)
     c["preedit_updates>=2"] = len(pre) >= 2
     c["candidate_shown_before_accept"] = bool(candidate) and is_japanese(candidate)

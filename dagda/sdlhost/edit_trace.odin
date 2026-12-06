@@ -128,26 +128,13 @@ edit_trace_preedit_geometry :: proc(b: ^strings.Builder, h: ^Host, text: string,
 		strings.write_string(b, " preedit_clusters=- preedit_sel_x=-")
 		return
 	}
-	_, _, px := text_edit_caret_pos(te, &h.font, h.frame, el.bounds, text, te.session.multiline)
-	s := clamp(min(te.session.caret, te.session.anchor), 0, len(text))
-	e := clamp(max(te.session.caret, te.session.anchor), 0, len(text))
-	ls := s
-	for ls > 0 && text[ls - 1] != '\n' {
-		ls -= 1
-	}
-	le := e
-	for le < len(text) && text[le] != '\n' {
-		le += 1
-	}
-	preedit := te.session.preedit
-	display, owned := splice_preedit(text[ls:le], s - ls, e - ls, preedit)
+	display, owned, at, origin, px, ok := text_edit_preedit_line(te, &h.font, h.frame, el.bounds, text, caret_x)
 	defer if owned { delete(display) }
-	if !owned {
+	if !ok {
 		strings.write_string(b, " preedit_clusters=- preedit_sel_x=-")
 		return
 	}
-	at := s - ls
-	origin := caret_x - text_caret_x(&h.font, display, px, .Regular, at + text_edit_preedit_caret_bytes(&te.session), .Backward)
+	preedit := te.session.preedit
 	spans := make([dynamic]Shaped_Span, 0, 4)
 	defer delete(spans)
 	extent :: proc(font: ^Font, display: string, px: f32, a, b: int, spans: ^[dynamic]Shaped_Span) -> (f32, f32) {

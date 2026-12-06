@@ -738,6 +738,125 @@ text_edit_destroy :: proc(te: ^Text_Edit_State) {
 	te.preferred_x = 0
 }
 
+// text_edit_preedit_line returns the painted line holding the preedit of a
+// plain (non-rich) field: the hard line around the selection with the preedit
+// spliced in at byte at, and origin, the window x of the line's start, placed
+// so its caret lands on caret_x (the same shaped geometry painting uses).
+// The caller deletes display when owned.
+@(private = "package")
+text_edit_preedit_line :: proc(
+	te: ^Text_Edit_State, font: ^Font, frame: dagda.Frame, bounds: dagda.Rect, text: string, caret_x: f32,
+) -> (display: string, owned: bool, at: int, origin: f32, px: f32, ok: bool) {
+	if !dagda.is_composing(&te.session) || len(te.session.preedit) == 0 {
+		return
+	}
+	_, _, px = text_edit_caret_pos(te, font, frame, bounds, text, te.session.multiline)
+	s := clamp(min(te.session.caret, te.session.anchor), 0, len(text))
+	e := clamp(max(te.session.caret, te.session.anchor), 0, len(text))
+	ls := s
+	for ls > 0 && text[ls - 1] != '\n' {
+		ls -= 1
+	}
+	le := e
+	for le < len(text) && text[le] != '\n' {
+		le += 1
+	}
+	display, owned = splice_preedit(text[ls:le], s - ls, e - ls, te.session.preedit)
+	if !owned {
+		return "", false, 0, 0, px, false
+	}
+	at = s - ls
+	origin = caret_x - text_caret_x(font, display, px, .Regular, at + text_edit_preedit_caret_bytes(&te.session), .Backward)
+	return display, owned, at, origin, px, true
+}
+
+// text_edit_active_clause_x returns the window-x extent of the clause the
+// input method selected inside the preedit (SDL TEXT_EDITING start/length),
+// or ok = false when there is none (or the field is rich text).
+@(private = "package")
+text_edit_active_clause_x :: proc(
+	te: ^Text_Edit_State, font: ^Font, frame: dagda.Frame, bounds: dagda.Rect, text: string, caret_x: f32,
+) -> (x0, x1: f32, ok: bool) {
+	if _, rich := dagda.styled_text_of(frame, te.active_id); rich {
+		return
+	}
+	ss, sl := te.session.preedit_start, te.session.preedit_length
+	if ss < 0 || sl <= 0 {
+		return
+	}
+	display, owned, at, origin, px, line_ok := text_edit_preedit_line(te, font, frame, bounds, text, caret_x)
+	defer if owned { delete(display) }
+	if !line_ok {
+		return
+	}
+	preedit := te.session.preedit
+	a := at + rune_offset_to_bytes(preedit, ss)
+	z := at + rune_offset_to_bytes(preedit, ss + sl)
+	spans := make([dynamic]Shaped_Span, 0, 4)
+	defer delete(spans)
+	text_spans(font, display, px, .Regular, a, z, &spans)
+	if len(spans) == 0 {
+		return
+	}
+	x0, x1 = max(f32), min(f32)
+	for sp in spans {
+		x0, x1 = min(x0, sp.x0), max(x1, sp.x1)
+	}
+	return origin + x0, origin + x1, true
+}
+
+// IME area shape. SDL's Cocoa backend answers firstRectForCharacterRange with
+// the text-input rect itself and ignores the cursor offset, so macOS input
+// methods (Kotoeri) place their candidate panel at the rect's left edge: a
+// field-wide rect puts it at the field's left. Under Cocoa the host gives a
+// narrow rect starting at the selected clause (or the caret). Other backends
+// keep the field-wide rect plus cursor offset, which they honor.
+@(private = "package", thread_local)
+ime_area_narrow_override: Maybe(bool) // tests
+
+@(private = "package")
+ime_area_narrow :: proc() -> bool {
+	if v, ok := ime_area_narrow_override.?; ok {
+		return v
+	}
+	drv := sdl.GetCurrentVideoDriver()
+	return drv != nil && string(drv) == "cocoa"
+}
+
+// ime_area_rect computes the SDL text-input rect and cursor offset. vis is
+// the field's visible rect, (caret_x, band_y, band_h) the caret's line band,
+// clause_x0/x1 the active clause (equal to caret_x when there is none).
+@(private = "package")
+ime_area_rect :: proc(vis: dagda.Rect, caret_x, band_y, band_h: f32, multiline, narrow: bool, clause_x0, clause_x1: f32) -> (area: sdl.Rect, cursor: c.int) {
+	switch {
+	case narrow:
+		x0 := clamp(min(clause_x0, caret_x), vis.x, vis.x + vis.width)
+		x1 := clamp(max(clause_x1, caret_x), x0, vis.x + vis.width)
+		area = sdl.Rect{
+			x = c.int(math.floor(x0)),
+			y = c.int(math.floor(band_y)),
+			w = max(c.int(math.ceil(x1 - math.floor(x0))), 1),
+			h = max(c.int(math.ceil(band_h)), 1),
+		}
+	case !multiline:
+		area = sdl.Rect{
+			x = c.int(math.floor(vis.x)),
+			y = c.int(math.floor(vis.y)),
+			w = max(c.int(math.ceil(vis.width)), 1),
+			h = max(c.int(math.ceil(vis.height)), 1),
+		}
+	case:
+		area = sdl.Rect{
+			x = c.int(math.floor(vis.x)),
+			y = c.int(math.floor(band_y)),
+			w = max(c.int(math.ceil(vis.width)), 1),
+			h = max(c.int(math.ceil(band_h)), 1),
+		}
+	}
+	cursor = c.int(math.round(caret_x)) - area.x
+	return
+}
+
 text_edit_update_ime_area :: proc(
 	te: ^Text_Edit_State,
 	window: ^sdl.Window,
@@ -762,26 +881,17 @@ text_edit_update_ime_area :: proc(
 	_, has_rich := dagda.styled_text_of(frame, te.active_id)
 	multiline := has_rich || te.session.multiline || text_edit_is_multiline(cfg, targets, multiline_targets, te.active_id)
 	caret_x, caret_y, px := text_edit_caret_pos(te, font, frame, el.bounds, el.text, multiline)
-	area: sdl.Rect
-	if !multiline {
-		area = sdl.Rect{
-			x = c.int(math.floor(vis.x)),
-			y = c.int(math.floor(vis.y)),
-			w = max(c.int(math.ceil(vis.width)), 1),
-			h = max(c.int(math.ceil(vis.height)), 1),
-		}
-	} else {
-		caret_h := px + 6
-		band_y := clamp(caret_y - 3, vis.y, vis.y + vis.height)
-		band_h := max(min(caret_h, vis.y + vis.height - band_y), 1)
-		area = sdl.Rect{
-			x = c.int(math.floor(vis.x)),
-			y = c.int(math.floor(band_y)),
-			w = max(c.int(math.ceil(vis.width)), 1),
-			h = max(c.int(math.ceil(band_h)), 1),
+	caret_h := px + 6
+	band_y := clamp(caret_y - 3, vis.y, vis.y + vis.height)
+	band_h := max(min(caret_h, vis.y + vis.height - band_y), 1)
+	narrow := ime_area_narrow()
+	cx0, cx1 := caret_x, caret_x
+	if narrow {
+		if a, z, ok := text_edit_active_clause_x(te, font, frame, el.bounds, el.text, caret_x); ok {
+			cx0, cx1 = a, z
 		}
 	}
-	cursor := c.int(math.round(caret_x)) - area.x
+	area, cursor := ime_area_rect(vis, caret_x, band_y, band_h, multiline, narrow, cx0, cx1)
 	_ = sdl.SetTextInputArea(window, &area, cursor)
 }
 

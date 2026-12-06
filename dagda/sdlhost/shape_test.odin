@@ -1,10 +1,14 @@
 package sdlhost
 
+import "core:c"
+import "core:math"
+import "core:sync"
 import "core:mem"
 import "core:os"
 import "core:testing"
 import "core:unicode/utf8"
 import "dagda:dagda"
+import sdl "vendor:sdl3"
 
 // Shaped text (#183) on real fonts: Liberation Sans (Latin), Noto Sans
 // Arabic, Noto Sans CJK. CI installs them; set DAGDA_REQUIRE_SHAPING_FONTS=1
@@ -412,4 +416,101 @@ test_styled_bidi_across_style_boundary :: proc(t: ^testing.T) {
 	ab_x := styled_layout_offset_x_in_line(&layout, &font, line, 1)
 	cd_x := styled_layout_offset_x_in_line(&layout, &font, line, len(text) - 1)
 	testing.expect(t, ab_x < second_x && cd_x > first_x)
+}
+
+// IME rect shape (#183, Cocoa candidate panel). The pure rule: a narrow
+// rect starts at the active clause and spans it; the cursor offset still
+// points at the caret. Without narrowing, the field-wide rect is unchanged.
+@(test)
+test_ime_area_rect_narrow_at_active_clause :: proc(t: ^testing.T) {
+	vis := dagda.Rect{x = 60, y = 120, width = 840, height = 72}
+	area, cursor := ime_area_rect(vis, 322.6, 140, 26, false, true, 239.6, 322.6)
+	testing.expect_value(t, area.x, i32(239))
+	testing.expect(t, area.w >= 83 && area.w <= 85, "spans the clause")
+	testing.expect_value(t, area.y, i32(140))
+	testing.expect_value(t, area.h, i32(26))
+	testing.expect_value(t, cursor, i32(323 - 239))
+	// No clause: a narrow rect at the caret.
+	area, cursor = ime_area_rect(vis, 251.2, 140, 26, false, true, 251.2, 251.2)
+	testing.expect_value(t, area.x, i32(251))
+	testing.expect_value(t, area.w, i32(1))
+	testing.expect_value(t, cursor, i32(0))
+	// Clause outside the visible field is clamped into it.
+	area, _ = ime_area_rect(vis, 30, 140, 26, false, true, 10, 30)
+	testing.expect_value(t, area.x, i32(60))
+	// Other backends: the field-wide rect and the caret offset, as before.
+	area, cursor = ime_area_rect(vis, 322.6, 140, 26, false, false, 239.6, 322.6)
+	testing.expect_value(t, area, sdl.Rect{60, 120, 840, 72})
+	testing.expect_value(t, cursor, i32(323 - 60))
+}
+
+// The full path on a real (hidden) window: a preedit whose IME-selected
+// clause is the whole of 日本語版 (as Kotoeri reports after Space) must put
+// SDL's text-input rect at the clause's left edge under Cocoa narrowing,
+// matching the painted clause geometry; without narrowing the rect stays the
+// field. SDL_GetTextInputArea is what SDL's Cocoa backend returns from
+// firstRectForCharacterRange.
+@(test)
+test_ime_area_cocoa_narrow_rect_follows_selected_clause :: proc(t: ^testing.T) {
+	font: Font
+	if !shape_test_font(t, &font) {
+		return
+	}
+	defer font_destroy(&font)
+	sync.mutex_guard(&sdl_test_mu)
+	// Runs after the window is destroyed and before the lock is released, so
+	// its window and text-input events don't reach the next SDL test's queue.
+	defer sdl.FlushEvents(.FIRST, .LAST)
+	window := sdl.CreateWindow("ime-narrow", 960, 400, {.HIDDEN})
+	if !testing.expect(t, window != nil) {
+		return
+	}
+	defer sdl.DestroyWindow(window)
+	text := "Hi مرحبا é "
+	elements := [1]dagda.Canvas_Element{{info = {id = 1, role = "f"}, kind = .Label, text = text, bounds = {x = 60, y = 120, width = 840, height = 72}}}
+	frame, ok := dagda.resolve_canvas({size = {width = 960, height = 400}, elements = elements[:]}, {width = 960, height = 400})
+	if !testing.expect(t, ok) {
+		return
+	}
+	defer dagda.frame_destroy(&frame)
+	ids := [1]dagda.Object_Id{1}
+	cfg := Editable_Text_Config{enabled = true}
+	te: Text_Edit_State
+	defer text_edit_destroy(&te)
+	te.session.allocator = context.allocator
+	testing.expect(t, text_edit_focus_id(&te, window, &font, frame, cfg, 1, ids[:]))
+	dagda.set_caret(&te.session, text, len(text), false)
+	testing.expect_value(t, dagda.begin_composition(&te.session, "日本語版", 0, 4), dagda.Edit_Error.None)
+	defer ime_area_narrow_override = nil
+
+	ime_area_narrow_override = true
+	text_edit_update_ime_area(&te, window, &font, frame, cfg, ids[:])
+	area: sdl.Rect
+	cursor: c.int
+	testing.expect(t, sdl.GetTextInputArea(window, &area, &cursor))
+	el, _ := dagda.find(frame, 1)
+	caret_x := text_edit_caret_x(&te, &font, frame, el.bounds, text)
+	x0, x1, has := text_edit_active_clause_x(&te, &font, frame, el.bounds, text, caret_x)
+	testing.expect(t, has, "the selected clause has geometry")
+	testing.expectf(t, abs(f32(area.x) - math.floor(x0)) < 0.5, "rect x %d at clause start %v", area.x, x0)
+	testing.expectf(t, abs(f32(area.x + area.w) - x1) <= 1.0, "rect spans the clause to %v (w %d)", x1, area.w)
+	testing.expect(t, f32(area.x) > el.bounds.x + 100, "not the field's left edge")
+	testing.expectf(t, abs(f32(area.x + cursor) - caret_x) <= 1.0, "cursor still at the caret %v", caret_x)
+	testing.expect(t, area.h < i32(el.bounds.height), "the caret line band, not the field height")
+
+	// No IME selection (live typing): the rect starts at the caret.
+	_ = dagda.begin_composition(&te.session, "にほ", 2, 0)
+	text_edit_update_ime_area(&te, window, &font, frame, cfg, ids[:])
+	testing.expect(t, sdl.GetTextInputArea(window, &area, &cursor))
+	caret_x = text_edit_caret_x(&te, &font, frame, el.bounds, text)
+	testing.expectf(t, abs(f32(area.x) - caret_x) <= 1.0 && cursor <= 1, "rect at the caret %v: %v cursor %d", caret_x, area, cursor)
+
+	// Other backends: unchanged field-wide rect with the caret offset.
+	ime_area_narrow_override = false
+	_ = dagda.begin_composition(&te.session, "日本語版", 0, 4)
+	text_edit_update_ime_area(&te, window, &font, frame, cfg, ids[:])
+	testing.expect(t, sdl.GetTextInputArea(window, &area, &cursor))
+	testing.expect_value(t, area, sdl.Rect{60, 120, 840, 72})
+	caret_x = text_edit_caret_x(&te, &font, frame, el.bounds, text)
+	testing.expect(t, abs(f32(area.x + cursor) - caret_x) <= 1.0)
 }
