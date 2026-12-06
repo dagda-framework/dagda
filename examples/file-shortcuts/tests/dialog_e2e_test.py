@@ -1,24 +1,33 @@
 #!/usr/bin/env python3
 """Driver-scripted acceptance test for examples/file-shortcuts Open... and Save As... dialogs.
 
-Exercises both SDL_VIDEODRIVER=dummy and SDL_VIDEODRIVER=offscreen on Linux (and
-default headless driver where applicable), answering pending dialogs over the
---socket driver with multi-select paths, single path, cancel, and error.
+Works on Linux, macOS, and Windows: exercises headless driver dialog inspection,
+multi-select paths, single path, cancel, error, explicit automated mode, and
+pre-armed dialog answers over the --socket driver.
 """
 
 import json
 import os
-import select
+import queue
 import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
 ODIN_SH = ROOT / "scripts" / "odin.sh"
 EXAMPLE_DIR = ROOT / "examples" / "file-shortcuts"
+
+
+def odin_cmd() -> list[str]:
+    if os.environ.get("ODIN"):
+        return [os.environ["ODIN"]]
+    if os.name == "nt":
+        return ["odin"]
+    return [str(ODIN_SH)]
 
 
 def driver_call(sock_path: str, req: dict) -> dict:
@@ -35,28 +44,39 @@ def driver_call(sock_path: str, req: dict) -> dict:
         return json.loads(buf.decode("utf-8").strip())
 
 
-def read_until(proc, buf: bytearray, predicate, timeout=3.0):
+def start_reader(stream):
+    q: queue.Queue = queue.Queue()
+
+    def _pump():
+        try:
+            for raw in iter(stream.readline, b""):
+                q.put(raw.decode("utf-8", errors="replace").strip())
+        finally:
+            q.put(None)
+
+    t = threading.Thread(target=_pump, daemon=True)
+    t.start()
+    return q
+
+
+def read_until(proc, q: queue.Queue, predicate, timeout=5.0):
     lines = []
-    fd = proc.stdout.fileno()
     deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        while b"\n" in buf:
-            idx = buf.index(b"\n")
-            line = buf[:idx].decode("utf-8", errors="replace").strip()
-            del buf[:idx + 1]
-            lines.append(line)
-            if predicate(line):
-                return lines
-        r, _, _ = select.select([fd], [], [], 0.05)
-        if not r:
+    while True:
+        rem = deadline - time.monotonic()
+        if rem <= 0:
+            raise AssertionError(f"Timed out waiting for line; saw {lines}")
+        try:
+            line = q.get(timeout=min(0.1, rem))
+        except queue.Empty:
             if proc.poll() is not None:
-                raise AssertionError(f"Exited early ({proc.returncode}): {proc.stderr.read().decode()}")
+                raise AssertionError(f"Exited early ({proc.returncode}): {proc.stderr.read().decode(errors='replace')}")
             continue
-        chunk = os.read(fd, 4096)
-        if not chunk:
-            break
-        buf.extend(chunk)
-    raise AssertionError(f"Timed out waiting for line; saw {lines}")
+        if line is None:
+            raise AssertionError(f"EOF before match; saw {lines}")
+        lines.append(line)
+        if predicate(line):
+            return lines
 
 
 def run_driver_scenario(bin_path: Path, video_driver: str) -> None:
@@ -72,26 +92,26 @@ def run_driver_scenario(bin_path: Path, video_driver: str) -> None:
             stderr=subprocess.PIPE,
             env=env,
         )
-        out_buf = bytearray()
+        out_q = start_reader(proc.stdout)
         try:
-            read_until(proc, out_buf, lambda l: l == "READY")
+            read_until(proc, out_q, lambda l: l == "READY")
 
             # Initially no dialog pending.
             st0 = driver_call(sock_path, {"op": "dialog"})
-            assert st0 == {"ok": True, "pending": False}, f"[{video_driver}] {st0}"
+            assert st0["ok"] and not st0["pending"] and not st0["armed"], f"[{video_driver}] {st0}"
 
             # 1. Invoke Open... (id=41), verify pending open multi-select, answer with 2 paths.
             inv = driver_call(sock_path, {"op": "invoke", "id": 41, "action": "activate"})
             assert inv.get("ok"), inv
             st1 = driver_call(sock_path, {"op": "dialog"})
-            assert st1["ok"] and st1["pending"] and st1["kind"] == "open" and st1["allow_many"], st1
+            assert st1["ok"] and st1["pending"] and not st1["native_open"] and st1["kind"] == "open" and st1["allow_many"], st1
 
             ans1 = driver_call(
                 sock_path,
                 {"op": "dialog-answer", "paths": ["/tmp/first.md", "/tmp/second.txt"]},
             )
             assert ans1 == {"ok": True, "status": "ok"}, ans1
-            lines = read_until(proc, out_buf, lambda l: l.startswith("DIALOG open "))
+            lines = read_until(proc, out_q, lambda l: l.startswith("DIALOG open "))
             assert "DIALOG open status=ok paths=/tmp/first.md,/tmp/second.txt" in lines, lines
 
             # 2. Invoke Save As... (id=43), verify pending save, answer with single path.
@@ -102,31 +122,40 @@ def run_driver_scenario(bin_path: Path, video_driver: str) -> None:
 
             ans2 = driver_call(sock_path, {"op": "dialog-answer", "path": "/tmp/out.vdeck"})
             assert ans2 == {"ok": True, "status": "ok"}, ans2
-            lines2 = read_until(proc, out_buf, lambda l: l.startswith("DIALOG save "))
+            lines2 = read_until(proc, out_q, lambda l: l.startswith("DIALOG save "))
             assert "DIALOG save status=ok paths=/tmp/out.vdeck" in lines2, lines2
 
             # 3. Invoke Open... again and Cancel -> distinct from Error.
             assert driver_call(sock_path, {"op": "invoke", "id": 41, "action": "activate"}).get("ok")
             ans3 = driver_call(sock_path, {"op": "dialog-answer", "cancel": True})
             assert ans3 == {"ok": True, "status": "cancelled"}, ans3
-            lines3 = read_until(proc, out_buf, lambda l: l.startswith("DIALOG open "))
+            lines3 = read_until(proc, out_q, lambda l: l.startswith("DIALOG open "))
             assert "DIALOG open status=cancelled paths=" in lines3, lines3
 
             # 4. Invoke Save As... again and Error -> distinct from Cancel.
             assert driver_call(sock_path, {"op": "invoke", "id": 43, "action": "activate"}).get("ok")
             ans4 = driver_call(sock_path, {"op": "dialog-answer", "error": "portal failed"})
             assert ans4 == {"ok": True, "status": "error"}, ans4
-            lines4 = read_until(proc, out_buf, lambda l: l.startswith("DIALOG save "))
+            lines4 = read_until(proc, out_q, lambda l: l.startswith("DIALOG save "))
             assert "DIALOG save status=error error=portal failed" in lines4, lines4
+
+            # 5. Pre-armed desktop-safe answer: arm before invoking Open... -> completes without OS panel.
+            dm = driver_call(sock_path, {"op": "dialog-mode", "automated": True})
+            assert dm == {"ok": True, "automated": True}, dm
+            arm = driver_call(sock_path, {"op": "dialog-answer", "arm": True, "path": "/tmp/prearmed.vdeck"})
+            assert arm == {"ok": True, "armed": True, "status": "ok"}, arm
+            assert driver_call(sock_path, {"op": "invoke", "id": 41, "action": "activate"}).get("ok")
+            lines5 = read_until(proc, out_q, lambda l: l.startswith("DIALOG open "))
+            assert "DIALOG open status=ok paths=/tmp/prearmed.vdeck" in lines5, lines5
 
             # Verify status label reflects counts & latest dialog status via driver inspect.
             insp = driver_call(sock_path, {"op": "inspect", "role": "doc.status"})
-            assert insp["ok"] and "open=2 save=0 save_as=2 | save:error" in insp["elements"][0]["text"], insp
+            assert insp["ok"] and "open=3 save=0 save_as=2 | open:ok" in insp["elements"][0]["text"], insp
 
             proc.stdin.write(b"quit\n")
             proc.stdin.flush()
             rc = proc.wait(timeout=5)
-            assert rc == 0, f"[{video_driver}] exit {rc}: {proc.stderr.read().decode()}"
+            assert rc == 0, f"[{video_driver}] exit {rc}: {proc.stderr.read().decode(errors='replace')}"
         finally:
             if proc.poll() is None:
                 proc.kill()
@@ -136,14 +165,18 @@ def run_driver_scenario(bin_path: Path, video_driver: str) -> None:
 
 def main() -> int:
     with tempfile.TemporaryDirectory(prefix="dagda-fs-bin-") as td:
-        bin_path = Path(td) / "file-shortcuts"
+        exe_name = "file-shortcuts.exe" if os.name == "nt" else "file-shortcuts"
+        bin_path = Path(td) / exe_name
         subprocess.run(
-            [str(ODIN_SH), "build", str(EXAMPLE_DIR), f"-collection:dagda={ROOT}", f"-out:{bin_path}"],
+            odin_cmd() + ["build", str(EXAMPLE_DIR), f"-collection:dagda={ROOT}", f"-out:{bin_path}"],
             check=True,
             cwd=ROOT,
         )
-        run_driver_scenario(bin_path, "dummy")
-        run_driver_scenario(bin_path, "offscreen")
+        drivers = [os.environ["SDL_VIDEODRIVER"]] if os.environ.get("SDL_VIDEODRIVER") else (
+            ["dummy", "offscreen"] if sys.platform.startswith("linux") else ["dummy"]
+        )
+        for drv in drivers:
+            run_driver_scenario(bin_path, drv)
     return 0
 
 

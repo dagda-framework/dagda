@@ -1,6 +1,7 @@
 package sdlhost
 
 import "base:runtime"
+import "core:encoding/json"
 import "core:fmt"
 import "core:mem"
 import "core:os"
@@ -11,6 +12,7 @@ import "core:thread"
 import "core:time"
 import "dagda:dagda"
 import "dagda:dagda/driver"
+import sdl "vendor:sdl3"
 
 // Tests for GH #155: sdlhost.show_open_dialog / show_save_dialog,
 // host-thread callback delivery, cancel vs error distinction, multi-select,
@@ -139,14 +141,12 @@ test_file_dialog_guards_cancel_error_multiselect_and_teardown :: proc(t: ^testin
 	testing.expect(t, !h.file_dialog.pending)
 
 	// No pending dialog -> driver query reports pending:false, answer fails cleanly.
-	r_none, _, h_none := host_driver_dialog_dispatch(&h, `{"op":"dialog"}`)
+	r_none, _ := host_driver_dialog_op(&h, h.frame, "dialog", `{"op":"dialog"}`)
 	defer delete(r_none)
-	testing.expect(t, h_none)
 	testing.expect(t, strings.contains(r_none, `"pending":false`))
 
-	r_err, _, h_err := host_driver_dialog_dispatch(&h, `{"op":"dialog-answer","cancel":true}`)
+	r_err, _ := host_driver_dialog_op(&h, h.frame, "dialog-answer", `{"op":"dialog-answer","cancel":true}`)
 	defer delete(r_err)
-	testing.expect(t, h_err)
 	testing.expect(t, strings.contains(r_err, `"No_Pending_Dialog"`))
 
 	// Open multi-select dialog inside host callback; second concurrent open fails.
@@ -155,18 +155,18 @@ test_file_dialog_guards_cancel_error_multiselect_and_teardown :: proc(t: ^testin
 		dispatch_host = &h
 		defer dispatch_host = prev
 		testing.expect(t, !show_open_dialog({title = "NilCb"}, nil, &a))
-		testing.expect(t, fd_handle(&a, FD_OPEN_ID, .Activate))
+		testing.expect(t, fd_handle(rawptr(&a), FD_OPEN_ID, .Activate))
 		testing.expect(t, !fd_handle(&a, FD_SAVE_ID, .Activate)) // already pending
 	}
 
-	r_pend, _, _ := host_driver_dialog_dispatch(&h, `{"op":"dialog"}`)
+	r_pend, _ := host_driver_dialog_op(&h, h.frame, "dialog", `{"op":"dialog"}`)
 	defer delete(r_pend)
 	testing.expect(t, strings.contains(r_pend, `"pending":true`))
 	testing.expect(t, strings.contains(r_pend, `"kind":"open"`))
 	testing.expect(t, strings.contains(r_pend, `"allow_many":true`))
 
 	// Answer with 2 paths + filter index 0.
-	r_ok, app_ok, _ := host_driver_dialog_dispatch(&h, `{"op":"dialog-answer","paths":["/tmp/a.vdeck","/tmp/b.pptx"],"filter":0}`)
+	r_ok, app_ok := host_driver_dialog_op(&h, h.frame, "dialog-answer", `{"op":"dialog-answer","paths":["/tmp/a.vdeck","/tmp/b.pptx"],"filter":0}`)
 	defer delete(r_ok)
 	testing.expect(t, app_ok)
 	testing.expect(t, strings.contains(r_ok, `"status":"ok"`))
@@ -186,12 +186,12 @@ test_file_dialog_guards_cancel_error_multiselect_and_teardown :: proc(t: ^testin
 		defer dispatch_host = prev
 		testing.expect(t, fd_handle(&a, FD_SAVE_ID, .Activate))
 	}
-	r_many, _, _ := host_driver_dialog_dispatch(&h, `{"op":"dialog-answer","paths":["/tmp/1.vdeck","/tmp/2.vdeck"]}`)
+	r_many, _ := host_driver_dialog_op(&h, h.frame, "dialog-answer", `{"op":"dialog-answer","paths":["/tmp/1.vdeck","/tmp/2.vdeck"]}`)
 	defer delete(r_many)
 	testing.expect(t, strings.contains(r_many, `"Too_Many_Paths"`))
 	testing.expect(t, h.file_dialog.pending) // still pending after invalid answer
 
-	r_cancel, _, _ := host_driver_dialog_dispatch(&h, `{"op":"dialog-answer","cancel":true}`)
+	r_cancel, _ := host_driver_dialog_op(&h, h.frame, "dialog-answer", `{"op":"dialog-answer","cancel":true}`)
 	defer delete(r_cancel)
 	testing.expect_value(t, a.callbacks, 2)
 	testing.expect_value(t, a.last_kind, File_Dialog_Kind.Save)
@@ -206,7 +206,7 @@ test_file_dialog_guards_cancel_error_multiselect_and_teardown :: proc(t: ^testin
 		defer dispatch_host = prev
 		testing.expect(t, fd_handle(&a, FD_SAVE_ID, .Activate))
 	}
-	r_fail, _, _ := host_driver_dialog_dispatch(&h, `{"op":"dialog-answer","error":"Portal unavailable"}`)
+	r_fail, _ := host_driver_dialog_op(&h, h.frame, "dialog-answer", `{"op":"dialog-answer","error":"Portal unavailable"}`)
 	defer delete(r_fail)
 	testing.expect_value(t, a.callbacks, 3)
 	testing.expect_value(t, a.last_status, File_Dialog_Status.Error)
@@ -453,4 +453,236 @@ test_file_dialog_async_cb_partial_alloc_chaining_and_late_shutdown :: proc(t: ^t
 	file_dialog_destroy(&h.file_dialog)
 	file_dialog_sdl_cb(box_late, raw_data(files[:]), 0)
 	testing.expect_value(t, cs.calls, 2) // callback NOT invoked after teardown
+}
+
+@(test)
+test_file_dialog_native_setup_allocator_failures :: proc(t: ^testing.T) {
+	Budget_Alloc :: struct {
+		backing: runtime.Allocator,
+		limit:   int,
+		count:   int,
+	}
+	budget_proc :: proc(allocator_data: rawptr, mode: mem.Allocator_Mode, size, alignment: int, old_memory: rawptr, old_size: int, loc: runtime.Source_Code_Location) -> ([]byte, mem.Allocator_Error) {
+		b := (^Budget_Alloc)(allocator_data)
+		if mode == .Alloc || mode == .Alloc_Non_Zeroed || mode == .Resize || mode == .Resize_Non_Zeroed {
+			if b.count >= b.limit {
+				return nil, .Out_Of_Memory
+			}
+			b.count += 1
+		}
+		return b.backing.procedure(b.backing.data, mode, size, alignment, old_memory, old_size, loc)
+	}
+
+	filters := [2]File_Dialog_Filter{
+		{name = "Presentations", pattern = "vdeck;pptx"},
+		{name = "All files", pattern = "*"},
+	}
+
+	// Exhaustively fail every allocation index 0..N-1 in file_dialog_build_native_box
+	// until full setup succeeds; every partial failure must return ok=false and leak 0 bytes.
+	succeeded := false
+	for limit in 0 ..< 32 {
+		ba := Budget_Alloc{backing = context.allocator, limit = limit}
+		b_alloc := mem.Allocator{procedure = budget_proc, data = &ba}
+		box, ok := file_dialog_build_native_box("Open Deck", "/tmp/deck.vdeck", filters[:], 0, b_alloc)
+		if ok {
+			testing.expect(t, box != nil)
+			testing.expect_value(t, len(box.c_filters), 2)
+			testing.expect_value(t, string(box.c_title), "Open Deck")
+			testing.expect_value(t, string(box.c_location), "/tmp/deck.vdeck")
+			testing.expect_value(t, string(box.c_filters[0].name), "Presentations")
+			testing.expect_value(t, string(box.c_filters[1].pattern), "*")
+			file_dialog_box_release(box)
+			succeeded = true
+			break
+		}
+		testing.expect(t, box == nil)
+	}
+	testing.expect(t, succeeded)
+
+	// Verify SDL properties setup succeeds cleanly with a dummy window.
+	sync.mutex_guard(&sdl_test_mu)
+	if sdl.Init({.VIDEO}) {
+		defer sdl.Quit()
+		win := sdl.CreateWindow("Props Test", 200, 120, {})
+		if win != nil {
+			defer sdl.DestroyWindow(win)
+			box, ok := file_dialog_build_native_box("Open Deck", "/tmp/deck.vdeck", filters[:], 0, context.allocator)
+			testing.expect(t, ok && box != nil)
+			defer file_dialog_box_release(box)
+			props, pok := file_dialog_configure_props(win, .Open, true, box)
+			testing.expect(t, pok && props != 0)
+			if props != 0 {
+				testing.expect_value(t, sdl.GetNumberProperty(props, sdl.PROP_FILE_DIALOG_NFILTERS_NUMBER, -1), i64(2))
+				testing.expect(t, sdl.GetBooleanProperty(props, sdl.PROP_FILE_DIALOG_MANY_BOOLEAN, false))
+				sdl.DestroyProperties(props)
+			}
+		}
+	}
+}
+
+@(test)
+test_file_dialog_driver_paths_allocator_failures :: proc(t: ^testing.T) {
+	Budget_Alloc :: struct {
+		backing: runtime.Allocator,
+		limit:   int,
+		count:   int,
+	}
+	budget_proc :: proc(allocator_data: rawptr, mode: mem.Allocator_Mode, size, alignment: int, old_memory: rawptr, old_size: int, loc: runtime.Source_Code_Location) -> ([]byte, mem.Allocator_Error) {
+		b := (^Budget_Alloc)(allocator_data)
+		if mode == .Alloc || mode == .Alloc_Non_Zeroed || mode == .Resize || mode == .Resize_Non_Zeroed {
+			if b.count >= b.limit {
+				return nil, .Out_Of_Memory
+			}
+			b.count += 1
+		}
+		return b.backing.procedure(b.backing.data, mode, size, alignment, old_memory, old_size, loc)
+	}
+
+	// 1. Single "path" with zero allocation budget -> Out_Of_Memory, never truncated.
+	parsed1, err1 := json.parse_string(`{"op":"dialog-answer","path":"/tmp/one.md"}`)
+	testing.expect_value(t, err1, json.Error.None)
+	defer json.destroy_value(parsed1)
+	obj1 := parsed1.(json.Object)
+
+	ba0 := Budget_Alloc{backing = context.allocator, limit = 0}
+	out0: [dynamic]string
+	out0.allocator = mem.Allocator{procedure = budget_proc, data = &ba0}
+	defer delete(out0)
+	code0, ok0 := file_dialog_parse_driver_paths(obj1, &out0, false, context.allocator)
+	testing.expect(t, !ok0)
+	testing.expect_value(t, code0, "Out_Of_Memory")
+	testing.expect_value(t, len(out0), 0)
+
+	// 2. Multi "paths" with cloned strings: fail at every budget 0..N-1 until all 3 succeed.
+	parsed3, err3 := json.parse_string(`{"op":"dialog-answer","paths":["/tmp/a.md","/tmp/b.md","/tmp/c.md"]}`)
+	testing.expect_value(t, err3, json.Error.None)
+	defer json.destroy_value(parsed3)
+	obj3 := parsed3.(json.Object)
+
+	succeeded := false
+	for limit in 0 ..< 16 {
+		ba := Budget_Alloc{backing = context.allocator, limit = limit}
+		b_alloc := mem.Allocator{procedure = budget_proc, data = &ba}
+		out: [dynamic]string
+		out.allocator = b_alloc
+		code, ok := file_dialog_parse_driver_paths(obj3, &out, true, b_alloc)
+		if ok {
+			testing.expect_value(t, len(out), 3)
+			testing.expect_value(t, out[0], "/tmp/a.md")
+			testing.expect_value(t, out[2], "/tmp/c.md")
+			succeeded = true
+		} else {
+			testing.expect_value(t, code, "Out_Of_Memory")
+		}
+		for p in out {
+			delete(p, b_alloc)
+		}
+		delete(out)
+		if succeeded {
+			break
+		}
+	}
+	testing.expect(t, succeeded)
+}
+
+@(test)
+test_file_dialog_desktop_policy_and_late_completion :: proc(t: ^testing.T) {
+	a: FD_App
+	a.open_allow_many = true
+	defer fd_app_destroy(&a)
+
+	h: Host
+	h.viewport = {360, 120}
+	h.app = {
+		user_data = &a,
+		canvas    = fd_canvas,
+		handle    = fd_handle,
+	}
+	defer {
+		file_dialog_destroy(&h.file_dialog)
+		dagda.frame_destroy(&h.driver_frame)
+		dagda.frame_destroy(&h.frame)
+	}
+	testing.expect(t, host_rebuild_frame(&h))
+
+	// 1. Named op registry alignment with #146/#175.
+	srv: driver.Server
+	file_dialog_register_ops(&srv, &h)
+	acc_dlg, ok_dlg := driver.op_access(&srv, "dialog")
+	testing.expect(t, ok_dlg && acc_dlg == .Read)
+	acc_mode, ok_mode := driver.op_access(&srv, "dialog-mode")
+	testing.expect(t, ok_mode && acc_mode == .Mutate)
+	acc_ans, ok_ans := driver.op_access(&srv, "dialog-answer")
+	testing.expect(t, ok_ans && acc_ans == .Mutate)
+	testing.expect_value(t, driver.server_register_op(&srv, {name = "dialog", access = .Read, ctx = &h, handle = host_driver_dialog_op}), driver.Host_Op_Error.Duplicate)
+	testing.expect_value(t, driver.server_register_op(&srv, {name = "inspect", access = .Read, ctx = &h, handle = host_driver_dialog_op}), driver.Host_Op_Error.Built_In)
+
+	// 2. When a native OS panel is genuinely open (native_open=true), driver
+	//    dialog-answer and dialog-mode refuse with Native_Dialog_Open instead of
+	//    calling the app while the modal OS panel stays open.
+	box, _ := new(File_Dialog_Box)
+	box^ = {ref_count = 3, allocator = context.allocator, ctx = context} // +1 extra ref to test duplicate/late cb
+	h.file_dialog = {
+		pending     = true,
+		native_open = true,
+		kind        = .Open,
+		cb          = fd_on_result,
+		user_data   = &a,
+		allocator   = context.allocator,
+		box         = box,
+	}
+
+	r_blk, _ := host_driver_dialog_op(&h, h.frame, "dialog-answer", `{"op":"dialog-answer","path":"/tmp/nope.md"}`)
+	defer delete(r_blk)
+	testing.expect(t, strings.contains(r_blk, `"Native_Dialog_Open"`))
+	testing.expect_value(t, a.callbacks, 0)
+	testing.expect(t, h.file_dialog.pending && h.file_dialog.native_open)
+
+	r_mblk, _ := host_driver_dialog_op(&h, h.frame, "dialog-mode", `{"op":"dialog-mode","automated":true}`)
+	defer delete(r_mblk)
+	testing.expect(t, strings.contains(r_mblk, `"Native_Dialog_Open"`))
+
+	// Native callback completes once; a second/late native callback on the same
+	// box cannot deliver a second callback or leave the app blocked.
+	files := [2]cstring{"/tmp/native.vdeck", nil}
+	file_dialog_sdl_cb(box, raw_data(files[:]), 0)
+	testing.expect(t, host_poll_file_dialog(&h))
+	testing.expect_value(t, a.callbacks, 1)
+	testing.expect(t, !h.file_dialog.pending && !h.file_dialog.native_open)
+
+	// Late/duplicate native callback fires on the already-closed box -> ignored & freed cleanly.
+	file_dialog_sdl_cb(box, raw_data(files[:]), 0)
+	testing.expect(t, !host_poll_file_dialog(&h))
+	testing.expect_value(t, a.callbacks, 1)
+
+	// 3. Explicit automated mode and pre-armed answer policy.
+	r_auto, _ := host_driver_dialog_op(&h, h.frame, "dialog-mode", `{"op":"dialog-mode","automated":true}`)
+	defer delete(r_auto)
+	testing.expect(t, strings.contains(r_auto, `"automated":true`))
+
+	r_arm, _ := host_driver_dialog_op(&h, h.frame, "dialog-answer", `{"op":"dialog-answer","arm":true,"paths":["/tmp/p1.vdeck","/tmp/p2.vdeck"],"filter":1}`)
+	defer delete(r_arm)
+	testing.expect(t, strings.contains(r_arm, `"armed":true`))
+
+	r_q, _ := host_driver_dialog_op(&h, h.frame, "dialog", `{"op":"dialog"}`)
+	defer delete(r_q)
+	testing.expect(t, strings.contains(r_q, `"automated":true`))
+	testing.expect(t, strings.contains(r_q, `"armed":true`))
+
+	{
+		prev := dispatch_host
+		dispatch_host = &h
+		defer dispatch_host = prev
+		testing.expect(t, fd_handle(rawptr(&a), FD_OPEN_ID, .Activate))
+	}
+	// Pre-armed answer is queued for host-thread poll without opening a native OS panel.
+	testing.expect(t, h.file_dialog.pending && !h.file_dialog.native_open && !h.file_dialog.armed.active)
+	testing.expect(t, host_poll_file_dialog(&h))
+	testing.expect_value(t, a.callbacks, 2)
+	testing.expect_value(t, a.last_status, File_Dialog_Status.Ok)
+	testing.expect_value(t, a.last_filter, 1)
+	testing.expect_value(t, len(a.last_paths), 2)
+	testing.expect_value(t, a.last_paths[0], "/tmp/p1.vdeck")
+	testing.expect_value(t, a.last_paths[1], "/tmp/p2.vdeck")
 }

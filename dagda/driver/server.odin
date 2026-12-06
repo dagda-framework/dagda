@@ -29,36 +29,19 @@ Socket_Poll_Result :: struct {
 	hup:   bool,
 }
 
-// Optional host hook for host-managed driver operations (such as inspecting
-// or answering a pending file dialog, capture, or permissions). Multiple hooks
-// can be registered with server_add_dispatch; they are consulted in
-// registration order until one returns handled == true.
-Extra_Dispatch_Proc :: #type proc(ctx: rawptr, line: string) -> (reply: string, applied: bool, handled: bool)
-
-Extra_Dispatch_Entry :: struct {
-	fn:  Extra_Dispatch_Proc,
-	ctx: rawptr,
-}
-
 // Server is a non-blocking Unix-domain socket server that runs on the host's
 // main thread so idle or partially written clients never stall UI rendering.
 Server :: struct {
-	active:          bool,
-	path:            string,
-	path_allocator:  mem.Allocator,
-	listen_fd:       Socket_Handle,
-	identity:        Endpoint_Identity,
-	clients:         [dynamic]Client_Conn,
-	extra_dispatches: [dynamic]Extra_Dispatch_Entry,
-}
-
-// server_add_dispatch registers an extension dispatch hook without replacing
-// previously registered hooks.
-server_add_dispatch :: proc(srv: ^Server, fn: Extra_Dispatch_Proc, ctx: rawptr) {
-	if srv == nil || fn == nil {
-		return
-	}
-	append(&srv.extra_dispatches, Extra_Dispatch_Entry{fn = fn, ctx = ctx})
+	active:         bool,
+	path:           string,
+	path_allocator: mem.Allocator,
+	listen_fd:      Socket_Handle,
+	identity:       Endpoint_Identity,
+	clients:        [dynamic]Client_Conn,
+	// Ops the host answers itself (see host_ops.odin), registered with
+	// server_register_op.
+	host_ops:       [MAX_HOST_OPS]Host_Op,
+	host_op_count:  int,
 }
 
 @(private = "package")
@@ -138,8 +121,6 @@ server_stop :: proc(srv: ^Server) {
 	}
 	delete(srv.clients)
 	srv.clients = nil
-	delete(srv.extra_dispatches)
-	srv.extra_dispatches = nil
 	if srv.listen_fd != INVALID_SOCKET_HANDLE {
 		close_socket(srv.listen_fd)
 		srv.listen_fd = INVALID_SOCKET_HANDLE
@@ -265,21 +246,18 @@ server_poll_source :: proc(
 						line := string(client.in_buf[:line_end])
 						reply: string
 						applied: bool
-						handled := false
-						for entry in srv.extra_dispatches {
-							if entry.fn != nil {
-								reply, applied, handled = entry.fn(entry.ctx, line)
-								if handled {
-									break
-								}
-							}
-						}
-						if !handled {
-							if use_edits {
+						// One scan names the operation for every route.
+						if op, scanned := scan_request(line); !scanned {
+							reply = reply_error("Malformed_Request")
+						} else {
+							if host_op, is_host := find_host_op(srv, op); is_host {
+								reply, applied = host_op.handle(host_op.ctx, frame^, op, line)
+							} else if use_edits {
 								reply, applied = dispatch_edits(frame^, handler, user_data, source, line)
 							} else {
 								reply, applied = dispatch(frame^, handler, user_data, line)
 							}
+							delete(op)
 						}
 
 						remaining := len(client.in_buf) - (nl + 1)

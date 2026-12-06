@@ -6,6 +6,7 @@ import "core:encoding/json"
 import "core:path/filepath"
 import "core:strings"
 import "core:sync"
+import "dagda:dagda"
 import "dagda:dagda/driver"
 import sdl "vendor:sdl3"
 
@@ -63,10 +64,26 @@ Save_Dialog_Options :: struct {
 @(private = "package")
 File_Dialog_Pending_Info :: struct {
 	pending:          bool,
+	native_open:      bool,
+	automated:        bool,
+	armed:            bool,
 	kind:             File_Dialog_Kind,
 	title:            string,
 	default_location: string,
 	allow_many:       bool,
+}
+
+// File_Dialog_Armed holds an optional pre-armed driver answer for the next
+// show_open_dialog / show_save_dialog call. On desktop backends, pre-arming an
+// answer (or enabling automated mode via {"op":"dialog-mode","automated":true})
+// prevents launching a native OS panel that SDL cannot dismiss programmatically.
+@(private = "package")
+File_Dialog_Armed :: struct {
+	active:        bool,
+	status:        File_Dialog_Status,
+	paths:         [dynamic]string,
+	filter_index:  int,
+	error_message: string,
 }
 
 // File_Dialog_Box is shared between the host thread and SDL's async native
@@ -77,7 +94,7 @@ File_Dialog_Pending_Info :: struct {
 File_Dialog_Box :: struct {
 	mu:            sync.Mutex,
 	ref_count:     int,
-	closed:        bool, // host closed or answered via driver
+	closed:        bool, // host closed or completed
 	completed:     bool, // result populated and ready for host delivery
 	status:        File_Dialog_Status,
 	paths:         [dynamic]string,
@@ -95,6 +112,8 @@ File_Dialog_Box :: struct {
 @(private = "package")
 File_Dialog_State :: struct {
 	pending:          bool,
+	native_open:      bool, // true while a real OS panel was launched via SDL3
+	automated_mode:   bool, // driver-requested automated mode (never launches native OS panel)
 	kind:             File_Dialog_Kind,
 	title:            string,
 	default_location: string,
@@ -103,6 +122,17 @@ File_Dialog_State :: struct {
 	user_data:        rawptr,
 	allocator:        runtime.Allocator,
 	box:              ^File_Dialog_Box,
+	armed:            File_Dialog_Armed,
+}
+
+@(private = "file")
+file_dialog_armed_clear :: proc(armed: ^File_Dialog_Armed, alloc: runtime.Allocator) {
+	for p in armed.paths {
+		delete(p, alloc)
+	}
+	delete(armed.paths)
+	delete(armed.error_message, alloc)
+	armed^ = {}
 }
 
 @(private = "package")
@@ -247,6 +277,7 @@ file_dialog_clear_local :: proc(d: ^File_Dialog_State) {
 	d.title = ""
 	d.default_location = ""
 	d.pending = false
+	d.native_open = false
 	d.allow_many = false
 	d.cb = nil
 	d.user_data = nil
@@ -261,22 +292,158 @@ file_dialog_clear_local :: proc(d: ^File_Dialog_State) {
 
 @(private = "package")
 file_dialog_destroy :: proc(d: ^File_Dialog_State) {
+	alloc := d.allocator.procedure != nil ? d.allocator : context.allocator
 	file_dialog_clear_local(d)
+	file_dialog_armed_clear(&d.armed, alloc)
 	d^ = {}
 }
 
 @(private = "package")
 file_dialog_pending_info :: proc(h: ^Host) -> File_Dialog_Pending_Info {
-	if h == nil || !h.file_dialog.pending {
+	if h == nil {
 		return {}
 	}
 	return {
-		pending          = true,
+		pending          = h.file_dialog.pending,
+		native_open      = h.file_dialog.native_open,
+		automated        = h.file_dialog.automated_mode,
+		armed            = h.file_dialog.armed.active,
 		kind             = h.file_dialog.kind,
 		title            = h.file_dialog.title,
 		default_location = h.file_dialog.default_location,
 		allow_many       = h.file_dialog.allow_many,
 	}
+}
+
+// file_dialog_build_native_box allocates and populates all C strings and filter
+// arrays required by SDL_ShowFileDialogWithProperties. Every allocation and
+// append is checked; on any failure, all partial allocations are freed and nil
+// is returned so the host never indexes a missing filter or launches with
+// truncated options.
+@(private = "package")
+file_dialog_build_native_box :: proc(
+	title: string,
+	loc: string,
+	filters: []File_Dialog_Filter,
+	wake_event: u32,
+	alloc: runtime.Allocator,
+) -> (box: ^File_Dialog_Box, ok: bool) {
+	b, box_err := new(File_Dialog_Box, alloc)
+	if box_err != nil || b == nil {
+		return nil, false
+	}
+	b^ = {
+		ref_count  = 1,
+		wake_event = wake_event,
+		allocator  = alloc,
+		ctx        = context,
+	}
+	b.c_filter_strs.allocator = alloc
+	defer if !ok {
+		file_dialog_box_release(b)
+	}
+
+	if len(title) > 0 {
+		ct, cerr := strings.clone_to_cstring(title, alloc)
+		if cerr != nil || ct == nil || len(string(ct)) != len(title) {
+			delete(ct, alloc)
+			return nil, false
+		}
+		b.c_title = ct
+	}
+	if len(loc) > 0 {
+		cl, cerr := strings.clone_to_cstring(loc, alloc)
+		if cerr != nil || cl == nil || len(string(cl)) != len(loc) {
+			delete(cl, alloc)
+			return nil, false
+		}
+		b.c_location = cl
+	}
+	if len(filters) > 0 {
+		cf, ferr := make([]sdl.DialogFileFilter, len(filters), alloc)
+		if ferr != nil || len(cf) != len(filters) {
+			delete(cf, alloc)
+			return nil, false
+		}
+		b.c_filters = cf
+		for f, i in filters {
+			cn, nerr := strings.clone_to_cstring(f.name, alloc)
+			if nerr != nil || cn == nil || len(string(cn)) != len(f.name) {
+				delete(cn, alloc)
+				return nil, false
+			}
+			prev_n := len(b.c_filter_strs)
+			_, anerr := append(&b.c_filter_strs, cn)
+			if anerr != nil || len(b.c_filter_strs) != prev_n + 1 {
+				delete(cn, alloc)
+				return nil, false
+			}
+
+			cp, perr := strings.clone_to_cstring(f.pattern, alloc)
+			if perr != nil || cp == nil || len(string(cp)) != len(f.pattern) {
+				delete(cp, alloc)
+				return nil, false
+			}
+			prev_p := len(b.c_filter_strs)
+			_, aperr := append(&b.c_filter_strs, cp)
+			if aperr != nil || len(b.c_filter_strs) != prev_p + 1 {
+				delete(cp, alloc)
+				return nil, false
+			}
+
+			b.c_filters[i] = {name = cn, pattern = cp}
+		}
+	}
+	ok = true
+	return b, true
+}
+
+// file_dialog_configure_props builds the SDL_PropertiesID for a native file
+// dialog, checking SDL_CreateProperties and every property setter so a failed
+// property call never launches a dialog with missing or wrong options.
+@(private = "package")
+file_dialog_configure_props :: proc(
+	window: ^sdl.Window,
+	kind: File_Dialog_Kind,
+	allow_many: bool,
+	box: ^File_Dialog_Box,
+) -> (props: sdl.PropertiesID, ok: bool) {
+	p := sdl.CreateProperties()
+	if p == 0 {
+		return 0, false
+	}
+	defer if !ok {
+		sdl.DestroyProperties(p)
+	}
+
+	if !sdl.SetPointerProperty(p, sdl.PROP_FILE_DIALOG_WINDOW_POINTER, window) {
+		return 0, false
+	}
+	if box.c_title != nil {
+		if !sdl.SetStringProperty(p, sdl.PROP_FILE_DIALOG_TITLE_STRING, box.c_title) {
+			return 0, false
+		}
+	}
+	if box.c_location != nil {
+		if !sdl.SetStringProperty(p, sdl.PROP_FILE_DIALOG_LOCATION_STRING, box.c_location) {
+			return 0, false
+		}
+	}
+	if len(box.c_filters) > 0 {
+		if !sdl.SetPointerProperty(p, sdl.PROP_FILE_DIALOG_FILTERS_POINTER, raw_data(box.c_filters)) {
+			return 0, false
+		}
+		if !sdl.SetNumberProperty(p, sdl.PROP_FILE_DIALOG_NFILTERS_NUMBER, i64(len(box.c_filters))) {
+			return 0, false
+		}
+	}
+	if kind == .Open {
+		if !sdl.SetBooleanProperty(p, sdl.PROP_FILE_DIALOG_MANY_BOOLEAN, allow_many) {
+			return 0, false
+		}
+	}
+	ok = true
+	return p, true
 }
 
 @(private = "file")
@@ -309,6 +476,7 @@ file_dialog_start :: proc(
 	}
 
 	h.file_dialog.pending = true
+	h.file_dialog.native_open = false
 	h.file_dialog.kind = kind
 	h.file_dialog.title = title_clone
 	h.file_dialog.default_location = loc
@@ -316,11 +484,62 @@ file_dialog_start :: proc(
 	h.file_dialog.cb = cb
 	h.file_dialog.user_data = user_data
 
-	// On headless SDL video drivers (dummy / offscreen) or unit hosts without a
-	// native window, keep the dialog pending for driver/test answers instead of
-	// invoking a live desktop portal.
+	// If the driver pre-armed an answer, consume it into an async host-thread
+	// box without launching a native OS panel.
+	if h.file_dialog.armed.active {
+		box, box_err := new(File_Dialog_Box, alloc)
+		if box_err != nil || box == nil {
+			file_dialog_clear_local(&h.file_dialog)
+			return false
+		}
+		armed := h.file_dialog.armed
+		h.file_dialog.armed = {}
+
+		status := armed.status
+		filter_idx := armed.filter_index
+		err_msg := armed.error_message
+		paths := armed.paths
+		if status == .Ok && len(paths) > 1 && !h.file_dialog.allow_many {
+			for p in paths {
+				delete(p, alloc)
+			}
+			delete(paths)
+			paths = nil
+			delete(err_msg, alloc)
+			status = .Error
+			filter_idx = -1
+			if msg, merr := strings.clone("Too many paths for single-select dialog", alloc); merr == nil {
+				err_msg = msg
+			} else {
+				err_msg = ""
+			}
+		}
+
+		box^ = {
+			ref_count     = 1, // host only (no SDL worker callback)
+			completed     = true,
+			status        = status,
+			paths         = paths,
+			filter_index  = filter_idx,
+			error_message = err_msg,
+			wake_event    = h.rebuild.event_type,
+			allocator     = alloc,
+			ctx           = context,
+		}
+		h.file_dialog.box = box
+		if box.wake_event != 0 {
+			ev: sdl.Event
+			ev.type = sdl.EventType(box.wake_event)
+			_ = sdl.PushEvent(&ev)
+		}
+		return true
+	}
+
+	// On headless SDL video drivers (dummy / offscreen), unit hosts without a
+	// native window, or when explicit automated dialog mode is active, keep the
+	// dialog pending for driver/test answers instead of launching an OS panel.
 	use_native := false
-	if h.window != nil {
+	if !h.file_dialog.automated_mode && h.window != nil {
 		drv_c := sdl.GetCurrentVideoDriver()
 		drv := drv_c != nil ? string(drv_c) : ""
 		use_native = len(drv) > 0 && drv != "dummy" && drv != "offscreen"
@@ -329,51 +548,25 @@ file_dialog_start :: proc(
 		return true
 	}
 
-	box, box_err := new(File_Dialog_Box, alloc)
-	if box_err != nil || box == nil {
+	box, box_ok := file_dialog_build_native_box(title, loc, filters, h.rebuild.event_type, alloc)
+	if !box_ok {
 		file_dialog_clear_local(&h.file_dialog)
 		return false
 	}
-	box^ = {
-		ref_count  = 2, // 1 for host, 1 for SDL callback
-		wake_event = h.rebuild.event_type,
-		allocator  = alloc,
-		ctx        = context,
-	}
-	box.c_filter_strs.allocator = alloc
-	if len(title) > 0 {
-		box.c_title, _ = strings.clone_to_cstring(title, alloc)
-	}
-	if len(loc) > 0 {
-		box.c_location, _ = strings.clone_to_cstring(loc, alloc)
-	}
-	if len(filters) > 0 {
-		box.c_filters = make([]sdl.DialogFileFilter, len(filters), alloc)
-		for f, i in filters {
-			cn, _ := strings.clone_to_cstring(f.name, alloc)
-			cp, _ := strings.clone_to_cstring(f.pattern, alloc)
-			append(&box.c_filter_strs, cn, cp)
-			box.c_filters[i] = {name = cn, pattern = cp}
-		}
-	}
-	h.file_dialog.box = box
 
-	props := sdl.CreateProperties()
+	props, props_ok := file_dialog_configure_props(h.window, kind, allow_many, box)
+	if !props_ok {
+		file_dialog_box_release(box)
+		file_dialog_clear_local(&h.file_dialog)
+		return false
+	}
 	defer sdl.DestroyProperties(props)
-	_ = sdl.SetPointerProperty(props, sdl.PROP_FILE_DIALOG_WINDOW_POINTER, h.window)
-	if box.c_title != nil {
-		_ = sdl.SetStringProperty(props, sdl.PROP_FILE_DIALOG_TITLE_STRING, box.c_title)
-	}
-	if box.c_location != nil {
-		_ = sdl.SetStringProperty(props, sdl.PROP_FILE_DIALOG_LOCATION_STRING, box.c_location)
-	}
-	if len(box.c_filters) > 0 {
-		_ = sdl.SetPointerProperty(props, sdl.PROP_FILE_DIALOG_FILTERS_POINTER, raw_data(box.c_filters))
-		_ = sdl.SetNumberProperty(props, sdl.PROP_FILE_DIALOG_NFILTERS_NUMBER, i64(len(box.c_filters)))
-	}
-	if kind == .Open {
-		_ = sdl.SetBooleanProperty(props, sdl.PROP_FILE_DIALOG_MANY_BOOLEAN, allow_many)
-	}
+
+	// Hand off one reference to SDL's async callback and keep one on the host.
+	box.ref_count = 2
+	h.file_dialog.box = box
+	h.file_dialog.native_open = true
+
 	sdl_type: sdl.FileDialogType = kind == .Open ? .OPENFILE : .SAVEFILE
 	sdl.ShowFileDialogWithProperties(sdl_type, file_dialog_sdl_cb, box, props)
 	return true
@@ -383,7 +576,7 @@ file_dialog_start :: proc(
 // macOS NSOpenPanel, Windows IFileDialog via SDL3) for the active host window.
 // Permitted call sites: host-thread action, key, and dialog callbacks.
 // Returns false outside host callbacks, inside App.view/canvas builders, if cb
-// is nil, or while another dialog is already pending.
+// is nil, while another dialog is already pending, or if setup fails.
 show_open_dialog :: proc(opts: Open_Dialog_Options, cb: File_Dialog_Callback, user_data: rawptr = nil) -> bool {
 	return file_dialog_start(
 		dispatch_host,
@@ -453,7 +646,7 @@ host_complete_file_dialog :: proc(
 	return true, needs_rebuild
 }
 
-// host_poll_file_dialog checks whether an async native SDL dialog callback has
+// host_poll_file_dialog checks whether an async native or pre-armed dialog has
 // completed and delivers its result on the host thread.
 @(private = "package")
 host_poll_file_dialog :: proc(h: ^Host) -> (needs_rebuild: bool) {
@@ -494,32 +687,120 @@ host_poll_file_dialog :: proc(h: ^Host) -> (needs_rebuild: bool) {
 	return needs_rebuild
 }
 
-// host_driver_dialog_dispatch handles {"op":"dialog"} and {"op":"dialog-answer", ...}
-// over the --socket driver so acceptance tests can inspect and answer pending
-// Open/Save dialogs deterministically without a person.
+// file_dialog_parse_driver_paths extracts validated driver-supplied paths into
+// out, checking every append so zero/partial allocation failures never produce
+// a truncated .Ok path list.
 @(private = "package")
-host_driver_dialog_dispatch :: proc(ctx: rawptr, line: string) -> (reply: string, applied: bool, handled: bool) {
+file_dialog_parse_driver_paths :: proc(
+	obj: json.Object,
+	out: ^[dynamic]string,
+	clone_strings: bool,
+	str_alloc: runtime.Allocator,
+) -> (err_code: string, ok: bool) {
+	if path_val, has_path := obj["path"]; has_path {
+		p_str, is_str := path_val.(json.String)
+		if !is_str || len(p_str) == 0 {
+			return "Invalid_Path", false
+		}
+		stored := p_str
+		if clone_strings {
+			cloned, cerr := strings.clone(p_str, str_alloc)
+			if cerr != nil || len(cloned) != len(p_str) {
+				delete(cloned, str_alloc)
+				return "Out_Of_Memory", false
+			}
+			stored = cloned
+		}
+		prev_len := len(out^)
+		_, aerr := append(out, stored)
+		if aerr != nil || len(out^) != prev_len + 1 {
+			if clone_strings {
+				delete(stored, str_alloc)
+			}
+			return "Out_Of_Memory", false
+		}
+		return "", true
+	}
+
+	if paths_val, has_paths := obj["paths"]; has_paths {
+		arr, is_arr := paths_val.(json.Array)
+		if !is_arr || len(arr) == 0 {
+			return "Invalid_Paths", false
+		}
+		for item in arr {
+			p_str, is_str := item.(json.String)
+			if !is_str || len(p_str) == 0 {
+				return "Invalid_Paths", false
+			}
+			stored := p_str
+			if clone_strings {
+				cloned, cerr := strings.clone(p_str, str_alloc)
+				if cerr != nil || len(cloned) != len(p_str) {
+					delete(cloned, str_alloc)
+					return "Out_Of_Memory", false
+				}
+				stored = cloned
+			}
+			prev_len := len(out^)
+			_, aerr := append(out, stored)
+			if aerr != nil || len(out^) != prev_len + 1 {
+				if clone_strings {
+					delete(stored, str_alloc)
+				}
+				return "Out_Of_Memory", false
+			}
+		}
+		return "", true
+	}
+
+	return "Missing_Dialog_Answer", false
+}
+
+// file_dialog_register_ops registers the dialog host operations on srv using
+// the shared named-op registry (aligned with #146 and #175).
+@(private = "package")
+file_dialog_register_ops :: proc(srv: ^driver.Server, h: ^Host) {
+	if srv == nil || h == nil {
+		return
+	}
+	_ = driver.server_register_op(srv, {
+		name   = "dialog",
+		access = .Read,
+		ctx    = h,
+		handle = host_driver_dialog_op,
+	})
+	_ = driver.server_register_op(srv, {
+		name   = "dialog-mode",
+		access = .Mutate,
+		ctx    = h,
+		handle = host_driver_dialog_op,
+	})
+	_ = driver.server_register_op(srv, {
+		name   = "dialog-answer",
+		access = .Mutate,
+		ctx    = h,
+		handle = host_driver_dialog_op,
+	})
+}
+
+// host_driver_dialog_op handles registered dialog host ops ("dialog",
+// "dialog-mode", and "dialog-answer") over the --socket driver.
+@(private = "package")
+host_driver_dialog_op :: proc(ctx: rawptr, frame: dagda.Frame, op: string, line: string) -> (reply: string, applied: bool) {
+	_ = frame
 	h := (^Host)(ctx)
 	if h == nil {
-		return "", false, false
+		return driver.reply_error("Host_Unavailable"), false
 	}
 	parsed, err := json.parse_string(line)
 	if err != nil {
-		return "", false, false
+		return driver.reply_error("Malformed_Request"), false
 	}
 	defer json.destroy_value(parsed)
 
 	obj, is_obj := parsed.(json.Object)
 	if !is_obj {
-		return "", false, false
-	}
-	op_val, has_op := obj["op"]
-	if !has_op {
-		return "", false, false
-	}
-	op, is_str := op_val.(json.String)
-	if !is_str {
-		return "", false, false
+		return driver.reply_error("Malformed_Request"), false
 	}
 
 	if op == "dialog" {
@@ -527,9 +808,16 @@ host_driver_dialog_dispatch :: proc(ctx: rawptr, line: string) -> (reply: string
 		b: strings.Builder
 		strings.builder_init(&b)
 		if !info.pending {
-			strings.write_string(&b, "{\"ok\":true,\"pending\":false}")
+			strings.write_string(&b, "{\"ok\":true,\"pending\":false,\"automated\":")
+			strings.write_string(&b, info.automated ? "true" : "false")
+			strings.write_string(&b, ",\"armed\":")
+			strings.write_string(&b, info.armed ? "true}" : "false}")
 		} else {
-			strings.write_string(&b, "{\"ok\":true,\"pending\":true,\"kind\":")
+			strings.write_string(&b, "{\"ok\":true,\"pending\":true,\"native_open\":")
+			strings.write_string(&b, info.native_open ? "true" : "false")
+			strings.write_string(&b, ",\"automated\":")
+			strings.write_string(&b, info.automated ? "true" : "false")
+			strings.write_string(&b, ",\"kind\":")
 			driver.write_json_string(&b, info.kind == .Open ? "open" : "save")
 			strings.write_string(&b, ",\"title\":")
 			driver.write_json_string(&b, info.title)
@@ -537,53 +825,49 @@ host_driver_dialog_dispatch :: proc(ctx: rawptr, line: string) -> (reply: string
 			driver.write_json_string(&b, info.default_location)
 			strings.write_string(&b, info.allow_many ? ",\"allow_many\":true}" : ",\"allow_many\":false}")
 		}
-		return strings.to_string(b), false, true
+		return strings.to_string(b), false
+	}
+
+	if op == "dialog-mode" {
+		auto_val, has_auto := obj["automated"]
+		auto_bool, is_bool := auto_val.(json.Boolean)
+		if !has_auto || !is_bool {
+			return driver.reply_error("Invalid_Dialog_Mode"), false
+		}
+		if h.file_dialog.pending && h.file_dialog.native_open {
+			return driver.reply_error("Native_Dialog_Open"), false
+		}
+		h.file_dialog.automated_mode = auto_bool
+		return strings.clone(auto_bool ? "{\"ok\":true,\"automated\":true}" : "{\"ok\":true,\"automated\":false}"), false
 	}
 
 	if op == "dialog-answer" {
-		if !h.file_dialog.pending {
-			return driver.reply_error("No_Pending_Dialog"), false, true
-		}
-		if cancel_val, has_cancel := obj["cancel"]; has_cancel {
-			if c_bool, ok := cancel_val.(json.Boolean); ok && c_bool {
-				_, needs_rebuild := host_complete_file_dialog(h, .Cancelled, nil, -1, "")
-				return strings.clone("{\"ok\":true,\"status\":\"cancelled\"}"), needs_rebuild, true
-			}
-		}
-		if err_val, has_err := obj["error"]; has_err {
-			if err_str, ok := err_val.(json.String); ok {
-				_, needs_rebuild := host_complete_file_dialog(h, .Error, nil, -1, err_str)
-				return strings.clone("{\"ok\":true,\"status\":\"error\"}"), needs_rebuild, true
-			}
-		}
-
-		paths: [dynamic]string
-		defer delete(paths)
-		if path_val, has_path := obj["path"]; has_path {
-			if p_str, ok := path_val.(json.String); ok && len(p_str) > 0 {
-				append(&paths, p_str)
+		arm := false
+		if arm_val, has_arm := obj["arm"]; has_arm {
+			if a_bool, is_bool := arm_val.(json.Boolean); is_bool {
+				arm = a_bool
 			} else {
-				return driver.reply_error("Invalid_Path"), false, true
+				return driver.reply_error("Invalid_Arm"), false
 			}
-		} else if paths_val, has_paths := obj["paths"]; has_paths {
-			arr, is_arr := paths_val.(json.Array)
-			if !is_arr || len(arr) == 0 {
-				return driver.reply_error("Invalid_Paths"), false, true
-			}
-			for item in arr {
-				p_str, ok := item.(json.String)
-				if !ok || len(p_str) == 0 {
-					return driver.reply_error("Invalid_Paths"), false, true
-				}
-				append(&paths, p_str)
-			}
-		} else {
-			return driver.reply_error("Missing_Dialog_Answer"), false, true
 		}
 
-		if len(paths) > 1 && !h.file_dialog.allow_many {
-			return driver.reply_error("Too_Many_Paths"), false, true
+		// Desktop safety policy: SDL3 has no dismissal handle for an already-open
+		// native OS panel, so never call the app callback while the OS panel stays
+		// modal. Callers on desktop backends must pre-arm (arm:true) or enable
+		// automated mode (dialog-mode) before opening the dialog.
+		if !arm {
+			if !h.file_dialog.pending {
+				return driver.reply_error("No_Pending_Dialog"), false
+			}
+			if h.file_dialog.native_open {
+				return driver.reply_error("Native_Dialog_Open"), false
+			}
+		} else if h.file_dialog.pending && h.file_dialog.native_open {
+			return driver.reply_error("Native_Dialog_Open"), false
 		}
+
+		alloc := h.file_dialog.allocator.procedure != nil ? h.file_dialog.allocator : context.allocator
+		h.file_dialog.allocator = alloc
 
 		filter_idx := -1
 		if f_val, has_f := obj["filter"]; has_f {
@@ -594,9 +878,75 @@ host_driver_dialog_dispatch :: proc(ctx: rawptr, line: string) -> (reply: string
 			}
 		}
 
+		if cancel_val, has_cancel := obj["cancel"]; has_cancel {
+			if c_bool, ok := cancel_val.(json.Boolean); ok && c_bool {
+				if arm {
+					file_dialog_armed_clear(&h.file_dialog.armed, alloc)
+					h.file_dialog.armed = {active = true, status = .Cancelled, filter_index = -1}
+					return strings.clone("{\"ok\":true,\"armed\":true,\"status\":\"cancelled\"}"), false
+				}
+				_, needs_rebuild := host_complete_file_dialog(h, .Cancelled, nil, -1, "")
+				return strings.clone("{\"ok\":true,\"status\":\"cancelled\"}"), needs_rebuild
+			}
+		}
+		if err_val, has_err := obj["error"]; has_err {
+			if err_str, ok := err_val.(json.String); ok {
+				if arm {
+					cloned_err, cerr := strings.clone(err_str, alloc)
+					if cerr != nil || len(cloned_err) != len(err_str) {
+						delete(cloned_err, alloc)
+						return driver.reply_error("Out_Of_Memory"), false
+					}
+					file_dialog_armed_clear(&h.file_dialog.armed, alloc)
+					h.file_dialog.armed = {
+						active        = true,
+						status        = .Error,
+						filter_index  = -1,
+						error_message = cloned_err,
+					}
+					return strings.clone("{\"ok\":true,\"armed\":true,\"status\":\"error\"}"), false
+				}
+				_, needs_rebuild := host_complete_file_dialog(h, .Error, nil, -1, err_str)
+				return strings.clone("{\"ok\":true,\"status\":\"error\"}"), needs_rebuild
+			}
+		}
+
+		paths: [dynamic]string
+		paths.allocator = arm ? alloc : context.allocator
+		parsed_ok := false
+		defer if !arm || !parsed_ok {
+			if arm {
+				for p in paths {
+					delete(p, alloc)
+				}
+			}
+			delete(paths)
+		}
+
+		err_code, ok_paths := file_dialog_parse_driver_paths(obj, &paths, arm, alloc)
+		if !ok_paths {
+			return driver.reply_error(err_code), false
+		}
+
+		if arm {
+			file_dialog_armed_clear(&h.file_dialog.armed, alloc)
+			h.file_dialog.armed = {
+				active       = true,
+				status       = .Ok,
+				paths        = paths,
+				filter_index = filter_idx,
+			}
+			parsed_ok = true
+			return strings.clone("{\"ok\":true,\"armed\":true,\"status\":\"ok\"}"), false
+		}
+
+		if len(paths) > 1 && !h.file_dialog.allow_many {
+			return driver.reply_error("Too_Many_Paths"), false
+		}
+
 		_, needs_rebuild := host_complete_file_dialog(h, .Ok, paths[:], filter_idx, "")
-		return strings.clone("{\"ok\":true,\"status\":\"ok\"}"), needs_rebuild, true
+		return strings.clone("{\"ok\":true,\"status\":\"ok\"}"), needs_rebuild
 	}
 
-	return "", false, false
+	return driver.reply_error("Unknown_Operation"), false
 }

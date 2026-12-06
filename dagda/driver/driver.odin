@@ -454,6 +454,100 @@ single_object :: proc(line: string) -> bool {
 	}
 }
 
+// scan_request is the one reading of a request's operation that every
+// router uses: the server, dispatch, dispatch_edits, host operations and any
+// authorization gate. In a single tokenizer pass it checks that line is valid
+// UTF-8 holding exactly one JSON object, and returns the object's top-level
+// "op" with JSON escapes decoded ("capt\u0075re" is "capture"), owned by
+// allocator. ok is false for anything else: not one object, no "op", an "op"
+// that is not a string, or more than one top-level "op" (spelled alike or
+// escaped differently), which would leave the operation ambiguous. Requests
+// that fail answer Malformed_Request.
+scan_request :: proc(line: string, allocator := context.allocator) -> (op: string, ok: bool) {
+	if !utf8.valid_string(line) {
+		return "", false
+	}
+	t := json.make_tokenizer(line, .JSON, true)
+	depth := 0
+	started := false
+	expect_key := false
+	key_is_op := false
+	value_is_op := false
+	found := false
+	defer if !ok && found {
+		delete(op, allocator)
+		op = ""
+	}
+	for {
+		token, err := json.get_token(&t)
+		if token.kind == .EOF {
+			ok = started && depth == 0 && found
+			return
+		}
+		if err != .None || token.kind == .Invalid || token.kind == .Ident {
+			return
+		}
+		if !started {
+			if token.kind != .Open_Brace {
+				return
+			}
+			started = true
+			depth = 1
+			expect_key = true
+			continue
+		}
+		if depth == 0 {
+			return // a second value after the object
+		}
+		if value_is_op {
+			value_is_op = false
+			if token.kind != .String {
+				return
+			}
+			v, perr := json.parse_string(token.text, .JSON, true, allocator)
+			if perr != .None {
+				return
+			}
+			s, is_str := v.(json.String)
+			if !is_str {
+				json.destroy_value(v, allocator)
+				return
+			}
+			op = string(s)
+			found = true
+			continue
+		}
+		#partial switch token.kind {
+		case .Open_Brace, .Open_Bracket:
+			depth += 1
+		case .Close_Brace, .Close_Bracket:
+			depth -= 1
+			if depth < 0 {
+				return
+			}
+		case .String:
+			if depth == 1 && expect_key {
+				key_is_op = is_key_name(token.text, "op")
+			}
+		case .Colon:
+			if depth == 1 {
+				if key_is_op {
+					if found {
+						return // a second top-level "op"
+					}
+					value_is_op = true
+				}
+				key_is_op = false
+				expect_key = false
+			}
+		case .Comma:
+			if depth == 1 {
+				expect_key = true
+			}
+		}
+	}
+}
+
 get_string :: proc(obj: json.Object, key: string) -> (string, bool) {
 	v, ok := obj[key]
 	if !ok {

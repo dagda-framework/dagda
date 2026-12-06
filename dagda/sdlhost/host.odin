@@ -2862,7 +2862,7 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 		if !driver.server_start(&srv, opts.socket_path) {
 			return 1
 		}
-		driver.server_add_dispatch(&srv, host_driver_dialog_dispatch, &h)
+		file_dialog_register_ops(&srv, &h)
 	}
 	defer driver.server_stop(&srv)
 
