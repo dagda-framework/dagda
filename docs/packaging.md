@@ -10,8 +10,9 @@ can install on a machine with no developer tools:
 | Windows x64 | `<exe>-<version>-windows-x64-setup.exe` (Inno Setup installer) | the app folder and a portable `.zip` |
 
 Each package carries the app's SDL3, FreeType and their dependencies, an
-icon, the document types the app declares, and the license files the
-packager could find (`THIRD-PARTY.txt`). It uses only the Python 3.9+
+icon, the document types the app declares, and `THIRD-PARTY.txt` with a
+`licenses/` folder: the notice of every bundled library, plus the notices of
+everything compiled into the executable (see [Notices](#notices)). It uses only the Python 3.9+
 standard library, so the same script works for every app built on Dagda.
 
 ## 1. Describe the app: `package.json`
@@ -50,6 +51,22 @@ Keep one manifest beside your app. The counter's is
 | `opens_files` | `true` if the app accepts a document path as its first argument. Adds `%f` to the Linux `Exec` line and `"%1"` to the Windows open command. Leave it `false` until your app parses that argument: `sdlhost.parse_cli_args` rejects unknown arguments today. |
 | `windows.app_id` | A GUID made once (`python3 -c "import uuid; print('{%s}' % str(uuid.uuid4()).upper())"`). Windows uses it to recognise upgrades; never change it. |
 | `linux.fonts` | `["auto"]` bundles Liberation Sans from the build machine; or list `.ttf` paths. The launcher points `DAGDA_FONT` at it unless the user set one. macOS and Windows use their system fonts. |
+| `notices` | Optional: `[{"component": "My parser", "file": "third_party/parser/LICENSE"}]`, for code your app compiles in itself, and your app's own license if you ship it. Paths are relative to the manifest. |
+
+### Notices
+
+`THIRD-PARTY.txt` has two parts. **Bundled files**: each shared library,
+with the license its package manager installed (dpkg, pacman or rpm on
+Linux, Homebrew on macOS, vcpkg on Windows) and the font license on Linux.
+**Compiled into the executable**: always Dagda's `LICENSE` (Apache-2.0),
+the pinned Odin compiler's `LICENSE` (its core, base and runtime packages
+are in every Odin program), every file in Dagda's `LICENSES/` folder, and
+your manifest's `notices`. Packaging fails if any of these is missing.
+
+When Dagda starts compiling in third-party code or data, its license goes in
+`LICENSES/` (for an Odin vendor package, `LICENSES/<package>-<SPDX>.txt`); a
+unit test fails if `dagda/` imports a vendor package that statically links a
+library and has no file there.
 
 ## 2. Build, then package
 
@@ -223,9 +240,16 @@ That smoke:
   manual run per platform on a fresh VM or machine, plus a browser download
   (to get the quarantine / Mark-of-the-Web behaviour), completes the
   picture.
-- **Licenses.** The packager copies the license files it can find and marks
-  any it could not (`NOT FOUND` in `THIRD-PARTY.txt`). Review them before
-  distributing.
+- **Licenses.** The packager copies the license files it can find, marks
+  any it could not (`NOT FOUND` in `THIRD-PARTY.txt`) and adds the notices
+  for code compiled into the executable. A person still has to review them
+  before distributing. In particular, the Linux packages bundle LGPL
+  libraries from the build distribution (on Ubuntu: ALSA, PulseAudio,
+  libsndfile, mpg123, LAME, FriBidi, libsystemd, AppArmor, libdecor). LGPL
+  lets you ship them because they stay replaceable shared libraries, but
+  it also requires you to make their source available (with the package or
+  as a written offer). The source is the distribution's source packages at
+  the versions `THIRD-PARTY.txt` records.
 
 ## Known limits
 

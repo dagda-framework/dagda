@@ -19,7 +19,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
 
-from dagda_package import icons, linux, macos, manifest, pe, windows  # noqa: E402
+from dagda_package import icons, linux, macos, manifest, notices, pe, windows  # noqa: E402
 from dagda_package.util import OUT_MARKER, PackagingError, fresh_dir, prepare_out, remove_output, run  # noqa: E402
 
 COUNTER = ROOT / "examples" / "counter" / "package.json"
@@ -271,6 +271,86 @@ class WindowsTests(unittest.TestCase):
         self.assertEqual(info.machine, 0x8664)
         self.assertIn("sdl3.dll", names)
         self.assertIn("kernel32.dll", names)
+
+
+class StaticNoticeTests(unittest.TestCase):
+    def fake_repo(self, t: Path) -> Path:
+        (t / "LICENSE").write_text("Apache License 2.0")
+        (t / "dagda.lock").write_text(json.dumps({"odin": {"version": "dev-test"}}))
+        (t / ".tools" / "odin-dev-test").mkdir(parents=True)
+        (t / ".tools" / "odin-dev-test" / "LICENSE").write_text("zlib")
+        (t / "LICENSES").mkdir()
+        (t / "LICENSES" / "Unicode-3.0.txt").write_text("UNICODE LICENSE V3")
+        (t / "LICENSES" / ".hidden").write_text("ignored")
+        return t
+
+    def test_dagda_odin_and_licenses_dir_are_always_included(self):
+        with tempfile.TemporaryDirectory() as t:
+            repo = self.fake_repo(Path(t))
+            app = notices.Notice("My app's parser", repo / "LICENSE")
+            got = notices.static_notices([app], repo)
+            self.assertEqual([n.component for n in got],
+                             ["Dagda", "Odin core, base and runtime packages", "Unicode-3.0", "My app's parser"])
+            self.assertEqual(got[1].file, repo / ".tools" / "odin-dev-test" / "LICENSE")
+
+    def test_missing_odin_license_is_an_error(self):
+        with tempfile.TemporaryDirectory() as t:
+            repo = self.fake_repo(Path(t))
+            (repo / ".tools" / "odin-dev-test" / "LICENSE").unlink()
+            with self.assertRaises(PackagingError) as cm:
+                notices.static_notices([], repo)
+            self.assertIn("setup-odin", str(cm.exception))
+
+    def test_written_into_third_party_list(self):
+        with tempfile.TemporaryDirectory() as t:
+            repo = self.fake_repo(Path(t))
+            lic = Path(t) / "app-LICENSE.txt"
+            lic.write_text("MIT")
+            m = manifest.load(write_manifest(Path(t), notices=[{"component": "Example parser", "file": str(lic)}]))
+            lines = []
+            notices.add_static_notices(lines, m, Path(t) / "out" / "licenses", "licenses/", "counter.exe", repo)
+            text = "\n".join(lines)
+            self.assertIn("Compiled into counter.exe:", text)
+            for want in ("Dagda", "Odin core, base and runtime packages", "Example parser"):
+                self.assertIn(want, text)
+            for line in lines:
+                if line.strip().startswith("license: licenses/"):
+                    self.assertTrue((Path(t) / "out" / line.split("license: ", 1)[1]).is_file(), line)
+
+    def test_manifest_notice_validation(self):
+        with tempfile.TemporaryDirectory() as t:
+            for bad, message in [({"component": "x", "file": "missing.txt"}, "not found"),
+                                 ({"component": "x"}, "file"), ("LICENSE", "must be an object")]:
+                with self.subTest(bad=bad), self.assertRaises(PackagingError) as cm:
+                    manifest.load(write_manifest(Path(t), notices=[bad]))
+                self.assertIn(message, str(cm.exception))
+
+
+class RepositoryNoticeTests(unittest.TestCase):
+    # Odin vendor packages that are only bindings to a shared library the
+    # packager bundles with that library's own notice. Every other vendor
+    # package compiles third-party code into the app executable.
+    BINDINGS_ONLY = {"sdl3"}
+
+    def test_statically_linked_vendor_packages_have_a_notice_in_LICENSES(self):
+        import re
+        imported = set()
+        for f in (ROOT / "dagda").rglob("*.odin"):
+            imported |= set(re.findall(r'"vendor:([A-Za-z0-9_]+)', f.read_text(encoding="utf-8")))
+        lic_dir = ROOT / "LICENSES"
+        have = {p.name.lower() for p in lic_dir.iterdir()} if lic_dir.is_dir() else set()
+        for pkg in sorted(imported - self.BINDINGS_ONLY):
+            with self.subTest(vendor=pkg):
+                self.assertTrue(any(n.startswith(pkg.lower()) for n in have),
+                                f"dagda/ imports vendor:{pkg}, which is compiled into every app; add its license "
+                                f"as LICENSES/{pkg}-<SPDX>.txt so dagda-package ships it")
+
+    def test_unicode_derived_tables_ship_the_unicode_license(self):
+        derived = [f for f in (ROOT / "dagda").rglob("*.odin")
+                   if "Unicode Character Database" in f.read_text(encoding="utf-8")]
+        if derived:
+            self.assertTrue((ROOT / "LICENSES" / "Unicode-3.0.txt").is_file(),
+                            f"{derived[0]} is derived from Unicode data; LICENSES/Unicode-3.0.txt must ship with it")
 
 
 class OutputOwnershipTests(unittest.TestCase):

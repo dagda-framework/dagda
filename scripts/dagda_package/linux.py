@@ -25,6 +25,7 @@ from pathlib import Path
 from xml.sax.saxutils import escape
 
 from .manifest import Manifest
+from .notices import add_static_notices
 from .util import PackagingError, copy_file, fresh_dir, log, remove_output, run, write_text
 
 # Libraries the host system must provide; everything else the app links
@@ -125,6 +126,37 @@ def owning_license_files(path: Path) -> list[Path]:
             if d.is_dir():
                 return sorted(x for x in d.iterdir() if x.is_file())
     return []
+
+
+def owning_package(path: str | Path) -> str | None:
+    """Best-effort: the distribution package (and source package) providing `path`, with versions.
+
+    Recorded in THIRD-PARTY.txt so a publisher can meet source-availability
+    terms (LGPL) for the exact versions bundled.
+    """
+    real = Path(os.path.realpath(path))
+    s = str(real)
+    candidates = [s, s[4:] if s.startswith("/usr/") else "/usr" + s]
+    if _which("dpkg-query"):
+        for c in candidates:
+            p = subprocess.run(["dpkg-query", "-S", c], capture_output=True, text=True)
+            if p.returncode == 0 and p.stdout:
+                pkg = p.stdout.split(":", 1)[0].strip()
+                q = subprocess.run(["dpkg-query", "-W", "-f",
+                                    "${Package} ${Version} (source package ${source:Package} ${source:Version})", pkg],
+                                   capture_output=True, text=True)
+                if q.returncode == 0 and q.stdout.strip():
+                    return q.stdout.strip()
+    if _which("pacman"):
+        p = subprocess.run(["pacman", "-Qo", str(real)], capture_output=True, text=True)
+        if p.returncode == 0 and " is owned by " in p.stdout:
+            return p.stdout.split(" is owned by ", 1)[1].strip()
+    if _which("rpm"):
+        p = subprocess.run(["rpm", "-qf", "--qf", "%{NAME} %{VERSION}-%{RELEASE} (source package %{SOURCERPM})",
+                            str(real)], capture_output=True, text=True)
+        if p.returncode == 0 and p.stdout.strip():
+            return p.stdout.strip()
+    return None
 
 
 def find_fonts(spec: list[str]) -> list[Path]:
@@ -292,6 +324,9 @@ def package(m: Manifest, binary: Path, out: Path, *, appimage: bool = True,
         run([patchelf, "--set-rpath", "$ORIGIN", dst], quiet=True)
         lic = owning_license_files(src)
         notices.append(f"{soname}  (from {os.path.realpath(src)})")
+        pkg = owning_package(src)
+        if pkg:
+            notices.append(f"    package: {pkg}")
         for f in lic:
             name = f"{soname}--{f.name}"
             copy_file(f, doc_dir / "licenses" / name, 0o644)
@@ -321,6 +356,7 @@ def package(m: Manifest, binary: Path, out: Path, *, appimage: bool = True,
         write_text(stage / "share" / "mime" / "packages" / f"{m.id}.xml", mime_xml(m))
     for size, png in m.icons.items():
         copy_file(png, stage / "share" / "icons" / "hicolor" / f"{size}x{size}" / "apps" / f"{m.id}.png", 0o644)
+    add_static_notices(notices, m, doc_dir / "licenses", f"share/doc/{m.id}/licenses/", m.executable)
     write_text(doc_dir / "THIRD-PARTY.txt", "\n".join(notices) + "\n")
     write_text(stage / "install.sh", _fill(INSTALL_SH, m), 0o755)
     write_text(stage / "uninstall.sh", _fill(UNINSTALL_SH, m), 0o755)
