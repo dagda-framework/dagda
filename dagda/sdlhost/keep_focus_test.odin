@@ -37,6 +37,7 @@ Keep_Focus_App :: struct {
 	editable_ids:   [2]dagda.Object_Id,
 	edge_zones:     [1]Edge_Zone,
 	elements:       [5]dagda.Canvas_Element,
+	include_shape:  bool,
 }
 
 @(private = "file")
@@ -64,11 +65,15 @@ kf_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 		{info = {id = KF_FIELD_1, role = "field.1"}, kind = .Label, text = a.text1, bounds = {x = 40, y = 40, width = 560, height = 80}},
 		{info = {id = KF_FIELD_2, role = "field.2"}, kind = .Label, text = a.text2, bounds = {x = 40, y = 140, width = 560, height = 80}},
 		{info = {id = KF_OUT_BTN, role = "btn.out"}, kind = .Button, text = "Out", bounds = {x = 40, y = 260, width = 120, height = 40}},
-		{info = {id = 5, role = "shape"}, kind = .Rectangle, bounds = {x = 200, y = 340, width = 140, height = 100}},
 		// Status-bar region is y >= 400: empty space on left, actionable button on right.
 		{info = {id = KF_BTN, role = "bar.btn"}, kind = .Button, text = "Bar", bounds = {x = 460, y = 416, width = 140, height = 44}},
+		{info = {id = 5, role = "shape"}, kind = .Rectangle, bounds = {x = 200, y = 340, width = 140, height = 100}},
 	}
-	return {size = {width = 640, height = 480}, elements = a.elements[:]}
+	elements := a.elements[:4]
+	if a.include_shape {
+		elements = a.elements[:]
+	}
+	return {size = {width = 640, height = 480}, elements = elements}
 }
 
 @(private = "file")
@@ -402,6 +407,7 @@ test_shape_edges_apply_text_focus_policy :: proc(t: ^testing.T) {
 	for with_hook in ([?]bool{false, true}) {
 		a: Keep_Focus_App
 		kf_init(&a)
+		a.include_shape = true
 		defer kf_destroy(&a)
 		h := kf_make_host(t, &a, with_hook)
 		defer {
