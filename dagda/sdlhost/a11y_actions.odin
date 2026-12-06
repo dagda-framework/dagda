@@ -118,7 +118,7 @@ a11y_action_select :: proc(h: ^Host, id: dagda.Object_Id, start16: int, len16: i
 	if !found || dagda.is_composing(&h.text_edit.session) {
 		return false
 	}
-	lo, hi := a11y_u16_range_to_bytes(el.text, start16, len16)
+	lo, hi := a11y_utf16_range_to_grapheme_bytes(el.text, start16, len16)
 	dagda.set_caret(&h.text_edit.session, el.text, lo, false)
 	dagda.set_caret(&h.text_edit.session, el.text, hi, true)
 	h.text_edit.has_preferred_x = false

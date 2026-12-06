@@ -8,7 +8,7 @@ import "dagda:dagda"
 // (ITextProvider / ITextRangeProvider / BSTR). Supplementary Unicode scalars
 // (> 0xFFFF, e.g. emoji) occupy 4 UTF-8 bytes and 2 UTF-16 code units (a surrogate pair).
 
-a11y_utf16_len :: proc(s: string) -> int {
+a11y_utf16_len :: proc "contextless" (s: string) -> int {
 	units := 0
 	pos := 0
 	for pos < len(s) {
@@ -22,7 +22,7 @@ a11y_utf16_len :: proc(s: string) -> int {
 	return units
 }
 
-a11y_utf8_byte_to_utf16_offset :: proc(s: string, byte_offset: int) -> int {
+a11y_utf8_byte_to_utf16_offset :: proc "contextless" (s: string, byte_offset: int) -> int {
 	if byte_offset <= 0 {
 		return 0
 	}
@@ -44,7 +44,7 @@ a11y_utf8_byte_to_utf16_offset :: proc(s: string, byte_offset: int) -> int {
 // UTF-8 rune boundary byte offset. An offset landing on the trailing (low)
 // surrogate of a surrogate pair floors to the start of that supplementary rune
 // so surrogate pairs are never split.
-a11y_utf16_offset_to_utf8_byte :: proc(s: string, utf16_offset: int) -> int {
+a11y_utf16_offset_to_utf8_byte :: proc "contextless" (s: string, utf16_offset: int) -> int {
 	if utf16_offset <= 0 {
 		return 0
 	}
@@ -157,4 +157,28 @@ a11y_utf16_step_char :: proc(units: []u16, offset: int, delta: int) -> (new_offs
 		moved = -moved
 	}
 	return pos, moved
+}
+
+// a11y_utf16_range_to_grapheme_bytes converts an AppKit range to grapheme-aligned
+// UTF-8 bytes: the start rounds down and the end rounds up to a boundary.
+a11y_utf16_range_to_grapheme_bytes :: proc(s: string, location: int, length: int) -> (start: int, end: int) {
+	start = dagda.clamp_grapheme_boundary(s, a11y_utf16_offset_to_utf8_byte(s, location))
+	if length <= 0 {
+		return start, start // a caret stays collapsed
+	}
+	raw_end := a11y_utf16_offset_to_utf8_byte(s, location + length)
+	end = dagda.clamp_grapheme_boundary(s, raw_end)
+	if end < raw_end {
+		for end < len(s) {
+			_, size := utf8.decode_rune_in_string(s[end:])
+			if size <= 0 {break}
+			next := end + size
+			if dagda.clamp_grapheme_boundary(s, next) == next {
+				end = next
+				break
+			}
+			end = next
+		}
+	}
+	return start, max(start, end)
 }

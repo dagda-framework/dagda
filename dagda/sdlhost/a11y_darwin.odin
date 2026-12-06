@@ -726,7 +726,7 @@ el_perform_press :: proc "c" (self: Obj, _: objc.SEL) -> bool {
 el_number_of_characters :: proc "c" (self: Obj, _: objc.SEL) -> NS.Integer {
 	_, n := live_node(self)
 	if n == nil || !is_text(n) {return 0}
-	return NS.Integer(a11y_u16_len(n.value))
+	return NS.Integer(a11y_utf16_len(n.value))
 }
 
 @(private = "file")
@@ -735,8 +735,8 @@ el_selected_range :: proc "c" (self: Obj, _: objc.SEL) -> NS.Range {
 	if n == nil || !is_text(n) {return {}}
 	anchor, caret, ok := selection_of(h, n.id)
 	if !ok {return {}}
-	a := a11y_u16_from_byte(n.value, min(anchor, caret))
-	b := a11y_u16_from_byte(n.value, max(anchor, caret))
+	a := a11y_utf8_byte_to_utf16_offset(n.value, min(anchor, caret))
+	b := a11y_utf8_byte_to_utf16_offset(n.value, max(anchor, caret))
 	return {NS.UInteger(a), NS.UInteger(b - a)}
 }
 
@@ -745,7 +745,7 @@ el_set_selected_range :: proc "c" (self: Obj, _: objc.SEL, r: NS.Range) {
 	h, n := live_node(self)
 	trace_call("setAccessibilitySelectedTextRange:", n)
 	if n == nil || !can_edit(n) || refuse_while_composing(h, n) {return}
-	total := NS.UInteger(a11y_u16_len(n.value))
+	total := NS.UInteger(a11y_utf16_len(n.value))
 	if r.location > total || r.length > total - r.location {
 		raise_ax_error(AX_ERROR_ILLEGAL_ARGUMENT, "dagda: range is outside the text")
 		return
@@ -798,17 +798,17 @@ el_insertion_line :: proc "c" (self: Obj, _: objc.SEL) -> NS.Integer {
 el_visible_range :: proc "c" (self: Obj, _: objc.SEL) -> NS.Range {
 	_, n := live_node(self)
 	if n == nil || !is_text(n) {return {}}
-	return {0, NS.UInteger(a11y_u16_len(n.value))}
+	return {0, NS.UInteger(a11y_utf16_len(n.value))}
 }
 
 @(private = "file")
 range_text :: proc "contextless" (n: ^A11y_Model_Node, r: NS.Range) -> (string, bool) {
-	total := a11y_u16_len(n.value)
+	total := a11y_utf16_len(n.value)
 	if int(r.location) > total || int(r.location + r.length) > total {
 		return "", false
 	}
-	a := a11y_u16_to_byte(n.value, int(r.location))
-	b := a11y_u16_to_byte(n.value, int(r.location + r.length))
+	a := a11y_utf16_offset_to_utf8_byte(n.value, int(r.location))
+	b := a11y_utf16_offset_to_utf8_byte(n.value, int(r.location + r.length))
 	return n.value[a:max(a, b)], true
 }
 
@@ -836,7 +836,7 @@ el_attributed_string_for_range :: proc "c" (self: Obj, _: objc.SEL, r: NS.Range)
 el_line_for_index :: proc "c" (self: Obj, _: objc.SEL, index: NS.Integer) -> NS.Integer {
 	_, n := live_node(self)
 	if n == nil || !is_text(n) {return 0}
-	return NS.Integer(line_of_byte(n.value, a11y_u16_to_byte(n.value, int(index))))
+	return NS.Integer(line_of_byte(n.value, a11y_utf16_offset_to_utf8_byte(n.value, int(index))))
 }
 
 @(private = "file")
@@ -855,8 +855,8 @@ el_range_for_line :: proc "c" (self: Obj, _: objc.SEL, line: NS.Integer) -> NS.R
 	if idx := strings.index_byte(s[start:], '\n'); idx >= 0 {
 		end = start + idx + 1 // include the line break, as NSTextView does
 	}
-	a := a11y_u16_from_byte(s, start)
-	return {NS.UInteger(a), NS.UInteger(a11y_u16_from_byte(s, end) - a)}
+	a := a11y_utf8_byte_to_utf16_offset(s, start)
+	return {NS.UInteger(a), NS.UInteger(a11y_utf8_byte_to_utf16_offset(s, end) - a)}
 }
 
 @(private = "file")
@@ -865,13 +865,13 @@ el_range_for_index :: proc "c" (self: Obj, _: objc.SEL, index: NS.Integer) -> NS
 	if n == nil || !is_text(n) {return {}}
 	context = g_context
 	s := n.value
-	b := dagda.clamp_grapheme_boundary(s, a11y_u16_to_byte(s, int(index)))
+	b := dagda.clamp_grapheme_boundary(s, a11y_utf16_offset_to_utf8_byte(s, int(index)))
 	if b >= len(s) {
-		return {NS.UInteger(a11y_u16_len(s)), 0}
+		return {NS.UInteger(a11y_utf16_len(s)), 0}
 	}
-	_, e := a11y_u16_range_to_bytes(s, a11y_u16_from_byte(s, b), 1)
-	a := a11y_u16_from_byte(s, b)
-	return {NS.UInteger(a), NS.UInteger(a11y_u16_from_byte(s, e) - a)}
+	_, e := a11y_utf16_range_to_grapheme_bytes(s, a11y_utf8_byte_to_utf16_offset(s, b), 1)
+	a := a11y_utf8_byte_to_utf16_offset(s, b)
+	return {NS.UInteger(a), NS.UInteger(a11y_utf8_byte_to_utf16_offset(s, e) - a)}
 }
 
 // el_frame_for_range reports the caret rectangle for a collapsed range at the
@@ -882,7 +882,7 @@ el_frame_for_range :: proc "c" (self: Obj, _: objc.SEL, r: NS.Range) -> NS.Rect 
 	if n == nil {return {}}
 	context = g_context
 	if _, caret, ok := selection_of(h, n.id); ok && is_text(n) && r.length == 0 {
-		if a11y_u16_to_byte(n.value, int(r.location)) == caret {
+		if a11y_utf16_offset_to_utf8_byte(n.value, int(r.location)) == caret {
 			cx, cy, px := text_edit_caret_pos(&h.text_edit, &h.font, h.frame, n.bounds, n.value, .Multi_Line in n.states)
 			return window_rect_to_screen(&h.a11y, {x = cx, y = cy, width = 1, height = max(px, 1)})
 		}
