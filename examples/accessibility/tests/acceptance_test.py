@@ -205,9 +205,9 @@ def run_atspi_worker(bin_path: Path, video_driver: str) -> None:
         stderr=subprocess.PIPE,
     )
     reg_err = start_stderr_collector(reg_proc.stderr)
-    wait_for_registry(reg_proc, reg_err, timeout=8.0)
 
     try:
+        wait_for_registry(reg_proc, reg_err, timeout=8.0)
         with tempfile.TemporaryDirectory(prefix="dagda-a11y-") as td:
             sock_path = os.path.join(td, "x.sock")
             env = os.environ.copy()
@@ -358,11 +358,15 @@ def run_atspi_worker(bin_path: Path, video_driver: str) -> None:
                     proc.kill()
                     proc.wait(timeout=3)
     finally:
-        reg_proc.terminate()
-        try:
+        if reg_proc.poll() is None:
+            reg_proc.terminate()
+            try:
+                reg_proc.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                reg_proc.kill()
+                reg_proc.wait(timeout=3)
+        else:
             reg_proc.wait(timeout=3)
-        except subprocess.TimeoutExpired:
-            reg_proc.kill()
     print(f"PASS: AT-SPI2 acceptance ({video_driver})")
 
 
