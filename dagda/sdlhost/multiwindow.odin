@@ -362,7 +362,7 @@ open_window :: proc(session: ^Window_Session, app: App) -> (id: Window_Id, handl
 		return 0, {}, false
 	}
 	slot.sdl_window_id = sdl.GetWindowID(h.window)
-	host_init_window_resources(h, session.opts.control_stdin)
+	host_init_window_resources(h, session.opts.control_stdin, session.opts.reduced_motion)
 
 	if !host_rebuild_frame(h) {
 		multi_window_destroy(slot)
@@ -725,6 +725,57 @@ multi_flush_hover :: proc(session: ^Window_Session) {
 		callback_host = h
 		active_dispatch_window_id = slot.id
 		_ = hover_flush(h)
+		callback_host = prev_cb
+		active_dispatch_window_id = prev_wid
+	}
+}
+
+// multi_tick_windows runs per-window periodic updates (selection sync, a11y,
+// caret blink, tooltip timers, transitions, and redraw present) under re-entrancy
+// guards so every open window receives the same host ticks as single-window run.
+@(private = "package")
+multi_tick_windows :: proc(session: ^Window_Session, ticks: u64, anim_dt_ms: f32) {
+	if session == nil || !session.running {
+		return
+	}
+	multi_dispatch_enter(session)
+	defer multi_dispatch_leave(session)
+	for i := 0; session.running && i < len(session.windows); i += 1 {
+		slot := session.windows[i]
+		if slot.closing {
+			continue
+		}
+		h := &slot.host
+		prev_cb := callback_host
+		prev_wid := active_dispatch_window_id
+		callback_host = h
+		active_dispatch_window_id = slot.id
+
+		if !host_sync_text_selection(h) {
+			session.exit_code = 1
+			session.running = false
+		}
+		if session.running && !slot.closing && h.a11y.active {
+			a11y_sync(h)
+			a11y_poll(h)
+			if h.a11y.rebuild_failed {
+				session.exit_code = 1
+				session.running = false
+			}
+		}
+		if session.running && !slot.closing && h.text_edit.focused && caret_blink_tick(&h.caret_blink, ticks) {
+			h.needs_redraw = true
+		}
+		if session.running && !slot.closing && tooltip_update(h, ticks) {
+			h.needs_redraw = true
+		}
+		if session.running && !slot.closing && anim_dt_ms > 0 {
+			_ = transition_advance(h, anim_dt_ms)
+		}
+		if session.running && !slot.closing && h.needs_redraw {
+			_ = host_present(h)
+		}
+
 		callback_host = prev_cb
 		active_dispatch_window_id = prev_wid
 	}
@@ -1128,12 +1179,16 @@ run_multi :: proc(app: Multi_App, opts: Run_Options = {}) -> int {
 
 	control_buf: [dynamic]u8
 	defer delete(control_buf)
+	last_anim_tick := sdl.GetTicks()
 
 	for session.running && !signal_is_stopped() {
 		wait_ms: c.int = (session.srv.active || opts.control_stdin) ? 16 : 100
 		now := sdl.GetTicks()
 		for slot in session.windows {
-			if slot.host.a11y.active && wait_ms > 16 {
+			if slot.closing {
+				continue
+			}
+			if (slot.host.a11y.active || (!opts.control_stdin && transition_has_active(&slot.host.transitions))) && wait_ms > 16 {
 				wait_ms = 16
 			}
 			wait_ms = tooltip_wait_ms(&slot.host.tooltip, now, caret_wait_ms(&slot.host.caret_blink, now, wait_ms, slot.host.text_edit.focused))
@@ -1180,44 +1235,12 @@ run_multi :: proc(app: Multi_App, opts: Run_Options = {}) -> int {
 		}
 
 		ticks := sdl.GetTicks()
-		multi_dispatch_enter(&session)
-		for i := 0; session.running && i < len(session.windows); i += 1 {
-			slot := session.windows[i]
-			if slot.closing {
-				continue
-			}
-			h := &slot.host
-			prev_cb := callback_host
-			prev_wid := active_dispatch_window_id
-			callback_host = h
-			active_dispatch_window_id = slot.id
-
-			if !host_sync_text_selection(h) {
-				session.exit_code = 1
-				session.running = false
-			}
-			if session.running && !slot.closing && h.a11y.active {
-				a11y_sync(h)
-				a11y_poll(h)
-				if h.a11y.rebuild_failed {
-					session.exit_code = 1
-					session.running = false
-				}
-			}
-			if session.running && !slot.closing && h.text_edit.focused && caret_blink_tick(&h.caret_blink, ticks) {
-				h.needs_redraw = true
-			}
-			if session.running && !slot.closing && tooltip_update(h, ticks) {
-				h.needs_redraw = true
-			}
-			if session.running && !slot.closing && h.needs_redraw {
-				_ = host_present(h)
-			}
-
-			callback_host = prev_cb
-			active_dispatch_window_id = prev_wid
+		anim_dt_ms: f32 = 0
+		if !opts.control_stdin && ticks > last_anim_tick {
+			anim_dt_ms = f32(ticks - last_anim_tick)
+			last_anim_tick = ticks
 		}
-		multi_dispatch_leave(&session)
+		multi_tick_windows(&session, ticks, anim_dt_ms)
 	}
 
 	return session.exit_code

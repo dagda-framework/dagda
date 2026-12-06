@@ -770,3 +770,80 @@ test_multi_pinch_routing_and_quit_reentrancy :: proc(t: ^testing.T) {
 	testing.expect(t, window_exists(&sess, id1))
 	testing.expect_value(t, len(sess.windows), 1)
 }
+
+@(test)
+test_multi_per_window_transition_ticks_and_cleanup :: proc(t: ^testing.T) {
+	sync.mutex_guard(&sdl_test_mu)
+	if !sdl.Init({.VIDEO}) {
+		return
+	}
+	defer sdl.Quit()
+
+	Anim_Doc :: struct {
+		x:           f32,
+		elements:    [1]dagda.Canvas_Element,
+		transitions: [1]dagda.Element_Transition,
+	}
+	build_fn :: proc(ud: rawptr) -> dagda.Canvas {
+		d := (^Anim_Doc)(ud)
+		d.elements = {
+			{info = {id = 1, role = "box"}, kind = .Rectangle, bounds = {d.x, 20, 40, 40}},
+		}
+		return {size = {240, 120}, elements = d.elements[:]}
+	}
+
+	d1 := Anim_Doc{
+		x = 10,
+		transitions = {{
+			id         = 1,
+			properties = {.Geometry},
+			curve      = {kind = .Linear, duration_ms = 200},
+		}},
+	}
+	d2 := Anim_Doc{
+		x = 10,
+		transitions = {{
+			id         = 1,
+			properties = {.Geometry},
+			curve      = {kind = .Linear, duration_ms = 200},
+		}},
+	}
+
+	sess: Window_Session
+	sess.next_id = 1
+	sess.running = true
+	sess.app.last_window_policy = .Keep_Running
+	prev_sess := active_window_session
+	active_window_session = &sess
+	defer {
+		active_window_session = prev_sess
+		for i := len(sess.windows) - 1; i >= 0; i -= 1 {
+			multi_window_destroy(sess.windows[i])
+		}
+		delete(sess.windows)
+	}
+
+	id1, _, ok1 := open_window(&sess, {title = "A", width = 240, height = 120, user_data = &d1, canvas = build_fn, transitions = d1.transitions[:]})
+	id2, _, ok2 := open_window(&sess, {title = "B", width = 240, height = 120, user_data = &d2, canvas = build_fn, transitions = d2.transitions[:]})
+	testing.expect(t, ok1 && ok2 && id1 == 1 && id2 == 2)
+
+	// Trigger a geometry transition on window 2 only.
+	d2.x = 110
+	testing.expect(t, host_rebuild_frame(&sess.windows[1].host))
+	testing.expect(t, !transition_has_active(&sess.windows[0].host.transitions))
+	testing.expect(t, transition_has_active(&sess.windows[1].host.transitions))
+
+	// Advance 100ms via multi_tick_windows: window 2 moves midway to ~60; window 1 stays at 10.
+	multi_tick_windows(&sess, 100, 100)
+	b1 := transition_bounds_of(&sess.windows[0].host, 1, {10, 20, 40, 40})
+	b2 := transition_bounds_of(&sess.windows[1].host, 1, {110, 20, 40, 40})
+	testing.expect_value(t, b1.x, f32(10))
+	testing.expect(t, b2.x > 50 && b2.x < 70)
+	testing.expect(t, transition_has_active(&sess.windows[1].host.transitions))
+
+	// Advance another 150ms: window 2 settles at 110 and finishes transition.
+	multi_tick_windows(&sess, 250, 150)
+	b2_end := transition_bounds_of(&sess.windows[1].host, 1, {110, 20, 40, 40})
+	testing.expect_value(t, b2_end.x, f32(110))
+	testing.expect(t, !transition_has_active(&sess.windows[1].host.transitions))
+}
