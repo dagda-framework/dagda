@@ -323,6 +323,35 @@ test_keymap_contexts_follow_focus_path_and_field_keeps_arrows :: proc(t: ^testin
 }
 
 @(test)
+test_keymap_context_menu_hint_label_and_width :: proc(t: ^testing.T) {
+	// #252: a context-menu row mapped in action_controls shows the active
+	// named-action binding (including a binding with an argument), and the
+	// context popup reserves the shortcut column just like a menu bar.
+	sync.mutex_guard(&sdl_test_mu)
+	if !sdl.Init({.VIDEO}) {
+		testing.expect(t, false, "SDL_Init failed")
+		return
+	}
+	st: Km_State
+	h: Host
+	defer km_destroy(&st, &h)
+	if !testing.expect(t, km_host(t, &st, &h)) { return }
+	km_focus_row(&h, KM_ROW_A)
+	testing.expect_value(t, keymap_control_label(&h, KM_TOOL), "Ctrl+1") // slide.go, arg "1"
+	h.menu.kind = .Context
+	testing.expect_value(t, menu_item_shortcut_label(&h, KM_MENU_UP), "Up")
+	ctx_w := menu_items_width(&h, st.items[:])
+	h.menu.kind = .Menu_Bar
+	testing.expect_value(t, menu_items_width(&h, st.items[:]), ctx_w)
+	// Without the binding the same (long) context row is narrower: the
+	// shortcut column is reserved only for the mapped row.
+	bound := [1]Menu_Item{{{id = KM_MENU_UP, role = "outline.move_up"}, "Move the selection up one row", true}}
+	plain := [1]Menu_Item{{{id = dagda.Object_Id(999), role = "plain"}, "Move the selection up one row", true}}
+	h.menu.kind = .Context
+	testing.expect(t, menu_items_width(&h, plain[:]) < menu_items_width(&h, bound[:]))
+}
+
+@(test)
 test_keymap_sequences_fallback_timeout_and_ime :: proc(t: ^testing.T) {
 	sync.mutex_guard(&sdl_test_mu)
 	if !sdl.Init({.VIDEO}) {
