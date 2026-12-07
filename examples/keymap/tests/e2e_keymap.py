@@ -56,16 +56,14 @@ class App:
         self.socket = Path(tmp) / "keymap.sock"
         self.keymap = Path(tmp) / "user-keymap.json"
         self.err = open(Path(tmp) / "stderr.txt", "wb")
-        self.proc = subprocess.Popen([str(binary), "--user-keymap", str(self.keymap), "--control-stdin", "--socket", str(self.socket)],
+        self.proc = subprocess.Popen([str(binary), "--user-keymap", str(self.keymap), "--driven-clock", "--control-stdin", "--socket", str(self.socket)],
                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.err, env=env)
         self.lines, self.buf, self.eof = [], bytearray(), False
         self.cond = threading.Condition()
         threading.Thread(target=self._pump, daemon=True).start()
         self.wait(lambda l: l == "READY")
-        deadline = time.monotonic() + TIMEOUT
-        while not self.socket.exists():
-            assert time.monotonic() < deadline, "no driver socket"
-            time.sleep(0.05)
+        # window-info is answered in the event loop, after server_start binds the socket.
+        self.send("window-info")
 
     def _pump(self):
         fd = self.proc.stdout.fileno()
@@ -175,13 +173,10 @@ class App:
 
 
 def expect_status(app, **want):
-    deadline = time.monotonic() + TIMEOUT
-    while True:
-        got = app.status()
-        if all(got.get(k) == v for k, v in want.items()) or time.monotonic() > deadline:
-            assert all(got.get(k) == v for k, v in want.items()), (got, want)
-            return got
-        time.sleep(0.05)
+    """Direct status assertion (no polling, no sleep)."""
+    got = app.status()
+    assert all(got.get(k) == v for k, v in want.items()), (got, want)
+    return got
 
 
 REBIND = """{"bindings": [
@@ -228,7 +223,13 @@ def run(app, passed):
     expect_status(app, saved="1")
     passed.append("standard")
 
-    # sequence
+    # sequence: also verify pending sequence expires deterministically on clock settle.
+    app.key("primary+k")
+    c_pend = app.driver("clock", "now")
+    assert c_pend["driven"] is True and c_pend["pending_sequence"] is True, c_pend
+    c_set = app.driver("clock", "settle")
+    assert c_set["settled"] is True and c_set["pending_sequence"] is False, c_set
+    expect_status(app, shown="0")
     app.key("primary+k")
     expect_status(app, shown="0")
     app.key("primary+s")
@@ -238,6 +239,7 @@ def run(app, passed):
     # rebind
     m = app.mark()
     app.write_keymap(REBIND)
+    app.driver("clock", "+250")
     app.wait(lambda l: l == "KEYMAP ok User", m)
     app.click_role("outline.slide")  # Intro
     expect_status(app, selected="Intro")
@@ -258,6 +260,7 @@ def run(app, passed):
     # invalid
     m = app.mark()
     app.write_keymap('{"bindings": [{"keys": "hyper-q", "action": "outline.move_up"}]}  ')
+    app.driver("clock", "+250")
     line = app.wait(lambda l: l.startswith("KEYMAP error User"), m)
     assert " 0 " in line, line
     app.key("alt+up")

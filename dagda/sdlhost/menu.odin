@@ -1184,6 +1184,12 @@ host_sync_driver_frame :: proc(h: ^Host) {
 		color_pickers  = h.frame.color_pickers,
 		rotations      = h.frame.rotations,
 	}
+	// Dev source metadata follows the projected frame (#168): menu/dropdown/
+	// colour-picker chrome switches inspect/tree to driver_frame, and the
+	// app's annotated canvas/flow elements must keep their source there.
+	when dagda.SOURCE_LOCATIONS_ENABLED {
+		h.driver_frame.source_locations = h.frame.source_locations
+	}
 }
 
 // menu_driver_size_table sets a side table's length to n in one step and

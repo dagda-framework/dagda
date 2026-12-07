@@ -63,6 +63,29 @@ test_inspect_shared_role_in_declaration_order :: proc(t: ^testing.T) {
 }
 
 @(test)
+test_inspect_source_location :: proc(t: ^testing.T) {
+	// #168: an element whose ID has a recorded declaration site reports
+	// "source":{"file","line","column"}; one without omits the key entirely.
+	c: Test_Counter
+	elements := []dagda.Element{
+		{info = {id = 1, role = "with.source"}, kind = .Label, text = "A"},
+		{info = {id = 2, role = "without.source"}, kind = .Label, text = "B"},
+	}
+	sources := []dagda.Source_Location_Entry{{id = 1, source = {file = "app/main.odin", line = 42, column = 7}}}
+	frame, ok := dagda.resolve_with_source_locations({elements = elements}, {width = 320, height = 200}, sources)
+	testing.expect(t, ok)
+	defer dagda.frame_destroy(&frame)
+	rep, _ := dispatch(frame, test_counter_handle, &c, `{"op":"inspect"}`)
+	defer delete(rep)
+	when dagda.SOURCE_LOCATIONS_ENABLED {
+		testing.expect(t, strings.contains(rep, `"role":"with.source","kind":"label","text":"A","bounds":{"x":16,"y":16,"width":288,"height":40},"source":{"file":"app/main.odin","line":42,"column":7},"actions":[]`))
+	} else {
+		testing.expect(t, !strings.contains(rep, `"source"`)) // manual entries ignored in release
+	}
+	testing.expect(t, !strings.contains(rep, `"without.source","kind":"label","text":"B","bounds":{"x":16,"y":64,"width":288,"height":40},"source"`))
+}
+
+@(test)
 test_dispatch_inspect_and_invoke :: proc(t: ^testing.T) {
 	c: Test_Counter
 	frame, ok := dagda.resolve(test_counter_view(&c), {width = 360, height = 180})

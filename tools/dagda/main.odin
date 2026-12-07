@@ -165,7 +165,7 @@ run :: proc(args: []string) -> int {
 		return cmd_list(&o)
 	case "doctor":
 		return cmd_doctor(&o)
-	case "inspect", "capture", "invoke", "edit", "input", "wait":
+	case "inspect", "capture", "invoke", "edit", "input", "wait", "clock":
 		return cmd_with_app(&o)
 	}
 	return emit_error(&o, nil, bad_args(fmt.tprintf("unknown command %q (dagda --help lists them)", o.command)))

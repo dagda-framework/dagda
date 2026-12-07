@@ -666,7 +666,7 @@ keymap_push_pending :: proc(h: ^Host, ks: dagda.Keystroke, r: dagda.Key_Lookup) 
 		k.pending[k.pending_count] = ks
 		k.pending_count += 1
 	}
-	k.pending_deadline = sdl.GetTicks() + KEYMAP_SEQUENCE_TIMEOUT_MS
+	k.pending_deadline = host_clock_now(h) + KEYMAP_SEQUENCE_TIMEOUT_MS
 	k.pending_path, k.pending_focused = host_focus_path(h)
 	k.has_fallback = r.exact
 	k.fallback = r.binding

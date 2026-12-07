@@ -4,6 +4,7 @@ import "core:encoding/base64"
 import "core:encoding/json"
 import "core:fmt"
 import "core:os"
+import "core:strconv"
 import "core:strings"
 import "dagda:dagda/driver"
 
@@ -112,6 +113,38 @@ cmd_with_app :: proc(o: ^Options) -> int {
 		case:
 			return emit_error(o, nil, bad_args(fmt.tprintf("unknown input kind %q", o.positional[0])))
 		}
+	case "clock":
+		if len(o.positional) == 0 || len(o.positional) > 2 {
+			return emit_error(o, nil, bad_args("clock needs: now, +<ms>, advance <ms>, or settle [max_ms]"))
+		}
+		sub := o.positional[0]
+		if sub == "now" {
+			if len(o.positional) != 1 {
+				return emit_error(o, nil, bad_args("clock now takes no extra arguments"))
+			}
+		} else if sub == "settle" {
+			if len(o.positional) == 2 {
+				if _, ok_m := strconv.parse_u64(o.positional[1]); !ok_m {
+					return emit_error(o, nil, bad_args("clock settle max_ms must be a non-negative integer"))
+				}
+			}
+		} else if strings.has_prefix(sub, "+") {
+			if len(o.positional) != 1 {
+				return emit_error(o, nil, bad_args("clock +<ms> takes no extra arguments"))
+			}
+			if _, ok_ms := strconv.parse_u64(sub[1:]); !ok_ms {
+				return emit_error(o, nil, bad_args("clock +<ms> needs a non-negative integer"))
+			}
+		} else if sub == "advance" {
+			if len(o.positional) != 2 {
+				return emit_error(o, nil, bad_args("clock advance needs <ms>"))
+			}
+			if _, ok_ms := strconv.parse_u64(o.positional[1]); !ok_ms {
+				return emit_error(o, nil, bad_args("clock advance <ms> needs a non-negative integer"))
+			}
+		} else {
+			return emit_error(o, nil, bad_args(fmt.tprintf("unknown clock command %q (expected now, +<ms>, advance <ms>, or settle)", sub)))
+		}
 	}
 	if o.command == "edit" {
 		kinds := int(o.has_set_text) + int(o.has_rect) + int(o.none)
@@ -119,7 +152,7 @@ cmd_with_app :: proc(o: ^Options) -> int {
 			return emit_error(o, nil, bad_args("edit needs exactly one of --set-text TEXT, --rect X Y W H, --none"))
 		}
 	}
-	if o.command != "input" && len(o.positional) > 0 {
+	if o.command != "input" && o.command != "clock" && len(o.positional) > 0 {
 		return emit_error(o, nil, bad_args(fmt.tprintf("unexpected argument %q", o.positional[0])))
 	}
 
@@ -143,6 +176,7 @@ cmd_with_app :: proc(o: ^Options) -> int {
 	case "edit":    return run_edit(o, &t, &c, wait)
 	case "input":   return run_input(o, &t, &c, wait)
 	case "wait":    return run_wait(o, &t, &c, wait)
+	case "clock":   return run_clock(o, &t, &c, wait)
 	}
 	return EXIT_FAILED
 }
@@ -415,4 +449,41 @@ run_input :: proc(o: ^Options, t: ^Target, c: ^Conn, wait: Deadline) -> int {
 	}
 	fmt.sbprintf(&result, `,"seq":%d}`, seq)
 	return emit_ok(o, t, strings.to_string(result), fmt.tprintf("%s handled", kind))
+}
+
+run_clock :: proc(o: ^Options, t: ^Target, c: ^Conn, wait: Deadline) -> int {
+	_ = wait
+	sub := o.positional[0]
+	line := ""
+	mutating := false
+	if sub == "now" {
+		line = `{"op":"clock"}`
+	} else if sub == "settle" {
+		mutating = true
+		if len(o.positional) == 2 {
+			max_ms, _ := strconv.parse_u64(o.positional[1])
+			line = fmt.tprintf(`{{"op":"clock-settle","max_ms":%d}}`, max_ms)
+		} else {
+			line = `{"op":"clock-settle"}`
+		}
+	} else if strings.has_prefix(sub, "+") {
+		mutating = true
+		ms, _ := strconv.parse_u64(sub[1:])
+		line = fmt.tprintf(`{{"op":"clock-advance","ms":%d}}`, ms)
+	} else {
+		mutating = true
+		ms, _ := strconv.parse_u64(o.positional[1])
+		line = fmt.tprintf(`{{"op":"clock-advance","ms":%d}}`, ms)
+	}
+	reply, e, bad := request(c, line, mutating)
+	if bad {
+		return emit_error(o, t, e)
+	}
+	result := strings.has_prefix(reply, `{"ok":true,`) ? strings.concatenate({`{`, reply[len(`{"ok":true,`):]}) : reply
+	v, _ := json.parse_string(reply, parse_integers = true)
+	obj, _ := v.(json.Object)
+	now_ms, _ := obj["now_ms"].(json.Integer)
+	driven, _ := obj["driven"].(json.Boolean)
+	human := fmt.tprintf("clock now_ms=%d driven=%v", now_ms, driven)
+	return emit_ok(o, t, result, human)
 }

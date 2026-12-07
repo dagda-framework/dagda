@@ -31,7 +31,7 @@ Host_Op :: struct {
 	handle: Host_Op_Proc,
 }
 
-MAX_HOST_OPS :: 16
+MAX_HOST_OPS :: 32
 
 Host_Op_Error :: enum u8 {
 	None,

@@ -364,7 +364,7 @@ open_window :: proc(session: ^Window_Session, app: App) -> (id: Window_Id, handl
 		return 0, {}, false
 	}
 	slot.sdl_window_id = sdl.GetWindowID(h.window)
-	host_init_window_resources(h, session.opts.control_stdin, session.opts.reduced_motion)
+	host_init_window_resources(h, session.opts.control_stdin, session.opts.reduced_motion, session.opts.driven_clock, session.video_driver)
 	appearance_init(h, deterministic)
 
 	if !host_rebuild_frame(h) {
@@ -703,6 +703,15 @@ multi_op_keymap :: proc(ctx: rawptr, frame: dagda.Frame, req: driver.Request) ->
 }
 
 @(private = "file")
+multi_op_clock :: proc(ctx: rawptr, frame: dagda.Frame, req: driver.Request) -> (string, bool) {
+	h, ok := multi_routed_host(ctx)
+	if !ok {
+		return driver.reply_error("Host_Unavailable"), false
+	}
+	return clock_driver_op(h, frame, req)
+}
+
+@(private = "file")
 multi_op_input :: proc(ctx: rawptr, frame: dagda.Frame, req: driver.Request) -> (string, bool) {
 	h, ok := multi_routed_host(ctx)
 	if !ok {
@@ -753,6 +762,15 @@ multi_register_host_ops :: proc(session: ^Window_Session) -> driver.Host_Op_Erro
 		return err
 	}
 	if err := driver.server_register_op(&session.srv, {name = "perform", access = .Mutate, ctx = session, handle = multi_op_keymap}); err != .None {
+		return err
+	}
+	if err := driver.server_register_op(&session.srv, {name = "clock", access = .Read, ctx = session, handle = multi_op_clock}); err != .None {
+		return err
+	}
+	if err := driver.server_register_op(&session.srv, {name = "clock-advance", access = .Mutate, ctx = session, handle = multi_op_clock}); err != .None {
+		return err
+	}
+	if err := driver.server_register_op(&session.srv, {name = "clock-settle", access = .Mutate, ctx = session, handle = multi_op_clock}); err != .None {
 		return err
 	}
 	if err := driver.server_register_op(&session.srv, {name = "input", access = .Mutate, ctx = session, handle = multi_op_input}); err != .None {
@@ -826,28 +844,36 @@ multi_tick_windows :: proc(session: ^Window_Session, ticks: u64, anim_dt_ms: f32
 				session.running = false
 			}
 		}
-		if session.running && !slot.closing && h.text_edit.focused && caret_blink_tick(&h.caret_blink, ticks) {
+		win_ticks := h.clock.driven ? h.clock.now_ms : ticks
+		if session.running && !slot.closing {
+			_, timer_failed := host_clock_fire_timers(h, win_ticks)
+			if timer_failed {
+				session.exit_code = 1
+				session.running = false
+			}
+		}
+		if session.running && !slot.closing && h.text_edit.focused && caret_blink_tick(&h.caret_blink, win_ticks) {
 			h.needs_redraw = true
 		}
-		if session.running && !slot.closing && tooltip_update(h, ticks) {
+		if session.running && !slot.closing && tooltip_update(h, win_ticks) {
 			h.needs_redraw = true
 		}
 		if session.running && !slot.closing {
-			preferences_changed := appearance_poll_periodic(h, ticks, session.video_driver)
+			preferences_changed := appearance_poll_periodic(h, win_ticks, session.video_driver)
 			keymap_changed := false
 			if session.running && !slot.closing {
-				keymap_changed = keymap_tick(h, ticks)
+				keymap_changed = keymap_tick(h, win_ticks)
 			}
 			if session.running && !slot.closing && (preferences_changed || keymap_changed) {
 				if !host_rebuild_frame(h) {
 					session.exit_code = 1
 					session.running = false
-				} else {
+				} else if !slot.closing {
 					h.needs_redraw = true
 				}
 			}
 		}
-		if session.running && !slot.closing && anim_dt_ms > 0 {
+		if session.running && !slot.closing && !h.clock.driven && anim_dt_ms > 0 {
 			_ = transition_advance(h, anim_dt_ms)
 		}
 		if session.running && !slot.closing && h.needs_redraw {
@@ -1299,10 +1325,12 @@ run_multi :: proc(app: Multi_App, opts: Run_Options = {}) -> int {
 			if slot.closing {
 				continue
 			}
-			if (slot.host.a11y.active || (!opts.control_stdin && transition_has_active(&slot.host.transitions))) && wait_ms > 16 {
+			if (slot.host.a11y.active || (!opts.control_stdin && !slot.host.clock.driven && transition_has_active(&slot.host.transitions))) && wait_ms > 16 {
 				wait_ms = 16
 			}
-			wait_ms = keymap_wait_ms(&slot.host, now, tooltip_wait_ms(&slot.host.tooltip, now, caret_wait_ms(&slot.host.caret_blink, now, wait_ms, slot.host.text_edit.focused)))
+			if !slot.host.clock.driven {
+				wait_ms = host_clock_wait_ms(&slot.host, now, keymap_wait_ms(&slot.host, now, tooltip_wait_ms(&slot.host.tooltip, now, caret_wait_ms(&slot.host.caret_blink, now, wait_ms, slot.host.text_edit.focused))))
+			}
 		}
 
 		ev: sdl.Event
