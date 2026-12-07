@@ -163,6 +163,18 @@ The search field accepts IME input:
 Queries are UTF-8, up to 256 bytes, and are always cut at a character
 boundary.
 
+**KeyTip hints ([#245](keytips.md)).** While the palette is open, the hint
+layer cannot open or type behind it. This holds by Alt-tap, Ctrl+F2 or the
+driver's `hint-type`, including while the search field is composing.
+Opening the palette while hints are up ends them, whether it opens by its
+key, by the driver or from a KeyTip. A palette key pressed during hint mode
+leaves hint mode and opens the palette. Hints do not come back when the
+palette closes.
+
+**Scoped keys ([#251](keymaps.md)).** A scoped Tab or Ctrl+Enter binding
+does not run while the palette is open, because the palette takes those keys
+first.
+
 An IME composition in an app field blocks both surfaces from opening, as
 it blocks every binding. Driver changes are refused with `Composing` while a
 composition is live, whether it is in an app field or in the search field.
