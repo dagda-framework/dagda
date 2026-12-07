@@ -1421,6 +1421,13 @@ palette_over :: proc(top, base: dagda.Palette) -> dagda.Palette {
 	pick(&out.field_caret, top.field_caret)
 	pick(&out.field_selection, top.field_selection)
 	pick(&out.field_focus_border, top.field_focus_border)
+	pick(&out.chrome_bar, top.chrome_bar)
+	pick(&out.chrome_surface, top.chrome_surface)
+	pick(&out.chrome_border, top.chrome_border)
+	pick(&out.chrome_text, top.chrome_text)
+	pick(&out.chrome_highlight, top.chrome_highlight)
+	pick(&out.chrome_highlight_text, top.chrome_highlight_text)
+	pick(&out.accent, top.accent)
 	return out
 }
 

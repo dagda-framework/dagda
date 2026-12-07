@@ -711,13 +711,14 @@ dropdown_draw_chevron :: proc(h: ^Host, zone: dagda.Rect, expanded: bool, color:
 dropdown_draw_editable_chevron :: proc(h: ^Host, el: dagda.Resolved_Element, e: dagda.Dropdown_Entry, scale_x, scale_y: f32) {
 	zone := dropdown_chevron_zone(el.bounds)
 	r := h.renderer
-	fill := e.disabled ? sdl.Color{40, 44, 54, 255} : sdl.Color{52, 60, 78, 255}
+	ch := host_chrome(h)
+	fill := e.disabled ? ch.inert_control : ch.control_hover
 	px := scale_frect({zone.x, zone.y, zone.width, zone.height}, scale_x, scale_y)
 	sdl.SetRenderDrawColor(r, fill.r, fill.g, fill.b, fill.a)
 	sdl.RenderFillRect(r, &px)
-	sdl.SetRenderDrawColor(r, 86, 98, 122, 255)
+	sdl.SetRenderDrawColor(r, ch.control_border.r, ch.control_border.g, ch.control_border.b, ch.control_border.a)
 	sdl.RenderRect(r, &px)
-	dropdown_draw_chevron(h, zone, e.expanded, e.disabled ? DROPDOWN_DISABLED_TEXT : DROPDOWN_CHEVRON_COLOR, scale_x, scale_y)
+	dropdown_draw_chevron(h, zone, e.expanded, e.disabled ? ch.inert_text : ch.chevron, scale_x, scale_y)
 }
 
 DROPDOWN_CHEVRON_COLOR :: sdl.Color{226, 232, 244, 255}
@@ -748,7 +749,8 @@ dropdown_draw_popup :: proc(h: ^Host, scale_x, scale_y: f32) {
 	sdl.SetRenderClipRect(r, &clip)
 	defer sdl.SetRenderClipRect(r, nil)
 
-	sdl.SetRenderDrawColor(r, MENU_POPUP_BG.r, MENU_POPUP_BG.g, MENU_POPUP_BG.b, MENU_POPUP_BG.a)
+	ch := host_chrome(h)
+	sdl.SetRenderDrawColor(r, ch.popup.r, ch.popup.g, ch.popup.b, ch.popup.a)
 	sdl.RenderFillRect(r, &popup_px)
 	sel, has_sel := e.selected.?
 	for o, i in e.options {
@@ -757,21 +759,22 @@ dropdown_draw_popup :: proc(h: ^Host, scale_x, scale_y: f32) {
 			continue
 		}
 		choosable := dropdown_option_choosable(e, i)
-		if choosable && h.popup.has_highlighted && h.popup.highlighted == i {
+		highlighted := choosable && h.popup.has_highlighted && h.popup.highlighted == i
+		if highlighted {
 			row_px := scale_frect({row.x, row.y, row.width, row.height}, scale_x, scale_y)
-			sdl.SetRenderDrawColor(r, MENU_ITEM_HIGHLIGHT_BG.r, MENU_ITEM_HIGHLIGHT_BG.g, MENU_ITEM_HIGHLIGHT_BG.b, MENU_ITEM_HIGHLIGHT_BG.a)
+			sdl.SetRenderDrawColor(r, ch.highlight.r, ch.highlight.g, ch.highlight.b, ch.highlight.a)
 			sdl.RenderFillRect(r, &row_px)
 		}
 		if has_sel && sel == o.info.id {
 			mark := scale_frect({row.x + 4, row.y + 7, 3, row.height - 14}, scale_x, scale_y)
-			sdl.SetRenderDrawColor(r, DROPDOWN_SELECTED_MARK.r, DROPDOWN_SELECTED_MARK.g, DROPDOWN_SELECTED_MARK.b, DROPDOWN_SELECTED_MARK.a)
+			sdl.SetRenderDrawColor(r, ch.selected_mark.r, ch.selected_mark.g, ch.selected_mark.b, ch.selected_mark.a)
 			sdl.RenderFillRect(r, &mark)
 		}
 		tx := row.x + CONTROL_POPUP_PAD_X
 		ty := row.y + (row.height - CONTROL_POPUP_FONT_PX) * 0.5
-		color := choosable ? MENU_ITEM_ENABLED_TEXT : MENU_ITEM_DISABLED_TEXT
+		color := choosable ? (highlighted ? ch.highlight_text : ch.text) : ch.inert_text
 		menu_draw_fitted_label(&h.font, r, o.text, tx, ty, max(row.x + row.width - CONTROL_POPUP_PAD_X - tx, 0), color, scale_x, scale_y, &clip)
 	}
-	sdl.SetRenderDrawColor(r, MENU_POPUP_BORDER.r, MENU_POPUP_BORDER.g, MENU_POPUP_BORDER.b, MENU_POPUP_BORDER.a)
+	sdl.SetRenderDrawColor(r, ch.popup_border.r, ch.popup_border.g, ch.popup_border.b, ch.popup_border.a)
 	sdl.RenderRect(r, &popup_px)
 }

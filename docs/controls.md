@@ -213,7 +213,9 @@ system's own; `follow_system` is what keeps the two in step.
 
 `palette_of(tokens)` fills `dagda.Palette`, which `attach` hands to
 `App.palette`. That makes the sheet, letterbox, unstyled labels and buttons,
-the focus ring and editable fields follow the theme as well. Any app can use
+the focus ring and editable fields follow the theme as well, and the host's
+own menus, dropdowns, colour pickers and toggle buttons
+([host-chrome.md](host-chrome.md), #238). Any app can use
 `App.palette` and `App.button_styles` without the controls package:
 
 - **`App.palette: ^dagda.Palette`**: window colours, each a `Maybe`. Unset
