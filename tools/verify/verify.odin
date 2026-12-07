@@ -42,6 +42,10 @@ DIR is the app's package directory, or a project with dagda.json (default .).
                          width (default 360,app,1280)
   --schemes LIST         light,dark (default both)
   --text-scales LIST     text scales (default 1,4: normal and the largest supported)
+  --no-source-locations  build without -define:DAGDA_SOURCE_LOCATIONS=true
+                         (verify's private build records where annotated
+                         elements are declared, #168, unless this is given or
+                         --define DAGDA_SOURCE_LOCATIONS=... says otherwise)
   --allow-clipped ROLE   text in elements with this role may be clipped on purpose
                          (repeatable; reported as allowed, not as a failure)
   --timeout SECONDS      per run (default 60)
@@ -65,7 +69,12 @@ Options :: struct {
 	allow_clipped: [dynamic]string,
 	timeout:       time.Duration,
 	json:          bool,
+	no_sources:    bool, // --no-source-locations
 }
+
+// SOURCE_DEFINE is #168's opt-in: annotated elements report where they were
+// declared. verify turns it on in its own build (never in the app's).
+SOURCE_DEFINE :: "DAGDA_SOURCE_LOCATIONS"
 
 Test :: struct {
 	name: string, // shown in the report: the script relative to DIR, or "launch"
@@ -129,6 +138,7 @@ Finding :: struct {
 	text:    string,
 	a11y_role: string,
 	source:  string, // raw JSON from the tree (#168), or ""
+	declared_at: string, // "file:line:column" from source, or ""
 	message: string,
 	seen:    [dynamic]Seen,
 }
@@ -226,6 +236,9 @@ parse_args :: proc(o: ^Options, args: []string) -> (msg: string, ok: bool) {
 		switch a {
 		case "-h", "--help", "help":
 			return "", false
+		case "--no-source-locations":
+			o.no_sources = true
+			continue
 		case "--out", "--dagda", "--define", "--script", "--widths", "--schemes", "--text-scales", "--allow-clipped", "--timeout":
 			v, has = value(args, &i, a)
 			if !has {
@@ -317,8 +330,13 @@ setup :: proc(s: ^State, r: devloop.Cli_Result) -> (code: int, ok: bool) {
 	cmd := devloop.build_command(tc, s.pkg_dir, s.exe, "")
 	full := make([dynamic]string)
 	append(&full, ..cmd)
+	explicit_sources := false
 	for d in s.opts.defines {
 		append(&full, fmt.aprintf("-define:%s", d))
+		explicit_sources ||= strings.has_prefix(d, SOURCE_DEFINE + "=")
+	}
+	if !explicit_sources && !s.opts.no_sources {
+		append(&full, "-define:" + SOURCE_DEFINE + "=true")
 	}
 	s.build_cmd = full[:]
 	return 0, true
@@ -759,6 +777,9 @@ finding :: proc(s: ^State, check: Check, test: int, key: string, el: json.Object
 				b := strings.builder_make()
 				write_json_value(&b, v)
 				f.source = strings.to_string(b)
+				if so, is_obj := v.(json.Object); is_obj && len(str(so["file"])) > 0 {
+					f.declared_at = fmt.aprintf("%s:%d:%d", str(so["file"]), i64(num(so["line"])), i64(num(so["column"])))
+				}
 				break
 			}
 		}
@@ -1084,6 +1105,8 @@ report_json :: proc(s: ^State, built: bool) -> string {
 		}
 		w(&b, `,"source":`)
 		w(&b, len(f.source) > 0 ? f.source : "null")
+		w(&b, `,"declared_at":`)
+		w_str_or_null(&b, f.declared_at)
 		w(&b, `,"failing_configs":`)
 		strings.write_int(&b, len(f.seen))
 		w(&b, `,"of_configs":`)
@@ -1193,7 +1216,9 @@ summary_text :: proc(s: ^State, built: bool) -> string {
 			}
 		}
 		fmt.sbprintf(&b, "\n  %s\n", f.message)
-		if len(f.source) > 0 {
+		if len(f.declared_at) > 0 {
+			fmt.sbprintf(&b, "  declared at %s\n", f.declared_at)
+		} else if len(f.source) > 0 {
 			fmt.sbprintf(&b, "  declared at %s\n", f.source)
 		}
 		fmt.sbprintf(&b, "  in %d of %d configurations:", len(f.seen), len(s.configs))

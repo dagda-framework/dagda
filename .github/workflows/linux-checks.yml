@@ -206,6 +206,9 @@ jobs:
           fi
           cat build/verify-ci/clipped.txt
           grep -q '^FAIL text_.*note #6' build/verify-ci/clipped.txt
+          # The finding names the line that declares the note (#168).
+          line=$(grep -n 'annotate_canvas_element({info = {id = NOTE' examples/paragraph-interleaving/main.odin | cut -d: -f1)
+          grep -q "declared at .*examples/paragraph-interleaving/main.odin:$line:" build/verify-ci/clipped.txt
           python3 tests/verify/verify_test.py build/verify-test
 
       - name: Keep the dagda verify reports and captures

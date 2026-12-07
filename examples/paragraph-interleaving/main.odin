@@ -21,6 +21,17 @@ NOTE :: dagda.Object_Id(6)
 // `dagda verify` must report (#165, docs/verify.md). A normal build has none.
 VERIFY_CLIPPED_LABEL :: #config(VERIFY_CLIPPED_LABEL, false)
 
+// Development source capture (#168): with -define:DAGDA_SOURCE_LOCATIONS=true
+// (which `dagda verify` sets in its own build) the note records the line that
+// declares it, so verify's report says where to fix it. Release storage is
+// zero-sized.
+DEV_SOURCES :: #config(DAGDA_SOURCE_LOCATIONS, false)
+when DEV_SOURCES {
+	Sources_Table :: [1]dagda.Source_Location_Entry
+} else {
+	Sources_Table :: struct {}
+}
+
 Field :: struct {
 	text: string,
 	history: [dynamic]string,
@@ -36,6 +47,7 @@ State :: struct {
 	mu: sync.Mutex,
 	inserted: bool,
 	starts, ends: int,
+	sources: Sources_Table,
 }
 
 publish_insert :: proc(data: rawptr) {
@@ -83,7 +95,9 @@ canvas :: proc(data: rawptr) -> dagda.Canvas {
 	s.elements[count] = {info = {id = STATUS, role = "status"}, kind = .Label, text = status, bounds = {16, 330, 608, 52}}
 	count += 1
 	when VERIFY_CLIPPED_LABEL {
-		s.elements[count] = {info = {id = NOTE, role = "note"}, kind = .Label, text = "Edits from collaborators appear here as they arrive", bounds = {16, 396, 240, 48}}
+		note, note_source := dagda.annotate_canvas_element({info = {id = NOTE, role = "note"}, kind = .Label, text = "Edits from collaborators appear here as they arrive", bounds = {16, 396, 240, 48}})
+		s.elements[count] = note
+		when DEV_SOURCES { s.sources[0] = note_source }
 		count += 1
 		return {size = {640, 460}, elements = s.elements[:count]}
 	}
@@ -163,14 +177,16 @@ main :: proc() {
 	// The note's text is clipped to its box (an explicit style clips a label
 	// to its interior) rather than painted past it.
 	styles := [?]dagda.Label_Style_Entry{{id = NOTE, style = {align = .Left}}}
-	code := sdlhost.run({
+	app := sdlhost.App{
 		title = "Paragraph interleaving", width = 640, height = 400, user_data = &s,
 		canvas = canvas, rebuild_handle = &s.handle, on_composition = composition,
 		editable_text_targets = ids[:], multiline_text_targets = ids[1:],
 		accessibility_nodes = names[:], label_styles = styles[:],
 		text_edit = {enabled = true, on_commit = commit, on_undo = undo},
 		edits = driver.Edit_Source{edits = edits[:], handler = rename, validate = validate_rename, user_data = &s, revision_of = revision},
-	}, opts)
+	}
+	when DEV_SOURCES { app.source_locations = s.sources[:] }
+	code := sdlhost.run(app, opts)
 	if s.worker != nil { thread.destroy(s.worker) }
 	for &field in s.fields {
 		delete(field.text)

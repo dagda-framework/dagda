@@ -7,8 +7,10 @@ Builds the dagda CLI and runs `dagda verify` against real apps:
     dark, three widths, text scale 1 and 4), and every run really used the
     appearance and text scale its directory names (read from the app's audit);
   * the same example built with -define:VERIFY_CLIPPED_LABEL=true fails on its
-    deliberately clipped label, and passes with --allow-clipped note, which
-    records the exemption instead of hiding it;
+    deliberately clipped label, naming the file:line:column that declares it
+    (#168, recorded because verify builds with DAGDA_SOURCE_LOCATIONS unless
+    told not to), and passes with --allow-clipped note, which records the
+    exemption instead of hiding it;
   * tests/verify/fixture catches each failure QA reproduced: a clean exit in
     the middle of a script, an unnamed button whose ID needs more than 53 bits,
     rich text that does not fit, a compile error; and two tests whose names
@@ -121,6 +123,24 @@ def main():
         f = note[0] if note else None
         if f:
             check(f["seen"][0]["overflow"]["right"] > 50 and f["seen"][0]["capture"], "clipped: overflow and a capture are given")
+        # The note is annotated (#168): plain verify builds with
+        # DAGDA_SOURCE_LOCATIONS, so the finding names the line that declares it.
+        main = (ROOT / "examples" / "paragraph-interleaving" / "main.odin").read_text(encoding="utf-8").splitlines()
+        marker = "dagda.annotate_canvas_element({info = {id = NOTE"
+        hits = [(i + 1, line.index(marker) + 1) for i, line in enumerate(main) if marker in line]
+        if check(len(hits) == 1, f"clipped: one annotated declaration of the note in main.odin ({hits})"):
+            want = "examples/paragraph-interleaving/main.odin:%d:%d" % hits[0]
+            got = {f["declared_at"] for f in note}
+            check(len(got) == 1 and next(iter(got)).replace("\\", "/").endswith(want), f"clipped: declared at {want} ({got})")
+            check(any(a == "-define:DAGDA_SOURCE_LOCATIONS=true" for a in report["build"]["command"]), "clipped: verify's build records source locations")
+            summary = (pathlib.Path(report["report_dir"]) / "summary.txt").read_text(encoding="utf-8")
+            check(f"declared at " in summary and want in summary.replace("\\", "/"), "clipped: the summary names the declaring line")
+    for args, label in ((["--no-source-locations"], "opt-out flag"), (["--define", "DAGDA_SOURCE_LOCATIONS=false"], "explicit define")):
+        code, doc, report = verify(["examples/paragraph-interleaving", "--define", "VERIFY_CLIPPED_LABEL=true", *args, "--widths", "app", "--schemes", "dark", "--text-scales", "1"], out / "no-sources")
+        if check(doc is not None, f"sources {label}: stdout parses"):
+            check(code == 1 and all(f["declared_at"] is None and f["source"] is None for f in doc["result"]["findings"]) and findings(doc, role="note"),
+                  f"sources {label}: still fails, without a declaration site")
+            check("-define:DAGDA_SOURCE_LOCATIONS=true" not in doc["result"]["build"]["command"], f"sources {label}: verify does not add the define")
     code, doc, _ = verify(["examples/paragraph-interleaving", "--define", "VERIFY_CLIPPED_LABEL=true", "--allow-clipped", "note"], out / "allowed")
     if check(doc is not None, "allowed: stdout parses"):
         check(code == 0 and doc["ok"], f"allowed: passes (exit {code})")

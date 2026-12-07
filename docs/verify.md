@@ -42,6 +42,7 @@ for bad arguments.
 | `--widths LIST` | comma-separated window widths; `app` is the app's own width (default `360,app,1280`). The height is always the app's own. |
 | `--schemes LIST` | `light,dark` (default both) |
 | `--text-scales LIST` | default `1,4`: normal and `dagda.APPEARANCE_MAX_TEXT_SCALE` |
+| `--no-source-locations` | build without `-define:DAGDA_SOURCE_LOCATIONS=true` (below) |
 | `--allow-clipped ROLE` | text in elements with this role is clipped on purpose (repeatable) |
 | `--timeout SECONDS` | per run (default 60); a run that takes longer is killed and fails |
 | `--dagda PATH` | the Dagda checkout (default `DAGDA_ROOT`, `dagda.json`, or the checkout `dagda` was built in) |
@@ -97,9 +98,34 @@ reported as overflowing has glyphs that are cut off or spill out on screen,
 and the capture shows it.
 
 Problems found the same way in several configurations are one finding with
-the configurations listed (`seen`), each with its capture and overflow. When
-the app's build reports where an element was declared (#168), the tree's
-`source` is copied into the finding.
+the configurations listed (`seen`), each with its capture and overflow.
+
+### Where to fix it: source locations
+
+verify builds the app privately, into its own report directory, with
+`-define:DAGDA_SOURCE_LOCATIONS=true`. Elements the app declares through
+#168's opt-in API (`dagda.annotate_canvas_element`, `annotate_element`,
+`declare_element`, `declare_canvas_element`; see
+[source-locations.md](source-locations.md)) then report where they were
+declared. Each finding carries `source` (`{"file","line","column"}`) and
+`declared_at` (`"file:line:column"`), and the summary prints it:
+
+```sh
+build/dagda verify examples/paragraph-interleaving --define VERIFY_CLIPPED_LABEL=true
+```
+
+```text
+FAIL text_overflow  [launch]  note #6 "Edits from collaborators appear here as they arrive"
+  text does not fit its box: it is cut off or paints past the edge
+  declared at /path/to/dagda/examples/paragraph-interleaving/main.odin:98:24
+```
+
+Elements declared without the API have no `source`, and their findings say
+nothing about where they are. To build without recording, pass
+`--no-source-locations`. An explicit `--define DAGDA_SOURCE_LOCATIONS=false`
+(or `=true`) is passed as given and wins over verify's default. This affects
+only verify's own build: the app's normal and release builds keep their
+default, without source locations.
 
 ### Intentional clipping is not a false positive
 
@@ -122,7 +148,8 @@ Text the host cannot measure is the opposite case: it is reported as
 `text_unverified` until it is allowed, never treated as an all-clear.
 
 The deliberately clipped label in `examples/paragraph-interleaving`
-(`-define:VERIFY_CLIPPED_LABEL=true`, role `note`) shows both outcomes. Its
+(`-define:VERIFY_CLIPPED_LABEL=true`, role `note`, declared through
+`dagda.annotate_canvas_element`) shows both outcomes. Its
 build fails verify with `text_overflow` in all 12 configurations: the note's
 text is cut off at its own box's edge (an explicit label style clips a label
 to its interior), which the capture shows. With
