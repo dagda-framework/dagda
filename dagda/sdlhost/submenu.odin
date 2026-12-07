@@ -46,36 +46,49 @@ Submenu_Bound_Slot :: struct {
 	items:   []Menu_Item,
 }
 
-// Submenu_Index caches active submenu bindings once per frame so lookups,
-// Menu_Walk, and menu_id_used scale with the number of actually bound submenus
-// rather than len(App.submenus) capacity (#266).
+// Submenu_Index caches active submenu bindings and all nonempty submenu child
+// IDs once per frame so lookups, Menu_Walk, and menu_id_used_host scale with
+// actually populated submenus rather than len(App.submenus) capacity (#266).
 @(private = "package")
 Submenu_Index :: struct {
-	ready: bool,
-	bound: [dynamic]Submenu_Bound_Slot,
-	by_id: map[dagda.Object_Id]int,
+	ready:     bool,
+	bound:     [dynamic]Submenu_Bound_Slot,
+	by_id:     map[dagda.Object_Id]int,
+	child_ids: map[dagda.Object_Id]struct{},
 }
 
 @(private = "package")
 menu_submenu_index_destroy :: proc(idx: ^Submenu_Index) {
 	delete(idx.bound)
 	delete(idx.by_id)
+	delete(idx.child_ids)
 	idx^ = {}
 }
 
 // menu_submenu_index_rebuild refreshes h.submenu_index from h.app.submenus in
-// one linear pass, skipping unbound (empty) slots and keeping only the first
-// bound entry per item_id. Reuses backing storage across frames; on allocation
-// failure leaves ready = false so callers fall back to direct scanning cleanly.
+// one linear pass, skipping unbound (empty) slots, recording every nonempty
+// entry's child IDs (including shadowed duplicates) for O(1) membership checks,
+// and keeping only the first bound entry per item_id. Reuses backing storage
+// across frames; on allocation failure leaves ready = false so callers fall
+// back to direct scanning cleanly.
 @(private = "package")
 menu_submenu_index_rebuild :: proc(h: ^Host) {
 	idx := &h.submenu_index
 	clear(&idx.bound)
 	clear(&idx.by_id)
+	clear(&idx.child_ids)
 	idx.ready = false
 	for entry, i in h.app.submenus {
 		if len(entry.items) == 0 {
 			continue
+		}
+		for item in entry.items {
+			if _, cerr := map_insert(&idx.child_ids, item.info.id, struct{}{}); cerr != nil {
+				clear(&idx.bound)
+				clear(&idx.by_id)
+				clear(&idx.child_ids)
+				return
+			}
 		}
 		if entry.item_id in idx.by_id {
 			continue
@@ -88,11 +101,13 @@ menu_submenu_index_rebuild :: proc(h: ^Host) {
 		}); aerr != nil {
 			clear(&idx.bound)
 			clear(&idx.by_id)
+			clear(&idx.child_ids)
 			return
 		}
 		if _, merr := map_insert(&idx.by_id, entry.item_id, slot_idx); merr != nil {
 			clear(&idx.bound)
 			clear(&idx.by_id)
+			clear(&idx.child_ids)
 			return
 		}
 	}

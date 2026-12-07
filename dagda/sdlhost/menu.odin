@@ -974,7 +974,15 @@ host_driver_frame :: proc(h: ^Host) -> ^dagda.Frame {
 // context menu item, an item of any bound submenu, a dropdown option, or a colour
 // swatch. Menu items, submenu items, dropdown options and swatches share one
 // ID namespace.
-menu_id_used :: proc(elements: []dagda.Resolved_Element, menus: []Menu, contexts: []Context_Menu, submenus: []Submenu, id: dagda.Object_Id, options: []dagda.Dropdown_Option = nil, swatches: []dagda.Color_Swatch = nil) -> bool {
+@(private = "file")
+menu_id_used_non_submenu :: proc(
+	elements: []dagda.Resolved_Element,
+	menus: []Menu,
+	contexts: []Context_Menu,
+	id: dagda.Object_Id,
+	options: []dagda.Dropdown_Option = nil,
+	swatches: []dagda.Color_Swatch = nil,
+) -> bool {
 	for o in options {
 		if o.info.id == id {
 			return true
@@ -1004,6 +1012,13 @@ menu_id_used :: proc(elements: []dagda.Resolved_Element, menus: []Menu, contexts
 			}
 		}
 	}
+	return false
+}
+
+menu_id_used :: proc(elements: []dagda.Resolved_Element, menus: []Menu, contexts: []Context_Menu, submenus: []Submenu, id: dagda.Object_Id, options: []dagda.Dropdown_Option = nil, swatches: []dagda.Color_Swatch = nil) -> bool {
+	if menu_id_used_non_submenu(elements, menus, contexts, id, options, swatches) {
+		return true
+	}
 	for sub in submenus {
 		for item in sub.items {
 			if item.info.id == id {
@@ -1015,8 +1030,9 @@ menu_id_used :: proc(elements: []dagda.Resolved_Element, menus: []Menu, contexts
 }
 
 // menu_id_used_host is the host-side fast path for menu_id_used:
-// when h.submenu_index is ready, it scans only active bound submenus instead
-// of walking all unused slots in h.app.submenus (#266).
+// when h.submenu_index is ready, it checks O(1) membership in
+// h.submenu_index.child_ids (all nonempty submenu entries, including shadowed
+// duplicates) instead of scanning h.app.submenus (#266).
 @(private = "package")
 menu_id_used_host :: proc(
 	h: ^Host,
@@ -1028,43 +1044,10 @@ menu_id_used_host :: proc(
 	if !h.submenu_index.ready {
 		return menu_id_used(elements, h.app.menus, h.app.context_menus, h.app.submenus, id, extra_dropdowns, extra_swatches)
 	}
-	for o in extra_dropdowns {
-		if o.info.id == id {
-			return true
-		}
+	if menu_id_used_non_submenu(elements, h.app.menus, h.app.context_menus, id, extra_dropdowns, extra_swatches) {
+		return true
 	}
-	for s in extra_swatches {
-		if s.info.id == id {
-			return true
-		}
-	}
-	for el in elements {
-		if el.info.id == id {
-			return true
-		}
-	}
-	for m in h.app.menus {
-		for item in m.items {
-			if item.info.id == id {
-				return true
-			}
-		}
-	}
-	for ctx in h.app.context_menus {
-		for item in ctx.items {
-			if item.info.id == id {
-				return true
-			}
-		}
-	}
-	for slot in h.submenu_index.bound {
-		for item in slot.items {
-			if item.info.id == id {
-				return true
-			}
-		}
-	}
-	return false
+	return id in h.submenu_index.child_ids
 }
 
 host_sync_driver_frame :: proc(h: ^Host) {

@@ -978,6 +978,7 @@ test_submenu_index_oom_fallback_and_cleanup :: proc(t: ^testing.T) {
 		menu_submenu_index_destroy(&h.submenu_index)
 		h.submenu_index.bound = make([dynamic]Submenu_Bound_Slot, 0, 0, alloc)
 		h.submenu_index.by_id = make(map[dagda.Object_Id]int, 0, alloc)
+		h.submenu_index.child_ids = make(map[dagda.Object_Id]struct{}, 0, alloc)
 		testing.expect(t, host_rebuild_frame(&h))
 		testing.expect(t, !h.submenu_index.ready)
 		testing.expect_value(t, len(host_driver_frame(&h).elements), want_elems)
@@ -995,4 +996,74 @@ test_submenu_index_oom_fallback_and_cleanup :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(h.submenu_index.bound), 4)
 	testing.expect_value(t, len(host_driver_frame(&h).elements), want_elems)
 	testing.expect_value(t, len(host_driver_frame(&h).menu_tree), want_tree)
+}
+
+@(test)
+test_submenu_index_shadowed_high_id_and_reordering :: proc(t: ^testing.T) {
+	sync.mutex_guard(&sdl_test_mu)
+	a: SM_App
+	h, ok := sm_setup(t, &a)
+	if !ok { return }
+	defer sm_destroy(&h, &a)
+
+	first_title_id :: proc(df: ^dagda.Frame) -> (dagda.Object_Id, bool) {
+		for el in df.elements {
+			if el.info.role == "menu.title" {
+				return el.info.id, true
+			}
+		}
+		return 0, false
+	}
+
+	HIGH_ID :: dagda.Object_Id(max(u64) - 1)
+	NEXT_ID :: dagda.Object_Id(max(u64) - 2)
+	dormant_items := [1]Menu_Item{
+		{info = {id = HIGH_ID, role = "menu.dormant_high"}, text = "Dormant High", enabled = true},
+	}
+
+	sparse := make([]Submenu, 64)
+	defer delete(sparse)
+
+	// Order A: winning binding first, duplicate with HIGH_ID shadowed second.
+	sparse[0] = a.submenus[0]
+	sparse[30] = {item_id = SM_LAYOUT, items = dormant_items[:]}
+	h.app.submenus = sparse
+
+	// Capture baseline via OOM fallback (direct menu_id_used path).
+	menu_submenu_index_destroy(&h.submenu_index)
+	h.submenu_index.child_ids = make(map[dagda.Object_Id]struct{}, 0, mem.Allocator{procedure = sm_refusing_allocator})
+	testing.expect(t, host_rebuild_frame(&h))
+	testing.expect(t, !h.submenu_index.ready)
+	base_id_a, base_ok_a := first_title_id(host_driver_frame(&h))
+	testing.expect(t, base_ok_a)
+	testing.expect_value(t, base_id_a, NEXT_ID)
+
+	// Indexed fast path in Order A must reserve HIGH_ID and match baseline.
+	menu_submenu_index_destroy(&h.submenu_index)
+	testing.expect(t, host_rebuild_frame(&h))
+	testing.expect(t, h.submenu_index.ready)
+	testing.expect(t, menu_id_used(host_driver_frame(&h).elements, h.app.menus, h.app.context_menus, h.app.submenus, HIGH_ID))
+	testing.expect(t, menu_id_used_host(&h, host_driver_frame(&h).elements, HIGH_ID))
+	idx_id_a, idx_ok_a := first_title_id(host_driver_frame(&h))
+	testing.expect(t, idx_ok_a)
+	testing.expect_value(t, idx_id_a, base_id_a)
+	testing.expect(t, idx_id_a != HIGH_ID)
+
+	// Order B: swap duplicates (HIGH_ID winning first, original shadowed second).
+	// Synthetic title ID must remain identical and match baseline.
+	sparse[0], sparse[30] = sparse[30], sparse[0]
+	testing.expect(t, host_rebuild_frame(&h))
+	testing.expect(t, h.submenu_index.ready)
+	idx_id_b, idx_ok_b := first_title_id(host_driver_frame(&h))
+	testing.expect(t, idx_ok_b)
+	testing.expect_value(t, idx_id_b, idx_id_a)
+
+	// OOM fallback in Order B also matches identically.
+	menu_submenu_index_destroy(&h.submenu_index)
+	h.submenu_index.child_ids = make(map[dagda.Object_Id]struct{}, 0, mem.nil_allocator())
+	testing.expect(t, host_rebuild_frame(&h))
+	testing.expect(t, !h.submenu_index.ready)
+	base_id_b, base_ok_b := first_title_id(host_driver_frame(&h))
+	testing.expect(t, base_ok_b)
+	testing.expect_value(t, base_id_b, idx_id_b)
 }
