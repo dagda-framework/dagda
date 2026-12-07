@@ -65,6 +65,26 @@ with inotify. It falls back to polling when file notifications are unavailable.
 - `--fresh` discards the saved state before the first start. `--poll` sets
   how often the sources are checked; the default is 200 ms.
 
+### Focus, caret and scroll across restarts
+
+The dev state file also carries host-owned UI state (#261), restored
+after the app's own `on_restore_dev_state` state has rebuilt the content
+and before the first frame is presented, so the reset state is never
+visible:
+
+- the focused element, matched by stable object ID;
+- the focused editable field's caret and selection (anchor and caret, so
+  direction is kept), clamped to grapheme boundaries of the restored
+  text when it changed in the meantime;
+- scroll offsets by scroll-container ID, clamped to the new content
+  size.
+
+Elements and containers whose IDs no longer exist are skipped silently
+and focus falls back to the window default. Document drafts, committed
+text and undo history are not part of this: they stay with the app,
+through `on_save_dev_state` / `on_restore_dev_state` as before. State
+files written by older builds have no UI state and load unchanged.
+
 ### What counts as a source
 
 `dev` watches exactly the files that `source_fingerprint` hashes, so the two
