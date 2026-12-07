@@ -282,6 +282,11 @@ jobs:
           SDL_AUDIODRIVER: dummy
         run: python3 examples/counter/tests/acceptance_test.py build/counter-capture
 
+      - name: Check declaration source locations on the counter (#168)
+        env:
+          SDL_AUDIODRIVER: dummy
+        run: python3 examples/counter/tests/source_location_test.py
+
       - name: Play the example input scripts and check their traces (#147)
         env:
           SDL_AUDIODRIVER: dummy

@@ -533,6 +533,15 @@ App :: struct {
 	// attached to each rebuilt frame (Frame.label_styles), and driver inspect
 	// reports them as "style" on the elements that use them.
 	label_styles: []dagda.Label_Style_Entry,
+	// Optional opt-in per-ID declaration sites (#168); see
+	// dagda.Source_Location. Borrowed for the run like label_styles: keep the
+	// backing array valid until run returns and refresh entries only from the
+	// host-thread builder (dagda.declare_element / declare_canvas_element
+	// fill them on each rebuild). Attached to each rebuilt frame as
+	// Frame.source_locations; driver inspect reports them as
+	// "source":{"file","line","column"} on matching elements. Leave empty in
+	// release builds: inspect then omits "source" entirely.
+	source_locations: dagda.Source_Locations_Table,
 	// Optional opt-in called on the host thread on a left mouse press in the
 	// editable-text blur path (a non-editable target or empty space) while an
 	// editable field is focused. Receives the hit result (canvas coordinates, or
@@ -1128,6 +1137,9 @@ host_rebuild_frame :: proc(h: ^Host) -> bool {
 		return false
 	}
 	h.frame = frame
+	when dagda.SOURCE_LOCATIONS_ENABLED {
+		h.frame.source_locations = h.app.source_locations
+	}
 	if !host_resolve_scroll_containers(h) {
 		h.has_focus_restore = false
 		return false
