@@ -319,6 +319,7 @@ def main():
 
     print("== save a syntax error: the build fails, the running app is untouched", flush=True)
     edit(main_odin, 'GREETING :: "Howdy"', 'GREETING :: "Oops" +')
+    dev.expect(lambda l: "main.odin(" in l and "Error:" in l, "compiler diagnostic with source location")
     dev.expect(lambda l: "build failed" in l and "running app is unchanged" in l, "failed build")
     wait_text(dc, sock, "loop_demo.greeting", "Howdy, Ada!")
     if window_info(dev).get("win") != before.get("win"):

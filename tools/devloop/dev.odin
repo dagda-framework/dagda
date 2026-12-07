@@ -37,7 +37,7 @@ Dev_Options :: struct {
 parse_dev_args :: proc(args: []string) -> (o: Dev_Options, ok: bool) {
 	o.dir = "."
 	o.poll = 200 * time.Millisecond
-	o.opt = "none"
+	o.opt = "minimal"
 	dir_set := false
 	for i := 0; i < len(args); i += 1 {
 		a := args[i]
@@ -142,16 +142,35 @@ dev_log :: proc(format: string, args: ..any) {
 // Builds pkg into out. On failure the compiler's output is printed as is.
 build :: proc(tc: Toolchain, project: Project, out: string, fingerprint: string, dev_opts: Dev_Build_Options = {}) -> (ok: bool, took: time.Duration) {
 	cmd := dev_build_command(tc, project.pkg_dir, out, fingerprint, dev_opts, context.temp_allocator)
+	// Let the compiler use the available cores. Capturing through process_exec
+	// polls both output pipes continuously on the pinned Odin runtime.
+	log, open_err := os.create_temp_file(parent_dir(out), "compiler-*.log", {.Inheritable})
+	if open_err != nil {
+		dev_log("could not open compiler log: %v", open_err)
+		return false, 0
+	}
+	log_path := strings.clone(os.name(log), context.temp_allocator)
+	defer os.remove(log_path)
+	defer os.close(log)
+
 	start := time.now()
-	state, stdout, stderr, err := os.process_exec({command = cmd, working_dir = project.dir}, context.temp_allocator)
-	took = time.since(start)
+	p, err := os.process_start({command = cmd, working_dir = project.dir, stdout = log, stderr = log})
 	if err != nil {
 		dev_log("could not run the compiler %s: %v", tc.compiler, err)
+		return false, time.since(start)
+	}
+	state, wait_err := os.process_wait(p)
+	took = time.since(start)
+	if wait_err != nil {
+		dev_log("could not wait for the compiler: %v", wait_err)
 		return false, took
 	}
 	if !state.exited || state.exit_code != 0 {
-		os.write(os.stderr, stdout)
-		os.write(os.stderr, stderr)
+		if output, read_err := os.read_entire_file(log_path, context.temp_allocator); read_err == nil {
+			os.write(os.stderr, output)
+		} else {
+			dev_log("could not read compiler diagnostics: %v", read_err)
+		}
 		return false, took
 	}
 	return true, took

@@ -319,11 +319,11 @@ test_dev_build_command_and_opt_flag :: proc(t: ^testing.T) {
 
 	o_def, ok_def := parse_dev_args({})
 	testing.expect(t, ok_def)
-	testing.expect_value(t, o_def.opt, "none")
+	testing.expect_value(t, o_def.opt, "minimal")
 
-	o_min, ok_min := parse_dev_args({"--opt", "minimal"})
-	testing.expect(t, ok_min)
-	testing.expect_value(t, o_min.opt, "minimal")
+	o_none, ok_none := parse_dev_args({"--opt", "none"})
+	testing.expect(t, ok_none)
+	testing.expect_value(t, o_none.opt, "none")
 
 	_, ok_bad := parse_dev_args({"--opt", "bogus"})
 	testing.expect(t, !ok_bad)

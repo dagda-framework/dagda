@@ -33,10 +33,10 @@ was built in.
 ## `dagda dev [DIR] [--dagda PATH] [--fresh] [--poll MS] [--opt none|minimal|size|speed] [-- APP_ARGS...]`
 
 `dev` finds `dagda.json` in `DIR`, which defaults to `.`, or in one of its
-parents. It builds the package (using `-o:none` by default and `-linker:lld` on
-Linux when `ld.lld` is on `PATH`; pass `--opt minimal` to override), starts the
-app, and then watches the sources (via `inotify` on Linux, falling back to
-`--poll` elsewhere).
+parents. It builds the package with `-o:minimal`, starts the app, and watches
+its sources for changes. Pass `--opt none` for shorter builds when testing
+changes. On Linux, `dev` uses LLD when `ld.lld` is on `PATH` and watches files
+with inotify. It falls back to polling when file notifications are unavailable.
 
 - **A saved change** is built while the old app keeps running. If the build
   succeeds, `dev` asks the app to close and starts the new build. The app
