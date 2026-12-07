@@ -12,7 +12,8 @@ import "core:unicode/utf8"
 // font_family names a font family for the run, such as "DejaVu Serif"
 // (#219). It is matched without regard to case, and ignoring surrounding
 // spaces, against the families the app registers (sdlhost.App.font_families),
-// then against the system's installed families (Linux only for now).
+// then against the system's installed families (fontconfig, Core Text or
+// the Windows font registry).
 //
 //   - Omitted, or blank: the run inherits the element's default family
 //     (sdlhost.App.text_families), or the host's UI font without one.

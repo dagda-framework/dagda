@@ -6,6 +6,7 @@ package sdlhost
 import "core:c"
 import "core:fmt"
 import "core:math"
+import "core:os"
 import "core:strings"
 import "core:testing"
 import "dagda:dagda"
@@ -416,4 +417,75 @@ test_font_family_typing_style_requests_default :: proc(t: ^testing.T) {
 	testing.expect(t, host_rebuild_frame(&h))
 	fam, _ = pre_family(&h)
 	testing.expect_value(t, fam, brand)
+}
+
+// Installed families by name, through each desktop's own resolver
+// (fontconfig, Core Text, the Windows font registry), with no registration:
+// two families the platform ships resolve to faces whose own family name is
+// the one asked for, bold differs from regular, the two measure differently,
+// an unknown name does not resolve, and a registered family of the same name
+// still wins. CI sets DAGDA_REQUIRE_FAMILY_FONTS=1 on Linux, macOS and Windows,
+// where these families are installed; elsewhere a missing one skips.
+@(test)
+test_font_family_installed_families_resolve :: proc(t: ^testing.T) {
+	when ODIN_OS == .Linux {
+		names := [2]string{"Liberation Serif", "Liberation Sans"}
+	} else when ODIN_OS == .Darwin {
+		names := [2]string{"Georgia", "Helvetica Neue"} // Helvetica Neue is a collection
+	} else when ODIN_OS == .Windows {
+		names := [2]string{"Times New Roman", "Segoe UI"} // Segoe UI ships Light/Semibold too
+	} else {
+		return
+	}
+	required := os.get_env("DAGDA_REQUIRE_FAMILY_FONTS", context.temp_allocator) == "1"
+	font: Font
+	if !font_init_with_paths(&font, FF_SANS) {
+		testing.fail_now(t, "vendored DejaVu Sans did not load")
+	}
+	defer font_destroy(&font)
+	font.system_families = true
+
+	idx: [2]u8
+	for name, i in names {
+		idx[i] = font_family_index(&font, name)
+		if idx[i] == 0 {
+			if required {
+				testing.expectf(t, false, "installed family %q did not resolve", name)
+			} else {
+				fmt.printf("skip: %q is not installed here\n", name)
+			}
+			return
+		}
+		fam := font.families[idx[i] - 1]
+		testing.expect(t, fam.system)
+		reg := fam.faces[.Regular].face
+		testing.expectf(t, strings.equal_fold(string(reg.family_name), name), "%q regular face is %q", name, string(reg.family_name))
+		testing.expectf(t, reg.style_flags & 3 == 0, "%q regular face is %q", name, string(reg.style_name))
+		bold := fam.faces[.Bold].face
+		if testing.expectf(t, bold != nil, "%q has no bold face", name) {
+			testing.expect(t, strings.equal_fold(string(bold.family_name), name) && bold.style_flags & 2 != 0)
+			testing.expect(t, fam.faces[.Bold].path != fam.faces[.Regular].path || bold.face_index != reg.face_index)
+		}
+		fmt.printf("%v: %q -> %s#%d, bold %s#%d\n", ODIN_OS, name, fam.faces[.Regular].path, reg.face_index,
+			fam.faces[.Bold].path, bold != nil ? bold.face_index : -1)
+	}
+	w0 := font_measure_width_face(&font, "Caption credit", 32, {family = idx[0]})
+	w1 := font_measure_width_face(&font, "Caption credit", 32, {family = idx[1]})
+	testing.expectf(t, math.abs(w0 - w1) > 1, "%v and %v measure alike", w0, w1)
+	testing.expect_value(t, font_family_index(&font, "Dagda No Such Family 219"), u8(0))
+
+	// A family registered under an installed name wins over the installed one.
+	other: Font
+	if !font_init_with_paths(&other, FF_SANS) {
+		testing.fail_now(t, "vendored DejaVu Sans did not load")
+	}
+	defer font_destroy(&other)
+	other.system_families = true
+	mapped := [?]Font_Family{{name = names[0], regular = FF_SERIF}}
+	other.registered = mapped[:]
+	m := font_family_index(&other, names[0])
+	if testing.expect(t, m > 0) {
+		fam := other.families[m - 1]
+		testing.expect(t, !fam.system && fam.faces[.Regular].path == FF_SERIF)
+	}
 }

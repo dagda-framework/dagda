@@ -25,7 +25,9 @@ Fc_Fns :: struct {
 // the UI font and its fallback chain. A style the family lacks is left empty.
 // Paths are allocated with context.allocator.
 @(private = "package")
-platform_find_family :: proc(name: string) -> (paths: [4]string, indices: [4]c.long, ok: bool) {
+platform_find_family :: proc(lib: FT_Library, name: string) -> (refs: [4]Family_Face_Ref, ok: bool) {
+	paths: [4]string
+	indices: [4]c.long
 	lib, loaded := dynlib.load_library("libfontconfig.so.1")
 	if !loaded { return }
 	defer dynlib.unload_library(lib)
@@ -82,9 +84,12 @@ platform_find_family :: proc(name: string) -> (paths: [4]string, indices: [4]c.l
 	}
 	if len(paths[0]) == 0 {
 		for p in paths { delete(p) }
-		return {}, {}, false
+		return {}, false
 	}
-	return paths, indices, true
+	for i in 0 ..< 4 {
+		refs[i] = {path = paths[i], index = indices[i]}
+	}
+	return refs, true
 }
 
 @(private = "file")

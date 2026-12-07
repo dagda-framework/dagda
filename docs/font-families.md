@@ -75,24 +75,51 @@ word in a DejaVu Serif run comes from the fallback chain.
 
 ## Platforms
 
-| Platform | Registered families (`App.font_families`) | Installed families by name |
-| --- | --- | --- |
-| Linux | yes | yes, through fontconfig |
-| macOS | yes | no: falls back to the UI font |
-| Windows | yes | no: falls back to the UI font |
+A named family that is not registered is looked up among the installed fonts on
+each supported desktop. A registered family of the same name still wins.
 
-On Linux a name is looked up with fontconfig in regular, bold, italic and bold
-italic:
+| Platform | Installed families come from |
+| --- | --- |
+| Linux | fontconfig, in regular, bold, italic and bold italic |
+| macOS | Core Text: every available font descriptor |
+| Windows | the Fonts registry key (machine and per user), each candidate file opened with FreeType |
 
-- Only a font whose own family name is the one asked for counts. fontconfig's
-  substitutes are refused, so an unavailable family falls back as described
-  above instead of quietly becoming a different one.
-- A face is a file *and* its index, so a collection (`.ttc`) with the regular
-  face at index 0 and the bold at index 1 gives both.
+On every platform only a face whose own family name is the one asked for
+counts, compared without regard to case.
 
-The installed-family lookup is skipped in deterministic headless runs
-(`--snap`/`--tree`). Those use the registered families only, so their PNGs stay
-byte-identical across machines.
+- fontconfig's and Core Text's "similar" substitutes are refused, so an
+  unavailable family falls back as described above instead of quietly becoming
+  a different one.
+- Each style takes the face with that bold and italic trait whose weight and
+  width are closest to normal (or bold). For example, Segoe UI Semibold does
+  not stand in for Segoe UI Bold, and Helvetica Neue Light does not stand in
+  for its Regular.
+- A face is a file *and* its place in it: a collection (`.ttc`) with the
+  regular face at index 0 and the bold at index 1 gives both. On macOS a
+  collection face is found by its PostScript name.
+
+When the lookup runs:
+
+- Windowed runs look up installed families.
+- Deterministic headless runs (`--snap`/`--tree`) do not; they use the
+  registered families only, so their PNGs stay byte-identical across machines.
+- `DAGDA_FONT_SYSTEM=1` or `0` overrides either default, as it does for the UI
+  font.
+
+`test_font_family_installed_families_resolve` (`dagda/sdlhost/font_family_test.odin`)
+runs natively in CI on each desktop with `DAGDA_REQUIRE_FAMILY_FONTS=1`. It
+resolves two installed families by name with no registration:
+
+| Platform | Families |
+| --- | --- |
+| Linux | Liberation Serif and Liberation Sans |
+| macOS | Georgia and Helvetica Neue (a collection) |
+| Windows | Times New Roman and Segoe UI |
+
+For each it checks that the regular and bold faces belong to the family, that
+the bold face is a different face, that the two families measure differently,
+that an unknown name does not resolve, and that a registered mapping of the
+same name wins. Without the variable, a missing family skips the test.
 
 Lookups are cached:
 

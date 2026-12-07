@@ -96,19 +96,18 @@ font_family_index :: proc(font: ^Font, name: string) -> u8 {
 		return 0
 	}
 	fam.name = owned
+	// A registered family wins over an installed one of the same name.
 	if reg, found := registered_family(font.registered, trimmed); found {
-		font_family_open(font, fam, {reg.regular, reg.bold, reg.italic, reg.bold_italic}, nil)
+		font_family_open(font, fam, {{path = reg.regular}, {path = reg.bold}, {path = reg.italic}, {path = reg.bold_italic}})
 	}
 	// A registered family whose files cannot be opened may still be installed.
 	if !fam.available && font.system_families {
-		paths, indices, found_sys := platform_find_family(trimmed)
+		refs, found_sys := platform_find_family(font.lib, trimmed)
 		if found_sys {
-			font_family_open(font, fam, paths, indices[:])
+			font_family_open(font, fam, refs)
 			fam.system = fam.available
 		}
-		for p in paths {
-			delete(p)
-		}
+		family_face_refs_destroy(&refs)
 	}
 	if !fam.available {
 		font_family_note_miss(font, fam.name)
@@ -171,20 +170,35 @@ clone_family_name :: proc(s: string, owner := context.allocator) -> (string, boo
 	return out, true
 }
 
-// font_family_open opens the family's faces from paths (regular, bold,
-// italic, bold italic). indices, when given, are collection face indices.
+// Family_Face_Ref names one face of a family: a file and the face in it.
+// index >= 0 is a collection face index; index < 0 matches hint (a
+// PostScript or family name) among the collection's faces.
+@(private = "package")
+Family_Face_Ref :: struct {
+	path:  string,
+	index: c.long,
+	hint:  string,
+}
+
+@(private = "package")
+family_face_refs_destroy :: proc(refs: ^[4]Family_Face_Ref) {
+	for &r in refs {
+		delete(r.path)
+		delete(r.hint)
+		r = {}
+	}
+}
+
+// font_family_open opens the family's faces (regular, bold, italic, bold
+// italic, in Font_Style_Face order).
 @(private = "file")
-font_family_open :: proc(font: ^Font, fam: ^Font_Family_Faces, paths: [4]string, indices: []c.long) {
+font_family_open :: proc(font: ^Font, fam: ^Font_Family_Faces, refs: [4]Family_Face_Ref) {
 	for style in Font_Style_Face {
-		path := paths[int(style)]
-		if len(path) == 0 {
+		r := refs[int(style)]
+		if len(r.path) == 0 {
 			continue
 		}
-		idx := c.long(0)
-		if indices != nil && int(style) < len(indices) {
-			idx = indices[int(style)]
-		}
-		if f, ok := font_open_face(font.lib, path, font.allocator, idx); ok {
+		if f, ok := font_open_face(font.lib, r.path, font.allocator, r.index, r.hint); ok {
 			fam.faces[style] = f
 		}
 	}
@@ -281,4 +295,55 @@ family_face_is_new :: proc(paths: [4]string, indices: [4]c.long, path: string, i
 		}
 	}
 	return true
+}
+
+// Family_Candidate is one installed face of a family, as a platform
+// resolver found it: its style, and how far it is from the weight and width
+// a style asks for (score, lower is closer; 0 is normal width at regular or
+// bold weight).
+@(private = "package")
+Family_Candidate :: struct {
+	ref:    Family_Face_Ref, // borrowed
+	bold:   bool,
+	italic: bool,
+	score:  f32,
+}
+
+// family_pick chooses, for each style, the closest candidate with that bold
+// and italic. Without an upright regular face, the closest upright face of
+// any weight stands in (a family that ships only Light, say); without any
+// upright face, the closest face at all. Paths and hints are cloned with
+// context.allocator; ok is false without any candidate.
+@(private = "package")
+family_pick :: proc(cands: []Family_Candidate) -> (out: [4]Family_Face_Ref, ok: bool) {
+	if len(cands) == 0 {
+		return {}, false
+	}
+	for style in Font_Style_Face {
+		want_bold := style == .Bold || style == .Bold_Italic
+		want_italic := style == .Italic || style == .Bold_Italic
+		best := -1
+		for cand, i in cands {
+			if cand.bold != want_bold || cand.italic != want_italic {
+				continue
+			}
+			if best < 0 || cand.score < cands[best].score {
+				best = i
+			}
+		}
+		if best < 0 && style == .Regular {
+			for cand, i in cands {
+				if !cand.italic && (best < 0 || cand.score < cands[best].score) { best = i }
+			}
+			for cand, i in cands {
+				if best < 0 || (cands[best].italic && cand.score < cands[best].score) { best = i }
+			}
+		}
+		if best < 0 {
+			continue
+		}
+		r := cands[best].ref
+		out[int(style)] = {path = strings.clone(r.path), index = r.index, hint = strings.clone(r.hint)}
+	}
+	return out, len(out[0].path) > 0
 }
