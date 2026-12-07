@@ -56,6 +56,9 @@ APPS = {
     "file-shortcuts": ([], ["examples/file-shortcuts/tests/scripts/open-dialog.json"]),
     "paragraph-interleaving": ([], []),
     "stable-ids": ([], ["tests/scripts/stable-ids/stable-ids.json"]),
+    # The in-window inspector (#184) in a development build of the same app.
+    "paragraph-inspector": (["-define:DAGDA_INSPECTOR=true", "-define:DAGDA_SOURCE_LOCATIONS=true"],
+                            ["examples/paragraph-interleaving/tests/scripts/inspector.json"]),
 }
 
 
@@ -73,9 +76,32 @@ PORTABLE = {
     "stable-ids": "tests/scripts/stable-ids/stable-ids.dtest",
 }
 # Apps that are not examples.
-APP_DIR = {"stable-ids": "tests/scripts/stable-ids"}
+APP_DIR = {"stable-ids": "tests/scripts/stable-ids", "paragraph-inspector": "examples/paragraph-interleaving"}
 # Extra arguments an app is started with (as its e2e test starts it).
-APP_ARGS = {"paragraph-interleaving": ["--size", "640x400"]}
+APP_ARGS = {"paragraph-interleaving": ["--size", "640x400"], "paragraph-inspector": ["--size", "640x400"]}
+
+
+def declaration_site(source: Path, marker: str) -> tuple[int, int]:
+    """The 1-based line and column of the one line in source containing
+    marker, at marker: where #caller_location puts a call that starts there."""
+    found = [(n, line.index(marker) + 1) for n, line in enumerate(source.read_text(encoding="utf-8").splitlines(), 1) if marker in line]
+    assert len(found) == 1, (source, marker, found)
+    return found[0]
+
+
+def render_script(script: Path, tmp: Path) -> Path:
+    """Fills in @FIELD_LINE@ and @FIELD_COLUMN@ from the paragraph fields'
+    actual declaration, so the inspector script follows edits to main.odin."""
+    text = script.read_text(encoding="utf-8")
+    if "@FIELD_" not in text:
+        return script
+    line, column = declaration_site(ROOT / "examples/paragraph-interleaving/main.odin",
+                                    "dagda.annotate_canvas_element({info = {id = id, role = roles[i]}")
+    for name, value in (("FIELD_LINE", line), ("FIELD_COLUMN", column)):
+        text = text.replace(f'"@{name}@"', str(value)).replace(f"@{name}@", str(value))
+    out = tmp / script.name
+    out.write_text(text, encoding="utf-8")
+    return out
 
 
 def play(app: Path, script: Path, trace: Path, timeout=60) -> subprocess.CompletedProcess:
@@ -294,7 +320,7 @@ def main() -> int:
             for script in APPS[name][1]:
                 stem = Path(script).stem
                 trace = out / f"{name}-{stem}.jsonl"
-                proc = play(bins[name], ROOT / script, trace)
+                proc = play(bins[name], render_script(ROOT / script, Path(tmp)), trace)
                 check(f"{name} {stem}: exits 0", proc.returncode == 0, proc.stderr.strip())
                 steps = len(json.loads((ROOT / script).read_text(encoding="utf-8"))["steps"])
                 records = read_trace(trace)

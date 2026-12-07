@@ -51,3 +51,7 @@ in the binary), and lookups, host attachment and menu projection are
 compiled out. No allocation or per-frame work is added.
 `file` is the path as the compiler saw it, so it may be absolute on the
 build machine — development metadata, never shipped semantics.
+
+The in-window inspector ([inspector.md](inspector.md), #184) shows the same
+`file:line:column` for the element you pick, in builds with both
+`-define:DAGDA_SOURCE_LOCATIONS=true` and `-define:DAGDA_INSPECTOR=true`.

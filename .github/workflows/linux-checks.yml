@@ -47,6 +47,9 @@ jobs:
           ./scripts/odin.sh test tests/bidi-conformance -collection:dagda=.
           ./scripts/odin.sh test dagda/driver -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
           ./scripts/odin.sh test dagda/sdlhost -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
+          # The whole host suite again in a development build with the
+          # in-window inspector and source locations compiled in (#184).
+          ./scripts/odin.sh test dagda/sdlhost -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -define:DAGDA_INSPECTOR=true -define:DAGDA_SOURCE_LOCATIONS=true
           ./scripts/odin.sh test dagda/controls -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
           ./scripts/odin.sh test benchmarks/outline -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
           ./scripts/odin.sh test examples/title-model -collection:dagda=.
@@ -192,6 +195,15 @@ jobs:
           python3 tests/cli/cli_test.py
           ./scripts/odin.sh check tools/dagda -collection:dagda=. -target:darwin_arm64
           ./scripts/odin.sh check tools/dagda -collection:dagda=. -target:windows_amd64
+
+      - name: A release build carries no inspector (#184)
+        run: |
+          ./scripts/odin.sh build examples/paragraph-interleaving -collection:dagda=. -out:build/pi-release
+          ./scripts/odin.sh build examples/paragraph-interleaving -collection:dagda=. -define:DAGDA_INSPECTOR=true -out:build/pi-inspector
+          # The development build has the driver op and panel text; the release build has neither.
+          grep -aq 'inspector-set' build/pi-inspector && grep -aq 'click to select, Esc to close' build/pi-inspector
+          ! grep -aq 'inspector-set' build/pi-release
+          ! grep -aq 'click to select, Esc to close' build/pi-release
 
       - name: Verify paragraph-interleaving in one command, and catch its clipped label (dagda verify, #165)
         timeout-minutes: 30
@@ -608,7 +620,10 @@ jobs:
           # Installed font families through Core Text (#219): Georgia and
           # Helvetica Neue (a collection).
           DAGDA_REQUIRE_FAMILY_FONTS: "1"
-        run: ./scripts/odin.sh test dagda/sdlhost -collection:dagda=.
+        run: |
+          ./scripts/odin.sh test dagda/sdlhost -collection:dagda=.
+          # The in-window inspector's tests (#184), in a development build.
+          ./scripts/odin.sh test dagda/sdlhost -collection:dagda=. -define:DAGDA_INSPECTOR=true -define:DAGDA_SOURCE_LOCATIONS=true -define:ODIN_TEST_NAMES=sdlhost.test_inspector_picks_without_touching_the_app,sdlhost.test_inspector_shortcut_leaves_a_composition_alone,sdlhost.test_inspector_set_refuses_during_a_composition,sdlhost.test_inspector_restarts_text_input_only_for_a_live_field,sdlhost.test_inspector_driver_ops,sdlhost.test_inspector_short_path,sdlhost.test_inspector_pick_follows_rotated_hit_testing
 
       - name: Run the POSIX signal lifecycle regression
         env:
@@ -696,7 +711,7 @@ jobs:
         env:
           SDL_VIDEODRIVER: dummy
           SDL_AUDIODRIVER: dummy
-        run: python3 tests/scripts/run_scripts.py --only counter,menu-bar,box-edit,file-shortcuts,paragraph-interleaving,stable-ids build/scripts-macos
+        run: python3 tests/scripts/run_scripts.py --only counter,menu-bar,box-edit,file-shortcuts,paragraph-interleaving,paragraph-inspector,stable-ids build/scripts-macos
 
       - name: Run the macOS shortcuts process check
         run: python3 examples/shared-text/tests/macos_shortcuts_test.py
@@ -848,6 +863,9 @@ jobs:
           $env:LIB = "C:\vcpkg\installed\x64-windows\lib;$env:LIB"
           $env:PATH = "C:\vcpkg\installed\x64-windows\bin;$env:PATH"
           & ./scripts/odin.ps1 test dagda/sdlhost "-collection:dagda=."
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # The in-window inspector's tests (#184), in a development build.
+          & ./scripts/odin.ps1 test dagda/sdlhost "-collection:dagda=." "-define:DAGDA_INSPECTOR=true" "-define:DAGDA_SOURCE_LOCATIONS=true" "-define:ODIN_TEST_NAMES=sdlhost.test_inspector_picks_without_touching_the_app,sdlhost.test_inspector_shortcut_leaves_a_composition_alone,sdlhost.test_inspector_set_refuses_during_a_composition,sdlhost.test_inspector_restarts_text_input_only_for_a_live_field,sdlhost.test_inspector_driver_ops,sdlhost.test_inspector_short_path,sdlhost.test_inspector_pick_follows_rotated_hit_testing"
 
       - name: Run the dev loop tests natively on Windows (#152)
         shell: pwsh

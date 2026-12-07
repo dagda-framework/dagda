@@ -22,12 +22,13 @@ NOTE :: dagda.Object_Id(6)
 VERIFY_CLIPPED_LABEL :: #config(VERIFY_CLIPPED_LABEL, false)
 
 // Development source capture (#168): with -define:DAGDA_SOURCE_LOCATIONS=true
-// (which `dagda verify` sets in its own build) the note records the line that
-// declares it, so verify's report says where to fix it. Release storage is
-// zero-sized.
+// (which `dagda verify` sets in its own build) every element records the line
+// that declares it, so verify's report and the in-window inspector (#184,
+// -define:DAGDA_INSPECTOR=true) say where it comes from. One entry per element
+// slot; release storage is zero-sized.
 DEV_SOURCES :: #config(DAGDA_SOURCE_LOCATIONS, false)
 when DEV_SOURCES {
-	Sources_Table :: [1]dagda.Source_Location_Entry
+	Sources_Table :: [6]dagda.Source_Location_Entry
 } else {
 	Sources_Table :: struct {}
 }
@@ -83,21 +84,22 @@ canvas :: proc(data: rawptr) -> dagda.Canvas {
 	for id in order {
 		if id == INSERTED && !inserted { continue }
 		i := int(id)-1
-		s.elements[count] = {
-			info = {id = id, role = roles[i]}, kind = .Label, text = s.fields[i].text,
-			bounds = {40, 16 + 76*f32(count), 560, 64},
-		}
+		field, field_source := dagda.annotate_canvas_element({info = {id = id, role = roles[i]}, kind = .Label, text = s.fields[i].text, bounds = {40, 16 + 76*f32(count), 560, 64}})
+		s.elements[count] = field
+		when DEV_SOURCES { s.sources[count] = field_source }
 		count += 1
 	}
 	status := fmt.bprintf(s.status[:], "starts=%d ends=%d heading_history=%d writer_history=%d",
 		s.starts, s.ends, len(s.fields[0].history), len(s.fields[2].history))
 	// Wide enough for the counters to grow a digit each.
-	s.elements[count] = {info = {id = STATUS, role = "status"}, kind = .Label, text = status, bounds = {16, 330, 608, 52}}
+	status_el, status_source := dagda.annotate_canvas_element({info = {id = STATUS, role = "status"}, kind = .Label, text = status, bounds = {16, 330, 608, 52}})
+	s.elements[count] = status_el
+	when DEV_SOURCES { s.sources[count] = status_source }
 	count += 1
 	when VERIFY_CLIPPED_LABEL {
 		note, note_source := dagda.annotate_canvas_element({info = {id = NOTE, role = "note"}, kind = .Label, text = "Edits from collaborators appear here as they arrive", bounds = {16, 396, 240, 48}})
 		s.elements[count] = note
-		when DEV_SOURCES { s.sources[0] = note_source }
+		when DEV_SOURCES { s.sources[count] = note_source }
 		count += 1
 		return {size = {640, 460}, elements = s.elements[:count]}
 	}
