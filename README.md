@@ -5,11 +5,32 @@
   </picture>
 </h1>
 
-Dagda is an experimental native UI framework for Odin. A person can click a button in a window and an agent can invoke that same button over a local socket. Both reach the app's action handler. Stable element IDs and semantic roles let the agent find the button even after the layout changes.
+**Build native desktop apps that people and agents can use at the same time.** Dagda is a UI framework for Odin on Linux, macOS, and Windows. A person works in the window. An agent connects over a local socket, finds controls by role, and calls the actions your app exposes. Both work on the same live document, and the person keeps the keyboard.
 
-In the shared-title example, a person edits a slide title while a second process previews a rename. If the person types before the agent commits, the app rejects the stale revision. If the rename succeeds, the person can undo it in the window and a watcher sees the restored title.
+[Build your first app](docs/first-app.md) · [Run the shared editing demo](#try-shared-editing) · [Latest release](https://github.com/dagda-framework/dagda/releases/latest)
 
-**[Build your first native app](docs/first-app.md)** on Linux x86-64, Apple Silicon macOS, or Windows x64 (developer preview). The walkthrough builds a counter outside the Dagda checkout and increments it once by clicking and once through the driver. [Latest release](https://github.com/dagda-framework/dagda/releases/latest) · [Upgrade notes](docs/upgrading.md)
+### Keep typing while an agent edits
+
+In the slide-title demo, you’re composing **é** when an agent tries to rename the title you’re editing.
+
+| The agent… | What you see in the window |
+| --- | --- |
+| Previews a rename of your title | The marked **e** stays under the caret. The title and its undo history are unchanged. |
+| Tries to commit the rename | The app replies `Busy_Composing`. You can keep typing. |
+| Renames a different slide | The other title changes to **Agent Beta**. You finish **Alpha é** in one edit. |
+
+The app decides which edits it accepts. An external client can read the current revision and retry when you finish. The same driver also lets a coding agent click a control, inspect the resulting state, and capture the pixels in a headless test. [See the captured frame](assets/demos/shared-editing.png) · [Read the example](examples/composition-conflict/main.odin)
+
+### Try shared editing
+
+From a Linux checkout with the [prerequisites installed](docs/first-app.md#prerequisites), run:
+
+```sh
+bash scripts/setup-odin.sh
+SDL_VIDEODRIVER=dummy python3 examples/composition-conflict/tests/e2e_composition_conflict.py
+```
+
+This builds the app and a separate driver client, runs the interaction above with scripted input, and saves screenshots in `build/conflict-capture/`. Open `04-after-b-edit.png` to see the marked text and the agent’s edit in the same frame. For a window you can drive yourself, follow the [counter walkthrough](docs/first-app.md) on Linux x86-64, Apple Silicon macOS, or Windows x64 (developer preview).
 
 ## Documentation
 
@@ -26,7 +47,7 @@ Browse the [feature guides](docs/) or [runnable examples](examples/) for more.
 
 ## Quick start
 
-Follow the [first-app guide](docs/first-app.md) for the counter walkthrough, including [platform prerequisites](docs/first-app.md#prerequisites) and the [Windows PowerShell commands](docs/first-app.md#on-windows-powershell).
+The counter guide includes [platform prerequisites](docs/first-app.md#prerequisites) and a [Windows PowerShell walkthrough](docs/first-app.md#on-windows-powershell). For an existing app, see the [upgrade notes](docs/upgrading.md).
 
 ### Try a revision-checked edit on Linux
 
