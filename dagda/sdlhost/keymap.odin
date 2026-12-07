@@ -731,6 +731,48 @@ keymap_handle_early :: proc(h: ^Host, ev: ^sdl.Event) -> (consumed: bool, rebuil
 	return false, false
 }
 
+// keymap_scoped_stroke reports the chords #251 lets an app claim before
+// default focus traversal and focused-text handling: Tab / Shift+Tab and
+// Ctrl+Enter (Cmd+Enter on any platform that sends it). Alt chords and
+// every other key are never scoped.
+@(private = "package")
+keymap_scoped_stroke :: proc(ks: dagda.Keystroke) -> bool {
+	switch ks.key {
+	case "tab":
+		return ks.mods == {} || ks.mods == {.Shift}
+	case "enter":
+		return ks.mods == {.Ctrl} || ks.mods == {.Cmd}
+	}
+	return false
+}
+
+// keymap_handle_scoped runs after menus, popups and spelling (which keep
+// precedence) and before focused-text handling, focus traversal and the
+// late keymap. It performs only a complete single-stroke binding for a
+// scoped chord that is active in the current focus contexts; anything
+// else — no binding, a binding inactive in this context, a longer
+// sequence, an active IME composition, or a pending sequence — falls
+// through untouched, so unclaimed Tab keeps traversal and multiline
+// indentation and unclaimed Ctrl+Enter keeps its text behaviour.
+@(private = "package")
+keymap_handle_scoped :: proc(h: ^Host, ev: ^sdl.Event) -> (consumed: bool, rebuild: bool) {
+	if ev.type != .KEY_DOWN || len(keymap_index(h).bindings) == 0 {
+		return false, false
+	}
+	if dagda.is_composing(&h.text_edit.session) || h.keymap.pending_count > 0 {
+		return false, false
+	}
+	ks, named := keystroke_from_event(ev)
+	if !named || !keymap_scoped_stroke(ks) {
+		return false, false
+	}
+	r := keymap_lookup_event(h, ks, keymap_action_known)
+	if !r.exact || r.binding.keys.count != 1 {
+		return false, false
+	}
+	return keymap_run_binding(h, r.binding, ev.key.repeat)
+}
+
 // keymap_handle_late runs just before App.on_key for keys nothing earlier
 // took.
 @(private = "package")

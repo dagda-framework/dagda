@@ -35,7 +35,7 @@ WINDOWS = sys.platform == "win32"
 MACOS = sys.platform == "darwin"
 EXE = ".exe" if WINDOWS else ""
 TIMEOUT = 10.0
-CASES = ["contexts", "standard", "sequence", "rebind", "invalid", "driver"]
+CASES = ["scoped", "contexts", "standard", "sequence", "rebind", "invalid", "driver"]
 ALT_UP = "Option+Up" if MACOS else "Alt+Up"
 
 
@@ -187,6 +187,53 @@ REBIND = """{"bindings": [
 
 
 def run(app, passed):
+    # scoped (#251): Tab/Shift+Tab claimed by the outline-scoped bindings,
+    # Ctrl+Enter claimed in the editor and focus moves to the other field.
+    app.click_role("outline.slide")  # Intro: selects it and focuses the outline
+    path, _ = app.focus()
+    assert path == ["outline.slide", "outline"], path
+    app.key("tab")
+    expect_status(app, selected="Plan", last="deck.cycle_next/Key/Local")
+    path, _ = app.focus()
+    assert path == ["outline.slide", "outline"], path  # claimed: no traversal
+    app.key("tab")
+    expect_status(app, selected="Budget")
+    app.key("shift+tab")
+    app.key("shift+tab")
+    expect_status(app, selected="Intro", last="deck.cycle_prev/Key/Local")
+    # An open menu keeps precedence over the scoped Tab binding.
+    app.send("click 24 16")  # File menu title
+    items = [e for e in app.driver("inspect")["elements"] if e["role"] == "file.save" and e["bounds"]["height"] > 0]
+    assert items, "File menu did not open"
+    app.key("tab")
+    expect_status(app, selected="Intro", last="deck.cycle_prev/Key/Local")
+    app.key("escape")
+    # Ctrl+Enter in the Title field focuses the Body field; typing lands there.
+    app.click_role("editor.notes")
+    app.key("ctrl+enter")
+    expect_status(app, last="editor.next_field/Key/Local")
+    path, _ = app.focus()
+    assert path == ["editor.body"], path
+    app.send("text X")
+    assert app.element("editor.body")["text"] == "Body textX", app.element("editor.body")
+    assert app.element("editor.notes")["text"] == "Speaker notes"
+    # IME composition keeps precedence: Ctrl+Enter does not fire mid-composition.
+    app.click_role("editor.notes")
+    app.send("preedit \u00e9")
+    before = app.status().get("last")
+    app.key("ctrl+enter")
+    assert app.status().get("last") == before, app.status()
+    app.send("text \u00e9")
+    assert app.element("editor.notes")["text"] == "Speaker notes\u00e9", app.element("editor.notes")
+    # Unclaimed Tab in the editor (no editor Tab binding) still traverses.
+    app.click_role("editor.body")
+    before = app.status().get("last")
+    app.key("tab")
+    assert app.status().get("last") == before, app.status()
+    path, _ = app.focus()
+    assert path != ["editor.body"], path
+    passed.append("scoped")
+
     # contexts
     app.click_role("outline.slide")  # Intro: selects it and focuses the outline
     path = [e["role"] for e in app.driver("raw", '{"op":"focus"}')["path"]]
