@@ -144,7 +144,7 @@ test_dev_state_ui_round_trip_and_older_files :: proc(t: ^testing.T) {
 }
 
 Dev_UI_Test_App :: struct {
-	elements:   [4]dagda.Canvas_Element,
+	elements:   [5]dagda.Canvas_Element,
 	containers: [1]dagda.Scroll_Container,
 	editable:   [1]dagda.Object_Id,
 	rows:       [1]dagda.Object_Id,
@@ -167,6 +167,7 @@ dev_ui_host :: proc(t: ^testing.T, data: ^Dev_UI_Test_App, h: ^Host) -> bool {
 				{info = {id = 1, role = "go"}, kind = .Button, text = "Go", bounds = {100, 20, 80, 30}},
 				{info = {id = 2, role = "field"}, kind = .Label, text = "Write here", bounds = {220, 20, 240, 32}},
 				{info = {id = 1000, role = "row"}, kind = .Button, text = "Row", bounds = {0, 560, 280, 30}},
+				{info = {id = 3, role = "plain"}, kind = .Label, text = "Plain", bounds = {400, 20, 100, 30}},
 			}
 			return {size = {640, 400}, elements = a.elements[:]}
 		},
@@ -225,6 +226,11 @@ test_dev_ui_capture_apply_clamp_and_missing :: proc(t: ^testing.T) {
 	dev_apply_ui(&h, {focused_id = 0, has_focus = true})
 	testing.expect(t, h.focus.has_focus && h.focus.focused_id == dagda.Object_Id(0))
 
+	// An ID that now names a plain label cannot take the focus ring:
+	// focus stays on the previously restored ID 0.
+	dev_apply_ui(&h, {focused_id = 3, has_focus = true})
+	testing.expect(t, h.focus.has_focus && h.focus.focused_id == dagda.Object_Id(0))
+
 	// Missing IDs are skipped silently: no scroll entry is created.
 	dev_apply_ui(&h, {focused_id = 999, has_focus = true, text_id = 999, anchor = 1, caret = 1, has_text = true})
 	_, has_missing := scroll_get_raw_offset(&h.scroll, 999)
@@ -279,4 +285,27 @@ test_dev_ui_apply_respects_modal_trap :: proc(t: ^testing.T) {
 	dev_apply_ui(&h, {focused_id = 2, has_focus = true, text_id = 2, anchor = 3, caret = 3, has_text = true})
 	testing.expect(t, h.text_edit.focused && h.text_edit.active_id == dagda.Object_Id(2))
 	testing.expect_value(t, h.text_edit.session.caret, 3)
+}
+
+@(test)
+test_dev_session_malformed_ui_scroll_not_owned :: proc(t: ^testing.T) {
+	sync.mutex_guard(&sdl_test_mu)
+	if !sdl.Init({.VIDEO}) {
+		return
+	}
+	dir, _ := os.make_directory_temp("", "dagda-dev-malformed-*", context.temp_allocator)
+	defer os.remove_all(dir)
+	path, _ := os.join_path({dir, "state.json"}, context.temp_allocator)
+	// has_ui=false but a non-empty ui.scroll: the session must not adopt
+	// (and later free) the reader's temp slice.
+	_ = os.write_entire_file(path, transmute([]u8)string(
+		`{"format":1,"has_window":false,"app_state":"","has_ui":false,"ui":{"focused_id":2,"has_focus":true,"scroll":[{"id":100,"x":0,"y":10}]}` + "\n"))
+	window := sdl.CreateWindow("dev malformed", 320, 200, {.RESIZABLE})
+	if !testing.expect(t, window != nil) { return }
+	defer sdl.DestroyWindow(window)
+	app: App
+	s := dev_session_begin_at(window, app, strings.clone(path), "")
+	testing.expect(t, !s.has_ui)
+	testing.expect(t, s.ui.scroll == nil)
+	dev_session_end(&s, window, app)
 }

@@ -192,13 +192,18 @@ dev_session_begin_at :: proc(window: ^sdl.Window, app: App, state_path, stop_pat
 		fmt.eprintf("dagda dev: no saved state yet at %s\n", s.state_path)
 		return
 	}
-	s.ui = st.ui
+	// Copy only the scalar fields: s.ui.scroll stays nil until owned
+	// entries are assigned below, so an optional/malformed file with
+	// has_ui=false but a non-empty ui.scroll can never make the session
+	// free the reader's temp-allocator slice at exit.
+	s.ui = {focused_id = st.ui.focused_id, has_focus = st.ui.has_focus,
+		text_id = st.ui.text_id, anchor = st.ui.anchor, caret = st.ui.caret, has_text = st.ui.has_text}
 	s.has_ui = st.has_ui
-	if s.has_ui && len(s.ui.scroll) > 0 {
+	if s.has_ui && len(st.ui.scroll) > 0 {
 		// Own the entries: they must survive user callbacks and the first
 		// rebuild, which allocate freely on context.temp_allocator.
-		owned := make([]Dev_Scroll_State, len(s.ui.scroll))
-		copy(owned, s.ui.scroll)
+		owned := make([]Dev_Scroll_State, len(st.ui.scroll))
+		copy(owned, st.ui.scroll)
 		s.ui.scroll = owned
 	}
 	if st.has_window {
@@ -365,7 +370,11 @@ dev_apply_ui :: proc(h: ^Host, ui: Dev_UI_State) {
 		}
 	}
 	if ui.has_focus && host_in_modal(h, ui.focused_id) {
-		if _, found := dagda.find(h.frame, ui.focused_id); found {
+		// Only a real Tab target may take the focus ring: an ID that now
+		// names a plain label (or other ineligible element) is skipped,
+		// never focused through the unchecked setter.
+		if el, found := dagda.find(h.frame, ui.focused_id); found &&
+		   is_tab_target(el, h.app.text_edit, h.app.editable_text_targets) {
 			if host_set_keyboard_focus(h, ui.focused_id) {
 				h.needs_redraw = true
 			}
