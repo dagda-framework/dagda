@@ -235,6 +235,18 @@ write_menu_tree :: proc(b: ^strings.Builder, table: []dagda.Menu_Tree_Entry, el:
 	}
 }
 
+// write_menu_access_key adds "access_key":"<k>" for a menu title or menu item
+// with an explicit mnemonic (see dagda.menu_access_key_of, #245).
+write_menu_access_key :: proc(b: ^strings.Builder, table: []dagda.Menu_Access_Entry, el: dagda.Resolved_Element) {
+	key, ok := dagda.menu_access_key_lookup(table, el.info.id)
+	if !ok {
+		return
+	}
+	k_buf := [1]u8{key}
+	strings.write_string(b, ",\"access_key\":")
+	write_json_string(b, string(k_buf[:]))
+}
+
 toggle_state_maybe :: proc(frame: dagda.Frame, el: dagda.Resolved_Element) -> Maybe(dagda.Toggle_State) {
 	if el.kind != .Button {
 		return nil
@@ -465,6 +477,7 @@ write_resolved_element :: proc(b: ^strings.Builder, frame: dagda.Frame, el: dagd
 	write_toggle_state(b, toggle_state_maybe(frame, el))
 	write_menu_check(b, frame.menu_checks, el)
 	write_menu_tree(b, frame.menu_tree, el)
+	write_menu_access_key(b, frame.menu_access_keys, el)
 	write_tooltip(b, frame, el)
 	write_dropdown(b, frame, el)
 	write_color_picker(b, frame, el)

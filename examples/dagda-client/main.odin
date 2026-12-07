@@ -24,6 +24,8 @@ usage :: proc() {
 	fmt.eprintln("       dagda-client [--token-file <path>] <socket-path> [--window <id>] logs [--cursor <n>] [--level <lvl>] [--limit <n>]")
 	fmt.eprintln("       dagda-client [--token-file <path>] <socket-path> [--window <id>] perf [--limit <n>]")
 	fmt.eprintln("       dagda-client [--token-file <path>] <socket-path> [--window <id>] prefer [--appearance light|dark] [--text-scale <f>] [--reduced-motion on|off] [--high-contrast on|off] [--locale <tag>] [--reset]")
+	fmt.eprintln("       dagda-client [--token-file <path>] <socket-path> [--window <id>] hints")
+	fmt.eprintln("       dagda-client [--token-file <path>] <socket-path> [--window <id>] hint-type [--open] [--step back|cancel] [keys]")
 	fmt.eprintln("       dagda-client [--token-file <path>] <socket-path> [--window <id>] raw <json>")
 	fmt.eprintln("       (or set DAGDA_TOKEN_FILE=<path> to authenticate before issuing the command)")
 }
@@ -365,6 +367,36 @@ run_client :: proc() -> int {
 			} else if args[i] == "--locale" && i + 1 < len(args) {
 				i += 1
 				strings.write_string(&b, ",\"locale\":")
+				driver.write_json_string(&b, args[i])
+			} else {
+				usage()
+				return 2
+			}
+		}
+		strings.write_byte(&b, '}')
+	case "hints":
+		if len(args) != 2 {
+			usage()
+			return 2
+		}
+		strings.write_string(&b, "{\"op\":\"hints\"}")
+	case "hint-type":
+		if len(args) < 3 {
+			usage()
+			return 2
+		}
+		strings.write_string(&b, "{\"op\":\"hint-type\"")
+		has_keys := false
+		for i := 2; i < len(args); i += 1 {
+			if args[i] == "--open" {
+				strings.write_string(&b, ",\"open\":true")
+			} else if args[i] == "--step" && i + 1 < len(args) {
+				i += 1
+				strings.write_string(&b, ",\"step\":")
+				driver.write_json_string(&b, args[i])
+			} else if !has_keys && !strings.has_prefix(args[i], "--") {
+				has_keys = true
+				strings.write_string(&b, ",\"keys\":")
 				driver.write_json_string(&b, args[i])
 			} else {
 				usage()

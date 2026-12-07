@@ -210,7 +210,8 @@ menu_items_width :: proc(h: ^Host, items: []Menu_Item) -> f32 {
 	gutter := menu_items_checkable(h, items) ? MENU_CHECK_GUTTER : 0
 	arrow := menu_items_have_submenu(h, items) ? MENU_SUBMENU_ARROW_COL : 0
 	for item in items {
-		tw := font_measure_width(&h.font, item.text, MENU_FONT_PX)
+		disp := menu_display_text_temp(item.text)
+		tw := font_measure_width(&h.font, disp, MENU_FONT_PX)
 		row_w := math.ceil(tw) + MENU_ITEM_PAD_X * 2 + gutter + arrow
 		if h.menu.kind == .Menu_Bar {
 			if shortcut := menu_item_shortcut_label(h, item.info.id); len(shortcut) > 0 {

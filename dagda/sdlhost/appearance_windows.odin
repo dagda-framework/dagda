@@ -29,6 +29,8 @@ SPI_GETNONCLIENTMETRICS    :: u32(0x0029)
 @(private = "file")
 SPI_GETHIGHCONTRAST        :: u32(0x0042)
 @(private = "file")
+SPI_GETKEYBOARDCUES        :: u32(0x100A)
+@(private = "file")
 SPI_GETCLIENTAREAANIMATION :: u32(0x1042)
 @(private = "file")
 HCF_HIGHCONTRASTON         :: u32(0x00000001)
@@ -236,6 +238,15 @@ win_add_system_link_fallbacks :: proc(list: ^Platform_Font_List, fonts_dir: stri
 		}
 		pos += 1
 	}
+}
+
+@(private = "package")
+platform_always_show_access_keys :: proc() -> bool {
+	cues: win32.BOOL = false
+	if win32.SystemParametersInfoW(SPI_GETKEYBOARDCUES, 0, &cues, 0) {
+		return bool(cues)
+	}
+	return false
 }
 
 @(private = "package")
