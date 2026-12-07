@@ -32,7 +32,9 @@ label_style_from_slice :: proc(styles: []dagda.Label_Style_Entry, id: dagda.Obje
 // measure_canvas_element_with_font computes the intrinsic logical size of a
 // Canvas_Element using the host's loaded font and optional label_styles table.
 // Labels and Buttons are sized to fit their measured text plus default box
-// padding; other element kinds return their existing non-negative bounds size.
+// padding; a label's horizontal padding is its Label_Style.inset when set (the
+// same inset label_draw and verify use), so inset = 0 measures the text alone.
+// Other element kinds return their existing non-negative bounds size.
 measure_canvas_element_with_font :: proc(
 	font: ^Font,
 	el: dagda.Canvas_Element,
@@ -54,7 +56,10 @@ measure_canvas_element_with_font :: proc(
 		if size, ok := dagda.label_style_font_size(style); ok {
 			px = size
 		}
-		pad_x: f32 = 16
+		pad_x := LABEL_INSET
+		if inset, ok := dagda.label_style_inset(style); ok {
+			pad_x = inset
+		}
 		pad_y: f32 = 12
 		if !label_is_multiline(el.text) {
 			tw := font_measure_width(font, el.text, px)
