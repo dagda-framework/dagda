@@ -166,6 +166,9 @@ Frame :: struct {
 	// Resolved per-button styles (see button_style_of). Borrowed, not owned,
 	// like label_styles.
 	button_styles: []Button_Style_Entry,
+	// Misspelled words of spell-checked fields (see spelling_of, #158).
+	// Borrowed, not owned, like label_styles.
+	spelling: []Spelling_Entry,
 	// Opt-in per-ID declaration sites (see source_location_of in source.odin).
 	// Borrowed, not owned, and present only in DAGDA_SOURCE_LOCATIONS builds:
 	// release Frames carry it as a zero-sized type (no storage, no lookup).

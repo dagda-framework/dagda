@@ -95,6 +95,9 @@ action_dispatch_trampoline :: proc(user_data: rawptr, id: dagda.Object_Id, actio
 		if handled, accepted := color_picker_driver_choose(h, id); handled {
 			return accepted
 		}
+		if handled, accepted := spell_driver_choose(h, id); handled {
+			return accepted
+		}
 	}
 	// A control mapped to a named action performs it (#178).
 	if h != nil && action == .Activate {
@@ -651,6 +654,10 @@ App :: struct {
 	// one line per paragraph and scroll horizontally. Keep the backing array
 	// valid until run returns.
 	wrap_text_targets: []dagda.Object_Id,
+	// Optional spell checking of editable fields (#158, docs/spelling.md):
+	// the fields to check, the language, the bundled fallback word list and
+	// the app's own words. Borrowed for the run like editable_text_targets.
+	spell_check: Spell_Check,
 	// Optional borrowed table of font families the app supplies by file
 	// (see Font_Family, #219), for example fonts it bundles. A run's
 	// dagda.Text_Style.font_family and a Text_Family_Entry name them; a
@@ -986,6 +993,7 @@ Host :: struct {
 	color_entries:        [dynamic]dagda.Color_Picker_Entry, // backs frame.color_pickers
 	color_swatches:       [dynamic]dagda.Color_Swatch,       // validated swatches of color_entries
 	color_popup:          Color_Popup_State,                 // open colour picker
+	spell:                Spell_State,                       // spelling marks, provider and menu (spell.odin)
 	color_pending_cancel: Maybe(dagda.Object_Id),            // .Cancel owed after a rebuild closed a picker
 	rotations:            [dynamic]dagda.Element_Rotation,  // backs frame.rotations
 	styled_texts:         [dynamic]dagda.Styled_Text_Entry, // backs frame.styled_texts
@@ -1238,6 +1246,9 @@ host_rebuild_frame :: proc(h: ^Host) -> bool {
 		h.has_pending_text_cmd_edit = false
 		h.pending_text_cmd_edit = {}
 		text_edit_apply_committed(&h.text_edit, h.ime_window, &h.font, h.frame, h.app.text_edit, &pending, h.app.editable_text_targets, h.app.multiline_text_targets)
+	}
+	if !host_resolve_spelling(h) {
+		return false
 	}
 	app_restore := h.has_focus_restore
 	host_apply_focus_restore(h)
@@ -2027,6 +2038,8 @@ push_sdl_key :: proc(window: ^sdl.Window, name: string) -> bool {
 	case "shift+f10":
 		key = sdl.K_F10
 		mod = sdl.KMOD_LSHIFT
+	case "menu":
+		key = sdl.K_APPLICATION
 	case:
 		if strings.has_prefix(name, "alt+") && len(name) == 5 {
 			ch := ascii_lower(name[4])
@@ -2750,6 +2763,16 @@ host_dispatch_key_event :: proc(h: ^Host, ev: ^sdl.Event) -> (needs_rebuild: boo
 			return
 		}
 	}
+	// Shift+F10 or the Menu key on a misspelled word opens the spelling menu
+	// rather than the field's own context menu.
+	if !popup_first && !menu_is_open(&h.menu) {
+		if consumed, rebuild := spell_handle_key_event(h, ev); consumed {
+			if rebuild {
+				needs_rebuild = true
+			}
+			return
+		}
+	}
 	// Menus never open over an open list, even from keys its field keeps.
 	menu_consumed, menu_rebuild: bool
 	if !popup_first {
@@ -2796,6 +2819,7 @@ host_dispatch_key_event :: proc(h: ^Host, ev: ^sdl.Event) -> (needs_rebuild: boo
 	if tres.has_pending_edit {
 		has_pending_edit = true
 		pending_edit = tres.pending_edit
+		spell_note_typed(h)
 	}
 	if tres.consumed {
 		return
@@ -3024,6 +3048,7 @@ host_dispatch_text_event :: proc(h: ^Host, ev: ^sdl.Event) -> bool {
 			return false
 		} else if tres.has_pending_edit {
 			text_edit_apply_committed(&h.text_edit, h.ime_window, &h.font, h.frame, h.app.text_edit, &tres.pending_edit, h.app.editable_text_targets, h.app.multiline_text_targets)
+			spell_note_typed(h)
 		}
 	}
 	return true
@@ -3082,6 +3107,11 @@ host_dispatch_mouse_event :: proc(h: ^Host, ev: ^sdl.Event) -> bool {
 		popup_first := control_popup_is_open(h)
 		if popup_first {
 			menu_consumed, menu_rebuild = control_popup_handle_mouse_event(h, ev)
+		}
+		// A secondary press on a misspelled word opens the spelling menu
+		// rather than the field's own context menu.
+		if !popup_first && !menu_is_open(&h.menu) && ev.type == .MOUSE_BUTTON_DOWN && ev.button.button == sdl.BUTTON_RIGHT {
+			menu_consumed, menu_rebuild = spell_handle_mouse_event(h, ev)
 		}
 		if !menu_consumed {
 			menu_consumed, menu_rebuild = menu_handle_mouse_event(h, ev)
@@ -3516,6 +3546,7 @@ host_destroy_window_resources :: proc(h: ^Host) {
 	delete(h.driver_menu_tree)
 	delete(h.driver_menu_checks)
 	dagda.frame_destroy(&h.driver_frame)
+	spell_destroy(h)
 	text_edit_destroy(&h.text_edit)
 	host_clear_pending_text_cmd_edit(h)
 	file_dialog_destroy(&h.file_dialog)

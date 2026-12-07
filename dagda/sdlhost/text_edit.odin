@@ -25,6 +25,7 @@ Text_Edit_Source :: enum {
 	Cut,        // primary+X clipboard cut
 	Backspace,  // Backspace key
 	Delete,     // Delete key
+	Spelling,   // a suggestion chosen from the spelling menu (#158)
 }
 
 // Text_Edit_Proposal describes one pending user edit before the host calls
@@ -1610,6 +1611,150 @@ text_edit_move_visual_styled :: proc(
 	return true
 }
 
+@(private = "package")
+text_edit_resolve_proposal :: proc(
+	te: ^Text_Edit_State,
+	user_data: rawptr,
+	committed: string,
+	edit: ^dagda.Text_Edit,
+	proposal: Text_Edit_Proposal,
+	on_before_commit: Text_Before_Commit_Handler,
+	clear_composition_on_accept: bool,
+	res: ^Text_Edit_Result,
+) -> bool {
+	if edit.err != .None {
+		dagda.edit_destroy(&te.session, edit)
+		res.needs_redraw = true
+		return false
+	}
+	if on_before_commit == nil || (!edit.changed && proposal.source != .Shift_Tab) {
+		return true
+	}
+	decision := on_before_commit(user_data, proposal)
+	switch decision.kind {
+	case .Accept:
+		return true
+	case .Refuse:
+		dagda.edit_destroy(&te.session, edit)
+		res.needs_redraw = true
+		return false
+	case .Replace:
+		if !dagda.valid_text_for_session(&te.session, decision.text) {
+			dagda.edit_destroy(&te.session, edit)
+			res.needs_redraw = true
+			return false
+		}
+		caret := decision.caret
+		anchor := decision.has_selection ? decision.anchor : decision.caret
+		if caret < 0 || caret > len(decision.text) || anchor < 0 || anchor > len(decision.text) {
+			dagda.edit_destroy(&te.session, edit)
+			res.needs_redraw = true
+			return false
+		}
+		if dagda.clamp_grapheme_boundary(decision.text, caret) != caret ||
+		   dagda.clamp_grapheme_boundary(decision.text, anchor) != anchor {
+			dagda.edit_destroy(&te.session, edit)
+			res.needs_redraw = true
+			return false
+		}
+		// Clone decision.text immediately into session-owned storage so
+		// app-returned temporary or scratch buffers need not outlive the callback.
+		alloc := te.session.allocator.procedure != nil ? te.session.allocator : context.allocator
+		cloned := ""
+		if len(decision.text) > 0 {
+			c, err := strings.clone(decision.text, alloc)
+			if err != nil || len(c) != len(decision.text) {
+				delete(c, alloc)
+				dagda.edit_destroy(&te.session, edit)
+				res.needs_redraw = true
+				return false
+			}
+			cloned = c
+		}
+		dagda.edit_destroy(&te.session, edit)
+		if cloned == committed {
+			delete(cloned, alloc)
+			if clear_composition_on_accept {
+				_ = dagda.cancel_composition(&te.session)
+			}
+			te.session.caret = caret
+			te.session.anchor = anchor
+			te.has_preferred_x = false
+			res.needs_redraw = true
+			return false
+		}
+		edit^ = dagda.Text_Edit{
+			text       = cloned,
+			caret      = caret,
+			anchor     = anchor,
+			has_anchor = true,
+			changed    = true,
+		}
+		return true
+	case:
+		dagda.edit_destroy(&te.session, edit)
+		res.needs_redraw = true
+		return false
+	}
+}
+
+@(private = "package")
+text_edit_submit_proposal :: proc(
+	te: ^Text_Edit_State,
+	cfg: Editable_Text_Config,
+	user_data: rawptr,
+	edit: ^dagda.Text_Edit,
+	clear_composition_on_accept: bool,
+	res: ^Text_Edit_Result,
+) {
+	if edit.err != .None {
+		dagda.edit_destroy(&te.session, edit)
+		res.needs_redraw = true
+		return
+	}
+	if !edit.changed {
+		if clear_composition_on_accept {
+			_ = dagda.cancel_composition(&te.session)
+		}
+		dagda.edit_destroy(&te.session, edit)
+		res.needs_redraw = true
+		return
+	}
+	if cfg.on_commit != nil && cfg.on_commit(user_data, te.active_id, edit.text) {
+		if clear_composition_on_accept {
+			_ = dagda.cancel_composition(&te.session)
+		}
+		te.has_preferred_x = false
+		res.needs_rebuild = true
+		res.needs_redraw = true
+		res.has_pending_edit = true
+		res.pending_edit = edit^
+		edit^ = {}
+		return
+	}
+	// Proposal rejected: preserve selection and any active composition for retry.
+	dagda.edit_destroy(&te.session, edit)
+	res.needs_redraw = true
+}
+
+@(private = "package")
+text_edit_commit_proposal :: proc(
+	te: ^Text_Edit_State,
+	cfg: Editable_Text_Config,
+	user_data: rawptr,
+	committed: string,
+	edit: ^dagda.Text_Edit,
+	proposal: Text_Edit_Proposal,
+	on_before_commit: Text_Before_Commit_Handler,
+	clear_composition_on_accept: bool,
+	res: ^Text_Edit_Result,
+) {
+	if !text_edit_resolve_proposal(te, user_data, committed, edit, proposal, on_before_commit, clear_composition_on_accept, res) {
+		return
+	}
+	text_edit_submit_proposal(te, cfg, user_data, edit, clear_composition_on_accept, res)
+}
+
 text_edit_handle_event :: proc(
 	te: ^Text_Edit_State,
 	window: ^sdl.Window,
@@ -1639,147 +1784,6 @@ text_edit_handle_event :: proc(
 	}
 	multiline := text_edit_is_multiline(cfg, targets, multiline_targets, te.active_id)
 	te.session.multiline = multiline
-
-	resolve_proposal :: proc(
-		te: ^Text_Edit_State,
-		user_data: rawptr,
-		committed: string,
-		edit: ^dagda.Text_Edit,
-		proposal: Text_Edit_Proposal,
-		on_before_commit: Text_Before_Commit_Handler,
-		clear_composition_on_accept: bool,
-		res: ^Text_Edit_Result,
-	) -> bool {
-		if edit.err != .None {
-			dagda.edit_destroy(&te.session, edit)
-			res.needs_redraw = true
-			return false
-		}
-		if on_before_commit == nil || (!edit.changed && proposal.source != .Shift_Tab) {
-			return true
-		}
-		decision := on_before_commit(user_data, proposal)
-		switch decision.kind {
-		case .Accept:
-			return true
-		case .Refuse:
-			dagda.edit_destroy(&te.session, edit)
-			res.needs_redraw = true
-			return false
-		case .Replace:
-			if !dagda.valid_text_for_session(&te.session, decision.text) {
-				dagda.edit_destroy(&te.session, edit)
-				res.needs_redraw = true
-				return false
-			}
-			caret := decision.caret
-			anchor := decision.has_selection ? decision.anchor : decision.caret
-			if caret < 0 || caret > len(decision.text) || anchor < 0 || anchor > len(decision.text) {
-				dagda.edit_destroy(&te.session, edit)
-				res.needs_redraw = true
-				return false
-			}
-			if dagda.clamp_grapheme_boundary(decision.text, caret) != caret ||
-			   dagda.clamp_grapheme_boundary(decision.text, anchor) != anchor {
-				dagda.edit_destroy(&te.session, edit)
-				res.needs_redraw = true
-				return false
-			}
-			// Clone decision.text immediately into session-owned storage so
-			// app-returned temporary or scratch buffers need not outlive the callback.
-			alloc := te.session.allocator.procedure != nil ? te.session.allocator : context.allocator
-			cloned := ""
-			if len(decision.text) > 0 {
-				c, err := strings.clone(decision.text, alloc)
-				if err != nil || len(c) != len(decision.text) {
-					delete(c, alloc)
-					dagda.edit_destroy(&te.session, edit)
-					res.needs_redraw = true
-					return false
-				}
-				cloned = c
-			}
-			dagda.edit_destroy(&te.session, edit)
-			if cloned == committed {
-				delete(cloned, alloc)
-				if clear_composition_on_accept {
-					_ = dagda.cancel_composition(&te.session)
-				}
-				te.session.caret = caret
-				te.session.anchor = anchor
-				te.has_preferred_x = false
-				res.needs_redraw = true
-				return false
-			}
-			edit^ = dagda.Text_Edit{
-				text       = cloned,
-				caret      = caret,
-				anchor     = anchor,
-				has_anchor = true,
-				changed    = true,
-			}
-			return true
-		case:
-			dagda.edit_destroy(&te.session, edit)
-			res.needs_redraw = true
-			return false
-		}
-	}
-
-	submit_proposal :: proc(
-		te: ^Text_Edit_State,
-		cfg: Editable_Text_Config,
-		user_data: rawptr,
-		edit: ^dagda.Text_Edit,
-		clear_composition_on_accept: bool,
-		res: ^Text_Edit_Result,
-	) {
-		if edit.err != .None {
-			dagda.edit_destroy(&te.session, edit)
-			res.needs_redraw = true
-			return
-		}
-		if !edit.changed {
-			if clear_composition_on_accept {
-				_ = dagda.cancel_composition(&te.session)
-			}
-			dagda.edit_destroy(&te.session, edit)
-			res.needs_redraw = true
-			return
-		}
-		if cfg.on_commit != nil && cfg.on_commit(user_data, te.active_id, edit.text) {
-			if clear_composition_on_accept {
-				_ = dagda.cancel_composition(&te.session)
-			}
-			te.has_preferred_x = false
-			res.needs_rebuild = true
-			res.needs_redraw = true
-			res.has_pending_edit = true
-			res.pending_edit = edit^
-			edit^ = {}
-			return
-		}
-		// Proposal rejected: preserve selection and any active composition for retry.
-		dagda.edit_destroy(&te.session, edit)
-		res.needs_redraw = true
-	}
-
-	commit_proposal :: proc(
-		te: ^Text_Edit_State,
-		cfg: Editable_Text_Config,
-		user_data: rawptr,
-		committed: string,
-		edit: ^dagda.Text_Edit,
-		proposal: Text_Edit_Proposal,
-		on_before_commit: Text_Before_Commit_Handler,
-		clear_composition_on_accept: bool,
-		res: ^Text_Edit_Result,
-	) {
-		if !resolve_proposal(te, user_data, committed, edit, proposal, on_before_commit, clear_composition_on_accept, res) {
-			return
-		}
-		submit_proposal(te, cfg, user_data, edit, clear_composition_on_accept, res)
-	}
 
 	#partial switch ev.type {
 	case .TEXT_EDITING:
@@ -1825,7 +1829,7 @@ text_edit_handle_event :: proc(
 			proposed_text  = edit.changed ? edit.text : el.text,
 			proposed_caret = edit.caret,
 		}
-		commit_proposal(te, cfg, user_data, el.text, &edit, proposal, on_before_commit, true, &res)
+		text_edit_commit_proposal(te, cfg, user_data, el.text, &edit, proposal, on_before_commit, true, &res)
 		if !res.needs_rebuild {
 			text_edit_update_ime_area(te, window, font, frame, cfg, targets, multiline_targets)
 		}
@@ -1874,7 +1878,7 @@ text_edit_handle_event :: proc(
 						proposed_text  = el.text,
 						proposed_caret = te.session.caret,
 					}
-					commit_proposal(te, cfg, user_data, el.text, &edit, proposal, on_before_commit, false, &res)
+					text_edit_commit_proposal(te, cfg, user_data, el.text, &edit, proposal, on_before_commit, false, &res)
 				} else {
 					edit := dagda.insert_text(&te.session, el.text, "\t")
 					proposal := Text_Edit_Proposal{
@@ -1889,7 +1893,7 @@ text_edit_handle_event :: proc(
 						proposed_text  = edit.changed ? edit.text : el.text,
 						proposed_caret = edit.caret,
 					}
-					commit_proposal(te, cfg, user_data, el.text, &edit, proposal, on_before_commit, false, &res)
+					text_edit_commit_proposal(te, cfg, user_data, el.text, &edit, proposal, on_before_commit, false, &res)
 				}
 				if !res.needs_rebuild {
 					text_edit_update_ime_area(te, window, font, frame, cfg, targets, multiline_targets)
@@ -1915,7 +1919,7 @@ text_edit_handle_event :: proc(
 					proposed_text  = edit.changed ? edit.text : el.text,
 					proposed_caret = edit.caret,
 				}
-				commit_proposal(te, cfg, user_data, el.text, &edit, proposal, on_before_commit, false, &res)
+				text_edit_commit_proposal(te, cfg, user_data, el.text, &edit, proposal, on_before_commit, false, &res)
 				if !res.needs_rebuild {
 					text_edit_update_ime_area(te, window, font, frame, cfg, targets, multiline_targets)
 				}
@@ -1964,9 +1968,9 @@ text_edit_handle_event :: proc(
 							proposed_text  = edit.text,
 							proposed_caret = edit.caret,
 						}
-						if resolve_proposal(te, user_data, el.text, &edit, proposal, on_before_commit, false, &res) {
+						if text_edit_resolve_proposal(te, user_data, el.text, &edit, proposal, on_before_commit, false, &res) {
 							if clipboard_set(clipboard, el.text[start:end]) {
-								submit_proposal(te, cfg, user_data, &edit, false, &res)
+								text_edit_submit_proposal(te, cfg, user_data, &edit, false, &res)
 							} else {
 								dagda.edit_destroy(&te.session, &edit)
 							}
@@ -2014,7 +2018,7 @@ text_edit_handle_event :: proc(
 						proposed_text  = edit.changed ? edit.text : el.text,
 						proposed_caret = edit.caret,
 					}
-					commit_proposal(te, cfg, user_data, el.text, &edit, proposal, on_before_commit, false, &res)
+					text_edit_commit_proposal(te, cfg, user_data, el.text, &edit, proposal, on_before_commit, false, &res)
 					if !res.needs_rebuild {
 						text_edit_update_ime_area(te, window, font, frame, cfg, targets, multiline_targets)
 					}
@@ -2083,7 +2087,7 @@ text_edit_handle_event :: proc(
 						proposed_text  = edit.changed ? edit.text : el.text,
 						proposed_caret = edit.caret,
 					}
-					commit_proposal(te, cfg, user_data, el.text, &edit, proposal, on_before_commit, false, &res)
+					text_edit_commit_proposal(te, cfg, user_data, el.text, &edit, proposal, on_before_commit, false, &res)
 					if !res.needs_rebuild {
 						text_edit_update_ime_area(te, window, font, frame, cfg, targets, multiline_targets)
 					}
@@ -2162,7 +2166,7 @@ text_edit_handle_event :: proc(
 					proposed_text  = edit.changed ? edit.text : el.text,
 					proposed_caret = edit.caret,
 				}
-				commit_proposal(te, cfg, user_data, el.text, &edit, proposal, on_before_commit, false, &res)
+				text_edit_commit_proposal(te, cfg, user_data, el.text, &edit, proposal, on_before_commit, false, &res)
 				if !res.needs_rebuild {
 					text_edit_update_ime_area(te, window, font, frame, cfg, targets, multiline_targets)
 				}
@@ -2187,7 +2191,7 @@ text_edit_handle_event :: proc(
 					proposed_text  = edit.changed ? edit.text : el.text,
 					proposed_caret = edit.caret,
 				}
-				commit_proposal(te, cfg, user_data, el.text, &edit, proposal, on_before_commit, false, &res)
+				text_edit_commit_proposal(te, cfg, user_data, el.text, &edit, proposal, on_before_commit, false, &res)
 				if !res.needs_rebuild {
 					text_edit_update_ime_area(te, window, font, frame, cfg, targets, multiline_targets)
 				}
@@ -2302,6 +2306,12 @@ text_edit_draw :: proc(
 	defer text_box_pop_clip(r, prev_clip, prev_clip_enabled)
 
 	is_composing_now := focused && dagda.is_composing(&h.text_edit.session)
+	// Misspelled words (#158): none while composing, and not the word being
+	// typed.
+	if focused {
+		spell_note_caret(h)
+	}
+	spell_words, spell_typing := spell_marks(h, id)
 	ph_entry: Text_Placeholder
 	show_placeholder := false
 	ph_color: sdl.Color
@@ -2340,7 +2350,7 @@ text_edit_draw :: proc(
 			styled_layout_sync_scroll(&layout, &h.font, &h.text_edit, id)
 		}
 		sx, sy := styled_layout_clamped_scroll(&layout, &h.text_edit, id)
-		styled_text_layout_draw(&layout, h, bounds, palette, focused, sx, sy, scale_x, scale_y)
+		styled_text_layout_draw(&layout, h, bounds, palette, focused, sx, sy, scale_x, scale_y, spell_words, spell_typing)
 		return
 	}
 
@@ -2352,6 +2362,7 @@ text_edit_draw :: proc(
 			draw_x := tx - scroll
 			if len(committed) > 0 {
 				font_draw_text(&h.font, r, committed, draw_x, ty, px, palette.text, scale_x, scale_y)
+				spell_draw_line(h, committed, 0, spell_words, spell_typing, draw_x, ty + font_ascender_face(&h.font, px, {}), px, scale_x, scale_y)
 			} else if show_placeholder {
 				font_draw_text(&h.font, r, ph_entry.text, tx, ty, px, ph_color, scale_x, scale_y)
 			}
@@ -2379,6 +2390,7 @@ text_edit_draw :: proc(
 			if len(committed) > 0 {
 				baseline := ty + font_ascender_face(&h.font, px, {})
 				editing_draw_run(&h.font, r, committed, draw_x, baseline, px, {}, palette.text, palette, sel_start, sel_end, scale_x, scale_y)
+				spell_draw_line(h, committed, 0, spell_words, spell_typing, draw_x, baseline, px, scale_x, scale_y)
 			} else if show_placeholder {
 				font_draw_text(&h.font, r, ph_entry.text, draw_x, ty, px, ph_color, scale_x, scale_y)
 			}
@@ -2449,6 +2461,7 @@ text_edit_draw :: proc(
 					if len(line_text) > 0 {
 						baseline := line_y + font_ascender_face(&h.font, mpx, {})
 						editing_draw_run(&h.font, r, line_text, draw_x, baseline, mpx, {}, palette.text, palette, sel_start - line_start, sel_end - line_start, scale_x, scale_y)
+						spell_draw_line(h, line_text, line_start, spell_words, spell_typing, draw_x, baseline, mpx, scale_x, scale_y)
 					}
 				}
 			}

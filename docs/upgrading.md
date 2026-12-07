@@ -4,6 +4,63 @@ Changes between releases that can stop an existing app from compiling or
 change what it receives. Each section says what changed, how to fix your
 code and how to check the fix.
 
+## v0.9.0: `sdlhost.Text_Edit_Source.Spelling`
+
+### What changed
+
+`sdlhost.Text_Edit_Source`, the `source` of the `Text_Edit_Proposal` that
+`App.on_text_before_commit` receives, has a new last member, `.Spelling`:
+
+```odin
+Text_Edit_Source :: enum { Typing, IME_Commit, Return, Tab, Shift_Tab, Paste, Cut, Backspace, Delete, Spelling }
+```
+
+A proposal with `.Spelling` is a suggestion chosen from the spelling menu
+([Spell checking](spelling.md)). `range_start` and `range_end` cover the
+misspelled word, and `inserted_text` is the replacement. It is an ordinary
+replacement of one word, like a paste over a selection. It arrives only
+for fields listed in `App.spell_check.targets`, so an app that does not
+turn spell checking on never receives it. The existing members keep their
+values, and `.Spelling` is 9.
+
+### The compile error
+
+A `switch` over the source without `#partial` must list every member, so
+it stops compiling when only the Dagda pin changes:
+
+```text
+main.odin(120:2) Unhandled switch case: Spelling	Suggestion: Was '#partial switch' wanted?
+```
+
+### Fix: accept it as an ordinary edit
+
+Add `.Spelling` to the case that handles ordinary insertions and
+deletions. This is all a pin-only upgrade needs. `examples/bullet-text`
+does this:
+
+```odin
+switch proposal.source {
+case .Return:
+	// ...
+case .Typing, .IME_Commit, .Paste, .Cut, .Backspace, .Delete, .Spelling:
+	return {kind = .Accept}
+}
+```
+
+An app can still refuse or rewrite the replacement like any other edit,
+for example to keep a field's length limit. A refused replacement leaves
+the text and the word's underline as they were.
+
+### Check the upgrade
+
+1. Build with the pinned compiler. The `Unhandled switch case: Spelling`
+   error should be gone.
+2. If the app turns on spell checking, choose a suggestion through the
+   real input path. With `--control-stdin`, put the caret in a misspelled
+   word, then send `key shift+f10` and `key enter`. Or follow
+   `examples/spell-check/tests/e2e_spell_check.py`. The proposal arrives
+   with source `.Spelling`.
+
 ## v0.5.0: `sdlhost.Key.Enter`
 
 ### What changed

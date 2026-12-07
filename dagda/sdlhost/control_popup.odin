@@ -22,6 +22,7 @@ Control_Popup_Kind :: enum {
 	None,
 	Dropdown,
 	Color,
+	Spelling, // the spelling menu of a field (spell.odin, #158)
 }
 
 Control_Popup :: struct {
@@ -81,10 +82,14 @@ control_popup_close :: proc(h: ^Host) -> bool {
 		return false
 	}
 	was_color := h.popup.kind == .Color
+	was_spelling := h.popup.kind == .Spelling
 	h.popup = {highlighted = -1}
 	if was_color {
 		color_picker_end_text_input(h)
 		h.color_popup = {}
+	}
+	if was_spelling {
+		spell_menu_clear(&h.spell.menu)
 	}
 	dropdown_sync_expanded(h)
 	color_picker_sync_entries(h)
@@ -130,6 +135,8 @@ control_popup_handle_key_event :: proc(h: ^Host, ev: ^sdl.Event) -> (consumed: b
 		return dropdown_handle_key_event(h, ev)
 	case .Color:
 		return color_picker_handle_key_event(h, ev)
+	case .Spelling:
+		return spell_handle_key_event(h, ev)
 	case .None:
 	}
 	consumed, needs_rebuild = dropdown_handle_key_event(h, ev)
@@ -145,6 +152,8 @@ control_popup_handle_mouse_event :: proc(h: ^Host, ev: ^sdl.Event) -> (consumed:
 		return dropdown_handle_mouse_event(h, ev)
 	case .Color:
 		return color_picker_handle_mouse_event(h, ev)
+	case .Spelling:
+		return spell_handle_mouse_event(h, ev)
 	case .None:
 	}
 	consumed, needs_rebuild = dropdown_handle_mouse_event(h, ev)
@@ -162,6 +171,8 @@ control_popup_text_event :: proc(h: ^Host, ev: ^sdl.Event) -> (allowed: bool, ne
 		return dropdown_text_event_allowed(h, ev), false
 	case .Color:
 		return color_picker_text_event(h, ev)
+	case .Spelling:
+		return spell_text_event_allowed(h, ev), false
 	case .None:
 	}
 	return true, false
@@ -170,9 +181,11 @@ control_popup_text_event :: proc(h: ^Host, ev: ^sdl.Event) -> (allowed: bool, ne
 control_popup_reconcile :: proc(h: ^Host) {
 	dropdown_reconcile(h)
 	color_picker_reconcile(h)
+	spell_menu_reconcile(h)
 }
 
 control_popup_draw :: proc(h: ^Host, scale_x, scale_y: f32) {
 	dropdown_draw_popup(h, scale_x, scale_y)
 	color_picker_draw_popup(h, scale_x, scale_y)
+	spell_menu_draw(h, scale_x, scale_y)
 }
