@@ -30,6 +30,7 @@ Contrast_Mode :: enum u8 {
 //   - text_scale:     user text scale multiplier (1.0 = 100%, clamped to [0.5, 4.0])
 //   - contrast:       .Normal or .High (increased contrast)
 //   - reduced_motion: true when the user prefers reduced motion (used by #161 transitions)
+//   - locale:         BCP-47 locale tag (empty if unspecified or default)
 System_Appearance :: struct {
 	color_scheme:   Color_Scheme,
 	accent:         Color,
@@ -37,6 +38,7 @@ System_Appearance :: struct {
 	text_scale:     f32,
 	contrast:       Contrast_Mode,
 	reduced_motion: bool,
+	locale:         string,
 }
 
 APPEARANCE_DEFAULT_ACCENT :: Color{52, 108, 194, 255}
@@ -75,7 +77,8 @@ appearance_equal :: proc(a, b: System_Appearance) -> bool {
 	       a.accent == b.accent &&
 	       a.text_scale == b.text_scale &&
 	       a.contrast == b.contrast &&
-	       a.reduced_motion == b.reduced_motion
+	       a.reduced_motion == b.reduced_motion &&
+	       a.locale == b.locale
 }
 
 color_scheme_name :: proc(s: Color_Scheme) -> string {

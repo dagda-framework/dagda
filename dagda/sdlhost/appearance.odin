@@ -4,6 +4,7 @@ import "base:runtime"
 import "core:c"
 import "core:encoding/json"
 import "core:fmt"
+import "core:math"
 import "core:os"
 import "core:strconv"
 import "core:strings"
@@ -34,6 +35,8 @@ APPEARANCE_POLL_INTERVAL_MS :: u64(1000)
 // appearance changes. The host rebuilds the frame once after notifying the app.
 Appearance_Change_Handler :: #type proc(user_data: rawptr, appearance: dagda.System_Appearance)
 
+APPEARANCE_LOCALE_MAX_BYTES :: 63
+
 @(private = "package")
 Appearance_Override_Mask :: enum u8 {
 	Scheme,
@@ -41,18 +44,23 @@ Appearance_Override_Mask :: enum u8 {
 	Text_Scale,
 	Contrast,
 	Reduced_Motion,
+	Locale,
 }
 @(private = "package")
 Appearance_Override_Set :: bit_set[Appearance_Override_Mask]
 
 @(private = "package")
 Appearance_State :: struct {
-	initialized:    bool,
-	headless:       bool,
-	current:        dagda.System_Appearance,
-	override_mask:  Appearance_Override_Set,
-	override_val:   dagda.System_Appearance,
-	last_poll_ms:   u64,
+	initialized:         bool,
+	headless:            bool,
+	current:             dagda.System_Appearance,
+	locale_buf:          [APPEARANCE_LOCALE_MAX_BYTES + 1]u8,
+	locale_len:          int,
+	override_mask:       Appearance_Override_Set,
+	override_val:        dagda.System_Appearance,
+	override_locale_buf: [APPEARANCE_LOCALE_MAX_BYTES + 1]u8,
+	override_locale_len: int,
+	last_poll_ms:        u64,
 }
 
 @(private = "package")
@@ -349,6 +357,7 @@ appearance_apply_control_overrides :: proc(s: ^Appearance_State, base: dagda.Sys
 	if .Text_Scale in s.override_mask     { out.text_scale = s.override_val.text_scale }
 	if .Contrast in s.override_mask       { out.contrast = s.override_val.contrast }
 	if .Reduced_Motion in s.override_mask { out.reduced_motion = s.override_val.reduced_motion }
+	if .Locale in s.override_mask         { out.locale = string(s.override_locale_buf[:s.override_locale_len]) }
 	return dagda.appearance_normalize(out)
 }
 
@@ -392,6 +401,15 @@ appearance_use_system_fonts :: proc(deterministic: bool) -> bool {
 	return !deterministic
 }
 
+@(private = "file")
+appearance_store_current :: proc(s: ^Appearance_State, next: dagda.System_Appearance) {
+	n := min(len(next.locale), APPEARANCE_LOCALE_MAX_BYTES)
+	copy(s.locale_buf[:n], next.locale[:n])
+	s.locale_len = n
+	s.current = next
+	s.current.locale = string(s.locale_buf[:s.locale_len])
+}
+
 @(private = "package")
 appearance_init :: proc(h: ^Host, headless: bool) {
 	h.appearance = {
@@ -399,7 +417,7 @@ appearance_init :: proc(h: ^Host, headless: bool) {
 		headless     = headless,
 		last_poll_ms = host_clock_now(h),
 	}
-	h.appearance.current = appearance_query_effective(&h.appearance)
+	appearance_store_current(&h.appearance, appearance_query_effective(&h.appearance))
 	h.system_reduced_motion = h.appearance.current.reduced_motion
 }
 
@@ -415,8 +433,8 @@ appearance_refresh :: proc(h: ^Host) -> bool {
 	if dagda.appearance_equal(h.appearance.current, next) {
 		return false
 	}
-	h.appearance.current = next
-	h.system_reduced_motion = next.reduced_motion
+	appearance_store_current(&h.appearance, next)
+	h.system_reduced_motion = h.appearance.current.reduced_motion
 	if host_reduced_motion(h) {
 		_ = transition_advance(h, 0)
 	}
@@ -424,7 +442,7 @@ appearance_refresh :: proc(h: ^Host) -> bool {
 		prev_host := dispatch_host
 		dispatch_host = h
 		defer dispatch_host = prev_host
-		h.app.on_appearance(h.app.user_data, next)
+		h.app.on_appearance(h.app.user_data, h.appearance.current)
 	}
 	return true
 }
@@ -517,29 +535,31 @@ appearance_apply_control_line :: proc(h: ^Host, args_str: string) -> (changed: b
 	return appearance_refresh(h), true
 }
 
-// --- Driver read-only op: {"op":"appearance"} (.Read / .Inspect) ---
+// --- Driver ops: {"op":"appearance"} (.Read) and {"op":"prefer"} (.Mutate) ---
 
 @(private = "package")
 appearance_register_ops :: proc(srv: ^driver.Server, h: ^Host) -> driver.Host_Op_Error {
 	if srv == nil || h == nil {
 		return .Invalid
 	}
-	return driver.server_register_op(srv, {
+	if err := driver.server_register_op(srv, {
 		name   = "appearance",
 		access = .Read,
 		ctx    = h,
 		handle = host_driver_appearance_op,
+	}); err != .None {
+		return err
+	}
+	return driver.server_register_op(srv, {
+		name   = "prefer",
+		access = .Mutate,
+		ctx    = h,
+		handle = host_driver_prefer_op,
 	})
 }
 
-@(private = "package")
-host_driver_appearance_op :: proc(ctx: rawptr, frame: dagda.Frame, req: driver.Request) -> (reply: string, applied: bool) {
-	_ = frame
-	_ = req
-	h := (^Host)(ctx)
-	if h == nil {
-		return driver.reply_error("Host_Unavailable"), false
-	}
+@(private = "file")
+appearance_format_json :: proc(h: ^Host, include_changed := false, changed := false) -> string {
 	ap := h.appearance.current
 	b: strings.Builder
 	strings.builder_init(&b)
@@ -552,8 +572,196 @@ host_driver_appearance_op :: proc(ctx: rawptr, frame: dagda.Frame, req: driver.R
 	driver.write_f32_exact(&b, ap.text_scale)
 	strings.write_string(&b, ap.has_accent ? ",\"has_accent\":true" : ",\"has_accent\":false")
 	fmt.sbprintf(&b, ",\"accent\":\"#%02x%02x%02x%02x\"", ap.accent.r, ap.accent.g, ap.accent.b, ap.accent.a)
+	strings.write_string(&b, ",\"locale\":")
+	driver.write_json_string(&b, ap.locale)
 	strings.write_string(&b, ",\"font_path\":")
 	driver.write_json_string(&b, h.font.loaded ? h.font.font_path : "")
+	if include_changed {
+		strings.write_string(&b, changed ? ",\"changed\":true" : ",\"changed\":false")
+	}
 	strings.write_byte(&b, '}')
-	return strings.to_string(b), false
+	return strings.to_string(b)
+}
+
+@(private = "package")
+host_driver_appearance_op :: proc(ctx: rawptr, frame: dagda.Frame, req: driver.Request) -> (reply: string, applied: bool) {
+	_ = frame
+	_ = req
+	h := (^Host)(ctx)
+	if h == nil {
+		return driver.reply_error("Host_Unavailable"), false
+	}
+	return appearance_format_json(h), false
+}
+
+@(private = "file")
+prefer_parse_number :: proc(v: json.Value) -> (f: f32, ok: bool) {
+	#partial switch val in v {
+	case json.Float:
+		if math.is_nan(val) || math.is_inf(val) {
+			return 0, false
+		}
+		return f32(val), true
+	case json.Integer:
+		return f32(val), true
+	}
+	return 0, false
+}
+
+@(private = "package")
+host_driver_prefer_op :: proc(ctx: rawptr, frame: dagda.Frame, req: driver.Request) -> (reply: string, applied: bool) {
+	_ = frame
+	h := (^Host)(ctx)
+	if h == nil {
+		return driver.reply_error("Host_Unavailable"), false
+	}
+	if !h.appearance.initialized {
+		appearance_init(h, false)
+	}
+
+	next_mask := h.appearance.override_mask
+	next_val := h.appearance.override_val
+	next_loc_buf := h.appearance.override_locale_buf
+	next_loc_len := h.appearance.override_locale_len
+	any_field := false
+
+	// Process "reset": true first so callers can combine reset with new overrides.
+	if raw_reset, has_reset := req.obj["reset"]; has_reset {
+		b_reset, is_bool := raw_reset.(json.Boolean)
+		if !is_bool {
+			return driver.reply_error("Invalid_Preference"), false
+		}
+		any_field = true
+		if b_reset {
+			next_mask = {}
+			next_val = {}
+			next_loc_len = 0
+		}
+	}
+
+	for key, val in req.obj {
+		switch key {
+		case "op", "window", "reset":
+			continue
+		case "appearance", "scheme", "color_scheme":
+			s, is_str := val.(json.String)
+			if !is_str {
+				return driver.reply_error("Invalid_Preference"), false
+			}
+			switch strings.to_lower(s, context.temp_allocator) {
+			case "light": next_val.color_scheme = .Light
+			case "dark":  next_val.color_scheme = .Dark
+			case: return driver.reply_error("Invalid_Preference"), false
+			}
+			next_mask += {.Scheme}
+			any_field = true
+		case "text_scale", "text_size":
+			tf, ok_f := prefer_parse_number(val)
+			if !ok_f || tf <= 0 || math.is_nan(tf) || math.is_inf(tf) {
+				return driver.reply_error("Invalid_Preference"), false
+			}
+			next_val.text_scale = tf
+			next_mask += {.Text_Scale}
+			any_field = true
+		case "reduced_motion":
+			b, is_bool := val.(json.Boolean)
+			if !is_bool {
+				return driver.reply_error("Invalid_Preference"), false
+			}
+			next_val.reduced_motion = b
+			next_mask += {.Reduced_Motion}
+			any_field = true
+		case "high_contrast":
+			b, is_bool := val.(json.Boolean)
+			if !is_bool {
+				return driver.reply_error("Invalid_Preference"), false
+			}
+			next_val.contrast = b ? .High : .Normal
+			next_mask += {.Contrast}
+			any_field = true
+		case "contrast":
+			s, is_str := val.(json.String)
+			if !is_str {
+				return driver.reply_error("Invalid_Preference"), false
+			}
+			switch strings.to_lower(s, context.temp_allocator) {
+			case "normal": next_val.contrast = .Normal
+			case "high":   next_val.contrast = .High
+			case: return driver.reply_error("Invalid_Preference"), false
+			}
+			next_mask += {.Contrast}
+			any_field = true
+		case "locale":
+			s, is_str := val.(json.String)
+			if !is_str || len(s) > APPEARANCE_LOCALE_MAX_BYTES {
+				return driver.reply_error("Invalid_Preference"), false
+			}
+			for ch in transmute([]u8)s {
+				if ch < 0x20 || ch == 0x7f {
+					return driver.reply_error("Invalid_Preference"), false
+				}
+			}
+			if len(s) == 0 {
+				next_mask -= {.Locale}
+				next_loc_len = 0
+			} else {
+				copy(next_loc_buf[:len(s)], s)
+				next_loc_len = len(s)
+				next_mask += {.Locale}
+			}
+			any_field = true
+		case "accent":
+			s, is_str := val.(json.String)
+			if !is_str {
+				return driver.reply_error("Invalid_Preference"), false
+			}
+			if strings.to_lower(s, context.temp_allocator) == "none" {
+				next_val.has_accent = false
+				next_val.accent = dagda.APPEARANCE_DEFAULT_ACCENT
+			} else {
+				col, ok_col := appearance_parse_hex_color(s)
+				if !ok_col {
+					return driver.reply_error("Invalid_Preference"), false
+				}
+				next_val.accent = col
+				next_val.has_accent = true
+			}
+			next_mask += {.Accent}
+			any_field = true
+		case:
+			return driver.reply_error("Invalid_Preference"), false
+		}
+	}
+
+	if !any_field {
+		return driver.reply_error("Missing_Preference"), false
+	}
+
+	h.appearance.override_mask = next_mask
+	h.appearance.override_val = next_val
+	h.appearance.override_locale_buf = next_loc_buf
+	h.appearance.override_locale_len = next_loc_len
+
+	changed := appearance_refresh(h)
+	if changed {
+		host_log(h, .Info, fmt.tprintf("prefer applied: scheme=%s contrast=%s reduced_motion=%v text_scale=%.2f locale=%s",
+			dagda.color_scheme_name(h.appearance.current.color_scheme),
+			dagda.contrast_mode_name(h.appearance.current.contrast),
+			h.appearance.current.reduced_motion,
+			h.appearance.current.text_scale,
+			h.appearance.current.locale,
+		))
+		if h.app.canvas != nil || h.app.view != nil {
+			if !host_rebuild_frame(h) {
+				return driver.reply_error("Rebuild_Failed"), false
+			}
+			h.needs_redraw = true
+			if h.renderer != nil {
+				_ = host_present(h)
+			}
+		}
+	}
+	// Already rebuilt and presented in-place if changed; return applied=false
+	// to avoid a duplicate server rebuild.
+	return appearance_format_json(h, include_changed = true, changed = changed), false
 }

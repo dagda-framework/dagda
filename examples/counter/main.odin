@@ -1,6 +1,7 @@
 package main
 
 import "core:fmt"
+import "core:log"
 import "core:os"
 import "dagda:dagda"
 import "dagda:dagda/sdlhost"
@@ -49,6 +50,7 @@ counter_handle :: proc(user_data: rawptr, id: dagda.Object_Id, action: dagda.Act
 	c := (^Counter)(user_data)
 	if id == 2 && action == .Activate {
 		c.count += 1
+		log.infof("counter incremented to %d", c.count)
 		return true
 	}
 	return false

@@ -3,6 +3,7 @@ package sdlhost
 import "base:runtime"
 import "core:c"
 import "core:fmt"
+import "core:log"
 import "core:math"
 import "core:os"
 import "core:strconv"
@@ -941,6 +942,8 @@ Host :: struct {
 	menu:          Menu_State,
 	keymap:        Keymap_State,
 	clock:         Host_Clock,
+	logs:          ^Log_Buffer,
+	perf:          Perf_State,
 	lshift_held:   bool,
 	rshift_held:   bool,
 	clipboard:               Clipboard,
@@ -1144,11 +1147,12 @@ host_rebuild_frame :: proc(h: ^Host) -> bool {
 		probe_work.builds += 1
 		if probe.active != .None { probe.builds += 1 }
 	}
-	builder_start, resolver_start: u64
-	when FRAME_PROBE { if probe.active != .None { builder_start = sdl.GetTicksNS() } }
+	perf_begin_build(h)
+	builder_start := sdl.GetTicksNS()
+	resolver_start: u64
 	if h.app.canvas != nil {
 		canvas := h.app.canvas(h.app.user_data)
-		when FRAME_PROBE { if probe.active != .None { resolver_start = sdl.GetTicksNS() } }
+		resolver_start = sdl.GetTicksNS()
 		if h.app.canvas_zoom != nil {
 			frame, ok = dagda.resolve_canvas_zoom(canvas, h.viewport, h.app.canvas_zoom^)
 		} else {
@@ -1156,13 +1160,14 @@ host_rebuild_frame :: proc(h: ^Host) -> bool {
 		}
 	} else {
 		view := h.app.view(h.app.user_data)
-		when FRAME_PROBE { if probe.active != .None { resolver_start = sdl.GetTicksNS() } }
+		resolver_start = sdl.GetTicksNS()
 		frame, ok = dagda.resolve(view, h.viewport)
 	}
+	resolve_end := sdl.GetTicksNS()
 	when FRAME_PROBE {
 		if probe.active != .None {
 			probe.builder_ns += resolver_start - builder_start
-			probe.resolve_ns += sdl.GetTicksNS() - resolver_start
+			probe.resolve_ns += resolve_end - resolver_start
 			probe.resolved += len(frame.elements)
 		}
 	}
@@ -1249,6 +1254,7 @@ host_rebuild_frame :: proc(h: ^Host) -> bool {
 		return false
 	}
 	h.frame_serial += 1
+	perf_finish_build(h, resolver_start - builder_start, resolve_end - resolver_start)
 	host_sync_driver_frame(h) // bumps frame_gen
 	a11y_sync(h)
 	host_report_composition(h, host_active_composition(h))
@@ -1631,7 +1637,8 @@ host_save_screenshot :: proc(h: ^Host, path: string) -> bool {
 }
 
 host_render :: proc(h: ^Host, screenshot_path := "") -> bool {
-	when FRAME_PROBE { if probe.active != .None { probe.draw_start = sdl.GetTicksNS() } }
+	draw_start := sdl.GetTicksNS()
+	when FRAME_PROBE { if probe.active != .None { probe.draw_start = draw_start } }
 	host_draw(h)
 	text_edit_update_ime_area(&h.text_edit, h.window, &h.font, h.frame, h.app.text_edit, h.app.editable_text_targets, h.app.multiline_text_targets)
 	edit_trace_frame(h)
@@ -1639,14 +1646,17 @@ host_render :: proc(h: ^Host, screenshot_path := "") -> bool {
 	if len(screenshot_path) > 0 {
 		ok = host_save_screenshot(h, screenshot_path)
 	}
+	present_start := sdl.GetTicksNS()
 	when FRAME_PROBE {
 		if probe.active != .None {
 			probe.painted += 1
 			probe.cpu_start = probe_cpu_ns()
-			probe.submit_start = sdl.GetTicksNS()
+			probe.submit_start = present_start
 		}
 	}
 	ok = sdl.RenderPresent(h.renderer) && ok
+	present_end := sdl.GetTicksNS()
+	perf_finish_present(h, present_start - draw_start, present_end - present_start)
 	when ODIN_TEST {
 		sync.atomic_add(&test_present_count, 1)
 	}
@@ -3501,6 +3511,7 @@ host_destroy_window_resources :: proc(h: ^Host) {
 	dagda.frame_destroy(&h.frame)
 	keymap_state_destroy(&h.keymap)
 	host_clock_destroy(&h.clock)
+	perf_destroy(&h.perf)
 	delete(h.menu_walk_levels)
 	delete(h.driver_menu_tree)
 	delete(h.driver_menu_checks)
@@ -3740,6 +3751,17 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 	}
 	host_init_window_resources(&h, opts.control_stdin, opts.reduced_motion, opts.driven_clock, string(sdl.GetCurrentVideoDriver()))
 	defer host_destroy_window_resources(&h)
+
+	diagnostics_active := len(opts.socket_path) > 0 || opts.driver_auto || len(opts.script_path) > 0
+	h.perf.enabled = diagnostics_active
+	log_buf: Log_Buffer
+	log_buffer_init(&log_buf, diagnostics_active)
+	defer log_buffer_destroy(&log_buf)
+	h.logs = &log_buf
+	logger_data: Host_Logger_Data
+	prev_logger := context.logger
+	context.logger = diagnostics_active ? host_logger_wrap(&logger_data, &log_buf, prev_logger) : prev_logger
+	defer context.logger = prev_logger
 	// Under `dagda dev`: restore the window and the app's state before the
 	// first frame; save them at exit while the window still exists.
 	dev := dev_session_begin(h.window, app, headless)
@@ -3766,7 +3788,7 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 	if scroll_register_ops(&srv, &h) != .None {
 		return 1
 	}
-	if keymap_register_ops(&srv, &h) != .None || appearance_register_ops(&srv, &h) != .None || clock_register_ops(&srv, &h) != .None {
+	if keymap_register_ops(&srv, &h) != .None || appearance_register_ops(&srv, &h) != .None || clock_register_ops(&srv, &h) != .None || logs_register_ops(&srv, &h) != .None || perf_register_ops(&srv, &h) != .None {
 		return 1
 	}
 	if host_register_windows_op(&srv, &h) != .None {

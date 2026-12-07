@@ -177,6 +177,9 @@ cmd_with_app :: proc(o: ^Options) -> int {
 	case "input":   return run_input(o, &t, &c, wait)
 	case "wait":    return run_wait(o, &t, &c, wait)
 	case "clock":   return run_clock(o, &t, &c, wait)
+	case "logs":    return run_logs(o, &t, &c, wait)
+	case "perf":    return run_perf(o, &t, &c, wait)
+	case "prefer":  return run_prefer(o, &t, &c, wait)
 	}
 	return EXIT_FAILED
 }
@@ -486,4 +489,86 @@ run_clock :: proc(o: ^Options, t: ^Target, c: ^Conn, wait: Deadline) -> int {
 	driven, _ := obj["driven"].(json.Boolean)
 	human := fmt.tprintf("clock now_ms=%d driven=%v", now_ms, driven)
 	return emit_ok(o, t, result, human)
+}
+
+run_logs :: proc(o: ^Options, t: ^Target, c: ^Conn, wait: Deadline) -> int {
+	_ = wait
+	b: strings.Builder
+	strings.builder_init(&b)
+	strings.write_string(&b, `{"op":"logs"`)
+	if o.has_cursor {
+		fmt.sbprintf(&b, `,"cursor":%d`, o.cursor)
+	}
+	if o.has_limit {
+		fmt.sbprintf(&b, `,"limit":%d`, o.limit)
+	}
+	if len(o.level) > 0 {
+		fmt.sbprintf(&b, `,"level":%s`, quote(o.level))
+	}
+	strings.write_byte(&b, '}')
+	reply, e, bad := request(c, strings.to_string(b), false)
+	if bad {
+		return emit_error(o, t, e)
+	}
+	result := strings.has_prefix(reply, `{"ok":true,`) ? strings.concatenate({`{`, reply[len(`{"ok":true,`):]}) : reply
+	return emit_ok(o, t, result, result)
+}
+
+run_perf :: proc(o: ^Options, t: ^Target, c: ^Conn, wait: Deadline) -> int {
+	_ = wait
+	b: strings.Builder
+	strings.builder_init(&b)
+	strings.write_string(&b, `{"op":"perf"`)
+	if o.has_limit {
+		fmt.sbprintf(&b, `,"limit":%d`, o.limit)
+	}
+	strings.write_byte(&b, '}')
+	reply, e, bad := request(c, strings.to_string(b), false)
+	if bad {
+		return emit_error(o, t, e)
+	}
+	result := strings.has_prefix(reply, `{"ok":true,`) ? strings.concatenate({`{`, reply[len(`{"ok":true,`):]}) : reply
+	return emit_ok(o, t, result, result)
+}
+
+run_prefer :: proc(o: ^Options, t: ^Target, c: ^Conn, wait: Deadline) -> int {
+	_ = wait
+	b: strings.Builder
+	strings.builder_init(&b)
+	strings.write_string(&b, `{"op":"prefer"`)
+	any := false
+	if o.pref_reset {
+		strings.write_string(&b, `,"reset":true`)
+		any = true
+	}
+	if len(o.pref_appearance) > 0 {
+		fmt.sbprintf(&b, `,"appearance":%s`, quote(o.pref_appearance))
+		any = true
+	}
+	if o.has_pref_scale {
+		fmt.sbprintf(&b, `,"text_scale":%g`, o.pref_text_scale)
+		any = true
+	}
+	if o.has_pref_reduced {
+		fmt.sbprintf(&b, `,"reduced_motion":%v`, o.pref_reduced)
+		any = true
+	}
+	if o.has_pref_contrast {
+		fmt.sbprintf(&b, `,"high_contrast":%v`, o.pref_contrast)
+		any = true
+	}
+	if o.has_pref_locale {
+		fmt.sbprintf(&b, `,"locale":%s`, quote(o.pref_locale))
+		any = true
+	}
+	strings.write_byte(&b, '}')
+	if !any {
+		return emit_error(o, t, bad_args("prefer needs at least one option: --appearance, --text-scale, --reduced-motion, --high-contrast, --locale, or --reset"))
+	}
+	reply, e, bad := request(c, strings.to_string(b), true)
+	if bad {
+		return emit_error(o, t, e)
+	}
+	result := strings.has_prefix(reply, `{"ok":true,`) ? strings.concatenate({`{`, reply[len(`{"ok":true,`):]}) : reply
+	return emit_ok(o, t, result, result)
 }
