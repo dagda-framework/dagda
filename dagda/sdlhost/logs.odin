@@ -77,7 +77,7 @@ log_buffer_destroy :: proc(buf: ^Log_Buffer) {
 
 // utf8_truncate_len returns the largest byte length <= max_bytes that does not
 // split a multi-byte UTF-8 codepoint.
-@(private = "file")
+@(private = "package")
 utf8_truncate_len :: proc(s: string, max_bytes: int) -> int {
 	if len(s) <= max_bytes {
 		return len(s)

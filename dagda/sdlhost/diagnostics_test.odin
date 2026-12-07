@@ -1,5 +1,6 @@
 package sdlhost
 
+import "core:encoding/json"
 import "core:fmt"
 import "core:log"
 import "core:strings"
@@ -327,7 +328,10 @@ test_diagnostics_driver_permissions_enforcement :: proc(t: ^testing.T) {
 	defer delete(r_pref_ok)
 	testing.expect(t, strings.contains(r_pref_ok, `"ok":true`) && strings.contains(r_pref_ok, `"color_scheme":"light"`))
 
-	// Default no-driver footprint: disabled log buffer and perf state allocate 0 bytes.
+	// Default no-driver footprint: disabled log buffer and perf state allocate 0 bytes
+	// and keep Host stack footprint small (Perf_State history is off-stack).
+	testing.expect(t, size_of(Perf_State) < 4096)
+	testing.expect(t, size_of(Log_Buffer) < 256)
 	nodrv_buf: Log_Buffer
 	log_buffer_init(&nodrv_buf, false)
 	log_buffer_push(&nodrv_buf, .Info, "ignored", "app", 0, 1)
@@ -335,6 +339,69 @@ test_diagnostics_driver_permissions_enforcement :: proc(t: ^testing.T) {
 	nodrv_h: Host
 	perf_finish_build(&nodrv_h, 100, 50)
 	perf_finish_present(&nodrv_h, 100, 50)
+	testing.expect_value(t, len(nodrv_h.perf.frames), 0)
 	testing.expect_value(t, len(nodrv_h.perf.prev_elements), 0)
 	testing.expect_value(t, len(nodrv_h.perf.prev_index), 0)
+}
+
+@(test)
+test_perf_utf8_role_truncation_valid_json_added_and_removed :: proc(t: ^testing.T) {
+	sync.mutex_guard(&sdl_test_mu)
+	if !testing.expect(t, sdl.Init({.VIDEO}), "SDL_Init(VIDEO)") {
+		return
+	}
+	defer sdl.Quit()
+
+	U_State :: struct {
+		show:     bool,
+		role:     string,
+		elements: [1]dagda.Canvas_Element,
+	}
+	build_fn :: proc(ud: rawptr) -> dagda.Canvas {
+		s := (^U_State)(ud)
+		if !s.show {
+			return {size = {200, 80}}
+		}
+		s.elements = {{info = {id = 1, role = s.role}, kind = .Label, text = "ok", bounds = {0, 0, 100, 30}}}
+		return {size = {200, 80}, elements = s.elements[:]}
+	}
+
+	// 63 ASCII bytes + 2-byte UTF-8 "é" = 65 bytes (straddles PERF_ROLE_MAX_BYTES = 64).
+	prefix63 := strings.repeat("a", 63)
+	defer delete(prefix63)
+	role65 := strings.concatenate({prefix63, "é"})
+	defer delete(role65)
+
+	us := U_State{show = true, role = role65}
+	h: Host
+	h.app = {title = "UTF8 Role Perf", width = 200, height = 80, user_data = &us, canvas = build_fn}
+	if !testing.expect(t, sdl.CreateWindowAndRenderer("UTF8 Role Perf", 200, 80, {}, &h.window, &h.renderer)) {
+		return
+	}
+	host_init_window_resources(&h, true, false, false, string(sdl.GetCurrentVideoDriver()))
+	defer host_destroy_window_resources(&h)
+	h.perf.enabled = true
+
+	// Added entry with truncated UTF-8 role produces valid UTF-8 and valid JSON.
+	testing.expect(t, host_rebuild_frame(&h))
+	testing.expect(t, host_present(&h))
+	r_add, _ := diag_op(&h, `{"op":"perf"}`)
+	defer delete(r_add)
+	testing.expect(t, utf8.valid_string(r_add))
+	v_add, err_add := json.parse_string(r_add)
+	defer json.destroy_value(v_add)
+	testing.expect_value(t, err_add, json.Error.None)
+	testing.expect(t, strings.contains(r_add, `"reason":"added"`))
+
+	// Removed entry with truncated UTF-8 role also produces valid UTF-8 and valid JSON.
+	us.show = false
+	testing.expect(t, host_rebuild_frame(&h))
+	testing.expect(t, host_present(&h))
+	r_rem, _ := diag_op(&h, `{"op":"perf"}`)
+	defer delete(r_rem)
+	testing.expect(t, utf8.valid_string(r_rem))
+	v_rem, err_rem := json.parse_string(r_rem)
+	defer json.destroy_value(v_rem)
+	testing.expect_value(t, err_rem, json.Error.None)
+	testing.expect(t, strings.contains(r_rem, `"reason":"removed"`))
 }

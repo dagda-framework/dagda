@@ -66,8 +66,8 @@ Perf_Element_Snap :: struct {
 
 @(private = "package")
 Perf_State :: struct {
-	enabled:           bool, // true when driver/script diagnostics are active
-	frames:            [PERF_HISTORY_CAPACITY]Perf_Frame,
+	enabled:           bool,         // true when driver/script diagnostics are active
+	frames:            []Perf_Frame, // lazily allocated fixed-capacity ring (PERF_HISTORY_CAPACITY)
 	head:              int,
 	count:             int,
 	total_frames:      u64,
@@ -89,6 +89,7 @@ perf_destroy :: proc(p: ^Perf_State) {
 	if p == nil {
 		return
 	}
+	delete(p.frames)
 	delete(p.prev_elements)
 	delete(p.prev_index)
 	delete(p.next_elements)
@@ -107,7 +108,7 @@ perf_fnv1a64 :: proc(s: string) -> u64 {
 
 @(private = "file")
 perf_copy_role :: proc(dst: ^[PERF_ROLE_MAX_BYTES]u8, role: string) -> int {
-	n := min(len(role), PERF_ROLE_MAX_BYTES)
+	n := utf8_truncate_len(role, PERF_ROLE_MAX_BYTES)
 	copy(dst[:n], role[:n])
 	return n
 }
@@ -152,7 +153,8 @@ perf_finish_build :: proc(h: ^Host, build_total_ns: u64, resolve_ns: u64) {
 	p.current_layout_ns = 0
 	pure_build_ns := build_total_ns >= layout_ns ? build_total_ns - layout_ns : 0
 
-	pf := Perf_Frame{
+	pf := &p.pending
+	pf^ = {
 		frame_serial  = h.frame_serial,
 		t_ms          = host_clock_now(h),
 		build_us      = pure_build_ns / 1000,
@@ -173,14 +175,14 @@ perf_finish_build :: proc(h: ^Host, build_total_ns: u64, resolve_ns: u64) {
 			prev := &p.prev_elements[idx]
 			prev.seen_gen = gen
 			if prev.kind != el.kind {
-				perf_record_change(&pf, el.info.id, el.info.role, .Kind)
+				perf_record_change(pf, el.info.id, el.info.role, .Kind)
 			} else if prev.text_len != len(el.text) || prev.text_hash != el_hash {
-				perf_record_change(&pf, el.info.id, el.info.role, .Text)
+				perf_record_change(pf, el.info.id, el.info.role, .Text)
 			} else if prev.bounds != el.bounds {
-				perf_record_change(&pf, el.info.id, el.info.role, .Bounds)
+				perf_record_change(pf, el.info.id, el.info.role, .Bounds)
 			}
 		} else {
-			perf_record_change(&pf, el.info.id, el.info.role, .Added)
+			perf_record_change(pf, el.info.id, el.info.role, .Added)
 		}
 		snap := Perf_Element_Snap{
 			id        = el.info.id,
@@ -196,7 +198,7 @@ perf_finish_build :: proc(h: ^Host, build_total_ns: u64, resolve_ns: u64) {
 	// Linear O(N) pass over previous elements to find removed IDs.
 	for &prev in p.prev_elements {
 		if prev.seen_gen != gen {
-			perf_record_change(&pf, prev.id, string(prev.role_buf[:prev.role_len]), .Removed)
+			perf_record_change(pf, prev.id, string(prev.role_buf[:prev.role_len]), .Removed)
 		}
 	}
 
@@ -208,43 +210,49 @@ perf_finish_build :: proc(h: ^Host, build_total_ns: u64, resolve_ns: u64) {
 	}
 
 	pf.total_us = pf.build_us + pf.layout_us + pf.resolve_us
-	p.pending = pf
 	p.has_pending = true
 }
 
 // perf_finish_present completes the frame record with draw and present timings
-// and commits it to the bounded history ring buffer.
+// and commits it to the lazily allocated bounded history ring buffer.
 @(private = "package")
 perf_finish_present :: proc(h: ^Host, draw_ns: u64, present_ns: u64) {
 	if h == nil || !h.perf.enabled {
 		return
 	}
 	p := &h.perf
-	pf: Perf_Frame
+	if len(p.frames) == 0 {
+		frames, err := make([]Perf_Frame, PERF_HISTORY_CAPACITY)
+		if err != nil {
+			p.has_pending = false
+			return
+		}
+		p.frames = frames
+	}
+	cap_n := len(p.frames)
+	idx: int
+	if p.count < cap_n {
+		idx = (p.head + p.count) % cap_n
+		p.count += 1
+	} else {
+		idx = p.head
+		p.head = (p.head + 1) % cap_n
+	}
+	dst := &p.frames[idx]
 	if p.has_pending {
-		pf = p.pending
+		dst^ = p.pending
 		p.has_pending = false
 	} else {
-		pf = Perf_Frame{
+		dst^ = {
 			frame_serial  = h.frame_serial,
 			t_ms          = host_clock_now(h),
 			element_count = len(h.frame.elements),
 			paint_only    = true,
 		}
 	}
-	pf.draw_us = draw_ns / 1000
-	pf.present_us = present_ns / 1000
-	pf.total_us = pf.build_us + pf.layout_us + pf.resolve_us + pf.draw_us + pf.present_us
-
-	idx: int
-	if p.count < PERF_HISTORY_CAPACITY {
-		idx = (p.head + p.count) % PERF_HISTORY_CAPACITY
-		p.count += 1
-	} else {
-		idx = p.head
-		p.head = (p.head + 1) % PERF_HISTORY_CAPACITY
-	}
-	p.frames[idx] = pf
+	dst.draw_us = draw_ns / 1000
+	dst.present_us = present_ns / 1000
+	dst.total_us = dst.build_us + dst.layout_us + dst.resolve_us + dst.draw_us + dst.present_us
 	p.total_frames += 1
 }
 
@@ -324,11 +332,12 @@ host_driver_perf_op :: proc(ctx: rawptr, frame: dagda.Frame, req: driver.Request
 	}
 
 	p := &h.perf
+	cap_n := len(p.frames)
 	b: strings.Builder
 	strings.builder_init(&b)
 	fmt.sbprintf(&b, `{{"ok":true,"frame_count":%d,"last":`, p.total_frames)
-	if p.count > 0 {
-		last_idx := (p.head + p.count - 1) % PERF_HISTORY_CAPACITY
+	if p.count > 0 && cap_n > 0 {
+		last_idx := (p.head + p.count - 1) % cap_n
 		perf_write_frame_json(&b, &p.frames[last_idx])
 	} else if p.has_pending {
 		perf_write_frame_json(&b, &p.pending)
@@ -336,13 +345,13 @@ host_driver_perf_op :: proc(ctx: rawptr, frame: dagda.Frame, req: driver.Request
 		strings.write_string(&b, "null")
 	}
 	strings.write_string(&b, `,"frames":[`)
-	n := min(limit, p.count)
+	n := cap_n > 0 ? min(limit, p.count) : 0
 	start := p.count - n
 	for i in 0 ..< n {
 		if i > 0 {
 			strings.write_byte(&b, ',')
 		}
-		idx := (p.head + start + i) % PERF_HISTORY_CAPACITY
+		idx := (p.head + start + i) % cap_n
 		perf_write_frame_json(&b, &p.frames[idx])
 	}
 	strings.write_string(&b, "]}")
