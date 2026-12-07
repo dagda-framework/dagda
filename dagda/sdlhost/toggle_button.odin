@@ -75,20 +75,21 @@ button_draw :: proc(
 		is_dropdown = true
 		dropdown = {id = picker.id, kind = .List, disabled = picker.disabled, expanded = picker.expanded}
 	}
-	if is_dropdown && (dropdown.disabled || disabled) {
-		fill = {40, 44, 54, 255}
-		border = {70, 78, 94, 255}
-		text_col = DROPDOWN_DISABLED_TEXT
-	} else if is_dropdown {
-		fill = is_hovered || dropdown.expanded ? sdl.Color{52, 60, 78, 255} : sdl.Color{42, 49, 64, 255}
-		border = dropdown.expanded ? sdl.Color{118, 176, 255, 255} : sdl.Color{86, 98, 122, 255}
-		text_col = {236, 240, 248, 255}
-	} else if disabled {
-		// Ordinary and toggle buttons alike; a toggle keeps its state bar.
+	ch := host_chrome(h)
+	// A disabled button or trigger (#243): the palette's disabled colours,
+	// else the appearance's inert ones. A toggle keeps its state bar.
+	if disabled || (is_dropdown && dropdown.disabled) {
 		pal := host_palette(h)
-		fill = to_sdl_color(pal.button_disabled_fill.? or_else dagda.Color{40, 44, 54, 255})
-		border = to_sdl_color(pal.button_disabled_border.? or_else dagda.Color{70, 78, 94, 255})
-		text_col = to_sdl_color(pal.button_disabled_text.? or_else dagda.Color{120, 128, 146, 255})
+		fill = pal.button_disabled_fill != nil ? to_sdl_color(pal.button_disabled_fill.?) : ch.inert_control
+		border = pal.button_disabled_border != nil ? to_sdl_color(pal.button_disabled_border.?) : ch.inert_border
+		text_col = pal.button_disabled_text != nil ? to_sdl_color(pal.button_disabled_text.?) : ch.inert_text
+	} else if is_dropdown {
+		fill = ch.control
+		if is_hovered || dropdown.expanded {
+			fill = is_pressed ? ch.control_pressed : ch.control_hover
+		}
+		border = dropdown.expanded ? ch.control_open_border : ch.control_border
+		text_col = ch.control_text
 	} else if !is_toggle {
 		pal := host_palette(h)
 		if is_pressed {
@@ -101,51 +102,50 @@ button_draw :: proc(
 		border = to_sdl_color(pal.button_border.? or_else dagda.Color{118, 176, 255, 255})
 		text_col = to_sdl_color(pal.button_text.? or_else dagda.Color{248, 250, 255, 255})
 	} else {
-		switch toggle_state {
-		case .Off:
-			if is_pressed {
-				fill = {34, 40, 54, 255}
-			} else if is_hovered {
-				fill = {52, 60, 78, 255}
-			} else {
-				fill = {42, 49, 64, 255}
-			}
-			border = {86, 98, 122, 255}
-			text_col = {224, 230, 240, 255}
-		case .On:
-			if is_pressed {
-				fill = {30, 96, 138, 255}
-			} else if is_hovered {
-				fill = {48, 134, 186, 255}
-			} else {
-				fill = {38, 118, 168, 255}
-			}
-			border = {126, 212, 255, 255}
-			text_col = {248, 252, 255, 255}
-		case .Mixed:
-			if is_pressed {
-				fill = {64, 54, 98, 255}
-			} else if is_hovered {
-				fill = {92, 78, 136, 255}
-			} else {
-				fill = {78, 66, 118, 255}
-			}
-			border = {196, 170, 255, 255}
-			text_col = {246, 242, 255, 255}
-		}
+		look := ch.toggle[toggle_state]
+		fill = is_pressed ? look.pressed : (is_hovered ? look.hover : look.fill)
+		border = look.border
+		text_col = look.text
 	}
 
+	// A Button_Style replaces the colours above, falling back to them for
+	// a dropdown or colour picker trigger (and to the palette's button
+	// colours otherwise). A disabled button or trigger takes the style's
+	// disabled_* colours (#243; see dagda.Button_Style for the order).
+	// styled: the style shapes the face (fill, radius, font, alignment); a
+	// style with only disabled_* colours leaves the face unstyled.
 	style, has_style := dagda.button_style_of(h.frame, el.info.id)
-	has_style = has_style && !is_dropdown
-	// styled: the style shapes the face (fill, radius, font, alignment). A
-	// style with only disabled_* colours leaves the face as an unstyled one.
 	styled := has_style && dagda.button_style_face_is_set(style)
-	if has_style && disabled {
-		pal := host_palette(h)
-		f := style.disabled_fill.? or_else (style.fill.? or_else (pal.button_disabled_fill.? or_else dagda.Color{40, 44, 54, 255}))
-		b := style.disabled_border.? or_else (style.border.? or_else (pal.button_disabled_border.? or_else dagda.Color{70, 78, 94, 255}))
-		t := style.disabled_text.? or_else (pal.button_disabled_text.? or_else dagda.Color{120, 128, 146, 255})
-		fill, border, text_col = to_sdl_color(f), to_sdl_color(b), to_sdl_color(t)
+	inert := disabled || (is_dropdown && dropdown.disabled)
+	if has_style && inert {
+		dc :: proc(c: sdl.Color) -> dagda.Color { return {c.r, c.g, c.b, c.a} }
+		// An ordinary button keeps its own face; a trigger keeps its inert one.
+		face_fill, face_border := dc(fill), dc(border)
+		if !is_dropdown {
+			face_fill = style.fill.? or_else face_fill
+			face_border = style.border.? or_else face_border
+		}
+		fill = to_sdl_color(style.disabled_fill.? or_else face_fill)
+		border = to_sdl_color(style.disabled_border.? or_else face_border)
+		if tc, ok := style.disabled_text.?; ok {
+			text_col = to_sdl_color(tc)
+		}
+	} else if styled && is_dropdown {
+		dc :: proc(c: sdl.Color) -> dagda.Color { return {c.r, c.g, c.b, c.a} }
+		base := style.fill.? or_else dc(ch.control)
+		hover := style.hover.? or_else (style.fill != nil ? base : dc(ch.control_hover))
+		pressed := style.pressed.? or_else (style.fill != nil || style.hover != nil ? hover : dc(ch.control_pressed))
+		f := base
+		if is_hovered || dropdown.expanded {
+			f = is_pressed ? pressed : hover
+		}
+		fill = to_sdl_color(f)
+		if b, ok := style.border.?; ok && !dropdown.expanded {
+			border = to_sdl_color(b)
+		}
+		if tc, ok := style.text.?; ok {
+			text_col = to_sdl_color(tc)
+		}
 	} else if styled {
 		pal := host_palette(h)
 		base := style.fill.? or_else (pal.button_fill.? or_else dagda.Color{52, 108, 194, 255})
@@ -212,11 +212,10 @@ button_draw :: proc(
 		if bar_h > 0 && inner_w > 0 {
 			bar_x := rect.x + 2
 			bar_w := inner_w
-			bar_col := sdl.Color{146, 224, 255, 255}
+			bar_col := ch.toggle[toggle_state].bar
 			if toggle_state == .Mixed {
 				bar_w = min(inner_w, max(inner_w * 0.5, 4))
 				bar_x = rect.x + (rect.w - bar_w) * 0.5
-				bar_col = {222, 200, 255, 255}
 			}
 			if disabled {
 				bar_col = text_col
@@ -228,32 +227,31 @@ button_draw :: proc(
 		}
 	}
 
-	px := max(18 * text_scale, 11)
-	if styled {
-		if size, ok := style.font_size.?; ok && size > 0 {
-			px = max(size * frame_canvas_scale(h.frame, el.zoomed), 1)
-		}
+	lay := button_text_layout(h, el, {rect.x, rect.y, rect.w, rect.h}, text_scale)
+	if lay.is_trigger {
+		dropdown_draw_chevron(h, lay.chevron, dropdown.expanded, text_col, scale_x, scale_y)
 	}
-	tw := font_measure_width(&h.font, el.text, px)
-	tx := rect.x + max((rect.w - tw) * 0.5, 12)
-	if styled {
-		inset := max(style.inset.? or_else 12, 0) * (dagda.button_style_is_set(style) ? frame_canvas_scale(h.frame, el.zoomed) : text_scale)
-		switch style.align.? or_else .Center {
-		case .Left:   tx = rect.x + inset
-		case .Right:  tx = rect.x + rect.w - inset - tw
-		case .Center: tx = rect.x + (rect.w - tw) * 0.5
-		}
-	}
-	if is_dropdown {
-		// The value reads from the leading edge; the chevron takes the end.
-		zone := dropdown_chevron_zone({rect.x, rect.y, rect.w, rect.h})
-		dropdown_draw_chevron(h, zone, dropdown.expanded, text_col, scale_x, scale_y)
-		tx = rect.x + 10
-	}
-	ty := rect.y + (rect.h - px) * 0.5
 	if is_picker {
 		color_picker_draw_value(h, rect, picker, scale_x, scale_y, opacity)
-		ty -= 3
+	}
+	tx, ty, px := lay.text.x, lay.text.y, lay.px
+	if lay.is_trigger {
+		// The value stops at the chevron slot, where the audit measures it
+		// as cut (#238), rather than painting under the chevron.
+		room := sdl.FRect{rect.x, rect.y, max(lay.chevron.x - rect.x, 0), rect.h}
+		clip := canvas_clip_rect(scale_frect(room, scale_x, scale_y))
+		previous: sdl.Rect
+		had_clip := sdl.RenderClipEnabled(r)
+		if had_clip {
+			sdl.GetRenderClipRect(r, &previous)
+			clip = intersect_sdl_rect(clip, previous)
+		}
+		if clip.w > 0 && clip.h > 0 {
+			sdl.SetRenderClipRect(r, &clip)
+			font_draw_text(&h.font, r, el.text, tx, ty, px, text_col, scale_x, scale_y)
+		}
+		text_box_pop_clip(r, previous, had_clip)
+		return
 	}
 	font_draw_text(&h.font, r, el.text, tx, ty, px, text_col, scale_x, scale_y)
 }
@@ -261,4 +259,63 @@ button_draw :: proc(
 @(private = "package")
 to_sdl_color :: proc(c: dagda.Color) -> sdl.Color {
 	return {c.r, c.g, c.b, c.a}
+}
+
+// Button_Text_Layout is where a button's text goes: one answer for painting
+// (button_draw) and for the layout audit (--final-frame, dagda verify), so
+// both measure the font, inset and chevron slot that are painted.
+Button_Text_Layout :: struct {
+	px:         f32,
+	text:       dagda.Rect, // the text's box at its measured width
+	is_trigger: bool,       // a dropdown or colour picker trigger
+	chevron:    dagda.Rect, // its chevron slot at the trailing end
+}
+
+// button_text_layout lays out el's text in bounds (logical window points).
+// A Button_Style applies to every button, dropdown and colour picker
+// triggers included (#238): its font_size, and for a trigger its inset from
+// the leading edge (default 10), else its align and inset. A colour
+// picker's value bar sits under its text, which moves up 3 points.
+@(private = "package")
+button_text_layout :: proc(h: ^Host, el: dagda.Resolved_Element, bounds: dagda.Rect, text_scale: f32) -> (out: Button_Text_Layout) {
+	style, styled := dagda.button_style_of(h.frame, el.info.id)
+	// Only face fields lay the text out; disabled_* colours do not (#243).
+	styled = styled && dagda.button_style_face_is_set(style)
+	_, is_dropdown := dagda.dropdown_of(h.frame, el.info.id)
+	_, is_picker := dagda.color_picker_of(h.frame, el.info.id)
+	canvas_scale := frame_canvas_scale(h.frame, el.zoomed)
+	px := max(18 * text_scale, 11)
+	if styled {
+		if size, ok := style.font_size.?; ok && size > 0 {
+			px = max(size * canvas_scale, 1)
+		}
+	}
+	tw := font_measure_width(&h.font, el.text, px)
+	tx := bounds.x + max((bounds.width - tw) * 0.5, 12)
+	if styled {
+		inset := max(style.inset.? or_else 12, 0) * (dagda.button_style_is_set(style) ? canvas_scale : text_scale)
+		switch style.align.? or_else .Center {
+		case .Left:   tx = bounds.x + inset
+		case .Right:  tx = bounds.x + bounds.width - inset - tw
+		case .Center: tx = bounds.x + (bounds.width - tw) * 0.5
+		}
+	}
+	if is_dropdown || is_picker {
+		// The value reads from the leading edge; the chevron takes the end.
+		out.is_trigger = true
+		out.chevron = dropdown_chevron_zone(bounds)
+		tx = bounds.x + 10
+		if styled {
+			if inset, ok := style.inset.?; ok {
+				tx = bounds.x + max(inset, 0) * canvas_scale
+			}
+		}
+	}
+	ty := bounds.y + (bounds.height - px) * 0.5
+	if is_picker {
+		ty -= 3
+	}
+	out.px = px
+	out.text = {x = tx, y = ty, width = tw, height = px}
+	return
 }

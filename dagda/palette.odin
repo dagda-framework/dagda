@@ -12,8 +12,18 @@ package dagda
 //
 // Precedence, most specific first: a per-element table (Label_Style,
 // Button_Style, sdlhost Field_Editing_Colors), then App.editing_colors for
-// fields, then this palette, then the host default. Toggle buttons, menus,
-// popups, tooltips and scrollbars keep their built-in colours.
+// fields, then this palette, then the host default for the system's light
+// or dark appearance.
+//
+// Host chrome (#238): the menu bar, menus and submenus, dropdown and colour
+// picker controls and their popups, and toggle buttons paint with the
+// chrome_* and accent fields. Each one left nil derives from the fields
+// above when the app sets those: chrome_surface from label_fill,
+// chrome_border from label_border, chrome_text from label_text,
+// chrome_highlight from field_selection, accent from field_focus_border
+// (then focus_ring); dropdown triggers and Off toggles use the button_*
+// colours. Colours the app picks for swatches are never themed. Tooltips
+// and scrollbars keep their built-in colours.
 Palette :: struct {
 	background: Maybe(Color), // window clear colour of a flow (non-canvas) frame
 	letterbox:  Maybe(Color), // outside the fitted canvas
@@ -37,9 +47,18 @@ Palette :: struct {
 	field_selection:    Maybe(Color),
 	field_focus_border: Maybe(Color),
 
+	// Host chrome (#238); see above for what each derives from when nil.
+	chrome_bar:            Maybe(Color), // the menu bar strip; defaults to chrome_surface
+	chrome_surface:        Maybe(Color), // menu, submenu, list and colour picker popups
+	chrome_border:         Maybe(Color), // popup, menu bar and swatch outlines
+	chrome_text:           Maybe(Color), // menu titles, items and options
+	chrome_highlight:      Maybe(Color), // the hovered or keyboard row, an open menu title, an On toggle
+	chrome_highlight_text: Maybe(Color), // text on chrome_highlight; defaults to chrome_text
+	accent:                Maybe(Color), // selection marks, an open dropdown, On and Mixed toggle bars
+
 	// Appended in v0.10.0 (#243): a disabled button (Element.disabled), for
 	// the parts its Button_Style does not set (see Button_Style for the
-	// order). nil keeps the host's muted defaults.
+	// order). nil keeps the host's inert colours for the current appearance.
 	button_disabled_fill:   Maybe(Color),
 	button_disabled_border: Maybe(Color),
 	button_disabled_text:   Maybe(Color),
@@ -54,18 +73,24 @@ Palette :: struct {
 // button show through and the button still takes the click), a border whose
 // alpha is 0 is not drawn, and a toggle button's built-in state colours and
 // bar are replaced by the style (the control draws its own indicator).
-// Dropdown and colour picker buttons ignore the style.
+// A dropdown or colour picker trigger (#238) takes the style's fill, hover,
+// pressed, border (except while open, when the accent edge shows), text,
+// corner_radius, font_size and inset (from the leading edge; the value
+// always reads from there), falling back to the palette's chrome colours.
 //
-// A disabled button (Element.disabled) never shows hover or pressed fills.
-// Its colours, most specific first:
-//   fill:   disabled_fill, else this style's fill, else
-//           Palette.button_disabled_fill, else the host's muted fill;
-//   border: disabled_border, else this style's border, else
-//           Palette.button_disabled_border, else the host's muted border;
+// A disabled button (Element.disabled, #243) never shows hover or pressed
+// fills. Its colours, most specific first:
+//   fill:   disabled_fill, else (an ordinary button only) this style's fill,
+//           else Palette.button_disabled_fill, else the host's inert fill;
+//   border: disabled_border, else (an ordinary button only) this style's
+//           border, else Palette.button_disabled_border, else the inert one;
 //   text:   disabled_text, else Palette.button_disabled_text, else the
-//           host's muted text.
-// So a styled button keeps its face (a transparent toolbar button stays
-// transparent) and only its text dims, unless it sets disabled_* itself.
+//           host's inert text (also the trigger's chevron).
+// So a styled ordinary button keeps its face (a transparent toolbar button
+// stays transparent) and only its text dims, while a disabled dropdown or
+// colour picker trigger shows the inert look unless the style sets
+// disabled_*. The inert colours follow the appearance and palette (see
+// docs/host-chrome.md).
 Button_Style :: struct {
 	fill:          Maybe(Color),
 	hover:         Maybe(Color), // fill while hovered; defaults to fill

@@ -176,35 +176,13 @@ host_text_audit :: proc(h: ^Host, el: dagda.Resolved_Element, view: driver.Eleme
 	text_scale := frame_text_scale(h.frame, el.zoomed)
 
 	if el.kind == .Button {
-		style, styled := dagda.button_style_of(h.frame, el.info.id)
-		dropdown, is_dropdown := dagda.dropdown_of(h.frame, el.info.id)
-		_ = dropdown
-		// As button_draw: only face fields lay the text out.
-		styled = styled && !is_dropdown && dagda.button_style_face_is_set(style)
-		px := max(18 * text_scale, 11)
-		if styled {
-			if size, has := style.font_size.?; has && size > 0 {
-				px = max(size * frame_canvas_scale(h.frame, el.zoomed), 1)
-			}
+		lay := button_text_layout(h, el, bounds, text_scale)
+		if lay.is_trigger {
+			// The chevron slot is not room for the value.
+			a.box.width = max(min(a.box.x + a.box.width, lay.chevron.x) - a.box.x, 0)
 		}
-		tw := font_measure_width(&h.font, el.text, px)
-		tx := bounds.x + max((bounds.width - tw) * 0.5, 12)
-		if styled {
-			inset := max(style.inset.? or_else 12, 0) * (dagda.button_style_is_set(style) ? frame_canvas_scale(h.frame, el.zoomed) : text_scale)
-			switch style.align.? or_else .Center {
-			case .Left:   tx = bounds.x + inset
-			case .Right:  tx = bounds.x + bounds.width - inset - tw
-			case .Center: tx = bounds.x + (bounds.width - tw) * 0.5
-			}
-		}
-		if is_dropdown {
-			// The value reads from the leading edge; the chevron takes the end.
-			tx = bounds.x + 10
-			zone := dropdown_chevron_zone({bounds.x, bounds.y, bounds.width, bounds.height})
-			a.box.width = max(min(a.box.x + a.box.width, zone.x) - a.box.x, 0)
-		}
-		a.px, a.lines = px, 1
-		a.text = {x = tx, y = bounds.y + (bounds.height - px) * 0.5, width = tw, height = px}
+		a.px, a.lines = lay.px, 1
+		a.text = lay.text
 		audit_overflow(&a, bounds)
 		return a, true
 	}

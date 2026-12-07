@@ -166,7 +166,7 @@ Dagda on `main` has no platform accessibility bridge (no AT-SPI, UIA or NSAccess
 | More colours | Dialog with a text field (Hex), sliders (R, G, B, A: 0–255) and buttons (OK, Cancel) |
 | Disabled picker | Disabled button; swatches not invokable |
 
-Colour is never the only cue. Swatches carry names. The selected swatch has an extra outline and the highlighted one a double white outline. More colours shows numeric values.
+Colour is never the only cue. Swatches carry names. The selected swatch has an extra outline in the accent colour and the highlighted one a double outline in the text colour (white on the dark chrome; see [host-chrome.md](host-chrome.md)). Swatch colours are the app's own and are never themed. More colours shows numeric values.
 
 ## Not included
 

@@ -186,5 +186,13 @@ palette_of :: proc(t: Tokens) -> dagda.Palette {
 		field_caret        = t.text,
 		field_selection    = t.selection,
 		field_focus_border = t.accent,
+		// Menus, popups, dropdowns, colour pickers and toggles (#238).
+		chrome_bar            = t.surface,
+		chrome_surface        = t.surface_raised,
+		chrome_border         = t.border,
+		chrome_text           = t.text,
+		chrome_highlight      = t.selection,
+		chrome_highlight_text = t.selection_text,
+		accent                = t.accent,
 	}
 }

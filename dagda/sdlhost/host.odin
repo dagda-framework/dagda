@@ -1381,10 +1381,6 @@ LEGACY_PALETTE :: dagda.Palette{
 	button_pressed = dagda.Color{46, 98, 178, 255},
 	button_border  = dagda.Color{118, 176, 255, 255},
 	button_text    = dagda.Color{248, 250, 255, 255},
-	// The disabled look a disabled dropdown has always had.
-	button_disabled_fill   = dagda.Color{40, 44, 54, 255},
-	button_disabled_border = dagda.Color{70, 78, 94, 255},
-	button_disabled_text   = dagda.Color{120, 128, 146, 255},
 	focus_ring     = dagda.Color{255, 206, 84, 255},
 }
 
@@ -1441,6 +1437,13 @@ palette_over :: proc(top, base: dagda.Palette) -> dagda.Palette {
 	pick(&out.field_caret, top.field_caret)
 	pick(&out.field_selection, top.field_selection)
 	pick(&out.field_focus_border, top.field_focus_border)
+	pick(&out.chrome_bar, top.chrome_bar)
+	pick(&out.chrome_surface, top.chrome_surface)
+	pick(&out.chrome_border, top.chrome_border)
+	pick(&out.chrome_text, top.chrome_text)
+	pick(&out.chrome_highlight, top.chrome_highlight)
+	pick(&out.chrome_highlight_text, top.chrome_highlight_text)
+	pick(&out.accent, top.accent)
 	return out
 }
 

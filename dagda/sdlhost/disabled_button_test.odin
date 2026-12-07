@@ -40,7 +40,7 @@ DB_App :: struct {
 	toggles:     [1]dagda.Toggle_Button,
 	options:     [2]dagda.Dropdown_Option,
 	dropdowns:   [1]dagda.Dropdown,
-	styles:      [2]dagda.Button_Style_Entry,
+	styles:      [3]dagda.Button_Style_Entry,
 	graphics:    [1]Graphic,
 	activations: [dynamic]dagda.Object_Id,
 }
@@ -81,6 +81,7 @@ db_setup :: proc(t: ^testing.T, a: ^DB_App, h: ^Host) -> bool {
 	a.styles = {
 		{id = DB_QUIET, style = {fill = dagda.Color{}, border = dagda.Color{}, hover = dagda.Color{200, 200, 200, 255}}},
 		{id = DB_TINTED, style = {fill = dagda.Color{10, 200, 90, 255}, disabled_fill = dagda.Color{90, 90, 90, 255}, disabled_border = dagda.Color{90, 90, 90, 255}}},
+		{id = DB_SIZE, style = {fill = dagda.Color{20, 120, 160, 255}, disabled_fill = dagda.Color{90, 40, 140, 255}}},
 	}
 	a.graphics = {{id = DB_SHAPE, fill = {220, 30, 30, 255}}}
 	h.viewport = {440, 200}
@@ -595,4 +596,94 @@ test_disabled_button_reenabled_while_held :: proc(t: ^testing.T) {
 	db_mouse(&h, .MOUSE_BUTTON_DOWN, 140, 25)
 	db_mouse(&h, .MOUSE_BUTTON_UP, 140, 25)
 	testing.expect_value(t, db_count(&a, DB_UNDO), 1)
+}
+
+// db_darkest is the smallest r+g+b inside a rect.
+@(private = "file")
+db_darkest :: proc(r: ^sdl.Renderer, rect: sdl.Rect) -> int {
+	rect := rect
+	surf := sdl.RenderReadPixels(r, &rect)
+	if surf == nil {
+		return -1
+	}
+	defer sdl.DestroySurface(surf)
+	least := 3 * 255
+	for y in 0 ..< rect.h {
+		for x in 0 ..< rect.w {
+			c: [4]u8
+			_ = sdl.ReadSurfacePixel(surf, x, y, &c[0], &c[1], &c[2], &c[3])
+			least = min(least, int(c[0]) + int(c[1]) + int(c[2]))
+		}
+	}
+	return least
+}
+
+// #243 with #238's chrome: a disabled .Button bound to a dropdown paints its
+// Button_Style.disabled_fill, refuses activation and keeps its ID; without a
+// disabled fill it falls back to the appearance's inert colours (dark and
+// light), with the chevron still drawn in the inert text colour. An ordinary
+// disabled button follows the same appearance.
+@(test)
+test_disabled_button_trigger_chrome_pixels :: proc(t: ^testing.T) {
+	sync.mutex_guard(&sdl_test_mu)
+	if !testing.expect(t, sdl.Init({.VIDEO}), "SDL_Init(VIDEO)") {
+		return
+	}
+	defer sdl.Quit()
+	a: DB_App
+	h: Host
+	defer db_teardown(&a, &h)
+	if !testing.expect(t, sdl.CreateWindowAndRenderer("disabled-trigger", 440, 200, {.HIDDEN}, &h.window, &h.renderer)) {
+		return
+	}
+	if !db_setup(t, &a, &h) {
+		return
+	}
+	a.off_size, a.undo_left = true, 0
+	testing.expect(t, host_rebuild_frame(&h))
+	el, found := dagda.find(h.frame, DB_SIZE)
+	testing.expect(t, found && el.kind == .Button && el.info.id == DB_SIZE && el.disabled)
+	dd, _ := dagda.dropdown_of(h.frame, DB_SIZE)
+	testing.expect(t, dd.disabled)
+
+	db_draw(&h)
+	testing.expect_value(t, db_pixel(h.renderer, 14, 64), [4]u8{90, 40, 140, 255})
+	db_mouse(&h, .MOUSE_BUTTON_DOWN, 60, 75)
+	db_mouse(&h, .MOUSE_BUTTON_UP, 60, 75)
+	dd, _ = dagda.dropdown_of(h.frame, DB_SIZE)
+	testing.expect(t, !dd.expanded)
+	testing.expect_value(t, dagda.invoke(h.frame, DB_SIZE, .Activate, db_handle, &a), dagda.Invoke_Result.Unsupported_Action)
+	testing.expect_value(t, len(a.activations), 0)
+
+	chevron := dropdown_chevron_zone({10, 60, 120, 30})
+	zone := sdl.Rect{i32(chevron.x), i32(chevron.y) + 4, i32(chevron.width), i32(chevron.height) - 8}
+
+	// No disabled fill: the dark inert face; the chevron is lighter than it.
+	a.styles[2].style.disabled_fill = nil
+	testing.expect(t, host_rebuild_frame(&h)) // style tables resolve per rebuild
+	db_draw(&h)
+	dark := CHROME_DARK
+	testing.expect_value(t, db_pixel(h.renderer, 14, 64), [4]u8{dark.inert_control.r, dark.inert_control.g, dark.inert_control.b, 255})
+	testing.expect_value(t, db_pixel(h.renderer, 104, 14), [4]u8{dark.inert_control.r, dark.inert_control.g, dark.inert_control.b, 255})
+	testing.expect(t, db_brightest(h.renderer, zone) > int(dark.inert_control.r) + int(dark.inert_control.g) + int(dark.inert_control.b) + 60, "dark chevron readable")
+
+	// Light appearance: the light inert face, a darker chevron on it.
+	h.appearance.initialized = true
+	h.appearance.current = dagda.appearance_default()
+	h.appearance.current.color_scheme = .Light
+	ch := host_chrome(&h)
+	light := [4]u8{ch.inert_control.r, ch.inert_control.g, ch.inert_control.b, 255}
+	testing.expect(t, light != [4]u8{dark.inert_control.r, dark.inert_control.g, dark.inert_control.b, 255})
+	db_draw(&h)
+	testing.expect_value(t, db_pixel(h.renderer, 14, 64), light)
+	testing.expect_value(t, db_pixel(h.renderer, 104, 14), light)
+	testing.expect(t, db_darkest(h.renderer, zone) < int(light[0]) + int(light[1]) + int(light[2]) - 60, "light chevron readable")
+
+	// Enabled again: the style's own face, same ID.
+	a.off_size = false
+	testing.expect(t, host_rebuild_frame(&h))
+	db_draw(&h)
+	testing.expect_value(t, db_pixel(h.renderer, 14, 64), [4]u8{20, 120, 160, 255})
+	el, _ = dagda.find(h.frame, DB_SIZE)
+	testing.expect(t, el.info.id == DB_SIZE && !el.disabled && el.actions == {.Activate})
 }
