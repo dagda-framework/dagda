@@ -306,6 +306,7 @@ test_driver_frame_retains_menu_tree_and_rotations :: proc(t: ^testing.T) {
 		delete(h.driver_menu_checks)
 		delete(h.driver_menu_tree)
 		delete(h.menu_walk_levels)
+		menu_submenu_index_destroy(&h.submenu_index)
 		dagda.frame_destroy(&h.driver_frame)
 		dagda.frame_destroy(&h.frame)
 	}

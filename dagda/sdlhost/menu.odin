@@ -1002,7 +1002,15 @@ host_driver_frame :: proc(h: ^Host) -> ^dagda.Frame {
 // context menu item, an item of any bound submenu, a dropdown option, or a colour
 // swatch. Menu items, submenu items, dropdown options and swatches share one
 // ID namespace.
-menu_id_used :: proc(elements: []dagda.Resolved_Element, menus: []Menu, contexts: []Context_Menu, submenus: []Submenu, id: dagda.Object_Id, options: []dagda.Dropdown_Option = nil, swatches: []dagda.Color_Swatch = nil) -> bool {
+@(private = "file")
+menu_id_used_non_submenu :: proc(
+	elements: []dagda.Resolved_Element,
+	menus: []Menu,
+	contexts: []Context_Menu,
+	id: dagda.Object_Id,
+	options: []dagda.Dropdown_Option = nil,
+	swatches: []dagda.Color_Swatch = nil,
+) -> bool {
 	for o in options {
 		if o.info.id == id {
 			return true
@@ -1032,6 +1040,13 @@ menu_id_used :: proc(elements: []dagda.Resolved_Element, menus: []Menu, contexts
 			}
 		}
 	}
+	return false
+}
+
+menu_id_used :: proc(elements: []dagda.Resolved_Element, menus: []Menu, contexts: []Context_Menu, submenus: []Submenu, id: dagda.Object_Id, options: []dagda.Dropdown_Option = nil, swatches: []dagda.Color_Swatch = nil) -> bool {
+	if menu_id_used_non_submenu(elements, menus, contexts, id, options, swatches) {
+		return true
+	}
 	for sub in submenus {
 		for item in sub.items {
 			if item.info.id == id {
@@ -1040,6 +1055,27 @@ menu_id_used :: proc(elements: []dagda.Resolved_Element, menus: []Menu, contexts
 		}
 	}
 	return false
+}
+
+// menu_id_used_host is the host-side fast path for menu_id_used:
+// when h.submenu_index is ready, it checks O(1) membership in
+// h.submenu_index.child_ids (all nonempty submenu entries, including shadowed
+// duplicates) instead of scanning h.app.submenus (#266).
+@(private = "package")
+menu_id_used_host :: proc(
+	h: ^Host,
+	elements: []dagda.Resolved_Element,
+	id: dagda.Object_Id,
+	extra_dropdowns: []dagda.Dropdown_Option = nil,
+	extra_swatches: []dagda.Color_Swatch = nil,
+) -> bool {
+	if !h.submenu_index.ready {
+		return menu_id_used(elements, h.app.menus, h.app.context_menus, h.app.submenus, id, extra_dropdowns, extra_swatches)
+	}
+	if menu_id_used_non_submenu(elements, h.app.menus, h.app.context_menus, id, extra_dropdowns, extra_swatches) {
+		return true
+	}
+	return id in h.submenu_index.child_ids
 }
 
 host_sync_driver_frame :: proc(h: ^Host) {
@@ -1055,15 +1091,28 @@ host_sync_driver_frame :: proc(h: ^Host) {
 	if len(h.app.menus) == 0 && len(h.app.context_menus) == 0 && len(h.dropdown_entries) == 0 && len(h.color_entries) == 0 && !spell_menu_is_open(h) {
 		return
 	}
+	if !h.submenu_index.ready && len(h.app.submenus) > 0 {
+		menu_submenu_index_rebuild(h)
+	}
 
 	// Titles are listed only while the bar is visible; items always are,
-	// including every reachable submenu item.
+	// including every reachable submenu item. Count visits and '&' label bytes
+	// in a single pass.
 	title_count := menu_bar_count(h)
 	visits := 0
+	amp_bytes := 0
+	for m in h.app.menus[:title_count] {
+		if menu_has_ampersand(m.text) {
+			amp_bytes += len(m.text)
+		}
+	}
 	{
 		w: Menu_Walk
-		for _ in menu_walk_next(h, &w) {
+		for v in menu_walk_next(h, &w) {
 			visits += 1
+			if menu_has_ampersand(v.item.text) {
+				amp_bytes += len(v.item.text)
+			}
 		}
 		if w.failed {
 			return // no driver frame rather than one missing submenu items
@@ -1082,8 +1131,9 @@ host_sync_driver_frame :: proc(h: ^Host) {
 	// and hand back nothing), then filled by index and shrunk, which never
 	// allocates. If either cannot be sized, no driver frame is published, as
 	// for the element storage above, so inspect never reports partial state.
+	has_submenus := h.submenu_index.ready ? len(h.submenu_index.bound) > 0 : len(h.app.submenus) > 0
 	if !menu_driver_size_table(&h.driver_menu_checks, len(h.app.menu_checks) > 0 ? visits : 0) ||
-	   !menu_driver_size_table(&h.driver_menu_tree, len(h.app.submenus) > 0 ? visits : 0) {
+	   !menu_driver_size_table(&h.driver_menu_tree, has_submenus ? visits : 0) {
 		clear(&h.driver_menu_checks)
 		clear(&h.driver_menu_tree)
 		delete(elems)
@@ -1098,23 +1148,6 @@ host_sync_driver_frame :: proc(h: ^Host) {
 		}
 	}
 
-	// Pre-size h.driver_menu_labels once for any menu titles or items that
-	// contain '&' so string slices into h.driver_menu_labels stay stable and
-	// menus without '&' perform zero extra allocations.
-	amp_bytes := 0
-	for m in h.app.menus[:title_count] {
-		if menu_has_ampersand(m.text) {
-			amp_bytes += len(m.text)
-		}
-	}
-	{
-		w_amp: Menu_Walk
-		for v in menu_walk_next(h, &w_amp) {
-			if menu_has_ampersand(v.item.text) {
-				amp_bytes += len(v.item.text)
-			}
-		}
-	}
 	if amp_bytes > 0 {
 		if rerr := reserve(&h.driver_menu_labels, amp_bytes); rerr != nil {
 			clear(&h.driver_menu_checks)
@@ -1140,7 +1173,7 @@ host_sync_driver_frame :: proc(h: ^Host) {
 	// invoke commands.
 	next_title_id := max(u64) - 1
 	for m, i in h.app.menus[:title_count] {
-		for menu_id_used(elems[:n], h.app.menus, h.app.context_menus, h.app.submenus, dagda.Object_Id(next_title_id), h.dropdown_options[:], h.color_swatches[:]) {
+		for menu_id_used_host(h, elems[:n], dagda.Object_Id(next_title_id), h.dropdown_options[:], h.color_swatches[:]) {
 			next_title_id -= 1
 		}
 		tr := menu_bar_title_rect(h, i)
@@ -1168,7 +1201,7 @@ host_sync_driver_frame :: proc(h: ^Host) {
 	if spell_rows > 0 {
 		spell_popup := spell_menu_rect(h)
 		for &row, i in h.spell.menu.rows {
-			for menu_id_used(elems[:n], h.app.menus, h.app.context_menus, h.app.submenus, dagda.Object_Id(next_title_id), h.dropdown_options[:], h.color_swatches[:]) {
+			for menu_id_used_host(h, elems[:n], dagda.Object_Id(next_title_id), h.dropdown_options[:], h.color_swatches[:]) {
 				next_title_id -= 1
 			}
 			row.id = dagda.Object_Id(next_title_id)

@@ -891,7 +891,8 @@ Host :: struct {
 	driver_menu_tree:        [dynamic]dagda.Menu_Tree_Entry, // backs driver_frame.menu_tree
 	driver_menu_access_keys: [dynamic]dagda.Menu_Access_Entry, // backs driver_frame.menu_access_keys
 	driver_menu_labels:      [dynamic]u8, // backs unescaped '&' menu labels in driver_frame
-	menu_walk_levels:   [dynamic]u8, // one per App.submenus entry, for one Menu_Walk at a time
+	menu_walk_levels:        [dynamic]u8, // one per bound submenu, for one Menu_Walk at a time
+	submenu_index:           Submenu_Index, // O(1) lookup of active App.submenus entries (#266)
 	viewport:                  dagda.Size,
 	fullscreen:                bool,
 	has_fullscreen_request:    bool,
@@ -1176,6 +1177,7 @@ host_rebuild_frame :: proc(h: ^Host) -> bool {
 		h.has_focus_restore = false
 		return false
 	}
+	menu_submenu_index_rebuild(h)
 	if !host_resolve_dropdowns(h) {
 		h.has_focus_restore = false
 		return false
@@ -3617,6 +3619,7 @@ host_destroy_window_resources :: proc(h: ^Host) {
 	host_clock_destroy(&h.clock)
 	perf_destroy(&h.perf)
 	delete(h.menu_walk_levels)
+	menu_submenu_index_destroy(&h.submenu_index)
 	delete(h.driver_menu_labels)
 	delete(h.driver_menu_access_keys)
 	delete(h.driver_menu_tree)

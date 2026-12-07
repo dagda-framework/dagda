@@ -136,6 +136,7 @@ sm_destroy :: proc(h: ^Host, a: ^SM_App) {
 	delete(h.driver_menu_checks)
 	delete(h.driver_menu_tree)
 	delete(h.menu_walk_levels)
+	menu_submenu_index_destroy(&h.submenu_index)
 	dagda.frame_destroy(&h.frame)
 	delete(a.activations)
 }
@@ -872,4 +873,198 @@ test_submenu_pixels_two_scales_and_edge_flip :: proc(t: ^testing.T) {
 		testing.expect(t, sub.x + sub.width <= 360, "inside the window")
 		testing.expect(t, sub.x < parent.x + parent.width - MENU_SUBMENU_OVERLAP, "flipped or clamped left")
 	}
+}
+
+@(test)
+test_submenu_index_sparse_dynamic_duplicates_and_zero_id :: proc(t: ^testing.T) {
+	sync.mutex_guard(&sdl_test_mu)
+	a: SM_App
+	h, ok := sm_setup(t, &a)
+	if !ok { return }
+	defer sm_destroy(&h, &a)
+
+	// Dense baseline from sm_setup (4 bound submenus: Layout, Arrange, Align, Transitions).
+	testing.expect(t, h.submenu_index.ready)
+	testing.expect_value(t, len(h.submenu_index.bound), 4)
+	testing.expect_value(t, len(h.menu_walk_levels), 4)
+	base_elems := len(host_driver_frame(&h).elements)
+	base_tree := len(host_driver_frame(&h).menu_tree)
+
+	// Move the exact same 4 bindings into a 1011-slot sparse backing array
+	// (1007 unbound zero-initialized slots). Index and walk levels stay O(bound)
+	// and the published driver frame matches the dense baseline.
+	sparse := make([]Submenu, 1011)
+	defer delete(sparse)
+	sparse[0] = a.submenus[0]
+	sparse[40] = a.submenus[1]
+	sparse[160] = a.submenus[2]
+	sparse[1010] = a.submenus[3]
+	h.app.submenus = sparse
+	testing.expect(t, host_rebuild_frame(&h))
+	testing.expect(t, h.submenu_index.ready)
+	testing.expect_value(t, len(h.submenu_index.bound), 4)
+	testing.expect_value(t, len(h.menu_walk_levels), 4)
+	testing.expect_value(t, len(host_driver_frame(&h).elements), base_elems)
+	testing.expect_value(t, len(host_driver_frame(&h).menu_tree), base_tree)
+
+	// Duplicate item_id: first bound entry wins; clearing the first in place
+	// promotes the second on the next rebuild.
+	alt_items := [1]Menu_Item{
+		{info = {id = 550, role = "menu.alt"}, text = "Alt Layout", enabled = true},
+	}
+	sparse[500] = {item_id = SM_LAYOUT, items = alt_items[:]}
+	testing.expect(t, host_rebuild_frame(&h))
+	testing.expect_value(t, len(h.submenu_index.bound), 4)
+	if items, found := menu_submenu_items(&h, SM_LAYOUT); testing.expect(t, found) {
+		testing.expect_value(t, items[0].info.id, SM_TITLE)
+	}
+	_, has_alt_before := dagda.find(host_driver_frame(&h)^, 550)
+	testing.expect(t, !has_alt_before)
+
+	// Clear slot 0 in place: slot 500 becomes the active binding for SM_LAYOUT.
+	sparse[0].items = nil
+	testing.expect(t, host_rebuild_frame(&h))
+	testing.expect_value(t, len(h.submenu_index.bound), 4)
+	if items, found := menu_submenu_items(&h, SM_LAYOUT); testing.expect(t, found) {
+		testing.expect_value(t, items[0].info.id, dagda.Object_Id(550))
+	}
+	_, has_alt_after := dagda.find(host_driver_frame(&h)^, 550)
+	testing.expect(t, has_alt_after)
+	_, has_title_after := dagda.find(host_driver_frame(&h)^, SM_TITLE)
+	testing.expect(t, !has_title_after)
+
+	// Object_Id 0 is valid when len(items) > 0, even surrounded by empty {} slots.
+	zero_items := [1]Menu_Item{
+		{info = {id = 560, role = "menu.zero_child"}, text = "Zero Child", enabled = true},
+	}
+	sparse[777] = {item_id = 0, items = zero_items[:]}
+	testing.expect(t, host_rebuild_frame(&h))
+	testing.expect_value(t, len(h.submenu_index.bound), 5)
+	if items, found := menu_submenu_items(&h, 0); testing.expect(t, found) {
+		testing.expect_value(t, items[0].info.id, dagda.Object_Id(560))
+	}
+	// menu_id_used_host sees active bound items in sparse slots without scanning empty ones.
+	testing.expect(t, menu_id_used_host(&h, host_driver_frame(&h).elements, 560))
+	testing.expect(t, !menu_id_used_host(&h, host_driver_frame(&h).elements, 999_999))
+
+	// Clear every active slot in place: index drops to 0 bound entries and
+	// driver frame publishes an empty menu_tree.
+	sparse[40].items = nil
+	sparse[160].items = nil
+	sparse[500].items = nil
+	sparse[777].items = nil
+	sparse[1010].items = nil
+	testing.expect(t, host_rebuild_frame(&h))
+	testing.expect(t, h.submenu_index.ready)
+	testing.expect_value(t, len(h.submenu_index.bound), 0)
+	testing.expect_value(t, len(host_driver_frame(&h).menu_tree), 0)
+	_, zero_found := menu_submenu_items(&h, 0)
+	testing.expect(t, !zero_found)
+}
+
+@(test)
+test_submenu_index_oom_fallback_and_cleanup :: proc(t: ^testing.T) {
+	sync.mutex_guard(&sdl_test_mu)
+	a: SM_App
+	h, ok := sm_setup(t, &a)
+	if !ok { return }
+	defer sm_destroy(&h, &a)
+
+	want_elems := len(host_driver_frame(&h).elements)
+	want_tree := len(host_driver_frame(&h).menu_tree)
+
+	// If rebuilding h.submenu_index cannot allocate, it leaves ready = false
+	// and falls back to direct scanning with identical published output and no leaks.
+	for alloc in ([?]mem.Allocator{{procedure = sm_refusing_allocator}, mem.nil_allocator()}) {
+		menu_submenu_index_destroy(&h.submenu_index)
+		h.submenu_index.bound = make([dynamic]Submenu_Bound_Slot, 0, 0, alloc)
+		h.submenu_index.by_id = make(map[dagda.Object_Id]int, 0, alloc)
+		h.submenu_index.child_ids = make(map[dagda.Object_Id]struct{}, 0, alloc)
+		testing.expect(t, host_rebuild_frame(&h))
+		testing.expect(t, !h.submenu_index.ready)
+		testing.expect_value(t, len(host_driver_frame(&h).elements), want_elems)
+		testing.expect_value(t, len(host_driver_frame(&h).menu_tree), want_tree)
+		if items, found := menu_submenu_items(&h, SM_LAYOUT); testing.expect(t, found) {
+			testing.expect_value(t, items[0].info.id, SM_TITLE)
+		}
+	}
+
+	// Destroying resets allocators and is idempotent; next rebuild restores indexed fast path.
+	menu_submenu_index_destroy(&h.submenu_index)
+	menu_submenu_index_destroy(&h.submenu_index)
+	testing.expect(t, host_rebuild_frame(&h))
+	testing.expect(t, h.submenu_index.ready)
+	testing.expect_value(t, len(h.submenu_index.bound), 4)
+	testing.expect_value(t, len(host_driver_frame(&h).elements), want_elems)
+	testing.expect_value(t, len(host_driver_frame(&h).menu_tree), want_tree)
+}
+
+@(test)
+test_submenu_index_shadowed_high_id_and_reordering :: proc(t: ^testing.T) {
+	sync.mutex_guard(&sdl_test_mu)
+	a: SM_App
+	h, ok := sm_setup(t, &a)
+	if !ok { return }
+	defer sm_destroy(&h, &a)
+
+	first_title_id :: proc(df: ^dagda.Frame) -> (dagda.Object_Id, bool) {
+		for el in df.elements {
+			if el.info.role == "menu.title" {
+				return el.info.id, true
+			}
+		}
+		return 0, false
+	}
+
+	HIGH_ID :: dagda.Object_Id(max(u64) - 1)
+	NEXT_ID :: dagda.Object_Id(max(u64) - 2)
+	dormant_items := [1]Menu_Item{
+		{info = {id = HIGH_ID, role = "menu.dormant_high"}, text = "Dormant High", enabled = true},
+	}
+
+	sparse := make([]Submenu, 64)
+	defer delete(sparse)
+
+	// Order A: winning binding first, duplicate with HIGH_ID shadowed second.
+	sparse[0] = a.submenus[0]
+	sparse[30] = {item_id = SM_LAYOUT, items = dormant_items[:]}
+	h.app.submenus = sparse
+
+	// Capture baseline via OOM fallback (direct menu_id_used path).
+	menu_submenu_index_destroy(&h.submenu_index)
+	h.submenu_index.child_ids = make(map[dagda.Object_Id]struct{}, 0, mem.Allocator{procedure = sm_refusing_allocator})
+	testing.expect(t, host_rebuild_frame(&h))
+	testing.expect(t, !h.submenu_index.ready)
+	base_id_a, base_ok_a := first_title_id(host_driver_frame(&h))
+	testing.expect(t, base_ok_a)
+	testing.expect_value(t, base_id_a, NEXT_ID)
+
+	// Indexed fast path in Order A must reserve HIGH_ID and match baseline.
+	menu_submenu_index_destroy(&h.submenu_index)
+	testing.expect(t, host_rebuild_frame(&h))
+	testing.expect(t, h.submenu_index.ready)
+	testing.expect(t, menu_id_used(host_driver_frame(&h).elements, h.app.menus, h.app.context_menus, h.app.submenus, HIGH_ID))
+	testing.expect(t, menu_id_used_host(&h, host_driver_frame(&h).elements, HIGH_ID))
+	idx_id_a, idx_ok_a := first_title_id(host_driver_frame(&h))
+	testing.expect(t, idx_ok_a)
+	testing.expect_value(t, idx_id_a, base_id_a)
+	testing.expect(t, idx_id_a != HIGH_ID)
+
+	// Order B: swap duplicates (HIGH_ID winning first, original shadowed second).
+	// Synthetic title ID must remain identical and match baseline.
+	sparse[0], sparse[30] = sparse[30], sparse[0]
+	testing.expect(t, host_rebuild_frame(&h))
+	testing.expect(t, h.submenu_index.ready)
+	idx_id_b, idx_ok_b := first_title_id(host_driver_frame(&h))
+	testing.expect(t, idx_ok_b)
+	testing.expect_value(t, idx_id_b, idx_id_a)
+
+	// OOM fallback in Order B also matches identically.
+	menu_submenu_index_destroy(&h.submenu_index)
+	h.submenu_index.child_ids = make(map[dagda.Object_Id]struct{}, 0, mem.nil_allocator())
+	testing.expect(t, host_rebuild_frame(&h))
+	testing.expect(t, !h.submenu_index.ready)
+	base_id_b, base_ok_b := first_title_id(host_driver_frame(&h))
+	testing.expect(t, base_ok_b)
+	testing.expect_value(t, base_id_b, idx_id_b)
 }
