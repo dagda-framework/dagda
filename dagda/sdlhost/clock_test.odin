@@ -1,6 +1,7 @@
 package sdlhost
 
 import "core:encoding/json"
+import "core:mem"
 import "core:strings"
 import "core:sync"
 import "core:testing"
@@ -567,4 +568,75 @@ test_clock_advance_5200_1ms_interval_no_dropped_or_misdated_callbacks :: proc(t:
 	testing.expect_value(t, host_clock_now(&h), u64(5200))
 	testing.expect_value(t, tc.count, u64(5200))
 	testing.expect_value(t, tc.misdated, 0)
+}
+
+@(test)
+test_clock_timer_bounds_and_alloc_failure :: proc(t: ^testing.T) {
+	cb :: proc(ud: rawptr, id: Timer_Id) -> bool {
+		_ = id
+		if ud != nil {
+			(^int)(ud)^ += 1
+		}
+		return false
+	}
+
+	// 1. Checked arithmetic: overflow returns 0 and leaves existing valid timers intact.
+	h: Host
+	host_clock_init(&h, true)
+	defer host_clock_destroy(&h.clock)
+	h.clock.now_ms = 5
+
+	fired := 0
+	valid_id := host_set_timer(&h, 10, cb, &fired)
+	testing.expect(t, valid_id != 0)
+	testing.expect_value(t, len(h.clock.timers), 1)
+
+	bad_oneshot := host_set_timer(&h, max(u64), cb, &fired)
+	testing.expect_value(t, bad_oneshot, Timer_Id(0))
+	testing.expect_value(t, len(h.clock.timers), 1)
+	testing.expect_value(t, h.clock.timers[0].id, valid_id)
+	testing.expect_value(t, h.clock.timers[0].due_ms, u64(15))
+
+	bad_interval := host_set_interval(&h, max(u64), cb, &fired)
+	testing.expect_value(t, bad_interval, Timer_Id(0))
+	testing.expect_value(t, len(h.clock.timers), 1)
+	testing.expect_value(t, h.clock.timers[0].id, valid_id)
+
+	// Exact final representable deadline (now + (max(u64) - now) == max(u64)) succeeds.
+	max_id := host_set_timer(&h, max(u64) - 5, cb, &fired)
+	testing.expect(t, max_id != 0)
+	testing.expect_value(t, len(h.clock.timers), 2)
+	testing.expect_value(t, h.clock.timers[1].due_ms, max(u64))
+
+	// 2. Allocation failure under mem.nil_allocator() returns 0, does not stick
+	//    the failed allocator onto an empty timer array, and retrying under the
+	//    ordinary allocator on the same host succeeds.
+	h_oom: Host
+	host_clock_init(&h_oom, true)
+	defer host_clock_destroy(&h_oom.clock)
+	{
+		context.allocator = mem.nil_allocator()
+		testing.expect_value(t, host_set_timer(&h_oom, 10, cb, nil), Timer_Id(0))
+		testing.expect_value(t, host_set_interval(&h_oom, 10, cb, nil), Timer_Id(0))
+	}
+	testing.expect_value(t, len(h_oom.clock.timers), 0)
+	testing.expect_value(t, h_oom.clock.next_id, Timer_Id(0))
+	retry_one := host_set_timer(&h_oom, 10, cb, nil)
+	retry_rep := host_set_interval(&h_oom, 20, cb, nil)
+	testing.expect(t, retry_one != 0 && retry_rep != 0)
+	testing.expect_value(t, len(h_oom.clock.timers), 2)
+
+	// 3. Repeating timer whose next deadline would overflow max(u64) retires instead of wrapping.
+	h_wrap: Host
+	host_clock_init(&h_wrap, true)
+	defer host_clock_destroy(&h_wrap.clock)
+	h_wrap.clock.now_ms = max(u64) - 5
+	wrap_fires := 0
+	rep_id := host_set_interval(&h_wrap, 5, cb, &wrap_fires)
+	testing.expect(t, rep_id != 0)
+	testing.expect_value(t, h_wrap.clock.timers[0].due_ms, max(u64))
+	_, failed := host_clock_fire_timers(&h_wrap, max(u64))
+	testing.expect(t, !failed)
+	testing.expect_value(t, wrap_fires, 1)
+	testing.expect_value(t, len(h_wrap.clock.timers), 0)
 }

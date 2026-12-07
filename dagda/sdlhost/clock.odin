@@ -78,8 +78,10 @@ host_now_ms :: proc() -> u64 {
 }
 
 // set_timer schedules a one-shot host-thread timer on the current window to
-// fire after delay_ms milliseconds on the window's host clock. Returns 0 when
-// called outside a host window callback or when cb is nil.
+// fire after delay_ms milliseconds on the window's host clock. Returns 0 (the
+// failure sentinel, leaving existing timers unchanged) when called outside a
+// host window callback, when cb is nil, when now + delay_ms would overflow
+// u64, or when timer storage allocation fails.
 set_timer :: proc(delay_ms: u64, cb: Timer_Callback, user_data: rawptr = nil) -> Timer_Id {
 	h := active_clock_host()
 	if h == nil || cb == nil {
@@ -89,7 +91,10 @@ set_timer :: proc(delay_ms: u64, cb: Timer_Callback, user_data: rawptr = nil) ->
 }
 
 // set_interval schedules a repeating host-thread timer on the current window
-// firing every interval_ms milliseconds (clamped to >= 1 ms).
+// firing every interval_ms milliseconds (clamped to >= 1 ms). Returns 0 (the
+// failure sentinel, leaving existing timers unchanged) when called outside a
+// host window callback, when cb is nil, when now + interval_ms would overflow
+// u64, or when timer storage allocation fails.
 set_interval :: proc(interval_ms: u64, cb: Timer_Callback, user_data: rawptr = nil) -> Timer_Id {
 	h := active_clock_host()
 	if h == nil || cb == nil {
@@ -135,41 +140,81 @@ host_clock_now :: proc(h: ^Host) -> u64 {
 	return sdl.GetTicks()
 }
 
+@(private = "file")
+clock_add_u64_checked :: proc(a, b: u64) -> (sum: u64, ok: bool) {
+	if b > max(u64) - a {
+		return 0, false
+	}
+	return a + b, true
+}
+
+@(private = "file")
+clock_add_u64_saturating :: proc(a, b: u64) -> u64 {
+	if b > max(u64) - a {
+		return max(u64)
+	}
+	return a + b
+}
+
+@(private = "file")
+host_append_timer :: proc(h: ^Host, timer: Host_Timer) -> bool {
+	prev_alloc := h.clock.timers.allocator
+	if _, aerr := append(&h.clock.timers, timer); aerr != nil {
+		if cap(h.clock.timers) == 0 {
+			h.clock.timers.allocator = prev_alloc
+		}
+		return false
+	}
+	return true
+}
+
 @(private = "package")
 host_set_timer :: proc(h: ^Host, delay_ms: u64, cb: Timer_Callback, user_data: rawptr = nil) -> Timer_Id {
-	if h == nil || cb == nil {
+	if h == nil || cb == nil || h.clock.next_id == max(Timer_Id) {
 		return 0
 	}
-	h.clock.next_id += 1
-	id := h.clock.next_id
 	now := host_clock_now(h)
-	append(&h.clock.timers, Host_Timer{
+	due_ms, ok_due := clock_add_u64_checked(now, delay_ms)
+	if !ok_due {
+		return 0
+	}
+	id := h.clock.next_id + 1
+	if !host_append_timer(h, Host_Timer{
 		id        = id,
-		due_ms    = now + delay_ms,
+		due_ms    = due_ms,
 		repeating = false,
 		cb        = cb,
 		user_data = user_data,
-	})
+	}) {
+		return 0
+	}
+	h.clock.next_id = id
 	return id
 }
 
 @(private = "package")
 host_set_interval :: proc(h: ^Host, interval_ms: u64, cb: Timer_Callback, user_data: rawptr = nil) -> Timer_Id {
-	if h == nil || cb == nil {
+	if h == nil || cb == nil || h.clock.next_id == max(Timer_Id) {
 		return 0
 	}
 	step := interval_ms > 0 ? interval_ms : 1
-	h.clock.next_id += 1
-	id := h.clock.next_id
 	now := host_clock_now(h)
-	append(&h.clock.timers, Host_Timer{
+	due_ms, ok_due := clock_add_u64_checked(now, step)
+	if !ok_due {
+		return 0
+	}
+	id := h.clock.next_id + 1
+	if !host_append_timer(h, Host_Timer{
 		id          = id,
-		due_ms      = now + step,
+		due_ms      = due_ms,
 		interval_ms = step,
 		repeating   = true,
 		cb          = cb,
 		user_data   = user_data,
-	})
+	}) {
+		return 0
+	}
+	h.clock.next_id = id
 	return id
 }
 
@@ -254,7 +299,12 @@ host_clock_fire_timers :: proc(h: ^Host, now: u64) -> (rebuilt: bool, failed: bo
 		timer := h.clock.timers[best_idx]
 		if timer.repeating {
 			step := timer.interval_ms > 0 ? timer.interval_ms : 1
-			h.clock.timers[best_idx].due_ms = timer.due_ms + step
+			if next_due, ok_next := clock_add_u64_checked(timer.due_ms, step); ok_next {
+				h.clock.timers[best_idx].due_ms = next_due
+			} else {
+				// Next repeat deadline would overflow u64; retire timer instead of wrapping.
+				ordered_remove(&h.clock.timers, best_idx)
+			}
 		} else {
 			ordered_remove(&h.clock.timers, best_idx)
 		}
@@ -358,7 +408,7 @@ host_clock_next_event_ms :: proc(h: ^Host, include_repeating: bool, target_ms: u
 		}
 	}
 	if transition_has_active(&h.transitions) {
-		step := now + CLOCK_TRANSITION_STEP_MS
+		step := clock_add_u64_saturating(now, CLOCK_TRANSITION_STEP_MS)
 		if step > target_ms {
 			step = target_ms
 		}
@@ -466,7 +516,7 @@ host_clock_advance :: proc(h: ^Host, delta_ms: u64) -> (actual_advanced_ms: u64,
 		return 0, 0, false, false, false
 	}
 	start_ms := h.clock.now_ms
-	target_ms := start_ms + delta_ms
+	target_ms := clock_add_u64_saturating(start_ms, delta_ms)
 	same_instant_steps := 0
 
 	for {
@@ -580,7 +630,7 @@ host_clock_settle :: proc(
 	eff_max_ms := clamp(max_ms, 0, CLOCK_SETTLE_MAX_MS)
 	eff_max_steps := clamp(max_steps, 1, CLOCK_SETTLE_MAX_STEPS)
 	start_ms := h.clock.now_ms
-	limit_ms := start_ms + eff_max_ms
+	limit_ms := clock_add_u64_saturating(start_ms, eff_max_ms)
 
 	for steps < eff_max_steps {
 		if host_clock_window_closing(h) {

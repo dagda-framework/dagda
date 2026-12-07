@@ -62,4 +62,4 @@ sdlhost.cancel_timer(id)
 now := sdlhost.host_now_ms()
 ```
 
-When a timer callback returns `true`, the host rebuilds and redraws the window.
+When a timer callback returns `true`, the host rebuilds and redraws the window. `set_timer` and `set_interval` return `0` (leaving existing timers unchanged) if called outside a host callback, if `cb == nil`, if `now + delay` would overflow `u64`, or if timer storage allocation fails.
