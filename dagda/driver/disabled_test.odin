@@ -1,3 +1,4 @@
+#+test
 package driver
 
 import "core:testing"

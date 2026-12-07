@@ -307,3 +307,46 @@ test_command_line_round_trips_through_the_shell :: proc(t: ^testing.T) {
 		}
 	}
 }
+
+@(test)
+test_dev_build_command_and_opt_flag :: proc(t: ^testing.T) {
+	tc := Toolchain{dagda_root = "/d", compiler = "/d/.tools/odin-v/odin", version = "v"}
+	cmd := dev_build_command(tc, "/p/src", "/p/out", "fnv1a64:0011223344556677", {opt = "none", linker = "lld"}, context.temp_allocator)
+	testing.expect_value(t, len(cmd), 10)
+	testing.expect_value(t, cmd[5], "-define:DAGDA_SOURCE_FINGERPRINT=fnv1a64:0011223344556677")
+	testing.expect_value(t, cmd[8], "-o:none")
+	testing.expect_value(t, cmd[9], "-linker:lld")
+
+	o_def, ok_def := parse_dev_args({})
+	testing.expect(t, ok_def)
+	testing.expect_value(t, o_def.opt, "minimal")
+
+	o_none, ok_none := parse_dev_args({"--opt", "none"})
+	testing.expect(t, ok_none)
+	testing.expect_value(t, o_none.opt, "none")
+
+	_, ok_bad := parse_dev_args({"--opt", "bogus"})
+	testing.expect(t, !ok_bad)
+}
+
+@(test)
+test_source_watcher_wakes_on_atomic_save :: proc(t: ^testing.T) {
+	dir := temp_dir(t)
+	defer os.remove_all(dir)
+	write(dir, "main.odin", "package main\nX :: 1\n")
+
+	w := watcher_open(dir)
+	defer watcher_close(&w)
+	when ODIN_OS == .Linux {
+		testing.expect(t, w.active, "inotify watcher should be active on Linux")
+		tmp, _ := os.join_path({dir, "main.odin.tmp"}, context.temp_allocator)
+		dst, _ := os.join_path({dir, "main.odin"}, context.temp_allocator)
+		_ = os.write_entire_file(tmp, transmute([]u8)string("package main\nX :: 2\n"))
+		_ = os.rename(tmp, dst)
+		start := time.now()
+		got := watcher_wait(&w, 500 * time.Millisecond)
+		elapsed := time.since(start)
+		testing.expect(t, got, "watcher_wait must report the atomic rename event")
+		testing.expectf(t, elapsed < 150 * time.Millisecond, "expected fast wakeup, took %v", elapsed)
+	}
+}
