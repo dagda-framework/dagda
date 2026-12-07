@@ -255,3 +255,47 @@ rebuild_consume_wake :: proc(handle: Rebuild_Handle) -> (wake: Wake_Request) {
 rebuild_consume_pending :: proc(handle: Rebuild_Handle) -> (close: bool) {
 	return rebuild_consume_wake(handle).close
 }
+
+// rebuild_has_pending_rebuild reports whether request_rebuild has queued a
+// rebuild that has not yet been consumed.
+@(private = "package")
+rebuild_has_pending_rebuild :: proc(handle: Rebuild_Handle) -> bool {
+	if handle.event_type == 0 {
+		return false
+	}
+	sync.mutex_lock(&rebuild_registry_mutex)
+	has := false
+	for entry in rebuild_live[:rebuild_live_count] {
+		if entry.id == handle.id {
+			has = entry.rebuild
+			break
+		}
+	}
+	sync.mutex_unlock(&rebuild_registry_mutex)
+	return has
+}
+
+// rebuild_consume_rebuild_only consumes a pending request_rebuild wake while
+// preserving any pending close or fullscreen request for the main event loop.
+@(private = "package")
+rebuild_consume_rebuild_only :: proc(handle: Rebuild_Handle) -> bool {
+	if handle.event_type == 0 {
+		return false
+	}
+	sync.mutex_lock(&rebuild_registry_mutex)
+	consumed := false
+	for &entry in rebuild_live[:rebuild_live_count] {
+		if entry.id == handle.id {
+			if entry.rebuild {
+				consumed = true
+				entry.rebuild = false
+				if !entry.close && !entry.fullscreen_requested {
+					entry.pending = false
+				}
+			}
+			break
+		}
+	}
+	sync.mutex_unlock(&rebuild_registry_mutex)
+	return consumed
+}

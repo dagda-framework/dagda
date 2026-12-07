@@ -211,7 +211,11 @@ Caret_Blink :: struct {
 }
 
 caret_blink_init :: proc(window: ^sdl.Window) -> Caret_Blink {
-	b := Caret_Blink{reset_ms = sdl.GetTicks(), unfocused = .INPUT_FOCUS not_in sdl.GetWindowFlags(window)}
+	return caret_blink_init_at(window, sdl.GetTicks())
+}
+
+caret_blink_init_at :: proc(window: ^sdl.Window, now: u64) -> Caret_Blink {
+	b := Caret_Blink{reset_ms = now, unfocused = .INPUT_FOCUS not_in sdl.GetWindowFlags(window)}
 	if string(sdl.GetEnvironmentVariable(sdl.GetEnvironment(), "DAGDA_CARET_BLINK")) != "0" {
 		b.on_ms, b.off_ms = platform_caret_period()
 	}
