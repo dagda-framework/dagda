@@ -57,6 +57,12 @@ print(label["text"], label["drawn"], label["drawn_pixels"])
 `--snap` and `--tree` may be given together or alone; they cannot be combined
 with `--socket` or `--control-stdin` (a headless run exits after one frame).
 
+`--final-frame DIR` writes `frame.png`, `tree.json` and `audit.json` (each
+element's accessibility role and name, and where its text is laid out against
+its box) into `DIR`. Alone it is a headless run like `--snap`; with
+`--script` it writes once the script has finished. `dagda verify` is built on
+it ([verify.md](verify.md)).
+
 ## Through the driver
 
 A running app started with `--socket PATH` answers two more requests. Both

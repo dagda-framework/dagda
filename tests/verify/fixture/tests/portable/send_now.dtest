@@ -1,0 +1,3 @@
+test "send now"
+  tap "fixture.now"
+  expect text "fixture.status" == "Sent now"

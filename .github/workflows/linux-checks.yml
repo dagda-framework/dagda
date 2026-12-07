@@ -193,6 +193,36 @@ jobs:
           ./scripts/odin.sh check tools/dagda -collection:dagda=. -target:darwin_arm64
           ./scripts/odin.sh check tools/dagda -collection:dagda=. -target:windows_amd64
 
+      - name: Verify paragraph-interleaving in one command, and catch its clipped label (dagda verify, #165)
+        timeout-minutes: 30
+        env:
+          SDL_AUDIODRIVER: dummy
+        run: |
+          mkdir -p build
+          ./scripts/odin.sh build tools/dagda -collection:dagda=. -out:build/dagda
+          ./build/dagda verify examples/paragraph-interleaving --out build/verify-ci/clean
+          if ./build/dagda verify examples/paragraph-interleaving --define VERIFY_CLIPPED_LABEL=true --out build/verify-ci/clipped > build/verify-ci/clipped.txt; then
+            cat build/verify-ci/clipped.txt
+            echo "dagda verify passed a build with a deliberately clipped label"
+            exit 1
+          fi
+          cat build/verify-ci/clipped.txt
+          grep -q '^FAIL text_.*note #6' build/verify-ci/clipped.txt
+          # The finding names the line that declares the note (#168).
+          line=$(grep -n 'annotate_canvas_element({info = {id = NOTE' examples/paragraph-interleaving/main.odin | cut -d: -f1)
+          grep -q "declared at .*examples/paragraph-interleaving/main.odin:$line:" build/verify-ci/clipped.txt
+          python3 tests/verify/verify_test.py build/verify-test
+
+      - name: Keep the dagda verify reports and captures
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: dagda-verify-reports
+          if-no-files-found: ignore
+          path: |
+            build/verify-ci
+            build/verify-test
+
       - name: Run the dev loop tests (dagda new and dagda dev, #152)
         timeout-minutes: 30
         env:
