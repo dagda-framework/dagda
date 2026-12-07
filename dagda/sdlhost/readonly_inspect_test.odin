@@ -150,6 +150,15 @@ ro_send :: proc(fd: driver.Socket_Handle, r: ^driver.Line_Reader, req: string) -
 }
 
 @(private = "file")
+ro_present_count :: proc() -> u64 {
+	when ODIN_TEST {
+		return sync.atomic_load(&test_present_count)
+	} else {
+		return 0
+	}
+}
+
+@(private = "file")
 ro_client_thread :: proc(data: rawptr) {
 	f := (^Readonly_Inspect_Fixture)(data)
 	defer _ = request_close(f.handle)
@@ -165,7 +174,7 @@ ro_client_thread :: proc(data: rawptr) {
 	// 1. Positive proof that instrumentation is active: a known mutating invoke
 	//    advances the slide and must increment both builds and presents.
 	b0 := sync.atomic_load(&f.builds)
-	p0 := sync.atomic_load(&test_present_count)
+	p0 := ro_present_count()
 
 	inv_reply, inv_ok := ro_send(fd, &reader, `{"op":"invoke","id":103,"action":"activate"}` + "\n")
 	if inv_ok {
@@ -178,7 +187,7 @@ ro_client_thread :: proc(data: rawptr) {
 		delete(sync_reply)
 	}
 	b1 := sync.atomic_load(&f.builds)
-	p1 := sync.atomic_load(&test_present_count)
+	p1 := ro_present_count()
 	f.mut_builds = b1 - b0
 	f.mut_presents = p1 - p0
 
@@ -195,7 +204,7 @@ ro_client_thread :: proc(data: rawptr) {
 	}
 
 	b_ro0 := sync.atomic_load(&f.builds)
-	p_ro0 := sync.atomic_load(&test_present_count)
+	p_ro0 := ro_present_count()
 	for round in 0 ..< 3 {
 		for op, idx in ro_ops {
 			rep, rok := ro_send(fd, &reader, op)
@@ -218,7 +227,7 @@ ro_client_thread :: proc(data: rawptr) {
 		}
 	}
 	b_ro1 := sync.atomic_load(&f.builds)
-	p_ro1 := sync.atomic_load(&test_present_count)
+	p_ro1 := ro_present_count()
 	f.ro_builds = b_ro1 - b_ro0
 	f.ro_presents = p_ro1 - p_ro0
 
@@ -240,8 +249,13 @@ ro_client_thread :: proc(data: rawptr) {
 			break
 		}
 	}
+	// One more serialized read executes on a subsequent loop pass, after any
+	// RenderPresent from the hide iteration has completed.
+	if fence_reply, fence_ok := ro_send(fd, &reader, `{"op":"inspect","role":"present.title"}` + "\n"); fence_ok {
+		delete(fence_reply)
+	}
 	b_hide := sync.atomic_load(&f.builds)
-	p_hide := sync.atomic_load(&test_present_count)
+	p_hide := ro_present_count()
 	f.hide_builds = b_hide - b_ro1
 	f.hide_presents = p_hide - p_ro1
 }
