@@ -38,6 +38,18 @@ Label_V_Align :: enum u8 {
 //   align      single-line: centered (at least 12 points from the left edge)
 //              with hard line breaks: .Left
 //   valign     single-line: .Middle; with hard line breaks: .Top
+//   inset      16 points scaled like the omitted font size (at least 10
+//              window points, 4 when zoomed), whether or not the box paints
+//
+// inset is the horizontal distance, in the same logical points as font_size,
+// between each side of the label and its text: where .Left text starts and
+// .Right text ends, the left/right padding of multiline lines, and the
+// minimum left margin of single-line text with align omitted (which is 12
+// points when inset is omitted). .Center ignores it, and the vertical padding
+// is unchanged. measure_canvas_element sizes a label with the same inset, so
+// inset = 0 with box = .None measures and paints a label flush with its text,
+// such as a status bar item. A negative or non-finite inset is treated as
+// omitted. Rich-text labels (App.styled_texts) keep the field padding.
 //
 // font_size is in logical points: canvas units for a canvas frame (it scales
 // with the fitted canvas, unclamped) and window points for a flow frame. A
@@ -51,6 +63,7 @@ Label_Style :: struct {
 	font_size: Maybe(f32),
 	align:     Maybe(Label_H_Align),
 	valign:    Maybe(Label_V_Align),
+	inset:     Maybe(f32),
 }
 
 // label_style_is_set reports whether any field of the style is explicit.
@@ -60,7 +73,8 @@ label_style_is_set :: proc(s: Label_Style) -> bool {
 	_, has_size := label_style_font_size(s)
 	_, has_align := s.align.?
 	_, has_valign := s.valign.?
-	return has_box || has_color || has_size || has_align || has_valign
+	_, has_inset := label_style_inset(s)
+	return has_box || has_color || has_size || has_align || has_valign || has_inset
 }
 
 // label_style_font_size returns the explicit font size when it is a positive
@@ -79,11 +93,24 @@ Label_Style_Entry :: struct {
 	style: Label_Style,
 }
 
-// label_style_sanitize drops an invalid font_size, leaving it omitted.
+// label_style_inset returns the explicit horizontal inset when it is a
+// finite number of at least zero.
+label_style_inset :: proc(s: Label_Style) -> (inset: f32, ok: bool) {
+	v, has := s.inset.?
+	if !has || !(v >= 0) || math.is_inf(v) {
+		return 0, false
+	}
+	return v, true
+}
+
+// label_style_sanitize drops an invalid font_size or inset, leaving it omitted.
 label_style_sanitize :: proc(s: Label_Style) -> Label_Style {
 	out := s
 	if _, ok := label_style_font_size(s); !ok {
 		out.font_size = nil
+	}
+	if _, ok := label_style_inset(s); !ok {
+		out.inset = nil
 	}
 	return out
 }

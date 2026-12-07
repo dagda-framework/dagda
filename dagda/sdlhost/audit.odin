@@ -219,21 +219,12 @@ host_text_audit :: proc(h: ^Host, el: dagda.Resolved_Element, view: driver.Eleme
 	if !(px > 0) {
 		return {}, false
 	}
-	pad_x := max(16 * text_scale, el.zoomed ? 4 : 10)
+	pad_x, explicit_inset := label_inset_x(h.frame, style, el.zoomed)
 	pad_y := max(12 * text_scale, el.zoomed ? 3 : 8)
 	a.px = px
 	if !label_is_multiline(el.text) {
 		tw := font_measure_width(&h.font, el.text, px)
-		tx: f32
-		if align, explicit := style.align.?; !explicit {
-			tx = bounds.x + max((bounds.width - tw) * 0.5, 12)
-		} else {
-			switch align {
-			case .Left:   tx = bounds.x + pad_x
-			case .Center: tx = bounds.x + (bounds.width - tw) * 0.5
-			case .Right:  tx = bounds.x + bounds.width - pad_x - tw
-			}
-		}
+		tx := label_single_line_x(bounds, tw, style, pad_x, explicit_inset)
 		ty: f32
 		switch style.valign.? or_else .Middle {
 		case .Top:    ty = bounds.y + min(pad_y, max((bounds.height - px) * 0.5, 0))
