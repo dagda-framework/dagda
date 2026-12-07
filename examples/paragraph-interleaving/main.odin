@@ -21,6 +21,14 @@ NOTE :: dagda.Object_Id(6)
 // `dagda verify` must report (#165, docs/verify.md). A normal build has none.
 VERIFY_CLIPPED_LABEL :: #config(VERIFY_CLIPPED_LABEL, false)
 
+// Seeded-scheduling test mode (#181): with -define:SEEDED_COLLABORATION=true
+// the remote insertion worker is released by a driven-clock host timer
+// instead of immediately on composition, so a test scheduler controls
+// exactly when the worker runs and can barrier on its host delivery.
+// Default builds keep the immediate worker-thread behaviour unchanged.
+SEEDED_COLLABORATION :: #config(SEEDED_COLLABORATION, false)
+SEEDED_INSERT_DELAY_MS :: u64(150)
+
 // Development source capture (#168): with -define:DAGDA_SOURCE_LOCATIONS=true
 // (which `dagda verify` sets in its own build) the note records the line that
 // declares it, so verify's report says where to fix it. Release storage is
@@ -46,6 +54,7 @@ State :: struct {
 	worker: ^thread.Thread,
 	mu: sync.Mutex,
 	inserted: bool,
+	insert_scheduled: bool,
 	starts, ends: int,
 	sources: Sources_Table,
 }
@@ -58,14 +67,33 @@ publish_insert :: proc(data: rawptr) {
 	_ = sdlhost.request_rebuild(s.handle)
 }
 
+// Seeded mode only: the driven timer releases the actual insertion worker
+// (the same publish_insert the default mode starts immediately), so the
+// worker -> request_rebuild -> host-delivery path is what runs; the test
+// scheduler's completion barrier then waits for that delivery.
+publish_insert_timer :: proc(data: rawptr, id: sdlhost.Timer_Id) -> bool {
+	s := (^State)(data)
+	if s.worker == nil {
+		s.worker = thread.create_and_start_with_data(s, publish_insert)
+	}
+	return false // no state changed yet; the worker's rebuild request wakes the host
+}
+
 composition :: proc(data: rawptr, id: dagda.Object_Id, active: bool) {
 	s := (^State)(data)
 	if id != WRITER { return }
 	if active {
 		s.starts += 1
 		// Deliver one simulated remote paragraph insertion during the first preedit.
-		if s.worker == nil {
-			s.worker = thread.create_and_start_with_data(s, publish_insert)
+		when SEEDED_COLLABORATION {
+			if !s.insert_scheduled {
+				s.insert_scheduled = true
+				_ = sdlhost.set_timer(SEEDED_INSERT_DELAY_MS, publish_insert_timer, s)
+			}
+		} else {
+			if s.worker == nil {
+				s.worker = thread.create_and_start_with_data(s, publish_insert)
+			}
 		}
 	} else {
 		s.ends += 1

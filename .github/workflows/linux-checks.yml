@@ -413,6 +413,15 @@ jobs:
           SDL_AUDIODRIVER: dummy
         run: python3 examples/paragraph-interleaving/tests/e2e_paragraph_interleaving.py
 
+      - name: Run the seeded multi-user scheduling sweep, and hunt its ordering defect (#181)
+        env:
+          SDL_VIDEODRIVER: dummy
+          SDL_AUDIODRIVER: dummy
+        run: |
+          python3 examples/paragraph-interleaving/tests/seeded_interleaving.py
+          SEED=1113 python3 examples/paragraph-interleaving/tests/seeded_interleaving.py
+          python3 examples/paragraph-interleaving/tests/seeded_interleaving.py --inject-defect --hunt
+
       - name: Run the title edit conflict test
         env:
           SDL_VIDEODRIVER: dummy
