@@ -102,6 +102,11 @@ linux_query_gsettings :: proc(out: ^dagda.System_Appearance) {
 }
 
 @(private = "package")
+platform_always_show_access_keys :: proc() -> bool {
+	return false
+}
+
+@(private = "package")
 platform_query_appearance :: proc() -> dagda.System_Appearance {
 	out := dagda.System_Appearance{
 		color_scheme = appearance_sdl_color_scheme(),

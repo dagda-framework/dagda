@@ -90,11 +90,14 @@ Menu_State :: struct {
 	has_mouse:       bool,
 	// Set when a MOUSE_BUTTON_DOWN was consumed by the menu bar or popup so
 	// the matching MOUSE_BUTTON_UP is also swallowed cleanly.
-	swallow_up:      bool,
+	swallow_up:         bool,
+	// True when the current popup was opened via keyboard (Alt+letter, Alt tap,
+	// F10, Ctrl+F2) so mnemonic underlines show inside the open popup.
+	opened_by_keyboard: bool,
 	// Open submenus below the top popup: sub[k] is level k+1, opened by the
 	// highlighted item of level k (see submenu.odin).
-	depth:           int,
-	sub:             [MENU_MAX_DEPTH]Menu_Level,
+	depth:              int,
+	sub:                [MENU_MAX_DEPTH]Menu_Level,
 }
 
 MENU_BAR_HEIGHT :: f32(32)
@@ -346,6 +349,7 @@ menu_close :: proc(h: ^Host) -> bool {
 	h.menu.menu_index = 0
 	h.menu.context_index = 0
 	h.menu.context_id = 0
+	h.menu.opened_by_keyboard = false
 	menu_set_highlight(h, nil, -1)
 	h.needs_redraw = true
 	host_sync_driver_frame(h)
@@ -436,7 +440,8 @@ menu_bar_title_rect :: proc(h: ^Host, index: int) -> dagda.Rect {
 	}
 	x: f32 = 8
 	for i in 0 ..= index {
-		tw := font_measure_width(&h.font, h.app.menus[i].text, MENU_FONT_PX)
+		disp := menu_display_text_temp(h.app.menus[i].text)
+		tw := font_measure_width(&h.font, disp, MENU_FONT_PX)
 		w := max(math.ceil(tw) + MENU_TITLE_PAD_X * 2, MENU_TITLE_MIN_W)
 		if i == index {
 			return {x = x, y = MENU_TITLE_Y, width = w, height = MENU_TITLE_H}
@@ -500,7 +505,7 @@ menu_popup_item_rect :: proc(h: ^Host, popup: dagda.Rect, item_index: int) -> da
 	}
 }
 
-menu_open_bar :: proc(h: ^Host, index: int, highlight_first: bool) {
+menu_open_bar :: proc(h: ^Host, index: int, highlight_first: bool, opened_by_keyboard := false) {
 	if index < 0 || index >= menu_bar_count(h) {
 		return
 	}
@@ -509,6 +514,7 @@ menu_open_bar :: proc(h: ^Host, index: int, highlight_first: bool) {
 	h.menu.menu_index = index
 	h.menu.context_index = 0
 	h.menu.context_id = 0
+	h.menu.opened_by_keyboard = opened_by_keyboard
 	items := h.app.menus[index].items
 	menu_set_highlight(h, items, highlight_first ? menu_first_enabled(items) : -1)
 	h.needs_redraw = true
@@ -648,7 +654,7 @@ menu_handle_key_event :: proc(h: ^Host, ev: ^sdl.Event) -> (consumed: bool, need
 			}
 			if n := menu_bar_count(h); h.menu.kind == .Menu_Bar && n > 0 {
 				next_menu := (h.menu.menu_index + 1) % n
-				menu_open_bar(h, next_menu, h.menu.highlighted >= 0)
+				menu_open_bar(h, next_menu, h.menu.highlighted >= 0, h.menu.opened_by_keyboard)
 			}
 			return true, false
 
@@ -660,7 +666,7 @@ menu_handle_key_event :: proc(h: ^Host, ev: ^sdl.Event) -> (consumed: bool, need
 			}
 			if n := menu_bar_count(h); h.menu.kind == .Menu_Bar && n > 0 {
 				next_menu := (h.menu.menu_index - 1 + n) % n
-				menu_open_bar(h, next_menu, h.menu.highlighted >= 0)
+				menu_open_bar(h, next_menu, h.menu.highlighted >= 0, h.menu.opened_by_keyboard)
 			}
 			return true, false
 
@@ -690,6 +696,14 @@ menu_handle_key_event :: proc(h: ^Host, ev: ^sdl.Event) -> (consumed: bool, need
 			}
 			return true, false
 		}
+		// Mnemonic letter/digit inside an open menu chooses the matching
+		// enabled item (or opens its submenu, or cycles highlight on ties).
+		if !ev.key.repeat && (ev.key.mod & (sdl.KMOD_CTRL | sdl.KMOD_ALT | sdl.KMOD_GUI)) == {} {
+			if ch, ok := sdl_keycode_to_hint_char(ev.key.key); ok {
+				res := keytips_type_char(h, ch, .Local)
+				return true, res.needs_rebuild
+			}
+		}
 		// All other keys are swallowed while a popup is open so nothing
 		// reaches the underlying text field or buttons.
 		return true, false
@@ -703,8 +717,8 @@ menu_handle_key_event :: proc(h: ^Host, ev: ^sdl.Event) -> (consumed: bool, need
 			return consumed, rebuild
 		}
 	}
-	// Check keyboard opening shortcuts unless IME is composing.
-	if ev.type != .KEY_DOWN || ev.key.repeat || menu_is_composing(h) {
+	// Check keyboard opening shortcuts unless IME is composing or a dialog is open.
+	if ev.type != .KEY_DOWN || ev.key.repeat || menu_is_composing(h) || h.file_dialog.pending {
 		return false, false
 	}
 
@@ -747,19 +761,21 @@ menu_handle_key_event :: proc(h: ^Host, ev: ^sdl.Event) -> (consumed: bool, need
 	// Unmodified F10 opens the first menu bar menu with its first enabled item highlighted.
 	if key == sdl.K_F10 && !has_shift && !has_alt && !has_ctrl_gui {
 		if menu_bar_visible(h) {
-			menu_open_bar(h, 0, true)
+			menu_open_bar(h, 0, true, true)
 			return true, false
 		}
 		return false, false
 	}
 
-	// Alt+<letter> opens the menu bar menu whose title starts with that letter.
-	if has_alt && !has_ctrl_gui && key >= sdl.K_A && key <= sdl.K_Z && menu_bar_visible(h) {
-		letter := u8('a') + u8(key - sdl.K_A)
-		idx := menu_find_by_letter(h.app.menus, letter)
-		if idx >= 0 {
-			menu_open_bar(h, idx, true)
-			return true, false
+	// Alt+<letter> opens the menu bar menu matching that mnemonic on Linux and
+	// Windows. On macOS, Option (Alt) keeps its platform typing/navigation role.
+	if !host_use_macos_menu_keys(h) && has_alt && !has_ctrl_gui && menu_bar_visible(h) {
+		if ch, ok := sdl_keycode_to_hint_char(key); ok {
+			idx := menu_find_by_mnemonic(h, ch)
+			if idx >= 0 {
+				menu_open_bar(h, idx, true, true)
+				return true, false
+			}
 		}
 	}
 
@@ -1006,6 +1022,8 @@ host_sync_driver_frame :: proc(h: ^Host) {
 	dagda.frame_destroy(&h.driver_frame)
 	clear(&h.driver_menu_checks)
 	clear(&h.driver_menu_tree)
+	clear(&h.driver_menu_access_keys)
+	clear(&h.driver_menu_labels)
 	if len(h.app.menus) == 0 && len(h.app.context_menus) == 0 && len(h.dropdown_entries) == 0 && len(h.color_entries) == 0 && !spell_menu_is_open(h) {
 		return
 	}
@@ -1052,6 +1070,42 @@ host_sync_driver_frame :: proc(h: ^Host) {
 		}
 	}
 
+	// Pre-size h.driver_menu_labels once for any menu titles or items that
+	// contain '&' so string slices into h.driver_menu_labels stay stable and
+	// menus without '&' perform zero extra allocations.
+	amp_bytes := 0
+	for m in h.app.menus[:title_count] {
+		if menu_has_ampersand(m.text) {
+			amp_bytes += len(m.text)
+		}
+	}
+	{
+		w_amp: Menu_Walk
+		for v in menu_walk_next(h, &w_amp) {
+			if menu_has_ampersand(v.item.text) {
+				amp_bytes += len(v.item.text)
+			}
+		}
+	}
+	if amp_bytes > 0 {
+		if rerr := reserve(&h.driver_menu_labels, amp_bytes); rerr != nil {
+			clear(&h.driver_menu_checks)
+			clear(&h.driver_menu_tree)
+			clear(&h.driver_menu_access_keys)
+			delete(elems)
+			return
+		}
+	}
+	has_explicit_access := amp_bytes > 0 || len(h.app.menu_access_keys) > 0
+	if !menu_driver_size_table(&h.driver_menu_access_keys, has_explicit_access ? title_count + visits : 0) {
+		clear(&h.driver_menu_checks)
+		clear(&h.driver_menu_tree)
+		clear(&h.driver_menu_access_keys)
+		delete(elems)
+		return
+	}
+	n_access := 0
+
 	// Assign synthetic non-colliding IDs for menu bar titles. Their validity is
 	// scoped to this driver frame only: drivers should rediscover titles by
 	// role "menu.title" and text after rebuilds, and use app-owned item IDs to
@@ -1062,12 +1116,20 @@ host_sync_driver_frame :: proc(h: ^Host) {
 			next_title_id -= 1
 		}
 		tr := menu_bar_title_rect(h, i)
+		title_id := dagda.Object_Id(next_title_id)
 		elems[n] = dagda.Resolved_Element{
-			info           = {id = dagda.Object_Id(next_title_id), role = "menu.title"},
+			info           = {id = title_id, role = "menu.title"},
 			kind           = .Label,
-			text           = m.text,
+			text           = menu_driver_display_text(h, m.text),
 			bounds         = tr,
 			window_overlay = true,
+		}
+		if has_explicit_access && n_access < len(h.driver_menu_access_keys) {
+			_, key, _, _, is_explicit := menu_parse_mnemonic_alloc(m.text, menu_explicit_access_key(h, i), false)
+			if is_explicit && key != 0 {
+				h.driver_menu_access_keys[n_access] = {id = title_id, access_key = key}
+				n_access += 1
+			}
 		}
 		n += 1
 		next_title_id -= 1
@@ -1115,7 +1177,7 @@ host_sync_driver_frame :: proc(h: ^Host) {
 		elems[n] = dagda.Resolved_Element{
 			info           = item.info,
 			kind           = item.enabled ? .Button : .Label,
-			text           = item.text,
+			text           = menu_driver_display_text(h, item.text),
 			actions        = item.enabled && !is_submenu ? {.Activate} : {},
 			window_overlay = true,
 		}
@@ -1128,15 +1190,24 @@ host_sync_driver_frame :: proc(h: ^Host) {
 			h.driver_menu_tree[n_tree] = {id = item.info.id, parent = v.parent, has_parent = v.has_parent, submenu = is_submenu}
 			n_tree += 1
 		}
+		if has_explicit_access && n_access < len(h.driver_menu_access_keys) {
+			_, key, _, _, is_explicit := menu_parse_mnemonic_alloc(item.text, menu_item_explicit_access_key(h, item.info.id), false)
+			if is_explicit && key != 0 {
+				h.driver_menu_access_keys[n_access] = {id = item.info.id, access_key = key}
+				n_access += 1
+			}
+		}
 	}
 	if w.failed {
 		clear(&h.driver_menu_checks)
 		clear(&h.driver_menu_tree)
+		clear(&h.driver_menu_access_keys)
 		delete(elems)
 		return
 	}
 	_ = resize(&h.driver_menu_checks, n_checks) // shrink only
 	_ = resize(&h.driver_menu_tree, n_tree)
+	_ = resize(&h.driver_menu_access_keys, n_access)
 
 	if menu_is_open(&h.menu) {
 		for level in 0 ..= h.menu.depth {
@@ -1202,8 +1273,9 @@ host_sync_driver_frame :: proc(h: ^Host) {
 		toggle_buttons = h.frame.toggle_buttons,
 		styled_texts   = h.frame.styled_texts,
 		tooltips       = h.frame.tooltips,
-		menu_checks    = h.driver_menu_checks[:],
-		menu_tree      = h.driver_menu_tree[:],
+		menu_checks      = h.driver_menu_checks[:],
+		menu_tree        = h.driver_menu_tree[:],
+		menu_access_keys = h.driver_menu_access_keys[:],
 		dropdowns      = h.frame.dropdowns,
 		color_pickers  = h.frame.color_pickers,
 		rotations      = h.frame.rotations,
@@ -1286,6 +1358,33 @@ menu_window_clip_px :: proc(h: ^Host, scale_x, scale_y: f32) -> sdl.Rect {
 	}
 }
 
+@(private = "file")
+menu_draw_underline :: proc(
+	font: ^Font,
+	r: ^sdl.Renderer,
+	text: string,
+	x, y: f32,
+	underline_byte, underline_len: int,
+	color: sdl.Color,
+	scale_x, scale_y: f32,
+) {
+	if underline_byte < 0 || underline_len <= 0 || underline_byte + underline_len > len(text) {
+		return
+	}
+	ux0 := font_measure_width(font, text[:underline_byte], MENU_FONT_PX)
+	ux1 := font_measure_width(font, text[:underline_byte + underline_len], MENU_FONT_PX)
+	if ux1 <= ux0 {
+		return
+	}
+	uy := y + MENU_FONT_PX - 1
+	rect_px := scale_frect({x = x + ux0, y = uy, w = ux1 - ux0, h = 1}, scale_x, scale_y)
+	if rect_px.h < 1 {
+		rect_px.h = 1
+	}
+	sdl.SetRenderDrawColor(r, color.r, color.g, color.b, color.a)
+	sdl.RenderFillRect(r, &rect_px)
+}
+
 // menu_draw_fitted_label draws a menu item label within max_width logical
 // points, eliding on a grapheme boundary with "..." when it overflows and
 // clipping strictly inside popup_clip so glyphs never enter the trailing
@@ -1299,6 +1398,8 @@ menu_draw_fitted_label :: proc(
 	color: sdl.Color,
 	scale_x, scale_y: f32,
 	popup_clip: ^sdl.Rect,
+	underline_byte := -1,
+	underline_len := 0,
 ) {
 	if len(text) == 0 || max_width <= 0 {
 		return
@@ -1318,6 +1419,7 @@ menu_draw_fitted_label :: proc(
 
 	if font_measure_width(font, text, MENU_FONT_PX) <= max_width {
 		_ = font_draw_text(font, r, text, x, y, MENU_FONT_PX, color, scale_x, scale_y)
+		menu_draw_underline(font, r, text, x, y, underline_byte, underline_len, color, scale_x, scale_y)
 		return
 	}
 
@@ -1348,6 +1450,9 @@ menu_draw_fitted_label :: proc(
 		cut -= 1
 	}
 	drawn_w := font_draw_text(font, r, text[:cut], x, y, MENU_FONT_PX, color, scale_x, scale_y)
+	if underline_byte >= 0 && underline_byte + underline_len <= cut {
+		menu_draw_underline(font, r, text[:cut], x, y, underline_byte, underline_len, color, scale_x, scale_y)
+	}
 	_ = font_draw_text(font, r, ellipsis, x + drawn_w, y, MENU_FONT_PX, color, scale_x, scale_y)
 }
 
@@ -1391,20 +1496,24 @@ menu_draw :: proc(h: ^Host, scale_x, scale_y: f32) {
 		sdl.SetRenderDrawColor(r, ch.bar_border.r, ch.bar_border.g, ch.bar_border.b, ch.bar_border.a)
 		sdl.RenderFillRect(r, &border_y)
 
+		show_ul := menu_show_underlines(h)
 		for m, i in h.app.menus {
 			tr := menu_bar_title_rect(h, i)
 			tr_px := scale_frect({x = tr.x, y = tr.y, w = tr.width, h = tr.height}, scale_x, scale_y)
-			if h.menu.kind == .Menu_Bar && h.menu.menu_index == i {
+			title_active := (h.menu.kind == .Menu_Bar && h.menu.menu_index == i) ||
+				(h.keytips.active && !menu_is_open(&h.menu) && h.keytips.bar_focus == i)
+			if title_active {
 				sdl.SetRenderDrawColor(r, ch.title_open.r, ch.title_open.g, ch.title_open.b, ch.title_open.a)
 				sdl.RenderFillRect(r, &tr_px)
 			}
 			tx := tr.x + MENU_TITLE_PAD_X
 			ty := tr.y + (tr.height - MENU_FONT_PX) * 0.5
-			title_col := ch.title_text
-			if h.menu.kind == .Menu_Bar && h.menu.menu_index == i {
-				title_col = ch.title_open_text
+			title_col := title_active ? ch.title_open_text : ch.title_text
+			disp, _, ul_byte, ul_len, _ := menu_parse_mnemonic_alloc(m.text, menu_explicit_access_key(h, i), true)
+			_ = font_draw_text(&h.font, r, disp, tx, ty, MENU_FONT_PX, title_col, scale_x, scale_y)
+			if show_ul && ul_byte >= 0 && ul_len > 0 {
+				menu_draw_underline(&h.font, r, disp, tx, ty, ul_byte, ul_len, title_col, scale_x, scale_y)
 			}
-			_ = font_draw_text(&h.font, r, m.text, tx, ty, MENU_FONT_PX, title_col, scale_x, scale_y)
 		}
 	}
 
@@ -1445,6 +1554,7 @@ menu_draw_level :: proc(h: ^Host, level: int, win_clip: sdl.Rect, scale_x, scale
 	sdl.RenderFillRect(r, &popup_px)
 
 	gutter := menu_items_checkable(h, items) ? MENU_CHECK_GUTTER : 0
+	show_ul := menu_show_underlines(h)
 	for item, i in items {
 		ir := menu_level_item_rect(h, level, popup, i)
 		ir_px := scale_frect({x = ir.x, y = ir.y, w = ir.width, h = ir.height}, scale_x, scale_y)
@@ -1461,13 +1571,17 @@ menu_draw_level :: proc(h: ^Host, level: int, win_clip: sdl.Rect, scale_x, scale
 		if checked, ok := menu_item_checked(h, item.info.id); ok && checked {
 			menu_draw_check_mark(r, ir, color, scale_x, scale_y)
 		}
+		disp, _, ul_byte, ul_len, _ := menu_parse_mnemonic_alloc(item.text, menu_item_explicit_access_key(h, item.info.id), false)
+		if !show_ul {
+			ul_byte, ul_len = -1, 0
+		}
 		tx := ir.x + MENU_ITEM_PAD_X - 2 + gutter
 		ty := ir.y + (ir.height - MENU_FONT_PX) * 0.5
 		if is_submenu {
 			// A submenu row shows an arrow instead of a shortcut.
 			menu_draw_submenu_arrow(r, ir, color, scale_x, scale_y)
 			label_max_w := max(popup.x + popup.width - MENU_ITEM_PAD_X - MENU_SUBMENU_ARROW_COL - tx, 0)
-			menu_draw_fitted_label(&h.font, r, item.text, tx, ty, label_max_w, color, scale_x, scale_y, &popup_clip)
+			menu_draw_fitted_label(&h.font, r, disp, tx, ty, label_max_w, color, scale_x, scale_y, &popup_clip, ul_byte, ul_len)
 			continue
 		}
 		shortcut := menu_item_shortcut_label(h, item.info.id)
@@ -1475,7 +1589,7 @@ menu_draw_level :: proc(h: ^Host, level: int, win_clip: sdl.Rect, scale_x, scale
 			sw := math.ceil(font_measure_width(&h.font, shortcut, MENU_FONT_PX))
 			sx := max(popup.x + popup.width - MENU_ITEM_PAD_X - sw, popup.x + 2)
 			label_max_w := max(sx - MENU_SHORTCUT_GAP - tx, 0)
-			menu_draw_fitted_label(&h.font, r, item.text, tx, ty, label_max_w, color, scale_x, scale_y, &popup_clip)
+			menu_draw_fitted_label(&h.font, r, disp, tx, ty, label_max_w, color, scale_x, scale_y, &popup_clip, ul_byte, ul_len)
 			sc_color := ch.inert_text
 			if item.enabled {
 				sc_color = highlighted ? ch.highlight_shortcut : ch.shortcut
@@ -1483,7 +1597,7 @@ menu_draw_level :: proc(h: ^Host, level: int, win_clip: sdl.Rect, scale_x, scale
 			_ = font_draw_text(&h.font, r, shortcut, sx, ty, MENU_FONT_PX, sc_color, scale_x, scale_y)
 		} else {
 			label_max_w := max(popup.x + popup.width - MENU_ITEM_PAD_X - tx, 0)
-			menu_draw_fitted_label(&h.font, r, item.text, tx, ty, label_max_w, color, scale_x, scale_y, &popup_clip)
+			menu_draw_fitted_label(&h.font, r, disp, tx, ty, label_max_w, color, scale_x, scale_y, &popup_clip, ul_byte, ul_len)
 		}
 	}
 
