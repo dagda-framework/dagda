@@ -90,6 +90,10 @@ sdlhost.run({..., focus_scopes = app.scopes[:], on_focus_change = on_focus_chang
     one.
   - Closing both at once returns focus to the outer one's opener.
   - A `restore_text_focus` the app makes while closing takes precedence.
+  - A `request_text_focus` (#251, moving editing focus to a chosen live
+    field) is applied after modal reconciliation on that rebuild: it
+    wins over this opener restoration, and while a modal is open it is
+    refused for targets outside the modal.
 
 ## Pointer focus
 

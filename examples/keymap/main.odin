@@ -30,6 +30,7 @@ import "dagda:dagda/sdlhost"
 OUTLINE_ID :: dagda.Object_Id(10)
 SLIDE_FIRST_ID :: dagda.Object_Id(11) // slides are 11..14
 NOTES_ID :: dagda.Object_Id(20)
+BODY_ID :: dagda.Object_Id(22)
 NEXT_ID :: dagda.Object_Id(21)
 STATUS_ID :: dagda.Object_Id(30)
 MENU_UP_ID :: dagda.Object_Id(101)
@@ -46,6 +47,9 @@ APP_KEYMAP :: `{"bindings": [
 	{"keys": "up", "action": "outline.move_up", "context": "outline"},
 	{"keys": "down", "action": "outline.move_down", "context": "outline"},
 	{"keys": "primary-k primary-s", "action": "app.show_keymap"},
+	{"keys": "tab", "action": "deck.cycle_next", "context": "outline"},
+	{"keys": "shift-tab", "action": "deck.cycle_prev", "context": "outline"},
+	{"keys": "ctrl-enter", "action": "editor.next_field", "context": "editor"},
 	{"keys": "ctrl-1", "action": "slide.go", "arg": "1"}
 ]}`
 
@@ -53,6 +57,8 @@ Keymap_App :: struct {
 	selected:   int,
 	notes:      string,
 	notes_buf:  [256]u8,
+	body:       string,
+	body_buf:   [256]u8,
 	saved:      int,
 	shown:      int,
 	last:       string,
@@ -60,10 +66,10 @@ Keymap_App :: struct {
 	status:     string,
 	status_buf: [256]u8,
 	slide_ids:  [4]dagda.Object_Id,
-	editable:   [1]dagda.Object_Id,
+	editable:   [2]dagda.Object_Id,
 	scopes:     [1]dagda.Focus_Scope,
-	contexts:   [2]sdlhost.Key_Context,
-	actions:    [5]dagda.Named_Action,
+	contexts:   [3]sdlhost.Key_Context,
+	actions:    [8]dagda.Named_Action,
 	controls:   [7]sdlhost.Action_Control,
 	outline:    [2]sdlhost.Menu_Item,
 	ctx:        [3]sdlhost.Menu_Item,
@@ -73,7 +79,7 @@ Keymap_App :: struct {
 	menus:      [3]sdlhost.Menu,
 	shortcuts:  [1]sdlhost.Menu_Shortcut,
 	tooltips:   [1]dagda.Tooltip,
-	elements:   [8]dagda.Canvas_Element,
+	elements:   [9]dagda.Canvas_Element,
 }
 
 set_text :: proc(buf: []u8, s: string) -> string {
@@ -96,9 +102,10 @@ canvas :: proc(data: rawptr) -> dagda.Canvas {
 		}
 	}
 	app.elements[4] = {info = {id = NOTES_ID, role = "editor.notes"}, kind = .Label, text = app.notes, bounds = {230, 60, 360, 36}}
-	app.elements[5] = {info = {id = NEXT_ID, role = "toolbar.next"}, kind = .Button, text = "Next", bounds = {230, 112, 100, 36}}
-	app.elements[6] = {info = {id = STATUS_ID, role = "keymap.status"}, kind = .Label, text = app.status, bounds = {20, 250, 600, 30}}
-	return {size = {640, 300}, elements = app.elements[:7]}
+	app.elements[5] = {info = {id = BODY_ID, role = "editor.body"}, kind = .Label, text = app.body, bounds = {230, 108, 360, 36}}
+	app.elements[6] = {info = {id = NEXT_ID, role = "toolbar.next"}, kind = .Button, text = "Next", bounds = {230, 156, 100, 36}}
+	app.elements[7] = {info = {id = STATUS_ID, role = "keymap.status"}, kind = .Label, text = app.status, bounds = {20, 250, 600, 30}}
+	return {size = {640, 300}, elements = app.elements[:8]}
 }
 
 on_action :: proc(data: rawptr, inv: sdlhost.Action_Invocation) -> bool {
@@ -110,6 +117,15 @@ on_action :: proc(data: rawptr, inv: sdlhost.Action_Invocation) -> bool {
 		app.selected = min(app.selected + 1, 3)
 	case "app.show_keymap":
 		app.shown += 1
+	case "deck.cycle_next":
+		app.selected = (app.selected + 1) % 4
+	case "deck.cycle_prev":
+		app.selected = (app.selected + 3) % 4
+	case "editor.next_field":
+		// Focus the other editable field (Title <-> Body) on its live target.
+		focus, ok := sdlhost.saved_text_focus()
+		target := (ok && focus.id == NOTES_ID) ? BODY_ID : NOTES_ID
+		_ = sdlhost.request_text_focus(target)
 	case "slide.go":
 		if inv.arg == "1" { app.selected = 0 }
 	case:
@@ -142,10 +158,16 @@ handle :: proc(data: rawptr, id: dagda.Object_Id, action: dagda.Action) -> bool 
 
 commit :: proc(data: rawptr, id: dagda.Object_Id, proposed: string) -> bool {
 	app := (^Keymap_App)(data)
-	if id != NOTES_ID || len(proposed) > len(app.notes_buf) {
+	switch id {
+	case NOTES_ID:
+		if len(proposed) > len(app.notes_buf) { return false }
+		app.notes = set_text(app.notes_buf[:], proposed)
+	case BODY_ID:
+		if len(proposed) > len(app.body_buf) { return false }
+		app.body = set_text(app.body_buf[:], proposed)
+	case:
 		return false
 	}
-	app.notes = set_text(app.notes_buf[:], proposed)
 	return true
 }
 
@@ -160,18 +182,22 @@ on_keymap_status :: proc(data: rawptr, st: sdlhost.Keymap_Status) {
 main :: proc() {
 	app := new(Keymap_App)
 	app.notes = set_text(app.notes_buf[:], "Speaker notes")
+	app.body = set_text(app.body_buf[:], "Body text")
 	app.last = "-"
 	for i in 0 ..< 4 {
 		app.slide_ids[i] = SLIDE_FIRST_ID + dagda.Object_Id(i)
 	}
-	app.editable = {NOTES_ID}
+	app.editable = {NOTES_ID, BODY_ID}
 	app.scopes = {{id = OUTLINE_ID, role = "outline", kind = .Group, members = app.slide_ids[:]}}
-	app.contexts = {{id = OUTLINE_ID, name = "outline"}, {id = NOTES_ID, name = "editor"}}
+	app.contexts = {{id = OUTLINE_ID, name = "outline"}, {id = NOTES_ID, name = "editor"}, {id = BODY_ID, name = "editor"}}
 	app.actions = {
 		{name = "outline.move_up", label = "Move Up"},
 		{name = "outline.move_down", label = "Move Down"},
 		{name = "app.show_keymap", label = "Keyboard Shortcuts"},
 		{name = "app.unbound", label = "Unbound"},
+		{name = "deck.cycle_next", label = "Next Slide Object"},
+		{name = "deck.cycle_prev", label = "Previous Slide Object"},
+		{name = "editor.next_field", label = "Next Placeholder"},
 		{name = "slide.go", label = "Go to Slide"},
 	}
 	app.controls = {
