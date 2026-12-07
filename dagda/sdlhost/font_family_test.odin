@@ -489,3 +489,149 @@ test_font_family_installed_families_resolve :: proc(t: ^testing.T) {
 		testing.expect(t, !fam.system && fam.faces[.Regular].path == FF_SERIF)
 	}
 }
+
+// ttc_build writes a collection of count faces into a temporary file: faces
+// 0 ..< count-1 are DejaVu Sans, the last DejaVu Serif. Each face's table
+// directory points into one copy of its font's bytes.
+@(private = "file")
+ttc_build :: proc(t: ^testing.T, count: int) -> string {
+	sans, e1 := os.read_entire_file(FF_SANS, context.temp_allocator)
+	serif, e2 := os.read_entire_file(FF_SERIF, context.temp_allocator)
+	if e1 != nil || e2 != nil { testing.fail_now(t, "vendored DejaVu fonts did not read") }
+	be32 :: proc(b: []u8, at: int) -> u32 { return u32(b[at]) << 24 | u32(b[at + 1]) << 16 | u32(b[at + 2]) << 8 | u32(b[at + 3]) }
+	put32 :: proc(b: ^[dynamic]u8, v: u32) { append(b, u8(v >> 24), u8(v >> 16), u8(v >> 8), u8(v)) }
+	dir_size :: proc(f: []u8) -> int { return 12 + 16 * (int(f[4]) << 8 | int(f[5])) }
+	header := 12 + 4 * count
+	dirs := (count - 1) * dir_size(sans) + dir_size(serif)
+	sans_at := header + dirs
+	serif_at := (sans_at + len(sans) + 3) &~ 3
+	out: [dynamic]u8
+	out.allocator = context.temp_allocator
+	append(&out, 't', 't', 'c', 'f')
+	put32(&out, 0x00010000)
+	put32(&out, u32(count))
+	at := header
+	for i in 0 ..< count {
+		put32(&out, u32(at))
+		at += dir_size(i == count - 1 ? serif : sans)
+	}
+	for i in 0 ..< count {
+		f, base := sans, sans_at
+		if i == count - 1 { f, base = serif, serif_at }
+		append(&out, ..f[:12])
+		for r in 0 ..< (dir_size(f) - 12) / 16 {
+			rec := 12 + 16 * r
+			append(&out, ..f[rec:rec + 8])
+			put32(&out, u32(base) + be32(f, rec + 8))
+			append(&out, ..f[rec + 12:rec + 16])
+		}
+	}
+	append(&out, ..sans)
+	for len(out) < serif_at { append(&out, 0) }
+	append(&out, ..serif)
+	dir, _ := os.temp_dir(context.temp_allocator)
+	path := fmt.tprintf("%s/dagda-family-%d-%d.ttc", dir, count, os.get_pid())
+	if os.write_entire_file(path, out[:]) != nil { testing.fail_now(t, "could not write the test collection") }
+	return path
+}
+
+// An installed family is found at any index of a collection, past 32 too,
+// and a face named by PostScript name is that face or none: an unmatched
+// name opens nothing rather than face 0, in a collection or a single file.
+@(test)
+test_font_family_collection_scan_and_strict_postscript :: proc(t: ^testing.T) {
+	font: Font
+	if !font_init_with_paths(&font, FF_SANS) { testing.fail_now(t, "vendored DejaVu Sans did not load") }
+	defer font_destroy(&font)
+	path := ttc_build(t, 33)
+	defer os.remove(path)
+
+	cands: [dynamic]Family_Candidate
+	defer {
+		for c in cands { delete(c.ref.path); delete(c.ref.hint) }
+		delete(cands)
+	}
+	collection_family_faces(font.lib, path, "dejavu serif", &cands)
+	if testing.expect_value(t, len(cands), 1) {
+		testing.expect_value(t, cands[0].ref.index, c.long(32))
+		testing.expect(t, !cands[0].bold && !cands[0].italic && cands[0].score == 0)
+	}
+	collection_family_faces(font.lib, path, "DejaVu Sans", &cands)
+	testing.expect_value(t, len(cands), 33)
+	refs, ok := family_pick(cands[:1])
+	testing.expect(t, ok && refs[Font_Style_Face.Regular].index == 32)
+	family_face_refs_destroy(&refs)
+
+	if f, f_ok := font_open_face_postscript(font.lib, path, context.allocator, "DejaVuSerif"); testing.expect(t, f_ok) {
+		testing.expect_value(t, f.face.face_index & 0xffff, c.long(32))
+		testing.expect_value(t, string(f.face.family_name), "DejaVu Serif")
+		FT_Done_Face(f.face)
+		delete(f.path)
+	}
+	_, miss := font_open_face_postscript(font.lib, path, context.allocator, "Dagda-NoSuchFace")
+	testing.expect(t, !miss)
+	_, single_miss := font_open_face_postscript(font.lib, FF_SANS, context.allocator, "DejaVuSerif")
+	testing.expect(t, !single_miss)
+	if f, f_ok := font_open_face_postscript(font.lib, FF_SANS, context.allocator, "DejaVuSans"); testing.expect(t, f_ok) {
+		FT_Done_Face(f.face)
+		delete(f.path)
+	}
+}
+
+FF_ADWAITA :: #directory + "/../../tests/fonts/adwaita/AdwaitaSans-Subset.ttf"
+
+// A variable font's named instance, as fontconfig opens an installed
+// variable family's bold (FreeType face_index 7 << 16 is Adwaita Sans Bold,
+// wght 700), shapes with that instance's advances, not the default
+// instance's: the caret, hit testing and measured widths agree with the
+// glyphs FreeType draws. The widths are the instance's hmtx advances as
+// fontTools instantiates them (wght 400 / 700, opsz 14, 2048 units per em).
+@(test)
+test_font_family_variable_named_instance_shapes_at_its_axes :: proc(t: ^testing.T) {
+	font: Font
+	if !font_init_with_paths(&font, FF_SANS) { testing.fail_now(t, "vendored DejaVu Sans did not load") }
+	defer font_destroy(&font)
+	fam := new(Font_Family_Faces, font.allocator)
+	fam.name = strings.clone("Adwaita Sans", font.allocator)
+	ok_r, ok_b: bool
+	fam.faces[.Regular], ok_r = font_open_face(font.lib, FF_ADWAITA, font.allocator, 0)
+	fam.faces[.Bold], ok_b = font_open_face(font.lib, FF_ADWAITA, font.allocator, 7 << 16)
+	fam.available = ok_r
+	append(&font.families, fam)
+	if !ok_r || !ok_b { testing.fail_now(t, "Adwaita Sans subset did not open") }
+	testing.expect_value(t, string(fam.faces[.Bold].face.style_name), "Bold")
+	idx := u8(len(font.families))
+
+	// The installed-family scan and the strict PostScript open both reach
+	// the Bold named instance, as Windows and Core Text name it.
+	cands: [dynamic]Family_Candidate
+	defer {
+		for c in cands { delete(c.ref.path); delete(c.ref.hint) }
+		delete(cands)
+	}
+	collection_family_faces(font.lib, FF_ADWAITA, "Adwaita Sans", &cands)
+	refs, picked := family_pick(cands[:])
+	testing.expect(t, picked)
+	testing.expectf(t, refs[Font_Style_Face.Bold].index == 7 << 16, "bold picked at %x", refs[Font_Style_Face.Bold].index)
+	testing.expectf(t, refs[Font_Style_Face.Regular].index & 0xffff == 0, "regular picked at %x", refs[Font_Style_Face.Regular].index)
+	family_face_refs_destroy(&refs)
+	// The subset keeps the instances' PostScript names from Inter.
+	if f, f_ok := font_open_face_postscript(font.lib, FF_ADWAITA, context.allocator, "InterVariable-Bold"); testing.expect(t, f_ok) {
+		testing.expect_value(t, f.face.face_index, c.long(7 << 16))
+		FT_Done_Face(f.face)
+		delete(f.path)
+	}
+
+	PX :: f32(32)
+	units :: proc(u: int) -> f32 { return f32(u) * PX / 2048 }
+	regular := font_measure_width_face(&font, "Hlmo", PX, {family = idx})
+	bold := font_measure_width_face(&font, "Hlmo", PX, {style = .Bold, family = idx})
+	testing.expectf(t, math.abs(regular - units(1522 + 564 + 1794 + 1228)) < 0.5, "regular %v", regular)
+	testing.expectf(t, math.abs(bold - units(1530 + 633 + 1869 + 1256)) < 0.5, "bold %v, the default instance gives %v", bold, regular)
+
+	// The caret after each character steps by the bold instance's advances.
+	line := shape_line(&font, "Hlmo", PX, {style = .Bold, family = idx})
+	if testing.expect(t, line != nil && len(line.glyphs) == 4) {
+		testing.expectf(t, math.abs(line.glyphs[2].x - units(1530 + 633)) < 0.5, "third glyph at %v", line.glyphs[2].x)
+	}
+}

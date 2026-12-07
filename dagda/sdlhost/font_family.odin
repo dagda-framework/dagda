@@ -13,6 +13,7 @@ package sdlhost
 // family cannot draw still appears. Family 0 is the UI font itself.
 
 import "core:c"
+import "core:mem"
 import "core:strings"
 import "dagda:dagda"
 
@@ -198,7 +199,13 @@ font_family_open :: proc(font: ^Font, fam: ^Font_Family_Faces, refs: [4]Family_F
 		if len(r.path) == 0 {
 			continue
 		}
-		if f, ok := font_open_face(font.lib, r.path, font.allocator, r.index, r.hint); ok {
+		// A face named by PostScript name must be that face: unlike the UI
+		// font's collection hint, a miss is no face rather than face 0.
+		if r.index < 0 && len(r.hint) > 0 {
+			if f, ok := font_open_face_postscript(font.lib, r.path, font.allocator, r.hint); ok {
+				fam.faces[style] = f
+			}
+		} else if f, ok := font_open_face(font.lib, r.path, font.allocator, max(r.index, 0)); ok {
 			fam.faces[style] = f
 		}
 	}
@@ -346,4 +353,88 @@ family_pick :: proc(cands: []Family_Candidate) -> (out: [4]Family_Face_Ref, ok: 
 		out[int(style)] = {path = strings.clone(r.path), index = r.index, hint = strings.clone(r.hint)}
 	}
 	return out, len(out[0].path) > 0
+}
+
+// font_open_face_postscript opens the face of the file at path whose
+// PostScript name is ps, searching every face of a collection, single-face
+// files and variable fonts' named instances included. Without such a face it
+// opens nothing (ok = false).
+@(private = "package")
+font_open_face_postscript :: proc(lib: FT_Library, path: string, owner: mem.Allocator, ps: string) -> (Fallback_Face, bool) {
+	if lib == nil || len(path) == 0 || len(ps) == 0 { return {}, false }
+	cpath, cerr := strings.clone_to_cstring(path, context.temp_allocator)
+	if cerr != nil { return {}, false }
+	for idx in face_indices(lib, cpath, context.temp_allocator) {
+		f: FT_Face
+		if FT_New_Face(lib, cpath, idx, &f) != 0 { continue }
+		name := FT_Get_Postscript_Name(f)
+		if name != nil && string(name) == ps {
+			owned, err := strings.clone(path, owner)
+			if err != nil || len(owned) != len(path) {
+				delete(owned, owner)
+				FT_Done_Face(f)
+				return {}, false
+			}
+			return {face = f, path = owned}, true
+		}
+		FT_Done_Face(f)
+	}
+	return {}, false
+}
+
+// face_indices lists every FreeType face index of the file: each face of a
+// collection, and after it each of a variable face's named instances
+// (index | instance << 16), so a variable family's Bold instance is found
+// like a static Bold file.
+@(private = "package")
+face_indices :: proc(lib: FT_Library, cpath: cstring, allocator := context.allocator) -> []c.long {
+	out: [dynamic]c.long
+	out.allocator = allocator
+	first: FT_Face
+	if FT_New_Face(lib, cpath, 0, &first) != 0 { return nil }
+	count := first.num_faces
+	FT_Done_Face(first)
+	for idx := c.long(0); idx < count; idx += 1 {
+		f: FT_Face
+		if FT_New_Face(lib, cpath, idx, &f) != 0 { continue }
+		instances := f.style_flags >> 16
+		FT_Done_Face(f)
+		append(&out, idx)
+		for i := c.long(1); i <= instances && i < 0x8000; i += 1 {
+			append(&out, idx | i << 16)
+		}
+	}
+	return out[:]
+}
+
+// collection_family_faces adds every face of the file at path whose own
+// family name is name (without regard to case), at any face index of a
+// collection or named instance of a variable face, to cands. Faces named plainly Regular, Bold, Italic or Bold
+// Italic score 0, others (Light, Semibold, Condensed) 1.
+@(private = "package")
+collection_family_faces :: proc(lib: FT_Library, path, name: string, cands: ^[dynamic]Family_Candidate) {
+	cpath, cerr := strings.clone_to_cstring(path, context.temp_allocator)
+	if cerr != nil { return }
+	for idx in face_indices(lib, cpath, context.temp_allocator) {
+		f: FT_Face
+		if FT_New_Face(lib, cpath, idx, &f) != 0 { continue }
+		fam := f.family_name != nil ? string(f.family_name) : ""
+		if strings.equal_fold(fam, name) {
+			style := f.style_name != nil ? string(f.style_name) : ""
+			plain := false
+			for s in ([?]string{"Regular", "Normal", "Roman", "Book", "Bold", "Italic", "Oblique", "Bold Italic", "Bold Oblique"}) {
+				if strings.equal_fold(style, s) { plain = true }
+			}
+			// FreeType does not set the style flags of a variable face's named
+			// instance; its style name ("Bold", "SemiBold Italic") says.
+			lower := strings.to_lower(style, context.temp_allocator)
+			append(cands, Family_Candidate{
+				ref    = {path = strings.clone(path), index = idx},
+				bold   = f.style_flags & 2 != 0 || (idx >> 16 > 0 && strings.contains(lower, "bold")), // FT_STYLE_FLAG_BOLD
+				italic = f.style_flags & 1 != 0 || (idx >> 16 > 0 && (strings.contains(lower, "italic") || strings.contains(lower, "oblique"))),
+				score  = plain ? 0 : 1,
+			})
+		}
+		FT_Done_Face(f)
+	}
 }

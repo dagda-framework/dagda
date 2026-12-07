@@ -94,9 +94,31 @@ counts, compared without regard to case.
   width are closest to normal (or bold). For example, Segoe UI Semibold does
   not stand in for Segoe UI Bold, and Helvetica Neue Light does not stand in
   for its Regular.
-- A face is a file *and* its place in it: a collection (`.ttc`) with the
-  regular face at index 0 and the bold at index 1 gives both. On macOS a
-  collection face is found by its PostScript name.
+- A face is a file *and* its place in it. That place can be:
+  - a collection face: a `.ttc` with the regular face at index 0 and the bold
+    at index 1 gives both;
+  - a variable font's named instance: Adwaita Sans Bold is instance 7 of one
+    file, FreeType index `7 << 16`.
+
+  How each platform finds those places:
+  - **Linux:** fontconfig names the face index itself, named instances
+    included.
+  - **Windows:** every face of every candidate file is walked, and every named
+    instance of each face. FreeType does not flag a named instance as bold or
+    italic, so its style name decides, e.g. "Bold" or "SemiBold Italic".
+  - **macOS:** the face (collection face or named instance) whose PostScript
+    name is exactly the one Core Text reports is opened. A descriptor without
+    a usable PostScript name is skipped, never guessed as face 0.
+- A named instance is drawn *and* shaped at its axis coordinates: kb_text_shape
+  gets the instance's coordinates with the font. Advances, kerning, caret
+  stops and hit testing therefore match the outlines FreeType draws. This
+  applies to every face the host opens, including a variable UI font, not only
+  families.
+  - Up to 64 axes are applied (real fonts have a handful). A font with more axes shapes at its default
+    instance (advances then follow the default, while FreeType still draws the
+    instance).
+  - Apps cannot set axis values of their own (for example, wght 650); only the
+    font's named instances are reachable.
 
 When the lookup runs:
 

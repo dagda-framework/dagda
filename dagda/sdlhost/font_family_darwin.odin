@@ -1,11 +1,12 @@
 #+build darwin
 package sdlhost
 
-import "core:c"
 import "core:os"
 import "core:strings"
 import cf "core:sys/darwin/CoreFoundation"
 
+// kCTFontURLAttribute, kCTFontNameAttribute and CTFontDescriptorCopyAttribute
+// are declared once, in appearance_darwin.odin.
 foreign import coretext_family "system:CoreText.framework"
 @(default_calling_convention = "c")
 foreign coretext_family {
@@ -14,12 +15,9 @@ foreign coretext_family {
 	kCTFontSymbolicTrait:       rawptr
 	kCTFontWeightTrait:         rawptr
 	kCTFontWidthTrait:          rawptr
-	@(link_name = "kCTFontURLAttribute") kCTFontURLAttribute_family: rawptr
-	@(link_name = "kCTFontNameAttribute") kCTFontNameAttribute_family: rawptr
 
 	CTFontCollectionCreateFromAvailableFonts :: proc(options: rawptr) -> rawptr ---
 	CTFontCollectionCreateMatchingFontDescriptors :: proc(collection: rawptr) -> rawptr ---
-	@(link_name = "CTFontDescriptorCopyAttribute") CTFontDescriptorCopyAttribute_family :: proc(descriptor: rawptr, attribute: rawptr) -> rawptr ---
 }
 
 @(private = "file")
@@ -52,8 +50,8 @@ cf_trait_f64 :: proc(traits: rawptr, key: rawptr) -> f64 {
 // an exact family name (without regard to case) counts, so an unavailable
 // family falls back to the UI font instead of a family Core Text considers
 // similar. Each style takes the face with that bold and italic trait whose
-// weight and width are closest to normal (regular) or bold; collection faces
-// are opened by PostScript name.
+// weight and width are closest to normal (regular) or bold. Every face is
+// opened by its exact PostScript name; a descriptor without one is skipped.
 @(private = "package")
 platform_find_family :: proc(lib: FT_Library, name: string) -> (refs: [4]Family_Face_Ref, ok: bool) {
 	coll := CTFontCollectionCreateFromAvailableFonts(nil)
@@ -75,18 +73,18 @@ platform_find_family :: proc(lib: FT_Library, name: string) -> (refs: [4]Family_
 	count := cf.ArrayGetCount(arr)
 	name_buf: [512]u8
 	path_buf: [1024]u8
-	ps_buf: [256]u8
+	ps_buf: [1024]u8
 	for i := cf.Index(0); i < count; i += 1 {
 		desc := cf.ArrayGetValueAtIndex(arr, i)
 		if desc == nil { continue }
-		fam := CTFontDescriptorCopyAttribute_family(desc, kCTFontFamilyNameAttribute)
+		fam := CTFontDescriptorCopyAttribute(desc, kCTFontFamilyNameAttribute)
 		if fam == nil { continue }
 		fam_name, fam_ok := cf_copy_string(fam, name_buf[:])
 		same := fam_ok && strings.equal_fold(fam_name, name)
 		cf.Release(cf.TypeRef(fam))
 		if !same { continue }
 
-		url := CTFontDescriptorCopyAttribute_family(desc, kCTFontURLAttribute_family)
+		url := CTFontDescriptorCopyAttribute(desc, kCTFontURLAttribute)
 		if url == nil { continue }
 		path: string
 		if cf.GetTypeID(cf.TypeRef(url)) == cf.URLGetTypeID() &&
@@ -97,15 +95,20 @@ platform_find_family :: proc(lib: FT_Library, name: string) -> (refs: [4]Family_
 		}
 		cf.Release(cf.TypeRef(url))
 		if len(path) == 0 || !os.exists(path) { continue }
+		// The face is opened by its PostScript name only (strictly, see
+		// font_open_face_postscript): a descriptor without a usable one, or
+		// one longer than the buffer, is skipped rather than guessed as face 0.
 		ps: string
-		if nm := CTFontDescriptorCopyAttribute_family(desc, kCTFontNameAttribute_family); nm != nil {
-			ps, _ = cf_copy_string(nm, ps_buf[:])
-			ps = strings.clone(ps)
+		if nm := CTFontDescriptorCopyAttribute(desc, kCTFontNameAttribute); nm != nil {
+			if v, v_ok := cf_copy_string(nm, ps_buf[:]); v_ok {
+				ps = strings.clone(v)
+			}
 			cf.Release(cf.TypeRef(nm))
 		}
+		if len(ps) == 0 { continue }
 		bold, italic: bool
 		weight, width: f64
-		if traits := CTFontDescriptorCopyAttribute_family(desc, kCTFontTraitsAttribute); traits != nil {
+		if traits := CTFontDescriptorCopyAttribute(desc, kCTFontTraitsAttribute); traits != nil {
 			sym: u32
 			if num := cf.DictionaryGetValue(cf.DictionaryRef(traits), kCTFontSymbolicTrait); num != nil {
 				_ = cf.NumberGetValue(cf.NumberRef(num), .SInt32Type, &sym)
@@ -118,7 +121,7 @@ platform_find_family :: proc(lib: FT_Library, name: string) -> (refs: [4]Family_
 		target := bold ? 0.4 : 0.0
 		score := f32(abs(weight - target) + 0.5 * abs(width))
 		append(&cands, Family_Candidate{
-			ref    = {path = strings.clone(path), index = len(ps) > 0 ? c.long(-1) : 0, hint = ps},
+			ref    = {path = strings.clone(path), index = -1, hint = ps},
 			bold   = bold,
 			italic = italic,
 			score  = score,

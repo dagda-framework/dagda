@@ -50,7 +50,16 @@ Shape_Face :: struct {
 	family:   u8,              // > 0: Font.families[family - 1].faces[styled]
 	upem:   f32,
 	loaded: bool,
+	// The axis coordinates of a variable font's named instance, when
+	// FreeType opened one (face_index >> 16 > 0, as fontconfig picks a
+	// variable family's bold), pushed with the font so advances and GPOS
+	// match the outlines FreeType draws (#219). At most SHAPE_AXES_MAX (64) axes.
+	variations:     [SHAPE_AXES_MAX]kbts.variation,
+	variation_count: int,
 }
+
+@(private = "package")
+SHAPE_AXES_MAX :: 64
 
 @(private = "package")
 Shaped_Glyph :: struct {
@@ -150,11 +159,33 @@ shape_face_load :: proc(sf: ^Shape_Face, path: string, face_index: int, alloc: ^
 		return false
 	}
 	fn, fd := kbts.AllocatorFromOdinAllocator(shape_kbts_allocator(alloc))
-	idx := face_index >= 0 ? face_index : 0
+	// FreeType's face_index carries the collection face in its low 16 bits
+	// and a variable font's named instance (1-based) in the high bits; kbts
+	// takes the collection face, and the instance as axis coordinates.
+	idx := face_index >= 0 ? face_index & 0xffff : 0
+	instance := face_index >= 0 ? face_index >> 16 : 0
 	kb := kbts.FontFromMemory(data, i32(idx), fn, fd)
 	if !kbts.FontIsValid(&kb) {
 		delete(data, alloc^)
 		return false
+	}
+	sf.variation_count = 0
+	if instance > 0 {
+		axes, instances: c.int
+		kbts.GetVariationInfo(&kb, &axes, &instances)
+		if axes > 0 && int(axes) <= SHAPE_AXES_MAX && instance <= int(instances) {
+			coords: [SHAPE_AXES_MAX]f32
+			inst_info: kbts.variation_instance_info
+			if kbts.GetVariationInstance(&kb, c.int(instance - 1), &inst_info, raw_data(coords[:])) {
+				for a in 0 ..< int(axes) {
+					axis: kbts.variation_axis_info
+					if kbts.GetVariationAxisInfo(&kb, c.int(a), &axis) {
+						sf.variations[sf.variation_count] = {Tag = axis.Tag, Value = coords[a]}
+						sf.variation_count += 1
+					}
+				}
+			}
+		}
 	}
 	info: kbts.font_info2_1
 	info.Size = size_of(kbts.font_info2_1)
@@ -304,19 +335,19 @@ shaper_context :: proc(font: ^Font, s: ^Shaper, face: Run_Face, with_fallbacks: 
 	// the style's own face last.
 	if with_fallbacks {
 		#reverse for fb in s.fallbacks {
-			_ = kbts.ShapePushFont(ctx, &fb.kb)
+			shape_push_face(ctx, fb)
 		}
 	}
-	_ = kbts.ShapePushFont(ctx, &s.primary.kb)
+	shape_push_face(ctx, &s.primary)
 	if style != .Regular && s.styled[style].loaded {
-		_ = kbts.ShapePushFont(ctx, &s.styled[style].kb)
+		shape_push_face(ctx, &s.styled[style])
 	}
 	// A family's faces go above the UI font's: its regular face, then its
 	// face for the style on top.
 	if fam != nil {
-		_ = kbts.ShapePushFont(ctx, &fam.faces[.Regular].kb)
+		shape_push_face(ctx, &fam.faces[.Regular])
 		if style != .Regular && fam.faces[style].loaded {
-			_ = kbts.ShapePushFont(ctx, &fam.faces[style].kb)
+			shape_push_face(ctx, &fam.faces[style])
 		}
 	}
 	slot^ = ctx
@@ -1369,4 +1400,15 @@ byte_of_cp :: proc(text: string, k: int) -> int {
 		n += 1
 	}
 	return len(text)
+}
+
+// shape_push_face pushes sf onto a shaping context, with its named
+// instance's axis coordinates when it has them.
+@(private = "file")
+shape_push_face :: proc(ctx: ^kbts.shape_context, sf: ^Shape_Face) {
+	if sf.variation_count > 0 {
+		_ = kbts.ShapePushFont2(ctx, &sf.kb, raw_data(sf.variations[:]), c.int(sf.variation_count), nil)
+	} else {
+		_ = kbts.ShapePushFont(ctx, &sf.kb)
+	}
 }

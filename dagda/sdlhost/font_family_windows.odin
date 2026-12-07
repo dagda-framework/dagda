@@ -1,15 +1,9 @@
 #+build windows
 package sdlhost
 
-import "core:c"
 import "core:os"
 import "core:strings"
 import win32 "core:sys/windows"
-
-@(private = "file")
-FT_STYLE_FLAG_ITALIC :: 1
-@(private = "file")
-FT_STYLE_FLAG_BOLD :: 2
 
 // platform_find_family looks up an installed family by name (#219). The
 // installed fonts are the values of the Fonts registry key, machine-wide and
@@ -70,37 +64,9 @@ platform_find_family :: proc(lib: FT_Library, name: string) -> (refs: [4]Family_
 			}
 			if dup { continue }
 			append(&seen, strings.clone(path))
-			win_family_faces(lib, path, name, &cands)
+			collection_family_faces(lib, path, name, &cands)
 		}
 	}
 	return family_pick(cands[:])
 }
 
-// win_family_faces adds the faces of the file at path whose family is name.
-@(private = "file")
-win_family_faces :: proc(lib: FT_Library, path, name: string, cands: ^[dynamic]Family_Candidate) {
-	cpath := strings.clone_to_cstring(path, context.temp_allocator)
-	face: FT_Face
-	if FT_New_Face(lib, cpath, 0, &face) != 0 { return }
-	count := min(face.num_faces, c.long(32))
-	FT_Done_Face(face)
-	for idx := c.long(0); idx < count; idx += 1 {
-		f: FT_Face
-		if FT_New_Face(lib, cpath, idx, &f) != 0 { continue }
-		fam := f.family_name != nil ? string(f.family_name) : ""
-		if strings.equal_fold(fam, name) {
-			style := f.style_name != nil ? string(f.style_name) : ""
-			plain := false
-			for s in ([?]string{"Regular", "Normal", "Roman", "Book", "Bold", "Italic", "Oblique", "Bold Italic", "Bold Oblique"}) {
-				if strings.equal_fold(style, s) { plain = true }
-			}
-			append(cands, Family_Candidate{
-				ref    = {path = strings.clone(path), index = idx},
-				bold   = f.style_flags & FT_STYLE_FLAG_BOLD != 0,
-				italic = f.style_flags & FT_STYLE_FLAG_ITALIC != 0,
-				score  = plain ? 0 : 1,
-			})
-		}
-		FT_Done_Face(f)
-	}
-}
