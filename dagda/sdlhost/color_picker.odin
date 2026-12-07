@@ -126,7 +126,7 @@ host_resolve_color_pickers :: proc(h: ^Host) -> bool {
 		}
 		start := len(h.color_swatches)
 		sw: for s in p.swatches {
-			if menu_id_used(h.frame.elements, h.app.menus, h.app.context_menus, h.app.submenus, s.info.id, h.dropdown_options[:], h.color_swatches[:]) {
+			if menu_id_used_host(h, h.frame.elements, s.info.id, h.dropdown_options[:], h.color_swatches[:]) {
 				continue sw
 			}
 			prev := len(h.color_swatches)

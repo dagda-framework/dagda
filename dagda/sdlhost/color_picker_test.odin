@@ -176,6 +176,7 @@ cp_destroy :: proc(h: ^Host, a: ^CP_App) {
 	delete(h.driver_menu_checks)
 	delete(h.driver_menu_tree)
 	delete(h.menu_walk_levels)
+	menu_submenu_index_destroy(&h.submenu_index)
 	delete(a.events)
 	delete(a.body)
 }

@@ -105,7 +105,7 @@ host_resolve_dropdowns :: proc(h: ^Host) -> bool {
 		}
 		start := len(h.dropdown_options)
 		opts: for o in d.options {
-			if menu_id_used(h.frame.elements, h.app.menus, h.app.context_menus, h.app.submenus, o.info.id) {
+			if menu_id_used_host(h, h.frame.elements, o.info.id) {
 				continue
 			}
 			for prev in h.dropdown_options {

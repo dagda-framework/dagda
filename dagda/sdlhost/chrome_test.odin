@@ -194,6 +194,7 @@ ct_destroy :: proc(h: ^Host) {
 	delete(h.driver_menu_checks)
 	delete(h.driver_menu_tree)
 	delete(h.menu_walk_levels)
+	menu_submenu_index_destroy(&h.submenu_index)
 	delete(h.rotations)
 	delete(h.text_families)
 }

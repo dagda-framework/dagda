@@ -36,6 +36,84 @@ Menu_Level :: struct {
 	highlighted_id:  dagda.Object_Id,
 }
 
+// Submenu_Bound_Slot is one active (non-empty) entry from App.submenus,
+// deduplicated so the first bound entry wins for any repeated item_id.
+// Object_Id 0 is valid and is indexed whenever len(items) > 0.
+@(private = "package")
+Submenu_Bound_Slot :: struct {
+	item_id: dagda.Object_Id,
+	index:   int,
+	items:   []Menu_Item,
+}
+
+// Submenu_Index caches active submenu bindings once per frame so lookups,
+// Menu_Walk, and menu_id_used scale with the number of actually bound submenus
+// rather than len(App.submenus) capacity (#266).
+@(private = "package")
+Submenu_Index :: struct {
+	ready: bool,
+	bound: [dynamic]Submenu_Bound_Slot,
+	by_id: map[dagda.Object_Id]int,
+}
+
+@(private = "package")
+menu_submenu_index_destroy :: proc(idx: ^Submenu_Index) {
+	delete(idx.bound)
+	delete(idx.by_id)
+	idx^ = {}
+}
+
+// menu_submenu_index_rebuild refreshes h.submenu_index from h.app.submenus in
+// one linear pass, skipping unbound (empty) slots and keeping only the first
+// bound entry per item_id. Reuses backing storage across frames; on allocation
+// failure leaves ready = false so callers fall back to direct scanning cleanly.
+@(private = "package")
+menu_submenu_index_rebuild :: proc(h: ^Host) {
+	idx := &h.submenu_index
+	clear(&idx.bound)
+	clear(&idx.by_id)
+	idx.ready = false
+	for entry, i in h.app.submenus {
+		if len(entry.items) == 0 {
+			continue
+		}
+		if entry.item_id in idx.by_id {
+			continue
+		}
+		slot_idx := len(idx.bound)
+		if _, aerr := append(&idx.bound, Submenu_Bound_Slot{
+			item_id = entry.item_id,
+			index   = i,
+			items   = entry.items,
+		}); aerr != nil {
+			clear(&idx.bound)
+			clear(&idx.by_id)
+			return
+		}
+		if _, merr := map_insert(&idx.by_id, entry.item_id, slot_idx); merr != nil {
+			clear(&idx.bound)
+			clear(&idx.by_id)
+			return
+		}
+	}
+	idx.ready = true
+}
+
+@(private = "package")
+menu_submenu_bound_slot :: proc(h: ^Host, item_id: dagda.Object_Id) -> (slot_idx: int, slot: Submenu_Bound_Slot, ok: bool) {
+	if !h.submenu_index.ready {
+		return -1, {}, false
+	}
+	if len(h.submenu_index.bound) == 0 {
+		return -1, {}, false
+	}
+	si, found := h.submenu_index.by_id[item_id]
+	if !found || si < 0 || si >= len(h.submenu_index.bound) {
+		return -1, {}, false
+	}
+	return si, h.submenu_index.bound[si], true
+}
+
 // menu_submenu_items returns the items bound to item_id in App.submenus.
 menu_submenu_items :: proc(h: ^Host, item_id: dagda.Object_Id) -> (items: []Menu_Item, ok: bool) {
 	_, items, ok = menu_submenu_binding(h, item_id)
@@ -45,6 +123,12 @@ menu_submenu_items :: proc(h: ^Host, item_id: dagda.Object_Id) -> (items: []Menu
 // menu_submenu_binding returns the index and items of the binding for
 // item_id: the first entry with that ID and at least one item.
 menu_submenu_binding :: proc(h: ^Host, item_id: dagda.Object_Id) -> (index: int, items: []Menu_Item, ok: bool) {
+	if h.submenu_index.ready {
+		if _, slot, found := menu_submenu_bound_slot(h, item_id); found {
+			return slot.index, slot.items, true
+		}
+		return -1, nil, false
+	}
 	for entry, i in h.app.submenus {
 		if entry.item_id == item_id && len(entry.items) > 0 {
 			return i, entry.items, true
@@ -356,10 +440,13 @@ menu_walk_root_items :: proc(h: ^Host, root: int) -> []Menu_Item {
 }
 
 // menu_walk_start sizes the per-binding levels and fills in each binding's
-// minimum level, or reports failure.
+// minimum level, or reports failure. When h.submenu_index is ready, only
+// actually bound submenus are sized and visited (independent of unused
+// App.submenus capacity).
 @(private = "file")
 menu_walk_start :: proc(h: ^Host, w: ^Menu_Walk) -> bool {
-	nb := len(h.app.submenus)
+	indexed := h.submenu_index.ready
+	nb := indexed ? len(h.submenu_index.bound) : len(h.app.submenus)
 	clear(&h.menu_walk_levels)
 	if nb == 0 {
 		w.levels = nil
@@ -373,6 +460,33 @@ menu_walk_start :: proc(h: ^Host, w: ^Menu_Walk) -> bool {
 	for &l in w.levels {
 		l = MENU_WALK_UNREACHED
 	}
+	if indexed {
+		for r in 0 ..< menu_walk_roots(h, w) {
+			for item in menu_walk_root_items(h, r) {
+				if b, _, ok := menu_submenu_bound_slot(h, item.info.id); ok {
+					w.levels[b] = 0
+				}
+			}
+		}
+		for level in 0 ..< MENU_MAX_DEPTH - 1 {
+			advanced := false
+			for b in 0 ..< nb {
+				if w.levels[b] != u8(level) {
+					continue
+				}
+				for item in h.submenu_index.bound[b].items {
+					if c, _, ok := menu_submenu_bound_slot(h, item.info.id); ok && w.levels[c] == MENU_WALK_UNREACHED {
+						w.levels[c] = u8(level + 1)
+						advanced = true
+					}
+				}
+			}
+			if !advanced {
+				break
+			}
+		}
+		return true
+	}
 	for r in 0 ..< menu_walk_roots(h, w) {
 		for item in menu_walk_root_items(h, r) {
 			if b, _, ok := menu_submenu_binding(h, item.info.id); ok {
@@ -383,6 +497,7 @@ menu_walk_start :: proc(h: ^Host, w: ^Menu_Walk) -> bool {
 	// A binding at level L shows its items at level L + 1, where they can
 	// open only while L + 1 < MENU_MAX_DEPTH.
 	for level in 0 ..< MENU_MAX_DEPTH - 1 {
+		advanced := false
 		for b in 0 ..< nb {
 			if w.levels[b] != u8(level) {
 				continue
@@ -390,8 +505,12 @@ menu_walk_start :: proc(h: ^Host, w: ^Menu_Walk) -> bool {
 			for item in h.app.submenus[b].items {
 				if c, _, ok := menu_submenu_binding(h, item.info.id); ok && w.levels[c] == MENU_WALK_UNREACHED {
 					w.levels[c] = u8(level + 1)
+					advanced = true
 				}
 			}
+		}
+		if !advanced {
+			break
 		}
 	}
 	return true
@@ -428,11 +547,22 @@ menu_walk_next :: proc(h: ^Host, w: ^Menu_Walk) -> (out: Menu_Walk_Item, ok: boo
 		out.has_parent = w.n > 1
 		out.parent = top.parent
 		level := w.n - 1
-		if b, sub, has := menu_submenu_binding(h, out.item.info.id); has && level < MENU_MAX_DEPTH && w.levels[b] == u8(level) {
-			w.levels[b] = MENU_WALK_EXPANDED
-			w.stack[w.n] = {items = sub, parent = out.item.info.id}
-			w.n += 1
-			out.opens = true
+		if level < MENU_MAX_DEPTH && len(w.levels) > 0 {
+			if h.submenu_index.ready {
+				if b, slot, has := menu_submenu_bound_slot(h, out.item.info.id); has && w.levels[b] == u8(level) {
+					w.levels[b] = MENU_WALK_EXPANDED
+					w.stack[w.n] = {items = slot.items, parent = out.item.info.id}
+					w.n += 1
+					out.opens = true
+				}
+			} else {
+				if b, sub, has := menu_submenu_binding(h, out.item.info.id); has && w.levels[b] == u8(level) {
+					w.levels[b] = MENU_WALK_EXPANDED
+					w.stack[w.n] = {items = sub, parent = out.item.info.id}
+					w.n += 1
+					out.opens = true
+				}
+			}
 		}
 		return out, true
 	}

@@ -163,6 +163,7 @@ kt_destroy :: proc(h: ^Host, a: ^KT_App) {
 	font_destroy(&h.font)
 	text_edit_destroy(&h.text_edit)
 	delete(h.menu_walk_levels)
+	menu_submenu_index_destroy(&h.submenu_index)
 	delete(h.driver_menu_labels)
 	delete(h.driver_menu_access_keys)
 	delete(h.driver_menu_tree)
