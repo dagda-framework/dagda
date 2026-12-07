@@ -5,7 +5,7 @@ import "core:os"
 import "dagda:dagda"
 import "dagda:dagda/sdlhost"
 
-// Development source capture (#168); release builds have no sources storage.
+// Development source capture (#168); release storage is zero-sized.
 DEV_SOURCES :: #config(DAGDA_SOURCE_LOCATIONS, false)
 when DEV_SOURCES {
 	Sources_Table :: [2]dagda.Source_Location_Entry

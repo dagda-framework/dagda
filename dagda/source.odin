@@ -23,8 +23,9 @@ import "base:runtime"
 //     contract other tools (e.g. `dagda verify`, #165) consume.
 //
 // Release cost: recording and storage are compile-gated by
-// DAGDA_SOURCE_LOCATIONS (default off). With it off: Frame and sdlhost.App
-// have no source member at all (verified byte-identical sizes for Element,
+// DAGDA_SOURCE_LOCATIONS (default off). With it off: the source table
+// member on Frame and sdlhost.App is a zero-sized type (verified
+// byte-identical sizes for Element,
 // Canvas_Element, Resolved_Element, Frame and App), the declare helpers
 // return zero entries, lookups/inspect/host attachment are compiled out,
 // manual entries are ignored, and inspect output is unchanged. Enable in
