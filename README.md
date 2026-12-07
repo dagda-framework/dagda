@@ -5,46 +5,53 @@
   </picture>
 </h1>
 
-Dagda is an experimental native UI framework for Odin, designed for applications that people and agents can operate together. In a slide editor, the headline on the canvas and the title in the outline represent the same object. The goal is for a person to edit it in either view, for an agent to propose a rename while the person works, and for either of them to undo the change.
+**Build native desktop apps that people and agents can use at the same time.** Dagda is a UI framework for Odin on Linux, macOS, and Windows. A person works in the window. An agent connects over a local socket, finds controls by role, and calls the actions your app exposes. Both work on the same live document, and the person keeps the keyboard.
 
-**New here?** [Build your first native Dagda app](docs/first-app.md) — a counter window from your own Odin project, clicked once by hand and once by an agent.
+[Build your first app](docs/first-app.md) · [Run the shared editing demo](#try-shared-editing) · [Latest release](https://github.com/dagda-framework/dagda/releases/latest)
 
-**Shipping one?** [Package, sign and release a Dagda app](docs/packaging.md) — an AppImage, a macOS `.dmg` and a Windows installer that run on machines without developer tools.
+### Keep typing while an agent edits
 
-**Upgrading one?** [Upgrade notes](docs/upgrading.md) — what to change in your app when a Dagda release changes an API it uses, starting with the `sdlhost.Key.Enter` member added in v0.5.0.
+In the slide-title demo, you’re composing **é** when an agent tries to rename the title you’re editing.
 
-**Coding agent?** Read [AGENTS.md](AGENTS.md); the installable app-authoring skill is [skills/dagda-app](skills/dagda-app/SKILL.md).
+| The agent… | What you see in the window |
+| --- | --- |
+| Previews a rename of your title | The marked **e** stays under the caret. The title and its undo history are unchanged. |
+| Tries to commit the rename | The app replies `Busy_Composing`. You can keep typing. |
+| Renames a different slide | The other title changes to **Agent Beta**. You finish **Alpha é** in one edit. |
 
-Today, on Linux and Apple Silicon macOS, one SDL3 window shows an editable slide title backed by a shared title model, and a terminal client can inspect, preview, and commit a rename over a local socket while a second client watches committed changes. Typing, text composition, and keyboard undo in the window operate on the same model, and the window keeps keyboard focus when an external edit lands. Windows x64 support is a developer preview: the native counter, the generic driver, and shared-text editing run there (verified on a Windows x64 CI runner with injected input), and the [PowerShell walkthrough](docs/first-app.md#on-windows-powershell) in the first-app guide is the way in.
+The app decides which edits it accepts. An external client can read the current revision and retry when you finish. The same driver also lets a coding agent click a control, inspect the resulting state, and capture the pixels in a headless test. [See the captured frame](assets/demos/shared-editing.png) · [Read the example](examples/composition-conflict/main.odin)
+
+### Try shared editing
+
+From a Linux checkout with the [prerequisites installed](docs/first-app.md#prerequisites), run:
+
+```sh
+bash scripts/setup-odin.sh
+SDL_VIDEODRIVER=dummy python3 examples/composition-conflict/tests/e2e_composition_conflict.py
+```
+
+This builds the app and a separate driver client, runs the interaction above with scripted input, and saves screenshots in `build/conflict-capture/`. Open `04-after-b-edit.png` to see the marked text and the agent’s edit in the same frame. For a window you can drive yourself, follow the [counter walkthrough](docs/first-app.md) on Linux x86-64, Apple Silicon macOS, or Windows x64 (developer preview).
+
+## Documentation
+
+| I want to… | Start here |
+| --- | --- |
+| Create an app and rebuild on save | [Project setup and the development loop](docs/dev-loop.md) with `dagda new` and `dagda dev` |
+| Build an editor or toolbar | [Editing across style boundaries](docs/styled-editing.md), [controls](docs/controls.md), and [theming menus and toolbars](docs/host-chrome.md) |
+| Drive a running app | [CLI guide](docs/cli.md) for discovery, inspection, and actions over the local driver |
+| Find a layout or input problem | [In-window inspector](docs/inspector.md), [input scripts and traces](docs/scripts.md), and [`dagda verify`](docs/verify.md) for checks across window sizes, themes, and text scales |
+| Ship an app | [Packaging and signing](docs/packaging.md) for Linux AppImage, macOS DMG, and Windows installer builds |
+| Work on a Dagda app with a coding agent | [Repository guide](AGENTS.md) and [installable app-authoring skill](skills/dagda-app/SKILL.md) |
+
+Browse the [feature guides](docs/) or [runnable examples](examples/) for more.
 
 ## Quick start
 
-### Windows x64 (developer preview)
+The counter guide includes [platform prerequisites](docs/first-app.md#prerequisites) and a [Windows PowerShell walkthrough](docs/first-app.md#on-windows-powershell). For an existing app, see the [upgrade notes](docs/upgrading.md).
 
-In PowerShell, from a fresh checkout, the walkthrough in
-[On Windows (PowerShell)](docs/first-app.md#on-windows-powershell)
-covers the whole path: MSVC C++ tools from Visual Studio
-2022, SDL3 and FreeType from vcpkg, the pinned Odin compiler
-via `scripts/setup-odin.ps1`, making the vcpkg import
-libraries and runtime DLLs available, then building the
-guide's counter and `dagda-client.exe` and driving it from
-a second terminal.
+### Try a revision-checked edit on Linux
 
-### macOS (Apple Silicon)
-
-Install SDL3 and FreeType — the setup the macOS CI job uses (Python 3, curl, and tar come with the Xcode Command Line Tools or Homebrew, and the host finds a system font, so no font package is needed):
-
-```sh
-brew install sdl3 freetype
-```
-
-Then follow [Build your first native Dagda app](docs/first-app.md) for the Dagda checkout, pinned Odin setup, build, and two-terminal counter walkthrough.
-
-### Linux
-
-For repeated native counter and editor measurements, see [Build and runtime footprint](docs/benchmarks/README.md).
-
-From a clean checkout on Linux x86-64 you need the tools the pinned Odin installer uses (Python 3, curl, tar, sha256sum) plus SDL3, FreeType, and a sans-serif TrueType font:
+From a clean checkout on Linux x86-64 you need the tools the pinned Odin installer uses (Python 3, curl, and tar) plus SDL3, FreeType, and a sans-serif TrueType font:
 
 ```sh
 # Debian / Ubuntu
@@ -117,12 +124,15 @@ Retry    Stale_Revision (document still reads "Revenue grew 12%")
 
 ## See what the window draws
 
-`app --snap a.png --tree a.json` renders any Dagda app's first frame
-headlessly, with no display server, and writes the PNG and a tree of where
-each element is painted. Two runs of an app with deterministic content and the
-same fonts and configuration write byte-identical PNGs. A running app
-started with `--socket` answers `dagda-client PATH capture [id] --out a.png` and
-`dagda-client PATH tree`. See [docs/capture.md](docs/capture.md).
+To capture the counter's first frame, run these commands from the Dagda checkout on Linux or macOS after installing the prerequisites and pinned compiler:
+
+```sh
+mkdir -p build
+./scripts/odin.sh build examples/counter -collection:dagda=. -out:build/counter
+./build/counter --snap build/counter.png --tree build/counter.json
+```
+
+Open `build/counter.png` to see the pixels. In `build/counter.json`, find `counter.increment` to see where the button was drawn. The capture runs without a display server. Apps that use the SDL host's standard argument parser support these flags. The Linux `title-window` demo above uses its own command-line interface. [Capture guide](docs/capture.md)
 
 `app --trace run.jsonl` records a run as JSON Lines: each input event with
 where it came from (device, `--control-stdin`, script), each driver request
@@ -164,15 +174,11 @@ if err := title_model.commit(&model, target, "Revenue grew 12%"); err != .None {
 
 In the final line of the demo, retrying the original target returns `Stale_Revision`. Checking the revision before writing gives the caller a chance to read the new headline and reconsider its edit. [Full example](examples/shared-title/main.odin) · [Title model](examples/title-model/title_model.odin) · [Title window](examples/title-window/README.md) · [Local driver](examples/title-driver/README.md) · [Dagda core](dagda/core.odin)
 
-For native editor frame timings and work counts, see [Editor input through SDL frame submission](docs/benchmarks/editor-frame/README.md).
+For measurements, see [build and runtime footprint](docs/benchmarks/README.md) and [editor input through SDL frame submission](docs/benchmarks/editor-frame/README.md).
 
-## Where this goes next
-
-The desktop API keeps an object's meaning alongside its geometry. A chart can expose its series and layout constraints. A view can report where the legend landed and whether a label was clipped. An agent editing the chart could inspect the series, invoke a typed action, and check a rendered preview. An agent testing the UI could reach the same action through keyboard input or a drag. Each window would keep its own focus, selection, and text composition.
+## Design influences
 
 This design draws on GPUI's custom native views, focus handling, and typed actions, and on Exact's driver for inspecting and exercising a running app. [GPUI](https://github.com/zed-industries/zed/tree/main/crates/gpui) · [Exact’s agent loop](https://github.com/expo/exact#the-agent-loop)
-
-Broader widgets, rich text, and a general inspector remain future work; the working slices today are the Linux window, the Apple Silicon macOS window, the Windows x64 developer preview, the local driver, and the shared undo above.
 
 ## License
 
