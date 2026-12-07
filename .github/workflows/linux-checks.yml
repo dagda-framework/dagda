@@ -131,12 +131,11 @@ jobs:
         env:
           SDL_VIDEODRIVER: dummy
           SDL_AUDIODRIVER: dummy
-          DAGDA_SPELL_NATIVE_SMOKE: require
-          DAGDA_SPELL_NATIVE_SMOKE_LEARN: "1"
         run: |
           # A fresh personal dictionary for Add to Dictionary on every run.
           export ENCHANT_CONFIG_DIR="$(mktemp -d)"
-          ./scripts/odin.sh test dagda/sdlhost -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -define:ODIN_TEST_NAMES=sdlhost.test_spell_platform_provider_smoke
+          ./scripts/odin.sh build tests/spell-native-smoke -collection:dagda=. -out:build/spell-native-smoke
+          ./build/spell-native-smoke --learn
           python3 examples/spell-check/tests/native_smoke.py
 
       - name: Verify editing pixels at 1x and 2x on both headless backends
@@ -637,11 +636,11 @@ jobs:
         env:
           SDL_VIDEODRIVER: dummy
           SDL_AUDIODRIVER: dummy
-          DAGDA_SPELL_NATIVE_SMOKE: require
-          DAGDA_SPELL_NATIVE_SMOKE_LEARN: "1"
         run: |
           python3 examples/spell-check/tests/e2e_spell_check.py
-          ./scripts/odin.sh test dagda/sdlhost -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -define:ODIN_TEST_NAMES=sdlhost.test_spell_platform_provider_smoke,sdlhost.test_spell_mac_provider_keeps_shared_language
+          # On the main thread, as the host calls AppKit (not a test worker).
+          ./scripts/odin.sh build tests/spell-native-smoke -collection:dagda=. -out:build/spell-native-smoke
+          ./build/spell-native-smoke --learn
           python3 examples/spell-check/tests/native_smoke.py
 
       - name: Run the POSIX signal lifecycle regression
@@ -925,8 +924,6 @@ jobs:
         env:
           SDL_VIDEODRIVER: dummy
           SDL_AUDIODRIVER: dummy
-          DAGDA_SPELL_NATIVE_SMOKE: require
-          DAGDA_SPELL_NATIVE_SMOKE_LEARN: "1"
         run: |
           $pin = (Get-Content -Raw dagda.lock | ConvertFrom-Json).platforms.'windows-amd64'
           $env:ODIN = (Resolve-Path ".tools/odin-$($pin.version)/odin.exe").Path
@@ -934,7 +931,10 @@ jobs:
           $env:PATH = "C:\vcpkg\installed\x64-windows\bin;$env:PATH"
           python examples/spell-check/tests/e2e_spell_check.py
           if ($LASTEXITCODE -ne 0) { exit 1 }
-          & ./scripts/odin.ps1 test dagda/sdlhost "-collection:dagda=." "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true" "-define:ODIN_TEST_NAMES=sdlhost.test_spell_platform_provider_smoke"
+          New-Item -ItemType Directory -Force build | Out-Null
+          & ./scripts/odin.ps1 build tests/spell-native-smoke "-collection:dagda=." "-out:build/spell-native-smoke.exe"
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          ./build/spell-native-smoke.exe --learn
           if ($LASTEXITCODE -ne 0) { exit 1 }
           python examples/spell-check/tests/native_smoke.py
           if ($LASTEXITCODE -ne 0) { exit 1 }

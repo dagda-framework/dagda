@@ -2,6 +2,8 @@
 package sdlhost
 
 import "core:mem"
+import "core:slice"
+import "core:strings"
 import win32 "core:sys/windows"
 import "dagda:dagda"
 
@@ -68,8 +70,15 @@ com_release :: proc "contextless" (obj: rawptr) {
 
 @(private = "file")
 Win_Spell :: struct {
-	checker:  rawptr, // ISpellChecker
-	com_init: bool,   // this open's CoInitializeEx returned S_OK or S_FALSE: destroy owes one CoUninitialize
+	checker:   rawptr, // ISpellChecker
+	com_init:  bool,   // this open's CoInitializeEx returned S_OK or S_FALSE: destroy owes one CoUninitialize
+	// Words ISpellChecker::Add accepted in this process, sorted. Windows
+	// applies Add to the user dictionary asynchronously (the checker's
+	// SpellingChanged event follows later), so the same checker can still
+	// report the word misspelled right after Add returns S_OK. The
+	// Spell_Checker contract is that a learned word is correct at once.
+	learned:   [dynamic]string,
+	allocator: mem.Allocator,
 }
 
 @(private = "file")
@@ -132,13 +141,17 @@ spell_platform_open :: proc(language: string) -> (checker: dagda.Spell_Checker, 
 		com_release(sc)
 		return {}, false
 	}
-	w^ = {checker = sc, com_init = com_init}
+	w^ = {checker = sc, com_init = com_init, allocator = context.allocator}
+	w.learned.allocator = context.allocator
 	ok = true
 	return {
 		name = "windows",
 		ctx = w,
 		check = proc(ctx: rawptr, word: string) -> bool {
 			w := (^Win_Spell)(ctx)
+			if _, found := slice.binary_search(w.learned[:], word); found {
+				return true
+			}
 			buf: [dagda.SPELL_MAX_WORD_BYTES + 1]u16
 			ws := wide(word, buf[:])
 			if ws == nil {
@@ -199,11 +212,26 @@ spell_platform_open :: proc(language: string) -> (checker: dagda.Spell_Checker, 
 			if ws == nil {
 				return false
 			}
-			return vtbl(Checker_Vtbl, w.checker).add(w.checker, ws) >= 0
+			if vtbl(Checker_Vtbl, w.checker).add(w.checker, ws) < 0 {
+				return false
+			}
+			at, found := slice.binary_search(w.learned[:], word)
+			if !found {
+				if key, err := strings.clone(word, w.allocator); err == nil {
+					if _, ierr := inject_at(&w.learned, at, key); ierr != nil {
+						delete(key, w.allocator)
+					}
+				}
+			}
+			return true
 		},
 		destroy = proc(ctx: rawptr) {
 			w := (^Win_Spell)(ctx)
 			com_release(w.checker)
+			for k in w.learned {
+				delete(k, w.allocator)
+			}
+			delete(w.learned)
 			if w.com_init {
 				win32.CoUninitialize()
 			}

@@ -176,13 +176,17 @@ The provider in use is shown in `dagda-client PATH inspect` (below).
     driver.
   - `examples/spell-check/tests/native_smoke.py` runs the example on the
     platform checker.
-  - `sdlhost.test_spell_platform_provider_smoke` exercises the platform
-    provider directly. It runs when `DAGDA_SPELL_NATIVE_SMOKE` is set
-    (`require` makes a missing provider a failure). Setting
-    `DAGDA_SPELL_NATIVE_SMOKE_LEARN=1` also exercises Add to Dictionary,
-    which writes to the real personal word list. On Linux, point
-    `ENCHANT_CONFIG_DIR` at a fresh temporary directory so that list is a
-    throwaway.
+  - `tests/spell-native-smoke` exercises the platform provider directly,
+    on the main thread as the host does (AppKit expects it; the Odin test
+    runner's worker threads would not do). It fails unless the provider
+    opens for en-US under this platform's name and checks and suggests
+    correctly, twice over. It also checks that there are no leaks, that COM
+    is balanced on Windows, and that on macOS the app-wide checker's
+    language survives. Run it with `./scripts/odin.sh run
+    tests/spell-native-smoke -collection:dagda=.`. Add `-- --learn` to also
+    exercise Add to Dictionary, which writes to the real personal word
+    list: on Linux, point `ENCHANT_CONFIG_DIR` at a fresh temporary
+    directory so that list is a throwaway.
 
 ## Limits
 
