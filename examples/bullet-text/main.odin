@@ -229,7 +229,7 @@ bullet_transform :: proc(proposal: sdlhost.Text_Edit_Proposal, max_lines: int, o
 			has_selection = proposal.anchor != proposal.caret,
 		}
 
-	case .Typing, .IME_Commit, .Paste, .Cut, .Backspace, .Delete:
+	case .Typing, .IME_Commit, .Paste, .Cut, .Backspace, .Delete, .Spelling:
 		return {kind = .Accept}
 	}
 	return {kind = .Accept}
