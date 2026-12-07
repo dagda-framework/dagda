@@ -132,6 +132,8 @@ sk_destroy :: proc(s: ^Sk_State, h: ^Host) {
 	delete(h.menu_walk_levels)
 	delete(h.tooltips)
 	delete(h.focus_scopes)
+	delete(h.open_modals)
+	delete(h.toolbar_memory)
 	dagda.frame_destroy(&h.driver_frame)
 	dagda.frame_destroy(&h.frame)
 	font_destroy(&h.font)
