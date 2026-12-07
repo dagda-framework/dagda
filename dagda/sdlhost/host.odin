@@ -1534,6 +1534,12 @@ host_draw :: proc(h: ^Host) {
 		case .Rectangle, .Ellipse, .Line, .Image:
 			graphic_draw(h, el, rect_px, scale_x, scale_y, el_opacity)
 		case .Frame, .Handle:
+			if el.kind == .Frame && graphic_stroke_for(h, el.info.id) {
+				// An explicit Graphic stroke (dashed or solid) replaces the
+				// decoration outline for this frame (#240).
+				graphic_draw(h, el, rect_px, scale_x, scale_y, el_opacity)
+				break
+			}
 			role: Decoration_Color_Role
 			for tint in h.app.decoration_colors {
 				if tint.id == el.info.id {

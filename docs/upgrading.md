@@ -4,6 +4,20 @@ Changes between releases that can stop an existing app from compiling or
 change what it receives. Each section says what changed, how to fix your
 code and how to check the fix.
 
+## v0.10.0: `sdlhost.Graphic` dash fields
+
+`sdlhost.Graphic` has two new last members, `dash_length` and `dash_gap`
+([Dashed strokes](dashed-strokes.md)). The existing fields keep their
+order and meaning. Named-field literals are unaffected and simply gain
+an optional dashed stroke. Positional `Graphic` literals stop compiling
+(the literal must list every field): append two trailing zero values to
+keep the solid stroke, or switch to named fields.
+
+```odin
+// before: {id, fill, stroke, width, radius, start, end, image_id, fit}
+// after:  {id, fill, stroke, width, radius, start, end, image_id, fit, 0, 0}
+```
+
 ## v0.9.0: `sdlhost.Text_Edit_Source.Spelling`
 
 ### What changed
