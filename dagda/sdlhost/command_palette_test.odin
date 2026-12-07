@@ -27,8 +27,8 @@ import sdl "vendor:sdl3"
 PL_KEYMAP :: `{"bindings": [
 	{"keys": "up", "action": "outline.move_up", "context": "outline"},
 	{"keys": "down", "action": "outline.move_down", "context": "outline"},
-	{"keys": "ctrl-k ctrl-n", "action": "app.find_next"},
-	{"keys": "ctrl-s", "action": "app.publish"},
+	{"keys": "primary-k primary-n", "action": "app.find_next"},
+	{"keys": "primary-s", "action": "app.publish"},
 	{"keys": "tab", "action": "note.add", "context": "outline"}
 ]}`
 
@@ -296,8 +296,28 @@ pl_setup :: proc(t: ^testing.T) -> bool {
 	return testing.expect(t, sdl.Init({.VIDEO}), "SDL_Init")
 }
 
+// The platform's primary modifier (Cmd on macOS, Ctrl elsewhere), as keys
+// and as labels: the standard bindings are written "primary-...".
 @(private = "file")
-PL_OPEN := sdl.KMOD_LCTRL | sdl.KMOD_LSHIFT
+pl_open :: proc() -> sdl.Keymod {
+	return primary_modifier() | sdl.KMOD_LSHIFT
+}
+
+@(private = "file")
+PL_P :: "Cmd+" when ODIN_OS == .Darwin else "Ctrl+"
+@(private = "file")
+PL_ALT :: "Option+" when ODIN_OS == .Darwin else "Alt+"
+
+// pl_entry reads a row without a bounds check failure: a test that failed
+// to open the palette must fail, not panic while it holds sdl_test_mu and
+// leave every later SDL test waiting on it.
+@(private = "file")
+pl_entry :: proc(h: ^Host, i: int) -> Palette_Entry {
+	if i < 0 || i >= len(h.cmd_palette.entries) {
+		return {}
+	}
+	return h.cmd_palette.entries[i]
+}
 
 @(test)
 test_command_palette_runs_action_from_field_and_keeps_focus :: proc(t: ^testing.T) {
@@ -315,7 +335,7 @@ test_command_palette_runs_action_from_field_and_keeps_focus :: proc(t: ^testing.
 
 	// Primary+Shift+P opens it from inside the field (a standard binding,
 	// before the field's keys); the field keeps focus and caret.
-	pl_key(&h, sdl.K_P, PL_OPEN)
+	pl_key(&h, sdl.K_P, pl_open())
 	testing.expect_value(t, h.cmd_palette.surface, Palette_Surface.Commands)
 	testing.expect(t, h.text_edit.focused && h.text_edit.active_id == PL_FIELD)
 
@@ -328,8 +348,8 @@ test_command_palette_runs_action_from_field_and_keeps_focus :: proc(t: ^testing.
 	sv, sv_at := pl_find(&h, "dagda.save")
 	testing.expect(t, sv_at >= 0 && sv.label == "Save")
 	sheet, sheet_at := pl_find(&h, KEYMAP_SHEET_ACTION)
-	testing.expect(t, sheet_at >= 0 && sheet.keys == "Ctrl+/")
-	testing.expect(t, h.cmd_palette.highlighted >= 0 && h.cmd_palette.entries[h.cmd_palette.highlighted].enabled)
+	testing.expect(t, sheet_at >= 0 && sheet.keys == PL_P + "/")
+	testing.expect(t, h.cmd_palette.highlighted >= 0 && pl_entry(&h, h.cmd_palette.highlighted).enabled)
 
 	// Modal: Tab and arrows never move the app's focus while it is open.
 	pl_key(&h, sdl.K_TAB)
@@ -340,7 +360,7 @@ test_command_palette_runs_action_from_field_and_keeps_focus :: proc(t: ^testing.
 	// Typing filters, fuzzily, by label or name; it never reaches the field.
 	pl_text(&h, "mv dn")
 	testing.expect_value(t, palette_query(&h), "mv dn")
-	testing.expect(t, len(h.cmd_palette.entries) >= 1 && h.cmd_palette.entries[0].name == "outline.move_down")
+	testing.expect(t, len(h.cmd_palette.entries) >= 1 && pl_entry(&h, 0).name == "outline.move_down")
 	testing.expect_value(t, a.text, "Title")
 	pl_key(&h, sdl.K_BACKSPACE)
 	testing.expect_value(t, palette_query(&h), "mv d")
@@ -355,14 +375,14 @@ test_command_palette_runs_action_from_field_and_keeps_focus :: proc(t: ^testing.
 	testing.expect_value(t, a.text, "Title")
 
 	// Reopened: the recent action leads, marked recent.
-	pl_key(&h, sdl.K_P, PL_OPEN)
-	testing.expect(t, h.cmd_palette.entries[0].name == "outline.move_down" && h.cmd_palette.entries[0].recent)
-	second := h.cmd_palette.entries[1].name
+	pl_key(&h, sdl.K_P, pl_open())
+	testing.expect(t, pl_entry(&h, 0).name == "outline.move_down" && pl_entry(&h, 0).recent)
+	second := pl_entry(&h, 1).name
 	pl_key(&h, sdl.K_DOWN)
 	pl_key(&h, sdl.K_RETURN)
 	testing.expect_value(t, pl_last(&a).name, second)
-	pl_key(&h, sdl.K_P, PL_OPEN)
-	testing.expect(t, h.cmd_palette.entries[0].name == second && h.cmd_palette.entries[1].name == "outline.move_down")
+	pl_key(&h, sdl.K_P, pl_open())
+	testing.expect(t, pl_entry(&h, 0).name == second && pl_entry(&h, 1).name == "outline.move_down")
 
 	// A standard action activates its menu item, as its shortcut would.
 	saves := a.saves
@@ -375,7 +395,7 @@ test_command_palette_runs_action_from_field_and_keeps_focus :: proc(t: ^testing.
 
 	// Escape closes without running anything.
 	n := len(a.calls)
-	pl_key(&h, sdl.K_P, PL_OPEN)
+	pl_key(&h, sdl.K_P, pl_open())
 	pl_key(&h, sdl.K_ESCAPE)
 	testing.expect_value(t, h.cmd_palette.surface, Palette_Surface.Closed)
 	testing.expect_value(t, len(a.calls), n)
@@ -397,7 +417,7 @@ test_command_palette_ime_composition_owns_input :: proc(t: ^testing.T) {
 	_ = host_set_keyboard_focus(&h, PL_FIELD)
 	pl_text(&h, "か", preedit = true)
 	testing.expect(t, menu_is_composing(&h))
-	pl_key(&h, sdl.K_P, PL_OPEN)
+	pl_key(&h, sdl.K_P, pl_open())
 	testing.expect_value(t, h.cmd_palette.surface, Palette_Surface.Closed)
 	for line in ([?]string{
 		`{"op":"palette-set","surface":"commands"}`,
@@ -412,7 +432,7 @@ test_command_palette_ime_composition_owns_input :: proc(t: ^testing.T) {
 	// The composition ends (cancelled); now it opens.
 	pl_text(&h, "", preedit = true)
 	testing.expect(t, !menu_is_composing(&h))
-	pl_key(&h, sdl.K_P, PL_OPEN)
+	pl_key(&h, sdl.K_P, pl_open())
 	testing.expect_value(t, h.cmd_palette.surface, Palette_Surface.Commands)
 
 	// The search field composes: preedit shows; Enter, Escape and arrows
@@ -487,9 +507,9 @@ test_command_palette_modes_supply_rows_with_args :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(h.cmd_palette.entries), 5)
 	testing.expect_value(t, palette_placeholder(&h), "Go to slide")
 	pl_text(&h, "4")
-	testing.expect_value(t, a.queries[len(a.queries) - 1], "4")
+	testing.expect(t, len(a.queries) > 0 && a.queries[len(a.queries) - 1] == "4")
 	testing.expect_value(t, len(h.cmd_palette.entries), 1)
-	e := h.cmd_palette.entries[0]
+	e := pl_entry(&h, 0)
 	testing.expect(t, e.kind == .Mode && !e.enabled && e.reason == "Hidden")
 	testing.expect_value(t, h.cmd_palette.highlighted, -1)
 	pl_key(&h, sdl.K_RETURN) // nothing to run
@@ -507,7 +527,7 @@ test_command_palette_modes_supply_rows_with_args :: proc(t: ^testing.T) {
 	testing.expect(t, palette_open(&h, .Commands))
 	pl_text(&h, ">move")
 	testing.expect_value(t, h.cmd_palette.mode, 1)
-	testing.expect(t, len(h.cmd_palette.entries) == 2 && h.cmd_palette.entries[0].kind == .Action)
+	testing.expect(t, len(h.cmd_palette.entries) == 2 && pl_entry(&h, 0).kind == .Action)
 	pl_key(&h, sdl.K_ESCAPE)
 
 	// A mode that hands back the query itself (multi-byte) as its row: the
@@ -516,7 +536,7 @@ test_command_palette_modes_supply_rows_with_args :: proc(t: ^testing.T) {
 	a.reopen = true
 	testing.expect(t, palette_open(&h, .Commands))
 	pl_text(&h, "#会議メモ")
-	testing.expect(t, len(h.cmd_palette.entries) == 1 && h.cmd_palette.entries[0].arg == "会議メモ")
+	testing.expect(t, len(h.cmd_palette.entries) == 1 && pl_entry(&h, 0).arg == "会議メモ")
 	pl_key(&h, sdl.K_RETURN)
 	testing.expect(t, pl_last(&a).name == "note.add" && pl_last(&a).arg == "会議メモ", pl_last(&a).arg)
 	testing.expect_value(t, palette_query(&h), "#zzzzzzzzzzzz") // reopened by on_action
@@ -559,7 +579,7 @@ test_keymap_sheet_groups_marks_and_reloads :: proc(t: ^testing.T) {
 
 	// Primary+/ opens the sheet; bindings are those of the current focus.
 	_ = host_set_keyboard_focus(&h, PL_ROW_A)
-	pl_key(&h, sdl.K_SLASH, sdl.KMOD_LCTRL)
+	pl_key(&h, sdl.K_SLASH, primary_modifier())
 	testing.expect_value(t, h.cmd_palette.surface, Palette_Surface.Keymap)
 	up, _ := pl_find(&h, "outline.move_up")
 	testing.expect_value(t, up.keys, "Up")
@@ -572,25 +592,25 @@ test_keymap_sheet_groups_marks_and_reloads :: proc(t: ^testing.T) {
 	testing.expect_value(t, down.group, "Outline")
 	fnext, _ := pl_find(&h, "app.find_next")
 	testing.expect_value(t, fnext.group, "Other")
-	testing.expect(t, h.cmd_palette.entries[0].kind == .Group && h.cmd_palette.entries[0].label == "Edit")
+	testing.expect(t, pl_entry(&h, 0).kind == .Group && pl_entry(&h, 0).label == "Edit")
 	groups := 0
 	for e in h.cmd_palette.entries {
 		if e.kind == .Group { groups += 1 }
 	}
 	testing.expect_value(t, groups, 5) // Edit, Outline, File, Other, Help
 	// A sequence is marked.
-	testing.expect(t, fnext.chord && fnext.keys == "Ctrl+K Ctrl+N")
-	// The app binds Ctrl+S to Publish over the standard Save: both are marked.
+	testing.expect(t, fnext.chord && fnext.keys == PL_P + "K " + PL_P + "N")
+	// The app binds Primary+S to Publish over the standard Save: both are marked.
 	pub, _ := pl_find(&h, "app.publish")
-	testing.expectf(t, pub.conflict && pub.keys == "Ctrl+S" && pub.detail == "also bound to Save", "%v", pub)
-	testing.expectf(t, save.conflict && save.keys == "" && save.detail == "Ctrl+S runs Publish", "%v", save)
+	testing.expectf(t, pub.conflict && pub.keys == PL_P + "S" && pub.detail == "also bound to Save", "%v", pub)
+	testing.expectf(t, save.conflict && save.keys == "" && save.detail == PL_P + "S runs Publish", "%v", save)
 	// Searching matches keys too.
-	pl_text(&h, "ctrl+k")
+	pl_text(&h, strings.to_lower(PL_P + "k", context.temp_allocator))
 	_, fat := pl_find(&h, "app.find_next")
 	testing.expect(t, fat >= 0)
 	_, uat := pl_find(&h, "outline.move_up")
 	testing.expect_value(t, uat, -1)
-	testing.expect(t, h.cmd_palette.entries[0].kind == .Group)
+	testing.expect(t, pl_entry(&h, 0).kind == .Group)
 	pl_key(&h, sdl.K_BACKSPACE, sdl.KMOD_LCTRL)
 
 	// The user file reloads live: the open sheet follows it.
@@ -599,12 +619,12 @@ test_keymap_sheet_groups_marks_and_reloads :: proc(t: ^testing.T) {
 	testing.expect(t, keymap_poll_user(&h, 0, true))
 	testing.expect(t, host_rebuild_frame(&h))
 	up, _ = pl_find(&h, "outline.move_up")
-	testing.expect_value(t, up.keys, "Alt+Up")
+	testing.expect_value(t, up.keys, PL_ALT + "Up")
 
 	// The other surface's binding switches to it; its own closes it.
-	pl_key(&h, sdl.K_P, PL_OPEN)
+	pl_key(&h, sdl.K_P, pl_open())
 	testing.expect_value(t, h.cmd_palette.surface, Palette_Surface.Commands)
-	pl_key(&h, sdl.K_P, PL_OPEN)
+	pl_key(&h, sdl.K_P, pl_open())
 	testing.expect_value(t, h.cmd_palette.surface, Palette_Surface.Closed)
 	testing.expect(t, h.focus.has_focus && h.focus.focused_id == PL_ROW_A)
 }
@@ -642,16 +662,32 @@ test_command_palette_driver_ops :: proc(t: ^testing.T) {
 	_ = check(t, &h, `{"op":"palette-set","query":"x"}`, `"error":"Palette_Closed"`, false)
 	_ = check(t, &h, `{"op":"palette-set","surface":"menu"}`, `"error":"Invalid_Surface"`, false)
 	obj := check(t, &h, `{"op":"palette-set","surface":"commands","query":"exp"}`, `"surface":"commands"`, true)
-	rows := obj["rows"].(json.Array)
-	testing.expect(t, len(rows) >= 1)
-	first := rows[0].(json.Object)
-	testing.expect(t, first["action"].(json.String) == "app.export" && first["enabled"].(json.Boolean) == false && first["reason"].(json.String) == "Nothing to export")
+	// Checked assertions only: a failed expectation must not panic here.
+	row0 :: proc(obj: json.Object) -> json.Object {
+		rows, _ := obj["rows"].(json.Array)
+		if len(rows) == 0 {
+			return nil
+		}
+		r, _ := rows[0].(json.Object)
+		return r
+	}
+	str :: proc(o: json.Object, k: string) -> string {
+		v, _ := o[k].(json.String)
+		return v
+	}
+	flag :: proc(o: json.Object, k: string) -> (bool, bool) {
+		v, ok := o[k].(json.Boolean)
+		return v, ok
+	}
+	first := row0(obj)
+	enabled, has_enabled := flag(first, "enabled")
+	testing.expect(t, str(first, "action") == "app.export" && has_enabled && !enabled && str(first, "reason") == "Nothing to export")
 	_ = check(t, &h, `{"op":"palette-set","run":0}`, `"error":"Row_Disabled"`, false)
 	_ = check(t, &h, `{"op":"palette-set","run":99}`, `"error":"No_Row"`, false)
 	obj = check(t, &h, `{"op":"palette-set","query":"publ"}`, `"query":"publ"`, true)
-	rows = obj["rows"].(json.Array)
-	pub := rows[0].(json.Object)
-	testing.expect(t, pub["keys"].(json.String) == "Ctrl+S" && pub["conflict"].(json.Boolean))
+	pub := row0(obj)
+	conflict, _ := flag(pub, "conflict")
+	testing.expect(t, str(pub, "keys") == PL_P + "S" && conflict)
 	_ = check(t, &h, `{"op":"palette-set","run":true}`, `"ran":{"action":"app.publish"}`, true)
 	c := pl_last(&a)
 	testing.expect(t, c.name == "app.publish" && c.origin == .Driver && c.source == .Palette)
@@ -659,8 +695,7 @@ test_command_palette_driver_ops :: proc(t: ^testing.T) {
 	_ = check(t, &h, `{"op":"palette-set","surface":"commands","query":":2","run":true}`, `"ran":{"action":"slide.go","arg":"2"}`, true)
 	testing.expect(t, pl_last(&a).arg == "2")
 	obj = check(t, &h, `{"op":"palette-set","surface":"keymap"}`, `"surface":"keymap"`, true)
-	rows = obj["rows"].(json.Array)
-	testing.expect(t, rows[0].(json.Object)["kind"].(json.String) == "group")
+	testing.expect(t, str(row0(obj), "kind") == "group")
 	_ = check(t, &h, `{"op":"palette-set","highlight":0}`, `"error":"Row_Disabled"`, false)
 	_ = check(t, &h, `{"op":"palette-set","highlight":1}`, `"highlight":1`, true)
 	_ = check(t, &h, `{"op":"palette-set","surface":"closed"}`, `"surface":"closed"`, true)
@@ -668,7 +703,7 @@ test_command_palette_driver_ops :: proc(t: ^testing.T) {
 	// The actions listing and perform know the two host actions.
 	r, _ := keymap_driver_op(&h, h.frame, driver.Request{op = "actions"})
 	testing.expect(t, strings.contains(r, `"name":"dagda.show_palette","label":"Command Palette","enabled":true`), r)
-	testing.expect(t, strings.contains(r, `"keys":"Ctrl+Shift+P"`), r)
+	testing.expect(t, strings.contains(r, fmt.tprintf(`"keys":"%sShift+P"`, PL_P)), r)
 	delete(r)
 }
 
@@ -681,8 +716,8 @@ test_command_palette_off_by_default :: proc(t: ^testing.T) {
 	h: Host
 	defer pl_destroy(&a, &h)
 	if !testing.expect(t, pl_host(t, &a, &h, palette = false)) { return }
-	pl_key(&h, sdl.K_P, PL_OPEN)
-	pl_key(&h, sdl.K_SLASH, sdl.KMOD_LCTRL)
+	pl_key(&h, sdl.K_P, pl_open())
+	pl_key(&h, sdl.K_SLASH, primary_modifier())
 	testing.expect_value(t, h.cmd_palette.surface, Palette_Surface.Closed)
 	testing.expect(t, !palette_open(&h, .Commands))
 	testing.expect_value(t, keymap_resolve_action(&h, PALETTE_ACTION).kind, Keymap_Action_Kind.Unknown)
@@ -722,9 +757,9 @@ test_command_palette_accessibility_model :: proc(t: ^testing.T) {
 	testing.expect(t, container != nil && container.name == "Command Palette" && container.role == .Menu)
 	testing.expect(t, field != nil && field.role == .Text_Field && field.value == "go")
 	hi := h.cmd_palette.highlighted
-	hk := A11y_Key{h.cmd_palette.entries[hi].uid, .Palette_Row}
+	hk := A11y_Key{pl_entry(&h, hi).uid, .Palette_Row}
 	row := a11y_model_find(&m, hk)
-	testing.expect(t, row != nil && row.name == h.cmd_palette.entries[hi].label && .Focused in row.states)
+	testing.expect(t, row != nil && row.name == pl_entry(&h, hi).label && .Focused in row.states)
 	testing.expect(t, m.has_focus && m.focus == hk)
 	// Identities are distinct and none is a position.
 	for e, i in h.cmd_palette.entries {
@@ -834,7 +869,7 @@ test_command_palette_queued_press_follows_identity :: proc(t: ^testing.T) {
 	if nd := a11y_model_find(&m, key); testing.expect(t, nd != nil) {
 		a11y_apply_request(&h, {kind = .Focus, key = key}, nd)
 	}
-	testing.expect_value(t, h.cmd_palette.entries[h.cmd_palette.highlighted].name, "app.publish")
+	testing.expect_value(t, pl_entry(&h, h.cmd_palette.highlighted).name, "app.publish")
 	_ = a11y_model_update(&h, &m)
 	testing.expect(t, m.has_focus && m.focus == key)
 	_ = palette_close(&h)
@@ -856,7 +891,7 @@ test_command_palette_app_id_collision_is_not_a_row :: proc(t: ^testing.T) {
 	defer a11y_model_destroy(&m)
 
 	testing.expect(t, palette_open(&h, .Commands))
-	uid := h.cmd_palette.entries[h.cmd_palette.highlighted].uid
+	uid := pl_entry(&h, h.cmd_palette.highlighted).uid
 	for id in ([?]dagda.Object_Id{dagda.Object_Id(0xFFFF_FFFF_0000_0010), PALETTE_A11Y_ID, uid}) {
 		a.collide = id
 		testing.expect(t, host_rebuild_frame(&h))
@@ -951,7 +986,7 @@ test_command_palette_pixels_pointer_and_themes :: proc(t: ^testing.T) {
 	hv, _ := hover_target(&h, {100, 315})
 	testing.expect(t, !hv.has_target)
 	target := hi + 1
-	for target < len(h.cmd_palette.entries) && !h.cmd_palette.entries[target].enabled {
+	for target < len(h.cmd_palette.entries) && !pl_entry(&h, target).enabled {
 		target += 1
 	}
 	tr := palette_row_rect(&h, target)
@@ -960,7 +995,7 @@ test_command_palette_pixels_pointer_and_themes :: proc(t: ^testing.T) {
 	ev.motion.x, ev.motion.y = tr.x + 20, tr.y + 10
 	_ = host_dispatch_mouse_event(&h, &ev)
 	testing.expect_value(t, h.cmd_palette.highlighted, target)
-	want := h.cmd_palette.entries[target].name
+	want := pl_entry(&h, target).name
 	handled := a.handled
 	_ = pl_mouse(&h, .MOUSE_BUTTON_DOWN, tr.x + 20, tr.y + 10)
 	testing.expect_value(t, pl_last(&a).name, want)
@@ -1056,13 +1091,13 @@ test_command_palette_owns_input_over_keytips_and_scoped_keys :: proc(t: ^testing
 		_ = host_set_keyboard_focus(&h, PL_ROW_A)
 		hint_key(&h, mac)
 		testing.expect(t, h.keytips.active)
-		pl_key(&h, sdl.K_P, PL_OPEN)
+		pl_key(&h, sdl.K_P, pl_open())
 		testing.expectf(t, !h.keytips.active && h.cmd_palette.surface == .Commands, "mac=%v: key", mac)
 		pl_key(&h, sdl.K_ESCAPE)
 		testing.expect(t, !h.keytips.active && h.cmd_palette.surface == .Closed)
 		// Primary+/ opens the sheet from hints the same way.
 		hint_key(&h, mac)
-		pl_key(&h, sdl.K_SLASH, sdl.KMOD_LCTRL)
+		pl_key(&h, sdl.K_SLASH, primary_modifier())
 		testing.expect(t, !h.keytips.active && h.cmd_palette.surface == .Keymap)
 		_ = palette_close(&h)
 
