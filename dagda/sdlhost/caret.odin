@@ -113,7 +113,7 @@ editing_field_palette :: proc(colors: Editing_Colors, text, background: sdl.Colo
 @(private = "package")
 editing_draw_run :: proc(
 	font: ^Font, r: ^sdl.Renderer, text: string, x, baseline, px: f32,
-	style: Font_Style_Face, color: sdl.Color, palette: Editing_Draw_Palette,
+	style: Run_Face, color: sdl.Color, palette: Editing_Draw_Palette,
 	sel_start, sel_end: int, scale_x, scale_y: f32,
 ) {
 	start, end := clamp(sel_start, 0, len(text)), clamp(sel_end, 0, len(text))
@@ -125,7 +125,7 @@ editing_draw_run :: proc(
 			return
 		}
 	}
-	font_draw_text_baseline(font, r, text, x, baseline, px, style, color, scale_x, scale_y)
+	font_draw_text_baseline_face(font, r, text, x, baseline, px, style, color, scale_x, scale_y)
 }
 
 // editing_draw_shaped_run is editing_draw_run for a run already shaped in its
@@ -158,9 +158,9 @@ editing_draw_selection :: proc(
 ) {
 	spans := make([dynamic]Shaped_Span, 0, 4)
 	defer delete(spans)
-	text_spans(font, text, px, .Regular, a, b, &spans)
+	text_spans(font, text, px, {}, a, b, &spans)
 	if extra_w > 0 {
-		end_x := text_caret_x(font, text, px, .Regular, len(text))
+		end_x := text_caret_x(font, text, px, {}, len(text))
 		append(&spans, Shaped_Span{end_x, end_x + extra_w})
 	}
 	set_edit_color(r, palette.selection)
@@ -183,9 +183,9 @@ editing_draw_preedit_line :: proc(
 ) {
 	spans := make([dynamic]Shaped_Span, 0, 4)
 	defer delete(spans)
-	text_spans(font, display, px, .Regular, pre_start, pre_start + pre_len, &spans)
+	text_spans(font, display, px, {}, pre_start, pre_start + pre_len, &spans)
 	if len(spans) == 0 {
-		cx := text_caret_x(font, display, px, .Regular, pre_start)
+		cx := text_caret_x(font, display, px, {}, pre_start)
 		append(&spans, Shaped_Span{cx, cx})
 	}
 	for sp in spans {
@@ -200,8 +200,8 @@ editing_draw_preedit_line :: proc(
 	}
 	if len(display) > 0 {
 		ranges := [1]Color_Range{{pre_start, pre_start + pre_len, palette.preedit_text}}
-		baseline := y + font_ascender_styled(font, px, .Regular)
-		text_draw_colored(font, r, display, x, baseline, px, .Regular, palette.text, ranges[:], scale_x, scale_y)
+		baseline := y + font_ascender_face(font, px, {})
+		text_draw_colored(font, r, display, x, baseline, px, {}, palette.text, ranges[:], scale_x, scale_y)
 	}
 }
 

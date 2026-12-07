@@ -199,7 +199,7 @@ test_paragraph_cache_limits_allocation_and_face_changes :: proc(t: ^testing.T) {
 	font_destroy(&ref)
 	if !testing.expect(t, font_init_with_paths(&ref, fallback)) { return }
 	for face in Font_Style_Face {
-		testing.expect(t, glyph_equal(font_get_glyph_styled(&font, 'W', 30, face), font_get_glyph_styled(&ref, 'W', 30, face)))
+		testing.expect(t, glyph_equal(font_get_glyph_face(&font, 'W', 30, {style = face}), font_get_glyph_face(&ref, 'W', 30, {style = face})))
 	}
 }
 

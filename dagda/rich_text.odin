@@ -8,12 +8,28 @@ import "core:unicode/utf8"
 // font_size is in logical points (canvas units for a canvas frame, window
 // points for a flow frame); non-positive or non-finite values are treated as
 // omitted.
+//
+// font_family names a font family for the run, such as "DejaVu Serif"
+// (#219). It is matched without regard to case, and ignoring surrounding
+// spaces, against the families the app registers (sdlhost.App.font_families),
+// then against the system's installed families (Linux only for now).
+//
+//   - Omitted, or blank: the run inherits the element's default family
+//     (sdlhost.App.text_families), or the host's UI font without one.
+//   - Named but not found: the run uses the host's UI font directly, NOT the
+//     element's default family.
+//
+// In every case characters the chosen face cannot draw come from the UI
+// font's fallback chain, so text never goes missing. Bold and italic pick
+// the family's bold and italic faces, or its regular face when it has none.
+// The string is borrowed like the span itself.
 Text_Style :: struct {
-	bold:      Maybe(bool),
-	italic:    Maybe(bool),
-	underline: Maybe(bool),
-	font_size: Maybe(f32),
-	color:     Maybe(Color),
+	bold:        Maybe(bool),
+	italic:      Maybe(bool),
+	underline:   Maybe(bool),
+	font_size:   Maybe(f32),
+	color:       Maybe(Color),
+	font_family: Maybe(string),
 }
 
 // Text_Style_Span applies style to committed UTF-8 byte range [start, end).
@@ -61,11 +77,34 @@ text_style_font_size :: proc(s: Text_Style) -> (size: f32, ok: bool) {
 	return v, true
 }
 
-// text_style_sanitize drops an invalid font_size, leaving it omitted.
+// text_style_font_family returns the explicit family when it is not blank.
+text_style_font_family :: proc(s: Text_Style) -> (family: string, ok: bool) {
+	v, has := s.font_family.?
+	if !has || len(text_family_trim(v)) == 0 {
+		return "", false
+	}
+	return text_family_trim(v), true
+}
+
+// text_family_trim strips the ASCII spaces and tabs around a family name.
+text_family_trim :: proc(name: string) -> string {
+	a, b := 0, len(name)
+	for a < b && (name[a] == ' ' || name[a] == '\t') { a += 1 }
+	for b > a && (name[b - 1] == ' ' || name[b - 1] == '\t') { b -= 1 }
+	return name[a:b]
+}
+
+// text_style_sanitize drops an invalid font_size or a blank font_family,
+// leaving it omitted, and trims the family name.
 text_style_sanitize :: proc(s: Text_Style) -> Text_Style {
 	out := s
 	if _, ok := text_style_font_size(s); !ok {
 		out.font_size = nil
+	}
+	if f, ok := text_style_font_family(s); ok {
+		out.font_family = f
+	} else {
+		out.font_family = nil
 	}
 	return out
 }
@@ -77,7 +116,8 @@ text_style_is_set :: proc(s: Text_Style) -> bool {
 	_, has_underline := s.underline.?
 	_, has_size := text_style_font_size(s)
 	_, has_color := s.color.?
-	return has_bold || has_italic || has_underline || has_size || has_color
+	_, has_family := text_style_font_family(s)
+	return has_bold || has_italic || has_underline || has_size || has_color || has_family
 }
 
 // text_style_span_valid reports whether span names a non-empty grapheme-aligned
@@ -112,6 +152,26 @@ styled_text_of :: proc(frame: Frame, id: Object_Id) -> (entry: Styled_Text_Entry
 		}
 	}
 	return {}, false
+}
+
+// Text_Family_Entry gives the Label element id a default font family (#219):
+// runs without their own Text_Style.font_family, and text typed or composed
+// with no family in its typing style, use it. family is borrowed like the
+// table that holds it (sdlhost.App.text_families).
+Text_Family_Entry :: struct {
+	id:     Object_Id,
+	family: string,
+}
+
+// text_family_of returns the default font family of element id in frame,
+// trimmed, or "" when it has none.
+text_family_of :: proc(frame: Frame, id: Object_Id) -> string {
+	for e in frame.text_families {
+		if e.id == id {
+			return text_family_trim(e.family)
+		}
+	}
+	return ""
 }
 
 // text_wraps reports whether the element soft-wraps its paragraphs into

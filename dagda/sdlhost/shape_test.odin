@@ -93,7 +93,7 @@ test_shape_clusters_marks_and_joining :: proc(t: ^testing.T) {
 		return
 	}
 	defer font_destroy(&font)
-	line := shape_line(&font, MIXED, 20, .Regular)
+	line := shape_line(&font, MIXED, 20, {})
 	if !testing.expect(t, line != nil) {
 		return
 	}
@@ -122,9 +122,9 @@ test_shape_clusters_marks_and_joining :: proc(t: ^testing.T) {
 	// Arabic letters are RTL clusters and use joined (contextual) glyphs: the
 	// shaped meem differs from the isolated meem.
 	meem := len("Hi ")
-	alone := shape_line(&font, "م", 20, .Regular)
+	alone := shape_line(&font, "م", 20, {})
 	alone_id := alone.glyphs[0].id
-	line = shape_line(&font, MIXED, 20, .Regular)
+	line = shape_line(&font, MIXED, 20, {})
 	joined_id: u16
 	for g in line.glyphs {
 		if line.clusters[g.cluster].start == meem {
@@ -153,7 +153,7 @@ test_shape_caret_hit_round_trip_on_cluster_boundaries :: proc(t: ^testing.T) {
 		return
 	}
 	defer font_destroy(&font)
-	line := shape_line(&font, MIXED, 20, .Regular)
+	line := shape_line(&font, MIXED, 20, {})
 	if !testing.expect(t, line != nil) {
 		return
 	}
@@ -200,7 +200,7 @@ test_shape_selection_spans_and_visual_moves :: proc(t: ^testing.T) {
 		return
 	}
 	defer font_destroy(&font)
-	line := shape_line(&font, MIXED, 20, .Regular)
+	line := shape_line(&font, MIXED, 20, {})
 	if !testing.expect(t, line != nil) {
 		return
 	}
@@ -252,7 +252,7 @@ test_shape_line_breaks_keep_clusters :: proc(t: ^testing.T) {
 	}
 	defer font_destroy(&font)
 	text := "Alpha مرحبا بالعالم ééé 漢字漢字漢字 omega"
-	line := shape_line(&font, text, 20, .Regular)
+	line := shape_line(&font, text, 20, {})
 	if !testing.expect(t, line != nil) {
 		return
 	}
@@ -314,7 +314,7 @@ test_shape_allocation_failures_release_partial_state :: proc(t: ^testing.T) {
 		off := Shaper{failed = true}
 		font_shaper_destroy(&font)
 		font.shaper = &off
-		_ = font_measure_width_styled(&font, text, 20, .Regular)
+		_ = font_measure_width_face(&font, text, 20, {})
 		font.shaper = nil
 	}
 	completed := false
@@ -333,7 +333,7 @@ test_shape_allocation_failures_release_partial_state :: proc(t: ^testing.T) {
 		font.allocator = failing
 		{
 			context.allocator = failing
-			line := shape_line(&font, text, 20, .Regular)
+			line := shape_line(&font, text, 20, {})
 			if line != nil {
 				testing.expect(t, len(line.clusters) > 0 && len(line.glyphs) > 0)
 				for c in line.clusters {
@@ -349,14 +349,14 @@ test_shape_allocation_failures_release_partial_state :: proc(t: ^testing.T) {
 				_ = shaped_break_lines(line, 60, &breaks)
 				delete(breaks)
 				// Wrapped continuation of the same paragraph.
-				_ = shape_line_range(&font, text, len("Hi "), len(text), 20, .Regular)
+				_ = shape_line_range(&font, text, len("Hi "), len(text), 20, {})
 			}
 			display, owned := splice_preedit(text, 4, 4, "にほ")
 			testing.expect(t, owned || display == text)
 			if owned {
 				delete(display)
 			}
-			_ = text_caret_x(&font, text, 20, .Regular, len(text))
+			_ = text_caret_x(&font, text, 20, {}, len(text))
 		}
 		font_shaper_destroy(&font)
 		shape_kbts_allocator_override = nil
@@ -775,7 +775,7 @@ test_styled_soft_wrap_layout :: proc(t: ^testing.T) {
 		hang: f32
 		for run in layout.runs[ln.run_start:ln.run_end] {
 			if ln.soft_end && run.byte_end == ln.byte_end && text[ln.byte_end - 1] == ' ' {
-				hang = font_measure_width_styled(&font, " ", run.px, run.style)
+				hang = font_measure_width_face(&font, " ", run.px, run.style)
 			}
 		}
 		testing.expectf(t, ln.width - hang <= layout.view_w + 0.5, "line [%d, %d): width %v, hanging %v, view %v",
@@ -792,10 +792,10 @@ test_styled_soft_wrap_layout :: proc(t: ^testing.T) {
 	l0, l1 := layout.lines[0], layout.lines[1]
 	bold_end0, bold_start1 := false, false
 	for run in layout.runs[l0.run_start:l0.run_end] {
-		bold_end0 ||= run.style == .Bold && run.byte_end == word
+		bold_end0 ||= run.style.style == .Bold && run.byte_end == word
 	}
 	for run in layout.runs[l1.run_start:l1.run_end] {
-		bold_start1 ||= run.style == .Bold && run.byte_start == word
+		bold_start1 ||= run.style.style == .Bold && run.byte_start == word
 	}
 	testing.expect(t, bold_end0 && bold_start1, "the bold span is cut at the soft break")
 

@@ -452,12 +452,12 @@ text_edit_content_metrics :: proc(
 			display, spliced := splice_preedit(committed, sel_start, sel_end, te.session.preedit)
 			defer if spliced { delete(display) }
 			caret_bytes := spliced ? text_edit_preedit_caret_bytes(&te.session) : 0
-			return font_measure_width(font, display, px), text_caret_x(font, display, px, .Regular, sel_start + caret_bytes), 1, 0
+			return font_measure_width(font, display, px), text_caret_x(font, display, px, {}, sel_start + caret_bytes), 1, 0
 		}
 		content_w = font_measure_width(font, committed, px)
 		if is_active && te != nil {
 			caret_off := clamp(te.session.caret, 0, len(committed))
-			caret_content_x = text_caret_x(font, committed, px, .Regular, caret_off, text_edit_affinity(te))
+			caret_content_x = text_caret_x(font, committed, px, {}, caret_off, text_edit_affinity(te))
 		}
 		return content_w, caret_content_x, 1, 0
 	}
@@ -493,7 +493,7 @@ text_edit_content_metrics :: proc(
 				defer if spliced { delete(display) }
 				content_w = max(content_w, font_measure_width(font, display, px))
 				caret_bytes := spliced ? text_edit_preedit_caret_bytes(&te.session) : 0
-				caret_content_x = text_caret_x(font, display, px, .Regular, sel_start - line_start + caret_bytes)
+				caret_content_x = text_caret_x(font, display, px, {}, sel_start - line_start + caret_bytes)
 				caret_line = start_line
 			} else if line_idx < start_line || line_idx > end_line {
 				lw := font_measure_width(font, committed[line_start:line_end], px)
@@ -516,7 +516,7 @@ text_edit_content_metrics :: proc(
 		caret_line = text_edit_line_index_at(committed, caret_off)
 		ls := dagda.line_start_offset(committed, caret_off)
 		le := dagda.line_end_offset(committed, caret_off)
-		caret_content_x = text_caret_x(font, committed[ls:le], px, .Regular, caret_off - ls, text_edit_affinity(te))
+		caret_content_x = text_caret_x(font, committed[ls:le], px, {}, caret_off - ls, text_edit_affinity(te))
 	}
 	return content_w, caret_content_x, total_lines, caret_line
 }
@@ -766,7 +766,7 @@ text_edit_preedit_line :: proc(
 		return "", false, 0, 0, px, false
 	}
 	at = s - ls
-	origin = caret_x - text_caret_x(font, display, px, .Regular, at + text_edit_preedit_caret_bytes(&te.session), .Backward)
+	origin = caret_x - text_caret_x(font, display, px, {}, at + text_edit_preedit_caret_bytes(&te.session), .Backward)
 	return display, owned, at, origin, px, true
 }
 
@@ -806,7 +806,7 @@ text_edit_active_clause_x :: proc(
 	z := at + rune_offset_to_bytes(preedit, ss + sl)
 	spans := make([dynamic]Shaped_Span, 0, 4)
 	defer delete(spans)
-	text_spans(font, display, px, .Regular, a, z, &spans)
+	text_spans(font, display, px, {}, a, z, &spans)
 	if len(spans) == 0 {
 		return
 	}
@@ -991,7 +991,7 @@ text_edit_hit_test_offset :: proc(
 	}
 	if !multiline {
 		text_x, _, px := text_edit_layout(frame, bounds, zoomed)
-		offset, aff := text_hit_test(font, text, px, .Regular, point_x - (text_x - scroll_x))
+		offset, aff := text_hit_test(font, text, px, {}, point_x - (text_x - scroll_x))
 		if affinity_out != nil { affinity_out^ = aff }
 		return offset
 	}
@@ -1003,7 +1003,7 @@ text_edit_hit_test_offset :: proc(
 	if !ok {
 		return len(text)
 	}
-	rel, aff := text_hit_test(font, text[span.start:span.end], px, .Regular, point_x - (text_x - scroll_x))
+	rel, aff := text_hit_test(font, text[span.start:span.end], px, {}, point_x - (text_x - scroll_x))
 	if affinity_out != nil { affinity_out^ = aff }
 	return span.start + rel
 }
@@ -1168,7 +1168,7 @@ text_edit_drag_move :: proc(
 		} else if move_x >= vis.x + vis.width {
 			rel_x = 1e9
 		}
-		offset, aff = text_hit_test(font, el.text, px, .Regular, rel_x)
+		offset, aff = text_hit_test(font, el.text, px, {}, rel_x)
 	} else {
 		if move_y <= vis.y && move_x <= vis.x {
 			offset = 0
@@ -1474,7 +1474,7 @@ text_edit_move_vertical :: proc(
 	if !te.has_preferred_x {
 		cur_start := dagda.line_start_offset(text, base_off)
 		cur_end := dagda.line_end_offset(text, base_off)
-		te.preferred_x = text_caret_x(font, text[cur_start:cur_end], px, .Regular, base_off - cur_start)
+		te.preferred_x = text_caret_x(font, text[cur_start:cur_end], px, {}, base_off - cur_start)
 		te.has_preferred_x = true
 	}
 	num_lines := text_edit_line_count(text)
@@ -1532,8 +1532,8 @@ text_edit_move_visual :: proc(
 		// caret's line; across lines the logical end is also the visual one).
 		target := dir < 0 ? a : b
 		if a >= ls && b <= le {
-			xa := text_caret_x(font, line, px, .Regular, a - ls)
-			xb := text_caret_x(font, line, px, .Regular, b - ls)
+			xa := text_caret_x(font, line, px, {}, a - ls)
+			xb := text_caret_x(font, line, px, {}, b - ls)
 			if (dir < 0) == (xb < xa) {
 				target = b
 			} else {
@@ -1543,7 +1543,7 @@ text_edit_move_visual :: proc(
 		te.session.caret, te.session.anchor = target, target
 		return true
 	}
-	rel, aff := text_visual_move(font, line, px, .Regular, caret - ls, text_edit_affinity(te), dir)
+	rel, aff := text_visual_move(font, line, px, {}, caret - ls, text_edit_affinity(te), dir)
 	next := ls + rel
 	if next == caret && aff == text_edit_affinity(te) {
 		// At a visual line edge: continue to the adjacent line logically.
@@ -2377,8 +2377,8 @@ text_edit_draw :: proc(
 				editing_draw_selection(&h.font, r, committed, sel_start, sel_end, draw_x, ty, px, caret_h, 0, palette, scale_x, scale_y)
 			}
 			if len(committed) > 0 {
-				baseline := ty + font_ascender_styled(&h.font, px, .Regular)
-				editing_draw_run(&h.font, r, committed, draw_x, baseline, px, .Regular, palette.text, palette, sel_start, sel_end, scale_x, scale_y)
+				baseline := ty + font_ascender_face(&h.font, px, {})
+				editing_draw_run(&h.font, r, committed, draw_x, baseline, px, {}, palette.text, palette, sel_start, sel_end, scale_x, scale_y)
 			} else if show_placeholder {
 				font_draw_text(&h.font, r, ph_entry.text, draw_x, ty, px, ph_color, scale_x, scale_y)
 			}
@@ -2447,8 +2447,8 @@ text_edit_draw :: proc(
 
 					line_text := committed[line_start:line_end]
 					if len(line_text) > 0 {
-						baseline := line_y + font_ascender_styled(&h.font, mpx, .Regular)
-						editing_draw_run(&h.font, r, line_text, draw_x, baseline, mpx, .Regular, palette.text, palette, sel_start - line_start, sel_end - line_start, scale_x, scale_y)
+						baseline := line_y + font_ascender_face(&h.font, mpx, {})
+						editing_draw_run(&h.font, r, line_text, draw_x, baseline, mpx, {}, palette.text, palette, sel_start - line_start, sel_end - line_start, scale_x, scale_y)
 					}
 				}
 			}

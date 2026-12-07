@@ -15,6 +15,13 @@ import sdl "vendor:sdl3"
 // and App.field_editing_colors: keep the backing array valid until
 // sdlhost.run returns, and refresh entries only from the host-thread builder.
 // Applied only at a collapsed caret; ignored over a non-empty selection.
+//
+// style.font_family (#219): nil inherits the family of the surrounding text,
+// as the other fields do; a name picks that family; an explicitly empty (or
+// blank) string asks for the element's default family (App.text_families),
+// or the UI font when it has none, for example after choosing "Default"
+// from a family dropdown at the end of a run in another family. (A blank
+// family in a span, by contrast, is no style and is dropped.)
 Typing_Style_Entry :: struct {
 	id:    dagda.Object_Id,
 	style: dagda.Text_Style,
@@ -43,8 +50,38 @@ host_resolve_styled_texts :: proc(h: ^Host) -> bool {
 	clear(&h.styled_text_spans)
 	clear(&h.styled_text_aligns)
 	clear(&h.text_edit.typing_styles)
+	clear(&h.text_families)
 	h.frame.styled_texts = nil
+	h.frame.text_families = nil
 	h.frame.wrap_text_targets = h.app.wrap_text_targets
+	h.font.registered = h.app.font_families
+
+	// Default families (#219): the first entry for a Label wins; a blank
+	// family is no entry. Each family is looked up (and its files opened)
+	// here, before layout, so the faces exist when text is measured.
+	family_outer: for entry in h.app.text_families {
+		name := dagda.text_family_trim(entry.family)
+		if len(name) == 0 {
+			continue
+		}
+		for seen in h.text_families {
+			if seen.id == entry.id {
+				continue family_outer
+			}
+		}
+		el, found := dagda.find(h.frame, entry.id)
+		if !found || el.kind != .Label || el.window_overlay {
+			continue
+		}
+		_ = font_family_index(&h.font, name)
+		prev_f := len(h.text_families)
+		f_cnt, f_err := append(&h.text_families, dagda.Text_Family_Entry{id = entry.id, family = name})
+		if f_err != nil || f_cnt != 1 || len(h.text_families) != prev_f + 1 {
+			clear(&h.text_families)
+			return false
+		}
+	}
+	h.frame.text_families = h.text_families[:]
 
 	for entry in h.app.typing_styles {
 		if typing_style_of(h.text_edit.typing_styles[:], entry.id) != nil {
@@ -55,8 +92,18 @@ host_resolve_styled_texts :: proc(h: ^Host) -> bool {
 			continue
 		}
 		san := dagda.text_style_sanitize(entry.style)
-		if !dagda.text_style_is_set(san) {
+		// An explicitly blank family means "the element's default family"
+		// here (see Typing_Style_Entry); keep it as "" rather than nil.
+		requests_default := false
+		if raw, has := entry.style.font_family.?; has && len(dagda.text_family_trim(raw)) == 0 {
+			san.font_family = ""
+			requests_default = true
+		}
+		if !dagda.text_style_is_set(san) && !requests_default {
 			continue
+		}
+		if fam, has_fam := dagda.text_style_font_family(san); has_fam {
+			_ = font_family_index(&h.font, fam)
 		}
 		prev_t := len(h.text_edit.typing_styles)
 		t_cnt, t_err := append(&h.text_edit.typing_styles, Typing_Style_Entry{id = entry.id, style = san})
@@ -66,7 +113,7 @@ host_resolve_styled_texts :: proc(h: ^Host) -> bool {
 		}
 	}
 
-	if len(h.app.styled_texts) == 0 && len(h.text_edit.typing_styles) == 0 && len(h.app.wrap_text_targets) == 0 {
+	if len(h.app.styled_texts) == 0 && len(h.text_edit.typing_styles) == 0 && len(h.app.wrap_text_targets) == 0 && len(h.text_families) == 0 {
 		paragraph_cache_clear(&h.font.paragraph_cache)
 		return true
 	}
@@ -101,6 +148,9 @@ host_resolve_styled_texts :: proc(h: ^Host) -> bool {
 				end   = span.end,
 				style = dagda.text_style_sanitize(span.style),
 			}
+			if fam, has_fam := dagda.text_style_font_family(sanitized.style); has_fam {
+				_ = font_family_index(&h.font, fam)
+			}
 			prev_len := len(h.styled_text_spans)
 			count, alloc_err := append(&h.styled_text_spans, sanitized)
 			if alloc_err != nil || count != 1 || len(h.styled_text_spans) != prev_len + 1 {
@@ -129,7 +179,7 @@ host_resolve_styled_texts :: proc(h: ^Host) -> bool {
 		}
 		align_count := len(h.styled_text_aligns) - align_start
 
-		if span_count == 0 && align_count == 0 && !dagda.text_wraps(h.frame, entry.id) && typing_style_of(h.text_edit.typing_styles[:], entry.id) == nil {
+		if span_count == 0 && align_count == 0 && !dagda.text_wraps(h.frame, entry.id) && typing_style_of(h.text_edit.typing_styles[:], entry.id) == nil && len(dagda.text_family_of(h.frame, entry.id)) == 0 {
 			continue
 		}
 		prev_p := len(pending)
@@ -158,6 +208,23 @@ host_resolve_styled_texts :: proc(h: ^Host) -> bool {
 		}
 		prev_p := len(pending)
 		p_count, p_err := append(&pending, Pending_Entry{id = ts.id})
+		if p_err != nil || p_count != 1 || len(pending) != prev_p + 1 {
+			clear(&h.styled_texts)
+			clear(&h.styled_text_spans)
+			clear(&h.styled_text_aligns)
+			return false
+		}
+	}
+
+	// Labels with a default family use the styled layout even without spans.
+	family_pending: for tf in h.text_families {
+		for seen in pending {
+			if seen.id == tf.id {
+				continue family_pending
+			}
+		}
+		prev_p := len(pending)
+		p_count, p_err := append(&pending, Pending_Entry{id = tf.id})
 		if p_err != nil || p_count != 1 || len(pending) != prev_p + 1 {
 			clear(&h.styled_texts)
 			clear(&h.styled_text_spans)
@@ -212,7 +279,7 @@ host_resolve_styled_texts :: proc(h: ^Host) -> bool {
 @(private = "package")
 Resolved_Run_Style :: struct {
 	px:        f32,
-	style:     Font_Style_Face,
+	style:     Run_Face,
 	underline: bool,
 	color:     sdl.Color,
 	has_color: bool,
@@ -226,7 +293,7 @@ Styled_Run :: struct {
 	width:             f32,
 	px:                f32,
 	ascender:          f32,
-	style:             Font_Style_Face,
+	style:             Run_Face,
 	underline:         bool,
 	color:             sdl.Color,
 	is_preedit:        bool,
@@ -598,8 +665,11 @@ styled_resolve_byte_style :: proc(
 	base_px: f32,
 	canvas_scale: f32,
 	base_color: sdl.Color,
+	font: ^Font = nil,
+	base_family: u8 = 0,
 ) -> (resolved: Resolved_Run_Style, next_change: int) {
 	next_change = max(int)
+	family := base_family
 	bold := false
 	italic := false
 	underline := false
@@ -620,11 +690,16 @@ styled_resolve_byte_style :: proc(
 				col = {c.r, c.g, c.b, c.a}
 				has_color = true
 			}
+			// An explicit family the host cannot find resolves to the UI font
+			// (0), the same as the rest of the fallback chain.
+			if name, ok := dagda.text_style_font_family(span.style); ok && font != nil {
+				family = font_family_index(font, name)
+			}
 		}
 	}
 	return {
 		px        = px,
-		style     = font_style_face(bold, italic),
+		style     = {style = font_style_face(bold, italic), family = family},
 		underline = underline,
 		color     = col,
 		has_color = has_color,
@@ -653,31 +728,41 @@ styled_resolve_insertion_style :: proc(
 	canvas_scale: f32,
 	base_color: sdl.Color,
 	typing_style: Maybe(dagda.Text_Style) = nil,
+	font: ^Font = nil,
+	base_family: u8 = 0,
 ) -> Resolved_Run_Style {
 	res := Resolved_Run_Style{
 		px        = base_px,
-		style     = .Regular,
+		style     = {family = base_family},
 		underline = false,
 		color     = base_color,
 		has_color = false,
 	}
 	if sel_start < sel_end && sel_start < len(committed) {
-		res, _ = styled_resolve_byte_style(styled.spans, sel_start, base_px, canvas_scale, base_color)
+		res, _ = styled_resolve_byte_style(styled.spans, sel_start, base_px, canvas_scale, base_color, font, base_family)
 		return res
 	}
 	// Collapsed caret.
 	if sel_start > 0 && committed[sel_start - 1] != '\n' {
 		prev := dagda.prev_grapheme_boundary(committed, sel_start)
-		res, _ = styled_resolve_byte_style(styled.spans, prev, base_px, canvas_scale, base_color)
+		res, _ = styled_resolve_byte_style(styled.spans, prev, base_px, canvas_scale, base_color, font, base_family)
 	} else if sel_start < len(committed) && committed[sel_start] != '\n' {
-		res, _ = styled_resolve_byte_style(styled.spans, sel_start, base_px, canvas_scale, base_color)
+		res, _ = styled_resolve_byte_style(styled.spans, sel_start, base_px, canvas_scale, base_color, font, base_family)
 	}
 	if ts, has_ts := typing_style.?; has_ts {
-		bold := res.style == .Bold || res.style == .Bold_Italic
-		italic := res.style == .Italic || res.style == .Bold_Italic
+		bold := res.style.style == .Bold || res.style.style == .Bold_Italic
+		italic := res.style.style == .Italic || res.style.style == .Bold_Italic
 		if b, ok := ts.bold.?; ok { bold = b }
 		if it, ok := ts.italic.?; ok { italic = it }
-		res.style = font_style_face(bold, italic)
+		res.style.style = font_style_face(bold, italic)
+		if raw, has := ts.font_family.?; has {
+			name := dagda.text_family_trim(raw)
+			if len(name) == 0 {
+				res.style.family = base_family // explicitly the element's default
+			} else if font != nil {
+				res.style.family = font_family_index(font, name)
+			}
+		}
 		if ul, ok := ts.underline.?; ok { res.underline = ul }
 		if sz, ok := dagda.text_style_font_size(ts); ok {
 			res.px = max(sz * canvas_scale, 1)
@@ -703,6 +788,7 @@ styled_append_committed_runs :: proc(
 	max_px: ^f32,
 	max_asc: ^f32,
 	cached: []Paragraph_Cluster = nil,
+	base_family: u8 = 0,
 ) -> (measured: bool) {
 	if seg_start >= seg_end {
 		return
@@ -752,17 +838,17 @@ styled_append_committed_runs :: proc(
 			abs_end += len(cluster)
 		}
 		if abs_start >= next_change {
-			st, next_change = styled_resolve_byte_style(spans, abs_start, base_px, canvas_scale, base_color)
+			st, next_change = styled_resolve_byte_style(spans, abs_start, base_px, canvas_scale, base_color, font, base_family)
 		}
 		cw: f32
 		if cached != nil && cached[i].px == st.px && cached[i].style == st.style {
 			cw = cached[i].width
 		} else {
-			cw = font_measure_width_styled(font, committed[abs_start:abs_end], st.px, st.style)
+			cw = font_measure_width_face(font, committed[abs_start:abs_end], st.px, st.style)
 			measured = true
 			if cached != nil {
 				cached[i].px, cached[i].style, cached[i].width = st.px, st.style, cw
-				cached[i].ascender = font_ascender_styled(font, st.px, st.style)
+				cached[i].ascender = font_ascender_face(font, st.px, st.style)
 			}
 		}
 		if !has_open || st != open_style {
@@ -773,7 +859,7 @@ styled_append_committed_runs :: proc(
 			open_start = abs_start
 			open_style = st
 			open_width = 0
-			open_asc = cached != nil ? cached[i].ascender : font_ascender_styled(font, st.px, st.style)
+			open_asc = cached != nil ? cached[i].ascender : font_ascender_face(font, st.px, st.style)
 		}
 		open_end = abs_end
 		open_width += cw
@@ -845,7 +931,9 @@ styled_text_layout_build :: proc(
 	end_line := composing ? text_edit_line_index_at(committed, layout.sel_end) : -1
 
 	field := paragraph_cache_field(&font.paragraph_cache, styled.id, font.allocator)
-	base_asc := font_ascender_styled(font, base_px, .Regular)
+	// The element's default family (#219) is the base every run inherits.
+	base_family := font_family_index(font, dagda.text_family_of(frame, styled.id))
+	base_asc := font_ascender_face(font, base_px, {family = base_family})
 	cur_y: f32 = 0
 	line_idx := 0
 	line_start := 0
@@ -867,12 +955,12 @@ styled_text_layout_build :: proc(
 				vis_byte_end = dagda.line_end_offset(committed, layout.sel_end)
 				max_px = 0
 				max_asc = 0
-				styled_append_committed_runs(&layout, font, committed, line_start, layout.sel_start, styled.spans, base_px, canvas_scale, base_color, &pen_x, &max_px, &max_asc)
+				styled_append_committed_runs(&layout, font, committed, line_start, layout.sel_start, styled.spans, base_px, canvas_scale, base_color, &pen_x, &max_px, &max_asc, nil, base_family)
 				// Measure transient IME preedit in the effective insertion style so
 				// glyphs, baseline, and caret match committed text on accept.
-				pre_style := styled_resolve_insertion_style(committed, styled, layout.sel_start, layout.sel_end, base_px, canvas_scale, base_color, typing_style)
-				pre_w := font_measure_width_styled(font, preedit, pre_style.px, pre_style.style)
-				pre_asc := font_ascender_styled(font, pre_style.px, pre_style.style)
+				pre_style := styled_resolve_insertion_style(committed, styled, layout.sel_start, layout.sel_end, base_px, canvas_scale, base_color, typing_style, font, base_family)
+				pre_w := font_measure_width_face(font, preedit, pre_style.px, pre_style.style)
+				pre_asc := font_ascender_face(font, pre_style.px, pre_style.style)
 				append(&layout.runs, Styled_Run{
 					byte_start        = 0,
 					byte_end          = len(preedit),
@@ -889,7 +977,7 @@ styled_text_layout_build :: proc(
 				pen_x += pre_w
 				if pre_style.px > max_px { max_px = pre_style.px }
 				if pre_asc > max_asc { max_asc = pre_asc }
-				styled_append_committed_runs(&layout, font, committed, layout.sel_end, vis_byte_end, styled.spans, base_px, canvas_scale, base_color, &pen_x, &max_px, &max_asc)
+				styled_append_committed_runs(&layout, font, committed, layout.sel_end, vis_byte_end, styled.spans, base_px, canvas_scale, base_color, &pen_x, &max_px, &max_asc, nil, base_family)
 				if max_px <= 0 {
 					max_px = base_px
 					max_asc = base_asc
@@ -900,7 +988,7 @@ styled_text_layout_build :: proc(
 				if line_start < line_end {
 					max_px = 0
 					max_asc = 0
-					measured := styled_append_committed_runs(&layout, font, committed, line_start, line_end, styled.spans, base_px, canvas_scale, base_color, &pen_x, &max_px, &max_asc, cached)
+					measured := styled_append_committed_runs(&layout, font, committed, line_start, line_end, styled.spans, base_px, canvas_scale, base_color, &pen_x, &max_px, &max_asc, cached, base_family)
 					when ODIN_TEST && #config(DAGDA_PARAGRAPH_BENCH, false) {
 						if measured { paragraph_bench_measurements += 1 }
 					}
@@ -999,7 +1087,7 @@ styled_text_layout_build :: proc(
 							piece.byte_end = run.byte_start + (e - run.disp_start)
 							piece.disp_start, piece.disp_end = a, e
 							if a != run.disp_start || e != run.disp_end {
-								piece.width = font_measure_width_styled(font, layout.committed[piece.byte_start:piece.byte_end], piece.px, piece.style)
+								piece.width = font_measure_width_face(font, layout.committed[piece.byte_start:piece.byte_end], piece.px, piece.style)
 							}
 							b_start = min(b_start, piece.byte_start)
 							b_end = max(b_end, piece.byte_end)
@@ -1077,7 +1165,7 @@ styled_layout_offset_x_in_line :: proc(layout: ^Styled_Text_Layout, font: ^Font,
 		// Empty line, or an offset with no committed run: the paragraph's
 		// starting edge.
 		if len(line.display) > 0 {
-			if sl := shape_line(font, line.display, line.max_px, .Regular); sl != nil && sl.rtl {
+			if sl := shape_line(font, line.display, line.max_px, {}); sl != nil && sl.rtl {
 				return line.origin_x + line.width
 			}
 		}
@@ -1088,7 +1176,7 @@ styled_layout_offset_x_in_line :: proc(layout: ^Styled_Text_Layout, font: ^Font,
 		aff: Caret_Affinity = off == run.byte_end ? .Backward : .Forward
 		return line.origin_x + run.x + shaped_caret_x(sl, off - run.byte_start, aff)
 	}
-	rel_w := font_measure_width_styled(font, layout.committed[run.byte_start:off], run.px, run.style)
+	rel_w := font_measure_width_face(font, layout.committed[run.byte_start:off], run.px, run.style)
 	return line.origin_x + run.x + rel_w
 }
 
@@ -1111,7 +1199,7 @@ styled_layout_caret :: proc(
 						if sl := styled_run_line(font, line, run); sl != nil {
 							pre_w = shaped_caret_x(sl, layout.preedit_caret_bytes, .Backward)
 						} else {
-							pre_w = font_measure_width_styled(font, layout.preedit[:layout.preedit_caret_bytes], run.px, run.style)
+							pre_w = font_measure_width_face(font, layout.preedit[:layout.preedit_caret_bytes], run.px, run.style)
 						}
 						return line.origin_x + run.x + pre_w, line.y, line.max_px, line.height, i
 					}
@@ -1219,7 +1307,7 @@ styled_line_rtl :: proc(layout: ^Styled_Text_Layout, font: ^Font, line_idx: int)
 	if len(ln.display) == 0 {
 		return false
 	}
-	if sl := shape_line(font, ln.display, ln.max_px, .Regular); sl != nil {
+	if sl := shape_line(font, ln.display, ln.max_px, {}); sl != nil {
 		return sl.rtl
 	}
 	return false
@@ -1322,7 +1410,7 @@ styled_layout_hit_test_line_x :: proc(layout: ^Styled_Text_Layout, font: ^Font, 
 		if !ok {
 			break
 		}
-		adv := font_measure_width_styled(font, cluster, run.px, run.style)
+		adv := font_measure_width_face(font, cluster, run.px, run.style)
 		if local_x < left + adv * 0.5 {
 			return run.byte_start + g.byte_index
 		}
@@ -1437,8 +1525,8 @@ styled_text_layout_draw :: proc(
 				if sl := styled_run_line(&h.font, line, run); sl != nil {
 					shaped_selection_spans(sl, a - run.byte_start, b - run.byte_start, &spans)
 				} else {
-					x0 := font_measure_width_styled(&h.font, layout.committed[run.byte_start:a], run.px, run.style)
-					x1 := x0 + font_measure_width_styled(&h.font, layout.committed[a:b], run.px, run.style)
+					x0 := font_measure_width_face(&h.font, layout.committed[run.byte_start:a], run.px, run.style)
+					x1 := x0 + font_measure_width_face(&h.font, layout.committed[a:b], run.px, run.style)
 					append(&spans, Shaped_Span{x0, x1})
 				}
 				for sp in spans {
@@ -1476,7 +1564,7 @@ styled_text_layout_draw :: proc(
 					if sl := styled_run_line(&h.font, line, run); sl != nil {
 						_ = shaped_draw(&h.font, r, sl, run_x, baseline, pre_col, scale_x, scale_y)
 					} else {
-						_ = font_draw_text_baseline(&h.font, r, layout.preedit, run_x, baseline, run.px, run.style, pre_col, scale_x, scale_y)
+						_ = font_draw_text_baseline_face(&h.font, r, layout.preedit, run_x, baseline, run.px, run.style, pre_col, scale_x, scale_y)
 					}
 					if run.underline && run.width > 0 {
 						ul_y := math.floor(baseline) + max(math.round(run.px * 0.12), 2)

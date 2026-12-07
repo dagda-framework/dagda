@@ -215,7 +215,7 @@ edit_trace_preedit_geometry :: proc(b: ^strings.Builder, h: ^Host, text: string,
 	defer delete(spans)
 	extent :: proc(font: ^Font, display: string, px: f32, a, b: int, spans: ^[dynamic]Shaped_Span) -> (f32, f32) {
 		clear(spans)
-		text_spans(font, display, px, .Regular, a, b, spans)
+		text_spans(font, display, px, {}, a, b, spans)
 		x0, x1 := max(f32), min(f32)
 		for sp in spans {
 			x0, x1 = min(x0, sp.x0), max(x1, sp.x1)

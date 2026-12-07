@@ -349,6 +349,14 @@ jobs:
           SDL_VIDEODRIVER=dummy python3 examples/styled-text/tests/e2e_styled_text.py
           SDL_VIDEODRIVER=offscreen python3 examples/styled-text/tests/e2e_styled_text.py
 
+      - name: Run the font families acceptance test
+        env:
+          SDL_AUDIODRIVER: dummy
+        run: |
+          ./scripts/odin.sh build examples/font-families -collection:dagda=. -out:build/font-families
+          SDL_VIDEODRIVER=dummy python3 examples/font-families/tests/e2e_font_families.py --no-build
+          SDL_VIDEODRIVER=offscreen python3 examples/font-families/tests/e2e_font_families.py --no-build
+
       - name: Run the composition conflict test
         env:
           SDL_VIDEODRIVER: dummy

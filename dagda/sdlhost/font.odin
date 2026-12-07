@@ -230,6 +230,7 @@ Glyph_Key :: struct {
 	codepoint: rune,
 	px_height: u32,
 	style:     Font_Style_Face,
+	family:    u8, // 0: the UI font; see Run_Face (#219)
 }
 
 Cached_Glyph :: struct {
@@ -261,6 +262,14 @@ Font :: struct {
 	fallbacks:    [dynamic]Fallback_Face,
 	glyphs:       map[Glyph_Key]Cached_Glyph,
 	shaper:       ^Shaper, // shaped-text state (shape.odin), loaded on first use
+	// Per-run families (font_family.odin, #219): resolved on first use,
+	// index i is Run_Face.family i + 1. registered is App.font_families
+	// (borrowed); system_families allows installed families too (off for
+	// deterministic headless runs).
+	families:        [dynamic]^Font_Family_Faces,
+	family_misses:   [dynamic]string, // names not found (font_family.odin)
+	registered:      []Font_Family,
+	system_families: bool,
 }
 
 DEFAULT_FONT_PATHS :: dagda.DEFAULT_FONT_PATHS
@@ -315,6 +324,7 @@ font_init_ex :: proc(font: ^Font, use_system_fonts: bool) -> bool {
 	if use_system_fonts {
 		sys_fonts, has_sys_fonts = platform_system_fonts()
 	}
+	font.system_families = use_system_fonts
 	defer if has_sys_fonts {
 		platform_font_list_destroy(&sys_fonts)
 	}
@@ -556,6 +566,7 @@ font_clear_primary :: proc(font: ^Font) {
 
 font_destroy :: proc(font: ^Font) {
 	font_clear_metrics(font)
+	font_families_destroy(font)
 	font_clear_primary(font)
 	for &fb in font.fallbacks {
 		delete(fb.path, font.allocator)
@@ -576,11 +587,17 @@ font_set_size :: proc(font: ^Font, px_height: u32) {
 	}
 }
 
-font_ascender_styled :: proc(font: ^Font, px_height: f32, style: Font_Style_Face) -> f32 {
+@(private = "package")
+font_ascender_face :: proc(font: ^Font, px_height: f32, face: Run_Face) -> f32 {
 	if !font.loaded {
 		return px_height
 	}
 	px := u32(max(math.round(px_height), 1))
+	if ff, _ := font_family_style_face(font, face); ff != nil {
+		fallback_face_size(ff, px)
+		return f32(ff.face.size.metrics.ascender) / 64.0
+	}
+	style := face.style
 	if style != .Regular {
 		sf := &font.styled_faces[style]
 		if sf.face != nil {
@@ -596,7 +613,7 @@ font_ascender_styled :: proc(font: ^Font, px_height: f32, style: Font_Style_Face
 }
 
 font_ascender :: proc(font: ^Font, px_height: f32) -> f32 {
-	return font_ascender_styled(font, px_height, .Regular)
+	return font_ascender_face(font, px_height, {})
 }
 
 copy_ft_bitmap_alpha :: proc(bmp: FT_Bitmap, allocator := context.allocator) -> (alpha: []u8, ok: bool) {
@@ -630,7 +647,24 @@ copy_ft_bitmap_alpha :: proc(bmp: FT_Bitmap, allocator := context.allocator) -> 
 	return alpha, true
 }
 
-font_resolve_glyph_styled :: proc(font: ^Font, ch: rune, px: u32, style: Font_Style_Face) -> (face: FT_Face, glyph_idx: u32) {
+@(private = "package")
+font_resolve_glyph_face :: proc(font: ^Font, ch: rune, px: u32, run_face: Run_Face) -> (face: FT_Face, glyph_idx: u32) {
+	// The run's family first (its style face, else its regular face), then
+	// the UI font's chain.
+	if ff, _ := font_family_style_face(font, run_face); ff != nil {
+		if idx := FT_Get_Char_Index(ff.face, c.ulong(ch)); idx != 0 {
+			fallback_face_size(ff, px)
+			return ff.face, idx
+		}
+		if fam := font_family_faces(font, run_face); fam != nil && ff != &fam.faces[.Regular] {
+			reg := &fam.faces[.Regular]
+			if idx := FT_Get_Char_Index(reg.face, c.ulong(ch)); idx != 0 {
+				fallback_face_size(reg, px)
+				return reg.face, idx
+			}
+		}
+	}
+	style := run_face.style
 	if style != .Regular {
 		sf := &font.styled_faces[style]
 		if sf.face != nil {
@@ -664,18 +698,19 @@ font_resolve_glyph_styled :: proc(font: ^Font, ch: rune, px: u32, style: Font_St
 }
 
 font_resolve_glyph :: proc(font: ^Font, ch: rune, px: u32) -> (face: FT_Face, glyph_idx: u32) {
-	return font_resolve_glyph_styled(font, ch, px, .Regular)
+	return font_resolve_glyph_face(font, ch, px, {})
 }
 
-font_get_glyph_styled :: proc(font: ^Font, ch: rune, px_height: f32, style: Font_Style_Face) -> ^Cached_Glyph {
+@(private = "package")
+font_get_glyph_face :: proc(font: ^Font, ch: rune, px_height: f32, style: Run_Face) -> ^Cached_Glyph {
 	px := u32(max(math.round(px_height), 1))
-	key := Glyph_Key{codepoint = ch, px_height = px, style = style}
+	key := Glyph_Key{codepoint = ch, px_height = px, style = style.style, family = style.family}
 	if g, ok := &font.glyphs[key]; ok {
 		return g
 	}
 	// The next draw or a face change can run in a different allocator scope.
 	context.allocator = font.allocator
-	face, glyph_idx := font_resolve_glyph_styled(font, ch, px, style)
+	face, glyph_idx := font_resolve_glyph_face(font, ch, px, style)
 	if FT_Load_Glyph(face, glyph_idx, FT_LOAD_RENDER) != 0 {
 		font.glyphs[key] = Cached_Glyph{advance_x = px_height * 0.5}
 		return &font.glyphs[key]
@@ -700,10 +735,11 @@ font_get_glyph_styled :: proc(font: ^Font, ch: rune, px_height: f32, style: Font
 }
 
 font_get_glyph :: proc(font: ^Font, ch: rune, px_height: f32) -> ^Cached_Glyph {
-	return font_get_glyph_styled(font, ch, px_height, .Regular)
+	return font_get_glyph_face(font, ch, px_height, {})
 }
 
-font_measure_width_styled :: proc(font: ^Font, text: string, px_height: f32, style: Font_Style_Face) -> f32 {
+@(private = "package")
+font_measure_width_face :: proc(font: ^Font, text: string, px_height: f32, style: Run_Face) -> f32 {
 	when FRAME_PROBE { if probe.active != .None { probe.widths += 1 } }
 	if !font.loaded || len(text) == 0 {
 		return 0
@@ -713,14 +749,14 @@ font_measure_width_styled :: proc(font: ^Font, text: string, px_height: f32, sty
 	}
 	width: f32 = 0
 	for ch in text {
-		g := font_get_glyph_styled(font, ch, px_height, style)
+		g := font_get_glyph_face(font, ch, px_height, style)
 		width += g.advance_x
 	}
 	return width
 }
 
 font_measure_width :: proc(font: ^Font, text: string, px_height: f32) -> f32 {
-	return font_measure_width_styled(font, text, px_height, .Regular)
+	return font_measure_width_face(font, text, px_height, {})
 }
 
 // Return the nearest caret in a single left-to-right line of UTF-8 text,
@@ -736,7 +772,7 @@ font_hit_test_caret :: proc(font: ^Font, text: string, px_height, line_x: f32) -
 	if !font.loaded {
 		return 0
 	}
-	if line := shape_line(font, text, px_height, .Regular); line != nil {
+	if line := shape_line(font, text, px_height, {}); line != nil {
 		offset, _ := shaped_hit_test(line, line_x)
 		return offset
 	}
@@ -758,13 +794,14 @@ font_hit_test_caret :: proc(font: ^Font, text: string, px_height, line_x: f32) -
 	}
 }
 
-font_draw_text_baseline :: proc(
+@(private = "package")
+font_draw_text_baseline_face :: proc(
 	font: ^Font,
 	renderer: ^sdl.Renderer,
 	text: string,
 	x, baseline: f32,
 	px_height: f32,
-	style: Font_Style_Face,
+	style: Run_Face,
 	color: sdl.Color,
 	scale_x: f32 = 1.0,
 	scale_y: f32 = 1.0,
@@ -777,7 +814,7 @@ font_draw_text_baseline :: proc(
 	}
 	pen_x := x
 	for ch in text {
-		g := font_get_glyph_styled(font, ch, px_height, style)
+		g := font_get_glyph_face(font, ch, px_height, style)
 		if g.width > 0 && g.height > 0 && len(g.alpha) > 0 {
 			if g.texture == nil || g.tex_renderer != renderer {
 				if g.texture != nil {
@@ -827,6 +864,40 @@ font_draw_text :: proc(
 	if !font.loaded || len(text) == 0 {
 		return 0
 	}
-	baseline := y + font_ascender_styled(font, px_height, .Regular)
-	return font_draw_text_baseline(font, renderer, text, x, baseline, px_height, .Regular, color, scale_x, scale_y)
+	baseline := y + font_ascender_face(font, px_height, {})
+	return font_draw_text_baseline_face(font, renderer, text, x, baseline, px_height, {}, color, scale_x, scale_y)
+}
+
+// The public *_styled procedures and font_draw_text_baseline keep their
+// Font_Style_Face signatures (the UI font in that style). Per-run families
+// (#219) go through the package's *_face procedures with a Run_Face.
+
+font_ascender_styled :: proc(font: ^Font, px_height: f32, style: Font_Style_Face) -> f32 {
+	return font_ascender_face(font, px_height, {style = style})
+}
+
+font_resolve_glyph_styled :: proc(font: ^Font, ch: rune, px: u32, style: Font_Style_Face) -> (face: FT_Face, glyph_idx: u32) {
+	return font_resolve_glyph_face(font, ch, px, {style = style})
+}
+
+font_get_glyph_styled :: proc(font: ^Font, ch: rune, px_height: f32, style: Font_Style_Face) -> ^Cached_Glyph {
+	return font_get_glyph_face(font, ch, px_height, {style = style})
+}
+
+font_measure_width_styled :: proc(font: ^Font, text: string, px_height: f32, style: Font_Style_Face) -> f32 {
+	return font_measure_width_face(font, text, px_height, {style = style})
+}
+
+font_draw_text_baseline :: proc(
+	font: ^Font,
+	renderer: ^sdl.Renderer,
+	text: string,
+	x, baseline: f32,
+	px_height: f32,
+	style: Font_Style_Face,
+	color: sdl.Color,
+	scale_x: f32 = 1.0,
+	scale_y: f32 = 1.0,
+) -> f32 {
+	return font_draw_text_baseline_face(font, renderer, text, x, baseline, px_height, {style = style}, color, scale_x, scale_y)
 }

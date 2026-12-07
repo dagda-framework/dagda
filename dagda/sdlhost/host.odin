@@ -636,6 +636,18 @@ App :: struct {
 	// one line per paragraph and scroll horizontally. Keep the backing array
 	// valid until run returns.
 	wrap_text_targets: []dagda.Object_Id,
+	// Optional borrowed table of font families the app supplies by file
+	// (see Font_Family, #219), for example fonts it bundles. A run's
+	// dagda.Text_Style.font_family and a Text_Family_Entry name them; a
+	// registered family wins over an installed one of the same name. Files
+	// are opened the first time a run uses the family. Keep the backing array
+	// and its strings valid until run returns.
+	font_families: []Font_Family,
+	// Optional borrowed table of default font families for Label elements
+	// (editable or read-only; see Text_Family_Entry, #219). Runs without
+	// their own font_family use it; a listed element uses the styled text
+	// layout even without spans. Refresh entries in the host-thread builder.
+	text_families: []Text_Family_Entry,
 	// Borrowed for the run. Refresh entries in the host-thread canvas/view
 	// builder. The first entry with a matching editable ID and at least one
 	// color overrides the window-wide text/background for that field.
@@ -943,6 +955,7 @@ Host :: struct {
 	styled_texts:         [dynamic]dagda.Styled_Text_Entry, // backs frame.styled_texts
 	styled_text_spans:    [dynamic]dagda.Text_Style_Span,
 	styled_text_aligns:   [dynamic]dagda.Text_Paragraph_Align,
+	text_families:        [dynamic]dagda.Text_Family_Entry, // frame.text_families
 	image_cache: [dynamic]Cached_Image,
 	// Bumped by host_sync_driver_frame: the frame or its overlay (menus,
 	// popups) changed, so accessibility adapters rescan their node list.
@@ -3420,6 +3433,7 @@ host_destroy_window_resources :: proc(h: ^Host) {
 	host_report_composition(h, {})
 	scroll_destroy(&h.scroll)
 	delete(h.styled_text_aligns)
+	delete(h.text_families)
 	delete(h.styled_text_spans)
 	delete(h.styled_texts)
 	delete(h.rotations)

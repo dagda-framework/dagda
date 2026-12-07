@@ -176,7 +176,7 @@ test_preedit_insertion_style_geometry_pixels_and_cancel :: proc(t: ^testing.T) {
 		}
 	}
 	testing.expect(t, found_pre_run)
-	testing.expect_value(t, pre_run.style, Font_Style_Face.Bold_Italic)
+	testing.expect_value(t, pre_run.style, Run_Face{style = .Bold_Italic})
 	testing.expect_value(t, pre_run.underline, true)
 	testing.expect(t, math.abs(pre_run.px - 26) < 0.01)
 	testing.expect_value(t, pre_run.color, sdl.Color{220, 40, 40, 255})
@@ -246,31 +246,31 @@ test_preedit_insertion_style_boundaries_utf8_empty_typing_and_mixed_selection ::
 
 	// Caret at 3 (boundary between plain ' ' and bold 'R'): left-affinity -> Regular.
 	s_boundary := styled_resolve_insertion_style("Hi Red", entry, 3, 3, base_px, 1.0, base_col)
-	testing.expect_value(t, s_boundary.style, Font_Style_Face.Regular)
+	testing.expect_value(t, s_boundary.style, Run_Face{style = .Regular})
 
 	// Caret at 6 (end of bold "Red"): inherits Bold from preceding 'd'.
 	s_end := styled_resolve_insertion_style("Hi Red", entry, 6, 6, base_px, 1.0, base_col)
-	testing.expect_value(t, s_end.style, Font_Style_Face.Bold)
+	testing.expect_value(t, s_end.style, Run_Face{style = .Bold})
 
 	// Caret at 0 of bold "Red": start-of-paragraph inherits Bold from 'R'.
 	spans_all := [1]dagda.Text_Style_Span{{start = 0, end = 3, style = {bold = true}}}
 	entry_all := dagda.Styled_Text_Entry{id = 1, spans = spans_all[:]}
 	s_zero := styled_resolve_insertion_style("Red", entry_all, 0, 0, base_px, 1.0, base_col)
-	testing.expect_value(t, s_zero.style, Font_Style_Face.Bold)
+	testing.expect_value(t, s_zero.style, Run_Face{style = .Bold})
 
 	// 2. Multibyte UTF-8: "café" (5 bytes, 'é' at bytes [3,5)) styled bold+italic.
 	//    Caret at byte 5 inherits from preceding grapheme 'é' (byte 3).
 	spans_utf8 := [1]dagda.Text_Style_Span{{start = 3, end = 5, style = {bold = true, italic = true, font_size = f32(11)}}}
 	entry_utf8 := dagda.Styled_Text_Entry{id = 1, spans = spans_utf8[:]}
 	s_utf8 := styled_resolve_insertion_style("café", entry_utf8, 5, 5, base_px, 1.0, base_col)
-	testing.expect_value(t, s_utf8.style, Font_Style_Face.Bold_Italic)
+	testing.expect_value(t, s_utf8.style, Run_Face{style = .Bold_Italic})
 	testing.expect(t, math.abs(s_utf8.px - 11) < 0.01)
 
 	// 3. Empty field with app-supplied typing_style (toggling Bold at empty caret).
 	entry_empty := dagda.Styled_Text_Entry{1, nil, nil} // 3-field positional literal
 	ts_empty := dagda.Text_Style{bold = true, underline = true, font_size = f32(22), color = red}
 	s_empty := styled_resolve_insertion_style("", entry_empty, 0, 0, base_px, 1.0, base_col, ts_empty)
-	testing.expect_value(t, s_empty.style, Font_Style_Face.Bold)
+	testing.expect_value(t, s_empty.style, Run_Face{style = .Bold})
 	testing.expect(t, s_empty.underline)
 	testing.expect(t, math.abs(s_empty.px - 22) < 0.01)
 	testing.expect(t, s_empty.has_color)
@@ -280,7 +280,7 @@ test_preedit_insertion_style_boundaries_utf8_empty_typing_and_mixed_selection ::
 	//    uses sel_start (1 -> Regular) and ignores typing_style to avoid mixed-selection confusion.
 	entry_mixed := dagda.Styled_Text_Entry{1, spans[:], nil}
 	s_mixed := styled_resolve_insertion_style("Hi Red", entry_mixed, 1, 5, base_px, 1.0, base_col, dagda.Text_Style{italic = true})
-	testing.expect_value(t, s_mixed.style, Font_Style_Face.Regular)
+	testing.expect_value(t, s_mixed.style, Run_Face{style = .Regular})
 }
 
 @(test)
@@ -487,7 +487,7 @@ test_preedit_insertion_style_under_canvas_zoom_and_placeholder :: proc(t: ^testi
 	for run in pre_layout.runs {
 		if run.is_preedit {
 			pre_px = run.px
-			testing.expect_value(t, run.style, Font_Style_Face.Bold_Italic)
+			testing.expect_value(t, run.style, Run_Face{style = .Bold_Italic})
 		}
 	}
 	testing.expect(t, math.abs(pre_px - 36) < 0.01)

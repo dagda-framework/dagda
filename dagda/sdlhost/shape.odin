@@ -45,8 +45,9 @@ Shape_Face :: struct {
 	// Which FreeType face rasterizes it, resolved through the Font at draw
 	// time (Font may be moved by value): the primary face, a styled face, or
 	// font.fallbacks[fallback].
-	styled:   Font_Style_Face, // .Regular means not a styled face
+	styled:   Font_Style_Face, // .Regular means not a styled face (UI font)
 	fallback: int,             // -1 unless a fallback
+	family:   u8,              // > 0: Font.families[family - 1].faces[styled]
 	upem:   f32,
 	loaded: bool,
 }
@@ -73,7 +74,7 @@ Shaped_Line :: struct {
 	para:     string, // owned copy of the paragraph (cache key)
 	text:     string, // this line: para[start:end]
 	px:       u32,
-	style:    Font_Style_Face,
+	style:    Run_Face,
 	glyphs:   []Shaped_Glyph,
 	clusters: []Shaped_Cluster,
 	width:    f32,
@@ -85,7 +86,7 @@ Shape_Key :: struct {
 	text:       string, // the whole paragraph
 	start, end: int,
 	px:         u32,
-	style:      Font_Style_Face,
+	style:      Run_Face,
 	dir:        dagda.Bidi_Direction,
 }
 
@@ -107,11 +108,23 @@ Shaper :: struct {
 	contexts:  [Font_Style_Face]^kbts.shape_context, // own faces only
 	full:      [Font_Style_Face]^kbts.shape_context, // plus fallbacks
 	fallbacks_loaded: bool,
+	// Per-run families (#219), parallel to Font.families and loaded the
+	// first time a line uses one. Heap-allocated so glyphs can keep
+	// ^Shape_Face pointers while the array grows.
+	families:  [dynamic]^Shaper_Family,
 	lines:     map[Shape_Key]^Shaped_Line,
 	uncached:  ^Shaped_Line, // see shape_line_range
 	no_glyph:  Cached_Glyph, // see shaped_glyph_store
 	glyphs:    map[Shaped_Glyph_Key]Cached_Glyph,
 	failed:    bool,
+}
+
+@(private = "package")
+Shaper_Family :: struct {
+	faces:    [Font_Style_Face]Shape_Face,
+	contexts: [Font_Style_Face]^kbts.shape_context,
+	full:     [Font_Style_Face]^kbts.shape_context,
+	tried:    bool,
 }
 
 // kb_text_shape (vendored C) does not check every internal allocation (e.g.
@@ -230,9 +243,55 @@ shaper_load_fallbacks :: proc(font: ^Font, s: ^Shaper) {
 	}
 }
 
+// shaper_family returns the shaping faces of a run's family, loading them
+// on first use, or nil for the UI font (or a family whose files failed).
 @(private = "file")
-shaper_context :: proc(s: ^Shaper, style: Font_Style_Face, with_fallbacks: bool) -> ^kbts.shape_context {
-	slot := with_fallbacks ? &s.full[style] : &s.contexts[style]
+shaper_family :: proc(font: ^Font, s: ^Shaper, family: u8) -> ^Shaper_Family {
+	fam := font_family_faces(font, {family = family})
+	if fam == nil {
+		return nil
+	}
+	context.allocator = s.allocator
+	if s.families.allocator.procedure == nil {
+		s.families.allocator = s.allocator
+	}
+	for len(s.families) < int(family) {
+		sf, err := new(Shaper_Family, s.allocator)
+		if err != nil || sf == nil {
+			return nil
+		}
+		if _, aerr := append(&s.families, sf); aerr != nil {
+			free(sf, s.allocator)
+			return nil
+		}
+	}
+	sfam := s.families[family - 1]
+	if !sfam.tried {
+		sfam.tried = true
+		for style in Font_Style_Face {
+			ff := &fam.faces[style]
+			if ff.face == nil {
+				continue
+			}
+			idx := ff.face.face_index >= 0 ? int(ff.face.face_index) : 0
+			if shape_face_load(&sfam.faces[style], ff.path, idx, &s.allocator) {
+				sfam.faces[style].styled, sfam.faces[style].fallback, sfam.faces[style].family = style, -1, family
+			}
+		}
+	}
+	return sfam.faces[.Regular].loaded ? sfam : nil
+}
+
+@(private = "file")
+shaper_context :: proc(font: ^Font, s: ^Shaper, face: Run_Face, with_fallbacks: bool) -> ^kbts.shape_context {
+	style := face.style
+	fam := face.family > 0 ? shaper_family(font, s, face.family) : nil
+	slot: ^^kbts.shape_context
+	if fam != nil {
+		slot = with_fallbacks ? &fam.full[style] : &fam.contexts[style]
+	} else {
+		slot = with_fallbacks ? &s.full[style] : &s.contexts[style]
+	}
 	if slot^ != nil {
 		return slot^
 	}
@@ -251,6 +310,14 @@ shaper_context :: proc(s: ^Shaper, style: Font_Style_Face, with_fallbacks: bool)
 	_ = kbts.ShapePushFont(ctx, &s.primary.kb)
 	if style != .Regular && s.styled[style].loaded {
 		_ = kbts.ShapePushFont(ctx, &s.styled[style].kb)
+	}
+	// A family's faces go above the UI font's: its regular face, then its
+	// face for the style on top.
+	if fam != nil {
+		_ = kbts.ShapePushFont(ctx, &fam.faces[.Regular].kb)
+		if style != .Regular && fam.faces[style].loaded {
+			_ = kbts.ShapePushFont(ctx, &fam.faces[style].kb)
+		}
 	}
 	slot^ = ctx
 	return ctx
@@ -290,6 +357,19 @@ font_shaper_destroy :: proc(font: ^Font) {
 	for &sf in s.styled {
 		shape_face_free(&sf, s.allocator)
 	}
+	for fam in s.families {
+		for ctx in fam.contexts {
+			if ctx != nil { kbts.DestroyShapeContext(ctx) }
+		}
+		for ctx in fam.full {
+			if ctx != nil { kbts.DestroyShapeContext(ctx) }
+		}
+		for &sf in fam.faces {
+			shape_face_free(&sf, s.allocator)
+		}
+		free(fam, s.allocator)
+	}
+	delete(s.families)
 	for fb in s.fallbacks {
 		shape_face_free(fb, s.allocator)
 		free(fb, s.allocator)
@@ -339,7 +419,7 @@ Raw_Glyph :: struct {
 // next shape_line* call on the same font (an insertion can flush the cache);
 // callers use it immediately and do not keep it.
 @(private = "package")
-shape_line :: proc(font: ^Font, text: string, px_height: f32, style: Font_Style_Face) -> ^Shaped_Line {
+shape_line :: proc(font: ^Font, text: string, px_height: f32, style: Run_Face) -> ^Shaped_Line {
 	return shape_line_range(font, text, 0, len(text), px_height, style)
 }
 
@@ -349,7 +429,7 @@ shape_line :: proc(font: ^Font, text: string, px_height: f32, style: Font_Style_
 // line rules L1-L2 apply to this line. Offsets in the result are relative to
 // start.
 @(private = "package")
-shape_line_range :: proc(font: ^Font, para: string, start, end: int, px_height: f32, style: Font_Style_Face, dir := dagda.Bidi_Direction.Auto) -> ^Shaped_Line {
+shape_line_range :: proc(font: ^Font, para: string, start, end: int, px_height: f32, style: Run_Face, dir := dagda.Bidi_Direction.Auto) -> ^Shaped_Line {
 	s := shaper_get(font)
 	if s == nil {
 		return nil
@@ -416,7 +496,7 @@ clone_string :: proc(s: string, a: mem.Allocator) -> (string, bool) {
 }
 
 @(private = "file")
-shape_line_build :: proc(font: ^Font, s: ^Shaper, line: ^Shaped_Line, start: int, px: f32, style: Font_Style_Face, dir: dagda.Bidi_Direction) -> bool {
+shape_line_build :: proc(font: ^Font, s: ^Shaper, line: ^Shaped_Line, start: int, px: f32, style: Run_Face, dir: dagda.Bidi_Direction) -> bool {
 	text := line.text
 	// Grapheme clusters, and code point index -> cluster index.
 	// Every allocation is checked: on failure the partial layout is released
@@ -503,7 +583,7 @@ shape_line_build :: proc(font: ^Font, s: ^Shaper, line: ^Shaped_Line, start: int
 		return true
 	}
 
-	ctx := shaper_context(s, style, line_needs_fallback(font, text, style))
+	ctx := shaper_context(font, s, style, line_needs_fallback(font, text, style))
 	if ctx == nil {
 		return false
 	}
@@ -670,9 +750,18 @@ shape_line_build :: proc(font: ^Font, s: ^Shaper, line: ^Shaped_Line, start: int
 // line_needs_fallback reports whether a code point is missing from the
 // style's own faces, loading the fallback fonts if so.
 @(private = "file")
-line_needs_fallback :: proc(font: ^Font, text: string, style: Font_Style_Face) -> bool {
+line_needs_fallback :: proc(font: ^Font, text: string, face: Run_Face) -> bool {
+	style := face.style
 	sf := style != .Regular ? font.styled_faces[style].face : nil
+	ff, _ := font_family_style_face(font, face)
+	fam := font_family_faces(font, face)
 	for r in text {
+		if ff != nil && FT_Get_Char_Index(ff.face, c.ulong(r)) != 0 {
+			continue
+		}
+		if fam != nil && FT_Get_Char_Index(fam.faces[.Regular].face, c.ulong(r)) != 0 {
+			continue
+		}
 		if r < 0x80 && r >= 0x20 {
 			if sf != nil || FT_Get_Char_Index(font.face, c.ulong(r)) != 0 {
 				continue
@@ -701,6 +790,13 @@ shaper_face_of :: proc(s: ^Shaper, f: ^kbts.font) -> ^Shape_Face {
 	for &sf in s.styled {
 		if sf.loaded && f == &sf.kb {
 			return &sf
+		}
+	}
+	for fam in s.families {
+		for &sf in fam.faces {
+			if sf.loaded && f == &sf.kb {
+				return &sf
+			}
 		}
 	}
 	for fb in s.fallbacks {
@@ -1041,6 +1137,8 @@ shaped_glyph_get :: proc(font: ^Font, s: ^Shaper, face: ^Shape_Face, id: u16, px
 	src: ^Fallback_Face
 	if face.fallback >= 0 && face.fallback < len(font.fallbacks) {
 		src = &font.fallbacks[face.fallback]
+	} else if fam := font_family_faces(font, {family = face.family}); face.family > 0 && fam != nil {
+		src = &fam.faces[face.styled]
 	} else if face.styled != .Regular {
 		src = &font.styled_faces[face.styled]
 	}
@@ -1179,17 +1277,17 @@ splice_preedit :: proc(line: string, start, end: int, preedit: string) -> (displ
 
 // text_caret_x is the caret x for a logical byte offset in text.
 @(private = "package")
-text_caret_x :: proc(font: ^Font, text: string, px: f32, style: Font_Style_Face, offset: int, affinity := Caret_Affinity.Auto) -> f32 {
+text_caret_x :: proc(font: ^Font, text: string, px: f32, style: Run_Face, offset: int, affinity := Caret_Affinity.Auto) -> f32 {
 	o := clamp(offset, 0, len(text))
 	if line := shape_line(font, text, px, style); line != nil {
 		return shaped_caret_x(line, o, affinity)
 	}
-	return font_measure_width_styled(font, text[:o], px, style)
+	return font_measure_width_face(font, text[:o], px, style)
 }
 
 // text_spans appends the visual spans of bytes [a, b) of text.
 @(private = "package")
-text_spans :: proc(font: ^Font, text: string, px: f32, style: Font_Style_Face, a, b: int, out: ^[dynamic]Shaped_Span) {
+text_spans :: proc(font: ^Font, text: string, px: f32, style: Run_Face, a, b: int, out: ^[dynamic]Shaped_Span) {
 	lo, hi := clamp(a, 0, len(text)), clamp(b, 0, len(text))
 	if lo >= hi {
 		return
@@ -1198,14 +1296,14 @@ text_spans :: proc(font: ^Font, text: string, px: f32, style: Font_Style_Face, a
 		shaped_selection_spans(line, lo, hi, out)
 		return
 	}
-	x0 := font_measure_width_styled(font, text[:lo], px, style)
-	_, _ = append(out, Shaped_Span{x0, x0 + font_measure_width_styled(font, text[lo:hi], px, style)})
+	x0 := font_measure_width_face(font, text[:lo], px, style)
+	_, _ = append(out, Shaped_Span{x0, x0 + font_measure_width_face(font, text[lo:hi], px, style)})
 }
 
 // text_visual_move moves offset one cluster visually left (dir < 0) or
 // right (dir > 0); without shaping this is the logical grapheme step.
 @(private = "package")
-text_visual_move :: proc(font: ^Font, text: string, px: f32, style: Font_Style_Face, offset: int, affinity: Caret_Affinity, dir: int) -> (int, Caret_Affinity) {
+text_visual_move :: proc(font: ^Font, text: string, px: f32, style: Run_Face, offset: int, affinity: Caret_Affinity, dir: int) -> (int, Caret_Affinity) {
 	if line := shape_line(font, text, px, style); line != nil {
 		return shaped_visual_move(line, clamp(offset, 0, len(text)), affinity, dir)
 	}
@@ -1217,7 +1315,7 @@ text_visual_move :: proc(font: ^Font, text: string, px: f32, style: Font_Style_F
 
 // text_hit_test returns the caret (offset, affinity) nearest line_x.
 @(private = "package")
-text_hit_test :: proc(font: ^Font, text: string, px: f32, style: Font_Style_Face, line_x: f32) -> (int, Caret_Affinity) {
+text_hit_test :: proc(font: ^Font, text: string, px: f32, style: Run_Face, line_x: f32) -> (int, Caret_Affinity) {
 	if line := shape_line(font, text, px, style); line != nil {
 		return shaped_hit_test(line, line_x)
 	}
@@ -1236,7 +1334,7 @@ Color_Range :: struct {
 @(private = "package")
 text_draw_colored :: proc(
 	font: ^Font, r: ^sdl.Renderer, text: string, x, baseline, px: f32,
-	style: Font_Style_Face, base: sdl.Color, ranges: []Color_Range,
+	style: Run_Face, base: sdl.Color, ranges: []Color_Range,
 	scale_x: f32 = 1.0, scale_y: f32 = 1.0,
 ) -> f32 {
 	if !font.loaded || len(text) == 0 {
@@ -1253,11 +1351,11 @@ text_draw_colored :: proc(
 		if s >= e {
 			continue
 		}
-		pen += font_draw_text_baseline(font, r, text[at:s], pen, baseline, px, style, base, scale_x, scale_y)
-		pen += font_draw_text_baseline(font, r, text[s:e], pen, baseline, px, style, rg.color, scale_x, scale_y)
+		pen += font_draw_text_baseline_face(font, r, text[at:s], pen, baseline, px, style, base, scale_x, scale_y)
+		pen += font_draw_text_baseline_face(font, r, text[s:e], pen, baseline, px, style, rg.color, scale_x, scale_y)
 		at = e
 	}
-	pen += font_draw_text_baseline(font, r, text[at:], pen, baseline, px, style, base, scale_x, scale_y)
+	pen += font_draw_text_baseline_face(font, r, text[at:], pen, baseline, px, style, base, scale_x, scale_y)
 	return pen - x
 }
 
