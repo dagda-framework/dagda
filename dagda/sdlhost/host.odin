@@ -792,19 +792,6 @@ Run_Options :: struct {
 	driven_clock:    bool,
 }
 
-parse_size_arg :: proc(s: string) -> (w: i32, h: i32, ok: bool) {
-	x := strings.index_byte(s, 'x')
-	if x <= 0 || x + 1 >= len(s) {
-		return 0, 0, false
-	}
-	wv, ok_w := strconv.parse_int(s[:x])
-	hv, ok_h := strconv.parse_int(s[x + 1:])
-	if !ok_w || !ok_h || wv <= 0 || hv <= 0 {
-		return 0, 0, false
-	}
-	return i32(wv), i32(hv), true
-}
-
 parse_move_window_args :: proc(s: string) -> (x: c.int, y: c.int, ok: bool) {
 	sp := strings.index_byte(s, ' ')
 	if sp <= 0 || sp + 1 >= len(s) {
@@ -821,72 +808,6 @@ parse_move_window_args :: proc(s: string) -> (x: c.int, y: c.int, ok: bool) {
 		return 0, 0, false
 	}
 	return c.int(mx), c.int(my), true
-}
-
-parse_cli_args :: proc(args: []string) -> (opts: Run_Options, ok: bool) {
-	for i := 0; i < len(args); i += 1 {
-		arg := args[i]
-		if arg == "--socket" && i + 1 < len(args) {
-			i += 1
-			opts.socket_path = args[i]
-		} else if arg == "--size" && i + 1 < len(args) {
-			i += 1
-			w, h, ok_size := parse_size_arg(args[i])
-			if !ok_size {
-				return {}, false
-			}
-			opts.width = w
-			opts.height = h
-		} else if arg == "--control-stdin" {
-			opts.control_stdin = true
-		} else if arg == "--driver" {
-			opts.driver_auto = true
-		} else if arg == "--auth-token-file" && i + 1 < len(args) {
-			i += 1
-			opts.auth_token_file = args[i]
-		} else if arg == "--snap" && i + 1 < len(args) && len(args[i + 1]) > 0 {
-			i += 1
-			opts.snap_path = args[i]
-		} else if arg == "--tree" && i + 1 < len(args) && len(args[i + 1]) > 0 {
-			i += 1
-			opts.tree_path = args[i]
-		} else if arg == "--script" && i + 1 < len(args) && len(args[i + 1]) > 0 {
-			i += 1
-			opts.script_path = args[i]
-		} else if arg == "--trace" && i + 1 < len(args) && len(args[i + 1]) > 0 {
-			i += 1
-			opts.trace_path = args[i]
-		} else if arg == "--virtual-time" && i + 1 < len(args) {
-			i += 1
-			vt, ok_vt := strconv.parse_f32(args[i])
-			if !ok_vt || math.is_nan(vt) || math.is_inf(vt) || vt < 0 {
-				return {}, false
-			}
-			opts.virtual_time_ms = vt
-		} else if arg == "--reduced-motion" {
-			opts.reduced_motion = true
-		} else if arg == "--final-frame" && i + 1 < len(args) && len(args[i + 1]) > 0 {
-			i += 1
-			opts.final_frame_dir = args[i]
-		} else if arg == "--driven-clock" {
-			opts.driven_clock = true
-		} else {
-			return {}, false
-		}
-	}
-	// A headless run exits after its first frame: nothing could drive it.
-	if run_is_headless(opts) && (opts.control_stdin || opts.driven_clock || len(opts.socket_path) > 0 || opts.driver_auto || len(opts.auth_token_file) > 0 || len(opts.script_path) > 0 || len(opts.trace_path) > 0) {
-		return {}, false
-	}
-	if opts.driver_auto && len(opts.socket_path) > 0 {
-		return {}, false
-	}
-	// --final-frame ends a headless run or a script; a live session has no end
-	// to write, and --snap/--tree already name their own files.
-	if len(opts.final_frame_dir) > 0 && (opts.control_stdin || len(opts.socket_path) > 0 || opts.driver_auto || len(opts.snap_path) > 0 || len(opts.tree_path) > 0) {
-		return {}, false
-	}
-	return opts, true
 }
 
 @(private = "package")

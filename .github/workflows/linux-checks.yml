@@ -121,6 +121,15 @@ jobs:
             SDL_VIDEODRIVER="$backend" python3 examples/counter/tests/e2e_diagnostics.py
           done
 
+      - name: Run the host CLI flag filtering acceptance test (#242)
+        timeout-minutes: 5
+        env:
+          SDL_AUDIODRIVER: dummy
+        run: |
+          for backend in dummy offscreen; do
+            SDL_VIDEODRIVER="$backend" python3 examples/app-args/tests/e2e_app_args.py
+          done
+
       - name: Run the word editing acceptance test on both headless backends
         env:
           SDL_AUDIODRIVER: dummy
@@ -725,6 +734,13 @@ jobs:
           SDL_AUDIODRIVER: dummy
         run: python3 examples/counter/tests/e2e_diagnostics.py
 
+      - name: Run the host CLI flag filtering acceptance test (#242)
+        timeout-minutes: 5
+        env:
+          SDL_VIDEODRIVER: dummy
+          SDL_AUDIODRIVER: dummy
+        run: python3 examples/app-args/tests/e2e_app_args.py
+
       - name: Run the MIME clipboard and control-stdin file-drop acceptance test (#214)
         env:
           SDL_VIDEODRIVER: dummy
@@ -1000,6 +1016,8 @@ jobs:
           python examples/toolbar-tooltips/tests/e2e_toolbar_tooltips.py
           if ($LASTEXITCODE -ne 0) { exit 1 }
           python examples/counter/tests/e2e_diagnostics.py
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          python examples/app-args/tests/e2e_app_args.py
           if ($LASTEXITCODE -ne 0) { exit 1 }
 
       - name: Run the file-shortcuts dialog e2e test on Windows

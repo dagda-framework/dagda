@@ -60,9 +60,18 @@ APP --size WIDTHxHEIGHT --final-frame final [--script TEST]
 ```
 
 `--final-frame DIR` is a host option every app built on
-`sdlhost.parse_cli_args` accepts. Alone, it is a headless run like `--snap`.
+`sdlhost.parse_cli_args` or `sdlhost.parse_cli_args_split` accepts. Alone, it
+is a headless run like `--snap`.
 With `--script`, it writes once the script has finished, whether it passed or
-failed. Either way it writes three files for the frame the run ends on:
+failed. Apps that also take their own positional arguments or flags (such as a
+document path) should use `sdlhost.parse_cli_args_split(os.args[1:])` to obtain
+validated `Run_Options` and the remaining app arguments in one call, or
+`sdlhost.app_args(os.args[1:])` to strip host flags only (see
+`examples/app-args`). Host CLI flags like `--size WxH` and `--final-frame DIR`
+are stripped without being mistaken for app arguments; appearance scheme and
+text scale overrides (`DAGDA_APPEARANCE_SCHEME`, `DAGDA_APPEARANCE_TEXT_SCALE`)
+are passed via environment variables rather than host CLI flags. Either way it
+writes three files for the frame the run ends on:
 
 | File | What |
 | --- | --- |
