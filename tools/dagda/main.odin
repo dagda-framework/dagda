@@ -69,8 +69,24 @@ Options :: struct {
 	has_revision: bool,
 	x, y:         f64,
 	has_x, has_y: bool,
-	text_is:      string,
-	has_text_is:  bool,
+	text_is:            string,
+	has_text_is:        bool,
+	// Diagnostics & preferences (#169).
+	cursor:             u64,
+	has_cursor:         bool,
+	limit:              u64,
+	has_limit:          bool,
+	level:              string,
+	pref_appearance:    string,
+	pref_text_scale:    f64,
+	has_pref_scale:     bool,
+	pref_reduced:       bool,
+	has_pref_reduced:   bool,
+	pref_contrast:      bool,
+	has_pref_contrast:  bool,
+	pref_locale:        string,
+	has_pref_locale:    bool,
+	pref_reset:         bool,
 }
 
 has_selector :: proc(o: ^Options) -> bool {
@@ -165,7 +181,7 @@ run :: proc(args: []string) -> int {
 		return cmd_list(&o)
 	case "doctor":
 		return cmd_doctor(&o)
-	case "inspect", "capture", "invoke", "edit", "input", "wait", "clock":
+	case "inspect", "capture", "invoke", "edit", "input", "wait", "clock", "logs", "perf", "prefer":
 		return cmd_with_app(&o)
 	}
 	return emit_error(&o, nil, bad_args(fmt.tprintf("unknown command %q (dagda --help lists them)", o.command)))
@@ -220,7 +236,9 @@ parse_options :: proc(o: ^Options, args: []string) -> (err: Cli_Error, bad: bool
 			o.none = true
 		case "--preview":
 			o.preview = true
-		case "--socket", "--app", "--window", "--token-file", "--role", "--text", "--out", "--action", "--edit", "--set-text", "--text-is":
+		case "--reset":
+			o.pref_reset = true
+		case "--socket", "--app", "--window", "--token-file", "--role", "--text", "--out", "--action", "--edit", "--set-text", "--text-is", "--level", "--appearance", "--scheme", "--locale":
 			v, ok := next(args, &i, name, inline, has_inline)
 			if !ok {
 				return bad_args(missing), true
@@ -237,6 +255,52 @@ parse_options :: proc(o: ^Options, args: []string) -> (err: Cli_Error, bad: bool
 			case "--edit":       o.edit = v
 			case "--set-text":   o.set_text, o.has_set_text = v, true
 			case "--text-is":    o.text_is, o.has_text_is = v, true
+			case "--level":      o.level = v
+			case "--appearance", "--scheme": o.pref_appearance = v
+			case "--locale":     o.pref_locale, o.has_pref_locale = v, true
+			}
+		case "--cursor", "--limit":
+			v, ok := next(args, &i, name, inline, has_inline)
+			if !ok {
+				return bad_args(missing), true
+			}
+			uv, ok_u := strconv.parse_u64(v)
+			if !ok_u {
+				return bad_args(fmt.tprintf("%s needs a non-negative integer", name)), true
+			}
+			if name == "--cursor" {
+				o.cursor, o.has_cursor = uv, true
+			} else {
+				o.limit, o.has_limit = uv, true
+			}
+		case "--text-scale", "--text-size":
+			v, ok := next(args, &i, name, inline, has_inline)
+			if !ok {
+				return bad_args(missing), true
+			}
+			fv, ok_f := strconv.parse_f64(v)
+			if !ok_f || fv != fv || fv <= 0 {
+				return bad_args(fmt.tprintf("%s needs a positive number", name)), true
+			}
+			o.pref_text_scale, o.has_pref_scale = fv, true
+		case "--reduced-motion", "--high-contrast":
+			v, ok := next(args, &i, name, inline, has_inline)
+			if !ok {
+				return bad_args(missing), true
+			}
+			lv := strings.to_lower(v, context.temp_allocator)
+			bv := false
+			if lv == "on" || lv == "true" || lv == "1" {
+				bv = true
+			} else if lv == "off" || lv == "false" || lv == "0" {
+				bv = false
+			} else {
+				return bad_args(fmt.tprintf("%s needs on/off or true/false", name)), true
+			}
+			if name == "--reduced-motion" {
+				o.pref_reduced, o.has_pref_reduced = bv, true
+			} else {
+				o.pref_contrast, o.has_pref_contrast = bv, true
 			}
 		case "--id":
 			v, ok := next(args, &i, name, inline, has_inline)

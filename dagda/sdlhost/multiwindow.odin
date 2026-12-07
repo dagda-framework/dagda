@@ -89,6 +89,7 @@ Window_Session :: struct {
 	// destruction until the outer dispatch/poll unwinds to 0.
 	dispatch_depth:   int,
 	has_closing:      bool,
+	logs:             Log_Buffer,
 }
 
 @(private = "package", thread_local)
@@ -365,6 +366,8 @@ open_window :: proc(session: ^Window_Session, app: App) -> (id: Window_Id, handl
 	}
 	slot.sdl_window_id = sdl.GetWindowID(h.window)
 	host_init_window_resources(h, session.opts.control_stdin, session.opts.reduced_motion, session.opts.driven_clock, session.video_driver)
+	h.logs = &session.logs
+	h.perf.enabled = session.logs.enabled
 	appearance_init(h, deterministic)
 
 	if !host_rebuild_frame(h) {
@@ -694,6 +697,33 @@ multi_op_appearance :: proc(ctx: rawptr, frame: dagda.Frame, req: driver.Request
 }
 
 @(private = "file")
+multi_op_prefer :: proc(ctx: rawptr, frame: dagda.Frame, req: driver.Request) -> (string, bool) {
+	h, ok := multi_routed_host(ctx)
+	if !ok {
+		return driver.reply_error("Host_Unavailable"), false
+	}
+	return host_driver_prefer_op(h, frame, req)
+}
+
+@(private = "file")
+multi_op_logs :: proc(ctx: rawptr, frame: dagda.Frame, req: driver.Request) -> (string, bool) {
+	h, ok := multi_routed_host(ctx)
+	if !ok {
+		return driver.reply_error("Host_Unavailable"), false
+	}
+	return host_driver_logs_op(h, frame, req)
+}
+
+@(private = "file")
+multi_op_perf :: proc(ctx: rawptr, frame: dagda.Frame, req: driver.Request) -> (string, bool) {
+	h, ok := multi_routed_host(ctx)
+	if !ok {
+		return driver.reply_error("Host_Unavailable"), false
+	}
+	return host_driver_perf_op(h, frame, req)
+}
+
+@(private = "file")
 multi_op_keymap :: proc(ctx: rawptr, frame: dagda.Frame, req: driver.Request) -> (string, bool) {
 	h, ok := multi_routed_host(ctx)
 	if !ok {
@@ -756,6 +786,15 @@ multi_register_host_ops :: proc(session: ^Window_Session) -> driver.Host_Op_Erro
 		return err
 	}
 	if err := driver.server_register_op(&session.srv, {name = "appearance", access = .Read, ctx = session, handle = multi_op_appearance}); err != .None {
+		return err
+	}
+	if err := driver.server_register_op(&session.srv, {name = "prefer", access = .Mutate, ctx = session, handle = multi_op_prefer}); err != .None {
+		return err
+	}
+	if err := driver.server_register_op(&session.srv, {name = "logs", access = .Read, ctx = session, handle = multi_op_logs}); err != .None {
+		return err
+	}
+	if err := driver.server_register_op(&session.srv, {name = "perf", access = .Read, ctx = session, handle = multi_op_perf}); err != .None {
 		return err
 	}
 	if err := driver.server_register_op(&session.srv, {name = "actions", access = .Read, ctx = session, handle = multi_op_keymap}); err != .None {
@@ -1245,6 +1284,13 @@ run_multi :: proc(app: Multi_App, opts: Run_Options = {}) -> int {
 	session.next_id = 1
 	session.running = true
 	session.video_driver = string(sdl.GetCurrentVideoDriver())
+	diagnostics_active := len(opts.socket_path) > 0 || opts.driver_auto || len(opts.script_path) > 0
+	log_buffer_init(&session.logs, diagnostics_active)
+	defer log_buffer_destroy(&session.logs)
+	logger_data: Host_Logger_Data
+	prev_logger := context.logger
+	context.logger = diagnostics_active ? host_logger_wrap(&logger_data, &session.logs, prev_logger) : prev_logger
+	defer context.logger = prev_logger
 	if high_dpi, ok_dpi := os.lookup_env("DAGDA_SDL_HIGH_PIXEL_DENSITY", context.allocator); ok_dpi {
 		session.high_dpi = high_dpi == "1"
 		delete(high_dpi)

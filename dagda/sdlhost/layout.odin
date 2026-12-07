@@ -2,6 +2,7 @@ package sdlhost
 
 import "core:math"
 import "dagda:dagda"
+import sdl "vendor:sdl3"
 
 // Text measurement and layout helpers for Canvas elements hosted by sdlhost.
 //
@@ -158,7 +159,10 @@ measure_canvas_element :: proc(el: dagda.Canvas_Element, max_width: f32 = 0) -> 
 // window's loaded font and App.label_styles to measure .Auto text elements.
 layout_canvas :: proc(canvas: ^dagda.Canvas, root: dagda.Layout_Node, allocator := context.allocator) -> bool {
 	if dispatch_in_builder && dispatch_host != nil {
-		return layout_canvas_with_font(canvas, root, &dispatch_host.font, dispatch_host.app.label_styles, allocator)
+		t0 := sdl.GetTicksNS()
+		ok := layout_canvas_with_font(canvas, root, &dispatch_host.font, dispatch_host.app.label_styles, allocator)
+		perf_add_layout_ns(dispatch_host, sdl.GetTicksNS() - t0)
+		return ok
 	}
 	return dagda.layout_compute(canvas, root, nil, nil, allocator)
 }

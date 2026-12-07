@@ -21,6 +21,9 @@ usage :: proc() {
 	fmt.eprintln("       dagda-client [--token-file <path>] <socket-path> commit  <id> <edit> <base_revision> text <text>")
 	fmt.eprintln("       dagda-client [--token-file <path>] <socket-path> commit  <id> <edit> <base_revision> rect <x> <y> <width> <height>")
 	fmt.eprintln("       dagda-client [--token-file <path>] <socket-path> [--window <id>] clock now|+<ms>|settle [max_ms]")
+	fmt.eprintln("       dagda-client [--token-file <path>] <socket-path> [--window <id>] logs [--cursor <n>] [--level <lvl>] [--limit <n>]")
+	fmt.eprintln("       dagda-client [--token-file <path>] <socket-path> [--window <id>] perf [--limit <n>]")
+	fmt.eprintln("       dagda-client [--token-file <path>] <socket-path> [--window <id>] prefer [--appearance light|dark] [--text-scale <f>] [--reduced-motion on|off] [--high-contrast on|off] [--locale <tag>] [--reset]")
 	fmt.eprintln("       dagda-client [--token-file <path>] <socket-path> [--window <id>] raw <json>")
 	fmt.eprintln("       (or set DAGDA_TOKEN_FILE=<path> to authenticate before issuing the command)")
 }
@@ -284,6 +287,91 @@ run_client :: proc() -> int {
 			usage()
 			return 2
 		}
+	case "logs":
+		strings.write_string(&b, "{\"op\":\"logs\"")
+		for i := 2; i < len(args); i += 1 {
+			if args[i] == "--cursor" && i + 1 < len(args) {
+				i += 1
+				cur, ok_c := strconv.parse_u64(args[i])
+				if !ok_c { usage(); return 2 }
+				fmt.sbprintf(&b, ",\"cursor\":%d", cur)
+			} else if args[i] == "--limit" && i + 1 < len(args) {
+				i += 1
+				lim, ok_l := strconv.parse_u64(args[i])
+				if !ok_l { usage(); return 2 }
+				fmt.sbprintf(&b, ",\"limit\":%d", lim)
+			} else if args[i] == "--level" && i + 1 < len(args) {
+				i += 1
+				strings.write_string(&b, ",\"level\":")
+				driver.write_json_string(&b, args[i])
+			} else {
+				usage()
+				return 2
+			}
+		}
+		strings.write_byte(&b, '}')
+	case "perf":
+		strings.write_string(&b, "{\"op\":\"perf\"")
+		for i := 2; i < len(args); i += 1 {
+			if args[i] == "--limit" && i + 1 < len(args) {
+				i += 1
+				lim, ok_l := strconv.parse_u64(args[i])
+				if !ok_l { usage(); return 2 }
+				fmt.sbprintf(&b, ",\"limit\":%d", lim)
+			} else {
+				usage()
+				return 2
+			}
+		}
+		strings.write_byte(&b, '}')
+	case "prefer":
+		if len(args) < 3 {
+			usage()
+			return 2
+		}
+		strings.write_string(&b, "{\"op\":\"prefer\"")
+		for i := 2; i < len(args); i += 1 {
+			if args[i] == "--reset" {
+				strings.write_string(&b, ",\"reset\":true")
+			} else if (args[i] == "--appearance" || args[i] == "--scheme") && i + 1 < len(args) {
+				i += 1
+				strings.write_string(&b, ",\"appearance\":")
+				driver.write_json_string(&b, args[i])
+			} else if (args[i] == "--text-scale" || args[i] == "--text-size") && i + 1 < len(args) {
+				i += 1
+				ts, ok_t := strconv.parse_f64(args[i])
+				if !ok_t || ts != ts { usage(); return 2 }
+				fmt.sbprintf(&b, ",\"text_scale\":%g", ts)
+			} else if args[i] == "--reduced-motion" && i + 1 < len(args) {
+				i += 1
+				v := strings.to_lower(args[i], context.temp_allocator)
+				if v == "on" || v == "true" || v == "1" {
+					strings.write_string(&b, ",\"reduced_motion\":true")
+				} else if v == "off" || v == "false" || v == "0" {
+					strings.write_string(&b, ",\"reduced_motion\":false")
+				} else {
+					usage(); return 2
+				}
+			} else if args[i] == "--high-contrast" && i + 1 < len(args) {
+				i += 1
+				v := strings.to_lower(args[i], context.temp_allocator)
+				if v == "on" || v == "true" || v == "1" {
+					strings.write_string(&b, ",\"high_contrast\":true")
+				} else if v == "off" || v == "false" || v == "0" {
+					strings.write_string(&b, ",\"high_contrast\":false")
+				} else {
+					usage(); return 2
+				}
+			} else if args[i] == "--locale" && i + 1 < len(args) {
+				i += 1
+				strings.write_string(&b, ",\"locale\":")
+				driver.write_json_string(&b, args[i])
+			} else {
+				usage()
+				return 2
+			}
+		}
+		strings.write_byte(&b, '}')
 	case:
 		usage()
 		return 2
