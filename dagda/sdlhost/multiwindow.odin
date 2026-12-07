@@ -782,7 +782,29 @@ multi_register_host_ops :: proc(session: ^Window_Session) -> driver.Host_Op_Erro
 	if err := driver.server_register_op(&session.srv, {name = "scroll-set", access = .Mutate, ctx = session, handle = multi_op_scroll}); err != .None {
 		return err
 	}
-	return driver.server_register_op(&session.srv, {name = "scroll-into-view", access = .Mutate, ctx = session, handle = multi_op_scroll})
+	if err := driver.server_register_op(&session.srv, {name = "scroll-into-view", access = .Mutate, ctx = session, handle = multi_op_scroll}); err != .None {
+		return err
+	}
+	when INSPECTOR_ENABLED {
+		if err := driver.server_register_op(&session.srv, {name = "inspector", access = .Read, ctx = session, handle = multi_op_inspector}); err != .None {
+			return err
+		}
+		if err := driver.server_register_op(&session.srv, {name = "inspector-set", access = .Mutate, ctx = session, handle = multi_op_inspector}); err != .None {
+			return err
+		}
+	}
+	return .None
+}
+
+when INSPECTOR_ENABLED {
+	@(private = "file")
+	multi_op_inspector :: proc(ctx: rawptr, frame: dagda.Frame, req: driver.Request) -> (string, bool) {
+		h, ok := multi_routed_host(ctx)
+		if !ok {
+			return driver.reply_error("Host_Unavailable"), false
+		}
+		return inspector_op(h, frame, req)
+	}
 }
 
 // multi_flush_hover dispatches pending hover callbacks and cursor updates across

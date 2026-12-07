@@ -1,0 +1,51 @@
+{"steps": [
+  {"click": {"role": "paragraph.writer"}, "name": "the writer field takes editing focus"},
+  {"key": "end"},
+  {"driver": {"op": "inspector"}, "reply": {"ok": true, "open": false, "hover": null, "selected": null}, "name": "the inspector starts closed"},
+
+  {"key": "primary+shift+i", "name": "the shortcut opens the inspector"},
+  {"driver": {"op": "inspector"}, "reply": {"ok": true, "open": true}},
+  {"move": {"role": "heading"}, "name": "hovering outlines the heading"},
+  {"driver": {"op": "inspector"}, "reply": {"open": true, "hover": {"id": 1, "role": "heading", "drawn": {}}, "selected": null}},
+
+  {"click": {"role": "paragraph.writer"}, "name": "a click selects the field"},
+  {"driver": {"op": "inspector"}, "reply": {"open": true, "selected": {"id": 3, "role": "paragraph.writer", "kind": "label", "text": "Write OLD here",
+    "source": {"line": "@FIELD_LINE@", "column": "@FIELD_COLUMN@"},
+    "panel": {"id": "#3", "role": "paragraph.writer", "kind": "label, editable, multiline", "source": "examples/paragraph-interleaving/main.odin:@FIELD_LINE@:@FIELD_COLUMN@", "focus": "editing, caret 14"}}},
+    "name": "the panel shows the field and the line that declares it"},
+  {"snap": "inspector-selected.png"},
+
+  {"click": {"role": "heading"}, "name": "picking the heading does not focus it"},
+  {"text": "zz", "name": "typing while picking goes nowhere"},
+  {"key": "backspace"},
+  {"key": "primary+a"},
+  {"expect": {"role": "paragraph.writer", "text": "Write OLD here"}},
+  {"expect": {"role": "heading", "text": "Report"}},
+  {"driver": {"op": "inspector"}, "reply": {"selected": {"id": 1, "panel": {"focus": "none"}}}},
+
+  {"key": "escape", "name": "Escape closes the inspector"},
+  {"driver": {"op": "inspector"}, "reply": {"ok": true, "open": false, "hover": null, "selected": null}},
+  {"text": "!", "name": "typing reaches the field the inspector left focused, at its caret"},
+  {"expect": {"role": "paragraph.writer", "text": "Write OLD here!"}},
+
+  {"preedit": "ㅎ", "name": "a composition starts in the field"},
+  {"wait": {"role": "paragraph.inserted", "text": "Remote paragraph"}},
+  {"expect": {"role": "status", "text": "starts=1 ends=0 heading_history=0 writer_history=1"}},
+  {"key": "primary+shift+i", "name": "the shortcut does not open over a live composition"},
+  {"driver": {"op": "inspector-set", "open": true}, "reply": {"ok": false, "error": "Busy_Composing"}, "name": "nor does a driver"},
+  {"driver": {"op": "inspector-set", "select": 4}, "reply": {"ok": false, "error": "Busy_Composing"}},
+  {"driver": {"op": "inspector"}, "reply": {"ok": true, "open": false, "hover": null, "selected": null}},
+  {"expect": {"role": "status", "text": "starts=1 ends=0 heading_history=0 writer_history=1"}, "name": "the composition is still live"},
+  {"expect": {"role": "paragraph.writer", "text": "Write OLD here!"}},
+  {"text": "한", "name": "the IME's final text lands once"},
+  {"expect": {"role": "paragraph.writer", "text": "Write OLD here!한"}},
+  {"expect": {"role": "status", "text": "starts=1 ends=1 heading_history=0 writer_history=2"}},
+
+  {"driver": {"op": "inspector-set", "open": true, "select": "4"}, "reply": {"ok": false, "error": "Malformed_Request"}, "name": "a malformed request changes nothing"},
+  {"driver": {"op": "inspector"}, "reply": {"open": false}},
+  {"driver": {"op": "inspector-set", "select": 4}, "reply": {"open": true, "selected": {"id": 4, "role": "paragraph.inserted", "panel": {"source": "examples/paragraph-interleaving/main.odin:@FIELD_LINE@:@FIELD_COLUMN@"}}}, "name": "a driver selects the inserted paragraph"},
+  {"key": "primary+shift+i", "name": "the shortcut closes it"},
+  {"driver": {"op": "inspector"}, "reply": {"open": false}},
+  {"text": "?", "name": "text input restarted on the field"},
+  {"expect": {"role": "paragraph.writer", "text": "Write OLD here!한?"}}
+]}

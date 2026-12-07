@@ -995,6 +995,7 @@ Host :: struct {
 	frame_gen:   u64,
 	a11y:        A11y_State,
 	scroll:      Scroll_State,
+	inspector:   Inspector_State, // zero-sized without -define:DAGDA_INSPECTOR=true (#184)
 }
 
 @(private="package")
@@ -1602,6 +1603,7 @@ host_draw :: proc(h: ^Host) {
 	menu_draw(h, scale_x, scale_y)
 	control_popup_draw(h, scale_x, scale_y)
 	tooltip_draw(h, scale_x, scale_y)
+	inspector_draw(h, scale_x, scale_y)
 }
 
 host_present :: proc(h: ^Host) -> bool {
@@ -3537,6 +3539,11 @@ host_dispatch_window_event_body :: proc(
 	video_driver: string,
 	next_ev: ^sdl.Event,
 ) -> (ok: bool, has_next: bool) {
+	// The development inspector (#184) takes input while it is open; compiled
+	// out (a constant false) without -define:DAGDA_INSPECTOR=true.
+	if inspector_handle_event(h, ev) {
+		return true, false
+	}
 	if h.app.text_edit.enabled && caret_blink_event(&h.caret_blink, ev, h.text_edit.dragging, host_clock_now(h)) && h.text_edit.focused {
 		h.needs_redraw = true
 	}
@@ -3763,6 +3770,9 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 		return 1
 	}
 	if host_register_windows_op(&srv, &h) != .None {
+		return 1
+	}
+	if inspector_register_ops(&srv, &h) != .None {
 		return 1
 	}
 	script.srv = &srv
