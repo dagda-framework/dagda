@@ -16,7 +16,7 @@ jobs:
       - name: Install SDL3, FreeType, a font, and the WebAssembly linker
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libsdl3-dev libfreetype-dev fonts-liberation fonts-nanum fonts-noto-core fonts-noto-cjk lld at-spi2-core dbus-x11 python3-gi gir1.2-atspi-2.0
+          sudo apt-get install -y --no-install-recommends libsdl3-dev libfreetype-dev fonts-liberation fonts-nanum fonts-noto-core fonts-noto-cjk lld at-spi2-core dbus-x11 python3-gi gir1.2-atspi-2.0 libenchant-2-2 hunspell-en-us
 
       - name: Install the pinned Odin compiler
         run: bash scripts/setup-odin.sh
@@ -116,6 +116,28 @@ jobs:
           for backend in dummy offscreen; do
             SDL_VIDEODRIVER="$backend" python3 examples/word-editing/tests/e2e_word_editing.py
           done
+
+      - name: Run the spell-check acceptance test on both headless backends (#158)
+        timeout-minutes: 10
+        env:
+          SDL_AUDIODRIVER: dummy
+        run: |
+          for backend in dummy offscreen; do
+            SDL_VIDEODRIVER="$backend" python3 examples/spell-check/tests/e2e_spell_check.py
+          done
+
+      - name: Smoke the native spell checker, Enchant with Hunspell (#158)
+        timeout-minutes: 10
+        env:
+          SDL_VIDEODRIVER: dummy
+          SDL_AUDIODRIVER: dummy
+          DAGDA_SPELL_NATIVE_SMOKE: require
+          DAGDA_SPELL_NATIVE_SMOKE_LEARN: "1"
+        run: |
+          # A fresh personal dictionary for Add to Dictionary on every run.
+          export ENCHANT_CONFIG_DIR="$(mktemp -d)"
+          ./scripts/odin.sh test dagda/sdlhost -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -define:ODIN_TEST_NAMES=sdlhost.test_spell_platform_provider_smoke
+          python3 examples/spell-check/tests/native_smoke.py
 
       - name: Verify editing pixels at 1x and 2x on both headless backends
         env:
@@ -610,6 +632,18 @@ jobs:
           DAGDA_REQUIRE_FAMILY_FONTS: "1"
         run: ./scripts/odin.sh test dagda/sdlhost -collection:dagda=.
 
+      - name: Run the spell-check acceptance test and the NSSpellChecker smoke (#158)
+        timeout-minutes: 10
+        env:
+          SDL_VIDEODRIVER: dummy
+          SDL_AUDIODRIVER: dummy
+          DAGDA_SPELL_NATIVE_SMOKE: require
+          DAGDA_SPELL_NATIVE_SMOKE_LEARN: "1"
+        run: |
+          python3 examples/spell-check/tests/e2e_spell_check.py
+          ./scripts/odin.sh test dagda/sdlhost -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -define:ODIN_TEST_NAMES=sdlhost.test_spell_platform_provider_smoke
+          python3 examples/spell-check/tests/native_smoke.py
+
       - name: Run the POSIX signal lifecycle regression
         env:
           SDL_VIDEODRIVER: dummy
@@ -884,6 +918,26 @@ jobs:
           python examples/appearance/tests/e2e_appearance.py
           python examples/clipboard-drop/tests/e2e_clipboard_drop.py
           python examples/animated-panel/tests/e2e_animated_panel.py
+
+      - name: Run the spell-check acceptance test and the Windows spell checker smoke (#158)
+        shell: pwsh
+        timeout-minutes: 15
+        env:
+          SDL_VIDEODRIVER: dummy
+          SDL_AUDIODRIVER: dummy
+          DAGDA_SPELL_NATIVE_SMOKE: require
+          DAGDA_SPELL_NATIVE_SMOKE_LEARN: "1"
+        run: |
+          $pin = (Get-Content -Raw dagda.lock | ConvertFrom-Json).platforms.'windows-amd64'
+          $env:ODIN = (Resolve-Path ".tools/odin-$($pin.version)/odin.exe").Path
+          $env:LIB = "C:\vcpkg\installed\x64-windows\lib;$env:LIB"
+          $env:PATH = "C:\vcpkg\installed\x64-windows\bin;$env:PATH"
+          python examples/spell-check/tests/e2e_spell_check.py
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          & ./scripts/odin.ps1 test dagda/sdlhost "-collection:dagda=." "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true" "-define:ODIN_TEST_NAMES=sdlhost.test_spell_platform_provider_smoke"
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          python examples/spell-check/tests/native_smoke.py
+          if ($LASTEXITCODE -ne 0) { exit 1 }
 
       - name: Run the keymap and toolbar-tooltips driven-clock acceptance tests on Windows (#178, #104, #164)
         shell: pwsh

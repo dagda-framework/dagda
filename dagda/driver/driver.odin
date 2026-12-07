@@ -106,6 +106,37 @@ write_f32_exact :: proc(b: ^strings.Builder, v: f32) {
 // elements. Shape:
 //   "style":{"box":"box"|"none","color":{"r":0,"g":0,"b":0,"a":255},
 //            "font_size":40,"align":"left"|"center"|"right","valign":"top"|"middle"}
+// write_spelling adds "spelling":{"provider":...,"misspelled":[{"start","end",
+// "word"}]} to a spell-checked field (#158): its misspelled words, as byte
+// ranges of its committed text, and the checker that judged them. Fields that
+// are not spell-checked omit the key.
+write_spelling :: proc(b: ^strings.Builder, frame: dagda.Frame, el: dagda.Resolved_Element) {
+	e, ok := dagda.spelling_of(frame, el.info.id)
+	if !ok {
+		return
+	}
+	strings.write_string(b, ",\"spelling\":{\"provider\":")
+	write_json_string(b, e.provider)
+	strings.write_string(b, ",\"misspelled\":[")
+	for w, i in e.words {
+		if i > 0 {
+			strings.write_byte(b, ',')
+		}
+		strings.write_string(b, "{\"start\":")
+		strings.write_int(b, w.start)
+		strings.write_string(b, ",\"end\":")
+		strings.write_int(b, w.end)
+		strings.write_string(b, ",\"word\":")
+		if w.start >= 0 && w.start <= w.end && w.end <= len(el.text) {
+			write_json_string(b, el.text[w.start:w.end])
+		} else {
+			write_json_string(b, "")
+		}
+		strings.write_byte(b, '}')
+	}
+	strings.write_string(b, "]}")
+}
+
 write_label_style :: proc(b: ^strings.Builder, s: dagda.Label_Style) {
 	if !dagda.label_style_is_set(s) {
 		return
@@ -420,6 +451,7 @@ write_resolved_element :: proc(b: ^strings.Builder, frame: dagda.Frame, el: dagd
 	}
 	write_source(b, frame, el)
 	write_label_style(b, dagda.label_style_of(frame, el.info.id))
+	write_spelling(b, frame, el)
 	write_toggle_state(b, toggle_state_maybe(frame, el))
 	write_menu_check(b, frame.menu_checks, el)
 	write_menu_tree(b, frame.menu_tree, el)

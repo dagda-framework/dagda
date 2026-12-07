@@ -948,7 +948,7 @@ menu_handle_mouse_event :: proc(h: ^Host, ev: ^sdl.Event) -> (consumed: bool, ne
 // and all menu/context-menu items (with actual bounds when open and zero bounds
 // when closed) without turning them into Tab stops or canvas elements.
 host_driver_frame :: proc(h: ^Host) -> ^dagda.Frame {
-	if len(h.app.menus) == 0 && len(h.app.context_menus) == 0 && len(h.dropdown_entries) == 0 && len(h.color_entries) == 0 {
+	if len(h.app.menus) == 0 && len(h.app.context_menus) == 0 && len(h.dropdown_entries) == 0 && len(h.color_entries) == 0 && !spell_menu_is_open(h) {
 		return &h.frame
 	}
 	return &h.driver_frame
@@ -1006,7 +1006,7 @@ host_sync_driver_frame :: proc(h: ^Host) {
 	dagda.frame_destroy(&h.driver_frame)
 	clear(&h.driver_menu_checks)
 	clear(&h.driver_menu_tree)
-	if len(h.app.menus) == 0 && len(h.app.context_menus) == 0 && len(h.dropdown_entries) == 0 && len(h.color_entries) == 0 {
+	if len(h.app.menus) == 0 && len(h.app.context_menus) == 0 && len(h.dropdown_entries) == 0 && len(h.color_entries) == 0 && !spell_menu_is_open(h) {
 		return
 	}
 
@@ -1023,7 +1023,8 @@ host_sync_driver_frame :: proc(h: ^Host) {
 			return // no driver frame rather than one missing submenu items
 		}
 	}
-	total := len(h.frame.elements) + title_count + visits + len(h.dropdown_options) + len(h.color_swatches)
+	spell_rows := spell_menu_is_open(h) ? len(h.spell.menu.rows) : 0
+	total := len(h.frame.elements) + title_count + visits + len(h.dropdown_options) + len(h.color_swatches) + spell_rows
 
 	elems, err := make([]dagda.Resolved_Element, total)
 	if err != nil || len(elems) != total {
@@ -1070,6 +1071,29 @@ host_sync_driver_frame :: proc(h: ^Host) {
 		}
 		n += 1
 		next_title_id -= 1
+	}
+	// The open spelling menu's rows (#158) get synthetic IDs from the same
+	// range, valid for this driver frame only: rediscover them by role
+	// ("spelling.suggestion", "spelling.ignore", "spelling.add") after rebuilds.
+	if spell_rows > 0 {
+		spell_popup := spell_menu_rect(h)
+		for &row, i in h.spell.menu.rows {
+			for menu_id_used(elems[:n], h.app.menus, h.app.context_menus, h.app.submenus, dagda.Object_Id(next_title_id), h.dropdown_options[:], h.color_swatches[:]) {
+				next_title_id -= 1
+			}
+			row.id = dagda.Object_Id(next_title_id)
+			choosable := spell_row_choosable(row)
+			elems[n] = dagda.Resolved_Element{
+				info           = {id = row.id, role = SPELL_ROW_ROLES[row.kind]},
+				kind           = choosable ? .Button : .Label,
+				text           = row.text,
+				bounds         = spell_menu_row_rect(h, spell_popup, i),
+				actions        = choosable ? {.Activate} : {},
+				window_overlay = true,
+			}
+			n += 1
+			next_title_id -= 1
+		}
 	}
 
 	// Every reachable item once, in declaration order with each submenu's
@@ -1183,6 +1207,7 @@ host_sync_driver_frame :: proc(h: ^Host) {
 		dropdowns      = h.frame.dropdowns,
 		color_pickers  = h.frame.color_pickers,
 		rotations      = h.frame.rotations,
+		spelling       = h.frame.spelling,
 	}
 	// Dev source metadata follows the projected frame (#168): menu/dropdown/
 	// colour-picker chrome switches inspect/tree to driver_frame, and the

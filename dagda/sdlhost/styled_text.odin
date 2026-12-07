@@ -1493,6 +1493,8 @@ styled_text_layout_draw :: proc(
 	focused: bool,
 	sx, sy: f32,
 	scale_x, scale_y: f32,
+	spell_words: []dagda.Spell_Range = nil, // misspelled words to underline (#158)
+	spell_typing := -1,                     // start of the word being typed, not underlined
 ) {
 	r := h.renderer
 	vis := text_edit_visible_rect(h.frame, bounds, layout.zoomed)
@@ -1588,6 +1590,9 @@ styled_text_layout_draw :: proc(
 					sdl.SetRenderDrawColor(r, run.color.r, run.color.g, run.color.b, run.color.a)
 					sdl.RenderFillRect(r, &ul_rect)
 				}
+				if !layout.composing {
+					styled_draw_spelling(layout, h, line, run, run_x, baseline, spell_words, spell_typing, scale_x, scale_y)
+				}
 			}
 		}
 	}
@@ -1598,5 +1603,34 @@ styled_text_layout_draw :: proc(
 		caret_rect := scale_frect(sdl.FRect{x = draw_origin_x + cx, y = draw_origin_y + cy - 3, w = TEXT_EDIT_CARET_WIDTH, h = cpx + 6}, scale_x, scale_y)
 		set_edit_color(r, palette.caret)
 		sdl.RenderFillRect(r, &caret_rect)
+	}
+}
+
+// styled_draw_spelling underlines the part of each misspelled word that falls
+// in run, under the run's own glyphs (a word may cross runs of different
+// sizes, and bidirectional text may split it into several spans).
+@(private = "package")
+styled_draw_spelling :: proc(layout: ^Styled_Text_Layout, h: ^Host, line: Styled_Line, run: Styled_Run, run_x, baseline: f32, words: []dagda.Spell_Range, typing_start: int, scale_x, scale_y: f32) {
+	if len(words) == 0 || run.byte_end <= run.byte_start {
+		return
+	}
+	spans := make([dynamic]Shaped_Span, 0, 4)
+	defer delete(spans)
+	for w in words {
+		if w.start == typing_start || w.end <= run.byte_start || w.start >= run.byte_end {
+			continue
+		}
+		a, b := max(w.start, run.byte_start), min(w.end, run.byte_end)
+		clear(&spans)
+		if sl := styled_run_line(&h.font, line, run); sl != nil {
+			shaped_selection_spans(sl, a - run.byte_start, b - run.byte_start, &spans)
+		} else {
+			x0 := font_measure_width_face(&h.font, layout.committed[run.byte_start:a], run.px, run.style)
+			x1 := x0 + font_measure_width_face(&h.font, layout.committed[a:b], run.px, run.style)
+			append(&spans, Shaped_Span{x0, x1})
+		}
+		for sp in spans {
+			spell_draw_wave(h.renderer, run_x + sp.x0, run_x + sp.x1, math.floor(baseline) + max(math.round(run.px * 0.14), 2), run.px, scale_x, scale_y)
+		}
 	}
 }

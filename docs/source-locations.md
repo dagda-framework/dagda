@@ -45,7 +45,7 @@ Without the define the declare helpers return zero entries and inspect
 omits `source`. Storage is compile-gated: the source table member on
 `Frame` and `sdlhost.App` is a zero-sized type in release builds, so
 `Element`, `Canvas_Element`, `Resolved_Element`, `Frame` and `App` are
-all byte-identical to before (48/64/112/360/1112 bytes), the declare
+all byte-identical to a build without source locations, the declare
 signatures carry no `#caller_location` (no source path is materialised
 in the binary), and lookups, host attachment and menu projection are
 compiled out. No allocation or per-frame work is added.
