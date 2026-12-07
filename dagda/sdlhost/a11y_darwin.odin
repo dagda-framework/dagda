@@ -407,6 +407,12 @@ mac_role :: proc "contextless" (n: ^A11y_Model_Node) -> Mac_Role {
 		return .Menu
 	case .Menu_Item:
 		return .Menu_Item
+	case .Palette:
+		return .Menu
+	case .Palette_Field:
+		return .Text_Field
+	case .Palette_Row:
+		return n.role == .Heading ? .Heading : .Menu_Item
 	case .Element:
 	}
 	if n.is_toggle {
@@ -1163,7 +1169,7 @@ view_hit_test :: proc "c" (self: Obj, cmd: objc.SEL, p: NS.Point) -> Obj {
 		#reverse for n in h.a11y.model.nodes {
 			b := n.bounds
 			if b.width > 0 && b.height > 0 && x >= b.x && y >= b.y && x < b.x + b.width && y < b.y + b.height {
-				if n.key.kind == .Menu {continue} // prefer the item under the point
+				if n.key.kind == .Menu || n.key.kind == .Palette {continue} // prefer the item under the point
 				if el, ok := h.a11y.elements[n.key]; ok {
 					return el
 				}
@@ -1412,7 +1418,7 @@ reconcile :: proc(st: ^A11y_State) -> (value_changed_focused: bool) {
 			st.elements[n.key] = el
 			changed_set = true
 			if st.synced {
-				if n.key.kind == .Menu {post(el, "AXMenuOpened")} else {post(el, "AXCreated")}
+				if n.key.kind == .Menu || n.key.kind == .Palette {post(el, "AXMenuOpened")} else {post(el, "AXCreated")}
 			}
 		}
 	}
@@ -1422,7 +1428,7 @@ reconcile :: proc(st: ^A11y_State) -> (value_changed_focused: bool) {
 	}
 	for key in st.scratch_keys {
 		el := st.elements[key]
-		if key.kind == .Menu {post(el, "AXMenuClosed")} else {post(el, "AXUIElementDestroyed")}
+		if key.kind == .Menu || key.kind == .Palette {post(el, "AXMenuClosed")} else {post(el, "AXUIElementDestroyed")}
 		retire_element(el)
 		send(nil, el, "release")
 		delete_key(&st.elements, key)

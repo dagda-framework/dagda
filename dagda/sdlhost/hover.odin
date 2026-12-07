@@ -88,6 +88,11 @@ hover_target :: proc(h: ^Host, p: dagda.Point) -> (ev: Hover_Event, has_zone: bo
 		t := use_zoom ? h.frame.zoom_transform : h.frame.transform
 		ev.point, _ = window_to_canvas_unclamped(t, p)
 	}
+	// Under an open palette (#246) nothing is a target.
+	if palette_is_open(h) {
+		ev.has_target, ev.target_id = false, 0
+		return
+	}
 	// A disabled button (#243) is no interaction target: hover reports no
 	// target over it (so on_hover and pointer_shape show nothing active), as
 	// over empty space. It still covers what lies under it: hit_test, the

@@ -24,6 +24,16 @@ A11y_Node_Kind :: enum u8 {
 	Menu_Bar_Item, // a menu-bar title (driver role "menu.title")
 	Menu,          // an open menu level; key.id is its parent's id
 	Menu_Item,     // an item of an open menu level
+	// The command palette (#246), in its own kinds so no app Object_Id can
+	// name one of its nodes.
+	Palette,       // its container; key.id is PALETTE_A11Y_ID
+	Palette_Field, // its search field; key.id is PALETTE_A11Y_ID
+	Palette_Row,   // a row or group heading; key.id is the row's uid
+}
+
+// a11y_kind_is_palette reports a node of the open command palette.
+a11y_kind_is_palette :: proc "contextless" (k: A11y_Node_Kind) -> bool {
+	return k == .Palette || k == .Palette_Field || k == .Palette_Row
 }
 
 A11y_Key :: struct {
@@ -87,6 +97,13 @@ a11y_is_exposed_element :: proc (el: dagda.Resolved_Element) -> bool {
 // a11y_current_focus reports what has keyboard focus: the highlighted item of
 // an open menu, else the focused text field, else the focused element.
 a11y_current_focus :: proc (h: ^Host) -> (A11y_Key, bool) {
+	if palette_is_open(h) {
+		// The highlighted row, as an open menu's; else the search field.
+		if i := h.cmd_palette.highlighted; i >= 0 && i < len(h.cmd_palette.entries) {
+			return {h.cmd_palette.entries[i].uid, .Palette_Row}, true
+		}
+		return {PALETTE_A11Y_ID, .Palette_Field}, true
+	}
 	if menu_is_open(&h.menu) {
 		level := h.menu.depth
 		if level > 0 && h.menu.sub[level - 1].has_highlighted {
@@ -214,6 +231,8 @@ a11y_model_build :: proc(h: ^Host, m: ^A11y_Model) {
 		}
 	}
 
+	a11y_model_add_palette(h, m)
+
 	// Keep the previously reported focus on the new nodes; the caller's
 	// delta step then moves it, so a focus change that arrives with a
 	// rebuild is still reported as .Focus.
@@ -282,4 +301,73 @@ a11y_activate_menu_item :: proc(h: ^Host, id: dagda.Object_Id) -> bool {
 	}
 	trace_assistive_refused(h, "not_activatable")
 	return false
+}
+
+// The command palette and shortcut sheet (#246): a Menu container named for
+// the surface, holding the search field (a single-line text field whose
+// value is the query) and one Menu_Item per row, with group headings as
+// Headings. Its nodes have kinds of their own (Palette, Palette_Field,
+// Palette_Row), so an app element can never pass for one whatever its id. A
+// row's id is its uid: what it runs and shows, not where it sits, so a
+// request queued before the list changed reaches the same row or none.
+PALETTE_A11Y_ID :: dagda.Object_Id(1)
+
+@(private = "file")
+a11y_model_add_palette :: proc(h: ^Host, m: ^A11y_Model) {
+	if !palette_is_open(h) {
+		return
+	}
+	p := &h.cmd_palette
+	shown := Accessibility_State_Set{.Enabled, .Sensitive, .Visible, .Showing}
+	container := A11y_Model_Node{
+		node = {
+			id = PALETTE_A11Y_ID, role = .Menu, driver_role = "palette",
+			name = p.surface == .Keymap ? "Keyboard Shortcuts" : "Command Palette",
+			bounds = palette_rect(h), states = shown,
+		},
+		key = {PALETTE_A11Y_ID, .Palette},
+	}
+	append(&m.nodes, container)
+	append(&m.nodes, A11y_Model_Node{
+		node = {
+			id = PALETTE_A11Y_ID, role = .Text_Field, driver_role = "palette.query",
+			name = palette_placeholder(h), value = palette_query(h),
+			bounds = palette_field_rect(h), states = shown + {.Focusable, .Single_Line},
+		},
+		key = {PALETTE_A11Y_ID, .Palette_Field},
+		has_parent = true, parent = container.key,
+	})
+	for e, i in p.entries {
+		id := e.uid
+		bounds := palette_row_rect(h, i)
+		states := Accessibility_State_Set{.Visible}
+		if bounds.width > 0 {
+			states += {.Showing}
+		}
+		if e.kind == .Group {
+			append(&m.nodes, A11y_Model_Node{
+				node = {id = id, role = .Heading, driver_role = "palette.group", name = e.label, level = 2, bounds = bounds, states = states + {.Enabled}},
+				key = {id, .Palette_Row}, has_parent = true, parent = container.key,
+			})
+			continue
+		}
+		if e.enabled {
+			states += {.Enabled, .Sensitive, .Focusable}
+		} else {
+			states += {.Disabled}
+		}
+		// The binding is the row's value, so a screen reader reads "Save,
+		// Ctrl+S"; a disabled row's value is its reason.
+		value := e.keys
+		if !e.enabled && len(e.reason) > 0 {
+			value = e.reason
+		}
+		append(&m.nodes, A11y_Model_Node{
+			node = {
+				id = id, role = .Menu_Item, driver_role = "palette.row", name = e.label, value = value,
+				bounds = bounds, states = states, can_activate = e.enabled,
+			},
+			key = {id, .Palette_Row}, has_parent = true, parent = container.key,
+		})
+	}
 }

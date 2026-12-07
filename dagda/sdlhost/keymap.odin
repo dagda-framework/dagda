@@ -39,6 +39,7 @@ Action_Source :: enum {
 	Key,     // a key binding
 	Control, // a menu item or element mapped in App.action_controls
 	Name,    // a driver "perform" request naming the action
+	Palette, // chosen in the command palette or shortcut sheet (#246)
 }
 
 // Action_Invocation describes one performance of an action. name, arg and
@@ -102,7 +103,9 @@ STANDARD_KEYMAP :: `{"bindings": [
 	{"keys": "primary-shift-s", "action": "dagda.save_as"},
 	{"keys": "primary-b", "action": "dagda.bold"},
 	{"keys": "primary-i", "action": "dagda.italic"},
-	{"keys": "primary-u", "action": "dagda.underline"}
+	{"keys": "primary-u", "action": "dagda.underline"},
+	{"keys": "primary-shift-p", "action": "dagda.show_palette"},
+	{"keys": "primary-slash", "action": "dagda.show_keymap"}
 ]}`
 
 @(private = "package")
@@ -473,6 +476,7 @@ Keymap_Action_Kind :: enum {
 	Unknown,  // not performable: undeclared, no App.on_action, or a standard action no menu item claims
 	App,      // declared in App.actions, performed by App.on_action
 	Standard, // a dagda.* action, performed by activating the menu item that claims it
+	Host,     // dagda.show_palette or dagda.show_keymap, while App.command_palette is enabled (#246)
 }
 
 Keymap_Action_Target :: struct {
@@ -488,6 +492,12 @@ Keymap_Action_Target :: struct {
 keymap_resolve_action :: proc(h: ^Host, name: string) -> Keymap_Action_Target {
 	if h == nil {
 		return {}
+	}
+	if _, host := palette_host_action(name); host {
+		if !h.app.command_palette.enabled {
+			return {}
+		}
+		return {kind = .Host, enabled = true}
 	}
 	if sc, std := standard_action_shortcut(name); std {
 		item, bound := menu_resolve_shortcut(h, sc)
@@ -537,6 +547,10 @@ keymap_perform :: proc(h: ^Host, inv: Action_Invocation) -> (consumed: bool, reb
 			return true, false
 		}
 		return true, menu_item_perform(h, t.item, inv)
+	case .Host:
+		surface, _ := palette_host_action(inv.name)
+		_ = palette_open(h, surface)
+		return true, false
 	}
 	return false, false
 }
@@ -563,7 +577,8 @@ menu_item_perform :: proc(h: ^Host, item: dagda.Object_Id, inv: Action_Invocatio
 
 @(private = "package")
 keymap_standard_only :: proc(data: rawptr, action: string) -> bool {
-	if _, std := standard_action_shortcut(action); !std {
+	_, host := palette_host_action(action)
+	if _, std := standard_action_shortcut(action); !std && !host {
 		return false
 	}
 	return keymap_action_known(data, action)
@@ -1111,6 +1126,11 @@ keymap_actions_json :: proc(h: ^Host) -> string {
 			continue
 		}
 		write_action(&b, h, idx, contexts, a.name, a.label, t.enabled, nil, &first)
+	}
+	for name in ([?]string{PALETTE_ACTION, KEYMAP_SHEET_ACTION}) {
+		if keymap_resolve_action(h, name).kind == .Host {
+			write_action(&b, h, idx, contexts, name, palette_host_action_label(name), true, nil, &first)
+		}
 	}
 	strings.write_string(&b, "]}")
 	return strings.to_string(b)

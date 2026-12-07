@@ -193,7 +193,7 @@ a11y_node_can_press :: proc "contextless" (n: ^A11y_Model_Node) -> bool {
 }
 
 a11y_node_can_focus :: proc "contextless" (n: ^A11y_Model_Node) -> bool {
-	return n.key.kind == .Element && .Focusable in n.states && a11y_node_enabled(n)
+	return (n.key.kind == .Element || n.key.kind == .Palette_Row) && .Focusable in n.states && a11y_node_enabled(n)
 }
 
 a11y_node_is_text :: proc "contextless" (n: ^A11y_Model_Node) -> bool {
@@ -213,6 +213,8 @@ a11y_request_trace_kind :: proc(kind: A11y_Request_Kind, key: A11y_Node_Kind) ->
 			return "a11y_menu_open"
 		case .Menu_Item:
 			return "a11y_menu_activate"
+		case .Palette_Row:
+			return "a11y_palette_run"
 		}
 		return "a11y_activate"
 	case .Focus:
@@ -240,11 +242,63 @@ a11y_trace_refused :: proc(h: ^Host, kind: A11y_Request_Kind, key: A11y_Key, rea
 	trace_assistive_done(h)
 }
 
+// a11y_apply_palette_request applies a request on a palette node. A row is
+// found by its uid as the palette is now: one filtered away since the
+// request was queued is gone, and nothing else runs in its place.
+@(private = "file")
+a11y_apply_palette_request :: proc(h: ^Host, req: A11y_Request, n: ^A11y_Model_Node) {
+	i := n.key.kind == .Palette_Row ? palette_row_by_uid(h, n.key.id) : -1
+	if n.key.kind == .Palette_Row && i < 0 {
+		a11y_trace_refused(h, req.kind, n.key, "gone")
+		return
+	}
+	#partial switch req.kind {
+	case .Press:
+		if n.key.kind != .Palette_Row || !palette_choosable(h.cmd_palette.entries[i]) {
+			a11y_trace_refused(h, req.kind, n.key, n.key.kind == .Palette_Row ? "disabled" : "not_activatable")
+			return
+		}
+		trace_assistive(h, "a11y_palette_run", n.key.id)
+		defer trace_assistive_done(h)
+		if ran, rebuild := palette_run(h, i, .Local); ran && rebuild {
+			_ = host_rebuild_frame(h)
+		}
+	case .Focus:
+		// Focus on a row moves the highlight there; the field already has it.
+		if n.key.kind == .Palette_Row {
+			if !palette_choosable(h.cmd_palette.entries[i]) {
+				a11y_trace_refused(h, req.kind, n.key, "not_focusable")
+				return
+			}
+			trace_assistive(h, "a11y_focus", n.key.id)
+			defer trace_assistive_done(h)
+			h.cmd_palette.highlighted = i
+			palette_scroll_to_highlight(h)
+			h.needs_redraw = true
+		} else if n.key.kind != .Palette_Field {
+			a11y_trace_refused(h, req.kind, n.key, "not_focusable")
+		}
+	case:
+		// The query is typed, not set: keyboard and IME own it.
+		a11y_trace_refused(h, req.kind, n.key, "not_editable")
+	}
+}
+
 // a11y_apply_request applies a queued request. n is the request's node as it
 // is now, nil when it went away while the request was queued.
 a11y_apply_request :: proc(h: ^Host, req: A11y_Request, n: ^A11y_Model_Node) {
 	if n == nil {
 		a11y_trace_refused(h, req.kind, req.key, "gone")
+		return
+	}
+	// An open command palette (#246) is modal: only its own nodes answer,
+	// known by kind, never by id.
+	if palette_is_open(h) && !a11y_kind_is_palette(n.key.kind) {
+		a11y_trace_refused(h, req.kind, n.key, "modal", n.menu_index)
+		return
+	}
+	if a11y_kind_is_palette(n.key.kind) {
+		a11y_apply_palette_request(h, req, n)
 		return
 	}
 	switch req.kind {

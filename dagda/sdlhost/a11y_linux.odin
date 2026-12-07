@@ -937,6 +937,36 @@ a11y_handle_dbus_message :: proc "c" (conn: rawptr, msg: rawptr, user_data: rawp
 		}
 	}
 
+	// An open command palette (#246) is modal. This adapter does not expose
+	// its nodes yet, so every request that would focus, activate, select or
+	// edit something under it is refused, as the shared model refuses one.
+	if palette_is_open(h) {
+		trace_kind := ""
+		switch member {
+		case "GrabFocus":
+			trace_kind = iface == "org.a11y.atspi.Component" ? "a11y_focus" : ""
+		case "DoAction":
+			trace_kind = iface == "org.a11y.atspi.Action" ? (node_kind == .Menu_Item ? "a11y_menu_activate" : "a11y_activate") : ""
+		case "SetCaretOffset", "AddSelection", "SetSelection", "RemoveSelection":
+			trace_kind = iface == "org.a11y.atspi.Text" ? "a11y_select" : ""
+		case "SetTextContents", "InsertText", "DeleteText", "CutText", "PasteText":
+			trace_kind = iface == "org.a11y.atspi.EditableText" ? "a11y_text_replace" : ""
+		}
+		if len(trace_kind) > 0 {
+			trace_assistive(h, trace_kind, node_kind == .Menu_Item ? resolved.id : el.info.id)
+			trace_assistive_refused(h, "modal")
+			trace_assistive_done(h)
+			reply = api.message_new_method_return(msg)
+			if reply != nil {
+				it: DBus_Message_Iter
+				api.message_iter_init_append(reply, &it)
+				no: DBus_Bool = 0
+				_ = api.message_iter_append_basic(&it, DBUS_TYPE_BOOLEAN, &no)
+			}
+			return .HANDLED
+		}
+	}
+
 	// org.a11y.atspi.Accessible
 	if iface == "org.a11y.atspi.Accessible" {
 		reply = api.message_new_method_return(msg)

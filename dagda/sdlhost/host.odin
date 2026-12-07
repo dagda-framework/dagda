@@ -470,6 +470,11 @@ App :: struct {
 	keymap:           string,
 	user_keymap_path: string,
 	on_keymap_status: proc(user_data: rawptr, status: Keymap_Status),
+	// The command palette and shortcut sheet (#246, docs/command-palette.md):
+	// dagda.show_palette and dagda.show_keymap, bound by default to
+	// Primary+Shift+P and Primary+/, open host-owned searchable lists of
+	// these actions. Off by default.
+	command_palette:  Command_Palette,
 	// Called on the host thread for an unconsumed navigation or edit key-down
 	// (Left, Right, Escape, Space, PageUp, PageDown, Home, End, Up, Down,
 	// Delete), after pointer, menu, text/IME, traversal, history shortcuts and
@@ -932,6 +937,7 @@ Host :: struct {
 	color_swatches:       [dynamic]dagda.Color_Swatch,       // validated swatches of color_entries
 	color_popup:          Color_Popup_State,                 // open colour picker
 	spell:                Spell_State,                       // spelling marks, provider and menu (spell.odin)
+	cmd_palette:          Palette_State,                     // command palette and shortcut sheet (palette.odin)
 	color_pending_cancel: Maybe(dagda.Object_Id),            // .Cancel owed after a rebuild closed a picker
 	rotations:            [dynamic]dagda.Element_Rotation,  // backs frame.rotations
 	styled_texts:         [dynamic]dagda.Styled_Text_Entry, // backs frame.styled_texts
@@ -1216,6 +1222,7 @@ host_rebuild_frame :: proc(h: ^Host) -> bool {
 	menu_reconcile(h)
 	keytips_reconcile(h)
 	control_popup_reconcile(h)
+	palette_reconcile(h)
 	if !host_resolve_tooltips(h) {
 		return false
 	}
@@ -1595,6 +1602,7 @@ host_draw :: proc(h: ^Host) {
 	keytips_draw(h, scale_x, scale_y)
 	control_popup_draw(h, scale_x, scale_y)
 	tooltip_draw(h, scale_x, scale_y)
+	palette_draw(h, scale_x, scale_y)
 	inspector_draw(h, scale_x, scale_y)
 }
 
@@ -2724,6 +2732,13 @@ host_dispatch_key_event :: proc(h: ^Host, ev: ^sdl.Event) -> (needs_rebuild: boo
 		h.rshift_held = false
 	}
 
+	// An open command palette or shortcut sheet (#246) is modal: it takes
+	// every key until it closes.
+	if consumed, rebuild := palette_route_event(h, ev); consumed {
+		needs_rebuild = rebuild
+		return
+	}
+
 	pres := host_handle_pointer_cancel_event(h, ev)
 	if pres.changed {
 		needs_rebuild = true
@@ -3019,6 +3034,10 @@ host_dispatch_zoom_event :: proc(h: ^Host, ev: ^sdl.Event, mod_override: Maybe(s
 // cancellations still route through the originating field exactly once.
 host_dispatch_text_event :: proc(h: ^Host, ev: ^sdl.Event) -> bool {
 	keytips_note_non_alt_activity(h)
+	// An open palette (#246) types into its own search field.
+	if consumed, _ := palette_route_event(h, ev); consumed {
+		return true
+	}
 	if (menu_is_open(&h.menu) || h.keytips.active) && !menu_is_composing(h) {
 		return true
 	}
@@ -3105,6 +3124,14 @@ host_dispatch_mouse_event :: proc(h: ^Host, ev: ^sdl.Event) -> bool {
 			_ = keytips_leave(h)
 		}
 		h.hover.refresh_cursor = true
+	}
+	// An open palette (#246) takes the pointer; the release of a press it took
+	// is swallowed after it closes.
+	if consumed, rebuild := palette_route_event(h, ev); consumed {
+		return !rebuild || host_rebuild_frame(h)
+	}
+	if palette_swallow_release(h, ev) {
+		return true
 	}
 	// A press on a disabled button (#243) is swallowed whole before anything
 	// else sees it: no blur, no preedit change, no App.on_pointer gesture, no
@@ -3569,6 +3596,7 @@ host_destroy_window_resources :: proc(h: ^Host) {
 	delete(h.driver_menu_checks)
 	dagda.frame_destroy(&h.driver_frame)
 	spell_destroy(h)
+	palette_destroy(h)
 	text_edit_destroy(&h.text_edit)
 	host_clear_pending_text_cmd_edit(h)
 	file_dialog_destroy(&h.file_dialog)
@@ -3841,7 +3869,7 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 	if scroll_register_ops(&srv, &h) != .None {
 		return 1
 	}
-	if keymap_register_ops(&srv, &h) != .None || appearance_register_ops(&srv, &h) != .None || clock_register_ops(&srv, &h) != .None || logs_register_ops(&srv, &h) != .None || perf_register_ops(&srv, &h) != .None || keytips_register_driver_ops(&srv, &h) != .None {
+	if keymap_register_ops(&srv, &h) != .None || palette_register_ops(&srv, &h) != .None || appearance_register_ops(&srv, &h) != .None || clock_register_ops(&srv, &h) != .None || logs_register_ops(&srv, &h) != .None || perf_register_ops(&srv, &h) != .None || keytips_register_driver_ops(&srv, &h) != .None {
 		return 1
 	}
 	if host_register_windows_op(&srv, &h) != .None {

@@ -480,3 +480,71 @@ test_win_a11y_preedit_and_singleline_newline_guards :: proc(t: ^testing.T) {
 	testing.expect_value(t, h.text_edit.session.anchor, 1)
 	testing.expect_value(t, h.text_edit.session.caret, 4)
 }
+
+// An open command palette (#246) is modal on UIA too: this adapter does not
+// expose its rows, so every request on an app node is refused while it is
+// open, whatever the node's id (here the old palette row band).
+@(test)
+test_win_a11y_command_palette_is_modal :: proc(t: ^testing.T) {
+	Modal_App :: struct {
+		text:     string,
+		presses:  int,
+		commits:  int,
+		elements: [2]dagda.Canvas_Element,
+		editable: [1]dagda.Object_Id,
+	}
+	BUTTON :: dagda.Object_Id(0xFFFF_FFFF_0000_0010)
+	a: Modal_App
+	a.text = "Title"
+	a.editable = {1}
+	h: Host
+	h.viewport = {400, 200}
+	h.app = {
+		user_data = &a,
+		canvas = proc(d: rawptr) -> dagda.Canvas {
+			ap := (^Modal_App)(d)
+			ap.elements = {
+				{info = {id = 1, role = "field"}, kind = .Label, text = ap.text, bounds = {10, 10, 200, 30}},
+				{info = {id = BUTTON, role = "app.button"}, kind = .Button, text = "Go", bounds = {10, 50, 100, 30}},
+			}
+			return {size = {400, 200}, elements = ap.elements[:]}
+		},
+		handle = proc(d: rawptr, id: dagda.Object_Id, action: dagda.Action) -> bool {
+			(^Modal_App)(d).presses += 1
+			return true
+		},
+		text_edit = {
+			enabled = true,
+			on_commit = proc(d: rawptr, id: dagda.Object_Id, text: string) -> bool {
+				(^Modal_App)(d).commits += 1
+				return true
+			},
+		},
+		editable_text_targets = a.editable[:],
+		command_palette = {enabled = true},
+	}
+	defer {
+		palette_destroy(&h)
+		text_edit_destroy(&h.text_edit)
+		dagda.frame_destroy(&h.driver_frame)
+		delete(h.driver_menu_checks)
+		delete(h.driver_menu_tree)
+		dagda.frame_destroy(&h.frame)
+	}
+	testing.expect(t, host_rebuild_frame(&h))
+
+	h.cmd_palette.surface = .Commands
+	testing.expect(t, win_a11y_apply_command(&h, {kind = .Activate, id = BUTTON}))
+	testing.expect(t, win_a11y_apply_command(&h, {kind = .Set_Focus, id = BUTTON}))
+	testing.expect(t, win_a11y_apply_command(&h, {kind = .Set_Focus, id = 1}))
+	testing.expect(t, win_a11y_apply_command(&h, {kind = .Set_Value, id = 1, text = "Changed"}))
+	testing.expect(t, win_a11y_apply_command(&h, {kind = .Select_Text_Range, id = 1, sel_start_utf16 = 0, sel_end_utf16 = 2}))
+	testing.expect_value(t, a.presses, 0)
+	testing.expect_value(t, a.commits, 0)
+	testing.expect(t, !h.focus.has_focus && !h.text_edit.focused)
+
+	// Closed, the same requests reach the app.
+	h.cmd_palette.surface = .Closed
+	testing.expect(t, win_a11y_apply_command(&h, {kind = .Activate, id = BUTTON}))
+	testing.expect_value(t, a.presses, 1)
+}
