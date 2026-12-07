@@ -148,14 +148,11 @@ target_setup :: proc(t: ^testing.T, state: ^Target_App) -> (h: Host, ok: bool) {
 
 @(private = "file")
 target_teardown :: proc(h: ^Host) {
-	font_destroy_textures(&h.font)
+	// The host's own cleanup frees every per-window table (frames, text
+	// session, menu and driver tables, indexes). Like run, it leaves the
+	// font to the caller.
+	host_destroy_window_resources(h)
 	font_destroy(&h.font)
-	text_edit_destroy(&h.text_edit)
-	dagda.frame_destroy(&h.driver_frame)
-	delete(h.driver_menu_checks)
-	delete(h.driver_menu_tree)
-	delete(h.menu_walk_levels)
-	dagda.frame_destroy(&h.frame)
 }
 
 @(private = "file")
