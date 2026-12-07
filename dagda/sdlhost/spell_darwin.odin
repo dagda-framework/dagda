@@ -14,6 +14,10 @@ import "dagda:dagda"
 // own spelling dictionary shared with other apps. Unavailable when the
 // language is not one the checker supports; the host then uses the bundled
 // fallback.
+//
+// The checker is shared by the whole app, so the provider never changes its
+// state: it finds the language in availableLanguages (read-only) and passes
+// it to every call, and it never calls setLanguage:.
 
 foreign import spell_appkit "system:AppKit.framework"
 foreign import spell_objc "system:objc"
@@ -68,6 +72,55 @@ ns_str :: proc "contextless" (s: string) -> Obj {
 	return send(Obj, str, "autorelease")
 }
 
+// spell_mac_language finds tag (en_US form) among the checker's
+// availableLanguages, read-only: an exact match ignoring case and '-'/'_'
+// first, else the bare language ("en" is how macOS lists US English). It
+// returns the list's own string (owned by the list).
+@(private = "file")
+spell_mac_language :: proc(shared: Obj, tag: string) -> Obj {
+	avail := send(Obj, shared, "availableLanguages")
+	if avail == nil {
+		return nil
+	}
+	same :: proc(a, b: string) -> bool {
+		if len(a) != len(b) {
+			return false
+		}
+		for i in 0 ..< len(a) {
+			x, y := a[i], b[i]
+			if x == '-' { x = '_' }
+			if y == '-' { y = '_' }
+			if x >= 'A' && x <= 'Z' { x += 32 }
+			if y >= 'A' && y <= 'Z' { y += 32 }
+			if x != y {
+				return false
+			}
+		}
+		return true
+	}
+	bare := tag
+	if i := strings.index_byte(tag, '_'); i > 0 {
+		bare = tag[:i]
+	}
+	n := send(NS.UInteger, avail, "count")
+	fallback: Obj
+	for i in 0 ..< n {
+		item := send(Obj, avail, "objectAtIndex:", i)
+		cs := item != nil ? send(cstring, item, "UTF8String") : nil
+		if cs == nil {
+			continue
+		}
+		name := string(cs)
+		if same(name, tag) {
+			return item
+		}
+		if fallback == nil && same(name, bare) {
+			fallback = item
+		}
+	}
+	return fallback
+}
+
 spell_platform_open :: proc(language: string) -> (checker: dagda.Spell_Checker, ok: bool) {
 	pool := objc_autoreleasePoolPush()
 	defer objc_autoreleasePoolPop(pool)
@@ -81,8 +134,8 @@ spell_platform_open :: proc(language: string) -> (checker: dagda.Spell_Checker, 
 	if len(tag) == 0 {
 		return {}, false
 	}
-	lang := ns_str(tag)
-	if lang == nil || !send(NS.BOOL, shared, "setLanguage:", lang) {
+	lang := spell_mac_language(shared, tag)
+	if lang == nil {
 		return {}, false
 	}
 	// Storage first: nothing is retained or opened until it exists.

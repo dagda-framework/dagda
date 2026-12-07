@@ -114,7 +114,7 @@ Which words are checked:
 | Platform | Platform checker | Notes |
 | --- | --- | --- |
 | Linux | Enchant 2 (`libenchant-2.so.2`, loaded at run time) with whatever backend has the language, usually Hunspell. | Needs a dictionary package, for example `hunspell-en-us` on Debian/Ubuntu or `hunspell-en_us` on Arch. Enchant is optional: without it, or without the language, `.Auto` uses the fallback. libenchant is loaded once per process and stays loaded: it registers GLib types that do not survive being unloaded. Inspect names the provider `enchant:<backend>`. |
-| macOS | `NSSpellChecker` with the system's languages. | Add to Dictionary uses `learnWord:`, the person's macOS word list. Each host has its own spell document tag. Provider `macos`. |
+| macOS | `NSSpellChecker` with the system's languages. | The language is found read-only in `availableLanguages`: an exact match first, ignoring case and `-`/`_`, else the bare language ("en" is how macOS lists US English). It is passed to every call, and the app-wide checker's own language is never changed. Add to Dictionary uses `learnWord:`, the person's macOS word list. Each host has its own spell document tag. Provider `macos`. |
 | Windows 8 and later | The Spell Checking API (`ISpellCheckerFactory`), with the languages installed in Settings. | Add to Dictionary uses `ISpellChecker::Add`, the person's Windows word list. COM is initialised as apartment-threaded on the host thread; each successful `CoInitializeEx` is matched by one `CoUninitialize` when the checker is destroyed, or when opening it fails. Provider `windows`. |
 | Any | The bundled checker (`fallback`). | Provider `bundled`. |
 
