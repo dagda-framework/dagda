@@ -307,6 +307,28 @@ write_color_picker :: proc(b: ^strings.Builder, frame: dagda.Frame, el: dagda.Re
 	}
 }
 
+// write_source adds "source":{"file","line","column"} only when the frame's
+// source table recorded a declaration site for this element (#168,
+// dagda.Source_Location). Elements without one omit the key, so existing
+// inspect consumers see no change. This shape is the schema other tools
+// consume (e.g. `dagda verify`, #165).
+write_source :: proc(b: ^strings.Builder, frame: dagda.Frame, el: dagda.Resolved_Element) {
+	when !dagda.SOURCE_LOCATIONS_ENABLED {
+		return
+	}
+	s, ok := dagda.source_location_of(frame, el.info.id)
+	if !ok {
+		return
+	}
+	strings.write_string(b, ",\"source\":{\"file\":")
+	write_json_string(b, s.file)
+	strings.write_string(b, ",\"line\":")
+	strings.write_int(b, s.line)
+	strings.write_string(b, ",\"column\":")
+	strings.write_int(b, s.column)
+	strings.write_byte(b, '}')
+}
+
 write_resolved_element :: proc(b: ^strings.Builder, frame: dagda.Frame, el: dagda.Resolved_Element) {
 	strings.write_string(b, "{\"id\":")
 	strings.write_u64(b, u64(el.info.id))
@@ -396,6 +418,7 @@ write_resolved_element :: proc(b: ^strings.Builder, frame: dagda.Frame, el: dagd
 		write_f32_exact(b, el.canvas_bounds.height)
 		strings.write_byte(b, '}')
 	}
+	write_source(b, frame, el)
 	write_label_style(b, dagda.label_style_of(frame, el.info.id))
 	write_toggle_state(b, toggle_state_maybe(frame, el))
 	write_menu_check(b, frame.menu_checks, el)
