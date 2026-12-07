@@ -661,3 +661,86 @@ test_driver_hint_type_atomic_no_side_effects_on_malformed_or_overlong :: proc(t:
 	testing.expect_value(t, len(a.invoked_ids), 1)
 	testing.expect_value(t, a.invoked_ids[0], KT_BTN_BOLD)
 }
+
+@(test)
+test_keytips_undeclared_action_modal_and_post_enter_focus_change :: proc(t: ^testing.T) {
+	sync.mutex_guard(&sdl_test_mu)
+	a: KT_App
+	h, ok := kt_setup(t, &a)
+	if !ok { return }
+	defer kt_destroy(&h, &a)
+	defer free_all(context.temp_allocator)
+
+	call_op :: proc(h: ^Host, op: driver.Host_Op_Proc, line: string) -> (reply: string, applied: bool) {
+		req, rok := driver.parse_request(line)
+		if !rok { return "", false }
+		defer driver.request_destroy(&req)
+		return op(h, host_driver_frame(h)^, req)
+	}
+
+	// 1. Undeclared Named_Action must neither be listed nor invoked via keyboard or driver.
+	a.key_tips[0] = {keys = "Z", action = "undeclared.review"}
+	kt_tap_alt(&h)
+	r_list, _ := call_op(&h, host_hints_op, `{"op":"hints"}`)
+	defer delete(r_list)
+	testing.expect(t, !strings.contains(r_list, `"undeclared.review"`), r_list)
+	kt_send_key(&h, sdl.K_Z, {}, true)
+	testing.expect_value(t, len(a.invoked_actions), 0)
+	r_drv_undec, app_undec := call_op(&h, host_hint_type_op, `{"op":"hint-type","keys":"Z"}`)
+	defer delete(r_drv_undec)
+	testing.expect(t, !app_undec)
+	testing.expect(t, strings.contains(r_drv_undec, `"error":"Hint_Not_Found"`), r_drv_undec)
+	testing.expect_value(t, len(a.invoked_actions), 0)
+	_ = keytips_leave(&h)
+
+	// 2. Named_Action whose only mapped control is disabled must not be available.
+	a.action_controls[0] = {id = KT_BTN_DISABLED, action = "format.underline"}
+	a.key_tips[0] = {keys = "Z", action = "format.underline"}
+	kt_tap_alt(&h)
+	kt_send_key(&h, sdl.K_Z, {}, true)
+	testing.expect_value(t, len(a.invoked_actions), 0)
+	r_drv_dis, app_dis := call_op(&h, host_hint_type_op, `{"op":"hint-type","keys":"Z"}`)
+	defer delete(r_drv_dis)
+	testing.expect(t, !app_dis)
+	testing.expect_value(t, len(a.invoked_actions), 0)
+	_ = keytips_leave(&h)
+	a.action_controls[0] = {id = KT_BTN_UNDERLINE, action = "format.underline"}
+
+	// 3. Resolved .Modal focus scope (without a file dialog) blocks hints via keyboard and driver.
+	members := [1]dagda.Object_Id{KT_BTN_ITALIC}
+	scopes := [1]dagda.Focus_Scope{{id = 501, role = "app.dialog", kind = .Modal, members = members[:]}}
+	h.frame.focus_scopes = scopes[:]
+	a.key_tips[0] = {keys = "Z", id = KT_BTN_BOLD}
+	kt_tap_alt(&h)
+	testing.expect(t, !h.keytips.active, "Alt-tap must be blocked during a modal scope")
+	kt_send_key(&h, sdl.K_Z, {}, true)
+	testing.expect_value(t, len(a.invoked_ids), 0)
+	r_modal, app_modal := call_op(&h, host_hint_type_op, `{"op":"hint-type","open":true,"keys":"Z"}`)
+	defer delete(r_modal)
+	testing.expect(t, !app_modal)
+	testing.expect(t, strings.contains(r_modal, `"error":"Hints_Blocked"`), r_modal)
+	testing.expect_value(t, len(a.invoked_ids), 0)
+	h.frame.focus_scopes = nil
+
+	// 4. Focus/modal change AFTER entering hint mode cannot bypass checks.
+	kt_tap_alt(&h)
+	testing.expect(t, h.keytips.active)
+	// Focus moves into editable field while hints were already active.
+	testing.expect(t, text_edit_focus_id(&h.text_edit, nil, &h.font, h.frame, h.app.text_edit, KT_FIELD, h.app.editable_text_targets))
+	kt_send_key(&h, sdl.K_Z, {}, true)
+	testing.expect(t, !h.keytips.active, "focus moving to editable field must exit hint mode")
+	testing.expect_value(t, len(a.invoked_ids), 0)
+	_ = text_edit_blur(&h.text_edit, nil)
+
+	// Modal opens after entering hint mode: driver hint-type must block and leave hint mode.
+	kt_tap_alt(&h)
+	testing.expect(t, h.keytips.active)
+	h.frame.focus_scopes = scopes[:]
+	r_post_modal, app_post_modal := call_op(&h, host_hint_type_op, `{"op":"hint-type","keys":"Z"}`)
+	defer delete(r_post_modal)
+	testing.expect(t, !app_post_modal)
+	testing.expect(t, strings.contains(r_post_modal, `"error":"Hints_Blocked"`), r_post_modal)
+	testing.expect(t, !h.keytips.active)
+	testing.expect_value(t, len(a.invoked_ids), 0)
+	h.frame.focus_scopes = nil
+}

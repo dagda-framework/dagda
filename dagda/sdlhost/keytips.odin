@@ -447,20 +447,74 @@ keytip_normalize_keys :: proc(keys: string, out: ^[KEYTIP_MAX_KEYS]u8) -> (n: in
 	return len(keys), true
 }
 
+@(private = "file")
+keytip_element_available :: proc(h: ^Host, id: dagda.Object_Id) -> bool {
+	el, ok := dagda.find(h.frame, id)
+	if !ok || el.disabled {
+		return false
+	}
+	if el.kind == .Button {
+		return .Activate in el.actions
+	}
+	return true
+}
+
+@(private = "file")
+keytip_menu_item_enabled :: proc(h: ^Host, id: dagda.Object_Id) -> (found: bool, enabled: bool) {
+	w: Menu_Walk
+	for v in menu_walk_next(h, &w) {
+		if v.item.info.id == id {
+			return true, v.item.enabled && !menu_item_is_submenu(h, id)
+		}
+	}
+	return false, false
+}
+
 @(private = "package")
 keytip_target_enabled :: proc(h: ^Host, kt: Key_Tip) -> bool {
 	if len(kt.action) > 0 {
-		for act in h.app.actions {
-			if act.name == kt.action {
-				return !act.disabled
+		t := keymap_resolve_action(h, kt.action)
+		if t.kind == .Unknown || !t.enabled {
+			return false
+		}
+		if kt.id != 0 {
+			if !keytip_element_available(h, kt.id) {
+				return false
+			}
+		} else {
+			has_mapped := false
+			any_available := false
+			for ctrl in h.app.action_controls {
+				if ctrl.action != kt.action || (len(kt.arg) > 0 && ctrl.arg != kt.arg) {
+					continue
+				}
+				has_mapped = true
+				if keytip_element_available(h, ctrl.id) {
+					any_available = true
+					break
+				}
+				if found_mi, mi_en := keytip_menu_item_enabled(h, ctrl.id); found_mi && mi_en {
+					any_available = true
+					break
+				}
+			}
+			if has_mapped && !any_available {
+				return false
 			}
 		}
-		return h.app.on_action != nil
+		return true
 	}
-	if el, ok := dagda.find(h.frame, kt.id); ok {
-		return .Activate in el.actions
+	el, ok := dagda.find(h.frame, kt.id)
+	if !ok || el.disabled || .Activate not_in el.actions {
+		return false
 	}
-	return false
+	if ctrl, mapped := action_control_of(h, kt.id); mapped {
+		t := keymap_resolve_action(h, ctrl.action)
+		if t.kind == .Unknown || !t.enabled {
+			return false
+		}
+	}
+	return true
 }
 
 @(private = "package")
@@ -488,15 +542,13 @@ keytip_invoke :: proc(h: ^Host, kt: Key_Tip, origin: Action_Origin) -> bool {
 		return false
 	}
 	if len(kt.action) > 0 {
-		if h.app.on_action == nil {
-			return false
-		}
-		return keymap_invoke(h, {
+		_, rebuild := keymap_perform(h, {
 			name   = kt.action,
 			arg    = kt.arg,
 			origin = origin,
 			source = origin == .Driver ? .Name : .Key,
 		})
+		return rebuild
 	}
 	if h.app.handle == nil && h.app.on_action == nil {
 		return false
@@ -506,8 +558,8 @@ keytip_invoke :: proc(h: ^Host, kt: Key_Tip, origin: Action_Origin) -> bool {
 }
 
 // keytips_blocked reports whether hints / Alt-tap / Ctrl+F2 must yield to
-// text editing, active IME composition, an open file dialog, or an open
-// control popup (dropdown or colour picker).
+// text editing, active IME composition, an open file dialog, an app modal
+// focus scope, or an open control popup (dropdown or colour picker).
 @(private = "package")
 keytips_blocked :: proc(h: ^Host) -> (blocked: bool, reason: string) {
 	if menu_is_composing(h) {
@@ -515,6 +567,9 @@ keytips_blocked :: proc(h: ^Host) -> (blocked: bool, reason: string) {
 	}
 	if h.file_dialog.pending {
 		return true, "a dialog is open"
+	}
+	if _, has_modal := dagda.focus_active_modal(h.frame); has_modal {
+		return true, "a modal dialog is open"
 	}
 	if control_popup_is_open(h) {
 		return true, "a control popup is open"
@@ -645,6 +700,10 @@ keytips_type_char :: proc(h: ^Host, ch: u8, origin: Action_Origin) -> (res: KeyT
 	}
 
 	if !h.keytips.active {
+		return {}
+	}
+	if blocked, _ := keytips_blocked(h); blocked {
+		_ = keytips_leave(h)
 		return {}
 	}
 
@@ -813,6 +872,12 @@ keytips_handle_key_event :: proc(h: ^Host, ev: ^sdl.Event) -> (consumed: bool, n
 	if !h.keytips.active || menu_is_open(&h.menu) {
 		return false, false
 	}
+	// If focus moved into an editable field or a modal/dialog/IME/popup became
+	// active after entering hint mode, leave immediately and let the key pass.
+	if blocked, _ := keytips_blocked(h); blocked {
+		_ = keytips_leave(h)
+		return false, false
+	}
 
 	// While KeyTip / menu-bar focus mode is active, consume key events so
 	// nothing leaks to underlying buttons or fields.
@@ -869,6 +934,9 @@ keytips_handle_key_event :: proc(h: ^Host, ev: ^sdl.Event) -> (consumed: bool, n
 @(private = "package")
 keytips_draw :: proc(h: ^Host, scale_x, scale_y: f32) {
 	if !h.keytips.active || menu_is_open(&h.menu) || len(h.app.key_tips) == 0 || h.renderer == nil {
+		return
+	}
+	if blocked, _ := keytips_blocked(h); blocked {
 		return
 	}
 	r := h.renderer
@@ -950,6 +1018,11 @@ write_rect_json :: proc(b: ^strings.Builder, r: dagda.Rect) {
 @(private = "package")
 host_hints_op :: proc(ctx: rawptr, frame: dagda.Frame, req: driver.Request) -> (reply: string, applied: bool) {
 	h := (^Host)(ctx)
+	if h.keytips.active {
+		if blocked, _ := keytips_blocked(h); blocked {
+			_ = keytips_leave(h)
+		}
+	}
 	b: strings.Builder
 	strings.builder_init(&b)
 
@@ -1267,6 +1340,13 @@ host_hint_type_op :: proc(ctx: rawptr, frame: dagda.Frame, req: driver.Request) 
 			return hint_type_error("Malformed_Request", `unknown "step" value (expected "back" or "cancel")`), false
 		}
 		return host_hint_type_reply(h, false, true, "", 0, ""), false
+	}
+
+	if h.keytips.active {
+		if blocked, reason := keytips_blocked(h); blocked {
+			_ = keytips_leave(h)
+			return hint_type_error("Hints_Blocked", reason), false
+		}
 	}
 
 	will_open := has_open && open_req && !h.keytips.active && !menu_is_open(&h.menu)
