@@ -146,6 +146,22 @@ a focused slide's path is *slide → outline scope*, so `"context":
    sequence never repeats.
 6. `App.on_key`.
 
+**Scoped Tab and Ctrl+Enter (#251)** sit between steps 2 and 3: a binding
+for `tab`, `shift-tab`, or `ctrl-enter` that is active in the current
+focus context is performed before focus traversal and before the focused
+field's text handling. That is the opt-in — declare the binding (with a
+context, to scope it) and the chord is claimed only where that context is
+active; everywhere else Tab still traverses (or indents, in a field
+listed in `App.tab_text_targets`) and Ctrl+Enter keeps its text meaning.
+An open menu or popup and an active IME composition still win, and a
+pending key sequence is never stolen. Inside the action,
+`sdlhost.request_text_focus(id)` moves editing focus to another live
+editable field on the following rebuild (direct transfer, caret at the
+end of its text), for example the next placeholder; an active modal
+traps the request to targets inside it, and the request is applied
+after modal reconciliation on that rebuild, so it wins over a closing
+modal's opener restoration.
+
 An IME composition owns the keyboard. No binding runs while one is active.
 
 ## Sequences
@@ -198,6 +214,12 @@ outline binding is active there.
 
 Labels use the platform's names (`Ctrl+K Ctrl+S`, `Cmd+K Cmd+S`). A
 sequence shows every key.
+
+The same active binding is rendered on context-menu rows mapped in
+`App.action_controls` (#252), including bindings whose action takes an
+argument, and it follows user keymap changes. The hint is display only:
+opening a context menu does not claim or register the shortcut again,
+and context menus still take no standard `Menu_Shortcut` shortcuts.
 
 ## Standard actions
 

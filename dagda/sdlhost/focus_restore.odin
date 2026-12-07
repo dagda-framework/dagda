@@ -116,6 +116,7 @@ focus_restore_leave :: proc(scope: Focus_Restore_Scope, rebuild: bool) {
 	h.focus_restore_scope = scope.previous
 	if !rebuild {
 		h.has_focus_restore = false
+		h.has_focus_request = false
 	}
 }
 
@@ -148,4 +149,78 @@ host_apply_focus_restore :: proc(h: ^Host) {
 	te.session.caret = dagda.clamp_grapheme_boundary(el.text, saved.caret)
 	text_edit_update_ime_area(te, h.ime_window, &h.font, h.frame, cfg, h.app.editable_text_targets, h.app.multiline_text_targets)
 	h.needs_redraw = true
+}
+
+// request_text_focus asks the host to move editing focus to a live field
+// (#251), for example the next placeholder after a scoped Ctrl+Enter
+// action. Unlike restore_text_focus it needs no saved session for the
+// target and it may move focus away from another field: the app, not the
+// host, chose this target.
+//
+// Call it from the same host-thread callbacks as restore_text_focus
+// (App.handle, App.on_action, App.on_key, a menu command, or the view or
+// canvas builder). It returns true when the request was queued: id is an
+// eligible editable target, no IME composition is active, and — for the
+// request to apply — the callback's frame rebuild must follow, under the
+// same drop-if-not-rebuilt lifetime as restore_text_focus.
+//
+// On that rebuild, if id is again an editable target present in the new
+// frame, editing focus transfers to it directly (the session switches in
+// place, native text input is not stopped or restarted, and the caret
+// lands at the end of the target's text); a focused button loses
+// keyboard focus. An active modal traps focus: a target outside the
+// modal is refused. If the target vanished, focus stays where it was.
+request_text_focus :: proc(id: dagda.Object_Id) -> bool {
+	h := callback_host
+	if h == nil || !h.focus_restore_scope {
+		return false
+	}
+	te := &h.text_edit
+	if dagda.is_composing(&te.session) {
+		return false
+	}
+	if !text_edit_is_target(h.app.text_edit, h.app.editable_text_targets, id) {
+		return false
+	}
+	// Note: no modal check here. The trap is enforced at apply time, on
+	// the rebuilt frame, so an action that opens a modal on this rebuild
+	// is refused there while one that closes it can still move focus out.
+	h.has_focus_request = true
+	h.focus_request_id = id
+	return true
+}
+
+// host_apply_focus_request applies a queued request_text_focus at the
+// end of a frame rebuild, beside host_apply_focus_restore.
+@(private = "package")
+host_apply_focus_request :: proc(h: ^Host) {
+	if !h.has_focus_request {
+		return
+	}
+	h.has_focus_request = false
+	id := h.focus_request_id
+	te := &h.text_edit
+	if dagda.is_composing(&te.session) {
+		return
+	}
+	if te.focused && te.active_id == id {
+		return
+	}
+	cfg := h.app.text_edit
+	if !text_edit_is_target(cfg, h.app.editable_text_targets, id) {
+		return
+	}
+	if _, found := dagda.find(h.frame, id); !found {
+		return
+	}
+	if !host_in_modal(h, id) {
+		return // the modal that opened meanwhile keeps its trap
+	}
+	_ = focus_clear(&h.focus)
+	// Transfer directly with text_edit_focus_id: while a field is focused
+	// it switches the session in place, so native text input is neither
+	// stopped nor restarted for the new field.
+	if text_edit_focus_id(te, h.ime_window, &h.font, h.frame, cfg, id, h.app.editable_text_targets, h.app.multiline_text_targets) {
+		h.needs_redraw = true
+	}
 }

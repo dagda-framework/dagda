@@ -907,6 +907,10 @@ Host :: struct {
 	// while focus_restore_scope is set (App.handle, App.on_key, the builder).
 	has_focus_restore:   bool,
 	focus_restore_id:    dagda.Object_Id,
+	// A request_text_focus request (#251) for the next frame rebuild,
+	// under the same callback-scope lifetime as has_focus_restore.
+	has_focus_request:   bool,
+	focus_request_id:    dagda.Object_Id,
 	focus_restore_scope: bool,
 	label_styles:         [dynamic]dagda.Label_Style_Entry, // backs frame.label_styles
 	toggle_buttons:       [dynamic]dagda.Toggle_Button,     // backs frame.toggle_buttons
@@ -1196,6 +1200,12 @@ host_rebuild_frame :: proc(h: ^Host) -> bool {
 		return false
 	}
 	host_reconcile_modals(h, app_restore && h.text_edit.focused)
+	// Explicit focus requests (#251) apply after scope resolution and
+	// modal reconciliation of this same rebuild: a modal that opens here
+	// already traps (the apply gate sees the resolved scopes), and a
+	// modal that closes here cannot have its opener restoration
+	// overwrite the app's explicit target.
+	host_apply_focus_request(h)
 	menu_reconcile(h)
 	control_popup_reconcile(h)
 	palette_reconcile(h)
@@ -2757,6 +2767,17 @@ host_dispatch_key_event :: proc(h: ^Host, ev: ^sdl.Event) -> (needs_rebuild: boo
 		if consumed {
 			return
 		}
+	}
+
+	// Scoped Tab / Ctrl+Enter actions (#251): after menus and popups, an
+	// app binding active in this focus context claims the chord before
+	// focused-text handling and focus traversal; unclaimed chords fall
+	// through to both, unchanged.
+	if consumed, rebuild := keymap_handle_scoped(h, ev); consumed || rebuild {
+		if rebuild {
+			needs_rebuild = true
+		}
+		return
 	}
 
 	h.text_edit.logical_arrows = h.app.text_caret_movement == .Logical
