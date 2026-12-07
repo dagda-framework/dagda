@@ -1,3 +1,4 @@
+#+test
 package controls
 
 import "core:math"
