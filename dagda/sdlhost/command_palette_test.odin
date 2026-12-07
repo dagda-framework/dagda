@@ -774,8 +774,9 @@ test_command_palette_accessibility_model :: proc(t: ^testing.T) {
 	pl_text(&h, "export")
 	_ = a11y_model_update(&h, &m)
 	exn := a11y_model_find(&m, pl_row_key(&h, "app.export"))
-	testing.expect(t, exn != nil && .Disabled in exn.states && exn.value == "Nothing to export")
-	a11y_apply_request(&h, {kind = .Press, key = exn.key}, exn)
+	if testing.expect(t, exn != nil && .Disabled in exn.states && exn.value == "Nothing to export") {
+		a11y_apply_request(&h, {kind = .Press, key = exn.key}, exn)
+	}
 	testing.expect_value(t, len(a.calls), 0)
 
 	// Modal: an assistive focus or press on an app element is refused.
