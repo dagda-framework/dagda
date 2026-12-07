@@ -199,6 +199,12 @@ outline binding is active there.
 Labels use the platform's names (`Ctrl+K Ctrl+S`, `Cmd+K Cmd+S`). A
 sequence shows every key.
 
+The same active binding is rendered on context-menu rows mapped in
+`App.action_controls` (#252), including bindings whose action takes an
+argument, and it follows user keymap changes. The hint is display only:
+opening a context menu does not claim or register the shortcut again,
+and context menus still take no standard `Menu_Shortcut` shortcuts.
+
 ## Standard actions
 
 `Menu_Shortcut` entries keep working unchanged. Their shortcuts are now
