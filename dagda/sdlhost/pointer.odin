@@ -46,6 +46,10 @@ Pointer_State :: struct {
 	moved:       bool,
 	region:      Edge_Region,
 	use_zoom:    bool,
+	// The press target was disabled during the gesture (#243): the release
+	// still reaches App.on_pointer, but never activates it, even if it was
+	// enabled again before the release.
+	no_click:    bool,
 }
 
 // Pointer_Result summarizes how pointer_handle_event processed an SDL event.
@@ -221,6 +225,7 @@ pointer_handle_event :: proc(
 				p.moved = true
 			}
 			was_moved := p.moved
+			no_click := p.no_click
 			had_target := p.has_target
 			target_id := p.target_id
 			pe := Pointer_Event{
@@ -236,7 +241,7 @@ pointer_handle_event :: proc(
 			res.changed = handler(user_data, pe)
 			dispatch_pointer_clicks = prev_clicks
 			res.consumed = true
-			if !was_moved && had_target {
+			if !was_moved && had_target && !no_click {
 				res.has_click_id = true
 				res.click_target_id = target_id
 				res.suppress_click = false

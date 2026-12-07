@@ -60,9 +60,11 @@ button_draw :: proc(
 		return
 	}
 	r := h.renderer
-	is_pressed := (h.has_pressed && h.pressed_id == el.info.id) ||
-	              (h.focus.has_space_pending && h.focus.space_pending_id == el.info.id)
-	is_hovered := h.has_hovered && h.hovered_id == el.info.id
+	// A disabled button (#243) shows neither hover nor press.
+	disabled := el.disabled
+	is_pressed := !disabled && ((h.has_pressed && h.pressed_id == el.info.id) ||
+	              (h.focus.has_space_pending && h.focus.space_pending_id == el.info.id))
+	is_hovered := !disabled && h.has_hovered && h.hovered_id == el.info.id
 
 	fill, border, text_col: sdl.Color
 	toggle_state, is_toggle := dagda.toggle_state_of(h.frame, el.info.id)
@@ -74,10 +76,13 @@ button_draw :: proc(
 		dropdown = {id = picker.id, kind = .List, disabled = picker.disabled, expanded = picker.expanded}
 	}
 	ch := host_chrome(h)
-	if is_dropdown && dropdown.disabled {
-		fill = ch.inert_control
-		border = ch.inert_border
-		text_col = ch.inert_text
+	// A disabled button or trigger (#243): the palette's disabled colours,
+	// else the appearance's inert ones. A toggle keeps its state bar.
+	if disabled || (is_dropdown && dropdown.disabled) {
+		pal := host_palette(h)
+		fill = pal.button_disabled_fill != nil ? to_sdl_color(pal.button_disabled_fill.?) : ch.inert_control
+		border = pal.button_disabled_border != nil ? to_sdl_color(pal.button_disabled_border.?) : ch.inert_border
+		text_col = pal.button_disabled_text != nil ? to_sdl_color(pal.button_disabled_text.?) : ch.inert_text
 	} else if is_dropdown {
 		fill = ch.control
 		if is_hovered || dropdown.expanded {
@@ -105,10 +110,27 @@ button_draw :: proc(
 
 	// A Button_Style replaces the colours above, falling back to them for
 	// a dropdown or colour picker trigger (and to the palette's button
-	// colours otherwise). A disabled trigger keeps its inert colours: its
-	// disabled styling belongs to #243.
-	style, styled := dagda.button_style_of(h.frame, el.info.id)
-	if styled && is_dropdown && !dropdown.disabled {
+	// colours otherwise). A disabled button or trigger takes the style's
+	// disabled_* colours (#243; see dagda.Button_Style for the order).
+	// styled: the style shapes the face (fill, radius, font, alignment); a
+	// style with only disabled_* colours leaves the face unstyled.
+	style, has_style := dagda.button_style_of(h.frame, el.info.id)
+	styled := has_style && dagda.button_style_face_is_set(style)
+	inert := disabled || (is_dropdown && dropdown.disabled)
+	if has_style && inert {
+		dc :: proc(c: sdl.Color) -> dagda.Color { return {c.r, c.g, c.b, c.a} }
+		// An ordinary button keeps its own face; a trigger keeps its inert one.
+		face_fill, face_border := dc(fill), dc(border)
+		if !is_dropdown {
+			face_fill = style.fill.? or_else face_fill
+			face_border = style.border.? or_else face_border
+		}
+		fill = to_sdl_color(style.disabled_fill.? or_else face_fill)
+		border = to_sdl_color(style.disabled_border.? or_else face_border)
+		if tc, ok := style.disabled_text.?; ok {
+			text_col = to_sdl_color(tc)
+		}
+	} else if styled && is_dropdown {
 		dc :: proc(c: sdl.Color) -> dagda.Color { return {c.r, c.g, c.b, c.a} }
 		base := style.fill.? or_else dc(ch.control)
 		hover := style.hover.? or_else (style.fill != nil ? base : dc(ch.control_hover))
@@ -195,6 +217,9 @@ button_draw :: proc(
 				bar_w = min(inner_w, max(inner_w * 0.5, 4))
 				bar_x = rect.x + (rect.w - bar_w) * 0.5
 			}
+			if disabled {
+				bar_col = text_col
+			}
 			bar_col = transition_scale_sdl_alpha(bar_col, opacity)
 			bar_px := scale_frect({bar_x, rect.y + rect.h - 2 - bar_h, bar_w, bar_h}, scale_x, scale_y)
 			sdl.SetRenderDrawColor(r, bar_col.r, bar_col.g, bar_col.b, bar_col.a)
@@ -254,6 +279,8 @@ Button_Text_Layout :: struct {
 @(private = "package")
 button_text_layout :: proc(h: ^Host, el: dagda.Resolved_Element, bounds: dagda.Rect, text_scale: f32) -> (out: Button_Text_Layout) {
 	style, styled := dagda.button_style_of(h.frame, el.info.id)
+	// Only face fields lay the text out; disabled_* colours do not (#243).
+	styled = styled && dagda.button_style_face_is_set(style)
 	_, is_dropdown := dagda.dropdown_of(h.frame, el.info.id)
 	_, is_picker := dagda.color_picker_of(h.frame, el.info.id)
 	canvas_scale := frame_canvas_scale(h.frame, el.zoomed)

@@ -127,7 +127,11 @@ a11y_resolve_element :: proc(h: ^Host, el: dagda.Resolved_Element) -> Resolved_A
 	}
 
 	states := Accessibility_State_Set{.Enabled, .Sensitive, .Showing, .Visible}
-	if editable {
+	if el.disabled {
+		// A disabled button (#243) is shown but neither enabled, sensitive
+		// nor focusable, as a disabled menu item is.
+		states = {.Disabled, .Showing, .Visible}
+	} else if editable {
 		states += {.Editable, .Focusable}
 		states += multiline ? {.Multi_Line} : {.Single_Line}
 	} else if is_focusable(el) {

@@ -64,7 +64,7 @@ Fields left nil fall back to the chrome colours above.
 
 The value is clipped at the chevron slot. `--final-frame` and `dagda verify` measure trigger text with the painted layout (`button_text_layout`): same font size, inset and vertical position, and a box that ends at the chevron. A value cut by the chevron is reported as overflow.
 
-A disabled trigger keeps its inert colours; disabled styling belongs to #243.
+A disabled trigger (`Dropdown.disabled`, `Color_Picker.disabled`, or a `.Button` control with `disabled` set) paints `Button_Style.disabled_fill`, `disabled_border` and `disabled_text` when the style sets them, then `Palette.button_disabled_fill`, `_border` and `_text`, then the inert colours above, which follow the appearance and the palette. Its chevron uses the disabled text colour. A disabled trigger does not take the style's enabled fill or border. See [Disabled buttons](disabled-buttons.md).
 
 ## Example and tests
 
@@ -95,4 +95,4 @@ DAGDA_APPEARANCE_SCHEME=light ./build/themed-chrome --palette none --snap build/
 
 - Tooltips and scrollbars keep their built-in colours.
 - The system accent colour is not used. The built-in light chrome uses a fixed blue, the dark set its original colours. An app that wants the system accent can set `accent` from `system_appearance().accent`.
-- Disabled triggers, menu items and options keep a derived inert colour; tokens for disabled state belong to #243.
+- Disabled menu items and dropdown options keep a derived inert colour. Disabled buttons and triggers can be styled with `Button_Style.disabled_*` and `Palette.button_disabled_*` ([Disabled buttons](disabled-buttons.md)); `dagda/controls` tokens do not set them yet.

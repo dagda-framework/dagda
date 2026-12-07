@@ -140,7 +140,8 @@ host_resolve_color_pickers :: proc(h: ^Host) -> bool {
 			swatches = h.color_swatches[start:len(h.color_swatches)],
 			value    = p.value,
 			alpha    = p.alpha,
-			disabled = p.disabled,
+			// A disabled .Button control (#243) is a disabled picker.
+			disabled = p.disabled || el.disabled,
 		}
 		prev := len(h.color_entries)
 		if n, err := append(&h.color_entries, entry); err != nil || n != 1 || len(h.color_entries) != prev + 1 {

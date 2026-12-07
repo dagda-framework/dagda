@@ -26,7 +26,7 @@ Chrome :: struct {
 	control, control_hover, control_pressed: sdl.Color,
 	control_border, control_open_border:     sdl.Color,
 	control_text, chevron:                   sdl.Color,
-	inert_control, inert_border:             sdl.Color, // a disabled trigger (styling owned by #243)
+	inert_control, inert_border:             sdl.Color, // a disabled button or trigger without disabled_* colours (#243)
 	selected_mark:                           sdl.Color,
 
 	// Colour picker popup.

@@ -1161,6 +1161,19 @@ host_rebuild_frame :: proc(h: ^Host) -> bool {
 		}
 	}
 	_ = focus_reconcile(&h.focus, h.frame)
+	// A button disabled while the pointer holds it shows no press, and does
+	// not show one again if it is enabled before the release (#243).
+	if h.has_pressed {
+		if el, found := dagda.find(h.frame, h.pressed_id); found && el.disabled {
+			h.has_pressed = false
+			h.pressed_id = 0
+		}
+	}
+	if h.pointer.active && h.pointer.has_target {
+		if el, found := dagda.find(h.frame, h.pointer.target_id); found && el.disabled {
+			h.pointer.no_click = true
+		}
+	}
 	text_edit_reconcile(&h.text_edit, h.ime_window, &h.font, h.frame, h.app.text_edit, h.app.editable_text_targets, h.app.multiline_text_targets)
 	if h.has_pending_text_cmd_edit {
 		pending := h.pending_text_cmd_edit
@@ -1336,6 +1349,9 @@ palette_over :: proc(top, base: dagda.Palette) -> dagda.Palette {
 	pick(&out.button_pressed, top.button_pressed)
 	pick(&out.button_border, top.button_border)
 	pick(&out.button_text, top.button_text)
+	pick(&out.button_disabled_fill, top.button_disabled_fill)
+	pick(&out.button_disabled_border, top.button_disabled_border)
+	pick(&out.button_disabled_text, top.button_disabled_text)
 	pick(&out.focus_ring, top.focus_ring)
 	pick(&out.field_text, top.field_text)
 	pick(&out.field_background, top.field_background)
@@ -3030,6 +3046,17 @@ host_dispatch_mouse_event :: proc(h: ^Host, ev: ^sdl.Event) -> bool {
 		h.hover.has_point = true
 		if ev.type == .MOUSE_BUTTON_DOWN { h.hover.outside = false }
 		h.hover.refresh_cursor = true
+	}
+	// A press on a disabled button (#243) is swallowed whole before anything
+	// else sees it: no blur, no preedit change, no App.on_pointer gesture, no
+	// pressed look, no activation. Open menus and popups still take the press
+	// first (a press outside one closes it), and a captured gesture keeps it.
+	if ev.type == .MOUSE_BUTTON_DOWN && ev.button.button == sdl.BUTTON_LEFT &&
+	   !menu_is_open(&h.menu) && !control_popup_is_open(h) &&
+	   !h.pointer.active && !h.text_edit.dragging {
+		if _, disabled := host_disabled_at(h, {ev.button.x, ev.button.y}); disabled {
+			return true
+		}
 	}
 	// Text selections and captured edges own their moves and release even
 	// when a popup appears during the gesture.

@@ -313,6 +313,9 @@ inspector_lines :: proc(h: ^Host, id: dagda.Object_Id) -> []Inspector_Line {
 	if .Activate in el.actions {
 		strings.write_string(&kind, ", activates")
 	}
+	if el.disabled {
+		strings.write_string(&kind, ", disabled")
+	}
 	append(&out, Inspector_Line{"kind", strings.to_string(kind)})
 
 	if len(el.text) > 0 {

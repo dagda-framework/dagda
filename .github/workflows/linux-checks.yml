@@ -445,6 +445,15 @@ jobs:
           SDL_VIDEODRIVER=dummy python3 examples/toggle-buttons/tests/e2e_toggle_buttons.py
           SDL_VIDEODRIVER=offscreen python3 examples/toggle-buttons/tests/e2e_toggle_buttons.py
 
+      - name: Run the disabled buttons acceptance test (#243)
+        env:
+          SDL_AUDIODRIVER: dummy
+        run: |
+          ./scripts/odin.sh check examples/disabled-buttons -collection:dagda=. -target:darwin_arm64
+          ./scripts/odin.sh check examples/disabled-buttons -collection:dagda=. -target:windows_amd64
+          SDL_VIDEODRIVER=dummy python3 examples/disabled-buttons/tests/e2e_disabled_buttons.py
+          SDL_VIDEODRIVER=offscreen python3 examples/disabled-buttons/tests/e2e_disabled_buttons.py
+
       - name: Run the styled text acceptance test
         env:
           SDL_AUDIODRIVER: dummy

@@ -5,11 +5,13 @@ import "core:math"
 import "core:testing"
 
 @(test)
-test_canvas_positional_literals_preserved :: proc(t: ^testing.T) {
-	// Unchanged pre-0.4.5 positional literals for both Canvas_Element and Canvas.
+test_canvas_literals_preserved :: proc(t: ^testing.T) {
+	// A Canvas literal stays positional-compatible. Canvas_Element gained
+	// disabled in 0.10 (#243), so its literals name their fields; named
+	// literals written before 0.10 compile unchanged.
 	elems := [2]Canvas_Element{
-		{{1, "doc.title"}, .Label, "Hello", {20, 30, 200, 40}},
-		{{2, "doc.box"}, .Rectangle, "", {100, 120, 80, 60}},
+		{info = {1, "doc.title"}, kind = .Label, text = "Hello", bounds = {20, 30, 200, 40}},
+		{info = {2, "doc.box"}, kind = .Rectangle, text = "", bounds = {100, 120, 80, 60}},
 	}
 	c := Canvas{{960, 540}, elems[:]}
 	f, ok := resolve_canvas(c, {960, 540})

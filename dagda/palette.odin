@@ -55,6 +55,13 @@ Palette :: struct {
 	chrome_highlight:      Maybe(Color), // the hovered or keyboard row, an open menu title, an On toggle
 	chrome_highlight_text: Maybe(Color), // text on chrome_highlight; defaults to chrome_text
 	accent:                Maybe(Color), // selection marks, an open dropdown, On and Mixed toggle bars
+
+	// Appended in v0.10.0 (#243): a disabled button (Element.disabled), for
+	// the parts its Button_Style does not set (see Button_Style for the
+	// order). nil keeps the host's inert colours for the current appearance.
+	button_disabled_fill:   Maybe(Color),
+	button_disabled_border: Maybe(Color),
+	button_disabled_text:   Maybe(Color),
 }
 
 // Button_Style is an optional per-element look for a .Button, bound by ID
@@ -70,7 +77,20 @@ Palette :: struct {
 // pressed, border (except while open, when the accent edge shows), text,
 // corner_radius, font_size and inset (from the leading edge; the value
 // always reads from there), falling back to the palette's chrome colours.
-// A disabled trigger keeps its inert colours.
+//
+// A disabled button (Element.disabled, #243) never shows hover or pressed
+// fills. Its colours, most specific first:
+//   fill:   disabled_fill, else (an ordinary button only) this style's fill,
+//           else Palette.button_disabled_fill, else the host's inert fill;
+//   border: disabled_border, else (an ordinary button only) this style's
+//           border, else Palette.button_disabled_border, else the inert one;
+//   text:   disabled_text, else Palette.button_disabled_text, else the
+//           host's inert text (also the trigger's chevron).
+// So a styled ordinary button keeps its face (a transparent toolbar button
+// stays transparent) and only its text dims, while a disabled dropdown or
+// colour picker trigger shows the inert look unless the style sets
+// disabled_*. The inert colours follow the appearance and palette (see
+// docs/host-chrome.md).
 Button_Style :: struct {
 	fill:          Maybe(Color),
 	hover:         Maybe(Color), // fill while hovered; defaults to fill
@@ -81,6 +101,9 @@ Button_Style :: struct {
 	font_size:     Maybe(f32),   // logical points; default 18, scaled like other button text
 	align:         Maybe(Label_H_Align), // default .Center
 	inset:         Maybe(f32),   // leading/trailing text inset for .Left/.Right, default 12
+	disabled_fill:   Maybe(Color), // fill while disabled; see above for the defaults
+	disabled_border: Maybe(Color),
+	disabled_text:   Maybe(Color),
 }
 
 Button_Style_Entry :: struct {
@@ -99,7 +122,19 @@ button_style_is_set :: proc(s: Button_Style) -> bool {
 	_, g := s.font_size.?
 	_, h := s.align.?
 	_, i := s.inset.?
-	return a || b || c || d || e || f || g || h || i
+	_, j := s.disabled_fill.?
+	_, k := s.disabled_border.?
+	_, l := s.disabled_text.?
+	return a || b || c || d || e || f || g || h || i || j || k || l
+}
+
+// button_style_face_is_set reports whether any field other than the
+// disabled_* colours is explicit. A style that sets only disabled colours
+// leaves the enabled button painting exactly as an unstyled one.
+button_style_face_is_set :: proc(s: Button_Style) -> bool {
+	t := s
+	t.disabled_fill, t.disabled_border, t.disabled_text = nil, nil, nil
+	return button_style_is_set(t)
 }
 
 // button_style_of returns the resolved style for id in frame, or the zero
