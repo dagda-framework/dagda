@@ -397,7 +397,7 @@ appearance_init :: proc(h: ^Host, headless: bool) {
 	h.appearance = {
 		initialized  = true,
 		headless     = headless,
-		last_poll_ms = sdl.GetTicks(),
+		last_poll_ms = host_clock_now(h),
 	}
 	h.appearance.current = appearance_query_effective(&h.appearance)
 	h.system_reduced_motion = h.appearance.current.reduced_motion

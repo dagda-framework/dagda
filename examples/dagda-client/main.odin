@@ -20,6 +20,7 @@ usage :: proc() {
 	fmt.eprintln("       dagda-client [--token-file <path>] <socket-path> preview <id> <edit> <base_revision> rect <x> <y> <width> <height>")
 	fmt.eprintln("       dagda-client [--token-file <path>] <socket-path> commit  <id> <edit> <base_revision> text <text>")
 	fmt.eprintln("       dagda-client [--token-file <path>] <socket-path> commit  <id> <edit> <base_revision> rect <x> <y> <width> <height>")
+	fmt.eprintln("       dagda-client [--token-file <path>] <socket-path> [--window <id>] clock now|+<ms>|settle [max_ms]")
 	fmt.eprintln("       dagda-client [--token-file <path>] <socket-path> [--window <id>] raw <json>")
 	fmt.eprintln("       (or set DAGDA_TOKEN_FILE=<path> to authenticate before issuing the command)")
 }
@@ -246,6 +247,43 @@ run_client :: proc() -> int {
 			return 2
 		}
 		fmt.sbprintf(&b, "{{\"op\":\"hit-test\",\"x\":%g,\"y\":%g}}", x, y)
+	case "clock":
+		if len(args) < 3 || len(args) > 4 {
+			usage()
+			return 2
+		}
+		sub := args[2]
+		if sub == "now" && len(args) == 3 {
+			strings.write_string(&b, "{\"op\":\"clock\"}")
+		} else if sub == "settle" {
+			if len(args) == 3 {
+				strings.write_string(&b, "{\"op\":\"clock-settle\"}")
+			} else {
+				max_ms, ok_m := strconv.parse_u64(args[3])
+				if !ok_m {
+					usage()
+					return 2
+				}
+				fmt.sbprintf(&b, "{{\"op\":\"clock-settle\",\"max_ms\":%d}}", max_ms)
+			}
+		} else if strings.has_prefix(sub, "+") && len(args) == 3 {
+			ms, ok_ms := strconv.parse_u64(sub[1:])
+			if !ok_ms {
+				usage()
+				return 2
+			}
+			fmt.sbprintf(&b, "{{\"op\":\"clock-advance\",\"ms\":%d}}", ms)
+		} else if sub == "advance" && len(args) == 4 {
+			ms, ok_ms := strconv.parse_u64(args[3])
+			if !ok_ms {
+				usage()
+				return 2
+			}
+			fmt.sbprintf(&b, "{{\"op\":\"clock-advance\",\"ms\":%d}}", ms)
+		} else {
+			usage()
+			return 2
+		}
 	case:
 		usage()
 		return 2

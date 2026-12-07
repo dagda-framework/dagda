@@ -1,33 +1,32 @@
 #!/usr/bin/env python3
-"""Process acceptance for issue #104 (examples/toolbar-tooltips).
+"""Process acceptance for issues #104 and #164 (examples/toolbar-tooltips).
 
-Drives the real host through --control-stdin (pointer hover, clicks, keys,
-IME text) and reads tooltips back through dagda-client inspect, which reports
-"accessible_name" and "tooltip":{"text","shortcut","visible","bounds"} for
-every element with a tooltip, shown or not. The delay is set to 250 ms with
-DAGDA_TOOLTIP_DELAY_MS; the exact timing rules are unit-tested with an
-injected clock in dagda/sdlhost/tooltip_test.odin.
+Drives the real host with --driven-clock and --control-stdin (pointer hover,
+clicks, keys, IME text), advances host time deterministically through
+dagda-client clock (+<ms> / settle / now) with zero timing sleeps or polling
+loops, and reads tooltips back through dagda-client inspect.
 
   names        Before anything is shown, the icon-only Italic button is named
                "Italic" and every tooltip is hidden; Bold carries the active
                platform chord.
-  hover        Hovering Bold shows its tooltip below it after the delay, not
-               before; the screenshot has the tooltip outline at its bounds.
+  hover        Hovering Bold shows its tooltip below it at the exact 500 ms
+               delay (still hidden at +499 ms, shown at +1 ms); the screenshot
+               has the tooltip outline at its bounds.
   ime          With "grew" selected and 日本 composing in the field, the
-               tooltip appears and goes; committing then replaces exactly the
-               selection, with no commit before it.
-  move         Moving straight to Underline switches without the delay.
+               tooltip appears on clock settle and hides on leave; committing
+               replaces exactly the selection, with no commit before it.
+  move         Moving straight to Underline switches without advancing the clock.
   click        Clicking Bold under its tooltip activates Bold once, keeps the
                text focus (typing still edits the field), and the tooltip
-               stays hidden while the pointer rests there.
-  keyboard     With the pointer away, Tab reveals the focused control's
-               tooltip; Escape dismisses it without other effect.
+               stays hidden even after advancing +1000 ms.
+  keyboard     With the pointer away, Tab + clock settle reveals the focused
+               control's tooltip; Escape dismisses it and +1000 ms keeps it
+               hidden.
   rebind       Removing and restoring the Bold binding updates the chord.
   edge         The bottom-right Help tooltip opens above its button and
-               inside the window.
+               inside the window on clock +600.
 
-Every case runs at 1x and 2x window size (the 2x pixel-density path is
-covered by test_tooltip_rendering_two_scales).
+Every case runs at 1x and 2x window size on Linux, macOS and Windows.
 
 Usage:
     SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy python3 examples/toolbar-tooltips/tests/e2e_toolbar_tooltips.py
@@ -38,21 +37,29 @@ import json
 import os
 import platform
 import runpy
-import select
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
-ODIN = os.environ.get("ODIN") or str(ROOT / "scripts" / "odin.sh")
-TIMEOUT = 5.0
-DELAY_MS = 250
+WINDOWS = sys.platform == "win32"
+EXE = ".exe" if WINDOWS else ""
+TIMEOUT = 10.0
 CASES = 8
 CHORD = "Cmd+B" if platform.system() == "Darwin" else "Ctrl+B"
 BORDER = (132, 146, 176)
 decode_png_rgb = runpy.run_path(str(ROOT / "examples/shared-text/tests/e2e_shared_text.py"))["decode_png_rgb"]
+
+
+def odin_command():
+    if os.environ.get("ODIN"):
+        return [os.environ["ODIN"]]
+    if WINDOWS:
+        return ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(ROOT / "scripts" / "odin.ps1")]
+    return [str(ROOT / "scripts" / "odin.sh")]
 
 
 class Window:
@@ -60,52 +67,76 @@ class Window:
         self.client, self.tmp, self.scale, self.shots = client, Path(tmp), scale, 0
         self.size = (720 * scale, 452 * scale)
         self.sock = Path(tmp) / f"tips{scale}.sock"
+        self.err = open(Path(tmp) / f"stderr{scale}.txt", "wb")
         self.proc = subprocess.Popen(
-            [str(binary), "--size", f"{self.size[0]}x{self.size[1]}", "--control-stdin", "--socket", str(self.sock)],
-            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
-        self.buf, self.lines = bytearray(), []
+            [str(binary), "--size", f"{self.size[0]}x{self.size[1]}", "--driven-clock", "--control-stdin", "--socket", str(self.sock)],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.err, env=env)
+        self.buf, self.lines, self.eof = bytearray(), [], False
+        self.cond = threading.Condition()
+        threading.Thread(target=self._pump, daemon=True).start()
 
-    def _pump(self, wait):
-        ready, _, _ = select.select([self.proc.stdout.fileno()], [], [], max(0.0, wait))
-        if ready:
-            chunk = os.read(self.proc.stdout.fileno(), 65536)
-            if not chunk:
-                raise EOFError(f"window exited: {self.proc.stderr.read().decode(errors='replace')}")
-            self.buf.extend(chunk)
-            while (nl := self.buf.find(b"\n")) >= 0:
-                self.lines.append(self.buf[:nl].decode())
-                del self.buf[: nl + 1]
+    def _pump(self):
+        fd = self.proc.stdout.fileno()
+        while True:
+            try:
+                chunk = os.read(fd, 65536)
+            except OSError:
+                chunk = b""
+            with self.cond:
+                if not chunk:
+                    self.eof = True
+                    self.cond.notify_all()
+                    return
+                self.buf.extend(chunk)
+                while (nl := self.buf.find(b"\n")) >= 0:
+                    self.lines.append(bytes(self.buf[:nl]).decode("utf-8").rstrip("\r"))
+                    del self.buf[: nl + 1]
+                self.cond.notify_all()
 
     def wait(self, pred, start=0):
         deadline = time.monotonic() + TIMEOUT
-        while True:
-            for line in self.lines[start:]:
-                if pred(line):
-                    return line
-            if time.monotonic() > deadline:
-                raise TimeoutError(f"no matching line in {self.lines[start:]}")
-            self._pump(deadline - time.monotonic())
+        with self.cond:
+            while True:
+                for line in self.lines[start:]:
+                    if pred(line):
+                        return line
+                rem = deadline - time.monotonic()
+                if rem <= 0:
+                    raise TimeoutError(f"no matching line in {self.lines[start:]}")
+                if self.eof:
+                    raise EOFError(f"window exited; lines={self.lines[-5:]}")
+                self.cond.wait(rem)
+
+    def mark(self):
+        with self.cond:
+            return len(self.lines)
+
+    def lines_since(self, start):
+        with self.cond:
+            return list(self.lines[start:])
 
     def send(self, *cmds):
         for cmd in cmds:
-            start = len(self.lines)
-            self.proc.stdin.write((cmd + "\n").encode())
+            start = self.mark()
+            self.proc.stdin.write((cmd + "\nwindow-info\n").encode("utf-8"))
             self.proc.stdin.flush()
             line = self.wait(lambda l: l.startswith("CONTROL_"), start)
-            assert line.startswith("CONTROL_OK"), line
+            assert line.startswith("CONTROL_OK"), (cmd, line)
+            self.wait(lambda l: l.startswith("CONTROL_") and "window-info" in l, start)
 
     def client_call(self, *args):
-        out = subprocess.run([str(self.client), str(self.sock), *args],
-                             capture_output=True, text=True, timeout=TIMEOUT).stdout
-        resp = json.loads(out)
+        p = subprocess.run([str(self.client), str(self.sock), *args],
+                           capture_output=True, text=True, encoding="utf-8", timeout=TIMEOUT)
+        assert p.returncode == 0, (args, p.stdout, p.stderr)
+        resp = json.loads(p.stdout)
         assert resp.get("ok") is True, resp
         return resp
 
+    def clock(self, *args):
+        return self.client_call("clock", *args)
+
     def elements(self):
-        els = {e["role"]: e for e in self.client_call("inspect")["elements"]}
-        while select.select([self.proc.stdout.fileno()], [], [], 0)[0]:
-            self._pump(0)
-        return els
+        return {e["role"]: e for e in self.client_call("inspect")["elements"]}
 
     def center(self, role):
         b = self.elements()[role]["bounds"]
@@ -130,10 +161,11 @@ class Window:
             try:
                 self.proc.stdin.write(b"quit\n")
                 self.proc.stdin.flush()
-                self.proc.wait(timeout=3)
+                self.proc.wait(timeout=5)
             except (OSError, subprocess.TimeoutExpired):
                 self.proc.kill()
-                self.proc.wait(timeout=3)
+                self.proc.wait(timeout=5)
+        self.err.close()
 
 
 def shown(w):
@@ -141,15 +173,14 @@ def shown(w):
     return {r: e["tooltip"] for r, e in w.elements().items() if e.get("tooltip", {}).get("visible")}
 
 
-def expect_shown(w, role):
-    """Poll (bounded) until exactly role's tooltip is shown (or none, for None)."""
-    deadline = time.monotonic() + TIMEOUT
-    while True:
-        got = shown(w)
-        if (role is None and not got) or (role is not None and list(got) == [role]):
-            return got.get(role)
-        assert time.monotonic() < deadline, f"expected tooltip {role!r}, shown {list(got)}"
-        time.sleep(0.02)
+def assert_shown(w, role):
+    """Direct assertion (no polling, no sleep) that exactly role's tooltip is shown."""
+    got = shown(w)
+    if role is None:
+        assert not got, f"expected no tooltip, got {list(got)}"
+        return None
+    assert list(got) == [role], f"expected tooltip {role!r}, shown {list(got)}"
+    return got[role]
 
 
 def run(binary, client, env, tmp, scale):
@@ -157,26 +188,30 @@ def run(binary, client, env, tmp, scale):
     passed = []
     try:
         w.wait(lambda l: l == "READY")
+        # window-info runs in the event loop after server_start binds the socket.
+        w.send("window-info")
         vw, vh = w.size
 
         # names
+        c0 = w.clock("now")
+        assert c0["driven"] is True and c0["now_ms"] == 0, c0
         els = w.elements()
         assert els["tb.italic"]["text"] == ""
         assert els["tb.italic"]["accessible_name"] == "Italic", els["tb.italic"]
         assert els["tb.bold"]["accessible_name"] == "B"
         assert els["tb.bold"]["tooltip"] == {"text": "Bold", "shortcut": CHORD, "visible": False}
         assert els["tb.rebind"]["tooltip"]["shortcut"] == ""
-        assert not shown(w)
+        assert_shown(w, None)
         passed.append("names")
 
-        # hover: delayed, below the control, painted.
+        # hover: delayed at exact 500 ms boundary, below the control, painted.
         x, y = w.center("tb.bold")
-        t0 = time.monotonic()
         w.send(f"hover {x} {y}")
-        early = shown(w)
-        if time.monotonic() - t0 < DELAY_MS / 1000 * 0.8:
-            assert not early, "tooltip appeared before its delay"
-        tip = expect_shown(w, "tb.bold")
+        assert_shown(w, None)
+        w.clock("+499")
+        assert_shown(w, None)
+        w.clock("+1")
+        tip = assert_shown(w, "tb.bold")
         bold = w.elements()["tb.bold"]["bounds"]
         b = tip["bounds"]
         assert b["y"] >= bold["y"] + bold["height"], (b, bold)
@@ -192,57 +227,56 @@ def run(binary, client, env, tmp, scale):
         w.send("key home", *["key right"] * 6, *["key shift+right"] * 4)  # "grew"
         w.send("preedit 日本")
         w.hover("tb.underline")
-        expect_shown(w, "tb.underline")
+        st = w.clock("settle")
+        assert st["settled"] is True, st
+        assert_shown(w, "tb.underline")
         w.hover("doc.status")
-        expect_shown(w, None)
-        assert not [l for l in w.lines if l.startswith("COMMIT")], w.lines
-        start = len(w.lines)
+        assert_shown(w, None)
+        assert not [l for l in w.lines_since(0) if l.startswith("COMMIT")], w.lines_since(0)
+        start = w.mark()
         w.send("text 日本")
         assert w.wait(lambda l: l.startswith("COMMIT"), start) == "COMMIT Sales 日本 20%"
         passed.append("ime")
 
-        # move: straight from one control to the next switches at once.
+        # move: straight from one control to the next switches at once (no clock advance).
         w.hover("tb.bold")
-        expect_shown(w, "tb.bold")
-        t0 = time.monotonic()
+        w.clock("settle")
+        assert_shown(w, "tb.bold")
         w.hover("tb.underline")
-        expect_shown(w, "tb.underline")
+        assert_shown(w, "tb.underline")
         passed.append("move")
 
         # click: the tooltip never intercepts the press; focus stays in the field.
         w.hover("tb.bold")
-        expect_shown(w, "tb.bold")
-        start = len(w.lines)
+        w.clock("settle")
+        assert_shown(w, "tb.bold")
+        start = w.mark()
         w.click("tb.bold")
         w.wait(lambda l: l.startswith("ACTIVATE bold"), start)
-        time.sleep(DELAY_MS / 1000 * 2)
-        expect_shown(w, None)
-        assert [l for l in w.lines[start:] if l.startswith("ACTIVATE")] == ["ACTIVATE bold Local"], w.lines[start:]
+        w.clock("+1000")
+        assert_shown(w, None)
+        assert [l for l in w.lines_since(start) if l.startswith("ACTIVATE")] == ["ACTIVATE bold Local"], w.lines_since(start)
         w.send("key end", "text !")
         assert w.wait(lambda l: l.startswith("COMMIT"), start) == "COMMIT Sales 日本 20%!"
         passed.append("click")
 
-        # keyboard: pointer away; Tab reveals the focused control's tooltip.
+        # keyboard: pointer away; Tab + clock settle reveals the focused control's tooltip.
         w.hover("doc.status")
-        expect_shown(w, None)
+        assert_shown(w, None)
         seen = set()
         for _ in range(8):
             w.send("key tab")
-            deadline = time.monotonic() + DELAY_MS / 1000 * 4
-            got = {}
-            while time.monotonic() < deadline and not got:
-                got = shown(w)
-                time.sleep(0.02)
-            seen.update(got)
+            w.clock("settle")
+            seen.update(shown(w))
             if {"tb.bold", "tb.italic"} <= seen:
                 break
         assert {"tb.bold", "tb.italic"} <= seen, seen
-        start = len(w.lines)
+        start = w.mark()
         w.send("key escape")
-        expect_shown(w, None)
-        time.sleep(DELAY_MS / 1000 * 2)
-        expect_shown(w, None)
-        assert not [l for l in w.lines[start:] if l.startswith(("ACTIVATE", "COMMIT"))], w.lines[start:]
+        assert_shown(w, None)
+        w.clock("+1000")
+        assert_shown(w, None)
+        assert not [l for l in w.lines_since(start) if l.startswith(("ACTIVATE", "COMMIT"))], w.lines_since(start)
         passed.append("keyboard")
 
         # rebind: the chord follows the active binding.
@@ -252,9 +286,11 @@ def run(binary, client, env, tmp, scale):
         assert w.elements()["tb.bold"]["tooltip"]["shortcut"] == CHORD
         passed.append("rebind")
 
-        # edge: bottom-right control; the tooltip opens above it, inside the window.
+        # edge: bottom-right control; the tooltip opens above it on clock +600, inside the window.
         w.hover("help")
-        tip = expect_shown(w, "help")
+        assert_shown(w, None)
+        w.clock("+600")
+        tip = assert_shown(w, "help")
         help_b = w.elements()["help"]["bounds"]
         b = tip["bounds"]
         assert b["y"] + b["height"] <= help_b["y"], (b, help_b)
@@ -270,11 +306,12 @@ def main():
     env.setdefault("SDL_VIDEODRIVER", "dummy")
     env.setdefault("SDL_AUDIODRIVER", "dummy")
     env["DAGDA_CARET_BLINK"] = "0"
-    env["DAGDA_TOOLTIP_DELAY_MS"] = str(DELAY_MS)
+    env.pop("DAGDA_TOOLTIP_DELAY_MS", None)
     with tempfile.TemporaryDirectory(prefix="dagda-tooltips-") as tmp:
-        binary, client = Path(tmp) / "toolbar-tooltips", Path(tmp) / "client"
+        binary = Path(tmp) / f"toolbar-tooltips{EXE}"
+        client = Path(tmp) / f"client{EXE}"
         for pkg, out in (("examples/toolbar-tooltips", binary), ("examples/dagda-client", client)):
-            subprocess.run([ODIN, "build", pkg, f"-collection:dagda={ROOT}", f"-out:{out}"], cwd=ROOT, check=True)
+            subprocess.run([*odin_command(), "build", pkg, f"-collection:dagda={ROOT}", f"-out:{out}"], cwd=ROOT, check=True)
         results = {scale: run(binary, client, env, tmp, scale) for scale in (1, 2)}
     ok = True
     for scale, passed in results.items():

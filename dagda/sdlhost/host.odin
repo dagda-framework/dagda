@@ -753,6 +753,9 @@ Run_Options :: struct {
 	// (--virtual-time <ms>) and reduced-motion override (--reduced-motion).
 	virtual_time_ms: f32,
 	reduced_motion:  bool,
+	// --driven-clock (#164): host time starts at 0 ms and advances only when
+	// the driver issues clock-advance or clock-settle.
+	driven_clock:    bool,
 }
 
 parse_size_arg :: proc(s: string) -> (w: i32, h: i32, ok: bool) {
@@ -828,12 +831,14 @@ parse_cli_args :: proc(args: []string) -> (opts: Run_Options, ok: bool) {
 			opts.virtual_time_ms = vt
 		} else if arg == "--reduced-motion" {
 			opts.reduced_motion = true
+		} else if arg == "--driven-clock" {
+			opts.driven_clock = true
 		} else {
 			return {}, false
 		}
 	}
 	// A headless run exits after its first frame: nothing could drive it.
-	if run_is_headless(opts) && (opts.control_stdin || len(opts.socket_path) > 0 || opts.driver_auto || len(opts.auth_token_file) > 0 || len(opts.script_path) > 0 || len(opts.trace_path) > 0) {
+	if run_is_headless(opts) && (opts.control_stdin || opts.driven_clock || len(opts.socket_path) > 0 || opts.driver_auto || len(opts.auth_token_file) > 0 || len(opts.script_path) > 0 || len(opts.trace_path) > 0) {
 		return {}, false
 	}
 	if opts.driver_auto && len(opts.socket_path) > 0 {
@@ -901,6 +906,7 @@ Host :: struct {
 	text_cmd_needs_rebuild:    bool,
 	menu:          Menu_State,
 	keymap:        Keymap_State,
+	clock:         Host_Clock,
 	lshift_held:   bool,
 	rshift_held:   bool,
 	clipboard:               Clipboard,
@@ -1053,7 +1059,7 @@ host_rebuild_frame :: proc(h: ^Host) -> bool {
 	// Keymaps (#178): App.keymap on the first rebuild, then the user file
 	// whenever it changed (polled, so labels below are current).
 	keymap_sync_app_layer(h)
-	_ = keymap_poll_user(h, sdl.GetTicks())
+	_ = keymap_poll_user(h, host_clock_now(h))
 	// The mapper's old text is the session-owned snapshot
 	// taken at composition start (and advanced after each
 	// successful remap), so it stays valid even when the
@@ -2237,8 +2243,16 @@ poll_control_stdin_lines :: proc(
 		} else if strings.has_prefix(line, "advance ") {
 			dt_ms, ok_dt := strconv.parse_f32(strings.trim_space(line[len("advance "):]))
 			if ok_dt && !math.is_nan(dt_ms) && !math.is_inf(dt_ms) && dt_ms >= 0 {
-				_ = transition_advance(h, dt_ms)
-				_ = host_render(h)
+				if h.clock.driven {
+					_, _, _, _, adv_failed := host_clock_advance(h, u64(dt_ms))
+					if adv_failed {
+						exit_code^ = 1
+						running^ = false
+					}
+				} else {
+					_ = transition_advance(h, dt_ms)
+					_ = host_render(h)
+				}
 				fmt.printf("CONTROL_OK advance %.2f\n", dt_ms)
 				_ = os.flush(os.stdout)
 			} else {
@@ -3405,7 +3419,8 @@ host_handle_window_event :: proc(h: ^Host, ev: ^sdl.Event) -> bool {
 // SDL_CreateWindowAndRenderer succeeds. Shared by single-window run and
 // multi-window open_window so new per-Host subsystems apply to every window.
 @(private = "package")
-host_init_window_resources :: proc(h: ^Host, control_stdin: bool, reduced_motion := false) {
+host_init_window_resources :: proc(h: ^Host, control_stdin: bool, reduced_motion := false, driven_clock := false, video_driver := "") {
+	host_clock_init(h, driven_clock, video_driver)
 	h.ime_window = control_stdin ? nil : h.window
 	if control_stdin {
 		h.clipboard = memory_clipboard_interface(&h.mem_clipboard)
@@ -3414,7 +3429,7 @@ host_init_window_resources :: proc(h: ^Host, control_stdin: bool, reduced_motion
 		h.reduced_motion_override = .On
 	}
 	if h.app.text_edit.enabled {
-		h.caret_blink = caret_blink_init(h.window)
+		h.caret_blink = caret_blink_init_at(h.window, host_clock_now(h))
 	}
 	h.tooltip = tooltip_init()
 }
@@ -3444,6 +3459,7 @@ host_destroy_window_resources :: proc(h: ^Host) {
 	delete(h.label_styles)
 	dagda.frame_destroy(&h.frame)
 	keymap_state_destroy(&h.keymap)
+	host_clock_destroy(&h.clock)
 	delete(h.menu_walk_levels)
 	delete(h.driver_menu_tree)
 	delete(h.driver_menu_checks)
@@ -3482,7 +3498,7 @@ host_dispatch_window_event_body :: proc(
 	video_driver: string,
 	next_ev: ^sdl.Event,
 ) -> (ok: bool, has_next: bool) {
-	if h.app.text_edit.enabled && caret_blink_event(&h.caret_blink, ev, h.text_edit.dragging, sdl.GetTicks()) && h.text_edit.focused {
+	if h.app.text_edit.enabled && caret_blink_event(&h.caret_blink, ev, h.text_edit.dragging, host_clock_now(h)) && h.text_edit.focused {
 		h.needs_redraw = true
 	}
 	if tooltip_observe_event(h, ev) {
@@ -3676,7 +3692,7 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 		fmt.eprintf("SDL_CreateWindowAndRenderer failed: %s\n", sdl.GetError())
 		return 1
 	}
-	host_init_window_resources(&h, opts.control_stdin, opts.reduced_motion)
+	host_init_window_resources(&h, opts.control_stdin, opts.reduced_motion, opts.driven_clock, string(sdl.GetCurrentVideoDriver()))
 	defer host_destroy_window_resources(&h)
 	// Under `dagda dev`: restore the window and the app's state before the
 	// first frame; save them at exit while the window still exists.
@@ -3704,7 +3720,7 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 	if scroll_register_ops(&srv, &h) != .None {
 		return 1
 	}
-	if keymap_register_ops(&srv, &h) != .None || appearance_register_ops(&srv, &h) != .None {
+	if keymap_register_ops(&srv, &h) != .None || appearance_register_ops(&srv, &h) != .None || clock_register_ops(&srv, &h) != .None {
 		return 1
 	}
 	if host_register_windows_op(&srv, &h) != .None {
@@ -3802,12 +3818,13 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 
 	for running && !signal_is_stopped() {
 		ev: sdl.Event
-		now := sdl.GetTicks()
+		now := host_clock_now(&h)
 		eff_wait_ms := wait_ms
-		if !opts.control_stdin && transition_has_active(&h.transitions) && eff_wait_ms > 16 {
+		if !opts.control_stdin && !h.clock.driven && transition_has_active(&h.transitions) && eff_wait_ms > 16 {
 			eff_wait_ms = 16
 		}
-		if sdl.WaitEventTimeout(&ev, keymap_wait_ms(&h, now, tooltip_wait_ms(&h.tooltip, now, caret_wait_ms(&h.caret_blink, now, eff_wait_ms, h.text_edit.focused)))) {
+		poll_wait_ms := h.clock.driven ? eff_wait_ms : host_clock_wait_ms(&h, now, keymap_wait_ms(&h, now, tooltip_wait_ms(&h.tooltip, now, caret_wait_ms(&h.caret_blink, now, eff_wait_ms, h.text_edit.focused))))
+		if sdl.WaitEventTimeout(&ev, poll_wait_ms) {
 			for {
 				when FRAME_PROBE { probe_input(&ev) }
 				if host_consume_input_marker(&h, &ev) {
@@ -3903,13 +3920,20 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 				h.needs_redraw = true
 			}
 		}
-		// System appearance changes, and key sequences time out and the
-		// user keymap reloads (#178): both are evaluated, then one rebuild.
+		// App timers (#164), system appearance changes, key sequence timeouts
+		// and user keymap reloads (#178): evaluated on the same host clock.
 		preferences_changed, keymap_changed: bool
 		if running {
-			now := sdl.GetTicks()
-			preferences_changed = appearance_poll_periodic(&h, now, string(sdl.GetCurrentVideoDriver()))
-			keymap_changed = keymap_tick(&h, now)
+			now := host_clock_now(&h)
+			_, timer_failed := host_clock_fire_timers(&h, now)
+			if timer_failed {
+				exit_code = 1
+				running = false
+			}
+			if running {
+				preferences_changed = appearance_poll_periodic(&h, now, video_driver)
+				keymap_changed = keymap_tick(&h, now)
+			}
 		}
 		if running && (preferences_changed || keymap_changed) {
 			if !host_rebuild_frame(&h) {
@@ -3943,7 +3967,7 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 				h.needs_redraw = true
 			}
 		}
-		if running && !opts.control_stdin {
+		if running && !opts.control_stdin && !h.clock.driven {
 			anim_now := sdl.GetTicks()
 			if anim_now > last_anim_tick {
 				_ = transition_advance(&h, f32(anim_now - last_anim_tick))
@@ -3980,11 +4004,11 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 			}
 		}
 
-		if h.text_edit.focused && caret_blink_tick(&h.caret_blink, sdl.GetTicks()) {
+		if h.text_edit.focused && caret_blink_tick(&h.caret_blink, host_clock_now(&h)) {
 			when FRAME_PROBE { probe_begin(.Blink, probe.blink_due) }
 			h.needs_redraw = true
 		}
-		if running && tooltip_update(&h, sdl.GetTicks()) { h.needs_redraw = true }
+		if running && tooltip_update(&h, host_clock_now(&h)) { h.needs_redraw = true }
 		if running && h.needs_redraw {
 			_ = host_present(&h)
 		}

@@ -588,12 +588,19 @@ jobs:
           NO_AT_BRIDGE: "1"
         run: python3 examples/appearance/tests/e2e_appearance.py
 
-      - name: Run the keymap acceptance test (#178)
+      - name: Run the keymap acceptance test (#178, #164)
         timeout-minutes: 5
         env:
           SDL_VIDEODRIVER: dummy
           SDL_AUDIODRIVER: dummy
         run: python3 examples/keymap/tests/e2e_keymap.py
+
+      - name: Run the toolbar-tooltips driven-clock acceptance test (#104, #164)
+        timeout-minutes: 5
+        env:
+          SDL_VIDEODRIVER: dummy
+          SDL_AUDIODRIVER: dummy
+        run: python3 examples/toolbar-tooltips/tests/e2e_toolbar_tooltips.py
 
       - name: Run the MIME clipboard and control-stdin file-drop acceptance test (#214)
         env:
@@ -827,7 +834,7 @@ jobs:
           python examples/clipboard-drop/tests/e2e_clipboard_drop.py
           python examples/animated-panel/tests/e2e_animated_panel.py
 
-      - name: Run the keymap acceptance test on Windows (#178)
+      - name: Run the keymap and toolbar-tooltips driven-clock acceptance tests on Windows (#178, #104, #164)
         shell: pwsh
         timeout-minutes: 5
         env:
@@ -839,6 +846,8 @@ jobs:
           $env:LIB = "C:\vcpkg\installed\x64-windows\lib;$env:LIB"
           $env:PATH = "C:\vcpkg\installed\x64-windows\bin;$env:PATH"
           python examples/keymap/tests/e2e_keymap.py
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          python examples/toolbar-tooltips/tests/e2e_toolbar_tooltips.py
           if ($LASTEXITCODE -ne 0) { exit 1 }
 
       - name: Run the file-shortcuts dialog e2e test on Windows
