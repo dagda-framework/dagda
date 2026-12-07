@@ -28,10 +28,12 @@ Every `dagda.Label_Style` field is a `Maybe`, and `nil` means omitted. An omitte
 | `font_size` | logical points: canvas units on a canvas (scales with the fitted canvas), window points in a flow layout | 24 points at the clamped canvas scale |
 | `align` | `.Left`, `.Center`, `.Right` | single line: centered, at least 12 points from the left edge; multiline: `.Left` |
 | `valign` | `.Top`, `.Middle` | single line: `.Middle`; multiline: `.Top` |
+| `inset` | logical points between each side and the text, like `font_size` (`0` puts the text at the edge) | 16 points at the clamped canvas scale (at least 10 window points), with or without a box |
 
 - Explicit `.Center` centers the text exactly in the box, and `.Right` keeps the field padding from the box's right edge, even when the text overflows. A label with any explicit field is clipped to its interior, so overflow never paints outside its box.
 - Hard line breaks (LF, CR, CRLF), the multiline interior clip, the canvas clip and the output scale all apply as before.
-- A `font_size` that is not a positive finite number counts as omitted.
+- A `font_size` that is not a positive finite number counts as omitted, and so does a negative or non-finite `inset`.
+- `inset` is horizontal: where `.Left` text starts and `.Right` text ends, the left and right padding of multiline lines, and the least left margin of single-line text with `align` omitted (12 points when `inset` is omitted too). `.Center` ignores it. `sdlhost.measure_canvas_element` sizes a label with the same inset, and `dagda verify` checks it with the same geometry, so `{box = .None, inset = 0}` gives a measured label exactly as wide as its text: see [label-inset](../label-inset/). Rich-text labels (`App.styled_texts`) keep the field padding.
 - Styles apply only to read-only labels. Buttons, decorations and editable fields (`App.text_edit` targets) ignore their entries.
 - Refresh entries in place from the builder, or from a callback that requests a rebuild. Each rebuild resolves the table: it keeps only read-only labels present in that frame, with at least one valid explicit field, and the first entry wins for a repeated ID.
 

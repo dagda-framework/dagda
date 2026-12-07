@@ -67,6 +67,41 @@ host_resolve_button_styles :: proc(h: ^Host) {
 	h.frame.button_styles = h.button_styles[:]
 }
 
+// LABEL_INSET is the omitted Label_Style.inset in logical points, and
+// LABEL_CENTER_MIN_X the left margin of single-line text with align omitted.
+LABEL_INSET :: f32(16)
+LABEL_CENTER_MIN_X :: f32(12)
+
+// label_inset_x returns, in window pixels, the horizontal gap between a plain
+// label's sides and its text: an explicit Label_Style.inset at the canvas
+// scale (like an explicit font_size), or the legacy padding. label_draw, the
+// text audit (and so verify) and measure_canvas_element all use this rule.
+@(private = "package")
+label_inset_x :: proc(frame: dagda.Frame, style: dagda.Label_Style, zoomed: bool) -> (pad_x: f32, explicit: bool) {
+	if inset, ok := dagda.label_style_inset(style); ok {
+		return inset * frame_canvas_scale(frame, zoomed), true
+	}
+	return max(LABEL_INSET * frame_text_scale(frame, zoomed), zoomed ? 4 : 10), false
+}
+
+// label_single_line_x returns where a plain single-line label's text of
+// width tw starts in bounds, for the style's alignment and pad_x from
+// label_inset_x.
+@(private = "package")
+label_single_line_x :: proc(bounds: dagda.Rect, tw: f32, style: dagda.Label_Style, pad_x: f32, explicit_inset: bool) -> f32 {
+	align, explicit := style.align.?
+	if !explicit {
+		// Centered, but never closer than this to the left edge.
+		return bounds.x + max((bounds.width - tw) * 0.5, explicit_inset ? pad_x : LABEL_CENTER_MIN_X)
+	}
+	switch align {
+	case .Left:   return bounds.x + pad_x
+	case .Center: return bounds.x + (bounds.width - tw) * 0.5
+	case .Right:  return bounds.x + bounds.width - pad_x - tw
+	}
+	return bounds.x + pad_x
+}
+
 @(private = "package")
 label_line_count :: proc(text: string) -> int {
 	n := 1
@@ -91,8 +126,10 @@ label_line_count :: proc(text: string) -> int {
 // multiline field geometry, clipped to the interior. Explicit fields apply
 // independently:
 //   align .Center   centered exactly in the box (it may overflow both sides)
-//   align .Left     the field's left padding; .Right the same padding at the
-//                   right edge (an overflowing line extends to the left)
+//   align .Left     the label inset from the left edge; .Right the same inset
+//                   at the right edge (an overflowing line extends to the left)
+//   inset           that horizontal inset (label_inset_x); omitted, the
+//                   legacy padding, whether or not the box paints
 //   valign .Top     the field's top padding; .Middle centers the text block
 // A label with any explicit field is clipped to its interior on both
 // single-line and multiline paths, so overflow never paints outside its box.
@@ -172,7 +209,7 @@ label_draw :: proc(h: ^Host, bounds: dagda.Rect, text: string, raw_style: dagda.
 	if !(px > 0) {
 		return
 	}
-	pad_x := max(16 * text_scale, zoomed ? 4 : 10)
+	pad_x, explicit_inset := label_inset_x(h.frame, style, zoomed)
 	pad_y := max(12 * text_scale, zoomed ? 3 : 8)
 
 	if !label_is_multiline(text) {
@@ -187,16 +224,7 @@ label_draw :: proc(h: ^Host, bounds: dagda.Rect, text: string, raw_style: dagda.
 			text_box_pop_clip(r, prev_clip, prev_clip_enabled)
 		}
 		tw := font_measure_width(&h.font, text, px)
-		tx: f32
-		if align, explicit := style.align.?; !explicit {
-			tx = bounds.x + max((bounds.width - tw) * 0.5, 12) // legacy floor
-		} else {
-			switch align {
-			case .Left:   tx = bounds.x + pad_x
-			case .Center: tx = bounds.x + (bounds.width - tw) * 0.5
-			case .Right:  tx = bounds.x + bounds.width - pad_x - tw
-			}
-		}
+		tx := label_single_line_x(bounds, tw, style, pad_x, explicit_inset)
 		ty: f32
 		switch style.valign.? or_else .Middle {
 		case .Top:    ty = bounds.y + min(pad_y, max((bounds.height - px) * 0.5, 0))
