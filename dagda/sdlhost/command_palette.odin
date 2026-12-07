@@ -222,6 +222,26 @@ palette_host_action_label :: proc(name: string) -> string {
 	return ""
 }
 
+// palette_key_surface is the surface a single keystroke's active binding
+// opens (dagda.show_palette or dagda.show_keymap), if any.
+palette_key_surface :: proc(h: ^Host, ev: ^sdl.Event) -> (surface: Palette_Surface, ok: bool) {
+	if !h.app.command_palette.enabled || ev.type != .KEY_DOWN || ev.key.repeat {
+		return .Closed, false
+	}
+	ks, named := keystroke_from_event(ev)
+	if !named {
+		return .Closed, false
+	}
+	ctx_buf: [KEYMAP_CONTEXTS_MAX]string
+	contexts := keymap_contexts(h, ctx_buf[:])
+	strokes := [1]dagda.Keystroke{ks}
+	r := dagda.keymap_lookup(keymap_index(h), contexts, strokes[:], keymap_action_known, h)
+	if !r.exact {
+		return .Closed, false
+	}
+	return palette_host_action(r.binding.action)
+}
+
 // palette_open opens surface, or switches an open palette to it. It fails
 // while the palette is off or an IME composes in a field.
 palette_open :: proc(h: ^Host, surface: Palette_Surface) -> bool {
@@ -231,6 +251,9 @@ palette_open :: proc(h: ^Host, surface: Palette_Surface) -> bool {
 	p := &h.cmd_palette
 	_ = menu_close(h)
 	_ = control_popup_close(h)
+	// KeyTip hints (#245) end: the palette owns the keyboard now, and they
+	// do not come back when it closes.
+	_ = keytips_leave(h)
 	keymap_cancel_pending(h)
 	if p.surface == .Closed && h.ime_window != nil && !sdl.TextInputActive(h.ime_window) {
 		p.started_input = sdl.StartTextInput(h.ime_window)
@@ -256,7 +279,9 @@ palette_close :: proc(h: ^Host) -> bool {
 	if p.surface == .Closed {
 		return false
 	}
-	if p.started_input && h.ime_window != nil {
+	// Text input it started stays on if a field took editing focus while it
+	// was open (request_text_focus, #251).
+	if p.started_input && h.ime_window != nil && !h.text_edit.focused {
 		_ = sdl.StopTextInput(h.ime_window)
 	}
 	p.started_input = false
@@ -805,21 +830,13 @@ palette_handle_key :: proc(h: ^Host, ev: ^sdl.Event) -> (rebuild: bool) {
 	primary := (mod & (sdl.KMOD_CTRL | sdl.KMOD_GUI)) != {}
 	// The open binding of the other surface switches to it; this one's
 	// closes.
-	if ks, named := keystroke_from_event(ev); named && !ev.key.repeat {
-		ctx_buf: [KEYMAP_CONTEXTS_MAX]string
-		contexts := keymap_contexts(h, ctx_buf[:])
-		strokes := [1]dagda.Keystroke{ks}
-		r := dagda.keymap_lookup(keymap_index(h), contexts, strokes[:], keymap_action_known, h)
-		if r.exact {
-			if surface, host := palette_host_action(r.binding.action); host {
-				if surface == p.surface {
-					_ = palette_close(h)
-				} else {
-					_ = palette_open(h, surface)
-				}
-				return false
-			}
+	if surface, opens := palette_key_surface(h, ev); opens {
+		if surface == p.surface {
+			_ = palette_close(h)
+		} else {
+			_ = palette_open(h, surface)
 		}
+		return false
 	}
 	switch key {
 	case sdl.K_ESCAPE:

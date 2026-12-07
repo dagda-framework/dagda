@@ -28,7 +28,8 @@ PL_KEYMAP :: `{"bindings": [
 	{"keys": "up", "action": "outline.move_up", "context": "outline"},
 	{"keys": "down", "action": "outline.move_down", "context": "outline"},
 	{"keys": "ctrl-k ctrl-n", "action": "app.find_next"},
-	{"keys": "ctrl-s", "action": "app.publish"}
+	{"keys": "ctrl-s", "action": "app.publish"},
+	{"keys": "tab", "action": "note.add", "context": "outline"}
 ]}`
 
 @(private = "file")
@@ -222,9 +223,9 @@ pl_destroy :: proc(a: ^Pl_App, h: ^Host) {
 }
 
 @(private = "file")
-pl_key :: proc(h: ^Host, k: sdl.Keycode, mod: sdl.Keymod = {}, repeat := false) {
+pl_key :: proc(h: ^Host, k: sdl.Keycode, mod: sdl.Keymod = {}, repeat := false, up := false) {
 	ev: sdl.Event
-	ev.type = .KEY_DOWN
+	ev.type = up ? .KEY_UP : .KEY_DOWN
 	ev.key.key = k
 	ev.key.mod = mod
 	ev.key.repeat = repeat
@@ -977,4 +978,101 @@ test_command_palette_pixels_pointer_and_themes :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(a.calls), n)
 	testing.expect_value(t, a.handled, handled)
 	testing.expect(t, !h.focus.has_focus || h.focus.focused_id != PL_ROW_A)
+}
+
+// The command palette (#246) beside KeyTip hints (#245) and scoped Tab
+// bindings (#251): while the palette or its IME search owns input, neither
+// Alt-tap, Ctrl+F2 nor the driver's hint-type can bring up or drive the hint
+// layer behind it, and a scoped Tab binding does not run. Opening the
+// palette, by key or by driver, while hints are up ends them, and they stay
+// ended when it closes.
+@(test)
+test_command_palette_owns_input_over_keytips_and_scoped_keys :: proc(t: ^testing.T) {
+	sync.mutex_guard(&sdl_test_mu)
+	if !pl_setup(t) { return }
+	defer sdl.Quit()
+	a: Pl_App
+	h: Host
+	defer pl_destroy(&a, &h)
+	if !testing.expect(t, pl_host(t, &a, &h)) { return }
+	srv: driver.Server
+	testing.expect_value(t, palette_register_ops(&srv, &h), driver.Host_Op_Error.None)
+	testing.expect_value(t, keytips_register_driver_ops(&srv, &h), driver.Host_Op_Error.None)
+	op :: proc(srv: ^driver.Server, h: ^Host, line: string) -> string {
+		prev := dispatch_host
+		dispatch_host = h
+		defer dispatch_host = prev
+		r, _ := driver.server_dispatch_line(srv, host_driver_frame(h)^, nil, nil, {}, false, line)
+		out := strings.clone(r, context.temp_allocator)
+		delete(r)
+		return out
+	}
+	_ = host_set_keyboard_focus(&h, PL_ROW_A) // a slide: no text field
+
+	for mac in ([?]bool{false, true}) {
+		h.keytips.platform_override = mac ? .MacOS : .Linux_Windows
+		hint_key :: proc(h: ^Host, mac: bool) {
+			if mac {
+				pl_key(h, sdl.K_F2, sdl.KMOD_LCTRL)
+			} else {
+				pl_key(h, sdl.K_LALT)
+				pl_key(h, sdl.K_LALT, up = true)
+			}
+		}
+		// Precondition: on the slide, the hint key brings hints up.
+		hint_key(&h, mac)
+		testing.expectf(t, h.keytips.active, "mac=%v: hints did not open", mac)
+		_ = keytips_leave(&h)
+
+		// The palette open, and then with a live composition in its search:
+		// no hint layer by key or driver; Tab is the palette's.
+		testing.expect(t, palette_open(&h, .Commands))
+		for composing in ([?]bool{false, true}) {
+			if composing {
+				pl_text(&h, "すら", preedit = true)
+			}
+			hint_key(&h, mac)
+			testing.expectf(t, !h.keytips.active, "mac=%v composing=%v: hint key opened hints", mac, composing)
+			r := op(&srv, &h, `{"op":"hint-type","open":true}`)
+			testing.expectf(t, strings.contains(r, `"ok":false`) && !h.keytips.active, "mac=%v composing=%v: %s", mac, composing, r)
+			r = op(&srv, &h, `{"op":"hint-type","open":true,"keys":"e"}`)
+			testing.expectf(t, strings.contains(r, `"ok":false`) && !h.keytips.active && !menu_is_open(&h.menu), "%s", r)
+			r = op(&srv, &h, `{"op":"hints"}`)
+			testing.expectf(t, strings.contains(r, `"active":false`), "%s", r)
+			n := len(a.calls)
+			pl_key(&h, sdl.K_TAB)
+			testing.expect_value(t, len(a.calls), n)
+			testing.expect_value(t, h.cmd_palette.surface, Palette_Surface.Commands)
+		}
+		pl_text(&h, "", preedit = true)
+		_ = palette_close(&h)
+
+		// Closed, the scoped Tab binding is live again on the slide.
+		n := len(a.calls)
+		pl_key(&h, sdl.K_TAB)
+		testing.expect(t, len(a.calls) == n + 1 && pl_last(&a).name == "note.add" && pl_last(&a).source == .Key)
+
+		// Hints up, then the palette's own key: hints end, the palette opens.
+		_ = host_set_keyboard_focus(&h, PL_ROW_A)
+		hint_key(&h, mac)
+		testing.expect(t, h.keytips.active)
+		pl_key(&h, sdl.K_P, PL_OPEN)
+		testing.expectf(t, !h.keytips.active && h.cmd_palette.surface == .Commands, "mac=%v: key", mac)
+		pl_key(&h, sdl.K_ESCAPE)
+		testing.expect(t, !h.keytips.active && h.cmd_palette.surface == .Closed)
+		// Primary+/ opens the sheet from hints the same way.
+		hint_key(&h, mac)
+		pl_key(&h, sdl.K_SLASH, sdl.KMOD_LCTRL)
+		testing.expect(t, !h.keytips.active && h.cmd_palette.surface == .Keymap)
+		_ = palette_close(&h)
+
+		// Hints up, then the driver opens the palette: hints end too.
+		hint_key(&h, mac)
+		testing.expect(t, h.keytips.active)
+		r := op(&srv, &h, `{"op":"palette-set","surface":"commands"}`)
+		testing.expectf(t, strings.contains(r, `"surface":"commands"`) && !h.keytips.active, "%s", r)
+		_ = palette_close(&h)
+		_ = host_rebuild_frame(&h)
+		testing.expect(t, !h.keytips.active)
+	}
 }

@@ -562,6 +562,11 @@ keytip_invoke :: proc(h: ^Host, kt: Key_Tip, origin: Action_Origin) -> bool {
 // focus scope, or an open control popup (dropdown or colour picker).
 @(private = "package")
 keytips_blocked :: proc(h: ^Host) -> (blocked: bool, reason: string) {
+	// The command palette (#246) owns the keyboard while it is open, its
+	// IME search included: no hint layer opens or types behind it.
+	if palette_is_open(h) {
+		return true, "the command palette is open"
+	}
 	if menu_is_composing(h) {
 		return true, "IME composition is active"
 	}
@@ -871,6 +876,14 @@ keytips_handle_key_event :: proc(h: ^Host, ev: ^sdl.Event) -> (consumed: bool, n
 
 	if !h.keytips.active || menu_is_open(&h.menu) {
 		return false, false
+	}
+	// The command palette's own shortcut (#246) leaves hint mode and passes
+	// on to open it, as it does from anywhere else.
+	if ev.type == .KEY_DOWN {
+		if _, opens := palette_key_surface(h, ev); opens {
+			_ = keytips_leave(h)
+			return false, false
+		}
 	}
 	// If focus moved into an editable field or a modal/dialog/IME/popup became
 	// active after entering hint mode, leave immediately and let the key pass.
