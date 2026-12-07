@@ -1265,7 +1265,8 @@ menu_draw_context_outline :: proc(h: ^Host, scale_x, scale_y: f32) {
 		w = el.bounds.width,
 		h = el.bounds.height,
 	}
-	sdl.SetRenderDrawColor(r, MENU_CONTEXT_OUTLINE.r, MENU_CONTEXT_OUTLINE.g, MENU_CONTEXT_OUTLINE.b, MENU_CONTEXT_OUTLINE.a)
+	outline := host_chrome(h).context_outline
+	sdl.SetRenderDrawColor(r, outline.r, outline.g, outline.b, outline.a)
 	ring1 := scale_frect(sdl.FRect{x = rect.x - 2, y = rect.y - 2, w = rect.w + 4, h = rect.h + 4}, scale_x, scale_y)
 	ring2 := scale_frect(sdl.FRect{x = rect.x - 1, y = rect.y - 1, w = rect.w + 2, h = rect.h + 2}, scale_x, scale_y)
 	sdl.RenderRect(r, &ring1)
@@ -1380,25 +1381,30 @@ menu_draw :: proc(h: ^Host, scale_x, scale_y: f32) {
 	sdl.SetRenderClipRect(r, &win_clip)
 	defer sdl.SetRenderClipRect(r, nil)
 
+	ch := host_chrome(h)
 	// 1. Menu bar strip and titles.
 	if bar_visible {
 		bar := scale_frect({x = 0, y = 0, w = h.viewport.width, h = MENU_BAR_HEIGHT}, scale_x, scale_y)
-		sdl.SetRenderDrawColor(r, MENU_BAR_BG.r, MENU_BAR_BG.g, MENU_BAR_BG.b, MENU_BAR_BG.a)
+		sdl.SetRenderDrawColor(r, ch.bar.r, ch.bar.g, ch.bar.b, ch.bar.a)
 		sdl.RenderFillRect(r, &bar)
 		border_y := scale_frect({x = 0, y = MENU_BAR_HEIGHT - 1, w = h.viewport.width, h = 1}, scale_x, scale_y)
-		sdl.SetRenderDrawColor(r, MENU_BAR_BORDER.r, MENU_BAR_BORDER.g, MENU_BAR_BORDER.b, MENU_BAR_BORDER.a)
+		sdl.SetRenderDrawColor(r, ch.bar_border.r, ch.bar_border.g, ch.bar_border.b, ch.bar_border.a)
 		sdl.RenderFillRect(r, &border_y)
 
 		for m, i in h.app.menus {
 			tr := menu_bar_title_rect(h, i)
 			tr_px := scale_frect({x = tr.x, y = tr.y, w = tr.width, h = tr.height}, scale_x, scale_y)
 			if h.menu.kind == .Menu_Bar && h.menu.menu_index == i {
-				sdl.SetRenderDrawColor(r, MENU_TITLE_OPEN_BG.r, MENU_TITLE_OPEN_BG.g, MENU_TITLE_OPEN_BG.b, MENU_TITLE_OPEN_BG.a)
+				sdl.SetRenderDrawColor(r, ch.title_open.r, ch.title_open.g, ch.title_open.b, ch.title_open.a)
 				sdl.RenderFillRect(r, &tr_px)
 			}
 			tx := tr.x + MENU_TITLE_PAD_X
 			ty := tr.y + (tr.height - MENU_FONT_PX) * 0.5
-			_ = font_draw_text(&h.font, r, m.text, tx, ty, MENU_FONT_PX, MENU_TITLE_TEXT, scale_x, scale_y)
+			title_col := ch.title_text
+			if h.menu.kind == .Menu_Bar && h.menu.menu_index == i {
+				title_col = ch.title_open_text
+			}
+			_ = font_draw_text(&h.font, r, m.text, tx, ty, MENU_FONT_PX, title_col, scale_x, scale_y)
 		}
 	}
 
@@ -1425,6 +1431,7 @@ menu_draw_level :: proc(h: ^Host, level: int, win_clip: sdl.Rect, scale_x, scale
 		hi = -1
 	}
 
+	ch := host_chrome(h)
 	popup_px := scale_frect({x = popup.x, y = popup.y, w = popup.width, h = popup.height}, scale_x, scale_y)
 	// Clip popup interior to the intersection of popup_px and the window output rect.
 	px0 := max(c.int(math.floor(popup_px.x)), win_clip.x)
@@ -1434,7 +1441,7 @@ menu_draw_level :: proc(h: ^Host, level: int, win_clip: sdl.Rect, scale_x, scale
 	popup_clip := sdl.Rect{x = px0, y = py0, w = max(px1 - px0, 0), h = max(py1 - py0, 0)}
 	sdl.SetRenderClipRect(r, &popup_clip)
 
-	sdl.SetRenderDrawColor(r, MENU_POPUP_BG.r, MENU_POPUP_BG.g, MENU_POPUP_BG.b, MENU_POPUP_BG.a)
+	sdl.SetRenderDrawColor(r, ch.popup.r, ch.popup.g, ch.popup.b, ch.popup.a)
 	sdl.RenderFillRect(r, &popup_px)
 
 	gutter := menu_items_checkable(h, items) ? MENU_CHECK_GUTTER : 0
@@ -1443,13 +1450,13 @@ menu_draw_level :: proc(h: ^Host, level: int, win_clip: sdl.Rect, scale_x, scale
 		ir_px := scale_frect({x = ir.x, y = ir.y, w = ir.width, h = ir.height}, scale_x, scale_y)
 		highlighted := item.enabled && hi == i
 		if highlighted {
-			sdl.SetRenderDrawColor(r, MENU_ITEM_HIGHLIGHT_BG.r, MENU_ITEM_HIGHLIGHT_BG.g, MENU_ITEM_HIGHLIGHT_BG.b, MENU_ITEM_HIGHLIGHT_BG.a)
+			sdl.SetRenderDrawColor(r, ch.highlight.r, ch.highlight.g, ch.highlight.b, ch.highlight.a)
 			sdl.RenderFillRect(r, &ir_px)
 		}
-		color := item.enabled ? MENU_ITEM_ENABLED_TEXT : MENU_ITEM_DISABLED_TEXT
+		color := item.enabled ? (highlighted ? ch.highlight_text : ch.text) : ch.inert_text
 		is_submenu := menu_item_is_submenu(h, item.info.id)
 		if is_submenu && !menu_item_opens(h, level, item.info.id) {
-			color = MENU_ITEM_DISABLED_TEXT // inert here: inside its own chain or at the depth limit
+			color = ch.inert_text // inert here: inside its own chain or at the depth limit
 		}
 		if checked, ok := menu_item_checked(h, item.info.id); ok && checked {
 			menu_draw_check_mark(r, ir, color, scale_x, scale_y)
@@ -1469,9 +1476,9 @@ menu_draw_level :: proc(h: ^Host, level: int, win_clip: sdl.Rect, scale_x, scale
 			sx := max(popup.x + popup.width - MENU_ITEM_PAD_X - sw, popup.x + 2)
 			label_max_w := max(sx - MENU_SHORTCUT_GAP - tx, 0)
 			menu_draw_fitted_label(&h.font, r, item.text, tx, ty, label_max_w, color, scale_x, scale_y, &popup_clip)
-			sc_color := MENU_ITEM_DISABLED_TEXT
+			sc_color := ch.inert_text
 			if item.enabled {
-				sc_color = highlighted ? MENU_ITEM_HIGHLIGHT_SHORTCUT_TEXT : MENU_ITEM_SHORTCUT_TEXT
+				sc_color = highlighted ? ch.highlight_shortcut : ch.shortcut
 			}
 			_ = font_draw_text(&h.font, r, shortcut, sx, ty, MENU_FONT_PX, sc_color, scale_x, scale_y)
 		} else {
@@ -1480,6 +1487,6 @@ menu_draw_level :: proc(h: ^Host, level: int, win_clip: sdl.Rect, scale_x, scale
 		}
 	}
 
-	sdl.SetRenderDrawColor(r, MENU_POPUP_BORDER.r, MENU_POPUP_BORDER.g, MENU_POPUP_BORDER.b, MENU_POPUP_BORDER.a)
+	sdl.SetRenderDrawColor(r, ch.popup_border.r, ch.popup_border.g, ch.popup_border.b, ch.popup_border.a)
 	sdl.RenderRect(r, &popup_px)
 }

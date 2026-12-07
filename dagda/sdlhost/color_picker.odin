@@ -983,7 +983,7 @@ color_picker_draw_value :: proc(h: ^Host, rect: sdl.FRect, e: dagda.Color_Picker
 		scaled := transition_scale_color_alpha(v, opacity)
 		color_fill_checked(h.renderer, bar, scaled, scale_x, scale_y)
 	} else {
-		outline(h.renderer, bar, transition_scale_sdl_alpha({120, 128, 146, 255}, opacity), scale_x, scale_y)
+		outline(h.renderer, bar, transition_scale_sdl_alpha(host_chrome(h).no_value, opacity), scale_x, scale_y)
 	}
 }
 
@@ -1001,28 +1001,30 @@ color_picker_draw_popup :: proc(h: ^Host, scale_x, scale_y: f32) {
 	win_clip := menu_window_clip_px(h, scale_x, scale_y)
 	sdl.SetRenderClipRect(r, &win_clip)
 	defer sdl.SetRenderClipRect(r, nil)
-	fill(r, popup, MENU_POPUP_BG, scale_x, scale_y)
+	ch := host_chrome(h)
+	fill(r, popup, ch.popup, scale_x, scale_y)
 
 	if !h.color_popup.custom {
 		value, has_value := e.value.?
 		for s, i in e.swatches {
 			rect := color_item_rect(h, e, popup, i)
 			color_fill_checked(r, rect, s.color, scale_x, scale_y)
-			outline(r, rect, COLOR_SWATCH_BORDER, scale_x, scale_y)
+			outline(r, rect, ch.swatch_border, scale_x, scale_y)
 			if has_value && value == s.color {
-				outline(r, {rect.x - 2, rect.y - 2, rect.width + 4, rect.height + 4}, COLOR_SWATCH_SELECTED, scale_x, scale_y)
+				outline(r, {rect.x - 2, rect.y - 2, rect.width + 4, rect.height + 4}, ch.swatch_selected, scale_x, scale_y)
 			}
 			if h.popup.has_highlighted && h.popup.highlighted == i {
-				outline(r, {rect.x - 1, rect.y - 1, rect.width + 2, rect.height + 2}, COLOR_SWATCH_HIGHLIGHT, scale_x, scale_y)
-				outline(r, {rect.x - 3, rect.y - 3, rect.width + 6, rect.height + 6}, COLOR_SWATCH_HIGHLIGHT, scale_x, scale_y)
+				outline(r, {rect.x - 1, rect.y - 1, rect.width + 2, rect.height + 2}, ch.swatch_highlight, scale_x, scale_y)
+				outline(r, {rect.x - 3, rect.y - 3, rect.width + 6, rect.height + 6}, ch.swatch_highlight, scale_x, scale_y)
 			}
 		}
 		if e.kind == .Full {
 			more := color_item_rect(h, e, popup, len(e.swatches))
-			if h.popup.has_highlighted && h.popup.highlighted == len(e.swatches) {
-				fill(r, more, MENU_ITEM_HIGHLIGHT_BG, scale_x, scale_y)
+			more_hi := h.popup.has_highlighted && h.popup.highlighted == len(e.swatches)
+			if more_hi {
+				fill(r, more, ch.highlight, scale_x, scale_y)
 			}
-			_ = font_draw_text(&h.font, r, "More colours...", more.x + CONTROL_POPUP_PAD_X - 4, more.y + (more.height - CONTROL_POPUP_FONT_PX) * 0.5, CONTROL_POPUP_FONT_PX, MENU_ITEM_ENABLED_TEXT, scale_x, scale_y)
+			_ = font_draw_text(&h.font, r, "More colours...", more.x + CONTROL_POPUP_PAD_X - 4, more.y + (more.height - CONTROL_POPUP_FONT_PX) * 0.5, CONTROL_POPUP_FONT_PX, more_hi ? ch.highlight_text : ch.text, scale_x, scale_y)
 		}
 	} else {
 		// Preview: the committed value (left) beside the draft (right).
@@ -1032,7 +1034,7 @@ color_picker_draw_popup :: proc(h: ^Host, scale_x, scale_y: f32) {
 			color_fill_checked(r, {strip.x, strip.y, half, strip.height}, v, scale_x, scale_y)
 		}
 		color_fill_checked(r, {strip.x + half, strip.y, strip.width - half, strip.height}, h.color_popup.draft, scale_x, scale_y)
-		outline(r, strip, COLOR_SWATCH_BORDER, scale_x, scale_y)
+		outline(r, strip, ch.swatch_border, scale_x, scale_y)
 
 		labels := [dagda.Color_Picker_Field]string{.Hex = "Hex", .R = "R", .G = "G", .B = "B", .A = "A", .OK = "OK", .Cancel = "Cancel"}
 		tints := #partial [dagda.Color_Picker_Field]sdl.Color{.R = {220, 80, 80, 255}, .G = {80, 200, 110, 255}, .B = {90, 140, 240, 255}, .A = {200, 200, 200, 255}}
@@ -1042,18 +1044,18 @@ color_picker_draw_popup :: proc(h: ^Host, scale_x, scale_y: f32) {
 			ty := row.y + (row.height - CONTROL_POPUP_FONT_PX) * 0.5
 			switch f {
 			case .OK, .Cancel:
-				fill(r, row, focused ? MENU_ITEM_HIGHLIGHT_BG : sdl.Color{52, 60, 78, 255}, scale_x, scale_y)
+				fill(r, row, focused ? ch.highlight : ch.control_hover, scale_x, scale_y)
 				tw := font_measure_width(&h.font, labels[f], CONTROL_POPUP_FONT_PX)
-				_ = font_draw_text(&h.font, r, labels[f], row.x + (row.width - tw) * 0.5, ty, CONTROL_POPUP_FONT_PX, MENU_ITEM_ENABLED_TEXT, scale_x, scale_y)
+				_ = font_draw_text(&h.font, r, labels[f], row.x + (row.width - tw) * 0.5, ty, CONTROL_POPUP_FONT_PX, focused ? ch.highlight_text : ch.text, scale_x, scale_y)
 			case .Hex, .R, .G, .B, .A:
-				_ = font_draw_text(&h.font, r, labels[f], row.x, ty, CONTROL_POPUP_FONT_PX, MENU_ITEM_ENABLED_TEXT, scale_x, scale_y)
+				_ = font_draw_text(&h.font, r, labels[f], row.x, ty, CONTROL_POPUP_FONT_PX, ch.text, scale_x, scale_y)
 				box := color_field_box(row)
-				fill(r, box, COLOR_FIELD_BG, scale_x, scale_y)
+				fill(r, box, ch.field_bg, scale_x, scale_y)
 				if f == .Hex {
 					buf: [9]u8
 					buf[0] = '#'
 					n := copy(buf[1:], h.color_popup.hex[:h.color_popup.hex_len])
-					_ = font_draw_text(&h.font, r, string(buf[:n + 1]), box.x + 6, ty, CONTROL_POPUP_FONT_PX, MENU_ITEM_ENABLED_TEXT, scale_x, scale_y)
+					_ = font_draw_text(&h.font, r, string(buf[:n + 1]), box.x + 6, ty, CONTROL_POPUP_FONT_PX, ch.text, scale_x, scale_y)
 				} else {
 					d := h.color_popup.draft
 					v := color_channel(&d, f)^
@@ -1065,11 +1067,11 @@ color_picker_draw_popup :: proc(h: ^Host, scale_x, scale_y: f32) {
 						n += 1
 						if x < 10 { break }
 					}
-					_ = font_draw_text(&h.font, r, string(digits[3 - n:]), box.x + box.width + 8, ty, CONTROL_POPUP_FONT_PX, MENU_ITEM_ENABLED_TEXT, scale_x, scale_y)
+					_ = font_draw_text(&h.font, r, string(digits[3 - n:]), box.x + box.width + 8, ty, CONTROL_POPUP_FONT_PX, ch.text, scale_x, scale_y)
 				}
-				outline(r, box, focused ? COLOR_FIELD_FOCUS : COLOR_SWATCH_BORDER, scale_x, scale_y)
+				outline(r, box, focused ? ch.field_focus : ch.swatch_border, scale_x, scale_y)
 			}
 		}
 	}
-	outline(r, popup, MENU_POPUP_BORDER, scale_x, scale_y)
+	outline(r, popup, ch.popup_border, scale_x, scale_y)
 }

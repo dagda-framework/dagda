@@ -109,3 +109,7 @@ Dagda's `sdlhost.Font` (`dagda/sdlhost/font.odin` + `shape.odin`) currently uses
    - Start with **grayscale alpha rasterization** (matching the existing `alpha: []u8` pipeline without requiring SDL dual-source blending) + native OS font fallback discovery (`CTFontCopyDefaultCascadeListForLanguages` / `IDWriteFontFallback`).
    - Keep `DAGDA_TEXT_BACKEND=freetype` (and automatic FreeType selection on headless `--snap`) so cross-platform golden tests and deterministic captures never drift across OS updates.
    - Defer subpixel LCD / ClearType until Dagda's renderer supports per-channel RGB alpha compositing over arbitrary backgrounds.
+
+The host's own menus, dropdowns, colour pickers and toggle buttons follow the
+light or dark scheme too, unless `App.palette` themes them: see
+[host-chrome.md](host-chrome.md) (#238).
