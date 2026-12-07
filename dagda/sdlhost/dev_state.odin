@@ -194,6 +194,13 @@ dev_session_begin_at :: proc(window: ^sdl.Window, app: App, state_path, stop_pat
 	}
 	s.ui = st.ui
 	s.has_ui = st.has_ui
+	if s.has_ui && len(s.ui.scroll) > 0 {
+		// Own the entries: they must survive user callbacks and the first
+		// rebuild, which allocate freely on context.temp_allocator.
+		owned := make([]Dev_Scroll_State, len(s.ui.scroll))
+		copy(owned, s.ui.scroll)
+		s.ui.scroll = owned
+	}
 	if st.has_window {
 		// The windowed size and position first, so un-maximizing returns
 		// there; then maximize, which needs neither.
@@ -319,24 +326,30 @@ dev_capture_ui :: proc(h: ^Host) -> (ui: Dev_UI_State, meaningful: bool) {
 	return ui, meaningful
 }
 
-// dev_apply_ui restores saved UI state on the first built frame, after
-// the app's state has restored the content and before the first present.
-// Missing elements are skipped; offsets clamp to the restored content.
+// dev_session_seed_scroll seeds the host's scroll entries from saved
+// state before the first frame is resolved, so the normal resolution
+// computes child bounds, clips and visible rows from the restored
+// offsets (clamped there) and the first presented frame already paints
+// and hit-tests the restored rows.
+@(private)
+dev_session_seed_scroll :: proc(s: ^Dev_Session, h: ^Host) {
+	if len(s.state_path) == 0 || !s.has_ui {
+		return
+	}
+	for saved in s.ui.scroll {
+		scroll_set_raw_offset(&h.scroll, saved.id, {x = saved.x, y = saved.y})
+	}
+}
+
+// dev_apply_ui restores saved focus and selection on the first built
+// frame, after the app's state has restored the content and before the
+// first present. Missing elements are skipped; the selection clamps to
+// the restored text. Restoration is modal-aware: nothing outside an
+// open modal's trap takes focus (Object_Id 0 is a valid focus target).
 @(private)
 dev_apply_ui :: proc(h: ^Host, ui: Dev_UI_State) {
 	te := &h.text_edit
-	// Scroll first, so a focus scroll-into-view later in the frame wins.
-	for saved in ui.scroll {
-		for &sc in h.frame.scroll_containers {
-			if sc.id != saved.id {
-				continue
-			}
-			clamped := dagda.scroll_clamp_offset({x = saved.x, y = saved.y}, sc.content_size, {sc.viewport_canvas.width, sc.viewport_canvas.height})
-			scroll_set_raw_offset(&h.scroll, sc.id, clamped)
-			sc.offset = clamped
-		}
-	}
-	if ui.has_text {
+	if ui.has_text && host_in_modal(h, ui.text_id) {
 		if el, found := dagda.find(h.frame, ui.text_id); found &&
 		   text_edit_is_target(h.app.text_edit, h.app.editable_text_targets, ui.text_id) {
 			focused := text_edit_focus_id(te, h.ime_window, &h.font, h.frame, h.app.text_edit,
@@ -351,7 +364,7 @@ dev_apply_ui :: proc(h: ^Host, ui: Dev_UI_State) {
 			}
 		}
 	}
-	if ui.has_focus && ui.focused_id != 0 {
+	if ui.has_focus && host_in_modal(h, ui.focused_id) {
 		if _, found := dagda.find(h.frame, ui.focused_id); found {
 			if host_set_keyboard_focus(h, ui.focused_id) {
 				h.needs_redraw = true
@@ -384,6 +397,7 @@ dev_session_end :: proc(s: ^Dev_Session, window: ^sdl.Window, app: App, host: ^H
 	defer {
 		delete(s.state_path)
 		delete(s.stop_path)
+		delete(s.ui.scroll)
 	}
 	if len(s.state_path) == 0 || window == nil {
 		return

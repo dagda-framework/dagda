@@ -48,16 +48,42 @@ def focus_roles(dc, sock):
     return [e["role"] for e in reply["path"]], reply
 
 
-def last_edit(trace_path, field=3):
-    last = None
-    with open(trace_path) as f:
-        for line in f:
-            if line.startswith(f"EDIT ") and f"field={field} " in line:
-                last = line
+def last_edit(trace_path, field=3, after=0):
+    """(caret, anchor, line index) of the last EDIT line at index >= after.
+
+    Gating on `after` (the line count before a restart) proves the new
+    process produced the state: stale lines from the previous process can
+    never satisfy a post-restart check."""
+    last, idx = None, -1
+    try:
+        f = open(trace_path)
+    except OSError:
+        return -1, -1, -1  # not traced yet; callers poll until their deadline
+    with f:
+        for i, line in enumerate(f):
+            if i >= after and line.startswith("EDIT ") and f"field={field} " in line:
+                last, idx = line, i
     if last is None:
-        fail(f"no EDIT trace for field {field} in {trace_path}")
+        return -1, -1, -1
     kv = dict(t.split("=", 1) for t in last.split()[2:] if "=" in t)
-    return int(kv["caret"]), int(kv["anchor"])
+    return int(kv["caret"]), int(kv["anchor"]), idx
+
+
+def fresh_edit(trace_path, field=3):
+    """(caret, anchor) from the fresh process's seq=1 EDIT line, or (-1,-1).
+
+    Each process truncates the trace and restarts seq at 1, so a seq=1
+    line can only have been written by the process now running."""
+    got = (-1, -1)
+    try:
+        with open(trace_path) as f:
+            for line in f:
+                if line.startswith("EDIT seq=1 ") and f"field={field} " in line:
+                    kv = dict(t.split("=", 1) for t in line.split()[2:] if "=" in t)
+                    got = (int(kv["caret"]), int(kv["anchor"]))
+    except OSError:
+        pass
+    return got
 
 
 def stop(dev):
@@ -125,12 +151,18 @@ def main():
             dev.send(cmd, "key")
         deadline = time.monotonic() + 15
         while True:
-            caret, anchor = last_edit(trace)
+            caret, anchor, _ = last_edit(trace)
             if (caret, anchor) == (9, 6):
                 break
             if time.monotonic() > deadline:
                 fail(f"pre-restart selection caret={caret} anchor={anchor}, want 9/6")
             time.sleep(0.1)
+        # The pre-restart process must have traced past seq=1, so a seq=1
+        # line after the restart can only come from the new process.
+        with open(trace) as f:
+            seqs = [int(l.split()[1].split("=")[1]) for l in f if l.startswith("EDIT seq=")]
+        if not seqs or max(seqs) <= 1:
+            fail(f"pre-restart trace never passed seq=1: {seqs}")
         roles, _ = focus_roles(dc, sock)
         if roles != ["paragraph.writer"]:
             fail(f"pre-restart focus {roles}")
@@ -150,11 +182,11 @@ def main():
             time.sleep(0.1)
         deadline = time.monotonic() + 15
         while True:
-            caret, anchor = last_edit(trace)
+            caret, anchor = fresh_edit(trace)
             if (caret, anchor) == (9, 6):
                 break
             if time.monotonic() > deadline:
-                fail(f"restored selection caret={caret} anchor={anchor}, want 9/6")
+                fail(f"restored selection caret={caret} anchor={anchor}, want 9/6 traced by the new process (seq=1)")
             time.sleep(0.1)
         print("para: focus and directional selection (anchor 6, caret 9) restored", flush=True)
 

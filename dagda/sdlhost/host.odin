@@ -3847,6 +3847,9 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 	// first frame; save them at exit while the window still exists.
 	dev := dev_session_begin(h.window, app, headless)
 	defer dev_session_end(&dev, h.window, app, &h)
+	// Seed restored scroll offsets before the first resolution computes
+	// geometry from them.
+	dev_session_seed_scroll(&dev, &h)
 
 	appearance_init(&h, deterministic)
 	if !host_rebuild_frame(&h) {
