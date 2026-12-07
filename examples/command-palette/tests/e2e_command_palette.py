@@ -266,6 +266,42 @@ def run_e2e(app_bin, client_bin, driver_name):
             app.send("key escape")
             focus = app.op({"op": "focus"})
             assert any(p["id"] == 11 for p in focus["path"]), focus
+
+            # 8b. KeyTip hints (#245) never come up behind the palette, by
+            # Alt or by driver, with or without a composition in its search;
+            # opening the palette over hints, by key or driver, ends them.
+            def hints():
+                return app.op({"op": "hints"})["active"]
+
+            app.send("key alt")
+            assert hints(), "Alt did not enter hints on a slide"
+            app.send("key escape")
+            assert not hints()
+            app.send("key ctrl+shift+p")
+            for composing in (False, True):
+                if composing:
+                    app.send("preedit すら")
+                app.send("key alt")
+                assert app.palette()["surface"] == "commands"
+                assert not hints(), f"Alt opened hints behind the palette (composing={composing})"
+                r = app.op({"op": "hint-type", "open": True})
+                assert r["ok"] is False and not hints(), r
+                r = app.op({"op": "hint-type", "open": True, "keys": "s"})
+                assert r["ok"] is False and not hints(), r
+            app.send("preedit ", "key escape")
+            assert app.palette()["surface"] == "closed"
+            app.send("key alt")
+            assert hints()
+            app.send("key ctrl+shift+p")
+            assert app.palette()["surface"] == "commands" and not hints()
+            app.send("key escape")
+            assert not hints(), "hints came back when the palette closed"
+            app.send("key alt")
+            assert hints()
+            st = app.op({"op": "palette-set", "surface": "commands"})
+            assert st["surface"] == "commands" and not hints(), st
+            app.send("key escape")
+            assert not hints()
             app.quit()
         finally:
             app.kill()
@@ -295,7 +331,7 @@ def main():
         subprocess.run([ODIN, "build", str(EXAMPLE), f"-collection:dagda={ROOT}", f"-out:{app_bin}"], check=True)
         subprocess.run([ODIN, "build", str(ROOT / "examples" / "dagda-client"), f"-collection:dagda={ROOT}", f"-out:{client_bin}"], check=True)
         run_e2e(app_bin, client_bin, driver_name)
-    print(f"PASS [{driver_name}]: command palette and shortcut sheet: keys, IME, modes, pixels, live keymap, driver permissions")
+    print(f"PASS [{driver_name}]: command palette and shortcut sheet: keys, IME, modes, pixels, live keymap, KeyTips, driver permissions")
 
 
 if __name__ == "__main__":
