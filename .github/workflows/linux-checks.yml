@@ -624,6 +624,13 @@ jobs:
           SDL_VIDEODRIVER=dummy python3 examples/deck-menus/tests/e2e_deck_menus.py
           SDL_VIDEODRIVER=offscreen python3 examples/deck-menus/tests/e2e_deck_menus.py
 
+      - name: Run the keyboard object context menu acceptance test
+        env:
+          SDL_AUDIODRIVER: dummy
+        run: |
+          SDL_VIDEODRIVER=dummy python3 examples/object-menu/tests/e2e_object_menu.py
+          SDL_VIDEODRIVER=offscreen python3 examples/object-menu/tests/e2e_object_menu.py
+
       - name: Run the current-display fullscreen acceptance test
         env:
           SDL_VIDEODRIVER: dummy
