@@ -21,7 +21,7 @@ Palette :: struct {
 
 	label_text:   Maybe(Color), // read-only label text
 	label_fill:   Maybe(Color), // read-only label box fill (Label_Box.Box)
-	label_border: Maybe(Color), // read-only label box border
+	label_border: Maybe(Color), // read-only label box border and default unfocused field border
 
 	button_fill:    Maybe(Color),
 	button_hover:   Maybe(Color),

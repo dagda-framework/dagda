@@ -68,6 +68,13 @@ jobs:
           SDL_AUDIODRIVER: dummy
         run: ./scripts/odin.sh test dagda/sdlhost -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -define:ODIN_TEST_NAMES=sdlhost.test_readonly_driver_inspect_does_not_rebuild_or_redraw
 
+      - name: Verify unfocused text field border styling and suppression offscreen (#239)
+        env:
+          SDL_VIDEODRIVER: offscreen
+          SDL_RENDER_DRIVER: software
+          SDL_AUDIODRIVER: dummy
+        run: ./scripts/odin.sh test dagda/sdlhost -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -define:ODIN_TEST_NAMES=sdlhost.test_unfocused_field_border_colors_and_suppression,sdlhost.test_unfocused_field_border_preserves_focused_caret_and_ime
+
       - name: Check UAX #9 against the complete Unicode 17.0.0 conformance files
         run: |
           ucd="$RUNNER_TEMP/ucd"

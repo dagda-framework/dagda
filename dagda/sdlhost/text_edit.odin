@@ -2275,7 +2275,7 @@ text_edit_draw :: proc(
 	base_bg := focused ? sdl.Color{34, 41, 56, 255} : sdl.Color{31, 36, 47, 255}
 	field: Field_Editing_Colors
 	for entry in h.app.field_editing_colors {
-		if entry.id == id && (entry.text != nil || entry.background != nil) {
+		if entry.id == id && (entry.text != nil || entry.background != nil || entry.border != nil) {
 			field = entry
 			break
 		}
@@ -2293,8 +2293,7 @@ text_edit_draw :: proc(
 	}
 	fill_rect_with_alpha(r, &box_px, palette.background)
 	if !focused {
-		sdl.SetRenderDrawColor(r, 56, 65, 84, 255)
-		sdl.RenderRect(r, &box_px)
+		stroke_rect_with_alpha(r, &box_px, palette.border)
 	} else {
 		set_edit_color(r, palette.focus_border)
 		sdl.RenderRect(r, &box_px)
