@@ -432,9 +432,6 @@ dev_session_end :: proc(s: ^Dev_Session, window: ^sdl.Window, app: App, host: ^H
 		st.window = prev.window
 		st.has_window = prev.has_window
 	}
-	if host != nil {
-		st.ui, st.has_ui = dev_capture_ui(host)
-	}
 	saved_bytes := 0
 	if app.on_save_dev_state != nil {
 		raw := make([dynamic]u8, context.temp_allocator)
@@ -446,6 +443,12 @@ dev_session_end :: proc(s: ^Dev_Session, window: ^sdl.Window, app: App, host: ^H
 				saved_bytes = len(raw)
 			}
 		}
+	}
+	// Capture host UI state last, just before the write: its scroll slice
+	// is temp-allocator backed, and the app's save callback above (like
+	// any user callback) may allocate freely on that allocator.
+	if host != nil {
+		st.ui, st.has_ui = dev_capture_ui(host)
 	}
 	if !dev_state_write(s.state_path, st) {
 		fmt.eprintf("dagda dev: could not write %s\n", s.state_path)
