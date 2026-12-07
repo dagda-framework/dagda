@@ -56,6 +56,13 @@ jobs:
           ./scripts/odin.sh test examples/paragraph-interleaving -collection:dagda=.
           ./scripts/odin.sh test examples/action-origin -collection:dagda=.
 
+      - name: Verify read-only driver inspection does not rebuild or redraw offscreen (#212)
+        env:
+          SDL_VIDEODRIVER: offscreen
+          SDL_RENDER_DRIVER: software
+          SDL_AUDIODRIVER: dummy
+        run: ./scripts/odin.sh test dagda/sdlhost -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -define:ODIN_TEST_NAMES=sdlhost.test_readonly_driver_inspect_does_not_rebuild_or_redraw
+
       - name: Check UAX #9 against the complete Unicode 17.0.0 conformance files
         run: |
           ucd="$RUNNER_TEMP/ucd"
