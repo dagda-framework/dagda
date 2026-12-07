@@ -58,7 +58,7 @@ APPS = {
     "stable-ids": ([], ["tests/scripts/stable-ids/stable-ids.json"]),
     # The in-window inspector (#184) in a development build of the same app.
     "paragraph-inspector": (["-define:DAGDA_INSPECTOR=true", "-define:DAGDA_SOURCE_LOCATIONS=true"],
-                            ["examples/paragraph-interleaving/tests/scripts/inspector.json"]),
+                            ["examples/paragraph-interleaving/tests/inspector/inspector.json"]),
 }
 
 

@@ -125,7 +125,7 @@ whole request before changing anything. Errors:
 
 `examples/paragraph-interleaving` records the source line of every element in
 a source-location build.
-`examples/paragraph-interleaving/tests/scripts/inspector.json` plays the whole
+`examples/paragraph-interleaving/tests/inspector/inspector.json` plays the whole
 flow through real injected input:
 
 1. Focus the writer field.
@@ -142,8 +142,9 @@ flow through real injected input:
 9. Select through the driver, then close with the shortcut.
 10. Type again: text input has restarted on the field.
 
-`tests/scripts/run_scripts.py` builds it as `paragraph-inspector` (with both
-defines). Before playing, it fills the expected line and column in from the
+It is not in a `tests/scripts` directory: `dagda verify` would otherwise play
+it in its own build, which has no inspector. `tests/scripts/run_scripts.py`
+builds it as `paragraph-inspector` (with both defines). Before playing, it fills the expected line and column in from the
 fields' actual declaration in `main.odin`. It runs on Linux (dummy and
 offscreen), macOS and Windows in CI.
 
