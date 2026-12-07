@@ -10,7 +10,9 @@ verify`, #165: dagda `Source_Location{file,line,column}`, per-ID
 ## Opt in (development only)
 
 Public element literals do not change. Declare elements through
-`dagda.declare_element` / `dagda.declare_canvas_element`, which return the
+`dagda.declare_element` / `dagda.declare_canvas_element`, or wrap an
+existing literal with `dagda.annotate_element` /
+`dagda.annotate_canvas_element` (as the counter does), which return the
 usual literal plus a source entry captured on that line, keep the entries in
 an app-owned array, and lend it to the host:
 
@@ -19,7 +21,7 @@ DEV_SOURCES :: #config(DAGDA_SOURCE_LOCATIONS, false) // as in examples/counter
 // In the host-thread builder, one declaration per line; the entries array
 // and the App assignment are dev-only (guarded so the same code compiles
 // with the define off, where the table type is zero-sized):
-el0, src0 := dagda.declare_canvas_element({id = 1, role = "counter.value"}, .Label, text, {})
+el0, src0 := dagda.annotate_canvas_element({info = {id = 1, role = "counter.value"}, kind = .Label, text = text, bounds = {}})
 c.elements[0] = el0
 when DEV_SOURCES { c.sources[0] = src0 }
 // in main, after building app := sdlhost.App{...}:

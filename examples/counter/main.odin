@@ -26,13 +26,13 @@ counter_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 	vp, ok := sdlhost.current_viewport()
 	size := ok ? vp : dagda.Size{360, 180}
 	// Each element is declared on its own line through
-	// dagda.declare_canvas_element, which also captures that line as the
+	// dagda.annotate_canvas_element, which also captures that line as the
 	// element's source entry (#168) in development builds made with
 	// -define:DAGDA_SOURCE_LOCATIONS=true; element literals are unchanged.
-	el0, src0 := dagda.declare_canvas_element({id = 1, role = "counter.value"}, .Label, text, {})
+	el0, src0 := dagda.annotate_canvas_element({info = {id = 1, role = "counter.value"}, kind = .Label, text = text, bounds = {}})
 	c.elements[0] = el0
 	when DEV_SOURCES { c.sources[0] = src0 }
-	el1, src1 := dagda.declare_canvas_element({id = 2, role = "counter.increment"}, .Button, "Increment", {})
+	el1, src1 := dagda.annotate_canvas_element({info = {id = 2, role = "counter.increment"}, kind = .Button, text = "Increment", bounds = {}})
 	c.elements[1] = el1
 	when DEV_SOURCES { c.sources[1] = src1 }
 	canvas := dagda.Canvas{size = size, elements = c.elements[:]}

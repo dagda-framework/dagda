@@ -18,9 +18,9 @@ MAIN = ROOT / "examples/counter/main.odin"
 def expected():
     out = {}
     for n, line in enumerate(MAIN.read_text().splitlines(), 1):
-        if "declare_canvas_element" in line:
+        if "annotate_canvas_element" in line:
             role = "counter.value" if "counter.value" in line else "counter.increment"
-            out[role] = (n, line.index("dagda.declare_canvas_element") + 1)
+            out[role] = (n, line.index("dagda.annotate_canvas_element") + 1)
     assert len(out) == 2, out
     return out
 

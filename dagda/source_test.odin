@@ -62,6 +62,15 @@ test_declare_helpers_follow_opt_in :: proc(t: ^testing.T) {
 	el, el_src := declare_element({id = 1, role = "a.b"}, .Label, "x")
 	ce_line := next_line()
 	ce, ce_src := declare_canvas_element({id = 2, role = "c.d"}, .Button, "y", {})
+	ann_line := next_line()
+	ann, ann_src := annotate_canvas_element({info = {id = 3, role = "e.f"}, kind = .Button, text = "Go", bounds = {}})
+	testing.expect_value(t, ann, Canvas_Element{info = {id = 3, role = "e.f"}, kind = .Button, text = "Go"})
+	testing.expect_value(t, ann_src.id, Object_Id(3))
+	when SOURCE_LOCATIONS_ENABLED {
+		testing.expect_value(t, ann_src.source.line, ann_line)
+	} else {
+		testing.expect(t, !source_location_is_set(ann_src.source))
+	}
 	testing.expect_value(t, el, Element{info = {id = 1, role = "a.b"}, kind = .Label, text = "x"})
 	testing.expect_value(t, ce, Canvas_Element{info = {id = 2, role = "c.d"}, kind = .Button, text = "y"})
 	testing.expect_value(t, el_src.id, Object_Id(1))

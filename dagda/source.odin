@@ -101,6 +101,19 @@ when SOURCE_LOCATIONS_ENABLED {
 	declare_canvas_element :: proc(info: Object_Info, kind: Element_Kind, text: string, bounds: Rect, loc := #caller_location) -> (Canvas_Element, Source_Location_Entry) {
 		return {info = info, kind = kind, text = text, bounds = bounds}, {id = info.id, source = source_location_from(loc)}
 	}
+
+	// annotate_element / annotate_canvas_element wrap an existing element
+	// literal unchanged and return it with its source entry, for apps that
+	// prefer declaring the literal itself (field names stay visible):
+	//
+	//	el, src := dagda.annotate_canvas_element({info = {id = 2, role = "app.go"}, kind = .Button, text = "Go", bounds = {}})
+	annotate_element :: proc(el: Element, loc := #caller_location) -> (Element, Source_Location_Entry) {
+		return el, {id = el.info.id, source = source_location_from(loc)}
+	}
+
+	annotate_canvas_element :: proc(el: Canvas_Element, loc := #caller_location) -> (Canvas_Element, Source_Location_Entry) {
+		return el, {id = el.info.id, source = source_location_from(loc)}
+	}
 } else {
 	source_annotation :: proc(id: Object_Id) -> Source_Location_Entry {
 		return {id = id}
@@ -112,6 +125,14 @@ when SOURCE_LOCATIONS_ENABLED {
 
 	declare_canvas_element :: proc(info: Object_Info, kind: Element_Kind, text: string, bounds: Rect) -> (Canvas_Element, Source_Location_Entry) {
 		return {info = info, kind = kind, text = text, bounds = bounds}, {id = info.id}
+	}
+
+	annotate_element :: proc(el: Element) -> (Element, Source_Location_Entry) {
+		return el, {id = el.info.id}
+	}
+
+	annotate_canvas_element :: proc(el: Canvas_Element) -> (Canvas_Element, Source_Location_Entry) {
+		return el, {id = el.info.id}
 	}
 }
 
