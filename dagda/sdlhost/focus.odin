@@ -10,6 +10,11 @@ Focus_State :: struct {
 	focused_id:        dagda.Object_Id,
 	has_space_pending: bool,
 	space_pending_id:  dagda.Object_Id,
+	// The button that had keyboard focus until it was disabled (#243). Focus
+	// leaves it; the next Tab or Shift+Tab continues from its place instead of
+	// starting over. Any later focus change forgets it.
+	has_anchor: bool,
+	anchor_id:  dagda.Object_Id,
 }
 
 // Focused_Button identifies the keyboard-focused focusable element (such as a
@@ -64,18 +69,27 @@ focus_clear :: proc(f: ^Focus_State) -> bool {
 	changed := f.has_focus || f.has_space_pending
 	f.has_focus = false
 	f.focused_id = 0
+	f.has_anchor = false
+	f.anchor_id = 0
 	f.has_space_pending = false
 	f.space_pending_id = 0
 	return changed
 }
 
 // focus_reconcile preserves focus after a frame rebuild if the focused element
-// still exists and advertises .Activate; otherwise clears it. It also cancels
-// any pending Space press if the armed target disappeared or lost focus.
+// still exists and advertises .Activate; otherwise clears it, remembering a
+// button that was disabled as the Tab anchor. It also cancels any pending
+// Space press if the armed target disappeared or lost focus.
 focus_reconcile :: proc(f: ^Focus_State, frame: dagda.Frame) -> (changed: bool) {
 	if f.has_focus {
+		f.has_anchor = false
+		f.anchor_id = 0
 		el, found := dagda.find(frame, f.focused_id)
 		if !found || !is_focusable(el) {
+			if found && el.disabled {
+				f.has_anchor = true
+				f.anchor_id = f.focused_id
+			}
 			f.has_focus = false
 			f.focused_id = 0
 			changed = true
@@ -101,6 +115,9 @@ focus_step :: proc(f: ^Focus_State, frame: dagda.Frame, backward: bool) -> (chan
 	last_idx := -1
 	cur_idx := -1
 	for el, i in frame.elements {
+		if !f.has_focus && f.has_anchor && el.info.id == f.anchor_id {
+			cur_idx = i // step from a disabled button's place (#243)
+		}
 		if !is_focusable(el) {
 			continue
 		}
@@ -140,6 +157,8 @@ focus_step :: proc(f: ^Focus_State, frame: dagda.Frame, backward: bool) -> (chan
 
 	next_id := frame.elements[next_idx].info.id
 	space_cancelled := focus_cancel_pending_space(f)
+	f.has_anchor = false
+	f.anchor_id = 0
 	if !f.has_focus || f.focused_id != next_id {
 		f.has_focus = true
 		f.focused_id = next_id

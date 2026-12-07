@@ -60,9 +60,11 @@ button_draw :: proc(
 		return
 	}
 	r := h.renderer
-	is_pressed := (h.has_pressed && h.pressed_id == el.info.id) ||
-	              (h.focus.has_space_pending && h.focus.space_pending_id == el.info.id)
-	is_hovered := h.has_hovered && h.hovered_id == el.info.id
+	// A disabled button (#243) shows neither hover nor press.
+	disabled := el.disabled
+	is_pressed := !disabled && ((h.has_pressed && h.pressed_id == el.info.id) ||
+	              (h.focus.has_space_pending && h.focus.space_pending_id == el.info.id))
+	is_hovered := !disabled && h.has_hovered && h.hovered_id == el.info.id
 
 	fill, border, text_col: sdl.Color
 	toggle_state, is_toggle := dagda.toggle_state_of(h.frame, el.info.id)
@@ -73,7 +75,7 @@ button_draw :: proc(
 		is_dropdown = true
 		dropdown = {id = picker.id, kind = .List, disabled = picker.disabled, expanded = picker.expanded}
 	}
-	if is_dropdown && dropdown.disabled {
+	if is_dropdown && (dropdown.disabled || disabled) {
 		fill = {40, 44, 54, 255}
 		border = {70, 78, 94, 255}
 		text_col = DROPDOWN_DISABLED_TEXT
@@ -81,6 +83,12 @@ button_draw :: proc(
 		fill = is_hovered || dropdown.expanded ? sdl.Color{52, 60, 78, 255} : sdl.Color{42, 49, 64, 255}
 		border = dropdown.expanded ? sdl.Color{118, 176, 255, 255} : sdl.Color{86, 98, 122, 255}
 		text_col = {236, 240, 248, 255}
+	} else if disabled {
+		// Ordinary and toggle buttons alike; a toggle keeps its state bar.
+		pal := host_palette(h)
+		fill = to_sdl_color(pal.button_disabled_fill.? or_else dagda.Color{40, 44, 54, 255})
+		border = to_sdl_color(pal.button_disabled_border.? or_else dagda.Color{70, 78, 94, 255})
+		text_col = to_sdl_color(pal.button_disabled_text.? or_else dagda.Color{120, 128, 146, 255})
 	} else if !is_toggle {
 		pal := host_palette(h)
 		if is_pressed {
@@ -127,9 +135,18 @@ button_draw :: proc(
 		}
 	}
 
-	style, styled := dagda.button_style_of(h.frame, el.info.id)
-	styled = styled && !is_dropdown
-	if styled {
+	style, has_style := dagda.button_style_of(h.frame, el.info.id)
+	has_style = has_style && !is_dropdown
+	// styled: the style shapes the face (fill, radius, font, alignment). A
+	// style with only disabled_* colours leaves the face as an unstyled one.
+	styled := has_style && dagda.button_style_face_is_set(style)
+	if has_style && disabled {
+		pal := host_palette(h)
+		f := style.disabled_fill.? or_else (style.fill.? or_else (pal.button_disabled_fill.? or_else dagda.Color{40, 44, 54, 255}))
+		b := style.disabled_border.? or_else (style.border.? or_else (pal.button_disabled_border.? or_else dagda.Color{70, 78, 94, 255}))
+		t := style.disabled_text.? or_else (pal.button_disabled_text.? or_else dagda.Color{120, 128, 146, 255})
+		fill, border, text_col = to_sdl_color(f), to_sdl_color(b), to_sdl_color(t)
+	} else if styled {
 		pal := host_palette(h)
 		base := style.fill.? or_else (pal.button_fill.? or_else dagda.Color{52, 108, 194, 255})
 		hover := style.hover.? or_else base
@@ -200,6 +217,9 @@ button_draw :: proc(
 				bar_w = min(inner_w, max(inner_w * 0.5, 4))
 				bar_x = rect.x + (rect.w - bar_w) * 0.5
 				bar_col = {222, 200, 255, 255}
+			}
+			if disabled {
+				bar_col = text_col
 			}
 			bar_col = transition_scale_sdl_alpha(bar_col, opacity)
 			bar_px := scale_frect({bar_x, rect.y + rect.h - 2 - bar_h, bar_w, bar_h}, scale_x, scale_y)

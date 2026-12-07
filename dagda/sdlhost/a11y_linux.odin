@@ -187,9 +187,10 @@ A11y_Node_Kind :: enum {
 
 @(private = "file")
 A11y_Element_Snapshot :: struct {
-	id:   dagda.Object_Id,
-	name: string,
-	text: string,
+	id:       dagda.Object_Id,
+	name:     string,
+	text:     string,
+	disabled: bool, // a disabled button (#243), to signal enabled/sensitive changes
 }
 
 A11y_State :: struct {
@@ -1412,7 +1413,7 @@ a11y_snapshot_capture :: proc(h: ^Host) -> bool {
 			return false
 		}
 		prev_len := len(new_els)
-		_, aerr := append(&new_els, A11y_Element_Snapshot{id = el.info.id, name = name_s, text = text_s})
+		_, aerr := append(&new_els, A11y_Element_Snapshot{id = el.info.id, name = name_s, text = text_s, disabled = .Disabled in r.states})
 		if aerr != nil || len(new_els) != prev_len + 1 {
 			delete(name_s)
 			delete(text_s)
@@ -1687,6 +1688,11 @@ a11y_sync :: proc(h: ^Host) {
 				prev := h.a11y.elements[prev_idx]
 				if prev.name != r.name {
 					a11y_emit_signal(h, path, "org.a11y.atspi.Event.Object", "PropertyChange", "accessible-name", 0, 0, .String, v_str = r.name)
+				}
+				if disabled := .Disabled in r.states; prev.disabled != disabled {
+					on := disabled ? i32(0) : 1
+					a11y_emit_signal(h, path, "org.a11y.atspi.Event.Object", "StateChanged", "enabled", on, 0, .Int32)
+					a11y_emit_signal(h, path, "org.a11y.atspi.Event.Object", "StateChanged", "sensitive", on, 0, .Int32)
 				}
 				if el.kind == .Label && prev.text != el.text {
 					diff := a11y_text_diff(prev.text, el.text)

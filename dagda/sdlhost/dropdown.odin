@@ -132,7 +132,8 @@ host_resolve_dropdowns :: proc(h: ^Host) -> bool {
 			kind     = d.kind,
 			options  = h.dropdown_options[start:len(h.dropdown_options)],
 			selected = selected,
-			disabled = d.disabled,
+			// A disabled .Button control (#243) is a disabled dropdown.
+			disabled = d.disabled || el.disabled,
 		}
 		prev_entries := len(h.dropdown_entries)
 		if n, err := append(&h.dropdown_entries, entry); err != nil || n != 1 || len(h.dropdown_entries) != prev_entries + 1 {

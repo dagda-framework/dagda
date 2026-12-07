@@ -179,7 +179,8 @@ host_text_audit :: proc(h: ^Host, el: dagda.Resolved_Element, view: driver.Eleme
 		style, styled := dagda.button_style_of(h.frame, el.info.id)
 		dropdown, is_dropdown := dagda.dropdown_of(h.frame, el.info.id)
 		_ = dropdown
-		styled = styled && !is_dropdown
+		// As button_draw: only face fields lay the text out.
+		styled = styled && !is_dropdown && dagda.button_style_face_is_set(style)
 		px := max(18 * text_scale, 11)
 		if styled {
 			if size, has := style.font_size.?; has && size > 0 {

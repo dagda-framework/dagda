@@ -4,6 +4,54 @@ Changes between releases that can stop an existing app from compiling or
 change what it receives. Each section says what changed, how to fix your
 code and how to check the fix.
 
+## v0.10.0: new fields on `Element`, `Canvas_Element`, `Button_Style` and `Palette`
+
+### What changed
+
+Disabled buttons ([Disabled buttons](disabled-buttons.md), #243) added
+fields at the end of four structs:
+
+```odin
+Element :: struct { info, kind, text, disabled: bool }
+Canvas_Element :: struct { info, kind, text, bounds, disabled: bool }
+Button_Style :: struct { /* ..., */ disabled_fill, disabled_border, disabled_text: Maybe(Color) }
+Palette :: struct { /* ..., */ button_disabled_fill, button_disabled_border, button_disabled_text: Maybe(Color) }
+```
+
+The zero value of each new field keeps the old behaviour: `disabled`
+is `false` and a `nil` colour keeps the default.
+
+### The compile error
+
+A literal with **named fields** compiles unchanged. A **positional**
+literal (values without field names) must give every field, so it stops
+compiling:
+
+```text
+main.odin(11:56) Error: Too few values in structure literal, expected 5, got 4
+	{{1, "doc.title"}, .Label, "Hello", {20, 30, 200, 40}},
+```
+
+### Fix: name the fields
+
+```odin
+// before
+{{1, "doc.title"}, .Label, "Hello", {20, 30, 200, 40}},
+// after
+{info = {1, "doc.title"}, kind = .Label, text = "Hello", bounds = {20, 30, 200, 40}},
+```
+
+Named literals keep compiling when later releases add fields. `Canvas`,
+`View` and `Object_Info` did not change, so positional literals of those
+still compile.
+
+### Check the upgrade
+
+1. Build with the pinned compiler. The `Too few values in structure
+   literal` errors should be gone.
+2. Nothing paints or behaves differently until the app sets `disabled`.
+   A `--snap` from before and after the upgrade is byte-identical.
+
 ## v0.9.0: `sdlhost.Text_Edit_Source.Spelling`
 
 ### What changed

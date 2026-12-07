@@ -17,12 +17,12 @@ canvas :: proc(ctx: rawptr) -> dagda.Canvas {
 	s := (^State)(ctx)
 	x: f32 = s.moved || s.fullscreen ? 430 : 0
 	s.elements = {
-		{{1, "title"}, .Label, "One line", {x, 0, 310, 100}},
-		{{2, "body"}, .Label, "Two\nlines", {0, 140, 310, 100}},
-		{{3, "move"}, .Button, "Move title", {400, 150, 120, 48}},
-		{{4, "status"}, .Label, "Read only", {400, 220, 120, 48}},
-		{{5, "bar"}, .Button, "Toggle bar", {400, 280, 120, 48}},
-		{{6, "fullscreen"}, .Button, "Full screen", {400, 340, 120, 48}},
+		{info = {1, "title"}, kind = .Label, text = "One line", bounds = {x, 0, 310, 100}},
+		{info = {2, "body"}, kind = .Label, text = "Two\nlines", bounds = {0, 140, 310, 100}},
+		{info = {3, "move"}, kind = .Button, text = "Move title", bounds = {400, 150, 120, 48}},
+		{info = {4, "status"}, kind = .Label, text = "Read only", bounds = {400, 220, 120, 48}},
+		{info = {5, "bar"}, kind = .Button, text = "Toggle bar", bounds = {400, 280, 120, 48}},
+		{info = {6, "fullscreen"}, kind = .Button, text = "Full screen", bounds = {400, 340, 120, 48}},
 	}
 	return {size = {960, 540}, elements = s.elements[:]}
 }

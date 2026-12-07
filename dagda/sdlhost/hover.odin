@@ -55,6 +55,22 @@ hover_over_menu :: proc(h: ^Host, p: dagda.Point) -> bool {
 	return menu_is_open(&h.menu) || control_popup_is_open(h) || (menu_bar_visible(h) && dagda.contains({0, 0, h.viewport.width, MENU_BAR_HEIGHT}, p))
 }
 
+// host_disabled_at reports the disabled button (#243) that the raw hit test
+// finds at the window point p, if any. Raw geometry still finds a disabled
+// button; interaction (press, hover targets) treats it as inert.
+@(private = "package")
+host_disabled_at :: proc(h: ^Host, p: dagda.Point) -> (id: dagda.Object_Id, disabled: bool) {
+	hit_id, hit := dagda.hit_test(h.frame, p)
+	if !hit {
+		return 0, false
+	}
+	el, found := dagda.find(h.frame, hit_id)
+	if !found || !el.disabled || el.window_overlay {
+		return 0, false
+	}
+	return hit_id, true
+}
+
 hover_target :: proc(h: ^Host, p: dagda.Point) -> (ev: Hover_Event, has_zone: bool) {
 	ev.point = p
 	ev.target_id, ev.has_target = dagda.hit_test(h.frame, p)
@@ -71,6 +87,14 @@ hover_target :: proc(h: ^Host, p: dagda.Point) -> (ev: Hover_Event, has_zone: bo
 		}
 		t := use_zoom ? h.frame.zoom_transform : h.frame.transform
 		ev.point, _ = window_to_canvas_unclamped(t, p)
+	}
+	// A disabled button (#243) is no interaction target: hover reports no
+	// target over it (so on_hover and pointer_shape show nothing active), as
+	// over empty space. It still covers what lies under it: hit_test, the
+	// driver and tooltips see it, and nothing beneath is reported.
+	if _, disabled := host_disabled_at(h, p); disabled {
+		ev.has_target, ev.target_id = false, 0
+		return
 	}
 	if !ev.has_target || !h.frame.has_canvas || h.app.on_pointer == nil {
 		return

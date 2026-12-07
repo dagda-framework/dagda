@@ -28,6 +28,8 @@ Canvas_Element :: struct {
 	kind:   Element_Kind,
 	text:   string,
 	bounds: Rect, // canvas coordinates
+	// disabled: a .Button shown but not usable, exactly as Element.disabled.
+	disabled: bool,
 }
 
 // A logical canvas: its declared size plus its placed elements.
@@ -166,7 +168,8 @@ resolve_canvas_zoom :: proc(canvas: Canvas, viewport: Size, zoom: Canvas_Zoom, a
 			text          = element.text,
 			bounds        = canvas_rect_to_window(el_t, element.bounds),
 			canvas_bounds = element.bounds,
-			actions       = actions_for(element.kind),
+			actions       = element_actions(element.kind, element.disabled),
+			disabled      = element_disabled(element.kind, element.disabled),
 			zoomed        = is_zoomed,
 		}
 	}

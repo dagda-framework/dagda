@@ -266,17 +266,26 @@ host_toolbar_stop :: proc(h: ^Host, ti: int, fallback: dagda.Object_Id) -> dagda
 // declaration order; negative left out), each Toolbar collapsed to one stop,
 // and only the active modal's stops while a modal is open. With no scopes and
 // no tab order this is declaration order, as before #179.
+//
+// anchor, when set, is a disabled button (#243) placed among the stops as if
+// it still were one (its own stop even inside a Toolbar), so Tab can step
+// from it; the caller never focuses it.
 @(private = "package")
-host_tab_stops :: proc(h: ^Host, out: ^[dynamic]dagda.Object_Id) -> bool {
+host_tab_stops :: proc(h: ^Host, out: ^[dynamic]dagda.Object_Id, anchor: Maybe(dagda.Object_Id) = nil) -> bool {
 	cands := make([dynamic]Tab_Candidate, 0, 32)
 	defer delete(cands)
 	scoped := len(h.frame.focus_scopes) > 0
+	anchor_id, has_anchor := anchor.?
 	for el, i in h.frame.elements {
-		if !is_tab_target(el, h.app.text_edit, h.app.editable_text_targets) {
+		is_anchor := has_anchor && el.info.id == anchor_id
+		if !is_anchor && !is_tab_target(el, h.app.text_edit, h.app.editable_text_targets) {
 			continue
 		}
 		index := dagda.tab_index_of(h.frame, el.info.id)
-		toolbar := scoped ? dagda.focus_outer_toolbar(h.frame, el.info.id) : -1
+		toolbar := scoped && !is_anchor ? dagda.focus_outer_toolbar(h.frame, el.info.id) : -1
+		if is_anchor && index < 0 && scoped && dagda.focus_outer_toolbar(h.frame, el.info.id) >= 0 {
+			index = 0 // a toolbar member out of Tab order: its toolbar's place
+		}
 		// A toolbar member out of Tab order still makes its toolbar a stop.
 		if index < 0 && toolbar < 0 {
 			continue
@@ -323,8 +332,27 @@ host_tab_stops :: proc(h: ^Host, out: ^[dynamic]dagda.Object_Id) -> bool {
 host_step_keyboard_focus :: proc(h: ^Host, backward: bool) -> bool {
 	stops := make([dynamic]dagda.Object_Id, 0, 32)
 	defer delete(stops)
-	if !host_tab_stops(h, &stops) {
+	// A button disabled while it had focus (#243) is where Tab resumes.
+	anchor: Maybe(dagda.Object_Id)
+	if _, focused := host_focused_id(h); !focused && h.focus.has_anchor {
+		if el, found := dagda.find(h.frame, h.focus.anchor_id); found && !is_tab_target(el, h.app.text_edit, h.app.editable_text_targets) {
+			anchor = h.focus.anchor_id
+		}
+	}
+	if !host_tab_stops(h, &stops, anchor) {
 		return false
+	}
+	anchor_at := -1
+	if a, ok := anchor.?; ok {
+		for s, i in stops {
+			if s == a {
+				anchor_at = i
+				break
+			}
+		}
+		if anchor_at >= 0 {
+			ordered_remove(&stops, anchor_at)
+		}
 	}
 	if len(stops) == 0 {
 		c1 := focus_clear(&h.focus)
@@ -342,6 +370,9 @@ host_step_keyboard_focus :: proc(h: ^Host, backward: bool) -> bool {
 	}
 	next: int
 	switch {
+	case cur < 0 && anchor_at >= 0:
+		// The anchor sat just before stops[anchor_at] (now removed).
+		next = backward ? (anchor_at - 1 + len(stops)) % len(stops) : anchor_at % len(stops)
 	case cur < 0:  next = backward ? len(stops) - 1 : 0
 	case backward: next = (cur - 1 + len(stops)) % len(stops)
 	case:          next = (cur + 1) % len(stops)

@@ -37,6 +37,14 @@ Element :: struct {
 	info: Object_Info, // stable id + semantic role
 	kind: Element_Kind,
 	text: string,
+	// disabled marks a .Button that is shown but cannot be used (#243): it
+	// offers no actions, so a click, Space/Enter, a driver invoke or an
+	// assistive press does nothing, Tab skips it, and a host paints it with
+	// the disabled colours (Button_Style.disabled_*,
+	// Palette.button_disabled_*). Its kind and ID stay the same, so an app
+	// flips this field instead of swapping the element for a label. Ignored
+	// on every other kind.
+	disabled: bool,
 }
 
 // A view is a borrowed slice of element definitions owned by the app.
@@ -80,6 +88,7 @@ Resolved_Element :: struct {
 	bounds:         Rect,
 	canvas_bounds:  Rect,
 	actions:        Action_Set,
+	disabled:       bool, // a .Button defined disabled; actions is then empty
 	window_overlay:      bool, // host chrome (menu bar / popup) painted in window coordinates over any canvas clip
 	zoomed:              bool, // true when resolved through Frame.zoom_transform (non-chrome element with Canvas.zoom active)
 	has_clip:            bool, // true when clipped to a scroll container viewport
@@ -173,6 +182,21 @@ Frame :: struct {
 	// Borrowed, not owned, and present only in DAGDA_SOURCE_LOCATIONS builds:
 	// release Frames carry it as a zero-sized type (no storage, no lookup).
 	source_locations: Source_Locations_Table
+}
+
+// element_disabled reports whether an element definition resolves disabled:
+// only a .Button can be.
+element_disabled :: proc(kind: Element_Kind, disabled: bool) -> bool {
+	return disabled && kind == .Button
+}
+
+// element_actions is the action set a resolved element offers: the kind's
+// actions (actions_for), or none when it is disabled.
+element_actions :: proc(kind: Element_Kind, disabled: bool) -> Action_Set {
+	if element_disabled(kind, disabled) {
+		return {}
+	}
+	return actions_for(kind)
 }
 
 actions_for :: proc(kind: Element_Kind) -> Action_Set {
@@ -284,7 +308,8 @@ resolve :: proc(view: View, viewport: Size, allocator := context.allocator) -> (
 			text = element.text,
 			bounds = bounds,
 			canvas_bounds = bounds,
-			actions = actions_for(element.kind),
+			actions = element_actions(element.kind, element.disabled),
+			disabled = element_disabled(element.kind, element.disabled),
 		}
 	}
 	if !resolved_ids_unique(elements, allocator) {
