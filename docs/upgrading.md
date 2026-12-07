@@ -4,6 +4,30 @@ Changes between releases that can stop an existing app from compiling or
 change what it receives. Each section says what changed, how to fix your
 code and how to check the fix.
 
+## v0.10.0: `dagda.Label_Style.inset`
+
+### What changed
+
+`dagda.Label_Style` has a new last field, `inset: Maybe(f32)`, the
+horizontal gap between a read-only label's sides and its text
+([label-inset](../examples/label-inset/)). Omitted, labels paint, measure
+and verify exactly as before.
+
+### The compile error
+
+Only a positional literal that lists all five earlier fields stops
+compiling:
+
+```text
+main.odin(4:69) Error: Too few values in structure literal, expected 6, got 5
+```
+
+### Fix
+
+Name the fields (`{box = .None, font_size = 16}`), as the documented
+examples do, or add a sixth value, `nil`, for the omitted inset. Keyed
+literals need no change.
+
 ## v0.10.0: `sdlhost.Graphic` dash fields
 
 `sdlhost.Graphic` has two new last members, `dash_length` and `dash_gap`

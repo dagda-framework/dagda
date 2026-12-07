@@ -105,7 +105,8 @@ write_f32_exact :: proc(b: ^strings.Builder, v: f32) {
 // means the host default. Existing consumers see no change for unstyled
 // elements. Shape:
 //   "style":{"box":"box"|"none","color":{"r":0,"g":0,"b":0,"a":255},
-//            "font_size":40,"align":"left"|"center"|"right","valign":"top"|"middle"}
+//            "font_size":40,"align":"left"|"center"|"right","valign":"top"|"middle",
+//            "inset":0}
 // write_spelling adds "spelling":{"provider":...,"misspelled":[{"start","end",
 // "word"}]} to a spell-checked field (#158): its misspelled words, as byte
 // ranges of its committed text, and the checker that judged them. Fields that
@@ -182,6 +183,10 @@ write_label_style :: proc(b: ^strings.Builder, s: dagda.Label_Style) {
 	if v, ok := s.valign.?; ok {
 		key(b, &first, "valign")
 		write_json_string(b, v == .Top ? "top" : "middle")
+	}
+	if inset, ok := dagda.label_style_inset(s); ok {
+		key(b, &first, "inset")
+		write_f32_exact(b, inset)
 	}
 	strings.write_byte(b, '}')
 }

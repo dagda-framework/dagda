@@ -596,6 +596,14 @@ jobs:
           python3 examples/label-style/tests/e2e_label_style.py
           SDL_VIDEODRIVER=offscreen python3 examples/label-style/tests/e2e_label_style.py
 
+      - name: Run the label inset acceptance test (#241)
+        env:
+          SDL_VIDEODRIVER: dummy
+          SDL_AUDIODRIVER: dummy
+        run: |
+          python3 examples/label-inset/tests/e2e_label_inset.py
+          SDL_VIDEODRIVER=offscreen LABEL_INSET_SKIP_VERIFY=1 python3 examples/label-inset/tests/e2e_label_inset.py
+
       - name: Run the editing focus restore acceptance test
         env:
           SDL_VIDEODRIVER: dummy
