@@ -67,6 +67,25 @@ class LineReader:
                 self.cond.wait(remaining)
 
 
+def proc_diag(proc):
+    if proc is None:
+        return ""
+    rc = proc.poll()
+    if rc is None:
+        try:
+            proc.kill()
+            rc = proc.wait(timeout=5)
+        except Exception:
+            rc = proc.poll()
+    err = ""
+    if proc.stderr is not None:
+        try:
+            err = proc.stderr.read().decode(errors="replace").strip()
+        except Exception:
+            pass
+    return f" (exit_code={rc}, stderr={err!r})"
+
+
 def stop(proc):
     if proc is not None and proc.poll() is None:
         proc.kill()
@@ -101,6 +120,8 @@ def run_case(child_bin, tmp, name, args, deliver_quit):
         assert received.startswith("APP_HANDLER_RECEIVED"), f"{name}: embedding handler did not receive Ctrl+Break after host exit ({received!r})"
         assert rc == 0, f"{name}: child exited {rc}"
         print(f"[{name}] embedding handler received Ctrl+Break after host exit: PASS")
+    except Exception as exc:
+        raise AssertionError(f"{exc}{proc_diag(proc)}") from exc
     finally:
         stop(proc)
 
@@ -141,8 +162,9 @@ def main():
             assert proc.wait(timeout=10) == 0
             print("[failed-startup] embedding handler received Ctrl+Break after failed host startup: PASS")
         except Exception as exc:
-            errors.append(f"failed-startup: {exc}")
-            print(f"[failed-startup] FAIL: {exc}")
+            diag = proc_diag(proc)
+            errors.append(f"failed-startup: {exc}{diag}")
+            print(f"[failed-startup] FAIL: {exc}{diag}")
         finally:
             stop(proc)
         if errors:

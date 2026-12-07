@@ -16,6 +16,7 @@ import "dagda:dagda/sdlhost"
 // (APP_HANDLER_NOT_RECEIVED, exit 3).
 
 app_got_break: bool
+view_elements: [1]dagda.Element
 
 on_app_ctrl :: proc "system" (ctrl_type: win.DWORD) -> win.BOOL {
 	if ctrl_type == win.CTRL_BREAK_EVENT {
@@ -26,7 +27,9 @@ on_app_ctrl :: proc "system" (ctrl_type: win.DWORD) -> win.BOOL {
 }
 
 view :: proc(user_data: rawptr) -> dagda.View {
-	return {elements = {{info = {id = 1, role = "counter.value"}, kind = .Label, text = "0"}}}
+	_ = user_data
+	view_elements = {{info = {id = 1, role = "counter.value"}, kind = .Label, text = "0"}}
+	return {elements = view_elements[:]}
 }
 
 main :: proc() {
