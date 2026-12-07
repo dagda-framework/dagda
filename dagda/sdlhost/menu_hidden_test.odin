@@ -238,8 +238,21 @@ test_menus_hidden_two_scales :: proc(t: ^testing.T) {
 		host_draw(&h)
 		testing.expect(t, sdl.FlushRenderer(renderer))
 		testing.expect_value(t, hidden_test_px(surface, bar_probe.x, bar_probe.y, scale), [3]u8{MENU_BAR_BG.r, MENU_BAR_BG.g, MENU_BAR_BG.b})
-		hidden_test_key(&h, sdl.K_V, sdl.KMOD_LALT)
-		testing.expect_value(t, h.menu.kind, Menu_Popup_Kind.Menu_Bar)
-		testing.expect_value(t, h.menu.menu_index, 1)
+		when ODIN_OS == .Darwin {
+			// On macOS, Option (Alt) must not steal input to open menus;
+			// Ctrl+F2 focuses the restored menu bar when not editing text.
+			hidden_test_key(&h, sdl.K_V, sdl.KMOD_LALT)
+			testing.expect(t, !menu_is_open(&h.menu), "Option+letter must not open a menu on macOS")
+			_ = text_edit_blur(&h.text_edit, nil)
+			hidden_test_key(&h, sdl.K_F2, sdl.KMOD_LCTRL)
+			hidden_test_key(&h, sdl.K_RIGHT)
+			hidden_test_key(&h, sdl.K_RETURN)
+			testing.expect_value(t, h.menu.kind, Menu_Popup_Kind.Menu_Bar)
+			testing.expect_value(t, h.menu.menu_index, 1)
+		} else {
+			hidden_test_key(&h, sdl.K_V, sdl.KMOD_LALT)
+			testing.expect_value(t, h.menu.kind, Menu_Popup_Kind.Menu_Bar)
+			testing.expect_value(t, h.menu.menu_index, 1)
+		}
 	}
 }

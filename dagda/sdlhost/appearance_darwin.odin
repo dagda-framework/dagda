@@ -131,6 +131,11 @@ darwin_content_size_scale :: proc(cat: string) -> (scale: f32, ok: bool) {
 }
 
 @(private = "package")
+platform_always_show_access_keys :: proc() -> bool {
+	return false
+}
+
+@(private = "package")
 platform_query_appearance :: proc() -> dagda.System_Appearance {
 	out := dagda.System_Appearance{
 		color_scheme = appearance_sdl_color_scheme(),

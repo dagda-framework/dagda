@@ -763,6 +763,16 @@ App :: struct {
 	// label_styles; entries with no explicit field are ignored, and the first
 	// entry wins for a repeated ID.
 	button_styles: []dagda.Button_Style_Entry,
+	// Optional borrowed table of KeyTip hints (#245, keytips.odin) attaching
+	// short letter/digit sequences (e.g. "B", "HB", "BF2") to app elements or
+	// Named_Actions. Shown on Alt-tap (Linux/Windows) or Ctrl+F2 (macOS).
+	// Refresh entries only from the host-thread builder.
+	key_tips: []Key_Tip,
+	// Optional borrowed table of explicit menu and menu-item mnemonic access
+	// keys (#245, keytips.odin). Overrides or supplies a mnemonic without
+	// changing Menu or Menu_Item's struct shape; inline `&` markers in labels
+	// ("&File", "Save &As") also work without this table.
+	menu_access_keys: []Menu_Access_Key,
 }
 
 Run_Options :: struct {
@@ -850,8 +860,10 @@ Host :: struct {
 	font:          Font,
 	frame:         dagda.Frame,
 	driver_frame:  dagda.Frame,
-	driver_menu_checks: [dynamic]dagda.Menu_Check, // backs driver_frame.menu_checks
-	driver_menu_tree:   [dynamic]dagda.Menu_Tree_Entry, // backs driver_frame.menu_tree
+	driver_menu_checks:      [dynamic]dagda.Menu_Check, // backs driver_frame.menu_checks
+	driver_menu_tree:        [dynamic]dagda.Menu_Tree_Entry, // backs driver_frame.menu_tree
+	driver_menu_access_keys: [dynamic]dagda.Menu_Access_Entry, // backs driver_frame.menu_access_keys
+	driver_menu_labels:      [dynamic]u8, // backs unescaped '&' menu labels in driver_frame
 	menu_walk_levels:   [dynamic]u8, // one per App.submenus entry, for one Menu_Walk at a time
 	viewport:                  dagda.Size,
 	fullscreen:                bool,
@@ -873,6 +885,7 @@ Host :: struct {
 	pending_text_cmd_edit:     dagda.Text_Edit,
 	text_cmd_needs_rebuild:    bool,
 	menu:          Menu_State,
+	keytips:       KeyTip_State,
 	keymap:        Keymap_State,
 	clock:         Host_Clock,
 	logs:          ^Log_Buffer,
@@ -1207,6 +1220,7 @@ host_rebuild_frame :: proc(h: ^Host) -> bool {
 	// overwrite the app's explicit target.
 	host_apply_focus_request(h)
 	menu_reconcile(h)
+	keytips_reconcile(h)
 	control_popup_reconcile(h)
 	palette_reconcile(h)
 	if !host_resolve_tooltips(h) {
@@ -1585,6 +1599,7 @@ host_draw :: proc(h: ^Host) {
 		sdl.SetRenderClipRect(r, nil)
 	}
 	menu_draw(h, scale_x, scale_y)
+	keytips_draw(h, scale_x, scale_y)
 	control_popup_draw(h, scale_x, scale_y)
 	tooltip_draw(h, scale_x, scale_y)
 	palette_draw(h, scale_x, scale_y)
@@ -2008,6 +2023,12 @@ push_sdl_key :: proc(window: ^sdl.Window, name: string) -> bool {
 		mod = sdl.KMOD_LSHIFT
 	case "menu":
 		key = sdl.K_APPLICATION
+	case "alt", "lalt":
+		key = sdl.K_LALT
+		mod = sdl.KMOD_LALT
+	case "ralt":
+		key = sdl.K_RALT
+		mod = sdl.KMOD_RALT
 	case:
 		if strings.has_prefix(name, "alt+") && len(name) == 5 {
 			ch := ascii_lower(name[4])
@@ -2051,7 +2072,7 @@ push_sdl_key :: proc(window: ^sdl.Window, name: string) -> bool {
 	up.type = .KEY_UP
 	up.key.windowID = win_id
 	up.key.key = key
-	up.key.mod = mod
+	up.key.mod = (key == sdl.K_LALT || key == sdl.K_RALT) ? {} : mod
 	up.key.down = false
 	return sdl.PushEvent(&up)
 }
@@ -2730,11 +2751,23 @@ host_dispatch_key_event :: proc(h: ^Host, ev: ^sdl.Event) -> (needs_rebuild: boo
 	// menus and their shortcuts come first.
 	popup_first := control_popup_is_open(h)
 	if popup_first {
+		if ev.type == .KEY_DOWN && ev.key.key != sdl.K_LALT && ev.key.key != sdl.K_RALT {
+			keytips_note_non_alt_activity(h)
+		}
 		consumed, rebuild := control_popup_handle_key_event(h, ev)
 		if rebuild {
 			needs_rebuild = true
 		}
 		if consumed {
+			return
+		}
+	}
+	if !popup_first {
+		kt_consumed, kt_rebuild := keytips_handle_key_event(h, ev)
+		if kt_rebuild {
+			needs_rebuild = true
+		}
+		if kt_consumed {
 			return
 		}
 	}
@@ -3000,11 +3033,12 @@ host_dispatch_zoom_event :: proc(h: ^Host, ev: ^sdl.Event, mod_override: Maybe(s
 // over an active IME composition, arriving IME updates, final commits, or
 // cancellations still route through the originating field exactly once.
 host_dispatch_text_event :: proc(h: ^Host, ev: ^sdl.Event) -> bool {
+	keytips_note_non_alt_activity(h)
 	// An open palette (#246) types into its own search field.
 	if consumed, _ := palette_route_event(h, ev); consumed {
 		return true
 	}
-	if menu_is_open(&h.menu) && !menu_is_composing(h) {
+	if (menu_is_open(&h.menu) || h.keytips.active) && !menu_is_composing(h) {
 		return true
 	}
 	if allowed, rebuild := control_popup_text_event(h, ev); !allowed {
@@ -3084,7 +3118,11 @@ host_dispatch_mouse_event :: proc(h: ^Host, ev: ^sdl.Event) -> bool {
 		h.hover.point = {ev.button.x, ev.button.y}
 		h.hover.pending = false
 		h.hover.has_point = true
-		if ev.type == .MOUSE_BUTTON_DOWN { h.hover.outside = false }
+		if ev.type == .MOUSE_BUTTON_DOWN {
+			h.hover.outside = false
+			keytips_note_non_alt_activity(h)
+			_ = keytips_leave(h)
+		}
 		h.hover.refresh_cursor = true
 	}
 	// An open palette (#246) takes the pointer; the release of a press it took
@@ -3552,6 +3590,8 @@ host_destroy_window_resources :: proc(h: ^Host) {
 	host_clock_destroy(&h.clock)
 	perf_destroy(&h.perf)
 	delete(h.menu_walk_levels)
+	delete(h.driver_menu_labels)
+	delete(h.driver_menu_access_keys)
 	delete(h.driver_menu_tree)
 	delete(h.driver_menu_checks)
 	dagda.frame_destroy(&h.driver_frame)
@@ -3829,7 +3869,7 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 	if scroll_register_ops(&srv, &h) != .None {
 		return 1
 	}
-	if keymap_register_ops(&srv, &h) != .None || palette_register_ops(&srv, &h) != .None || appearance_register_ops(&srv, &h) != .None || clock_register_ops(&srv, &h) != .None || logs_register_ops(&srv, &h) != .None || perf_register_ops(&srv, &h) != .None {
+	if keymap_register_ops(&srv, &h) != .None || palette_register_ops(&srv, &h) != .None || appearance_register_ops(&srv, &h) != .None || clock_register_ops(&srv, &h) != .None || logs_register_ops(&srv, &h) != .None || perf_register_ops(&srv, &h) != .None || keytips_register_driver_ops(&srv, &h) != .None {
 		return 1
 	}
 	if host_register_windows_op(&srv, &h) != .None {

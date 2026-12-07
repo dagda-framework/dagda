@@ -824,6 +824,12 @@ multi_register_host_ops :: proc(session: ^Window_Session) -> driver.Host_Op_Erro
 	if err := driver.server_register_op(&session.srv, {name = "scroll-into-view", access = .Mutate, ctx = session, handle = multi_op_scroll}); err != .None {
 		return err
 	}
+	if err := driver.server_register_op(&session.srv, {name = "hints", access = .Read, ctx = session, handle = multi_op_hints}); err != .None {
+		return err
+	}
+	if err := driver.server_register_op(&session.srv, {name = "hint-type", access = .Mutate, ctx = session, handle = multi_op_hint_type}); err != .None {
+		return err
+	}
 	when INSPECTOR_ENABLED {
 		if err := driver.server_register_op(&session.srv, {name = "inspector", access = .Read, ctx = session, handle = multi_op_inspector}); err != .None {
 			return err
@@ -833,6 +839,24 @@ multi_register_host_ops :: proc(session: ^Window_Session) -> driver.Host_Op_Erro
 		}
 	}
 	return .None
+}
+
+@(private = "file")
+multi_op_hints :: proc(ctx: rawptr, frame: dagda.Frame, req: driver.Request) -> (string, bool) {
+	h, ok := multi_routed_host(ctx)
+	if !ok {
+		return driver.reply_error("Host_Unavailable"), false
+	}
+	return host_hints_op(h, frame, req)
+}
+
+@(private = "file")
+multi_op_hint_type :: proc(ctx: rawptr, frame: dagda.Frame, req: driver.Request) -> (string, bool) {
+	h, ok := multi_routed_host(ctx)
+	if !ok {
+		return driver.reply_error("Host_Unavailable"), false
+	}
+	return host_hint_type_op(h, frame, req)
 }
 
 when INSPECTOR_ENABLED {
