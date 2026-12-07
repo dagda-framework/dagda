@@ -44,7 +44,7 @@ sdlhost.run({
 | field | meaning |
 | --- | --- |
 | `name`, `arg` | the action, and the binding's or control's `arg` |
-| `source` | `.Key` (a binding), `.Control` (a mapped menu item or element), `.Name` (driver `perform`) |
+| `source` | `.Key` (a binding), `.Control` (a mapped menu item or element), `.Name` (driver `perform`), `.Palette` (the [command palette or shortcut sheet](command-palette.md)) |
 | `origin` | `.Local` or `.Driver`, as for `App.handle` |
 | `control` | the menu item or element, when `source == .Control` |
 | `repeat` | a key-repeat event |
@@ -215,8 +215,14 @@ standard-layer bindings of these actions:
 | `dagda.bold` | primary-b |
 | `dagda.italic` | primary-i |
 | `dagda.underline` | primary-u |
+| `dagda.show_palette` | primary-shift-p |
+| `dagda.show_keymap` | primary-slash |
 
-A standard action is active only while a menu item claims it through
+`dagda.show_palette` and `dagda.show_keymap` open the [command palette and
+shortcut sheet](command-palette.md). They are known while
+`App.command_palette.enabled` is set; otherwise their keys pass through.
+
+Any other standard action is active only while a menu item claims it through
 `Menu_Shortcut`. Running it activates that item exactly as the shortcut did
 before; if two items claim the same shortcut, neither runs. A user or app
 keymap can rebind a standard action or unbind it with `null`. Undo and redo

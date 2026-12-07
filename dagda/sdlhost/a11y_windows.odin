@@ -384,6 +384,13 @@ win_a11y_apply_command :: proc(h: ^Host, cmd: Win_A11y_Command) -> bool {
 		trace_assistive(h, "a11y_select", cmd.id)
 	}
 	defer trace_assistive_done(h)
+	// An open command palette (#246) is modal. This adapter does not expose
+	// its nodes yet, so every request under it is refused, as the shared
+	// model refuses one.
+	if palette_is_open(h) {
+		trace_assistive_refused(h, "modal")
+		return true
+	}
 	switch cmd.kind {
 	case .Activate:
 		// Preserve focused editable field & caret/selection across action dispatch

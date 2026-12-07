@@ -438,6 +438,16 @@ jobs:
           SDL_VIDEODRIVER=dummy python3 examples/chrome-focus/tests/e2e_chrome_focus.py
           SDL_VIDEODRIVER=offscreen python3 examples/chrome-focus/tests/e2e_chrome_focus.py
 
+      - name: Run the command palette acceptance test (#246)
+        env:
+          SDL_AUDIODRIVER: dummy
+        run: |
+          ./scripts/odin.sh check examples/command-palette -collection:dagda=. -target:darwin_arm64
+          ./scripts/odin.sh check examples/command-palette -collection:dagda=. -target:windows_amd64
+          SDL_VIDEODRIVER=dummy python3 examples/command-palette/tests/e2e_command_palette.py
+          SDL_VIDEODRIVER=offscreen python3 examples/command-palette/tests/e2e_command_palette.py
+          python3 examples/command-palette/tests/atspi_modal_test.py
+
       - name: Run the toggle buttons acceptance test
         env:
           SDL_AUDIODRIVER: dummy
