@@ -8,16 +8,16 @@ import sdl "vendor:sdl3"
 // Set individual colors to override the field palette. Omitted accents are
 // derived from the committed text and the focused field background.
 Editing_Colors :: struct {
-	text, background, caret, selection, preedit_background, focus_border: Maybe(sdl.Color),
+	text, background, caret, selection, preedit_background, focus_border, border: Maybe(sdl.Color),
 }
 
 Field_Editing_Colors :: struct {
-	id:               dagda.Object_Id,
-	text, background: Maybe(sdl.Color),
+	id:                       dagda.Object_Id,
+	text, background, border: Maybe(sdl.Color),
 }
 
 Editing_Palette :: struct {
-	text, background, caret, selection, preedit_background, focus_border: sdl.Color,
+	text, background, caret, selection, preedit_background, focus_border, border: sdl.Color,
 }
 
 @(private = "package")
@@ -66,6 +66,7 @@ host_editing_colors :: proc(h: ^Host) -> Editing_Colors {
 	c.caret = pick(c.caret, p.field_caret)
 	c.selection = pick(c.selection, p.field_selection)
 	c.focus_border = pick(c.focus_border, p.field_focus_border)
+	c.border = pick(c.border, p.label_border)
 	return c
 }
 
@@ -101,6 +102,7 @@ editing_field_palette :: proc(colors: Editing_Colors, text, background: sdl.Colo
 			selection          = colors.selection.? or_else mix(bg, ink, 40),
 			preedit_background = preedit_bg,
 			focus_border       = colors.focus_border.? or_else mix(bg, ink, 65),
+			border             = field.border.? or_else (colors.border.? or_else sdl.Color{56, 65, 84, 255}),
 		},
 		preedit_text       = preedit_text,
 		preedit_underline  = preedit_underline,
@@ -277,6 +279,28 @@ fill_rect_with_alpha :: proc(r: ^sdl.Renderer, rect: ^sdl.FRect, color: sdl.Colo
 	}
 	_ = sdl.SetRenderDrawBlendMode(r, sdl.BLENDMODE_BLEND)
 	sdl.RenderFillRect(r, rect)
+	_ = sdl.SetRenderDrawBlendMode(r, previous)
+}
+
+// stroke_rect_with_alpha outlines rect with color, skipping the outline when
+// alpha is 0 and compositing with BLEND when translucent while restoring the
+// caller's draw blend mode. Opaque colors draw without touching the blend mode.
+@(private = "package")
+stroke_rect_with_alpha :: proc(r: ^sdl.Renderer, rect: ^sdl.FRect, color: sdl.Color) {
+	if color.a == 0 {
+		return
+	}
+	set_edit_color(r, color)
+	if color.a == 255 {
+		sdl.RenderRect(r, rect)
+		return
+	}
+	previous: sdl.BlendMode
+	if !sdl.GetRenderDrawBlendMode(r, &previous) {
+		previous = {}
+	}
+	_ = sdl.SetRenderDrawBlendMode(r, sdl.BLENDMODE_BLEND)
+	sdl.RenderRect(r, rect)
 	_ = sdl.SetRenderDrawBlendMode(r, previous)
 }
 
