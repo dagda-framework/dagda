@@ -296,6 +296,50 @@ build_command :: proc(tc: Toolchain, pkg_dir: string, out: string, fingerprint: 
 	return cmd[:]
 }
 
+Dev_Build_Options :: struct {
+	opt:    string, // e.g. "none", "minimal", "size", "speed"; empty keeps Odin default
+	linker: string, // e.g. "lld"; empty keeps Odin default
+}
+
+// dev_build_command builds the Odin command used by `dagda dev`, preserving
+// all source-fingerprint defines while applying the dev build profile.
+dev_build_command :: proc(tc: Toolchain, pkg_dir: string, out: string, fingerprint: string, dev_opts: Dev_Build_Options, allocator := context.allocator) -> []string {
+	base := build_command(tc, pkg_dir, out, fingerprint, context.temp_allocator)
+	cmd := make([dynamic]string, 0, len(base) + 2, allocator)
+	for a in base {
+		append(&cmd, strings.clone(a, allocator))
+	}
+	if len(dev_opts.opt) > 0 {
+		append(&cmd, fmt.aprintf("-o:%s", dev_opts.opt, allocator = allocator))
+	}
+	if len(dev_opts.linker) > 0 {
+		append(&cmd, fmt.aprintf("-linker:%s", dev_opts.linker, allocator = allocator))
+	}
+	return cmd[:]
+}
+
+// detect_dev_linker checks whether a fast linker (ld.lld on Linux) is
+// installed on PATH so `dagda dev` can use it automatically without requiring
+// extra configuration, falling back to Odin's default linker when absent.
+detect_dev_linker :: proc() -> string {
+	when ODIN_OS == .Linux {
+		path_env, ok := os.lookup_env("PATH", context.temp_allocator)
+		if !ok || len(path_env) == 0 {
+			return ""
+		}
+		for dir in strings.split_iterator(&path_env, ":") {
+			if len(dir) == 0 {
+				continue
+			}
+			cand, _ := os.join_path({dir, "ld.lld"}, context.temp_allocator)
+			if info, err := os.stat(cand, context.temp_allocator); err == nil && info.type == .Regular {
+				return "lld"
+			}
+		}
+	}
+	return ""
+}
+
 // Quotes a command for the local shell, so it can be pasted and run:
 // POSIX sh single quotes (' written as '\''), or on Windows the
 // CommandLineToArgvW rules (double quotes; backslashes doubled only before a

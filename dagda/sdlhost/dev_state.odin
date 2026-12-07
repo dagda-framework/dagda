@@ -201,7 +201,7 @@ dev_watch_proc :: proc(t: ^thread.Thread) {
 			_ = request_close(s.handle)
 			return
 		}
-		time.sleep(100 * time.Millisecond)
+		time.sleep(10 * time.Millisecond)
 	}
 }
 

@@ -1,3 +1,4 @@
+#+test
 package sdlhost
 
 import "core:c"

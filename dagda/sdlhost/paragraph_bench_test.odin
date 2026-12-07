@@ -1,3 +1,4 @@
+#+test
 #+private
 package sdlhost
 

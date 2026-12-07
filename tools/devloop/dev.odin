@@ -16,26 +16,28 @@ import "core:os"
 import "core:strings"
 import "core:time"
 
-DEV_USAGE :: "usage: dagda dev [DIR] [--dagda DAGDA_CHECKOUT] [--fresh] [--poll MS] [-- APP_ARGS...]"
+DEV_USAGE :: "usage: dagda dev [DIR] [--dagda DAGDA_CHECKOUT] [--fresh] [--poll MS] [--opt none|minimal|size|speed] [-- APP_ARGS...]"
 
 // How long a closing app may take to save and exit before it is killed.
 STOP_GRACE :: 10 * time.Second
 // A change must stay unchanged this long before it is built (editors often
 // write a file in several steps).
-SETTLE :: 150 * time.Millisecond
+SETTLE :: 25 * time.Millisecond
 
 Dev_Options :: struct {
-	dir:      string,
-	dagda:    string,
-	fresh:    bool,
-	poll:     time.Duration,
-	app_args: []string,
+	dir:                  string,
+	dagda:                string,
+	fresh:                bool,
+	poll:                 time.Duration,
+	opt:                  string,
+	app_args:             []string,
 	app_stdout_to_stderr: bool, // under --json, stdout carries only the result
 }
 
 parse_dev_args :: proc(args: []string) -> (o: Dev_Options, ok: bool) {
 	o.dir = "."
 	o.poll = 200 * time.Millisecond
+	o.opt = "none"
 	dir_set := false
 	for i := 0; i < len(args); i += 1 {
 		a := args[i]
@@ -48,6 +50,14 @@ parse_dev_args :: proc(args: []string) -> (o: Dev_Options, ok: bool) {
 			o.dagda = args[i]
 		case a == "--fresh":
 			o.fresh = true
+		case a == "--opt" && i + 1 < len(args):
+			i += 1
+			switch args[i] {
+			case "none", "minimal", "size", "speed":
+				o.opt = args[i]
+			case:
+				return {}, false
+			}
 		case a == "--poll" && i + 1 < len(args):
 			i += 1
 			ms := 0
@@ -130,8 +140,8 @@ dev_log :: proc(format: string, args: ..any) {
 }
 
 // Builds pkg into out. On failure the compiler's output is printed as is.
-build :: proc(tc: Toolchain, project: Project, out: string, fingerprint: string) -> (ok: bool, took: time.Duration) {
-	cmd := build_command(tc, project.pkg_dir, out, fingerprint, context.temp_allocator)
+build :: proc(tc: Toolchain, project: Project, out: string, fingerprint: string, dev_opts: Dev_Build_Options = {}) -> (ok: bool, took: time.Duration) {
+	cmd := dev_build_command(tc, project.pkg_dir, out, fingerprint, dev_opts, context.temp_allocator)
 	start := time.now()
 	state, stdout, stderr, err := os.process_exec({command = cmd, working_dir = project.dir}, context.temp_allocator)
 	took = time.since(start)
@@ -288,6 +298,9 @@ cmd_dev :: proc(argv: []string) -> int {
 		_ = os.remove(paths.state)
 	}
 	interrupt_install()
+	dev_build_opts := Dev_Build_Options{opt = opts.opt, linker = detect_dev_linker()}
+	watcher := watcher_open(project.pkg_dir)
+	defer watcher_close(&watcher)
 	dev_log("%s: package %s, Dagda %s, Odin %s", project.manifest.name, project.pkg_dir, tc.dagda_root, tc.version)
 	dev_log("state %s; Ctrl+C to stop", paths.state)
 
@@ -320,7 +333,7 @@ cmd_dev :: proc(argv: []string) -> int {
 		} else if !have_built || fp != built_fp {
 			out := paths.out[slot]
 			dev_log("building (%s)", fp)
-			ok, took := build(tc, project, out, fp)
+			ok, took := build(tc, project, out, fp, dev_build_opts)
 			builds += 1
 			if !ok { failed_builds += 1 }
 			delete(built_fp, heap)
@@ -363,7 +376,7 @@ cmd_dev :: proc(argv: []string) -> int {
 		// Wait for a change, an exit, or Ctrl+C. Each poll's scratch memory is
 		// released before the next, so an idle loop does not grow; `snap`
 		// (owned) only decides when to look at the content again.
-		if have_built && wait_for_change(&child, paths, opts, project, built_fp) {
+		if have_built && wait_for_change(&child, paths, opts, project, built_fp, &watcher) {
 			dev_log("stopped")
 			return finish(r, project, builds, failed_builds, starts, built_fp)
 		}
@@ -374,7 +387,8 @@ cmd_dev :: proc(argv: []string) -> int {
 // Ctrl+C (true, after the app has closed). Returns at once when the sources
 // already differ, for example after a save made during the build.
 @(private)
-wait_for_change :: proc(child: ^Child, paths: Dev_Paths, opts: Dev_Options, project: Project, built_fp: string) -> (interrupted: bool) {
+wait_for_change :: proc(child: ^Child, paths: Dev_Paths, opts: Dev_Options, project: Project, built_fp: string, watcher: ^Source_Watcher) -> (interrupted: bool) {
+	watcher_refresh(watcher, project.pkg_dir)
 	snap := take_snapshot(project.pkg_dir, runtime.heap_allocator())
 	defer snapshot_destroy(&snap)
 	if !settled_and_changed(project, built_fp) {
@@ -397,7 +411,10 @@ wait_for_change :: proc(child: ^Child, paths: Dev_Paths, opts: Dev_Options, proj
 					dev_log("the app exited (exit %d); save a change to start it again, or Ctrl+C to stop", code)
 				}
 			}
-			time.sleep(opts.poll)
+			got_event := watcher_wait(watcher, opts.poll)
+			if got_event {
+				watcher_refresh(watcher, project.pkg_dir)
+			}
 			now := take_snapshot(project.pkg_dir, context.temp_allocator)
 			if snapshot_equal(snap, now) {
 				continue

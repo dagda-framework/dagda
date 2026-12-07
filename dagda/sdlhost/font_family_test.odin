@@ -1,3 +1,4 @@
+#+test
 package sdlhost
 
 // Per-run and default font families (#219), on the vendored DejaVu fonts in

@@ -30,10 +30,13 @@ empty. When that happens, nothing is written. The Dagda checkout comes from
 `--dagda`, then `DAGDA_ROOT`, then the checkout that the `dagda` executable
 was built in.
 
-## `dagda dev [DIR] [--dagda PATH] [--fresh] [--poll MS] [-- APP_ARGS...]`
+## `dagda dev [DIR] [--dagda PATH] [--fresh] [--poll MS] [--opt none|minimal|size|speed] [-- APP_ARGS...]`
 
 `dev` finds `dagda.json` in `DIR`, which defaults to `.`, or in one of its
-parents. It builds the package, starts the app, and then watches the sources.
+parents. It builds the package (using `-o:none` by default and `-linker:lld` on
+Linux when `ld.lld` is on `PATH`; pass `--opt minimal` to override), starts the
+app, and then watches the sources (via `inotify` on Linux, falling back to
+`--poll` elsewhere).
 
 - **A saved change** is built while the old app keeps running. If the build
   succeeds, `dev` asks the app to close and starts the new build. The app
