@@ -23,9 +23,11 @@ Menu :: struct {
 }
 
 // Context_Menu binds a slice of commands to a stable element ID (for example,
-// a slide row). Secondary-clicking that element or pressing Shift+F10 while
-// it has keyboard focus opens this menu without moving keyboard focus or
-// ending the live text session.
+// a slide row). Secondary-clicking that element, or pressing Shift+F10 or the
+// Menu key while it has keyboard focus, opens this menu without moving
+// keyboard focus or ending the live text session. An element that cannot
+// take focus, such as an object selected on a canvas, opens its menu from
+// the keyboard when App.context_menu_target names it (#265).
 Context_Menu :: struct {
 	target_id: dagda.Object_Id,
 	items:     []Menu_Item,
@@ -536,6 +538,49 @@ menu_open_context :: proc(h: ^Host, ctx_index: int, anchor: dagda.Point, highlig
 	host_sync_driver_frame(h)
 }
 
+// menu_open_keyboard_context opens the context menu Shift+F10 or the Menu key
+// asks for: the focused field's or control's own Context_Menu, else the one
+// bound to App.context_menu_target's answer (#265). It reports whether a
+// menu opened; when none does, nothing changes.
+menu_open_keyboard_context :: proc(h: ^Host) -> bool {
+	if len(h.app.context_menus) == 0 {
+		return false
+	}
+	focused_id, has_focus := dagda.Object_Id(0), false
+	if h.text_edit.focused {
+		focused_id, has_focus = h.text_edit.active_id, true
+	} else if h.focus.has_focus {
+		focused_id, has_focus = h.focus.focused_id, true
+	}
+	if has_focus {
+		if ctx_idx := menu_find_context(h.app.context_menus, focused_id); ctx_idx >= 0 {
+			anchor := dagda.Point{x = 16, y = menu_bar_visible(h) ? MENU_BAR_HEIGHT + 8 : 16}
+			if el, ok := dagda.find(h.frame, focused_id); ok {
+				anchor = {x = el.bounds.x + 16, y = el.bounds.y + el.bounds.height}
+			}
+			menu_open_context(h, ctx_idx, anchor, true)
+			return true
+		}
+	}
+	if h.app.context_menu_target == nil {
+		return false
+	}
+	target_id, ok := h.app.context_menu_target(h.app.user_data, focused_id, has_focus)
+	if !ok {
+		return false
+	}
+	ctx_idx := menu_find_context(h.app.context_menus, target_id)
+	if ctx_idx < 0 {
+		return false
+	}
+	el, found := dagda.find(h.frame, target_id)
+	if !found || !host_in_modal(h, target_id) {
+		return false
+	}
+	menu_open_context(h, ctx_idx, {x = el.bounds.x, y = el.bounds.y}, true)
+	return true
+}
+
 menu_reconcile_highlight :: proc(h: ^Host, items: []Menu_Item) {
 	if !h.menu.has_highlighted {
 		menu_set_highlight(h, nil, -1)
@@ -728,34 +773,17 @@ menu_handle_key_event :: proc(h: ^Host, ev: ^sdl.Event) -> (consumed: bool, need
 	has_alt := (mod & sdl.KMOD_ALT) != {}
 	has_ctrl_gui := (mod & (sdl.KMOD_CTRL | sdl.KMOD_GUI)) != {}
 
-	// Shift+F10 opens the context menu for the keyboard-focused element
-	// (never the hovered row).
-	if key == sdl.K_F10 && has_shift && !has_alt && !has_ctrl_gui {
-		if len(h.app.context_menus) == 0 {
+	// Shift+F10 or the Menu key opens the context menu for the
+	// keyboard-focused element (never the hovered row), else for the
+	// element the app names in App.context_menu_target (#265).
+	shift_f10 := key == sdl.K_F10 && has_shift && !has_alt && !has_ctrl_gui
+	if shift_f10 || (key == sdl.K_APPLICATION && !has_alt && !has_ctrl_gui) {
+		if menu_open_keyboard_context(h) {
+			return true, false
+		}
+		if shift_f10 {
 			return false, false
 		}
-		has_target := false
-		target_id: dagda.Object_Id
-		if h.text_edit.focused {
-			has_target = true
-			target_id = h.text_edit.active_id
-		} else if h.focus.has_focus {
-			has_target = true
-			target_id = h.focus.focused_id
-		}
-		if !has_target {
-			return false, false
-		}
-		ctx_idx := menu_find_context(h.app.context_menus, target_id)
-		if ctx_idx < 0 {
-			return false, false
-		}
-		anchor := dagda.Point{x = 16, y = menu_bar_visible(h) ? MENU_BAR_HEIGHT + 8 : 16}
-		if el, ok := dagda.find(h.frame, target_id); ok {
-			anchor = {x = el.bounds.x + 16, y = el.bounds.y + el.bounds.height}
-		}
-		menu_open_context(h, ctx_idx, anchor, true)
-		return true, false
 	}
 
 	// Unmodified F10 opens the first menu bar menu with its first enabled item highlighted.

@@ -378,6 +378,33 @@ App :: struct {
 	// .Local or .Driver origin.
 	menus:          []Menu,
 	context_menus:  []Context_Menu,
+	// Optional: the element whose Context_Menu Shift+F10 and the Menu key
+	// open when keyboard focus has no context menu of its own (#265), such
+	// as the object a canvas editor has selected while focus is on the
+	// canvas. The host calls it on the host thread, only for a non-repeat
+	// Shift+F10 or Menu key-down with every popup closed, no IME composition
+	// and no file dialog pending. focused_id and has_focus give the element
+	// that has keyboard focus (the focused editable field, else the focused
+	// control); current_focus_path() works here too.
+	//
+	// Return ok = false to opt out: the key then does what it did without
+	// this callback. Return a target_id to open the Context_Menu bound to
+	// it, positioned at the target's top-left corner, with its first enabled
+	// item highlighted and the same keyboard navigation, submenus and
+	// driver inspect as a right-click. Nothing opens, and the key is not
+	// consumed, when the target has no Context_Menu, is not in the current
+	// frame, or lies outside an active modal scope. Opening never moves
+	// keyboard focus or touches the focused text session or the app's
+	// selection; Escape closes the menu and leaves both as they were. If the
+	// target or its binding disappears on a rebuild, the menu closes, as for
+	// a right-click menu.
+	//
+	// A focused editable field or control with its own Context_Menu keeps
+	// opening that menu, and a misspelled word under the caret keeps opening
+	// the spelling menu; the callback is not asked then. Drivers reach the
+	// same resolution by sending the keys through the input op
+	// ({"op":"input","kind":"key","key":"shift+f10"} or "menu").
+	context_menu_target: proc(user_data: rawptr, focused_id: dagda.Object_Id, has_focus: bool) -> (target_id: dagda.Object_Id, ok: bool),
 	// Optional borrowed table of checked states for menu bar and context
 	// menu items (see dagda.Menu_Check). A checked item shows a check mark in
 	// a leading column; driver inspect reports "checked":true|false for every
