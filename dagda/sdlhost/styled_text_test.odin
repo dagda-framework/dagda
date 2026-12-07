@@ -318,7 +318,7 @@ test_styled_text_hit_test_caret_selection_and_ime :: proc(t: ^testing.T) {
 		if run.is_preedit {
 			found_preedit = true
 			testing.expect(t, !run.underline)
-			testing.expect_value(t, run.style, Font_Style_Face.Italic)
+			testing.expect_value(t, run.style, Run_Face{style = .Italic})
 		}
 	}
 	testing.expect(t, found_preedit)

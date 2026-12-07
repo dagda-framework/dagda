@@ -251,8 +251,8 @@ test_shaper_preserves_nonzero_ttc_face_index :: proc(t: ^testing.T) {
 	ft_gid2 := FT_Get_Char_Index(f2.face, '骨')
 	testing.expect(t, ft_gid0 != 0 && ft_gid2 != 0 && ft_gid0 != ft_gid2, "expected distinct FT glyph IDs for JP face 0 vs SC face 2")
 
-	l0 := shape_line(&f0, "骨", 24, .Regular)
-	l2 := shape_line(&f2, "骨", 24, .Regular)
+	l0 := shape_line(&f0, "骨", 24, {})
+	l2 := shape_line(&f2, "骨", 24, {})
 
 	testing.expect(t, l0 != nil && l2 != nil, "expected shaped lines for U+9AA8")
 	if l0 != nil && l2 != nil {
@@ -276,7 +276,7 @@ test_shaper_preserves_nonzero_ttc_face_index :: proc(t: ^testing.T) {
 		clear(&fb_font.fallbacks)
 		font_clear_metrics(&fb_font)
 		testing.expect(t, font_add_fallback_face(&fb_font, ttc_path, 2), "add TTC fallback face 2")
-		lfb := shape_line(&fb_font, "骨", 24, .Regular)
+		lfb := shape_line(&fb_font, "骨", 24, {})
 		testing.expect(t, lfb != nil, "expected fallback shaped line for U+9AA8")
 		if lfb != nil {
 			testing.expect_value(t, len(lfb.glyphs), 1)

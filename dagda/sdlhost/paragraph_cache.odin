@@ -14,7 +14,7 @@ PARAGRAPH_CACHE_LINE_BYTES :: 512
 
 Paragraph_Cluster :: struct {
 	end:   u16, // relative UTF-8 offset in this hard-break line
-	style: Font_Style_Face,
+	style: Run_Face,
 	px:    f32,
 	width: f32,
 	ascender: f32,

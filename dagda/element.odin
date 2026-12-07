@@ -154,6 +154,11 @@ Frame :: struct {
 	// with storage it keeps alive as long as the frame, and frame_destroy does
 	// not free it.
 	wrap_text_targets: []Object_Id,
+	// Default font families of Label elements (see text_family_of, #219).
+	// Borrowed, not owned: resolve and resolve_canvas leave it empty, a host
+	// fills it with storage it keeps alive as long as the frame, and
+	// frame_destroy does not free it.
+	text_families: []Text_Family_Entry,
 	// Resolved scroll containers (see scroll_container_of). Borrowed, not owned:
 	// resolve and resolve_canvas leave it empty, a host fills it with storage
 	// it keeps alive as long as the frame, and frame_destroy does not free it.

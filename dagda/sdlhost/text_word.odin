@@ -404,7 +404,7 @@ word_target_plain :: proc(
 		clear(&segs)
 		rtl := false
 		if len(line) > 0 {
-			sl := shape_line(font, line, px, .Regular)
+			sl := shape_line(font, line, px, {})
 			if sl == nil {
 				return 0, .Auto, false
 			}

@@ -136,7 +136,7 @@ win_reg_read_string :: proc(root: win32.HKEY, subkey: string, value: string, all
 	return s, true
 }
 
-@(private = "file")
+@(private = "package")
 win_fonts_dir :: proc(allocator := context.temp_allocator) -> string {
 	wbuf: [512]u16
 	n := GetWindowsDirectoryW(raw_data(wbuf[:]), u32(len(wbuf)))
@@ -151,7 +151,7 @@ win_fonts_dir :: proc(allocator := context.temp_allocator) -> string {
 	return "C:\\Windows\\Fonts"
 }
 
-@(private = "file")
+@(private = "package")
 win_resolve_font_path :: proc(fonts_dir: string, entry: string, allocator := context.temp_allocator) -> string {
 	e := strings.trim_space(entry)
 	if len(e) == 0 { return "" }

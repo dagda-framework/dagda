@@ -586,7 +586,7 @@ test_word_keys_monotonic_over_wordless_lines :: proc(t: ^testing.T) {
 		_, rich := dagda.styled_text_of(h.frame, WT_MULTI)
 		testing.expect_value(t, rich, styled)
 		// The second line is shaped right-to-left, or this case proves nothing.
-		sl := shape_line(&h.font, "؟؟", 16, .Regular)
+		sl := shape_line(&h.font, "؟؟", 16, {})
 		testing.expect(t, sl != nil && sl.rtl, "؟؟ shapes right to left")
 		dagda.set_caret(&h.text_edit.session, a.multi, 0, false)
 		wt_key(&h, sdl.K_RIGHT, W)
