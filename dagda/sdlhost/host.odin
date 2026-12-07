@@ -15,6 +15,11 @@ import sdl "vendor:sdl3"
 @(private="package")
 FRAME_PROBE :: ODIN_OS == .Linux && #config(DAGDA_FRAME_PROBE, false)
 
+when ODIN_TEST {
+	@(private="package")
+	test_present_count: u64
+}
+
 View_Proc :: #type proc(user_data: rawptr) -> dagda.View
 Canvas_Proc :: #type proc(user_data: rawptr) -> dagda.Canvas
 
@@ -1596,6 +1601,9 @@ host_render :: proc(h: ^Host, screenshot_path := "") -> bool {
 		}
 	}
 	ok = sdl.RenderPresent(h.renderer) && ok
+	when ODIN_TEST {
+		sync.atomic_add(&test_present_count, 1)
+	}
 	when FRAME_PROBE {
 		probe_work.frames += 1
 		if probe.active != .None { probe_finish(h, ok) }
