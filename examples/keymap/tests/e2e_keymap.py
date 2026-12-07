@@ -188,29 +188,61 @@ REBIND = """{"bindings": [
 
 
 def run(app, passed):
-    # context (#252): the same mapped rows on a slide's context menu render
-    # their active bindings (including the arg binding Ctrl+1), and opening
-    # the menu does not claim the binding a second time.
+    # context (#252): the mapped rows on a slide's context menu (their own
+    # IDs, distinct from the menu-bar rows) render their active bindings,
+    # including the arg binding Ctrl+1, and opening the menu does not claim
+    # the binding a second time. A user-keymap edit visibly changes one
+    # hint and removes the other.
     Shot = runpy.run_path(str(ROOT / "examples/label-style/tests/e2e_label_style.py"))["Shot"]
     app.click_role("outline.slide")  # Intro
     b = app.element("outline.slide")["bounds"]
-    app.send(f"right-click {int(b['x'] + b['width'] / 2)} {int(b['y'] + b['height'] / 2)}")
-    items = {e["id"]: e for e in app.driver("inspect")["elements"]
-             if e["bounds"]["height"] > 0 and e["id"] in (101, 102, 105)}
-    assert set(items) == {101, 102, 105}, items.keys()
-    png = app.tmp_dir / "context.png"
-    subprocess.run([str(app.client), str(app.socket), "capture", "--out", str(png)],
-                   capture_output=True, timeout=TIMEOUT, check=True)
-    shot = Shot(png, 1)
-    def hint_pixels(row):
+    cx, cy = int(b['x'] + b['width'] / 2), int(b['y'] + b['height'] / 2)
+
+    def open_ctx(png_name):
+        app.send(f"right-click {cx} {cy}")
+        items = {e["id"]: e for e in app.driver("inspect")["elements"]
+                 if e["bounds"]["height"] > 0 and e["id"] in (106, 107, 105)}
+        assert set(items) == {106, 107, 105}, items.keys()
+        png = app.tmp_dir / png_name
+        subprocess.run([str(app.client), str(app.socket), "capture", "--out", str(png)],
+                       capture_output=True, timeout=TIMEOUT, check=True)
+        return items, Shot(png, 1)
+
+    def hint_pixels(shot, row):
         x0, x1 = int(row["x"] + row["width"] - 78), int(row["x"] + row["width"] - 6)
         y0, y1 = int(row["y"] + 4), int(row["y"] + row["height"] - 4)
         colors = [shot.at(x, y) for y in range(y0, y1) for x in range(x0, x1)]
         bg = max(set(colors), key=colors.count)
-        return sum(1 for c in colors if c != bg)
-    for row_id in (102, 105):  # Move Down (Down) and Go to First Slide (Ctrl+1, with arg)
-        assert hint_pixels(items[row_id]["bounds"]) > 8, row_id
+        return sum(1 for c in colors if c != bg), colors
+
+    items, shot = open_ctx("context.png")
+    for row_id in (107, 105):  # Move Down (Down) and Go to First Slide (Ctrl+1, with arg)
+        n, _ = hint_pixels(shot, items[row_id]["bounds"])
+        assert n > 8, row_id
+    _, up_colors_before = hint_pixels(shot, items[106]["bounds"])
     app.key("escape")
+
+    m = app.mark()
+    app.write_keymap("""{"bindings": [
+      {"keys": "alt-up", "action": "outline.move_up", "context": "outline"},
+      {"keys": "up", "action": null, "context": "outline"},
+      {"keys": "down", "action": null, "context": "outline"}
+    ]}
+""")
+    app.driver("clock", "+250")
+    app.wait(lambda l: l == "KEYMAP ok User", m)
+    items2, shot2 = open_ctx("context2.png")
+    n, _ = hint_pixels(shot2, items2[107]["bounds"])
+    assert n <= 8, f"Move Down hint should disappear when Down is unbound, got {n} hint pixels"
+    _, up_colors_after = hint_pixels(shot2, items2[106]["bounds"])
+    diff = sum(1 for a, bb in zip(up_colors_before, up_colors_after) if a != bb)
+    assert diff > 10, f"Move Up hint should visibly change to Alt+Up, only {diff} pixels differ"
+    app.key("escape")
+
+    m = app.mark()
+    app.write_keymap('{"bindings": []}   \n')
+    app.driver("clock", "+250")
+    app.wait(lambda l: l == "KEYMAP ok User", m)
     app.key("down")  # the binding fires exactly once after the menu closes
     expect_status(app, selected="Plan", last="outline.move_down/Key/Local")
     passed.append("context")
@@ -226,9 +258,9 @@ def run(app, passed):
     expect_status(app, selected="Budget")
     app.key("up")
     expect_status(app, selected="Plan")
-    assert app.shown("outline.move_up") == ("Up", ["Up"]), app.shown("outline.move_up")
+    assert app.shown("outline.move_up") == ("Up", ["Up", "Up"]), app.shown("outline.move_up")
     # The Next button performs move_down and its tooltip shows Down.
-    assert app.shown("outline.move_down") == ("Down", ["Down", "Down"]), app.shown("outline.move_down")
+    assert app.shown("outline.move_down") == ("Down", ["Down", "Down", "Down"]), app.shown("outline.move_down")
     # Clicking the mapped Next button performs outline.move_down.
     app.click_role("toolbar.next")
     expect_status(app, selected="Budget", last="outline.move_down/Control/Local")
@@ -241,7 +273,7 @@ def run(app, passed):
     app.key("up")
     expect_status(app, selected="Plan")
     # Outside the outline the binding is not active, so the row shows none.
-    assert app.shown("outline.move_up")[1] == [""], app.shown("outline.move_up")
+    assert app.shown("outline.move_up")[1] == ["", ""], app.shown("outline.move_up")
     passed.append("contexts")
 
     # standard
@@ -280,7 +312,7 @@ def run(app, passed):
     app.key("down")
     app.key("up")
     expect_status(app, selected="Plan")
-    assert app.shown("outline.move_up") == (ALT_UP, [ALT_UP]), app.shown("outline.move_up")
+    assert app.shown("outline.move_up") == (ALT_UP, [ALT_UP, ALT_UP]), app.shown("outline.move_up")
     binds = [a for a in app.actions()["actions"] if a["name"] == "outline.move_up"][0]["bindings"]
     assert {(b["keys"], b["layer"], b["active"]) for b in binds} >= {(ALT_UP, "user", True)}, binds
     passed.append("rebind")
@@ -293,7 +325,7 @@ def run(app, passed):
     assert " 0 " in line, line
     app.key("alt+up")
     expect_status(app, selected="Intro")
-    assert app.shown("outline.move_up") == (ALT_UP, [ALT_UP]), app.shown("outline.move_up")
+    assert app.shown("outline.move_up") == (ALT_UP, [ALT_UP, ALT_UP]), app.shown("outline.move_up")
     passed.append("invalid")
 
     # driver
