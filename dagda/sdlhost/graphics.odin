@@ -80,9 +80,14 @@ dash_interval_count_f :: proc(p: Dash_Pattern, perimeter: f32) -> f64 {
 	return math.ceil(f64(perimeter) / f64(p.period))
 }
 
+// dash_interval_count is the number of intervals a renderer will draw:
+// at most DASH_MAX_INTERVALS, and zero for a non-finite or empty contour
+// (whose stroke falls back to solid). The unbounded count lives in
+// dash_interval_count_f and is only used to rescale patterns.
 dash_interval_count :: proc(p: Dash_Pattern, perimeter: f32) -> int {
+	if math.is_nan(perimeter) || math.is_inf(perimeter) { return 0 }
 	count := dash_interval_count_f(p, perimeter)
-	if count >= 1e9 { return 1_000_000_000 }
+	if count >= DASH_MAX_INTERVALS { return DASH_MAX_INTERVALS }
 	return int(count)
 }
 
@@ -101,23 +106,48 @@ dash_lerp :: proc(a, b: sdl.FPoint, t: f32) -> sdl.FPoint {
 	return {a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t}
 }
 
+// dash_seg_len is sqrt(dx*dx + dy*dy) computed without squaring overflow;
+// the result may still be non-finite for huge coordinates, which callers
+// treat as unusable geometry.
+@(private = "file")
+dash_seg_len :: proc(dx, dy: f32) -> f32 {
+	ax, ay := math.abs(dx), math.abs(dy)
+	hi := max(ax, ay)
+	if hi == 0 { return 0 }
+	lo := min(ax, ay) / hi
+	return hi * math.sqrt(1 + lo * lo)
+}
+
+// dash_band_perimeter returns the closed contour length when it is finite
+// and positive and both polylines align; otherwise ok is false and the
+// caller draws the solid stroke instead.
+dash_band_perimeter :: proc(outer, inner: []sdl.FPoint) -> (perimeter: f32, cum: [256]f32, ok: bool) {
+	n := len(outer)
+	if n < 2 || len(inner) != n || n + 1 > len(cum) { return 0, cum, false }
+	for i in 0 ..< n {
+		a, b := outer[i], outer[(i + 1) % n]
+		cum[i + 1] = cum[i] + dash_seg_len(b.x - a.x, b.y - a.y)
+	}
+	perimeter = cum[n]
+	if !(perimeter > 0) || math.is_nan(perimeter) || math.is_inf(perimeter) {
+		return 0, cum, false
+	}
+	return perimeter, cum, true
+}
+
 // draw_dash_band paints the on-intervals of pattern between aligned outer
 // and inner closed polylines. Points are in device coordinates; interval
 // boundaries interpolate both polylines at the same arc fraction, so the
-// band follows corners without gaps or overlaps.
-draw_dash_band :: proc(r: ^sdl.Renderer, outer, inner: []sdl.FPoint, pattern: Dash_Pattern, color: sdl.FColor) {
+// band follows corners without gaps or overlaps. It paints nothing and
+// returns false on non-finite or misaligned geometry (callers fall back
+// to the solid stroke), and never iterates more than
+// DASH_MAX_INTERVALS intervals.
+draw_dash_band :: proc(r: ^sdl.Renderer, outer, inner: []sdl.FPoint, pattern: Dash_Pattern, color: sdl.FColor) -> bool {
+	perimeter, cum, ok := dash_band_perimeter(outer, inner)
+	if !ok { return false }
 	n := len(outer)
-	if n < 2 || len(inner) != n { return }
-	cum: [256]f32
-	if n + 1 > len(cum) { return }
-	for i in 0 ..< n {
-		a, b := outer[i], outer[(i + 1) % n]
-		cum[i + 1] = cum[i] + math.sqrt((b.x - a.x) * (b.x - a.x) + (b.y - a.y) * (b.y - a.y))
-	}
-	perimeter := cum[n]
-	if !(perimeter > 0) { return }
 	p := dash_bounded(pattern, perimeter)
-	count := dash_interval_count(p, perimeter)
+	count := min(dash_interval_count(p, perimeter), DASH_MAX_INTERVALS)
 	for k in 0 ..< count {
 		s0 := f32(k) * p.period
 		s1 := min(s0 + p.dash, perimeter)
@@ -133,16 +163,9 @@ draw_dash_band :: proc(r: ^sdl.Renderer, outer, inner: []sdl.FPoint, pattern: Da
 				dash_lerp(inner[i], inner[j], t1), dash_lerp(inner[i], inner[j], t0), color)
 		}
 	}
+	return true
 }
 
-@(private = "file")
-dash_append :: proc(points: ^[192]sdl.FPoint, n: ^int, p: sdl.FPoint) {
-	if n^ > 0 {
-		last := points[n^ - 1]
-		if math.abs(p.x - last.x) < 0.01 && math.abs(p.y - last.y) < 0.01 { return }
-	}
-	if n^ < len(points) { points[n^] = p; n^ += 1 }
-}
 
 rounded_rect_points :: proc(b: sdl.FRect, rx, ry: f32, points: ^[192]sdl.FPoint) -> []sdl.FPoint {
 	// Fixed sampling for every radius (including a square inner contour
@@ -182,7 +205,9 @@ ellipse_points :: proc(b: sdl.FRect, rx, ry: f32, points: ^[192]sdl.FPoint) -> [
 	cx, cy := b.x + b.w / 2, b.y + b.h / 2
 	for i in 0 ..< SEGS {
 		t := f32(i) * (2 * math.PI / SEGS)
-		dash_append(points, &n, {cx + rx * math.cos(t), cy + ry * math.sin(t)})
+		// No dedup: even a very thin ellipse keeps all SEGS points in both
+		// contours, so outer and inner counts always pair.
+		if n < len(points) { points[n] = {cx + rx * math.cos(t), cy + ry * math.sin(t)}; n += 1 }
 	}
 	return points[:n]
 }
@@ -242,20 +267,24 @@ draw_contour :: proc(r: ^sdl.Renderer, bounds: sdl.FRect, g: Graphic, ellipse: b
 			outer = rounded_rect_points(b, rx, ry, &outer_buf)
 			inner = rounded_rect_points({b.x + bx, b.y + by, b.w - 2*bx, b.h - 2*by}, max(0, rx-bx), max(0, ry-by), &inner_buf)
 		}
-		if len(outer) >= 2 && len(outer) == len(inner) {
+		if _, _, viable := dash_band_perimeter(outer, inner); viable {
+			// Paint the full filled contour under the dashed stroke, as
+			// the rotated geometry path does, so an off dash on any
+			// border (top included) shows the fill — and a transparent
+			// fill (paint_span with a=0) still reveals the backdrop.
 			if g.fill.a > 0 {
 				for iy in rows.y ..< rows.y + rows.h {
 					y := f32(iy)
 					local_y := y + 0.5 - b.y
-					if local_y < dy || local_y >= b.h-dy { continue }
-					inner_inset := dx + corner_inset(local_y-dy, b.h-2*dy, max(0, rx-dx), max(0, ry-dy))
-					paint_span(r, y, b.x + inner_inset, b.x + b.w - inner_inset, g.fill)
+					inset := corner_inset(local_y, b.h, rx, ry)
+					paint_span(r, y, b.x + inset, b.x + b.w - inset, g.fill)
 				}
 			}
 			draw_dash_band(r, outer, inner, pattern, to_fcolor(g.stroke))
 			return
 		}
-		// Mismatched contour sampling falls through to the solid stroke.
+		// Non-finite or mismatched contour geometry falls through to the
+		// solid stroke.
 	}
 	for iy in rows.y ..< rows.y + rows.h {
 		y := f32(iy)
@@ -327,8 +356,9 @@ draw_rotated_rect :: proc(r: ^sdl.Renderer, b: sdl.FRect, g: Graphic, sx, sy, an
 				rotate_fpoint({b.x + b.w - bx, b.y + b.h - by}, center, cs, sn),
 				rotate_fpoint({b.x + bx, b.y + b.h - by}, center, cs, sn),
 			}
-			draw_dash_band(r, outer[:], band_inner[:], pattern, sc)
-			return
+			if draw_dash_band(r, outer[:], band_inner[:], pattern, sc) {
+				return
+			}
 		}
 		verts := [8]sdl.Vertex{
 			{position = outer[0], color = sc}, {position = outer[1], color = sc},
@@ -390,8 +420,9 @@ draw_rotated_ellipse :: proc(r: ^sdl.Renderer, b: sdl.FRect, g: Graphic, sx, sy,
 				t := f32(i) * (2.0 * math.PI / f32(SEGS))
 				inner_pts[i] = rotate_fpoint({center.x + max(0, rx-bx) * math.cos(t), center.y + max(0, ry-by) * math.sin(t)}, center, cs, sn)
 			}
-			draw_dash_band(r, outer[:], inner_pts[:], pattern, sc)
-			return
+			if draw_dash_band(r, outer[:], inner_pts[:], pattern, sc) {
+				return
+			}
 		}
 		verts: [SEGS * 2]sdl.Vertex
 		for i in 0 ..< SEGS {
@@ -451,8 +482,8 @@ draw_line :: proc(r: ^sdl.Renderer, b: sdl.FRect, g: Graphic, sx, sy: f32, angle
 	}
 	if pattern, dashed := dash_pattern(g, sx, sy); dashed {
 		dx, dy := z.x - a.x, z.y - a.y
-		length := math.sqrt(dx * dx + dy * dy)
-		if length > 0 {
+		length := dash_seg_len(dx, dy)
+		if length > 0 && !math.is_nan(length) && !math.is_inf(length) {
 			// On-intervals along the line; the first and last dashes keep
 			// the solid line's square endpoint caps, interior dashes are
 			// butt-capped so the gap stays a gap.

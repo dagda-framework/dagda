@@ -54,6 +54,7 @@ def exercise(window, client, scale):
     top = runs(shot, 21, 30, 110, STROKE["rect"], scale)
     assert top[0][0] and top[1][0] is False and top[2][0], top
     expect(50, 25, (16, 60, 120))           # interior fill below the stroke
+    expect(50, 21, (16, 60, 120))           # top-border gap shows the fill, not the backdrop
     expect(21, 60, STROKE["rect"])           # left contour dash
     # Radius 2 with stroke 4: rounded outer / square inner still dashes.
     rad = runs(shot, 21, 214, 290, STROKE["radius"], scale)
@@ -62,6 +63,7 @@ def exercise(window, client, scale):
     # through the decoration to dash.under (id 4), never the frame (id 5).
     frm = runs(shot, 131, 24, 100, STROKE["frame"], scale)
     assert frm[0][0] and frm[1][0] is False and frm[2][0], frm
+    expect(33, 131, SHEET)                   # transparent fill: gap reveals the backdrop
     expect(95, 172, (90, 40, 140))
     code, hit = run_client_at(window, client, scale)
     assert hit == 4, hit
@@ -71,7 +73,24 @@ def exercise(window, client, scale):
     expect(215, 136, SHEET)
     expect(280, 163, STROKE["line"])
     expect(368, 199, STROKE["line"])
-    # Rotated dashed rectangle: a gap on the rotated contour shows fill.
+    # Rotated dashed rectangle: scanning the rotated top contour (mid-band)
+    # finds both stroke dashes and gaps showing the exact fill, as at zero
+    # angle. (A scan, not one edge pixel: window screenshots can shift an
+    # exact contour-boundary pixel by one device pixel.)
+    import math
+    cs, sn = math.cos(math.radians(25)), math.sin(math.radians(25))
+    def rot(px_, py_):
+        dx, dy = px_ - 370, py_ - 267
+        return (370 + dx * cs - dy * sn, 267 + dx * sn + dy * cs)
+    seen = {"stroke": 0, "fill": 0}
+    for s_ in range(2, 138, 2):
+        gx, gy = rot(300 + s_, 236.5)
+        c = shot.at(gx, gy)
+        if c == STROKE["rot"]:
+            seen["stroke"] += 1
+        elif c == (20, 100, 60):
+            seen["fill"] += 1
+    assert seen["stroke"] >= 5 and seen["fill"] >= 5, seen
     expect(370, 267, (20, 100, 60))
     found_stroke = any(shot.at(x, y) == STROKE["rot"]
                        for x in range(310, 440, 3) for y in range(215, 315, 3))

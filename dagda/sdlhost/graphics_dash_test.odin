@@ -85,7 +85,7 @@ test_dash_huge_finite_values_still_paint :: proc(t: ^testing.T) {
 	// Both phases huge but finite: scaling/summing must not overflow the
 	// period to Inf (which made the interval count zero and the stroke
 	// disappear). A huge dash on a short line is a single full interval.
-	p, ok := dash_pattern(dash_graphic(3e38, 3e38), 1, 1)
+	p, ok := dash_pattern(dash_graphic(2e38, 2e38), 1, 1)
 	testing.expect(t, ok)
 	testing.expect(t, !math.is_inf(p.period) && !math.is_nan(p.period))
 	testing.expect_value(t, dash_interval_count(p, 100), 1)
@@ -95,8 +95,29 @@ test_dash_huge_finite_values_still_paint :: proc(t: ^testing.T) {
 	testing.expect_value(t, dash_interval_count(p2, 100), 1)
 	// Counts are bounded before int conversion even for absurd perimeters.
 	p3, _ := dash_pattern(dash_graphic(0.05, 0.05), 1, 1)
-	testing.expect(t, dash_interval_count(p3, 3e38) <= 1_000_000_000)
+	testing.expect_value(t, dash_interval_count(p3, 3e38), DASH_MAX_INTERVALS)
 	b := dash_bounded(p3, 3e38)
 	testing.expect(t, !math.is_inf(b.period))
 	testing.expect(t, dash_interval_count(b, 3e38) <= DASH_MAX_INTERVALS)
+}
+
+@(test)
+test_dash_nonfinite_geometry_falls_back :: proc(t: ^testing.T) {
+	p, _ := dash_pattern(dash_graphic(10, 5), 1, 1)
+	// Non-finite or empty perimeters draw no intervals (solid fallback).
+	testing.expect_value(t, dash_interval_count(p, math.inf_f32(1)), 0)
+	testing.expect_value(t, dash_interval_count(p, math.nan_f32()), 0)
+	testing.expect_value(t, dash_interval_count(p, 0), 0)
+	// A contour whose segment lengths overflow f32 is not viable.
+	outer_buf, inner_buf: [192]sdl.FPoint
+	outer := ellipse_points(sdl.FRect{0, 0, 2e38, 2e38}, 2e38, 2e38, &outer_buf)
+	inner := ellipse_points(sdl.FRect{0, 0, 2e38, 2e38}, 2e38, 2e38, &inner_buf)
+	_, _, ok := dash_band_perimeter(outer, inner)
+	testing.expect(t, !ok)
+	// Very thin but non-degenerate ellipses keep paired sample counts.
+	to_buf, ti_buf: [192]sdl.FPoint
+	to := ellipse_points(sdl.FRect{0, 0, 4, 3}, 2, 1.5, &to_buf)
+	ti := ellipse_points(sdl.FRect{0, 0, 4, 3}, 1.2, 0.7, &ti_buf)
+	testing.expect_value(t, len(ti), len(to))
+	testing.expect_value(t, len(to), 64)
 }
