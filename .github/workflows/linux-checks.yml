@@ -134,6 +134,7 @@ jobs:
         run: |
           # A fresh personal dictionary for Add to Dictionary on every run.
           export ENCHANT_CONFIG_DIR="$(mktemp -d)"
+          mkdir -p build
           ./scripts/odin.sh build tests/spell-native-smoke -collection:dagda=. -out:build/spell-native-smoke
           ./build/spell-native-smoke --learn
           python3 examples/spell-check/tests/native_smoke.py
@@ -639,6 +640,7 @@ jobs:
         run: |
           python3 examples/spell-check/tests/e2e_spell_check.py
           # On the main thread, as the host calls AppKit (not a test worker).
+          mkdir -p build
           ./scripts/odin.sh build tests/spell-native-smoke -collection:dagda=. -out:build/spell-native-smoke
           ./build/spell-native-smoke --learn
           python3 examples/spell-check/tests/native_smoke.py
