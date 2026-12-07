@@ -18,6 +18,7 @@ package sdlhost
 // can neither read nor set its window position, so only size and the
 // maximized flag are kept there.
 
+import "dagda:dagda"
 import "base:runtime"
 import "core:encoding/base64"
 import "core:encoding/json"
@@ -56,6 +57,31 @@ Dev_State_File :: struct {
 	has_window: bool `json:"has_window"`,
 	// Standard base64 of the app's bytes; empty when the app did not opt in.
 	app_state: string `json:"app_state"`,
+	// Host-owned UI state (#261); absent in state files written by older
+	// builds, which then simply restore no UI state.
+	ui:     Dev_UI_State `json:"ui"`,
+	has_ui: bool `json:"has_ui"`,
+}
+
+// Dev_UI_State is the host-owned UI state saved at exit and restored on
+// the next start, after the app's own state has restored the content and
+// before the first present: the focused element by stable ID, the
+// directional caret/selection of the focused editable field, and scroll
+// offsets by container ID. Element IDs that no longer exist are skipped.
+Dev_UI_State :: struct {
+	focused_id: dagda.Object_Id `json:"focused_id"`,
+	has_focus:  bool `json:"has_focus"`,
+	text_id:    dagda.Object_Id `json:"text_id"`,
+	anchor:     int `json:"anchor"`,
+	caret:      int `json:"caret"`,
+	has_text:   bool `json:"has_text"`,
+	scroll:     []Dev_Scroll_State `json:"scroll"`,
+}
+
+Dev_Scroll_State :: struct {
+	id: dagda.Object_Id `json:"id"`,
+	x:  f32 `json:"x"`,
+	y:  f32 `json:"y"`,
 }
 
 @(private)
@@ -72,6 +98,9 @@ Dev_Session :: struct {
 	// the first saved run exits maximized.
 	initial_w:  i32,
 	initial_h:  i32,
+	// UI state read at startup, applied after the first frame is built.
+	ui:     Dev_UI_State,
+	has_ui: bool,
 }
 
 @(private)
@@ -107,7 +136,20 @@ dev_state_write :: proc(path: string, st: Dev_State_File) -> bool {
 	fmt.sbprintf(&b, `{{"format":%d,"has_window":%v,"window":{{"x":%d,"y":%d,"width":%d,"height":%d,"position":%v,"maximized":%v}},"app_state":`,
 		DEV_STATE_FORMAT, st.has_window, st.window.x, st.window.y, st.window.width, st.window.height, st.window.position, st.window.maximized)
 	// base64 output needs no JSON escaping.
-	fmt.sbprintf(&b, `"%s"}}`, st.app_state)
+	fmt.sbprintf(&b, `"%s"`, st.app_state)
+	if st.has_ui {
+		u := st.ui
+		fmt.sbprintf(&b, `,"ui":{{"focused_id":%d,"has_focus":%v,"text_id":%d,"anchor":%d,"caret":%d,"has_text":%v,"scroll":[`,
+			u64(u.focused_id), u.has_focus, u64(u.text_id), u.anchor, u.caret, u.has_text)
+		for sc, i in u.scroll {
+			if i > 0 {
+				strings.write_byte(&b, ',')
+			}
+			fmt.sbprintf(&b, `{{"id":%d,"x":%v,"y":%v}}`, u64(sc.id), sc.x, sc.y)
+		}
+		strings.write_string(&b, "]}")
+	}
+	fmt.sbprintf(&b, `,"has_ui":%v}`, st.has_ui)
 	strings.write_byte(&b, '\n')
 	tmp := strings.concatenate({path, ".tmp"}, context.temp_allocator)
 	if os.write_entire_file(tmp, b.buf[:]) != nil {
@@ -149,6 +191,20 @@ dev_session_begin_at :: proc(window: ^sdl.Window, app: App, state_path, stop_pat
 	if !ok {
 		fmt.eprintf("dagda dev: no saved state yet at %s\n", s.state_path)
 		return
+	}
+	// Copy only the scalar fields: s.ui.scroll stays nil until owned
+	// entries are assigned below, so an optional/malformed file with
+	// has_ui=false but a non-empty ui.scroll can never make the session
+	// free the reader's temp-allocator slice at exit.
+	s.ui = {focused_id = st.ui.focused_id, has_focus = st.ui.has_focus,
+		text_id = st.ui.text_id, anchor = st.ui.anchor, caret = st.ui.caret, has_text = st.ui.has_text}
+	s.has_ui = st.has_ui
+	if s.has_ui && len(st.ui.scroll) > 0 {
+		// Own the entries: they must survive user callbacks and the first
+		// rebuild, which allocate freely on context.temp_allocator.
+		owned := make([]Dev_Scroll_State, len(st.ui.scroll))
+		copy(owned, st.ui.scroll)
+		s.ui.scroll = owned
 	}
 	if st.has_window {
 		// The windowed size and position first, so un-maximizing returns
@@ -243,10 +299,104 @@ dev_window_to_save :: proc(cur: Dev_Window_State, maximized: bool, prev: Dev_Sta
 	return w
 }
 
+// dev_capture_ui snapshots the host-owned UI state to save at exit: the
+// focused element, the focused field's directional selection, and the
+// scroll offsets of the containers in the current frame.
+@(private)
+dev_capture_ui :: proc(h: ^Host) -> (ui: Dev_UI_State, meaningful: bool) {
+	te := &h.text_edit
+	if te.focused {
+		ui.focused_id = te.active_id
+		ui.has_focus = true
+		ui.text_id = te.active_id
+		ui.anchor = te.session.anchor
+		ui.caret = te.session.caret
+		ui.has_text = true
+		meaningful = true
+	} else if h.focus.has_focus {
+		ui.focused_id = h.focus.focused_id
+		ui.has_focus = true
+		meaningful = true
+	}
+	scroll := make([dynamic]Dev_Scroll_State, context.temp_allocator)
+	for sc in h.frame.scroll_containers {
+		if off, ok := scroll_get_raw_offset(&h.scroll, sc.id); ok && dagda.scroll_finite(off.x) && dagda.scroll_finite(off.y) {
+			append(&scroll, Dev_Scroll_State{id = sc.id, x = off.x, y = off.y})
+		}
+	}
+	if len(scroll) > 0 {
+		ui.scroll = scroll[:]
+		meaningful = true
+	}
+	return ui, meaningful
+}
+
+// dev_session_seed_scroll seeds the host's scroll entries from saved
+// state before the first frame is resolved, so the normal resolution
+// computes child bounds, clips and visible rows from the restored
+// offsets (clamped there) and the first presented frame already paints
+// and hit-tests the restored rows.
+@(private)
+dev_session_seed_scroll :: proc(s: ^Dev_Session, h: ^Host) {
+	if len(s.state_path) == 0 || !s.has_ui {
+		return
+	}
+	for saved in s.ui.scroll {
+		scroll_set_raw_offset(&h.scroll, saved.id, {x = saved.x, y = saved.y})
+	}
+}
+
+// dev_apply_ui restores saved focus and selection on the first built
+// frame, after the app's state has restored the content and before the
+// first present. Missing elements are skipped; the selection clamps to
+// the restored text. Restoration is modal-aware: nothing outside an
+// open modal's trap takes focus (Object_Id 0 is a valid focus target).
+@(private)
+dev_apply_ui :: proc(h: ^Host, ui: Dev_UI_State) {
+	te := &h.text_edit
+	if ui.has_text && host_in_modal(h, ui.text_id) {
+		if el, found := dagda.find(h.frame, ui.text_id); found &&
+		   text_edit_is_target(h.app.text_edit, h.app.editable_text_targets, ui.text_id) {
+			focused := text_edit_focus_id(te, h.ime_window, &h.font, h.frame, h.app.text_edit,
+				ui.text_id, h.app.editable_text_targets, h.app.multiline_text_targets)
+			if focused || (te.focused && te.active_id == ui.text_id) {
+				te.session.anchor = dagda.clamp_grapheme_boundary(el.text, ui.anchor)
+				te.session.caret = dagda.clamp_grapheme_boundary(el.text, ui.caret)
+				text_edit_update_ime_area(te, h.ime_window, &h.font, h.frame, h.app.text_edit,
+					h.app.editable_text_targets, h.app.multiline_text_targets)
+				h.needs_redraw = true
+				return
+			}
+		}
+	}
+	if ui.has_focus && host_in_modal(h, ui.focused_id) {
+		// Only a real Tab target may take the focus ring: an ID that now
+		// names a plain label (or other ineligible element) is skipped,
+		// never focused through the unchecked setter.
+		if el, found := dagda.find(h.frame, ui.focused_id); found &&
+		   is_tab_target(el, h.app.text_edit, h.app.editable_text_targets) {
+			if host_set_keyboard_focus(h, ui.focused_id) {
+				h.needs_redraw = true
+			}
+		}
+	}
+}
+
+// dev_session_apply_ui applies any UI state read at startup; called in
+// run() right after the first frame is built.
+@(private)
+dev_session_apply_ui :: proc(s: ^Dev_Session, h: ^Host) {
+	if len(s.state_path) == 0 || !s.has_ui {
+		return
+	}
+	s.has_ui = false
+	dev_apply_ui(h, s.ui)
+}
+
 // Stops the watcher and writes the state file. Runs at exit while the
 // window still exists.
 @(private)
-dev_session_end :: proc(s: ^Dev_Session, window: ^sdl.Window, app: App) {
+dev_session_end :: proc(s: ^Dev_Session, window: ^sdl.Window, app: App, host: ^Host = nil) {
 	if s.watcher != nil {
 		sync.atomic_store_explicit(&s.quit, true, .Release)
 		thread.join(s.watcher)
@@ -256,6 +406,7 @@ dev_session_end :: proc(s: ^Dev_Session, window: ^sdl.Window, app: App) {
 	defer {
 		delete(s.state_path)
 		delete(s.stop_path)
+		delete(s.ui.scroll)
 	}
 	if len(s.state_path) == 0 || window == nil {
 		return
@@ -292,6 +443,12 @@ dev_session_end :: proc(s: ^Dev_Session, window: ^sdl.Window, app: App) {
 				saved_bytes = len(raw)
 			}
 		}
+	}
+	// Capture host UI state last, just before the write: its scroll slice
+	// is temp-allocator backed, and the app's save callback above (like
+	// any user callback) may allocate freely on that allocator.
+	if host != nil {
+		st.ui, st.has_ui = dev_capture_ui(host)
 	}
 	if !dev_state_write(s.state_path, st) {
 		fmt.eprintf("dagda dev: could not write %s\n", s.state_path)

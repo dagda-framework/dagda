@@ -3873,12 +3873,19 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 	// Under `dagda dev`: restore the window and the app's state before the
 	// first frame; save them at exit while the window still exists.
 	dev := dev_session_begin(h.window, app, headless)
-	defer dev_session_end(&dev, h.window, app)
+	defer dev_session_end(&dev, h.window, app, &h)
+	// Seed restored scroll offsets before the first resolution computes
+	// geometry from them.
+	dev_session_seed_scroll(&dev, &h)
 
 	appearance_init(&h, deterministic)
 	if !host_rebuild_frame(&h) {
 		return 1
 	}
+	// Restore focus/caret/scroll from the previous dev run on this first
+	// frame (the app's state already restored its content in
+	// dev_session_begin), before anything is presented.
+	dev_session_apply_ui(&dev, &h)
 
 	srv: driver.Server
 	h.view_source = host_view_source(&h)
