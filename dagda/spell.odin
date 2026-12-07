@@ -3,6 +3,7 @@ package dagda
 import "core:compress/deflate"
 import "core:math/bits"
 import "core:mem"
+import "core:slice"
 import "core:strings"
 import "core:unicode"
 import "core:unicode/utf8"
@@ -224,7 +225,10 @@ Word_List :: struct {
 	starts:    []u32,  // byte offset of each word in rank order, plus len(text)
 	index:     []u32,  // open-addressing hash table: rank+1, or 0 when empty
 	shape:     []u32,  // per rank: spell_shape (letters present, length)
-	learned:   map[string]struct{}, // "Add to Dictionary" for this session
+	// "Add to Dictionary" for this session, sorted. A short sorted list, not
+	// a map: a map lookup with no insert in the program crashes the pinned
+	// compiler's js_wasm32 backend (missing map_seed_from_map_data).
+	learned:   [dynamic]string,
 	allocator: mem.Allocator,
 }
 
@@ -266,7 +270,7 @@ word_list_init :: proc(wl: ^Word_List, data: []u8, allocator := context.allocato
 			w = w[:len(w) - 1]
 		}
 		if len(w) > 0 {
-			if len(text) + len(w) + 1 > int(max(u32)) {
+			if u64(len(text)) + u64(len(w)) + 1 > u64(max(u32)) {
 				return false
 			}
 			if _, err := append(&starts, u32(len(text))); err != nil {
@@ -339,8 +343,9 @@ word_list_destroy :: proc(wl: ^Word_List) {
 		delete(wl.index, wl.allocator)
 		delete(wl.shape, wl.allocator)
 	}
+	key_alloc := wl.allocator.procedure != nil ? wl.allocator : context.allocator
 	for k in wl.learned {
-		delete(k, wl.allocator)
+		delete(k, key_alloc)
 	}
 	delete(wl.learned)
 	wl^ = {}
@@ -387,7 +392,7 @@ word_list_check :: proc(wl: ^Word_List, word: string) -> bool {
 	if _, found := word_list_find(wl, w); found {
 		return true
 	}
-	if w in wl.learned {
+	if word_list_learned(wl, w) {
 		return true
 	}
 	if spell_is_capitalized(w) {
@@ -397,7 +402,7 @@ word_list_check :: proc(wl: ^Word_List, word: string) -> bool {
 			if _, found := word_list_find(wl, lw); found {
 				return true
 			}
-			if lw in wl.learned {
+			if word_list_learned(wl, lw) {
 				return true
 			}
 		}
@@ -412,7 +417,8 @@ word_list_learn :: proc(wl: ^Word_List, word: string) -> bool {
 	if !ok {
 		return false
 	}
-	if w in wl.learned {
+	at, found := slice.binary_search(wl.learned[:], w)
+	if found {
 		return true
 	}
 	alloc := wl.allocator.procedure != nil ? wl.allocator : context.allocator
@@ -420,14 +426,20 @@ word_list_learn :: proc(wl: ^Word_List, word: string) -> bool {
 	if err != nil {
 		return false
 	}
-	if wl.learned == nil {
-		wl.learned = make(map[string]struct{})
+	if wl.learned.allocator.procedure == nil {
+		wl.learned.allocator = alloc
 	}
-	if _, merr := map_insert(&wl.learned, key, struct{}{}); merr != nil {
+	if _, ierr := inject_at(&wl.learned, at, key); ierr != nil {
 		delete(key, alloc)
 		return false
 	}
 	return true
+}
+
+@(private = "file")
+word_list_learned :: proc(wl: ^Word_List, w: string) -> bool {
+	_, found := slice.binary_search(wl.learned[:], w)
+	return found
 }
 
 @(private = "file")
