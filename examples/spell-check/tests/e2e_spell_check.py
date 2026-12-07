@@ -190,7 +190,10 @@ class Fixture:
         return line
 
     def client(self, *args, check=True):
-        r = subprocess.run([str(self.client_bin), self.sock, *args], capture_output=True, text=True, timeout=10)
+        # Explicit UTF-8: the reply carries field text, and Windows would
+        # otherwise decode with the locale's code page.
+        r = subprocess.run([str(self.client_bin), self.sock, *args], capture_output=True, timeout=10,
+                           encoding="utf-8", errors="strict")
         if check:
             assert r.returncode == 0, (args, r.stdout, r.stderr)
         return json.loads(r.stdout) if r.stdout.strip().startswith("{") else {"ok": False, "raw": r.stdout + r.stderr}
