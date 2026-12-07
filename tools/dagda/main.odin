@@ -9,6 +9,7 @@ import "core:strconv"
 import "core:strings"
 import "dagda:dagda/driver"
 import "dagda:tools/devloop"
+import "dagda:tools/verify"
 
 // The release version; snapshots override it with -define:DAGDA_VERSION=...
 DAGDA_VERSION :: #config(DAGDA_VERSION, "0.6.0")
@@ -92,6 +93,9 @@ usage :: proc() {
   version
   new NAME [--dagda PATH]                      start a project (see docs/dev-loop.md)
   dev [DIR] [-- APP_ARGS...]                   rebuild and restart on change
+  verify [DIR] [options]                       build, run every test in light and dark, at
+                                               several widths and text scales; check names,
+                                               roles and clipped text (see docs/verify.md)
 
 target:   --socket PATH | --pid N | --app NAME | --window TEXT  [--latest] [--wait SECONDS]
 selector: --id N | --role ROLE | --text TEXT   (combine to narrow)
@@ -118,7 +122,7 @@ run :: proc(args: []string) -> int {
 	for lead < len(args) && args[lead] == "--json" {
 		lead += 1
 	}
-	if lead < len(args) && (args[lead] == "new" || args[lead] == "dev") {
+	if lead < len(args) && (args[lead] == "new" || args[lead] == "dev" || args[lead] == "verify") {
 		rest := args[lead + 1:]
 		if lead > 0 {
 			forwarded := make([dynamic]string, 0, len(rest) + 1)
@@ -126,7 +130,11 @@ run :: proc(args: []string) -> int {
 			append(&forwarded, ..rest)
 			rest = forwarded[:]
 		}
-		return args[lead] == "new" ? devloop.cmd_new(rest) : devloop.cmd_dev(rest)
+		switch args[lead] {
+		case "new":    return devloop.cmd_new(rest)
+		case "verify": return verify.cmd_verify(rest)
+		}
+		return devloop.cmd_dev(rest)
 	}
 	switch args[0] {
 	case "help", "-h", "--help":

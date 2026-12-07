@@ -16,7 +16,7 @@ import sdl "vendor:sdl3"
 // memory, so a capture shows what a person would see in the window.
 
 run_is_headless :: proc(opts: Run_Options) -> bool {
-	return len(opts.snap_path) > 0 || len(opts.tree_path) > 0
+	return len(opts.snap_path) > 0 || len(opts.tree_path) > 0 || (len(opts.final_frame_dir) > 0 && len(opts.script_path) == 0)
 }
 
 // HEADLESS_SETTLE_EVENTS bounds the events a headless run handles after
@@ -161,6 +161,9 @@ host_headless :: proc(h: ^Host, opts: Run_Options) -> int {
 			fmt.eprintf("could not write snapshot %s\n", opts.snap_path)
 			code = 1
 		}
+	}
+	if len(opts.final_frame_dir) > 0 && !host_write_final_frame(h, opts.final_frame_dir) {
+		code = 1
 	}
 	return code
 }

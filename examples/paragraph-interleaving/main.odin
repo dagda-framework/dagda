@@ -13,6 +13,13 @@ HEADING :: dagda.Object_Id(1)
 FIRST :: dagda.Object_Id(2)
 WRITER :: dagda.Object_Id(3)
 INSERTED :: dagda.Object_Id(4)
+STATUS :: dagda.Object_Id(5)
+NOTE :: dagda.Object_Id(6)
+
+// Built with -define:VERIFY_CLIPPED_LABEL=true, the window also shows a note
+// whose text is too long for its box, clipped at its edge: the label that
+// `dagda verify` must report (#165, docs/verify.md). A normal build has none.
+VERIFY_CLIPPED_LABEL :: #config(VERIFY_CLIPPED_LABEL, false)
 
 Field :: struct {
 	text: string,
@@ -22,7 +29,7 @@ Field :: struct {
 
 State :: struct {
 	fields: [4]Field,
-	elements: [5]dagda.Canvas_Element,
+	elements: [6]dagda.Canvas_Element,
 	status: [160]u8,
 	handle: sdlhost.Rebuild_Handle,
 	worker: ^thread.Thread,
@@ -72,8 +79,15 @@ canvas :: proc(data: rawptr) -> dagda.Canvas {
 	}
 	status := fmt.bprintf(s.status[:], "starts=%d ends=%d heading_history=%d writer_history=%d",
 		s.starts, s.ends, len(s.fields[0].history), len(s.fields[2].history))
-	s.elements[count] = {info = {id = 5, role = "status"}, kind = .Label, text = status, bounds = {40, 330, 560, 52}}
-	return {size = {640, 400}, elements = s.elements[:count+1]}
+	// Wide enough for the counters to grow a digit each.
+	s.elements[count] = {info = {id = STATUS, role = "status"}, kind = .Label, text = status, bounds = {16, 330, 608, 52}}
+	count += 1
+	when VERIFY_CLIPPED_LABEL {
+		s.elements[count] = {info = {id = NOTE, role = "note"}, kind = .Label, text = "Edits from collaborators appear here as they arrive", bounds = {16, 396, 240, 48}}
+		count += 1
+		return {size = {640, 460}, elements = s.elements[:count]}
+	}
+	return {size = {640, 400}, elements = s.elements[:count]}
 }
 
 commit :: proc(data: rawptr, id: dagda.Object_Id, value: string) -> bool {
@@ -138,10 +152,22 @@ main :: proc() {
 	for value, i in initial { s.fields[i].text = strings.clone(value) }
 	ids := [?]dagda.Object_Id{HEADING, FIRST, WRITER, INSERTED}
 	edits := [?]dagda.Advertised_Edit{{object_id = HEADING, edit = "rename", argument = .Text}}
+	// Editable fields have no accessible name of their own (their text is
+	// their value), so name each for screen readers.
+	names := [?]sdlhost.Accessibility_Node{
+		{id = HEADING, name = "Heading"},
+		{id = FIRST, name = "First paragraph"},
+		{id = WRITER, name = "Your paragraph"},
+		{id = INSERTED, name = "Remote paragraph"},
+	}
+	// The note's text is clipped to its box (an explicit style clips a label
+	// to its interior) rather than painted past it.
+	styles := [?]dagda.Label_Style_Entry{{id = NOTE, style = {align = .Left}}}
 	code := sdlhost.run({
 		title = "Paragraph interleaving", width = 640, height = 400, user_data = &s,
 		canvas = canvas, rebuild_handle = &s.handle, on_composition = composition,
 		editable_text_targets = ids[:], multiline_text_targets = ids[1:],
+		accessibility_nodes = names[:], label_styles = styles[:],
 		text_edit = {enabled = true, on_commit = commit, on_undo = undo},
 		edits = driver.Edit_Source{edits = edits[:], handler = rename, validate = validate_rename, user_data = &s, revision_of = revision},
 	}, opts)

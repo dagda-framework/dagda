@@ -1,0 +1,4 @@
+test "send"
+  expect text "fixture.status" == "Draft"
+  tap "fixture.send"
+  expect text "fixture.status" == "Sent"

@@ -85,6 +85,7 @@ dagda input   text STRING
 dagda wait    [SELECTOR] [--text-is TEXT]
 dagda doctor
 dagda version
+dagda verify  [DIR] [options]
 ```
 
 - **inspect** prints elements exactly as the app reports them (`--tree`
@@ -107,6 +108,10 @@ dagda version
 - **wait** succeeds once the app (and the element, and its text) is there.
 - **capture** writes a PNG of the window or one element ([capture.md](capture.md)).
 - **doctor** checks what building and running an app needs (below).
+- **verify** builds an app and runs its first frame and every test script in
+  light and dark, at several widths and text scales. It then checks
+  accessible names and roles and clipped text, and writes one report
+  ([verify.md](verify.md)).
 
 Without `--json` the output is a short human summary. Each command uses
 one connection; `--timeout SECONDS` (default 10) bounds each reply.

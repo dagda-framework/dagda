@@ -748,6 +748,11 @@ Run_Options :: struct {
 	// (--virtual-time <ms>) and reduced-motion override (--reduced-motion).
 	virtual_time_ms: f32,
 	reduced_motion:  bool,
+	// --final-frame DIR (#165, docs/verify.md): write frame.png, tree.json
+	// and audit.json for the frame the run ends on. Alone it is a headless
+	// run like --snap; with --script the files are written once the script
+	// has finished, whether it passed or failed.
+	final_frame_dir: string,
 }
 
 parse_size_arg :: proc(s: string) -> (w: i32, h: i32, ok: bool) {
@@ -823,6 +828,9 @@ parse_cli_args :: proc(args: []string) -> (opts: Run_Options, ok: bool) {
 			opts.virtual_time_ms = vt
 		} else if arg == "--reduced-motion" {
 			opts.reduced_motion = true
+		} else if arg == "--final-frame" && i + 1 < len(args) && len(args[i + 1]) > 0 {
+			i += 1
+			opts.final_frame_dir = args[i]
 		} else {
 			return {}, false
 		}
@@ -832,6 +840,11 @@ parse_cli_args :: proc(args: []string) -> (opts: Run_Options, ok: bool) {
 		return {}, false
 	}
 	if opts.driver_auto && len(opts.socket_path) > 0 {
+		return {}, false
+	}
+	// --final-frame ends a headless run or a script; a live session has no end
+	// to write, and --snap/--tree already name their own files.
+	if len(opts.final_frame_dir) > 0 && (opts.control_stdin || len(opts.socket_path) > 0 || opts.driver_auto || len(opts.snap_path) > 0 || len(opts.tree_path) > 0) {
 		return {}, false
 	}
 	return opts, true
@@ -3951,6 +3964,12 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 			if done, code := script_tick(&script, &h); done {
 				exit_code = code
 				running = false
+				status := Final_Script_Status{path = script.path, steps = len(script.steps), passed = code == 0 && !script.failed}
+				// script.current is the step being played; a failed one did not complete.
+				status.completed = status.passed ? len(script.steps) : max(script.current - 1, 0)
+				if len(opts.final_frame_dir) > 0 && !host_write_final_frame(&h, opts.final_frame_dir, &status) {
+					exit_code = 1
+				}
 			}
 			// A script's trace is its evidence: stop at the first lost record.
 			if running && trace_failed(&tracer) {

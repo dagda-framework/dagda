@@ -342,4 +342,5 @@ order and redaction.
 - There is no image strip or video of the checkpoints yet; `snap` writes
   single PNGs.
 - `--script` cannot be combined with `--snap`/`--tree`; use `snap`/`tree`
-  steps instead.
+  steps instead, or `--final-frame DIR` for the frame the script ends on
+  ([verify.md](verify.md)).

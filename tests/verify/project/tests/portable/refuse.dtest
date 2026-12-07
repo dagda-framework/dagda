@@ -1,0 +1,3 @@
+# Fails on purpose: verify must find this root-level test and report it.
+test "the title is wrong on purpose"
+  expect text "project.title" == "Paid"
