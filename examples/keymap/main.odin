@@ -36,13 +36,15 @@ MENU_UP_ID :: dagda.Object_Id(101)
 MENU_DOWN_ID :: dagda.Object_Id(102)
 MENU_SAVE_ID :: dagda.Object_Id(103)
 MENU_KEYS_ID :: dagda.Object_Id(104)
+MENU_GO_ID :: dagda.Object_Id(105)
 
 SLIDES :: [4]string{"Intro", "Plan", "Budget", "Close"}
 
 APP_KEYMAP :: `{"bindings": [
 	{"keys": "up", "action": "outline.move_up", "context": "outline"},
 	{"keys": "down", "action": "outline.move_down", "context": "outline"},
-	{"keys": "primary-k primary-s", "action": "app.show_keymap"}
+	{"keys": "primary-k primary-s", "action": "app.show_keymap"},
+	{"keys": "ctrl-1", "action": "slide.go", "arg": "1"}
 ]}`
 
 Keymap_App :: struct {
@@ -59,9 +61,11 @@ Keymap_App :: struct {
 	editable:   [1]dagda.Object_Id,
 	scopes:     [1]dagda.Focus_Scope,
 	contexts:   [2]sdlhost.Key_Context,
-	actions:    [4]dagda.Named_Action,
-	controls:   [4]sdlhost.Action_Control,
+	actions:    [5]dagda.Named_Action,
+	controls:   [5]sdlhost.Action_Control,
 	outline:    [2]sdlhost.Menu_Item,
+	ctx:        [3]sdlhost.Menu_Item,
+	ctx_menus:  [4]sdlhost.Context_Menu,
 	file:       [1]sdlhost.Menu_Item,
 	help:       [1]sdlhost.Menu_Item,
 	menus:      [3]sdlhost.Menu,
@@ -104,6 +108,8 @@ on_action :: proc(data: rawptr, inv: sdlhost.Action_Invocation) -> bool {
 		app.selected = min(app.selected + 1, 3)
 	case "app.show_keymap":
 		app.shown += 1
+	case "slide.go":
+		if inv.arg == "1" { app.selected = 0 }
 	case:
 		return false
 	}
@@ -164,14 +170,20 @@ main :: proc() {
 		{name = "outline.move_down", label = "Move Down"},
 		{name = "app.show_keymap", label = "Keyboard Shortcuts"},
 		{name = "app.unbound", label = "Unbound"},
+		{name = "slide.go", label = "Go to Slide"},
 	}
 	app.controls = {
 		{id = MENU_UP_ID, action = "outline.move_up"},
 		{id = MENU_DOWN_ID, action = "outline.move_down"},
 		{id = MENU_KEYS_ID, action = "app.show_keymap"},
 		{id = NEXT_ID, action = "outline.move_down"},
+		{id = MENU_GO_ID, action = "slide.go", arg = "1"},
 	}
 	app.outline = {{{id = MENU_UP_ID, role = "outline.move_up"}, "Move Up", true}, {{id = MENU_DOWN_ID, role = "outline.move_down"}, "Move Down", true}}
+	// The same mapped rows on each slide's context menu, plus a context-only
+	// row whose action takes an argument: all show their active binding (#252).
+	app.ctx = {{{id = MENU_UP_ID, role = "outline.move_up"}, "Move Up", true}, {{id = MENU_DOWN_ID, role = "outline.move_down"}, "Move Down", true}, {{id = MENU_GO_ID, role = "slide.go"}, "Go to First Slide", true}}
+	for sid, i in app.slide_ids { app.ctx_menus[i] = {target_id = sid, items = app.ctx[:]} }
 	app.file = {{{id = MENU_SAVE_ID, role = "file.save"}, "Save", true}}
 	app.help = {{{id = MENU_KEYS_ID, role = "help.keys"}, "Keyboard Shortcuts", true}}
 	app.menus = {{"File", app.file[:]}, {"Outline", app.outline[:]}, {"Help", app.help[:]}}
@@ -207,6 +219,7 @@ main :: proc() {
 		editable_text_targets = app.editable[:],
 		focus_scopes          = app.scopes[:],
 		menus                 = app.menus[:],
+		context_menus         = app.ctx_menus[:],
 		menu_shortcuts        = app.shortcuts[:],
 		tooltips              = app.tooltips[:],
 		actions               = app.actions[:],

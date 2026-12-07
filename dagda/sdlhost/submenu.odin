@@ -212,11 +212,9 @@ menu_items_width :: proc(h: ^Host, items: []Menu_Item) -> f32 {
 	for item in items {
 		tw := font_measure_width(&h.font, item.text, MENU_FONT_PX)
 		row_w := math.ceil(tw) + MENU_ITEM_PAD_X * 2 + gutter + arrow
-		if h.menu.kind == .Menu_Bar {
-			if shortcut := menu_item_shortcut_label(h, item.info.id); len(shortcut) > 0 {
-				sw := font_measure_width(&h.font, shortcut, MENU_FONT_PX)
-				row_w += MENU_SHORTCUT_GAP + math.ceil(sw)
-			}
+		if shortcut := menu_item_shortcut_label(h, item.info.id); len(shortcut) > 0 {
+			sw := font_measure_width(&h.font, shortcut, MENU_FONT_PX)
+			row_w += MENU_SHORTCUT_GAP + math.ceil(sw)
 		}
 		w = max(w, row_w)
 	}

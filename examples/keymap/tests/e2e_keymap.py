@@ -29,13 +29,14 @@ import tempfile
 import threading
 import time
 from pathlib import Path
+import runpy
 
 ROOT = Path(__file__).resolve().parents[3]
 WINDOWS = sys.platform == "win32"
 MACOS = sys.platform == "darwin"
 EXE = ".exe" if WINDOWS else ""
 TIMEOUT = 10.0
-CASES = ["contexts", "standard", "sequence", "rebind", "invalid", "driver"]
+CASES = ["context", "contexts", "standard", "sequence", "rebind", "invalid", "driver"]
 ALT_UP = "Option+Up" if MACOS else "Alt+Up"
 
 
@@ -52,7 +53,7 @@ class App:
     thread reads stdout (select() on a pipe is unavailable on Windows)."""
 
     def __init__(self, binary, client, tmp, env):
-        self.client = client
+        self.client, self.tmp_dir = client, Path(tmp)
         self.socket = Path(tmp) / "keymap.sock"
         self.keymap = Path(tmp) / "user-keymap.json"
         self.err = open(Path(tmp) / "stderr.txt", "wb")
@@ -187,6 +188,33 @@ REBIND = """{"bindings": [
 
 
 def run(app, passed):
+    # context (#252): the same mapped rows on a slide's context menu render
+    # their active bindings (including the arg binding Ctrl+1), and opening
+    # the menu does not claim the binding a second time.
+    Shot = runpy.run_path(str(ROOT / "examples/label-style/tests/e2e_label_style.py"))["Shot"]
+    app.click_role("outline.slide")  # Intro
+    b = app.element("outline.slide")["bounds"]
+    app.send(f"right-click {int(b['x'] + b['width'] / 2)} {int(b['y'] + b['height'] / 2)}")
+    items = {e["id"]: e for e in app.driver("inspect")["elements"]
+             if e["bounds"]["height"] > 0 and e["id"] in (101, 102, 105)}
+    assert set(items) == {101, 102, 105}, items.keys()
+    png = app.tmp_dir / "context.png"
+    subprocess.run([str(app.client), str(app.socket), "capture", "--out", str(png)],
+                   capture_output=True, timeout=TIMEOUT, check=True)
+    shot = Shot(png, 1)
+    def hint_pixels(row):
+        x0, x1 = int(row["x"] + row["width"] - 78), int(row["x"] + row["width"] - 6)
+        y0, y1 = int(row["y"] + 4), int(row["y"] + row["height"] - 4)
+        colors = [shot.at(x, y) for y in range(y0, y1) for x in range(x0, x1)]
+        bg = max(set(colors), key=colors.count)
+        return sum(1 for c in colors if c != bg)
+    for row_id in (102, 105):  # Move Down (Down) and Go to First Slide (Ctrl+1, with arg)
+        assert hint_pixels(items[row_id]["bounds"]) > 8, row_id
+    app.key("escape")
+    app.key("down")  # the binding fires exactly once after the menu closes
+    expect_status(app, selected="Plan", last="outline.move_down/Key/Local")
+    passed.append("context")
+
     # contexts
     app.click_role("outline.slide")  # Intro: selects it and focuses the outline
     path = [e["role"] for e in app.driver("raw", '{"op":"focus"}')["path"]]

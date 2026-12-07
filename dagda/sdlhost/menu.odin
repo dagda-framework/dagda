@@ -259,7 +259,7 @@ menu_resolve_shortcut :: proc(h: ^Host, sc: Standard_Shortcut) -> (item: Menu_It
 }
 
 // menu_item_shortcut_label returns the platform shortcut text to render at the
-// trailing edge of a menu-bar item row, or "" when the item has no unique
+// trailing edge of a menu item row (menu bar or context menu), or "" when the item has no unique
 // non-conflicting binding in the current frame. Disabled items still receive
 // their shortcut label.
 //
@@ -1470,7 +1470,7 @@ menu_draw_level :: proc(h: ^Host, level: int, win_clip: sdl.Rect, scale_x, scale
 			menu_draw_fitted_label(&h.font, r, item.text, tx, ty, label_max_w, color, scale_x, scale_y, &popup_clip)
 			continue
 		}
-		shortcut := h.menu.kind == .Menu_Bar ? menu_item_shortcut_label(h, item.info.id) : ""
+		shortcut := menu_item_shortcut_label(h, item.info.id)
 		if len(shortcut) > 0 {
 			sw := math.ceil(font_measure_width(&h.font, shortcut, MENU_FONT_PX))
 			sx := max(popup.x + popup.width - MENU_ITEM_PAD_X - sw, popup.x + 2)
