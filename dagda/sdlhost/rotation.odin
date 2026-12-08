@@ -29,7 +29,7 @@ host_resolve_rotations :: proc(h: ^Host) -> bool {
 		// hit-testing and painting always agree (Button, Frame, Handle are
 		// always axis-aligned).
 		switch el.kind {
-		case .Rectangle, .Ellipse, .Line, .Image, .Label:
+		case .Rectangle, .Ellipse, .Line, .Image, .Path, .Label:
 		case .Button, .Frame, .Handle:
 			continue
 		}

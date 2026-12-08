@@ -70,6 +70,7 @@ kind_name :: proc(kind: dagda.Element_Kind) -> string {
 	case .Ellipse:    return "ellipse"
 	case .Line:       return "line"
 	case .Image:      return "image"
+	case .Path:       return "path"
 	}
 	return "unknown"
 }
@@ -360,6 +361,52 @@ write_color_picker :: proc(b: ^strings.Builder, frame: dagda.Frame, el: dagda.Re
 // dagda.Source_Location). Elements without one omit the key, so existing
 // inspect consumers see no change. This shape is the schema other tools
 // consume (e.g. `dagda verify`, #165).
+// write_gradient adds "fill":{"kind":"linear"|"radial",...,"stops":[...]}
+// when the frame carries a resolved gradient for this element (#264). Elements
+// without a gradient omit the key, so existing inspect consumers see no change.
+write_gradient :: proc(b: ^strings.Builder, frame: dagda.Frame, el: dagda.Resolved_Element) {
+	g, ok := dagda.gradient_of(frame, el.info.id)
+	if !ok {
+		return
+	}
+	strings.write_string(b, ",\"fill\":{\"kind\":")
+	switch g.kind {
+	case .Linear:
+		write_json_string(b, "linear")
+		strings.write_string(b, ",\"angle_degrees\":")
+		write_f32_exact(b, g.angle_degrees)
+	case .Radial:
+		write_json_string(b, "radial")
+		strings.write_string(b, ",\"center\":{\"x\":")
+		write_f32_exact(b, g.center.x)
+		strings.write_string(b, ",\"y\":")
+		write_f32_exact(b, g.center.y)
+		strings.write_string(b, "},\"radius\":")
+		write_f32_exact(b, g.radius)
+	}
+	strings.write_string(b, ",\"stops\":[")
+	buf: [9]u8
+	for s, i in g.stops {
+		if i > 0 {
+			strings.write_byte(b, ',')
+		}
+		strings.write_string(b, "{\"position\":")
+		write_f32_exact(b, s.position)
+		strings.write_string(b, ",\"color\":")
+		write_json_string(b, dagda.color_hex(buf[:], s.color, s.color.a < 255))
+		strings.write_string(b, ",\"rgba\":[")
+		strings.write_int(b, int(s.color.r))
+		strings.write_byte(b, ',')
+		strings.write_int(b, int(s.color.g))
+		strings.write_byte(b, ',')
+		strings.write_int(b, int(s.color.b))
+		strings.write_byte(b, ',')
+		strings.write_int(b, int(s.color.a))
+		strings.write_string(b, "]}")
+	}
+	strings.write_string(b, "]}")
+}
+
 write_source :: proc(b: ^strings.Builder, frame: dagda.Frame, el: dagda.Resolved_Element) {
 	when !dagda.SOURCE_LOCATIONS_ENABLED {
 		return
@@ -485,6 +532,7 @@ write_resolved_element :: proc(b: ^strings.Builder, frame: dagda.Frame, el: dagd
 		strings.write_string(b, ",\"rotation\":")
 		write_f32_exact(b, angle)
 	}
+	write_gradient(b, frame, el)
 	strings.write_string(b, ",\"actions\":[")
 	first := true
 	if .Activate in el.actions {

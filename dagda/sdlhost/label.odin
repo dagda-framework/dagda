@@ -144,7 +144,8 @@ label_draw :: proc(h: ^Host, bounds: dagda.Rect, text: string, raw_style: dagda.
 	styled := dagda.label_style_is_set(style)
 	rect_px := scale_frect({x = bounds.x, y = bounds.y, w = bounds.width, h = bounds.height}, scale_x, scale_y)
 	pal := host_palette(h)
-	if (style.box.? or_else .Box) == .Box {
+	_, has_grad := dagda.gradient_of(h.frame, id)
+	if (!has_id || !has_grad) && (style.box.? or_else .Box) == .Box {
 		old_blend: sdl.BlendMode
 		if opacity < 1 {
 			sdl.GetRenderDrawBlendMode(r, &old_blend)
