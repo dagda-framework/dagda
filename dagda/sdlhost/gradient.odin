@@ -7,12 +7,21 @@ import sdl "vendor:sdl3"
 
 // Gradient fills and closed-path polygons for canvas graphics (#264).
 //
-// Gradients are rasterized deterministically in physical pixels into cached
-// RGBA32 textures blitted 1:1 with SDL_SCALEMODE_NEAREST and
-// SDL_BLENDMODE_BLEND. This guarantees identical pixels on SDL3's software and
-// GPU renderers (OpenGL, OpenGLES2, Vulkan, Metal, D3D11), exact PNG capture
-// (--snap / --final-frame / driver capture), and stable appearance across 1x
-// and 2x display scales.
+// Opaque gradients are rasterized deterministically in physical pixels into
+// cached RGBA32 textures blitted 1:1 with SDL_SCALEMODE_NEAREST and
+// SDL_BLENDMODE_BLEND (zero readback on both software and GPU renderers).
+//
+// Translucent gradients (stops with 0 < a < 255, transitions between a == 0
+// and a == 255, or element opacity < 1) on the window render target use a
+// clipped backbuffer readback over draw_clip (which can cover the full window
+// for a full-window translucent fill) on both software and GPU renderers,
+// composite with exact IEEE-754 / 255.0 blending, and blit with
+// SDL_BLENDMODE_NONE. Caching retains the rasterized source pixels to avoid
+// re-rasterization on redraws (not the backbuffer readback). This guarantees
+// bit-identical pixels across SDL3's software renderer, hardware GPU renderers
+// (OpenGL, OpenGLES2, Vulkan, Metal, D3D11), and Mesa llvmpipe, exact PNG
+// capture (--snap / --final-frame / driver capture), and stable appearance
+// across 1x and 2x display scales.
 
 // Element_Path supplies the closed polygon vertices for a .Path canvas element
 // in local normalized element coordinates (0..1 of the element's bounds, just
@@ -46,7 +55,7 @@ Gradient_Cache_Key :: struct {
 @(private = "package")
 Gradient_Cache_Entry :: struct {
 	texture:         ^sdl.Texture,
-	sw_pixels:       []u8, // retained only for software renderer + translucent fills
+	sw_pixels:       []u8, // cached source RGBA32 pixels for translucent window-target fills
 	bytes:           i64,  // pixel payload size (w * h * 4)
 	has_translucent: bool,
 	last_use:        u64,
@@ -328,12 +337,6 @@ polygon_scanline_xs :: proc(pts: []sdl.FPoint, y: f32, xs: ^[dynamic]f32) {
 }
 
 @(private = "file")
-renderer_is_software :: proc(r: ^sdl.Renderer) -> bool {
-	name := sdl.GetRendererName(r)
-	return name != nil && string(name) == "software"
-}
-
-@(private = "file")
 gradient_has_translucent :: proc(grad: dagda.Gradient, opacity: f32) -> bool {
 	if opacity < 1 {
 		return true
@@ -354,14 +357,15 @@ gradient_has_translucent :: proc(grad: dagda.Gradient, opacity: f32) -> bool {
 	return has_opaque && has_zero
 }
 
-// software_blend_exact composites a translucent RGBA32 gradient buffer over
-// the software renderer's RAM backbuffer using exact IEEE-754 / 255.0 blending
-// (matching GPU GL_SRC_ALPHA / GL_ONE_MINUS_SRC_ALPHA rounding instead of
-// SDL_BlitSurface's >> 8 integer approximation). Only called on the software
-// renderer and bounded strictly to draw_clip (never touches GPU renderers or
-// the full scene).
+// gradient_blend_exact composites a translucent RGBA32 gradient buffer over
+// the window backbuffer region draw_clip (which may cover the full window for
+// a full-window translucent fill) via clipped readback on both software and
+// GPU renderers, using exact IEEE-754 / 255.0 blending and blitting with
+// SDL_BLENDMODE_NONE. Opaque gradients stay on the cached texture path without
+// readback. This eliminates driver-specific 8-bit GL_SRC_ALPHA rounding
+// differences across SDL software, hardware OpenGL, and Mesa llvmpipe (#264).
 @(private = "file")
-software_blend_exact :: proc(r: ^sdl.Renderer, draw_clip: sdl.Rect, src_rgba: []u8) -> bool {
+gradient_blend_exact :: proc(r: ^sdl.Renderer, draw_clip: sdl.Rect, src_rgba: []u8) -> bool {
 	cw, ch := int(draw_clip.w), int(draw_clip.h)
 	if cw <= 0 || ch <= 0 || len(src_rgba) < cw * ch * 4 {
 		return false
@@ -519,11 +523,11 @@ draw_gradient_fill :: proc(
 
 	h.gradient_cache.tick += 1
 	dst := sdl.FRect{f32(draw_clip.x), f32(draw_clip.y), f32(draw_clip.w), f32(draw_clip.h)}
-	sw_exact := renderer_is_software(r) && sdl.GetRenderTarget(r) == nil && gradient_has_translucent(grad, opacity)
+	exact_blend := sdl.GetRenderTarget(r) == nil && gradient_has_translucent(grad, opacity)
 	if entry, cached := &h.gradient_cache.entries[key]; cached {
 		entry.last_use = h.gradient_cache.tick
-		if sw_exact && len(entry.sw_pixels) == cw * ch * 4 {
-			if software_blend_exact(r, draw_clip, entry.sw_pixels) {
+		if exact_blend && len(entry.sw_pixels) == cw * ch * 4 {
+			if gradient_blend_exact(r, draw_clip, entry.sw_pixels) {
 				return true
 			}
 		}
@@ -683,7 +687,7 @@ draw_gradient_fill :: proc(
 	entry_bytes := i64(cw) * i64(ch) * 4
 	can_cache := entry_bytes <= GRADIENT_CACHE_MAX_BYTES
 
-	if sw_exact && software_blend_exact(r, draw_clip, pixels) {
+	if exact_blend && gradient_blend_exact(r, draw_clip, pixels) {
 		if can_cache {
 			gradient_cache_evict_id(&h.gradient_cache, el.info.id)
 			if _, merr := map_insert(&h.gradient_cache.entries, key, Gradient_Cache_Entry{

@@ -135,7 +135,7 @@ label_line_count :: proc(text: string) -> int {
 // single-line and multiline paths, so overflow never paints outside its box.
 // The canvas clip set by host_draw and the output scale always apply.
 @(private = "package")
-label_draw :: proc(h: ^Host, bounds: dagda.Rect, text: string, raw_style: dagda.Label_Style, scale_x, scale_y: f32, id: dagda.Object_Id = 0, has_id := false, opacity: f32 = 1) {
+label_draw :: proc(h: ^Host, bounds: dagda.Rect, text: string, raw_style: dagda.Label_Style, scale_x, scale_y: f32, id: dagda.Object_Id = 0, has_id := false, opacity: f32 = 1, skip_gradient := false) {
 	if opacity <= 0 {
 		return
 	}
@@ -146,7 +146,7 @@ label_draw :: proc(h: ^Host, bounds: dagda.Rect, text: string, raw_style: dagda.
 	pal := host_palette(h)
 	grad, has_grad := dagda.gradient_of(h.frame, id)
 	has_label_grad := has_id && has_grad
-	if has_label_grad {
+	if has_label_grad && !skip_gradient {
 		bg_clip := canvas_clip_rect(rect_px)
 		prev_clip: sdl.Rect
 		if sdl.RenderClipEnabled(r) {

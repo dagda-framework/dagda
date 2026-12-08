@@ -538,3 +538,102 @@ test_gradient_cache_reuse_eviction_and_byte_budget :: proc(t: ^testing.T) {
 	}
 	testing.expect(t, len(h.gradient_cache.entries) <= 2)
 }
+
+@(test)
+test_gradient_rotated_and_faded_label_single_pass_alpha :: proc(t: ^testing.T) {
+	sync.mutex_guard(&sdl_test_mu)
+	surface := sdl.CreateSurface(320, 180, .RGBA8888)
+	if !testing.expect(t, surface != nil) { return }
+	defer sdl.DestroySurface(surface)
+	renderer := sdl.CreateSoftwareRenderer(surface)
+	if !testing.expect(t, renderer != nil) { return }
+	defer sdl.DestroyRenderer(renderer)
+
+	BG :: dagda.Color{40, 80, 160, 255}
+	// Constant translucent white (a=128) gradient to check exact single-pass alpha blend
+	// (no double-blending through intermediate target textures).
+	alpha_stops := [2]dagda.Gradient_Stop{
+		{position = 0, color = {255, 255, 255, 128}},
+		{position = 1, color = {255, 255, 255, 128}},
+	}
+	elems := [3]dagda.Canvas_Element{
+		{info = {1, "bg"}, kind = .Rectangle, bounds = {0, 0, 320, 180}},
+		{info = {2, "rot.nobox"}, kind = .Label, text = "", bounds = {20, 30, 120, 120}},
+		{info = {3, "fade.edit"}, kind = .Label, text = "", bounds = {170, 30, 120, 120}},
+	}
+	graphics := [1]Graphic{
+		{id = 1, fill = BG},
+	}
+	grads := [2]dagda.Element_Gradient{
+		{id = 2, gradient = {kind = .Linear, angle_degrees = 90, stops = alpha_stops[:]}},
+		{id = 3, gradient = {kind = .Linear, angle_degrees = 90, stops = alpha_stops[:]}},
+	}
+	rotations := [1]dagda.Element_Rotation{
+		{id = 2, angle_degrees = 90},
+	}
+	label_styles := [1]dagda.Label_Style_Entry{
+		{id = 2, style = {box = .None}},
+	}
+	editable := [1]dagda.Object_Id{3}
+	commit :: proc(data: rawptr, id: dagda.Object_Id, text: string) -> bool { return true }
+
+	a := Grad_Test_App{
+		canvas_size = {320, 180},
+		elements    = elems[:],
+		graphics    = graphics[:],
+		gradients   = grads[:],
+		rotations   = rotations[:],
+	}
+	h: Host
+	h.renderer = renderer
+	h.viewport = {320, 180}
+	h.app = {
+		title                 = "grad-rot-fade-test",
+		width                 = 320,
+		height                = 180,
+		user_data             = &a,
+		canvas                = grad_test_canvas,
+		graphics              = a.graphics,
+		gradients             = a.gradients,
+		rotations             = a.rotations,
+		label_styles          = label_styles[:],
+		editable_text_targets = editable[:],
+		text_edit             = {enabled = true, on_commit = commit},
+	}
+	defer {
+		text_edit_destroy(&h.text_edit)
+		grad_test_destroy(&h)
+	}
+	if !testing.expect(t, host_rebuild_frame(&h)) { return }
+
+	// 1. Rotated 90° no-box translucent label: exact single-pass blend of a=128 white over BG.
+	host_draw(&h)
+	testing.expect(t, sdl.FlushRenderer(renderer))
+	fa := f32(128) / 255.0
+	want_rot := dagda.Color{
+		r = u8(math.floor(255.0 * fa + f32(BG.r) * (1.0 - fa) + 0.5)),
+		g = u8(math.floor(255.0 * fa + f32(BG.g) * (1.0 - fa) + 0.5)),
+		b = u8(math.floor(255.0 * fa + f32(BG.b) * (1.0 - fa) + 0.5)),
+		a = 255,
+	}
+	testing.expect_value(t, grad_read_pixel(surface, 80, 90), want_rot)
+
+	// 2. Non-rotated faded editable label (opacity = 0.5): draw_label_with_opacity paints
+	// gradient once onto the window with scaled alpha (round(128 * 0.5) = 64).
+	sdl.SetRenderDrawColor(renderer, BG.r, BG.g, BG.b, 255)
+	sdl.RenderClear(renderer)
+	el_edit := h.frame.elements[2]
+	edit_px := sdl.FRect{el_edit.bounds.x, el_edit.bounds.y, el_edit.bounds.width, el_edit.bounds.height}
+	testing.expect(t, draw_label_with_opacity(&h, el_edit, el_edit.bounds, edit_px, true, false, 1, 1, 0.5))
+	testing.expect(t, sdl.FlushRenderer(renderer))
+	fa_fade := f32(64) / 255.0
+	want_fade := dagda.Color{
+		r = u8(math.floor(255.0 * fa_fade + f32(BG.r) * (1.0 - fa_fade) + 0.5)),
+		g = u8(math.floor(255.0 * fa_fade + f32(BG.g) * (1.0 - fa_fade) + 0.5)),
+		b = u8(math.floor(255.0 * fa_fade + f32(BG.b) * (1.0 - fa_fade) + 0.5)),
+		a = 255,
+	}
+	testing.expect_value(t, grad_read_pixel(surface, 230, 90), want_fade)
+	// Border is preserved on the faded editable label's outer edge.
+	testing.expect(t, grad_read_pixel(surface, 230, 30) != want_fade)
+}
