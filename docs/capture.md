@@ -177,6 +177,18 @@ compare captures taken with the same `SDL_RENDER_DRIVER`. With
 `SDL_RENDER_DRIVER=software`, a driver capture of a running window is
 byte-identical to a headless `--snap` of the same state.
 
+Filled and stroked ellipses and rounded rectangles have anti-aliased edges
+(#300). A pixel the outline crosses blends the shape's colour with what lies
+under it in proportion to how much of the pixel the shape covers; a pixel the
+shape covers completely keeps exactly the shape's colour, and a pixel wholly
+outside the element's bounds is untouched. A pixel test that expects an exact
+colour should sample inside the shape, not on its outline. The blend of an
+edge pixel is done by the renderer, so a GPU renderer can differ from the
+software renderer there by one level per channel. Plain rectangles without a
+stroke, rotated shapes, gradients and paths are not anti-aliased.
+[`examples/smooth-curves`](../examples/smooth-curves/) checks every edge pixel
+of a switch track and knob at output scale 1 and 2.
+
 ## For hosts: one registry of host operations
 
 `tree` and `capture` are *host operations*: the pure frame cannot answer them.

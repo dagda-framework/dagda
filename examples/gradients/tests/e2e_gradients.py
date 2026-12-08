@@ -204,11 +204,28 @@ def main():
                 ("grad.label_bottom_strip", (480, 425, 800, 440)),
                 ("solid.default", (860, 360, 1080, 480)),
             ]
+            # The rounded corners of grad.rounded's stroke are anti-aliased
+            # (#300): their partly covered pixels are blended by each
+            # renderer's own arithmetic, which may round one level apart.
+            # Everything else, straight edges and interiors included, stays
+            # bit-exact.
+            def in_rounded_corner(x, y):
+                rx0, ry0, rx1, ry1, rad = 60, 80, 380, 240, 28
+                return (x < rx0 + rad or x >= rx1 - rad) and (y < ry0 + rad or y >= ry1 - rad)
+
             for name, (x0, y0, x1, y1) in exact_regions:
                 for y in range(y0, y1):
                     s0 = (y * w1 + x0) * 3
                     s1 = (y * w1 + x1) * 3
-                    assert gbuf[s0:s1] == b1[s0:s1], f"software vs opengl mismatch in {name} row {y}"
+                    if gbuf[s0:s1] == b1[s0:s1]:
+                        continue
+                    for x in range(x0, x1):
+                        i = (y * w1 + x) * 3
+                        diff = max(abs(gbuf[i + k] - b1[i + k]) for k in range(3))
+                        if diff == 0:
+                            continue
+                        assert name == "grad.rounded" and in_rounded_corner(x, y) and diff <= 1, (
+                            f"software vs opengl mismatch in {name} at ({x},{y}): {tuple(b1[i:i+3])} vs {tuple(gbuf[i:i+3])}")
             print("e2e_gradients: OK (1x/2x software + exact offscreen/opengl parity + driver inspect)")
         else:
             print("e2e_gradients: OK (1x/2x software + driver inspect; offscreen/opengl unavailable on this host)")

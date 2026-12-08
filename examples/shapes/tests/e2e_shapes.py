@@ -31,8 +31,11 @@ def exercise(window, scale):
     expect(160, 20, SHEET)
     expect(174, 28, SHEET)
     expect(181, 28, (240, 80, 90))
-    expect(160, 50, (240, 80, 90))
-    expect(164, 50, (30, 180, 100))
+    # One pixel in from the ellipse's leftmost point and from the stroke's
+    # inner edge: those points are anti-aliased edge pixels (#300), these are
+    # fully in the stroke and fully in the fill.
+    expect(161, 50, (240, 80, 90))
+    expect(165, 50, (30, 180, 100))
     expect(220, 20, (240, 80, 90))
     expect(220, 24, (30, 180, 100))
     for x, y in ((30, 190), (70, 160), (110, 130)):

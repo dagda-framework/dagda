@@ -229,6 +229,288 @@ paint_span :: proc(r: ^sdl.Renderer, y, left, right: f32, color: dagda.Color) {
 	sdl.RenderFillRect(r, &row)
 }
 
+// --- Anti-aliased contour rows (#300) ---------------------------------------
+//
+// draw_contour fills a rounded rectangle or ellipse one device row at a
+// time. Every pixel gets the fraction of its area inside the outer contour
+// (co) and inside the inner, stroke-free contour (ci): horizontally exact,
+// vertically sampled at CONTOUR_SUBROWS lines per row. Pixels covered on
+// every sample line are painted as solid spans in exactly the fill or stroke
+// colour; the rest (the edge pixels) blend stroke over (co-ci) of the pixel
+// and fill over ci of it with the background, so a curved or fractional edge
+// shades smoothly instead of stepping between whole pixels.
+
+CONTOUR_SUBROWS :: 16
+
+// canvas_outer_rect is every device pixel that b touches at all, where
+// canvas_clip_rect keeps only pixels whose centres lie inside b. Anti-aliased
+// contours clip to it so that an edge pixel less than half covered still
+// gets its share.
+canvas_outer_rect :: proc(b: sdl.FRect) -> sdl.Rect {
+	x0 := c.int(math.floor(b.x))
+	y0 := c.int(math.floor(b.y))
+	x1 := c.int(math.ceil(b.x + b.w))
+	y1 := c.int(math.ceil(b.y + b.h))
+	return {x = x0, y = y0, w = max(x1 - x0, 0), h = max(y1 - y0, 0)}
+}
+
+// Horizontal extent of a rounded contour (corner radii rx, ry) on the line
+// local_y below its top; ok is false when the line misses the contour.
+contour_extent :: proc(local_y, x, w, h, rx, ry: f32) -> (left, right: f32, ok: bool) {
+	if !(w > 0) || !(h > 0) || local_y < 0 || local_y >= h { return 0, 0, false }
+	inset := corner_inset(local_y, h, rx, ry)
+	if inset * 2 >= w { return 0, 0, false }
+	return x + inset, x + w - inset, true
+}
+
+// Area of the device pixel column [px, px+1) covered by [left, right) on one
+// sample line.
+@(private = "file")
+span_overlap :: proc(left, right, px: f32) -> f32 {
+	return max(0, min(right, px + 1) - max(left, px))
+}
+
+Contour_Row :: struct {
+	outer_l, outer_r, inner_l, inner_r: [CONTOUR_SUBROWS]f32,
+	outer_ok, inner_ok:                 [CONTOUR_SUBROWS]bool,
+	// Every sample line has the same extents, so only line 0 is filled in
+	// (a row on the straight sides of a rounded rectangle).
+	uniform:                            bool,
+}
+
+// contour_row_coverage reports the fraction of pixel px inside the outer
+// contour and inside the inner contour for one sampled row.
+contour_row_coverage :: proc(row: ^Contour_Row, px: f32) -> (co, ci: f32) {
+	if row.uniform {
+		if row.outer_ok[0] { co = span_overlap(row.outer_l[0], row.outer_r[0], px) }
+		if row.inner_ok[0] { ci = span_overlap(row.inner_l[0], row.inner_r[0], px) }
+		return
+	}
+	for k in 0 ..< CONTOUR_SUBROWS {
+		if row.outer_ok[k] { co += span_overlap(row.outer_l[k], row.outer_r[k], px) }
+		if row.inner_ok[k] { ci += span_overlap(row.inner_l[k], row.inner_r[k], px) }
+	}
+	return co / CONTOUR_SUBROWS, ci / CONTOUR_SUBROWS
+}
+
+// contour_edge_color is what one partially covered pixel paints: stroke over
+// (co - ci) of the pixel and fill over ci, as a colour and an alpha that a
+// blended draw composites over the background.
+contour_edge_color :: proc(co, ci: f32, fill, stroke: dagda.Color) -> (dagda.Color, bool) {
+	ws := max(0, co - ci) * f32(stroke.a) / 255
+	wf := max(0, ci) * f32(fill.a) / 255
+	alpha := ws + wf
+	if alpha <= 0 { return {}, false }
+	mix :: proc(s, f: u8, ws, wf, alpha: f32) -> u8 {
+		return u8(clamp(math.round((f32(s) * ws + f32(f) * wf) / alpha), 0, 255))
+	}
+	a := u8(clamp(math.round(min(alpha, 1) * 255), 0, 255))
+	if a == 0 { return {}, false }
+	return {mix(stroke.r, fill.r, ws, wf, alpha), mix(stroke.g, fill.g, ws, wf, alpha), mix(stroke.b, fill.b, ws, wf, alpha), a}, true
+}
+
+// Span_Runs merges spans that repeat row after row (the straight parts of
+// a contour: same columns, same colour) into one taller rectangle, so a
+// contour costs about one fill call per distinct span rather than per row.
+// Pixels of one contour never overlap, so deferring a span is safe; every
+// run is painted before paint_contour_rows returns.
+SPAN_RUNS_MAX :: 16
+
+@(private = "file")
+Span_Run :: struct {
+	x0, x1:     int,
+	y0, y1:     f32,
+	color:      dagda.Color,
+	extended:   bool,
+}
+
+@(private = "file")
+Span_Runs :: struct {
+	runs: [SPAN_RUNS_MAX]Span_Run,
+	n:    int,
+}
+
+@(private = "file")
+span_run_paint :: proc(r: ^sdl.Renderer, run: Span_Run) {
+	sdl.SetRenderDrawColor(r, run.color.r, run.color.g, run.color.b, run.color.a)
+	rect := sdl.FRect{f32(run.x0), run.y0, f32(run.x1 - run.x0), run.y1 - run.y0}
+	sdl.RenderFillRect(r, &rect)
+}
+
+// paint_pixels paints columns [x0, x1) of row y, extending the run that
+// ended on the row above with the same columns and colour if there is one.
+@(private = "file")
+paint_pixels :: proc(r: ^sdl.Renderer, runs: ^Span_Runs, y: f32, x0, x1: int, color: dagda.Color) {
+	if x1 <= x0 || color.a == 0 { return }
+	for &run in runs.runs[:runs.n] {
+		if run.x0 == x0 && run.x1 == x1 && run.y1 == y && run.color == color {
+			run.y1 = y + 1
+			run.extended = true
+			return
+		}
+	}
+	if runs.n == SPAN_RUNS_MAX {
+		span_run_paint(r, runs.runs[0])
+		copy(runs.runs[:], runs.runs[1:runs.n])
+		runs.n -= 1
+	}
+	runs.runs[runs.n] = {x0 = x0, x1 = x1, y0 = y, y1 = y + 1, color = color, extended = true}
+	runs.n += 1
+}
+
+// span_runs_end_row paints and drops every run the row just finished did
+// not extend; they cannot continue past a gap.
+@(private = "file")
+span_runs_end_row :: proc(r: ^sdl.Renderer, runs: ^Span_Runs) {
+	kept := 0
+	for i in 0 ..< runs.n {
+		run := runs.runs[i]
+		if run.extended {
+			run.extended = false
+			runs.runs[kept] = run
+			kept += 1
+		} else {
+			span_run_paint(r, run)
+		}
+	}
+	runs.n = kept
+}
+
+@(private = "file")
+span_runs_flush :: proc(r: ^sdl.Renderer, runs: ^Span_Runs) {
+	for run in runs.runs[:runs.n] { span_run_paint(r, run) }
+	runs.n = 0
+}
+
+// paint_contour_rows fills the contour b (corner radii rx, ry) on every
+// device row of rows, with a stroke band dx, dy device pixels wide. The
+// inner contour is b inset by the band; with no band it equals the outer
+// contour and the whole shape is fill. Columns outside clip are skipped.
+paint_contour_rows :: proc(r: ^sdl.Renderer, b: sdl.FRect, rx, ry, dx, dy: f32, fill, stroke: dagda.Color, rows: sdl.Rect) {
+	ib := sdl.FRect{b.x + dx, b.y + dy, b.w - 2*dx, b.h - 2*dy}
+	irx, iry := max(0, rx-dx), max(0, ry-dy)
+	if dx <= 0 && dy <= 0 { ib, irx, iry = b, rx, ry }
+	clip_x0, clip_x1 := int(rows.x), int(rows.x + rows.w)
+	runs: Span_Runs
+	defer span_runs_flush(r, &runs)
+	for iy in rows.y ..< rows.y + rows.h {
+		defer span_runs_end_row(r, &runs)
+		y := f32(iy)
+		row: Contour_Row
+		any_outer, all_outer, any_inner, all_inner := false, true, false, true
+		o_lmin, o_lmax, o_rmin, o_rmax := f32(math.F32_MAX), f32(-math.F32_MAX), f32(math.F32_MAX), f32(-math.F32_MAX)
+		i_lmin, i_lmax, i_rmin, i_rmax := f32(math.F32_MAX), f32(-math.F32_MAX), f32(math.F32_MAX), f32(-math.F32_MAX)
+		// A row wholly on the straight sides of both contours (or wholly
+		// clear of the inner one) has the same extents on every sample
+		// line: one sample is exact.
+		straight :: proc(y0, top, h, ry: f32) -> bool {
+			return y0 - top >= ry && y0 + 1 - top <= h - ry
+		}
+		clear_of :: proc(y0, top, h: f32) -> bool {
+			return y0 + 1 <= top || y0 >= top + h || !(h > 0)
+		}
+		row.uniform = straight(y, b.y, b.h, ry) && (straight(y, ib.y, ib.h, iry) || clear_of(y, ib.y, ib.h))
+		lines := row.uniform ? 1 : CONTOUR_SUBROWS
+		for k in 0 ..< lines {
+			sy := y + (f32(k) + 0.5) / CONTOUR_SUBROWS
+			if row.uniform { sy = y + 0.5 }
+			l, rr, ok := contour_extent(sy - b.y, b.x, b.w, b.h, rx, ry)
+			row.outer_l[k], row.outer_r[k], row.outer_ok[k] = l, rr, ok
+			if ok {
+				any_outer = true
+				o_lmin, o_lmax, o_rmin, o_rmax = min(o_lmin, l), max(o_lmax, l), min(o_rmin, rr), max(o_rmax, rr)
+			} else {
+				all_outer = false
+			}
+			il, ir, iok := contour_extent(sy - ib.y, ib.x, ib.w, ib.h, irx, iry)
+			row.inner_l[k], row.inner_r[k], row.inner_ok[k] = il, ir, iok
+			if iok {
+				any_inner = true
+				i_lmin, i_lmax, i_rmin, i_rmax = min(i_lmin, il), max(i_lmax, il), min(i_rmin, ir), max(i_rmax, ir)
+			} else {
+				all_inner = false
+			}
+		}
+		if !any_outer { continue }
+
+		// Columns whose coverage can vary within the row; elsewhere every
+		// sample line agrees, so a single solid span is exact. A row that
+		// some sample lines miss entirely (the top and bottom edge rows)
+		// is all edge.
+		edges: [4][2]int
+		n_edges := 0
+		add_edge :: proc(edges: ^[4][2]int, n: ^int, lo, hi: f32) {
+			edges[n^] = {int(math.floor(lo)), int(math.ceil(hi))}
+			n^ += 1
+		}
+		if !all_outer {
+			add_edge(&edges, &n_edges, o_lmin, o_rmax)
+		} else {
+			add_edge(&edges, &n_edges, o_lmin, o_lmax)
+			add_edge(&edges, &n_edges, o_rmin, o_rmax)
+		}
+		if any_inner {
+			if !all_inner {
+				add_edge(&edges, &n_edges, i_lmin, i_rmax)
+			} else {
+				add_edge(&edges, &n_edges, i_lmin, i_lmax)
+				add_edge(&edges, &n_edges, i_rmin, i_rmax)
+			}
+		}
+
+		x0 := max(int(math.floor(o_lmin)), clip_x0)
+		x1 := min(int(math.ceil(o_rmax)), clip_x1)
+		x := x0
+		for x < x1 {
+			in_edge := false
+			next_edge := x1
+			for e in edges[:n_edges] {
+				if x >= e[0] && x < e[1] { in_edge = true }
+				if e[0] > x && e[0] < next_edge { next_edge = e[0] }
+			}
+			if in_edge {
+				// Edge pixels, with runs of one colour (common on the
+				// wide top and bottom rows) merged into one span.
+				run_x, run_color, run_ok := x, dagda.Color{}, false
+				for x < x1 {
+					still_edge := false
+					for e in edges[:n_edges] {
+						if x >= e[0] && x < e[1] { still_edge = true; break }
+					}
+					if !still_edge { break }
+					co, ci := contour_row_coverage(&row, f32(x))
+					color, ok := dagda.Color{}, false
+					if co >= 1 && ci >= 1 {
+						color, ok = fill, true
+					} else if co >= 1 && ci <= 0 {
+						color, ok = stroke, true
+					} else {
+						color, ok = contour_edge_color(co, ci, fill, stroke)
+					}
+					if !run_ok || !ok || color != run_color {
+						if run_ok { paint_pixels(r, &runs, y, run_x, x, run_color) }
+						run_x, run_color, run_ok = x, color, ok
+					}
+					x += 1
+				}
+				if run_ok { paint_pixels(r, &runs, y, run_x, x, run_color) }
+				continue
+			}
+			co, ci := contour_row_coverage(&row, f32(x))
+			// A run of interior columns, solid in one colour.
+			if ci >= 1 {
+				paint_pixels(r, &runs, y, x, next_edge, fill)
+			} else if co >= 1 {
+				paint_pixels(r, &runs, y, x, next_edge, stroke)
+			}
+			x = next_edge
+		}
+	}
+}
+
+// draw_contour paints a rounded rectangle or ellipse. Edge pixels carry
+// partial alpha, so callers set BLENDMODE_BLEND (graphic_draw and the
+// toggle-button border both do) and clip to canvas_outer_rect of the bounds.
 draw_contour :: proc(r: ^sdl.Renderer, bounds: sdl.FRect, g: Graphic, ellipse: bool, sx, sy: f32, clip: sdl.Rect) {
 	b := bounds
 	rows := clip
@@ -245,7 +527,7 @@ draw_contour :: proc(r: ^sdl.Renderer, bounds: sdl.FRect, g: Graphic, ellipse: b
 		b.h *= factor
 		b.x += (bounds.w-b.w)/2
 		b.y += (bounds.h-b.h)/2
-		rows = intersect_sdl_rect(rows, canvas_clip_rect(b))
+		rows = intersect_sdl_rect(rows, canvas_outer_rect(b))
 	}
 	rx := clamp(g.corner_radius*sx, 0, b.w/2)
 	ry := clamp(g.corner_radius*sy, 0, b.h/2)
@@ -254,8 +536,7 @@ draw_contour :: proc(r: ^sdl.Renderer, bounds: sdl.FRect, g: Graphic, ellipse: b
 	dx, dy := min(b.w/2, stroke*sx), min(b.h/2, stroke*sy)
 	if pattern, dashed := dash_pattern(g, sx, sy); dashed && dx < b.w/2 && dy < b.h/2 {
 		// Strokes thinner than one device pixel still paint: the dashed
-		// band is at least one device pixel thick (the solid scanline
-		// stroke likewise paints whole pixels for sub-pixel widths).
+		// band is at least one device pixel thick.
 		bx := dx < 1 ? min(1, b.w/2) : dx
 		by := dy < 1 ? min(1, b.h/2) : dy
 		outer_buf, inner_buf: [192]sdl.FPoint
@@ -271,14 +552,9 @@ draw_contour :: proc(r: ^sdl.Renderer, bounds: sdl.FRect, g: Graphic, ellipse: b
 			// Paint the full filled contour under the dashed stroke, as
 			// the rotated geometry path does, so an off dash on any
 			// border (top included) shows the fill — and a transparent
-			// fill (paint_span with a=0) still reveals the backdrop.
+			// fill still reveals the backdrop.
 			if g.fill.a > 0 {
-				for iy in rows.y ..< rows.y + rows.h {
-					y := f32(iy)
-					local_y := y + 0.5 - b.y
-					inset := corner_inset(local_y, b.h, rx, ry)
-					paint_span(r, y, b.x + inset, b.x + b.w - inset, g.fill)
-				}
+				paint_contour_rows(r, b, rx, ry, 0, 0, g.fill, {}, rows)
 			}
 			draw_dash_band(r, outer, inner, pattern, to_fcolor(g.stroke))
 			return
@@ -286,21 +562,7 @@ draw_contour :: proc(r: ^sdl.Renderer, bounds: sdl.FRect, g: Graphic, ellipse: b
 		// Non-finite or mismatched contour geometry falls through to the
 		// solid stroke.
 	}
-	for iy in rows.y ..< rows.y + rows.h {
-		y := f32(iy)
-		local_y := y + 0.5 - b.y
-		inset := corner_inset(local_y, b.h, rx, ry)
-		left, right := b.x + inset, b.x + b.w - inset
-		if dx >= b.w/2 || local_y < dy || local_y >= b.h-dy {
-			paint_span(r, y, left, right, g.stroke)
-			continue
-		}
-		inner := dx + corner_inset(local_y-dy, b.h-2*dy, max(0,rx-dx), max(0,ry-dy))
-		inner_left, inner_right := b.x + inner, b.x + b.w - inner
-		paint_span(r, y, left, inner_left, g.stroke)
-		paint_span(r, y, inner_left, inner_right, g.fill)
-		paint_span(r, y, inner_right, right, g.stroke)
-	}
+	paint_contour_rows(r, b, rx, ry, dx, dy, g.fill, g.stroke, rows)
 }
 
 @(private = "file")
@@ -549,7 +811,14 @@ graphic_draw :: proc(h: ^Host, el: dagda.Resolved_Element, b: sdl.FRect, sx, sy:
 		aabb := dagda.rotated_aabb({b.x, b.y, b.w, b.h}, angle)
 		clip_box = {aabb.x, aabb.y, aabb.width, aabb.height}
 	}
-	clip := intersect_sdl_rect(canvas_clip_rect(clip_box), canvas_clip_rect({0,0,h.viewport.width*sx,h.viewport.height*sy}))
+	// Unrotated curved or stroked contours are anti-aliased (#300): they clip
+	// to every pixel the bounds touch, so a sliver less than half a pixel
+	// wide still gets its share. Everything else keeps the pixel-centre
+	// rule, and every shape stays inside the parent clip below.
+	aa_contour := angle == 0 && !has_grad && el.kind != .Line && el.kind != .Path &&
+		(el.kind == .Ellipse || g.corner_radius > 0 || (g.stroke.a > 0 && g.stroke_width > 0))
+	clip_of := aa_contour ? canvas_outer_rect : canvas_clip_rect
+	clip := intersect_sdl_rect(clip_of(clip_box), clip_of({0,0,h.viewport.width*sx,h.viewport.height*sy}))
 	previous: sdl.Rect
 	had_clip := sdl.RenderClipEnabled(r)
 	if had_clip {
