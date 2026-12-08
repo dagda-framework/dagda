@@ -360,7 +360,27 @@ host_highlight_audit :: proc(h: ^Host, el: dagda.Resolved_Element, out: ^[dynami
 		return
 	}
 	text_col, backdrop := host_text_colors(h, el)
-	layout := styled_text_layout_build(&h.font, h.frame, el.bounds, el.text, rich, text_col)
+	// The layout the host paints with: an editable field uses the field
+	// layout (text_edit_draw); a read-only label inherits its Label_Style
+	// size and alignment (label_draw), so a 12-point label is judged at 12
+	// points, not at the default 24.
+	layout: Styled_Text_Layout
+	if text_edit_is_target(h.app.text_edit, h.app.editable_text_targets, el.info.id) {
+		layout = styled_text_layout_build(&h.font, h.frame, el.bounds, el.text, rich, text_col)
+	} else {
+		style := dagda.label_style_of(h.frame, el.info.id)
+		zoomed := frame_element_zoomed(h.frame, el.info.id)
+		default_px: f32 = 0
+		if size, ok := dagda.label_style_font_size(style); ok {
+			default_px = size * frame_canvas_scale(h.frame, zoomed)
+		}
+		default_valign := dagda.Label_V_Align.Top
+		if dagda.label_style_is_set(style) {
+			default_valign = style.valign.? or_else (label_is_multiline(el.text) ? dagda.Label_V_Align.Top : dagda.Label_V_Align.Middle)
+		}
+		layout = styled_text_layout_build(&h.font, h.frame, el.bounds, el.text, rich, text_col,
+			default_px = default_px, default_align = style.align.? or_else dagda.Label_H_Align.Left, default_valign = default_valign)
+	}
 	defer styled_text_layout_destroy(&layout)
 	for run in layout.runs {
 		if run.is_preedit {

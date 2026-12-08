@@ -398,3 +398,32 @@ test_text_highlight_background_only_spans_skip_glyph_layout :: proc(t: ^testing.
 		testing.expect_value(t, len(s.lines), shaped_before) // no new shaping
 	}
 }
+
+// A read-only label's highlights are judged at the label's own size
+// (Label_Style.font_size, as label_draw lays it out): text at 3.36:1 fails
+// at 12 points (4.5:1 required) and passes at 26 (3:1), with a
+// background-only span that inherits both size and colour from the label.
+@(test)
+test_text_highlight_audit_uses_label_size :: proc(t: ^testing.T) {
+	sync.mutex_guard(&sdl_test_mu)
+	grey := dagda.Color{140, 140, 140, 255}
+	white := dagda.Color{255, 255, 255, 255}
+	for size in ([?]f32{12, 26}) {
+		f := HL_Fixture{text = "small or large", editable = {2}, wrap = {1, 2}, nspans = 1}
+		f.spans[0] = {start = 0, end = 5, style = {background = white}}
+		styles := [?]dagda.Label_Style_Entry{{id = 1, style = {font_size = size, color = grey}}}
+		h := hl_host(&f, nil)
+		h.app.label_styles = styles[:]
+		defer hl_host_destroy(&h)
+		if !testing.expect(t, font_init(&h.font) && host_rebuild_frame(&h)) { return }
+		el, _ := dagda.find(h.frame, 1)
+		pieces: [dynamic]Highlight_Audit
+		defer delete(pieces)
+		host_highlight_audit(&h, el, &pieces)
+		if !testing.expect_value(t, len(pieces), 1) { return }
+		p := pieces[0]
+		testing.expectf(t, p.contrast > 3 && p.contrast < 4.5, "grey on white is between 3 and 4.5 (%v)", p.contrast)
+		testing.expect_value(t, p.color, sdl.Color{140, 140, 140, 255})
+		testing.expectf(t, p.required == (size < 24 ? 4.5 : 3), "%vpt label requires %v", size, p.required)
+	}
+}
