@@ -332,3 +332,94 @@ test_path_long_polyline_lookup :: proc(t: ^testing.T) {
 		}
 	}
 }
+
+@(private = "file")
+line_clusters :: proc(count: int, width: f32, allocator := context.temp_allocator) -> (clusters: []Path_Cluster, glyphs: []Path_Glyph) {
+	clusters = make([]Path_Cluster, count, allocator)
+	glyphs = make([]Path_Glyph, count, allocator)
+	for i in 0 ..< count {
+		clusters[i] = {start = i, end = i + 1, x0 = f32(i) * width, x1 = f32(i + 1) * width}
+		glyphs[i] = {cluster = i, x = f32(i) * width + width / 2, ink = {width = 1, height = 1}}
+	}
+	return
+}
+
+@(test)
+test_path_text_offset_squeeze_and_align_window :: proc(t: ^testing.T) {
+	pts := [?]Point{{0, 0}, {100, 0}}
+	path := Text_Path(Path_Polyline{points = pts[:]})
+	clusters, glyphs := line_clusters(10, 12)
+
+	// Offset 60 on a 100pt path leaves a 40pt span: squeezing 120pt
+	// into it gives centres 62, 66, ..., 98 in every alignment (the
+	// run fills the window exactly and never piles at the endpoint).
+	for align in ([?]Path_Text_Align{.Start, .Center, .End}) {
+		layout, ok := path_text_layout(path, clusters, glyphs, 120,
+			{align = align, start_offset = 60, overflow = .Squeeze}, context.temp_allocator)
+		testing.expect(t, ok)
+		defer path_text_layout_destroy(&layout, context.temp_allocator)
+		testing.expect_value(t, len(layout.placements), 10)
+		approx(t, layout.scale, f32(1) / 3, 0.0001, "offset squeeze scale")
+		approx(t, layout.placed_width, 40, 0.001, "offset squeeze placed width")
+		for placement, i in layout.placements {
+			approx(t, placement.pos.x, 62 + f32(i) * 4, 0.001, "offset squeeze centre")
+			if i > 0 {
+				testing.expect(t, placement.pos.x > layout.placements[i - 1].pos.x, "centres must not pile")
+			}
+		}
+	}
+
+	// Without squeezing, alignment distributes only the span after the
+	// offset: first centres are 20 (Start), 25 (Center), 30 (End).
+	align_cases := [?]struct {
+		align: Path_Text_Align,
+		first: f32,
+	}{{.Start, 20}, {.Center, 25}, {.End, 30}}
+	clusters4, glyphs4 := line_clusters(4, 20)
+	for c in align_cases {
+		layout, ok := path_text_layout(path, clusters4, glyphs4, 80,
+			{align = c.align, start_offset = 10, overflow = .Clip}, context.temp_allocator)
+		testing.expect(t, ok)
+		defer path_text_layout_destroy(&layout, context.temp_allocator)
+		testing.expect_value(t, len(layout.placements), 4)
+		approx(t, layout.placements[0].pos.x, c.first, 0.001, "offset align first centre")
+		testing.expect(t, layout.placements[3].pos.x <= 100, "offset align stays in span")
+	}
+}
+
+@(test)
+test_path_text_offset_out_of_range :: proc(t: ^testing.T) {
+	pts := [?]Point{{0, 0}, {100, 0}}
+	path := Text_Path(Path_Polyline{points = pts[:]})
+	clusters, glyphs := line_clusters(10, 12)
+
+	// A negative offset clamps to the path start.
+	layout, ok := path_text_layout(path, clusters, glyphs, 120,
+		{start_offset = -20, overflow = .Squeeze}, context.temp_allocator)
+	testing.expect(t, ok)
+	defer path_text_layout_destroy(&layout, context.temp_allocator)
+	approx(t, layout.placements[0].pos.x, 5, 0.001, "negative offset clamps")
+	approx(t, layout.placements[9].pos.x, 95, 0.001, "negative offset last centre")
+
+	// At or beyond the end there is no span: Squeeze refuses
+	// positive-width text instead of scaling to the endpoint, and a
+	// non-finite offset is invalid. Clip still succeeds with every
+	// centre outside the window clipped away.
+	for off in ([?]f32{100, 1000}) {
+		bad, ok2 := path_text_layout(path, clusters, glyphs, 120,
+			{start_offset = off, overflow = .Squeeze}, context.temp_allocator)
+		testing.expect(t, !ok2)
+		testing.expect(t, bad.placements == nil)
+	}
+	bad_nan, ok3 := path_text_layout(path, clusters, glyphs, 120,
+		{start_offset = math.nan_f32(), overflow = .Squeeze}, context.temp_allocator)
+	testing.expect(t, !ok3)
+	testing.expect(t, bad_nan.placements == nil)
+
+	empty, ok4 := path_text_layout(path, clusters, glyphs, 120,
+		{start_offset = 100, overflow = .Clip}, context.temp_allocator)
+	testing.expect(t, ok4)
+	defer path_text_layout_destroy(&empty, context.temp_allocator)
+	testing.expect(t, empty.clipped)
+	testing.expect_value(t, len(empty.placements), 0)
+}

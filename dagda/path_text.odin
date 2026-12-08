@@ -260,7 +260,7 @@ Path_Text_Overflow :: enum {
 
 Path_Text_Options :: struct {
 	align:        Path_Text_Align,
-	start_offset: f32, // points along the path, applied before alignment
+	start_offset: f32, // start of the alignment window; clamped to [0, path_length]
 	side:         Path_Text_Side,
 	overflow:     Path_Text_Overflow,
 	line_height:  f32, // fallback ink height when a glyph's ink is empty
@@ -308,18 +308,30 @@ path_text_layout :: proc(
 	}
 	defer path_table_free(&table, allocator)
 	total := table.total
-	if text_width < 0 || math.is_nan(text_width) {
+	if text_width < 0 || math.is_nan(text_width) || math.is_nan(opts.start_offset) || math.is_inf(opts.start_offset) {
 		return {}, false
 	}
 	layout.path_length = total
+	// The alignment window starts at the (clamped) start offset and
+	// ends at the path end. Squeeze fits into that window, and
+	// Center/End distribute only the window's remaining length, so an
+	// offset run can never be pushed back before the offset or past
+	// the path end.
+	window_start := clamp(opts.start_offset, 0, total)
+	capacity := total - window_start
+	if opts.overflow == .Squeeze && text_width > 0 && !(capacity > 0) {
+		// No room to place positive-width text: refuse instead of
+		// scaling to zero and piling every glyph at the endpoint.
+		return {}, false
+	}
 	layout.scale = 1
-	if opts.overflow == .Squeeze && text_width > total && text_width > 0 {
-		layout.scale = total / text_width
+	if opts.overflow == .Squeeze && text_width > capacity && text_width > 0 {
+		layout.scale = capacity / text_width
 	}
 	placed := text_width * layout.scale
 	layout.placed_width = placed
-	free := total - placed
-	offset := opts.start_offset
+	free := max(capacity - placed, 0)
+	offset := window_start
 	switch opts.align {
 	case .Start:
 	case .Center:
@@ -337,7 +349,7 @@ path_text_layout :: proc(
 		c := clusters[glyph.cluster]
 		center := (c.x0 + c.x1) / 2 * layout.scale
 		s := offset + center
-		if opts.overflow == .Clip && (s < 0 || s > total) {
+		if opts.overflow == .Clip && (s < window_start || s > total) {
 			layout.clipped = true
 			continue
 		}
