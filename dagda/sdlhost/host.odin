@@ -997,6 +997,10 @@ Host :: struct {
 	// The queued request is request_focus (#284): any focusable element or
 	// scope, not only a field.
 	focus_request_any:   bool,
+	// The queued request also sets the field's selection (#290):
+	// request_text_selection or restore_text_snapshot.
+	focus_request_selection: bool,
+	focus_request_snapshot:  Text_Focus_Snapshot,
 	focus_restore_scope: bool,
 	label_styles:         [dynamic]dagda.Label_Style_Entry, // backs frame.label_styles
 	toggle_buttons:       [dynamic]dagda.Toggle_Button,     // backs frame.toggle_buttons
