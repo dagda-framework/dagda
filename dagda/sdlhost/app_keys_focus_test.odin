@@ -269,6 +269,16 @@ test_app_key_up_down_delete_precedence_fields_menu_ime :: proc(t: ^testing.T) {
 	_ = send_key(&h, sdl.K_UP, sdl.KMOD_LSHIFT)
 	_ = send_key(&h, sdl.K_DOWN, sdl.KMOD_LCTRL)
 	testing.expect_value(t, a.key_calls, 3)
+	// Ctrl+Down is the paragraph chord on Linux and Windows (#270): a
+	// single-line field is one paragraph, so it goes to the end of the text.
+	// On macOS (Option+Down there) it is consumed without moving.
+	when ODIN_OS == .Darwin {
+		testing.expect_value(t, h.text_edit.session.caret, 1)
+	} else {
+		testing.expect_value(t, h.text_edit.session.caret, len(a.single_text))
+	}
+	h.text_edit.session.anchor = 1
+	h.text_edit.session.caret = 1
 	// Plain Delete edits the text field without invoking on_key.
 	_ = send_key(&h, sdl.K_DELETE)
 	testing.expect_value(t, a.single_text, "acd")

@@ -1999,10 +1999,10 @@ parse_menu_shortcut_control_key :: proc(name: string) -> (key: sdl.Keycode, mod:
 
 // parse_editing_control_key parses an editing chord name not in
 // push_sdl_key's table: modifiers joined by '+' (ctrl, shift, alt, cmd or
-// super, primary = Ctrl or Command on macOS, word = Ctrl or Option on macOS)
-// before one of left, right, up, down, home, end, backspace or delete, and an
-// optional trailing +repeat. Examples: ctrl+shift+left, word+backspace,
-// primary+end.
+// super, primary = Ctrl or Command on macOS, word or paragraph = Ctrl or
+// Option on macOS) before one of left, right, up, down, home, end, backspace
+// or delete, and an optional trailing +repeat. Examples: ctrl+shift+left,
+// word+backspace, primary+end, paragraph+shift+down.
 @(private = "package")
 parse_editing_control_key :: proc(name: string) -> (key: sdl.Keycode, mod: sdl.Keymod, repeat_key: bool, ok: bool) {
 	seen_key := false
@@ -2034,7 +2034,7 @@ parse_editing_control_key :: proc(name: string) -> (key: sdl.Keycode, mod: sdl.K
 			} else {
 				mod |= sdl.KMOD_LCTRL
 			}
-		case "word":
+		case "word", "paragraph":
 			when ODIN_OS == .Darwin {
 				mod |= sdl.KMOD_LALT
 			} else {

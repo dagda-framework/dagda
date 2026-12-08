@@ -28,7 +28,8 @@ package sdlhost
 //
 // The chords (text_edit_chord_command) are the platform's: Ctrl on Linux and
 // Windows, Option on macOS for words; Ctrl+Home/End (Command+Home/End or
-// Command+Up/Down on macOS) for the start and end of the text. The focused
+// Command+Up/Down on macOS) for the start and end of the text; Ctrl+Up/Down
+// (Option+Up/Down on macOS) by hard paragraph (#270). The focused
 // field consumes these chords, so App.on_key does not see them. They map to
 // named editing commands so a future keymap (#178) can rebind them without
 // touching the editing code.
@@ -52,13 +53,17 @@ Text_Edit_Command :: enum {
 	Delete_Word_Forward,
 	Text_Start,
 	Text_End,
+	Paragraph_Backward,
+	Paragraph_Forward,
 }
 
 // text_edit_chord_command maps a key-down to an editing command and whether
 // Shift extends the selection. Word chords: Ctrl (Linux, Windows) or Option
 // (macOS) with Left, Right, Backspace or Delete, and no other modifier but
 // Shift for movement. Text start/end: Ctrl+Home/End, or on macOS
-// Command+Home/End and Command+Up/Down, with optional Shift.
+// Command+Home/End and Command+Up/Down, with optional Shift. Paragraphs
+// (#270): Ctrl+Up/Down (Linux, Windows) or Option+Up/Down (macOS), with
+// optional Shift and no other modifier.
 @(private = "package")
 text_edit_chord_command :: proc(key: sdl.Keycode, mod: sdl.Keymod) -> (cmd: Text_Edit_Command, extend: bool) {
 	shift := (mod & sdl.KMOD_SHIFT) != {}
@@ -90,10 +95,12 @@ text_edit_chord_command :: proc(key: sdl.Keycode, mod: sdl.Keymod) -> (cmd: Text
 		when ODIN_OS == .Darwin {
 			if whole { return .Text_Start, shift }
 		}
+		if word { return .Paragraph_Backward, shift }
 	case sdl.K_DOWN:
 		when ODIN_OS == .Darwin {
 			if whole { return .Text_End, shift }
 		}
+		if word { return .Paragraph_Forward, shift }
 	}
 	return .None, false
 }

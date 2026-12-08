@@ -2050,9 +2050,17 @@ text_edit_handle_event :: proc(
 				text_edit_move_word(te, font, frame, el, multiline, cmd == .Word_Left ? -1 : 1, extend)
 				text_edit_update_ime_area(te, window, font, frame, cfg, targets, multiline_targets)
 				res.needs_redraw = true
-			case .Text_Start, .Text_End:
+			case .Text_Start, .Text_End, .Paragraph_Backward, .Paragraph_Forward:
+				// Paragraphs are hard-break text in logical order, the same
+				// in plain, styled and single-line fields (#270).
 				te.has_preferred_x = false
-				target := cmd == .Text_Start ? 0 : len(el.text)
+				target: int
+				#partial switch cmd {
+				case .Text_Start:         target = 0
+				case .Text_End:           target = len(el.text)
+				case .Paragraph_Backward: target = dagda.paragraph_backward_offset(el.text, te.session.caret)
+				case .Paragraph_Forward:  target = dagda.paragraph_forward_offset(el.text, te.session.caret)
+				}
 				dagda.set_caret(&te.session, el.text, target, extend)
 				te.affinity, te.affinity_at = .Auto, target
 				text_edit_update_ime_area(te, window, font, frame, cfg, targets, multiline_targets)
