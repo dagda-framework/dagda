@@ -19,6 +19,13 @@ Pointer_Event :: struct {
 	target_id:  dagda.Object_Id,
 	point:      dagda.Point,
 	region:     Edge_Region, // captured at press; Interior for ordinary gestures
+	// Modifiers held when the gesture's press arrived (#259), in event order:
+	// keys whose down/up events were dispatched before the press, never later
+	// queued ones. Captured at press like region: Move, Release and Cancel
+	// repeat them, so pressing or releasing Shift mid-drag does not change
+	// what the gesture means. Ctrl is Control on every platform; GUI is
+	// Command on macOS.
+	modifiers:  Key_Mods,
 }
 
 @(thread_local, private = "file")
@@ -45,6 +52,7 @@ Pointer_State :: struct {
 	last_point:  dagda.Point,
 	moved:       bool,
 	region:      Edge_Region,
+	modifiers:   Key_Mods,
 	use_zoom:    bool,
 	// The press target was disabled during the gesture (#243): the release
 	// still reaches App.on_pointer, but never activates it, even if it was
@@ -80,6 +88,7 @@ pointer_cancel :: proc(
 	pe := Pointer_Event{
 		phase      = .Cancel,
 		region     = p.region,
+		modifiers  = p.modifiers,
 		has_target = p.has_target,
 		target_id  = p.target_id,
 		point      = p.last_point,
@@ -124,6 +133,7 @@ pointer_handle_event :: proc(
 	handler: Pointer_Handler,
 	user_data: rawptr,
 	press_region: Edge_Region = .Interior,
+	press_modifiers: Key_Mods = {},
 ) -> (res: Pointer_Result) {
 	if !frame.has_canvas || handler == nil {
 		return {}
@@ -158,6 +168,7 @@ pointer_handle_event :: proc(
 			p.has_target = hit
 			p.target_id = hit ? id : 0
 			p.region = press_region
+			p.modifiers = press_modifiers
 			p.press_point = canvas_p
 			p.last_point = canvas_p
 			p.moved = false
@@ -168,6 +179,7 @@ pointer_handle_event :: proc(
 			changed := handler(user_data, {
 				phase      = .Press,
 				region     = p.region,
+				modifiers  = p.modifiers,
 				has_target = hit,
 				target_id  = p.target_id,
 				point      = canvas_p,
@@ -206,6 +218,7 @@ pointer_handle_event :: proc(
 		res.changed = handler(user_data, {
 			phase      = .Move,
 			region     = p.region,
+			modifiers  = p.modifiers,
 			has_target = p.has_target,
 			target_id  = p.target_id,
 			point      = canvas_p,
@@ -231,6 +244,7 @@ pointer_handle_event :: proc(
 			pe := Pointer_Event{
 				phase      = .Release,
 				region     = p.region,
+				modifiers  = p.modifiers,
 				has_target = had_target,
 				target_id  = target_id,
 				point      = canvas_p,

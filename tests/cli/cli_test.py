@@ -213,6 +213,16 @@ def test_commands(e: Env, counter):
     rc, out, _ = e.dagda("input", "click", *pid, "--x", str(bx), "--y", str(by), "--json")
     rc2, out2, _ = e.dagda("wait", *pid, "--role", "counter.value", "--text-is", str(before + 2), "--json")
     check("input click by coordinates", rc == 0 and rc2 == 0, (out, out2))
+    # Modified clicks (#259): the app reads the names; a bad one queues nothing.
+    rc, out, _ = e.dagda("input", "click", *pid, "--role", "counter.increment", "--modifiers", "ctrl+shift", "--json")
+    rc2, out2, _ = e.dagda("wait", *pid, "--role", "counter.value", "--text-is", str(before + 3), "--json")
+    check("input click --modifiers", rc == 0 and rc2 == 0 and out["result"].get("modifiers") == "ctrl+shift", (out, out2))
+    rc, out, _ = e.dagda("input", "click", *pid, "--role", "counter.increment", "--modifiers", "hyper", "--json")
+    check("input click --modifiers hyper: Malformed_Request", rc == 1 and error_of(out).get("app_error") == "Malformed_Request", out)
+    rc, out, _ = e.dagda("inspect", *pid, "--role", "counter.value", "--json")
+    check("a refused modified click queued nothing", out["result"]["elements"][0]["text"] == str(before + 3), out)
+    rc, out, _ = e.dagda("input", "key", "enter", *pid, "--modifiers", "ctrl", "--json")
+    check("--modifiers on a key: Bad_Arguments", rc != 0 and error_of(out).get("code") == "Bad_Arguments", out)
 
     rc, out, _ = e.dagda("wait", *pid, "--role", "counter.value", "--text-is", "999", "--wait", "0.5", "--json")
     check("wait --text-is times out with No_Element", rc == 1 and error_of(out).get("code") == "No_Element", out)

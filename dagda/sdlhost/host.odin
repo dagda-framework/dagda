@@ -594,6 +594,21 @@ App :: struct {
 	// blur behavior. Pressing another editable field follows existing field-switch
 	// and IME rules; open menus and captured pointer gestures keep precedence.
 	keep_text_focus_on_press: proc(user_data: rawptr, hit: Hover_Event) -> bool,
+	// Optional opt-in (#259) called on the host thread on a left mouse press
+	// with at least one modifier held (Key_Mods: Shift, Ctrl, Alt,
+	// GUI) inside the interior of an editable canvas label, before the host's
+	// default text handling. Return true to claim the press: the host then
+	// blurs any focused field (cancelling an active IME composition, as any
+	// blur does), places no caret, starts no text selection, and delivers the
+	// gesture to App.on_pointer as an ordinary Interior Press, Move and
+	// Release carrying the same modifiers. Return false (or leave nil) for the
+	// default: Shift extends the field's selection and other modifiers place
+	// the caret as a plain press does. Plain presses, edge-zone presses
+	// (borders and handles, which already reach App.on_pointer), presses
+	// outside editable labels, open menus and popups, modal traps and captured
+	// gestures never consult it. Every Pointer_Event reports its press's
+	// modifiers whether or not this is set.
+	claim_modified_press: proc(user_data: rawptr, hit: Hover_Event, modifiers: Key_Mods) -> bool,
 	// Left and Right in an editable field move the caret by one grapheme
 	// cluster. .Visual (the default, as on macOS and Windows) moves it
 	// visually left or right, crossing direction runs in bidirectional text;
@@ -920,6 +935,9 @@ Host :: struct {
 	perf:          Perf_State,
 	lshift_held:   bool,
 	rshift_held:   bool,
+	// Ctrl, Alt and Gui keys the host has seen go down and not up (#259),
+	// tracked like the Shift keys above so injected key events count.
+	mods_held:     bit_set[Held_Modifier_Key; u8],
 	clipboard:               Clipboard,
 	mem_clipboard:           Memory_Clipboard,
 	queued_control_cstrs:    [dynamic]cstring,
@@ -1691,11 +1709,12 @@ host_render :: proc(h: ^Host, screenshot_path := "") -> bool {
 	return ok
 }
 
-push_sdl_button_clicks :: proc(window: ^sdl.Window, x, y: f32, down: bool, button: u8, clicks: u8) -> bool {
+push_sdl_button_clicks :: proc(window: ^sdl.Window, x, y: f32, down: bool, button: u8, clicks: u8, which: sdl.MouseID = 0) -> bool {
 	win_id := sdl.GetWindowID(window)
 	ev: sdl.Event
 	ev.type = down ? .MOUSE_BUTTON_DOWN : .MOUSE_BUTTON_UP
 	ev.button.windowID = win_id
+	ev.button.which = which
 	ev.button.button = button
 	ev.button.down = down
 	ev.button.clicks = clicks
@@ -1743,27 +1762,138 @@ push_sdl_right_click :: proc(window: ^sdl.Window, x, y: f32) -> bool {
 	return push_sdl_button_kind(window, x, y, false, sdl.BUTTON_RIGHT)
 }
 
-push_sdl_shift_key :: proc(window: ^sdl.Window, down: bool) -> bool {
+@(private = "package")
+modifier_keycode :: proc(m: Key_Mod) -> (sdl.Keycode, sdl.Keymod) {
+	switch m {
+	case .Shift: return sdl.K_LSHIFT, sdl.KMOD_LSHIFT
+	case .Ctrl:  return sdl.K_LCTRL, sdl.KMOD_LCTRL
+	case .Alt:   return sdl.K_LALT, sdl.KMOD_LALT
+	case .GUI:   return sdl.K_LGUI, sdl.KMOD_LGUI
+	}
+	return 0, {}
+}
+
+// push_sdl_modifier_key injects one real left modifier key event; mod is the
+// whole modifier state after it, as SDL reports on its own key events.
+@(private = "package")
+push_sdl_modifier_key :: proc(window: ^sdl.Window, m: Key_Mod, down: bool, mod: sdl.Keymod) -> bool {
+	key, _ := modifier_keycode(m)
 	ev: sdl.Event
 	ev.type = down ? .KEY_DOWN : .KEY_UP
 	ev.key.windowID = sdl.GetWindowID(window)
-	ev.key.key = sdl.K_LSHIFT
-	ev.key.mod = down ? sdl.KMOD_LSHIFT : {}
+	ev.key.key = key
+	ev.key.mod = mod
 	ev.key.down = down
 	return sdl.PushEvent(&ev)
 }
 
-// push_sdl_shift_click injects real SDL Shift key-down, mouse click, and Shift
-// key-up events into SDL3's event queue so automated tests exercise the actual
-// host modifier and mouse dispatch path.
-push_sdl_shift_click :: proc(window: ^sdl.Window, x, y: f32) -> bool {
-	if !push_sdl_shift_key(window, true) {
-		return false
+// push_sdl_modifiers injects key-down (down=true, in Shift, Ctrl, Alt, Gui
+// order) or key-up (reverse order) events for every modifier in mods.
+@(private = "package")
+push_sdl_modifiers :: proc(window: ^sdl.Window, mods: Key_Mods, down: bool) -> bool {
+	held: sdl.Keymod
+	if !down {
+		for m in mods { _, km := modifier_keycode(m); held += km }
 	}
-	if !push_sdl_click(window, x, y) {
-		return false
+	order := [4]Key_Mod{.Shift, .Ctrl, .Alt, .GUI}
+	for i in 0 ..< len(order) {
+		m := down ? order[i] : order[len(order) - 1 - i]
+		if m not_in mods { continue }
+		_, km := modifier_keycode(m)
+		if down { held += km } else { held -= km }
+		if !push_sdl_modifier_key(window, m, down, held) {
+			return false
+		}
 	}
-	return push_sdl_shift_key(window, false)
+	return true
+}
+
+// parse_pointer_modifiers reads "shift", "ctrl+shift", "cmd+alt" and so on
+// (#259). "primary" is Cmd on macOS and Ctrl elsewhere; "cmd", "gui",
+// "super" and "meta" all name Gui; "option" names Alt.
+parse_pointer_modifiers :: proc(names: string) -> (mods: Key_Mods, ok: bool) {
+	if len(names) == 0 || names[0] == '+' || names[len(names) - 1] == '+' || strings.contains(names, "++") {
+		return {}, false
+	}
+	rest := names
+	for tok in strings.split_iterator(&rest, "+") {
+		m: Key_Mod
+		switch tok {
+		case "shift":                         m = .Shift
+		case "ctrl", "control":               m = .Ctrl
+		case "alt", "option":                 m = .Alt
+		case "cmd", "gui", "super", "meta":   m = .GUI
+		case "primary":                       m = ODIN_OS == .Darwin ? .GUI : .Ctrl
+		case:                                 return {}, false
+		}
+		if m in mods {
+			return {}, false
+		}
+		mods += {m}
+	}
+	return mods, true
+}
+
+// Injected clicks with modifiers (#259) carry them on their own mouse
+// events, in the mouse instance ID: SCOPED_MODS_MOUSE_ID plus the Key_Mods
+// bits. They hold for that gesture only and never touch the modifier keys
+// the host tracks, so a driver's Ctrl+click cannot release (or press) a key
+// someone at the keyboard or control-stdin "hold" is holding, and a click
+// that fails part way leaves no modifier behind. SDL assigns real mice small
+// instance IDs and reserves the top two values for touch and pen.
+@(private = "package")
+SCOPED_MODS_MOUSE_ID :: sdl.MouseID(0x4D4F_4400)
+
+@(private = "package")
+scoped_mods_mouse_id :: proc(mods: Key_Mods) -> sdl.MouseID {
+	return SCOPED_MODS_MOUSE_ID | sdl.MouseID(transmute(u8)mods)
+}
+
+// scoped_pointer_modifiers reads the modifiers an injected click carries.
+@(private = "package")
+scoped_pointer_modifiers :: proc(which: sdl.MouseID) -> Key_Mods {
+	if which & ~sdl.MouseID(0xFF) != SCOPED_MODS_MOUSE_ID {
+		return {}
+	}
+	return transmute(Key_Mods)u8(which & 0x0F)
+}
+
+// push_sdl_modified_click injects a left click (or a native two-click
+// double-click) whose press carries mods for its gesture only (see
+// SCOPED_MODS_MOUSE_ID). With no mods it is an ordinary click.
+push_sdl_modified_click :: proc(window: ^sdl.Window, x, y: f32, mods: Key_Mods, double := false) -> bool {
+	which := mods == {} ? sdl.MouseID(0) : scoped_mods_mouse_id(mods)
+	for clicks in u8(1) ..= (double ? 2 : 1) {
+		if !push_sdl_button_clicks(window, x, y, true, sdl.BUTTON_LEFT, clicks, which) {
+			return false
+		}
+		if !push_sdl_button_clicks(window, x, y, false, sdl.BUTTON_LEFT, clicks, which) {
+			return false
+		}
+	}
+	return true
+}
+
+// parse_control_modified_click splits "MODS+click X Y" or
+// "MODS+double-click X Y" into its verb, modifiers and coordinate text.
+@(private = "package")
+parse_control_modified_click :: proc(line: string) -> (verb: string, mods: Key_Mods, rest: string, ok: bool) {
+	sp := strings.index_byte(line, ' ')
+	if sp < 0 {
+		return
+	}
+	head := line[:sp]
+	for v in ([2]string{"click", "double-click"}) {
+		suffix := fmt.tprintf("+%s", v)
+		if strings.has_suffix(head, suffix) && len(head) > len(suffix) {
+			m, mods_ok := parse_pointer_modifiers(head[:len(head) - len(suffix)])
+			if !mods_ok {
+				return
+			}
+			return v, m, line[sp + 1:], true
+		}
+	}
+	return
 }
 
 push_sdl_hover :: proc(window: ^sdl.Window, x, y: f32) -> bool {
@@ -2219,19 +2349,32 @@ poll_control_stdin_lines :: proc(
 					_ = os.flush(os.stdout)
 				}
 			}
-		} else if strings.has_prefix(line, "shift+click ") {
-			rest := line[len("shift+click "):]
+		} else if verb, mods, rest, is_mod_click := parse_control_modified_click(line); is_mod_click {
+			// shift+click, ctrl+click, cmd+click, ctrl+shift+click,
+			// ctrl+double-click ... X Y (#259): real modifier keys around a
+			// real click.
 			sp := strings.index_byte(rest, ' ')
-			if sp >= 0 {
-				x, ok_x := strconv.parse_f32(rest[:sp])
-				y, ok_y := strconv.parse_f32(rest[sp + 1:])
-				if ok_x && ok_y && push_sdl_shift_click(h.window, x, y) {
-					fmt.printf("CONTROL_OK shift+click %.2f %.2f\n", x, y)
-					_ = os.flush(os.stdout)
-				} else {
-					fmt.println("CONTROL_ERR invalid shift+click")
-					_ = os.flush(os.stdout)
-				}
+			x, ok_x := strconv.parse_f32(sp >= 0 ? rest[:sp] : "")
+			y, ok_y := strconv.parse_f32(sp >= 0 ? rest[sp + 1:] : "")
+			if sp >= 0 && ok_x && ok_y && push_sdl_modified_click(h.window, x, y, mods, verb == "double-click") {
+				fmt.printf("CONTROL_OK %s %.2f %.2f\n", line[:len(line) - len(rest) - 1], x, y)
+				_ = os.flush(os.stdout)
+			} else {
+				fmt.printf("CONTROL_ERR invalid %s\n", line[:len(line) - len(rest) - 1])
+				_ = os.flush(os.stdout)
+			}
+		} else if strings.has_prefix(line, "hold ") || strings.has_prefix(line, "release ") {
+			// hold MODS / release MODS (#259): real modifier key-downs or
+			// key-ups, for modified drags built from down, move and up.
+			is_hold := strings.has_prefix(line, "hold ")
+			names := strings.trim_space(line[is_hold ? len("hold ") : len("release "):])
+			mods, ok_mods := parse_pointer_modifiers(names)
+			if ok_mods && push_sdl_modifiers(h.window, mods, is_hold) {
+				fmt.printf("CONTROL_OK %s %s\n", is_hold ? "hold" : "release", names)
+				_ = os.flush(os.stdout)
+			} else {
+				fmt.printf("CONTROL_ERR invalid %s\n", is_hold ? "hold" : "release")
+				_ = os.flush(os.stdout)
 			}
 		} else if strings.has_prefix(line, "hover ") || strings.has_prefix(line, "move ") {
 			is_move := strings.has_prefix(line, "move ")
@@ -2733,6 +2876,55 @@ host_shift_down :: proc(h: ^Host) -> bool {
 	return h.lshift_held || h.rshift_held
 }
 
+@(private = "package")
+Held_Modifier_Key :: enum u8 { LCtrl, RCtrl, LAlt, RAlt, LGui, RGui }
+
+@(private = "package")
+held_modifier_key :: proc(key: sdl.Keycode) -> (Held_Modifier_Key, bool) {
+	switch key {
+	case sdl.K_LCTRL: return .LCtrl, true
+	case sdl.K_RCTRL: return .RCtrl, true
+	case sdl.K_LALT:  return .LAlt, true
+	case sdl.K_RALT:  return .RAlt, true
+	case sdl.K_LGUI:  return .LGui, true
+	case sdl.K_RGUI:  return .RGui, true
+	}
+	return {}, false
+}
+
+// host_pointer_modifiers reports the modifiers held for a pointer press
+// (#259) at the press's place in the dispatched event stream, like
+// host_shift_down: only key events dispatched before the press count, never
+// SDL_GetModState(), which may already include later queued keys. Keys held
+// when the window gains focus are seeded by host_seed_held_modifiers.
+//
+// An injected modified click adds the modifiers it carries for its own
+// gesture (scoped, see SCOPED_MODS_MOUSE_ID).
+host_pointer_modifiers :: proc(h: ^Host, which: sdl.MouseID = 0) -> (mods: Key_Mods) {
+	mods = scoped_pointer_modifiers(which)
+	if host_shift_down(h) { mods += {.Shift} }
+	if h.mods_held & {.LCtrl, .RCtrl} != {} { mods += {.Ctrl} }
+	if h.mods_held & {.LAlt, .RAlt} != {} { mods += {.Alt} }
+	if h.mods_held & {.LGui, .RGui} != {} { mods += {.GUI} }
+	return mods
+}
+
+// host_seed_held_modifiers takes SDL's keyboard state when the window gains
+// focus (#259): a modifier pressed in another window sends no key-down here,
+// and focus loss cleared the tracked state.
+@(private = "package")
+host_seed_held_modifiers :: proc(h: ^Host, mods: sdl.Keymod) {
+	h.lshift_held = .LSHIFT in mods
+	h.rshift_held = .RSHIFT in mods
+	h.mods_held = {}
+	if .LCTRL in mods { h.mods_held += {.LCtrl} }
+	if .RCTRL in mods { h.mods_held += {.RCtrl} }
+	if .LALT in mods { h.mods_held += {.LAlt} }
+	if .RALT in mods { h.mods_held += {.RAlt} }
+	if .LGUI in mods { h.mods_held += {.LGui} }
+	if .RGUI in mods { h.mods_held += {.RGui} }
+}
+
 // Key dispatch checks pointer cancellation, menus and menu shortcuts, then
 // focused text (including composition and field undo/redo). Tab traversal
 // (focus scopes and tab order, focus_scope.odin), toolbar arrows, app
@@ -2748,17 +2940,22 @@ host_dispatch_key_event :: proc(h: ^Host, ev: ^sdl.Event) -> (needs_rebuild: boo
 			h.lshift_held = true
 		} else if ev.key.key == sdl.K_RSHIFT {
 			h.rshift_held = true
+		} else if k, ok := held_modifier_key(ev.key.key); ok {
+			h.mods_held += {k}
 		}
 	case .KEY_UP:
 		if ev.key.key == sdl.K_LSHIFT {
 			h.lshift_held = false
 		} else if ev.key.key == sdl.K_RSHIFT {
 			h.rshift_held = false
+		} else if k, ok := held_modifier_key(ev.key.key); ok {
+			h.mods_held -= {k}
 		}
 	case .WINDOW_FOCUS_LOST:
 		h.hover.refresh_cursor = true
 		h.lshift_held = false
 		h.rshift_held = false
+		h.mods_held = {}
 	}
 
 	// An open command palette or shortcut sheet (#246) is modal: it takes
@@ -3258,11 +3455,23 @@ host_dispatch_mouse_event :: proc(h: ^Host, ev: ^sdl.Event) -> bool {
 				h.needs_redraw = true
 				return true
 			}
+			press_mods := host_pointer_modifiers(h, ev.button.which)
 			if h.app.text_edit.enabled {
 				editable := hit && text_edit_is_target(h.app.text_edit, h.app.editable_text_targets, id)
-				if editable && region == .Interior {
+				// A canvas may claim a modified press inside an editable
+				// label before text handling sees it (#259): the field (or
+				// any other) leaves editing and App.on_pointer gets the press.
+				claimed := false
+				if editable && region == .Interior && press_mods != {} && h.frame.has_canvas && h.app.claim_modified_press != nil {
+					claimed = h.app.claim_modified_press(h.app.user_data, hover, press_mods)
+				}
+				if claimed {
+					if text_edit_blur(&h.text_edit, h.ime_window) {
+						h.needs_redraw = true
+					}
+				} else if editable && region == .Interior {
 					_ = focus_clear(&h.focus)
-					started, changed := text_edit_press_id(&h.text_edit, h.ime_window, &h.font, h.frame, h.app.text_edit, id, ev.button.x, h.app.editable_text_targets, host_shift_down(h), ev.button.y, h.app.multiline_text_targets)
+					started, changed := text_edit_press_id(&h.text_edit, h.ime_window, &h.font, h.frame, h.app.text_edit, id, ev.button.x, h.app.editable_text_targets, .Shift in press_mods, ev.button.y, h.app.multiline_text_targets)
 					if changed {
 						h.needs_redraw = true
 					}
@@ -3291,7 +3500,7 @@ host_dispatch_mouse_event :: proc(h: ^Host, ev: ^sdl.Event) -> bool {
 			}
 			h.has_pressed = hit
 			h.pressed_id = hit ? id : 0
-			pres := pointer_handle_event(&h.pointer, h.frame, ev, h.app.on_pointer, h.app.user_data, region)
+			pres := pointer_handle_event(&h.pointer, h.frame, ev, h.app.on_pointer, h.app.user_data, region, press_mods)
 			if pres.changed {
 				if !host_rebuild_frame(h) {
 					return false
@@ -3711,6 +3920,7 @@ host_dispatch_window_event_body :: proc(
 		}
 		return true, false
 	case .WINDOW_FOCUS_GAINED:
+		host_seed_held_modifiers(h, sdl.GetModState())
 		// Observed by a11y_sync on the host loop to track real window focus.
 		// Also refresh system appearance in case accessibility/motion settings
 		// changed while unfocused.

@@ -632,6 +632,13 @@ jobs:
           SDL_VIDEODRIVER=dummy python3 examples/object-menu/tests/e2e_object_menu.py
           SDL_VIDEODRIVER=offscreen python3 examples/object-menu/tests/e2e_object_menu.py
 
+      - name: Run the modifier-click selection acceptance test
+        env:
+          SDL_AUDIODRIVER: dummy
+        run: |
+          SDL_VIDEODRIVER=dummy python3 examples/modifier-select/tests/e2e_modifier_select.py
+          SDL_VIDEODRIVER=offscreen python3 examples/modifier-select/tests/e2e_modifier_select.py
+
       - name: Run the current-display fullscreen acceptance test
         env:
           SDL_VIDEODRIVER: dummy

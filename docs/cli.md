@@ -95,7 +95,7 @@ dagda inspect [SELECTOR] [--tree]
 dagda capture [SELECTOR] --out FILE.png
 dagda invoke  SELECTOR [--action NAME]
 dagda edit    SELECTOR (--set-text TEXT | --rect X Y W H | --none) [--edit NAME] [--preview] [--revision N]
-dagda input   click|double-click|right-click|move (SELECTOR | --x X --y Y)
+dagda input   click|double-click|right-click|move (SELECTOR | --x X --y Y) [--modifiers MODS]
 dagda input   key NAME
 dagda input   text STRING
 dagda wait    [SELECTOR] [--text-is TEXT]
@@ -120,7 +120,9 @@ dagda verify  [DIR] [options]
   view fails with `Not_Visible`, one under another with `Covered`, and
   nothing is sent. `--x`/`--y` are sent as given. Key names are those of
   the `key` verb in [scripts](scripts.md#verbs), such as `enter`, `shift+left` and
-  `primary+z` (Cmd on macOS, Ctrl elsewhere).
+  `primary+z` (Cmd on macOS, Ctrl elsewhere). `--modifiers` on a click or
+  double-click holds modifiers for that gesture only, such as `shift`,
+  `ctrl+shift` or `primary` ([modifier-clicks.md](modifier-clicks.md)).
 - **wait** succeeds once the app (and the element, and its text) is there.
 - **capture** writes a PNG of the window or one element ([capture.md](capture.md)).
 - **doctor** checks what building and running an app needs (below).

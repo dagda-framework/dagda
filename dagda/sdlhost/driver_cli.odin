@@ -15,6 +15,10 @@ import sdl "vendor:sdl3"
 //   {"op":"focus"}  Read. The focused path, innermost first (#179,
 //                   focus_scope.odin host_focus_op).
 //   {"op":"input","kind":"click"|"double-click"|"right-click"|"move","x":X,"y":Y}
+//   {"op":"input","kind":"click"|"double-click","x":X,"y":Y,"modifiers":"ctrl+shift"}
+//                   A click with real modifier key-downs before it and
+//                   key-ups after it (#259): shift, ctrl, alt, cmd (gui) or
+//                   primary (cmd on macOS, ctrl elsewhere), joined by "+".
 //   {"op":"input","kind":"key","key":NAME}
 //   {"op":"input","kind":"text","text":STRING}
 //                   Synthetic local input (scope .Input). The events enter
@@ -134,9 +138,23 @@ host_input_op :: proc(ctx: rawptr, frame: dagda.Frame, req: driver.Request) -> (
 		if !ok_x || !ok_y || fx != fx || fy != fy {
 			return input_error("Malformed_Request", `"x" and "y" are required numbers`), false
 		}
+		// A supplied "modifiers" must be a valid string, checked before any
+		// input is queued: null, a number or an array is refused rather
+		// than read as absent, which would send a plain click.
+		mods: Key_Mods
+		if _, present := req.obj["modifiers"]; present {
+			names, is_str := driver.get_string(req.obj, "modifiers")
+			ok_mods := false
+			if is_str {
+				mods, ok_mods = parse_pointer_modifiers(names)
+			}
+			if !ok_mods || (kind != "click" && kind != "double-click") {
+				return input_error("Malformed_Request", `"modifiers" is a string of shift, ctrl, alt, cmd or primary joined by "+", on a click or double-click`), false
+			}
+		}
 		switch kind {
-		case "click":        pushed = push_sdl_click(h.window, fx, fy)
-		case "double-click": pushed = push_sdl_double_click(h.window, fx, fy)
+		case "click":        pushed = push_sdl_modified_click(h.window, fx, fy, mods)
+		case "double-click": pushed = push_sdl_modified_click(h.window, fx, fy, mods, double = true)
 		case "right-click":  pushed = push_sdl_right_click(h.window, fx, fy)
 		case "move":         pushed = push_sdl_hover(h.window, fx, fy)
 		}

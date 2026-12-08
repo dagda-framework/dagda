@@ -106,7 +106,13 @@ cmd_with_app :: proc(o: ^Options) -> int {
 			if has_selector(o) == (o.has_x || o.has_y) || (o.has_x != o.has_y) {
 				return emit_error(o, nil, bad_args("pointer input needs an element (--id/--role/--text) or --x X --y Y, not both"))
 			}
+			if o.has_modifiers && o.positional[0] != "click" && o.positional[0] != "double-click" {
+				return emit_error(o, nil, bad_args("--modifiers goes with input click or double-click"))
+			}
 		case "key", "text":
+			if o.has_modifiers {
+				return emit_error(o, nil, bad_args("--modifiers goes with input click or double-click; name key modifiers in the key, as in ctrl+a"))
+			}
 			if len(o.positional) != 2 {
 				return emit_error(o, nil, bad_args(fmt.tprintf("input %s needs exactly one argument", o.positional[0])))
 			}
@@ -397,6 +403,11 @@ run_input :: proc(o: ^Options, t: ^Target, c: ^Conn, wait: Deadline) -> int {
 		}
 		fmt.sbprintf(&b, `,"x":%g,"y":%g`, x, y)
 		fmt.sbprintf(&result, `,"x":%g,"y":%g`, x, y)
+		if o.has_modifiers {
+			// The app checks the names (Malformed_Request) before queuing.
+			fmt.sbprintf(&b, `,"modifiers":%s`, quote(o.modifiers))
+			fmt.sbprintf(&result, `,"modifiers":%s`, quote(o.modifiers))
+		}
 	case "key":
 		fmt.sbprintf(&b, `,"key":%s`, quote(o.positional[1]))
 		fmt.sbprintf(&result, `,"key":%s`, quote(o.positional[1]))

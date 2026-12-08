@@ -69,6 +69,8 @@ Options :: struct {
 	has_revision: bool,
 	x, y:         f64,
 	has_x, has_y: bool,
+	modifiers:     string, // input click/double-click (#259)
+	has_modifiers: bool,
 	text_is:            string,
 	has_text_is:        bool,
 	// Diagnostics & preferences (#169).
@@ -102,6 +104,7 @@ usage :: proc() {
   invoke  SELECTOR [--action NAME]             run an element's action (default activate)
   edit    SELECTOR [--edit NAME] (--set-text TEXT | --rect X Y W H | --none) [--preview] [--revision N]
   input   click|double-click|right-click|move (SELECTOR | --x X --y Y)
+          [--modifiers MODS]                   click or double-click with e.g. shift, ctrl+shift, primary
   input   key NAME                             e.g. enter, ctrl+a, primary+z, shift+left
   input   text STRING
   wait    [SELECTOR] [--text-is TEXT]          until the app (and element, and text) exist
@@ -238,7 +241,7 @@ parse_options :: proc(o: ^Options, args: []string) -> (err: Cli_Error, bad: bool
 			o.preview = true
 		case "--reset":
 			o.pref_reset = true
-		case "--socket", "--app", "--window", "--token-file", "--role", "--text", "--out", "--action", "--edit", "--set-text", "--text-is", "--level", "--appearance", "--scheme", "--locale":
+		case "--socket", "--app", "--window", "--token-file", "--role", "--text", "--out", "--action", "--edit", "--set-text", "--text-is", "--level", "--appearance", "--scheme", "--locale", "--modifiers":
 			v, ok := next(args, &i, name, inline, has_inline)
 			if !ok {
 				return bad_args(missing), true
@@ -258,6 +261,7 @@ parse_options :: proc(o: ^Options, args: []string) -> (err: Cli_Error, bad: bool
 			case "--level":      o.level = v
 			case "--appearance", "--scheme": o.pref_appearance = v
 			case "--locale":     o.pref_locale, o.has_pref_locale = v, true
+			case "--modifiers":  o.modifiers, o.has_modifiers = v, true
 			}
 		case "--cursor", "--limit":
 			v, ok := next(args, &i, name, inline, has_inline)
