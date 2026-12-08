@@ -17,10 +17,7 @@ import sdl "vendor:sdl3"
 test_run_multi_registers_every_run_op :: proc(t: ^testing.T) {
 	h: Host
 	run_srv: driver.Server
-	view := host_view_source(&h)
-	testing.expect_value(t, driver.server_register_view(&run_srv, &view), driver.Host_Op_Error.None)
-	testing.expect_value(t, host_register_window_ops(&run_srv, &h), driver.Host_Op_Error.None)
-	testing.expect_value(t, host_register_windows_op(&run_srv, &h), driver.Host_Op_Error.None)
+	testing.expect_value(t, host_register_run_ops(&run_srv, &h), driver.Host_Op_Error.None)
 
 	sess: Window_Session
 	testing.expect_value(t, multi_register_host_ops(&sess), driver.Host_Op_Error.None)
@@ -39,13 +36,22 @@ test_run_multi_registers_every_run_op :: proc(t: ^testing.T) {
 	for i in 0 ..< min(len(want), len(got)) {
 		testing.expect_value(t, got[i], want[i])
 	}
-	for op in ([?]string{"palette", "palette-set", "text-select", "hint-type", "dialog-answer"}) {
+	for op in ([?]string{"palette", "palette-set", "text-select", "hint-type", "dialog-answer", "displays", "display-sim"}) {
 		_, found := driver.find_host_op(&sess.srv, op)
 		testing.expectf(t, found, "%s is registered under run_multi", op)
 	}
-	// Every window op is answered by the routed window, never by a stored host.
+	// Display ops are app-scope in both runners with Read / Mutate access preserved.
+	for spec in ([?]struct{name: string, access: driver.Op_Access}{{"displays", .Read}, {"display-sim", .Mutate}}) {
+		r_op, r_ok := driver.find_host_op(&run_srv, spec.name)
+		m_op, m_ok := driver.find_host_op(&sess.srv, spec.name)
+		testing.expectf(t, r_ok && r_op.access == spec.access && r_op.ctx == &h, "%s is app-scope (%v) under run", spec.name, spec.access)
+		testing.expectf(t, m_ok && m_op.access == spec.access && m_op.ctx == &sess, "%s is app-scope (%v) under run_multi", spec.name, spec.access)
+	}
+	// Every window op is answered by the routed window, never by a stored host;
+	// app-scope ops ("windows", "displays", "display-sim") and view ops ("tree", "capture")
+	// are answered directly at app/view scope.
 	for op in sess.srv.host_ops[:sess.srv.host_op_count] {
-		if op.name == "windows" || op.name == "tree" || op.name == "capture" {
+		if op.name == "windows" || op.name == "displays" || op.name == "display-sim" || op.name == "tree" || op.name == "capture" {
 			continue
 		}
 		r := (^Routed_Host_Op)(op.ctx)

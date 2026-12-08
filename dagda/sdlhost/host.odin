@@ -583,6 +583,14 @@ App :: struct {
 	// compositor declines the transition. Return true to request one frame
 	// rebuild for the observed state.
 	on_fullscreen: proc(user_data: rawptr, fullscreen: bool) -> bool,
+	// Optional target display when opening the window (#297). 0 keeps default
+	// platform placement. Observe the actual display with current_window_display
+	// or window_display.
+	display: Display_Id,
+	// Optional observer invoked on the host thread when displays are added,
+	// removed, moved, or rescaled, or when this window moves to another display
+	// (#297). Return true to request one frame rebuild.
+	on_display_changed: proc(user_data: rawptr, ev: Display_Event) -> bool,
 	// Borrowed for the run like editable_text_targets. Only decorations consult
 	// this table. Omitted IDs use the host's default outline/handle color.
 	decoration_colors: []Decoration_Color,
@@ -1080,6 +1088,9 @@ Host :: struct {
 	a11y:        A11y_State,
 	scroll:      Scroll_State,
 	inspector:   Inspector_State, // zero-sized without -define:DAGDA_INSPECTOR=true (#184)
+	observed_display: Display_Id,
+	display_sim:      ^Display_Sim_State,
+	own_display_sim:  Display_Sim_State,
 }
 
 @(private="package")
@@ -3962,12 +3973,67 @@ host_sync_fullscreen_state :: proc(h: ^Host, actual: bool) -> (changed: bool, ne
 // requested target across observations so an old event cannot mask a reversal.
 // Ordinary frame rebuilds never call this procedure.
 @(private = "package")
-host_apply_fullscreen_request :: proc(h: ^Host, target: bool) -> (needs_rebuild: bool) {
+host_apply_fullscreen_request :: proc(h: ^Host, target: bool, target_display: Display_Id = 0) -> (needs_rebuild: bool) {
+	if h.display_sim != nil && h.display_sim.active {
+		if h.display_sim.refuse_fullscreen {
+			return false
+		}
+		if target {
+			if target_display != 0 {
+				info, found := display_sim_find(h.display_sim, target_display)
+				if !found {
+					return false
+				}
+				if !h.display_sim.refuse_placement && h.observed_display != target_display {
+					h.observed_display = target_display
+					win_id := active_dispatch_window_id != 0 ? active_dispatch_window_id : Window_Id(1)
+					ev := Display_Event{
+						kind      = .Window_Moved,
+						display   = target_display,
+						info      = info,
+						has_info  = true,
+						window_id = win_id,
+						simulated = true,
+					}
+					if active_window_session != nil {
+						multi_notify_display_event(active_window_session, ev)
+					} else if host_notify_display_event(h, ev) {
+						needs_rebuild = true
+					}
+				}
+			}
+			h.has_fullscreen_request = true
+			h.last_fullscreen_request = true
+			changed, cb_rb := host_sync_fullscreen_state(h, true)
+			return needs_rebuild || changed || cb_rb
+		}
+		h.has_fullscreen_request = true
+		h.last_fullscreen_request = false
+		changed, cb_rb := host_sync_fullscreen_state(h, false)
+		return needs_rebuild || changed || cb_rb
+	}
+
 	_, pre_rebuild := host_sync_fullscreen_state(h, host_window_is_fullscreen(h))
 	needs_rebuild = pre_rebuild
+	cur_display := h.window != nil ? Display_Id(sdl.GetDisplayForWindow(h.window)) : h.observed_display
+	display_change := target && target_display != 0 && target_display != cur_display
 	reversing := h.has_fullscreen_request && h.last_fullscreen_request != target
-	if h.fullscreen == target && !reversing {
+	if h.fullscreen == target && !reversing && !display_change {
 		return needs_rebuild
+	}
+	if target && target_display != 0 && h.window != nil && h.fullscreen_ops.set == nil {
+		// Verify target display exists before attempting placement.
+		tmp_rect: sdl.Rect
+		if !sdl.GetDisplayBounds(sdl.DisplayID(target_display), &tmp_rect) {
+			return needs_rebuild
+		}
+		// Borderless desktop fullscreen (SDL3 defaults fullscreen mode to desktop
+		// without changing the real display resolution).
+		if h.fullscreen && cur_display != target_display {
+			_ = sdl.SetWindowFullscreen(h.window, false)
+		}
+		pos := sdl.WINDOWPOS_CENTERED_DISPLAY(c.int(target_display))
+		_ = sdl.SetWindowPosition(h.window, pos, pos)
 	}
 	ok := false
 	if h.fullscreen_ops.set != nil {
@@ -3979,6 +4045,28 @@ host_apply_fullscreen_request :: proc(h: ^Host, target: bool) -> (needs_rebuild:
 		h.has_fullscreen_request = true
 		h.last_fullscreen_request = target
 		_, post_rebuild := host_sync_fullscreen_state(h, host_window_is_fullscreen(h))
+		if h.window != nil {
+			after_disp := Display_Id(sdl.GetDisplayForWindow(h.window))
+			if after_disp != 0 && after_disp != h.observed_display {
+				h.observed_display = after_disp
+				primary_id := Display_Id(sdl.GetPrimaryDisplay())
+				info, has_info := display_query_live_one(after_disp, primary_id)
+				defer if has_info { delete(info.name) }
+				win_id := active_dispatch_window_id != 0 ? active_dispatch_window_id : Window_Id(1)
+				ev := Display_Event{
+					kind      = .Window_Moved,
+					display   = after_disp,
+					info      = info,
+					has_info  = has_info,
+					window_id = win_id,
+				}
+				if active_window_session != nil {
+					multi_notify_display_event(active_window_session, ev)
+				} else if host_notify_display_event(h, ev) {
+					needs_rebuild = true
+				}
+			}
+		}
 		if post_rebuild || host_window_size_changed(h) {
 			needs_rebuild = true
 		}
@@ -4002,6 +4090,62 @@ host_handle_window_event :: proc(h: ^Host, ev: ^sdl.Event) -> bool {
 		if changed || cb_rebuild || host_window_size_changed(h) {
 			return host_rebuild_frame(h)
 		}
+	case .WINDOW_DISPLAY_CHANGED:
+		if h.display_sim != nil && h.display_sim.active {
+			return true
+		}
+		new_disp := Display_Id(ev.window.data1)
+		if new_disp == 0 && h.window != nil {
+			new_disp = Display_Id(sdl.GetDisplayForWindow(h.window))
+		}
+		if new_disp != 0 && new_disp != h.observed_display {
+			h.observed_display = new_disp
+			primary_id := Display_Id(sdl.GetPrimaryDisplay())
+			info, has_info := display_query_live_one(new_disp, primary_id)
+			defer if has_info { delete(info.name) }
+			win_id := active_dispatch_window_id != 0 ? active_dispatch_window_id : Window_Id(1)
+			de := Display_Event{
+				kind      = .Window_Moved,
+				display   = new_disp,
+				info      = info,
+				has_info  = has_info,
+				window_id = win_id,
+			}
+			cb_rb := false
+			if active_window_session != nil {
+				multi_notify_display_event(active_window_session, de)
+			} else {
+				cb_rb = host_notify_display_event(h, de)
+			}
+			if cb_rb || host_window_size_changed(h) {
+				return host_rebuild_frame(h)
+			}
+		}
+	case .WINDOW_DISPLAY_SCALE_CHANGED:
+		if h.display_sim != nil && h.display_sim.active {
+			return true
+		}
+		disp := h.window != nil ? Display_Id(sdl.GetDisplayForWindow(h.window)) : h.observed_display
+		if disp != 0 {
+			h.observed_display = disp
+			primary_id := Display_Id(sdl.GetPrimaryDisplay())
+			info, has_info := display_query_live_one(disp, primary_id)
+			defer if has_info { delete(info.name) }
+			win_id := active_dispatch_window_id != 0 ? active_dispatch_window_id : Window_Id(1)
+			de := Display_Event{
+				kind      = .Rescaled,
+				display   = disp,
+				info      = info,
+				has_info  = has_info,
+				window_id = win_id,
+			}
+			if active_window_session != nil {
+				multi_notify_display_event(active_window_session, de)
+			} else {
+				_ = host_notify_display_event(h, de)
+			}
+		}
+		return host_rebuild_frame(h)
 	case .WINDOW_EXPOSED, .WINDOW_RESIZED, .WINDOW_PIXEL_SIZE_CHANGED:
 		_, _ = host_sync_fullscreen_state(h, host_window_is_fullscreen(h))
 		return host_rebuild_frame(h)
@@ -4090,6 +4234,8 @@ host_destroy_window_resources :: proc(h: ^Host) {
 		h.window = nil
 	}
 	host_clear_control_cstrs(h)
+	display_sim_destroy(&h.own_display_sim)
+	h.display_sim = nil
 	delete(h.queued_control_cstrs)
 	host_clear_control_drops(h)
 	delete(h.queued_control_drops)
@@ -4124,8 +4270,10 @@ host_dispatch_window_event_body :: proc(
 		return host_dispatch_control_drop_event(h, ev), false
 	}
 	#partial switch ev.type {
-	case .WINDOW_EXPOSED, .WINDOW_RESIZED, .WINDOW_PIXEL_SIZE_CHANGED, .WINDOW_ENTER_FULLSCREEN, .WINDOW_LEAVE_FULLSCREEN:
+	case .WINDOW_EXPOSED, .WINDOW_RESIZED, .WINDOW_PIXEL_SIZE_CHANGED, .WINDOW_ENTER_FULLSCREEN, .WINDOW_LEAVE_FULLSCREEN, .WINDOW_DISPLAY_CHANGED, .WINDOW_DISPLAY_SCALE_CHANGED:
 		return host_handle_window_event(h, ev), false
+	case .DISPLAY_ADDED, .DISPLAY_REMOVED, .DISPLAY_MOVED, .DISPLAY_CONTENT_SCALE_CHANGED, .DISPLAY_DESKTOP_MODE_CHANGED, .DISPLAY_CURRENT_MODE_CHANGED:
+		return host_handle_display_event(h, ev), false
 	case .WINDOW_MOUSE_ENTER, .WINDOW_MOUSE_LEAVE, .MOUSE_MOTION, .MOUSE_BUTTON_DOWN, .MOUSE_BUTTON_UP:
 		return host_dispatch_mouse_event(h, ev), false
 	case .MOUSE_WHEEL:
@@ -4318,7 +4466,8 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 		}
 		delete(high_dpi)
 	}
-	if !sdl.CreateWindowAndRenderer(title_cstr, w, ht, window_flags, &h.window, &h.renderer) {
+	h.display_sim = &h.own_display_sim
+	if !host_create_window_and_renderer(title_cstr, w, ht, window_flags, app.display, h.display_sim, &h.window, &h.renderer, &h.observed_display) {
 		fmt.eprintf("SDL_CreateWindowAndRenderer failed: %s\n", sdl.GetError())
 		return 1
 	}
@@ -4353,17 +4502,10 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 	dev_session_apply_ui(&dev, &h)
 
 	srv: driver.Server
-	h.view_source = host_view_source(&h)
-	if driver.server_register_view(&srv, &h.view_source) != .None {
-		return 1
-	}
 	// Registered on every run, like the view ops, so a script's driver steps
 	// can see and answer dialogs (#191) as a socket client can. run_multi
-	// registers the same list per window (host_register_window_ops).
-	if host_register_window_ops(&srv, &h) != .None {
-		return 1
-	}
-	if host_register_windows_op(&srv, &h) != .None {
+	// registers the same list (host_register_window_ops + app-scope ops).
+	if host_register_run_ops(&srv, &h) != .None {
 		return 1
 	}
 	script.srv = &srv
@@ -4482,7 +4624,7 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 					}
 					need_rebuild := wake.rebuild
 					if wake.fullscreen_requested {
-						if host_apply_fullscreen_request(&h, wake.fullscreen_target) {
+						if host_apply_fullscreen_request(&h, wake.fullscreen_target, wake.fullscreen_display) {
 							need_rebuild = true
 						}
 					}

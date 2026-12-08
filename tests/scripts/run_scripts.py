@@ -112,7 +112,7 @@ def play(app: Path, script: Path, trace: Path, timeout=60) -> subprocess.Complet
     shutil.rmtree(cwd, ignore_errors=True)
     cwd.mkdir(parents=True)
     return subprocess.run([str(app), *APP_ARGS.get(app.stem, []), "--script", str(script.resolve()), "--trace", str(trace)],
-                          capture_output=True, text=True, timeout=timeout, cwd=cwd)
+                          capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout, cwd=cwd)
 
 
 def stable_ids(app: Path, out: Path, tmp: Path) -> None:
@@ -222,7 +222,7 @@ def live_session(app: Path, out: Path) -> None:
     with tempfile.TemporaryDirectory(prefix="dagda-live.") as tmp:
         sock_path = os.path.join(tmp, "s")
         proc = subprocess.Popen([str(app), "--socket", sock_path, "--control-stdin", "--trace", str(trace)],
-                                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, cwd=ROOT)
+                                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace", cwd=ROOT)
         try:
             deadline = time.monotonic() + 10
             while not os.path.exists(sock_path):
@@ -386,7 +386,7 @@ def main() -> int:
             shutil.rmtree(cwd, ignore_errors=True)
             cwd.mkdir(parents=True)
             proc = subprocess.run([str(bins["paragraph-interleaving"]), *APP_ARGS["paragraph-interleaving"], "--script", str(bad_path)],
-                                  capture_output=True, text=True, timeout=60, cwd=cwd)
+                                  capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60, cwd=cwd)
             capture = cwd / "broken-paragraph.failure.png"
             check("broken portable test without --trace: the same report, expected and actual, and a capture",
                   proc.returncode == 1 and head in proc.stderr and 'expected reply {"ok":true,"revision":2}' in proc.stderr
@@ -417,12 +417,12 @@ def main() -> int:
 
             if Path("/dev/full").exists():
                 full = subprocess.run([str(bins["counter"]), "--script", str((ROOT / APPS["counter"][1][0]).resolve()), "--trace", "/dev/full"],
-                                      capture_output=True, text=True, timeout=60, cwd=tmp)
+                                      capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60, cwd=tmp)
                 check("a script whose trace cannot be written fails with a diagnostic",
                       full.returncode == 1 and "/dev/full: write failed" in full.stderr and "stopped at step" in full.stderr,
                       (full.returncode, full.stderr))
                 live = subprocess.run([str(bins["counter"]), "--control-stdin", "--trace", "/dev/full"], input="quit\n",
-                                      capture_output=True, text=True, timeout=60, cwd=tmp)
+                                      capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60, cwd=tmp)
                 check("a live run whose trace cannot be written exits non-zero with a diagnostic",
                       live.returncode == 1 and "/dev/full: write failed" in live.stderr, (live.returncode, live.stderr))
 

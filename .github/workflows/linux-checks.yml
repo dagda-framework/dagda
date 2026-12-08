@@ -149,6 +149,15 @@ jobs:
             SDL_VIDEODRIVER="$backend" python3 examples/field-keys/tests/e2e_field_keys.py
           done
 
+      - name: Run the display-targets acceptance test on both headless backends (#297)
+        timeout-minutes: 5
+        env:
+          SDL_AUDIODRIVER: dummy
+        run: |
+          for backend in dummy offscreen; do
+            SDL_VIDEODRIVER="$backend" python3 examples/display-targets/tests/e2e_display_targets.py
+          done
+
       - name: Run the counter diagnostics logs/perf/prefer acceptance test (#169)
         timeout-minutes: 5
         env:

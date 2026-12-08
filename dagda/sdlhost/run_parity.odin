@@ -53,6 +53,26 @@ host_register_window_ops :: proc(srv: ^driver.Server, h: ^Host) -> driver.Host_O
 	return inspector_register_ops(srv, h)
 }
 
+// host_register_run_ops registers the full single-window run driver op set:
+// view ops (tree/capture), per-window ops (host_register_window_ops), and
+// app-scope ops ("windows", "displays", "display-sim"). Shared between run()
+// and test_run_multi_registers_every_run_op so single- and multi-window
+// registrations cannot drift.
+@(private = "package")
+host_register_run_ops :: proc(srv: ^driver.Server, h: ^Host) -> driver.Host_Op_Error {
+	h.view_source = host_view_source(h)
+	if err := driver.server_register_view(srv, &h.view_source); err != .None {
+		return err
+	}
+	if err := host_register_window_ops(srv, h); err != .None {
+		return err
+	}
+	if err := host_register_windows_op(srv, h); err != .None {
+		return err
+	}
+	return host_register_display_ops(srv, h)
+}
+
 // Routed_Host_Op is one window op registered on a run_multi socket: the
 // handler run would call with its host, called with the routed window's.
 @(private = "package")
