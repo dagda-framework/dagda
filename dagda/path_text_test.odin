@@ -1,0 +1,166 @@
+package dagda
+
+import "core:math"
+import "core:testing"
+
+@(private = "file")
+approx :: proc(t: ^testing.T, got, want, tol: f32, what: string) {
+	testing.expectf(t, math.abs(got - want) <= tol, "%s: got %v want %v (tol %v)", what, got, want, tol)
+}
+
+@(private = "file")
+circle :: proc(r: f32, start: f32 = 0, sweep: f32 = 360) -> Text_Path {
+	return Path_Arc{center = {0, 0}, radii = {r, r}, start = start, sweep = sweep}
+}
+
+@(test)
+test_path_sampling_circle_ellipse_arc :: proc(t: ^testing.T) {
+	approx(t, path_length(circle(50)), 2 * math.PI * 50, 0.05, "circle length")
+	// Ellipse length is between the two circle bounds.
+	ell := Text_Path(Path_Arc{center = {0, 0}, radii = {80, 40}, start = 0, sweep = 360})
+	el := path_length(ell)
+	testing.expect(t, el > 2 * math.PI * 40 && el < 2 * math.PI * 80)
+	p, tan, ok := path_point(ell, 0)
+	testing.expect(t, ok)
+	approx(t, p.x, 80, 0.01, "ellipse start x")
+	approx(t, p.y, 0, 0.01, "ellipse start y")
+	// Both sweeps of a 90-degree arc end at mirror points.
+	pa, _, _ := path_point(Path_Arc{center = {0, 0}, radii = {50, 50}, start = 0, sweep = 90}, 25 * math.PI / 2 * 2)
+	_ = pa
+	a1, _, _ := path_point(Path_Arc{center = {0, 0}, radii = {50, 50}, start = 0, sweep = 90}, path_length(Path_Arc{center = {0, 0}, radii = {50, 50}, start = 0, sweep = 90}))
+	a2, _, _ := path_point(Path_Arc{center = {0, 0}, radii = {50, 50}, start = 0, sweep = -90}, path_length(Path_Arc{center = {0, 0}, radii = {50, 50}, start = 0, sweep = -90}))
+	approx(t, a1.x, 0, 0.05, "sweep +90 end x")
+	approx(t, a1.y, 50, 0.05, "sweep +90 end y")
+	approx(t, a2.x, 0, 0.05, "sweep -90 end x")
+	approx(t, a2.y, -50, 0.05, "sweep -90 end y")
+	// At the bottom point of the circle (quarter length, canvas y
+	// down) the tangent points in -x.
+	_, tan_top, _ := path_point(circle(50), path_length(circle(50)) / 4)
+	approx(t, tan_top, 180, 0.5, "tangent at quarter")
+	// Degenerate paths have no points.
+	_, _, ok2 := path_point(Path_Arc{center = {0, 0}, radii = {0, 50}, start = 0, sweep = 90}, 0)
+	testing.expect(t, !ok2)
+	testing.expect_value(t, path_length(Path_Polyline{points = {{1, 1}}}), f32(0))
+}
+
+@(test)
+test_path_sampling_cubic_polyline :: proc(t: ^testing.T) {
+	line := Text_Path(Path_Cubic{p0 = {0, 0}, p1 = {10, 0}, p2 = {20, 0}, p3 = {30, 0}})
+	approx(t, path_length(line), 30, 0.01, "straight cubic length")
+	p, tan, ok := path_point(line, 15)
+	testing.expect(t, ok)
+	approx(t, p.x, 15, 0.05, "cubic mid x")
+	approx(t, tan, 0, 0.5, "cubic mid tangent")
+	arch := Text_Path(Path_Cubic{p0 = {0, 0}, p1 = {0, 40}, p2 = {40, 40}, p3 = {40, 0}})
+	pm, tanm, _ := path_point(arch, path_length(arch) / 2)
+	approx(t, pm.x, 20, 0.5, "arch mid x")
+	approx(t, pm.y, 30, 0.5, "arch mid y")
+	approx(t, tanm, 0, 2, "arch mid tangent")
+
+	open := Text_Path(Path_Polyline{points = {{0, 0}, {30, 0}, {30, 40}}})
+	approx(t, path_length(open), 70, 0.001, "polyline length")
+	closed := Text_Path(Path_Polyline{points = {{0, 0}, {30, 0}, {30, 40}}, closed = true})
+	testing.expect(t, path_length(closed) > 70)
+	jp, jt, _ := path_point(open, 30 + 20)
+	approx(t, jp.x, 30, 0.01, "joint x")
+	approx(t, jp.y, 20, 0.01, "past joint y")
+	approx(t, jt, 90, 0.5, "second segment tangent")
+	// Distances clamp to both ends.
+	c0, _, _ := path_point(open, -5)
+	approx(t, c0.x, 0, 0.001, "clamp start")
+	c1, _, _ := path_point(open, 999)
+	approx(t, c1.y, 40, 0.001, "clamp end")
+}
+
+@(private = "file")
+four_clusters :: proc() -> (clusters: [4]Path_Cluster, glyphs: [4]Path_Glyph) {
+	for i in 0 ..< 4 {
+		clusters[i] = {start = i * 2, end = i * 2 + 2, x0 = f32(i) * 20, x1 = f32(i) * 20 + 20}
+		glyphs[i] = {cluster = i, x = f32(i) * 20}
+	}
+	return
+}
+
+@(test)
+test_path_text_align_offset_side :: proc(t: ^testing.T) {
+	clusters, glyphs := four_clusters()
+	path := circle(100)
+	L := path_length(path)
+
+	layout, ok := path_text_layout(path, clusters[:], glyphs[:], 80, {align = .Start}, context.temp_allocator)
+	testing.expect(t, ok)
+	defer path_text_layout_destroy(&layout, context.temp_allocator)
+	testing.expect_value(t, len(layout.placements), 4)
+	// The first glyph pen sits at the cluster start: on the circle
+	// (radius 100) at about angle 0 (its centre is anchored 10pt along
+	// and the pen rotated back by the shaped offset).
+	r0 := math.sqrt(layout.placements[0].pos.x * layout.placements[0].pos.x + layout.placements[0].pos.y * layout.placements[0].pos.y)
+	approx(t, r0, 100, 0.6, "start pen radius")
+	a0 := math.atan2(f64(layout.placements[0].pos.y), f64(layout.placements[0].pos.x)) * math.DEG_PER_RAD
+	approx(t, f32(a0), 0, 0.6, "start pen angle")
+
+	centered, _ := path_text_layout(path, clusters[:], glyphs[:], 80, {align = .Center}, context.temp_allocator)
+	defer path_text_layout_destroy(&centered, context.temp_allocator)
+	want_s := (L - 80) / 2 + 10
+	// Distance of the first placement from the path start point (100, 0)
+	// along the circle is want_s; recover via its angle.
+	got_ang := math.atan2(centered.placements[0].pos.y, centered.placements[0].pos.x) * math.DEG_PER_RAD
+	approx(t, got_ang, f32(want_s / 100 * math.DEG_PER_RAD), 6, "center angle (pen rotated back from centre)")
+
+	ended, _ := path_text_layout(path, clusters[:], glyphs[:], 80, {align = .End, start_offset = 5}, context.temp_allocator)
+	defer path_text_layout_destroy(&ended, context.temp_allocator)
+	end_ang := math.atan2(ended.placements[3].pos.y, ended.placements[3].pos.x) * math.DEG_PER_RAD
+	approx(t, end_ang, f32((L - 5 - 10) / 100 * math.DEG_PER_RAD - 360), 6, "end angle (wrapped, pen offset)")
+
+	inside, _ := path_text_layout(path, clusters[:], glyphs[:], 80, {align = .Start, side = .Inside}, context.temp_allocator)
+	defer path_text_layout_destroy(&inside, context.temp_allocator)
+	approx(t, inside.placements[0].angle, layout.placements[0].angle + 180 - 360, 0.5, "inside adds 180")
+}
+
+@(test)
+test_path_text_overflow_clip_squeeze :: proc(t: ^testing.T) {
+	path := circle(10) // length ~62.8
+	clusters, glyphs := four_clusters() // width 80 > path
+
+	clipped, ok := path_text_layout(path, clusters[:], glyphs[:], 80, {align = .Start, overflow = .Clip}, context.temp_allocator)
+	testing.expect(t, ok)
+	defer path_text_layout_destroy(&clipped, context.temp_allocator)
+	testing.expect(t, clipped.clipped)
+	testing.expect(t, len(clipped.placements) < 4, "clip drops past-the-end clusters")
+
+	squeezed, _ := path_text_layout(path, clusters[:], glyphs[:], 80, {align = .Start, overflow = .Squeeze}, context.temp_allocator)
+	defer path_text_layout_destroy(&squeezed, context.temp_allocator)
+	testing.expect(t, !squeezed.clipped)
+	testing.expect_value(t, len(squeezed.placements), 4)
+	approx(t, squeezed.scale, path_length(path) / 80, 0.001, "squeeze scale")
+	approx(t, squeezed.placed_width, path_length(path), 0.001, "squeezed width")
+}
+
+@(test)
+test_path_text_glyph_offsets_and_ink :: proc(t: ^testing.T) {
+	// One cluster, 12 wide, with two glyphs 6 apart (offsets preserved).
+	clusters := [1]Path_Cluster{{start = 0, end = 2, x0 = 0, x1 = 12}}
+	glyphs := [2]Path_Glyph{
+		{cluster = 0, x = 0, ink = {x = 0, y = -10, width = 8, height = 10}},
+		{cluster = 0, x = 6},
+	}
+	layout, ok := path_text_layout(circle(1000), clusters[:], glyphs[:], 12, {align = .Start, line_height = 20}, context.temp_allocator)
+	testing.expect(t, ok)
+	defer path_text_layout_destroy(&layout, context.temp_allocator)
+	testing.expect_value(t, len(layout.placements), 2)
+	d := math.sqrt(
+		(layout.placements[1].pos.x - layout.placements[0].pos.x) * (layout.placements[1].pos.x - layout.placements[0].pos.x) +
+		(layout.placements[1].pos.y - layout.placements[0].pos.y) * (layout.placements[1].pos.y - layout.placements[0].pos.y))
+	approx(t, d, 6, 0.05, "glyph spacing preserved")
+	// At the path start (angle 0, tangent +90deg in canvas coords), the
+	// 8x10 ink rotates to about 10 wide, 8 tall.
+	approx(t, layout.placements[0].ink.width, 10, 0.3, "rotated ink width")
+	approx(t, layout.placements[0].ink.height, 8, 0.3, "rotated ink height")
+	testing.expect(t, layout.ink.width >= layout.placements[0].ink.width)
+
+	// Deterministic: a second identical layout is byte-identical.
+	again, _ := path_text_layout(circle(1000), clusters[:], glyphs[:], 12, {align = .Start, line_height = 20}, context.temp_allocator)
+	defer path_text_layout_destroy(&again, context.temp_allocator)
+	testing.expect_value(t, again.placements[0], layout.placements[0])
+	testing.expect_value(t, again.ink, layout.ink)
+}
