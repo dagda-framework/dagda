@@ -196,11 +196,6 @@ validate_run_options :: proc(opts: Run_Options) -> bool {
 	if len(opts.final_frame_dir) > 0 && (opts.control_stdin || len(opts.socket_path) > 0 || opts.driver_auto || len(opts.snap_path) > 0 || len(opts.tree_path) > 0) {
 		return false
 	}
-	// --window picks the window a headless output or --final-frame is taken
-	// from; nothing else reads it.
-	if opts.window_id != 0 && !run_is_headless(opts) && len(opts.final_frame_dir) == 0 {
-		return false
-	}
 	return true
 }
 

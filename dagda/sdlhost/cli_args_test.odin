@@ -11,6 +11,8 @@ sample_value_for_host_flag :: proc(name: string) -> string {
 		return "800x600"
 	case "--virtual-time":
 		return "125.5"
+	case "--window":
+		return "2"
 	case:
 		return "sample-value"
 	}
