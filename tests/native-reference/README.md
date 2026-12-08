@@ -23,9 +23,12 @@ directory holds the native half of that comparison:
   `#32768` window via `PrintWindow`). Menu font, menu-bar height and
   the appearance rendered under are printed as JSON;
   `capture_ok`/`capture_ok_menu` say whether each pixel capture worked.
-- `dagda_menu_capture.py` — the Dagda half: starts the stock menu-bar,
-  clicks its File title through the control channel, and captures the
-  running window with the menu open via `dagda-client`.
+- `dagda_menu_capture.py` — the Dagda half: starts the menu-bar
+  example built with `-define:MENUS=true` (the same opt-in as its
+  host-menu acceptance test, so the capture exercises the host menu,
+  not the fixture's hand-built buttons), clicks its File title through
+  the control channel, and captures the running window with the menu
+  open via `dagda-client`.
 - `side_by_side.py` — composes Dagda's counter snap and the reference
   capture into one PNG and samples each button's face away from the
   label glyphs (inside left/right edges) into a summary JSON, so the

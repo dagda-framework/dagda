@@ -76,7 +76,7 @@ jobs:
           SDL_AUDIODRIVER: dummy
         run: |
           ./scripts/odin.sh build examples/counter -collection:dagda=. -out:build/counter
-          ./scripts/odin.sh build examples/menu-bar -collection:dagda=. -out:build/menu-bar
+          ./scripts/odin.sh build examples/menu-bar -collection:dagda=. -define:MENUS=true -out:build/menu-bar
           ./scripts/odin.sh build examples/dagda-client -collection:dagda=. -out:build/dagda-client
           ./build/counter --snap build/native-visuals/dagda-counter.png
           ./build/menu-bar --snap build/native-visuals/dagda-menu-bar.png
@@ -176,7 +176,7 @@ jobs:
           $env:PATH = "C:\vcpkg\installed\x64-windows\bin;$env:PATH"
           & ./scripts/odin.ps1 build examples/counter -collection:dagda=. -out:build/counter.exe
           if ($LASTEXITCODE -ne 0) { throw "counter build failed ($LASTEXITCODE)" }
-          & ./scripts/odin.ps1 build examples/menu-bar -collection:dagda=. -out:build/menu-bar.exe
+          & ./scripts/odin.ps1 build examples/menu-bar -collection:dagda=. -define:MENUS=true -out:build/menu-bar.exe
           if ($LASTEXITCODE -ne 0) { throw "menu-bar build failed ($LASTEXITCODE)" }
           & ./scripts/odin.ps1 build examples/dagda-client -collection:dagda=. -out:build/dagda-client.exe
           if ($LASTEXITCODE -ne 0) { throw "dagda-client build failed ($LASTEXITCODE)" }
