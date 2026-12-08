@@ -1,6 +1,7 @@
 # Input scripts and run traces
 
-Any Dagda app built on `sdlhost.run` and `sdlhost.parse_cli_args` can write a
+Any Dagda app built on `sdlhost.run` or `sdlhost.run_multi` and
+`sdlhost.parse_cli_args` can write a
 trace of what happened in a run, and can play a JSON script:
 
 ```sh
@@ -53,6 +54,27 @@ value. `"index": n` picks the n-th match (default the first).
 (a closed menu's items).
 
 A target with only `"x"` and `"y"` is a logical window point.
+
+### Steps in a multi-window app
+
+Under `sdlhost.run_multi` ([multiwindow.md](multiwindow.md)) a step acts on
+the active window: its targets are found in that window's tree, and its input
+is pushed to it. Give a step `"window": N` to act on window N instead,
+whichever window is active:
+
+```json
+{"steps": [
+  {"click": {"role": "pane.field"}, "window": 2},
+  {"text": "notes", "window": 2},
+  {"expect": {"role": "pane.field", "text": ""}, "window": 1},
+  {"driver": {"op": "palette", "window": 1}, "reply": {"surface": "closed"}}
+]}
+```
+
+A `driver` or `invoke` step goes to the step's window unless the request
+itself names one, as a socket client's would. A step naming a window that is
+not open fails (`window 7 is not open`). Under `run` the one window is 1;
+`"window": 1` is accepted there, and any other ID fails the same way.
 
 ### Verbs
 
@@ -167,7 +189,8 @@ host.
 
 JSON Lines: one record per thing that happened, in the order it happened.
 Every record has `line` (its 1-based line number), `event`, `t_ms` (SDL ticks)
-and `frame_serial`.
+and `frame_serial`. Under `run_multi`, a record made while a window is
+dispatched also has `window` (its ID), and `frame_serial` is that window's.
 
 `frame_serial` is the host's frame build counter (see
 [capture.md](capture.md)): it shows whether something rebuilt the frame. It
@@ -177,7 +200,7 @@ revision (`null` when the app has no `revision_of` or does not know the id).
 
 | `event` | What | Fields |
 | --- | --- | --- |
-| `start` | The run began. | `script` (or null), `socket`, `control_stdin`, `video_driver`, `revisions` (whether `revision_of` is set) |
+| `start` | The run began. | `script` (or null), `socket`, `control_stdin`, `video_driver`, `revisions` (whether `revision_of` is set); under `run_multi` also `windows` (how many `on_start` opened) |
 | `input` | The host is about to handle an input event. | `origin` (`local`), `source`, `kind` (`key_down`/`key_up` with `key`, `mods`, `repeat`; `text`; `preedit` with `start`, `length`; `pointer_down`/`pointer_up` with `button`, `clicks`, `x`, `y`; `pointer_move`; `wheel`; `pinch`; `drop`; `close_request`; `focus_lost`), `focus` (the focused text field or null) and its `revision` |
 | `input_refused` | The host refused an assistive request. | `input_line`, `reason` |
 | `driver_request` | A driver request arrived. | `origin` (`driver`), `source` (`socket` or `script`), `request` (redacted) |

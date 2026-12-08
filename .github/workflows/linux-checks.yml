@@ -768,6 +768,13 @@ jobs:
           SDL_VIDEODRIVER=dummy python3 examples/multiwindow/tests/e2e_multiwindow.py
           SDL_VIDEODRIVER=offscreen python3 examples/multiwindow/tests/e2e_multiwindow.py
 
+      - name: Run the run / run_multi parity acceptance test on both headless backends (#296)
+        env:
+          SDL_AUDIODRIVER: dummy
+        run: |
+          SDL_VIDEODRIVER=dummy python3 examples/runner-parity/tests/e2e_runner_parity.py
+          SDL_VIDEODRIVER=offscreen python3 examples/runner-parity/tests/e2e_runner_parity.py
+
   macos-arm64-checks:
     name: macOS ARM64 counter
     runs-on: macos-15
@@ -953,6 +960,12 @@ jobs:
           SDL_VIDEODRIVER: dummy
           SDL_AUDIODRIVER: dummy
         run: python3 examples/multiwindow/tests/e2e_multiwindow.py
+
+      - name: Run the run / run_multi parity acceptance test on macOS (#296)
+        env:
+          SDL_VIDEODRIVER: dummy
+          SDL_AUDIODRIVER: dummy
+        run: python3 examples/runner-parity/tests/e2e_runner_parity.py
 
       - name: Upload the macOS accessibility evidence
         if: always()
@@ -1233,6 +1246,19 @@ jobs:
           $env:LIB = "C:\vcpkg\installed\x64-windows\lib;$env:LIB"
           $env:PATH = "C:\vcpkg\installed\x64-windows\bin;$env:PATH"
           python examples/multiwindow/tests/e2e_multiwindow.py
+
+      - name: Run the run / run_multi parity acceptance test on Windows (#296)
+        shell: pwsh
+        timeout-minutes: 8
+        env:
+          SDL_VIDEODRIVER: dummy
+          SDL_AUDIODRIVER: dummy
+        run: |
+          $pin = (Get-Content -Raw dagda.lock | ConvertFrom-Json).platforms.'windows-amd64'
+          $env:ODIN = (Resolve-Path ".tools/odin-$($pin.version)/odin.exe").Path
+          $env:LIB = "C:\vcpkg\installed\x64-windows\lib;$env:LIB"
+          $env:PATH = "C:\vcpkg\installed\x64-windows\bin;$env:PATH"
+          python examples/runner-parity/tests/e2e_runner_parity.py
 
       - name: Run the driver permissions unit tests on Windows
         shell: pwsh

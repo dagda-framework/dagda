@@ -90,6 +90,11 @@ Window_Session :: struct {
 	dispatch_depth:   int,
 	has_closing:      bool,
 	logs:             Log_Buffer,
+	// #296: per-window ops shared with run (run_parity.odin), the headless
+	// run's state and the --trace/--script tracer, when there is one.
+	routed_ops:       [driver.MAX_HOST_OPS]Routed_Host_Op,
+	headless:         bool,
+	tracer:           ^Tracer,
 }
 
 @(private = "package", thread_local)
@@ -332,6 +337,12 @@ open_window :: proc(session: ^Window_Session, app: App) -> (id: Window_Id, handl
 			h.app.menu_shortcuts = session.app.shared_shortcuts
 		}
 	}
+	if t := session.tracer; t != nil {
+		// Each window's callbacks are traced and forward to its own app.
+		h.traced = true
+		h.trace_app = h.app
+		h.app = tracer_wrap_app(t, h.app)
+	}
 	edit_trace_init(&h.edit_trace)
 	h.menu.highlighted = -1
 
@@ -345,7 +356,7 @@ open_window :: proc(session: ^Window_Session, app: App) -> (id: Window_Id, handl
 	}
 
 	video_driver := len(session.video_driver) > 0 ? session.video_driver : string(sdl.GetCurrentVideoDriver())
-	deterministic := appearance_is_headless_driver(video_driver)
+	deterministic := session.headless || appearance_is_headless_driver(video_driver)
 	if !font_init_ex(&h.font, appearance_use_system_fonts(deterministic)) {
 		multi_window_destroy(slot)
 		return 0, {}, false
@@ -355,6 +366,16 @@ open_window :: proc(session: ^Window_Session, app: App) -> (id: Window_Id, handl
 	defer delete(title_cstr)
 	w := h.app.width > 0 ? c.int(h.app.width) : (session.opts.width > 0 ? c.int(session.opts.width) : 360)
 	ht := h.app.height > 0 ? c.int(h.app.height) : (session.opts.height > 0 ? c.int(session.opts.height) : 180)
+	// --size sizes the first window as run sizes its one (#296).
+	if slot.id == 1 && session.opts.width > 0 && session.opts.height > 0 {
+		w, ht = c.int(session.opts.width), c.int(session.opts.height)
+	}
+	when ODIN_OS == .Windows {
+		if h.app.text_edit.enabled {
+			// As run: Dagda renders the preedit, Windows owns the candidate list.
+			sdl.SetHintWithPriority(sdl.HINT_IME_IMPLEMENTED_UI, "composition", .DEFAULT)
+		}
+	}
 	window_flags := sdl.WindowFlags{.RESIZABLE}
 	if session.high_dpi {
 		window_flags += {.HIGH_PIXEL_DENSITY}
@@ -642,144 +663,10 @@ multi_view_source :: proc(s: ^Window_Session) -> driver.View_Source {
 	}
 }
 
-@(private = "file")
-multi_routed_host :: proc(ctx: rawptr) -> (^Host, bool) {
-	sess := (^Window_Session)(ctx)
-	if sess == nil || sess.routed_slot == nil || sess.routed_slot.closing {
-		return nil, false
-	}
-	return &sess.routed_slot.host, true
-}
-
-@(private = "file")
-multi_op_dialog :: proc(ctx: rawptr, frame: dagda.Frame, req: driver.Request) -> (string, bool) {
-	h, ok := multi_routed_host(ctx)
-	if !ok {
-		return driver.reply_error("Host_Unavailable"), false
-	}
-	return host_driver_dialog_op(h, frame, req)
-}
-
-@(private = "file")
-multi_op_scroll :: proc(ctx: rawptr, frame: dagda.Frame, req: driver.Request) -> (string, bool) {
-	h, ok := multi_routed_host(ctx)
-	if !ok {
-		return driver.reply_error("Host_Unavailable"), false
-	}
-	return host_driver_scroll_op(h, frame, req)
-}
-
-@(private = "file")
-multi_op_about :: proc(ctx: rawptr, frame: dagda.Frame, req: driver.Request) -> (string, bool) {
-	h, ok := multi_routed_host(ctx)
-	if !ok {
-		return driver.reply_error("Host_Unavailable"), false
-	}
-	return host_about_op(h, frame, req)
-}
-
-@(private = "file")
-multi_op_cursor :: proc(ctx: rawptr, frame: dagda.Frame, req: driver.Request) -> (string, bool) {
-	h, ok := multi_routed_host(ctx)
-	if !ok {
-		return driver.reply_error("Host_Unavailable"), false
-	}
-	return host_driver_cursor_op(h, frame, req)
-}
-
-@(private = "file")
-multi_op_focus :: proc(ctx: rawptr, frame: dagda.Frame, req: driver.Request) -> (string, bool) {
-	h, ok := multi_routed_host(ctx)
-	if !ok {
-		return driver.reply_error("Host_Unavailable"), false
-	}
-	return host_focus_op(h, frame, req)
-}
-
-@(private = "file")
-multi_op_focus_set :: proc(ctx: rawptr, frame: dagda.Frame, req: driver.Request) -> (string, bool) {
-	h, ok := multi_routed_host(ctx)
-	if !ok {
-		return driver.reply_error("Host_Unavailable"), false
-	}
-	return host_focus_set_op(h, frame, req)
-}
-
-@(private = "file")
-multi_op_text_selection :: proc(ctx: rawptr, frame: dagda.Frame, req: driver.Request) -> (string, bool) {
-	h, ok := multi_routed_host(ctx)
-	if !ok {
-		return driver.reply_error("Host_Unavailable"), false
-	}
-	return host_text_selection_op(h, frame, req)
-}
-
-@(private = "file")
-multi_op_appearance :: proc(ctx: rawptr, frame: dagda.Frame, req: driver.Request) -> (string, bool) {
-	h, ok := multi_routed_host(ctx)
-	if !ok {
-		return driver.reply_error("Host_Unavailable"), false
-	}
-	return host_driver_appearance_op(h, frame, req)
-}
-
-@(private = "file")
-multi_op_prefer :: proc(ctx: rawptr, frame: dagda.Frame, req: driver.Request) -> (string, bool) {
-	h, ok := multi_routed_host(ctx)
-	if !ok {
-		return driver.reply_error("Host_Unavailable"), false
-	}
-	return host_driver_prefer_op(h, frame, req)
-}
-
-@(private = "file")
-multi_op_logs :: proc(ctx: rawptr, frame: dagda.Frame, req: driver.Request) -> (string, bool) {
-	h, ok := multi_routed_host(ctx)
-	if !ok {
-		return driver.reply_error("Host_Unavailable"), false
-	}
-	return host_driver_logs_op(h, frame, req)
-}
-
-@(private = "file")
-multi_op_perf :: proc(ctx: rawptr, frame: dagda.Frame, req: driver.Request) -> (string, bool) {
-	h, ok := multi_routed_host(ctx)
-	if !ok {
-		return driver.reply_error("Host_Unavailable"), false
-	}
-	return host_driver_perf_op(h, frame, req)
-}
-
-@(private = "file")
-multi_op_keymap :: proc(ctx: rawptr, frame: dagda.Frame, req: driver.Request) -> (string, bool) {
-	h, ok := multi_routed_host(ctx)
-	if !ok {
-		return driver.reply_error("Host_Unavailable"), false
-	}
-	return keymap_driver_op(h, frame, req)
-}
-
-@(private = "file")
-multi_op_clock :: proc(ctx: rawptr, frame: dagda.Frame, req: driver.Request) -> (string, bool) {
-	h, ok := multi_routed_host(ctx)
-	if !ok {
-		return driver.reply_error("Host_Unavailable"), false
-	}
-	return clock_driver_op(h, frame, req)
-}
-
-@(private = "file")
-multi_op_input :: proc(ctx: rawptr, frame: dagda.Frame, req: driver.Request) -> (string, bool) {
-	h, ok := multi_routed_host(ctx)
-	if !ok {
-		return driver.reply_error("Host_Unavailable"), false
-	}
-	return host_input_op(h, frame, req)
-}
-
-// multi_register_host_ops registers app-scope "windows" and every per-window
-// host op (view, dialog, CLI, scroll) on session.srv so multi-window apps
-// support the same driver and CLI surface as single-window run.
+// multi_register_host_ops registers app-scope "windows", the view ops and
+// every per-window op run registers (host_register_window_ops) on
+// session.srv, so multi-window apps support the same driver and CLI surface
+// as single-window run.
 @(private = "package")
 multi_register_host_ops :: proc(session: ^Window_Session) -> driver.Host_Op_Error {
 	if session == nil {
@@ -797,116 +684,11 @@ multi_register_host_ops :: proc(session: ^Window_Session) -> driver.Host_Op_Erro
 	if err := driver.server_register_view(&session.srv, &session.view_source); err != .None {
 		return err
 	}
-	if err := driver.server_register_op(&session.srv, {name = "dialog", access = .Read, ctx = session, handle = multi_op_dialog}); err != .None {
+	// Every per-window op run registers, answered by the targeted window.
+	if err := multi_register_window_ops(session); err != .None {
 		return err
-	}
-	if err := driver.server_register_op(&session.srv, {name = "dialog-mode", access = .Mutate, ctx = session, handle = multi_op_dialog}); err != .None {
-		return err
-	}
-	if err := driver.server_register_op(&session.srv, {name = "dialog-answer", access = .Mutate, ctx = session, handle = multi_op_dialog}); err != .None {
-		return err
-	}
-	if err := driver.server_register_op(&session.srv, {name = "about", access = .Read, ctx = session, handle = multi_op_about}); err != .None {
-		return err
-	}
-	if err := driver.server_register_op(&session.srv, {name = "cursor", access = .Read, ctx = session, handle = multi_op_cursor}); err != .None {
-		return err
-	}
-	if err := driver.server_register_op(&session.srv, {name = "focus", access = .Read, ctx = session, handle = multi_op_focus}); err != .None {
-		return err
-	}
-	if err := driver.server_register_op(&session.srv, {name = "appearance", access = .Read, ctx = session, handle = multi_op_appearance}); err != .None {
-		return err
-	}
-	if err := driver.server_register_op(&session.srv, {name = "prefer", access = .Mutate, ctx = session, handle = multi_op_prefer}); err != .None {
-		return err
-	}
-	if err := driver.server_register_op(&session.srv, {name = "logs", access = .Read, ctx = session, handle = multi_op_logs}); err != .None {
-		return err
-	}
-	if err := driver.server_register_op(&session.srv, {name = "perf", access = .Read, ctx = session, handle = multi_op_perf}); err != .None {
-		return err
-	}
-	if err := driver.server_register_op(&session.srv, {name = "focus-set", access = .Mutate, ctx = session, handle = multi_op_focus_set}); err != .None {
-		return err
-	}
-	if err := driver.server_register_op(&session.srv, {name = "text-selection", access = .Read, ctx = session, handle = multi_op_text_selection}); err != .None {
-		return err
-	}
-	if err := driver.server_register_op(&session.srv, {name = "text-select", access = .Mutate, ctx = session, handle = multi_op_text_selection}); err != .None {
-		return err
-	}
-	if err := driver.server_register_op(&session.srv, {name = "actions", access = .Read, ctx = session, handle = multi_op_keymap}); err != .None {
-		return err
-	}
-	if err := driver.server_register_op(&session.srv, {name = "perform", access = .Mutate, ctx = session, handle = multi_op_keymap}); err != .None {
-		return err
-	}
-	if err := driver.server_register_op(&session.srv, {name = "clock", access = .Read, ctx = session, handle = multi_op_clock}); err != .None {
-		return err
-	}
-	if err := driver.server_register_op(&session.srv, {name = "clock-advance", access = .Mutate, ctx = session, handle = multi_op_clock}); err != .None {
-		return err
-	}
-	if err := driver.server_register_op(&session.srv, {name = "clock-settle", access = .Mutate, ctx = session, handle = multi_op_clock}); err != .None {
-		return err
-	}
-	if err := driver.server_register_op(&session.srv, {name = "input", access = .Mutate, ctx = session, handle = multi_op_input}); err != .None {
-		return err
-	}
-	if err := driver.server_register_op(&session.srv, {name = "scroll", access = .Read, ctx = session, handle = multi_op_scroll}); err != .None {
-		return err
-	}
-	if err := driver.server_register_op(&session.srv, {name = "scroll-set", access = .Mutate, ctx = session, handle = multi_op_scroll}); err != .None {
-		return err
-	}
-	if err := driver.server_register_op(&session.srv, {name = "scroll-into-view", access = .Mutate, ctx = session, handle = multi_op_scroll}); err != .None {
-		return err
-	}
-	if err := driver.server_register_op(&session.srv, {name = "hints", access = .Read, ctx = session, handle = multi_op_hints}); err != .None {
-		return err
-	}
-	if err := driver.server_register_op(&session.srv, {name = "hint-type", access = .Mutate, ctx = session, handle = multi_op_hint_type}); err != .None {
-		return err
-	}
-	when INSPECTOR_ENABLED {
-		if err := driver.server_register_op(&session.srv, {name = "inspector", access = .Read, ctx = session, handle = multi_op_inspector}); err != .None {
-			return err
-		}
-		if err := driver.server_register_op(&session.srv, {name = "inspector-set", access = .Mutate, ctx = session, handle = multi_op_inspector}); err != .None {
-			return err
-		}
 	}
 	return .None
-}
-
-@(private = "file")
-multi_op_hints :: proc(ctx: rawptr, frame: dagda.Frame, req: driver.Request) -> (string, bool) {
-	h, ok := multi_routed_host(ctx)
-	if !ok {
-		return driver.reply_error("Host_Unavailable"), false
-	}
-	return host_hints_op(h, frame, req)
-}
-
-@(private = "file")
-multi_op_hint_type :: proc(ctx: rawptr, frame: dagda.Frame, req: driver.Request) -> (string, bool) {
-	h, ok := multi_routed_host(ctx)
-	if !ok {
-		return driver.reply_error("Host_Unavailable"), false
-	}
-	return host_hint_type_op(h, frame, req)
-}
-
-when INSPECTOR_ENABLED {
-	@(private = "file")
-	multi_op_inspector :: proc(ctx: rawptr, frame: dagda.Frame, req: driver.Request) -> (string, bool) {
-		h, ok := multi_routed_host(ctx)
-		if !ok {
-			return driver.reply_error("Host_Unavailable"), false
-		}
-		return inspector_op(h, frame, req)
-	}
 }
 
 // multi_flush_hover dispatches pending hover callbacks and cursor updates across
@@ -966,6 +748,22 @@ multi_tick_windows :: proc(session: ^Window_Session, ticks: u64, anim_dt_ms: f32
 			if h.a11y.rebuild_failed {
 				session.exit_code = 1
 				session.running = false
+			}
+		}
+		// As run's loop: keep the focused control in view, and finish a
+		// file dialog that has been answered (#296).
+		poll_rebuild := false
+		if session.running && !slot.closing {
+			scrolled := scroll_ensure_focused_visible(h)
+			answered := host_poll_file_dialog(h)
+			poll_rebuild = scrolled || answered
+		}
+		if session.running && !slot.closing && poll_rebuild {
+			if !host_rebuild_frame(h) {
+				session.exit_code = 1
+				session.running = false
+			} else if !slot.closing {
+				h.needs_redraw = true
 			}
 		}
 		win_ticks := h.clock.driven ? h.clock.now_ms : ticks
@@ -1092,6 +890,12 @@ multi_dispatch_event_to_slot :: proc(session: ^Window_Session, slot: ^Window_Slo
 			dispatch_host = nil
 		}
 	}
+	if t := session.tracer; t != nil {
+		trace_input(t, ev)
+	}
+	defer if t := session.tracer; t != nil {
+		trace_input_done(t)
+	}
 
 	if ev.type == .WINDOW_CLOSE_REQUESTED {
 		_ = close_window(session, slot.id, force = false)
@@ -1181,6 +985,12 @@ multi_dispatch_sdl_event :: proc(session: ^Window_Session, ev: ^sdl.Event) {
 	if ev.type == .QUIT {
 		multi_dispatch_enter(session)
 		defer multi_dispatch_leave(session)
+		if t := session.tracer; t != nil {
+			trace_input(t, ev)
+		}
+		defer if t := session.tracer; t != nil {
+			trace_input_done(t)
+		}
 
 		all_allowed := true
 		for i := len(session.windows) - 1; i >= 0; i -= 1 {
@@ -1289,50 +1099,33 @@ multi_poll_control_stdin :: proc(session: ^Window_Session, buf: ^[dynamic]u8) {
 		if line_end > 0 && buf[line_end - 1] == '\r' {
 			line_end -= 1
 		}
-		line := strings.trim_space(string(buf[:line_end]))
-		if len(line) > 0 {
-			if line == "quit" {
-				fmt.println("CONTROL_OK quit")
-				_ = os.flush(os.stdout)
-				session.running = false
-			} else if strings.has_prefix(line, "focus-window ") {
-				raw := strings.trim_space(line[len("focus-window "):])
-				if wid, ok_id := strconv.parse_u64(raw); ok_id && focus_window(session, Window_Id(wid)) {
-					fmt.printf("CONTROL_OK focus-window %d\n", wid)
-				} else {
-					fmt.printf("CONTROL_ERR focus-window %s\n", raw)
-				}
-				_ = os.flush(os.stdout)
-			} else if strings.has_prefix(line, "close-window ") {
-				raw := strings.trim_space(line[len("close-window "):])
-				if wid, ok_id := strconv.parse_u64(raw); ok_id {
-					if slot, _, found := multi_find_slot(session, Window_Id(wid)); found {
-						ev: sdl.Event
-						ev.type = .WINDOW_CLOSE_REQUESTED
-						ev.window.windowID = slot.sdl_window_id
-						_ = sdl.PushEvent(&ev)
-						fmt.printf("CONTROL_OK close-window %d\n", wid)
-					} else {
-						fmt.printf("CONTROL_ERR close-window %d\n", wid)
-					}
-				} else {
-					fmt.printf("CONTROL_ERR close-window %s\n", raw)
-				}
-				_ = os.flush(os.stdout)
-			} else if slot, has_act := multi_active_slot(session); has_act {
-				// Forward standard control lines (click, key, text, etc.) to the active window.
-				sub_buf: [dynamic]u8
-				defer delete(sub_buf)
-				append(&sub_buf, ..transmute([]u8)line)
-				append(&sub_buf, '\n')
-				prev_cb := callback_host
-				prev_wid := active_dispatch_window_id
-				callback_host = &slot.host
-				active_dispatch_window_id = slot.id
-				poll_control_stdin_lines(&slot.host, &sub_buf, &session.running, &session.exit_code)
-				callback_host = prev_cb
-				active_dispatch_window_id = prev_wid
+		// The line reaches the window byte for byte, apart from its line
+		// ending, as under run (#296): "text  " types one space.
+		line := string(buf[:line_end])
+		if multi_control_command(session, line) {
+			// Handled at app scope: quit, focus-window, close-window.
+		} else if slot, has_act := multi_active_slot(session); has_act {
+			// Every other line (click, key, text, ...) goes to the active
+			// window's own parser, as run's.
+			sub_buf: [dynamic]u8
+			defer delete(sub_buf)
+			append(&sub_buf, ..buf[:line_end])
+			append(&sub_buf, '\n')
+			prev_cb := callback_host
+			prev_wid := active_dispatch_window_id
+			callback_host = &slot.host
+			active_dispatch_window_id = slot.id
+			if t := session.tracer; t != nil {
+				t.h = &slot.host
 			}
+			trace_inject_source = .Control_Stdin
+			poll_control_stdin_lines(&slot.host, &sub_buf, &session.running, &session.exit_code)
+			trace_inject_source = .Device
+			callback_host = prev_cb
+			active_dispatch_window_id = prev_wid
+		} else if len(strings.trim_space(line)) > 0 {
+			fmt.println("CONTROL_ERR no active window")
+			_ = os.flush(os.stdout)
 		}
 		remaining := len(buf) - (nl + 1)
 		if remaining > 0 {
@@ -1342,11 +1135,89 @@ multi_poll_control_stdin :: proc(session: ^Window_Session, buf: ^[dynamic]u8) {
 	}
 }
 
+// multi_control_command answers the app-scope control lines and reports
+// whether line was one. The words are matched as run matches its own;
+// surrounding blanks are ignored only in a window ID.
+@(private = "file")
+multi_control_command :: proc(session: ^Window_Session, line: string) -> bool {
+	if line == "quit" {
+		fmt.println("CONTROL_OK quit")
+		_ = os.flush(os.stdout)
+		session.running = false
+		return true
+	}
+	if strings.has_prefix(line, "focus-window ") {
+		raw := strings.trim_space(line[len("focus-window "):])
+		if wid, ok_id := strconv.parse_u64(raw); ok_id && focus_window(session, Window_Id(wid)) {
+			fmt.printf("CONTROL_OK focus-window %d\n", wid)
+		} else {
+			fmt.printf("CONTROL_ERR focus-window %s\n", raw)
+		}
+		_ = os.flush(os.stdout)
+		return true
+	}
+	if strings.has_prefix(line, "close-window ") {
+		raw := strings.trim_space(line[len("close-window "):])
+		if wid, ok_id := strconv.parse_u64(raw); ok_id {
+			if slot, _, found := multi_find_slot(session, Window_Id(wid)); found {
+				ev: sdl.Event
+				ev.type = .WINDOW_CLOSE_REQUESTED
+				ev.window.windowID = slot.sdl_window_id
+				_ = sdl.PushEvent(&ev)
+				fmt.printf("CONTROL_OK close-window %d\n", wid)
+			} else {
+				fmt.printf("CONTROL_ERR close-window %d\n", wid)
+			}
+		} else {
+			fmt.printf("CONTROL_ERR close-window %s\n", raw)
+		}
+		_ = os.flush(os.stdout)
+		return true
+	}
+	return false
+}
+
 // run_multi runs a multi-window Dagda application on the current (host) thread.
+//
+// It takes every Run_Options run takes, with run's behaviour (#296,
+// docs/multiwindow.md#same-tooling-as-run): --snap, --tree and --final-frame
+// are taken from the first window or --window N, --size sizes the first
+// window, and --script / --trace cover every window.
 run_multi :: proc(app: Multi_App, opts: Run_Options = {}) -> int {
 	signal_reset()
 	signals_installed := platform_install_signals()
 	defer platform_uninstall_signals(signals_installed)
+
+	session: Window_Session
+	script: Script_Run
+	if len(opts.script_path) > 0 {
+		if !script_load(&script, opts.script_path) {
+			script_destroy(&script)
+			return 2
+		}
+	}
+	defer script_destroy(&script)
+	// As in run, the tracer's teardown is registered before the host's, so
+	// it outlives every traced callback.
+	tracer: Tracer
+	tracing := len(opts.trace_path) > 0 || len(opts.script_path) > 0
+	if len(opts.trace_path) > 0 && !tracer_open(&tracer, opts.trace_path) {
+		return 2
+	}
+	prev_tracer := tracer_active
+	if tracing {
+		tracer.multi = true
+		tracer_active = &tracer
+		script.tracer = &tracer
+		tracer.collect_calls = len(opts.script_path) > 0
+		session.tracer = &tracer
+	}
+	defer if tracing {
+		tracer_active = prev_tracer
+		tracer_close(&tracer)
+	}
+	headless := run_is_headless(opts)
+	session.headless = headless
 
 	// Always manage last-window quit policy in Dagda so macOS Stay-Running and
 	// per-window close guards work identically and predictably across platforms.
@@ -1356,14 +1227,35 @@ run_multi :: proc(app: Multi_App, opts: Run_Options = {}) -> int {
 		return 1
 	}
 	defer quit_hint_restore(&quit_hint)
+	// A headless run picks dummy video and the software renderer unless the
+	// caller chose, as run does.
+	video_hint, render_hint: Hint_Guard
+	defer hint_guard_restore(&render_hint)
+	defer hint_guard_restore(&video_hint)
+	if headless {
+		ok: bool
+		video_hint, ok = hint_guard_set(sdl.HINT_VIDEO_DRIVER, HEADLESS_VIDEO_DRIVER, true)
+		if ok {
+			render_hint, ok = hint_guard_set(sdl.HINT_RENDER_DRIVER, HEADLESS_RENDER_DRIVER, true)
+		}
+		if !ok {
+			fmt.eprintf("could not hold the SDL video and render hints for a headless run: %s\n", sdl.GetError())
+			return 1
+		}
+	}
 
 	if !sdl.Init({.VIDEO}) {
 		fmt.eprintf("SDL_Init failed: %s\n", sdl.GetError())
 		return 1
 	}
 	defer sdl.Quit()
+	if tracing {
+		tracer_watch(&tracer)
+	}
+	defer if tracing {
+		tracer_unwatch(&tracer)
+	}
 
-	session: Window_Session
 	session.app = app
 	session.opts = opts
 	session.next_id = 1
@@ -1424,10 +1316,54 @@ run_multi :: proc(app: Multi_App, opts: Run_Options = {}) -> int {
 	}
 	defer driver.server_stop(&session.srv)
 
+	script.srv = &session.srv
+	script.multi_ctx = &session
+	script.window_host = multi_script_window_host
+	script.driver_line = multi_script_driver_line
+	if tracing {
+		session.srv.observer = tracer_observer(&tracer)
+	}
+
 	if app.on_start != nil {
 		if !app.on_start(app.user_data, &session) {
 			return 1
 		}
+	}
+
+	if tracing {
+		revisions := false
+		for w in session.windows {
+			revisions ||= w.host.trace_app.edits.revision_of != nil
+		}
+		b := trace_begin(&tracer, "start")
+		strings.write_string(b, `,"script":`)
+		if len(opts.script_path) > 0 { trace_quote(b, opts.script_path) } else { strings.write_string(b, "null") }
+		fmt.sbprintf(b, `,"socket":%v,"control_stdin":%v,"video_driver":`, len(socket_path) > 0, opts.control_stdin)
+		trace_quote(b, session.video_driver)
+		fmt.sbprintf(b, `,"revisions":%v,"windows":%d`, revisions, window_count(&session))
+		trace_end(&tracer)
+	}
+
+	if headless {
+		// --snap / --tree / --final-frame: the first frame of the target
+		// window, then exit (host_headless, as run).
+		slot, found := multi_target_slot(&session)
+		if !found {
+			if opts.window_id != 0 {
+				fmt.eprintf("--window %d: no such window\n", opts.window_id)
+			} else {
+				fmt.eprintln("run_multi: on_start opened no window to capture")
+			}
+			return 1
+		}
+		prev_cb := callback_host
+		prev_wid := active_dispatch_window_id
+		multi_enter_slot(slot)
+		defer {
+			callback_host = prev_cb
+			active_dispatch_window_id = prev_wid
+		}
+		return host_headless(&slot.host, opts)
 	}
 
 	registered_socket := ""
@@ -1451,6 +1387,9 @@ run_multi :: proc(app: Multi_App, opts: Run_Options = {}) -> int {
 
 	for session.running && !signal_is_stopped() {
 		wait_ms: c.int = (session.srv.active || opts.control_stdin) ? 16 : 100
+		if len(opts.script_path) > 0 {
+			wait_ms = 1 // a script step per pass, as run
+		}
 		now := sdl.GetTicks()
 		for slot in session.windows {
 			if slot.closing {
@@ -1503,6 +1442,33 @@ run_multi :: proc(app: Multi_App, opts: Run_Options = {}) -> int {
 		if session.running && opts.control_stdin {
 			multi_poll_control_stdin(&session, &control_buf)
 		}
+		if session.running && len(opts.script_path) > 0 {
+			prev_cb := callback_host
+			prev_wid := active_dispatch_window_id
+			fallback: ^Host
+			if act, has_act := multi_active_slot(&session); has_act {
+				fallback = &act.host
+			}
+			multi_dispatch_enter(&session)
+			done, code := script_tick(&script, fallback)
+			multi_dispatch_leave(&session)
+			callback_host = prev_cb
+			active_dispatch_window_id = prev_wid
+			if done {
+				session.exit_code = code
+				session.running = false
+				status := Final_Script_Status{path = script.path, steps = len(script.steps), passed = code == 0 && !script.failed}
+				status.completed = status.passed ? len(script.steps) : max(script.current - 1, 0)
+				if len(opts.final_frame_dir) > 0 && !multi_write_final_frame(&session, opts.final_frame_dir, &status) {
+					session.exit_code = 1
+				}
+			}
+			if session.running && trace_failed(&tracer) {
+				fmt.eprintf("script %s: stopped at step %d: the trace could not be written\n", opts.script_path, script.current)
+				session.exit_code = 1
+				session.running = false
+			}
+		}
 
 		ticks := sdl.GetTicks()
 		anim_dt_ms: f32 = 0
@@ -1513,5 +1479,14 @@ run_multi :: proc(app: Multi_App, opts: Run_Options = {}) -> int {
 		multi_tick_windows(&session, ticks, anim_dt_ms)
 	}
 
+	if tracing {
+		b := trace_begin(&tracer, "exit")
+		fmt.sbprintf(b, `,"exit_code":%d,"signal":%v`, session.exit_code, signal_is_stopped())
+		trace_end(&tracer)
+		tracer_finish(&tracer)
+		if trace_failed(&tracer) && session.exit_code == 0 {
+			session.exit_code = 1
+		}
+	}
 	return session.exit_code
 }

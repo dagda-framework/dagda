@@ -7,7 +7,8 @@ actually painted, through the driver or from a headless run.
 
 ## Check your own change with `--snap`
 
-Any Dagda app built on `sdlhost.run` and `sdlhost.parse_cli_args` accepts:
+Any Dagda app built on `sdlhost.run` or `sdlhost.run_multi` and
+`sdlhost.parse_cli_args` accepts:
 
 ```sh
 ./scripts/odin.sh build examples/counter -collection:dagda=. -out:build/counter
@@ -86,6 +87,11 @@ element's accessibility role and name, and where its text is laid out against
 its box) into `DIR`. Alone it is a headless run like `--snap`; with
 `--script` it writes once the script has finished. `dagda verify` is built on
 it ([verify.md](verify.md)).
+
+Under `sdlhost.run_multi` all three are taken from the first window, after
+`on_start` has opened every window it opens. `--window N` takes them from
+window N instead, and an unknown window exits 1. Under `run` the one window is
+1 ([multiwindow.md](multiwindow.md#same-tooling-as-run)).
 
 ## Through the driver
 
@@ -182,6 +188,11 @@ driver.server_register_view(&srv, &h.view_source) // registers "tree" and "captu
 driver.server_register_op(&srv, {name = "dialog", access = .Read, ctx = &h, handle = dialog_op})
 ```
 
+- A window's own ops are listed once, in `host_register_window_ops`
+  (`dagda/sdlhost/run_parity.odin`), which `run` registers against its window
+  and `run_multi` against whichever window a request targets. An op added there
+  reaches both runners. At most `driver.MAX_HOST_OPS` (48) ops fit on one
+  server.
 - A name is registered once per server. A second registration of the same
   name, or of a built-in op (`inspect`, `invoke`, ...), is refused
   (`Duplicate`, `Built_In`), so two features cannot silently replace each

@@ -903,6 +903,9 @@ Run_Options :: struct {
 	// --driven-clock (#164): host time starts at 0 ms and advances only when
 	// the driver issues clock-advance or clock-settle.
 	driven_clock:    bool,
+	// --window N (#296): the window --snap, --tree and --final-frame are
+	// taken from. 0 means the first window; run's one window is 1.
+	window_id:       u64,
 }
 
 parse_move_window_args :: proc(s: string) -> (x: c.int, y: c.int, ok: bool) {
@@ -948,6 +951,10 @@ Fullscreen_Ops :: struct {
 }
 
 Host :: struct {
+	// run_multi --trace (#296): this window's callbacks are traced; trace_app
+	// is the app as given to open_window, which the traced callbacks call.
+	traced:      bool,
+	trace_app:   App,
 	caret_blink: Caret_Blink,
 	edit_trace:  Edit_Trace,
 	hover: Hover_State,
@@ -4199,6 +4206,11 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 	signal_reset()
 	signals_installed := platform_install_signals()
 	defer platform_uninstall_signals(signals_installed)
+	// run's one window is window 1, as {"op":"windows"} reports it.
+	if opts.window_id > 1 {
+		fmt.eprintf("--window %d: this app has one window, 1\n", opts.window_id)
+		return 1
+	}
 
 	script: Script_Run
 	if len(opts.script_path) > 0 {
@@ -4346,26 +4358,12 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 		return 1
 	}
 	// Registered on every run, like the view ops, so a script's driver steps
-	// can see and answer dialogs (#191) as a socket client can.
-	if file_dialog_register_ops(&srv, &h) != .None {
-		return 1
-	}
-	if host_register_cli_ops(&srv, &h) != .None {
-		return 1
-	}
-	if hover_register_ops(&srv, &h) != .None {
-		return 1
-	}
-	if scroll_register_ops(&srv, &h) != .None {
-		return 1
-	}
-	if keymap_register_ops(&srv, &h) != .None || palette_register_ops(&srv, &h) != .None || appearance_register_ops(&srv, &h) != .None || clock_register_ops(&srv, &h) != .None || logs_register_ops(&srv, &h) != .None || perf_register_ops(&srv, &h) != .None || keytips_register_driver_ops(&srv, &h) != .None {
+	// can see and answer dialogs (#191) as a socket client can. run_multi
+	// registers the same list per window (host_register_window_ops).
+	if host_register_window_ops(&srv, &h) != .None {
 		return 1
 	}
 	if host_register_windows_op(&srv, &h) != .None {
-		return 1
-	}
-	if inspector_register_ops(&srv, &h) != .None {
 		return 1
 	}
 	script.srv = &srv
