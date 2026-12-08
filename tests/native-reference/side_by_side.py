@@ -59,6 +59,15 @@ def encode_png(w: int, h: int, rgb: bytes) -> bytes:
     return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b"")
 
 
+def _scheme(metrics: dict) -> str:
+    ap = str(metrics.get("appearance", ""))
+    if "Dark" in ap or ap == "dark":
+        return "dark"
+    if "Aqua" in ap or ap == "light":
+        return "light"
+    return ap or "unspecified"
+
+
 def centre(img: tuple[int, int, bytes], x: int, y: int) -> list[int]:
     w, _, rgb = img
     i = (y * w + x) * 3
@@ -90,7 +99,7 @@ def main() -> int:
     # Sample away from the centred label glyphs: near the left and right
     # inside edges of the face, at mid height.
     summary = {
-        "scheme": "dark" if "Dark" in str(metrics.get("appearance", "")) or metrics.get("appearance") == "dark" else metrics.get("appearance", "unspecified"),
+        "scheme": _scheme(metrics),
         "dagda_button_left": centre(dagda, bx + 10, by + bh // 2),
         "dagda_button_right": centre(dagda, bx + bw - 10, by + bh // 2),
         "reference_button_left": centre(reference, bx + 10, by + min(ref_h, bh) // 2),

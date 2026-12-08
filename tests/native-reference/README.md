@@ -39,11 +39,13 @@ The `Native visual references` workflow builds the fixtures and the
 stock Dagda examples on `macos-15` and `windows-2025` runners and
 uploads `native-visuals-macos` / `native-visuals-windows` artifacts
 (reference captures, metrics, Dagda snaps, side-by-sides, summary).
-Both jobs pin the **dark** colour scheme (`AppleInterfaceStyle Dark`;
-`AppsUseLightTheme=0`) so native and Dagda (headless = dark) captures
-compare matching schemes, and every fixture records the appearance it
-actually rendered under. The jobs also run the palette unit tests on
-that OS, so the platform-default rows are exercised where they apply.
+Both jobs pin the **light** colour scheme (native light appearance;
+`DAGDA_APPEARANCE_SCHEME=light` for Dagda) so the captures compare
+matching schemes — neither runner would render the native dark
+appearance (measured; see the tables) — and every fixture records the
+appearance it actually rendered under. The jobs also run the palette
+unit tests on that OS under the headless dark scheme, so the
+platform-default rows are exercised where they apply.
 The fixtures are evidence tools, not product code and not a framework
 comparison: each is the platform vendor's own stock control set.
 
@@ -58,26 +60,41 @@ without a stock row keep the historical colours byte-identically (all
 Linux captures are unchanged, verified by before/after `--snap`
 comparison on the counter and menu-bar).
 
-## Observable differences (from the CI artifacts; fill in per run)
+## Observable differences (measured on CI artifacts)
 
-Measured by `side_by_side.py` on the workflow artifacts. Dagda's values
-below are the platform row it now paints with; the reference values are
-whatever the fixture measured on the runner — update this table from
-the latest artifacts rather than from memory.
+Values come from the workflow artifacts named below; update them from
+the latest run, never from memory. Both comparisons are pinned
+light↔light (`DAGDA_APPEARANCE_SCHEME=light` for Dagda; native light
+appearance), because neither runner would render the native dark
+appearance (see the first row of each table).
 
-| Aspect | macOS reference (AppKit) | Dagda on macOS | Status |
+### macOS (run 48146181622, head `603c527`; fixtures since fixed, see notes)
+
+| Aspect | Native (AppKit, Aqua) | Dagda | Status |
 |---|---|---|---|
-| Button face / text | measured in artifact | white face, dark text | aligned |
-| Button height | stock (JSON) vs Dagda 40 (app layout) | unchanged | **accepted**: height is the app's layout, not a host default |
-| Focus ring | system blue | system blue `{0,122,255}` | aligned (shape differs: Dagda draws two square-cornered rects, no glow) |
+| Button face | RGB 255,255,255 (both edge samples) | 63,63,66 in that run — Dagda captured dark against Aqua; light row is 255,255,255 | aligned once both light (re-measure next run) |
+| Button height | 32.0 pt stock (`sizeToFit`) | 40 (app layout) | **accepted**: height is the app's layout, not a host default |
+| Button/label font | `.AppleSystemUIFont` 13 pt | FreeType at Dagda's default size | open: metric round, not this PR |
+| Menu font / bar | 13 pt / bar height 24 | menu text 15 px (`MENU_FONT_PX`) | open: metric round |
+| Menu items | all shown disabled in that run | Stamp/Mark enabled, Locked disabled | fixture bug (auto-enable), fixed — not a native difference |
+| Focus ring | system blue | system blue `{0,122,255}` | aligned in colour; shape differs (two square rects, no glow) — **accepted** |
 | Font rasterization | CoreText | FreeType | **accepted** for this round |
 
-| Aspect | Windows reference (Win32) | Dagda on Windows | Status |
+Fixture fixes after that run: the counter PNG is flattened over
+`NSColor.windowBackgroundColor` (it was mostly transparent, composing
+to black and hiding the label), menus set `autoenablesItems=NO` with
+explicit enabled states, and both sides capture light.
+
+### Windows (run 48146611332, head `6a4c96f`, dark registry pinned)
+
+| Aspect | Native (classic Win32) | Dagda | Status |
 |---|---|---|---|
-| Button face / text | measured in artifact | light grey face, black text | aligned |
-| Button height | stock (JSON) vs Dagda 40 (app layout) | unchanged | **accepted**: app layout |
-| Focus visual | dotted rectangle inside the button | solid dark ring outside | **accepted**: closest solid approximation |
-| Reference flavour | classic Win32 controls | — | **accepted**: WinUI would need the Windows App SDK; classic Win32 is the stock C-API control set |
+| Button face | RGB 240,240,240 despite the dark registry — classic controls ignore it | dark row 45,45,45 in that run; light row is 240,240,240 | aligned once both light (re-measure next run); dark-scheme divergence from classic stock is the measured limitation kept below |
+| Button height | captured 40 (ideal-size API success unreported in that run; now reported as `ideal_size_ok`) | 40 (app layout) | **accepted**: app layout; native value is captured height only |
+| Button font | MS Shell Dlg 8.2 pt | FreeType at Dagda's default size | open: metric round |
+| Menu | Segoe UI 9 pt, bar height 20, light popup, dark text | dark chrome, 15 px text in that run | aligned in structure (items, shortcuts right-aligned, disabled muted); colours follow the scheme comparison above |
+| Focus visual | dotted rectangle inside the button | solid ring outside | **accepted**: closest solid approximation |
+| Reference flavour | classic Win32 controls | dark row stays dark in a dark app | **accepted limitation (measured)**: matching classic stock under a dark app theme would mean light buttons on a dark sheet; Dagda keeps the dark neutral face. WinUI would need the Windows App SDK |
 
 Not yet evidenced (do not claim): Retina/per-monitor-DPI metric scaling,
 macOS default-button pulse, OS double-click interval honoured by the

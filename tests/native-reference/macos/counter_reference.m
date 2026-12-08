@@ -71,7 +71,16 @@ int main(int argc, const char *argv[]) {
         NSBitmapImageRep *rep = [root bitmapImageRepForCachingDisplayInRect:[root bounds]];
         BOOL captured = rep != nil;
         if (captured) {
+            // Flatten over the native window background first: the
+            // content view is transparent where nothing draws, and a
+            // bare alpha PNG composes to black over those pixels,
+            // hiding dark text (the "0" label).
+            [NSGraphicsContext saveGraphicsState];
+            [NSGraphicsContext setCurrentContext:[NSGraphicsContext graphicsContextWithBitmapImageRep:rep]];
+            [[NSColor windowBackgroundColor] setFill];
+            NSRectFill(NSMakeRect(0, 0, [rep pixelsWide], [rep pixelsHigh]));
             [root cacheDisplayInRect:[root bounds] toBitmapImageRep:rep];
+            [NSGraphicsContext restoreGraphicsState];
             NSData *png = [rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
             captured = [png writeToFile:[NSString stringWithUTF8String:argv[1]] atomically:YES];
         }

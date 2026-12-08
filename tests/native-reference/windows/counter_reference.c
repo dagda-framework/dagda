@@ -88,7 +88,9 @@ int main(int argc, char **argv) {
      * top edge, then put it back for the capture. */
     SIZE ideal;
     int captured = 0;
+    int ideal_ok = 0;
     if (SendMessageA(button, BCM_GETIDEALSIZE, 0, (LPARAM)&ideal) && ideal.cy > 0) {
+        ideal_ok = 1;
         SetWindowPos(button, NULL, 16, 98, 328, ideal.cy, SWP_NOZORDER);
     }
     RECT br;
@@ -126,8 +128,10 @@ int main(int argc, char **argv) {
     printf("{\n");
     printf("  \"platform\": \"windows\",\n");
     printf("  \"appearance\": \"%s\",\n", scheme);
-    printf("  \"button\": {\"width\": %ld, \"height\": %ld, \"font_name\": \"%s\", \"font_size\": %.1f},\n",
-           br.right - br.left, br.bottom - br.top, lf.lfFaceName, points);
+    /* "height" is the captured height; ideal_size_ok says whether it
+     * came from BCM_GETIDEALSIZE or is the created height (40). */
+    printf("  \"button\": {\"width\": %ld, \"height\": %ld, \"ideal_size_ok\": %s, \"font_name\": \"%s\", \"font_size\": %.1f},\n",
+           br.right - br.left, br.bottom - br.top, ideal_ok ? "true" : "false", lf.lfFaceName, points);
     printf("  \"capture_ok\": %s\n", captured ? "true" : "false");
     printf("}\n");
     DestroyWindow(win);

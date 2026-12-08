@@ -1,10 +1,13 @@
 # Native visual references for #171: stock AppKit / Win32 captures of the
 # counter layout and the menu-bar menus next to Dagda's own captures, on
-# the platforms whose look is being matched. Both jobs pin the DARK
-# colour scheme (macOS via AppleInterfaceStyle, Windows via
-# AppsUseLightTheme=0) so the native captures and Dagda's headless
-# (dark) captures compare matching schemes; each fixture records the
-# appearance it actually rendered under in its metrics JSON.
+# the platforms whose look is being matched. Both OSes compare LIGHT:
+# the macOS runner session rendered Aqua even with AppleInterfaceStyle
+# Dark written, and classic Win32 controls ignore the dark registry
+# preference entirely (measured: button face RGB 240 under a dark
+# registry) — so the native light appearance is pinned and Dagda is
+# captured with DAGDA_APPEARANCE_SCHEME=light. Each fixture records the
+# appearance it actually rendered under. The palette tests keep the
+# headless dark scheme on every OS.
 # Artifacts only — the jobs assert that captures were produced, not that
 # pixels match a golden file; the difference list lives in
 # tests/native-reference/README.md.
@@ -37,8 +40,11 @@ jobs:
       - name: Install the pinned Odin compiler
         run: bash scripts/setup-odin.sh
 
-      - name: Pin the dark colour scheme for matching captures
-        run: defaults write -g AppleInterfaceStyle -string Dark
+      - name: Pin the light colour scheme for matching captures
+        # The runner session rendered Aqua even with AppleInterfaceStyle
+        # Dark written (measured), so compare light↔light instead:
+        # remove the dark preference and capture Dagda in light too.
+        run: defaults delete -g AppleInterfaceStyle 2>/dev/null || true
 
       - name: Exercise the platform-default palette tests on this OS
         env:
@@ -61,7 +67,7 @@ jobs:
             > build/native-visuals/metrics.json
           cat build/native-visuals/metrics.json
 
-      - name: Run the AppKit menu reference (dark scheme)
+      - name: Run the AppKit menu reference (light scheme)
         # Missing menu pixels fail the job; the artifact upload below
         # runs regardless (if: always) with whatever was produced.
         run: |
@@ -74,6 +80,7 @@ jobs:
         env:
           SDL_VIDEODRIVER: dummy
           SDL_AUDIODRIVER: dummy
+          DAGDA_APPEARANCE_SCHEME: light
         run: |
           ./scripts/odin.sh build examples/counter -collection:dagda=. -out:build/counter
           ./scripts/odin.sh build examples/menu-bar -collection:dagda=. -define:MENUS=true -out:build/menu-bar
@@ -82,6 +89,8 @@ jobs:
           ./build/menu-bar --snap build/native-visuals/dagda-menu-bar.png
 
       - name: Capture Dagda's open File menu
+        env:
+          DAGDA_APPEARANCE_SCHEME: light
         run: |
           python3 tests/native-reference/dagda_menu_capture.py \
             build/menu-bar build/dagda-client \
@@ -131,13 +140,16 @@ jobs:
             & C:\vcpkg\vcpkg.exe install sdl3:x64-windows freetype:x64-windows
           }
 
-      - name: Pin the dark colour scheme for matching captures
+      - name: Pin the light colour scheme for matching captures
+        # Classic Win32 controls render light regardless of this
+        # preference (measured); pin light so the comparison is
+        # like-for-like with DAGDA_APPEARANCE_SCHEME=light below.
         shell: pwsh
         run: |
           $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize'
           New-Item -Path $key -Force | Out-Null
-          New-ItemProperty -Path $key -Name AppsUseLightTheme -Value 0 -PropertyType DWord -Force | Out-Null
-          New-ItemProperty -Path $key -Name SystemUsesLightTheme -Value 0 -PropertyType DWord -Force | Out-Null
+          New-ItemProperty -Path $key -Name AppsUseLightTheme -Value 1 -PropertyType DWord -Force | Out-Null
+          New-ItemProperty -Path $key -Name SystemUsesLightTheme -Value 1 -PropertyType DWord -Force | Out-Null
 
       - name: Exercise the platform-default palette tests on this OS
         shell: pwsh
@@ -163,7 +175,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "counter-reference failed ($LASTEXITCODE)" }
           Get-Content build/native-visuals/metrics.json
 
-      - name: Run the Win32 menu reference (dark scheme)
+      - name: Run the Win32 menu reference (light scheme)
         # Missing menu pixels fail the job; the artifact upload below
         # runs regardless (if: always) with whatever was produced.
         shell: pwsh
@@ -177,6 +189,7 @@ jobs:
         env:
           SDL_VIDEODRIVER: dummy
           SDL_AUDIODRIVER: dummy
+          DAGDA_APPEARANCE_SCHEME: light
         run: |
           $env:LIB = "C:\vcpkg\installed\x64-windows\lib;$env:LIB"
           $env:PATH = "C:\vcpkg\installed\x64-windows\bin;$env:PATH"
@@ -193,6 +206,8 @@ jobs:
 
       - name: Capture Dagda's open File menu
         shell: pwsh
+        env:
+          DAGDA_APPEARANCE_SCHEME: light
         run: |
           # The built executables load SDL3/FreeType from vcpkg at run
           # time; each step starts with a fresh environment.

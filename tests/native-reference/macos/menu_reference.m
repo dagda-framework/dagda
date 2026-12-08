@@ -57,6 +57,11 @@ static void capture_open_menu(void) {
 
 static NSMenu *make_menu(NSString *title, NSArray<NSArray *> *items) {
     NSMenu *menu = [[NSMenu alloc] initWithTitle:title];
+    // Items have no target/action in a fixture; with auto-enabling on,
+    // AppKit disables them all, which is a fixture artifact, not the
+    // native look. Keep the explicit enabled states (Stamp/Mark on,
+    // Locked off).
+    [menu setAutoenablesItems:NO];
     for (NSArray *spec in items) {
         NSString *name = spec[0];
         NSString *key = spec[1];
