@@ -1584,23 +1584,6 @@ host_draw :: proc(h: ^Host) {
 			}
 		case .Label:
 			angle := dagda.rotation_of(h.frame, el.info.id)
-			if grad, has_grad := dagda.gradient_of(h.frame, el.info.id); has_grad {
-				clip_box := rect_px
-				if angle != 0 {
-					aabb := dagda.rotated_aabb({rect_px.x, rect_px.y, rect_px.w, rect_px.h}, angle)
-					clip_box = {aabb.x, aabb.y, aabb.width, aabb.height}
-				}
-				bg_clip := intersect_sdl_rect(canvas_clip_rect(clip_box), canvas_clip_rect({0, 0, h.viewport.width * scale_x, h.viewport.height * scale_y}))
-				prev_clip: sdl.Rect
-				had_prev := sdl.RenderClipEnabled(r)
-				if had_prev {
-					sdl.GetRenderClipRect(r, &prev_clip)
-					bg_clip = intersect_sdl_rect(bg_clip, prev_clip)
-				}
-				if bg_clip.w > 0 && bg_clip.h > 0 {
-					_ = draw_gradient_fill(h, el, rect_px, grad, 0, nil, scale_x, scale_y, angle, el_opacity, bg_clip)
-				}
-			}
 			is_edit := text_edit_is_target(h.app.text_edit, h.app.editable_text_targets, el.info.id)
 			is_focused := is_edit && h.text_edit.focused && h.text_edit.active_id == el.info.id
 			_, has_rich := dagda.styled_text_of(h.frame, el.info.id)

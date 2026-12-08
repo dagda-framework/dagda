@@ -24,6 +24,7 @@ Element_Path :: struct {
 }
 
 GRADIENT_CACHE_MAX_ENTRIES :: 64
+GRADIENT_CACHE_MAX_BYTES   :: i64(32 * 1024 * 1024) // 32 MiB retained budget (#264)
 
 @(private = "package")
 Gradient_Cache_Key :: struct {
@@ -46,14 +47,16 @@ Gradient_Cache_Key :: struct {
 Gradient_Cache_Entry :: struct {
 	texture:         ^sdl.Texture,
 	sw_pixels:       []u8, // retained only for software renderer + translucent fills
+	bytes:           i64,  // pixel payload size (w * h * 4)
 	has_translucent: bool,
 	last_use:        u64,
 }
 
 @(private = "package")
 Gradient_Cache :: struct {
-	entries: map[Gradient_Cache_Key]Gradient_Cache_Entry,
-	tick:    u64,
+	entries:     map[Gradient_Cache_Key]Gradient_Cache_Entry,
+	total_bytes: i64,
+	tick:        u64,
 }
 
 @(private = "package")
@@ -68,9 +71,40 @@ gradient_cache_destroy :: proc(c: ^Gradient_Cache) {
 	c^ = {}
 }
 
+@(private = "file")
+gradient_cache_remove :: proc(c: ^Gradient_Cache, key: Gradient_Cache_Key) {
+	if entry, ok := c.entries[key]; ok {
+		if entry.texture != nil {
+			sdl.DestroyTexture(entry.texture)
+		}
+		delete(entry.sw_pixels)
+		c.total_bytes = max(c.total_bytes - entry.bytes, 0)
+		delete_key(&c.entries, key)
+	}
+}
+
+@(private = "file")
+gradient_cache_evict_id :: proc(c: ^Gradient_Cache, id: dagda.Object_Id) {
+	for {
+		victim: Gradient_Cache_Key
+		found := false
+		for k in c.entries {
+			if k.id == id {
+				victim = k
+				found = true
+				break
+			}
+		}
+		if !found {
+			break
+		}
+		gradient_cache_remove(c, victim)
+	}
+}
+
 @(private = "package")
 gradient_cache_prune :: proc(c: ^Gradient_Cache) {
-	for len(c.entries) > GRADIENT_CACHE_MAX_ENTRIES {
+	for len(c.entries) > GRADIENT_CACHE_MAX_ENTRIES || c.total_bytes > GRADIENT_CACHE_MAX_BYTES {
 		oldest_key: Gradient_Cache_Key
 		oldest_tick: u64 = max(u64)
 		found := false
@@ -84,13 +118,7 @@ gradient_cache_prune :: proc(c: ^Gradient_Cache) {
 		if !found {
 			break
 		}
-		if entry, ok := c.entries[oldest_key]; ok {
-			if entry.texture != nil {
-				sdl.DestroyTexture(entry.texture)
-			}
-			delete(entry.sw_pixels)
-		}
-		delete_key(&c.entries, oldest_key)
+		gradient_cache_remove(c, oldest_key)
 	}
 }
 
@@ -491,7 +519,7 @@ draw_gradient_fill :: proc(
 
 	h.gradient_cache.tick += 1
 	dst := sdl.FRect{f32(draw_clip.x), f32(draw_clip.y), f32(draw_clip.w), f32(draw_clip.h)}
-	sw_exact := renderer_is_software(r) && gradient_has_translucent(grad, opacity)
+	sw_exact := renderer_is_software(r) && sdl.GetRenderTarget(r) == nil && gradient_has_translucent(grad, opacity)
 	if entry, cached := &h.gradient_cache.entries[key]; cached {
 		entry.last_use = h.gradient_cache.tick
 		if sw_exact && len(entry.sw_pixels) == cw * ch * 4 {
@@ -652,14 +680,22 @@ draw_gradient_fill :: proc(
 		}
 	}
 
+	entry_bytes := i64(cw) * i64(ch) * 4
+	can_cache := entry_bytes <= GRADIENT_CACHE_MAX_BYTES
+
 	if sw_exact && software_blend_exact(r, draw_clip, pixels) {
-		if _, merr := map_insert(&h.gradient_cache.entries, key, Gradient_Cache_Entry{
-			sw_pixels       = pixels,
-			has_translucent = true,
-			last_use        = h.gradient_cache.tick,
-		}); merr == nil {
-			keep_pixels = true
-			gradient_cache_prune(&h.gradient_cache)
+		if can_cache {
+			gradient_cache_evict_id(&h.gradient_cache, el.info.id)
+			if _, merr := map_insert(&h.gradient_cache.entries, key, Gradient_Cache_Entry{
+				sw_pixels       = pixels,
+				bytes           = entry_bytes,
+				has_translucent = true,
+				last_use        = h.gradient_cache.tick,
+			}); merr == nil {
+				h.gradient_cache.total_bytes += entry_bytes
+				keep_pixels = true
+				gradient_cache_prune(&h.gradient_cache)
+			}
 		}
 		return true
 	}
@@ -675,12 +711,19 @@ draw_gradient_fill :: proc(
 		return false
 	}
 	rendered := sdl.RenderTexture(r, tex, nil, &dst)
+	if !can_cache {
+		sdl.DestroyTexture(tex)
+		return rendered
+	}
+	gradient_cache_evict_id(&h.gradient_cache, el.info.id)
 	if _, merr := map_insert(&h.gradient_cache.entries, key, Gradient_Cache_Entry{
 		texture  = tex,
+		bytes    = entry_bytes,
 		last_use = h.gradient_cache.tick,
 	}); merr != nil {
 		sdl.DestroyTexture(tex)
 	} else {
+		h.gradient_cache.total_bytes += entry_bytes
 		gradient_cache_prune(&h.gradient_cache)
 	}
 	return rendered

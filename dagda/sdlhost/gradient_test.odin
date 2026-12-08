@@ -319,9 +319,12 @@ test_gradient_shapes_rounded_ellipse_path_rotated_and_backgrounds :: proc(t: ^te
 	testing.expect_value(t, grad_read_pixel(surface, 41, 161), BG)
 	testing.expect(t, grad_color_close(grad_read_pixel(surface, 90, 210), {140, 130, 140, 255}, 6))
 
-	// Full-element Label background: left edge stop 0, right edge stop 1.
-	testing.expect_value(t, grad_read_pixel(surface, 180, 190), stops_v[0].color)
-	testing.expect_value(t, grad_read_pixel(surface, 319, 190), stops_v[1].color)
+	// Full-element Label background (default box=.Box): 1px border preserved on edge,
+	// interior paints gradient from stop 0 (left) to stop 1 (right).
+	testing.expect_value(t, grad_read_pixel(surface, 180, 190), dagda.Color{56, 65, 84, 255})
+	testing.expect_value(t, grad_read_pixel(surface, 319, 190), dagda.Color{56, 65, 84, 255})
+	testing.expect(t, grad_color_close(grad_read_pixel(surface, 181, 190), stops_v[0].color, 4))
+	testing.expect(t, grad_color_close(grad_read_pixel(surface, 318, 190), stops_v[1].color, 4))
 
 	// Invalid gradient on ID 7 preserves solid fill {60, 140, 80, 255} and is omitted from frame.gradients.
 	testing.expect_value(t, grad_read_pixel(surface, 400, 190), dagda.Color{60, 140, 80, 255})
@@ -371,4 +374,167 @@ test_gradient_resolve_oom_and_zero_id :: proc(t: ^testing.T) {
 	h.gradient_stops = nil
 	testing.expect(t, host_resolve_gradients(&h))
 	testing.expect_value(t, len(h.frame.gradients), 1)
+}
+
+@(test)
+test_gradient_editable_label_border_focus_and_rotated :: proc(t: ^testing.T) {
+	sync.mutex_guard(&sdl_test_mu)
+	surface := sdl.CreateSurface(420, 260, .RGBA8888)
+	if !testing.expect(t, surface != nil) { return }
+	defer sdl.DestroySurface(surface)
+	renderer := sdl.CreateSoftwareRenderer(surface)
+	if !testing.expect(t, renderer != nil) { return }
+	defer sdl.DestroyRenderer(renderer)
+
+	TOP :: dagda.Color{0x1F, 0x3A, 0x93, 255}
+	BOT :: dagda.Color{0x6F, 0xA8, 0xDC, 255}
+	stops := [2]dagda.Gradient_Stop{
+		{position = 0, color = TOP},
+		{position = 1, color = BOT},
+	}
+	elems := [3]dagda.Canvas_Element{
+		{info = {1, "field.edit"}, kind = .Label, text = "Hi", bounds = {20, 20, 160, 100}},
+		{info = {2, "label.nobox"}, kind = .Label, text = "", bounds = {200, 20, 160, 100}},
+		{info = {3, "field.rot"}, kind = .Label, text = "", bounds = {20, 140, 100, 100}},
+	}
+	grads := [3]dagda.Element_Gradient{
+		{id = 1, gradient = {kind = .Linear, angle_degrees = 90, stops = stops[:]}},
+		{id = 2, gradient = {kind = .Linear, angle_degrees = 90, stops = stops[:]}},
+		{id = 3, gradient = {kind = .Linear, angle_degrees = 90, stops = stops[:]}},
+	}
+	editable := [2]dagda.Object_Id{1, 3}
+	label_styles := [1]dagda.Label_Style_Entry{
+		{id = 2, style = {box = .None}},
+	}
+	rotations := [1]dagda.Element_Rotation{
+		{id = 3, angle_degrees = 90},
+	}
+	commit :: proc(data: rawptr, id: dagda.Object_Id, text: string) -> bool { return true }
+
+	a := Grad_Test_App{
+		canvas_size = {420, 260},
+		elements    = elems[:],
+		gradients   = grads[:],
+		rotations   = rotations[:],
+	}
+	h: Host
+	h.renderer = renderer
+	h.viewport = {420, 260}
+	h.app = {
+		title                 = "grad-edit-test",
+		width                 = 420,
+		height                = 260,
+		user_data             = &a,
+		canvas                = grad_test_canvas,
+		gradients             = a.gradients,
+		rotations             = a.rotations,
+		label_styles          = label_styles[:],
+		editable_text_targets = editable[:],
+		text_edit             = {enabled = true, on_commit = commit},
+	}
+	defer {
+		text_edit_destroy(&h.text_edit)
+		grad_test_destroy(&h)
+	}
+	if !testing.expect(t, host_rebuild_frame(&h)) { return }
+
+	// Unfocused editable label: border preserved on edge, gradient visible inside top/bottom.
+	host_draw(&h)
+	testing.expect(t, sdl.FlushRenderer(renderer))
+	testing.expect(t, grad_color_close(grad_read_pixel(surface, 100, 22), TOP, 6))
+	testing.expect(t, grad_color_close(grad_read_pixel(surface, 100, 117), BOT, 6))
+	// Unfocused border on edge differs from TOP.
+	testing.expect(t, grad_read_pixel(surface, 100, 20) != TOP)
+
+	// Regular label with box=.None: no border, exact TOP/BOT on top and bottom edges.
+	testing.expect_value(t, grad_read_pixel(surface, 280, 20), TOP)
+	testing.expect_value(t, grad_read_pixel(surface, 280, 119), BOT)
+
+	// Rotated 90° editable label: vertical gradient rotated 90° clockwise puts TOP on right, BOT on left.
+	testing.expect(t, grad_color_close(grad_read_pixel(surface, 116, 190), TOP, 10))
+	testing.expect(t, grad_color_close(grad_read_pixel(surface, 23, 190), BOT, 10))
+
+	// Focus editable label ID 1: focus border paints on outer ring while gradient remains visible inside.
+	focus_cfg := h.app.text_edit
+	focus_cfg.target_id = 1
+	testing.expect(t, text_edit_focus(&h.text_edit, nil, &h.font, h.frame, focus_cfg, h.app.editable_text_targets, h.app.multiline_text_targets))
+	host_draw(&h)
+	testing.expect(t, sdl.FlushRenderer(renderer))
+	focus_edge := grad_read_pixel(surface, 100, 20)
+	testing.expect(t, focus_edge != TOP && focus_edge != dagda.Color{56, 65, 84, 255})
+	testing.expect(t, grad_color_close(grad_read_pixel(surface, 100, 23), TOP, 8))
+	testing.expect(t, grad_color_close(grad_read_pixel(surface, 100, 116), BOT, 8))
+}
+
+@(test)
+test_gradient_cache_reuse_eviction_and_byte_budget :: proc(t: ^testing.T) {
+	sync.mutex_guard(&sdl_test_mu)
+	surface := sdl.CreateSurface(256, 256, .RGBA8888)
+	if !testing.expect(t, surface != nil) { return }
+	defer sdl.DestroySurface(surface)
+	renderer := sdl.CreateSoftwareRenderer(surface)
+	if !testing.expect(t, renderer != nil) { return }
+	defer sdl.DestroyRenderer(renderer)
+
+	stops := [2]dagda.Gradient_Stop{
+		{position = 0, color = {0x1F, 0x3A, 0x93, 255}},
+		{position = 1, color = {0x6F, 0xA8, 0xDC, 255}},
+	}
+	elems := [1]dagda.Canvas_Element{
+		{info = {1, "bg"}, kind = .Rectangle, bounds = {0, 0, 120, 80}},
+	}
+	grads := [1]dagda.Element_Gradient{
+		{id = 1, gradient = {kind = .Linear, angle_degrees = 90, stops = stops[:]}},
+	}
+	a := Grad_Test_App{
+		canvas_size = {256, 256},
+		elements    = elems[:],
+		gradients   = grads[:],
+	}
+	h, ok := grad_test_setup(t, &a, renderer, {256, 256})
+	if !ok { return }
+	defer grad_test_destroy(&h)
+
+	clip := sdl.Rect{0, 0, 256, 256}
+	el := h.frame.elements[0]
+	grad, _ := dagda.gradient_of(h.frame, 1)
+
+	// 1. Same size & opacity across repeated draws reuses the exact cached texture.
+	testing.expect(t, draw_gradient_fill(&h, el, {0, 0, 120, 80}, grad, 0, nil, 1, 1, 0, 1, clip))
+	testing.expect_value(t, len(h.gradient_cache.entries), 1)
+	testing.expect_value(t, h.gradient_cache.total_bytes, i64(120 * 80 * 4))
+	var_tex: ^sdl.Texture
+	for _, entry in h.gradient_cache.entries {
+		var_tex = entry.texture
+	}
+	testing.expect(t, var_tex != nil)
+	testing.expect(t, draw_gradient_fill(&h, el, {0, 0, 120, 80}, grad, 0, nil, 1, 1, 0, 1, clip))
+	testing.expect_value(t, len(h.gradient_cache.entries), 1)
+	for _, entry in h.gradient_cache.entries {
+		testing.expect_value(t, entry.texture, var_tex)
+	}
+
+	// 2. Resizing and fading the same element across 80 frames evicts obsolete entries
+	// for that element instead of retaining 64+ stale sizes/opacities.
+	for i in 0 ..< 80 {
+		w := f32(60 + (i % 120))
+		h_box := f32(40 + (i % 100))
+		op := f32(0.25) + 0.75 * f32(i) / 79.0
+		testing.expect(t, draw_gradient_fill(&h, el, {0, 0, w, h_box}, grad, 0, nil, 1, 1, 0, op, clip))
+		testing.expect(t, len(h.gradient_cache.entries) <= 1)
+		testing.expect_value(t, h.gradient_cache.total_bytes, i64(w) * i64(h_box) * 4)
+	}
+
+	// 3. Retained byte budget prunes oldest entries across distinct elements.
+	gradient_cache_destroy(&h.gradient_cache)
+	chunk := GRADIENT_CACHE_MAX_BYTES / 3 + 1024
+	for i in 0 ..< 6 {
+		k := Gradient_Cache_Key{id = dagda.Object_Id(100 + i), w = 10, h = 10}
+		h.gradient_cache.tick += 1
+		h.gradient_cache.entries[k] = Gradient_Cache_Entry{bytes = chunk, last_use = h.gradient_cache.tick}
+		h.gradient_cache.total_bytes += chunk
+		gradient_cache_prune(&h.gradient_cache)
+		testing.expect(t, h.gradient_cache.total_bytes <= GRADIENT_CACHE_MAX_BYTES)
+	}
+	testing.expect(t, len(h.gradient_cache.entries) <= 2)
 }
