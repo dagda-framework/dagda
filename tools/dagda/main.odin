@@ -67,9 +67,12 @@ Options :: struct {
 	preview:      bool,
 	revision:     i64,
 	has_revision: bool,
-	x, y:         f64,
-	has_x, has_y: bool,
-	modifiers:     string, // input click/double-click (#259)
+	x, y:          f64,
+	has_x, has_y:  bool,
+	dx, dy:        f64,    // input wheel (#283)
+	has_dx, has_dy: bool,
+	flipped:       bool,   // input wheel --flipped (#283)
+	modifiers:     string, // input click/double-click/wheel (#259, #283)
 	has_modifiers: bool,
 	text_is:            string,
 	has_text_is:        bool,
@@ -105,6 +108,7 @@ usage :: proc() {
   edit    SELECTOR [--edit NAME] (--set-text TEXT | --rect X Y W H | --none) [--preview] [--revision N]
   input   click|double-click|right-click|move (SELECTOR | --x X --y Y)
           [--modifiers MODS]                   click or double-click with e.g. shift, ctrl+shift, primary
+  input   wheel (SELECTOR | --x X --y Y) [--dx DX] [--dy DY] [--modifiers MODS] [--flipped]
   input   key NAME                             e.g. enter, ctrl+a, primary+z, shift+left
   input   text STRING
   wait    [SELECTOR] [--text-is TEXT]          until the app (and element, and text) exist
@@ -241,6 +245,8 @@ parse_options :: proc(o: ^Options, args: []string) -> (err: Cli_Error, bad: bool
 			o.preview = true
 		case "--reset":
 			o.pref_reset = true
+		case "--flipped":
+			o.flipped = true
 		case "--socket", "--app", "--window", "--token-file", "--role", "--text", "--out", "--action", "--edit", "--set-text", "--text-is", "--level", "--appearance", "--scheme", "--locale", "--modifiers":
 			v, ok := next(args, &i, name, inline, has_inline)
 			if !ok {
@@ -329,7 +335,7 @@ parse_options :: proc(o: ^Options, args: []string) -> (err: Cli_Error, bad: bool
 			case "--pid":      o.pid, o.has_pid = int(n), true
 			case "--revision": o.revision, o.has_revision = n, true
 			}
-		case "--wait", "--timeout", "--x", "--y":
+		case "--wait", "--timeout", "--x", "--y", "--dx", "--dy":
 			v, ok := next(args, &i, name, inline, has_inline)
 			if !ok {
 				return bad_args(missing), true
@@ -343,6 +349,8 @@ parse_options :: proc(o: ^Options, args: []string) -> (err: Cli_Error, bad: bool
 			case "--timeout": o.timeout_s = f
 			case "--x":       o.x, o.has_x = f, true
 			case "--y":       o.y, o.has_y = f, true
+			case "--dx":      o.dx, o.has_dx = f, true
+			case "--dy":      o.dy, o.has_dy = f, true
 			}
 		case "--rect":
 			for k in 0 ..< 4 {

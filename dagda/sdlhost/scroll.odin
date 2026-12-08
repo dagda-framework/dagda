@@ -409,15 +409,16 @@ scroll_draw_bars :: proc(h: ^Host, scale_x, scale_y: f32) {
 // changed).
 @(private = "package")
 scroll_handle_wheel :: proc(h: ^Host, ev: ^sdl.Event) -> (consumed: bool, ok: bool) {
-	if len(h.frame.scroll_containers) == 0 {
+	if len(h.frame.scroll_containers) == 0 || menu_is_open(&h.menu) || control_popup_is_open(h) {
 		return false, true
 	}
-	// Preserve Ctrl/Cmd+wheel for canvas zoom.
-	mods := sdl.GetModState()
+	// Preserve Ctrl/Cmd+wheel for canvas zoom; read event-order and scoped
+	// injected modifiers consistently with pointer/wheel dispatch (#259, #283).
+	mods := host_pointer_modifiers(h, ev.wheel.which)
 	when ODIN_OS == .Darwin {
-		if (mods & sdl.KMOD_GUI) != {} { return false, true }
+		if .GUI in mods || .Ctrl in mods { return false, true }
 	} else {
-		if (mods & sdl.KMOD_CTRL) != {} { return false, true }
+		if .Ctrl in mods { return false, true }
 	}
 
 	p := dagda.Point{x = ev.wheel.mouse_x, y = ev.wheel.mouse_y}
@@ -439,7 +440,7 @@ scroll_handle_wheel :: proc(h: ^Host, ev: ^sdl.Event) -> (consumed: bool, ok: bo
 		dx = -dx
 		dy = -dy
 	}
-	if (mods & sdl.KMOD_SHIFT) != {} && dx == 0 && dy != 0 {
+	if (.Shift in mods) && dx == 0 && dy != 0 {
 		dx = -dy
 		dy = 0
 	}

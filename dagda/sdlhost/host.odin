@@ -227,6 +227,31 @@ Zoom_Event :: struct {
 
 Zoom_Handler :: #type proc(user_data: rawptr, ev: Zoom_Event) -> bool
 
+// Wheel_Event reports an unconsumed mouse-wheel or trackpad scroll event over
+// a canvas on the host thread (#283).
+//
+// - dx, dy: fractional deltas with SDL_MOUSEWHEEL_FLIPPED already normalised
+//   (+dx scrolls right, +dy scrolls up). When Shift is held and native dx == 0
+//   with dy != 0, Shift+wheel is mapped once to horizontal scrolling
+//   (dx = -dy, dy = 0); native horizontal deltas (dx != 0) are preserved
+//   untouched so Shift is never applied twice.
+// - point: pointer position in canvas coordinates (using the active zoom
+//   transform when Canvas_Zoom is active, or base canvas transform otherwise;
+//   logical window coordinates for flow views).
+// - window_point: pointer position in logical window coordinates.
+// - modifiers: Key_Mods in effect for the event, read in event order from the
+//   host's tracked modifiers (or scoped modifiers on injected driver events),
+//   never SDL_GetModState().
+Wheel_Event :: struct {
+	dx:           f32,
+	dy:           f32,
+	point:        dagda.Point,
+	window_point: dagda.Point,
+	modifiers:    Key_Mods,
+}
+
+Wheel_Handler :: #type proc(user_data: rawptr, ev: Wheel_Event) -> bool
+
 // An optional color for a Frame or Handle identified by its stable document ID.
 Decoration_Color_Role :: enum { Default, Selection, Muted }
 Decoration_Color :: struct {
@@ -646,6 +671,13 @@ App :: struct {
 	// Cmd+wheel on macOS) and SDL pinch-update gestures when no menu popup is
 	// open. Return true to request a frame rebuild.
 	on_zoom: Zoom_Handler,
+	// Optional callback invoked on the host thread for unconsumed mouse-wheel
+	// and trackpad scroll events over the canvas (#283). Precedence:
+	// inspector/palette/menus/popups -> scroll containers -> on_zoom (Ctrl/Cmd)
+	// -> focused editable text field under pointer -> on_wheel.
+	// Return true to mark handled and request a frame rebuild; false leaves it
+	// unhandled.
+	on_wheel: Wheel_Handler,
 	// Optional borrowed table of per-element clockwise rotation angles (in
 	// degrees, about the element's centre) for Rectangle, Ellipse, Line,
 	// Image, and Label elements. Same slice-borrowing and host-thread refresh
@@ -1911,6 +1943,25 @@ scoped_pointer_modifiers :: proc(which: sdl.MouseID) -> Key_Mods {
 		return {}
 	}
 	return transmute(Key_Mods)u8(which & 0x0F)
+}
+
+// push_sdl_wheel injects a MOUSE_WHEEL event at logical window coordinates
+// (x, y) with fractional deltas (dx, dy), optional scoped modifiers
+// (SCOPED_MODS_MOUSE_ID), and optional flipped direction (#283).
+push_sdl_wheel :: proc(window: ^sdl.Window, x, y, dx, dy: f32, mods: Key_Mods = {}, flipped := false) -> bool {
+	if window == nil {
+		return false
+	}
+	ev: sdl.Event
+	ev.type = .MOUSE_WHEEL
+	ev.wheel.windowID = sdl.GetWindowID(window)
+	ev.wheel.which = mods == {} ? sdl.MouseID(0) : scoped_mods_mouse_id(mods)
+	ev.wheel.x = dx
+	ev.wheel.y = dy
+	ev.wheel.mouse_x = x
+	ev.wheel.mouse_y = y
+	ev.wheel.direction = flipped ? .FLIPPED : .NORMAL
+	return sdl.PushEvent(&ev)
 }
 
 // push_sdl_modified_click injects a left click (or a native two-click
@@ -3265,26 +3316,40 @@ host_dispatch_key_event :: proc(h: ^Host, ev: ^sdl.Event) -> (needs_rebuild: boo
 // control and owns the pointer. Returns false only if a requested frame
 // rebuild failed.
 host_dispatch_zoom_event :: proc(h: ^Host, ev: ^sdl.Event, mod_override: Maybe(sdl.Keymod) = nil) -> bool {
+	_, ok := host_dispatch_zoom_event_ex(h, ev, mod_override)
+	return ok
+}
+
+@(private = "package")
+host_dispatch_zoom_event_ex :: proc(h: ^Host, ev: ^sdl.Event, mod_override: Maybe(sdl.Keymod) = nil) -> (consumed: bool, ok: bool) {
 	if h.app.on_zoom == nil || menu_is_open(&h.menu) || control_popup_is_open(h) {
-		return true
+		return false, true
 	}
 	ze: Zoom_Event
 	#partial switch ev.type {
 	case .MOUSE_WHEEL:
-		mods := mod_override.? or_else sdl.GetModState()
-		ctrl_or_primary := (mods & sdl.KMOD_CTRL) != {}
-		when ODIN_OS == .Darwin {
-			ctrl_or_primary = ctrl_or_primary || ((mods & sdl.KMOD_GUI) != {})
+		ctrl_or_primary := false
+		if mo, has_mo := mod_override.?; has_mo {
+			ctrl_or_primary = (mo & sdl.KMOD_CTRL) != {}
+			when ODIN_OS == .Darwin {
+				ctrl_or_primary = ctrl_or_primary || ((mo & sdl.KMOD_GUI) != {})
+			}
+		} else {
+			mods := host_pointer_modifiers(h, ev.wheel.which)
+			ctrl_or_primary = .Ctrl in mods
+			when ODIN_OS == .Darwin {
+				ctrl_or_primary = ctrl_or_primary || (.GUI in mods)
+			}
 		}
 		if !ctrl_or_primary {
-			return true
+			return false, true
 		}
 		dy := ev.wheel.y
 		if ev.wheel.direction == .FLIPPED {
 			dy = -dy
 		}
 		if dy == 0 || math.is_nan(dy) || math.is_inf(dy) {
-			return true
+			return true, true
 		}
 		ze = {
 			source = .Wheel,
@@ -3295,7 +3360,7 @@ host_dispatch_zoom_event :: proc(h: ^Host, ev: ^sdl.Event, mod_override: Maybe(s
 	case .PINCH_UPDATE:
 		s := ev.pinch.scale
 		if !(s > 0) || math.is_nan(s) || math.is_inf(s) {
-			return true
+			return false, true
 		}
 		pt := h.hover.has_point ? h.hover.point : dagda.Point{x = h.viewport.width * 0.5, y = h.viewport.height * 0.5}
 		ze = {
@@ -3305,10 +3370,96 @@ host_dispatch_zoom_event :: proc(h: ^Host, ev: ^sdl.Event, mod_override: Maybe(s
 			point  = pt,
 		}
 	case:
-		return true
+		return false, true
 	}
 	scope := focus_restore_enter(true)
 	changed := h.app.on_zoom(h.app.user_data, ze)
+	focus_restore_leave(scope, changed)
+	if changed {
+		return true, host_rebuild_frame(h)
+	}
+	return true, true
+}
+
+// host_dispatch_wheel_event delivers unconsumed mouse-wheel and trackpad
+// scroll events to App.on_wheel with normalised fractional deltas, Shift
+// horizontal conversion applied once (preserving native horizontal deltas),
+// canvas pointer coordinates (honoring Canvas_Zoom), and event-order
+// modifiers (#283). Returns false only if a requested frame rebuild failed.
+@(private = "package")
+host_dispatch_wheel_event :: proc(h: ^Host, ev: ^sdl.Event) -> bool {
+	if h.app.on_wheel == nil || ev.type != .MOUSE_WHEEL {
+		return true
+	}
+	if menu_is_open(&h.menu) || control_popup_is_open(h) {
+		return true
+	}
+	win_p := dagda.Point{x = ev.wheel.mouse_x, y = ev.wheel.mouse_y}
+	// Precedence: a focused editable text field under the pointer owns wheel
+	// events over itself so the canvas does not pan out from under it.
+	if h.text_edit.focused {
+		if fel, found := dagda.find(h.frame, h.text_edit.active_id); found && dagda.contains(fel.bounds, win_p) {
+			return true
+		}
+	}
+	dx := ev.wheel.x
+	dy := ev.wheel.y
+	if math.is_nan(dx) || math.is_inf(dx) || math.is_nan(dy) || math.is_inf(dy) {
+		return true
+	}
+	if ev.wheel.direction == .FLIPPED {
+		dx = -dx
+		dy = -dy
+	}
+	mods := host_pointer_modifiers(h, ev.wheel.which)
+	// Reserve the primary zoom gesture (Ctrl+wheel, or Cmd+wheel on macOS)
+	// even for pan-only apps with on_zoom == nil so it never falls through
+	// to App.on_wheel (#283).
+	zoom_mod := .Ctrl in mods
+	when ODIN_OS == .Darwin {
+		zoom_mod = zoom_mod || (.GUI in mods)
+	}
+	if zoom_mod {
+		return true
+	}
+	// Map Shift+vertical wheel to horizontal once; preserve native horizontal
+	// deltas (e.g. trackpad two-finger horizontal or macOS Shift-swapped wheel).
+	if (.Shift in mods) && dx == 0 && dy != 0 {
+		dx = -dy
+		dy = 0
+	}
+	if dx == 0 && dy == 0 {
+		return true
+	}
+	canvas_p := win_p
+	if h.frame.has_canvas {
+		id, hit := dagda.hit_test(h.frame, win_p)
+		use_zoom := false
+		if h.frame.has_zoom {
+			if hit {
+				if el, ok := dagda.find(h.frame, id); ok {
+					use_zoom = el.zoomed
+				}
+			} else if dagda.contains(h.frame.zoom_clip_window, win_p) {
+				use_zoom = true
+			}
+		}
+		active_t := use_zoom ? h.frame.zoom_transform : h.frame.transform
+		cp, in_canvas := dagda.window_point_to_canvas(active_t, win_p)
+		if !in_canvas {
+			return true
+		}
+		canvas_p = cp
+	}
+	we := Wheel_Event{
+		dx           = dx,
+		dy           = dy,
+		point        = canvas_p,
+		window_point = win_p,
+		modifiers    = mods,
+	}
+	scope := focus_restore_enter(true)
+	changed := h.app.on_wheel(h.app.user_data, we)
 	focus_restore_leave(scope, changed)
 	if changed {
 		return host_rebuild_frame(h)
@@ -3974,14 +4125,24 @@ host_dispatch_window_event_body :: proc(
 		if h.popup.kind == .Dropdown {
 			return host_dispatch_mouse_event(h, ev), false
 		}
+		if menu_is_open(&h.menu) || control_popup_is_open(h) {
+			return true, false
+		}
 		scroll_consumed, scroll_ok := scroll_handle_wheel(h, ev)
 		if !scroll_ok {
 			return false, false
 		}
-		if !scroll_consumed {
-			return host_dispatch_zoom_event(h, ev), false
+		if scroll_consumed {
+			return true, false
 		}
-		return true, false
+		zoom_consumed, zoom_ok := host_dispatch_zoom_event_ex(h, ev)
+		if !zoom_ok {
+			return false, false
+		}
+		if zoom_consumed {
+			return true, false
+		}
+		return host_dispatch_wheel_event(h, ev), false
 	case .PINCH_UPDATE:
 		return host_dispatch_zoom_event(h, ev), false
 	case .DROP_BEGIN, .DROP_POSITION, .DROP_FILE, .DROP_TEXT, .DROP_COMPLETE:

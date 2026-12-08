@@ -99,7 +99,7 @@ cmd_with_app :: proc(o: ^Options) -> int {
 		}
 	case "input":
 		if len(o.positional) == 0 {
-			return emit_error(o, nil, bad_args("input needs a kind: click, double-click, right-click, move, key or text"))
+			return emit_error(o, nil, bad_args("input needs a kind: click, double-click, right-click, move, wheel, key or text"))
 		}
 		switch o.positional[0] {
 		case "click", "double-click", "right-click", "move":
@@ -107,11 +107,18 @@ cmd_with_app :: proc(o: ^Options) -> int {
 				return emit_error(o, nil, bad_args("pointer input needs an element (--id/--role/--text) or --x X --y Y, not both"))
 			}
 			if o.has_modifiers && o.positional[0] != "click" && o.positional[0] != "double-click" {
-				return emit_error(o, nil, bad_args("--modifiers goes with input click or double-click"))
+				return emit_error(o, nil, bad_args("--modifiers goes with input click, double-click or wheel"))
+			}
+		case "wheel":
+			if has_selector(o) == (o.has_x || o.has_y) || (o.has_x != o.has_y) {
+				return emit_error(o, nil, bad_args("wheel input needs an element (--id/--role/--text) or --x X --y Y, not both"))
+			}
+			if !o.has_dx && !o.has_dy {
+				return emit_error(o, nil, bad_args("input wheel needs --dx DX and/or --dy DY"))
 			}
 		case "key", "text":
 			if o.has_modifiers {
-				return emit_error(o, nil, bad_args("--modifiers goes with input click or double-click; name key modifiers in the key, as in ctrl+a"))
+				return emit_error(o, nil, bad_args("--modifiers goes with input click, double-click or wheel; name key modifiers in the key, as in ctrl+a"))
 			}
 			if len(o.positional) != 2 {
 				return emit_error(o, nil, bad_args(fmt.tprintf("input %s needs exactly one argument", o.positional[0])))
@@ -366,7 +373,7 @@ run_input :: proc(o: ^Options, t: ^Target, c: ^Conn, wait: Deadline) -> int {
 	strings.builder_init(&result)
 	fmt.sbprintf(&result, `{{"kind":%s`, quote(kind))
 	switch kind {
-	case "click", "double-click", "right-click", "move":
+	case "click", "double-click", "right-click", "move", "wheel":
 		x, y := o.x, o.y
 		if has_selector(o) {
 			// Aim at what is painted, not the layout bounds: a scrolled or
@@ -403,6 +410,20 @@ run_input :: proc(o: ^Options, t: ^Target, c: ^Conn, wait: Deadline) -> int {
 		}
 		fmt.sbprintf(&b, `,"x":%g,"y":%g`, x, y)
 		fmt.sbprintf(&result, `,"x":%g,"y":%g`, x, y)
+		if kind == "wheel" {
+			if o.has_dx {
+				fmt.sbprintf(&b, `,"dx":%g`, o.dx)
+				fmt.sbprintf(&result, `,"dx":%g`, o.dx)
+			}
+			if o.has_dy {
+				fmt.sbprintf(&b, `,"dy":%g`, o.dy)
+				fmt.sbprintf(&result, `,"dy":%g`, o.dy)
+			}
+			if o.flipped {
+				strings.write_string(&b, `,"flipped":true`)
+				strings.write_string(&result, `,"flipped":true`)
+			}
+		}
 		if o.has_modifiers {
 			// The app checks the names (Malformed_Request) before queuing.
 			fmt.sbprintf(&b, `,"modifiers":%s`, quote(o.modifiers))
