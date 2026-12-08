@@ -54,6 +54,10 @@ Multi_App :: struct {
 	// Optional notification invoked on the host thread after a window closes,
 	// with its Window_Id and the number of remaining open windows.
 	on_window_closed:   proc(user_data: rawptr, window_id: Window_Id, remaining: int),
+	// Optional notification invoked on the host thread when displays are added,
+	// removed, moved, or rescaled, or when an open window moves to another
+	// display (#297).
+	on_display_changed: proc(user_data: rawptr, session: ^Window_Session, ev: Display_Event),
 }
 
 @(private = "package")
@@ -90,6 +94,7 @@ Window_Session :: struct {
 	dispatch_depth:   int,
 	has_closing:      bool,
 	logs:             Log_Buffer,
+	display_sim:      Display_Sim_State,
 }
 
 @(private = "package", thread_local)
@@ -359,7 +364,8 @@ open_window :: proc(session: ^Window_Session, app: App) -> (id: Window_Id, handl
 	if session.high_dpi {
 		window_flags += {.HIGH_PIXEL_DENSITY}
 	}
-	if !sdl.CreateWindowAndRenderer(title_cstr, w, ht, window_flags, &h.window, &h.renderer) {
+	h.display_sim = &session.display_sim
+	if !host_create_window_and_renderer(title_cstr, w, ht, window_flags, h.app.display, h.display_sim, &h.window, &h.renderer, &h.observed_display) {
 		fmt.eprintf("SDL_CreateWindowAndRenderer failed: %s\n", sdl.GetError())
 		multi_window_destroy(slot)
 		return 0, {}, false
@@ -793,6 +799,9 @@ multi_register_host_ops :: proc(session: ^Window_Session) -> driver.Host_Op_Erro
 	}); err != .None {
 		return err
 	}
+	if err := multi_register_display_ops(session); err != .None {
+		return err
+	}
 	session.view_source = multi_view_source(session)
 	if err := driver.server_register_view(&session.srv, &session.view_source); err != .None {
 		return err
@@ -1040,6 +1049,7 @@ sdl_event_window_id :: proc(ev: ^sdl.Event) -> sdl.WindowID {
 	#partial switch ev.type {
 	case .WINDOW_EXPOSED, .WINDOW_RESIZED, .WINDOW_PIXEL_SIZE_CHANGED,
 	     .WINDOW_ENTER_FULLSCREEN, .WINDOW_LEAVE_FULLSCREEN,
+	     .WINDOW_DISPLAY_CHANGED, .WINDOW_DISPLAY_SCALE_CHANGED,
 	     .WINDOW_CLOSE_REQUESTED, .WINDOW_FOCUS_GAINED, .WINDOW_FOCUS_LOST,
 	     .WINDOW_MOUSE_ENTER, .WINDOW_MOUSE_LEAVE:
 		return ev.window.windowID
@@ -1157,7 +1167,7 @@ multi_dispatch_sdl_event :: proc(session: ^Window_Session, ev: ^sdl.Event) {
 			}
 			need_rebuild := wake.rebuild
 			if wake.fullscreen_requested {
-				if host_apply_fullscreen_request(h, wake.fullscreen_target) {
+				if host_apply_fullscreen_request(h, wake.fullscreen_target, wake.fullscreen_display) {
 					need_rebuild = true
 				}
 			}
@@ -1177,7 +1187,13 @@ multi_dispatch_sdl_event :: proc(session: ^Window_Session, ev: ^sdl.Event) {
 		}
 	}
 
-	// 2. App-level QUIT (Cmd+Q / platform quit): ask every open window's close guard.
+	// 2. Display topology events (app-level, delivered to Multi_App and live windows).
+	if host_is_display_event(ev) {
+		multi_handle_display_event(session, ev)
+		return
+	}
+
+	// 3. App-level QUIT (Cmd+Q / platform quit): ask every open window's close guard.
 	if ev.type == .QUIT {
 		multi_dispatch_enter(session)
 		defer multi_dispatch_leave(session)
@@ -1390,6 +1406,7 @@ run_multi :: proc(app: Multi_App, opts: Run_Options = {}) -> int {
 			multi_window_destroy(session.windows[i])
 		}
 		delete(session.windows)
+		display_sim_destroy(&session.display_sim)
 	}
 
 	// Register app-scope "windows" and per-window host ops (view, dialog, CLI, scroll).

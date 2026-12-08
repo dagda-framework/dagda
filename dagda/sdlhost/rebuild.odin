@@ -39,8 +39,9 @@ Rebuild_Entry :: struct {
 	pending:              bool, // one wake is already queued for this window
 	rebuild:              bool, // request_rebuild asked for a frame rebuild
 	close:                bool, // request_close asked this window to close
-	fullscreen_requested: bool, // request_fullscreen asked to change fullscreen state
+	fullscreen_requested: bool,       // request_fullscreen asked to change fullscreen state
 	fullscreen_target:    bool,
+	fullscreen_display:   Display_Id, // optional target display (#297); 0 = current display
 }
 
 @(private)
@@ -56,6 +57,7 @@ Wake_Request :: struct {
 	close:                bool,
 	fullscreen_requested: bool,
 	fullscreen_target:    bool,
+	fullscreen_display:   Display_Id,
 }
 
 @(private)
@@ -158,11 +160,23 @@ request_close :: proc(handle: Rebuild_Handle) -> Rebuild_Result {
 // request_rebuild and request_close; back-to-back calls before the host
 // wakes coalesce to the latest requested target.
 request_fullscreen :: proc(handle: Rebuild_Handle, fullscreen: bool) -> Rebuild_Result {
-	return rebuild_post(handle, .Fullscreen, fullscreen)
+	return rebuild_post(handle, .Fullscreen, fullscreen, 0)
+}
+
+// request_fullscreen_on_display asks one live window to enter borderless
+// desktop fullscreen on display (when fullscreen is true and display != 0),
+// or leave fullscreen (when fullscreen is false), from any thread (#297).
+// Posted means only that the request was queued for the host thread. If the
+// display does not exist or the desktop compositor declines placement or
+// fullscreen, window_display and App.on_fullscreen continue to report the
+// actual observed state. Shares the window's single coalesced wake with
+// request_fullscreen, request_rebuild, and request_close.
+request_fullscreen_on_display :: proc(handle: Rebuild_Handle, fullscreen: bool, display: Display_Id) -> Rebuild_Result {
+	return rebuild_post(handle, .Fullscreen, fullscreen, fullscreen ? display : 0)
 }
 
 @(private)
-rebuild_post :: proc(handle: Rebuild_Handle, kind: Wake_Kind, fullscreen: bool) -> Rebuild_Result {
+rebuild_post :: proc(handle: Rebuild_Handle, kind: Wake_Kind, fullscreen: bool, fullscreen_display: Display_Id = 0) -> Rebuild_Result {
 	if handle.id == 0 || handle.event_type == 0 {
 		return .Stale
 	}
@@ -188,6 +202,7 @@ rebuild_post :: proc(handle: Rebuild_Handle, kind: Wake_Kind, fullscreen: bool) 
 	prev_close := live.close
 	prev_fs_req := live.fullscreen_requested
 	prev_fs_target := live.fullscreen_target
+	prev_fs_display := live.fullscreen_display
 	switch kind {
 	case .Rebuild:
 		live.rebuild = true
@@ -196,6 +211,7 @@ rebuild_post :: proc(handle: Rebuild_Handle, kind: Wake_Kind, fullscreen: bool) 
 	case .Fullscreen:
 		live.fullscreen_requested = true
 		live.fullscreen_target = fullscreen
+		live.fullscreen_display = fullscreen_display
 	}
 	if live.pending {
 		// Covered by the wake already queued: still Posted,
@@ -221,6 +237,7 @@ rebuild_post :: proc(handle: Rebuild_Handle, kind: Wake_Kind, fullscreen: bool) 
 		live.close = prev_close
 		live.fullscreen_requested = prev_fs_req
 		live.fullscreen_target = prev_fs_target
+		live.fullscreen_display = prev_fs_display
 	}
 	sync.mutex_unlock(&rebuild_registry_mutex)
 	return posted ? .Posted : .Closed
@@ -239,10 +256,12 @@ rebuild_consume_wake :: proc(handle: Rebuild_Handle) -> (wake: Wake_Request) {
 				close                = entry.close,
 				fullscreen_requested = entry.fullscreen_requested,
 				fullscreen_target    = entry.fullscreen_target,
+				fullscreen_display   = entry.fullscreen_display,
 			}
 			entry.pending = false
 			entry.rebuild = false
 			entry.fullscreen_requested = false
+			entry.fullscreen_display = 0
 		}
 	}
 	sync.mutex_unlock(&rebuild_registry_mutex)
