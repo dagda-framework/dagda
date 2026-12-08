@@ -77,10 +77,22 @@ restore_text_focus :: proc(id: dagda.Object_Id) -> bool {
 	if te.focused || !te.has_saved || te.saved.id != id {
 		return false
 	}
+	host_clear_pending_focus_requests(h)
 	h.has_focus_restore = true
 	h.focus_restore_id = id
-	h.has_focus_blur = false
 	return true
+}
+
+// host_clear_pending_focus_requests drops every queued focus, restore,
+// selection, and blur request so at most one is pending at a time and the
+// most recent successful request always wins.
+@(private = "package")
+host_clear_pending_focus_requests :: proc(h: ^Host) {
+	h.has_focus_restore = false
+	h.has_focus_request = false
+	h.focus_request_any = false
+	h.focus_request_selection = false
+	h.has_focus_blur = false
 }
 
 @(private = "package")
@@ -101,9 +113,7 @@ focus_restore_enter :: proc(fresh: bool) -> Focus_Restore_Scope {
 	scope := Focus_Restore_Scope{host = h, previous = h.focus_restore_scope}
 	h.focus_restore_scope = true
 	if fresh {
-		h.has_focus_restore = false
-		h.has_focus_request = false
-		h.has_focus_blur = false
+		host_clear_pending_focus_requests(h)
 	}
 	return scope
 }
@@ -118,9 +128,7 @@ focus_restore_leave :: proc(scope: Focus_Restore_Scope, rebuild: bool) {
 	}
 	h.focus_restore_scope = scope.previous
 	if !rebuild {
-		h.has_focus_restore = false
-		h.has_focus_request = false
-		h.has_focus_blur = false
+		host_clear_pending_focus_requests(h)
 	}
 }
 
@@ -171,7 +179,8 @@ host_apply_focus_restore :: proc(h: ^Host) {
 // On that rebuild, if id is again an editable target present in the new
 // frame, editing focus transfers to it directly (the session switches in
 // place, native text input is not stopped or restarted, and the caret
-// lands at the end of the target's text); a focused button loses
+// lands at the end of the target's text; request_text_selection chooses
+// the selection instead, #290); a focused button loses
 // keyboard focus. An active modal traps focus: a target outside the
 // modal is refused. If the target vanished, focus stays where it was.
 request_text_focus :: proc(id: dagda.Object_Id) -> bool {
@@ -189,9 +198,9 @@ request_text_focus :: proc(id: dagda.Object_Id) -> bool {
 	// Note: no modal check here. The trap is enforced at apply time, on
 	// the rebuilt frame, so an action that opens a modal on this rebuild
 	// is refused there while one that closes it can still move focus out.
+	host_clear_pending_focus_requests(h)
 	h.has_focus_request = true
 	h.focus_request_id = id
-	h.has_focus_blur = false
 	return true
 }
 
@@ -216,9 +225,8 @@ blur_text_focus :: proc() -> bool {
 	if !te.focused || dagda.is_composing(&te.session) {
 		return false
 	}
+	host_clear_pending_focus_requests(h)
 	h.has_focus_blur = true
-	h.has_focus_request = false
-	h.has_focus_restore = false
 	return true
 }
 
@@ -231,6 +239,16 @@ host_apply_focus_request :: proc(h: ^Host) {
 	}
 	h.has_focus_request = false
 	id := h.focus_request_id
+	if h.focus_request_selection {
+		h.focus_request_selection = false
+		_ = host_apply_text_snapshot(h, h.focus_request_snapshot)
+		return
+	}
+	if h.focus_request_any {
+		h.focus_request_any = false
+		_, _ = host_focus_apply(h, id)
+		return
+	}
 	te := &h.text_edit
 	if dagda.is_composing(&te.session) {
 		return

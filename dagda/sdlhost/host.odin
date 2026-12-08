@@ -990,12 +990,22 @@ Host :: struct {
 	// while focus_restore_scope is set (App.handle, App.on_key, the builder).
 	has_focus_restore:   bool,
 	focus_restore_id:    dagda.Object_Id,
-	// A request_text_focus request (#251) or blur_text_focus request (#289)
-	// for the next frame rebuild, under the same callback-scope lifetime as
-	// has_focus_restore.
-	has_focus_request:   bool,
-	focus_request_id:    dagda.Object_Id,
-	has_focus_blur:      bool,
+	// A request_text_focus (#251), request_focus (#284),
+	// request_text_selection / restore_text_snapshot (#290), or
+	// blur_text_focus (#289) request for the next frame rebuild, under the
+	// same callback-scope lifetime as has_focus_restore. At most one of
+	// has_focus_restore, has_focus_request, or has_focus_blur is pending at
+	// a time; the most recent successful request wins.
+	has_focus_request:       bool,
+	focus_request_id:        dagda.Object_Id,
+	has_focus_blur:          bool,
+	// The queued request is request_focus (#284): any focusable element or
+	// scope, not only a field.
+	focus_request_any:       bool,
+	// The queued request also sets the field's selection (#290):
+	// request_text_selection or restore_text_snapshot.
+	focus_request_selection: bool,
+	focus_request_snapshot:  Text_Focus_Snapshot,
 	focus_restore_scope: bool,
 	label_styles:         [dynamic]dagda.Label_Style_Entry, // backs frame.label_styles
 	toggle_buttons:       [dynamic]dagda.Toggle_Button,     // backs frame.toggle_buttons

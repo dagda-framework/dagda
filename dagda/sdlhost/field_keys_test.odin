@@ -487,3 +487,151 @@ test_field_keys_host_escape_consumers_keep_priority :: proc(t: ^testing.T) {
 	testing.expect(t, !h.keytips.active, "Escape dismissed KeyTips")
 	testing.expect_value(t, len(s.calls), 1)
 }
+
+@(test)
+test_field_keys_focus_request_precedence_and_rejection :: proc(t: ^testing.T) {
+	s: Fk_State
+	h: Host
+	if !fk_host(t, &s, &h) { return }
+	defer fk_destroy(&s, &h)
+
+	// 1. Selection vs blur in both orders.
+	testing.expect(t, fk_focus(&h, FK_FIND), "focus find")
+	scope := focus_restore_enter(true)
+	testing.expect(t, request_text_selection(FK_SLIDE_BODY, 0, 5), "queue selection")
+	testing.expect(t, blur_text_focus(), "blur overrides selection")
+	focus_restore_leave(scope, true)
+	testing.expect(t, host_rebuild_frame(&h), "rebuild 1")
+	testing.expect(t, !h.text_edit.focused, "blur won over earlier selection")
+
+	testing.expect(t, fk_focus(&h, FK_FIND), "refocus find")
+	scope = focus_restore_enter(true)
+	testing.expect(t, blur_text_focus(), "queue blur")
+	testing.expect(t, request_text_selection(FK_SLIDE_BODY, 1, 4), "selection overrides blur")
+	focus_restore_leave(scope, true)
+	testing.expect(t, host_rebuild_frame(&h), "rebuild 2")
+	testing.expect(t, h.text_edit.focused && h.text_edit.active_id == FK_SLIDE_BODY, "selection won over earlier blur")
+	testing.expect_value(t, h.text_edit.session.anchor, 1)
+	testing.expect_value(t, h.text_edit.session.caret, 4)
+
+	// 2. request_focus / request_text_focus vs blur in both orders.
+	scope = focus_restore_enter(true)
+	testing.expect(t, request_focus(FK_BTN), "queue button focus")
+	testing.expect(t, blur_text_focus(), "blur overrides request_focus")
+	focus_restore_leave(scope, true)
+	testing.expect(t, host_rebuild_frame(&h), "rebuild 3")
+	testing.expect(t, !h.text_edit.focused && !h.focus.has_focus, "blur won over earlier request_focus")
+
+	testing.expect(t, fk_focus(&h, FK_FIND), "refocus find")
+	scope = focus_restore_enter(true)
+	testing.expect(t, blur_text_focus(), "queue blur")
+	testing.expect(t, request_focus(FK_BTN), "request_focus overrides blur")
+	focus_restore_leave(scope, true)
+	testing.expect(t, host_rebuild_frame(&h), "rebuild 4")
+	testing.expect(t, !h.text_edit.focused && h.focus.has_focus && h.focus.focused_id == FK_BTN, "request_focus won over earlier blur")
+
+	testing.expect(t, fk_focus(&h, FK_SLIDE_BODY), "refocus slide body")
+	scope = focus_restore_enter(true)
+	testing.expect(t, request_text_focus(FK_FIND), "queue text focus")
+	testing.expect(t, blur_text_focus(), "blur overrides request_text_focus")
+	focus_restore_leave(scope, true)
+	testing.expect(t, host_rebuild_frame(&h), "rebuild 5")
+	testing.expect(t, !h.text_edit.focused, "blur won over earlier request_text_focus")
+
+	testing.expect(t, fk_focus(&h, FK_SLIDE_BODY), "refocus slide body")
+	scope = focus_restore_enter(true)
+	testing.expect(t, blur_text_focus(), "queue blur")
+	testing.expect(t, request_text_focus(FK_FIND), "request_text_focus overrides blur")
+	focus_restore_leave(scope, true)
+	testing.expect(t, host_rebuild_frame(&h), "rebuild 6")
+	testing.expect(t, h.text_edit.focused && h.text_edit.active_id == FK_FIND, "request_text_focus won over earlier blur")
+
+	// 3. Legacy restore_text_focus vs selection and request_focus in both orders.
+	testing.expect(t, fk_focus(&h, FK_SLIDE_BODY), "focus slide body to save selection")
+	h.text_edit.session.anchor = 2
+	h.text_edit.session.caret = 5
+	_ = text_edit_blur(&h.text_edit, nil)
+
+	scope = focus_restore_enter(true)
+	testing.expect(t, restore_text_focus(FK_SLIDE_BODY), "queue legacy restore")
+	testing.expect(t, request_text_selection(FK_FIND, 0, 3), "selection overrides legacy restore")
+	focus_restore_leave(scope, true)
+	testing.expect(t, host_rebuild_frame(&h), "rebuild 7")
+	testing.expect(t, h.text_edit.focused && h.text_edit.active_id == FK_FIND, "selection won over earlier legacy restore")
+	testing.expect_value(t, h.text_edit.session.anchor, 0)
+	testing.expect_value(t, h.text_edit.session.caret, 3)
+
+	testing.expect(t, fk_focus(&h, FK_SLIDE_BODY), "refocus slide body to save again")
+	h.text_edit.session.anchor = 2
+	h.text_edit.session.caret = 5
+	_ = text_edit_blur(&h.text_edit, nil)
+
+	scope = focus_restore_enter(true)
+	testing.expect(t, request_text_selection(FK_FIND, 0, 3), "queue selection")
+	testing.expect(t, restore_text_focus(FK_SLIDE_BODY), "legacy restore overrides selection")
+	focus_restore_leave(scope, true)
+	testing.expect(t, host_rebuild_frame(&h), "rebuild 8")
+	testing.expect(t, h.text_edit.focused && h.text_edit.active_id == FK_SLIDE_BODY, "legacy restore won over earlier selection")
+	testing.expect_value(t, h.text_edit.session.anchor, 2)
+	testing.expect_value(t, h.text_edit.session.caret, 5)
+
+	_ = text_edit_blur(&h.text_edit, nil)
+	scope = focus_restore_enter(true)
+	testing.expect(t, restore_text_focus(FK_SLIDE_BODY), "queue legacy restore")
+	testing.expect(t, request_focus(FK_BTN), "request_focus overrides legacy restore")
+	focus_restore_leave(scope, true)
+	testing.expect(t, host_rebuild_frame(&h), "rebuild 9")
+	testing.expect(t, !h.text_edit.focused && h.focus.has_focus && h.focus.focused_id == FK_BTN, "request_focus won over earlier legacy restore")
+
+	_ = focus_clear(&h.focus)
+	testing.expect(t, fk_focus(&h, FK_SLIDE_BODY), "refocus slide body to save again")
+	h.text_edit.session.anchor = 2
+	h.text_edit.session.caret = 5
+	_ = text_edit_blur(&h.text_edit, nil)
+
+	scope = focus_restore_enter(true)
+	testing.expect(t, request_focus(FK_BTN), "queue request_focus")
+	testing.expect(t, restore_text_focus(FK_SLIDE_BODY), "legacy restore overrides request_focus")
+	focus_restore_leave(scope, true)
+	testing.expect(t, host_rebuild_frame(&h), "rebuild 10")
+	testing.expect(t, h.text_edit.focused && h.text_edit.active_id == FK_SLIDE_BODY, "legacy restore won over earlier request_focus")
+	testing.expect_value(t, h.text_edit.session.anchor, 2)
+	testing.expect_value(t, h.text_edit.session.caret, 5)
+
+	// 4. Rejected requests leave a pending successful request intact.
+	_ = text_edit_blur(&h.text_edit, nil)
+	scope = focus_restore_enter(true)
+	testing.expect(t, request_text_selection(FK_FIND, 0, 3), "queue selection while unfocused")
+	testing.expect(t, !blur_text_focus(), "rejected blur while unfocused")
+	testing.expect(t, !request_focus(dagda.Object_Id(999)), "rejected missing request_focus")
+	focus_restore_leave(scope, true)
+	testing.expect(t, host_rebuild_frame(&h), "rebuild 11")
+	testing.expect(t, h.text_edit.focused && h.text_edit.active_id == FK_FIND, "pending selection survived rejected calls")
+	testing.expect_value(t, h.text_edit.session.anchor, 0)
+	testing.expect_value(t, h.text_edit.session.caret, 3)
+
+	scope = focus_restore_enter(true)
+	testing.expect(t, blur_text_focus(), "queue blur while focused")
+	testing.expect(t, !request_text_selection(FK_BTN, 0, 1), "rejected non-editable selection")
+	testing.expect(t, !request_text_focus(FK_BTN), "rejected non-editable text focus")
+	testing.expect(t, !request_focus(dagda.Object_Id(999)), "rejected missing request_focus")
+	testing.expect(t, !restore_text_focus(FK_SLIDE_BODY), "rejected legacy restore while focused")
+	focus_restore_leave(scope, true)
+	testing.expect(t, host_rebuild_frame(&h), "rebuild 12")
+	testing.expect(t, !h.text_edit.focused, "pending blur survived rejected calls")
+
+	testing.expect(t, fk_focus(&h, FK_SLIDE_BODY), "save slide body for legacy restore rejection check")
+	h.text_edit.session.anchor = 1
+	h.text_edit.session.caret = 4
+	_ = text_edit_blur(&h.text_edit, nil)
+	scope = focus_restore_enter(true)
+	testing.expect(t, restore_text_focus(FK_SLIDE_BODY), "queue legacy restore")
+	testing.expect(t, !blur_text_focus(), "rejected blur while unfocused")
+	testing.expect(t, !request_text_selection(FK_BTN, 0, 1), "rejected selection")
+	testing.expect(t, !request_text_focus(FK_BTN), "rejected text focus")
+	focus_restore_leave(scope, true)
+	testing.expect(t, host_rebuild_frame(&h), "rebuild 13")
+	testing.expect(t, h.text_edit.focused && h.text_edit.active_id == FK_SLIDE_BODY, "pending legacy restore survived rejected calls")
+	testing.expect_value(t, h.text_edit.session.anchor, 1)
+	testing.expect_value(t, h.text_edit.session.caret, 4)
+}

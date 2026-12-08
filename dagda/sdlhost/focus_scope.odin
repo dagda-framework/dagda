@@ -619,8 +619,9 @@ host_reconcile_modals :: proc(h: ^Host, app_restored := false) {
 	}
 }
 
-// host_remember_toolbar records the focused member of every toolbar on the
-// focused path, so Tab returns to it, and forgets toolbars no longer present.
+// host_remember_toolbar records the focused member of every scope on the
+// focused path, and forgets scopes no longer present. Tab returns to a
+// Toolbar's member; request_focus on any scope returns to its member (#284).
 @(private = "file")
 host_remember_toolbar :: proc(h: ^Host, path_in: dagda.Focus_Path, focused: bool) {
 	path := path_in
@@ -634,7 +635,7 @@ host_remember_toolbar :: proc(h: ^Host, path_in: dagda.Focus_Path, focused: bool
 	}
 	member := path.entries[0].id
 	outer: for e in path.entries[1:path.count] {
-		if !e.is_scope || e.kind != .Toolbar {
+		if !e.is_scope {
 			continue
 		}
 		for &m in h.toolbar_memory {

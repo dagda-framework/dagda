@@ -12,7 +12,11 @@ an element or a scope. Drivers, and key routing (#178), read the **focused
 path**: the focused element and the scopes around it.
 
 `examples/focus-scopes` shows all of it: a title field, a formatting toolbar,
-and an Export button that opens a modal dialog.
+and an Export button that opens a modal dialog. An app can also move keyboard
+focus itself, for region shortcuts such as F6 ([Focus on
+request](#focus-on-request)); `examples/region-focus` shows that. To set a
+field's selection, or restore it after a find bar, see
+[text-selection.md](text-selection.md).
 
 ## Declaring scopes
 
@@ -107,6 +111,73 @@ it keyboard focus, and still activates it. A press on a button in no scope
 activates it without taking focus, as before. A field that keeps text focus
 through `keep_text_focus_on_press` keeps it.
 
+## Focus on request
+
+`sdlhost.request_focus(id)` (#284) gives keyboard focus to a focusable
+element or to a focus scope, as a Tab move would. It is how an app implements
+F6 / Shift+F6, which move between a window's regions (canvas, notes, a side
+list, a rail) through the same focus model Tab uses:
+
+```odin
+REGIONS :: [4]dagda.Object_Id{CANVAS_ID, NOTES_ID, LIST_ID, RAIL_ID}
+
+on_action :: proc(user_data: rawptr, inv: sdlhost.Action_Invocation) -> bool {
+	// "region.next" is bound to F6, "region.prev" to Shift+F6 in App.keymap.
+	step := inv.name == "region.next" ? 1 : -1
+	r := region_of() // the region on sdlhost.current_focus_path(), or -1
+	regions := REGIONS
+	target := regions[(r + step + len(regions)) % len(regions)]
+	return sdlhost.request_focus(target) // true: rebuild, which applies it
+}
+```
+
+- **Targets.**
+  - An **element** must be a Tab target: an enabled button (anything that
+    advertises `.Activate`: toggles, list rows) or an editable field.
+  - A **scope** focuses the element already focused inside it, if any; else
+    the member it last had; else its `initial` member; else its first Tab
+    stop (for a Toolbar, the member Tab would land on); else its first
+    focusable member in declaration order. A Toolbar's memory is the one Tab
+    uses. Every scope kind remembers its last member for `request_focus`;
+    Tab into a Group still starts at its first stop.
+- **Refusals.** It returns false, and nothing changes, when:
+  - the ID is not in the frame (a hidden element, or a scope with no member
+    in the frame);
+  - the element is passive (a label, a shape) or host chrome;
+  - the element is a disabled button;
+  - the target is outside the open modal;
+  - the scope has nothing that can take focus;
+  - an IME composition is active;
+  - a menu (bar, context or spelling), a control popup, the command palette,
+    KeyTips or a file dialog is open. Those keep the keyboard; the request is
+    refused rather than closing them;
+  - it is called outside a host-thread callback.
+- **When it applies.** Call it from `App.handle`, `App.on_action`,
+  `App.on_key`, a menu command or a builder, like `request_text_focus`. The
+  request is queued and applies at the end of the rebuild that follows the
+  callback, after the same checks against the new frame. A callback that
+  returns false (no rebuild) drops it. The last `request_focus` or
+  `request_text_focus` of a callback wins.
+- **What it does.** The same as a Tab move:
+  - a button gets the focus ring, a field its caret (at the end of its
+    text) and text input;
+  - `on_focus_change` hears what focus left and entered;
+  - the arrow keys of a Toolbar work at once, and Tab continues from the
+    new element.
+- **Drivers.** `{"op":"focus-set","id":N}` (Mutate) applies the same rules
+  at once. The read op `{"op":"focus"}` does not move focus, and `invoke`
+  activates without taking focus. A driver can also press the app's own
+  keys (`{"op":"input","kind":"key","key":"f6"}`) or `perform` its action.
+
+```json
+{"ok":true,"id":30,"focused":14,"changed":true}
+{"ok":false,"error":"Focus_Refused","reason":"disabled"}
+```
+
+`reason` is `not_found`, `not_focusable`, `disabled`, `modal`,
+`composing`, `popup` or `empty_scope`. Multi-window apps route it to a
+window like the other per-window ops.
+
 ## Focus notifications
 
 ```odin
@@ -166,8 +237,13 @@ dagda-client "$SOCK" raw '{"op":"focus"}'
   through the host: tab order, toolbar arrows, modal trap and restore
   (including nested modals and modals that turn modeless), notifications,
   pointer focus, the driver op, and a rejected table.
-- The acceptance test injects keys and clicks and reads the driver's path:
+- `dagda/sdlhost/focus_request_test.odin` drives F6 / Shift+F6 through the
+  keymap: regions, scope memory, refusals (hidden, passive, disabled, modal,
+  empty scope, composition, open menu, no rebuild), notifications and the
+  driver op `focus-set`.
+- The acceptance tests inject keys and clicks and read the driver's path:
 
 ```sh
 SDL_VIDEODRIVER=dummy python3 examples/focus-scopes/tests/e2e_focus_scopes.py
+SDL_VIDEODRIVER=dummy python3 examples/region-focus/tests/e2e_region_focus.py
 ```

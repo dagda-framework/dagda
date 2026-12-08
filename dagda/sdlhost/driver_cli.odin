@@ -14,6 +14,14 @@ import sdl "vendor:sdl3"
 //                   far it has handled injected input.
 //   {"op":"focus"}  Read. The focused path, innermost first (#179,
 //                   focus_scope.odin host_focus_op).
+//   {"op":"focus-set","id":N}
+//                   Mutate. Keyboard focus to element or scope N, by the
+//                   rules of request_focus (#284, focus_request.odin).
+//   {"op":"text-selection"}  Read. The focused field's selection and scroll.
+//   {"op":"text-select","id":N,"anchor":A,"caret":C}
+//                   Mutate. Focus field N with [A, C) selected, by the rules
+//                   of request_text_selection (#290,
+//                   text_selection_request.odin).
 //   {"op":"input","kind":"click"|"double-click"|"right-click"|"move","x":X,"y":Y}
 //   {"op":"input","kind":"click"|"double-click","x":X,"y":Y,"modifiers":"ctrl+shift"}
 //                   A click whose own mouse events carry the modifiers for
@@ -57,6 +65,15 @@ host_register_cli_ops :: proc(srv: ^driver.Server, h: ^Host) -> driver.Host_Op_E
 		return err
 	}
 	if err := driver.server_register_op(srv, {name = "focus", access = .Read, ctx = h, handle = host_focus_op}); err != .None {
+		return err
+	}
+	if err := driver.server_register_op(srv, {name = "focus-set", access = .Mutate, ctx = h, handle = host_focus_set_op}); err != .None {
+		return err
+	}
+	if err := driver.server_register_op(srv, {name = "text-selection", access = .Read, ctx = h, handle = host_text_selection_op}); err != .None {
+		return err
+	}
+	if err := driver.server_register_op(srv, {name = "text-select", access = .Mutate, ctx = h, handle = host_text_selection_op}); err != .None {
 		return err
 	}
 	return driver.server_register_op(srv, {name = "input", access = .Mutate, ctx = h, handle = host_input_op})
