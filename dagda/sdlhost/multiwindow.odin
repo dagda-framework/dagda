@@ -750,6 +750,22 @@ multi_tick_windows :: proc(session: ^Window_Session, ticks: u64, anim_dt_ms: f32
 				session.running = false
 			}
 		}
+		// As run's loop: keep the focused control in view, and finish a
+		// file dialog that has been answered (#296).
+		poll_rebuild := false
+		if session.running && !slot.closing {
+			scrolled := scroll_ensure_focused_visible(h)
+			answered := host_poll_file_dialog(h)
+			poll_rebuild = scrolled || answered
+		}
+		if session.running && !slot.closing && poll_rebuild {
+			if !host_rebuild_frame(h) {
+				session.exit_code = 1
+				session.running = false
+			} else if !slot.closing {
+				h.needs_redraw = true
+			}
+		}
 		win_ticks := h.clock.driven ? h.clock.now_ms : ticks
 		if session.running && !slot.closing {
 			_, timer_failed := host_clock_fire_timers(h, win_ticks)

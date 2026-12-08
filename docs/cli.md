@@ -18,7 +18,7 @@ Any app that uses `sdlhost.parse_cli_args` or `sdlhost.parse_cli_args_split`
 accepts `--driver` and the other Dagda host CLI flags (`--socket`, `--size`,
 `--control-stdin`, `--auth-token-file`, `--snap`, `--tree`, `--script`,
 `--trace`, `--virtual-time`, `--reduced-motion`, `--final-frame`,
-`--driven-clock`). Appearance scheme and text scale test overrides
+`--driven-clock`, `--window`). Appearance scheme and text scale test overrides
 (`DAGDA_APPEARANCE_SCHEME`, `DAGDA_APPEARANCE_TEXT_SCALE`) are environment
 variables, not host CLI flags. Apps that accept their own CLI flags or
 positional arguments (such as a file path) should call
