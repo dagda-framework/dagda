@@ -1506,6 +1506,18 @@ host_base_palette :: proc(h: ^Host) -> dagda.Palette {
 	base.label_fill = col(ap.label_bg)
 	base.label_border = col(ap.label_border)
 	base.label_text = col(ap.label_text)
+	// Platform defaults for the button and focus-ring colours the app
+	// left unspecified (#171); palette_over still lets an explicit
+	// App.palette win. The .Other platform row restates LEGACY_PALETTE,
+	// so other platforms' captures stay byte-identical.
+	light := h.appearance.initialized && h.appearance.current.color_scheme == .Light
+	pd := platform_defaults(host_platform_kind(), light)
+	base.button_fill = pd.button_fill
+	base.button_hover = pd.button_hover
+	base.button_pressed = pd.button_pressed
+	base.button_border = pd.button_border
+	base.button_text = pd.button_text
+	base.focus_ring = pd.focus_ring
 	return base
 }
 

@@ -18,6 +18,7 @@ import os
 import runpy
 import select
 import subprocess
+import sys
 import tempfile
 import time
 from pathlib import Path
@@ -32,7 +33,14 @@ UNDO_ID, REDO_ID, ADD_ID = 2, 3, 4
 UNDO_AT, REDO_AT, ADD_AT = (24, 72), (24, 120), (24, 168)
 INERT = (40, 44, 54)
 REDO_OFF, REDO_ON = (60, 60, 60), (30, 90, 60)
-ENABLED = (52, 108, 194)
+# Unstyled button colour follows the platform defaults (#171,
+# dagda/sdlhost/platform_palette.odin); headless runs use the dark row.
+if sys.platform == "darwin":
+    ENABLED = (63, 63, 66)
+elif sys.platform == "win32":
+    ENABLED = (45, 45, 45)
+else:
+    ENABLED = (52, 108, 194)
 
 
 def pixel(path, x, y):

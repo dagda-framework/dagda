@@ -419,8 +419,11 @@ test_disabled_button_pixels :: proc(t: ^testing.T) {
 	if !db_setup(t, &a, &h) {
 		return
 	}
-	ENABLED :: [4]u8{52, 108, 194, 255}
-	HOVER :: [4]u8{64, 124, 214, 255}
+	// Default button colours follow the platform row (#171); headless
+	// tests run the dark scheme.
+	pd := platform_defaults(host_platform_kind(), false)
+	ENABLED := [4]u8{pd.button_fill.r, pd.button_fill.g, pd.button_fill.b, pd.button_fill.a}
+	HOVER := [4]u8{pd.button_hover.r, pd.button_hover.g, pd.button_hover.b, pd.button_hover.a}
 	OFF_FACE :: [4]u8{40, 44, 54, 255}
 	text_box := sdl.Rect{x = 104, y = 14, w = 72, h = 22} // inside Undo, clear of the border
 	MUTED_SUM :: 120 + 128 + 146

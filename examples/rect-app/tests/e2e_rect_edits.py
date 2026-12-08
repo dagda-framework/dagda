@@ -14,6 +14,7 @@ import select
 import shutil
 import struct
 import subprocess
+import sys
 import tempfile
 import time
 import zlib
@@ -21,7 +22,15 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
 ODIN = ROOT / "scripts" / "odin.sh"
-FILLS = {(52, 108, 194), (64, 124, 214)}  # idle and hovered button fill
+# Idle and hovered unstyled button fills follow the platform defaults
+# (#171, dagda/sdlhost/platform_palette.odin); headless runs use the
+# dark row.
+if sys.platform == "darwin":
+    FILLS = {(63, 63, 66), (74, 74, 79)}
+elif sys.platform == "win32":
+    FILLS = {(45, 45, 45), (56, 56, 56)}
+else:
+    FILLS = {(52, 108, 194), (64, 124, 214)}
 
 
 def read_png_bbox(path):
