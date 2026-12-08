@@ -45,6 +45,35 @@ In multi-window apps, `dagda-client "$SOCK" --window <id> clock ...` (or the raw
 
 Repeating work (caret blink, `set_interval`, periodic keymap polls) still fires as time passes during `advance` or `settle`, but does not prevent `settle` from completing once finite work is done. `settle` is strictly bounded (`max_ms` default `10000`, cap `60000`; `max_steps` default `500`, cap `2000`): an unbounded chain of self-rescheduling one-shot timers stops cleanly with `"settled": false, "capped": true`.
 
+## Testing a Transition Frame by Frame
+
+With the clock driven, a test can capture an animation at exact timestamps and
+interrupt it between two of them. [`examples/spring-switch`](../examples/spring-switch/)
+moves a switch knob 16 logical pixels on a position spring, with a solid square
+marker riding on the knob. Its test
+([`tests/e2e_spring_switch.py`](../examples/spring-switch/tests/e2e_spring_switch.py))
+advances the clock in 16 ms steps, captures each frame and reads the knob's
+painted position from the marker's fully covered pixels. It toggles the switch
+back while the knob is halfway out, checks that the clock still reads the same
+time and that the knob is painted where it was, and follows the return until the
+knob settles at its origin. A second run from a fresh process must produce the
+same positions and byte-identical captures. The test also runs two broken builds
+of the app, one with no transition and one that jumps home when toggled off, and
+requires both to fail.
+
+The pattern is:
+
+```sh
+dagda-client "$SOCK" invoke 1 activate        # change the target; the clock does not move
+dagda-client "$SOCK" clock +16                # step the transition by exactly 16 ms
+dagda-client "$SOCK" capture --out frame.png  # the frame at that timestamp
+dagda-client "$SOCK" clock settle             # run the transition to rest
+```
+
+Make sure reduced motion is off for the run (the example sets
+`App.reduced_motion = .Off`, which takes precedence over `DAGDA_REDUCED_MOTION`
+and the system setting); otherwise every transition snaps to its target.
+
 ## Host Time vs. External Compositor & I/O Completion
 
 The driven clock controls **host-internal time only**. External asynchronous work—socket I/O, `control_stdin`, background worker threads (`request_rebuild`), and desktop compositor transitions such as `request_fullscreen`—still completes on real OS/compositor scheduling:

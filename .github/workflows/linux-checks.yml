@@ -271,6 +271,12 @@ jobs:
           NO_AT_BRIDGE: "1"
         run: python3 examples/animated-panel/tests/e2e_animated_panel.py
 
+      - name: Measure the painted position of an interrupted spring transition (#301)
+        env:
+          SDL_AUDIODRIVER: dummy
+          NO_AT_BRIDGE: "1"
+        run: python3 examples/spring-switch/tests/e2e_spring_switch.py
+
       - name: Drive the control gallery and capture every entry per theme, scale and width (#151)
         env:
           SDL_AUDIODRIVER: dummy
@@ -902,6 +908,13 @@ jobs:
           NO_AT_BRIDGE: "1"
         run: python3 examples/animated-panel/tests/e2e_animated_panel.py
 
+      - name: Measure the painted position of an interrupted spring transition (#301)
+        env:
+          SDL_VIDEODRIVER: dummy
+          SDL_AUDIODRIVER: dummy
+          NO_AT_BRIDGE: "1"
+        run: python3 examples/spring-switch/tests/e2e_spring_switch.py
+
       - name: Run the file-shortcuts native dialog e2e test
         env:
           SDL_VIDEODRIVER: dummy
@@ -1129,6 +1142,7 @@ jobs:
           python examples/appearance/tests/e2e_appearance.py
           python examples/clipboard-drop/tests/e2e_clipboard_drop.py
           python examples/animated-panel/tests/e2e_animated_panel.py
+          python examples/spring-switch/tests/e2e_spring_switch.py
 
       - name: Run the spell-check acceptance test and the Windows spell checker smoke (#158)
         shell: pwsh
