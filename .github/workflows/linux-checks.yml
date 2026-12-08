@@ -154,6 +154,14 @@ jobs:
             SDL_VIDEODRIVER="$backend" python3 examples/word-editing/tests/e2e_word_editing.py
           done
 
+      - name: Run the paragraph navigation acceptance test on both headless backends
+        env:
+          SDL_AUDIODRIVER: dummy
+        run: |
+          for backend in dummy offscreen; do
+            SDL_VIDEODRIVER="$backend" python3 examples/paragraph-nav/tests/e2e_paragraph_nav.py
+          done
+
       - name: Run the spell-check acceptance test on both headless backends (#158)
         timeout-minutes: 10
         env:

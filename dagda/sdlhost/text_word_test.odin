@@ -71,6 +71,14 @@ test_word_chord_commands :: proc(t: ^testing.T) {
 		{sdl.K_DELETE, W, .Delete_Word_Forward, false},
 		{sdl.K_HOME, WHOLE, .Text_Start, false},
 		{sdl.K_END, WHOLE | sdl.KMOD_RSHIFT, .Text_End, true},
+		// Paragraphs (#270): Ctrl+Up/Down, Option+Up/Down on macOS.
+		{sdl.K_UP, W, .Paragraph_Backward, false},
+		{sdl.K_DOWN, W, .Paragraph_Forward, false},
+		{sdl.K_UP, W | sdl.KMOD_LSHIFT, .Paragraph_Backward, true},
+		{sdl.K_DOWN, W | sdl.KMOD_RSHIFT, .Paragraph_Forward, true},
+		{sdl.K_UP, W | sdl.KMOD_LGUI, .None, false},
+		{sdl.K_DOWN, sdl.KMOD_LCTRL | sdl.KMOD_LALT, .None, false},
+		{sdl.K_UP, sdl.KMOD_LSHIFT, .None, false},
 		// Not editing chords: plain keys, extra modifiers, AltGr (Ctrl+Alt).
 		{sdl.K_LEFT, {}, .None, false},
 		{sdl.K_LEFT, sdl.KMOD_LCTRL | sdl.KMOD_LALT, .None, false},
@@ -86,14 +94,23 @@ test_word_chord_commands :: proc(t: ^testing.T) {
 		testing.expect_value(t, cmd, Text_Edit_Command.Text_Start)
 		cmd, _ = text_edit_chord_command(sdl.K_LEFT, sdl.KMOD_LCTRL)
 		testing.expect_value(t, cmd, Text_Edit_Command.None)
+		// Command+Up/Down stay text start/end; Ctrl+Up/Down are not paragraphs.
+		cmd, _ = text_edit_chord_command(sdl.K_DOWN, sdl.KMOD_LGUI | sdl.KMOD_LSHIFT)
+		testing.expect_value(t, cmd, Text_Edit_Command.Text_End)
+		cmd, _ = text_edit_chord_command(sdl.K_UP, sdl.KMOD_LCTRL)
+		testing.expect_value(t, cmd, Text_Edit_Command.None)
 	} else {
-		cmd, _ := text_edit_chord_command(sdl.K_UP, sdl.KMOD_LCTRL)
+		// Alt+Up/Down is not a paragraph chord outside macOS.
+		cmd, _ := text_edit_chord_command(sdl.K_UP, sdl.KMOD_LALT)
 		testing.expect_value(t, cmd, Text_Edit_Command.None)
 		cmd, _ = text_edit_chord_command(sdl.K_LEFT, sdl.KMOD_LALT)
 		testing.expect_value(t, cmd, Text_Edit_Command.None)
 	}
 	key, mod, _, ok := parse_editing_control_key("word+shift+left")
 	testing.expect(t, ok && key == sdl.K_LEFT)
+	testing.expect_value(t, mod, W | sdl.KMOD_LSHIFT)
+	key, mod, _, ok = parse_editing_control_key("paragraph+shift+down")
+	testing.expect(t, ok && key == sdl.K_DOWN)
 	testing.expect_value(t, mod, W | sdl.KMOD_LSHIFT)
 	_, _, _, ok = parse_editing_control_key("word+q")
 	testing.expect(t, !ok)

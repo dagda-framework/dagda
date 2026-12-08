@@ -204,6 +204,9 @@ A focused field, single-line or multiline, moves and deletes by words:
 | Delete back to the previous word start | Ctrl+Backspace | Option+Backspace |
 | Delete forward to the next word end | Ctrl+Delete | Option+Delete |
 | Start / end of the text | Ctrl+Home / Ctrl+End | Command+Home / End, Command+Up / Down |
+| Start of this paragraph, or of the previous one when already there | Ctrl+Up | Option+Up |
+| Start of the next paragraph (end of text in the last one) | Ctrl+Down | Option+Down |
+| Extend the selection by paragraphs | add Shift | add Shift |
 
 - **Words:** Unicode word boundaries (UAX #29) on grapheme boundaries.
   Whitespace and punctuation between words are skipped, so in
@@ -217,6 +220,14 @@ A focused field, single-line or multiline, moves and deletes by words:
   Arabic words right to left. With `App.text_caret_movement = .Logical` it
   goes to the previous word start in text order. Word deletion is always
   logical.
+- **Paragraphs (#270):** a paragraph is the text between hard line breaks
+  (`\n`). Soft wraps don't count, so Ctrl+Up from the third visual line of a
+  wrapped paragraph goes to the paragraph's start, not the line's. A
+  single-line field is one paragraph: Ctrl+Up goes to its start and Ctrl+Down
+  to its end. Motion is in logical order in every field, plain or styled,
+  including bidirectional text. With Shift the anchor stays put, so with the
+  caret mid-paragraph Ctrl+Shift+Up selects from the caret back to the
+  paragraph start. `App.on_text_selection` reports the directional selection.
 - **One edit:** a word deletion is one proposal and one `on_commit`, so one
   undo restores it. Its `Text_Edit_Proposal.source` is `.Backspace` or
   `.Delete`, with `range_start`/`range_end` covering the word. With a
@@ -232,6 +243,19 @@ macOS) and `ctrl+end` or `cmd+end`:
 
 ```sh
 SDL_VIDEODRIVER=dummy python3 examples/word-editing/tests/e2e_word_editing.py
+```
+
+`examples/paragraph-nav` is the paragraph fixture: a soft-wrapped plain
+field, a styled field, a single-line field and a bidi field. Its acceptance
+test sends the platform chords (`ctrl+shift+up`, or `alt+shift+up` on macOS)
+and the portable `paragraph+up` / `paragraph+shift+down` names, which mean
+Ctrl, or Option on macOS. It sends them over `--control-stdin` and from a
+separate client through the driver `input` op, and checks that a composition
+blocks them:
+
+```sh
+SDL_VIDEODRIVER=dummy python3 examples/paragraph-nav/tests/e2e_paragraph_nav.py
+SDL_VIDEODRIVER=offscreen python3 examples/paragraph-nav/tests/e2e_paragraph_nav.py
 ```
 
 ## Routing Undo and Redo

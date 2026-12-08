@@ -196,6 +196,34 @@ line_start_offset :: proc(s: string, offset: int) -> int {
 	return 0
 }
 
+// paragraph_backward_offset is where Ctrl+Up (Option+Up on macOS) moves
+// the caret (#270): the start of the paragraph holding offset, or, when
+// offset is already there, the start of the previous paragraph. A paragraph
+// is the text between hard line breaks ('\n'); soft wraps do not count, and
+// text without a break is one paragraph. Offsets are logical, so bidi text
+// moves the same way.
+paragraph_backward_offset :: proc(s: string, offset: int) -> int {
+	pos := clamp(offset, 0, len(s))
+	start := line_start_offset(s, pos)
+	if start < pos || start == 0 {
+		return start
+	}
+	return line_start_offset(s, start - 1)
+}
+
+// paragraph_forward_offset is where Ctrl+Down (Option+Down on macOS) moves
+// the caret (#270): the start of the next paragraph, or the end of the text
+// in the last one.
+paragraph_forward_offset :: proc(s: string, offset: int) -> int {
+	pos := clamp(offset, 0, len(s))
+	for i := pos; i < len(s); i += 1 {
+		if s[i] == '\n' {
+			return i + 1
+		}
+	}
+	return len(s)
+}
+
 line_end_offset :: proc(s: string, offset: int) -> int {
 	pos := clamp(offset, 0, len(s))
 	for i := pos; i < len(s); i += 1 {

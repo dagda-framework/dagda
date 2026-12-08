@@ -59,7 +59,7 @@ A target with only `"x"` and `"y"` is a logical window point.
 | Verb | Argument | What it does |
 | --- | --- | --- |
 | `click`, `right_click`, `move` | target | Injects pointer events at the centre of the element's `drawn` rectangle (or the point). |
-| `key` | `"tab"`, `"enter"`, `"primary+z"`, ... | Injects a key down and up. `primary+` is Command on macOS and Ctrl elsewhere; `word+` is Option on macOS and Ctrl elsewhere. With Left, Right, Up, Down, Home, End, Backspace or Delete, any of `ctrl+`, `shift+`, `alt+` and `cmd+` combine (`ctrl+shift+end`). Other names are the `--control-stdin` key names. |
+| `key` | `"tab"`, `"enter"`, `"primary+z"`, ... | Injects a key down and up. `primary+` is Command on macOS and Ctrl elsewhere; `word+` and `paragraph+` are Option on macOS and Ctrl elsewhere (`paragraph+shift+down`). With Left, Right, Up, Down, Home, End, Backspace or Delete, any of `ctrl+`, `shift+`, `alt+` and `cmd+` combine (`ctrl+shift+end`). Other names are the `--control-stdin` key names. |
 | `text` | string | Injects committed text input. |
 | `preedit` | string | Injects an IME composition (uncommitted). |
 | `invoke` | target, optional `"action"` | Sends `{"op":"invoke"}` for the element through the driver. |

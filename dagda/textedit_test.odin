@@ -341,3 +341,34 @@ test_text_edit_apply_directional_anchor :: proc(t: ^testing.T) {
 	testing.expect_value(t, session.anchor, 0)
 	testing.expect_value(t, session.caret, len(committed))
 }
+
+// Paragraph motion (#270): hard '\n' breaks only, logical offsets.
+@(test)
+test_paragraph_offsets :: proc(t: ^testing.T) {
+	text := "First one\nSecond paragraph here\n\nFourth"
+	//       0         10                    32 33
+	Case :: struct { at, back, fwd: int }
+	cases := [?]Case{
+		{0, 0, 10},    // text start: stays; next paragraph
+		{4, 0, 10},    // inside the first
+		{9, 0, 10},    // end of the first (before its break)
+		{10, 0, 32},   // start of the second: previous start
+		{20, 10, 32},  // inside the second: its start
+		{32, 10, 33},  // the empty third paragraph
+		{33, 32, 39},  // start of the last: previous (empty) paragraph
+		{36, 33, 39},  // inside the last: end of text forward
+		{39, 33, 39},  // text end
+	}
+	for c in cases {
+		testing.expectf(t, paragraph_backward_offset(text, c.at) == c.back, "back from %d: got %d, want %d", c.at, paragraph_backward_offset(text, c.at), c.back)
+		testing.expectf(t, paragraph_forward_offset(text, c.at) == c.fwd, "forward from %d: got %d, want %d", c.at, paragraph_forward_offset(text, c.at), c.fwd)
+	}
+	// One paragraph without breaks (a single-line field), and empty text.
+	testing.expect_value(t, paragraph_backward_offset("one line", 5), 0)
+	testing.expect_value(t, paragraph_forward_offset("one line", 5), 8)
+	testing.expect_value(t, paragraph_backward_offset("", 0), 0)
+	testing.expect_value(t, paragraph_forward_offset("", 0), 0)
+	// Out-of-range offsets clamp.
+	testing.expect_value(t, paragraph_forward_offset(text, 99), len(text))
+	testing.expect_value(t, paragraph_backward_offset(text, -3), 0)
+}
