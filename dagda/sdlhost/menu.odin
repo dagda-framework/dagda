@@ -1333,6 +1333,7 @@ host_sync_driver_frame :: proc(h: ^Host) {
 		label_styles   = h.frame.label_styles,
 		toggle_buttons = h.frame.toggle_buttons,
 		styled_texts   = h.frame.styled_texts,
+		paragraph_indents = h.frame.paragraph_indents,
 		tooltips       = h.frame.tooltips,
 		menu_checks      = h.driver_menu_checks[:],
 		menu_tree        = h.driver_menu_tree[:],

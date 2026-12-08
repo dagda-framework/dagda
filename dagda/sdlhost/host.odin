@@ -670,6 +670,12 @@ App :: struct {
 	// and paragraph_aligns valid until run returns and refresh them only from
 	// the host-thread builder. Invalid or mid-grapheme spans are ignored.
 	styled_texts: []dagda.Styled_Text_Entry,
+	// Optional borrowed table of per-paragraph indents for Label elements
+	// (editable or read-only; see dagda.Paragraph_Indent). Borrowed like
+	// styled_texts: keep the backing array valid until run returns and
+	// refresh it only from the host-thread builder. An element with only
+	// indents (no styled_texts entry) still gets the styled layout.
+	paragraph_indents: []dagda.Paragraph_Indent,
 	// Optional borrowed table of per-field insertion style overrides for
 	// transient IME preedit at a collapsed caret (see Typing_Style_Entry).
 	// Preserves dagda.Styled_Text_Entry's 3-field layout; ignored over a
@@ -971,6 +977,7 @@ Host :: struct {
 	styled_texts:         [dynamic]dagda.Styled_Text_Entry, // backs frame.styled_texts
 	styled_text_spans:    [dynamic]dagda.Text_Style_Span,
 	styled_text_aligns:   [dynamic]dagda.Text_Paragraph_Align,
+	paragraph_indents:    [dynamic]dagda.Paragraph_Indent, // backs frame.paragraph_indents
 	text_families:        [dynamic]dagda.Text_Family_Entry, // frame.text_families
 	image_cache: [dynamic]Cached_Image,
 	// Bumped by host_sync_driver_frame: the frame or its overlay (menus,
@@ -3599,6 +3606,7 @@ host_destroy_window_resources :: proc(h: ^Host) {
 	host_report_composition(h, {})
 	scroll_destroy(&h.scroll)
 	delete(h.styled_text_aligns)
+	delete(h.paragraph_indents)
 	delete(h.text_families)
 	delete(h.styled_text_spans)
 	delete(h.styled_texts)

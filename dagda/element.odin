@@ -156,6 +156,9 @@ Frame :: struct {
 	// Resolved menu mnemonic access keys (see menu_access_key_of, #245).
 	// Borrowed, not owned, like menu_checks.
 	menu_access_keys: []Menu_Access_Entry,
+	// Resolved per-paragraph indents (see paragraph_indent_of). Borrowed,
+	// not owned, like styled_texts.
+	paragraph_indents: []Paragraph_Indent,
 	// Resolved per-element clockwise rotations in degrees (see rotation_of).
 	// Borrowed, not owned: resolve and resolve_canvas leave it empty, a host
 	// fills it with storage it keeps alive as long as the frame, and
