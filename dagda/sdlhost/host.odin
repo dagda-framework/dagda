@@ -616,10 +616,11 @@ App :: struct {
 	// in single-direction text. Styled (rich) fields always move logically.
 	text_caret_movement: Text_Caret_Movement,
 	// Borrowed drawing tables. Refresh their entries in the host-thread builder.
-	graphics:  []Graphic,
-	paths:     []Element_Path,
-	gradients: []dagda.Element_Gradient,
-	images:    []Image_Source,
+	graphics:   []Graphic,
+	paths:      []Element_Path,
+	gradients:  []dagda.Element_Gradient,
+	text_paths: []Text_Path_Entry,
+	images:     []Image_Source,
 	// Optional borrowed table of persistent off/on/mixed states for existing
 	// .Button elements (see dagda.Toggle_Button). Ordinary buttons omitted from
 	// this table (or entries with state = nil) keep their existing appearance,
@@ -1002,6 +1003,8 @@ Host :: struct {
 	gradients:            [dynamic]dagda.Element_Gradient,  // backs frame.gradients (#264)
 	gradient_stops:       [dynamic]dagda.Gradient_Stop,     // backs resolved Gradient.stops (#264)
 	gradient_cache:       Gradient_Cache,                   // cached RGBA32 gradient textures (#264)
+	text_paths:           [dynamic]dagda.Resolved_Text_Path, // backs frame.text_paths (#277)
+	text_path_cache:      Text_Path_Cache,                  // cached RGBA32 curved-text buffers (#277)
 	styled_texts:         [dynamic]dagda.Styled_Text_Entry, // backs frame.styled_texts
 	styled_text_spans:    [dynamic]dagda.Text_Style_Span,
 	styled_text_aligns:   [dynamic]dagda.Text_Paragraph_Align,
@@ -1296,6 +1299,9 @@ host_rebuild_frame :: proc(h: ^Host) -> bool {
 		return false
 	}
 	if !host_resolve_gradients(h) {
+		return false
+	}
+	if !host_resolve_text_paths(h) {
 		return false
 	}
 	h.frame_serial += 1
@@ -1615,6 +1621,10 @@ host_draw :: proc(h: ^Host) {
 				sdl.SetRenderDrawBlendMode(r, old_blend)
 			}
 		case .Label:
+			if _, is_text_path := dagda.text_path_of(h.frame, el.info.id); is_text_path {
+				_ = draw_text_path(h, el, scale_x, scale_y, el_opacity)
+				break
+			}
 			angle := dagda.rotation_of(h.frame, el.info.id)
 			is_edit := text_edit_is_target(h.app.text_edit, h.app.editable_text_targets, el.info.id)
 			is_focused := is_edit && h.text_edit.focused && h.text_edit.active_id == el.info.id
@@ -3841,6 +3851,7 @@ host_destroy_window_resources :: proc(h: ^Host) {
 	delete(h.rotations)
 	delete(h.gradients)
 	delete(h.gradient_stops)
+	delete(h.text_paths)
 	delete(h.color_swatches)
 	delete(h.color_entries)
 	delete(h.dropdown_options)
@@ -3873,6 +3884,7 @@ host_destroy_window_resources :: proc(h: ^Host) {
 	font_destroy_textures(&h.font)
 	destroy_image_cache(h)
 	gradient_cache_destroy(&h.gradient_cache)
+	text_path_cache_destroy(&h.text_path_cache)
 	if h.renderer != nil {
 		sdl.DestroyRenderer(h.renderer)
 		h.renderer = nil

@@ -1343,6 +1343,7 @@ host_sync_driver_frame :: proc(h: ^Host) {
 		color_pickers  = h.frame.color_pickers,
 		rotations      = h.frame.rotations,
 		gradients      = h.frame.gradients,
+		text_paths     = h.frame.text_paths,
 		spelling       = h.frame.spelling,
 	}
 	// Dev source metadata follows the projected frame (#168): menu/dropdown/

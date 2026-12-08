@@ -1167,7 +1167,7 @@ shaped_break_lines :: proc(line: ^Shaped_Line, max_width: f32, out: ^[dynamic]in
 
 // --- Rasterizing and drawing ---------------------------------------------
 
-@(private = "file")
+@(private = "package")
 shaped_glyph_get :: proc(font: ^Font, s: ^Shaper, face: ^Shape_Face, id: u16, px: u32) -> ^Cached_Glyph {
 	key := Shaped_Glyph_Key{face = face, id = id, px = px}
 	if g, ok := &s.glyphs[key]; ok {

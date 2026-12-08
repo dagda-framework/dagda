@@ -364,7 +364,7 @@ gradient_has_translucent :: proc(grad: dagda.Gradient, opacity: f32) -> bool {
 // SDL_BLENDMODE_NONE. Opaque gradients stay on the cached texture path without
 // readback. This eliminates driver-specific 8-bit GL_SRC_ALPHA rounding
 // differences across SDL software, hardware OpenGL, and Mesa llvmpipe (#264).
-@(private = "file")
+@(private = "package")
 gradient_blend_exact :: proc(r: ^sdl.Renderer, draw_clip: sdl.Rect, src_rgba: []u8) -> bool {
 	cw, ch := int(draw_clip.w), int(draw_clip.h)
 	if cw <= 0 || ch <= 0 || len(src_rgba) < cw * ch * 4 {

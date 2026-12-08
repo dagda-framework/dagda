@@ -666,6 +666,7 @@ jobs:
           SDL_VIDEODRIVER=dummy python3 examples/dashed-strokes/tests/e2e_dashed_strokes.py
           SDL_VIDEODRIVER=offscreen python3 examples/dashed-strokes/tests/e2e_dashed_strokes.py
           python3 examples/gradients/tests/e2e_gradients.py
+          python3 examples/text-on-path/tests/e2e_text_on_path.py
 
       - name: Run the label style pixel acceptance test
         env:
