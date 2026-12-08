@@ -16,13 +16,15 @@ import sdl "vendor:sdl3"
 //                   focus_scope.odin host_focus_op).
 //   {"op":"input","kind":"click"|"double-click"|"right-click"|"move","x":X,"y":Y}
 //   {"op":"input","kind":"click"|"double-click","x":X,"y":Y,"modifiers":"ctrl+shift"}
-//                   A click whose own mouse events carry the modifiers for
-//                   that gesture only (#259, SCOPED_MODS_MOUSE_ID): no key
-//                   events, so keys a person holds are never pressed or
-//                   released. Names are shift, ctrl, alt, cmd (gui) or
-//                   primary (cmd on macOS, ctrl elsewhere), joined by "+".
-//                   "modifiers" on any other kind, or a value that is not
-//                   such a string, is Malformed_Request and queues nothing.
+//   {"op":"input","kind":"wheel","x":X,"y":Y,"dx":DX,"dy":DY[,"modifiers":"shift"][,"flipped":true]}
+//                   A click or wheel whose own mouse events carry the
+//                   modifiers for that gesture only (#259, #283,
+//                   SCOPED_MODS_MOUSE_ID): no key events, so keys a person
+//                   holds are never pressed or released. Names are shift,
+//                   ctrl, alt, cmd (gui) or primary (cmd on macOS, ctrl
+//                   elsewhere), joined by "+". "modifiers" on any other kind,
+//                   or a value that is not such a string, is Malformed_Request
+//                   and queues nothing.
 //   {"op":"input","kind":"key","key":NAME}
 //   {"op":"input","kind":"text","text":STRING}
 //                   Synthetic local input (scope .Input). The events enter
@@ -146,8 +148,8 @@ host_input_op :: proc(ctx: rawptr, frame: dagda.Frame, req: driver.Request) -> (
 		if is_str {
 			mods, ok_mods = parse_pointer_modifiers(names)
 		}
-		if !ok_mods || (kind != "click" && kind != "double-click") {
-			return input_error("Malformed_Request", `"modifiers" is a string of shift, ctrl, alt, cmd or primary joined by "+", on a click or double-click`), false
+		if !ok_mods || (kind != "click" && kind != "double-click" && kind != "wheel") {
+			return input_error("Malformed_Request", `"modifiers" is a string of shift, ctrl, alt, cmd or primary joined by "+", on a click, double-click or wheel`), false
 		}
 	}
 	pushed := false
@@ -164,6 +166,42 @@ host_input_op :: proc(ctx: rawptr, frame: dagda.Frame, req: driver.Request) -> (
 		case "right-click":  pushed = push_sdl_right_click(h.window, fx, fy)
 		case "move":         pushed = push_sdl_hover(h.window, fx, fy)
 		}
+	case "wheel":
+		fx, ok_x := driver.get_number(req.obj, "x")
+		fy, ok_y := driver.get_number(req.obj, "y")
+		if !ok_x || !ok_y || fx != fx || fy != fy {
+			return input_error("Malformed_Request", `"x" and "y" are required numbers`), false
+		}
+		dx, dy: f32 = 0, 0
+		has_dx, has_dy := false, false
+		if _, p := req.obj["dx"]; p {
+			v, ok_dx := driver.get_number(req.obj, "dx")
+			if !ok_dx || v != v || v == v + 1 {
+				return input_error("Malformed_Request", `"dx" must be a finite number`), false
+			}
+			dx = v
+			has_dx = true
+		}
+		if _, p := req.obj["dy"]; p {
+			v, ok_dy := driver.get_number(req.obj, "dy")
+			if !ok_dy || v != v || v == v + 1 {
+				return input_error("Malformed_Request", `"dy" must be a finite number`), false
+			}
+			dy = v
+			has_dy = true
+		}
+		if !has_dx && !has_dy {
+			return input_error("Malformed_Request", `"dx" or "dy" is required for wheel input`), false
+		}
+		flipped := false
+		if fv, p := req.obj["flipped"]; p {
+			b, ok_b := fv.(bool)
+			if !ok_b {
+				return input_error("Malformed_Request", `"flipped" must be a boolean`), false
+			}
+			flipped = b
+		}
+		pushed = push_sdl_wheel(h.window, fx, fy, dx, dy, mods, flipped)
 	case "key":
 		name, ok_name := driver.get_string(req.obj, "key")
 		if !ok_name || len(name) == 0 {
