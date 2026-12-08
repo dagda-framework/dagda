@@ -146,21 +146,41 @@ a focused slide's path is *slide → outline scope*, so `"context":
    sequence never repeats.
 6. `App.on_key`.
 
-**Scoped Tab and Ctrl+Enter (#251)** sit between steps 2 and 3: a binding
-for `tab`, `shift-tab`, or `ctrl-enter` that is active in the current
-focus context is performed before focus traversal and before the focused
-field's text handling. That is the opt-in — declare the binding (with a
-context, to scope it) and the chord is claimed only where that context is
-active; everywhere else Tab still traverses (or indents, in a field
-listed in `App.tab_text_targets`) and Ctrl+Enter keeps its text meaning.
-An open menu or popup and an active IME composition still win, and a
-pending key sequence is never stolen. Inside the action,
-`sdlhost.request_text_focus(id)` moves editing focus to another live
-editable field on the following rebuild (direct transfer, caret at the
-end of its text), for example the next placeholder; an active modal
-traps the request to targets inside it, and the request is applied
-after modal reconciliation on that rebuild, so it wins over a closing
-modal's opener restoration.
+**Scoped Tab, Ctrl+Enter (#251), and field-scoped Escape / Enter / Shift+Enter (#289)**
+sit between steps 2 and 3:
+
+- **Tab, Shift+Tab, and Ctrl+Enter (#251):** a binding for `tab`, `shift-tab`,
+  or `ctrl-enter` that is active in the current focus context is performed
+  before focus traversal and before the focused field's text handling. That is
+  the opt-in — declare the binding (with a context, to scope it) and the chord
+  is claimed only where that context is active; everywhere else Tab still
+  traverses (or indents, in a field listed in `App.tab_text_targets`) and
+  Ctrl+Enter keeps its text meaning.
+- **Field-scoped Escape, Enter, and Shift+Enter (#289):** while a text field is
+  focused, an app can claim unmodified `escape`, `enter`, or `shift-enter`
+  through an explicit `key_contexts` binding (an unscoped global binding never
+  hijacks a focused field, and a focused `.Button` still activates on Enter):
+  - `escape` reaches the app only when nothing else needs it — open menus and
+    submenus, dropdowns, colour pickers, spelling menus, command palette and
+    shortcut sheet, tooltips, KeyTips, inspector, pointer cancel, active IME
+    composition, and active text drags all keep priority and cancel as before.
+  - `enter` and `shift-enter` reach the app in single-line fields (for example
+    stepping Find matches while keeping text focus). In a multiline field,
+    Enter and Shift+Enter continue inserting paragraphs unless the matched
+    binding's context is attached directly to that multiline field itself.
+  - An unbound field keeps its existing behaviour.
+
+An open menu or popup and an active IME composition still win, and a pending
+key sequence is never stolen. Inside an action, `sdlhost.request_text_focus(id)`
+moves editing focus to another live editable field on the following rebuild
+(direct transfer, caret at the end of its text), for example the next
+placeholder; an active modal traps the request to targets inside it, and the
+request is applied after modal reconciliation on that rebuild, so it wins over
+a closing modal's opener restoration. `sdlhost.blur_text_focus()` (#289) ends
+editing focus on the following rebuild without removing the field from
+`App.editable_text_targets` (for example Escape-to-leave text editing in a
+canvas slide editor), stopping native text input and saving the field's caret
+for `saved_text_focus` / `restore_text_focus`. See `examples/field-keys`.
 
 An IME composition owns the keyboard. No binding runs while one is active.
 

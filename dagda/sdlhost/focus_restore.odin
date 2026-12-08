@@ -77,9 +77,22 @@ restore_text_focus :: proc(id: dagda.Object_Id) -> bool {
 	if te.focused || !te.has_saved || te.saved.id != id {
 		return false
 	}
+	host_clear_pending_focus_requests(h)
 	h.has_focus_restore = true
 	h.focus_restore_id = id
 	return true
+}
+
+// host_clear_pending_focus_requests drops every queued focus, restore,
+// selection, and blur request so at most one is pending at a time and the
+// most recent successful request always wins.
+@(private = "package")
+host_clear_pending_focus_requests :: proc(h: ^Host) {
+	h.has_focus_restore = false
+	h.has_focus_request = false
+	h.focus_request_any = false
+	h.focus_request_selection = false
+	h.has_focus_blur = false
 }
 
 @(private = "package")
@@ -100,7 +113,7 @@ focus_restore_enter :: proc(fresh: bool) -> Focus_Restore_Scope {
 	scope := Focus_Restore_Scope{host = h, previous = h.focus_restore_scope}
 	h.focus_restore_scope = true
 	if fresh {
-		h.has_focus_restore = false
+		host_clear_pending_focus_requests(h)
 	}
 	return scope
 }
@@ -115,8 +128,7 @@ focus_restore_leave :: proc(scope: Focus_Restore_Scope, rebuild: bool) {
 	}
 	h.focus_restore_scope = scope.previous
 	if !rebuild {
-		h.has_focus_restore = false
-		h.has_focus_request = false
+		host_clear_pending_focus_requests(h)
 	}
 }
 
@@ -186,10 +198,35 @@ request_text_focus :: proc(id: dagda.Object_Id) -> bool {
 	// Note: no modal check here. The trap is enforced at apply time, on
 	// the rebuilt frame, so an action that opens a modal on this rebuild
 	// is refused there while one that closes it can still move focus out.
+	host_clear_pending_focus_requests(h)
 	h.has_focus_request = true
 	h.focus_request_id = id
-	h.focus_request_any = false
-	h.focus_request_selection = false
+	return true
+}
+
+// blur_text_focus asks the host to end text editing focus on the current
+// rebuild (#289), for example when Escape in a canvas text box leaves text
+// editing and selects the box as an object without removing the field from
+// App.editable_text_targets.
+//
+// Call it from the same host-thread callbacks as request_text_focus
+// (App.handle, App.on_action, App.on_key, a menu command, or the view or
+// canvas builder). It returns true when a field is currently focused, no IME
+// composition is active, and the blur was queued for the callback's rebuild;
+// a callback that does not ask for a rebuild drops the request. On that
+// rebuild, native text input stops and the field's caret/selection is saved
+// for saved_text_focus / restore_text_focus as if the user clicked outside.
+blur_text_focus :: proc() -> bool {
+	h := callback_host
+	if h == nil || !h.focus_restore_scope {
+		return false
+	}
+	te := &h.text_edit
+	if !te.focused || dagda.is_composing(&te.session) {
+		return false
+	}
+	host_clear_pending_focus_requests(h)
+	h.has_focus_blur = true
 	return true
 }
 
@@ -234,6 +271,23 @@ host_apply_focus_request :: proc(h: ^Host) {
 	// it switches the session in place, so native text input is neither
 	// stopped nor restarted for the new field.
 	if text_edit_focus_id(te, h.ime_window, &h.font, h.frame, cfg, id, h.app.editable_text_targets, h.app.multiline_text_targets) {
+		h.needs_redraw = true
+	}
+}
+
+// host_apply_focus_blur applies a queued blur_text_focus at the end of a frame
+// rebuild, beside host_apply_focus_request.
+@(private = "package")
+host_apply_focus_blur :: proc(h: ^Host) {
+	if !h.has_focus_blur {
+		return
+	}
+	h.has_focus_blur = false
+	te := &h.text_edit
+	if !te.focused || dagda.is_composing(&te.session) {
+		return
+	}
+	if text_edit_blur(te, h.ime_window) {
 		h.needs_redraw = true
 	}
 }

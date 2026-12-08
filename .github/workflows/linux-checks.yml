@@ -140,6 +140,15 @@ jobs:
             SDL_VIDEODRIVER="$backend" python3 examples/keymap/tests/e2e_keymap.py
           done
 
+      - name: Run the field-keys acceptance test on both headless backends (#289)
+        timeout-minutes: 5
+        env:
+          SDL_AUDIODRIVER: dummy
+        run: |
+          for backend in dummy offscreen; do
+            SDL_VIDEODRIVER="$backend" python3 examples/field-keys/tests/e2e_field_keys.py
+          done
+
       - name: Run the counter diagnostics logs/perf/prefer acceptance test (#169)
         timeout-minutes: 5
         env:

@@ -242,9 +242,9 @@ host_queue_text_snapshot :: proc(h: ^Host, snap: Text_Focus_Snapshot) -> bool {
 	if host_text_select_check(h, snap.id) != .Ok {
 		return false
 	}
+	host_clear_pending_focus_requests(h)
 	h.has_focus_request = true
 	h.focus_request_id = snap.id
-	h.focus_request_any = false
 	h.focus_request_selection = true
 	h.focus_request_snapshot = snap
 	return true

@@ -98,6 +98,11 @@ sdlhost.run({..., focus_scopes = app.scopes[:], on_focus_change = on_focus_chang
     field) is applied after modal reconciliation on that rebuild: it
     wins over this opener restoration, and while a modal is open it is
     refused for targets outside the modal.
+  - `blur_text_focus` (#289, ending text editing focus on the current
+    rebuild without removing the field from `App.editable_text_targets`)
+    uses the same host-thread callback scope and drop-if-not-rebuilt
+    lifetime, stops native text input, and saves the caret for
+    `saved_text_focus` / `restore_text_focus`.
 
 ## Pointer focus
 

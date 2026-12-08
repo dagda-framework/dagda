@@ -990,13 +990,18 @@ Host :: struct {
 	// while focus_restore_scope is set (App.handle, App.on_key, the builder).
 	has_focus_restore:   bool,
 	focus_restore_id:    dagda.Object_Id,
-	// A request_text_focus request (#251) for the next frame rebuild,
-	// under the same callback-scope lifetime as has_focus_restore.
-	has_focus_request:   bool,
-	focus_request_id:    dagda.Object_Id,
+	// A request_text_focus (#251), request_focus (#284),
+	// request_text_selection / restore_text_snapshot (#290), or
+	// blur_text_focus (#289) request for the next frame rebuild, under the
+	// same callback-scope lifetime as has_focus_restore. At most one of
+	// has_focus_restore, has_focus_request, or has_focus_blur is pending at
+	// a time; the most recent successful request wins.
+	has_focus_request:       bool,
+	focus_request_id:        dagda.Object_Id,
+	has_focus_blur:          bool,
 	// The queued request is request_focus (#284): any focusable element or
 	// scope, not only a field.
-	focus_request_any:   bool,
+	focus_request_any:       bool,
 	// The queued request also sets the field's selection (#290):
 	// request_text_selection or restore_text_snapshot.
 	focus_request_selection: bool,
@@ -1305,6 +1310,7 @@ host_rebuild_frame :: proc(h: ^Host) -> bool {
 	// modal that closes here cannot have its opener restoration
 	// overwrite the app's explicit target.
 	host_apply_focus_request(h)
+	host_apply_focus_blur(h)
 	menu_reconcile(h)
 	keytips_reconcile(h)
 	control_popup_reconcile(h)
@@ -3088,8 +3094,9 @@ host_dispatch_key_event :: proc(h: ^Host, ev: ^sdl.Event) -> (needs_rebuild: boo
 		}
 	}
 
-	// Scoped Tab / Ctrl+Enter actions (#251): after menus and popups, an
-	// app binding active in this focus context claims the chord before
+	// Scoped Tab / Ctrl+Enter (#251) and field-scoped Escape / Enter /
+	// Shift+Enter (#289): after host Escape/popup/menu consumers, an app
+	// binding active in this focus context claims the chord before
 	// focused-text handling and focus traversal; unclaimed chords fall
 	// through to both, unchanged.
 	if consumed, rebuild := keymap_handle_scoped(h, ev); consumed || rebuild {

@@ -159,10 +159,10 @@ request_focus :: proc(id: dagda.Object_Id) -> bool {
 	if _, res := host_focus_request_target(h, id); res != .Ok {
 		return false
 	}
+	host_clear_pending_focus_requests(h)
 	h.has_focus_request = true
 	h.focus_request_id = id
 	h.focus_request_any = true
-	h.focus_request_selection = false
 	return true
 }
 
