@@ -1,9 +1,60 @@
 package sdlhost
 
+import "core:strings"
 import "dagda:dagda"
+import "dagda:dagda/driver"
 import sdl "vendor:sdl3"
 
-Pointer_Shape :: enum { Auto, Default, Text, Move, Resize_NS, Resize_EW, Resize_NE_SW, Resize_NW_SE, Hidden }
+// Pointer_Shape is the pointer the host shows for the current hover.
+// The tool shapes (#282) map to the SDL system cursors of the same
+// meaning where the platform provides one; Copy has no SDL system
+// cursor, so it falls back to the platform default cursor on SDL
+// backends while the driver still reports "copy". Custom image
+// cursors are not part of this enum (no system equivalent needed).
+Pointer_Shape :: enum { Auto, Default, Text, Move, Resize_NS, Resize_EW, Resize_NE_SW, Resize_NW_SE, Hand, Crosshair, Wait, Progress, Not_Allowed, Copy, Hidden }
+
+// pointer_shape_name is the driver spelling of a shape.
+pointer_shape_name :: proc(shape: Pointer_Shape) -> string {
+	switch shape {
+	case .Auto: return "auto"
+	case .Default: return "default"
+	case .Text: return "text"
+	case .Move: return "move"
+	case .Resize_NS: return "resize-ns"
+	case .Resize_EW: return "resize-ew"
+	case .Resize_NE_SW: return "resize-ne-sw"
+	case .Resize_NW_SE: return "resize-nw-se"
+	case .Hand: return "hand"
+	case .Crosshair: return "crosshair"
+	case .Wait: return "wait"
+	case .Progress: return "progress"
+	case .Not_Allowed: return "not-allowed"
+	case .Copy: return "copy"
+	case .Hidden: return "hidden"
+	}
+	return "auto"
+}
+
+// pointer_shape_system_cursor maps a shape to its SDL system cursor.
+// Copy (and anything unmapped) maps to the default cursor: SDL exposes
+// no copy system cursor on any platform it supports here.
+pointer_shape_system_cursor :: proc(shape: Pointer_Shape) -> sdl.SystemCursor {
+	switch shape {
+	case .Text: return .TEXT
+	case .Move: return .MOVE
+	case .Resize_NS: return .NS_RESIZE
+	case .Resize_EW: return .EW_RESIZE
+	case .Resize_NW_SE: return .NWSE_RESIZE
+	case .Resize_NE_SW: return .NESW_RESIZE
+	case .Hand: return .POINTER
+	case .Crosshair: return .CROSSHAIR
+	case .Wait: return .WAIT
+	case .Progress: return .PROGRESS
+	case .Not_Allowed: return .NOT_ALLOWED
+	case .Auto, .Default, .Copy, .Hidden: return .DEFAULT
+	}
+	return .DEFAULT
+}
 Edge_Region :: enum { Interior, Border, NW, N, NE, E, SE, S, SW, W }
 
 Edge_Zone :: struct {
@@ -167,12 +218,7 @@ hover_set_cursor :: proc(h: ^Host, shape: Pointer_Shape) -> bool {
 		h.hover.has_saved_cursor = true
 	}
 	if shape not_in h.hover.attempted {
-		system := #partial [Pointer_Shape]sdl.SystemCursor{
-			.Auto=.DEFAULT, .Default=.DEFAULT, .Text=.TEXT, .Move=.MOVE,
-			.Resize_NS=.NS_RESIZE, .Resize_EW=.EW_RESIZE,
-			.Resize_NW_SE=.NWSE_RESIZE, .Resize_NE_SW=.NESW_RESIZE,
-		}
-		h.hover.cursors[shape] = sdl.CreateSystemCursor(system[shape])
+		h.hover.cursors[shape] = sdl.CreateSystemCursor(pointer_shape_system_cursor(shape))
 		h.hover.attempted += {shape}
 	}
 	cursor := h.hover.cursors[shape]
@@ -235,4 +281,36 @@ hover_flush :: proc(h: ^Host) -> bool {
 	if captured { return false }
 	if use_default { return hover_set_cursor(h, .Default) }
 	return hover_set_cursor(h, hover_shape(h, ev))
+}
+
+// --- Driver cursor op (#282) -------------------------------------------------
+// {"op":"cursor"} reports the host's current pointer shape for this
+// window, e.g. {"ok":true,"shape":"crosshair"}.
+
+@(private = "package")
+hover_register_ops :: proc(srv: ^driver.Server, h: ^Host) -> driver.Host_Op_Error {
+	if srv == nil || h == nil {
+		return .Invalid
+	}
+	return driver.server_register_op(srv, {
+		name   = "cursor",
+		access = .Read,
+		ctx    = h,
+		handle = host_driver_cursor_op,
+	})
+}
+
+@(private = "package")
+host_driver_cursor_op :: proc(ctx: rawptr, frame: dagda.Frame, req: driver.Request) -> (reply: string, applied: bool) {
+	_ = frame
+	h := (^Host)(ctx)
+	if h == nil {
+		return driver.reply_error("Host_Unavailable"), false
+	}
+	b: strings.Builder
+	strings.builder_init(&b)
+	strings.write_string(&b, "{\"ok\":true,\"shape\":\"")
+	strings.write_string(&b, pointer_shape_name(h.hover.shape))
+	strings.write_string(&b, "\"}")
+	return strings.to_string(b), false
 }

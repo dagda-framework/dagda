@@ -209,3 +209,51 @@ test_hidden_cursor_restores_sdl_visibility :: proc(t: ^testing.T) {
 	hover_destroy(&h.hover)
 	testing.expect(t, sdl.CursorVisible())
 }
+
+@(test)
+test_tool_cursor_shapes_mapping_and_driver_op :: proc(t: ^testing.T) {
+	sync.mutex_guard(&sdl_test_mu)
+	if !sdl.Init({.VIDEO}) {
+		return
+	}
+	// SDL mapping, including the Copy fallback (no SDL system cursor).
+	testing.expect_value(t, pointer_shape_system_cursor(.Hand), sdl.SystemCursor.POINTER)
+	testing.expect_value(t, pointer_shape_system_cursor(.Crosshair), sdl.SystemCursor.CROSSHAIR)
+	testing.expect_value(t, pointer_shape_system_cursor(.Wait), sdl.SystemCursor.WAIT)
+	testing.expect_value(t, pointer_shape_system_cursor(.Progress), sdl.SystemCursor.PROGRESS)
+	testing.expect_value(t, pointer_shape_system_cursor(.Not_Allowed), sdl.SystemCursor.NOT_ALLOWED)
+	testing.expect_value(t, pointer_shape_system_cursor(.Copy), sdl.SystemCursor.DEFAULT)
+	testing.expect_value(t, pointer_shape_name(.Not_Allowed), "not-allowed")
+	testing.expect_value(t, pointer_shape_name(.Copy), "copy")
+
+	s: Box_Input_Test
+	h, ok := box_test_host(t, &s)
+	if !ok { return }
+	defer box_test_destroy(&h, &s)
+	h.app.pointer_shape = proc(_: rawptr, ev: Hover_Event) -> Pointer_Shape {
+		return ev.has_target ? .Crosshair : .Auto
+	}
+	// Over the canvas target the armed tool shape wins via the callback;
+	// off it the default returns. The current shape is driver-readable.
+	testing.expect(t, box_test_mouse(&h, .MOUSE_MOTION, {60, 52}))
+	hover_flush(&h)
+	testing.expect_value(t, h.hover.shape, Pointer_Shape.Crosshair)
+	reply, _ := host_driver_cursor_op(&h, h.frame, {})
+	defer delete(reply)
+	testing.expect_value(t, reply, `{"ok":true,"shape":"crosshair"}`)
+
+	// Every new tool shape is at least recorded (dummy backends cannot
+	// create every system cursor, but the tracked shape is current).
+	for shape in ([?]Pointer_Shape{.Hand, .Wait, .Progress, .Not_Allowed, .Copy}) {
+		testing.expect(t, hover_set_cursor(&h, shape))
+		testing.expect_value(t, h.hover.shape, shape)
+	}
+
+	// Per-window state: a second host tracks its own shape.
+	h2: Host
+	testing.expect(t, hover_set_cursor(&h2, .Wait))
+	reply2, _ := host_driver_cursor_op(&h2, h2.frame, {})
+	defer delete(reply2)
+	testing.expect_value(t, reply2, `{"ok":true,"shape":"wait"}`)
+	testing.expect_value(t, h.hover.shape, Pointer_Shape.Copy)
+}
