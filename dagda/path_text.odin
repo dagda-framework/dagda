@@ -61,7 +61,8 @@ path_tangent_deg :: proc(dx, dy: f32) -> f32 {
 
 // path_length returns the arc length of path, or 0 for a degenerate one.
 path_length :: proc(path: Text_Path) -> f32 {
-	length, _ := path_table(path, context.temp_allocator)
+	length, pts := path_table(path, context.temp_allocator)
+	delete(pts, context.temp_allocator)
 	return length
 }
 
@@ -79,6 +80,7 @@ Path_Table :: struct {
 path_table_build :: proc(path: Text_Path, allocator := context.temp_allocator) -> (table: Path_Table, ok: bool) {
 	total, pts := path_table(path, allocator)
 	if total <= 0 || len(pts) < 2 {
+		delete(pts, allocator)
 		return {}, false
 	}
 	cum := make([]f32, len(pts), allocator)
@@ -138,6 +140,9 @@ path_table :: proc(path: Text_Path, allocator := context.temp_allocator) -> (tot
 		}
 		count := p.closed ? n + 1 : n
 		pts = make([]Point, count, allocator)
+		if len(pts) != count {
+			return 0, nil // allocation failure
+		}
 		copy(pts, p.points)
 		if p.closed {
 			pts[n] = p.points[0]
@@ -158,12 +163,23 @@ path_table :: proc(path: Text_Path, allocator := context.temp_allocator) -> (tot
 path_table_point :: proc(table: Path_Table, path: Text_Path, distance: f32) -> (pos: Point, tangent_deg: f32, ok: bool) {
 	pts := table.pts
 	d := clamp(distance, 0, table.total)
-	for i in 1 ..< len(pts) {
-		seg := table.cum[i] - table.cum[i - 1]
-		if seg == 0 {
-			continue
+	// Lower-bound search: the first segment whose cumulative end reaches d.
+	lo, hi := 1, len(pts) - 1
+	for lo < hi {
+		mid := (lo + hi) / 2
+		if table.cum[mid] < d {
+			lo = mid + 1
+		} else {
+			hi = mid
 		}
-		if d <= table.cum[i] || i == len(pts) - 1 {
+	}
+	i := lo
+	for i < len(pts) - 1 && table.cum[i] - table.cum[i - 1] == 0 {
+		i += 1
+	}
+	{
+		seg := table.cum[i] - table.cum[i - 1]
+		if seg > 0 {
 			t := clamp((d - table.cum[i - 1]) / seg, 0, 1)
 			dx, dy := pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y
 			if arc, is_arc := path.(Path_Arc); is_arc {

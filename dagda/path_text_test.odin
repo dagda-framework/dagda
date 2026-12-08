@@ -272,3 +272,63 @@ test_path_text_tracking_allocator_ownership :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(track.allocation_map), 0)
 	testing.expect_value(t, len(track.bad_free_array), 0)
 }
+
+@(test)
+test_path_ownership_degenerate_and_nil :: proc(t: ^testing.T) {
+	// An all-identical closed polyline is degenerate (length 0): the
+	// layout refuses it and frees the sampled points it allocated.
+	track: mem.Tracking_Allocator
+	mem.tracking_allocator_init(&track, context.allocator)
+	defer mem.tracking_allocator_destroy(&track)
+	a := mem.tracking_allocator(&track)
+	pts := [?]Point{{5, 5}, {5, 5}}
+	path := Text_Path(Path_Polyline{points = pts[:], closed = true})
+	_, ok := path_text_layout(path, nil, nil, 0, {}, a)
+	testing.expect(t, !ok)
+	testing.expect_value(t, len(track.allocation_map), 0)
+
+	// path_length frees its sampled points even through a tracking
+	// temp allocator.
+	{
+		prev_temp := context.temp_allocator
+		context.temp_allocator = a
+		arc := Text_Path(Path_Arc{center = {0, 0}, radii = {5, 5}, start = 0, sweep = 360})
+		_ = path_length(arc)
+		context.temp_allocator = prev_temp
+	}
+	testing.expect_value(t, len(track.allocation_map), 0)
+
+	// Refused allocations never index the failed slice: a closed
+	// polyline under nil_allocator fails cleanly.
+	_, ok2 := path_text_layout(path, nil, nil, 0, {}, mem.nil_allocator())
+	testing.expect(t, !ok2)
+	{
+		prev_temp := context.temp_allocator
+		context.temp_allocator = mem.nil_allocator()
+		testing.expect_value(t, path_length(path), f32(0))
+		context.temp_allocator = prev_temp
+	}
+}
+
+@(test)
+test_path_long_polyline_lookup :: proc(t: ^testing.T) {
+	// 2000-point polyline: lookups go through the cumulative table and
+	// stay exact at segment joints (the search is a lower-bound, not a
+	// per-glyph scan).
+	pts := make([]Point, 2000, context.temp_allocator)
+	for i in 0 ..< 2000 {
+		pts[i] = {f32(i), f32(i % 7)}
+	}
+	path := Text_Path(Path_Polyline{points = pts[:]})
+	total := path_length(path)
+	testing.expect(t, total > 1999)
+	for i in 1 ..< 2000 {
+		d := path_length(Text_Path(Path_Polyline{points = pts[:i + 1]}))
+		p, _, ok := path_point(path, d)
+		testing.expect(t, ok)
+		if math.abs(p.x - f32(i)) > 0.01 || math.abs(p.y - f32(i % 7)) > 0.01 {
+			testing.expectf(t, false, "joint %d: got (%v, %v)", i, p.x, p.y)
+			return
+		}
+	}
+}
