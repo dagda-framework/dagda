@@ -20,9 +20,14 @@ A `Context_Menu` bound to an editable field now acts where it was opened
   opens: the spelling rows, then the field's items. Before, the spelling
   menu opened alone and the field's items were out of reach.
 
-A right-click on a field **without** text focus still leaves focus, caret
-and composition where they were, unless the click is on a misspelled word
-(as before) or the field is in the new `App.context_menu_focus_targets`.
+- A right-click on a spell-checked field **without** text focus gives it
+  focus and the caret on any word. Before, only a misspelled word did.
+- No right-click opens the menu of the composing field, or of any
+  spell-checked field, during an IME composition.
+
+Editable fields that are neither spell-checked nor in the new
+`App.context_menu_focus_targets` (slide rows) keep their behaviour: their
+menu opens without moving focus, caret or composition.
 
 ### Fix
 

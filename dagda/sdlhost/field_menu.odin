@@ -309,10 +309,30 @@ field_menu_text_at :: proc(h: ^Host, id: dagda.Object_Id, text: string, offset: 
 	return t
 }
 
+// field_menu_is_document reports whether editable field id is a document
+// field: spell-checked or listed in App.context_menu_focus_targets. A
+// document field takes text focus from a secondary click, and its menu
+// never opens during an IME composition. Any other editable field with a
+// Context_Menu is a slide row: its menu opens without taking focus.
+@(private = "package")
+field_menu_is_document :: proc(h: ^Host, id: dagda.Object_Id) -> bool {
+	if spell_is_target(h, id) {
+		return true
+	}
+	for target in h.app.context_menu_focus_targets {
+		if target == id {
+			return true
+		}
+	}
+	return false
+}
+
 // field_menu_handle_press opens the field menu for a secondary press inside
-// an editable field that has its own Context_Menu. It declines (and changes
-// nothing) for any other press, and while that field composes, which keeps
-// the earlier behaviour there.
+// an editable field that has its own Context_Menu, and declines (changing
+// nothing) for any other press. During an IME composition it consumes,
+// without effect, a press on the composing field or on any document field,
+// so no menu opens there; a slide row elsewhere still opens its menu and
+// leaves the composition alone.
 @(private = "package")
 field_menu_handle_press :: proc(h: ^Host, ev: ^sdl.Event) -> (consumed: bool, needs_rebuild: bool) {
 	if ev.type != .MOUSE_BUTTON_DOWN || ev.button.button != sdl.BUTTON_RIGHT || control_popup_is_open(h) || h.menu.kind == .Menu_Bar {
@@ -328,8 +348,12 @@ field_menu_handle_press :: proc(h: ^Host, ev: ^sdl.Event) -> (consumed: bool, ne
 		return false, false
 	}
 	focused := h.text_edit.focused && h.text_edit.active_id == id
-	if focused && dagda.is_composing(&h.text_edit.session) {
-		return false, false
+	document := field_menu_is_document(h, id)
+	composing := h.text_edit.focused && dagda.is_composing(&h.text_edit.session)
+	if composing && (focused || document) {
+		_ = menu_close(h)
+		h.menu.swallow_up = true
+		return true, false
 	}
 	if h.pointer.active {
 		if pres := host_handle_pointer_cancel_event(h, ev); pres.changed {
@@ -341,15 +365,10 @@ field_menu_handle_press :: proc(h: ^Host, ev: ^sdl.Event) -> (consumed: bool, ne
 	el, _ := dagda.find(h.frame, id)
 	offset := dagda.clamp_grapheme_boundary(el.text, spell_offset_at(h, el, p))
 	if !focused {
-		// Another element keeps text focus (a slide row's menu leaves the
-		// row being edited alone) unless this menu takes it, or the click is
-		// on a misspelled word, which the spelling rows need focused.
+		// A document field takes text focus and the caret, so its commands
+		// act on it; a slide row's menu leaves the field being edited alone.
 		text := field_menu_text_at(h, id, el.text, offset, true)
-		listed := false
-		for target in h.app.context_menu_focus_targets {
-			listed ||= target == id
-		}
-		if text.misspelled || listed {
+		if document {
 			control_focus_on_press(h, id, true, p)
 		}
 		if !(h.text_edit.focused && h.text_edit.active_id == id) {

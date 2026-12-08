@@ -12,6 +12,9 @@ import sdl "vendor:sdl3"
 @(private = "file") FM_FIELD :: dagda.Object_Id(1) // editable, spell-checked, own menu
 @(private = "file") FM_OTHER :: dagda.Object_Id(2) // editable, spell-checked, no menu
 @(private = "file") FM_SHAPE :: dagda.Object_Id(3) // not editable, own menu
+@(private = "file") FM_NOTES :: dagda.Object_Id(4) // editable, spell-checked, own menu: a second document field
+@(private = "file") FM_ROW :: dagda.Object_Id(5) // editable, not spell-checked, own menu: a slide row
+@(private = "file") FM_ROW_CMD :: dagda.Object_Id(300)
 @(private = "file") FM_CUT :: dagda.Object_Id(100)
 @(private = "file") FM_BOLD :: dagda.Object_Id(101)
 @(private = "file") FM_FORMAT :: dagda.Object_Id(102)
@@ -29,13 +32,14 @@ FM_App :: struct {
 	cur:           int,
 	version:       u64,
 	commits:       int,
-	elements:      [3]dagda.Canvas_Element,
-	editable:      [2]dagda.Object_Id,
-	spelled:       [2]dagda.Object_Id,
+	elements:      [5]dagda.Canvas_Element,
+	editable:      [4]dagda.Object_Id,
+	spelled:       [3]dagda.Object_Id,
 	items:         [4]Menu_Item,
 	format_items:  [2]Menu_Item,
 	shape_items:   [1]Menu_Item,
-	contexts:      [2]Context_Menu,
+	row_items:     [1]Menu_Item,
+	contexts:      [4]Context_Menu,
 	submenus:      [1]Submenu,
 	checks:        [1]dagda.Menu_Check,
 	// The last App.handle call and what current_context_menu_text said then.
@@ -61,6 +65,8 @@ fm_canvas :: proc(data: rawptr) -> dagda.Canvas {
 		{info = {id = FM_FIELD, role = "doc.field"}, kind = .Label, text = a.field, bounds = {20, 20, 600, 40}},
 		{info = {id = FM_OTHER, role = "doc.other"}, kind = .Label, text = a.other, bounds = {20, 80, 600, 40}},
 		{info = {id = FM_SHAPE, role = "doc.shape"}, kind = .Button, text = "Shape", bounds = {20, 140, 120, 40}},
+		{info = {id = FM_NOTES, role = "doc.notes"}, kind = .Label, text = "Notes about the plan", bounds = {20, 200, 600, 40}},
+		{info = {id = FM_ROW, role = "doc.row"}, kind = .Label, text = "Slide row", bounds = {20, 260, 600, 40}},
 	}
 	return {size = {800, 600}, elements = a.elements[:]}
 }
@@ -99,8 +105,8 @@ fm_handle :: proc(data: rawptr, id: dagda.Object_Id, action: dagda.Action) -> bo
 fm_setup :: proc(t: ^testing.T, h: ^Host, a: ^FM_App) -> bool {
 	fm_set(a, FM_TEXT)
 	a.other = "Teh plan"
-	a.editable = {FM_FIELD, FM_OTHER}
-	a.spelled = {FM_FIELD, FM_OTHER}
+	a.editable = {FM_FIELD, FM_OTHER, FM_NOTES, FM_ROW}
+	a.spelled = {FM_FIELD, FM_OTHER, FM_NOTES}
 	a.items = {
 		{info = {id = FM_CUT, role = "field.cut"}, text = "Cut", enabled = true},
 		{info = {id = FM_BOLD, role = "field.bold"}, text = "Bold", enabled = true},
@@ -112,7 +118,13 @@ fm_setup :: proc(t: ^testing.T, h: ^Host, a: ^FM_App) -> bool {
 		{info = {id = FM_LOWER, role = "field.lower"}, text = "Lower Case", enabled = true},
 	}
 	a.shape_items = {{info = {id = FM_SHAPE_DEL, role = "shape.delete"}, text = "Delete", enabled = true}}
-	a.contexts = {{target_id = FM_FIELD, items = a.items[:]}, {target_id = FM_SHAPE, items = a.shape_items[:]}}
+	a.row_items = {{info = {id = FM_ROW_CMD, role = "row.mark"}, text = "Mark", enabled = true}}
+	a.contexts = {
+		{target_id = FM_FIELD, items = a.items[:]},
+		{target_id = FM_SHAPE, items = a.shape_items[:]},
+		{target_id = FM_NOTES, items = a.items[:]},
+		{target_id = FM_ROW, items = a.row_items[:]},
+	}
 	a.submenus = {{item_id = FM_FORMAT, items = a.format_items[:]}}
 	a.checks = {{id = FM_BOLD, checked = true}}
 	h.viewport = {800, 600}
@@ -437,10 +449,24 @@ test_field_menu_ime_precedence :: proc(t: ^testing.T) {
 	testing.expect(t, h.popup.kind == .None)
 	testing.expect(t, dagda.is_composing(&h.text_edit.session))
 
+	// No menu at all on the composing field, nor on another document
+	// field; the press changes nothing.
 	fm_mouse(&h, fm_point(t, &h, FM_FIELD, 3), sdl.BUTTON_RIGHT)
-	testing.expect(t, !field_menu_combined(&h))
-	testing.expect(t, !h.menu.has_text)
+	testing.expect(t, !menu_is_open(&h.menu), "the composing field's menu opened")
 	testing.expect(t, h.popup.kind == .None)
+	fm_mouse(&h, fm_point(t, &h, FM_NOTES, 2), sdl.BUTTON_RIGHT)
+	testing.expect(t, !menu_is_open(&h.menu), "another document field's menu opened")
+	testing.expect(t, h.popup.kind == .None)
+	testing.expect(t, h.text_edit.active_id == FM_FIELD && dagda.is_composing(&h.text_edit.session))
+	anchor, caret := fm_caret(&h)
+	testing.expect(t, anchor == 2 && caret == 2)
+	testing.expect_value(t, a.activations, 0)
+
+	// A slide row still opens its menu and leaves the composition alone.
+	fm_mouse(&h, fm_point(t, &h, FM_ROW, 2), sdl.BUTTON_RIGHT)
+	testing.expect_value(t, h.menu.kind, Menu_Popup_Kind.Context)
+	testing.expect_value(t, h.menu.context_id, FM_ROW)
+	testing.expect(t, h.text_edit.active_id == FM_FIELD && dagda.is_composing(&h.text_edit.session))
 	_ = menu_close(&h)
 	_ = dagda.cancel_composition(&h.text_edit.session)
 }
@@ -506,10 +532,11 @@ test_field_menu_defaults_driver_and_stale :: proc(t: ^testing.T) {
 	testing.expect_value(t, h.menu.spell_rows, 0)
 }
 
-// A field without text focus keeps the earlier slide-row behaviour: its menu
-// opens at the click and reports the clicked word, while text focus, caret
-// and selection stay with the field being edited. App.context_menu_focus_targets
-// opts in to focusing it and placing the caret first.
+// A spell-checked document field without text focus takes focus and the
+// caret on a correct word too. A slide row (not spell-checked, not listed)
+// keeps the earlier behaviour: its menu opens at the click and reports the
+// clicked word, while text focus, caret and selection stay with the field
+// being edited. App.context_menu_focus_targets makes it a document field.
 @(test)
 test_field_menu_unfocused_default_and_take_focus :: proc(t: ^testing.T) {
 	sync.mutex_guard(&sdl_test_mu)
@@ -523,22 +550,30 @@ test_field_menu_unfocused_default_and_take_focus :: proc(t: ^testing.T) {
 	testing.expect(t, text_edit_focus_id(&h.text_edit, nil, &h.font, h.frame, h.app.text_edit, FM_OTHER, a.editable[:], nil))
 	dagda.set_caret(&h.text_edit.session, a.other, 2)
 	fm_mouse(&h, fm_point(t, &h, FM_FIELD, 15), sdl.BUTTON_RIGHT)
-	testing.expect_value(t, h.menu.kind, Menu_Popup_Kind.Context)
+	testing.expect(t, h.text_edit.focused && h.text_edit.active_id == FM_FIELD, "a spell-checked field takes focus")
+	anchor, caret := fm_caret(&h)
+	testing.expect(t, anchor == 15 && caret == 15)
 	testing.expect_value(t, h.menu.context_id, FM_FIELD)
 	testing.expect_value(t, h.menu.spell_rows, 0)
-	testing.expect(t, h.text_edit.focused && h.text_edit.active_id == FM_OTHER, "focus stays with the other field")
-	anchor, caret := fm_caret(&h)
-	testing.expect(t, anchor == 2 && caret == 2)
 	testing.expect_value(t, h.menu.text, Context_Menu_Text{field_id = FM_FIELD, offset = 15, word_start = 12, word_end = 18, has_word = true, pointer = true})
 	fm_key(&h, sdl.K_ESCAPE)
 	testing.expect(t, !menu_is_open(&h.menu) && !h.menu.has_text)
 
-	focus_targets := [1]dagda.Object_Id{FM_FIELD}
-	h.app.context_menu_focus_targets = focus_targets[:]
-	fm_mouse(&h, fm_point(t, &h, FM_FIELD, 15), sdl.BUTTON_RIGHT)
-	testing.expect(t, h.text_edit.focused && h.text_edit.active_id == FM_FIELD, "a listed field takes focus")
+	fm_mouse(&h, fm_point(t, &h, FM_ROW, 2), sdl.BUTTON_RIGHT)
+	testing.expect_value(t, h.menu.kind, Menu_Popup_Kind.Context)
+	testing.expect_value(t, h.menu.context_id, FM_ROW)
+	testing.expect(t, h.text_edit.focused && h.text_edit.active_id == FM_FIELD, "focus stays with the field being edited")
 	anchor, caret = fm_caret(&h)
 	testing.expect(t, anchor == 15 && caret == 15)
-	testing.expect_value(t, h.menu.context_id, FM_FIELD)
-	testing.expect(t, h.menu.has_text && h.menu.text.offset == 15)
+	testing.expect_value(t, h.menu.text, Context_Menu_Text{field_id = FM_ROW, offset = 2, word_start = 0, word_end = 5, has_word = true, pointer = true})
+	fm_key(&h, sdl.K_ESCAPE)
+
+	focus_targets := [1]dagda.Object_Id{FM_ROW}
+	h.app.context_menu_focus_targets = focus_targets[:]
+	fm_mouse(&h, fm_point(t, &h, FM_ROW, 2), sdl.BUTTON_RIGHT)
+	testing.expect(t, h.text_edit.focused && h.text_edit.active_id == FM_ROW, "a listed field takes focus")
+	anchor, caret = fm_caret(&h)
+	testing.expect(t, anchor == 2 && caret == 2)
+	testing.expect_value(t, h.menu.context_id, FM_ROW)
+	testing.expect(t, h.menu.has_text && h.menu.text.offset == 2)
 }

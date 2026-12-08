@@ -2,7 +2,9 @@
 // with the spelling menu and opened where the pointer or the caret is (#276,
 // docs/object-context-menus.md, docs/spelling.md).
 //
-// Both fields are spell-checked and have the same Context_Menu: Cut, Copy,
+// Both fields are spell-checked, which makes them document fields: a
+// right-click gives one text focus and the caret before its menu opens, and
+// no menu opens during an IME composition. They have the same Context_Menu: Cut, Copy,
 // Paste, Bold (a checked item), Format (a submenu with Upper Case and Lower
 // Case) and Look Up (always disabled).
 //
@@ -229,8 +231,6 @@ main :: proc() {
 		on_text_selection      = selection,
 		on_composition         = composition,
 		context_menus          = app.contexts[:],
-		// Document fields: a right-click takes text focus and the caret first.
-		context_menu_focus_targets = app.editable[:],
 		submenus               = app.submenus[:],
 		menu_checks            = app.checks[:],
 		spell_check            = {

@@ -405,13 +405,15 @@ App :: struct {
 	// same resolution by sending the keys through the input op
 	// ({"op":"input","kind":"key","key":"shift+f10"} or "menu").
 	context_menu_target: proc(user_data: rawptr, focused_id: dagda.Object_Id, has_focus: bool) -> (target_id: dagda.Object_Id, ok: bool),
-	// Optional (#276): editable fields that take text focus, with the caret
-	// at the click, from a secondary click while another element has focus,
-	// before their own Context_Menu opens, as a document field does. A field
-	// not listed keeps the slide-row behaviour: its menu opens and focus,
+	// Optional (#276): editable fields with their own Context_Menu that act
+	// as document fields although they are not spell-checked (spell_check
+	// targets always are). A secondary click on a document field without
+	// text focus gives it text focus with the caret at the click before its
+	// menu opens, and no secondary click opens a document field's menu
+	// during an IME composition. Any other editable field with a
+	// Context_Menu keeps the slide-row behaviour: its menu opens and focus,
 	// caret and any composition stay where they were. A focused field always
-	// moves its caret to the click (unless the click is in the selection),
-	// and a click on a misspelled word always focuses the field.
+	// moves its caret to the click unless the click is in the selection.
 	context_menu_focus_targets: []dagda.Object_Id,
 	// Optional borrowed table of checked states for menu bar and context
 	// menu items (see dagda.Menu_Check). A checked item shows a check mark in

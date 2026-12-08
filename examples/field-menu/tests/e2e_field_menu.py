@@ -24,10 +24,13 @@ suggestions are the same on every machine.
             first suggestion highlighted: Enter replaces the word. The Menu
             key on a correct word opens the field's own items: Up skips the
             disabled row, Right opens Format, Down and Enter choose Lower Case.
+  unfocused With the caret in the title, a right-click on a correct word of
+            the body moves text focus and the caret there, so Upper Case
+            changes the body, not the title.
   ime       While the title composes, Shift+F10 and the Menu key open
-            nothing, and a right-click neither moves the caret nor merges the
-            spelling rows; the composition survives. After it ends, Shift+F10
-            opens the combined menu again.
+            nothing, and a right-click on the title or on the body opens no
+            menu at all, moves no caret and keeps the composition. After it
+            ends, Shift+F10 opens the combined menu again.
   driver    Closed menus list the field's items without bounds and no
             spelling rows. A driver Shift+F10 opens the combined menu; a
             separate client invokes a suggestion; then it invokes Bold while
@@ -269,6 +272,22 @@ def case_keyboard(f: Fixture) -> None:
     assert commit == 'COMMIT field=1 text="receive the quarterly report"', commit
 
 
+def case_unfocused(f: Fixture) -> None:
+    f.focus(TITLE, end=True)
+    assert f.selection() == (TITLE, blen(TITLE_TEXT), blen(TITLE_TEXT)), f.selection()
+    f.right_click(BODY)
+    sel = f.selection()
+    assert sel[0] == BODY and sel[1] == sel[2] and 0 < sel[2] < 6, f"the body did not take focus and the caret: {sel}"
+    assert [r["role"] for r in f.menu_rows()] == FIELD_ROLES
+    f.control(f"move {f.center(f.one('field.format'))}")
+    f.control(f"click {f.center(f.one('field.upper'))}")
+    m = f.menu_line("Upper Case")
+    assert m["field"] == str(BODY) and m["word"] == "0,6", m
+    commit = f.wait_line("COMMIT", "upper case")
+    assert commit == 'COMMIT field=2 text="REPORT draft is ready.\\nPlease review the plan."', commit
+    assert not [line for line in f.lines if line.startswith("COMMIT field=1")], f.lines
+
+
 def case_ime(f: Fixture) -> None:
     f.focus(TITLE)
     f.control("preedit ka")
@@ -276,9 +295,12 @@ def case_ime(f: Fixture) -> None:
     before = f.selection()
     f.control("key shift+f10", "key menu")
     assert not f.menu_rows(), "a menu opened during composition"
-    f.right_click(TITLE, dx=20)
-    assert not f.by_role("spelling.suggestion") or f.one("spelling.suggestion")["bounds"]["width"] == 0
-    assert f.selection() == before, (before, f.selection())
+    # Neither the composing field nor the other document field opens any
+    # menu, app rows included.
+    for field in (TITLE, BODY):
+        f.right_click(field, dx=20)
+        assert not f.menu_rows(), f"a menu opened on field {field} during composition: {f.menu_rows()}"
+        assert f.selection() == before, (field, before, f.selection())
     assert f"COMPOSITION id={TITLE} composing=false" not in f.lines, f.lines
     f.control("key escape", "key escape")
     f.wait_line(f"COMPOSITION id={TITLE} composing=false", "composition end")
@@ -308,7 +330,7 @@ def case_driver(f: Fixture) -> None:
                  "word": "0,6", "misspelled": "false", "pointer": "true"}, m
 
 
-CASES = [case_pointer, case_caret, case_keyboard, case_ime, case_driver]
+CASES = [case_pointer, case_caret, case_unfocused, case_keyboard, case_ime, case_driver]
 
 
 def main() -> int:

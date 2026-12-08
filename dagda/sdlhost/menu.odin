@@ -33,10 +33,10 @@ Menu :: struct {
 // click in the focused field moves the caret to the click unless it lands in
 // the selection, the keys open the menu below the caret, and on a misspelled
 // word the spelling rows come first. sdlhost.current_context_menu_text
-// reports the field offset and word. A secondary click on a field that does
-// not have text focus leaves focus where it is (as for a slide row), unless
-// the field is in App.context_menu_focus_targets or the click is on a
-// misspelled word: then the field takes text focus and the caret first.
+// reports the field offset and word. A document field (spell-checked, or in
+// App.context_menu_focus_targets) takes text focus and the caret from a
+// secondary click, and its menu does not open during an IME composition;
+// any other field keeps the slide-row behaviour and leaves focus where it is.
 Context_Menu :: struct {
 	target_id: dagda.Object_Id,
 	items:     []Menu_Item,
