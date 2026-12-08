@@ -157,7 +157,7 @@ jobs:
           $vswhere = 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe'
           $install = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
           if (-not $install) { throw 'MSVC VC tools not found' }
-          cmd /c "`"$install\VC\Auxiliary\Build\vcvars64.bat`" && cl /W3 /Fe:build\native-visuals\counter-reference.exe tests\native-reference\windows\counter_reference.c user32.lib gdi32.lib && cl /W3 /Fe:build\native-visuals\menu-reference.exe tests\native-reference\windows\menu_reference.c user32.lib gdi32.lib"
+          cmd /c "`"$install\VC\Auxiliary\Build\vcvars64.bat`" && cl /W3 /Fe:build\native-visuals\counter-reference.exe tests\native-reference\windows\counter_reference.c user32.lib gdi32.lib advapi32.lib && cl /W3 /Fe:build\native-visuals\menu-reference.exe tests\native-reference\windows\menu_reference.c user32.lib gdi32.lib advapi32.lib"
           if ($LASTEXITCODE -ne 0) { throw "cl failed ($LASTEXITCODE)" }
           cmd /c "build\native-visuals\counter-reference.exe build\native-visuals\reference.bmp > build\native-visuals\metrics.json"
           if ($LASTEXITCODE -ne 0) { throw "counter-reference failed ($LASTEXITCODE)" }

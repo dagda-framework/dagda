@@ -13,6 +13,7 @@
  * non-zero then, so CI shows the failure instead of an empty artifact.
  */
 #include <windows.h>
+#include <commctrl.h>
 #include <stdio.h>
 
 static int write_bmp(HDC dc, HBITMAP bmp, int w, int h, const char *path) {

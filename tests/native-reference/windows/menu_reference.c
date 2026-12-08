@@ -93,14 +93,18 @@ static BOOL CALLBACK find_popup(HWND hwnd, LPARAM unused) {
     return FALSE;
 }
 
-/* Waits for the popup menu window, captures it, then dismisses the menu. */
+/* Waits for the popup menu window (bounded: ~5 s), captures it, then
+ * dismisses the menu. The popup is owned by the UI thread running
+ * TrackPopupMenu, so dismissal is posted to the owner window as
+ * WM_CANCELMODE — calling EndMenu from this worker would target the
+ * wrong thread. */
 static DWORD WINAPI capture_thread(LPVOID unused) {
     (void)unused;
     for (int i = 0; i < 50 && !g_menu_captured; i++) {
         EnumWindows(find_popup, 0);
         if (!g_menu_captured) Sleep(100);
     }
-    EndMenu();
+    PostMessageA(g_win, WM_CANCELMODE, 0, 0);
     return 0;
 }
 
