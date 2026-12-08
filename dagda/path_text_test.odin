@@ -272,3 +272,154 @@ test_path_text_tracking_allocator_ownership :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(track.allocation_map), 0)
 	testing.expect_value(t, len(track.bad_free_array), 0)
 }
+
+@(test)
+test_path_ownership_degenerate_and_nil :: proc(t: ^testing.T) {
+	// An all-identical closed polyline is degenerate (length 0): the
+	// layout refuses it and frees the sampled points it allocated.
+	track: mem.Tracking_Allocator
+	mem.tracking_allocator_init(&track, context.allocator)
+	defer mem.tracking_allocator_destroy(&track)
+	a := mem.tracking_allocator(&track)
+	pts := [?]Point{{5, 5}, {5, 5}}
+	path := Text_Path(Path_Polyline{points = pts[:], closed = true})
+	_, ok := path_text_layout(path, nil, nil, 0, {}, a)
+	testing.expect(t, !ok)
+	testing.expect_value(t, len(track.allocation_map), 0)
+
+	// path_length frees its sampled points even through a tracking
+	// temp allocator.
+	{
+		prev_temp := context.temp_allocator
+		context.temp_allocator = a
+		arc := Text_Path(Path_Arc{center = {0, 0}, radii = {5, 5}, start = 0, sweep = 360})
+		_ = path_length(arc)
+		context.temp_allocator = prev_temp
+	}
+	testing.expect_value(t, len(track.allocation_map), 0)
+
+	// Refused allocations never index the failed slice: a closed
+	// polyline under nil_allocator fails cleanly.
+	_, ok2 := path_text_layout(path, nil, nil, 0, {}, mem.nil_allocator())
+	testing.expect(t, !ok2)
+	{
+		prev_temp := context.temp_allocator
+		context.temp_allocator = mem.nil_allocator()
+		testing.expect_value(t, path_length(path), f32(0))
+		context.temp_allocator = prev_temp
+	}
+}
+
+@(test)
+test_path_long_polyline_lookup :: proc(t: ^testing.T) {
+	// 2000-point polyline: lookups go through the cumulative table and
+	// stay exact at segment joints (the search is a lower-bound, not a
+	// per-glyph scan).
+	pts := make([]Point, 2000, context.temp_allocator)
+	for i in 0 ..< 2000 {
+		pts[i] = {f32(i), f32(i % 7)}
+	}
+	path := Text_Path(Path_Polyline{points = pts[:]})
+	total := path_length(path)
+	testing.expect(t, total > 1999)
+	for i in 1 ..< 2000 {
+		d := path_length(Text_Path(Path_Polyline{points = pts[:i + 1]}))
+		p, _, ok := path_point(path, d)
+		testing.expect(t, ok)
+		if math.abs(p.x - f32(i)) > 0.01 || math.abs(p.y - f32(i % 7)) > 0.01 {
+			testing.expectf(t, false, "joint %d: got (%v, %v)", i, p.x, p.y)
+			return
+		}
+	}
+}
+
+@(private = "file")
+line_clusters :: proc(count: int, width: f32, allocator := context.temp_allocator) -> (clusters: []Path_Cluster, glyphs: []Path_Glyph) {
+	clusters = make([]Path_Cluster, count, allocator)
+	glyphs = make([]Path_Glyph, count, allocator)
+	for i in 0 ..< count {
+		clusters[i] = {start = i, end = i + 1, x0 = f32(i) * width, x1 = f32(i + 1) * width}
+		glyphs[i] = {cluster = i, x = f32(i) * width + width / 2, ink = {width = 1, height = 1}}
+	}
+	return
+}
+
+@(test)
+test_path_text_offset_squeeze_and_align_window :: proc(t: ^testing.T) {
+	pts := [?]Point{{0, 0}, {100, 0}}
+	path := Text_Path(Path_Polyline{points = pts[:]})
+	clusters, glyphs := line_clusters(10, 12)
+
+	// Offset 60 on a 100pt path leaves a 40pt span: squeezing 120pt
+	// into it gives centres 62, 66, ..., 98 in every alignment (the
+	// run fills the window exactly and never piles at the endpoint).
+	for align in ([?]Path_Text_Align{.Start, .Center, .End}) {
+		layout, ok := path_text_layout(path, clusters, glyphs, 120,
+			{align = align, start_offset = 60, overflow = .Squeeze}, context.temp_allocator)
+		testing.expect(t, ok)
+		defer path_text_layout_destroy(&layout, context.temp_allocator)
+		testing.expect_value(t, len(layout.placements), 10)
+		approx(t, layout.scale, f32(1) / 3, 0.0001, "offset squeeze scale")
+		approx(t, layout.placed_width, 40, 0.001, "offset squeeze placed width")
+		for placement, i in layout.placements {
+			approx(t, placement.pos.x, 62 + f32(i) * 4, 0.001, "offset squeeze centre")
+			if i > 0 {
+				testing.expect(t, placement.pos.x > layout.placements[i - 1].pos.x, "centres must not pile")
+			}
+		}
+	}
+
+	// Without squeezing, alignment distributes only the span after the
+	// offset: first centres are 20 (Start), 25 (Center), 30 (End).
+	align_cases := [?]struct {
+		align: Path_Text_Align,
+		first: f32,
+	}{{.Start, 20}, {.Center, 25}, {.End, 30}}
+	clusters4, glyphs4 := line_clusters(4, 20)
+	for c in align_cases {
+		layout, ok := path_text_layout(path, clusters4, glyphs4, 80,
+			{align = c.align, start_offset = 10, overflow = .Clip}, context.temp_allocator)
+		testing.expect(t, ok)
+		defer path_text_layout_destroy(&layout, context.temp_allocator)
+		testing.expect_value(t, len(layout.placements), 4)
+		approx(t, layout.placements[0].pos.x, c.first, 0.001, "offset align first centre")
+		testing.expect(t, layout.placements[3].pos.x <= 100, "offset align stays in span")
+	}
+}
+
+@(test)
+test_path_text_offset_out_of_range :: proc(t: ^testing.T) {
+	pts := [?]Point{{0, 0}, {100, 0}}
+	path := Text_Path(Path_Polyline{points = pts[:]})
+	clusters, glyphs := line_clusters(10, 12)
+
+	// A negative offset clamps to the path start.
+	layout, ok := path_text_layout(path, clusters, glyphs, 120,
+		{start_offset = -20, overflow = .Squeeze}, context.temp_allocator)
+	testing.expect(t, ok)
+	defer path_text_layout_destroy(&layout, context.temp_allocator)
+	approx(t, layout.placements[0].pos.x, 5, 0.001, "negative offset clamps")
+	approx(t, layout.placements[9].pos.x, 95, 0.001, "negative offset last centre")
+
+	// At or beyond the end there is no span: Squeeze refuses
+	// positive-width text instead of scaling to the endpoint, and a
+	// non-finite offset is invalid. Clip still succeeds with every
+	// centre outside the window clipped away.
+	for off in ([?]f32{100, 1000}) {
+		bad, ok2 := path_text_layout(path, clusters, glyphs, 120,
+			{start_offset = off, overflow = .Squeeze}, context.temp_allocator)
+		testing.expect(t, !ok2)
+		testing.expect(t, bad.placements == nil)
+	}
+	bad_nan, ok3 := path_text_layout(path, clusters, glyphs, 120,
+		{start_offset = math.nan_f32(), overflow = .Squeeze}, context.temp_allocator)
+	testing.expect(t, !ok3)
+	testing.expect(t, bad_nan.placements == nil)
+
+	empty, ok4 := path_text_layout(path, clusters, glyphs, 120,
+		{start_offset = 100, overflow = .Clip}, context.temp_allocator)
+	testing.expect(t, ok4)
+	defer path_text_layout_destroy(&empty, context.temp_allocator)
+	testing.expect(t, empty.clipped)
+	testing.expect_value(t, len(empty.placements), 0)
+}
