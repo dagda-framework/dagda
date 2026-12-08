@@ -73,6 +73,9 @@ start the app with `--control-stdin` and write `click X Y`, `key NAME`,
 `text STRING` or `quit` lines to its stdin, as
 [examples/counter/tests/acceptance_test.py](examples/counter/tests/acceptance_test.py)
 does.
+Multi-window apps (`sdlhost.run_multi`) take the same flags, ops and
+control lines; `"window": N` or `--window N` picks a window
+([docs/multiwindow.md](docs/multiwindow.md)).
 
 ## Rules for app code
 

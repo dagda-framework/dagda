@@ -31,7 +31,7 @@ Host_Op :: struct {
 	handle: Host_Op_Proc,
 }
 
-MAX_HOST_OPS :: 32
+MAX_HOST_OPS :: 48 // run registers 31 with the inspector (#296); room for more
 
 Host_Op_Error :: enum u8 {
 	None,
