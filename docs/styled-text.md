@@ -34,6 +34,8 @@ app := sdlhost.App{
 
   Ownership and stability: the table is borrowed like `App.styled_texts` (keep the backing array until `sdlhost.run` returns, refresh only from the host-thread builder). The host tracks paragraphs by index only: values round-trip unchanged through edits that do not renumber that paragraph, and an app that inserts or deletes paragraphs before one reassigns the indices itself on its next rebuild.
 
+- **`dagda.Paragraph_Tabs`** (in the separate `App.paragraph_tab_stops` table, #263 part 2): tab stops for one paragraph: a list of `dagda.Tab_Stop{position, align, decimal}` in logical points from the inline-start edge of the paragraph's indented line box (the right edge for RTL), plus a `default_interval` laying out fallback stops at its multiples. Alignments: `.Left` starts the following field at the stop, `.Center` centers it, `.Right` ends it, `.Decimal` puts the field's decimal separator (the stop's `decimal` rune, `.` by default) at the stop — so `Q3\t€48k` with a right stop at 300 ends `€48k` at 300pt in any font. A tab advances to the smallest positive stop, paints no glyph, and wraps with the paragraph. Same ownership, indexing, validity and stability rules as `Paragraph_Indent`.
+
 ## Storage lifetime
 
 `App.styled_texts`, each entry's `spans` slice, and each entry's `paragraph_aligns` slice follow Dagda's slice-borrowing contract:

@@ -14,10 +14,12 @@ import "dagda:dagda/sdlhost"
 
 State :: struct {
 	text:     string,
-	elements: [3]dagda.Canvas_Element,
+	elements: [4]dagda.Canvas_Element,
 	editable: [1]dagda.Object_Id,
 	wrap:     [2]dagda.Object_Id,
 	indents:  [2]dagda.Paragraph_Indent,
+	tab_stops: [1]dagda.Tab_Stop,
+	tabs:      [2]dagda.Paragraph_Tabs,
 }
 
 canvas :: proc(data: rawptr) -> dagda.Canvas {
@@ -26,8 +28,9 @@ canvas :: proc(data: rawptr) -> dagda.Canvas {
 		{info = {id = 1, role = "doc.bullets"}, kind = .Label, text = s.text, bounds = {20, 20, 440, 125}},
 		{info = {id = 2, role = "doc.rtl"}, kind = .Label, text = "مرحبا بالعالم هذا نص عربي طويل للفقرة الأولى مع التفاف", bounds = {20, 165, 440, 90}},
 		{info = {id = 3, role = "doc.plain"}, kind = .Label, text = "Plain reference line", bounds = {20, 275, 440, 40}},
+		{info = {id = 4, role = "doc.table"}, kind = .Label, text = "Q3\t\u20ac48k\nQ4\t\u20ac120k", bounds = {20, 330, 440, 80}},
 	}
-	return {size = {480, 340}, elements = s.elements[:]}
+	return {size = {480, 430}, elements = s.elements[:]}
 }
 
 commit :: proc(data: rawptr, id: dagda.Object_Id, value: string) -> bool {
@@ -51,11 +54,17 @@ main :: proc() {
 		{id = 1, paragraph = 0, left = 36, first_line = -18},
 		{id = 2, paragraph = 0, left = 36, first_line = 0},
 	}
+	s.tab_stops = {{position = 300, align = .Right}}
+	s.tabs = {
+		{id = 4, paragraph = 0, stops = s.tab_stops[:]},
+		{id = 4, paragraph = 1, stops = s.tab_stops[:]},
+	}
 	os.exit(sdlhost.run({
-		title = "Paragraph indents", width = 480, height = 340, user_data = &s,
+		title = "Paragraph indents", width = 480, height = 430, user_data = &s,
 		canvas = canvas, editable_text_targets = s.editable[:],
 		multiline_text_targets = s.editable[:], wrap_text_targets = s.wrap[:],
 		paragraph_indents = s.indents[:],
+		paragraph_tab_stops = s.tabs[:],
 		text_edit = {enabled = true, on_commit = commit},
 	}, opts))
 }
