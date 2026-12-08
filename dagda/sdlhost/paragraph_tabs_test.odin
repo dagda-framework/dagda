@@ -168,7 +168,9 @@ test_paragraph_tabs_rtl_and_wrap :: proc(t: ^testing.T) {
 	f: PT_Field
 	// RTL field after a tab, right stop at 300 from the right edge:
 	// the field's start (right) edge lands at 300 from the right.
-	f.text = "\u0633\u0642\u0645\t\u20ac48k \u0643\u0644\u0645\u0629 \u0625\u0636\u0627\u0641\u064a\u0629 \u0637\u0648\u064a\u0644\u0629 \u0644\u0644\u0627\u0644\u062a\u0641\u0627\u0641 \u0648\u0627\u0644\u062a\u0641\u0627\u0641"
+	// Repeated well past twice the text area on any platform font, so
+	// wrapping is guaranteed regardless of advances.
+	f.text = "\u0633\u0642\u0645\t\u20ac48k \u0643\u0644\u0645\u0629 \u0625\u0636\u0627\u0641\u064a\u0629 \u0637\u0648\u064a\u0644\u0629 \u0644\u0644\u0627\u0644\u062a\u0641\u0627\u0641 \u0648\u0627\u0644\u062a\u0641\u0627\u0641 \u0643\u0644\u0645\u0629 \u0625\u0636\u0627\u0641\u064a\u0629 \u0637\u0648\u064a\u0644\u0629 \u0644\u0644\u0627\u0644\u062a\u0641\u0627\u0641 \u0648\u0627\u0644\u062a\u0641\u0627\u0641 \u0643\u0644\u0645\u0629 \u0625\u0636\u0627\u0641\u064a\u0629 \u0637\u0648\u064a\u0644\u0629"
 	append(&f.stops, dagda.Tab_Stop{position = 120, align = .Left})
 	append(&f.tabs, dagda.Paragraph_Tabs{id = 1, paragraph = 0, stops = f.stops[:], default_interval = 60})
 	h: Host
@@ -229,4 +231,60 @@ test_paragraph_tabs_wrap_default_grid_and_decimal :: proc(t: ^testing.T) {
 	dec_x, _, _, _, dec_line := styled_layout_caret(&layout2, &h2.font, dot)
 	testing.expect_value(t, dec_line, 0)
 	testing.expectf(t, math.abs(dec_x - 300) <= 1.5, "decimal at %v, want 300", dec_x)
+}
+
+@(test)
+test_paragraph_tabs_rtl_stop_moves_suffix_only :: proc(t: ^testing.T) {
+	sync.mutex_guard(&sdl_test_mu)
+	if !sdl.Init({.VIDEO}) { return }
+	// Pure Hebrew "אב\tגד", right-aligned, a Left stop measured from
+	// inline-start (the right): moving it 200 -> 300 must move only the
+	// suffix (גד) exactly 100px left; the prefix caret stays put.
+	f: PT_Field
+	f.text = "\u05d0\u05d1\t\u05d2\u05d3"
+	append(&f.stops, dagda.Tab_Stop{position = 200, align = .Left})
+	append(&f.tabs, dagda.Paragraph_Tabs{id = 1, paragraph = 0, stops = f.stops[:]})
+	h: Host
+	defer pt_destroy(&f, &h)
+	if !pt_host(t, &f, &h) { return }
+	aligns := [1]dagda.Text_Paragraph_Align{{paragraph = 0, align = .Right}}
+	rich := dagda.Styled_Text_Entry{id = 1, paragraph_aligns = aligns[:]}
+	el, _ := dagda.find(h.frame, 1)
+	measure :: proc(t: ^testing.T, h: ^Host, el: dagda.Resolved_Element, rich: dagda.Styled_Text_Entry, text: string) -> (start, end: f32) {
+		layout := styled_text_layout_build(&h.font, h.frame, el.bounds, text, rich, LABEL_TEXT_COLOR)
+		defer styled_text_layout_destroy(&layout)
+		sx, _, _, _, _ := styled_layout_caret(&layout, &h.font, 0)
+		ex, _, _, _, _ := styled_layout_caret(&layout, &h.font, len(text))
+		return sx, ex
+	}
+	start200, end200 := measure(t, &h, el, rich, f.text)
+	f.stops[0].position = 300
+	testing.expect(t, host_rebuild_frame(&h))
+	start300, end300 := measure(t, &h, el, rich, f.text)
+	testing.expectf(t, math.abs(start300 - start200) <= 1, "prefix caret moved: %v -> %v", start200, start300)
+	testing.expectf(t, math.abs((end300 - end200) + 100) <= 1, "suffix end caret should move -100: %v -> %v", end200, end300)
+}
+
+@(test)
+test_paragraph_tabs_decimal_preedit_composition :: proc(t: ^testing.T) {
+	sync.mutex_guard(&sdl_test_mu)
+	if !sdl.Init({.VIDEO}) { return }
+	// Composition at the end of a decimal-tab field: the tab's field is
+	// the preedit run, whose byte ranges are preedit-local. Laying out
+	// the composing line must not slice the committed text with them.
+	f: PT_Field
+	f.text = "Q3\t1"
+	append(&f.stops, dagda.Tab_Stop{position = 300, align = .Decimal})
+	append(&f.tabs, dagda.Paragraph_Tabs{id = 1, paragraph = 0, stops = f.stops[:], default_interval = 80})
+	h: Host
+	defer pt_destroy(&f, &h)
+	if !pt_host(t, &f, &h) { return }
+	rich, ok := dagda.styled_text_of(h.frame, 1)
+	testing.expect(t, ok)
+	el, _ := dagda.find(h.frame, 1)
+	layout := styled_text_layout_build(&h.font, h.frame, el.bounds, "Q3\t1", rich, LABEL_TEXT_COLOR,
+		true, "2345.6789", len("Q3\t1"), len("Q3\t1"), len("2345.6789"))
+	defer styled_text_layout_destroy(&layout)
+	cx, _, _, _, _ := styled_layout_caret(&layout, &h.font, len("Q3\t1"))
+	testing.expect(t, cx >= 0 && cx <= layout.view_w + 40)
 }

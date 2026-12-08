@@ -689,19 +689,21 @@ Tab_Stop_Px :: struct {
 	decimal:  rune,
 }
 
-// tab_field_left returns the left edge (line-relative x) of a field of
-// width fw (decimal prefix width prefix) aligned to stop.
+// tab_field_start returns where a field's inline-start edge lands, in
+// start coordinates (distance from the paragraph's inline-start edge:
+// the left edge for LTR, the right edge for RTL), for a field of width
+// fw whose decimal prefix is prefix wide.
 @(private = "file")
-tab_field_left :: proc(stop: Tab_Stop_Px, rtl: bool, box_w, fw, prefix: f32) -> f32 {
+tab_field_start :: proc(stop: Tab_Stop_Px, fw, prefix: f32) -> f32 {
 	switch stop.align {
 	case .Left:
-		return rtl ? box_w - stop.position - fw : stop.position
+		return stop.position
 	case .Center:
-		return rtl ? box_w - stop.position - fw / 2 : stop.position - fw / 2
+		return stop.position - fw / 2
 	case .Right:
-		return rtl ? box_w - stop.position : stop.position - fw
+		return stop.position - fw
 	case .Decimal:
-		return rtl ? box_w - stop.position - prefix : stop.position - prefix
+		return stop.position - prefix
 	}
 	return stop.position
 }
@@ -715,15 +717,15 @@ tab_context_make :: proc(tabs: dagda.Paragraph_Tabs, canvas_scale: f32, rtl: boo
 	return {stops = stops[:], default_px = tabs.default_interval * canvas_scale, rtl = rtl, first_ind = first_ind, rest_ind = rest_ind, view_w = view_w}
 }
 
-// tab_pick returns the smallest positive tab advance at pen (box-relative)
-// across the explicit stops (prefixes[i] is the decimal prefix width for
-// stops[i]) and then the default-interval grid (Left-aligned stops).
+// tab_pick returns the smallest positive tab advance at pen_start
+// (start coordinates) across the explicit stops (prefixes[i] is the
+// decimal prefix width for stops[i]) and then the default grid.
 @(private = "file")
-tab_pick :: proc(stops: []Tab_Stop_Px, prefixes: []f32, default_px: f32, rtl: bool, box_w, pen, fw: f32) -> (tab_w: f32, ok: bool) {
+tab_pick :: proc(stops: []Tab_Stop_Px, prefixes: []f32, default_px, pen_start, fw: f32) -> (tab_w: f32, ok: bool) {
 	best := max(f32)
 	for stop, i in stops {
 		prefix := stop.align == .Decimal ? prefixes[i] : fw
-		if w := tab_field_left(stop, rtl, box_w, fw, prefix) - pen; w > 0.01 && w < best {
+		if w := tab_field_start(stop, fw, prefix) - pen_start; w > 0.01 && w < best {
 			best = w
 		}
 	}
@@ -731,16 +733,55 @@ tab_pick :: proc(stops: []Tab_Stop_Px, prefixes: []f32, default_px: f32, rtl: bo
 		return best, true
 	}
 	if default_px > 0 {
-		start_pen := rtl ? box_w - pen : pen
-		k := int(start_pen / default_px) + 1
+		k := int(pen_start / default_px) + 1
 		for tries in 0 ..< 3 {
 			stop := Tab_Stop_Px{position = f32(k + tries) * default_px, align = .Left}
-			if w := tab_field_left(stop, rtl, box_w, fw, fw) - pen; w > 0.01 {
+			if w := tab_field_start(stop, fw, fw) - pen_start; w > 0.01 {
 				return w, true
 			}
 		}
 	}
 	return 0, false
+}
+
+@(private = "file")
+tab_piece :: proc(layout: ^Styled_Text_Layout, run: Styled_Run) -> bool {
+	return !run.is_preedit && run.byte_end - run.byte_start == 1 && layout.committed[run.byte_start:run.byte_end] == "\t"
+}
+
+// styled_piece_text returns a piece's text from the right source: a
+// preedit piece's byte range indexes layout.preedit, never
+// layout.committed (slicing the committed text with preedit-local
+// ranges panics when the composition is longer than the field).
+@(private = "file")
+styled_piece_text :: proc(layout: ^Styled_Text_Layout, run: Styled_Run) -> string {
+	if run.is_preedit {
+		lo := clamp(run.byte_start, 0, len(layout.preedit))
+		hi := clamp(run.byte_end, lo, len(layout.preedit))
+		return layout.preedit[lo:hi]
+	}
+	lo := clamp(run.byte_start, 0, len(layout.committed))
+	hi := clamp(run.byte_end, lo, len(layout.committed))
+	return layout.committed[lo:hi]
+}
+
+@(private = "file")
+prefix_for_runs :: proc(layout: ^Styled_Text_Layout, font: ^Font, from, to: int, want: rune) -> (f32, bool) {
+	prefix: f32 = 0
+	for oj in from ..< to {
+		fr := layout.runs[oj]
+		text := styled_piece_text(layout, fr)
+		for r, bi in text {
+			if r == want {
+				if sl := shape_line_range(font, text, 0, bi, fr.px, fr.style); sl != nil {
+					return prefix + sl.width, true
+				}
+				return prefix + fr.width, true
+			}
+		}
+		prefix += fr.width
+	}
+	return prefix, false
 }
 
 // styled_apply_tabs repositions the tab pieces of one laid-out line
@@ -757,47 +798,22 @@ styled_apply_tabs :: proc(layout: ^Styled_Text_Layout, font: ^Font, run_start, r
 	}
 	default_px := tabs.default_interval * canvas_scale
 
-	order := make([dynamic]int, 0, run_end - run_start, context.temp_allocator)
-	defer delete(order)
-	for i in run_start ..< run_end {
-		append(&order, i)
-	}
-	for i in 1 ..< len(order) {
-		for j := i; j > 0 && layout.runs[order[j - 1]].x > layout.runs[order[j]].x; j -= 1 {
-			order[j - 1], order[j] = order[j], order[j - 1]
-		}
-	}
-	tab_piece :: proc(layout: ^Styled_Text_Layout, run: Styled_Run) -> bool {
-		return !run.is_preedit && run.byte_end - run.byte_start == 1 && layout.committed[run.byte_start:run.byte_end] == "\t"
-	}
-	for oi in 0 ..< len(order) {
-		run := &layout.runs[order[oi]]
+	// Walk the pieces in LOGICAL order (the runs array keeps it), tracking
+	// the pen in start coordinates (distance consumed from inline-start).
+	// A tab's field is the following logical pieces; growing the tab
+	// shifts them in reading direction: right for LTR, left for RTL.
+	pen_start: f32 = 0
+	for oi in run_start ..< run_end {
+		run := &layout.runs[oi]
 		if !tab_piece(layout, run^) {
+			pen_start += run.width
 			continue
 		}
-		// The following field: visual pieces until the next tab.
 		field_end := oi + 1
 		fw: f32 = 0
-		for field_end < len(order) && !tab_piece(layout, layout.runs[order[field_end]]) {
-			fw += layout.runs[order[field_end]].width
+		for field_end < run_end && !tab_piece(layout, layout.runs[field_end]) {
+			fw += layout.runs[field_end].width
 			field_end += 1
-		}
-		prefix_for :: proc(layout: ^Styled_Text_Layout, font: ^Font, order: []int, from, to: int, want: rune) -> (f32, bool) {
-			prefix: f32 = 0
-			for oj in from ..< to {
-				fr := layout.runs[order[oj]]
-				text := layout.committed[fr.byte_start:fr.byte_end]
-				for r, bi in text {
-					if r == want {
-						if sl := shape_line_range(font, text, 0, bi, fr.px, fr.style); sl != nil {
-							return prefix + sl.width, true
-						}
-						return prefix + fr.width, true
-					}
-				}
-				prefix += fr.width
-			}
-			return prefix, false
 		}
 		prefixes := make([]f32, len(stops), context.temp_allocator)
 		defer delete(prefixes, context.temp_allocator)
@@ -805,26 +821,53 @@ styled_apply_tabs :: proc(layout: ^Styled_Text_Layout, font: ^Font, run_start, r
 			prefixes[i] = fw
 			if stop.align == .Decimal {
 				want := stop.decimal != 0 ? stop.decimal : '.'
-				if pfx, found := prefix_for(layout, font, order[:], oi + 1, field_end, want); found {
+				// prefix_for walks logical pieces from oi+1; give it an
+				// identity index range over the runs array.
+				if pfx, found := prefix_for_runs(layout, font, oi + 1, field_end, want); found {
 					prefixes[i] = pfx
 				}
 			}
 		}
-		best, picked := tab_pick(stops[:], prefixes, default_px, rtl, box_w, run.x, fw)
+		best, picked := tab_pick(stops[:], prefixes, default_px, pen_start, fw)
 		if !picked {
+			pen_start += run.width
 			continue
 		}
 		delta := best - run.width
 		run.width = best
-		for oj in oi + 1 ..< len(order) {
-			layout.runs[order[oj]].x += delta
+		if rtl {
+			run.x -= delta
+			for oj in oi + 1 ..< run_end {
+				layout.runs[oj].x -= delta
+			}
+		} else {
+			for oj in oi + 1 ..< run_end {
+				layout.runs[oj].x += delta
+			}
 		}
+		pen_start += run.width
 	}
-	width: f32 = 0
-	for i in run_start ..< run_end {
-		width = max(width, layout.runs[i].x + layout.runs[i].width)
+	_ = box_w
+	// Normalize to a line-relative origin: RTL tab growth shifts the
+	// following field left of 0, and the caller aligns the full span
+	// (returned width) inside the line box instead of clipping it away.
+	if run_end > run_start {
+		min_x := layout.runs[run_start].x
+		for i in run_start ..< run_end {
+			min_x = min(min_x, layout.runs[i].x)
+		}
+		if min_x != 0 {
+			for i in run_start ..< run_end {
+				layout.runs[i].x -= min_x
+			}
+		}
+		width: f32 = 0
+		for i in run_start ..< run_end {
+			width = max(width, layout.runs[i].x + layout.runs[i].width)
+		}
+		return width
 	}
-	return width
+	return 0
 }
 
 // styled_layout_preedit_extent returns the window x extent of preedit bytes
@@ -1045,7 +1088,7 @@ styled_wrap_breaks :: proc(font: ^Font, display: string, runs: []Styled_Run, fir
 							}
 						}
 					}
-					if w, ok := tab_pick(tabs.stops, prefixes, tabs.default_px, tabs.rtl, box_w, pen, fw); ok {
+					if w, ok := tab_pick(tabs.stops, prefixes, tabs.default_px, pen, fw); ok {
 						clusters[ci].width = w
 					}
 				}
