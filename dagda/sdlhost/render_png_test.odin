@@ -235,3 +235,89 @@ test_render_png_preserves_hints_without_subsystems :: proc(t: ^testing.T) {
 	sdl.ResetHint(sdl.HINT_RENDER_DRIVER)
 	testing.expect(t, sdl.Init({.VIDEO}))
 }
+
+@(test)
+test_render_png_scopes_callback_host :: proc(t: ^testing.T) {
+	sync.mutex_guard(&sdl_test_mu)
+	if !sdl.Init({.VIDEO}) {
+		return
+	}
+	defer sdl.Quit()
+
+	Probe :: struct {
+		no_focus:    bool,
+		seen_id:     dagda.Object_Id,
+		requested:   bool,
+		answer:      bool,
+		targets:     [1]dagda.Object_Id,
+		elements:    [2]dagda.Canvas_Element,
+	}
+	OUTER_FIELD :: dagda.Object_Id(42)
+	// The builder reports what saved_text_focus actually returned and
+	// tries to request focus on the outer host's field (42). Pre-fix
+	// (callback_host still pointing at the live host), it would see 42's
+	// live session and its request would queue a real focus change on
+	// the outer host; with correct scoping it sees nothing and queues
+	// nothing.
+	probe_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
+		p := (^Probe)(user_data)
+		if focus, seen := saved_text_focus(); !seen {
+			p.no_focus = true
+		} else {
+			p.seen_id = focus.id
+		}
+		p.requested = true
+		p.answer = request_text_focus(OUTER_FIELD)
+		return {size = {480, 300}, elements = {}}
+	}
+	bad_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
+		p := (^Probe)(user_data)
+		_ = probe_canvas(user_data)
+		// Duplicate element IDs: resolve_canvas rejects them, so this
+		// build genuinely fails inside host_rebuild_frame.
+		p.elements = {
+			{info = {id = 7, role = "dup"}, kind = .Label, text = "A"},
+			{info = {id = 7, role = "dup"}, kind = .Label, text = "B"},
+		}
+		return {size = {480, 300}, elements = p.elements[:]}
+	}
+
+	outer: Host
+	outer.app.text_edit = {enabled = true}
+	probe: Probe
+	probe.targets = {OUTER_FIELD}
+	outer.app.editable_text_targets = probe.targets[:]
+	outer.text_edit.focused = true
+	outer.text_edit.active_id = OUTER_FIELD
+	outer.has_focus_request = true
+	outer.focus_request_id = dagda.Object_Id(777)
+	outer.focus_restore_scope = true
+
+	prev := callback_host
+	callback_host = &outer
+	defer callback_host = prev
+
+	check_untouched :: proc(t: ^testing.T, p: ^Probe, outer: ^Host, probe_target: dagda.Object_Id) {
+		testing.expect(t, p.no_focus)
+		testing.expect_value(t, p.seen_id, dagda.Object_Id(0))
+		testing.expect(t, p.requested && !p.answer)
+		testing.expect_value(t, callback_host, outer)
+		testing.expect_value(t, outer.focus_request_id, dagda.Object_Id(777))
+		testing.expect_value(t, outer.text_edit.active_id, probe_target)
+		testing.expect(t, outer.has_focus_request && outer.focus_restore_scope)
+		testing.expect(t, !outer.has_focus_restore)
+	}
+
+	png_bytes, ok := render_png(probe_canvas, &probe, {480, 300}, {})
+	if !testing.expect(t, ok) { return }
+	delete(png_bytes)
+	check_untouched(t, &probe, &outer, OUTER_FIELD)
+
+	probe.no_focus = false
+	probe.seen_id = 0
+	probe.requested = false
+	probe.answer = false
+	_, ok2 := render_png(bad_canvas, &probe, {480, 300}, {})
+	testing.expect(t, !ok2)
+	check_untouched(t, &probe, &outer, OUTER_FIELD)
+}

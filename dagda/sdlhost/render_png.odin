@@ -93,6 +93,15 @@ render_png :: proc(
 	}
 
 	h: Host
+	// Scope host-thread callbacks to this private host for the whole
+	// call. dispatch_host identifies the export during rebuild/draw,
+	// but focus helpers and the builder scope key off callback_host:
+	// left untouched, a canvas builder running here could read or
+	// queue focus changes on the caller's live editor. Restore the
+	// outer host on every exit (like the multiwindow routing does).
+	prev_callback_host := callback_host
+	callback_host = &h
+	defer callback_host = prev_callback_host
 	h.viewport = size
 	h.app = App{
 		title = "dagda-render", width = i32(size.width), height = i32(size.height),
