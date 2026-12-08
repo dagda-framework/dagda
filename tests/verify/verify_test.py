@@ -11,6 +11,8 @@ Builds the dagda CLI and runs `dagda verify` against real apps:
     (#168, recorded because verify builds with DAGDA_SOURCE_LOCATIONS unless
     told not to), and passes with --allow-clipped note, which records the
     exemption instead of hiding it;
+  * examples/find-highlights passes, and its VERIFY_LOW_CONTRAST build fails
+    text_contrast on its highlighted text (#291);
   * tests/verify/fixture catches each failure QA reproduced: a clean exit in
     the middle of a script, an unnamed button whose ID needs more than 53 bits,
     rich text that does not fit, a compile error; and two tests whose names
@@ -189,6 +191,24 @@ def main():
     if check(doc is not None, "rich clip: stdout parses"):
         rich = findings(doc, "text_overflow", "fixture.rich")
         check(code == 1 and len(rich) >= 1, f"rich clip: rich text that does not fit fails (exit {code})")
+
+    # Highlighted text (#291): the find example's dark text on its highlights
+    # passes; with the match text left in the default colour it fails
+    # text_contrast, on the elements and in the schemes where it is unreadable.
+    quick_schemes = ["--widths", "app", "--text-scales", "1"]
+    code, doc, _ = verify(["examples/find-highlights", *quick_schemes], out / "highlights")
+    if check(doc is not None, "highlights: stdout parses"):
+        check(code == 0 and doc["ok"] and not findings(doc, "text_contrast"), f"highlights: readable highlights pass (exit {code})")
+    code, doc, report = verify(["examples/find-highlights", "--define", "VERIFY_LOW_CONTRAST=true", *quick_schemes], out / "low-contrast")
+    if check(doc is not None and report is not None, "low contrast: both JSON outputs parse"):
+        low = findings(doc, "text_contrast")
+        check(code == 1 and {f["element"]["role"] for f in low} == {"doc.notes", "doc.slide"},
+              f"low contrast: both highlighted elements fail text_contrast (exit {code}, {[f['element']['role'] for f in low]})")
+        notes = [f for f in low if f["element"]["role"] == "doc.notes"]
+        check(notes and [s["config"]["scheme"] for s in notes[0]["seen"]] == ["dark"],
+              f"low contrast: the notes label fails only where its default text is light ({notes and notes[0]['seen']})")
+        check(all(s["contrast"] < s["required"] for f in low for s in f["seen"]),
+              "low contrast: each finding carries the measured and required ratios")
 
     code, doc, report = verify([fx, "--define", "BREAK_BUILD=true"], out / "broken")
     if check(doc is not None and report is not None, "broken build: both JSON outputs parse"):

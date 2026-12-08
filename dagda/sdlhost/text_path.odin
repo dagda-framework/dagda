@@ -180,8 +180,17 @@ text_path_content_hash :: proc(el: dagda.Resolved_Element, entry: Text_Path_Entr
 	h = tp_fnv_u32(h, u32(entry.options.side))
 	h = tp_fnv_u32(h, u32(entry.options.overflow))
 	h = tp_fnv_f32(h, entry.options.line_height)
-	h = tp_fnv_u32(h, u32(len(spans)))
+	// Background-only spans (#291) are not painted on curved text and do
+	// not change its glyphs, so they do not invalidate the cached raster.
+	glyph_spans: u32 = 0
 	for sp in spans {
+		if !dagda.text_style_only_background(sp.style) { glyph_spans += 1 }
+	}
+	h = tp_fnv_u32(h, glyph_spans)
+	for sp in spans {
+		if dagda.text_style_only_background(sp.style) {
+			continue
+		}
 		h = tp_fnv_u32(h, u32(sp.start))
 		h = tp_fnv_u32(h, u32(sp.end))
 		flags: u32 = 0
