@@ -55,7 +55,7 @@ def main():
         png, tree = tmp / "snap.png", tmp / "snap.json"
         subprocess.run([str(binary), "--snap", str(png), "--tree", str(tree)], env=env, check=True)
         elements = {e["role"]: e for e in json.loads(tree.read_text())["elements"]}
-        assert sorted(e["id"] for e in elements.values()) == [1, 2, 3], elements.keys()
+        assert sorted(e["id"] for e in elements.values()) == [1, 2, 3, 4], elements.keys()
         shot = Shot(png, 1)
         b = elements["doc.bullets"]["bounds"]
         rows = text_rows(shot, b)
@@ -72,7 +72,24 @@ def main():
         bad = [(x, y) for y in range(int(rb["y"]) + 2, int(rb["y"] + rb["height"]) - 1)
                for x in range(rx1 - 34, rx1 - 3) if is_text(shot.at(x, y))]
         assert not bad, bad[:3]
-        print(f"PASS bullet +{first:.0f}px, wrapped +{wrapped:.0f}px from plain; RTL mirrored; 3 elements")
+        # The tab-aligned table: both money rows end at the same x
+        # (the 300pt right stop), well inside the field.
+        tb = elements["doc.table"]["bounds"]
+        rights, cur, gap = [], None, 0
+        for y in range(int(tb["y"]) + 3, int(tb["y"] + tb["height"]) - 1):
+            xs = [x for x in range(int(tb["x"]) + 4, int(tb["x"] + tb["width"]) - 1) if is_text(shot.at(x, y))]
+            if xs:
+                cur = max(xs) if cur is None else max(cur, max(xs))
+                gap = 0
+            elif cur is not None:
+                gap += 1
+                if gap >= 2:
+                    rights.append(cur)
+                    cur = None
+        if cur is not None:
+            rights.append(cur)
+        assert len(rights) == 2 and abs(rights[0] - rights[1]) <= 2, rights
+        print(f"PASS bullet +{first:.0f}px, wrapped +{wrapped:.0f}px from plain; RTL mirrored; table aligned at x={rights[0]}")
     return 0
 
 

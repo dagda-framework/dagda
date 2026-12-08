@@ -159,6 +159,9 @@ Frame :: struct {
 	// Resolved per-paragraph indents (see paragraph_indent_of). Borrowed,
 	// not owned, like styled_texts.
 	paragraph_indents: []Paragraph_Indent,
+	// Resolved per-paragraph tab stops (see paragraph_tabs_of). Borrowed,
+	// not owned, like paragraph_indents.
+	paragraph_tabs: []Paragraph_Tabs,
 	// Resolved per-element clockwise rotations in degrees (see rotation_of).
 	// Borrowed, not owned: resolve and resolve_canvas leave it empty, a host
 	// fills it with storage it keeps alive as long as the frame, and

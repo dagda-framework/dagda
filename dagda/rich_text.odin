@@ -185,6 +185,65 @@ paragraph_indent_of :: proc(frame: Frame, id: Object_Id, paragraph: int) -> (lef
 	return
 }
 
+// Tab_Stop_Align is how the field after a tab aligns to a tab stop.
+Tab_Stop_Align :: enum {
+	Left,    // the field starts at the stop
+	Center,  // the field is centered on the stop
+	Right,   // the field ends at the stop
+	Decimal, // the field's decimal separator sits at the stop
+}
+
+// Tab_Stop is one explicit stop, in logical points from the inline-start
+// edge of the paragraph's indented line box (the right edge for RTL).
+// decimal names the separator for .Decimal (0 means '.').
+Tab_Stop :: struct {
+	position: f32,
+	align:    Tab_Stop_Align,
+	decimal:  rune,
+}
+
+// Paragraph_Tabs binds tab stops to one paragraph of one element, in
+// its own host table (App.paragraph_tab_stops), following the
+// Paragraph_Indent pattern: Styled_Text_Entry is unchanged. stops is
+// borrowed from the app until the host resolves it. default_interval
+// (points, > 0) lays out fallback stops at every multiple of it when no
+// explicit stop remains; zero means no fallback (the tab keeps its
+// shaped width). Invalid entries (negative paragraph/position,
+// non-finite, bad align) are ignored; later entries for the same
+// element and paragraph replace earlier ones.
+Paragraph_Tabs :: struct {
+	id:               Object_Id,
+	paragraph:        int,
+	stops:            []Tab_Stop,
+	default_interval: f32,
+}
+
+tab_stop_valid :: proc(e: Paragraph_Tabs) -> bool {
+	if e.paragraph < 0 || math.is_nan(e.default_interval) || math.is_inf(e.default_interval) || e.default_interval < 0 {
+		return false
+	}
+	for st in e.stops {
+		if st.position < 0 || math.is_nan(st.position) || math.is_inf(st.position) {
+			return false
+		}
+		if st.align != .Left && st.align != .Center && st.align != .Right && st.align != .Decimal {
+			return false
+		}
+	}
+	return true
+}
+
+// paragraph_tabs_of returns the resolved tab stops for one paragraph of
+// element id, or ok=false when none were declared.
+paragraph_tabs_of :: proc(frame: Frame, id: Object_Id, paragraph: int) -> (tabs: Paragraph_Tabs, ok: bool) {
+	for e in frame.paragraph_tabs {
+		if e.id == id && e.paragraph == paragraph && tab_stop_valid(e) {
+			tabs, ok = e, true
+		}
+	}
+	return
+}
+
 // styled_text_of returns the resolved Styled_Text_Entry for id in frame, or
 // ({}, false) when the element uses plain unstyled text layout.
 styled_text_of :: proc(frame: Frame, id: Object_Id) -> (entry: Styled_Text_Entry, ok: bool) {

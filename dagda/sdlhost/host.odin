@@ -691,6 +691,11 @@ App :: struct {
 	// refresh it only from the host-thread builder. An element with only
 	// indents (no styled_texts entry) still gets the styled layout.
 	paragraph_indents: []dagda.Paragraph_Indent,
+	// Optional borrowed table of per-paragraph tab stops for Label
+	// elements (see dagda.Paragraph_Tabs). Borrowed like
+	// paragraph_indents; an element with only tab stops still gets the
+	// styled layout.
+	paragraph_tab_stops: []dagda.Paragraph_Tabs,
 	// Optional borrowed table of per-field insertion style overrides for
 	// transient IME preedit at a collapsed caret (see Typing_Style_Entry).
 	// Preserves dagda.Styled_Text_Entry's 3-field layout; ignored over a
@@ -996,6 +1001,8 @@ Host :: struct {
 	styled_text_spans:    [dynamic]dagda.Text_Style_Span,
 	styled_text_aligns:   [dynamic]dagda.Text_Paragraph_Align,
 	paragraph_indents:    [dynamic]dagda.Paragraph_Indent, // backs frame.paragraph_indents
+	paragraph_tabs:       [dynamic]dagda.Paragraph_Tabs,   // backs frame.paragraph_tabs
+	tab_stops:            [dynamic]dagda.Tab_Stop,         // backs the stops slices above
 	text_families:        [dynamic]dagda.Text_Family_Entry, // frame.text_families
 	image_cache: [dynamic]Cached_Image,
 	// Bumped by host_sync_driver_frame: the frame or its overlay (menus,
@@ -3818,6 +3825,8 @@ host_destroy_window_resources :: proc(h: ^Host) {
 	scroll_destroy(&h.scroll)
 	delete(h.styled_text_aligns)
 	delete(h.paragraph_indents)
+	delete(h.paragraph_tabs)
+	delete(h.tab_stops)
 	delete(h.text_families)
 	delete(h.styled_text_spans)
 	delete(h.styled_texts)

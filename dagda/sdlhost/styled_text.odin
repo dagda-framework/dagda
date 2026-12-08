@@ -50,6 +50,8 @@ host_resolve_styled_texts :: proc(h: ^Host) -> bool {
 	clear(&h.styled_text_spans)
 	clear(&h.styled_text_aligns)
 	clear(&h.paragraph_indents)
+	clear(&h.paragraph_tabs)
+	clear(&h.tab_stops)
 	clear(&h.text_edit.typing_styles)
 	clear(&h.text_families)
 	h.frame.styled_texts = nil
@@ -115,7 +117,7 @@ host_resolve_styled_texts :: proc(h: ^Host) -> bool {
 		}
 	}
 
-	if len(h.app.styled_texts) == 0 && len(h.app.paragraph_indents) == 0 && len(h.text_edit.typing_styles) == 0 && len(h.app.wrap_text_targets) == 0 && len(h.text_families) == 0 {
+	if len(h.app.styled_texts) == 0 && len(h.app.paragraph_indents) == 0 && len(h.app.paragraph_tab_stops) == 0 && len(h.text_edit.typing_styles) == 0 && len(h.app.wrap_text_targets) == 0 && len(h.text_families) == 0 {
 		paragraph_cache_clear(&h.font.paragraph_cache)
 		return true
 	}
@@ -136,10 +138,75 @@ host_resolve_styled_texts :: proc(h: ^Host) -> bool {
 		count, alloc_err := append(&h.paragraph_indents, e)
 		if alloc_err != nil || count != 1 || len(h.paragraph_indents) != prev_len + 1 {
 			clear(&h.paragraph_indents)
+	clear(&h.paragraph_tabs)
+	clear(&h.tab_stops)
 			return false
 		}
 	}
 	h.frame.paragraph_indents = h.paragraph_indents[:]
+
+	// Paragraph tab stops (#263 part 2): validated like indents. Stop
+	// slices are materialized only after every append finishes, so a
+	// later paragraph cannot invalidate an earlier one's stops by
+	// growing the shared storage.
+	Pending_Tabs :: struct {
+		id:               dagda.Object_Id,
+		paragraph:        int,
+		stop_start:       int,
+		stop_count:       int,
+		default_interval: f32,
+	}
+	pending_tabs: [dynamic]Pending_Tabs
+	defer delete(pending_tabs)
+	for e in h.app.paragraph_tab_stops {
+		if !dagda.tab_stop_valid(e) {
+			continue
+		}
+		el, found := dagda.find(h.frame, e.id)
+		if !found || el.kind != .Label || el.window_overlay || e.paragraph >= text_edit_line_count(el.text) {
+			continue
+		}
+		stop_start := len(h.tab_stops)
+		failed := false
+		for st in e.stops {
+			prev_len := len(h.tab_stops)
+			count, alloc_err := append(&h.tab_stops, st)
+			if alloc_err != nil || count != 1 || len(h.tab_stops) != prev_len + 1 {
+				failed = true
+				break
+			}
+		}
+		if failed {
+			clear(&h.paragraph_tabs)
+			clear(&h.tab_stops)
+			return false
+		}
+		prev_len := len(pending_tabs)
+		count, alloc_err := append(&pending_tabs, Pending_Tabs{
+			id = e.id, paragraph = e.paragraph,
+			stop_start = stop_start, stop_count = len(h.tab_stops) - stop_start,
+			default_interval = e.default_interval,
+		})
+		if alloc_err != nil || count != 1 || len(pending_tabs) != prev_len + 1 {
+			clear(&h.paragraph_tabs)
+			clear(&h.tab_stops)
+			return false
+		}
+	}
+	for p in pending_tabs {
+		stops := p.stop_count > 0 ? h.tab_stops[p.stop_start:p.stop_start + p.stop_count] : nil
+		prev_len := len(h.paragraph_tabs)
+		count, alloc_err := append(&h.paragraph_tabs, dagda.Paragraph_Tabs{
+			id = p.id, paragraph = p.paragraph, stops = stops,
+			default_interval = p.default_interval,
+		})
+		if alloc_err != nil || count != 1 || len(h.paragraph_tabs) != prev_len + 1 {
+			clear(&h.paragraph_tabs)
+			clear(&h.tab_stops)
+			return false
+		}
+	}
+	h.frame.paragraph_tabs = h.paragraph_tabs[:]
 
 	Pending_Entry :: struct {
 		id:          dagda.Object_Id,
@@ -277,10 +344,19 @@ host_resolve_styled_texts :: proc(h: ^Host) -> bool {
 		}
 	}
 
-	// An element with indents but no styled entry still needs the styled
-	// layout: synthesize an empty entry for it (spans stay empty, so all
-	// existing has_styled gating and measurement paths apply unchanged).
+	// An element with indents or tab stops but no styled entry still
+	// needs the styled layout: synthesize an empty entry for it (spans
+	// stay empty, so all existing has_styled gating applies unchanged).
+	synth_ids := make([dynamic]dagda.Object_Id, 0, len(h.paragraph_indents) + len(h.paragraph_tabs), context.temp_allocator)
+	defer delete(synth_ids)
 	for e in h.paragraph_indents {
+		append(&synth_ids, e.id)
+	}
+	for e in h.paragraph_tabs {
+		append(&synth_ids, e.id)
+	}
+	for synth_id in synth_ids {
+		e := dagda.Paragraph_Indent{id = synth_id}
 		seen := false
 		for p in pending {
 			if p.id == e.id {
@@ -298,6 +374,8 @@ host_resolve_styled_texts :: proc(h: ^Host) -> bool {
 			clear(&h.styled_text_spans)
 			clear(&h.styled_text_aligns)
 			clear(&h.paragraph_indents)
+	clear(&h.paragraph_tabs)
+	clear(&h.tab_stops)
 			return false
 		}
 	}
@@ -522,12 +600,27 @@ styled_line_bidi_place :: proc(layout: ^Styled_Text_Layout, font: ^Font, display
 		piece.level = byte_level[clamp(run.disp_start, 0, len(display) - 1)] if run.disp_start < len(display) else u8(para)
 		seg := display[run.disp_start:run.disp_end]
 		it := utf8.decode_grapheme_iterator_make(seg)
+		prev_tab := false
 		for {
-			_, g, more := utf8.decode_grapheme_iterate(&it)
+			cluster, g, more := utf8.decode_grapheme_iterate(&it)
 			if !more {
 				break
 			}
 			at := run.disp_start + g.byte_index
+			is_tab := cluster == "\t"
+			if at > piece.disp_start && (is_tab || prev_tab) {
+				// Isolate every tab as its own piece so tab stops can
+				// reposition it after placement.
+				cut := piece
+				cut.disp_end = at
+				cut.byte_end = cut.byte_start + (at - cut.disp_start)
+				if _, err := append(&pieces, cut); err != nil {
+					return fallback_w
+				}
+				piece.byte_start = cut.byte_end
+				piece.disp_start = at
+			}
+			prev_tab = is_tab
 			lv := byte_level[at]
 			if at > piece.disp_start && lv != piece.level {
 				cut := piece
@@ -575,6 +668,217 @@ styled_line_bidi_place :: proc(layout: ^Styled_Text_Layout, font: ^Font, display
 	resize(&layout.runs, run_start + len(pieces))
 	copy(layout.runs[run_start:], pieces[:])
 	return pen
+}
+
+// --- Tab stops (#263 part 2) -------------------------------------------------
+//
+// Tab positions are logical points from the inline-start edge of the
+// paragraph's indented line box (the right edge for RTL), converted to
+// layout pixels like span font sizes. A tab advances to the next stop:
+// explicit stops first (the one with the smallest positive advance),
+// then the default-interval grid. Alignment positions the following
+// field: Left starts it at the stop, Center centers it, Right ends it,
+// Decimal puts its decimal separator (the stop's decimal rune, '.' by
+// default) at the stop; a field without the separator aligns by its
+// end, like Right. With no usable stop the tab keeps its shaped width.
+
+@(private = "file")
+Tab_Stop_Px :: struct {
+	position: f32, // start-coordinate pixels
+	align:    dagda.Tab_Stop_Align,
+	decimal:  rune,
+}
+
+// tab_field_start returns where a field's inline-start edge lands, in
+// start coordinates (distance from the paragraph's inline-start edge:
+// the left edge for LTR, the right edge for RTL), for a field of width
+// fw whose decimal prefix is prefix wide.
+@(private = "file")
+tab_field_start :: proc(stop: Tab_Stop_Px, fw, prefix: f32) -> f32 {
+	switch stop.align {
+	case .Left:
+		return stop.position
+	case .Center:
+		return stop.position - fw / 2
+	case .Right:
+		return stop.position - fw
+	case .Decimal:
+		return stop.position - prefix
+	}
+	return stop.position
+}
+
+@(private = "file")
+tab_context_make :: proc(tabs: dagda.Paragraph_Tabs, canvas_scale: f32, rtl: bool, first_ind, rest_ind, view_w: f32) -> Tab_Context {
+	stops := make([dynamic]Tab_Stop_Px, 0, len(tabs.stops), context.temp_allocator)
+	for st in tabs.stops {
+		append(&stops, Tab_Stop_Px{position = st.position * canvas_scale, align = st.align, decimal = st.decimal})
+	}
+	return {stops = stops[:], default_px = tabs.default_interval * canvas_scale, rtl = rtl, first_ind = first_ind, rest_ind = rest_ind, view_w = view_w}
+}
+
+// tab_pick returns the advance to the FIRST eligible stop in
+// position order (stops sorted ascending by position, input order
+// kept among equals): the first stop whose field would start after
+// the current pen, so a later stop can never leapfrog an earlier
+// eligible one. A stop whose aligned field would start at or before
+// the pen (overlapping the prefix) is not eligible. When no explicit
+// stop is eligible, the default-interval grid is tried.
+@(private = "file")
+tab_pick :: proc(stops: []Tab_Stop_Px, prefixes: []f32, default_px, pen_start, fw: f32) -> (tab_w: f32, ok: bool) {
+	ordered := make([dynamic]int, 0, len(stops), context.temp_allocator)
+	defer delete(ordered)
+	for i in 0 ..< len(stops) {
+		append(&ordered, i)
+	}
+	for i in 1 ..< len(ordered) {
+		for j := i; j > 0 && stops[ordered[j - 1]].position > stops[ordered[j]].position; j -= 1 {
+			ordered[j - 1], ordered[j] = ordered[j], ordered[j - 1]
+		}
+	}
+	for idx in ordered {
+		stop := stops[idx]
+		prefix := stop.align == .Decimal ? prefixes[idx] : fw
+		if w := tab_field_start(stop, fw, prefix) - pen_start; w > 0.01 {
+			return w, true
+		}
+	}
+	if default_px > 0 {
+		k := int(pen_start / default_px) + 1
+		for tries in 0 ..< 3 {
+			stop := Tab_Stop_Px{position = f32(k + tries) * default_px, align = .Left}
+			if w := tab_field_start(stop, fw, fw) - pen_start; w > 0.01 {
+				return w, true
+			}
+		}
+	}
+	return 0, false
+}
+
+@(private = "file")
+tab_piece :: proc(layout: ^Styled_Text_Layout, run: Styled_Run) -> bool {
+	return !run.is_preedit && run.byte_end - run.byte_start == 1 && layout.committed[run.byte_start:run.byte_end] == "\t"
+}
+
+// styled_piece_text returns a piece's text from the right source: a
+// preedit piece's byte range indexes layout.preedit, never
+// layout.committed (slicing the committed text with preedit-local
+// ranges panics when the composition is longer than the field).
+@(private = "file")
+styled_piece_text :: proc(layout: ^Styled_Text_Layout, run: Styled_Run) -> string {
+	if run.is_preedit {
+		lo := clamp(run.byte_start, 0, len(layout.preedit))
+		hi := clamp(run.byte_end, lo, len(layout.preedit))
+		return layout.preedit[lo:hi]
+	}
+	lo := clamp(run.byte_start, 0, len(layout.committed))
+	hi := clamp(run.byte_end, lo, len(layout.committed))
+	return layout.committed[lo:hi]
+}
+
+@(private = "file")
+prefix_for_runs :: proc(layout: ^Styled_Text_Layout, font: ^Font, from, to: int, want: rune) -> (f32, bool) {
+	prefix: f32 = 0
+	for oj in from ..< to {
+		fr := layout.runs[oj]
+		text := styled_piece_text(layout, fr)
+		for r, bi in text {
+			if r == want {
+				if sl := shape_line_range(font, text, 0, bi, fr.px, fr.style); sl != nil {
+					return prefix + sl.width, true
+				}
+				return prefix + fr.width, true
+			}
+		}
+		prefix += fr.width
+	}
+	return prefix, false
+}
+
+// styled_apply_tabs repositions the tab pieces of one laid-out line
+// (layout.runs[run_start:run_end], x in visual order relative to the
+// line origin) and returns the new line width. indent is the line's
+// start indent (first-line or rest), already in layout pixels.
+@(private = "file")
+styled_apply_tabs :: proc(layout: ^Styled_Text_Layout, font: ^Font, run_start, run_end: int, tabs: dagda.Paragraph_Tabs, canvas_scale: f32, rtl: bool, view_w, indent: f32) -> f32 {
+	box_w := max(view_w - indent, 0)
+	stops := make([dynamic]Tab_Stop_Px, 0, len(tabs.stops), context.temp_allocator)
+	defer delete(stops)
+	for st in tabs.stops {
+		append(&stops, Tab_Stop_Px{position = st.position * canvas_scale, align = st.align, decimal = st.decimal})
+	}
+	default_px := tabs.default_interval * canvas_scale
+
+	// Walk the pieces in LOGICAL order (the runs array keeps it), tracking
+	// the pen in start coordinates (distance consumed from inline-start).
+	// A tab's field is the following logical pieces; growing the tab
+	// shifts them in reading direction: right for LTR, left for RTL.
+	pen_start: f32 = 0
+	for oi in run_start ..< run_end {
+		run := &layout.runs[oi]
+		if !tab_piece(layout, run^) {
+			pen_start += run.width
+			continue
+		}
+		field_end := oi + 1
+		fw: f32 = 0
+		for field_end < run_end && !tab_piece(layout, layout.runs[field_end]) {
+			fw += layout.runs[field_end].width
+			field_end += 1
+		}
+		prefixes := make([]f32, len(stops), context.temp_allocator)
+		defer delete(prefixes, context.temp_allocator)
+		for stop, i in stops {
+			prefixes[i] = fw
+			if stop.align == .Decimal {
+				want := stop.decimal != 0 ? stop.decimal : '.'
+				// prefix_for walks logical pieces from oi+1; give it an
+				// identity index range over the runs array.
+				if pfx, found := prefix_for_runs(layout, font, oi + 1, field_end, want); found {
+					prefixes[i] = pfx
+				}
+			}
+		}
+		best, picked := tab_pick(stops[:], prefixes, default_px, pen_start, fw)
+		if !picked {
+			pen_start += run.width
+			continue
+		}
+		delta := best - run.width
+		run.width = best
+		if rtl {
+			run.x -= delta
+			for oj in oi + 1 ..< run_end {
+				layout.runs[oj].x -= delta
+			}
+		} else {
+			for oj in oi + 1 ..< run_end {
+				layout.runs[oj].x += delta
+			}
+		}
+		pen_start += run.width
+	}
+	_ = box_w
+	// Normalize to a line-relative origin: RTL tab growth shifts the
+	// following field left of 0, and the caller aligns the full span
+	// (returned width) inside the line box instead of clipping it away.
+	if run_end > run_start {
+		min_x := layout.runs[run_start].x
+		for i in run_start ..< run_end {
+			min_x = min(min_x, layout.runs[i].x)
+		}
+		if min_x != 0 {
+			for i in run_start ..< run_end {
+				layout.runs[i].x -= min_x
+			}
+		}
+		width: f32 = 0
+		for i in run_start ..< run_end {
+			width = max(width, layout.runs[i].x + layout.runs[i].width)
+		}
+		return width
+	}
+	return 0
 }
 
 // styled_layout_preedit_extent returns the window x extent of preedit bytes
@@ -664,7 +968,35 @@ styled_emit_line :: proc(layout: ^Styled_Text_Layout, line: Styled_Line, align: 
 // pre_from+pre_len) is one unbreakable cluster. Returns false without a
 // shaper or memory; the caller then keeps the paragraph on one line.
 @(private = "file")
-styled_wrap_breaks :: proc(font: ^Font, display: string, runs: []Styled_Run, first_max_w, rest_max_w: f32, pre_from, pre_len: int, out: ^[dynamic]int) -> bool {
+Tab_Context :: struct {
+	stops:      []Tab_Stop_Px,
+	default_px: f32,
+	rtl:        bool,
+	first_ind:  f32,
+	rest_ind:   f32,
+	view_w:     f32,
+}
+
+// styled_display_rtl reports the paragraph base direction of display
+// (first strong character, UAX #9 P2/P3).
+@(private = "file")
+styled_display_rtl :: proc(display: string) -> bool {
+	n := utf8.rune_count_in_string(display)
+	if n == 0 {
+		return false
+	}
+	classes := make([]dagda.Bidi_Class, n, context.temp_allocator)
+	defer delete(classes, context.temp_allocator)
+	k := 0
+	for r in display {
+		classes[k] = dagda.bidi_class(r)
+		k += 1
+	}
+	return dagda.bidi_first_strong_level(classes, 0, n) == 1
+}
+
+@(private = "file")
+styled_wrap_breaks :: proc(font: ^Font, display: string, runs: []Styled_Run, first_max_w, rest_max_w: f32, pre_from, pre_len: int, out: ^[dynamic]int, tabs: Tab_Context = {}) -> bool {
 	opps := make([dynamic]int, 0, 16, context.temp_allocator)
 	clusters := make([dynamic]Break_Cluster, 0, len(display), context.temp_allocator)
 	defer {
@@ -708,6 +1040,81 @@ styled_wrap_breaks :: proc(font: ^Font, display: string, runs: []Styled_Run, fir
 				return false
 			}
 		}
+	}
+	if len(tabs.stops) > 0 || tabs.default_px > 0 {
+		// Assign tab cluster widths by simulating the pen across the
+		// paragraph (field = following clusters up to the next tab),
+		// then packing; then re-simulate with the pen resetting at the
+		// chosen breaks (rest indent) and pack again. Two passes keep
+		// wrap decisions close to the final tabbed geometry.
+		simulate :: proc(display: string, clusters: []Break_Cluster, tabs: Tab_Context, breaks: []int) {
+			box_w := max(tabs.view_w - tabs.first_ind, 0)
+			pen: f32 = 0 // box-relative pen on the current segment
+			next_break := 0
+			for cl, ci in clusters {
+				for next_break < len(breaks) && cl.start >= breaks[next_break] {
+					next_break += 1
+					box_w = max(tabs.view_w - tabs.rest_ind, 0)
+					pen = 0
+					for cj in clusters[:ci] {
+						if cj.start >= breaks[next_break - 1] {
+							pen += cj.width
+						}
+					}
+				}
+				if cl.start < len(display) && display[cl.start] == '\t' {
+					// Field: following clusters until the next tab,
+					// with the decimal prefix width per stop.
+					fw: f32 = 0
+					field_end := ci + 1
+					for field_end < len(clusters) &&
+					    !(clusters[field_end].start < len(display) && display[clusters[field_end].start] == '\t') {
+						fw += clusters[field_end].width
+						field_end += 1
+					}
+					prefixes := make([]f32, len(tabs.stops), context.temp_allocator)
+					defer delete(prefixes, context.temp_allocator)
+					for stop, si in tabs.stops {
+						prefixes[si] = fw
+						if stop.align != .Decimal {
+							continue
+						}
+						want := stop.decimal != 0 ? stop.decimal : '.'
+					 acc:
+						for cj in clusters[ci + 1:field_end] {
+							text := display[cj.start:]
+							for r, bi in text {
+								if bi > 0 {
+									break
+								}
+								if r == want {
+									prefixes[si] = 0
+									for ck in clusters[ci + 1:] {
+										if ck.start >= cj.start {
+											break acc
+										}
+										prefixes[si] += ck.width
+									}
+								}
+							}
+						}
+					}
+					if w, ok := tab_pick(tabs.stops, prefixes, tabs.default_px, pen, fw); ok {
+						clusters[ci].width = w
+					}
+				}
+				pen += clusters[ci].width
+			}
+		}
+				simulate(display, clusters[:], tabs, nil)
+		first_breaks := make([dynamic]int, 0, 8, context.temp_allocator)
+		defer delete(first_breaks)
+		if !break_clusters_limited(clusters[:], opps[:], first_max_w, rest_max_w, &first_breaks) {
+			return false
+		}
+		simulate(display, clusters[:], tabs, first_breaks[:])
+		clear(out)
+		return break_clusters_limited(clusters[:], opps[:], first_max_w, rest_max_w, out)
 	}
 	return break_clusters_limited(clusters[:], opps[:], first_max_w, rest_max_w, out)
 }
@@ -1086,9 +1493,15 @@ styled_text_layout_build :: proc(
 			// text into visual lines no wider than the text area.
 			breaks := make([dynamic]int, 0, 4, context.temp_allocator)
 			defer delete(breaks)
+			tabs_for_para, has_tabs := dagda.paragraph_tabs_of(frame, styled.id, line_idx)
 			if dagda.text_wraps(frame, styled.id) && view_w > 0 && len(display) > 0 {
 				styled_runs_set_display(layout.runs[run_start:], line_start, pre_at, len(preedit), layout.sel_end, has_pre)
-				if !styled_wrap_breaks(font, display, layout.runs[run_start:], max(view_w - ind_first, 0), max(view_w - ind_rest, 0), has_pre ? pre_at : -1, len(preedit), &breaks) {
+				tab_ctx: Tab_Context
+				if has_tabs {
+					tab_ctx = tab_context_make(tabs_for_para, canvas_scale, styled_display_rtl(display), ind_first, ind_rest, view_w)
+					defer delete(tab_ctx.stops, context.temp_allocator)
+				}
+				if !styled_wrap_breaks(font, display, layout.runs[run_start:], max(view_w - ind_first, 0), max(view_w - ind_rest, 0), has_pre ? pre_at : -1, len(preedit), &breaks, tab_ctx) {
 					clear(&breaks)
 				}
 			}
@@ -1112,6 +1525,9 @@ styled_text_layout_build :: proc(
 			if len(breaks) == 0 {
 				para_level: u8
 				pen_x, para_level = styled_line_bidi(&layout, font, display, run_start, line_start, pre_at, len(preedit), layout.sel_end, has_pre, pen_x)
+				if has_tabs {
+					pen_x = styled_apply_tabs(&layout, font, run_start, len(layout.runs), tabs_for_para, canvas_scale, para_level == 1, view_w, ind_first)
+				}
 				styled_emit_line(&layout, Styled_Line{
 					paragraph   = line_idx,
 					byte_start  = line_start,
@@ -1169,6 +1585,9 @@ styled_text_layout_build :: proc(
 						b_start, b_end = layout.sel_start, layout.sel_start
 					}
 					w, seg_para := styled_line_bidi(&layout, font, display, seg_run_start, line_start, pre_at, len(preedit), layout.sel_end, has_pre, seg_w, seg_from, seg_to)
+					if has_tabs {
+						w = styled_apply_tabs(&layout, font, seg_run_start, len(layout.runs), tabs_for_para, canvas_scale, seg_para == 1, view_w, k == 0 ? ind_first : ind_rest)
+					}
 					styled_emit_line(&layout, Styled_Line{
 						paragraph   = line_idx,
 						byte_start  = k == 0 ? line_start : b_start,
@@ -1640,7 +2059,10 @@ styled_text_layout_draw :: proc(
 				}
 			} else {
 				seg := layout.committed[run.byte_start:run.byte_end]
-				if sl := styled_run_line(&h.font, line, run); sl != nil {
+				if seg == "\t" {
+					// A tab stop gap paints no glyph (its underline
+					// below still spans the advance).
+				} else if sl := styled_run_line(&h.font, line, run); sl != nil {
 					editing_draw_shaped_run(&h.font, r, sl, run_x, baseline, run.color, palette, layout.sel_start - run.byte_start, layout.sel_end - run.byte_start, scale_x, scale_y)
 				} else if len(seg) > 0 {
 					editing_draw_run(&h.font, r, seg, run_x, baseline, run.px, run.style, run.color, palette, layout.sel_start - run.byte_start, layout.sel_end - run.byte_start, scale_x, scale_y)
