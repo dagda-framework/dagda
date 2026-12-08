@@ -82,13 +82,14 @@ appearance (see the first row of each table).
 |---|---|---|---|
 | Button face | RGB 255,255,255 (both edge samples) | RGB 255,255,255 (both edge samples) | **aligned, measured** |
 | Button height | 32.0 pt stock (`sizeToFit`) | 40 (app layout) | **accepted**: height is the app's layout, not a host default |
-| Button/label font | `.AppleSystemUIFont` 13 pt (measured) | FreeType; drawn size not instrumented, visibly larger in the capture | open: metric round, not this PR |
-| Menu font / bar | 13 pt / bar height 24 (measured) | menu text 15 px (`MENU_FONT_PX`) | open: metric round |
+| Button/label font | `.AppleSystemUIFont` 13 pt (measured) | FreeType; drawn size not instrumented, visibly larger in the capture | **accepted for v0.16.0** (release decision); refinement, if any, is a separate issue |
+| Menu font / bar | 13 pt / bar height 24 (measured) | menu text 15 px (`MENU_FONT_PX`) | **accepted for v0.16.0** (release decision); refinement, if any, is a separate issue |
 | Menu items | Stamp/Mark enabled, Locked disabled (after the fixture auto-enable fix) | Stamp/Mark enabled, Locked disabled | aligned |
 | Focus ring | system blue (native look) | `{0,122,255}` configured in `platform_palette.odin` | colour **configured, not evidenced**: no focused capture in this round; shape differs (two square rects, no glow) — **accepted** |
 | Font rasterization | CoreText | FreeType | **accepted** for this round |
 
-Fixture fixes after that run: the counter PNG is flattened over
+Fixture state in the measured run (`d5ef71b` already contains these
+fixes; earlier runs found them): the counter PNG is flattened over
 `NSColor.windowBackgroundColor` (it was mostly transparent, composing
 to black and hiding the label), menus set `autoenablesItems=NO` with
 explicit enabled states, and both sides capture light.
@@ -99,7 +100,7 @@ explicit enabled states, and both sides capture light.
 |---|---|---|---|
 | Button face | RGB 240,240,240 (both edge samples) | RGB 240,240,240 (both edge samples) | **aligned, measured** (light). Classic controls also rendered 240 under a dark registry (run 48146611332) while Dagda's dark row was 45 — the classic/dark limitation below |
 | Button height | captured 40 with `ideal_size_ok: false`: `BCM_GETIDEALSIZE` returned nothing (no comctl32 v6 in the fixture), so this is the fixture's created height — **no stock height is claimed** | 40 (app layout) | **accepted**: height is the app's layout either way |
-| Button font | MS Shell Dlg 8.2 pt (measured) | FreeType; drawn size not instrumented | open: metric round |
+| Button font | MS Shell Dlg 8.2 pt (measured) | FreeType; drawn size not instrumented | **accepted for v0.16.0** (release decision); refinement, if any, is a separate issue |
 | Menu | Segoe UI 9 pt, bar height 20 (measured), light popup, dark text | light chrome under the light comparison, 15 px text | aligned in structure (items, shortcuts right-aligned, disabled muted); font size is the metric-round item above |
 | Focus visual | dotted rectangle inside the button (native look) | solid ring outside, colour configured in `platform_palette.odin` | **accepted**: closest solid approximation; colour **configured, not evidenced** (no focused capture this round) |
 | Reference flavour | classic Win32 controls | dark row stays dark in a dark app | **accepted limitation (measured)**: matching classic stock under a dark app theme would mean light buttons on a dark sheet; Dagda keeps the dark neutral face. WinUI would need the Windows App SDK |
@@ -120,10 +121,18 @@ explicit enabled states, and both sides capture light.
 5. Windows reference flavour: classic Win32 (the fixture needs no
    comctl32 v6 manifest, and consequently reports no stock button
    height); WinUI would need the Windows App SDK.
+6. Font sizes and menu metrics: the measured native values (macOS
+   13 pt text, 13 pt menu, bar 24; Windows MS Shell Dlg 8.2 pt,
+   Segoe UI 9 pt menu, bar 20) differ from Dagda's drawn sizes (15 px
+   menu text; label/button text not instrumented but visibly larger).
+   **Accepted for v0.16.0** by release decision; any refinement is
+   separate future work, not part of #171's close-out.
+
+With 1–6, every observed difference for v0.16.0 is either fixed or
+explicitly accepted, which closes #171's done-when for this round.
 
 Not yet evidenced (do not claim): Retina/per-monitor-DPI metric
 scaling, macOS default-button pulse, OS double-click interval honoured
 by the host, dark-appearance side-by-sides on either platform (both
 schemes' colour rows are unit-tested; only light was captured), and
-Dagda's drawn text size in points (not instrumented). Font sizes and
-menu metrics are the next round under #171, not this PR.
+Dagda's drawn text size in points (not instrumented).
