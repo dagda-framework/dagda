@@ -54,6 +54,30 @@ label = next(el for el in tree["elements"] if el["role"] == "counter.value")
 print(label["text"], label["drawn"], label["drawn_pixels"])
 ```
 
+## Export one canvas as a PNG (`sdlhost.render_png`, #288)
+
+An app exports a single view (a slide, a chart) without its window:
+
+```odin
+png, ok := sdlhost.render_png(slide_canvas, &app, {480, 300}, tables, scale = 2)
+```
+
+It paints the canvas once on an SDL surface with the software renderer
+— no window, no display server, and no SDL subsystem initialized or
+shut down by the call — using the production drawing path and the same
+borrowed tables `App` takes (passed as `sdlhost.Render_Png_Tables`).
+`size` is logical pixels; `scale` (default 1) multiplies the output
+(for HiDPI). Dimensions are validated before use (positive, finite,
+one side at most `RENDER_PNG_MAX_PIXELS` after scaling). The returned
+bytes are the caller's, freed with the same allocator; fonts, caches
+and host tables live and die inside the call. Because nothing is shared
+with a running window, it is safe to call from an action handler while
+the editor stays up: the live renderer, pointer shape, focus and IME
+are untouched, the exported frame has no focus ring, caret, tooltip or
+menu chrome, and a failed export (bad size or scale) changes nothing.
+`examples/export-png` shows the flow, including a windowless
+`--export-only` mode that needs no usable video driver at all.
+
 `--snap` and `--tree` may be given together or alone; they cannot be combined
 with `--socket` or `--control-stdin` (a headless run exits after one frame).
 
