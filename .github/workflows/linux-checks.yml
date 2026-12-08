@@ -113,6 +113,15 @@ jobs:
             SDL_VIDEODRIVER="$backend" python3 examples/focus-scopes/tests/e2e_focus_scopes.py
           done
 
+      - name: Run the region focus (F6) acceptance test on both headless backends (#284)
+        timeout-minutes: 5
+        env:
+          SDL_AUDIODRIVER: dummy
+        run: |
+          for backend in dummy offscreen; do
+            SDL_VIDEODRIVER="$backend" python3 examples/region-focus/tests/e2e_region_focus.py
+          done
+
       - name: Run the keymap acceptance test on both headless backends (#178)
         timeout-minutes: 5
         env:
