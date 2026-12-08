@@ -188,6 +188,9 @@ jobs:
       - name: Capture Dagda's open File menu
         shell: pwsh
         run: |
+          # The built executables load SDL3/FreeType from vcpkg at run
+          # time; each step starts with a fresh environment.
+          $env:PATH = "C:\vcpkg\installed\x64-windows\bin;$env:PATH"
           python tests/native-reference/dagda_menu_capture.py build/menu-bar.exe build/dagda-client.exe build/native-visuals/dagda-menu-open.png
           if ($LASTEXITCODE -ne 0) { throw "dagda menu capture failed ($LASTEXITCODE)" }
 

@@ -11,41 +11,50 @@ native-menu side-by-side in the Native visual references workflow.
 
 import json
 import os
-import select
+import queue
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 
 
-BUF = bytearray()
+class LineReader:
+    """Portable line reader for the app's stdout (a pipe, where
+    select() does not work on Windows): a pump thread feeds a queue."""
 
+    def __init__(self, proc: subprocess.Popen) -> None:
+        self.lines: queue.Queue = queue.Queue()
+        self.buf = bytearray()
+        self.proc = proc
+        threading.Thread(target=self._pump, daemon=True).start()
 
-def read_line(proc: subprocess.Popen, timeout: float = 15.0) -> str:
-    fd = proc.stdout.fileno()
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        nl = BUF.find(b"\n")
-        if nl >= 0:
-            line = bytes(BUF[:nl]).decode()
-            del BUF[:nl + 1]
-            return line
-        if select.select([fd], [], [], deadline - time.monotonic())[0]:
+    def _pump(self) -> None:
+        fd = self.proc.stdout.fileno()
+        while True:
             chunk = os.read(fd, 4096)
-            assert chunk, "menu-bar exited early"
-            BUF.extend(chunk)
-    raise AssertionError("timed out waiting for menu-bar output")
+            if not chunk:
+                break
+            self.buf.extend(chunk)
+            while b"\n" in self.buf:
+                line, _, rest = self.buf.partition(b"\n")
+                self.buf = bytearray(rest)
+                self.lines.put(line.decode(errors="replace").rstrip("\r"))
+        self.lines.put(None)
 
-
-def read_until(proc: subprocess.Popen, prefix: str, timeout: float = 15.0) -> str:
-    # The app prints its own lines (READY) beside the control replies.
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        line = read_line(proc, deadline - time.monotonic())
-        if line.startswith(prefix):
-            return line
-    raise AssertionError(f"timed out waiting for a {prefix!r} line")
+    def until(self, prefix: str, timeout: float = 15.0) -> str:
+        # The app prints its own lines (READY) beside the control replies.
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            try:
+                line = self.lines.get(timeout=max(0.0, deadline - time.monotonic()))
+            except queue.Empty:
+                break
+            assert line is not None, "menu-bar exited early"
+            if line.startswith(prefix):
+                return line
+        raise AssertionError(f"timed out waiting for a {prefix!r} line")
 
 
 def client(client_bin: Path, sock: Path, *args: str) -> dict:
@@ -65,13 +74,14 @@ def main() -> int:
         env={**os.environ, "SDL_VIDEODRIVER": "dummy", "SDL_RENDER_DRIVER": "software"},
     )
     try:
-        ready = read_until(proc, "Listening")
+        reader = LineReader(proc)
+        ready = reader.until("Listening")
         assert ready == f"Listening {sock}", ready
 
         def control(command: str) -> str:
             proc.stdin.write((command + "\n").encode())
             proc.stdin.flush()
-            reply = read_until(proc, "CONTROL")
+            reply = reader.until("CONTROL")
             assert reply.startswith("CONTROL_OK"), (command, reply)
             return reply
 
