@@ -89,8 +89,10 @@ def live_phase(app, client_bin, env, tmp, expect_status):
     try:
         reader.until(lambda l: l == f"Listening {sock}")
         b = element("notes")["bounds"]
-        send(f"click {int(b['x'] + 40)} {int(b['y'] + 18)}")
-        send("key ctrl+end")
+        # Click far to the right of the notes text (but inside the
+        # field): the hit position clamps the caret to the end of the
+        # text on every OS. No platform-specific End key.
+        send(f"click {int(b['x'] + b['width'] - 8)} {int(b['y'] + 18)}")
         send("text !")
         focus = run_client(client_bin, sock, "raw", '{"op":"focus"}')
         assert [e["role"] for e in focus["path"]] == ["notes"], focus
@@ -106,6 +108,7 @@ def live_phase(app, client_bin, env, tmp, expect_status):
                 break
             time.sleep(0.05)
         assert shape == "Move", f"chart hover shape never observed: {shape!r}"
+        assert element("notes")["text"] == "Speaker notes!", element("notes")
         el = element("export")
         run_client(client_bin, sock, "invoke", str(el["id"]), "activate")
         status = ""
