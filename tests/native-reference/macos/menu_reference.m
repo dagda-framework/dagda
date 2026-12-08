@@ -124,13 +124,7 @@ int main(int argc, const char *argv[]) {
         printf("  \"appearance\": \"%s\",\n", [appearance UTF8String]);
         printf("  \"menu_font\": {\"name\": \"%s\", \"size\": %.1f},\n",
                [[menu_font fontName] UTF8String], [menu_font pointSize]);
-        CGFloat bar_height = 0;
-        if ([bar respondsToSelector:@selector(menuBarHeight)]) {
-            bar_height = [bar menuBarHeight];
-        } else if ([NSMenu respondsToSelector:@selector(menuBarHeight)]) {
-            bar_height = [NSMenu menuBarHeight];
-        }
-        printf("  \"menu_bar_height\": %.1f,\n", bar_height);
+        printf("  \"menu_bar_height\": %.1f,\n", [bar menuBarHeight]);
         printf("  \"capture_ok\": %s\n", g_captured ? "true" : "false");
         printf("}\n");
         return g_captured ? 0 : 3;
