@@ -407,6 +407,59 @@ write_gradient :: proc(b: ^strings.Builder, frame: dagda.Frame, el: dagda.Resolv
 	strings.write_string(b, "]}")
 }
 
+// write_rgba writes {"r","g","b","a"} for c.
+write_rgba :: proc(b: ^strings.Builder, c: dagda.Color) {
+	strings.write_string(b, "{\"r\":")
+	strings.write_uint(b, uint(c.r))
+	strings.write_string(b, ",\"g\":")
+	strings.write_uint(b, uint(c.g))
+	strings.write_string(b, ",\"b\":")
+	strings.write_uint(b, uint(c.b))
+	strings.write_string(b, ",\"a\":")
+	strings.write_uint(b, uint(c.a))
+	strings.write_byte(b, '}')
+}
+
+// write_highlights adds "highlights":[{"start","end","text","background",
+// "color"?}] for a styled Label whose spans set a background (#291): the
+// resolved, non-overlapping highlight ranges as committed UTF-8 byte ranges,
+// after later spans override earlier ones. "color" is the explicit text
+// colour over the range; absent, the text uses the element's default colour.
+// Elements without highlights omit the key.
+write_highlights :: proc(b: ^strings.Builder, frame: dagda.Frame, el: dagda.Resolved_Element) {
+	st, ok := dagda.styled_text_of(frame, el.info.id)
+	if !ok || !dagda.text_style_spans_have_background(st.spans) {
+		return
+	}
+	hls := make([dynamic]dagda.Text_Highlight, 0, 16, context.temp_allocator)
+	defer delete(hls)
+	dagda.text_highlights_resolve(st.spans, &hls, context.temp_allocator)
+	strings.write_string(b, ",\"highlights\":[")
+	for hl, i in hls {
+		if i > 0 {
+			strings.write_byte(b, ',')
+		}
+		strings.write_string(b, "{\"start\":")
+		strings.write_int(b, hl.start)
+		strings.write_string(b, ",\"end\":")
+		strings.write_int(b, hl.end)
+		strings.write_string(b, ",\"text\":")
+		if hl.start >= 0 && hl.start <= hl.end && hl.end <= len(el.text) {
+			write_json_string(b, el.text[hl.start:hl.end])
+		} else {
+			write_json_string(b, "")
+		}
+		strings.write_string(b, ",\"background\":")
+		write_rgba(b, hl.background)
+		if c, has := hl.color.?; has {
+			strings.write_string(b, ",\"color\":")
+			write_rgba(b, c)
+		}
+		strings.write_byte(b, '}')
+	}
+	strings.write_byte(b, ']')
+}
+
 // write_text_path adds "text_path":{"kind","path_length","placed_width",
 // "scale","clipped","extent","canvas_extent"} when the frame carries a
 // resolved curved-text placement for this element (#277). Elements without
@@ -559,6 +612,7 @@ write_resolved_element :: proc(b: ^strings.Builder, frame: dagda.Frame, el: dagd
 	write_source(b, frame, el)
 	write_label_style(b, dagda.label_style_of(frame, el.info.id))
 	write_spelling(b, frame, el)
+	write_highlights(b, frame, el)
 	// "disabled":true only on a disabled button (#243); it offers no
 	// actions, so invoke replies Unsupported_Action. Others omit the key.
 	if el.disabled {

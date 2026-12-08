@@ -473,6 +473,10 @@ Styled_Text_Layout :: struct {
 	zoomed:              bool,
 	pre_display:         string, // owned display text of the preedit line
 	allocator:           mem.Allocator,
+	// The element's validated spans (borrowed from the frame), for the
+	// highlights painted behind the runs (#291). Highlights never change
+	// the layout, so they are resolved only when painting.
+	spans:               []dagda.Text_Style_Span,
 }
 
 @(private = "package")
@@ -1138,6 +1142,12 @@ styled_resolve_byte_style :: proc(
 	col := base_color
 	has_color := false
 	for span in spans {
+		// A background-only span (#291) leaves glyphs as they are: its
+		// edges are not style boundaries, so find highlights add no work to
+		// the layout walk beyond this check.
+		if dagda.text_style_only_background(span.style) {
+			continue
+		}
 		if span.start > offset { next_change = min(next_change, span.start) }
 		if span.start <= offset && offset < span.end {
 			next_change = min(next_change, span.end)
@@ -1383,6 +1393,7 @@ styled_text_layout_build :: proc(
 		sel_end             = clamp(sel_end, clamp(sel_start, 0, len(committed)), len(committed)),
 		preedit_caret_bytes = clamp(preedit_caret_bytes, 0, len(preedit)),
 		zoomed              = zoomed,
+		spans               = styled.spans,
 	}
 	layout.lines.allocator = allocator
 	layout.runs.allocator = allocator
@@ -1982,11 +1993,34 @@ styled_text_layout_draw :: proc(
 	draw_origin_x := layout.text_x - sx
 	draw_origin_y := layout.first_line_y - sy
 
+	// Highlights (#291), resolved once per paint: nothing to do (and no
+	// allocation) when no span sets a background.
+	highlights: [dynamic]dagda.Text_Highlight
+	hl_rects: [dynamic]Highlight_Rect
+	if dagda.text_style_spans_have_background(layout.spans) {
+		highlights = make([dynamic]dagda.Text_Highlight, 0, 16, context.temp_allocator)
+		hl_rects = make([dynamic]Highlight_Rect, 0, 16, context.temp_allocator)
+		dagda.text_highlights_resolve(layout.spans, &highlights, context.temp_allocator)
+	}
+	defer delete(highlights)
+	defer delete(hl_rects)
+
 	for line in layout.lines {
 		line_y := draw_origin_y + line.y
 		caret_h := line.max_px + 6
 		if line_y + caret_h < vis.y || line_y - 3 > vis.y + vis.height {
 			continue
+		}
+
+		// 0. Highlights: behind the glyphs, in the selection's line boxes,
+		// and under the selection painted next.
+		if len(highlights) > 0 {
+			clear(&hl_rects)
+			styled_line_highlight_rects(layout, &h.font, line, highlights[:], &hl_rects)
+			for hr in hl_rects {
+				rect := scale_frect(sdl.FRect{x = draw_origin_x + hr.x, y = draw_origin_y + hr.y, w = hr.width, h = hr.height}, scale_x, scale_y)
+				fill_rect_with_alpha(r, &rect, {hr.color.r, hr.color.g, hr.color.b, hr.color.a})
+			}
 		}
 
 		// 1. Selection highlight (focused, not composing).
@@ -2087,6 +2121,70 @@ styled_text_layout_draw :: proc(
 		caret_rect := scale_frect(sdl.FRect{x = draw_origin_x + cx, y = draw_origin_y + cy - 3, w = TEXT_EDIT_CARET_WIDTH, h = cpx + 6}, scale_x, scale_y)
 		set_edit_color(r, palette.caret)
 		sdl.RenderFillRect(r, &caret_rect)
+	}
+}
+
+// Highlight_Rect is one painted piece of a text highlight (#291), relative to
+// the layout's text origin (layout.text_x, layout.first_line_y) before
+// scrolling: one per visual span of each run a highlight covers, in the same
+// line box (line.y - 3, line.max_px + 6 tall) a selection fills.
+@(private = "package")
+Highlight_Rect :: struct {
+	x, y, width, height: f32,
+	color:               dagda.Color,
+	start, end:          int, // the committed bytes this piece paints behind
+}
+
+// styled_line_highlight_rects appends the rectangles that paint highlights
+// (sorted, non-overlapping, from dagda.text_highlights_resolve) behind the
+// committed runs of line. Geometry comes from the same shaped spans that
+// place the selection and hit-test the line, so a highlight follows wrapping
+// and bidirectional reordering exactly as the glyphs do. A preedit run is
+// not highlighted (it has its own decoration), nor is the line's newline.
+@(private = "package")
+styled_line_highlight_rects :: proc(layout: ^Styled_Text_Layout, font: ^Font, line: Styled_Line, highlights: []dagda.Text_Highlight, out: ^[dynamic]Highlight_Rect) {
+	if len(highlights) == 0 || line.run_end <= line.run_start {
+		return
+	}
+	// First highlight that ends after the line starts.
+	lo, hi := 0, len(highlights)
+	for lo < hi {
+		mid := (lo + hi) / 2
+		if highlights[mid].end <= line.byte_start { lo = mid + 1 } else { hi = mid }
+	}
+	if lo >= len(highlights) || highlights[lo].start >= line.byte_end {
+		return
+	}
+	spans := make([dynamic]Shaped_Span, 0, 4, context.temp_allocator)
+	defer delete(spans)
+	for run in layout.runs[line.run_start:line.run_end] {
+		if run.is_preedit || run.byte_end <= run.byte_start {
+			continue
+		}
+		for k := lo; k < len(highlights) && highlights[k].start < run.byte_end; k += 1 {
+			hl := highlights[k]
+			if hl.end <= run.byte_start {
+				continue
+			}
+			a, b := max(hl.start, run.byte_start), min(hl.end, run.byte_end)
+			clear(&spans)
+			if sl := styled_run_line(font, line, run); sl != nil {
+				shaped_selection_spans(sl, a - run.byte_start, b - run.byte_start, &spans)
+			} else {
+				x0 := font_measure_width_face(font, layout.committed[run.byte_start:a], run.px, run.style)
+				x1 := x0 + font_measure_width_face(font, layout.committed[a:b], run.px, run.style)
+				append(&spans, Shaped_Span{x0, x1})
+			}
+			for sp in spans {
+				if sp.x1 > sp.x0 {
+					append(out, Highlight_Rect{
+						x = line.origin_x + run.x + sp.x0, y = line.y - 3,
+						width = sp.x1 - sp.x0, height = line.max_px + 6,
+						color = hl.background, start = a, end = b,
+					})
+				}
+			}
+		}
 	}
 }
 

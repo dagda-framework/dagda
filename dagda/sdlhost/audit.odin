@@ -7,6 +7,7 @@ import "core:path/filepath"
 import "core:strings"
 import "dagda:dagda"
 import "dagda:dagda/driver"
+import sdl "vendor:sdl3"
 
 // The final-frame audit (#165, docs/verify.md).
 //
@@ -258,6 +259,136 @@ host_text_audit :: proc(h: ^Host, el: dagda.Resolved_Element, view: driver.Eleme
 	return a, true
 }
 
+// Highlight_Audit is one painted piece of a text highlight (#291) as dagda
+// verify checks it: the text colour and the highlight as they meet on screen
+// (a translucent highlight composited over the element's own backdrop), the
+// WCAG 2 contrast ratio between them, and the ratio WCAG AA asks for at the
+// run's size and weight (3 for large text, 4.5 otherwise).
+Highlight_Audit :: struct {
+	start, end: int,
+	color:      sdl.Color,
+	background: sdl.Color,
+	contrast:   f64,
+	required:   f64,
+}
+
+// relative_luminance is WCAG 2's relative luminance of an sRGB colour.
+@(private = "package")
+relative_luminance :: proc(c: sdl.Color) -> f64 {
+	linear :: proc(byte: u8) -> f64 {
+		s := f64(byte) / 255
+		return s <= 0.04045 ? s / 12.92 : math.pow((s + 0.055) / 1.055, 2.4)
+	}
+	return 0.2126*linear(c.r) + 0.7152*linear(c.g) + 0.0722*linear(c.b)
+}
+
+// contrast_ratio is WCAG 2's contrast ratio of two opaque colours, 1 to 21.
+@(private = "package")
+contrast_ratio :: proc(a, b: sdl.Color) -> f64 {
+	la, lb := relative_luminance(a) + 0.05, relative_luminance(b) + 0.05
+	return max(la, lb) / min(la, lb)
+}
+
+// composite_over paints top over an opaque under (source-over), opaque result.
+@(private = "package")
+composite_over :: proc(top, under: sdl.Color) -> sdl.Color {
+	if top.a == 255 {
+		return top
+	}
+	a := f64(top.a) / 255
+	mixc :: proc(t, u: u8, a: f64) -> u8 {
+		return u8(math.round(f64(t) * a + f64(u) * (1 - a)))
+	}
+	return {mixc(top.r, under.r, a), mixc(top.g, under.g, a), mixc(top.b, under.b, a), 255}
+}
+
+// host_text_colors is the default text colour of the Label el and the opaque
+// colour its text is painted over, as label_draw and text_edit_draw choose
+// them (a gradient backdrop is approximated by the plain fill).
+@(private = "package")
+host_text_colors :: proc(h: ^Host, el: dagda.Resolved_Element) -> (text, backdrop: sdl.Color) {
+	pal := host_palette(h)
+	page := to_sdl_color(pal.background.? or_else dagda.Color{22, 25, 32, 255})
+	if h.frame.has_canvas && !el.window_overlay {
+		page = to_sdl_color(pal.sheet.? or_else dagda.Color{26, 31, 42, 255})
+	}
+	page.a = 255
+	if text_edit_is_target(h.app.text_edit, h.app.editable_text_targets, el.info.id) {
+		focused := h.text_edit.focused && h.text_edit.active_id == el.info.id
+		base_bg := focused ? sdl.Color{34, 41, 56, 255} : sdl.Color{31, 36, 47, 255}
+		field: Field_Editing_Colors
+		for entry in h.app.field_editing_colors {
+			if entry.id == el.info.id && (entry.text != nil || entry.background != nil || entry.border != nil) {
+				field = entry
+				break
+			}
+		}
+		palette := editing_field_palette(host_editing_colors(h), LABEL_TEXT_COLOR, base_bg, field)
+		return palette.text, composite_over(palette.background, page)
+	}
+	style := dagda.label_style_of(h.frame, el.info.id)
+	text = LABEL_TEXT_COLOR
+	if c, ok := pal.label_text.?; ok { text = to_sdl_color(c) }
+	if c, ok := style.color.?; ok { text = to_sdl_color(c) }
+	backdrop = page
+	if (style.box.? or_else .Box) == .Box {
+		backdrop = composite_over(to_sdl_color(pal.label_fill.? or_else dagda.Color{31, 36, 47, 255}), page)
+	}
+	return
+}
+
+// host_highlight_audit appends one Highlight_Audit per run piece of each
+// highlight of the styled Label el (#291), measured from the same layout the
+// host paints, so each piece has a single text colour, size and weight.
+// Curved text paints no highlights and reports none.
+@(private = "package")
+host_highlight_audit :: proc(h: ^Host, el: dagda.Resolved_Element, out: ^[dynamic]Highlight_Audit) {
+	if el.kind != .Label || len(el.text) == 0 {
+		return
+	}
+	rich, has_rich := dagda.styled_text_of(h.frame, el.info.id)
+	if !has_rich || !dagda.text_style_spans_have_background(rich.spans) {
+		return
+	}
+	if _, is_path := dagda.text_path_of(h.frame, el.info.id); is_path {
+		return
+	}
+	hls := make([dynamic]dagda.Text_Highlight, 0, 16, context.temp_allocator)
+	defer delete(hls)
+	dagda.text_highlights_resolve(rich.spans, &hls, context.temp_allocator)
+	if len(hls) == 0 {
+		return
+	}
+	text_col, backdrop := host_text_colors(h, el)
+	layout := styled_text_layout_build(&h.font, h.frame, el.bounds, el.text, rich, text_col)
+	defer styled_text_layout_destroy(&layout)
+	for run in layout.runs {
+		if run.is_preedit {
+			continue
+		}
+		for hl in hls {
+			a, b := max(hl.start, run.byte_start), min(hl.end, run.byte_end)
+			if a >= b {
+				continue
+			}
+			bg := composite_over(to_sdl_color(hl.background), backdrop)
+			fg := composite_over(run.color, bg)
+			bold := run.style.style == .Bold || run.style.style == .Bold_Italic
+			// WCAG large text: 18pt (24 logical points), or 14pt (18.67) bold.
+			large := run.px >= 24 || (bold && run.px >= 18.66)
+			piece := Highlight_Audit{start = a, end = b, color = fg, background = bg, contrast = contrast_ratio(fg, bg), required = large ? 3 : 4.5}
+			if n := len(out); n > 0 {
+				last := &out[n - 1]
+				if last.end == a && last.color == piece.color && last.background == piece.background && last.required == piece.required {
+					last.end = b
+					continue
+				}
+			}
+			append(out, piece)
+		}
+	}
+}
+
 // a11y_is_interactive reports whether a person can operate an element: it
 // takes an action, is an editable field, or is a toggle.
 @(private = "file")
@@ -362,6 +493,9 @@ write_audit :: proc(h: ^Host, b: ^strings.Builder, script: ^Final_Script_Status 
 		driver.write_json_string(b, el.text)
 		fmt.sbprintf(b, `,"drawn":%v,`, view.visible)
 		audit_write_a11y(b, a11y_resolve_element(h, el))
+		if view.visible {
+			audit_write_highlights(h, b, el)
+		}
 		strings.write_string(b, `,"text_fit":`)
 		if a, measured := host_text_audit(h, el, view); measured {
 			strings.write_string(b, `{"intent":`)
@@ -432,6 +566,36 @@ write_audit :: proc(h: ^Host, b: ^strings.Builder, script: ^Final_Script_Status 
 	}
 	strings.write_string(b, "]}\n")
 	return true
+}
+
+// audit_write_highlights adds "highlights":[{"start","end","color",
+// "background","contrast","required"}] for an element whose text has
+// highlights (#291); others omit the key.
+@(private = "file")
+audit_write_highlights :: proc(h: ^Host, b: ^strings.Builder, el: dagda.Resolved_Element) {
+	pieces := make([dynamic]Highlight_Audit, 0, 16, context.temp_allocator)
+	defer delete(pieces)
+	host_highlight_audit(h, el, &pieces)
+	if len(pieces) == 0 {
+		return
+	}
+	strings.write_string(b, `,"highlights":[`)
+	for p, i in pieces {
+		if i > 0 {
+			strings.write_byte(b, ',')
+		}
+		strings.write_string(b, `{"start":`)
+		strings.write_int(b, p.start)
+		strings.write_string(b, `,"end":`)
+		strings.write_int(b, p.end)
+		strings.write_string(b, `,"color":`)
+		driver.write_rgba(b, {p.color.r, p.color.g, p.color.b, p.color.a})
+		strings.write_string(b, `,"background":`)
+		driver.write_rgba(b, {p.background.r, p.background.g, p.background.b, p.background.a})
+		// Rounded down, so a ratio just under what is required never reads as enough.
+		fmt.sbprintf(b, `,"contrast":%.2f,"required":%.1f}`, math.floor(p.contrast * 100) / 100, p.required)
+	}
+	strings.write_byte(b, ']')
 }
 
 // host_write_final_frame writes frame.png, tree.json and audit.json for the

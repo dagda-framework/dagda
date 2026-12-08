@@ -1,6 +1,7 @@
 package dagda
 
 import "core:math"
+import "core:slice"
 import "core:unicode/utf8"
 
 // Text_Style describes optional inline character formatting on a committed
@@ -24,6 +25,16 @@ import "core:unicode/utf8"
 // font's fallback chain, so text never goes missing. Bold and italic pick
 // the family's bold and italic faces, or its regular face when it has none.
 // The string is borrowed like the span itself.
+//
+// background (#291) paints a highlight behind the run's glyphs, such as a
+// find match or a highlighter pen. It never changes layout: wrapping, glyph
+// positions, hit-testing and the caret are the same with or without it, so
+// an app can change highlights on every rebuild (a find bar updating as the
+// person types) without remeasuring text. It fills the same line boxes a
+// selection fills, and an active selection paints on top of it. A later
+// span with a fully transparent background (alpha 0) removes an earlier
+// span's highlight from its range. Curved text (App.text_paths) does not
+// paint backgrounds.
 Text_Style :: struct {
 	bold:        Maybe(bool),
 	italic:      Maybe(bool),
@@ -31,6 +42,7 @@ Text_Style :: struct {
 	font_size:   Maybe(f32),
 	color:       Maybe(Color),
 	font_family: Maybe(string),
+	background:  Maybe(Color),
 }
 
 // Text_Style_Span applies style to committed UTF-8 byte range [start, end).
@@ -118,7 +130,126 @@ text_style_is_set :: proc(s: Text_Style) -> bool {
 	_, has_size := text_style_font_size(s)
 	_, has_color := s.color.?
 	_, has_family := text_style_font_family(s)
-	return has_bold || has_italic || has_underline || has_size || has_color || has_family
+	_, has_background := s.background.?
+	return has_bold || has_italic || has_underline || has_size || has_color || has_family || has_background
+}
+
+// Text_Highlight is one resolved background range of styled text (#291):
+// committed UTF-8 bytes [start, end) painted with background. color is the
+// explicit text colour over the whole range, or nil where the text uses the
+// element's default colour. Ranges are sorted, do not overlap, and are split
+// wherever the background or the explicit text colour changes.
+Text_Highlight :: struct {
+	start:      int,
+	end:        int,
+	background: Color,
+	color:      Maybe(Color),
+}
+
+// text_style_only_background reports whether s sets a background and no
+// field that affects the glyphs (bold, italic, underline, a valid font size,
+// colour or a non-blank family). Such a span never changes a run's glyph
+// style, so glyph layout skips it: its boundaries are not style boundaries.
+text_style_only_background :: proc(s: Text_Style) -> bool {
+	if _, has := s.background.?; !has {
+		return false
+	}
+	glyph := s
+	glyph.background = nil
+	return !text_style_is_set(text_style_sanitize(glyph))
+}
+
+// text_style_spans_have_background reports whether any span sets a
+// background, so callers can skip highlight work for unhighlighted text.
+text_style_spans_have_background :: proc(spans: []Text_Style_Span) -> bool {
+	for sp in spans {
+		if _, ok := sp.style.background.?; ok {
+			return true
+		}
+	}
+	return false
+}
+
+// text_highlights_resolve appends the highlight ranges of spans to out,
+// applying the span override rule (a later span's explicit background or
+// colour wins over an earlier one's). spans are expected to be validated
+// (Frame.styled_texts holds validated spans). A range whose winning
+// background is fully transparent is not a highlight. Costs nothing when no
+// span sets a background. Otherwise, for n spans that set a background or a
+// colour, O(n log n + n*k), where k is the most of them covering any one
+// byte: the sort, plus a scan of the spans covering each boundary. Disjoint
+// find matches (k <= 2, with a colour span over each) are O(n log n).
+// Scratch memory comes from scratch and is freed before returning.
+text_highlights_resolve :: proc(spans: []Text_Style_Span, out: ^[dynamic]Text_Highlight, scratch := context.allocator) {
+	if !text_style_spans_have_background(spans) {
+		return
+	}
+	first := len(out)
+	Event :: struct {
+		pos:   int,
+		index: int,
+	}
+	events := make([dynamic]Event, 0, 2 * len(spans), scratch)
+	defer delete(events)
+	for sp, i in spans {
+		_, has_bg := sp.style.background.?
+		_, has_col := sp.style.color.?
+		if (has_bg || has_col) && sp.start < sp.end {
+			append(&events, Event{sp.start, i}, Event{sp.end, i})
+		}
+	}
+	slice.sort_by(events[:], proc(a, b: Event) -> bool { return a.pos < b.pos })
+	// Spans covering the current position, by index (the last one wins).
+	active := make([dynamic]int, 0, 8, scratch)
+	defer delete(active)
+	for e := 0; e < len(events); {
+		pos := events[e].pos
+		for e < len(events) && events[e].pos == pos {
+			idx := events[e].index
+			sp := spans[idx]
+			if sp.start == pos {
+				append(&active, idx)
+			} else {
+				for a, k in active {
+					if a == idx {
+						ordered_remove(&active, k)
+						break
+					}
+				}
+			}
+			e += 1
+		}
+		if e >= len(events) || len(active) == 0 {
+			continue
+		}
+		next := events[e].pos
+		bg_idx, col_idx := -1, -1
+		for a in active {
+			if _, ok := spans[a].style.background.?; ok && a > bg_idx { bg_idx = a }
+			if _, ok := spans[a].style.color.?; ok && a > col_idx { col_idx = a }
+		}
+		if bg_idx < 0 {
+			continue
+		}
+		bg := spans[bg_idx].style.background.?
+		if bg.a == 0 {
+			continue
+		}
+		col: Maybe(Color)
+		if col_idx >= 0 {
+			col = spans[col_idx].style.color.?
+		}
+		if n := len(out); n > first {
+			last := &out[n - 1]
+			lc, lhas := last.color.?
+			cc, chas := col.?
+			if last.end == pos && last.background == bg && lhas == chas && (!lhas || lc == cc) {
+				last.end = next
+				continue
+			}
+		}
+		append(out, Text_Highlight{start = pos, end = next, background = bg, color = col})
+	}
 }
 
 // text_style_span_valid reports whether span names a non-empty grapheme-aligned

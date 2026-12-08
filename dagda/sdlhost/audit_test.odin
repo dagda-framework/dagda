@@ -78,7 +78,12 @@ test_audit_measures_text_and_names :: proc(t: ^testing.T) {
 	h: Host
 	editable := [?]dagda.Object_Id{5}
 	styles := [?]dagda.Label_Style_Entry{{id = 3, style = {align = .Left}}}
-	spans := [?]dagda.Text_Style_Span{{start = 0, end = 4, style = {bold = true}}, {start = 0, end = 12, style = {font_size = 48}}}
+	spans := [?]dagda.Text_Style_Span{
+		{start = 0, end = 4, style = {bold = true}},
+		{start = 0, end = 12, style = {font_size = 48}},
+		// Near-white on yellow (#291): measured, and far below 3:1.
+		{start = 5, end = 7, style = {background = dagda.Color{255, 255, 0, 255}, color = dagda.Color{250, 250, 250, 255}}},
+	}
 	rich := [?]dagda.Styled_Text_Entry{{id = 4, spans = spans[:]}}
 	nodes := [?]Accessibility_Node{{id = 5, name = "Notes"}, {id = 7, role = .Label, name = "Go"}}
 	h.app = App{
@@ -136,6 +141,20 @@ test_audit_measures_text_and_names :: proc(t: ^testing.T) {
 	testing.expect_value(t, rich_el["text_fit"].(json.Object)["intent"].(json.String), "fit")
 	testing.expectf(t, at_right(rich_el) > 30, "rich label overflows by %v", at_right(rich_el))
 	testing.expectf(t, at_num(rich_el["text_fit"].(json.Object)["px"]) == 48, "rich label measured at its span's size, not %v", rich_el["text_fit"].(json.Object)["px"])
+	// Its highlight is reported with the contrast verify checks (#291);
+	// labels without highlights have no "highlights" key.
+	hls := rich_el["highlights"].(json.Array)
+	if testing.expect_value(t, len(hls), 1) {
+		hl := hls[0].(json.Object)
+		testing.expect_value(t, hl["start"].(json.Integer), 5)
+		testing.expect_value(t, hl["end"].(json.Integer), 7)
+		testing.expect_value(t, at_num(hl["required"]), 3)
+		testing.expectf(t, at_num(hl["contrast"]) < 1.2, "contrast %v", hl["contrast"])
+		bg := hl["background"].(json.Object)
+		testing.expect(t, bg["r"].(json.Integer) == 255 && bg["g"].(json.Integer) == 255 && bg["b"].(json.Integer) == 0)
+	}
+	_, fits_has := fits["highlights"]
+	testing.expect(t, !fits_has)
 	// An editable field scrolls: measured, but intentional.
 	field := at_find(els, 5)
 	testing.expect_value(t, field["text_fit"].(json.Object)["intent"].(json.String), "scrolls")

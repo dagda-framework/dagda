@@ -22,8 +22,9 @@ In one run it:
    at normal and the largest supported text scale** (4.0): by default 2 × 3 ×
    2 = 12 configurations per test;
 4. checks **the frame each run ends on**: every interactive element has a
-   platform accessibility role and name, and no text is clipped or
-   overflows the box it is painted in;
+   platform accessibility role and name, no text is clipped or
+   overflows the box it is painted in, and highlighted text is readable on
+   its highlight;
 5. writes **one report**: `report.json`, a short `summary.txt` (also printed),
    and the capture, tree and audit of every run, linked from both.
 
@@ -77,7 +78,7 @@ writes three files for the frame the run ends on:
 | --- | --- |
 | `frame.png` | the window, as `capture` returns it ([capture](capture.md)) |
 | `tree.json` | the driver tree, as `tree` returns it |
-| `audit.json` | the appearance the app actually ran with, the script's progress (`steps`, `completed`, `passed`), and per element its accessibility `role`, `name`, `interactive` and `states`, and `text_fit`: where its text is laid out, the box it can be seen in, and how far it reaches past each side |
+| `audit.json` | the appearance the app actually ran with, the script's progress (`steps`, `completed`, `passed`), and per element its accessibility `role`, `name`, `interactive` and `states`, and `text_fit`: where its text is laid out, the box it can be seen in, and how far it reaches past each side; for styled text with highlights (#291), `highlights`: each painted piece's bytes, text and background colour as they meet on screen, their `contrast` and the `required` ratio |
 
 A run **passes** only when the app exits 0, all three files are there,
 the two JSON files parse, `frame.png` decodes completely (every chunk, the
@@ -99,6 +100,7 @@ report links instead.
 | `text_overflow` | an element's text reaches past its own box by more than 0.5 points: painted past the edge, or cut off by the label's interior clip |
 | `text_clipped` | the text fits its box, but the window, the canvas edge, a zoom region or a scroll viewport cuts it (`clipped_by` says which) |
 | `text_unverified` | the host cannot measure this text (rotated labels), so it is not assumed to fit |
+| `text_contrast` | highlighted text (a `Text_Style.background`, [styled-text.md](styled-text.md#highlights-background-colour)) is below WCAG AA contrast on its highlight: 4.5:1, or 3:1 for large text (24 points, or 18.66 bold). Each `seen` entry has the worst piece's `contrast`, `required`, `start` and `end` |
 
 The host measures text with the same geometry it paints it with
 (`label_draw`, `button_draw`, the editable field layouts and, for rich text,
@@ -200,12 +202,16 @@ range.
 - **Final frame only.** Each test is checked where it ends. A label clipped
   only in the middle of a script is not seen unless a test ends there.
 - **Rotated text** is not measured (`text_unverified`).
-- Height is not varied, and contrast and reduced motion are left at their
-  defaults.
+- **Contrast** is checked for highlighted text only: the text colour on
+  its highlight, with a translucent highlight composited over the
+  element's own fill (a gradient fill counts as its plain fill). Other text
+  is not contrast-checked yet.
+- Height is not varied, and the high-contrast setting and reduced motion
+  are left at their defaults.
 
 `tests/verify/verify_test.py` runs all of this in CI: the example in every
 configuration, the deliberately clipped label failing and then allowed,
 the fixture's early exit, a final capture damaged four ways after the app
 wrote it, an unnamed button with an ID above 2^53, rich text
-that does not fit, a compile error, colliding test names, a `dagda.json`
+that does not fit, unreadable highlights in examples/find-highlights, a compile error, colliding test names, a `dagda.json`
 project's root tests, and output that never touches existing files.

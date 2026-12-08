@@ -502,6 +502,15 @@ jobs:
           SDL_VIDEODRIVER=dummy python3 examples/paragraph-indents/tests/e2e_paragraph_indents.py
           SDL_VIDEODRIVER=offscreen python3 examples/paragraph-indents/tests/e2e_paragraph_indents.py
 
+      - name: Run the find highlights acceptance test (#291)
+        env:
+          SDL_AUDIODRIVER: dummy
+        run: |
+          ./scripts/odin.sh check examples/find-highlights -collection:dagda=. -target:darwin_arm64
+          ./scripts/odin.sh check examples/find-highlights -collection:dagda=. -target:windows_amd64
+          SDL_VIDEODRIVER=dummy python3 examples/find-highlights/tests/e2e_find_highlights.py
+          SDL_VIDEODRIVER=offscreen python3 examples/find-highlights/tests/e2e_find_highlights.py
+
       - name: Run the font families acceptance test
         env:
           SDL_AUDIODRIVER: dummy

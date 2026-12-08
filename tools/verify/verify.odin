@@ -109,6 +109,7 @@ Check :: enum {
 	Text_Overflow,
 	Text_Clipped,
 	Text_Unverified,
+	Text_Contrast,
 }
 
 CHECK_NAMES := [Check]string {
@@ -119,12 +120,16 @@ CHECK_NAMES := [Check]string {
 	.Text_Overflow      = "text_overflow",
 	.Text_Clipped       = "text_clipped",
 	.Text_Unverified    = "text_unverified",
+	.Text_Contrast      = "text_contrast",
 }
 
 Seen :: struct {
 	run:      int,
 	overflow: [4]f64, // left, right, top, bottom
 	clipped_by: string,
+	contrast: f64, // text_contrast: the worst ratio found in this run
+	required: f64, // text_contrast: the ratio WCAG AA asks for there
+	range:    [2]int, // text_contrast: the committed bytes of that piece
 }
 
 Finding :: struct {
@@ -839,6 +844,24 @@ check_audit :: proc(s: ^State, ri: int, audit: json.Value, tree: json.Value) {
 				append(&f.seen, Seen{run = ri})
 			}
 		}
+		// Highlighted text (#291): the text colour on its highlight, as the
+		// host painted them, must meet WCAG AA. The worst piece is reported.
+		worst := -1
+		hls := arr(el["highlights"])
+		for hv, k in hls {
+			hl := obj(hv)
+			if num(hl["contrast"]) < num(hl["required"]) && (worst < 0 || num(hl["contrast"]) < num(obj(hls[worst])["contrast"])) {
+				worst = k
+			}
+		}
+		if worst >= 0 {
+			hl := obj(hls[worst])
+			f := finding(s, .Text_Contrast, run.test, key, el, tree_els[id])
+			if len(f.message) == 0 {
+				f.message = "highlighted text is hard to read: its colour on the highlight background is below WCAG AA contrast"
+			}
+			append(&f.seen, Seen{run = ri, contrast = num(hl["contrast"]), required = num(hl["required"]), range = {int(num(hl["start"])), int(num(hl["end"]))}})
+		}
 		fit, has_fit := el["text_fit"].(json.Object)
 		if !has_fit {
 			continue
@@ -1132,6 +1155,9 @@ report_json :: proc(s: ^State, built: bool) -> string {
 				w_f32(&b, f32(seen.overflow[3]))
 				w(&b, "}")
 			}
+			if f.check == .Text_Contrast {
+				fmt.sbprintf(&b, `,"contrast":%.2f,"required":%.1f,"start":%d,"end":%d`, seen.contrast, seen.required, seen.range[0], seen.range[1])
+			}
 			w(&b, "}")
 		}
 		w(&b, "]}")
@@ -1238,6 +1264,10 @@ summary_text :: proc(s: ^State, built: bool) -> string {
 			if f.check == .Text_Overflow || f.check == .Text_Clipped {
 				o := f.seen[0].overflow
 				fmt.sbprintf(&b, "  past the box by left %.1f, right %.1f, top %.1f, bottom %.1f points\n", o[0], o[1], o[2], o[3])
+			}
+			if f.check == .Text_Contrast {
+				sn := f.seen[0]
+				fmt.sbprintf(&b, "  contrast %.2f:1 where %.1f:1 is required, bytes %d..%d\n", sn.contrast, sn.required, sn.range[0], sn.range[1])
 			}
 		}
 	}
