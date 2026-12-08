@@ -187,6 +187,7 @@ request_text_focus :: proc(id: dagda.Object_Id) -> bool {
 	// is refused there while one that closes it can still move focus out.
 	h.has_focus_request = true
 	h.focus_request_id = id
+	h.focus_request_any = false
 	return true
 }
 
@@ -199,6 +200,11 @@ host_apply_focus_request :: proc(h: ^Host) {
 	}
 	h.has_focus_request = false
 	id := h.focus_request_id
+	if h.focus_request_any {
+		h.focus_request_any = false
+		_, _ = host_focus_apply(h, id)
+		return
+	}
 	te := &h.text_edit
 	if dagda.is_composing(&te.session) {
 		return

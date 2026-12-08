@@ -994,6 +994,9 @@ Host :: struct {
 	// under the same callback-scope lifetime as has_focus_restore.
 	has_focus_request:   bool,
 	focus_request_id:    dagda.Object_Id,
+	// The queued request is request_focus (#284): any focusable element or
+	// scope, not only a field.
+	focus_request_any:   bool,
 	focus_restore_scope: bool,
 	label_styles:         [dynamic]dagda.Label_Style_Entry, // backs frame.label_styles
 	toggle_buttons:       [dynamic]dagda.Toggle_Button,     // backs frame.toggle_buttons
