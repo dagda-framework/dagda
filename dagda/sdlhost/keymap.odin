@@ -746,12 +746,46 @@ keymap_handle_early :: proc(h: ^Host, ev: ^sdl.Event) -> (consumed: bool, rebuil
 	return false, false
 }
 
-// keymap_scoped_stroke reports the chords #251 lets an app claim before
-// default focus traversal and focused-text handling: Tab / Shift+Tab and
-// Ctrl+Enter (Cmd+Enter on any platform that sends it). Alt chords and
-// every other key are never scoped.
+// keymap_id_has_context reports whether id itself is named as context_name in
+// App.key_contexts (as opposed to inheriting context_name from an enclosing
+// focus scope).
+@(private = "package")
+keymap_id_has_context :: proc(h: ^Host, id: dagda.Object_Id, context_name: string) -> bool {
+	if id == 0 || len(context_name) == 0 {
+		return false
+	}
+	for kc in h.app.key_contexts {
+		if kc.id == id && kc.name == context_name {
+			return true
+		}
+	}
+	return false
+}
+
+// keymap_field_scoped_stroke reports the focused-field chords (#289) an app
+// can claim through a key_contexts binding before text editing handles them:
+// unmodified Escape, Enter, and Shift+Enter.
+@(private = "package")
+keymap_field_scoped_stroke :: proc(ks: dagda.Keystroke) -> bool {
+	switch ks.key {
+	case "escape":
+		return ks.mods == {}
+	case "enter":
+		return ks.mods == {} || ks.mods == {.Shift}
+	}
+	return false
+}
+
+// keymap_scoped_stroke reports the chords #251 and #289 let an app claim
+// before default focus traversal and focused-text handling: Tab / Shift+Tab,
+// Ctrl+Enter (Cmd+Enter on any platform that sends it), and — inside a focused
+// field — unmodified Escape, Enter, and Shift+Enter. Alt chords and every
+// other key are never scoped.
 @(private = "package")
 keymap_scoped_stroke :: proc(ks: dagda.Keystroke) -> bool {
+	if keymap_field_scoped_stroke(ks) {
+		return true
+	}
 	switch ks.key {
 	case "tab":
 		return ks.mods == {} || ks.mods == {.Shift}
@@ -761,14 +795,16 @@ keymap_scoped_stroke :: proc(ks: dagda.Keystroke) -> bool {
 	return false
 }
 
-// keymap_handle_scoped runs after menus, popups and spelling (which keep
-// precedence) and before focused-text handling, focus traversal and the
-// late keymap. It performs only a complete single-stroke binding for a
-// scoped chord that is active in the current focus contexts; anything
-// else — no binding, a binding inactive in this context, a longer
-// sequence, an active IME composition, or a pending sequence — falls
-// through untouched, so unclaimed Tab keeps traversal and multiline
-// indentation and unclaimed Ctrl+Enter keeps its text behaviour.
+// keymap_handle_scoped runs after menus, popups, tooltips, KeyTips, command
+// palette, pointer cancel and spelling (which keep precedence) and before
+// focused-text handling, focus traversal and the late keymap. It performs only
+// a complete single-stroke binding for a scoped chord that is active in the
+// current focus contexts; anything else — no binding, a binding inactive in
+// this context, a longer sequence, an active IME composition, an active text
+// drag on Escape, or a pending sequence — falls through untouched, so
+// unclaimed Tab keeps traversal and multiline indentation, unclaimed
+// Ctrl+Enter keeps its text behaviour, and unclaimed Escape / Enter /
+// Shift+Enter keep their text and button behaviour.
 @(private = "package")
 keymap_handle_scoped :: proc(h: ^Host, ev: ^sdl.Event) -> (consumed: bool, rebuild: bool) {
 	if ev.type != .KEY_DOWN || len(keymap_index(h).bindings) == 0 {
@@ -781,9 +817,37 @@ keymap_handle_scoped :: proc(h: ^Host, ev: ^sdl.Event) -> (consumed: bool, rebui
 	if !named || !keymap_scoped_stroke(ks) {
 		return false, false
 	}
+	field_scoped := keymap_field_scoped_stroke(ks)
+	if field_scoped {
+		// Field-scoped Escape, Enter and Shift+Enter (#289) only intercept
+		// inside a focused text field. Unfocused fields and focused buttons
+		// fall through to button activation and the late keymap unchanged.
+		if !h.text_edit.focused {
+			return false, false
+		}
+		// Escape cancels an active text drag before reaching any app binding.
+		if ks.key == "escape" && h.text_edit.dragging {
+			return false, false
+		}
+	}
 	r := keymap_lookup_event(h, ks, keymap_action_known)
 	if !r.exact || r.binding.keys.count != 1 {
 		return false, false
+	}
+	if field_scoped {
+		// Require an explicit key_contexts binding so unscoped global Escape
+		// or Enter bindings never hijack a focused text field.
+		if len(r.binding.key_context) == 0 {
+			return false, false
+		}
+		// In a multiline field, Enter and Shift+Enter keep paragraph insertion
+		// unless the app explicitly attached the matched context to the
+		// multiline field itself.
+		if ks.key == "enter" &&
+		   text_edit_is_multiline(h.app.text_edit, h.app.editable_text_targets, h.app.multiline_text_targets, h.text_edit.active_id) &&
+		   !keymap_id_has_context(h, h.text_edit.active_id, r.binding.key_context) {
+			return false, false
+		}
 	}
 	return keymap_run_binding(h, r.binding, ev.key.repeat)
 }
