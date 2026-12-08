@@ -717,20 +717,31 @@ tab_context_make :: proc(tabs: dagda.Paragraph_Tabs, canvas_scale: f32, rtl: boo
 	return {stops = stops[:], default_px = tabs.default_interval * canvas_scale, rtl = rtl, first_ind = first_ind, rest_ind = rest_ind, view_w = view_w}
 }
 
-// tab_pick returns the smallest positive tab advance at pen_start
-// (start coordinates) across the explicit stops (prefixes[i] is the
-// decimal prefix width for stops[i]) and then the default grid.
+// tab_pick returns the advance to the FIRST eligible stop in
+// position order (stops sorted ascending by position, input order
+// kept among equals): the first stop whose field would start after
+// the current pen, so a later stop can never leapfrog an earlier
+// eligible one. A stop whose aligned field would start at or before
+// the pen (overlapping the prefix) is not eligible. When no explicit
+// stop is eligible, the default-interval grid is tried.
 @(private = "file")
 tab_pick :: proc(stops: []Tab_Stop_Px, prefixes: []f32, default_px, pen_start, fw: f32) -> (tab_w: f32, ok: bool) {
-	best := max(f32)
-	for stop, i in stops {
-		prefix := stop.align == .Decimal ? prefixes[i] : fw
-		if w := tab_field_start(stop, fw, prefix) - pen_start; w > 0.01 && w < best {
-			best = w
+	ordered := make([dynamic]int, 0, len(stops), context.temp_allocator)
+	defer delete(ordered)
+	for i in 0 ..< len(stops) {
+		append(&ordered, i)
+	}
+	for i in 1 ..< len(ordered) {
+		for j := i; j > 0 && stops[ordered[j - 1]].position > stops[ordered[j]].position; j -= 1 {
+			ordered[j - 1], ordered[j] = ordered[j], ordered[j - 1]
 		}
 	}
-	if best < max(f32) {
-		return best, true
+	for idx in ordered {
+		stop := stops[idx]
+		prefix := stop.align == .Decimal ? prefixes[idx] : fw
+		if w := tab_field_start(stop, fw, prefix) - pen_start; w > 0.01 {
+			return w, true
+		}
 	}
 	if default_px > 0 {
 		k := int(pen_start / default_px) + 1

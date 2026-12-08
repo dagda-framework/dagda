@@ -288,3 +288,32 @@ test_paragraph_tabs_decimal_preedit_composition :: proc(t: ^testing.T) {
 	cx, _, _, _, _ := styled_layout_caret(&layout, &h.font, len("Q3\t1"))
 	testing.expect(t, cx >= 0 && cx <= layout.view_w + 40)
 }
+
+@(test)
+test_paragraph_tabs_first_eligible_stop_wins :: proc(t: ^testing.T) {
+	sync.mutex_guard(&sdl_test_mu)
+	if !sdl.Init({.VIDEO}) { return }
+	// Q3\t€48.70 with stops 100 Left then 140 Right: the field starts
+	// at the FIRST eligible stop (100), even though the later Right
+	// stop's computed advance is smaller. Same result when the input
+	// list is reversed (selection is by position, not list order).
+	for reversed in ([?]bool{false, true}) {
+		f: PT_Field
+		f.text = "Q3\t\u20ac48.70"
+		if reversed {
+			append(&f.stops, dagda.Tab_Stop{position = 140, align = .Right})
+			append(&f.stops, dagda.Tab_Stop{position = 100, align = .Left})
+		} else {
+			append(&f.stops, dagda.Tab_Stop{position = 100, align = .Left})
+			append(&f.stops, dagda.Tab_Stop{position = 140, align = .Right})
+		}
+		append(&f.tabs, dagda.Paragraph_Tabs{id = 1, paragraph = 0, stops = f.stops[:], default_interval = 80})
+		h: Host
+		if !pt_host(t, &f, &h) { return }
+		layout := pt_layout(t, &h)
+		field_x, _, _, _, _ := styled_layout_caret(&layout, &h.font, 3)
+		testing.expectf(t, math.abs(field_x - 100) <= 1.5, "reversed=%v: field starts at %v, want 100", reversed, field_x)
+		styled_text_layout_destroy(&layout)
+		pt_destroy(&f, &h)
+	}
+}
