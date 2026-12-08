@@ -4278,7 +4278,8 @@ test_host_draw_2x_canvas_clip_pixel_centers :: proc(t: ^testing.T) {
 
 	letterbox := [3]u8{14, 16, 22}
 	sheet := [3]u8{26, 31, 42}
-	button_fill := [3]u8{52, 108, 194}
+	pd_fill := platform_defaults(host_platform_kind(), false).button_fill
+	button_fill := [3]u8{pd_fill.r, pd_fill.g, pd_fill.b}
 
 	// Overflowing button at physical x=200 (after editable field restored its nested clip):
 	testing.expect_value(t, read_rgb(cap, 200, 90), letterbox)

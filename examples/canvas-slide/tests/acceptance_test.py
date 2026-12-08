@@ -33,8 +33,17 @@ ODIN = ROOT / "scripts" / "odin.sh"
 
 LETTERBOX_RGB = (14, 16, 22)
 SHEET_RGB = (26, 31, 42)
-IDLE_CARD_RGB = (52, 108, 194)
-HOVER_CARD_RGB = (64, 124, 214)
+# Unstyled button colours follow the platform defaults (#171,
+# dagda/sdlhost/platform_palette.odin); headless runs use the dark row.
+if sys.platform == "darwin":
+    IDLE_CARD_RGB = (63, 63, 66)
+    HOVER_CARD_RGB = (74, 74, 79)
+elif sys.platform == "win32":
+    IDLE_CARD_RGB = (45, 45, 45)
+    HOVER_CARD_RGB = (56, 56, 56)
+else:
+    IDLE_CARD_RGB = (52, 108, 194)
+    HOVER_CARD_RGB = (64, 124, 214)
 UNDERLINE_RGB = (255, 206, 84)
 PREEDIT_BG_RGB = (75, 82, 95)
 SEL_BG_RGB = (116, 122, 134)

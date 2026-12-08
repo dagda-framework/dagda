@@ -16,6 +16,7 @@ import os
 import runpy
 import select
 import subprocess
+import sys
 import tempfile
 import time
 from pathlib import Path
@@ -161,7 +162,9 @@ def run_e2e(app_bin, client_bin, driver_name):
             mixed_fill = read_bmp_pixel(bmp_mixed, 30, 30)
             mixed_left = read_bmp_pixel(bmp_mixed, 26, 60)
             mixed_mid = read_bmp_pixel(bmp_mixed, 80, 60)
-            assert plain_rgb == (52, 108, 194), plain_rgb
+            # Unstyled button fill follows the platform defaults (#171).
+            plain_expected = (63, 63, 66) if sys.platform == "darwin" else (45, 45, 45) if sys.platform == "win32" else (52, 108, 194)
+            assert plain_rgb == plain_expected, plain_rgb
             assert mixed_fill == (78, 66, 118), mixed_fill
             assert mixed_left == mixed_fill, (mixed_left, mixed_fill)
             assert mixed_mid == (222, 200, 255), mixed_mid

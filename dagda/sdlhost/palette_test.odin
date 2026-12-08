@@ -57,6 +57,14 @@ test_button_styles_resolve_per_rebuild :: proc(t: ^testing.T) {
 	testing.expect(t, !has5)
 }
 
+// The default button colour a test should expect: the platform row's
+// dark-scheme fill (#171), since headless tests run the dark scheme.
+@(private = "file")
+palette_default_button :: proc() -> [4]u8 {
+	c := platform_defaults(host_platform_kind(), false).button_fill
+	return {c.r, c.g, c.b, c.a}
+}
+
 @(private = "file")
 palette_pixel :: proc(r: ^sdl.Renderer, x, y: i32) -> [4]u8 {
 	rect := sdl.Rect{x = x, y = y, w = 1, h = 1}
@@ -146,7 +154,7 @@ test_palette_and_button_style_pixels :: proc(t: ^testing.T) {
 	host_draw(&h)
 	_ = sdl.RenderPresent(ren)
 	testing.expect_value(t, palette_pixel(ren, 380, 180), [4]u8{26, 31, 42, 255})
-	testing.expect_value(t, palette_pixel(ren, 60, 30), [4]u8{52, 108, 194, 255})
+	testing.expect_value(t, palette_pixel(ren, 60, 30), palette_default_button())
 }
 
 // A live theme change: the app rewrites its palette (or drops it) between
@@ -202,7 +210,7 @@ test_palette_live_change_and_layering :: proc(t: ^testing.T) {
 	// A partial palette: the sheet is the app's, the button the base's.
 	draw(&h)
 	testing.expect_value(t, palette_pixel(ren, 380, 180), [4]u8{240, 241, 243, 255})
-	testing.expect_value(t, palette_pixel(ren, 60, 30), [4]u8{52, 108, 194, 255})
+	testing.expect_value(t, palette_pixel(ren, 60, 30), palette_default_button())
 
 	// Rewritten in place (a theme switch): the next frame follows.
 	pal = {sheet = dagda.Color{20, 21, 22, 255}, button_fill = dagda.Color{1, 120, 60, 255}}
@@ -214,7 +222,7 @@ test_palette_live_change_and_layering :: proc(t: ^testing.T) {
 	h.app.palette = nil
 	draw(&h)
 	testing.expect_value(t, palette_pixel(ren, 380, 180), [4]u8{26, 31, 42, 255})
-	testing.expect_value(t, palette_pixel(ren, 60, 30), [4]u8{52, 108, 194, 255})
+	testing.expect_value(t, palette_pixel(ren, 60, 30), palette_default_button())
 }
 
 // One colour path (#151 with #170): explicit App.palette, then the system

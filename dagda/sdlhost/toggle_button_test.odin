@@ -173,7 +173,9 @@ test_toggle_button_pixels_distinguish_states_and_transient_press :: proc(t: ^tes
 	off_fill := pixel(surface, 30, 30)
 	off_bar_left := pixel(surface, 24, 56)
 	off_bar_mid := pixel(surface, 60, 56)
-	testing.expect_value(t, ordinary_fill, sdl.Color{52, 108, 194, 255})
+	// An ordinary (unstyled) button paints the platform default (#171).
+	pd_fill := platform_defaults(host_platform_kind(), false).button_fill
+	testing.expect_value(t, ordinary_fill, sdl.Color{pd_fill.r, pd_fill.g, pd_fill.b, pd_fill.a})
 	testing.expect_value(t, off_fill, sdl.Color{42, 49, 64, 255})
 	testing.expect_value(t, off_bar_left, off_fill)
 	testing.expect_value(t, off_bar_mid, off_fill)
