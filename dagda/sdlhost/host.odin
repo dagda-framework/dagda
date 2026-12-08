@@ -4192,6 +4192,9 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 	if host_register_cli_ops(&srv, &h) != .None {
 		return 1
 	}
+	if hover_register_ops(&srv, &h) != .None {
+		return 1
+	}
 	if scroll_register_ops(&srv, &h) != .None {
 		return 1
 	}

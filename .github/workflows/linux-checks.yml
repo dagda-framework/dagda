@@ -701,6 +701,8 @@ jobs:
         run: |
           SDL_VIDEODRIVER=dummy python3 examples/shapes/tests/e2e_shapes.py
           SDL_VIDEODRIVER=offscreen python3 examples/shapes/tests/e2e_shapes.py
+          SDL_VIDEODRIVER=dummy python3 examples/tool-cursors/tests/e2e_tool_cursors.py
+          SDL_VIDEODRIVER=offscreen python3 examples/tool-cursors/tests/e2e_tool_cursors.py
           SDL_VIDEODRIVER=dummy python3 examples/dashed-strokes/tests/e2e_dashed_strokes.py
           SDL_VIDEODRIVER=offscreen python3 examples/dashed-strokes/tests/e2e_dashed_strokes.py
           python3 examples/gradients/tests/e2e_gradients.py
