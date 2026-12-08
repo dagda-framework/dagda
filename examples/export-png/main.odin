@@ -29,6 +29,8 @@ State :: struct {
 	images:     [1]sdlhost.Image_Source,
 	pixels:     [16]u8,
 	editable:   [1]dagda.Object_Id,
+	palette:    dagda.Palette,
+	families:   [1]dagda.Text_Family_Entry,
 }
 
 set_text :: proc(buf: []u8, value: string) -> string {
@@ -48,6 +50,8 @@ app_init :: proc(s: ^State) {
 	}
 	s.images = {{id = 77, format = .RGBA, width = 2, height = 2, bytes = s.pixels[:]}}
 	s.editable = {30}
+	s.palette = {sheet = dagda.Color{14, 44, 62, 255}, label_text = dagda.Color{255, 222, 130, 255}}
+	s.families = {{id = 4, family = "serif"}}
 }
 
 slide_canvas :: proc(data: rawptr) -> dagda.Canvas {
@@ -56,7 +60,7 @@ slide_canvas :: proc(data: rawptr) -> dagda.Canvas {
 		{info = {id = 1, role = "slide.title"}, kind = .Label, text = "Export Q3", bounds = {20, 16, 300, 40}},
 		{info = {id = 2, role = "slide.chart"}, kind = .Rectangle, bounds = {20, 76, 200, 120}},
 		{info = {id = 3, role = "slide.photo"}, kind = .Image, text = "77", bounds = {260, 76, 80, 80}},
-		{info = {id = 4, role = "slide.body"}, kind = .Label, text = "Slide body", bounds = {20, 220, 300, 40}},
+		{info = {id = 4, role = "slide.body"}, kind = .Label, text = "Slide body \ud55c\uae00", bounds = {20, 220, 300, 40}},
 	}
 	copy(s.elements[:4], els[:])
 	return {size = {SLIDE_W, SLIDE_H}, elements = s.elements[:4]}
@@ -89,6 +93,8 @@ do_export :: proc(s: ^State) -> bool {
 		graphics = s.graphics[:],
 		images = s.images[:],
 		styled_texts = s.styled[:],
+		palette = &s.palette,
+		text_families = s.families[:],
 	}
 	png, ok := sdlhost.render_png(slide_canvas, s, {SLIDE_W, SLIDE_H}, tables, scale = export_scale())
 	if !ok {
@@ -157,6 +163,7 @@ main :: proc() {
 		canvas = canvas, handle = handle, pointer_shape = pointer_shape,
 		editable_text_targets = s.editable[:], multiline_text_targets = s.editable[:],
 		graphics = s.graphics[:], images = s.images[:], styled_texts = s.styled[:],
+		palette = &s.palette, text_families = s.families[:],
 		text_edit = {enabled = true, on_commit = commit},
 	}, opts))
 }

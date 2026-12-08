@@ -41,6 +41,11 @@ Render_Png_Tables :: struct {
 	paragraph_indents:   []dagda.Paragraph_Indent,
 	paragraph_tab_stops: []dagda.Paragraph_Tabs,
 	font_families:       []Font_Family,
+	// The app's canvas sheet/label colour defaults and per-element
+	// registered font families, exactly as App takes them; an export
+	// that dropped them would paint different pixels from the window.
+	palette:             ^dagda.Palette,
+	text_families:       []dagda.Text_Family_Entry,
 	rotations:           []dagda.Element_Rotation,
 	scroll_containers:   []dagda.Scroll_Container,
 	wrap_text_targets:   []dagda.Object_Id,
@@ -104,6 +109,8 @@ render_png :: proc(
 		paragraph_indents = tables.paragraph_indents,
 		paragraph_tab_stops = tables.paragraph_tab_stops,
 		font_families = tables.font_families,
+		palette = tables.palette,
+		text_families = tables.text_families,
 		rotations = tables.rotations,
 		scroll_containers = tables.scroll_containers,
 		wrap_text_targets = tables.wrap_text_targets,

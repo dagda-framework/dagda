@@ -19,6 +19,7 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
+EXE = ".exe" if sys.platform == "win32" else ""
 
 
 def run_client(client, sock, *args):
@@ -122,7 +123,7 @@ def main():
     compiler = env.get("ODIN", str(ROOT / "scripts/odin.sh"))
     with tempfile.TemporaryDirectory(prefix="dagda-export-") as tmp:
         tmp = Path(tmp)
-        app, client_bin = tmp / "export-png", tmp / "client"
+        app, client_bin = tmp / f"export-png{EXE}", tmp / f"client{EXE}"
         for package, out in (("examples/export-png", app), ("examples/dagda-client", client_bin)):
             subprocess.run([compiler, "build", package, f"-collection:dagda={ROOT}", f"-out:{out}"],
                            cwd=ROOT, check=True)

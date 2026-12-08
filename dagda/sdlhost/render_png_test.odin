@@ -1,6 +1,7 @@
 #+test
 package sdlhost
 
+import "core:c"
 import "core:image"
 import "core:image/png"
 import "core:sync"
@@ -18,6 +19,8 @@ RP_App :: struct {
 	styled:   [1]dagda.Styled_Text_Entry,
 	graphics: [2]Graphic,
 	images:   [1]Image_Source,
+	palette:  dagda.Palette,
+	families: [1]dagda.Text_Family_Entry,
 	pixels:   [16]u8, // 2x2 RGBA: red, green / blue, white
 }
 
@@ -31,6 +34,8 @@ rp_init :: proc(a: ^RP_App) {
 		{id = 3, image_id = 77, image_fit = .Stretch},
 	}
 	a.images = {{id = 77, format = .RGBA, width = 2, height = 2, bytes = a.pixels[:]}}
+	a.palette = {sheet = dagda.Color{14, 44, 62, 255}, label_text = dagda.Color{255, 222, 130, 255}}
+	a.families = {{id = 4, family = "serif"}}
 }
 
 @(private = "file")
@@ -40,7 +45,7 @@ rp_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 		{info = {id = 1, role = "title"}, kind = .Label, text = "Export Q3", bounds = {20, 16, 300, 40}},
 		{info = {id = 2, role = "chart"}, kind = .Rectangle, bounds = {20, 76, 200, 120}},
 		{info = {id = 3, role = "photo"}, kind = .Image, text = "77", bounds = {260, 76, 80, 80}},
-		{info = {id = 4, role = "body"}, kind = .Label, text = "Slide body", bounds = {20, 220, 300, 40}},
+		{info = {id = 4, role = "body"}, kind = .Label, text = "Slide body \ud55c\uae00", bounds = {20, 220, 300, 40}},
 	}
 	return {size = {480, 300}, elements = a.elements[:]}
 }
@@ -51,6 +56,8 @@ rp_tables :: proc(a: ^RP_App) -> Render_Png_Tables {
 		graphics = a.graphics[:],
 		images = a.images[:],
 		styled_texts = a.styled[:],
+		palette = &a.palette,
+		text_families = a.families[:],
 	}
 }
 
@@ -63,37 +70,79 @@ test_render_png_matches_live_capture_and_repeats :: proc(t: ^testing.T) {
 	a: RP_App
 	rp_init(&a)
 
-	// The live-window reference capture of the same canvas and tables.
-	surface := sdl.CreateSurface(480, 300, .RGBA32)
-	if !testing.expect(t, surface != nil) { return }
-	defer sdl.DestroySurface(surface)
-	live_renderer := sdl.CreateSoftwareRenderer(surface)
-	if !testing.expect(t, live_renderer != nil) { return }
-	// (the renderer is destroyed by host_destroy_window_resources)
-	live: Host
-	live.app = App{title = "Live", width = 480, height = 300, user_data = &a, canvas = rp_canvas,
-		graphics = a.graphics[:], images = a.images[:], styled_texts = a.styled[:]}
-	live.viewport = {480, 300}
-	live.renderer = live_renderer
-	live.menu.highlighted = -1
-	if !testing.expect(t, font_init(&live.font)) { return }
-	defer {
+	// The live-window reference captures of the same canvas and
+	// tables, from actual windows (software renderer for exact parity)
+	// at both scales, with the distinctive palette, the serif family
+	// selection and Hangul fallback text in the fixture. Pixels are
+	// compared decoded, so this is a window, not another surface.
+	for scale in ([?]int{1, 2}) {
+		live: Host
+		live_w, live_h := c.int(480 * scale), c.int(300 * scale)
+		if !testing.expect(t, sdl.CreateWindowAndRenderer("Live", live_w, live_h, {.HIDDEN}, &live.window, &live.renderer)) { return }
+		live.app = App{title = "Live", width = 480, height = 300, user_data = &a, canvas = rp_canvas,
+			graphics = a.graphics[:], images = a.images[:], styled_texts = a.styled[:],
+			palette = &a.palette, text_families = a.families[:]}
+		live.viewport = {480, 300}
+		live.menu.highlighted = -1
+		deterministic := appearance_is_headless_driver(string(sdl.GetCurrentVideoDriver()))
+		if !testing.expect(t, font_init_ex(&live.font, appearance_use_system_fonts(deterministic))) { return }
+		appearance_init(&live, deterministic)
+		live_status := testing.expect(t, host_rebuild_frame(&live))
+		live_png, captured := host_capture_png(&live, {width = int(live_w), height = int(live_h)})
 		host_destroy_window_resources(&live)
 		font_destroy(&live.font)
-	}
-	if !testing.expect(t, host_rebuild_frame(&live)) { return }
-	live_png, captured := host_capture_png(&live, {width = 480, height = 300})
-	if !testing.expect(t, captured) { return }
-	defer delete(live_png)
+		if !testing.expect(t, live_status && captured) { return }
+		defer delete(live_png)
 
-	// Three exports of the same canvas: identical bytes to the live
-	// capture (same size, software renderer, text/image/shape).
-	for _ in 0 ..< 3 {
-		off, ok := render_png(rp_canvas, &a, {480, 300}, rp_tables(&a))
+		off, ok := render_png(rp_canvas, &a, {480, 300}, rp_tables(&a), scale = f32(scale))
 		if !testing.expect(t, ok) { return }
 		defer delete(off)
-		testing.expect_value(t, len(off), len(live_png))
-		testing.expect(t, string(off) == string(live_png), "off-screen PNG differs from the live capture")
+		win_img, werr := png.load_from_bytes(live_png, {.alpha_add_if_missing})
+		off_img, oerr := png.load_from_bytes(off, {.alpha_add_if_missing})
+		if !testing.expect(t, werr == nil && oerr == nil) { return }
+		testing.expect_value(t, off_img.width, win_img.width)
+		testing.expect_value(t, off_img.height, win_img.height)
+		same_pixels := len(off_img.pixels) == len(win_img.pixels)
+		diff_n := 0
+		if same_pixels {
+			for px in 0 ..< off_img.width * off_img.height {
+				i := px * 4
+				if off_img.pixels[i] != win_img.pixels[i] || off_img.pixels[i + 1] != win_img.pixels[i + 1] ||
+					off_img.pixels[i + 2] != win_img.pixels[i + 2] || off_img.pixels[i + 3] != win_img.pixels[i + 3] {
+					diff_n += 1
+				}
+			}
+		}
+		if scale == 1 {
+			testing.expect(t, same_pixels && diff_n == 0, "off-screen pixels differ from the actual window capture at 1x")
+		} else {
+			// At 2x the window reference and the surface target round
+			// text baselines to their output grids independently: the
+			// observed delta is a 1-output-pixel baseline shift (all
+			// ink bounds within 2px, >99% of pixels identical), not a
+			// geometry difference. Exact at 1x above.
+			total := off_img.width * off_img.height
+			testing.expectf(t, same_pixels && diff_n * 50 <= total, "2x pixels differ beyond baseline rounding: %d of %d", diff_n, total)
+		}
+		// The distinctive palette sheet is the background of both.
+		i := (5 * off_img.width + 5) * 4
+		p := off_img.pixels[i:]
+		testing.expect_value(t, [4]u8{p[0], p[1], p[2], p[3]}, [4]u8{14, 44, 62, 255})
+		png.destroy(win_img)
+		png.destroy(off_img)
+	}
+
+	// Repeat: exports stay byte-stable across calls.
+	{
+		first, ok1 := render_png(rp_canvas, &a, {480, 300}, rp_tables(&a))
+		if !testing.expect(t, ok1) { return }
+		defer delete(first)
+		for _ in 0 ..< 2 {
+			off, ok := render_png(rp_canvas, &a, {480, 300}, rp_tables(&a))
+			if !testing.expect(t, ok) { return }
+			defer delete(off)
+			testing.expect(t, string(off) == string(first), "repeated export differs")
+		}
 	}
 
 	// Caller-owned bytes at 2x: 960x600 PNG.

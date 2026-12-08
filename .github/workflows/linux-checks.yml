@@ -809,7 +809,9 @@ jobs:
           SDL_VIDEODRIVER: dummy
           SDL_AUDIODRIVER: dummy
           NO_AT_BRIDGE: "1"
-        run: python3 examples/appearance/tests/e2e_appearance.py
+        run: |
+          python3 examples/appearance/tests/e2e_appearance.py
+          python3 examples/export-png/tests/e2e_export_png.py
 
       - name: Run the keymap acceptance test (#178, #164)
         timeout-minutes: 5
@@ -1121,6 +1123,8 @@ jobs:
           $env:LIB = "C:\vcpkg\installed\x64-windows\lib;$env:LIB"
           $env:PATH = "C:\vcpkg\installed\x64-windows\bin;$env:PATH"
           python examples/keymap/tests/e2e_keymap.py
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          python examples/export-png/tests/e2e_export_png.py
           if ($LASTEXITCODE -ne 0) { exit 1 }
           python examples/toolbar-tooltips/tests/e2e_toolbar_tooltips.py
           if ($LASTEXITCODE -ne 0) { exit 1 }
