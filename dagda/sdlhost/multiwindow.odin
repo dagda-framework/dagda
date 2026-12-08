@@ -791,9 +791,6 @@ multi_register_host_ops :: proc(session: ^Window_Session) -> driver.Host_Op_Erro
 	if err := driver.server_register_op(&session.srv, {name = "about", access = .Read, ctx = session, handle = multi_op_about}); err != .None {
 		return err
 	}
-	if err := driver.server_register_op(&session.srv, {name = "focus-set", access = .Mutate, ctx = session, handle = multi_op_focus_set}); err != .None {
-		return err
-	}
 	if err := driver.server_register_op(&session.srv, {name = "focus", access = .Read, ctx = session, handle = multi_op_focus}); err != .None {
 		return err
 	}
@@ -807,6 +804,9 @@ multi_register_host_ops :: proc(session: ^Window_Session) -> driver.Host_Op_Erro
 		return err
 	}
 	if err := driver.server_register_op(&session.srv, {name = "perf", access = .Read, ctx = session, handle = multi_op_perf}); err != .None {
+		return err
+	}
+	if err := driver.server_register_op(&session.srv, {name = "focus-set", access = .Mutate, ctx = session, handle = multi_op_focus_set}); err != .None {
 		return err
 	}
 	if err := driver.server_register_op(&session.srv, {name = "actions", access = .Read, ctx = session, handle = multi_op_keymap}); err != .None {
