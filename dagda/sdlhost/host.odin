@@ -405,6 +405,14 @@ App :: struct {
 	// same resolution by sending the keys through the input op
 	// ({"op":"input","kind":"key","key":"shift+f10"} or "menu").
 	context_menu_target: proc(user_data: rawptr, focused_id: dagda.Object_Id, has_focus: bool) -> (target_id: dagda.Object_Id, ok: bool),
+	// Optional (#276): editable fields that take text focus, with the caret
+	// at the click, from a secondary click while another element has focus,
+	// before their own Context_Menu opens, as a document field does. A field
+	// not listed keeps the slide-row behaviour: its menu opens and focus,
+	// caret and any composition stay where they were. A focused field always
+	// moves its caret to the click (unless the click is in the selection),
+	// and a click on a misspelled word always focuses the field.
+	context_menu_focus_targets: []dagda.Object_Id,
 	// Optional borrowed table of checked states for menu bar and context
 	// menu items (see dagda.Menu_Check). A checked item shows a check mark in
 	// a leading column; driver inspect reports "checked":true|false for every
@@ -3021,8 +3029,17 @@ host_dispatch_key_event :: proc(h: ^Host, ev: ^sdl.Event) -> (needs_rebuild: boo
 			return
 		}
 	}
-	// Shift+F10 or the Menu key on a misspelled word opens the spelling menu
-	// rather than the field's own context menu.
+	// Shift+F10 or the Menu key in an editable field with its own context
+	// menu opens it below the caret, after any spelling rows (#276); on a
+	// misspelled word of another field it opens the spelling menu.
+	if !popup_first && !menu_is_open(&h.menu) {
+		if consumed, rebuild := field_menu_handle_key_event(h, ev); consumed {
+			if rebuild {
+				needs_rebuild = true
+			}
+			return
+		}
+	}
 	if !popup_first && !menu_is_open(&h.menu) {
 		if consumed, rebuild := spell_handle_key_event(h, ev); consumed {
 			if rebuild {
@@ -3405,10 +3422,14 @@ host_dispatch_mouse_event :: proc(h: ^Host, ev: ^sdl.Event) -> bool {
 		if popup_first {
 			menu_consumed, menu_rebuild = control_popup_handle_mouse_event(h, ev)
 		}
-		// A secondary press on a misspelled word opens the spelling menu
-		// rather than the field's own context menu.
-		if !popup_first && !menu_is_open(&h.menu) && ev.type == .MOUSE_BUTTON_DOWN && ev.button.button == sdl.BUTTON_RIGHT {
-			menu_consumed, menu_rebuild = spell_handle_mouse_event(h, ev)
+		// A secondary press in an editable field with its own context menu
+		// opens that menu at the press, after any spelling rows (#276); on
+		// a misspelled word of another field it opens the spelling menu.
+		if !popup_first && h.menu.kind != .Menu_Bar && ev.type == .MOUSE_BUTTON_DOWN && ev.button.button == sdl.BUTTON_RIGHT {
+			menu_consumed, menu_rebuild = field_menu_handle_press(h, ev)
+			if !menu_consumed && !menu_is_open(&h.menu) {
+				menu_consumed, menu_rebuild = spell_handle_mouse_event(h, ev)
+			}
 		}
 		if !menu_consumed {
 			menu_consumed, menu_rebuild = menu_handle_mouse_event(h, ev)

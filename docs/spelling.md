@@ -49,10 +49,16 @@ do not depend on the machine.
 - A misspelled word in a listed field gets a wavy underline in the
   field's text, in single-line, multiline and styled fields.
 - **Pointer:** a right-click on a misspelled word focuses the field, puts
-  the caret in the word and opens the spelling menu. It opens instead of the
-  app's context menu.
+  the caret in the word (a selection that contains the click is kept) and
+  opens the spelling menu at the word.
 - **Keyboard:** with the caret in a misspelled word, Shift+F10 or the Menu
   key opens the same menu.
+- **Fields with their own context menu.** When the field also has a
+  `sdlhost.Context_Menu`, the spelling rows and the field's menu are one
+  menu, opened at the pointer or below the caret. The spelling rows come
+  first, then a separator, then the field's own items with their submenus,
+  checks, disabled rows and shortcuts. See
+  [Editable fields](object-context-menus.md#editable-fields).
 - In the menu, Up/Down, Home/End and Enter or Space choose a row, as does
   a click. Escape or Tab closes it without a change, as does a click
   outside it.
@@ -162,9 +168,9 @@ The provider in use is shown in `dagda-client PATH inspect` (below).
   `start` and `end` are byte offsets into the field's committed text.
   Fields that are not checked have no `spelling` key. In Odin it is
   `dagda.spelling_of(frame, id)`.
-- **Menu rows.** While the menu is open, its rows are elements with roles
-  `spelling.suggestion`, `spelling.none`, `spelling.ignore` and
-  `spelling.add`. Invoking one (`invoke <id> activate`) does the same thing
+- **Menu rows.** While the menu is open, alone or at the top of a field's
+  context menu, its rows are elements with roles `spelling.suggestion`,
+  `spelling.none`, `spelling.ignore` and `spelling.add`. Invoking one (`invoke <id> activate`) does the same thing
   as clicking it, with the same revalidation. The row IDs last only as long
   as that menu, so find them again by role.
 - **control-stdin.** `key shift+f10` and `key menu` open the menu;
@@ -176,6 +182,8 @@ The provider in use is shown in `dagda-client PATH inspect` (below).
     driver.
   - `examples/spell-check/tests/native_smoke.py` runs the example on the
     platform checker.
+  - `examples/field-menu/tests/e2e_field_menu.py` exercises the menu merged
+    with a field's own context menu.
   - `tests/spell-native-smoke` exercises the platform provider directly,
     on the main thread as the host does (AppKit expects it; the Odin test
     runner's worker threads would not do). It fails unless the provider

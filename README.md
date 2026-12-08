@@ -37,7 +37,7 @@ This builds the app and a separate driver client, runs the interaction above wit
 | I want to… | Start here |
 | --- | --- |
 | Create an app and rebuild on save | [Project setup and the development loop](docs/dev-loop.md) with `dagda new` and `dagda dev` |
-| Build an editor or toolbar | [Editing across style boundaries](docs/styled-editing.md), [controls](docs/controls.md), [theming menus and toolbars](docs/host-chrome.md), [keyboard menus for selected objects](docs/object-context-menus.md), and [modifier-clicks on editable objects](docs/modifier-clicks.md) |
+| Build an editor or toolbar | [Editing across style boundaries](docs/styled-editing.md), [controls](docs/controls.md), [theming menus and toolbars](docs/host-chrome.md), [keyboard menus for selected objects](docs/object-context-menus.md), [field context menus with spelling](docs/object-context-menus.md#editable-fields), and [modifier-clicks on editable objects](docs/modifier-clicks.md) |
 | Drive a running app | [CLI guide](docs/cli.md) for discovery, inspection, and actions over the local driver |
 | Find a layout or input problem | [In-window inspector](docs/inspector.md), [input scripts and traces](docs/scripts.md), and [`dagda verify`](docs/verify.md) for checks across window sizes, themes, and text scales |
 | Ship an app | [Packaging and signing](docs/packaging.md) for Linux AppImage, macOS DMG, and Windows installer builds |

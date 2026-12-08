@@ -354,6 +354,9 @@ menu_level_rect :: proc(h: ^Host, level: int) -> dagda.Rect {
 	}
 	x = clamp(x, 0, max(vp_w - w, 0))
 	y := parent_rect.y + f32(row) * MENU_ITEM_HEIGHT
+	if level == 1 {
+		y += menu_top_sep_before(h, row)
+	}
 	y = clamp(y, 0, max(vp_h - ht, 0))
 	return {x = x, y = y, width = w, height = ht}
 }
@@ -365,7 +368,7 @@ menu_level_item_rect :: proc(h: ^Host, level: int, popup: dagda.Rect, index: int
 	}
 	return {
 		x      = popup.x + 2,
-		y      = popup.y + MENU_POPUP_PAD_Y + f32(index) * MENU_ITEM_HEIGHT,
+		y      = popup.y + MENU_POPUP_PAD_Y + f32(index) * MENU_ITEM_HEIGHT + (level == 0 ? menu_top_sep_before(h, index) : 0),
 		width  = max(popup.width - 4, 0),
 		height = MENU_ITEM_HEIGHT,
 	}

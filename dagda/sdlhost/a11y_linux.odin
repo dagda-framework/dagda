@@ -1202,7 +1202,13 @@ a11y_handle_dbus_message :: proc "c" (conn: rawptr, msg: rawptr, user_data: rawp
 					prev_host := dispatch_host
 					dispatch_host = h
 					defer dispatch_host = prev_host
-					if menu_activate_local(h, resolved.id) {
+					chose := false
+					if field_menu_spell_row(h, resolved.id) >= 0 {
+						chose = menu_choose_item(h, resolved.id, .Local)
+					} else {
+						chose = menu_activate_local(h, resolved.id)
+					}
+					if chose {
 						if !host_rebuild_frame(h) {
 							h.a11y.rebuild_failed = true
 						} else {

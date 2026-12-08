@@ -287,8 +287,9 @@ a11y_activate_menu_item :: proc(h: ^Host, id: dagda.Object_Id) -> bool {
 				trace_assistive_refused(h, "disabled")
 				return false
 			}
-			_ = menu_close(h)
-			if !menu_activate_local(h, id) {
+			// Closes the menu, then performs the row: a spelling row of a
+			// field's menu through spell_choose, any other through App.handle.
+			if !menu_choose_item(h, id, .Local) {
 				trace_assistive_refused(h, "not_activatable")
 				return false
 			}

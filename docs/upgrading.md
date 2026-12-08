@@ -4,6 +4,38 @@ Changes between releases that can stop an existing app from compiling or
 change what it receives. Each section says what changed, how to fix your
 code and how to check the fix.
 
+## v0.14.0: editable fields' context menus act where they open
+
+### What changed
+
+A `Context_Menu` bound to an editable field now acts where it was opened
+([Editable fields](object-context-menus.md#editable-fields), #276):
+
+- A right-click in the **focused** field moves the caret to the click,
+  unless the click is inside the selection. Before, the caret stayed where
+  it was.
+- Shift+F10 and the Menu key open the field's menu just below the caret.
+  Before, it opened at the field's lower-left corner.
+- On a misspelled word of a spell-checked field with its own menu, one menu
+  opens: the spelling rows, then the field's items. Before, the spelling
+  menu opened alone and the field's items were out of reach.
+
+A right-click on a field **without** text focus still leaves focus, caret
+and composition where they were, unless the click is on a misspelled word
+(as before) or the field is in the new `App.context_menu_focus_targets`.
+
+### Fix
+
+Nothing to change for a menu whose commands act on the caret or the
+selection: they now act on the spot the person clicked. An app that reads
+the caret to find the clicked word can use
+`sdlhost.current_context_menu_text()` instead.
+
+### Check
+
+Run `examples/field-menu/tests/e2e_field_menu.py`, or right-click a word
+in one of your fields and check where Cut or Bold acts.
+
 ## v0.10.0: new fields on `Element`, `Canvas_Element`, `Button_Style` and `Palette`
 
 ### What changed

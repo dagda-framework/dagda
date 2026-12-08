@@ -93,6 +93,10 @@ Spell_Menu :: struct {
 	suggestions: []string, // owned
 	rows:        [dynamic]Spell_Menu_Row,
 	anchor:      dagda.Rect, // the word, in window coordinates
+	// Level 0 of a field's combined context menu (#276): the rows as menu
+	// items, then the field's own items; labels backs rows' escaped '&'.
+	items:       [dynamic]Menu_Item,
+	labels:      [dynamic]u8,
 }
 
 @(private = "package")
@@ -211,6 +215,8 @@ spell_destroy :: proc(h: ^Host) {
 	st := &h.spell
 	spell_menu_clear(&st.menu)
 	delete(st.menu.rows)
+	delete(st.menu.items)
+	delete(st.menu.labels)
 	for &f in st.fields {
 		delete(f.text)
 		delete(f.words)
@@ -497,9 +503,11 @@ spell_menu_clear :: proc(m: ^Spell_Menu) {
 	delete(m.snapshot)
 	dagda.spell_suggestions_destroy(m.suggestions)
 	clear(&m.rows)
-	rows := m.rows
+	clear(&m.items)
+	clear(&m.labels)
+	rows, items, labels := m.rows, m.items, m.labels
 	m^ = {}
-	m.rows = rows
+	m.rows, m.items, m.labels = rows, items, labels
 }
 
 @(private = "package")
@@ -509,7 +517,7 @@ spell_row_choosable :: proc(row: Spell_Menu_Row) -> bool {
 
 // spell_offset_at returns the byte offset of the field's text under p, using
 // the same layout and scroll as painting.
-@(private = "file")
+@(private = "package")
 spell_offset_at :: proc(h: ^Host, el: dagda.Resolved_Element, p: dagda.Point) -> int {
 	id := el.info.id
 	focused := h.text_edit.focused && h.text_edit.active_id == id
@@ -529,7 +537,7 @@ spell_offset_at :: proc(h: ^Host, el: dagda.Resolved_Element, p: dagda.Point) ->
 
 // spell_misspelled_at is the misspelled word of field id that contains
 // offset (or ends at it).
-@(private = "file")
+@(private = "package")
 spell_misspelled_at :: proc(h: ^Host, id: dagda.Object_Id, offset: int) -> (dagda.Spell_Range, bool) {
 	e, ok := dagda.spelling_of(h.frame, id)
 	if !ok {
@@ -548,6 +556,21 @@ spell_misspelled_at :: proc(h: ^Host, id: dagda.Object_Id, offset: int) -> (dagd
 // and version taken here are what a later choice is checked against.
 @(private = "package")
 spell_menu_open :: proc(h: ^Host, id: dagda.Object_Id, word: dagda.Spell_Range, anchor: dagda.Rect) -> bool {
+	if !spell_menu_fill(h, id, word, anchor) {
+		return false
+	}
+	h.popup = {kind = .Spelling, owner_id = id, highlighted = -1}
+	spell_menu_assign_ids(h)
+	spell_menu_set_highlight(h, spell_menu_step(h, -1, +1))
+	h.needs_redraw = true
+	host_sync_driver_frame(h)
+	return true
+}
+
+// spell_menu_fill closes any open menu or popup and makes the rows for word
+// of field id, for the spelling popup or a field's combined context menu.
+@(private = "package")
+spell_menu_fill :: proc(h: ^Host, id: dagda.Object_Id, word: dagda.Spell_Range, anchor: dagda.Rect) -> bool {
 	el, found := dagda.find(h.frame, id)
 	if !found || word.end > len(el.text) || !h.spell.has_checker {
 		return false
@@ -596,17 +619,59 @@ spell_menu_open :: proc(h: ^Host, id: dagda.Object_Id, word: dagda.Spell_Range, 
 		spell_menu_clear(m)
 		return false
 	}
-	h.popup = {kind = .Spelling, owner_id = id, highlighted = -1}
-	spell_menu_set_highlight(h, spell_menu_step(h, -1, +1))
-	h.needs_redraw = true
-	host_sync_driver_frame(h)
 	return true
+}
+
+// spell_menu_assign_ids gives each row an ID no element, menu item, option
+// or swatch uses, below the range menu bar titles take, so the IDs normally
+// last as long as the menu (host_sync_driver_frame moves one that something
+// new takes).
+@(private = "package")
+spell_menu_assign_ids :: proc(h: ^Host) {
+	next := max(u64) - 2 - u64(len(h.app.menus))
+	for i in 0 ..< len(h.spell.menu.rows) {
+		for next > 0 && (spell_menu_row_id_taken(h, i, dagda.Object_Id(next)) ||
+		   menu_id_used_host(h, h.frame.elements, dagda.Object_Id(next), h.dropdown_options[:], h.color_swatches[:])) {
+			next -= 1
+		}
+		spell_menu_set_row_id(h, i, dagda.Object_Id(next))
+		next -= 1
+	}
+}
+
+@(private = "file")
+spell_menu_row_id_taken :: proc(h: ^Host, upto: int, id: dagda.Object_Id) -> bool {
+	for row in h.spell.menu.rows[:upto] {
+		if row.id == id {
+			return true
+		}
+	}
+	return false
+}
+
+// spell_menu_set_row_id renames row i, in the combined menu's items and its
+// highlight too.
+@(private = "package")
+spell_menu_set_row_id :: proc(h: ^Host, i: int, id: dagda.Object_Id) {
+	m := &h.spell.menu
+	if i < 0 || i >= len(m.rows) {
+		return
+	}
+	m.rows[i].id = id
+	if field_menu_combined(h) && i < len(m.items) {
+		m.items[i].info.id = id
+		if h.menu.has_highlighted && h.menu.highlighted == i {
+			h.menu.highlighted_id = id
+		}
+	}
 }
 
 @(private = "package")
 spell_menu_close :: proc(h: ^Host) {
 	if h.popup.kind == .Spelling {
 		_ = control_popup_close(h)
+	} else if field_menu_combined(h) {
+		_ = menu_close(h)
 	}
 }
 
@@ -796,7 +861,7 @@ spell_try_open_at_caret :: proc(h: ^Host) -> bool {
 spell_choose :: proc(h: ^Host, index: int, origin: Action_Origin) -> (needs_rebuild: bool, accepted: bool) {
 	st := &h.spell
 	m := &st.menu
-	if h.popup.kind != .Spelling || index < 0 || index >= len(m.rows) || !spell_row_choosable(m.rows[index]) {
+	if !spell_menu_active(h) || index < 0 || index >= len(m.rows) || !spell_row_choosable(m.rows[index]) {
 		return false, false
 	}
 	row := m.rows[index]
@@ -1131,7 +1196,7 @@ spell_text_event_allowed :: proc(h: ^Host, ev: ^sdl.Event) -> bool {
 // the menu is open does what choosing it does, with origin .Driver.
 @(private = "package")
 spell_driver_choose :: proc(h: ^Host, id: dagda.Object_Id) -> (handled: bool, accepted: bool) {
-	if h.popup.kind != .Spelling {
+	if !spell_menu_active(h) {
 		return false, false
 	}
 	for row, i in h.spell.menu.rows {

@@ -28,6 +28,15 @@ Menu :: struct {
 // keyboard focus or ending the live text session. An element that cannot
 // take focus, such as an object selected on a canvas, opens its menu from
 // the keyboard when App.context_menu_target names it (#265).
+//
+// On an editable field (#276) the menu acts where it was opened: a secondary
+// click in the focused field moves the caret to the click unless it lands in
+// the selection, the keys open the menu below the caret, and on a misspelled
+// word the spelling rows come first. sdlhost.current_context_menu_text
+// reports the field offset and word. A secondary click on a field that does
+// not have text focus leaves focus where it is (as for a slide row), unless
+// the field is in App.context_menu_focus_targets or the click is on a
+// misspelled word: then the field takes text focus and the caret first.
 Context_Menu :: struct {
 	target_id: dagda.Object_Id,
 	items:     []Menu_Item,
@@ -100,6 +109,13 @@ Menu_State :: struct {
 	// highlighted item of level k (see submenu.odin).
 	depth:              int,
 	sub:                [MENU_MAX_DEPTH]Menu_Level,
+	// A field's context menu (#276): spelling rows at the top of level 0
+	// (0 when none) with the first Ignore row's index, and the field
+	// offset the menu was opened at (field_menu.odin).
+	spell_rows:         int,
+	spell_ignore_row:   int,
+	text:               Context_Menu_Text,
+	has_text:           bool,
 }
 
 MENU_BAR_HEIGHT :: f32(32)
@@ -352,6 +368,7 @@ menu_close :: proc(h: ^Host) -> bool {
 	h.menu.context_index = 0
 	h.menu.context_id = 0
 	h.menu.opened_by_keyboard = false
+	field_menu_clear(h)
 	menu_set_highlight(h, nil, -1)
 	h.needs_redraw = true
 	host_sync_driver_frame(h)
@@ -367,6 +384,9 @@ menu_active_items :: proc(h: ^Host) -> []Menu_Item {
 			return h.app.menus[h.menu.menu_index].items
 		}
 	case .Context:
+		if h.menu.spell_rows > 0 {
+			return h.spell.menu.items[:]
+		}
 		if h.menu.context_index >= 0 && h.menu.context_index < len(h.app.context_menus) {
 			return h.app.context_menus[h.menu.context_index].items
 		}
@@ -459,7 +479,7 @@ menu_popup_rect :: proc(h: ^Host) -> dagda.Rect {
 		return {}
 	}
 	w := menu_items_width(h, items)
-	ht := f32(len(items)) * MENU_ITEM_HEIGHT + MENU_POPUP_PAD_Y * 2
+	ht := f32(len(items)) * MENU_ITEM_HEIGHT + MENU_POPUP_PAD_Y * 2 + menu_top_sep_total(h, len(items))
 
 	vp_w := h.viewport.width > 0 ? h.viewport.width : 960
 	vp_h := h.viewport.height > 0 ? h.viewport.height : 540
@@ -501,7 +521,7 @@ menu_popup_item_rect :: proc(h: ^Host, popup: dagda.Rect, item_index: int) -> da
 	}
 	return {
 		x      = popup.x + 2,
-		y      = popup.y + MENU_POPUP_PAD_Y + f32(item_index) * MENU_ITEM_HEIGHT,
+		y      = popup.y + MENU_POPUP_PAD_Y + f32(item_index) * MENU_ITEM_HEIGHT + menu_top_sep_before(h, item_index),
 		width  = max(popup.width - 4, 0),
 		height = MENU_ITEM_HEIGHT,
 	}
@@ -511,6 +531,7 @@ menu_open_bar :: proc(h: ^Host, index: int, highlight_first: bool, opened_by_key
 	if index < 0 || index >= menu_bar_count(h) {
 		return
 	}
+	field_menu_clear(h)
 	h.menu.kind = .Menu_Bar
 	h.menu.depth = 0
 	h.menu.menu_index = index
@@ -528,6 +549,7 @@ menu_open_context :: proc(h: ^Host, ctx_index: int, anchor: dagda.Point, highlig
 		return
 	}
 	ctx := h.app.context_menus[ctx_index]
+	field_menu_clear(h)
 	h.menu.kind = .Context
 	h.menu.depth = 0
 	h.menu.context_index = ctx_index
@@ -620,15 +642,26 @@ menu_reconcile_top :: proc(h: ^Host) {
 	case .Context:
 		idx := menu_find_context(h.app.context_menus, h.menu.context_id)
 		_, row_found := dagda.find(h.frame, h.menu.context_id)
-		if idx < 0 || !row_found {
+		// A field menu's spelling rows belong to the text it opened on: any
+		// change to that text, its version or its focus closes the menu.
+		if idx < 0 || !row_found || (h.menu.spell_rows > 0 && !field_menu_spell_still_valid(h)) {
 			h.menu.kind = .None
 			h.menu.context_index = 0
 			h.menu.context_id = 0
+			field_menu_clear(h)
 			menu_set_highlight(h, nil, -1)
 			return
 		}
 		h.menu.context_index = idx
-		menu_reconcile_highlight(h, h.app.context_menus[idx].items)
+		if h.menu.spell_rows > 0 && !field_menu_build_items(h) {
+			h.menu.kind = .None
+			h.menu.context_index = 0
+			h.menu.context_id = 0
+			field_menu_clear(h)
+			menu_set_highlight(h, nil, -1)
+			return
+		}
+		menu_reconcile_highlight(h, menu_active_items(h))
 	}
 }
 
@@ -733,11 +766,7 @@ menu_handle_key_event :: proc(h: ^Host, ev: ^sdl.Event) -> (consumed: bool, need
 				if menu_item_is_submenu(h, items[hi].info.id) {
 					return true, false // inert: cannot open here, never a command
 				}
-				item_id := items[hi].info.id
-				_ = menu_close(h)
-				if menu_activate_local(h, item_id) {
-					return true, true
-				}
+				return true, menu_choose_item(h, items[hi].info.id, .Local)
 			}
 			return true, false
 		}
@@ -918,10 +947,7 @@ menu_handle_mouse_event :: proc(h: ^Host, ev: ^sdl.Event) -> (consumed: bool, ne
 						if menu_item_is_submenu(h, item_id) {
 							return true, false // inert: cannot open here, never a command
 						}
-						_ = menu_close(h)
-						if menu_activate_local(h, item_id) {
-							return true, true
-						}
+						return true, menu_choose_item(h, item_id, .Local)
 					}
 					return true, false
 				}
@@ -992,7 +1018,7 @@ menu_handle_mouse_event :: proc(h: ^Host, ev: ^sdl.Event) -> (consumed: bool, ne
 // and all menu/context-menu items (with actual bounds when open and zero bounds
 // when closed) without turning them into Tab stops or canvas elements.
 host_driver_frame :: proc(h: ^Host) -> ^dagda.Frame {
-	if len(h.app.menus) == 0 && len(h.app.context_menus) == 0 && len(h.dropdown_entries) == 0 && len(h.color_entries) == 0 && !spell_menu_is_open(h) {
+	if len(h.app.menus) == 0 && len(h.app.context_menus) == 0 && len(h.dropdown_entries) == 0 && len(h.color_entries) == 0 && !spell_menu_active(h) {
 		return &h.frame
 	}
 	return &h.driver_frame
@@ -1088,7 +1114,7 @@ host_sync_driver_frame :: proc(h: ^Host) {
 	clear(&h.driver_menu_tree)
 	clear(&h.driver_menu_access_keys)
 	clear(&h.driver_menu_labels)
-	if len(h.app.menus) == 0 && len(h.app.context_menus) == 0 && len(h.dropdown_entries) == 0 && len(h.color_entries) == 0 && !spell_menu_is_open(h) {
+	if len(h.app.menus) == 0 && len(h.app.context_menus) == 0 && len(h.dropdown_entries) == 0 && len(h.color_entries) == 0 && !spell_menu_active(h) {
 		return
 	}
 	if !h.submenu_index.ready && len(h.app.submenus) > 0 {
@@ -1118,7 +1144,7 @@ host_sync_driver_frame :: proc(h: ^Host) {
 			return // no driver frame rather than one missing submenu items
 		}
 	}
-	spell_rows := spell_menu_is_open(h) ? len(h.spell.menu.rows) : 0
+	spell_rows := spell_menu_active(h) ? len(h.spell.menu.rows) : 0
 	total := len(h.frame.elements) + title_count + visits + len(h.dropdown_options) + len(h.color_swatches) + spell_rows
 
 	elems, err := make([]dagda.Resolved_Element, total)
@@ -1195,27 +1221,32 @@ host_sync_driver_frame :: proc(h: ^Host) {
 		n += 1
 		next_title_id -= 1
 	}
-	// The open spelling menu's rows (#158) get synthetic IDs from the same
-	// range, valid for this driver frame only: rediscover them by role
-	// ("spelling.suggestion", "spelling.ignore", "spelling.add") after rebuilds.
+	// The open spelling menu's rows (#158), alone or at the top of a field's
+	// context menu (#276), have synthetic IDs valid only while that menu is
+	// open: rediscover them by role ("spelling.suggestion", "spelling.ignore",
+	// "spelling.add"). An ID stays the same while the menu is open unless
+	// something new takes it.
 	if spell_rows > 0 {
-		spell_popup := spell_menu_rect(h)
+		combined := field_menu_combined(h)
+		spell_popup := combined ? menu_popup_rect(h) : spell_menu_rect(h)
 		for &row, i in h.spell.menu.rows {
-			for menu_id_used_host(h, elems[:n], dagda.Object_Id(next_title_id), h.dropdown_options[:], h.color_swatches[:]) {
+			if row.id == 0 || menu_id_used_host(h, elems[:n], row.id, h.dropdown_options[:], h.color_swatches[:]) {
+				for menu_id_used_host(h, elems[:n], dagda.Object_Id(next_title_id), h.dropdown_options[:], h.color_swatches[:]) {
+					next_title_id -= 1
+				}
+				spell_menu_set_row_id(h, i, dagda.Object_Id(next_title_id))
 				next_title_id -= 1
 			}
-			row.id = dagda.Object_Id(next_title_id)
 			choosable := spell_row_choosable(row)
 			elems[n] = dagda.Resolved_Element{
 				info           = {id = row.id, role = SPELL_ROW_ROLES[row.kind]},
 				kind           = choosable ? .Button : .Label,
 				text           = row.text,
-				bounds         = spell_menu_row_rect(h, spell_popup, i),
+				bounds         = combined ? menu_level_item_rect(h, 0, spell_popup, i) : spell_menu_row_rect(h, spell_popup, i),
 				actions        = choosable ? {.Activate} : {},
 				window_overlay = true,
 			}
 			n += 1
-			next_title_id -= 1
 		}
 	}
 
@@ -1616,6 +1647,9 @@ menu_draw_level :: proc(h: ^Host, level: int, win_clip: sdl.Rect, scale_x, scale
 
 	sdl.SetRenderDrawColor(r, ch.popup.r, ch.popup.g, ch.popup.b, ch.popup.a)
 	sdl.RenderFillRect(r, &popup_px)
+	if level == 0 {
+		menu_draw_top_separators(h, popup, scale_x, scale_y)
+	}
 
 	gutter := menu_items_checkable(h, items) ? MENU_CHECK_GUTTER : 0
 	show_ul := menu_show_underlines(h)
