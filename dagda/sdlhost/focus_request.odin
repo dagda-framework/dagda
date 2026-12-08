@@ -162,6 +162,7 @@ request_focus :: proc(id: dagda.Object_Id) -> bool {
 	h.has_focus_request = true
 	h.focus_request_id = id
 	h.focus_request_any = true
+	h.focus_request_selection = false
 	return true
 }
 

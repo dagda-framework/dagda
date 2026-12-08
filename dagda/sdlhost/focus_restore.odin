@@ -167,7 +167,8 @@ host_apply_focus_restore :: proc(h: ^Host) {
 // On that rebuild, if id is again an editable target present in the new
 // frame, editing focus transfers to it directly (the session switches in
 // place, native text input is not stopped or restarted, and the caret
-// lands at the end of the target's text); a focused button loses
+// lands at the end of the target's text; request_text_selection chooses
+// the selection instead, #290); a focused button loses
 // keyboard focus. An active modal traps focus: a target outside the
 // modal is refused. If the target vanished, focus stays where it was.
 request_text_focus :: proc(id: dagda.Object_Id) -> bool {
@@ -188,6 +189,7 @@ request_text_focus :: proc(id: dagda.Object_Id) -> bool {
 	h.has_focus_request = true
 	h.focus_request_id = id
 	h.focus_request_any = false
+	h.focus_request_selection = false
 	return true
 }
 
@@ -200,6 +202,11 @@ host_apply_focus_request :: proc(h: ^Host) {
 	}
 	h.has_focus_request = false
 	id := h.focus_request_id
+	if h.focus_request_selection {
+		h.focus_request_selection = false
+		_ = host_apply_text_snapshot(h, h.focus_request_snapshot)
+		return
+	}
 	if h.focus_request_any {
 		h.focus_request_any = false
 		_, _ = host_focus_apply(h, id)

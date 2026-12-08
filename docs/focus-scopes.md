@@ -14,7 +14,9 @@ path**: the focused element and the scopes around it.
 `examples/focus-scopes` shows all of it: a title field, a formatting toolbar,
 and an Export button that opens a modal dialog. An app can also move keyboard
 focus itself, for region shortcuts such as F6 ([Focus on
-request](#focus-on-request)); `examples/region-focus` shows that.
+request](#focus-on-request)); `examples/region-focus` shows that. To set a
+field's selection, or restore it after a find bar, see
+[text-selection.md](text-selection.md).
 
 ## Declaring scopes
 
