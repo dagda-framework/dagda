@@ -74,9 +74,9 @@ test_driver_input_marker_acknowledgement :: proc(t: ^testing.T) {
 }
 
 // Driver click modifiers (#259): a supplied "modifiers" that is not a valid
-// string (null, a number, an array, an object, an unknown name, or modifiers
-// on a kind that takes none) is refused before anything is queued, so it can
-// never land as a plain click. A valid one queues a click whose events carry
+// string (null, a number, an array, an object, an unknown name), or that is
+// sent with a kind that takes none (right-click, move, key, text), is
+// refused before anything is queued, so it can never land as plain input. A valid one queues a click whose events carry
 // the modifiers for that gesture only.
 @(test)
 test_driver_input_click_modifiers :: proc(t: ^testing.T) {
@@ -115,6 +115,10 @@ test_driver_input_click_modifiers :: proc(t: ^testing.T) {
 		`{"op":"input","kind":"double-click","x":10,"y":10,"modifiers":"ctrl+"}`,
 		`{"op":"input","kind":"right-click","x":10,"y":10,"modifiers":"ctrl"}`,
 		`{"op":"input","kind":"move","x":10,"y":10,"modifiers":"shift"}`,
+		`{"op":"input","kind":"key","key":"enter","modifiers":"ctrl"}`,
+		`{"op":"input","kind":"key","key":"a","modifiers":null}`,
+		`{"op":"input","kind":"text","text":"x","modifiers":"shift"}`,
+		`{"op":"input","kind":"text","text":"x","modifiers":["shift"]}`,
 	}
 	for line in malformed {
 		reply := send(&h, line)

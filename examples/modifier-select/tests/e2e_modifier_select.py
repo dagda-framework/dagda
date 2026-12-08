@@ -227,6 +227,10 @@ def case_driver_client(f: Fixture) -> None:
     for bad in (None, 1, ["ctrl"], "hyper"):
         reply = f.driver_input(kind="click", x=BODY_IN[0], y=BODY_IN[1], modifiers=bad)
         assert reply.get("error") == "Malformed_Request", reply
+    # Kinds that take no modifiers refuse them too, typing nothing.
+    for fields in ({"kind": "key", "key": "a"}, {"kind": "text", "text": "x"}):
+        reply = f.driver_input(**fields, modifiers="ctrl")
+        assert reply.get("error") == "Malformed_Request", reply
     assert f.raw({"op": "about"})["input_queued"] == before
     assert not presses(f.drain())
 

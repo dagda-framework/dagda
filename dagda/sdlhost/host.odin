@@ -2351,8 +2351,10 @@ poll_control_stdin_lines :: proc(
 			}
 		} else if verb, mods, rest, is_mod_click := parse_control_modified_click(line); is_mod_click {
 			// shift+click, ctrl+click, cmd+click, ctrl+shift+click,
-			// ctrl+double-click ... X Y (#259): real modifier keys around a
-			// real click.
+			// ctrl+double-click ... X Y (#259): a real click whose own mouse
+			// events carry the modifiers for that gesture only
+			// (SCOPED_MODS_MOUSE_ID). No key events: keys held with
+			// "hold" stay held.
 			sp := strings.index_byte(rest, ' ')
 			x, ok_x := strconv.parse_f32(sp >= 0 ? rest[:sp] : "")
 			y, ok_y := strconv.parse_f32(sp >= 0 ? rest[sp + 1:] : "")
