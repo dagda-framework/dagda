@@ -72,6 +72,17 @@ def live_phase(app, client_bin, env, tmp, expect_status):
         proc.stdin.flush()
         reader.until(lambda l: l.startswith(f"CONTROL_OK {cmd.split()[0]}"))
 
+    def window_cursor():
+        proc.stdin.write(b"window-info\n")
+        proc.stdin.flush()
+        lines = reader.until(lambda l: l.startswith("CONTROL_OK window-info"))
+        import re as _re
+        for line in lines:
+            m = _re.search(r"cursor=(\S+)", line)
+            if m:
+                return m.group(1)
+        raise AssertionError(f"no cursor in {lines}")
+
     def element(role):
         return run_client(client_bin, sock, "inspect", role)["elements"][0]
 
@@ -83,14 +94,18 @@ def live_phase(app, client_bin, env, tmp, expect_status):
         send("text !")
         focus = run_client(client_bin, sock, "raw", '{"op":"focus"}')
         assert [e["role"] for e in focus["path"]] == ["notes"], focus
+        # Move to chart FIRST and wait until the chart hover shape is
+        # observed window-side, then record it exactly there.
         b = element("slide.chart")["bounds"]
-        # A freshly registered cursor op may not exist on this branch;
-        # the pointer shape check uses the driver cursor op when present.
-        try:
-            shape = run_client(client_bin, sock, "raw", '{"op":"cursor"}')["shape"]
-        except Exception:
-            shape = None
         send(f"move {int(b['x'] + 40)} {int(b['y'] + 40)}")
+        # Wait until the chart hover shape is observed, then record it.
+        shape = None
+        for _ in range(100):
+            shape = window_cursor()
+            if shape == "Move":
+                break
+            time.sleep(0.05)
+        assert shape == "Move", f"chart hover shape never observed: {shape!r}"
         el = element("export")
         run_client(client_bin, sock, "invoke", str(el["id"]), "activate")
         status = ""
@@ -107,9 +122,9 @@ def live_phase(app, client_bin, env, tmp, expect_status):
         focus2 = run_client(client_bin, sock, "raw", '{"op":"focus"}')
         assert [e["role"] for e in focus2["path"]] == ["notes"], focus2
         assert element("notes")["text"] == "Speaker notes!", element("notes")
-        if shape is not None:
-            send(f"move {int(b['x'] + 40)} {int(b['y'] + 40)}")
-            assert run_client(client_bin, sock, "raw", '{"op":"cursor"}')["shape"] == shape
+        # Query the shape WITHOUT any further move (a new move would
+        # re-resolve and could mask a reset by the export).
+        assert window_cursor() == shape, (window_cursor(), shape)
     finally:
         proc.stdin.write(b"quit\n")
         proc.stdin.flush()

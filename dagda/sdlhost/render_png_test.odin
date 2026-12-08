@@ -71,40 +71,68 @@ test_render_png_matches_live_capture_and_repeats :: proc(t: ^testing.T) {
 	rp_init(&a)
 
 	// The live-window reference captures of the same canvas and
-	// tables, from actual windows (software renderer for exact parity)
-	// at both scales, with the distinctive palette, the serif family
-	// selection and Hangul fallback text in the fixture. Pixels are
-	// compared decoded, so this is a window, not another surface.
-	for scale in ([?]int{1, 2}) {
+	// tables, from an actual window (software renderer for exact
+	// parity) at both scales, with the distinctive palette, the serif
+	// selection and Hangul fallback text. Exact pixel equality holds
+	// when rebuilding with only the window pointer detached, which
+	// keeps the live host's logical 480x300 viewport intact; renderer
+	// and window stay alive.
+	live_proof :: proc(t: ^testing.T, a: ^RP_App, scale: int) -> bool {
 		live: Host
 		live_w, live_h := c.int(480 * scale), c.int(300 * scale)
-		if !testing.expect(t, sdl.CreateWindowAndRenderer("Live", live_w, live_h, {.HIDDEN}, &live.window, &live.renderer)) { return }
-		live.app = App{title = "Live", width = 480, height = 300, user_data = &a, canvas = rp_canvas,
+		if !testing.expect(t, sdl.CreateWindowAndRenderer("Live", live_w, live_h, {}, &live.window, &live.renderer)) {
+			return false
+		}
+		// on exit (including init failures and early returns) run host
+		// teardown then font teardown, exactly in run order.
+		font_ok := false
+		defer {
+			host_destroy_window_resources(&live)
+			if font_ok {
+				font_destroy(&live.font)
+			}
+		}
+		// (the renderer and window are destroyed by that teardown)
+		live.app = App{title = "Live", width = 480, height = 300, user_data = a, canvas = rp_canvas,
 			graphics = a.graphics[:], images = a.images[:], styled_texts = a.styled[:],
 			palette = &a.palette, text_families = a.families[:]}
 		live.viewport = {480, 300}
 		live.menu.highlighted = -1
 		deterministic := appearance_is_headless_driver(string(sdl.GetCurrentVideoDriver()))
-		if !testing.expect(t, font_init_ex(&live.font, appearance_use_system_fonts(deterministic))) { return }
+		if !testing.expect(t, font_init_ex(&live.font, appearance_use_system_fonts(deterministic))) {
+			return false
+		}
+		font_ok = true
 		appearance_init(&live, deterministic)
-		live_status := testing.expect(t, host_rebuild_frame(&live))
+		// Temporarily detach ONLY the window pointer during rebuild,
+		// keep 480x300 logical, restore the pointer before capture.
+		live_window := live.window
+		live.window = nil
+		rebuilt := host_rebuild_frame(&live)
+		live.window = live_window
+		if !testing.expect(t, rebuilt) {
+			return false
+		}
 		live_png, captured := host_capture_png(&live, {width = int(live_w), height = int(live_h)})
-		host_destroy_window_resources(&live)
-		font_destroy(&live.font)
-		if !testing.expect(t, live_status && captured) { return }
+		if !testing.expect(t, captured) {
+			return false
+		}
 		defer delete(live_png)
 
-		off, ok := render_png(rp_canvas, &a, {480, 300}, rp_tables(&a), scale = f32(scale))
-		if !testing.expect(t, ok) { return }
+		off, ok := render_png(rp_canvas, a, {480, 300}, rp_tables(a), scale = f32(scale))
+		if !testing.expect(t, ok) {
+			return false
+		}
 		defer delete(off)
 		win_img, werr := png.load_from_bytes(live_png, {.alpha_add_if_missing})
 		off_img, oerr := png.load_from_bytes(off, {.alpha_add_if_missing})
-		if !testing.expect(t, werr == nil && oerr == nil) { return }
-		testing.expect_value(t, off_img.width, win_img.width)
-		testing.expect_value(t, off_img.height, win_img.height)
-		same_pixels := len(off_img.pixels) == len(win_img.pixels)
+		if !testing.expect(t, werr == nil && oerr == nil) {
+			return false
+		}
+		defer png.destroy(win_img)
+		defer png.destroy(off_img)
 		diff_n := 0
-		if same_pixels {
+		if len(off_img.pixels) == len(win_img.pixels) && off_img.width == win_img.width && off_img.height == win_img.height {
 			for px in 0 ..< off_img.width * off_img.height {
 				i := px * 4
 				if off_img.pixels[i] != win_img.pixels[i] || off_img.pixels[i + 1] != win_img.pixels[i + 1] ||
@@ -112,25 +140,18 @@ test_render_png_matches_live_capture_and_repeats :: proc(t: ^testing.T) {
 					diff_n += 1
 				}
 			}
-		}
-		if scale == 1 {
-			testing.expect(t, same_pixels && diff_n == 0, "off-screen pixels differ from the actual window capture at 1x")
 		} else {
-			// At 2x the window reference and the surface target round
-			// text baselines to their output grids independently: the
-			// observed delta is a 1-output-pixel baseline shift (all
-			// ink bounds within 2px, >99% of pixels identical), not a
-			// geometry difference. Exact at 1x above.
-			total := off_img.width * off_img.height
-			testing.expectf(t, same_pixels && diff_n * 50 <= total, "2x pixels differ beyond baseline rounding: %d of %d", diff_n, total)
+			diff_n = -1
 		}
-		// The distinctive palette sheet is the background of both.
+		testing.expectf(t, diff_n == 0, "off-screen pixels differ from window capture (%d differing pixels at scale %d)", diff_n, scale)
 		i := (5 * off_img.width + 5) * 4
 		p := off_img.pixels[i:]
 		testing.expect_value(t, [4]u8{p[0], p[1], p[2], p[3]}, [4]u8{14, 44, 62, 255})
-		png.destroy(win_img)
-		png.destroy(off_img)
+		return diff_n == 0
 	}
+
+	testing.expect(t, live_proof(t, &a, 1))
+	testing.expect(t, live_proof(t, &a, 2))
 
 	// Repeat: exports stay byte-stable across calls.
 	{
