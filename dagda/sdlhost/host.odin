@@ -3398,6 +3398,16 @@ host_dispatch_wheel_event :: proc(h: ^Host, ev: ^sdl.Event) -> bool {
 		dy = -dy
 	}
 	mods := host_pointer_modifiers(h, ev.wheel.which)
+	// Reserve the primary zoom gesture (Ctrl+wheel, or Cmd+wheel on macOS)
+	// even for pan-only apps with on_zoom == nil so it never falls through
+	// to App.on_wheel (#283).
+	zoom_mod := .Ctrl in mods
+	when ODIN_OS == .Darwin {
+		zoom_mod = zoom_mod || (.GUI in mods)
+	}
+	if zoom_mod {
+		return true
+	}
 	// Map Shift+vertical wheel to horizontal once; preserve native horizontal
 	// deltas (e.g. trackpad two-finger horizontal or macOS Shift-swapped wheel).
 	if (.Shift in mods) && dx == 0 && dy != 0 {

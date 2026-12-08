@@ -163,6 +163,18 @@ test_wheel_fractional_flipped_shift_once_and_native_horizontal :: proc(t: ^testi
 	ev = make_wheel_ev(200, 10, 0, 1.0)
 	testing.expect(t, host_dispatch_wheel_event(&h, &ev))
 	testing.expect_value(t, len(s.wheel_events), 6)
+
+	// 8. Pan-only app (on_zoom == nil): primary zoom gesture (Ctrl, or Cmd on macOS)
+	// is still reserved and must not fall through to App.on_wheel.
+	testing.expect(t, h.app.on_zoom == nil)
+	ev = make_wheel_ev(200, 160, 0, 1.0, {.Ctrl})
+	testing.expect(t, host_dispatch_wheel_event(&h, &ev))
+	testing.expect_value(t, len(s.wheel_events), 6)
+	when ODIN_OS == .Darwin {
+		ev = make_wheel_ev(200, 160, 0, 1.0, {.GUI})
+		testing.expect(t, host_dispatch_wheel_event(&h, &ev))
+		testing.expect_value(t, len(s.wheel_events), 6)
+	}
 }
 
 @(test)
@@ -301,9 +313,28 @@ test_driver_input_wheel_validation :: proc(t: ^testing.T) {
 	defer delete(r3)
 	testing.expect_value(t, h.driver_input_queued, u64(0))
 
+	// Non-finite x/y/dx/dy after f32 conversion (1e300 overflows f32 to +Inf) -> rejected, nothing queued.
+	r_inf_x := call(&h, `{"op":"input","kind":"wheel","x":1e300,"y":80,"dy":-1}`)
+	defer delete(r_inf_x)
+	testing.expect_value(t, h.driver_input_queued, u64(0))
+	r_inf_y := call(&h, `{"op":"input","kind":"wheel","x":100,"y":-1e300,"dy":-1}`)
+	defer delete(r_inf_y)
+	testing.expect_value(t, h.driver_input_queued, u64(0))
+	r_inf_dx := call(&h, `{"op":"input","kind":"wheel","x":100,"y":80,"dx":1e300}`)
+	defer delete(r_inf_dx)
+	testing.expect_value(t, h.driver_input_queued, u64(0))
+	r_inf_dy := call(&h, `{"op":"input","kind":"wheel","x":100,"y":80,"dy":-1e300}`)
+	defer delete(r_inf_dy)
+	testing.expect_value(t, h.driver_input_queued, u64(0))
+
+	// Large finite f32 (16777216, where v == v + 1 in float32) -> accepted!
+	r_big := call(&h, `{"op":"input","kind":"wheel","x":100,"y":80,"dx":16777216,"dy":0}`)
+	defer delete(r_big)
+	testing.expect_value(t, h.driver_input_queued, u64(1))
+
 	// Valid fractional wheel with Shift modifier -> queued, host held_modifiers untouched.
 	r4 := call(&h, `{"op":"input","kind":"wheel","x":100,"y":80,"dy":-0.5,"modifiers":"shift","flipped":true}`)
 	defer delete(r4)
-	testing.expect_value(t, h.driver_input_queued, u64(1))
+	testing.expect_value(t, h.driver_input_queued, u64(2))
 	testing.expect(t, !h.lshift_held && !h.rshift_held)
 }

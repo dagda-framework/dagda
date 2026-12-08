@@ -1,6 +1,7 @@
 package sdlhost
 
 import "core:fmt"
+import "core:math"
 import "core:os"
 import "core:strings"
 import "core:time"
@@ -167,16 +168,19 @@ host_input_op :: proc(ctx: rawptr, frame: dagda.Frame, req: driver.Request) -> (
 		case "move":         pushed = push_sdl_hover(h.window, fx, fy)
 		}
 	case "wheel":
+		is_finite_f32 :: proc(v: f32) -> bool {
+			return !math.is_nan(v) && !math.is_inf(v)
+		}
 		fx, ok_x := driver.get_number(req.obj, "x")
 		fy, ok_y := driver.get_number(req.obj, "y")
-		if !ok_x || !ok_y || fx != fx || fy != fy {
-			return input_error("Malformed_Request", `"x" and "y" are required numbers`), false
+		if !ok_x || !ok_y || !is_finite_f32(fx) || !is_finite_f32(fy) {
+			return input_error("Malformed_Request", `"x" and "y" are required finite numbers`), false
 		}
 		dx, dy: f32 = 0, 0
 		has_dx, has_dy := false, false
 		if _, p := req.obj["dx"]; p {
 			v, ok_dx := driver.get_number(req.obj, "dx")
-			if !ok_dx || v != v || v == v + 1 {
+			if !ok_dx || !is_finite_f32(v) {
 				return input_error("Malformed_Request", `"dx" must be a finite number`), false
 			}
 			dx = v
@@ -184,7 +188,7 @@ host_input_op :: proc(ctx: rawptr, frame: dagda.Frame, req: driver.Request) -> (
 		}
 		if _, p := req.obj["dy"]; p {
 			v, ok_dy := driver.get_number(req.obj, "dy")
-			if !ok_dy || v != v || v == v + 1 {
+			if !ok_dy || !is_finite_f32(v) {
 				return input_error("Malformed_Request", `"dy" must be a finite number`), false
 			}
 			dy = v
