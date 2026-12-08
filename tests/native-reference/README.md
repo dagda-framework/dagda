@@ -62,22 +62,30 @@ comparison on the counter and menu-bar).
 
 ## Observable differences (measured on CI artifacts)
 
-Values come from the workflow artifacts named below; update them from
-the latest run, never from memory. Both comparisons are pinned
-light↔light (`DAGDA_APPEARANCE_SCHEME=light` for Dagda; native light
-appearance), because neither runner would render the native dark
+Reference run: [Native visual references
+48148509242](https://github.com/dagda-framework/dagda/actions/runs/48148509242)
+(head `d5ef71b`) —
+[macOS artifact](https://github.com/dagda-framework/dagda/actions/runs/48148509242/artifacts/16210680780),
+[Windows artifact](https://github.com/dagda-framework/dagda/actions/runs/48148509242/artifacts/16209442226).
+All four pairs (counter + open menu, both OSes) were visually confirmed
+from that run: opaque Aqua window with a readable "0", correct
+enabled/disabled menu items, and both platforms sampling the native
+button face exactly. Values below come from those artifacts; update
+them from the latest run, never from memory. Both comparisons are
+pinned light↔light (`DAGDA_APPEARANCE_SCHEME=light` for Dagda; native
+light appearance), because neither runner would render the native dark
 appearance (see the first row of each table).
 
-### macOS (run 48146181622, head `603c527`; fixtures since fixed, see notes)
+### macOS (confirmed light↔light in run 48148509242, head `d5ef71b`)
 
 | Aspect | Native (AppKit, Aqua) | Dagda | Status |
 |---|---|---|---|
-| Button face | RGB 255,255,255 (both edge samples) | 63,63,66 in that run — Dagda captured dark against Aqua; light row is 255,255,255 | aligned once both light (re-measure next run) |
+| Button face | RGB 255,255,255 (both edge samples) | RGB 255,255,255 (both edge samples) | **aligned, measured** |
 | Button height | 32.0 pt stock (`sizeToFit`) | 40 (app layout) | **accepted**: height is the app's layout, not a host default |
-| Button/label font | `.AppleSystemUIFont` 13 pt | FreeType at Dagda's default size | open: metric round, not this PR |
-| Menu font / bar | 13 pt / bar height 24 | menu text 15 px (`MENU_FONT_PX`) | open: metric round |
-| Menu items | all shown disabled in that run | Stamp/Mark enabled, Locked disabled | fixture bug (auto-enable), fixed — not a native difference |
-| Focus ring | system blue | system blue `{0,122,255}` | aligned in colour; shape differs (two square rects, no glow) — **accepted** |
+| Button/label font | `.AppleSystemUIFont` 13 pt (measured) | FreeType; drawn size not instrumented, visibly larger in the capture | open: metric round, not this PR |
+| Menu font / bar | 13 pt / bar height 24 (measured) | menu text 15 px (`MENU_FONT_PX`) | open: metric round |
+| Menu items | Stamp/Mark enabled, Locked disabled (after the fixture auto-enable fix) | Stamp/Mark enabled, Locked disabled | aligned |
+| Focus ring | system blue (native look) | `{0,122,255}` configured in `platform_palette.odin` | colour **configured, not evidenced**: no focused capture in this round; shape differs (two square rects, no glow) — **accepted** |
 | Font rasterization | CoreText | FreeType | **accepted** for this round |
 
 Fixture fixes after that run: the counter PNG is flattened over
@@ -85,19 +93,37 @@ Fixture fixes after that run: the counter PNG is flattened over
 to black and hiding the label), menus set `autoenablesItems=NO` with
 explicit enabled states, and both sides capture light.
 
-### Windows (run 48146611332, head `6a4c96f`, dark registry pinned)
+### Windows (confirmed light↔light in run 48148509242, head `d5ef71b`)
 
-| Aspect | Native (classic Win32) | Dagda | Status |
+| Aspect | Native (Win32) | Dagda | Status |
 |---|---|---|---|
-| Button face | RGB 240,240,240 despite the dark registry — classic controls ignore it | dark row 45,45,45 in that run; light row is 240,240,240 | aligned once both light (re-measure next run); dark-scheme divergence from classic stock is the measured limitation kept below |
-| Button height | captured 40 (ideal-size API success unreported in that run; now reported as `ideal_size_ok`) | 40 (app layout) | **accepted**: app layout; native value is captured height only |
-| Button font | MS Shell Dlg 8.2 pt | FreeType at Dagda's default size | open: metric round |
-| Menu | Segoe UI 9 pt, bar height 20, light popup, dark text | dark chrome, 15 px text in that run | aligned in structure (items, shortcuts right-aligned, disabled muted); colours follow the scheme comparison above |
-| Focus visual | dotted rectangle inside the button | solid ring outside | **accepted**: closest solid approximation |
+| Button face | RGB 240,240,240 (both edge samples) | RGB 240,240,240 (both edge samples) | **aligned, measured** (light). Classic controls also rendered 240 under a dark registry (run 48146611332) while Dagda's dark row was 45 — the classic/dark limitation below |
+| Button height | captured 40 with `ideal_size_ok: false`: `BCM_GETIDEALSIZE` returned nothing (no comctl32 v6 in the fixture), so this is the fixture's created height — **no stock height is claimed** | 40 (app layout) | **accepted**: height is the app's layout either way |
+| Button font | MS Shell Dlg 8.2 pt (measured) | FreeType; drawn size not instrumented | open: metric round |
+| Menu | Segoe UI 9 pt, bar height 20 (measured), light popup, dark text | light chrome under the light comparison, 15 px text | aligned in structure (items, shortcuts right-aligned, disabled muted); font size is the metric-round item above |
+| Focus visual | dotted rectangle inside the button (native look) | solid ring outside, colour configured in `platform_palette.odin` | **accepted**: closest solid approximation; colour **configured, not evidenced** (no focused capture this round) |
 | Reference flavour | classic Win32 controls | dark row stays dark in a dark app | **accepted limitation (measured)**: matching classic stock under a dark app theme would mean light buttons on a dark sheet; Dagda keeps the dark neutral face. WinUI would need the Windows App SDK |
 
-Not yet evidenced (do not claim): Retina/per-monitor-DPI metric scaling,
-macOS default-button pulse, OS double-click interval honoured by the
-host, and light-appearance captures on either platform (the workflow
-captures whatever scheme the runner reports; both schemes' colour rows
-are unit-tested on Linux).
+## Accepted differences (explicitly recorded for #171)
+
+1. Button height: Dagda paints whatever the app's layout gives it
+   (40 in the counter); the macOS stock height measured 32 pt. Layout
+   is the app's business, not a host default.
+2. Focus-ring shape: two square-cornered rects outside the control —
+   no macOS glow, no Windows dotted interior rectangle. Ring *colours*
+   are configured per platform but were not evidenced by a focused
+   capture in this round.
+3. Rasterization: FreeType on every platform vs CoreText/DirectWrite.
+4. Windows dark scheme: classic Win32 stock stays light (measured 240
+   under a dark registry); Dagda's dark row (45,45,45) deliberately
+   stays dark on a dark sheet rather than imitating that.
+5. Windows reference flavour: classic Win32 (the fixture needs no
+   comctl32 v6 manifest, and consequently reports no stock button
+   height); WinUI would need the Windows App SDK.
+
+Not yet evidenced (do not claim): Retina/per-monitor-DPI metric
+scaling, macOS default-button pulse, OS double-click interval honoured
+by the host, dark-appearance side-by-sides on either platform (both
+schemes' colour rows are unit-tested; only light was captured), and
+Dagda's drawn text size in points (not instrumented). Font sizes and
+menu metrics are the next round under #171, not this PR.
