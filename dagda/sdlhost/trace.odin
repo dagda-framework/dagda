@@ -71,6 +71,10 @@ Tracer :: struct {
 	cause_driver: bool, // that record is a driver request
 	assistive_depth: int, // nested assistive helpers belong to the outer request
 	h:           ^Host,
+	// run_multi (#296): one tracer serves every window. The window a record
+	// belongs to is the callback host of the moment (trace_host), and each
+	// window keeps its own unwrapped app (Host.trace_app).
+	multi:       bool,
 	// The app as given to run. The host calls the traced callbacks below,
 	// which forward to these and record the call.
 	app:         App,
@@ -101,6 +105,37 @@ tracer_active: ^Tracer
 // platform or other thread queues meanwhile still reads .Device.
 @(private = "package", thread_local)
 trace_inject_source: Trace_Source
+
+// trace_host is the window whose state a record reports: the run's one host,
+// or under run_multi the window being dispatched.
+@(private = "package")
+trace_host :: proc(t: ^Tracer) -> ^Host {
+	if t.multi {
+		return callback_host
+	}
+	return t.h
+}
+
+// trace_owns reports whether h's callbacks and assistive requests belong in t.
+@(private = "package")
+trace_owns :: proc(t: ^Tracer, h: ^Host) -> bool {
+	if h == nil {
+		return false
+	}
+	return t.h == h || (t.multi && h.traced)
+}
+
+// trace_app is the app the traced callbacks forward to: the dispatching
+// window's own under run_multi, the run's app otherwise.
+@(private = "package")
+trace_app :: proc(t: ^Tracer) -> ^App {
+	if t.multi {
+		if h := callback_host; h != nil && h.traced {
+			return &h.trace_app
+		}
+	}
+	return &t.app
+}
 
 tracer_open :: proc(t: ^Tracer, path: string) -> bool {
 	f, err := os.create(path)
@@ -200,8 +235,13 @@ trace_take_source :: proc(t: ^Tracer, ev: ^sdl.Event) -> Trace_Source {
 trace_begin :: proc(t: ^Tracer, event: string) -> ^strings.Builder {
 	strings.builder_reset(&t.scratch)
 	t.line += 1
-	frame_serial: u64 = t.h != nil ? t.h.frame_serial : 0
+	th := trace_host(t)
+	frame_serial: u64 = th != nil ? th.frame_serial : 0
 	fmt.sbprintf(&t.scratch, `{{"line":%d,"event":"%s","t_ms":%d,"frame_serial":%d`, t.line, event, sdl.GetTicks(), frame_serial)
+	// run_multi (#296): which window the record belongs to, when one is.
+	if t.multi && th != nil && active_dispatch_window_id != 0 {
+		fmt.sbprintf(&t.scratch, `,"window":%d`, u64(active_dispatch_window_id))
+	}
 	return &t.scratch
 }
 
@@ -236,8 +276,8 @@ trace_quote :: proc(b: ^strings.Builder, s: string) {
 // trace_revision writes ,"revision":N or ,"revision":null for id.
 @(private = "file")
 trace_revision :: proc(t: ^Tracer, b: ^strings.Builder, id: dagda.Object_Id) {
-	if t.app.edits.revision_of != nil {
-		if rev, ok := t.app.edits.revision_of(t.app.edits.user_data, id); ok {
+	if trace_app(t).edits.revision_of != nil {
+		if rev, ok := trace_app(t).edits.revision_of(trace_app(t).edits.user_data, id); ok {
 			fmt.sbprintf(b, `,"revision":%d`, u64(rev))
 			return
 		}
@@ -297,7 +337,7 @@ trace_input :: proc(t: ^Tracer, ev: ^sdl.Event) {
 	case .WINDOW_FOCUS_LOST:
 		strings.write_string(b, `,"kind":"focus_lost"`)
 	}
-	h := t.h
+	h := trace_host(t)
 	if h != nil && h.text_edit.focused {
 		fmt.sbprintf(b, `,"focus":%d`, u64(h.text_edit.active_id))
 		trace_revision(t, b, h.text_edit.active_id)
@@ -318,7 +358,7 @@ trace_input :: proc(t: ^Tracer, ev: ^sdl.Event) {
 @(private = "package")
 trace_assistive :: proc(h: ^Host, kind: string, id: dagda.Object_Id) {
 	t := tracer_active
-	if t == nil || t.h != h {
+	if t == nil || !trace_owns(t, h) {
 		return
 	}
 	t.assistive_depth += 1
@@ -337,7 +377,7 @@ trace_assistive :: proc(h: ^Host, kind: string, id: dagda.Object_Id) {
 @(private = "package")
 trace_assistive_menu :: proc(h: ^Host, kind: string, menu_index: int) {
 	t := tracer_active
-	if t == nil || t.h != h {
+	if t == nil || !trace_owns(t, h) {
 		return
 	}
 	t.assistive_depth += 1
@@ -356,7 +396,7 @@ trace_assistive_menu :: proc(h: ^Host, kind: string, menu_index: int) {
 @(private = "package")
 trace_assistive_refused :: proc(h: ^Host, reason: string) {
 	t := tracer_active
-	if t == nil || t.h != h || t.cause == 0 || t.assistive_depth == 0 {
+	if t == nil || !trace_owns(t, h) || t.cause == 0 || t.assistive_depth == 0 {
 		return
 	}
 	b := trace_begin(t, "input_refused")
@@ -367,7 +407,7 @@ trace_assistive_refused :: proc(h: ^Host, reason: string) {
 
 @(private = "package")
 trace_assistive_done :: proc(h: ^Host) {
-	if t := tracer_active; t != nil && t.h == h && t.assistive_depth > 0 {
+	if t := tracer_active; t != nil && trace_owns(t, h) && t.assistive_depth > 0 {
 		t.assistive_depth -= 1
 		if t.assistive_depth == 0 {
 			t.cause = 0
@@ -484,7 +524,7 @@ trace_callback_end :: proc(t: ^Tracer) {
 @(private = "file")
 traced_handle :: proc(user_data: rawptr, id: dagda.Object_Id, action: dagda.Action) -> bool {
 	t := tracer_active
-	r := t.app.handle(user_data, id, action)
+	r := trace_app(t).handle(user_data, id, action)
 	b := trace_callback_begin(t, "handle")
 	fmt.sbprintf(b, `,"id":%d,"action":`, u64(id))
 	trace_quote(b, driver.action_name(action))
@@ -497,7 +537,7 @@ traced_handle :: proc(user_data: rawptr, id: dagda.Object_Id, action: dagda.Acti
 @(private = "file")
 traced_undo :: proc(user_data: rawptr) -> bool {
 	t := tracer_active
-	r := t.app.on_undo(user_data)
+	r := trace_app(t).on_undo(user_data)
 	b := trace_callback_begin(t, "undo")
 	fmt.sbprintf(b, `,"result":%v`, r)
 	trace_callback_end(t)
@@ -507,7 +547,7 @@ traced_undo :: proc(user_data: rawptr) -> bool {
 @(private = "file")
 traced_redo :: proc(user_data: rawptr) -> bool {
 	t := tracer_active
-	r := t.app.on_redo(user_data)
+	r := trace_app(t).on_redo(user_data)
 	b := trace_callback_begin(t, "redo")
 	fmt.sbprintf(b, `,"result":%v`, r)
 	trace_callback_end(t)
@@ -517,7 +557,7 @@ traced_redo :: proc(user_data: rawptr) -> bool {
 @(private = "file")
 traced_commit :: proc(user_data: rawptr, id: dagda.Object_Id, text: string) -> bool {
 	t := tracer_active
-	r := t.app.text_edit.on_commit(user_data, id, text)
+	r := trace_app(t).text_edit.on_commit(user_data, id, text)
 	b := trace_callback_begin(t, "commit")
 	fmt.sbprintf(b, `,"id":%d,"text":`, u64(id))
 	trace_quote(b, text)
@@ -530,7 +570,7 @@ traced_commit :: proc(user_data: rawptr, id: dagda.Object_Id, text: string) -> b
 @(private = "file")
 traced_text_undo :: proc(user_data: rawptr, id: dagda.Object_Id) -> bool {
 	t := tracer_active
-	r := t.app.text_edit.on_undo(user_data, id)
+	r := trace_app(t).text_edit.on_undo(user_data, id)
 	b := trace_callback_begin(t, "text_undo")
 	fmt.sbprintf(b, `,"id":%d,"result":%v`, u64(id), r)
 	trace_revision(t, b, id)
@@ -541,7 +581,7 @@ traced_text_undo :: proc(user_data: rawptr, id: dagda.Object_Id) -> bool {
 @(private = "file")
 traced_text_redo :: proc(user_data: rawptr, id: dagda.Object_Id) -> bool {
 	t := tracer_active
-	r := t.app.on_text_redo(user_data, id)
+	r := trace_app(t).on_text_redo(user_data, id)
 	b := trace_callback_begin(t, "text_redo")
 	fmt.sbprintf(b, `,"id":%d,"result":%v`, u64(id), r)
 	trace_revision(t, b, id)
@@ -552,7 +592,7 @@ traced_text_redo :: proc(user_data: rawptr, id: dagda.Object_Id) -> bool {
 @(private = "file")
 traced_key :: proc(user_data: rawptr, key: Key, mods: Key_Mods, repeat: bool) -> bool {
 	t := tracer_active
-	r := t.app.on_key(user_data, key, mods, repeat)
+	r := trace_app(t).on_key(user_data, key, mods, repeat)
 	b := trace_callback_begin(t, "key")
 	fmt.sbprintf(b, `,"key":"%v","mods":"%v","repeat":%v,"result":%v`, key, mods, repeat, r)
 	trace_callback_end(t)
@@ -562,7 +602,7 @@ traced_key :: proc(user_data: rawptr, key: Key, mods: Key_Mods, repeat: bool) ->
 @(private = "file")
 traced_dropdown :: proc(user_data: rawptr, choice: Dropdown_Choice) -> Dropdown_Result {
 	t := tracer_active
-	r := t.app.on_dropdown(user_data, choice)
+	r := trace_app(t).on_dropdown(user_data, choice)
 	b := trace_callback_begin(t, "dropdown")
 	fmt.sbprintf(b, `,"id":%d,"kind":"%v","option":%d,"text":`, u64(choice.dropdown_id), choice.kind, u64(choice.option_id))
 	trace_quote(b, choice.text)
@@ -575,7 +615,7 @@ traced_dropdown :: proc(user_data: rawptr, choice: Dropdown_Choice) -> Dropdown_
 @(private = "file")
 traced_color :: proc(user_data: rawptr, ev: Color_Event) -> Color_Result {
 	t := tracer_active
-	r := t.app.on_color(user_data, ev)
+	r := trace_app(t).on_color(user_data, ev)
 	b := trace_callback_begin(t, "color")
 	fmt.sbprintf(b, `,"id":%d,"kind":"%v","result":"%v"`, u64(ev.picker_id), ev.kind, r)
 	trace_revision(t, b, ev.picker_id)
@@ -586,7 +626,7 @@ traced_color :: proc(user_data: rawptr, ev: Color_Event) -> Color_Result {
 @(private = "file")
 traced_close_request :: proc(user_data: rawptr) -> bool {
 	t := tracer_active
-	r := t.app.on_close_request(user_data)
+	r := trace_app(t).on_close_request(user_data)
 	b := trace_callback_begin(t, "close_request")
 	fmt.sbprintf(b, `,"result":%v`, r)
 	trace_callback_end(t)
@@ -597,7 +637,7 @@ traced_close_request :: proc(user_data: rawptr) -> bool {
 traced_edit :: proc(user_data: rawptr, target: dagda.Action_Target, name: string, arg: dagda.Edit_Argument) -> dagda.Edit_Result {
 	t := tracer_active
 	before := target.base_revision
-	r := t.app.edits.handler(user_data, target, name, arg)
+	r := trace_app(t).edits.handler(user_data, target, name, arg)
 	b := trace_callback_begin(t, "edit")
 	fmt.sbprintf(b, `,"id":%d,"edit":`, u64(target.id))
 	trace_quote(b, name)
@@ -613,7 +653,7 @@ traced_edit :: proc(user_data: rawptr, target: dagda.Action_Target, name: string
 @(private = "package")
 trace_file_dialog :: proc(h: ^Host, res: File_Dialog_Result, result: bool) {
 	t := tracer_active
-	if t == nil || t.h != h {
+	if t == nil || !trace_owns(t, h) {
 		return
 	}
 	b := trace_callback_begin(t, "file_dialog")
@@ -632,7 +672,7 @@ trace_composition_record :: proc(t: ^Tracer, id: dagda.Object_Id, composing: boo
 @(private = "file")
 traced_composition :: proc(user_data: rawptr, field_id: dagda.Object_Id, composing: bool) {
 	t := tracer_active
-	t.app.on_composition(user_data, field_id, composing)
+	trace_app(t).on_composition(user_data, field_id, composing)
 	trace_composition_record(t, field_id, composing, true)
 }
 
@@ -641,7 +681,7 @@ traced_composition :: proc(user_data: rawptr, field_id: dagda.Object_Id, composi
 // actual notification). Called by host_report_composition.
 @(private = "package")
 trace_composition :: proc(t: ^Tracer, current: Active_Composition) {
-	if t.app.on_composition != nil {
+	if trace_app(t).on_composition != nil {
 		return
 	}
 	previous := t.composition

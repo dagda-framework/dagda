@@ -65,6 +65,10 @@ Script_Step :: struct {
 	timeout_ms: u64,        // wait only
 	action:     string,     // invoke only; default "activate"
 	reply:      json.Value, // driver/invoke: expected reply subset; nil means {"ok":true}
+	// "window": N (#296): the window the step acts on and reads. Without it,
+	// the active window. Under run the one window is 1.
+	window:     u64,
+	has_window: bool,
 }
 
 Script_Run :: struct {
@@ -87,6 +91,15 @@ Script_Run :: struct {
 	// and where each step came from.
 	source:        string,
 	sources:       [dynamic]Portable_Source,
+	// Set by run_multi (#296): window_host resolves the window a step targets
+	// (its "window", or the active window), and driver_line answers a driver
+	// step through the window router, defaulting to that window.
+	multi_ctx:     rawptr,
+	window_host:   proc(ctx: rawptr, has_window: bool, window_id: u64) -> (^Host, bool),
+	driver_line:   proc(ctx: rawptr, has_window: bool, window_id: u64, line: string) -> (reply: string, failed: bool),
+	// The step being played, for script_driver.
+	step_window:   u64,
+	step_has_window: bool,
 }
 
 // script_load reads and validates path. Errors are printed; ok=false means
@@ -179,6 +192,13 @@ script_parse_step :: proc(raw: json.Value) -> (step: Script_Step, err: string) {
 			continue
 		case "reply":
 			step.reply = value
+			continue
+		case "window":
+			n, ok := json_id(value)
+			if !ok || n == 0 {
+				return {}, "\"window\" must be a window ID (a positive integer)"
+			}
+			step.window, step.has_window = n, true
 			continue
 		}
 		verb, known := script_verb(key)
@@ -537,7 +557,13 @@ host_driver_line :: proc(h: ^Host, srv: ^driver.Server, line: string) -> (reply:
 
 @(private = "file")
 script_driver :: proc(run: ^Script_Run, h: ^Host, step: Script_Step, line: string) -> (ok: bool, fatal: bool) {
-	reply, failed := host_driver_line(h, run.srv, line)
+	reply: string
+	failed: bool
+	if run.driver_line != nil {
+		reply, failed = run.driver_line(run.multi_ctx, run.step_has_window, run.step_window, line)
+	} else {
+		reply, failed = host_driver_line(h, run.srv, line)
+	}
 	defer delete(reply)
 	strings.write_string(&run.detail, `,"reply":`)
 	trace_write_redacted(&run.detail, reply)
@@ -787,17 +813,39 @@ script_capture_failure :: proc(run: ^Script_Run, h: ^Host) -> (path: string, ok:
 	return name, true
 }
 
+// script_step_host is the window step acts on: its "window", or the active
+// one. Under run the one window is 1, and fallback is it.
+@(private = "file")
+script_step_host :: proc(run: ^Script_Run, fallback: ^Host, step: Script_Step) -> (^Host, bool) {
+	if run.window_host != nil {
+		return run.window_host(run.multi_ctx, step.has_window, step.window)
+	}
+	if fallback == nil || (step.has_window && step.window != 1) {
+		return nil, false
+	}
+	return fallback, true
+}
+
 // script_tick advances the script by at most one step. The host calls it
 // once per pass of its event loop, after events and driver requests, so the
 // effects of an input step (events SDL delivers on the next pass) belong to
 // that step until the next one begins.
-script_tick :: proc(run: ^Script_Run, h: ^Host) -> (done: bool, exit_code: int) {
+script_tick :: proc(run: ^Script_Run, fallback: ^Host) -> (done: bool, exit_code: int) {
 	defer free_all(context.temp_allocator)
 	if run.done {
 		return true, run.failed ? 1 : 0
 	}
+	h := fallback
 	if run.waiting {
 		step := run.steps[run.current - 1]
+		resolved, open := script_step_host(run, fallback, step)
+		if !open {
+			strings.builder_reset(&run.error)
+			fmt.sbprintf(&run.error, "window %d is not open", step.window)
+			script_fail(run, fallback)
+			return true, 1
+		}
+		h = resolved
 		if script_check(run, h, step.arg.(json.Object), false) {
 			run.waiting = false
 		} else if sdl.GetTicks() - run.wait_start >= step.timeout_ms {
@@ -813,6 +861,12 @@ script_tick :: proc(run: ^Script_Run, h: ^Host) -> (done: bool, exit_code: int) 
 	// Let SDL deliver what the previous step queued before the next begins.
 	if run.current > 0 && sdl.HasEvents(.FIRST, .LAST) {
 		return false, 0
+	}
+	if run.current > 0 {
+		// The step being closed reports its own window's state.
+		if closing, open := script_step_host(run, fallback, run.steps[run.current - 1]); open {
+			h = closing
+		}
 	}
 	script_finish(run, h, true)
 	if run.current >= len(run.steps) {
@@ -832,9 +886,18 @@ script_tick :: proc(run: ^Script_Run, h: ^Host) -> (done: bool, exit_code: int) 
 		return true, 0
 	}
 	run.current += 1
-	run.serial_before = h.frame_serial
 	strings.builder_reset(&run.error)
+	step := run.steps[run.current - 1]
+	resolved, open := script_step_host(run, fallback, step)
+	run.serial_before = open ? resolved.frame_serial : 0
 	script_step_record(run, run.current)
+	if !open {
+		fmt.sbprintf(&run.error, "window %d is not open", step.window)
+		script_fail(run, fallback)
+		return true, 1
+	}
+	h = resolved
+	run.step_window, run.step_has_window = step.window, step.has_window
 	trace_inject_source = .Script
 	ok, _ := script_begin(run, h, run.current)
 	trace_inject_source = .Device

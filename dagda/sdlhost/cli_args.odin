@@ -58,6 +58,7 @@ Host_Flag_Id :: enum u8 {
 	Reduced_Motion,
 	Final_Frame,
 	Driven_Clock,
+	Window,
 }
 
 @(private = "package", rodata)
@@ -75,6 +76,7 @@ HOST_CLI_FLAGS := [Host_Flag_Id]Host_Flag_Spec{
 	.Reduced_Motion  = {"--reduced-motion",  .Bool},
 	.Final_Frame     = {"--final-frame",     .Value},
 	.Driven_Clock    = {"--driven-clock",    .Bool},
+	.Window          = {"--window",          .Value},
 }
 
 @(private = "file")
@@ -170,6 +172,12 @@ apply_host_flag :: proc(opts: ^Run_Options, id: Host_Flag_Id, val: string) -> bo
 		opts.final_frame_dir = val
 	case .Driven_Clock:
 		opts.driven_clock = true
+	case .Window:
+		id, ok_id := strconv.parse_u64(val)
+		if !ok_id || id == 0 {
+			return false
+		}
+		opts.window_id = id
 	}
 	return true
 }
@@ -186,6 +194,11 @@ validate_run_options :: proc(opts: Run_Options) -> bool {
 	// --final-frame ends a headless run or a script; a live session has no end
 	// to write, and --snap/--tree already name their own files.
 	if len(opts.final_frame_dir) > 0 && (opts.control_stdin || len(opts.socket_path) > 0 || opts.driver_auto || len(opts.snap_path) > 0 || len(opts.tree_path) > 0) {
+		return false
+	}
+	// --window picks the window a headless output or --final-frame is taken
+	// from; nothing else reads it.
+	if opts.window_id != 0 && !run_is_headless(opts) && len(opts.final_frame_dir) == 0 {
 		return false
 	}
 	return true
