@@ -50,3 +50,7 @@ Median of three independent worktrees per fixture. KiB and MiB use powers of two
 The pinned compiler distribution occupied 258.86 MiB once. Both apps resolved the same ten system ELF files, totaling 8.24 MiB allocated on this host. Across all twelve builds the private shared build home grew by zero bytes. The checkout allocation in the table is the additional footprint per independent build.
 
 Apple Silicon macOS and Windows x64 have no native benchmark samples in this dataset.
+
+## Test suites out of app builds
+
+[test-guards](test-guards/README.md) records how much of an app build the `dagda/` test suites cost before they were guarded with `#+test` (#260), with paired timings and the check that keeps them out.

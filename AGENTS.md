@@ -113,6 +113,9 @@ own project.
   `skills/` or `docs/first-app.md` runs in `tests/docs/`. If you
   change one, run `python3 tests/docs/agent_guide_smoke.py` or
   `python3 tests/docs/first_app_smoke.py`.
+- **Test files start with `#+test`.** Every `*_test.odin` under `dagda/`
+  begins with that line, so apps never compile the suites.
+  `tests/test-guards/check_test_guards.py` checks it in CI.
 - **Features come with an example and a test.** Follow the existing
   `examples/<feature>/` plus `tests/` pattern and add the test to
   `.github/workflows/linux-checks.yml`.
