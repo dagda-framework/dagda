@@ -153,7 +153,7 @@ int main(int argc, char **argv) {
     int popup_ok = 0;
     if (GetMenuItemRect(g_win, bar, 0, &item)) {
         HANDLE thread = CreateThread(NULL, 0, capture_thread, NULL, 0, NULL);
-        TrackPopupMenu(file_menu, TPM_LEFTALIGN | TPM_TOP | TPM_RETURNCMD,
+        TrackPopupMenu(file_menu, TPM_LEFTALIGN | TPM_TOPALIGN | TPM_RETURNCMD,
                        item.left, item.bottom, 0, g_win, NULL);
         if (thread) {
             WaitForSingleObject(thread, 6000);
