@@ -11,7 +11,10 @@ import sdl "vendor:sdl3"
 // cursor, so it falls back to the platform default cursor on SDL
 // backends while the driver still reports "copy". Custom image
 // cursors are not part of this enum (no system equivalent needed).
-Pointer_Shape :: enum { Auto, Default, Text, Move, Resize_NS, Resize_EW, Resize_NE_SW, Resize_NW_SE, Hand, Crosshair, Wait, Progress, Not_Allowed, Copy, Hidden }
+// Ordinals of the pre-#282 values are stable: the new tool shapes are
+// appended AFTER Hidden so Hidden stays 8 and any serialized older
+// value keeps its meaning.
+Pointer_Shape :: enum { Auto, Default, Text, Move, Resize_NS, Resize_EW, Resize_NE_SW, Resize_NW_SE, Hidden, Hand, Crosshair, Wait, Progress, Not_Allowed, Copy }
 
 // pointer_shape_name is the driver spelling of a shape.
 pointer_shape_name :: proc(shape: Pointer_Shape) -> string {

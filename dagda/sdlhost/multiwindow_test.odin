@@ -1561,3 +1561,58 @@ test_multi_window_releases_button_styles :: proc(t: ^testing.T) {
 	testing.expect(t, close_window(&sess, id, true))
 	testing.expect_value(t, len(sess.windows), 0)
 }
+
+@(test)
+test_multi_cursor_op_per_window :: proc(t: ^testing.T) {
+	sync.mutex_guard(&sdl_test_mu)
+	if !sdl.Init({.VIDEO}) {
+		return
+	}
+	defer sdl.Quit()
+
+	testing.expect_value(t, int(Pointer_Shape.Hidden), 8)
+
+	Doc :: struct {
+		elements: [1]dagda.Canvas_Element,
+	}
+	build :: proc(ud: rawptr) -> dagda.Canvas {
+		d := (^Doc)(ud)
+		d.elements = {{info = {id = 1, role = "doc.body"}, kind = .Label, text = "Body", bounds = {16, 48, 300, 40}}}
+		return {size = {360, 180}, elements = d.elements[:]}
+	}
+
+	d1, d2: Doc
+	sess: Window_Session
+	sess.next_id = 1
+	sess.running = true
+	sess.app.last_window_policy = .Keep_Running
+	prev_sess := active_window_session
+	active_window_session = &sess
+	defer {
+		active_window_session = prev_sess
+		for i := len(sess.windows) - 1; i >= 0; i -= 1 {
+			multi_window_destroy(sess.windows[i])
+		}
+		delete(sess.windows)
+	}
+	testing.expect_value(t, multi_register_host_ops(&sess), driver.Host_Op_Error.None)
+	id1, _, ok1 := open_window(&sess, {title = "First", width = 360, height = 180, user_data = &d1, canvas = build})
+	id2, _, ok2 := open_window(&sess, {title = "Second", width = 360, height = 180, user_data = &d2, canvas = build})
+	testing.expect(t, ok1 && ok2 && id1 == 1 && id2 == 2)
+
+	// Distinct shapes per window, read through the normal selector.
+	testing.expect(t, hover_set_cursor(&sess.windows[0].host, .Crosshair))
+	testing.expect(t, hover_set_cursor(&sess.windows[1].host, .Wait))
+	r1, _, _, _ := test_multi_dispatch_driver(&sess.srv, &sess, `{"op":"cursor","window":1}`)
+	defer delete(r1)
+	r2, _, _, _ := test_multi_dispatch_driver(&sess.srv, &sess, `{"op":"cursor","window":2}`)
+	defer delete(r2)
+	testing.expect_value(t, r1, `{"ok":true,"shape":"crosshair"}`)
+	testing.expect_value(t, r2, `{"ok":true,"shape":"wait"}`)
+
+	// Unknown window target: a window error, no shape, no crash.
+	r99, _, _, _ := test_multi_dispatch_driver(&sess.srv, &sess, `{"op":"cursor","window":99}`)
+	defer delete(r99)
+	testing.expect(t, !strings.contains(r99, `"shape"`))
+	testing.expect(t, strings.contains(r99, "Unknown_Window"))
+}

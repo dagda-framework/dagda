@@ -679,6 +679,15 @@ multi_op_about :: proc(ctx: rawptr, frame: dagda.Frame, req: driver.Request) -> 
 }
 
 @(private = "file")
+multi_op_cursor :: proc(ctx: rawptr, frame: dagda.Frame, req: driver.Request) -> (string, bool) {
+	h, ok := multi_routed_host(ctx)
+	if !ok {
+		return driver.reply_error("Host_Unavailable"), false
+	}
+	return host_driver_cursor_op(h, frame, req)
+}
+
+@(private = "file")
 multi_op_focus :: proc(ctx: rawptr, frame: dagda.Frame, req: driver.Request) -> (string, bool) {
 	h, ok := multi_routed_host(ctx)
 	if !ok {
@@ -780,6 +789,9 @@ multi_register_host_ops :: proc(session: ^Window_Session) -> driver.Host_Op_Erro
 		return err
 	}
 	if err := driver.server_register_op(&session.srv, {name = "about", access = .Read, ctx = session, handle = multi_op_about}); err != .None {
+		return err
+	}
+	if err := driver.server_register_op(&session.srv, {name = "cursor", access = .Read, ctx = session, handle = multi_op_cursor}); err != .None {
 		return err
 	}
 	if err := driver.server_register_op(&session.srv, {name = "focus", access = .Read, ctx = session, handle = multi_op_focus}); err != .None {
