@@ -210,7 +210,7 @@ button_draw :: proc(
 		radius := max(style.corner_radius.? or_else 0, 0)
 		g := Graphic{fill = {fill.r, fill.g, fill.b, fill.a}, stroke = {border.r, border.g, border.b, border.a}, stroke_width = 1, corner_radius = radius}
 		if g.fill.a > 0 || g.stroke.a > 0 {
-			clip := canvas_clip_rect(rect_draw)
+			clip := canvas_outer_rect(rect_draw) // anti-aliased contour (#300)
 			previous: sdl.Rect
 			had_clip := sdl.RenderClipEnabled(r)
 			if had_clip {
