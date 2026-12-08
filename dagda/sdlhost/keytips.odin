@@ -692,15 +692,8 @@ keytips_type_char :: proc(h: ^Host, ch: u8, origin: Action_Origin) -> (res: KeyT
 		if menu_item_is_submenu(h, items[idx].info.id) {
 			return
 		}
-		item_id := items[idx].info.id
-		_ = menu_close(h)
 		res.invoked = true
-		if origin == .Driver {
-			dispatch := Action_Dispatch{handler = h.app.handle, user_data = h.app.user_data, origin = .Driver, host = h}
-			res.needs_rebuild = action_dispatch_trampoline(&dispatch, item_id, .Activate)
-		} else {
-			res.needs_rebuild = menu_activate_local(h, item_id)
-		}
+		res.needs_rebuild = menu_choose_item(h, items[idx].info.id, origin)
 		return
 	}
 
