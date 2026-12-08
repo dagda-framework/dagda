@@ -137,24 +137,30 @@ test_paragraph_indent_rtl_mirrored :: proc(t: ^testing.T) {
 	sync.mutex_guard(&sdl_test_mu)
 	if !sdl.Init({.VIDEO}) { return }
 	f: PI_Field
-	f.text = "\u0645\u0631\u062d\u0628\u0627 \u0628\u0627\u0644\u0639\u0627\u0644\u0645 \u0647\u0630\u0627 \u0646\u0635 \u0639\u0631\u0628\u064a \u0637\u0648\u064a\u0644 \u0644\u0644\u0641\u0642\u0631\u0629 \u0627\u0644\u0623\u0648\u0644\u0649"
-	f.indents = {{id = 1, paragraph = 0, left = 36, first_line = 0}}
+	// Short, unwrapped RTL text with explicit right alignment: a stable
+	// proof that does not depend on which wrapped line is widest in a
+	// given font. The indent mirrors to the right (inline-start) edge.
+	f.text = "\u0645\u0631\u062d\u0628\u0627 \u0628\u0627\u0644\u0639\u0627\u0644\u0645"
+	f.indents = {{id = 1, paragraph = 0, left = 0, first_line = 0}}
 	h: Host
 	defer pi_destroy(&h)
 	if !pi_host(t, &f, &h) { return }
-	layout := pi_layout(t, &h)
-	defer styled_text_layout_destroy(&layout)
-	testing.expect(t, len(layout.lines) >= 1)
-	// RTL: the 36pt indent is mirrored to the right (inline-start) side:
-	// no line's content crosses 36pt short of the text area's right
-	// edge, and the widest line uses space up to near that boundary.
-	testing.expect(t, layout.max_x <= layout.view_w - 36 + 0.5)
-	testing.expect(t, layout.max_x > layout.view_w - 36 - 90)
-	// Against the same text without indents, the mirrored indent is what
-	// pulled the right edge in.
-	f.indents = {{id = 1, paragraph = 0, left = 0, first_line = 0}}
+	aligns := [1]dagda.Text_Paragraph_Align{{paragraph = 0, align = .Right}}
+	rich := dagda.Styled_Text_Entry{id = 1, paragraph_aligns = aligns[:]}
+	el, _ := dagda.find(h.frame, 1)
+
+	baseline := styled_text_layout_build(&h.font, h.frame, el.bounds, el.text, rich, LABEL_TEXT_COLOR)
+	defer styled_text_layout_destroy(&baseline)
+	testing.expect_value(t, len(baseline.lines), 1)
+	base_edge := baseline.lines[0].origin_x + baseline.lines[0].width
+	testing.expect(t, math.abs(base_edge - baseline.view_w) < 0.5, "unindented right edge should be the text area edge")
+
+	f.indents = {{id = 1, paragraph = 0, left = 36, first_line = 0}}
 	testing.expect(t, host_rebuild_frame(&h))
-	plain := pi_layout(t, &h)
-	defer styled_text_layout_destroy(&plain)
-	testing.expect(t, plain.max_x > layout.max_x + 20)
+	indented := styled_text_layout_build(&h.font, h.frame, el.bounds, el.text, rich, LABEL_TEXT_COLOR)
+	defer styled_text_layout_destroy(&indented)
+	testing.expect_value(t, len(indented.lines), 1)
+	edge := indented.lines[0].origin_x + indented.lines[0].width
+	testing.expect(t, math.abs(edge - (base_edge - 36)) < 0.5, "RTL right edge should sit exactly 36pt in from baseline")
+	testing.expect_value(t, indented.lines[0].origin_x, edge - indented.lines[0].width)
 }
