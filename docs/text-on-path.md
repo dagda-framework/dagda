@@ -56,15 +56,18 @@ All coordinates are in **canvas units** (y pointing downward) and angles are in
 
 ## Placement options (`dagda.Path_Text_Options`)
 
-- `align`: `.Start` (default), `.Center`, or `.End` along the remaining path
-  length after `start_offset`.
-- `start_offset`: distance in canvas units along the path applied before
-  alignment.
+- `start_offset`: start of the alignment window in canvas units along the path
+  (clamped to `[0, path_length]`; non-finite values are rejected).
+- `align`: `.Start` (default), `.Center`, or `.End` within the alignment window
+  `[window_start, path_length]` (`.Center` and `.End` distribute only the
+  window's remaining free length).
 - `side`: `.Outside` (default; glyphs follow the path tangent) or `.Inside`
   (adds `180°` so glyphs sit on the opposite side of the curve).
 - `overflow`: `.Clip` (default; drops clusters whose centre falls outside
-  `[0, path_length]`) or `.Squeeze` (uniformly scales cluster advances by
-  `path_length / text_width` to fit when the text is longer than the path).
+  `[window_start, path_length]`) or `.Squeeze` (uniformly scales cluster
+  advances by `(path_length - window_start) / text_width` to fit inside the
+  window when the text is longer; positive-width text with zero remaining
+  capacity produces no layout rather than piling glyphs at the endpoint).
 
 ## Styling, kerning, and fallback
 
