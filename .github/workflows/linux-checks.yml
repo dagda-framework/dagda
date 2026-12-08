@@ -44,6 +44,9 @@ jobs:
           DAGDA_REQUIRE_FAMILY_FONTS: "1"
         run: |
           ./scripts/odin.sh test dagda -collection:dagda=.
+          # Test files stay out of app builds (#260): every dagda/ test file
+          # starts with #+test, and the compiler leaves such files out.
+          python3 tests/test-guards/check_test_guards.py
           ./scripts/odin.sh test tests/bidi-conformance -collection:dagda=.
           ./scripts/odin.sh test dagda/driver -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
           ./scripts/odin.sh test dagda/sdlhost -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
@@ -751,7 +754,7 @@ jobs:
       - name: Run the AGENTS.md and app-authoring skill smoke test
         run: python3 tests/docs/agent_guide_smoke.py
 
-      - name: Run the SDL host test suite
+      - name: Run the Odin test suites (core, driver, controls, SDL host)
         env:
           SDL_VIDEODRIVER: dummy
           SDL_AUDIODRIVER: dummy
@@ -759,6 +762,10 @@ jobs:
           # Helvetica Neue (a collection).
           DAGDA_REQUIRE_FAMILY_FONTS: "1"
         run: |
+          # Every dagda/ package with tests runs here too (#260).
+          ./scripts/odin.sh test dagda -collection:dagda=.
+          ./scripts/odin.sh test dagda/driver -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
+          ./scripts/odin.sh test dagda/controls -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
           ./scripts/odin.sh test dagda/sdlhost -collection:dagda=.
           # The in-window inspector's tests (#184), in a development build.
           ./scripts/odin.sh test dagda/sdlhost -collection:dagda=. -define:DAGDA_INSPECTOR=true -define:DAGDA_SOURCE_LOCATIONS=true -define:ODIN_TEST_NAMES=sdlhost.test_inspector_picks_without_touching_the_app,sdlhost.test_inspector_shortcut_leaves_a_composition_alone,sdlhost.test_inspector_set_refuses_during_a_composition,sdlhost.test_inspector_restarts_text_input_only_for_a_live_field,sdlhost.test_inspector_driver_ops,sdlhost.test_inspector_short_path,sdlhost.test_inspector_pick_follows_rotated_hit_testing
@@ -936,6 +943,10 @@ jobs:
       - name: Run the Dagda core unit suite
         shell: pwsh
         run: '& ./scripts/odin.ps1 test dagda "-collection:dagda=."'
+
+      - name: Run the controls unit suite
+        shell: pwsh
+        run: '& ./scripts/odin.ps1 test dagda/controls "-collection:dagda=." "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true"'
 
       - name: Test Windows local driver transport
         shell: pwsh
