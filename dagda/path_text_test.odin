@@ -1,6 +1,8 @@
+#+test
 package dagda
 
 import "core:math"
+import "core:mem"
 import "core:testing"
 
 @(private = "file")
@@ -163,4 +165,110 @@ test_path_text_glyph_offsets_and_ink :: proc(t: ^testing.T) {
 	defer path_text_layout_destroy(&again, context.temp_allocator)
 	testing.expect_value(t, again.placements[0], layout.placements[0])
 	testing.expect_value(t, again.ink, layout.ink)
+}
+
+@(test)
+test_path_arc_negative_sweep_tangent :: proc(t: ^testing.T) {
+	// start=0, sweep=-90: the point travels upward (canvas y-down),
+	// so tangents are the positive-sweep derivatives reversed.
+	neg := Text_Path(Path_Arc{center = {0, 0}, radii = {50, 50}, start = 0, sweep = -90})
+	p0, tan0, ok := path_point(neg, 0)
+	testing.expect(t, ok)
+	approx(t, p0.x, 50, 0.05, "neg start x")
+	approx(t, tan0, -90, 0.5, "neg start tangent points up")
+	L := path_length(neg)
+	pend, tan_end, _ := path_point(neg, L)
+	approx(t, pend.x, 0, 0.05, "neg end x")
+	approx(t, pend.y, -50, 0.05, "neg end y")
+	approx(t, tan_end, 180, 0.5, "neg end tangent")
+	// An ellipse with negative sweep also reports the reversed tangent.
+	ell_neg := Text_Path(Path_Arc{center = {0, 0}, radii = {80, 40}, start = 0, sweep = -360})
+	_, etan, _ := path_point(ell_neg, 0)
+	approx(t, etan, -90, 0.5, "ellipse neg start tangent")
+	ell_pos := Text_Path(Path_Arc{center = {0, 0}, radii = {80, 40}, start = 0, sweep = 360})
+	_, ptan, _ := path_point(ell_pos, 0)
+	approx(t, ptan, 90, 0.5, "ellipse pos start tangent")
+}
+
+// A counting/failing allocator pair for ownership tests.
+@(private = "file")
+Count_State :: struct {
+	allocs:  int,
+	allowed: int, // < 0 means unlimited
+}
+
+@(private = "file")
+count_alloc :: proc(data: rawptr, mode: mem.Allocator_Mode, size, alignment: int, old_memory: rawptr, old_size: int, loc := #caller_location) -> ([]byte, mem.Allocator_Error) {
+	st := (^Count_State)(data)
+	switch mode {
+	case .Alloc, .Alloc_Non_Zeroed, .Resize, .Resize_Non_Zeroed:
+		st.allocs += 1
+		if st.allowed == 0 {
+			return nil, .Out_Of_Memory
+		}
+		if st.allowed > 0 {
+			st.allowed -= 1
+		}
+	case .Free, .Free_All, .Query_Info, .Query_Features:
+	}
+	base := context.allocator
+	return base.procedure(base.data, mode, size, alignment, old_memory, old_size, loc)
+}
+
+@(test)
+test_path_text_scratch_once_and_allocation_failure :: proc(t: ^testing.T) {
+	// 200 glyphs still need only a handful of allocations: the sampling
+	// table is built once per layout, not once per glyph.
+	clusters := make([]Path_Cluster, 200, context.temp_allocator)
+	glyphs := make([]Path_Glyph, 200, context.temp_allocator)
+	for i in 0 ..< 200 {
+		clusters[i] = {start = i, end = i + 1, x0 = f32(i) * 5, x1 = f32(i) * 5 + 5}
+		glyphs[i] = {cluster = i, x = f32(i) * 5}
+	}
+	path := circle(1000)
+
+	counting: Count_State = {allowed = -1}
+	alloc := mem.Allocator{procedure = count_alloc, data = &counting}
+	layout, ok := path_text_layout(path, clusters, glyphs, 1000, {align = .Start}, alloc)
+	testing.expect(t, ok)
+	testing.expect_value(t, len(layout.placements), 200)
+	path_text_layout_destroy(&layout, alloc)
+	testing.expectf(t, counting.allocs <= 16, "layout made %d allocations for 200 glyphs (per-glyph sampling would need >= 200)", counting.allocs)
+
+	// Scratch allocation failure: no partial success, nothing placed.
+	failing: Count_State = {allowed = 0}
+	falloc := mem.Allocator{procedure = count_alloc, data = &failing}
+	bad, ok2 := path_text_layout(path, clusters, glyphs, 1000, {align = .Start}, falloc)
+	testing.expect(t, !ok2)
+	testing.expect(t, bad.placements == nil)
+	// Output allocation failure (tables succeed, output cannot grow).
+	failing2: Count_State = {allowed = 2}
+	falloc2 := mem.Allocator{procedure = count_alloc, data = &failing2}
+	bad2, ok3 := path_text_layout(path, clusters, glyphs, 1000, {align = .Start}, falloc2)
+	testing.expect(t, !ok3)
+	testing.expect(t, bad2.placements == nil)
+}
+
+@(test)
+test_path_text_tracking_allocator_ownership :: proc(t: ^testing.T) {
+	// With a tracking allocator, every result (full, squeezed, and
+	// clipped-to-empty) frees exactly what it allocated.
+	track: mem.Tracking_Allocator
+	mem.tracking_allocator_init(&track, context.allocator)
+	defer mem.tracking_allocator_destroy(&track)
+	alloc := mem.tracking_allocator(&track)
+
+	clusters, glyphs := four_clusters()
+	full, ok := path_text_layout(circle(100), clusters[:], glyphs[:], 80, {align = .Start}, alloc)
+	testing.expect(t, ok)
+	path_text_layout_destroy(&full, alloc)
+	testing.expect_value(t, len(track.allocation_map), 0)
+
+	// All four clusters clip away on a tiny path: empty result, no leak.
+	empty, ok2 := path_text_layout(circle(1), clusters[:], glyphs[:], 80, {align = .End, overflow = .Clip}, alloc)
+	testing.expect(t, ok2)
+	testing.expect_value(t, len(empty.placements), 0)
+	path_text_layout_destroy(&empty, alloc)
+	testing.expect_value(t, len(track.allocation_map), 0)
+	testing.expect_value(t, len(track.bad_free_array), 0)
 }

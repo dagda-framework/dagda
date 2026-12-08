@@ -6,8 +6,9 @@ import "core:math"
 // sampling, and per-glyph placement geometry. Pure geometry — no SDL,
 // no shaping: the caller shapes the text (kerning and grapheme clusters
 // intact, fallback resolved) and passes the shaped advances in. The app
-// text is read-only on this path. See path-interface.md at the sprint
-// root for the exact interface and ownership map.
+// text is read-only on this path. Ownership: path data and shaped
+// inputs are borrowed; layout placements are caller-owned (see
+// path_text_layout_destroy).
 
 Text_Path :: union {
 	Path_Arc,
@@ -64,6 +65,41 @@ path_length :: proc(path: Text_Path) -> f32 {
 	return length
 }
 
+// Path_Table is one sampled polyline plus cumulative lengths, built
+// once and reused for every lookup (path_point builds one per call;
+// path_text_layout builds one per layout, never one per glyph).
+@(private)
+Path_Table :: struct {
+	pts:   []Point,
+	cum:   []f32, // cumulative length at each point
+	total: f32,
+}
+
+@(private)
+path_table_build :: proc(path: Text_Path, allocator := context.temp_allocator) -> (table: Path_Table, ok: bool) {
+	total, pts := path_table(path, allocator)
+	if total <= 0 || len(pts) < 2 {
+		return {}, false
+	}
+	cum := make([]f32, len(pts), allocator)
+	if len(cum) != len(pts) {
+		delete(pts, allocator)
+		return {}, false
+	}
+	for i in 1 ..< len(pts) {
+		dx, dy := pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y
+		cum[i] = cum[i - 1] + math.sqrt(dx * dx + dy * dy)
+	}
+	return {pts = pts, cum = cum, total = total}, true
+}
+
+@(private)
+path_table_free :: proc(table: ^Path_Table, allocator := context.temp_allocator) {
+	delete(table.pts, allocator)
+	delete(table.cum, allocator)
+	table^ = {}
+}
+
 @(private)
 path_table :: proc(path: Text_Path, allocator := context.temp_allocator) -> (total: f32, pts: []Point) {
 	// Returns the sampled polyline (PATH_TABLE_STEPS+1 points for curved
@@ -74,6 +110,9 @@ path_table :: proc(path: Text_Path, allocator := context.temp_allocator) -> (tot
 			return 0, nil
 		}
 		pts = make([]Point, PATH_TABLE_STEPS + 1, allocator)
+		if len(pts) != PATH_TABLE_STEPS + 1 {
+			return 0, nil // allocation failure
+		}
 		for i in 0 ..= PATH_TABLE_STEPS {
 			t := f32(i) / PATH_TABLE_STEPS
 			theta := (p.start + p.sweep * t) * math.RAD_PER_DEG
@@ -81,6 +120,9 @@ path_table :: proc(path: Text_Path, allocator := context.temp_allocator) -> (tot
 		}
 	case Path_Cubic:
 		pts = make([]Point, PATH_TABLE_STEPS + 1, allocator)
+		if len(pts) != PATH_TABLE_STEPS + 1 {
+			return 0, nil // allocation failure
+		}
 		for i in 0 ..= PATH_TABLE_STEPS {
 			t := f32(i) / PATH_TABLE_STEPS
 			u := 1 - t
@@ -111,12 +153,47 @@ path_table :: proc(path: Text_Path, allocator := context.temp_allocator) -> (tot
 	return total, pts
 }
 
+// path_table_point looks up one distance in a built table.
+@(private)
+path_table_point :: proc(table: Path_Table, path: Text_Path, distance: f32) -> (pos: Point, tangent_deg: f32, ok: bool) {
+	pts := table.pts
+	d := clamp(distance, 0, table.total)
+	for i in 1 ..< len(pts) {
+		seg := table.cum[i] - table.cum[i - 1]
+		if seg == 0 {
+			continue
+		}
+		if d <= table.cum[i] || i == len(pts) - 1 {
+			t := clamp((d - table.cum[i - 1]) / seg, 0, 1)
+			dx, dy := pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y
+			if arc, is_arc := path.(Path_Arc); is_arc {
+				frac := (f32(i - 1) + t) / PATH_TABLE_STEPS
+				theta := (arc.start + arc.sweep * frac) * math.RAD_PER_DEG
+				pos = {arc.center.x + arc.radii.x * math.cos(theta), arc.center.y + arc.radii.y * math.sin(theta)}
+				// Signed direction of travel: a negative sweep runs
+				// the derivative backwards.
+				sign: f32 = arc.sweep < 0 ? -1 : 1
+				tangent_deg = path_tangent_deg(sign * -arc.radii.x * math.sin(theta), sign * arc.radii.y * math.cos(theta))
+				return pos, tangent_deg, true
+			}
+			pos = {pts[i - 1].x + dx * t, pts[i - 1].y + dy * t}
+			return pos, path_tangent_deg(dx, dy), true
+		}
+	}
+	last := pts[len(pts) - 1]
+	prev := pts[len(pts) - 2]
+	return last, path_tangent_deg(last.x - prev.x, last.y - prev.y), true
+}
+
 // path_point returns the point at arc distance along path (clamped to
-// the path) and the tangent angle there in degrees. ok=false when the
-// path is degenerate (zero length).
+// the path) and the tangent angle there in degrees (signed by the
+// direction of travel, so a negative sweep reports the reversed
+// tangent). ok=false when the path is degenerate (zero length). It
+// builds a fresh sampling table per call; hot paths should use
+// path_text_layout, which builds one table per layout.
 path_point :: proc(path: Text_Path, distance: f32) -> (pos: Point, tangent_deg: f32, ok: bool) {
-	total, pts := path_table(path, context.temp_allocator)
-	if total <= 0 || len(pts) < 2 {
+	table, built := path_table_build(path, context.temp_allocator)
+	if !built {
 		switch p in path {
 		case Path_Arc:
 			theta := p.start * math.RAD_PER_DEG
@@ -130,32 +207,8 @@ path_point :: proc(path: Text_Path, distance: f32) -> (pos: Point, tangent_deg: 
 		}
 		return {}, 0, false
 	}
-	d := clamp(distance, 0, total)
-	acc: f32 = 0
-	for i in 1 ..< len(pts) {
-		dx, dy := pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y
-		seg := math.sqrt(dx * dx + dy * dy)
-		if seg == 0 {
-			continue
-		}
-		if d <= acc + seg || i == len(pts) - 1 {
-			t := clamp((d - acc) / seg, 0, 1)
-			// For arcs the tangent is analytic at the interpolated angle.
-			if arc, is_arc := path.(Path_Arc); is_arc {
-				frac := (f32(i - 1) + t) / PATH_TABLE_STEPS
-				theta := (arc.start + arc.sweep * frac) * math.RAD_PER_DEG
-				pos = {arc.center.x + arc.radii.x * math.cos(theta), arc.center.y + arc.radii.y * math.sin(theta)}
-				tangent_deg = path_tangent_deg(-arc.radii.x * math.sin(theta), arc.radii.y * math.cos(theta))
-				return pos, tangent_deg, true
-			}
-			pos = {pts[i - 1].x + dx * t, pts[i - 1].y + dy * t}
-			return pos, path_tangent_deg(dx, dy), true
-		}
-		acc += seg
-	}
-	last := pts[len(pts) - 1]
-	prev := pts[len(pts) - 2]
-	return last, path_tangent_deg(last.x - prev.x, last.y - prev.y), true
+	defer path_table_free(&table, context.temp_allocator)
+	return path_table_point(table, path, distance)
 }
 
 // --- Text layout -------------------------------------------------------------
@@ -231,8 +284,15 @@ path_text_layout :: proc(
 	opts: Path_Text_Options,
 	allocator := context.allocator,
 ) -> (layout: Path_Text_Layout, ok: bool) {
-	total := path_length(path)
-	if !(total > 0) || text_width < 0 || math.is_nan(text_width) {
+	// One sampling table for the whole layout (never one per glyph),
+	// owned with the caller's allocator and released on every path.
+	table, built := path_table_build(path, allocator)
+	if !built {
+		return {}, false
+	}
+	defer path_table_free(&table, allocator)
+	total := table.total
+	if text_width < 0 || math.is_nan(text_width) {
 		return {}, false
 	}
 	layout.path_length = total
@@ -265,7 +325,7 @@ path_text_layout :: proc(
 			layout.clipped = true
 			continue
 		}
-		anchor, tangent, pok := path_point(path, clamp(s, 0, total))
+		anchor, tangent, pok := path_table_point(table, path, clamp(s, 0, total))
 		if !pok {
 			continue
 		}
@@ -312,7 +372,10 @@ path_text_layout :: proc(
 			uy2 := max(ink_union.y + ink_union.height, glyph_ink.y + glyph_ink.height)
 			ink_union = {x = ux, y = uy, width = ux2 - ux, height = uy2 - uy}
 		}
-		append(&out, Path_Glyph_Placement{glyph = gi, cluster = glyph.cluster, pos = pos, angle = angle, ink = glyph_ink})
+		if _, append_err := append(&out, Path_Glyph_Placement{glyph = gi, cluster = glyph.cluster, pos = pos, angle = angle, ink = glyph_ink}); append_err != nil {
+			delete(out)
+			return {}, false
+		}
 	}
 	layout.placements = out[:]
 	layout.ink = ink_union
