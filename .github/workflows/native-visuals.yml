@@ -1,0 +1,218 @@
+# Native visual references for #171: stock AppKit / Win32 captures of the
+# counter layout and the menu-bar menus next to Dagda's own captures, on
+# the platforms whose look is being matched. Both jobs pin the DARK
+# colour scheme (macOS via AppleInterfaceStyle, Windows via
+# AppsUseLightTheme=0) so the native captures and Dagda's headless
+# (dark) captures compare matching schemes; each fixture records the
+# appearance it actually rendered under in its metrics JSON.
+# Artifacts only — the jobs assert that captures were produced, not that
+# pixels match a golden file; the difference list lives in
+# tests/native-reference/README.md.
+name: Native visual references
+
+on:
+  pull_request:
+    paths:
+      - 'dagda/sdlhost/**'
+      - 'examples/counter/**'
+      - 'examples/menu-bar/**'
+      - 'tests/native-reference/**'
+      - '.github/workflows/native-visuals.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  reference-macos:
+    name: Native reference (macOS)
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install SDL3 and FreeType
+        run: brew install sdl3 freetype
+
+      - name: Install the pinned Odin compiler
+        run: bash scripts/setup-odin.sh
+
+      - name: Pin the dark colour scheme for matching captures
+        run: defaults write -g AppleInterfaceStyle -string Dark
+
+      - name: Exercise the platform-default palette tests on this OS
+        env:
+          SDL_VIDEODRIVER: dummy
+          SDL_AUDIODRIVER: dummy
+        run: |
+          ./scripts/odin.sh test dagda/sdlhost -collection:dagda=. \
+            -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true \
+            -define:ODIN_TEST_NAMES=sdlhost.test_platform_defaults_other_restates_legacy,sdlhost.test_host_base_palette_uses_platform_row,sdlhost.test_platform_defaults_yield_to_explicit_palette,sdlhost.test_platform_defaults_meet_contrast_floors,sdlhost.test_palette_and_button_style_pixels,sdlhost.test_palette_live_change_and_layering,sdlhost.test_palette_over_system_appearance_live,sdlhost.test_disabled_button_pixels,sdlhost.test_toggle_button_pixels_distinguish_states_and_transient_press
+
+      - name: Build and run the AppKit reference fixtures
+        run: |
+          mkdir -p build/native-visuals
+          clang -mmacosx-version-min=13.0 -framework AppKit -o build/native-visuals/counter-reference \
+            tests/native-reference/macos/counter_reference.m
+          clang -mmacosx-version-min=13.0 -framework AppKit -o build/native-visuals/menu-reference \
+            tests/native-reference/macos/menu_reference.m
+          ./build/native-visuals/counter-reference \
+            build/native-visuals/reference.png \
+            > build/native-visuals/metrics.json
+          cat build/native-visuals/metrics.json
+
+      - name: Run the AppKit menu reference (dark scheme)
+        # Missing menu pixels fail the job; the artifact upload below
+        # runs regardless (if: always) with whatever was produced.
+        run: |
+          ./build/native-visuals/menu-reference \
+            build/native-visuals/native-menu.png \
+            > build/native-visuals/menu-metrics.json
+          cat build/native-visuals/menu-metrics.json
+
+      - name: Build the stock examples and snapshot them
+        env:
+          SDL_VIDEODRIVER: dummy
+          SDL_AUDIODRIVER: dummy
+        run: |
+          ./scripts/odin.sh build examples/counter -collection:dagda=. -out:build/counter
+          ./scripts/odin.sh build examples/menu-bar -collection:dagda=. -out:build/menu-bar
+          ./scripts/odin.sh build examples/dagda-client -collection:dagda=. -out:build/dagda-client
+          ./build/counter --snap build/native-visuals/dagda-counter.png
+          ./build/menu-bar --snap build/native-visuals/dagda-menu-bar.png
+
+      - name: Capture Dagda's open File menu
+        run: |
+          python3 tests/native-reference/dagda_menu_capture.py \
+            build/menu-bar build/dagda-client \
+            build/native-visuals/dagda-menu-open.png
+
+      - name: Compose the side-by-side captures
+        run: |
+          python3 tests/native-reference/side_by_side.py \
+            build/native-visuals/dagda-counter.png \
+            build/native-visuals/reference.png \
+            build/native-visuals/metrics.json \
+            build/native-visuals/side-by-side.png \
+            build/native-visuals/summary.json
+          python3 tests/native-reference/compose_pair.py \
+            build/native-visuals/dagda-menu-open.png \
+            build/native-visuals/native-menu.png \
+            build/native-visuals/menu-side-by-side.png
+
+      - name: Upload captures
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-visuals-macos
+          path: build/native-visuals/
+
+  reference-windows:
+    name: Native reference (Windows)
+    runs-on: windows-2025
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install the pinned Odin compiler
+        shell: pwsh
+        run: '& ./scripts/setup-odin.ps1'
+
+      - name: Install SDL3 and FreeType (vcpkg)
+        shell: pwsh
+        run: |
+          if (-not (Test-Path 'C:\vcpkg\installed\x64-windows\lib\SDL3.lib') -or -not (Test-Path 'C:\vcpkg\installed\x64-windows\lib\freetype.lib')) {
+            & C:\vcpkg\vcpkg.exe install sdl3:x64-windows freetype:x64-windows
+          }
+
+      - name: Pin the dark colour scheme for matching captures
+        shell: pwsh
+        run: |
+          $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize'
+          New-Item -Path $key -Force | Out-Null
+          New-ItemProperty -Path $key -Name AppsUseLightTheme -Value 0 -PropertyType DWord -Force | Out-Null
+          New-ItemProperty -Path $key -Name SystemUsesLightTheme -Value 0 -PropertyType DWord -Force | Out-Null
+
+      - name: Exercise the platform-default palette tests on this OS
+        shell: pwsh
+        env:
+          SDL_VIDEODRIVER: dummy
+          SDL_AUDIODRIVER: dummy
+        run: |
+          $env:LIB = "C:\vcpkg\installed\x64-windows\lib;$env:LIB"
+          $env:PATH = "C:\vcpkg\installed\x64-windows\bin;$env:PATH"
+          & ./scripts/odin.ps1 test dagda/sdlhost -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -define:ODIN_TEST_NAMES=sdlhost.test_platform_defaults_other_restates_legacy,sdlhost.test_host_base_palette_uses_platform_row,sdlhost.test_platform_defaults_yield_to_explicit_palette,sdlhost.test_platform_defaults_meet_contrast_floors,sdlhost.test_palette_and_button_style_pixels,sdlhost.test_palette_live_change_and_layering,sdlhost.test_palette_over_system_appearance_live,sdlhost.test_disabled_button_pixels,sdlhost.test_toggle_button_pixels_distinguish_states_and_transient_press
+          if ($LASTEXITCODE -ne 0) { throw "palette tests failed ($LASTEXITCODE)" }
+
+      - name: Build and run the Win32 reference fixtures
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force build/native-visuals | Out-Null
+          $vswhere = 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe'
+          $install = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (-not $install) { throw 'MSVC VC tools not found' }
+          cmd /c "`"$install\VC\Auxiliary\Build\vcvars64.bat`" && cl /W3 /Fe:build\native-visuals\counter-reference.exe tests\native-reference\windows\counter_reference.c user32.lib gdi32.lib && cl /W3 /Fe:build\native-visuals\menu-reference.exe tests\native-reference\windows\menu_reference.c user32.lib gdi32.lib"
+          if ($LASTEXITCODE -ne 0) { throw "cl failed ($LASTEXITCODE)" }
+          cmd /c "build\native-visuals\counter-reference.exe build\native-visuals\reference.bmp > build\native-visuals\metrics.json"
+          if ($LASTEXITCODE -ne 0) { throw "counter-reference failed ($LASTEXITCODE)" }
+          Get-Content build/native-visuals/metrics.json
+
+      - name: Run the Win32 menu reference (dark scheme)
+        # Missing menu pixels fail the job; the artifact upload below
+        # runs regardless (if: always) with whatever was produced.
+        shell: pwsh
+        run: |
+          cmd /c "build\native-visuals\menu-reference.exe build\native-visuals\native-menu.bmp build\native-visuals\native-menu-bar.bmp > build\native-visuals\menu-metrics.json"
+          if ($LASTEXITCODE -ne 0) { throw "menu-reference failed ($LASTEXITCODE); see menu-metrics.json" }
+          Get-Content build/native-visuals/menu-metrics.json
+
+      - name: Build the stock examples and snapshot them
+        shell: pwsh
+        env:
+          SDL_VIDEODRIVER: dummy
+          SDL_AUDIODRIVER: dummy
+        run: |
+          $env:LIB = "C:\vcpkg\installed\x64-windows\lib;$env:LIB"
+          $env:PATH = "C:\vcpkg\installed\x64-windows\bin;$env:PATH"
+          & ./scripts/odin.ps1 build examples/counter -collection:dagda=. -out:build/counter.exe
+          if ($LASTEXITCODE -ne 0) { throw "counter build failed ($LASTEXITCODE)" }
+          & ./scripts/odin.ps1 build examples/menu-bar -collection:dagda=. -out:build/menu-bar.exe
+          if ($LASTEXITCODE -ne 0) { throw "menu-bar build failed ($LASTEXITCODE)" }
+          & ./scripts/odin.ps1 build examples/dagda-client -collection:dagda=. -out:build/dagda-client.exe
+          if ($LASTEXITCODE -ne 0) { throw "dagda-client build failed ($LASTEXITCODE)" }
+          & ./build/counter.exe --snap build/native-visuals/dagda-counter.png
+          if ($LASTEXITCODE -ne 0) { throw "counter snap failed ($LASTEXITCODE)" }
+          & ./build/menu-bar.exe --snap build/native-visuals/dagda-menu-bar.png
+          if ($LASTEXITCODE -ne 0) { throw "menu-bar snap failed ($LASTEXITCODE)" }
+
+      - name: Capture Dagda's open File menu
+        shell: pwsh
+        run: |
+          python tests/native-reference/dagda_menu_capture.py build/menu-bar.exe build/dagda-client.exe build/native-visuals/dagda-menu-open.png
+          if ($LASTEXITCODE -ne 0) { throw "dagda menu capture failed ($LASTEXITCODE)" }
+
+      - name: Compose the side-by-side captures
+        shell: pwsh
+        run: |
+          python tests/native-reference/side_by_side.py `
+            build/native-visuals/dagda-counter.png `
+            build/native-visuals/reference.bmp `
+            build/native-visuals/metrics.json `
+            build/native-visuals/side-by-side.png `
+            build/native-visuals/summary.json
+          if ($LASTEXITCODE -ne 0) { throw "side_by_side failed ($LASTEXITCODE)" }
+          if (-not (Test-Path build/native-visuals/native-menu.bmp)) {
+            throw "native menu capture missing; see menu-metrics.json capture_ok"
+          }
+          python tests/native-reference/compose_pair.py `
+            build/native-visuals/dagda-menu-open.png `
+            build/native-visuals/native-menu.bmp `
+            build/native-visuals/menu-side-by-side.png
+          if ($LASTEXITCODE -ne 0) { throw "menu side_by_side failed ($LASTEXITCODE)" }
+
+      - name: Upload captures
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-visuals-windows
+          path: build/native-visuals/
