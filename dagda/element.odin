@@ -15,6 +15,7 @@ Element_Kind :: enum {
 	Ellipse,
 	Line,
 	Image,
+	Path,
 }
 
 // Frame and Handle are visual overlays. They are inspectable by ID and role,
@@ -167,6 +168,11 @@ Frame :: struct {
 	// fills it with storage it keeps alive as long as the frame, and
 	// frame_destroy does not free it.
 	rotations: []Element_Rotation,
+	// Resolved per-element gradient fills (see gradient_of, #264).
+	// Borrowed, not owned: resolve and resolve_canvas leave it empty, a host
+	// fills it with storage it keeps alive as long as the frame, and
+	// frame_destroy does not free it.
+	gradients: []Element_Gradient,
 	// IDs of styled text elements that soft-wrap (see text_wraps). Borrowed,
 	// not owned: resolve and resolve_canvas leave it empty, a host fills it
 	// with storage it keeps alive as long as the frame, and frame_destroy does
@@ -210,7 +216,7 @@ element_actions :: proc(kind: Element_Kind, disabled: bool) -> Action_Set {
 
 actions_for :: proc(kind: Element_Kind) -> Action_Set {
 	switch kind {
-	case .Label, .Frame, .Handle, .Rectangle, .Ellipse, .Line, .Image:
+	case .Label, .Frame, .Handle, .Rectangle, .Ellipse, .Line, .Image, .Path:
 		return {}
 	case .Button:
 		return {.Activate}

@@ -135,7 +135,7 @@ label_line_count :: proc(text: string) -> int {
 // single-line and multiline paths, so overflow never paints outside its box.
 // The canvas clip set by host_draw and the output scale always apply.
 @(private = "package")
-label_draw :: proc(h: ^Host, bounds: dagda.Rect, text: string, raw_style: dagda.Label_Style, scale_x, scale_y: f32, id: dagda.Object_Id = 0, has_id := false, opacity: f32 = 1) {
+label_draw :: proc(h: ^Host, bounds: dagda.Rect, text: string, raw_style: dagda.Label_Style, scale_x, scale_y: f32, id: dagda.Object_Id = 0, has_id := false, opacity: f32 = 1, skip_gradient := false) {
 	if opacity <= 0 {
 		return
 	}
@@ -144,16 +144,32 @@ label_draw :: proc(h: ^Host, bounds: dagda.Rect, text: string, raw_style: dagda.
 	styled := dagda.label_style_is_set(style)
 	rect_px := scale_frect({x = bounds.x, y = bounds.y, w = bounds.width, h = bounds.height}, scale_x, scale_y)
 	pal := host_palette(h)
+	grad, has_grad := dagda.gradient_of(h.frame, id)
+	has_label_grad := has_id && has_grad
+	if has_label_grad && !skip_gradient {
+		bg_clip := canvas_clip_rect(rect_px)
+		prev_clip: sdl.Rect
+		if sdl.RenderClipEnabled(r) {
+			sdl.GetRenderClipRect(r, &prev_clip)
+			bg_clip = intersect_sdl_rect(bg_clip, prev_clip)
+		}
+		if bg_clip.w > 0 && bg_clip.h > 0 {
+			el_proxy := dagda.Resolved_Element{info = {id = id}, kind = .Label}
+			_ = draw_gradient_fill(h, el_proxy, rect_px, grad, 0, nil, scale_x, scale_y, 0, opacity, bg_clip)
+		}
+	}
 	if (style.box.? or_else .Box) == .Box {
 		old_blend: sdl.BlendMode
 		if opacity < 1 {
 			sdl.GetRenderDrawBlendMode(r, &old_blend)
 			sdl.SetRenderDrawBlendMode(r, sdl.BLENDMODE_BLEND)
 		}
-		box_fill := transition_scale_sdl_alpha(to_sdl_color(pal.label_fill.? or_else dagda.Color{31, 36, 47, 255}), opacity)
+		if !has_label_grad {
+			box_fill := transition_scale_sdl_alpha(to_sdl_color(pal.label_fill.? or_else dagda.Color{31, 36, 47, 255}), opacity)
+			sdl.SetRenderDrawColor(r, box_fill.r, box_fill.g, box_fill.b, box_fill.a)
+			sdl.RenderFillRect(r, &rect_px)
+		}
 		box_border := transition_scale_sdl_alpha(to_sdl_color(pal.label_border.? or_else dagda.Color{56, 65, 84, 255}), opacity)
-		sdl.SetRenderDrawColor(r, box_fill.r, box_fill.g, box_fill.b, box_fill.a)
-		sdl.RenderFillRect(r, &rect_px)
 		sdl.SetRenderDrawColor(r, box_border.r, box_border.g, box_border.b, box_border.a)
 		sdl.RenderRect(r, &rect_px)
 		if opacity < 1 {

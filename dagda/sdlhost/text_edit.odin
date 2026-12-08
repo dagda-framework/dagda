@@ -2273,6 +2273,7 @@ text_edit_draw :: proc(
 	focused: bool,
 	scale_x: f32 = 1.0,
 	scale_y: f32 = 1.0,
+	skip_gradient := false,
 ) {
 	r := h.renderer
 	zoomed := frame_element_zoomed(h.frame, id)
@@ -2299,7 +2300,22 @@ text_edit_draw :: proc(
 			palette.caret = editing_ink(palette.text, palette.selection)
 		}
 	}
-	fill_rect_with_alpha(r, &box_px, palette.background)
+	if grad, has_grad := dagda.gradient_of(h.frame, id); has_grad {
+		if !skip_gradient {
+			bg_clip := canvas_clip_rect(box_px)
+			prev_clip: sdl.Rect
+			if sdl.RenderClipEnabled(r) {
+				sdl.GetRenderClipRect(r, &prev_clip)
+				bg_clip = intersect_sdl_rect(bg_clip, prev_clip)
+			}
+			if bg_clip.w > 0 && bg_clip.h > 0 {
+				el_proxy := dagda.Resolved_Element{info = {id = id}, kind = .Label}
+				_ = draw_gradient_fill(h, el_proxy, box_px, grad, 0, nil, scale_x, scale_y, 0, 1, bg_clip)
+			}
+		}
+	} else {
+		fill_rect_with_alpha(r, &box_px, palette.background)
+	}
 	if !focused {
 		stroke_rect_with_alpha(r, &box_px, palette.border)
 	} else {

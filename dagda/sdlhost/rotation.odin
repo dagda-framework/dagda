@@ -29,7 +29,7 @@ host_resolve_rotations :: proc(h: ^Host) -> bool {
 		// hit-testing and painting always agree (Button, Frame, Handle are
 		// always axis-aligned).
 		switch el.kind {
-		case .Rectangle, .Ellipse, .Line, .Image, .Label:
+		case .Rectangle, .Ellipse, .Line, .Image, .Path, .Label:
 		case .Button, .Frame, .Handle:
 			continue
 		}
@@ -95,6 +95,22 @@ draw_rotated_label :: proc(
 	defer sdl.DestroyTexture(tex)
 	_ = sdl.SetTextureBlendMode(tex, sdl.BLENDMODE_BLEND)
 
+	// Paint any gradient fill directly onto the window target once (honoring
+	// angle and opacity) before rendering border/text into the intermediate
+	// target texture, so translucent gradients never double-blend through tex.
+	if grad, has_grad := dagda.gradient_of(h.frame, el.info.id); has_grad {
+		aabb := dagda.rotated_aabb({rect_px.x, rect_px.y, rect_px.w, rect_px.h}, angle)
+		bg_clip := canvas_clip_rect({aabb.x, aabb.y, aabb.width, aabb.height})
+		if sdl.RenderClipEnabled(r) {
+			prev_c: sdl.Rect
+			sdl.GetRenderClipRect(r, &prev_c)
+			bg_clip = intersect_sdl_rect(bg_clip, prev_c)
+		}
+		if bg_clip.w > 0 && bg_clip.h > 0 {
+			_ = draw_gradient_fill(h, el, rect_px, grad, 0, nil, scale_x, scale_y, angle, opacity, bg_clip)
+		}
+	}
+
 	prev_target := sdl.GetRenderTarget(r)
 	prev_clip: sdl.Rect
 	had_clip := sdl.RenderClipEnabled(r)
@@ -119,9 +135,9 @@ draw_rotated_label :: proc(
 	}
 	local_bounds := dagda.Rect{x = 0, y = 0, width = el.bounds.width, height = el.bounds.height}
 	if is_edit {
-		text_edit_draw(h, el.info.id, local_bounds, el.text, false, scale_x, scale_y)
+		text_edit_draw(h, el.info.id, local_bounds, el.text, false, scale_x, scale_y, skip_gradient = true)
 	} else {
-		label_draw(h, local_bounds, el.text, dagda.label_style_of(h.frame, el.info.id), scale_x, scale_y, el.info.id, true)
+		label_draw(h, local_bounds, el.text, dagda.label_style_of(h.frame, el.info.id), scale_x, scale_y, el.info.id, true, skip_gradient = true)
 	}
 	h.frame = saved_frame
 
@@ -164,6 +180,21 @@ draw_label_with_opacity :: proc(
 	defer sdl.DestroyTexture(tex)
 	_ = sdl.SetTextureBlendMode(tex, sdl.BLENDMODE_BLEND)
 
+	// Paint any gradient fill directly onto the window target once (with
+	// uniform opacity) before rendering border/text/caret into the intermediate
+	// target texture, so translucent gradients never double-blend through tex.
+	if grad, has_grad := dagda.gradient_of(h.frame, el.info.id); has_grad {
+		bg_clip := canvas_clip_rect(rect_px)
+		if sdl.RenderClipEnabled(r) {
+			prev_c: sdl.Rect
+			sdl.GetRenderClipRect(r, &prev_c)
+			bg_clip = intersect_sdl_rect(bg_clip, prev_c)
+		}
+		if bg_clip.w > 0 && bg_clip.h > 0 {
+			_ = draw_gradient_fill(h, el, rect_px, grad, 0, nil, scale_x, scale_y, 0, opacity, bg_clip)
+		}
+	}
+
 	prev_target := sdl.GetRenderTarget(r)
 	prev_clip: sdl.Rect
 	had_clip := sdl.RenderClipEnabled(r)
@@ -190,12 +221,12 @@ draw_label_with_opacity :: proc(
 	local_el := el
 	local_el.bounds = local_bounds
 	if is_edit {
-		text_edit_draw(h, el.info.id, local_bounds, el.text, is_focused, scale_x, scale_y)
+		text_edit_draw(h, el.info.id, local_bounds, el.text, is_focused, scale_x, scale_y, skip_gradient = true)
 		if dd, is_dd := dagda.dropdown_of(h.frame, el.info.id); is_dd {
 			dropdown_draw_editable_chevron(h, local_el, dd, scale_x, scale_y)
 		}
 	} else {
-		label_draw(h, local_bounds, el.text, dagda.label_style_of(h.frame, el.info.id), scale_x, scale_y, el.info.id, true)
+		label_draw(h, local_bounds, el.text, dagda.label_style_of(h.frame, el.info.id), scale_x, scale_y, el.info.id, true, skip_gradient = true)
 	}
 	h.frame = saved_frame
 

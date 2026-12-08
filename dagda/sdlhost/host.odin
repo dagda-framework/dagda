@@ -616,8 +616,10 @@ App :: struct {
 	// in single-direction text. Styled (rich) fields always move logically.
 	text_caret_movement: Text_Caret_Movement,
 	// Borrowed drawing tables. Refresh their entries in the host-thread builder.
-	graphics: []Graphic,
-	images:   []Image_Source,
+	graphics:  []Graphic,
+	paths:     []Element_Path,
+	gradients: []dagda.Element_Gradient,
+	images:    []Image_Source,
 	// Optional borrowed table of persistent off/on/mixed states for existing
 	// .Button elements (see dagda.Toggle_Button). Ordinary buttons omitted from
 	// this table (or entries with state = nil) keep their existing appearance,
@@ -997,6 +999,9 @@ Host :: struct {
 	cmd_palette:          Palette_State,                     // command palette and shortcut sheet (palette.odin)
 	color_pending_cancel: Maybe(dagda.Object_Id),            // .Cancel owed after a rebuild closed a picker
 	rotations:            [dynamic]dagda.Element_Rotation,  // backs frame.rotations
+	gradients:            [dynamic]dagda.Element_Gradient,  // backs frame.gradients (#264)
+	gradient_stops:       [dynamic]dagda.Gradient_Stop,     // backs resolved Gradient.stops (#264)
+	gradient_cache:       Gradient_Cache,                   // cached RGBA32 gradient textures (#264)
 	styled_texts:         [dynamic]dagda.Styled_Text_Entry, // backs frame.styled_texts
 	styled_text_spans:    [dynamic]dagda.Text_Style_Span,
 	styled_text_aligns:   [dynamic]dagda.Text_Paragraph_Align,
@@ -1290,6 +1295,9 @@ host_rebuild_frame :: proc(h: ^Host) -> bool {
 	if !host_resolve_rotations(h) {
 		return false
 	}
+	if !host_resolve_gradients(h) {
+		return false
+	}
 	h.frame_serial += 1
 	perf_finish_build(h, resolver_start - builder_start, resolve_end - resolver_start)
 	host_sync_driver_frame(h) // bumps frame_gen
@@ -1567,7 +1575,7 @@ host_draw :: proc(h: ^Host) {
 		}
 		rect_px := scale_frect(rect, scale_x, scale_y)
 		switch el.kind {
-		case .Rectangle, .Ellipse, .Line, .Image:
+		case .Rectangle, .Ellipse, .Line, .Image, .Path:
 			graphic_draw(h, el, rect_px, scale_x, scale_y, el_opacity)
 		case .Frame, .Handle:
 			if el.kind == .Frame && graphic_stroke_for(h, el.info.id) {
@@ -3831,6 +3839,8 @@ host_destroy_window_resources :: proc(h: ^Host) {
 	delete(h.styled_text_spans)
 	delete(h.styled_texts)
 	delete(h.rotations)
+	delete(h.gradients)
+	delete(h.gradient_stops)
 	delete(h.color_swatches)
 	delete(h.color_entries)
 	delete(h.dropdown_options)
@@ -3862,6 +3872,7 @@ host_destroy_window_resources :: proc(h: ^Host) {
 	// Release cached glyph textures before DestroyRenderer frees the renderer.
 	font_destroy_textures(&h.font)
 	destroy_image_cache(h)
+	gradient_cache_destroy(&h.gradient_cache)
 	if h.renderer != nil {
 		sdl.DestroyRenderer(h.renderer)
 		h.renderer = nil

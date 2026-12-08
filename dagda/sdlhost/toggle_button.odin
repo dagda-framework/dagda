@@ -177,7 +177,36 @@ button_draw :: proc(
 
 
 	rect_draw := rect_px
-	if styled {
+	grad, has_grad := dagda.gradient_of(h.frame, el.info.id)
+	if has_grad {
+		radius := styled ? max(style.corner_radius.? or_else 0, 0) : f32(0)
+		clip := canvas_clip_rect(rect_draw)
+		previous: sdl.Rect
+		had_clip := sdl.RenderClipEnabled(r)
+		if had_clip {
+			sdl.GetRenderClipRect(r, &previous)
+			clip = intersect_sdl_rect(clip, previous)
+		}
+		if clip.w > 0 && clip.h > 0 {
+			s := frame_canvas_scale(h.frame, el.zoomed)
+			_ = draw_gradient_fill(h, el, rect_draw, grad, radius, nil, s*scale_x, s*scale_y, 0, opacity, clip)
+			if styled {
+				g := Graphic{stroke = {border.r, border.g, border.b, border.a}, stroke_width = 1, corner_radius = radius}
+				if g.stroke.a > 0 {
+					sdl.SetRenderClipRect(r, &clip)
+					old_blend: sdl.BlendMode
+					sdl.GetRenderDrawBlendMode(r, &old_blend)
+					sdl.SetRenderDrawBlendMode(r, sdl.BLENDMODE_BLEND)
+					draw_contour(r, rect_draw, g, false, s*scale_x, s*scale_y, clip)
+					sdl.SetRenderDrawBlendMode(r, old_blend)
+					text_box_pop_clip(r, previous, had_clip)
+				}
+			} else {
+				sdl.SetRenderDrawColor(r, border.r, border.g, border.b, border.a)
+				sdl.RenderRect(r, &rect_draw)
+			}
+		}
+	} else if styled {
 		radius := max(style.corner_radius.? or_else 0, 0)
 		g := Graphic{fill = {fill.r, fill.g, fill.b, fill.a}, stroke = {border.r, border.g, border.b, border.a}, stroke_width = 1, corner_radius = radius}
 		if g.fill.a > 0 || g.stroke.a > 0 {

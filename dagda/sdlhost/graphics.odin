@@ -468,6 +468,11 @@ draw_line_segment :: proc(r: ^sdl.Renderer, a0, z0: sdl.FPoint, g: Graphic, sx, 
 	sdl.RenderGeometry(r, nil, raw_data(verts[:]), len(verts), raw_data(indices[:]), len(indices))
 }
 
+@(private = "package")
+draw_line_segment_pub :: proc(r: ^sdl.Renderer, a0, z0: sdl.FPoint, g: Graphic, sx, sy: f32, extend_start, extend_end: bool) {
+	draw_line_segment(r, a0, z0, g, sx, sy, extend_start, extend_end)
+}
+
 draw_line :: proc(r: ^sdl.Renderer, b: sdl.FRect, g: Graphic, sx, sy: f32, angle: f32 = 0) {
 	if g.stroke.a == 0 || !(g.stroke_width > 0) { return }
 	a := sdl.FPoint{b.x + b.w * g.start.x, b.y + b.h * g.start.y}
@@ -517,46 +522,93 @@ graphic_stroke_for :: proc(h: ^Host, id: dagda.Object_Id) -> bool {
 graphic_draw :: proc(h: ^Host, el: dagda.Resolved_Element, b: sdl.FRect, sx, sy: f32, opacity: f32 = 1) {
 	if !(b.w > 0 && b.h > 0) || opacity <= 0 { return }
 	angle := dagda.rotation_of(h.frame, el.info.id)
-	for g_raw in h.app.graphics {
-		if g_raw.id != el.info.id { continue }
-		g := transition_graphic_of(h, el.info.id, g_raw, opacity)
-		r := h.renderer
-		if el.kind == .Image {
+	grad, has_grad := dagda.gradient_of(h.frame, el.info.id)
+	g_raw: Graphic
+	has_graphic := false
+	for candidate in h.app.graphics {
+		if candidate.id == el.info.id {
+			g_raw = candidate
+			has_graphic = true
+			break
+		}
+	}
+	if !has_graphic && !has_grad {
+		return
+	}
+	g := has_graphic ? transition_graphic_of(h, el.info.id, g_raw, opacity) : Graphic{id = el.info.id}
+	r := h.renderer
+	if el.kind == .Image {
+		if has_graphic {
 			draw_image(h, g, b, sx, sy, angle, opacity)
-			return
-		}
-		// Bound raster work to visible pixels; expand clip to rotated AABB when rotated.
-		clip_box := b
-		if angle != 0 {
-			aabb := dagda.rotated_aabb({b.x, b.y, b.w, b.h}, angle)
-			clip_box = {aabb.x, aabb.y, aabb.width, aabb.height}
-		}
-		clip := intersect_sdl_rect(canvas_clip_rect(clip_box), canvas_clip_rect({0,0,h.viewport.width*sx,h.viewport.height*sy}))
-		previous: sdl.Rect
-		had_clip := sdl.RenderClipEnabled(r)
-		if had_clip {
-			sdl.GetRenderClipRect(r, &previous)
-			clip = intersect_sdl_rect(clip, previous)
-		}
-		if clip.w <= 0 || clip.h <= 0 { return }
-		sdl.SetRenderClipRect(r, &clip)
-		defer text_box_pop_clip(r, previous, had_clip)
-		old_blend: sdl.BlendMode
-		sdl.GetRenderDrawBlendMode(r, &old_blend)
-		sdl.SetRenderDrawBlendMode(r, sdl.BLENDMODE_BLEND)
-		defer sdl.SetRenderDrawBlendMode(r, old_blend)
-		scale := frame_canvas_scale(h.frame, el.zoomed)
-		if el.kind == .Line {
-			draw_line(r, b, g, scale*sx, scale*sy, angle)
-		} else if angle != 0 {
-			if el.kind == .Ellipse {
-				draw_rotated_ellipse(r, b, g, scale*sx, scale*sy, angle)
-			} else {
-				draw_rotated_rect(r, b, g, scale*sx, scale*sy, angle)
-			}
-		} else {
-			draw_contour(r, b, g, el.kind == .Ellipse, scale*sx, scale*sy, clip)
 		}
 		return
+	}
+	// Bound raster work to visible pixels; expand clip to rotated AABB when rotated.
+	clip_box := b
+	if angle != 0 {
+		aabb := dagda.rotated_aabb({b.x, b.y, b.w, b.h}, angle)
+		clip_box = {aabb.x, aabb.y, aabb.width, aabb.height}
+	}
+	clip := intersect_sdl_rect(canvas_clip_rect(clip_box), canvas_clip_rect({0,0,h.viewport.width*sx,h.viewport.height*sy}))
+	previous: sdl.Rect
+	had_clip := sdl.RenderClipEnabled(r)
+	if had_clip {
+		sdl.GetRenderClipRect(r, &previous)
+		clip = intersect_sdl_rect(clip, previous)
+	}
+	if clip.w <= 0 || clip.h <= 0 { return }
+	sdl.SetRenderClipRect(r, &clip)
+	defer text_box_pop_clip(r, previous, had_clip)
+	old_blend: sdl.BlendMode
+	sdl.GetRenderDrawBlendMode(r, &old_blend)
+	sdl.SetRenderDrawBlendMode(r, sdl.BLENDMODE_BLEND)
+	defer sdl.SetRenderDrawBlendMode(r, old_blend)
+	scale := frame_canvas_scale(h.frame, el.zoomed)
+	if el.kind == .Line {
+		if has_graphic {
+			draw_line(r, b, g, scale*sx, scale*sy, angle)
+		}
+		return
+	}
+	if el.kind == .Path {
+		path_pts, has_pts := path_points_for(h, el.info.id)
+		if !has_pts {
+			return
+		}
+		if has_grad {
+			_ = draw_gradient_fill(h, el, b, grad, 0, path_pts, scale*sx, scale*sy, angle, opacity, clip)
+		} else if g.fill.a > 0 {
+			draw_path_solid(r, b, g.fill, path_pts, angle, clip)
+		}
+		if g.stroke.a > 0 && g.stroke_width > 0 {
+			draw_path_stroke(r, b, g, path_pts, scale*sx, scale*sy, angle)
+		}
+		return
+	}
+	if has_grad {
+		_ = draw_gradient_fill(h, el, b, grad, g.corner_radius, nil, scale*sx, scale*sy, angle, opacity, clip)
+		if g.stroke.a > 0 && g.stroke_width > 0 {
+			g_stroke := g
+			g_stroke.fill = {}
+			if angle != 0 {
+				if el.kind == .Ellipse {
+					draw_rotated_ellipse(r, b, g_stroke, scale*sx, scale*sy, angle)
+				} else {
+					draw_rotated_rect(r, b, g_stroke, scale*sx, scale*sy, angle)
+				}
+			} else {
+				draw_contour(r, b, g_stroke, el.kind == .Ellipse, scale*sx, scale*sy, clip)
+			}
+		}
+		return
+	}
+	if angle != 0 {
+		if el.kind == .Ellipse {
+			draw_rotated_ellipse(r, b, g, scale*sx, scale*sy, angle)
+		} else {
+			draw_rotated_rect(r, b, g, scale*sx, scale*sy, angle)
+		}
+	} else {
+		draw_contour(r, b, g, el.kind == .Ellipse, scale*sx, scale*sy, clip)
 	}
 }
