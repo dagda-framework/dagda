@@ -173,6 +173,11 @@ Frame :: struct {
 	// fills it with storage it keeps alive as long as the frame, and
 	// frame_destroy does not free it.
 	gradients: []Element_Gradient,
+	// Resolved curved-text elements (see text_path_of, #277). Borrowed, not
+	// owned: resolve and resolve_canvas leave it empty, a host fills it with
+	// storage it keeps alive as long as the frame, and frame_destroy does not
+	// free it.
+	text_paths: []Resolved_Text_Path,
 	// IDs of styled text elements that soft-wrap (see text_wraps). Borrowed,
 	// not owned: resolve and resolve_canvas leave it empty, a host fills it
 	// with storage it keeps alive as long as the frame, and frame_destroy does
@@ -419,7 +424,11 @@ hit_test :: proc(frame: Frame, p: Point) -> (Object_Id, bool) {
 			if el.has_clip && !contains(el.clip_window, p) {
 				continue
 			}
-			if contains_rotated(el.bounds, p, rotation_of(frame, el.info.id)) {
+			if tp, has_tp := text_path_of(frame, el.info.id); has_tp && tp.extent_window.width > 0 && tp.extent_window.height > 0 {
+				if contains(tp.extent_window, p) {
+					return el.info.id, true
+				}
+			} else if contains_rotated(el.bounds, p, rotation_of(frame, el.info.id)) {
 				return el.info.id, true
 			}
 		}

@@ -407,6 +407,49 @@ write_gradient :: proc(b: ^strings.Builder, frame: dagda.Frame, el: dagda.Resolv
 	strings.write_string(b, "]}")
 }
 
+// write_text_path adds "text_path":{"kind","path_length","placed_width",
+// "scale","clipped","extent","canvas_extent"} when the frame carries a
+// resolved curved-text placement for this element (#277). Elements without
+// one omit the key.
+write_text_path :: proc(b: ^strings.Builder, frame: dagda.Frame, el: dagda.Resolved_Element) {
+	tp, ok := dagda.text_path_of(frame, el.info.id)
+	if !ok {
+		return
+	}
+	kind_str := "arc"
+	switch tp.kind {
+	case .Arc:      kind_str = "arc"
+	case .Cubic:    kind_str = "cubic"
+	case .Polyline: kind_str = "polyline"
+	}
+	strings.write_string(b, ",\"text_path\":{\"kind\":")
+	write_json_string(b, kind_str)
+	strings.write_string(b, ",\"path_length\":")
+	write_f32_exact(b, tp.path_length)
+	strings.write_string(b, ",\"placed_width\":")
+	write_f32_exact(b, tp.placed_width)
+	strings.write_string(b, ",\"scale\":")
+	write_f32_exact(b, tp.scale)
+	strings.write_string(b, tp.clipped ? ",\"clipped\":true" : ",\"clipped\":false")
+	strings.write_string(b, ",\"extent\":{\"x\":")
+	write_f32_exact(b, tp.extent_window.x)
+	strings.write_string(b, ",\"y\":")
+	write_f32_exact(b, tp.extent_window.y)
+	strings.write_string(b, ",\"width\":")
+	write_f32_exact(b, tp.extent_window.width)
+	strings.write_string(b, ",\"height\":")
+	write_f32_exact(b, tp.extent_window.height)
+	strings.write_string(b, "},\"canvas_extent\":{\"x\":")
+	write_f32_exact(b, tp.extent_canvas.x)
+	strings.write_string(b, ",\"y\":")
+	write_f32_exact(b, tp.extent_canvas.y)
+	strings.write_string(b, ",\"width\":")
+	write_f32_exact(b, tp.extent_canvas.width)
+	strings.write_string(b, ",\"height\":")
+	write_f32_exact(b, tp.extent_canvas.height)
+	strings.write_string(b, "}}")
+}
+
 write_source :: proc(b: ^strings.Builder, frame: dagda.Frame, el: dagda.Resolved_Element) {
 	when !dagda.SOURCE_LOCATIONS_ENABLED {
 		return
@@ -533,6 +576,7 @@ write_resolved_element :: proc(b: ^strings.Builder, frame: dagda.Frame, el: dagd
 		write_f32_exact(b, angle)
 	}
 	write_gradient(b, frame, el)
+	write_text_path(b, frame, el)
 	strings.write_string(b, ",\"actions\":[")
 	first := true
 	if .Activate in el.actions {
