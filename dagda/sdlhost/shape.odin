@@ -1091,9 +1091,18 @@ text_break_opportunities :: proc(text: string, out: ^[dynamic]int) -> (ok: bool)
 // Appends the byte offset where each new line starts (excluding the first).
 @(private = "package")
 break_clusters :: proc(clusters: []Break_Cluster, opportunities: []int, max_width: f32, out: ^[dynamic]int) -> (ok: bool) {
+	return break_clusters_limited(clusters, opportunities, max_width, max_width, out)
+}
+
+// break_clusters_limited packs with first_max for the first line and
+// rest_max for every later line (a paragraph's first-line indent makes
+// its first available width differ from the wrapped lines').
+break_clusters_limited :: proc(clusters: []Break_Cluster, opportunities: []int, first_max, rest_max: f32, out: ^[dynamic]int) -> (ok: bool) {
 	if len(clusters) == 0 {
 		return true
 	}
+	max_width := first_max
+	defer { _ = max_width }
 	line_start := clusters[0].start
 	width: f32 = 0
 	last_ok := -1
@@ -1110,6 +1119,7 @@ break_clusters :: proc(clusters: []Break_Cluster, opportunities: []int, max_widt
 			if _, err := append(out, brk); err != nil {
 				return false
 			}
+			max_width = rest_max
 			line_start = brk
 			width = 0
 			for c2 in clusters[:ci] {

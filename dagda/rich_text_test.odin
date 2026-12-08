@@ -43,3 +43,27 @@ test_rich_text_span_validation_and_grapheme_boundaries :: proc(t: ^testing.T) {
 	testing.expect_value(t, styled_text_align_of(entry, 1), Label_H_Align.Right)
 	testing.expect_value(t, styled_text_align_of(entry, 2), Label_H_Align.Left)
 }
+
+@(test)
+test_paragraph_indent_lookup :: proc(t: ^testing.T) {
+	indents := [?]Paragraph_Indent{
+		{id = 1, paragraph = 0, left = 36, first_line = -18},
+		{id = 1, paragraph = 0, left = -4, first_line = 0},   // invalid: negative left
+		{id = 1, paragraph = 1, left = 12, first_line = 6},
+		{id = 2, paragraph = 0, left = 99, first_line = 0},   // other element
+		{id = 1, paragraph = 0, left = 40, first_line = -20}, // later valid wins
+	}
+	frame := Frame{paragraph_indents = indents[:]}
+	left, first, ok := paragraph_indent_of(frame, 1, 0)
+	testing.expect(t, ok)
+	testing.expect_value(t, left, f32(40))
+	testing.expect_value(t, first, f32(-20))
+	left, first, ok = paragraph_indent_of(frame, 1, 1)
+	testing.expect(t, ok && left == 12 && first == 6)
+	_, _, ok = paragraph_indent_of(frame, 1, 2)
+	testing.expect(t, !ok)
+	// A hanging indent is valid; NaN/Inf and negative paragraphs are not.
+	testing.expect(t, paragraph_indent_valid({paragraph = 0, left = 36, first_line = -18}))
+	testing.expect(t, !paragraph_indent_valid({paragraph = -1, left = 0, first_line = 0}))
+	testing.expect(t, !paragraph_indent_valid({paragraph = 0, left = math.nan_f32(), first_line = 0}))
+}

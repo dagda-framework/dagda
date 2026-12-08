@@ -49,9 +49,11 @@ host_resolve_styled_texts :: proc(h: ^Host) -> bool {
 	clear(&h.styled_texts)
 	clear(&h.styled_text_spans)
 	clear(&h.styled_text_aligns)
+	clear(&h.paragraph_indents)
 	clear(&h.text_edit.typing_styles)
 	clear(&h.text_families)
 	h.frame.styled_texts = nil
+	h.frame.paragraph_indents = nil
 	h.frame.text_families = nil
 	h.frame.wrap_text_targets = h.app.wrap_text_targets
 	h.font.registered = h.app.font_families
@@ -113,10 +115,31 @@ host_resolve_styled_texts :: proc(h: ^Host) -> bool {
 		}
 	}
 
-	if len(h.app.styled_texts) == 0 && len(h.text_edit.typing_styles) == 0 && len(h.app.wrap_text_targets) == 0 && len(h.text_families) == 0 {
+	if len(h.app.styled_texts) == 0 && len(h.app.paragraph_indents) == 0 && len(h.text_edit.typing_styles) == 0 && len(h.app.wrap_text_targets) == 0 && len(h.text_families) == 0 {
 		paragraph_cache_clear(&h.font.paragraph_cache)
 		return true
 	}
+
+	// Paragraph indents (#263): validated against the element's current
+	// paragraph count and resolved into the frame table. Geometry is
+	// read from this table at every layout, so an indent-only update at
+	// the same text revision takes effect on the next rebuild.
+	for e in h.app.paragraph_indents {
+		if !dagda.paragraph_indent_valid(e) {
+			continue
+		}
+		el, found := dagda.find(h.frame, e.id)
+		if !found || el.kind != .Label || el.window_overlay || e.paragraph >= text_edit_line_count(el.text) {
+			continue
+		}
+		prev_len := len(h.paragraph_indents)
+		count, alloc_err := append(&h.paragraph_indents, e)
+		if alloc_err != nil || count != 1 || len(h.paragraph_indents) != prev_len + 1 {
+			clear(&h.paragraph_indents)
+			return false
+		}
+	}
+	h.frame.paragraph_indents = h.paragraph_indents[:]
 
 	Pending_Entry :: struct {
 		id:          dagda.Object_Id,
@@ -254,6 +277,31 @@ host_resolve_styled_texts :: proc(h: ^Host) -> bool {
 		}
 	}
 
+	// An element with indents but no styled entry still needs the styled
+	// layout: synthesize an empty entry for it (spans stay empty, so all
+	// existing has_styled gating and measurement paths apply unchanged).
+	for e in h.paragraph_indents {
+		seen := false
+		for p in pending {
+			if p.id == e.id {
+				seen = true
+				break
+			}
+		}
+		if seen {
+			continue
+		}
+		prev_p := len(pending)
+		p_count, p_err := append(&pending, Pending_Entry{id = e.id})
+		if p_err != nil || p_count != 1 || len(pending) != prev_p + 1 {
+			clear(&h.styled_texts)
+			clear(&h.styled_text_spans)
+			clear(&h.styled_text_aligns)
+			clear(&h.paragraph_indents)
+			return false
+		}
+	}
+
 	// Materialize slices after all span/align appends finish so backing pointers are stable.
 	for p in pending {
 		spans := p.span_count > 0 ? h.styled_text_spans[p.span_start:p.span_start + p.span_count] : nil
@@ -381,11 +429,11 @@ styled_run_line :: proc(font: ^Font, line: Styled_Line, run: Styled_Run) -> ^Sha
 // resolved over the whole display (the paragraph), and the line rules (L1,
 // L2) apply to the visual line alone.
 @(private = "file")
-styled_line_bidi :: proc(layout: ^Styled_Text_Layout, font: ^Font, display: string, run_start: int, line_start, pre_at, pre_len, sel_end: int, has_pre: bool, fallback_w: f32, line_from := 0, line_to := -1) -> f32 {
+styled_line_bidi :: proc(layout: ^Styled_Text_Layout, font: ^Font, display: string, run_start: int, line_start, pre_at, pre_len, sel_end: int, has_pre: bool, fallback_w: f32, line_from := 0, line_to := -1) -> (width: f32, para: u8) {
 	runs := layout.runs[run_start:]
 	styled_runs_set_display(runs, line_start, pre_at, pre_len, sel_end, has_pre)
 	if shaper_get(font) == nil || len(display) == 0 || len(runs) == 0 {
-		return fallback_w
+		return fallback_w, 0
 	}
 	n := utf8.rune_count_in_string(display)
 	runes, e1 := make([]rune, n, context.temp_allocator)
@@ -399,7 +447,7 @@ styled_line_bidi :: proc(layout: ^Styled_Text_Layout, font: ^Font, display: stri
 		delete(levels, context.temp_allocator)
 	}
 	if e1 != nil || e2 != nil || e3 != nil || e4 != nil {
-		return fallback_w
+		return fallback_w, 0
 	}
 	{
 		k := 0
@@ -408,14 +456,15 @@ styled_line_bidi :: proc(layout: ^Styled_Text_Layout, font: ^Font, display: stri
 			k += 1
 		}
 	}
-	para, ok := dagda.bidi_resolve(runes, .Auto, orig, classes, levels)
+	resolved, ok := dagda.bidi_resolve(runes, .Auto, orig, classes, levels)
 	if !ok {
-		return fallback_w
+		return fallback_w, 0
 	}
+	para = resolved
 	cp_from := utf8.rune_count_in_string(display[:clamp(line_from, 0, len(display))])
 	cp_to := line_to < 0 ? n : utf8.rune_count_in_string(display[:clamp(line_to, 0, len(display))])
 	dagda.bidi_line_levels(orig, levels, cp_from, cp_to, para)
-	return styled_line_bidi_place(layout, font, display, run_start, levels, para, fallback_w)
+	return styled_line_bidi_place(layout, font, display, run_start, levels, para, fallback_w), para
 }
 
 // styled_runs_set_display sets each run's display byte range from its own
@@ -584,14 +633,19 @@ styled_layout_preedit_extent :: proc(layout: ^Styled_Text_Layout, font: ^Font, s
 // styled_emit_line places one visual line at cur_y with its paragraph's
 // alignment and appends it to the layout.
 @(private = "file")
-styled_emit_line :: proc(layout: ^Styled_Text_Layout, line: Styled_Line, align: dagda.Label_H_Align, view_w: f32, cur_y: ^f32) {
+styled_emit_line :: proc(layout: ^Styled_Text_Layout, line: Styled_Line, align: dagda.Label_H_Align, view_w: f32, cur_y: ^f32, start_indent: f32 = 0, rtl: bool = false) {
 	ln := line
 	ln.y = cur_y^
 	ln.height = math.ceil(ln.max_px * 1.35)
+	// The indent consumes inline-start space: from the left in an LTR
+	// paragraph, mirrored to the right in an RTL one. Alignment stays
+	// physical inside the remaining box, as before.
+	box_x := rtl ? f32(0) : start_indent
+	box_w := max(view_w - start_indent, 0)
 	switch align {
-	case .Left:   ln.origin_x = 0
-	case .Center: ln.origin_x = (view_w - ln.width) * 0.5
-	case .Right:  ln.origin_x = view_w - ln.width
+	case .Left:   ln.origin_x = box_x
+	case .Center: ln.origin_x = box_x + (box_w - ln.width) * 0.5
+	case .Right:  ln.origin_x = box_x + box_w - ln.width
 	}
 	append(&layout.lines, ln)
 	if ln.origin_x < layout.min_x {
@@ -610,7 +664,7 @@ styled_emit_line :: proc(layout: ^Styled_Text_Layout, line: Styled_Line, align: 
 // pre_from+pre_len) is one unbreakable cluster. Returns false without a
 // shaper or memory; the caller then keeps the paragraph on one line.
 @(private = "file")
-styled_wrap_breaks :: proc(font: ^Font, display: string, runs: []Styled_Run, max_w: f32, pre_from, pre_len: int, out: ^[dynamic]int) -> bool {
+styled_wrap_breaks :: proc(font: ^Font, display: string, runs: []Styled_Run, first_max_w, rest_max_w: f32, pre_from, pre_len: int, out: ^[dynamic]int) -> bool {
 	opps := make([dynamic]int, 0, 16, context.temp_allocator)
 	clusters := make([dynamic]Break_Cluster, 0, len(display), context.temp_allocator)
 	defer {
@@ -655,7 +709,7 @@ styled_wrap_breaks :: proc(font: ^Font, display: string, runs: []Styled_Run, max
 			}
 		}
 	}
-	return break_clusters(clusters[:], opps[:], max_w, out)
+	return break_clusters_limited(clusters[:], opps[:], first_max_w, rest_max_w, out)
 }
 
 @(private = "package")
@@ -1021,13 +1075,20 @@ styled_text_layout_build :: proc(
 					display = ""
 				}
 			}
+			// Paragraph indents (#263) for this hard paragraph: points
+			// scale like span font sizes; the first line's total indent
+			// (left + first_line) clamps at 0 and at the text area.
+			ind_left_pt, ind_first_pt, _ := dagda.paragraph_indent_of(frame, styled.id, line_idx)
+			ind_rest := clamp(ind_left_pt * canvas_scale, 0, view_w)
+			ind_first := clamp((ind_left_pt + ind_first_pt) * canvas_scale, 0, view_w)
+
 			// Soft wrap (App.wrap_text_targets): break the paragraph's display
 			// text into visual lines no wider than the text area.
 			breaks := make([dynamic]int, 0, 4, context.temp_allocator)
 			defer delete(breaks)
 			if dagda.text_wraps(frame, styled.id) && view_w > 0 && len(display) > 0 {
 				styled_runs_set_display(layout.runs[run_start:], line_start, pre_at, len(preedit), layout.sel_end, has_pre)
-				if !styled_wrap_breaks(font, display, layout.runs[run_start:], view_w, has_pre ? pre_at : -1, len(preedit), &breaks) {
+				if !styled_wrap_breaks(font, display, layout.runs[run_start:], max(view_w - ind_first, 0), max(view_w - ind_rest, 0), has_pre ? pre_at : -1, len(preedit), &breaks) {
 					clear(&breaks)
 				}
 			}
@@ -1049,7 +1110,8 @@ styled_text_layout_build :: proc(
 			}
 			defer delete(logical, context.temp_allocator)
 			if len(breaks) == 0 {
-				pen_x = styled_line_bidi(&layout, font, display, run_start, line_start, pre_at, len(preedit), layout.sel_end, has_pre, pen_x)
+				para_level: u8
+				pen_x, para_level = styled_line_bidi(&layout, font, display, run_start, line_start, pre_at, len(preedit), layout.sel_end, has_pre, pen_x)
 				styled_emit_line(&layout, Styled_Line{
 					paragraph   = line_idx,
 					byte_start  = line_start,
@@ -1061,7 +1123,7 @@ styled_text_layout_build :: proc(
 					width       = pen_x,
 					has_preedit = has_pre,
 					display     = display,
-				}, dagda.styled_text_align_of(styled, line_idx, default_align), view_w, &cur_y)
+				}, dagda.styled_text_align_of(styled, line_idx, default_align), view_w, &cur_y, ind_first, para_level == 1)
 			} else {
 				resize(&layout.runs, run_start)
 				align := dagda.styled_text_align_of(styled, line_idx, default_align)
@@ -1106,7 +1168,7 @@ styled_text_layout_build :: proc(
 					if b_end < 0 {
 						b_start, b_end = layout.sel_start, layout.sel_start
 					}
-					w := styled_line_bidi(&layout, font, display, seg_run_start, line_start, pre_at, len(preedit), layout.sel_end, has_pre, seg_w, seg_from, seg_to)
+					w, seg_para := styled_line_bidi(&layout, font, display, seg_run_start, line_start, pre_at, len(preedit), layout.sel_end, has_pre, seg_w, seg_from, seg_to)
 					styled_emit_line(&layout, Styled_Line{
 						paragraph   = line_idx,
 						byte_start  = k == 0 ? line_start : b_start,
@@ -1119,7 +1181,7 @@ styled_text_layout_build :: proc(
 						has_preedit = seg_pre,
 						display     = display,
 						soft_end    = !last,
-					}, align, view_w, &cur_y)
+					}, align, view_w, &cur_y, k == 0 ? ind_first : ind_rest, seg_para == 1)
 					seg_from = seg_to
 				}
 			}

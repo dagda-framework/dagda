@@ -144,6 +144,47 @@ label_h_align_valid :: proc(a: Label_H_Align) -> bool {
 	return a == .Left || a == .Center || a == .Right
 }
 
+// Paragraph_Indent sets paragraph indents for one hard-break paragraph
+// (0-based index, split on '\n') of the Label element id, in logical
+// points: every wrapped line starts at left, and the first line starts
+// at left + first_line (first_line may be negative, a hanging indent,
+// whose first line then sits left of the rest). It lives in its own
+// host table (App.paragraph_indents in sdlhost), NOT in
+// Styled_Text_Entry, so existing positional Styled_Text_Entry literals
+// are unchanged. Invalid entries (negative paragraph, negative left, or
+// non-finite values) are ignored deterministically; when several valid
+// entries name the same element and paragraph, the later one wins. The
+// host clamps the first line's total indent to >= 0 at layout time.
+//
+// App ownership: entries are keyed by stable element ID and paragraph
+// index only. The host does not track paragraph identity across text
+// edits, so values round-trip unchanged through edits that do not
+// renumber that paragraph; an app that inserts or deletes paragraphs
+// before it reassigns the indices itself on its next rebuild.
+Paragraph_Indent :: struct {
+	id:         Object_Id,
+	paragraph:  int,
+	left:       f32,
+	first_line: f32,
+}
+
+paragraph_indent_valid :: proc(e: Paragraph_Indent) -> bool {
+	return e.paragraph >= 0 && e.left >= 0 &&
+		!math.is_nan(e.left) && !math.is_inf(e.left) &&
+		!math.is_nan(e.first_line) && !math.is_inf(e.first_line)
+}
+
+// paragraph_indent_of returns the indents declared for one paragraph of
+// element id in the frame's resolved table, or ok=false when none.
+paragraph_indent_of :: proc(frame: Frame, id: Object_Id, paragraph: int) -> (left, first_line: f32, ok: bool) {
+	for e in frame.paragraph_indents {
+		if e.id == id && e.paragraph == paragraph && paragraph_indent_valid(e) {
+			left, first_line, ok = e.left, e.first_line, true
+		}
+	}
+	return
+}
+
 // styled_text_of returns the resolved Styled_Text_Entry for id in frame, or
 // ({}, false) when the element uses plain unstyled text layout.
 styled_text_of :: proc(frame: Frame, id: Object_Id) -> (entry: Styled_Text_Entry, ok: bool) {

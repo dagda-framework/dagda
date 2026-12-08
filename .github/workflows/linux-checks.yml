@@ -480,6 +480,8 @@ jobs:
         run: |
           SDL_VIDEODRIVER=dummy python3 examples/styled-text/tests/e2e_styled_text.py
           SDL_VIDEODRIVER=offscreen python3 examples/styled-text/tests/e2e_styled_text.py
+          SDL_VIDEODRIVER=dummy python3 examples/paragraph-indents/tests/e2e_paragraph_indents.py
+          SDL_VIDEODRIVER=offscreen python3 examples/paragraph-indents/tests/e2e_paragraph_indents.py
 
       - name: Run the font families acceptance test
         env:

@@ -30,6 +30,10 @@ app := sdlhost.App{
 - **`dagda.Text_Paragraph_Align`**: sets horizontal alignment (`.Left`, `.Center`, `.Right`) for 0-based hard-break paragraph `paragraph`. Later valid entries for the same paragraph win.
 - **`dagda.Styled_Text_Entry`**: binds `spans` and `paragraph_aligns` to a stable `Label` element ID (editable or read-only). Leaving both slices empty leaves a slot unbound (`Object_Id(0)` is valid).
 
+- **`dagda.Paragraph_Indent`** (in the separate `App.paragraph_indents` table, #263): per-paragraph `left` indent and `first_line` indent in logical points for the same fields. Every wrapped line starts at `left`; the first line starts at `left + first_line`, so a negative `first_line` is a hanging indent (36pt left with −18pt first-line puts a bullet at 18pt and wrapped lines at 36pt). `Styled_Text_Entry` itself is unchanged, so its existing positional literals keep compiling. Entries are keyed by element ID and 0-based paragraph index; later valid entries win, invalid ones (negative paragraph or left, non-finite) are ignored, and the first line's total is clamped to the text area. For RTL paragraphs the indent mirrors to the right (inline-start) side. Geometry is resolved from the table at every layout — caret, selection, hit-testing, soft wrap, IME composition and `dagda verify` measurement share it — so an indent-only update at the same text revision takes effect on the next rebuild.
+
+  Ownership and stability: the table is borrowed like `App.styled_texts` (keep the backing array until `sdlhost.run` returns, refresh only from the host-thread builder). The host tracks paragraphs by index only: values round-trip unchanged through edits that do not renumber that paragraph, and an app that inserts or deletes paragraphs before one reassigns the indices itself on its next rebuild.
+
 ## Storage lifetime
 
 `App.styled_texts`, each entry's `spans` slice, and each entry's `paragraph_aligns` slice follow Dagda's slice-borrowing contract:
