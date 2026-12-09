@@ -1,6 +1,10 @@
 #+test
 package sdlhost
 
+import "core:log"
+import "core:math"
+import "core:os"
+import "core:strings"
 import "core:sync"
 import "core:testing"
 import "dagda:dagda"
@@ -556,4 +560,254 @@ test_image_fill_host_pixels_tile_nine_slice_and_rounded :: proc(t: ^testing.T) {
 	host_draw(&h)
 	testing.expect(t, sdl.FlushRenderer(r))
 	testing.expect_value(t, read(surface, 4, 0), RED)
+}
+
+// --- Software against GPU parity (#311) ------------------------------------
+//
+// Modelled on the shadow parity test (#310). Helpers carry an image_fill_gpu_
+// prefix so the two test files can merge without duplicate symbols.
+
+@(private = "file")
+IMAGE_FILL_GPU_W :: 480
+@(private = "file")
+IMAGE_FILL_GPU_H :: 320
+@(private = "file")
+IMAGE_FILL_GPU_BG :: dagda.Color{232, 236, 242, 255}
+
+@(private = "file")
+Image_Fill_Gpu_Case :: struct {
+	name:   string,
+	bounds: dagda.Rect, // logical points
+}
+
+// One element per case, each in its own region so a mismatch names it.
+@(private = "file")
+IMAGE_FILL_GPU_CASES := [6]Image_Fill_Gpu_Case{
+	{"opaque tile", {20, 20, 100, 70}},
+	{"translucent tile", {140, 20, 100, 70}},
+	{"nine-slice stretched centre", {260, 20, 90, 70}},
+	{"nine-slice tiled centre", {370, 20, 90, 70}},
+	{"rounded tile", {20, 140, 130, 110}},
+	{"rotated tile", {210, 160, 140, 90}},
+}
+
+@(private = "file")
+Image_Fill_Gpu_Scene :: struct {
+	checker:   [4 * 4 * 4]u8,
+	frame:     [12 * 12 * 4]u8,
+	semi:      [3 * 3 * 4]u8,
+	elements:  [7]dagda.Canvas_Element,
+	graphics:  [7]Graphic,
+	sources:   [3]Image_Source,
+	rotations: [1]dagda.Element_Rotation,
+}
+
+@(private = "file")
+image_fill_gpu_scene_init :: proc(s: ^Image_Fill_Gpu_Scene) {
+	checker_pixels(s.checker[:])
+	frame_pixels(s.frame[:])
+	// 3x3 image with several partial alphas, so the translucent tile takes
+	// the gradient_blend_exact path and every blend weight is exercised.
+	alphas := [9]u8{128, 64, 200, 255, 0, 153, 32, 180, 99}
+	for i in 0 ..< 9 {
+		s.semi[i * 4 + 0] = u8(20 + i * 25)
+		s.semi[i * 4 + 1] = u8(200 - i * 17)
+		s.semi[i * 4 + 2] = u8(90 + i * 13)
+		s.semi[i * 4 + 3] = alphas[i]
+	}
+	c := IMAGE_FILL_GPU_CASES
+	s.elements = {
+		{info = {1, "bg"}, kind = .Rectangle, bounds = {0, 0, IMAGE_FILL_GPU_W, IMAGE_FILL_GPU_H}},
+		{info = {2, "fill.opaque"}, kind = .Image, bounds = c[0].bounds},
+		{info = {3, "fill.translucent"}, kind = .Image, bounds = c[1].bounds},
+		{info = {4, "fill.slice"}, kind = .Image, bounds = c[2].bounds},
+		{info = {5, "fill.slice_tiled"}, kind = .Image, bounds = c[3].bounds},
+		{info = {6, "fill.rounded"}, kind = .Image, bounds = c[4].bounds},
+		{info = {7, "fill.rotated"}, kind = .Image, bounds = c[5].bounds},
+	}
+	s.graphics = {
+		{id = 1, fill = IMAGE_FILL_GPU_BG},
+		{id = 2, image_id = 10, image_fit = .Tile},
+		{id = 3, image_id = 12, image_fit = .Tile},
+		{id = 4, image_id = 11, image_fit = .Nine_Slice, slice_left = 4, slice_top = 4, slice_right = 4, slice_bottom = 4},
+		{id = 5, image_id = 11, image_fit = .Nine_Slice, slice_left = 4, slice_top = 4, slice_right = 4, slice_bottom = 4, slice_tile_center = true},
+		{id = 6, image_id = 10, image_fit = .Tile, corner_radius = 18},
+		{id = 7, image_id = 10, image_fit = .Tile},
+	}
+	s.sources = {
+		{id = 10, format = .RGBA, width = 4, height = 4, bytes = s.checker[:]},
+		{id = 11, format = .RGBA, width = 12, height = 12, bytes = s.frame[:]},
+		{id = 12, format = .RGBA, width = 3, height = 3, bytes = s.semi[:]},
+	}
+	s.rotations = {{id = 7, angle_degrees = 25}}
+}
+
+@(private = "file")
+image_fill_gpu_canvas :: proc(data: rawptr) -> dagda.Canvas {
+	s := (^Image_Fill_Gpu_Scene)(data)
+	return {size = {IMAGE_FILL_GPU_W, IMAGE_FILL_GPU_H}, elements = s.elements[:]}
+}
+
+@(private = "file")
+image_fill_gpu_destroy :: proc(h: ^Host) {
+	image_fill_cache_destroy(&h.image_fill_cache)
+	destroy_image_cache(h)
+	gradient_cache_destroy(&h.gradient_cache)
+	delete(h.gradients)
+	delete(h.gradient_stops)
+	delete(h.rotations)
+	delete(h.label_styles)
+	delete(h.button_styles)
+	delete(h.toggle_buttons)
+	delete(h.driver_menu_checks)
+	delete(h.driver_menu_tree)
+	delete(h.driver_menu_labels)
+	delete(h.driver_menu_access_keys)
+	delete(h.menu_walk_levels)
+	menu_submenu_index_destroy(&h.submenu_index)
+	dagda.frame_destroy(&h.driver_frame)
+	dagda.frame_destroy(&h.frame)
+}
+
+// image_fill_gpu_render paints the scene on renderer under a 480 x 320
+// logical viewport and returns the host, which the caller destroys.
+@(private = "file")
+image_fill_gpu_render :: proc(t: ^testing.T, s: ^Image_Fill_Gpu_Scene, renderer: ^sdl.Renderer) -> (Host, bool) {
+	h: Host
+	h.renderer = renderer
+	h.viewport = {IMAGE_FILL_GPU_W, IMAGE_FILL_GPU_H}
+	h.app = {
+		title     = "image-fill-gpu",
+		width     = IMAGE_FILL_GPU_W,
+		height    = IMAGE_FILL_GPU_H,
+		user_data = s,
+		canvas    = image_fill_gpu_canvas,
+		graphics  = s.graphics[:],
+		images    = s.sources[:],
+		rotations = s.rotations[:],
+	}
+	if !testing.expect(t, host_rebuild_frame(&h)) {
+		image_fill_gpu_destroy(&h)
+		return h, false
+	}
+	host_draw(&h)
+	testing.expect(t, sdl.FlushRenderer(renderer))
+	return h, true
+}
+
+@(private = "file")
+image_fill_gpu_px :: proc(surface: ^sdl.Surface, x, y: i32) -> dagda.Color {
+	r, g, b, a: u8
+	_ = sdl.ReadSurfacePixel(surface, x, y, &r, &g, &b, &a)
+	return {r, g, b, 255}
+}
+
+// Software against a GPU renderer: every pixel equal at 1x and 2x, with the
+// difference count reported per case. Runs when DAGDA_GPU_RENDERER names an
+// SDL render driver (metal, opengl, vulkan, direct3d11, ...) and
+// SDL_VIDEODRIVER can open a window for it, for example
+// SDL_VIDEODRIVER=cocoa DAGDA_GPU_RENDERER=metal on macOS (with
+// -define:ODIN_TEST_INLINE=true, since Cocoa windows open on the main
+// thread only) or SDL_VIDEODRIVER=offscreen DAGDA_GPU_RENDERER=opengl on
+// Linux. Otherwise it logs why it did not run. 2x is a 2x output under the
+// same logical viewport, as on a high-density display.
+@(test)
+test_image_fill_gpu_parity :: proc(t: ^testing.T) {
+	sync.mutex_guard(&sdl_test_mu)
+	gpu := os.get_env("DAGDA_GPU_RENDERER", context.temp_allocator)
+	if len(gpu) == 0 {
+		log.infof("skipped: set DAGDA_GPU_RENDERER (and SDL_VIDEODRIVER) to compare a GPU renderer")
+		return
+	}
+	if !sdl.Init({.VIDEO}) {
+		// macOS opens windows on the main thread only: add
+		// -define:ODIN_TEST_INLINE=true there.
+		log.warnf("skipped: SDL_Init(VIDEO) failed: %s", sdl.GetError())
+		return
+	}
+	defer sdl.Quit()
+	s: Image_Fill_Gpu_Scene
+	image_fill_gpu_scene_init(&s)
+	for scale in 1 ..= 2 {
+		w := i32(IMAGE_FILL_GPU_W * scale)
+		h_px := i32(IMAGE_FILL_GPU_H * scale)
+		// Software reference.
+		surface := sdl.CreateSurface(w, h_px, .RGBA8888)
+		if !testing.expect(t, surface != nil) { return }
+		defer sdl.DestroySurface(surface)
+		sw := sdl.CreateSoftwareRenderer(surface)
+		if !testing.expect(t, sw != nil) { return }
+		h1, ok1 := image_fill_gpu_render(t, &s, sw)
+		if !ok1 { sdl.DestroyRenderer(sw); return }
+		image_fill_gpu_destroy(&h1)
+		sdl.DestroyRenderer(sw)
+
+		// The GPU renderer on a hidden window of the same pixel size.
+		window := sdl.CreateWindow("image-fill-gpu", w, h_px, {.HIDDEN})
+		if window == nil {
+			log.warnf("skipped: CreateWindow: %s", sdl.GetError())
+			return
+		}
+		defer sdl.DestroyWindow(window)
+		cname := strings.clone_to_cstring(gpu, context.temp_allocator)
+		gr := sdl.CreateRenderer(window, cname)
+		if gr == nil {
+			log.warnf("skipped: CreateRenderer(%s): %s", gpu, sdl.GetError())
+			return
+		}
+		defer sdl.DestroyRenderer(gr)
+		ow, oh: i32
+		testing.expect(t, sdl.GetCurrentRenderOutputSize(gr, &ow, &oh))
+		if !testing.expectf(t, ow == w && oh == h_px, "GPU output %dx%d, want %dx%d", ow, oh, w, h_px) { return }
+		h2, ok2 := image_fill_gpu_render(t, &s, gr)
+		if !ok2 { return }
+		defer image_fill_gpu_destroy(&h2)
+		area := sdl.Rect{0, 0, w, h_px}
+		read := sdl.RenderReadPixels(gr, &area)
+		if !testing.expectf(t, read != nil, "RenderReadPixels: %s", sdl.GetError()) { return }
+		defer sdl.DestroySurface(read)
+
+		// Per case: compare the device-pixel box around its (rotated) bounds.
+		for c in IMAGE_FILL_GPU_CASES {
+			b := c.bounds
+			pad: f32 = c.name == "rotated tile" ? 40 : 0
+			x0 := i32(max(math.floor((b.x - pad) * f32(scale)), 0))
+			y0 := i32(max(math.floor((b.y - pad) * f32(scale)), 0))
+			x1 := min(i32(math.ceil((b.x + b.width + pad) * f32(scale))), w)
+			y1 := min(i32(math.ceil((b.y + b.height + pad) * f32(scale))), h_px)
+			diffs := 0
+			painted := 0
+			first: [2]i32
+			for y in y0 ..< y1 {
+				for x in x0 ..< x1 {
+					if image_fill_gpu_px(surface, x, y) != IMAGE_FILL_GPU_BG { painted += 1 }
+					if image_fill_gpu_px(read, x, y) != image_fill_gpu_px(surface, x, y) {
+						if diffs == 0 { first = {x, y} }
+						diffs += 1
+					}
+				}
+			}
+			// The software reference painted the fill, so equality is not two
+			// empty frames agreeing.
+			testing.expectf(t, painted * 4 > int((x1 - x0) * (y1 - y0)), "%s %dx %s: software painted only %d pixels",
+				gpu, scale, c.name, painted)
+			testing.expectf(t, diffs == 0, "%s %dx %s: %d pixels differ from software, first at %v: %v vs %v",
+				gpu, scale, c.name, diffs, first, image_fill_gpu_px(read, first.x, first.y), image_fill_gpu_px(surface, first.x, first.y))
+			log.infof("%s %dx %s: %d of %d pixels differ (%d painted)", gpu, scale, c.name, diffs, (x1 - x0) * (y1 - y0), painted)
+		}
+		// And the whole frame.
+		diffs := 0
+		first: [2]i32
+		for y in 0 ..< h_px {
+			for x in 0 ..< w {
+				if image_fill_gpu_px(read, x, y) != image_fill_gpu_px(surface, x, y) {
+					if diffs == 0 { first = {x, y} }
+					diffs += 1
+				}
+			}
+		}
+		testing.expectf(t, diffs == 0, "%s %dx: %d pixels differ from software, first at %v: %v vs %v",
+			gpu, scale, diffs, first, image_fill_gpu_px(read, first.x, first.y), image_fill_gpu_px(surface, first.x, first.y))
+		log.infof("%s %dx: whole frame, %d of %d pixels differ", gpu, scale, diffs, w * h_px)
+	}
 }
