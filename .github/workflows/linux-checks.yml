@@ -5,10 +5,18 @@ on:
   push:
     branches: [main]
 
+# A new push to a pull request replaces the run for the older commit, so its
+# jobs stop holding runners. Pushes to main each keep their own run.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   linux-checks:
     name: Linux x86_64 checks
     runs-on: ubuntu-latest
+    # Runs in about 40 minutes. A hung test suite once held this job for the six-hour default.
+    timeout-minutes: 75
     steps:
       - name: Check out the repository
         uses: actions/checkout@v4
@@ -190,6 +198,15 @@ jobs:
         run: |
           for backend in dummy offscreen; do
             SDL_VIDEODRIVER="$backend" python3 examples/keytips/tests/e2e_keytips.py
+          done
+
+      - name: Run the KeyTip levels acceptance test (#322)
+        timeout-minutes: 5
+        env:
+          SDL_AUDIODRIVER: dummy
+        run: |
+          for backend in dummy offscreen; do
+            SDL_VIDEODRIVER="$backend" python3 examples/keytip-levels/tests/e2e_keytip_levels.py
           done
 
       - name: Run the word editing acceptance test on both headless backends
@@ -827,6 +844,7 @@ jobs:
   macos-arm64-checks:
     name: macOS ARM64 counter
     runs-on: macos-15
+    timeout-minutes: 30
     steps:
       - name: Check out the repository
         uses: actions/checkout@v4
@@ -945,6 +963,13 @@ jobs:
           SDL_AUDIODRIVER: dummy
         run: python3 examples/keytips/tests/e2e_keytips.py
 
+      - name: Run the KeyTip levels acceptance test (#322)
+        timeout-minutes: 5
+        env:
+          SDL_VIDEODRIVER: dummy
+          SDL_AUDIODRIVER: dummy
+        run: python3 examples/keytip-levels/tests/e2e_keytip_levels.py
+
       - name: Run the MIME clipboard and control-stdin file-drop acceptance test (#214)
         env:
           SDL_VIDEODRIVER: dummy
@@ -1038,6 +1063,7 @@ jobs:
   windows-x64-checks:
     name: Windows x64 core
     runs-on: windows-2025
+    timeout-minutes: 30
     steps:
       - name: Check out the repository
         uses: actions/checkout@v4
@@ -1247,6 +1273,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit 1 }
           python examples/keytips/tests/e2e_keytips.py
           if ($LASTEXITCODE -ne 0) { exit 1 }
+          python examples/keytip-levels/tests/e2e_keytip_levels.py
+          if ($LASTEXITCODE -ne 0) { exit 1 }
 
       - name: Run the file-shortcuts dialog e2e test on Windows
         shell: pwsh
@@ -1342,6 +1370,7 @@ jobs:
   macos-native-ime:
     name: macOS native Japanese IME probe
     runs-on: macos-15
+    timeout-minutes: 15
     steps:
       - name: Check out the repository
         uses: actions/checkout@v4

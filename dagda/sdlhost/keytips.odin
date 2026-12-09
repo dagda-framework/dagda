@@ -33,6 +33,10 @@ import sdl "vendor:sdl3"
 
 KEYTIP_MAX_KEYS :: 8
 
+// KEYTIP_MAX_LEVELS is how many opened levels Escape can step back through
+// (issue #322). Opening more forgets the oldest.
+KEYTIP_MAX_LEVELS :: 8
+
 // Key_Tip attaches a short KeyTip sequence (for example "B", "HB", or "BF2")
 // to an app element (by id) or a Named_Action (by action name).
 // Borrowed like App.menus and App.action_controls: pass the slice once on
@@ -44,11 +48,21 @@ KEYTIP_MAX_KEYS :: 8
 // found in the resolved frame, or otherwise to the first visible element in
 // App.action_controls bound to that action. When action is empty, completing
 // keys activates element id through App.handle / App.action_controls.
+//
+// Tips come in levels (issue #322). KeyTip mode starts at level 0 and shows
+// and matches only the tips of the current level. Completing a tip whose
+// opens is not 0 runs its target, rebuilds, and stays in KeyTip mode at level
+// opens with nothing typed, so a tab's tip can show the tips of the commands
+// on that tab. Escape or Backspace with nothing typed returns to the level
+// that opened the current one, and leaves KeyTip mode at level 0. Both fields
+// default to 0, so a table that sets neither is one level, as before.
 Key_Tip :: struct {
 	id:     dagda.Object_Id,
 	keys:   string,
 	action: string,
 	arg:    string,
+	level:  int,
+	opens:  int,
 }
 
 // Menu_Access_Target selects whether a Menu_Access_Key targets a top-level
@@ -91,6 +105,11 @@ KeyTip_State :: struct {
 	bar_focus:            int,
 	prefix:               [KEYTIP_MAX_KEYS]u8,
 	prefix_len:           int,
+	// level is the level whose tips are shown; stack holds the levels that
+	// opened it, oldest first (#322).
+	level:                int,
+	stack:                [KEYTIP_MAX_LEVELS]int,
+	stack_len:            int,
 	alt_tap_armed:        bool,
 	alt_tap_key:          sdl.Keycode,
 	always_show_queried:  bool,
@@ -600,6 +619,8 @@ keytips_enter :: proc(h: ^Host) -> bool {
 	}
 	h.keytips.active = true
 	h.keytips.prefix_len = 0
+	h.keytips.level = 0
+	h.keytips.stack_len = 0
 	h.keytips.bar_focus = menu_bar_visible(h) ? 0 : -1
 	h.needs_redraw = true
 	return true
@@ -610,6 +631,8 @@ keytips_leave :: proc(h: ^Host) -> bool {
 	was := h.keytips.active
 	h.keytips.active = false
 	h.keytips.prefix_len = 0
+	h.keytips.level = 0
+	h.keytips.stack_len = 0
 	h.keytips.bar_focus = -1
 	h.keytips.alt_tap_armed = false
 	if was {
@@ -637,11 +660,66 @@ keytips_reconcile :: proc(h: ^Host) {
 		_ = keytips_leave(h)
 		return
 	}
-	if n == 0 {
+	if n == 0 || h.keytips.level != 0 {
+		// Menu-bar focus belongs to level 0 (#322).
 		h.keytips.bar_focus = -1
 	} else if h.keytips.bar_focus < 0 || h.keytips.bar_focus >= n {
 		h.keytips.bar_focus = 0
 	}
+}
+
+// keytips_open_level moves KeyTip mode to level with nothing typed and
+// remembers the level it came from, so stepping back returns there. Opening
+// a level that is already on the stack returns to it rather than growing the
+// stack, so tips that move between sibling levels cannot fill it.
+@(private = "package")
+keytips_open_level :: proc(h: ^Host, level: int) {
+	kt := &h.keytips
+	kt.prefix_len = 0
+	h.needs_redraw = true
+	if level == kt.level {
+		return
+	}
+	found := false
+	for i in 0 ..< kt.stack_len {
+		if kt.stack[i] == level {
+			kt.stack_len = i
+			found = true
+			break
+		}
+	}
+	if !found {
+		if kt.stack_len == KEYTIP_MAX_LEVELS {
+			copy(kt.stack[:], kt.stack[1:])
+			kt.stack_len -= 1
+		}
+		kt.stack[kt.stack_len] = kt.level
+		kt.stack_len += 1
+	}
+	kt.level = level
+	kt.bar_focus = level == 0 && menu_bar_visible(h) ? 0 : -1
+}
+
+// keytips_step_back is Escape or Backspace in KeyTip mode: it removes the
+// last typed key, or with none typed returns to the level that opened the
+// current one, or at the first level leaves KeyTip mode.
+@(private = "package")
+keytips_step_back :: proc(h: ^Host) {
+	kt := &h.keytips
+	if !kt.active {
+		return
+	}
+	if kt.prefix_len > 0 {
+		kt.prefix_len -= 1
+	} else if kt.stack_len > 0 {
+		kt.stack_len -= 1
+		kt.level = kt.stack[kt.stack_len]
+		kt.bar_focus = kt.level == 0 && menu_bar_visible(h) ? 0 : -1
+	} else {
+		_ = keytips_leave(h)
+		return
+	}
+	h.needs_redraw = true
 }
 
 @(private = "package")
@@ -649,6 +727,9 @@ KeyTip_Step_Result :: struct {
 	matched:       bool,
 	invoked:       bool,
 	needs_rebuild: bool,
+	// opened is true when the invoked tip opened a level, so KeyTip mode is
+	// still active and the next key is matched against that level (#322).
+	opened:        bool,
 	kind:          string, // "menu", "item", "keytip"
 	id:            dagda.Object_Id,
 	action:        string,
@@ -720,7 +801,7 @@ keytips_type_char :: proc(h: ^Host, ch: u8, origin: Action_Origin) -> (res: KeyT
 	exact_idx := -1
 	has_longer := false
 	for kt, i in h.app.key_tips {
-		if !keytip_target_enabled(h, kt) {
+		if kt.level != h.keytips.level || !keytip_target_enabled(h, kt) {
 			continue
 		}
 		norm: [KEYTIP_MAX_KEYS]u8
@@ -749,13 +830,27 @@ keytips_type_char :: proc(h: ^Host, ch: u8, origin: Action_Origin) -> (res: KeyT
 
 	if exact_idx >= 0 && !has_longer {
 		kt := h.app.key_tips[exact_idx]
-		_ = keytips_leave(h)
 		res.matched = true
 		res.invoked = true
 		res.kind = "keytip"
 		res.id = kt.id
 		res.action = kt.action
-		res.needs_rebuild = keytip_invoke(h, kt, origin)
+		if kt.opens == 0 {
+			_ = keytips_leave(h)
+			res.needs_rebuild = keytip_invoke(h, kt, origin)
+			return
+		}
+		// A tip that opens a level (#322) runs its target and stays in
+		// KeyTip mode. The rebuild is unconditional: the next level's tips
+		// are resolved against the frame the target leaves behind. A target
+		// that itself left KeyTip mode (it opened the palette, say) keeps
+		// it left.
+		_ = keytip_invoke(h, kt, origin)
+		res.needs_rebuild = true
+		if h.keytips.active {
+			keytips_open_level(h, kt.opens)
+			res.opened = true
+		}
 		return
 	}
 
@@ -768,8 +863,8 @@ keytips_type_char :: proc(h: ^Host, ch: u8, origin: Action_Origin) -> (res: KeyT
 		return
 	}
 
-	// 3. At root (prefix_len == 0), match top-level menu bar mnemonics.
-	if h.keytips.prefix_len == 0 && menu_bar_visible(h) {
+	// 3. At root (level 0, prefix_len == 0), match top-level menu bar mnemonics.
+	if h.keytips.level == 0 && h.keytips.prefix_len == 0 && menu_bar_visible(h) {
 		m_idx := menu_find_by_mnemonic(h, c)
 		if m_idx >= 0 {
 			_ = keytips_leave(h)
@@ -893,16 +988,11 @@ keytips_handle_key_event :: proc(h: ^Host, ev: ^sdl.Event) -> (consumed: bool, n
 
 	switch ev.key.key {
 	case sdl.K_ESCAPE, sdl.K_BACKSPACE:
-		if h.keytips.prefix_len > 0 {
-			h.keytips.prefix_len -= 1
-			h.needs_redraw = true
-		} else {
-			_ = keytips_leave(h)
-		}
+		keytips_step_back(h)
 		return true, false
 
 	case sdl.K_LEFT, sdl.K_RIGHT:
-		if n := menu_bar_count(h); n > 0 {
+		if n := menu_bar_count(h); n > 0 && h.keytips.level == 0 {
 			delta := ev.key.key == sdl.K_RIGHT ? 1 : -1
 			cur := h.keytips.bar_focus
 			if cur < 0 || cur >= n {
@@ -917,7 +1007,7 @@ keytips_handle_key_event :: proc(h: ^Host, ev: ^sdl.Event) -> (consumed: bool, n
 		return true, false
 
 	case sdl.K_DOWN, sdl.K_RETURN, sdl.K_KP_ENTER, sdl.K_SPACE:
-		if !ev.key.repeat && menu_bar_visible(h) && h.keytips.bar_focus >= 0 && h.keytips.bar_focus < menu_bar_count(h) {
+		if !ev.key.repeat && h.keytips.level == 0 && menu_bar_visible(h) && h.keytips.bar_focus >= 0 && h.keytips.bar_focus < menu_bar_count(h) {
 			idx := h.keytips.bar_focus
 			_ = keytips_leave(h)
 			menu_open_bar(h, idx, true, true)
@@ -958,7 +1048,7 @@ keytips_draw :: proc(h: ^Host, scale_x, scale_y: f32) {
 	vp_h := h.viewport.height > 0 ? h.viewport.height : 540
 
 	for kt, kt_index in h.app.key_tips {
-		if !keytip_target_enabled(h, kt) {
+		if kt.level != h.keytips.level || !keytip_target_enabled(h, kt) {
 			continue
 		}
 		norm: [KEYTIP_MAX_KEYS]u8
@@ -1056,7 +1146,7 @@ host_hints_op :: proc(ctx: rawptr, frame: dagda.Frame, req: driver.Request) -> (
 	driver.write_json_string(&b, prefix_str)
 	strings.write_string(&b, `,"always_show_access_keys":`)
 	strings.write_string(&b, always_show ? "true" : "false")
-	fmt.sbprintf(&b, `,"menu_bar_focus":%d,"menu_open":%s,"hints":[`, h.keytips.bar_focus, menu_open ? "true" : "false")
+	fmt.sbprintf(&b, `,"level":%d,"menu_bar_focus":%d,"menu_open":%s,"hints":[`, h.keytips.level, h.keytips.bar_focus, menu_open ? "true" : "false")
 
 	first := true
 
@@ -1088,8 +1178,8 @@ host_hints_op :: proc(ctx: rawptr, frame: dagda.Frame, req: driver.Request) -> (
 			strings.write_byte(&b, '}')
 		}
 	} else if h.keytips.active || always_show {
-		// 2. Top-level menu bar mnemonics (at root prefix).
-		if h.keytips.prefix_len == 0 && menu_bar_visible(h) {
+		// 2. Top-level menu bar mnemonics (level 0, at root prefix).
+		if h.keytips.level == 0 && h.keytips.prefix_len == 0 && menu_bar_visible(h) {
 			for m, i in h.app.menus {
 				disp, key, _, _, _ := menu_parse_mnemonic_alloc(m.text, menu_explicit_access_key(h, i), true)
 				if key == 0 {
@@ -1115,6 +1205,9 @@ host_hints_op :: proc(ctx: rawptr, frame: dagda.Frame, req: driver.Request) -> (
 		// 3. Matching KeyTip badges (when active).
 		if h.keytips.active {
 			for kt in h.app.key_tips {
+				if kt.level != h.keytips.level {
+					continue
+				}
 				norm: [KEYTIP_MAX_KEYS]u8
 				n, ok := keytip_normalize_keys(kt.keys, &norm)
 				if !ok || n <= h.keytips.prefix_len {
@@ -1157,6 +1250,9 @@ host_hints_op :: proc(ctx: rawptr, frame: dagda.Frame, req: driver.Request) -> (
 				driver.write_json_string(&b, kt.action)
 				fmt.sbprintf(&b, `,"enabled":true,"visible":%s,"bounds":`, vis ? "true" : "false")
 				write_rect_json(&b, vis ? el.bounds : dagda.Rect{})
+				if kt.opens != 0 {
+					fmt.sbprintf(&b, `,"opens":%d`, kt.opens)
+				}
 				strings.write_byte(&b, '}')
 			}
 		}
@@ -1182,11 +1278,16 @@ hint_type_error :: proc(code, detail: string) -> string {
 // be opened first when will_open is true) without mutating host state or
 // invoking any command/action. Ensures malformed bytes, unmatched keys, or
 // extra keys after a completed invocation never produce partial side effects.
+//
+// A tip that opens a level (#322) ends the dry run: the keys after it belong
+// to a frame that does not exist until its target has run. used is then the
+// number of keys up to and including that tip, and the caller validates the
+// rest once it has typed those and rebuilt. Otherwise used is len(keys_str).
 @(private = "file")
-keytips_validate_sequence :: proc(h: ^Host, keys_str: string, will_open: bool) -> (err_code, err_detail: string) {
+keytips_validate_sequence :: proc(h: ^Host, keys_str: string, will_open: bool) -> (err_code, err_detail: string, used: int) {
 	for i in 0 ..< len(keys_str) {
 		if !is_mnemonic_alnum(keys_str[i]) {
-			return "Malformed_Request", "hint keys must be ASCII letters or digits"
+			return "Malformed_Request", "hint keys must be ASCII letters or digits", 0
 		}
 	}
 
@@ -1197,6 +1298,7 @@ keytips_validate_sequence :: proc(h: ^Host, keys_str: string, will_open: bool) -
 	sim_chain: [MENU_MAX_DEPTH]dagda.Object_Id
 	sim_prefix: [KEYTIP_MAX_KEYS]u8
 	sim_prefix_len := 0
+	sim_tip_level := 0
 
 	if sim_menu_open {
 		sim_level = menu_key_level(h)
@@ -1207,12 +1309,13 @@ keytips_validate_sequence :: proc(h: ^Host, keys_str: string, will_open: bool) -
 			sim_chain[k] = h.menu.sub[k].parent_id
 		}
 	} else if h.keytips.active {
+		sim_tip_level = h.keytips.level
 		sim_prefix_len = h.keytips.prefix_len
 		for k in 0 ..< sim_prefix_len {
 			sim_prefix[k] = h.keytips.prefix[k]
 		}
 	} else if !will_open {
-		return "Hints_Not_Active", "hints are not active; pass \"open\":true or tap Alt first"
+		return "Hints_Not_Active", "hints are not active; pass \"open\":true or tap Alt first", 0
 	}
 
 	for i in 0 ..< len(keys_str) {
@@ -1220,7 +1323,7 @@ keytips_validate_sequence :: proc(h: ^Host, keys_str: string, will_open: bool) -
 		if sim_menu_open {
 			idx, unique := menu_item_find_by_mnemonic(h, sim_items, c, sim_hi)
 			if idx < 0 {
-				return "Hint_Not_Found", fmt.tprintf("no hint matches %q", keys_str[:i + 1])
+				return "Hint_Not_Found", fmt.tprintf("no hint matches %q", keys_str[:i + 1]), 0
 			}
 			if !unique {
 				sim_hi = idx
@@ -1245,13 +1348,13 @@ keytips_validate_sequence :: proc(h: ^Host, keys_str: string, will_open: bool) -
 			}
 			// Unique command item: would invoke here.
 			if i + 1 < len(keys_str) {
-				return "Hint_Extra_Keys", "hint sequence has extra keys after a completed action"
+				return "Hint_Extra_Keys", "hint sequence has extra keys after a completed action", 0
 			}
-			return "", ""
+			return "", "", len(keys_str)
 		}
 
 		if sim_prefix_len >= KEYTIP_MAX_KEYS {
-			return "Hint_Not_Found", fmt.tprintf("no hint matches %q", keys_str[:i + 1])
+			return "Hint_Not_Found", fmt.tprintf("no hint matches %q", keys_str[:i + 1]), 0
 		}
 		cand: [KEYTIP_MAX_KEYS]u8
 		for k in 0 ..< sim_prefix_len {
@@ -1263,7 +1366,7 @@ keytips_validate_sequence :: proc(h: ^Host, keys_str: string, will_open: bool) -
 		exact_idx := -1
 		has_longer := false
 		for kt, j in h.app.key_tips {
-			if !keytip_target_enabled(h, kt) {
+			if kt.level != sim_tip_level || !keytip_target_enabled(h, kt) {
 				continue
 			}
 			norm: [KEYTIP_MAX_KEYS]u8
@@ -1291,17 +1394,20 @@ keytips_validate_sequence :: proc(h: ^Host, keys_str: string, will_open: bool) -
 		}
 
 		if exact_idx >= 0 && !has_longer {
-			if i + 1 < len(keys_str) {
-				return "Hint_Extra_Keys", "hint sequence has extra keys after a completed action"
+			if h.app.key_tips[exact_idx].opens != 0 {
+				return "", "", i + 1
 			}
-			return "", ""
+			if i + 1 < len(keys_str) {
+				return "Hint_Extra_Keys", "hint sequence has extra keys after a completed action", 0
+			}
+			return "", "", len(keys_str)
 		}
 		if has_longer {
 			sim_prefix[sim_prefix_len] = c
 			sim_prefix_len = cand_len
 			continue
 		}
-		if sim_prefix_len == 0 && menu_bar_visible(h) {
+		if sim_tip_level == 0 && sim_prefix_len == 0 && menu_bar_visible(h) {
 			if m_idx := menu_find_by_mnemonic(h, c); m_idx >= 0 {
 				sim_menu_open = true
 				sim_level = 0
@@ -1310,10 +1416,10 @@ keytips_validate_sequence :: proc(h: ^Host, keys_str: string, will_open: bool) -
 				continue
 			}
 		}
-		return "Hint_Not_Found", fmt.tprintf("no hint matches %q", keys_str[:i + 1])
+		return "Hint_Not_Found", fmt.tprintf("no hint matches %q", keys_str[:i + 1]), 0
 	}
 
-	return "", ""
+	return "", "", len(keys_str)
 }
 
 @(private = "package")
@@ -1343,12 +1449,7 @@ host_hint_type_op :: proc(ctx: rawptr, frame: dagda.Frame, req: driver.Request) 
 			if !h.keytips.active {
 				return hint_type_error("Hints_Not_Active", "hints are not active"), false
 			}
-			if h.keytips.prefix_len > 0 {
-				h.keytips.prefix_len -= 1
-				h.needs_redraw = true
-			} else {
-				_ = keytips_leave(h)
-			}
+			keytips_step_back(h)
 		case "cancel":
 			_ = keytips_leave(h)
 			_ = menu_close(h)
@@ -1375,10 +1476,16 @@ host_hint_type_op :: proc(ctx: rawptr, frame: dagda.Frame, req: driver.Request) 
 		}
 	}
 
-	// Validate the entire key sequence before opening hints or dispatching any
-	// action so malformed or overlong input causes zero side effects.
+	// Validate the key sequence before opening hints or dispatching any
+	// action so malformed or overlong input causes zero side effects. A
+	// sequence that crosses levels (#322) is validated one level at a time,
+	// each against the frame its level lands on: used is how many keys the
+	// current level takes.
+	used := 0
 	if has_keys && len(keys_str) > 0 {
-		if err_code, err_detail := keytips_validate_sequence(h, keys_str, will_open); len(err_code) > 0 {
+		err_code, err_detail: string
+		err_code, err_detail, used = keytips_validate_sequence(h, keys_str, will_open)
+		if len(err_code) > 0 {
 			return hint_type_error(err_code, err_detail), false
 		}
 	}
@@ -1398,21 +1505,47 @@ host_hint_type_op :: proc(ctx: rawptr, frame: dagda.Frame, req: driver.Request) 
 	last_id: dagda.Object_Id = 0
 	last_action := ""
 
-	for i in 0 ..< len(keys_str) {
-		res := keytips_type_char(h, keys_str[i], .Driver)
-		if !res.matched {
-			return hint_type_error("Hint_Not_Found", fmt.tprintf("no hint matches %q", keys_str[:i + 1])), needs_rebuild
+	done := 0
+	for done < len(keys_str) {
+		opened := false
+		for i in done ..< done + used {
+			res := keytips_type_char(h, keys_str[i], .Driver)
+			if !res.matched {
+				return hint_type_error("Hint_Not_Found", fmt.tprintf("no hint matches %q", keys_str[:i + 1])), needs_rebuild
+			}
+			any_matched = true
+			last_kind = res.kind
+			last_id = res.id
+			last_action = res.action
+			if res.needs_rebuild {
+				needs_rebuild = true
+			}
+			invoked = res.invoked
+			opened = res.opened
+			if res.invoked {
+				break
+			}
 		}
-		any_matched = true
-		last_kind = res.kind
-		last_id = res.id
-		last_action = res.action
-		if res.needs_rebuild {
-			needs_rebuild = true
-		}
-		if res.invoked {
-			invoked = true
+		done += used
+		if done >= len(keys_str) {
 			break
+		}
+		// More keys follow a tip that opened a level: build the frame its
+		// target left, then check the rest against it before typing any of it.
+		// What the earlier levels ran stays run; the error says where it stopped.
+		if !opened {
+			return hint_type_error("Hint_Extra_Keys", "hint sequence has extra keys after a completed action"), needs_rebuild
+		}
+		if !host_rebuild_cb(h) {
+			return hint_type_error("Rebuild_Failed", fmt.tprintf("the app could not rebuild after %q", keys_str[:done])), true
+		}
+		if !h.keytips.active {
+			return hint_type_error("Hints_Not_Active", fmt.tprintf("hints closed after %q", keys_str[:done])), true
+		}
+		err_code, err_detail: string
+		err_code, err_detail, used = keytips_validate_sequence(h, keys_str[done:], false)
+		if len(err_code) > 0 {
+			return hint_type_error(err_code, fmt.tprintf("after %q, at level %d: %s", keys_str[:done], h.keytips.level, err_detail)), true
 		}
 	}
 
@@ -1433,8 +1566,9 @@ host_hint_type_reply :: proc(
 	for i in 0 ..< h.keytips.prefix_len {
 		prefix_buf[i] = ascii_upper(h.keytips.prefix[i])
 	}
-	fmt.sbprintf(&b, `{{"ok":true,"active":%s,"menu_open":%s,"prefix":`,
+	fmt.sbprintf(&b, `{{"ok":true,"active":%s,"level":%d,"menu_open":%s,"prefix":`,
 		h.keytips.active ? "true" : "false",
+		h.keytips.level,
 		menu_is_open(&h.menu) ? "true" : "false",
 	)
 	driver.write_json_string(&b, string(prefix_buf[:h.keytips.prefix_len]))

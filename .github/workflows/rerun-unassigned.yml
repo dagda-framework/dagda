@@ -1,0 +1,48 @@
+# Re-runs jobs that failed only because GitHub never gave them a runner.
+#
+# When hosted macOS arm64 runners are short, a queued job ends as cancelled
+# with "The job was not acquired by Runner of type hosted even after multiple
+# attempts". It ran no steps, but the run is reported as failed. This re-runs
+# the failed jobs of such a run, up to three attempts, and leaves alone any
+# run where a job that did get a runner failed or was cancelled.
+#
+# workflow_run workflows run from the default branch, so a change here takes
+# effect once it is on main.
+
+name: Re-run jobs that got no runner
+
+on:
+  workflow_run:
+    workflows: ["Linux checks", "Packaging", "Native visual references", "CLI checks (Windows)"]
+    types: [completed]
+
+permissions:
+  actions: write
+  contents: read
+
+jobs:
+  rerun:
+    name: Re-run jobs that got no runner
+    if: github.event.workflow_run.conclusion == 'failure' && github.event.workflow_run.run_attempt < 3
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Re-run when every failed job was never given a runner
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+          REPO: ${{ github.repository }}
+        run: |
+          jobs=$(gh api --paginate "repos/$REPO/actions/runs/$RUN_ID/attempts/$ATTEMPT/jobs" --jq '.jobs[]' | jq -s '.')
+          # A job that got a runner has a runner_name. One that did not, and
+          # was not merely skipped, is what this is for.
+          ran_and_failed=$(jq '[.[] | select((.conclusion == "failure" or .conclusion == "cancelled" or .conclusion == "timed_out") and (.runner_name // "") != "")] | length' <<<"$jobs")
+          no_runner=$(jq '[.[] | select(.conclusion == "cancelled" and (.runner_name // "") == "" and (.steps | length) == 0)] | length' <<<"$jobs")
+          echo "attempt $ATTEMPT: $ran_and_failed job(s) failed on a runner, $no_runner got no runner"
+          if [ "$ran_and_failed" -eq 0 ] && [ "$no_runner" -gt 0 ]; then
+            jq -r '.[] | select(.conclusion == "cancelled" and (.runner_name // "") == "") | "re-running: " + .name' <<<"$jobs"
+            gh run rerun "$RUN_ID" --repo "$REPO" --failed
+          else
+            echo "nothing to re-run"
+          fi
