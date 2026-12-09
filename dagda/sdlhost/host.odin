@@ -59,7 +59,8 @@ current_action_origin :: proc() -> Action_Origin {
 // for a 1:1 map between canvas and window points. Outside a builder
 // (handlers, other callbacks, other threads) it returns ok = false. The size
 // can be zero while a window is minimized; a visible menu bar overlays the top
-// MENU_BAR_HEIGHT points of it rather than shrinking it.
+// menu_bar_height() points of it (32 unless App.chrome_font asks for larger
+// text) rather than shrinking it.
 current_viewport :: proc() -> (size: dagda.Size, ok: bool) {
 	// host_rebuild_frame scopes dispatch_host and dispatch_in_builder around
 	// the builder (saving and restoring both, so nested hosts unwind), and
@@ -462,6 +463,13 @@ App :: struct {
 	// when a parent disappears, is disabled, or loses its entry. Refresh
 	// entries in the host-thread builder.
 	submenus:       []Submenu,
+	// Optional size and family of the text the host draws itself: the menu
+	// bar, menus, context menus, submenus, tooltips, the command palette and
+	// dropdown and spelling lists (#307, see Chrome_Font in chrome_font.odin).
+	// Set size to your control text size so menus match your toolbar; the
+	// host scales it by System_Appearance.text_scale. The zero value keeps
+	// the original 15-point chrome exactly.
+	chrome_font:    Chrome_Font,
 	// Optional app-owned flag that hides the menu bar, for example while a
 	// presentation takes the whole window. Borrowed like the slices above: the
 	// pointed-to bool stays valid until run returns and is written only from

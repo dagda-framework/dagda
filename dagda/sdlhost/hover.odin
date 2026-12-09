@@ -106,7 +106,7 @@ Hover_State :: struct {
 
 // Window menus own the whole painted bar, including gaps between titles.
 hover_over_menu :: proc(h: ^Host, p: dagda.Point) -> bool {
-	return menu_is_open(&h.menu) || control_popup_is_open(h) || (menu_bar_visible(h) && dagda.contains({0, 0, h.viewport.width, MENU_BAR_HEIGHT}, p))
+	return menu_is_open(&h.menu) || control_popup_is_open(h) || (menu_bar_visible(h) && dagda.contains({0, 0, h.viewport.width, menu_metrics(h).bar_h}, p))
 }
 
 // host_disabled_at reports the disabled button (#243) that the raw hit test
