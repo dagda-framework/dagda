@@ -1000,6 +1000,7 @@ color_picker_draw_popup :: proc(h: ^Host, scale_x, scale_y: f32) {
 	}
 	r := h.renderer
 	win_clip := menu_window_clip_px(h, scale_x, scale_y)
+	popup_shadow_draw(h, popup, win_clip, scale_x, scale_y, .Color_Picker) // #310
 	sdl.SetRenderClipRect(r, &win_clip)
 	defer sdl.SetRenderClipRect(r, nil)
 	ch := host_chrome(h)

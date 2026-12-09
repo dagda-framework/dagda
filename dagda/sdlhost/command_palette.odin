@@ -1084,6 +1084,7 @@ palette_draw :: proc(h: ^Host, scale_x, scale_y: f32) {
 
 	panel := palette_rect(h)
 	panel_px := scale_frect({panel.x, panel.y, panel.width, panel.height}, scale_x, scale_y)
+	popup_shadow_draw(h, panel, win_clip, scale_x, scale_y, .Command_Palette) // #310
 	clip := sdl.Rect{
 		x = max(i32(math.floor(panel_px.x)), win_clip.x),
 		y = max(i32(math.floor(panel_px.y)), win_clip.y),

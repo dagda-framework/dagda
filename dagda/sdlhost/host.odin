@@ -1091,6 +1091,8 @@ Host :: struct {
 	observed_display: Display_Id,
 	display_sim:      ^Display_Sim_State,
 	own_display_sim:  Display_Sim_State,
+	shadows:          [dynamic]dagda.Element_Shadow, // backs frame.shadows (#310)
+	shadow_cache:     Shadow_Cache,                  // cached shadow rasters (#310)
 }
 
 @(private="package")
@@ -1374,6 +1376,9 @@ host_rebuild_frame :: proc(h: ^Host) -> bool {
 	if !host_resolve_gradients(h) {
 		return false
 	}
+	if !host_resolve_shadows(h) {
+		return false
+	}
 	if !host_resolve_text_paths(h) {
 		return false
 	}
@@ -1556,6 +1561,9 @@ palette_over :: proc(top, base: dagda.Palette) -> dagda.Palette {
 	pick(&out.chrome_highlight, top.chrome_highlight)
 	pick(&out.chrome_highlight_text, top.chrome_highlight_text)
 	pick(&out.accent, top.accent)
+	if top.popup_shadow != nil {
+		out.popup_shadow = top.popup_shadow // #310
+	}
 	return out
 }
 
@@ -4202,6 +4210,7 @@ host_destroy_window_resources :: proc(h: ^Host) {
 	delete(h.rotations)
 	delete(h.gradients)
 	delete(h.gradient_stops)
+	delete(h.shadows)
 	delete(h.text_paths)
 	delete(h.color_swatches)
 	delete(h.color_entries)
@@ -4235,6 +4244,7 @@ host_destroy_window_resources :: proc(h: ^Host) {
 	font_destroy_textures(&h.font)
 	destroy_image_cache(h)
 	gradient_cache_destroy(&h.gradient_cache)
+	shadow_cache_destroy(&h.shadow_cache)
 	text_path_cache_destroy(&h.text_path_cache)
 	if h.renderer != nil {
 		sdl.DestroyRenderer(h.renderer)

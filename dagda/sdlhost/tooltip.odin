@@ -295,6 +295,7 @@ tooltip_draw :: proc(h: ^Host, scale_x, scale_y: f32) {
 		}
 		b := e.bounds
 		box := scale_frect({b.x, b.y, b.width, b.height}, scale_x, scale_y)
+		popup_shadow_draw(h, b, menu_window_clip_px(h, scale_x, scale_y), scale_x, scale_y, .Tooltip) // #310
 		clip := sdl.Rect{
 			x = c.int(math.floor(box.x)), y = c.int(math.floor(box.y)),
 			w = c.int(math.ceil(box.w)), h = c.int(math.ceil(box.h)),

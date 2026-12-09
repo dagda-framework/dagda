@@ -747,6 +747,7 @@ dropdown_draw_popup :: proc(h: ^Host, scale_x, scale_y: f32) {
 	px1 := min(i32(math.ceil(popup_px.x + popup_px.w)), win_clip.x + win_clip.w)
 	py1 := min(i32(math.ceil(popup_px.y + popup_px.h)), win_clip.y + win_clip.h)
 	clip := sdl.Rect{x = px0, y = py0, w = max(px1 - px0, 0), h = max(py1 - py0, 0)}
+	popup_shadow_draw(h, popup, win_clip, scale_x, scale_y, .Dropdown) // #310
 	sdl.SetRenderClipRect(r, &clip)
 	defer sdl.SetRenderClipRect(r, nil)
 
