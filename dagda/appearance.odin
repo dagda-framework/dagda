@@ -58,6 +58,10 @@ Desktop_Palette :: struct {
 //   - contrast:       .Normal or .High (increased contrast)
 //   - reduced_motion: true when the user prefers reduced motion (used by #161 transitions)
 //   - locale:         BCP-47 locale tag (empty if unspecified or default)
+//   - ui_font_family: the desktop's interface font family (#307), for example
+//                     "Adwaita Sans"; empty when the platform does not report one
+//   - ui_font_size:   that font's size in points, as the desktop states it
+//                     (0 when it gives none); appearance_ui_font_px converts it
 System_Appearance :: struct {
 	color_scheme:   Color_Scheme,
 	accent:         Color,
@@ -66,6 +70,9 @@ System_Appearance :: struct {
 	contrast:       Contrast_Mode,
 	reduced_motion: bool,
 	locale:         string,
+	// Desktop interface font (#307).
+	ui_font_family: string,
+	ui_font_size:   f32,
 	// Desktop palette (#308), appended after the fields above as one
 	// block. desktop_palette is nil when the desktop supplied no
 	// palette; palette_source then is .None.
@@ -100,6 +107,9 @@ appearance_normalize :: proc(a: System_Appearance) -> System_Appearance {
 	if !out.has_accent {
 		out.accent = APPEARANCE_DEFAULT_ACCENT
 	}
+	if math.is_nan(out.ui_font_size) || math.is_inf(out.ui_font_size) || out.ui_font_size < 0 {
+		out.ui_font_size = 0
+	}
 	return out
 }
 
@@ -114,8 +124,19 @@ appearance_equal :: proc(a, b: System_Appearance) -> bool {
 	       a.contrast == b.contrast &&
 	       a.reduced_motion == b.reduced_motion &&
 	       a.locale == b.locale &&
+	       a.ui_font_family == b.ui_font_family &&
+	       a.ui_font_size == b.ui_font_size &&
 	       a.palette_source == b.palette_source &&
 	       palette_same
+}
+
+// appearance_ui_font_px converts ui_font_size from points to logical pixels
+// (96 per inch, 72 points per inch), or returns 0 when no size is known.
+appearance_ui_font_px :: proc(a: System_Appearance) -> f32 {
+	if !(a.ui_font_size > 0) || math.is_inf(a.ui_font_size) {
+		return 0
+	}
+	return a.ui_font_size * 96.0 / 72.0
 }
 
 palette_source_name :: proc(s: Palette_Source) -> string {

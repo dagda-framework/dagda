@@ -299,7 +299,8 @@ platform_query_appearance :: proc() -> dagda.System_Appearance {
 }
 
 @(private = "package")
-platform_system_fonts :: proc() -> (list: Platform_Font_List, ok: bool) {
+platform_system_fonts :: proc(follow_desktop := false) -> (list: Platform_Font_List, ok: bool) {
+	_ = follow_desktop // the platform UI font is the desktop font here
 	fonts_dir := win_fonts_dir(context.temp_allocator)
 	ui_family := ""
 

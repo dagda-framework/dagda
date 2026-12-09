@@ -189,7 +189,7 @@ menu_top_sep_before :: proc(h: ^Host, index: int) -> f32 {
 	if index >= h.menu.spell_rows {
 		seps += 1
 	}
-	return f32(seps) * SPELL_MENU_SEPARATOR_H
+	return f32(seps) * menu_metrics(h).sep_h
 }
 
 @(private = "package")
@@ -207,13 +207,14 @@ menu_draw_top_separators :: proc(h: ^Host, popup: dagda.Rect, scale_x, scale_y: 
 		return
 	}
 	ch := host_chrome(h)
+	sep_h := menu_metrics(h).sep_h
 	n := len(menu_active_items(h))
 	for at in ([2]int{h.menu.spell_ignore_row, h.menu.spell_rows}) {
 		if at <= 0 || at >= n {
 			continue
 		}
 		row := menu_level_item_rect(h, 0, popup, at)
-		sep := scale_frect({popup.x + 8, row.y - SPELL_MENU_SEPARATOR_H * 0.5, popup.width - 16, 1}, scale_x, scale_y)
+		sep := scale_frect({popup.x + 8, row.y - sep_h * 0.5, popup.width - 16, 1}, scale_x, scale_y)
 		sdl.SetRenderDrawColor(h.renderer, ch.popup_border.r, ch.popup_border.g, ch.popup_border.b, ch.popup_border.a)
 		sdl.RenderFillRect(h.renderer, &sep)
 	}

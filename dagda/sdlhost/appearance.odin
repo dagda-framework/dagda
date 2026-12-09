@@ -25,6 +25,7 @@ import sdl "vendor:sdl3"
 //   DAGDA_APPEARANCE_TEXT_SCALE=<float in 0.5..4.0>
 //   DAGDA_APPEARANCE_CONTRAST=normal|high
 //   DAGDA_REDUCED_MOTION=1|true|0|false
+//   DAGDA_APPEARANCE_UI_FONT="Family 11"|none   (desktop interface font, #307)
 //
 // Headless runs (--snap / --tree) pin to dagda.appearance_default() plus any
 // explicit env overrides above so captures remain deterministic across hosts.
@@ -57,6 +58,8 @@ Appearance_State :: struct {
 	current:             dagda.System_Appearance,
 	locale_buf:          [APPEARANCE_LOCALE_MAX_BYTES + 1]u8,
 	locale_len:          int,
+	ui_font_family_buf:  [APPEARANCE_FONT_FAMILY_MAX_BYTES + 1]u8,
+	ui_font_family_len:  int,
 	override_mask:       Appearance_Override_Set,
 	override_val:        dagda.System_Appearance,
 	override_locale_buf: [APPEARANCE_LOCALE_MAX_BYTES + 1]u8,
@@ -359,6 +362,7 @@ appearance_apply_env_overrides :: proc(base: dagda.System_Appearance) -> dagda.S
 			out.reduced_motion = b
 		}
 	}
+	appearance_env_ui_font(&out)
 	return dagda.appearance_normalize(out)
 }
 
@@ -428,8 +432,17 @@ appearance_store_current :: proc(s: ^Appearance_State, next: dagda.System_Appear
 	n := min(len(next.locale), APPEARANCE_LOCALE_MAX_BYTES)
 	copy(s.locale_buf[:n], next.locale[:n])
 	s.locale_len = n
+	// The family is cut on a UTF-8 boundary to fit its buffer.
+	fam := next.ui_font_family
+	f := min(len(fam), APPEARANCE_FONT_FAMILY_MAX_BYTES)
+	for f > 0 && f < len(fam) && (fam[f] & 0xC0) == 0x80 {
+		f -= 1
+	}
+	copy(s.ui_font_family_buf[:f], fam[:f])
+	s.ui_font_family_len = f
 	s.current = next
 	s.current.locale = string(s.locale_buf[:s.locale_len])
+	s.current.ui_font_family = string(s.ui_font_family_buf[:s.ui_font_family_len])
 }
 
 @(private = "package")
@@ -457,7 +470,14 @@ appearance_refresh :: proc(h: ^Host) -> bool {
 	if dagda.appearance_equal(h.appearance.current, next) {
 		return false
 	}
+	font_changed := next.ui_font_family != h.appearance.current.ui_font_family ||
+		next.ui_font_size != h.appearance.current.ui_font_size
 	appearance_store_current(&h.appearance, next)
+	if font_changed && !h.appearance.headless {
+		// The desktop font changed (#307): a live host that draws with the
+		// system UI font loads the new one before the app rebuilds.
+		_ = font_reload_system_primary(&h.font)
+	}
 	h.system_reduced_motion = h.appearance.current.reduced_motion
 	if host_reduced_motion(h) {
 		_ = transition_advance(h, 0)
@@ -607,6 +627,10 @@ appearance_format_json :: proc(h: ^Host, include_changed := false, changed := fa
 	fmt.sbprintf(&b, ",\"accent\":\"#%02x%02x%02x%02x\"", ap.accent.r, ap.accent.g, ap.accent.b, ap.accent.a)
 	strings.write_string(&b, ",\"locale\":")
 	driver.write_json_string(&b, ap.locale)
+	strings.write_string(&b, ",\"ui_font_family\":")
+	driver.write_json_string(&b, ap.ui_font_family)
+	strings.write_string(&b, ",\"ui_font_size\":")
+	driver.write_f32_exact(&b, ap.ui_font_size)
 	strings.write_string(&b, ",\"palette_source\":")
 	driver.write_json_string(&b, dagda.palette_source_name(ap.palette_source))
 	if palette, has := ap.desktop_palette.?; has {

@@ -270,6 +270,10 @@ Font :: struct {
 	family_misses:   [dynamic]string, // names not found (font_family.odin)
 	registered:      []Font_Family,
 	system_families: bool,
+	// follow_desktop loads the desktop's interface font as the primary face
+	// and reloads it when the desktop changes it (App.follow_desktop_font,
+	// #307). Off, the system face is the one Dagda has always loaded.
+	follow_desktop:  bool,
 }
 
 DEFAULT_FONT_PATHS :: dagda.DEFAULT_FONT_PATHS
@@ -307,7 +311,7 @@ font_init :: proc(font: ^Font) -> bool {
 	return font_init_ex(font, false)
 }
 
-font_init_ex :: proc(font: ^Font, use_system_fonts: bool) -> bool {
+font_init_ex :: proc(font: ^Font, use_system_fonts: bool, follow_desktop := false) -> bool {
 	if FT_Init_FreeType(&font.lib) != 0 {
 		fmt.eprintln("FT_Init_FreeType failed")
 		return false
@@ -322,9 +326,10 @@ font_init_ex :: proc(font: ^Font, use_system_fonts: bool) -> bool {
 	sys_fonts: Platform_Font_List
 	has_sys_fonts := false
 	if use_system_fonts {
-		sys_fonts, has_sys_fonts = platform_system_fonts()
+		sys_fonts, has_sys_fonts = platform_system_fonts(follow_desktop)
 	}
 	font.system_families = use_system_fonts
+	font.follow_desktop = follow_desktop
 	defer if has_sys_fonts {
 		platform_font_list_destroy(&sys_fonts)
 	}
@@ -356,6 +361,34 @@ font_init_ex :: proc(font: ^Font, use_system_fonts: bool) -> bool {
 		_ = font_add_fallback_face(font, path)
 	}
 	return true
+}
+
+// font_reload_system_primary loads the desktop's current interface font as
+// the primary face of a font that follows the desktop (Font.follow_desktop),
+// when the desktop now names a different one (#307). Other fonts, fonts from
+// DAGDA_FONT and deterministic (headless) fonts are left alone. Glyph, shaping and
+// paragraph caches are cleared by font_load_face; the fallback chain stays.
+font_reload_system_primary :: proc(font: ^Font) -> bool {
+	if font == nil || !font.loaded || !font.system_families || !font.follow_desktop || font.lib == nil {
+		return false
+	}
+	if v, ok := os.lookup_env("DAGDA_FONT", context.allocator); ok {
+		delete(v)
+		return false
+	}
+	sys, ok := platform_system_fonts(true)
+	if !ok {
+		return false
+	}
+	defer platform_font_list_destroy(&sys)
+	p := sys.primary
+	if len(p.path) == 0 {
+		return false
+	}
+	if p.path == font.font_path && font.face != nil && (p.face_index < 0 || c.long(font.face.face_index) == p.face_index) {
+		return false
+	}
+	return font_load_face(font, p.path, p.face_index, p.face_hint)
 }
 
 font_init_with_paths :: proc(font: ^Font, primary_path: string, fallback_paths: []string = nil) -> bool {
