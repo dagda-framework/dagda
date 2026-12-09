@@ -300,11 +300,12 @@ dropdown_popup_rect :: proc(h: ^Host) -> (rect: dagda.Rect, visible_rows: int) {
 	if !found {
 		return {}, 0
 	}
+	lm := popup_list_metrics(h)
 	w := el.bounds.width
 	for o in e.options {
-		w = max(w, math.ceil(font_measure_width(&h.font, o.text, CONTROL_POPUP_FONT_PX)) + 2 * CONTROL_POPUP_PAD_X + 8)
+		w = max(w, math.ceil(font_measure_width_face(&h.font, o.text, lm.font_px, lm.face)) + 2 * lm.pad_x + 8)
 	}
-	return control_popup_place(h.viewport, el.bounds, w, max(len(e.options), 1), CONTROL_POPUP_ROW_H, CONTROL_POPUP_PAD_Y)
+	return control_popup_place(h.viewport, el.bounds, w, max(len(e.options), 1), lm.row_h, lm.pad_y)
 }
 
 @(private = "file")
@@ -333,11 +334,12 @@ dropdown_row_rect :: proc(h: ^Host, popup: dagda.Rect, rows: int, index: int) ->
 	if row < 0 || row >= rows || popup.width <= 0 {
 		return {}
 	}
+	lm := popup_list_metrics(h)
 	return {
 		x      = popup.x + 2,
-		y      = popup.y + CONTROL_POPUP_PAD_Y + f32(row) * CONTROL_POPUP_ROW_H,
+		y      = popup.y + lm.pad_y + f32(row) * lm.row_h,
 		width  = max(popup.width - 4, 0),
-		height = CONTROL_POPUP_ROW_H,
+		height = lm.row_h,
 	}
 }
 
@@ -747,6 +749,7 @@ dropdown_draw_popup :: proc(h: ^Host, scale_x, scale_y: f32) {
 	px1 := min(i32(math.ceil(popup_px.x + popup_px.w)), win_clip.x + win_clip.w)
 	py1 := min(i32(math.ceil(popup_px.y + popup_px.h)), win_clip.y + win_clip.h)
 	clip := sdl.Rect{x = px0, y = py0, w = max(px1 - px0, 0), h = max(py1 - py0, 0)}
+	popup_shadow_draw(h, popup, win_clip, scale_x, scale_y, .Dropdown) // #310
 	sdl.SetRenderClipRect(r, &clip)
 	defer sdl.SetRenderClipRect(r, nil)
 
@@ -771,10 +774,11 @@ dropdown_draw_popup :: proc(h: ^Host, scale_x, scale_y: f32) {
 			sdl.SetRenderDrawColor(r, ch.selected_mark.r, ch.selected_mark.g, ch.selected_mark.b, ch.selected_mark.a)
 			sdl.RenderFillRect(r, &mark)
 		}
-		tx := row.x + CONTROL_POPUP_PAD_X
-		ty := row.y + (row.height - CONTROL_POPUP_FONT_PX) * 0.5
+		lm := popup_list_metrics(h)
+		tx := row.x + lm.pad_x
+		ty := row.y + (row.height - lm.font_px) * 0.5
 		color := choosable ? (highlighted ? ch.highlight_text : ch.text) : ch.inert_text
-		menu_draw_fitted_label(&h.font, r, o.text, tx, ty, max(row.x + row.width - CONTROL_POPUP_PAD_X - tx, 0), color, scale_x, scale_y, &clip)
+		menu_draw_fitted_label(&h.font, r, o.text, tx, ty, max(row.x + row.width - lm.pad_x - tx, 0), color, scale_x, scale_y, &clip, px = lm.font_px, face = lm.face)
 	}
 	sdl.SetRenderDrawColor(r, ch.popup_border.r, ch.popup_border.g, ch.popup_border.b, ch.popup_border.a)
 	sdl.RenderRect(r, &popup_px)

@@ -59,7 +59,8 @@ current_action_origin :: proc() -> Action_Origin {
 // for a 1:1 map between canvas and window points. Outside a builder
 // (handlers, other callbacks, other threads) it returns ok = false. The size
 // can be zero while a window is minimized; a visible menu bar overlays the top
-// MENU_BAR_HEIGHT points of it rather than shrinking it.
+// menu_bar_height() points of it (32 unless App.chrome_font asks for larger
+// text) rather than shrinking it.
 current_viewport :: proc() -> (size: dagda.Size, ok: bool) {
 	// host_rebuild_frame scopes dispatch_host and dispatch_in_builder around
 	// the builder (saving and restoring both, so nested hosts unwind), and
@@ -462,6 +463,19 @@ App :: struct {
 	// when a parent disappears, is disabled, or loses its entry. Refresh
 	// entries in the host-thread builder.
 	submenus:       []Submenu,
+	// Optional size and family of the text the host draws itself: the menu
+	// bar, menus, context menus, submenus, tooltips, the command palette and
+	// dropdown and spelling lists (#307, see Chrome_Font in chrome_font.odin).
+	// Set size to your control text size so menus match your toolbar; the
+	// host scales it by System_Appearance.text_scale. The zero value keeps
+	// the original 15-point chrome exactly.
+	chrome_font:    Chrome_Font,
+	// Load the desktop's interface font (System_Appearance.ui_font_family,
+	// #307) as the face for all text, menus included, that names no family,
+	// and switch to the new one when the desktop changes it. Off by default:
+	// the host loads the face it always has (fontconfig sans-serif on Linux,
+	// GNOME's font-name on GNOME) and only reports the desktop font.
+	follow_desktop_font: bool,
 	// Optional app-owned flag that hides the menu bar, for example while a
 	// presentation takes the whole window. Borrowed like the slices above: the
 	// pointed-to bool stays valid until run returns and is written only from
@@ -863,6 +877,12 @@ App :: struct {
 	// dark colours. Rewrite it on the host thread and request a rebuild to
 	// switch themes; the next frame paints with the new values.
 	palette: ^dagda.Palette,
+	// Optional opt-in (#308): host-drawn menus, dialogs, colour pickers
+	// and toggles follow the desktop palette in
+	// system_appearance().desktop_palette, under any colours App.palette
+	// sets explicitly (those still win). false, the default, paints the
+	// chrome exactly as before.
+	follow_desktop_palette: bool,
 	// Optional borrowed table of per-button looks (see dagda.Button_Style):
 	// fill, hover and pressed fills, border, text colour, corner radius, font
 	// size and text alignment. Same borrowing and host-thread refresh rules as
@@ -1092,6 +1112,8 @@ Host :: struct {
 	observed_display: Display_Id,
 	display_sim:      ^Display_Sim_State,
 	own_display_sim:  Display_Sim_State,
+	shadows:          [dynamic]dagda.Element_Shadow, // backs frame.shadows (#310)
+	shadow_cache:     Shadow_Cache,                  // cached shadow rasters (#310)
 }
 
 @(private="package")
@@ -1375,6 +1397,9 @@ host_rebuild_frame :: proc(h: ^Host) -> bool {
 	if !host_resolve_gradients(h) {
 		return false
 	}
+	if !host_resolve_shadows(h) {
+		return false
+	}
 	if !host_resolve_text_paths(h) {
 		return false
 	}
@@ -1557,6 +1582,9 @@ palette_over :: proc(top, base: dagda.Palette) -> dagda.Palette {
 	pick(&out.chrome_highlight, top.chrome_highlight)
 	pick(&out.chrome_highlight_text, top.chrome_highlight_text)
 	pick(&out.accent, top.accent)
+	if top.popup_shadow != nil {
+		out.popup_shadow = top.popup_shadow // #310
+	}
 	return out
 }
 
@@ -1574,6 +1602,7 @@ host_palette :: proc(h: ^Host) -> dagda.Palette {
 
 host_draw :: proc(h: ^Host) {
 	r := h.renderer
+	shadow_frame_begin(&h.shadow_cache) // #310
 	scale_x, scale_y := host_render_scale(h)
 	// Keep SDL's render scale at (1, 1) and scale geometry explicitly into
 	// physical output pixels so SDL_SetRenderClipRect / SDL_GetRenderClipRect
@@ -4203,6 +4232,7 @@ host_destroy_window_resources :: proc(h: ^Host) {
 	delete(h.rotations)
 	delete(h.gradients)
 	delete(h.gradient_stops)
+	delete(h.shadows)
 	delete(h.text_paths)
 	delete(h.color_swatches)
 	delete(h.color_entries)
@@ -4236,6 +4266,7 @@ host_destroy_window_resources :: proc(h: ^Host) {
 	font_destroy_textures(&h.font)
 	destroy_image_cache(h)
 	gradient_cache_destroy(&h.gradient_cache)
+	shadow_cache_destroy(&h.shadow_cache)
 	image_fill_cache_destroy(&h.image_fill_cache)
 	text_path_cache_destroy(&h.text_path_cache)
 	if h.renderer != nil {
@@ -4458,7 +4489,7 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 	defer sdl.Quit()
 
 	deterministic := headless || appearance_is_headless_driver(string(sdl.GetCurrentVideoDriver()))
-	if !font_init_ex(&h.font, appearance_use_system_fonts(deterministic)) {
+	if !font_init_ex(&h.font, appearance_use_system_fonts(deterministic), h.app.follow_desktop_font) {
 		return 1
 	}
 	defer font_destroy(&h.font)

@@ -126,8 +126,9 @@ host_text_select_check :: proc(h: ^Host, id: dagda.Object_Id) -> Text_Select_Res
 }
 
 // host_apply_text_snapshot focuses snap.id with snap's selection, against
-// the current frame. With has_scroll and an unchanged revision the field's
-// scroll position is put back exactly; otherwise the offsets are clamped to
+// the current frame: the rebuilt frame for a queued request, the live one
+// for the driver's text-select. With has_scroll and an unchanged revision
+// the field's scroll position is put back exactly; otherwise the offsets are clamped to
 // the current text and the field keeps its own scroll position, moved only
 // as far as needed to show the caret.
 @(private = "package")
@@ -175,15 +176,22 @@ host_apply_text_snapshot :: proc(h: ^Host, snap: Text_Focus_Snapshot) -> Text_Se
 // direction and rounding outward, and the field scrolls only as far as
 // needed to show the caret.
 //
-// Call it from the same host-thread callbacks as request_text_focus. It
-// returns false, changing nothing, when id is not an editable field, is not
-// in the frame, is outside an open modal, or while an IME composition is
-// active in any field. Otherwise it is queued, and applies on the rebuild
-// that follows the callback, clamped against the text of that frame; a
-// callback that asks for no rebuild drops it. App.on_text_selection and
-// App.on_focus_change hear the result as they would a person's selection.
-// The last request_text_selection, restore_text_snapshot, request_text_focus
-// or request_focus of a callback wins.
+// Call it from the same host-thread callbacks as request_text_focus,
+// including a builder. It returns false, changing nothing, when id is not an
+// editable field, while an IME composition is active in any field, or
+// outside such a callback. Otherwise it is queued and applies on the rebuild
+// that follows the callback (a builder's request, on the rebuild running
+// it); a callback that asks for no rebuild drops it. Like request_text_focus
+// it is checked against that rebuilt frame, not the current one (#306), so
+// it reaches a field the same callback shows, such as a match on a slide it
+// selects or in a pane it opens. There it does nothing, leaving focus and
+// selection as they were, if id is not in the new frame, is outside a modal
+// open in it, or a composition has started; otherwise the offsets are
+// clamped against the field's text in that frame. App.on_text_selection
+// and App.on_focus_change hear the result as they would a person's
+// selection, and hear nothing when it did not apply. The last
+// request_text_selection, restore_text_snapshot, request_text_focus or
+// request_focus of a callback wins.
 request_text_selection :: proc(id: dagda.Object_Id, anchor, caret: int) -> bool {
 	return host_queue_text_snapshot(callback_host, {id = id, anchor = anchor, caret = caret})
 }
@@ -191,7 +199,9 @@ request_text_selection :: proc(id: dagda.Object_Id, anchor, caret: int) -> bool 
 // save_text_focus returns a snapshot of the focused field's text focus:
 // its ID, selection, scroll position and text revision. ok is false when no
 // field has text focus, during an IME composition (the preedit is not part
-// of a selection), or off the host thread. Take it before a non-modal panel
+// of a selection), or off the host thread. It reads the frame on screen, so
+// it also returns false inside a builder, where that frame is already
+// released: call it from a callback. Take it before a non-modal panel
 // such as a find bar takes text focus, and give it to restore_text_snapshot
 // when the panel closes.
 save_text_focus :: proc() -> (snapshot: Text_Focus_Snapshot, ok: bool) {
@@ -228,18 +238,29 @@ host_text_snapshot_of :: proc(h: ^Host, id: dagda.Object_Id, text: string) -> Te
 // otherwise (the text was edited, for example by Replace) anchor and caret
 // are clamped to the new text on grapheme boundaries and the caret is
 // scrolled into view. The rules, timing and return value are those of
-// request_text_selection. Unlike restore_text_focus it works after another
+// request_text_selection: the field need only be in the frame rebuilt after
+// the callback, so a callback that goes back to the slide the snapshot was
+// taken on can restore it. Unlike restore_text_focus it works after another
 // field (the find field) has had text focus.
 restore_text_snapshot :: proc(snapshot: Text_Focus_Snapshot) -> bool {
 	return host_queue_text_snapshot(callback_host, snapshot)
 }
 
+// host_queue_text_snapshot queues a selection request for the rebuild that
+// follows the callback. Only what does not depend on the frame is checked
+// here: the frame the field will be in is the rebuilt one, which does not
+// exist yet (and inside a builder the old one is already gone). Presence,
+// the modal trap, composition and clamping are checked again when
+// host_apply_focus_request applies it, as for request_text_focus (#306).
 @(private = "file")
 host_queue_text_snapshot :: proc(h: ^Host, snap: Text_Focus_Snapshot) -> bool {
 	if h == nil || !h.focus_restore_scope {
 		return false
 	}
-	if host_text_select_check(h, snap.id) != .Ok {
+	if dagda.is_composing(&h.text_edit.session) {
+		return false
+	}
+	if !text_edit_is_target(h.app.text_edit, h.app.editable_text_targets, snap.id) {
 		return false
 	}
 	host_clear_pending_focus_requests(h)

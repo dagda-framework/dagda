@@ -31,3 +31,20 @@ test_appearance_normalize_and_equal :: proc(t: ^testing.T) {
 	testing.expect(t, !appearance_equal(n_lo, n_hi))
 	testing.expect(t, appearance_equal(n_hi, n_hi))
 }
+
+@(test)
+test_appearance_ui_font_fields :: proc(t: ^testing.T) {
+	a := appearance_normalize({ui_font_family = "Adwaita Sans", ui_font_size = 11})
+	b := a
+	testing.expect(t, appearance_equal(a, b))
+	b.ui_font_family = "JetBrainsMono Nerd Font"
+	testing.expect(t, !appearance_equal(a, b), "a new family is a change")
+	b = a
+	b.ui_font_size = 12
+	testing.expect(t, !appearance_equal(a, b), "a new size is a change")
+
+	testing.expect_value(t, appearance_ui_font_px(a), f32(11) * 96 / 72)
+	testing.expect_value(t, appearance_ui_font_px(appearance_default()), f32(0))
+	testing.expect_value(t, appearance_normalize({ui_font_size = -1}).ui_font_size, f32(0))
+	testing.expect_value(t, appearance_normalize({ui_font_size = math.nan_f32()}).ui_font_size, f32(0))
+}

@@ -726,9 +726,10 @@ spell_menu_rect :: proc(h: ^Host) -> dagda.Rect {
 		return {}
 	}
 	m := &h.spell.menu
-	w := f32(MENU_POPUP_MIN_W)
+	lm := popup_list_metrics(h)
+	w := chrome_metric(MENU_POPUP_MIN_W, lm.font_px / CONTROL_POPUP_FONT_PX)
 	for row in m.rows {
-		w = max(w, math.ceil(font_measure_width(&h.font, row.text, CONTROL_POPUP_FONT_PX)) + 2 * CONTROL_POPUP_PAD_X + 8)
+		w = max(w, math.ceil(font_measure_width_face(&h.font, row.text, lm.font_px, lm.face)) + 2 * lm.pad_x + 8)
 	}
 	// The menu never scrolls: it is always as tall as all its rows, so every
 	// row it publishes can be clicked. Below the word when it fits, else
@@ -736,7 +737,7 @@ spell_menu_rect :: proc(h: ^Host) -> dagda.Rect {
 	vp_w := h.viewport.width > 0 ? h.viewport.width : 960
 	vp_h := h.viewport.height > 0 ? h.viewport.height : 540
 	a := m.anchor
-	ht := f32(len(m.rows)) * CONTROL_POPUP_ROW_H + 2 * CONTROL_POPUP_PAD_Y + SPELL_MENU_SEPARATOR_H
+	ht := f32(len(m.rows)) * lm.row_h + 2 * lm.pad_y + lm.sep_h
 	w = min(w, vp_w)
 	x := clamp(a.x, 0, max(vp_w - w, 0))
 	y := a.y + a.height + CONTROL_POPUP_GAP
@@ -757,11 +758,12 @@ spell_menu_row_rect :: proc(h: ^Host, popup: dagda.Rect, index: int) -> dagda.Re
 	if index < 0 || index >= len(rows) || popup.width <= 0 {
 		return {}
 	}
-	y := popup.y + CONTROL_POPUP_PAD_Y + f32(index) * CONTROL_POPUP_ROW_H
+	lm := popup_list_metrics(h)
+	y := popup.y + lm.pad_y + f32(index) * lm.row_h
 	if rows[index].kind == .Ignore || rows[index].kind == .Add {
-		y += SPELL_MENU_SEPARATOR_H
+		y += lm.sep_h
 	}
-	return {x = popup.x + 2, y = y, width = max(popup.width - 4, 0), height = CONTROL_POPUP_ROW_H}
+	return {x = popup.x + 2, y = y, width = max(popup.width - 4, 0), height = lm.row_h}
 }
 
 @(private = "file")
@@ -1236,16 +1238,18 @@ spell_menu_draw :: proc(h: ^Host, scale_x, scale_y: f32) {
 	px1 := min(i32(math.ceil(popup_px.x + popup_px.w)), win_clip.x + win_clip.w)
 	py1 := min(i32(math.ceil(popup_px.y + popup_px.h)), win_clip.y + win_clip.h)
 	clip := sdl.Rect{x = px0, y = py0, w = max(px1 - px0, 0), h = max(py1 - py0, 0)}
+	popup_shadow_draw(h, popup, win_clip, scale_x, scale_y, .Spelling) // #310
 	sdl.SetRenderClipRect(r, &clip)
 	defer sdl.SetRenderClipRect(r, nil)
 
 	sdl.SetRenderDrawColor(r, MENU_POPUP_BG.r, MENU_POPUP_BG.g, MENU_POPUP_BG.b, MENU_POPUP_BG.a)
 	sdl.RenderFillRect(r, &popup_px)
 	sep_drawn := false
+	lm := popup_list_metrics(h)
 	for row, i in h.spell.menu.rows {
 		rr := spell_menu_row_rect(h, popup, i)
 		if (row.kind == .Ignore || row.kind == .Add) && !sep_drawn {
-			sep := scale_frect({popup.x + 8, rr.y - SPELL_MENU_SEPARATOR_H * 0.5, popup.width - 16, 1}, scale_x, scale_y)
+			sep := scale_frect({popup.x + 8, rr.y - lm.sep_h * 0.5, popup.width - 16, 1}, scale_x, scale_y)
 			sdl.SetRenderDrawColor(r, MENU_POPUP_BORDER.r, MENU_POPUP_BORDER.g, MENU_POPUP_BORDER.b, MENU_POPUP_BORDER.a)
 			sdl.RenderFillRect(r, &sep)
 			sep_drawn = true
@@ -1256,10 +1260,10 @@ spell_menu_draw :: proc(h: ^Host, scale_x, scale_y: f32) {
 			sdl.SetRenderDrawColor(r, MENU_ITEM_HIGHLIGHT_BG.r, MENU_ITEM_HIGHLIGHT_BG.g, MENU_ITEM_HIGHLIGHT_BG.b, MENU_ITEM_HIGHLIGHT_BG.a)
 			sdl.RenderFillRect(r, &row_px)
 		}
-		tx := rr.x + CONTROL_POPUP_PAD_X
-		ty := rr.y + (rr.height - CONTROL_POPUP_FONT_PX) * 0.5
+		tx := rr.x + lm.pad_x
+		ty := rr.y + (rr.height - lm.font_px) * 0.5
 		color := choosable ? MENU_ITEM_ENABLED_TEXT : MENU_ITEM_DISABLED_TEXT
-		menu_draw_fitted_label(&h.font, r, row.text, tx, ty, max(rr.x + rr.width - CONTROL_POPUP_PAD_X - tx, 0), color, scale_x, scale_y, &clip)
+		menu_draw_fitted_label(&h.font, r, row.text, tx, ty, max(rr.x + rr.width - lm.pad_x - tx, 0), color, scale_x, scale_y, &clip, px = lm.font_px, face = lm.face)
 	}
 	sdl.SetRenderDrawColor(r, MENU_POPUP_BORDER.r, MENU_POPUP_BORDER.g, MENU_POPUP_BORDER.b, MENU_POPUP_BORDER.a)
 	sdl.RenderRect(r, &popup_px)

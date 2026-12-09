@@ -36,6 +36,26 @@ TOOLTIP_MARGIN :: f32(4) // from the window's edge
 TOOLTIP_BG :: sdl.Color{44, 50, 64, 255}
 TOOLTIP_BORDER :: sdl.Color{132, 146, 176, 255}
 
+// Tooltip_Metrics sizes tooltips for the app's Chrome_Font (#307).
+@(private = "package")
+Tooltip_Metrics :: struct {
+	font_px, pad_x, pad_y, gap: f32,
+	face: Run_Face,
+}
+
+@(private = "package")
+tooltip_metrics :: proc(h: ^Host) -> Tooltip_Metrics {
+	px := chrome_font_px(h)
+	k := px / MENU_FONT_PX
+	return {
+		font_px = px,
+		pad_x   = chrome_metric(TOOLTIP_PAD_X, k),
+		pad_y   = chrome_metric(TOOLTIP_PAD_Y, k),
+		gap     = chrome_metric(TOOLTIP_GAP, k),
+		face    = chrome_font_face(h),
+	}
+}
+
 // Tooltip_Modality is the input the person used last. Pointer motion selects
 // .Pointer; a key press selects .Keyboard, so Tabbing to a control reveals its
 // tooltip even while the pointer rests on another one.
@@ -266,12 +286,13 @@ tooltip_sync_entries :: proc(h: ^Host) -> bool {
 @(private = "package")
 tooltip_layout :: proc(h: ^Host, e: dagda.Tooltip_Entry, anchor: dagda.Rect) -> dagda.Rect {
 	vw, vh := max(h.viewport.width, 0), max(h.viewport.height, 0)
-	tw := math.ceil(font_measure_width(&h.font, e.text, MENU_FONT_PX))
-	w := TOOLTIP_PAD_X * 2 + tw
+	tm := tooltip_metrics(h)
+	tw := math.ceil(font_measure_width_face(&h.font, e.text, tm.font_px, tm.face))
+	w := tm.pad_x * 2 + tw
 	if len(e.shortcut) > 0 {
-		w += TOOLTIP_GAP + math.ceil(font_measure_width(&h.font, e.shortcut, MENU_FONT_PX))
+		w += tm.gap + math.ceil(font_measure_width_face(&h.font, e.shortcut, tm.font_px, tm.face))
 	}
-	ht := MENU_FONT_PX + TOOLTIP_PAD_Y * 2
+	ht := tm.font_px + tm.pad_y * 2
 	w = min(w, max(vw - TOOLTIP_MARGIN * 2, 0))
 	ht = min(ht, max(vh - TOOLTIP_MARGIN * 2, 0))
 	x := anchor.x + anchor.width * 0.5 - w * 0.5
@@ -289,12 +310,14 @@ tooltip_layout :: proc(h: ^Host, e: dagda.Tooltip_Entry, anchor: dagda.Rect) -> 
 @(private = "package")
 tooltip_draw :: proc(h: ^Host, scale_x, scale_y: f32) {
 	r := h.renderer
+	tm := tooltip_metrics(h)
 	for e in h.tooltips {
 		if !e.visible {
 			continue
 		}
 		b := e.bounds
 		box := scale_frect({b.x, b.y, b.width, b.height}, scale_x, scale_y)
+		popup_shadow_draw(h, b, menu_window_clip_px(h, scale_x, scale_y), scale_x, scale_y, .Tooltip) // #310
 		clip := sdl.Rect{
 			x = c.int(math.floor(box.x)), y = c.int(math.floor(box.y)),
 			w = c.int(math.ceil(box.w)), h = c.int(math.ceil(box.h)),
@@ -302,16 +325,16 @@ tooltip_draw :: proc(h: ^Host, scale_x, scale_y: f32) {
 		sdl.SetRenderClipRect(r, &clip)
 		sdl.SetRenderDrawColor(r, TOOLTIP_BG.r, TOOLTIP_BG.g, TOOLTIP_BG.b, TOOLTIP_BG.a)
 		sdl.RenderFillRect(r, &box)
-		ty := b.y + TOOLTIP_PAD_Y
-		tx := b.x + TOOLTIP_PAD_X
-		right := b.x + b.width - TOOLTIP_PAD_X
+		ty := b.y + tm.pad_y
+		tx := b.x + tm.pad_x
+		right := b.x + b.width - tm.pad_x
 		if len(e.shortcut) > 0 {
-			sw := math.ceil(font_measure_width(&h.font, e.shortcut, MENU_FONT_PX))
+			sw := math.ceil(font_measure_width_face(&h.font, e.shortcut, tm.font_px, tm.face))
 			sx := max(right - sw, tx)
-			menu_draw_fitted_label(&h.font, r, e.text, tx, ty, max(sx - TOOLTIP_GAP - tx, 0), MENU_ITEM_ENABLED_TEXT, scale_x, scale_y, &clip)
-			_ = font_draw_text(&h.font, r, e.shortcut, sx, ty, MENU_FONT_PX, MENU_ITEM_SHORTCUT_TEXT, scale_x, scale_y)
+			menu_draw_fitted_label(&h.font, r, e.text, tx, ty, max(sx - tm.gap - tx, 0), MENU_ITEM_ENABLED_TEXT, scale_x, scale_y, &clip, px = tm.font_px, face = tm.face)
+			_ = font_draw_text_face(&h.font, r, e.shortcut, sx, ty, tm.font_px, tm.face, MENU_ITEM_SHORTCUT_TEXT, scale_x, scale_y)
 		} else {
-			menu_draw_fitted_label(&h.font, r, e.text, tx, ty, max(right - tx, 0), MENU_ITEM_ENABLED_TEXT, scale_x, scale_y, &clip)
+			menu_draw_fitted_label(&h.font, r, e.text, tx, ty, max(right - tx, 0), MENU_ITEM_ENABLED_TEXT, scale_x, scale_y, &clip, px = tm.font_px, face = tm.face)
 		}
 		sdl.SetRenderDrawColor(r, TOOLTIP_BORDER.r, TOOLTIP_BORDER.g, TOOLTIP_BORDER.b, TOOLTIP_BORDER.a)
 		sdl.RenderRect(r, &box)

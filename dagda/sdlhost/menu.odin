@@ -460,15 +460,16 @@ menu_bar_title_rect :: proc(h: ^Host, index: int) -> dagda.Rect {
 	if index < 0 || index >= menu_bar_count(h) {
 		return {}
 	}
+	m := menu_metrics(h)
 	x: f32 = 8
 	for i in 0 ..= index {
 		disp := menu_display_text_temp(h.app.menus[i].text)
-		tw := font_measure_width(&h.font, disp, MENU_FONT_PX)
-		w := max(math.ceil(tw) + MENU_TITLE_PAD_X * 2, MENU_TITLE_MIN_W)
+		tw := font_measure_width_face(&h.font, disp, m.font_px, m.face)
+		w := max(math.ceil(tw) + m.title_pad_x * 2, m.title_min_w)
 		if i == index {
-			return {x = x, y = MENU_TITLE_Y, width = w, height = MENU_TITLE_H}
+			return {x = x, y = m.title_y, width = w, height = m.title_h}
 		}
-		x += w + MENU_TITLE_GAP
+		x += w + m.title_gap
 	}
 	return {}
 }
@@ -478,8 +479,9 @@ menu_popup_rect :: proc(h: ^Host) -> dagda.Rect {
 	if h.menu.kind == .None || len(items) == 0 {
 		return {}
 	}
+	m := menu_metrics(h)
 	w := menu_items_width(h, items)
-	ht := f32(len(items)) * MENU_ITEM_HEIGHT + MENU_POPUP_PAD_Y * 2 + menu_top_sep_total(h, len(items))
+	ht := f32(len(items)) * m.item_h + m.popup_pad_y * 2 + menu_top_sep_total(h, len(items))
 
 	vp_w := h.viewport.width > 0 ? h.viewport.width : 960
 	vp_h := h.viewport.height > 0 ? h.viewport.height : 540
@@ -493,7 +495,7 @@ menu_popup_rect :: proc(h: ^Host) -> dagda.Rect {
 	case .Menu_Bar:
 		tr := menu_bar_title_rect(h, h.menu.menu_index)
 		x = tr.x
-		y = MENU_BAR_HEIGHT
+		y = m.bar_h
 	case .Context:
 		x = h.menu.anchor.x
 		y = h.menu.anchor.y
@@ -519,11 +521,12 @@ menu_popup_item_rect :: proc(h: ^Host, popup: dagda.Rect, item_index: int) -> da
 	if item_index < 0 || item_index >= len(items) || popup.width <= 0 || popup.height <= 0 {
 		return {}
 	}
+	m := menu_metrics(h)
 	return {
 		x      = popup.x + 2,
-		y      = popup.y + MENU_POPUP_PAD_Y + f32(item_index) * MENU_ITEM_HEIGHT + menu_top_sep_before(h, item_index),
+		y      = popup.y + m.popup_pad_y + f32(item_index) * m.item_h + menu_top_sep_before(h, item_index),
 		width  = max(popup.width - 4, 0),
-		height = MENU_ITEM_HEIGHT,
+		height = m.item_h,
 	}
 }
 
@@ -576,7 +579,7 @@ menu_open_keyboard_context :: proc(h: ^Host) -> bool {
 	}
 	if has_focus {
 		if ctx_idx := menu_find_context(h.app.context_menus, focused_id); ctx_idx >= 0 {
-			anchor := dagda.Point{x = 16, y = menu_bar_visible(h) ? MENU_BAR_HEIGHT + 8 : 16}
+			anchor := dagda.Point{x = 16, y = menu_bar_visible(h) ? menu_metrics(h).bar_h + 8 : 16}
 			if el, ok := dagda.find(h.frame, focused_id); ok {
 				anchor = {x = el.bounds.x + 16, y = el.bounds.y + el.bounds.height}
 			}
@@ -1374,6 +1377,7 @@ host_sync_driver_frame :: proc(h: ^Host) {
 		color_pickers  = h.frame.color_pickers,
 		rotations      = h.frame.rotations,
 		gradients      = h.frame.gradients,
+		shadows        = h.frame.shadows,
 		text_paths     = h.frame.text_paths,
 		spelling       = h.frame.spelling,
 	}
@@ -1463,16 +1467,18 @@ menu_draw_underline :: proc(
 	underline_byte, underline_len: int,
 	color: sdl.Color,
 	scale_x, scale_y: f32,
+	px: f32 = MENU_FONT_PX,
+	face: Run_Face = {},
 ) {
 	if underline_byte < 0 || underline_len <= 0 || underline_byte + underline_len > len(text) {
 		return
 	}
-	ux0 := font_measure_width(font, text[:underline_byte], MENU_FONT_PX)
-	ux1 := font_measure_width(font, text[:underline_byte + underline_len], MENU_FONT_PX)
+	ux0 := font_measure_width_face(font, text[:underline_byte], px, face)
+	ux1 := font_measure_width_face(font, text[:underline_byte + underline_len], px, face)
 	if ux1 <= ux0 {
 		return
 	}
-	uy := y + MENU_FONT_PX - 1
+	uy := y + px - 1
 	rect_px := scale_frect({x = x + ux0, y = uy, w = ux1 - ux0, h = 1}, scale_x, scale_y)
 	if rect_px.h < 1 {
 		rect_px.h = 1
@@ -1496,6 +1502,8 @@ menu_draw_fitted_label :: proc(
 	popup_clip: ^sdl.Rect,
 	underline_byte := -1,
 	underline_len := 0,
+	px: f32 = MENU_FONT_PX,
+	face: Run_Face = {},
 ) {
 	if len(text) == 0 || max_width <= 0 {
 		return
@@ -1513,16 +1521,16 @@ menu_draw_fitted_label :: proc(
 	sdl.SetRenderClipRect(r, &label_clip)
 	defer sdl.SetRenderClipRect(r, popup_clip)
 
-	if font_measure_width(font, text, MENU_FONT_PX) <= max_width {
-		_ = font_draw_text(font, r, text, x, y, MENU_FONT_PX, color, scale_x, scale_y)
-		menu_draw_underline(font, r, text, x, y, underline_byte, underline_len, color, scale_x, scale_y)
+	if font_measure_width_face(font, text, px, face) <= max_width {
+		_ = font_draw_text_face(font, r, text, x, y, px, face, color, scale_x, scale_y)
+		menu_draw_underline(font, r, text, x, y, underline_byte, underline_len, color, scale_x, scale_y, px, face)
 		return
 	}
 
 	ellipsis :: "..."
-	ellipsis_w := font_measure_width(font, ellipsis, MENU_FONT_PX)
+	ellipsis_w := font_measure_width_face(font, ellipsis, px, face)
 	if ellipsis_w >= max_width {
-		_ = font_draw_text(font, r, text, x, y, MENU_FONT_PX, color, scale_x, scale_y)
+		_ = font_draw_text_face(font, r, text, x, y, px, face, color, scale_x, scale_y)
 		return
 	}
 
@@ -1535,7 +1543,7 @@ menu_draw_fitted_label :: proc(
 		if !ok {
 			break
 		}
-		cw := font_measure_width(font, cluster, MENU_FONT_PX)
+		cw := font_measure_width_face(font, cluster, px, face)
 		if used + cw > budget {
 			break
 		}
@@ -1545,22 +1553,22 @@ menu_draw_fitted_label :: proc(
 	for cut > 0 && text[cut - 1] == ' ' {
 		cut -= 1
 	}
-	drawn_w := font_draw_text(font, r, text[:cut], x, y, MENU_FONT_PX, color, scale_x, scale_y)
+	drawn_w := font_draw_text_face(font, r, text[:cut], x, y, px, face, color, scale_x, scale_y)
 	if underline_byte >= 0 && underline_byte + underline_len <= cut {
-		menu_draw_underline(font, r, text[:cut], x, y, underline_byte, underline_len, color, scale_x, scale_y)
+		menu_draw_underline(font, r, text[:cut], x, y, underline_byte, underline_len, color, scale_x, scale_y, px, face)
 	}
-	_ = font_draw_text(font, r, ellipsis, x + drawn_w, y, MENU_FONT_PX, color, scale_x, scale_y)
+	_ = font_draw_text_face(font, r, ellipsis, x + drawn_w, y, px, face, color, scale_x, scale_y)
 }
 
 // menu_draw_check_mark paints a check mark in the leading column of an item
 // row, in the row's text color, about two logical points thick.
-menu_draw_check_mark :: proc(r: ^sdl.Renderer, row: dagda.Rect, color: sdl.Color, scale_x, scale_y: f32) {
-	x0 := row.x + MENU_CHECK_X
+menu_draw_check_mark :: proc(r: ^sdl.Renderer, row: dagda.Rect, color: sdl.Color, scale_x, scale_y: f32, check_x := MENU_CHECK_X, check_w := MENU_CHECK_W, check_h := MENU_CHECK_H) {
+	x0 := row.x + check_x
 	cy := row.y + row.height * 0.5
 	pts := [3][2]f32{
 		{x0, cy},
-		{x0 + MENU_CHECK_W * 0.35, cy + MENU_CHECK_H * 0.5},
-		{x0 + MENU_CHECK_W, cy - MENU_CHECK_H * 0.5},
+		{x0 + check_w * 0.35, cy + check_h * 0.5},
+		{x0 + check_w, cy - check_h * 0.5},
 	}
 	set_edit_color(r, color)
 	thick := max(int(math.round(2 * scale_y)), 2)
@@ -1583,17 +1591,18 @@ menu_draw :: proc(h: ^Host, scale_x, scale_y: f32) {
 	defer sdl.SetRenderClipRect(r, nil)
 
 	ch := host_chrome(h)
+	m := menu_metrics(h)
 	// 1. Menu bar strip and titles.
 	if bar_visible {
-		bar := scale_frect({x = 0, y = 0, w = h.viewport.width, h = MENU_BAR_HEIGHT}, scale_x, scale_y)
+		bar := scale_frect({x = 0, y = 0, w = h.viewport.width, h = m.bar_h}, scale_x, scale_y)
 		sdl.SetRenderDrawColor(r, ch.bar.r, ch.bar.g, ch.bar.b, ch.bar.a)
 		sdl.RenderFillRect(r, &bar)
-		border_y := scale_frect({x = 0, y = MENU_BAR_HEIGHT - 1, w = h.viewport.width, h = 1}, scale_x, scale_y)
+		border_y := scale_frect({x = 0, y = m.bar_h - 1, w = h.viewport.width, h = 1}, scale_x, scale_y)
 		sdl.SetRenderDrawColor(r, ch.bar_border.r, ch.bar_border.g, ch.bar_border.b, ch.bar_border.a)
 		sdl.RenderFillRect(r, &border_y)
 
 		show_ul := menu_show_underlines(h)
-		for m, i in h.app.menus {
+		for menu, i in h.app.menus {
 			tr := menu_bar_title_rect(h, i)
 			tr_px := scale_frect({x = tr.x, y = tr.y, w = tr.width, h = tr.height}, scale_x, scale_y)
 			title_active := (h.menu.kind == .Menu_Bar && h.menu.menu_index == i) ||
@@ -1602,13 +1611,13 @@ menu_draw :: proc(h: ^Host, scale_x, scale_y: f32) {
 				sdl.SetRenderDrawColor(r, ch.title_open.r, ch.title_open.g, ch.title_open.b, ch.title_open.a)
 				sdl.RenderFillRect(r, &tr_px)
 			}
-			tx := tr.x + MENU_TITLE_PAD_X
-			ty := tr.y + (tr.height - MENU_FONT_PX) * 0.5
+			tx := tr.x + m.title_pad_x
+			ty := tr.y + (tr.height - m.font_px) * 0.5
 			title_col := title_active ? ch.title_open_text : ch.title_text
-			disp, _, ul_byte, ul_len, _ := menu_parse_mnemonic_alloc(m.text, menu_explicit_access_key(h, i), true)
-			_ = font_draw_text(&h.font, r, disp, tx, ty, MENU_FONT_PX, title_col, scale_x, scale_y)
+			disp, _, ul_byte, ul_len, _ := menu_parse_mnemonic_alloc(menu.text, menu_explicit_access_key(h, i), true)
+			_ = font_draw_text_face(&h.font, r, disp, tx, ty, m.font_px, m.face, title_col, scale_x, scale_y)
 			if show_ul && ul_byte >= 0 && ul_len > 0 {
-				menu_draw_underline(&h.font, r, disp, tx, ty, ul_byte, ul_len, title_col, scale_x, scale_y)
+				menu_draw_underline(&h.font, r, disp, tx, ty, ul_byte, ul_len, title_col, scale_x, scale_y, m.font_px, m.face)
 			}
 		}
 	}
@@ -1644,6 +1653,7 @@ menu_draw_level :: proc(h: ^Host, level: int, win_clip: sdl.Rect, scale_x, scale
 	px1 := min(c.int(math.ceil(popup_px.x + popup_px.w)), win_clip.x + win_clip.w)
 	py1 := min(c.int(math.ceil(popup_px.y + popup_px.h)), win_clip.y + win_clip.h)
 	popup_clip := sdl.Rect{x = px0, y = py0, w = max(px1 - px0, 0), h = max(py1 - py0, 0)}
+	popup_shadow_draw(h, popup, win_clip, scale_x, scale_y, level == 0 ? .Menu : .Submenu, level) // #310
 	sdl.SetRenderClipRect(r, &popup_clip)
 
 	sdl.SetRenderDrawColor(r, ch.popup.r, ch.popup.g, ch.popup.b, ch.popup.a)
@@ -1652,7 +1662,8 @@ menu_draw_level :: proc(h: ^Host, level: int, win_clip: sdl.Rect, scale_x, scale
 		menu_draw_top_separators(h, popup, scale_x, scale_y)
 	}
 
-	gutter := menu_items_checkable(h, items) ? MENU_CHECK_GUTTER : 0
+	m := menu_metrics(h)
+	gutter := menu_items_checkable(h, items) ? m.check_gutter : 0
 	show_ul := menu_show_underlines(h)
 	for item, i in items {
 		ir := menu_level_item_rect(h, level, popup, i)
@@ -1668,35 +1679,35 @@ menu_draw_level :: proc(h: ^Host, level: int, win_clip: sdl.Rect, scale_x, scale
 			color = ch.inert_text // inert here: inside its own chain or at the depth limit
 		}
 		if checked, ok := menu_item_checked(h, item.info.id); ok && checked {
-			menu_draw_check_mark(r, ir, color, scale_x, scale_y)
+			menu_draw_check_mark(r, ir, color, scale_x, scale_y, m.check_x, m.check_w, m.check_h)
 		}
 		disp, _, ul_byte, ul_len, _ := menu_parse_mnemonic_alloc(item.text, menu_item_explicit_access_key(h, item.info.id), false)
 		if !show_ul {
 			ul_byte, ul_len = -1, 0
 		}
-		tx := ir.x + MENU_ITEM_PAD_X - 2 + gutter
-		ty := ir.y + (ir.height - MENU_FONT_PX) * 0.5
+		tx := ir.x + m.item_pad_x - 2 + gutter
+		ty := ir.y + (ir.height - m.font_px) * 0.5
 		if is_submenu {
 			// A submenu row shows an arrow instead of a shortcut.
-			menu_draw_submenu_arrow(r, ir, color, scale_x, scale_y)
-			label_max_w := max(popup.x + popup.width - MENU_ITEM_PAD_X - MENU_SUBMENU_ARROW_COL - tx, 0)
-			menu_draw_fitted_label(&h.font, r, disp, tx, ty, label_max_w, color, scale_x, scale_y, &popup_clip, ul_byte, ul_len)
+			menu_draw_submenu_arrow(r, ir, color, scale_x, scale_y, m.item_pad_x, m.arrow_w, m.arrow_h)
+			label_max_w := max(popup.x + popup.width - m.item_pad_x - m.arrow_col - tx, 0)
+			menu_draw_fitted_label(&h.font, r, disp, tx, ty, label_max_w, color, scale_x, scale_y, &popup_clip, ul_byte, ul_len, m.font_px, m.face)
 			continue
 		}
 		shortcut := menu_item_shortcut_label(h, item.info.id)
 		if len(shortcut) > 0 {
-			sw := math.ceil(font_measure_width(&h.font, shortcut, MENU_FONT_PX))
-			sx := max(popup.x + popup.width - MENU_ITEM_PAD_X - sw, popup.x + 2)
-			label_max_w := max(sx - MENU_SHORTCUT_GAP - tx, 0)
-			menu_draw_fitted_label(&h.font, r, disp, tx, ty, label_max_w, color, scale_x, scale_y, &popup_clip, ul_byte, ul_len)
+			sw := math.ceil(font_measure_width_face(&h.font, shortcut, m.font_px, m.face))
+			sx := max(popup.x + popup.width - m.item_pad_x - sw, popup.x + 2)
+			label_max_w := max(sx - m.shortcut_gap - tx, 0)
+			menu_draw_fitted_label(&h.font, r, disp, tx, ty, label_max_w, color, scale_x, scale_y, &popup_clip, ul_byte, ul_len, m.font_px, m.face)
 			sc_color := ch.inert_text
 			if item.enabled {
 				sc_color = highlighted ? ch.highlight_shortcut : ch.shortcut
 			}
-			_ = font_draw_text(&h.font, r, shortcut, sx, ty, MENU_FONT_PX, sc_color, scale_x, scale_y)
+			_ = font_draw_text_face(&h.font, r, shortcut, sx, ty, m.font_px, m.face, sc_color, scale_x, scale_y)
 		} else {
-			label_max_w := max(popup.x + popup.width - MENU_ITEM_PAD_X - tx, 0)
-			menu_draw_fitted_label(&h.font, r, disp, tx, ty, label_max_w, color, scale_x, scale_y, &popup_clip, ul_byte, ul_len)
+			label_max_w := max(popup.x + popup.width - m.item_pad_x - tx, 0)
+			menu_draw_fitted_label(&h.font, r, disp, tx, ty, label_max_w, color, scale_x, scale_y, &popup_clip, ul_byte, ul_len, m.font_px, m.face)
 		}
 	}
 

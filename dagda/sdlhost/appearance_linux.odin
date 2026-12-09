@@ -114,11 +114,26 @@ platform_query_appearance :: proc() -> dagda.System_Appearance {
 		contrast     = .Normal,
 	}
 	linux_query_gsettings(&out)
+	// The desktop interface font (#307, appearance_font_linux.odin).
+	df := linux_desktop_font(context.temp_allocator)
+	out.ui_font_family = df.family
+	out.ui_font_size = df.size
 	return dagda.appearance_normalize(out)
 }
 
-// platform_system_fonts resolves the user's configured Linux system UI
-// sans-serif font and ordered fallback chain via libfontconfig.so.1.
+@(private = "package")
+linux_is_gnome_desktop :: proc() -> bool {
+	if v, ok := os.lookup_env("XDG_CURRENT_DESKTOP", context.allocator); ok {
+		defer delete(v)
+		if linux_is_gnome_desktop_value(v) { return true }
+	}
+	if v, ok := os.lookup_env("DESKTOP_SESSION", context.allocator); ok {
+		defer delete(v)
+		if linux_is_gnome_desktop_value(v) { return true }
+	}
+	return false
+}
+
 @(private = "package")
 linux_is_gnome_desktop_value :: proc(val: string) -> bool {
 	if len(val) == 0 { return false }
@@ -128,19 +143,6 @@ linux_is_gnome_desktop_value :: proc(val: string) -> bool {
 		if t == "gnome" || strings.contains(t, "gnome") || t == "ubuntu" || t == "budgie" || t == "pantheon" || t == "pop" {
 			return true
 		}
-	}
-	return false
-}
-
-@(private = "file")
-linux_is_gnome_desktop :: proc() -> bool {
-	if v, ok := os.lookup_env("XDG_CURRENT_DESKTOP", context.allocator); ok {
-		defer delete(v)
-		if linux_is_gnome_desktop_value(v) { return true }
-	}
-	if v, ok := os.lookup_env("DESKTOP_SESSION", context.allocator); ok {
-		defer delete(v)
-		if linux_is_gnome_desktop_value(v) { return true }
 	}
 	return false
 }
@@ -269,48 +271,6 @@ linux_format_fc_pattern :: proc(desc: string, allocator := context.allocator) ->
 }
 
 @(private = "file")
-linux_query_gnome_font_name :: proc(allocator := context.allocator) -> (name: string, ok: bool) {
-	if !linux_is_gnome_desktop() { return "", false }
-	lib, loaded := dynlib.load_library("libgio-2.0.so.0")
-	if !loaded { return "", false }
-	defer dynlib.unload_library(lib)
-
-	source := cast(proc "c" () -> rawptr)dynlib.symbol_address(lib, "g_settings_schema_source_get_default")
-	lookup := cast(proc "c" (rawptr, cstring, i32) -> rawptr)dynlib.symbol_address(lib, "g_settings_schema_source_lookup")
-	create := cast(proc "c" (rawptr, rawptr, cstring) -> rawptr)dynlib.symbol_address(lib, "g_settings_new_full")
-	has := cast(proc "c" (rawptr, cstring) -> i32)dynlib.symbol_address(lib, "g_settings_schema_has_key")
-	get_string := cast(proc "c" (rawptr, cstring) -> cstring)dynlib.symbol_address(lib, "g_settings_get_string")
-	release_schema := cast(proc "c" (rawptr))dynlib.symbol_address(lib, "g_settings_schema_unref")
-	release := cast(proc "c" (rawptr))dynlib.symbol_address(lib, "g_object_unref")
-	g_free := cast(proc "c" (rawptr))dynlib.symbol_address(lib, "g_free")
-	if source == nil || lookup == nil || create == nil || has == nil ||
-	   get_string == nil || release_schema == nil || release == nil || g_free == nil {
-		return "", false
-	}
-
-	src := source()
-	if src == nil { return "", false }
-	schema := lookup(src, "org.gnome.desktop.interface", 1)
-	if schema == nil { return "", false }
-	defer release_schema(schema)
-	if has(schema, "font-name") == 0 { return "", false }
-	settings := create(schema, nil, nil)
-	if settings == nil { return "", false }
-	defer release(settings)
-	cs := get_string(settings, "font-name")
-	if cs == nil { return "", false }
-	defer g_free(rawptr(cs))
-	s := strings.trim_space(string(cs))
-	if len(s) == 0 { return "", false }
-	cloned, cerr := strings.clone(s, allocator)
-	if cerr != nil || len(cloned) != len(s) {
-		delete(cloned, allocator)
-		return "", false
-	}
-	return cloned, true
-}
-
-@(private = "file")
 linux_fontconfig_query :: proc(
 	cfg: rawptr,
 	pattern_cstr: cstring,
@@ -381,8 +341,13 @@ FcFontSet_Linux :: struct {
 	fonts: [^]rawptr,
 }
 
+// platform_system_fonts resolves the system UI face and its ordered fallback
+// chain via libfontconfig.so.1. With follow_desktop (App.follow_desktop_font,
+// #307) that is the desktop's interface font (appearance_font_linux.odin);
+// without it, the face Dagda has always loaded: GNOME's font-name on a GNOME
+// desktop, else fontconfig's sans-serif.
 @(private = "package")
-platform_system_fonts :: proc() -> (list: Platform_Font_List, ok: bool) {
+platform_system_fonts :: proc(follow_desktop := false) -> (list: Platform_Font_List, ok: bool) {
 	lib, loaded := dynlib.load_library("libfontconfig.so.1")
 	if !loaded { return {}, false }
 	defer dynlib.unload_library(lib)
@@ -406,16 +371,30 @@ platform_system_fonts :: proc() -> (list: Platform_Font_List, ok: bool) {
 	if cfg == nil { return {}, false }
 	defer fc_cfg_destroy(cfg)
 
-	// 1. Respect GNOME org.gnome.desktop.interface font-name when on a GNOME desktop.
-	if gnome_desc, has_gnome := linux_query_gnome_font_name(context.allocator); has_gnome {
-		defer delete(gnome_desc)
-		if fc_pat_str, pat_ok := linux_format_fc_pattern(gnome_desc, context.allocator); pat_ok {
-			defer delete(fc_pat_str)
-			if cpat, cerr := strings.clone_to_cstring(fc_pat_str, context.allocator); cerr == nil {
-				defer delete(cpat)
-				if gl, gok := linux_fontconfig_query(cfg, cpat, fc_name_parse, fc_config_sub, fc_default_sub, fc_font_sort, fc_get_str, fc_get_int, fc_set_destroy, fc_pat_destroy); gok {
-					return gl, true
-				}
+	// 1. With follow_desktop, the desktop's interface font (#307): Omarchy's
+	// font, else GNOME's font-name (its weight and slant too). Without it,
+	// GNOME's font-name on a GNOME desktop only, as before #307.
+	desktop_pattern := ""
+	if follow_desktop {
+		desktop := linux_desktop_font(context.temp_allocator, fc_fallback = false)
+		switch desktop.source {
+		case .Omarchy:
+			desktop_pattern = strings.concatenate({linux_fc_escape_family(desktop.family), ":style=Regular"}, context.temp_allocator)
+		case .Font_Name:
+			if p, pat_ok := linux_format_fc_pattern(desktop.desc, context.temp_allocator); pat_ok {
+				desktop_pattern = p
+			}
+		case .None, .Fontconfig:
+		}
+	} else if desc, has := linux_gnome_desktop_font_name(context.temp_allocator); has {
+		if p, pat_ok := linux_format_fc_pattern(desc, context.temp_allocator); pat_ok {
+			desktop_pattern = p
+		}
+	}
+	if len(desktop_pattern) > 0 {
+		if cpat, cerr := strings.clone_to_cstring(desktop_pattern, context.temp_allocator); cerr == nil {
+			if dl, dok := linux_fontconfig_query(cfg, cpat, fc_name_parse, fc_config_sub, fc_default_sub, fc_font_sort, fc_get_str, fc_get_int, fc_set_destroy, fc_pat_destroy); dok {
+				return dl, true
 			}
 		}
 	}

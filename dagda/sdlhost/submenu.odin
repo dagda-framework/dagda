@@ -305,16 +305,17 @@ menu_reconcile_levels :: proc(h: ^Host) {
 // menu_items_width is the popup width for a list of items: the widest label
 // plus the check, shortcut, and arrow columns the list uses.
 menu_items_width :: proc(h: ^Host, items: []Menu_Item) -> f32 {
-	w := MENU_POPUP_MIN_W
-	gutter := menu_items_checkable(h, items) ? MENU_CHECK_GUTTER : 0
-	arrow := menu_items_have_submenu(h, items) ? MENU_SUBMENU_ARROW_COL : 0
+	m := menu_metrics(h)
+	w := m.popup_min_w
+	gutter := menu_items_checkable(h, items) ? m.check_gutter : 0
+	arrow := menu_items_have_submenu(h, items) ? m.arrow_col : 0
 	for item in items {
 		disp := menu_display_text_temp(item.text)
-		tw := font_measure_width(&h.font, disp, MENU_FONT_PX)
-		row_w := math.ceil(tw) + MENU_ITEM_PAD_X * 2 + gutter + arrow
+		tw := font_measure_width_face(&h.font, disp, m.font_px, m.face)
+		row_w := math.ceil(tw) + m.item_pad_x * 2 + gutter + arrow
 		if shortcut := menu_item_shortcut_label(h, item.info.id); len(shortcut) > 0 {
-			sw := font_measure_width(&h.font, shortcut, MENU_FONT_PX)
-			row_w += MENU_SHORTCUT_GAP + math.ceil(sw)
+			sw := font_measure_width_face(&h.font, shortcut, m.font_px, m.face)
+			row_w += m.shortcut_gap + math.ceil(sw)
 		}
 		w = max(w, row_w)
 	}
@@ -346,14 +347,15 @@ menu_level_rect :: proc(h: ^Host, level: int) -> dagda.Rect {
 	}
 	vp_w := h.viewport.width > 0 ? h.viewport.width : 960
 	vp_h := h.viewport.height > 0 ? h.viewport.height : 540
+	m := menu_metrics(h)
 	w := min(menu_items_width(h, items), vp_w)
-	ht := min(f32(len(items)) * MENU_ITEM_HEIGHT + MENU_POPUP_PAD_Y * 2, vp_h)
-	x := parent_rect.x + parent_rect.width - MENU_SUBMENU_OVERLAP
+	ht := min(f32(len(items)) * m.item_h + m.popup_pad_y * 2, vp_h)
+	x := parent_rect.x + parent_rect.width - m.overlap
 	if x + w > vp_w {
-		x = parent_rect.x - w + MENU_SUBMENU_OVERLAP
+		x = parent_rect.x - w + m.overlap
 	}
 	x = clamp(x, 0, max(vp_w - w, 0))
-	y := parent_rect.y + f32(row) * MENU_ITEM_HEIGHT
+	y := parent_rect.y + f32(row) * m.item_h
 	if level == 1 {
 		y += menu_top_sep_before(h, row)
 	}
@@ -366,11 +368,12 @@ menu_level_item_rect :: proc(h: ^Host, level: int, popup: dagda.Rect, index: int
 	if index < 0 || index >= len(items) || popup.width <= 0 || popup.height <= 0 {
 		return {}
 	}
+	m := menu_metrics(h)
 	return {
 		x      = popup.x + 2,
-		y      = popup.y + MENU_POPUP_PAD_Y + f32(index) * MENU_ITEM_HEIGHT + (level == 0 ? menu_top_sep_before(h, index) : 0),
+		y      = popup.y + m.popup_pad_y + f32(index) * m.item_h + (level == 0 ? menu_top_sep_before(h, index) : 0),
 		width  = max(popup.width - 4, 0),
-		height = MENU_ITEM_HEIGHT,
+		height = m.item_h,
 	}
 }
 
@@ -588,13 +591,13 @@ menu_walk_next :: proc(h: ^Host, w: ^Menu_Walk) -> (out: Menu_Walk_Item, ok: boo
 
 // menu_draw_submenu_arrow paints a right-pointing chevron at the trailing
 // edge of a row that opens a submenu.
-menu_draw_submenu_arrow :: proc(r: ^sdl.Renderer, row: dagda.Rect, color: sdl.Color, scale_x, scale_y: f32) {
-	x0 := row.x + row.width - MENU_ITEM_PAD_X - MENU_SUBMENU_ARROW_W
+menu_draw_submenu_arrow :: proc(r: ^sdl.Renderer, row: dagda.Rect, color: sdl.Color, scale_x, scale_y: f32, pad_x := MENU_ITEM_PAD_X, arrow_w := MENU_SUBMENU_ARROW_W, arrow_h := MENU_SUBMENU_ARROW_H) {
+	x0 := row.x + row.width - pad_x - arrow_w
 	cy := row.y + row.height * 0.5
 	pts := [3][2]f32{
-		{x0, cy - MENU_SUBMENU_ARROW_H * 0.5},
-		{x0 + MENU_SUBMENU_ARROW_W, cy},
-		{x0, cy + MENU_SUBMENU_ARROW_H * 0.5},
+		{x0, cy - arrow_h * 0.5},
+		{x0 + arrow_w, cy},
+		{x0, cy + arrow_h * 0.5},
 	}
 	set_edit_color(r, color)
 	thick := max(int(math.round(2 * scale_x)), 2)

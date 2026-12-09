@@ -149,6 +149,28 @@ PALETTE_ROW_H :: f32(30)
 PALETTE_FONT_PX :: f32(15)
 PALETTE_MAX_ROWS :: 12
 
+// Palette_Metrics sizes the palette for the app's Chrome_Font (#307); with
+// none set it is the constants above.
+@(private = "package")
+Palette_Metrics :: struct {
+	font_px, row_h, field_h, pad, width: f32,
+	face: Run_Face,
+}
+
+@(private = "package")
+palette_metrics :: proc(h: ^Host) -> Palette_Metrics {
+	px := chrome_font_px(h)
+	k := px / PALETTE_FONT_PX
+	return {
+		font_px = px,
+		row_h   = chrome_metric(PALETTE_ROW_H, k),
+		field_h = chrome_metric(PALETTE_FIELD_H, k),
+		pad     = chrome_metric(PALETTE_PAD, k),
+		width   = chrome_metric(PALETTE_W, k),
+		face    = chrome_font_face(h),
+	}
+}
+
 Palette_State :: struct {
 	surface:       Palette_Surface,
 	query:         [PALETTE_QUERY_MAX]u8,
@@ -703,27 +725,30 @@ palette_step :: proc(h: ^Host, delta: int) {
 
 @(private = "package")
 palette_visible_rows :: proc(h: ^Host) -> int {
+	pm := palette_metrics(h)
 	vp_h := h.viewport.height > 0 ? h.viewport.height : 540
-	room := vp_h - palette_top(h) - 3 * PALETTE_PAD - PALETTE_FIELD_H - 16
-	fit := max(int(room / PALETTE_ROW_H), 1)
+	room := vp_h - palette_top(h) - 3 * pm.pad - pm.field_h - 16
+	fit := max(int(room / pm.row_h), 1)
 	return clamp(max(len(h.cmd_palette.entries), 1), 1, min(fit, PALETTE_MAX_ROWS))
 }
 
 @(private = "file")
 palette_top :: proc(h: ^Host) -> f32 {
-	return (menu_bar_visible(h) ? MENU_BAR_HEIGHT : 0) + 24
+	return (menu_bar_visible(h) ? menu_metrics(h).bar_h : 0) + 24
 }
 
 palette_rect :: proc(h: ^Host) -> dagda.Rect {
+	pm := palette_metrics(h)
 	vp_w := h.viewport.width > 0 ? h.viewport.width : 960
-	w := min(PALETTE_W, max(vp_w - 32, 120))
-	ht := 3 * PALETTE_PAD + PALETTE_FIELD_H + f32(palette_visible_rows(h)) * PALETTE_ROW_H
+	w := min(pm.width, max(vp_w - 32, 120))
+	ht := 3 * pm.pad + pm.field_h + f32(palette_visible_rows(h)) * pm.row_h
 	return {x = math.floor((vp_w - w) * 0.5), y = palette_top(h), width = w, height = ht}
 }
 
 palette_field_rect :: proc(h: ^Host) -> dagda.Rect {
+	pm := palette_metrics(h)
 	r := palette_rect(h)
-	return {x = r.x + PALETTE_PAD, y = r.y + PALETTE_PAD, width = r.width - 2 * PALETTE_PAD, height = PALETTE_FIELD_H}
+	return {x = r.x + pm.pad, y = r.y + pm.pad, width = r.width - 2 * pm.pad, height = pm.field_h}
 }
 
 // palette_row_rect is entry index's rect, or an empty rect when scrolled out.
@@ -733,8 +758,9 @@ palette_row_rect :: proc(h: ^Host, index: int) -> dagda.Rect {
 	if index < p.first_row || index >= p.first_row + vis || index >= len(p.entries) {
 		return {}
 	}
+	pm := palette_metrics(h)
 	f := palette_field_rect(h)
-	return {x = f.x, y = f.y + f.height + PALETTE_PAD + f32(index - p.first_row) * PALETTE_ROW_H, width = f.width, height = PALETTE_ROW_H}
+	return {x = f.x, y = f.y + f.height + pm.pad + f32(index - p.first_row) * pm.row_h, width = f.width, height = pm.row_h}
 }
 
 palette_scroll_to_highlight :: proc(h: ^Host) {
@@ -760,7 +786,8 @@ palette_sync_ime_area :: proc(h: ^Host) {
 		return
 	}
 	f := palette_field_rect(h)
-	tx := f.x + 10 + font_measure_width(&h.font, palette_query(h), PALETTE_FONT_PX)
+	pm := palette_metrics(h)
+	tx := f.x + 10 + font_measure_width_face(&h.font, palette_query(h), pm.font_px, pm.face)
 	area := sdl.Rect{x = i32(f.x), y = i32(f.y), w = i32(f.width), h = i32(f.height)}
 	_ = sdl.SetTextInputArea(h.ime_window, &area, i32(tx - f.x))
 }
@@ -1082,8 +1109,10 @@ palette_draw :: proc(h: ^Host, scale_x, scale_y: f32) {
 	sdl.RenderFillRect(r, &all)
 	_ = sdl.SetRenderDrawBlendMode(r, prev)
 
+	pm := palette_metrics(h)
 	panel := palette_rect(h)
 	panel_px := scale_frect({panel.x, panel.y, panel.width, panel.height}, scale_x, scale_y)
+	popup_shadow_draw(h, panel, win_clip, scale_x, scale_y, .Command_Palette) // #310
 	clip := sdl.Rect{
 		x = max(i32(math.floor(panel_px.x)), win_clip.x),
 		y = max(i32(math.floor(panel_px.y)), win_clip.y),
@@ -1106,28 +1135,28 @@ palette_draw :: proc(h: ^Host, scale_x, scale_y: f32) {
 	sdl.SetRenderDrawColor(r, ch.field_focus.r, ch.field_focus.g, ch.field_focus.b, ch.field_focus.a)
 	sdl.RenderRect(r, &f_px)
 	tx := f.x + 10
-	ty := f.y + (f.height - PALETTE_FONT_PX) * 0.5
+	ty := f.y + (f.height - pm.font_px) * 0.5
 	q := palette_query(h)
 	pre := string(p.preedit[:p.preedit_len])
 	if len(q) == 0 && len(pre) == 0 {
-		menu_draw_fitted_label(&h.font, r, palette_placeholder(h), tx, ty, f.width - 20, ch.inert_text, scale_x, scale_y, &clip)
+		menu_draw_fitted_label(&h.font, r, palette_placeholder(h), tx, ty, f.width - 20, ch.inert_text, scale_x, scale_y, &clip, px = pm.font_px, face = pm.face)
 	}
 	x := tx
 	if len(q) > 0 {
-		x += font_draw_text(&h.font, r, q, x, ty, PALETTE_FONT_PX, ch.text, scale_x, scale_y)
+		x += font_draw_text_face(&h.font, r, q, x, ty, pm.font_px, pm.face, ch.text, scale_x, scale_y)
 	}
 	if len(pre) > 0 {
-		w := font_draw_text(&h.font, r, pre, x, ty, PALETTE_FONT_PX, ch.text, scale_x, scale_y)
-		fill(r, {x, ty + PALETTE_FONT_PX + 2, w, 1}, ch.text, scale_x, scale_y)
+		w := font_draw_text_face(&h.font, r, pre, x, ty, pm.font_px, pm.face, ch.text, scale_x, scale_y)
+		fill(r, {x, ty + pm.font_px + 2, w, 1}, ch.text, scale_x, scale_y)
 		x += w
 	}
 	fill(r, {x + 1, f.y + 8, 1, f.height - 16}, ch.text, scale_x, scale_y)
 
 	// Rows.
 	if len(p.entries) == 0 {
-		rr := dagda.Rect{f.x, f.y + f.height + PALETTE_PAD, f.width, PALETTE_ROW_H}
+		rr := dagda.Rect{f.x, f.y + f.height + pm.pad, f.width, pm.row_h}
 		empty := p.surface == .Keymap ? "No matching shortcuts" : "No matching commands"
-		menu_draw_fitted_label(&h.font, r, empty, rr.x + 10, rr.y + (rr.height - PALETTE_FONT_PX) * 0.5, rr.width - 20, ch.inert_text, scale_x, scale_y, &clip)
+		menu_draw_fitted_label(&h.font, r, empty, rr.x + 10, rr.y + (rr.height - pm.font_px) * 0.5, rr.width - 20, ch.inert_text, scale_x, scale_y, &clip, px = pm.font_px, face = pm.face)
 		return
 	}
 	for i in p.first_row ..< len(p.entries) {
@@ -1136,9 +1165,9 @@ palette_draw :: proc(h: ^Host, scale_x, scale_y: f32) {
 			break
 		}
 		e := p.entries[i]
-		ry := rr.y + (rr.height - PALETTE_FONT_PX) * 0.5
+		ry := rr.y + (rr.height - pm.font_px) * 0.5
 		if e.kind == .Group {
-			menu_draw_fitted_label(&h.font, r, e.label, rr.x + 6, ry, rr.width - 12, ch.shortcut, scale_x, scale_y, &clip)
+			menu_draw_fitted_label(&h.font, r, e.label, rr.x + 6, ry, rr.width - 12, ch.shortcut, scale_x, scale_y, &clip, px = pm.font_px, face = pm.face)
 			continue
 		}
 		lit := i == p.highlighted
@@ -1155,9 +1184,9 @@ palette_draw :: proc(h: ^Host, scale_x, scale_y: f32) {
 			if len(keys) == 0 {
 				keys = "—"
 			}
-			kw := font_measure_width(&h.font, keys, PALETTE_FONT_PX)
+			kw := font_measure_width_face(&h.font, keys, pm.font_px, pm.face)
 			kx := right - kw
-			_ = font_draw_text(&h.font, r, keys, kx, ry, PALETTE_FONT_PX, key_col, scale_x, scale_y)
+			_ = font_draw_text_face(&h.font, r, keys, kx, ry, pm.font_px, pm.face, key_col, scale_x, scale_y)
 			if e.conflict && p.surface == .Keymap {
 				fill(r, {kx - 12, rr.y + rr.height * 0.5 - 3, 6, 6}, ch.selected_mark, scale_x, scale_y)
 				kx -= 12
@@ -1165,14 +1194,14 @@ palette_draw :: proc(h: ^Host, scale_x, scale_y: f32) {
 			right = kx - 16
 		}
 		label_w := max(right - (rr.x + indent), 0)
-		menu_draw_fitted_label(&h.font, r, e.label, rr.x + indent, ry, label_w, text_col, scale_x, scale_y, &clip)
+		menu_draw_fitted_label(&h.font, r, e.label, rr.x + indent, ry, label_w, text_col, scale_x, scale_y, &clip, px = pm.font_px, face = pm.face)
 		// After the label, dimmed: the reason a row is disabled, or detail.
 		extra := !e.enabled && len(e.reason) > 0 ? e.reason : e.detail
 		if len(extra) > 0 {
-			lw := min(font_measure_width(&h.font, e.label, PALETTE_FONT_PX), label_w)
+			lw := min(font_measure_width_face(&h.font, e.label, pm.font_px, pm.face), label_w)
 			ex := rr.x + indent + lw + 12
 			if ex < right {
-				menu_draw_fitted_label(&h.font, r, extra, ex, ry, right - ex, lit ? key_col : ch.inert_text, scale_x, scale_y, &clip)
+				menu_draw_fitted_label(&h.font, r, extra, ex, ry, right - ex, lit ? key_col : ch.inert_text, scale_x, scale_y, &clip, px = pm.font_px, face = pm.face)
 			}
 		}
 	}

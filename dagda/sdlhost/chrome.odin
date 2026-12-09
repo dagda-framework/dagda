@@ -143,13 +143,60 @@ chrome_for_appearance :: proc(h: ^Host) -> Chrome {
 }
 
 // host_chrome resolves the chrome colours for this frame (see Chrome).
+// An app that opts in with App.follow_desktop_palette gets the desktop
+// palette (#308) laid under its explicit App.palette colours, so menu,
+// dialog, colour picker and toggle colours follow the desktop while
+// explicit app styles still win. Apps that do not opt in resolve exactly
+// as before.
 @(private = "package")
 host_chrome :: proc(h: ^Host) -> Chrome {
 	c := chrome_for_appearance(h)
+	if h != nil && h.app.follow_desktop_palette {
+		if palette, has := h.appearance.current.desktop_palette.?; has {
+			chrome_apply_palette(&c, desktop_palette_as_chrome_palette(palette))
+		}
+	}
 	if h != nil && h.app.palette != nil {
 		chrome_apply_palette(&c, h.app.palette^)
 	}
 	return c
+}
+
+// desktop_palette_as_chrome_palette maps the semantic desktop palette
+// (#308) onto the Palette fields host chrome derives from. Its text
+// colour was contrast-fixed when the palette was built.
+@(private = "package")
+desktop_palette_as_chrome_palette :: proc(p: dagda.Desktop_Palette) -> dagda.Palette {
+	fixed := dagda.desktop_palette_fix_contrast(p)
+	// Text on the hover/highlight row is fixed against that row alone.
+	highlight_text := dagda.desktop_palette_fix_contrast({
+		window = fixed.hover, pane = fixed.hover, hover = fixed.hover, text = fixed.text,
+	}).text
+	return dagda.Palette{
+		background     = fixed.window,
+		letterbox      = fixed.window,
+		sheet          = fixed.window,
+		label_text     = fixed.text,
+		label_fill     = fixed.pane,
+		label_border   = fixed.border,
+		button_fill    = fixed.pane,
+		button_hover   = fixed.hover,
+		button_pressed = fixed.selection,
+		button_border  = fixed.border,
+		button_text    = fixed.text,
+		focus_ring     = fixed.accent,
+		field_text         = fixed.text,
+		field_background   = fixed.pane,
+		field_selection    = fixed.selection,
+		field_focus_border = fixed.accent,
+		chrome_bar            = fixed.window,
+		chrome_surface        = fixed.pane,
+		chrome_border         = fixed.border,
+		chrome_text           = fixed.text,
+		chrome_highlight      = fixed.hover,
+		chrome_highlight_text = highlight_text,
+		accent                = fixed.accent,
+	}
 }
 
 // chrome_mix blends a toward b by t (0 keeps a), alpha from a.

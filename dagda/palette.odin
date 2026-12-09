@@ -62,6 +62,12 @@ Palette :: struct {
 	button_disabled_fill:   Maybe(Color),
 	button_disabled_border: Maybe(Color),
 	button_disabled_text:   Maybe(Color),
+
+	// Appended in v0.17.0 (#310): a drop shadow under host popups (menus,
+	// submenus, dropdown lists, the colour picker, the spelling menu, the
+	// command palette and tooltips), in logical points. nil paints none.
+	// Popups are drawn inside the window, so their shadows stop at its edge.
+	popup_shadow: Maybe(Shadow),
 }
 
 // Button_Style is an optional per-element look for a .Button, bound by ID
