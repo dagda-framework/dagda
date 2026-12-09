@@ -385,7 +385,8 @@ surface_store :: proc(pixels: []u8, off: int, c: dagda.Color) {
 	pixels[off + 3] = c.a
 }
 
-// draw_surface_fill paints surf inside the element shape. True means the
+// draw_surface_fill paints surf inside the element shape: colour or
+// gradient, then the image (surface_image.odin), then the bevel. True means the
 // fill is done, including a clip that covers nothing. False asks the caller
 // to paint the flat colour instead. A gradient with no bevel delegates to
 // draw_gradient_fill. stops_buf must stay live for that call; this proc
@@ -418,7 +419,8 @@ draw_surface_fill :: proc(
 		grad, has_grad = dagda.gradient_normalize(g, stops_buf[:])
 	}
 	bev, has_bev := dagda.surface_bevel(surf)
-	if !has_grad && !has_bev {
+	img := surface_image_lookup(h, surf)
+	if !has_grad && !has_bev && !img.ok {
 		return false
 	}
 
@@ -449,7 +451,7 @@ draw_surface_fill :: proc(
 	if draw_clip.w <= 0 || draw_clip.h <= 0 {
 		return true
 	}
-	if has_grad && !has_bev {
+	if has_grad && !has_bev && !img.ok {
 		return draw_gradient_fill(h, el, bounds, grad, corner_radius, path_pts, sx, sy, angle, opacity, clip)
 	}
 
@@ -477,12 +479,13 @@ draw_surface_fill :: proc(
 		opacity_bits = transmute(u32)clamp(opacity, 0, 1),
 		sx_bits      = transmute(u32)sx,
 		sy_bits      = transmute(u32)sy,
-		content_hash = surface_content_hash(surf.color, grad, has_grad, bev, has_bev, path_pts),
+		content_hash = surface_image_hash(surface_content_hash(surf.color, grad, has_grad, bev, has_bev, path_pts), img),
 	}
 
 	h.surface_cache.tick += 1
 	dst := sdl.FRect{f32(draw_clip.x), f32(draw_clip.y), f32(draw_clip.w), f32(draw_clip.h)}
-	exact_blend := sdl.GetRenderTarget(r) == nil && surface_has_translucent(surf.color, grad, has_grad, bev, has_bev, opacity)
+	exact_blend := sdl.GetRenderTarget(r) == nil && (surface_has_translucent(surf.color, grad, has_grad, bev, has_bev, opacity) ||
+		surface_image_translucent(img, surf, grad, has_grad))
 	if entry, cached := &h.surface_cache.entries[key]; cached {
 		entry.last_use = h.surface_cache.tick
 		if exact_blend && len(entry.sw_pixels) == cw * ch * 4 {
@@ -535,6 +538,8 @@ draw_surface_fill :: proc(
 	light := surface_scale_alpha(bev.light, opacity)
 	dark := surface_scale_alpha(bev.dark, opacity)
 
+	surface_image_layout(&img, b.w, b.h, sx, sy)
+
 	unrot_cs, unrot_sn: f32 = 1, 0
 	cx := b.x + b.w * 0.5
 	cy := b.y + b.h * 0.5
@@ -576,6 +581,9 @@ draw_surface_fill :: proc(
 			u := span_x > 0 ? clamp((lx - 0.5 - first_x) / span_x, 0, 1) : f32(0.5)
 			v := span_y > 0 ? clamp((ly - 0.5 - first_y) / span_y, 0, 1) : f32(0.5)
 			col := surface_fill_color(surf.color, grad, has_grad, u, v, b.w, b.h, opacity)
+			if img.ok {
+				col = surface_image_over(col, surface_image_sample(&img, lx - b.x, ly - b.y, sx, sy, opacity))
+			}
 			if band {
 				snx, sny := surface_rotate_normal(nx, ny, angle)
 				edge := dagda.bevel_is_light(snx, sny, bev.kind) ? light : dark
@@ -770,4 +778,5 @@ host_refresh_surface_reports :: proc(h: ^Host) {
 	}
 	h.frame.surface_reports = h.surface_reports[:]
 	h.driver_frame.surface_reports = h.surface_reports[:]
+	host_refresh_button_shadows(h)
 }

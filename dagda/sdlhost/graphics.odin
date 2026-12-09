@@ -816,8 +816,12 @@ graphic_draw :: proc(h: ^Host, el: dagda.Resolved_Element, b: sdl.FRect, sx, sy:
 	}
 	g := has_graphic ? transition_graphic_of(h, el.info.id, g_raw, opacity) : Graphic{id = el.info.id}
 	r := h.renderer
-	if has_graphic && g.shadow.color.a > 0 {
-		shadow_draw_graphic(h, el, b, g, sx, sy, angle, opacity)
+	if has_graphic {
+		// A surface shadow replaces Graphic.shadow. A surface with no
+		// shadow leaves Graphic.shadow (#312).
+		if _, paint_shadow := graphic_resolved_shadow(g); paint_shadow {
+			shadow_draw_graphic(h, el, b, g, sx, sy, angle, opacity)
+		}
 	}
 	if el.kind == .Image {
 		if has_graphic {
@@ -830,7 +834,7 @@ graphic_draw :: proc(h: ^Host, el: dagda.Resolved_Element, b: sdl.FRect, sx, sy:
 	// gradient or bevel is rasterized later and uses the pixel-centre clip.
 	surf, has_surf := g.surface.?
 	shape_surf := has_surf && (el.kind == .Rectangle || el.kind == .Ellipse || el.kind == .Path)
-	surf_raster := shape_surf && dagda.surface_needs_raster(surf)
+	surf_raster := shape_surf && surface_needs_raster_on(h, surf)
 	if shape_surf && !surf_raster {
 		g.fill = transition_scale_color_alpha(surf.color, opacity)
 		has_grad = false

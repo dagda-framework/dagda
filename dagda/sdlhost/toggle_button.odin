@@ -180,6 +180,14 @@ button_draw :: proc(
 	rect_draw := rect_px
 	inter := button_interaction(h, el)
 	active, has_active := dagda.button_surface_for(style, dagda.button_surface_state(inter))
+	// The shadow is the active surface's own, at the unshifted bounds.
+	// pressed_offset moves the face and the label, not the shadow.
+	if has_active {
+		if sh, ok := dagda.surface_shadow(active); ok {
+			radius := styled ? max(style.corner_radius.? or_else 0, 0) : f32(0)
+			button_shadow_draw(h, el, rect_draw, radius, sh, scale_x, scale_y, opacity)
+		}
+	}
 	off, has_off := dagda.button_pressed_offset(style, inter.pressed)
 	if has_off {
 		cs := frame_canvas_scale(h.frame, el.zoomed)
@@ -194,7 +202,7 @@ button_draw :: proc(
 	grad, has_grad := dagda.gradient_of(h.frame, el.info.id)
 	filled := false
 	if has_active {
-		if dagda.surface_needs_raster(active) {
+		if surface_needs_raster_on(h, active) {
 			radius := styled ? max(style.corner_radius.? or_else 0, 0) : f32(0)
 			filled = button_paint_surface(h, el, rect_draw, active, radius, scale_x, scale_y, opacity, border, styled)
 		}

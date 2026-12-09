@@ -127,7 +127,19 @@ Graphic :: struct {
 An app does not.
 
 `Surface`, `Bevel`, `Bevel_Kind`, `Surface_State` and `Surface_Report`
-are new types.
+are new types. `Surface` gained `image` and then `shadow` after `bevel`
+during this release, with the new types `Image_Fit` and `Surface_Image`
+(see `Surface.shadow` below):
+
+```odin
+Surface :: struct {
+    color:    Color,
+    gradient: Maybe(Gradient),
+    bevel:    Maybe(Bevel),
+    image:    Maybe(Surface_Image),
+    shadow:   Maybe(Shadow),
+}
+```
 
 ### The compile error
 
@@ -140,11 +152,15 @@ Error: Too few values in structure literal
 
 A positional `Graphic` that already ends with the shadow and the five
 image-fill values gains one more value, `nil`. A positional `Button_Style` that listed every
-field through `disabled_text` gains five `nil`s.
+field through `disabled_text` gains five `nil`s. A positional `Surface`
+written against an earlier v0.17.0 build gains two more `nil`s, for
+`image` and `shadow`.
 
 ```odin
 // Graphic, before: {id, fill, stroke, width, radius, start, end, image_id, fit, 0, 0, {}, 0, 0, 0, 0, false}
 // Graphic, after:  {id, fill, stroke, width, radius, start, end, image_id, fit, 0, 0, {}, 0, 0, 0, 0, false, nil}
+// Surface, before: {color, gradient, bevel}
+// Surface, after:  {color, gradient, bevel, nil, nil}
 ```
 
 ### Fix
@@ -156,6 +172,36 @@ the app sets a surface or a pressed offset.
 
 A `--snap` of an app that sets none of the new fields is byte-identical
 to the same app before this change.
+
+## v0.17.0: `Surface.shadow`
+
+### What changed
+
+`Surface` gained `shadow: Maybe(Shadow)` after `image` (#312), so it is
+the last field. A nil shadow
+paints nothing. On a canvas shape it does not hide `Graphic.shadow`.
+An explicit `Shadow`, including one with alpha 0, replaces
+`Graphic.shadow`.
+
+`Frame.shadows` now also lists a button's active surface shadow, and a
+graphic's surface shadow when that shadow is set. `inspect` writes the
+same `shadow` object on the element and, when the surface paints one,
+inside `surface`.
+
+### The compile error
+
+A literal with **named fields** compiles unchanged. A **positional**
+`Surface` that listed `color`, `gradient` and `bevel` must append two
+`nil`s, for `image` and `shadow`: `{color, gradient, bevel, nil, nil}`.
+
+### Fix
+
+Name the fields. Nothing paints differently until the app sets a shadow.
+
+### Check
+
+A `--snap` PNG and a `--tree` JSON of an app that sets no `Surface.shadow`
+are byte-identical to the same app before this change.
 
 ## v0.14.0: editable fields' context menus act where they open
 

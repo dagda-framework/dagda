@@ -1118,6 +1118,9 @@ Host :: struct {
 	// frame borrows surface_reports; this array owns it.
 	surface_reports: [dynamic]dagda.Surface_Report,
 	surface_cache:   Surface_Cache,
+	// How many entries at the front of shadows are canvas shadows from
+	// host_resolve_shadows; button surface shadows follow them (#312).
+	canvas_shadow_count: int,
 }
 
 @(private="package")

@@ -109,6 +109,84 @@ image_fill_sample_index :: proc(src_px: f32, limit: int) -> int {
 	return min(int(math.floor(src_px)), limit - 1)
 }
 
+// Image_Fill_Map maps a point inside a filled box, in logical points from
+// its top-left, to a source pixel. The #311 Graphic fills and the #312
+// image surfaces share it, so there is one Tile and one Nine_Slice.
+// Stretch is a nine-slice with zero insets. Fit is a stretch into the
+// largest box of the image's aspect ratio, centred.
+Image_Fill_Map :: struct {
+	fit:            dagda.Image_Fit,
+	scale:          f32,
+	nat_w, nat_h:   f32,
+	axis_x, axis_y: Slice_Axis,
+	fit_x, fit_y:   f32, // Fit: top-left of the fitted image, in points
+	tile_center:    bool,
+}
+
+image_fill_map :: proc(
+	item: Cached_Image, fit: dagda.Image_Fit,
+	slice_left, slice_top, slice_right, slice_bottom: f32, tile_center: bool,
+	ew_pt, eh_pt: f32,
+) -> Image_Fill_Map {
+	scale := image_effective_scale(item.scale)
+	nat_w, nat_h := image_natural_size(item)
+	m := Image_Fill_Map{fit = fit, scale = scale, nat_w = nat_w, nat_h = nat_h, tile_center = tile_center}
+	switch fit {
+	case .Tile:
+	case .Nine_Slice:
+		m.axis_x = slice_axis(ew_pt, item.width, slice_left, slice_right, scale)
+		m.axis_y = slice_axis(eh_pt, item.height, slice_top, slice_bottom, scale)
+	case .Stretch:
+		m.axis_x = slice_axis(ew_pt, item.width, 0, 0, scale)
+		m.axis_y = slice_axis(eh_pt, item.height, 0, 0, scale)
+	case .Fit:
+		k: f32 = 0
+		if nat_w > 0 && nat_h > 0 {
+			k = min(ew_pt / nat_w, eh_pt / nat_h)
+		}
+		fw := nat_w * k
+		fh := nat_h * k
+		m.fit_x = (ew_pt - fw) / 2
+		m.fit_y = (eh_pt - fh) / 2
+		m.axis_x = slice_axis(fw, item.width, 0, 0, scale)
+		m.axis_y = slice_axis(fh, item.height, 0, 0, scale)
+	}
+	return m
+}
+
+// image_fill_map_offset returns the byte offset of the source pixel for
+// (x_pt, y_pt). False means the point shows no image (outside a Fit box).
+image_fill_map_offset :: proc(m: Image_Fill_Map, item: Cached_Image, x_pt, y_pt: f32) -> (int, bool) {
+	src_x, src_y: f32
+	switch m.fit {
+	case .Tile:
+		src_x = tile_src(x_pt, m.nat_w, m.scale)
+		src_y = tile_src(y_pt, m.nat_h, m.scale)
+	case .Nine_Slice:
+		reg_x, reg_y: int
+		src_x, reg_x = slice_axis_src(m.axis_x, x_pt, false)
+		src_y, reg_y = slice_axis_src(m.axis_y, y_pt, false)
+		if m.tile_center && reg_x == 1 && reg_y == 1 {
+			src_x, _ = slice_axis_src(m.axis_x, x_pt, true)
+			src_y, _ = slice_axis_src(m.axis_y, y_pt, true)
+		}
+	case .Stretch:
+		src_x, _ = slice_axis_src(m.axis_x, x_pt, false)
+		src_y, _ = slice_axis_src(m.axis_y, y_pt, false)
+	case .Fit:
+		fx := x_pt - m.fit_x
+		fy := y_pt - m.fit_y
+		if !(fx >= 0 && fy >= 0 && fx < m.axis_x.dest_total && fy < m.axis_y.dest_total) {
+			return 0, false
+		}
+		src_x, _ = slice_axis_src(m.axis_x, fx, false)
+		src_y, _ = slice_axis_src(m.axis_y, fy, false)
+	}
+	ix := image_fill_sample_index(src_x, item.width)
+	iy := image_fill_sample_index(src_y, item.height)
+	return (iy * item.width + ix) * 4, true
+}
+
 // rasterize_image_fill fills dst (cw*ch RGBA32, origin at device pixel
 // clip_x, clip_y) with the Tile or Nine_Slice fill of bounds. Pixels
 // outside the bounds or the rounded corner stay transparent.
@@ -120,12 +198,10 @@ rasterize_image_fill :: proc(
 	if cw <= 0 || ch <= 0 || len(dst) < cw * ch * 4 { return }
 	if item.width <= 0 || item.height <= 0 || len(item.pixels) < item.width * item.height * 4 { return }
 	if !(sx_eff > 0) || !(sy_eff > 0) { return }
-	scale := image_effective_scale(item.scale)
-	nat_w, nat_h := image_natural_size(item)
-	ew_pt := bounds.w / sx_eff
-	eh_pt := bounds.h / sy_eff
-	axis_x := slice_axis(ew_pt, item.width, g.slice_left, g.slice_right, scale)
-	axis_y := slice_axis(eh_pt, item.height, g.slice_top, g.slice_bottom, scale)
+	fit := dagda.Image_Fit(int(g.image_fit))
+	if fit != .Tile && fit != .Nine_Slice { return }
+	m := image_fill_map(item, fit, g.slice_left, g.slice_top, g.slice_right, g.slice_bottom,
+		g.slice_tile_center, bounds.w / sx_eff, bounds.h / sy_eff)
 
 	cx := bounds.x + bounds.w * 0.5
 	cy := bounds.y + bounds.h * 0.5
@@ -151,27 +227,8 @@ rasterize_image_fill :: proc(
 				inset := corner_inset(local_y, bounds.h, rx, ry)
 				if local_x < inset || local_x >= bounds.w - inset { continue }
 			}
-			x_pt := local_x / sx_eff
-			y_pt := local_y / sy_eff
-			src_x, src_y: f32
-			switch g.image_fit {
-			case .Tile:
-				src_x = tile_src(x_pt, nat_w, scale)
-				src_y = tile_src(y_pt, nat_h, scale)
-			case .Nine_Slice:
-				reg_x, reg_y: int
-				src_x, reg_x = slice_axis_src(axis_x, x_pt, false)
-				src_y, reg_y = slice_axis_src(axis_y, y_pt, false)
-				if g.slice_tile_center && reg_x == 1 && reg_y == 1 {
-					src_x, _ = slice_axis_src(axis_x, x_pt, true)
-					src_y, _ = slice_axis_src(axis_y, y_pt, true)
-				}
-			case .Stretch, .Fit:
-				continue
-			}
-			ix := image_fill_sample_index(src_x, item.width)
-			iy := image_fill_sample_index(src_y, item.height)
-			src_off := (iy * item.width + ix) * 4
+			src_off, has_src := image_fill_map_offset(m, item, local_x / sx_eff, local_y / sy_eff)
+			if !has_src { continue }
 			off := row_off + col * 4
 			dst[off + 0] = item.pixels[src_off + 0]
 			dst[off + 1] = item.pixels[src_off + 1]
