@@ -59,7 +59,8 @@ current_action_origin :: proc() -> Action_Origin {
 // for a 1:1 map between canvas and window points. Outside a builder
 // (handlers, other callbacks, other threads) it returns ok = false. The size
 // can be zero while a window is minimized; a visible menu bar overlays the top
-// MENU_BAR_HEIGHT points of it rather than shrinking it.
+// menu_bar_height() points of it (32 unless App.chrome_font asks for larger
+// text) rather than shrinking it.
 current_viewport :: proc() -> (size: dagda.Size, ok: bool) {
 	// host_rebuild_frame scopes dispatch_host and dispatch_in_builder around
 	// the builder (saving and restoring both, so nested hosts unwind), and
@@ -462,6 +463,19 @@ App :: struct {
 	// when a parent disappears, is disabled, or loses its entry. Refresh
 	// entries in the host-thread builder.
 	submenus:       []Submenu,
+	// Optional size and family of the text the host draws itself: the menu
+	// bar, menus, context menus, submenus, tooltips, the command palette and
+	// dropdown and spelling lists (#307, see Chrome_Font in chrome_font.odin).
+	// Set size to your control text size so menus match your toolbar; the
+	// host scales it by System_Appearance.text_scale. The zero value keeps
+	// the original 15-point chrome exactly.
+	chrome_font:    Chrome_Font,
+	// Load the desktop's interface font (System_Appearance.ui_font_family,
+	// #307) as the face for all text, menus included, that names no family,
+	// and switch to the new one when the desktop changes it. Off by default:
+	// the host loads the face it always has (fontconfig sans-serif on Linux,
+	// GNOME's font-name on GNOME) and only reports the desktop font.
+	follow_desktop_font: bool,
 	// Optional app-owned flag that hides the menu bar, for example while a
 	// presentation takes the whole window. Borrowed like the slices above: the
 	// pointed-to bool stays valid until run returns and is written only from
@@ -4456,7 +4470,7 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 	defer sdl.Quit()
 
 	deterministic := headless || appearance_is_headless_driver(string(sdl.GetCurrentVideoDriver()))
-	if !font_init_ex(&h.font, appearance_use_system_fonts(deterministic)) {
+	if !font_init_ex(&h.font, appearance_use_system_fonts(deterministic), h.app.follow_desktop_font) {
 		return 1
 	}
 	defer font_destroy(&h.font)

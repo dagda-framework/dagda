@@ -362,7 +362,7 @@ open_window :: proc(session: ^Window_Session, app: App) -> (id: Window_Id, handl
 
 	video_driver := len(session.video_driver) > 0 ? session.video_driver : string(sdl.GetCurrentVideoDriver())
 	deterministic := session.headless || appearance_is_headless_driver(video_driver)
-	if !font_init_ex(&h.font, appearance_use_system_fonts(deterministic)) {
+	if !font_init_ex(&h.font, appearance_use_system_fonts(deterministic), h.app.follow_desktop_font) {
 		multi_window_destroy(slot)
 		return 0, {}, false
 	}

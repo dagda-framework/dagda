@@ -19,6 +19,8 @@ Dagda follows the desktop's appearance preferences and default UI font family on
   - `text_scale: f32` (clamped to `[0.5, 4.0]`, default `1.0`)
   - `contrast: Contrast_Mode`
   - `reduced_motion: bool` (shared preference consumed by transitions/animations, `#161`)
+  - `locale: string`
+  - `ui_font_family: string`, `ui_font_size: f32`: the desktop's interface font (#307), size in points as the desktop states it (0 when it gives none). `dagda.appearance_ui_font_px(a)` converts the size to logical pixels (96 per inch). Reported on Linux; empty on macOS and Windows for now, which keep loading their platform UI font as before.
 
 ### Host Accessors & Change Notification (`package sdlhost`)
 
@@ -26,6 +28,7 @@ Dagda follows the desktop's appearance preferences and default UI font family on
 - `sdlhost.reduced_motion() -> bool`: convenience accessor returning `system_appearance().reduced_motion`.
 - `sdlhost.default_font_path() -> string`: returns the primary font file path currently loaded by the host.
 - `App.on_appearance: proc(user_data: rawptr, appearance: dagda.System_Appearance)`: invoked on the host thread whenever the effective `System_Appearance` changes, followed by a single frame rebuild.
+- `App.follow_desktop_font: bool` (#307, default `false`): load the desktop's interface font (`ui_font_family`) as the face for all text that names no family, the host's menus and other chrome included, and switch to the new face when the desktop changes it. Left off, the host loads the face it always has (section 2) and only reports the desktop font; a change still fires `on_appearance`, so an app can react itself. Headless and `dummy`/`offscreen` runs keep the deterministic default face either way.
 
 ### Change Detection
 
@@ -38,6 +41,9 @@ Platform queries are factored out of `host.odin` into `appearance_linux.odin`, `
 | Text scale | GSettings `text-scaling-factor` | `NSGlobalDomain` `UICTContentSizeCategoryName` / `ApplePreferredContentSizeCategoryName` when set; default `1.0` (macOS has no global text-scaling-factor float; display scale is HiDPI) | `Accessibility\TextScaleFactor` |
 | High contrast | GSettings `high-contrast` | `com.apple.universalaccess` `increaseContrast` | `SPI_GETHIGHCONTRAST` |
 | Reduced motion | GSettings `enable-animations == false` | `com.apple.universalaccess` `reduceMotion` | `SPI_GETCLIENTAREAANIMATION == 0` |
+| Interface font | Omarchy's font, else GNOME `font-name`, else fontconfig `sans-serif` (see below) | not reported | not reported |
+
+A new desktop font (family or size) is an appearance change like any other: the poll notices it, `App.on_appearance` runs, and the frame rebuilds. When the app sets `App.follow_desktop_font`, a live host first loads the new face (glyph, shaping and paragraph caches are cleared); otherwise the loaded face does not change.
 
 Live changes are picked up on `SDL_EVENT_SYSTEM_THEME_CHANGED`, `SDL_EVENT_WINDOW_FOCUS_GAINED`, and a bounded 1-second periodic poll on live desktop video drivers (skipped on `dummy`, `offscreen`, and headless runs).
 
@@ -52,12 +58,13 @@ Live changes are picked up on `SDL_EVENT_SYSTEM_THEME_CHANGED`, `SDL_EVENT_WINDO
   - `DAGDA_APPEARANCE_TEXT_SCALE=<float in 0.5..4.0>`
   - `DAGDA_APPEARANCE_CONTRAST=normal|high`
   - `DAGDA_REDUCED_MOTION=1|0|true|false`
+  - `DAGDA_APPEARANCE_UI_FONT="Family 11"|none` (the reported interface font only; the loaded face is unchanged)
 - **Live test control (`--control-stdin`)**:
   - `appearance scheme=light contrast=high reduced_motion=1 text_scale=1.25 accent=#ff6600`
   - `appearance accent=none`
   - `appearance reset`
 - **Driver inspection (`{"op":"appearance"}`, access `.Read`)**:
-  - Returns the live `System_Appearance` fields plus `"font_path"`.
+  - Returns the live `System_Appearance` fields (including `"ui_font_family"` and `"ui_font_size"`) plus `"font_path"`.
 
 ---
 
@@ -65,7 +72,14 @@ Live changes are picked up on `SDL_EVENT_SYSTEM_THEME_CHANGED`, `SDL_EVENT_WINDO
 
 On live desktop runs, `sdlhost` resolves the platform's default UI font and fallback chain before falling back to `DEFAULT_FONT_PATHS` / `DEFAULT_FALLBACK_FONT_PATHS`:
 
-- **Linux (`appearance_linux.odin`)**: dynamically loads `libfontconfig.so.1` via `dlopen` (no new link-time dependency). On GNOME desktops (`XDG_CURRENT_DESKTOP` / `DESKTOP_SESSION`), it first reads `org.gnome.desktop.interface` `font-name` via `libgio-2.0.so.0`, parses the Pango font description (family, weight, slant, stretch, and size) into a Fontconfig pattern, and queries `FcFontSort` (if the configured family is not installed, Fontconfig substitutes its configured fallback family). When GNOME is absent, `font-name` is unset/unparseable, or Fontconfig yields no outline face for that pattern, it falls back to matching `"sans-serif:style=Regular"`. In all cases it selects the primary outline font and collects up to 16 deduplicated outline fallback fonts from `FcFontSort`, preserving each entry's Fontconfig `index` for `.ttc` font collections.
+- **Linux (`appearance_linux.odin`, `appearance_font_linux.odin`)**: dynamically loads `libfontconfig.so.1` and `libgio-2.0.so.0` via `dlopen` (no new link-time dependency).
+  - **The loaded face, by default**: on GNOME desktops (`XDG_CURRENT_DESKTOP` / `DESKTOP_SESSION`), `org.gnome.desktop.interface` `font-name` from GSettings, parsed from its Pango description (family, weight, slant, stretch, size) into a Fontconfig pattern; elsewhere, or when that yields nothing, `"sans-serif:style=Regular"`. This is unchanged by #307.
+  - **The desktop's interface font** (#307), reported as `ui_font_family` / `ui_font_size` on every app and loaded as the face when the app sets `App.follow_desktop_font`. First source that answers:
+    1. **Omarchy**: the family `omarchy font set` chose. `omarchy font current` asks fontconfig for `monospace`; Dagda reads the two files that answer it rather than running the command: the `prepend_first` rule `omarchy font set` writes to `$XDG_CONFIG_HOME/fontconfig/fonts.conf` (`~/.config` by default), else the `monospace` assignment in Omarchy's package default `/etc/fonts/conf.d/50-omarchy.conf`. That file's presence is what marks the desktop as Omarchy. Omarchy has no size of its own, so the size comes from `font-name` when it has one.
+    2. **GNOME `org.gnome.desktop.interface` `font-name`** (for example `Adwaita Sans 11`), the font GTK apps use on any desktop: read through the desktop portal (`org.freedesktop.portal.Settings.ReadOne`) inside a Flatpak or Snap sandbox, else from GSettings via `libgio-2.0.so.0`. The Pango description gives the family, weight, slant and size.
+    3. **fontconfig `sans-serif`**, with no size (the family is looked up once per process).
+
+  With `follow_desktop_font`, the chosen family becomes the Fontconfig pattern for `FcFontSort` (if it is not installed, Fontconfig substitutes its configured fallback); when that yields no outline face it falls back to `"sans-serif:style=Regular"`. In all cases it selects the primary outline font and collects up to 16 deduplicated outline fallback fonts from `FcFontSort`, preserving each entry's Fontconfig `index` for `.ttc` font collections. Tests replace the sources (`linux_font_sources_override`) with a fake `font-name` and Omarchy files in a temporary directory, so they never read or change the machine's settings.
 - **macOS (`appearance_darwin.odin`)**: resolves the language-aware OS UI face via Core Text (`CTFontCreateUIFontForLanguage(kCTFontUIFontSystem, 0, nil)`) and its OS fallback cascade via `CTFontCopyDefaultCascadeListForLanguages`, matching `.ttc` collection faces by PostScript name (`FT_Get_Postscript_Name`). Fixed macOS paths are only used as a last resort.
 - **Windows (`appearance_windows.odin`)**: resolves the live Windows Fonts directory via `GetWindowsDirectoryW` (supporting non-`C:` installs), queries the OS UI family via `SPI_GETNONCLIENTMETRICS` (`lfMessageFont.lfFaceName`), resolves its file path through `HKLM`/`HKCU` `...\Windows NT\CurrentVersion\Fonts`, and reads the OS fallback chain from `HKLM\...\FontLink\SystemLink` (`REG_MULTI_SZ`), matching `.ttc` collection faces by face name. Fixed filenames under `<WinDir>\Fonts` are only used as a last resort.
 - **Other targets (`appearance_other.odin`)**: uses SDL's cross-platform theme query and preserves `DEFAULT_FONT_PATHS` / `DEFAULT_FALLBACK_FONT_PATHS`.

@@ -194,7 +194,8 @@ darwin_ct_font_to_ref :: proc(ct_font: rawptr, path_buf: []u8, ps_buf: []u8) -> 
 }
 
 @(private = "package")
-platform_system_fonts :: proc() -> (list: Platform_Font_List, ok: bool) {
+platform_system_fonts :: proc(follow_desktop := false) -> (list: Platform_Font_List, ok: bool) {
+	_ = follow_desktop // the platform UI font is the desktop font here
 	path_buf: [1024]u8
 	ps_buf: [256]u8
 
