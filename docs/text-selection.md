@@ -28,15 +28,49 @@ sdlhost.request_text_selection(DOC_ID, end, start)
   the text of the frame in which the request applies.
 - **Scrolling.** The field keeps its scroll position and moves only as far
   as needed to show the caret.
-- **Refusals.** It returns false, changing nothing, when the ID is not an
-  editable field, is not in the frame, is outside an open modal, during an
-  IME composition in any field, and outside a host-thread callback.
 - **Timing.** As for `request_text_focus`: call it from `App.handle`,
   `App.on_action`, `App.on_key`, a menu command or a builder. It applies on
-  the rebuild that follows the callback; a callback that asks for no rebuild
-  drops it. The last focus request of a callback wins.
+  the rebuild that follows the callback (a builder's request, on the rebuild
+  running that builder); a callback that asks for no rebuild drops it. The
+  last focus request of a callback wins.
+- **Refusals now.** It returns false, changing nothing, when the ID is not an
+  editable field, during an IME composition in any field, and outside a
+  host-thread callback.
+- **Refusals when it applies.** Like `request_text_focus`, it is checked
+  against the frame rebuilt after the callback, not the one on screen when
+  you call it. There it does nothing, leaving focus and selection as they
+  were, if the field is not in that frame, is outside a modal open in it, or
+  an IME composition has started since.
 - **Notifications.** `App.on_text_selection` and `App.on_focus_change` hear
-  the result as they would a selection the person made.
+  the result as they would a selection the person made. A request refused
+  when it applies reports nothing: true means "queued", and the selection
+  callbacks, or `save_text_focus` in a later callback, tell you whether it
+  took.
+
+### Fields that appear on the same rebuild
+
+Because the request is checked on the rebuilt frame, one callback can show a
+field and select text in it (#306): step to a match on another slide, open
+the speaker notes pane on a match in it, or open a find bar with its query
+pre-selected.
+
+```odin
+next_match :: proc(app: ^App_State, m: Match) -> bool {
+	app.selected_slide = m.slide // the slide's fields are built on this rebuild
+	if m.in_notes {
+		app.notes_open = true // so is the notes pane
+	}
+	sdlhost.request_text_selection(m.field, m.start, m.end)
+	return true // ask for the rebuild that applies it
+}
+```
+
+A builder may also call `request_text_selection` or `restore_text_snapshot`;
+the rebuild running that builder applies it. Prefer the callback that
+changed the state, though: a builder runs on every rebuild, so it has to
+remember not to ask again. `save_text_focus` reads the frame on screen, so
+call it from a callback, not a builder: while a builder runs the previous
+frame has already been released, and it returns `ok = false`.
 
 ## Returning after a non-modal panel
 
@@ -66,7 +100,9 @@ close_find :: proc(app: ^App_State) -> bool {
   composition, or off the host thread.
 - **`restore_text_snapshot(snapshot)`** gives the field text focus with the
   saved selection, in the same direction, under the rules of
-  `request_text_selection`:
+  `request_text_selection`, including the timing: the field need only be in
+  the frame rebuilt after the callback, so a callback that goes back to the
+  slide the snapshot was taken on can restore it. Then:
   - if the text's revision is unchanged, the scroll position comes back
     exactly;
   - if the text changed (Replace, an edit, a collaborator), anchor and caret
@@ -102,6 +138,11 @@ Shift+F3 and Primary+F until then.
   clamping, the find-bar round trip with exact scroll restoration, the
   revision-changed clamp, refusals (not editable, absent, composition, no
   rebuild, outside a callback), notifications and the driver ops.
+- `dagda/sdlhost/text_selection_deferred_test.odin` (#306): selecting in a
+  field shown by the same callback and in a field on a newly selected page,
+  restoring a snapshot taken on another page, a builder's request, and the
+  checks made on the rebuilt frame (still absent, a modal opening or closing
+  on that rebuild, a composition started before it applied).
 - The acceptance test drives the example with real keys and clicks:
 
 ```sh
