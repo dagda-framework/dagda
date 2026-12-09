@@ -274,18 +274,12 @@ image_fill_cache_prune :: proc(cache: ^Image_Fill_Cache) {
 	}
 }
 
-@(private = "file")
+@(private = "package")
 image_fill_translucent :: proc(item: Cached_Image, opacity: f32) -> bool {
-	if opacity < 1 {
-		for i := 3; i < len(item.pixels); i += 4 {
-			if item.pixels[i] > 0 { return true }
-		}
-		return false
-	}
-	for i := 3; i < len(item.pixels); i += 4 {
-		if item.pixels[i] < 255 { return true }
-	}
-	return false
+	// Uses the alpha flags stored when the pixel copy was made; it never
+	// rescans the source pixels, so cache hits cost O(1) here.
+	if opacity < 1 { return item.has_alpha_above_0 }
+	return item.has_alpha_below_255
 }
 
 // draw_image_fill rasterizes a Tile or Nine_Slice fill on the CPU and

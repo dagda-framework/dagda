@@ -385,6 +385,103 @@ test_image_fill_lazy_pixel_copy_only_for_tiled :: proc(t: ^testing.T) {
 	}
 }
 
+@(test)
+test_image_fill_alpha_flags_computed_once_and_used :: proc(t: ^testing.T) {
+	// Pure flag computation.
+	opaque := [8]u8{10, 20, 30, 255, 40, 50, 60, 255}
+	below, above := image_alpha_flags(opaque[:])
+	testing.expect(t, !below && above)
+	semi := [8]u8{10, 20, 30, 128, 40, 50, 60, 255}
+	below, above = image_alpha_flags(semi[:])
+	testing.expect(t, below && above)
+	clear := [8]u8{10, 20, 30, 0, 40, 50, 60, 0}
+	below, above = image_alpha_flags(clear[:])
+	testing.expect(t, below && !above)
+	empty_below, empty_above := image_alpha_flags(nil)
+	testing.expect(t, !empty_below && !empty_above)
+
+	// Stored flags drive image_fill_translucent without scanning pixels.
+	testing.expect(t, !image_fill_translucent(Cached_Image{has_alpha_below_255 = false, has_alpha_above_0 = true}, 1))
+	testing.expect(t, image_fill_translucent(Cached_Image{has_alpha_below_255 = false, has_alpha_above_0 = true}, 0.5))
+	testing.expect(t, image_fill_translucent(Cached_Image{has_alpha_below_255 = true, has_alpha_above_0 = true}, 1))
+	testing.expect(t, !image_fill_translucent(Cached_Image{has_alpha_below_255 = true, has_alpha_above_0 = false}, 0.5))
+	testing.expect(t, image_fill_translucent(Cached_Image{has_alpha_below_255 = true, has_alpha_above_0 = false}, 1))
+
+	// Host path: flags are stored on the cache entry when the lazy copy is made.
+	sync.mutex_guard(&sdl_test_mu)
+	surface := sdl.CreateSurface(32, 32, .RGBA32)
+	if !testing.expect(t, surface != nil) { return }
+	defer sdl.DestroySurface(surface)
+	r := sdl.CreateSoftwareRenderer(surface)
+	if !testing.expect(t, r != nil) { return }
+	defer sdl.DestroyRenderer(r)
+	semi_img: [2 * 2 * 4]u8
+	for i in 0 ..< 4 {
+		semi_img[i * 4 + 0] = 0
+		semi_img[i * 4 + 1] = 200
+		semi_img[i * 4 + 2] = 255
+		semi_img[i * 4 + 3] = 128
+	}
+	opaque_img: [2 * 2 * 4]u8
+	for i in 0 ..< 4 {
+		opaque_img[i * 4 + 0] = 10
+		opaque_img[i * 4 + 1] = 20
+		opaque_img[i * 4 + 2] = 30
+		opaque_img[i * 4 + 3] = 255
+	}
+	elems := [2]dagda.Canvas_Element{
+		{info = {1, "semi"}, kind = .Image, bounds = {0, 0, 16, 16}},
+		{info = {2, "opaque"}, kind = .Image, bounds = {16, 0, 16, 16}},
+	}
+	graphics := [2]Graphic{
+		{id = 1, image_id = 20, image_fit = .Tile},
+		{id = 2, image_id = 21, image_fit = .Tile},
+	}
+	sources := [2]Image_Source{
+		{id = 20, format = .RGBA, width = 2, height = 2, bytes = semi_img[:]},
+		{id = 21, format = .RGBA, width = 2, height = 2, bytes = opaque_img[:]},
+	}
+	app := Fill_Host_App{elems = elems[:]}
+	h := Host{renderer = r, viewport = {32, 32}}
+	defer {
+		image_fill_cache_destroy(&h.image_fill_cache)
+		destroy_image_cache(&h)
+		delete(h.rotations)
+		dagda.frame_destroy(&h.driver_frame)
+		dagda.frame_destroy(&h.frame)
+	}
+	h.app.user_data = &app
+	h.app.canvas = fill_host_canvas
+	h.app.images = sources[:]
+	h.app.graphics = graphics[:]
+	if !testing.expect(t, host_rebuild_frame(&h)) { return }
+	host_draw(&h)
+	testing.expect(t, sdl.FlushRenderer(r))
+	if !testing.expect_value(t, len(h.image_cache), 2) { return }
+	for item in h.image_cache {
+		switch item.id {
+		case 20:
+			testing.expect(t, item.has_alpha_below_255)
+			testing.expect(t, item.has_alpha_above_0)
+			testing.expect(t, image_fill_translucent(item, 1))
+			testing.expect(t, image_fill_translucent(item, 0.5))
+		case 21:
+			testing.expect(t, !item.has_alpha_below_255)
+			testing.expect(t, item.has_alpha_above_0)
+			testing.expect(t, !image_fill_translucent(item, 1))
+			testing.expect(t, image_fill_translucent(item, 0.5))
+		}
+	}
+	// Mutating the cached pixels after the copy must not change the stored
+	// decision: the second draw (a cache hit) still uses the stored flags.
+	for &item in h.image_cache {
+		if item.id == 21 {
+			for i := 3; i < len(item.pixels); i += 4 { item.pixels[i] = 0 }
+			testing.expect(t, !image_fill_translucent(item, 1))
+		}
+	}
+}
+
 @(private = "file")
 Fill_Host_App :: struct {
 	elems: []dagda.Canvas_Element,

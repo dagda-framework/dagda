@@ -38,6 +38,11 @@ Cached_Image :: struct {
 	// and freed with this cache entry. Nil for Stretch/Fit-only images.
 	pixels: []u8,
 	scale: f32,
+	// Alpha summary of pixels, computed once when the copy is made:
+	// has_alpha_below_255 if any alpha is < 255, has_alpha_above_0 if
+	// any alpha is > 0. Used by image_fill_translucent without rescanning.
+	has_alpha_below_255: bool,
+	has_alpha_above_0: bool,
 }
 
 destroy_image_cache :: proc(h: ^Host) {
@@ -135,6 +140,17 @@ image_source_pixels :: proc(src: Image_Source) -> (pixels: []u8, width, height: 
 	return buf, img.width, img.height, true
 }
 
+// image_alpha_flags summarises the alpha channel of an RGBA8 buffer once.
+@(private = "package")
+image_alpha_flags :: proc(pixels: []u8) -> (below_255: bool, above_0: bool) {
+	for i := 3; i < len(pixels); i += 4 {
+		if pixels[i] < 255 { below_255 = true }
+		if pixels[i] > 0 { above_0 = true }
+		if below_255 && above_0 { break }
+	}
+	return
+}
+
 // ensure_image_pixels creates the owned CPU pixel copy for a cached image
 // on first Tile/Nine_Slice use and returns the updated cache entry. The copy
 // lives in the cache entry and is freed by destroy_image_cache/prune_image_cache.
@@ -162,6 +178,7 @@ ensure_image_pixels :: proc(h: ^Host, id: u64) -> (Cached_Image, bool) {
 		}
 		delete(entry.pixels)
 		entry.pixels = pixels
+		entry.has_alpha_below_255, entry.has_alpha_above_0 = image_alpha_flags(pixels)
 		return entry^, true
 	}
 	return {}, false
