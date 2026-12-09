@@ -317,8 +317,8 @@ test_surface_button_states_offset_and_tree :: proc(t: ^testing.T) {
 	surf_contains(t, off, `"surface":{"state":"normal"`)
 	testing.expect(t, !strings.contains(off, `"pressed_offset"`))
 
-	// Hover uses hover_surface. A button with only surface falls back to the
-	// palette fill, and the tree names the state with no colour of its own.
+	// Hover uses hover_surface. A button with only surface keeps that
+	// surface while hovered, and the tree reports it.
 	h.has_hovered = true
 	h.hovered_id = 10
 	draw(t, &h, renderer)
@@ -329,11 +329,10 @@ test_surface_button_states_offset_and_tree :: proc(t: ^testing.T) {
 
 	h.hovered_id = 12
 	draw(t, &h, renderer)
-	surf_expect(t, surface, 268, 24, PLAIN)
+	surf_expect(t, surface, 268, 24, RED)
 	only := surf_inspect(&h, "btn.only")
 	defer delete(only)
-	surf_contains(t, only, `"surface":{"state":"hover"}`)
-	testing.expect(t, !strings.contains(only, `"color"`))
+	surf_contains(t, only, `"surface":{"state":"hover","color":{"r":200,"g":40,"b":40,"a":255}}`)
 
 	// Pressed wins over hover, and the offset shifts a hard-edged face.
 	h.has_hovered = false

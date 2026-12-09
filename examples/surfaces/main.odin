@@ -94,17 +94,30 @@ main :: proc() {
 			kind  = .Raised,
 		},
 	}
+	// Hovered, the raised face brightens; pressed, its bevel turns inset,
+	// so the button looks pushed in.
+	raised_hover := raised
+	raised_hover.color = {224, 72, 60, 255}
+	raised_pressed := raised
+	raised_pressed.color = {170, 40, 32, 255}
+	raised_pressed.bevel = dagda.Bevel{
+		light = {255, 236, 220, 255},
+		dark  = {80, 16, 16, 255},
+		width = 6,
+		kind  = .Inset,
+	}
+	// Buttons that set only surface keep it while hovered and pressed.
 	s.styles = {
-		{id = 4, style = {border = dagda.Color{}, surface = grad, hover_surface = grad, pressed_surface = grad}},
+		{id = 4, style = {border = dagda.Color{}, surface = grad}},
 		{id = 5, style = {
 			border = dagda.Color{},
 			surface = raised,
-			hover_surface = dagda.Surface{color = {255, 220, 40, 255}},
-			pressed_surface = dagda.Surface{color = {30, 70, 210, 255}},
+			hover_surface = raised_hover,
+			pressed_surface = raised_pressed,
 		}},
 		{id = 6, style = {disabled_surface = dagda.Surface{color = {120, 120, 120, 255}}}},
 		{id = 7, style = {surface = dagda.Surface{color = {40, 160, 90, 255}}}},
-		{id = 8, style = {border = dagda.Color{}, surface = orange, pressed_surface = orange, pressed_offset = dagda.Point{4, 3}}},
+		{id = 8, style = {border = dagda.Color{}, surface = orange, pressed_offset = dagda.Point{4, 3}}},
 	}
 	s.toggles = {{id = 7, state = .On}}
 

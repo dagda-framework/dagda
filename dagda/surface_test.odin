@@ -51,12 +51,30 @@ test_button_surface_slots_and_offset :: proc(t: ^testing.T) {
 	s, ok = button_surface_for(style, .Disabled)
 	testing.expect(t, ok && s.color == disabled.color)
 
+	// Unset hover and pressed slots reuse surface; disabled does not.
 	only_normal := Button_Style{surface = normal}
-	_, ok = button_surface_for(only_normal, .Hover)
-	testing.expect(t, !ok)
-	_, ok = button_surface_for(only_normal, .Pressed)
-	testing.expect(t, !ok)
+	s, ok = button_surface_for(only_normal, .Hover)
+	testing.expect(t, ok && s.color == normal.color)
+	s, ok = button_surface_for(only_normal, .Pressed)
+	testing.expect(t, ok && s.color == normal.color)
 	_, ok = button_surface_for(only_normal, .Disabled)
+	testing.expect(t, !ok)
+
+	// Pressed follows hover_surface when it has no slot or colour.
+	with_hover := Button_Style{surface = normal, hover_surface = hover}
+	s, ok = button_surface_for(with_hover, .Pressed)
+	testing.expect(t, ok && s.color == hover.color)
+
+	// A state's own colour wins over the fallback.
+	hover_colour := Button_Style{surface = normal, hover = Color{9, 9, 9, 255}}
+	_, ok = button_surface_for(hover_colour, .Hover)
+	testing.expect(t, !ok)
+	_, ok = button_surface_for(hover_colour, .Pressed)
+	testing.expect(t, !ok, "pressed defaults to the hover colour")
+	pressed_colour := Button_Style{surface = normal, pressed = Color{8, 8, 8, 255}}
+	s, ok = button_surface_for(pressed_colour, .Hover)
+	testing.expect(t, ok && s.color == normal.color)
+	_, ok = button_surface_for(pressed_colour, .Pressed)
 	testing.expect(t, !ok)
 
 	p, has := button_pressed_offset(style, true)

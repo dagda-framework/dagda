@@ -32,8 +32,9 @@ GRAD0 = (255, 90, 40)
 GRAD1 = (40, 70, 210)
 RAISED = (200, 50, 40)
 RAISED_LIGHT = (255, 236, 220)
-YELLOW = (255, 220, 40)
-BLUE = (30, 70, 210)
+RAISED_DARK = (80, 16, 16)
+RAISED_HOVER = (224, 72, 60)
+RAISED_PRESSED = (170, 40, 32)
 GRAY = (120, 120, 120)
 GREEN = (40, 160, 90)
 ORANGE = (220, 140, 20)
@@ -294,17 +295,28 @@ def live_states(app_bin, client_bin, tmp):
         send(["move 240 134"])
         hover = inspect_map()["btn.raised"]["surface"]
         assert hover["state"] == "hover", hover
-        assert hover["color"] == {"r": 255, "g": 220, "b": 40, "a": 255}, hover
+        assert hover["color"] == {"r": 224, "g": 72, "b": 60, "a": 255}, hover
+        assert hover["bevel"]["kind"] == "raised", hover
         hw, hh, hbuf = read_png_rgb(screenshot("hover"))
-        assert pixel(hbuf, hw, 178, 118) == YELLOW, pixel(hbuf, hw, 178, 118)
+        assert pixel(hbuf, hw, 178, 118) == RAISED_HOVER, pixel(hbuf, hw, 178, 118)
+        assert pixel(hbuf, hw, 171, 111) == RAISED_LIGHT, pixel(hbuf, hw, 171, 111)
 
         send(["down 240 134"])
         pressed = inspect_map()["btn.raised"]["surface"]
         assert pressed["state"] == "pressed", pressed
-        assert pressed["color"] == {"r": 30, "g": 70, "b": 210, "a": 255}, pressed
+        assert pressed["color"] == {"r": 170, "g": 40, "b": 32, "a": 255}, pressed
+        assert pressed["bevel"]["kind"] == "inset", pressed
         assert "pressed_offset" not in pressed
         pw, ph, pbuf = read_png_rgb(screenshot("pressed"))
-        assert pixel(pbuf, pw, 178, 118) == BLUE, pixel(pbuf, pw, 178, 118)
+        assert pixel(pbuf, pw, 178, 118) == RAISED_PRESSED, pixel(pbuf, pw, 178, 118)
+        # Inset: the top-left edge is dark and the bottom-right edge light.
+        assert pixel(pbuf, pw, 171, 111) == RAISED_DARK, pixel(pbuf, pw, 171, 111)
+        assert pixel(pbuf, pw, 308, 156) == RAISED_LIGHT, pixel(pbuf, pw, 308, 156)
+
+        # A button with only surface keeps its gradient while hovered.
+        send(["up 240 134", "move 86 134"])
+        grad_hover = inspect_map()["btn.grad"]["surface"]
+        assert grad_hover["state"] == "hover" and "gradient" in grad_hover, grad_hover
 
         send(["up 240 134", "down 240 200"])
         nudged = inspect_map()["btn.offset"]["surface"]

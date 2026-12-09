@@ -103,19 +103,33 @@ button_surface_state :: proc(input: Button_Surface_Input) -> Surface_State {
 	return .Normal
 }
 
-// button_surface_for returns the surface configured for state. Normal and
-// Toggled share surface. A nil slot falls back to that state's colours.
+// button_surface_for returns the surface painted in state. Normal and
+// Toggled share surface. Unset hover and pressed slots follow the same
+// chain as the colours: hover defaults to surface and pressed to hover's
+// result, unless the style sets that state's own colour (hover or pressed),
+// which then paints. A nil disabled_surface keeps the disabled colours.
+// False means the colour path paints.
 button_surface_for :: proc(style: Button_Style, state: Surface_State) -> (Surface, bool) {
 	switch state {
 	case .Disabled:
 		s, ok := style.disabled_surface.?
 		return s, ok
 	case .Pressed:
-		s, ok := style.pressed_surface.?
-		return s, ok
+		if s, ok := style.pressed_surface.?; ok {
+			return s, true
+		}
+		if _, has_colour := style.pressed.?; has_colour {
+			return {}, false
+		}
+		return button_surface_for(style, .Hover)
 	case .Hover:
-		s, ok := style.hover_surface.?
-		return s, ok
+		if s, ok := style.hover_surface.?; ok {
+			return s, true
+		}
+		if _, has_colour := style.hover.?; has_colour {
+			return {}, false
+		}
+		return button_surface_for(style, .Normal)
 	case .Toggled, .Normal:
 		s, ok := style.surface.?
 		return s, ok

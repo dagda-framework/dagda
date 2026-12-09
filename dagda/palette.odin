@@ -105,7 +105,8 @@ Button_Style :: struct {
 	disabled_border: Maybe(Color),
 	disabled_text:   Maybe(Color),
 	// Surfaces (#312), appended so earlier fields keep their order. A nil
-	// surface for a state keeps that state's colour above. Normal and a
+	// hover_surface defaults to surface and a nil pressed_surface to hover's,
+	// unless that state sets its own colour above (see button_surface_for). Normal and a
 	// toggled On or Mixed button share surface. pressed_offset shifts the
 	// painted face while pressed; nil leaves it in place. disabled_surface
 	// and pressed_offset are not a face (see button_style_face_is_set).

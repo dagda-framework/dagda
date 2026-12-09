@@ -56,8 +56,12 @@ renderer and a GPU renderer match at 1× and 2×.
 | `disabled_surface` | Disabled, including a disabled dropdown or colour-picker trigger |
 | `pressed_offset` | Shifts the painted face while pressed |
 
-Each slot is independent. A hover with no `hover_surface` keeps the
-hover colour the button already had; it does not reuse `surface`.
+An unset slot follows the same chain as the colours: `hover_surface`
+defaults to `surface`, and `pressed_surface` to whatever hover paints.
+A style that sets its own `hover` or `pressed` colour keeps that colour
+for the state instead. So a skin can set only `surface`, and the face
+stays while the button is pointed at and pressed. A nil
+`disabled_surface` keeps the disabled colours.
 Disabled wins over pressed, pressed over hover, hover over toggled.
 
 `disabled_surface` and `pressed_offset` are not a face. A style that
