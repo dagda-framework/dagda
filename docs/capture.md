@@ -257,6 +257,10 @@ distinguishable, and a gate on the driver socket does not cover
   painted up to 3 points outside it, is not included; capture the window, or a
   parent, to see it. Neither is a drop shadow unless the capture asks for it
   with `"shadow":true`.
+- A level or upright `.Line` (zero-height or zero-width bounds) paints its
+  stroke (#320), but `drawn` and `drawn_pixels` follow its zero-size bounds:
+  they are `null`, a capture by its ID answers `Not_Drawn`, and hit-testing
+  does not reach it. Capture the window or a parent to see it.
 - An editable label that has focus is drawn unrotated, while `drawn` still
   reports the rotated box.
 - Element styles beyond `Label_Style` (button colours, decoration tints) are

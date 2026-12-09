@@ -7,11 +7,12 @@ import "dagda:dagda/sdlhost"
 // Dashed strokes (#240): one canvas element per dashed shape instead of a
 // block of individual .Line elements. Patterns that are unset, zero,
 // negative or non-finite stay solid; tiny phases are clamped to bounded,
-// legible work.
+// legible work. Level and upright lines (zero-height or zero-width
+// bounds, #320) paint their full stroke, solid or dashed.
 
 State :: struct {
-	elements:  [10]dagda.Canvas_Element,
-	graphics:  [10]sdlhost.Graphic,
+	elements:  [14]dagda.Canvas_Element,
+	graphics:  [14]sdlhost.Graphic,
 	rotations: [1]dagda.Element_Rotation,
 }
 
@@ -35,6 +36,10 @@ main :: proc() {
 			{info = {8, "dash.ellipse"}, kind = .Ellipse, bounds = {20, 235, 140, 90}},
 			{info = {9, "dash.solid"}, kind = .Rectangle, bounds = {190, 320, 120, 32}},
 			{info = {10, "dash.tiny"}, kind = .Rectangle, bounds = {340, 320, 120, 32}},
+			{info = {11, "dash.level"}, kind = .Line, bounds = {180, 230, 100, 0}},
+			{info = {12, "dash.level_dashed"}, kind = .Line, bounds = {180, 270, 100, 0}},
+			{info = {13, "dash.upright"}, kind = .Line, bounds = {400, 115, 0, 80}},
+			{info = {14, "dash.upright_dashed"}, kind = .Line, bounds = {440, 115, 0, 80}},
 		},
 		graphics = {
 			{id = 1, fill = {16, 60, 120, 255}, stroke = {250, 240, 200, 255}, stroke_width = 3, corner_radius = 12, dash_length = 14, dash_gap = 9},
@@ -47,6 +52,10 @@ main :: proc() {
 			{id = 8, fill = {30, 50, 30, 255}, stroke = {180, 255, 160, 255}, stroke_width = 3, dash_length = 16, dash_gap = 11},
 			{id = 9, fill = {70, 20, 20, 255}, stroke = {255, 90, 90, 255}, stroke_width = 3, dash_length = 10, dash_gap = 0},
 			{id = 10, fill = {20, 40, 50, 255}, stroke = {120, 240, 255, 255}, stroke_width = 0.5, dash_length = 0.04, dash_gap = 0.03},
+			{id = 11, start = {0, 0}, end = {1, 0}, stroke = {255, 0, 0, 255}, stroke_width = 4},
+			{id = 12, start = {0, 0}, end = {1, 0}, stroke = {0, 200, 255, 255}, stroke_width = 3, dash_length = 10, dash_gap = 6},
+			{id = 13, start = {0, 0}, end = {0, 1}, stroke = {255, 0, 255, 255}, stroke_width = 4},
+			{id = 14, start = {0, 0}, end = {0, 1}, stroke = {0, 255, 0, 255}, stroke_width = 3, dash_length = 10, dash_gap = 6},
 		},
 		rotations = {{id = 7, angle_degrees = 25}},
 	}
