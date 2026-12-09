@@ -71,6 +71,13 @@ jobs:
           SDL_AUDIODRIVER: dummy
         run: ./scripts/odin.sh test dagda/sdlhost -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -define:ODIN_TEST_NAMES=sdlhost.test_readonly_driver_inspect_does_not_rebuild_or_redraw
 
+      - name: Check drop shadow parity on OpenGL and the cost of resizing a shadowed panel (#310)
+        env:
+          SDL_AUDIODRIVER: dummy
+        run: |
+          SDL_VIDEODRIVER=offscreen DAGDA_GPU_RENDERER=opengl ./scripts/odin.sh test dagda/sdlhost -collection:dagda=. -define:ODIN_TEST_INLINE=true -define:ODIN_TEST_NAMES=sdlhost.test_shadow_gpu_parity
+          SDL_VIDEODRIVER=dummy ./scripts/odin.sh test dagda/sdlhost -collection:dagda=. -o:speed -define:DAGDA_SHADOW_BENCH=true -define:ODIN_TEST_NAMES=sdlhost.test_shadow_resize_frame_time
+
       - name: Verify unfocused text field border styling and suppression offscreen (#239)
         env:
           SDL_VIDEODRIVER: offscreen
@@ -733,6 +740,7 @@ jobs:
           SDL_VIDEODRIVER=dummy python3 examples/dashed-strokes/tests/e2e_dashed_strokes.py
           SDL_VIDEODRIVER=offscreen python3 examples/dashed-strokes/tests/e2e_dashed_strokes.py
           python3 examples/gradients/tests/e2e_gradients.py
+          python3 examples/shadows/tests/e2e_shadows.py
           python3 examples/text-on-path/tests/e2e_text_on_path.py
           SDL_VIDEODRIVER=dummy python3 examples/canvas-wheel/tests/e2e_canvas_wheel.py
           SDL_VIDEODRIVER=offscreen python3 examples/canvas-wheel/tests/e2e_canvas_wheel.py
