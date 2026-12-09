@@ -4,6 +4,38 @@ Changes between releases that can stop an existing app from compiling or
 change what it receives. Each section says what changed, how to fix your
 code and how to check the fix.
 
+## v0.17.0: `Key_Tip.level` and `Key_Tip.opens`
+
+### What changed
+
+KeyTip levels ([KeyTips](keytips.md#levels-a-tip-that-opens-more-tips), #322)
+added two fields at the end of `sdlhost.Key_Tip`:
+
+```odin
+// before
+sdlhost.Key_Tip :: struct { id, keys, action, arg }
+// after
+sdlhost.Key_Tip :: struct { id, keys, action, arg, level: int, opens: int }
+```
+
+Both default to 0, and a table that sets neither behaves as before: one
+level, and completing a tip leaves KeyTip mode.
+
+The `hints` driver op and the `hint-type` reply gain a `"level"` key.
+`hint-type` no longer answers `Hint_Extra_Keys` for keys that follow a tip
+with `opens`; it types them at the level that tip opens.
+
+### Fix
+
+Literals with **named fields** (`{id = ID_BOLD, keys = "HB"}`) compile
+unchanged. A **positional** `Key_Tip` literal no longer compiles; name its
+fields, or add `, 0, 0`.
+
+### Check
+
+Build with the pinned compiler, then tap Alt (Ctrl+F2 on macOS) and type a
+tip, or run `dagda-client <sock> hint-type --open <keys>`.
+
 ## v0.17.0: drop shadow fields on `Graphic`, `Palette` and `Frame`
 
 ### What changed
