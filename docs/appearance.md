@@ -21,6 +21,60 @@ Dagda follows the desktop's appearance preferences and default UI font family on
   - `reduced_motion: bool` (shared preference consumed by transitions/animations, `#161`)
   - `locale: string`
   - `ui_font_family: string`, `ui_font_size: f32`: the desktop's interface font (#307), size in points as the desktop states it (0 when it gives none). `dagda.appearance_ui_font_px(a)` converts the size to logical pixels (96 per inch). Reported on Linux; empty on macOS and Windows for now, which keep loading their platform UI font as before.
+  - `desktop_palette: Maybe(Desktop_Palette)` and `palette_source: Palette_Source` (`#308`, next section)
+
+### Desktop Palette (`#308`)
+
+`dagda.Desktop_Palette` is a semantic palette — `window`, `pane`, `hover`,
+`border`, `text`, `dim_text`, `accent`, `selection`, `danger` — and
+`dagda.Palette_Source` says where it came from: `.Omarchy`, or `.None`
+(no palette; `desktop_palette` is then nil). `.Portal` is reserved for a
+future portal that supplies a full palette; nothing sets it today.
+
+On Omarchy, the host reads `<state>/omarchy/current/theme/colors.toml`,
+where `<state>` is `$XDG_STATE_HOME` or `~/.local/state`. Light or dark
+comes from its `mode`. The mapping follows Strata's: `window` uses
+`background`, `pane` uses `dark_background`, `hover` uses
+`lighter_background`, `border` uses `muted`, `selection` uses `selection`,
+`accent` uses `accent`, and `danger` uses `red`; `text` is `foreground`
+and `dim_text` is `dark_foreground`. Any missing value is derived from
+`background` and `foreground`. A half-written or invalid file does not
+parse, so the last valid palette is kept. Elsewhere on Linux there is
+no desktop palette: `desktop_palette` is nil and `palette_source` is
+`.None`, while light/dark and accent still come from the portal and
+GSettings as before.
+
+The host watches `<state>/omarchy/current/theme.generation`, which
+changes on every theme switch, on the existing 1-second appearance poll.
+A changed generation is acted on only once it has been stable for
+200 ms, so the several writes of one switch fire `App.on_appearance`
+once; if `colors.toml` is still invalid then, the pending generation is
+retried on later polls until it parses.
+
+Text contrast is kept at least 4.5:1: when a palette is built, a `text`
+colour that falls short against `window` or `pane` is replaced by black
+or white, whichever gives the higher worst-case ratio
+(`dagda.desktop_palette_fix_contrast`). Menu text on the hover row is
+fixed against that row in the same way.
+
+Host-drawn menus, dialogs, colour pickers and toggles follow the palette
+only when the app opts in with `App.follow_desktop_palette`. The desktop
+palette is then laid under `App.palette`, so an explicit app colour
+still wins; apps that do not opt in paint exactly as before. An app can
+also read `system_appearance().desktop_palette` and style its own
+elements from it. See [host-chrome.md](host-chrome.md).
+
+The driver can simulate a palette and a theme switch, so apps can test
+this without Omarchy installed. `{"op":"prefer"}` accepts a
+`desktop_palette` object of `#rrggbbaa` colours and an optional
+`palette_source` (`omarchy`, `portal`, `none`); a palette with no source
+is a simulated Omarchy switch. Repeating the same palette fires no
+second callback. `{"op":"appearance"}` reports `palette_source` and
+`desktop_palette`. For file-based tests, `DAGDA_OMARCHY_STATE_HOME`
+points the host at a temporary state root instead of the real one:
+tests must use a temporary directory there or via `XDG_STATE_HOME`,
+never the real desktop state. `examples/desktop-palette` demonstrates
+both routes.
 
 ### Host Accessors & Change Notification (`package sdlhost`)
 

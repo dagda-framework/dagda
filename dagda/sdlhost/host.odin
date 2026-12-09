@@ -877,6 +877,12 @@ App :: struct {
 	// dark colours. Rewrite it on the host thread and request a rebuild to
 	// switch themes; the next frame paints with the new values.
 	palette: ^dagda.Palette,
+	// Optional opt-in (#308): host-drawn menus, dialogs, colour pickers
+	// and toggles follow the desktop palette in
+	// system_appearance().desktop_palette, under any colours App.palette
+	// sets explicitly (those still win). false, the default, paints the
+	// chrome exactly as before.
+	follow_desktop_palette: bool,
 	// Optional borrowed table of per-button looks (see dagda.Button_Style):
 	// fill, hover and pressed fills, border, text colour, corner radius, font
 	// size and text alignment. Same borrowing and host-thread refresh rules as

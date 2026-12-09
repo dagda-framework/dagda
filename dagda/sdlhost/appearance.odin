@@ -46,6 +46,7 @@ Appearance_Override_Mask :: enum u8 {
 	Contrast,
 	Reduced_Motion,
 	Locale,
+	Palette,
 }
 @(private = "package")
 Appearance_Override_Set :: bit_set[Appearance_Override_Mask]
@@ -64,6 +65,18 @@ Appearance_State :: struct {
 	override_locale_buf: [APPEARANCE_LOCALE_MAX_BYTES + 1]u8,
 	override_locale_len: int,
 	last_poll_ms:        u64,
+	// Omarchy desktop palette watcher (#308, appearance_omarchy.odin).
+	omarchy_root_buf:          [1024]u8,
+	omarchy_root_len:          int,
+	omarchy_forced:            bool, // a test-only state root was supplied
+	omarchy_parse_ok:          bool,
+	omarchy_seen_buf:          [256]u8,
+	omarchy_seen_len:          int,
+	omarchy_seen:              bool,
+	omarchy_pending_buf:       [256]u8,
+	omarchy_pending_len:       int,
+	omarchy_has_pending:       bool,
+	omarchy_pending_since_ms:  u64,
 }
 
 @(private = "package")
@@ -362,6 +375,14 @@ appearance_apply_control_overrides :: proc(s: ^Appearance_State, base: dagda.Sys
 	if .Contrast in s.override_mask       { out.contrast = s.override_val.contrast }
 	if .Reduced_Motion in s.override_mask { out.reduced_motion = s.override_val.reduced_motion }
 	if .Locale in s.override_mask         { out.locale = string(s.override_locale_buf[:s.override_locale_len]) }
+	if .Palette in s.override_mask {
+		out.desktop_palette = s.override_val.desktop_palette
+		out.palette_source = s.override_val.palette_source
+		if palette, has := out.desktop_palette.?; has {
+			out.accent = palette.accent
+			out.has_accent = true
+		}
+	}
 	return dagda.appearance_normalize(out)
 }
 
@@ -385,6 +406,7 @@ appearance_query_effective :: proc(s: ^Appearance_State) -> dagda.System_Appeara
 			base.color_scheme = .Dark
 		}
 	}
+	base = omarchy_apply_appearance(s, base)
 	with_env := appearance_apply_env_overrides(base)
 	return appearance_apply_control_overrides(s, with_env)
 }
@@ -430,7 +452,9 @@ appearance_init :: proc(h: ^Host, headless: bool) {
 		headless     = headless,
 		last_poll_ms = host_clock_now(h),
 	}
+	omarchy_watch_init(&h.appearance)
 	appearance_store_current(&h.appearance, appearance_query_effective(&h.appearance))
+	omarchy_watch_seed(&h.appearance)
 	h.system_reduced_motion = h.appearance.current.reduced_motion
 }
 
@@ -473,16 +497,25 @@ appearance_refresh :: proc(h: ^Host) -> bool {
 // desktop runs. Skipped on headless runs and dummy/offscreen video drivers.
 @(private = "package")
 appearance_poll_periodic :: proc(h: ^Host, now_ms: u64, video_driver: string) -> bool {
-	if !h.appearance.initialized || h.appearance.headless {
+	if !h.appearance.initialized {
 		return false
 	}
-	if video_driver == "dummy" || video_driver == "offscreen" {
+	// Headless and dummy/offscreen runs stay deterministic, except when a
+	// test supplied an Omarchy state root (#308), which opts the watcher in.
+	forced := h.appearance.omarchy_forced
+	if h.appearance.headless && !forced {
+		return false
+	}
+	if (video_driver == "dummy" || video_driver == "offscreen") && !forced {
 		return false
 	}
 	if now_ms < h.appearance.last_poll_ms + APPEARANCE_POLL_INTERVAL_MS {
 		return false
 	}
 	h.appearance.last_poll_ms = now_ms
+	if omarchy_poll_generation(h, now_ms) {
+		return true
+	}
 	return appearance_refresh(h)
 }
 
@@ -598,6 +631,24 @@ appearance_format_json :: proc(h: ^Host, include_changed := false, changed := fa
 	driver.write_json_string(&b, ap.ui_font_family)
 	strings.write_string(&b, ",\"ui_font_size\":")
 	driver.write_f32_exact(&b, ap.ui_font_size)
+	strings.write_string(&b, ",\"palette_source\":")
+	driver.write_json_string(&b, dagda.palette_source_name(ap.palette_source))
+	if palette, has := ap.desktop_palette.?; has {
+		strings.write_string(&b, ",\"desktop_palette\":{")
+		fmt.sbprintf(&b, "\"window\":\"#%02x%02x%02x%02x\",\"pane\":\"#%02x%02x%02x%02x\",\"hover\":\"#%02x%02x%02x%02x\",\"border\":\"#%02x%02x%02x%02x\",\"text\":\"#%02x%02x%02x%02x\",\"dim_text\":\"#%02x%02x%02x%02x\",\"accent\":\"#%02x%02x%02x%02x\",\"selection\":\"#%02x%02x%02x%02x\",\"danger\":\"#%02x%02x%02x%02x\"",
+			palette.window.r, palette.window.g, palette.window.b, palette.window.a,
+			palette.pane.r, palette.pane.g, palette.pane.b, palette.pane.a,
+			palette.hover.r, palette.hover.g, palette.hover.b, palette.hover.a,
+			palette.border.r, palette.border.g, palette.border.b, palette.border.a,
+			palette.text.r, palette.text.g, palette.text.b, palette.text.a,
+			palette.dim_text.r, palette.dim_text.g, palette.dim_text.b, palette.dim_text.a,
+			palette.accent.r, palette.accent.g, palette.accent.b, palette.accent.a,
+			palette.selection.r, palette.selection.g, palette.selection.b, palette.selection.a,
+			palette.danger.r, palette.danger.g, palette.danger.b, palette.danger.a)
+		strings.write_byte(&b, '}')
+	} else {
+		strings.write_string(&b, ",\"desktop_palette\":null")
+	}
 	strings.write_string(&b, ",\"font_path\":")
 	driver.write_json_string(&b, h.font.loaded ? h.font.font_path : "")
 	if include_changed {
@@ -632,6 +683,41 @@ prefer_parse_number :: proc(v: json.Value) -> (f: f32, ok: bool) {
 	return 0, false
 }
 
+@(private = "file")
+prefer_parse_desktop_palette :: proc(current: dagda.System_Appearance, obj: json.Object) -> (dagda.Desktop_Palette, bool) {
+	palette, has := current.desktop_palette.?
+	if !has {
+		palette = {
+			window = {22, 25, 32, 255}, pane = {31, 36, 47, 255}, hover = {52, 60, 78, 255},
+			border = {56, 65, 84, 255}, text = {240, 244, 250, 255}, dim_text = {160, 170, 185, 255},
+			accent = dagda.APPEARANCE_DEFAULT_ACCENT, selection = {58, 118, 212, 255}, danger = {214, 69, 69, 255},
+		}
+	}
+	for key, val in obj {
+		s, is_str := val.(json.String)
+		if !is_str {
+			return {}, false
+		}
+		col, ok_col := appearance_parse_hex_color(s)
+		if !ok_col {
+			return {}, false
+		}
+		switch key {
+		case "window":    palette.window = col
+		case "pane":      palette.pane = col
+		case "hover":     palette.hover = col
+		case "border":    palette.border = col
+		case "text":      palette.text = col
+		case "dim_text":  palette.dim_text = col
+		case "accent":    palette.accent = col
+		case "selection": palette.selection = col
+		case "danger":    palette.danger = col
+		case: return {}, false
+		}
+	}
+	return dagda.desktop_palette_fix_contrast(palette), true
+}
+
 @(private = "package")
 host_driver_prefer_op :: proc(ctx: rawptr, frame: dagda.Frame, req: driver.Request) -> (reply: string, applied: bool) {
 	_ = frame
@@ -648,6 +734,7 @@ host_driver_prefer_op :: proc(ctx: rawptr, frame: dagda.Frame, req: driver.Reque
 	next_loc_buf := h.appearance.override_locale_buf
 	next_loc_len := h.appearance.override_locale_len
 	any_field := false
+	saw_palette, saw_source := false, false
 
 	// Process "reset": true first so callers can combine reset with new overrides.
 	if raw_reset, has_reset := req.obj["reset"]; has_reset {
@@ -752,9 +839,40 @@ host_driver_prefer_op :: proc(ctx: rawptr, frame: dagda.Frame, req: driver.Reque
 			}
 			next_mask += {.Accent}
 			any_field = true
+		case "desktop_palette":
+			obj, is_obj := val.(json.Object)
+			if !is_obj {
+				return driver.reply_error("Invalid_Preference"), false
+			}
+			palette, ok_pal := prefer_parse_desktop_palette(h.appearance.current, obj)
+			if !ok_pal {
+				return driver.reply_error("Invalid_Preference"), false
+			}
+			next_val.desktop_palette = palette
+			next_mask += {.Palette}
+			saw_palette = true
+			any_field = true
+		case "palette_source":
+			s, is_str := val.(json.String)
+			if !is_str {
+				return driver.reply_error("Invalid_Preference"), false
+			}
+			switch strings.to_lower(s, context.temp_allocator) {
+			case "omarchy": next_val.palette_source = .Omarchy
+			case "portal":  next_val.palette_source = .Portal
+			case "none":    next_val.palette_source = .None; next_val.desktop_palette = nil
+			case: return driver.reply_error("Invalid_Preference"), false
+			}
+			next_mask += {.Palette}
+			saw_source = true
+			any_field = true
 		case:
 			return driver.reply_error("Invalid_Preference"), false
 		}
+	}
+	if saw_palette && !saw_source {
+		// A simulated palette is an Omarchy theme switch by default (#308).
+		next_val.palette_source = .Omarchy
 	}
 
 	if !any_field {

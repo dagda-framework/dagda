@@ -20,6 +20,33 @@ Contrast_Mode :: enum u8 {
 	High,
 }
 
+// Palette_Source says where a System_Appearance's desktop palette came
+// from (#308). .Portal is reserved for a future portal that supplies a
+// full palette; no platform backend sets it today, so off Omarchy a
+// palette is either .Omarchy or absent (.None, desktop_palette nil).
+Palette_Source :: enum u8 {
+	None,
+	Omarchy,
+	Portal,
+}
+
+// Desktop_Palette is the desktop's semantic colour palette (#308):
+// window is the window background, pane a raised panel or menu surface,
+// hover the hovered row, border an outline, text the main text colour,
+// dim_text secondary text, accent the accent colour, selection the
+// selected row, and danger a destructive or error colour.
+Desktop_Palette :: struct {
+	window:   Color,
+	pane:     Color,
+	hover:    Color,
+	border:   Color,
+	text:     Color,
+	dim_text: Color,
+	accent:   Color,
+	selection: Color,
+	danger:   Color,
+}
+
 // System_Appearance describes the desktop's current appearance and
 // accessibility preferences.
 //
@@ -46,6 +73,11 @@ System_Appearance :: struct {
 	// Desktop interface font (#307).
 	ui_font_family: string,
 	ui_font_size:   f32,
+	// Desktop palette (#308), appended after the fields above as one
+	// block. desktop_palette is nil when the desktop supplied no
+	// palette; palette_source then is .None.
+	desktop_palette: Maybe(Desktop_Palette),
+	palette_source:  Palette_Source,
 }
 
 APPEARANCE_DEFAULT_ACCENT :: Color{52, 108, 194, 255}
@@ -82,6 +114,9 @@ appearance_normalize :: proc(a: System_Appearance) -> System_Appearance {
 }
 
 appearance_equal :: proc(a, b: System_Appearance) -> bool {
+	pa, has_a := a.desktop_palette.?
+	pb, has_b := b.desktop_palette.?
+	palette_same := has_a == has_b && (!has_a || pa == pb)
 	return a.color_scheme == b.color_scheme &&
 	       a.has_accent == b.has_accent &&
 	       a.accent == b.accent &&
@@ -90,7 +125,9 @@ appearance_equal :: proc(a, b: System_Appearance) -> bool {
 	       a.reduced_motion == b.reduced_motion &&
 	       a.locale == b.locale &&
 	       a.ui_font_family == b.ui_font_family &&
-	       a.ui_font_size == b.ui_font_size
+	       a.ui_font_size == b.ui_font_size &&
+	       a.palette_source == b.palette_source &&
+	       palette_same
 }
 
 // appearance_ui_font_px converts ui_font_size from points to logical pixels
@@ -100,6 +137,53 @@ appearance_ui_font_px :: proc(a: System_Appearance) -> f32 {
 		return 0
 	}
 	return a.ui_font_size * 96.0 / 72.0
+}
+
+palette_source_name :: proc(s: Palette_Source) -> string {
+	switch s {
+	case .None:    return "none"
+	case .Omarchy: return "omarchy"
+	case .Portal:  return "portal"
+	}
+	return "none"
+}
+
+// color_relative_luminance is WCAG 2's relative luminance of an sRGB colour.
+color_relative_luminance :: proc(c: Color) -> f64 {
+	lin :: proc(v: u8) -> f64 {
+		s := f64(v) / 255.0
+		return s <= 0.04045 ? s / 12.92 : math.pow((s + 0.055) / 1.055, 2.4)
+	}
+	return 0.2126 * lin(c.r) + 0.7152 * lin(c.g) + 0.0722 * lin(c.b)
+}
+
+// color_contrast_ratio is WCAG 2's contrast ratio of two colours, 1 to 21.
+color_contrast_ratio :: proc(a, b: Color) -> f64 {
+	x, y := color_relative_luminance(a) + 0.05, color_relative_luminance(b) + 0.05
+	return max(x, y) / min(x, y)
+}
+
+DESKTOP_PALETTE_MIN_TEXT_CONTRAST :: f64(4.5)
+
+// desktop_palette_fix_contrast returns p with its text colour adjusted
+// when it falls below 4.5:1 against the window or pane colours it is
+// drawn on (#308). The replacement is black or white, whichever gives
+// the higher worst-case ratio; one of the two always reaches 4.5:1
+// against a single background.
+desktop_palette_fix_contrast :: proc(p: Desktop_Palette) -> Desktop_Palette {
+	out := p
+	needs_fix := color_contrast_ratio(out.text, out.window) < DESKTOP_PALETTE_MIN_TEXT_CONTRAST ||
+		color_contrast_ratio(out.text, out.pane) < DESKTOP_PALETTE_MIN_TEXT_CONTRAST
+	if !needs_fix {
+		return out
+	}
+	worst :: proc(text: Color, p: Desktop_Palette) -> f64 {
+		return min(color_contrast_ratio(text, p.window), color_contrast_ratio(text, p.pane))
+	}
+	black := Color{0, 0, 0, 255}
+	white := Color{255, 255, 255, 255}
+	out.text = worst(white, p) >= worst(black, p) ? white : black
+	return out
 }
 
 color_scheme_name :: proc(s: Color_Scheme) -> string {
