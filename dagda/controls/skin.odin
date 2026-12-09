@@ -216,13 +216,27 @@ skin_tokens :: proc(skin: Skin, scheme: Scheme, scale: f32 = 1, high_contrast :=
 	return v
 }
 
-// skin_palette maps a skin's tokens onto the host's window palette. It is
-// where the skin drives the host chrome. TODO(#313): when Palette gains
-// chrome_bar_surface, chrome_popup_surface and chrome_highlight_surface,
-// fill them here from t.surfaces (surface, surface_raised, and a
-// selection face), so a skin restyles menus, popups and dropdowns too.
+// skin_palette maps a skin's tokens onto the host's window palette, so
+// one skin also restyles the host chrome (#313):
+//
+//   chrome_popup_surface      surface_raised: menus, lists, tooltips and
+//                             the command palette float over the window
+//                             like dialogs, and palette_of already paints
+//                             them in the surface_raised colour.
+//   chrome_bar_surface        surface: the menu bar is a strip of window
+//                             chrome like a toolbar, in the surface colour.
+//   chrome_highlight_surface  none: the lit row is the selection colour
+//                             with selection_text on it, and no surface
+//                             role is drawn under selection_text, so a
+//                             face there could break its contrast.
+//
+// Chrome is not scaled by Tokens.scale, so the surfaces are taken as the
+// skin gives them. With high contrast the tokens have no surfaces, and
+// the host paints flat chrome at high contrast anyway.
 skin_palette :: proc(t: Tokens) -> dagda.Palette {
 	p := palette_of(t)
+	p.chrome_popup_surface = t.surfaces.surface_raised
+	p.chrome_bar_surface = t.surfaces.surface
 	return p
 }
 
@@ -304,26 +318,6 @@ role_surface :: proc(t: Tokens, s: Maybe(dagda.Surface)) -> Maybe(dagda.Surface)
 	return f
 }
 
-// role_base is the colour a role's text is measured against: the
-// surface's colour over the flat token (so a translucent or transparent
-// surface colour, as an image skin uses, falls back to the token), or the
-// token when the role has no surface.
-@(private = "package")
-role_base :: proc(flat: Color, s: Maybe(dagda.Surface)) -> Color {
-	f, ok := s.?
-	if !ok || f.color.a == 0 {
-		return flat
-	}
-	if f.color.a == 255 {
-		return f.color
-	}
-	a := f32(f.color.a) / 255
-	mix :: proc(top, under: u8, a: f32) -> u8 {
-		return u8(f32(top) * a + f32(under) * (1 - a) + 0.5)
-	}
-	return {mix(f.color.r, flat.r, a), mix(f.color.g, flat.g, a), mix(f.color.b, flat.b, a), 255}
-}
-
 // skin_fill_report refreshes what App.skin_report shows dagda verify: the
 // registered names, the active one and, for the active tokens, each
 // role's text colour against its base colour. Only apps that register a
@@ -333,18 +327,42 @@ skin_fill_report :: proc(ui: ^Ui) {
 	s := &ui.skin
 	t := ui.tokens
 	sf := t.surfaces
-	pairs := [SKIN_CONTRAST_PAIRS]sdlhost.Skin_Contrast{
-		{role = "sheet", text_token = "text", text = t.text, base = role_base(t.sheet, sf.sheet)},
-		{role = "sheet", text_token = "text_muted", text = t.text_muted, base = role_base(t.sheet, sf.sheet)},
-		{role = "surface", text_token = "text", text = t.text, base = role_base(t.surface, sf.surface)},
-		{role = "surface", text_token = "text_muted", text = t.text_muted, base = role_base(t.surface, sf.surface)},
-		{role = "surface_raised", text_token = "text", text = t.text, base = role_base(t.surface_raised, sf.surface_raised)},
-		{role = "surface_raised", text_token = "text_muted", text = t.text_muted, base = role_base(t.surface_raised, sf.surface_raised)},
-		{role = "surface_sunken", text_token = "text", text = t.text, base = role_base(t.surface_sunken, sf.surface_sunken)},
-		{role = "surface_sunken", text_token = "text_muted", text = t.text_muted, base = role_base(t.surface_sunken, sf.surface_sunken)},
-		{role = "control", text_token = "text", text = t.text, base = role_base(t.control, sf.control)},
-		{role = "control_hover", text_token = "text", text = t.text, base = role_base(t.control_hover, sf.control_hover)},
-		{role = "control_pressed", text_token = "text", text = t.text, base = role_base(t.control_pressed, sf.control_pressed)},
+	// Each role is measured at a typical size for it, scale 1, on its
+	// text box (inside the padding, clear of a bevel or rim), the way
+	// that role's text sits on it. A role with no surface is its flat
+	// colour.
+	Probe :: struct {
+		role:      string,
+		flat:      Color,
+		surface:   Maybe(dagda.Surface),
+		size:      dagda.Size,
+		text_box:  dagda.Rect,
+		muted_too: bool,
+	}
+	pad := t.pad
+	ch := t.control_h
+	probes := [?]Probe{
+		{"sheet", t.sheet, sf.sheet, {320, 200}, {pad, pad, 320 - 2 * pad, 200 - 2 * pad}, true},
+		{"surface", t.surface, sf.surface, {240, 96}, {pad, 8, 240 - 2 * pad, 80}, true},
+		{"surface_raised", t.surface_raised, sf.surface_raised, {300, 160}, {1.5 * pad, 10, 300 - 3 * pad, 140}, true},
+		{"surface_sunken", t.surface_sunken, sf.surface_sunken, {240, 40}, {pad, 8, 240 - 2 * pad, 24}, true},
+		{"control", t.control, sf.control, {120, ch}, {pad, (ch - 18) / 2, 120 - 2 * pad, 18}, false},
+		{"control_hover", t.control_hover, sf.control_hover, {120, ch}, {pad, (ch - 18) / 2, 120 - 2 * pad, 18}, false},
+		{"control_pressed", t.control_pressed, sf.control_pressed, {120, ch}, {pad, (ch - 18) / 2, 120 - 2 * pad, 18}, false},
+	}
+	pairs: [SKIN_CONTRAST_PAIRS]sdlhost.Skin_Contrast
+	n := 0
+	for pr in probes {
+		face := pr.surface.? or_else dagda.Surface{color = pr.flat}
+		base := pr.flat
+		base.a = 255
+		pairs[n] = {role = pr.role, text_token = "text", text = t.text, base = base, surface = face, size = pr.size, text_box = pr.text_box}
+		n += 1
+		if pr.muted_too {
+			pairs[n] = pairs[n - 1]
+			pairs[n].text_token, pairs[n].text = "text_muted", t.text_muted
+			n += 1
+		}
 	}
 	s.pairs = pairs
 	s.report = {

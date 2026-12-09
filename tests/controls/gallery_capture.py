@@ -101,7 +101,10 @@ def one(job):
         if want not in ids:
             problems.append(f"ID {want} is not reachable")
     for e in els:
-        if "activate" in (e.get("actions") or []) and e.get("role") != "menu.title":
+        # Menu titles, and the options of a closed dropdown list (which have
+        # no bounds until the list opens), are reached through their opener.
+        closed_option = e.get("option") is not None and e.get("drawn") is None
+        if "activate" in (e.get("actions") or []) and e.get("role") != "menu.title" and not closed_option:
             b = e["bounds"]
             if b["x"] < -0.01 or b["y"] < -0.01 or b["x"] + b["width"] > width + 0.01 or b["y"] + b["height"] > HEIGHT + 0.01 or b["width"] <= 0:
                 problems.append(f"{e['id']} ({e.get('role')}) lies outside the window: {b}")

@@ -23,7 +23,8 @@ package dagda
 // chrome_highlight from field_selection, accent from field_focus_border
 // (then focus_ring); dropdown triggers and Off toggles use the button_*
 // colours. Colours the app picks for swatches are never themed. Tooltips
-// and scrollbars keep their built-in colours.
+// and scrollbars keep their built-in colours, except that a tooltip on
+// chrome_popup_surface (#313) takes the chrome text and border colours.
 Palette :: struct {
 	background: Maybe(Color), // window clear colour of a flow (non-canvas) frame
 	letterbox:  Maybe(Color), // outside the fitted canvas
@@ -68,6 +69,18 @@ Palette :: struct {
 	// command palette and tooltips), in logical points. nil paints none.
 	// Popups are drawn inside the window, so their shadows stop at its edge.
 	popup_shadow: Maybe(Shadow),
+
+	// Appended in v0.17.0 (#313): surfaces (#312) for host chrome. nil keeps
+	// the flat chrome colours above. chrome_bar_surface paints the menu bar;
+	// chrome_popup_surface paints menus, submenus, dropdown lists, the colour
+	// picker popup, tooltips, KeyTip badges and the command palette;
+	// chrome_highlight_surface paints the hovered or keyboard row and an open
+	// or KeyTip-focused menu title. A popup surface's own shadow, when set,
+	// replaces popup_shadow for those popups. High contrast ignores all three
+	// and paints the flat colours. See docs/host-chrome.md.
+	chrome_bar_surface:       Maybe(Surface),
+	chrome_popup_surface:     Maybe(Surface),
+	chrome_highlight_surface: Maybe(Surface),
 }
 
 // Button_Style is an optional per-element look for a .Button, bound by ID

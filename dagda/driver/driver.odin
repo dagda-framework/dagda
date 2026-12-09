@@ -417,7 +417,9 @@ write_gradient :: proc(b: ^strings.Builder, frame: dagda.Frame, el: dagda.Resolv
 // write_surface adds "surface":{"state", ...} when the frame carries a
 // surface report for this element (#312). The key is omitted otherwise, so
 // an app that sets no surface keeps its previous inspect JSON. pressed_offset
-// is present only while that offset is applied. color, gradient, bevel and
+// is present only while that offset is applied. "chrome" names the Palette
+// chrome surface ("bar", "popup", "highlight") for host chrome (#313).
+// color, gradient, bevel and
 // image and shadow are present when this state has a surface of its own
 // and that part paints. shadow uses the same object as the element
 // "shadow" key.
@@ -428,6 +430,11 @@ write_surface :: proc(b: ^strings.Builder, frame: dagda.Frame, el: dagda.Resolve
 	}
 	strings.write_string(b, ",\"surface\":{\"state\":")
 	write_json_string(b, dagda.surface_state_name(rep.state))
+	if rep.chrome != .None {
+		// #313: host chrome painted by a Palette chrome surface.
+		strings.write_string(b, ",\"chrome\":")
+		write_json_string(b, dagda.chrome_surface_slot_name(rep.chrome))
+	}
 	if p, has := rep.pressed_offset.?; has {
 		strings.write_string(b, ",\"pressed_offset\":{\"x\":")
 		write_f32_exact(b, p.x)

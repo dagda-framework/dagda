@@ -11,13 +11,18 @@ import "dagda:dagda/driver"
 // can run each one and check its text contrast. The host only reads the
 // report, when it writes the final frame's audit.json.
 
-// Skin_Contrast is one role's text colour and the base colour it is
-// measured against: the role surface's colour (over the flat token when
-// translucent), or the flat token. The host computes the WCAG ratio.
+// Skin_Contrast is one role's text colour and the surface it is measured
+// on (#313's surface_text_contrast): the role's surface, or its flat
+// colour as a surface, rasterized at size (logical points, scale 1) and
+// read under text_box. base is the opaque flat token, under any pixel of
+// the surface that is not opaque.
 Skin_Contrast :: struct {
 	role:       string, // "surface", "control_hover", ...
 	text_token: string, // "text" or "text_muted"
 	text, base: dagda.Color,
+	surface:    dagda.Surface,
+	size:       dagda.Size,
+	text_box:   dagda.Rect,
 }
 
 // Skin_Report is borrowed from the app (controls.Ui fills it). names lists
@@ -34,12 +39,17 @@ Skin_Report :: struct {
 // text is (the controls never paint large text).
 SKIN_CONTRAST_REQUIRED :: 4.5
 
-// skin_contrast_ratio is the WCAG 2 ratio of the text colour, composited
-// over the base, to the base (taken as opaque).
-skin_contrast_ratio :: proc(c: Skin_Contrast) -> f64 {
-	base := to_sdl_color(c.base)
+// skin_contrast_ratio is the worst WCAG 2 ratio of the text colour to any
+// pixel of the role's surface under its text box, and that pixel. Without
+// a surface raster (an empty box) it is the ratio to the opaque base.
+skin_contrast_ratio :: proc(h: ^Host, c: Skin_Contrast) -> (ratio: f64, pixel: dagda.Color) {
+	base := c.base
 	base.a = 255
-	return contrast_ratio(composite_over(to_sdl_color(c.text), base), base)
+	if worst, px, ok := surface_text_contrast(h, c.surface, c.text, c.size, c.text_box, base, 1); ok {
+		return worst, px
+	}
+	b := to_sdl_color(base)
+	return contrast_ratio(composite_over(to_sdl_color(c.text), b), b), base
 }
 
 @(private = "file")
@@ -79,10 +89,12 @@ audit_write_skin :: proc(h: ^Host, b: ^strings.Builder) {
 		driver.write_json_string(b, c.text_token)
 		strings.write_string(b, `,"text":`)
 		write_hex(b, c.text)
+		// base is the worst surface pixel under the text box.
+		raw, px := skin_contrast_ratio(h, c)
 		strings.write_string(b, `,"base":`)
-		write_hex(b, c.base)
+		write_hex(b, px)
 		// Rounded down, so a reported 4.49 never passes as 4.5.
-		ratio := math.floor(skin_contrast_ratio(c) * 100) / 100
+		ratio := math.floor(raw * 100) / 100
 		fmt.sbprintf(b, `,"contrast":%.2f,"required":%.1f}`, ratio, SKIN_CONTRAST_REQUIRED)
 	}
 	strings.write_string(b, "]}")

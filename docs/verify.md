@@ -87,7 +87,7 @@ writes three files for the frame the run ends on:
 | --- | --- |
 | `frame.png` | the window, as `capture` returns it ([capture](capture.md)) |
 | `tree.json` | the driver tree, as `tree` returns it |
-| `audit.json` | the appearance the app actually ran with, the script's progress (`steps`, `completed`, `passed`), and per element its accessibility `role`, `name`, `interactive` and `states`, and `text_fit`: where its text is laid out, the box it can be seen in, and how far it reaches past each side; for styled text with highlights (#291), `highlights`: each painted piece's bytes, text and background colour as they meet on screen, their `contrast` and the `required` ratio |
+| `audit.json` | the appearance the app actually ran with, the script's progress (`steps`, `completed`, `passed`), and per element its accessibility `role`, `name`, `interactive` and `states`, and `text_fit`: where its text is laid out, the box it can be seen in, and how far it reaches past each side; for styled text with highlights (#291), `highlights`: each painted piece's bytes, text and background colour as they meet on screen, their `contrast` and the `required` ratio; and, when a chrome surface paints (#313), `chrome_text`: each run of text on it with its `surface`, `role`, `text`, `bounds`, `surface_bounds`, `open`, the worst `background` pixel, `contrast` and `required` |
 
 A run **passes** only when the app exits 0, all three files are there,
 the two JSON files parse, `frame.png` decodes completely (every chunk, the
@@ -110,7 +110,8 @@ report links instead.
 | `text_clipped` | the text fits its box, but the window, the canvas edge, a zoom region or a scroll viewport cuts it (`clipped_by` says which) |
 | `text_unverified` | the host cannot measure this text (rotated labels), so it is not assumed to fit |
 | `text_contrast` | highlighted text (a `Text_Style.background`, [styled-text.md](styled-text.md#highlights-background-colour)) is below WCAG AA contrast on its highlight: 4.5:1, or 3:1 for large text (24 points, or 18.66 bold). Each `seen` entry has the worst piece's `contrast`, `required`, `start` and `end` |
-| `skin_contrast` | a [skin's](skins.md) `text` or `text_muted` token is below 4.5:1 against a surface role's base colour. The finding has `"skin":{"name","role","text_token"}` and `"element":null`; each `seen` entry has `contrast`, `required`, `text` and `base` |
+| `text_contrast` (chrome) | text the host paints on a chrome surface (`Palette.chrome_*_surface`, [host-chrome.md](host-chrome.md#contrast)) is below 4.5:1 against some pixel of the surface under it, after the bevel and with images as drawn. Closed menu-bar menus are measured at the size they open at. `seen` has `contrast` and `required` |
+| `skin_contrast` | a [skin's](skins.md) `text` or `text_muted` token is below 4.5:1 on some pixel of a surface role's surface under its text box (`surface_text_contrast`, #313). The finding has `"skin":{"name","role","text_token"}` and `"element":null`; each `seen` entry has `contrast`, `required`, `text` and `base` (the worst surface pixel) |
 
 The host measures text with the same geometry it paints it with
 (`label_draw`, `button_draw`, the editable field layouts and, for rich text,

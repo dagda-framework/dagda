@@ -147,8 +147,118 @@ DAGDA_APPEARANCE_SCHEME=light ./build/themed-chrome --palette none --snap build/
 - the same pixels on a software renderer;
 - that the audit's font, inset, chevron box and painted ink agree for narrow styled and unstyled dropdown and picker triggers.
 
+## Surfaces on host chrome (#313)
+
+The chrome colours above are flat. Three more palette fields paint host
+chrome with a [surface](surfaces.md) instead: a colour, gradient, image,
+bevel and shadow, the same painter buttons and canvas shapes use.
+
+| Palette field | Paints |
+| --- | --- |
+| `chrome_bar_surface` | the menu bar strip |
+| `chrome_popup_surface` | menus and submenus, dropdown lists, the colour picker popup, tooltips, KeyTip badges and the command palette |
+| `chrome_highlight_surface` | the hovered or keyboard row of a menu, submenu, list or the command palette, the picker's "More colours..." row, and an open or KeyTip-focused menu title |
+
+```odin
+s.palette.chrome_bar_surface = dagda.Surface{
+    color    = {236, 222, 194, 255},
+    gradient = dagda.Gradient{kind = .Linear, angle_degrees = 90, stops = s.bar_stops[:]},
+}
+s.palette.chrome_popup_surface = dagda.Surface{
+    color  = {252, 245, 230, 255},
+    image  = dagda.Surface_Image{id = PAPER, fit = .Tile},
+    bevel  = dagda.Bevel{light = {255, 255, 255, 255}, dark = {196, 170, 130, 255}, width = 2},
+    shadow = dagda.Shadow{offset = {0, 4}, blur = 10, color = {60, 40, 20, 90}},
+}
+```
+
+- **Unset keeps the flat colours.** A nil field paints exactly what the
+  `chrome_*` colours paint, so an app that sets none of them captures
+  byte-identically.
+- **High contrast wins.** While the system asks for high contrast
+  (`System_Appearance.contrast == .High`), all three are ignored and the
+  flat chrome colours paint.
+- **What stays flat.** Borders, separators, the selected mark, check
+  marks, submenu arrows, the palette's search field and the picker's
+  swatches, fields and OK/Cancel keep their colours. Text keeps the chrome
+  text colours (`chrome_text`, `chrome_highlight_text`). The spelling menu
+  is not themed and keeps its look.
+- **Tooltips and KeyTip badges** have fixed colours of their own. While a
+  popup surface paints them they take the chrome text colour and the popup
+  border colour instead, so text matches the other popups on the same
+  surface.
+- **The popup shadow.** `Palette.popup_shadow` still paints under every
+  popup. A popup surface that sets its own `shadow` replaces it for the
+  popups it paints, and an explicit shadow that paints nothing (alpha 0)
+  removes it. KeyTip badges have no shadow. The bar's and the highlight's
+  `shadow` are not painted.
+- **Square, at the chrome's own size.** Chrome rectangles have no corner
+  radius. Images are laid out in the rectangle being painted (a tiled
+  texture starts at each popup's top-left), at 1× and 2× in device pixels,
+  so software and GPU renderers produce the same pixels.
+
+The driver reports the active chrome surface on the chrome elements it
+lists, in the same `surface` object buttons use, with `"chrome"` naming
+the slot:
+
+```json
+{"role":"format.clear","text":"Clear Formatting",
+ "surface":{"state":"normal","chrome":"popup","color":{...},"bevel":{...},"image":{...},"shadow":{...}}}
+```
+
+Menu titles report `bar` (or `highlight` while open or KeyTip-focused),
+rows of open menus, submenus and lists report `popup` or, on the lit
+row, `highlight`, and the swatches of an open picker report `popup`.
+Nothing is added while no chrome surface paints, or at high contrast.
+
+### Contrast
+
+Text on a chrome surface must keep 4.5:1 (3:1 for 24-point text).
+`dagda verify` ([verify.md](verify.md)) measures it on the surface, not
+on its base colour: the host rasterizes the surface at the size it
+paints it (after the bevel, with an image as drawn in its fit mode) and
+takes the worst contrast between the text colour and every surface pixel
+under the text's box. It measures every run of text painted on a chrome
+surface in the final frame, and the rows of each closed menu-bar menu at
+the size the menu opens at, so a run that never opens a menu still
+checks them. Inert items and shortcuts are not measured.
+
+`sdlhost.surface_text_contrast` is the measurement:
+
+```odin
+surface_text_contrast :: proc(
+    h: ^Host, surf: dagda.Surface, text: dagda.Color,
+    size: dagda.Size,        // the surface rectangle, logical points
+    text_bounds: dagda.Rect, // the text box, from the rectangle's top-left
+    backdrop: dagda.Color = {0, 0, 0, 255}, // under translucent pixels
+    scale: f32 = 1,          // device pixels per point
+) -> (worst: f64, worst_pixel: dagda.Color, ok: bool)
+```
+
+### Example and tests
+
+`examples/chrome-surfaces` has a gradient bar, a tiled paper popup with a
+bevel and its own shadow, and a bevelled gradient highlight. `--surfaces
+none` paints the same palette flat, and `-define:CHROME_LOW_CONTRAST=true`
+darkens the texture so `dagda verify` fails.
+
+```sh
+./scripts/odin.sh build examples/chrome-surfaces -collection:dagda=. -out:build/chrome-surfaces
+./build/chrome-surfaces
+SDL_VIDEODRIVER=dummy python3 examples/chrome-surfaces/tests/e2e_chrome_surfaces.py
+```
+
+The e2e test captures an open menu with its submenu, a dropdown list, the
+colour picker, a tooltip, KeyTips and the command palette at 1× (and 2×
+on a high-density display), checks the surface pixels, the driver report
+and the audit's contrast, that `--surfaces none` and high contrast paint
+flat, GPU parity in the surface regions, and that `dagda verify` fails
+the low-contrast build. `dagda/sdlhost/chrome_surface_test.odin` checks
+the pixels at 1× and 2× on the software renderer, high contrast, the
+shadow rule, the driver report, the audit and `surface_text_contrast`.
+
 ## Limits
 
-- Tooltips and scrollbars keep their built-in colours.
+- Tooltips and scrollbars keep their built-in colours (a tooltip takes the chrome text and border colours only while a popup surface paints it).
 - The system accent colour is not used. The built-in light chrome uses a fixed blue, the dark set its original colours. An app that wants the system accent can set `accent` from `system_appearance().accent`.
 - Disabled menu items and dropdown options keep a derived inert colour. Disabled buttons and triggers can be styled with `Button_Style.disabled_*` and `Palette.button_disabled_*` ([Disabled buttons](disabled-buttons.md)); `dagda/controls` tokens do not set them yet.

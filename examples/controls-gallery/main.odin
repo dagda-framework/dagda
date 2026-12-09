@@ -133,6 +133,10 @@ Model :: struct {
 	// The skins page (skins.odin).
 	art:         Skin_Art,
 	skins:       [4]controls.Skin, // borrowed by the Ui (set_skins)
+	// A dropdown on the skins page opens a host chrome popup (#313).
+	dropdowns:   [1]dagda.Dropdown,
+	size_opts:   [3]dagda.Dropdown_Option,
+	skin_size:   int,
 	skin_check:  dagda.Toggle_State,
 	skin_switch: bool,
 	skin_slider: f32,
@@ -162,6 +166,7 @@ model_init :: proc(m: ^Model) {
 	m.skin_check = .On
 	m.skin_switch = true
 	m.skin_slider = 60
+	m.skin_size = 1
 	field_set(&m.skin_field, "Quarterly review")
 }
 
@@ -186,6 +191,7 @@ canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 		size = {960, 640}
 	}
 	controls.ui_begin(ui, size)
+	m.dropdowns[0] = {}
 	// The gallery's own chrome stays at 100%; --scale applies to the entry.
 	theme(m, 1)
 	t := ui.tokens
@@ -666,6 +672,8 @@ main :: proc() {
 		on_focus_change = on_focus_change,
 		text_edit  = {on_commit = on_commit},
 		images     = m.art.images[:],
+		dropdowns  = m.dropdowns[:],
+		on_dropdown = on_dropdown,
 	}
 	controls.attach(&m.ui, &app)
 	os.exit(sdlhost.run(app, opts))

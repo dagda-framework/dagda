@@ -712,9 +712,9 @@ run_one :: proc(s: ^State, ti: int, c: Config) {
 }
 
 // check_skin (#314): the text colours of the skin this run painted in,
-// against each surface role's base colour, must meet WCAG AA. The base is
-// the role surface's colour (over the flat token when translucent), or the
-// flat token.
+// on each surface role, must meet WCAG AA. The host measures them with
+// surface_text_contrast (#313): the worst pixel of the role's surface (its
+// flat colour when it has none) under a typical text box.
 check_skin :: proc(s: ^State, ri: int, audit: json.Value) {
 	run := s.runs[ri]
 	if len(run.config.skin) == 0 {
@@ -731,7 +731,7 @@ check_skin :: proc(s: ^State, ri: int, audit: json.Value) {
 		if len(f.message) == 0 {
 			f.skin = {run.config.skin, role, token}
 			f.role = role
-			f.message = fmt.aprintf("skin %q: %s on the %s role is below WCAG AA contrast against the role's base colour", run.config.skin, token, role)
+			f.message = fmt.aprintf("skin %q: %s on the %s role is below WCAG AA contrast on the role's surface", run.config.skin, token, role)
 		}
 		append(&f.seen, Seen{run = ri, contrast = num(c["contrast"]), required = num(c["required"]), text = str(c["text"]), base = str(c["base"])})
 	}
@@ -987,6 +987,20 @@ check_audit :: proc(s: ^State, ri: int, audit: json.Value, tree: json.Value) {
 			f.message = fmt.aprintf("%s has no accessible name", str(a["role"]))
 			append(&f.seen, Seen{run = ri})
 		}
+	}
+	// Text on a chrome surface (#313): the host measured the text colour
+	// against every surface pixel under it (surface_text_contrast).
+	for v in arr(obj(audit)["chrome_text"]) {
+		c := obj(v)
+		if num(c["contrast"]) >= num(c["required"]) {
+			continue
+		}
+		key := fmt.aprintf("chrome:%s:%s:%s", str(c["surface"]), str(c["role"]), str(c["text"]))
+		f := finding(s, .Text_Contrast, run.test, key, c, nil)
+		if len(f.message) == 0 {
+			f.message = fmt.aprintf("text on the chrome %s surface is hard to read: its colour is below WCAG AA contrast on part of the surface", str(c["surface"]))
+		}
+		append(&f.seen, Seen{run = ri, contrast = num(c["contrast"]), required = num(c["required"])})
 	}
 }
 
@@ -1368,7 +1382,11 @@ summary_text :: proc(s: ^State, built: bool) -> string {
 			}
 			if f.check == .Text_Contrast {
 				sn := f.seen[0]
-				fmt.sbprintf(&b, "  contrast %.2f:1 where %.1f:1 is required, bytes %d..%d\n", sn.contrast, sn.required, sn.range[0], sn.range[1])
+				if strings.has_prefix(f.key, "chrome:") {
+					fmt.sbprintf(&b, "  contrast %.2f:1 where %.1f:1 is required\n", sn.contrast, sn.required)
+				} else {
+					fmt.sbprintf(&b, "  contrast %.2f:1 where %.1f:1 is required, bytes %d..%d\n", sn.contrast, sn.required, sn.range[0], sn.range[1])
+				}
 			}
 			if f.check == .Skin_Contrast {
 				sn := f.seen[0]

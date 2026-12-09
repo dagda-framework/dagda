@@ -416,7 +416,7 @@ audit_is_interactive :: proc(n: Resolved_A11y_Node) -> bool {
 	return n.can_activate || n.is_toggle || .Editable in n.states || .Focusable in n.states
 }
 
-@(private = "file")
+@(private = "package")
 audit_write_rect :: proc(b: ^strings.Builder, r: dagda.Rect) {
 	strings.write_string(b, "{\"x\":")
 	driver.write_f32_exact(b, r.x)
@@ -586,7 +586,9 @@ write_audit :: proc(h: ^Host, b: ^strings.Builder, script: ^Final_Script_Status 
 			strings.write_byte(b, '}')
 		}
 	}
-	strings.write_string(b, "]}\n")
+	strings.write_byte(b, ']')
+	audit_write_chrome_text(h, b) // #313
+	strings.write_string(b, "}\n")
 	return true
 }
 

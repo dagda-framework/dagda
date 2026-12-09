@@ -74,6 +74,10 @@ Surface_Report :: struct {
 	pressed_offset: Maybe(Point),
 	has_surface:    bool,
 	surface:        Surface,
+	// Appended in v0.17.0 (#313): which chrome surface paints under a host
+	// chrome element (a menu title, menu item, dropdown option or swatch);
+	// .None for buttons and canvas shapes.
+	chrome:         Chrome_Surface_Slot,
 }
 
 // bevel_valid reports a bevel the painter will draw.

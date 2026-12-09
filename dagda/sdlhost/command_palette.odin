@@ -1126,7 +1126,10 @@ palette_draw :: proc(h: ^Host, scale_x, scale_y: f32) {
 		sdl.SetRenderDrawColor(r, c.r, c.g, c.b, c.a)
 		sdl.RenderFillRect(r, &px)
 	}
-	fill(r, panel, ch.popup, scale_x, scale_y)
+	panel_surface := chrome_surface_fill(h, .Popup, .Palette, 0, panel, scale_x, scale_y, clip) // #313
+	if !panel_surface {
+		fill(r, panel, ch.popup, scale_x, scale_y)
+	}
 
 	// The search field: query, then any preedit underlined, then the caret.
 	f := palette_field_rect(h)
@@ -1171,8 +1174,12 @@ palette_draw :: proc(h: ^Host, scale_x, scale_y: f32) {
 			continue
 		}
 		lit := i == p.highlighted
+		row_surface := false
 		if lit {
-			fill(r, rr, ch.highlight, scale_x, scale_y)
+			row_surface = chrome_surface_fill(h, .Highlight, .Palette_Row, 0, rr, scale_x, scale_y, clip) // #313
+			if !row_surface {
+				fill(r, rr, ch.highlight, scale_x, scale_y)
+			}
 		}
 		text_col := e.enabled ? (lit ? ch.highlight_text : ch.text) : ch.inert_text
 		key_col := lit ? ch.highlight_shortcut : ch.shortcut
@@ -1194,6 +1201,10 @@ palette_draw :: proc(h: ^Host, scale_x, scale_y: f32) {
 			right = kx - 16
 		}
 		label_w := max(right - (rr.x + indent), 0)
+		if e.enabled && (row_surface || (!lit && panel_surface)) {
+			chrome_note_text(h, lit ? .Highlight : .Popup, "palette.row", 0, e.label, lit ? rr : panel,
+				chrome_text_rect(h, e.label, rr.x + indent, ry, label_w, pm.font_px, pm.face), pm.font_px, text_col)
+		}
 		menu_draw_fitted_label(&h.font, r, e.label, rr.x + indent, ry, label_w, text_col, scale_x, scale_y, &clip, px = pm.font_px, face = pm.face)
 		// After the label, dimmed: the reason a row is disabled, or detail.
 		extra := !e.enabled && len(e.reason) > 0 ? e.reason : e.detail

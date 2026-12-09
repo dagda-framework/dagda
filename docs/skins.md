@@ -109,17 +109,28 @@ return true // rebuild: every control paints in the skin
 - `set_theme` and `follow_system` keep working as before. They pick the
   variant of the current skin.
 
-`skin_palette(tokens)` builds the window palette from a skin's tokens.
-Today it is `palette_of`, so the sheet, unstyled labels and buttons, fields,
-menus and popups take the skin's colours. The host chrome's own surfaces
-(menus and popups with gradients or images) come with #313.
+`skin_palette(tokens)` builds the window palette from a skin's tokens:
+`palette_of` (so the sheet, unstyled labels and buttons, fields, menus and
+popups take the skin's colours) plus the host chrome surfaces
+([host-chrome.md](host-chrome.md#surfaces-on-host-chrome-313), #313):
+
+| Palette field | Skin role | Why |
+| --- | --- | --- |
+| `chrome_popup_surface` | `surface_raised` | menus, lists, tooltips, KeyTips and the command palette float over the window like dialogs, and `palette_of` already gives them the `surface_raised` colour |
+| `chrome_bar_surface` | `surface` | the menu bar is window chrome like a toolbar, in the `surface` colour |
+| `chrome_highlight_surface` | none (flat) | the lit row is `selection` with `selection_text` on it, and no surface role is drawn under `selection_text`, so a face there could break its contrast |
+
+Chrome is not scaled by the UI scale, so these surfaces are used as the
+skin gives them. A role surface's `shadow` on `surface_raised` replaces
+`popup_shadow` under popups. With the default skin, and at high contrast,
+the three fields stay `nil` and the chrome paints flat.
 
 ## High contrast
 
 With the system's high-contrast preference on (#170), `set_theme(...,
 high_contrast = true)` and `follow_system`, every skin falls back to the
 built-in high-contrast flat tokens: `tokens(scheme, scale, true)`, with no
-surfaces. The scheme is the variant's, so a dark-only skin stays dark.
+surfaces, and flat host chrome. The scheme is the variant's, so a dark-only skin stays dark.
 
 ## Checking a skin with `dagda verify`
 
@@ -147,12 +158,24 @@ then checks widths, text scales and accessibility as usual, and adds
 `surface_raised` and `surface_sunken`, and `text` on `control`,
 `control_hover` and `control_pressed`, must reach 4.5:1 (WCAG AA).
 
-For now the contrast is measured against each role's **base colour**: the
-surface's `color` (composited over the flat token when it is translucent),
-or the flat token when the role has no surface. An image surface usually
-leaves `color` transparent, so its contrast is measured against the flat
-token. Set that token to the image's dominant colour. Measuring the
-rasterized surface itself under the text is planned with #313.
+The contrast is measured **on the surface**, with
+`sdlhost.surface_text_contrast` (#313, [host-chrome.md](host-chrome.md#contrast)):
+the host rasterizes each role's surface (gradient, image in its fit mode,
+bevel) at a typical size for the role, and takes the worst contrast between
+the text colour and every surface pixel under a typical text box: inside
+the padding, so a bevel or a nine-slice rim is not under the text. A role
+with no surface is measured on its flat colour. Pixels of the surface that
+are not opaque are measured over the role's flat token.
+
+| Role | Size (points) | Text box |
+| --- | --- | --- |
+| `sheet` | 320 × 200 | inset by `pad` |
+| `surface` | 240 × 96 | `pad` from the sides, 8 from the top, 80 tall |
+| `surface_raised` | 300 × 160 | 1.5 × `pad` from the sides, 10 from the top, 140 tall |
+| `surface_sunken` | 240 × 40 | `pad` from the sides, 8 from the top, 24 tall |
+| `control`, `control_hover`, `control_pressed` | 120 × `control_h` | `pad` from the sides, 18 tall, centred |
+
+`base` in the audit and the report is the worst pixel found.
 
 ## The gallery's skins page
 

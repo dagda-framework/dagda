@@ -1,6 +1,7 @@
 #+test
 package controls
 
+import "core:fmt"
 import "core:testing"
 import "dagda:dagda"
 import "dagda:dagda/sdlhost"
@@ -80,7 +81,7 @@ test_default_skin_is_the_builtin_tokens :: proc(t: ^testing.T) {
 	testing.expect_value(t, f.ui.tokens.sheet, tokens(.Dark, 1.5, true).sheet)
 	testing.expect_value(t, f.ui.tokens.scale, f32(1.5))
 	testing.expect(t, f.ui.tokens.high_contrast)
-	testing.expect_value(t, f.ui.palette, palette_of(tokens(.Dark, 1.5, true)))
+	testing.expect_value(t, fmt.tprint(f.ui.palette), fmt.tprint(palette_of(tokens(.Dark, 1.5, true))))
 	testing.expect_value(t, current_skin(&f.ui), DEFAULT_SKIN)
 	testing.expect_value(t, len(f.ui.skin.report.names), 0)
 	app: sdlhost.App
@@ -145,7 +146,7 @@ test_set_skins_validates_and_borrows :: proc(t: ^testing.T) {
 	// An empty table removes every skin and the report.
 	set_skins(&f.ui, nil)
 	testing.expect_value(t, len(f.ui.skin.report.names), 0)
-	testing.expect_value(t, f.ui.palette, palette_of(tokens(.Light)))
+	testing.expect_value(t, fmt.tprint(f.ui.palette), fmt.tprint(palette_of(tokens(.Light))))
 }
 
 // Both variants follow the scheme; one variant serves both; high
@@ -275,13 +276,59 @@ test_skin_report_for_verify :: proc(t: ^testing.T) {
 	for c in r.contrast {
 		switch c.role {
 		case "surface":
+			// The role's own surface, over its flat token.
 			testing.expect_value(t, c.base, dagda.Color{9, 9, 9, 255})
+			_, has_image := c.surface.image.?
+			testing.expect(t, has_image)
 		case "control":
-			testing.expect_value(t, c.base, dagda.Color{200, 200, 200, 255})
+			testing.expect_value(t, c.surface.color, dagda.Color{200, 200, 200, 255})
 			testing.expect_value(t, c.text, dagda.Color{1, 2, 3, 255})
+			testing.expect_value(t, c.size, dagda.Size{120, 32})
 		}
 	}
-	testing.expect_value(t, role_base({0, 0, 0, 255}, dagda.Surface{color = {255, 255, 255, 128}}), dagda.Color{128, 128, 128, 255})
+	// A role without a surface is measured on its flat colour.
+	set_skins(&f.ui, nil)
+	f.skins[0] = {name = "plain", light = tokens(.Light)}
+	set_skins(&f.ui, f.skins[:1])
+	use_skin(&f.ui, "plain")
+	for c in f.ui.skin.report.contrast {
+		if c.role == "sheet" {
+			testing.expect_value(t, c.surface.color, tokens(.Light).sheet)
+			_, g := c.surface.gradient.?
+			testing.expect(t, !g)
+		}
+	}
+}
+
+// The skin drives the host chrome (#313): popups take surface_raised and
+// the bar surface; the highlight and the default skin stay flat.
+@(test)
+test_skin_drives_chrome_surfaces :: proc(t: ^testing.T) {
+	f := new(Skin_Fixture)
+	defer free(f)
+	testing.expect(t, ui_init(&f.ui, .Light))
+	defer ui_destroy(&f.ui)
+	f.skins[0] = bevel_skin()
+	set_skins(&f.ui, f.skins[:1])
+	testing.expect(t, !dagda.palette_has_chrome_surface(f.ui.palette))
+	use_skin(&f.ui, "bevel")
+	pop, ok := f.ui.palette.chrome_popup_surface.?
+	testing.expect(t, ok)
+	testing.expect_value(t, pop.color, dagda.Color{200, 200, 200, 255})
+	b, _ := pop.bevel.?
+	testing.expect_value(t, b.width, f32(2))
+	_, bar := f.ui.palette.chrome_bar_surface.?
+	testing.expect(t, bar)
+	_, hl := f.ui.palette.chrome_highlight_surface.?
+	testing.expect(t, !hl)
+	// Chrome is not scaled with the UI scale.
+	set_theme(&f.ui, .Light, 2)
+	pop, _ = f.ui.palette.chrome_popup_surface.?
+	b, _ = pop.bevel.?
+	testing.expect_value(t, b.width, f32(2))
+	// High contrast keeps flat chrome.
+	set_theme(&f.ui, .Light, 1, true)
+	testing.expect(t, !dagda.palette_has_chrome_surface(f.ui.palette))
 }
 
 // DAGDA_SKIN pins a skin by name once set_skins gives it; use_skin still

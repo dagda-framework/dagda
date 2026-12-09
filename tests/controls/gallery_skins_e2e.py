@@ -14,6 +14,12 @@
     per skin, then a window capture matches a fresh --snap of that skin in
     the content area, so every control (the chrome's entry list too)
     restyled in the frame after the invoke, without reopening the window.
+  * The skin drives the host chrome (#313): with the page's size dropdown
+    open, the list is painted with the skin's surface_raised (bevel and
+    gradient, nine-slice card art), the tree reports "chrome":"popup" on
+    its rows, the lit row stays the flat selection colour, and the
+    default skin paints flat chrome. The audit measures that text on the
+    surface.
   * GPU parity (cocoa/metal on macOS, offscreen/opengl elsewhere) is exact
     at 1x and 2x inside regions the surface raster paints: the sheet, the
     Save button's face clear of its label, the field's face clear of its
@@ -24,6 +30,7 @@ Usage: python3 tests/controls/gallery_skins_e2e.py   (builds what it needs)
 """
 
 import json
+import math
 import os
 import platform
 import runpy
@@ -203,6 +210,22 @@ def gpu_parity(gallery, tmp, shots):
                         if g.at(x, y) != s.at(x, y):
                             bad = bad or (x, y, g.at(x, y), s.at(x, y))
             check(f"{name} {skin} {scale}x: surface regions match software exactly", bad is None, bad)
+            # The open dropdown: its popup surface strips (#313 chrome).
+            cap, err = open_dropdown(gallery, tmp, skin, scale, gpu, f"gpu-dd-{skin}-{scale}")
+            soft = shots.get(("dropdown", skin, scale))
+            if cap is None or soft is None:
+                check(f"{name} {skin} {scale}x: dropdown frame", False, err)
+                continue
+            g, s = cap[0], soft[0]
+            strips = chrome_strips(soft[2])
+            n, bad = 0, None
+            for x0, y0, x1, y1 in strips:
+                for y in range(y0, y1):
+                    for x in range(x0, x1):
+                        n += 1
+                        if g.at(x, y) != s.at(x, y):
+                            bad = bad or (x, y, g.at(x, y), s.at(x, y))
+            check(f"{name} {skin} {scale}x: chrome popup surface matches software exactly ({n} pixels)", bad is None and n > 0, bad)
             done.append(f"{skin} {scale}x")
     return f"exact {name} parity: {', '.join(done)}" if done else f"no GPU parity on this host ({name})"
 
@@ -246,6 +269,78 @@ def live_switch(gallery, client, tmp, shots):
         proc.wait(timeout=10)
 
 
+DROPDOWN = {"steps": [
+    {"click": {"role": "skins.size"}},
+    {"key": "down"},
+    {"wait": {"role": "skins.size.option", "text": "Size 18", "drawn": {}}},
+]}
+SELECTION = {"default": (0xDB, 0xE7, 0xFE), "flat": (0xCC, 0xED, 0xE9), "bevelled": (0x00, 0x00, 0x80), "textured": (0xE9, 0xD3, 0xA6)}
+
+
+def open_dropdown(gallery, tmp, skin, scale, env, name):
+    """The final frame with the size dropdown open: (img, tree, audit), or
+    None when this renderer cannot run here."""
+    script = tmp / "dropdown.json"
+    script.write_text(json.dumps(DROPDOWN))
+    out = tmp / name
+    e = dict(os.environ, **env)
+    e.pop("DAGDA_SKIN", None)
+    run = subprocess.run([str(gallery), "--entry", ENTRY, "--skin", skin, "--theme", "light", "--scale", str(scale),
+                          "--size", f"{WIDTH[scale]}x{H}", "--final-frame", str(out), "--script", str(script)],
+                         env=e, capture_output=True, text=True, timeout=90)
+    if run.returncode != 0 or not (out / "frame.png").exists():
+        return None, run.stderr.strip()[-300:]
+    return (Img(out / "frame.png"), json.loads((out / "tree.json").read_text()), json.loads((out / "audit.json").read_text())), ""
+
+
+def chrome_strips(audit):
+    """Strips of the popup surface just above and below each open text
+    (inside its edges): only the surface raster paints there."""
+    out = []
+    for c in audit.get("chrome_text", []):
+        if not c["open"]:
+            continue
+        t, sb = c["bounds"], c["surface_bounds"]
+        x0, x1 = max(t["x"], sb["x"] + 3), min(t["x"] + t["width"], sb["x"] + sb["width"] - 3)
+        out.append((x0, max(t["y"] - 5, sb["y"] + 3), x1, t["y"] - 1))
+        out.append((x0, t["y"] + t["height"] + 4, x1, min(t["y"] + t["height"] + 8, sb["y"] + sb["height"] - 3)))
+    return [(math.ceil(a), math.ceil(b), math.ceil(c), math.ceil(d)) for a, b, c, d in out if c > a and d > b]
+
+
+def check_chrome(cap, skin, scale):
+    img, tree, audit = cap
+    tag = f"{skin} {scale}x dropdown"
+    rows = {e["text"]: e for e in tree["elements"] if e["role"] == "skins.size.option"}
+    check(f"{tag}: the list is open", sorted(rows) == ["Size 12", "Size 14", "Size 18"], sorted(rows))
+    lit = rows["Size 18"]["bounds"]
+    hl = img.at(lit["x"] + lit["width"] - 6, lit["y"] + lit["height"] / 2)
+    check(f"{tag}: the lit row is the flat selection colour", hl == SELECTION[skin] and "surface" not in rows["Size 18"], (hl, rows["Size 18"].get("surface")))
+    texts = [c for c in audit.get("chrome_text", []) if c["open"]]
+    if skin == "default":
+        check(f"{tag}: flat chrome, no chrome surface", all("surface" not in r for r in rows.values()) and not texts,
+              [r.get("surface") for r in rows.values()])
+        b = rows["Size 12"]["bounds"]
+        check(f"{tag}: popup is the surface_raised token", img.at(b["x"] + b["width"] - 6, b["y"] + 4) == (255, 255, 255), img.at(b["x"] + b["width"] - 6, b["y"] + 4))
+        return
+    pops = [rows[t].get("surface", {}) for t in ("Size 12", "Size 14")]
+    check(f"{tag}: rows report the popup chrome surface", all(p.get("chrome") == "popup" for p in pops), pops)
+    check(f"{tag}: the audit measures its text on the surface", len(texts) >= 2 and all(c["surface"] == "popup" and c["contrast"] >= 4.5 for c in texts),
+          [(c["text"], c["surface"], c.get("contrast")) for c in texts])
+    sb = texts[0]["surface_bounds"]
+    x, y, w, h = sb["x"], sb["y"], sb["width"], sb["height"]
+    mid = img.at(x + w - 8, y + 4 + 2)
+    if skin == "flat":
+        check(f"{tag}: flat raised surface", pops[0]["color"] == {"r": 255, "g": 255, "b": 255, "a": 255} and "shadow" in pops[0], pops[0])
+    elif skin == "bevelled":
+        check(f"{tag}: raised bevel inside the popup", img.at(x + 1, y + h / 2) == (255, 255, 255) and img.at(x + w / 2, y + h - 2) == (0x40, 0x40, 0x40),
+              (img.at(x + 1, y + h / 2), img.at(x + w / 2, y + h - 2)))
+        check(f"{tag}: gradient popup face", near(img.at(x + w - 8, y + h / 2), (0xD4, 0xD0, 0xC8), 6) and "gradient" in pops[0], img.at(x + w - 8, y + h / 2))
+    elif skin == "textured":
+        check(f"{tag}: nine-slice card art (gold inner line, paper face)", img.at(x + 1, y + h / 2) == (0xC9, 0xA8, 0x6A) and mid == (0xF6, 0xF0, 0xE1),
+              (img.at(x + 1, y + h / 2), mid))
+        check(f"{tag}: tree names the card image", pops[0]["image"]["fit"] == "nine_slice", pops[0])
+
+
 def main():
     with tempfile.TemporaryDirectory(prefix="dagda-skins-e2e-") as td:
         tmp = Path(td)
@@ -259,6 +354,14 @@ def main():
                 check_skin(img, tree, skin, scale)
                 shots[(skin, scale)] = (img, tree)
         live_switch(gallery, client, tmp, shots)
+        soft = dict(SDL_VIDEODRIVER="dummy", SDL_RENDER_DRIVER="software", SDL_AUDIODRIVER="dummy")
+        for skin in SKINS:
+            for scale in (1, 2):
+                cap, err = open_dropdown(gallery, tmp, skin, scale, soft, f"dd-{skin}-{scale}")
+                check(f"{skin} {scale}x: the dropdown script runs", cap is not None, err)
+                if cap:
+                    check_chrome(cap, skin, scale)
+                    shots[("dropdown", skin, scale)] = cap
         note = gpu_parity(gallery, tmp, shots)
         print(f"gallery_skins_e2e: {note}")
     print(f"{len(FAILS)} failed" if FAILS else "all passed")

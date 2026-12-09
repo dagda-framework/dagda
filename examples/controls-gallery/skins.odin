@@ -299,6 +299,17 @@ build_skins :: proc(m: ^Model, entry: int, r: dagda.Rect) {
 		controls.slider(ui, {cid(entry, 14), "skins.slider"}, {r.x, y, w, h}, m.skin_slider, 0, 100)
 		y += h + g
 	}
+	// A list dropdown: its open list is host chrome, painted with the
+	// skin's chrome surfaces (skin_palette).
+	if fits(y, h, bottom) {
+		sizes := SIZE_TEXTS
+		controls.button(ui, {SIZE_BUTTON_ID(entry), "skins.size"}, {r.x, y, (w - g) / 2, h}, sizes[m.skin_size])
+		for &o, i in m.size_opts {
+			o = {info = {cid(entry, 31 + i), "skins.size.option"}, text = sizes[i]}
+		}
+		m.dropdowns[0] = {id = SIZE_BUTTON_ID(entry), kind = .List, options = m.size_opts[:], selected = cid(entry, 31 + m.skin_size)}
+		y += h + g
+	}
 	if two {
 		y = top
 	}
@@ -311,6 +322,29 @@ build_skins :: proc(m: ^Model, entry: int, r: dagda.Rect) {
 	if fits(y, ph, bottom) {
 		pane(ui, cid(entry, 16), {x2, y, w, ph}, "A panel")
 	}
+}
+
+SIZE_TEXTS :: [3]string{"Size 12", "Size 14", "Size 18"}
+
+SIZE_BUTTON_ID :: proc(entry: int) -> dagda.Object_Id {
+	return cid(entry, 30)
+}
+
+// on_dropdown takes a size from the skins page's dropdown.
+on_dropdown :: proc(user_data: rawptr, choice: sdlhost.Dropdown_Choice) -> sdlhost.Dropdown_Result {
+	m := (^Model)(user_data)
+	if choice.kind != .Option {
+		return .Refused
+	}
+	for i in 0 ..< len(m.size_opts) {
+		if choice.option_id == cid(m.entry, 31 + i) {
+			m.skin_size = i
+			sizes := SIZE_TEXTS
+			set_status(m, "%s", sizes[i])
+			return .Accepted
+		}
+	}
+	return .Refused
 }
 
 SKIN_ROLES :: [len(SKIN_NAMES)]string{"gallery.skin.default", "gallery.skin.flat", "gallery.skin.bevelled", "gallery.skin.textured"}
