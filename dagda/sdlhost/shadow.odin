@@ -178,6 +178,7 @@ shadow_kind_paints :: proc(kind: dagda.Element_Kind) -> bool {
 @(private = "package")
 host_resolve_shadows :: proc(h: ^Host) -> bool {
 	clear(&h.shadows)
+	h.canvas_shadow_count = 0
 	h.frame.shadows = nil
 	for g, i in h.app.graphics {
 		sh, ok := graphic_resolved_shadow(g)
@@ -204,6 +205,7 @@ host_resolve_shadows :: proc(h: ^Host) -> bool {
 			return false
 		}
 	}
+	h.canvas_shadow_count = len(h.shadows)
 	if len(h.shadows) > 0 {
 		h.frame.shadows = h.shadows[:]
 	}

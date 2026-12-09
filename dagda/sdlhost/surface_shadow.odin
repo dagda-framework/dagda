@@ -202,17 +202,26 @@ button_shadow_batch_scan :: proc(h: ^Host, el: dagda.Resolved_Element, sx, sy: f
 // with the surface reports. Both frames share the host array.
 @(private = "package")
 host_refresh_button_shadows :: proc(h: ^Host) {
-	n := 0
-	for entry in h.shadows {
-		el, found := dagda.find(h.frame, entry.id)
-		if found && el.kind == .Button {
-			continue
-		}
-		h.shadows[n] = entry
-		n += 1
+	// Drop the button shadows from the last refresh; the canvas shadows
+	// host_resolve_shadows collected stay at the front.
+	had_buttons := len(h.shadows) > h.canvas_shadow_count
+	if had_buttons {
+		_ = resize(&h.shadows, h.canvas_shadow_count)
 	}
-	if n != len(h.shadows) {
-		_ = resize(&h.shadows, n)
+	// Apps whose button styles carry no surface shadow skip the walk.
+	any_shadow := false
+	for entry in h.button_styles {
+		if button_style_has_surface_shadow(entry.style) {
+			any_shadow = true
+			break
+		}
+	}
+	if !any_shadow {
+		if had_buttons {
+			h.frame.shadows = len(h.shadows) > 0 ? h.shadows[:] : nil
+			h.driver_frame.shadows = h.frame.shadows
+		}
+		return
 	}
 	for el in h.frame.elements {
 		if el.kind != .Button || el.window_overlay {
@@ -239,4 +248,17 @@ host_refresh_button_shadows :: proc(h: ^Host) {
 		h.frame.shadows = nil
 	}
 	h.driver_frame.shadows = h.frame.shadows
+}
+
+// button_style_has_surface_shadow reports a style with a surface slot that
+// names a shadow, so host_refresh_button_shadows can skip apps without one.
+@(private = "package")
+button_style_has_surface_shadow :: proc(s: dagda.Button_Style) -> bool {
+	slots := [4]Maybe(dagda.Surface){s.surface, s.hover_surface, s.pressed_surface, s.disabled_surface}
+	for slot in slots {
+		if surf, ok := slot.?; ok && dagda.surface_shadow_set(surf) {
+			return true
+		}
+	}
+	return false
 }
