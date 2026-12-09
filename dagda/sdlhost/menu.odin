@@ -1377,6 +1377,7 @@ host_sync_driver_frame :: proc(h: ^Host) {
 		color_pickers  = h.frame.color_pickers,
 		rotations      = h.frame.rotations,
 		gradients      = h.frame.gradients,
+		shadows        = h.frame.shadows,
 		text_paths     = h.frame.text_paths,
 		spelling       = h.frame.spelling,
 	}
@@ -1652,6 +1653,7 @@ menu_draw_level :: proc(h: ^Host, level: int, win_clip: sdl.Rect, scale_x, scale
 	px1 := min(c.int(math.ceil(popup_px.x + popup_px.w)), win_clip.x + win_clip.w)
 	py1 := min(c.int(math.ceil(popup_px.y + popup_px.h)), win_clip.y + win_clip.h)
 	popup_clip := sdl.Rect{x = px0, y = py0, w = max(px1 - px0, 0), h = max(py1 - py0, 0)}
+	popup_shadow_draw(h, popup, win_clip, scale_x, scale_y, level == 0 ? .Menu : .Submenu, level) // #310
 	sdl.SetRenderClipRect(r, &popup_clip)
 
 	sdl.SetRenderDrawColor(r, ch.popup.r, ch.popup.g, ch.popup.b, ch.popup.a)

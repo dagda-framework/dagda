@@ -368,6 +368,9 @@ inspector_lines :: proc(h: ^Host, id: dagda.Object_Id) -> []Inspector_Line {
 		if c, ok := bs.text.?; ok { fmt.sbprintf(&style, "text #%02x%02x%02x%02x, ", c.r, c.g, c.b, c.a) }
 		if s, ok := bs.font_size.?; ok { fmt.sbprintf(&style, "size %v, ", s) }
 	}
+	if sh, ok := dagda.shadow_of(frame, id); ok { // #310
+		fmt.sbprintf(&style, "shadow %v,%v blur %v spread %v #%02x%02x%02x%02x, ", sh.offset.x, sh.offset.y, sh.blur, sh.spread, sh.color.r, sh.color.g, sh.color.b, sh.color.a)
+	}
 	if fam := dagda.text_family_of(frame, id); len(fam) > 0 {
 		fmt.sbprintf(&style, "family %s, ", fam)
 	}

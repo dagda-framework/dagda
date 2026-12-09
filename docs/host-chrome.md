@@ -30,6 +30,11 @@ only, say, the window background leaves the chrome to the appearance.
 | `accent` | the selected option's mark, an open trigger's edge, the current colour's ring, On and Mixed toggle bars | `field_focus_border`, then `focus_ring` |
 | `button_fill`, `button_hover`, `button_pressed`, `button_border`, `button_text` | dropdown and colour picker triggers, Off toggles | — |
 
+`popup_shadow` (a `dagda.Shadow`, nil by default) paints a drop shadow under
+every host popup: menus, submenus, lists, the colour picker, the spelling
+menu, the command palette and tooltips. It stops at the window edge. See
+[Drop shadows](shadows.md).
+
 Some colours are derived and have no field of their own:
 
 - Shortcuts and items that cannot be chosen are the text colour mixed toward the surface.

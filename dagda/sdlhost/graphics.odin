@@ -23,6 +23,11 @@ Graphic :: struct {
 	// using positional Graphic literals must append two trailing zero
 	// values (or switch to named fields); named literals are unaffected.
 	dash_length, dash_gap: f32,
+	// Optional drop shadow (#310), appended last; see dagda.Shadow. In
+	// canvas units, painted beneath the shape (rectangle, rounded
+	// rectangle, ellipse, path or image bounds) and turned with its
+	// rotation. The zero value (alpha 0) paints no shadow.
+	shadow: dagda.Shadow,
 }
 
 // --- Dashed strokes (#240) -------------------------------------------------
@@ -799,6 +804,9 @@ graphic_draw :: proc(h: ^Host, el: dagda.Resolved_Element, b: sdl.FRect, sx, sy:
 	}
 	g := has_graphic ? transition_graphic_of(h, el.info.id, g_raw, opacity) : Graphic{id = el.info.id}
 	r := h.renderer
+	if has_graphic && g.shadow.color.a > 0 {
+		shadow_draw_graphic(h, el, b, g, sx, sy, angle, opacity)
+	}
 	if el.kind == .Image {
 		if has_graphic {
 			draw_image(h, g, b, sx, sy, angle, opacity)
