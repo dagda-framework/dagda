@@ -6,7 +6,9 @@ pressed, disabled and toggled looks, plus a pressed offset. The raised
 button's shadow shrinks while it is pressed. The third row is a nine-slice
 image skin (an @2x asset drawn in code) with its own image per state, shown
 normal, disabled and toggled on. The bottom row is a rectangle with a hard
-surface shadow. See [docs/surfaces.md](../../docs/surfaces.md).
+surface shadow, then a bevelled rounded rectangle, a bevelled triangle path
+and a rotated bevelled ellipse, whose gradient faces have anti-aliased edges.
+See [docs/surfaces.md](../../docs/surfaces.md#edges).
 
 ```sh
 ./scripts/odin.sh build examples/surfaces -collection:dagda=. -out:build/surfaces

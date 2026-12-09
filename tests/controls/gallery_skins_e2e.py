@@ -23,8 +23,10 @@
   * GPU parity (cocoa/metal on macOS, offscreen/opengl elsewhere) is exact
     at 1x and 2x inside regions the surface raster paints: the sheet, the
     Save button's face clear of its label, the field's face clear of its
-    text and the panel below its label (#319: glyphs and anti-aliased
-    edges are left out).
+    text and the panel below its label. For the bevelled and textured
+    skins it includes the anti-aliased rounded edges of the Save button and
+    the field (CPU coverage, composited exactly); glyphs and #300 flat
+    contours are left out (#319).
 
 Usage: python3 tests/controls/gallery_skins_e2e.py   (builds what it needs)
 """
@@ -179,6 +181,23 @@ def gpu_regions(tree, scale):
     ]
 
 
+def edge_regions(tree, scale):
+    """Boxes over the rounded corners and sides of the Save button and the
+    field, one pixel beyond their bounds: the surface raster's edge
+    coverage, with no border stroke over it in these skins."""
+    out = []
+    for x, y, w, h in (bounds(tree, role="skins.save")[:4], field_face(tree)[:4]):
+        x0, y0, x1, y1 = int(x) - 1, int(y) - 1, int(x + w) + 1, int(y + h) + 1
+        d = 6 * scale  # clear of the field text, which starts 8 points in
+        out += [
+            (x0, y0, x0 + d, y1),  # left side and both left corners
+            (x1 - d, y0, x1, y1),  # right side and both right corners
+            (x0, y0, x0 + 2 * d, y0 + d),  # top-left run
+            (x0, y1 - d, x0 + 2 * d, y1),  # bottom-left run
+        ]
+    return out
+
+
 def gpu_parity(gallery, tmp, shots):
     if platform.system() == "Darwin":
         gpu = dict(SDL_VIDEODRIVER="cocoa", SDL_RENDER_DRIVER="metal", SDL_AUDIODRIVER="dummy")
@@ -204,12 +223,13 @@ def gpu_parity(gallery, tmp, shots):
                 print(f"gallery_skins_e2e: {name} {skin} {scale}x skipped: the window was {g.w}x{g.h}")
                 continue
             bad = None
-            for x0, y0, x1, y1 in gpu_regions(tree, scale):
+            regions = gpu_regions(tree, scale) + (edge_regions(tree, scale) if skin != "flat" else [])
+            for x0, y0, x1, y1 in regions:
                 for y in range(y0, y1):
                     for x in range(x0, x1):
                         if g.at(x, y) != s.at(x, y):
                             bad = bad or (x, y, g.at(x, y), s.at(x, y))
-            check(f"{name} {skin} {scale}x: surface regions match software exactly", bad is None, bad)
+            check(f"{name} {skin} {scale}x: surface regions and edges match software exactly", bad is None, bad)
             # The open dropdown: its popup surface strips (#313 chrome).
             cap, err = open_dropdown(gallery, tmp, skin, scale, gpu, f"gpu-dd-{skin}-{scale}")
             soft = shots.get(("dropdown", skin, scale))

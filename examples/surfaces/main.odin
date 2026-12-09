@@ -12,7 +12,9 @@ import "dagda:dagda/sdlhost"
 // in code as an @2x asset: one image per state (normal, hover, pressed,
 // disabled), the same skin on a toggled-on button, and a tiled image
 // clipped to an ellipse. The bottom row is a shape with a hard surface
-// shadow; the raised button's shadow shrinks while pressed.
+// shadow; the raised button's shadow shrinks while pressed. Beside it, a
+// bevelled rounded rectangle, a bevelled triangle path and a rotated
+// bevelled ellipse show the anti-aliased edges of a rasterized surface.
 
 // Skin art, in image pixels. The skin is 24x24 at scale 2 (12x12 points):
 // a 1pt rim, 4pt rounded corners left transparent outside the curve, and
@@ -65,10 +67,13 @@ paint_skin :: proc(pix: []u8, skin: Skin) {
 }
 
 State :: struct {
-	elements:     [14]dagda.Canvas_Element,
-	graphics:     [5]sdlhost.Graphic,
-	paths:        [1]sdlhost.Element_Path,
+	elements:     [17]dagda.Canvas_Element,
+	graphics:     [8]sdlhost.Graphic,
+	paths:        [2]sdlhost.Element_Path,
 	path_pts:     [4]dagda.Point,
+	tri_pts:      [3]dagda.Point,
+	rotations:    [1]dagda.Element_Rotation,
+	edge_stops:   [2]dagda.Gradient_Stop,
 	styles:       [8]dagda.Button_Style_Entry,
 	toggles:      [2]dagda.Toggle_Button,
 	images:       [5]sdlhost.Image_Source,
@@ -104,6 +109,12 @@ main :: proc() {
 			{position = 1, color = {220, 140, 20, 255}},
 		},
 		path_pts = {{0, 0}, {1, 0}, {1, 1}, {0, 1}},
+		tri_pts = {{0.5, 0}, {1, 1}, {0, 1}},
+		edge_stops = {
+			{position = 0, color = {90, 200, 160, 255}},
+			{position = 1, color = {30, 110, 120, 255}},
+		},
+		rotations = {{id = 17, angle_degrees = 20}},
 		palette = {
 			sheet          = {26, 31, 42, 255},
 			button_fill    = {52, 108, 194, 255},
@@ -127,6 +138,9 @@ main :: proc() {
 			{info = {12, "btn.image_off"}, kind = .Button, text = "Off", bounds = {170, 242, 140, 48}, disabled = true},
 			{info = {13, "btn.image_on"}, kind = .Button, text = "On", bounds = {324, 242, 140, 48}},
 			{info = {14, "rect.shadow"}, kind = .Rectangle, bounds = {16, 306, 100, 48}},
+			{info = {15, "rect.round_bevel"}, kind = .Rectangle, bounds = {150, 306, 120, 56}},
+			{info = {16, "path.bevel"}, kind = .Path, bounds = {290, 306, 70, 56}},
+			{info = {17, "ellipse.rotated"}, kind = .Ellipse, bounds = {376, 312, 88, 44}},
 		},
 	}
 	for skin, i in SKINS {
@@ -144,6 +158,10 @@ main :: proc() {
 		}
 	}
 	s.images[4] = {id = 5, format = .RGBA, width = 8, height = 8, bytes = s.tile_px[:]}
+	// Anti-aliased edges: a rounded rectangle, a path and a rotated ellipse.
+	edge_grad := dagda.Gradient{kind = .Linear, angle_degrees = 90, stops = s.edge_stops[:]}
+	edge_bevel := dagda.Bevel{light = {220, 255, 240, 255}, dark = {10, 50, 60, 255}, width = 4, kind = .Raised}
+	edge := dagda.Surface{gradient = edge_grad, bevel = edge_bevel}
 	s.graphics = {
 		{id = 1, surface = dagda.Surface{
 			color = {210, 60, 50, 255},
@@ -167,8 +185,11 @@ main :: proc() {
 			color = {72, 110, 160, 255},
 			shadow = dagda.Shadow{offset = {8, 8}, color = {40, 48, 70, 255}},
 		}},
+		{id = 15, corner_radius = 14, surface = edge},
+		{id = 16, surface = edge},
+		{id = 17, surface = edge},
 	}
-	s.paths = {{id = 3, points = s.path_pts[:]}}
+	s.paths = {{id = 3, points = s.path_pts[:]}, {id = 16, points = s.tri_pts[:]}}
 	grad := dagda.Surface{gradient = dagda.Gradient{kind = .Linear, angle_degrees = 90, stops = s.btn_stops[:]}}
 	orange := dagda.Surface{gradient = dagda.Gradient{kind = .Linear, stops = s.orange_stops[:]}}
 	raised := dagda.Surface{
@@ -226,6 +247,7 @@ main :: proc() {
 		canvas         = canvas,
 		graphics       = s.graphics[:],
 		paths          = s.paths[:],
+		rotations      = s.rotations[:],
 		button_styles  = s.styles[:],
 		toggle_buttons = s.toggles[:],
 		images         = s.images[:],

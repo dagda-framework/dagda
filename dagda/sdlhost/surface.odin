@@ -40,6 +40,11 @@ Surface_Cache_Entry :: struct {
 	bytes:           i64,
 	has_translucent: bool,
 	last_use:        u64,
+	// An opaque surface with anti-aliased edges: texture holds it with the
+	// edge pixels cleared, sw_pixels all of it, and only edge_rects
+	// (relative to the draw clip) are read back (surface_edge.odin).
+	edge_rects:      [4]sdl.Rect,
+	edge_count:      int,
 }
 
 @(private = "package")
@@ -47,6 +52,17 @@ Surface_Cache :: struct {
 	entries:     map[Surface_Cache_Key]Surface_Cache_Entry,
 	total_bytes: i64,
 	tick:        u64,
+	// The surface report index (surface_reports.odin), rebuilt with the
+	// frame. Empty when the app uses no button or graphic surface.
+	report_buttons:  [dynamic]Surface_Report_Button,
+	report_graphics: [dynamic]Surface_Report_Graphic,
+	report_lookup:   map[dagda.Object_Id]Surface_Report_Lookup,
+	// The upload texture and scratch for edge composites (surface_edge.odin).
+	edge_texture:    ^sdl.Texture,
+	edge_renderer:   ^sdl.Renderer,
+	edge_tw:         int,
+	edge_th:         int,
+	edge_scratch:    [dynamic]u8,
 }
 
 @(private = "package")
@@ -61,6 +77,13 @@ surface_cache_destroy :: proc(c: ^Surface_Cache) {
 		delete(entry.sw_pixels)
 	}
 	delete(c.entries)
+	delete(c.report_buttons)
+	delete(c.report_graphics)
+	delete(c.report_lookup)
+	if c.edge_texture != nil {
+		sdl.DestroyTexture(c.edge_texture)
+	}
+	delete(c.edge_scratch)
 	c^ = {}
 }
 
@@ -199,7 +222,7 @@ surface_has_translucent :: proc(base: dagda.Color, grad: dagda.Gradient, has_gra
 	return has_opaque && has_zero
 }
 
-@(private = "file")
+@(private = "package")
 surface_scale_alpha :: proc(col: dagda.Color, opacity: f32) -> dagda.Color {
 	if opacity >= 1 {
 		return col
@@ -210,7 +233,7 @@ surface_scale_alpha :: proc(col: dagda.Color, opacity: f32) -> dagda.Color {
 }
 
 // surface_blend composites src over dst with the gradient readback formula.
-@(private = "file")
+@(private = "package")
 surface_blend :: proc(dst, src: dagda.Color) -> dagda.Color {
 	sa := src.a
 	if sa == 0 {
@@ -229,7 +252,7 @@ surface_blend :: proc(dst, src: dagda.Color) -> dagda.Color {
 	}
 }
 
-@(private = "file")
+@(private = "package")
 surface_fill_color :: proc(base: dagda.Color, grad: dagda.Gradient, has_grad: bool, u, v, w, h, opacity: f32) -> dagda.Color {
 	col := base
 	if has_grad {
@@ -245,7 +268,7 @@ surface_fill_color :: proc(base: dagda.Color, grad: dagda.Gradient, has_grad: bo
 	return surface_scale_alpha(col, opacity)
 }
 
-@(private = "file")
+@(private = "package")
 surface_inside_round :: proc(lx, ly: f32, b: sdl.FRect, rx, ry: f32) -> bool {
 	local_y := ly - b.y
 	if local_y < 0 || local_y > b.h {
@@ -261,7 +284,7 @@ surface_inside_round :: proc(lx, ly: f32, b: sdl.FRect, rx, ry: f32) -> bool {
 // whole left edge stay one colour. A rounded corner, and a full ellipse
 // (its corner centres meet at the ellipse centre), uses the outward normal
 // of that curve.
-@(private = "file")
+@(private = "package")
 surface_band_normal :: proc(lx, ly: f32, b: sdl.FRect, rx, ry, bev_x, bev_y: f32) -> (band: bool, nx, ny: f32) {
 	iw := b.w - 2 * bev_x
 	ih := b.h - 2 * bev_y
@@ -273,6 +296,15 @@ surface_band_normal :: proc(lx, ly: f32, b: sdl.FRect, rx, ry, bev_x, bev_y: f32
 			return false, 0, 0
 		}
 	}
+	nx, ny = surface_outer_normal(lx, ly, b, rx, ry)
+	return true, nx, ny
+}
+
+// surface_outer_normal is the outward normal surface_band_normal uses. It
+// holds at any point near the shape, inside it or just outside, so an edge
+// pixel whose centre is outside still gets its side's bevel colour.
+@(private = "package")
+surface_outer_normal :: proc(lx, ly: f32, b: sdl.FRect, rx, ry: f32) -> (nx, ny: f32) {
 	if rx > 0 && ry > 0 {
 		in_left := lx < b.x + rx
 		in_right := lx > b.x + b.w - rx
@@ -284,7 +316,7 @@ surface_band_normal :: proc(lx, ly: f32, b: sdl.FRect, rx, ry, bev_x, bev_y: f32
 			dx := lx - ccx
 			dy := ly - ccy
 			if dx != 0 || dy != 0 {
-				return true, dx / (rx * rx), dy / (ry * ry)
+				return dx / (rx * rx), dy / (ry * ry)
 			}
 		}
 	}
@@ -300,10 +332,10 @@ surface_band_normal :: proc(lx, ly: f32, b: sdl.FRect, rx, ry, bev_x, bev_y: f32
 	if dR == m { nx += 1 }
 	if dT == m { ny -= 1 }
 	if dB == m { ny += 1 }
-	return true, nx, ny
+	return nx, ny
 }
 
-@(private = "file")
+@(private = "package")
 surface_rotate_normal :: proc(nx, ny, angle: f32) -> (f32, f32) {
 	if angle == 0 {
 		return nx, ny
@@ -314,7 +346,7 @@ surface_rotate_normal :: proc(nx, ny, angle: f32) -> (f32, f32) {
 	return nx * cs - ny * sn, nx * sn + ny * cs
 }
 
-@(private = "file")
+@(private = "package")
 surface_point_in_polygon :: proc(pts: []sdl.FPoint, px, py: f32) -> bool {
 	inside := false
 	n := len(pts)
@@ -335,7 +367,7 @@ surface_point_in_polygon :: proc(pts: []sdl.FPoint, px, py: f32) -> bool {
 
 // surface_path_band returns the band flag and the outward normal of the
 // nearest edge. bw is the bevel width in the same pixels as poly.
-@(private = "file")
+@(private = "package")
 surface_path_band :: proc(poly: []sdl.FPoint, lx, ly, bw: f32) -> (band: bool, nx, ny: f32) {
 	best := max(f32)
 	bnx, bny: f32
@@ -377,7 +409,7 @@ surface_path_band :: proc(poly: []sdl.FPoint, lx, ly, bw: f32) -> (band: bool, n
 	return true, bnx, bny
 }
 
-@(private = "file")
+@(private = "package")
 surface_store :: proc(pixels: []u8, off: int, c: dagda.Color) {
 	pixels[off + 0] = c.r
 	pixels[off + 1] = c.g
@@ -447,11 +479,15 @@ draw_surface_fill :: proc(
 		aabb := dagda.rotated_aabb({b.x, b.y, b.w, b.h}, angle)
 		vis_box = {aabb.x, aabb.y, aabb.width, aabb.height}
 	}
-	draw_clip := intersect_sdl_rect(clip, canvas_clip_rect(vis_box))
+	// A sharp, unrotated rectangle keeps the pixel-centre rule, as a flat
+	// rectangle fill does. Every other shape gets edge coverage, so it
+	// paints every pixel its shape touches (#312 edges).
+	hard := surface_raster_hard(el.kind, rx, ry, angle)
+	draw_clip := intersect_sdl_rect(clip, hard ? canvas_clip_rect(vis_box) : canvas_outer_rect(vis_box))
 	if draw_clip.w <= 0 || draw_clip.h <= 0 {
 		return true
 	}
-	if has_grad && !has_bev && !img.ok {
+	if hard && has_grad && !has_bev && !img.ok {
 		return draw_gradient_fill(h, el, bounds, grad, corner_radius, path_pts, sx, sy, angle, opacity, clip)
 	}
 
@@ -484,11 +520,21 @@ draw_surface_fill :: proc(
 
 	h.surface_cache.tick += 1
 	dst := sdl.FRect{f32(draw_clip.x), f32(draw_clip.y), f32(draw_clip.w), f32(draw_clip.h)}
-	exact_blend := sdl.GetRenderTarget(r) == nil && (surface_has_translucent(surf.color, grad, has_grad, bev, has_bev, opacity) ||
+	// Partial alpha, from the content or from edge coverage, is composited
+	// with the exact readback blend; the cache entry keeps the pixels then.
+	// Coverage depends only on fields already in the key.
+	on_window := sdl.GetRenderTarget(r) == nil
+	exact_blend := on_window && (surface_has_translucent(surf.color, grad, has_grad, bev, has_bev, opacity) ||
 		surface_image_translucent(img, surf, grad, has_grad))
-	if entry, cached := &h.surface_cache.entries[key]; cached {
+	if entry, cached := &h.surface_cache.entries[key]; cached && entry.edge_count > 0 {
+		// Off the window the split entry is painted afresh below.
 		entry.last_use = h.surface_cache.tick
-		if exact_blend && len(entry.sw_pixels) == cw * ch * 4 {
+		if on_window && entry.texture != nil && len(entry.sw_pixels) == cw * ch * 4 {
+			return surface_draw_split(&h.surface_cache, r, entry.texture, draw_clip, entry.sw_pixels, entry.edge_rects[:entry.edge_count])
+		}
+	} else if cached {
+		entry.last_use = h.surface_cache.tick
+		if on_window && len(entry.sw_pixels) == cw * ch * 4 {
 			if gradient_blend_exact(r, draw_clip, entry.sw_pixels) {
 				return true
 			}
@@ -530,10 +576,43 @@ draw_surface_fill :: proc(
 		grad = grad, has_grad = has_grad, bev = bev, has_bev = has_bev, img = img,
 		sx = sx, sy = sy, angle = angle, opacity = opacity,
 	}
-	surface_raster_pixels(&ras, pixels, draw_clip)
+	edges := surface_raster_pixels(&ras, pixels, draw_clip)
 
 	entry_bytes := i64(cw) * i64(ch) * 4
 	can_cache := entry_bytes <= SURFACE_CACHE_MAX_BYTES
+
+	// Opaque content whose only partial pixels are edge coverage: blit the
+	// rest as a texture and read back only the edge rectangles.
+	if edges && on_window && !exact_blend {
+		rects, n := surface_edge_rects(pixels, cw, ch)
+		tex := surface_interior_texture(r, pixels, draw_clip)
+		if tex != nil {
+			drawn := surface_draw_split(&h.surface_cache, r, tex, draw_clip, pixels, rects[:n])
+			if !can_cache {
+				sdl.DestroyTexture(tex)
+				return drawn
+			}
+			surface_cache_evict_id(&h.surface_cache, el.info.id)
+			if _, merr := map_insert(&h.surface_cache.entries, key, Surface_Cache_Entry{
+				texture    = tex,
+				sw_pixels  = pixels,
+				bytes      = 2 * entry_bytes,
+				last_use   = h.surface_cache.tick,
+				edge_rects = rects,
+				edge_count = n,
+			}); merr != nil {
+				sdl.DestroyTexture(tex)
+			} else {
+				h.surface_cache.total_bytes += 2 * entry_bytes
+				keep_pixels = true
+				surface_cache_prune(&h.surface_cache)
+			}
+			return drawn
+		}
+		exact_blend = true
+	} else if edges && on_window {
+		exact_blend = true
+	}
 
 	if exact_blend && gradient_blend_exact(r, draw_clip, pixels) {
 		if can_cache {
@@ -601,93 +680,6 @@ Surface_Raster :: struct {
 	angle, opacity: f32,
 }
 
-// surface_raster_pixels writes the straight-alpha RGBA of ras for the
-// output pixels of area into pixels (area.w * area.h * 4 bytes, zeroed by
-// the caller): colour or gradient, then the image, then the bevel. Pixels
-// outside the shape are left alone. draw_surface_fill paints these pixels;
-// surface_text_contrast (#313) measures them.
-@(private = "package")
-surface_raster_pixels :: proc(ras: ^Surface_Raster, pixels: []u8, area: sdl.Rect) {
-	b := ras.b
-	rx, ry := ras.rx, ras.ry
-	poly := ras.poly
-	surf := ras.surf
-	grad, has_grad := ras.grad, ras.has_grad
-	bev := ras.bev
-	sx, sy := ras.sx, ras.sy
-	angle, opacity := ras.angle, ras.opacity
-	draw_clip := area
-	cw, ch := int(area.w), int(area.h)
-
-	first_x := math.ceil(b.x - 0.5)
-	last_x := math.ceil(b.x + b.w - 0.5) - 1
-	first_y := math.ceil(b.y - 0.5)
-	last_y := math.ceil(b.y + b.h - 0.5) - 1
-	span_x := last_x - first_x
-	span_y := last_y - first_y
-
-	bev_x := bev.width * sx
-	bev_y := bev.width * sy
-	bev_path := bev.width * (sx + sy) * 0.5
-	light := surface_scale_alpha(bev.light, opacity)
-	dark := surface_scale_alpha(bev.dark, opacity)
-
-	surface_image_layout(&ras.img, b.w, b.h, sx, sy)
-
-	unrot_cs, unrot_sn: f32 = 1, 0
-	cx := b.x + b.w * 0.5
-	cy := b.y + b.h * 0.5
-	if angle != 0 {
-		rad := -angle * (math.PI / 180)
-		unrot_cs = math.cos(rad)
-		unrot_sn = math.sin(rad)
-	}
-
-	for row in 0 ..< ch {
-		py := f32(int(draw_clip.y) + row) + 0.5
-		row_off := row * cw * 4
-		for col_i in 0 ..< cw {
-			px := f32(int(draw_clip.x) + col_i) + 0.5
-			lx, ly := px, py
-			if angle != 0 {
-				dx := px - cx
-				dy := py - cy
-				lx = cx + dx * unrot_cs - dy * unrot_sn
-				ly = cy + dx * unrot_sn + dy * unrot_cs
-			}
-			inside := false
-			band := false
-			nx, ny: f32
-			if ras.kind == .Path {
-				inside = surface_point_in_polygon(poly, lx, ly)
-				if inside {
-					band, nx, ny = surface_path_band(poly, lx, ly, bev_path)
-				}
-			} else {
-				inside = surface_inside_round(lx, ly, b, rx, ry)
-				if inside {
-					band, nx, ny = surface_band_normal(lx, ly, b, rx, ry, bev_x, bev_y)
-				}
-			}
-			if !inside {
-				continue
-			}
-			u := span_x > 0 ? clamp((lx - 0.5 - first_x) / span_x, 0, 1) : f32(0.5)
-			v := span_y > 0 ? clamp((ly - 0.5 - first_y) / span_y, 0, 1) : f32(0.5)
-			col := surface_fill_color(surf.color, grad, has_grad, u, v, b.w, b.h, opacity)
-			if ras.img.ok {
-				col = surface_image_over(col, surface_image_sample(&ras.img, lx - b.x, ly - b.y, sx, sy, opacity))
-			}
-			if band {
-				snx, sny := surface_rotate_normal(nx, ny, angle)
-				edge := dagda.bevel_is_light(snx, sny, bev.kind) ? light : dark
-				col = surface_blend(col, edge)
-			}
-			surface_store(pixels, row_off + col_i * 4, col)
-		}
-	}
-}
-
 // button_interaction matches the press, hover and inert rules button_draw
 // uses for colours. A disabled button or a disabled dropdown or colour
 // picker trigger is inert, and then neither pressed nor hovered.
@@ -726,7 +718,7 @@ button_paint_surface :: proc(
 	if r == nil {
 		return false
 	}
-	clip := canvas_clip_rect(rect_draw)
+	clip := canvas_outer_rect(rect_draw) // edge coverage, as the #300 contour
 	previous: sdl.Rect
 	had_clip := sdl.RenderClipEnabled(r)
 	if had_clip {
@@ -759,71 +751,4 @@ button_paint_surface :: proc(
 		sdl.RenderRect(r, &face)
 	}
 	return true
-}
-
-// host_refresh_surface_reports rebuilds the borrowed report table from the
-// button styles and canvas graphics, using the pointer state button_draw
-// paints with. Both frames share the host array. A refresh that appends
-// nothing leaves the array nil when it has never grown.
-@(private = "package")
-host_refresh_surface_reports :: proc(h: ^Host) {
-	clear(&h.surface_reports)
-	for el in h.frame.elements {
-		if el.kind != .Button || el.window_overlay {
-			continue
-		}
-		style, has := dagda.button_style_of(h.frame, el.info.id)
-		if !has || !dagda.button_style_uses_surface(style) {
-			continue
-		}
-		inter := button_interaction(h, el)
-		state := dagda.button_surface_state(inter)
-		active, has_active := dagda.button_surface_for(style, state)
-		off, has_off := dagda.button_pressed_offset(style, inter.pressed)
-		po: Maybe(dagda.Point) = nil
-		if has_off {
-			po = off
-		}
-		_, _ = append(&h.surface_reports, dagda.Surface_Report{
-			id             = el.info.id,
-			state          = state,
-			pressed_offset = po,
-			has_surface    = has_active,
-			surface        = active,
-		})
-	}
-	for g in h.app.graphics {
-		surf, ok := g.surface.?
-		if !ok {
-			continue
-		}
-		seen := false
-		for rep in h.surface_reports {
-			if rep.id == g.id {
-				seen = true
-				break
-			}
-		}
-		if seen {
-			continue
-		}
-		el, found := dagda.find(h.frame, g.id)
-		if !found || el.window_overlay {
-			continue
-		}
-		switch el.kind {
-		case .Rectangle, .Ellipse, .Path:
-			_, _ = append(&h.surface_reports, dagda.Surface_Report{
-				id          = g.id,
-				state       = .Normal,
-				has_surface = true,
-				surface     = surf,
-			})
-		case .Label, .Button, .Frame, .Handle, .Line, .Image:
-		}
-	}
-	chrome_surface_reports(h) // #313
-	h.frame.surface_reports = h.surface_reports[:]
-	h.driver_frame.surface_reports = h.surface_reports[:]
-	host_refresh_button_shadows(h)
 }
