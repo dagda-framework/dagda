@@ -235,6 +235,55 @@ Name the fields. Nothing paints differently until the app sets a shadow.
 A `--snap` PNG and a `--tree` JSON of an app that sets no `Surface.shadow`
 are byte-identical to the same app before this change.
 
+## v0.17.0: chrome surfaces on `Palette`, and `Surface_Report.chrome`
+
+### What changed
+
+Host chrome can paint with surfaces ([Themed host chrome](host-chrome.md#surfaces-on-host-chrome-313), #313).
+`Palette` gained three fields after `popup_shadow`, and `Surface_Report`
+one field after `surface`:
+
+```odin
+// before
+dagda.Palette        :: struct { /* ..., */ button_disabled_text: Maybe(Color), popup_shadow: Maybe(Shadow) }
+dagda.Surface_Report :: struct { id, state, pressed_offset, has_surface, surface }
+// after
+dagda.Palette        :: struct { /* ..., */ button_disabled_text: Maybe(Color), popup_shadow: Maybe(Shadow),
+                                 chrome_bar_surface, chrome_popup_surface, chrome_highlight_surface: Maybe(Surface) }
+dagda.Surface_Report :: struct { id, state, pressed_offset, has_surface, surface, chrome: Chrome_Surface_Slot }
+```
+
+`Chrome_Surface_Slot` (`None`, `Bar`, `Popup`, `Highlight`) is new. A nil
+surface paints the flat chrome colour exactly as before. The host fills
+`Surface_Report`; an app does not.
+
+### The compile error
+
+A literal with **named fields** compiles unchanged. A **positional**
+`Palette` literal must append three `nil`s.
+
+`Palette` now holds a `Surface`, whose gradient stops are a slice, so
+two palettes can no longer be compared with `==` (the same is already
+true of `Button_Style`):
+
+```text
+Error: Cannot compare expression. Type 'Palette' is not simply comparable, so operator '==' is not defined for it.
+```
+
+`testing.expect_value(t, a, b)` on two palettes fails the same way, with
+a `where` clause error.
+
+### Fix
+
+Name the `Palette` fields. Compare palettes field by field, or compare
+`fmt.tprint(a) == fmt.tprint(b)` in a test.
+
+### Check
+
+A `--snap` PNG and a `--tree` JSON of an app that sets no chrome surface
+are byte-identical to the same app before this change, with any menu,
+list, picker, tooltip, KeyTips or the command palette open.
+
 ## v0.14.0: editable fields' context menus act where they open
 
 ### What changed

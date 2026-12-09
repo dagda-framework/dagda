@@ -505,13 +505,6 @@ draw_surface_fill :: proc(
 	keep_pixels := false
 	defer if !keep_pixels { delete(pixels) }
 
-	first_x := math.ceil(b.x - 0.5)
-	last_x := math.ceil(b.x + b.w - 0.5) - 1
-	first_y := math.ceil(b.y - 0.5)
-	last_y := math.ceil(b.y + b.h - 0.5) - 1
-	span_x := last_x - first_x
-	span_y := last_y - first_y
-
 	poly_stack: [64]sdl.FPoint
 	poly_heap: []sdl.FPoint
 	defer delete(poly_heap)
@@ -532,66 +525,12 @@ draw_surface_fill :: proc(
 		}
 	}
 
-	bev_x := bev.width * sx
-	bev_y := bev.width * sy
-	bev_path := bev.width * (sx + sy) * 0.5
-	light := surface_scale_alpha(bev.light, opacity)
-	dark := surface_scale_alpha(bev.dark, opacity)
-
-	surface_image_layout(&img, b.w, b.h, sx, sy)
-
-	unrot_cs, unrot_sn: f32 = 1, 0
-	cx := b.x + b.w * 0.5
-	cy := b.y + b.h * 0.5
-	if angle != 0 {
-		rad := -angle * (math.PI / 180)
-		unrot_cs = math.cos(rad)
-		unrot_sn = math.sin(rad)
+	ras := Surface_Raster{
+		kind = el.kind, b = b, rx = rx, ry = ry, poly = poly, surf = surf,
+		grad = grad, has_grad = has_grad, bev = bev, has_bev = has_bev, img = img,
+		sx = sx, sy = sy, angle = angle, opacity = opacity,
 	}
-
-	for row in 0 ..< ch {
-		py := f32(int(draw_clip.y) + row) + 0.5
-		row_off := row * cw * 4
-		for col_i in 0 ..< cw {
-			px := f32(int(draw_clip.x) + col_i) + 0.5
-			lx, ly := px, py
-			if angle != 0 {
-				dx := px - cx
-				dy := py - cy
-				lx = cx + dx * unrot_cs - dy * unrot_sn
-				ly = cy + dx * unrot_sn + dy * unrot_cs
-			}
-			inside := false
-			band := false
-			nx, ny: f32
-			if el.kind == .Path {
-				inside = surface_point_in_polygon(poly, lx, ly)
-				if inside {
-					band, nx, ny = surface_path_band(poly, lx, ly, bev_path)
-				}
-			} else {
-				inside = surface_inside_round(lx, ly, b, rx, ry)
-				if inside {
-					band, nx, ny = surface_band_normal(lx, ly, b, rx, ry, bev_x, bev_y)
-				}
-			}
-			if !inside {
-				continue
-			}
-			u := span_x > 0 ? clamp((lx - 0.5 - first_x) / span_x, 0, 1) : f32(0.5)
-			v := span_y > 0 ? clamp((ly - 0.5 - first_y) / span_y, 0, 1) : f32(0.5)
-			col := surface_fill_color(surf.color, grad, has_grad, u, v, b.w, b.h, opacity)
-			if img.ok {
-				col = surface_image_over(col, surface_image_sample(&img, lx - b.x, ly - b.y, sx, sy, opacity))
-			}
-			if band {
-				snx, sny := surface_rotate_normal(nx, ny, angle)
-				edge := dagda.bevel_is_light(snx, sny, bev.kind) ? light : dark
-				col = surface_blend(col, edge)
-			}
-			surface_store(pixels, row_off + col_i * 4, col)
-		}
-	}
+	surface_raster_pixels(&ras, pixels, draw_clip)
 
 	entry_bytes := i64(cw) * i64(ch) * 4
 	can_cache := entry_bytes <= SURFACE_CACHE_MAX_BYTES
@@ -640,6 +579,113 @@ draw_surface_fill :: proc(
 		surface_cache_prune(&h.surface_cache)
 	}
 	return rendered
+}
+
+// Surface_Raster is one surface to rasterize in physical pixels: the shape
+// box b and its corner radii (or the polygon of a path), the normalized
+// gradient, the bevel and the image, at sx, sy pixels per logical point.
+// grad's stops are borrowed from the caller's buffer.
+@(private = "package")
+Surface_Raster :: struct {
+	kind:           dagda.Element_Kind,
+	b:              sdl.FRect,
+	rx, ry:         f32,
+	poly:           []sdl.FPoint,
+	surf:           dagda.Surface,
+	grad:           dagda.Gradient,
+	has_grad:       bool,
+	bev:            dagda.Bevel,
+	has_bev:        bool,
+	img:            Surface_Image_Paint,
+	sx, sy:         f32,
+	angle, opacity: f32,
+}
+
+// surface_raster_pixels writes the straight-alpha RGBA of ras for the
+// output pixels of area into pixels (area.w * area.h * 4 bytes, zeroed by
+// the caller): colour or gradient, then the image, then the bevel. Pixels
+// outside the shape are left alone. draw_surface_fill paints these pixels;
+// surface_text_contrast (#313) measures them.
+@(private = "package")
+surface_raster_pixels :: proc(ras: ^Surface_Raster, pixels: []u8, area: sdl.Rect) {
+	b := ras.b
+	rx, ry := ras.rx, ras.ry
+	poly := ras.poly
+	surf := ras.surf
+	grad, has_grad := ras.grad, ras.has_grad
+	bev := ras.bev
+	sx, sy := ras.sx, ras.sy
+	angle, opacity := ras.angle, ras.opacity
+	draw_clip := area
+	cw, ch := int(area.w), int(area.h)
+
+	first_x := math.ceil(b.x - 0.5)
+	last_x := math.ceil(b.x + b.w - 0.5) - 1
+	first_y := math.ceil(b.y - 0.5)
+	last_y := math.ceil(b.y + b.h - 0.5) - 1
+	span_x := last_x - first_x
+	span_y := last_y - first_y
+
+	bev_x := bev.width * sx
+	bev_y := bev.width * sy
+	bev_path := bev.width * (sx + sy) * 0.5
+	light := surface_scale_alpha(bev.light, opacity)
+	dark := surface_scale_alpha(bev.dark, opacity)
+
+	surface_image_layout(&ras.img, b.w, b.h, sx, sy)
+
+	unrot_cs, unrot_sn: f32 = 1, 0
+	cx := b.x + b.w * 0.5
+	cy := b.y + b.h * 0.5
+	if angle != 0 {
+		rad := -angle * (math.PI / 180)
+		unrot_cs = math.cos(rad)
+		unrot_sn = math.sin(rad)
+	}
+
+	for row in 0 ..< ch {
+		py := f32(int(draw_clip.y) + row) + 0.5
+		row_off := row * cw * 4
+		for col_i in 0 ..< cw {
+			px := f32(int(draw_clip.x) + col_i) + 0.5
+			lx, ly := px, py
+			if angle != 0 {
+				dx := px - cx
+				dy := py - cy
+				lx = cx + dx * unrot_cs - dy * unrot_sn
+				ly = cy + dx * unrot_sn + dy * unrot_cs
+			}
+			inside := false
+			band := false
+			nx, ny: f32
+			if ras.kind == .Path {
+				inside = surface_point_in_polygon(poly, lx, ly)
+				if inside {
+					band, nx, ny = surface_path_band(poly, lx, ly, bev_path)
+				}
+			} else {
+				inside = surface_inside_round(lx, ly, b, rx, ry)
+				if inside {
+					band, nx, ny = surface_band_normal(lx, ly, b, rx, ry, bev_x, bev_y)
+				}
+			}
+			if !inside {
+				continue
+			}
+			u := span_x > 0 ? clamp((lx - 0.5 - first_x) / span_x, 0, 1) : f32(0.5)
+			v := span_y > 0 ? clamp((ly - 0.5 - first_y) / span_y, 0, 1) : f32(0.5)
+			col := surface_fill_color(surf.color, grad, has_grad, u, v, b.w, b.h, opacity)
+			if ras.img.ok {
+				col = surface_image_over(col, surface_image_sample(&ras.img, lx - b.x, ly - b.y, sx, sy, opacity))
+			}
+			if band {
+				snx, sny := surface_rotate_normal(nx, ny, angle)
+				edge := dagda.bevel_is_light(snx, sny, bev.kind) ? light : dark
+				col = surface_blend(col, edge)
+			}
+			surface_store(pixels, row_off + col_i * 4, col)
+		}
+	}
 }
 
 // button_interaction matches the press, hover and inert rules button_draw
@@ -776,6 +822,7 @@ host_refresh_surface_reports :: proc(h: ^Host) {
 		case .Label, .Button, .Frame, .Handle, .Line, .Image:
 		}
 	}
+	chrome_surface_reports(h) // #313
 	h.frame.surface_reports = h.surface_reports[:]
 	h.driver_frame.surface_reports = h.surface_reports[:]
 	host_refresh_button_shadows(h)

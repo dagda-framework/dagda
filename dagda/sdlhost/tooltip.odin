@@ -311,7 +311,7 @@ tooltip_layout :: proc(h: ^Host, e: dagda.Tooltip_Entry, anchor: dagda.Rect) -> 
 tooltip_draw :: proc(h: ^Host, scale_x, scale_y: f32) {
 	r := h.renderer
 	tm := tooltip_metrics(h)
-	for e in h.tooltips {
+	for e, index in h.tooltips {
 		if !e.visible {
 			continue
 		}
@@ -323,20 +323,34 @@ tooltip_draw :: proc(h: ^Host, scale_x, scale_y: f32) {
 			w = c.int(math.ceil(box.w)), h = c.int(math.ceil(box.h)),
 		}
 		sdl.SetRenderClipRect(r, &clip)
-		sdl.SetRenderDrawColor(r, TOOLTIP_BG.r, TOOLTIP_BG.g, TOOLTIP_BG.b, TOOLTIP_BG.a)
-		sdl.RenderFillRect(r, &box)
+		// #313: a popup surface paints the tooltip in the chrome text and
+		// border colours; without one it keeps its own fixed colours.
+		text_col, shortcut_col, border_col := MENU_ITEM_ENABLED_TEXT, MENU_ITEM_SHORTCUT_TEXT, TOOLTIP_BORDER
+		surfaced := chrome_surface_fill(h, .Popup, .Tooltip, index, b, scale_x, scale_y, clip)
+		if surfaced {
+			ch := host_chrome(h)
+			text_col, shortcut_col, border_col = ch.text, ch.shortcut, ch.popup_border
+		} else {
+			sdl.SetRenderDrawColor(r, TOOLTIP_BG.r, TOOLTIP_BG.g, TOOLTIP_BG.b, TOOLTIP_BG.a)
+			sdl.RenderFillRect(r, &box)
+		}
 		ty := b.y + tm.pad_y
 		tx := b.x + tm.pad_x
 		right := b.x + b.width - tm.pad_x
+		label_w := max(right - tx, 0)
 		if len(e.shortcut) > 0 {
 			sw := math.ceil(font_measure_width_face(&h.font, e.shortcut, tm.font_px, tm.face))
 			sx := max(right - sw, tx)
-			menu_draw_fitted_label(&h.font, r, e.text, tx, ty, max(sx - tm.gap - tx, 0), MENU_ITEM_ENABLED_TEXT, scale_x, scale_y, &clip, px = tm.font_px, face = tm.face)
-			_ = font_draw_text_face(&h.font, r, e.shortcut, sx, ty, tm.font_px, tm.face, MENU_ITEM_SHORTCUT_TEXT, scale_x, scale_y)
+			label_w = max(sx - tm.gap - tx, 0)
+			menu_draw_fitted_label(&h.font, r, e.text, tx, ty, label_w, text_col, scale_x, scale_y, &clip, px = tm.font_px, face = tm.face)
+			_ = font_draw_text_face(&h.font, r, e.shortcut, sx, ty, tm.font_px, tm.face, shortcut_col, scale_x, scale_y)
 		} else {
-			menu_draw_fitted_label(&h.font, r, e.text, tx, ty, max(right - tx, 0), MENU_ITEM_ENABLED_TEXT, scale_x, scale_y, &clip, px = tm.font_px, face = tm.face)
+			menu_draw_fitted_label(&h.font, r, e.text, tx, ty, label_w, text_col, scale_x, scale_y, &clip, px = tm.font_px, face = tm.face)
 		}
-		sdl.SetRenderDrawColor(r, TOOLTIP_BORDER.r, TOOLTIP_BORDER.g, TOOLTIP_BORDER.b, TOOLTIP_BORDER.a)
+		if surfaced {
+			chrome_note_text(h, .Popup, "tooltip", e.id, e.text, b, chrome_text_rect(h, e.text, tx, ty, label_w, tm.font_px, tm.face), tm.font_px, text_col)
+		}
+		sdl.SetRenderDrawColor(r, border_col.r, border_col.g, border_col.b, border_col.a)
 		sdl.RenderRect(r, &box)
 		sdl.SetRenderClipRect(r, nil)
 	}

@@ -149,6 +149,14 @@ pressed := raised
 pressed.shadow = dagda.Shadow{offset = {0, 1}, blur = 2, spread = -2, color = {16, 24, 40, 80}}
 ```
 
+## Host chrome
+
+`Palette.chrome_bar_surface`, `chrome_popup_surface` and
+`chrome_highlight_surface` (#313) paint the menu bar, the host's popups
+(menus, lists, the colour picker, tooltips, KeyTip badges, the command
+palette) and their highlighted rows with surfaces. See
+[Themed host chrome](host-chrome.md#surfaces-on-host-chrome-313).
+
 ## What the driver reports
 
 `inspect` and `tree` add `surface` for an element that sets one, or a
@@ -156,7 +164,9 @@ button style that sets a surface or a pressed offset. The object is
 `state` (`normal`, `hover`, `pressed`, `disabled`, `toggled`), then
 `pressed_offset` while that offset is applied, then `color`, `gradient`,
 `bevel`, `image` and `shadow` when this state has a surface of its own
-and that part paints. An element with no report keeps its previous JSON.
+and that part paints. An element with no report keeps its previous JSON. Host chrome elements
+(menu titles, menu rows, list options, swatches) add `"chrome"` after
+`state`: `bar`, `popup` or `highlight`.
 
 `image` is `{"id", "fit", "slice": {"left", "top", "right", "bottom",
 "tile_center"}}`, with `fit` one of `stretch`, `fit`, `tile` and

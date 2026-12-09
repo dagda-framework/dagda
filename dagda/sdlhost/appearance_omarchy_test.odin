@@ -3,6 +3,7 @@ package sdlhost
 
 import "core:os"
 import "core:strings"
+import "core:fmt"
 import "core:testing"
 import "dagda:dagda"
 import "dagda:dagda/driver"
@@ -144,7 +145,9 @@ test_follow_desktop_palette_without_palette_paints_as_unflagged :: proc(t: ^test
 		plain_palette := host_palette(&h)
 		h.app.follow_desktop_palette = true
 		testing.expect_value(t, host_chrome(&h), plain_chrome)
-		testing.expect_value(t, host_palette(&h), plain_palette)
+		// Palette holds surfaces (#313), whose gradient stops are a slice, so
+		// it is compared by its printed fields.
+		testing.expect_value(t, fmt.tprint(host_palette(&h)), fmt.tprint(plain_palette))
 	}
 }
 

@@ -917,6 +917,20 @@ check_audit :: proc(s: ^State, ri: int, audit: json.Value, tree: json.Value) {
 			append(&f.seen, Seen{run = ri})
 		}
 	}
+	// Text on a chrome surface (#313): the host measured the text colour
+	// against every surface pixel under it (surface_text_contrast).
+	for v in arr(obj(audit)["chrome_text"]) {
+		c := obj(v)
+		if num(c["contrast"]) >= num(c["required"]) {
+			continue
+		}
+		key := fmt.aprintf("chrome:%s:%s:%s", str(c["surface"]), str(c["role"]), str(c["text"]))
+		f := finding(s, .Text_Contrast, run.test, key, c, nil)
+		if len(f.message) == 0 {
+			f.message = fmt.aprintf("text on the chrome %s surface is hard to read: its colour is below WCAG AA contrast on part of the surface", str(c["surface"]))
+		}
+		append(&f.seen, Seen{run = ri, contrast = num(c["contrast"]), required = num(c["required"])})
+	}
 }
 
 // add_text_scale_note says when the largest text scale changed nothing: the
@@ -1267,7 +1281,11 @@ summary_text :: proc(s: ^State, built: bool) -> string {
 			}
 			if f.check == .Text_Contrast {
 				sn := f.seen[0]
-				fmt.sbprintf(&b, "  contrast %.2f:1 where %.1f:1 is required, bytes %d..%d\n", sn.contrast, sn.required, sn.range[0], sn.range[1])
+				if strings.has_prefix(f.key, "chrome:") {
+					fmt.sbprintf(&b, "  contrast %.2f:1 where %.1f:1 is required\n", sn.contrast, sn.required)
+				} else {
+					fmt.sbprintf(&b, "  contrast %.2f:1 where %.1f:1 is required, bytes %d..%d\n", sn.contrast, sn.required, sn.range[0], sn.range[1])
+				}
 			}
 		}
 	}
