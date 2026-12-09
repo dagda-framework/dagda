@@ -250,7 +250,14 @@ test_chrome_font_family_draws_menus_in_that_family :: proc(t: ^testing.T) {
 		}
 	}
 	if len(mono) == 0 {
-		testing.expect(t, !env_flag("DAGDA_REQUIRE_FAMILY_FONTS"), "Liberation Mono is required")
+		// The paths above are Linux ones; CI installs Liberation there.
+		// macOS and Windows runners set DAGDA_REQUIRE_FAMILY_FONTS for their
+		// own platform families, not this one, so they skip.
+		when ODIN_OS == .Linux {
+			testing.expect(t, !env_flag("DAGDA_REQUIRE_FAMILY_FONTS"), "Liberation Mono is required")
+		} else {
+			fmt.println("skip: Liberation Mono is not installed here")
+		}
 		return
 	}
 	families := [?]Font_Family{{name = "Chrome Mono", regular = mono}}
