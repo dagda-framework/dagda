@@ -875,7 +875,20 @@ graphic_draw :: proc(h: ^Host, el: dagda.Resolved_Element, b: sdl.FRect, sx, sy:
 	scale := frame_canvas_scale(h.frame, el.zoomed)
 	if el.kind == .Line {
 		if has_graphic {
-			draw_line(r, b, g, scale*sx, scale*sy, angle)
+			g_line := g
+			if angle == 0 && (b.w == 0 || b.h == 0) {
+				// A level or upright line (#320): the clip above is exactly
+				// the stroke band, so let it decide which pixels the stroke
+				// covers. An odd stroke width puts the quad's long edges on
+				// pixel centres, where renderers disagree about coverage, so
+				// draw the quad one device pixel wider on each side and leave
+				// the edge to the clip. The caps grow too and are cut at the
+				// bounds, as before.
+				across := b.h == 0 ? scale*sy : scale*sx
+				if b.w == 0 && b.h == 0 { across = min(scale*sx, scale*sy) }
+				if across > 0 { g_line.stroke_width += 2 / across }
+			}
+			draw_line(r, b, g_line, scale*sx, scale*sy, angle)
 		}
 		return
 	}

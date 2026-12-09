@@ -14,8 +14,11 @@ import sdl "vendor:sdl3"
 // of the bounds' width and the stroke's height (centred on the line). An
 // axis with any non-zero extent is left alone, so lines with non-zero width
 // and height paint exactly as before. Lines are drawn with SDL geometry,
-// not anti-aliased, so the pixel-centre clip rule matches the geometry's
-// own rule and no extra margin is needed. Dashed lines use the same band.
+// not anti-aliased. With an odd stroke width the geometry's long edges fall
+// on pixel centres, where software and GPU renderers cover different
+// pixels, so graphic_draw draws an unrotated level or upright line one
+// device pixel wider on each side and this clip decides the band's edge.
+// Dashed lines use the same band.
 // The result is the unrotated box; graphic_draw takes its rotated
 // bounding box when the element is rotated, and the parent clip still
 // applies.
