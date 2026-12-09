@@ -25,8 +25,9 @@ Dagda follows the desktop's appearance preferences and default UI font family on
 
 `dagda.Desktop_Palette` is a semantic palette — `window`, `pane`, `hover`,
 `border`, `text`, `dim_text`, `accent`, `selection`, `danger` — and
-`dagda.Palette_Source` says where it came from: `.Omarchy`, `.Portal`, or
-`.None` (no palette; `desktop_palette` is then nil).
+`dagda.Palette_Source` says where it came from: `.Omarchy`, or `.None`
+(no palette; `desktop_palette` is then nil). `.Portal` is reserved for a
+future portal that supplies a full palette; nothing sets it today.
 
 On Omarchy, the host reads `<state>/omarchy/current/theme/colors.toml`,
 where `<state>` is `$XDG_STATE_HOME` or `~/.local/state`. Light or dark
@@ -36,10 +37,10 @@ comes from its `mode`. The mapping follows Strata's: `window` uses
 `accent` uses `accent`, and `danger` uses `red`; `text` is `foreground`
 and `dim_text` is `dark_foreground`. Any missing value is derived from
 `background` and `foreground`. A half-written or invalid file does not
-parse, so the last valid palette is kept. Elsewhere on Linux the host
-keeps the existing portal and GSettings behaviour for light/dark and
-accent, and synthesizes a palette from that scheme and accent with
-source `.Portal`.
+parse, so the last valid palette is kept. Elsewhere on Linux there is
+no desktop palette: `desktop_palette` is nil and `palette_source` is
+`.None`, while light/dark and accent still come from the portal and
+GSettings as before.
 
 The host watches `<state>/omarchy/current/theme.generation`, which
 changes on every theme switch, on the existing 1-second appearance poll.

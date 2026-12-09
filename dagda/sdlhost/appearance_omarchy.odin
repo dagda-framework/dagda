@@ -150,24 +150,3 @@ omarchy_poll_generation :: proc(h: ^Host, now_ms: u64) -> bool {
 	return changed
 }
 
-// portal_desktop_palette synthesizes a Desktop_Palette from the portal /
-// GSettings light-dark scheme and accent (#308), for desktops without an
-// Omarchy theme.
-@(private = "package")
-portal_desktop_palette :: proc(out: ^dagda.System_Appearance) {
-	accent := out.has_accent ? out.accent : dagda.APPEARANCE_DEFAULT_ACCENT
-	if out.color_scheme == .Light {
-		out.desktop_palette = dagda.desktop_palette_fix_contrast({
-			window = {244, 246, 250, 255}, pane = {255, 255, 255, 255}, hover = {238, 241, 246, 255},
-			border = {206, 212, 222, 255}, text = {20, 24, 32, 255}, dim_text = {96, 104, 120, 255},
-			accent = accent, selection = {214, 228, 252, 255}, danger = {198, 40, 40, 255},
-		})
-	} else {
-		out.desktop_palette = dagda.desktop_palette_fix_contrast({
-			window = {22, 25, 32, 255}, pane = {31, 36, 47, 255}, hover = {52, 60, 78, 255},
-			border = {56, 65, 84, 255}, text = {240, 244, 250, 255}, dim_text = {160, 170, 185, 255},
-			accent = accent, selection = {38, 118, 168, 255}, danger = {230, 92, 92, 255},
-		})
-	}
-	out.palette_source = .Portal
-}

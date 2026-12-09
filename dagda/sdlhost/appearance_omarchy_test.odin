@@ -122,6 +122,33 @@ test_desktop_palette_chrome_opt_in :: proc(t: ^testing.T) {
 }
 
 @(test)
+test_follow_desktop_palette_without_palette_paints_as_unflagged :: proc(t: ^testing.T) {
+	// Off Omarchy there is no desktop palette (#308).
+	def := dagda.appearance_default()
+	_, has_def := def.desktop_palette.?
+	testing.expect(t, !has_def, "default appearance must have no desktop palette")
+	testing.expect_value(t, def.palette_source, dagda.Palette_Source.None)
+
+	for scheme in ([?]dagda.Color_Scheme{.Dark, .Light}) {
+		h: Host
+		h.appearance.initialized = true
+		h.appearance.current = dagda.appearance_default()
+		h.appearance.current.color_scheme = scheme
+		_, has := h.appearance.current.desktop_palette.?
+		testing.expect(t, !has)
+		testing.expect_value(t, h.appearance.current.palette_source, dagda.Palette_Source.None)
+
+		// With no palette available, opting in paints exactly as not opting in.
+		h.app.follow_desktop_palette = false
+		plain_chrome := host_chrome(&h)
+		plain_palette := host_palette(&h)
+		h.app.follow_desktop_palette = true
+		testing.expect_value(t, host_chrome(&h), plain_chrome)
+		testing.expect_value(t, host_palette(&h), plain_palette)
+	}
+}
+
+@(test)
 test_driver_prefer_simulates_desktop_palette_once :: proc(t: ^testing.T) {
 	Rec :: struct { count: int }
 	rec: Rec

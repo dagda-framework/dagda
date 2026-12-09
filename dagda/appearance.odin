@@ -21,7 +21,9 @@ Contrast_Mode :: enum u8 {
 }
 
 // Palette_Source says where a System_Appearance's desktop palette came
-// from (#308).
+// from (#308). .Portal is reserved for a future portal that supplies a
+// full palette; no platform backend sets it today, so off Omarchy a
+// palette is either .Omarchy or absent (.None, desktop_palette nil).
 Palette_Source :: enum u8 {
 	None,
 	Omarchy,

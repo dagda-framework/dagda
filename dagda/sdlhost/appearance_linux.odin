@@ -114,9 +114,6 @@ platform_query_appearance :: proc() -> dagda.System_Appearance {
 		contrast     = .Normal,
 	}
 	linux_query_gsettings(&out)
-	if out.color_scheme != .Unspecified || out.has_accent {
-		portal_desktop_palette(&out)
-	}
 	return dagda.appearance_normalize(out)
 }
 
