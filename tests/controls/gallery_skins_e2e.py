@@ -6,7 +6,7 @@
     headlessly at UI scale 1 and 2. Pixels inside the Save button, the
     field, the panel, the picker bar, the gallery's own entry list and the
     sheet are each skin's: flat colours, raised and inset bevels over
-    gradients, tiled paper and linen, nine-slice art. Bevels scale with
+    gradients, tiled paper and nine-slice art (linen panels, buttons, fields). Bevels scale with
     the UI scale; nine-slice corners keep their natural size.
   * The tree reports the role surfaces (#312 "surface" key) for a skin and
     none for the default skin.
@@ -130,6 +130,9 @@ def check_skin(img, tree, skin, scale):
         check(f"{tag}: sheet gradient", near(sheet, (0xC0, 0xC0, 0xC0), 4), sheet)
         check(f"{tag}: raised bevel lit top-left", img.at(sx + 1, sy + bevel + 3) == (255, 255, 255) and img.at(sx + bevel - 1, sy + sh / 2) == (255, 255, 255),
               (img.at(sx + 1, sy + bevel + 3), img.at(sx + bevel - 1, sy + sh / 2)))
+        # The border token is transparent, so the bevel's outer pixel shows.
+        check(f"{tag}: no border over the bevel", img.at(sx, sy + sh / 2) == (255, 255, 255) and img.at(sx + 8, sy + sh - 1) == (0x40, 0x40, 0x40),
+              (img.at(sx, sy + sh / 2), img.at(sx + 8, sy + sh - 1)))
         check(f"{tag}: raised bevel dark bottom", img.at(sx + 8, sy + sh - 2) == (0x40, 0x40, 0x40), img.at(sx + 8, sy + sh - 2))
         check(f"{tag}: bevel is {bevel}px wide", img.at(sx + 8, sy + sh - 1 - bevel) != (0x40, 0x40, 0x40), img.at(sx + 8, sy + sh - 1 - bevel))
         check(f"{tag}: gradient face", near(mid, (0xD4, 0xD0, 0xC8), 3) and img.at(sx + 8, sy + bevel + 1) != mid, (mid, img.at(sx + 8, sy + bevel + 1)))
@@ -141,11 +144,13 @@ def check_skin(img, tree, skin, scale):
     elif skin == "textured":
         run = {img.at(img.w - 24 + i, 560) for i in range(16)}
         check(f"{tag}: sheet is tiled paper", run <= PAPER and len(run) >= 2, run)
-        check(f"{tag}: panel, bar and entry list are tiled linen", {panel, bar, entries} <= LINEN, (panel, bar, entries))
+        check(f"{tag}: panel, bar and entry list are linen (a nine-slice with a tiled centre)", {panel, bar, entries} <= LINEN, (panel, bar, entries))
         # Nine-slice corners keep their natural size at every UI scale: the
         # lit line is the second pixel at 1x and 2x.
         check(f"{tag}: nine-slice lit line", img.at(sx + 1, sy + sh / 2) == (0xF6, 0xEB, 0xD2) and img.at(sx + 2, sy + sh / 2) != (0xF6, 0xEB, 0xD2),
               (img.at(sx + 1, sy + sh / 2), img.at(sx + 2, sy + sh / 2)))
+        check(f"{tag}: no border over the nine-slice rims", img.at(sx, sy + sh / 2) == (0x5A, 0x46, 0x32) and img.at(px, py + ph / 2) == (0xB9, 0xA2, 0x7C),
+              (img.at(sx, sy + sh / 2), img.at(px, py + ph / 2)))
         check(f"{tag}: two-tone button face", img.at(sx + 8, sy + sh * 0.3) == (0xE6, 0xD0, 0xA4) and img.at(sx + 8, sy + sh * 0.8) == (0xDC, 0xC2, 0x8F),
               (img.at(sx + 8, sy + sh * 0.3), img.at(sx + 8, sy + sh * 0.8)))
         check(f"{tag}: field face", field == (0xFF, 0xFB, 0xF0), field)

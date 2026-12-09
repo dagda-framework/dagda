@@ -7,7 +7,8 @@ import "dagda:dagda/sdlhost"
 
 @(private = "file")
 Skin_Fixture :: struct {
-	ui: Ui,
+	ui:    Ui,
+	skins: [4]Skin, // borrowed by the Ui, as an app keeps them
 }
 
 @(private = "file")
@@ -97,26 +98,54 @@ test_default_skin_is_the_builtin_tokens :: proc(t: ^testing.T) {
 	testing.expect(t, !sheet)
 }
 
+// set_skins refuses a bad table whole and keeps the previous one; a
+// good table replaces it, keeping the selection when its name survives.
 @(test)
-test_register_skin_refusals :: proc(t: ^testing.T) {
+test_set_skins_validates_and_borrows :: proc(t: ^testing.T) {
 	f := new(Skin_Fixture)
 	defer free(f)
 	testing.expect(t, ui_init(&f.ui, .Light))
 	defer ui_destroy(&f.ui)
 	light := tokens(.Light)
-	testing.expect_value(t, register_skin(&f.ui, {name = "", light = light}), Skin_Error.Empty_Name)
-	testing.expect_value(t, register_skin(&f.ui, {name = DEFAULT_SKIN, light = light}), Skin_Error.Reserved_Name)
-	testing.expect_value(t, register_skin(&f.ui, {name = "x"}), Skin_Error.No_Variant)
-	testing.expect_value(t, register_skin(&f.ui, {name = "x", light = light}), Skin_Error.None)
-	testing.expect_value(t, register_skin(&f.ui, {name = "x", dark = light}), Skin_Error.Duplicate)
-	names := [MAX_SKINS]string{"s0", "s1", "s2", "s3", "s4", "s5", "s6", "s7", "s8", "s9", "s10", "s11", "s12", "s13", "s14", "s15"}
-	for n in names[:MAX_SKINS - 1] {
-		testing.expect_value(t, register_skin(&f.ui, {name = n, light = light}), Skin_Error.None)
+	Case :: struct { table: [2]Skin, err: Skin_Error, at: int }
+	cases := [?]Case{
+		{{{name = "a", light = light}, {name = "", light = light}}, .Empty_Name, 1},
+		{{{name = DEFAULT_SKIN, light = light}, {name = "b", light = light}}, .Reserved_Name, 0},
+		{{{name = "a", light = light}, {name = "b"}}, .No_Variant, 1},
+		{{{name = "a", light = light}, {name = "a", dark = light}}, .Duplicate, 1},
 	}
-	testing.expect_value(t, register_skin(&f.ui, {name = "s15", light = light}), Skin_Error.Full)
-	testing.expect_value(t, len(skins(&f.ui)), MAX_SKINS)
+	for &c in cases {
+		err, at := set_skins(&f.ui, c.table[:])
+		testing.expect_value(t, err, c.err)
+		testing.expect_value(t, at, c.at)
+		testing.expect_value(t, len(skins(&f.ui)), 0)
+	}
+	f.skins[0] = {name = "x", light = light}
+	f.skins[1] = {name = "y", dark = tokens(.Dark)}
+	err, _ := set_skins(&f.ui, f.skins[:2])
+	testing.expect_value(t, err, Skin_Error.None)
+	testing.expect_value(t, len(skins(&f.ui)), 2)
+	testing.expect(t, raw_data(skins(&f.ui)) == &f.skins[0], "the table is borrowed, not copied")
 	testing.expect(t, !use_skin(&f.ui, "nope"))
 	testing.expect_value(t, current_skin(&f.ui), DEFAULT_SKIN)
+	testing.expect(t, use_skin(&f.ui, "y"))
+	// A refused table leaves the current one and its selection alone.
+	bad := [1]Skin{{name = ""}}
+	err, _ = set_skins(&f.ui, bad[:])
+	testing.expect_value(t, err, Skin_Error.Empty_Name)
+	testing.expect_value(t, current_skin(&f.ui), "y")
+	// The selection survives a new table that still names it...
+	f.skins[2] = {name = "y", light = light}
+	set_skins(&f.ui, f.skins[1:3])
+	testing.expect_value(t, current_skin(&f.ui), "y")
+	// ...and falls back to the default when it does not.
+	set_skins(&f.ui, f.skins[0:1])
+	testing.expect_value(t, current_skin(&f.ui), DEFAULT_SKIN)
+	testing.expect_value(t, len(f.ui.skin.report.names), 2)
+	// An empty table removes every skin and the report.
+	set_skins(&f.ui, nil)
+	testing.expect_value(t, len(f.ui.skin.report.names), 0)
+	testing.expect_value(t, f.ui.palette, palette_of(tokens(.Light)))
 }
 
 // Both variants follow the scheme; one variant serves both; high
@@ -155,7 +184,9 @@ test_use_skin_restyles_controls_live :: proc(t: ^testing.T) {
 	defer free(f)
 	testing.expect(t, ui_init(&f.ui, .Light))
 	defer ui_destroy(&f.ui)
-	testing.expect_value(t, register_skin(&f.ui, bevel_skin()), Skin_Error.None)
+	f.skins[0] = bevel_skin()
+	err, _ := set_skins(&f.ui, f.skins[:1])
+	testing.expect_value(t, err, Skin_Error.None)
 	set_theme(&f.ui, .Dark, 2)
 	testing.expect(t, use_skin(&f.ui, "bevel"))
 	testing.expect_value(t, current_skin(&f.ui), "bevel")
@@ -230,7 +261,8 @@ test_skin_report_for_verify :: proc(t: ^testing.T) {
 	l.surface = {9, 9, 9, 255}
 	l.surfaces.surface = dagda.Surface{image = dagda.Surface_Image{id = 1}}
 	sk.light = l
-	register_skin(&f.ui, sk)
+	f.skins[0] = sk
+	set_skins(&f.ui, f.skins[:1])
 	r := f.ui.skin.report
 	testing.expect_value(t, len(r.names), 2)
 	testing.expect_value(t, r.names[0], DEFAULT_SKIN)
@@ -252,7 +284,7 @@ test_skin_report_for_verify :: proc(t: ^testing.T) {
 	testing.expect_value(t, role_base({0, 0, 0, 255}, dagda.Surface{color = {255, 255, 255, 128}}), dagda.Color{128, 128, 128, 255})
 }
 
-// DAGDA_SKIN pins a skin by name once it is registered; use_skin still
+// DAGDA_SKIN pins a skin by name once set_skins gives it; use_skin still
 // records the app's choice underneath.
 @(test)
 test_skin_env_pins :: proc(t: ^testing.T) {
@@ -261,8 +293,9 @@ test_skin_env_pins :: proc(t: ^testing.T) {
 	testing.expect(t, ui_init(&f.ui, .Light))
 	defer ui_destroy(&f.ui)
 	f.ui.skin.env_len = copy(f.ui.skin.env[:], "bevel")
-	register_skin(&f.ui, {name = "other", light = tokens(.Light)})
-	register_skin(&f.ui, bevel_skin())
+	f.skins[0] = {name = "other", light = tokens(.Light)}
+	f.skins[1] = bevel_skin()
+	set_skins(&f.ui, f.skins[:2])
 	testing.expect_value(t, current_skin(&f.ui), "bevel")
 	testing.expect(t, use_skin(&f.ui, "other"))
 	testing.expect_value(t, current_skin(&f.ui), "bevel")

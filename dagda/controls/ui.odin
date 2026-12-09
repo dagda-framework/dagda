@@ -150,6 +150,7 @@ ui_destroy :: proc(ui: ^Ui) {
 	delete(ui.scope_gens, a)
 	delete(ui.text[0], a)
 	delete(ui.text[1], a)
+	skin_state_destroy(&ui.skin, a)
 	ui^ = {}
 }
 

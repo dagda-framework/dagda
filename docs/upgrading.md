@@ -222,12 +222,15 @@ sdlhost.App     :: struct { /* … */ key_tips: []Key_Tip, menu_access_keys: []M
 `tokens()` leaves every `Token_Surfaces` field `nil`, and a `nil` role
 surface paints the flat colour token exactly as before. `controls.attach`
 now also sets `App.skin_report`. The host writes it to `audit.json` only
-once a skin is registered.
+once the app has given the `Ui` a skin with `controls.set_skins`.
 
-`controls.Ui` gained a `skin` field (the registry). It is filled by
-`ui_init`, so an app that does not register a skin sees no difference.
+`controls.Ui` gained a `skin` field: the borrowed `[]Skin` from
+`set_skins`, the selection and the report. It is set up by `ui_init`, so
+an app that gives no skins sees no difference. `set_skins` borrows the
+table (like every App table): keep it in the app's struct while the `Ui`
+uses it.
 
-For an app that registers skins, `dagda verify` runs each configuration
+For an app that gives the `Ui` skins, `dagda verify` runs each configuration
 once per skin. Its run directories start with the skin
 (`flat-light-w360-t1`), and each config in `report.json` has `"skin"`. An
 app without skins keeps its directory names and configs.
@@ -251,7 +254,7 @@ from `report.json` instead.
 ### Check
 
 A `--snap` PNG, a `--tree` JSON and the final frame's `audit.json` of an
-app that registers no skin are byte-identical to the same app before this
+app that gives the `Ui` no skin are byte-identical to the same app before this
 change (checked for `examples/counter`, every `examples/controls-gallery`
 entry in both themes at scale 1 and 2, and `examples/surfaces`).
 

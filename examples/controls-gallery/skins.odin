@@ -7,12 +7,13 @@ package main
 //
 //   flat      a flat modern look, light and dark variants
 //   bevelled  a classic look: raised and inset bevels over gradients
-//   textured  tiled paper and linen, nine-slice buttons, fields and cards
+//   textured  tiled paper; nine-slice linen panels, buttons, fields and cards
 //
 // The textured skin's images are drawn here in code. Build with
 // -define:GALLERY_LOW_CONTRAST_SKIN=true to register a fourth skin, "murky",
 // whose muted text is too faint: dagda verify fails it (docs/skins.md).
 
+import "core:fmt"
 import "dagda:dagda"
 import "dagda:dagda/controls"
 import "dagda:dagda/sdlhost"
@@ -24,13 +25,13 @@ SKIN_LABELS :: [?]string{"Default", "Flat", "Bevelled", "Textured"}
 
 // Image IDs for the textured skin (App.images).
 IMG_PAPER :: u64(901)
-IMG_LINEN :: u64(902)
 IMG_BUTTON :: u64(903)
 IMG_BUTTON_HOVER :: u64(904)
 IMG_BUTTON_PRESSED :: u64(905)
 IMG_BUTTON_DISABLED :: u64(906)
 IMG_FIELD :: u64(907)
 IMG_CARD :: u64(908)
+IMG_PANEL :: u64(909)
 IMAGE_COUNT :: 8
 
 // Nine-slice art is 12x12 pixels with 4-pixel corners.
@@ -39,7 +40,7 @@ SLICE_INSET :: 4
 
 Skin_Art :: struct {
 	paper:   [16 * 16 * 4]u8,
-	linen:   [8 * 8 * 4]u8,
+	panel:   [16 * 16 * 4]u8, // linen with a 1-pixel rim, nine-slice, centre tiled
 	nine:    [6][SLICE_PX * SLICE_PX * 4]u8, // button x4, field, card
 	images:  [IMAGE_COUNT]sdlhost.Image_Source,
 	// Gradient stops are borrowed by the registered skins.
@@ -64,11 +65,18 @@ skin_art_init :: proc(art: ^Skin_Art) {
 			put(art.paper[:], 16, x, y, c)
 		}
 	}
-	// Linen: a two-tone weave.
-	for y in 0 ..< 8 {
-		for x in 0 ..< 8 {
+	// Panels: the linen weave inside a 1-pixel rim; the 8x8 centre tiles.
+	for y in 0 ..< 16 {
+		for x in 0 ..< 16 {
 			weave := (x / 2 + y / 2) % 2 == 0
-			put(art.linen[:], 8, x, y, weave ? hex(0xF1E9D6) : hex(0xEBE2CC))
+			c := weave ? hex(0xF1E9D6) : hex(0xEBE2CC)
+			if x == 0 || y == 0 || x == 15 || y == 15 {
+				c = hex(0xB9A27C)
+			}
+			if (x == 0 || x == 15) && (y == 0 || y == 15) {
+				c = {}
+			}
+			put(art.panel[:], 16, x, y, c)
 		}
 	}
 	// Buttons: a 1-pixel rim, transparent corner pixels, a lit top half and
@@ -108,7 +116,7 @@ skin_art_init :: proc(art: ^Skin_Art) {
 		}
 	}
 	art.images[0] = {id = IMG_PAPER, format = .RGBA, width = 16, height = 16, bytes = art.paper[:]}
-	art.images[1] = {id = IMG_LINEN, format = .RGBA, width = 8, height = 8, bytes = art.linen[:]}
+	art.images[1] = {id = IMG_PANEL, format = .RGBA, width = 16, height = 16, bytes = art.panel[:]}
 	ids := [6]u64{IMG_BUTTON, IMG_BUTTON_HOVER, IMG_BUTTON_PRESSED, IMG_BUTTON_DISABLED, IMG_FIELD, IMG_CARD}
 	for id, k in ids {
 		art.images[2 + k] = {id = id, format = .RGBA, width = SLICE_PX, height = SLICE_PX, bytes = art.nine[k][:]}
@@ -164,7 +172,9 @@ flat_skin :: proc() -> controls.Skin {
 bevelled_skin :: proc(art: ^Skin_Art) -> controls.Skin {
 	t := controls.tokens(.Light)
 	t.sheet, t.surface, t.surface_raised, t.surface_sunken = hex(0xC0C0C0), hex(0xD4D0C8), hex(0xD4D0C8), hex(0xFFFFFF)
-	t.border, t.border_strong = hex(0x808080), hex(0x404040)
+	// The bevels draw every rim, so the border token is transparent: a
+	// border stroke would cover the bevel's outer pixel.
+	t.border, t.border_strong = hex(0x808080, 0), hex(0x404040)
 	t.text, t.text_muted = hex(0x000000), hex(0x303030)
 	t.accent, t.accent_hover, t.accent_pressed, t.text_on_accent = hex(0x000080), hex(0x0000A0), hex(0x000060), hex(0xFFFFFF)
 	t.control, t.control_hover, t.control_pressed = hex(0xD4D0C8), hex(0xE2DED6), hex(0xC4C0B8)
@@ -196,7 +206,9 @@ bevelled_skin :: proc(art: ^Skin_Art) -> controls.Skin {
 textured_skin :: proc() -> controls.Skin {
 	t := controls.tokens(.Light)
 	t.sheet, t.surface, t.surface_raised, t.surface_sunken = hex(0xE4D9BF), hex(0xEFE7D3), hex(0xF6F0E1), hex(0xFFFBF0)
-	t.border, t.border_strong = hex(0xB9A27C), hex(0x6B5435)
+	// The nine-slice art draws its own rims, so the border token is
+	// transparent: a border stroke would cover the art's outer pixel.
+	t.border, t.border_strong = hex(0xB9A27C, 0), hex(0x6B5435)
 	t.text, t.text_muted = hex(0x2B1D0E), hex(0x5A4630)
 	t.accent, t.accent_hover, t.accent_pressed, t.text_on_accent = hex(0x8B4513), hex(0x7A3C10), hex(0x66320D), hex(0xFFF8EC)
 	t.control, t.control_hover, t.control_pressed = hex(0xDCC28F), hex(0xE6D0A4), hex(0xC9AD74)
@@ -208,7 +220,7 @@ textured_skin :: proc() -> controls.Skin {
 	// against the flat token (docs/skins.md).
 	t.surfaces = {
 		sheet            = dagda.Surface{image = dagda.Surface_Image{id = IMG_PAPER, fit = .Tile}},
-		surface          = dagda.Surface{image = dagda.Surface_Image{id = IMG_LINEN, fit = .Tile}},
+		surface          = dagda.Surface{image = dagda.Surface_Image{id = IMG_PANEL, fit = .Nine_Slice, slice_left = 4, slice_top = 4, slice_right = 4, slice_bottom = 4, slice_tile_center = true}},
 		surface_raised   = dagda.Surface{image = nine_slice(IMG_CARD), shadow = dagda.Shadow{offset = {0, 3}, blur = 8, color = {60, 40, 10, 80}}},
 		surface_sunken   = dagda.Surface{image = nine_slice(IMG_FIELD)},
 		control          = dagda.Surface{image = nine_slice(IMG_BUTTON)},
@@ -229,11 +241,17 @@ murky_skin :: proc() -> controls.Skin {
 
 register_gallery_skins :: proc(m: ^Model) {
 	skin_art_init(&m.art)
-	controls.register_skin(&m.ui, flat_skin())
-	controls.register_skin(&m.ui, bevelled_skin(&m.art))
-	controls.register_skin(&m.ui, textured_skin())
+	// The Ui borrows the table: it lives in the model with the art.
+	m.skins[0] = flat_skin()
+	m.skins[1] = bevelled_skin(&m.art)
+	m.skins[2] = textured_skin()
+	n := 3
 	when GALLERY_LOW_CONTRAST_SKIN {
-		controls.register_skin(&m.ui, murky_skin())
+		m.skins[3] = murky_skin()
+		n = 4
+	}
+	if err, at := controls.set_skins(&m.ui, m.skins[:n]); err != .None {
+		panic(fmt.tprintf("gallery skin %d refused: %v", at, err))
 	}
 }
 

@@ -1,5 +1,6 @@
 package controls
 
+import "core:mem"
 import "core:os"
 import "dagda:dagda"
 import "dagda:dagda/sdlhost"
@@ -38,15 +39,12 @@ Token_Surfaces :: struct {
 // metrics, before scale). Give both and the skin follows the scheme
 // passed to set_theme (and so the system, with follow_system); give one
 // and that variant is used whatever the scheme. A skin with neither is
-// refused. The name is borrowed and must stay valid while registered.
+// refused.
 Skin :: struct {
 	name:  string,
 	light: Maybe(Tokens),
 	dark:  Maybe(Tokens),
 }
-
-// MAX_SKINS is how many skins one Ui registers, besides the built-in one.
-MAX_SKINS :: 16
 
 // DEFAULT_SKIN names the built-in Light and Dark token sets. It is always
 // registered and selected until the app uses another.
@@ -58,24 +56,24 @@ DEFAULT_SKIN :: "default"
 // choice but the pinned skin paints.
 SKIN_ENV :: "DAGDA_SKIN"
 
-// Skin_Error says why register_skin refused a skin.
+// Skin_Error says why set_skins refused a table.
 Skin_Error :: enum u8 {
 	None,
-	Empty_Name,    // name is ""
-	Reserved_Name, // name is DEFAULT_SKIN
-	Duplicate,     // a skin with this name is already registered
-	No_Variant,    // neither light nor dark is set
-	Full,          // MAX_SKINS are registered already
+	Empty_Name,    // a name is ""
+	Reserved_Name, // a name is DEFAULT_SKIN
+	Duplicate,     // two skins share a name
+	No_Variant,    // a skin sets neither light nor dark
+	Out_Of_Memory, // the name list for dagda verify could not be allocated
 }
 
-// Skin_State is the Ui's skin registry and the theme inputs last given to
-// set_theme, so use_skin can restyle without the app repeating them.
+// Skin_State is the Ui's borrowed skin table and the theme inputs last
+// given to set_theme, so use_skin can restyle without the app repeating
+// them.
 @(private = "package")
 Skin_State :: struct {
-	skins:    [MAX_SKINS]Skin,
-	count:    int,
-	selected: int, // 0 is DEFAULT_SKIN, i + 1 is skins[i]
-	pinned:   int, // the SKIN_ENV skin once registered, else -1
+	skins:    []Skin, // borrowed from the app (set_skins)
+	selected: int,    // 0 is DEFAULT_SKIN, i + 1 is skins[i]
+	pinned:   int,    // the SKIN_ENV skin once registered, else -1
 	env:      [64]u8,
 	env_len:  int,
 
@@ -83,8 +81,9 @@ Skin_State :: struct {
 	scale:         f32,
 	high_contrast: bool,
 
-	// What dagda verify reads through App.skin_report (#165).
-	names:  [MAX_SKINS + 1]string,
+	// What dagda verify reads through App.skin_report (#165). names is
+	// owned by the Ui: DEFAULT_SKIN, then each skin's name.
+	names:  []string,
 	pairs:  [SKIN_CONTRAST_PAIRS]sdlhost.Skin_Contrast,
 	report: sdlhost.Skin_Report,
 }
@@ -104,32 +103,62 @@ skin_state_init :: proc(s: ^Skin_State) {
 	}
 }
 
-// register_skin adds a skin the app can then select with use_skin. Call
-// it on the host thread, normally once after ui_init. It copies the Skin
-// (but not the strings and gradient stops it borrows).
-register_skin :: proc(ui: ^Ui, skin: Skin) -> Skin_Error {
+@(private = "package")
+skin_state_destroy :: proc(s: ^Skin_State, allocator: mem.Allocator) {
+	delete(s.names, allocator)
+	s.names = nil
+}
+
+// set_skins gives the Ui the app's skins, which the app can then select
+// with use_skin. The table is borrowed, like every App table: keep it (and
+// the names and gradient stops it points to) in the app's own struct,
+// unchanged while the Ui uses it, and call set_skins again after changing
+// it. Call it on the host thread, normally once after ui_init. A table
+// with an empty, reserved ("default") or repeated name, or a skin with no
+// variant, is refused whole: err says why and at is the first bad skin's
+// index; the Ui keeps its previous table. The selected skin stays selected
+// when the new table still has its name, else the default is selected.
+set_skins :: proc(ui: ^Ui, skins: []Skin) -> (err: Skin_Error, at: int) {
 	s := &ui.skin
-	_, has_light := skin.light.?
-	_, has_dark := skin.dark.?
-	switch {
-	case len(skin.name) == 0:
-		return .Empty_Name
-	case skin.name == DEFAULT_SKIN:
-		return .Reserved_Name
-	case skin_index(ui, skin.name) >= 0:
-		return .Duplicate
-	case !has_light && !has_dark:
-		return .No_Variant
-	case s.count >= MAX_SKINS:
-		return .Full
+	for sk, i in skins {
+		_, has_light := sk.light.?
+		_, has_dark := sk.dark.?
+		switch {
+		case len(sk.name) == 0:
+			return .Empty_Name, i
+		case sk.name == DEFAULT_SKIN:
+			return .Reserved_Name, i
+		case !has_light && !has_dark:
+			return .No_Variant, i
+		}
+		for other in skins[:i] {
+			if other.name == sk.name {
+				return .Duplicate, i
+			}
+		}
 	}
-	s.skins[s.count] = skin
-	s.count += 1
-	if s.env_len > 0 && skin.name == string(s.env[:s.env_len]) {
-		s.pinned = s.count
+	names, alloc_err := make([]string, len(skins) + 1, ui.allocator)
+	if alloc_err != nil {
+		return .Out_Of_Memory, 0
+	}
+	names[0] = DEFAULT_SKIN
+	for sk, i in skins {
+		names[i + 1] = sk.name
+	}
+	keep := skin_name(ui, s.selected)
+	skin_state_destroy(s, ui.allocator)
+	s.names = names
+	s.skins = skins
+	s.selected = max(skin_index(ui, keep), 0)
+	s.pinned = -1
+	if s.env_len > 0 {
+		s.pinned = skin_index(ui, string(s.env[:s.env_len]))
+	}
+	if len(skins) == 0 {
+		s.report = {}
 	}
 	apply_theme(ui)
-	return .None
+	return .None, 0
 }
 
 // use_skin selects a registered skin, or DEFAULT_SKIN, by name and
@@ -153,10 +182,10 @@ current_skin :: proc(ui: ^Ui) -> string {
 	return skin_name(ui, active_skin(ui))
 }
 
-// skins lists the skins registered with register_skin, in order (the
-// built-in DEFAULT_SKIN is not in the list).
+// skins is the table given to set_skins (the built-in DEFAULT_SKIN is
+// not in it).
 skins :: proc(ui: ^Ui) -> []Skin {
-	return ui.skin.skins[:ui.skin.count]
+	return ui.skin.skins
 }
 
 // skin_tokens resolves a skin to the token set it paints with at a scheme,
@@ -204,7 +233,7 @@ skin_index :: proc(ui: ^Ui, name: string) -> int {
 	if name == DEFAULT_SKIN {
 		return 0
 	}
-	for sk, i in ui.skin.skins[:ui.skin.count] {
+	for sk, i in ui.skin.skins {
 		if sk.name == name {
 			return i + 1
 		}
@@ -214,7 +243,7 @@ skin_index :: proc(ui: ^Ui, name: string) -> int {
 
 @(private = "package")
 skin_name :: proc(ui: ^Ui, i: int) -> string {
-	if i <= 0 || i > ui.skin.count {
+	if i <= 0 || i > len(ui.skin.skins) {
 		return DEFAULT_SKIN
 	}
 	return ui.skin.skins[i - 1].name
@@ -240,7 +269,7 @@ apply_theme :: proc(ui: ^Ui) {
 	} else {
 		ui.tokens = skin_tokens(s.skins[a - 1], s.scheme, s.scale, s.high_contrast)
 	}
-	if s.count == 0 {
+	if len(s.skins) == 0 {
 		ui.palette = palette_of(ui.tokens)
 		return
 	}
@@ -303,10 +332,6 @@ role_base :: proc(flat: Color, s: Maybe(dagda.Surface)) -> Color {
 skin_fill_report :: proc(ui: ^Ui) {
 	s := &ui.skin
 	t := ui.tokens
-	s.names[0] = DEFAULT_SKIN
-	for sk, i in s.skins[:s.count] {
-		s.names[i + 1] = sk.name
-	}
 	sf := t.surfaces
 	pairs := [SKIN_CONTRAST_PAIRS]sdlhost.Skin_Contrast{
 		{role = "sheet", text_token = "text", text = t.text, base = role_base(t.sheet, sf.sheet)},
@@ -324,7 +349,7 @@ skin_fill_report :: proc(ui: ^Ui) {
 	s.pairs = pairs
 	s.report = {
 		active   = skin_name(ui, active_skin(ui)),
-		names    = s.names[:s.count + 1],
+		names    = s.names,
 		contrast = s.pairs[:],
 	}
 }

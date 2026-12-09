@@ -132,6 +132,7 @@ Model :: struct {
 
 	// The skins page (skins.odin).
 	art:         Skin_Art,
+	skins:       [4]controls.Skin, // borrowed by the Ui (set_skins)
 	skin_check:  dagda.Toggle_State,
 	skin_switch: bool,
 	skin_slider: f32,
