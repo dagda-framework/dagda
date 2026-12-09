@@ -10,6 +10,7 @@ canvas edge. One canvas element per shape: inspect reports exactly the
 10 declared IDs.
 """
 import json
+import math
 import os
 from pathlib import Path
 import runpy
@@ -24,6 +25,8 @@ STROKE = {
     "rect": (250, 240, 200), "radius": (255, 120, 120), "frame": (120, 220, 255),
     "line": (255, 180, 80), "ellipse": (180, 255, 160), "solid": (255, 90, 90),
     "tiny": (120, 240, 255), "rot": (255, 255, 120), "clip": (200, 200, 255),
+    "level": (255, 0, 0), "level_dashed": (0, 200, 255),
+    "upright": (255, 0, 255), "upright_dashed": (0, 255, 0),
 }
 
 
@@ -42,9 +45,9 @@ def runs(shot, y, x0, x1, target, scale):
 def exercise(window, client, scale):
     window.wait(lambda line: line.startswith("Listening "))
     elements = window.inspect()
-    # Driver ID count: ten declared elements, no per-dash helper elements.
-    assert sorted(e["id"] for e in elements.values()) == list(range(1, 11)), elements.keys()
-    assert len(elements) == 10
+    # Driver ID count: fourteen declared elements, no per-dash helper elements.
+    assert sorted(e["id"] for e in elements.values()) == list(range(1, 15)), elements.keys()
+    assert len(elements) == 14
     shot = window.shot(scale)
 
     def expect(x, y, rgb):
@@ -121,6 +124,67 @@ def exercise(window, client, scale):
     # Clipped at the canvas edge: fill reaches the last canvas column.
     expect(478, 60, (60, 30, 90))
     expect(445, 21, STROKE["clip"])
+    check_axis_lines(shot, scale)
+
+
+def band(centre, width, scale):
+    """Device pixels [lo, hi) whose centres lie in centre +- width/2."""
+    return (math.ceil((centre - width / 2) * scale - 0.5),
+            math.ceil((centre + width / 2) * scale - 0.5))
+
+
+def check_axis_lines(shot, scale):
+    """Level and upright lines (#320): the stroke band across the line, the
+    bounds along it, solid or dashed (10 on, 6 off), nothing outside."""
+    s = scale
+
+    def dev(x, y):
+        i = (y * shot.w + x) * 3
+        return tuple(shot.px[i:i + 3])
+
+    def ink_in(color, x0, y0, x1, y1):
+        return [(x, y) for y in range(y0, y1) for x in range(x0, x1) if dev(x, y) == color]
+
+    lines = (
+        # name, upright, across centre, along start, length, stroke width, dashed
+        ("level", False, 230, 180, 100, 4, False),
+        ("level_dashed", False, 270, 180, 100, 3, True),
+        ("upright", True, 400, 115, 80, 4, False),
+        ("upright_dashed", True, 440, 115, 80, 3, True),
+    )
+    for name, upright, centre, start, length, width, dashed in lines:
+        color = STROKE[name]
+        lo, hi = band(centre, width, s)
+        a0, a1 = start * s, (start + length) * s
+        # Search well beyond the band and the ends.
+        pad = 8 * s
+        if upright:
+            found = ink_in(color, lo - pad, a0 - pad, hi + pad, a1 + pad)
+            across = [x for x, _ in found]
+            along = [y for _, y in found]
+        else:
+            found = ink_in(color, a0 - pad, lo - pad, a1 + pad, hi + pad)
+            across = [y for _, y in found]
+            along = [x for x, _ in found]
+        assert found, (name, scale, "draws nothing")
+        assert min(across) == lo and max(across) == hi - 1, (name, scale, min(across), max(across), lo, hi)
+        assert min(along) >= a0 and max(along) < a1, (name, scale, min(along), max(along), a0, a1)
+        assert hi - lo == width * s, (name, scale, lo, hi)
+
+        def at(t, j):  # t along the line in canvas units, j a device row/column across it
+            d = int((start + t) * s)
+            return dev(j, d) if upright else dev(d, j)
+
+        if not dashed:
+            assert len(found) == length * s * (hi - lo), (name, scale, len(found))
+            continue
+        k = 0
+        while k * 16 < length:
+            for j in range(lo, hi):
+                assert at(k * 16 + min(5, (length - k * 16) / 2), j) == color, (name, scale, "dash", k, j)
+                if k * 16 + 13 < length:
+                    assert at(k * 16 + 13, j) == SHEET, (name, scale, "gap", k, j)
+            k += 1
 
 
 def run_client_at(window, client, scale):

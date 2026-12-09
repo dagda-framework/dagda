@@ -38,6 +38,8 @@ decoration to the element beneath.
   stroke 4 — dashes normally). Drawing respects the usual canvas and
   window clipping; a shape partly outside the canvas is cut at its edge,
   with dash phase still measured from the contour start.
+- A level or upright `.Line` (zero-height or zero-width bounds) dashes
+  along its stroke band, which is the clip across the line (#320).
 
 ## Upgrade note (combined v0.10.0 note)
 
@@ -52,7 +54,7 @@ the solid stroke), or switch to named fields:
 
 ## Example
 
-`examples/dashed-strokes` declares ten dashed/solid shapes as ten
-elements; `examples/dashed-strokes/tests/e2e_dashed_strokes.py` checks
+`examples/dashed-strokes` declares fourteen dashed/solid shapes as
+fourteen elements, including level and upright lines; `examples/dashed-strokes/tests/e2e_dashed_strokes.py` checks
 real PNG pixels and the driver element count on `dummy` and `offscreen`
 at 1x and 2x.

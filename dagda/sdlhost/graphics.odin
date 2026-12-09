@@ -799,7 +799,7 @@ graphic_stroke_for :: proc(h: ^Host, id: dagda.Object_Id) -> bool {
 }
 
 graphic_draw :: proc(h: ^Host, el: dagda.Resolved_Element, b: sdl.FRect, sx, sy: f32, opacity: f32 = 1) {
-	if !(b.w > 0 && b.h > 0) || opacity <= 0 { return }
+	if (!(b.w > 0 && b.h > 0) && !(el.kind == .Line && line_draws_at(b))) || opacity <= 0 { return }
 	angle := dagda.rotation_of(h.frame, el.info.id)
 	grad, has_grad := dagda.gradient_of(h.frame, el.info.id)
 	g_raw: Graphic
@@ -841,8 +841,13 @@ graphic_draw :: proc(h: ^Host, el: dagda.Resolved_Element, b: sdl.FRect, sx, sy:
 	}
 	// Bound raster work to visible pixels; expand clip to rotated AABB when rotated.
 	clip_box := b
+	if el.kind == .Line {
+		// A level or upright line clips to its stroke band (#320).
+		ls := frame_canvas_scale(h.frame, el.zoomed)
+		clip_box = line_clip_box(b, g, ls*sx, ls*sy)
+	}
 	if angle != 0 {
-		aabb := dagda.rotated_aabb({b.x, b.y, b.w, b.h}, angle)
+		aabb := dagda.rotated_aabb({clip_box.x, clip_box.y, clip_box.w, clip_box.h}, angle)
 		clip_box = {aabb.x, aabb.y, aabb.width, aabb.height}
 	}
 	// Unrotated curved or stroked contours are anti-aliased (#300): they clip
@@ -870,7 +875,20 @@ graphic_draw :: proc(h: ^Host, el: dagda.Resolved_Element, b: sdl.FRect, sx, sy:
 	scale := frame_canvas_scale(h.frame, el.zoomed)
 	if el.kind == .Line {
 		if has_graphic {
-			draw_line(r, b, g, scale*sx, scale*sy, angle)
+			g_line := g
+			if angle == 0 && (b.w == 0 || b.h == 0) {
+				// A level or upright line (#320): the clip above is exactly
+				// the stroke band, so let it decide which pixels the stroke
+				// covers. An odd stroke width puts the quad's long edges on
+				// pixel centres, where renderers disagree about coverage, so
+				// draw the quad one device pixel wider on each side and leave
+				// the edge to the clip. The caps grow too and are cut at the
+				// bounds, as before.
+				across := b.h == 0 ? scale*sy : scale*sx
+				if b.w == 0 && b.h == 0 { across = min(scale*sx, scale*sy) }
+				if across > 0 { g_line.stroke_width += 2 / across }
+			}
+			draw_line(r, b, g_line, scale*sx, scale*sy, angle)
 		}
 		return
 	}
