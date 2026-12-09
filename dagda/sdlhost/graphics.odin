@@ -816,8 +816,12 @@ graphic_draw :: proc(h: ^Host, el: dagda.Resolved_Element, b: sdl.FRect, sx, sy:
 	}
 	g := has_graphic ? transition_graphic_of(h, el.info.id, g_raw, opacity) : Graphic{id = el.info.id}
 	r := h.renderer
-	if has_graphic && g.shadow.color.a > 0 {
-		shadow_draw_graphic(h, el, b, g, sx, sy, angle, opacity)
+	if has_graphic {
+		// A surface shadow replaces Graphic.shadow. A surface with no
+		// shadow leaves Graphic.shadow (#312).
+		if _, paint_shadow := graphic_resolved_shadow(g); paint_shadow {
+			shadow_draw_graphic(h, el, b, g, sx, sy, angle, opacity)
+		}
 	}
 	if el.kind == .Image {
 		if has_graphic {

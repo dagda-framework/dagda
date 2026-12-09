@@ -5,13 +5,14 @@ import "core:os"
 import "dagda:dagda"
 import "dagda:dagda/sdlhost"
 
-// Surfaces (#312): a colour, a gradient, an image and a bevel, on canvas
-// shapes and on each button state. Unset slots keep that state's existing
-// colour. The palette is pinned so the plain button is the same blue on
-// every platform. The image row is a nine-slice button skin drawn in code
-// as an @2x asset: one image per state (normal, hover, pressed, disabled),
-// the same skin on a toggled-on button, and a tiled image clipped to an
-// ellipse. Shadows (#310) are not part of this.
+// Surfaces (#312): a colour, a gradient, an image, a bevel and a shadow,
+// on canvas shapes and on each button state. Unset slots keep that state's
+// existing colour. The palette is pinned so the plain button is the same
+// blue on every platform. The image row is a nine-slice button skin drawn
+// in code as an @2x asset: one image per state (normal, hover, pressed,
+// disabled), the same skin on a toggled-on button, and a tiled image
+// clipped to an ellipse. The bottom row is a shape with a hard surface
+// shadow; the raised button's shadow shrinks while pressed.
 
 // Skin art, in image pixels. The skin is 24x24 at scale 2 (12x12 points):
 // a 1pt rim, 4pt rounded corners left transparent outside the curve, and
@@ -64,8 +65,8 @@ paint_skin :: proc(pix: []u8, skin: Skin) {
 }
 
 State :: struct {
-	elements:     [13]dagda.Canvas_Element,
-	graphics:     [4]sdlhost.Graphic,
+	elements:     [14]dagda.Canvas_Element,
+	graphics:     [5]sdlhost.Graphic,
 	paths:        [1]sdlhost.Element_Path,
 	path_pts:     [4]dagda.Point,
 	styles:       [8]dagda.Button_Style_Entry,
@@ -81,7 +82,7 @@ State :: struct {
 
 canvas :: proc(data: rawptr) -> dagda.Canvas {
 	s := (^State)(data)
-	return {size = {480, 320}, elements = s.elements[:]}
+	return {size = {480, 380}, elements = s.elements[:]}
 }
 
 main :: proc() {
@@ -125,6 +126,7 @@ main :: proc() {
 			{info = {11, "btn.image"}, kind = .Button, text = "Image", bounds = {16, 242, 140, 48}},
 			{info = {12, "btn.image_off"}, kind = .Button, text = "Off", bounds = {170, 242, 140, 48}, disabled = true},
 			{info = {13, "btn.image_on"}, kind = .Button, text = "On", bounds = {324, 242, 140, 48}},
+			{info = {14, "rect.shadow"}, kind = .Rectangle, bounds = {16, 306, 100, 48}},
 		},
 	}
 	for skin, i in SKINS {
@@ -160,6 +162,11 @@ main :: proc() {
 			color = {60, 40, 30, 255},
 			image = dagda.Surface_Image{id = 5, fit = .Tile},
 		}},
+		// A hard surface shadow. It replaces Graphic.shadow; this shape sets none.
+		{id = 14, surface = dagda.Surface{
+			color = {72, 110, 160, 255},
+			shadow = dagda.Shadow{offset = {8, 8}, color = {40, 48, 70, 255}},
+		}},
 	}
 	s.paths = {{id = 3, points = s.path_pts[:]}}
 	grad := dagda.Surface{gradient = dagda.Gradient{kind = .Linear, angle_degrees = 90, stops = s.btn_stops[:]}}
@@ -172,9 +179,14 @@ main :: proc() {
 			width = 6,
 			kind  = .Raised,
 		},
+		// The shadow sits in the gap above the button below. Pressed, a
+		// smaller shadow on pressed_surface replaces it. pressed_offset is
+		// not set here, so the face stays put.
+		shadow = dagda.Shadow{offset = {0, 4}, blur = 10, color = {16, 24, 40, 110}},
 	}
-	// Hovered, the raised face brightens; pressed, its bevel turns inset,
-	// so the button looks pushed in.
+	// Hovered, the raised face brightens and keeps its shadow. Pressed,
+	// the bevel turns inset and the shadow shrinks, so the button looks
+	// pushed in.
 	raised_hover := raised
 	raised_hover.color = {224, 72, 60, 255}
 	raised_pressed := raised
@@ -185,6 +197,7 @@ main :: proc() {
 		width = 6,
 		kind  = .Inset,
 	}
+	raised_pressed.shadow = dagda.Shadow{offset = {0, 1}, blur = 2, spread = -2, color = {16, 24, 40, 80}}
 	// Buttons that set only surface keep it while hovered and pressed.
 	s.styles = {
 		{id = 4, style = {border = dagda.Color{}, surface = grad}},
@@ -208,7 +221,7 @@ main :: proc() {
 	os.exit(sdlhost.run({
 		title          = "Surfaces",
 		width          = 480,
-		height         = 320,
+		height         = 380,
 		user_data      = &s,
 		canvas         = canvas,
 		graphics       = s.graphics[:],

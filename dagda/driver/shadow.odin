@@ -9,12 +9,10 @@ import "dagda:dagda"
 // on a canvas). Elements without a shadow omit the key, so existing inspect
 // consumers see no change. The shadow is a property of the element: its
 // bounds, hit-testing and "drawn" rectangle do not include it.
-write_shadow :: proc(b: ^strings.Builder, frame: dagda.Frame, el: dagda.Resolved_Element) {
-	s, ok := dagda.shadow_of(frame, el.info.id)
-	if !ok {
-		return
-	}
-	strings.write_string(b, ",\"shadow\":{\"offset\":{\"x\":")
+// write_shadow_value writes one shadow object. The element key and the
+// surface key use the same shape.
+write_shadow_value :: proc(b: ^strings.Builder, s: dagda.Shadow) {
+	strings.write_string(b, "{\"offset\":{\"x\":")
 	write_f32_exact(b, s.offset.x)
 	strings.write_string(b, ",\"y\":")
 	write_f32_exact(b, s.offset.y)
@@ -34,6 +32,15 @@ write_shadow :: proc(b: ^strings.Builder, frame: dagda.Frame, el: dagda.Resolved
 	strings.write_byte(b, ',')
 	strings.write_int(b, int(s.color.a))
 	strings.write_string(b, "]}")
+}
+
+write_shadow :: proc(b: ^strings.Builder, frame: dagda.Frame, el: dagda.Resolved_Element) {
+	s, ok := dagda.shadow_of(frame, el.info.id)
+	if !ok {
+		return
+	}
+	strings.write_string(b, ",\"shadow\":")
+	write_shadow_value(b, s)
 }
 
 // element_shadow_pixels returns the output pixels el's shadow paints, inside

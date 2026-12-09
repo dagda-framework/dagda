@@ -2,9 +2,10 @@
 
 A surface is the painted face of a shape or a button (#312). It is a
 colour, an optional gradient ([gradients](../examples/gradients/main.odin),
-#264), an optional [image](#images) and an optional bevel. They paint
-bottom to top: colour, gradient, image, bevel. The bevel always paints
-over the image.
+#264), an optional [image](#images), an optional bevel and an optional
+shadow ([drop shadows](shadows.md), #310). They paint bottom to top:
+shadow, colour, gradient, image, bevel. The bevel always paints over the
+image.
 
 ```odin
 face := dagda.Surface{
@@ -120,6 +121,33 @@ the app draws the indicator, the same rule as an explicit fill.
 
 `pressed_offset` is in the same units as the bevel width. A non-finite
 component is ignored. The focus ring stays on the unshifted bounds.
+The offset moves the face and the label. It does not move the shadow,
+which stays under the unshifted bounds.
+
+## Shadows
+
+`Surface.shadow` is a `Maybe(Shadow)`. `nil`, the default, paints
+nothing. On a canvas shape, `nil` leaves `Graphic.shadow` in place. An
+explicit shadow replaces `Graphic.shadow`, and one that
+`shadow_valid` rejects (alpha 0, a negative blur) paints nothing.
+Lengths are the same unit as the bevel width.
+
+Each button state carries its own shadow, because each state has its
+own surface. A pressed surface with a smaller shadow, or with no
+shadow, is what makes the button look pressed. Hover keeps the normal
+shadow unless `hover_surface` sets another. The shadow is the same
+#310 painter: the same blur, cache, read-back and sibling batch. A run
+of buttons shares one read-back. A button with a pressed offset is
+composited on its own, so the shadow is not baked under the shifted face.
+
+```odin
+raised := dagda.Surface{
+    color = {200, 50, 40, 255},
+    shadow = {offset = {0, 4}, blur = 10, color = {16, 24, 40, 110}},
+}
+pressed := raised
+pressed.shadow = dagda.Shadow{offset = {0, 1}, blur = 2, spread = -2, color = {16, 24, 40, 80}}
+```
 
 ## What the driver reports
 
@@ -127,12 +155,17 @@ component is ignored. The focus ring stays on the unshifted bounds.
 button style that sets a surface or a pressed offset. The object is
 `state` (`normal`, `hover`, `pressed`, `disabled`, `toggled`), then
 `pressed_offset` while that offset is applied, then `color`, `gradient`,
-`bevel` and `image` when this state has a surface of its own. An element
-with no report keeps its previous JSON.
+`bevel`, `image` and `shadow` when this state has a surface of its own
+and that part paints. An element with no report keeps its previous JSON.
 
 `image` is `{"id", "fit", "slice": {"left", "top", "right", "bottom",
 "tile_center"}}`, with `fit` one of `stretch`, `fit`, `tile` and
 `nine_slice`. `slice` is present for every fit. The id is reported
 whether or not it names a loaded image.
+
+A button shadow is also the element's `shadow`, the same object canvas
+shadows use, so `tree`, `inspect` and `capture <id> --shadow` apply to it.
+A surface that sets no shadow adds no `shadow` key inside `surface`. The
+element's `shadow` is then `Graphic.shadow`, when that paints.
 
 [`examples/surfaces`](../examples/surfaces/main.odin) is the gallery.

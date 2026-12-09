@@ -7,6 +7,8 @@ and the pressed offset, and software/GPU pixel parity when a GPU renderer
 is available (cocoa/metal on macOS, offscreen/opengl elsewhere), at 1x
 and 2x. The image row is a nine-slice skin button captured normal,
 hover, pressed, disabled and toggled on, and a tiled image ellipse.
+The bottom row is a shape with a hard surface shadow; the raised button's
+shadow shrinks while pressed.
 """
 
 import json
@@ -55,6 +57,21 @@ TILE_B = (150, 90, 60)
 # Image buttons: x of each, top y, size. Labels sit in the middle third.
 SKIN_XS = (16, 170, 324)
 SKIN_Y = 242
+HARD = (40, 48, 70)
+SHADOW_FACE = (72, 110, 160)
+# The surface-shadow rectangle (id 14) sits in the bottom row.
+SHADOW_ID = 14
+SHADOW_RECT = (16, 306, 100, 48)
+SHADOW_PX = (120, 330)  # inside its hard shadow, right of the face
+
+# Bit-exact GPU regions for shadows. The hard strip is inside the blur-0
+# offset and clear of the shape edge. The soft strip is the gap under the
+# raised button, clear of both faces. Glyphs and anti-aliased edges are
+# not in either (#319).
+SHADOW_EXACT = (
+    (118, 322, 123, 338),
+    (210, 160, 270, 166),
+)
 
 
 def read_png_rgb(path: Path):
@@ -123,6 +140,10 @@ def pixel(buf, w, x, y):
     return (buf[off], buf[off + 1], buf[off + 2])
 
 
+def lum(rgb):
+    return rgb[0] + rgb[1] + rgb[2]
+
+
 def at(x, y, scale):
     return x * scale, y * scale
 
@@ -156,7 +177,7 @@ class LineReader:
 
 
 def check_gallery(buf, w, h, scale):
-    assert (w, h) == (480 * scale, 320 * scale), (w, h, scale)
+    assert (w, h) == (480 * scale, 380 * scale), (w, h, scale)
 
     def expect(x, y, rgb, label):
         got = pixel(buf, w, x, y)
@@ -201,6 +222,12 @@ def check_gallery(buf, w, h, scale):
         expect(*at(x0 + 8, 266, scale), bottom, f"{label} face bottom edge")
         expect(*at(x0 + 8, 282, scale), bottom, f"{label} face bottom")
         expect(*last_of(x0, 242, 140, 48, scale), SHEET, f"{label} far corner")
+    expect(*at(40, 326, scale), SHADOW_FACE, "surface-shadow face")
+    expect(*at(120, 330, scale), HARD, "hard surface shadow")
+    expect(*at(132, 330, scale), SHEET, "past the hard shadow")
+    sx, sy = at(240, 162, scale)
+    under = pixel(buf, w, sx, sy)
+    assert lum(under) < lum(SHEET), f"raised shadow at ({sx},{sy}) scale {scale}: {under}"
 
 
 def check_tree(doc):
@@ -218,6 +245,7 @@ def check_tree(doc):
     assert els["btn.offset"]["surface"]["state"] == "normal"
     assert "pressed_offset" not in els["btn.offset"]["surface"]
     assert "surface" not in els["btn.plain"], els["btn.plain"]
+    assert "shadow" not in els["btn.plain"], els["btn.plain"]
     assert els["ellipse.flat"]["surface"]["state"] == "normal"
     assert "image" not in els["ellipse.flat"]["surface"]
     assert els["ellipse.image"]["surface"]["image"] == {
@@ -234,6 +262,40 @@ def check_tree(doc):
         assert surf["state"] == state, (role, surf)
         assert surf["image"] == {"id": image_id, "fit": "nine_slice", "slice": skin}, (role, surf)
         assert surf["color"] == {"r": 0, "g": 0, "b": 0, "a": 0}, (role, surf)
+        assert "shadow" not in surf, (role, surf)
+    raised = els["btn.raised"]
+    assert raised["shadow"]["blur"] == 10 and raised["shadow"]["offset"] == {"x": 0, "y": 4}, raised["shadow"]
+    assert raised["surface"]["shadow"]["blur"] == 10, raised["surface"]
+    assert raised["drawn"] == raised["bounds"]
+    rect = els["rect.shadow"]
+    assert rect["id"] == SHADOW_ID, rect
+    assert rect["shadow"] == {
+        "offset": {"x": 8, "y": 8}, "blur": 0, "spread": 0,
+        "color": "#283046", "rgba": [40, 48, 70, 255],
+    }, rect.get("shadow")
+    assert rect["surface"]["shadow"]["offset"] == {"x": 8, "y": 8}, rect["surface"]
+    assert rect["drawn"] == rect["bounds"]
+    assert "shadow" not in els["rect.bevel"], els["rect.bevel"]
+
+
+def assert_regions(label, buf, w, other, ow, scale, regions):
+    for x0, y0, x1, y1 in regions:
+        for y in range(y0 * scale, y1 * scale):
+            for x in range(x0 * scale, x1 * scale):
+                got = pixel(buf, w, x, y)
+                want = pixel(other, ow, x, y)
+                assert got == want, f"{label} {scale}x at ({x},{y}): {got} vs software {want}"
+
+
+def report_edge_diffs(label, buf, w, other):
+    worst, at, over2 = 0, None, 0
+    for i in range(0, len(buf), 3):
+        d = max(abs(buf[i + c] - other[i + c]) for c in range(3))
+        if d > 2:
+            over2 += 1
+        if d > worst:
+            worst, at = d, ((i // 3) % w, (i // 3) // w)
+    print(f"e2e_surfaces: {label} edges: worst {worst} at {at}, {over2} pixels over 2 (#319)")
 
 
 def main():
@@ -258,7 +320,7 @@ def main():
             tree = tmp / f"sw_{scale}x.json"
             env = dict(os.environ, SDL_VIDEODRIVER="dummy", SDL_RENDER_DRIVER="software", SDL_AUDIODRIVER="dummy")
             subprocess.run(
-                [str(app_bin), "--size", f"{480 * scale}x{320 * scale}", "--snap", str(png), "--tree", str(tree)],
+                [str(app_bin), "--size", f"{480 * scale}x{380 * scale}", "--snap", str(png), "--tree", str(tree)],
                 env=env, check=True, timeout=30, stdout=subprocess.DEVNULL,
             )
             w, h, buf = read_png_rgb(png)
@@ -269,15 +331,16 @@ def main():
         gpu_note = gpu_parity(app_bin, tmp, sw)
 
         live_states(app_bin, client_bin, tmp)
-        print(f"e2e_surfaces: OK (1x/2x software + driver tree + hover/pressed + image skins; {gpu_note})")
+        print(f"e2e_surfaces: OK (1x/2x software + driver tree + hover/pressed + image skins + shadows; {gpu_note})")
 
 
 def gpu_regions(scale):
     """Logical regions every pixel of which a CPU raster paints: the
-    bevelled rectangle, the image ellipse's box and the image buttons
-    clear of their labels. Glyphs and anti-aliased contours are blended
-    by each renderer's own arithmetic (#300, #319) and are left out."""
-    regions = [(16, 16, 112, 80), (384, 16, 464, 96)]
+    bevelled rectangle, the image ellipse's box, the image buttons clear
+    of their labels and the shadow strips. Glyphs and anti-aliased
+    contours are blended by each renderer's own arithmetic (#300, #319)
+    and are left out."""
+    regions = [(16, 16, 112, 80), (384, 16, 464, 96), *SHADOW_EXACT]
     for x0 in SKIN_XS:
         regions += [
             (x0, SKIN_Y, x0 + 140, SKIN_Y + 10),
@@ -306,7 +369,7 @@ def gpu_parity(app_bin, tmp, sw):
         out = tmp / f"gpu_{scale}x"
         out.mkdir()
         run = subprocess.run(
-            [str(app_bin), "--size", f"{480 * scale}x{320 * scale}", "--final-frame", str(out)],
+            [str(app_bin), "--size", f"{480 * scale}x{380 * scale}", "--final-frame", str(out)],
             env=dict(os.environ, **gpu), capture_output=True, text=True, timeout=60,
         )
         if run.returncode != 0 or not (out / "frame.png").exists():
@@ -325,6 +388,7 @@ def gpu_parity(app_bin, tmp, sw):
         for x, y in GPU_SAMPLES:
             g, s = pixel(gbuf, gw, x * scale, y * scale), pixel(buf, w, x * scale, y * scale)
             assert g == s, f"{name} {scale}x sample ({x},{y}): {g} vs software {s}"
+        report_edge_diffs(f"{name} {scale}x", gbuf, gw, buf)
         checked.append(f"{scale}x")
     if not checked:
         return f"no GPU parity on this host ({name})"
@@ -381,8 +445,32 @@ def live_states(app_bin, client_bin, tmp):
         assert sock.exists(), f"socket not created at {sock}"
         settle()
 
+        def client_json(*args):
+            out = subprocess.check_output([str(client_bin), str(sock), *args], text=True, timeout=10)
+            return json.loads(out)
+
+        rw, rh, rest = read_png_rgb(screenshot("rest"))
+        assert pixel(rest, rw, *SHADOW_PX) == HARD, pixel(rest, rw, *SHADOW_PX)
+        assert lum(pixel(rest, rw, 240, 162)) < lum(SHEET), pixel(rest, rw, 240, 162)
+        sx0, sy0, sw0, sh0 = SHADOW_RECT
+        plain = client_json("capture", str(SHADOW_ID), "--out", str(tmp / "rect-only.png"))
+        assert plain["rect_pixels"] == {"x": sx0, "y": sy0, "width": sw0, "height": sh0}, plain["rect_pixels"]
+        wide = client_json("capture", str(SHADOW_ID), "--shadow", "--out", str(tmp / "rect-shadow.png"))
+        r = wide["rect_pixels"]
+        assert r["x"] + r["width"] > sx0 + sw0 and r["y"] + r["height"] > sy0 + sh0, r
+        cw, ch, cbuf = read_png_rgb(tmp / "rect-shadow.png")
+        assert (cw, ch) == (r["width"], r["height"])
+        assert pixel(cbuf, cw, SHADOW_PX[0] - r["x"], SHADOW_PX[1] - r["y"]) == HARD
+        hit = client_json("hit-test", str(SHADOW_PX[0]), str(SHADOW_PX[1]))
+        assert hit["id"] != SHADOW_ID, hit
+        resting = inspect_map()["btn.raised"]
+        assert resting["shadow"]["blur"] == 10, resting.get("shadow")
+        assert resting["surface"]["shadow"]["blur"] == 10, resting["surface"]
+
         send(["move 240 134"])
-        hover = inspect_map()["btn.raised"]["surface"]
+        hover_el = inspect_map()["btn.raised"]
+        assert hover_el["shadow"]["blur"] == 10, hover_el.get("shadow")
+        hover = hover_el["surface"]
         assert hover["state"] == "hover", hover
         assert hover["color"] == {"r": 224, "g": 72, "b": 60, "a": 255}, hover
         assert hover["bevel"]["kind"] == "raised", hover
@@ -391,13 +479,18 @@ def live_states(app_bin, client_bin, tmp):
         assert pixel(hbuf, hw, 171, 111) == RAISED_LIGHT, pixel(hbuf, hw, 171, 111)
 
         send(["down 240 134"])
-        pressed = inspect_map()["btn.raised"]["surface"]
+        pressed_el = inspect_map()["btn.raised"]
+        assert pressed_el["shadow"]["blur"] == 2 and pressed_el["shadow"]["offset"] == {"x": 0, "y": 1}, pressed_el.get("shadow")
+        pressed = pressed_el["surface"]
         assert pressed["state"] == "pressed", pressed
         assert pressed["color"] == {"r": 170, "g": 40, "b": 32, "a": 255}, pressed
         assert pressed["bevel"]["kind"] == "inset", pressed
+        assert pressed["shadow"]["blur"] == 2, pressed
         assert "pressed_offset" not in pressed
         pw, ph, pbuf = read_png_rgb(screenshot("pressed"))
         assert pixel(pbuf, pw, 178, 118) == RAISED_PRESSED, pixel(pbuf, pw, 178, 118)
+        assert pixel(pbuf, pw, 240, 162) == SHEET, pixel(pbuf, pw, 240, 162)
+        assert pixel(pbuf, pw, *SHADOW_PX) == HARD, pixel(pbuf, pw, *SHADOW_PX)
         # Inset: the top-left edge is dark and the bottom-right edge light.
         assert pixel(pbuf, pw, 171, 111) == RAISED_DARK, pixel(pbuf, pw, 171, 111)
         assert pixel(pbuf, pw, 308, 156) == RAISED_LIGHT, pixel(pbuf, pw, 308, 156)

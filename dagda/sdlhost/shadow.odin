@@ -178,9 +178,11 @@ shadow_kind_paints :: proc(kind: dagda.Element_Kind) -> bool {
 @(private = "package")
 host_resolve_shadows :: proc(h: ^Host) -> bool {
 	clear(&h.shadows)
+	h.canvas_shadow_count = 0
 	h.frame.shadows = nil
 	for g, i in h.app.graphics {
-		if !dagda.shadow_valid(g.shadow) {
+		sh, ok := graphic_resolved_shadow(g)
+		if !ok {
 			continue
 		}
 		first := true
@@ -198,11 +200,12 @@ host_resolve_shadows :: proc(h: ^Host) -> bool {
 			continue
 		}
 		prev := len(h.shadows)
-		if n, err := append(&h.shadows, dagda.Element_Shadow{id = g.id, shadow = g.shadow}); err != nil || n != 1 || len(h.shadows) != prev + 1 {
+		if n, err := append(&h.shadows, dagda.Element_Shadow{id = g.id, shadow = sh}); err != nil || n != 1 || len(h.shadows) != prev + 1 {
 			clear(&h.shadows)
 			return false
 		}
 	}
+	h.canvas_shadow_count = len(h.shadows)
 	if len(h.shadows) > 0 {
 		h.frame.shadows = h.shadows[:]
 	}
@@ -1057,7 +1060,8 @@ shadow_composite_texture :: proc(h: ^Host, it: ^Shadow_Item) -> bool {
 // the one the element is painted under (not its own bounds).
 @(private = "file")
 shadow_graphic_job :: proc(h: ^Host, el: dagda.Resolved_Element, b: sdl.FRect, g: Graphic, sx, sy, angle, opacity: f32) -> (job: Shadow_Job, ok: bool) {
-	if !shadow_kind_paints(el.kind) || !dagda.shadow_valid(g.shadow) {
+	sh, has_sh := graphic_resolved_shadow(g)
+	if !shadow_kind_paints(el.kind) || !has_sh {
 		return
 	}
 	r := h.renderer
@@ -1100,9 +1104,16 @@ shadow_graphic_job :: proc(h: ^Host, el: dagda.Resolved_Element, b: sdl.FRect, g
 	}
 	// The pixels the element itself paints opaquely next: an unrotated
 	// rectangle or ellipse with an opaque solid fill hides the shadow
-	// there, so those pixels need no compositing.
+	// there, so those pixels need no compositing. A surface replaces the
+	// fill and any element gradient; a gradient or bevel is not solid.
+	fill_a := g.fill.a
+	_, has_grad := dagda.gradient_of(h.frame, el.info.id)
+	if surf, has_surf := g.surface.?; has_surf && (el.kind == .Rectangle || el.kind == .Ellipse || el.kind == .Path) {
+		has_grad = dagda.surface_needs_raster(surf)
+		fill_a = surf.color.a
+	}
 	occluder: sdl.Rect
-	if _, has_grad := dagda.gradient_of(h.frame, el.info.id); !has_grad && angle == 0 && g.fill.a == 255 &&
+	if !has_grad && angle == 0 && fill_a == 255 &&
 	   (el.kind == .Rectangle || el.kind == .Ellipse) {
 		inset: f32 = 1
 		if g.stroke.a > 0 && g.stroke_width > 0 {
@@ -1124,7 +1135,7 @@ shadow_graphic_job :: proc(h: ^Host, el: dagda.Resolved_Element, b: sdl.FRect, g
 			occluder = {i32(x0), i32(y0), i32(x1 - x0), i32(y1 - y0)}
 		}
 	}
-	return {shape = shape, s = g.shadow, kx = kx, ky = ky, opacity = opacity, clip = clip, occluder = occluder, id = el.info.id}, true
+	return {shape = shape, s = sh, kx = kx, ky = ky, opacity = opacity, clip = clip, occluder = occluder, id = el.info.id}, true
 }
 
 // shadow_draw_graphic paints the Graphic shadow of a canvas element beneath
@@ -1239,7 +1250,7 @@ shadow_batch_scan :: proc(h: ^Host, el: dagda.Resolved_Element, sx, sy: f32, ite
 			break
 		}
 		g, has := graphic_of(h, e.info.id)
-		if has && g.shadow.color.a > 0 && dagda.shadow_valid(g.shadow) && shadow_kind_paints(e.kind) {
+		if _, sok := graphic_resolved_shadow(g); has && sok && shadow_kind_paints(e.kind) {
 			b := scale_frect({e.bounds.x, e.bounds.y, e.bounds.width, e.bounds.height}, sx, sy)
 			if b.w > 0 && b.h > 0 {
 				job, jok := shadow_graphic_job(h, e, b, g, sx, sy, dagda.rotation_of(h.frame, e.info.id), 1)
