@@ -122,6 +122,19 @@ platform_query_appearance :: proc() -> dagda.System_Appearance {
 }
 
 @(private = "package")
+linux_is_gnome_desktop :: proc() -> bool {
+	if v, ok := os.lookup_env("XDG_CURRENT_DESKTOP", context.allocator); ok {
+		defer delete(v)
+		if linux_is_gnome_desktop_value(v) { return true }
+	}
+	if v, ok := os.lookup_env("DESKTOP_SESSION", context.allocator); ok {
+		defer delete(v)
+		if linux_is_gnome_desktop_value(v) { return true }
+	}
+	return false
+}
+
+@(private = "package")
 linux_is_gnome_desktop_value :: proc(val: string) -> bool {
 	if len(val) == 0 { return false }
 	lower := strings.to_lower(val, context.temp_allocator)
@@ -328,11 +341,13 @@ FcFontSet_Linux :: struct {
 	fonts: [^]rawptr,
 }
 
-// platform_system_fonts resolves the desktop's interface font (see
-// appearance_font_linux.odin), else fontconfig's sans-serif face, and its
-// ordered fallback chain via libfontconfig.so.1.
+// platform_system_fonts resolves the system UI face and its ordered fallback
+// chain via libfontconfig.so.1. With follow_desktop (App.follow_desktop_font,
+// #307) that is the desktop's interface font (appearance_font_linux.odin);
+// without it, the face Dagda has always loaded: GNOME's font-name on a GNOME
+// desktop, else fontconfig's sans-serif.
 @(private = "package")
-platform_system_fonts :: proc() -> (list: Platform_Font_List, ok: bool) {
+platform_system_fonts :: proc(follow_desktop := false) -> (list: Platform_Font_List, ok: bool) {
 	lib, loaded := dynlib.load_library("libfontconfig.so.1")
 	if !loaded { return {}, false }
 	defer dynlib.unload_library(lib)
@@ -356,18 +371,25 @@ platform_system_fonts :: proc() -> (list: Platform_Font_List, ok: bool) {
 	if cfg == nil { return {}, false }
 	defer fc_cfg_destroy(cfg)
 
-	// 1. The desktop's interface font (#307): Omarchy's font, else GNOME's
-	// font-name (its weight and slant too), resolved by fontconfig.
-	desktop := linux_desktop_font(context.temp_allocator, fc_fallback = false)
+	// 1. With follow_desktop, the desktop's interface font (#307): Omarchy's
+	// font, else GNOME's font-name (its weight and slant too). Without it,
+	// GNOME's font-name on a GNOME desktop only, as before #307.
 	desktop_pattern := ""
-	switch desktop.source {
-	case .Omarchy:
-		desktop_pattern = strings.concatenate({linux_fc_escape_family(desktop.family), ":style=Regular"}, context.temp_allocator)
-	case .Font_Name:
-		if p, pat_ok := linux_format_fc_pattern(desktop.desc, context.temp_allocator); pat_ok {
+	if follow_desktop {
+		desktop := linux_desktop_font(context.temp_allocator, fc_fallback = false)
+		switch desktop.source {
+		case .Omarchy:
+			desktop_pattern = strings.concatenate({linux_fc_escape_family(desktop.family), ":style=Regular"}, context.temp_allocator)
+		case .Font_Name:
+			if p, pat_ok := linux_format_fc_pattern(desktop.desc, context.temp_allocator); pat_ok {
+				desktop_pattern = p
+			}
+		case .None, .Fontconfig:
+		}
+	} else if desc, has := linux_gnome_desktop_font_name(context.temp_allocator); has {
+		if p, pat_ok := linux_format_fc_pattern(desc, context.temp_allocator); pat_ok {
 			desktop_pattern = p
 		}
-	case .None, .Fontconfig:
 	}
 	if len(desktop_pattern) > 0 {
 		if cpat, cerr := strings.clone_to_cstring(desktop_pattern, context.temp_allocator); cerr == nil {

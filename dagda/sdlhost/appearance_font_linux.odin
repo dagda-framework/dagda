@@ -36,6 +36,9 @@ Linux_Font_Sources :: struct {
 	omarchy_user_conf:    string,
 	// Omarchy's package default; "" uses /etc/fonts/conf.d/50-omarchy.conf.
 	omarchy_default_conf: string,
+	// Whether this is a GNOME desktop, for the face loaded without
+	// App.follow_desktop_font (with the override set; else the environment).
+	gnome_desktop:        bool,
 }
 
 // linux_font_sources_override, when set, replaces the real sources (tests).
@@ -113,6 +116,19 @@ linux_font_sources_font_name :: proc(src: Linux_Font_Sources, allocator := conte
 			return d, true
 		}
 	}
+	return linux_gsettings_font_name(allocator)
+}
+
+// linux_gnome_desktop_font_name is the font-name the host has loaded since
+// before #307 when the app does not follow the desktop font: GSettings,
+// on a GNOME desktop only.
+@(private = "package")
+linux_gnome_desktop_font_name :: proc(allocator := context.allocator) -> (string, bool) {
+	if src := linux_font_sources_override; src != nil {
+		if !src.gnome_desktop || src.font_name == nil { return "", false }
+		return src.font_name(allocator)
+	}
+	if !linux_is_gnome_desktop() { return "", false }
 	return linux_gsettings_font_name(allocator)
 }
 

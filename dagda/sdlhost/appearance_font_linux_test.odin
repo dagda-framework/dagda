@@ -120,11 +120,11 @@ fake_desktop_destroy :: proc(d: ^Fake_Desktop) {
 }
 
 // loaded_family loads the host UI font from the system fonts (as a live host
-// does) and returns its FreeType family name.
+// does, following the desktop font or not) and returns its FreeType family.
 @(private = "file")
-loaded_family :: proc(t: ^testing.T) -> string {
+loaded_family :: proc(t: ^testing.T, follow_desktop := true) -> string {
 	f: Font
-	if !testing.expect(t, font_init_ex(&f, true), "system UI font loads") {
+	if !testing.expect(t, font_init_ex(&f, true, follow_desktop), "system UI font loads") {
 		return ""
 	}
 	defer font_destroy(&f)
@@ -288,7 +288,7 @@ test_desktop_font_change_fires_appearance_change_and_reloads_font :: proc(t: ^te
 		s.calls += 1
 		s.n = copy(s.family[:], ap.ui_font_family)
 	}
-	if !testing.expect(t, font_init_ex(&h.font, true)) { return }
+	if !testing.expect(t, font_init_ex(&h.font, true, follow_desktop = true)) { return }
 	defer font_destroy(&h.font)
 	appearance_init(&h, false)
 	testing.expect_value(t, h.appearance.current.ui_font_family, "Liberation Mono")
@@ -321,6 +321,71 @@ test_desktop_font_change_fires_appearance_change_and_reloads_font :: proc(t: ^te
 	_ = sdl.GetCurrentVideoDriver
 }
 
+// Without App.follow_desktop_font the host loads the face it loaded before
+// #307 (fontconfig sans-serif off GNOME, GNOME's font-name on GNOME) and
+// keeps it when the desktop font changes, while System_Appearance still
+// reports the desktop font and the change still fires on_appearance.
+@(test)
+test_desktop_font_not_followed_keeps_the_original_face :: proc(t: ^testing.T) {
+	sync.mutex_lock(&sdl_test_mu)
+	defer sync.mutex_unlock(&sdl_test_mu)
+	if !require_families(t, "Liberation Mono", "Liberation Serif") {
+		return
+	}
+	sans, has_sans := linux_fontconfig_sans_family()
+	if !testing.expect(t, has_sans, "fontconfig answers sans-serif") {
+		return
+	}
+	testing.expect(t, sans != "Liberation Mono" && sans != "Liberation Serif", "the test needs a sans-serif face of its own")
+	d: Fake_Desktop
+	ok := fake_desktop_make(t, &d, omarchy = true, omarchy_user_family = "Liberation Mono", font_name = "Liberation Serif 11")
+	if !ok { return }
+	defer fake_desktop_destroy(&d)
+
+	// Omarchy and font-name both answer; the app does not follow them.
+	ap := platform_query_appearance()
+	testing.expect_value(t, ap.ui_font_family, "Liberation Mono")
+	testing.expect_value(t, ap.ui_font_size, f32(11))
+	testing.expect_value(t, loaded_family(t, follow_desktop = false), sans)
+	testing.expect_value(t, loaded_family(t, follow_desktop = true), "Liberation Mono")
+	off, off_ok := platform_system_fonts(false)
+	if testing.expect(t, off_ok) {
+		defer platform_font_list_destroy(&off)
+		on, on_ok := platform_system_fonts(true)
+		if testing.expect(t, on_ok) {
+			defer platform_font_list_destroy(&on)
+			testing.expect(t, off.primary.path != on.primary.path, "the desktop face is a different file")
+		}
+	}
+
+	// On GNOME, the face is GNOME's font-name, as it always was.
+	d.sources.gnome_desktop = true
+	testing.expect_value(t, loaded_family(t, follow_desktop = false), "Liberation Serif")
+	d.sources.gnome_desktop = false
+
+	// A live host that does not follow: the change is reported, the face stays.
+	st: Font_Change_State
+	h: Host
+	h.app.user_data = &st
+	h.app.on_appearance = proc(ud: rawptr, ap: dagda.System_Appearance) {
+		s := (^Font_Change_State)(ud)
+		s.calls += 1
+		s.n = copy(s.family[:], ap.ui_font_family)
+	}
+	if !testing.expect(t, font_init_ex(&h.font, true, follow_desktop = false)) { return }
+	defer font_destroy(&h.font)
+	appearance_init(&h, false)
+	path_before := strings.clone(h.font.font_path, context.temp_allocator)
+	testing.expect_value(t, string(h.font.face.family_name), sans)
+	xml := fmt.tprintf(OMARCHY_USER_CONF_TEMPLATE, "Liberation Serif")
+	_ = os.write_entire_file(d.sources.omarchy_user_conf, transmute([]u8)xml)
+	testing.expect(t, appearance_refresh(&h), "a new desktop font is still an appearance change")
+	testing.expect_value(t, st.calls, 1)
+	testing.expect_value(t, string(st.family[:st.n]), "Liberation Serif")
+	testing.expect_value(t, h.font.font_path, path_before)
+	testing.expect_value(t, string(h.font.face.family_name), sans)
+}
+
 @(test)
 test_desktop_font_menu_draws_in_desktop_font :: proc(t: ^testing.T) {
 	sync.mutex_lock(&sdl_test_mu)
@@ -340,7 +405,7 @@ test_desktop_font_menu_draws_in_desktop_font :: proc(t: ^testing.T) {
 		h.app = App{menus = menus}
 		h.viewport = {640, 360}
 		h.renderer = renderer
-		if !testing.expect(t, font_init_ex(&h.font, system)) { return }
+		if !testing.expect(t, font_init_ex(&h.font, system, follow_desktop = system)) { return }
 		defer {
 			font_destroy_textures(&h.font)
 			font_destroy(&h.font)

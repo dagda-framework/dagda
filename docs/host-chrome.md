@@ -84,8 +84,10 @@ app := sdlhost.App{
   at `size * System_Appearance.text_scale`. Leave it 0 for the original
   15-point chrome at every text scale.
 - `family` names a family from `App.font_families` or the installed fonts
-  ([font-families.md](font-families.md)). Empty uses the host's UI font,
-  which on a live Linux desktop is the desktop's interface font
+  ([font-families.md](font-families.md)). Empty uses the host's default
+  face. When the app also sets `App.follow_desktop_font`, that face is the
+  desktop's interface font on a live desktop, so the menus follow the
+  desktop's font (and its changes) unless a family is named here
   ([appearance.md](appearance.md)).
 
 It applies to the menu bar, menus, context menus (including a field's

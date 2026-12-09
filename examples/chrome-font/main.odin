@@ -5,11 +5,13 @@
 // match: the menu bar, a menu with a shortcut and a submenu, and a context
 // menu on the status line. The status line shows the desktop's interface
 // font from System_Appearance (ui_font_family, ui_font_size), and updates
-// when the desktop font changes.
+// when the desktop font changes. The app sets App.follow_desktop_font, so on
+// a live desktop its text and menus are drawn in that font and switch with it.
 //
 //   --menu-size N      chrome text size in points (default 13; 0 keeps the
 //                      host's original 15-point menus)
 //   --menu-family F    draw the chrome in family F instead of the UI font
+//   --no-desktop-font  keep the host's default face (only report the font)
 //
 // DAGDA_APPEARANCE_UI_FONT="Family 11" overrides the reported desktop font
 // (for deterministic tests).
@@ -87,6 +89,7 @@ app_action :: proc(data: rawptr, id: dagda.Object_Id, action: dagda.Action) -> b
 main :: proc() {
 	s: State
 	chrome := sdlhost.Chrome_Font{size = CONTROL_TEXT_PT}
+	follow_desktop := true
 	host_args: [dynamic]string
 	defer delete(host_args)
 	for i := 1; i < len(os.args); i += 1 {
@@ -101,13 +104,15 @@ main :: proc() {
 		case os.args[i] == "--menu-family" && i + 1 < len(os.args):
 			i += 1
 			chrome.family = os.args[i]
+		case os.args[i] == "--no-desktop-font":
+			follow_desktop = false
 		case:
 			append(&host_args, os.args[i])
 		}
 	}
 	opts, ok := sdlhost.parse_cli_args(host_args[:])
 	if !ok {
-		fmt.eprintln("usage: chrome-font [--menu-size N] [--menu-family F] [--size WxH] [--socket <path>] [--control-stdin]")
+		fmt.eprintln("usage: chrome-font [--menu-size N] [--menu-family F] [--no-desktop-font] [--size WxH] [--socket <path>] [--control-stdin]")
 		os.exit(2)
 	}
 
@@ -145,6 +150,9 @@ main :: proc() {
 		context_menus  = s.contexts[:],
 		label_styles   = s.styles[:],
 		chrome_font    = chrome,
+		// Draw text and menus in the desktop's interface font (live runs;
+		// headless runs keep the deterministic default face).
+		follow_desktop_font = follow_desktop,
 		// The status line reads system_appearance() on every build; the host
 		// rebuilds after an appearance change, including a new desktop font.
 		on_appearance  = proc(_: rawptr, _: dagda.System_Appearance) {},
