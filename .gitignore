@@ -6,3 +6,7 @@ build/
 __pycache__/
 *.pyc
 dist/
+# Test binaries odin test writes at the repository root
+/sdlhost
+/driver
+/controls
