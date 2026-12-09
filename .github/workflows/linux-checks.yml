@@ -200,6 +200,15 @@ jobs:
             SDL_VIDEODRIVER="$backend" python3 examples/keytips/tests/e2e_keytips.py
           done
 
+      - name: Run the KeyTip levels acceptance test (#322)
+        timeout-minutes: 5
+        env:
+          SDL_AUDIODRIVER: dummy
+        run: |
+          for backend in dummy offscreen; do
+            SDL_VIDEODRIVER="$backend" python3 examples/keytip-levels/tests/e2e_keytip_levels.py
+          done
+
       - name: Run the word editing acceptance test on both headless backends
         env:
           SDL_AUDIODRIVER: dummy
@@ -946,6 +955,13 @@ jobs:
           SDL_AUDIODRIVER: dummy
         run: python3 examples/keytips/tests/e2e_keytips.py
 
+      - name: Run the KeyTip levels acceptance test (#322)
+        timeout-minutes: 5
+        env:
+          SDL_VIDEODRIVER: dummy
+          SDL_AUDIODRIVER: dummy
+        run: python3 examples/keytip-levels/tests/e2e_keytip_levels.py
+
       - name: Run the MIME clipboard and control-stdin file-drop acceptance test (#214)
         env:
           SDL_VIDEODRIVER: dummy
@@ -1248,6 +1264,8 @@ jobs:
           python examples/app-args/tests/e2e_app_args.py
           if ($LASTEXITCODE -ne 0) { exit 1 }
           python examples/keytips/tests/e2e_keytips.py
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          python examples/keytip-levels/tests/e2e_keytip_levels.py
           if ($LASTEXITCODE -ne 0) { exit 1 }
 
       - name: Run the file-shortcuts dialog e2e test on Windows
