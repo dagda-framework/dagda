@@ -101,8 +101,8 @@ lum :: proc(c: dagda.Color) -> int {
 // with no fill, and a blurred shadow under a rotated path with no fill.
 @(private = "file")
 Scene :: struct {
-	elements:  [6]dagda.Canvas_Element,
-	graphics:  [6]Graphic,
+	elements:  [10]dagda.Canvas_Element,
+	graphics:  [10]Graphic,
 	paths:     [1]Element_Path,
 	rotations: [1]dagda.Element_Rotation,
 	arrow:     [7]dagda.Point,
@@ -118,6 +118,14 @@ scene_init :: proc(s: ^Scene) {
 		{info = {4, "ellipse"}, kind = .Ellipse, bounds = {340, 40, 100, 80}},
 		{info = {5, "path"}, kind = .Path, bounds = {60, 180, 160, 100}},
 		{info = {6, "plain"}, kind = .Rectangle, bounds = {300, 190, 120, 80}},
+		// Four cards close together: each shadow falls on the cards before
+		// it, so batching must stop and restart between them. Sharp
+		// corners: the anti-aliased edges of filled rounded shapes (#300)
+		// are blended by each renderer and may differ by a level.
+		{info = {7, "card.a"}, kind = .Rectangle, bounds = {240, 125, 22, 18}},
+		{info = {8, "card.b"}, kind = .Rectangle, bounds = {266, 125, 22, 18}},
+		{info = {9, "card.c"}, kind = .Rectangle, bounds = {240, 147, 22, 18}},
+		{info = {10, "card.d"}, kind = .Rectangle, bounds = {266, 147, 22, 18}},
 	}
 	s.graphics = {
 		{id = 1, fill = BG},
@@ -126,6 +134,10 @@ scene_init :: proc(s: ^Scene) {
 		{id = 4, shadow = {offset = {0, 6}, blur = 10, spread = -4, color = SOFT}},
 		{id = 5, shadow = {offset = {4, 8}, blur = 8, color = SOFT}},
 		{id = 6, fill = {150, 196, 165, 255}},
+		{id = 7, fill = {255, 255, 255, 255}, shadow = {offset = {0, 3}, blur = 6, color = {0, 0, 0, 77}}},
+		{id = 8, fill = {255, 255, 255, 255}, shadow = {offset = {0, 3}, blur = 6, color = {0, 0, 0, 77}}},
+		{id = 9, fill = {240, 200, 120, 255}, shadow = {offset = {2, 3}, blur = 6, color = {90, 30, 140, 140}}},
+		{id = 10, fill = {255, 255, 255, 255}, shadow = {offset = {0, 3}, blur = 6, color = {0, 0, 0, 77}}},
 	}
 	s.paths = {{id = 5, points = s.arrow[:]}}
 	s.rotations = {{id = 5, angle_degrees = -20}}
@@ -293,6 +305,53 @@ test_shadow_clipped_and_cached_rasters_match :: proc(t: ^testing.T) {
 		testing.expectf(t, in_clip == 0 && out_clip == 0 && cached == 0,
 			"%v: %d pixels differ inside the clip, %d painted outside it, %d differ when cached", shape.kind, in_clip, out_clip, cached)
 		testing.expect(t, full[(40 + 35) * W + 95] != BG, "the shadow painted")
+	}
+}
+
+// Batching (one read-back for a run of sibling shadows) changes no pixel:
+// the parity scene, whose last cards' shadows fall on the cards before
+// them, at 1x and 2x, with batching on and off. It also takes fewer
+// read-backs than shadows.
+@(test)
+test_shadow_batching_changes_no_pixel :: proc(t: ^testing.T) {
+	sync.mutex_guard(&sdl_test_mu)
+	s: Scene
+	scene_init(&s)
+	for scale in 1 ..= 2 {
+		w := i32(480 * scale)
+		hp := i32(320 * scale)
+		shots: [2][]dagda.Color
+		readbacks: [2]u64
+		for batch, i in ([2]bool{true, false}) {
+			surface := sdl.CreateSurface(w, hp, .RGBA8888)
+			if !testing.expect(t, surface != nil) { return }
+			defer sdl.DestroySurface(surface)
+			renderer := sdl.CreateSoftwareRenderer(surface)
+			if !testing.expect(t, renderer != nil) { return }
+			defer sdl.DestroyRenderer(renderer)
+			shadow_batching = batch
+			a: Shadow_Test_App
+			h, ok := render_scene(t, &s, &a, renderer)
+			shadow_batching = true
+			if !ok { return }
+			defer shadow_test_destroy(&h)
+			readbacks[i] = h.shadow_cache.readbacks
+			shots[i] = make([]dagda.Color, int(w * hp))
+			for y in 0 ..< hp {
+				for x in 0 ..< w {
+					shots[i][y * w + x] = px_at(surface, x, y)
+				}
+			}
+		}
+		defer delete(shots[0])
+		defer delete(shots[1])
+		diffs := 0
+		for c, i in shots[0] {
+			if c != shots[1][i] { diffs += 1 }
+		}
+		testing.expectf(t, diffs == 0, "%dx: %d pixels change with batching", scale, diffs)
+		testing.expect_value(t, readbacks[1], 8) // one per visible shadow
+		testing.expectf(t, readbacks[0] > 1 && readbacks[0] < readbacks[1], "%dx: %d read-backs batched, %d unbatched", scale, readbacks[0], readbacks[1])
 	}
 }
 

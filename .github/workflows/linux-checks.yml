@@ -76,7 +76,7 @@ jobs:
           SDL_AUDIODRIVER: dummy
         run: |
           SDL_VIDEODRIVER=offscreen DAGDA_GPU_RENDERER=opengl ./scripts/odin.sh test dagda/sdlhost -collection:dagda=. -define:ODIN_TEST_INLINE=true -define:ODIN_TEST_NAMES=sdlhost.test_shadow_gpu_parity
-          SDL_VIDEODRIVER=dummy ./scripts/odin.sh test dagda/sdlhost -collection:dagda=. -o:speed -define:DAGDA_SHADOW_BENCH=true -define:ODIN_TEST_NAMES=sdlhost.test_shadow_resize_frame_time
+          SDL_VIDEODRIVER=dummy ./scripts/odin.sh test dagda/sdlhost -collection:dagda=. -o:speed -define:DAGDA_SHADOW_BENCH=true -define:ODIN_TEST_NAMES=sdlhost.test_shadow_resize_frame_time,sdlhost.test_shadow_many_cards_bench
 
       - name: Verify unfocused text field border styling and suppression offscreen (#239)
         env:
