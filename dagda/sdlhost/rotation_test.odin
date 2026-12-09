@@ -113,10 +113,8 @@ test_element_rotation_pixels_rect_image_label_and_alloc_failure :: proc(t: ^test
 		return
 	}
 	defer {
-		for item in h.image_cache {
-			if item.texture != nil { sdl.DestroyTexture(item.texture) }
-		}
-		delete(h.image_cache)
+		destroy_image_cache(&h)
+		image_fill_cache_destroy(&h.image_fill_cache)
 		delete(h.rotations)
 		dagda.frame_destroy(&h.driver_frame)
 		dagda.frame_destroy(&h.frame)

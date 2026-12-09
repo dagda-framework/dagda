@@ -15,7 +15,7 @@ Graphic :: struct {
 	stroke_width, corner_radius: f32,
 	start, end: dagda.Point,
 	image_id: u64,
-	image_fit: enum {Stretch, Fit},
+	image_fit: enum {Stretch, Fit, Tile, Nine_Slice},
 	// Optional dashed stroke (#240), appended after the pre-existing fields
 	// so their order is unchanged. In canvas units along the contour (line
 	// direction for .Line). Both must be > 0 and finite to dash; any other
@@ -28,6 +28,14 @@ Graphic :: struct {
 	// rectangle, ellipse, path or image bounds) and turned with its
 	// rotation. The zero value (alpha 0) paints no shadow.
 	shadow: dagda.Shadow,
+	// Tile and nine-slice image fills (#311), appended at the end so the
+	// order above is unchanged. slice_* are nine-slice insets in image pixels (see
+	// Image_Source.scale); zero insets keep a plain stretch of the centre.
+	// slice_tile_center tiles the nine-slice centre at natural size instead
+	// of stretching it; edges always stretch along their one axis. Named
+	// literals are unaffected; positional literals append five zero values.
+	slice_left, slice_top, slice_right, slice_bottom: f32,
+	slice_tile_center: bool,
 }
 
 // --- Dashed strokes (#240) -------------------------------------------------
@@ -809,7 +817,7 @@ graphic_draw :: proc(h: ^Host, el: dagda.Resolved_Element, b: sdl.FRect, sx, sy:
 	}
 	if el.kind == .Image {
 		if has_graphic {
-			draw_image(h, g, b, sx, sy, angle, opacity)
+			draw_image(h, g, b, sx, sy, angle, opacity, frame_canvas_scale(h.frame, el.zoomed))
 		}
 		return
 	}

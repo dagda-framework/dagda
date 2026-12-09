@@ -1092,6 +1092,7 @@ Host :: struct {
 	gradients:            [dynamic]dagda.Element_Gradient,  // backs frame.gradients (#264)
 	gradient_stops:       [dynamic]dagda.Gradient_Stop,     // backs resolved Gradient.stops (#264)
 	gradient_cache:       Gradient_Cache,                   // cached RGBA32 gradient textures (#264)
+	image_fill_cache:     Image_Fill_Cache,                 // cached RGBA32 tile/nine-slice textures (#311)
 	text_paths:           [dynamic]dagda.Resolved_Text_Path, // backs frame.text_paths (#277)
 	text_path_cache:      Text_Path_Cache,                  // cached RGBA32 curved-text buffers (#277)
 	styled_texts:         [dynamic]dagda.Styled_Text_Entry, // backs frame.styled_texts
@@ -4266,6 +4267,7 @@ host_destroy_window_resources :: proc(h: ^Host) {
 	destroy_image_cache(h)
 	gradient_cache_destroy(&h.gradient_cache)
 	shadow_cache_destroy(&h.shadow_cache)
+	image_fill_cache_destroy(&h.image_fill_cache)
 	text_path_cache_destroy(&h.text_path_cache)
 	if h.renderer != nil {
 		sdl.DestroyRenderer(h.renderer)
