@@ -12,6 +12,10 @@ package verify
 //      and that no text is clipped or overflows the box it is painted in;
 //   4. writes report.json and summary.txt, with the captures they link to.
 //
+// An app that registers skins (#314, controls.register_skin) lists them in
+// its audit.json; each configuration then runs once per skin, with
+// DAGDA_SKIN naming it, and each skin's role contrast is checked.
+//
 // Exit 0 when everything passed, 1 when anything failed, 2 for bad arguments.
 
 import "core:encoding/json"
@@ -42,6 +46,8 @@ DIR is the app's package directory, or a project with dagda.json (default .).
                          width (default 360,app,1280)
   --schemes LIST         light,dark (default both)
   --text-scales LIST     text scales (default 1,4: normal and the largest supported)
+  --skins LIST           skins to run, comma-separated (default: every skin the
+                         app registers; apps without skins run once)
   --no-source-locations  build without -define:DAGDA_SOURCE_LOCATIONS=true
                          (verify's private build records where annotated
                          elements are declared, #168, unless this is given or
@@ -66,6 +72,7 @@ Options :: struct {
 	widths:        string,
 	schemes:       string,
 	text_scales:   string,
+	skins:         string, // "" is every registered skin
 	allow_clipped: [dynamic]string,
 	timeout:       time.Duration,
 	json:          bool,
@@ -86,6 +93,7 @@ Config :: struct {
 	width:      int,
 	height:     int,
 	text_scale: f32,
+	skin:       string, // "" when the app registers no skins (#314)
 }
 
 Run :: struct {
@@ -110,6 +118,7 @@ Check :: enum {
 	Text_Clipped,
 	Text_Unverified,
 	Text_Contrast,
+	Skin_Contrast,
 }
 
 CHECK_NAMES := [Check]string {
@@ -121,6 +130,7 @@ CHECK_NAMES := [Check]string {
 	.Text_Clipped       = "text_clipped",
 	.Text_Unverified    = "text_unverified",
 	.Text_Contrast      = "text_contrast",
+	.Skin_Contrast      = "skin_contrast",
 }
 
 Seen :: struct {
@@ -130,6 +140,7 @@ Seen :: struct {
 	contrast: f64, // text_contrast: the worst ratio found in this run
 	required: f64, // text_contrast: the ratio WCAG AA asks for there
 	range:    [2]int, // text_contrast: the committed bytes of that piece
+	text, base: string, // skin_contrast: the two colours measured
 }
 
 Finding :: struct {
@@ -146,6 +157,7 @@ Finding :: struct {
 	declared_at: string, // "file:line:column" from source, or ""
 	message: string,
 	seen:    [dynamic]Seen,
+	skin:    [3]string, // skin_contrast: skin name, role, text token
 }
 
 Exempt :: struct {
@@ -244,7 +256,7 @@ parse_args :: proc(o: ^Options, args: []string) -> (msg: string, ok: bool) {
 		case "--no-source-locations":
 			o.no_sources = true
 			continue
-		case "--out", "--dagda", "--define", "--script", "--widths", "--schemes", "--text-scales", "--allow-clipped", "--timeout":
+		case "--out", "--dagda", "--define", "--script", "--widths", "--schemes", "--text-scales", "--skins", "--allow-clipped", "--timeout":
 			v, has = value(args, &i, a)
 			if !has {
 				return fmt.aprintf("%s needs a value", a), false
@@ -266,6 +278,7 @@ parse_args :: proc(o: ^Options, args: []string) -> (msg: string, ok: bool) {
 		case "--widths":        o.widths = v
 		case "--schemes":       o.schemes = v
 		case "--text-scales":   o.text_scales = v
+		case "--skins":         o.skins = v
 		case "--allow-clipped": append(&o.allow_clipped, v)
 		case "--define":
 			eq := strings.index_byte(v, '=')
@@ -523,10 +536,35 @@ plan_configs :: proc(s: ^State) -> string {
 		}
 		append(&scales, v)
 	}
-	for scale in scales {
-		for scheme in schemes {
-			for w in widths {
-				append(&s.configs, Config{scheme = scheme, width = w, height = app_h, text_scale = scale})
+	// Skins (#314): every one the app registers, or those --skins names.
+	skins := make([dynamic]string)
+	registered := arr(obj(obj(audit)["skin"])["registered"])
+	if len(s.opts.skins) > 0 {
+		for part in strings.split(s.opts.skins, ",") {
+			p := strings.trim_space(part)
+			found := false
+			for r in registered {
+				found ||= str(r) == p
+			}
+			if !found {
+				return fmt.aprintf("--skins: the app registers no skin %q", p)
+			}
+			append(&skins, p)
+		}
+	} else {
+		for r in registered {
+			append(&skins, str(r))
+		}
+	}
+	if len(skins) == 0 {
+		append(&skins, "")
+	}
+	for skin in skins {
+		for scale in scales {
+			for scheme in schemes {
+				for w in widths {
+					append(&s.configs, Config{scheme = scheme, width = w, height = app_h, text_scale = scale, skin = skin})
+				}
 			}
 		}
 	}
@@ -541,7 +579,7 @@ plan_configs :: proc(s: ^State) -> string {
 run_app :: proc(s: ^State, dir: string, cmd: []string, extra: []string) -> (code: int, timed_out: bool) {
 	env_base, _ := os.environ(context.allocator)
 	env := make([dynamic]string)
-	drop := []string{"SDL_VIDEODRIVER=", "SDL_VIDEO_DRIVER=", "SDL_RENDER_DRIVER=", "DAGDA_APPEARANCE_", "DAGDA_REDUCED_MOTION=", "DAGDA_FONT_SYSTEM=", "DAGDA_DEV_STATE=", "DAGDA_DEV_STOP="}
+	drop := []string{"SDL_VIDEODRIVER=", "SDL_VIDEO_DRIVER=", "SDL_RENDER_DRIVER=", "DAGDA_APPEARANCE_", "DAGDA_REDUCED_MOTION=", "DAGDA_FONT_SYSTEM=", "DAGDA_DEV_STATE=", "DAGDA_DEV_STOP=", "DAGDA_SKIN="}
 	outer: for e in env_base {
 		for d in drop {
 			if strings.has_prefix(e, d) {
@@ -575,6 +613,9 @@ run_app :: proc(s: ^State, dir: string, cmd: []string, extra: []string) -> (code
 }
 
 config_slug :: proc(c: Config) -> string {
+	if len(c.skin) > 0 {
+		return fmt.aprintf("%s-%s-w%d-t%v", test_slug(c.skin), c.scheme, c.width, c.text_scale)
+	}
 	return fmt.aprintf("%s-w%d-t%v", c.scheme, c.width, c.text_scale)
 }
 
@@ -602,13 +643,14 @@ run_one :: proc(s: ^State, ti: int, c: Config) {
 	if len(t.path) > 0 {
 		append(&cmd, "--script", t.path)
 	}
-	extra := []string{
-		fmt.aprintf("DAGDA_APPEARANCE_SCHEME=%s", c.scheme),
-		fmt.aprintf("DAGDA_APPEARANCE_TEXT_SCALE=%v", c.text_scale),
+	extra := make([dynamic]string)
+	append(&extra, fmt.aprintf("DAGDA_APPEARANCE_SCHEME=%s", c.scheme), fmt.aprintf("DAGDA_APPEARANCE_TEXT_SCALE=%v", c.text_scale))
+	if len(c.skin) > 0 {
+		append(&extra, fmt.aprintf("DAGDA_SKIN=%s", c.skin))
 	}
 	slashed, _ := strings.replace_all(rel, "\\", "/")
 	run := Run{test = ti, config = c, dir = slashed}
-	run.exit_code, run.timed_out = run_app(s, dir, cmd[:], extra)
+	run.exit_code, run.timed_out = run_app(s, dir, cmd[:], extra[:])
 	audit, has_audit := read_json(final, "audit.json")
 	tree, has_tree := read_json(final, "tree.json")
 	frame_png, _ := os.join_path({final, "frame.png"}, context.allocator)
@@ -626,6 +668,8 @@ run_one :: proc(s: ^State, ti: int, c: Config) {
 			incomplete = bad_capture
 		} else if !run.has_final {
 			incomplete = "exited 0 without writing its final frame (frame.png, tree.json, audit.json): it quit before the run ended"
+		} else if active := str(obj(obj(audit)["skin"])["active"]); len(c.skin) > 0 && active != c.skin {
+			incomplete = fmt.aprintf("DAGDA_SKIN=%s was not applied: the frame was painted in skin %q", c.skin, active)
 		} else if len(t.path) > 0 {
 			sc, has_sc := obj(audit)["script"].(json.Object)
 			if !has_sc || !boolean(sc["passed"]) || int(num(sc["completed"])) != int(num(sc["steps"])) || num(sc["steps"]) <= 0 {
@@ -663,6 +707,33 @@ run_one :: proc(s: ^State, ti: int, c: Config) {
 	}
 	if run.has_final {
 		check_audit(s, idx, audit, tree)
+		check_skin(s, idx, audit)
+	}
+}
+
+// check_skin (#314): the text colours of the skin this run painted in,
+// against each surface role's base colour, must meet WCAG AA. The base is
+// the role surface's colour (over the flat token when translucent), or the
+// flat token.
+check_skin :: proc(s: ^State, ri: int, audit: json.Value) {
+	run := s.runs[ri]
+	if len(run.config.skin) == 0 {
+		return
+	}
+	for v in arr(obj(obj(audit)["skin"])["contrast"]) {
+		c := obj(v)
+		if num(c["contrast"]) >= num(c["required"]) {
+			continue
+		}
+		role, token := str(c["role"]), str(c["text_token"])
+		key := fmt.aprintf("skin:%s:%s:%s", run.config.skin, role, token)
+		f := finding(s, .Skin_Contrast, run.test, key, nil, nil)
+		if len(f.message) == 0 {
+			f.skin = {run.config.skin, role, token}
+			f.role = role
+			f.message = fmt.aprintf("skin %q: %s on the %s role is below WCAG AA contrast against the role's base colour", run.config.skin, token, role)
+		}
+		append(&f.seen, Seen{run = ri, contrast = num(c["contrast"]), required = num(c["required"]), text = str(c["text"]), base = str(c["base"])})
 	}
 }
 
@@ -941,7 +1012,7 @@ add_text_scale_note :: proc(s: ^State) {
 			continue
 		}
 		for b in s.runs {
-			if b.test == a.test && b.has_final && b.config.text_scale == max_scale && b.config.scheme == a.config.scheme && b.config.width == a.config.width {
+			if b.test == a.test && b.has_final && b.config.text_scale == max_scale && b.config.scheme == a.config.scheme && b.config.width == a.config.width && b.config.skin == a.config.skin {
 				compared += 1
 				if b.text_px_sum != a.text_px_sum {
 					same = false
@@ -1001,6 +1072,10 @@ write_config :: proc(b: ^strings.Builder, c: Config) {
 	strings.write_int(b, c.height)
 	w(b, `,"text_scale":`)
 	w_f32(b, c.text_scale)
+	if len(c.skin) > 0 {
+		w(b, `,"skin":`)
+		w_str(b, c.skin)
+	}
 	w(b, "}")
 }
 
@@ -1106,8 +1181,17 @@ report_json :: proc(s: ^State, built: bool) -> string {
 		w_str(&b, s.tests[f.test].name)
 		w(&b, `,"message":`)
 		w_str(&b, f.message)
+		if f.check == .Skin_Contrast {
+			w(&b, `,"skin":{"name":`)
+			w_str(&b, f.skin[0])
+			w(&b, `,"role":`)
+			w_str(&b, f.skin[1])
+			w(&b, `,"text_token":`)
+			w_str(&b, f.skin[2])
+			w(&b, "}")
+		}
 		w(&b, `,"element":`)
-		if f.key == "run" {
+		if f.key == "run" || f.check == .Skin_Contrast {
 			w(&b, "null")
 		} else {
 			w(&b, `{"id":`)
@@ -1157,6 +1241,12 @@ report_json :: proc(s: ^State, built: bool) -> string {
 			}
 			if f.check == .Text_Contrast {
 				fmt.sbprintf(&b, `,"contrast":%.2f,"required":%.1f,"start":%d,"end":%d`, seen.contrast, seen.required, seen.range[0], seen.range[1])
+			}
+			if f.check == .Skin_Contrast {
+				fmt.sbprintf(&b, `,"contrast":%.2f,"required":%.1f,"text":`, seen.contrast, seen.required)
+				w_str(&b, seen.text)
+				w(&b, `,"base":`)
+				w_str(&b, seen.base)
 			}
 			w(&b, "}")
 		}
@@ -1222,9 +1312,20 @@ summary_text :: proc(s: ^State, built: bool) -> string {
 		}
 	}
 	fmt.sbprintf(&b, "  schemes %s; widths %v; text scales %s\n", s.opts.schemes, widths[:], s.opts.text_scales)
+	skins := make([dynamic]string)
+	for c in s.configs {
+		if len(c.skin) > 0 && !slice.contains(skins[:], c.skin) {
+			append(&skins, c.skin)
+		}
+	}
+	if len(skins) > 0 {
+		fmt.sbprintf(&b, "  skins %s\n", strings.join(skins[:], ","))
+	}
 	for f in s.findings {
 		fmt.sbprintf(&b, "\nFAIL %s  [%s]", CHECK_NAMES[f.check], s.tests[f.test].name)
-		if f.key != "run" {
+		if f.check == .Skin_Contrast {
+			fmt.sbprintf(&b, "  skin %s: %s on %s", f.skin[0], f.skin[2], f.skin[1])
+		} else if f.key != "run" {
 			fmt.sbprintf(&b, "  %s", f.role)
 			if f.has_id {
 				fmt.sbprintf(&b, " #%d", f.id)
@@ -1268,6 +1369,10 @@ summary_text :: proc(s: ^State, built: bool) -> string {
 			if f.check == .Text_Contrast {
 				sn := f.seen[0]
 				fmt.sbprintf(&b, "  contrast %.2f:1 where %.1f:1 is required, bytes %d..%d\n", sn.contrast, sn.required, sn.range[0], sn.range[1])
+			}
+			if f.check == .Skin_Contrast {
+				sn := f.seen[0]
+				fmt.sbprintf(&b, "  contrast %.2f:1 where %.1f:1 is required: text %s on base %s\n", sn.contrast, sn.required, sn.text, sn.base)
 			}
 		}
 	}

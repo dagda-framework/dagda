@@ -899,6 +899,10 @@ App :: struct {
 	// changing Menu or Menu_Item's struct shape; inline `&` markers in labels
 	// ("&File", "Save &As") also work without this table.
 	menu_access_keys: []Menu_Access_Key,
+	// Optional borrowed skin report (#314, skin_report.odin), filled by
+	// controls.attach. dagda verify reads it from audit.json to run every
+	// registered skin. nil, or one with no names, writes nothing.
+	skin_report: ^Skin_Report,
 }
 
 Run_Options :: struct {

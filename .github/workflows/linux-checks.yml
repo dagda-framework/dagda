@@ -312,6 +312,12 @@ jobs:
           SDL_VIDEODRIVER=dummy python3 tests/controls/gallery_capture_out_test.py --no-build
           SDL_VIDEODRIVER=dummy python3 tests/controls/gallery_capture.py --no-build
 
+      - name: Skins on the control gallery, switched live, with GPU parity (#314)
+        env:
+          SDL_AUDIODRIVER: dummy
+          NO_AT_BRIDGE: "1"
+        run: python3 tests/controls/gallery_skins_e2e.py
+
       - name: Upload the control gallery captures
         if: always()
         uses: actions/upload-artifact@v4
@@ -356,6 +362,7 @@ jobs:
           line=$(grep -n 'annotate_canvas_element({info = {id = NOTE' examples/paragraph-interleaving/main.odin | cut -d: -f1)
           grep -q "declared at .*examples/paragraph-interleaving/main.odin:$line:" build/verify-ci/clipped.txt
           python3 tests/verify/verify_test.py build/verify-test
+          python3 tests/verify/verify_skins_test.py build/verify-skins-test
 
       - name: Keep the dagda verify reports and captures
         if: always()

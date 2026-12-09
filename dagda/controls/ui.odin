@@ -63,6 +63,9 @@ Ui :: struct {
 	overflow: bool,
 
 	allocator: mem.Allocator,
+
+	// Registered skins and the theme inputs (#314, skin.odin).
+	skin: Skin_State,
 }
 
 Capacity :: struct {
@@ -123,6 +126,7 @@ ui_init :: proc(ui: ^Ui, scheme: Scheme, scale: f32 = 1, capacity := DEFAULT_CAP
 		ui_destroy(ui)
 		return false
 	}
+	skin_state_init(&ui.skin)
 	set_theme(ui, scheme, scale)
 	pad_tables(ui)
 	return true
@@ -152,9 +156,11 @@ ui_destroy :: proc(ui: ^Ui) {
 // set_theme switches the tokens and the palette the host reads through
 // App.palette. Call it on the host thread (a handler or the builder) and
 // rebuild; nothing else changes, so focus and text sessions survive.
+// With a skin selected (use_skin), the scheme picks the skin's variant
+// and high_contrast falls back to the built-in high-contrast tokens.
 set_theme :: proc(ui: ^Ui, scheme: Scheme, scale: f32 = 1, high_contrast := false) {
-	ui.tokens = tokens(scheme, scale, high_contrast)
-	ui.palette = palette_of(ui.tokens)
+	ui.skin.scheme, ui.skin.scale, ui.skin.high_contrast = scheme, scale, high_contrast
+	apply_theme(ui)
 }
 
 // follow_system sets the theme from the system appearance (#170): its light
@@ -185,6 +191,9 @@ attach :: proc(ui: ^Ui, app: ^sdlhost.App) {
 	app.palette = &ui.palette
 	app.focus_scopes = ui.scopes
 	app.text_edit.enabled = true
+	// What dagda verify reads about skins; the host writes it only once a
+	// skin is registered.
+	app.skin_report = &ui.skin.report
 }
 
 // ui_begin starts a build for a canvas of the given size (normally
@@ -199,8 +208,12 @@ ui_begin :: proc(ui: ^Ui, size: dagda.Size) {
 	ui.text_used = 0
 }
 
-// ui_end pads the tables and returns the canvas to give the host.
+// ui_end pads the tables and returns the canvas to give the host. A skin
+// with a sheet surface paints it under everything built (sheet_id).
 ui_end :: proc(ui: ^Ui) -> dagda.Canvas {
+	if _, ok := ui.tokens.surfaces.sheet.?; ok {
+		add_sheet(ui)
+	}
 	finish_scopes(ui)
 	pad_tables(ui)
 	return {size = ui.size, elements = ui.elements[:ui.n_elements]}
@@ -302,15 +315,38 @@ add_element :: proc(ui: ^Ui, info: dagda.Object_Info, kind: dagda.Element_Kind, 
 	ui.n_elements += 1
 }
 
-// add_shape adds a painted rectangle, rounded rectangle or ellipse.
+// add_shape adds a painted rectangle, rounded rectangle or ellipse. A
+// surface (a skin's role surface, #314) paints the face instead of fill;
+// nil paints fill exactly as before.
 @(private = "package")
-add_shape :: proc(ui: ^Ui, id: dagda.Object_Id, role: string, kind: dagda.Element_Kind, rect: dagda.Rect, fill: Color, stroke: Color = {}, stroke_width: f32 = 0, radius: f32 = 0) {
+add_shape :: proc(ui: ^Ui, id: dagda.Object_Id, role: string, kind: dagda.Element_Kind, rect: dagda.Rect, fill: Color, stroke: Color = {}, stroke_width: f32 = 0, radius: f32 = 0, surface: Maybe(dagda.Surface) = nil) {
 	if ui.n_graphics >= len(ui.graphics) {
 		full(ui)
 		return
 	}
 	add_element(ui, {id = id, role = role}, kind, rect)
-	ui.graphics[ui.n_graphics] = {id = id, fill = fill, stroke = stroke, stroke_width = stroke_width, corner_radius = radius}
+	ui.graphics[ui.n_graphics] = {id = id, fill = fill, stroke = stroke, stroke_width = stroke_width, corner_radius = radius, surface = surface}
+	ui.n_graphics += 1
+}
+
+// sheet_id is the ID of the sheet a skin's sheet surface paints.
+sheet_id :: proc(ui: ^Ui) -> dagda.Object_Id {
+	return part_id(ui.reserved_id, 1)
+}
+
+// add_sheet puts the sheet surface first, under everything built so far.
+@(private = "package")
+add_sheet :: proc(ui: ^Ui) {
+	if ui.n_elements >= len(ui.elements) || ui.n_graphics >= len(ui.graphics) {
+		ui.overflow = true
+		return
+	}
+	t := ui.tokens
+	copy(ui.elements[1:ui.n_elements + 1], ui.elements[:ui.n_elements])
+	id := sheet_id(ui)
+	ui.elements[0] = {info = {id = id, role = "sheet"}, kind = .Rectangle, bounds = {0, 0, ui.size.width, ui.size.height}}
+	ui.n_elements += 1
+	ui.graphics[ui.n_graphics] = {id = id, fill = t.sheet, surface = role_surface(t, t.surfaces.sheet)}
 	ui.n_graphics += 1
 }
 
