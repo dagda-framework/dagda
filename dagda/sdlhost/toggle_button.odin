@@ -176,9 +176,36 @@ button_draw :: proc(
 	}
 
 
+	rect_face := rect
 	rect_draw := rect_px
+	inter := button_interaction(h, el)
+	active, has_active := dagda.button_surface_for(style, dagda.button_surface_state(inter))
+	off, has_off := dagda.button_pressed_offset(style, inter.pressed)
+	if has_off {
+		cs := frame_canvas_scale(h.frame, el.zoomed)
+		dx := off.x * cs
+		dy := off.y * cs
+		rect_face.x += dx
+		rect_face.y += dy
+		rect_draw.x += dx * scale_x
+		rect_draw.y += dy * scale_y
+	}
+
 	grad, has_grad := dagda.gradient_of(h.frame, el.info.id)
-	if has_grad {
+	filled := false
+	if has_active {
+		if dagda.surface_needs_raster(active) {
+			radius := styled ? max(style.corner_radius.? or_else 0, 0) : f32(0)
+			filled = button_paint_surface(h, el, rect_draw, active, radius, scale_x, scale_y, opacity, border, styled)
+		}
+		if !filled {
+			fill = to_sdl_color(transition_scale_color_alpha(active.color, opacity))
+			has_grad = false
+		}
+	}
+	if filled {
+		// The surface painted the face and its border.
+	} else if has_grad {
 		radius := styled ? max(style.corner_radius.? or_else 0, 0) : f32(0)
 		clip := canvas_clip_rect(rect_draw)
 		previous: sdl.Rect
@@ -236,38 +263,38 @@ button_draw :: proc(
 	}
 
 	if !styled && is_toggle && (toggle_state == .On || toggle_state == .Mixed) {
-		bar_h := min(max(3 * text_scale, 2), max(rect.h - 4, 0))
-		inner_w := max(rect.w - 4, 0)
+		bar_h := min(max(3 * text_scale, 2), max(rect_face.h - 4, 0))
+		inner_w := max(rect_face.w - 4, 0)
 		if bar_h > 0 && inner_w > 0 {
-			bar_x := rect.x + 2
+			bar_x := rect_face.x + 2
 			bar_w := inner_w
 			bar_col := ch.toggle[toggle_state].bar
 			if toggle_state == .Mixed {
 				bar_w = min(inner_w, max(inner_w * 0.5, 4))
-				bar_x = rect.x + (rect.w - bar_w) * 0.5
+				bar_x = rect_face.x + (rect_face.w - bar_w) * 0.5
 			}
 			if disabled {
 				bar_col = text_col
 			}
 			bar_col = transition_scale_sdl_alpha(bar_col, opacity)
-			bar_px := scale_frect({bar_x, rect.y + rect.h - 2 - bar_h, bar_w, bar_h}, scale_x, scale_y)
+			bar_px := scale_frect({bar_x, rect_face.y + rect_face.h - 2 - bar_h, bar_w, bar_h}, scale_x, scale_y)
 			sdl.SetRenderDrawColor(r, bar_col.r, bar_col.g, bar_col.b, bar_col.a)
 			sdl.RenderFillRect(r, &bar_px)
 		}
 	}
 
-	lay := button_text_layout(h, el, {rect.x, rect.y, rect.w, rect.h}, text_scale)
+	lay := button_text_layout(h, el, {rect_face.x, rect_face.y, rect_face.w, rect_face.h}, text_scale)
 	if lay.is_trigger {
 		dropdown_draw_chevron(h, lay.chevron, dropdown.expanded, text_col, scale_x, scale_y)
 	}
 	if is_picker {
-		color_picker_draw_value(h, rect, picker, scale_x, scale_y, opacity)
+		color_picker_draw_value(h, rect_face, picker, scale_x, scale_y, opacity)
 	}
 	tx, ty, px := lay.text.x, lay.text.y, lay.px
 	if lay.is_trigger {
 		// The value stops at the chevron slot, where the audit measures it
 		// as cut (#238), rather than painting under the chevron.
-		room := sdl.FRect{rect.x, rect.y, max(lay.chevron.x - rect.x, 0), rect.h}
+		room := sdl.FRect{rect_face.x, rect_face.y, max(lay.chevron.x - rect_face.x, 0), rect_face.h}
 		clip := canvas_clip_rect(scale_frect(room, scale_x, scale_y))
 		previous: sdl.Rect
 		had_clip := sdl.RenderClipEnabled(r)

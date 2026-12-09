@@ -110,6 +110,17 @@ Button_Style :: struct {
 	disabled_fill:   Maybe(Color), // fill while disabled; see above for the defaults
 	disabled_border: Maybe(Color),
 	disabled_text:   Maybe(Color),
+	// Surfaces (#312), appended so earlier fields keep their order. A nil
+	// hover_surface defaults to surface and a nil pressed_surface to hover's,
+	// unless that state sets its own colour above (see button_surface_for). Normal and a
+	// toggled On or Mixed button share surface. pressed_offset shifts the
+	// painted face while pressed; nil leaves it in place. disabled_surface
+	// and pressed_offset are not a face (see button_style_face_is_set).
+	surface:          Maybe(Surface),
+	hover_surface:    Maybe(Surface),
+	pressed_surface:  Maybe(Surface),
+	disabled_surface: Maybe(Surface),
+	pressed_offset:   Maybe(Point),
 }
 
 Button_Style_Entry :: struct {
@@ -131,7 +142,12 @@ button_style_is_set :: proc(s: Button_Style) -> bool {
 	_, j := s.disabled_fill.?
 	_, k := s.disabled_border.?
 	_, l := s.disabled_text.?
-	return a || b || c || d || e || f || g || h || i || j || k || l
+	_, m := s.surface.?
+	_, n := s.hover_surface.?
+	_, o := s.pressed_surface.?
+	_, p := s.disabled_surface.?
+	_, q := s.pressed_offset.?
+	return a || b || c || d || e || f || g || h || i || j || k || l || m || n || o || p || q
 }
 
 // button_style_face_is_set reports whether any field other than the
@@ -140,6 +156,8 @@ button_style_is_set :: proc(s: Button_Style) -> bool {
 button_style_face_is_set :: proc(s: Button_Style) -> bool {
 	t := s
 	t.disabled_fill, t.disabled_border, t.disabled_text = nil, nil, nil
+	t.disabled_surface = nil
+	t.pressed_offset = nil
 	return button_style_is_set(t)
 }
 

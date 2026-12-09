@@ -103,6 +103,60 @@ Build with the pinned compiler, then compare a `--snap` PNG from before
 and after the upgrade: it should be byte-identical for apps that use
 only `Stretch`/`Fit` and the default scale.
 
+## v0.17.0: `Button_Style` surfaces and `Graphic.surface`
+
+### What changed
+
+Surfaces ([Surfaces](surfaces.md), #312) appended fields. Earlier fields
+keep their order. The zero value of each new field paints what it painted
+before.
+
+```odin
+Button_Style :: struct {
+    /* fill … disabled_text, unchanged, */
+    surface, hover_surface, pressed_surface, disabled_surface: Maybe(Surface),
+    pressed_offset: Maybe(Point),
+}
+Graphic :: struct {
+    /* … dash_length, dash_gap, shadow, slice_left … slice_tile_center, unchanged, */
+    surface: Maybe(dagda.Surface),
+}
+```
+
+`Frame` gained `surface_reports` as its last field. The host fills it.
+An app does not.
+
+`Surface`, `Bevel`, `Bevel_Kind`, `Surface_State` and `Surface_Report`
+are new types.
+
+### The compile error
+
+A literal with **named fields** compiles unchanged. A **positional**
+literal must list the new tail:
+
+```text
+Error: Too few values in structure literal
+```
+
+A positional `Graphic` that already ends with the shadow and the five
+image-fill values gains one more value, `nil`. A positional `Button_Style` that listed every
+field through `disabled_text` gains five `nil`s.
+
+```odin
+// Graphic, before: {id, fill, stroke, width, radius, start, end, image_id, fit, 0, 0, {}, 0, 0, 0, 0, false}
+// Graphic, after:  {id, fill, stroke, width, radius, start, end, image_id, fit, 0, 0, {}, 0, 0, 0, 0, false, nil}
+```
+
+### Fix
+
+Name the fields, as the examples do. Nothing paints differently until
+the app sets a surface or a pressed offset.
+
+### Check
+
+A `--snap` of an app that sets none of the new fields is byte-identical
+to the same app before this change.
+
 ## v0.14.0: editable fields' context menus act where they open
 
 ### What changed
