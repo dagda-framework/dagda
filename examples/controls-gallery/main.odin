@@ -6,6 +6,7 @@
 //   build/controls-gallery --entry slider/stepped --theme dark --scale 1.5 \
 //       --size 800x560 --snap out.png --tree out.json   one capture
 //   build/controls-gallery --list                        entry names
+//   build/controls-gallery --entry skins/live --skin bevelled   a skin (#314)
 //
 // The gallery's own chrome (toolbar, entry list) is built from the same
 // controls. Every element has a fixed ID: chrome below 100, entry rows
@@ -43,6 +44,7 @@ ENTRIES :: [?]Entry{
 	{"dialog/confirm", "A modal dialog with default and cancel buttons."},
 	{"text-input/basic", "A labelled field with placeholder text."},
 	{"text-input/error", "A field whose value fails validation."},
+	{"skins/live", "Skins from token sets alone (#314). Pick one: every control restyles."},
 }
 
 ENTRY_COUNT :: len(ENTRIES)
@@ -127,6 +129,18 @@ Model :: struct {
 
 	status_buf: [160]u8,
 	status:     string,
+
+	// The skins page (skins.odin).
+	art:         Skin_Art,
+	skins:       [4]controls.Skin, // borrowed by the Ui (set_skins)
+	// A dropdown on the skins page opens a host chrome popup (#313).
+	dropdowns:   [1]dagda.Dropdown,
+	size_opts:   [3]dagda.Dropdown_Option,
+	skin_size:   int,
+	skin_check:  dagda.Toggle_State,
+	skin_switch: bool,
+	skin_slider: f32,
+	skin_field:  Field,
 }
 
 set_status :: proc(m: ^Model, format: string, args: ..any) {
@@ -149,6 +163,11 @@ model_init :: proc(m: ^Model) {
 	field_set(&m.email, "not-an-email")
 	validate_email(m)
 	m.status = "Ready"
+	m.skin_check = .On
+	m.skin_switch = true
+	m.skin_slider = 60
+	m.skin_size = 1
+	field_set(&m.skin_field, "Quarterly review")
 }
 
 validate_email :: proc(m: ^Model) {
@@ -172,6 +191,7 @@ canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 		size = {960, 640}
 	}
 	controls.ui_begin(ui, size)
+	m.dropdowns[0] = {}
 	// The gallery's own chrome stays at 100%; --scale applies to the entry.
 	theme(m, 1)
 	t := ui.tokens
@@ -307,6 +327,8 @@ build_entry :: proc(m: ^Model, entry: int, r: dagda.Rect) {
 		controls.text_input(ui, {cid(entry, 1), "field.name"}, {r.x, r.y, w, controls.px(t, 92)}, "Presentation name", field_text(&m.name), "Untitled presentation")
 	case "text-input/error":
 		controls.text_input(ui, {cid(entry, 1), "field.email"}, {r.x, r.y, w, controls.px(t, 92)}, "Email", field_text(&m.email), "name@example.com", m.email_error)
+	case "skins/live":
+		build_skins(m, entry, r)
 	}
 }
 
@@ -442,6 +464,9 @@ handle :: proc(user_data: rawptr, id: dagda.Object_Id, action: dagda.Action) -> 
 		set_status(m, "Showing %s", entry_name(m.entry))
 		return true
 	}
+	if entry_name(m.entry) == "skins/live" && skin_pick(m, m.entry, id) {
+		return true
+	}
 	ev, ok := controls.activate(&m.ui, id)
 	if !ok {
 		return false
@@ -478,6 +503,12 @@ apply_event :: proc(m: ^Model, ev: controls.Event) -> bool {
 			m.checks[i] = ev.checked ? .On : .Off
 		case "switch/basic":
 			m.switch_on = ev.checked
+		case "skins/live":
+			if ev.item == cid(entry, 12) {
+				m.skin_check = ev.checked ? .On : .Off
+			} else if ev.item == cid(entry, 13) {
+				m.skin_switch = ev.checked
+			}
 		}
 		set_status(m, "Toggled %d %s", u64(ev.item), ev.checked ? "on" : "off")
 	case .Tab_Selected:
@@ -509,6 +540,7 @@ apply_event :: proc(m: ^Model, ev: controls.Event) -> bool {
 		case "slider/stepped":    m.stepped = ev.value
 		case "split/horizontal":  m.split_h = ev.value
 		case "split/vertical":    m.split_v = ev.value
+		case "skins/live":        m.skin_slider = ev.value
 		}
 		set_status(m, "Value %.2f", ev.value)
 	case .Dismissed:
@@ -557,6 +589,9 @@ on_commit :: proc(user_data: rawptr, id: dagda.Object_Id, text: string) -> bool 
 		field_set(&m.email, text)
 		validate_email(m)
 		set_status(m, len(m.email_error) > 0 ? "Email invalid" : "Email valid")
+	case "skins/live":
+		field_set(&m.skin_field, text)
+		set_status(m, "Title is %q", field_text(&m.skin_field))
 	case:
 		return false
 	}
@@ -569,6 +604,7 @@ main :: proc() {
 	m := new(Model)
 	model_init(m)
 	host_args := make([dynamic]string)
+	skin := ""
 	args := os.args[1:]
 	for i := 0; i < len(args); i += 1 {
 		a := args[i]
@@ -595,6 +631,9 @@ main :: proc() {
 				fmt.eprintfln("controls-gallery: --theme is light or dark")
 				os.exit(2)
 			}
+		case a == "--skin" && i + 1 < len(args):
+			i += 1
+			skin = args[i]
 		case a == "--scale" && i + 1 < len(args):
 			i += 1
 			v, ok := strconv.parse_f32(args[i])
@@ -609,12 +648,17 @@ main :: proc() {
 	}
 	opts, ok := sdlhost.parse_cli_args(host_args[:])
 	if !ok {
-		fmt.eprintln("usage: controls-gallery [--entry NAME] [--theme light|dark] [--scale N] [--list] [host options]")
+		fmt.eprintln("usage: controls-gallery [--entry NAME] [--theme light|dark] [--scale N] [--skin NAME] [--list] [host options]")
 		os.exit(2)
 	}
 	if !controls.ui_init(&m.ui, m.scheme, m.scale) {
 		fmt.eprintln("controls-gallery: out of memory")
 		os.exit(1)
+	}
+	register_gallery_skins(m)
+	if len(skin) > 0 && !controls.use_skin(&m.ui, skin) {
+		fmt.eprintfln("controls-gallery: no skin %q (default, flat, bevelled, textured)", skin)
+		os.exit(2)
 	}
 	app := sdlhost.App{
 		title      = "Dagda — Controls",
@@ -627,6 +671,9 @@ main :: proc() {
 		on_pointer = on_pointer,
 		on_focus_change = on_focus_change,
 		text_edit  = {on_commit = on_commit},
+		images     = m.art.images[:],
+		dropdowns  = m.dropdowns[:],
+		on_dropdown = on_dropdown,
 	}
 	controls.attach(&m.ui, &app)
 	os.exit(sdlhost.run(app, opts))

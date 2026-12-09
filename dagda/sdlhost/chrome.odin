@@ -243,6 +243,8 @@ chrome_apply_palette :: proc(c: ^Chrome, p: dagda.Palette) {
 		c.inert_text = chrome_mix(c.text, c.popup, 0.6)
 		c.no_value = c.inert_text
 	}
+	// A border whose alpha is 0 is resolved as given; every chrome border
+	// draw site skips it (chrome_border_drawn).
 	if border, ok := first(p.chrome_border, p.label_border); ok {
 		c.bar_border, c.popup_border, c.swatch_border = border, border, border
 	}
@@ -315,4 +317,14 @@ chrome_apply_palette :: proc(c: ^Chrome, p: dagda.Palette) {
 		mixed.text = on.text
 		c.toggle[.Mixed] = mixed
 	}
+}
+
+// chrome_border_drawn reports whether a resolved chrome border colour
+// (bar_border, popup_border, swatch_border) is drawn: a border whose alpha
+// is 0 is not, the same rule as Button_Style.border. The renderer draws
+// these outlines with blending off (SDL's default draw blend mode), so an
+// alpha-0 colour would otherwise land as its opaque RGB; skipping it at the
+// draw site keeps every other colour's pixels exactly as before.
+chrome_border_drawn :: proc(c: sdl.Color) -> bool {
+	return c.a != 0
 }

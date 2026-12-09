@@ -1604,9 +1604,12 @@ menu_draw :: proc(h: ^Host, scale_x, scale_y: f32) {
 			sdl.SetRenderDrawColor(r, ch.bar.r, ch.bar.g, ch.bar.b, ch.bar.a)
 			sdl.RenderFillRect(r, &bar)
 		}
-		border_y := scale_frect({x = 0, y = m.bar_h - 1, w = h.viewport.width, h = 1}, scale_x, scale_y)
-		sdl.SetRenderDrawColor(r, ch.bar_border.r, ch.bar_border.g, ch.bar_border.b, ch.bar_border.a)
-		sdl.RenderFillRect(r, &border_y)
+		// A chrome border with alpha 0 is not drawn (chrome_border_drawn).
+		if chrome_border_drawn(ch.bar_border) {
+			border_y := scale_frect({x = 0, y = m.bar_h - 1, w = h.viewport.width, h = 1}, scale_x, scale_y)
+			sdl.SetRenderDrawColor(r, ch.bar_border.r, ch.bar_border.g, ch.bar_border.b, ch.bar_border.a)
+			sdl.RenderFillRect(r, &border_y)
+		}
 
 		show_ul := menu_show_underlines(h)
 		for menu, i in h.app.menus {
@@ -1739,6 +1742,8 @@ menu_draw_level :: proc(h: ^Host, level: int, win_clip: sdl.Rect, scale_x, scale
 		}
 	}
 
-	sdl.SetRenderDrawColor(r, ch.popup_border.r, ch.popup_border.g, ch.popup_border.b, ch.popup_border.a)
-	sdl.RenderRect(r, &popup_px)
+	if chrome_border_drawn(ch.popup_border) {
+		sdl.SetRenderDrawColor(r, ch.popup_border.r, ch.popup_border.g, ch.popup_border.b, ch.popup_border.a)
+		sdl.RenderRect(r, &popup_px)
+	}
 }

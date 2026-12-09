@@ -235,6 +235,61 @@ Name the fields. Nothing paints differently until the app sets a shadow.
 A `--snap` PNG and a `--tree` JSON of an app that sets no `Surface.shadow`
 are byte-identical to the same app before this change.
 
+## v0.17.0: skins: `Tokens.surfaces`, `App.skin_report` and verify configs
+
+### What changed
+
+[Skins](skins.md) (#314) appended one field to each of two structs and
+added skins to `dagda verify`'s report:
+
+```odin
+// before
+controls.Tokens :: struct { scheme, scale, sheet, /* … */ indent: f32, high_contrast: bool }
+sdlhost.App     :: struct { /* … */ key_tips: []Key_Tip, menu_access_keys: []Menu_Access_Key }
+// after
+controls.Tokens :: struct { scheme, scale, sheet, /* … */ indent: f32, high_contrast: bool, surfaces: Token_Surfaces }
+sdlhost.App     :: struct { /* … */ key_tips: []Key_Tip, menu_access_keys: []Menu_Access_Key, skin_report: ^Skin_Report }
+```
+
+`tokens()` leaves every `Token_Surfaces` field `nil`, and a `nil` role
+surface paints the flat colour token exactly as before. `controls.attach`
+now also sets `App.skin_report`. The host writes it to `audit.json` only
+once the app has given the `Ui` a skin with `controls.set_skins`.
+
+`controls.Ui` gained a `skin` field: the borrowed `[]Skin` from
+`set_skins`, the selection and the report. It is set up by `ui_init`, so
+an app that gives no skins sees no difference. `set_skins` borrows the
+table (like every App table): keep it in the app's struct while the `Ui`
+uses it.
+
+For an app that gives the `Ui` skins, `dagda verify` runs each configuration
+once per skin. Its run directories start with the skin
+(`flat-light-w360-t1`), and each config in `report.json` has `"skin"`. An
+app without skins keeps its directory names and configs.
+
+### The compile error
+
+A literal with **named fields** compiles unchanged. A **positional**
+`Tokens` literal (unusual: build one with `tokens()` and change fields)
+must append `{}` for `surfaces`:
+
+```text
+Error: Too few values in structure literal
+```
+
+### Fix
+
+Name the fields, or start from `controls.tokens(scheme)`. Code that reads
+verify's run directories by name should read `runs[].log` (or `capture`)
+from `report.json` instead.
+
+### Check
+
+A `--snap` PNG, a `--tree` JSON and the final frame's `audit.json` of an
+app that gives the `Ui` no skin are byte-identical to the same app before this
+change (checked for `examples/counter`, every `examples/controls-gallery`
+entry in both themes at scale 1 and 2, and `examples/surfaces`).
+
 ## v0.17.0: chrome surfaces on `Palette`, and `Surface_Report.chrome`
 
 ### What changed

@@ -856,7 +856,8 @@ graphic_draw :: proc(h: ^Host, el: dagda.Resolved_Element, b: sdl.FRect, sx, sy:
 	// rule, and every shape stays inside the parent clip below.
 	aa_contour := angle == 0 && !has_grad && !surf_raster && el.kind != .Line && el.kind != .Path &&
 		(el.kind == .Ellipse || g.corner_radius > 0 || (g.stroke.a > 0 && g.stroke_width > 0))
-	clip_of := aa_contour ? canvas_outer_rect : canvas_clip_rect
+	// A rasterized surface carries its own edge coverage (#312 edges).
+	clip_of := (aa_contour || surf_raster) ? canvas_outer_rect : canvas_clip_rect
 	clip := intersect_sdl_rect(clip_of(clip_box), clip_of({0,0,h.viewport.width*sx,h.viewport.height*sy}))
 	previous: sdl.Rect
 	had_clip := sdl.RenderClipEnabled(r)

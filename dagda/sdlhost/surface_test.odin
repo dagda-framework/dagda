@@ -208,9 +208,12 @@ test_surface_bevel_gradient_pixels_1x_and_2x :: proc(t: ^testing.T) {
 		surf_expect(t, surface, 144*s, 296*s - 1, GRAD1)
 
 		if scale == 1 {
-			testing.expect_value(t, len(h.surface_cache.entries), 3)
+			// Two bevelled rects, the bevelled button and the gradient path: a path
+			// gets edge coverage, so it is no longer handed to the gradient
+			// painter (#312 edges).
+			testing.expect_value(t, len(h.surface_cache.entries), 4)
 			host_draw(&h)
-			testing.expect_value(t, len(h.surface_cache.entries), 3)
+			testing.expect_value(t, len(h.surface_cache.entries), 4)
 			changed := graphics[0].surface.? or_else dagda.Surface{}
 			bev := changed.bevel.? or_else dagda.Bevel{}
 			bev.light = {1, 2, 3, 255}
@@ -218,7 +221,7 @@ test_surface_bevel_gradient_pixels_1x_and_2x :: proc(t: ^testing.T) {
 			graphics[0].surface = changed
 			host_draw(&h)
 			testing.expect(t, sdl.FlushRenderer(renderer))
-			testing.expect_value(t, len(h.surface_cache.entries), 3)
+			testing.expect_value(t, len(h.surface_cache.entries), 4)
 			surf_expect(t, surface, 16, 16, {1, 2, 3, 255})
 		}
 	}

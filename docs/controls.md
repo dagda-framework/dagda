@@ -195,6 +195,10 @@ Both sets meet WCAG 2.2 AA, and `test_tokens_meet_contrast_floors` enforces
 it: 4.5:1 for text on every surface it is drawn on, and 3:1 for the focus
 ring, control outlines and accent fills.
 
+An app can register its own token sets as named [skins](skins.md) (#314),
+with a gradient, image, bevel or shadow for each surface role in
+`Tokens.surfaces`, and switch between them live with `use_skin`.
+
 ### Following the system appearance
 
 `controls.follow_system(ui, scale)` sets the theme from the system appearance
