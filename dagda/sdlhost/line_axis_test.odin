@@ -18,8 +18,6 @@ import sdl "vendor:sdl3"
 LA_BG :: dagda.Color{20, 22, 28, 255}
 @(private = "file")
 LA_INK :: dagda.Color{255, 64, 32, 255}
-@(private = "file")
-LA_LETTERBOX :: dagda.Color{14, 16, 22, 255}
 
 @(private = "file")
 LA_App :: struct {
@@ -246,7 +244,14 @@ test_axis_line_at_canvas_edge_keeps_parent_clip :: proc(t: ^testing.T) {
 		defer png.destroy(img)
 		s := int(scale)
 		top := 10 * s
-		testing.expectf(t, la_pixel(img, 60 * s, top - 1) == LA_LETTERBOX, "%vx: stroke spills into the letterbox: %v", scale, la_pixel(img, 60 * s, top - 1))
+		// The letterbox colour follows the system appearance (light on the
+		// Linux and Windows CI runners), so read it from the window's first
+		// row, 10 points clear of the line, instead of assuming the dark one.
+		letterbox := la_pixel(img, 60 * s, 0)
+		testing.expectf(t, letterbox != LA_INK && letterbox != LA_BG, "%vx: the first row is not letterbox: %v", scale, letterbox)
+		for row in 0 ..< top {
+			testing.expectf(t, la_pixel(img, 60 * s, row) == letterbox, "%vx: stroke spills into the letterbox at row %d: %v", scale, row, la_pixel(img, 60 * s, row))
+		}
 		testing.expectf(t, la_pixel(img, 60 * s, top) == LA_INK && la_pixel(img, 60 * s, top + 3 * s - 1) == LA_INK,
 			"%vx: the inner half of the stroke is missing", scale)
 		testing.expectf(t, la_pixel(img, 60 * s, top + 3 * s) == LA_BG, "%vx: stroke too thick inside: %v", scale, la_pixel(img, 60 * s, top + 3 * s))
