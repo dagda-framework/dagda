@@ -49,7 +49,11 @@ graphics = {
 - It turns with the element's rotation (`App.rotations`). The offset is in
   window directions, not rotated, so a light from above stays above.
 - It is scaled by the element's opacity, including transitions.
-- Lines, frames, handles, labels and buttons take no shadow.
+- Lines, frames, handles and labels take no `Graphic.shadow`. A button
+  takes its shadow from the active `Surface` (#312). On a rectangle,
+  ellipse or path, a set `Surface.shadow` replaces `Graphic.shadow`; a
+  surface that leaves `shadow` nil keeps `Graphic.shadow`. See
+  [Surfaces](surfaces.md).
 - Like other `Graphic` fields, only the first `Graphic` with an element's ID
   counts.
 
@@ -131,7 +135,9 @@ at 1× and 2×. Two `--snap` runs of the same state are byte-identical.
     shadow falls on anything drawn earlier in the run (so the pixels are
     exactly those of compositing each shadow just before its element).
     Cards spaced apart batch into one read-back; cards whose shadows fall
-    on their neighbours still need one each.
+    on their neighbours still need one each. Consecutive buttons with
+    surface shadows share one read-back the same way. A button with a
+    pressed offset does not: its face moves and the shadow stays.
 - Many cards (`test_shadow_many_cards_bench`, 2× output 2880 × 1800,
   everything cached, median frame): with 30 cards spaced apart, about 8.8
   ms on Metal against 8.4 ms with no shadows; with 30 cards whose shadows
@@ -159,7 +165,7 @@ software against `metal` (macOS) or `opengl` (Linux).
 
 - Backdrop blur (blurring what is behind a popup) is not drawn: it would
   need a read-back of the whole window every frame.
-- Text, buttons and labels take no shadow; #312 (`Face`) is to add one to
-  buttons.
+- Text and labels take no shadow. A button's shadow is
+  `Surface.shadow` on the state that is showing (#312).
 - Inner (inset) shadows are not supported.
 - On a path, `spread` with a sharp concave corner rounds the corner.

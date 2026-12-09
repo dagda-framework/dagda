@@ -770,4 +770,5 @@ host_refresh_surface_reports :: proc(h: ^Host) {
 	}
 	h.frame.surface_reports = h.surface_reports[:]
 	h.driver_frame.surface_reports = h.surface_reports[:]
+	host_refresh_button_shadows(h)
 }

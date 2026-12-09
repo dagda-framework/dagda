@@ -118,6 +118,23 @@ test_surface_raster_and_bevel_validity :: proc(t: ^testing.T) {
 }
 
 @(test)
+test_surface_shadow_valid_and_explicit_none :: proc(t: ^testing.T) {
+	testing.expect(t, !surface_shadow_set(Surface{}))
+	_, ok := surface_shadow(Surface{})
+	testing.expect(t, !ok)
+	zero := Surface{shadow = Shadow{}}
+	testing.expect(t, surface_shadow_set(zero))
+	_, ok = surface_shadow(zero)
+	testing.expect(t, !ok, "alpha 0 paints nothing")
+	lift := Shadow{offset = {0, 4}, blur = 10, color = {16, 24, 40, 110}}
+	sh, ok2 := surface_shadow(Surface{color = {1, 2, 3, 255}, shadow = lift})
+	testing.expect(t, ok2 && sh == lift)
+	bad := Surface{shadow = Shadow{blur = -1, color = {0, 0, 0, 255}}}
+	_, ok = surface_shadow(bad)
+	testing.expect(t, !ok)
+}
+
+@(test)
 test_gradient_normalize_clamps_and_sorts_stably :: proc(t: ^testing.T) {
 	stops := [3]Gradient_Stop{
 		{position = 0.5, color = {1, 0, 0, 255}},

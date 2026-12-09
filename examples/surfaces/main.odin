@@ -5,14 +5,14 @@ import "core:os"
 import "dagda:dagda"
 import "dagda:dagda/sdlhost"
 
-// Surfaces (#312): a colour, a gradient and a bevel, on canvas shapes and
-// on each button state. Unset slots keep that state's existing colour.
-// The palette is pinned so the plain button is the same blue on every
-// platform. Image fills (#311) and shadows (#310) are not part of this.
+// Surfaces (#312): a colour, a gradient, a bevel and a shadow, on canvas
+// shapes and on each button state. Unset slots keep that state's existing
+// colour. The palette is pinned so the plain button is the same blue on
+// every platform. Image fills (#311) are a later field.
 
 State :: struct {
-	elements:     [9]dagda.Canvas_Element,
-	graphics:     [3]sdlhost.Graphic,
+	elements:     [10]dagda.Canvas_Element,
+	graphics:     [4]sdlhost.Graphic,
 	paths:        [1]sdlhost.Element_Path,
 	path_pts:     [4]dagda.Point,
 	styles:       [5]dagda.Button_Style_Entry,
@@ -65,6 +65,7 @@ main :: proc() {
 			{info = {7, "btn.toggle"}, kind = .Button, text = "On", bounds = {16, 176, 140, 48}},
 			{info = {8, "btn.offset"}, kind = .Button, text = "Nudge", bounds = {170, 176, 140, 48}},
 			{info = {9, "btn.plain"}, kind = .Button, text = "Plain", bounds = {324, 176, 140, 48}},
+			{info = {10, "rect.shadow"}, kind = .Rectangle, bounds = {16, 236, 100, 48}},
 		},
 	}
 	s.graphics = {
@@ -81,6 +82,11 @@ main :: proc() {
 		{id = 3, surface = dagda.Surface{
 			gradient = dagda.Gradient{kind = .Linear, angle_degrees = 90, stops = s.path_stops[:]},
 		}},
+		// A hard surface shadow. It replaces Graphic.shadow; this shape sets none.
+		{id = 10, surface = dagda.Surface{
+			color = {72, 110, 160, 255},
+			shadow = dagda.Shadow{offset = {8, 8}, color = {40, 48, 70, 255}},
+		}},
 	}
 	s.paths = {{id = 3, points = s.path_pts[:]}}
 	grad := dagda.Surface{gradient = dagda.Gradient{kind = .Linear, angle_degrees = 90, stops = s.btn_stops[:]}}
@@ -93,9 +99,14 @@ main :: proc() {
 			width = 6,
 			kind  = .Raised,
 		},
+		// The shadow sits in the gap above the button below. Pressed, a
+		// smaller shadow on pressed_surface replaces it. pressed_offset is
+		// not set here, so the face stays put.
+		shadow = dagda.Shadow{offset = {0, 4}, blur = 10, color = {16, 24, 40, 110}},
 	}
-	// Hovered, the raised face brightens; pressed, its bevel turns inset,
-	// so the button looks pushed in.
+	// Hovered, the raised face brightens and keeps its shadow. Pressed,
+	// the bevel turns inset and the shadow shrinks, so the button looks
+	// pushed in.
 	raised_hover := raised
 	raised_hover.color = {224, 72, 60, 255}
 	raised_pressed := raised
@@ -106,6 +117,7 @@ main :: proc() {
 		width = 6,
 		kind  = .Inset,
 	}
+	raised_pressed.shadow = dagda.Shadow{offset = {0, 1}, blur = 2, spread = -2, color = {16, 24, 40, 80}}
 	// Buttons that set only surface keep it while hovered and pressed.
 	s.styles = {
 		{id = 4, style = {border = dagda.Color{}, surface = grad}},

@@ -2,8 +2,11 @@
 
 A surface is the painted face of a shape or a button (#312). It is a
 colour, an optional gradient ([gradients](../examples/gradients/main.odin),
-#264) and an optional bevel. Image fills (#311) and shadows (#310) are
-later fields on the same struct; this release does not paint them.
+#264), an optional bevel and an optional shadow
+([drop shadows](shadows.md), #310). Image fills (#311) are a later field
+on the same struct, inserted before `shadow`; this release does not paint
+an image. The host paints one surface from bottom to top: shadow, colour,
+gradient, image, bevel. The bevel covers the image.
 
 ```odin
 face := dagda.Surface{
@@ -72,14 +75,45 @@ the app draws the indicator, the same rule as an explicit fill.
 
 `pressed_offset` is in the same units as the bevel width. A non-finite
 component is ignored. The focus ring stays on the unshifted bounds.
+The offset moves the face and the label. It does not move the shadow,
+which stays under the unshifted bounds.
+
+## Shadows
+
+`Surface.shadow` is a `Maybe(Shadow)`. `nil`, the default, paints
+nothing. On a canvas shape, `nil` leaves `Graphic.shadow` in place. An
+explicit shadow replaces `Graphic.shadow`, and one that
+`shadow_valid` rejects (alpha 0, a negative blur) paints nothing.
+Lengths are the same unit as the bevel width.
+
+Each button state carries its own shadow, because each state has its
+own surface. A pressed surface with a smaller shadow, or with no
+shadow, is what makes the button look pressed. Hover keeps the normal
+shadow unless `hover_surface` sets another. The shadow is the same
+#310 painter: the same blur, cache, read-back and sibling batch. A run
+of buttons shares one read-back. A button with a pressed offset is
+composited on its own, so the shadow is not baked under the shifted face.
+
+```odin
+raised := dagda.Surface{
+    color = {200, 50, 40, 255},
+    shadow = {offset = {0, 4}, blur = 10, color = {16, 24, 40, 110}},
+}
+pressed := raised
+pressed.shadow = dagda.Shadow{offset = {0, 1}, blur = 2, spread = -2, color = {16, 24, 40, 80}}
+```
 
 ## What the driver reports
 
 `inspect` and `tree` add `surface` for an element that sets one, or a
 button style that sets a surface or a pressed offset. The object is
 `state` (`normal`, `hover`, `pressed`, `disabled`, `toggled`), then
-`pressed_offset` while that offset is applied, then `color`, `gradient`
-and `bevel` when this state has a surface of its own. An element with
-no report keeps its previous JSON.
+`pressed_offset` while that offset is applied, then `color`, `gradient`,
+`bevel` and `shadow` when this state has a surface of its own and that
+part paints. A button shadow is also the element's `shadow`, the same
+object canvas shadows use, so `tree`, `inspect` and `capture <id> --shadow`
+apply to it. An element with no report keeps its previous JSON. A
+surface that sets no shadow adds no `shadow` key inside `surface`.
+The element's `shadow` is then `Graphic.shadow`, when that paints.
 
 [`examples/surfaces`](../examples/surfaces/main.odin) is the gallery.

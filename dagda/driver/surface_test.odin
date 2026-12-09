@@ -36,9 +36,14 @@ test_inspect_surface_report :: proc(t: ^testing.T) {
 				width = 6,
 				kind  = .Raised,
 			},
+			shadow = dagda.Shadow{offset = {0, 4}, blur = 10, color = {16, 24, 40, 110}},
 		},
 	}}
 	frame.surface_reports = reports[:]
+	shadows := [1]dagda.Element_Shadow{{
+		id = 1, shadow = dagda.Shadow{offset = {0, 4}, blur = 10, color = {16, 24, 40, 110}},
+	}}
+	frame.shadows = shadows[:]
 
 	got, _ := dispatch(frame, nil, nil, `{"op":"inspect","role":"btn.raised"}`)
 	defer delete(got)
@@ -46,6 +51,7 @@ test_inspect_surface_report :: proc(t: ^testing.T) {
 	// Stops are normalised: position -0.2 clamps to 0 and sorts ahead of 1.
 	testing.expect(t, strings.contains(got, `"gradient":{"kind":"linear","angle_degrees":90,"stops":[{"position":0,"color":"#FF0000"`))
 	testing.expect(t, strings.contains(got, `"bevel":{"kind":"raised","width":6,"light":{"r":255,"g":230,"b":210,"a":255},"dark":{"r":90,"g":20,"b":20,"a":255}}`))
+	testing.expect(t, strings.contains(got, `"shadow":{"offset":{"x":0,"y":4},"blur":10,"spread":0,"color":"#1018286E","rgba":[16,24,40,110]}`))
 
 	plain, _ := dispatch(frame, nil, nil, `{"op":"inspect","role":"btn.plain"}`)
 	defer delete(plain)

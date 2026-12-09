@@ -157,6 +157,35 @@ the app sets a surface or a pressed offset.
 A `--snap` of an app that sets none of the new fields is byte-identical
 to the same app before this change.
 
+## v0.17.0: `Surface.shadow`
+
+### What changed
+
+`Surface` gained `shadow: Maybe(Shadow)` after `bevel` (#312). An image
+field, added separately, is inserted before `shadow`. A nil shadow
+paints nothing. On a canvas shape it does not hide `Graphic.shadow`.
+An explicit `Shadow`, including one with alpha 0, replaces
+`Graphic.shadow`.
+
+`Frame.shadows` now also lists a button's active surface shadow, and a
+graphic's surface shadow when that shadow is set. `inspect` writes the
+same `shadow` object on the element and, when the surface paints one,
+inside `surface`.
+
+### The compile error
+
+A literal with **named fields** compiles unchanged. A **positional**
+`Surface` that listed `color`, `gradient` and `bevel` must append `nil`.
+
+### Fix
+
+Name the fields. Nothing paints differently until the app sets a shadow.
+
+### Check
+
+A `--snap` PNG and a `--tree` JSON of an app that sets no `Surface.shadow`
+are byte-identical to the same app before this change.
+
 ## v0.14.0: editable fields' context menus act where they open
 
 ### What changed

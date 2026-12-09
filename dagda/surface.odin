@@ -2,13 +2,19 @@ package dagda
 
 import "core:math"
 
-// Surface fills (#312). A surface is a colour, an optional gradient (#264)
-// and an optional bevel. Nil gradient paints the colour. A bevel whose width
-// is not greater than zero, or is not finite, paints no edge.
+// Surface fills (#312). A surface is a colour, an optional gradient (#264),
+// an optional bevel and an optional shadow (#310). Nil gradient paints the
+// colour. A bevel whose width is not greater than zero, or is not finite,
+// paints no edge. A nil shadow, or one shadow_valid rejects, paints nothing.
+//
+// The host paints one surface from bottom to top: shadow, colour, gradient,
+// image, bevel. The bevel is part of the surface raster, so it covers the
+// image. The image field is inserted before shadow by the image work; this
+// file does not read it.
 //
 // Stops inside a gradient are borrowed, the same way Element strings are.
-// Image fills (#311) and shadows (#310) append their fields after bevel.
-// Nothing here reads or paints them.
+// A shadow's lengths are the same unit as the bevel width: logical points,
+// and canvas units on a canvas.
 //
 // SURFACE_MAX_STOPS is the most stops a paint or a driver report will
 // normalise. A longer list is ignored and the colour (and a valid bevel)
@@ -35,7 +41,8 @@ Surface :: struct {
 	color:    Color,
 	gradient: Maybe(Gradient),
 	bevel:    Maybe(Bevel),
-	// #311 image fill and #310 shadow append here.
+	// image: Maybe(Surface_Image) goes here, before shadow.
+	shadow:   Maybe(Shadow),
 }
 
 // Surface_State is the button look the host is painting. Toggled is On or
@@ -162,6 +169,24 @@ button_style_uses_surface :: proc(s: Button_Style) -> bool {
 	_, d := s.disabled_surface.?
 	_, e := s.pressed_offset.?
 	return a || b || c || d || e
+}
+
+// surface_shadow returns the shadow this surface paints. A nil shadow, or
+// one shadow_valid rejects, paints nothing. An explicit zero shadow is
+// "none": it does not fall through to a Graphic.shadow.
+surface_shadow :: proc(s: Surface) -> (Shadow, bool) {
+	sh, ok := s.shadow.?
+	if !ok || !shadow_valid(sh) {
+		return {}, false
+	}
+	return sh, true
+}
+
+// surface_shadow_set reports whether the surface names a shadow, including
+// one that paints nothing. A nil shadow is unset.
+surface_shadow_set :: proc(s: Surface) -> bool {
+	_, ok := s.shadow.?
+	return ok
 }
 
 // surface_bevel returns the bevel when it will be painted.
