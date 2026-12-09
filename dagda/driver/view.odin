@@ -10,6 +10,7 @@ import "dagda:dagda"
 //   {"op":"tree"}               -> inspect plus where each element is painted
 //   {"op":"capture"}            -> the whole window as PNG
 //   {"op":"capture","id":2}     -> PNG cropped to element 2's painted pixels
+//   {"op":"capture","id":2,"shadow":true} -> the same, widened to its drop shadow (#310)
 // Both are read-only. Without a View_Source (a bare dispatch on a frame, or a
 // host that cannot read pixels back) they answer Capture_Unavailable.
 //
@@ -45,6 +46,7 @@ Element_View :: struct {
 	drawn:        dagda.Rect, // logical: bounds (rotated AABB) ∩ clip ∩ window
 	drawn_pixels: Pixel_Rect, // output pixels containing every painted pixel of drawn
 	visible:      bool,       // false when drawn has no area
+	clip_pixels:  Pixel_Rect, // output pixels of clip (inside the window), #310
 }
 
 @(private = "file")
@@ -121,6 +123,7 @@ element_view :: proc(frame: dagda.Frame, info: View_Info, el: dagda.Resolved_Ele
 		v.clip = rect_intersect(v.clip, el.clip_window)
 		clip_px = pixel_intersect(clip_px, pixel_centers(el.clip_window, sx, sy))
 	}
+	v.clip_pixels = clip_px
 	box := dagda.rotated_aabb(el.bounds, dagda.rotation_of(frame, el.info.id))
 	v.drawn = rect_intersect(box, v.clip)
 	if v.drawn.width > 0 && v.drawn.height > 0 {
@@ -271,10 +274,22 @@ dispatch_view_request :: proc(frame: dagda.Frame, view: View_Source, req: Reques
 			return reply_error("Unknown_Object")
 		}
 		v := element_view(frame, info, el)
-		if !v.visible {
+		// "shadow":true widens the crop to the element's drop shadow (#310);
+		// by default a capture is the element's own drawn pixels.
+		with_shadow, _ := obj["shadow"].(json.Boolean)
+		sh_logical, sh_px, has_shadow := element_shadow_pixels(frame, info, el, v)
+		has_shadow = has_shadow && bool(with_shadow)
+		if !v.visible && !has_shadow {
 			return reply_error("Not_Drawn")
 		}
 		logical, px = v.drawn, v.drawn_pixels
+		if has_shadow {
+			if v.visible {
+				logical, px = rect_union(v.drawn, sh_logical), pixel_union(v.drawn_pixels, sh_px)
+			} else {
+				logical, px = sh_logical, sh_px
+			}
+		}
 	}
 	png, captured := view.capture(view.ctx, px)
 	if !captured {

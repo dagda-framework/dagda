@@ -102,6 +102,7 @@ are read-only.
 dagda-client PATH tree
 dagda-client PATH capture --out window.png
 dagda-client PATH capture 2 --out button.png    # one element, by object ID
+dagda-client PATH capture 2 --shadow --out card.png  # the element and its drop shadow
 ```
 
 ### `{"op":"tree"}`
@@ -159,7 +160,10 @@ unchanged by it.
 ```
 
 Without `id` the PNG is the whole window and `rect` is the window. With `id`
-it is cropped to that element's `drawn_pixels`. `width` and `height` are the
+it is cropped to that element's `drawn_pixels`, which do not include a drop
+shadow ([Drop shadows](shadows.md)). Add `"shadow":true` (`dagda-client ...
+capture 2 --shadow`) to widen the crop to every pixel the element's shadow
+may paint inside its clip; an element without a shadow is cropped as before. `width` and `height` are the
 PNG's own size. `dagda-client ... --out FILE` decodes `data` into `FILE` and
 prints the reply with `"out":FILE` in its place.
 
@@ -251,7 +255,8 @@ distinguishable, and a gate on the driver socket does not cover
 
 - `drawn_pixels` covers the element's rectangle. The keyboard focus ring,
   painted up to 3 points outside it, is not included; capture the window, or a
-  parent, to see it.
+  parent, to see it. Neither is a drop shadow unless the capture asks for it
+  with `"shadow":true`.
 - An editable label that has focus is drawn unrotated, while `drawn` still
   reports the rotated box.
 - Element styles beyond `Label_Style` (button colours, decoration tints) are

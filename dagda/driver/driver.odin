@@ -681,6 +681,7 @@ write_resolved_element :: proc(b: ^strings.Builder, frame: dagda.Frame, el: dagd
 		write_f32_exact(b, angle)
 	}
 	write_gradient(b, frame, el)
+	write_shadow(b, frame, el)
 	write_text_path(b, frame, el)
 	write_surface(b, frame, el)
 	strings.write_string(b, ",\"actions\":[")

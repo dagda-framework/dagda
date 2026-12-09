@@ -202,6 +202,10 @@ Frame :: struct {
 	// Borrowed, not owned, and present only in DAGDA_SOURCE_LOCATIONS builds:
 	// release Frames carry it as a zero-sized type (no storage, no lookup).
 	source_locations: Source_Locations_Table,
+	// Resolved drop shadows (see shadow_of, #310). Borrowed, not owned:
+	// resolve and resolve_canvas leave it empty, a host fills it with storage
+	// it keeps alive as long as the frame, and frame_destroy does not free it.
+	shadows: []Element_Shadow,
 	// Active surface state (#312). Borrowed, not owned: the host fills it
 	// and frame_destroy does not free it. Empty when no element sets a
 	// surface or a pressed offset.

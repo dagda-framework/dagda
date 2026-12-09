@@ -1092,6 +1092,7 @@ Host :: struct {
 	gradients:            [dynamic]dagda.Element_Gradient,  // backs frame.gradients (#264)
 	gradient_stops:       [dynamic]dagda.Gradient_Stop,     // backs resolved Gradient.stops (#264)
 	gradient_cache:       Gradient_Cache,                   // cached RGBA32 gradient textures (#264)
+	image_fill_cache:     Image_Fill_Cache,                 // cached RGBA32 tile/nine-slice textures (#311)
 	text_paths:           [dynamic]dagda.Resolved_Text_Path, // backs frame.text_paths (#277)
 	text_path_cache:      Text_Path_Cache,                  // cached RGBA32 curved-text buffers (#277)
 	styled_texts:         [dynamic]dagda.Styled_Text_Entry, // backs frame.styled_texts
@@ -1111,6 +1112,8 @@ Host :: struct {
 	observed_display: Display_Id,
 	display_sim:      ^Display_Sim_State,
 	own_display_sim:  Display_Sim_State,
+	shadows:          [dynamic]dagda.Element_Shadow, // backs frame.shadows (#310)
+	shadow_cache:     Shadow_Cache,                  // cached shadow rasters (#310)
 	// Surface reports and the bevel/gradient texture cache (#312). The
 	// frame borrows surface_reports; this array owns it.
 	surface_reports: [dynamic]dagda.Surface_Report,
@@ -1398,6 +1401,9 @@ host_rebuild_frame :: proc(h: ^Host) -> bool {
 	if !host_resolve_gradients(h) {
 		return false
 	}
+	if !host_resolve_shadows(h) {
+		return false
+	}
 	if !host_resolve_text_paths(h) {
 		return false
 	}
@@ -1581,6 +1587,9 @@ palette_over :: proc(top, base: dagda.Palette) -> dagda.Palette {
 	pick(&out.chrome_highlight, top.chrome_highlight)
 	pick(&out.chrome_highlight_text, top.chrome_highlight_text)
 	pick(&out.accent, top.accent)
+	if top.popup_shadow != nil {
+		out.popup_shadow = top.popup_shadow // #310
+	}
 	return out
 }
 
@@ -1598,6 +1607,7 @@ host_palette :: proc(h: ^Host) -> dagda.Palette {
 
 host_draw :: proc(h: ^Host) {
 	r := h.renderer
+	shadow_frame_begin(&h.shadow_cache) // #310
 	scale_x, scale_y := host_render_scale(h)
 	// Keep SDL's render scale at (1, 1) and scale geometry explicitly into
 	// physical output pixels so SDL_SetRenderClipRect / SDL_GetRenderClipRect
@@ -4227,6 +4237,7 @@ host_destroy_window_resources :: proc(h: ^Host) {
 	delete(h.rotations)
 	delete(h.gradients)
 	delete(h.gradient_stops)
+	delete(h.shadows)
 	delete(h.surface_reports)
 	delete(h.text_paths)
 	delete(h.color_swatches)
@@ -4261,6 +4272,8 @@ host_destroy_window_resources :: proc(h: ^Host) {
 	font_destroy_textures(&h.font)
 	destroy_image_cache(h)
 	gradient_cache_destroy(&h.gradient_cache)
+	shadow_cache_destroy(&h.shadow_cache)
+	image_fill_cache_destroy(&h.image_fill_cache)
 	surface_cache_destroy(&h.surface_cache)
 	text_path_cache_destroy(&h.text_path_cache)
 	if h.renderer != nil {

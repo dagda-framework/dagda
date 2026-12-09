@@ -13,7 +13,7 @@ usage :: proc() {
 	fmt.eprintln("       dagda-client [--token-file <path>] <socket-path> invoke  <id> <action>")
 	fmt.eprintln("       dagda-client [--token-file <path>] <socket-path> hit-test <x> <y>  (logical window coordinates, as in inspect bounds)")
 	fmt.eprintln("       dagda-client [--token-file <path>] <socket-path> tree")
-	fmt.eprintln("       dagda-client [--token-file <path>] <socket-path> capture [id] [--out file.png]")
+	fmt.eprintln("       dagda-client [--token-file <path>] <socket-path> capture [id] [--shadow] [--out file.png]")
 	fmt.eprintln("       dagda-client [--token-file <path>] <socket-path> edits   <id>")
 	fmt.eprintln("       dagda-client [--token-file <path>] <socket-path> preview <id> <edit> <base_revision> text <text>")
 	fmt.eprintln("       dagda-client [--token-file <path>] <socket-path> preview <id> <edit> <base_revision> none")
@@ -132,13 +132,16 @@ run_client :: proc() -> int {
 		}
 		strings.write_string(&b, "{\"op\":\"tree\"}")
 	case "capture":
-		// dagda-client <sock> capture [id] [--out file.png]
+		// dagda-client <sock> capture [id] [--shadow] [--out file.png]
 		has_id := false
+		with_shadow := false
 		id: u64
 		for i := 2; i < len(args); i += 1 {
 			if args[i] == "--out" && i + 1 < len(args) && len(out_path) == 0 {
 				i += 1
 				out_path = args[i]
+			} else if args[i] == "--shadow" && !with_shadow {
+				with_shadow = true
 			} else if v, ok_v := strconv.parse_u64(args[i]); ok_v && !has_id {
 				id, has_id = v, true
 			} else {
@@ -146,7 +149,13 @@ run_client :: proc() -> int {
 				return 2
 			}
 		}
-		if has_id {
+		if has_id && with_shadow {
+			// Widen the crop to the element's drop shadow (#310).
+			fmt.sbprintf(&b, "{{\"op\":\"capture\",\"id\":%d,\"shadow\":true}}", id)
+		} else if with_shadow {
+			usage()
+			return 2
+		} else if has_id {
 			fmt.sbprintf(&b, "{{\"op\":\"capture\",\"id\":%d}}", id)
 		} else {
 			strings.write_string(&b, "{\"op\":\"capture\"}")

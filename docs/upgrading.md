@@ -4,6 +4,105 @@ Changes between releases that can stop an existing app from compiling or
 change what it receives. Each section says what changed, how to fix your
 code and how to check the fix.
 
+## v0.17.0: drop shadow fields on `Graphic`, `Palette` and `Frame`
+
+### What changed
+
+Drop shadows ([Drop shadows](shadows.md), #310) added one field at the end
+of each of these structs:
+
+```odin
+// before
+sdlhost.Graphic :: struct { id, fill, stroke, stroke_width, corner_radius, start, end, image_id, image_fit, dash_length, dash_gap }
+dagda.Palette   :: struct { /* ..., */ button_disabled_fill, button_disabled_border, button_disabled_text: Maybe(Color) }
+dagda.Frame     :: struct { /* ..., */ source_locations }
+driver.Element_View :: struct { clip, drawn, drawn_pixels, visible }
+// after
+sdlhost.Graphic :: struct { id, fill, stroke, stroke_width, corner_radius, start, end, image_id, image_fit, dash_length, dash_gap, shadow: dagda.Shadow }
+dagda.Palette   :: struct { /* ..., */ button_disabled_text: Maybe(Color), popup_shadow: Maybe(Shadow) }
+dagda.Frame     :: struct { /* ..., */ source_locations, shadows: []Element_Shadow }
+driver.Element_View :: struct { clip, drawn, drawn_pixels, visible, clip_pixels: Pixel_Rect }
+```
+
+The zero values paint no shadow: a `Shadow` whose colour has alpha 0, and
+a `nil` `popup_shadow`. `Frame.shadows` is filled by the host; `inspect` and
+`tree` add a `"shadow"` key only to elements that have one.
+
+### The compile error
+
+Literals with **named fields** compile unchanged. A **positional**
+`Graphic` literal must list every field, so it stops compiling:
+
+```text
+main.odin(12:3) Error: Too few values in structure literal, expected 12, got 11
+```
+
+### Fix
+
+Name the fields, or append one trailing zero value (`{}`) for no shadow:
+
+```odin
+// before: {id, fill, stroke, width, radius, start, end, image_id, fit, dash, gap}
+{2, {255, 255, 255, 255}, {}, 0, 18, {}, {}, 0, .Stretch, 0, 0},
+// after:  {id, fill, stroke, width, radius, start, end, image_id, fit, dash, gap, shadow}
+{2, {255, 255, 255, 255}, {}, 0, 18, {}, {}, 0, .Stretch, 0, 0, {}},
+// or, named:
+{id = 2, fill = {255, 255, 255, 255}, corner_radius = 18},
+```
+
+### Check
+
+Build with the pinned compiler, then compare a `--snap` from before and
+after the upgrade: they are byte-identical until the app sets a shadow.
+Existing `capture <id>` crops are unchanged; `capture <id> --shadow` is new.
+
+## v0.17.0: `Graphic` image-fill fields, `image_fit` values and `Image_Source.scale`
+
+### What changed
+
+Tile and nine-slice image fills ([Image fills](image-fills.md), #311)
+append fields and enum values at the end, after the
+`shadow` field from #310; existing values keep their
+order and meaning, and an app that sets none of the new options paints
+exactly as before (verified byte-identical `--snap` output):
+
+```odin
+// Graphic: before
+{id, fill, stroke, stroke_width, corner_radius, start, end, image_id, image_fit,
+ dash_length, dash_gap, shadow}
+// Graphic: after
+{id, fill, stroke, stroke_width, corner_radius, start, end, image_id, image_fit,
+ dash_length, dash_gap, shadow, slice_left, slice_top, slice_right, slice_bottom,
+ slice_tile_center}
+// image_fit: before
+enum {Stretch, Fit}
+// image_fit: after
+enum {Stretch, Fit, Tile, Nine_Slice}
+// Image_Source: before
+{id, format, width, height, bytes}
+// Image_Source: after
+{id, format, width, height, bytes, scale}
+```
+
+`Image_Source.scale` is pixels per logical point: zero (unset) means 1,
+and 2 declares an @2x asset. `Graphic.slice_*` are nine-slice insets in
+image pixels, and `slice_tile_center` tiles the centre instead of
+stretching it.
+
+### Fix
+
+A literal with **named fields** compiles unchanged. A **positional**
+literal must append the new trailing values: five zeros for `Graphic`
+(the zero slice fields keep nine-slice off until `image_fit` is set)
+and one trailing zero for `Image_Source` (scale 1), or switch to named
+fields.
+
+### Check
+
+Build with the pinned compiler, then compare a `--snap` PNG from before
+and after the upgrade: it should be byte-identical for apps that use
+only `Stretch`/`Fit` and the default scale.
+
 ## v0.17.0: `Button_Style` surfaces and `Graphic.surface`
 
 ### What changed
@@ -19,7 +118,7 @@ Button_Style :: struct {
     pressed_offset: Maybe(Point),
 }
 Graphic :: struct {
-    /* … dash_length, dash_gap, unchanged, */
+    /* … dash_length, dash_gap, shadow, slice_left … slice_tile_center, unchanged, */
     surface: Maybe(dagda.Surface),
 }
 ```
@@ -39,13 +138,13 @@ literal must list the new tail:
 Error: Too few values in structure literal
 ```
 
-A positional `Graphic` that already ends with the two dash zeros gains
-one more value, `nil`. A positional `Button_Style` that listed every
+A positional `Graphic` that already ends with the shadow and the five
+image-fill values gains one more value, `nil`. A positional `Button_Style` that listed every
 field through `disabled_text` gains five `nil`s.
 
 ```odin
-// Graphic, before: {id, fill, stroke, width, radius, start, end, image_id, fit, 0, 0}
-// Graphic, after:  {id, fill, stroke, width, radius, start, end, image_id, fit, 0, 0, nil}
+// Graphic, before: {id, fill, stroke, width, radius, start, end, image_id, fit, 0, 0, {}, 0, 0, 0, 0, false}
+// Graphic, after:  {id, fill, stroke, width, radius, start, end, image_id, fit, 0, 0, {}, 0, 0, 0, 0, false, nil}
 ```
 
 ### Fix

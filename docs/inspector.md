@@ -58,7 +58,7 @@ The panel's rows:
 | `declared` | the bounds the app declared: canvas coordinates on a canvas |
 | `window` | on a canvas, the same bounds in logical window coordinates |
 | `drawn` | where it is painted: bounds ∩ clip ∩ window, as `tree` reports `drawn` |
-| `style` | explicit label style (align, size, colour, box), button style, font family and styled runs, or `default` |
+| `style` | explicit label style (align, size, colour, box), button style, drop shadow (offset, blur, spread, colour), font family and styled runs, or `default` |
 | `focus` | `keyboard focus`, `editing, caret N` or `editing, selection A-B`, or `none` |
 | `source` | `file:line:column` of the declaration, the path from the repository root |
 
