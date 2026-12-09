@@ -350,8 +350,10 @@ tooltip_draw :: proc(h: ^Host, scale_x, scale_y: f32) {
 		if surfaced {
 			chrome_note_text(h, .Popup, "tooltip", e.id, e.text, b, chrome_text_rect(h, e.text, tx, ty, label_w, tm.font_px, tm.face), tm.font_px, text_col)
 		}
-		sdl.SetRenderDrawColor(r, border_col.r, border_col.g, border_col.b, border_col.a)
-		sdl.RenderRect(r, &box)
+		if chrome_border_drawn(border_col) {
+			sdl.SetRenderDrawColor(r, border_col.r, border_col.g, border_col.b, border_col.a)
+			sdl.RenderRect(r, &box)
+		}
 		sdl.SetRenderClipRect(r, nil)
 	}
 }

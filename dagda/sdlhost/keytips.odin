@@ -1001,8 +1001,10 @@ keytips_draw :: proc(h: ^Host, scale_x, scale_y: f32) {
 		// #313: a popup surface paints the badge, with the chrome text and
 		// border colours; without one it keeps the highlight colours.
 		if chrome_surface_fill(h, .Popup, .Keytip, kt_index, badge, scale_x, scale_y, win_clip) {
-			sdl.SetRenderDrawColor(r, ch.popup_border.r, ch.popup_border.g, ch.popup_border.b, ch.popup_border.a)
-			sdl.RenderRect(r, &rect_px)
+			if chrome_border_drawn(ch.popup_border) {
+				sdl.SetRenderDrawColor(r, ch.popup_border.r, ch.popup_border.g, ch.popup_border.b, ch.popup_border.a)
+				sdl.RenderRect(r, &rect_px)
+			}
 			chrome_note_text(h, .Popup, "keytip", el.info.id, rem_text, badge, {tx, ty, tw, badge_font_px}, badge_font_px, ch.text)
 			_ = font_draw_text(&h.font, r, rem_text, tx, ty, badge_font_px, ch.text, scale_x, scale_y)
 			continue

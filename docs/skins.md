@@ -36,7 +36,10 @@ pixel. A skin whose surfaces draw their own rim (a bevel, or a nine-slice
 image with a rim) sets the `border` token's alpha to 0, so the rim shows:
 `t.border.a = 0`. The gallery's bevelled and textured skins do that. The
 border token also paints toolbar separators and a field's edge, which then
-disappear, so give every role that needs an edge a rimmed surface. Accent fills (a checked box, the slider's value, a primary
+disappear, so give every role that needs an edge a rimmed surface. It is
+the host chrome's border too (`chrome_border`), and the host skips a chrome
+border whose alpha is 0 ([host-chrome.md](host-chrome.md#surfaces-on-host-chrome-313)),
+so menus, lists and tooltips show the `surface_raised` surface's own rim. Accent fills (a checked box, the slider's value, a primary
 button) stay flat colours. A text field with a `surface_sunken` surface gets
 a face shape under the field, and the field's own background becomes
 transparent (#206) so that the face shows.

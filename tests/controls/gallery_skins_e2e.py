@@ -304,6 +304,9 @@ def chrome_strips(audit):
         x0, x1 = max(t["x"], sb["x"] + 3), min(t["x"] + t["width"], sb["x"] + sb["width"] - 3)
         out.append((x0, max(t["y"] - 5, sb["y"] + 3), x1, t["y"] - 1))
         out.append((x0, t["y"] + t["height"] + 4, x1, min(t["y"] + t["height"] + 8, sb["y"] + sb["height"] - 3)))
+        # The popup's left edge beside the text: with an alpha-0 chrome
+        # border the surface raster paints it too (the rim or bevel).
+        out.append((sb["x"], t["y"], sb["x"] + 3, t["y"] + t["height"]))
     return [(math.ceil(a), math.ceil(b), math.ceil(c), math.ceil(d)) for a, b, c, d in out if c > a and d > b]
 
 
@@ -332,10 +335,15 @@ def check_chrome(cap, skin, scale):
     if skin == "flat":
         check(f"{tag}: flat raised surface", pops[0]["color"] == {"r": 255, "g": 255, "b": 255, "a": 255} and "shadow" in pops[0], pops[0])
     elif skin == "bevelled":
+        # The chrome border is alpha 0, so the bevel is the popup's edge.
+        check(f"{tag}: no chrome border: the bevel is the outer pixel", img.at(x, y + h / 2) == (255, 255, 255) and img.at(x + w / 2, y + h - 1) == (0x40, 0x40, 0x40),
+              (img.at(x, y + h / 2), img.at(x + w / 2, y + h - 1)))
         check(f"{tag}: raised bevel inside the popup", img.at(x + 1, y + h / 2) == (255, 255, 255) and img.at(x + w / 2, y + h - 2) == (0x40, 0x40, 0x40),
               (img.at(x + 1, y + h / 2), img.at(x + w / 2, y + h - 2)))
         check(f"{tag}: gradient popup face", near(img.at(x + w - 8, y + h / 2), (0xD4, 0xD0, 0xC8), 6) and "gradient" in pops[0], img.at(x + w - 8, y + h / 2))
     elif skin == "textured":
+        check(f"{tag}: no chrome border: the card's own rim is the outer pixel", img.at(x, y + h / 2) == (0x6B, 0x54, 0x35) and img.at(x + w / 2, y + h - 1) == (0x6B, 0x54, 0x35),
+              (img.at(x, y + h / 2), img.at(x + w / 2, y + h - 1)))
         check(f"{tag}: nine-slice card art (gold inner line, paper face)", img.at(x + 1, y + h / 2) == (0xC9, 0xA8, 0x6A) and mid == (0xF6, 0xF0, 0xE1),
               (img.at(x + 1, y + h / 2), mid))
         check(f"{tag}: tree names the card image", pops[0]["image"]["fit"] == "nine_slice", pops[0])
