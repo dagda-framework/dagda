@@ -7,8 +7,9 @@ import "core:math"
 // is not greater than zero, or is not finite, paints no edge.
 //
 // Stops inside a gradient are borrowed, the same way Element strings are.
-// Image fills (#311) and shadows (#310) append their fields after bevel.
-// Nothing here reads or paints them.
+// An optional image (#311 fit modes) paints over the colour and gradient
+// and under the bevel; see surface_image.odin. The shadow (#310) appends
+// its field after image.
 //
 // SURFACE_MAX_STOPS is the most stops a paint or a driver report will
 // normalise. A longer list is ignored and the colour (and a valid bevel)
@@ -35,7 +36,8 @@ Surface :: struct {
 	color:    Color,
 	gradient: Maybe(Gradient),
 	bevel:    Maybe(Bevel),
-	// #311 image fill and #310 shadow append here.
+	image:    Maybe(Surface_Image),
+	// #310 shadow appends here.
 }
 
 // Surface_State is the button look the host is painting. Toggled is On or
@@ -173,13 +175,17 @@ surface_bevel :: proc(s: Surface) -> (Bevel, bool) {
 	return b, true
 }
 
-// surface_needs_raster reports a gradient or bevel the CPU painter draws.
-// A flat colour does not: it reuses the existing fill path.
+// surface_needs_raster reports a gradient, bevel or image the CPU painter
+// draws. A flat colour does not: it reuses the existing fill path. The host
+// also drops an image whose id names no loaded image before asking.
 surface_needs_raster :: proc(s: Surface) -> bool {
 	if g, ok := s.gradient.?; ok && gradient_valid(g) && len(g.stops) <= SURFACE_MAX_STOPS {
 		return true
 	}
 	if _, ok := surface_bevel(s); ok {
+		return true
+	}
+	if _, ok := s.image.?; ok {
 		return true
 	}
 	return false

@@ -417,8 +417,8 @@ write_gradient :: proc(b: ^strings.Builder, frame: dagda.Frame, el: dagda.Resolv
 // write_surface adds "surface":{"state", ...} when the frame carries a
 // surface report for this element (#312). The key is omitted otherwise, so
 // an app that sets no surface keeps its previous inspect JSON. pressed_offset
-// is present only while that offset is applied. color, gradient and bevel
-// are present when this state has a surface of its own.
+// is present only while that offset is applied. color, gradient, bevel and
+// image are present when this state has a surface of its own.
 write_surface :: proc(b: ^strings.Builder, frame: dagda.Frame, el: dagda.Resolved_Element) {
 	rep, ok := dagda.surface_report_of(frame, el.info.id)
 	if !ok {
@@ -454,6 +454,7 @@ write_surface :: proc(b: ^strings.Builder, frame: dagda.Frame, el: dagda.Resolve
 			write_rgba(b, bev.dark)
 			strings.write_byte(b, '}')
 		}
+		write_surface_image(b, rep.surface)
 	}
 	strings.write_byte(b, '}')
 }

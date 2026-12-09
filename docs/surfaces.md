@@ -2,8 +2,9 @@
 
 A surface is the painted face of a shape or a button (#312). It is a
 colour, an optional gradient ([gradients](../examples/gradients/main.odin),
-#264) and an optional bevel. Image fills (#311) and shadows (#310) are
-later fields on the same struct; this release does not paint them.
+#264), an optional [image](#images) and an optional bevel. They paint
+bottom to top: colour, gradient, image, bevel. The bevel always paints
+over the image.
 
 ```odin
 face := dagda.Surface{
@@ -41,8 +42,55 @@ graphics = {
 ```
 
 A flat colour uses the existing fill, including its anti-aliased edge.
-A gradient or a bevel is rasterized in device pixels, so a software
-renderer and a GPU renderer match at 1× and 2×.
+A gradient, an image or a bevel is rasterized in device pixels, so a
+software renderer and a GPU renderer match at 1× and 2×.
+
+## Images
+
+`Surface.image` paints an image from `App.images` over the colour and
+gradient, with the fit modes of [image fills](image-fills.md) (#311):
+
+```odin
+skin := dagda.Surface{
+    image = dagda.Surface_Image{
+        id = SKIN, fit = .Nine_Slice,
+        slice_left = 8, slice_top = 8, slice_right = 8, slice_bottom = 8,
+    },
+}
+```
+
+| `fit` | Paints |
+| --- | --- |
+| `.Stretch` (zero) | the image over the shape's whole bounding box |
+| `.Fit` | the image at its aspect ratio, centred; the rest shows the colour |
+| `.Tile` | the image repeated at its natural size, from the top-left |
+| `.Nine_Slice` | corners at natural size, edges stretched along one axis, the centre stretched (or tiled with `slice_tile_center = true`) |
+
+The values and meanings are those of `Graphic.image_fit`. The natural
+size is the image's pixels divided by `Image_Source.scale`, so an @2x
+asset with `scale = 2` keeps its corners the same size on a Retina
+display. `slice_*` are insets in image pixels, divided by that scale.
+
+The image box is the shape's bounds, and the shape clips it: a rounded
+rectangle, an ellipse or a path shows only the part inside. On a button
+the box is the button face, so a nine-slice image is the usual skin: the
+face stretches with the button and the corners keep their size. Each
+state slot can carry its own image, and a state with no slot of its own
+falls back as described under [Buttons](#buttons).
+
+Transparent image pixels show the colour (or gradient) underneath. With
+a colour of alpha 0 they show what is behind the shape, so a skin can
+leave its rounded corners transparent. A translucent pixel blends over
+the colour.
+
+An `id` that names no image in `App.images`, or one that does not
+decode, paints the rest of the surface exactly as if `image` were `nil`.
+
+The image is sampled per device pixel on the CPU and cached with the
+rest of the surface, the way a #311 tile or nine-slice fill is, so the
+software renderer and GPU renderers produce the same pixels at 1× and
+2×. `Stretch` and `Fit` sample the nearest pixel too, unlike
+`Graphic.image_fit`, which lets the renderer scale the texture.
 
 ## Buttons
 
@@ -78,8 +126,13 @@ component is ignored. The focus ring stays on the unshifted bounds.
 `inspect` and `tree` add `surface` for an element that sets one, or a
 button style that sets a surface or a pressed offset. The object is
 `state` (`normal`, `hover`, `pressed`, `disabled`, `toggled`), then
-`pressed_offset` while that offset is applied, then `color`, `gradient`
-and `bevel` when this state has a surface of its own. An element with
-no report keeps its previous JSON.
+`pressed_offset` while that offset is applied, then `color`, `gradient`,
+`bevel` and `image` when this state has a surface of its own. An element
+with no report keeps its previous JSON.
+
+`image` is `{"id", "fit", "slice": {"left", "top", "right", "bottom",
+"tile_center"}}`, with `fit` one of `stretch`, `fit`, `tile` and
+`nine_slice`. `slice` is present for every fit. The id is reported
+whether or not it names a loaded image.
 
 [`examples/surfaces`](../examples/surfaces/main.odin) is the gallery.

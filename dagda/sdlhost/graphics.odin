@@ -830,7 +830,7 @@ graphic_draw :: proc(h: ^Host, el: dagda.Resolved_Element, b: sdl.FRect, sx, sy:
 	// gradient or bevel is rasterized later and uses the pixel-centre clip.
 	surf, has_surf := g.surface.?
 	shape_surf := has_surf && (el.kind == .Rectangle || el.kind == .Ellipse || el.kind == .Path)
-	surf_raster := shape_surf && dagda.surface_needs_raster(surf)
+	surf_raster := shape_surf && surface_needs_raster_on(h, surf)
 	if shape_surf && !surf_raster {
 		g.fill = transition_scale_color_alpha(surf.color, opacity)
 		has_grad = false

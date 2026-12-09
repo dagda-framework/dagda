@@ -194,7 +194,7 @@ button_draw :: proc(
 	grad, has_grad := dagda.gradient_of(h.frame, el.info.id)
 	filled := false
 	if has_active {
-		if dagda.surface_needs_raster(active) {
+		if surface_needs_raster_on(h, active) {
 			radius := styled ? max(style.corner_radius.? or_else 0, 0) : f32(0)
 			filled = button_paint_surface(h, el, rect_draw, active, radius, scale_x, scale_y, opacity, border, styled)
 		}

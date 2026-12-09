@@ -5,18 +5,74 @@ import "core:os"
 import "dagda:dagda"
 import "dagda:dagda/sdlhost"
 
-// Surfaces (#312): a colour, a gradient and a bevel, on canvas shapes and
-// on each button state. Unset slots keep that state's existing colour.
-// The palette is pinned so the plain button is the same blue on every
-// platform. Image fills (#311) and shadows (#310) are not part of this.
+// Surfaces (#312): a colour, a gradient, an image and a bevel, on canvas
+// shapes and on each button state. Unset slots keep that state's existing
+// colour. The palette is pinned so the plain button is the same blue on
+// every platform. The image row is a nine-slice button skin drawn in code
+// as an @2x asset: one image per state (normal, hover, pressed, disabled),
+// the same skin on a toggled-on button, and a tiled image clipped to an
+// ellipse. Shadows (#310) are not part of this.
+
+// Skin art, in image pixels. The skin is 24x24 at scale 2 (12x12 points):
+// a 1pt rim, 4pt rounded corners left transparent outside the curve, and
+// a face whose top and bottom halves differ, so a stretched centre shows
+// where it was cut.
+SKIN_PX :: 24
+SKIN_INSET :: 8
+RIM :: dagda.Color{20, 28, 48, 255}
+TILE_A :: dagda.Color{236, 214, 160, 255}
+TILE_B :: dagda.Color{150, 90, 60, 255}
+
+Skin :: struct {
+	top, bottom: dagda.Color,
+}
+
+SKINS :: [4]Skin{
+	{{70, 150, 230, 255}, {40, 110, 200, 255}}, // normal
+	{{110, 180, 250, 255}, {70, 140, 230, 255}}, // hover
+	{{30, 80, 160, 255}, {20, 60, 130, 255}}, // pressed
+	{{150, 150, 156, 255}, {120, 120, 126, 255}}, // disabled
+}
+
+paint_skin :: proc(pix: []u8, skin: Skin) {
+	r := f32(SKIN_INSET)
+	for y in 0 ..< SKIN_PX {
+		for x in 0 ..< SKIN_PX {
+			fx := f32(x) + 0.5
+			fy := f32(y) + 0.5
+			// Distance outside the rounded corner's circle, if in a corner.
+			cx := clamp(fx, r, SKIN_PX - r)
+			cy := clamp(fy, r, SKIN_PX - r)
+			dx := fx - cx
+			dy := fy - cy
+			d2 := dx * dx + dy * dy
+			col: dagda.Color
+			if d2 > r * r {
+				col = {}
+			} else if d2 > (r - 2) * (r - 2) || x < 2 || y < 2 || x >= SKIN_PX - 2 || y >= SKIN_PX - 2 {
+				col = RIM
+			} else {
+				col = y < SKIN_PX / 2 ? skin.top : skin.bottom
+			}
+			off := (y * SKIN_PX + x) * 4
+			pix[off + 0] = col.r
+			pix[off + 1] = col.g
+			pix[off + 2] = col.b
+			pix[off + 3] = col.a
+		}
+	}
+}
 
 State :: struct {
-	elements:     [9]dagda.Canvas_Element,
-	graphics:     [3]sdlhost.Graphic,
+	elements:     [13]dagda.Canvas_Element,
+	graphics:     [4]sdlhost.Graphic,
 	paths:        [1]sdlhost.Element_Path,
 	path_pts:     [4]dagda.Point,
-	styles:       [5]dagda.Button_Style_Entry,
-	toggles:      [1]dagda.Toggle_Button,
+	styles:       [8]dagda.Button_Style_Entry,
+	toggles:      [2]dagda.Toggle_Button,
+	images:       [5]sdlhost.Image_Source,
+	skin_px:      [4][SKIN_PX * SKIN_PX * 4]u8,
+	tile_px:      [8 * 8 * 4]u8,
 	path_stops:   [2]dagda.Gradient_Stop,
 	btn_stops:    [2]dagda.Gradient_Stop,
 	orange_stops: [2]dagda.Gradient_Stop,
@@ -65,8 +121,27 @@ main :: proc() {
 			{info = {7, "btn.toggle"}, kind = .Button, text = "On", bounds = {16, 176, 140, 48}},
 			{info = {8, "btn.offset"}, kind = .Button, text = "Nudge", bounds = {170, 176, 140, 48}},
 			{info = {9, "btn.plain"}, kind = .Button, text = "Plain", bounds = {324, 176, 140, 48}},
+			{info = {10, "ellipse.image"}, kind = .Ellipse, bounds = {384, 16, 80, 80}},
+			{info = {11, "btn.image"}, kind = .Button, text = "Image", bounds = {16, 242, 140, 48}},
+			{info = {12, "btn.image_off"}, kind = .Button, text = "Off", bounds = {170, 242, 140, 48}, disabled = true},
+			{info = {13, "btn.image_on"}, kind = .Button, text = "On", bounds = {324, 242, 140, 48}},
 		},
 	}
+	for skin, i in SKINS {
+		paint_skin(s.skin_px[i][:], skin)
+		s.images[i] = {id = u64(i + 1), format = .RGBA, width = SKIN_PX, height = SKIN_PX, bytes = s.skin_px[i][:], scale = 2}
+	}
+	for y in 0 ..< 8 {
+		for x in 0 ..< 8 {
+			col := (x / 4 + y / 4) % 2 == 0 ? TILE_A : TILE_B
+			off := (y * 8 + x) * 4
+			s.tile_px[off + 0] = col.r
+			s.tile_px[off + 1] = col.g
+			s.tile_px[off + 2] = col.b
+			s.tile_px[off + 3] = col.a
+		}
+	}
+	s.images[4] = {id = 5, format = .RGBA, width = 8, height = 8, bytes = s.tile_px[:]}
 	s.graphics = {
 		{id = 1, surface = dagda.Surface{
 			color = {210, 60, 50, 255},
@@ -80,6 +155,10 @@ main :: proc() {
 		{id = 2, surface = dagda.Surface{color = {40, 90, 200, 255}}},
 		{id = 3, surface = dagda.Surface{
 			gradient = dagda.Gradient{kind = .Linear, angle_degrees = 90, stops = s.path_stops[:]},
+		}},
+		{id = 10, surface = dagda.Surface{
+			color = {60, 40, 30, 255},
+			image = dagda.Surface_Image{id = 5, fit = .Tile},
 		}},
 	}
 	s.paths = {{id = 3, points = s.path_pts[:]}}
@@ -118,8 +197,11 @@ main :: proc() {
 		{id = 6, style = {disabled_surface = dagda.Surface{color = {120, 120, 120, 255}}}},
 		{id = 7, style = {surface = dagda.Surface{color = {40, 160, 90, 255}}}},
 		{id = 8, style = {border = dagda.Color{}, surface = orange, pressed_offset = dagda.Point{4, 3}}},
+		{id = 11, style = skin_style()},
+		{id = 12, style = skin_style()},
+		{id = 13, style = skin_style()},
 	}
-	s.toggles = {{id = 7, state = .On}}
+	s.toggles = {{id = 7, state = .On}, {id = 13, state = .On}}
 
 	fmt.println("READY")
 	_ = os.flush(os.stdout)
@@ -133,6 +215,26 @@ main :: proc() {
 		paths          = s.paths[:],
 		button_styles  = s.styles[:],
 		toggle_buttons = s.toggles[:],
+		images         = s.images[:],
 		palette        = &s.palette,
 	}, opts))
+}
+
+// skin_image is the nine-slice skin with image id: 8px insets, 4pt at scale 2.
+skin_image :: proc(id: u64) -> dagda.Surface_Image {
+	return {id = id, fit = .Nine_Slice, slice_left = SKIN_INSET, slice_top = SKIN_INSET, slice_right = SKIN_INSET, slice_bottom = SKIN_INSET}
+}
+
+// skin_style gives every state its own skin. The colour stays transparent,
+// so the skin's rounded corners show the sheet. The skin draws its own rim,
+// so the border is off; the label shifts down a point while pressed.
+skin_style :: proc() -> dagda.Button_Style {
+	return {
+		border           = dagda.Color{},
+		surface          = dagda.Surface{image = skin_image(1)},
+		hover_surface    = dagda.Surface{image = skin_image(2)},
+		pressed_surface  = dagda.Surface{image = skin_image(3)},
+		disabled_surface = dagda.Surface{image = skin_image(4)},
+		pressed_offset   = dagda.Point{0, 1},
+	}
 }

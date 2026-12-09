@@ -4,11 +4,14 @@
 Covers the gallery at 1x and 2x on the software renderer, the driver tree
 for resting, disabled and toggled states, live hover and pressed pixels
 and the pressed offset, and software/GPU pixel parity when a GPU renderer
-is available.
+is available (cocoa/metal on macOS, offscreen/opengl elsewhere), at 1x
+and 2x. The image row is a nine-slice skin button captured normal,
+hover, pressed, disabled and toggled on, and a tiled image ellipse.
 """
 
 import json
 import os
+import platform
 import select
 import struct
 import subprocess
@@ -38,6 +41,20 @@ RAISED_PRESSED = (170, 40, 32)
 GRAY = (120, 120, 120)
 GREEN = (40, 160, 90)
 ORANGE = (220, 140, 20)
+RIM = (20, 28, 48)
+SKIN_TOP = (70, 150, 230)
+SKIN_BOTTOM = (40, 110, 200)
+HOVER_TOP = (110, 180, 250)
+HOVER_BOTTOM = (70, 140, 230)
+PRESSED_TOP = (30, 80, 160)
+PRESSED_BOTTOM = (20, 60, 130)
+DISABLED_TOP = (150, 150, 156)
+DISABLED_BOTTOM = (120, 120, 126)
+TILE_A = (236, 214, 160)
+TILE_B = (150, 90, 60)
+# Image buttons: x of each, top y, size. Labels sit in the middle third.
+SKIN_XS = (16, 170, 324)
+SKIN_Y = 242
 
 
 def read_png_rgb(path: Path):
@@ -163,6 +180,27 @@ def check_gallery(buf, w, h, scale):
     expect(*at(24, 184, scale), GREEN, "toggled")
     expect(*at(170, 180, scale), ORANGE, "offset resting")
     expect(*at(328, 180, scale), PLAIN, "plain")
+    # Tiled image clipped to an ellipse: 8pt tile of 4pt cells.
+    expect(*at(384, 16, scale), SHEET, "image ellipse corner")
+    expect(*at(424, 56, scale), TILE_A, "image ellipse tile a")
+    expect(*at(428, 56, scale), TILE_B, "image ellipse tile b")
+    expect(*at(424, 60, scale), TILE_B, "image ellipse tile b below")
+    # Nine-slice skins: transparent rounded corners, a 1pt rim and 4pt
+    # corners at both scales, a stretched two-tone face.
+    for x0, top, bottom, label in (
+        (16, SKIN_TOP, SKIN_BOTTOM, "skin normal"),
+        (170, DISABLED_TOP, DISABLED_BOTTOM, "skin disabled"),
+        (324, SKIN_TOP, SKIN_BOTTOM, "skin toggled"),
+    ):
+        expect(*at(x0, 242, scale), SHEET, f"{label} corner")
+        expect(*at(x0 + 1, 243, scale), RIM, f"{label} corner rim")
+        expect(*at(x0 + 70, 242, scale), RIM, f"{label} top rim")
+        expect(*at(x0, 266, scale), RIM, f"{label} left rim")
+        expect(*at(x0 + 8, 252, scale), top, f"{label} face top")
+        expect(*at(x0 + 8, 265, scale), top, f"{label} face top edge")
+        expect(*at(x0 + 8, 266, scale), bottom, f"{label} face bottom edge")
+        expect(*at(x0 + 8, 282, scale), bottom, f"{label} face bottom")
+        expect(*last_of(x0, 242, 140, 48, scale), SHEET, f"{label} far corner")
 
 
 def check_tree(doc):
@@ -181,6 +219,21 @@ def check_tree(doc):
     assert "pressed_offset" not in els["btn.offset"]["surface"]
     assert "surface" not in els["btn.plain"], els["btn.plain"]
     assert els["ellipse.flat"]["surface"]["state"] == "normal"
+    assert "image" not in els["ellipse.flat"]["surface"]
+    assert els["ellipse.image"]["surface"]["image"] == {
+        "id": 5, "fit": "tile",
+        "slice": {"left": 0, "top": 0, "right": 0, "bottom": 0, "tile_center": False},
+    }, els["ellipse.image"]
+    skin = {"left": 8, "top": 8, "right": 8, "bottom": 8, "tile_center": False}
+    for role, state, image_id in (
+        ("btn.image", "normal", 1),
+        ("btn.image_off", "disabled", 4),
+        ("btn.image_on", "toggled", 1),
+    ):
+        surf = els[role]["surface"]
+        assert surf["state"] == state, (role, surf)
+        assert surf["image"] == {"id": image_id, "fit": "nine_slice", "slice": skin}, (role, surf)
+        assert surf["color"] == {"r": 0, "g": 0, "b": 0, "a": 0}, (role, surf)
 
 
 def main():
@@ -213,33 +266,69 @@ def main():
             check_tree(json.loads(tree.read_text()))
             sw[scale] = (w, h, buf)
 
-        gpu_note = "offscreen/opengl unavailable on this host"
-        gl_png = tmp / "gl_1x.png"
-        gl_env = dict(os.environ, SDL_VIDEODRIVER="offscreen", SDL_RENDER_DRIVER="opengl", SDL_AUDIODRIVER="dummy")
-        gl_run = subprocess.run(
-            [str(app_bin), "--size", "480x320", "--snap", str(gl_png)],
-            env=gl_env, capture_output=True, text=True, timeout=30,
-        )
-        if gl_run.returncode == 0 and gl_png.exists():
-            gw, gh, gbuf = read_png_rgb(gl_png)
-            w1, h1, b1 = sw[1]
-            assert (gw, gh) == (w1, h1)
-            # The bevelled rectangle has no text and a hard edge, so the
-            # whole shape matches. Button samples avoid glyph pixels.
-            for y in range(16, 80):
-                for x in range(16, 112):
-                    assert pixel(gbuf, gw, x, y) == pixel(b1, w1, x, y), (x, y)
-            samples = [
-                (180, 48), (310, 16), (310, 95),
-                (20, 110), (20, 157), (170, 110), (178, 118),
-                (332, 118), (24, 184), (170, 180), (328, 180),
-            ]
-            for x, y in samples:
-                assert pixel(gbuf, gw, x, y) == pixel(b1, w1, x, y), (x, y, pixel(gbuf, gw, x, y), pixel(b1, w1, x, y))
-            gpu_note = "exact offscreen/opengl parity"
+        gpu_note = gpu_parity(app_bin, tmp, sw)
 
         live_states(app_bin, client_bin, tmp)
-        print(f"e2e_surfaces: OK (1x/2x software + driver tree + hover/pressed; {gpu_note})")
+        print(f"e2e_surfaces: OK (1x/2x software + driver tree + hover/pressed + image skins; {gpu_note})")
+
+
+def gpu_regions(scale):
+    """Logical regions every pixel of which a CPU raster paints: the
+    bevelled rectangle, the image ellipse's box and the image buttons
+    clear of their labels. Glyphs and anti-aliased contours are blended
+    by each renderer's own arithmetic (#300, #319) and are left out."""
+    regions = [(16, 16, 112, 80), (384, 16, 464, 96)]
+    for x0 in SKIN_XS:
+        regions += [
+            (x0, SKIN_Y, x0 + 140, SKIN_Y + 10),
+            (x0, SKIN_Y + 38, x0 + 140, SKIN_Y + 48),
+            (x0, SKIN_Y, x0 + 34, SKIN_Y + 48),
+            (x0 + 106, SKIN_Y, x0 + 140, SKIN_Y + 48),
+        ]
+    return regions
+
+
+GPU_SAMPLES = [
+    (180, 48), (310, 16), (310, 95),
+    (20, 110), (20, 157), (170, 110), (178, 118),
+    (332, 118), (24, 184), (170, 180), (328, 180),
+]
+
+
+def gpu_parity(app_bin, tmp, sw):
+    if platform.system() == "Darwin":
+        gpu = dict(SDL_VIDEODRIVER="cocoa", SDL_RENDER_DRIVER="metal", SDL_AUDIODRIVER="dummy")
+    else:
+        gpu = dict(SDL_VIDEODRIVER="offscreen", SDL_RENDER_DRIVER="opengl", SDL_AUDIODRIVER="dummy")
+    name = gpu["SDL_RENDER_DRIVER"]
+    checked = []
+    for scale in (1, 2):
+        out = tmp / f"gpu_{scale}x"
+        out.mkdir()
+        run = subprocess.run(
+            [str(app_bin), "--size", f"{480 * scale}x{320 * scale}", "--final-frame", str(out)],
+            env=dict(os.environ, **gpu), capture_output=True, text=True, timeout=60,
+        )
+        if run.returncode != 0 or not (out / "frame.png").exists():
+            print(f"e2e_surfaces: {name} unavailable: {run.stderr.strip()[:200]}")
+            break
+        gw, gh, gbuf = read_png_rgb(out / "frame.png")
+        w, h, buf = sw[scale]
+        if (gw, gh) != (w, h):
+            print(f"e2e_surfaces: {name} {scale}x skipped: the window was {gw}x{gh}")
+            continue
+        for x0, y0, x1, y1 in gpu_regions(scale):
+            for y in range(y0 * scale, y1 * scale):
+                for x in range(x0 * scale, x1 * scale):
+                    g, s = pixel(gbuf, gw, x, y), pixel(buf, w, x, y)
+                    assert g == s, f"{name} {scale}x at ({x},{y}): {g} vs software {s}"
+        for x, y in GPU_SAMPLES:
+            g, s = pixel(gbuf, gw, x * scale, y * scale), pixel(buf, w, x * scale, y * scale)
+            assert g == s, f"{name} {scale}x sample ({x},{y}): {g} vs software {s}"
+        checked.append(f"{scale}x")
+    if not checked:
+        return f"no GPU parity on this host ({name})"
+    return f"exact {name} parity at {', '.join(checked)}"
 
 
 def live_states(app_bin, client_bin, tmp):
@@ -324,6 +413,34 @@ def live_states(app_bin, client_bin, tmp):
         assert nudged["pressed_offset"] == {"x": 4, "y": 3}, nudged
         nw, nh, nbuf = read_png_rgb(screenshot("offset"))
         assert pixel(nbuf, nw, 170, 180) == SHEET, pixel(nbuf, nw, 170, 180)
+
+        # The image skin: hover and pressed swap the nine-slice image, and
+        # the pressed offset moves the face down a point.
+        send(["up 240 200", "move 86 266"])
+        skin = inspect_map()["btn.image"]["surface"]
+        assert skin["state"] == "hover" and skin["image"]["id"] == 2, skin
+        sw_, sh_, sbuf = read_png_rgb(screenshot("skin_hover"))
+        assert pixel(sbuf, sw_, 24, 252) == HOVER_TOP, pixel(sbuf, sw_, 24, 252)
+        assert pixel(sbuf, sw_, 24, 282) == HOVER_BOTTOM, pixel(sbuf, sw_, 24, 282)
+        assert pixel(sbuf, sw_, 86, 242) == RIM, pixel(sbuf, sw_, 86, 242)
+        assert pixel(sbuf, sw_, 16, 242) == SHEET, pixel(sbuf, sw_, 16, 242)
+
+        send(["down 86 266"])
+        skin = inspect_map()["btn.image"]["surface"]
+        assert skin["state"] == "pressed" and skin["image"]["id"] == 3, skin
+        assert skin["pressed_offset"] == {"x": 0, "y": 1}, skin
+        sw_, sh_, sbuf = read_png_rgb(screenshot("skin_pressed"))
+        assert pixel(sbuf, sw_, 24, 252) == PRESSED_TOP, pixel(sbuf, sw_, 24, 252)
+        assert pixel(sbuf, sw_, 24, 282) == PRESSED_BOTTOM, pixel(sbuf, sw_, 24, 282)
+        assert pixel(sbuf, sw_, 86, 242) == SHEET, pixel(sbuf, sw_, 86, 242)
+        assert pixel(sbuf, sw_, 86, 243) == RIM, pixel(sbuf, sw_, 86, 243)
+
+        # A disabled skin stays disabled under the pointer.
+        send(["up 86 266", "move 240 266"])
+        off = inspect_map()["btn.image_off"]["surface"]
+        assert off["state"] == "disabled" and off["image"]["id"] == 4, off
+        sw_, sh_, sbuf = read_png_rgb(screenshot("skin_disabled"))
+        assert pixel(sbuf, sw_, 178, 252) == DISABLED_TOP, pixel(sbuf, sw_, 178, 252)
 
         proc.stdin.write(b"quit\n")
         proc.stdin.flush()

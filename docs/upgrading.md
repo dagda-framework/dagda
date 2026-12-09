@@ -127,7 +127,17 @@ Graphic :: struct {
 An app does not.
 
 `Surface`, `Bevel`, `Bevel_Kind`, `Surface_State` and `Surface_Report`
-are new types.
+are new types. `Surface` gained `image` after `bevel` during this release,
+with the new types `Image_Fit` and `Surface_Image`:
+
+```odin
+Surface :: struct {
+    color:    Color,
+    gradient: Maybe(Gradient),
+    bevel:    Maybe(Bevel),
+    image:    Maybe(Surface_Image),
+}
+```
 
 ### The compile error
 
@@ -140,11 +150,14 @@ Error: Too few values in structure literal
 
 A positional `Graphic` that already ends with the shadow and the five
 image-fill values gains one more value, `nil`. A positional `Button_Style` that listed every
-field through `disabled_text` gains five `nil`s.
+field through `disabled_text` gains five `nil`s. A positional `Surface`
+written against an earlier v0.17.0 build gains one more `nil`, for `image`.
 
 ```odin
 // Graphic, before: {id, fill, stroke, width, radius, start, end, image_id, fit, 0, 0, {}, 0, 0, 0, 0, false}
 // Graphic, after:  {id, fill, stroke, width, radius, start, end, image_id, fit, 0, 0, {}, 0, 0, 0, 0, false, nil}
+// Surface, before: {color, gradient, bevel}
+// Surface, after:  {color, gradient, bevel, nil}
 ```
 
 ### Fix
