@@ -1581,6 +1581,7 @@ host_palette :: proc(h: ^Host) -> dagda.Palette {
 
 host_draw :: proc(h: ^Host) {
 	r := h.renderer
+	shadow_frame_begin(&h.shadow_cache) // #310
 	scale_x, scale_y := host_render_scale(h)
 	// Keep SDL's render scale at (1, 1) and scale geometry explicitly into
 	// physical output pixels so SDL_SetRenderClipRect / SDL_GetRenderClipRect

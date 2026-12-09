@@ -73,7 +73,18 @@ Shadow_Cache :: struct {
 	total_bytes: i64,
 	tick:        u64,
 	rasters:     u64,           // rasterizations so far (tests and benchmarks read it)
-	paint_time:  time.Duration, // time spent in shadow_paint so far, likewise
+	paint_time:  time.Duration, // time spent compositing shadows so far, likewise
+	readbacks:   u64,           // backbuffer read-backs so far, likewise
+	// Exact blend tables per source channel value and for alpha (see
+	// Blend_Table), the streaming texture composites upload through, and the
+	// canvas elements whose shadows an earlier batch drew this frame.
+	blend_tables:     map[u8]^Blend_Table,
+	alpha_table:      ^Blend_Table,
+	texture:          ^sdl.Texture,
+	texture_renderer: ^sdl.Renderer,
+	texture_w:        int,
+	texture_h:        int,
+	batch_done:       map[dagda.Object_Id]struct{},
 }
 
 shadow_cache_destroy :: proc(c: ^Shadow_Cache) {
@@ -81,7 +92,23 @@ shadow_cache_destroy :: proc(c: ^Shadow_Cache) {
 		delete(entry.pixels)
 	}
 	delete(c.entries)
+	for _, t in c.blend_tables {
+		free(t)
+	}
+	delete(c.blend_tables)
+	free(c.alpha_table)
+	if c.texture != nil {
+		sdl.DestroyTexture(c.texture)
+	}
+	delete(c.batch_done)
 	c^ = {}
+}
+
+// shadow_frame_begin starts a frame: no shadow has been batched ahead yet.
+shadow_frame_begin :: proc(c: ^Shadow_Cache) {
+	if len(c.batch_done) > 0 {
+		clear(&c.batch_done)
+	}
 }
 
 @(private = "file")
@@ -585,6 +612,132 @@ shadow_rasterize :: proc(shape: Shadow_Shape, s: dagda.Shadow, kx, ky, opacity: 
 	return pixels, true
 }
 
+// Shadow_Region is where a shadow shows ([bx0, bx1) x [by0, by1), output
+// pixels) and the raster region that makes it exact there.
+@(private = "package")
+Shadow_Region :: struct {
+	bx0, by0, bx1, by1: int,
+	rx0, ry0, w, ht:    int,
+	radii_x, radii_y:   [3]int,
+	key:                Shadow_Cache_Key,
+}
+
+// shadow_region computes where shadow s of shape shows inside clip, with
+// no raster work.
+@(private = "package")
+shadow_region :: proc(
+	shape: Shadow_Shape,
+	s: dagda.Shadow,
+	kx, ky, opacity: f32,
+	clip: sdl.Rect,
+	id: dagda.Object_Id,
+	popup: Shadow_Popup_Slot = .None,
+	level: i32 = 0,
+) -> (reg: Shadow_Region, ok: bool) {
+	if opacity <= 0 || !dagda.shadow_valid(s) || !(shape.b.w > 0) || !(shape.b.h > 0) {
+		return
+	}
+	b := shape.b
+	x0, y0, x1, y1, eok := dagda.shadow_extent({b.x, b.y, b.w, b.h}, shape.angle, s, kx, ky)
+	if !eok {
+		return
+	}
+	reg.radii_x = dagda.shadow_blur_radii(s.blur * kx)
+	reg.radii_y = dagda.shadow_blur_radii(s.blur * ky)
+	reach_x := reg.radii_x[0] + reg.radii_x[1] + reg.radii_x[2]
+	reach_y := reg.radii_y[0] + reg.radii_y[1] + reg.radii_y[2]
+
+	// What shows, and what must be rasterized for it to be exact.
+	reg.bx0 = max(x0, int(clip.x))
+	reg.by0 = max(y0, int(clip.y))
+	reg.bx1 = min(x1, int(clip.x) + int(clip.w))
+	reg.by1 = min(y1, int(clip.y) + int(clip.h))
+	if reg.bx1 <= reg.bx0 || reg.by1 <= reg.by0 {
+		return
+	}
+	reg.rx0 = max(x0, reg.bx0 - reach_x)
+	reg.ry0 = max(y0, reg.by0 - reach_y)
+	rx1 := min(x1, reg.bx1 + reach_x)
+	ry1 := min(y1, reg.by1 + reach_y)
+	reg.w = rx1 - reg.rx0
+	reg.ht = ry1 - reg.ry0
+	if reg.w <= 0 || reg.ht <= 0 || reg.w > SHADOW_MAX_SIDE_PX || reg.ht > SHADOW_MAX_SIDE_PX {
+		return
+	}
+
+	fx := math.floor(b.x)
+	fy := math.floor(b.y)
+	reg.key = Shadow_Cache_Key{
+		id           = id,
+		popup        = popup,
+		level        = level,
+		kind         = shape.kind,
+		w            = i32(reg.w),
+		h            = i32(reg.ht),
+		ox           = i32(reg.rx0 - int(fx)),
+		oy           = i32(reg.ry0 - int(fy)),
+		bw_bits      = transmute(u32)b.w,
+		bh_bits      = transmute(u32)b.h,
+		bx_frac_bits = transmute(u32)(b.x - fx),
+		by_frac_bits = transmute(u32)(b.y - fy),
+		rx_bits      = transmute(u32)shape.rx,
+		ry_bits      = transmute(u32)shape.ry,
+		rot_bits     = transmute(u32)(shape.angle == 0 ? f32(0) : shape.angle),
+		opacity_bits = transmute(u32)clamp(opacity, 0, 1),
+		kx_bits      = transmute(u32)kx,
+		ky_bits      = transmute(u32)ky,
+		content_hash = shadow_content_hash(s, shape.kind == .Path ? shape.pts : nil),
+	}
+	return reg, true
+}
+
+// shadow_pixels returns the raster for reg, from the cache or rasterized
+// now. owned is true when the caller must delete the pixels.
+@(private = "file")
+shadow_pixels :: proc(h: ^Host, job: ^Shadow_Job, reg: ^Shadow_Region) -> (pixels: []u8, owned: bool, ok: bool) {
+	c := &h.shadow_cache
+	c.tick += 1
+	key := reg.key
+	if entry, cached := &c.entries[key]; cached {
+		entry.last_use = c.tick
+		return entry.pixels, false, true
+	}
+	raster, rok := shadow_rasterize(job.shape, job.s, job.kx, job.ky, job.opacity, reg.rx0, reg.ry0, reg.w, reg.ht, reg.radii_x, reg.radii_y)
+	if !rok {
+		return nil, false, false
+	}
+	c.rasters += 1
+	bytes := i64(len(raster))
+	shadow_cache_evict_slot(c, key.id, key.popup, key.level)
+	if bytes <= SHADOW_CACHE_MAX_BYTES {
+		if _, merr := map_insert(&c.entries, key, Shadow_Cache_Entry{pixels = raster, bytes = bytes, last_use = c.tick}); merr == nil {
+			c.total_bytes += bytes
+			shadow_cache_prune(c)
+			if entry, still := c.entries[key]; still {
+				return entry.pixels, false, true
+			}
+			return nil, false, false // pruned at once: the entry alone exceeds the budget
+		}
+	}
+	return raster, true, true
+}
+
+// Shadow_Job is one shadow to composite: its shape and parameters, where
+// it may show (clip), the pixels its element paints opaquely right after
+// (occluder, output pixels; empty for none) and its cache slot.
+@(private = "package")
+Shadow_Job :: struct {
+	shape:    Shadow_Shape,
+	s:        dagda.Shadow,
+	kx, ky:   f32,
+	opacity:  f32,
+	clip:     sdl.Rect,
+	occluder: sdl.Rect,
+	id:       dagda.Object_Id,
+	popup:    Shadow_Popup_Slot,
+	level:    i32,
+}
+
 // shadow_paint draws shadow s of shape, its lengths scaled by kx, ky
 // (shadow units to output pixels), inside clip. id, popup and level name
 // the cache slot.
@@ -600,130 +753,13 @@ shadow_paint :: proc(
 	level: i32 = 0,
 	occluder: sdl.Rect = {}, // output pixels the caller paints opaquely right after
 ) -> bool {
-	r := h.renderer
-	if r == nil || opacity <= 0 || !dagda.shadow_valid(s) || !(shape.b.w > 0) || !(shape.b.h > 0) {
+	job := Shadow_Job{shape = shape, s = s, kx = kx, ky = ky, opacity = opacity, clip = clip, occluder = occluder, id = id, popup = popup, level = level}
+	reg, ok := shadow_region(shape, s, kx, ky, opacity, clip, id, popup, level)
+	if !ok || h.renderer == nil {
 		return false
 	}
-	// The readback below would run the queued drawing anyway; do it first
-	// so paint_time counts the shadow's own work.
-	_ = sdl.FlushRenderer(r)
-	started := time.tick_now()
-	defer h.shadow_cache.paint_time += time.tick_since(started)
-	b := shape.b
-	x0, y0, x1, y1, ok := dagda.shadow_extent({b.x, b.y, b.w, b.h}, shape.angle, s, kx, ky)
-	if !ok {
-		return false
-	}
-	radii_x := dagda.shadow_blur_radii(s.blur * kx)
-	radii_y := dagda.shadow_blur_radii(s.blur * ky)
-	reach_x := radii_x[0] + radii_x[1] + radii_x[2]
-	reach_y := radii_y[0] + radii_y[1] + radii_y[2]
-
-	// What shows, and what must be rasterized for it to be exact.
-	bx0 := max(x0, int(clip.x))
-	by0 := max(y0, int(clip.y))
-	bx1 := min(x1, int(clip.x) + int(clip.w))
-	by1 := min(y1, int(clip.y) + int(clip.h))
-	if bx1 <= bx0 || by1 <= by0 {
-		return false
-	}
-	rx0 := max(x0, bx0 - reach_x)
-	ry0 := max(y0, by0 - reach_y)
-	rx1 := min(x1, bx1 + reach_x)
-	ry1 := min(y1, by1 + reach_y)
-	w := rx1 - rx0
-	ht := ry1 - ry0
-	if w <= 0 || ht <= 0 || w > SHADOW_MAX_SIDE_PX || ht > SHADOW_MAX_SIDE_PX {
-		return false
-	}
-
-	fx := math.floor(b.x)
-	fy := math.floor(b.y)
-	key := Shadow_Cache_Key{
-		id           = id,
-		popup        = popup,
-		level        = level,
-		kind         = shape.kind,
-		w            = i32(w),
-		h            = i32(ht),
-		ox           = i32(rx0 - int(fx)),
-		oy           = i32(ry0 - int(fy)),
-		bw_bits      = transmute(u32)b.w,
-		bh_bits      = transmute(u32)b.h,
-		bx_frac_bits = transmute(u32)(b.x - fx),
-		by_frac_bits = transmute(u32)(b.y - fy),
-		rx_bits      = transmute(u32)shape.rx,
-		ry_bits      = transmute(u32)shape.ry,
-		rot_bits     = transmute(u32)(shape.angle == 0 ? f32(0) : shape.angle),
-		opacity_bits = transmute(u32)clamp(opacity, 0, 1),
-		kx_bits      = transmute(u32)kx,
-		ky_bits      = transmute(u32)ky,
-		content_hash = shadow_content_hash(s, shape.kind == .Path ? shape.pts : nil),
-	}
-
-	c := &h.shadow_cache
-	c.tick += 1
-	pixels: []u8
-	owned := false
-	defer if owned { delete(pixels) }
-	if entry, cached := &c.entries[key]; cached {
-		entry.last_use = c.tick
-		pixels = entry.pixels
-	} else {
-		raster, rok := shadow_rasterize(shape, s, kx, ky, opacity, rx0, ry0, w, ht, radii_x, radii_y)
-		if !rok {
-			return false
-		}
-		c.rasters += 1
-		bytes := i64(len(raster))
-		shadow_cache_evict_slot(c, id, popup, level)
-		if bytes <= SHADOW_CACHE_MAX_BYTES {
-			if _, merr := map_insert(&c.entries, key, Shadow_Cache_Entry{pixels = raster, bytes = bytes, last_use = c.tick}); merr == nil {
-				c.total_bytes += bytes
-				shadow_cache_prune(c)
-				if entry, still := c.entries[key]; still {
-					pixels = entry.pixels
-				} else {
-					return false // pruned at once: the entry alone exceeds the budget
-				}
-			} else {
-				pixels, owned = raster, true
-			}
-		} else {
-			pixels, owned = raster, true
-		}
-	}
-
-	// Composite what shows, less the occluder: up to four strips around it.
-	prev_clip: sdl.Rect
-	had_clip := sdl.RenderClipEnabled(r)
-	if had_clip {
-		sdl.GetRenderClipRect(r, &prev_clip)
-	}
-	defer text_box_pop_clip(r, prev_clip, had_clip)
-	ox0, oy0, ox1, oy1 := bx0, by0, bx0, by0 // empty
-	if shadow_occlusion && occluder.w > 0 && occluder.h > 0 {
-		ox0 = clamp(int(occluder.x), bx0, bx1)
-		oy0 = clamp(int(occluder.y), by0, by1)
-		ox1 = clamp(int(occluder.x) + int(occluder.w), ox0, bx1)
-		oy1 = clamp(int(occluder.y) + int(occluder.h), oy0, by1)
-	}
-	if ox1 <= ox0 || oy1 <= oy0 {
-		return shadow_composite(r, pixels, w, rx0, ry0, {i32(bx0), i32(by0), i32(bx1 - bx0), i32(by1 - by0)})
-	}
-	pieces := [4]sdl.Rect{
-		{i32(bx0), i32(by0), i32(bx1 - bx0), i32(oy0 - by0)}, // above
-		{i32(bx0), i32(oy1), i32(bx1 - bx0), i32(by1 - oy1)}, // below
-		{i32(bx0), i32(oy0), i32(ox0 - bx0), i32(oy1 - oy0)}, // left
-		{i32(ox1), i32(oy0), i32(bx1 - ox1), i32(oy1 - oy0)}, // right
-	}
-	done := true
-	for piece in pieces {
-		if piece.w > 0 && piece.h > 0 {
-			done = shadow_composite(r, pixels, w, rx0, ry0, piece) && done
-		}
-	}
-	return done
+	items := [1]Shadow_Item{{job, reg}}
+	return shadow_composite(h, items[:])
 }
 
 // shadow_occlusion lets tests turn the occluder off to prove it changes no
@@ -731,52 +767,296 @@ shadow_paint :: proc(
 @(private = "package")
 shadow_occlusion := true
 
-// shadow_composite blends the part draw (output pixels) of a raster whose
-// top-left pixel is (rx0, ry0) and rows are w pixels wide.
+// shadow_batching lets tests and the benchmark turn batching (one read-back
+// for a run of sibling shadows) off to prove it changes no pixel.
+@(private = "package")
+shadow_batching := true
+
+SHADOW_BATCH_MAX :: 128
+
+@(private = "package")
+Shadow_Item :: struct {
+	job: Shadow_Job,
+	reg: Shadow_Region,
+}
+
+// Blend tables: gradient_blend_exact's arithmetic for one source channel
+// value v at every source alpha sa and destination value d, indexed
+// [sa << 8 | d]. The same f32 expression, evaluated once per entry, so the
+// table gives bit-identical results; the shadow colour is constant across
+// a raster, so a lookup replaces the float maths per pixel.
+@(private = "package")
+Blend_Table :: [65536]u8
+
 @(private = "file")
-shadow_composite :: proc(r: ^sdl.Renderer, pixels: []u8, w, rx0, ry0: int, draw: sdl.Rect) -> bool {
-	dw := int(draw.w)
-	dh := int(draw.h)
-	src := pixels
-	sub: []u8
-	defer delete(sub)
-	if dw != w || int(draw.x) != rx0 || int(draw.y) != ry0 || len(pixels) != dw * dh * 4 {
-		buf, err := make([]u8, dw * dh * 4)
-		if err != nil || len(buf) != dw * dh * 4 {
+SHADOW_BLEND_TABLES_MAX :: 32
+
+@(private = "file")
+shadow_channel_table :: proc(c: ^Shadow_Cache, v: u8) -> ^Blend_Table {
+	if t, ok := c.blend_tables[v]; ok {
+		return t
+	}
+	if len(c.blend_tables) >= SHADOW_BLEND_TABLES_MAX {
+		for _, t in c.blend_tables { free(t) }
+		clear(&c.blend_tables)
+	}
+	t := new(Blend_Table)
+	if t == nil {
+		return nil
+	}
+	for sa in 0 ..< 256 {
+		for d in 0 ..< 256 {
+			i := sa << 8 | d
+			switch sa {
+			case 0:
+				t[i] = u8(d)
+			case 255:
+				t[i] = v
+			case:
+				fa := f32(sa) / 255.0
+				inv := 1.0 - fa
+				t[i] = u8(clamp(math.floor(f32(v) * fa + f32(d) * inv + 0.5), 0, 255))
+			}
+		}
+	}
+	c.blend_tables[v] = t
+	return t
+}
+
+@(private = "file")
+shadow_alpha_table :: proc(c: ^Shadow_Cache) -> ^Blend_Table {
+	if c.alpha_table != nil {
+		return c.alpha_table
+	}
+	t := new(Blend_Table)
+	if t == nil {
+		return nil
+	}
+	for sa in 0 ..< 256 {
+		for d in 0 ..< 256 {
+			i := sa << 8 | d
+			switch sa {
+			case 0:
+				t[i] = u8(d)
+			case 255:
+				t[i] = 255
+			case:
+				fa := f32(sa) / 255.0
+				inv := 1.0 - fa
+				t[i] = u8(clamp(math.floor(f32(sa) + f32(d) * inv + 0.5), 0, 255))
+			}
+		}
+	}
+	c.alpha_table = t
+	return t
+}
+
+// shadow_upload_texture returns the cache's streaming texture, at least
+// w x h, recreated only when it must grow or the renderer changed.
+@(private = "file")
+shadow_upload_texture :: proc(c: ^Shadow_Cache, r: ^sdl.Renderer, w, h: int) -> ^sdl.Texture {
+	if c.texture != nil && c.texture_renderer == r && c.texture_w >= w && c.texture_h >= h {
+		return c.texture
+	}
+	if c.texture != nil && c.texture_renderer == r {
+		sdl.DestroyTexture(c.texture)
+	}
+	c.texture = nil
+	tw := max(w, c.texture_renderer == r ? c.texture_w : 0)
+	th := max(h, c.texture_renderer == r ? c.texture_h : 0)
+	tex := sdl.CreateTexture(r, .RGBA32, .STREAMING, i32(tw), i32(th))
+	if tex == nil {
+		return nil
+	}
+	_ = sdl.SetTextureBlendMode(tex, sdl.BLENDMODE_NONE)
+	_ = sdl.SetTextureScaleMode(tex, .NEAREST)
+	c.texture, c.texture_renderer, c.texture_w, c.texture_h = tex, r, tw, th
+	return tex
+}
+
+// shadow_composite blends the shadows of items, in order, over the
+// backbuffer: one read-back of the union of their visible regions, an exact
+// table-driven blend on the CPU that skips each shadow's occluder, one
+// upload, and one copy back per region. Pixels outside every region are not
+// written. Later items must not overlap anything drawn after the first item
+// and before them (shadow_batch_paint checks this).
+@(private = "package")
+shadow_composite :: proc(h: ^Host, items: []Shadow_Item) -> bool {
+	r := h.renderer
+	c := &h.shadow_cache
+	if len(items) == 0 {
+		return false
+	}
+	// The read-back below runs the queued drawing anyway; do it first so
+	// paint_time counts the shadows' own work.
+	_ = sdl.FlushRenderer(r)
+	started := time.tick_now()
+	defer c.paint_time += time.tick_since(started)
+
+	if sdl.GetRenderTarget(r) != nil {
+		// An offscreen target: blend each shadow with the renderer.
+		done := true
+		for &it in items {
+			done = shadow_composite_texture(h, &it) && done
+		}
+		return done
+	}
+
+	ux0, uy0, ux1, uy1 := items[0].reg.bx0, items[0].reg.by0, items[0].reg.bx1, items[0].reg.by1
+	for it in items[1:] {
+		ux0 = min(ux0, it.reg.bx0)
+		uy0 = min(uy0, it.reg.by0)
+		ux1 = max(ux1, it.reg.bx1)
+		uy1 = max(uy1, it.reg.by1)
+	}
+	uw := ux1 - ux0
+	uh := uy1 - uy0
+	area := sdl.Rect{i32(ux0), i32(uy0), i32(uw), i32(uh)}
+	prev_clip: sdl.Rect
+	had_clip := sdl.RenderClipEnabled(r)
+	if had_clip {
+		sdl.GetRenderClipRect(r, &prev_clip)
+	}
+	defer text_box_pop_clip(r, prev_clip, had_clip)
+	sdl.SetRenderClipRect(r, &area)
+	surf := sdl.RenderReadPixels(r, &area)
+	if surf == nil {
+		return false
+	}
+	c.readbacks += 1
+	defer sdl.DestroySurface(surf)
+	m := surf
+	if surf.format != .RGBA32 {
+		m = sdl.ConvertSurface(surf, .RGBA32)
+		if m == nil {
 			return false
 		}
-		sub = buf
-		for row in 0 ..< dh {
-			from := ((int(draw.y) - ry0 + row) * w + (int(draw.x) - rx0)) * 4
-			copy(sub[row * dw * 4:(row + 1) * dw * 4], pixels[from:from + dw * 4])
+	}
+	defer if m != surf { sdl.DestroySurface(m) }
+	if m.pixels == nil || int(m.w) < uw || int(m.h) < uh {
+		return false
+	}
+	pitch := int(m.pitch)
+	dst := ([^]u8)(m.pixels)
+	alpha := shadow_alpha_table(c)
+	if alpha == nil {
+		return false
+	}
+
+	blended: [SHADOW_BATCH_MAX]bool
+	for &it, n in items {
+		pixels, owned, pok := shadow_pixels(h, &it.job, &it.reg)
+		if !pok {
+			continue
 		}
-		src = sub
+		defer if owned { delete(pixels) }
+		rg := it.reg
+		col := it.job.s.color
+		tr := shadow_channel_table(c, col.r)
+		tg := shadow_channel_table(c, col.g)
+		tb := shadow_channel_table(c, col.b)
+		if tr == nil || tg == nil || tb == nil {
+			continue
+		}
+		occ := it.job.occluder
+		ox0, ox1 := rg.bx1, rg.bx1
+		oy0, oy1 := 0, 0
+		if shadow_occlusion && occ.w > 0 && occ.h > 0 {
+			ox0 = clamp(int(occ.x), rg.bx0, rg.bx1)
+			ox1 = clamp(int(occ.x) + int(occ.w), ox0, rg.bx1)
+			oy0 = int(occ.y)
+			oy1 = int(occ.y) + int(occ.h)
+		}
+		for y in rg.by0 ..< rg.by1 {
+			src := pixels[((y - rg.ry0) * rg.w + (rg.bx0 - rg.rx0)) * 4:]
+			out := dst[(y - uy0) * pitch + (rg.bx0 - ux0) * 4:]
+			skip0, skip1 := rg.bx1, rg.bx1
+			if y >= oy0 && y < oy1 {
+				skip0, skip1 = ox0, ox1
+			}
+			for x := rg.bx0; x < rg.bx1; x += 1 {
+				if x == skip0 {
+					x = skip1 - 1
+					continue
+				}
+				i := (x - rg.bx0) * 4
+				sa := int(src[i + 3])
+				if sa == 0 {
+					continue
+				}
+				k := sa << 8
+				out[i + 0] = tr[k | int(out[i + 0])]
+				out[i + 1] = tg[k | int(out[i + 1])]
+				out[i + 2] = tb[k | int(out[i + 2])]
+				out[i + 3] = alpha[k | int(out[i + 3])]
+			}
+		}
+		blended[n] = true
 	}
-	clip := draw
-	sdl.SetRenderClipRect(r, &clip)
-	if sdl.GetRenderTarget(r) == nil && gradient_blend_exact(r, draw, src) {
-		return true
+
+	tex := shadow_upload_texture(c, r, uw, uh)
+	if tex == nil {
+		return false
 	}
-	// An offscreen target (or a failed readback): blend with the renderer.
-	tex := sdl.CreateTexture(r, .RGBA32, .STATIC, draw.w, draw.h)
+	up := sdl.Rect{0, 0, i32(uw), i32(uh)}
+	if !sdl.UpdateTexture(tex, &up, m.pixels, m.pitch) {
+		return false
+	}
+	done := true
+	for it, n in items {
+		if !blended[n] {
+			done = false
+			continue
+		}
+		rg := it.reg
+		src := sdl.FRect{f32(rg.bx0 - ux0), f32(rg.by0 - uy0), f32(rg.bx1 - rg.bx0), f32(rg.by1 - rg.by0)}
+		dr := sdl.FRect{f32(rg.bx0), f32(rg.by0), f32(rg.bx1 - rg.bx0), f32(rg.by1 - rg.by0)}
+		done = sdl.RenderTexture(r, tex, &src, &dr) && done
+	}
+	return done
+}
+
+// shadow_composite_texture blends one shadow with the renderer's own blend
+// (an offscreen render target, where there is no backbuffer to read).
+@(private = "file")
+shadow_composite_texture :: proc(h: ^Host, it: ^Shadow_Item) -> bool {
+	r := h.renderer
+	pixels, owned, pok := shadow_pixels(h, &it.job, &it.reg)
+	if !pok {
+		return false
+	}
+	defer if owned { delete(pixels) }
+	rg := it.reg
+	bw := rg.bx1 - rg.bx0
+	bh := rg.by1 - rg.by0
+	sub, err := make([]u8, bw * bh * 4)
+	if err != nil || len(sub) != bw * bh * 4 {
+		return false
+	}
+	defer delete(sub)
+	for row in 0 ..< bh {
+		from := ((rg.by0 - rg.ry0 + row) * rg.w + (rg.bx0 - rg.rx0)) * 4
+		copy(sub[row * bw * 4:(row + 1) * bw * 4], pixels[from:from + bw * 4])
+	}
+	tex := sdl.CreateTexture(r, .RGBA32, .STATIC, i32(bw), i32(bh))
 	if tex == nil {
 		return false
 	}
 	defer sdl.DestroyTexture(tex)
 	_ = sdl.SetTextureBlendMode(tex, sdl.BLENDMODE_BLEND)
 	_ = sdl.SetTextureScaleMode(tex, .NEAREST)
-	if !sdl.UpdateTexture(tex, nil, raw_data(src), draw.w * 4) {
+	if !sdl.UpdateTexture(tex, nil, raw_data(sub), i32(bw * 4)) {
 		return false
 	}
-	dst := sdl.FRect{f32(draw.x), f32(draw.y), f32(draw.w), f32(draw.h)}
+	dst := sdl.FRect{f32(rg.bx0), f32(rg.by0), f32(bw), f32(bh)}
 	return sdl.RenderTexture(r, tex, nil, &dst)
 }
 
-// shadow_draw_graphic paints the Graphic shadow of a canvas element beneath
-// it, inside the clip the element is painted under (not its own bounds).
-// b is the element's bounds in output pixels, sx, sy the display scale.
-@(private = "package")
-shadow_draw_graphic :: proc(h: ^Host, el: dagda.Resolved_Element, b: sdl.FRect, g: Graphic, sx, sy, angle, opacity: f32) {
+// shadow_graphic_job describes the Graphic shadow of a canvas element: b
+// is its bounds in output pixels, sx, sy the display scale. The clip is
+// the one the element is painted under (not its own bounds).
+@(private = "file")
+shadow_graphic_job :: proc(h: ^Host, el: dagda.Resolved_Element, b: sdl.FRect, g: Graphic, sx, sy, angle, opacity: f32) -> (job: Shadow_Job, ok: bool) {
 	if !shadow_kind_paints(el.kind) || !dagda.shadow_valid(g.shadow) {
 		return
 	}
@@ -787,8 +1067,8 @@ shadow_draw_graphic :: proc(h: ^Host, el: dagda.Resolved_Element, b: sdl.FRect, 
 	shape := Shadow_Shape{kind = el.kind, b = b, angle = angle}
 	#partial switch el.kind {
 	case .Path:
-		pts, ok := path_points_for(h, el.info.id)
-		if !ok {
+		pts, pok := path_points_for(h, el.info.id)
+		if !pok {
 			return
 		}
 		shape.pts = pts
@@ -844,7 +1124,143 @@ shadow_draw_graphic :: proc(h: ^Host, el: dagda.Resolved_Element, b: sdl.FRect, 
 			occluder = {i32(x0), i32(y0), i32(x1 - x0), i32(y1 - y0)}
 		}
 	}
-	_ = shadow_paint(h, shape, g.shadow, kx, ky, opacity, clip, el.info.id, occluder = occluder)
+	return {shape = shape, s = g.shadow, kx = kx, ky = ky, opacity = opacity, clip = clip, occluder = occluder, id = el.info.id}, true
+}
+
+// shadow_draw_graphic paints the Graphic shadow of a canvas element beneath
+// it. b is the element's bounds in output pixels, sx, sy the display scale.
+//
+// Batching: the first shadow of a run of sibling canvas graphics also
+// composites the shadows of the following siblings that may join (see
+// shadow_batch_scan), with the same single read-back; those siblings then
+// skip their own. The pixels are exactly those of compositing each shadow
+// just before its element.
+@(private = "package")
+shadow_draw_graphic :: proc(h: ^Host, el: dagda.Resolved_Element, b: sdl.FRect, g: Graphic, sx, sy, angle, opacity: f32) {
+	c := &h.shadow_cache
+	if el.info.id in c.batch_done {
+		return // composited by an earlier shadow's batch this frame
+	}
+	job, ok := shadow_graphic_job(h, el, b, g, sx, sy, angle, opacity)
+	if !ok || h.renderer == nil {
+		return
+	}
+	reg, rok := shadow_region(job.shape, job.s, job.kx, job.ky, job.opacity, job.clip, job.id)
+	if !rok {
+		return
+	}
+	items: [SHADOW_BATCH_MAX]Shadow_Item
+	items[0] = {job, reg}
+	n := 1
+	if shadow_batching {
+		n = shadow_batch_scan(h, el, sx, sy, items[:])
+	}
+	_ = shadow_composite(h, items[:n])
+	if n > 1 {
+		for it in items[1:n] {
+			c.batch_done[it.job.id] = {}
+		}
+	}
+}
+
+@(private = "file")
+rect_overlaps :: proc(a: sdl.Rect, x0, y0, x1, y1: int) -> bool {
+	return int(a.x) < x1 && x0 < int(a.x) + int(a.w) && int(a.y) < y1 && y0 < int(a.y) + int(a.h)
+}
+
+// painted_px is a conservative rectangle of the output pixels element e
+// may paint: its bounds (rotated box) rounded out and grown by its stroke
+// and two pixels.
+@(private = "file")
+painted_px :: proc(h: ^Host, e: dagda.Resolved_Element, g: Graphic, has_graphic: bool, sx, sy: f32) -> sdl.Rect {
+	b := scale_frect({e.bounds.x, e.bounds.y, e.bounds.width, e.bounds.height}, sx, sy)
+	grow: f32 = 2
+	if has_graphic && g.stroke.a > 0 && g.stroke_width > 0 {
+		grow += g.stroke_width * frame_canvas_scale(h.frame, e.zoomed) * max(sx, sy)
+	}
+	if angle := dagda.rotation_of(h.frame, e.info.id); angle != 0 {
+		aabb := dagda.rotated_aabb({b.x, b.y, b.w, b.h}, angle)
+		b = {aabb.x, aabb.y, aabb.width, aabb.height}
+	}
+	return canvas_outer_rect({b.x - grow, b.y - grow, b.w + 2 * grow, b.h + 2 * grow})
+}
+
+// shadow_batch_scan fills items[1:] with the shadows of the canvas
+// graphics after el that can be composited now, with el's (items[0]), and
+// returns how many items there are. A sibling's shadow joins only if its
+// region overlaps nothing painted from el up to it (conservatively, each
+// element's painted rectangle), so compositing it early leaves exactly the
+// pixels that compositing it just before its element would. The scan stops
+// at anything it cannot bound: other element kinds, clipped, zoomed or
+// overlay elements, transitions, scroll containers, zoom, and offscreen
+// targets.
+@(private = "file")
+shadow_batch_scan :: proc(h: ^Host, el: dagda.Resolved_Element, sx, sy: f32, items: []Shadow_Item) -> int {
+	r := h.renderer
+	if sdl.GetRenderTarget(r) != nil || h.frame.has_zoom || len(h.frame.scroll_containers) > 0 ||
+	   len(h.transitions.tracks) > 0 || el.has_clip || el.zoomed || el.window_overlay {
+		return 1
+	}
+	idx := -1
+	for e, i in h.frame.elements {
+		if e.info.id == el.info.id {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		return 1
+	}
+	graphic_of :: proc(h: ^Host, id: dagda.Object_Id) -> (Graphic, bool) {
+		for g in h.app.graphics {
+			if g.id == id {
+				return g, true
+			}
+		}
+		return {}, false
+	}
+	painted: [SHADOW_BATCH_MAX * 4]sdl.Rect
+	np := 0
+	g0, has0 := graphic_of(h, el.info.id)
+	painted[np] = painted_px(h, el, g0, has0, sx, sy)
+	np += 1
+	n := 1
+	scan: for j in idx + 1 ..< len(h.frame.elements) {
+		if n >= len(items) || np >= len(painted) {
+			break
+		}
+		e := h.frame.elements[j]
+		#partial switch e.kind {
+		case .Rectangle, .Ellipse, .Line, .Image, .Path:
+		case:
+			break scan // other kinds paint text, focus rings or chrome
+		}
+		if e.has_clip || e.zoomed || e.window_overlay {
+			break
+		}
+		g, has := graphic_of(h, e.info.id)
+		if has && g.shadow.color.a > 0 && dagda.shadow_valid(g.shadow) && shadow_kind_paints(e.kind) {
+			b := scale_frect({e.bounds.x, e.bounds.y, e.bounds.width, e.bounds.height}, sx, sy)
+			if b.w > 0 && b.h > 0 {
+				job, jok := shadow_graphic_job(h, e, b, g, sx, sy, dagda.rotation_of(h.frame, e.info.id), 1)
+				if !jok {
+					break
+				}
+				if reg, rok := shadow_region(job.shape, job.s, job.kx, job.ky, job.opacity, job.clip, job.id); rok {
+					for p in painted[:np] {
+						if rect_overlaps(p, reg.bx0, reg.by0, reg.bx1, reg.by1) {
+							break scan
+						}
+					}
+					items[n] = {job, reg}
+					n += 1
+				}
+			}
+		}
+		painted[np] = painted_px(h, e, g, has, sx, sy)
+		np += 1
+	}
+	return n
 }
 
 // popup_shadow_draw paints Palette.popup_shadow beneath a host popup whose
