@@ -1047,7 +1047,7 @@ keytips_draw :: proc(h: ^Host, scale_x, scale_y: f32) {
 	vp_w := h.viewport.width > 0 ? h.viewport.width : 960
 	vp_h := h.viewport.height > 0 ? h.viewport.height : 540
 
-	for kt in h.app.key_tips {
+	for kt, kt_index in h.app.key_tips {
 		if kt.level != h.keytips.level || !keytip_target_enabled(h, kt) {
 			continue
 		}
@@ -1085,13 +1085,23 @@ keytips_draw :: proc(h: ^Host, scale_x, scale_y: f32) {
 		by := clamp(el.bounds.y + el.bounds.height - badge_h * 0.65, 2, max(vp_h - badge_h - 2, 2))
 
 		rect_px := scale_frect({x = bx, y = by, w = bw, h = badge_h}, scale_x, scale_y)
+		badge := dagda.Rect{bx, by, bw, badge_h}
+		tx := bx + (bw - tw) * 0.5
+		ty := by + (badge_h - badge_font_px) * 0.5
+		// #313: a popup surface paints the badge, with the chrome text and
+		// border colours; without one it keeps the highlight colours.
+		if chrome_surface_fill(h, .Popup, .Keytip, kt_index, badge, scale_x, scale_y, win_clip) {
+			sdl.SetRenderDrawColor(r, ch.popup_border.r, ch.popup_border.g, ch.popup_border.b, ch.popup_border.a)
+			sdl.RenderRect(r, &rect_px)
+			chrome_note_text(h, .Popup, "keytip", el.info.id, rem_text, badge, {tx, ty, tw, badge_font_px}, badge_font_px, ch.text)
+			_ = font_draw_text(&h.font, r, rem_text, tx, ty, badge_font_px, ch.text, scale_x, scale_y)
+			continue
+		}
 		sdl.SetRenderDrawColor(r, ch.highlight.r, ch.highlight.g, ch.highlight.b, 245)
 		sdl.RenderFillRect(r, &rect_px)
 		sdl.SetRenderDrawColor(r, ch.highlight_text.r, ch.highlight_text.g, ch.highlight_text.b, 220)
 		sdl.RenderRect(r, &rect_px)
 
-		tx := bx + (bw - tw) * 0.5
-		ty := by + (badge_h - badge_font_px) * 0.5
 		_ = font_draw_text(&h.font, r, rem_text, tx, ty, badge_font_px, ch.highlight_text, scale_x, scale_y)
 	}
 }

@@ -196,7 +196,7 @@ dropdown_option_choosable :: proc(e: ^dagda.Dropdown_Entry, index: int) -> bool 
 	return !e.disabled && index >= 0 && index < len(e.options) && !e.options[index].disabled
 }
 
-@(private = "file")
+@(private = "package")
 dropdown_open_entry :: proc(h: ^Host) -> (^dagda.Dropdown_Entry, bool) {
 	if h.popup.kind != .Dropdown {
 		return nil, false
@@ -754,8 +754,11 @@ dropdown_draw_popup :: proc(h: ^Host, scale_x, scale_y: f32) {
 	defer sdl.SetRenderClipRect(r, nil)
 
 	ch := host_chrome(h)
-	sdl.SetRenderDrawColor(r, ch.popup.r, ch.popup.g, ch.popup.b, ch.popup.a)
-	sdl.RenderFillRect(r, &popup_px)
+	popup_surface := chrome_surface_fill(h, .Popup, .Dropdown, 0, popup, scale_x, scale_y, clip) // #313
+	if !popup_surface {
+		sdl.SetRenderDrawColor(r, ch.popup.r, ch.popup.g, ch.popup.b, ch.popup.a)
+		sdl.RenderFillRect(r, &popup_px)
+	}
 	sel, has_sel := e.selected.?
 	for o, i in e.options {
 		row := dropdown_row_rect(h, popup, rows, i)
@@ -764,10 +767,14 @@ dropdown_draw_popup :: proc(h: ^Host, scale_x, scale_y: f32) {
 		}
 		choosable := dropdown_option_choosable(e, i)
 		highlighted := choosable && h.popup.has_highlighted && h.popup.highlighted == i
+		row_surface := false
 		if highlighted {
-			row_px := scale_frect({row.x, row.y, row.width, row.height}, scale_x, scale_y)
-			sdl.SetRenderDrawColor(r, ch.highlight.r, ch.highlight.g, ch.highlight.b, ch.highlight.a)
-			sdl.RenderFillRect(r, &row_px)
+			row_surface = chrome_surface_fill(h, .Highlight, .Dropdown_Row, 0, row, scale_x, scale_y, clip) // #313
+			if !row_surface {
+				row_px := scale_frect({row.x, row.y, row.width, row.height}, scale_x, scale_y)
+				sdl.SetRenderDrawColor(r, ch.highlight.r, ch.highlight.g, ch.highlight.b, ch.highlight.a)
+				sdl.RenderFillRect(r, &row_px)
+			}
 		}
 		if has_sel && sel == o.info.id {
 			mark := scale_frect({row.x + 4, row.y + 7, 3, row.height - 14}, scale_x, scale_y)
@@ -778,7 +785,12 @@ dropdown_draw_popup :: proc(h: ^Host, scale_x, scale_y: f32) {
 		tx := row.x + lm.pad_x
 		ty := row.y + (row.height - lm.font_px) * 0.5
 		color := choosable ? (highlighted ? ch.highlight_text : ch.text) : ch.inert_text
-		menu_draw_fitted_label(&h.font, r, o.text, tx, ty, max(row.x + row.width - lm.pad_x - tx, 0), color, scale_x, scale_y, &clip, px = lm.font_px, face = lm.face)
+		label_w := max(row.x + row.width - lm.pad_x - tx, 0)
+		if choosable && (row_surface || (!highlighted && popup_surface)) {
+			chrome_note_text(h, highlighted ? .Highlight : .Popup, "dropdown.option", o.info.id, o.text,
+				highlighted ? row : popup, chrome_text_rect(h, o.text, tx, ty, label_w, lm.font_px, lm.face), lm.font_px, color)
+		}
+		menu_draw_fitted_label(&h.font, r, o.text, tx, ty, label_w, color, scale_x, scale_y, &clip, px = lm.font_px, face = lm.face)
 	}
 	sdl.SetRenderDrawColor(r, ch.popup_border.r, ch.popup_border.g, ch.popup_border.b, ch.popup_border.a)
 	sdl.RenderRect(r, &popup_px)

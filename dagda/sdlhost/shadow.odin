@@ -1276,9 +1276,16 @@ shadow_batch_scan :: proc(h: ^Host, el: dagda.Resolved_Element, sx, sy: f32, ite
 
 // popup_shadow_draw paints Palette.popup_shadow beneath a host popup whose
 // rectangle is rect (logical points), cut off at the window edge (win_clip).
+// A chrome popup surface that sets its own shadow replaces it (#313).
 @(private = "package")
 popup_shadow_draw :: proc(h: ^Host, rect: dagda.Rect, win_clip: sdl.Rect, scale_x, scale_y: f32, slot: Shadow_Popup_Slot, level: int = 0) {
 	s, has := host_palette(h).popup_shadow.?
+	if slot != .Spelling {
+		// #313: the popup surface's own shadow (the spelling menu keeps its flat look).
+		if own, paints, overrides := chrome_popup_shadow_override(h); overrides {
+			s, has = own, paints
+		}
+	}
 	if !has || !dagda.shadow_valid(s) || rect.width <= 0 || rect.height <= 0 {
 		return
 	}
