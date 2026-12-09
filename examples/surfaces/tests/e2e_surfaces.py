@@ -8,7 +8,10 @@ is available (cocoa/metal on macOS, offscreen/opengl elsewhere), at 1x
 and 2x. The image row is a nine-slice skin button captured normal,
 hover, pressed, disabled and toggled on, and a tiled image ellipse.
 The bottom row is a shape with a hard surface shadow; the raised button's
-shadow shrinks while pressed.
+shadow shrinks while pressed. Beside it, a bevelled rounded rectangle, a
+bevelled triangle path and a rotated bevelled ellipse have anti-aliased
+edges (coverage in the CPU raster), and GPU parity includes those edge
+pixels and the image ellipse's.
 """
 
 import json
@@ -72,6 +75,16 @@ SHADOW_EXACT = (
     (118, 322, 123, 338),
     (210, 160, 270, 166),
 )
+
+# Anti-aliased surface edges: the whole box of each shape, edges included,
+# is painted by the CPU raster and must match software exactly on a GPU.
+EDGE_BOXES = (
+    (149, 305, 271, 363),  # rect.round_bevel, rounded and bevelled
+    (289, 305, 361, 363),  # path.bevel, a bevelled triangle
+    (370, 297, 470, 371),  # ellipse.rotated, rotated 20 degrees
+    (249, 15, 371, 97),    # path.grad
+)
+EDGE_LIGHT = (220, 255, 240)
 
 
 def read_png_rgb(path: Path):
@@ -228,6 +241,35 @@ def check_gallery(buf, w, h, scale):
     sx, sy = at(240, 162, scale)
     under = pixel(buf, w, sx, sy)
     assert lum(under) < lum(SHEET), f"raised shadow at ({sx},{sy}) scale {scale}: {under}"
+    check_edges(buf, w, scale)
+
+
+def blend_of(a, b, got):
+    """True when got lies strictly between colours a and b on every channel
+    that differs (a partly covered edge pixel)."""
+    if got in (a, b):
+        return False
+    return all(min(x, y) <= g <= max(x, y) for x, y, g in zip(a, b, got))
+
+
+def check_edges(buf, w, scale):
+    # Rounded bevelled rectangle: the straight left side is whole pixels of
+    # the light band; the top-left corner's 45-degree pixel is a blend of
+    # the band and the sheet, not a stair step.
+    assert pixel(buf, w, 150 * scale, 334 * scale) == EDGE_LIGHT, pixel(buf, w, 150 * scale, 334 * scale)
+    k = int((150 + 14 * (1 - 0.7071)) * scale), int((306 + 14 * (1 - 0.7071)) * scale)
+    assert blend_of(SHEET, EDGE_LIGHT, pixel(buf, w, *k)), (scale, k, pixel(buf, w, *k))
+    # Partial pixels along each curved or slanted edge: count the distinct
+    # colours in a strip across the ellipse's top-left quarter of the
+    # rotated ellipse and along the triangle's left side.
+    for box, label in (((380, 312, 410, 336), "rotated ellipse"), ((292, 310, 324, 360), "triangle")):
+        x0, y0, x1, y1 = (v * scale for v in box)
+        colours = {pixel(buf, w, x, y) for y in range(y0, y1) for x in range(x0, x1)}
+        assert len(colours) >= 12, f"{label} {scale}x: {len(colours)} colours, edges look hard"
+    # The image ellipse's rim mixes tile and sheet colours.
+    x0, y0 = 384 * scale, 16 * scale
+    colours = {pixel(buf, w, x, y) for y in range(y0, y0 + 20 * scale) for x in range(x0, x0 + 20 * scale)}
+    assert len(colours) >= 12, f"image ellipse {scale}x: {len(colours)} colours"
 
 
 def check_tree(doc):
@@ -276,6 +318,9 @@ def check_tree(doc):
     assert rect["surface"]["shadow"]["offset"] == {"x": 8, "y": 8}, rect["surface"]
     assert rect["drawn"] == rect["bounds"]
     assert "shadow" not in els["rect.bevel"], els["rect.bevel"]
+    for role in ("rect.round_bevel", "path.bevel", "ellipse.rotated"):
+        surf = els[role]["surface"]
+        assert surf["bevel"]["width"] == 4 and "gradient" in surf, (role, surf)
 
 
 def assert_regions(label, buf, w, other, ow, scale, regions):
@@ -337,10 +382,11 @@ def main():
 def gpu_regions(scale):
     """Logical regions every pixel of which a CPU raster paints: the
     bevelled rectangle, the image ellipse's box, the image buttons clear
-    of their labels and the shadow strips. Glyphs and anti-aliased
-    contours are blended by each renderer's own arithmetic (#300, #319)
-    and are left out."""
-    regions = [(16, 16, 112, 80), (384, 16, 464, 96), *SHADOW_EXACT]
+    of their labels, the shadow strips and the edge shapes. A surface's
+    own anti-aliased edge is CPU coverage composited exactly, so it is in;
+    glyphs and #300 flat contours are blended by each renderer's own
+    arithmetic (#319) and are left out."""
+    regions = [(16, 16, 112, 80), (383, 15, 465, 97), *SHADOW_EXACT, *EDGE_BOXES]
     for x0 in SKIN_XS:
         regions += [
             (x0, SKIN_Y, x0 + 140, SKIN_Y + 10),

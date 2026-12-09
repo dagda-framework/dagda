@@ -1420,7 +1420,7 @@ host_rebuild_frame :: proc(h: ^Host) -> bool {
 	h.frame_serial += 1
 	perf_finish_build(h, resolver_start - builder_start, resolve_end - resolver_start)
 	host_sync_driver_frame(h) // bumps frame_gen
-	host_refresh_surface_reports(h)
+	host_index_surface_reports(h)
 	a11y_sync(h)
 	host_report_composition(h, host_active_composition(h))
 	h.needs_redraw = true

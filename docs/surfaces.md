@@ -46,6 +46,30 @@ A flat colour uses the existing fill, including its anti-aliased edge.
 A gradient, an image or a bevel is rasterized in device pixels, so a
 software renderer and a GPU renderer match at 1× and 2×.
 
+### Edges
+
+A rasterized surface has anti-aliased edges too. Each edge pixel's alpha
+is the fraction of the pixel inside the shape, and that pixel is
+composited with the exact read-back blend, so its colour is the same on
+every renderer, edges included. Interior pixels cost one shape test.
+
+- An unrotated rounded rectangle or ellipse samples its contour as the
+  flat fill does (exact across, 16 lines down each pixel), so a gradient
+  or image face has the same edge as the same shape in a flat colour. The
+  inner edge of a bevel is smoothed the same way.
+- A path is sampled the same way against its polygon, rotated or not.
+- A rotated rectangle, rounded rectangle or ellipse samples an 8 × 8 grid
+  in each pixel its outline crosses, for the outer edge and the bevel's
+  inner edge.
+- An unrotated rectangle with square corners keeps whole pixels, as a flat
+  rectangle does: strips meet without seams, and bounds on whole pixels
+  have no partial pixel.
+
+An opaque face with an anti-aliased edge is blitted as a cached texture,
+and only the rectangles around its edge pixels are read back. On a path,
+the bevel band's inner edge (its distance from the nearest side) stays
+whole pixels.
+
 ## Images
 
 `Surface.image` paints an image from `App.images` over the colour and
