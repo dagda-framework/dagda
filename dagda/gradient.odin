@@ -147,3 +147,28 @@ gradient_sample_stops :: proc(stops: []Gradient_Stop, t: f32) -> Color {
 	}
 	return stops[n - 1].color
 }
+
+// gradient_normalize clamps stop positions into [0, 1] and stably sorts them
+// by position. The returned gradient borrows out[:n]. It fails when g is not
+// valid or out is shorter than g.stops, and it does not write the app's slice.
+gradient_normalize :: proc(g: Gradient, out: []Gradient_Stop) -> (Gradient, bool) {
+	if !gradient_valid(g) || len(g.stops) > len(out) {
+		return {}, false
+	}
+	n := len(g.stops)
+	for i in 0 ..< n {
+		out[i] = {position = clamp(g.stops[i].position, 0, 1), color = g.stops[i].color}
+	}
+	for i in 1 ..< n {
+		key := out[i]
+		k := i - 1
+		for k >= 0 && out[k].position > key.position {
+			out[k + 1] = out[k]
+			k -= 1
+		}
+		out[k + 1] = key
+	}
+	ng := g
+	ng.stops = out[:n]
+	return ng, true
+}

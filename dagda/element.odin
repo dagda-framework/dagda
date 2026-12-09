@@ -201,7 +201,11 @@ Frame :: struct {
 	// Opt-in per-ID declaration sites (see source_location_of in source.odin).
 	// Borrowed, not owned, and present only in DAGDA_SOURCE_LOCATIONS builds:
 	// release Frames carry it as a zero-sized type (no storage, no lookup).
-	source_locations: Source_Locations_Table
+	source_locations: Source_Locations_Table,
+	// Active surface state (#312). Borrowed, not owned: the host fills it
+	// and frame_destroy does not free it. Empty when no element sets a
+	// surface or a pressed offset.
+	surface_reports: []Surface_Report,
 }
 
 // element_disabled reports whether an element definition resolves disabled:

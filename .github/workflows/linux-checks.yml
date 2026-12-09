@@ -748,6 +748,7 @@ jobs:
           SDL_VIDEODRIVER=dummy python3 examples/dashed-strokes/tests/e2e_dashed_strokes.py
           SDL_VIDEODRIVER=offscreen python3 examples/dashed-strokes/tests/e2e_dashed_strokes.py
           python3 examples/gradients/tests/e2e_gradients.py
+          python3 examples/surfaces/tests/e2e_surfaces.py
           python3 examples/text-on-path/tests/e2e_text_on_path.py
           SDL_VIDEODRIVER=dummy python3 examples/canvas-wheel/tests/e2e_canvas_wheel.py
           SDL_VIDEODRIVER=offscreen python3 examples/canvas-wheel/tests/e2e_canvas_wheel.py

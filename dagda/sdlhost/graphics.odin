@@ -21,8 +21,12 @@ Graphic :: struct {
 	// direction for .Line). Both must be > 0 and finite to dash; any other
 	// value (zero, negative, NaN, Inf) keeps the solid stroke. Consumers
 	// using positional Graphic literals must append two trailing zero
-	// values (or switch to named fields); named literals are unaffected.
+	// values and a trailing nil for surface (or switch to named fields);
+	// named literals are unaffected.
 	dash_length, dash_gap: f32,
+	// Optional surface fill (#312). Nil keeps fill and any element gradient.
+	// Lines and images ignore it. A set surface replaces both.
+	surface: Maybe(dagda.Surface),
 }
 
 // --- Dashed strokes (#240) -------------------------------------------------
@@ -805,6 +809,16 @@ graphic_draw :: proc(h: ^Host, el: dagda.Resolved_Element, b: sdl.FRect, sx, sy:
 		}
 		return
 	}
+	// A flat surface replaces fill and any element gradient before the clip
+	// is chosen, so the existing anti-aliased contour still applies. A
+	// gradient or bevel is rasterized later and uses the pixel-centre clip.
+	surf, has_surf := g.surface.?
+	shape_surf := has_surf && (el.kind == .Rectangle || el.kind == .Ellipse || el.kind == .Path)
+	surf_raster := shape_surf && dagda.surface_needs_raster(surf)
+	if shape_surf && !surf_raster {
+		g.fill = transition_scale_color_alpha(surf.color, opacity)
+		has_grad = false
+	}
 	// Bound raster work to visible pixels; expand clip to rotated AABB when rotated.
 	clip_box := b
 	if angle != 0 {
@@ -815,7 +829,7 @@ graphic_draw :: proc(h: ^Host, el: dagda.Resolved_Element, b: sdl.FRect, sx, sy:
 	// to every pixel the bounds touch, so a sliver less than half a pixel
 	// wide still gets its share. Everything else keeps the pixel-centre
 	// rule, and every shape stays inside the parent clip below.
-	aa_contour := angle == 0 && !has_grad && el.kind != .Line && el.kind != .Path &&
+	aa_contour := angle == 0 && !has_grad && !surf_raster && el.kind != .Line && el.kind != .Path &&
 		(el.kind == .Ellipse || g.corner_radius > 0 || (g.stroke.a > 0 && g.stroke_width > 0))
 	clip_of := aa_contour ? canvas_outer_rect : canvas_clip_rect
 	clip := intersect_sdl_rect(clip_of(clip_box), clip_of({0,0,h.viewport.width*sx,h.viewport.height*sy}))
@@ -838,6 +852,38 @@ graphic_draw :: proc(h: ^Host, el: dagda.Resolved_Element, b: sdl.FRect, sx, sy:
 			draw_line(r, b, g, scale*sx, scale*sy, angle)
 		}
 		return
+	}
+	if surf_raster {
+		path_pts: []dagda.Point
+		ok_pts := el.kind != .Path
+		if el.kind == .Path {
+			path_pts, ok_pts = path_points_for(h, el.info.id)
+		}
+		painted := false
+		if ok_pts {
+			painted = draw_surface_fill(h, el, b, surf, g.corner_radius, path_pts, scale*sx, scale*sy, angle, opacity, clip)
+		}
+		if painted {
+			if g.stroke.a > 0 && g.stroke_width > 0 {
+				g_stroke := g
+				g_stroke.fill = {}
+				if el.kind == .Path {
+					draw_path_stroke(r, b, g_stroke, path_pts, scale*sx, scale*sy, angle)
+				} else if angle != 0 {
+					if el.kind == .Ellipse {
+						draw_rotated_ellipse(r, b, g_stroke, scale*sx, scale*sy, angle)
+					} else {
+						draw_rotated_rect(r, b, g_stroke, scale*sx, scale*sy, angle)
+					}
+				} else {
+					draw_contour(r, b, g_stroke, el.kind == .Ellipse, scale*sx, scale*sy, clip)
+				}
+			}
+			return
+		}
+		// The raster could not run. Paint the colour instead.
+		g.fill = transition_scale_color_alpha(surf.color, opacity)
+		has_grad = false
 	}
 	if el.kind == .Path {
 		path_pts, has_pts := path_points_for(h, el.info.id)

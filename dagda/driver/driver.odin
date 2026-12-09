@@ -364,12 +364,10 @@ write_color_picker :: proc(b: ^strings.Builder, frame: dagda.Frame, el: dagda.Re
 // write_gradient adds "fill":{"kind":"linear"|"radial",...,"stops":[...]}
 // when the frame carries a resolved gradient for this element (#264). Elements
 // without a gradient omit the key, so existing inspect consumers see no change.
-write_gradient :: proc(b: ^strings.Builder, frame: dagda.Frame, el: dagda.Resolved_Element) {
-	g, ok := dagda.gradient_of(frame, el.info.id)
-	if !ok {
-		return
-	}
-	strings.write_string(b, ",\"fill\":{\"kind\":")
+// write_gradient_value writes a gradient object. Stops are written in the
+// order given, which for a resolved element gradient is already normalised.
+write_gradient_value :: proc(b: ^strings.Builder, g: dagda.Gradient) {
+	strings.write_string(b, "{\"kind\":")
 	switch g.kind {
 	case .Linear:
 		write_json_string(b, "linear")
@@ -405,6 +403,59 @@ write_gradient :: proc(b: ^strings.Builder, frame: dagda.Frame, el: dagda.Resolv
 		strings.write_string(b, "]}")
 	}
 	strings.write_string(b, "]}")
+}
+
+write_gradient :: proc(b: ^strings.Builder, frame: dagda.Frame, el: dagda.Resolved_Element) {
+	g, ok := dagda.gradient_of(frame, el.info.id)
+	if !ok {
+		return
+	}
+	strings.write_string(b, ",\"fill\":")
+	write_gradient_value(b, g)
+}
+
+// write_surface adds "surface":{"state", ...} when the frame carries a
+// surface report for this element (#312). The key is omitted otherwise, so
+// an app that sets no surface keeps its previous inspect JSON. pressed_offset
+// is present only while that offset is applied. color, gradient and bevel
+// are present when this state has a surface of its own.
+write_surface :: proc(b: ^strings.Builder, frame: dagda.Frame, el: dagda.Resolved_Element) {
+	rep, ok := dagda.surface_report_of(frame, el.info.id)
+	if !ok {
+		return
+	}
+	strings.write_string(b, ",\"surface\":{\"state\":")
+	write_json_string(b, dagda.surface_state_name(rep.state))
+	if p, has := rep.pressed_offset.?; has {
+		strings.write_string(b, ",\"pressed_offset\":{\"x\":")
+		write_f32_exact(b, p.x)
+		strings.write_string(b, ",\"y\":")
+		write_f32_exact(b, p.y)
+		strings.write_byte(b, '}')
+	}
+	if rep.has_surface {
+		strings.write_string(b, ",\"color\":")
+		write_rgba(b, rep.surface.color)
+		stops: [dagda.SURFACE_MAX_STOPS]dagda.Gradient_Stop
+		if g, has_g := rep.surface.gradient.?; has_g {
+			if ng, ok_n := dagda.gradient_normalize(g, stops[:]); ok_n {
+				strings.write_string(b, ",\"gradient\":")
+				write_gradient_value(b, ng)
+			}
+		}
+		if bev, has_b := dagda.surface_bevel(rep.surface); has_b {
+			strings.write_string(b, ",\"bevel\":{\"kind\":")
+			write_json_string(b, bev.kind == .Inset ? "inset" : "raised")
+			strings.write_string(b, ",\"width\":")
+			write_f32_exact(b, bev.width)
+			strings.write_string(b, ",\"light\":")
+			write_rgba(b, bev.light)
+			strings.write_string(b, ",\"dark\":")
+			write_rgba(b, bev.dark)
+			strings.write_byte(b, '}')
+		}
+	}
+	strings.write_byte(b, '}')
 }
 
 // write_rgba writes {"r","g","b","a"} for c.
@@ -631,6 +682,7 @@ write_resolved_element :: proc(b: ^strings.Builder, frame: dagda.Frame, el: dagd
 	}
 	write_gradient(b, frame, el)
 	write_text_path(b, frame, el)
+	write_surface(b, frame, el)
 	strings.write_string(b, ",\"actions\":[")
 	first := true
 	if .Activate in el.actions {

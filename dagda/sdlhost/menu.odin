@@ -1021,6 +1021,8 @@ menu_handle_mouse_event :: proc(h: ^Host, ev: ^sdl.Event) -> (consumed: bool, ne
 // and all menu/context-menu items (with actual bounds when open and zero bounds
 // when closed) without turning them into Tab stops or canvas elements.
 host_driver_frame :: proc(h: ^Host) -> ^dagda.Frame {
+	// Hover and press change the active surface without a rebuild.
+	host_refresh_surface_reports(h)
 	if len(h.app.menus) == 0 && len(h.app.context_menus) == 0 && len(h.dropdown_entries) == 0 && len(h.color_entries) == 0 && !spell_menu_active(h) {
 		return &h.frame
 	}
@@ -1378,6 +1380,7 @@ host_sync_driver_frame :: proc(h: ^Host) {
 		rotations      = h.frame.rotations,
 		gradients      = h.frame.gradients,
 		text_paths     = h.frame.text_paths,
+		surface_reports = h.frame.surface_reports,
 		spelling       = h.frame.spelling,
 	}
 	// Dev source metadata follows the projected frame (#168): menu/dropdown/

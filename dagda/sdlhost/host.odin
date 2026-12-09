@@ -1111,6 +1111,10 @@ Host :: struct {
 	observed_display: Display_Id,
 	display_sim:      ^Display_Sim_State,
 	own_display_sim:  Display_Sim_State,
+	// Surface reports and the bevel/gradient texture cache (#312). The
+	// frame borrows surface_reports; this array owns it.
+	surface_reports: [dynamic]dagda.Surface_Report,
+	surface_cache:   Surface_Cache,
 }
 
 @(private="package")
@@ -1400,6 +1404,7 @@ host_rebuild_frame :: proc(h: ^Host) -> bool {
 	h.frame_serial += 1
 	perf_finish_build(h, resolver_start - builder_start, resolve_end - resolver_start)
 	host_sync_driver_frame(h) // bumps frame_gen
+	host_refresh_surface_reports(h)
 	a11y_sync(h)
 	host_report_composition(h, host_active_composition(h))
 	h.needs_redraw = true
@@ -4222,6 +4227,7 @@ host_destroy_window_resources :: proc(h: ^Host) {
 	delete(h.rotations)
 	delete(h.gradients)
 	delete(h.gradient_stops)
+	delete(h.surface_reports)
 	delete(h.text_paths)
 	delete(h.color_swatches)
 	delete(h.color_entries)
@@ -4255,6 +4261,7 @@ host_destroy_window_resources :: proc(h: ^Host) {
 	font_destroy_textures(&h.font)
 	destroy_image_cache(h)
 	gradient_cache_destroy(&h.gradient_cache)
+	surface_cache_destroy(&h.surface_cache)
 	text_path_cache_destroy(&h.text_path_cache)
 	if h.renderer != nil {
 		sdl.DestroyRenderer(h.renderer)
