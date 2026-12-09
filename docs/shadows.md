@@ -123,7 +123,19 @@ at 1× and 2×. Two `--snap` runs of the same state are byte-identical.
   the frame without the shadow).
 - Every frame a shadow is composited by reading the backbuffer under it
   back, as translucent gradients are. On a GPU renderer that read-back is a
-  synchronisation point.
+  synchronisation point, so the host keeps them few:
+  - one read-back per shadow (pixels under an opaque fill are skipped in
+    the blend, not split into separate read-backs), blended through exact
+    lookup tables and uploaded through one reused streaming texture;
+  - a run of sibling canvas shadows shares one read-back when no later
+    shadow falls on anything drawn earlier in the run (so the pixels are
+    exactly those of compositing each shadow just before its element).
+    Cards spaced apart batch into one read-back; cards whose shadows fall
+    on their neighbours still need one each.
+- Many cards (`test_shadow_many_cards_bench`, 2× output 2880 × 1800,
+  everything cached, median frame): with 30 cards spaced apart, about 8.8
+  ms on Metal against 8.4 ms with no shadows; with 30 cards whose shadows
+  overlap their neighbours, about 33 ms. See the table in the test's log.
 
 ## Example and tests
 
