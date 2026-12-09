@@ -1597,9 +1597,13 @@ menu_draw :: proc(h: ^Host, scale_x, scale_y: f32) {
 	m := menu_metrics(h)
 	// 1. Menu bar strip and titles.
 	if bar_visible {
-		bar := scale_frect({x = 0, y = 0, w = h.viewport.width, h = m.bar_h}, scale_x, scale_y)
-		sdl.SetRenderDrawColor(r, ch.bar.r, ch.bar.g, ch.bar.b, ch.bar.a)
-		sdl.RenderFillRect(r, &bar)
+		bar_rect := dagda.Rect{0, 0, h.viewport.width, m.bar_h}
+		bar_surface := chrome_surface_fill(h, .Bar, .Bar, 0, bar_rect, scale_x, scale_y, win_clip) // #313
+		if !bar_surface {
+			bar := scale_frect({x = 0, y = 0, w = h.viewport.width, h = m.bar_h}, scale_x, scale_y)
+			sdl.SetRenderDrawColor(r, ch.bar.r, ch.bar.g, ch.bar.b, ch.bar.a)
+			sdl.RenderFillRect(r, &bar)
+		}
 		border_y := scale_frect({x = 0, y = m.bar_h - 1, w = h.viewport.width, h = 1}, scale_x, scale_y)
 		sdl.SetRenderDrawColor(r, ch.bar_border.r, ch.bar_border.g, ch.bar_border.b, ch.bar_border.a)
 		sdl.RenderFillRect(r, &border_y)
@@ -1610,14 +1614,22 @@ menu_draw :: proc(h: ^Host, scale_x, scale_y: f32) {
 			tr_px := scale_frect({x = tr.x, y = tr.y, w = tr.width, h = tr.height}, scale_x, scale_y)
 			title_active := (h.menu.kind == .Menu_Bar && h.menu.menu_index == i) ||
 				(h.keytips.active && !menu_is_open(&h.menu) && h.keytips.bar_focus == i)
+			title_surface := false
 			if title_active {
-				sdl.SetRenderDrawColor(r, ch.title_open.r, ch.title_open.g, ch.title_open.b, ch.title_open.a)
-				sdl.RenderFillRect(r, &tr_px)
+				title_surface = chrome_surface_fill(h, .Highlight, .Title, 0, tr, scale_x, scale_y, win_clip) // #313
+				if !title_surface {
+					sdl.SetRenderDrawColor(r, ch.title_open.r, ch.title_open.g, ch.title_open.b, ch.title_open.a)
+					sdl.RenderFillRect(r, &tr_px)
+				}
 			}
 			tx := tr.x + m.title_pad_x
 			ty := tr.y + (tr.height - m.font_px) * 0.5
 			title_col := title_active ? ch.title_open_text : ch.title_text
 			disp, _, ul_byte, ul_len, _ := menu_parse_mnemonic_alloc(menu.text, menu_explicit_access_key(h, i), true)
+			if title_surface || (!title_active && bar_surface) {
+				chrome_note_text(h, title_active ? .Highlight : .Bar, "menu.title", 0, disp,
+					title_active ? tr : bar_rect, chrome_text_rect(h, disp, tx, ty, tr.x + tr.width - tx, m.font_px, m.face), m.font_px, title_col)
+			}
 			_ = font_draw_text_face(&h.font, r, disp, tx, ty, m.font_px, m.face, title_col, scale_x, scale_y)
 			if show_ul && ul_byte >= 0 && ul_len > 0 {
 				menu_draw_underline(&h.font, r, disp, tx, ty, ul_byte, ul_len, title_col, scale_x, scale_y, m.font_px, m.face)
@@ -1659,8 +1671,11 @@ menu_draw_level :: proc(h: ^Host, level: int, win_clip: sdl.Rect, scale_x, scale
 	popup_shadow_draw(h, popup, win_clip, scale_x, scale_y, level == 0 ? .Menu : .Submenu, level) // #310
 	sdl.SetRenderClipRect(r, &popup_clip)
 
-	sdl.SetRenderDrawColor(r, ch.popup.r, ch.popup.g, ch.popup.b, ch.popup.a)
-	sdl.RenderFillRect(r, &popup_px)
+	popup_surface := chrome_surface_fill(h, .Popup, .Menu, level, popup, scale_x, scale_y, popup_clip) // #313
+	if !popup_surface {
+		sdl.SetRenderDrawColor(r, ch.popup.r, ch.popup.g, ch.popup.b, ch.popup.a)
+		sdl.RenderFillRect(r, &popup_px)
+	}
 	if level == 0 {
 		menu_draw_top_separators(h, popup, scale_x, scale_y)
 	}
@@ -1672,9 +1687,13 @@ menu_draw_level :: proc(h: ^Host, level: int, win_clip: sdl.Rect, scale_x, scale
 		ir := menu_level_item_rect(h, level, popup, i)
 		ir_px := scale_frect({x = ir.x, y = ir.y, w = ir.width, h = ir.height}, scale_x, scale_y)
 		highlighted := item.enabled && hi == i
+		row_surface := false
 		if highlighted {
-			sdl.SetRenderDrawColor(r, ch.highlight.r, ch.highlight.g, ch.highlight.b, ch.highlight.a)
-			sdl.RenderFillRect(r, &ir_px)
+			row_surface = chrome_surface_fill(h, .Highlight, .Menu_Row, level, ir, scale_x, scale_y, popup_clip) // #313
+			if !row_surface {
+				sdl.SetRenderDrawColor(r, ch.highlight.r, ch.highlight.g, ch.highlight.b, ch.highlight.a)
+				sdl.RenderFillRect(r, &ir_px)
+			}
 		}
 		color := item.enabled ? (highlighted ? ch.highlight_text : ch.text) : ch.inert_text
 		is_submenu := menu_item_is_submenu(h, item.info.id)
@@ -1690,6 +1709,12 @@ menu_draw_level :: proc(h: ^Host, level: int, win_clip: sdl.Rect, scale_x, scale
 		}
 		tx := ir.x + m.item_pad_x - 2 + gutter
 		ty := ir.y + (ir.height - m.font_px) * 0.5
+		inert := !item.enabled || (is_submenu && !menu_item_opens(h, level, item.info.id))
+		if !inert && (row_surface || (!highlighted && popup_surface)) {
+			label_right := popup.x + popup.width - m.item_pad_x - (is_submenu ? m.arrow_col : 0)
+			chrome_note_text(h, highlighted ? .Highlight : .Popup, "menu.item", item.info.id, disp,
+				highlighted ? ir : popup, chrome_text_rect(h, disp, tx, ty, label_right - tx, m.font_px, m.face), m.font_px, color)
+		}
 		if is_submenu {
 			// A submenu row shows an arrow instead of a shortcut.
 			menu_draw_submenu_arrow(r, ir, color, scale_x, scale_y, m.item_pad_x, m.arrow_w, m.arrow_h)

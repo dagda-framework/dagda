@@ -686,6 +686,14 @@ jobs:
           SDL_VIDEODRIVER=dummy python3 examples/themed-chrome/tests/e2e_themed_chrome.py
           SDL_VIDEODRIVER=offscreen python3 examples/themed-chrome/tests/e2e_themed_chrome.py
 
+      - name: Run the chrome surfaces acceptance test (#313)
+        env:
+          SDL_AUDIODRIVER: dummy
+        run: |
+          ./scripts/odin.sh check examples/chrome-surfaces -collection:dagda=. -target:darwin_arm64
+          ./scripts/odin.sh check examples/chrome-surfaces -collection:dagda=. -target:windows_amd64
+          SDL_VIDEODRIVER=dummy python3 examples/chrome-surfaces/tests/e2e_chrome_surfaces.py
+
       - name: Run the slide sorter viewport acceptance test
         env:
           SDL_AUDIODRIVER: dummy

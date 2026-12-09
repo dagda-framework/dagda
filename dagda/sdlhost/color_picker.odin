@@ -212,7 +212,7 @@ color_picker_find :: proc(h: ^Host, id: dagda.Object_Id) -> (^dagda.Color_Picker
 	return nil, false
 }
 
-@(private = "file")
+@(private = "package")
 color_open_entry :: proc(h: ^Host) -> (^dagda.Color_Picker_Entry, bool) {
 	if h.popup.kind != .Color {
 		return nil, false
@@ -1004,7 +1004,10 @@ color_picker_draw_popup :: proc(h: ^Host, scale_x, scale_y: f32) {
 	sdl.SetRenderClipRect(r, &win_clip)
 	defer sdl.SetRenderClipRect(r, nil)
 	ch := host_chrome(h)
-	fill(r, popup, ch.popup, scale_x, scale_y)
+	popup_surface := chrome_surface_fill(h, .Popup, .Color_Picker, 0, popup, scale_x, scale_y, chrome_rect_px_clip(popup, scale_x, scale_y, win_clip)) // #313
+	if !popup_surface {
+		fill(r, popup, ch.popup, scale_x, scale_y)
+	}
 
 	if !h.color_popup.custom {
 		value, has_value := e.value.?
@@ -1023,10 +1026,21 @@ color_picker_draw_popup :: proc(h: ^Host, scale_x, scale_y: f32) {
 		if e.kind == .Full {
 			more := color_item_rect(h, e, popup, len(e.swatches))
 			more_hi := h.popup.has_highlighted && h.popup.highlighted == len(e.swatches)
+			more_surface := false
 			if more_hi {
-				fill(r, more, ch.highlight, scale_x, scale_y)
+				more_surface = chrome_surface_fill(h, .Highlight, .Color_Row, 0, more, scale_x, scale_y, chrome_rect_px_clip(popup, scale_x, scale_y, win_clip)) // #313
+				if !more_surface {
+					fill(r, more, ch.highlight, scale_x, scale_y)
+				}
 			}
-			_ = font_draw_text(&h.font, r, "More colours...", more.x + CONTROL_POPUP_PAD_X - 4, more.y + (more.height - CONTROL_POPUP_FONT_PX) * 0.5, CONTROL_POPUP_FONT_PX, more_hi ? ch.highlight_text : ch.text, scale_x, scale_y)
+			more_x := more.x + CONTROL_POPUP_PAD_X - 4
+			more_y := more.y + (more.height - CONTROL_POPUP_FONT_PX) * 0.5
+			more_col := more_hi ? ch.highlight_text : ch.text
+			if more_surface || (!more_hi && popup_surface) {
+				chrome_note_text(h, more_hi ? .Highlight : .Popup, "color.more", 0, "More colours...", more_hi ? more : popup,
+					chrome_text_rect(h, "More colours...", more_x, more_y, more.width, CONTROL_POPUP_FONT_PX), CONTROL_POPUP_FONT_PX, more_col)
+			}
+			_ = font_draw_text(&h.font, r, "More colours...", more_x, more_y, CONTROL_POPUP_FONT_PX, more_col, scale_x, scale_y)
 		}
 	} else {
 		// Preview: the committed value (left) beside the draft (right).

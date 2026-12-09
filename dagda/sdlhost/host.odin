@@ -1117,6 +1117,9 @@ Host :: struct {
 	// Surface reports and the bevel/gradient texture cache (#312). The
 	// frame borrows surface_reports; this array owns it.
 	surface_reports: [dynamic]dagda.Surface_Report,
+	// Text painted on a chrome surface in the last frame (#313), for the
+	// final-frame audit. Empty unless the app sets a chrome surface.
+	chrome_text_notes: [dynamic]Chrome_Text_Note,
 	surface_cache:   Surface_Cache,
 	// How many entries at the front of shadows are canvas shadows from
 	// host_resolve_shadows; button surface shadows follow them (#312).
@@ -1593,6 +1596,7 @@ palette_over :: proc(top, base: dagda.Palette) -> dagda.Palette {
 	if top.popup_shadow != nil {
 		out.popup_shadow = top.popup_shadow // #310
 	}
+	chrome_surfaces_over(&out, top) // #313
 	return out
 }
 
@@ -1611,6 +1615,7 @@ host_palette :: proc(h: ^Host) -> dagda.Palette {
 host_draw :: proc(h: ^Host) {
 	r := h.renderer
 	shadow_frame_begin(&h.shadow_cache) // #310
+	clear(&h.chrome_text_notes) // #313
 	scale_x, scale_y := host_render_scale(h)
 	// Keep SDL's render scale at (1, 1) and scale geometry explicitly into
 	// physical output pixels so SDL_SetRenderClipRect / SDL_GetRenderClipRect
@@ -4242,6 +4247,7 @@ host_destroy_window_resources :: proc(h: ^Host) {
 	delete(h.gradient_stops)
 	delete(h.shadows)
 	delete(h.surface_reports)
+	delete(h.chrome_text_notes)
 	delete(h.text_paths)
 	delete(h.color_swatches)
 	delete(h.color_entries)
