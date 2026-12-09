@@ -358,6 +358,34 @@ font_init_ex :: proc(font: ^Font, use_system_fonts: bool) -> bool {
 	return true
 }
 
+// font_reload_system_primary loads the platform's current UI font as the
+// primary face of a font that was started from the system fonts, when the
+// desktop now names a different one (#307). Fonts from DAGDA_FONT and
+// deterministic (headless) fonts are left alone. Glyph, shaping and
+// paragraph caches are cleared by font_load_face; the fallback chain stays.
+font_reload_system_primary :: proc(font: ^Font) -> bool {
+	if font == nil || !font.loaded || !font.system_families || font.lib == nil {
+		return false
+	}
+	if v, ok := os.lookup_env("DAGDA_FONT", context.allocator); ok {
+		delete(v)
+		return false
+	}
+	sys, ok := platform_system_fonts()
+	if !ok {
+		return false
+	}
+	defer platform_font_list_destroy(&sys)
+	p := sys.primary
+	if len(p.path) == 0 {
+		return false
+	}
+	if p.path == font.font_path && font.face != nil && (p.face_index < 0 || c.long(font.face.face_index) == p.face_index) {
+		return false
+	}
+	return font_load_face(font, p.path, p.face_index, p.face_hint)
+}
+
 font_init_with_paths :: proc(font: ^Font, primary_path: string, fallback_paths: []string = nil) -> bool {
 	if FT_Init_FreeType(&font.lib) != 0 {
 		return false
