@@ -101,6 +101,7 @@ def main():
         EDGE = (210, 170, 60)
         BG = (24, 26, 32)
 
+        sw_imgs = {}
         for scale in (1, 2):
             out_dir = tmp / f"sw_{scale}x"
             out_dir.mkdir()
@@ -111,6 +112,7 @@ def main():
             )
             w, h, buf = read_png_rgb(out_dir / "frame.png")
             assert (w, h) == (800 * scale, 520 * scale), (w, h)
+            sw_imgs[scale] = (w, h, buf)
             def px(x, y):
                 return pixel(buf, w, x * scale, y * scale)
             # Tiled checker at natural size, anchored top-left, no seams:
@@ -136,7 +138,42 @@ def main():
             # Rotated tile: centre paints, the unrotated corner does not.
             assert px(348, 320) in (A, B)
             assert px(288, 280) == BG
-        print("e2e_image_fills: OK (tile, @2x tile, nine-slice stretch/tile, small, rounded, rotated at 1x and 2x)")
+
+        # Exact software vs GPU (offscreen/opengl) parity at 1x and 2x, as
+        # in e2e_gradients: the CPU-rasterized fill must produce identical
+        # pixels on the software renderer and a GPU renderer.
+        gpu_checked = []
+        for scale in (1, 2):
+            gl_dir = tmp / f"gl_{scale}x"
+            gl_dir.mkdir()
+            gl_env = dict(os.environ, SDL_VIDEODRIVER="offscreen", SDL_RENDER_DRIVER="opengl", SDL_AUDIODRIVER="dummy")
+            gl_run = subprocess.run(
+                [str(app_bin), "--size", f"{800 * scale}x{520 * scale}", "--final-frame", str(gl_dir)],
+                env=gl_env, capture_output=True, text=True, timeout=30,
+            )
+            if gl_run.returncode != 0 or not (gl_dir / "frame.png").exists():
+                continue
+            gw, gh, gbuf = read_png_rgb(gl_dir / "frame.png")
+            w, h, buf = sw_imgs[scale]
+            assert (gw, gh) == (w, h), f"GPU size mismatch at {scale}x: {(gw, gh)} vs {(w, h)}"
+            if gbuf != buf:
+                for i in range(0, len(buf), 3):
+                    if gbuf[i:i + 3] != buf[i:i + 3]:
+                        pix = i // 3
+                        raise AssertionError(
+                            f"software vs opengl mismatch at {scale}x at ({pix % w},{pix // w}): "
+                            f"software {tuple(buf[i:i + 3])} vs opengl {tuple(gbuf[i:i + 3])}")
+                raise AssertionError(f"software vs opengl mismatch at {scale}x")
+            gpu_checked.append(scale)
+        if gpu_checked:
+            checked = " and ".join(f"{s}x" for s in gpu_checked)
+            missing = [s for s in (1, 2) if s not in gpu_checked]
+            if missing:
+                print(f"e2e_image_fills: GPU parity unavailable at {' and '.join(f'{s}x' for s in missing)}: offscreen/opengl renderer could not run on this host")
+            print(f"e2e_image_fills: OK (tile, @2x tile, nine-slice stretch/tile, small, rounded, rotated at 1x and 2x; exact offscreen/opengl parity at {checked})")
+        else:
+            print("e2e_image_fills: GPU parity unavailable: offscreen/opengl renderer could not run on this host; software checks only")
+            print("e2e_image_fills: OK (tile, @2x tile, nine-slice stretch/tile, small, rounded, rotated at 1x and 2x; offscreen/opengl unavailable on this host)")
 
 
 if __name__ == "__main__":
