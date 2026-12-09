@@ -4,6 +4,58 @@ Changes between releases that can stop an existing app from compiling or
 change what it receives. Each section says what changed, how to fix your
 code and how to check the fix.
 
+## v0.17.0: drop shadow fields on `Graphic`, `Palette` and `Frame`
+
+### What changed
+
+Drop shadows ([Drop shadows](shadows.md), #310) added one field at the end
+of each of these structs:
+
+```odin
+// before
+sdlhost.Graphic :: struct { id, fill, stroke, stroke_width, corner_radius, start, end, image_id, image_fit, dash_length, dash_gap }
+dagda.Palette   :: struct { /* ..., */ button_disabled_fill, button_disabled_border, button_disabled_text: Maybe(Color) }
+dagda.Frame     :: struct { /* ..., */ source_locations }
+driver.Element_View :: struct { clip, drawn, drawn_pixels, visible }
+// after
+sdlhost.Graphic :: struct { id, fill, stroke, stroke_width, corner_radius, start, end, image_id, image_fit, dash_length, dash_gap, shadow: dagda.Shadow }
+dagda.Palette   :: struct { /* ..., */ button_disabled_text: Maybe(Color), popup_shadow: Maybe(Shadow) }
+dagda.Frame     :: struct { /* ..., */ source_locations, shadows: []Element_Shadow }
+driver.Element_View :: struct { clip, drawn, drawn_pixels, visible, clip_pixels: Pixel_Rect }
+```
+
+The zero values paint no shadow: a `Shadow` whose colour has alpha 0, and
+a `nil` `popup_shadow`. `Frame.shadows` is filled by the host; `inspect` and
+`tree` add a `"shadow"` key only to elements that have one.
+
+### The compile error
+
+Literals with **named fields** compile unchanged. A **positional**
+`Graphic` literal must list every field, so it stops compiling:
+
+```text
+main.odin(12:3) Error: Too few values in structure literal, expected 12, got 11
+```
+
+### Fix
+
+Name the fields, or append one trailing zero value (`{}`) for no shadow:
+
+```odin
+// before: {id, fill, stroke, width, radius, start, end, image_id, fit, dash, gap}
+{2, {255, 255, 255, 255}, {}, 0, 18, {}, {}, 0, .Stretch, 0, 0},
+// after:  {id, fill, stroke, width, radius, start, end, image_id, fit, dash, gap, shadow}
+{2, {255, 255, 255, 255}, {}, 0, 18, {}, {}, 0, .Stretch, 0, 0, {}},
+// or, named:
+{id = 2, fill = {255, 255, 255, 255}, corner_radius = 18},
+```
+
+### Check
+
+Build with the pinned compiler, then compare a `--snap` from before and
+after the upgrade: they are byte-identical until the app sets a shadow.
+Existing `capture <id>` crops are unchanged; `capture <id> --shadow` is new.
+
 ## v0.14.0: editable fields' context menus act where they open
 
 ### What changed
