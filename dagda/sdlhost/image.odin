@@ -16,6 +16,16 @@ Image_Source :: struct {
 	format: enum {RGBA, PNG, JPEG},
 	width, height: int, // raw input only
 	bytes: []u8,
+	// Density of the image in pixels per logical point (#311), appended
+	// at the end. Zero (unset), negative or non-finite means 1; use 2 for
+	// an @2x asset. Natural size in points is pixels divided by scale.
+	scale: f32,
+}
+
+// image_effective_scale is the declared scale, or 1 when unset or invalid.
+image_effective_scale :: proc(scale: f32) -> f32 {
+	if !(scale > 0) || math.is_nan(scale) || math.is_inf(scale) { return 1 }
+	return scale
 }
 
 @(private = "package")
@@ -23,10 +33,14 @@ Cached_Image :: struct {
 	id: u64,
 	texture: ^sdl.Texture,
 	width, height: int,
+	// Owned RGBA8 copy of the decoded pixels for CPU image fills (#311),
+	// and the effective scale (pixels per point) of the source.
+	pixels: []u8,
+	scale: f32,
 }
 
 destroy_image_cache :: proc(h: ^Host) {
-	for item in h.image_cache { sdl.DestroyTexture(item.texture) }
+	for item in h.image_cache { sdl.DestroyTexture(item.texture); delete(item.pixels) }
 	delete(h.image_cache)
 }
 
@@ -36,6 +50,7 @@ prune_image_cache :: proc(h: ^Host) {
 			if len(src.bytes) != 0 && src.id == h.image_cache[i].id { continue outer }
 		}
 		sdl.DestroyTexture(h.image_cache[i].texture)
+		delete(h.image_cache[i].pixels)
 		unordered_remove(&h.image_cache, i)
 	}
 }
@@ -55,8 +70,25 @@ upload_rgba :: proc(r: ^sdl.Renderer, w, h: int, pixels: []u8) -> ^sdl.Texture {
 }
 
 load_image :: proc(r: ^sdl.Renderer, src: Image_Source) -> Cached_Image {
+	scale := image_effective_scale(src.scale)
+	// cached_with_pixels owns pixels only when the texture uploads.
+	cached_with_pixels :: proc(id: u64, tex: ^sdl.Texture, w, h: int, pixels: []u8, scale: f32) -> Cached_Image {
+		if tex == nil { delete(pixels); return {id = id, width = w, height = h, scale = scale} }
+		return {id = id, texture = tex, width = w, height = h, pixels = pixels, scale = scale}
+	}
+	copy_pixels :: proc(pixels: []u8) -> []u8 {
+		buf, err := make([]u8, len(pixels))
+		if err != nil { return nil }
+		copy(buf, pixels)
+		return buf
+	}
 	if src.format == .RGBA {
-		return {src.id, upload_rgba(r, src.width, src.height, src.bytes), src.width, src.height}
+		tex := upload_rgba(r, src.width, src.height, src.bytes)
+		owned: []u8
+		if tex != nil && src.width > 0 && src.height > 0 && len(src.bytes) == 4*src.width*src.height {
+			owned = copy_pixels(src.bytes)
+		}
+		return cached_with_pixels(src.id, tex, src.width, src.height, owned, scale)
 	}
 	want := src.format == .PNG ? image.Which_File_Type.PNG : image.Which_File_Type.JPEG
 	if image.which_bytes(src.bytes) != want { return {} }
@@ -71,14 +103,17 @@ load_image :: proc(r: ^sdl.Renderer, src: Image_Source) -> Cached_Image {
 		if !ok { return {} }
 		buf, alloc_err := make([]u8, len(rgba)*4)
 		if alloc_err != nil { return {} }
-		defer delete(buf)
 		for pixel, i in rgba {
 			for c in 0..<4 { buf[4*i+c] = u8(pixel[c] >> 8) }
 		}
-		return {src.id, upload_rgba(r, img.width, img.height, buf), img.width, img.height}
+		tex := upload_rgba(r, img.width, img.height, buf)
+		return cached_with_pixels(src.id, tex, img.width, img.height, buf, scale)
 	}
 	if img.depth != 8 { return {} }
-	return {src.id, upload_rgba(r, img.width, img.height, pixels), img.width, img.height}
+	tex := upload_rgba(r, img.width, img.height, pixels)
+	owned: []u8
+	if tex != nil { owned = copy_pixels(pixels) }
+	return cached_with_pixels(src.id, tex, img.width, img.height, owned, scale)
 }
 
 cached_image :: proc(h: ^Host, id: u64) -> Cached_Image {
@@ -99,14 +134,22 @@ cached_image :: proc(h: ^Host, id: u64) -> Cached_Image {
 	return {}
 }
 
-draw_image :: proc(h: ^Host, g: Graphic, bounds: sdl.FRect, sx, sy: f32, angle: f32 = 0, opacity: f32 = 1) {
+draw_image :: proc(h: ^Host, g: Graphic, bounds: sdl.FRect, sx, sy: f32, angle: f32 = 0, opacity: f32 = 1, canvas_scale: f32 = 1) {
 	if opacity <= 0 { return }
+	if g.image_fit == .Tile || g.image_fit == .Nine_Slice {
+		_ = draw_image_fill(h, g, bounds, sx, sy, canvas_scale, angle, opacity)
+		return
+	}
 	item := cached_image(h, g.image_id)
 	if item.texture == nil { return }
 	dest := bounds
 	if g.image_fit == .Fit {
-		scale := min(bounds.w/sx/f32(item.width), bounds.h/sy/f32(item.height))
-		dest.w, dest.h = f32(item.width)*scale*sx, f32(item.height)*scale*sy
+		// Fit uses the natural size in points (pixels / scale, #311); at
+		// the default scale of 1 this is exactly the old pixel size.
+		nat_w, nat_h := image_natural_size(item)
+		if !(nat_w > 0) || !(nat_h > 0) { return }
+		scale := min(bounds.w/sx/nat_w, bounds.h/sy/nat_h)
+		dest.w, dest.h = nat_w*scale*sx, nat_h*scale*sy
 		dest.x += (bounds.w-dest.w)/2
 		dest.y += (bounds.h-dest.h)/2
 	}

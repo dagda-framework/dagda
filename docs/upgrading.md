@@ -4,6 +4,52 @@ Changes between releases that can stop an existing app from compiling or
 change what it receives. Each section says what changed, how to fix your
 code and how to check the fix.
 
+## Unreleased: `Graphic` image-fill fields, `image_fit` values and `Image_Source.scale`
+
+### What changed
+
+Tile and nine-slice image fills ([Image fills](image-fills.md), #311)
+append fields and enum values at the end; existing values keep their
+order and meaning, and an app that sets none of the new options paints
+exactly as before (verified byte-identical `--snap` output):
+
+```odin
+// Graphic: before
+{id, fill, stroke, stroke_width, corner_radius, start, end, image_id, image_fit,
+ dash_length, dash_gap}
+// Graphic: after
+{id, fill, stroke, stroke_width, corner_radius, start, end, image_id, image_fit,
+ dash_length, dash_gap, slice_left, slice_top, slice_right, slice_bottom,
+ slice_tile_center}
+// image_fit: before
+enum {Stretch, Fit}
+// image_fit: after
+enum {Stretch, Fit, Tile, Nine_Slice}
+// Image_Source: before
+{id, format, width, height, bytes}
+// Image_Source: after
+{id, format, width, height, bytes, scale}
+```
+
+`Image_Source.scale` is pixels per logical point: zero (unset) means 1,
+and 2 declares an @2x asset. `Graphic.slice_*` are nine-slice insets in
+image pixels, and `slice_tile_center` tiles the centre instead of
+stretching it.
+
+### Fix
+
+A literal with **named fields** compiles unchanged. A **positional**
+literal must append the new trailing values: five zeros for `Graphic`
+(the zero slice fields keep nine-slice off until `image_fit` is set)
+and one trailing zero for `Image_Source` (scale 1), or switch to named
+fields.
+
+### Check
+
+Build with the pinned compiler, then compare a `--snap` PNG from before
+and after the upgrade: it should be byte-identical for apps that use
+only `Stretch`/`Fit` and the default scale.
+
 ## v0.14.0: editable fields' context menus act where they open
 
 ### What changed
