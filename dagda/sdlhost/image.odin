@@ -34,7 +34,8 @@ Cached_Image :: struct {
 	texture: ^sdl.Texture,
 	width, height: int,
 	// Owned RGBA8 copy of the decoded pixels for CPU image fills (#311),
-	// and the effective scale (pixels per point) of the source.
+	// created lazily by ensure_image_pixels on first Tile/Nine_Slice use
+	// and freed with this cache entry. Nil for Stretch/Fit-only images.
 	pixels: []u8,
 	scale: f32,
 }
@@ -71,24 +72,9 @@ upload_rgba :: proc(r: ^sdl.Renderer, w, h: int, pixels: []u8) -> ^sdl.Texture {
 
 load_image :: proc(r: ^sdl.Renderer, src: Image_Source) -> Cached_Image {
 	scale := image_effective_scale(src.scale)
-	// cached_with_pixels owns pixels only when the texture uploads.
-	cached_with_pixels :: proc(id: u64, tex: ^sdl.Texture, w, h: int, pixels: []u8, scale: f32) -> Cached_Image {
-		if tex == nil { delete(pixels); return {id = id, width = w, height = h, scale = scale} }
-		return {id = id, texture = tex, width = w, height = h, pixels = pixels, scale = scale}
-	}
-	copy_pixels :: proc(pixels: []u8) -> []u8 {
-		buf, err := make([]u8, len(pixels))
-		if err != nil { return nil }
-		copy(buf, pixels)
-		return buf
-	}
 	if src.format == .RGBA {
 		tex := upload_rgba(r, src.width, src.height, src.bytes)
-		owned: []u8
-		if tex != nil && src.width > 0 && src.height > 0 && len(src.bytes) == 4*src.width*src.height {
-			owned = copy_pixels(src.bytes)
-		}
-		return cached_with_pixels(src.id, tex, src.width, src.height, owned, scale)
+		return {id = src.id, texture = tex, width = src.width, height = src.height, scale = scale}
 	}
 	want := src.format == .PNG ? image.Which_File_Type.PNG : image.Which_File_Type.JPEG
 	if image.which_bytes(src.bytes) != want { return {} }
@@ -103,17 +89,82 @@ load_image :: proc(r: ^sdl.Renderer, src: Image_Source) -> Cached_Image {
 		if !ok { return {} }
 		buf, alloc_err := make([]u8, len(rgba)*4)
 		if alloc_err != nil { return {} }
+		defer delete(buf)
 		for pixel, i in rgba {
 			for c in 0..<4 { buf[4*i+c] = u8(pixel[c] >> 8) }
 		}
 		tex := upload_rgba(r, img.width, img.height, buf)
-		return cached_with_pixels(src.id, tex, img.width, img.height, buf, scale)
+		return {id = src.id, texture = tex, width = img.width, height = img.height, scale = scale}
 	}
 	if img.depth != 8 { return {} }
 	tex := upload_rgba(r, img.width, img.height, pixels)
-	owned: []u8
-	if tex != nil { owned = copy_pixels(pixels) }
-	return cached_with_pixels(src.id, tex, img.width, img.height, owned, scale)
+	return {id = src.id, texture = tex, width = img.width, height = img.height, scale = scale}
+}
+
+// image_source_pixels returns an owned RGBA8 copy of src's pixels, decoded
+// again from the source bytes. Used lazily for Tile/Nine_Slice fills only.
+@(private = "package")
+image_source_pixels :: proc(src: Image_Source) -> (pixels: []u8, width, height: int, ok: bool) {
+	if src.format == .RGBA {
+		if src.width <= 0 || src.height <= 0 || len(src.bytes) != 4*src.width*src.height { return nil, 0, 0, false }
+		buf, err := make([]u8, len(src.bytes))
+		if err != nil { return nil, 0, 0, false }
+		copy(buf, src.bytes)
+		return buf, src.width, src.height, true
+	}
+	want := src.format == .PNG ? image.Which_File_Type.PNG : image.Which_File_Type.JPEG
+	if image.which_bytes(src.bytes) != want { return nil, 0, 0, false }
+	img, err := image.load_from_bytes(src.bytes, {.alpha_add_if_missing})
+	defer image.destroy(img)
+	if err != nil || img == nil || img.channels != 4 { return nil, 0, 0, false }
+	if img.depth == 16 {
+		rgba, rok := image.to_rgba16(img)
+		if !rok { return nil, 0, 0, false }
+		buf, alloc_err := make([]u8, len(rgba)*4)
+		if alloc_err != nil { return nil, 0, 0, false }
+		for pixel, i in rgba {
+			for c in 0..<4 { buf[4*i+c] = u8(pixel[c] >> 8) }
+		}
+		return buf, img.width, img.height, true
+	}
+	if img.depth != 8 { return nil, 0, 0, false }
+	src_pixels := img.pixels[:]
+	buf, alloc_err := make([]u8, len(src_pixels))
+	if alloc_err != nil { return nil, 0, 0, false }
+	copy(buf, src_pixels)
+	return buf, img.width, img.height, true
+}
+
+// ensure_image_pixels creates the owned CPU pixel copy for a cached image
+// on first Tile/Nine_Slice use and returns the updated cache entry. The copy
+// lives in the cache entry and is freed by destroy_image_cache/prune_image_cache.
+// Stretch/Fit draws never call this, so they hold no CPU copy.
+@(private = "package")
+ensure_image_pixels :: proc(h: ^Host, id: u64) -> (Cached_Image, bool) {
+	item := cached_image(h, id)
+	if item.texture == nil { return {}, false }
+	idx := -1
+	for it, i in h.image_cache {
+		if it.id == id { idx = i; break }
+	}
+	if idx < 0 { return {}, false }
+	entry := &h.image_cache[idx]
+	if entry.width > 0 && entry.height > 0 && len(entry.pixels) >= entry.width*entry.height*4 {
+		return entry^, true
+	}
+	for src in h.app.images {
+		if len(src.bytes) == 0 || src.id != id { continue }
+		pixels, w, height, ok := image_source_pixels(src)
+		if !ok { return {}, false }
+		if w != entry.width || height != entry.height || len(pixels) != w*height*4 {
+			delete(pixels)
+			return {}, false
+		}
+		delete(entry.pixels)
+		entry.pixels = pixels
+		return entry^, true
+	}
+	return {}, false
 }
 
 cached_image :: proc(h: ^Host, id: u64) -> Cached_Image {

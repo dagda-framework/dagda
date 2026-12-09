@@ -293,8 +293,8 @@ image_fill_translucent :: proc(item: Cached_Image, opacity: f32) -> bool {
 draw_image_fill :: proc(h: ^Host, g: Graphic, bounds: sdl.FRect, sx, sy, canvas_scale, angle, opacity: f32) -> bool {
 	r := h.renderer
 	if r == nil || !(bounds.w > 0 && bounds.h > 0) || opacity <= 0 { return false }
-	item := cached_image(h, g.image_id)
-	if item.texture == nil || item.width <= 0 || item.height <= 0 { return false }
+	item, pixels_ok := ensure_image_pixels(h, g.image_id)
+	if !pixels_ok || item.texture == nil || item.width <= 0 || item.height <= 0 { return false }
 	if len(item.pixels) < item.width * item.height * 4 { return false }
 
 	cs_scale := canvas_scale

@@ -312,6 +312,79 @@ test_image_fill_host_translucent_blends_over_backdrop :: proc(t: ^testing.T) {
 	testing.expect(t, len(h.image_fill_cache.entries) >= 1)
 }
 
+@(test)
+test_image_fill_lazy_pixel_copy_only_for_tiled :: proc(t: ^testing.T) {
+	sync.mutex_guard(&sdl_test_mu)
+	surface := sdl.CreateSurface(64, 64, .RGBA32)
+	if !testing.expect(t, surface != nil) { return }
+	defer sdl.DestroySurface(surface)
+	r := sdl.CreateSoftwareRenderer(surface)
+	if !testing.expect(t, r != nil) { return }
+	defer sdl.DestroyRenderer(r)
+
+	checker: [4 * 4 * 4]u8
+	checker_pixels(checker[:])
+	frame: [12 * 12 * 4]u8
+	frame_pixels(frame[:])
+	// Stretch-only, Fit-only and Tile/Nine_Slice images share the host.
+	elems := [4]dagda.Canvas_Element{
+		{info = {1, "stretch"}, kind = .Image, bounds = {0, 0, 16, 16}},
+		{info = {2, "fit"}, kind = .Image, bounds = {16, 0, 16, 16}},
+		{info = {3, "tile"}, kind = .Image, bounds = {0, 16, 32, 16}},
+		{info = {4, "slice"}, kind = .Image, bounds = {32, 16, 32, 16}},
+	}
+	graphics := [4]Graphic{
+		{id = 1, image_id = 10, image_fit = .Stretch},
+		{id = 2, image_id = 11, image_fit = .Fit},
+		{id = 3, image_id = 12, image_fit = .Tile},
+		{id = 4, image_id = 13, image_fit = .Nine_Slice, slice_left = 4, slice_top = 4, slice_right = 4, slice_bottom = 4},
+	}
+	sources := [4]Image_Source{
+		{id = 10, format = .RGBA, width = 4, height = 4, bytes = checker[:]},
+		{id = 11, format = .RGBA, width = 4, height = 4, bytes = checker[:]},
+		{id = 12, format = .RGBA, width = 4, height = 4, bytes = checker[:]},
+		{id = 13, format = .RGBA, width = 12, height = 12, bytes = frame[:]},
+	}
+	app := Fill_Host_App{elems = elems[:]}
+	h := Host{renderer = r, viewport = {64, 64}}
+	defer {
+		image_fill_cache_destroy(&h.image_fill_cache)
+		destroy_image_cache(&h)
+		delete(h.rotations)
+		dagda.frame_destroy(&h.driver_frame)
+		dagda.frame_destroy(&h.frame)
+	}
+	h.app.user_data = &app
+	h.app.canvas = fill_host_canvas
+	h.app.images = sources[:]
+	h.app.graphics = graphics[:]
+	if !testing.expect(t, host_rebuild_frame(&h)) { return }
+	host_draw(&h)
+	testing.expect(t, sdl.FlushRenderer(r))
+	if !testing.expect_value(t, len(h.image_cache), 4) { return }
+	by_id := make(map[u64]Cached_Image)
+	defer delete(by_id)
+	for item in h.image_cache { by_id[item.id] = item }
+	// Stretch and Fit hold no CPU pixel copy.
+	testing.expect(t, by_id[10].pixels == nil)
+	testing.expect(t, len(by_id[10].pixels) == 0)
+	testing.expect(t, by_id[11].pixels == nil)
+	testing.expect(t, len(by_id[11].pixels) == 0)
+	// Tile and Nine_Slice created their copies lazily on first draw.
+	testing.expect(t, by_id[12].pixels != nil)
+	testing.expect_value(t, len(by_id[12].pixels), 4 * 4 * 4)
+	testing.expect(t, by_id[13].pixels != nil)
+	testing.expect_value(t, len(by_id[13].pixels), 12 * 12 * 4)
+	// The tiled copy matches the source and is reused, not re-decoded, on redraw.
+	tile_ptr := raw_data(by_id[12].pixels)
+	testing.expect(t, by_id[12].pixels[0] == checker[0])
+	host_draw(&h)
+	testing.expect(t, sdl.FlushRenderer(r))
+	for item in h.image_cache {
+		if item.id == 12 { testing.expect(t, raw_data(item.pixels) == tile_ptr) }
+	}
+}
+
 @(private = "file")
 Fill_Host_App :: struct {
 	elems: []dagda.Canvas_Element,
