@@ -43,6 +43,7 @@ for bad arguments.
 | `--widths LIST` | comma-separated window widths; `app` is the app's own width (default `360,app,1280`). The height is always the app's own. |
 | `--schemes LIST` | `light,dark` (default both) |
 | `--text-scales LIST` | default `1,4`: normal and `dagda.APPEARANCE_MAX_TEXT_SCALE` |
+| `--skins LIST` | comma-separated [skins](skins.md) to run (default: every skin the app registers; an app without skins runs once) |
 | `--no-source-locations` | build without `-define:DAGDA_SOURCE_LOCATIONS=true` (below) |
 | `--allow-clipped ROLE` | text in elements with this role is clipped on purpose (repeatable) |
 | `--timeout SECONDS` | per run (default 60); a run that takes longer is killed and fails |
@@ -59,6 +60,14 @@ Each run starts the built app in its own directory with
 ```sh
 APP --size WIDTHxHEIGHT --final-frame final [--script TEST]
 ```
+
+An app that registers [skins](skins.md) (#314) lists them in its first
+frame's `audit.json`. Verify then runs every configuration once per skin,
+with `DAGDA_SKIN` set to its name: 2 × 3 × 2 = 12 configurations per skin.
+Each run directory starts with the skin (`flat-light-w360-t1`), and each
+config in the report has `"skin"`. A run whose audit says it painted in
+another skin fails with `run_error`. An app without skins keeps its
+directory names and configs as before.
 
 `--final-frame DIR` is a host option every app built on
 `sdlhost.parse_cli_args` or `sdlhost.parse_cli_args_split` accepts. Alone, it
@@ -102,6 +111,7 @@ report links instead.
 | `text_unverified` | the host cannot measure this text (rotated labels), so it is not assumed to fit |
 | `text_contrast` | highlighted text (a `Text_Style.background`, [styled-text.md](styled-text.md#highlights-background-colour)) is below WCAG AA contrast on its highlight: 4.5:1, or 3:1 for large text (24 points, or 18.66 bold). Each `seen` entry has the worst piece's `contrast`, `required`, `start` and `end` |
 | `text_contrast` (chrome) | text the host paints on a chrome surface (`Palette.chrome_*_surface`, [host-chrome.md](host-chrome.md#contrast)) is below 4.5:1 against some pixel of the surface under it, after the bevel and with images as drawn. Closed menu-bar menus are measured at the size they open at. `seen` has `contrast` and `required` |
+| `skin_contrast` | a [skin's](skins.md) `text` or `text_muted` token is below 4.5:1 on some pixel of a surface role's surface under its text box (`surface_text_contrast`, #313). The finding has `"skin":{"name","role","text_token"}` and `"element":null`; each `seen` entry has `contrast`, `required`, `text` and `base` (the worst surface pixel) |
 
 The host measures text with the same geometry it paints it with
 (`label_draw`, `button_draw`, the editable field layouts and, for rich text,

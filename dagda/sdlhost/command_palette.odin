@@ -1216,8 +1216,10 @@ palette_draw :: proc(h: ^Host, scale_x, scale_y: f32) {
 			}
 		}
 	}
-	sdl.SetRenderDrawColor(r, ch.popup_border.r, ch.popup_border.g, ch.popup_border.b, ch.popup_border.a)
-	sdl.RenderRect(r, &panel_px)
+	if chrome_border_drawn(ch.popup_border) {
+		sdl.SetRenderDrawColor(r, ch.popup_border.r, ch.popup_border.g, ch.popup_border.b, ch.popup_border.a)
+		sdl.RenderRect(r, &panel_px)
+	}
 }
 
 // palette_placeholder is the empty field's hint: the surface, or the

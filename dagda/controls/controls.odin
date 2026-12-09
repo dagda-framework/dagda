@@ -371,7 +371,7 @@ panel :: proc(ui: ^Ui, id: dagda.Object_Id, rect: dagda.Rect, role := "panel") {
 	t := ui.tokens
 	m := control_begin(ui)
 	defer control_end(ui, m)
-	add_shape(ui, id, role, .Rectangle, rect, t.surface, t.border, 1, px(t, t.radius))
+	add_shape(ui, id, role, .Rectangle, rect, t.surface, t.border, 1, px(t, t.radius), role_surface(t, t.surfaces.surface))
 }
 
 // --- button -------------------------------------------------------------
@@ -389,6 +389,12 @@ button_style :: proc(t: Tokens, v: Button_Variant, selected := false) -> dagda.B
 	switch v {
 	case .Standard:
 		s.fill, s.hover, s.pressed, s.border, s.text = t.control, t.control_hover, t.control_pressed, t.border, t.text
+		// A skin's control faces (#314); nil keeps the colours above.
+		if !selected {
+			sf := t.surfaces
+			s.surface, s.hover_surface = role_surface(t, sf.control), role_surface(t, sf.control_hover)
+			s.pressed_surface, s.disabled_surface = role_surface(t, sf.control_pressed), role_surface(t, sf.control_disabled)
+		}
 	case .Primary:
 		s.fill, s.hover, s.pressed, s.border, s.text = t.accent, t.accent_hover, t.accent_pressed, t.accent, t.text_on_accent
 	case .Danger:
@@ -432,7 +438,7 @@ Toolbar :: struct {
 toolbar_begin :: proc(ui: ^Ui, info: dagda.Object_Info, rect: dagda.Rect) -> Toolbar {
 	t := ui.tokens
 	m := control_begin(ui)
-	add_shape(ui, info.id, info.role, .Rectangle, rect, t.surface, t.border, 1)
+	add_shape(ui, info.id, info.role, .Rectangle, rect, t.surface, t.border, 1, surface = role_surface(t, t.surfaces.surface))
 	scope := scope_open(ui, part_id(info.id, 1), info.role, .Toolbar)
 	if !control_end(ui, m) {
 		scope = {}
@@ -514,7 +520,7 @@ List :: struct {
 list_begin :: proc(ui: ^Ui, info: dagda.Object_Info, rect: dagda.Rect, outline := false) -> List {
 	t := ui.tokens
 	m := control_begin(ui)
-	add_shape(ui, info.id, info.role, .Rectangle, rect, t.surface, t.border, 1, px(t, t.radius))
+	add_shape(ui, info.id, info.role, .Rectangle, rect, t.surface, t.border, 1, px(t, t.radius), role_surface(t, t.surfaces.surface))
 	scope := scope_open(ui, part_id(info.id, 1), info.role, .Toolbar, .Vertical)
 	if !control_end(ui, m) {
 		scope = {}
@@ -603,7 +609,7 @@ tabs :: proc(ui: ^Ui, info: dagda.Object_Info, rect: dagda.Rect, items: []Tab, s
 	content := dagda.Rect{panel.x + px(t, t.pad), panel.y + px(t, t.pad), max(panel.width - 2 * px(t, t.pad), 0), max(panel.height - 2 * px(t, t.pad), 0)}
 	m := control_begin(ui)
 	defer control_end(ui, m)
-	add_shape(ui, info.id, info.role, .Rectangle, panel, t.surface, t.border, 1)
+	add_shape(ui, info.id, info.role, .Rectangle, panel, t.surface, t.border, 1, surface = role_surface(t, t.surfaces.surface))
 	scope := scope_open(ui, part_id(info.id, 1), info.role, .Toolbar)
 	n := max(len(items), 1)
 	w := min(rect.width / f32(n), px(t, 160))
@@ -647,7 +653,7 @@ checkbox :: proc(ui: ^Ui, info: dagda.Object_Info, rect: dagda.Rect, text: strin
 	box := px(t, 18)
 	b := dagda.Rect{rect.x + px(t, 2), rect.y + (rect.height - box) / 2, box, box}
 	filled := state != .Off
-	add_shape(ui, part_id(info.id, 1), "", .Rectangle, b, filled ? t.accent : t.surface, filled ? t.accent : t.border_strong, px(t, 1.5), px(t, 4))
+	add_shape(ui, part_id(info.id, 1), "", .Rectangle, b, filled ? t.accent : t.surface, filled ? t.accent : t.border_strong, px(t, 1.5), px(t, 4), filled ? nil : role_surface(t, t.surfaces.surface))
 	switch state {
 	case .On:
 		add_line(ui, part_id(info.id, 2), "", {b.x + box * 0.24, b.y + box * 0.52}, {b.x + box * 0.43, b.y + box * 0.70}, t.text_on_accent, px(t, 2))
@@ -676,7 +682,7 @@ toggle_switch :: proc(ui: ^Ui, info: dagda.Object_Info, rect: dagda.Rect, text: 
 	}
 	tw, th := px(t, 36), px(t, 20)
 	track := dagda.Rect{rect.x + rect.width - tw - px(t, 2), rect.y + (rect.height - th) / 2, tw, th}
-	add_shape(ui, part_id(info.id, 1), "", .Rectangle, track, on ? t.accent : t.surface_sunken, on ? t.accent : t.border_strong, px(t, 1), th / 2)
+	add_shape(ui, part_id(info.id, 1), "", .Rectangle, track, on ? t.accent : t.surface_sunken, on ? t.accent : t.border_strong, px(t, 1), th / 2, on ? nil : role_surface(t, t.surfaces.surface_sunken))
 	k := th - px(t, 6)
 	kx := on ? track.x + track.width - k - px(t, 3) : track.x + px(t, 3)
 	add_shape(ui, part_id(info.id, 2), "", .Ellipse, {kx, track.y + px(t, 3), k, k}, on ? t.text_on_accent : t.border_strong)
@@ -710,9 +716,9 @@ slider :: proc(ui: ^Ui, info: dagda.Object_Info, rect: dagda.Rect, value, lo, hi
 	track_h := px(t, 4)
 	usable := dagda.Rect{area.x + k / 2, area.y, max(area.width - k, 0), area.height}
 	ty := rect.y + (rect.height - track_h) / 2
-	add_shape(ui, part_id(info.id, 1), "", .Rectangle, {usable.x, ty, usable.width, track_h}, t.surface_sunken, t.border, px(t, 1), track_h / 2)
+	add_shape(ui, part_id(info.id, 1), "", .Rectangle, {usable.x, ty, usable.width, track_h}, t.surface_sunken, t.border, px(t, 1), track_h / 2, role_surface(t, t.surfaces.surface_sunken))
 	add_shape(ui, part_id(info.id, 2), "", .Rectangle, {usable.x, ty, usable.width * frac, track_h}, t.accent, radius = track_h / 2)
-	add_shape(ui, part_id(info.id, 4), "", .Ellipse, {usable.x + usable.width * frac - k / 2, rect.y + (rect.height - k) / 2, k, k}, t.surface_raised, t.accent, px(t, 2))
+	add_shape(ui, part_id(info.id, 4), "", .Ellipse, {usable.x + usable.width * frac - k / 2, rect.y + (rect.height - k) / 2, k, k}, t.surface_raised, t.accent, px(t, 2), surface = role_surface(t, t.surfaces.surface_raised))
 	// The interactive element covers the track area, transparent.
 	add_element(ui, info, .Button, area, "")
 	st := button_style(t, .Quiet)
@@ -787,7 +793,7 @@ dialog_begin :: proc(ui: ^Ui, info: dagda.Object_Info, title: string, size: dagd
 	panel := dagda.Rect{(ui.size.width - w) / 2, (ui.size.height - h) / 2, w, h}
 	m := control_begin(ui)
 	add_shape(ui, part_id(info.id, 1), "dialog.scrim", .Rectangle, {0, 0, ui.size.width, ui.size.height}, t.scrim)
-	add_shape(ui, info.id, info.role, .Rectangle, panel, t.surface_raised, t.border, 1, px(t, t.radius * 1.5))
+	add_shape(ui, info.id, info.role, .Rectangle, panel, t.surface_raised, t.border, 1, px(t, t.radius * 1.5), role_surface(t, t.surfaces.surface_raised))
 	p := px(t, t.pad) * 1.5
 	label(ui, {id = part_id(info.id, 2), role = "dialog.title"}, {panel.x + p, panel.y + p * 0.6, panel.width - 2 * p, px(t, 28)}, title, .Title)
 	bh := px(t, t.control_h)
@@ -866,7 +872,9 @@ text_input :: proc(ui: ^Ui, info: dagda.Object_Info, rect: dagda.Rect, caption, 
 	t := ui.tokens
 	m := control_begin(ui)
 	defer control_end(ui, m)
-	if !room(ui, 4, 1) || ui.n_edit_targets >= len(ui.edit_targets) {
+	sunken := role_surface(t, t.surfaces.surface_sunken)
+	_, has_sunken := sunken.?
+	if !room(ui, has_sunken ? 5 : 4, has_sunken ? 2 : 1) || ui.n_edit_targets >= len(ui.edit_targets) {
 		full(ui)
 		return
 	}
@@ -878,11 +886,18 @@ text_input :: proc(ui: ^Ui, info: dagda.Object_Info, rect: dagda.Rect, caption, 
 	f := dagda.Rect{rect.x, rect.y + cap_h + px(t, 4), rect.width, fh}
 	edge := len(error) > 0 ? t.danger : t.border
 	add_shape(ui, part_id(info.id, 3), "", .Rectangle, {f.x - 1, f.y - 1, f.width + 2, f.height + 2}, edge, radius = px(t, 3))
+	// A skin's sunken surface (#314) paints the field's face, and the
+	// field's own background turns transparent so the face shows (#206).
+	field_bg := t.surface_sunken
+	if has_sunken {
+		add_shape(ui, part_id(info.id, 4), "", .Rectangle, f, t.surface_sunken, radius = px(t, 2), surface = sunken)
+		field_bg = {}
+	}
 	add_element(ui, info, .Label, f, value)
 	ui.edit_targets[ui.n_edit_targets] = info.id
 	ui.n_edit_targets += 1
 	if ui.n_field_colors < len(ui.field_colors) {
-		ui.field_colors[ui.n_field_colors] = {id = info.id, text = sdl_color(t.text), background = sdl_color(t.surface_sunken)}
+		ui.field_colors[ui.n_field_colors] = {id = info.id, text = sdl_color(t.text), background = sdl_color(field_bg)}
 		ui.n_field_colors += 1
 	} else {
 		full(ui)

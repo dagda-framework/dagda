@@ -792,6 +792,8 @@ dropdown_draw_popup :: proc(h: ^Host, scale_x, scale_y: f32) {
 		}
 		menu_draw_fitted_label(&h.font, r, o.text, tx, ty, label_w, color, scale_x, scale_y, &clip, px = lm.font_px, face = lm.face)
 	}
-	sdl.SetRenderDrawColor(r, ch.popup_border.r, ch.popup_border.g, ch.popup_border.b, ch.popup_border.a)
-	sdl.RenderRect(r, &popup_px)
+	if chrome_border_drawn(ch.popup_border) {
+		sdl.SetRenderDrawColor(r, ch.popup_border.r, ch.popup_border.g, ch.popup_border.b, ch.popup_border.a)
+		sdl.RenderRect(r, &popup_px)
+	}
 }

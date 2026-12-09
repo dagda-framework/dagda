@@ -949,6 +949,15 @@ fill :: proc(r: ^sdl.Renderer, rect: dagda.Rect, c: sdl.Color, sx, sy: f32) {
 	sdl.RenderFillRect(r, &px)
 }
 
+// border_outline is outline for a chrome border colour (popup_border,
+// swatch_border, or the field focus in its place): alpha 0 draws nothing.
+@(private = "file")
+border_outline :: proc(r: ^sdl.Renderer, rect: dagda.Rect, c: sdl.Color, sx, sy: f32) {
+	if chrome_border_drawn(c) {
+		outline(r, rect, c, sx, sy)
+	}
+}
+
 @(private = "file")
 outline :: proc(r: ^sdl.Renderer, rect: dagda.Rect, c: sdl.Color, sx, sy: f32) {
 	px := scale_frect({rect.x, rect.y, rect.width, rect.height}, sx, sy)
@@ -1014,7 +1023,7 @@ color_picker_draw_popup :: proc(h: ^Host, scale_x, scale_y: f32) {
 		for s, i in e.swatches {
 			rect := color_item_rect(h, e, popup, i)
 			color_fill_checked(r, rect, s.color, scale_x, scale_y)
-			outline(r, rect, ch.swatch_border, scale_x, scale_y)
+			border_outline(r, rect, ch.swatch_border, scale_x, scale_y)
 			if has_value && value == s.color {
 				outline(r, {rect.x - 2, rect.y - 2, rect.width + 4, rect.height + 4}, ch.swatch_selected, scale_x, scale_y)
 			}
@@ -1050,7 +1059,7 @@ color_picker_draw_popup :: proc(h: ^Host, scale_x, scale_y: f32) {
 			color_fill_checked(r, {strip.x, strip.y, half, strip.height}, v, scale_x, scale_y)
 		}
 		color_fill_checked(r, {strip.x + half, strip.y, strip.width - half, strip.height}, h.color_popup.draft, scale_x, scale_y)
-		outline(r, strip, ch.swatch_border, scale_x, scale_y)
+		border_outline(r, strip, ch.swatch_border, scale_x, scale_y)
 
 		labels := [dagda.Color_Picker_Field]string{.Hex = "Hex", .R = "R", .G = "G", .B = "B", .A = "A", .OK = "OK", .Cancel = "Cancel"}
 		tints := #partial [dagda.Color_Picker_Field]sdl.Color{.R = {220, 80, 80, 255}, .G = {80, 200, 110, 255}, .B = {90, 140, 240, 255}, .A = {200, 200, 200, 255}}
@@ -1085,9 +1094,9 @@ color_picker_draw_popup :: proc(h: ^Host, scale_x, scale_y: f32) {
 					}
 					_ = font_draw_text(&h.font, r, string(digits[3 - n:]), box.x + box.width + 8, ty, CONTROL_POPUP_FONT_PX, ch.text, scale_x, scale_y)
 				}
-				outline(r, box, focused ? ch.field_focus : ch.swatch_border, scale_x, scale_y)
+				border_outline(r, box, focused ? ch.field_focus : ch.swatch_border, scale_x, scale_y)
 			}
 		}
 	}
-	outline(r, popup, ch.popup_border, scale_x, scale_y)
+	border_outline(r, popup, ch.popup_border, scale_x, scale_y)
 }

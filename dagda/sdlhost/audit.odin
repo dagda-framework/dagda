@@ -492,7 +492,9 @@ write_audit :: proc(h: ^Host, b: ^strings.Builder, script: ^Final_Script_Status 
 	driver.write_f32_exact(b, ap.text_scale)
 	strings.write_string(b, `,"contrast":`)
 	driver.write_json_string(b, strings.to_lower(fmt.tprint(ap.contrast), context.temp_allocator))
-	strings.write_string(b, `},"elements":[`)
+	strings.write_byte(b, '}')
+	audit_write_skin(h, b)
+	strings.write_string(b, `,"elements":[`)
 	first := true
 	for el in h.frame.elements {
 		if !a11y_is_exposed_element(el) {

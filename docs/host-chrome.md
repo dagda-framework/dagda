@@ -183,6 +183,14 @@ s.palette.chrome_popup_surface = dagda.Surface{
   swatches, fields and OK/Cancel keep their colours. Text keeps the chrome
   text colours (`chrome_text`, `chrome_highlight_text`). The spelling menu
   is not themed and keeps its look.
+- **A border whose alpha is 0 is not drawn**, the rule
+  `Button_Style.border` already follows. This covers every outline drawn
+  in the resolved `chrome_border` colour: the menu bar's bottom line, menu
+  and submenu popups, dropdown lists, the colour picker popup and its
+  swatch, preview and field outlines, tooltips and KeyTip badges on a
+  popup surface, and the command palette. A surface that draws its own
+  rim (a bevel, or a nine-slice image with a rim) then shows that rim at
+  the popup's edge. Any other alpha draws the border as before.
 - **Tooltips and KeyTip badges** have fixed colours of their own. While a
   popup surface paints them they take the chrome text colour and the popup
   border colour instead, so text matches the other popups on the same

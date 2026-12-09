@@ -60,6 +60,10 @@ Tokens :: struct {
 	indent:     f32, // per outline depth
 
 	high_contrast: bool,
+
+	// A face for each surface role (#314, skin.odin), appended last. nil,
+	// the default and what tokens() returns, paints the flat colour above.
+	surfaces: Token_Surfaces,
 }
 
 @(private = "file")
