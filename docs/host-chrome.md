@@ -12,7 +12,8 @@ match wins:
 
 1. **`App.palette` chrome fields**, when the app sets them.
 2. **The `App.palette` fields they derive from**, when the app sets those (table below).
-3. **The host's built-in chrome** for the system appearance ([appearance.md](appearance.md)): a light set when the system is light (darker outlines and text at high contrast), else the original dark set.
+3. **The desktop palette** (`system_appearance().desktop_palette`, #308), only when the app sets `App.follow_desktop_palette`: `chrome_surface` from `pane`, `chrome_bar` from `window`, `chrome_border` from `border`, `chrome_text` from `text`, `chrome_highlight` from `hover`, and `accent` from `accent`, with the text colour contrast-fixed to at least 4.5:1.
+4. **The host's built-in chrome** for the system appearance ([appearance.md](appearance.md)): a light set when the system is light (darker outlines and text at high contrast), else the original dark set.
 
 With no palette and a dark or headless appearance, the chrome is exactly the
 original dark set, so existing captures are unchanged. A palette that sets

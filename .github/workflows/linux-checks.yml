@@ -268,6 +268,14 @@ jobs:
           SDL_VIDEODRIVER=dummy python3 examples/appearance/tests/e2e_appearance.py
           SDL_VIDEODRIVER=offscreen python3 examples/appearance/tests/e2e_appearance.py
 
+      - name: Run the desktop palette acceptance test (#308)
+        env:
+          SDL_AUDIODRIVER: dummy
+          NO_AT_BRIDGE: "1"
+        run: |
+          SDL_VIDEODRIVER=dummy python3 examples/desktop-palette/tests/e2e_desktop_palette.py
+          SDL_VIDEODRIVER=offscreen python3 examples/desktop-palette/tests/e2e_desktop_palette.py
+
       - name: Run the MIME clipboard and control-stdin file-drop acceptance test (#214)
         env:
           SDL_AUDIODRIVER: dummy
