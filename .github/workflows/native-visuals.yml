@@ -26,6 +26,12 @@ on:
 permissions:
   contents: read
 
+# A new push to a pull request replaces the run for the older commit, so its
+# jobs stop holding runners. Pushes to main each keep their own run.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   reference-macos:
     name: Native reference (macOS)
