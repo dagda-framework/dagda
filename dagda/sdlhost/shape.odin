@@ -126,6 +126,7 @@ Shaper :: struct {
 	no_glyph:  Cached_Glyph, // see shaped_glyph_store
 	glyphs:    map[Shaped_Glyph_Key]Cached_Glyph,
 	failed:    bool,
+	emoji:     Emoji_Shaper,
 }
 
 @(private = "package")
@@ -144,12 +145,12 @@ Shaper_Family :: struct {
 @(private = "package", thread_local)
 shape_kbts_allocator_override: ^mem.Allocator
 
-@(private = "file")
+@(private = "package")
 shape_kbts_allocator :: proc(owner: ^mem.Allocator) -> ^mem.Allocator {
 	return shape_kbts_allocator_override != nil ? shape_kbts_allocator_override : owner
 }
 
-@(private = "file")
+@(private = "package")
 shape_face_load :: proc(sf: ^Shape_Face, path: string, face_index: int, alloc: ^mem.Allocator) -> bool {
 	if len(path) == 0 {
 		return false
@@ -195,7 +196,7 @@ shape_face_load :: proc(sf: ^Shape_Face, path: string, face_index: int, alloc: ^
 	return true
 }
 
-@(private = "file")
+@(private = "package")
 shape_face_free :: proc(sf: ^Shape_Face, alloc: mem.Allocator) {
 	if sf.loaded {
 		kbts.FreeFont(&sf.kb)
@@ -257,6 +258,7 @@ shaper_load_fallbacks :: proc(font: ^Font, s: ^Shaper) {
 	owner := s.allocator
 	context.allocator = owner
 	for fb, fi in font.fallbacks {
+		if font_is_color(fb.face) { continue } // opened separately for emoji clusters
 		sf, err := new(Shape_Face, owner)
 		if err != nil || sf == nil {
 			continue
@@ -372,8 +374,10 @@ font_shaper_destroy :: proc(font: ^Font) {
 			sdl.DestroyTexture(g.texture)
 		}
 		delete(g.alpha, s.allocator)
+		delete(g.rgba, s.allocator)
 	}
 	delete(s.glyphs)
+	emoji_shaper_destroy(s)
 	for ctx in s.contexts {
 		if ctx != nil {
 			kbts.DestroyShapeContext(ctx)
@@ -434,7 +438,7 @@ shaper_clear_lines :: proc(s: ^Shaper) {
 	clear(&s.lines)
 }
 
-@(private = "file")
+@(private = "package")
 Raw_Glyph :: struct {
 	face:     ^Shape_Face,
 	id:       u16,
@@ -537,6 +541,8 @@ shape_line_build :: proc(font: ^Font, s: ^Shaper, line: ^Shaped_Line, start: int
 	if cl_err != nil {
 		return false
 	}
+	emoji: map[int]Raw_Glyph // keyed by the first code point of each resolved emoji
+	defer delete(emoji)
 	cp_cluster, cp_err := make([dynamic]i32, 0, len(text))
 	defer delete(cp_cluster)
 	if cp_err != nil {
@@ -546,9 +552,13 @@ shape_line_build :: proc(font: ^Font, s: ^Shaper, line: ^Shaped_Line, start: int
 	{
 		it := utf8.decode_grapheme_iterator_make(text)
 		for {
-			_, g, ok := utf8.decode_grapheme_iterate(&it)
+			cluster, g, ok := utf8.decode_grapheme_iterate(&it)
 			if !ok {
 				break
+			}
+			if !emoji_collect_cluster(font, s, cluster, g.rune_index, u32(px), &emoji) {
+				delete(clusters)
+				return false
 			}
 			if len(clusters) > 0 {
 				clusters[len(clusters) - 1].end = g.byte_index
@@ -614,12 +624,26 @@ shape_line_build :: proc(font: ^Font, s: ^Shaper, line: ^Shaped_Line, start: int
 		return true
 	}
 
-	ctx := shaper_context(font, s, style, line_needs_fallback(font, text, style))
+	ctx := shaper_context(font, s, style, line_needs_fallback(font, runes[cp_start:cp_end], style, emoji, cp_cluster[:]))
 	if ctx == nil {
 		return false
 	}
 	kbts.ShapeBegin(ctx, line.rtl ? .KBTS_DIRECTION_RTL : .KBTS_DIRECTION_LTR, .DONT_KNOW)
-	kbts.ShapeUtf8(ctx, text, .CODEPOINT_INDEX)
+	if len(emoji) == 0 {
+		kbts.ShapeUtf8(ctx, text, .CODEPOINT_INDEX)
+	} else {
+		// Shape each resolved emoji as an inline object. Keep original code
+		// point IDs so surrounding runs retain their bidi and caret geometry.
+		emoji_ci := i32(-1)
+		for r, k in runes[cp_start:cp_end] {
+			if k in emoji {
+				emoji_ci = cp_cluster[k]
+				kbts.ShapeCodepointWithUserId(ctx, 0xfffc, c.int(k))
+			} else if cp_cluster[k] != emoji_ci {
+				kbts.ShapeCodepointWithUserId(ctx, r, c.int(k))
+			}
+		}
+	}
 	kbts.ShapeEnd(ctx)
 
 	// Glyphs in logical order: kb_text_shape returns runs in logical order
@@ -647,6 +671,11 @@ shape_line_build :: proc(font: ^Font, s: ^Shaper, line: ^Shaped_Line, start: int
 		min_cp := max(int)
 		for g in kbts.GlyphIteratorNext(&run.Glyphs) {
 			cp := int(g.UserIdOrCodepointIndex)
+			if len(emoji) > 0 {
+				input: kbts.shape_codepoint
+				if !kbts.ShapeGetShapeCodepoint(ctx, c.int(cp), &input) { continue }
+				cp = int(input.UserId)
+			}
 			if cp < 0 || cp >= len(cp_cluster) {
 				continue
 			}
@@ -655,7 +684,7 @@ shape_line_build :: proc(font: ^Font, s: ^Shaper, line: ^Shaped_Line, start: int
 				continue
 			}
 			scale := face != nil ? px / face.upem : 0
-			if _, err := append(&raw, Raw_Glyph{
+			item := Raw_Glyph{
 				face     = face,
 				id       = g.Id,
 				cp       = cp,
@@ -663,7 +692,12 @@ shape_line_build :: proc(font: ^Font, s: ^Shaper, line: ^Shaped_Line, start: int
 				offset_x = f32(g.OffsetX) * scale,
 				offset_y = f32(g.OffsetY) * scale,
 				advance  = f32(g.AdvanceX) * scale,
-			}); err != nil {
+			}
+			if replacement, ok := emoji[cp]; ok {
+				item.face, item.id, item.advance = replacement.face, replacement.id, replacement.advance
+				item.offset_x, item.offset_y = 0, 0
+			}
+			if _, err := append(&raw, item); err != nil {
 				alloc_failed = true
 			}
 			min_cp = min(min_cp, cp)
@@ -781,12 +815,17 @@ shape_line_build :: proc(font: ^Font, s: ^Shaper, line: ^Shaped_Line, start: int
 // line_needs_fallback reports whether a code point is missing from the
 // style's own faces, loading the fallback fonts if so.
 @(private = "file")
-line_needs_fallback :: proc(font: ^Font, text: string, face: Run_Face) -> bool {
+line_needs_fallback :: proc(font: ^Font, runes: []rune, face: Run_Face, emoji: map[int]Raw_Glyph, cp_cluster: []i32) -> bool {
 	style := face.style
 	sf := style != .Regular ? font.styled_faces[style].face : nil
 	ff, _ := font_family_style_face(font, face)
 	fam := font_family_faces(font, face)
-	for r in text {
+	emoji_ci := i32(-1)
+	for r, k in runes {
+		if len(emoji) > 0 {
+			if k in emoji { emoji_ci = cp_cluster[k] }
+			if cp_cluster[k] == emoji_ci { continue }
+		}
 		if ff != nil && FT_Get_Char_Index(ff.face, c.ulong(r)) != 0 {
 			continue
 		}
@@ -1193,17 +1232,8 @@ shaped_glyph_get :: proc(font: ^Font, s: ^Shaper, face: ^Shape_Face, id: u16, px
 		ft = font.face
 		font_set_size(font, px)
 	}
-	if ft == nil || FT_Load_Glyph(ft, u32(id), FT_LOAD_RENDER) != 0 {
-		return shaped_glyph_store(s, key, {})
-	}
-	slot := ft.glyph
-	bmp := slot.bitmap
-	alpha, ok := copy_ft_bitmap_alpha(bmp)
-	w, h := 0, 0
-	if ok && len(alpha) > 0 {
-		w, h = int(bmp.width), int(bmp.rows)
-	}
-	return shaped_glyph_store(s, key, Cached_Glyph{width = w, height = h, bearing_x = int(slot.bitmap_left), bearing_y = int(slot.bitmap_top), alpha = alpha})
+	g, _ := font_raster_glyph(ft, u32(id), px)
+	return shaped_glyph_store(s, key, g)
 }
 
 // shaped_glyph_store caches g; if the map cannot grow, g is released and an
@@ -1213,6 +1243,7 @@ shaped_glyph_store :: proc(s: ^Shaper, key: Shaped_Glyph_Key, g: Cached_Glyph) -
 	ptr, err := map_insert(&s.glyphs, key, g)
 	if err != nil || ptr == nil {
 		delete(g.alpha, s.allocator)
+		delete(g.rgba, s.allocator)
 		s.no_glyph = {}
 		return &s.no_glyph
 	}
@@ -1251,6 +1282,10 @@ shaped_draw :: proc(
 			}
 		}
 		g := shaped_glyph_get(font, s, sg.face, sg.id, line.px)
+		if len(g.rgba) > 0 {
+			font_draw_color_glyph(renderer, g, x + sg.x, baseline - sg.y, scale_x, scale_y, col.a)
+			continue
+		}
 		if g.width <= 0 || g.height <= 0 || len(g.alpha) == 0 {
 			continue
 		}
@@ -1414,7 +1449,7 @@ byte_of_cp :: proc(text: string, k: int) -> int {
 
 // shape_push_face pushes sf onto a shaping context, with its named
 // instance's axis coordinates when it has them.
-@(private = "file")
+@(private = "package")
 shape_push_face :: proc(ctx: ^kbts.shape_context, sf: ^Shape_Face) {
 	if sf.variation_count > 0 {
 		_ = kbts.ShapePushFont2(ctx, &sf.kb, raw_data(sf.variations[:]), c.int(sf.variation_count), nil)

@@ -321,6 +321,7 @@ test_headless_hints_are_restored :: proc(t: ^testing.T) {
 	}
 
 	// Failed startup: the caller's OVERRIDE video driver does not exist.
+	if !sdl_test_expect_quit(t) { return }
 	testing.expect(t, sdl.SetHintWithPriority(sdl.HINT_VIDEO_DRIVER, "dagda-no-such-driver", .OVERRIDE))
 	testing.expect_value(t, run(app, {snap_path = snap}), 1)
 	testing.expect_value(t, string(sdl.GetHint(sdl.HINT_VIDEO_DRIVER)), "dagda-no-such-driver")
