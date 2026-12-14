@@ -10,7 +10,7 @@ import sdl "vendor:sdl3"
 // button_draw at 1x canvas scale), so layout results are identical across 1x
 // and HiDPI (e.g. 2x) display scales and map cleanly through resolve_canvas.
 
-@(private = "file")
+@(private = "package")
 Layout_Measure_Ctx :: struct {
 	font:         ^Font,
 	label_styles: []dagda.Label_Style_Entry,
@@ -86,15 +86,18 @@ measure_canvas_element_for_host :: proc(h: ^Host, el: dagda.Canvas_Element, max_
 		}
 		if has_rich {
 			h.font.registered = h.app.font_families
-			style := label_style_from_slice(h.app.label_styles, id)
+			editable := text_edit_is_target(h.app.text_edit, h.app.editable_text_targets, id)
 			px: f32 = 24
-			if size, ok := dagda.label_style_font_size(style); ok {
-				px = size
+			if !editable {
+				style := label_style_from_slice(h.app.label_styles, id)
+				if size, ok := dagda.label_style_font_size(style); ok {
+					px = size
+				}
 			}
 			styled.id = id
 			pad_x := LABEL_INSET
 			pad_y: f32 = 12
-			avail_w := (wraps && max_width > 0) ? max(max_width - 2 * pad_x, 0) : f32(0)
+			avail_w := (wraps && max_width > 0) ? max(max_width - 2 * pad_x, 1) : f32(0)
 			if m, ok := measure_styled_text_with_font(&h.font, el.text, px, styled, h.app.paragraph_indents, avail_w, fam, h.app.paragraph_tab_stops); ok {
 				return {
 					width  = math.ceil(m.size.width) + 2 * pad_x,
@@ -170,7 +173,7 @@ measure_canvas_element_with_font :: proc(
 	return {}
 }
 
-@(private = "file")
+@(private = "package")
 host_layout_measure_proc :: proc(user_data: rawptr, el: dagda.Canvas_Element, max_width: f32) -> dagda.Size {
 	ctx := (^Layout_Measure_Ctx)(user_data)
 	if ctx == nil {
