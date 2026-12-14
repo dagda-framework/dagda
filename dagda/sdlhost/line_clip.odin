@@ -1,5 +1,6 @@
 package sdlhost
 
+import "core:math"
 import sdl "vendor:sdl3"
 
 // Level and upright lines (#320).
@@ -13,12 +14,11 @@ import sdl "vendor:sdl3"
 // off there and a level line paints the same pixels as a filled rectangle
 // of the bounds' width and the stroke's height (centred on the line). An
 // axis with any non-zero extent is left alone, so lines with non-zero width
-// and height paint exactly as before. Lines are drawn with SDL geometry,
-// not anti-aliased. With an odd stroke width the geometry's long edges fall
-// on pixel centres, where software and GPU renderers cover different
-// pixels, so graphic_draw draws an unrotated level or upright line one
-// device pixel wider on each side and this clip decides the band's edge.
-// Dashed lines use the same band.
+// and height paint exactly as before. Sloped lines are drawn with SDL
+// geometry, not anti-aliased; unrotated level and upright lines are filled
+// as whole-pixel rectangles (draw_axis_line below) with the same
+// pixel-centre rule as this clip, so the band and every dash end are the
+// same pixels on every renderer. Dashed lines use the same band.
 // The result is the unrotated box; graphic_draw takes its rotated
 // bounding box when the element is rotated, and the parent clip still
 // applies.
@@ -46,4 +46,73 @@ line_clip_box :: proc(b: sdl.FRect, g: Graphic, sx, sy: f32) -> sdl.FRect {
 		box.h = half * 2
 	}
 	return box
+}
+
+// Level and upright lines are filled as whole-pixel rectangles rather than
+// triangle geometry. Their stroke edges can sit exactly on pixel centres
+// (an odd stroke width at 1x), where renderers' triangle fill rules differ:
+// SDL's software rasterizer keeps such a row and OpenGL drops it. Each
+// solid stroke or dash is snapped with the clip's pixel-centre rule
+// (a pixel is painted when its centre lies in the band, its half-open
+// edges rounded the same way canvas_clip_rect rounds them), so every
+// renderer covers the same rows and columns and a dash is exactly the
+// solid band over its length. Caps and dash phases are as in draw_line.
+
+// line_is_axis reports whether an unrotated .Line in bounds b is drawn by
+// draw_axis_line: zero width or zero height.
+line_is_axis :: proc(b: sdl.FRect, angle: f32) -> bool {
+	return angle == 0 && (b.w == 0 || b.h == 0)
+}
+
+// axis_span is the half-open run of device pixels whose centres lie in
+// [lo, hi] (either order), rounded like canvas_clip_rect. Ends are clamped
+// to +-2^24 pixels first, far past any clip, so a huge but finite line or
+// cap converts to int safely.
+@(private = "file")
+axis_span :: proc(lo, hi: f32) -> (int, int) {
+	LIMIT :: f32(1 << 24)
+	a := int(math.ceil(clamp(min(lo, hi), -LIMIT, LIMIT) - 0.5))
+	b := int(math.ceil(clamp(max(lo, hi), -LIMIT, LIMIT) - 0.5))
+	return a, b
+}
+
+// axis_fill fills the device pixels whose centres lie in the along span
+// [p0, p1] (either order) and the across span [c0, c1].
+@(private = "file")
+axis_fill :: proc(r: ^sdl.Renderer, level: bool, p0, p1, c0, c1: f32) {
+	if math.is_nan(p0) || math.is_nan(p1) || math.is_nan(c0) || math.is_nan(c1) { return }
+	a0, a1 := axis_span(p0, p1)
+	k0, k1 := axis_span(c0, c1)
+	if a1 <= a0 || k1 <= k0 { return }
+	rect := level ? sdl.FRect{f32(a0), f32(k0), f32(a1 - a0), f32(k1 - k0)} : sdl.FRect{f32(k0), f32(a0), f32(k1 - k0), f32(a1 - a0)}
+	sdl.RenderFillRect(r, &rect)
+}
+
+// draw_axis_line draws a level or upright line from a to z (device pixels).
+draw_axis_line :: proc(r: ^sdl.Renderer, a, z: sdl.FPoint, g: Graphic, sx, sy: f32) {
+	level := a.y == z.y // a point is drawn as a level line, like draw_line_segment
+	s_along := level ? sx : sy
+	s_across := level ? sy : sx
+	start := level ? a.x : a.y
+	end := level ? z.x : z.y
+	centre := level ? a.y : a.x
+	cap := g.stroke_width / 2 * s_along
+	across := g.stroke_width / 2 * s_across
+	dir: f32 = end >= start ? 1 : -1
+	length := math.abs(end - start)
+	sdl.SetRenderDrawColor(r, g.stroke.r, g.stroke.g, g.stroke.b, g.stroke.a)
+	if pattern, dashed := dash_pattern(g, sx, sy); dashed && length > 0 && length < max(f32) {
+		p := dash_bounded(pattern, length)
+		count := dash_interval_count(p, length)
+		for k in 0 ..< count {
+			s0 := f32(k) * p.period
+			s1 := min(s0 + p.dash, length)
+			if s1 <= s0 { continue }
+			e0 := k == 0 ? s0 - cap : s0
+			e1 := s1 >= length ? s1 + cap : s1
+			axis_fill(r, level, start + dir * e0, start + dir * e1, centre - across, centre + across)
+		}
+		return
+	}
+	axis_fill(r, level, start - dir * cap, end + dir * cap, centre - across, centre + across)
 }
