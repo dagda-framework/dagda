@@ -2,7 +2,7 @@
 
 The host paints some controls itself:
 
-- the menu bar, its menus and their submenus (on macOS, a Cocoa window shows
+- the menu bar, its menus and their submenus (on macOS, an app can show
   them in the system menu bar instead: [The macOS menu bar](native-menus.md));
 - dropdown triggers and their option lists;
 - colour picker triggers and their popups;

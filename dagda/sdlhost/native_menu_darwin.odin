@@ -3,8 +3,10 @@ package sdlhost
 
 // The macOS system menu bar (#352): AppKit glue for native_menu.odin.
 //
-// A window on the Cocoa video driver (unless App.menu_bar is .Drawn or
-// DAGDA_NATIVE_MENU=0) shows App.menus in NSApp's main menu. SDL creates
+// A window on the Cocoa video driver whose App.menu_bar is .Platform or
+// .Native_And_Drawn shows App.menus in NSApp's main menu. The default,
+// .Drawn, adds nothing. DAGDA_NATIVE_MENU=0 turns it off for every window;
+// DAGDA_NATIVE_MENU=1 turns it on for .Drawn windows too (for testing). SDL creates
 // that main menu with the application menu (About, Hide, Quit) and the
 // Window menu; the host inserts its menus between the two, merges the
 // standard Edit menu in, appends an app Window menu's items to SDL's Window
@@ -382,10 +384,17 @@ trace_main_menu :: proc(main_menu: NObj) {
 
 @(private = "package")
 native_menu_init :: proc(h: ^Host, video_driver: string) {
-	if h.window == nil || h.app.menu_bar == .Drawn || video_driver != "cocoa" || pthread_main_np() == 0 {
+	if h.window == nil || video_driver != "cocoa" || pthread_main_np() == 0 {
 		return
 	}
-	if os.get_env("DAGDA_NATIVE_MENU", context.temp_allocator) == "0" {
+	switch os.get_env("DAGDA_NATIVE_MENU", context.temp_allocator) {
+	case "0":
+		return
+	case "1":
+		h.native_menu.forced = true
+	}
+	if native_menu_mode(h) == .Drawn {
+		h.native_menu.forced = false
 		return
 	}
 	if !register_target() {

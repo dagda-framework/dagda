@@ -23,20 +23,21 @@ import "core:unicode/utf8"
 import "dagda:dagda"
 import sdl "vendor:sdl3"
 
-// Menu_Bar_Mode chooses where a window's App.menus appear (#352).
+// Menu_Bar_Mode chooses where a window's App.menus appear (#352). The
+// system menu bar is opt-in: the zero value keeps the drawn bar.
 // New values are appended, so existing values keep their numbers.
 Menu_Bar_Mode :: enum u8 {
+	// The bar the host draws in the window, on every platform, and nothing
+	// added to the macOS system menu bar (the v0.17 behaviour). The default.
+	Drawn,
 	// The platform's own menu bar where there is one: on macOS, a window on
 	// the Cocoa video driver shows App.menus in the system menu bar and the
-	// host draws no bar in the window. Everywhere else, and on macOS under
-	// the dummy or offscreen drivers (headless runs, --snap), the host draws
-	// the bar in the window, exactly as before.
+	// host draws no bar in the window (lay out with menu_bar_is_native()).
+	// Everywhere else, and on macOS under the dummy or offscreen drivers
+	// (headless runs, --snap), the host draws the bar in the window.
 	Platform,
-	// The bar the host draws in the window, on every platform, and nothing
-	// added to the macOS system menu bar (the v0.17 behaviour).
-	Drawn,
 	// macOS: both the system menu bar and the drawn bar. Elsewhere the same
-	// as Platform.
+	// as Drawn.
 	Native_And_Drawn,
 }
 
@@ -123,6 +124,7 @@ Native_Menu_Chord :: struct {
 // when it opens (native_menu_init); the rest is used only while it is set.
 Native_Menu_State :: struct {
 	eligible:      bool, // the window shows its menus in the system menu bar
+	forced:        bool, // DAGDA_NATIVE_MENU=1: .Drawn counts as .Platform
 	installed:     bool, // this window's menus are in the system menu bar now
 	rebuild_failed: bool,
 	synced_serial: u64,
@@ -140,8 +142,13 @@ Native_Menu_State :: struct {
 // bar (#352). The host then reserves nothing at the top of the window, so a
 // layout that leaves room for the drawn bar can use the space. It is false
 // outside a builder or host callback, on other platforms, under the dummy and
-// offscreen video drivers, and for Menu_Bar_Mode.Drawn and
+// offscreen video drivers, and for Menu_Bar_Mode.Drawn (the default) and
 // .Native_And_Drawn (which keep the drawn bar).
+//
+// An app that opts in with menu_bar = .Platform and lays its content out
+// below the drawn bar reclaims the strip in its builder:
+//
+//	top := sdlhost.menu_bar_is_native() ? 0 : sdlhost.MENU_BAR_HEIGHT
 menu_bar_is_native :: proc() -> bool {
 	h := callback_host
 	if h == nil {
@@ -153,7 +160,16 @@ menu_bar_is_native :: proc() -> bool {
 // native_menu_replaces_bar: the drawn bar is hidden because the system menu
 // bar shows App.menus (menu_bar_visible).
 native_menu_replaces_bar :: proc(h: ^Host) -> bool {
-	return h.native_menu.eligible && h.app.menu_bar == .Platform
+	return h.native_menu.eligible && native_menu_mode(h) == .Platform
+}
+
+// native_menu_mode is App.menu_bar, with .Drawn read as .Platform while
+// DAGDA_NATIVE_MENU=1 forces the system menu bar on (for testing).
+native_menu_mode :: proc(h: ^Host) -> Menu_Bar_Mode {
+	if h.native_menu.forced && h.app.menu_bar == .Drawn {
+		return .Platform
+	}
+	return h.app.menu_bar
 }
 
 native_menu_model_clear :: proc(m: ^Native_Menu_Model) {

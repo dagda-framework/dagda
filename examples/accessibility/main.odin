@@ -189,10 +189,6 @@ main :: proc() {
 		toggle_buttons         = s.toggles[:],
 		menus                  = s.menus[:],
 		menu_checks            = s.menu_checks[:],
-		// This fixture checks how the adapters expose the bar the host
-		// draws (AXMenuBarItem in the window on macOS), so it keeps that bar
-		// on macOS too instead of the system menu bar (#352).
-		menu_bar               = .Drawn,
 		edits                  = {revision_of = revision_of, user_data = &s},
 	}
 

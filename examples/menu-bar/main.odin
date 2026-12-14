@@ -17,8 +17,10 @@
 // lines under `when MENUS` are the whole opt-in, and their names are
 // placeholders for whatever Dagda calls them.
 //
-// On macOS, in a Cocoa window, the host menus are in the system menu bar
-// (File, View, and Edit with the standard commands merged in; #352).
+// With MENUS, the app opts in to the system menu bar (menu_bar = .Platform):
+// on macOS, in a Cocoa window, the host menus are there (File, View, and Edit
+// with the standard commands merged in; #352) and the canvas reclaims the
+// drawn bar's strip with menu_bar_is_native().
 // tests/e2e_native_menu.py checks them there; under SDL_VIDEODRIVER=dummy
 // the drawn bar is used, as on Linux and Windows.
 package main
@@ -77,12 +79,17 @@ SIZE :: dagda.Size{width = 960, height = 540}
 canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 	app := (^Note_App)(user_data)
 	status := fmt.bprintf(app.status[:], "stamp=%d mark=%d flip=%d trim=%d bump=%d", app.stamp, app.mark, app.flip, app.trim, app.bump)
+	// The layout leaves room for the drawn menu bar at the top. With the
+	// macOS system menu bar (menu_bar = .Platform below) there is no drawn
+	// bar, so the content moves up into that strip (#352). Everywhere else
+	// lift is 0 and the layout is exactly as before.
+	lift := sdlhost.menu_bar_is_native() ? sdlhost.MENU_BAR_HEIGHT : 0
 	n := 0
-	app.elements[n] = {info = {id = TITLE_ID, role = "note.title"}, kind = .Label, text = app.text, bounds = {80, 120, 800, 60}}
+	app.elements[n] = {info = {id = TITLE_ID, role = "note.title"}, kind = .Label, text = app.text, bounds = {80, 120 - lift, 800, 60}}
 	n += 1
-	app.elements[n] = {info = {id = BUMP_ID, role = "note.bump"}, kind = .Button, text = "Bump", bounds = {80, 220, 200, 48}}
+	app.elements[n] = {info = {id = BUMP_ID, role = "note.bump"}, kind = .Button, text = "Bump", bounds = {80, 220 - lift, 200, 48}}
 	n += 1
-	app.elements[n] = {info = {id = STATUS_ID, role = "note.status"}, kind = .Label, text = status, bounds = {80, 300, 800, 48}}
+	app.elements[n] = {info = {id = STATUS_ID, role = "note.status"}, kind = .Label, text = status, bounds = {80, 300 - lift, 800, 48}}
 	n += 1
 	when !MENUS {
 		file := dagda.Rect{16, 4, 80, 32}
@@ -224,6 +231,9 @@ main :: proc() {
 		// they stay alive for the whole sdlhost.run below.
 		app.menus = state.menus.menus[:]
 		app.menu_shortcuts = state.menus.shortcuts[:]
+		// On macOS, in a Cocoa window, the menus go in the system menu bar
+		// (#352); elsewhere the host draws them as before.
+		app.menu_bar = .Platform
 	} else {
 		app.on_pointer = pointer
 	}

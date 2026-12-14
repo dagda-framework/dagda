@@ -481,10 +481,22 @@ test_native_menu_replaces_the_drawn_bar :: proc(t: ^testing.T) {
 	testing.expect(t, menu_bar_visible(&h))
 	testing.expect_value(t, count_titles(&h), len(app.menus))
 
-	// Eligible, .Platform: no drawn bar. Titles leave inspect; every item is
-	// still listed and a driver invoke still reaches handle (.Driver).
-	testing.expect(t, !menu_bar_is_native()) // outside a builder or callback
+	// The zero value is .Drawn: the drawn bar, even on an eligible window.
+	testing.expect_value(t, h.app.menu_bar, Menu_Bar_Mode.Drawn)
 	h.native_menu.eligible = true
+	testing.expect(t, host_rebuild_frame(&h))
+	testing.expect(t, menu_bar_visible(&h))
+	testing.expect_value(t, count_titles(&h), len(app.menus))
+	// DAGDA_NATIVE_MENU=1 (forced) reads .Drawn as .Platform.
+	h.native_menu.forced = true
+	testing.expect(t, !menu_bar_visible(&h))
+	h.native_menu.forced = false
+
+	// Eligible, .Platform (the opt-in): no drawn bar. Titles leave inspect;
+	// every item is still listed and a driver invoke still reaches handle
+	// (.Driver).
+	testing.expect(t, !menu_bar_is_native()) // outside a builder or callback
+	h.app.menu_bar = .Platform
 	testing.expect(t, host_rebuild_frame(&h))
 	testing.expect(t, !menu_bar_visible(&h))
 	prev_cb := callback_host
@@ -518,5 +530,8 @@ test_native_menu_replaces_the_drawn_bar :: proc(t: ^testing.T) {
 	testing.expect(t, menu_bar_visible(&h))
 	testing.expect_value(t, count_titles(&h), len(app.menus))
 	h.app.menu_bar = .Drawn
+	testing.expect(t, menu_bar_visible(&h))
+	h.native_menu.forced = true // .Native_And_Drawn is never read as .Platform
+	h.app.menu_bar = .Native_And_Drawn
 	testing.expect(t, menu_bar_visible(&h))
 }

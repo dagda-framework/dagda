@@ -43,8 +43,9 @@ Every item that some open chain can show is listed once, whether its submenu is 
 
 ## On macOS
 
-In a Cocoa window the same submenus, checks and shortcuts appear in the
-system menu bar, nested to the same depth; see [The macOS menu bar](native-menus.md).
+With `menu_bar = .Platform`, a Cocoa window shows the same submenus, checks
+and shortcuts in the system menu bar, nested to the same depth; see
+[The macOS menu bar](native-menus.md).
 
 ## Example and acceptance test
 

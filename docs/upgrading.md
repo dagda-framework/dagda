@@ -8,24 +8,24 @@ code and how to check the fix.
 
 ### What changed
 
-On macOS, a window on the Cocoa video driver now shows `App.menus` in the
-system menu bar ([The macOS menu bar](native-menus.md), #352) and draws no
-bar in the window. One field was added at the end of `sdlhost.App`, and one
-at the end of the host's internal `Host`:
+An app can now show `App.menus` in the macOS system menu bar instead of
+the drawn bar ([The macOS menu bar](native-menus.md), #352). It is opt-in.
+One field was added at the end of `sdlhost.App`, and one at the end of the
+host's internal `Host`:
 
 ```odin
 // before
 sdlhost.App :: struct { /* ..., */ menu_access_keys, skin_report }
 // after
 sdlhost.App :: struct { /* ..., */ menu_access_keys, skin_report, menu_bar: Menu_Bar_Mode }
-sdlhost.Menu_Bar_Mode :: enum u8 { Platform, Drawn, Native_And_Drawn }
+sdlhost.Menu_Bar_Mode :: enum u8 { Drawn, Platform, Native_And_Drawn }
 ```
 
-The zero value, `.Platform`, is the new macOS behaviour. Linux, Windows and
-macOS under the dummy or offscreen drivers (`--snap`, `--tree`, the e2e
-tests) draw the bar exactly as before, so their captures are unchanged.
+The zero value, `.Drawn`, keeps the drawn bar on every platform, so an app
+that sets nothing paints and inspects exactly as before, on macOS too.
 
-On macOS with a window, while the system menu bar shows the menus:
+With `menu_bar = .Platform` on macOS with a Cocoa window, while the system
+menu bar shows the menus:
 `menu.title` entries leave driver `inspect` (menu items stay, and
 `invoke` works as before), nothing is painted or hit-tested where the drawn
 bar was, and F10, Alt+letter and menu-bar KeyTips open nothing, as with
@@ -33,15 +33,25 @@ bar was, and F10, Alt+letter and menu-bar KeyTips open nothing, as with
 
 ### Fix
 
-Nothing to change to get the system menu bar. To keep the drawn bar on
-macOS, set `menu_bar = .Drawn` (or `.Native_And_Drawn` for both), or run
-with `DAGDA_NATIVE_MENU=0`. A macOS test that clicks `menu.title` entries in
-a Cocoa window, or compares a Metal frame of the drawn bar, needs one of
-these; tests under `SDL_VIDEODRIVER=dummy` need nothing.
+Nothing, to keep the drawn bar. To use the system menu bar on macOS, set
+`menu_bar = .Platform`, and let the builder move content up into the drawn
+bar's 32-point strip when there is no drawn bar:
+
+```odin
+lift := sdlhost.menu_bar_is_native() ? sdlhost.MENU_BAR_HEIGHT : 0
+title := dagda.Rect{80, 120 - lift, 800, 60}
+```
+
+`menu_bar_is_native()` is false on Linux, Windows and headless runs, so the
+layout and captures there are unchanged. A macOS test that clicks
+`menu.title` entries in a Cocoa window, or compares a Metal frame of the
+drawn bar, runs with `DAGDA_NATIVE_MENU=0`; tests under
+`SDL_VIDEODRIVER=dummy` need nothing. `DAGDA_NATIVE_MENU=1` puts an app that
+has not opted in into the system menu bar, for trying it out.
 
 ### Check
 
-Run the app on macOS: its menus are in the system menu bar, and Help >
+Run the opted-in app on macOS: its menus are in the system menu bar, and Help >
 Search finds a command. `DAGDA_NATIVE_MENU_TRACE=1` prints the installed
 menus. `python3 examples/menu-bar/tests/e2e_native_menu.py` checks them.
 

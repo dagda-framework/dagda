@@ -904,10 +904,10 @@ App :: struct {
 	// registered skin. nil, or one with no names, writes nothing.
 	skin_report: ^Skin_Report,
 	// Where the menu bar appears (#352, docs/native-menus.md). The zero value,
-	// .Platform, puts App.menus in the macOS system menu bar when the window
-	// runs on the Cocoa video driver, and draws no bar in the window; every
-	// other platform and driver draws the bar as before. .Drawn keeps the
-	// drawn bar on macOS too; .Native_And_Drawn shows both.
+	// .Drawn, draws the bar in the window on every platform, as before.
+	// .Platform (opt-in) puts App.menus in the macOS system menu bar when the
+	// window runs on the Cocoa video driver and draws no bar there; lay out
+	// with menu_bar_is_native(). .Native_And_Drawn shows both.
 	menu_bar: Menu_Bar_Mode,
 }
 

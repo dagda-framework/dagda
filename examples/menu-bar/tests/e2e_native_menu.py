@@ -27,7 +27,11 @@ them three ways:
            keys), also: Help menu search lists the app's commands and choosing
            one runs it.
 
-Then DAGDA_NATIVE_MENU=0 brings the drawn bar back (menu.title in inspect).
+The menu-bar example opts in (menu_bar = .Platform) and lifts its content
+into the drawn bar's strip with menu_bar_is_native(); deck-menus does not
+opt in and runs with DAGDA_NATIVE_MENU=1. Then DAGDA_NATIVE_MENU=0 brings the
+drawn bar back to menu-bar (and its layout makes room again), and deck-menus
+without the variable keeps the drawn bar: the system menu bar is opt-in.
 
     python3 examples/menu-bar/tests/e2e_native_menu.py [--evidence DIR] [--allow-tcc-skip] [--interactive]
 
@@ -205,6 +209,8 @@ def menu_bar_phase(binary, client, axc, sock_dir, trusted, unlocked):
         els = app.elements()
         roles = {e.get("role"): e for e in els}
         check("driver: no drawn menu titles", not any(e.get("role") == "menu.title" for e in els), [e.get("text") for e in els if e.get("role") == "menu.title"])
+        title = roles.get("note.title", {}).get("bounds", {})
+        check("layout: menu_bar_is_native() lifts the content into the bar's strip", title.get("y") == 88, title)
         check("driver: every menu item is listed",
               all(r in roles for r in ("cmd.stamp", "cmd.locked", "cmd.mark", "cmd.flip", "cmd.trim")), sorted(r for r in roles if r))
         stamp = roles.get("cmd.stamp", {})
@@ -280,7 +286,9 @@ def menu_bar_phase(binary, client, axc, sock_dir, trusted, unlocked):
 
 
 def deck_phase(binary, client, axc, sock_dir, trusted, unlocked):
-    app = App(binary, client, sock_dir, "deck", {})
+    # deck-menus does not opt in; DAGDA_NATIVE_MENU=1 turns the system menu
+    # bar on for it.
+    app = App(binary, client, sock_dir, "deck", {"DAGDA_NATIVE_MENU": "1"})
     try:
         _, tree = app.tree()
         evidence["deck_appkit"] = tree
@@ -320,9 +328,24 @@ def opt_out_phase(binary, client, sock_dir):
     app = App(binary, client, sock_dir, "drawn", {"DAGDA_NATIVE_MENU": "0"})
     try:
         app.out.wait(lambda l: l == "READY")
-        titles_ = [e.get("text") for e in app.elements() if e.get("role") == "menu.title"]
+        els = app.elements()
+        titles_ = [e.get("text") for e in els if e.get("role") == "menu.title"]
         check("opt-out: DAGDA_NATIVE_MENU=0 keeps the drawn bar", titles_ == ["File", "View", "Edit"], titles_)
         check("opt-out: nothing installed", app.tree_count() == 0)
+        title = next((e for e in els if e.get("role") == "note.title"), {}).get("bounds", {})
+        check("opt-out: the layout keeps room for the drawn bar", title.get("y") == 120, title)
+    finally:
+        app.stop()
+
+
+def default_phase(binary, client, sock_dir):
+    """An app that does not opt in keeps the drawn bar on macOS too."""
+    app = App(binary, client, sock_dir, "default", {})
+    try:
+        time.sleep(0.5)  # the socket is up once the first frame is built
+        titles_ = [e.get("text") for e in app.elements() if e.get("role") == "menu.title"]
+        check("default: an app that does not opt in keeps the drawn bar", titles_ == ["Design", "Slide"], titles_)
+        check("default: nothing added to the system menu bar", app.tree_count() == 0)
     finally:
         app.stop()
 
@@ -351,6 +374,7 @@ def main():
             menu_bar_phase(menu_bar, client, axc, sock_dir, trusted, unlocked)
             deck_phase(deck, client, axc, sock_dir, trusted, unlocked)
             opt_out_phase(menu_bar, client, sock_dir)
+            default_phase(deck, client, sock_dir)
         finally:
             for f in Path(sock_dir).glob("*"):
                 f.unlink()

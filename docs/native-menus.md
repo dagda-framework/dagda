@@ -1,12 +1,37 @@
 # The macOS menu bar
 
-On macOS, an app's `App.menus` appear in the system menu bar at the top of
-the screen, with the standard application, Edit, Window and Help menus,
-instead of a bar the host draws inside the window (#352). Menu search in
-the Help menu finds the app's commands, and VoiceOver reads them as the
-menus of any other Mac app. Nothing changes in app code: the same
-`App.menus`, `submenus`, `menu_checks` and `menu_shortcuts` describe both
-bars, and both reach the same `handle`.
+On macOS, an app can put its `App.menus` in the system menu bar at the top
+of the screen, with the standard application, Edit, Window and Help menus,
+instead of the bar the host draws inside the window (#352). Menu search in
+the Help menu then finds the app's commands, and VoiceOver reads them as the
+menus of any other Mac app. The same `App.menus`, `submenus`, `menu_checks`
+and `menu_shortcuts` describe both bars, and both reach the same `handle`.
+
+It is opt-in, because an existing layout leaves room for the drawn bar:
+
+```odin
+app := sdlhost.App{
+	// ...
+	menus    = state.menus[:],
+	menu_bar = .Platform, // the system menu bar on macOS, the drawn bar elsewhere
+}
+```
+
+and the builder reclaims the drawn bar's strip when there is no drawn bar:
+
+```odin
+canvas :: proc(user_data: rawptr) -> dagda.Canvas {
+	lift := sdlhost.menu_bar_is_native() ? sdlhost.MENU_BAR_HEIGHT : 0
+	title := dagda.Rect{80, 120 - lift, 800, 60} // 120 below a drawn bar, 88 without one
+	// ...
+}
+```
+
+`menu_bar_is_native()` is true only in a builder or host callback of a
+window whose drawn bar the system menu bar replaces, so on Linux, Windows,
+and macOS under the dummy or offscreen drivers the layout stays exactly as
+before. [examples/menu-bar](../examples/menu-bar/main.odin) (built with
+`-define:MENUS=true`) does this.
 
 ## What appears where
 
@@ -51,6 +76,12 @@ the focused field, IME and open popups decide what a key does, as on every
 other platform. When AppKit then runs the item whose key equivalent
 matches that press, the item does nothing, so one press acts once.
 
+Known limit: the item recognises its own key press by AppKit's current
+event. If AppKit ever ran an item for its key equivalent after that key
+press had stopped being the current event, the press would act twice. This
+has not been seen with real key presses; it was seen once with synthetic
+events that sent no modifier-key events, on a locked screen.
+
 The standard Edit commands send their key chord (⌘Z, ⇧⌘Z, ⌘X, ⌘C, ⌘V, ⌘A)
 through the same keyboard route, so Edit > Copy does what ⌘C does: the
 focused text field first, then `on_undo` and `on_redo` for Undo and Redo.
@@ -61,28 +92,25 @@ While the system menu bar shows `App.menus`, the host draws no bar in the
 window, exactly as with `App.menus_hidden`: nothing is painted or hit-tested
 at the top, F10, Alt+letter and menu-bar KeyTips do not open menus, and the
 `menu.title` entries leave driver `inspect`. Context menus are unchanged.
-The host never reserved layout space for the bar; a layout that leaves room
-for it can ask `sdlhost.menu_bar_is_native()` from its builder.
-
-Choose with `App.menu_bar`:
-
-```odin
-app := sdlhost.App{
-	// ...
-	menus    = state.menus[:],
-	menu_bar = .Drawn, // keep the drawn bar on macOS too
-}
-```
+The host never reserved layout space for the bar, so a layout that leaves
+room for it moves up with `sdlhost.menu_bar_is_native()`, as above.
 
 | `App.menu_bar` | macOS, Cocoa window | Linux, Windows, and macOS headless |
 | --- | --- | --- |
-| `.Platform` (default) | system menu bar only | drawn bar |
-| `.Drawn` | drawn bar only (as in v0.17) | drawn bar |
+| `.Drawn` (default) | drawn bar only (as in v0.17) | drawn bar |
+| `.Platform` | system menu bar only | drawn bar |
 | `.Native_And_Drawn` | both | drawn bar |
 
-`DAGDA_NATIVE_MENU=0` in the environment turns the system menu bar off for
-every window of the process, as `.Drawn` does: useful for comparing a Metal
-frame of the drawn bar with a software `--snap`.
+Two environment variables override `App.menu_bar` for every window of the
+process:
+
+- `DAGDA_NATIVE_MENU=0` turns the system menu bar off, as `.Drawn` does:
+  useful for comparing a Metal frame of the drawn bar with a software
+  `--snap`.
+- `DAGDA_NATIVE_MENU=1` turns it on for apps that have not opted in (it reads
+  `.Drawn` as `.Platform`), to try an app in the system menu bar or test it
+  there. Their layout keeps the empty strip unless it uses
+  `menu_bar_is_native()`.
 
 The system menu bar needs a real Cocoa window. Under the dummy and
 offscreen video drivers (tests, `--snap`, `--tree`, `--final-frame` without
@@ -110,7 +138,9 @@ AppKit holds it after each change (`native-menu: tree ...`, one JSON line)
 and each item it runs (`native-menu: chosen id=...`).
 
 [examples/menu-bar/tests/e2e_native_menu.py](../examples/menu-bar/tests/e2e_native_menu.py)
-runs the menu-bar and deck-menus examples in Cocoa windows and checks them
+runs the menu-bar example (opted in) and deck-menus (not opted in, run with
+`DAGDA_NATIVE_MENU=1`) in Cocoa windows, checks that deck-menus without the
+variable keeps the drawn bar, and checks them
 through the driver, through that trace, and from a separate process through
 the AXUIElement API: the menus, enabled state, key equivalents, check marks
 and submenus; AXPress on items, once each with `.Local` origin; Edit >
