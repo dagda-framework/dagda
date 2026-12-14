@@ -365,7 +365,7 @@ gradient_has_translucent :: proc(grad: dagda.Gradient, opacity: f32) -> bool {
 // readback. This eliminates driver-specific 8-bit GL_SRC_ALPHA rounding
 // differences across SDL software, hardware OpenGL, and Mesa llvmpipe (#264).
 @(private = "package")
-gradient_blend_exact :: proc(r: ^sdl.Renderer, draw_clip: sdl.Rect, src_rgba: []u8) -> bool {
+gradient_blend_exact :: proc(r: ^sdl.Renderer, draw_clip: sdl.Rect, src_rgba: []u8, upload: ^sdl.Texture = nil) -> bool {
 	cw, ch := int(draw_clip.w), int(draw_clip.h)
 	if cw <= 0 || ch <= 0 || len(src_rgba) < cw * ch * 4 {
 		return false
@@ -428,16 +428,15 @@ gradient_blend_exact :: proc(r: ^sdl.Renderer, draw_clip: sdl.Rect, src_rgba: []
 		}
 	}
 
-	tex := sdl.CreateTexture(r, .RGBA32, .STATIC, draw_clip.w, draw_clip.h)
+	tex := upload
 	if tex == nil {
-		return false
+		tex = sdl.CreateTexture(r, .RGBA32, .STATIC, draw_clip.w, draw_clip.h)
+		if tex == nil { return false }
+		_ = sdl.SetTextureBlendMode(tex, sdl.BLENDMODE_NONE)
+		_ = sdl.SetTextureScaleMode(tex, .NEAREST)
 	}
-	defer sdl.DestroyTexture(tex)
-	_ = sdl.SetTextureBlendMode(tex, sdl.BLENDMODE_NONE)
-	_ = sdl.SetTextureScaleMode(tex, .NEAREST)
-	if !sdl.UpdateTexture(tex, nil, raw_data(out), draw_clip.w * 4) {
-		return false
-	}
+	defer if upload == nil { sdl.DestroyTexture(tex) }
+	if !sdl.UpdateTexture(tex, nil, raw_data(out), draw_clip.w * 4) { return false }
 	dst := sdl.FRect{f32(draw_clip.x), f32(draw_clip.y), f32(draw_clip.w), f32(draw_clip.h)}
 	return sdl.RenderTexture(r, tex, nil, &dst)
 }
