@@ -600,3 +600,17 @@ test_tokens_follow_system_appearance :: proc(t: ^testing.T) {
 		testing.expect(t, !n.high_contrast && n.border != n.border_strong)
 	}
 }
+
+@(test)
+test_palette_of_scrollbar_tokens :: proc(t: ^testing.T) {
+	for scheme in Scheme {
+		tok := tokens(scheme)
+		pal := palette_of(tok)
+		trk, has_trk := pal.scrollbar_track.?
+		thm, has_thm := pal.scrollbar_thumb.?
+		act, has_act := pal.scrollbar_thumb_active.?
+		testing.expect(t, has_trk && trk == tok.surface_sunken)
+		testing.expect(t, has_thm && thm == tok.border_strong)
+		testing.expect(t, has_act && act == tok.accent)
+	}
+}

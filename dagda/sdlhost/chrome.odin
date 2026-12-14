@@ -35,6 +35,9 @@ Chrome :: struct {
 
 	// Toggle buttons: Off, On, Mixed.
 	toggle: [dagda.Toggle_State]Chrome_Toggle,
+
+	// Scrollbars (#340).
+	scrollbar_track, scrollbar_thumb, scrollbar_thumb_active: sdl.Color,
 }
 
 Chrome_Toggle :: struct {
@@ -78,6 +81,9 @@ CHROME_DARK :: Chrome{
 		.On    = {fill = {38, 118, 168, 255}, hover = {48, 134, 186, 255}, pressed = {30, 96, 138, 255}, border = {126, 212, 255, 255}, text = {248, 252, 255, 255}, bar = {146, 224, 255, 255}},
 		.Mixed = {fill = {78, 66, 118, 255}, hover = {92, 78, 136, 255}, pressed = {64, 54, 98, 255}, border = {196, 170, 255, 255}, text = {246, 242, 255, 255}, bar = {222, 200, 255, 255}},
 	},
+	scrollbar_track        = {24, 28, 36, 200},
+	scrollbar_thumb        = {102, 118, 148, 225},
+	scrollbar_thumb_active = {148, 176, 224, 255},
 }
 
 // CHROME_LIGHT matches the host's light appearance (window {244,246,250},
@@ -118,6 +124,9 @@ CHROME_LIGHT :: Chrome{
 		.On    = {fill = {214, 228, 252, 255}, hover = {200, 218, 250, 255}, pressed = {186, 207, 246, 255}, border = {37, 99, 235, 255}, text = {16, 36, 84, 255}, bar = {37, 99, 235, 255}},
 		.Mixed = {fill = {234, 228, 251, 255}, hover = {224, 216, 248, 255}, pressed = {212, 202, 244, 255}, border = {124, 92, 214, 255}, text = {44, 28, 96, 255}, bar = {124, 92, 214, 255}},
 	},
+	scrollbar_track        = {234, 237, 242, 255},
+	scrollbar_thumb        = {178, 186, 200, 255},
+	scrollbar_thumb_active = {118, 130, 150, 255},
 }
 
 // chrome_for_appearance is the built-in set for the host's current system
@@ -138,6 +147,9 @@ chrome_for_appearance :: proc(h: ^Host) -> Chrome {
 		c.highlight_text, c.title_open_text = ink, ink
 		c.toggle[.Off].border, c.toggle[.Off].text = edge, ink
 		c.toggle[.On].text, c.toggle[.Mixed].text = ink, ink
+		c.scrollbar_track = {230, 233, 240, 255}
+		c.scrollbar_thumb = {96, 102, 114, 255}
+		c.scrollbar_thumb_active = edge
 	}
 	return c
 }
@@ -316,6 +328,30 @@ chrome_apply_palette :: proc(c: ^Chrome, p: dagda.Palette) {
 		mixed.pressed = chrome_mix(off.pressed, on.pressed, 0.5)
 		mixed.text = on.text
 		c.toggle[.Mixed] = mixed
+	}
+
+	// Scrollbars (#340): explicit scrollbar_* fields win; otherwise derive from
+	// the palette's sunken/surface, border, and accent colours when set.
+	if trk, ok := first(p.scrollbar_track); ok {
+		c.scrollbar_track = trk
+	} else if fbg, ok := first(p.field_background); ok {
+		c.scrollbar_track = fbg
+	} else if has_surface {
+		c.scrollbar_track = chrome_mix(surface, c.text, 0.06)
+	}
+	if thm, ok := first(p.scrollbar_thumb); ok {
+		c.scrollbar_thumb = thm
+	} else if bdr, ok := first(p.chrome_border, p.label_border, p.button_border); ok {
+		c.scrollbar_thumb = chrome_mix(bdr, c.text, 0.25)
+	} else if has_surface || has_text {
+		c.scrollbar_thumb = chrome_mix(c.popup, c.text, 0.35)
+	}
+	if act, ok := first(p.scrollbar_thumb_active); ok {
+		c.scrollbar_thumb_active = act
+	} else if accent, ok := first(p.accent, p.field_focus_border, p.focus_ring); ok {
+		c.scrollbar_thumb_active = accent
+	} else if p.scrollbar_thumb != nil || p.chrome_border != nil || p.label_border != nil || p.button_border != nil || has_surface || has_text {
+		c.scrollbar_thumb_active = chrome_mix(c.scrollbar_thumb, c.text, 0.30)
 	}
 }
 

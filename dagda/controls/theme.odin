@@ -198,5 +198,9 @@ palette_of :: proc(t: Tokens) -> dagda.Palette {
 		chrome_highlight      = t.selection,
 		chrome_highlight_text = t.selection_text,
 		accent                = t.accent,
+		// Scrollbars (#340).
+		scrollbar_track        = t.surface_sunken,
+		scrollbar_thumb        = t.border_strong,
+		scrollbar_thumb_active = t.accent,
 	}
 }
