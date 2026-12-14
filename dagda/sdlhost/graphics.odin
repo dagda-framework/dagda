@@ -756,6 +756,10 @@ draw_line :: proc(r: ^sdl.Renderer, b: sdl.FRect, g: Graphic, sx, sy: f32, angle
 	if g.stroke.a == 0 || !(g.stroke_width > 0) { return }
 	a := sdl.FPoint{b.x + b.w * g.start.x, b.y + b.h * g.start.y}
 	z := sdl.FPoint{b.x + b.w * g.end.x, b.y + b.h * g.end.y}
+	if line_is_axis(b, angle) {
+		draw_axis_line(r, a, z, g, sx, sy) // #320
+		return
+	}
 	if angle != 0 {
 		rad := angle * (math.PI / 180.0)
 		cs := math.cos(rad)
@@ -875,20 +879,10 @@ graphic_draw :: proc(h: ^Host, el: dagda.Resolved_Element, b: sdl.FRect, sx, sy:
 	scale := frame_canvas_scale(h.frame, el.zoomed)
 	if el.kind == .Line {
 		if has_graphic {
-			g_line := g
-			if angle == 0 && (b.w == 0 || b.h == 0) {
-				// A level or upright line (#320): the clip above is exactly
-				// the stroke band, so let it decide which pixels the stroke
-				// covers. An odd stroke width puts the quad's long edges on
-				// pixel centres, where renderers disagree about coverage, so
-				// draw the quad one device pixel wider on each side and leave
-				// the edge to the clip. The caps grow too and are cut at the
-				// bounds, as before.
-				across := b.h == 0 ? scale*sy : scale*sx
-				if b.w == 0 && b.h == 0 { across = min(scale*sx, scale*sy) }
-				if across > 0 { g_line.stroke_width += 2 / across }
-			}
-			draw_line(r, b, g_line, scale*sx, scale*sy, angle)
+			// A level or upright line fills whole-pixel rectangles
+			// (draw_axis_line, #320 and #336); the clip above is the
+			// stroke band and cuts the caps at the bounds.
+			draw_line(r, b, g, scale*sx, scale*sy, angle)
 		}
 		return
 	}
