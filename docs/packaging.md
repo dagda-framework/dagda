@@ -71,8 +71,10 @@ library and has no file there.
 ## 2. Build, then package
 
 Build the app as usual (see [first-app.md](first-app.md)), with
-optimisations on. Then run the packager from your project, using your
-Dagda checkout's copy:
+optimisations on. For apps that hold private content, either compile the
+driver out of the release binary with `-define:DAGDA_DRIVER=false` or enable
+`driver.Policy` (see [driver-permissions.md](driver-permissions.md)). Then
+run the packager from your project, using your Dagda checkout's copy:
 
 ```sh
 # Linux (needs patchelf; desktop-file-validate is used if installed)
