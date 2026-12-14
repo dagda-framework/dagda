@@ -210,6 +210,10 @@ Frame :: struct {
 	// and frame_destroy does not free it. Empty when no element sets a
 	// surface or a pressed offset.
 	surface_reports: []Surface_Report,
+	// The shown popover, if any (see popover_of, #346). Borrowed, not owned:
+	// resolve and resolve_canvas leave it empty, a host fills it with storage
+	// it keeps alive as long as the frame, and frame_destroy does not free it.
+	popovers: []Popover_Entry,
 }
 
 // element_disabled reports whether an element definition resolves disabled:
