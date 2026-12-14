@@ -222,10 +222,12 @@ test_final_frame_writes_three_files :: proc(t: ^testing.T) {
 		dagda.frame_destroy(&h.frame)
 	}
 	if !testing.expect(t, host_rebuild_frame(&h)) { return }
-	tmp := os.get_env("TMPDIR", context.temp_allocator)
-	if len(tmp) == 0 { tmp = ODIN_OS == .Windows ? "." : "/tmp" }
-	dir := strings.concatenate({tmp, "/dagda-final-frame-test/nested"}, context.temp_allocator)
-	defer os.remove_all(strings.concatenate({tmp, "/dagda-final-frame-test"}, context.temp_allocator))
+	// A directory of its own: a fixed name collided when two suite runs
+	// shared the machine (#333).
+	tmp, terr := os.make_directory_temp("", "dagda-final-frame-*", context.temp_allocator)
+	if !testing.expect(t, terr == nil) { return }
+	defer os.remove_all(tmp)
+	dir := strings.concatenate({tmp, "/nested"}, context.temp_allocator)
 	testing.expect(t, host_write_final_frame(&h, dir))
 	for name in ([]string{"frame.png", "tree.json", "audit.json"}) {
 		p := strings.concatenate({dir, "/", name}, context.temp_allocator)

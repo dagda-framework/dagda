@@ -333,6 +333,7 @@ test_keymap_context_menu_hint_label_and_width :: proc(t: ^testing.T) {
 		testing.expect(t, false, "SDL_Init failed")
 		return
 	}
+	defer sdl.Quit()
 	st: Km_State
 	h: Host
 	defer km_destroy(&st, &h)
