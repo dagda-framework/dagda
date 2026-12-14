@@ -233,9 +233,10 @@ own menus, dropdowns, colour pickers and toggle buttons
 The order, most specific first: per-element tables (`Label_Style`,
 `Button_Style`, `Field_Editing_Colors`), then `App.editing_colors` for
 fields, then `App.palette`, then the system appearance (#170, through
-`host_base_palette`), then the built-in dark colours. Toggle buttons
-without a style, dropdowns, menus, popups, tooltips and scrollbars keep their
-built-in colours.
+`host_base_palette`), then the built-in dark colours. Host chrome (menus,
+dropdowns, colour pickers, toggles, and scrollbars) follows the palette and
+tokens (see [host-chrome.md](host-chrome.md)); tooltips keep their built-in
+colours unless a popup surface paints them.
 
 ## Keyboard and focus scopes
 

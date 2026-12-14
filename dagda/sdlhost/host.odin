@@ -4411,6 +4411,11 @@ host_dispatch_window_event_body :: proc(
 }
 
 run :: proc(app: App, opts: Run_Options = {}) -> int {
+	when !DRIVER_ENABLED {
+		if !driver_check_run_options(opts) {
+			return 2
+		}
+	}
 	when FRAME_PROBE {
 		probe_work = {}
 		probe = {armed=.Startup}
@@ -4536,10 +4541,17 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 		fmt.eprintf("SDL_CreateWindowAndRenderer failed: %s\n", sdl.GetError())
 		return 1
 	}
-	host_init_window_resources(&h, opts.control_stdin, opts.reduced_motion, opts.driven_clock, string(sdl.GetCurrentVideoDriver()))
+	control_stdin_on := false
+	when DRIVER_ENABLED {
+		control_stdin_on = opts.control_stdin
+	}
+	host_init_window_resources(&h, control_stdin_on, opts.reduced_motion, opts.driven_clock, string(sdl.GetCurrentVideoDriver()))
 	defer host_destroy_window_resources(&h)
 
-	diagnostics_active := len(opts.socket_path) > 0 || opts.driver_auto || len(opts.script_path) > 0
+	diagnostics_active := len(opts.script_path) > 0
+	when DRIVER_ENABLED {
+		diagnostics_active ||= len(opts.socket_path) > 0 || opts.driver_auto
+	}
 	h.perf.enabled = diagnostics_active
 	log_buf: Log_Buffer
 	log_buffer_init(&log_buf, diagnostics_active)
@@ -4570,8 +4582,10 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 	// Registered on every run, like the view ops, so a script's driver steps
 	// can see and answer dialogs (#191) as a socket client can. run_multi
 	// registers the same list (host_register_window_ops + app-scope ops).
-	if host_register_run_ops(&srv, &h) != .None {
-		return 1
+	if DRIVER_ENABLED || len(opts.script_path) > 0 {
+		if host_register_run_ops(&srv, &h) != .None {
+			return 1
+		}
 	}
 	script.srv = &srv
 	if tracing {
@@ -4579,48 +4593,50 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 		b := trace_begin(&tracer, "start")
 		strings.write_string(b, `,"script":`)
 		if len(opts.script_path) > 0 { trace_quote(b, opts.script_path) } else { strings.write_string(b, "null") }
-		fmt.sbprintf(b, `,"socket":%v,"control_stdin":%v,"video_driver":`, len(opts.socket_path) > 0, opts.control_stdin)
+		fmt.sbprintf(b, `,"socket":%v,"control_stdin":%v,"video_driver":`, DRIVER_ENABLED && len(opts.socket_path) > 0, control_stdin_on)
 		trace_quote(b, string(sdl.GetCurrentVideoDriver()))
 		fmt.sbprintf(b, `,"revisions":%v`, app.edits.revision_of != nil)
 		trace_end(&tracer)
 	}
-	socket_path := opts.socket_path
-	if opts.driver_auto {
-		auto_path, has_auto := driver.registry_socket_path(os.get_pid(), context.temp_allocator)
-		if !has_auto {
-			fmt.eprintln("dagda: --driver: no private runtime directory for the driver socket (set DAGDA_RUNTIME_DIR)")
-			return 1
-		}
-		socket_path = auto_path
-	}
-	if len(socket_path) > 0 {
-		policy := app.driver_policy
-		if len(opts.auth_token_file) > 0 {
-			policy.enabled = true
-			policy.token_file = opts.auth_token_file
-		}
-		if app.on_driver_clients != nil && policy.on_clients_changed == nil {
-			policy.on_clients_changed = app.on_driver_clients
-			policy.on_clients_changed_data = app.user_data
-		}
-		if policy.enabled {
-			if !driver.server_start_with_policy(&srv, socket_path, policy) {
+	when DRIVER_ENABLED {
+		socket_path := opts.socket_path
+		if opts.driver_auto {
+			auto_path, has_auto := driver.registry_socket_path(os.get_pid(), context.temp_allocator)
+			if !has_auto {
+				fmt.eprintln("dagda: --driver: no private runtime directory for the driver socket (set DAGDA_RUNTIME_DIR)")
 				return 1
 			}
-		} else {
-			if !driver.server_start(&srv, socket_path) {
-				return 1
+			socket_path = auto_path
+		}
+		if len(socket_path) > 0 {
+			policy := app.driver_policy
+			if len(opts.auth_token_file) > 0 {
+				policy.enabled = true
+				policy.token_file = opts.auth_token_file
+			}
+			if app.on_driver_clients != nil && policy.on_clients_changed == nil {
+				policy.on_clients_changed = app.on_driver_clients
+				policy.on_clients_changed_data = app.user_data
+			}
+			if policy.enabled {
+				if !driver.server_start_with_policy(&srv, socket_path, policy) {
+					return 1
+				}
+			} else {
+				if !driver.server_start(&srv, socket_path) {
+					return 1
+				}
 			}
 		}
-	}
-	defer driver.server_stop(&srv)
-	registered_socket := ""
-	if len(socket_path) > 0 {
-		registered_socket = host_register_app(&h, socket_path, srv.policy.enabled)
-	}
-	defer if len(registered_socket) > 0 {
-		driver.registry_unregister(os.get_pid(), registered_socket)
-		delete(registered_socket)
+		defer driver.server_stop(&srv)
+		registered_socket := ""
+		if len(socket_path) > 0 {
+			registered_socket = host_register_app(&h, socket_path, srv.policy.enabled)
+		}
+		defer if len(registered_socket) > 0 {
+			driver.registry_unregister(os.get_pid(), registered_socket)
+			delete(registered_socket)
+		}
 	}
 
 	a11y_init(&h)
@@ -4651,12 +4667,19 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 		return code
 	}
 
-	control_buf: [dynamic]u8
-	defer delete(control_buf)
+	when DRIVER_ENABLED {
+		control_buf: [dynamic]u8
+		defer delete(control_buf)
+	}
 
 	running := true
 	exit_code := 0
-	wait_ms: c.int = (srv.active || opts.control_stdin || h.a11y.active) ? 16 : 100
+	wait_ms: c.int = h.a11y.active ? 16 : 100
+	when DRIVER_ENABLED {
+		if srv.active || control_stdin_on {
+			wait_ms = 16
+		}
+	}
 	if len(opts.script_path) > 0 {
 		wait_ms = 1 // a script step per pass
 	}
@@ -4667,7 +4690,7 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 		ev: sdl.Event
 		now := host_clock_now(&h)
 		eff_wait_ms := wait_ms
-		if !opts.control_stdin && !h.clock.driven && transition_has_active(&h.transitions) && eff_wait_ms > 16 {
+		if !control_stdin_on && !h.clock.driven && transition_has_active(&h.transitions) && eff_wait_ms > 16 {
 			eff_wait_ms = 16
 		}
 		poll_wait_ms := h.clock.driven ? eff_wait_ms : host_clock_wait_ms(&h, now, keymap_wait_ms(&h, now, tooltip_wait_ms(&h.tooltip, now, caret_wait_ms(&h.caret_blink, now, eff_wait_ms, h.text_edit.focused))))
@@ -4791,40 +4814,44 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 			}
 		}
 
-		if running && srv.active {
-			prev_host := dispatch_host
-			dispatch_host = &h
-			driver_action := Action_Dispatch{handler = h.app.handle, user_data = h.app.user_data, origin = .Driver, host = &h}
-			driver_handler: dagda.Action_Handler = h.app.handle != nil || h.app.on_dropdown != nil || h.app.on_color != nil || h.app.on_action != nil ? action_dispatch_trampoline : nil
-			applied, rebuild_failed: bool
-			if h.app.edits.handler != nil {
-				applied, rebuild_failed = driver.server_poll_edits(&srv, host_driver_frame(&h), driver_handler, &driver_action, h.app.edits, &h, host_rebuild_cb)
-			} else {
-				applied, rebuild_failed = driver.server_poll(&srv, host_driver_frame(&h), driver_handler, &driver_action, &h, host_rebuild_cb)
-			}
-			dispatch_host = prev_host
-			h.has_focus_restore = false
-			if !rebuild_failed && !host_sync_text_selection(&h) {
-				rebuild_failed = true
-			}
-			if rebuild_failed {
-				exit_code = 1
-				running = false
-			} else if applied {
-				h.needs_redraw = true
+		when DRIVER_ENABLED {
+			if running && srv.active {
+				prev_host := dispatch_host
+				dispatch_host = &h
+				driver_action := Action_Dispatch{handler = h.app.handle, user_data = h.app.user_data, origin = .Driver, host = &h}
+				driver_handler: dagda.Action_Handler = h.app.handle != nil || h.app.on_dropdown != nil || h.app.on_color != nil || h.app.on_action != nil ? action_dispatch_trampoline : nil
+				applied, rebuild_failed: bool
+				if h.app.edits.handler != nil {
+					applied, rebuild_failed = driver.server_poll_edits(&srv, host_driver_frame(&h), driver_handler, &driver_action, h.app.edits, &h, host_rebuild_cb)
+				} else {
+					applied, rebuild_failed = driver.server_poll(&srv, host_driver_frame(&h), driver_handler, &driver_action, &h, host_rebuild_cb)
+				}
+				dispatch_host = prev_host
+				h.has_focus_restore = false
+				if !rebuild_failed && !host_sync_text_selection(&h) {
+					rebuild_failed = true
+				}
+				if rebuild_failed {
+					exit_code = 1
+					running = false
+				} else if applied {
+					h.needs_redraw = true
+				}
 			}
 		}
-		if running && !opts.control_stdin && !h.clock.driven {
+		if running && !control_stdin_on && !h.clock.driven {
 			anim_now := sdl.GetTicks()
 			if anim_now > last_anim_tick {
 				_ = transition_advance(&h, f32(anim_now - last_anim_tick))
 				last_anim_tick = anim_now
 			}
 		}
-		if running && opts.control_stdin {
-			trace_inject_source = .Control_Stdin
-			poll_control_stdin(&h, &control_buf, &running, &exit_code)
-			trace_inject_source = .Device
+		when DRIVER_ENABLED {
+			if running && control_stdin_on {
+				trace_inject_source = .Control_Stdin
+				poll_control_stdin(&h, &control_buf, &running, &exit_code)
+				trace_inject_source = .Device
+			}
 		}
 		if running && len(opts.script_path) > 0 {
 			if done, code := script_tick(&script, &h); done {
