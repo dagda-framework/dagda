@@ -37,6 +37,24 @@ An exhaustive `switch` on `sdlhost.Accessibility_State` needs a `.Selectable_Tex
 Build with the pinned compiler and compare `--snap` PNG and `--tree` JSON before and after
 the upgrade on an app with no selectable labels: both are byte-identical.
 
+## v0.18.0: colour emoji in text
+
+Labels, editable fields, styled text and host menus automatically use the
+installed Apple Color Emoji, Segoe UI Emoji or Noto Color Emoji face.
+The font supplies the sequence artwork. Text opacity applies to the
+artwork, and an explicit text presentation selector (VS15) keeps the
+ordinary shaping path.
+
+`sdlhost.Cached_Glyph` appends a straight-alpha `rgba: []u8` field.
+Code that constructs cache entries positionally can use a named literal
+or append the empty colour buffer:
+
+```odin
+// before
+sdlhost.Cached_Glyph{w, h, bx, by, advance, alpha, tex, renderer}
+// after
+sdlhost.Cached_Glyph{w, h, bx, by, advance, alpha, tex, renderer, nil}
+
 ## v0.18.0: Popovers (`App.popovers`, `App.on_popover`, `Frame.popovers`)
 
 ### What changed

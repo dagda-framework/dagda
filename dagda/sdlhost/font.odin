@@ -202,6 +202,8 @@ when ODIN_OS == .Windows {
 
 @(default_calling_convention = "c")
 foreign freetype {
+	FT_Face_GetCharVariantIndex :: proc(face: FT_Face, charcode, selector: c.ulong) -> FT_UInt ---
+	FT_Select_Size :: proc(face: FT_Face, strike: c.int) -> FT_Error ---
 	FT_Init_FreeType   :: proc(alibrary: ^FT_Library) -> FT_Error ---
 	FT_Done_FreeType   :: proc(library: FT_Library) -> FT_Error ---
 	FT_New_Face        :: proc(library: FT_Library, filepathname: cstring, face_index: c.long, aface: ^FT_Face) -> FT_Error ---
@@ -242,6 +244,7 @@ Cached_Glyph :: struct {
 	alpha:        []u8,
 	texture:      ^sdl.Texture,
 	tex_renderer: ^sdl.Renderer,
+	rgba:         []u8, // straight RGBA for intrinsic-colour glyphs
 }
 
 Fallback_Face :: struct {
@@ -362,6 +365,9 @@ font_init_ex :: proc(font: ^Font, use_system_fonts: bool, follow_desktop := fals
 	}
 	for path in DEFAULT_FALLBACK_FONT_PATHS {
 		_ = font_add_fallback_face(font, path)
+	}
+	for path in COLOR_FONT_PATHS {
+		if font_add_fallback_face(font, path) { break }
 	}
 	return true
 }
@@ -578,6 +584,7 @@ font_clear_metrics :: proc(font: ^Font) {
 	font_destroy_textures(font)
 	for _, &g in font.glyphs {
 		delete(g.alpha, font.allocator)
+		delete(g.rgba, font.allocator)
 	}
 	delete(font.glyphs)
 	font.glyphs = nil
@@ -686,6 +693,9 @@ copy_ft_bitmap_alpha :: proc(bmp: FT_Bitmap, allocator := context.allocator) -> 
 
 @(private = "package")
 font_resolve_glyph_face :: proc(font: ^Font, ch: rune, px: u32, run_face: Run_Face) -> (face: FT_Face, glyph_idx: u32) {
+	if emoji_presentation(ch) {
+		if color_face, id := font_color_fallback(font, ch, px); id != 0 { return color_face, id }
+	}
 	// The run's family first (its style face, else its regular face), then
 	// the UI font's chain.
 	if ff, _ := font_family_style_face(font, run_face); ff != nil {
@@ -748,26 +758,9 @@ font_get_glyph_face :: proc(font: ^Font, ch: rune, px_height: f32, style: Run_Fa
 	// The next draw or a face change can run in a different allocator scope.
 	context.allocator = font.allocator
 	face, glyph_idx := font_resolve_glyph_face(font, ch, px, style)
-	if FT_Load_Glyph(face, glyph_idx, FT_LOAD_RENDER) != 0 {
-		font.glyphs[key] = Cached_Glyph{advance_x = px_height * 0.5}
-		return &font.glyphs[key]
-	}
-	slot := face.glyph
-	bmp := slot.bitmap
-	alpha, bmp_ok := copy_ft_bitmap_alpha(bmp)
-	w, h := 0, 0
-	if bmp_ok && len(alpha) > 0 {
-		w = int(bmp.width)
-		h = int(bmp.rows)
-	}
-	font.glyphs[key] = Cached_Glyph{
-		width     = w,
-		height    = h,
-		bearing_x = int(slot.bitmap_left),
-		bearing_y = int(slot.bitmap_top),
-		advance_x = f32(slot.advance.x) / 64.0,
-		alpha     = alpha,
-	}
+	g, ok := font_raster_glyph(face, glyph_idx, px)
+	if !ok { g.advance_x = px_height * 0.5 }
+	font.glyphs[key] = g
 	return &font.glyphs[key]
 }
 
@@ -852,7 +845,9 @@ font_draw_text_baseline_face :: proc(
 	pen_x := x
 	for ch in text {
 		g := font_get_glyph_face(font, ch, px_height, style)
-		if g.width > 0 && g.height > 0 && len(g.alpha) > 0 {
+		if len(g.rgba) > 0 {
+			font_draw_color_glyph(renderer, g, pen_x, baseline, scale_x, scale_y, color.a)
+		} else if g.width > 0 && g.height > 0 && len(g.alpha) > 0 {
 			if g.texture == nil || g.tex_renderer != renderer {
 				if g.texture != nil {
 					sdl.DestroyTexture(g.texture)
