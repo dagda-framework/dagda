@@ -164,7 +164,7 @@ DBus_API :: struct {
 @(private = "file") ATSPI_STATE_SINGLE_LINE   :: u32(26)
 @(private = "file") ATSPI_STATE_VISIBLE       :: u32(30)
 @(private = "file") ATSPI_STATE_INDETERMINATE   :: u32(32)
-@(private = "file") ATSPI_STATE_SELECTABLE_TEXT :: u32(34)
+@(private = "file") ATSPI_STATE_SELECTABLE_TEXT :: u32(38) // 34 is TRUNCATED
 
 @(private = "file") ATSPI_COORD_TYPE_SCREEN :: u32(0)
 @(private = "file") ATSPI_LAYER_WIDGET      :: u32(3)
