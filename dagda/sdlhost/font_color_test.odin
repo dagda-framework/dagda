@@ -36,6 +36,17 @@ test_color_emoji_clusters :: proc(t: ^testing.T) {
 			// Segoe UI Emoji versions without country artwork show two
 			// regional indicators in the same grapheme.
 			if sample == "🇯🇵" && len(line.glyphs) == 2 && ODIN_OS == .Windows { continue }
+			// On the Windows CI image the ZWJ family shapes as its four
+			// people, still one grapheme cluster (caret and selection are
+			// right). Each part must still be a colour glyph. The combined
+			// artwork on Windows is #362.
+			if sample == "👨‍👩‍👧‍👦" && len(line.glyphs) > 1 && ODIN_OS == .Windows {
+				for part in line.glyphs {
+					pg := shaped_glyph_get(&font, font.shaper, part.face, part.id, line.px)
+					testing.expectf(t, len(pg.rgba) > 0, "%s part at %vpx must be colour", sample, size)
+				}
+				continue
+			}
 			if !testing.expectf(t, len(line.glyphs) == 1, "%s at %v: %d glyphs", sample, size, len(line.glyphs)) { continue }
 			sg := line.glyphs[0]
 			g := shaped_glyph_get(&font, font.shaper, sg.face, sg.id, line.px)
