@@ -392,7 +392,11 @@ open_window :: proc(session: ^Window_Session, app: App) -> (id: Window_Id, handl
 		return 0, {}, false
 	}
 	slot.sdl_window_id = sdl.GetWindowID(h.window)
-	host_init_window_resources(h, session.opts.control_stdin, session.opts.reduced_motion, session.opts.driven_clock, session.video_driver)
+	control_stdin_on := false
+	when DRIVER_ENABLED {
+		control_stdin_on = session.opts.control_stdin
+	}
+	host_init_window_resources(h, control_stdin_on, session.opts.reduced_motion, session.opts.driven_clock, session.video_driver)
 	h.logs = &session.logs
 	h.perf.enabled = session.logs.enabled
 	appearance_init(h, deterministic)
@@ -1204,6 +1208,11 @@ multi_control_command :: proc(session: ^Window_Session, line: string) -> bool {
 // are taken from the first window or --window N, --size sizes the first
 // window, and --script / --trace cover every window.
 run_multi :: proc(app: Multi_App, opts: Run_Options = {}) -> int {
+	when !DRIVER_ENABLED {
+		if !driver_check_run_options(opts) {
+			return 2
+		}
+	}
 	signal_reset()
 	signals_installed := platform_install_signals()
 	defer platform_uninstall_signals(signals_installed)
@@ -1281,7 +1290,10 @@ run_multi :: proc(app: Multi_App, opts: Run_Options = {}) -> int {
 	session.next_id = 1
 	session.running = true
 	session.video_driver = string(sdl.GetCurrentVideoDriver())
-	diagnostics_active := len(opts.socket_path) > 0 || opts.driver_auto || len(opts.script_path) > 0
+	diagnostics_active := len(opts.script_path) > 0
+	when DRIVER_ENABLED {
+		diagnostics_active ||= len(opts.socket_path) > 0 || opts.driver_auto
+	}
 	log_buffer_init(&session.logs, diagnostics_active)
 	defer log_buffer_destroy(&session.logs)
 	logger_data: Host_Logger_Data
@@ -1306,36 +1318,43 @@ run_multi :: proc(app: Multi_App, opts: Run_Options = {}) -> int {
 	}
 
 	// Register app-scope "windows" and per-window host ops (view, dialog, CLI, scroll).
-	if multi_register_host_ops(&session) != .None {
-		return 1
-	}
-
-	socket_path := opts.socket_path
-	if opts.driver_auto {
-		auto_path, has_auto := driver.registry_socket_path(os.get_pid(), context.temp_allocator)
-		if !has_auto {
-			fmt.eprintln("dagda: --driver: no private runtime directory for the driver socket (set DAGDA_RUNTIME_DIR)")
+	if DRIVER_ENABLED || len(opts.script_path) > 0 {
+		if multi_register_host_ops(&session) != .None {
 			return 1
 		}
-		socket_path = auto_path
 	}
-	if len(socket_path) > 0 {
-		policy := app.driver_policy
-		if len(opts.auth_token_file) > 0 {
-			policy.enabled = true
-			policy.token_file = opts.auth_token_file
-		}
-		if policy.enabled {
-			if !driver.server_start_with_policy(&session.srv, socket_path, policy) {
+
+	control_stdin_on := false
+	socket_path := ""
+	when DRIVER_ENABLED {
+		control_stdin_on = opts.control_stdin
+		socket_path = opts.socket_path
+		if opts.driver_auto {
+			auto_path, has_auto := driver.registry_socket_path(os.get_pid(), context.temp_allocator)
+			if !has_auto {
+				fmt.eprintln("dagda: --driver: no private runtime directory for the driver socket (set DAGDA_RUNTIME_DIR)")
 				return 1
 			}
-		} else {
-			if !driver.server_start(&session.srv, socket_path) {
-				return 1
+			socket_path = auto_path
+		}
+		if len(socket_path) > 0 {
+			policy := app.driver_policy
+			if len(opts.auth_token_file) > 0 {
+				policy.enabled = true
+				policy.token_file = opts.auth_token_file
+			}
+			if policy.enabled {
+				if !driver.server_start_with_policy(&session.srv, socket_path, policy) {
+					return 1
+				}
+			} else {
+				if !driver.server_start(&session.srv, socket_path) {
+					return 1
+				}
 			}
 		}
+		defer driver.server_stop(&session.srv)
 	}
-	defer driver.server_stop(&session.srv)
 
 	script.srv = &session.srv
 	script.multi_ctx = &session
@@ -1359,7 +1378,7 @@ run_multi :: proc(app: Multi_App, opts: Run_Options = {}) -> int {
 		b := trace_begin(&tracer, "start")
 		strings.write_string(b, `,"script":`)
 		if len(opts.script_path) > 0 { trace_quote(b, opts.script_path) } else { strings.write_string(b, "null") }
-		fmt.sbprintf(b, `,"socket":%v,"control_stdin":%v,"video_driver":`, len(socket_path) > 0, opts.control_stdin)
+		fmt.sbprintf(b, `,"socket":%v,"control_stdin":%v,"video_driver":`, len(socket_path) > 0, control_stdin_on)
 		trace_quote(b, session.video_driver)
 		fmt.sbprintf(b, `,"revisions":%v,"windows":%d`, revisions, window_count(&session))
 		trace_end(&tracer)
@@ -1387,27 +1406,34 @@ run_multi :: proc(app: Multi_App, opts: Run_Options = {}) -> int {
 		return host_headless(&slot.host, opts)
 	}
 
-	registered_socket := ""
-	if len(socket_path) > 0 {
-		reg_title := host_app_name()
-		if act, has_act := multi_active_slot(&session); has_act && len(act.host.app.title) > 0 {
-			reg_title = act.host.app.title
-		} else if len(session.windows) > 0 && len(session.windows[0].host.app.title) > 0 {
-			reg_title = session.windows[0].host.app.title
+	when DRIVER_ENABLED {
+		registered_socket := ""
+		if len(socket_path) > 0 {
+			reg_title := host_app_name()
+			if act, has_act := multi_active_slot(&session); has_act && len(act.host.app.title) > 0 {
+				reg_title = act.host.app.title
+			} else if len(session.windows) > 0 && len(session.windows[0].host.app.title) > 0 {
+				reg_title = session.windows[0].host.app.title
+			}
+			registered_socket = host_register_app_title(reg_title, socket_path, session.srv.policy.enabled)
 		}
-		registered_socket = host_register_app_title(reg_title, socket_path, session.srv.policy.enabled)
-	}
-	defer if len(registered_socket) > 0 {
-		driver.registry_unregister(os.get_pid(), registered_socket)
-		delete(registered_socket)
-	}
+		defer if len(registered_socket) > 0 {
+			driver.registry_unregister(os.get_pid(), registered_socket)
+			delete(registered_socket)
+		}
 
-	control_buf: [dynamic]u8
-	defer delete(control_buf)
+		control_buf: [dynamic]u8
+		defer delete(control_buf)
+	}
 	last_anim_tick := sdl.GetTicks()
 
 	for session.running && !signal_is_stopped() {
-		wait_ms: c.int = (session.srv.active || opts.control_stdin) ? 16 : 100
+		wait_ms: c.int = 100
+		when DRIVER_ENABLED {
+			if session.srv.active || control_stdin_on {
+				wait_ms = 16
+			}
+		}
 		if len(opts.script_path) > 0 {
 			wait_ms = 1 // a script step per pass, as run
 		}
@@ -1416,7 +1442,7 @@ run_multi :: proc(app: Multi_App, opts: Run_Options = {}) -> int {
 			if slot.closing {
 				continue
 			}
-			if (slot.host.a11y.active || (!opts.control_stdin && !slot.host.clock.driven && transition_has_active(&slot.host.transitions))) && wait_ms > 16 {
+			if (slot.host.a11y.active || (!control_stdin_on && !slot.host.clock.driven && transition_has_active(&slot.host.transitions))) && wait_ms > 16 {
 				wait_ms = 16
 			}
 			if !slot.host.clock.driven {
@@ -1441,27 +1467,29 @@ run_multi :: proc(app: Multi_App, opts: Run_Options = {}) -> int {
 			multi_flush_hover(&session)
 		}
 
-		if session.running && session.srv.active {
-			prev_host := dispatch_host
-			prev_cb := callback_host
-			prev_wid := active_dispatch_window_id
-			multi_dispatch_enter(&session)
-			applied, rebuild_failed := driver.server_poll_windows(&session.srv, &session, multi_window_resolve)
-			multi_dispatch_leave(&session)
-			dispatch_host = prev_host
-			callback_host = prev_cb
-			active_dispatch_window_id = prev_wid
-			session.routed_slot = nil
-			if rebuild_failed {
-				session.exit_code = 1
-				session.running = false
-			} else {
-				_ = applied
+		when DRIVER_ENABLED {
+			if session.running && session.srv.active {
+				prev_host := dispatch_host
+				prev_cb := callback_host
+				prev_wid := active_dispatch_window_id
+				multi_dispatch_enter(&session)
+				applied, rebuild_failed := driver.server_poll_windows(&session.srv, &session, multi_window_resolve)
+				multi_dispatch_leave(&session)
+				dispatch_host = prev_host
+				callback_host = prev_cb
+				active_dispatch_window_id = prev_wid
+				session.routed_slot = nil
+				if rebuild_failed {
+					session.exit_code = 1
+					session.running = false
+				} else {
+					_ = applied
+				}
 			}
-		}
 
-		if session.running && opts.control_stdin {
-			multi_poll_control_stdin(&session, &control_buf)
+			if session.running && control_stdin_on {
+				multi_poll_control_stdin(&session, &control_buf)
+			}
 		}
 		if session.running && len(opts.script_path) > 0 {
 			prev_cb := callback_host
@@ -1493,7 +1521,7 @@ run_multi :: proc(app: Multi_App, opts: Run_Options = {}) -> int {
 
 		ticks := sdl.GetTicks()
 		anim_dt_ms: f32 = 0
-		if !opts.control_stdin && ticks > last_anim_tick {
+		if !control_stdin_on && ticks > last_anim_tick {
 			anim_dt_ms = f32(ticks - last_anim_tick)
 			last_anim_tick = ticks
 		}
