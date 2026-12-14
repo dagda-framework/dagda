@@ -84,6 +84,7 @@ pt_set_tabs :: proc() {}
 test_paragraph_tabs_exact_example :: proc(t: ^testing.T) {
 	sync.mutex_guard(&sdl_test_mu)
 	if !sdl.Init({.VIDEO}) { return }
+	defer sdl.Quit()
 	// "Q3\t€48k" against one stop at 300pt (and the default grid):
 	// Left field starts there, Center centers there, Right ends there,
 	// Decimal puts the '.' of "€48.70" there, Default uses the 80pt grid.
@@ -137,6 +138,7 @@ test_paragraph_tabs_exact_example :: proc(t: ^testing.T) {
 test_paragraph_tabs_materialization_growth :: proc(t: ^testing.T) {
 	sync.mutex_guard(&sdl_test_mu)
 	if !sdl.Init({.VIDEO}) { return }
+	defer sdl.Quit()
 	f: PT_Field
 	f.text = "A\tB\nC\tD"
 	// Paragraph 0 gets one stop; paragraph 1 gets 40, forcing the shared
@@ -165,6 +167,7 @@ test_paragraph_tabs_materialization_growth :: proc(t: ^testing.T) {
 test_paragraph_tabs_rtl_and_wrap :: proc(t: ^testing.T) {
 	sync.mutex_guard(&sdl_test_mu)
 	if !sdl.Init({.VIDEO}) { return }
+	defer sdl.Quit()
 	f: PT_Field
 	// RTL field after a tab, right stop at 300 from the right edge:
 	// the field's start (right) edge lands at 300 from the right.
@@ -194,6 +197,7 @@ test_paragraph_tabs_rtl_and_wrap :: proc(t: ^testing.T) {
 test_paragraph_tabs_wrap_default_grid_and_decimal :: proc(t: ^testing.T) {
 	sync.mutex_guard(&sdl_test_mu)
 	if !sdl.Init({.VIDEO}) { return }
+	defer sdl.Quit()
 
 	// Wrapped paragraph with only a default interval: the first tab's
 	// field starts on the 80pt grid and no wrapped line overflows.
@@ -237,6 +241,7 @@ test_paragraph_tabs_wrap_default_grid_and_decimal :: proc(t: ^testing.T) {
 test_paragraph_tabs_rtl_stop_moves_suffix_only :: proc(t: ^testing.T) {
 	sync.mutex_guard(&sdl_test_mu)
 	if !sdl.Init({.VIDEO}) { return }
+	defer sdl.Quit()
 	// Pure Hebrew "אב\tגד", right-aligned, a Left stop measured from
 	// inline-start (the right): moving it 200 -> 300 must move only the
 	// suffix (גד) exactly 100px left; the prefix caret stays put.
@@ -269,6 +274,7 @@ test_paragraph_tabs_rtl_stop_moves_suffix_only :: proc(t: ^testing.T) {
 test_paragraph_tabs_decimal_preedit_composition :: proc(t: ^testing.T) {
 	sync.mutex_guard(&sdl_test_mu)
 	if !sdl.Init({.VIDEO}) { return }
+	defer sdl.Quit()
 	// Composition at the end of a decimal-tab field: the tab's field is
 	// the preedit run, whose byte ranges are preedit-local. Laying out
 	// the composing line must not slice the committed text with them.
@@ -293,6 +299,7 @@ test_paragraph_tabs_decimal_preedit_composition :: proc(t: ^testing.T) {
 test_paragraph_tabs_first_eligible_stop_wins :: proc(t: ^testing.T) {
 	sync.mutex_guard(&sdl_test_mu)
 	if !sdl.Init({.VIDEO}) { return }
+	defer sdl.Quit()
 	// Q3\t€48.70 with stops 100 Left then 140 Right: the field starts
 	// at the FIRST eligible stop (100), even though the later Right
 	// stop's computed advance is smaller. Same result when the input
