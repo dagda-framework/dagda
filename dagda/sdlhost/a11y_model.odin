@@ -113,6 +113,10 @@ a11y_current_focus :: proc (h: ^Host) -> (A11y_Key, bool) {
 			return {h.menu.highlighted_id, .Menu_Item}, true
 		}
 	}
+	// A shown popover's highlighted item, as the palette's row (#346).
+	if key, ok := popover_a11y_focus(h); ok {
+		return key, true
+	}
 	if h.text_edit.focused {
 		return {h.text_edit.active_id, .Element}, true
 	}
@@ -171,7 +175,9 @@ a11y_model_build :: proc(h: ^Host, m: ^A11y_Model) {
 	clear(&m.nodes)
 	for el in h.frame.elements {
 		if a11y_is_exposed_element(el) {
-			append(&m.nodes, A11y_Model_Node{node = a11y_resolve_element(h, el), key = {el.info.id, .Element}})
+			n := A11y_Model_Node{node = a11y_resolve_element(h, el), key = {el.info.id, .Element}}
+			popover_a11y_adjust(h, &n) // #346
+			append(&m.nodes, n)
 		}
 	}
 
