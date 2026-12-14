@@ -203,6 +203,7 @@ test_dev_ui_capture_apply_clamp_and_missing :: proc(t: ^testing.T) {
 	if !sdl.Init({.VIDEO}) {
 		return
 	}
+	defer sdl.Quit()
 	data: Dev_UI_Test_App
 	h: Host
 	defer dev_ui_destroy(&h)
@@ -243,6 +244,7 @@ test_dev_ui_scroll_seeded_before_first_resolution :: proc(t: ^testing.T) {
 	if !sdl.Init({.VIDEO}) {
 		return
 	}
+	defer sdl.Quit()
 	data: Dev_UI_Test_App
 	h: Host
 	defer dev_ui_destroy(&h)
@@ -272,6 +274,7 @@ test_dev_ui_apply_respects_modal_trap :: proc(t: ^testing.T) {
 	if !sdl.Init({.VIDEO}) {
 		return
 	}
+	defer sdl.Quit()
 	data: Dev_UI_Test_App
 	data.modal = true // the field (id 2) sits inside a Modal scope
 	h: Host
@@ -293,6 +296,7 @@ test_dev_session_malformed_ui_scroll_not_owned :: proc(t: ^testing.T) {
 	if !sdl.Init({.VIDEO}) {
 		return
 	}
+	defer sdl.Quit()
 	dir, _ := os.make_directory_temp("", "dagda-dev-malformed-*", context.temp_allocator)
 	defer os.remove_all(dir)
 	path, _ := os.join_path({dir, "state.json"}, context.temp_allocator)

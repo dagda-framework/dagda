@@ -46,6 +46,24 @@ unchanged and produce identical bounds and pixels.
 - Any positional `dagda.Layout_Node` literal must name its fields or append
   `, nil, nil, nil, .Inherit`.
 
+## v0.18.0: colour emoji in text
+
+Labels, editable fields, styled text and host menus automatically use the
+installed Apple Color Emoji, Segoe UI Emoji or Noto Color Emoji face.
+The font supplies the sequence artwork. Text opacity applies to the
+artwork, and an explicit text presentation selector (VS15) keeps the
+ordinary shaping path.
+
+`sdlhost.Cached_Glyph` appends a straight-alpha `rgba: []u8` field.
+Code that constructs cache entries positionally can use a named literal
+or append the empty colour buffer:
+
+```odin
+// before
+sdlhost.Cached_Glyph{w, h, bx, by, advance, alpha, tex, renderer}
+// after
+sdlhost.Cached_Glyph{w, h, bx, by, advance, alpha, tex, renderer, nil}
+
 ## v0.18.0: Popovers (`App.popovers`, `App.on_popover`, `Frame.popovers`)
 
 ### What changed
@@ -168,9 +186,6 @@ longer compiles; switch to named fields or append trailing zero values.
 Build with the pinned compiler and run:
 
 ```sh
-SDL_VIDEODRIVER=dummy ./scripts/odin.sh test dagda -collection:dagda=.
-SDL_VIDEODRIVER=dummy ./scripts/odin.sh test dagda/sdlhost -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
-
 SDL_VIDEODRIVER=dummy python3 examples/virtual-list/tests/e2e_virtual_list.py
 SDL_VIDEODRIVER=dummy python3 examples/variable-virtual-list/tests/e2e_variable_virtual_list.py
 ```
