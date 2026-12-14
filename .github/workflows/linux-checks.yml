@@ -292,6 +292,16 @@ jobs:
           SDL_VIDEODRIVER=dummy python3 examples/virtual-list/tests/e2e_virtual_list.py
           SDL_VIDEODRIVER=offscreen python3 examples/virtual-list/tests/e2e_virtual_list.py
 
+      - name: Run the variable-height virtual list 100,000-row acceptance test (#340)
+        env:
+          SDL_AUDIODRIVER: dummy
+          NO_AT_BRIDGE: "1"
+        run: |
+          ./scripts/odin.sh check examples/variable-virtual-list -collection:dagda=. -target:darwin_arm64
+          ./scripts/odin.sh check examples/variable-virtual-list -collection:dagda=. -target:windows_amd64
+          SDL_VIDEODRIVER=dummy python3 examples/variable-virtual-list/tests/e2e_variable_virtual_list.py
+          SDL_VIDEODRIVER=offscreen python3 examples/variable-virtual-list/tests/e2e_variable_virtual_list.py
+
       - name: Run appearance and beside-live-window export acceptance tests (#170, #288)
         env:
           SDL_AUDIODRIVER: dummy
@@ -465,6 +475,18 @@ jobs:
         run: |
           SDL_VIDEODRIVER=dummy python3 examples/driver-permissions/tests/e2e_driver_permissions.py
           SDL_VIDEODRIVER=offscreen python3 examples/driver-permissions/tests/e2e_driver_permissions.py
+
+      - name: A release build with -define:DAGDA_DRIVER=false leaves the driver out (#354)
+        env:
+          SDL_VIDEODRIVER: dummy
+          SDL_AUDIODRIVER: dummy
+        run: |
+          ./scripts/odin.sh test dagda/sdlhost -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -define:DAGDA_DRIVER=false -define:ODIN_TEST_NAMES=sdlhost.test_driver_build_flag_gating,sdlhost.test_driver_build_run_refuses_direct_options
+          ./scripts/odin.sh check examples/counter -collection:dagda=. -define:DAGDA_DRIVER=false -target:darwin_arm64
+          ./scripts/odin.sh check examples/counter -collection:dagda=. -define:DAGDA_DRIVER=false -target:windows_amd64
+          ./scripts/odin.sh check examples/multiwindow -collection:dagda=. -define:DAGDA_DRIVER=false -target:darwin_arm64
+          ./scripts/odin.sh check examples/multiwindow -collection:dagda=. -define:DAGDA_DRIVER=false -target:windows_amd64
+          python3 examples/driver-permissions/tests/driver_off_test.py
 
       - name: Run the worker rebuild acceptance test
         env:
