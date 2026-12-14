@@ -70,7 +70,10 @@ host_register_run_ops :: proc(srv: ^driver.Server, h: ^Host) -> driver.Host_Op_E
 	if err := host_register_windows_op(srv, h); err != .None {
 		return err
 	}
-	return host_register_display_ops(srv, h)
+	if err := host_register_display_ops(srv, h); err != .None {
+		return err
+	}
+	return host_register_url_ops(srv, h)
 }
 
 // Routed_Host_Op is one window op registered on a run_multi socket: the

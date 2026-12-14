@@ -191,6 +191,15 @@ jobs:
             SDL_VIDEODRIVER="$backend" python3 examples/app-args/tests/e2e_app_args.py
           done
 
+      - name: Run the URL scheme and single-instance acceptance test (#350)
+        timeout-minutes: 5
+        env:
+          SDL_AUDIODRIVER: dummy
+        run: |
+          for backend in dummy offscreen; do
+            SDL_VIDEODRIVER="$backend" python3 examples/url-scheme/tests/e2e_url_scheme.py
+          done
+
       - name: Run the menu mnemonics and KeyTips acceptance test (#245)
         timeout-minutes: 5
         env:
@@ -963,6 +972,13 @@ jobs:
           SDL_AUDIODRIVER: dummy
         run: python3 examples/app-args/tests/e2e_app_args.py
 
+      - name: Run the URL scheme and single-instance acceptance test (#350)
+        timeout-minutes: 5
+        env:
+          SDL_VIDEODRIVER: dummy
+          SDL_AUDIODRIVER: dummy
+        run: python3 examples/url-scheme/tests/e2e_url_scheme.py
+
       - name: Run the menu mnemonics and KeyTips acceptance test (#245)
         timeout-minutes: 5
         env:
@@ -1277,6 +1293,8 @@ jobs:
           python examples/counter/tests/e2e_diagnostics.py
           if ($LASTEXITCODE -ne 0) { exit 1 }
           python examples/app-args/tests/e2e_app_args.py
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          python examples/url-scheme/tests/e2e_url_scheme.py
           if ($LASTEXITCODE -ne 0) { exit 1 }
           python examples/keytips/tests/e2e_keytips.py
           if ($LASTEXITCODE -ne 0) { exit 1 }

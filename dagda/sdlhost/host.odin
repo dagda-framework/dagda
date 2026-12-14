@@ -903,6 +903,13 @@ App :: struct {
 	// controls.attach. dagda verify reads it from audit.json to run every
 	// registered skin. nil, or one with no names, writes nothing.
 	skin_report: ^Skin_Report,
+	// Optional single-instance lock and argument forwarding (#350, url_scheme.odin).
+	single_instance:    Single_Instance_Config,
+	// Optional borrowed list of URL schemes this app handles (e.g. {"myapp"}).
+	url_schemes:        []string,
+	// Optional host-thread callbacks for open-URL events and second-instance launches (#350).
+	on_open_url:        Open_URL_Handler,
+	on_second_instance: Second_Instance_Handler,
 }
 
 Run_Options :: struct {
@@ -1128,6 +1135,7 @@ Host :: struct {
 	// How many entries at the front of shadows are canvas shadows from
 	// host_resolve_shadows; button surface shadows follow them (#312).
 	canvas_shadow_count: int,
+	single_instance:     Single_Instance_State, // #350
 }
 
 @(private="package")
@@ -4464,6 +4472,12 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 	callback_host = &h
 	defer callback_host = prev_callback_host
 	headless := run_is_headless(opts)
+	if si_exit, si_code := single_instance_try_enter(&h.single_instance, app.single_instance, headless); si_exit {
+		return si_code
+	}
+	defer single_instance_stop(&h.single_instance)
+	darwin_url_install(app.on_open_url != nil && !headless)
+	defer darwin_url_uninstall()
 
 	when ODIN_OS == .Windows {
 		if app.text_edit.enabled {
@@ -4637,7 +4651,15 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 	if app.rebuild_handle != nil {
 		app.rebuild_handle^ = h.rebuild
 	}
+	if app.on_open_url != nil && !headless {
+		darwin_url_set_wake(h.rebuild.event_type)
+	}
 	dev_session_watch(&dev, h.rebuild)
+	if !host_deliver_launch_urls(&h) {
+		rebuild_mark_closing(h.rebuild)
+		rebuild_unregister(h.rebuild)
+		return 1
+	}
 	if !headless {
 		_ = host_present(&h)
 	}
@@ -4656,7 +4678,7 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 
 	running := true
 	exit_code := 0
-	wait_ms: c.int = (srv.active || opts.control_stdin || h.a11y.active) ? 16 : 100
+	wait_ms: c.int = (srv.active || opts.control_stdin || h.a11y.active || h.single_instance.active) ? 16 : 100
 	if len(opts.script_path) > 0 {
 		wait_ms = 1 // a script step per pass
 	}
@@ -4760,6 +4782,14 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 			}
 		}
 		if running && host_poll_file_dialog(&h) {
+			if !host_rebuild_frame(&h) {
+				exit_code = 1
+				running = false
+			} else {
+				h.needs_redraw = true
+			}
+		}
+		if running && host_poll_url_and_instance(&h) {
 			if !host_rebuild_frame(&h) {
 				exit_code = 1
 				running = false

@@ -58,6 +58,11 @@ Multi_App :: struct {
 	// removed, moved, or rescaled, or when an open window moves to another
 	// display (#297).
 	on_display_changed: proc(user_data: rawptr, session: ^Window_Session, ev: Display_Event),
+	// Optional single-instance lock, URL schemes, and open-URL / second-instance callbacks (#350).
+	single_instance:    Single_Instance_Config,
+	url_schemes:        []string,
+	on_open_url:        proc(user_data: rawptr, session: ^Window_Session, url: string),
+	on_second_instance: proc(user_data: rawptr, session: ^Window_Session, args: []string),
 }
 
 @(private = "package")
@@ -100,6 +105,7 @@ Window_Session :: struct {
 	routed_ops:       [driver.MAX_HOST_OPS]Routed_Host_Op,
 	headless:         bool,
 	tracer:           ^Tracer,
+	single_instance:  Single_Instance_State, // #350
 }
 
 @(private = "package", thread_local)
@@ -689,6 +695,9 @@ multi_register_host_ops :: proc(session: ^Window_Session) -> driver.Host_Op_Erro
 	if err := multi_register_display_ops(session); err != .None {
 		return err
 	}
+	if err := multi_register_url_ops(session); err != .None {
+		return err
+	}
 	session.view_source = multi_view_source(session)
 	if err := driver.server_register_view(&session.srv, &session.view_source); err != .None {
 		return err
@@ -1234,6 +1243,12 @@ run_multi :: proc(app: Multi_App, opts: Run_Options = {}) -> int {
 	}
 	headless := run_is_headless(opts)
 	session.headless = headless
+	if si_exit, si_code := single_instance_try_enter(&session.single_instance, app.single_instance, headless); si_exit {
+		return si_code
+	}
+	defer single_instance_stop(&session.single_instance)
+	darwin_url_install(!headless && (app.on_open_url != nil || len(app.url_schemes) > 0 || len(app.single_instance.app_id) > 0))
+	defer darwin_url_uninstall()
 
 	// Always manage last-window quit policy in Dagda so macOS Stay-Running and
 	// per-window close guards work identically and predictably across platforms.
@@ -1346,6 +1361,7 @@ run_multi :: proc(app: Multi_App, opts: Run_Options = {}) -> int {
 			return 1
 		}
 	}
+	multi_deliver_launch_urls(&session)
 
 	if tracing {
 		revisions := false
@@ -1403,7 +1419,7 @@ run_multi :: proc(app: Multi_App, opts: Run_Options = {}) -> int {
 	last_anim_tick := sdl.GetTicks()
 
 	for session.running && !signal_is_stopped() {
-		wait_ms: c.int = (session.srv.active || opts.control_stdin) ? 16 : 100
+		wait_ms: c.int = (session.srv.active || opts.control_stdin || session.single_instance.active) ? 16 : 100
 		if len(opts.script_path) > 0 {
 			wait_ms = 1 // a script step per pass, as run
 		}
@@ -1435,6 +1451,7 @@ run_multi :: proc(app: Multi_App, opts: Run_Options = {}) -> int {
 
 		if session.running {
 			multi_flush_hover(&session)
+			multi_poll_url_and_instance(&session)
 		}
 
 		if session.running && session.srv.active {
