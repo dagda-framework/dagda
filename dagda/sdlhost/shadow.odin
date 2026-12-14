@@ -38,6 +38,7 @@ Shadow_Popup_Slot :: enum u8 {
 	Spelling,
 	Command_Palette,
 	Tooltip,
+	Popover, // #346
 }
 
 @(private = "package")

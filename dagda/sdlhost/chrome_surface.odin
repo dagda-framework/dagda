@@ -44,6 +44,8 @@ Chrome_Part :: enum u8 {
 	Keytip,    // index: the badge's position in App.key_tips
 	Palette,
 	Palette_Row,
+	Popover,     // #346
+	Popover_Row, // #346
 }
 
 @(private = "package")
