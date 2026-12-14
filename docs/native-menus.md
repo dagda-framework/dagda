@@ -153,6 +153,10 @@ python3 examples/menu-bar/tests/e2e_native_menu.py --evidence build/native-menu
 python3 examples/menu-bar/tests/e2e_native_menu.py --interactive   # at your desk
 ```
 
+The ⌘B and ⌘A checks send real key presses, which reach only the frontmost
+app: if another app keeps the focus (an IDE you are typing in), they print
+`skip: ... app not frontmost (<name> is)` and the rest still runs.
+`DAGDA_REQUIRE_FRONTMOST=1`, set on CI, turns that skip into a failure.
 The AX phase needs the terminal trusted for accessibility (System Settings >
 Privacy & Security > Accessibility); `--allow-tcc-skip` passes without it.
 The unit tests (`dagda/sdlhost/native_menu_test.odin`) check the model and

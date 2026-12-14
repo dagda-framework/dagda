@@ -6,6 +6,8 @@
 //   macos_menubar_client menubar <pid>              the AXMenuBar as JSON,
 //                                                   without the Apple menu
 //   macos_menubar_client press   <pid> <Menu/Item>  AXPress on a menu item
+//   macos_menubar_client frontmost <pid>            asks for the app to be in front,
+//                                                   then reports which app is
 //   macos_menubar_client key     <pid> <keycode>    Command+key, posted to the app
 //   macos_menubar_client search  <pid> <text> [--choose]
 //                                                   opens Help, types text into
@@ -234,6 +236,28 @@ int main(int argc, char **argv) {
 		CFRelease(el);
 		printf("{\"pressed\":%s,\"ax_error\":%d}\n", err == kAXErrorSuccess ? "true" : "false", (int)err);
 		return err == kAXErrorSuccess ? 0 : 5;
+	}
+	if (!strcmp(argv[1], "frontmost")) {
+		// Asks for the app to be frontmost, then reports which application
+		// has keyboard focus: macOS may keep another app in front.
+		AXUIElementRef app = AXUIElementCreateApplication(pid);
+		AXUIElementSetAttributeValue(app, kAXFrontmostAttribute, kCFBooleanTrue);
+		CFRelease(app);
+		usleep(500000);
+		AXUIElementRef sys = AXUIElementCreateSystemWide();
+		AXUIElementRef focused = (AXUIElementRef)attr(sys, kAXFocusedApplicationAttribute);
+		CFRelease(sys);
+		pid_t front = 0;
+		char name[256] = "";
+		if (focused) {
+			AXUIElementGetPid(focused, &front);
+			string_attr(focused, kAXTitleAttribute, name, sizeof name);
+			CFRelease(focused);
+		}
+		printf("{\"frontmost\":%s,\"pid\":%d,\"name\":", front == pid ? "true" : "false", (int)front);
+		json_string(name);
+		puts("}");
+		return 0;
 	}
 	if (!strcmp(argv[1], "key") && argc >= 4) {
 		// Command+<virtual key code> to the app, as a keyboard sends it: the

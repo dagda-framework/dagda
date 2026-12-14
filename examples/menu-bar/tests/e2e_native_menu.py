@@ -25,7 +25,10 @@ them three ways:
            through the host's own shortcut route. With --interactive (a
            person's unlocked desktop: the menus open on screen and take typed
            keys), also: Help menu search lists the app's commands and choosing
-           one runs it.
+           one runs it. Real key presses need the app frontmost: when
+           another app keeps the focus, the key checks print "skip: ... app
+           not frontmost (<name> is)", unless DAGDA_REQUIRE_FRONTMOST=1
+           (CI) makes that a failure.
 
 The menu-bar example opts in (menu_bar = .Platform) and lifts its content
 into the drawn bar's strip with menu_bar_is_native(); deck-menus does not
@@ -56,6 +59,7 @@ ODIN = os.environ.get("ODIN") or str(ROOT / "scripts" / "odin.sh")
 HERE = Path(__file__).resolve().parent
 
 failures = []
+skips = []
 evidence = {}
 
 
@@ -184,6 +188,26 @@ def ax(client, *args):
         return p.returncode, {"raw": p.stdout}
 
 
+def can_type(axc, app, what):
+    """Real key presses reach only the frontmost application. macOS may keep
+    another app (an IDE the person is typing in) in front of the test app;
+    then the key checks are skipped, or fail with DAGDA_REQUIRE_FRONTMOST=1
+    (set on CI, where nothing competes for focus)."""
+    _, r = ax(axc, "frontmost", str(app.proc.pid))
+    if r.get("frontmost") is True:
+        return True
+    if r.get("pid"):
+        reason = f"app not frontmost ({r.get('name') or 'pid ' + str(r.get('pid'))} is)"
+    else:
+        reason = "app not frontmost (no application has focus: is the screen locked?)"
+    if os.environ.get("DAGDA_REQUIRE_FRONTMOST") == "1":
+        check(f"{what}: the test app is frontmost (DAGDA_REQUIRE_FRONTMOST=1)", False, reason)
+    else:
+        print(f"skip: {what}: {reason}", flush=True)
+        skips.append(what)
+    return False
+
+
 def build(out):
     out.mkdir(parents=True, exist_ok=True)
     menu_bar = out / "menu-bar-menus"
@@ -262,11 +286,12 @@ def menu_bar_phase(binary, client, axc, sock_dir, trusted, unlocked):
         app.driver("raw", '{"op":"focus-set","id":1}')
         # Command-A also matches Edit > Select All's key equivalent; the
         # field gets it once, as without a menu.
-        ax(axc, "key", str(app.proc.pid), "0")  # kVK_ANSI_A
-        time.sleep(0.7)
-        by_key = app.driver("raw", '{"op":"text-selection"}')
-        check("ax: Command-A still selects the focused field's text", by_key.get("anchor") == 0 and by_key.get("caret") == 4, by_key)
-        app.driver("raw", '{"op":"text-select","id":1,"anchor":4,"caret":4}')
+        if can_type(axc, app, "Command-A key check"):
+            ax(axc, "key", str(app.proc.pid), "0")  # kVK_ANSI_A
+            time.sleep(0.7)
+            by_key = app.driver("raw", '{"op":"text-selection"}')
+            check("ax: Command-A still selects the focused field's text", by_key.get("anchor") == 0 and by_key.get("caret") == 4, by_key)
+            app.driver("raw", '{"op":"text-select","id":1,"anchor":4,"caret":4}')
         before = app.driver("raw", '{"op":"text-selection"}')
         code, r = ax(axc, "press", str(app.proc.pid), "Edit/Select All")
         time.sleep(0.7)
@@ -314,11 +339,12 @@ def deck_phase(binary, client, axc, sock_dir, trusted, unlocked):
         # Command-B: the host's shortcut route has the key press (SDL sees it
         # first) and AppKit also finds Center's key equivalent; the native
         # item leaves the press to the host, so Center runs once.
-        ax(axc, "key", str(app.proc.pid), "11")  # kVK_ANSI_B
-        got = app.actions(1.0)
-        left = app.err.wait(lambda l: l.startswith("native-menu: key equivalent left to the host id="), 2.0)
-        check("appkit: Center's key equivalent is left to the host", left is not None, app.err.lines[-3:])
-        check("ax: Command-B runs Center exactly once (origin=local)", got == ["ACTION align-center origin=local"], got)
+        if can_type(axc, app, "Command-B key check"):
+            ax(axc, "key", str(app.proc.pid), "11")  # kVK_ANSI_B
+            got = app.actions(1.0)
+            left = app.err.wait(lambda l: l.startswith("native-menu: key equivalent left to the host id="), 2.0)
+            check("appkit: Center's key equivalent is left to the host", left is not None, app.err.lines[-3:])
+            check("ax: Command-B runs Center exactly once (origin=local)", got == ["ACTION align-center origin=local"], got)
     finally:
         code = app.stop()
         check("deck-menus exits 0 on SIGTERM", code == 0, code)
@@ -381,7 +407,7 @@ def main():
             os.rmdir(sock_dir)
     if args.evidence:
         args.evidence.mkdir(parents=True, exist_ok=True)
-        evidence["trusted"], evidence["unlocked"], evidence["failures"] = trusted, unlocked, failures
+        evidence["trusted"], evidence["unlocked"], evidence["failures"], evidence["skips"] = trusted, unlocked, failures, skips
         (args.evidence / "native-menu.json").write_text(json.dumps(evidence, indent=1))
     if failures:
         print(f"e2e_native_menu: FAIL ({len(failures)}): {failures}")
@@ -389,7 +415,8 @@ def main():
     if not trusted:
         print("e2e_native_menu: driver and appkit phases passed; ax skipped (not trusted for accessibility)")
         return 0 if args.allow_tcc_skip else 3
-    skipped = "" if unlocked else " (Help search needs --interactive)"
+    notes = ([] if unlocked else ["Help search needs --interactive"]) + [f"skipped {s}: app not frontmost" for s in skips]
+    skipped = f" ({'; '.join(notes)})" if notes else ""
     print(f"e2e_native_menu: OK{skipped}")
     return 0
 

@@ -1046,6 +1046,9 @@ jobs:
 
       - name: Run the native macOS menu bar e2e (driver, AppKit read-back, AX client) (#352)
         timeout-minutes: 10
+        env:
+          # Nothing competes for focus here: the real key checks must run.
+          DAGDA_REQUIRE_FRONTMOST: "1"
         run: python3 examples/menu-bar/tests/e2e_native_menu.py --evidence build/macos-native-menu
 
       - name: Run the multiwindow acceptance test on macOS (#180)
