@@ -168,6 +168,7 @@ sk_text :: proc(h: ^Host, text: string) {
 test_scoped_tab_ctrl_enter_and_unclaimed_paths :: proc(t: ^testing.T) {
 	sync.mutex_guard(&sdl_test_mu)
 	if !sdl.Init({.VIDEO}) { testing.expect(t, false, "SDL_Init failed"); return }
+	defer sdl.Quit()
 	s: Sk_State
 	h: Host
 	defer sk_destroy(&s, &h)
@@ -219,6 +220,7 @@ test_scoped_tab_ctrl_enter_and_unclaimed_paths :: proc(t: ^testing.T) {
 test_scoped_request_respects_modal_trap :: proc(t: ^testing.T) {
 	sync.mutex_guard(&sdl_test_mu)
 	if !sdl.Init({.VIDEO}) { testing.expect(t, false, "SDL_Init failed"); return }
+	defer sdl.Quit()
 	s: Sk_State
 	h: Host
 	defer sk_destroy(&s, &h)
@@ -240,6 +242,7 @@ test_scoped_request_respects_modal_trap :: proc(t: ^testing.T) {
 test_scoped_request_across_modal_open_and_close :: proc(t: ^testing.T) {
 	sync.mutex_guard(&sdl_test_mu)
 	if !sdl.Init({.VIDEO}) { testing.expect(t, false, "SDL_Init failed"); return }
+	defer sdl.Quit()
 	s: Sk_State
 	h: Host
 	defer sk_destroy(&s, &h)
@@ -272,6 +275,7 @@ test_scoped_request_across_modal_open_and_close :: proc(t: ^testing.T) {
 test_scoped_request_refused_across_modal_opening :: proc(t: ^testing.T) {
 	sync.mutex_guard(&sdl_test_mu)
 	if !sdl.Init({.VIDEO}) { testing.expect(t, false, "SDL_Init failed"); return }
+	defer sdl.Quit()
 	s: Sk_State
 	h: Host
 	defer sk_destroy(&s, &h)

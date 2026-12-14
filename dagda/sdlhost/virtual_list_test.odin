@@ -3,6 +3,7 @@ package sdlhost
 
 import "core:encoding/json"
 import "core:fmt"
+import "core:log"
 import "core:math"
 import "core:strings"
 import "core:sync"
@@ -507,7 +508,8 @@ test_scrollbar_colors_palette_tokens_and_pixels :: proc(t: ^testing.T) {
 
 @(test)
 test_vlist_100k_frame_time_flat :: proc(t: ^testing.T) {
-	measure_avg_rebuild_ns :: proc(row_count: int) -> f64 {
+	Vlist_Run :: struct { avg_ns: f64, measure_calls, built_rows: int }
+	measure_avg_rebuild_ns :: proc(row_count: int) -> Vlist_Run {
 		a := new(Vlist_Test_App)
 		defer {
 			vlist_test_destroy(a)
@@ -575,21 +577,33 @@ test_vlist_100k_frame_time_flat :: proc(t: ^testing.T) {
 
 		// Time 50 steady-state scroll rebuilds (stepping up by 48px each frame).
 		ITERS :: 50
+		a.measure_calls = 0
+		built := 0
 		t0 := sdl.GetTicksNS()
 		for _ in 0 ..< ITERS {
 			sc, _ := dagda.scroll_container_of(h.frame, VLIST_TEST_CID)
 			_ = host_scroll_set_offset_f64(&h, VLIST_TEST_CID, 0, max(f64(sc.offset.y) - 48, 0))
 			_ = host_rebuild_frame(&h)
+			built += a.built_rows
 		}
 		t1 := sdl.GetTicksNS()
-		return f64(t1 - t0) / f64(ITERS)
+		return {f64(t1 - t0) / f64(ITERS), a.measure_calls, built}
 	}
 
-	avg_1k := measure_avg_rebuild_ns(1000)
-	avg_100k := measure_avg_rebuild_ns(100000)
-	// 100x more rows must NOT scale linearly: 100k rebuild should be well under 5ms
-	// and within a small constant factor of 1k (even in unoptimized debug test builds).
-	testing.expectf(t, avg_100k < 5_000_000, "100k rebuild too slow: %.1fus (1k=%.1fus)", avg_100k / 1000.0, avg_1k / 1000.0)
-	testing.expectf(t, avg_100k < max(avg_1k * 8.0, 1_000_000), "100k rebuild scaled unexpectedly: 1k=%.1fus 100k=%.1fus", avg_1k / 1000.0, avg_100k / 1000.0)
+	r_1k := measure_avg_rebuild_ns(1000)
+	r_100k := measure_avg_rebuild_ns(100000)
+	// 100x more rows must NOT add work per rebuild: about as many rows are
+	// built and measured (row heights differ, so not exactly as many).
+	// Counted, not timed, so load cannot fail it (#333).
+	log.infof("vlist steady state over 50 rebuilds: 1k measured %d built %d; 100k measured %d built %d", r_1k.measure_calls, r_1k.built_rows, r_100k.measure_calls, r_100k.built_rows)
+	testing.expectf(t, r_100k.measure_calls <= 2 * r_1k.measure_calls + 16, "100k measured %d rows, 1k measured %d", r_100k.measure_calls, r_1k.measure_calls)
+	testing.expectf(t, r_100k.built_rows <= 2 * r_1k.built_rows, "100k built %d rows, 1k built %d", r_100k.built_rows, r_1k.built_rows)
+	// Wall-clock bounds run only in the benchmark build:
+	// -define:DAGDA_VLIST_BENCH=true
+	when #config(DAGDA_VLIST_BENCH, false) {
+		avg_1k, avg_100k := r_1k.avg_ns, r_100k.avg_ns
+		testing.expectf(t, avg_100k < 5_000_000, "100k rebuild too slow: %.1fus (1k=%.1fus)", avg_100k / 1000.0, avg_1k / 1000.0)
+		testing.expectf(t, avg_100k < max(avg_1k * 8.0, 1_000_000), "100k rebuild scaled unexpectedly: 1k=%.1fus 100k=%.1fus", avg_1k / 1000.0, avg_100k / 1000.0)
+	}
 	_ = fmt.aprintf // keep fmt import used if needed
 }
