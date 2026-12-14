@@ -159,7 +159,10 @@ jobs:
   clean-macos:
     name: Clean macOS install and run
     needs: package-macos
-    runs-on: ${{ vars.DAGDA_MAC_RUNNER == 'on' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","macOS","dagda-mac"]') || 'macos-15' }}
+    # The test-signed run fails on macOS 26: a hardened-runtime app signed
+    # by an identity with no Team ID may not load its own bundled libraries
+    # there (#378). Keep this short job on macos-15 until that is settled.
+    runs-on: macos-15
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
