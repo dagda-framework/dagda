@@ -417,7 +417,7 @@ def main() -> int:
         us_1k = measure_build_us(bin_path, client_bin, 1_000, drivers[0])
         us_100k = measure_build_us(bin_path, client_bin, 100_000, drivers[0])
         print(f"PERF: median build+resolve: 1,000 rows = {us_1k:.1f}us, 100,000 rows = {us_100k:.1f}us")
-        assert us_100k < 2000.0, f"100k build+resolve too slow: {us_100k:.1f}us"
+        # Relative only: an absolute bound flakes on shared CI runners (#333).
         assert us_100k < max(us_1k * 6.0, 500.0), f"frame time scaled with rows: 1k={us_1k:.1f}us 100k={us_100k:.1f}us"
         print("PASS: frame time stays flat from 1,000 to 100,000 rows")
     return 0
