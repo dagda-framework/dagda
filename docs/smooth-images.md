@@ -125,8 +125,9 @@ decoded on a worker, shrunk to 1600 pixels and painted with Cover.
 `examples/smooth-images/tests/e2e_smooth_images.py` checks the pixels at
 1x and 2x on the software renderer, exact parity with Metal (macOS) or
 OpenGL (Linux) in every smooth and avatar region, and, through the
-driver's `perf` op, that no frame takes longer than 16.7 ms while the
-JPEG decodes, while the `--sync-decode` control stalls one by the whole
-decode. `dagda/sdlhost/image_smooth_test.odin` covers the filters,
+driver's `perf` op on an `-o:speed` build, that every frame between the
+decode being queued and the result being swapped in takes under a quarter
+of the worst frame of the `--sync-decode` control, which stalls by the
+whole decode. `dagda/sdlhost/image_smooth_test.odin` covers the filters,
 Cover, the placeholder, failures, removal, shutdown while decoding and
 the cache cap.
