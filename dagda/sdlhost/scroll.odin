@@ -28,8 +28,31 @@ SCROLLBAR_MIN_THUMB  :: f32(24)
 
 @(private = "package")
 Scroll_Offset_Entry :: struct {
-	id:     dagda.Object_Id,
-	offset: dagda.Point,
+	id:                      dagda.Object_Id,
+	offset:                  dagda.Point,
+	offset_y_f64:            f64,
+	has_explicit_offset:     bool,
+
+	// Variable-height, bottom-pinning, and prepend-anchoring state (#340).
+	// Untouched (zero allocations) for plain fixed-height containers.
+	heights:                 dagda.Virtual_Heights,
+	vlist_initialized:       bool,
+	vlist_variable:          bool,
+	vlist_synced_in_builder: bool,
+	pinned:                  bool,
+	user_scrolled:           bool,
+	scroll_delta_y:          f64,
+	pending_jump:            bool,
+	last_row_count:          int,
+	last_estimated:          f32,
+	has_first_row_id:        bool,
+	first_row_id_prev:       dagda.Object_Id,
+	has_last_row_id:         bool,
+	last_row_id_prev:        dagda.Object_Id,
+	has_anchor:              bool,
+	anchor_id:               dagda.Object_Id,
+	anchor_row_idx:          int,
+	anchor_screen_y:         f64,
 }
 
 @(private = "package")
@@ -46,12 +69,15 @@ Scroll_State :: struct {
 
 @(private = "package")
 scroll_destroy :: proc(s: ^Scroll_State) {
+	for &e in s.entries {
+		dagda.virtual_heights_destroy(&e.heights)
+	}
 	delete(s.entries)
 	delete(s.resolved)
 	s^ = {}
 }
 
-@(private = "file")
+@(private = "package")
 scroll_find_entry :: proc(s: ^Scroll_State, id: dagda.Object_Id) -> ^Scroll_Offset_Entry {
 	for &e in s.entries {
 		if e.id == id {
@@ -62,12 +88,30 @@ scroll_find_entry :: proc(s: ^Scroll_State, id: dagda.Object_Id) -> ^Scroll_Offs
 }
 
 @(private = "package")
+scroll_ensure_entry :: proc(s: ^Scroll_State, id: dagda.Object_Id) -> ^Scroll_Offset_Entry {
+	if e := scroll_find_entry(s, id); e != nil {
+		return e
+	}
+	append(&s.entries, Scroll_Offset_Entry{id = id})
+	return &s.entries[len(s.entries) - 1]
+}
+
+@(private = "package")
 scroll_set_raw_offset :: proc(s: ^Scroll_State, id: dagda.Object_Id, offset: dagda.Point) {
 	if e := scroll_find_entry(s, id); e != nil {
 		e.offset = offset
+		e.offset_y_f64 = f64(offset.y)
+		if offset.x != 0 || offset.y != 0 {
+			e.has_explicit_offset = true
+		}
 		return
 	}
-	append(&s.entries, Scroll_Offset_Entry{id = id, offset = offset})
+	append(&s.entries, Scroll_Offset_Entry{
+		id                  = id,
+		offset              = offset,
+		offset_y_f64        = f64(offset.y),
+		has_explicit_offset = offset.x != 0 || offset.y != 0,
+	})
 }
 
 @(private = "package")
@@ -128,27 +172,70 @@ scroll_into_view :: proc(container_id: dagda.Object_Id, content_rect: dagda.Rect
 
 @(private = "package")
 host_scroll_set_offset :: proc(h: ^Host, container_id: dagda.Object_Id, offset: dagda.Point) -> bool {
-	sc, ok := dagda.scroll_container_of(h.frame, container_id)
-	if !ok {
-		return false
-	}
-	clamped := dagda.scroll_clamp_offset(offset, sc.content_size, {sc.viewport_canvas.width, sc.viewport_canvas.height})
-	prev, _ := scroll_get_raw_offset(&h.scroll, container_id)
-	scroll_set_raw_offset(&h.scroll, container_id, clamped)
-	return clamped.x != prev.x || clamped.y != prev.y
+	return host_scroll_set_offset_f64(h, container_id, offset.x, f64(offset.y))
 }
 
 @(private = "package")
-host_scroll_into_view_rect :: proc(h: ^Host, container_id: dagda.Object_Id, content_rect: dagda.Rect) -> bool {
+host_scroll_set_offset_f64 :: proc(h: ^Host, container_id: dagda.Object_Id, x: f32, y_f64: f64) -> bool {
 	sc, ok := dagda.scroll_container_of(h.frame, container_id)
 	if !ok {
 		return false
 	}
-	prev, _ := scroll_get_raw_offset(&h.scroll, container_id)
+	e := scroll_ensure_entry(&h.scroll, container_id)
+	prev_x := e.offset.x
+	prev_y := e.vlist_initialized ? e.offset_y_f64 : f64(e.offset.y)
+
 	vp_size := dagda.Size{sc.viewport_canvas.width, sc.viewport_canvas.height}
-	next := dagda.scroll_offset_for_rect(prev, content_rect, vp_size, sc.content_size)
-	scroll_set_raw_offset(&h.scroll, container_id, next)
-	return next.x != prev.x || next.y != prev.y
+	mx := dagda.scroll_max_offset(sc.content_size, vp_size)
+	cx := dagda.scroll_finite(x) ? clamp(x, 0, mx.x) : 0
+
+	max_y_f64 := f64(mx.y)
+	if e.vlist_variable && e.vlist_initialized {
+		max_y_f64 = max(dagda.virtual_heights_total(&e.heights) - f64(sc.viewport_canvas.height), 0)
+	}
+	cy := dagda.scroll_finite_f64(y_f64) ? clamp(y_f64, 0, max_y_f64) : 0
+
+	e.offset = {cx, f32(cy)}
+	e.offset_y_f64 = cy
+	e.has_explicit_offset = true
+
+	if sc.virtual_list.pin_to_bottom {
+		e.pinned = cy >= max_y_f64 - SCROLL_PIN_EPSILON
+	} else {
+		e.pinned = false
+	}
+	if cy != prev_y {
+		e.user_scrolled = true
+		e.scroll_delta_y = cy - prev_y
+		e.pending_jump = false
+	}
+	return cx != prev_x || cy != prev_y
+}
+
+@(private = "package")
+host_scroll_into_view_rect :: proc(h: ^Host, container_id: dagda.Object_Id, content_rect: dagda.Rect, align: dagda.Scroll_Align = .Nearest) -> bool {
+	sc, ok := dagda.scroll_container_of(h.frame, container_id)
+	if !ok {
+		return false
+	}
+	e := scroll_ensure_entry(&h.scroll, container_id)
+	prev_x := e.offset.x
+	prev_y := e.vlist_initialized ? e.offset_y_f64 : f64(e.offset.y)
+	vp_size := dagda.Size{sc.viewport_canvas.width, sc.viewport_canvas.height}
+	if align == .Nearest {
+		next := dagda.scroll_offset_for_rect({prev_x, f32(prev_y)}, content_rect, vp_size, sc.content_size)
+		return host_scroll_set_offset_f64(h, container_id, next.x, f64(next.y))
+	}
+	next_x := dagda.scroll_offset_for_rect({prev_x, f32(prev_y)}, content_rect, vp_size, sc.content_size).x
+	next_y := dagda.scroll_offset_for_span(
+		prev_y,
+		f64(content_rect.y),
+		f64(content_rect.height),
+		f64(vp_size.height),
+		f64(sc.content_size.height),
+		align,
+	)
+	return host_scroll_set_offset_f64(h, container_id, next_x, next_y)
 }
 
 @(private = "file")
@@ -200,22 +287,91 @@ host_resolve_scroll_containers :: proc(h: ^Host) -> bool {
 			continue
 		}
 
-		content := sc.content_size
-		if sc.virtual_list.row_count > 0 && sc.virtual_list.row_height > 0 && content.height <= 0 {
-			content.height = f32(sc.virtual_list.row_count) * sc.virtual_list.row_height
-		}
-		if content.width < vp_canvas.width {
-			content.width = vp_canvas.width
-		}
-		if content.height < vp_canvas.height {
-			content.height = vp_canvas.height
-		}
-
 		vp_size := dagda.Size{vp_canvas.width, vp_canvas.height}
-		raw_off, _ := scroll_get_raw_offset(&h.scroll, sc.id)
-		clamped := dagda.scroll_clamp_offset(raw_off, content, vp_size)
-		scroll_set_raw_offset(&h.scroll, sc.id, clamped)
-		mx := dagda.scroll_max_offset(content, vp_size)
+		use_vlist_ext := vlist_uses_extended_state(sc.virtual_list)
+
+		content := sc.content_size
+		clamped: dagda.Point
+		mx: dagda.Point
+		vis_rows: dagda.Virtual_Row_Range
+		strict_vis: dagda.Virtual_Row_Range
+		is_pinned := false
+		has_vis_ids := false
+		first_vis_id: dagda.Object_Id
+		last_vis_id: dagda.Object_Id
+
+		if use_vlist_ext {
+			e := scroll_ensure_entry(&h.scroll, sc.id)
+			if !e.vlist_synced_in_builder {
+				_ = vlist_sync_and_measure(e, sc.virtual_list, f64(vp_canvas.height), 1)
+			}
+			e.vlist_synced_in_builder = false
+
+			total_f64 := vlist_total_height_f64(e, sc.virtual_list)
+			if total_f64 > 0 && (content.height <= 0 || e.vlist_variable) {
+				content.height = f32(total_f64)
+			}
+			if content.width < vp_canvas.width {
+				content.width = vp_canvas.width
+			}
+			if content.height < vp_canvas.height {
+				content.height = vp_canvas.height
+			}
+			max_y_f64 := max(max(total_f64, f64(content.height)) - f64(vp_canvas.height), 0)
+			if e.pinned && sc.virtual_list.pin_to_bottom {
+				e.offset_y_f64 = max_y_f64
+			} else {
+				e.offset_y_f64 = clamp(e.offset_y_f64, 0, max_y_f64)
+			}
+			mx = dagda.scroll_max_offset(content, vp_size)
+			clamped_x := dagda.scroll_finite(e.offset.x) ? clamp(e.offset.x, 0, mx.x) : 0
+			clamped = {clamped_x, f32(e.offset_y_f64)}
+			e.offset = clamped
+			is_pinned = e.pinned && sc.virtual_list.pin_to_bottom
+
+			if sc.virtual_list.row_count > 0 {
+				vis_rows = vlist_visible_range_entry(e, sc.virtual_list, e.offset_y_f64, f64(vp_canvas.height), 1)
+				strict_vis = vlist_visible_range_entry(e, sc.virtual_list, e.offset_y_f64, f64(vp_canvas.height), 0)
+				if strict_vis.count > 0 {
+					fid, fok := dagda.virtual_row_id_for_index(sc.virtual_list, strict_vis.first)
+					lid, lok := dagda.virtual_row_id_for_index(sc.virtual_list, strict_vis.first + strict_vis.count - 1)
+					if fok && lok {
+						first_vis_id = fid
+						last_vis_id = lid
+						has_vis_ids = true
+					}
+				}
+			}
+		} else {
+			if sc.virtual_list.row_count > 0 && sc.virtual_list.row_height > 0 && content.height <= 0 {
+				content.height = f32(sc.virtual_list.row_count) * sc.virtual_list.row_height
+			}
+			if content.width < vp_canvas.width {
+				content.width = vp_canvas.width
+			}
+			if content.height < vp_canvas.height {
+				content.height = vp_canvas.height
+			}
+
+			raw_off, _ := scroll_get_raw_offset(&h.scroll, sc.id)
+			clamped = dagda.scroll_clamp_offset(raw_off, content, vp_size)
+			scroll_set_raw_offset(&h.scroll, sc.id, clamped)
+			mx = dagda.scroll_max_offset(content, vp_size)
+
+			if sc.virtual_list.row_count > 0 && sc.virtual_list.row_height > 0 {
+				vis_rows = dagda.virtual_row_range(clamped.y, vp_canvas.height, sc.virtual_list.row_count, sc.virtual_list.row_height, 1)
+				strict_vis = dagda.virtual_row_range(clamped.y, vp_canvas.height, sc.virtual_list.row_count, sc.virtual_list.row_height, 0)
+				if strict_vis.count > 0 {
+					fid, fok := dagda.virtual_row_id_for_index(sc.virtual_list, strict_vis.first)
+					lid, lok := dagda.virtual_row_id_for_index(sc.virtual_list, strict_vis.first + strict_vis.count - 1)
+					if fok && lok {
+						first_vis_id = fid
+						last_vis_id = lid
+						has_vis_ids = true
+					}
+				}
+			}
+		}
 
 		vp_win_base := vp_canvas
 		if h.frame.has_canvas {
@@ -243,23 +399,22 @@ host_resolve_scroll_containers :: proc(h: ^Host) -> bool {
 		}
 		vp_win := container_zoomed ? vp_win_zoom : vp_win_base
 
-		vis_rows: dagda.Virtual_Row_Range
-		if sc.virtual_list.row_count > 0 && sc.virtual_list.row_height > 0 {
-			vis_rows = dagda.virtual_row_range(clamped.y, vp_canvas.height, sc.virtual_list.row_count, sc.virtual_list.row_height, 1)
-		}
-
 		role := len(sc.role) > 0 ? sc.role : "scroll"
 		prev_len := len(h.scroll.resolved)
 		_, aerr := append(&h.scroll.resolved, dagda.Resolved_Scroll_Container{
-			id              = sc.id,
-			role            = role,
-			viewport_canvas = vp_canvas,
-			viewport_window = vp_win,
-			content_size    = content,
-			offset          = clamped,
-			max_offset      = mx,
-			virtual_list    = sc.virtual_list,
-			visible_rows    = vis_rows,
+			id                   = sc.id,
+			role                 = role,
+			viewport_canvas      = vp_canvas,
+			viewport_window      = vp_win,
+			content_size         = content,
+			offset               = clamped,
+			max_offset           = mx,
+			virtual_list         = sc.virtual_list,
+			visible_rows         = vis_rows,
+			pinned               = is_pinned,
+			first_visible_row_id = first_vis_id,
+			last_visible_row_id  = last_vis_id,
+			has_visible_row_ids  = has_vis_ids,
 		})
 		if aerr != nil || len(h.scroll.resolved) != prev_len + 1 {
 			clear(&h.scroll.resolved)
@@ -269,6 +424,11 @@ host_resolve_scroll_containers :: proc(h: ^Host) -> bool {
 
 		// Transform every child element from content coordinates to canvas &
 		// window coordinates and attach the container's clip rectangle.
+		min_vis_y: f32 = 0
+		max_vis_y: f32 = 0
+		found_vis_child := false
+		vis_child_first: dagda.Object_Id
+		vis_child_last: dagda.Object_Id
 		if len(sc.child_ids) > 0 {
 			for &el in h.frame.elements {
 				if el.window_overlay {
@@ -301,7 +461,35 @@ host_resolve_scroll_containers :: proc(h: ^Host) -> bool {
 				el.has_clip = true
 				el.clip_window = (el.zoomed && h.frame.has_zoom) ? vp_win_zoom : vp_win_base
 				el.scroll_container_id = sc.id
+
+				// Fallback visible row IDs for virtual lists that omit row_id_of/has_row_ids.
+				if !has_vis_ids && sc.virtual_list.row_count > 0 {
+					if shifted.y + shifted.height > vp_canvas.y && shifted.y < vp_canvas.y + vp_canvas.height {
+						if !found_vis_child {
+							found_vis_child = true
+							min_vis_y = shifted.y
+							max_vis_y = shifted.y
+							vis_child_first = el.info.id
+							vis_child_last = el.info.id
+						} else {
+							if shifted.y < min_vis_y {
+								min_vis_y = shifted.y
+								vis_child_first = el.info.id
+							}
+							if shifted.y >= max_vis_y {
+								max_vis_y = shifted.y
+								vis_child_last = el.info.id
+							}
+						}
+					}
+				}
 			}
+		}
+		if !has_vis_ids && found_vis_child {
+			res := &h.scroll.resolved[len(h.scroll.resolved) - 1]
+			res.first_visible_row_id = vis_child_first
+			res.last_visible_row_id = vis_child_last
+			res.has_visible_row_ids = true
 		}
 	}
 
@@ -373,33 +561,36 @@ scroll_draw_bars :: proc(h: ^Host, scale_x, scale_y: f32) {
 	if len(h.frame.scroll_containers) == 0 {
 		return
 	}
+	chrome := host_chrome(h)
 	r := h.renderer
 	for sc in h.frame.scroll_containers {
 		if track, thumb, ok := scroll_vbar_rects(sc); ok {
-			t_px := scale_frect({track.x, track.y, track.width, track.height}, scale_x, scale_y)
-			sdl.SetRenderDrawColor(r, 24, 28, 36, 200)
-			sdl.RenderFillRect(r, &t_px)
-			th_px := scale_frect({thumb.x, thumb.y, thumb.width, thumb.height}, scale_x, scale_y)
-			is_drag := h.scroll.dragging && h.scroll.drag_id == sc.id && !h.scroll.drag_horizontal
-			if is_drag {
-				sdl.SetRenderDrawColor(r, 148, 176, 224, 255)
-			} else {
-				sdl.SetRenderDrawColor(r, 102, 118, 148, 225)
+			if chrome.scrollbar_track.a != 0 {
+				t_px := scale_frect({track.x, track.y, track.width, track.height}, scale_x, scale_y)
+				sdl.SetRenderDrawColor(r, chrome.scrollbar_track.r, chrome.scrollbar_track.g, chrome.scrollbar_track.b, chrome.scrollbar_track.a)
+				sdl.RenderFillRect(r, &t_px)
 			}
-			sdl.RenderFillRect(r, &th_px)
+			is_drag := h.scroll.dragging && h.scroll.drag_id == sc.id && !h.scroll.drag_horizontal
+			th_col := is_drag ? chrome.scrollbar_thumb_active : chrome.scrollbar_thumb
+			if th_col.a != 0 {
+				th_px := scale_frect({thumb.x, thumb.y, thumb.width, thumb.height}, scale_x, scale_y)
+				sdl.SetRenderDrawColor(r, th_col.r, th_col.g, th_col.b, th_col.a)
+				sdl.RenderFillRect(r, &th_px)
+			}
 		}
 		if track, thumb, ok := scroll_hbar_rects(sc); ok {
-			t_px := scale_frect({track.x, track.y, track.width, track.height}, scale_x, scale_y)
-			sdl.SetRenderDrawColor(r, 24, 28, 36, 200)
-			sdl.RenderFillRect(r, &t_px)
-			th_px := scale_frect({thumb.x, thumb.y, thumb.width, thumb.height}, scale_x, scale_y)
-			is_drag := h.scroll.dragging && h.scroll.drag_id == sc.id && h.scroll.drag_horizontal
-			if is_drag {
-				sdl.SetRenderDrawColor(r, 148, 176, 224, 255)
-			} else {
-				sdl.SetRenderDrawColor(r, 102, 118, 148, 225)
+			if chrome.scrollbar_track.a != 0 {
+				t_px := scale_frect({track.x, track.y, track.width, track.height}, scale_x, scale_y)
+				sdl.SetRenderDrawColor(r, chrome.scrollbar_track.r, chrome.scrollbar_track.g, chrome.scrollbar_track.b, chrome.scrollbar_track.a)
+				sdl.RenderFillRect(r, &t_px)
 			}
-			sdl.RenderFillRect(r, &th_px)
+			is_drag := h.scroll.dragging && h.scroll.drag_id == sc.id && h.scroll.drag_horizontal
+			th_col := is_drag ? chrome.scrollbar_thumb_active : chrome.scrollbar_thumb
+			if th_col.a != 0 {
+				th_px := scale_frect({thumb.x, thumb.y, thumb.width, thumb.height}, scale_x, scale_y)
+				sdl.SetRenderDrawColor(r, th_col.r, th_col.g, th_col.b, th_col.a)
+				sdl.RenderFillRect(r, &th_px)
+			}
 		}
 	}
 }
@@ -446,11 +637,13 @@ scroll_handle_wheel :: proc(h: ^Host, ev: ^sdl.Event) -> (consumed: bool, ok: bo
 	}
 
 	// Positive SDL wheel.y scrolls UP (decreasing offset.y); negative scrolls DOWN.
-	next := dagda.Point{
-		x = sc.offset.x + dx * SCROLL_WHEEL_STEP,
-		y = sc.offset.y - dy * SCROLL_WHEEL_STEP,
+	cur_y := f64(sc.offset.y)
+	if e := scroll_find_entry(&h.scroll, sc.id); e != nil && e.vlist_initialized {
+		cur_y = e.offset_y_f64
 	}
-	if host_scroll_set_offset(h, sc.id, next) {
+	next_x := sc.offset.x + dx * SCROLL_WHEEL_STEP
+	next_y := cur_y - f64(dy) * f64(SCROLL_WHEEL_STEP)
+	if host_scroll_set_offset_f64(h, sc.id, next_x, next_y) {
 		if !host_rebuild_frame(h) {
 			return true, false
 		}
@@ -565,25 +758,33 @@ scroll_handle_key :: proc(h: ^Host, key: Key, mods: Key_Mods) -> bool {
 	if !ok {
 		return false
 	}
-	page := max(sc.viewport_canvas.height - SCROLL_LINE_STEP, SCROLL_LINE_STEP)
-	next := sc.offset
+	page := f64(max(sc.viewport_canvas.height - SCROLL_LINE_STEP, SCROLL_LINE_STEP))
+	cur_y := f64(sc.offset.y)
+	max_y := f64(sc.max_offset.y)
+	if e := scroll_find_entry(&h.scroll, sc.id); e != nil && e.vlist_initialized {
+		cur_y = e.offset_y_f64
+		if e.vlist_variable {
+			max_y = max(dagda.virtual_heights_total(&e.heights) - f64(sc.viewport_canvas.height), 0)
+		}
+	}
+	next_y := cur_y
 	#partial switch key {
 	case .Down:
-		next.y += SCROLL_LINE_STEP
+		next_y += f64(SCROLL_LINE_STEP)
 	case .Up:
-		next.y -= SCROLL_LINE_STEP
+		next_y -= f64(SCROLL_LINE_STEP)
 	case .PageDown:
-		next.y += page
+		next_y += page
 	case .PageUp:
-		next.y -= page
+		next_y -= page
 	case .Home:
-		next.y = 0
+		next_y = 0
 	case .End:
-		next.y = sc.max_offset.y
+		next_y = max_y
 	case:
 		return false
 	}
-	return host_scroll_set_offset(h, sc.id, next)
+	return host_scroll_set_offset_f64(h, sc.id, sc.offset.x, next_y)
 }
 
 // scroll_ensure_focused_visible checks whether keyboard or text-edit focus
@@ -642,6 +843,42 @@ json_number_f32 :: proc(v: json.Value) -> (f32, bool) {
 }
 
 @(private = "file")
+json_number_f64 :: proc(v: json.Value) -> (f64, bool) {
+	switch n in v {
+	case json.Float:
+		return f64(n), true
+	case json.Integer:
+		return f64(n), true
+	case json.Null, json.Boolean, json.String, json.Array, json.Object:
+		return 0, false
+	}
+	return 0, false
+}
+
+@(private = "file")
+parse_scroll_align :: proc(obj: json.Object) -> (align: dagda.Scroll_Align, ok: bool) {
+	v, has := obj["align"]
+	if !has {
+		return .Nearest, true
+	}
+	s, is_str := v.(json.String)
+	if !is_str {
+		return .Nearest, false
+	}
+	switch s {
+	case "nearest":
+		return .Nearest, true
+	case "top":
+		return .Top, true
+	case "center", "centre":
+		return .Center, true
+	case "bottom":
+		return .Bottom, true
+	}
+	return .Nearest, false
+}
+
+@(private = "file")
 write_scroll_container_json :: proc(b: ^strings.Builder, sc: dagda.Resolved_Scroll_Container) {
 	strings.write_string(b, "{\"id\":")
 	strings.write_u64(b, u64(sc.id))
@@ -667,8 +904,16 @@ write_scroll_container_json :: proc(b: ^strings.Builder, sc: dagda.Resolved_Scro
 	driver.write_f32_exact(b, sc.content_size.width)
 	strings.write_string(b, ",\"height\":")
 	driver.write_f32_exact(b, sc.content_size.height)
-	strings.write_byte(b, '}')
-	if sc.virtual_list.row_count > 0 && sc.virtual_list.row_height > 0 {
+	strings.write_string(b, "},\"pinned\":")
+	strings.write_string(b, sc.pinned ? "true" : "false")
+	if sc.has_visible_row_ids {
+		strings.write_string(b, ",\"first_visible_row_id\":")
+		strings.write_u64(b, u64(sc.first_visible_row_id))
+		strings.write_string(b, ",\"last_visible_row_id\":")
+		strings.write_u64(b, u64(sc.last_visible_row_id))
+	}
+	is_var := dagda.virtual_list_is_variable(sc.virtual_list)
+	if sc.virtual_list.row_count > 0 && (sc.virtual_list.row_height > 0 || is_var) {
 		strings.write_string(b, ",\"virtual_list\":{\"row_count\":")
 		strings.write_int(b, sc.virtual_list.row_count)
 		strings.write_string(b, ",\"row_height\":")
@@ -677,6 +922,16 @@ write_scroll_container_json :: proc(b: ^strings.Builder, sc: dagda.Resolved_Scro
 		strings.write_int(b, sc.visible_rows.first)
 		strings.write_string(b, ",\"visible_count\":")
 		strings.write_int(b, sc.visible_rows.count)
+		if is_var || sc.virtual_list.pin_to_bottom || sc.virtual_list.anchor_on_prepend {
+			strings.write_string(b, ",\"estimated_row_height\":")
+			driver.write_f32_exact(b, dagda.virtual_list_estimated_height(sc.virtual_list))
+			strings.write_string(b, ",\"variable_heights\":")
+			strings.write_string(b, is_var ? "true" : "false")
+			strings.write_string(b, ",\"pin_to_bottom\":")
+			strings.write_string(b, sc.virtual_list.pin_to_bottom ? "true" : "false")
+			strings.write_string(b, ",\"anchor_on_prepend\":")
+			strings.write_string(b, sc.virtual_list.anchor_on_prepend ? "true" : "false")
+		}
 		strings.write_byte(b, '}')
 	}
 	strings.write_byte(b, '}')
@@ -755,58 +1010,66 @@ host_driver_scroll_op :: proc(ctx: rawptr, frame: dagda.Frame, req: driver.Reque
 		if !found {
 			return driver.reply_error("Unknown_Scroll_Container"), false
 		}
-		next := sc.offset
+		next_x := sc.offset.x
+		next_y := f64(sc.offset.y)
+		if e := scroll_find_entry(&h.scroll, sc.id); e != nil && e.vlist_initialized {
+			next_y = e.offset_y_f64
+		}
 		has_coord := false
 		if xv, has_x := req.obj["x"]; has_x {
 			xf, ok_x := json_number_f32(xv)
 			if !ok_x || !dagda.scroll_finite(xf) { return driver.reply_error("Invalid_Offset"), false }
-			next.x = xf
+			next_x = xf
 			has_coord = true
 		}
 		if yv, has_y := req.obj["y"]; has_y {
-			yf, ok_y := json_number_f32(yv)
-			if !ok_y || !dagda.scroll_finite(yf) { return driver.reply_error("Invalid_Offset"), false }
-			next.y = yf
+			yf, ok_y := json_number_f64(yv)
+			if !ok_y || !dagda.scroll_finite_f64(yf) { return driver.reply_error("Invalid_Offset"), false }
+			next_y = yf
 			has_coord = true
 		}
 		if !has_coord {
 			return driver.reply_error("Missing_Offset"), false
 		}
-		clamped := dagda.scroll_clamp_offset(next, sc.content_size, {sc.viewport_canvas.width, sc.viewport_canvas.height})
-		changed := host_scroll_set_offset(h, sc.id, clamped)
+		changed := host_scroll_set_offset_f64(h, sc.id, next_x, next_y)
+		off, _ := scroll_get_raw_offset(&h.scroll, sc.id)
 		b: strings.Builder
 		strings.builder_init(&b)
 		strings.write_string(&b, "{\"ok\":true,\"id\":")
 		strings.write_u64(&b, u64(sc.id))
 		strings.write_string(&b, ",\"offset\":{\"x\":")
-		driver.write_f32_exact(&b, clamped.x)
+		driver.write_f32_exact(&b, off.x)
 		strings.write_string(&b, ",\"y\":")
-		driver.write_f32_exact(&b, clamped.y)
+		driver.write_f32_exact(&b, off.y)
 		strings.write_string(&b, "}}")
 		return strings.to_string(b), changed
 	}
 
 	if req.op == "scroll-into-view" {
-		// Form 1: {"op":"scroll-into-view","container":<cid>,"row":<index>}
-		if cid, has_c, ok_c := driver.extract_top_level_u64(req.line, "container"); has_c {
-			row_u, has_r, ok_r := driver.extract_top_level_u64(req.line, "row")
-			if !ok_c || !has_r || !ok_r {
+		align, ok_align := parse_scroll_align(req.obj)
+		if !ok_align {
+			return driver.reply_error("Invalid_Align"), false
+		}
+
+		// Form 1: {"op":"scroll-into-view","container":<cid>,"row":<index>[,"align":...]}
+		cid, has_c, ok_c := driver.extract_top_level_u64(req.line, "container")
+		if has_c && !ok_c {
+			return driver.reply_error("Invalid_Scroll_Target"), false
+		}
+		if row_u, has_r, ok_r := driver.extract_top_level_u64(req.line, "row"); has_r {
+			if !has_c || !ok_r {
 				return driver.reply_error("Invalid_Scroll_Target"), false
 			}
 			sc, found := dagda.scroll_container_of(h.frame, dagda.Object_Id(cid))
 			if !found {
 				return driver.reply_error("Unknown_Scroll_Container"), false
 			}
-			if sc.virtual_list.row_count <= 0 || sc.virtual_list.row_height <= 0 || row_u >= u64(sc.virtual_list.row_count) {
+			if sc.virtual_list.row_count <= 0 ||
+			   (sc.virtual_list.row_height <= 0 && !dagda.virtual_list_is_variable(sc.virtual_list)) ||
+			   row_u >= u64(sc.virtual_list.row_count) {
 				return driver.reply_error("Row_Out_Of_Range"), false
 			}
-			target := dagda.Rect{
-				x      = 0,
-				y      = f32(row_u) * sc.virtual_list.row_height,
-				width  = sc.viewport_canvas.width,
-				height = sc.virtual_list.row_height,
-			}
-			changed := host_scroll_into_view_rect(h, sc.id, target)
+			changed := host_scroll_to_virtual_row(h, sc.id, int(row_u), align)
 			off, _ := scroll_get_raw_offset(&h.scroll, sc.id)
 			b: strings.Builder
 			strings.builder_init(&b)
@@ -822,51 +1085,26 @@ host_driver_scroll_op :: proc(ctx: rawptr, frame: dagda.Frame, req: driver.Reque
 			return strings.to_string(b), changed
 		}
 
-		// Form 2: {"op":"scroll-into-view","id":<element_id>}
+		// Form 2: {"op":"scroll-into-view","id":<element_id>[,"container":<cid>][,"align":...]}
 		// Works for both materialized children AND unbuilt virtualized rows
 		// whose stable ID falls within a container's Virtual_List_Spec range.
 		raw_id, has_id, ok_id := driver.extract_top_level_u64(req.line, "id")
 		if !has_id || !ok_id {
+			if has_c {
+				return driver.reply_error("Invalid_Scroll_Target"), false
+			}
 			return driver.reply_error("Invalid_Id"), false
 		}
 		target_id := dagda.Object_Id(raw_id)
 
-		if el, found := dagda.find(h.frame, target_id); found && el.has_clip {
-			sc, ok_sc := dagda.scroll_container_of(h.frame, el.scroll_container_id)
-			if !ok_sc {
-				return driver.reply_error("Unknown_Scroll_Container"), false
-			}
-			content_rect := dagda.Rect{
-				x      = el.canvas_bounds.x - sc.viewport_canvas.x + sc.offset.x,
-				y      = el.canvas_bounds.y - sc.viewport_canvas.y + sc.offset.y,
-				width  = el.canvas_bounds.width,
-				height = el.canvas_bounds.height,
-			}
-			changed := host_scroll_into_view_rect(h, sc.id, content_rect)
-			off, _ := scroll_get_raw_offset(&h.scroll, sc.id)
-			b: strings.Builder
-			strings.builder_init(&b)
-			strings.write_string(&b, "{\"ok\":true,\"container\":")
-			strings.write_u64(&b, u64(sc.id))
-			strings.write_string(&b, ",\"id\":")
-			strings.write_u64(&b, raw_id)
-			strings.write_string(&b, ",\"offset\":{\"x\":")
-			driver.write_f32_exact(&b, off.x)
-			strings.write_string(&b, ",\"y\":")
-			driver.write_f32_exact(&b, off.y)
-			strings.write_string(&b, "}}")
-			return strings.to_string(b), changed
-		}
-
+		// First check virtual lists (covers both materialized and unbuilt virtual
+		// rows with lazy height measurement and exact Top/Center/Bottom alignment).
 		for sc in h.frame.scroll_containers {
+			if has_c && sc.id != dagda.Object_Id(cid) {
+				continue
+			}
 			if row_idx, ok_row := dagda.virtual_row_index_for_id(sc.virtual_list, target_id); ok_row {
-				target := dagda.Rect{
-					x      = 0,
-					y      = f32(row_idx) * sc.virtual_list.row_height,
-					width  = sc.viewport_canvas.width,
-					height = sc.virtual_list.row_height,
-				}
-				changed := host_scroll_into_view_rect(h, sc.id, target)
+				changed := host_scroll_to_virtual_row(h, sc.id, row_idx, align)
 				off, _ := scroll_get_raw_offset(&h.scroll, sc.id)
 				b: strings.Builder
 				strings.builder_init(&b)
@@ -883,6 +1121,36 @@ host_driver_scroll_op :: proc(ctx: rawptr, frame: dagda.Frame, req: driver.Reque
 				strings.write_string(&b, "}}")
 				return strings.to_string(b), changed
 			}
+		}
+
+		if el, found := dagda.find(h.frame, target_id); found && el.has_clip {
+			if has_c && el.scroll_container_id != dagda.Object_Id(cid) {
+				return driver.reply_error("Unknown_Object"), false
+			}
+			sc, ok_sc := dagda.scroll_container_of(h.frame, el.scroll_container_id)
+			if !ok_sc {
+				return driver.reply_error("Unknown_Scroll_Container"), false
+			}
+			content_rect := dagda.Rect{
+				x      = el.canvas_bounds.x - sc.viewport_canvas.x + sc.offset.x,
+				y      = el.canvas_bounds.y - sc.viewport_canvas.y + sc.offset.y,
+				width  = el.canvas_bounds.width,
+				height = el.canvas_bounds.height,
+			}
+			changed := host_scroll_into_view_rect(h, sc.id, content_rect, align)
+			off, _ := scroll_get_raw_offset(&h.scroll, sc.id)
+			b: strings.Builder
+			strings.builder_init(&b)
+			strings.write_string(&b, "{\"ok\":true,\"container\":")
+			strings.write_u64(&b, u64(sc.id))
+			strings.write_string(&b, ",\"id\":")
+			strings.write_u64(&b, raw_id)
+			strings.write_string(&b, ",\"offset\":{\"x\":")
+			driver.write_f32_exact(&b, off.x)
+			strings.write_string(&b, ",\"y\":")
+			driver.write_f32_exact(&b, off.y)
+			strings.write_string(&b, "}}")
+			return strings.to_string(b), changed
 		}
 
 		return driver.reply_error("Unknown_Object"), false

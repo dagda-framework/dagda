@@ -268,6 +268,6 @@ shadow rule, the driver report, the audit and `surface_text_contrast`.
 
 ## Limits
 
-- Tooltips and scrollbars keep their built-in colours (a tooltip takes the chrome text and border colours only while a popup surface paints it).
+- **Tooltips** keep their built-in colours (a tooltip takes the chrome text and border colours only while a popup surface paints it). **Scrollbars** (#340) follow `Palette.scrollbar_track`, `scrollbar_thumb` and `scrollbar_thumb_active`, deriving from `field_background` / `chrome_surface`, `chrome_border` / `label_border` and `accent` when nil, and `controls.palette_of` fills them from `surface_sunken`, `border_strong` and `accent`. With no palette and a dark or headless appearance, scrollbars keep their original dark colours.
 - The system accent colour is not used. The built-in light chrome uses a fixed blue, the dark set its original colours. An app that wants the system accent can set `accent` from `system_appearance().accent`.
 - Disabled menu items and dropdown options keep a derived inert colour. Disabled buttons and triggers can be styled with `Button_Style.disabled_*` and `Palette.button_disabled_*` ([Disabled buttons](disabled-buttons.md)); `dagda/controls` tokens do not set them yet.
