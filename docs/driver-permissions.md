@@ -2,7 +2,24 @@
 
 By default (`driver.Policy{}` with `enabled = false`), the local driver socket preserves baseline unauthenticated behavior for existing apps and tests.
 
+> **Recommendation for apps with private content:** in release builds, either turn the driver off at compile time with `-define:DAGDA_DRIVER=false` (below), or enable `driver.Policy` so every connection must authenticate and requests are restricted by scope and role allowlists. Do not ship an unauthenticated driver in a release build that holds private content.
+
 When an app enables `driver.Policy`, every driver connection must authenticate before issuing operations, and every request is authorized centrally on the canonical parsed `driver.Request` before reaching any registered `Host_Op` or built-in handler.
+
+## Leaving the Driver Out of Release Builds
+
+Pass `-define:DAGDA_DRIVER=false` when building a release binary that should not expose a local driver socket or synthetic stdin control:
+
+```sh
+./scripts/odin.sh build path/to/app -collection:dagda=. -define:DAGDA_DRIVER=false -out:build/app
+```
+
+When compiled with `-define:DAGDA_DRIVER=false` (`sdlhost.DRIVER_ENABLED == false`):
+
+- The driver socket server (`--socket`, `--driver`, `--auth-token-file`), driver registry registration, and `--control-stdin` are compiled out of the binary.
+- Launching the app with `--driver`, `--socket`, `--control-stdin`, or `--auth-token-file` fails immediately with a clear error message on stderr and creates no socket or token file.
+- Calling `sdlhost.run` or `sdlhost.run_multi` directly with those `Run_Options` fields set also fails before creating a window or socket.
+- Existing app source code (including apps that configure `App.driver_policy`) compiles without changes; omitting the define keeps the default (`DAGDA_DRIVER=true`) unchanged.
 
 ## Opt-In Configuration
 
