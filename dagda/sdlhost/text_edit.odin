@@ -870,6 +870,25 @@ ime_area_rect :: proc(vis: dagda.Rect, caret_x, band_y, band_h: f32, multiline, 
 	return
 }
 
+// text_edit_caret_band is the focused field el's caret as the IME sees it:
+// the field's visible rect, the caret's x and its line band (caret_y - 3,
+// px + 6 tall, clipped to vis). Popovers anchored to the caret (#346) use the
+// same band.
+@(private = "package")
+text_edit_caret_band :: proc(
+	te: ^Text_Edit_State, font: ^Font, frame: dagda.Frame, cfg: Editable_Text_Config, el: dagda.Resolved_Element,
+	targets: []dagda.Object_Id = nil, multiline_targets: []dagda.Object_Id = nil,
+) -> (vis: dagda.Rect, caret_x: f32, band_y: f32, band_h: f32, multiline: bool) {
+	vis = text_edit_visible_rect(frame, el.bounds, el.zoomed)
+	_, has_rich := dagda.styled_text_of(frame, el.info.id)
+	multiline = has_rich || te.session.multiline || text_edit_is_multiline(cfg, targets, multiline_targets, el.info.id)
+	caret_y, px: f32
+	caret_x, caret_y, px = text_edit_caret_pos(te, font, frame, el.bounds, el.text, multiline)
+	band_y = clamp(caret_y - 3, vis.y, vis.y + vis.height)
+	band_h = max(min(px + 6, vis.y + vis.height - band_y), 1)
+	return
+}
+
 text_edit_update_ime_area :: proc(
 	te: ^Text_Edit_State,
 	window: ^sdl.Window,
@@ -890,13 +909,7 @@ text_edit_update_ime_area :: proc(
 	if !found {
 		return
 	}
-	vis := text_edit_visible_rect(frame, el.bounds, el.zoomed)
-	_, has_rich := dagda.styled_text_of(frame, te.active_id)
-	multiline := has_rich || te.session.multiline || text_edit_is_multiline(cfg, targets, multiline_targets, te.active_id)
-	caret_x, caret_y, px := text_edit_caret_pos(te, font, frame, el.bounds, el.text, multiline)
-	caret_h := px + 6
-	band_y := clamp(caret_y - 3, vis.y, vis.y + vis.height)
-	band_h := max(min(caret_h, vis.y + vis.height - band_y), 1)
+	vis, caret_x, band_y, band_h, multiline := text_edit_caret_band(te, font, frame, cfg, el, targets, multiline_targets)
 	narrow := ime_area_narrow()
 	cx0, cx1 := caret_x, caret_x
 	if narrow {
