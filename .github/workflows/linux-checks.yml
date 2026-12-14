@@ -810,6 +810,15 @@ jobs:
           python3 examples/label-inset/tests/e2e_label_inset.py
           SDL_VIDEODRIVER=offscreen LABEL_INSET_SKIP_VERIFY=1 python3 examples/label-inset/tests/e2e_label_inset.py
 
+      - name: Run the text measurement acceptance test and 1000-row benchmark (#339)
+        env:
+          SDL_AUDIODRIVER: dummy
+        run: |
+          for backend in dummy offscreen; do
+            SDL_VIDEODRIVER="$backend" python3 examples/text-measurement/tests/e2e_text_measurement.py
+          done
+          SDL_VIDEODRIVER=dummy ./scripts/odin.sh test dagda/sdlhost -collection:dagda=. -o:speed -define:DAGDA_TEXT_MEASURE_BENCH=true -define:ODIN_TEST_NAMES=sdlhost.test_text_measure_benchmark_1000_wrapped_rows
+
       - name: Run the editing focus restore acceptance test
         env:
           SDL_VIDEODRIVER: dummy
