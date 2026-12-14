@@ -903,6 +903,14 @@ App :: struct {
 	// controls.attach. dagda verify reads it from audit.json to run every
 	// registered skin. nil, or one with no names, writes nothing.
 	skin_report: ^Skin_Report,
+	// Optional (#343, image_async.odin): called on the host thread when an
+	// Image_Source with async = true finishes decoding, just before the
+	// rebuild that paints it. ok is false when it could not be decoded;
+	// width and height are the decoded (possibly downscaled) pixels.
+	on_image: proc(user_data: rawptr, id: u64, width, height: int, ok: bool),
+	// Optional cap (#343) on the bytes the decoded-image cache holds.
+	// Zero means IMAGE_CACHE_DEFAULT_MAX_BYTES; negative means no cap.
+	image_cache_max_bytes: i64,
 }
 
 Run_Options :: struct {
@@ -1107,6 +1115,7 @@ Host :: struct {
 	tab_stops:            [dynamic]dagda.Tab_Stop,         // backs the stops slices above
 	text_families:        [dynamic]dagda.Text_Family_Entry, // frame.text_families
 	image_cache: [dynamic]Cached_Image,
+	image_async: Image_Async, // #343 decode workers and cache order
 	// Bumped by host_sync_driver_frame: the frame or its overlay (menus,
 	// popups) changed, so accessibility adapters rescan their node list.
 	frame_gen:   u64,
@@ -1219,6 +1228,7 @@ host_apply_composition_remap :: proc(h: ^Host, field_id: dagda.Object_Id, old_te
 }
 
 host_rebuild_frame :: proc(h: ^Host) -> bool {
+	image_async_drain(h) // #343: finished decodes, before the builder runs
 	if h.window != nil {
 		w, height: c.int
 		sdl.GetWindowSize(h.window, &w, &height)
@@ -1619,6 +1629,7 @@ host_palette :: proc(h: ^Host) -> dagda.Palette {
 host_draw :: proc(h: ^Host) {
 	r := h.renderer
 	shadow_frame_begin(&h.shadow_cache) // #310
+	image_frame_begin(h) // #343
 	clear(&h.chrome_text_notes) // #313
 	scale_x, scale_y := host_render_scale(h)
 	// Keep SDL's render scale at (1, 1) and scale geometry explicitly into

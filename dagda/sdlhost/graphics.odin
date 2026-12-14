@@ -15,7 +15,7 @@ Graphic :: struct {
 	stroke_width, corner_radius: f32,
 	start, end: dagda.Point,
 	image_id: u64,
-	image_fit: enum {Stretch, Fit, Tile, Nine_Slice},
+	image_fit: enum {Stretch, Fit, Tile, Nine_Slice, Cover}, // Cover: #343
 	// Optional dashed stroke (#240), appended after the pre-existing fields
 	// so their order is unchanged. In canvas units along the contour (line
 	// direction for .Line). Both must be > 0 and finite to dash; any other

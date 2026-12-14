@@ -129,6 +129,10 @@ host_headless :: proc(h: ^Host, opts: Run_Options) -> int {
 			}
 		}
 	}
+	// #343: decode the first frame's asynchronous images before writing.
+	if !image_async_settle(h) {
+		return 1
+	}
 	if !host_sync_text_selection(h) {
 		return 1
 	}

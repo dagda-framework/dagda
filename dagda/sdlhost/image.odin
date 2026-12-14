@@ -1,10 +1,12 @@
 package sdlhost
 
+import "base:runtime"
 import "core:c"
 import "core:image"
 import _ "core:image/jpeg"
 import _ "core:image/png"
 import "core:math"
+import "dagda:dagda"
 import sdl "vendor:sdl3"
 
 // Asset IDs identify immutable pixel content across elements and rebuilds.
@@ -20,6 +22,23 @@ Image_Source :: struct {
 	// at the end. Zero (unset), negative or non-finite means 1; use 2 for
 	// an @2x asset. Natural size in points is pixels divided by scale.
 	scale: f32,
+	// Smooth images, asynchronous decode and decode-time downscaling
+	// (#343, image_smooth.odin and image_async.odin), appended at the end.
+	// The zero values load and paint exactly as before.
+	//
+	// sampling: Nearest (default) or Smooth. A smooth image is resampled
+	// on the CPU with bilinear filtering over box-filtered mips, so it
+	// paints the same pixels on every renderer.
+	sampling: Image_Sampling,
+	// async: decode on a worker thread. placeholder (alpha 0 paints
+	// nothing) fills the element until the pixels are ready; then the host
+	// calls App.on_image and rebuilds.
+	async: bool,
+	placeholder: dagda.Color,
+	// max_width / max_height (pixels, zero = unbounded) shrink a larger
+	// image at decode time, keeping its aspect ratio and its natural size
+	// in points.
+	max_width, max_height: int,
 }
 
 // image_effective_scale is the declared scale, or 1 when unset or invalid.
@@ -43,10 +62,49 @@ Cached_Image :: struct {
 	// any alpha is > 0. Used by image_fill_translucent without rescanning.
 	has_alpha_below_255: bool,
 	has_alpha_above_0: bool,
+	// #343. smooth: sampled by image_sample_smooth; texture may be nil.
+	// mips: levels 1.. of a smooth image (image_mip_level). pending: an
+	// asynchronous decode is running; pixels hold the 1x1 placeholder.
+	// failed: that decode failed (the entry stops a retry loop). heap:
+	// pixels and mips come from the heap allocator (every #343 entry).
+	// last_use: Image_Async.draw_tick when it was last drawn. bytes: what
+	// the entry holds, for App.image_cache_max_bytes.
+	smooth:     bool,
+	mips:       []u8,
+	mip_levels: int,
+	pending:    bool,
+	failed:     bool,
+	heap:       bool,
+	token:      u64,
+	last_use:   u64,
+	bytes:      i64,
+}
+
+// image_item_ready reports an entry that can be painted: a texture, or the
+// CPU pixels of a smooth or pending image.
+@(private = "package")
+image_item_ready :: proc(item: Cached_Image) -> bool {
+	if item.width <= 0 || item.height <= 0 || item.failed { return false }
+	return item.texture != nil || ((item.smooth || item.pending) && len(item.pixels) >= item.width * item.height * 4)
+}
+
+// cached_image_free releases what one cache entry owns.
+@(private = "package")
+cached_image_free :: proc(item: ^Cached_Image) {
+	if item.texture != nil { sdl.DestroyTexture(item.texture) }
+	if item.heap {
+		a := runtime.heap_allocator()
+		delete(item.pixels, a)
+		delete(item.mips, a)
+	} else {
+		delete(item.pixels)
+	}
+	item^ = {}
 }
 
 destroy_image_cache :: proc(h: ^Host) {
-	for item in h.image_cache { sdl.DestroyTexture(item.texture); delete(item.pixels) }
+	image_async_destroy(h)
+	for &item in h.image_cache { cached_image_free(&item) }
 	delete(h.image_cache)
 }
 
@@ -55,8 +113,7 @@ prune_image_cache :: proc(h: ^Host) {
 		for src in h.app.images {
 			if len(src.bytes) != 0 && src.id == h.image_cache[i].id { continue outer }
 		}
-		sdl.DestroyTexture(h.image_cache[i].texture)
-		delete(h.image_cache[i].pixels)
+		cached_image_free(&h.image_cache[i])
 		unordered_remove(&h.image_cache, i)
 	}
 }
@@ -158,7 +215,7 @@ image_alpha_flags :: proc(pixels: []u8) -> (below_255: bool, above_0: bool) {
 @(private = "package")
 ensure_image_pixels :: proc(h: ^Host, id: u64) -> (Cached_Image, bool) {
 	item := cached_image(h, id)
-	if item.texture == nil { return {}, false }
+	if !image_item_ready(item) { return {}, false }
 	idx := -1
 	for it, i in h.image_cache {
 		if it.id == id { idx = i; break }
@@ -178,6 +235,7 @@ ensure_image_pixels :: proc(h: ^Host, id: u64) -> (Cached_Image, bool) {
 		}
 		delete(entry.pixels)
 		entry.pixels = pixels
+		entry.bytes += i64(len(pixels))
 		entry.has_alpha_below_255, entry.has_alpha_above_0 = image_alpha_flags(pixels)
 		return entry^, true
 	}
@@ -185,18 +243,29 @@ ensure_image_pixels :: proc(h: ^Host, id: u64) -> (Cached_Image, bool) {
 }
 
 cached_image :: proc(h: ^Host, id: u64) -> Cached_Image {
-	for item in h.image_cache {
-		if item.id == id { return item }
+	for &item in h.image_cache {
+		if item.id == id {
+			item.last_use = h.image_async.draw_tick
+			if item.failed { return {} }
+			return item
+		}
 	}
 	for src in h.app.images {
 		if len(src.bytes) == 0 || src.id != id { continue }
+		if image_source_processed(src) {
+			// #343: smooth, asynchronous or bounded (image_async.odin).
+			return image_load_processed(h, src)
+		}
 		item := load_image(h.renderer, src)
 		if item.texture == nil { return {} }
+		item.last_use = h.image_async.draw_tick
+		item.bytes = i64(item.width) * i64(item.height) * 4
 		count, err := append(&h.image_cache, item)
 		if err != nil || count != 1 {
 			sdl.DestroyTexture(item.texture)
 			return {}
 		}
+		image_cache_enforce_cap(h)
 		return item
 	}
 	return {}
@@ -204,11 +273,17 @@ cached_image :: proc(h: ^Host, id: u64) -> Cached_Image {
 
 draw_image :: proc(h: ^Host, g: Graphic, bounds: sdl.FRect, sx, sy: f32, angle: f32 = 0, opacity: f32 = 1, canvas_scale: f32 = 1) {
 	if opacity <= 0 { return }
-	if g.image_fit == .Tile || g.image_fit == .Nine_Slice {
+	if g.image_fit == .Tile || g.image_fit == .Nine_Slice || g.image_fit == .Cover {
 		_ = draw_image_fill(h, g, bounds, sx, sy, canvas_scale, angle, opacity)
 		return
 	}
 	item := cached_image(h, g.image_id)
+	if item.smooth || item.pending {
+		// #343: smooth images and placeholders paint on the CPU.
+		if item.pending && item.pixels[3] == 0 { return }
+		_ = draw_image_fill(h, g, bounds, sx, sy, canvas_scale, angle, opacity)
+		return
+	}
 	if item.texture == nil { return }
 	dest := bounds
 	if g.image_fit == .Fit {
