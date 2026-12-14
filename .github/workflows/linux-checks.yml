@@ -236,6 +236,14 @@ jobs:
             SDL_VIDEODRIVER="$backend" python3 examples/field-menu/tests/e2e_field_menu.py
           done
 
+      - name: Run the popovers acceptance test on both headless backends (#346)
+        env:
+          SDL_AUDIODRIVER: dummy
+        run: |
+          for backend in dummy offscreen; do
+            SDL_VIDEODRIVER="$backend" python3 examples/popovers/tests/e2e_popovers.py
+          done
+
       - name: Run the spell-check acceptance test on both headless backends (#158)
         timeout-minutes: 10
         env:
