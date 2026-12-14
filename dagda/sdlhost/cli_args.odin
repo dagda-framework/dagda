@@ -121,6 +121,12 @@ parse_size_arg :: proc(s: string) -> (w: i32, h: i32, ok: bool) {
 
 @(private = "file")
 apply_host_flag :: proc(opts: ^Run_Options, id: Host_Flag_Id, val: string) -> bool {
+	when !DRIVER_ENABLED {
+		if driver_flag_is_disabled(id) {
+			driver_report_disabled_flag(HOST_CLI_FLAGS[id].name)
+			return false
+		}
+	}
 	switch id {
 	case .Socket:
 		opts.socket_path = val
@@ -256,8 +262,19 @@ split_cli_args :: proc(args: []string, parse_host: bool, allocator := context.te
 	for tok in cli_arg_next(&it) {
 		switch tok.kind {
 		case .Missing_Value:
+			when !DRIVER_ENABLED {
+				if driver_flag_is_disabled(tok.id) {
+					driver_report_disabled_flag(HOST_CLI_FLAGS[tok.id].name)
+				}
+			}
 			return {}, nil, false
 		case .Host_Flag:
+			when !DRIVER_ENABLED {
+				if driver_flag_is_disabled(tok.id) {
+					driver_report_disabled_flag(HOST_CLI_FLAGS[tok.id].name)
+					return {}, nil, false
+				}
+			}
 			if parse_host && !apply_host_flag(&opts, tok.id, tok.value) {
 				return {}, nil, false
 			}
@@ -293,6 +310,11 @@ parse_cli_args :: proc(args: []string) -> (opts: Run_Options, ok: bool) {
 	it := Cli_Arg_Iter{args = args, allow_sep = false}
 	for tok in cli_arg_next(&it) {
 		if tok.kind != .Host_Flag {
+			when !DRIVER_ENABLED {
+				if tok.kind == .Missing_Value && driver_flag_is_disabled(tok.id) {
+					driver_report_disabled_flag(HOST_CLI_FLAGS[tok.id].name)
+				}
+			}
 			return {}, false
 		}
 		if !apply_host_flag(&opts, tok.id, tok.value) {
