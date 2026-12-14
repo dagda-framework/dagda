@@ -96,7 +96,7 @@ jobs:
 
   package-macos:
     name: Package macOS (.app + .dmg)
-    runs-on: macos-15
+    runs-on: ${{ vars.DAGDA_MAC_RUNNER == 'on' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","macOS","dagda-mac"]') || 'macos-15' }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
@@ -138,6 +138,14 @@ jobs:
             --binary build/counter --out dist/macos-test-signed --no-timestamp
           cp "$RUNNER_TEMP/test-identity/test-signing.pem" dist/macos-test-signed/
 
+      # A self-hosted runner keeps its user keychain search list between jobs,
+      # so drop the throwaway keychain (delete-keychain also unlists it).
+      - name: Delete the throwaway test keychain
+        if: always()
+        run: |
+          kc="$RUNNER_TEMP/test-identity/dagda-test-signing.keychain-db"
+          if [ -e "$kc" ]; then security delete-keychain "$kc"; fi
+
       - uses: actions/upload-artifact@v4
         with:
           name: counter-macos
@@ -151,7 +159,7 @@ jobs:
   clean-macos:
     name: Clean macOS install and run
     needs: package-macos
-    runs-on: macos-15
+    runs-on: ${{ vars.DAGDA_MAC_RUNNER == 'on' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","macOS","dagda-mac"]') || 'macos-15' }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
