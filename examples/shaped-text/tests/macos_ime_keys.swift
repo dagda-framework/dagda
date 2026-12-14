@@ -163,8 +163,26 @@ case "diffbox":
     if n == 0 { print("DIFFBOX none scale=\(scale)"); exit(0) }
     print("DIFFBOX \(Double(x0) / scale) \(Double(y0) / scale) \(Double(x1 - x0 + 1) / scale) \(Double(y1 - y0 + 1) / scale) pixels=\(n) scale=\(scale)")
 case "activate":
-    let ok = NSRunningApplication(processIdentifier: Int32(rest[0])!)?.activate(options: [.activateAllWindows]) ?? false
-    print("ACTIVATE \(ok)")
+    let pid = Int32(rest[0])!
+    var ok = NSRunningApplication(processIdentifier: pid)?.activate(options: [.activateAllWindows]) ?? false
+    var via = "activate"
+    // Another app in front (on a self-hosted runner, the Terminal running the
+    // runner) may refuse a background activation; System Events can still
+    // raise the fixture when this process may control it.
+    if !ok || NSWorkspace.shared.frontmostApplication?.processIdentifier != pid {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
+        p.arguments = ["-e", "tell application \"System Events\" to set frontmost of (first process whose unix id is \(pid)) to true"]
+        try? p.run()
+        p.waitUntilExit()
+        via = "system-events"
+        for _ in 0..<20 {
+            if NSWorkspace.shared.frontmostApplication?.processIdentifier == pid { break }
+            Thread.sleep(forTimeInterval: 0.1)
+        }
+        ok = NSWorkspace.shared.frontmostApplication?.processIdentifier == pid
+    }
+    print("ACTIVATE \(ok) via=\(via)")
 case "click":
     let p = CGPoint(x: Double(rest[0])!, y: Double(rest[1])!)
     for t in [CGEventType.leftMouseDown, .leftMouseUp] {
