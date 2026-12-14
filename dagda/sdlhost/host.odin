@@ -130,6 +130,10 @@ action_dispatch_handle :: proc(d: ^Action_Dispatch, h: ^Host, id: dagda.Object_I
 		h.text_cmd_needs_rebuild = false
 		rebuild = true
 	}
+	if h != nil && h.tray.visibility_changed {
+		h.tray.visibility_changed = false
+		rebuild = true
+	}
 	focus_restore_leave(scope, rebuild)
 	return rebuild
 }
@@ -903,6 +907,9 @@ App :: struct {
 	// controls.attach. dagda verify reads it from audit.json to run every
 	// registered skin. nil, or one with no names, writes nothing.
 	skin_report: ^Skin_Report,
+	// Optional borrowed system tray icon, menu and close-to-tray config (#349,
+	// tray.odin). nil leaves tray support off with zero per-frame work.
+	tray: ^Tray_Config,
 }
 
 Run_Options :: struct {
@@ -1128,6 +1135,8 @@ Host :: struct {
 	// How many entries at the front of shadows are canvas shadows from
 	// host_resolve_shadows; button surface shadows follow them (#312).
 	canvas_shadow_count: int,
+	tray:                Tray_State,
+	quit_requested:      bool,
 }
 
 @(private="package")
@@ -1420,6 +1429,7 @@ host_rebuild_frame :: proc(h: ^Host) -> bool {
 	h.frame_serial += 1
 	perf_finish_build(h, resolver_start - builder_start, resolve_end - resolver_start)
 	host_sync_driver_frame(h) // bumps frame_gen
+	host_tray_sync(h)
 	host_index_surface_reports(h)
 	a11y_sync(h)
 	host_report_composition(h, host_active_composition(h))
@@ -1440,6 +1450,11 @@ host_rebuild_frame :: proc(h: ^Host) -> bool {
 // was already dropped when its App.handle call returned false.
 host_rebuild_cb :: proc(ctx: rawptr) -> bool {
 	h := (^Host)(ctx)
+	if h.tray.window_hidden {
+		host_sync_driver_frame(h)
+		host_tray_sync(h)
+		return true
+	}
 	return host_rebuild_frame(h) && host_sync_text_selection(h)
 }
 
@@ -4294,6 +4309,7 @@ host_destroy_window_resources :: proc(h: ^Host) {
 		h.renderer = nil
 	}
 	hover_destroy(&h.hover)
+	tray_destroy(&h.tray)
 	if h.window != nil {
 		sdl.DestroyWindow(h.window)
 		h.window = nil
@@ -4476,7 +4492,7 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 	// last window. The caller's own value is put back on every exit path,
 	// including a failed startup.
 	quit_hint: Quit_Hint_Override
-	if app.on_close_request != nil {
+	if app.on_close_request != nil || tray_close_to_tray(app.tray) {
 		ok: bool
 		quit_hint, ok = quit_hint_override()
 		if !ok {
@@ -4558,6 +4574,7 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 	dev_session_seed_scroll(&dev, &h)
 
 	appearance_init(&h, deterministic)
+	host_tray_init(&h, string(sdl.GetCurrentVideoDriver()), headless)
 	if !host_rebuild_frame(&h) {
 		return 1
 	}
@@ -4654,7 +4671,7 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 	control_buf: [dynamic]u8
 	defer delete(control_buf)
 
-	running := true
+	running := !h.quit_requested
 	exit_code := 0
 	wait_ms: c.int = (srv.active || opts.control_stdin || h.a11y.active) ? 16 : 100
 	if len(opts.script_path) > 0 {
@@ -4680,6 +4697,13 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 					}
 					continue
 				}
+				if h.tray.wake_event_type != 0 && u32(ev.type) == h.tray.wake_event_type {
+					host_tray_drain_clicks(&h, &running, &exit_code)
+					if !running || !sdl.PollEvent(&ev) {
+						break
+					}
+					continue
+				}
 				if u32(ev.type) == h.rebuild.event_type && ev.user.data1 == rawptr(uintptr(h.rebuild.id)) {
 					wake := rebuild_consume_wake(h.rebuild)
 					if wake.close {
@@ -4694,7 +4718,10 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 						}
 					}
 					if need_rebuild {
-						if !host_rebuild_frame(&h) {
+						if h.tray.window_hidden {
+							host_sync_driver_frame(&h)
+							host_tray_sync(&h)
+						} else if !host_rebuild_frame(&h) {
 							exit_code = 1
 							running = false
 						} else {
@@ -4714,14 +4741,7 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 					trace_input(&tracer, &ev)
 				}
 				if ev.type == .QUIT || ev.type == .WINDOW_CLOSE_REQUESTED {
-					if host_close_allowed(&h) {
-						running = false
-					} else if !host_rebuild_frame(&h) {
-						exit_code = 1
-						running = false
-					} else {
-						_ = host_present(&h)
-					}
+					host_handle_close_event(&h, ev.type, &running, &exit_code)
 				} else {
 					next: sdl.Event
 					ev_ok, has_next := host_dispatch_window_event_body(&h, &ev, video_driver, &next)
@@ -4813,6 +4833,15 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 			} else if applied {
 				h.needs_redraw = true
 			}
+			if h.quit_requested {
+				running = false
+			}
+		}
+		if running && h.tray.active {
+			host_tray_drain_clicks(&h, &running, &exit_code)
+		}
+		if running && h.quit_requested {
+			running = false
 		}
 		if running && !opts.control_stdin && !h.clock.driven {
 			anim_now := sdl.GetTicks()
@@ -4862,7 +4891,7 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 			h.needs_redraw = true
 		}
 		if running && tooltip_update(&h, host_clock_now(&h)) { h.needs_redraw = true }
-		if running && h.needs_redraw {
+		if running && h.needs_redraw && !h.tray.window_hidden {
 			_ = host_present(&h)
 		}
 		when FRAME_PROBE { probe_checkpoint() }

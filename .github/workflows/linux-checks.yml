@@ -857,6 +857,16 @@ jobs:
           SDL_VIDEODRIVER=dummy python3 examples/runner-parity/tests/e2e_runner_parity.py
           SDL_VIDEODRIVER=offscreen python3 examples/runner-parity/tests/e2e_runner_parity.py
 
+      - name: Run the system tray and close-to-tray acceptance test on both headless backends (#349)
+        timeout-minutes: 5
+        env:
+          SDL_AUDIODRIVER: dummy
+        run: |
+          ./scripts/odin.sh check examples/tray -collection:dagda=. -target:darwin_arm64
+          ./scripts/odin.sh check examples/tray -collection:dagda=. -target:windows_amd64
+          SDL_VIDEODRIVER=dummy python3 examples/tray/tests/e2e_tray.py
+          SDL_VIDEODRIVER=offscreen python3 examples/tray/tests/e2e_tray.py
+
   macos-arm64-checks:
     name: macOS ARM64 counter
     runs-on: macos-15
@@ -1064,6 +1074,12 @@ jobs:
           SDL_VIDEODRIVER: dummy
           SDL_AUDIODRIVER: dummy
         run: python3 examples/runner-parity/tests/e2e_runner_parity.py
+
+      - name: Run the system tray and close-to-tray acceptance test on macOS (#349)
+        env:
+          SDL_VIDEODRIVER: dummy
+          SDL_AUDIODRIVER: dummy
+        run: python3 examples/tray/tests/e2e_tray.py
 
       - name: Upload the macOS accessibility evidence
         if: always()
@@ -1363,6 +1379,19 @@ jobs:
           $env:LIB = "C:\vcpkg\installed\x64-windows\lib;$env:LIB"
           $env:PATH = "C:\vcpkg\installed\x64-windows\bin;$env:PATH"
           python examples/runner-parity/tests/e2e_runner_parity.py
+
+      - name: Run the system tray and close-to-tray acceptance test on Windows (#349)
+        shell: pwsh
+        timeout-minutes: 5
+        env:
+          SDL_VIDEODRIVER: dummy
+          SDL_AUDIODRIVER: dummy
+        run: |
+          $pin = (Get-Content -Raw dagda.lock | ConvertFrom-Json).platforms.'windows-amd64'
+          $env:ODIN = (Resolve-Path ".tools/odin-$($pin.version)/odin.exe").Path
+          $env:LIB = "C:\vcpkg\installed\x64-windows\lib;$env:LIB"
+          $env:PATH = "C:\vcpkg\installed\x64-windows\bin;$env:PATH"
+          python examples/tray/tests/e2e_tray.py
 
       - name: Run the driver permissions unit tests on Windows
         shell: pwsh
