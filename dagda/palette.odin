@@ -23,8 +23,11 @@ package dagda
 // chrome_highlight from field_selection, accent from field_focus_border
 // (then focus_ring); dropdown triggers and Off toggles use the button_*
 // colours. Colours the app picks for swatches are never themed. Tooltips
-// and scrollbars keep their built-in colours, except that a tooltip on
+// keep their built-in colours, except that a tooltip on
 // chrome_popup_surface (#313) takes the chrome text and border colours.
+// Scrollbars (#340) follow scrollbar_track / scrollbar_thumb /
+// scrollbar_thumb_active, deriving from the palette when nil and keeping the
+// built-in appearance colours when no palette sets them.
 Palette :: struct {
 	background: Maybe(Color), // window clear colour of a flow (non-canvas) frame
 	letterbox:  Maybe(Color), // outside the fitted canvas
@@ -81,6 +84,14 @@ Palette :: struct {
 	chrome_bar_surface:       Maybe(Surface),
 	chrome_popup_surface:     Maybe(Surface),
 	chrome_highlight_surface: Maybe(Surface),
+
+	// Appended in v0.18.0 (#340): scrollbars. nil derives from the palette's
+	// field_background / chrome_surface, chrome_border / label_border, and
+	// accent when set, or keeps the host's built-in colours for the current
+	// appearance (legacy dark colours when dark or headless).
+	scrollbar_track:        Maybe(Color),
+	scrollbar_thumb:        Maybe(Color),
+	scrollbar_thumb_active: Maybe(Color), // thumb while dragging
 }
 
 // Button_Style is an optional per-element look for a .Button, bound by ID

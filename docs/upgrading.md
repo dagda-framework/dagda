@@ -54,6 +54,90 @@ Build with the pinned compiler, then compare `--snap` PNG and `--tree` JSON
 before and after the upgrade: they are byte-identical for apps that leave the
 new fields unset.
 
+## v0.18.0: variable-height virtual lists and scrollbar palette fields (#340)
+
+### What changed
+
+Variable-height virtual lists, bottom pinning, prepend anchoring, aligned
+jump-to-row, and palette-driven scrollbar colours (#340) appended fields at
+the end of three structs:
+
+```odin
+// before
+dagda.Virtual_List_Spec :: struct {
+	row_count:       int,
+	row_height:      f32,
+	first_row_id:    Object_Id,
+	has_row_ids:     bool,
+	row_index_of:    Virtual_Row_Lookup_Proc,
+	row_lookup_data: rawptr,
+}
+dagda.Resolved_Scroll_Container :: struct {
+	id, role, viewport_canvas, viewport_window, content_size, offset, max_offset, virtual_list, visible_rows,
+}
+dagda.Palette :: struct {
+	/* ..., */
+	chrome_bar_surface, chrome_popup_surface, chrome_highlight_surface: Maybe(Surface),
+}
+
+// after
+dagda.Virtual_List_Spec :: struct {
+	row_count:            int,
+	row_height:           f32,
+	first_row_id:         Object_Id,
+	has_row_ids:          bool,
+	row_index_of:         Virtual_Row_Lookup_Proc,
+	row_lookup_data:      rawptr,
+	row_id_of:            Virtual_Row_Id_Proc,
+	estimated_row_height: f32,
+	row_heights:          []f32,
+	measure_row:          Virtual_Row_Measure_Proc,
+	measure_data:         rawptr,
+	pin_to_bottom:        bool,
+	anchor_on_prepend:    bool,
+}
+dagda.Resolved_Scroll_Container :: struct {
+	id, role, viewport_canvas, viewport_window, content_size, offset, max_offset, virtual_list, visible_rows,
+	pinned:               bool,
+	first_visible_row_id: Object_Id,
+	last_visible_row_id:  Object_Id,
+	has_visible_row_ids:  bool,
+}
+dagda.Palette :: struct {
+	/* ..., */
+	chrome_bar_surface, chrome_popup_surface, chrome_highlight_surface: Maybe(Surface),
+	scrollbar_track:        Maybe(Color),
+	scrollbar_thumb:        Maybe(Color),
+	scrollbar_thumb_active: Maybe(Color),
+}
+```
+
+All new fields default to zero / `nil` / `false`:
+- Fixed-height `Virtual_List_Spec` apps behave and paint byte-identically.
+- Apps without `App.palette` under a dark or headless appearance keep the
+  original scrollbar colours; apps using `controls.palette_of` or setting
+  `App.palette` automatically theme scrollbars from tokens / palette fields.
+- Driver `{"op":"scroll"}` responses now include `"pinned"` (boolean) and,
+  for virtual lists with visible rows, `"first_visible_row_id"` and
+  `"last_visible_row_id"`. Driver `{"op":"scroll-into-view"}` accepts an
+  optional `"align"` (`"nearest"`, `"top"`, `"center"` / `"centre"`,
+  `"bottom"`).
+
+### Fix
+
+Literals with **named fields** compile unchanged. A **positional**
+`Virtual_List_Spec`, `Resolved_Scroll_Container`, or `Palette` literal no
+longer compiles; switch to named fields or append trailing zero values.
+
+### Check
+
+Build with the pinned compiler and run:
+
+```sh
+SDL_VIDEODRIVER=dummy python3 examples/virtual-list/tests/e2e_virtual_list.py
+SDL_VIDEODRIVER=dummy python3 examples/variable-virtual-list/tests/e2e_variable_virtual_list.py
+```
+
 ## v0.18.0: Text measurement API and `Font.measure_cache`
 
 ### What changed

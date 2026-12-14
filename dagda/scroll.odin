@@ -28,6 +28,17 @@ Virtual_List_Spec :: struct {
 	has_row_ids:     bool,
 	row_index_of:    Virtual_Row_Lookup_Proc, // optional app lookup for reordered/filtered/inserted IDs (takes precedence)
 	row_lookup_data: rawptr,
+
+	// Appended in v0.18.0 (#340): variable per-row heights, bottom pinning,
+	// prepend anchoring, and row index -> stable ID lookup. Zero values keep
+	// the fixed-height row_height behaviour unchanged.
+	row_id_of:            Virtual_Row_Id_Proc,      // optional row_index -> stable Object_Id (uses row_lookup_data)
+	estimated_row_height: f32,                      // height estimate for unmeasured rows (> 0; falls back to row_height)
+	row_heights:          []f32,                    // optional borrowed per-row height table (<= 0 uses estimated_row_height)
+	measure_row:          Virtual_Row_Measure_Proc, // optional lazy per-row height callback
+	measure_data:         rawptr,                   // user_data for measure_row (falls back to row_lookup_data if nil)
+	pin_to_bottom:        bool,                     // keep pinned to bottom on append when at bottom
+	anchor_on_prepend:    bool,                     // keep first visible row at same screen y when rows are prepended
 }
 
 Virtual_Row_Range :: struct {
@@ -55,6 +66,13 @@ Resolved_Scroll_Container :: struct {
 	max_offset:      Point,
 	virtual_list:    Virtual_List_Spec,
 	visible_rows:    Virtual_Row_Range,
+
+	// Appended in v0.18.0 (#340): bottom-pin state and strict (overscan=0)
+	// visible row IDs reported by the driver.
+	pinned:               bool,
+	first_visible_row_id: Object_Id,
+	last_visible_row_id:  Object_Id,
+	has_visible_row_ids:  bool,
 }
 
 scroll_finite :: proc(v: f32) -> bool {
@@ -155,7 +173,7 @@ virtual_row_range :: proc(
 // otherwise, when spec.has_row_ids is true, it uses the contiguous fast path
 // [first_row_id, first_row_id + row_count).
 virtual_row_index_for_id :: proc(spec: Virtual_List_Spec, id: Object_Id) -> (index: int, ok: bool) {
-	if spec.row_count <= 0 || spec.row_height <= 0 {
+	if spec.row_count <= 0 || (spec.row_height <= 0 && !virtual_list_is_variable(spec)) {
 		return 0, false
 	}
 	if spec.row_index_of != nil {
