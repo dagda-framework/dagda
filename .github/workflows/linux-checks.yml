@@ -1418,7 +1418,9 @@ jobs:
 
   macos-native-ime:
     name: macOS native Japanese IME probe
-    runs-on: ${{ vars.DAGDA_MAC_RUNNER == 'on' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","macOS","dagda-mac"]') || 'macos-15' }}
+    # On the self-hosted macOS 26 runner the probe's native click does not
+    # focus the field yet (#379), so this short job stays on macos-15.
+    runs-on: macos-15
     timeout-minutes: 15
     steps:
       - name: Check out the repository
