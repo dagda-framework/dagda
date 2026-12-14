@@ -459,11 +459,27 @@ el_role :: proc "c" (self: Obj, _: objc.SEL) -> Obj {
 	return role_string(mac_role(n))
 }
 
+// ns_bullets returns an autoreleased NSString of count U+2022 bullets for a
+// secure text field (#347). Plain text is never passed to AppKit.
+@(private = "file")
+ns_bullets :: proc(count: int) -> Obj {
+	if count <= 0 {
+		return ns_string("")
+	}
+	buf: [192]u8
+	s, owned := masked_bullets_buf(count, buf[:])
+	defer if owned { delete(s) }
+	return ns_string(s)
+}
+
 @(private = "file")
 el_subrole :: proc "c" (self: Obj, _: objc.SEL) -> Obj {
 	_, n := live_node(self)
-	if n == nil || mac_role(n) != .Toggle {return nil}
-	return (Obj)(NS.AT("AXToggle"))
+	if n == nil {return nil}
+	r := mac_role(n)
+	if r == .Toggle {return (Obj)(NS.AT("AXToggle"))}
+	if r == .Text_Field && .Secure in n.states {return (Obj)(NS.AT("AXSecureTextField"))}
+	return nil
 }
 
 @(private = "file")
@@ -475,6 +491,9 @@ el_role_description :: proc "c" (self: Obj, _: objc.SEL) -> Obj {
 		return (Obj)(NS.AT("heading"))
 	case .Toggle:
 		return (Obj)(NS.AT("toggle button"))
+	case .Text_Field:
+		sub: Obj = .Secure in n.states ? (Obj)(NS.AT("AXSecureTextField")) : nil
+		return NSAccessibilityRoleDescription(role_string(r), sub)
 	case:
 		return NSAccessibilityRoleDescription(role_string(r), nil)
 	}
@@ -542,8 +561,16 @@ el_value :: proc "c" (self: Obj, _: objc.SEL) -> Obj {
 	case .Toggle, .Heading:
 		return ns_number(numeric_value(n))
 	case .Text_Field, .Text_Area:
+		if .Secure in n.states {
+			context = g_context
+			return ns_bullets(n.masked_length)
+		}
 		return ns_string(n.value)
 	case .Static_Text:
+		if .Secure in n.states {
+			context = g_context
+			return ns_bullets(n.masked_length)
+		}
 		return ns_string(len(n.value) > 0 ? n.value : n.name)
 	}
 	return nil
@@ -727,6 +754,7 @@ el_perform_press :: proc "c" (self: Obj, _: objc.SEL) -> bool {
 el_number_of_characters :: proc "c" (self: Obj, _: objc.SEL) -> NS.Integer {
 	_, n := live_node(self)
 	if n == nil || !is_text(n) {return 0}
+	if .Secure in n.states {return NS.Integer(n.masked_length)}
 	return NS.Integer(a11y_utf16_len(n.value))
 }
 
@@ -736,6 +764,15 @@ el_selected_range :: proc "c" (self: Obj, _: objc.SEL) -> NS.Range {
 	if n == nil || !is_text(n) {return {}}
 	anchor, caret, ok := selection_of(h, n.id)
 	if !ok {return {}}
+	if .Secure in n.states {
+		context = g_context
+		if el, found := dagda.find(h.frame, n.id); found {
+			a := dagda.grapheme_index_at_byte(el.text, min(anchor, caret))
+			b := dagda.grapheme_index_at_byte(el.text, max(anchor, caret))
+			return {NS.UInteger(a), NS.UInteger(max(b - a, 0))}
+		}
+		return {}
+	}
 	a := a11y_utf8_byte_to_utf16_offset(n.value, min(anchor, caret))
 	b := a11y_utf8_byte_to_utf16_offset(n.value, max(anchor, caret))
 	return {NS.UInteger(a), NS.UInteger(b - a)}
@@ -746,7 +783,7 @@ el_set_selected_range :: proc "c" (self: Obj, _: objc.SEL, r: NS.Range) {
 	h, n := live_node(self)
 	trace_call("setAccessibilitySelectedTextRange:", n)
 	if n == nil || !can_edit(n) || refuse_while_composing(h, n, .Set_Selection) {return}
-	total := NS.UInteger(a11y_utf16_len(n.value))
+	total := NS.UInteger(.Secure in n.states ? n.masked_length : a11y_utf16_len(n.value))
 	if r.location > total || r.length > total - r.location {
 		raise_ax_error(AX_ERROR_ILLEGAL_ARGUMENT, "dagda: range is outside the text")
 		return
@@ -761,6 +798,15 @@ el_selected_text :: proc "c" (self: Obj, _: objc.SEL) -> Obj {
 	if n == nil || !is_text(n) {return nil}
 	anchor, caret, ok := selection_of(h, n.id)
 	if !ok {return ns_string("")}
+	if .Secure in n.states {
+		context = g_context
+		if el, found := dagda.find(h.frame, n.id); found {
+			a := dagda.grapheme_index_at_byte(el.text, min(anchor, caret))
+			b := dagda.grapheme_index_at_byte(el.text, max(anchor, caret))
+			return ns_bullets(max(b - a, 0))
+		}
+		return ns_string("")
+	}
 	lo := clamp(min(anchor, caret), 0, len(n.value))
 	hi := clamp(max(anchor, caret), 0, len(n.value))
 	return ns_string(n.value[lo:hi])
@@ -799,6 +845,7 @@ el_insertion_line :: proc "c" (self: Obj, _: objc.SEL) -> NS.Integer {
 el_visible_range :: proc "c" (self: Obj, _: objc.SEL) -> NS.Range {
 	_, n := live_node(self)
 	if n == nil || !is_text(n) {return {}}
+	if .Secure in n.states {return {0, NS.UInteger(n.masked_length)}}
 	return {0, NS.UInteger(a11y_utf16_len(n.value))}
 }
 
@@ -817,6 +864,12 @@ range_text :: proc "contextless" (n: ^A11y_Model_Node, r: NS.Range) -> (string, 
 el_string_for_range :: proc "c" (self: Obj, _: objc.SEL, r: NS.Range) -> Obj {
 	_, n := live_node(self)
 	if n == nil || !is_text(n) {return nil}
+	if .Secure in n.states {
+		total := NS.UInteger(n.masked_length)
+		if r.location > total || r.length > total - r.location {return nil}
+		context = g_context
+		return ns_bullets(int(r.length))
+	}
 	s, ok := range_text(n, r)
 	if !ok {return nil}
 	return ns_string(s)
@@ -826,17 +879,26 @@ el_string_for_range :: proc "c" (self: Obj, _: objc.SEL, r: NS.Range) -> Obj {
 el_attributed_string_for_range :: proc "c" (self: Obj, _: objc.SEL, r: NS.Range) -> Obj {
 	_, n := live_node(self)
 	if n == nil || !is_text(n) {return nil}
-	s, ok := range_text(n, r)
-	if !ok {return nil}
+	str: Obj
+	if .Secure in n.states {
+		total := NS.UInteger(n.masked_length)
+		if r.location > total || r.length > total - r.location {return nil}
+		context = g_context
+		str = ns_bullets(int(r.length))
+	} else {
+		s, ok := range_text(n, r)
+		if !ok {return nil}
+		str = ns_string(s)
+	}
 	attr := send(Obj, lookup_class("NSAttributedString"), "alloc")
-	attr = send(Obj, attr, "initWithString:", ns_string(s))
+	attr = send(Obj, attr, "initWithString:", str)
 	return autoreleased(attr)
 }
 
 @(private = "file")
 el_line_for_index :: proc "c" (self: Obj, _: objc.SEL, index: NS.Integer) -> NS.Integer {
 	_, n := live_node(self)
-	if n == nil || !is_text(n) {return 0}
+	if n == nil || !is_text(n) || .Secure in n.states {return 0}
 	return NS.Integer(line_of_byte(n.value, a11y_utf16_offset_to_utf8_byte(n.value, int(index))))
 }
 
@@ -844,6 +906,9 @@ el_line_for_index :: proc "c" (self: Obj, _: objc.SEL, index: NS.Integer) -> NS.
 el_range_for_line :: proc "c" (self: Obj, _: objc.SEL, line: NS.Integer) -> NS.Range {
 	_, n := live_node(self)
 	if n == nil || !is_text(n) || line < 0 {return {}}
+	if .Secure in n.states {
+		return line == 0 ? {0, NS.UInteger(n.masked_length)} : {}
+	}
 	s := n.value
 	start, current := 0, 0
 	for current < int(line) {
@@ -864,6 +929,12 @@ el_range_for_line :: proc "c" (self: Obj, _: objc.SEL, line: NS.Integer) -> NS.R
 el_range_for_index :: proc "c" (self: Obj, _: objc.SEL, index: NS.Integer) -> NS.Range {
 	_, n := live_node(self)
 	if n == nil || !is_text(n) {return {}}
+	if .Secure in n.states {
+		if index < 0 || int(index) >= n.masked_length {
+			return {NS.UInteger(max(n.masked_length, 0)), 0}
+		}
+		return {NS.UInteger(index), 1}
+	}
 	context = g_context
 	loc, length := a11y_utf16_grapheme_range_at(n.value, int(index))
 	return {NS.UInteger(loc), NS.UInteger(length)}
@@ -877,7 +948,12 @@ el_frame_for_range :: proc "c" (self: Obj, _: objc.SEL, r: NS.Range) -> NS.Rect 
 	if n == nil {return {}}
 	context = g_context
 	if _, caret, ok := selection_of(h, n.id); ok && is_text(n) && r.length == 0 {
-		if a11y_utf16_offset_to_utf8_byte(n.value, int(r.location)) == caret {
+		if .Secure in n.states {
+			if el, found := dagda.find(h.frame, n.id); found && int(r.location) == dagda.grapheme_index_at_byte(el.text, caret) {
+				cx, cy, px := text_edit_caret_pos(&h.text_edit, &h.font, h.frame, n.bounds, el.text, false)
+				return window_rect_to_screen(&h.a11y, {x = cx, y = cy, width = 1, height = max(px, 1)})
+			}
+		} else if a11y_utf16_offset_to_utf8_byte(n.value, int(r.location)) == caret {
 			cx, cy, px := text_edit_caret_pos(&h.text_edit, &h.font, h.frame, n.bounds, n.value, .Multi_Line in n.states)
 			return window_rect_to_screen(&h.a11y, {x = cx, y = cy, width = 1, height = max(px, 1)})
 		}
@@ -1450,6 +1526,16 @@ reconcile :: proc(st: ^A11y_State) -> (value_changed_focused: bool) {
 			st.prev_names[n.key] = strings.clone(n.name)
 			if ok && st.synced {post(el, "AXTitleChanged")}
 		}
+		if .Secure in n.states {
+			if prev, ok := st.prev_numbers[n.key]; !ok || prev != n.masked_length {
+				st.prev_numbers[n.key] = n.masked_length
+				if ok && st.synced {
+					post(el, "AXValueChanged")
+					if .Focused in n.states {value_changed_focused = true}
+				}
+			}
+			continue
+		}
 		if num := numeric_value(&n); num >= 0 {
 			if prev, ok := st.prev_numbers[n.key]; !ok || prev != num {
 				st.prev_numbers[n.key] = num
@@ -1498,7 +1584,7 @@ rebuild_children :: proc(st: ^A11y_State) {
 // Chromium send, which VoiceOver uses for typing echo.
 @(private = "file")
 post_value_changed :: proc(el: Obj, n: ^A11y_Model_Node, prev: string) {
-	if !is_text(n) {
+	if !is_text(n) || .Secure in n.states {
 		post(el, "AXValueChanged")
 		return
 	}

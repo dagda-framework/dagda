@@ -151,7 +151,13 @@ a11y_action_select :: proc(h: ^Host, id: dagda.Object_Id, start16: int, len16: i
 		trace_assistive_refused(h, !found ? "not_focusable" : "composing")
 		return false
 	}
-	lo, hi := a11y_utf16_range_to_grapheme_bytes(el.text, start16, len16)
+	lo, hi: int
+	if host_is_masked_field(h, id) {
+		lo = dagda.byte_offset_at_grapheme(el.text, start16)
+		hi = dagda.byte_offset_at_grapheme(el.text, start16 + max(len16, 0))
+	} else {
+		lo, hi = a11y_utf16_range_to_grapheme_bytes(el.text, start16, len16)
+	}
 	dagda.set_caret(&h.text_edit.session, el.text, lo, false)
 	dagda.set_caret(&h.text_edit.session, el.text, hi, true)
 	h.text_edit.has_preferred_x = false

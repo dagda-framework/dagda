@@ -95,10 +95,19 @@ edit_trace_frame :: proc(h: ^Host) {
 	if h.window != nil {
 		_ = sdl.GetTextInputArea(h.window, &area, (^type_of(cursor))(&cursor))
 	}
+	masked_focused := te.focused && host_is_masked_field(h, te.active_id)
 	fmt.sbprintf(&b, "field=%d focused=%v composing=%v text_hex=", u64(te.active_id), te.focused, dagda.is_composing(&te.session))
-	hex_into(&b, text)
+	if masked_focused {
+		strings.write_string(&b, "redacted")
+	} else {
+		hex_into(&b, text)
+	}
 	fmt.sbprintf(&b, " caret=%d anchor=%d preedit_hex=", te.session.caret, te.session.anchor)
-	hex_into(&b, te.session.preedit)
+	if masked_focused {
+		strings.write_string(&b, "redacted")
+	} else {
+		hex_into(&b, te.session.preedit)
+	}
 	caret_rune := -1
 	if dagda.is_composing(&te.session) {
 		caret_rune = utf8.rune_count_in_string(te.session.preedit[:text_edit_preedit_caret_bytes(&te.session)])

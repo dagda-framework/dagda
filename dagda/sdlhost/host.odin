@@ -903,6 +903,13 @@ App :: struct {
 	// controls.attach. dagda verify reads it from audit.json to run every
 	// registered skin. nil, or one with no names, writes nothing.
 	skin_report: ^Skin_Report,
+	// Optional borrowed table of masked password fields (#347,
+	// docs/masked-fields.md). While revealed is false, the host draws one
+	// bullet per grapheme cluster; copy and cut are disabled, paste is allowed,
+	// macOS enables secure input while focused, accessibility marks the field
+	// secure, and driver inspect/tree, traces and dagda verify never expose
+	// the plain text. Refresh entries only from the host-thread builder.
+	masked_fields: []dagda.Masked_Field,
 }
 
 Run_Options :: struct {
@@ -1128,6 +1135,10 @@ Host :: struct {
 	// How many entries at the front of shadows are canvas shadows from
 	// host_resolve_shadows; button surface shadows follow them (#312).
 	canvas_shadow_count: int,
+	// Resolved masked password fields (#347, backs frame.masked_fields) and
+	// macOS secure event input state.
+	masked_fields: [dynamic]dagda.Masked_Field,
+	secure_input:  Secure_Input_State,
 }
 
 @(private="package")
@@ -1312,6 +1323,10 @@ host_rebuild_frame :: proc(h: ^Host) -> bool {
 	when dagda.SOURCE_LOCATIONS_ENABLED {
 		h.frame.source_locations = h.app.source_locations
 	}
+	if !host_resolve_masked_fields(h) {
+		h.has_focus_restore = false
+		return false
+	}
 	if !host_resolve_scroll_containers(h) {
 		h.has_focus_restore = false
 		return false
@@ -1398,6 +1413,7 @@ host_rebuild_frame :: proc(h: ^Host) -> bool {
 	// overwrite the app's explicit target.
 	host_apply_focus_request(h)
 	host_apply_focus_blur(h)
+	host_sync_masked_input(h)
 	menu_reconcile(h)
 	keytips_reconcile(h)
 	control_popup_reconcile(h)
@@ -4238,6 +4254,8 @@ host_init_window_resources :: proc(h: ^Host, control_stdin: bool, reduced_motion
 @(private = "package")
 host_destroy_window_resources :: proc(h: ^Host) {
 	host_report_composition(h, {})
+	secure_input_release(&h.secure_input)
+	delete(h.masked_fields)
 	scroll_destroy(&h.scroll)
 	delete(h.styled_text_aligns)
 	delete(h.paragraph_indents)
@@ -4381,6 +4399,7 @@ host_dispatch_window_event_body :: proc(
 		return true, false
 	case .WINDOW_FOCUS_GAINED:
 		host_seed_held_modifiers(h, sdl.GetModState())
+		host_sync_masked_input(h)
 		// Observed by a11y_sync on the host loop to track real window focus.
 		// Also refresh system appearance in case accessibility/motion settings
 		// changed while unfocused.

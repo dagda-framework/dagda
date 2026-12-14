@@ -41,7 +41,7 @@ tooltip_of :: proc(frame: Frame, id: Object_Id) -> (entry: Tooltip_Entry, ok: bo
 // icon-only toolbar control is therefore still named while its tooltip is
 // hidden.
 accessible_name :: proc(frame: Frame, el: Resolved_Element) -> string {
-	if len(el.text) > 0 {
+	if !is_masked_field(frame, el.info.id) && len(el.text) > 0 {
 		return el.text
 	}
 	if t, ok := tooltip_of(frame, el.info.id); ok {

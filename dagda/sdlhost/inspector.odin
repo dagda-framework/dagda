@@ -302,11 +302,16 @@ inspector_lines :: proc(h: ^Host, id: dagda.Object_Id) -> []Inspector_Line {
 	kind := strings.builder_make(context.temp_allocator)
 	strings.write_string(&kind, kind_name(el.kind))
 	editable := text_edit_is_target(h.app.text_edit, h.app.editable_text_targets, id)
+	mf, is_masked := dagda.masked_field_of(frame, id)
 	if editable {
 		strings.write_string(&kind, ", editable")
-		if text_edit_is_multiline(h.app.text_edit, h.app.editable_text_targets, h.app.multiline_text_targets, id) {
+		if is_masked {
+			strings.write_string(&kind, mf.revealed ? ", masked (revealed)" : ", masked")
+		} else if text_edit_is_multiline(h.app.text_edit, h.app.editable_text_targets, h.app.multiline_text_targets, id) {
 			strings.write_string(&kind, ", multiline")
 		}
+	} else if is_masked {
+		strings.write_string(&kind, mf.revealed ? ", masked (revealed)" : ", masked")
 	}
 	if el.window_overlay {
 		strings.write_string(&kind, ", host chrome")
@@ -319,7 +324,9 @@ inspector_lines :: proc(h: ^Host, id: dagda.Object_Id) -> []Inspector_Line {
 	}
 	append(&out, Inspector_Line{"kind", strings.to_string(kind)})
 
-	if len(el.text) > 0 {
+	if is_masked {
+		append(&out, Inspector_Line{"text", fmt.tprintf("(masked, %d characters)", dagda.grapheme_count(el.text))})
+	} else if len(el.text) > 0 {
 		t := strings.builder_make(context.temp_allocator)
 		strings.write_byte(&t, '"')
 		n := 0

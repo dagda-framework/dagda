@@ -210,6 +210,9 @@ Frame :: struct {
 	// and frame_destroy does not free it. Empty when no element sets a
 	// surface or a pressed offset.
 	surface_reports: []Surface_Report,
+	// Resolved masked password fields (#347). Borrowed, not owned: the host
+	// fills it and frame_destroy does not free it. Empty when no field is masked.
+	masked_fields: []Masked_Field,
 }
 
 // element_disabled reports whether an element definition resolves disabled:

@@ -44,6 +44,7 @@ Accessibility_State :: enum {
 	Checked,
 	Indeterminate,
 	Disabled,
+	Secure, // masked password field (#347); plain text is never exposed
 }
 
 Accessibility_State_Set :: bit_set[Accessibility_State]
@@ -61,9 +62,10 @@ Resolved_A11y_Node :: struct {
 	level:       int,
 	bounds:      dagda.Rect,
 	states:      Accessibility_State_Set,
-	can_activate: bool,
-	is_toggle:   bool,
-	is_menu_item: bool,
+	can_activate:  bool,
+	is_toggle:     bool,
+	is_menu_item:  bool,
+	masked_length: int, // grapheme count when .Secure in states (#347); value is ""
 }
 
 @(private = "package")
@@ -103,11 +105,12 @@ a11y_effective_name :: proc(
 	el: dagda.Resolved_Element,
 	nodes: []Accessibility_Node,
 	editable: bool,
+	masked := false,
 ) -> string {
 	if node, found := a11y_find_node(nodes, el.info.id); found && len(node.name) > 0 {
 		return node.name
 	}
-	if editable {
+	if editable || masked {
 		return ""
 	}
 	return el.text
@@ -117,10 +120,11 @@ a11y_effective_name :: proc(
 // resolved frame element and live host state.
 @(private = "package")
 a11y_resolve_element :: proc(h: ^Host, el: dagda.Resolved_Element) -> Resolved_A11y_Node {
+	masked := dagda.is_masked_field(h.frame, el.info.id)
 	editable := text_edit_is_target(h.app.text_edit, h.app.editable_text_targets, el.info.id)
-	multiline := text_edit_is_multiline(h.app.text_edit, h.app.editable_text_targets, h.app.multiline_text_targets, el.info.id)
+	multiline := !masked && text_edit_is_multiline(h.app.text_edit, h.app.editable_text_targets, h.app.multiline_text_targets, el.info.id)
 	role := a11y_effective_role(el, h.app.accessibility_nodes, editable, multiline)
-	name := a11y_effective_name(el, h.app.accessibility_nodes, editable)
+	name := a11y_effective_name(el, h.app.accessibility_nodes, editable, masked)
 	level := 0
 	if node, found := a11y_find_node(h.app.accessibility_nodes, el.info.id); found && role == .Heading && node.level > 0 {
 		level = node.level
@@ -136,6 +140,9 @@ a11y_resolve_element :: proc(h: ^Host, el: dagda.Resolved_Element) -> Resolved_A
 		states += multiline ? {.Multi_Line} : {.Single_Line}
 	} else if is_focusable(el) {
 		states += {.Focusable}
+	}
+	if masked {
+		states += {.Secure}
 	}
 	if (h.text_edit.focused && h.text_edit.active_id == el.info.id) ||
 	   (!h.text_edit.focused && h.focus.has_focus && h.focus.focused_id == el.info.id) {
@@ -155,16 +162,17 @@ a11y_resolve_element :: proc(h: ^Host, el: dagda.Resolved_Element) -> Resolved_A
 	}
 
 	return {
-		id           = el.info.id,
-		role         = role,
-		driver_role  = el.info.role,
-		name         = name,
-		value        = el.kind == .Label ? el.text : "",
-		level        = level,
-		bounds       = el.bounds,
-		states       = states,
-		can_activate = .Activate in el.actions,
-		is_toggle    = is_toggle,
+		id            = el.info.id,
+		role          = role,
+		driver_role   = el.info.role,
+		name          = name,
+		value         = (el.kind == .Label && !masked) ? el.text : "",
+		level         = level,
+		bounds        = el.bounds,
+		states        = states,
+		can_activate  = .Activate in el.actions,
+		is_toggle     = is_toggle,
+		masked_length = masked ? dagda.grapheme_count(el.text) : 0,
 	}
 }
 

@@ -302,6 +302,9 @@ field_menu_open :: proc(h: ^Host, id: dagda.Object_Id, ctx_idx: int, anchor: dag
 @(private = "file")
 field_menu_text_at :: proc(h: ^Host, id: dagda.Object_Id, text: string, offset: int, pointer: bool) -> Context_Menu_Text {
 	t := Context_Menu_Text{field_id = id, offset = offset, word_start = offset, word_end = offset, pointer = pointer}
+	if host_is_masked_hidden(h, id) {
+		return t
+	}
 	if w, ok := spell_misspelled_at(h, id, offset); ok && spell_is_target(h, id) && h.spell.has_checker {
 		t.word_start, t.word_end, t.has_word, t.misspelled = w.start, w.end, true, true
 		return t

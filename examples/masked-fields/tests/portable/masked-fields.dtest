@@ -1,0 +1,9 @@
+# Masked password fields acceptance script (#347).
+# Run: build/masked-fields --script examples/masked-fields/tests/portable/masked-fields.dtest
+
+test "typing into the masked password field hides plain text"
+  tap "form.password"
+  type "VerifySecret99"
+  expect text "form.password" == ""
+  tap "form.submit"
+  expect text "form.status" == "Submitted (length 14)"
