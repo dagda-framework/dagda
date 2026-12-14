@@ -146,54 +146,72 @@ test_axis_lines_dashed_at_1x_and_2x :: proc(t: ^testing.T) {
 	for scale in ([?]f32{1, 2}) {
 		for width in ([?]f32{1, 2, 3}) {
 			for upright in ([?]bool{false, true}) {
-				// 80 units: dashes at 0-10, 16-26, 32-42, 48-58, 64-74.
-				line_b := dagda.Rect{20, 40, 80, 0}
-				end := dagda.Point{1, 0}
-				if upright {
-					line_b = {60, 0, 0, 80}
-					end = {0, 1}
-				}
-				ctx := fmt.tprintf("scale %v width %v upright %v", scale, width, upright)
-				solid, sok := la_render(t, .Line, line_b, {stroke = LA_INK, stroke_width = width, end = end}, scale)
-				if !sok { return }
-				defer png.destroy(solid)
-				dashed, dok := la_render(t, .Line, line_b, {stroke = LA_INK, stroke_width = width, end = end, dash_length = 10, dash_gap = 6}, scale)
-				if !dok { return }
-				defer png.destroy(dashed)
-				// Every dashed pixel is either untouched or as the solid line.
-				inside := true
-				for y in 0 ..< dashed.height {
-					for x in 0 ..< dashed.width {
-						d := la_pixel(dashed, x, y)
-						if d != LA_BG && d != la_pixel(solid, x, y) { inside = false }
+				// Start 0 runs 80 units from the canvas edge. Start 3 moves
+				// the line off the edge and runs 74 units, so its last dash
+				// ends at the line's end (#336).
+				for start in ([?]int{0, 3}) {
+					// Dashes at 0-10, 16-26, 32-42, 48-58, 64-74 from the start.
+					line_b := dagda.Rect{f32(20 + start), 40, f32(80 - 2 * start), 0}
+					end := dagda.Point{1, 0}
+					if upright {
+						line_b = {60, f32(start), 0, f32(80 - 2 * start)}
+						end = {0, 1}
 					}
-				}
-				testing.expectf(t, inside, "%s: dashed paints outside the solid band", ctx)
-				// The band across the line, in device pixels, from the solid line.
-				s := int(scale)
-				band := int(width * scale)
-				along0 := upright ? 0 : 20
-				ink :: proc(img: ^image.Image, upright: bool, along, across: int) -> dagda.Color {
-					return upright ? la_pixel(img, across, along) : la_pixel(img, along, across)
-				}
-				lo := -1
-				across_n := upright ? solid.width : solid.height
-				for j in 0 ..< across_n {
-					if ink(solid, upright, (along0 + 5) * s, j) == LA_INK { lo = j; break }
-				}
-				centre := (upright ? 60 : 40) * s
-				testing.expectf(t, lo >= centre - band && lo <= centre, "%s: band starts at %d", ctx, lo)
-				for k in 0 ..< 5 {
-					dash_mid := (along0 + k * 16 + 5) * s
-					gap_mid := (along0 + k * 16 + 13) * s
-					for j in 0 ..< band {
-						testing.expectf(t, ink(dashed, upright, dash_mid, lo + j) == LA_INK,
-							"%s: dash %d at across %d is %v", ctx, k, lo + j, ink(dashed, upright, dash_mid, lo + j))
-						testing.expectf(t, ink(dashed, upright, gap_mid, lo + j) == LA_BG,
-							"%s: gap %d at across %d is %v", ctx, k, lo + j, ink(dashed, upright, gap_mid, lo + j))
+					ctx := fmt.tprintf("scale %v width %v upright %v start %v", scale, width, upright, start)
+					solid, sok := la_render(t, .Line, line_b, {stroke = LA_INK, stroke_width = width, end = end}, scale)
+					if !sok { return }
+					defer png.destroy(solid)
+					dashed, dok := la_render(t, .Line, line_b, {stroke = LA_INK, stroke_width = width, end = end, dash_length = 10, dash_gap = 6}, scale)
+					if !dok { return }
+					defer png.destroy(dashed)
+					// Every dashed pixel is either untouched or as the solid line.
+					inside := true
+					for y in 0 ..< dashed.height {
+						for x in 0 ..< dashed.width {
+							d := la_pixel(dashed, x, y)
+							if d != LA_BG && d != la_pixel(solid, x, y) { inside = false }
+						}
 					}
-					testing.expectf(t, ink(dashed, upright, dash_mid, lo - 1) == LA_BG && ink(dashed, upright, dash_mid, lo + band) == LA_BG,
-						"%s: dash %d is wider than the stroke", ctx, k)
+					testing.expectf(t, inside, "%s: dashed paints outside the solid band", ctx)
+					// The band across the line, in device pixels, from the solid line.
+					s := int(scale)
+					band := int(width * scale)
+					along0 := (upright ? 0 : 20) + start
+					ink :: proc(img: ^image.Image, upright: bool, along, across: int) -> dagda.Color {
+						return upright ? la_pixel(img, across, along) : la_pixel(img, along, across)
+					}
+					lo := -1
+					across_n := upright ? solid.width : solid.height
+					for j in 0 ..< across_n {
+						if ink(solid, upright, (along0 + 5) * s, j) == LA_INK { lo = j; break }
+					}
+					centre := (upright ? 60 : 40) * s
+					testing.expectf(t, lo >= centre - band && lo <= centre, "%s: band starts at %d", ctx, lo)
+					for k in 0 ..< 5 {
+						dash_mid := (along0 + k * 16 + 5) * s
+						gap_mid := (along0 + k * 16 + 13) * s
+						for j in 0 ..< band {
+							testing.expectf(t, ink(dashed, upright, dash_mid, lo + j) == LA_INK,
+								"%s: dash %d at across %d is %v", ctx, k, lo + j, ink(dashed, upright, dash_mid, lo + j))
+							if k * 16 + 13 < 80 - 2 * start { // the gap is on the line
+								testing.expectf(t, ink(dashed, upright, gap_mid, lo + j) == LA_BG,
+									"%s: gap %d at across %d is %v", ctx, k, lo + j, ink(dashed, upright, gap_mid, lo + j))
+							}
+						}
+						testing.expectf(t, ink(dashed, upright, dash_mid, lo - 1) == LA_BG && ink(dashed, upright, dash_mid, lo + band) == LA_BG,
+							"%s: dash %d is wider than the stroke", ctx, k)
+						// Whole-pixel dashes (#320): every dash, the first one
+						// included, is exactly 10 units long on every row of the
+						// band, so each renderer covers the same pixels.
+						for j in 0 ..< band {
+							d0 := (along0 + k * 16) * s
+							run := 0
+							for p in max(d0 - s, 0) ..< d0 + 12 * s {
+								if ink(dashed, upright, p, lo + j) == LA_INK { run += 1 }
+							}
+							testing.expectf(t, run == 10 * s, "%s: dash %d row %d is %d pixels long", ctx, k, j, run)
+						}
+					}
 				}
 			}
 		}

@@ -178,6 +178,19 @@ def check_axis_lines(shot, scale):
         if not dashed:
             assert len(found) == length * s * (hi - lo), (name, scale, len(found))
             continue
+        # Whole-pixel dashes: every dash is exactly its length (10, or what
+        # is left at the end) on every row of the band, on every renderer.
+        for j in range(lo, hi):
+            runs_ = []
+            for t in range(0, length * s):
+                d = start * s + t
+                on = (dev(j, d) if upright else dev(d, j)) == color
+                if on and (not runs_ or runs_[-1][1] != t):
+                    runs_.append([t, t + 1])
+                elif on:
+                    runs_[-1][1] = t + 1
+            want = [[k * 16 * s, min(k * 16 + 10, length) * s] for k in range((length + 15) // 16)]
+            assert runs_ == want, (name, scale, j, runs_, want)
         k = 0
         while k * 16 < length:
             for j in range(lo, hi):

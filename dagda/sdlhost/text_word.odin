@@ -113,6 +113,13 @@ Word_Segment :: struct {
 	word:       bool,
 }
 
+when ODIN_TEST {
+	// Grapheme steps taken by text_word_segments on this thread: the
+	// linear-time test counts work instead of timing it (#333).
+	@(private = "package", thread_local)
+	text_word_grapheme_steps: int
+}
+
 // text_word_segments appends the word segments of text, covering it from 0
 // to len(text), with offsets shifted by base. Returns false when memory runs
 // out (out then holds what was appended).
@@ -149,6 +156,7 @@ text_word_segments :: proc(text: string, base: int, out: ^[dynamic]Word_Segment)
 	g_start := 0 // last grapheme start at or before the current break
 	g_next := 0 // next grapheme start not yet consumed (len(text) at the end)
 	advance :: proc(it: ^utf8.Grapheme_Iterator, text: string) -> int {
+		when ODIN_TEST { text_word_grapheme_steps += 1 }
 		if _, g, ok := utf8.decode_grapheme_iterate(it); ok {
 			return g.byte_index
 		}
