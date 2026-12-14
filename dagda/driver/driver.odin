@@ -678,6 +678,9 @@ write_resolved_element :: proc(b: ^strings.Builder, frame: dagda.Frame, el: dagd
 	write_label_style(b, dagda.label_style_of(frame, el.info.id))
 	write_spelling(b, frame, el)
 	write_highlights(b, frame, el)
+	if dagda.text_selectable(frame, el.info.id) {
+		strings.write_string(b, ",\"selectable\":true")
+	}
 	// "disabled":true only on a disabled button (#243); it offers no
 	// actions, so invoke replies Unsupported_Action. Others omit the key.
 	if el.disabled {

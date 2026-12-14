@@ -1366,10 +1366,17 @@ styled_text_layout_build :: proc(
 	default_align: dagda.Label_H_Align = .Left,
 	default_valign: dagda.Label_V_Align = .Top,
 	typing_style: Maybe(dagda.Text_Style) = nil,
+	override_pad_x: Maybe(f32) = nil,
 ) -> (layout: Styled_Text_Layout) {
 	when FRAME_PROBE { if probe.active != .None { probe.styled_layouts += 1 } }
 	zoomed := frame_element_zoomed(frame, styled.id)
 	tx, first_y, layout_base_px, _, view_w, view_h := text_edit_multiline_layout(frame, bounds, zoomed)
+	if pad_override, has_pad := override_pad_x.?; has_pad {
+		box := (zoomed && frame.has_zoom) ? bounds : text_edit_visible_rect(frame, bounds, zoomed)
+		pad := min(pad_override, max((box.width - TEXT_EDIT_CARET_WIDTH) * 0.5, 0))
+		tx = box.x + pad
+		view_w = max(box.width - 2 * pad, 0)
+	}
 	base_px := default_px > 0 ? default_px : layout_base_px
 	if default_px > 0 && default_valign == .Top {
 		text_scale := frame_text_scale(frame, zoomed)
@@ -1855,60 +1862,10 @@ styled_layout_visual_move :: proc(layout: ^Styled_Text_Layout, font: ^Font, care
 
 // styled_layout_hit_test_line_x hit-tests target_rel_x (relative to layout.text_x)
 // against line_idx, returning the nearest grapheme cluster byte boundary.
+// Delegates to the shared hit-test helper in text_hit.odin.
 @(private = "package")
 styled_layout_hit_test_line_x :: proc(layout: ^Styled_Text_Layout, font: ^Font, line_idx: int, target_rel_x: f32) -> int {
-	if len(layout.lines) == 0 {
-		return 0
-	}
-	idx := clamp(line_idx, 0, len(layout.lines) - 1)
-	line := layout.lines[idx]
-	local_x := target_rel_x - line.origin_x
-	// The run under local_x in visual order (clamped to the line's edges).
-	pick := -1
-	best := max(f32)
-	for run, i in layout.runs[line.run_start:line.run_end] {
-		d: f32 = 0
-		if local_x < run.x {
-			d = run.x - local_x
-		} else if local_x > run.x + run.width {
-			d = local_x - (run.x + run.width)
-		}
-		if d < best {
-			best, pick = d, line.run_start + i
-		}
-	}
-	if pick < 0 {
-		return line.byte_start
-	}
-	run := layout.runs[pick]
-	if run.is_preedit {
-		return clamp(layout.sel_start, line.byte_start, line.byte_end)
-	}
-	if sl := styled_run_line(font, line, run); sl != nil {
-		off, _ := shaped_hit_test(sl, local_x - run.x)
-		hit := run.byte_start + clamp(off, 0, run.byte_end - run.byte_start)
-		// The end of a soft-wrapped line is the start of the next one; keep a
-		// hit on this line before its last cluster (usually the hanging space).
-		if line.soft_end && hit >= line.byte_end && line.byte_end > line.byte_start {
-			hit = dagda.prev_grapheme_boundary(layout.committed, line.byte_end)
-		}
-		return hit
-	}
-	seg := layout.committed[run.byte_start:run.byte_end]
-	left := run.x
-	it := utf8.decode_grapheme_iterator_make(seg)
-	for {
-		cluster, g, ok := utf8.decode_grapheme_iterate(&it)
-		if !ok {
-			break
-		}
-		adv := font_measure_width_face(font, cluster, run.px, run.style)
-		if local_x < left + adv * 0.5 {
-			return run.byte_start + g.byte_index
-		}
-		left += adv
-	}
-	return run.byte_end
+	return styled_layout_hit_test_line_detail(layout, font, line_idx, target_rel_x).offset
 }
 
 @(private = "package")
@@ -1918,24 +1875,7 @@ styled_layout_hit_test :: proc(
 	scroll_x, scroll_y: f32,
 	point_x, point_y: f32,
 ) -> int {
-	if len(layout.lines) == 0 {
-		return 0
-	}
-	rel_y := point_y - (layout.first_line_y - scroll_y)
-	line_idx := 0
-	if rel_y < 0 {
-		line_idx = 0
-	} else {
-		line_idx = len(layout.lines) - 1
-		for line, i in layout.lines {
-			if rel_y < line.y + line.height {
-				line_idx = i
-				break
-			}
-		}
-	}
-	rel_x := point_x - (layout.text_x - scroll_x)
-	return styled_layout_hit_test_line_x(layout, font, line_idx, rel_x)
+	return styled_layout_hit_test_detail(layout, font, scroll_x, scroll_y, point_x, point_y).offset
 }
 
 @(private = "package")
@@ -1987,6 +1927,7 @@ styled_text_layout_draw :: proc(
 	scale_x, scale_y: f32,
 	spell_words: []dagda.Spell_Range = nil, // misspelled words to underline (#158)
 	spell_typing := -1,                     // start of the word being typed, not underlined
+	draw_selection := false,                // paint selection highlight without focus/caret (read-only selectable labels, #341)
 ) {
 	r := h.renderer
 	vis := text_edit_visible_rect(h.frame, bounds, layout.zoomed)
@@ -2023,8 +1964,8 @@ styled_text_layout_draw :: proc(
 			}
 		}
 
-		// 1. Selection highlight (focused, not composing).
-		if focused && !layout.composing && layout.sel_start < layout.sel_end &&
+		// 1. Selection highlight (focused editable field or read-only selectable label, not composing).
+		if (focused || draw_selection) && !layout.composing && layout.sel_start < layout.sel_end &&
 		   layout.sel_end > line.byte_start && layout.sel_start <= line.byte_end {
 			hl_s := clamp(layout.sel_start, line.byte_start, line.byte_end)
 			hl_e := clamp(layout.sel_end, line.byte_start, line.byte_end)
@@ -2049,6 +1990,13 @@ styled_text_layout_draw :: proc(
 				for sp in spans {
 					if sp.x1 > sp.x0 {
 						sel_rect := scale_frect(sdl.FRect{x = draw_origin_x + line.origin_x + run.x + sp.x0, y = line_y - 3, w = sp.x1 - sp.x0, h = caret_h}, scale_x, scale_y)
+						if draw_selection && !focused {
+							x0 := math.round(sel_rect.x)
+							y0 := math.round(sel_rect.y)
+							x1 := math.round(sel_rect.x + sel_rect.w)
+							y1 := math.round(sel_rect.y + sel_rect.h)
+							sel_rect = {x = x0, y = y0, w = max(x1 - x0, 0), h = max(y1 - y0, 0)}
+						}
 						sdl.RenderFillRect(r, &sel_rect)
 					}
 				}
@@ -2057,6 +2005,13 @@ styled_text_layout_draw :: proc(
 				// The selected newline, past the line's paragraph-end edge.
 				end_x := draw_origin_x + styled_layout_offset_x_in_line(layout, &h.font, line, line.byte_end)
 				nl_rect := scale_frect(sdl.FRect{x = end_x, y = line_y - 3, w = max(line.max_px * 0.35, 6), h = caret_h}, scale_x, scale_y)
+				if draw_selection && !focused {
+					x0 := math.round(nl_rect.x)
+					y0 := math.round(nl_rect.y)
+					x1 := math.round(nl_rect.x + nl_rect.w)
+					y1 := math.round(nl_rect.y + nl_rect.h)
+					nl_rect = {x = x0, y = y0, w = max(x1 - x0, 0), h = max(y1 - y0, 0)}
+				}
 				sdl.RenderFillRect(r, &nl_rect)
 			}
 		}
