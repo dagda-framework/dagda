@@ -323,7 +323,7 @@ gi.require_version("Atspi", "2.0")
 from gi.repository import Atspi
 
 reg_bin, app_bin, sock_path = sys.argv[1], sys.argv[2], sys.argv[3]
-reg = subprocess.Popen([reg_bin], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+reg = subprocess.Popen([reg_bin, "--dbus-name=org.a11y.atspi.Registry"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 time.sleep(0.3)
 env = os.environ.copy()
 env["AT_SPI_BUS_ADDRESS"] = env["DBUS_SESSION_BUS_ADDRESS"]
@@ -395,12 +395,21 @@ finally:
         encoding="utf-8",
     )
     sock = tmp / "atspi.sock"
-    out = subprocess.check_output(
-        ["dbus-run-session", "--", sys.executable, str(probe), reg, str(binary), str(sock)],
+    # The probe's own AT-SPI client must use the private session bus too,
+    # as examples/accessibility/tests/acceptance_test.py does.
+    res = subprocess.run(
+        [
+            "dbus-run-session", "--", "sh", "-c",
+            'export AT_SPI_BUS_ADDRESS="$DBUS_SESSION_BUS_ADDRESS"; exec "$@"', "sh",
+            sys.executable, str(probe), reg, str(binary), str(sock),
+        ],
+        stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         timeout=30,
-    ).decode("utf-8", errors="replace")
-    assert "ATSPI_OK" in out, out
+        check=False,
+    )
+    out = res.stdout.decode("utf-8", errors="replace")
+    assert res.returncode == 0 and "ATSPI_OK" in out, f"AT-SPI probe failed (rc={res.returncode}):\n{out}"
 
 
 def main():
