@@ -81,6 +81,15 @@ def wait_for_socket(sock_path: Path, proc: subprocess.Popen, timeout: float = 10
 def stop_process(proc: subprocess.Popen | None) -> None:
     if proc is None:
         return
+    if proc.poll() is None and proc.stdin is not None:
+        # A clean quit first: on Windows, terminate() is TerminateProcess,
+        # which always exits 1.
+        try:
+            proc.stdin.write(b"quit\n")
+            proc.stdin.flush()
+            proc.wait(timeout=5)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
     if proc.poll() is None:
         proc.terminate()
         try:
@@ -170,8 +179,9 @@ def main() -> int:
         try:
             with open(stderr_log, "wb") as err_f:
                 first_proc = subprocess.Popen(
-                    [str(app_bin), "--socket", str(sock_path), "dagda-demo://launch/first"],
+                    [str(app_bin), "--socket", str(sock_path), "--control-stdin", "dagda-demo://launch/first"],
                     env=env,
+                    stdin=subprocess.PIPE,
                     stdout=subprocess.DEVNULL,
                     stderr=err_f,
                 )
@@ -281,8 +291,9 @@ def main() -> int:
             p2 = None
             try:
                 p2 = subprocess.Popen(
-                    [str(app_bin), "--socket", str(sock2)],
+                    [str(app_bin), "--socket", str(sock2), "--control-stdin"],
                     env=env2,
+                    stdin=subprocess.PIPE,
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.PIPE,
                 )
