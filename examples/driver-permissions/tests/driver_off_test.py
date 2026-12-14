@@ -131,7 +131,9 @@ def main() -> int:
             b"socket path already exists:",
             b"could not listen on ",
             b"could not generate driver auth token",
-            b"DAGDA_RUNTIME_DIR",
+            # The single-instance lock (#350) also reads DAGDA_RUNTIME_DIR, so
+            # check the driver's own message about it, not the variable name.
+            b"no private runtime directory for the driver socket",
             b"clipboard-file ",
         ]
         for marker in markers:

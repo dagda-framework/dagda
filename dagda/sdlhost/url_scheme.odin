@@ -418,7 +418,7 @@ single_instance_try_enter :: proc(state: ^Single_Instance_State, cfg: Single_Ins
 			if !listen_ok {
 				instance_lock_release(&lock)
 				delete(sock_path)
-				fmt.eprintf("dagda: single_instance: could not listen on %s\n", sock_path)
+				fmt.eprintf("dagda: single_instance: cannot open the instance socket %s\n", sock_path)
 				return true, 1
 			}
 			driver.restrict_socket_owner_only(sock_path)
