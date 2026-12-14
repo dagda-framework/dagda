@@ -57,6 +57,8 @@ jobs:
           python3 tests/test-guards/check_test_guards.py
           ./scripts/odin.sh test tests/bidi-conformance -collection:dagda=.
           ./scripts/odin.sh test dagda/driver -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
+          # App updates (#353): manifest, signature, versions, the worker and the AppImage install.
+          ./scripts/odin.sh test dagda/update -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
           ./scripts/odin.sh test dagda/sdlhost -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
           # The whole host suite again in a development build with the
           # in-window inspector and source locations compiled in (#184).
@@ -71,6 +73,14 @@ jobs:
           ./scripts/odin.sh test examples/bullet-text -collection:dagda=.
           ./scripts/odin.sh test examples/paragraph-interleaving -collection:dagda=.
           ./scripts/odin.sh test examples/action-origin -collection:dagda=.
+
+      - name: Update end-to-end (#353)
+        env:
+          SDL_VIDEODRIVER: dummy
+          SDL_AUDIODRIVER: dummy
+        run: |
+          python3 tests/packaging/test_update_manifest.py
+          python3 examples/updates/tests/updates_e2e_test.py
 
       - name: Verify read-only driver inspection does not rebuild or redraw offscreen (#212)
         env:
@@ -909,6 +919,7 @@ jobs:
           # Every dagda/ package with tests runs here too (#260).
           ./scripts/odin.sh test dagda -collection:dagda=.
           ./scripts/odin.sh test dagda/driver -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
+          ./scripts/odin.sh test dagda/update -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
           ./scripts/odin.sh test dagda/controls -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
           ./scripts/odin.sh test dagda/sdlhost -collection:dagda=.
           # The in-window inspector's tests (#184), in a development build.
@@ -1381,6 +1392,12 @@ jobs:
         timeout-minutes: 5
         run: |
           & ./scripts/odin.ps1 test dagda/driver "-collection:dagda=." "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true"
+
+      - name: Run the app update unit tests on Windows (#353)
+        shell: pwsh
+        timeout-minutes: 5
+        run: |
+          & ./scripts/odin.ps1 test dagda/update "-collection:dagda=." "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true"
 
       - name: Run the driver permissions acceptance test on Windows
         shell: pwsh
