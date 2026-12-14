@@ -1296,6 +1296,34 @@ styled_append_committed_runs :: proc(
 		if asc > max_asc^ { max_asc^ = asc }
 	}
 
+	if cached == nil && shaper_get(font) != nil {
+		abs_start := seg_start
+		for abs_start < seg_end {
+			st, next_change := styled_resolve_byte_style(spans, abs_start, base_px, canvas_scale, base_color, font, base_family)
+			run_end := min(seg_end, next_change)
+			if run_end <= abs_start {
+				break
+			}
+			for run_end < seg_end {
+				st2, next2 := styled_resolve_byte_style(spans, run_end, base_px, canvas_scale, base_color, font, base_family)
+				if st2 != st {
+					break
+				}
+				next_end := min(seg_end, next2)
+				if next_end <= run_end {
+					break
+				}
+				run_end = next_end
+			}
+			w := font_measure_width_face(font, committed[abs_start:run_end], st.px, st.style)
+			asc := font_ascender_face(font, st.px, st.style)
+			flush_run(layout, abs_start, run_end, st, w, asc, pen_x, max_px, max_asc)
+			measured = true
+			abs_start = run_end
+		}
+		return
+	}
+
 	st: Resolved_Run_Style
 	next_change := -1
 	abs_start := seg_start
@@ -1366,10 +1394,15 @@ styled_text_layout_build :: proc(
 	default_align: dagda.Label_H_Align = .Left,
 	default_valign: dagda.Label_V_Align = .Top,
 	typing_style: Maybe(dagda.Text_Style) = nil,
+	explicit_view_w: f32 = -1,
+	use_paragraph_cache := true,
 ) -> (layout: Styled_Text_Layout) {
 	when FRAME_PROBE { if probe.active != .None { probe.styled_layouts += 1 } }
 	zoomed := frame_element_zoomed(frame, styled.id)
 	tx, first_y, layout_base_px, _, view_w, view_h := text_edit_multiline_layout(frame, bounds, zoomed)
+	if explicit_view_w >= 0 {
+		view_w = explicit_view_w
+	}
 	base_px := default_px > 0 ? default_px : layout_base_px
 	if default_px > 0 && default_valign == .Top {
 		text_scale := frame_text_scale(frame, zoomed)
@@ -1402,7 +1435,7 @@ styled_text_layout_build :: proc(
 	start_line := composing ? text_edit_line_index_at(committed, layout.sel_start) : -1
 	end_line := composing ? text_edit_line_index_at(committed, layout.sel_end) : -1
 
-	field := paragraph_cache_field(&font.paragraph_cache, styled.id, font.allocator)
+	field := use_paragraph_cache ? paragraph_cache_field(&font.paragraph_cache, styled.id, font.allocator) : nil
 	// The element's default family (#219) is the base every run inherits.
 	base_family := font_family_index(font, dagda.text_family_of(frame, styled.id))
 	base_asc := font_ascender_face(font, base_px, {family = base_family})

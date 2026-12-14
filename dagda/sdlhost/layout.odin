@@ -14,6 +14,7 @@ import sdl "vendor:sdl3"
 Layout_Measure_Ctx :: struct {
 	font:         ^Font,
 	label_styles: []dagda.Label_Style_Entry,
+	host:         ^Host,
 }
 
 @(private = "file")
@@ -27,6 +28,82 @@ label_style_from_slice :: proc(styles: []dagda.Label_Style_Entry, id: dagda.Obje
 		}
 	}
 	return {}
+}
+
+@(private = "file")
+measure_canvas_element_for_host :: proc(h: ^Host, el: dagda.Canvas_Element, max_width: f32) -> dagda.Size {
+	if h == nil || !h.font.loaded {
+		return {
+			width  = max(el.bounds.width, 0),
+			height = max(el.bounds.height, 0),
+		}
+	}
+	if el.kind == .Label {
+		id := el.info.id
+		styled: dagda.Styled_Text_Entry
+		has_rich := false
+		for entry in h.app.styled_texts {
+			if entry.id == id {
+				styled = entry
+				has_rich = true
+				break
+			}
+		}
+		wraps := false
+		for wid in h.app.wrap_text_targets {
+			if wid == id {
+				wraps = true
+				has_rich = true
+				break
+			}
+		}
+		if !has_rich {
+			for ind in h.app.paragraph_indents {
+				if ind.id == id && dagda.paragraph_indent_valid(ind) {
+					has_rich = true
+					break
+				}
+			}
+		}
+		if !has_rich {
+			for tab in h.app.paragraph_tab_stops {
+				if tab.id == id && dagda.tab_stop_valid(tab) {
+					has_rich = true
+					break
+				}
+			}
+		}
+		fam := ""
+		for tf in h.app.text_families {
+			if tf.id == id {
+				trimmed := dagda.text_family_trim(tf.family)
+				if len(trimmed) > 0 {
+					fam = trimmed
+					has_rich = true
+				}
+				break
+			}
+		}
+		if has_rich {
+			h.font.registered = h.app.font_families
+			style := label_style_from_slice(h.app.label_styles, id)
+			px: f32 = 24
+			if size, ok := dagda.label_style_font_size(style); ok {
+				px = size
+			}
+			styled.id = id
+			pad_x := LABEL_INSET
+			pad_y: f32 = 12
+			avail_w := (wraps && max_width > 0) ? max(max_width - 2 * pad_x, 0) : f32(0)
+			if m, ok := measure_styled_text_with_font(&h.font, el.text, px, styled, h.app.paragraph_indents, avail_w, fam, h.app.paragraph_tab_stops); ok {
+				return {
+					width  = math.ceil(m.size.width) + 2 * pad_x,
+					height = math.ceil(m.size.height) + 2 * pad_y,
+				}
+			}
+		}
+	}
+	return measure_canvas_element_with_font(&h.font, el, h.app.label_styles, max_width)
 }
 
 // measure_canvas_element_with_font computes the intrinsic logical size of a
@@ -61,44 +138,16 @@ measure_canvas_element_with_font :: proc(
 			pad_x = inset
 		}
 		pad_y: f32 = 12
-		if !label_is_multiline(el.text) {
-			tw := font_measure_width(font, el.text, px)
+		m, ok := measure_text_metrics_with_font(font, el.text, px)
+		if !ok {
 			return {
-				width  = math.ceil(tw) + 2 * pad_x,
-				height = math.ceil(px) + 2 * pad_y,
+				width  = max(el.bounds.width, 0),
+				height = max(el.bounds.height, 0),
 			}
 		}
-		line_h := math.ceil(px * 1.35)
-		max_line_w: f32 = 0
-		line_count := 0
-		start := 0
-		for i := 0; i <= len(el.text); i += 1 {
-			at_end := i == len(el.text)
-			if !at_end && el.text[i] != '\n' && el.text[i] != '\r' {
-				continue
-			}
-			line := el.text[start:i]
-			if len(line) > 0 {
-				w := font_measure_width(font, line, px)
-				if w > max_line_w {
-					max_line_w = w
-				}
-			}
-			line_count += 1
-			if at_end {
-				break
-			}
-			if el.text[i] == '\r' && i + 1 < len(el.text) && el.text[i + 1] == '\n' {
-				i += 1
-			}
-			start = i + 1
-		}
-		if line_count < 1 {
-			line_count = 1
-		}
-		block_h := f32(line_count - 1) * line_h + px
+		block_h := m.line_count <= 1 ? px : f32(m.line_count - 1) * math.ceil(px * 1.35) + px
 		return {
-			width  = math.ceil(max_line_w) + 2 * pad_x,
+			width  = math.ceil(m.size.width) + 2 * pad_x,
 			height = math.ceil(block_h) + 2 * pad_y,
 		}
 
@@ -127,6 +176,9 @@ host_layout_measure_proc :: proc(user_data: rawptr, el: dagda.Canvas_Element, ma
 	if ctx == nil {
 		return {}
 	}
+	if ctx.host != nil {
+		return measure_canvas_element_for_host(ctx.host, el, max_width)
+	}
 	return measure_canvas_element_with_font(ctx.font, el, ctx.label_styles, max_width)
 }
 
@@ -150,22 +202,33 @@ layout_canvas_with_font :: proc(
 }
 
 // measure_canvas_element measures el using the active host window's font and
-// label_styles while executing inside an App.canvas or App.view builder.
-// Outside a builder it returns ok = false.
+// label_styles (plus styled_texts, wrap_text_targets, paragraph_indents,
+// paragraph_tab_stops, and text_families when set) while executing inside an
+// App.canvas or App.view builder. Outside a builder it returns ok = false.
 measure_canvas_element :: proc(el: dagda.Canvas_Element, max_width: f32 = 0) -> (size: dagda.Size, ok: bool) {
 	if !dispatch_in_builder || dispatch_host == nil {
 		return {}, false
 	}
-	return measure_canvas_element_with_font(&dispatch_host.font, el, dispatch_host.app.label_styles, max_width), true
+	return measure_canvas_element_for_host(dispatch_host, el, max_width), true
 }
 
 // layout_canvas computes row/column layout bounds for canvas before resolution.
 // When called inside an App.canvas builder, it automatically uses the host
-// window's loaded font and App.label_styles to measure .Auto text elements.
+// window's loaded font and App text tables to measure .Auto text elements.
 layout_canvas :: proc(canvas: ^dagda.Canvas, root: dagda.Layout_Node, allocator := context.allocator) -> bool {
 	if dispatch_in_builder && dispatch_host != nil {
 		t0 := sdl.GetTicksNS()
-		ok := layout_canvas_with_font(canvas, root, &dispatch_host.font, dispatch_host.app.label_styles, allocator)
+		ok: bool
+		if dispatch_host.font.loaded {
+			ctx := Layout_Measure_Ctx{
+				font         = &dispatch_host.font,
+				label_styles = dispatch_host.app.label_styles,
+				host         = dispatch_host,
+			}
+			ok = dagda.layout_compute(canvas, root, host_layout_measure_proc, &ctx, allocator)
+		} else {
+			ok = dagda.layout_compute(canvas, root, nil, nil, allocator)
+		}
 		perf_add_layout_ns(dispatch_host, sdl.GetTicksNS() - t0)
 		return ok
 	}

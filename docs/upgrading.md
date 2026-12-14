@@ -88,6 +88,44 @@ SDL_VIDEODRIVER=dummy python3 examples/virtual-list/tests/e2e_virtual_list.py
 SDL_VIDEODRIVER=dummy python3 examples/variable-virtual-list/tests/e2e_variable_virtual_list.py
 ```
 
+## v0.18.0: Text measurement API and `Font.measure_cache`
+
+### What changed
+
+The public text measurement API ([Text Measurement](text-measurement.md), #339)
+appends one field at the end of `sdlhost.Font`:
+
+```odin
+// before
+sdlhost.Font :: struct {
+	paragraph_cache, allocator, lib, face, loaded, font_path, current_px,
+	styled_faces, fallbacks, glyphs, shaper, families, family_misses,
+	registered, system_families, follow_desktop,
+}
+// after
+sdlhost.Font :: struct {
+	paragraph_cache, allocator, lib, face, loaded, font_path, current_px,
+	styled_faces, fallbacks, glyphs, shaper, families, family_misses,
+	registered, system_families, follow_desktop,
+	measure_cache: Text_Measure_Cache,
+}
+```
+
+The zero value is empty and allocates nothing until `measure_text*` or
+`measure_canvas_element*` is called; `font_clear_metrics` and `font_destroy`
+clear and free it automatically. Existing apps that do not call the new
+procedures paint identically to v0.17.0.
+
+### Fix
+
+`Font` is normally zero-initialized (`font: sdlhost.Font`) and initialized with
+`font_init` / `font_init_with_paths`, which compiles unchanged. Any positional
+`Font` literal must name its fields or append `, {}`.
+
+### Check
+
+Build with the pinned compiler and run `SDL_VIDEODRIVER=dummy ./scripts/odin.sh test dagda/sdlhost -collection:dagda=.`.
+
 ## v0.17.0: `Key_Tip.level` and `Key_Tip.opens`
 
 ### What changed

@@ -468,6 +468,18 @@ jobs:
           SDL_VIDEODRIVER=dummy python3 examples/driver-permissions/tests/e2e_driver_permissions.py
           SDL_VIDEODRIVER=offscreen python3 examples/driver-permissions/tests/e2e_driver_permissions.py
 
+      - name: A release build with -define:DAGDA_DRIVER=false leaves the driver out (#354)
+        env:
+          SDL_VIDEODRIVER: dummy
+          SDL_AUDIODRIVER: dummy
+        run: |
+          ./scripts/odin.sh test dagda/sdlhost -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -define:DAGDA_DRIVER=false -define:ODIN_TEST_NAMES=sdlhost.test_driver_build_flag_gating,sdlhost.test_driver_build_run_refuses_direct_options
+          ./scripts/odin.sh check examples/counter -collection:dagda=. -define:DAGDA_DRIVER=false -target:darwin_arm64
+          ./scripts/odin.sh check examples/counter -collection:dagda=. -define:DAGDA_DRIVER=false -target:windows_amd64
+          ./scripts/odin.sh check examples/multiwindow -collection:dagda=. -define:DAGDA_DRIVER=false -target:darwin_arm64
+          ./scripts/odin.sh check examples/multiwindow -collection:dagda=. -define:DAGDA_DRIVER=false -target:windows_amd64
+          python3 examples/driver-permissions/tests/driver_off_test.py
+
       - name: Run the worker rebuild acceptance test
         env:
           SDL_VIDEODRIVER: dummy
@@ -819,6 +831,15 @@ jobs:
         run: |
           python3 examples/label-inset/tests/e2e_label_inset.py
           SDL_VIDEODRIVER=offscreen LABEL_INSET_SKIP_VERIFY=1 python3 examples/label-inset/tests/e2e_label_inset.py
+
+      - name: Run the text measurement acceptance test and 1000-row benchmark (#339)
+        env:
+          SDL_AUDIODRIVER: dummy
+        run: |
+          for backend in dummy offscreen; do
+            SDL_VIDEODRIVER="$backend" python3 examples/text-measurement/tests/e2e_text_measurement.py
+          done
+          SDL_VIDEODRIVER=dummy ./scripts/odin.sh test dagda/sdlhost -collection:dagda=. -o:speed -define:DAGDA_TEXT_MEASURE_BENCH=true -define:ODIN_TEST_NAMES=sdlhost.test_text_measure_benchmark_1000_wrapped_rows
 
       - name: Run the editing focus restore acceptance test
         env:
