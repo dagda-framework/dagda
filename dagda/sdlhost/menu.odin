@@ -331,10 +331,11 @@ menu_is_open :: proc(m: ^Menu_State) -> bool {
 }
 
 // menu_bar_visible reports whether the menu bar is declared and not hidden by
-// App.menus_hidden. Everything the person can see or reach in the bar (paint,
-// title hit-testing, F10, Alt+<letter>, driver title entries) follows it.
+// App.menus_hidden, or replaced by the macOS system menu bar (#352).
+// Everything the person can see or reach in the bar (paint, title
+// hit-testing, F10, Alt+<letter>, driver title entries) follows it.
 menu_bar_visible :: proc(h: ^Host) -> bool {
-	if len(h.app.menus) == 0 {
+	if len(h.app.menus) == 0 || native_menu_replaces_bar(h) {
 		return false
 	}
 	return h.app.menus_hidden == nil || !h.app.menus_hidden^

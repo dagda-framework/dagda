@@ -4,6 +4,47 @@ Changes between releases that can stop an existing app from compiling or
 change what it receives. Each section says what changed, how to fix your
 code and how to check the fix.
 
+## v0.18.0: the macOS system menu bar and `App.menu_bar`
+
+### What changed
+
+On macOS, a window on the Cocoa video driver now shows `App.menus` in the
+system menu bar ([The macOS menu bar](native-menus.md), #352) and draws no
+bar in the window. One field was added at the end of `sdlhost.App`, and one
+at the end of the host's internal `Host`:
+
+```odin
+// before
+sdlhost.App :: struct { /* ..., */ menu_access_keys, skin_report }
+// after
+sdlhost.App :: struct { /* ..., */ menu_access_keys, skin_report, menu_bar: Menu_Bar_Mode }
+sdlhost.Menu_Bar_Mode :: enum u8 { Platform, Drawn, Native_And_Drawn }
+```
+
+The zero value, `.Platform`, is the new macOS behaviour. Linux, Windows and
+macOS under the dummy or offscreen drivers (`--snap`, `--tree`, the e2e
+tests) draw the bar exactly as before, so their captures are unchanged.
+
+On macOS with a window, while the system menu bar shows the menus:
+`menu.title` entries leave driver `inspect` (menu items stay, and
+`invoke` works as before), nothing is painted or hit-tested where the drawn
+bar was, and F10, Alt+letter and menu-bar KeyTips open nothing, as with
+`App.menus_hidden`.
+
+### Fix
+
+Nothing to change to get the system menu bar. To keep the drawn bar on
+macOS, set `menu_bar = .Drawn` (or `.Native_And_Drawn` for both), or run
+with `DAGDA_NATIVE_MENU=0`. A macOS test that clicks `menu.title` entries in
+a Cocoa window, or compares a Metal frame of the drawn bar, needs one of
+these; tests under `SDL_VIDEODRIVER=dummy` need nothing.
+
+### Check
+
+Run the app on macOS: its menus are in the system menu bar, and Help >
+Search finds a command. `DAGDA_NATIVE_MENU_TRACE=1` prints the installed
+menus. `python3 examples/menu-bar/tests/e2e_native_menu.py` checks them.
+
 ## v0.17.0: `Key_Tip.level` and `Key_Tip.opens`
 
 ### What changed

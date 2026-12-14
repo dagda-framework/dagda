@@ -41,6 +41,11 @@ app := sdlhost.App{
 
 Every item that some open chain can show is listed once, whether its submenu is open or not, and nothing else. Items appear in declaration order, with each submenu's items right after the item that opens it. Closed items have zero bounds. A submenu row has `"submenu":true` and `"actions":[]` wherever it appears, so `invoke` refuses it. An item inside a submenu has `"menu_parent":<id>`. If a submenu is shared between parents, that is its first parent in declaration order. Drivers activate nested commands directly by ID, without opening anything. Menus without submenus inspect exactly as before. Semantic adapters read the same structure with `dagda.menu_tree_of(frame, id)`. Like the checked-state table, the driver frame's tree is published whole or not at all.
 
+## On macOS
+
+In a Cocoa window the same submenus, checks and shortcuts appear in the
+system menu bar, nested to the same depth; see [The macOS menu bar](native-menus.md).
+
 ## Example and acceptance test
 
 [examples/deck-menus](../examples/deck-menus/) has a Slide menu with Layout ▸ (current layout checked) and Arrange ▸ Align ▸, three levels deep. The acceptance test opens the submenus by pointer and by keyboard, activates commands at each depth, uses a nested shortcut and a driver `invoke`, and checks `inspect` and a screenshot:

@@ -903,6 +903,12 @@ App :: struct {
 	// controls.attach. dagda verify reads it from audit.json to run every
 	// registered skin. nil, or one with no names, writes nothing.
 	skin_report: ^Skin_Report,
+	// Where the menu bar appears (#352, docs/native-menus.md). The zero value,
+	// .Platform, puts App.menus in the macOS system menu bar when the window
+	// runs on the Cocoa video driver, and draws no bar in the window; every
+	// other platform and driver draws the bar as before. .Drawn keeps the
+	// drawn bar on macOS too; .Native_And_Drawn shows both.
+	menu_bar: Menu_Bar_Mode,
 }
 
 Run_Options :: struct {
@@ -1128,6 +1134,7 @@ Host :: struct {
 	// How many entries at the front of shadows are canvas shadows from
 	// host_resolve_shadows; button surface shadows follow them (#312).
 	canvas_shadow_count: int,
+	native_menu:         Native_Menu_State, // the macOS system menu bar (#352, native_menu.odin)
 }
 
 @(private="package")
@@ -1421,6 +1428,7 @@ host_rebuild_frame :: proc(h: ^Host) -> bool {
 	perf_finish_build(h, resolver_start - builder_start, resolve_end - resolver_start)
 	host_sync_driver_frame(h) // bumps frame_gen
 	host_index_surface_reports(h)
+	native_menu_sync(h)
 	a11y_sync(h)
 	host_report_composition(h, host_active_composition(h))
 	h.needs_redraw = true
@@ -4229,6 +4237,7 @@ host_init_window_resources :: proc(h: ^Host, control_stdin: bool, reduced_motion
 		h.caret_blink = caret_blink_init_at(h.window, host_clock_now(h))
 	}
 	h.tooltip = tooltip_init()
+	native_menu_init(h, video_driver)
 }
 
 // host_destroy_window_resources releases all per-window host resources in
@@ -4237,6 +4246,7 @@ host_init_window_resources :: proc(h: ^Host, control_stdin: bool, reduced_motion
 // allocations (#179, #161, #170, #178) cannot drift between modes.
 @(private = "package")
 host_destroy_window_resources :: proc(h: ^Host) {
+	native_menu_destroy(h)
 	host_report_composition(h, {})
 	scroll_destroy(&h.scroll)
 	delete(h.styled_text_aligns)
@@ -4381,6 +4391,7 @@ host_dispatch_window_event_body :: proc(
 		return true, false
 	case .WINDOW_FOCUS_GAINED:
 		host_seed_held_modifiers(h, sdl.GetModState())
+		native_menu_window_focused(h)
 		// Observed by a11y_sync on the host loop to track real window focus.
 		// Also refresh system appearance in case accessibility/motion settings
 		// changed while unfocused.
@@ -4855,6 +4866,10 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 				exit_code = 1
 				running = false
 			}
+		}
+		if running && len(h.native_menu.pending) > 0 && !native_menu_poll(&h) {
+			exit_code = 1
+			running = false
 		}
 
 		if h.text_edit.focused && caret_blink_tick(&h.caret_blink, host_clock_now(&h)) {

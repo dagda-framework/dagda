@@ -16,6 +16,11 @@
 // drives. Build with -define:MENUS=true once the host has menus: the
 // lines under `when MENUS` are the whole opt-in, and their names are
 // placeholders for whatever Dagda calls them.
+//
+// On macOS, in a Cocoa window, the host menus are in the system menu bar
+// (File, View, and Edit with the standard commands merged in; #352).
+// tests/e2e_native_menu.py checks them there; under SDL_VIDEODRIVER=dummy
+// the drawn bar is used, as on Linux and Windows.
 package main
 
 import "core:fmt"

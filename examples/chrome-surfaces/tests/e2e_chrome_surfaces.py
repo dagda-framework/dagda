@@ -297,8 +297,9 @@ def main():
         if platform.system() == "Darwin":
             video, name = "cocoa", "metal"
             for state, steps in STATES.items():
+                # The drawn bar, not the system menu bar (#352): the states click its titles.
                 env = dict(SDL_VIDEODRIVER=video, SDL_RENDER_DRIVER="software", SDL_AUDIODRIVER="dummy",
-                           DAGDA_SDL_HIGH_PIXEL_DENSITY="1")
+                           DAGDA_SDL_HIGH_PIXEL_DENSITY="1", DAGDA_NATIVE_MENU="0")
                 cap, err = capture(app, tmp, f"sw2-{state}", steps, env)
                 if not cap or cap[1]["scale"]["x"] != 2:
                     notes.append(f"no 2x window here ({err or 'the display is 1x'})")
@@ -313,7 +314,7 @@ def main():
         for scale in (1, 2):
             if scale == 2 and not sw2:
                 continue
-            base = dict(SDL_VIDEODRIVER=video, SDL_AUDIODRIVER="dummy")
+            base = dict(SDL_VIDEODRIVER=video, SDL_AUDIODRIVER="dummy", DAGDA_NATIVE_MENU="0")
             if scale == 2:
                 base["DAGDA_SDL_HIGH_PIXEL_DENSITY"] = "1"
             pixels, ok = 0, True

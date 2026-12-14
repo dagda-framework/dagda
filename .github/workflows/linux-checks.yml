@@ -1044,6 +1044,10 @@ jobs:
       - name: Run the macOS accessibility acceptance (native AX client + in-process AppKit)
         run: python3 tests/accessibility/macos_ax_acceptance.py --evidence build/macos-ax
 
+      - name: Run the native macOS menu bar e2e (driver, AppKit read-back, AX client) (#352)
+        timeout-minutes: 10
+        run: python3 examples/menu-bar/tests/e2e_native_menu.py --evidence build/macos-native-menu
+
       - name: Run the multiwindow acceptance test on macOS (#180)
         env:
           SDL_VIDEODRIVER: dummy
@@ -1065,6 +1069,7 @@ jobs:
             build/macos-ax/*.json
             build/macos-ax/*.jsonl
             build/macos-ax/*.txt
+            build/macos-native-menu/*.json
           if-no-files-found: ignore
 
   windows-x64-checks:

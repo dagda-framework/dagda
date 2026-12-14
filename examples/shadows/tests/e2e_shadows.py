@@ -169,7 +169,8 @@ def main():
 
         # 4. Software vs a GPU renderer.
         if platform.system() == "Darwin":
-            gpu = dict(SDL_VIDEODRIVER="cocoa", SDL_RENDER_DRIVER="metal", SDL_AUDIODRIVER="dummy")
+            # The drawn bar, not the system menu bar (#352), so both frames paint it.
+            gpu = dict(SDL_VIDEODRIVER="cocoa", SDL_RENDER_DRIVER="metal", SDL_AUDIODRIVER="dummy", DAGDA_NATIVE_MENU="0")
         else:
             gpu = dict(SDL_VIDEODRIVER="offscreen", SDL_RENDER_DRIVER="opengl", SDL_AUDIODRIVER="dummy")
         checked = []
