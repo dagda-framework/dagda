@@ -1044,6 +1044,9 @@ jobs:
         run: python3 examples/file-shortcuts/tests/dialog_e2e_test.py
 
       - name: Run the macOS native NSOpenPanel appearance and cancel smoke
+        # Skipped on the self-hosted macOS 26 runner, where System Events
+        # sees no windows at all (#379).
+        if: runner.environment == 'github-hosted'
         run: python3 examples/file-shortcuts/tests/native_panel_smoke.py
 
       - name: Run the driver permissions acceptance test
