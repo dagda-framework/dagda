@@ -903,6 +903,11 @@ App :: struct {
 	// controls.attach. dagda verify reads it from audit.json to run every
 	// registered skin. nil, or one with no names, writes nothing.
 	skin_report: ^Skin_Report,
+	// Optional callback invoked on the host thread when the person (or a
+	// driver test) activates a posted system notification (#348). The host
+	// brings the window forward before calling it. Return true to request
+	// one frame rebuild.
+	on_notification: Notification_Handler,
 }
 
 Run_Options :: struct {
@@ -1128,6 +1133,7 @@ Host :: struct {
 	// How many entries at the front of shadows are canvas shadows from
 	// host_resolve_shadows; button surface shadows follow them (#312).
 	canvas_shadow_count: int,
+	notifications: Notification_State,
 }
 
 @(private="package")
@@ -4238,6 +4244,7 @@ host_init_window_resources :: proc(h: ^Host, control_stdin: bool, reduced_motion
 @(private = "package")
 host_destroy_window_resources :: proc(h: ^Host) {
 	host_report_composition(h, {})
+	host_destroy_notifications(h)
 	scroll_destroy(&h.scroll)
 	delete(h.styled_text_aligns)
 	delete(h.paragraph_indents)
@@ -4381,6 +4388,7 @@ host_dispatch_window_event_body :: proc(
 		return true, false
 	case .WINDOW_FOCUS_GAINED:
 		host_seed_held_modifiers(h, sdl.GetModState())
+		host_notifications_on_focus_gained(h)
 		// Observed by a11y_sync on the host loop to track real window focus.
 		// Also refresh system appearance in case accessibility/motion settings
 		// changed while unfocused.
@@ -4760,6 +4768,14 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 			}
 		}
 		if running && host_poll_file_dialog(&h) {
+			if !host_rebuild_frame(&h) {
+				exit_code = 1
+				running = false
+			} else {
+				h.needs_redraw = true
+			}
+		}
+		if running && host_poll_notifications(&h) {
 			if !host_rebuild_frame(&h) {
 				exit_code = 1
 				running = false

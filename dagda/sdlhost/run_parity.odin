@@ -50,6 +50,9 @@ host_register_window_ops :: proc(srv: ^driver.Server, h: ^Host) -> driver.Host_O
 	if err := keytips_register_driver_ops(srv, h); err != .None {
 		return err
 	}
+	if err := notification_register_ops(srv, h); err != .None {
+		return err
+	}
 	return inspector_register_ops(srv, h)
 }
 
