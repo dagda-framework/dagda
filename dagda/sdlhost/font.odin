@@ -274,6 +274,9 @@ Font :: struct {
 	// and reloads it when the desktop changes it (App.follow_desktop_font,
 	// #307). Off, the system face is the one Dagda has always loaded.
 	follow_desktop:  bool,
+	// Cached text measurements for measure_text* (#339); cleared whenever
+	// faces change (font_clear_metrics) and freed on font_destroy.
+	measure_cache:   Text_Measure_Cache,
 }
 
 DEFAULT_FONT_PATHS :: dagda.DEFAULT_FONT_PATHS
@@ -570,6 +573,7 @@ font_destroy_textures :: proc(font: ^Font) {
 @(private = "package")
 font_clear_metrics :: proc(font: ^Font) {
 	paragraph_cache_clear(&font.paragraph_cache)
+	text_measure_cache_clear(&font.measure_cache, font.allocator)
 	font_shaper_destroy(font)
 	font_destroy_textures(font)
 	for _, &g in font.glyphs {
