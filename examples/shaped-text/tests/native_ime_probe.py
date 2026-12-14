@@ -164,8 +164,20 @@ class Mac:
             time.sleep(0.25)
         if not self.window:
             raise Unavailable("fixture window not found")
-        info["window"] = self.window
         info["activate"] = self.run("activate", fx.proc.pid)
+        # macOS 26 zooms a new window in from about 90% size: wait until two
+        # readings agree so the click lands where the window ends up.
+        last = None
+        for _ in range(40):
+            out = self.run("window", fx.proc.pid, check=False)
+            if out.startswith("WINDOW ") and "none" not in out:
+                cur = [float(v) for v in out.split()[1:]]
+                if cur == last:
+                    self.window = cur
+                    break
+                last = cur
+            time.sleep(0.15)
+        info["window"] = self.window
         return info
 
     def click(self, x, y, attempt):
