@@ -1383,6 +1383,7 @@ host_sync_driver_frame :: proc(h: ^Host) {
 		text_paths     = h.frame.text_paths,
 		surface_reports = h.frame.surface_reports,
 		spelling       = h.frame.spelling,
+		popovers       = h.frame.popovers,
 		masked_fields  = h.frame.masked_fields,
 	}
 	// Dev source metadata follows the projected frame (#168): menu/dropdown/

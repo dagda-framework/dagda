@@ -90,7 +90,7 @@ host_resolve_focus_scopes :: proc(h: ^Host) -> bool {
 	}
 	h.focus_scope_error_reported = err
 	if err != .None || len(declared) == 0 {
-		return true
+		return popover_append_focus_scope(h)
 	}
 	live, alloc_err := make([]bool, len(declared))
 	if alloc_err != nil {
@@ -149,7 +149,7 @@ host_resolve_focus_scopes :: proc(h: ^Host) -> bool {
 		}
 	}
 	h.frame.focus_scopes = h.focus_scopes[:]
-	return true
+	return popover_append_focus_scope(h)
 }
 
 // host_focused_id is the element with keyboard focus: the focused editable
