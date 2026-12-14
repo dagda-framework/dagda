@@ -4,6 +4,48 @@ Changes between releases that can stop an existing app from compiling or
 change what it receives. Each section says what changed, how to fix your
 code and how to check the fix.
 
+## v0.18.0: Popovers (`App.popovers`, `App.on_popover`, `Frame.popovers`)
+
+### What changed
+
+[Popovers](popovers.md) (#346) append two fields at the end of
+`sdlhost.App` and one at the end of `dagda.Frame`:
+
+```odin
+// before
+sdlhost.App :: struct {
+	..., button_styles, key_tips, menu_access_keys, skin_report,
+}
+dagda.Frame :: struct {
+	..., spelling, source_locations, shadows, surface_reports,
+}
+// after
+sdlhost.App :: struct {
+	..., button_styles, key_tips, menu_access_keys, skin_report,
+	popovers:   []dagda.Popover,
+	on_popover: Popover_Handler,
+}
+dagda.Frame :: struct {
+	..., spelling, source_locations, shadows, surface_reports,
+	popovers: []Popover_Entry,
+}
+```
+
+Both zero values show no popover. An app that lists none paints, inspects
+and behaves exactly as before: its frame is the builder's, and `inspect`
+gains no keys.
+
+### Fix
+
+Apps that name their `App` fields (all the examples do) compile unchanged.
+A positional `App` or `Frame` literal must name its fields or append the new
+ones.
+
+### Check
+
+Build with the pinned compiler and run
+`SDL_VIDEODRIVER=dummy ./scripts/odin.sh test dagda/sdlhost -collection:dagda=.`.
+
 ## v0.18.0: variable-height virtual lists and scrollbar palette fields (#340)
 
 ### What changed

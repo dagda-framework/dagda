@@ -100,6 +100,12 @@ action_dispatch_trampoline :: proc(user_data: rawptr, id: dagda.Object_Id, actio
 			return accepted
 		}
 	}
+	// An item of the shown popover is accepted through App.on_popover (#346).
+	if h != nil && action == .Activate {
+		if handled, rebuild := popover_invoke_item(h, id, d.origin); handled {
+			return rebuild
+		}
+	}
 	// A control mapped to a named action performs it (#178).
 	if h != nil && action == .Activate {
 		if handled, rebuild := action_control_activate(h, id, d.origin); handled {
@@ -903,6 +909,15 @@ App :: struct {
 	// controls.attach. dagda verify reads it from audit.json to run every
 	// registered skin. nil, or one with no names, writes nothing.
 	skin_report: ^Skin_Report,
+	// Optional borrowed table of popovers (#346, see dagda.Popover and
+	// docs/popovers.md): a panel of ordinary content elements anchored to a
+	// field's caret, an element or a point. Refresh entries in the host-thread
+	// builder; a popover is shown while it is listed and its anchor is in
+	// view. on_popover hears the highlight, an accepted item and a dismissal
+	// (Escape, an outside press, window deactivation, the anchor leaving view,
+	// or a driver), on the host thread; it is required for popovers to show.
+	popovers:   []dagda.Popover,
+	on_popover: Popover_Handler,
 }
 
 Run_Options :: struct {
@@ -1128,6 +1143,7 @@ Host :: struct {
 	// How many entries at the front of shadows are canvas shadows from
 	// host_resolve_shadows; button surface shadows follow them (#312).
 	canvas_shadow_count: int,
+	popover:             Popover_State, // the shown popover (popover.odin, #346)
 }
 
 @(private="package")
@@ -1387,6 +1403,9 @@ host_rebuild_frame :: proc(h: ^Host) -> bool {
 	}
 	app_restore := h.has_focus_restore
 	host_apply_focus_restore(h)
+	if !host_resolve_popovers(h) { // #346: after text focus, before scopes
+		return false
+	}
 	if !host_resolve_focus_scopes(h) {
 		return false
 	}
@@ -1428,6 +1447,10 @@ host_rebuild_frame :: proc(h: ^Host) -> bool {
 	// and rebuild once more so the dropped preview shows. The second rebuild
 	// cannot owe another (no picker is open).
 	if color_picker_flush_cancel(h) {
+		return host_rebuild_frame(h)
+	}
+	// Likewise a popover whose anchor left view owes one .Dismiss (#346).
+	if popover_flush_hidden(h) {
 		return host_rebuild_frame(h)
 	}
 	return true
@@ -1620,6 +1643,7 @@ host_draw :: proc(h: ^Host) {
 	r := h.renderer
 	shadow_frame_begin(&h.shadow_cache) // #310
 	clear(&h.chrome_text_notes) // #313
+	popover_follow_anchor(h) // #346
 	scale_x, scale_y := host_render_scale(h)
 	// Keep SDL's render scale at (1, 1) and scale geometry explicitly into
 	// physical output pixels so SDL_SetRenderClipRect / SDL_GetRenderClipRect
@@ -1673,7 +1697,7 @@ host_draw :: proc(h: ^Host) {
 	}
 
 	when FRAME_PROBE { if probe.active != .None { probe.element_start = sdl.GetTicksNS() } }
-	for el in h.frame.elements {
+	for el, el_index in h.frame.elements {
 		when FRAME_PROBE {
 			if probe.active != .None {
 				probe.visited += 1
@@ -1698,6 +1722,10 @@ host_draw :: proc(h: ^Host) {
 			sdl.SetRenderClipRect(r, &el_clip_px)
 		} else if len(h.frame.scroll_containers) > 0 {
 			sdl.SetRenderClipRect(r, nil)
+		}
+		// The popover tail (#346): its panel, then content clipped to it.
+		if h.popover.has_tail && el_index >= h.popover.tail_start && !popover_draw_prelude(h, el_index, scale_x, scale_y) {
+			continue
 		}
 		el_opacity := transition_opacity_of(h, el.info.id)
 		if el_opacity <= 0 {
@@ -1797,9 +1825,9 @@ host_draw :: proc(h: ^Host) {
 		}
 		when FRAME_PROBE { if probe.active != .None && el.info.id == 1 { probe.id1_ns += sdl.GetTicksNS()-probe.id1_start } }
 	}
-	if h.frame.has_canvas && (h.frame.has_zoom || len(h.frame.scroll_containers) > 0) {
+	if h.frame.has_canvas && (h.frame.has_zoom || len(h.frame.scroll_containers) > 0 || h.popover.has_tail) {
 		sdl.SetRenderClipRect(r, &canvas_clip_px)
-	} else if !h.frame.has_canvas && len(h.frame.scroll_containers) > 0 {
+	} else if !h.frame.has_canvas && (len(h.frame.scroll_containers) > 0 || h.popover.has_tail) {
 		sdl.SetRenderClipRect(r, nil)
 	}
 	scroll_draw_bars(h, scale_x, scale_y)
@@ -3158,6 +3186,15 @@ host_dispatch_key_event :: proc(h: ^Host, ev: ^sdl.Event) -> (needs_rebuild: boo
 		return
 	}
 
+	// A shown popover (#346) takes Up, Down, Enter, Tab and Escape when it
+	// has something to do with them; menus and host popups over it go first.
+	if consumed, rebuild := popover_handle_key_event(h, ev); consumed || rebuild {
+		needs_rebuild = needs_rebuild || rebuild
+		if consumed {
+			return
+		}
+	}
+
 	// An open dropdown list sees keys before the (closed) menus; otherwise
 	// menus and their shortcuts come first.
 	popup_first := control_popup_is_open(h)
@@ -3653,6 +3690,18 @@ host_dispatch_mouse_event :: proc(h: ^Host, ev: ^sdl.Event) -> bool {
 	}
 	if palette_swallow_release(h, ev) {
 		return true
+	}
+	// A shown popover (#346): a press outside dismisses it, one on an item
+	// accepts it, hovering an item highlights it.
+	if h.popover.shown || h.popover.swallow_up {
+		if consumed, rebuild := popover_handle_mouse_event(h, ev); consumed || rebuild {
+			if rebuild && !host_rebuild_frame(h) {
+				return false
+			}
+			if consumed {
+				return true
+			}
+		}
 	}
 	// A press on a disabled button (#243) is swallowed whole before anything
 	// else sees it: no blur, no preedit change, no App.on_pointer gesture, no
