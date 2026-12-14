@@ -67,6 +67,7 @@ test_render_png_matches_live_capture_and_repeats :: proc(t: ^testing.T) {
 	if !sdl.Init({.VIDEO}) {
 		return
 	}
+	defer sdl.Quit()
 	a: RP_App
 	rp_init(&a)
 
@@ -201,6 +202,7 @@ test_render_png_invalid_inputs :: proc(t: ^testing.T) {
 	if !sdl.Init({.VIDEO}) {
 		return
 	}
+	defer sdl.Quit()
 	a: RP_App
 	rp_init(&a)
 	for bad in ([?]struct {
@@ -231,9 +233,8 @@ test_render_png_preserves_hints_without_subsystems :: proc(t: ^testing.T) {
 	delete(png_bytes)
 	testing.expect_value(t, string(sdl.GetHint(sdl.HINT_RENDER_DRIVER)), "software")
 	testing.expect_value(t, sdl.WasInit({.VIDEO}), sdl.InitFlags{})
-	// Restore the shared test process baseline for later tests.
+	// Leave SDL uninitialized, the baseline every test starts from (#333).
 	sdl.ResetHint(sdl.HINT_RENDER_DRIVER)
-	testing.expect(t, sdl.Init({.VIDEO}))
 }
 
 @(test)

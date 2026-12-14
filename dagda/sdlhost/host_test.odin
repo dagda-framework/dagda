@@ -18,7 +18,19 @@ import sdl "vendor:sdl3"
 
 // SDL_Init / SDL_Quit are process-global and not thread-safe; serialize tests
 // that initialize SDL3 when Odin runs package tests across multiple threads.
+// Hold it for the whole test in every test that sets or resets SDL hints,
+// initializes SDL (sdl.Init, CreateWindow) or calls run or run_multi, and
+// pair every sdl.Init with a deferred sdl.Quit: SDL left initialized makes a
+// later SDL_Init succeed whatever the video hint says (#333).
 sdl_test_mu: sync.Mutex
+
+// sdl_test_expect_quit checks that no earlier test left SDL initialized.
+// Tests that need SDL_Init to fail call it first, so a leak is reported by
+// name instead of as a run that started when it should not have (#333).
+sdl_test_expect_quit :: proc(t: ^testing.T, loc := #caller_location) -> bool {
+	left := sdl.WasInit({})
+	return testing.expectf(t, left == {}, "an earlier test left SDL initialized (%v): pair every sdl.Init in a test with a deferred sdl.Quit", left, loc = loc)
+}
 
 @(test)
 test_host_exits_nonzero_and_removes_socket_on_duplicate_id_rebuild :: proc(t: ^testing.T) {
