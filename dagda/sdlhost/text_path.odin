@@ -13,8 +13,8 @@ import sdl "vendor:sdl3"
 // This file adapts Shaped_Line runs (preserving kerning, per-run styles from
 // App.styled_texts, label styles, font families, and FreeType fallback glyphs
 // such as Hangul) into Path_Cluster/Path_Glyph, calls dagda.path_text_layout,
-// and rasterizes each placed glyph's CPU alpha bitmap with deterministic
-// bilinear resampling into a cached RGBA32 pixel buffer composited via
+// and samples each placed glyph (bilinear alpha masks or nearest colour
+// pixels) into a cached RGBA32 pixel buffer composited via
 // gradient_blend_exact for bit-identical software, hardware OpenGL, and Mesa
 // llvmpipe output.
 
@@ -568,7 +568,7 @@ draw_text_path :: proc(h: ^Host, el: dagda.Resolved_Element, scale_x, scale_y: f
 		}
 		ref := refs[pl.glyph]
 		cg := shaped_glyph_get(&h.font, s, ref.face, ref.glyph_id, ref.px)
-		if cg.width <= 0 || cg.height <= 0 || len(cg.alpha) == 0 {
+		if cg.width <= 0 || cg.height <= 0 || (len(cg.alpha) == 0 && len(cg.rgba) == 0) {
 			continue
 		}
 		pen_win := dagda.canvas_point_to_window(el_t, pl.pos)
@@ -603,7 +603,15 @@ draw_text_path :: proc(h: ^Host, el: dagda.Resolved_Element, scale_x, scale_y: f
 				ly := (px_d * sn + py * cs) * px_to_glyph_y
 				bx := lx - f32(cg.bearing_x) - 0.5
 				by := ly + f32(cg.bearing_y) - 0.5
-				cov := sample_alpha_bilinear(cg.alpha, cg.width, cg.height, bx, by)
+				cov: f32
+				if len(cg.rgba) > 0 {
+					x, y := int(math.floor(bx + 0.5)), int(math.floor(by + 0.5))
+					if x < 0 || y < 0 || x >= cg.width || y >= cg.height { continue }
+					p := cg.rgba[(y*cg.width + x)*4:][:4]
+					sr, sg_c, sb, cov = f32(p[0]), f32(p[1]), f32(p[2]), f32(p[3])/255
+				} else {
+					cov = sample_alpha_bilinear(cg.alpha, cg.width, cg.height, bx, by)
+				}
 				sa := cov * col_a
 				if sa <= 0 {
 					continue
