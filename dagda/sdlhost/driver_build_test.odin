@@ -3,6 +3,7 @@ package sdlhost
 
 import "core:os"
 import "core:path/filepath"
+import "core:sync"
 import "core:testing"
 import "dagda:dagda"
 
@@ -83,6 +84,7 @@ test_driver_build_flag_gating :: proc(t: ^testing.T) {
 @(test)
 test_driver_build_run_refuses_direct_options :: proc(t: ^testing.T) {
 	when !DRIVER_ENABLED {
+		sync.mutex_guard(&sdl_test_mu)
 		// Even when Run_Options is populated directly without parse_cli_args,
 		// run and run_multi refuse driver/control options before opening a
 		// window or creating any socket.

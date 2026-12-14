@@ -77,6 +77,7 @@ pi_layout :: proc(t: ^testing.T, h: ^Host) -> Styled_Text_Layout {
 test_paragraph_indent_wrapped_geometry_and_invalidation :: proc(t: ^testing.T) {
 	sync.mutex_guard(&sdl_test_mu)
 	if !sdl.Init({.VIDEO}) { return }
+	defer sdl.Quit()
 	f: PI_Field
 	// Long enough to wrap at 440pt wide with a 36pt indent.
 	f.text = "\u2022 Revenue grew strongly this quarter and kept growing across every region and segment we report"
@@ -112,6 +113,7 @@ test_paragraph_indent_wrapped_geometry_and_invalidation :: proc(t: ^testing.T) {
 test_paragraph_indent_index_reassignment :: proc(t: ^testing.T) {
 	sync.mutex_guard(&sdl_test_mu)
 	if !sdl.Init({.VIDEO}) { return }
+	defer sdl.Quit()
 	f: PI_Field
 	f.text = "Styled paragraph follows"
 	f.indents = {{id = 1, paragraph = 0, left = 36, first_line = 0}}
@@ -136,6 +138,7 @@ test_paragraph_indent_index_reassignment :: proc(t: ^testing.T) {
 test_paragraph_indent_rtl_mirrored :: proc(t: ^testing.T) {
 	sync.mutex_guard(&sdl_test_mu)
 	if !sdl.Init({.VIDEO}) { return }
+	defer sdl.Quit()
 	f: PI_Field
 	// Short, unwrapped RTL text with explicit right alignment: a stable
 	// proof that does not depend on which wrapped line is widest in a
