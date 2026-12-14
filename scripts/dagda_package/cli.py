@@ -15,6 +15,8 @@ def _common(p: argparse.ArgumentParser) -> None:
     p.add_argument("--out", default="dist", help="output directory (default: dist); must be new, empty, "
                    "or an earlier dagda-package output - nothing outside it is ever removed")
     p.add_argument("--version", help="override the manifest version, e.g. from a git tag")
+    p.add_argument("--update", action="store_true", help="also write this platform's update artifact and its "
+                   "update-<platform>.json fragment for update-manifest (docs/updates.md)")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -50,6 +52,39 @@ def main(argv: list[str] | None = None) -> int:
     cw = sub.add_parser("check-windows", help="check that a Windows app folder needs nothing but Windows")
     cw.add_argument("folder")
 
+    kg = sub.add_parser("update-keygen", help="make an Ed25519 key for signing update manifests")
+    kg.add_argument("--out", required=True, help="directory for update-signing-key.txt (kept secret, mode 600)")
+
+    um = sub.add_parser("update-manifest", help="merge update fragments into a signed update.json, "
+                        "with the artifacts, ready to upload")
+    um.add_argument("--manifest", required=True, help="the app's package.json (for its id and version)")
+    um.add_argument("--version", help="override the manifest version")
+    um.add_argument("--fragment", action="append", required=True,
+                    help="an update-<platform>.json written with --update (repeatable)")
+    um.add_argument("--base-url", help="https:// directory the files will be served from; "
+                    "default: URLs relative to update.json")
+    notes = um.add_mutually_exclusive_group()
+    notes.add_argument("--notes", default="", help="release notes shown by the app (at most 4096 bytes)")
+    notes.add_argument("--notes-file", help="read the release notes from a UTF-8 file")
+    um.add_argument("--key-file", help="update-signing-key.txt; default DAGDA_UPDATE_KEY (hex) or "
+                    "DAGDA_UPDATE_SIGN_COMMAND")
+    um.add_argument("--public-key", help="the public key the app ships (64 hex digits); checked against "
+                    "the signature, required with DAGDA_UPDATE_SIGN_COMMAND")
+    um.add_argument("--out", required=True, help="output directory: update.json, update.json.sig and artifacts")
+
+    uf = sub.add_parser("update-fragment", help="describe an artifact built without the platform "
+                        "commands as an update fragment")
+    uf.add_argument("--manifest", required=True, help="the app's package.json")
+    uf.add_argument("--version", help="override the manifest version")
+    uf.add_argument("--platform", required=True, help="e.g. linux-x86_64, macos-arm64, windows-x64")
+    uf.add_argument("--file", required=True, help="the artifact: AppImage, .app zip or installer")
+    uf.add_argument("--out", required=True, help="output directory for the artifact copy and fragment")
+
+    uv = sub.add_parser("update-verify", help="check a published update directory as an app would")
+    uv.add_argument("--dir", required=True, help="directory holding update.json and update.json.sig")
+    uv.add_argument("--public-key", required=True, help="the public key the app ships (64 hex digits)")
+    uv.add_argument("--app-id", help="require this app id")
+
     args = ap.parse_args(argv)
     try:
         if args.cmd == "check-windows":
@@ -70,18 +105,25 @@ def main(argv: list[str] | None = None) -> int:
             log(f"{args.folder}: every import is bundled or part of Windows")
             return 0
 
+        if args.cmd.startswith("update-"):
+            return _update_command(args)
+
         m = manifest_mod.load(args.manifest, args.version)
         binary = Path(args.binary).resolve()
+        if args.update and (getattr(args, "no_appimage", False) or getattr(args, "no_installer", False)):
+            raise PackagingError("--update needs the AppImage (Linux) or the installer (Windows); "
+                                 "drop --no-appimage / --no-installer")
         _require_host(args.cmd)
         out = prepare_out(Path(args.out))
+        result: dict = {}
         if args.cmd == "linux":
             from .linux import package
-            package(m, binary, out, appimage=not args.no_appimage,
+            result = package(m, binary, out, appimage=not args.no_appimage,
                     tools_dir=Path(args.tools_dir) if args.tools_dir else None)
         elif args.cmd == "macos":
             from .macos import package
             identity = args.sign_identity or env_value("DAGDA_MACOS_SIGN_IDENTITY") or "-"
-            package(m, binary, out, identity=identity,
+            result = package(m, binary, out, identity=identity,
                     keychain=args.keychain or env_value("DAGDA_MACOS_KEYCHAIN"),
                     timestamp=False if args.no_timestamp else None,
                     hardened_runtime=False if args.no_hardened_runtime else None,
@@ -90,12 +132,14 @@ def main(argv: list[str] | None = None) -> int:
                     notarize_profile=args.notary_profile or env_value("DAGDA_NOTARY_PROFILE"))
         elif args.cmd == "windows":
             from .windows import package
-            package(m, binary, out, dll_dirs=[Path(d) for d in args.dll_dir],
+            result = package(m, binary, out, dll_dirs=[Path(d) for d in args.dll_dir],
                     installer=not args.no_installer, iscc=args.iscc,
                     cert_sha1=args.sign_cert_sha1 or env_value("DAGDA_WINDOWS_SIGN_SHA1"),
                     sign_command_json=env_value("DAGDA_WINDOWS_SIGN_COMMAND"),
                     timestamp_url=args.timestamp_url or env_value("DAGDA_TIMESTAMP_URL"),
                     require_installer=args.require_installer)
+        if args.update:
+            _write_update(args.cmd, m, out, result)
     except PackagingError as e:
         print(f"dagda-package: error: {e}", file=sys.stderr)
         return 1
@@ -105,3 +149,50 @@ def main(argv: list[str] | None = None) -> int:
 def _require_host(target: str) -> None:
     if host_os() != target:
         raise PackagingError(f"packaging for {target} runs on {target} (this host is {host_os()})")
+
+
+def _write_update(target: str, m, out: Path, result: dict) -> None:
+    import os
+    from . import update
+    if target == "linux":
+        artifact = result.get("appimage")
+        platform = f"linux-{os.uname().machine}"
+    elif target == "macos":
+        artifact = update.make_app_zip(result["app"], m, out)
+        platform = f"macos-{os.uname().machine}"
+    else:
+        artifact = result.get("installer")
+        platform = "windows-x64"
+        if artifact is None:
+            raise PackagingError("--update needs the installer, but Inno Setup was not found; "
+                                 "install it or pass --iscc")
+    if artifact is None:
+        raise PackagingError(f"--update: no {target} update artifact was built")
+    update.write_fragment(m, out, platform, Path(artifact))
+
+
+def _update_command(args) -> int:
+    from . import update
+    if args.cmd == "update-keygen":
+        path, public = update.keygen(Path(args.out))
+        log(f"wrote {path} (keep it secret; it signs every update)")
+        print(f"public key: {public}")
+        print(f"build the app with: -define:DAGDA_UPDATE_PUBLIC_KEY={public}  (or put it in your Config.public_key)")
+        return 0
+    if args.cmd == "update-verify":
+        doc = update.verify_dir(Path(args.dir), args.public_key, args.app_id)
+        log(f"{args.dir}: signature and {len(doc.get('artifacts', []))} artifact(s) verified for "
+            f"{doc.get('id')} {doc.get('version')}")
+        return 0
+    m = manifest_mod.load(args.manifest, args.version)
+    out = prepare_out(Path(args.out))
+    if args.cmd == "update-fragment":
+        update.fragment_for_file(m, out, args.platform, Path(args.file))
+        return 0
+    notes = args.notes
+    if args.notes_file:
+        notes = Path(args.notes_file).read_text(encoding="utf-8")
+    update.publish(m.id, m.version, [Path(f) for f in args.fragment], out, notes=notes,
+                   base_url=args.base_url, key_file=Path(args.key_file) if args.key_file else None,
+                   public_key_hex=args.public_key)
+    return 0

@@ -1,0 +1,32 @@
+{
+  "$comment": "Packaging manifest for dagda-package; see docs/packaging.md. Paths are relative to this file.",
+  "id": "dev.dagda.Updates",
+  "name": "Dagda Updates",
+  "executable": "updates",
+  "version": "1.0.0",
+  "publisher": "Dagda contributors",
+  "summary": "Checks for, downloads and installs signed updates",
+  "icons": [
+    "../../assets/brand/app-icon/dagda-d-32.png",
+    "../../assets/brand/app-icon/dagda-d-128.png",
+    "../../assets/brand/app-icon/dagda-d-256.png",
+    "../../assets/brand/app-icon/dagda-d-512.png"
+  ],
+  "categories": [
+    "Utility"
+  ],
+  "document_types": [],
+  "opens_files": false,
+  "windows": {
+    "app_id": "{E0B91390-4D00-4E1B-83CB-A3A716A7FD42}"
+  },
+  "macos": {
+    "minimum_system_version": "13.0",
+    "category": "public.app-category.utilities"
+  },
+  "linux": {
+    "fonts": [
+      "auto"
+    ]
+  }
+}
