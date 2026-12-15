@@ -199,6 +199,11 @@ left as they are.
   (`~/.local`); `sudo PREFIX=/usr/local sh install.sh` for everyone.
 - Changing `id`, `windows.app_id` or the document UTIs breaks the upgrade
   path and file associations. Treat them as permanent.
+- **In-app updates.** `--update` also writes the platform's update artifact
+  (on macOS, a `.app.zip` beside the `.dmg`) and an
+  `update-<platform>.json` fragment; `update-manifest` signs a manifest an
+  app built with `dagda:dagda/update` checks, downloads and installs. See
+  [App updates](updates.md).
 
 ## 5. What CI proves
 

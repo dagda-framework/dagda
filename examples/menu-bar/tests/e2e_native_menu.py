@@ -193,9 +193,12 @@ def can_type(axc, app, what):
     another app (an IDE the person is typing in) in front of the test app;
     then the key checks are skipped, or fail with DAGDA_REQUIRE_FRONTMOST=1
     (set on CI, where nothing competes for focus)."""
-    _, r = ax(axc, "frontmost", str(app.proc.pid))
-    if r.get("frontmost") is True:
-        return True
+    # A fresh CI session can take a few seconds to hand focus to a new app.
+    for _ in range(8):
+        _, r = ax(axc, "frontmost", str(app.proc.pid))
+        if r.get("frontmost") is True:
+            return True
+        time.sleep(0.5)
     if r.get("pid"):
         reason = f"app not frontmost ({r.get('name') or 'pid ' + str(r.get('pid'))} is)"
     else:

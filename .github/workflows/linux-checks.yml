@@ -57,6 +57,8 @@ jobs:
           python3 tests/test-guards/check_test_guards.py
           ./scripts/odin.sh test tests/bidi-conformance -collection:dagda=.
           ./scripts/odin.sh test dagda/driver -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
+          # App updates (#353): manifest, signature, versions, the worker and the AppImage install.
+          ./scripts/odin.sh test dagda/update -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
           ./scripts/odin.sh test dagda/sdlhost -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
           # The whole host suite again in a development build with the
           # in-window inspector and source locations compiled in (#184).
@@ -71,6 +73,14 @@ jobs:
           ./scripts/odin.sh test examples/bullet-text -collection:dagda=.
           ./scripts/odin.sh test examples/paragraph-interleaving -collection:dagda=.
           ./scripts/odin.sh test examples/action-origin -collection:dagda=.
+
+      - name: Update end-to-end (#353)
+        env:
+          SDL_VIDEODRIVER: dummy
+          SDL_AUDIODRIVER: dummy
+        run: |
+          python3 tests/packaging/test_update_manifest.py
+          python3 examples/updates/tests/updates_e2e_test.py
 
       - name: Verify read-only driver inspection does not rebuild or redraw offscreen (#212)
         env:
@@ -890,6 +900,14 @@ jobs:
           SDL_VIDEODRIVER=dummy python3 examples/runner-parity/tests/e2e_runner_parity.py
           SDL_VIDEODRIVER=offscreen python3 examples/runner-parity/tests/e2e_runner_parity.py
 
+      - name: Run the OS credential store acceptance test (#351)
+        timeout-minutes: 5
+        env:
+          SDL_AUDIODRIVER: dummy
+        run: |
+          SDL_VIDEODRIVER=dummy python3 examples/credentials/tests/e2e_credentials.py
+          SDL_VIDEODRIVER=offscreen python3 examples/credentials/tests/e2e_credentials.py
+
   macos-arm64-checks:
     name: macOS ARM64 counter
     runs-on: macos-15
@@ -930,6 +948,7 @@ jobs:
           # Every dagda/ package with tests runs here too (#260).
           ./scripts/odin.sh test dagda -collection:dagda=.
           ./scripts/odin.sh test dagda/driver -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
+          ./scripts/odin.sh test dagda/update -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
           ./scripts/odin.sh test dagda/controls -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
           ./scripts/odin.sh test dagda/sdlhost -collection:dagda=.
           # The in-window inspector's tests (#184), in a development build.
@@ -1104,6 +1123,13 @@ jobs:
           SDL_VIDEODRIVER: dummy
           SDL_AUDIODRIVER: dummy
         run: python3 examples/runner-parity/tests/e2e_runner_parity.py
+
+      - name: Run the OS credential store acceptance test on macOS (#351)
+        timeout-minutes: 5
+        env:
+          SDL_VIDEODRIVER: dummy
+          SDL_AUDIODRIVER: dummy
+        run: python3 examples/credentials/tests/e2e_credentials.py
 
       - name: Upload the macOS accessibility evidence
         if: always()
@@ -1411,6 +1437,12 @@ jobs:
         run: |
           & ./scripts/odin.ps1 test dagda/driver "-collection:dagda=." "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true"
 
+      - name: Run the app update unit tests on Windows (#353)
+        shell: pwsh
+        timeout-minutes: 5
+        run: |
+          & ./scripts/odin.ps1 test dagda/update "-collection:dagda=." "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true"
+
       - name: Run the driver permissions acceptance test on Windows
         shell: pwsh
         timeout-minutes: 5
@@ -1423,6 +1455,22 @@ jobs:
           $env:LIB = "C:\vcpkg\installed\x64-windows\lib;$env:LIB"
           $env:PATH = "C:\vcpkg\installed\x64-windows\bin;$env:PATH"
           python examples/driver-permissions/tests/e2e_driver_permissions.py
+
+      - name: Run the OS credential store unit and acceptance tests on Windows (#351)
+        shell: pwsh
+        timeout-minutes: 5
+        env:
+          SDL_VIDEODRIVER: dummy
+          SDL_AUDIODRIVER: dummy
+        run: |
+          $pin = (Get-Content -Raw dagda.lock | ConvertFrom-Json).platforms.'windows-amd64'
+          $env:ODIN = (Resolve-Path ".tools/odin-$($pin.version)/odin.exe").Path
+          $env:LIB = "C:\vcpkg\installed\x64-windows\lib;$env:LIB"
+          $env:PATH = "C:\vcpkg\installed\x64-windows\bin;$env:PATH"
+          & ./scripts/odin.ps1 test dagda/sdlhost "-collection:dagda=." "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true" "-define:ODIN_TEST_NAMES=sdlhost.test_credential_invalid_arguments,sdlhost.test_credential_error_string_and_zeroing,sdlhost.test_credential_target_name_encoding,sdlhost.test_credential_platform_error_mapping,sdlhost.test_credential_roundtrip_set_get_overwrite_delete"
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          python examples/credentials/tests/e2e_credentials.py
+          if ($LASTEXITCODE -ne 0) { exit 1 }
 
   macos-native-ime:
     name: macOS native Japanese IME probe

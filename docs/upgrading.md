@@ -55,6 +55,46 @@ Run the opted-in app on macOS: its menus are in the system menu bar, and Help >
 Search finds a command. `DAGDA_NATIVE_MENU_TRACE=1` prints the installed
 menus. `python3 examples/menu-bar/tests/e2e_native_menu.py` checks them.
 
+## v0.18.0: app updates and `App.updater`
+
+### What changed
+
+App updates ([App updates](updates.md), #353) add a package,
+`dagda:dagda/update`, and append one field at the end of `sdlhost.App`:
+
+```odin
+// before
+sdlhost.App :: struct {
+	title, width, height, user_data, view, canvas, handle, ...,
+	key_tips, menu_access_keys, skin_report: ^Skin_Report,
+}
+// after
+sdlhost.App :: struct {
+	title, width, height, user_data, view, canvas, handle, ...,
+	key_tips, menu_access_keys, skin_report: ^Skin_Report,
+	updater: ^update.Updater,
+}
+```
+
+`nil`, the zero value, leaves the app as it was: nothing checks for
+updates, nothing is woken, and the window paints exactly as in v0.17.0.
+The driver gains two ops, `update` and `update-action`, which reply
+`Update_Unavailable` when `updater` is nil. `scripts/dagda-package.py`
+gains `--update` on the platform commands and the `update-keygen`,
+`update-manifest`, `update-fragment` and `update-verify` commands; its
+existing commands and outputs are unchanged without `--update`.
+
+### Fix
+
+Nothing, for apps that build `App` with named fields (the usual
+`sdlhost.App{title = ..., ...}`). A positional `App` literal must name its
+fields or append `, nil`.
+
+### Check
+
+Build with the pinned compiler and run
+`SDL_VIDEODRIVER=dummy ./scripts/odin.sh test dagda/sdlhost -collection:dagda=.`.
+
 ## v0.18.0: colour emoji in text
 
 Labels, editable fields, styled text and host menus automatically use the

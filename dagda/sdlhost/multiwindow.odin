@@ -294,6 +294,7 @@ multi_window_destroy :: proc(slot: ^Window_Slot) {
 	}
 
 	if h.rebuild.event_type != 0 {
+		host_updates_detach(h)
 		rebuild_mark_closing(h.rebuild)
 		rebuild_unregister(h.rebuild)
 		h.rebuild = {}
@@ -432,6 +433,7 @@ open_window :: proc(session: ^Window_Session, app: App) -> (id: Window_Id, handl
 	rebuild_handle_out := h.app.rebuild_handle
 
 	_ = host_present(h)
+	host_updates_attach(h)
 	closed_in_ready := false
 	if h.app.on_ready != nil {
 		multi_dispatch_enter(session)
@@ -978,6 +980,9 @@ multi_dispatch_sdl_event :: proc(session: ^Window_Session, ev: ^sdl.Event) {
 				active_dispatch_window_id = prev_wid
 			}
 			need_rebuild := wake.rebuild
+			if need_rebuild {
+				host_updates_pump(h)
+			}
 			if wake.fullscreen_requested {
 				if host_apply_fullscreen_request(h, wake.fullscreen_target, wake.fullscreen_display) {
 					need_rebuild = true
