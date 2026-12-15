@@ -9,6 +9,7 @@ sides are checked against the RFC 8032 test vectors, and the end-to-end test
 signs.
 """
 import base64
+from datetime import datetime, timedelta, timezone
 import hashlib
 import io
 import json
@@ -248,6 +249,183 @@ class CliTests(Fixture):
                                         str(self.tmp / "o"), "--update"])
             self.assertEqual(code, 1)
             self.assertIn("--update needs", err.getvalue())
+
+
+class ExpiryAndRotationTests(Fixture):
+    def setUp(self):
+        super().setUp()
+        self.key2_path, self.public2 = quiet(update.keygen, self.tmp / "keys2")
+        self.key3_path, self.public3 = quiet(update.keygen, self.tmp / "keys3")
+
+    def test_duration_and_rfc3339_parsing(self):
+        self.assertEqual(update.parse_duration("30d"), timedelta(days=30))
+        self.assertEqual(update.parse_duration("24h"), timedelta(hours=24))
+        self.assertEqual(update.parse_duration("15m"), timedelta(minutes=15))
+        self.assertEqual(update.parse_duration("60s"), timedelta(seconds=60))
+        self.assertEqual(update.parse_duration("0s", allow_zero=True), timedelta(0))
+        for bad in ("", "0d", "-5h", "30", "1y", "abc"):
+            with self.assertRaises(PackagingError):
+                update.parse_duration(bad)
+
+        dt_z = update.parse_rfc3339("2027-06-01T12:30:00Z")
+        dt_off = update.parse_rfc3339("2027-06-01T14:30:00+02:00")
+        self.assertEqual(dt_z, dt_off)
+        self.assertEqual(update.format_rfc3339(dt_off), "2027-06-01T12:30:00Z")
+        for bad in ("2027-06-01", "2027-06-01T12:30:00", "2025-02-29T00:00:00Z", "2027-06-01T12:30:00+25:00"):
+            with self.assertRaises(PackagingError):
+                update.parse_rfc3339(bad)
+
+    def test_publish_default_expiry_max_age_explicit_and_legacy(self):
+        fixed_now = datetime(2027, 6, 1, 12, 0, 0, tzinfo=timezone.utc)
+        frag = self.fragment()
+
+        # Default: 30 days from now.
+        out_def = prepare_out(self.tmp / "site-default")
+        quiet(update.publish, self.m.id, "1.1.0", [frag], out_def, key_file=self.key_path, now=fixed_now)
+        doc_def = json.loads((out_def / "update.json").read_text())
+        self.assertEqual(doc_def["expires"], "2027-07-01T12:00:00Z")
+
+        # --max-age 72h.
+        out_age = prepare_out(self.tmp / "site-age")
+        quiet(update.publish, self.m.id, "1.1.0", [frag], out_age, key_file=self.key_path,
+              max_age="72h", now=fixed_now)
+        doc_age = json.loads((out_age / "update.json").read_text())
+        self.assertEqual(doc_age["expires"], "2027-06-04T12:00:00Z")
+
+        # Explicit --expires normalized to UTC.
+        out_exp = prepare_out(self.tmp / "site-exp")
+        quiet(update.publish, self.m.id, "1.1.0", [frag], out_exp, key_file=self.key_path,
+              expires="2027-06-15T14:00:00+02:00", now=fixed_now)
+        doc_exp = json.loads((out_exp / "update.json").read_text())
+        self.assertEqual(doc_exp["expires"], "2027-06-15T12:00:00Z")
+
+        # Legacy --no-expiry omits "expires"; verify_dir refuses by default, accepts with allow_no_expiry.
+        out_leg = prepare_out(self.tmp / "site-legacy")
+        quiet(update.publish, self.m.id, "1.1.0", [frag], out_leg, key_file=self.key_path,
+              no_expiry=True, now=fixed_now)
+        doc_leg = json.loads((out_leg / "update.json").read_text())
+        self.assertNotIn("expires", doc_leg)
+        with self.assertRaisesRegex(PackagingError, 'no "expires"'):
+            quiet(update.verify_dir, out_leg, self.public, now=fixed_now)
+        quiet(update.verify_dir, out_leg, self.public, allow_no_expiry=True, now=fixed_now)
+
+        # Combining expiry options is refused.
+        with self.assertRaises(PackagingError):
+            update.resolve_expires(expires="2027-07-01T00:00:00Z", max_age="30d")
+
+    def test_verify_expiry_and_clock_tolerance(self):
+        fixed_now = datetime(2027, 6, 1, 12, 0, 0, tzinfo=timezone.utc)
+        out = prepare_out(self.tmp / "site-exp-check")
+        frag = self.fragment()
+        quiet(update.publish, self.m.id, "1.1.0", [frag], out, key_file=self.key_path,
+              expires="2027-06-01T12:00:00Z", now=fixed_now)
+
+        # Within default 24 h clock tolerance -> accepted.
+        quiet(update.verify_dir, out, self.public, now=fixed_now + timedelta(hours=24))
+        # Past default 24 h clock tolerance -> refused.
+        with self.assertRaisesRegex(PackagingError, "expired"):
+            quiet(update.verify_dir, out, self.public, now=fixed_now + timedelta(hours=24, seconds=1))
+        # Even with allow_no_expiry=True, an expired timestamp is still refused.
+        with self.assertRaisesRegex(PackagingError, "expired"):
+            quiet(update.verify_dir, out, self.public, allow_no_expiry=True,
+                  now=fixed_now + timedelta(hours=25))
+        # Custom clock tolerance 0s.
+        quiet(update.verify_dir, out, self.public, clock_tolerance=timedelta(0), now=fixed_now)
+        with self.assertRaisesRegex(PackagingError, "expired"):
+            quiet(update.verify_dir, out, self.public, clock_tolerance=timedelta(0),
+                  now=fixed_now + timedelta(seconds=1))
+
+        # Tampering with expires breaks the signature.
+        raw = (out / "update.json").read_bytes()
+        (out / "update.json").write_bytes(raw.replace(b"2027-06-01T12:00:00Z", b"2029-06-01T12:00:00Z"))
+        with self.assertRaisesRegex(PackagingError, "signature"):
+            quiet(update.verify_dir, out, self.public, now=fixed_now)
+
+    def test_next_key_publish_verify_and_refusals(self):
+        fixed_now = datetime(2027, 6, 1, 12, 0, 0, tzinfo=timezone.utc)
+        frag = self.fragment()
+
+        # Publishing with --next-key equal to signing key is refused.
+        out_bad = prepare_out(self.tmp / "site-self-key")
+        with self.assertRaisesRegex(PackagingError, "must differ"):
+            quiet(update.publish, self.m.id, "1.1.0", [frag], out_bad, key_file=self.key_path,
+                  next_key=self.public, now=fixed_now)
+
+        # Small-order / invalid public key is refused.
+        small_order = "01" + "00" * 31
+        with self.assertRaisesRegex(PackagingError, "not a valid Ed25519"):
+            quiet(update.publish, self.m.id, "1.1.0", [frag], out_bad, key_file=self.key_path,
+                  next_key=small_order, now=fixed_now)
+
+        # Valid transition manifest: signed by K1, announces next_key=K2.
+        out_tr = prepare_out(self.tmp / "site-transition")
+        quiet(update.publish, self.m.id, "1.1.0", [frag], out_tr, key_file=self.key_path,
+              next_key=self.public2, max_age="30d", now=fixed_now)
+        doc = quiet(update.verify_dir, out_tr, self.public, "dev.dagda.Updates", now=fixed_now)
+        self.assertEqual(doc["next_key"], self.public2)
+
+        # Tampering with next_key breaks signature.
+        raw = (out_tr / "update.json").read_bytes()
+        (out_tr / "update.json").write_bytes(raw.replace(self.public2.encode(), self.public3.encode()))
+        with self.assertRaisesRegex(PackagingError, "signature"):
+            quiet(update.verify_dir, out_tr, self.public, now=fixed_now)
+
+        # Cutover manifest: signed by K2. Accepted when verifying with --public-key K1 --next-key K2,
+        # or directly with --public-key K2, and refused with --public-key K1 alone.
+        out_cut = prepare_out(self.tmp / "site-cutover")
+        quiet(update.publish, self.m.id, "1.1.0", [frag], out_cut, key_file=self.key2_path,
+              public_key_hex=self.public2, max_age="30d", now=fixed_now)
+        with self.assertRaisesRegex(PackagingError, "signature"):
+            quiet(update.verify_dir, out_cut, self.public, now=fixed_now)
+        quiet(update.verify_dir, out_cut, self.public, next_key_hex=self.public2, now=fixed_now)
+        quiet(update.verify_dir, out_cut, self.public2, now=fixed_now)
+
+    def test_cli_expiry_and_next_key_flags(self):
+        from contextlib import redirect_stderr
+        frag = self.fragment()
+        site = self.tmp / "cli-site"
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(cli.main([
+                "update-manifest", "--manifest", str(PACKAGE), "--version", "1.1.0",
+                "--fragment", str(frag), "--expires", "2027-07-01T00:00:00Z",
+                "--next-key", self.public2, "--key-file", str(self.key_path),
+                "--public-key", self.public, "--out", str(site),
+            ]), 0)
+            self.assertEqual(cli.main([
+                "update-verify", "--dir", str(site), "--public-key", self.public,
+                "--app-id", "dev.dagda.Updates", "--now", "2027-06-15T00:00:00Z",
+            ]), 0)
+            # Within 24h tolerance passes; past 24h fails cleanly with exit 1.
+            self.assertEqual(cli.main([
+                "update-verify", "--dir", str(site), "--public-key", self.public,
+                "--now", "2027-07-02T00:00:00Z", "--clock-tolerance", "24h",
+            ]), 0)
+            err = io.StringIO()
+            with redirect_stderr(err):
+                self.assertEqual(cli.main([
+                    "update-verify", "--dir", str(site), "--public-key", self.public,
+                    "--now", "2027-07-02T00:00:01Z", "--clock-tolerance", "24h",
+                ]), 1)
+            self.assertIn("expired", err.getvalue())
+
+        # Legacy --no-expiry via CLI.
+        site_leg = self.tmp / "cli-legacy"
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(cli.main([
+                "update-manifest", "--manifest", str(PACKAGE), "--version", "1.1.0",
+                "--fragment", str(frag), "--no-expiry",
+                "--key-file", str(self.key_path), "--out", str(site_leg),
+            ]), 0)
+            err = io.StringIO()
+            with redirect_stderr(err):
+                self.assertEqual(cli.main([
+                    "update-verify", "--dir", str(site_leg), "--public-key", self.public,
+                ]), 1)
+            self.assertIn("no \"expires\"", err.getvalue())
+            self.assertEqual(cli.main([
+                "update-verify", "--dir", str(site_leg), "--public-key", self.public,
+                "--allow-no-expiry",
+            ]), 0)
 
 
 if __name__ == "__main__":

@@ -82,8 +82,9 @@ Every action returns false when it is not allowed, and does nothing.
 | `Not_Configured` | A `Config` field is missing or invalid (`detail` says which). Set at `init`; nothing else works. |
 | `Network` | The download tool failed: offline, DNS, TLS, HTTP 4xx/5xx. `detail` has the tool's message. |
 | `Too_Large` | More bytes arrived than allowed (manifest: `max_manifest_bytes`; artifact: its signed size). |
-| `Bad_Signature` | The manifest's signature does not verify with the app's key. Nothing in it was read. |
-| `Bad_Manifest`, `Wrong_App`, `No_Artifact`, `Bad_Url` | The manifest verified, but is malformed, is for another app id, has nothing for this platform, or names a URL the policy refuses. |
+| `Bad_Signature` | The manifest's signature does not verify with a trusted key (or the saved key-rotation state is corrupted). Nothing in the manifest was read. |
+| `Bad_Manifest`, `Wrong_App`, `No_Artifact`, `Bad_Url` | The manifest verified, but is malformed (including missing `"expires"` when `allow_no_expiry` is false, invalid `"expires"`/`"next_key"`, or `"next_key"` equal to the signing key), is for another app id, has nothing for this platform, or names a URL the policy refuses. |
+| `Manifest_Expired` | The manifest's signed `"expires"` timestamp has passed beyond `Config.clock_tolerance` (default 24 hours). |
 | `Size_Mismatch`, `Checksum_Mismatch` | The download differs from the signed manifest. It is deleted. |
 | `Not_Installable` | This copy cannot update itself (see [Install](#install)); `detail` says what to do. |
 | `Install_Failed` | The new version could not be put in place; the old one is unchanged. |
@@ -109,6 +110,8 @@ borrowed arrays.
   "id": "com.example.MyApp",
   "version": "1.1.0",
   "notes": "Faster start-up.",
+  "expires": "2027-01-15T00:00:00Z",
+  "next_key": "<64 hex digits, optional — present only during key rotation>",
   "artifacts": [
     {"platform": "linux-x86_64", "kind": "appimage", "url": "my-app-1.1.0-x86_64.AppImage", "size": 41234567, "sha256": "…"},
     {"platform": "macos-arm64", "kind": "app-zip", "url": "my-app-1.1.0-macos-arm64.app.zip", "size": 9876543, "sha256": "…"},
@@ -122,10 +125,122 @@ borrowed arrays.
   before the JSON is parsed.
 - `id` must equal `Config.app_id`, so a manifest signed for one app is
   refused by another app that happens to share a key.
+- `expires` is an RFC 3339 timestamp inside the signed payload (never in an
+  HTTP header or sidecar file). Tampering with `expires` invalidates the
+  signature.
+- `next_key` is optional; when present, it is a 64-hex-digit Ed25519 public
+  key inside the signed payload announcing an upcoming signing-key rotation.
 - `url` is relative to `update.json` or an absolute `https://` URL.
 - `notes` is at most 4096 bytes.
 - Each artifact's `size` and `sha256` are covered by the signature, so the
   artifact needs no signature of its own.
+
+## Expiry and clock tolerance
+
+Without an expiry date, an attacker who controls a mirror or network path
+can replay an old signed manifest indefinitely so installed copies never
+learn about a newer release (#372).
+
+- **Signed expiry:** `dagda-package.py update-manifest` writes `"expires"`
+  30 days from signing time by default (`--max-age 30d`). Set a different
+  lifetime with `--max-age <duration>` (e.g. `14d`, `72h`) or a fixed UTC
+  timestamp with `--expires <RFC3339>`.
+- **Default policy (fail safe):** `Updater` refuses manifests that omit
+  `"expires"` (`Error.Bad_Manifest`), because accepting unexpiring manifests
+  by default would let an attacker replay any pre-v0.18.0 manifest forever.
+  Legacy manifests without `"expires"` remain parseable by `parse_manifest`
+  and verifiable with `update-verify --allow-no-expiry`; an app that must
+  keep reading legacy manifests during a migration window can opt in with
+  `Config.allow_no_expiry = true` (which still enforces `"expires"` whenever
+  the field is present).
+- **Clock tolerance (24 hours):** A manifest is refused with
+  `Error.Manifest_Expired` when the local clock is more than
+  `Config.clock_tolerance` past `"expires"` (default `DEFAULT_CLOCK_TOLERANCE`
+  = 24 hours; override in `Config.clock_tolerance` or `--clock-tolerance`).
+  24 hours covers common desktop clock skew — dual-boot Windows/Linux
+  local-vs-UTC BIOS clock mismatches (up to ±14 hours across timezones) and
+  laptops waking from hibernation before NTP catches up — while keeping the
+  replay window small relative to a normal 14–30 day manifest lifetime.
+
+## Signing-key rotation
+
+A publisher can rotate the update signing key from `K1` (compiled into the
+app) to a new key `K2` without shipping a new app binary first (#372):
+
+1. **Generate `K2`:** `dagda-package.py update-keygen --out ~/.config/my-app-release-v2`
+   (protect `K2` with the same mode `600` / offline discipline as `K1`).
+2. **Announce `K2` (transition window):** Publish manifests signed with `K1`
+   and `--next-key <K2>` (even re-signing the current version's manifest works,
+   because key rotation is accepted on any valid, unexpired manifest with
+   `version >= current_version`). When an app verifies such a manifest, it
+   persists `{base_key: K1, active_key: K1, next_key: K2}` atomically
+   (mode `0600`) to `update-keys.json` in its app data directory:
+   - macOS: `~/Library/Application Support/<app_id>/update/update-keys.json`
+   - Linux: `$XDG_DATA_HOME/<app_id>/update/update-keys.json` (else `~/.local/share/<app_id>/update/update-keys.json`)
+   - Windows: `%LOCALAPPDATA%\<app_id>\update\update-keys.json`
+   - Override with `Config.state_dir` (tests must point `state_dir` at a
+     temporary directory).
+3. **During the transition:** Apps trust **both** `K1` and `K2`. Replaying an
+   earlier unexpired `K1`-signed manifest without `next_key` never clears the
+   persisted `K2`.
+4. **Cut over to `K2`:** Once active installs have had time to check in during
+   the transition window, stop passing `--next-key` and sign manifests with
+   `K2`. The first time an app verifies a valid, unexpired manifest for
+   `version >= current_version` signed by `K2`, it promotes `active_key = K2`,
+   persists `{base_key: K1, active_key: K2}`, and **refuses `K1` from then on**
+   (`Error.Bad_Signature`) — including across restarts of older binaries whose
+   compiled-in key is still `K1`.
+5. **Ship `K2` in the next build:** Build subsequent releases with
+   `-define:DAGDA_UPDATE_PUBLIC_KEY=<K2>` so fresh installs start directly on
+   `K2`. (If a binary compiled with `K2` starts on a machine whose persisted
+   `active_key` is already `K2`, it keeps any staged `next_key` for a further
+   rotation `K2 -> K3`.)
+
+### Threat model
+
+- **Network, mirror and CDN replay:** Bounded by `"expires"` + 24 h clock
+  tolerance. Legacy manifests without `"expires"` are refused by default.
+  Older versions (`version < current_version`) are never offered and never
+  modify key state.
+- **Tampered `expires` or `next_key`:** Both fields are inside `update.json`,
+  whose exact bytes are verified under Ed25519 before JSON parsing. Any edit
+  fails with `Bad_Signature` before the manifest is read.
+- **Cross-app key reuse:** `id == Config.app_id` is checked before accepting
+  an offer or applying key rotation (`Wrong_App`).
+- **Compromise of a retired key (`K1` after cutover):** Once an install has
+  verified a manifest signed by `K2`, `K1` is dropped from its trusted set
+  and permanently refused. A subsequent leak of `K1` cannot forge updates for
+  transitioned installs. Installs that were offline for the entire transition
+  never learned `K2`; they refuse `K2`-signed manifests and require a manual
+  download of a build compiled with `K2`.
+- **Compromise of the current active key (`K1` before cutover, or staged `K2`):**
+  Single-key Ed25519 trust cannot prevent an attacker holding a currently
+  trusted secret key from signing valid manifests — including announcing an
+  attacker-controlled `next_key` and cutting over to it. If a current key
+  leaks:
+  1. Immediately stop serving compromised manifests and, if you still control
+     the update host and the attacker has not cut users over, rotate to a new
+     key `K_new` and cut over quickly.
+  2. For full recovery (or if an attacker could serve manifests signed by the
+     leaked key), ship an out-of-band release (website or app store) compiled
+     with a fresh `Config.public_key = K_recovery`. Because persisted key
+     state is anchored to `base_key`, a binary whose compiled-in key matches
+     neither `base_key` nor `active_key` discards the old persisted state and
+     trusts only `K_recovery`.
+  3. On macOS, keep a real Developer ID signing identity; the installer checks
+     `codesign --verify --deep --strict`, bundle identifier and version before
+     swapping bundles.
+- **Corrupted local key state:** `update-keys.json` is written atomically
+  via temp file + rename. If an existing `update-keys.json` is unreadable or
+  malformed, the updater fails closed (`Bad_Signature`) rather than silently
+  reverting to the compiled-in key. Local-user tampering with the app data
+  directory is out of scope because an attacker with write access to the
+  user's profile already runs with the user's privileges and can modify the
+  installed app directly.
+- **Slow local clock:** Because Dagda does not contact an external time
+  authority, a client whose clock is far behind real UTC accepts an expired
+  manifest until its clock catches up. Version precedence (`is_newer`) still
+  prevents downgrades.
 
 ### Transport
 
@@ -202,9 +317,16 @@ python3 "$DAGDA/scripts/dagda-package.py" update-manifest --manifest package.jso
 python3 "$DAGDA/scripts/dagda-package.py" update-verify --dir release-1.1.0 --public-key 3f2c… --app-id com.example.MyApp
 ```
 
-`update-manifest` refuses fragments for another app id or version, refuses
-an artifact that changed after its fragment was written, signs, and checks
-the signature against `--public-key`. Upload the contents of
+`update-manifest` writes `"expires"` 30 days ahead by default (`--max-age 30d`;
+override with `--max-age <duration>`, `--expires <RFC3339>`, or `--no-expiry`),
+and accepts `--next-key <64 hex>` during a key rotation. It refuses fragments
+for another app id or version, refuses an artifact that changed after its
+fragment was written, refuses `--next-key` equal to the signing key, signs,
+and checks the signature against `--public-key`. `update-verify` checks the
+signature (accepting `--next-key` during a transition), `"expires"` (with
+`--clock-tolerance`, default `24h`, or `--allow-no-expiry` for legacy
+manifests), `"next_key"` when present, and every local artifact's size and
+SHA-256. Upload the contents of
 `release-1.1.0/` (`update.json`, `update.json.sig` and the artifacts; the
 `.dagda-package-out` marker can stay behind), with `update.json` and its
 `.sig` last, so no client sees a manifest whose artifacts are not there
@@ -244,22 +366,31 @@ does both.
 ## What is checked
 
 - `dagda/update` unit tests: Semantic Versioning precedence, the URL
-  policy, the RFC 8032 test vector, manifest parsing and every refusal, and
-  the state machine against a fake server (bad signature, wrong key,
-  tampered artifact, size mismatch, too large, network error, not
-  installable). On Linux, an AppImage replacement.
+  policy, the RFC 8032 test vector, strict RFC 3339 expiry parsing, manifest
+  parsing and every refusal, clock tolerance (default 24 h and custom),
+  legacy `allow_no_expiry` opt-in, signing-key rotation (old and new keys
+  during transition, persistence across restarts, old key refused after
+  cutover, chained rotations, recovery build, corrupted key state, tampered
+  `expires`/`next_key`), and the state machine against a fake server (bad
+  signature, wrong key, tampered artifact, size mismatch, too large, network
+  error, not installable). On Linux, an AppImage replacement.
 - `dagda/sdlhost` tests: the driver ops, the host-thread callback, and the
   wake through the rebuild handle.
 - [`tests/packaging/test_update_manifest.py`](../tests/packaging/test_update_manifest.py),
   on Linux, macOS and Windows: Ed25519 against the RFC 8032 vectors,
-  keys, fragments, manifests, signing (key file and sign command), and
-  `update-verify`.
+  keys, fragments, manifests, expiry (`--expires`, `--max-age`, `--no-expiry`,
+  `--clock-tolerance`, `--allow-no-expiry`), key rotation (`--next-key`),
+  signing (key file and sign command), and `update-verify`.
 - [`examples/updates/tests/updates_e2e_test.py`](../examples/updates/tests/updates_e2e_test.py),
   on macOS and Linux: everything in a temporary folder against a server on
   127.0.0.1. A manifest changed after signing is refused (and no artifact is
-  requested), an artifact changed after signing is refused after download
-  with the installed copy unchanged, and the real release downloads,
-  installs, exits 0 and comes back as the new version on the same socket.
+  requested), an expired manifest is refused with `manifest_expired`, an
+  unannounced key is refused, a `K1 -> K2` rotation is announced and
+  persisted, cutover to `K2` drops `K1` and refuses `K1` afterwards (including
+  across relaunch), an artifact changed after signing is refused after
+  download with the installed copy unchanged, and the real `K2`-signed release
+  downloads, installs, exits 0 and comes back as the new version on the same
+  socket.
 
 **Not checked by CI:** the Windows install (the installer helper is
 written and compiles, but no CI job runs a silent upgrade through it yet),

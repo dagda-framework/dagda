@@ -6,6 +6,7 @@ import "core:os"
 import "core:strings"
 import "core:sync"
 import "core:thread"
+import "core:time"
 
 // Package update checks for, downloads, verifies and installs new versions
 // of a Dagda app (#353, docs/updates.md). The app shows its own "update
@@ -54,6 +55,7 @@ Error :: enum u8 {
 	Not_Installable,   // this copy cannot update itself (Status.detail says why)
 	Install_Failed,    // replacing the installed copy failed; the old one is kept
 	Cancelled,         // cancel() stopped the download
+	Manifest_Expired,  // the manifest's signed "expires" timestamp has passed (beyond clock_tolerance)
 }
 
 // Status is a snapshot for the host thread. Its strings stay valid until the
@@ -114,6 +116,20 @@ Config :: struct {
 	// nil means platform_fetch (fetch.odin).
 	fetch:               Fetch_Proc,
 	fetch_data:          rawptr,
+	// Maximum amount the local clock may be ahead of a manifest's signed
+	// "expires" timestamp before refusing it. 0 means DEFAULT_CLOCK_TOLERANCE (24 h).
+	clock_tolerance:     time.Duration,
+	// Allow signed manifests that omit "expires" (pre-#372 legacy manifests).
+	// Default false: manifests without "expires" are refused to prevent
+	// indefinite replay of old signed manifests.
+	allow_no_expiry:     bool,
+	// Directory where persistent signing-key rotation state (update-keys.json)
+	// is stored. "" means <user_data_dir>/<app_id>/update. Tests should point
+	// this at a temporary directory.
+	state_dir:           string,
+	// Current UTC wall-clock time source; nil means time.now(). For tests.
+	now:                 Now_Proc,
+	now_data:            rawptr,
 }
 
 DEFAULT_MAX_MANIFEST_BYTES :: 256 * 1024
@@ -192,6 +208,8 @@ init :: proc(u: ^Updater, config: Config, allocator := context.allocator) {
 		u.config_error = "no app id"
 	case len(config.current_version) > MAX_VERSION_BYTES:
 		u.config_error = "the current version is too long"
+	case config.clock_tolerance < 0:
+		u.config_error = "clock_tolerance cannot be negative"
 	case:
 		if _, ok := parse_version(config.current_version); !ok {
 			u.config_error = "the current version is not MAJOR.MINOR.PATCH[-PRERELEASE]"
@@ -363,6 +381,7 @@ error_name :: proc(e: Error) -> string {
 	case .Not_Installable:   return "not_installable"
 	case .Install_Failed:    return "install_failed"
 	case .Cancelled:         return "cancelled"
+	case .Manifest_Expired:  return "manifest_expired"
 	}
 	return "unknown"
 }
@@ -541,6 +560,22 @@ fetch_error :: proc(r: Fetch_Result) -> Error {
 }
 
 @(private)
+effective_clock_tolerance :: proc(u: ^Updater) -> time.Duration {
+	if u.config.clock_tolerance > 0 {
+		return u.config.clock_tolerance
+	}
+	return DEFAULT_CLOCK_TOLERANCE
+}
+
+@(private)
+current_time :: proc(u: ^Updater) -> time.Time {
+	if u.config.now != nil {
+		return u.config.now(u.config.now_data)
+	}
+	return time.now()
+}
+
+@(private)
 run_check :: proc(u: ^Updater) {
 	if !ensure_work_dir(u) {
 		finish(u, .Failed, .Network, "cannot create the download directory")
@@ -567,8 +602,15 @@ run_check :: proc(u: ^Updater) {
 		finish(u, .Failed, .Network, "cannot read the downloaded manifest")
 		return
 	}
-	if !verify_signature(u.public_key, manifest, sig) {
-		finish(u, .Failed, .Bad_Signature, "the manifest signature does not match the app's public key")
+	state_path, has_state_path := key_state_path(u.config, context.temp_allocator)
+	ks, ks_err, ks_detail := load_key_state(has_state_path ? state_path : "", u.public_key)
+	if ks_err != .None {
+		finish(u, .Failed, ks_err, ks_detail)
+		return
+	}
+	used_next, sig_ok := verify_with_keys(ks, manifest, sig)
+	if !sig_ok {
+		finish(u, .Failed, .Bad_Signature, "the manifest signature does not match a trusted public key")
 		return
 	}
 	max_artifact := u.config.max_artifact_bytes > 0 ? u.config.max_artifact_bytes : DEFAULT_MAX_ARTIFACT_BYTES
@@ -586,7 +628,35 @@ run_check :: proc(u: ^Updater) {
 		finish(u, .Failed, err, detail)
 		return
 	}
-	newer := is_newer(offer.version, u.config.current_version)
+	signing_key := used_next ? ks.next_key : ks.active_key
+	if offer.has_next_key && offer.next_key == signing_key {
+		offer_destroy(&offer, u.allocator)
+		finish(u, .Failed, .Bad_Manifest, "manifest \"next_key\" must differ from the signing key")
+		return
+	}
+	exp_err, exp_detail := check_expiry(
+		offer.expires,
+		offer.has_expires,
+		current_time(u),
+		effective_clock_tolerance(u),
+		u.config.allow_no_expiry,
+	)
+	if exp_err != .None {
+		offer_destroy(&offer, u.allocator)
+		finish(u, .Failed, exp_err, exp_detail)
+		return
+	}
+	offer_ver, o_ok := parse_version(offer.version)
+	cur_ver, c_ok := parse_version(u.config.current_version)
+	cmp := (o_ok && c_ok) ? compare_versions(offer_ver, cur_ver) : -1
+	if cmp >= 0 && apply_key_rotation(&ks, used_next, offer.next_key, offer.has_next_key) {
+		if !has_state_path || !save_key_state(state_path, ks) {
+			offer_destroy(&offer, u.allocator)
+			finish(u, .Failed, .Install_Failed, "cannot save update key state")
+			return
+		}
+	}
+	newer := cmp > 0
 	sync.mutex_lock(&u.mu)
 	if newer {
 		u.offer = offer

@@ -140,10 +140,15 @@ main :: proc() {
 		_ = os.write_entire_file(pid_file, transmute([]u8)fmt.tprintf("%d\n", os.get_pid()))
 	}
 	manifest_url := MANIFEST_URL
+	state_dir := ""
 	when ALLOW_HTTP_LOOPBACK {
-		// Test builds only: the e2e test's local server picks its port at run time.
+		// Test builds only: the e2e test's local server picks its port at run time,
+		// and its persistent key-rotation state stays inside the test temp dir.
 		if url, has := os.lookup_env("DAGDA_UPDATES_EXAMPLE_URL", context.allocator); has && len(url) > 0 {
 			manifest_url = url
+		}
+		if dir, has := os.lookup_env("DAGDA_UPDATES_EXAMPLE_STATE_DIR", context.allocator); has && len(dir) > 0 {
+			state_dir = dir
 		}
 	}
 	a := new(App)
@@ -156,6 +161,7 @@ main :: proc() {
 		allow_http_loopback = ALLOW_HTTP_LOOPBACK,
 		on_change           = app_update_changed,
 		user_data           = a,
+		state_dir           = state_dir,
 	})
 	defer update.destroy(&a.updater)
 	app := sdlhost.App{

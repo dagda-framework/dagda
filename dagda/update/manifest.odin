@@ -6,6 +6,7 @@ import "core:encoding/base64"
 import "core:encoding/json"
 import "core:strconv"
 import "core:strings"
+import "core:time"
 
 // The update manifest (format 1), served at Config.manifest_url, with its
 // Ed25519 signature at Config.signature_url (default: manifest_url + ".sig").
@@ -86,12 +87,16 @@ platform_kind :: proc(platform: string) -> string {
 // strings are owned by whoever called parse_manifest (offer_destroy frees
 // them).
 Offer :: struct {
-	version: string,
-	notes:   string,
-	kind:    string,
-	url:     string, // absolute, already checked against the URL policy
-	size:    i64,
-	sha256:  [32]u8,
+	version:      string,
+	notes:        string,
+	kind:         string,
+	url:          string, // absolute, already checked against the URL policy
+	size:         i64,
+	sha256:       [32]u8,
+	expires:      time.Time,
+	has_expires:  bool,
+	next_key:     [32]u8,
+	has_next_key: bool,
 }
 
 offer_destroy :: proc(o: ^Offer, allocator := context.allocator) {
@@ -216,6 +221,34 @@ parse_manifest :: proc(
 		}
 		notes = s
 	}
+	expires: time.Time
+	has_expires := false
+	if raw_expires, present := root["expires"]; present {
+		s, is_str := raw_expires.(json.String)
+		if !is_str {
+			return {}, .Bad_Manifest, "manifest \"expires\" must be an RFC 3339 timestamp string"
+		}
+		parsed_exp, exp_ok := parse_rfc3339(s)
+		if !exp_ok {
+			return {}, .Bad_Manifest, "manifest \"expires\" is not a valid RFC 3339 timestamp"
+		}
+		expires = parsed_exp
+		has_expires = true
+	}
+	next_key: [32]u8
+	has_next_key := false
+	if raw_next, present := root["next_key"]; present {
+		s, is_str := raw_next.(json.String)
+		if !is_str {
+			return {}, .Bad_Manifest, "manifest \"next_key\" must be a 64-hex-digit Ed25519 public key"
+		}
+		nk, nk_ok := parse_public_key(s)
+		if !nk_ok || !valid_public_key(nk) {
+			return {}, .Bad_Manifest, "manifest \"next_key\" is not a valid Ed25519 public key"
+		}
+		next_key = nk
+		has_next_key = true
+	}
 	artifacts, has_artifacts := root["artifacts"].(json.Array)
 	if !has_artifacts {
 		return {}, .Bad_Manifest, "manifest has no \"artifacts\" list"
@@ -261,12 +294,16 @@ parse_manifest :: proc(
 			return {}, .Bad_Url, "the artifact \"url\" is not https"
 		}
 		offer = Offer {
-			version = strings.clone(version, allocator),
-			notes   = strings.clone(notes, allocator),
-			kind    = strings.clone(kind, allocator),
-			url     = strings.clone(resolved, allocator),
-			size    = i64(size),
-			sha256  = digest,
+			version      = strings.clone(version, allocator),
+			notes        = strings.clone(notes, allocator),
+			kind         = strings.clone(kind, allocator),
+			url          = strings.clone(resolved, allocator),
+			size         = i64(size),
+			sha256       = digest,
+			expires      = expires,
+			has_expires  = has_expires,
+			next_key     = next_key,
+			has_next_key = has_next_key,
 		}
 		return offer, .None, ""
 	}

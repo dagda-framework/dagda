@@ -4,6 +4,70 @@ Changes between releases that can stop an existing app from compiling or
 change what it receives. Each section says what changed, how to fix your
 code and how to check the fix.
 
+## v0.18.0: update manifest expiry and signing-key rotation (#372)
+
+### What changed
+
+Signed update manifests ([App updates](updates.md), #372) now support a
+signed `"expires"` RFC 3339 timestamp and an optional signed `"next_key"`
+public key for key rotation. One enum value was appended to `update.Error`,
+five fields were appended to `update.Config`, and four fields were appended
+to `update.Offer`:
+
+```odin
+// before
+update.Error :: enum u8 { /* ..., */ Install_Failed, Cancelled }
+update.Config :: struct { /* ..., */ fetch: Fetch_Proc, fetch_data: rawptr }
+update.Offer :: struct { version, notes, kind, url, size, sha256 }
+
+// after
+update.Error :: enum u8 { /* ..., */ Install_Failed, Cancelled, Manifest_Expired }
+update.Config :: struct {
+	/* ..., */ fetch: Fetch_Proc, fetch_data: rawptr,
+	clock_tolerance: time.Duration, // 0 means DEFAULT_CLOCK_TOLERANCE (24 h)
+	allow_no_expiry: bool,          // false refuses manifests without "expires"
+	state_dir:       string,        // "" means <user_data_dir>/<app_id>/update
+	now:             Now_Proc,      // nil means time.now()
+	now_data:        rawptr,
+}
+update.Offer :: struct {
+	version, notes, kind, url, size, sha256,
+	expires:      time.Time,
+	has_expires:  bool,
+	next_key:     [32]u8,
+	has_next_key: bool,
+}
+```
+
+**Default policy change:** By default (`allow_no_expiry = false`),
+`update.Updater` now refuses signed manifests that omit `"expires"`
+(`Error.Bad_Manifest`), preventing indefinite replay of pre-v0.18.0
+manifests. `scripts/dagda-package.py update-manifest` now writes `"expires"`
+30 days ahead by default (`--max-age 30d`), and `update-verify` checks both
+`"expires"` (with `--clock-tolerance`, default `24h`) and `"next_key"`.
+Apps that do not use `dagda/update` are unaffected.
+
+### Fix
+
+- Literals with **named fields** (`update.Config{...}`) compile unchanged.
+  Positional literals for `update.Config` or `update.Offer` must name their
+  fields or append trailing zero values.
+- Exhaustive `switch` statements on `update.Error` must add a
+  `.Manifest_Expired` case (or use `#partial switch`).
+- Re-sign published manifests with the updated `dagda-package.py update-manifest`
+  (which includes `"expires"` automatically). If your app must temporarily
+  accept legacy manifests without `"expires"` during migration, set
+  `allow_no_expiry = true` in `update.Config` (and pass `--allow-no-expiry`
+  to `update-verify`).
+
+### Check
+
+```sh
+SDL_VIDEODRIVER=dummy ./scripts/odin.sh test dagda/update -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
+python3 tests/packaging/test_update_manifest.py
+SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy python3 examples/updates/tests/updates_e2e_test.py
+```
+
 ## v0.18.0: the macOS system menu bar and `App.menu_bar`
 
 ### What changed
