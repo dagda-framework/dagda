@@ -125,7 +125,7 @@ button_face_px :: proc(e: dagda.Resolved_Element, sx, sy: f32) -> sdl.Rect {
 @(private = "file")
 button_shadow_batch_scan :: proc(h: ^Host, el: dagda.Resolved_Element, sx, sy: f32, items: []Shadow_Item) -> int {
 	r := h.renderer
-	if sdl.GetRenderTarget(r) != nil || h.frame.has_zoom || len(h.frame.scroll_containers) > 0 ||
+	if !host_is_main_target(h) || h.damage.has_clip || h.frame.has_zoom || len(h.frame.scroll_containers) > 0 ||
 	   len(h.transitions.tracks) > 0 || el.has_clip || el.zoomed || el.window_overlay ||
 	   dagda.rotation_of(h.frame, el.info.id) != 0 {
 		return 1

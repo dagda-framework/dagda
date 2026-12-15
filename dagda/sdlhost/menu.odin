@@ -1573,14 +1573,14 @@ menu_draw_context_outline :: proc(h: ^Host, scale_x, scale_y: f32) {
 menu_window_clip_px :: proc(h: ^Host, scale_x, scale_y: f32) -> sdl.Rect {
 	out_w, out_h: c.int
 	if h.renderer != nil && sdl.GetCurrentRenderOutputSize(h.renderer, &out_w, &out_h) && out_w > 0 && out_h > 0 {
-		return {x = 0, y = 0, w = out_w, h = out_h}
+		return host_clip_rect(h, {x = 0, y = 0, w = out_w, h = out_h})
 	}
-	return {
+	return host_clip_rect(h, {
 		x = 0,
 		y = 0,
 		w = max(c.int(math.round(h.viewport.width * scale_x)), 1),
 		h = max(c.int(math.round(h.viewport.height * scale_y)), 1),
-	}
+	})
 }
 
 @(private = "file")
@@ -1700,7 +1700,7 @@ menu_draw_check_mark :: proc(r: ^sdl.Renderer, row: dagda.Rect, color: sdl.Color
 	for k in 0 ..< thick {
 		for seg in 0 ..< 2 {
 			a, b := pts[seg], pts[seg + 1]
-			_ = sdl.RenderLine(r, a[0] * scale_x, a[1] * scale_y + f32(k), b[0] * scale_x, b[1] * scale_y + f32(k))
+			_ = host_render_line(r, a[0] * scale_x, a[1] * scale_y + f32(k), b[0] * scale_x, b[1] * scale_y + f32(k))
 		}
 	}
 }
@@ -1713,7 +1713,7 @@ menu_draw :: proc(h: ^Host, scale_x, scale_y: f32) {
 	r := h.renderer
 	win_clip := menu_window_clip_px(h, scale_x, scale_y)
 	sdl.SetRenderClipRect(r, &win_clip)
-	defer sdl.SetRenderClipRect(r, nil)
+	defer host_reset_clip(h)
 
 	ch := host_chrome(h)
 	m := menu_metrics(h)

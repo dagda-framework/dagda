@@ -488,7 +488,7 @@ spell_draw_wave :: proc(r: ^sdl.Renderer, x0, x1, y, px: f32, scale_x, scale_y: 
 	}
 	sdl.SetRenderDrawColor(r, SPELL_UNDERLINE_COLOR.r, SPELL_UNDERLINE_COLOR.g, SPELL_UNDERLINE_COLOR.b, SPELL_UNDERLINE_COLOR.a)
 	if n >= 2 {
-		sdl.RenderLines(r, &pts[0], i32(n))
+		_ = host_render_lines(r, pts[:n])
 	}
 }
 
@@ -1243,7 +1243,7 @@ spell_menu_draw :: proc(h: ^Host, scale_x, scale_y: f32) {
 	clip := sdl.Rect{x = px0, y = py0, w = max(px1 - px0, 0), h = max(py1 - py0, 0)}
 	popup_shadow_draw(h, popup, win_clip, scale_x, scale_y, .Spelling) // #310
 	sdl.SetRenderClipRect(r, &clip)
-	defer sdl.SetRenderClipRect(r, nil)
+	defer host_reset_clip(h)
 
 	sdl.SetRenderDrawColor(r, MENU_POPUP_BG.r, MENU_POPUP_BG.g, MENU_POPUP_BG.b, MENU_POPUP_BG.a)
 	sdl.RenderFillRect(r, &popup_px)

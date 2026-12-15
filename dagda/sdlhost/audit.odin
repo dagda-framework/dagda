@@ -665,15 +665,24 @@ host_write_final_frame :: proc(h: ^Host, dir: string, script: ^Final_Script_Stat
 		fmt.eprintf("--final-frame: could not write %s\n", path(dir, "tree.json"))
 		return false
 	}
-	strings.builder_reset(&b)
-	if !write_audit(h, &b, script) || os.write_entire_file(path(dir, "audit.json"), b.buf[:]) != nil {
-		fmt.eprintf("--final-frame: could not write %s\n", path(dir, "audit.json"))
-		return false
-	}
 	png, captured := host_capture_png(h, {width = info.pixel_width, height = info.pixel_height})
 	defer delete(png)
 	if !captured || os.write_entire_file(path(dir, "frame.png"), png) != nil {
 		fmt.eprintf("--final-frame: could not write %s\n", path(dir, "frame.png"))
+		return false
+	}
+	// If the last painted frame was a partial repaint and chrome surfaces are
+	// active, refresh chrome_text_notes across the full frame before auditing.
+	if h.damage.last_was_partial {
+		pal := host_palette(h)
+		if pal.chrome_bar_surface != nil || pal.chrome_popup_surface != nil || pal.chrome_highlight_surface != nil {
+			damage_invalidate_all(&h.damage)
+			host_draw(h)
+		}
+	}
+	strings.builder_reset(&b)
+	if !write_audit(h, &b, script) || os.write_entire_file(path(dir, "audit.json"), b.buf[:]) != nil {
+		fmt.eprintf("--final-frame: could not write %s\n", path(dir, "audit.json"))
 		return false
 	}
 	return true

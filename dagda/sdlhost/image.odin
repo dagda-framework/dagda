@@ -75,9 +75,13 @@ Cached_Image :: struct {
 	pending:    bool,
 	failed:     bool,
 	heap:       bool,
-	token:      u64,
-	last_use:   u64,
-	bytes:      i64,
+	token:          u64,
+	last_use:       u64,
+	bytes:          i64,
+	// #363 / #344 animated-image hook: bump frame_revision whenever an
+	// animated image advances to a new frame so dirty-region tile hashes
+	// invalidate every tile referencing this image ID.
+	frame_revision: u64,
 }
 
 // image_item_ready reports an entry that can be painted: a texture, or the

@@ -703,8 +703,8 @@ dropdown_draw_chevron :: proc(h: ^Host, zone: dagda.Rect, expanded: bool, color:
 		x0, y0 := (cx - half) * scale_x, (cy - dir * half * 0.5 + off) * scale_y
 		x1, y1 := cx * scale_x, (cy + dir * half * 0.5 + off) * scale_y
 		x2, y2 := (cx + half) * scale_x, y0
-		sdl.RenderLine(r, x0, y0, x1, y1)
-		sdl.RenderLine(r, x1, y1, x2, y2)
+		_ = host_render_line(r, x0, y0, x1, y1)
+		_ = host_render_line(r, x1, y1, x2, y2)
 	}
 }
 
@@ -751,7 +751,7 @@ dropdown_draw_popup :: proc(h: ^Host, scale_x, scale_y: f32) {
 	clip := sdl.Rect{x = px0, y = py0, w = max(px1 - px0, 0), h = max(py1 - py0, 0)}
 	popup_shadow_draw(h, popup, win_clip, scale_x, scale_y, .Dropdown) // #310
 	sdl.SetRenderClipRect(r, &clip)
-	defer sdl.SetRenderClipRect(r, nil)
+	defer host_reset_clip(h)
 
 	ch := host_chrome(h)
 	popup_surface := chrome_surface_fill(h, .Popup, .Dropdown, 0, popup, scale_x, scale_y, clip) // #313

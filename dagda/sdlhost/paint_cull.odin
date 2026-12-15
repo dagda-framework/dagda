@@ -152,7 +152,7 @@ prepare_element_paint :: proc(h: ^Host, el: dagda.Resolved_Element, index: int, 
 		clip = intersect_sdl_rect(clip, canvas_clip_rect(scale_frect({cr.x,cr.y,cr.width,cr.height},sx,sy)))
 	}
 	if h.popover.has_tail && index >= h.popover.tail_start && index < h.popover.tail_end {
-		_ = sdl.SetRenderClipRect(h.renderer, &clip)
+		host_set_clip(h, clip)
 		if !popover_draw_prelude(h, index, sx, sy) { return false }
 		if sdl.RenderClipEnabled(h.renderer) {
 			panel: sdl.Rect
@@ -163,9 +163,9 @@ prepare_element_paint :: proc(h: ^Host, el: dagda.Resolved_Element, index: int, 
 	}
 	if !element_paint_visible(h,el,bounds,sx,sy,clip) { return false }
 	if el.has_clip || h.frame.has_zoom || (h.frame.has_canvas && len(h.frame.scroll_containers) > 0) {
-		_ = sdl.SetRenderClipRect(h.renderer, &clip)
+		host_set_clip(h, clip)
 	} else if len(h.frame.scroll_containers) > 0 {
-		_ = sdl.SetRenderClipRect(h.renderer, nil)
+		host_reset_clip(h)
 	}
 	return true
 }

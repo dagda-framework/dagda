@@ -604,7 +604,7 @@ menu_draw_submenu_arrow :: proc(r: ^sdl.Renderer, row: dagda.Rect, color: sdl.Co
 	for k in 0 ..< thick {
 		for seg in 0 ..< 2 {
 			a, b := pts[seg], pts[seg + 1]
-			_ = sdl.RenderLine(r, a[0] * scale_x + f32(k), a[1] * scale_y, b[0] * scale_x + f32(k), b[1] * scale_y)
+			_ = host_render_line(r, a[0] * scale_x + f32(k), a[1] * scale_y, b[0] * scale_x + f32(k), b[1] * scale_y)
 		}
 	}
 }
