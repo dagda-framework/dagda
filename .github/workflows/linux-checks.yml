@@ -930,7 +930,7 @@ jobs:
 
   macos-arm64-checks:
     name: macOS ARM64 counter
-    runs-on: macos-15
+    runs-on: ${{ vars.DAGDA_MAC_RUNNER == 'on' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","macOS","dagda-mac"]') || 'macos-15' }}
     timeout-minutes: 30
     steps:
       - name: Check out the repository
@@ -1086,6 +1086,9 @@ jobs:
         run: python3 examples/file-shortcuts/tests/dialog_e2e_test.py
 
       - name: Run the macOS native NSOpenPanel appearance and cancel smoke
+        # Skipped on the self-hosted macOS 26 runner, where System Events
+        # sees no windows at all (#379).
+        if: runner.environment == 'github-hosted'
         run: python3 examples/file-shortcuts/tests/native_panel_smoke.py
 
       - name: Run the driver permissions acceptance test
@@ -1486,6 +1489,8 @@ jobs:
 
   macos-native-ime:
     name: macOS native Japanese IME probe
+    # On the self-hosted macOS 26 runner the probe's native click does not
+    # focus the field yet (#379), so this short job stays on macos-15.
     runs-on: macos-15
     timeout-minutes: 15
     steps:
