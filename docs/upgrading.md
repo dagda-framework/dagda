@@ -33,6 +33,122 @@ Literals with **named fields** (`dagda.Text_Style{...}`, `sdlhost.App{...}`) com
 
 Build with the pinned compiler and compare `--snap` PNG and `--tree` JSON before and after the upgrade on apps that do not set `text_links`, `inline_images`, or `strikethrough`: both are byte-identical.
 
+## v0.18.0: smooth images, asynchronous decode and `Cover` (#343)
+
+### What changed
+
+[Smooth images](smooth-images.md) (#343) append fields and one enum value
+at the end; existing values keep their order and meaning, and an app that
+sets none of the new options paints exactly as before (verified
+byte-identical `--snap` PNG and `--tree` JSON for `counter`, `surfaces`,
+`shapes`, `image-fills` and the controls gallery):
+
+```odin
+// Image_Source: before
+{id, format, width, height, bytes, scale}
+// Image_Source: after
+{id, format, width, height, bytes, scale,
+ sampling: Image_Sampling, async: bool, placeholder: dagda.Color,
+ max_width, max_height: int}
+// dagda.Image_Fit and Graphic.image_fit: before
+enum {Stretch, Fit, Tile, Nine_Slice}
+// after
+enum {Stretch, Fit, Tile, Nine_Slice, Cover}
+// sdlhost.App: two fields at the end
+on_image: proc(user_data: rawptr, id: u64, width, height: int, ok: bool),
+image_cache_max_bytes: i64,
+```
+
+The zero values are nearest sampling, synchronous decode, no placeholder,
+no decode-time bound, no callback and the default cache cap
+(`IMAGE_CACHE_DEFAULT_MAX_BYTES`, 256 MiB). The cap applies to every
+decoded image; an app whose images together stay under 256 MiB never
+sees an eviction. `image_fit_name(.Cover)` is `"cover"` in driver
+surface reports.
+
+## v0.18.0: URL scheme handling and single-instance apps on `App` and `Multi_App`
+
+### What changed
+
+URL scheme handling and single-instance apps ([URL schemes](url-scheme.md), #350)
+appended four fields at the end of `sdlhost.App` and `sdlhost.Multi_App`:
+
+```odin
+// before
+sdlhost.App :: struct {
+    /* ..., */ key_tips: []Key_Tip, menu_access_keys: []Menu_Access_Key, skin_report: ^Skin_Report,
+}
+sdlhost.Multi_App :: struct {
+    /* ..., */ on_window_closed, on_display_changed,
+}
+
+// after
+sdlhost.App :: struct {
+    /* ..., */ key_tips: []Key_Tip, menu_access_keys: []Menu_Access_Key, skin_report: ^Skin_Report,
+    single_instance:    Single_Instance_Config,
+    url_schemes:        []string,
+    on_open_url:        Open_URL_Handler,
+    on_second_instance: Second_Instance_Handler,
+}
+sdlhost.Multi_App :: struct {
+    /* ..., */ on_window_closed, on_display_changed,
+    single_instance:    Single_Instance_Config,
+    url_schemes:        []string,
+    on_open_url:        proc(user_data: rawptr, session: ^Window_Session, url: string),
+    on_second_instance: proc(user_data: rawptr, session: ^Window_Session, args: []string),
+}
+```
+
+Every new field defaults to its zero value (single-instance locking disabled,
+no URL callbacks, zero per-frame overhead). Existing apps behave and paint
+identically. Both `run` and `run_multi` also register the `"open-url"` driver
+op (`Mutate` access).
+
+### Fix
+
+Literals with **named fields** compile unchanged. A **positional** `App` or
+`Multi_App` literal must append four trailing zero values (`{}, nil, nil, nil`),
+or switch to named fields.
+
+### Check
+
+Build with the pinned compiler, then compare `--snap` PNG and `--tree` JSON
+before and after the upgrade: they are byte-identical for apps that leave the
+new fields unset.
+
+## v0.18.0: System tray (`App.tray` and `Multi_App.tray`)
+
+### What changed
+
+System tray and close-to-tray support ([System tray](tray.md), #349) appends
+one optional pointer field at the end of `sdlhost.App` and `sdlhost.Multi_App`:
+
+```odin
+// before
+sdlhost.App       :: struct { /* ..., */ key_tips, menu_access_keys, skin_report: ^Skin_Report }
+sdlhost.Multi_App :: struct { /* ..., */ on_start, on_window_closed, on_display_changed }
+// after
+sdlhost.App       :: struct { /* ..., */ key_tips, menu_access_keys, skin_report: ^Skin_Report, tray: ^Tray_Config }
+sdlhost.Multi_App :: struct { /* ..., */ on_start, on_window_closed, on_display_changed, tray: ^Tray_Config }
+```
+
+The zero value (`nil`) leaves tray support off with zero per-frame work and
+keeps existing last-window-quit behavior unchanged. Close to tray is opt-in via
+`Tray_Config.close_to_tray = true`. Both `run` and `run_multi` register a new
+read-only `"tray"` driver op (`.Inspect` scope under `driver.Policy`).
+
+### Fix
+
+Named-field literals compile unchanged. A positional `App` or `Multi_App`
+literal must name its fields or append `, nil`.
+
+### Check
+
+Build with the pinned compiler and run
+`SDL_VIDEODRIVER=dummy python3 examples/tray/tests/e2e_tray.py`. Existing apps
+that leave `tray == nil` write byte-identical `--snap` PNG and `--tree` JSON
+output.
+
 ## v0.18.0: selectable read-only labels (#341)
 
 ### What changed

@@ -9,6 +9,7 @@ import "dagda:dagda/driver"
 
 usage :: proc() {
 	fmt.eprintln("usage: dagda-client [--token-file <path>] <socket-path> windows")
+	fmt.eprintln("       dagda-client [--token-file <path>] <socket-path> tray")
 	fmt.eprintln("       dagda-client [--token-file <path>] <socket-path> [--window <id>] inspect [role]")
 	fmt.eprintln("       dagda-client [--token-file <path>] <socket-path> invoke  <id> <action>")
 	fmt.eprintln("       dagda-client [--token-file <path>] <socket-path> hit-test <x> <y>  (logical window coordinates, as in inspect bounds)")
@@ -26,6 +27,7 @@ usage :: proc() {
 	fmt.eprintln("       dagda-client [--token-file <path>] <socket-path> [--window <id>] prefer [--appearance light|dark] [--text-scale <f>] [--reduced-motion on|off] [--high-contrast on|off] [--locale <tag>] [--reset]")
 	fmt.eprintln("       dagda-client [--token-file <path>] <socket-path> [--window <id>] hints")
 	fmt.eprintln("       dagda-client [--token-file <path>] <socket-path> [--window <id>] hint-type [--open] [--step back|cancel] [keys]")
+	fmt.eprintln("       dagda-client [--token-file <path>] <socket-path> open-url <url>")
 	fmt.eprintln("       dagda-client [--token-file <path>] <socket-path> [--window <id>] raw <json>")
 	fmt.eprintln("       (or set DAGDA_TOKEN_FILE=<path> to authenticate before issuing the command)")
 }
@@ -92,6 +94,12 @@ run_client :: proc() -> int {
 			return 2
 		}
 		strings.write_string(&b, "{\"op\":\"windows\"}")
+	case "tray":
+		if len(args) != 2 || has_window {
+			usage()
+			return 2
+		}
+		strings.write_string(&b, "{\"op\":\"tray\"}")
 	case "raw":
 		if len(args) != 3 {
 			usage()
@@ -413,12 +421,20 @@ run_client :: proc() -> int {
 			}
 		}
 		strings.write_byte(&b, '}')
+	case "open-url":
+		if len(args) != 3 || has_window {
+			usage()
+			return 2
+		}
+		strings.write_string(&b, "{\"op\":\"open-url\",\"url\":")
+		driver.write_json_string(&b, args[2])
+		strings.write_byte(&b, '}')
 	case:
 		usage()
 		return 2
 	}
 
-	if has_window && cmd != "raw" && cmd != "windows" {
+	if has_window && cmd != "raw" && cmd != "windows" && cmd != "open-url" {
 		built := strings.to_string(b)
 		if len(built) >= 2 && built[0] == '{' {
 			wb: strings.Builder

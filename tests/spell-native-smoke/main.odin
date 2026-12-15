@@ -22,6 +22,7 @@
 package main
 
 import "core:fmt"
+import "core:math/rand"
 import "core:mem"
 import "core:os"
 import "core:slice"
@@ -32,7 +33,10 @@ import "dagda:dagda/sdlhost"
 
 failures := 0
 
-LEARN_WORD :: "dagdaspellsmoke"
+// A new word for every run: a self-hosted runner keeps the platform
+// dictionary, so a fixed word is already known after the first run.
+learn_word_buf: [18]u8
+LEARN_WORD: string
 
 expect :: proc(ok: bool, format: string, args: ..any) {
 	if !ok {
@@ -48,6 +52,11 @@ main :: proc() {
 	context.allocator = mem.tracking_allocator(&track)
 
 	learn := slice.contains(os.args[1:], "--learn")
+	copy(learn_word_buf[:], "dagdasmoke")
+	for i in 10 ..< len(learn_word_buf) {
+		learn_word_buf[i] = 'a' + u8(rand.int_max(26))
+	}
+	LEARN_WORD = string(learn_word_buf[:])
 	FAMILY :: "macos" when ODIN_OS == .Darwin else "windows" when ODIN_OS == .Windows else "enchant"
 	probe_ok := language_probe_begin()
 	expect(probe_ok, "could not set up the shared-language probe")
