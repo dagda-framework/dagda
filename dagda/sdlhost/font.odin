@@ -242,9 +242,10 @@ Cached_Glyph :: struct {
 	bearing_y:    int,
 	advance_x:    f32,
 	alpha:        []u8,
-	texture:      ^sdl.Texture,
+	texture:      ^sdl.Texture, // legacy field; atlas pages own the textures
 	tex_renderer: ^sdl.Renderer,
 	rgba:         []u8, // straight RGBA for intrinsic-colour glyphs
+	atlas: Atlas_Slot,
 }
 
 Fallback_Face :: struct {
@@ -280,6 +281,7 @@ Font :: struct {
 	// Cached text measurements for measure_text* (#339); cleared whenever
 	// faces change (font_clear_metrics) and freed on font_destroy.
 	measure_cache:   Text_Measure_Cache,
+	atlas: Glyph_Atlas,
 }
 
 DEFAULT_FONT_PATHS :: dagda.DEFAULT_FONT_PATHS
@@ -565,14 +567,7 @@ font_add_fallback_face :: proc(font: ^Font, path: string, face_index: c.long = 0
 // font_destroy_textures releases all cached SDL textures while their owning
 // SDL_Renderer is still alive.
 font_destroy_textures :: proc(font: ^Font) {
-	font_shaper_destroy_textures(font)
-	for _, &g in font.glyphs {
-		if g.texture != nil {
-			sdl.DestroyTexture(g.texture)
-			g.texture = nil
-			g.tex_renderer = nil
-		}
-	}
+	atlas_destroy(font)
 }
 
 // Both intrinsic advances and rasterized glyphs depend on the face set.
@@ -842,44 +837,15 @@ font_draw_text_baseline_face :: proc(
 	if line := shape_line(font, text, px_height, style); line != nil {
 		return shaped_draw(font, renderer, line, x, baseline, color, scale_x, scale_y)
 	}
+	batch := atlas_batch_begin(font, renderer)
 	pen_x := x
 	for ch in text {
-		g := font_get_glyph_face(font, ch, px_height, style)
-		if len(g.rgba) > 0 {
-			font_draw_color_glyph(renderer, g, pen_x, baseline, scale_x, scale_y, color.a)
-		} else if g.width > 0 && g.height > 0 && len(g.alpha) > 0 {
-			if g.texture == nil || g.tex_renderer != renderer {
-				if g.texture != nil {
-					sdl.DestroyTexture(g.texture)
-				}
-				pixels := make([]u32, g.width * g.height)
-				for i in 0 ..< len(g.alpha) {
-					a := u32(g.alpha[i])
-					pixels[i] = (a << 24) | 0x00FFFFFF
-				}
-				tex := sdl.CreateTexture(renderer, .ABGR8888, .STATIC, c.int(g.width), c.int(g.height))
-				if tex != nil {
-					sdl.SetTextureBlendMode(tex, sdl.BLENDMODE_BLEND)
-					sdl.UpdateTexture(tex, nil, raw_data(pixels), c.int(g.width * 4))
-				}
-				delete(pixels)
-				g.texture = tex
-				g.tex_renderer = renderer
-			}
-			if g.texture != nil {
-				sdl.SetTextureColorMod(g.texture, color.r, color.g, color.b)
-				sdl.SetTextureAlphaMod(g.texture, color.a)
-				dst := sdl.FRect{
-					x = (math.floor(pen_x) + f32(g.bearing_x)) * scale_x,
-					y = (math.floor(baseline) - f32(g.bearing_y)) * scale_y,
-					w = f32(g.width) * scale_x,
-					h = f32(g.height) * scale_y,
-				}
-				sdl.RenderTexture(renderer, g.texture, nil, &dst)
-			}
-		}
-		pen_x += g.advance_x
+		advance := font_get_glyph_face(font, ch, px_height, style).advance_x
+		g := font_get_glyph_face(font, ch, px_height * scale_y, style)
+		atlas_batch_glyph(&batch, g, pen_x, baseline, scale_x, scale_y, color)
+		pen_x += advance
 	}
+	atlas_batch_draw(&batch)
 	return pen_x - x
 }
 

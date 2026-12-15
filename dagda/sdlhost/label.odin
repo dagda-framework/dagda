@@ -246,6 +246,11 @@ label_draw :: proc(h: ^Host, bounds: dagda.Rect, text: string, raw_style: dagda.
 		case .Top:    ty = bounds.y + min(pad_y, max((bounds.height - px) * 0.5, 0))
 		case .Middle: ty = bounds.y + (bounds.height - px) * 0.5
 		}
+		if !has_label_grad && (style.box.? or_else .Box) == .Box && opacity == 1 {
+			fill := to_sdl_color(pal.label_fill.? or_else dagda.Color{31, 36, 47, 255})
+			atlas_flat_label(&h.font, rect_px, fill)
+		}
+		defer h.font.atlas.backdrop = {}
 		_ = font_draw_text(&h.font, r, text, tx, ty, px, color, scale_x, scale_y)
 		return
 	}

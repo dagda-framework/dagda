@@ -99,52 +99,6 @@ font_raster_glyph :: proc(face: FT_Face, id, px: u32) -> (Cached_Glyph, bool) {
 	return g, true
 }
 
-// The colour texture draw boundary for the atlas. Reuse the exact RGBA
-// compositor so even translucent edge pixels agree between renderers.
-font_draw_color_glyph :: proc(r: ^sdl.Renderer, g: ^Cached_Glyph, x, baseline, sx, sy: f32, opacity: u8) {
-	if opacity == 0 || sx <= 0 || sy <= 0 { return }
-	left := int(math.round((math.floor(x) + f32(g.bearing_x)) * sx))
-	top := int(math.round((math.floor(baseline) - f32(g.bearing_y)) * sy))
-	w, h := int(math.round(f32(g.width) * sx)), int(math.round(f32(g.height) * sy))
-	ow, oh: c.int
-	if !sdl.GetCurrentRenderOutputSize(r, &ow, &oh) { return }
-	x0, y0 := max(left, 0), max(top, 0)
-	x1, y1 := min(left + w, int(ow)), min(top + h, int(oh))
-	if x1 <= x0 || y1 <= y0 { return }
-	area := sdl.Rect{i32(x0), i32(y0), i32(x1 - x0), i32(y1 - y0)}
-	// Cache the RGBA upload texture with its owning renderer. Its contents
-	// include the current backdrop, so refresh it on every colour draw.
-	if g.texture != nil && (g.tex_renderer != r || g.texture.w != area.w || g.texture.h != area.h) {
-		sdl.DestroyTexture(g.texture)
-		g.texture = nil
-	}
-	if g.texture == nil {
-		g.texture = sdl.CreateTexture(r, .RGBA32, .STREAMING, area.w, area.h)
-		if g.texture == nil { return }
-		g.tex_renderer = r
-		_ = sdl.SetTextureBlendMode(g.texture, sdl.BLENDMODE_NONE)
-		_ = sdl.SetTextureScaleMode(g.texture, .NEAREST)
-	}
-	if opacity == 255 && w == g.width && h == g.height && int(area.w) == w && int(area.h) == h {
-		_ = gradient_blend_exact(r, area, g.rgba, g.texture)
-		return
-	}
-	n := int(area.w) * int(area.h) * 4
-	pixels, err := make([]u8, n)
-	if err != nil || len(pixels) != n { return }
-	defer delete(pixels)
-	for y in y0 ..< y1 {
-		row := ((2*(y-top)+1)*g.height / (2*h))*g.width
-		for x in x0 ..< x1 {
-			src := (row + (2*(x-left)+1)*g.width / (2*w))*4
-			dst := ((y-y0)*int(area.w) + x-x0)*4
-			copy(pixels[dst:][:4], g.rgba[src:][:4])
-			pixels[dst+3] = u8((int(pixels[dst+3])*int(opacity)+127)/255)
-		}
-	}
-	_ = gradient_blend_exact(r, area, pixels, g.texture)
-}
-
 font_is_color :: proc(face: FT_Face) -> bool {
 	return face != nil && face.face_flags & (1 << 14) != 0 // FT_FACE_FLAG_COLOR
 }

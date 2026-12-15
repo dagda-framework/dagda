@@ -52,6 +52,10 @@ for bad arguments.
 
 ## How each run works
 
+Verify captures at **1× backing density**. Each logical window point
+corresponds to one PNG pixel. The configuration's `pixel_density` and the
+tree's `scale` record this. `--text-scales` changes text layout independently.
+
 Each run starts the built app in its own directory with
 `SDL_VIDEODRIVER=dummy`, `SDL_RENDER_DRIVER=software`,
 `DAGDA_APPEARANCE_SCHEME` and `DAGDA_APPEARANCE_TEXT_SCALE`

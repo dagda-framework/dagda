@@ -4,6 +4,25 @@ Changes between releases that can stop an existing app from compiling or
 change what it receives. Each section says what changed, how to fix your
 code and how to check the fix.
 
+## v0.18.0: native display density by default
+
+Before v0.18.0, a window requested SDL's high-density backing buffer only
+with `DAGDA_SDL_HIGH_PIXEL_DENSITY=1`. Single- and multi-window apps now
+request it by default. A 360 × 180 window on a 2× display has 720 × 360
+output pixels. Text is rasterized at the backing density. Existing
+`sdlhost.App{}` and `sdlhost.Run_Options{}` literals still compile.
+
+Set `DAGDA_SDL_HIGH_PIXEL_DENSITY=0` before launch to request the previous
+window mode. The actual scale depends on the display and SDL video driver.
+Inspect and hit-test coordinates remain in logical window points. A live
+`capture` uses physical output pixels. Its JSON and the driver's `tree`
+give the conversion in `scale.x` and `scale.y`.
+
+`--snap`, a standalone `--final-frame`, and `dagda verify` default to 1×.
+On a Retina Mac, select Cocoa and set `DAGDA_SDL_HIGH_PIXEL_DENSITY=1`
+to take a native-density snapshot. See [capture](capture.md) and the
+[glyph atlas benchmark](glyph-atlas.md).
+
 ## v0.18.0: colour emoji in text
 
 Labels, editable fields, styled text and host menus automatically use the

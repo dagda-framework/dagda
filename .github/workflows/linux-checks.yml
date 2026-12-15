@@ -104,6 +104,9 @@ jobs:
             888bdfc8090652272d1f859cdb00ae659e2dc6c26740be61ef1d03998a687620 BidiTest.txt > SHA256SUMS && sha256sum -c SHA256SUMS)
           DAGDA_UCD_DIR="$ucd" ./scripts/odin.sh test tests/bidi-conformance -collection:dagda=.
 
+      - name: Compare the dense text list on software and OpenGL (#345)
+        run: python3 examples/glyph-atlas/tests/e2e_glyph_atlas.py
+
       - name: Check colour emoji editing and software/OpenGL pixels at 1x and 2x
         run: python3 examples/colour-emoji/tests/e2e_colour_emoji.py
 
