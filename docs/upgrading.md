@@ -46,6 +46,50 @@ unchanged and produce identical bounds and pixels.
 - Any positional `dagda.Layout_Node` literal must name its fields or append
   `, nil, nil, nil, .Inherit`.
 
+## v0.18.0: System notifications, unread badge and window attention
+
+### What changed
+
+System notifications, unread badges and window attention ([Notifications](notifications.md), #348)
+append one field at the end of `sdlhost.App` and one field at the end of
+`sdlhost.Host`:
+
+```odin
+// before
+sdlhost.App :: struct {
+	/* ..., */ key_tips, menu_access_keys, skin_report: ^Skin_Report,
+}
+sdlhost.Host :: struct {
+	/* ..., */ chrome_text_notes, surface_cache, canvas_shadow_count: int,
+}
+// after
+sdlhost.App :: struct {
+	/* ..., */ key_tips, menu_access_keys, skin_report: ^Skin_Report,
+	on_notification: Notification_Handler,
+}
+sdlhost.Host :: struct {
+	/* ..., */ chrome_text_notes, surface_cache, canvas_shadow_count: int,
+	notifications: Notification_State,
+}
+```
+
+Both zero values leave notifications, badges and attention inactive with zero
+per-frame work; existing apps paint identically to v0.17.0. Three driver ops
+(`notifications`, `notification-activate`, `notification-mode`) are registered
+on both `sdlhost.run` and `sdlhost.run_multi`.
+
+### Fix
+
+Literals with named fields (`sdlhost.App{title = ..., canvas = ...}`) compile
+unchanged. Any positional `App` or `Host` literal must name its fields or
+append `, nil` / `, {}`.
+
+### Check
+
+Build with the pinned compiler and run
+`SDL_VIDEODRIVER=dummy ./scripts/odin.sh test dagda/sdlhost -collection:dagda=.`
+and `SDL_VIDEODRIVER=dummy python3 examples/notifications/tests/e2e_notifications.py`.
+
 ## v0.18.0: smooth images, asynchronous decode and `Cover` (#343)
 
 ### What changed
