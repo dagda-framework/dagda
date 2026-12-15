@@ -21,6 +21,7 @@ dagda.Text_Style          :: struct { /* ..., */ background: Maybe(Color), strik
 dagda.Frame               :: struct { /* ..., */ selectable_text_targets: []Object_Id, text_links: []Resolved_Text_Link, inline_images: []Resolved_Inline_Image }
 sdlhost.App               :: struct { /* ..., */ selectable_text_targets: []dagda.Object_Id, text_links: []dagda.Text_Link, inline_images: []dagda.Inline_Image }
 sdlhost.Accessibility_Role :: enum { /* ..., */ Label, Menu, Menu_Item, Link }
+// new types (dagda/inline_text.odin): Text_Link, Resolved_Text_Link (with bounds and per-line rects), Inline_Image, Resolved_Inline_Image
 ```
 
 Zero values leave every app unchanged with zero extra per-frame work, identical pixels, and identical driver JSON (`"links"` and `"inline_images"` are omitted when an element has none). No new driver ops were added: links reuse `invoke`, `inspect`/`tree`, `focus`, and `focus-set`.

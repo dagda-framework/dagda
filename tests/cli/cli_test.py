@@ -562,10 +562,52 @@ def test_doctor(e: Env):
               and "SDL_VIDEODRIVER=dummy" in d.get("fix", ""), d)
 
 
+def test_inline_links(e: Env):
+    app = e.start("inline-links", "--driver")
+    pid = ["--pid", str(app.pid)]
+    rc, out, _ = e.dagda("wait", *pid, "--id", "101", "--wait", "15", "--json")
+    check("inline-links wait --id 101 matches link",
+          rc == 0 and out["result"]["element"]["id"] == 101 and out["result"]["element"]["text"] == "Docs", out)
+
+    rc, out, _ = e.dagda("inspect", *pid, "--role", "msg.link.docs", "--json")
+    els = out["result"]["elements"] if rc == 0 else []
+    check("inline-links inspect --role matches link itself",
+          rc == 0 and len(els) == 1 and els[0]["id"] == 101 and els[0]["kind"] == "link" and len(els[0].get("rects", [])) >= 1, out)
+
+    rc, out, _ = e.dagda("invoke", *pid, "--id", "101", "--json")
+    check("inline-links invoke --id 101", rc == 0 and out["result"]["id"] == 101 and out["result"]["reply"]["ok"] is True, out)
+    st = e.dagda("inspect", *pid, "--role", "app.status", "--json")[1]["result"]["elements"][0]["text"]
+    check("inline-links status updated after --id invoke", "docs https://dagda.dev (1)" in st, st)
+
+    rc, out, _ = e.dagda("invoke", *pid, "--role", "msg.link.docs", "--json")
+    check("inline-links invoke --role msg.link.docs", rc == 0 and out["result"]["id"] == 101, out)
+    st = e.dagda("inspect", *pid, "--role", "app.status", "--json")[1]["result"]["elements"][0]["text"]
+    check("inline-links status updated after --role invoke", "docs https://dagda.dev (2)" in st, st)
+
+    rc, out, _ = e.dagda("invoke", *pid, "--text", "Docs", "--json")
+    check("inline-links invoke --text Docs", rc == 0 and out["result"]["id"] == 101, out)
+    st = e.dagda("inspect", *pid, "--role", "app.status", "--json")[1]["result"]["elements"][0]["text"]
+    check("inline-links status updated after --text invoke", "docs https://dagda.dev (3)" in st, st)
+
+    rc, out, _ = e.dagda("invoke", *pid, "--role", "msg.mention.alice", "--json")
+    check("inline-links invoke --role msg.mention.alice", rc == 0 and out["result"]["id"] == 102, out)
+    st = e.dagda("inspect", *pid, "--role", "app.status", "--json")[1]["result"]["elements"][0]["text"]
+    check("inline-links status updated after mention invoke", "@alice (1)" in st, st)
+
+    rc, out, _ = e.dagda("input", "click", *pid, "--role", "msg.link.docs", "--json")
+    check("inline-links input click --role msg.link.docs", rc == 0 and out["result"]["id"] == 101, out)
+    st = e.dagda("inspect", *pid, "--role", "app.status", "--json")[1]["result"]["elements"][0]["text"]
+    check("inline-links status updated after input click", "docs https://dagda.dev (4)" in st, st)
+
+    app.terminate()
+    app.wait(10)
+
+
 def main():
     BUILD.mkdir(parents=True, exist_ok=True)
     for pkg, name in (("tools/dagda", "dagda"), ("examples/counter", "counter"),
                       ("examples/multiline-text", "multiline-text"), ("examples/dagda-client", "dagda-client"),
+                      ("examples/inline-links", "inline-links"),
                       ("tests/cli/wide-ids", "wide-ids"), ("tests/cli/clipped", "clipped")):
         build(pkg, BUILD / (name + EXE))
     e = Env()
@@ -581,6 +623,7 @@ def main():
         test_registry_safety(e)
         test_wide_ids(e)
         test_pointer_targeting(e)
+        test_inline_links(e)
         test_doctor(e)
     finally:
         e.stop_all()

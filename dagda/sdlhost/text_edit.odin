@@ -139,8 +139,11 @@ Text_Edit_State :: struct {
 	// The last field whose session ended without another element taking
 	// focus, kept for an explicit restore_text_focus. Cleared when any field
 	// or button takes focus.
-	saved:     Text_Focus,
-	has_saved: bool,
+	saved:        Text_Focus,
+	has_saved:    bool,
+	drag_start_x: f32,
+	drag_start_y: f32,
+	drag_moved:   bool,
 }
 
 text_edit_snapshot_clear :: proc(te: ^Text_Edit_State) {
@@ -1135,6 +1138,9 @@ text_edit_press_id :: proc(
 	if te.focused && te.active_id == target_id && !dagda.is_composing(&te.session) {
 		te.dragging = true
 		te.drag_target_id = target_id
+		te.drag_start_x = press_x
+		te.drag_start_y = press_y
+		te.drag_moved = false
 		started = true
 	}
 	return started, changed
@@ -1156,6 +1162,12 @@ text_edit_drag_move :: proc(
 ) -> bool {
 	if !te.dragging || !te.focused || te.active_id != te.drag_target_id || dagda.is_composing(&te.session) {
 		return false
+	}
+	if !te.drag_moved {
+		if abs(move_x - te.drag_start_x) < 0.5 && abs(move_y - te.drag_start_y) < 0.5 {
+			return false
+		}
+		te.drag_moved = true
 	}
 	if !text_edit_is_target(cfg, targets, te.drag_target_id) {
 		text_edit_drag_end(te)
@@ -1214,6 +1226,7 @@ text_edit_drag_move :: proc(
 text_edit_drag_end :: proc(te: ^Text_Edit_State) {
 	te.dragging = false
 	te.drag_target_id = 0
+	te.drag_moved = false
 }
 
 text_edit_blur :: proc(te: ^Text_Edit_State, window: ^sdl.Window) -> bool {
@@ -2427,7 +2440,14 @@ text_edit_draw :: proc(
 			}
 		}
 		ts := typing_style_of(h.text_edit.typing_styles[:], id)
-		layout := styled_text_layout_build(&h.font, h.frame, bounds, committed, rich, palette.text, composing, preedit, sel_s, sel_e, pre_caret, typing_style = ts, has_hovered_link = h.inline_text.has_hovered, hovered_action_id = h.inline_text.hovered_action_id)
+		layout := styled_text_layout_build(
+			&h.font, h.frame, bounds, committed, rich, palette.text, composing, preedit, sel_s, sel_e, pre_caret,
+			typing_style = ts,
+			has_hovered_link = h.inline_text.has_hovered,
+			hovered_action_id = h.inline_text.hovered_action_id,
+			el_links = host_element_text_links(h, id),
+			el_images = host_element_inline_images(h, id),
+		)
 		defer styled_text_layout_destroy(&layout)
 		if focused {
 			styled_layout_sync_scroll(&layout, &h.font, &h.text_edit, id)

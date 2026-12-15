@@ -211,29 +211,39 @@ def check_wrap_and_pixels(binary: Path, tmp: Path):
     heading = find_el(wide_tree, "doc.heading")
     assert "links" not in heading and "inline_images" not in heading
 
-    # 2. Inline image wrapping at two widths (wide vs narrow).
+    # 2. Inline image wrapping at two widths (wide vs narrow), including smooth
+    #    (501) and async 2:1 PNG (502) inline images (#343).
     wide_msg = find_el(wide_tree, "msg.body")
     narrow_msg = find_el(narrow_tree, "msg.body")
-    assert len(wide_msg["inline_images"]) == 2
-    assert len(narrow_msg["inline_images"]) == 2
+    assert len(wide_msg["inline_images"]) == 3
+    assert len(narrow_msg["inline_images"]) == 3
 
-    wide_emoji, wide_badge = wide_msg["inline_images"]
-    narrow_emoji, narrow_badge = narrow_msg["inline_images"]
+    wide_emoji, wide_badge, wide_async = wide_msg["inline_images"]
+    narrow_emoji, narrow_badge, narrow_async = narrow_msg["inline_images"]
     assert wide_emoji["image_id"] == 500
     assert wide_badge["image_id"] == 501
+    assert wide_async["image_id"] == 502
     assert abs(wide_badge["width"] - 32.0) < 0.5
     assert abs(wide_badge["height"] - 18.0) < 0.5
+    # Async 40x20 PNG must resolve to its real 2:1 aspect ratio after decode, not 1:1.
+    assert wide_async["width"] >= wide_async["height"] * 1.8, (
+        f"expected decoded async inline image to have ~2:1 aspect, got {wide_async}"
+    )
     assert narrow_emoji["bounds"]["y"] > wide_emoji["bounds"]["y"] + 15.0, (
         f"expected emoji to wrap lower in narrow mode: wide={wide_emoji['bounds']} narrow={narrow_emoji['bounds']}"
     )
     assert narrow_badge["bounds"]["y"] > wide_badge["bounds"]["y"] + 15.0, (
         f"expected badge to wrap lower in narrow mode: wide={wide_badge['bounds']} narrow={narrow_badge['bounds']}"
     )
+    assert narrow_async["bounds"]["y"] > wide_async["bounds"]["y"] + 15.0, (
+        f"expected async image to wrap lower in narrow mode: wide={wide_async['bounds']} narrow={narrow_async['bounds']}"
+    )
 
-    # Verify rendered inline image pixels in both wide and narrow snapshots.
-    for png_path, emoji_im, badge_im in [
-        (wide_png, wide_emoji, wide_badge),
-        (narrow_png, narrow_emoji, narrow_badge),
+    # Verify rendered inline image pixels (nearest emoji, smooth badge, async PNG)
+    # in both wide and narrow snapshots.
+    for png_path, emoji_im, badge_im, async_im in [
+        (wide_png, wide_emoji, wide_badge, wide_async),
+        (narrow_png, narrow_emoji, narrow_badge, narrow_async),
     ]:
         w, h, rgb = DECODE_PNG(png_path)
         # Sample gold pixel near top-left interior of emoji (245, 196, 48).
@@ -243,18 +253,25 @@ def check_wrap_and_pixels(binary: Path, tmp: Path):
         er, eg, eb = rgb[eoff], rgb[eoff + 1], rgb[eoff + 2]
         assert er > 220 and eg > 170 and eb < 80, f"emoji pixel mismatch at ({ex},{ey}): {(er, eg, eb)}"
 
-        # Sample cyan pixel at center of badge (36, 204, 232).
+        # Sample cyan pixel at center of smooth badge (36, 204, 232).
         bx = int(badge_im["bounds"]["x"] + badge_im["bounds"]["width"] * 0.5)
         by = int(badge_im["bounds"]["y"] + badge_im["bounds"]["height"] * 0.5)
         boff = (by * w + bx) * 3
         br, bg, bb = rgb[boff], rgb[boff + 1], rgb[boff + 2]
-        assert br < 60 and bg > 180 and bb > 200, f"badge pixel mismatch at ({bx},{by}): {(br, bg, bb)}"
+        assert br < 60 and bg > 180 and bb > 200, f"smooth badge pixel mismatch at ({bx},{by}): {(br, bg, bb)}"
+
+        # Sample emerald pixel at center of decoded async 40x20 PNG (46, 214, 132).
+        ax = int(async_im["bounds"]["x"] + async_im["bounds"]["width"] * 0.5)
+        ay = int(async_im["bounds"]["y"] + async_im["bounds"]["height"] * 0.5)
+        aoff = (ay * w + ax) * 3
+        ar, ag, ab = rgb[aoff], rgb[aoff + 1], rgb[aoff + 2]
+        assert ar < 70 and ag > 190 and 100 < ab < 165, f"async image pixel mismatch at ({ax},{ay}): {(ar, ag, ab)}"
 
     # 3. Strikethrough pixel checks at 1x and 2x over "old API".
     for scale, png_path in [(1, wide_png), (2, png_2x)]:
         w, h, rgb = DECODE_PNG(png_path)
-        # "old API" sits in the first line of msg.body (y roughly 62..88 logical, x roughly 105..195 logical).
-        run_len = count_strikethrough_row_pixels(rgb, w, h, (100 * scale, 62 * scale, 200 * scale, 88 * scale))
+        # "old API" sits in the first line of msg.body.
+        run_len = count_strikethrough_row_pixels(rgb, w, h, (100 * scale, 62 * scale, 200 * scale, 102 * scale))
         assert run_len >= 45 * scale, f"expected strikethrough bar >= {45 * scale}px at {scale}x, got {run_len}"
 
 
@@ -269,9 +286,12 @@ def check_live_interactions(binary: Path, tmp: Path):
         assert docs["role"] == "msg.link.docs" and docs["kind"] == "link" and docs["text"] == "Docs"
         assert alice["role"] == "msg.mention.alice" and alice["kind"] == "entity" and alice["text"] == "@alice"
 
-        # Inspect by link role finds the owning label.
+        # Inspect by link role reports the link itself (not the parent element).
         by_role = app.call({"op": "inspect", "role": "msg.mention.alice"})
-        assert by_role["ok"] and len(by_role["elements"]) == 1 and by_role["elements"][0]["id"] == 10
+        assert by_role["ok"] and len(by_role["elements"]) == 1, by_role
+        alice_by_role = by_role["elements"][0]
+        assert alice_by_role["id"] == MENTION_ALICE_ID and alice_by_role["kind"] == "entity" and alice_by_role["text"] == "@alice", alice_by_role
+        assert len(alice_by_role.get("rects", [])) >= 1, alice_by_role
 
         docs_cx = docs["bounds"]["x"] + docs["bounds"]["width"] * 0.5
         docs_cy = docs["bounds"]["y"] + docs["bounds"]["height"] * 0.5
@@ -306,9 +326,9 @@ def check_live_interactions(binary: Path, tmp: Path):
         app.wait(lambda l: l == f"ACTIVATE id={MENTION_ALICE_ID} target=alice count=2")
 
         # 4. Selectable label: drag across "Docs" selects text, does NOT activate,
-        #    and Primary+C copies "Docs" (not "https://dagda.dev").
-        x0 = int(docs["bounds"]["x"])
-        x1 = int(docs["bounds"]["x"] + docs["bounds"]["width"] + 2)
+        #    and Primary+C copies the exact link text "Docs" (not "https://dagda.dev").
+        x0 = int(docs["bounds"]["x"] + 1)
+        x1 = int(docs["bounds"]["x"] + docs["bounds"]["width"] - 1)
         y0 = int(docs_cy)
         app.send(f"down {x0} {y0}")
         app.send(f"move {x1} {y0}")
@@ -320,7 +340,7 @@ def check_live_interactions(binary: Path, tmp: Path):
         st = find_el(app.call({"op": "inspect"}), "app.status")
         assert "@alice (2)" in st["text"], f"drag should not activate link; status={st['text']!r}"
 
-        # Copy selection and paste into composer (replacing all) to verify copied text is link text, not URL.
+        # Copy selection and paste into composer (replacing all) to verify copied text is exact "Docs".
         app.send(f"key {PRIMARY}+c")
         app.sync_input()
         assert app.call({"op": "focus-set", "id": COMPOSER_ID})["ok"]
@@ -328,9 +348,38 @@ def check_live_interactions(binary: Path, tmp: Path):
         app.send(f"key {PRIMARY}+v")
         app.sync_input()
         comp = find_el(app.call({"op": "inspect"}), "msg.composer")
-        assert "Docs" in comp["text"] and "https://" not in comp["text"], f"copied text was {comp['text']!r}"
+        assert comp["text"] == "Docs", f"expected exact copied text 'Docs', got {comp['text']!r}"
 
         # Reset composer and counters via driver invoke on Reset button.
+        assert app.call({"op": "invoke", "id": RESET_BTN_ID, "action": "activate"})["ok"]
+
+        # 4b. Clicking @bob in the editable composer without a drag activates it
+        #     (same handler as driver invoke) and places the caret beside @bob
+        #     with NO selection; dragging across @bob selects [10, 14) without activating.
+        comp_el = find_el(app.call({"op": "inspect"}), "msg.composer")
+        bob = find_link(comp_el, MENTION_BOB_ID)
+        bob_cx = int(bob["bounds"]["x"] + bob["bounds"]["width"] * 0.5)
+        bob_cy = int(bob["bounds"]["y"] + bob["bounds"]["height"] * 0.5)
+        app.send(f"click {bob_cx} {bob_cy}")
+        app.wait(lambda l: l == f"ACTIVATE id={MENTION_BOB_ID} target=bob count=1")
+        ts_bob = app.call({"op": "text-selection"})
+        assert ts_bob["ok"] and ts_bob["anchor"] == ts_bob["caret"] and ts_bob["caret"] in (10, 14), (
+            f"click on @bob in composer must place collapsed caret beside @bob, got {ts_bob}"
+        )
+
+        # Drag across @bob selects [10, 14) and does NOT activate @bob again.
+        bx0 = int(bob["bounds"]["x"] + 1)
+        bx1 = int(bob["bounds"]["x"] + bob["bounds"]["width"] - 1)
+        app.send(f"down {bx0} {bob_cy}")
+        app.send(f"move {bx1} {bob_cy}")
+        app.send(f"up {bx1} {bob_cy}")
+        app.sync_input()
+        ts_drag = app.call({"op": "text-selection"})
+        assert ts_drag["ok"] and min(ts_drag["anchor"], ts_drag["caret"]) == 10 and max(ts_drag["anchor"], ts_drag["caret"]) == 14, (
+            f"drag across @bob in composer must select [10, 14), got {ts_drag}"
+        )
+        st_bob = find_el(app.call({"op": "inspect"}), "app.status")
+        assert "@bob (1)" in st_bob["text"], f"drag across @bob must not re-activate it; status={st_bob['text']!r}"
         assert app.call({"op": "invoke", "id": RESET_BTN_ID, "action": "activate"})["ok"]
 
         # 5. Tab reaches every link/mention span, the composer, and Reset button.

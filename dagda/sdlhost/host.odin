@@ -1395,7 +1395,15 @@ host_rebuild_frame :: proc(h: ^Host) -> bool {
 		h.has_focus_restore = false
 		return false
 	}
-	if !host_resolve_inline_texts(h) {
+	inline_resolve_ns: u64
+	if len(h.app.text_links) > 0 || len(h.app.inline_images) > 0 {
+		ir_start := sdl.GetTicksNS()
+		if !host_resolve_inline_texts(h) {
+			h.has_focus_restore = false
+			return false
+		}
+		inline_resolve_ns = sdl.GetTicksNS() - ir_start
+	} else if !host_resolve_inline_texts(h) {
 		h.has_focus_restore = false
 		return false
 	}
@@ -1502,9 +1510,13 @@ host_rebuild_frame :: proc(h: ^Host) -> bool {
 	if !host_resolve_text_paths(h) {
 		return false
 	}
+	if len(h.inline_text.text_links) > 0 || len(h.inline_text.inline_images) > 0 {
+		ib_start := sdl.GetTicksNS()
+		host_layout_inline_text_bounds(h)
+		inline_resolve_ns += sdl.GetTicksNS() - ib_start
+	}
 	h.frame_serial += 1
-	perf_finish_build(h, resolver_start - builder_start, resolve_end - resolver_start)
-	host_layout_inline_text_bounds(h)
+	perf_finish_build(h, resolver_start - builder_start, (resolve_end - resolver_start) + inline_resolve_ns)
 	host_sync_driver_frame(h) // bumps frame_gen
 	host_tray_sync(h)
 	host_index_surface_reports(h)
@@ -3895,12 +3907,13 @@ host_dispatch_mouse_event :: proc(h: ^Host, ev: ^sdl.Event) -> bool {
 		}
 	case .MOUSE_MOTION:
 		inline_link_note_motion(h, {ev.motion.x, ev.motion.y})
-		if h.text_edit.dragging {
+		link_click_pending := h.inline_text.press.active && !h.inline_text.press.dragged
+		if h.text_edit.dragging && !link_click_pending {
 			if text_edit_drag_move(&h.text_edit, h.ime_window, &h.font, h.frame, h.app.text_edit, ev.motion.x, h.app.editable_text_targets, ev.motion.y, h.app.multiline_text_targets) {
 				h.needs_redraw = true
 			}
 		}
-		if h.label_sel.dragging {
+		if h.label_sel.dragging && !link_click_pending {
 			if label_sel_drag_move(h, ev.motion.x, ev.motion.y) {
 				h.needs_redraw = true
 			}
@@ -4039,14 +4052,16 @@ host_dispatch_mouse_event :: proc(h: ^Host, ev: ^sdl.Event) -> bool {
 	case .MOUSE_BUTTON_UP:
 		if ev.button.button == sdl.BUTTON_LEFT {
 			edge_capture := h.pointer.active && h.pointer.region != .Interior
+			inline_link_note_motion(h, {ev.button.x, ev.button.y})
+			link_click_pending := h.inline_text.press.active && !h.inline_text.press.dragged
 			if h.text_edit.dragging {
-				if text_edit_drag_move(&h.text_edit, h.ime_window, &h.font, h.frame, h.app.text_edit, ev.button.x, h.app.editable_text_targets, ev.button.y, h.app.multiline_text_targets) {
+				if !link_click_pending && text_edit_drag_move(&h.text_edit, h.ime_window, &h.font, h.frame, h.app.text_edit, ev.button.x, h.app.editable_text_targets, ev.button.y, h.app.multiline_text_targets) {
 					h.needs_redraw = true
 				}
 				text_edit_drag_end(&h.text_edit)
 			}
 			if h.label_sel.dragging {
-				if label_sel_drag_move(h, ev.button.x, ev.button.y) {
+				if !link_click_pending && label_sel_drag_move(h, ev.button.x, ev.button.y) {
 					h.needs_redraw = true
 				}
 				label_sel_drag_end(&h.label_sel)

@@ -296,7 +296,7 @@ host_tab_stops :: proc(h: ^Host, out: ^[dynamic]dagda.Object_Id, anchor: Maybe(d
 	for el, i in h.frame.elements {
 		is_anchor := has_anchor && el.info.id == anchor_id
 		is_target := is_tab_target(el, h.app.text_edit, h.app.editable_text_targets)
-		has_links := el.kind == .Label && len(h.frame.text_links) > 0 && dagda.text_has_links(h.frame, el.info.id)
+		has_links := el.kind == .Label && !el.disabled && len(h.frame.text_links) > 0 && dagda.text_has_links(h.frame, el.info.id)
 		if !is_anchor && !is_target && !has_links {
 			continue
 		}

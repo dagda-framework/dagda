@@ -1020,21 +1020,22 @@ dispatch_op :: proc(
 			return reply_error("Malformed_Request"), false
 		}
 
-		// Emit each match directly from the frame role walk, in
-		// declaration order (also matching elements whose inline links carry
-		// the queried role); a missing role is Unknown_Role.
+		// Emit each match directly from the frame role walk, in declaration
+		// order: top-level elements matching role_target, and any inline links
+		// whose own role matches role_target (reporting the link itself). A
+		// missing role is Unknown_Role.
 		strings.write_string(&b, "{\"ok\":true,\"elements\":[")
 		emitted := 0
 		role_target := string(role_str)
 		for el in frame.elements {
-			if el.info.role != role_target && !element_matches_link_role(frame, el.info.id, role_target) {
-				continue
+			if el.info.role == role_target {
+				if emitted > 0 {
+					strings.write_byte(&b, ',')
+				}
+				write_resolved_element(&b, frame, el)
+				emitted += 1
 			}
-			if emitted > 0 {
-				strings.write_byte(&b, ',')
-			}
-			write_resolved_element(&b, frame, el)
-			emitted += 1
+			write_matching_link_roles(&b, frame, el, role_target, &emitted)
 		}
 		if emitted == 0 {
 			strings.builder_destroy(&b)

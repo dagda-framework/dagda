@@ -3,7 +3,9 @@
 // labels and editable fields.
 package main
 
+import "core:encoding/endian"
 import "core:fmt"
+import "core:hash"
 import "core:os"
 import "core:strings"
 import "core:unicode/utf8"
@@ -23,8 +25,9 @@ MENTION_BOB_ID    :: dagda.Object_Id(104)
 
 IMG_EMOJI_ID :: u64(500)
 IMG_BADGE_ID :: u64(501)
+IMG_ASYNC_ID :: u64(502)
 
-MSG_TEXT           :: "Replaced old API - read Docs and ping @alice \uFFFC in #design \uFFFC!"
+MSG_TEXT           :: "Replaced old API - read Docs and ping @alice \uFFFC in #design \uFFFC \uFFFC!"
 INITIAL_COMPOSER   :: "Draft for @bob \uFFFC - old note"
 
 Demo_App :: struct {
@@ -46,12 +49,67 @@ Demo_App :: struct {
 	composer_spans:   [1]dagda.Text_Style_Span,
 	styled:           [2]dagda.Styled_Text_Entry,
 	links:            [4]dagda.Text_Link,
-	inline_imgs:      [3]dagda.Inline_Image,
-	images:           [2]sdlhost.Image_Source,
+	inline_imgs:      [4]dagda.Inline_Image,
+	images:           [3]sdlhost.Image_Source,
 	emoji_rgba:       [24 * 24 * 4]u8,
 	badge_rgba:       [32 * 18 * 4]u8,
+	async_png:        []u8,
 	a11y:             [3]sdlhost.Accessibility_Node,
 	palette:          dagda.Palette,
+}
+
+// build_uncompressed_png writes a valid minimal RGBA8 PNG (40x20, 2:1 aspect)
+// using stored zlib blocks so the example needs no external asset files while
+// exercising #343 asynchronous worker PNG decode for an inline image.
+build_uncompressed_png :: proc(w, h: int, rgba: []u8) -> []u8 {
+	out := make([dynamic]u8, 0, w * h * 4 + 128)
+	append(&out, 0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n')
+	put_be32 :: proc(dst: ^[dynamic]u8, v: u32) {
+		buf: [4]u8
+		endian.put_u32(buf[:], .Big, v)
+		append(dst, ..buf[:])
+	}
+	write_chunk :: proc(dst: ^[dynamic]u8, tag: [4]u8, data: []u8) {
+		put_be32(dst, u32(len(data)))
+		start := len(dst^)
+		append(dst, tag[0], tag[1], tag[2], tag[3])
+		append(dst, ..data)
+		crc := hash.crc32(dst^[start:])
+		put_be32(dst, crc)
+	}
+	ihdr: [13]u8
+	endian.put_u32(ihdr[0:4], .Big, u32(w))
+	endian.put_u32(ihdr[4:8], .Big, u32(h))
+	ihdr[8] = 8 // bit depth
+	ihdr[9] = 6 // RGBA
+	write_chunk(&out, {'I', 'H', 'D', 'R'}, ihdr[:])
+
+	row_bytes := 1 + w * 4
+	raw := make([]u8, h * row_bytes)
+	defer delete(raw)
+	for y in 0 ..< h {
+		dst_off := y * row_bytes
+		raw[dst_off] = 0 // filter: None
+		copy(raw[dst_off + 1:dst_off + row_bytes], rgba[y * w * 4:(y + 1) * w * 4])
+	}
+	zlib := make([dynamic]u8, 0, len(raw) + 16)
+	defer delete(zlib)
+	append(&zlib, 0x78, 0x01) // zlib header (no compression)
+	pos := 0
+	for pos < len(raw) {
+		chunk_len := min(len(raw) - pos, 65535)
+		final_flag: u8 = (pos + chunk_len >= len(raw)) ? 1 : 0
+		append(&zlib, final_flag)
+		l16 := u16(chunk_len)
+		nl16 := ~l16
+		append(&zlib, u8(l16 & 0xff), u8(l16 >> 8), u8(nl16 & 0xff), u8(nl16 >> 8))
+		append(&zlib, ..raw[pos:pos + chunk_len])
+		pos += chunk_len
+	}
+	put_be32(&zlib, hash.adler32(raw))
+	write_chunk(&out, {'I', 'D', 'A', 'T'}, zlib[:])
+	write_chunk(&out, {'I', 'E', 'N', 'D'}, nil)
+	return out[:]
 }
 
 build_demo_images :: proc(a: ^Demo_App) {
@@ -73,7 +131,7 @@ build_demo_images :: proc(a: ^Demo_App) {
 			a.emoji_rgba[off + 3] = 255
 		}
 	}
-	// 32x18 bright cyan inline badge.
+	// 32x18 bright cyan smooth-sampled inline badge.
 	for y in 0 ..< 18 {
 		for x in 0 ..< 32 {
 			off := (y * 32 + x) * 4
@@ -87,9 +145,28 @@ build_demo_images :: proc(a: ^Demo_App) {
 			a.badge_rgba[off + 3] = 255
 		}
 	}
+	// 40x20 (2:1) emerald PNG decoded asynchronously on a worker (#343).
+	async_rgba := make([]u8, 40 * 20 * 4)
+	defer delete(async_rgba)
+	for y in 0 ..< 20 {
+		for x in 0 ..< 40 {
+			off := (y * 40 + x) * 4
+			r, g, b: u8 = 46, 214, 132
+			if x == 0 || y == 0 || x == 39 || y == 19 {
+				r, g, b = 22, 132, 82
+			}
+			async_rgba[off + 0] = r
+			async_rgba[off + 1] = g
+			async_rgba[off + 2] = b
+			async_rgba[off + 3] = 255
+		}
+	}
+	a.async_png = build_uncompressed_png(40, 20, async_rgba)
+
 	a.images = {
 		{id = IMG_EMOJI_ID, format = .RGBA, width = 24, height = 24, bytes = a.emoji_rgba[:]},
-		{id = IMG_BADGE_ID, format = .RGBA, width = 32, height = 18, bytes = a.badge_rgba[:]},
+		{id = IMG_BADGE_ID, format = .RGBA, width = 32, height = 18, bytes = a.badge_rgba[:], sampling = .Smooth},
+		{id = IMG_ASYNC_ID, format = .PNG, bytes = a.async_png, sampling = .Smooth, async = true, placeholder = dagda.Color{140, 120, 200, 255}},
 	}
 }
 
@@ -123,9 +200,9 @@ sync_composer_runs :: proc(a: ^Demo_App) {
 	}
 
 	if idx := strings.index(a.composer_text, "\uFFFC"); idx >= 0 {
-		a.inline_imgs[2] = {id = COMPOSER_ID, start = idx, end = idx + len("\uFFFC"), image_id = IMG_EMOJI_ID}
+		a.inline_imgs[3] = {id = COMPOSER_ID, start = idx, end = idx + len("\uFFFC"), image_id = IMG_EMOJI_ID}
 	} else {
-		a.inline_imgs[2] = {}
+		a.inline_imgs[3] = {}
 	}
 }
 
@@ -160,6 +237,7 @@ demo_init :: proc(a: ^Demo_App, narrow: bool) {
 	design_idx := strings.index(msg, "#design")
 	emoji_idx := strings.index(msg, "\uFFFC")
 	badge_idx := emoji_idx + len("\uFFFC") + strings.index(msg[emoji_idx + len("\uFFFC"):], "\uFFFC")
+	async_idx := badge_idx + len("\uFFFC") + strings.index(msg[badge_idx + len("\uFFFC"):], "\uFFFC")
 
 	a.links[0] = {
 		id          = MSG_ID,
@@ -194,6 +272,7 @@ demo_init :: proc(a: ^Demo_App, narrow: bool) {
 
 	a.inline_imgs[0] = {id = MSG_ID, start = emoji_idx, end = emoji_idx + len("\uFFFC"), image_id = IMG_EMOJI_ID}
 	a.inline_imgs[1] = {id = MSG_ID, start = badge_idx, end = badge_idx + len("\uFFFC"), image_id = IMG_BADGE_ID, width = 32, height = 18}
+	a.inline_imgs[2] = {id = MSG_ID, start = async_idx, end = async_idx + len("\uFFFC"), image_id = IMG_ASYNC_ID}
 
 	sync_composer_runs(a)
 
@@ -210,9 +289,10 @@ demo_init :: proc(a: ^Demo_App, narrow: bool) {
 demo_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 	a := (^Demo_App)(user_data)
 	msg_w: f32 = a.narrow ? 210 : 560
+	msg_h: f32 = a.narrow ? 132 : 124
 	a.elements = {
 		{info = {id = HEADING_ID, role = "doc.heading"}, kind = .Label, text = "Inline Links, Mentions & Runs", bounds = {20, 14, 560, 32}},
-		{info = {id = MSG_ID, role = "msg.body"}, kind = .Label, text = MSG_TEXT, bounds = {20, 56, msg_w, 124}},
+		{info = {id = MSG_ID, role = "msg.body"}, kind = .Label, text = MSG_TEXT, bounds = {20, 56, msg_w, msg_h}},
 		{info = {id = COMPOSER_ID, role = "msg.composer"}, kind = .Label, text = a.composer_text, bounds = {20, 192, 560, 88}},
 		{info = {id = STATUS_ID, role = "app.status"}, kind = .Label, text = a.status_text, bounds = {20, 294, 440, 40}},
 		{info = {id = RESET_BTN_ID, role = "app.reset"}, kind = .Button, text = "Reset", bounds = {476, 294, 104, 40}},
@@ -295,6 +375,7 @@ main :: proc() {
 	state: Demo_App
 	demo_init(&state, narrow)
 	defer delete(state.composer_text)
+	defer delete(state.async_png)
 
 	app := sdlhost.App{
 		title                   = "Dagda — Inline Links, Mentions & Runs",

@@ -118,6 +118,7 @@ host_resolve_styled_texts :: proc(h: ^Host) -> bool {
 	}
 
 	if len(h.app.styled_texts) == 0 && len(h.app.paragraph_indents) == 0 && len(h.app.paragraph_tab_stops) == 0 && len(h.text_edit.typing_styles) == 0 && len(h.app.wrap_text_targets) == 0 && len(h.text_families) == 0 && len(h.frame.text_links) == 0 && len(h.frame.inline_images) == 0 {
+		clear(&h.inline_text.styled_index)
 		paragraph_cache_clear(&h.font.paragraph_cache)
 		return true
 	}
@@ -217,12 +218,12 @@ host_resolve_styled_texts :: proc(h: ^Host) -> bool {
 	}
 	pending: [dynamic]Pending_Entry
 	defer delete(pending)
+	seen_pending := make(map[dagda.Object_Id]struct{}, len(h.app.styled_texts) + len(h.frame.text_links) + len(h.frame.inline_images), context.temp_allocator)
+	defer delete(seen_pending)
 
 	outer: for entry in h.app.styled_texts {
-		for seen in pending {
-			if seen.id == entry.id {
-				continue outer
-			}
+		if entry.id in seen_pending {
+			continue outer
 		}
 		el, found := dagda.find(h.frame, entry.id)
 		if !found || el.kind != .Label || el.window_overlay {
@@ -286,15 +287,14 @@ host_resolve_styled_texts :: proc(h: ^Host) -> bool {
 			clear(&h.styled_text_aligns)
 			return false
 		}
+		seen_pending[entry.id] = {}
 	}
 
 	// Ensure fields with a typing_style but no spans/alignments still resolve
 	// a Styled_Text_Entry so empty-field preedit uses the styled layout path.
-	typing_outer: for ts in h.text_edit.typing_styles {
-		for seen in pending {
-			if seen.id == ts.id {
-				continue typing_outer
-			}
+	for ts in h.text_edit.typing_styles {
+		if ts.id in seen_pending {
+			continue
 		}
 		prev_p := len(pending)
 		p_count, p_err := append(&pending, Pending_Entry{id = ts.id})
@@ -304,14 +304,13 @@ host_resolve_styled_texts :: proc(h: ^Host) -> bool {
 			clear(&h.styled_text_aligns)
 			return false
 		}
+		seen_pending[ts.id] = {}
 	}
 
 	// Labels with a default family use the styled layout even without spans.
-	family_pending: for tf in h.text_families {
-		for seen in pending {
-			if seen.id == tf.id {
-				continue family_pending
-			}
+	for tf in h.text_families {
+		if tf.id in seen_pending {
+			continue
 		}
 		prev_p := len(pending)
 		p_count, p_err := append(&pending, Pending_Entry{id = tf.id})
@@ -321,14 +320,13 @@ host_resolve_styled_texts :: proc(h: ^Host) -> bool {
 			clear(&h.styled_text_aligns)
 			return false
 		}
+		seen_pending[tf.id] = {}
 	}
 
 	// Wrapped labels use the styled layout even without spans or alignments.
-	wrap_outer: for id in h.app.wrap_text_targets {
-		for seen in pending {
-			if seen.id == id {
-				continue wrap_outer
-			}
+	for id in h.app.wrap_text_targets {
+		if id in seen_pending {
+			continue
 		}
 		el, found := dagda.find(h.frame, id)
 		if !found || el.kind != .Label || el.window_overlay {
@@ -342,6 +340,7 @@ host_resolve_styled_texts :: proc(h: ^Host) -> bool {
 			clear(&h.styled_text_aligns)
 			return false
 		}
+		seen_pending[id] = {}
 	}
 
 	// An element with indents, tab stops, links, or inline images but no
@@ -363,28 +362,21 @@ host_resolve_styled_texts :: proc(h: ^Host) -> bool {
 		append(&synth_ids, img.id)
 	}
 	for synth_id in synth_ids {
-		e := dagda.Paragraph_Indent{id = synth_id}
-		seen := false
-		for p in pending {
-			if p.id == e.id {
-				seen = true
-				break
-			}
-		}
-		if seen {
+		if synth_id in seen_pending {
 			continue
 		}
 		prev_p := len(pending)
-		p_count, p_err := append(&pending, Pending_Entry{id = e.id})
+		p_count, p_err := append(&pending, Pending_Entry{id = synth_id})
 		if p_err != nil || p_count != 1 || len(pending) != prev_p + 1 {
 			clear(&h.styled_texts)
 			clear(&h.styled_text_spans)
 			clear(&h.styled_text_aligns)
 			clear(&h.paragraph_indents)
-	clear(&h.paragraph_tabs)
-	clear(&h.tab_stops)
+			clear(&h.paragraph_tabs)
+			clear(&h.tab_stops)
 			return false
 		}
+		seen_pending[synth_id] = {}
 	}
 
 	// Materialize slices after all span/align appends finish so backing pointers are stable.
@@ -405,6 +397,12 @@ host_resolve_styled_texts :: proc(h: ^Host) -> bool {
 		}
 	}
 	h.frame.styled_texts = h.styled_texts[:]
+	clear(&h.inline_text.styled_index)
+	if len(h.styled_texts) > 8 {
+		for entry, idx in h.styled_texts {
+			h.inline_text.styled_index[entry.id] = idx
+		}
+	}
 	paragraph_cache_prune(&h.font.paragraph_cache, h.frame)
 	return true
 }
@@ -1364,9 +1362,11 @@ styled_append_committed_runs :: proc(
 		pen_x, max_px, max_asc: ^f32,
 	) {
 		img_w, img_h := inline_image_layout_size(img, st.px, canvas_scale)
-		eff_px := max(st.px, math.ceil(img_h / 1.35))
 		base_asc := font_ascender_face(font, st.px, st.style)
-		eff_asc := max(base_asc, math.round(img_h * 0.8))
+		base_line_h := math.ceil(st.px * 1.35)
+		descender := max(base_line_h - base_asc, 0)
+		eff_asc := max(base_asc, img_h)
+		eff_px := eff_asc > base_asc ? max(st.px, math.ceil((eff_asc + descender) / 1.35)) : st.px
 		append(&layout.runs, Styled_Run{
 			byte_start    = img.start,
 			byte_end      = img.end,
@@ -1375,10 +1375,10 @@ styled_append_committed_runs :: proc(
 			px            = eff_px,
 			ascender      = eff_asc,
 			style         = st.style,
-			underline     = st.underline,
+			underline     = false,
 			color         = st.color,
 			is_preedit    = false,
-			strikethrough = st.strikethrough,
+			strikethrough = false,
 			is_image      = true,
 			image_id      = img.image_id,
 			image_w       = img_w,
@@ -1509,6 +1509,8 @@ styled_text_layout_build :: proc(
 	use_paragraph_cache := true,
 	has_hovered_link := false,
 	hovered_action_id: dagda.Object_Id = 0,
+	el_links: Maybe([]dagda.Resolved_Text_Link) = nil,
+	el_images: Maybe([]dagda.Resolved_Inline_Image) = nil,
 ) -> (layout: Styled_Text_Layout) {
 	when FRAME_PROBE { if probe.active != .None { probe.styled_layouts += 1 } }
 	zoomed := frame_element_zoomed(frame, styled.id)
@@ -1532,6 +1534,8 @@ styled_text_layout_build :: proc(
 		view_h = max(box.height - 2 * pad_top, 0)
 	}
 	canvas_scale := frame_canvas_scale(frame, zoomed)
+	links_slice := el_links.? or_else frame.text_links
+	images_slice := el_images.? or_else frame.inline_images
 	layout = {
 		text_x              = tx,
 		first_line_y        = first_y,
@@ -1547,8 +1551,8 @@ styled_text_layout_build :: proc(
 		zoomed              = zoomed,
 		spans               = styled.spans,
 		element_id          = styled.id,
-		links               = frame.text_links,
-		inline_images       = frame.inline_images,
+		links               = links_slice,
+		inline_images       = images_slice,
 		has_hovered_link    = has_hovered_link,
 		hovered_action_id   = hovered_action_id,
 	}
@@ -1559,7 +1563,16 @@ styled_text_layout_build :: proc(
 	start_line := composing ? text_edit_line_index_at(committed, layout.sel_start) : -1
 	end_line := composing ? text_edit_line_index_at(committed, layout.sel_end) : -1
 
-	use_cache := use_paragraph_cache && !dagda.text_has_links(frame, styled.id) && !dagda.text_has_inline_images(frame, styled.id)
+	// Labels with inline links are cacheable because hover_style cannot alter
+	// glyph metrics and Paragraph_Cluster keys each cluster by (px, Run_Face).
+	// Only elements with inline image runs bypass the grapheme-width cache.
+	has_el_images := false
+	if imgs, has_pre := el_images.?; has_pre {
+		has_el_images = len(imgs) > 0
+	} else {
+		has_el_images = dagda.text_has_inline_images(frame, styled.id)
+	}
+	use_cache := use_paragraph_cache && !has_el_images
 	field := use_cache ? paragraph_cache_field(&font.paragraph_cache, styled.id, font.allocator) : nil
 	// The element's default family (#219) is the base every run inherits.
 	base_family := font_family_index(font, dagda.text_family_of(frame, styled.id))
@@ -2228,7 +2241,7 @@ styled_text_layout_draw :: proc(
 				}
 			} else {
 				if run.is_image {
-					inline_image_draw_run(h, run, run_x, line_y, line.height, scale_x, scale_y)
+					inline_image_draw_run(h, layout.element_id, run, run_x, baseline, scale_x, scale_y, frame_canvas_scale(h.frame, layout.zoomed))
 				} else {
 					seg := layout.committed[run.byte_start:run.byte_end]
 					if seg == "\t" {
@@ -2240,15 +2253,15 @@ styled_text_layout_draw :: proc(
 						editing_draw_run(&h.font, r, seg, run_x, baseline, run.px, run.style, run.color, palette, layout.sel_start - run.byte_start, layout.sel_end - run.byte_start, scale_x, scale_y)
 					}
 				}
-				if run.underline && run.width > 0 {
+				if !run.is_image && run.underline && run.width > 0 {
 					ul_y := math.floor(baseline) + max(math.round(run.px * 0.12), 2)
 					ul_h := max(math.round(run.px * 0.06), 1)
 					ul_rect := scale_frect(sdl.FRect{x = run_x, y = ul_y, w = run.width, h = ul_h}, scale_x, scale_y)
 					sdl.SetRenderDrawColor(r, run.color.r, run.color.g, run.color.b, run.color.a)
 					sdl.RenderFillRect(r, &ul_rect)
 				}
-				if run.strikethrough && run.width > 0 {
-					styled_draw_strikethrough(r, run_x, baseline, run.width, run.px, run.ascender, run.color, scale_x, scale_y)
+				if !run.is_image && run.strikethrough && run.width > 0 {
+					styled_draw_strikethrough_run(layout, h, line, run, run_x, baseline, palette, focused || draw_selection, scale_x, scale_y)
 				}
 				if !layout.composing && !run.is_image {
 					styled_draw_spelling(layout, h, line, run, run_x, baseline, spell_words, spell_typing, scale_x, scale_y)

@@ -173,25 +173,34 @@ a11y_resolve_element :: proc(h: ^Host, el: dagda.Resolved_Element) -> Resolved_A
 }
 
 // a11y_resolve_text_link builds a platform-neutral Resolved_A11y_Node for an
-// inline link or entity span inside Label element el (#342).
+// inline link or entity span inside Label element el (#342). Uses the link's
+// primary (first-line) rect so assistive activation points always land inside
+// link text even when the link wraps across lines.
 @(private = "package")
 a11y_resolve_text_link :: proc(h: ^Host, el: dagda.Resolved_Element, link: dagda.Resolved_Text_Link) -> Resolved_A11y_Node {
 	text := ""
 	if link.start >= 0 && link.start <= link.end && link.end <= len(el.text) {
 		text = el.text[link.start:link.end]
 	}
-	states := Accessibility_State_Set{.Enabled, .Sensitive, .Showing, .Visible, .Focusable}
-	if !h.text_edit.focused && h.focus.has_focus && h.focus.focused_id == link.action_id {
-		states += {.Focused}
+	states := Accessibility_State_Set{.Showing, .Visible}
+	if !el.disabled {
+		states += {.Enabled, .Sensitive, .Focusable}
+		if !h.text_edit.focused && h.focus.has_focus && h.focus.focused_id == link.action_id {
+			states += {.Focused}
+		}
+	}
+	bounds := el.bounds
+	if primary, ok := dagda.text_link_primary_rect(link); ok {
+		bounds = primary
 	}
 	return {
 		id           = link.action_id,
 		role         = .Link,
 		driver_role  = len(link.role) > 0 ? link.role : el.info.role,
 		name         = text,
-		bounds       = link.has_bounds ? link.bounds : el.bounds,
+		bounds       = bounds,
 		states       = states,
-		can_activate = true,
+		can_activate = !el.disabled,
 	}
 }
 

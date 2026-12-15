@@ -243,7 +243,13 @@ authorize_request :: proc(
 				return false, "Permission_Denied"
 			}
 		} else if link, is_link := dagda.text_link_find_action(frame, target_id); is_link {
-			if !role_in_allowlist(link.role, policy.allowed_invoke_roles) {
+			link_role := link.role
+			if len(link_role) == 0 {
+				if parent, has_parent := dagda.find(frame, link.id); has_parent {
+					link_role = parent.info.role
+				}
+			}
+			if !role_in_allowlist(link_role, policy.allowed_invoke_roles) {
 				return false, "Permission_Denied"
 			}
 		} else {

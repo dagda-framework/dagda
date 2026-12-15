@@ -48,11 +48,14 @@ Text_Link :: struct {
 
 // Resolved_Text_Link is one validated link or entity in Frame.text_links,
 // carrying its laid-out logical window bounds for driver inspect/tree and
-// accessibility adapters.
+// accessibility adapters. For a wrapped link, rects holds one rectangle per
+// visual line segment and bounds holds the primary (first) rect so clicking
+// its centre always lands on link text.
 Resolved_Text_Link :: struct {
 	using spec: Text_Link,
 	bounds:     Rect,
 	has_bounds: bool,
+	rects:      []Rect,
 }
 
 // Inline_Image places an image asset (from sdlhost.App.images) inline in
@@ -91,6 +94,32 @@ Resolved_Inline_Image :: struct {
 
 text_link_kind_valid :: proc(k: Text_Link_Kind) -> bool {
 	return k == .Link || k == .Entity
+}
+
+// text_link_hover_style_sanitize strips metric-changing fields (bold, italic,
+// font_size, font_family) from a link's hover_style so hovering never alters
+// glyph layout or disagrees with hit-testing. Only colour and decoration
+// fields (color, background, underline, strikethrough) apply on hover.
+text_link_hover_style_sanitize :: proc(style: Text_Style) -> Text_Style {
+	s := text_style_sanitize(style)
+	s.bold = nil
+	s.italic = nil
+	s.font_size = nil
+	s.font_family = nil
+	return s
+}
+
+// text_link_primary_rect returns the first per-line visual rect of link when
+// laid out, falling back to link.bounds. Its centre always lies inside link
+// text even when the link wraps across lines.
+text_link_primary_rect :: proc(link: Resolved_Text_Link) -> (Rect, bool) {
+	if len(link.rects) > 0 {
+		return link.rects[0], true
+	}
+	if link.has_bounds {
+		return link.bounds, true
+	}
+	return {}, false
 }
 
 // text_link_valid reports whether link names a valid non-empty grapheme-aligned

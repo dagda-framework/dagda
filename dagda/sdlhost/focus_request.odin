@@ -100,6 +100,9 @@ host_focus_request_target :: proc(h: ^Host, id: dagda.Object_Id) -> (target: dag
 	el, found := dagda.find(h.frame, id)
 	if !found {
 		if link, is_link := dagda.text_link_find_action(h.frame, id); is_link {
+			if parent, has_parent := dagda.find(h.frame, link.id); !has_parent || parent.disabled {
+				return 0, .Disabled
+			}
 			if !host_in_modal(h, link.id) {
 				return 0, .Modal
 			}

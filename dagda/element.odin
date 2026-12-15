@@ -478,7 +478,10 @@ Invoke_Result :: enum {
 invoke :: proc(frame: Frame, id: Object_Id, action: Action, handler: Action_Handler, user_data: rawptr = nil) -> Invoke_Result {
 	element, found := find(frame, id)
 	if !found {
-		if _, is_link := text_link_find_action(frame, id); is_link {
+		if link, is_link := text_link_find_action(frame, id); is_link {
+			if parent, has_parent := find(frame, link.id); !has_parent || parent.disabled {
+				return .Unsupported_Action
+			}
 			if action != .Activate {
 				return .Unsupported_Action
 			}

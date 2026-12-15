@@ -8,7 +8,6 @@ package sdlhost
 // that declare neither App.text_links nor App.inline_images.
 
 import "core:encoding/endian"
-import "core:image"
 import "core:math"
 import "core:slice"
 import "dagda:dagda"
@@ -31,64 +30,159 @@ Inline_Link_Press :: struct {
 	dragged:    bool,
 }
 
+@(private = "file")
+Inline_Cached_El :: struct {
+	sig:        u64,
+	text_len:   int,
+	el_bounds:  dagda.Rect,
+	link_count: int,
+	img_count:  int,
+	rect_start: int,
+	span_start: int,
+	img_start:  int,
+}
+
+@(private = "file")
+Inline_Hit_Cache :: struct {
+	valid:        bool,
+	frame_serial: u64,
+	point:        dagda.Point,
+	menu_open:    bool,
+	palette_open: bool,
+	scroll_x:     f32,
+	scroll_y:     f32,
+	link_index:   int,
+	ok:           bool,
+}
+
 @(private = "package")
 Inline_Text_State :: struct {
 	text_links:        [dynamic]dagda.Resolved_Text_Link,    // backs frame.text_links
 	inline_images:     [dynamic]dagda.Resolved_Inline_Image, // backs frame.inline_images
+	link_spans:        map[dagda.Object_Id][2]int,           // element id -> [start, end) in text_links
+	image_spans:       map[dagda.Object_Id][2]int,           // element id -> [start, end) in inline_images
+	el_decl_ids:       [dynamic]dagda.Object_Id,             // distinct element IDs in declaration order
+	el_frame_indices:  [dynamic]int,                         // frame.elements index for each el_decl_ids[i]
+	styled_index:      map[dagda.Object_Id]int,              // O(1) styled_texts lookup when > 8 entries
+	// Double-buffered bounds cache; prev_link_rects also backs frame.text_links[i].rects.
+	prev_bounds_map:   map[dagda.Object_Id]Inline_Cached_El,
+	prev_link_rects:   [dynamic]dagda.Rect,
+	prev_link_spans:   [dynamic][2]int,
+	prev_img_bounds:   [dynamic]dagda.Rect,
+	next_bounds_map:   map[dagda.Object_Id]Inline_Cached_El,
+	next_link_rects:   [dynamic]dagda.Rect,
+	next_link_spans:   [dynamic][2]int,
+	next_img_bounds:   [dynamic]dagda.Rect,
 	has_hovered:       bool,
 	hovered_action_id: dagda.Object_Id,
 	press:             Inline_Link_Press,
+	hit_cache:         Inline_Hit_Cache,
 }
 
 @(private = "package")
 inline_text_destroy :: proc(s: ^Inline_Text_State) {
 	delete(s.text_links)
 	delete(s.inline_images)
+	delete(s.link_spans)
+	delete(s.image_spans)
+	delete(s.el_decl_ids)
+	delete(s.el_frame_indices)
+	delete(s.styled_index)
+	delete(s.prev_bounds_map)
+	delete(s.prev_link_rects)
+	delete(s.prev_link_spans)
+	delete(s.prev_img_bounds)
+	delete(s.next_bounds_map)
+	delete(s.next_link_rects)
+	delete(s.next_link_spans)
+	delete(s.next_img_bounds)
 	s^ = {}
+}
+
+// host_element_text_links returns the resolved links belonging to element id
+// in O(1) when link_spans is populated (falling back to nil when empty).
+@(private = "package")
+host_element_text_links :: proc(h: ^Host, id: dagda.Object_Id) -> []dagda.Resolved_Text_Link {
+	if len(h.frame.text_links) == 0 {
+		return nil
+	}
+	if sp, ok := h.inline_text.link_spans[id]; ok {
+		return h.frame.text_links[sp[0]:sp[1]]
+	}
+	return nil
+}
+
+// host_element_inline_images returns the resolved inline images belonging to
+// element id in O(1) when image_spans is populated.
+@(private = "package")
+host_element_inline_images :: proc(h: ^Host, id: dagda.Object_Id) -> []dagda.Resolved_Inline_Image {
+	if len(h.frame.inline_images) == 0 {
+		return nil
+	}
+	if sp, ok := h.inline_text.image_spans[id]; ok {
+		return h.frame.inline_images[sp[0]:sp[1]]
+	}
+	return nil
+}
+
+// host_styled_text_of looks up id in h.frame.styled_texts in O(1) for large
+// styled-text tables (> 8 entries) and linearly for small ones.
+@(private = "package")
+host_styled_text_of :: proc(h: ^Host, id: dagda.Object_Id) -> (dagda.Styled_Text_Entry, bool) {
+	if len(h.inline_text.styled_index) > 0 {
+		if idx, ok := h.inline_text.styled_index[id]; ok && idx < len(h.frame.styled_texts) {
+			return h.frame.styled_texts[idx], true
+		}
+		return {}, false
+	}
+	return dagda.styled_text_of(h.frame, id)
 }
 
 // --- Resolution & natural aspect ratio --------------------------------------
 
 // inline_image_source_aspect returns the natural width/height aspect ratio of
-// image_id from the host's image cache or App.images, or 1.0 when unavailable.
+// image_id from the host's image cache or App.images, or 1.0 when unavailable
+// or while an async decode without declared dimensions is pending (#343).
 @(private = "file")
 inline_image_source_aspect :: proc(h: ^Host, image_id: u64) -> f32 {
 	for item in h.image_cache {
-		if item.id == image_id && item.width > 0 && item.height > 0 {
-			return f32(item.width) / f32(item.height)
+		if item.id == image_id {
+			if !item.pending && !item.failed && item.width > 0 && item.height > 0 {
+				return f32(item.width) / f32(item.height)
+			}
+			// Pending placeholder (1x1) or failed decode: fall through to declared
+			// dimensions or neutral 1.0 instead of locking in the 1x1 placeholder.
+			break
 		}
 	}
 	for src in h.app.images {
 		if len(src.bytes) == 0 || src.id != image_id {
 			continue
 		}
-		if src.format == .RGBA {
-			if src.width > 0 && src.height > 0 {
-				return f32(src.width) / f32(src.height)
-			}
+		if src.width > 0 && src.height > 0 {
+			// Declared size (always present for .RGBA; optional hint for async).
+			return f32(src.width) / f32(src.height)
+		}
+		if src.async {
+			// Wait for the worker decode; image_async_drain triggers a rebuild
+			// once decoded so the cache entry above supplies the real size.
 			return 1
 		}
-		// Fast PNG IHDR header read (width @ 16..20, height @ 20..24) avoids
-		// full decode when renderer is nil (headless unit tests).
+		// Synchronous source: go through #343's decode and cache once.
+		if h.renderer != nil || src.sampling == .Smooth {
+			item := cached_image(h, image_id)
+			if !item.pending && !item.failed && item.width > 0 && item.height > 0 {
+				return f32(item.width) / f32(item.height)
+			}
+		}
+		// Fast PNG IHDR header read (8 bytes, no decode) for headless unit tests
+		// where no renderer is attached.
 		if src.format == .PNG && len(src.bytes) >= 24 &&
 		   src.bytes[0] == 0x89 && src.bytes[1] == 'P' && src.bytes[2] == 'N' && src.bytes[3] == 'G' {
 			w, w_ok := endian.get_u32(src.bytes[16:20], .Big)
 			ht, h_ok := endian.get_u32(src.bytes[20:24], .Big)
 			if w_ok && h_ok && w > 0 && ht > 0 {
 				return f32(w) / f32(ht)
-			}
-		}
-		if h.renderer != nil {
-			item := cached_image(h, image_id)
-			if item.width > 0 && item.height > 0 {
-				return f32(item.width) / f32(item.height)
-			}
-		}
-		// Fallback decode for JPEG when renderer is nil.
-		if img, err := image.load_from_bytes(src.bytes, {.alpha_add_if_missing}); err == nil && img != nil {
-			defer image.destroy(img)
-			if img.width > 0 && img.height > 0 {
-				return f32(img.width) / f32(img.height)
 			}
 		}
 		return 1
@@ -110,101 +204,183 @@ inline_is_text_path :: proc(h: ^Host, id: dagda.Object_Id) -> bool {
 }
 
 // host_resolve_inline_texts validates App.text_links and App.inline_images
-// into Frame.text_links and Frame.inline_images. Runs before
-// host_resolve_styled_texts so labels with links or inline images automatically
-// receive a Styled_Text_Entry and use the unified Styled_Text_Layout path.
-// Costs nothing when both app tables are empty.
+// into Frame.text_links and Frame.inline_images in O(m + n log n) time.
+// Runs before host_resolve_styled_texts so labels with links or inline images
+// automatically receive a Styled_Text_Entry and use the unified
+// Styled_Text_Layout path. Costs nothing when both app tables are empty.
 @(private = "package")
 host_resolve_inline_texts :: proc(h: ^Host) -> bool {
 	clear(&h.inline_text.text_links)
 	clear(&h.inline_text.inline_images)
+	clear(&h.inline_text.link_spans)
+	clear(&h.inline_text.image_spans)
+	clear(&h.inline_text.el_decl_ids)
+	clear(&h.inline_text.el_frame_indices)
+	h.inline_text.hit_cache = {}
 	h.frame.text_links = nil
 	h.frame.inline_images = nil
 
 	if len(h.app.text_links) == 0 && len(h.app.inline_images) == 0 {
+		clear(&h.inline_text.prev_bounds_map)
+		clear(&h.inline_text.prev_link_rects)
+		clear(&h.inline_text.prev_link_spans)
+		clear(&h.inline_text.prev_img_bounds)
 		h.inline_text.has_hovered = false
 		h.inline_text.hovered_action_id = 0
 		h.inline_text.press = {}
 		return true
 	}
 
+	// Build O(1) element ID -> frame.elements index map once.
+	el_index := make(map[dagda.Object_Id]int, len(h.frame.elements), context.temp_allocator)
+	defer delete(el_index)
+	for el, i in h.frame.elements {
+		el_index[el.info.id] = i
+	}
+
+	// Per-element linked list of accepted byte ranges (links + inline images),
+	// so overlap checks are O(ranges on that element) instead of O(total links).
+	Range_Node :: struct {
+		start, end: int,
+		next:       int,
+	}
+	range_heads := make(map[dagda.Object_Id]int, len(h.app.text_links) + len(h.app.inline_images), context.temp_allocator)
+	range_nodes := make([dynamic]Range_Node, 0, len(h.app.text_links) + len(h.app.inline_images), context.temp_allocator)
+	defer delete(range_heads)
+	defer delete(range_nodes)
+
+	range_overlaps :: proc(heads: map[dagda.Object_Id]int, nodes: []Range_Node, id: dagda.Object_Id, start, end: int) -> bool {
+		idx, has := heads[id]
+		for has && idx >= 0 {
+			n := nodes[idx]
+			if start < n.end && n.start < end {
+				return true
+			}
+			idx = n.next
+		}
+		return false
+	}
+	range_insert :: proc(heads: ^map[dagda.Object_Id]int, nodes: ^[dynamic]Range_Node, id: dagda.Object_Id, start, end: int) {
+		prev, has := heads^[id]
+		next_idx := has ? prev : -1
+		append(nodes, Range_Node{start = start, end = end, next = next_idx})
+		heads^[id] = len(nodes) - 1
+	}
+
+	// Optional O(1) text-path lookup when canvas has curved text.
+	text_path_ids := make(map[dagda.Object_Id]struct{}, h.frame.has_canvas ? len(h.app.text_paths) : 0, context.temp_allocator)
+	defer delete(text_path_ids)
+	if h.frame.has_canvas {
+		for tp in h.app.text_paths {
+			if dagda.path_length(tp.path) > 0 {
+				text_path_ids[tp.id] = {}
+			}
+		}
+	}
+
+	seen_actions := make(map[dagda.Object_Id]struct{}, len(h.app.text_links), context.temp_allocator)
+	defer delete(seen_actions)
+
+	Ordered_Link :: struct {
+		order: int,
+		link:  dagda.Resolved_Text_Link,
+	}
+	ordered_links := make([dynamic]Ordered_Link, 0, len(h.app.text_links), context.temp_allocator)
+	defer delete(ordered_links)
+
 	// Validate links: element must be a non-overlay, non-text-path Label;
 	// action_id must not collide with any element ID in frame.elements or an
 	// earlier valid link's action_id; byte ranges on the same element must not
 	// overlap. First valid entry wins.
-	link_outer: for link in h.app.text_links {
-		el, found := dagda.find(h.frame, link.id)
-		if !found || el.kind != .Label || el.window_overlay || inline_is_text_path(h, link.id) {
+	for link in h.app.text_links {
+		idx, found := el_index[link.id]
+		if !found {
+			continue
+		}
+		el := h.frame.elements[idx]
+		if el.kind != .Label || el.window_overlay || (link.id in text_path_ids) {
 			continue
 		}
 		if !dagda.text_link_valid(el.text, link) {
 			continue
 		}
-		if _, collides_el := dagda.find(h.frame, link.action_id); collides_el {
+		if (link.action_id in el_index) || (link.action_id in seen_actions) {
 			continue
 		}
-		for seen in h.inline_text.text_links {
-			if seen.action_id == link.action_id {
-				continue link_outer
-			}
-			if seen.id == link.id && link.start < seen.end && seen.start < link.end {
-				continue link_outer
-			}
+		if range_overlaps(range_heads, range_nodes[:], link.id, link.start, link.end) {
+			continue
 		}
 		sanitized := link
 		sanitized.style = dagda.text_style_sanitize(link.style)
-		sanitized.hover_style = dagda.text_style_sanitize(link.hover_style)
+		sanitized.hover_style = dagda.text_link_hover_style_sanitize(link.hover_style)
 		if fam, ok := dagda.text_style_font_family(sanitized.style); ok {
 			_ = font_family_index(&h.font, fam)
 		}
-		if fam, ok := dagda.text_style_font_family(sanitized.hover_style); ok {
-			_ = font_family_index(&h.font, fam)
-		}
-		prev := len(h.inline_text.text_links)
-		cnt, err := append(&h.inline_text.text_links, dagda.Resolved_Text_Link{spec = sanitized})
-		if err != nil || cnt != 1 || len(h.inline_text.text_links) != prev + 1 {
+		seen_actions[link.action_id] = {}
+		range_insert(&range_heads, &range_nodes, link.id, link.start, link.end)
+		append(&ordered_links, Ordered_Link{order = idx, link = {spec = sanitized}})
+	}
+
+	// Sort once by (element declaration order, start byte offset) so Tab order,
+	// inspect, and accessibility match reading order, and all links for a given
+	// element are contiguous.
+	if len(ordered_links) > 1 {
+		slice.sort_by(ordered_links[:], proc(a, b: Ordered_Link) -> bool {
+			if a.order != b.order {
+				return a.order < b.order
+			}
+			return a.link.start < b.link.start
+		})
+	}
+	if len(ordered_links) > 0 {
+		if err := reserve(&h.inline_text.text_links, len(ordered_links)); err != nil || cap(h.inline_text.text_links) < len(ordered_links) {
 			clear(&h.inline_text.text_links)
 			return false
 		}
-	}
-
-	// Keep links ordered by (element declaration order, start byte offset) so
-	// Tab order, inspect, and accessibility match reading order.
-	if len(h.inline_text.text_links) > 1 {
-		// Sort within each element by start offset while preserving element order.
-		// Using frame element index lookup (small table).
-		for i := 1; i < len(h.inline_text.text_links); i += 1 {
-			key := h.inline_text.text_links[i]
-			key_el := inline_element_order(h.frame, key.id)
-			j := i - 1
-			for j >= 0 {
-				cur := h.inline_text.text_links[j]
-				cur_el := inline_element_order(h.frame, cur.id)
-				if cur_el < key_el || (cur_el == key_el && cur.start <= key.start) {
-					break
-				}
-				h.inline_text.text_links[j + 1] = cur
-				j -= 1
+		for item in ordered_links {
+			prev := len(h.inline_text.text_links)
+			cnt, err := append(&h.inline_text.text_links, item.link)
+			if err != nil || cnt != 1 || len(h.inline_text.text_links) != prev + 1 {
+				clear(&h.inline_text.text_links)
+				return false
 			}
-			h.inline_text.text_links[j + 1] = key
+		}
+		// Record contiguous [start, end) spans per element in O(n).
+		span_start := 0
+		for i := 1; i <= len(h.inline_text.text_links); i += 1 {
+			if i == len(h.inline_text.text_links) || h.inline_text.text_links[i].id != h.inline_text.text_links[span_start].id {
+				h.inline_text.link_spans[h.inline_text.text_links[span_start].id] = {span_start, i}
+				span_start = i
+			}
 		}
 	}
 	h.frame.text_links = h.inline_text.text_links[:]
 
 	// Validate inline images: non-overlapping grapheme-aligned single-paragraph
-	// ranges on non-overlay, non-text-path Label elements.
-	img_outer: for raw in h.app.inline_images {
-		el, found := dagda.find(h.frame, raw.id)
-		if !found || el.kind != .Label || el.window_overlay || inline_is_text_path(h, raw.id) {
+	// ranges on non-overlay, non-text-path Label elements. Ranges overlapping
+	// a valid link or an earlier valid inline image on the same element are
+	// rejected so links and inline images occupy mutually disjoint byte ranges.
+	Ordered_Image :: struct {
+		order: int,
+		img:   dagda.Resolved_Inline_Image,
+	}
+	ordered_imgs := make([dynamic]Ordered_Image, 0, len(h.app.inline_images), context.temp_allocator)
+	defer delete(ordered_imgs)
+
+	for raw in h.app.inline_images {
+		idx, found := el_index[raw.id]
+		if !found {
+			continue
+		}
+		el := h.frame.elements[idx]
+		if el.kind != .Label || el.window_overlay || (raw.id in text_path_ids) {
 			continue
 		}
 		if !dagda.inline_image_valid(el.text, raw) {
 			continue
 		}
-		for seen in h.inline_text.inline_images {
-			if seen.id == raw.id && raw.start < seen.end && seen.start < raw.end {
-				continue img_outer
-			}
+		if range_overlaps(range_heads, range_nodes[:], raw.id, raw.start, raw.end) {
+			continue
 		}
 		san := dagda.inline_image_sanitize(raw)
 		aspect: f32 = 1
@@ -213,50 +389,90 @@ host_resolve_inline_texts :: proc(h: ^Host) -> bool {
 		} else {
 			aspect = inline_image_source_aspect(h, san.image_id)
 		}
-		prev := len(h.inline_text.inline_images)
-		cnt, err := append(&h.inline_text.inline_images, dagda.Resolved_Inline_Image{
-			spec   = san,
-			aspect = aspect,
+		range_insert(&range_heads, &range_nodes, raw.id, raw.start, raw.end)
+		append(&ordered_imgs, Ordered_Image{
+			order = idx,
+			img   = {spec = san, aspect = aspect},
 		})
-		if err != nil || cnt != 1 || len(h.inline_text.inline_images) != prev + 1 {
+	}
+
+	// Sort once by (element declaration order, start byte offset) so images
+	// match declaration order rather than numeric element ID order.
+	if len(ordered_imgs) > 1 {
+		slice.sort_by(ordered_imgs[:], proc(a, b: Ordered_Image) -> bool {
+			if a.order != b.order {
+				return a.order < b.order
+			}
+			return a.img.start < b.img.start
+		})
+	}
+	if len(ordered_imgs) > 0 {
+		if err := reserve(&h.inline_text.inline_images, len(ordered_imgs)); err != nil || cap(h.inline_text.inline_images) < len(ordered_imgs) {
 			clear(&h.inline_text.inline_images)
 			return false
 		}
-	}
-
-	if len(h.inline_text.inline_images) > 1 {
-		slice.stable_sort_by(h.inline_text.inline_images[:], proc(a, b: dagda.Resolved_Inline_Image) -> bool {
-			if a.id != b.id {
-				return a.id < b.id
+		for item in ordered_imgs {
+			prev := len(h.inline_text.inline_images)
+			cnt, err := append(&h.inline_text.inline_images, item.img)
+			if err != nil || cnt != 1 || len(h.inline_text.inline_images) != prev + 1 {
+				clear(&h.inline_text.inline_images)
+				return false
 			}
-			return a.start < b.start
-		})
+		}
+		span_start := 0
+		for i := 1; i <= len(h.inline_text.inline_images); i += 1 {
+			if i == len(h.inline_text.inline_images) || h.inline_text.inline_images[i].id != h.inline_text.inline_images[span_start].id {
+				h.inline_text.image_spans[h.inline_text.inline_images[span_start].id] = {span_start, i}
+				span_start = i
+			}
+		}
 	}
 	h.frame.inline_images = h.inline_text.inline_images[:]
 
-	// Reconcile hovered/pressed link state against the new frame.
+	// Collect distinct element IDs (with links or images) in declaration order
+	// for host_layout_inline_text_bounds without rescanning frame.elements.
+	if len(ordered_links) > 0 || len(ordered_imgs) > 0 {
+		li, ii := 0, 0
+		last_order := -1
+		for li < len(ordered_links) || ii < len(ordered_imgs) {
+			take_link := false
+			if li < len(ordered_links) && ii < len(ordered_imgs) {
+				take_link = ordered_links[li].order <= ordered_imgs[ii].order
+			} else {
+				take_link = li < len(ordered_links)
+			}
+			ord: int
+			id: dagda.Object_Id
+			if take_link {
+				ord = ordered_links[li].order
+				id = ordered_links[li].link.id
+				li += 1
+			} else {
+				ord = ordered_imgs[ii].order
+				id = ordered_imgs[ii].img.id
+				ii += 1
+			}
+			if ord != last_order {
+				append(&h.inline_text.el_decl_ids, id)
+				append(&h.inline_text.el_frame_indices, ord)
+				last_order = ord
+			}
+		}
+	}
+
+	// Reconcile hovered/pressed link state against the new frame in O(1).
 	if h.inline_text.has_hovered {
-		if _, ok := dagda.text_link_find_action(h.frame, h.inline_text.hovered_action_id); !ok {
+		if !(h.inline_text.hovered_action_id in seen_actions) {
 			h.inline_text.has_hovered = false
 			h.inline_text.hovered_action_id = 0
 		}
 	}
 	if h.inline_text.press.active {
-		if _, ok := dagda.text_link_find_action(h.frame, h.inline_text.press.action_id); !ok {
+		if !(h.inline_text.press.action_id in seen_actions) {
 			h.inline_text.press = {}
 		}
 	}
 	return true
-}
-
-@(private = "file")
-inline_element_order :: proc(frame: dagda.Frame, id: dagda.Object_Id) -> int {
-	for el, i in frame.elements {
-		if el.info.id == id {
-			return i
-		}
-	}
-	return max(int)
 }
 
 // --- Sizing & layout bounds -------------------------------------------------
@@ -362,13 +578,29 @@ inline_apply_link_styles :: proc(
 		}
 	}
 
+	apply_hover :: proc(
+		s: dagda.Text_Style,
+		underline, strikethrough: ^bool,
+		col: ^sdl.Color,
+		has_color: ^bool,
+	) {
+		// Hover style is restricted to colour and decoration so hovering never
+		// alters glyph metrics or disagrees with hit-testing.
+		if ul, ok := s.underline.?; ok { underline^ = ul }
+		if st, ok := s.strikethrough.?; ok { strikethrough^ = st }
+		if c, ok := s.color.?; ok {
+			col^ = {c.r, c.g, c.b, c.a}
+			has_color^ = true
+		}
+	}
+
 	for link in links {
 		if link.id != element_id {
 			continue
 		}
 		is_hov := has_hovered_link && link.action_id == hovered_action_id
 		has_base := dagda.text_style_is_set(link.style) && !dagda.text_style_only_background(link.style)
-		has_hov := is_hov && dagda.text_style_is_set(link.hover_style) && !dagda.text_style_only_background(link.hover_style)
+		has_hov := is_hov && (link.hover_style.color != nil || link.hover_style.underline != nil || link.hover_style.strikethrough != nil)
 		if !has_base && !has_hov {
 			continue
 		}
@@ -381,7 +613,7 @@ inline_apply_link_styles :: proc(
 				apply_one(link.style, canvas_scale, font, bold, italic, underline, strikethrough, px, col, has_color, family)
 			}
 			if has_hov {
-				apply_one(link.hover_style, canvas_scale, font, bold, italic, underline, strikethrough, px, col, has_color, family)
+				apply_hover(link.hover_style, underline, strikethrough, col, has_color)
 			}
 		}
 	}
@@ -418,7 +650,7 @@ inline_range_visual_rects :: proc(
 			a := max(byte_start, run.byte_start)
 			b := min(byte_end, run.byte_end)
 			if run.is_image {
-				img_y := line_y + (line.height - run.image_h) * 0.5
+				img_y := line_y + line.ascender - run.image_h
 				append(out, dagda.Rect{x = line_x + run.x, y = img_y, width = run.image_w, height = run.image_h})
 				continue
 			}
@@ -432,12 +664,24 @@ inline_range_visual_rects :: proc(
 			}
 			for sp in spans {
 				if sp.x1 > sp.x0 {
-					append(out, dagda.Rect{
+					r := dagda.Rect{
 						x      = line_x + run.x + sp.x0,
 						y      = line_y,
 						width  = sp.x1 - sp.x0,
 						height = line.height,
-					})
+					}
+					if len(out^) > 0 {
+						prev := &out^[len(out^) - 1]
+						if prev.y == r.y && prev.height == r.height &&
+						   r.x <= prev.x + prev.width + 0.5 && r.x + r.width >= prev.x - 0.5 {
+							x0 := min(prev.x, r.x)
+							x1 := max(prev.x + prev.width, r.x + r.width)
+							prev.x = x0
+							prev.width = x1 - x0
+							continue
+						}
+					}
+					append(out, r)
 				}
 			}
 		}
@@ -445,77 +689,256 @@ inline_range_visual_rects :: proc(
 }
 
 @(private = "file")
-rect_union_f32 :: proc(a, b: dagda.Rect) -> dagda.Rect {
-	x0 := min(a.x, b.x)
-	y0 := min(a.y, b.y)
-	x1 := max(a.x + a.width, b.x + b.width)
-	y1 := max(a.y + a.height, b.y + b.height)
-	return {x = x0, y = y0, width = max(x1 - x0, 0), height = max(y1 - y0, 0)}
+inline_hash_mix :: proc(h: ^u64, v: u64) {
+	h^ ~= v
+	h^ *= 1099511628211
 }
 
-// host_layout_inline_text_bounds computes logical window bounds for every
-// resolved link and inline image in h.frame using the shared Styled_Text_Layout.
+@(private = "file")
+inline_hash_f32 :: proc(h: ^u64, v: f32) {
+	inline_hash_mix(h, u64(transmute(u32)v))
+}
+
+@(private = "file")
+inline_hash_bytes :: proc(h: ^u64, s: string) {
+	inline_hash_mix(h, u64(len(s)))
+	for b in transmute([]u8)s {
+		inline_hash_mix(h, u64(b))
+	}
+}
+
+@(private = "file")
+inline_hash_metric_style :: proc(h: ^u64, s: dagda.Text_Style) {
+	if b, ok := s.bold.?; ok { inline_hash_mix(h, b ? 2 : 1) } else { inline_hash_mix(h, 0) }
+	if it, ok := s.italic.?; ok { inline_hash_mix(h, it ? 2 : 1) } else { inline_hash_mix(h, 0) }
+	if sz, ok := dagda.text_style_font_size(s); ok { inline_hash_f32(h, sz) } else { inline_hash_mix(h, 0) }
+	if fam, ok := dagda.text_style_font_family(s); ok { inline_hash_bytes(h, fam) } else { inline_hash_mix(h, 0) }
+}
+
+@(private = "file")
+inline_bounds_signature :: proc(
+	h: ^Host,
+	el: dagda.Resolved_Element,
+	is_editable, multiline: bool,
+	rich: dagda.Styled_Text_Entry,
+	has_rich: bool,
+	label_style: dagda.Label_Style,
+	sx, sy: f32,
+	el_links: []dagda.Resolved_Text_Link,
+	el_images: []dagda.Resolved_Inline_Image,
+) -> u64 {
+	sig: u64 = 14695981039346656037
+	inline_hash_bytes(&sig, el.text)
+	inline_hash_f32(&sig, el.bounds.x)
+	inline_hash_f32(&sig, el.bounds.y)
+	inline_hash_f32(&sig, el.bounds.width)
+	inline_hash_f32(&sig, el.bounds.height)
+	inline_hash_mix(&sig, el.zoomed ? 1 : 0)
+	inline_hash_mix(&sig, h.frame.has_canvas ? 1 : 0)
+	inline_hash_mix(&sig, h.frame.has_zoom ? 1 : 0)
+	inline_hash_f32(&sig, frame_canvas_scale(h.frame, el.zoomed))
+	inline_hash_f32(&sig, frame_text_scale(h.frame, el.zoomed))
+	inline_hash_mix(&sig, is_editable ? 1 : 0)
+	inline_hash_mix(&sig, multiline ? 1 : 0)
+	inline_hash_f32(&sig, sx)
+	inline_hash_f32(&sig, sy)
+	inline_hash_mix(&sig, dagda.text_wraps(h.frame, el.info.id) ? 1 : 0)
+	inline_hash_mix(&sig, u64(len(h.font.families)))
+	if len(h.frame.text_families) > 0 {
+		inline_hash_bytes(&sig, dagda.text_family_of(h.frame, el.info.id))
+	}
+	if !is_editable {
+		if sz, ok := dagda.label_style_font_size(label_style); ok { inline_hash_f32(&sig, sz) } else { inline_hash_mix(&sig, 0) }
+		if ins, ok := dagda.label_style_inset(label_style); ok { inline_hash_f32(&sig, ins) } else { inline_hash_mix(&sig, 0) }
+		if al, ok := label_style.align.?; ok { inline_hash_mix(&sig, u64(al) + 1) } else { inline_hash_mix(&sig, 0) }
+		if va, ok := label_style.valign.?; ok { inline_hash_mix(&sig, u64(va) + 1) } else { inline_hash_mix(&sig, 0) }
+	}
+	inline_hash_mix(&sig, has_rich ? 1 : 0)
+	for sp in rich.spans {
+		inline_hash_mix(&sig, u64(sp.start))
+		inline_hash_mix(&sig, u64(sp.end))
+		inline_hash_metric_style(&sig, sp.style)
+	}
+	for pa in rich.paragraph_aligns {
+		inline_hash_mix(&sig, u64(pa.paragraph))
+		inline_hash_mix(&sig, u64(pa.align))
+	}
+	for ind in h.frame.paragraph_indents {
+		if ind.id == el.info.id {
+			inline_hash_mix(&sig, u64(ind.paragraph))
+			inline_hash_f32(&sig, ind.left)
+			inline_hash_f32(&sig, ind.first_line)
+		}
+	}
+	for tb in h.frame.paragraph_tabs {
+		if tb.id == el.info.id {
+			inline_hash_mix(&sig, u64(tb.paragraph))
+			inline_hash_f32(&sig, tb.default_interval)
+			for st in tb.stops {
+				inline_hash_f32(&sig, st.position)
+				inline_hash_mix(&sig, u64(st.align))
+				inline_hash_mix(&sig, u64(st.decimal))
+			}
+		}
+	}
+	for lk in el_links {
+		inline_hash_mix(&sig, u64(lk.start))
+		inline_hash_mix(&sig, u64(lk.end))
+		inline_hash_metric_style(&sig, lk.style)
+	}
+	for im in el_images {
+		inline_hash_mix(&sig, u64(im.start))
+		inline_hash_mix(&sig, u64(im.end))
+		inline_hash_f32(&sig, im.width)
+		inline_hash_f32(&sig, im.height)
+		inline_hash_f32(&sig, im.aspect)
+	}
+	return sig
+}
+
+// host_layout_inline_text_bounds computes logical window bounds and per-line
+// rects for every resolved link and inline image in h.frame using the shared
+// Styled_Text_Layout. Unchanged elements reuse their cached bounds in O(1).
 // Costs nothing when neither table is populated.
 @(private = "package")
 host_layout_inline_text_bounds :: proc(h: ^Host) {
 	if (len(h.inline_text.text_links) == 0 && len(h.inline_text.inline_images) == 0) || !h.font.loaded {
 		return
 	}
-	// Collect distinct Label element IDs that have links or inline images.
-	el_ids := make([dynamic]dagda.Object_Id, 0, 8, context.temp_allocator)
-	defer delete(el_ids)
-	add_id :: proc(ids: ^[dynamic]dagda.Object_Id, id: dagda.Object_Id) {
-		for seen in ids {
-			if seen == id { return }
-		}
-		append(ids, id)
-	}
-	for link in h.inline_text.text_links { add_id(&el_ids, link.id) }
-	for img in h.inline_text.inline_images { add_id(&el_ids, img.id) }
+	clear(&h.inline_text.next_bounds_map)
+	clear(&h.inline_text.next_link_rects)
+	clear(&h.inline_text.next_link_spans)
+	clear(&h.inline_text.next_img_bounds)
+
+	// Per-link [start, end) into next_link_rects, materialized into slices
+	// after all appends complete so backing pointers stay stable.
+	link_rect_ranges := make([][2]int, len(h.inline_text.text_links), context.temp_allocator)
+	defer delete(link_rect_ranges, context.temp_allocator)
 
 	rects := make([dynamic]dagda.Rect, 0, 4, context.temp_allocator)
 	defer delete(rects)
 
-	for id in el_ids {
-		el, found := dagda.find(h.frame, id)
-		if !found || el.kind != .Label {
+	for i in 0 ..< len(h.inline_text.el_decl_ids) {
+		id := h.inline_text.el_decl_ids[i]
+		frame_idx := h.inline_text.el_frame_indices[i]
+		if frame_idx < 0 || frame_idx >= len(h.frame.elements) {
 			continue
 		}
+		el := h.frame.elements[frame_idx]
+		if el.kind != .Label {
+			continue
+		}
+		lspan, has_lspan := h.inline_text.link_spans[id]
+		ispan, has_ispan := h.inline_text.image_spans[id]
+		el_links := has_lspan ? h.inline_text.text_links[lspan[0]:lspan[1]] : nil
+		el_images := has_ispan ? h.inline_text.inline_images[ispan[0]:ispan[1]] : nil
+
 		is_editable := text_edit_is_target(h.app.text_edit, h.app.editable_text_targets, id)
 		multiline := text_edit_is_multiline(h.app.text_edit, h.app.editable_text_targets, h.app.multiline_text_targets, id)
+		rich, has_rich := host_styled_text_of(h, id)
+		if !has_rich {
+			rich = {id = id}
+		}
+		label_style: dagda.Label_Style
+		if !is_editable {
+			label_style = dagda.label_style_of(h.frame, id)
+		}
+		raw_sx := is_editable ? text_edit_scroll_x(&h.text_edit, id) : 0
+		raw_sy := is_editable ? text_edit_scroll_y(&h.text_edit, id) : 0
+
+		sig := inline_bounds_signature(h, el, is_editable, multiline, rich, has_rich, label_style, raw_sx, raw_sy, el_links, el_images)
+		if prev, cached := h.inline_text.prev_bounds_map[id]; cached &&
+		   prev.sig == sig && prev.text_len == len(el.text) && prev.el_bounds == el.bounds &&
+		   prev.link_count == len(el_links) && prev.img_count == len(el_images) {
+			next_rect_start := len(h.inline_text.next_link_rects)
+			next_span_start := len(h.inline_text.next_link_spans)
+			next_img_start := len(h.inline_text.next_img_bounds)
+			for li in 0 ..< len(el_links) {
+				ps := h.inline_text.prev_link_spans[prev.span_start + li]
+				rs := len(h.inline_text.next_link_rects)
+				for r in h.inline_text.prev_link_rects[ps[0]:ps[1]] {
+					append(&h.inline_text.next_link_rects, r)
+				}
+				re := len(h.inline_text.next_link_rects)
+				append(&h.inline_text.next_link_spans, [2]int{rs, re})
+				link_rect_ranges[lspan[0] + li] = {rs, re}
+				link := &h.inline_text.text_links[lspan[0] + li]
+				if re > rs {
+					link.bounds = h.inline_text.next_link_rects[rs]
+					link.has_bounds = true
+				} else {
+					link.bounds = {}
+					link.has_bounds = false
+				}
+			}
+			for ii in 0 ..< len(el_images) {
+				r := h.inline_text.prev_img_bounds[prev.img_start + ii]
+				append(&h.inline_text.next_img_bounds, r)
+				img := &h.inline_text.inline_images[ispan[0] + ii]
+				if r.width > 0 && r.height > 0 {
+					img.bounds = r
+					img.resolved_width = r.width
+					img.resolved_height = r.height
+					img.has_bounds = true
+				} else {
+					img.bounds = {}
+					img.has_bounds = false
+				}
+			}
+			h.inline_text.next_bounds_map[id] = {
+				sig        = sig,
+				text_len   = len(el.text),
+				el_bounds  = el.bounds,
+				link_count = len(el_links),
+				img_count  = len(el_images),
+				rect_start = next_rect_start,
+				span_start = next_span_start,
+				img_start  = next_img_start,
+			}
+			continue
+		}
+
 		layout: Styled_Text_Layout
 		sx, sy: f32
 		if is_editable {
-			rich, has_rich := dagda.styled_text_of(h.frame, id)
-			if !has_rich { rich = {id = id} }
 			valign: dagda.Label_V_Align = (has_rich || multiline) ? .Top : .Middle
 			layout = styled_text_layout_build(
 				&h.font, h.frame, el.bounds, el.text, rich, LABEL_TEXT_COLOR,
 				default_align = .Left, default_valign = valign,
-				has_hovered_link = h.inline_text.has_hovered,
-				hovered_action_id = h.inline_text.hovered_action_id,
+				el_links = el_links,
+				el_images = el_images,
 			)
 			sx, sy = styled_layout_clamped_scroll(&layout, &h.text_edit, id)
 		} else {
-			style := dagda.label_style_of(h.frame, id)
+			pre_rich: Maybe(dagda.Styled_Text_Entry) = has_rich ? rich : nil
 			layout = label_build_styled_layout(
-				&h.font, h.frame, el, style, LABEL_TEXT_COLOR,
-				has_hovered_link = h.inline_text.has_hovered,
-				hovered_action_id = h.inline_text.hovered_action_id,
+				&h.font, h.frame, el, label_style, LABEL_TEXT_COLOR,
+				el_links = el_links,
+				el_images = el_images,
+				pre_rich = pre_rich,
 			)
 		}
 		defer styled_text_layout_destroy(&layout)
 
-		for &link in h.inline_text.text_links {
-			if link.id != id { continue }
+		next_rect_start := len(h.inline_text.next_link_rects)
+		next_span_start := len(h.inline_text.next_link_spans)
+		next_img_start := len(h.inline_text.next_img_bounds)
+
+		for li in 0 ..< len(el_links) {
+			link := &h.inline_text.text_links[lspan[0] + li]
 			clear(&rects)
 			inline_range_visual_rects(&layout, &h.font, sx, sy, link.start, link.end, &rects)
-			if len(rects) > 0 {
-				u := rects[0]
-				for r in rects[1:] {
-					u = rect_union_f32(u, r)
-				}
-				link.bounds = u
+			rs := len(h.inline_text.next_link_rects)
+			for r in rects {
+				append(&h.inline_text.next_link_rects, r)
+			}
+			re := len(h.inline_text.next_link_rects)
+			append(&h.inline_text.next_link_spans, [2]int{rs, re})
+			link_rect_ranges[lspan[0] + li] = {rs, re}
+			if re > rs {
+				// Primary rect is the first per-line rect so its centre always
+				// lies inside link text even when the link wraps across lines.
+				link.bounds = h.inline_text.next_link_rects[rs]
 				link.has_bounds = true
 			} else {
 				link.bounds = {}
@@ -523,8 +946,8 @@ host_layout_inline_text_bounds :: proc(h: ^Host) {
 			}
 		}
 
-		for &img in h.inline_text.inline_images {
-			if img.id != id { continue }
+		for ii in 0 ..< len(el_images) {
+			img := &h.inline_text.inline_images[ispan[0] + ii]
 			clear(&rects)
 			inline_range_visual_rects(&layout, &h.font, sx, sy, img.start, img.end, &rects)
 			if len(rects) > 0 {
@@ -532,10 +955,39 @@ host_layout_inline_text_bounds :: proc(h: ^Host) {
 				img.resolved_width = rects[0].width
 				img.resolved_height = rects[0].height
 				img.has_bounds = true
+				append(&h.inline_text.next_img_bounds, rects[0])
 			} else {
 				img.bounds = {}
 				img.has_bounds = false
+				append(&h.inline_text.next_img_bounds, dagda.Rect{})
 			}
+		}
+
+		h.inline_text.next_bounds_map[id] = {
+			sig        = sig,
+			text_len   = len(el.text),
+			el_bounds  = el.bounds,
+			link_count = len(el_links),
+			img_count  = len(el_images),
+			rect_start = next_rect_start,
+			span_start = next_span_start,
+			img_start  = next_img_start,
+		}
+	}
+
+	// Swap double buffers so prev_link_rects owns the current frame's per-line
+	// rects stably until the next rebuild.
+	h.inline_text.prev_bounds_map, h.inline_text.next_bounds_map = h.inline_text.next_bounds_map, h.inline_text.prev_bounds_map
+	h.inline_text.prev_link_rects, h.inline_text.next_link_rects = h.inline_text.next_link_rects, h.inline_text.prev_link_rects
+	h.inline_text.prev_link_spans, h.inline_text.next_link_spans = h.inline_text.next_link_spans, h.inline_text.prev_link_spans
+	h.inline_text.prev_img_bounds, h.inline_text.next_img_bounds = h.inline_text.next_img_bounds, h.inline_text.prev_img_bounds
+
+	for &link, li in h.inline_text.text_links {
+		rng := link_rect_ranges[li]
+		if rng[1] > rng[0] {
+			link.rects = h.inline_text.prev_link_rects[rng[0]:rng[1]]
+		} else {
+			link.rects = nil
 		}
 	}
 	h.frame.text_links = h.inline_text.text_links[:]
@@ -576,27 +1028,102 @@ styled_draw_strikethrough :: proc(
 	sdl.RenderFillRect(r, &snapped)
 }
 
-// inline_image_draw_run renders one inline image run vertically centered in
-// its line box, snapped to physical pixels for exact Software vs GPU parity.
+// styled_draw_strikethrough_run draws strikethrough across a committed run,
+// matching the selected text colour (editing_ink) over any selected slice when
+// selection highlighting overrides text ink.
+@(private = "package")
+styled_draw_strikethrough_run :: proc(
+	layout: ^Styled_Text_Layout,
+	h: ^Host,
+	line: Styled_Line,
+	run: Styled_Run,
+	run_x, baseline: f32,
+	palette: Editing_Draw_Palette,
+	show_selection: bool,
+	scale_x, scale_y: f32,
+) {
+	if run.width <= 0 {
+		return
+	}
+	if show_selection && !layout.composing && palette.field_override && layout.sel_start < layout.sel_end {
+		a := max(layout.sel_start, run.byte_start)
+		b := min(layout.sel_end, run.byte_end)
+		if a < b {
+			selected := editing_ink(run.color, palette.selection)
+			if selected != run.color {
+				spans := make([dynamic]Shaped_Span, 0, 4, context.temp_allocator)
+				defer delete(spans)
+				if sl := styled_run_line(&h.font, line, run); sl != nil {
+					shaped_selection_spans(sl, a - run.byte_start, b - run.byte_start, &spans)
+				} else {
+					x0 := font_measure_width_face(&h.font, layout.committed[run.byte_start:a], run.px, run.style)
+					x1 := x0 + font_measure_width_face(&h.font, layout.committed[a:b], run.px, run.style)
+					append(&spans, Shaped_Span{x0, x1})
+				}
+				if len(spans) > 0 {
+					slice.sort_by(spans[:], proc(u, v: Shaped_Span) -> bool { return u.x0 < v.x0 })
+					pen: f32 = 0
+					for sp in spans {
+						s0 := clamp(sp.x0, pen, run.width)
+						s1 := clamp(sp.x1, s0, run.width)
+						if s0 > pen {
+							styled_draw_strikethrough(h.renderer, run_x + pen, baseline, s0 - pen, run.px, run.ascender, run.color, scale_x, scale_y)
+						}
+						if s1 > s0 {
+							styled_draw_strikethrough(h.renderer, run_x + s0, baseline, s1 - s0, run.px, run.ascender, selected, scale_x, scale_y)
+						}
+						pen = s1
+					}
+					if run.width > pen {
+						styled_draw_strikethrough(h.renderer, run_x + pen, baseline, run.width - pen, run.px, run.ascender, run.color, scale_x, scale_y)
+					}
+					return
+				}
+			}
+		}
+	}
+	styled_draw_strikethrough(h.renderer, run_x, baseline, run.width, run.px, run.ascender, run.color, scale_x, scale_y)
+}
+
+@(private = "file")
+inline_image_fill_id :: proc(element_id: dagda.Object_Id, byte_start: int, image_id: u64) -> dagda.Object_Id {
+	h: u64 = 14695981039346656037
+	mix :: proc(h: ^u64, v: u64) {
+		h^ ~= v
+		h^ *= 1099511628211
+	}
+	mix(&h, 0x494E4C494E45494D) // "INLINEIM"
+	mix(&h, u64(element_id))
+	mix(&h, u64(byte_start))
+	mix(&h, image_id)
+	return dagda.Object_Id(h)
+}
+
+// inline_image_draw_run renders one inline image run sitting on the line's
+// baseline through the shared #343 draw_image path (nearest texture blit,
+// CPU-sampled smooth image, or async placeholder), snapped to physical pixels
+// for exact Software vs GPU parity.
 @(private = "package")
 inline_image_draw_run :: proc(
 	h: ^Host,
+	element_id: dagda.Object_Id,
 	run: Styled_Run,
-	run_x, line_y, line_height: f32,
-	scale_x, scale_y: f32,
+	run_x, baseline: f32,
+	scale_x, scale_y, canvas_scale: f32,
 ) {
 	if !run.is_image || run.image_w <= 0 || run.image_h <= 0 {
 		return
 	}
-	item := cached_image(h, run.image_id)
-	if item.texture == nil {
-		return
-	}
-	img_y := line_y + (line_height - run.image_h) * 0.5
+	img_y := baseline - run.image_h
 	raw := scale_frect(sdl.FRect{x = run_x, y = img_y, w = run.image_w, h = run.image_h}, scale_x, scale_y)
 	dest := snap_physical_rect(raw, 1)
 	if dest.w > 0 && dest.h > 0 {
-		sdl.RenderTexture(h.renderer, item.texture, nil, &dest)
+		g := Graphic{
+			id        = inline_image_fill_id(element_id, run.byte_start, run.image_id),
+			image_id  = run.image_id,
+			image_fit = .Stretch,
+		}
+		draw_image(h, g, dest, scale_x, scale_y, 0, 1, canvas_scale)
 	}
 }
 
@@ -739,43 +1266,141 @@ inline_links_draw_focus_ring :: proc(
 // --- Hit-testing (reuses shared text_hit.odin!) -----------------------------
 
 // inline_link_hit_test maps window point p to a resolved link in
-// h.frame.text_links using the shared text_hit_test_element helper (#341).
-// Returns (-1, false) when no link is directly under p.
+// h.frame.text_links using the shared text_hit_test_element path (#341).
+// Caches the last result per (frame_serial, point, scroll, menu/palette) so
+// inline_link_update_hover, hover_shape, and inline_link_arm_press reuse one
+// layout per pointer event. Returns (-1, false) when no link is directly under p.
 @(private = "package")
 inline_link_hit_test :: proc(h: ^Host, p: dagda.Point) -> (link_index: int, ok: bool) {
 	if h == nil || len(h.frame.text_links) == 0 || !h.font.loaded {
 		return -1, false
 	}
-	if palette_is_open(h) || hover_over_menu(h, p) {
+	pal_open := palette_is_open(h)
+	menu_open := hover_over_menu(h, p)
+	if pal_open || menu_open {
 		return -1, false
 	}
+
+	// Fast 1-entry cache check before doing any element hit-test or layout.
+	hc := &h.inline_text.hit_cache
+	if hc.valid && hc.frame_serial == h.frame_serial && hc.point == p &&
+	   hc.menu_open == menu_open && hc.palette_open == pal_open {
+		scroll_matches := true
+		if hc.ok && hc.link_index >= 0 && hc.link_index < len(h.frame.text_links) {
+			lid := h.frame.text_links[hc.link_index].id
+			if text_edit_is_target(h.app.text_edit, h.app.editable_text_targets, lid) {
+				scroll_matches = text_edit_scroll_x(&h.text_edit, lid) == hc.scroll_x &&
+				                 text_edit_scroll_y(&h.text_edit, lid) == hc.scroll_y
+			}
+		} else if h.text_edit.focused {
+			scroll_matches = text_edit_scroll_x(&h.text_edit, h.text_edit.active_id) == hc.scroll_x &&
+			                 text_edit_scroll_y(&h.text_edit, h.text_edit.active_id) == hc.scroll_y
+		}
+		if scroll_matches {
+			return hc.link_index, hc.ok
+		}
+	}
+
+	store_cache :: proc(hc: ^Inline_Hit_Cache, h: ^Host, p: dagda.Point, menu_open, pal_open: bool, sx, sy: f32, idx: int, ok: bool) -> (int, bool) {
+		hc^ = {
+			valid        = true,
+			frame_serial = h.frame_serial,
+			point        = p,
+			menu_open    = menu_open,
+			palette_open = pal_open,
+			scroll_x     = sx,
+			scroll_y     = sy,
+			link_index   = idx,
+			ok           = ok,
+		}
+		return idx, ok
+	}
+
+	cur_sx := h.text_edit.focused ? text_edit_scroll_x(&h.text_edit, h.text_edit.active_id) : 0
+	cur_sy := h.text_edit.focused ? text_edit_scroll_y(&h.text_edit, h.text_edit.active_id) : 0
+
 	hit_id, hit_el := dagda.hit_test(h.frame, p)
-	if !hit_el || !dagda.text_has_links(h.frame, hit_id) {
-		return -1, false
+	if !hit_el {
+		return store_cache(hc, h, p, menu_open, pal_open, cur_sx, cur_sy, -1, false)
+	}
+	lspan, has_lspan := h.inline_text.link_spans[hit_id]
+	if !has_lspan {
+		return store_cache(hc, h, p, menu_open, pal_open, cur_sx, cur_sy, -1, false)
 	}
 	if !host_in_modal(h, hit_id) {
-		return -1, false
+		return store_cache(hc, h, p, menu_open, pal_open, cur_sx, cur_sy, -1, false)
 	}
 	el, found := dagda.find(h.frame, hit_id)
-	if !found || el.kind != .Label || el.window_overlay {
-		return -1, false
+	if !found || el.kind != .Label || el.window_overlay || el.disabled {
+		return store_cache(hc, h, p, menu_open, pal_open, cur_sx, cur_sy, -1, false)
 	}
+	el_links := h.frame.text_links[lspan[0]:lspan[1]]
+	el_images := host_element_inline_images(h, hit_id)
 	is_editable := text_edit_is_target(h.app.text_edit, h.app.editable_text_targets, hit_id)
 	multiline := text_edit_is_multiline(h.app.text_edit, h.app.editable_text_targets, h.app.multiline_text_targets, hit_id)
+
+	// Fast bounding-rect pre-check for non-editable labels: skip building a
+	// Styled_Text_Layout altogether when p is outside every link rect on hit_id.
+	if !is_editable {
+		in_any_rect := false
+		for lk in el_links {
+			if len(lk.rects) > 0 {
+				for r in lk.rects {
+					if dagda.contains(r, p) {
+						in_any_rect = true
+						break
+					}
+				}
+			} else if lk.has_bounds && dagda.contains(lk.bounds, p) {
+				in_any_rect = true
+			}
+			if in_any_rect { break }
+		}
+		if !in_any_rect {
+			return store_cache(hc, h, p, menu_open, pal_open, cur_sx, cur_sy, -1, false)
+		}
+	}
+
 	sx, sy: f32
+	raw_sx, raw_sy := cur_sx, cur_sy
+	layout: Styled_Text_Layout
+	rich, has_rich := host_styled_text_of(h, hit_id)
+	if !has_rich {
+		rich = {id = hit_id}
+	}
 	if is_editable {
-		focused := h.text_edit.focused && h.text_edit.active_id == hit_id
-		sx, sy = text_edit_clamped_scroll_2d(&h.text_edit, &h.font, h.frame, hit_id, el.bounds, el.text, focused, multiline)
+		raw_sx = text_edit_scroll_x(&h.text_edit, hit_id)
+		raw_sy = text_edit_scroll_y(&h.text_edit, hit_id)
+		valign: dagda.Label_V_Align = (has_rich || multiline) ? .Top : .Middle
+		layout = styled_text_layout_build(
+			&h.font, h.frame, el.bounds, el.text, rich, LABEL_TEXT_COLOR,
+			default_align = .Left, default_valign = valign,
+			el_links = el_links,
+			el_images = el_images,
+		)
+		sx, sy = styled_layout_clamped_scroll(&layout, &h.text_edit, hit_id)
+	} else {
+		style := dagda.label_style_of(h.frame, hit_id)
+		pre_rich: Maybe(dagda.Styled_Text_Entry) = has_rich ? rich : nil
+		layout = label_build_styled_layout(
+			&h.font, h.frame, el, style, LABEL_TEXT_COLOR,
+			el_links = el_links,
+			el_images = el_images,
+			pre_rich = pre_rich,
+		)
 	}
-	th, th_ok := text_hit_test_element(&h.font, h.frame, el, p.x, p.y, sx, sy, is_editable, multiline)
-	if !th_ok || !th.inside_run {
-		return -1, false
+	defer styled_text_layout_destroy(&layout)
+
+	th := styled_layout_hit_test_detail(&layout, &h.font, sx, sy, p.x, p.y)
+	if !th.inside_run {
+		return store_cache(hc, h, p, menu_open, pal_open, raw_sx, raw_sy, -1, false)
 	}
-	_, idx, found_link := dagda.text_link_at_offset(h.frame, hit_id, th.char_offset)
-	if !found_link {
-		return -1, false
+	for lk, local_i in el_links {
+		if th.char_offset >= lk.start && th.char_offset < lk.end {
+			return store_cache(hc, h, p, menu_open, pal_open, raw_sx, raw_sy, lspan[0] + local_i, true)
+		}
 	}
-	return idx, true
+	return store_cache(hc, h, p, menu_open, pal_open, raw_sx, raw_sy, -1, false)
 }
 
 // inline_link_update_hover updates hovered link tracking from a pointer motion

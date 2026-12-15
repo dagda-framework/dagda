@@ -79,6 +79,43 @@ test_invoke_dispatches_text_link_through_same_handler :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(hits.ids), 2)
 	testing.expect_value(t, hits.ids[0], Object_Id(101))
 	testing.expect_value(t, hits.ids[1], Object_Id(102))
+
+	// Links of a disabled parent must not be invokable.
+	frame.elements[0].disabled = true
+	testing.expect_value(t, invoke(frame, 101, .Activate, handler, &hits), Invoke_Result.Unsupported_Action)
+	testing.expect_value(t, invoke(frame, 102, .Activate, handler, &hits), Invoke_Result.Unsupported_Action)
+	testing.expect_value(t, len(hits.ids), 2)
+}
+
+@(test)
+test_hover_style_sanitize_and_primary_rect :: proc(t: ^testing.T) {
+	raw := Text_Style{
+		bold          = true,
+		italic        = true,
+		font_size     = 32,
+		font_family   = "mono",
+		color         = Color{255, 200, 80, 255},
+		background    = Color{40, 50, 60, 255},
+		underline     = true,
+		strikethrough = true,
+	}
+	san := text_link_hover_style_sanitize(raw)
+	testing.expect(t, san.bold == nil)
+	testing.expect(t, san.italic == nil)
+	testing.expect(t, san.font_size == nil)
+	testing.expect(t, san.font_family == nil)
+	testing.expect(t, san.color != nil)
+	testing.expect(t, san.background != nil)
+	testing.expect_value(t, san.underline.? or_else false, true)
+	testing.expect_value(t, san.strikethrough.? or_else false, true)
+
+	r0 := Rect{x = 200, y = 10, width = 40, height = 20}
+	r1 := Rect{x = 10, y = 30, width = 50, height = 20}
+	rects := [2]Rect{r0, r1}
+	lk := Resolved_Text_Link{bounds = {x = 10, y = 10, width = 230, height = 40}, has_bounds = true, rects = rects[:]}
+	prim, ok := text_link_primary_rect(lk)
+	testing.expect(t, ok)
+	testing.expect_value(t, prim, r0)
 }
 
 @(test)

@@ -68,10 +68,19 @@ label_build_styled_layout :: proc(
 	allocator := context.allocator,
 	has_hovered_link := false,
 	hovered_action_id: dagda.Object_Id = 0,
+	el_links: Maybe([]dagda.Resolved_Text_Link) = nil,
+	el_images: Maybe([]dagda.Resolved_Inline_Image) = nil,
+	pre_rich: Maybe(dagda.Styled_Text_Entry) = nil,
 ) -> Styled_Text_Layout {
-	rich, has_rich := dagda.styled_text_of(frame, el.info.id)
-	if !has_rich {
-		rich = {id = el.info.id}
+	rich: dagda.Styled_Text_Entry
+	has_rich: bool
+	if pr, has_pr := pre_rich.?; has_pr {
+		rich, has_rich = pr, true
+	} else {
+		rich, has_rich = dagda.styled_text_of(frame, el.info.id)
+		if !has_rich {
+			rich = {id = el.info.id}
+		}
 	}
 	styled := dagda.label_style_is_set(style)
 	default_px: f32 = 0
@@ -111,6 +120,8 @@ label_build_styled_layout :: proc(
 		override_pad_x = override_pad_x,
 		has_hovered_link = has_hovered_link,
 		hovered_action_id = hovered_action_id,
+		el_links = el_links,
+		el_images = el_images,
 	)
 }
 
