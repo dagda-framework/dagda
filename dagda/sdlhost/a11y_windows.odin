@@ -25,6 +25,11 @@ Win_A11y_Sync_Key :: struct {
 	te_active_id:     dagda.Object_Id,
 	te_anchor:        int,
 	te_caret:         int,
+	ls_active:        bool,
+	ls_anchor_id:     dagda.Object_Id,
+	ls_anchor_off:    int,
+	ls_focus_id:      dagda.Object_Id,
+	ls_focus_off:     int,
 	menu_open:        bool,
 	menu_kind:        Menu_Popup_Kind,
 	menu_index:       int,
@@ -88,7 +93,8 @@ win_a11y_map_flags :: proc(rn: Resolved_A11y_Node) -> Win_A11y_Flags {
 	if .Disabled in rn.states      { flags += {.Disabled} }
 	if rn.can_activate             { flags += {.Can_Activate} }
 	if rn.is_toggle                { flags += {.Is_Toggle} }
-	if rn.is_menu_item             { flags += {.Is_Menu_Item} }
+	if rn.is_menu_item                 { flags += {.Is_Menu_Item} }
+	if .Selectable_Text in rn.states   { flags += {.Selectable_Text} }
 	return flags
 }
 
@@ -206,6 +212,11 @@ a11y_sync :: proc(h: ^Host) {
 		te_active_id   = h.text_edit.active_id,
 		te_anchor      = h.text_edit.focused ? h.text_edit.session.anchor : 0,
 		te_caret       = h.text_edit.focused ? h.text_edit.session.caret : 0,
+		ls_active      = h.label_sel.active,
+		ls_anchor_id   = h.label_sel.active ? h.label_sel.anchor.id : 0,
+		ls_anchor_off  = h.label_sel.active ? h.label_sel.anchor.offset : 0,
+		ls_focus_id    = h.label_sel.active ? h.label_sel.focus.id : 0,
+		ls_focus_off   = h.label_sel.active ? h.label_sel.focus.offset : 0,
 		menu_open      = menu_open,
 		menu_kind      = h.menu.kind,
 		menu_index     = h.menu.menu_index,
@@ -239,6 +250,9 @@ a11y_sync :: proc(h: ^Host) {
 		if h.text_edit.focused && h.text_edit.active_id == el.info.id {
 			s0 := min(h.text_edit.session.anchor, h.text_edit.session.caret)
 			s1 := max(h.text_edit.session.anchor, h.text_edit.session.caret)
+			sel_start_utf16 = a11y_utf8_byte_to_utf16_offset(rn.value, s0)
+			sel_end_utf16 = a11y_utf8_byte_to_utf16_offset(rn.value, s1)
+		} else if s0, s1, has_ls := label_sel_range_for(h, el.info.id); has_ls {
 			sel_start_utf16 = a11y_utf8_byte_to_utf16_offset(rn.value, s0)
 			sel_end_utf16 = a11y_utf8_byte_to_utf16_offset(rn.value, s1)
 		}

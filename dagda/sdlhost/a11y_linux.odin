@@ -163,7 +163,8 @@ DBus_API :: struct {
 @(private = "file") ATSPI_STATE_SHOWING       :: u32(25)
 @(private = "file") ATSPI_STATE_SINGLE_LINE   :: u32(26)
 @(private = "file") ATSPI_STATE_VISIBLE       :: u32(30)
-@(private = "file") ATSPI_STATE_INDETERMINATE :: u32(32)
+@(private = "file") ATSPI_STATE_INDETERMINATE   :: u32(32)
+@(private = "file") ATSPI_STATE_SELECTABLE_TEXT :: u32(38) // 34 is TRUNCATED
 
 @(private = "file") ATSPI_COORD_TYPE_SCREEN :: u32(0)
 @(private = "file") ATSPI_LAYER_WIDGET      :: u32(3)
@@ -216,6 +217,11 @@ A11y_State :: struct {
 	caret_char:        int,
 	sel_start_char:    int,
 	sel_end_char:      int,
+	ls_active:         bool,
+	ls_anchor_id:      dagda.Object_Id,
+	ls_anchor_byte:    int,
+	ls_focus_id:       dagda.Object_Id,
+	ls_focus_byte:     int,
 	synced_menu_kind: Menu_Popup_Kind,
 	synced_menu_idx:  int,
 	synced_menu_hl:   bool,
@@ -463,6 +469,7 @@ a11y_state_bits_from_set :: proc(s: Accessibility_State_Set, window_active := fa
 	if .Multi_Line in s         { set_bit(&bits, ATSPI_STATE_MULTI_LINE) }
 	if .Checked in s            { set_bit(&bits, ATSPI_STATE_CHECKED) }
 	if .Indeterminate in s      { set_bit(&bits, ATSPI_STATE_INDETERMINATE) }
+	if .Selectable_Text in s    { set_bit(&bits, ATSPI_STATE_SELECTABLE_TEXT) }
 	return bits
 }
 
@@ -898,6 +905,8 @@ a11y_handle_dbus_message :: proc "c" (conn: rawptr, msg: rawptr, user_data: rawp
 								off: i32 = 0
 								if h.text_edit.focused && h.text_edit.active_id == el.info.id {
 									off = i32(a11y_byte_to_char_offset(el.text, h.text_edit.session.caret))
+								} else if h.label_sel.active && h.label_sel.focus.id == el.info.id {
+									off = i32(a11y_byte_to_char_offset(el.text, h.label_sel.focus.offset))
 								}
 								if api.message_iter_open_container(&it, DBUS_TYPE_VARIANT, "i", &v) != 0 {
 									_ = api.message_iter_append_basic(&v, DBUS_TYPE_INT32, &off); _ = api.message_iter_close_container(&it, &v)
@@ -1270,7 +1279,9 @@ a11y_handle_dbus_message :: proc "c" (conn: rawptr, msg: rawptr, user_data: rawp
 			_ = api.message_iter_append_basic(&it, DBUS_TYPE_INT32, &sc32)
 			_ = api.message_iter_append_basic(&it, DBUS_TYPE_INT32, &ec32)
 		case "GetNSelections":
-			n: i32 = (h.text_edit.focused && h.text_edit.active_id == el.info.id && dagda.has_selection(&h.text_edit.session)) ? 1 : 0
+			has_ed := h.text_edit.focused && h.text_edit.active_id == el.info.id && dagda.has_selection(&h.text_edit.session)
+			_, _, has_ls := label_sel_range_for(h, el.info.id)
+			n: i32 = (has_ed || has_ls) ? 1 : 0
 			_ = api.message_iter_append_basic(&it, DBUS_TYPE_INT32, &n)
 		case "GetSelection":
 			args: DBus_Message_Iter
@@ -1280,6 +1291,10 @@ a11y_handle_dbus_message :: proc "c" (conn: rawptr, msg: rawptr, user_data: rawp
 			if sn == 0 && h.text_edit.focused && h.text_edit.active_id == el.info.id && dagda.has_selection(&h.text_edit.session) {
 				sb, eb := dagda.selection_bounds(&h.text_edit.session)
 				sc, ec = i32(a11y_byte_to_char_offset(el.text, sb)), i32(a11y_byte_to_char_offset(el.text, eb))
+			} else if sn == 0 {
+				if sb, eb, has_ls := label_sel_range_for(h, el.info.id); has_ls {
+					sc, ec = i32(a11y_byte_to_char_offset(el.text, sb)), i32(a11y_byte_to_char_offset(el.text, eb))
+				}
 			}
 			_ = api.message_iter_append_basic(&it, DBUS_TYPE_INT32, &sc)
 			_ = api.message_iter_append_basic(&it, DBUS_TYPE_INT32, &ec)
@@ -1317,6 +1332,12 @@ a11y_handle_dbus_message :: proc "c" (conn: rawptr, msg: rawptr, user_data: rawp
 				h.needs_redraw = true
 				a11y_sync(h)
 				ok_s = 1
+			} else if .Selectable_Text in resolved.states {
+				ab := a11y_char_to_grapheme_byte_offset(el.text, int(sc))
+				cb := a11y_char_to_grapheme_byte_offset(el.text, int(ec))
+				if host_apply_label_selection(h, el.info.id, ab, el.info.id, cb) == .Ok {
+					ok_s = 1
+				}
 			}
 			_ = api.message_iter_append_basic(&it, DBUS_TYPE_BOOLEAN, &ok_s)
 		case "SetSelection":
@@ -1337,6 +1358,12 @@ a11y_handle_dbus_message :: proc "c" (conn: rawptr, msg: rawptr, user_data: rawp
 				h.needs_redraw = true
 				a11y_sync(h)
 				ok_s = 1
+			} else if sn == 0 && .Selectable_Text in resolved.states {
+				ab := a11y_char_to_grapheme_byte_offset(el.text, int(sc))
+				cb := a11y_char_to_grapheme_byte_offset(el.text, int(ec))
+				if host_apply_label_selection(h, el.info.id, ab, el.info.id, cb) == .Ok {
+					ok_s = 1
+				}
 			}
 			_ = api.message_iter_append_basic(&it, DBUS_TYPE_BOOLEAN, &ok_s)
 		case "RemoveSelection":
@@ -1353,6 +1380,13 @@ a11y_handle_dbus_message :: proc "c" (conn: rawptr, msg: rawptr, user_data: rawp
 				h.needs_redraw = true
 				a11y_sync(h)
 				ok_r = 1
+			} else if sn == 0 && h.label_sel.active {
+				if _, _, has_ls := label_sel_range_for(h, el.info.id); has_ls {
+					_ = label_sel_clear(&h.label_sel)
+					h.needs_redraw = true
+					a11y_sync(h)
+					ok_r = 1
+				}
 			}
 			_ = api.message_iter_append_basic(&it, DBUS_TYPE_BOOLEAN, &ok_r)
 		case:
@@ -1663,8 +1697,13 @@ a11y_sync :: proc(h: ^Host) {
 	              h.a11y.synced_menu_hl != h.menu.has_highlighted || h.a11y.synced_menu_hlid != h.menu.highlighted_id
 	text_pos_dirty := h.text_edit.focused && (!h.a11y.has_caret || h.a11y.caret_id != h.text_edit.active_id ||
 	                  h.a11y.caret_byte != h.text_edit.session.caret || h.a11y.anchor_byte != h.text_edit.session.anchor)
+	ls_dirty := h.a11y.ls_active != h.label_sel.active ||
+	            (h.label_sel.active && (h.a11y.ls_anchor_id != h.label_sel.anchor.id ||
+	                                    h.a11y.ls_anchor_byte != h.label_sel.anchor.offset ||
+	                                    h.a11y.ls_focus_id != h.label_sel.focus.id ||
+	                                    h.a11y.ls_focus_byte != h.label_sel.focus.offset))
 
-	if !frame_dirty && !win_dirty && !focus_dirty && !menu_dirty && !text_pos_dirty {
+	if !frame_dirty && !win_dirty && !focus_dirty && !menu_dirty && !text_pos_dirty && !ls_dirty {
 		return
 	}
 
@@ -1770,6 +1809,20 @@ a11y_sync :: proc(h: ^Host) {
 		if sel_dirty {
 			a11y_emit_signal(h, path, "org.a11y.atspi.Event.Object", "TextSelectionChanged", "", 0, 0, .Int32)
 		}
+	}
+	if ls_dirty {
+		if h.label_sel.active {
+			pbuf: [64]u8
+			a11y_emit_signal(h, a11y_element_path(h.label_sel.focus.id, pbuf[:]), "org.a11y.atspi.Event.Object", "TextSelectionChanged", "", 0, 0, .Int32)
+		} else if h.a11y.ls_active {
+			pbuf: [64]u8
+			a11y_emit_signal(h, a11y_element_path(h.a11y.ls_focus_id, pbuf[:]), "org.a11y.atspi.Event.Object", "TextSelectionChanged", "", 0, 0, .Int32)
+		}
+		h.a11y.ls_active = h.label_sel.active
+		h.a11y.ls_anchor_id = h.label_sel.anchor.id
+		h.a11y.ls_anchor_byte = h.label_sel.anchor.offset
+		h.a11y.ls_focus_id = h.label_sel.focus.id
+		h.a11y.ls_focus_byte = h.label_sel.focus.offset
 	}
 
 	a11y_snapshot_record_focus(h)
