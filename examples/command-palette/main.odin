@@ -6,7 +6,7 @@
 // the command palette from anywhere, even the notes field; Primary+/ (or ?
 // while a slide has focus) opens the shortcut sheet. ":" + a number goes to a
 // slide; ">" lists only the commands. Delete Slide is disabled, with its
-// reason, while one slide is left. The app binds Ctrl+S to Publish over the
+// reason, while one slide is left. The app binds Primary+S to Publish over the
 // standard Save, so the sheet marks both as a conflict, and Primary+K
 // Primary+A is a two-key sequence.
 //
@@ -47,7 +47,7 @@ APP_KEYMAP :: `{"bindings": [
 	{"keys": "down", "action": "slide.next", "context": "outline"},
 	{"keys": "shift-slash", "action": "dagda.show_keymap", "context": "outline"},
 	{"keys": "primary-k primary-a", "action": "slide.add"},
-	{"keys": "ctrl-s", "action": "app.publish"}
+	{"keys": "primary-s", "action": "app.publish"}
 ]}`
 
 Deck :: struct {

@@ -51,6 +51,17 @@ State :: struct {
 	size_opts: [len(SIZES)]dagda.Dropdown_Option,
 	zoom_opts: [len(ZOOMS)]dagda.Dropdown_Option,
 	dropdowns: [2]dagda.Dropdown,
+	// Strings replaced since the last rebuild. The frame still borrows them
+	// (and Dropdown_Choice.text may be one), so they are freed only when the
+	// next canvas is built (#369).
+	retired:   [dynamic]string,
+}
+
+// replace_string swaps in new text and keeps the old string alive until the
+// next rebuild.
+replace_string :: proc(s: ^State, target: ^string, text: string) {
+	append(&s.retired, target^)
+	target^ = text
 }
 
 say :: proc(format: string, args: ..any) {
@@ -70,12 +81,15 @@ zoom_preset :: proc(pct: int) -> Maybe(dagda.Object_Id) {
 
 set_zoom :: proc(s: ^State, pct: int) {
 	s.zoom_pct = pct
-	delete(s.zoom)
-	s.zoom = fmt.aprintf("%d%%", pct)
+	replace_string(s, &s.zoom, fmt.aprintf("%d%%", pct))
 }
 
 canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 	s := (^State)(user_data)
+	for r in s.retired {
+		delete(r)
+	}
+	clear(&s.retired)
 	delete(s.status)
 	s.status = fmt.aprintf("size=%s zoom=%d%% locked=%v bold=%d", SIZES[s.size], s.zoom_pct, s.locked, s.bold)
 	for z, i in SIZES {
@@ -148,8 +162,7 @@ handle :: proc(user_data: rawptr, id: dagda.Object_Id, action: dagda.Action) -> 
 commit :: proc(user_data: rawptr, id: dagda.Object_Id, new_text: string) -> bool {
 	s := (^State)(user_data)
 	target := id == ZOOM ? &s.zoom : &s.text
-	delete(target^)
-	target^ = strings.clone(new_text)
+	replace_string(s, target, strings.clone(new_text))
 	say("COMMIT %s %s", id == ZOOM ? "zoom" : "doc", new_text)
 	return true
 }
@@ -188,5 +201,9 @@ main :: proc() {
 	delete(s.text)
 	delete(s.zoom)
 	delete(s.status)
+	for r in s.retired {
+		delete(r)
+	}
+	delete(s.retired)
 	os.exit(code)
 }

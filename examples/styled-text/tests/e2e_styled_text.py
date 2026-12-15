@@ -147,7 +147,7 @@ def check_scale(binary, driver_name, scale, tmp):
         # 3. Decomposed grapheme at style boundary ("Cafe\u0301 Big\nRight"):
         #    Park at start, step Right 4 graphemes ('C', 'a', 'f', 'e\u0301') -> lands cleanly at byte 6
         #    (after combining acute, right at the style boundary), then type '|' -> "Cafe\u0301| Big\nRight".
-        w_edit.send(["key ctrl+a", "key left", "key right", "key right", "key right", "key right", "text |"])
+        w_edit.send(["key primary+a", "key left", "key right", "key right", "key right", "key right", "text |"])
         assert w_edit.commits[-1] == "Cafe\u0301| Big\\nRight", w_edit.commits
 
         # 4. Selection across style boundary + active IME preedit updates ime-area cleanly.
