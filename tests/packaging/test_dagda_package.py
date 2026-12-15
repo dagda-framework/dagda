@@ -472,6 +472,111 @@ class FileWriterTests(unittest.TestCase):
             self.assertEqual(plistlib.loads((d / "Info.plist").read_bytes())["CFBundleExecutable"], "counter")
 
 
+class URLSchemePackagingTests(unittest.TestCase):
+    def test_manifest_url_schemes_parsing_and_validation(self):
+        with tempfile.TemporaryDirectory() as t:
+            m = manifest.load(write_manifest(
+                Path(t),
+                url_schemes=["myapp", {"scheme": "my-app+2", "name": "My App Deep Link"}],
+            ))
+            self.assertEqual([(u.scheme, u.name) for u in m.url_schemes], [
+                ("myapp", "Dagda Counter URL"),
+                ("my-app+2", "My App Deep Link"),
+            ])
+
+        bad_cases = [
+            ("not-a-list", "must be a list"),
+            (["MyApp"], "invalid URL scheme"),
+            (["c"], "invalid URL scheme"),
+            (["1app"], "invalid URL scheme"),
+            (["my_app"], "invalid URL scheme"),
+            (["myapp", "myapp"], "duplicate URL scheme"),
+            ([{"scheme": "myapp", "extra": 1}], "unknown field"),
+            ([123], "must be a scheme string"),
+        ]
+        for raw, msg in bad_cases:
+            with self.subTest(raw=raw), tempfile.TemporaryDirectory() as t:
+                with self.assertRaises(PackagingError) as cm:
+                    manifest.load(write_manifest(Path(t), url_schemes=raw))
+                self.assertIn(msg, str(cm.exception))
+
+    def test_macos_info_plist_url_schemes(self):
+        # Manifest without url_schemes omits CFBundleURLTypes.
+        plain = manifest.load(COUNTER)
+        self.assertNotIn("CFBundleURLTypes", macos.info_plist(plain))
+
+        with tempfile.TemporaryDirectory() as t:
+            m = manifest.load(write_manifest(
+                Path(t),
+                url_schemes=[{"scheme": "dagda-demo", "name": "Dagda Demo link"}],
+            ))
+            p = plistlib.loads(plistlib.dumps(macos.info_plist(m)))
+            self.assertEqual(p["CFBundleURLTypes"], [{
+                "CFBundleTypeRole": "Editor",
+                "CFBundleURLName": "dev.dagda.Counter.dagda-demo",
+                "CFBundleURLSchemes": ["dagda-demo"],
+            }])
+
+    def test_linux_desktop_entry_url_schemes(self):
+        with tempfile.TemporaryDirectory() as t:
+            # Combined with document_types
+            m = manifest.load(write_manifest(
+                Path(t),
+                opens_files=False,
+                url_schemes=[{"scheme": "dagda-demo", "name": "Dagda Demo link"}],
+            ))
+            d = linux.desktop_entry(m)
+            self.assertIn("Exec=@PREFIX@/bin/counter %u\n", d)
+            self.assertIn("MimeType=application/x-dagda-counter;x-scheme-handler/dagda-demo;\n", d)
+            # AppImage desktop entry uses bare executable with %u as well
+            ai = linux.desktop_entry(m, exec_target=m.executable, extra=[f"X-AppImage-Version={m.version}"])
+            self.assertIn("Exec=counter %u\n", ai)
+            self.assertIn("MimeType=application/x-dagda-counter;x-scheme-handler/dagda-demo;\n", ai)
+
+            # URL schemes only (no document_types)
+            m2 = manifest.load(write_manifest(
+                Path(t),
+                document_types=[],
+                opens_files=False,
+                url_schemes=["myapp"],
+            ))
+            d2 = linux.desktop_entry(m2)
+            self.assertIn("Exec=@PREFIX@/bin/counter %u\n", d2)
+            self.assertIn("MimeType=x-scheme-handler/myapp;\n", d2)
+
+    def test_windows_inno_script_url_schemes(self):
+        with tempfile.TemporaryDirectory() as t:
+            m = manifest.load(write_manifest(
+                Path(t),
+                document_types=[],
+                opens_files=False,
+                url_schemes=[{"scheme": "dagda-demo", "name": "Dagda Demo link"}],
+            ))
+            s = windows.inno_script(m, Path("C:/stage"), Path("C:/out"), "counter.ico", sign=False)
+            self.assertIn("ChangesAssociations=yes", s)
+            self.assertIn("[Registry]", s)
+            self.assertIn(
+                'Root: HKA; Subkey: "Software\\Classes\\dagda-demo"; ValueType: string; ValueName: ""; '
+                'ValueData: "URL:Dagda Demo link"; Flags: uninsdeletekey',
+                s,
+            )
+            self.assertIn(
+                'Root: HKA; Subkey: "Software\\Classes\\dagda-demo"; ValueType: string; '
+                'ValueName: "URL Protocol"; ValueData: ""',
+                s,
+            )
+            self.assertIn(
+                'Root: HKA; Subkey: "Software\\Classes\\dagda-demo\\DefaultIcon"; ValueType: string; '
+                'ValueName: ""; ValueData: "{app}\\counter.ico,0"',
+                s,
+            )
+            self.assertIn(
+                'Root: HKA; Subkey: "Software\\Classes\\dagda-demo\\shell\\open\\command"; ValueType: string; '
+                'ValueName: ""; ValueData: """{app}\\counter.exe"" ""%1"""',
+                s,
+            )
+
+
 class RedactionTests(unittest.TestCase):
     def test_secrets_never_reach_the_log_or_error(self):
         secret = "s3cr3t-value"

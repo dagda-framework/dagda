@@ -36,22 +36,22 @@ test_run_multi_registers_every_run_op :: proc(t: ^testing.T) {
 	for i in 0 ..< min(len(want), len(got)) {
 		testing.expect_value(t, got[i], want[i])
 	}
-	for op in ([?]string{"palette", "palette-set", "text-select", "hint-type", "dialog-answer", "displays", "display-sim", "tray"}) {
+	for op in ([?]string{"palette", "palette-set", "text-select", "hint-type", "dialog-answer", "displays", "display-sim", "tray", "open-url"}) {
 		_, found := driver.find_host_op(&sess.srv, op)
 		testing.expectf(t, found, "%s is registered under run_multi", op)
 	}
 	// App-scope ops keep their Read / Mutate access classes in both runners.
-	for spec in ([?]struct{name: string, access: driver.Op_Access}{{"displays", .Read}, {"display-sim", .Mutate}, {"tray", .Read}}) {
+	for spec in ([?]struct{name: string, access: driver.Op_Access}{{"displays", .Read}, {"display-sim", .Mutate}, {"tray", .Read}, {"open-url", .Mutate}}) {
 		r_op, r_ok := driver.find_host_op(&run_srv, spec.name)
 		m_op, m_ok := driver.find_host_op(&sess.srv, spec.name)
 		testing.expectf(t, r_ok && r_op.access == spec.access && r_op.ctx == &h, "%s is app-scope (%v) under run", spec.name, spec.access)
 		testing.expectf(t, m_ok && m_op.access == spec.access && m_op.ctx == &sess, "%s is app-scope (%v) under run_multi", spec.name, spec.access)
 	}
 	// Every window op is answered by the routed window, never by a stored host;
-	// app-scope ops ("windows", "displays", "display-sim", "tray") and view ops ("tree", "capture")
+	// app-scope ops ("windows", "displays", "display-sim", "tray", "open-url") and view ops ("tree", "capture")
 	// are answered directly at app/view scope.
 	for op in sess.srv.host_ops[:sess.srv.host_op_count] {
-		if op.name == "windows" || op.name == "displays" || op.name == "display-sim" || op.name == "tray" || op.name == "tree" || op.name == "capture" {
+		if op.name == "windows" || op.name == "displays" || op.name == "display-sim" || op.name == "tray" || op.name == "open-url" || op.name == "tree" || op.name == "capture" {
 			continue
 		}
 		r := (^Routed_Host_Op)(op.ctx)

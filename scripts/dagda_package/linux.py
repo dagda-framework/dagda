@@ -184,7 +184,12 @@ def find_fonts(spec: list[str]) -> list[Path]:
 def desktop_entry(m: Manifest, exec_target: str | None = None, extra: list[str] | None = None) -> str:
     """The .desktop file. exec_target defaults to the installed launcher, @PREFIX@/bin/<exe>."""
     target = exec_target if exec_target is not None else "@PREFIX@/bin/" + m.executable
-    exec_line = target + (" %f" if m.opens_files else "")
+    if m.url_schemes:
+        exec_line = target + " %u"
+    elif m.opens_files:
+        exec_line = target + " %f"
+    else:
+        exec_line = target
     lines = [
         "[Desktop Entry]",
         "Type=Application",
@@ -198,8 +203,9 @@ def desktop_entry(m: Manifest, exec_target: str | None = None, extra: list[str] 
     ]
     if m.categories:
         lines.append("Categories=" + ";".join(m.categories) + ";")
-    if m.document_types:
-        lines.append("MimeType=" + ";".join(d.mime for d in m.document_types) + ";")
+    mime_types = [d.mime for d in m.document_types] + [f"x-scheme-handler/{u.scheme}" for u in m.url_schemes]
+    if mime_types:
+        lines.append("MimeType=" + ";".join(mime_types) + ";")
     lines += extra or []
     return "\n".join(lines) + "\n"
 
