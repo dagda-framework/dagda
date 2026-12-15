@@ -138,6 +138,7 @@ host_headless :: proc(h: ^Host, opts: Run_Options) -> int {
 	}
 	if opts.virtual_time_ms > 0 {
 		_ = transition_advance(h, opts.virtual_time_ms)
+		image_anim_advance_virtual(h, opts.virtual_time_ms)
 	}
 	code := 0
 	if len(opts.tree_path) > 0 {

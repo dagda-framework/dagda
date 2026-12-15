@@ -827,6 +827,9 @@ multi_tick_windows :: proc(session: ^Window_Session, ticks: u64, anim_dt_ms: f32
 		if session.running && !slot.closing && h.text_edit.focused && caret_blink_tick(&h.caret_blink, win_ticks) {
 			h.needs_redraw = true
 		}
+		if session.running && !slot.closing && image_anim_tick(h, win_ticks) {
+			h.needs_redraw = true
+		}
 		if session.running && !slot.closing && tooltip_update(h, win_ticks) {
 			h.needs_redraw = true
 		}
@@ -1496,7 +1499,7 @@ run_multi :: proc(app: Multi_App, opts: Run_Options = {}) -> int {
 				wait_ms = 16
 			}
 			if !slot.host.clock.driven {
-				wait_ms = host_clock_wait_ms(&slot.host, now, keymap_wait_ms(&slot.host, now, tooltip_wait_ms(&slot.host.tooltip, now, caret_wait_ms(&slot.host.caret_blink, now, wait_ms, slot.host.text_edit.focused))))
+				wait_ms = image_anim_wait_ms(&slot.host, now, host_clock_wait_ms(&slot.host, now, keymap_wait_ms(&slot.host, now, tooltip_wait_ms(&slot.host.tooltip, now, caret_wait_ms(&slot.host.caret_blink, now, wait_ms, slot.host.text_edit.focused)))))
 			}
 		}
 

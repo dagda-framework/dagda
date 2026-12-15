@@ -13,6 +13,8 @@ sample_value_for_host_flag :: proc(name: string) -> string {
 		return "125.5"
 	case "--window":
 		return "2"
+	case "--clock":
+		return "driven"
 	case:
 		return "sample-value"
 	}

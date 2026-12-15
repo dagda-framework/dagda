@@ -188,6 +188,10 @@ def slow_root(work):
     for name in os.listdir(REPO):
         if name not in (".tools", "dagda.lock", ".git", "build"):
             os.symlink(os.path.join(REPO, name), os.path.join(root, name))
+    # sdlhost links the prebuilt image decoders from .tools/imgdec (#344).
+    imgdec = os.path.join(REPO, ".tools", "imgdec")
+    if os.path.isdir(imgdec):
+        os.symlink(imgdec, os.path.join(root, ".tools", "imgdec"))
     wrapper = os.path.join(root, ".tools", f"odin-{version}", "odin")
     with open(wrapper, "w") as f:
         f.write(f"""#!/bin/sh

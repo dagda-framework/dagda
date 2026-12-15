@@ -1,0 +1,77 @@
+{
+  "format": 1,
+  "decoders": [
+    {
+      "name": "simplewebp",
+      "version": "20260718",
+      "repo": "https://github.com/MikuAuahDark/simplewebp",
+      "commit": "2b1eb0bc747c3aa2e0a53f403f97651e431d19d2",
+      "license": "BSD-3-Clause (with WebM patent grant)",
+      "license_file": "LICENSES/simplewebp-BSD-3-Clause.txt",
+      "files": [
+        {
+          "path": "dagda/sdlhost/imgdec/simplewebp.h",
+          "url": "https://raw.githubusercontent.com/MikuAuahDark/simplewebp/2b1eb0bc747c3aa2e0a53f403f97651e431d19d2/simplewebp.h",
+          "sha256": "f0931b3017d50d2f738e7d2143d4b19fa22f69be348138653c5b05736cc65b23"
+        }
+      ]
+    },
+    {
+      "name": "stb_image",
+      "version": "2.34",
+      "repo": "https://github.com/nothings/stb",
+      "commit": "1da9ade1e66195252114f5da497f244704a6c58d",
+      "license": "MIT OR Unlicense",
+      "license_file": "LICENSES/stb_image-MIT.txt",
+      "files": [
+        {
+          "path": "dagda/sdlhost/imgdec/stb_image.h",
+          "url": "https://raw.githubusercontent.com/nothings/stb/1da9ade1e66195252114f5da497f244704a6c58d/stb_image.h",
+          "upstream_sha256": "dfc2aadda6295f67f677587773f25e5bf8c8ad427ed0db7c518525c91e72e020",
+          "sha256": "d2a19de02a0b2d7bce378398103a2ae5ac252ee0a1f98adcb94e261d10947fdb",
+          "patches": [
+            {
+              "location": "stbi__gif_load_next",
+              "reason": "Match browser GIF disposal 2 and initial canvas: always clear to transparent RGBA(0,0,0,0) rather than opaque global background palette colour when no transparent index is set (#344)"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "nanosvg",
+      "version": "2026-07-09",
+      "repo": "https://github.com/memononen/nanosvg",
+      "commit": "239e102ec2c691f2902e20ace2ed36ee4a35cfe6",
+      "license": "Zlib",
+      "license_file": "LICENSES/nanosvg-Zlib.txt",
+      "files": [
+        {
+          "path": "dagda/sdlhost/imgdec/nanosvg.h",
+          "url": "https://raw.githubusercontent.com/memononen/nanosvg/239e102ec2c691f2902e20ace2ed36ee4a35cfe6/src/nanosvg.h",
+          "sha256": "e34fd5d084be106cea972d19ce5d27fd96d17ba89f8d06bdceee058420c8b2b0"
+        },
+        {
+          "path": "dagda/sdlhost/imgdec/nanosvgrast.h",
+          "url": "https://raw.githubusercontent.com/memononen/nanosvg/239e102ec2c691f2902e20ace2ed36ee4a35cfe6/src/nanosvgrast.h",
+          "upstream_sha256": "79a9c5f4db19debf9f3a648a1589e96d92854f245a5cb4f3d823f263785234d8",
+          "sha256": "65abd208221b066186223061b58f0e244994821c50712a361fd25ea707b4c301",
+          "patches": [
+            {
+              "location": "nsvg__curveDivs",
+              "reason": "Guard non-finite/extreme stroke widths where acosf(r/(r+tol)) rounds to 0 and (int)ceilf(inf) is UB, bounding cap/join curve divisions to <= 64 (#344)"
+            },
+            {
+              "location": "nsvg__flattenShapeStroke",
+              "reason": "Guard zero/non-finite stroke-dasharray totals and bound dash subdivisions per path to <= 4096 to prevent CPU/memory DoS on hostile tiny dash arrays (#344)"
+            },
+            {
+              "location": "nsvg__addActive and nsvg__rasterizeSortedEdges",
+              "reason": "Saturate fixed-point edge positions, slopes and scanline advances to prevent out-of-range casts and signed overflow at extreme scales (#344)"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

@@ -23,9 +23,19 @@ if ($null -eq $pin) {
 $toolsDir = Join-Path $root '.tools'
 $destination = Join-Path $toolsDir ("odin-" + $pin.version)
 $installedExe = Join-Path $destination 'odin.exe'
+function Ensure-Imgdec {
+    $imgdecBuild = Join-Path $root 'dagda\sdlhost\imgdec\build_windows.ps1'
+    if (Test-Path -LiteralPath $imgdecBuild -PathType Leaf) {
+        & $imgdecBuild
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    }
+}
+
 if (Test-Path -LiteralPath $installedExe -PathType Leaf) {
     & $installedExe version
-    exit $LASTEXITCODE
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    Ensure-Imgdec
+    exit 0
 }
 
 New-Item -ItemType Directory -Path $toolsDir -Force | Out-Null
@@ -82,6 +92,7 @@ try {
     }
 
     Move-Item -LiteralPath $compilerDir -Destination $destination
+    Ensure-Imgdec
     Write-Host "Installed Odin at $installedExe"
     Write-Host "Use pwsh -File scripts/odin.ps1 for the pinned compiler."
 } finally {
