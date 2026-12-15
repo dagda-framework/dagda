@@ -86,10 +86,18 @@ measure_canvas_element_for_host :: proc(h: ^Host, el: dagda.Canvas_Element, max_
 		}
 		if has_rich {
 			h.font.registered = h.app.font_families
-			style := label_style_from_slice(h.app.label_styles, id)
 			px: f32 = 24
-			if size, ok := dagda.label_style_font_size(style); ok {
-				px = size
+			if text_edit_is_target(h.app.text_edit, h.app.editable_text_targets, id) {
+				if fs, ok := dagda.field_style_lookup(h.app.field_styles, id); ok {
+					if size, ok_sz := dagda.field_style_font_size(fs); ok_sz {
+						px = size
+					}
+				}
+			} else {
+				style := label_style_from_slice(h.app.label_styles, id)
+				if size, ok := dagda.label_style_font_size(style); ok {
+					px = size
+				}
 			}
 			styled.id = id
 			pad_x := LABEL_INSET
@@ -99,6 +107,20 @@ measure_canvas_element_for_host :: proc(h: ^Host, el: dagda.Canvas_Element, max_
 				return {
 					width  = math.ceil(m.size.width) + 2 * pad_x,
 					height = math.ceil(m.size.height) + 2 * pad_y,
+				}
+			}
+		} else if len(h.app.field_styles) > 0 && text_edit_is_target(h.app.text_edit, h.app.editable_text_targets, id) {
+			if fs, ok := dagda.field_style_lookup(h.app.field_styles, id); ok {
+				if px, ok_sz := dagda.field_style_font_size(fs); ok_sz {
+					pad_x := LABEL_INSET
+					pad_y: f32 = 12
+					if m, ok_m := measure_text_metrics_with_font(&h.font, el.text, px); ok_m {
+						block_h := m.line_count <= 1 ? px : f32(m.line_count - 1) * math.ceil(px * 1.35) + px
+						return {
+							width  = math.ceil(m.size.width) + 2 * pad_x,
+							height = math.ceil(block_h) + 2 * pad_y,
+						}
+					}
 				}
 			}
 		}

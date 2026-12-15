@@ -970,6 +970,10 @@ App :: struct {
 	// secure, and driver inspect/tree, traces and dagda verify never expose
 	// the plain text. Refresh entries only from the host-thread builder.
 	masked_fields: []dagda.Masked_Field,
+	// Optional borrowed table of per-field text styles for editable fields
+	// (#355, docs/field-font-size.md). Unset fields keep the default 24-point
+	// size. Refresh entries only from the host-thread builder.
+	field_styles: []dagda.Field_Style,
 }
 
 Run_Options :: struct {
@@ -1207,6 +1211,8 @@ Host :: struct {
 	// macOS secure event input state.
 	masked_fields: [dynamic]dagda.Masked_Field,
 	secure_input:  Secure_Input_State,
+	// Resolved per-field styles (#355, backs frame.field_styles).
+	field_styles:  [dynamic]dagda.Field_Style,
 }
 
 @(private="package")
@@ -1402,6 +1408,7 @@ host_rebuild_frame :: proc(h: ^Host) -> bool {
 	}
 	host_resolve_label_styles(h)
 	host_resolve_button_styles(h)
+	host_resolve_field_styles(h)
 	if !host_resolve_toggle_buttons(h) {
 		h.has_focus_restore = false
 		return false
@@ -4443,6 +4450,7 @@ host_destroy_window_resources :: proc(h: ^Host) {
 	host_report_composition(h, {})
 	host_destroy_notifications(h)
 	secure_input_release(&h.secure_input)
+	delete(h.field_styles)
 	delete(h.masked_fields)
 	scroll_destroy(&h.scroll)
 	delete(h.styled_text_aligns)

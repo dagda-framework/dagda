@@ -1400,7 +1400,7 @@ styled_text_layout_build :: proc(
 ) -> (layout: Styled_Text_Layout) {
 	when FRAME_PROBE { if probe.active != .None { probe.styled_layouts += 1 } }
 	zoomed := frame_element_zoomed(frame, styled.id)
-	tx, first_y, layout_base_px, _, view_w, view_h := text_edit_multiline_layout(frame, bounds, zoomed)
+	tx, first_y, layout_base_px, _, view_w, view_h := text_edit_multiline_layout(frame, bounds, zoomed, styled.id)
 	if pad_override, has_pad := override_pad_x.?; has_pad {
 		box := (zoomed && frame.has_zoom) ? bounds : text_edit_visible_rect(frame, bounds, zoomed)
 		pad := min(pad_override, max((box.width - TEXT_EDIT_CARET_WIDTH) * 0.5, 0))

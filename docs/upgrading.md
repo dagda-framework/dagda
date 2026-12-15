@@ -4,6 +4,54 @@ Changes between releases that can stop an existing app from compiling or
 change what it receives. Each section says what changed, how to fix your
 code and how to check the fix.
 
+## v0.18.0: font size for plain editable fields
+
+### What changed
+
+Per-field font sizes for plain editable fields ([Font size for plain editable
+fields](field-font-size.md), #355) added `dagda.Field_Style` and appended one
+field at the end of `dagda.Frame`, `sdlhost.App`, and `sdlhost.Host`. Existing
+fields keep their order, and apps that set no `App.field_styles` do zero extra
+work per frame and paint byte-identically to before:
+
+```odin
+// dagda.Frame
+// before: { ..., masked_fields: []Masked_Field }
+// after:  { ..., masked_fields: []Masked_Field, field_styles: []Field_Style }
+
+// sdlhost.App
+// before: { ..., masked_fields: []dagda.Masked_Field }
+// after:  { ..., masked_fields: []dagda.Masked_Field, field_styles: []dagda.Field_Style }
+
+// sdlhost.Host
+// before: { ..., masked_fields: [dynamic]dagda.Masked_Field, secure_input: Secure_Input_State }
+// after:  { ..., masked_fields: [dynamic]dagda.Masked_Field, secure_input: Secure_Input_State, field_styles: [dynamic]dagda.Field_Style }
+```
+
+Field padding does **not** scale with `Field_Style.font_size` (horizontal inset
+stays 16 pt, multiline vertical inset stays 12 pt, clamped for compact boxes),
+so mixed-size fields align with each other, with `Styled_Text_Entry` fields,
+and with read-only labels.
+
+`text_edit_layout`, `text_edit_multiline_layout`, `text_edit_content_metrics`,
+and `text_edit_hit_test_offset` gained a trailing optional parameter
+`id: Maybe(dagda.Object_Id) = nil`. One read-only driver op (`{"op":"ime-area"}`)
+was registered on both `sdlhost.run` and `sdlhost.run_multi`, and
+`{"op":"input"}` gained `"kind":"preedit"`.
+
+### Fix
+
+Literals with **named fields** compile unchanged. Any **positional** literal
+for `dagda.Frame`, `sdlhost.App`, or `sdlhost.Host` must name its fields or
+append the trailing `nil` / `{}` value.
+
+### Check
+
+Build with the pinned compiler, run `SDL_VIDEODRIVER=dummy ./scripts/odin.sh test dagda/sdlhost -collection:dagda=.`
+and `SDL_VIDEODRIVER=dummy python3 examples/field-font-size/tests/e2e_field_font_size.py`,
+and confirm `--snap` PNG and `--tree` JSON are byte-identical before and after
+on apps without `App.field_styles`.
+
 ## v0.18.0: masked password fields
 
 ### What changed
