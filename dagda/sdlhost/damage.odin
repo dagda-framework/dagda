@@ -1004,13 +1004,18 @@ damage_element_bounds_px :: proc(
 			if size, ok := style.font_size.?; ok {
 				px = max(px, size * scale)
 			}
-			// Every loaded face's extent bounds any string's: an O(1) test.
-			far_y := max(font.ink_extent_em.y, 1) * px * scale_y + 4
+			// Every loaded face's extent bounds any string's: an O(1) test,
+			// tripled to cover combining marks as the label case does.
+			far_y := 3 * (max(font.ink_extent_em.y, 1) * px * scale_y + 4)
 			if face.y * scale_y - far_y < f32(clip.y + clip.h) && (face.y + face.height) * scale_y + far_y > f32(clip.y) {
 				ext := font_text_ink_extent(font, el.text)
 				pad_y := max(ext.y, 1) * px * scale_y + 4
 				top := face.y * scale_y - pad_y
 				bottom := (face.y + face.height) * scale_y + pad_y
+				if has_marks, _ := text_marks(el.text); has_marks {
+					top -= pad_y * 2
+					bottom += pad_y * 2
+				}
 				if top < f32(clip.y + clip.h) && bottom > f32(clip.y) {
 					layout := button_text_layout(h, el, face, frame_text_scale(h.frame, el.zoomed))
 					pad_x := max(ext.x, 1) * layout.px * scale_x + 4
