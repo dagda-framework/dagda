@@ -208,6 +208,7 @@ inline_is_text_path :: proc(h: ^Host, id: dagda.Object_Id) -> bool {
 // Runs before host_resolve_styled_texts so labels with links or inline images
 // automatically receive a Styled_Text_Entry and use the unified
 // Styled_Text_Layout path. Costs nothing when both app tables are empty.
+// Runs after host_resolve_masked_fields: entries on masked fields are dropped.
 @(private = "package")
 host_resolve_inline_texts :: proc(h: ^Host) -> bool {
 	clear(&h.inline_text.text_links)
@@ -298,7 +299,9 @@ host_resolve_inline_texts :: proc(h: ^Host) -> bool {
 			continue
 		}
 		el := h.frame.elements[idx]
-		if el.kind != .Label || el.window_overlay || (link.id in text_path_ids) {
+		// A masked field (#347) never carries links: their text, role and
+		// hover would expose the secret, and atomic ranges address plain text.
+		if el.kind != .Label || el.window_overlay || (link.id in text_path_ids) || dagda.is_masked_field(h.frame, link.id) {
 			continue
 		}
 		if !dagda.text_link_valid(el.text, link) {
@@ -373,7 +376,7 @@ host_resolve_inline_texts :: proc(h: ^Host) -> bool {
 			continue
 		}
 		el := h.frame.elements[idx]
-		if el.kind != .Label || el.window_overlay || (raw.id in text_path_ids) {
+		if el.kind != .Label || el.window_overlay || (raw.id in text_path_ids) || dagda.is_masked_field(h.frame, raw.id) {
 			continue
 		}
 		if !dagda.inline_image_valid(el.text, raw) {

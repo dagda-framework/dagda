@@ -958,6 +958,18 @@ App :: struct {
 	// Optional cap (#343) on the bytes the decoded-image cache holds.
 	// Zero means IMAGE_CACHE_DEFAULT_MAX_BYTES; negative means no cap.
 	image_cache_max_bytes: i64,
+	// Optional callback invoked on the host thread when the person (or a
+	// driver test) activates a posted system notification (#348). The host
+	// brings the window forward before calling it. Return true to request
+	// one frame rebuild.
+	on_notification: Notification_Handler,
+	// Optional borrowed table of masked password fields (#347,
+	// docs/masked-fields.md). While revealed is false, the host draws one
+	// bullet per grapheme cluster; copy and cut are disabled, paste is allowed,
+	// macOS enables secure input while focused, accessibility marks the field
+	// secure, and driver inspect/tree, traces and dagda verify never expose
+	// the plain text. Refresh entries only from the host-thread builder.
+	masked_fields: []dagda.Masked_Field,
 	// Optional borrowed table of inline links and entities (@mentions,
 	// #channels) on Label elements (#342, see dagda.Text_Link). Keep the
 	// backing array and role strings valid until run returns and refresh only
@@ -1199,6 +1211,11 @@ Host :: struct {
 	tray:                Tray_State,
 	quit_requested:      bool,
 	single_instance:     Single_Instance_State, // #350
+	notifications: Notification_State,
+	// Resolved masked password fields (#347, backs frame.masked_fields) and
+	// macOS secure event input state.
+	masked_fields: [dynamic]dagda.Masked_Field,
+	secure_input:  Secure_Input_State,
 	inline_text:             Inline_Text_State,        // inline links, entities, and image runs (#342)
 }
 
@@ -1385,6 +1402,10 @@ host_rebuild_frame :: proc(h: ^Host) -> bool {
 	when dagda.SOURCE_LOCATIONS_ENABLED {
 		h.frame.source_locations = h.app.source_locations
 	}
+	if !host_resolve_masked_fields(h) {
+		h.has_focus_restore = false
+		return false
+	}
 	if !host_resolve_scroll_containers(h) {
 		h.has_focus_restore = false
 		return false
@@ -1491,6 +1512,7 @@ host_rebuild_frame :: proc(h: ^Host) -> bool {
 	host_apply_focus_request(h)
 	host_apply_focus_blur(h)
 	label_sel_reconcile(h)
+	host_sync_masked_input(h)
 	menu_reconcile(h)
 	keytips_reconcile(h)
 	control_popup_reconcile(h)
@@ -4477,6 +4499,9 @@ host_init_window_resources :: proc(h: ^Host, control_stdin: bool, reduced_motion
 @(private = "package")
 host_destroy_window_resources :: proc(h: ^Host) {
 	host_report_composition(h, {})
+	host_destroy_notifications(h)
+	secure_input_release(&h.secure_input)
+	delete(h.masked_fields)
 	scroll_destroy(&h.scroll)
 	delete(h.styled_text_aligns)
 	delete(h.paragraph_indents)
@@ -4624,6 +4649,8 @@ host_dispatch_window_event_body :: proc(
 		return true, false
 	case .WINDOW_FOCUS_GAINED:
 		host_seed_held_modifiers(h, sdl.GetModState())
+		host_notifications_on_focus_gained(h)
+		host_sync_masked_input(h)
 		// Observed by a11y_sync on the host loop to track real window focus.
 		// Also refresh system appearance in case accessibility/motion settings
 		// changed while unfocused.
@@ -5057,6 +5084,14 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 			}
 		}
 		if running && host_poll_url_and_instance(&h) {
+			if !host_rebuild_frame(&h) {
+				exit_code = 1
+				running = false
+			} else {
+				h.needs_redraw = true
+			}
+		}
+		if running && host_poll_notifications(&h) {
 			if !host_rebuild_frame(&h) {
 				exit_code = 1
 				running = false

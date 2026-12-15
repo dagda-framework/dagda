@@ -1149,3 +1149,41 @@ when #config(DAGDA_INLINE_BENCH, false) {
 		)
 	}
 }
+
+// A masked field (#347) never carries inline links or images (#342): the host
+// drops them at resolution, so the caret moves by grapheme over bullets, Tab
+// skips the mention, and driver inspect reports neither link roles nor text.
+@(test)
+test_masked_field_drops_inline_links_and_atomic_ranges :: proc(t: ^testing.T) {
+	sync.mutex_guard(&sdl_test_mu)
+	a: IL_Test_App
+	h: Host
+	il_test_setup(&h, &a)
+	defer il_test_cleanup(&h, &a)
+	masked := [1]dagda.Masked_Field{{id = IL_EDIT_ID}}
+	h.app.masked_fields = masked[:]
+	if !font_init(&h.font) {
+		return
+	}
+	testing.expect(t, host_rebuild_frame(&h))
+	testing.expect(t, dagda.is_masked_hidden(h.frame, IL_EDIT_ID))
+	for link in h.frame.text_links {
+		testing.expect(t, link.id != IL_EDIT_ID)
+	}
+	testing.expect_value(t, len(h.frame.inline_images), 0)
+	testing.expect(t, !dagda.text_has_atomic_ranges(h.frame, IL_EDIT_ID))
+
+	// Caret right after "@bob" moves one grapheme left, not across the mention.
+	testing.expect(t, host_set_keyboard_focus(&h, IL_EDIT_ID))
+	dagda.set_caret(&h.text_edit.session, a.edit_text, 7, false)
+	left := il_key_ev(sdl.K_LEFT)
+	_, _, _ = host_dispatch_key_event(&h, &left)
+	testing.expect_value(t, h.text_edit.session.caret, 6)
+
+	// The message label keeps its links; the masked composer exposes none.
+	rep, _ := driver.dispatch(host_driver_frame(&h)^, nil, nil, `{"op":"inspect"}`)
+	defer delete(rep)
+	testing.expect(t, strings.contains(rep, `"role":"msg.link.docs"`))
+	testing.expect(t, !strings.contains(rep, `composer.mention.bob`))
+	testing.expect(t, !strings.contains(rep, `@bob`))
+}

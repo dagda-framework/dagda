@@ -245,8 +245,11 @@ text_inline_image_at_offset :: proc(frame: Frame, id: Object_Id, byte_offset: in
 
 // text_has_atomic_ranges reports whether element id has any atomic inline
 // range (a .Entity link or an inline image). Fast O(1) when neither table is
-// populated.
+// populated. A hidden masked field (#347) has none: its caret moves over bullets.
 text_has_atomic_ranges :: proc(frame: Frame, id: Object_Id) -> bool {
+	if is_masked_hidden(frame, id) {
+		return false // bullets, not plain text: no atomic ranges (#347)
+	}
 	for link in frame.text_links {
 		if link.id == id && link.kind == .Entity {
 			return true
@@ -263,6 +266,9 @@ text_has_atomic_ranges :: proc(frame: Frame, id: Object_Id) -> bool {
 // text_atomic_range_containing returns (start, end, true) when byte offset
 // falls strictly inside an atomic entity or inline image (start < offset < end).
 text_atomic_range_containing :: proc(frame: Frame, id: Object_Id, offset: int) -> (start, end: int, inside: bool) {
+	if is_masked_hidden(frame, id) {
+		return 0, 0, false
+	}
 	for link in frame.text_links {
 		if link.id == id && link.kind == .Entity && offset > link.start && offset < link.end {
 			return link.start, link.end, true
@@ -279,6 +285,9 @@ text_atomic_range_containing :: proc(frame: Frame, id: Object_Id, offset: int) -
 // text_atomic_range_ending_at returns (start, end, true) when an atomic entity
 // or inline image ends at byte offset (for Backspace and leftward movement).
 text_atomic_range_ending_at :: proc(frame: Frame, id: Object_Id, offset: int) -> (start, end: int, ok: bool) {
+	if is_masked_hidden(frame, id) {
+		return 0, 0, false
+	}
 	for link in frame.text_links {
 		if link.id == id && link.kind == .Entity && link.end == offset {
 			return link.start, link.end, true
@@ -295,6 +304,9 @@ text_atomic_range_ending_at :: proc(frame: Frame, id: Object_Id, offset: int) ->
 // text_atomic_range_starting_at returns (start, end, true) when an atomic
 // entity or inline image starts at byte offset (for Delete and rightward move).
 text_atomic_range_starting_at :: proc(frame: Frame, id: Object_Id, offset: int) -> (start, end: int, ok: bool) {
+	if is_masked_hidden(frame, id) {
+		return 0, 0, false
+	}
 	for link in frame.text_links {
 		if link.id == id && link.kind == .Entity && link.start == offset {
 			return link.start, link.end, true

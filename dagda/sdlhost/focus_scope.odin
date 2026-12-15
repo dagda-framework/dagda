@@ -697,6 +697,7 @@ path_has :: proc(path_in: dagda.Focus_Path, e: dagda.Focus_Path_Entry) -> bool {
 // requested rebuild failed.
 @(private = "package")
 host_sync_focus :: proc(h: ^Host) -> bool {
+	host_sync_masked_input(h)
 	for _ in 0 ..< FOCUS_SYNC_LIMIT {
 		path, focused := host_focus_path(h)
 		if !focused {

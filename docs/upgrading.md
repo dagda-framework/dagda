@@ -34,6 +34,101 @@ Literals with **named fields** (`dagda.Text_Style{...}`, `sdlhost.App{...}`) com
 
 Build with the pinned compiler and compare `--snap` PNG and `--tree` JSON before and after the upgrade on apps that do not set `text_links`, `inline_images`, or `strikethrough`: both are byte-identical.
 
+## v0.18.0: masked password fields
+
+### What changed
+
+Masked password fields ([Masked password fields](masked-fields.md), #347)
+added `dagda.Masked_Field` and appended fields and enum values at the end
+of existing types. Existing fields and ordinals keep their order, and apps
+that set no `App.masked_fields` paint and inspect identically to v0.17.0:
+
+```odin
+// dagda.Frame
+// before: { ..., surface_reports: []Surface_Report }
+// after:  { ..., surface_reports: []Surface_Report, masked_fields: []Masked_Field }
+
+// sdlhost.App
+// before: { ..., skin_report: ^Skin_Report }
+// after:  { ..., skin_report: ^Skin_Report, masked_fields: []dagda.Masked_Field }
+
+// sdlhost.Text_Command_State
+// before: { has_field, field_id, has_selection, has_text, has_clipboard, composing }
+// after:  { has_field, field_id, has_selection, has_text, has_clipboard, composing, masked: bool }
+
+// sdlhost.Accessibility_State
+// before: enum { ..., Indeterminate, Disabled }
+// after:  enum { ..., Indeterminate, Disabled, Secure }
+
+// sdlhost.Resolved_A11y_Node
+// before: { ..., can_activate, is_toggle, is_menu_item }
+// after:  { ..., can_activate, is_toggle, is_menu_item, masked_length: int }
+
+// controls.Ui
+// before: { ..., skin: Skin_State }
+// after:  { ..., skin: Skin_State, masked_fields: []dagda.Masked_Field, n_masked_fields: int }
+```
+
+`controls.text_input` gained two trailing optional parameters with `false`
+defaults (`masked := false, revealed := false`).
+
+### Fix
+
+Literals with **named fields** compile unchanged. Any **positional** literal
+for `sdlhost.App`, `sdlhost.Text_Command_State`, `sdlhost.Resolved_A11y_Node`,
+or `dagda.Frame` must append the trailing zero value (`nil`, `false`, or `0`),
+or switch to named fields. Any exhaustive `switch` on
+`sdlhost.Accessibility_State` must handle `.Secure`.
+
+### Check
+
+Build with the pinned compiler, then compare `--snap` PNG and `--tree` JSON
+before and after on an app without masked fields: they are byte-identical.
+
+## v0.18.0: System notifications, unread badge and window attention
+
+### What changed
+
+System notifications, unread badges and window attention ([Notifications](notifications.md), #348)
+append one field at the end of `sdlhost.App` and one field at the end of
+`sdlhost.Host`:
+
+```odin
+// before
+sdlhost.App :: struct {
+	/* ..., */ key_tips, menu_access_keys, skin_report: ^Skin_Report,
+}
+sdlhost.Host :: struct {
+	/* ..., */ chrome_text_notes, surface_cache, canvas_shadow_count: int,
+}
+// after
+sdlhost.App :: struct {
+	/* ..., */ key_tips, menu_access_keys, skin_report: ^Skin_Report,
+	on_notification: Notification_Handler,
+}
+sdlhost.Host :: struct {
+	/* ..., */ chrome_text_notes, surface_cache, canvas_shadow_count: int,
+	notifications: Notification_State,
+}
+```
+
+Both zero values leave notifications, badges and attention inactive with zero
+per-frame work; existing apps paint identically to v0.17.0. Three driver ops
+(`notifications`, `notification-activate`, `notification-mode`) are registered
+on both `sdlhost.run` and `sdlhost.run_multi`.
+
+### Fix
+
+Literals with named fields (`sdlhost.App{title = ..., canvas = ...}`) compile
+unchanged. Any positional `App` or `Host` literal must name its fields or
+append `, nil` / `, {}`.
+
+### Check
+
+Build with the pinned compiler and run
+`SDL_VIDEODRIVER=dummy ./scripts/odin.sh test dagda/sdlhost -collection:dagda=.`
+and `SDL_VIDEODRIVER=dummy python3 examples/notifications/tests/e2e_notifications.py`.
+
 ## v0.18.0: smooth images, asynchronous decode and `Cover` (#343)
 
 ### What changed

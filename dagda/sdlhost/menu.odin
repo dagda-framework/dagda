@@ -1501,6 +1501,7 @@ host_sync_driver_frame :: proc(h: ^Host) {
 		spelling       = h.frame.spelling,
 		popovers       = h.frame.popovers,
 		selectable_text_targets = h.frame.selectable_text_targets,
+		masked_fields  = h.frame.masked_fields,
 		text_links     = h.frame.text_links,
 		inline_images  = h.frame.inline_images,
 	}

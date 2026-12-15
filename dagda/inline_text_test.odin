@@ -165,3 +165,27 @@ test_atomic_range_helpers_for_entity_and_inline_image :: proc(t: ^testing.T) {
 	testing.expect_value(t, lo, 5)
 	testing.expect_value(t, hi, 15)
 }
+
+// A hidden masked field (#347) has no atomic ranges: the caret moves over
+// bullets by grapheme, so entity and image snapping never apply.
+@(test)
+test_atomic_ranges_ignored_while_masked_hidden :: proc(t: ^testing.T) {
+	frame: Frame
+	links := [1]Resolved_Text_Link{{spec = {id = 1, start = 5, end = 11, action_id = 11, kind = .Entity}}}
+	imgs := [1]Resolved_Inline_Image{{spec = {id = 1, start = 12, end = 15, image_id = 50}}}
+	masked := [1]Masked_Field{{id = 1}}
+	frame.text_links = links[:]
+	frame.inline_images = imgs[:]
+	frame.masked_fields = masked[:]
+	testing.expect(t, !text_has_atomic_ranges(frame, 1))
+	testing.expect_value(t, text_snap_outside_atomic(frame, 1, 7, 0), 7)
+	_, _, eok := text_atomic_range_ending_at(frame, 1, 11)
+	testing.expect(t, !eok)
+	_, _, sok := text_atomic_range_starting_at(frame, 1, 12)
+	testing.expect(t, !sok)
+
+	// Revealed: the ranges apply again.
+	masked[0].revealed = true
+	testing.expect(t, text_has_atomic_ranges(frame, 1))
+	testing.expect_value(t, text_snap_outside_atomic(frame, 1, 7, 0), 5)
+}

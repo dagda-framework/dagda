@@ -138,6 +138,7 @@ Invalid entries are ignored deterministically without crashing or partially styl
 - A span is ignored if `start < 0`, `start >= end`, `end > len(text)`, `text` is invalid UTF-8, either `start` or `end` does not lie on a grapheme cluster boundary (for example splitting a decomposed sequence like `e` + `U+0301`), or no valid style field remains after dropping non-positive/non-finite `font_size` (a `background` alone is a valid style).
 - A paragraph alignment is ignored if `paragraph < 0`, `paragraph >= line_count(text)`, or `align` is not a valid `Label_H_Align`.
 - Non-`Label` elements, missing IDs, and duplicate entries after the first valid entry for an ID are ignored.
+- A `Text_Link` or `Inline_Image` on a masked field ([masked-fields.md](masked-fields.md)) is ignored, so a password field never exposes link roles, atomic mentions or image runs.
 
 ## Document styles vs. transient IME decorations
 
