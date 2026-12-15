@@ -22,8 +22,10 @@ import "core:slice"
 //    layers) need every shaped glyph and its GPOS offset/advance preserved
 //    within the cluster.
 
-EMOJI_OT_MAX_GLYPHS :: 64
-EMOJI_OT_MAX_DEPTH  :: 16
+EMOJI_OT_MAX_GLYPHS  :: 64
+EMOJI_OT_MAX_DEPTH   :: 6
+EMOJI_OT_MIN_OPS     :: 4096
+EMOJI_OT_MAX_OPS_CAP :: 16384
 
 Emoji_OT_Glyph :: struct {
 	id:        u16,
@@ -42,6 +44,8 @@ Emoji_OT_Face :: struct {
 	gsub:         []u8,
 	gdef:         []u8,
 	gpos:         []u8,
+	hmtx:         []u8,
+	num_hmetrics: u16,
 	gsub_lookups: []u16,
 	gpos_lookups: []u16,
 	script_tag:   u32,
@@ -51,10 +55,28 @@ Emoji_OT_Face :: struct {
 }
 
 Emoji_OT_State :: struct {
-	buf:          [EMOJI_OT_MAX_GLYPHS]Emoji_OT_Glyph,
-	count:        int,
-	next_lig_id:  u16,
-	substituted:  bool,
+	buf:           [EMOJI_OT_MAX_GLYPHS]Emoji_OT_Glyph,
+	count:         int,
+	next_lig_id:   u16,
+	substituted:   bool,
+	ops_left:      int,
+	ops_exhausted: bool,
+}
+
+ot_consume_op :: proc(st: ^Emoji_OT_State) -> bool {
+	if st.ops_left <= 0 {
+		st.ops_exhausted = true
+		return false
+	}
+	st.ops_left -= 1
+	return true
+}
+
+ot_hmtx_advance :: proc(ot: ^Emoji_OT_Face, gid: u16) -> i32 {
+	if ot.num_hmetrics == 0 || len(ot.hmtx) < 4 { return 0 }
+	idx := min(int(gid), int(ot.num_hmetrics) - 1)
+	adv, ok := ot_u16(ot.hmtx, idx * 4)
+	return ok ? i32(adv) : 0
 }
 
 emoji_ot_tag :: proc(a, b, c_, d: u8) -> u32 {
@@ -117,6 +139,7 @@ emoji_ot_face_load :: proc(ot: ^Emoji_OT_Face, path: string, face_index: int, al
 		return false
 	}
 	head: []u8
+	hhea: []u8
 	for i in 0 ..< int(num_tables) {
 		rec := sfnt_off + 12 + i * 16
 		tag, ok1 := ot_u32(data, rec)
@@ -130,10 +153,14 @@ emoji_ot_face_load :: proc(ot: ^Emoji_OT_Face, path: string, face_index: int, al
 		case emoji_ot_tag('G', 'D', 'E', 'F'): ot.gdef = tbl
 		case emoji_ot_tag('G', 'P', 'O', 'S'): ot.gpos = tbl
 		case emoji_ot_tag('h', 'e', 'a', 'd'): head = tbl
+		case emoji_ot_tag('h', 'h', 'e', 'a'): hhea = tbl
+		case emoji_ot_tag('h', 'm', 't', 'x'): ot.hmtx = tbl
 		}
 	}
 	upem_u16, ok_u := ot_u16(head, 18)
 	ot.upem = ok_u && upem_u16 > 0 ? f32(upem_u16) : 1000
+	nhm, ok_nhm := ot_u16(hhea, 34)
+	ot.num_hmetrics = ok_nhm ? nhm : 0
 	ot.data = data
 	if len(ot.gsub) >= 10 {
 		ot.gsub_lookups, ot.script_tag = ot_collect_lookups(ot.gsub, false, alloc)
@@ -145,19 +172,16 @@ emoji_ot_face_load :: proc(ot: ^Emoji_OT_Face, path: string, face_index: int, al
 	return true
 }
 
-// Collect sorted, deduplicated lookup indices for default emoji shaping
-// features (plus LangSys.RequiredFeatureIndex) from a GSUB or GPOS table.
-ot_collect_lookups :: proc(tbl: []u8, is_gpos: bool, alloc: mem.Allocator) -> ([]u16, u32) {
+ot_select_lang_sys :: proc(tbl: []u8) -> (lang_off: int, flist: int, chosen_tag: u32, ok: bool) {
 	script_list_off, ok1 := ot_u16(tbl, 4)
 	feat_list_off, ok2 := ot_u16(tbl, 6)
-	if !ok1 || !ok2 || script_list_off == 0 || feat_list_off == 0 { return nil, 0 }
+	if !ok1 || !ok2 || script_list_off == 0 || feat_list_off == 0 { return -1, -1, 0, false }
 	slist := int(script_list_off)
 	scount, ok3 := ot_u16(tbl, slist)
-	if !ok3 || scount == 0 { return nil, 0 }
+	if !ok3 || scount == 0 { return -1, -1, 0, false }
 
 	// Script priority: DFLT / dflt > latn > first script.
 	chosen_script_off := -1
-	chosen_tag: u32 = 0
 	chosen_rank := 99
 	for i in 0 ..< int(scount) {
 		rec := slist + 2 + i * 6
@@ -179,11 +203,11 @@ ot_collect_lookups :: proc(tbl: []u8, is_gpos: bool, alloc: mem.Allocator) -> ([
 			if rank == 0 { break }
 		}
 	}
-	if chosen_script_off < 0 { return nil, 0 }
+	if chosen_script_off < 0 { return -1, -1, 0, false }
 
 	def_lang_rel, ok_dl := ot_u16(tbl, chosen_script_off)
-	if !ok_dl { return nil, chosen_tag }
-	lang_off := -1
+	if !ok_dl { return -1, -1, chosen_tag, false }
+	lang_off = -1
 	if def_lang_rel != 0 {
 		lang_off = chosen_script_off + int(def_lang_rel)
 	} else {
@@ -193,13 +217,20 @@ ot_collect_lookups :: proc(tbl: []u8, is_gpos: bool, alloc: mem.Allocator) -> ([
 			if ok_r { lang_off = chosen_script_off + int(rel) }
 		}
 	}
-	if lang_off < 0 { return nil, chosen_tag }
+	if lang_off < 0 { return -1, -1, chosen_tag, false }
+	return lang_off, int(feat_list_off), chosen_tag, true
+}
+
+// Collect sorted, deduplicated lookup indices for default emoji shaping
+// features (plus LangSys.RequiredFeatureIndex) from a GSUB or GPOS table.
+ot_collect_lookups :: proc(tbl: []u8, is_gpos: bool, alloc: mem.Allocator) -> ([]u16, u32) {
+	lang_off, flist, chosen_tag, ok_ls := ot_select_lang_sys(tbl)
+	if !ok_ls { return nil, chosen_tag }
 
 	req_feat, ok_rf := ot_u16(tbl, lang_off + 2)
 	feat_idx_count, ok_fc := ot_u16(tbl, lang_off + 4)
 	if !ok_rf || !ok_fc { return nil, chosen_tag }
 
-	flist := int(feat_list_off)
 	total_feats, ok_tf := ot_u16(tbl, flist)
 	if !ok_tf { return nil, chosen_tag }
 
@@ -509,10 +540,13 @@ emoji_ot_shape_cluster :: proc(ot: ^Emoji_OT_Face, face: FT_Face, cluster: strin
 		i += 1
 	}
 	if st.count == 0 { return st, false }
+	st.ops_left = clamp(st.count * 1024, EMOJI_OT_MIN_OPS, EMOJI_OT_MAX_OPS_CAP)
 
 	for li in ot.gsub_lookups {
+		if st.ops_exhausted { return st, false }
 		ot_apply_gsub_lookup(ot, &st, li)
 	}
+	if st.ops_exhausted { return st, false }
 
 	// Strip unconsumed default-ignorables (ZWJ / VS16 not generated by GSUB).
 	w := 0
@@ -528,9 +562,11 @@ emoji_ot_shape_cluster :: proc(ot: ^Emoji_OT_Face, face: FT_Face, cluster: strin
 	// compositions).
 	if st.count > 1 && len(ot.gpos) > 0 && len(ot.gpos_lookups) > 0 {
 		for li in ot.gpos_lookups {
+			if st.ops_exhausted { return st, false }
 			ot_apply_gpos_lookup(ot, &st, li)
 		}
 	}
+	if st.ops_exhausted { return st, false }
 	return st, st.substituted && st.count > 0
 }
 
@@ -540,6 +576,7 @@ ot_apply_gsub_lookup :: proc(ot: ^Emoji_OT_Face, st: ^Emoji_OT_State, lookup_idx
 	// LookupType 8 (ReverseChainSingleSubst) runs right-to-left.
 	if ltype == 8 {
 		for pos := st.count - 1; pos >= 0; pos -= 1 {
+			if st.ops_exhausted { return }
 			if ot_hard_skip(ot.gdef, props, st.buf[pos]) { continue }
 			_, _, _ = ot_gsub_at(ot, st, lookup_idx, pos, st.count, 0)
 		}
@@ -547,13 +584,22 @@ ot_apply_gsub_lookup :: proc(ot: ^Emoji_OT_Face, st: ^Emoji_OT_State, lookup_idx
 	}
 	pos := 0
 	for pos < st.count {
+		if st.ops_exhausted { return }
 		if ot_hard_skip(ot.gdef, props, st.buf[pos]) {
 			pos += 1
 			continue
 		}
-		matched, next_pos, _ := ot_gsub_at(ot, st, lookup_idx, pos, st.count, 0)
+		matched, next_pos, delta := ot_gsub_at(ot, st, lookup_idx, pos, st.count, 0)
+		if st.ops_exhausted { return }
 		if matched {
-			pos = max(pos + 1, next_pos)
+			// When a deletion (e.g. MultipleSubst with 0 glyphs) removes the
+			// glyph at `pos`, revisit `pos` so the glyph that shifted in is
+			// not skipped.
+			if delta < 0 && next_pos == pos {
+				pos = next_pos
+			} else {
+				pos = max(pos + 1, next_pos)
+			}
 		} else {
 			pos += 1
 		}
@@ -563,12 +609,14 @@ ot_apply_gsub_lookup :: proc(ot: ^Emoji_OT_Face, st: ^Emoji_OT_State, lookup_idx
 // Applies lookup_idx at buffer index `pos` within active slice `[0, limit)`.
 // Returns (matched, next_pos_after_match, net_length_delta).
 ot_gsub_at :: proc(ot: ^Emoji_OT_Face, st: ^Emoji_OT_State, lookup_idx: u16, pos: int, limit: int, depth: int) -> (bool, int, int) {
+	if !ot_consume_op(st) { return false, pos + 1, 0 }
 	if depth >= EMOJI_OT_MAX_DEPTH || pos < 0 || pos >= st.count || pos >= limit { return false, pos + 1, 0 }
 	loff, base_type, props, sub_count, ok := ot_lookup_header(ot.gsub, lookup_idx)
 	if !ok { return false, pos + 1, 0 }
 	if ot_hard_skip(ot.gdef, props, st.buf[pos]) { return false, pos + 1, 0 }
 
 	for si in 0 ..< int(sub_count) {
+		if si > 0 && !ot_consume_op(st) { return false, pos + 1, 0 }
 		srel, ok_sr := ot_u16(ot.gsub, loff + 6 + si * 2)
 		if !ok_sr { continue }
 		ltype, sub, ok_ext := ot_unwrap_extension(ot.gsub, base_type, 7, loff + int(srel))
@@ -608,6 +656,7 @@ ot_gsub_at :: proc(ot: ^Emoji_OT_Face, st: ^Emoji_OT_State, lookup_idx: u16, pos
 				return true, pos + 1, 0
 			}
 		}
+		if st.ops_exhausted { return false, pos + 1, 0 }
 	}
 	return false, pos + 1, 0
 }
@@ -652,6 +701,13 @@ ot_gsub_multiple :: proc(tbl: []u8, sub: int, st: ^Emoji_OT_State, pos: int) -> 
 	n := int(gcount)
 	delta := n - 1
 	if st.count + delta > EMOJI_OT_MAX_GLYPHS || st.count + delta < 0 { return false, pos + 1, 0 }
+	// Read and validate all replacement glyph IDs before mutating the buffer.
+	repl: [EMOJI_OT_MAX_GLYPHS]u16
+	for j in 0 ..< n {
+		gid, ok_g := ot_u16(tbl, seq_off + 2 + j * 2)
+		if !ok_g { return false, pos + 1, 0 }
+		repl[j] = gid
+	}
 	orig := st.buf[pos]
 	// Shift tail after pos.
 	if delta > 0 {
@@ -664,10 +720,8 @@ ot_gsub_multiple :: proc(tbl: []u8, sub: int, st: ^Emoji_OT_State, pos: int) -> 
 		}
 	}
 	for j in 0 ..< n {
-		gid, ok_g := ot_u16(tbl, seq_off + 2 + j * 2)
-		if !ok_g { return false, pos + 1, 0 }
 		g := orig
-		g.id = gid
+		g.id = repl[j]
 		g.from_gsub = true
 		st.buf[pos + j] = g
 	}
@@ -710,6 +764,7 @@ ot_gsub_ligature :: proc(ot: ^Emoji_OT_Face, props: OT_Lookup_Props, sub: int, s
 
 	end_lim := min(limit, st.count)
 	for li in 0 ..< int(lig_count) {
+		if !ot_consume_op(st) { return false, pos + 1, 0 }
 		lrel, ok_lr := ot_u16(tbl, set_off + 2 + li * 2)
 		if !ok_lr { continue }
 		loff := set_off + int(lrel)
@@ -808,40 +863,61 @@ ot_matcher_test :: proc(m: OT_Matcher, idx: int, gid: u16) -> bool {
 }
 
 // Match `m.count` items scanning forward from `start` within `[0, limit)`.
-// Returns (matched, end_pos_one_past_last_matched, matched_soft_ignorable).
-ot_match_forward :: proc(ot: ^Emoji_OT_Face, props: OT_Lookup_Props, st: ^Emoji_OT_State, start: int, limit: int, m: OT_Matcher) -> (bool, int, bool) {
-	if m.count == 0 { return true, start, false }
+// When `positions` is non-empty, records the exact buffer index of each
+// matched glyph in `positions[0 ..< m.count]`.
+// Returns (matched, end_pos_one_past_last_matched).
+ot_match_forward :: proc(
+	ot: ^Emoji_OT_Face,
+	props: OT_Lookup_Props,
+	st: ^Emoji_OT_State,
+	start: int,
+	limit: int,
+	m: OT_Matcher,
+	positions: []int = nil,
+	soft_skip := true,
+) -> (bool, int) {
+	if m.count == 0 { return true, start }
 	cur := start
 	end_lim := min(limit, st.count)
 	matched := 0
 	last_end := start
-	matched_soft := false
 	for matched < m.count && cur < end_lim {
+		if !ot_consume_op(st) { return false, start }
 		if ot_hard_skip(ot.gdef, props, st.buf[cur]) {
 			cur += 1
 			continue
 		}
 		if ot_matcher_test(m, matched, st.buf[cur].id) {
-			if ot_soft_skip_gsub(st.buf[cur]) { matched_soft = true }
+			if matched < len(positions) {
+				positions[matched] = cur
+			}
 			matched += 1
 			last_end = cur + 1
 			cur += 1
-		} else if ot_soft_skip_gsub(st.buf[cur]) {
+		} else if soft_skip && ot_soft_skip_gsub(st.buf[cur]) {
 			cur += 1
 		} else {
-			return false, start, false
+			return false, start
 		}
 	}
-	return matched == m.count, last_end, matched_soft
+	return matched == m.count, last_end
 }
 
 // Match `m.count` items scanning backward from `start` (inclusive down to 0).
 // OpenType backtrack sequences are ordered closest-to-input first (index 0 = pos-1).
-ot_match_backward :: proc(ot: ^Emoji_OT_Face, props: OT_Lookup_Props, st: ^Emoji_OT_State, start: int, m: OT_Matcher) -> bool {
+ot_match_backward :: proc(
+	ot: ^Emoji_OT_Face,
+	props: OT_Lookup_Props,
+	st: ^Emoji_OT_State,
+	start: int,
+	m: OT_Matcher,
+	soft_skip := true,
+) -> bool {
 	if m.count == 0 { return true }
 	cur := start
 	matched := 0
 	for matched < m.count && cur >= 0 {
+		if !ot_consume_op(st) { return false }
 		if ot_hard_skip(ot.gdef, props, st.buf[cur]) {
 			cur -= 1
 			continue
@@ -849,7 +925,7 @@ ot_match_backward :: proc(ot: ^Emoji_OT_Face, props: OT_Lookup_Props, st: ^Emoji
 		if ot_matcher_test(m, matched, st.buf[cur].id) {
 			matched += 1
 			cur -= 1
-		} else if ot_soft_skip_gsub(st.buf[cur]) {
+		} else if soft_skip && ot_soft_skip_gsub(st.buf[cur]) {
 			cur -= 1
 		} else {
 			return false
@@ -860,49 +936,77 @@ ot_match_backward :: proc(ot: ^Emoji_OT_Face, props: OT_Lookup_Props, st: ^Emoji
 
 ot_apply_sequence_records :: proc(
 	ot: ^Emoji_OT_Face,
-	props: OT_Lookup_Props,
+	is_gpos: bool,
 	st: ^Emoji_OT_State,
 	start_pos: int,
 	match_end: int,
-	matched_soft: bool,
+	match_pos: ^[EMOJI_OT_MAX_GLYPHS]int,
+	match_count: int,
 	rec_off: int,
 	rec_count: int,
 	depth: int,
 ) -> (int, int) {
+	tbl := is_gpos ? ot.gpos : ot.gsub
 	cur_end := match_end
+	cur_count := min(match_count, EMOJI_OT_MAX_GLYPHS)
 	total_delta := 0
 	for r in 0 ..< rec_count {
-		seq_idx, ok1 := ot_u16(ot.gsub, rec_off + r * 4)
-		sub_li, ok2 := ot_u16(ot.gsub, rec_off + r * 4 + 2)
+		if !ot_consume_op(st) { break }
+		seq_idx, ok1 := ot_u16(tbl, rec_off + r * 4)
+		sub_li, ok2 := ot_u16(tbl, rec_off + r * 4 + 2)
 		if !ok1 || !ok2 { continue }
-		// Walk seq_idx active glyphs inside [start_pos, cur_end). If the
-		// matched input sequence did not consume soft-skippable ZWJ/VS16,
-		// skip them while indexing into the matched sequence.
-		target := start_pos
-		if seq_idx > 0 {
-			steps := 0
-			found := false
-			for k := start_pos + 1; k < cur_end && k < st.count; k += 1 {
-				if ot_hard_skip(ot.gdef, props, st.buf[k]) { continue }
-				if !matched_soft && ot_soft_skip_gsub(st.buf[k]) { continue }
-				steps += 1
-				if steps == int(seq_idx) {
-					target = k
-					found = true
-					break
-				}
-			}
-			if !found { continue }
+		idx := int(seq_idx)
+		if idx >= cur_count { continue }
+		target := match_pos[idx]
+		if target < 0 || target >= cur_end || target >= st.count { continue }
+
+		if is_gpos {
+			_, _ = ot_gpos_at(ot, st, sub_li, target, cur_end, depth + 1)
+			if st.ops_exhausted { break }
+			continue
 		}
-		_, _, d := ot_gsub_at(ot, st, sub_li, target, cur_end, depth + 1)
+
+		matched, next_pos, d := ot_gsub_at(ot, st, sub_li, target, cur_end, depth + 1)
+		if st.ops_exhausted { break }
+		if !matched || d == 0 { continue }
+
 		cur_end += d
 		total_delta += d
+
+		// Shift recorded match positions by the nested lookup's delta
+		// (mirroring HarfBuzz's OT::apply_lookup).
+		if d > 0 {
+			new_count := min(cur_count + d, EMOJI_OT_MAX_GLYPHS)
+			for k := new_count - 1; k >= idx + 1 + d; k -= 1 {
+				match_pos[k] = match_pos[k - d] + d
+			}
+			for j in 0 ..< d {
+				if idx + 1 + j < new_count {
+					match_pos[idx + 1 + j] = target + 1 + j
+				}
+			}
+			cur_count = new_count
+		} else {
+			// LigatureSubst keeps target (next_pos > target) and removes -d
+			// entries after idx; MultipleSubst deletion removes target itself
+			// (next_pos == target) starting at idx.
+			del := -d
+			base := next_pos == target ? idx : idx + 1
+			for k := base; k + del < cur_count; k += 1 {
+				match_pos[k] = match_pos[k + del] + d
+			}
+			cur_count = max(base, cur_count - del)
+		}
+	}
+	if total_delta < 0 && cur_end <= start_pos {
+		return start_pos, total_delta
 	}
 	return max(start_pos + 1, cur_end), total_delta
 }
 
-ot_gsub_context :: proc(ot: ^Emoji_OT_Face, props: OT_Lookup_Props, sub: int, st: ^Emoji_OT_State, pos: int, limit: int, depth: int) -> (bool, int, int) {
-	tbl := ot.gsub
+ot_apply_context :: proc(ot: ^Emoji_OT_Face, is_gpos: bool, props: OT_Lookup_Props, sub: int, st: ^Emoji_OT_State, pos: int, limit: int, depth: int) -> (bool, int, int) {
+	tbl := is_gpos ? ot.gpos : ot.gsub
+	soft := !is_gpos
 	fmt_id, ok1 := ot_u16(tbl, sub)
 	if !ok1 { return false, pos + 1, 0 }
 	switch fmt_id {
@@ -918,18 +1022,22 @@ ot_gsub_context :: proc(ot: ^Emoji_OT_Face, props: OT_Lookup_Props, sub: int, st
 		rcount, ok5 := ot_u16(tbl, rset)
 		if !ok5 { return false, pos + 1, 0 }
 		for ri in 0 ..< int(rcount) {
+			if !ot_consume_op(st) { return false, pos + 1, 0 }
 			rrel, ok_r := ot_u16(tbl, rset + 2 + ri * 2)
 			if !ok_r { continue }
 			roff := rset + int(rrel)
 			gcount, ok_g := ot_u16(tbl, roff)
 			scount, ok_s := ot_u16(tbl, roff + 2)
-			if !ok_g || !ok_s || gcount == 0 { continue }
+			if !ok_g || !ok_s || gcount == 0 || int(gcount) > EMOJI_OT_MAX_GLYPHS { continue }
+			match_pos: [EMOJI_OT_MAX_GLYPHS]int
+			match_pos[0] = pos
 			m := OT_Matcher{kind = .Glyph_Ids, tbl = tbl, array_off = roff + 4, count = int(gcount) - 1}
-			if ok_m, mend, msoft := ot_match_forward(ot, props, st, pos + 1, limit, m); ok_m {
+			if ok_m, mend := ot_match_forward(ot, props, st, pos + 1, limit, m, match_pos[1:], soft); ok_m {
 				rec_off := roff + 4 + (int(gcount) - 1) * 2
-				next_pos, delta := ot_apply_sequence_records(ot, props, st, pos, mend, msoft || ot_soft_skip_gsub(st.buf[pos]), rec_off, int(scount), depth)
+				next_pos, delta := ot_apply_sequence_records(ot, is_gpos, st, pos, mend, &match_pos, int(gcount), rec_off, int(scount), depth)
 				return true, next_pos, delta
 			}
+			if st.ops_exhausted { return false, pos + 1, 0 }
 		}
 	case 2:
 		cov_rel, ok2 := ot_u16(tbl, sub + 2)
@@ -946,38 +1054,45 @@ ot_gsub_context :: proc(ot: ^Emoji_OT_Face, props: OT_Lookup_Props, sub: int, st
 		rcount, ok6 := ot_u16(tbl, cset)
 		if !ok6 { return false, pos + 1, 0 }
 		for ri in 0 ..< int(rcount) {
+			if !ot_consume_op(st) { return false, pos + 1, 0 }
 			rrel, ok_r := ot_u16(tbl, cset + 2 + ri * 2)
 			if !ok_r { continue }
 			roff := cset + int(rrel)
 			gcount, ok_g := ot_u16(tbl, roff)
 			scount, ok_s := ot_u16(tbl, roff + 2)
-			if !ok_g || !ok_s || gcount == 0 { continue }
+			if !ok_g || !ok_s || gcount == 0 || int(gcount) > EMOJI_OT_MAX_GLYPHS { continue }
+			match_pos: [EMOJI_OT_MAX_GLYPHS]int
+			match_pos[0] = pos
 			m := OT_Matcher{kind = .Classes, tbl = tbl, array_off = roff + 4, class_def_off = cdef, count = int(gcount) - 1}
-			if ok_m, mend, msoft := ot_match_forward(ot, props, st, pos + 1, limit, m); ok_m {
+			if ok_m, mend := ot_match_forward(ot, props, st, pos + 1, limit, m, match_pos[1:], soft); ok_m {
 				rec_off := roff + 4 + (int(gcount) - 1) * 2
-				next_pos, delta := ot_apply_sequence_records(ot, props, st, pos, mend, msoft || ot_soft_skip_gsub(st.buf[pos]), rec_off, int(scount), depth)
+				next_pos, delta := ot_apply_sequence_records(ot, is_gpos, st, pos, mend, &match_pos, int(gcount), rec_off, int(scount), depth)
 				return true, next_pos, delta
 			}
+			if st.ops_exhausted { return false, pos + 1, 0 }
 		}
 	case 3:
 		gcount, ok2 := ot_u16(tbl, sub + 2)
 		scount, ok3 := ot_u16(tbl, sub + 4)
-		if !ok2 || !ok3 || gcount == 0 { return false, pos + 1, 0 }
+		if !ok2 || !ok3 || gcount == 0 || int(gcount) > EMOJI_OT_MAX_GLYPHS { return false, pos + 1, 0 }
 		cov0_rel, ok4 := ot_u16(tbl, sub + 6)
 		if !ok4 { return false, pos + 1, 0 }
 		if _, ok_cov := ot_coverage(tbl, sub + int(cov0_rel), st.buf[pos].id); !ok_cov { return false, pos + 1, 0 }
+		match_pos: [EMOJI_OT_MAX_GLYPHS]int
+		match_pos[0] = pos
 		m := OT_Matcher{kind = .Coverages, tbl = tbl, array_off = sub + 8, cov_base = sub, count = int(gcount) - 1}
-		if ok_m, mend, msoft := ot_match_forward(ot, props, st, pos + 1, limit, m); ok_m {
+		if ok_m, mend := ot_match_forward(ot, props, st, pos + 1, limit, m, match_pos[1:], soft); ok_m {
 			rec_off := sub + 6 + int(gcount) * 2
-			next_pos, delta := ot_apply_sequence_records(ot, props, st, pos, mend, msoft || ot_soft_skip_gsub(st.buf[pos]), rec_off, int(scount), depth)
+			next_pos, delta := ot_apply_sequence_records(ot, is_gpos, st, pos, mend, &match_pos, int(gcount), rec_off, int(scount), depth)
 			return true, next_pos, delta
 		}
 	}
 	return false, pos + 1, 0
 }
 
-ot_gsub_chain_context :: proc(ot: ^Emoji_OT_Face, props: OT_Lookup_Props, sub: int, st: ^Emoji_OT_State, pos: int, limit: int, depth: int) -> (bool, int, int) {
-	tbl := ot.gsub
+ot_apply_chain_context :: proc(ot: ^Emoji_OT_Face, is_gpos: bool, props: OT_Lookup_Props, sub: int, st: ^Emoji_OT_State, pos: int, limit: int, depth: int) -> (bool, int, int) {
+	tbl := is_gpos ? ot.gpos : ot.gsub
+	soft := !is_gpos
 	fmt_id, ok1 := ot_u16(tbl, sub)
 	if !ok1 { return false, pos + 1, 0 }
 	switch fmt_id {
@@ -993,13 +1108,14 @@ ot_gsub_chain_context :: proc(ot: ^Emoji_OT_Face, props: OT_Lookup_Props, sub: i
 		rcount, ok5 := ot_u16(tbl, rset)
 		if !ok5 { return false, pos + 1, 0 }
 		for ri in 0 ..< int(rcount) {
+			if !ot_consume_op(st) { return false, pos + 1, 0 }
 			rrel, ok_r := ot_u16(tbl, rset + 2 + ri * 2)
 			if !ok_r { continue }
 			p := rset + int(rrel)
 			bcount, ok_b := ot_u16(tbl, p); if !ok_b { continue }
 			back_off := p + 2
 			p = back_off + int(bcount) * 2
-			icount, ok_i := ot_u16(tbl, p); if !ok_i || icount == 0 { continue }
+			icount, ok_i := ot_u16(tbl, p); if !ok_i || icount == 0 || int(icount) > EMOJI_OT_MAX_GLYPHS { continue }
 			in_off := p + 2
 			p = in_off + (int(icount) - 1) * 2
 			lcount, ok_l := ot_u16(tbl, p); if !ok_l { continue }
@@ -1009,14 +1125,25 @@ ot_gsub_chain_context :: proc(ot: ^Emoji_OT_Face, props: OT_Lookup_Props, sub: i
 			rec_off := p + 2
 
 			bm := OT_Matcher{kind = .Glyph_Ids, tbl = tbl, array_off = back_off, count = int(bcount)}
-			if !ot_match_backward(ot, props, st, pos - 1, bm) { continue }
+			if !ot_match_backward(ot, props, st, pos - 1, bm, soft) {
+				if st.ops_exhausted { return false, pos + 1, 0 }
+				continue
+			}
+			match_pos: [EMOJI_OT_MAX_GLYPHS]int
+			match_pos[0] = pos
 			im := OT_Matcher{kind = .Glyph_Ids, tbl = tbl, array_off = in_off, count = int(icount) - 1}
-			ok_in, mend, msoft := ot_match_forward(ot, props, st, pos + 1, limit, im)
-			if !ok_in { continue }
+			ok_in, mend := ot_match_forward(ot, props, st, pos + 1, limit, im, match_pos[1:], soft)
+			if !ok_in {
+				if st.ops_exhausted { return false, pos + 1, 0 }
+				continue
+			}
 			lm := OT_Matcher{kind = .Glyph_Ids, tbl = tbl, array_off = look_off, count = int(lcount)}
-			if ok_lk, _, _ := ot_match_forward(ot, props, st, mend, st.count, lm); !ok_lk { continue }
+			if ok_lk, _ := ot_match_forward(ot, props, st, mend, st.count, lm, nil, soft); !ok_lk {
+				if st.ops_exhausted { return false, pos + 1, 0 }
+				continue
+			}
 
-			next_pos, delta := ot_apply_sequence_records(ot, props, st, pos, mend, msoft || ot_soft_skip_gsub(st.buf[pos]), rec_off, int(scount), depth)
+			next_pos, delta := ot_apply_sequence_records(ot, is_gpos, st, pos, mend, &match_pos, int(icount), rec_off, int(scount), depth)
 			return true, next_pos, delta
 		}
 	case 2:
@@ -1038,13 +1165,14 @@ ot_gsub_chain_context :: proc(ot: ^Emoji_OT_Face, props: OT_Lookup_Props, sub: i
 		bcdef := bcdef_rel != 0 ? sub + int(bcdef_rel) : -1
 		lcdef := lcdef_rel != 0 ? sub + int(lcdef_rel) : -1
 		for ri in 0 ..< int(rcount) {
+			if !ot_consume_op(st) { return false, pos + 1, 0 }
 			rrel, ok_r := ot_u16(tbl, cset + 2 + ri * 2)
 			if !ok_r { continue }
 			p := cset + int(rrel)
 			bcount, ok_b := ot_u16(tbl, p); if !ok_b { continue }
 			back_off := p + 2
 			p = back_off + int(bcount) * 2
-			icount, ok_i := ot_u16(tbl, p); if !ok_i || icount == 0 { continue }
+			icount, ok_i := ot_u16(tbl, p); if !ok_i || icount == 0 || int(icount) > EMOJI_OT_MAX_GLYPHS { continue }
 			in_off := p + 2
 			p = in_off + (int(icount) - 1) * 2
 			lcount, ok_l := ot_u16(tbl, p); if !ok_l { continue }
@@ -1055,15 +1183,26 @@ ot_gsub_chain_context :: proc(ot: ^Emoji_OT_Face, props: OT_Lookup_Props, sub: i
 
 			if bcount > 0 && bcdef < 0 { continue }
 			bm := OT_Matcher{kind = .Classes, tbl = tbl, array_off = back_off, class_def_off = bcdef, count = int(bcount)}
-			if !ot_match_backward(ot, props, st, pos - 1, bm) { continue }
+			if !ot_match_backward(ot, props, st, pos - 1, bm, soft) {
+				if st.ops_exhausted { return false, pos + 1, 0 }
+				continue
+			}
+			match_pos: [EMOJI_OT_MAX_GLYPHS]int
+			match_pos[0] = pos
 			im := OT_Matcher{kind = .Classes, tbl = tbl, array_off = in_off, class_def_off = icdef, count = int(icount) - 1}
-			ok_in, mend, msoft := ot_match_forward(ot, props, st, pos + 1, limit, im)
-			if !ok_in { continue }
+			ok_in, mend := ot_match_forward(ot, props, st, pos + 1, limit, im, match_pos[1:], soft)
+			if !ok_in {
+				if st.ops_exhausted { return false, pos + 1, 0 }
+				continue
+			}
 			if lcount > 0 && lcdef < 0 { continue }
 			lm := OT_Matcher{kind = .Classes, tbl = tbl, array_off = look_off, class_def_off = lcdef, count = int(lcount)}
-			if ok_lk, _, _ := ot_match_forward(ot, props, st, mend, st.count, lm); !ok_lk { continue }
+			if ok_lk, _ := ot_match_forward(ot, props, st, mend, st.count, lm, nil, soft); !ok_lk {
+				if st.ops_exhausted { return false, pos + 1, 0 }
+				continue
+			}
 
-			next_pos, delta := ot_apply_sequence_records(ot, props, st, pos, mend, msoft || ot_soft_skip_gsub(st.buf[pos]), rec_off, int(scount), depth)
+			next_pos, delta := ot_apply_sequence_records(ot, is_gpos, st, pos, mend, &match_pos, int(icount), rec_off, int(scount), depth)
 			return true, next_pos, delta
 		}
 	case 3:
@@ -1071,7 +1210,7 @@ ot_gsub_chain_context :: proc(ot: ^Emoji_OT_Face, props: OT_Lookup_Props, sub: i
 		bcount, ok_b := ot_u16(tbl, p); if !ok_b { return false, pos + 1, 0 }
 		back_off := p + 2
 		p = back_off + int(bcount) * 2
-		icount, ok_i := ot_u16(tbl, p); if !ok_i || icount == 0 { return false, pos + 1, 0 }
+		icount, ok_i := ot_u16(tbl, p); if !ok_i || icount == 0 || int(icount) > EMOJI_OT_MAX_GLYPHS { return false, pos + 1, 0 }
 		in_off := p + 2
 		p = in_off + int(icount) * 2
 		lcount, ok_l := ot_u16(tbl, p); if !ok_l { return false, pos + 1, 0 }
@@ -1085,17 +1224,27 @@ ot_gsub_chain_context :: proc(ot: ^Emoji_OT_Face, props: OT_Lookup_Props, sub: i
 		if _, ok_cov := ot_coverage(tbl, sub + int(cov0_rel), st.buf[pos].id); !ok_cov { return false, pos + 1, 0 }
 
 		bm := OT_Matcher{kind = .Coverages, tbl = tbl, array_off = back_off, cov_base = sub, count = int(bcount)}
-		if !ot_match_backward(ot, props, st, pos - 1, bm) { return false, pos + 1, 0 }
+		if !ot_match_backward(ot, props, st, pos - 1, bm, soft) { return false, pos + 1, 0 }
+		match_pos: [EMOJI_OT_MAX_GLYPHS]int
+		match_pos[0] = pos
 		im := OT_Matcher{kind = .Coverages, tbl = tbl, array_off = in_off + 2, cov_base = sub, count = int(icount) - 1}
-		ok_in, mend, msoft := ot_match_forward(ot, props, st, pos + 1, limit, im)
+		ok_in, mend := ot_match_forward(ot, props, st, pos + 1, limit, im, match_pos[1:], soft)
 		if !ok_in { return false, pos + 1, 0 }
 		lm := OT_Matcher{kind = .Coverages, tbl = tbl, array_off = look_off, cov_base = sub, count = int(lcount)}
-		if ok_lk, _, _ := ot_match_forward(ot, props, st, mend, st.count, lm); !ok_lk { return false, pos + 1, 0 }
+		if ok_lk, _ := ot_match_forward(ot, props, st, mend, st.count, lm, nil, soft); !ok_lk { return false, pos + 1, 0 }
 
-		next_pos, delta := ot_apply_sequence_records(ot, props, st, pos, mend, msoft || ot_soft_skip_gsub(st.buf[pos]), rec_off, int(scount), depth)
+		next_pos, delta := ot_apply_sequence_records(ot, is_gpos, st, pos, mend, &match_pos, int(icount), rec_off, int(scount), depth)
 		return true, next_pos, delta
 	}
 	return false, pos + 1, 0
+}
+
+ot_gsub_context :: proc(ot: ^Emoji_OT_Face, props: OT_Lookup_Props, sub: int, st: ^Emoji_OT_State, pos: int, limit: int, depth: int) -> (bool, int, int) {
+	return ot_apply_context(ot, false, props, sub, st, pos, limit, depth)
+}
+
+ot_gsub_chain_context :: proc(ot: ^Emoji_OT_Face, props: OT_Lookup_Props, sub: int, st: ^Emoji_OT_State, pos: int, limit: int, depth: int) -> (bool, int, int) {
+	return ot_apply_chain_context(ot, false, props, sub, st, pos, limit, depth)
 }
 
 ot_gsub_reverse_chain :: proc(ot: ^Emoji_OT_Face, props: OT_Lookup_Props, sub: int, st: ^Emoji_OT_State, pos: int) -> bool {
@@ -1118,7 +1267,7 @@ ot_gsub_reverse_chain :: proc(ot: ^Emoji_OT_Face, props: OT_Lookup_Props, sub: i
 	bm := OT_Matcher{kind = .Coverages, tbl = tbl, array_off = back_off, cov_base = sub, count = int(bcount)}
 	if !ot_match_backward(ot, props, st, pos - 1, bm) { return false }
 	lm := OT_Matcher{kind = .Coverages, tbl = tbl, array_off = look_off, cov_base = sub, count = int(lcount)}
-	if ok_lk, _, _ := ot_match_forward(ot, props, st, pos + 1, st.count, lm); !ok_lk { return false }
+	if ok_lk, _ := ot_match_forward(ot, props, st, pos + 1, st.count, lm); !ok_lk { return false }
 
 	new_id, ok_n := ot_u16(tbl, subst_off + cov_idx * 2)
 	if !ok_n { return false }
@@ -1162,22 +1311,26 @@ ot_apply_gpos_lookup :: proc(ot: ^Emoji_OT_Face, st: ^Emoji_OT_State, lookup_idx
 	if !ok { return }
 	pos := 0
 	for pos < st.count {
+		if st.ops_exhausted { return }
 		if ot_hard_skip(ot.gdef, props, st.buf[pos]) {
 			pos += 1
 			continue
 		}
 		_, next_pos := ot_gpos_at(ot, st, lookup_idx, pos, st.count, 0)
+		if st.ops_exhausted { return }
 		pos = max(pos + 1, next_pos)
 	}
 }
 
 ot_gpos_at :: proc(ot: ^Emoji_OT_Face, st: ^Emoji_OT_State, lookup_idx: u16, pos: int, limit: int, depth: int) -> (bool, int) {
+	if !ot_consume_op(st) { return false, pos + 1 }
 	if depth >= EMOJI_OT_MAX_DEPTH || pos < 0 || pos >= st.count || pos >= limit { return false, pos + 1 }
 	loff, base_type, props, sub_count, ok := ot_lookup_header(ot.gpos, lookup_idx)
 	if !ok { return false, pos + 1 }
 	if ot_hard_skip(ot.gdef, props, st.buf[pos]) { return false, pos + 1 }
 
 	for si in 0 ..< int(sub_count) {
+		if si > 0 && !ot_consume_op(st) { return false, pos + 1 }
 		srel, ok_sr := ot_u16(ot.gpos, loff + 6 + si * 2)
 		if !ok_sr { continue }
 		ltype, sub, ok_ext := ot_unwrap_extension(ot.gpos, base_type, 9, loff + int(srel))
@@ -1187,9 +1340,172 @@ ot_gpos_at :: proc(ot: ^Emoji_OT_Face, st: ^Emoji_OT_State, lookup_idx: u16, pos
 			if ot_gpos_single(ot.gpos, sub, st, pos) { return true, pos + 1 }
 		case 2: // PairPos
 			if matched, next_pos := ot_gpos_pair(ot, props, sub, st, pos, limit); matched { return true, next_pos }
+		case 4: // MarkToBasePos
+			if ot_gpos_mark_base(ot, sub, st, pos) { return true, pos + 1 }
+		case 5: // MarkToLigPos
+			if ot_gpos_mark_lig(ot, sub, st, pos) { return true, pos + 1 }
+		case 6: // MarkToMarkPos
+			if ot_gpos_mark_mark(ot, props, sub, st, pos) { return true, pos + 1 }
+		case 7: // ContextPos
+			if matched, next_pos, _ := ot_apply_context(ot, true, props, sub, st, pos, limit, depth); matched {
+				return true, next_pos
+			}
+		case 8: // ChainContextPos
+			if matched, next_pos, _ := ot_apply_chain_context(ot, true, props, sub, st, pos, limit, depth); matched {
+				return true, next_pos
+			}
 		}
+		if st.ops_exhausted { return false, pos + 1 }
 	}
 	return false, pos + 1
+}
+
+ot_anchor :: proc(tbl: []u8, off: int) -> (i32, i32, bool) {
+	fmt_id, ok1 := ot_u16(tbl, off)
+	x, ok2 := ot_i16(tbl, off + 2)
+	y, ok3 := ot_i16(tbl, off + 4)
+	if !ok1 || !ok2 || !ok3 || fmt_id < 1 || fmt_id > 3 { return 0, 0, false }
+	return i32(x), i32(y), true
+}
+
+ot_gpos_attach_anchor :: proc(ot: ^Emoji_OT_Face, st: ^Emoji_OT_State, base_pos: int, mark_pos: int, bx, by, mx, my: i32) {
+	sum_adv_x: i32 = 0
+	for k in base_pos ..< mark_pos {
+		sum_adv_x += ot_hmtx_advance(ot, st.buf[k].id) + st.buf[k].x_advance
+	}
+	st.buf[mark_pos].x_offset = st.buf[base_pos].x_offset + (bx - mx) - sum_adv_x
+	st.buf[mark_pos].y_offset = st.buf[base_pos].y_offset + (by - my)
+}
+
+ot_gpos_mark_base :: proc(ot: ^Emoji_OT_Face, sub: int, st: ^Emoji_OT_State, pos: int) -> bool {
+	tbl := ot.gpos
+	fmt_id, ok1 := ot_u16(tbl, sub)
+	mcov_rel, ok2 := ot_u16(tbl, sub + 2)
+	bcov_rel, ok3 := ot_u16(tbl, sub + 4)
+	cls_cnt, ok4 := ot_u16(tbl, sub + 6)
+	marr_rel, ok5 := ot_u16(tbl, sub + 8)
+	barr_rel, ok6 := ot_u16(tbl, sub + 10)
+	if !ok1 || !ok2 || !ok3 || !ok4 || !ok5 || !ok6 || fmt_id != 1 || cls_cnt == 0 { return false }
+	mark_idx, ok_m := ot_coverage(tbl, sub + int(mcov_rel), st.buf[pos].id)
+	if !ok_m { return false }
+
+	// Find nearest preceding non-mark glyph.
+	bpos := pos - 1
+	for bpos >= 0 && ot_gdef_glyph_class(ot.gdef, st.buf[bpos].id) == 3 {
+		bpos -= 1
+	}
+	if bpos < 0 { return false }
+	base_idx, ok_b := ot_coverage(tbl, sub + int(bcov_rel), st.buf[bpos].id)
+	if !ok_b { return false }
+
+	marr := sub + int(marr_rel)
+	mcount, ok_mc := ot_u16(tbl, marr)
+	if !ok_mc || mark_idx >= int(mcount) { return false }
+	mcls, ok_cl := ot_u16(tbl, marr + 2 + mark_idx * 4)
+	manc_rel, ok_ma := ot_u16(tbl, marr + 2 + mark_idx * 4 + 2)
+	if !ok_cl || !ok_ma || mcls >= cls_cnt || manc_rel == 0 { return false }
+
+	barr := sub + int(barr_rel)
+	bcount, ok_bc := ot_u16(tbl, barr)
+	if !ok_bc || base_idx >= int(bcount) { return false }
+	banc_rel, ok_ba := ot_u16(tbl, barr + 2 + (base_idx * int(cls_cnt) + int(mcls)) * 2)
+	if !ok_ba || banc_rel == 0 { return false }
+
+	mx, my, ok_mxy := ot_anchor(tbl, marr + int(manc_rel))
+	bx, by, ok_bxy := ot_anchor(tbl, barr + int(banc_rel))
+	if !ok_mxy || !ok_bxy { return false }
+	ot_gpos_attach_anchor(ot, st, bpos, pos, bx, by, mx, my)
+	return true
+}
+
+ot_gpos_mark_lig :: proc(ot: ^Emoji_OT_Face, sub: int, st: ^Emoji_OT_State, pos: int) -> bool {
+	tbl := ot.gpos
+	fmt_id, ok1 := ot_u16(tbl, sub)
+	mcov_rel, ok2 := ot_u16(tbl, sub + 2)
+	lcov_rel, ok3 := ot_u16(tbl, sub + 4)
+	cls_cnt, ok4 := ot_u16(tbl, sub + 6)
+	marr_rel, ok5 := ot_u16(tbl, sub + 8)
+	larr_rel, ok6 := ot_u16(tbl, sub + 10)
+	if !ok1 || !ok2 || !ok3 || !ok4 || !ok5 || !ok6 || fmt_id != 1 || cls_cnt == 0 { return false }
+	mark_idx, ok_m := ot_coverage(tbl, sub + int(mcov_rel), st.buf[pos].id)
+	if !ok_m { return false }
+
+	lpos := pos - 1
+	for lpos >= 0 && ot_gdef_glyph_class(ot.gdef, st.buf[lpos].id) == 3 {
+		lpos -= 1
+	}
+	if lpos < 0 { return false }
+	lig_idx, ok_l := ot_coverage(tbl, sub + int(lcov_rel), st.buf[lpos].id)
+	if !ok_l { return false }
+
+	marr := sub + int(marr_rel)
+	mcount, ok_mc := ot_u16(tbl, marr)
+	if !ok_mc || mark_idx >= int(mcount) { return false }
+	mcls, ok_cl := ot_u16(tbl, marr + 2 + mark_idx * 4)
+	manc_rel, ok_ma := ot_u16(tbl, marr + 2 + mark_idx * 4 + 2)
+	if !ok_cl || !ok_ma || mcls >= cls_cnt || manc_rel == 0 { return false }
+
+	larr := sub + int(larr_rel)
+	lcount, ok_lc := ot_u16(tbl, larr)
+	if !ok_lc || lig_idx >= int(lcount) { return false }
+	att_rel, ok_ar := ot_u16(tbl, larr + 2 + lig_idx * 2)
+	if !ok_ar || att_rel == 0 { return false }
+	att := larr + int(att_rel)
+	comp_cnt, ok_cc := ot_u16(tbl, att)
+	if !ok_cc || comp_cnt == 0 { return false }
+
+	comp := int(comp_cnt) - 1
+	if st.buf[pos].lig_id != 0 && st.buf[pos].lig_id == st.buf[lpos].lig_id && st.buf[pos].lig_comp > 0 {
+		comp = min(int(st.buf[pos].lig_comp) - 1, int(comp_cnt) - 1)
+	}
+	lanc_rel, ok_la := ot_u16(tbl, att + 2 + (comp * int(cls_cnt) + int(mcls)) * 2)
+	if !ok_la || lanc_rel == 0 { return false }
+
+	mx, my, ok_mxy := ot_anchor(tbl, marr + int(manc_rel))
+	lx, ly, ok_lxy := ot_anchor(tbl, att + int(lanc_rel))
+	if !ok_mxy || !ok_lxy { return false }
+	ot_gpos_attach_anchor(ot, st, lpos, pos, lx, ly, mx, my)
+	return true
+}
+
+ot_gpos_mark_mark :: proc(ot: ^Emoji_OT_Face, props: OT_Lookup_Props, sub: int, st: ^Emoji_OT_State, pos: int) -> bool {
+	tbl := ot.gpos
+	fmt_id, ok1 := ot_u16(tbl, sub)
+	m1cov_rel, ok2 := ot_u16(tbl, sub + 2)
+	m2cov_rel, ok3 := ot_u16(tbl, sub + 4)
+	cls_cnt, ok4 := ot_u16(tbl, sub + 6)
+	m1arr_rel, ok5 := ot_u16(tbl, sub + 8)
+	m2arr_rel, ok6 := ot_u16(tbl, sub + 10)
+	if !ok1 || !ok2 || !ok3 || !ok4 || !ok5 || !ok6 || fmt_id != 1 || cls_cnt == 0 { return false }
+	m1_idx, ok_m1 := ot_coverage(tbl, sub + int(m1cov_rel), st.buf[pos].id)
+	if !ok_m1 { return false }
+
+	m2pos := pos - 1
+	for m2pos >= 0 && ot_hard_skip(ot.gdef, props, st.buf[m2pos]) {
+		m2pos -= 1
+	}
+	if m2pos < 0 { return false }
+	m2_idx, ok_m2 := ot_coverage(tbl, sub + int(m2cov_rel), st.buf[m2pos].id)
+	if !ok_m2 { return false }
+
+	m1arr := sub + int(m1arr_rel)
+	m1count, ok_m1c := ot_u16(tbl, m1arr)
+	if !ok_m1c || m1_idx >= int(m1count) { return false }
+	mcls, ok_cl := ot_u16(tbl, m1arr + 2 + m1_idx * 4)
+	m1anc_rel, ok_m1a := ot_u16(tbl, m1arr + 2 + m1_idx * 4 + 2)
+	if !ok_cl || !ok_m1a || mcls >= cls_cnt || m1anc_rel == 0 { return false }
+
+	m2arr := sub + int(m2arr_rel)
+	m2count, ok_m2c := ot_u16(tbl, m2arr)
+	if !ok_m2c || m2_idx >= int(m2count) { return false }
+	m2anc_rel, ok_m2a := ot_u16(tbl, m2arr + 2 + (m2_idx * int(cls_cnt) + int(mcls)) * 2)
+	if !ok_m2a || m2anc_rel == 0 { return false }
+
+	m1x, m1y, ok_1xy := ot_anchor(tbl, m1arr + int(m1anc_rel))
+	m2x, m2y, ok_2xy := ot_anchor(tbl, m2arr + int(m2anc_rel))
+	if !ok_1xy || !ok_2xy { return false }
+	ot_gpos_attach_anchor(ot, st, m2pos, pos, m2x, m2y, m1x, m1y)
+	return true
 }
 
 ot_gpos_single :: proc(tbl: []u8, sub: int, st: ^Emoji_OT_State, pos: int) -> bool {
@@ -1241,6 +1557,7 @@ ot_gpos_pair :: proc(ot: ^Emoji_OT_Face, props: OT_Lookup_Props, sub: int, st: ^
 		if !ok7 { return false, pos + 1 }
 		rec_size := 2 + vs1 + vs2
 		for i in 0 ..< int(pv_count) {
+			if !ot_consume_op(st) { return false, pos + 1 }
 			rec := ps_off + 2 + i * rec_size
 			g2, ok_g := ot_u16(tbl, rec)
 			if !ok_g { break }
@@ -1270,35 +1587,77 @@ ot_gpos_pair :: proc(ot: ^Emoji_OT_Face, props: OT_Lookup_Props, sub: int, st: ^
 	return false, pos + 1
 }
 
-// Diagnostic dump for investigating colour-emoji GSUB shaping on CI runners
-// (e.g., Segoe UI Emoji on Windows). Triggered on test failure or when
-// DAGDA_EMOJI_DIAG=1.
+ot_diag_dump_table :: proc(label: string, tbl: []u8, lookups: []u16, is_gpos: bool) {
+	if len(tbl) < 10 { return }
+	if lang_off, flist, stag, ok_ls := ot_select_lang_sys(tbl); ok_ls {
+		req_feat, ok_rf := ot_u16(tbl, lang_off + 2)
+		feat_idx_count, ok_fc := ot_u16(tbl, lang_off + 4)
+		total_feats, ok_tf := ot_u16(tbl, flist)
+		if ok_rf && ok_fc && ok_tf {
+			fmt.printf("[emoji-diag] %s features (script=%c%c%c%c):", label,
+				u8((stag >> 24) & 0xff), u8((stag >> 16) & 0xff),
+				u8((stag >> 8) & 0xff), u8(stag & 0xff))
+			print_feat :: proc(tbl: []u8, flist: int, total_feats: u16, fidx: u16, suffix: string) {
+				if fidx >= total_feats { return }
+				ftag, ok_ft := ot_u32(tbl, flist + 2 + int(fidx) * 6)
+				frel, ok_fr := ot_u16(tbl, flist + 2 + int(fidx) * 6 + 4)
+				if !ok_ft || !ok_fr { return }
+				lcount, _ := ot_u16(tbl, flist + int(frel) + 2)
+				fmt.printf(" %c%c%c%c%s(%d)",
+					u8((ftag >> 24) & 0xff), u8((ftag >> 16) & 0xff),
+					u8((ftag >> 8) & 0xff), u8(ftag & 0xff),
+					suffix, lcount)
+			}
+			if req_feat != 0xffff {
+				print_feat(tbl, flist, total_feats, req_feat, "!")
+			}
+			for i in 0 ..< int(feat_idx_count) {
+				fidx, ok_fi := ot_u16(tbl, lang_off + 6 + i * 2)
+				if !ok_fi || fidx >= total_feats { continue }
+				ftag, ok_ft := ot_u32(tbl, flist + 2 + int(fidx) * 6)
+				if !ok_ft { continue }
+				print_feat(tbl, flist, total_feats, fidx, ot_feature_enabled(ftag, is_gpos) ? "*" : "")
+			}
+			fmt.println()
+		}
+	}
+	ext_type: u16 = is_gpos ? 9 : 7
+	type_counts: [10]int
+	for li in lookups {
+		loff, bt, _, sc, ok := ot_lookup_header(tbl, li)
+		if !ok { continue }
+		lt := bt
+		if bt == ext_type && sc > 0 {
+			if srel, ok_sr := ot_u16(tbl, loff + 6); ok_sr {
+				if inner, _, ok_e := ot_unwrap_extension(tbl, bt, ext_type, loff + int(srel)); ok_e {
+					lt = inner
+				}
+			}
+		}
+		if int(lt) < len(type_counts) { type_counts[lt] += 1 }
+	}
+	if !is_gpos {
+		fmt.printf("[emoji-diag] enabled GSUB lookup types: T1=%d T2=%d T3=%d T4=%d T5=%d T6=%d T8=%d\n",
+			type_counts[1], type_counts[2], type_counts[3], type_counts[4],
+			type_counts[5], type_counts[6], type_counts[8])
+	} else {
+		fmt.printf("[emoji-diag] enabled GPOS lookup types: T1=%d T2=%d T3=%d T4=%d T5=%d T6=%d T7=%d T8=%d\n",
+			type_counts[1], type_counts[2], type_counts[3], type_counts[4],
+			type_counts[5], type_counts[6], type_counts[7], type_counts[8])
+	}
+}
+
+// Diagnostic dump for investigating colour-emoji GSUB/GPOS shaping on CI runners
+// (Noto Color Emoji on Linux, Segoe UI Emoji on Windows). Triggered on test
+// failure or when DAGDA_EMOJI_DIAG=1.
 emoji_ot_diag_dump :: proc(ot: ^Emoji_OT_Face, face: FT_Face, path: string, cluster: string) {
 	fmt.printf("[emoji-diag] face=%q upem=%v gsub=%dB gdef=%dB gpos=%dB script=%c%c%c%c gsub_lookups=%d gpos_lookups=%d\n",
 		path, ot.upem, len(ot.gsub), len(ot.gdef), len(ot.gpos),
 		u8((ot.script_tag >> 24) & 0xff), u8((ot.script_tag >> 16) & 0xff),
 		u8((ot.script_tag >> 8) & 0xff), u8(ot.script_tag & 0xff),
 		len(ot.gsub_lookups), len(ot.gpos_lookups))
-	if len(ot.gsub) >= 10 {
-		// Print GSUB lookup type histogram for enabled lookups.
-		type_counts: [10]int
-		for li in ot.gsub_lookups {
-			loff, bt, _, sc, ok := ot_lookup_header(ot.gsub, li)
-			if !ok { continue }
-			lt := bt
-			if bt == 7 && sc > 0 {
-				if srel, ok_sr := ot_u16(ot.gsub, loff + 6); ok_sr {
-					if inner, _, ok_e := ot_unwrap_extension(ot.gsub, bt, 7, loff + int(srel)); ok_e {
-						lt = inner
-					}
-				}
-			}
-			if int(lt) < len(type_counts) { type_counts[lt] += 1 }
-		}
-		fmt.printf("[emoji-diag] enabled GSUB lookup types: T1=%d T2=%d T3=%d T4=%d T5=%d T6=%d T8=%d\n",
-			type_counts[1], type_counts[2], type_counts[3], type_counts[4],
-			type_counts[5], type_counts[6], type_counts[8])
-	}
+	ot_diag_dump_table("GSUB", ot.gsub, ot.gsub_lookups, false)
+	ot_diag_dump_table("GPOS", ot.gpos, ot.gpos_lookups, true)
 	fmt.print("[emoji-diag] input codepoints -> cmap GIDs:")
 	for r in cluster {
 		gid := FT_Get_Char_Index(face, c.ulong(r))
@@ -1306,7 +1665,7 @@ emoji_ot_diag_dump :: proc(ot: ^Emoji_OT_Face, face: FT_Face, path: string, clus
 	}
 	fmt.println()
 	st, ok := emoji_ot_shape_cluster(ot, face, cluster)
-	fmt.printf("[emoji-diag] ot_shape ok=%v substituted=%v count=%d:", ok, st.substituted, st.count)
+	fmt.printf("[emoji-diag] ot_shape ok=%v substituted=%v ops_exhausted=%v count=%d:", ok, st.substituted, st.ops_exhausted, st.count)
 	for i in 0 ..< st.count {
 		g := st.buf[i]
 		fmt.printf(" [gid=%d gsub=%v off=(%d,%d) dadv=%d]", g.id, g.from_gsub, g.x_offset, g.y_offset, g.x_advance)

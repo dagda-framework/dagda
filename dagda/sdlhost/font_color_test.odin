@@ -39,6 +39,7 @@ test_color_emoji_clusters :: proc(t: ^testing.T) {
 	defer if has_diag_env { delete(diag_env) }
 	dumped_diag := false
 	for size in ([?]f32{16, 24, 32, 48, 64}) {
+		single_sz := font_get_glyph(&font, '😀', size)
 		for sample in ([?]string{"😀", "👨‍👩‍👧‍👦", "👍🏽", "🇯🇵", "❤️"}) {
 			line := shape_line(&font, sample, size, {})
 			if !testing.expect(t, line != nil) { return }
@@ -53,7 +54,7 @@ test_color_emoji_clusters :: proc(t: ^testing.T) {
 					emoji_ot_diag_dump(&font.shaper.emoji.ot, fb.face, fb.path, sample)
 				}
 				fmt.printf("[emoji-diag] shaped %q at %vpx: %d glyphs, total_width=%v (single_adv=%v):",
-					sample, size, len(line.glyphs), line.width, single.advance_x)
+					sample, size, len(line.glyphs), line.width, single_sz.advance_x)
 				for sg in line.glyphs {
 					fmt.printf(" (id=%d x=%v y=%v)", sg.id, sg.x, sg.y)
 				}
@@ -67,6 +68,36 @@ test_color_emoji_clusters :: proc(t: ^testing.T) {
 					}
 					continue
 				}
+			}
+			// Real-font proof runs in CI: Noto Color Emoji on Linux (and Apple
+			// Color Emoji on macOS) emit 1 ligature glyph, whereas Segoe UI
+			// Emoji on Windows composes 👨‍👩‍👧‍👦 via GSUB/GPOS as 4 layered
+			// family-slot glyphs (substituted away from standalone cmap GIDs)
+			// spanning ~1 single emoji width rather than 4 standalone people.
+			if sample == "👨‍👩‍👧‍👦" && len(line.glyphs) > 1 && ODIN_OS == .Windows {
+				fb := font.fallbacks[color_fb]
+				standalone := [4]u16{
+					u16(FT_Get_Char_Index(fb.face, 0x1F468)),
+					u16(FT_Get_Char_Index(fb.face, 0x1F469)),
+					u16(FT_Get_Char_Index(fb.face, 0x1F467)),
+					u16(FT_Get_Char_Index(fb.face, 0x1F466)),
+				}
+				substituted_all := true
+				for part in line.glyphs {
+					pg := shaped_glyph_get(&font, font.shaper, part.face, part.id, line.px)
+					testing.expectf(t, len(pg.rgba) > 0, "%s layer at %vpx must be colour", sample, size)
+					testing.expect(t, pg.width <= int(size)*2 && pg.height <= int(size)*2)
+					for raw_gid in standalone {
+						if raw_gid != 0 && part.id == raw_gid {
+							substituted_all = false
+						}
+					}
+				}
+				testing.expectf(t, substituted_all, "%s at %vpx must use GSUB family-slot glyphs, not standalone people", sample, size)
+				testing.expectf(t, line.width > 0 && line.width <= single_sz.advance_x * 1.5,
+					"%s at %vpx composed width %v must be ~1 emoji (single_adv=%v), not 4 standalone people",
+					sample, size, line.width, single_sz.advance_x)
+				continue
 			}
 			if !testing.expectf(t, len(line.glyphs) == 1, "%s at %v: %d glyphs", sample, size, len(line.glyphs)) { continue }
 			sg := line.glyphs[0]

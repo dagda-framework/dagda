@@ -6,9 +6,13 @@ import "core:os"
 import "core:path/filepath"
 import "core:slice"
 import "core:testing"
+import "core:time"
 
 // Minimal in-memory COLRv0 + GSUB (+ optional GDEF/GPOS) TrueType builder for
-// proving colour emoji ZWJ shaping without checking binary fonts into git (#362).
+// unit-testing OpenType colour emoji shaping mechanics locally without
+// checking binary fonts into git (#362). The real-font proof comes from CI:
+// Noto Color Emoji on Linux and Segoe UI Emoji on Windows (plus Apple Color
+// Emoji on macOS).
 //
 // Glyph map:
 //   0: .notdef
@@ -575,11 +579,11 @@ test_color_emoji_gsub_required_feature :: proc(t: ^testing.T) {
 	})
 }
 
-// Multi-glyph stacked family composition (as used by Segoe UI Emoji's dynamic
-// skin-tone family glyphs: ChainContextSubst turns man+ZWJ, woman+ZWJ,
-// girl+ZWJ, boy into four layered glyphs with 0,0,0,1em advances + GPOS
-// offset) keeps all four shaped glyphs in ONE grapheme cluster with ~1em total
-// width instead of falling back to four standalone full-width people.
+// Multi-glyph stacked family composition (a modular pattern where
+// ChainContextSubst substitutes each person into a layered family glyph with
+// partial/zero advances plus GPOS positioning) keeps all four shaped glyphs in
+// ONE grapheme cluster with ~1em total width instead of falling back to four
+// standalone full-width people.
 @(test)
 test_color_emoji_gsub_stacked_layers_and_gpos :: proc(t: ^testing.T) {
 	zwj := [?]u16{2}
@@ -757,5 +761,298 @@ test_color_emoji_gsub_soft_skip_and_rtl_stack :: proc(t: ^testing.T) {
 		if testing.expect_value(t, found, 4) {
 			testing.expect_value(t, ids, [4]u16{17, 18, 19, 20})
 		}
+	})
+}
+
+// A malformed self-referencing ChainContextSubst lookup whose sequence records
+// all point back at itself must hit the operation budget quickly (well under
+// a second) and fall back cleanly to the unshaped components (#362).
+@(test)
+test_color_emoji_gsub_self_referencing_budget :: proc(t: ^testing.T) {
+	c3 := [?]u16{3}
+	inp := [?][]u16{c3[:]}
+	// 8 records all pointing back at lookup 0 would do 8^depth work without
+	// an operation budget.
+	recs := [?]Seq_Rec{{0, 0}, {0, 0}, {0, 0}, {0, 0}, {0, 0}, {0, 0}, {0, 0}, {0, 0}}
+	ctx := ttf_chain_ctx_fmt3(nil, inp[:], nil, recs[:]); defer delete(ctx)
+	gsub := ttf_make_gsub_or_gpos({'D','F','L','T'}, {'c','c','m','p'}, {
+		{ltype = 6, flag = 0, sub = ctx},
+	}, {0})
+	defer delete(gsub)
+	ttf := ttf_build_emoji_font(gsub); defer delete(ttf)
+	with_synthetic_emoji_font(t, "self_ref_budget.ttf", ttf, proc(t: ^testing.T, font: ^Font) {
+		start := time.tick_now()
+		line := shape_line(font, "👨‍👩‍👧‍👦", 24, {})
+		elapsed := time.tick_since(start)
+		testing.expectf(t, elapsed < 500 * time.Millisecond, "self-referencing GSUB took %v", elapsed)
+		if !testing.expect(t, line != nil) { return }
+		testing.expect_value(t, len(line.clusters), 1)
+		// Exhausting the budget falls back to the 4 unshaped people [3, 4, 5, 6].
+		if testing.expect_value(t, len(line.glyphs), 4) {
+			testing.expect_value(t, line.glyphs[0].id, u16(3))
+			testing.expect_value(t, line.glyphs[1].id, u16(4))
+			testing.expect_value(t, line.glyphs[2].id, u16(5))
+			testing.expect_value(t, line.glyphs[3].id, u16(6))
+		}
+		// Directly confirm ops_exhausted is set on Emoji_OT_State.
+		if testing.expect(t, font.shaper != nil && font.shaper.emoji.ot.loaded) {
+			st, ok := emoji_ot_shape_cluster(&font.shaper.emoji.ot, font.fallbacks[0].face, "👨‍👩‍👧‍👦")
+			testing.expect(t, !ok)
+			testing.expect(t, st.ops_exhausted)
+		}
+	})
+}
+
+// Sequence indices in Context / ChainContext must target the exact matched
+// glyph positions recorded during matching (shifted by nested deltas), even
+// when an unmatched soft-skippable VS16 remains in the buffer between matched
+// ZWJ glyphs (#362).
+@(test)
+test_color_emoji_gsub_seq_index_with_vs16 :: proc(t: ^testing.T) {
+	// Buffer for man + ZWJ + heart + VS16 + ZWJ + woman:
+	//   [0: man(3), 1: ZWJ(2), 2: heart(10), 3: VS16(11), 4: ZWJ(2), 5: woman(4)]
+	// Rule matches [man(3), ZWJ(2), heart(10), ZWJ(2), woman(4)] (5 glyphs),
+	// skipping VS16 at index 3.
+	couple := "\U0001F468\u200D\u2764\uFE0F\u200D\U0001F469"
+	c3 := [?]u16{3}; c2 := [?]u16{2}; c10 := [?]u16{10}; c4 := [?]u16{4}
+	inp := [?][]u16{c3[:], c2[:], c10[:], c2[:], c4[:]}
+
+	// Case 1: direct record at seq_idx = 4 must hit woman(4) at buf[5], not
+	// ZWJ(2) at buf[4].
+	{
+		sing_w := ttf_single_subst_fmt2({4}, {19}); defer delete(sing_w)
+		recs := [?]Seq_Rec{{seq_idx = 4, lookup_idx = 1}}
+		ctx := ttf_chain_ctx_fmt3(nil, inp[:], nil, recs[:]); defer delete(ctx)
+		gsub := ttf_make_gsub_or_gpos({'D','F','L','T'}, {'c','c','m','p'}, {
+			{ltype = 6, flag = 0, sub = ctx},
+			{ltype = 1, flag = 0, sub = sing_w},
+		}, {0})
+		defer delete(gsub)
+		ttf := ttf_build_emoji_font(gsub); defer delete(ttf)
+		with_synthetic_emoji_font(t, "vs16_seq4.ttf", ttf, proc(t: ^testing.T, font: ^Font) {
+			line := shape_line(font, "\U0001F468\u200D\u2764\uFE0F\u200D\U0001F469", 24, {})
+			if !testing.expect(t, line != nil) { return }
+			testing.expect_value(t, len(line.clusters), 1)
+			if testing.expect_value(t, len(line.glyphs), 3) {
+				testing.expect_value(t, line.glyphs[0].id, u16(3))
+				testing.expect_value(t, line.glyphs[1].id, u16(10))
+				testing.expect_value(t, line.glyphs[2].id, u16(19))
+			}
+		})
+	}
+
+	// Case 2: chained ligatures + seq_idx = 2 after nested delta shifts.
+	//   rec 0: seq_idx=0 lig(man+ZWJ -> 17), delta=-1
+	//   rec 1: seq_idx=1 lig(heart+ZWJ -> 18, skipping VS16), delta=-1
+	//   rec 2: seq_idx=2 single(woman -> 19), delta=0 -> must hit woman, not VS16!
+	{
+		zwj := [?]u16{2}
+		lig_m := ttf_lig_subtable({{first = 3, rest = zwj[:], lig = 17}}); defer delete(lig_m)
+		lig_h := ttf_lig_subtable({{first = 10, rest = zwj[:], lig = 18}}); defer delete(lig_h)
+		sing_w := ttf_single_subst_fmt2({4}, {19}); defer delete(sing_w)
+		recs := [?]Seq_Rec{{0, 1}, {1, 2}, {2, 3}}
+		ctx := ttf_chain_ctx_fmt3(nil, inp[:], nil, recs[:]); defer delete(ctx)
+		gsub := ttf_make_gsub_or_gpos({'D','F','L','T'}, {'c','c','m','p'}, {
+			{ltype = 6, flag = 0, sub = ctx},
+			{ltype = 4, flag = 0, sub = lig_m},
+			{ltype = 4, flag = 0, sub = lig_h},
+			{ltype = 1, flag = 0, sub = sing_w},
+		}, {0})
+		defer delete(gsub)
+		ttf := ttf_build_emoji_font(gsub); defer delete(ttf)
+		with_synthetic_emoji_font(t, "vs16_seq2_chained.ttf", ttf, proc(t: ^testing.T, font: ^Font) {
+			line := shape_line(font, "\U0001F468\u200D\u2764\uFE0F\u200D\U0001F469", 24, {})
+			if !testing.expect(t, line != nil) { return }
+			testing.expect_value(t, len(line.clusters), 1)
+			if testing.expect_value(t, len(line.glyphs), 3) {
+				testing.expect_value(t, line.glyphs[0].id, u16(17))
+				testing.expect_value(t, line.glyphs[1].id, u16(18))
+				testing.expect_value(t, line.glyphs[2].id, u16(19))
+			}
+		})
+	}
+	_ = couple
+}
+
+@(private = "file")
+ttf_multiple_subst_fmt1 :: proc(from: []u16, seqs: [][]u16) -> []u8 {
+	cov := ttf_cov_fmt1(from); defer delete(cov)
+	hdr_len := 6 + 2 * len(from)
+	cov_off := hdr_len
+	pos := cov_off + len(cov)
+	seq_offs := make([dynamic]u16); defer delete(seq_offs)
+	seq_blob := make([dynamic]u8); defer delete(seq_blob)
+	for seq in seqs {
+		append(&seq_offs, u16(pos))
+		ttf_push_u16(&seq_blob, u16(len(seq)))
+		for g in seq { ttf_push_u16(&seq_blob, g) }
+		pos += 2 + 2 * len(seq)
+	}
+	out := make([dynamic]u8)
+	ttf_push_u16(&out, 1) // format 1
+	ttf_push_u16(&out, u16(cov_off))
+	ttf_push_u16(&out, u16(len(seqs)))
+	for o in seq_offs { ttf_push_u16(&out, o) }
+	append(&out, ..cov)
+	append(&out, ..seq_blob[:])
+	return out[:]
+}
+
+// MultipleSubst must validate all replacement glyph IDs before shifting the
+// buffer (leaving the buffer uncorrupted on a truncated table), and a
+// 0-glyph deletion must not skip the glyph that moves into `pos` (#362).
+@(test)
+test_color_emoji_gsub_multiple_malformed_and_delete :: proc(t: ^testing.T) {
+	// 1. Truncated MultipleSubst claiming 3 replacement glyphs with only 1 present.
+	{
+		cov := ttf_cov_fmt1({3}); defer delete(cov)
+		sub := make([dynamic]u8); defer delete(sub)
+		ttf_push_u16(&sub, 1)  // format 1
+		ttf_push_u16(&sub, 8)  // coverage offset
+		ttf_push_u16(&sub, 1)  // sequenceCount
+		ttf_push_u16(&sub, u16(8 + len(cov))) // sequence[0] offset
+		append(&sub, ..cov)
+		ttf_push_u16(&sub, 3)  // claims glyphCount = 3
+		ttf_push_u16(&sub, 17) // only 1 glyph ID present -> truncated!
+
+		st := Emoji_OT_State{count = 3, ops_left = 100}
+		st.buf[0] = {id = 3, cp = 0x1F468}
+		st.buf[1] = {id = 4, cp = 0x1F469}
+		st.buf[2] = {id = 5, cp = 0x1F467}
+		matched, next_pos, delta := ot_gsub_multiple(sub[:], 0, &st, 0)
+		testing.expect(t, !matched)
+		testing.expect_value(t, next_pos, 1)
+		testing.expect_value(t, delta, 0)
+		testing.expect_value(t, st.count, 3)
+		testing.expect_value(t, st.buf[0].id, u16(3))
+		testing.expect_value(t, st.buf[1].id, u16(4))
+		testing.expect_value(t, st.buf[2].id, u16(5))
+	}
+
+	// 2. MultipleSubst deletion (n == 0) must visit the glyph that shifts into pos.
+	//    Single lookup maps: ZWJ(2)->[], man(3)->[], woman(4)->[18].
+	//    On 👨‍👩‍👧‍👦 ([3, 2, 4, 2, 5, 2, 6]): deletes 3, then visits 2 (deletes it),
+	//    then visits 4 (replaces with 18), then deletes 2, keeps 5, deletes 2, keeps 6.
+	{
+		empty: []u16 = nil
+		rep_w := [?]u16{18}
+		mult := ttf_multiple_subst_fmt1({2, 3, 4}, {empty, empty, rep_w[:]}); defer delete(mult)
+		gsub := ttf_make_gsub_or_gpos({'D','F','L','T'}, {'c','c','m','p'}, {
+			{ltype = 2, flag = 0, sub = mult},
+		}, {0})
+		defer delete(gsub)
+		ttf := ttf_build_emoji_font(gsub); defer delete(ttf)
+		with_synthetic_emoji_font(t, "mult_delete.ttf", ttf, proc(t: ^testing.T, font: ^Font) {
+			line := shape_line(font, "👨‍👩‍👧‍👦", 24, {})
+			if !testing.expect(t, line != nil) { return }
+			testing.expect_value(t, len(line.clusters), 1)
+			if testing.expect_value(t, len(line.glyphs), 3) {
+				testing.expect_value(t, line.glyphs[0].id, u16(18))
+				testing.expect_value(t, line.glyphs[1].id, u16(5))
+				testing.expect_value(t, line.glyphs[2].id, u16(6))
+			}
+		})
+	}
+}
+
+// GPOS MarkToBase (Type 4), MarkToMark (Type 6), and ChainContextPos (Type 8)
+// position stacked multi-glyph clusters accurately (#362).
+@(test)
+test_color_emoji_gpos_mark_and_chain_context :: proc(t: ^testing.T) {
+	zwj := [?]u16{2}
+	lig_m := ttf_lig_subtable({{first = 3, rest = zwj[:], lig = 17}}); defer delete(lig_m)
+	lig_w := ttf_lig_subtable({{first = 4, rest = zwj[:], lig = 18}}); defer delete(lig_w)
+	lig_g := ttf_lig_subtable({{first = 5, rest = zwj[:], lig = 19}}); defer delete(lig_g)
+	sing_b := ttf_single_subst_fmt2({6}, {20}); defer delete(sing_b)
+	c3 := [?]u16{3}; c2 := [?]u16{2}; c4 := [?]u16{4}; c5 := [?]u16{5}; c6 := [?]u16{6}
+	inp := [?][]u16{c3[:], c2[:], c4[:], c2[:], c5[:], c2[:], c6[:]}
+	recs := [?]Seq_Rec{{0, 1}, {1, 2}, {2, 3}, {3, 4}}
+	ctx := ttf_chain_ctx_fmt3(nil, inp[:], nil, recs[:]); defer delete(ctx)
+	gsub := ttf_make_gsub_or_gpos({'D','F','L','T'}, {'c','c','m','p'}, {
+		{ltype = 6, flag = 0, sub = ctx},
+		{ltype = 4, flag = 0, sub = lig_m},
+		{ltype = 4, flag = 0, sub = lig_w},
+		{ltype = 4, flag = 0, sub = lig_g},
+		{ltype = 1, flag = 0, sub = sing_b},
+	}, {0})
+	defer delete(gsub)
+
+	// GDEF: 17 = Base (1), 18 = Mark (3), 19 = Mark (3), 20 = Base (1).
+	gdef := make([dynamic]u8); defer delete(gdef)
+	ttf_push_u16(&gdef, 1); ttf_push_u16(&gdef, 0); ttf_push_u16(&gdef, 12)
+	ttf_push_u16(&gdef, 0); ttf_push_u16(&gdef, 0); ttf_push_u16(&gdef, 0)
+	ttf_push_u16(&gdef, 1); ttf_push_u16(&gdef, 17); ttf_push_u16(&gdef, 4)
+	ttf_push_u16(&gdef, 1); ttf_push_u16(&gdef, 3); ttf_push_u16(&gdef, 3); ttf_push_u16(&gdef, 1)
+
+	// GPOS Lookup 0: MarkToBase (Type 4) attaches 18 onto 17:
+	//   base anchor=(200, 100), mark anchor=(50, 20) -> off=(+150, +80) (17 has hmtx adv=0).
+	make_mark_attach :: proc(mark_gid, target_gid: u16, tx, ty, mx, my: i16) -> []u8 {
+		mcov := ttf_cov_fmt1({mark_gid}); defer delete(mcov)
+		tcov := ttf_cov_fmt1({target_gid}); defer delete(tcov)
+		mcov_off := 12
+		tcov_off := mcov_off + len(mcov)
+		marr_off := tcov_off + len(tcov)
+		tarr_off := marr_off + 6 + 6 // MarkArray (2 + 4) + Anchor (6)
+		out := make([dynamic]u8)
+		ttf_push_u16(&out, 1) // format 1
+		ttf_push_u16(&out, u16(mcov_off))
+		ttf_push_u16(&out, u16(tcov_off))
+		ttf_push_u16(&out, 1) // markClassCount = 1
+		ttf_push_u16(&out, u16(marr_off))
+		ttf_push_u16(&out, u16(tarr_off))
+		append(&out, ..mcov)
+		append(&out, ..tcov)
+		// MarkArray: count=1, record=(class=0, anchorOff=6), Anchor fmt 1
+		ttf_push_u16(&out, 1); ttf_push_u16(&out, 0); ttf_push_u16(&out, 6)
+		ttf_push_u16(&out, 1); ttf_push_i16(&out, mx); ttf_push_i16(&out, my)
+		// BaseArray / Mark2Array: count=1, anchorOff=4, Anchor fmt 1
+		ttf_push_u16(&out, 1); ttf_push_u16(&out, 4)
+		ttf_push_u16(&out, 1); ttf_push_i16(&out, tx); ttf_push_i16(&out, ty)
+		return out[:]
+	}
+	m2b := make_mark_attach(18, 17, 200, 100, 50, 20); defer delete(m2b)
+	// GPOS Lookup 1: MarkToMark (Type 6) attaches 19 onto 18:
+	//   mark2 anchor=(100, 0), mark1 anchor=(0, 50) -> off=(150+100, 80-50) = (+250, +30).
+	m2m := make_mark_attach(19, 18, 100, 0, 0, 50); defer delete(m2m)
+
+	// GPOS Lookup 2: ChainContextPos (Type 8 fmt 3) matching [17, 18, 19, 20]
+	//   calling Lookup 3 (SinglePos shifting 20 by x_offset=-100, x_advance=+200).
+	cov20 := ttf_cov_fmt1({20}); defer delete(cov20)
+	spos20 := make([dynamic]u8); defer delete(spos20)
+	ttf_push_u16(&spos20, 1)      // format 1
+	ttf_push_u16(&spos20, 10)     // coverage offset
+	ttf_push_u16(&spos20, 0x0005) // XPlacement | XAdvance
+	ttf_push_i16(&spos20, -100)
+	ttf_push_i16(&spos20, 200)
+	append(&spos20, ..cov20)
+
+	g17 := [?]u16{17}; g18 := [?]u16{18}; g19 := [?]u16{19}; g20 := [?]u16{20}
+	p_inp := [?][]u16{g17[:], g18[:], g19[:], g20[:]}
+	p_recs := [?]Seq_Rec{{seq_idx = 3, lookup_idx = 3}}
+	p_ctx := ttf_chain_ctx_fmt3(nil, p_inp[:], nil, p_recs[:]); defer delete(p_ctx)
+
+	gpos := ttf_make_gsub_or_gpos({'D','F','L','T'}, {'m','a','r','k'}, {
+		{ltype = 4, flag = 0, sub = m2b},
+		{ltype = 6, flag = 0, sub = m2m},
+		{ltype = 8, flag = 0, sub = p_ctx},
+		{ltype = 1, flag = 0, sub = spos20[:]},
+	}, {0, 1, 2})
+	defer delete(gpos)
+
+	ttf := ttf_build_emoji_font(gsub, gdef[:], gpos); defer delete(ttf)
+	with_synthetic_emoji_font(t, "gpos_mark_ctx.ttf", ttf, proc(t: ^testing.T, font: ^Font) {
+		line := shape_line(font, "👨‍👩‍👧‍👦", 25, {})
+		if !testing.expect(t, line != nil) { return }
+		if !testing.expect_value(t, len(line.glyphs), 4) { return }
+		// scale = 25 / 1000 = 0.025
+		// gid 18: (+150, +80) -> (+3.75, +2.0)
+		// gid 19: (+250, +30) -> (+6.25, +0.75)
+		// gid 20: (-100, 0), adv = 1000 + 200 = 1200 -> x=-2.5, width=30.0
+		testing.expectf(t, line.glyphs[1].x > 3.6 && line.glyphs[1].x < 3.9, "m2b x=%v", line.glyphs[1].x)
+		testing.expectf(t, line.glyphs[1].y > 1.9 && line.glyphs[1].y < 2.1, "m2b y=%v", line.glyphs[1].y)
+		testing.expectf(t, line.glyphs[2].x > 6.1 && line.glyphs[2].x < 6.4, "m2m x=%v", line.glyphs[2].x)
+		testing.expectf(t, line.glyphs[2].y > 0.65 && line.glyphs[2].y < 0.85, "m2m y=%v", line.glyphs[2].y)
+		testing.expectf(t, line.glyphs[3].x < -2.3 && line.glyphs[3].x > -2.7, "ctxpos x=%v", line.glyphs[3].x)
+		testing.expectf(t, line.width > 29.5 && line.width < 30.5, "ctxpos width=%v", line.width)
 	})
 }
