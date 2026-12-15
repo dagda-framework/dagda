@@ -118,19 +118,26 @@ draw_axis_line :: proc(r: ^sdl.Renderer, a, z: sdl.FPoint, g: Graphic, sx, sy: f
 	axis_fill(r, level, start - dir * cap, end + dir * cap, centre - across, centre + across)
 }
 
-// host_resolve_line_extents fills frame.line_extents for level (zero-height)
-// and upright (zero-width) .Line elements whose first Graphic paints a
-// visible stroke (#335). Apps without such lines allocate nothing and leave
-// frame.line_extents nil. Returns false on allocation failure.
+// host_resolve_line_extents fills frame.line_extents with the logical stroke
+// half-width of level (zero-height) and upright (zero-width) .Line elements
+// whose first transitioned Graphic paints a visible stroke (#335). For apps
+// without such lines it allocates nothing; one pass over elements per rebuild
+// when App.graphics is set, leaving frame.line_extents nil. Returns false on
+// allocation failure.
 @(private = "package")
 host_resolve_line_extents :: proc(h: ^Host) -> bool {
 	clear(&h.line_extents)
 	h.frame.line_extents = nil
+	h.driver_frame.line_extents = nil
 	if len(h.app.graphics) == 0 {
 		return true
 	}
-	for el in h.frame.elements {
+	hidden_popover_tail := h.popover.has_tail && !h.popover.shown
+	for el, index in h.frame.elements {
 		if el.window_overlay || el.kind != .Line {
+			continue
+		}
+		if hidden_popover_tail && index >= h.popover.tail_start && index < h.popover.tail_end {
 			continue
 		}
 		b := el.bounds
@@ -140,11 +147,15 @@ host_resolve_line_extents :: proc(h: ^Host) -> bool {
 		if !line_draws_at({b.x, b.y, b.width, b.height}) {
 			continue
 		}
-		g: Graphic
+		el_opacity := transition_opacity_of(h, el.info.id)
+		if el_opacity <= 0 {
+			continue
+		}
+		g_raw: Graphic
 		found := false
 		for candidate in h.app.graphics {
 			if candidate.id == el.info.id {
-				g = candidate
+				g_raw = candidate
 				found = true
 				break
 			}
@@ -152,23 +163,29 @@ host_resolve_line_extents :: proc(h: ^Host) -> bool {
 		if !found {
 			continue
 		}
+		g := transition_graphic_of(h, el.info.id, g_raw, el_opacity)
+		if g.stroke.a == 0 || !(g.stroke_width > 0) || g.stroke_width >= max(f32) {
+			continue
+		}
 		ls := frame_canvas_scale(h.frame, el.zoomed)
 		if !(ls > 0) || ls >= max(f32) {
 			continue
 		}
-		box := line_clip_box({b.x, b.y, b.width, b.height}, g, ls, ls)
-		ext := dagda.Rect{x = box.x, y = box.y, width = box.w, height = box.h}
-		if !dagda.line_extent_valid(ext) {
+		half := g.stroke_width * ls * 0.5
+		if !dagda.line_extent_valid(half) {
 			continue
 		}
 		prev := len(h.line_extents)
-		if n, err := append(&h.line_extents, dagda.Line_Extent{id = el.info.id, bounds = ext}); err != nil || n != 1 || len(h.line_extents) != prev + 1 {
+		if n, err := append(&h.line_extents, dagda.Line_Extent{id = el.info.id, half_across = half}); err != nil || n != 1 || len(h.line_extents) != prev + 1 {
 			clear(&h.line_extents)
 			return false
 		}
 	}
 	if len(h.line_extents) > 0 {
 		h.frame.line_extents = h.line_extents[:]
+		if len(h.driver_frame.elements) > 0 {
+			h.driver_frame.line_extents = h.frame.line_extents
+		}
 	}
 	return true
 }

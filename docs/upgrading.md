@@ -18,14 +18,15 @@ end of `sdlhost.Host`:
 dagda.Frame :: struct { /* ..., */ text_links: []Resolved_Text_Link, inline_images: []Resolved_Inline_Image }
 sdlhost.Host :: struct { /* ..., */ inline_text: Inline_Text_State, native_menu: Native_Menu_State }
 // after
-dagda.Line_Extent :: struct { id: Object_Id, bounds: Rect }
+dagda.Line_Extent :: struct { id: Object_Id, half_across: f32 }
 dagda.Frame :: struct { /* ..., */ text_links: []Resolved_Text_Link, inline_images: []Resolved_Inline_Image, line_extents: []Line_Extent }
 sdlhost.Host :: struct { /* ..., */ inline_text: Inline_Text_State, native_menu: Native_Menu_State, line_extents: [dynamic]dagda.Line_Extent }
 ```
 
-For a level or upright `.Line` whose first `Graphic` paints a visible stroke
-(`stroke.a > 0`, positive finite `stroke_width`), the host records its
-unrotated stroked box in `Frame.line_extents`:
+For a level or upright `.Line` whose first transitioned `Graphic` paints a
+visible stroke (`stroke.a > 0`, positive finite `stroke_width`), the host
+records its logical stroke half-width in `Frame.line_extents` and widens the
+zero axis of its current bounds at query time:
 
 - `tree` (and `--tree`) now report non-null `drawn` and `drawn_pixels` covering
   the stroked box (clipped as usual by the canvas, zoom region, scroll
@@ -33,12 +34,18 @@ unrotated stroked box in `Frame.line_extents`:
 - `capture <id>` returns the line's stroke band PNG instead of `Not_Drawn`;
 - `hit-test` (and `dagda.hit_test`) hits the stroked box (respecting rotation
   and clips) instead of never matching the line;
+- real pointer input changes too: `dagda.hit_test` drives clicks, hover,
+  tooltips, drop targets and dropdown presses, so the stroke band of a level or
+  upright `.Line` drawn after another element now takes those events instead of
+  the element underneath. A decorative line should not overlap clickable
+  elements, or should be drawn before them;
 - `bounds` and `canvas_bounds` in `inspect` / `tree`, and the painted pixels,
   are unchanged.
 
 Lines with non-zero width and height, unstroked lines, and all other elements
 keep their exact previous reports. Apps without level or upright `.Line`
-elements allocate nothing and do zero extra per-frame work.
+elements allocate nothing; one pass over elements per rebuild when
+`App.graphics` is set.
 
 ### Fix
 

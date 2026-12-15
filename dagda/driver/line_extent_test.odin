@@ -40,13 +40,13 @@ test_driver_line_extent_view_tree_capture_and_hit_test :: proc(t: ^testing.T) {
 		{info = {id = 7, role = "line.odd"}, kind = .Line, bounds = {180, 270, 100, 0}, canvas_bounds = {180, 270, 100, 0}},
 	}
 	extents := [?]dagda.Line_Extent{
-		{id = 1, bounds = {180, 228, 100, 4}},
-		{id = 2, bounds = {398, 115, 4, 80}},
+		{id = 1, half_across = 2},
+		{id = 2, half_across = 2},
 		// Ignored because id 3 has non-zero width and height.
-		{id = 3, bounds = {0, 0, 480, 360}},
-		{id = 5, bounds = {0, -3, 120, 6}},
-		{id = 6, bounds = {20, 38, 80, 4}},
-		{id = 7, bounds = {180, 268.5, 100, 3}},
+		{id = 3, half_across = 100},
+		{id = 5, half_across = 3},
+		{id = 6, half_across = 2},
+		{id = 7, half_across = 1.5},
 	}
 	rotations := [?]dagda.Element_Rotation{
 		{id = 6, angle_degrees = 90},

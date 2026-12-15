@@ -6,30 +6,31 @@ import "core:testing"
 
 @(test)
 test_line_extent_validation_and_lookup :: proc(t: ^testing.T) {
-	testing.expect(t, line_extent_valid({10, 20, 100, 4}))
-	testing.expect(t, !line_extent_valid({10, 20, 0, 4}))
-	testing.expect(t, !line_extent_valid({10, 20, 100, 0}))
-	testing.expect(t, !line_extent_valid({10, 20, -1, 4}))
-	testing.expect(t, !line_extent_valid({math.nan_f32(), 20, 100, 4}))
-	testing.expect(t, !line_extent_valid({10, math.inf_f32(1), 100, 4}))
-	testing.expect(t, !line_extent_valid({10, 20, math.inf_f32(1), 4}))
+	testing.expect(t, line_extent_valid(2))
+	testing.expect(t, line_extent_valid(1.5))
+	testing.expect(t, !line_extent_valid(0))
+	testing.expect(t, !line_extent_valid(-1))
+	testing.expect(t, !line_extent_valid(math.nan_f32()))
+	testing.expect(t, !line_extent_valid(math.inf_f32(1)))
+	testing.expect(t, !line_extent_valid(math.inf_f32(-1)))
+	testing.expect(t, !line_extent_valid(max(f32)))
 
 	// ID 0 is valid; invalid entries are ignored; first valid match wins.
 	extents := [?]Line_Extent{
-		{id = 0, bounds = {10, 18, 80, 4}},
-		{id = 1, bounds = {0, 0, 0, 4}}, // invalid: ignored
-		{id = 1, bounds = {20, 38, 60, 4}},
-		{id = 2, bounds = {50, 10, 4, 90}},
+		{id = 0, half_across = 2},
+		{id = 1, half_across = 0}, // invalid: ignored
+		{id = 1, half_across = 3},
+		{id = 2, half_across = 1.5},
 	}
 	frame := Frame{line_extents = extents[:]}
 
 	got0, ok0 := line_extent_of(frame, 0)
 	testing.expect(t, ok0)
-	testing.expect_value(t, got0, Rect{10, 18, 80, 4})
+	testing.expect_value(t, got0, f32(2))
 
 	got1, ok1 := line_extent_of(frame, 1)
 	testing.expect(t, ok1)
-	testing.expect_value(t, got1, Rect{20, 38, 60, 4})
+	testing.expect_value(t, got1, f32(3))
 
 	_, ok9 := line_extent_of(frame, 9)
 	testing.expect(t, !ok9)
@@ -47,12 +48,12 @@ test_line_extent_hit_test_axis_rotated_and_sloped :: proc(t: ^testing.T) {
 		{info = {id = 7, role = "no_extent"}, kind = .Line, bounds = {20, 180, 100, 0}},
 	}
 	extents := [?]Line_Extent{
-		{id = 2, bounds = {20, 48, 100, 4}},
-		{id = 3, bounds = {148, 20, 4, 80}},
+		{id = 2, half_across = 2},
+		{id = 3, half_across = 2},
 		// Even if an extent were attached to a non-zero line, it must be ignored.
-		{id = 4, bounds = {0, 0, 200, 200}},
-		{id = 5, bounds = {100, 148, 40, 4}},
-		{id = 6, bounds = {168, 158, 4, 4}},
+		{id = 4, half_across = 50},
+		{id = 5, half_across = 2},
+		{id = 6, half_across = 2},
 	}
 	rotations := [?]Element_Rotation{
 		{id = 5, angle_degrees = 90},
@@ -73,6 +74,14 @@ test_line_extent_hit_test_axis_rotated_and_sloped :: proc(t: ^testing.T) {
 	id, hit = hit_test(frame, {70, 52}) // exclusive bottom edge falls through to bg
 	testing.expect(t, hit && id == 1)
 	id, hit = hit_test(frame, {19, 50})
+	testing.expect(t, hit && id == 1)
+
+	// Moving el.bounds in place widens the new bounds at query time.
+	els[1].bounds.y = 75
+	testing.expect_value(t, line_extent_bounds(frame, els[1]), Rect{20, 73, 100, 4})
+	id, hit = hit_test(frame, {70, 75})
+	testing.expect(t, hit && id == 2)
+	id, hit = hit_test(frame, {70, 50})
 	testing.expect(t, hit && id == 1)
 
 	// Upright line (id 3): x in [148, 152), y in [20, 100).
@@ -111,8 +120,8 @@ test_line_extent_hit_test_respects_clips :: proc(t: ^testing.T) {
 		{info = {id = 2, role = "scroll_line"}, kind = .Line, bounds = {10, 50, 80, 0}, has_clip = true, clip_window = {30, 40, 40, 20}},
 	}
 	extents := [?]Line_Extent{
-		{id = 1, bounds = {10, 7, 80, 6}},
-		{id = 2, bounds = {10, 48, 80, 4}},
+		{id = 1, half_across = 3},
+		{id = 2, half_across = 2},
 	}
 	frame := Frame{
 		elements     = els[:],

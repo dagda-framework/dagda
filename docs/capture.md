@@ -142,7 +142,9 @@ dagda-client PATH capture 2 --shadow --out card.png  # the element and its drop 
 - `drawn_pixels` is the same in output pixels: every pixel the element's
   rectangle touches, rounded outward, inside the clip's pixels. Clip edges use
   the host's own rule (a pixel is inside when its centre is), so the
-  rectangle stops exactly where painting stops.
+  rectangle stops exactly where painting stops. For a level or upright `.Line`
+  with an odd stroke width at 1×, `drawn_pixels` and `capture` round outward,
+  as rectangles do.
 - Both are `null` for an element that paints nothing: zero size (a closed
   menu's items) or clipped away.
 
