@@ -39,7 +39,9 @@ decoration to the element beneath.
   window clipping; a shape partly outside the canvas is cut at its edge,
   with dash phase still measured from the contour start.
 - A level or upright `.Line` (zero-height or zero-width bounds) dashes
-  along its stroke band, which is the clip across the line (#320).
+  along its stroke band, which is the clip across the line (#320), and the
+  driver's `drawn`, `drawn_pixels`, `capture` and `hit-test` report that
+  stroked box (#335).
 
 ## Upgrade note (combined v0.10.0 note)
 
