@@ -114,6 +114,9 @@ Menu_State :: struct {
 	// offset the menu was opened at (field_menu.odin).
 	spell_rows:         int,
 	spell_ignore_row:   int,
+	// A selectable read-only label's context menu (#341): host-owned Copy
+	// (and Select All when standalone) rows at the top of level 0.
+	label_sel_rows:     int,
 	text:               Context_Menu_Text,
 	has_text:           bool,
 }
@@ -369,6 +372,7 @@ menu_close :: proc(h: ^Host) -> bool {
 	h.menu.context_id = 0
 	h.menu.opened_by_keyboard = false
 	field_menu_clear(h)
+	label_sel_menu_clear(h)
 	menu_set_highlight(h, nil, -1)
 	h.needs_redraw = true
 	host_sync_driver_frame(h)
@@ -386,6 +390,9 @@ menu_active_items :: proc(h: ^Host) -> []Menu_Item {
 	case .Context:
 		if h.menu.spell_rows > 0 {
 			return h.spell.menu.items[:]
+		}
+		if h.menu.label_sel_rows > 0 {
+			return h.label_sel.menu.items[:]
 		}
 		if h.menu.context_index >= 0 && h.menu.context_index < len(h.app.context_menus) {
 			return h.app.context_menus[h.menu.context_index].items
@@ -645,6 +652,27 @@ menu_reconcile_top :: proc(h: ^Host) {
 	case .Context:
 		idx := menu_find_context(h.app.context_menus, h.menu.context_id)
 		_, row_found := dagda.find(h.frame, h.menu.context_id)
+		if h.menu.label_sel_rows > 0 {
+			if !row_found || !dagda.text_selectable(h.frame, h.menu.context_id) {
+				h.menu.kind = .None
+				h.menu.context_index = 0
+				h.menu.context_id = 0
+				label_sel_menu_clear(h)
+				menu_set_highlight(h, nil, -1)
+				return
+			}
+			h.menu.context_index = idx
+			if !label_sel_menu_build_items(h) {
+				h.menu.kind = .None
+				h.menu.context_index = 0
+				h.menu.context_id = 0
+				label_sel_menu_clear(h)
+				menu_set_highlight(h, nil, -1)
+				return
+			}
+			menu_reconcile_highlight(h, menu_active_items(h))
+			return
+		}
 		// A field menu's spelling rows belong to the text it opened on: any
 		// change to that text, its version or its focus closes the menu.
 		if idx < 0 || !row_found || (h.menu.spell_rows > 0 && !field_menu_spell_still_valid(h)) {
@@ -1023,7 +1051,10 @@ menu_handle_mouse_event :: proc(h: ^Host, ev: ^sdl.Event) -> (consumed: bool, ne
 host_driver_frame :: proc(h: ^Host) -> ^dagda.Frame {
 	// Hover and press change the active surface without a rebuild.
 	host_refresh_surface_reports(h)
-	if len(h.app.menus) == 0 && len(h.app.context_menus) == 0 && len(h.dropdown_entries) == 0 && len(h.color_entries) == 0 && !spell_menu_active(h) {
+	if h.tray.active && h.tray.window_hidden {
+		return &h.driver_frame
+	}
+	if len(h.app.menus) == 0 && len(h.app.context_menus) == 0 && len(h.dropdown_entries) == 0 && len(h.color_entries) == 0 && !spell_menu_active(h) && !tray_has_items(h.app.tray) && !label_sel_menu_active(h) {
 		return &h.frame
 	}
 	return &h.driver_frame
@@ -1100,6 +1131,9 @@ menu_id_used_host :: proc(
 	extra_dropdowns: []dagda.Dropdown_Option = nil,
 	extra_swatches: []dagda.Color_Swatch = nil,
 ) -> bool {
+	if tray_id_used(h.app.tray, h.app.submenus, id) {
+		return true
+	}
 	if !h.submenu_index.ready {
 		return menu_id_used(elements, h.app.menus, h.app.context_menus, h.app.submenus, id, extra_dropdowns, extra_swatches)
 	}
@@ -1119,7 +1153,12 @@ host_sync_driver_frame :: proc(h: ^Host) {
 	clear(&h.driver_menu_tree)
 	clear(&h.driver_menu_access_keys)
 	clear(&h.driver_menu_labels)
-	if len(h.app.menus) == 0 && len(h.app.context_menus) == 0 && len(h.dropdown_entries) == 0 && len(h.color_entries) == 0 && !spell_menu_active(h) {
+	if h.tray.active && h.tray.window_hidden {
+		tray_sync_standalone_driver_frame(&h.driver_frame, &h.driver_menu_checks, &h.driver_menu_tree, &h.driver_menu_labels, h.app.tray, h.app.menu_checks, h.app.submenus)
+		return
+	}
+	has_tray_items := tray_has_items(h.app.tray)
+	if len(h.app.menus) == 0 && len(h.app.context_menus) == 0 && len(h.dropdown_entries) == 0 && len(h.color_entries) == 0 && !spell_menu_active(h) && !has_tray_items && !label_sel_menu_active(h) {
 		return
 	}
 	if !h.submenu_index.ready && len(h.app.submenus) > 0 {
@@ -1149,8 +1188,23 @@ host_sync_driver_frame :: proc(h: ^Host) {
 			return // no driver frame rather than one missing submenu items
 		}
 	}
+	tray_flat: [dynamic]Tray_Flat_Item
+	tray_visits := 0
+	if has_tray_items {
+		tray_flat = tray_collect_flat(h.app.tray, h.app.menu_checks, h.app.submenus, context.temp_allocator)
+		for f in tray_flat {
+			if f.kind == .Separator {
+				continue
+			}
+			tray_visits += 1
+			if menu_has_ampersand(f.item.text) {
+				amp_bytes += len(f.item.text)
+			}
+		}
+	}
 	spell_rows := spell_menu_active(h) ? len(h.spell.menu.rows) : 0
-	total := len(h.frame.elements) + title_count + visits + len(h.dropdown_options) + len(h.color_swatches) + spell_rows
+	label_sel_rows := label_sel_menu_active(h) ? h.label_sel.menu.row_count : 0
+	total := len(h.frame.elements) + title_count + visits + tray_visits + len(h.dropdown_options) + len(h.color_swatches) + spell_rows + label_sel_rows
 
 	elems, err := make([]dagda.Resolved_Element, total)
 	if err != nil || len(elems) != total {
@@ -1162,9 +1216,11 @@ host_sync_driver_frame :: proc(h: ^Host) {
 	// and hand back nothing), then filled by index and shrunk, which never
 	// allocates. If either cannot be sized, no driver frame is published, as
 	// for the element storage above, so inspect never reports partial state.
-	has_submenus := h.submenu_index.ready ? len(h.submenu_index.bound) > 0 : len(h.app.submenus) > 0
-	if !menu_driver_size_table(&h.driver_menu_checks, len(h.app.menu_checks) > 0 ? visits : 0) ||
-	   !menu_driver_size_table(&h.driver_menu_tree, has_submenus ? visits : 0) {
+	has_checks := len(h.app.menu_checks) > 0 || (has_tray_items && len(h.app.tray.menu_checks) > 0)
+	has_submenus := (h.submenu_index.ready ? len(h.submenu_index.bound) > 0 : len(h.app.submenus) > 0) || (has_tray_items && len(h.app.tray.submenus) > 0)
+	all_menu_visits := visits + tray_visits
+	if !menu_driver_size_table(&h.driver_menu_checks, has_checks ? all_menu_visits : 0) ||
+	   !menu_driver_size_table(&h.driver_menu_tree, has_submenus ? all_menu_visits : 0) {
 		clear(&h.driver_menu_checks)
 		clear(&h.driver_menu_tree)
 		delete(elems)
@@ -1254,6 +1310,31 @@ host_sync_driver_frame :: proc(h: ^Host) {
 			n += 1
 		}
 	}
+	if label_sel_rows > 0 {
+		ls_popup := menu_popup_rect(h)
+		for i in 0 ..< label_sel_rows {
+			rid := h.label_sel.menu.row_ids[i]
+			if rid == 0 || menu_id_used_host(h, elems[:n], rid, h.dropdown_options[:], h.color_swatches[:]) {
+				for menu_id_used_host(h, elems[:n], dagda.Object_Id(next_title_id), h.dropdown_options[:], h.color_swatches[:]) {
+					next_title_id -= 1
+				}
+				rid = dagda.Object_Id(next_title_id)
+				label_sel_menu_set_row_id(h, i, rid)
+				next_title_id -= 1
+			}
+			kind := h.label_sel.menu.row_kinds[i]
+			enabled := i < len(h.label_sel.menu.items) && h.label_sel.menu.items[i].enabled
+			elems[n] = dagda.Resolved_Element{
+				info           = {id = rid, role = LABEL_SEL_MENU_ROLES[kind]},
+				kind           = enabled ? .Button : .Label,
+				text           = LABEL_SEL_MENU_TEXTS[kind],
+				bounds         = menu_level_item_rect(h, 0, ls_popup, i),
+				actions        = enabled ? {.Activate} : {},
+				window_overlay = true,
+			}
+			n += 1
+		}
+	}
 
 	// Every reachable item once, in declaration order with each submenu's
 	// items right after the item that opens it, with zero bounds; open levels
@@ -1301,6 +1382,41 @@ host_sync_driver_frame :: proc(h: ^Host) {
 		clear(&h.driver_menu_access_keys)
 		delete(elems)
 		return
+	}
+	if has_tray_items {
+		tray_walk: for f in tray_flat {
+			if f.kind == .Separator {
+				continue
+			}
+			for el in elems[items_start:n] {
+				if el.info.id == f.item.info.id {
+					if f.kind == .Checkbox && n_checks < len(h.driver_menu_checks) {
+						if _, has_chk := dagda.menu_check_lookup(h.driver_menu_checks[:n_checks], f.item.info.id); !has_chk {
+							h.driver_menu_checks[n_checks] = {id = f.item.info.id, checked = f.checked}
+							n_checks += 1
+						}
+					}
+					continue tray_walk
+				}
+			}
+			is_submenu := f.kind == .Submenu
+			elems[n] = dagda.Resolved_Element{
+				info           = f.item.info,
+				kind           = f.item.enabled ? .Button : .Label,
+				text           = menu_driver_display_text(h, f.item.text),
+				actions        = f.item.enabled && !is_submenu ? {.Activate} : {},
+				window_overlay = true,
+			}
+			n += 1
+			if f.kind == .Checkbox && n_checks < len(h.driver_menu_checks) {
+				h.driver_menu_checks[n_checks] = {id = f.item.info.id, checked = f.checked}
+				n_checks += 1
+			}
+			if (is_submenu || f.has_parent) && n_tree < len(h.driver_menu_tree) {
+				h.driver_menu_tree[n_tree] = {id = f.item.info.id, parent = f.parent_id, has_parent = f.has_parent, submenu = is_submenu}
+				n_tree += 1
+			}
+		}
 	}
 	_ = resize(&h.driver_menu_checks, n_checks) // shrink only
 	_ = resize(&h.driver_menu_tree, n_tree)
@@ -1384,6 +1500,7 @@ host_sync_driver_frame :: proc(h: ^Host) {
 		surface_reports = h.frame.surface_reports,
 		spelling       = h.frame.spelling,
 		popovers       = h.frame.popovers,
+		selectable_text_targets = h.frame.selectable_text_targets,
 	}
 	// Dev source metadata follows the projected frame (#168): menu/dropdown/
 	// colour-picker chrome switches inspect/tree to driver_frame, and the

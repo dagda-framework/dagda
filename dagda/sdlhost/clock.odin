@@ -429,6 +429,7 @@ host_clock_drain_pending_rebuild :: proc(h: ^Host) -> (rebuilt: bool, failed: bo
 	prev_disp := dispatch_host
 	callback_host = h
 	dispatch_host = h
+	host_updates_pump(h)
 	ok := host_rebuild_frame(h)
 	callback_host = prev_cb
 	dispatch_host = prev_disp

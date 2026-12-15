@@ -4,7 +4,6 @@ package sdlhost
 import "core:strings"
 import "core:mem"
 import "core:sync"
-import "core:time"
 import "core:testing"
 import "dagda:dagda"
 import sdl "vendor:sdl3"
@@ -446,10 +445,14 @@ test_word_segments_linear_and_snapped :: proc(t: ^testing.T) {
 	}
 	text := strings.to_string(b)
 	segs := make([dynamic]Word_Segment, 0, 1024, context.temp_allocator)
-	start := time.tick_now()
+	// Count grapheme steps rather than time the call, so a loaded machine
+	// cannot fail it (#333): one forward walk takes at most one step per
+	// grapheme plus the first (a grapheme holds at least one code point),
+	// never one per break per grapheme.
+	text_word_grapheme_steps = 0
 	testing.expect(t, text_word_segments(text, 7, &segs))
-	elapsed := time.tick_since(start)
-	testing.expectf(t, elapsed < 500 * time.Millisecond, "segmenting 64 KiB took %v", elapsed)
+	runes := strings.rune_count(text)
+	testing.expectf(t, text_word_grapheme_steps <= runes + 1, "segmenting 64 KiB took %d grapheme steps for %d code points", text_word_grapheme_steps, runes)
 	// Contiguous cover of [base, base+len), every boundary one of the
 	// sample's own word boundaries (offset modulo the sample length; never
 	// between e and U+0301), and two words per sample. Checked in one pass.

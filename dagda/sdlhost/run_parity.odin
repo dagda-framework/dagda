@@ -53,6 +53,9 @@ host_register_window_ops :: proc(srv: ^driver.Server, h: ^Host) -> driver.Host_O
 	if err := keytips_register_driver_ops(srv, h); err != .None {
 		return err
 	}
+	if err := updates_register_ops(srv, h); err != .None {
+		return err
+	}
 	return inspector_register_ops(srv, h)
 }
 
@@ -73,7 +76,13 @@ host_register_run_ops :: proc(srv: ^driver.Server, h: ^Host) -> driver.Host_Op_E
 	if err := host_register_windows_op(srv, h); err != .None {
 		return err
 	}
-	return host_register_display_ops(srv, h)
+	if err := host_register_tray_op(srv, h); err != .None {
+		return err
+	}
+	if err := host_register_display_ops(srv, h); err != .None {
+		return err
+	}
+	return host_register_url_ops(srv, h)
 }
 
 // Routed_Host_Op is one window op registered on a run_multi socket: the

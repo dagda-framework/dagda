@@ -172,7 +172,7 @@ host_input_op :: proc(ctx: rawptr, frame: dagda.Frame, req: driver.Request) -> (
 	}
 	pushed := false
 	switch kind {
-	case "click", "double-click", "right-click", "move":
+	case "click", "double-click", "triple-click", "right-click", "move":
 		fx, ok_x := driver.get_number(req.obj, "x")
 		fy, ok_y := driver.get_number(req.obj, "y")
 		if !ok_x || !ok_y || fx != fx || fy != fy {
@@ -181,6 +181,7 @@ host_input_op :: proc(ctx: rawptr, frame: dagda.Frame, req: driver.Request) -> (
 		switch kind {
 		case "click":        pushed = push_sdl_modified_click(h.window, fx, fy, mods)
 		case "double-click": pushed = push_sdl_modified_click(h.window, fx, fy, mods, double = true)
+		case "triple-click": pushed = push_sdl_triple_click(h.window, fx, fy)
 		case "right-click":  pushed = push_sdl_right_click(h.window, fx, fy)
 		case "move":         pushed = push_sdl_hover(h.window, fx, fy)
 		}

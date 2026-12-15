@@ -57,6 +57,8 @@ jobs:
           python3 tests/test-guards/check_test_guards.py
           ./scripts/odin.sh test tests/bidi-conformance -collection:dagda=.
           ./scripts/odin.sh test dagda/driver -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
+          # App updates (#353): manifest, signature, versions, the worker and the AppImage install.
+          ./scripts/odin.sh test dagda/update -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
           ./scripts/odin.sh test dagda/sdlhost -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
           # The whole host suite again in a development build with the
           # in-window inspector and source locations compiled in (#184).
@@ -71,6 +73,14 @@ jobs:
           ./scripts/odin.sh test examples/bullet-text -collection:dagda=.
           ./scripts/odin.sh test examples/paragraph-interleaving -collection:dagda=.
           ./scripts/odin.sh test examples/action-origin -collection:dagda=.
+
+      - name: Update end-to-end (#353)
+        env:
+          SDL_VIDEODRIVER: dummy
+          SDL_AUDIODRIVER: dummy
+        run: |
+          python3 tests/packaging/test_update_manifest.py
+          python3 examples/updates/tests/updates_e2e_test.py
 
       - name: Verify read-only driver inspection does not rebuild or redraw offscreen (#212)
         env:
@@ -195,6 +205,15 @@ jobs:
         run: |
           for backend in dummy offscreen; do
             SDL_VIDEODRIVER="$backend" python3 examples/app-args/tests/e2e_app_args.py
+          done
+
+      - name: Run the URL scheme and single-instance acceptance test (#350)
+        timeout-minutes: 5
+        env:
+          SDL_AUDIODRIVER: dummy
+        run: |
+          for backend in dummy offscreen; do
+            SDL_VIDEODRIVER="$backend" python3 examples/url-scheme/tests/e2e_url_scheme.py
           done
 
       - name: Run the menu mnemonics and KeyTips acceptance test (#245)
@@ -630,6 +649,15 @@ jobs:
           SDL_VIDEODRIVER=dummy python3 examples/find-highlights/tests/e2e_find_highlights.py
           SDL_VIDEODRIVER=offscreen python3 examples/find-highlights/tests/e2e_find_highlights.py
 
+      - name: Run the selectable read-only labels acceptance test (#341)
+        env:
+          SDL_AUDIODRIVER: dummy
+        run: |
+          ./scripts/odin.sh check examples/label-selection -collection:dagda=. -target:darwin_arm64
+          ./scripts/odin.sh check examples/label-selection -collection:dagda=. -target:windows_amd64
+          SDL_VIDEODRIVER=dummy python3 examples/label-selection/tests/e2e_label_selection.py
+          SDL_VIDEODRIVER=offscreen python3 examples/label-selection/tests/e2e_label_selection.py
+
       - name: Run the font families acceptance test
         env:
           SDL_AUDIODRIVER: dummy
@@ -826,6 +854,7 @@ jobs:
           python3 examples/shadows/tests/e2e_shadows.py
           python3 examples/image-fills/tests/e2e_image_fills.py
           python3 examples/surfaces/tests/e2e_surfaces.py
+          python3 examples/smooth-images/tests/e2e_smooth_images.py
           python3 examples/text-on-path/tests/e2e_text_on_path.py
           SDL_VIDEODRIVER=dummy python3 examples/canvas-wheel/tests/e2e_canvas_wheel.py
           SDL_VIDEODRIVER=offscreen python3 examples/canvas-wheel/tests/e2e_canvas_wheel.py
@@ -893,9 +922,27 @@ jobs:
           SDL_VIDEODRIVER=dummy python3 examples/runner-parity/tests/e2e_runner_parity.py
           SDL_VIDEODRIVER=offscreen python3 examples/runner-parity/tests/e2e_runner_parity.py
 
+      - name: Run the OS credential store acceptance test (#351)
+        timeout-minutes: 5
+        env:
+          SDL_AUDIODRIVER: dummy
+        run: |
+          SDL_VIDEODRIVER=dummy python3 examples/credentials/tests/e2e_credentials.py
+          SDL_VIDEODRIVER=offscreen python3 examples/credentials/tests/e2e_credentials.py
+
+      - name: Run the system tray and close-to-tray acceptance test on both headless backends (#349)
+        timeout-minutes: 5
+        env:
+          SDL_AUDIODRIVER: dummy
+        run: |
+          ./scripts/odin.sh check examples/tray -collection:dagda=. -target:darwin_arm64
+          ./scripts/odin.sh check examples/tray -collection:dagda=. -target:windows_amd64
+          SDL_VIDEODRIVER=dummy python3 examples/tray/tests/e2e_tray.py
+          SDL_VIDEODRIVER=offscreen python3 examples/tray/tests/e2e_tray.py
+
   macos-arm64-checks:
     name: macOS ARM64 counter
-    runs-on: macos-15
+    runs-on: ${{ vars.DAGDA_MAC_RUNNER == 'on' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","macOS","dagda-mac"]') || 'macos-15' }}
     timeout-minutes: 30
     steps:
       - name: Check out the repository
@@ -933,6 +980,7 @@ jobs:
           # Every dagda/ package with tests runs here too (#260).
           ./scripts/odin.sh test dagda -collection:dagda=.
           ./scripts/odin.sh test dagda/driver -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
+          ./scripts/odin.sh test dagda/update -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
           ./scripts/odin.sh test dagda/controls -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
           ./scripts/odin.sh test dagda/sdlhost -collection:dagda=.
           # The in-window inspector's tests (#184), in a development build.
@@ -1008,6 +1056,13 @@ jobs:
           SDL_AUDIODRIVER: dummy
         run: python3 examples/app-args/tests/e2e_app_args.py
 
+      - name: Run the URL scheme and single-instance acceptance test (#350)
+        timeout-minutes: 5
+        env:
+          SDL_VIDEODRIVER: dummy
+          SDL_AUDIODRIVER: dummy
+        run: python3 examples/url-scheme/tests/e2e_url_scheme.py
+
       - name: Run the menu mnemonics and KeyTips acceptance test (#245)
         timeout-minutes: 5
         env:
@@ -1050,6 +1105,9 @@ jobs:
         run: python3 examples/file-shortcuts/tests/dialog_e2e_test.py
 
       - name: Run the macOS native NSOpenPanel appearance and cancel smoke
+        # Skipped on the self-hosted macOS 26 runner, where System Events
+        # sees no windows at all (#379).
+        if: runner.environment == 'github-hosted'
         run: python3 examples/file-shortcuts/tests/native_panel_smoke.py
 
       - name: Run the driver permissions acceptance test
@@ -1100,6 +1158,19 @@ jobs:
           SDL_VIDEODRIVER: dummy
           SDL_AUDIODRIVER: dummy
         run: python3 examples/runner-parity/tests/e2e_runner_parity.py
+
+      - name: Run the OS credential store acceptance test on macOS (#351)
+        timeout-minutes: 5
+        env:
+          SDL_VIDEODRIVER: dummy
+          SDL_AUDIODRIVER: dummy
+        run: python3 examples/credentials/tests/e2e_credentials.py
+
+      - name: Run the system tray and close-to-tray acceptance test on macOS (#349)
+        env:
+          SDL_VIDEODRIVER: dummy
+          SDL_AUDIODRIVER: dummy
+        run: python3 examples/tray/tests/e2e_tray.py
 
       - name: Upload the macOS accessibility evidence
         if: always()
@@ -1323,6 +1394,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit 1 }
           python examples/app-args/tests/e2e_app_args.py
           if ($LASTEXITCODE -ne 0) { exit 1 }
+          python examples/url-scheme/tests/e2e_url_scheme.py
+          if ($LASTEXITCODE -ne 0) { exit 1 }
           python examples/keytips/tests/e2e_keytips.py
           if ($LASTEXITCODE -ne 0) { exit 1 }
           python examples/keytip-levels/tests/e2e_keytip_levels.py
@@ -1400,11 +1473,30 @@ jobs:
           $env:PATH = "C:\vcpkg\installed\x64-windows\bin;$env:PATH"
           python examples/runner-parity/tests/e2e_runner_parity.py
 
+      - name: Run the system tray and close-to-tray acceptance test on Windows (#349)
+        shell: pwsh
+        timeout-minutes: 5
+        env:
+          SDL_VIDEODRIVER: dummy
+          SDL_AUDIODRIVER: dummy
+        run: |
+          $pin = (Get-Content -Raw dagda.lock | ConvertFrom-Json).platforms.'windows-amd64'
+          $env:ODIN = (Resolve-Path ".tools/odin-$($pin.version)/odin.exe").Path
+          $env:LIB = "C:\vcpkg\installed\x64-windows\lib;$env:LIB"
+          $env:PATH = "C:\vcpkg\installed\x64-windows\bin;$env:PATH"
+          python examples/tray/tests/e2e_tray.py
+
       - name: Run the driver permissions unit tests on Windows
         shell: pwsh
         timeout-minutes: 5
         run: |
           & ./scripts/odin.ps1 test dagda/driver "-collection:dagda=." "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true"
+
+      - name: Run the app update unit tests on Windows (#353)
+        shell: pwsh
+        timeout-minutes: 5
+        run: |
+          & ./scripts/odin.ps1 test dagda/update "-collection:dagda=." "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true"
 
       - name: Run the driver permissions acceptance test on Windows
         shell: pwsh
@@ -1419,8 +1511,26 @@ jobs:
           $env:PATH = "C:\vcpkg\installed\x64-windows\bin;$env:PATH"
           python examples/driver-permissions/tests/e2e_driver_permissions.py
 
+      - name: Run the OS credential store unit and acceptance tests on Windows (#351)
+        shell: pwsh
+        timeout-minutes: 5
+        env:
+          SDL_VIDEODRIVER: dummy
+          SDL_AUDIODRIVER: dummy
+        run: |
+          $pin = (Get-Content -Raw dagda.lock | ConvertFrom-Json).platforms.'windows-amd64'
+          $env:ODIN = (Resolve-Path ".tools/odin-$($pin.version)/odin.exe").Path
+          $env:LIB = "C:\vcpkg\installed\x64-windows\lib;$env:LIB"
+          $env:PATH = "C:\vcpkg\installed\x64-windows\bin;$env:PATH"
+          & ./scripts/odin.ps1 test dagda/sdlhost "-collection:dagda=." "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true" "-define:ODIN_TEST_NAMES=sdlhost.test_credential_invalid_arguments,sdlhost.test_credential_error_string_and_zeroing,sdlhost.test_credential_target_name_encoding,sdlhost.test_credential_platform_error_mapping,sdlhost.test_credential_roundtrip_set_get_overwrite_delete"
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          python examples/credentials/tests/e2e_credentials.py
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+
   macos-native-ime:
     name: macOS native Japanese IME probe
+    # On the self-hosted macOS 26 runner the probe's native click does not
+    # focus the field yet (#379), so this short job stays on macos-15.
     runs-on: macos-15
     timeout-minutes: 15
     steps:

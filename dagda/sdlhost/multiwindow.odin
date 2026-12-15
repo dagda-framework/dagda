@@ -58,6 +58,14 @@ Multi_App :: struct {
 	// removed, moved, or rescaled, or when an open window moves to another
 	// display (#297).
 	on_display_changed: proc(user_data: rawptr, session: ^Window_Session, ev: Display_Event),
+	// Optional borrowed system tray icon, menu and close-to-tray config (#349,
+	// tray.odin). nil leaves tray support off with zero per-frame work.
+	tray:               ^Tray_Config,
+	// Optional single-instance lock, URL schemes, and open-URL / second-instance callbacks (#350).
+	single_instance:    Single_Instance_Config,
+	url_schemes:        []string,
+	on_open_url:        proc(user_data: rawptr, session: ^Window_Session, url: string),
+	on_second_instance: proc(user_data: rawptr, session: ^Window_Session, args: []string),
 }
 
 @(private = "package")
@@ -100,6 +108,8 @@ Window_Session :: struct {
 	routed_ops:       [driver.MAX_HOST_OPS]Routed_Host_Op,
 	headless:         bool,
 	tracer:           ^Tracer,
+	tray:             Tray_State,
+	single_instance:  Single_Instance_State, // #350
 }
 
 @(private = "package", thread_local)
@@ -155,7 +165,7 @@ multi_find_slot_by_sdl_id :: proc(s: ^Window_Session, sdl_id: sdl.WindowID) -> (
 	return nil, false
 }
 
-@(private = "file")
+@(private = "package")
 multi_active_slot :: proc(s: ^Window_Session) -> (slot: ^Window_Slot, ok: bool) {
 	if s == nil || !s.has_active {
 		return nil, false
@@ -238,10 +248,11 @@ multi_flush_closing_windows :: proc(session: ^Window_Session) {
 			}
 			// Re-check remaining after on_window_closed (it may have opened a window).
 			if window_count(session) == 0 && !session.has_closing {
-				if multi_effective_last_window_policy(session.app.last_window_policy) == .Quit {
+				if !tray_close_to_tray(session.app.tray) && multi_effective_last_window_policy(session.app.last_window_policy) == .Quit {
 					session.running = false
 				}
 			}
+			multi_tray_sync(session)
 			// Restart scan if on_window_closed mutated session.windows.
 			break
 		}
@@ -294,6 +305,7 @@ multi_window_destroy :: proc(slot: ^Window_Slot) {
 	}
 
 	if h.rebuild.event_type != 0 {
+		host_updates_detach(h)
 		rebuild_mark_closing(h.rebuild)
 		rebuild_unregister(h.rebuild)
 		h.rebuild = {}
@@ -340,6 +352,15 @@ open_window :: proc(session: ^Window_Session, app: App) -> (id: Window_Id, handl
 		}
 		if len(h.app.menu_shortcuts) == 0 {
 			h.app.menu_shortcuts = session.app.shared_shortcuts
+		}
+	}
+	if h.app.tray == nil && session.app.tray != nil {
+		h.app.tray = session.app.tray
+		if len(h.app.menu_checks) == 0 {
+			h.app.menu_checks = session.app.shared_menu_checks
+		}
+		if len(h.app.submenus) == 0 {
+			h.app.submenus = session.app.shared_submenus
 		}
 	}
 	if t := session.tracer; t != nil {
@@ -432,6 +453,7 @@ open_window :: proc(session: ^Window_Session, app: App) -> (id: Window_Id, handl
 	rebuild_handle_out := h.app.rebuild_handle
 
 	_ = host_present(h)
+	host_updates_attach(h)
 	closed_in_ready := false
 	if h.app.on_ready != nil {
 		multi_dispatch_enter(session)
@@ -624,6 +646,9 @@ multi_window_resolve :: proc(ctx: rawptr, has_window: bool, window_id: u64) -> (
 	} else {
 		slot, ok = multi_active_slot(s)
 		if !ok {
+			if target, tray_ok := multi_tray_resolve_target(s); tray_ok {
+				return target, "", true
+			}
 			return {}, "No_Active_Window", false
 		}
 	}
@@ -638,7 +663,8 @@ multi_window_resolve :: proc(ctx: rawptr, has_window: bool, window_id: u64) -> (
 		origin    = .Driver,
 		host      = h,
 	}
-	driver_handler: dagda.Action_Handler = h.app.handle != nil || h.app.on_dropdown != nil || h.app.on_color != nil || h.app.on_action != nil || len(h.app.action_controls) > 0 ? action_dispatch_trampoline : nil
+	has_shared_tray := s.app.on_shared_action != nil && tray_enabled(s.app.tray)
+	driver_handler: dagda.Action_Handler = h.app.handle != nil || h.app.on_dropdown != nil || h.app.on_color != nil || h.app.on_action != nil || len(h.app.action_controls) > 0 || has_shared_tray ? multi_window_driver_trampoline : nil
 	return driver.Window_Target{
 		frame         = host_driver_frame(h)^,
 		handler       = driver_handler,
@@ -690,7 +716,13 @@ multi_register_host_ops :: proc(session: ^Window_Session) -> driver.Host_Op_Erro
 	}); err != .None {
 		return err
 	}
+	if err := multi_register_tray_op(session); err != .None {
+		return err
+	}
 	if err := multi_register_display_ops(session); err != .None {
+		return err
+	}
+	if err := multi_register_url_ops(session); err != .None {
 		return err
 	}
 	session.view_source = multi_view_source(session)
@@ -831,6 +863,9 @@ host_register_windows_op :: proc(srv: ^driver.Server, h: ^Host) -> driver.Host_O
 			_ = frame
 			_ = req
 			host := (^Host)(ctx)
+			if host.tray.window_hidden {
+				return driver.format_windows_reply(nil, false, 0), false
+			}
 			title := len(host.app.title) > 0 ? host.app.title : "Dagda"
 			info := [1]driver.Window_Info{{
 				id     = 1,
@@ -940,6 +975,10 @@ multi_dispatch_event_to_slot :: proc(session: ^Window_Session, slot: ^Window_Slo
 
 @(private = "package")
 multi_dispatch_sdl_event :: proc(session: ^Window_Session, ev: ^sdl.Event) {
+	if session.tray.wake_event_type != 0 && u32(ev.type) == session.tray.wake_event_type {
+		multi_tray_drain_clicks(session)
+		return
+	}
 	// 1. Check per-window driver input markers, control-drop events, and rebuild wake events first.
 	for i := 0; i < len(session.windows); i += 1 {
 		slot := session.windows[i]
@@ -974,6 +1013,9 @@ multi_dispatch_sdl_event :: proc(session: ^Window_Session, ev: ^sdl.Event) {
 				active_dispatch_window_id = prev_wid
 			}
 			need_rebuild := wake.rebuild
+			if need_rebuild {
+				host_updates_pump(h)
+			}
 			if wake.fullscreen_requested {
 				if host_apply_fullscreen_request(h, wake.fullscreen_target, wake.fullscreen_display) {
 					need_rebuild = true
@@ -1243,6 +1285,12 @@ run_multi :: proc(app: Multi_App, opts: Run_Options = {}) -> int {
 	}
 	headless := run_is_headless(opts)
 	session.headless = headless
+	if si_exit, si_code := single_instance_try_enter(&session.single_instance, app.single_instance, headless); si_exit {
+		return si_code
+	}
+	defer single_instance_stop(&session.single_instance)
+	darwin_url_install(!headless && (app.on_open_url != nil || len(app.url_schemes) > 0 || len(app.single_instance.app_id) > 0))
+	defer darwin_url_uninstall()
 
 	// Always manage last-window quit policy in Dagda so macOS Stay-Running and
 	// per-window close guards work identically and predictably across platforms.
@@ -1307,6 +1355,7 @@ run_multi :: proc(app: Multi_App, opts: Run_Options = {}) -> int {
 			multi_window_destroy(session.windows[i])
 		}
 		delete(session.windows)
+		tray_destroy(&session.tray)
 		display_sim_destroy(&session.display_sim)
 	}
 
@@ -1357,11 +1406,14 @@ run_multi :: proc(app: Multi_App, opts: Run_Options = {}) -> int {
 		session.srv.observer = tracer_observer(&tracer)
 	}
 
+	multi_tray_init(&session)
 	if app.on_start != nil {
 		if !app.on_start(app.user_data, &session) {
 			return 1
 		}
 	}
+	multi_deliver_launch_urls(&session)
+	multi_tray_sync(&session)
 
 	if tracing {
 		revisions := false
@@ -1421,7 +1473,7 @@ run_multi :: proc(app: Multi_App, opts: Run_Options = {}) -> int {
 	last_anim_tick := sdl.GetTicks()
 
 	for session.running && !signal_is_stopped() {
-		wait_ms: c.int = 100
+		wait_ms: c.int = session.single_instance.active ? 16 : 100
 		when DRIVER_ENABLED {
 			if session.srv.active || control_stdin_on {
 				wait_ms = 16
@@ -1458,6 +1510,7 @@ run_multi :: proc(app: Multi_App, opts: Run_Options = {}) -> int {
 
 		if session.running {
 			multi_flush_hover(&session)
+			multi_poll_url_and_instance(&session)
 		}
 
 		when DRIVER_ENABLED {
@@ -1479,7 +1532,12 @@ run_multi :: proc(app: Multi_App, opts: Run_Options = {}) -> int {
 					_ = applied
 				}
 			}
+		}
 
+		if session.running && session.tray.active {
+			multi_tray_drain_clicks(&session)
+		}
+		when DRIVER_ENABLED {
 			if session.running && control_stdin_on {
 				multi_poll_control_stdin(&session, &control_buf)
 			}

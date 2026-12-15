@@ -43,7 +43,21 @@ clipboard_has_text :: proc(cb: Clipboard) -> bool {
 
 @(private = "package")
 host_text_command_state :: proc(h: ^Host) -> Text_Command_State {
-	if h == nil || !h.text_edit.focused {
+	if h == nil {
+		return {}
+	}
+	if !h.text_edit.focused {
+		if h.label_sel.active {
+			has_txt := false
+			if el, found := dagda.find(h.frame, h.label_sel.focus.id); found {
+				has_txt = len(el.text) > 0
+			}
+			return {
+				field_id      = h.label_sel.focus.id,
+				has_selection = label_sel_has_selection(h),
+				has_text      = has_txt,
+			}
+		}
 		return {}
 	}
 	if !text_edit_is_target(h.app.text_edit, h.app.editable_text_targets, h.text_edit.active_id) {
@@ -95,7 +109,31 @@ host_clear_pending_text_cmd_edit :: proc(h: ^Host) {
 
 @(private = "package")
 host_invoke_text_command :: proc(h: ^Host, cmd: Text_Command) -> bool {
-	if h == nil || dispatch_in_builder || !h.text_edit.focused {
+	if h == nil || dispatch_in_builder {
+		return false
+	}
+	if !h.text_edit.focused {
+		if !h.label_sel.active {
+			return false
+		}
+		#partial switch cmd {
+		case .Copy:
+			if label_sel_has_selection(h) {
+				_ = label_sel_copy_to_clipboard(h)
+				return true
+			}
+			return false
+		case .Select_All:
+			if el, found := dagda.find(h.frame, h.label_sel.focus.id); found && dagda.text_selectable(h.frame, el.info.id) {
+				h.label_sel.anchor = {id = el.info.id, offset = 0}
+				h.label_sel.focus = {id = el.info.id, offset = len(el.text)}
+				h.label_sel.granularity = .Char
+				h.label_sel.has_pref_x = false
+				h.needs_redraw = true
+				return true
+			}
+			return false
+		}
 		return false
 	}
 	_, found := dagda.find(h.frame, h.text_edit.active_id)

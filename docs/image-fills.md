@@ -76,3 +76,10 @@ smaller than its corners, a rounded tile and a rotated tile.
 the dummy/software backend at 1× and 2×, and
 `dagda/sdlhost/image_fill_test.odin` covers 1.5×, fractional origins and
 the axis maths in unit tests.
+
+## Smooth sampling and Cover
+
+Fills sample the nearest image pixel. An image with
+`Image_Source.sampling = .Smooth` is filtered instead, in the same CPU
+raster, and `image_fit = .Cover` crops the image to cover the element;
+see [Smooth images](smooth-images.md) (#343).
