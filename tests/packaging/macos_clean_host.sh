@@ -40,6 +40,9 @@ if [ "${GITHUB_ACTIONS:-}" = true ] && [ "${RUNNER_ENVIRONMENT:-}" = github-host
 fi
 
 work=$(mktemp -d "${TMPDIR:-/tmp}/dagda-mac-clean.XXXXXX")
+# The real path: TMPDIR ends in a slash and /var links to /private/var,
+# while the app reports where it really runs from.
+work=$(cd "$work" && pwd -P)
 dest=""
 installed_system=""
 registered=""

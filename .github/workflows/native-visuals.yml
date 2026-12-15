@@ -35,7 +35,7 @@ concurrency:
 jobs:
   reference-macos:
     name: Native reference (macOS)
-    runs-on: macos-15
+    runs-on: ${{ vars.DAGDA_MAC_RUNNER == 'on' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","macOS","dagda-mac"]') || 'macos-15' }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
