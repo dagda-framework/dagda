@@ -1018,6 +1018,7 @@ Run_Options :: struct {
 	// --window N (#296): the window --snap, --tree and --final-frame are
 	// taken from. 0 means the first window; run's one window is 1.
 	window_id:       u64,
+	density:         Window_Density,
 }
 
 parse_move_window_args :: proc(s: string) -> (x: c.int, y: c.int, ok: bool) {
@@ -1755,6 +1756,19 @@ host_palette :: proc(h: ^Host) -> dagda.Palette {
 
 host_draw :: proc(h: ^Host) {
 	r := h.renderer
+	a := &h.font.atlas
+	a.frame_start, a.in_frame = a.clock, true
+	when #config(DAGDA_ATLAS_TRACE, false) {
+		a.trace_created, a.trace_evicted = 0, 0
+		a.trace_quads, a.trace_reads = 0, 0
+	}
+	defer {
+		when #config(DAGDA_ATLAS_TRACE, false) {
+			fmt.printf("atlas_frame %s quads=%d reads=%d menu=%v editing=%t pages=%d created=%d evicted=%d attempts=%d\n",sdl.GetRendererName(r),
+				h.font.atlas.trace_quads,h.font.atlas.trace_reads,h.menu.kind,h.text_edit.focused,len(a.pages),a.trace_created,a.trace_evicted,a.shader_attempts)
+		}
+	}
+	defer atlas_frame_end(&h.font)
 	shadow_frame_begin(&h.shadow_cache) // #310
 	image_frame_begin(h) // #343
 	clear(&h.chrome_text_notes) // #313
@@ -1812,6 +1826,8 @@ host_draw :: proc(h: ^Host) {
 	}
 
 	when FRAME_PROBE { if probe.active != .None { probe.element_start = sdl.GetTicksNS() } }
+	output_clip: sdl.Rect
+	_ = sdl.GetCurrentRenderOutputSize(r, &output_clip.w, &output_clip.h)
 	for el, el_index in h.frame.elements {
 		when FRAME_PROBE {
 			if probe.active != .None {
@@ -1819,34 +1835,11 @@ host_draw :: proc(h: ^Host) {
 				if el.info.id == 1 { probe.id1_start = sdl.GetTicksNS() }
 			}
 		}
-		if h.frame.has_canvas {
-			base_clip := h.frame.has_zoom && el.zoomed ? zoom_clip_px : canvas_clip_px
-			if el.has_clip {
-				cr := el.clip_window
-				el_clip_px := intersect_sdl_rect(
-					canvas_clip_rect(scale_frect({cr.x, cr.y, cr.width, cr.height}, scale_x, scale_y)),
-					base_clip,
-				)
-				sdl.SetRenderClipRect(r, &el_clip_px)
-			} else if h.frame.has_zoom || len(h.frame.scroll_containers) > 0 {
-				sdl.SetRenderClipRect(r, &base_clip)
-			}
-		} else if el.has_clip {
-			cr := el.clip_window
-			el_clip_px := canvas_clip_rect(scale_frect({cr.x, cr.y, cr.width, cr.height}, scale_x, scale_y))
-			sdl.SetRenderClipRect(r, &el_clip_px)
-		} else if len(h.frame.scroll_containers) > 0 {
-			sdl.SetRenderClipRect(r, nil)
-		}
-		// The popover tail (#346): its panel, then content clipped to it.
-		if h.popover.has_tail && el_index >= h.popover.tail_start && !popover_draw_prelude(h, el_index, scale_x, scale_y) {
-			continue
-		}
-		el_opacity := transition_opacity_of(h, el.info.id)
-		if el_opacity <= 0 {
-			continue
-		}
 		el_bounds := transition_bounds_of(h, el.info.id, el.bounds)
+		if !prepare_element_paint(h, el, el_index, el_bounds, scale_x, scale_y,
+			output_clip, canvas_clip_px, zoom_clip_px) { continue }
+		el_opacity := transition_opacity_of(h, el.info.id)
+		if el_opacity <= 0 { continue }
 		el_text_scale := frame_text_scale(h.frame, el.zoomed)
 		rect := sdl.FRect{
 			x = el_bounds.x,
@@ -4814,12 +4807,7 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 	w := opts.width > 0 ? c.int(opts.width) : (app.width > 0 ? c.int(app.width) : 360)
 	ht := opts.height > 0 ? c.int(opts.height) : (app.height > 0 ? c.int(app.height) : 180)
 	window_flags := sdl.WindowFlags{.RESIZABLE}
-	if high_dpi, ok := os.lookup_env("DAGDA_SDL_HIGH_PIXEL_DENSITY", context.allocator); ok {
-		if high_dpi == "1" {
-			window_flags += {.HIGH_PIXEL_DENSITY}
-		}
-		delete(high_dpi)
-	}
+	if host_high_density(headless, opts.density) { window_flags += {.HIGH_PIXEL_DENSITY} }
 	h.display_sim = &h.own_display_sim
 	if !host_create_window_and_renderer(title_cstr, w, ht, window_flags, app.display, h.display_sim, &h.window, &h.renderer, &h.observed_display) {
 		fmt.eprintf("SDL_CreateWindowAndRenderer failed: %s\n", sdl.GetError())

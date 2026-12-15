@@ -370,9 +370,6 @@ font_shaper_destroy :: proc(font: ^Font) {
 		shaped_line_free(s, s.uncached)
 	}
 	for _, &g in s.glyphs {
-		if g.texture != nil {
-			sdl.DestroyTexture(g.texture)
-		}
 		delete(g.alpha, s.allocator)
 		delete(g.rgba, s.allocator)
 	}
@@ -412,22 +409,6 @@ font_shaper_destroy :: proc(font: ^Font) {
 	delete(s.fallbacks)
 	free(s, s.allocator)
 	font.shaper = nil
-}
-
-// font_shaper_destroy_textures releases shaped glyph textures while their
-// renderer is alive (the alpha masks stay cached).
-@(private = "package")
-font_shaper_destroy_textures :: proc(font: ^Font) {
-	if font.shaper == nil {
-		return
-	}
-	for _, &g in font.shaper.glyphs {
-		if g.texture != nil {
-			sdl.DestroyTexture(g.texture)
-			g.texture = nil
-			g.tex_renderer = nil
-		}
-	}
 }
 
 @(private = "file")
@@ -1268,6 +1249,8 @@ shaped_draw :: proc(
 	if s == nil || line == nil {
 		return 0
 	}
+	batch := atlas_batch_begin(font, renderer)
+	raster_px := max(1, u32(math.round(f32(line.px) * scale_y)))
 	for sg in line.glyphs {
 		if sg.face == nil {
 			continue
@@ -1281,46 +1264,10 @@ shaped_draw :: proc(
 				}
 			}
 		}
-		g := shaped_glyph_get(font, s, sg.face, sg.id, line.px)
-		if len(g.rgba) > 0 {
-			font_draw_color_glyph(renderer, g, x + sg.x, baseline - sg.y, scale_x, scale_y, col.a)
-			continue
-		}
-		if g.width <= 0 || g.height <= 0 || len(g.alpha) == 0 {
-			continue
-		}
-		if g.texture == nil || g.tex_renderer != renderer {
-			if g.texture != nil {
-				sdl.DestroyTexture(g.texture)
-			}
-			pixels, px_err := make([]u32, g.width * g.height)
-			if px_err != nil {
-				continue
-			}
-			for i in 0 ..< len(g.alpha) {
-				pixels[i] = (u32(g.alpha[i]) << 24) | 0x00FFFFFF
-			}
-			tex := sdl.CreateTexture(renderer, .ABGR8888, .STATIC, c.int(g.width), c.int(g.height))
-			if tex != nil {
-				sdl.SetTextureBlendMode(tex, sdl.BLENDMODE_BLEND)
-				sdl.UpdateTexture(tex, nil, raw_data(pixels), c.int(g.width * 4))
-			}
-			delete(pixels)
-			g.texture, g.tex_renderer = tex, renderer
-		}
-		if g.texture == nil {
-			continue
-		}
-		sdl.SetTextureColorMod(g.texture, col.r, col.g, col.b)
-		sdl.SetTextureAlphaMod(g.texture, col.a)
-		dst := sdl.FRect{
-			x = (math.floor(x + sg.x) + f32(g.bearing_x)) * scale_x,
-			y = (math.floor(baseline - sg.y) - f32(g.bearing_y)) * scale_y,
-			w = f32(g.width) * scale_x,
-			h = f32(g.height) * scale_y,
-		}
-		sdl.RenderTexture(renderer, g.texture, nil, &dst)
+		g := shaped_glyph_get(font, s, sg.face, sg.id, raster_px)
+		atlas_batch_glyph(&batch, g, x + sg.x, baseline - sg.y, scale_x, scale_y, col)
 	}
+	atlas_batch_draw(&batch)
 	return line.width
 }
 

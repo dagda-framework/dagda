@@ -24,7 +24,7 @@ jobs:
       - name: Install SDL3, FreeType, a font, and the WebAssembly linker
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libsdl3-dev libfreetype-dev fonts-liberation fonts-nanum fonts-noto-core fonts-noto-cjk fonts-noto-color-emoji lld at-spi2-core dbus-x11 python3-gi gir1.2-atspi-2.0 libenchant-2-2 hunspell-en-us
+          sudo apt-get install -y --no-install-recommends weston libsdl3-dev libfreetype-dev fonts-liberation fonts-nanum fonts-noto-core fonts-noto-cjk fonts-noto-color-emoji lld at-spi2-core dbus-x11 python3-gi gir1.2-atspi-2.0 libenchant-2-2 hunspell-en-us
 
       - name: Install the pinned Odin compiler
         run: bash scripts/setup-odin.sh
@@ -113,6 +113,17 @@ jobs:
             a3e6e905ab5afbe318a96df5401d0372a04cd73ef139ab5e3cf0ae241c255488 BidiCharacterTest.txt \
             888bdfc8090652272d1f859cdb00ae659e2dc6c26740be61ef1d03998a687620 BidiTest.txt > SHA256SUMS && sha256sum -c SHA256SUMS)
           DAGDA_UCD_DIR="$ucd" ./scripts/odin.sh test tests/bidi-conformance -collection:dagda=.
+
+      - name: Compare the dense text list on software and OpenGL (#345)
+        run: |
+          export XDG_RUNTIME_DIR="$(mktemp -d)"
+          export WAYLAND_DISPLAY=dagda-atlas DAGDA_GPU_VIDEO=wayland
+          weston --backend=headless --width=1920 --height=1080 --scale=2 --socket="$WAYLAND_DISPLAY" --idle-time=0 >"$RUNNER_TEMP/weston.log" 2>&1 &
+          compositor=$!
+          trap 'kill "$compositor" || true' EXIT
+          for i in $(seq 100); do [ -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ] && break; sleep 0.1; done
+          python3 examples/glyph-atlas/tests/e2e_glyph_atlas.py
+          SDL_VIDEODRIVER=wayland DAGDA_GPU_RENDERER=opengl ./scripts/odin.sh test dagda/sdlhost -collection:dagda=. -define:ODIN_TEST_NAMES=sdlhost.test_tinted_overlapping_quads
 
       - name: Check colour emoji editing and software/OpenGL pixels at 1x and 2x
         run: python3 examples/colour-emoji/tests/e2e_colour_emoji.py

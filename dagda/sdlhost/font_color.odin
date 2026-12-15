@@ -43,21 +43,24 @@ load_color_strike :: proc(face: FT_Face, id, px: u32, flags: i32) -> (f32, bool)
 	return 1, false
 }
 
-font_raster_glyph :: proc(face: FT_Face, id, px: u32) -> (Cached_Glyph, bool) {
-	if face == nil { return {}, false }
-	flags := i32(FT_LOAD_RENDER)
-	scale := f32(1)
-	loaded := false
+// Keep strike selection, scalable fallback and advance units identical for
+// logical measurements and native-resolution masks.
+font_load_sized_glyph :: proc(face: FT_Face, id, px: u32, flags: i32) -> (f32, bool) {
+	if face == nil { return 1, false }
+	load_flags := flags
 	if font_is_color(face) {
-		flags |= 1 << 20 // FT_LOAD_COLOR also composites FreeType's COLR layers
+		load_flags |= 1 << 20 // FT_LOAD_COLOR
 		if face.num_fixed_sizes > 0 {
-			scale, loaded = load_color_strike(face, id, px, flags)
+			if scale, ok := load_color_strike(face, id, px, load_flags); ok { return scale, true }
+			if FT_Set_Pixel_Sizes(face, 0, px) != 0 { return 1, false }
 		}
 	}
-	if !loaded {
-		if font_is_color(face) && face.num_fixed_sizes > 0 && FT_Set_Pixel_Sizes(face, 0, px) != 0 { return {}, false }
-		if FT_Load_Glyph(face, id, flags) != 0 { return {}, false }
-	}
+	return 1, FT_Load_Glyph(face, id, load_flags) == 0
+}
+
+font_raster_glyph :: proc(face: FT_Face, id, px: u32) -> (Cached_Glyph, bool) {
+	scale, loaded := font_load_sized_glyph(face, id, px, FT_LOAD_RENDER)
+	if !loaded { return {}, false }
 	slot := face.glyph
 	bmp := slot.bitmap
 	g := Cached_Glyph{
@@ -97,52 +100,6 @@ font_raster_glyph :: proc(face: FT_Face, id, px: u32) -> (Cached_Glyph, bool) {
 	}
 	g.width, g.height, g.rgba = dw, dh, pixels
 	return g, true
-}
-
-// The colour texture draw boundary for the atlas. Reuse the exact RGBA
-// compositor so even translucent edge pixels agree between renderers.
-font_draw_color_glyph :: proc(r: ^sdl.Renderer, g: ^Cached_Glyph, x, baseline, sx, sy: f32, opacity: u8) {
-	if opacity == 0 || sx <= 0 || sy <= 0 { return }
-	left := int(math.round((math.floor(x) + f32(g.bearing_x)) * sx))
-	top := int(math.round((math.floor(baseline) - f32(g.bearing_y)) * sy))
-	w, h := int(math.round(f32(g.width) * sx)), int(math.round(f32(g.height) * sy))
-	ow, oh: c.int
-	if !sdl.GetCurrentRenderOutputSize(r, &ow, &oh) { return }
-	x0, y0 := max(left, 0), max(top, 0)
-	x1, y1 := min(left + w, int(ow)), min(top + h, int(oh))
-	if x1 <= x0 || y1 <= y0 { return }
-	area := sdl.Rect{i32(x0), i32(y0), i32(x1 - x0), i32(y1 - y0)}
-	// Cache the RGBA upload texture with its owning renderer. Its contents
-	// include the current backdrop, so refresh it on every colour draw.
-	if g.texture != nil && (g.tex_renderer != r || g.texture.w != area.w || g.texture.h != area.h) {
-		sdl.DestroyTexture(g.texture)
-		g.texture = nil
-	}
-	if g.texture == nil {
-		g.texture = sdl.CreateTexture(r, .RGBA32, .STREAMING, area.w, area.h)
-		if g.texture == nil { return }
-		g.tex_renderer = r
-		_ = sdl.SetTextureBlendMode(g.texture, sdl.BLENDMODE_NONE)
-		_ = sdl.SetTextureScaleMode(g.texture, .NEAREST)
-	}
-	if opacity == 255 && w == g.width && h == g.height && int(area.w) == w && int(area.h) == h {
-		_ = gradient_blend_exact(r, area, g.rgba, g.texture)
-		return
-	}
-	n := int(area.w) * int(area.h) * 4
-	pixels, err := make([]u8, n)
-	if err != nil || len(pixels) != n { return }
-	defer delete(pixels)
-	for y in y0 ..< y1 {
-		row := ((2*(y-top)+1)*g.height / (2*h))*g.width
-		for x in x0 ..< x1 {
-			src := (row + (2*(x-left)+1)*g.width / (2*w))*4
-			dst := ((y-y0)*int(area.w) + x-x0)*4
-			copy(pixels[dst:][:4], g.rgba[src:][:4])
-			pixels[dst+3] = u8((int(pixels[dst+3])*int(opacity)+127)/255)
-		}
-	}
-	_ = gradient_blend_exact(r, area, pixels, g.texture)
 }
 
 font_is_color :: proc(face: FT_Face) -> bool {
