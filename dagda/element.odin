@@ -235,6 +235,11 @@ Frame :: struct {
 	// Resolved inline image runs on Label elements (#342, see inline_text.odin).
 	// Borrowed, not owned, like text_links.
 	inline_images: []Resolved_Inline_Image,
+	// Resolved painted extents of level and upright .Line elements (see
+	// line_extent_of, #335). Borrowed, not owned: resolve and resolve_canvas
+	// leave it empty, a host fills it with storage it keeps alive as long as
+	// the frame, and frame_destroy does not free it.
+	line_extents: []Line_Extent,
 }
 
 // element_disabled reports whether an element definition resolves disabled:
@@ -461,7 +466,7 @@ hit_test :: proc(frame: Frame, p: Point) -> (Object_Id, bool) {
 				if contains(tp.extent_window, p) {
 					return el.info.id, true
 				}
-			} else if contains_rotated(el.bounds, p, rotation_of(frame, el.info.id)) {
+			} else if contains_rotated(line_extent_bounds(frame, el), p, rotation_of(frame, el.info.id)) {
 				return el.info.id, true
 			}
 		}

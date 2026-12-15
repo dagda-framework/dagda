@@ -251,7 +251,7 @@ inspector_pick :: proc(h: ^Host, at: [2]f32) -> (id: dagda.Object_Id, ok: bool) 
 		if el.has_clip && !dagda.contains(el.clip_window, p) {
 			continue
 		}
-		if dagda.contains_rotated(el.bounds, p, dagda.rotation_of(frame, el.info.id)) {
+		if dagda.contains_rotated(dagda.line_extent_bounds(frame, el), p, dagda.rotation_of(frame, el.info.id)) {
 			return el.info.id, true
 		}
 	}

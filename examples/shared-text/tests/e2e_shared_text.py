@@ -18,6 +18,9 @@ ROOT = Path(__file__).resolve().parents[3]
 # Pinned compiler: scripts/odin.sh on Linux/macOS, or ODIN=<odin.exe> on Windows.
 ODIN = os.environ.get("ODIN") or str(ROOT / "scripts" / "odin.sh")
 EXE = ".exe" if os.name == "nt" else ""
+# Socket directories go under /tmp: macOS sets TMPDIR to a long
+# /var/folders/... path, and a socket path must fit in 104 bytes there (#369).
+SOCK_PARENT = None if os.name == "nt" else "/tmp"
 
 UNDERLINE_RGB = (255, 206, 84)
 PREEDIT_BG_RGB = (75, 82, 95)
@@ -344,7 +347,7 @@ def main() -> int:
     subprocess.check_call([ODIN, "build", "examples/shared-text", "-collection:dagda=.", f"-out:{app_bin}"], cwd=ROOT)
     subprocess.check_call([ODIN, "build", "examples/dagda-client", "-collection:dagda=.", f"-out:{client_bin}"], cwd=ROOT)
 
-    sock_dir = Path(tempfile.mkdtemp(prefix="dagda-shared-text."))
+    sock_dir = Path(tempfile.mkdtemp(prefix="dagda-shared-text.", dir=SOCK_PARENT))
     os.chmod(sock_dir, 0o700)
     sock = sock_dir / "shared.sock"
     proc = None
@@ -480,7 +483,7 @@ def main() -> int:
             time.sleep(0.02)
 
         # 4. Undo once (Ctrl+Z) -> both elements restore "ASlide Title", rev=3, undo=1, last_id=2.
-        send_control(proc, reader, "key ctrl+z")
+        send_control(proc, reader, "key primary+z")
         wait_for_role_text(client_bin, sock, "outline.title", "ASlide Title")
         wait_for_role_text(client_bin, sock, "canvas.title", "ASlide Title")
         wait_for_role_text(client_bin, sock, "shared.status", "rev=3, undo=1, last_id=2, actions=0")
@@ -542,7 +545,7 @@ def verify_keyboard_tab_traversal(app_bin: Path, client_bin: Path, capture_dir: 
     """Keyboard-only traversal with two editable fields, a passive label, and a button
     (starting without any mouse click).
     """
-    sock_dir = Path(tempfile.mkdtemp(prefix="dagda-shared-tab."))
+    sock_dir = Path(tempfile.mkdtemp(prefix="dagda-shared-tab.", dir=SOCK_PARENT))
     os.chmod(sock_dir, 0o700)
     sock = sock_dir / "shared-tab.sock"
     proc = None
@@ -631,7 +634,7 @@ def verify_clipboard_copy_paste(app_bin: Path, client_bin: Path, capture_dir: Pa
     copy combining sequence, paste over selection in other view, undo once,
     reject multiline paste preserving selection/history, and keep IME preedit intact on Ctrl+V.
     """
-    sock_dir = Path(tempfile.mkdtemp(prefix="dagda-shared-clip."))
+    sock_dir = Path(tempfile.mkdtemp(prefix="dagda-shared-clip.", dir=SOCK_PARENT))
     os.chmod(sock_dir, 0o700)
     sock = sock_dir / "shared-clip.sock"
     proc = None
@@ -661,7 +664,7 @@ def verify_clipboard_copy_paste(app_bin: Path, client_bin: Path, capture_dir: Pa
         assert combining_title.encode("utf-8") == b"Cafe\xcc\x81 Title"
         y1 = b1["y"] + b1["height"] * 0.5
         send_control(proc, reader, f"click {b1['x'] + 2.0:.2f} {y1:.2f}")
-        send_control(proc, reader, "key ctrl+a")
+        send_control(proc, reader, "key primary+a")
         send_control(proc, reader, f"text {combining_title}")
         wait_for_role_text(client_bin, sock, "outline.title", combining_title)
         wait_for_role_text(client_bin, sock, "canvas.title", combining_title)
@@ -673,7 +676,7 @@ def verify_clipboard_copy_paste(app_bin: Path, client_bin: Path, capture_dir: Pa
         send_control(proc, reader, "key right")
         send_control(proc, reader, "key shift+right")
         send_control(proc, reader, "key shift+right")
-        send_control(proc, reader, "key ctrl+c")
+        send_control(proc, reader, "key primary+c")
         wait_for_role_text(client_bin, sock, "outline.title", combining_title)
         wait_for_role_text(client_bin, sock, "canvas.title", combining_title)
         wait_for_role_text(client_bin, sock, "shared.status", "rev=1, undo=1, last_id=1, actions=0")
@@ -685,7 +688,7 @@ def verify_clipboard_copy_paste(app_bin: Path, client_bin: Path, capture_dir: Pa
         send_control(proc, reader, f"click {b2['x'] + b2['width'] - 10.0:.2f} {y2:.2f}")
         for _ in range(5):
             send_control(proc, reader, "key shift+left")
-        send_control(proc, reader, "key ctrl+v")
+        send_control(proc, reader, "key primary+v")
         r_out = wait_for_role_text(client_bin, sock, "outline.title", expected_pasted)
         r_can = wait_for_role_text(client_bin, sock, "canvas.title", expected_pasted)
         assert r_out["elements"][0]["text"].encode("utf-8") == b"Cafe\xcc\x81 fe\xcc\x81"
@@ -693,7 +696,7 @@ def verify_clipboard_copy_paste(app_bin: Path, client_bin: Path, capture_dir: Pa
         wait_for_role_text(client_bin, sock, "shared.status", "rev=2, undo=2, last_id=2, actions=0")
 
         # 4. One Ctrl+Z restores "Cafe\u0301 Title" in both views.
-        send_control(proc, reader, "key ctrl+z")
+        send_control(proc, reader, "key primary+z")
         wait_for_role_text(client_bin, sock, "outline.title", combining_title)
         wait_for_role_text(client_bin, sock, "canvas.title", combining_title)
         wait_for_role_text(client_bin, sock, "shared.status", "rev=3, undo=1, last_id=2, actions=0")
@@ -703,7 +706,7 @@ def verify_clipboard_copy_paste(app_bin: Path, client_bin: Path, capture_dir: Pa
         for _ in range(5):
             send_control(proc, reader, "key shift+left")
         send_control(proc, reader, r"clipboard Line1\nLine2")
-        send_control(proc, reader, "key ctrl+v")
+        send_control(proc, reader, "key primary+v")
         wait_for_role_text(client_bin, sock, "outline.title", combining_title)
         wait_for_role_text(client_bin, sock, "canvas.title", combining_title)
         wait_for_role_text(client_bin, sock, "shared.status", "rev=3, undo=1, last_id=2, actions=0")
@@ -713,7 +716,7 @@ def verify_clipboard_copy_paste(app_bin: Path, client_bin: Path, capture_dir: Pa
         wait_for_role_text(client_bin, sock, "outline.title", "Cafe\u0301 X")
         wait_for_role_text(client_bin, sock, "canvas.title", "Cafe\u0301 X")
         wait_for_role_text(client_bin, sock, "shared.status", "rev=4, undo=2, last_id=2, actions=0")
-        send_control(proc, reader, "key ctrl+z")
+        send_control(proc, reader, "key primary+z")
         wait_for_role_text(client_bin, sock, "outline.title", combining_title)
         wait_for_role_text(client_bin, sock, "shared.status", "rev=5, undo=1, last_id=2, actions=0")
 
@@ -721,7 +724,7 @@ def verify_clipboard_copy_paste(app_bin: Path, client_bin: Path, capture_dir: Pa
         send_control(proc, reader, "key end")
         send_control(proc, reader, "preedit e")
         send_control(proc, reader, "clipboard PASTE")
-        send_control(proc, reader, "key ctrl+v")
+        send_control(proc, reader, "key primary+v")
 
         clip_preedit_png = capture_dir / "07-clip-preedit-intact.png"
         deadline = time.monotonic() + 2.0
@@ -758,7 +761,7 @@ def verify_clipboard_copy_paste(app_bin: Path, client_bin: Path, capture_dir: Pa
         decomposed = "Ae\u0301B"
         assert decomposed.encode("utf-8") == b"Ae\xcc\x81B"
         send_control(proc, reader, f"click {b1['x'] + 2.0:.2f} {y1:.2f}")
-        send_control(proc, reader, "key ctrl+a")
+        send_control(proc, reader, "key primary+a")
         send_control(proc, reader, f"text {decomposed}")
         wait_for_role_text(client_bin, sock, "outline.title", decomposed)
         wait_for_role_text(client_bin, sock, "canvas.title", decomposed)
@@ -769,17 +772,17 @@ def verify_clipboard_copy_paste(app_bin: Path, client_bin: Path, capture_dir: Pa
         send_control(proc, reader, "key right")
         send_control(proc, reader, "key shift+right")
         send_control(proc, reader, "clipboard seeded")
-        send_control(proc, reader, "key ctrl+x+repeat")
+        send_control(proc, reader, "key primary+x+repeat")
         wait_for_role_text(client_bin, sock, "outline.title", decomposed)
         wait_for_role_text(client_bin, sock, "shared.status", "rev=7, undo=3, last_id=1, actions=0")
 
-        send_control(proc, reader, "key ctrl+x")
+        send_control(proc, reader, "key primary+x")
         wait_for_role_text(client_bin, sock, "outline.title", "AB")
         wait_for_role_text(client_bin, sock, "canvas.title", "AB")
         wait_for_role_text(client_bin, sock, "shared.status", "rev=8, undo=4, last_id=1, actions=0")
 
         # Undo once -> both views restore exact original bytes b"Ae\xcc\x81B".
-        send_control(proc, reader, "key ctrl+z")
+        send_control(proc, reader, "key primary+z")
         r_u1 = wait_for_role_text(client_bin, sock, "outline.title", decomposed)
         r_u2 = wait_for_role_text(client_bin, sock, "canvas.title", decomposed)
         assert r_u1["elements"][0]["text"].encode("utf-8") == b"Ae\xcc\x81B"
@@ -788,7 +791,7 @@ def verify_clipboard_copy_paste(app_bin: Path, client_bin: Path, capture_dir: Pa
 
         # Paste in view 2 -> proves clipboard holds exact bytes 65 CC 81 ("e\u0301").
         send_control(proc, reader, f"click {b2['x'] + b2['width'] - 10.0:.2f} {y2:.2f}")
-        send_control(proc, reader, "key ctrl+v")
+        send_control(proc, reader, "key primary+v")
         r_p1 = wait_for_role_text(client_bin, sock, "outline.title", "Ae\u0301Be\u0301")
         r_p2 = wait_for_role_text(client_bin, sock, "canvas.title", "Ae\u0301Be\u0301")
         assert r_p1["elements"][0]["text"].encode("utf-8") == b"Ae\xcc\x81Be\xcc\x81"
@@ -816,7 +819,7 @@ def verify_mouse_drag_selection(app_bin: Path, client_bin: Path, capture_dir: Pa
     copy and verify exact UTF-8 bytes, type over selection, undo once, verify revision
     is unchanged by selection alone, and verify clamping past both ends.
     """
-    sock_dir = Path(tempfile.mkdtemp(prefix=f"dagda-shared-drag-{req_size}."))
+    sock_dir = Path(tempfile.mkdtemp(prefix=f"dagda-shared-drag-{req_size}.", dir=SOCK_PARENT))
     os.chmod(sock_dir, 0o700)
     sock = sock_dir / "shared-drag.sock"
     proc = None
@@ -847,7 +850,7 @@ def verify_mouse_drag_selection(app_bin: Path, client_bin: Path, capture_dir: Pa
         y1 = b1["y"] + b1["height"] * 0.5
         y2 = b2["y"] + b2["height"] * 0.5
         send_control(proc, reader, f"click {b1['x'] + 2.0:.2f} {y1:.2f}")
-        send_control(proc, reader, "key ctrl+a")
+        send_control(proc, reader, "key primary+a")
         send_control(proc, reader, f"text {decomposed}")
         wait_for_role_text(client_bin, sock, "outline.title", decomposed)
         wait_for_role_text(client_bin, sock, "canvas.title", decomposed)
@@ -871,14 +874,14 @@ def verify_mouse_drag_selection(app_bin: Path, client_bin: Path, capture_dir: Pa
         wait_for_role_text(client_bin, sock, "shared.status", "rev=1, undo=1, last_id=1, actions=0")
 
         # Copy LTR selection, paste at end of view 2 to verify exact bytes b"e\xcc\x81".
-        send_control(proc, reader, "key ctrl+c")
+        send_control(proc, reader, "key primary+c")
         wait_for_role_text(client_bin, sock, "shared.status", "rev=1, undo=1, last_id=1, actions=0")
         send_control(proc, reader, f"click {b2['x'] + b2['width'] - 10.0:.2f} {y2:.2f}")
-        send_control(proc, reader, "key ctrl+v")
+        send_control(proc, reader, "key primary+v")
         r_ltr = wait_for_role_text(client_bin, sock, "outline.title", "Ae\u0301Be\u0301")
         assert r_ltr["elements"][0]["text"].encode("utf-8") == b"Ae\xcc\x81Be\xcc\x81"
         wait_for_role_text(client_bin, sock, "shared.status", "rev=2, undo=2, last_id=2, actions=0")
-        send_control(proc, reader, "key ctrl+z")
+        send_control(proc, reader, "key primary+z")
         wait_for_role_text(client_bin, sock, "outline.title", decomposed)
         wait_for_role_text(client_bin, sock, "shared.status", "rev=3, undo=1, last_id=2, actions=0")
 
@@ -890,7 +893,7 @@ def verify_mouse_drag_selection(app_bin: Path, client_bin: Path, capture_dir: Pa
         wait_for_role_text(client_bin, sock, "shared.status", "rev=3, undo=1, last_id=2, actions=0")
 
         send_control(proc, reader, "clipboard cleared")
-        send_control(proc, reader, "key ctrl+c")
+        send_control(proc, reader, "key primary+c")
         wait_for_role_text(client_bin, sock, "shared.status", "rev=3, undo=1, last_id=2, actions=0")
 
         # Type "X" over the RTL selection -> replaces exact "e\u0301" -> "AXB"; undo restores "Ae\u0301B".
@@ -898,17 +901,17 @@ def verify_mouse_drag_selection(app_bin: Path, client_bin: Path, capture_dir: Pa
         wait_for_role_text(client_bin, sock, "outline.title", "AXB")
         wait_for_role_text(client_bin, sock, "canvas.title", "AXB")
         wait_for_role_text(client_bin, sock, "shared.status", "rev=4, undo=2, last_id=1, actions=0")
-        send_control(proc, reader, "key ctrl+z")
+        send_control(proc, reader, "key primary+z")
         wait_for_role_text(client_bin, sock, "outline.title", decomposed)
         wait_for_role_text(client_bin, sock, "canvas.title", decomposed)
         wait_for_role_text(client_bin, sock, "shared.status", "rev=5, undo=1, last_id=1, actions=0")
 
         # Verify RTL copy also placed exact bytes b"e\xcc\x81" on the clipboard.
         send_control(proc, reader, f"click {b2['x'] + b2['width'] - 10.0:.2f} {y2:.2f}")
-        send_control(proc, reader, "key ctrl+v")
+        send_control(proc, reader, "key primary+v")
         r_rtl = wait_for_role_text(client_bin, sock, "canvas.title", "Ae\u0301Be\u0301")
         assert r_rtl["elements"][0]["text"].encode("utf-8") == b"Ae\xcc\x81Be\xcc\x81"
-        send_control(proc, reader, "key ctrl+z")
+        send_control(proc, reader, "key primary+z")
         wait_for_role_text(client_bin, sock, "outline.title", decomposed)
 
         # 3. Drag past both ends clamps to [0, len(text)] -> typing "Z" replaces entire title.
@@ -918,7 +921,7 @@ def verify_mouse_drag_selection(app_bin: Path, client_bin: Path, capture_dir: Pa
         send_control(proc, reader, "text Z")
         wait_for_role_text(client_bin, sock, "outline.title", "Z")
         wait_for_role_text(client_bin, sock, "canvas.title", "Z")
-        send_control(proc, reader, "key ctrl+z")
+        send_control(proc, reader, "key primary+z")
         wait_for_role_text(client_bin, sock, "outline.title", decomposed)
 
         print(
@@ -943,7 +946,7 @@ def verify_shift_click_selection(app_bin: Path, client_bin: Path, capture_dir: P
     and undo depth stay untouched by selection alone, and verify cross-field click
     during active preedit leaves composition intact.
     """
-    sock_dir = Path(tempfile.mkdtemp(prefix="dagda-shared-shift."))
+    sock_dir = Path(tempfile.mkdtemp(prefix="dagda-shared-shift.", dir=SOCK_PARENT))
     os.chmod(sock_dir, 0o700)
     sock = sock_dir / "shared-shift.sock"
     proc = None
@@ -972,7 +975,7 @@ def verify_shift_click_selection(app_bin: Path, client_bin: Path, capture_dir: P
         y1 = b1["y"] + b1["height"] * 0.5
         y2 = b2["y"] + b2["height"] * 0.5
         send_control(proc, reader, f"click {b1['x'] + 2.0:.2f} {y1:.2f}")
-        send_control(proc, reader, "key ctrl+a")
+        send_control(proc, reader, "key primary+a")
         send_control(proc, reader, f"text {decomposed}")
         wait_for_role_text(client_bin, sock, "outline.title", decomposed)
         wait_for_role_text(client_bin, sock, "canvas.title", decomposed)
@@ -996,14 +999,14 @@ def verify_shift_click_selection(app_bin: Path, client_bin: Path, capture_dir: P
         wait_for_role_text(client_bin, sock, "shared.status", "rev=1, undo=1, last_id=1, actions=0")
 
         # Copy forward selection and paste at end of canvas.title -> exact bytes b"e\xcc\x81".
-        send_control(proc, reader, "key ctrl+c")
+        send_control(proc, reader, "key primary+c")
         wait_for_role_text(client_bin, sock, "shared.status", "rev=1, undo=1, last_id=1, actions=0")
         send_control(proc, reader, f"click {b2['x'] + b2['width'] - 10.0:.2f} {y2:.2f}")
-        send_control(proc, reader, "key ctrl+v")
+        send_control(proc, reader, "key primary+v")
         r_fwd = wait_for_role_text(client_bin, sock, "outline.title", "Ae\u0301BCe\u0301")
         assert r_fwd["elements"][0]["text"].encode("utf-8") == b"Ae\xcc\x81BCe\xcc\x81"
         wait_for_role_text(client_bin, sock, "shared.status", "rev=2, undo=2, last_id=2, actions=0")
-        send_control(proc, reader, "key ctrl+z")
+        send_control(proc, reader, "key primary+z")
         wait_for_role_text(client_bin, sock, "outline.title", decomposed)
         wait_for_role_text(client_bin, sock, "shared.status", "rev=3, undo=1, last_id=2, actions=0")
 
@@ -1016,7 +1019,7 @@ def verify_shift_click_selection(app_bin: Path, client_bin: Path, capture_dir: P
         wait_for_role_text(client_bin, sock, "shared.status", "rev=3, undo=1, last_id=2, actions=0")
 
         send_control(proc, reader, "clipboard cleared")
-        send_control(proc, reader, "key ctrl+c")
+        send_control(proc, reader, "key primary+c")
         wait_for_role_text(client_bin, sock, "shared.status", "rev=3, undo=1, last_id=2, actions=0")
 
         # Replace reversed selection with "X" -> "AXBC", then undo once -> restores "Ae\u0301BC".
@@ -1024,17 +1027,17 @@ def verify_shift_click_selection(app_bin: Path, client_bin: Path, capture_dir: P
         wait_for_role_text(client_bin, sock, "outline.title", "AXBC")
         wait_for_role_text(client_bin, sock, "canvas.title", "AXBC")
         wait_for_role_text(client_bin, sock, "shared.status", "rev=4, undo=2, last_id=1, actions=0")
-        send_control(proc, reader, "key ctrl+z")
+        send_control(proc, reader, "key primary+z")
         wait_for_role_text(client_bin, sock, "outline.title", decomposed)
         wait_for_role_text(client_bin, sock, "canvas.title", decomposed)
         wait_for_role_text(client_bin, sock, "shared.status", "rev=5, undo=1, last_id=1, actions=0")
 
         # Verify copied reversed selection also held exact bytes b"e\xcc\x81".
         send_control(proc, reader, f"click {b2['x'] + b2['width'] - 10.0:.2f} {y2:.2f}")
-        send_control(proc, reader, "key ctrl+v")
+        send_control(proc, reader, "key primary+v")
         r_rev = wait_for_role_text(client_bin, sock, "canvas.title", "Ae\u0301BCe\u0301")
         assert r_rev["elements"][0]["text"].encode("utf-8") == b"Ae\xcc\x81BCe\xcc\x81"
-        send_control(proc, reader, "key ctrl+z")
+        send_control(proc, reader, "key primary+z")
         wait_for_role_text(client_bin, sock, "outline.title", decomposed)
         wait_for_role_text(client_bin, sock, "shared.status", "rev=7, undo=1, last_id=2, actions=0")
 
@@ -1091,7 +1094,7 @@ def verify_horizontal_scroll(app_bin: Path, client_bin: Path, capture_dir: Path,
     inserts at the exact UTF-8 byte boundary, and IME composition near the right
     edge keeps the painted caret and SDL_GetTextInputArea candidate anchor aligned.
     """
-    sock_dir = Path(tempfile.mkdtemp(prefix=f"dagda-shared-scroll-{req_size}."))
+    sock_dir = Path(tempfile.mkdtemp(prefix=f"dagda-shared-scroll-{req_size}.", dir=SOCK_PARENT))
     os.chmod(sock_dir, 0o700)
     sock = sock_dir / "shared-scroll.sock"
     proc = None
@@ -1124,7 +1127,7 @@ def verify_horizontal_scroll(app_bin: Path, client_bin: Path, capture_dir: Path,
         long_title = "0123456789 Long Narrow Editable Title With Many Words Before Cafe\u0301X"
         assert long_title.encode("utf-8").endswith(b"Cafe\xcc\x81X")
         send_control(proc, reader, f"click {b1['x'] + 2.0:.2f} {y1:.2f}")
-        send_control(proc, reader, "key ctrl+a")
+        send_control(proc, reader, "key primary+a")
         send_control(proc, reader, f"text {long_title}")
         wait_for_role_text(client_bin, sock, "outline.title", long_title)
         wait_for_role_text(client_bin, sock, "canvas.title", long_title)
@@ -1205,7 +1208,7 @@ def verify_horizontal_scroll(app_bin: Path, client_bin: Path, capture_dir: Path,
         assert pre2_bg == 0 and amber2_w == 0, (pre2_bg, amber2_w)
 
         send_control(proc, reader, "key escape")
-        send_control(proc, reader, "key ctrl+z")
+        send_control(proc, reader, "key primary+z")
         wait_for_role_text(client_bin, sock, "outline.title", long_title)
 
         print(
