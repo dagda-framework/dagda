@@ -324,6 +324,10 @@ app) to a new key `K2` without shipping a new app binary first (#372):
          mutate `update-keys.json` or retire any existing keys. This prevents a
          developer or test build sharing the same `app_id` on a machine with
          release state from retiring the production signing key.
+         Because an isolated build writes no state, it cannot follow a later
+         rotation: a `next_key` it sees is never staged, so it is refused
+         after the next cutover (#389). Set `allow_key_recovery` in a build
+         meant to take over from a stale chain.
        - With `Config.allow_key_recovery = true`, a fresh unrelated
          `K_recovery` supersedes the compromised chain on disk, trusts only
          `K_recovery`, and retires the previous chain's keys (never retiring
