@@ -890,6 +890,15 @@ jobs:
           done
           SDL_VIDEODRIVER=dummy ./scripts/odin.sh test dagda/sdlhost -collection:dagda=. -o:speed -define:DAGDA_TEXT_MEASURE_BENCH=true -define:ODIN_TEST_NAMES=sdlhost.test_text_measure_benchmark_1000_wrapped_rows
 
+      - name: Run the notifications, badge and attention acceptance test (#348)
+        timeout-minutes: 5
+        env:
+          SDL_AUDIODRIVER: dummy
+        run: |
+          for backend in dummy offscreen; do
+            SDL_VIDEODRIVER="$backend" python3 examples/notifications/tests/e2e_notifications.py
+          done
+
       - name: Run the editing focus restore acceptance test
         env:
           SDL_VIDEODRIVER: dummy
