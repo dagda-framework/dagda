@@ -150,8 +150,14 @@ def shape_with_dagda(font_path: str, repo_root: Path) -> tuple[int, dict[str, di
             if odin_env:
                 cmd = [odin_env] + odin_args
             else:
+                # `pwsh -File` would bind "-collection:..." to a script parameter,
+                # so call the script from -Command with every argument quoted.
                 pwsh = shutil.which("pwsh") or "powershell"
-                cmd = [pwsh, "-NoProfile", "-File", str(ROOT / "scripts" / "odin.ps1")] + odin_args
+                def ps_quote(s: str) -> str:
+                    return "'" + s.replace("'", "''") + "'"
+                script = str(ROOT / "scripts" / "odin.ps1")
+                command = "& " + " ".join(ps_quote(a) for a in [script] + odin_args) + "; exit $LASTEXITCODE"
+                cmd = [pwsh, "-NoProfile", "-Command", command]
         else:
             cmd = [str(ROOT / "scripts" / "odin.sh")] + odin_args
 
