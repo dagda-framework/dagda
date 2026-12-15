@@ -264,6 +264,7 @@ hint_now :: proc() -> (value: string, ok: bool) {
 @(test)
 test_close_request_preserves_quit_hint :: proc(t: ^testing.T) {
 	sync.mutex_guard(&sdl_test_mu)
+	if !sdl_test_expect_quit(t) { return }
 
 	// An environment value is set in the process environment, as a shell
 	// would, and in SDL's copy of it.
@@ -318,6 +319,7 @@ test_close_request_preserves_quit_hint :: proc(t: ^testing.T) {
 @(test)
 test_close_request_keeps_caller_override_priority :: proc(t: ^testing.T) {
 	sync.mutex_guard(&sdl_test_mu)
+	if !sdl_test_expect_quit(t) { return }
 	hint :: sdl.HINT_QUIT_ON_LAST_WINDOW_CLOSE
 	env_guard := quit_env_isolate()
 	defer quit_env_restore(&env_guard)
