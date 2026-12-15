@@ -20,6 +20,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[3]
 Window = runpy.run_path(str(ROOT / "examples/label-style/tests/e2e_label_style.py"))["Window"]
+decode_png_rgb = runpy.run_path(str(ROOT / "examples/shared-text/tests/e2e_shared_text.py"))["decode_png_rgb"]
 SHEET = (26, 31, 42)
 STROKE = {
     "rect": (250, 240, 200), "radius": (255, 120, 120), "frame": (120, 220, 255),
@@ -125,6 +126,68 @@ def exercise(window, client, scale):
     expect(478, 60, (60, 30, 90))
     expect(445, 21, STROKE["clip"])
     check_axis_lines(shot, scale)
+    check_axis_line_driver(window, client, scale, tmp_dir=window.tmp)
+
+
+def check_axis_line_driver(window, client, scale, tmp_dir):
+    """Driver tree, capture and hit-test for level and upright lines (#335)."""
+    s = scale
+
+    def client_json(*args):
+        proc = subprocess.run([str(client), str(window.sock), *args],
+                              capture_output=True, text=True, timeout=10, check=True)
+        res = json.loads(proc.stdout)
+        assert res.get("ok") is True, (args, res)
+        return res
+
+    # tree reports stroked drawn/drawn_pixels for 11..14 while keeping
+    # declared bounds and leaving other elements (including sloped line 6) unchanged.
+    tree = client_json("tree")
+    by_id = {e["id"]: e for e in tree["elements"]}
+    assert by_id[6]["drawn"] == {"x": 200 * s, "y": 130 * s, "width": 170 * s, "height": 70 * s}, by_id[6]
+    assert by_id[3]["drawn"] == {"x": 400 * s, "y": 20 * s, "width": 80 * s, "height": 84 * s}, by_id[3]
+
+    cases = (
+        # id, name, centre, miss_pt, drawn_logical, solid
+        (11, "level", (230 * s, 230 * s), (230 * s, 224 * s),
+         {"x": 180 * s, "y": 228 * s, "width": 100 * s, "height": 4 * s}, True),
+        (12, "level_dashed", (230 * s, 270 * s), (230 * s, 276 * s),
+         {"x": 180 * s, "y": (270 - 1.5) * s, "width": 100 * s, "height": 3 * s}, False),
+        (13, "upright", (400 * s, 155 * s), (394 * s, 155 * s),
+         {"x": 398 * s, "y": 115 * s, "width": 4 * s, "height": 80 * s}, True),
+        (14, "upright_dashed", (440 * s, 155 * s), (434 * s, 155 * s),
+         {"x": (440 - 1.5) * s, "y": 115 * s, "width": 3 * s, "height": 80 * s}, False),
+    )
+    for eid, name, (cx, cy), (mx, my), want_drawn, solid in cases:
+        el = by_id[eid]
+        assert el["drawn"] == want_drawn, (eid, s, el["drawn"], want_drawn)
+        want_px = {
+            "x": math.floor(want_drawn["x"]),
+            "y": math.floor(want_drawn["y"]),
+            "width": math.ceil(want_drawn["x"] + want_drawn["width"]) - math.floor(want_drawn["x"]),
+            "height": math.ceil(want_drawn["y"] + want_drawn["height"]) - math.floor(want_drawn["y"]),
+        }
+        assert el["drawn_pixels"] == want_px, (eid, s, el["drawn_pixels"], want_px)
+
+        # hit-test on centre returns eid; just outside misses.
+        ht = client_json("hit-test", str(cx), str(cy))
+        assert ht["id"] == eid, (eid, s, ht)
+        ht_miss = client_json("hit-test", str(mx), str(my))
+        assert ht_miss["id"] is None, (eid, s, ht_miss)
+
+        # capture <id> returns the line's stroke band PNG.
+        out_png = tmp_dir / f"cap-{eid}-{s}x.png"
+        cap = client_json("capture", str(eid), "--out", str(out_png))
+        assert cap["rect"] == want_drawn, (eid, s, cap)
+        assert cap["rect_pixels"] == want_px, (eid, s, cap)
+        w, h, px = decode_png_rgb(out_png)
+        assert (w, h) == (want_px["width"], want_px["height"]), (eid, s, (w, h), want_px)
+        color = STROKE[name]
+        pixels = [tuple(px[i:i + 3]) for i in range(0, len(px), 3)]
+        if solid:
+            assert all(p == color for p in pixels), (eid, s, "non-stroke pixel in solid capture")
+        else:
+            assert color in pixels and SHEET in pixels, (eid, s, "dashed capture missing stroke or gap")
 
 
 def band(centre, width, scale):
@@ -226,6 +289,17 @@ def main():
                 exercise(win, client, scale)
             finally:
                 win.close()
+        # Headless --tree reports the same stroked drawn bounds for 11..14 and
+        # leaves non-axis elements (1..10, including sloped line 6) unchanged.
+        tree_path = tmp / "tree.json"
+        subprocess.run([str(binary), "--tree", str(tree_path)], env=env, check=True)
+        tree = json.loads(tree_path.read_text())
+        by_id = {e["id"]: e for e in tree["elements"]}
+        assert by_id[6]["drawn"] == {"x": 200, "y": 130, "width": 170, "height": 70}, by_id[6]
+        assert by_id[11]["drawn"] == {"x": 180, "y": 228, "width": 100, "height": 4}, by_id[11]
+        assert by_id[11]["drawn_pixels"] == {"x": 180, "y": 228, "width": 100, "height": 4}, by_id[11]
+        assert by_id[13]["drawn"] == {"x": 398, "y": 115, "width": 4, "height": 80}, by_id[13]
+        assert by_id[13]["drawn_pixels"] == {"x": 398, "y": 115, "width": 4, "height": 80}, by_id[13]
     print("dashed strokes: all pixel/driver checks passed")
     return 0
 

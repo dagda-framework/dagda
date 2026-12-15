@@ -48,6 +48,69 @@ before and after the upgrade: both are byte-identical. Run your app with
 `DAGDA_DAMAGE_CHECK=1` to confirm every partial repaint matches a full repaint
 pixel for pixel.
 
+## v0.18.0: driver bounds, capture and hit-test for level and upright `.Line` elements (#335)
+
+### What changed
+
+Since #320, a `.Line` with zero-height (level) or zero-width (upright) bounds
+paints its stroke band, but the driver still saw its zero-size bounds. One
+field was appended at the end of `dagda.Frame` and one internal field at the
+end of `sdlhost.Host`:
+
+```odin
+// before
+dagda.Frame :: struct { /* ..., */ text_links: []Resolved_Text_Link, inline_images: []Resolved_Inline_Image }
+sdlhost.Host :: struct { /* ..., */ inline_text: Inline_Text_State, native_menu: Native_Menu_State }
+// after
+dagda.Line_Extent :: struct { id: Object_Id, half_across: f32 }
+dagda.Frame :: struct { /* ..., */ text_links: []Resolved_Text_Link, inline_images: []Resolved_Inline_Image, line_extents: []Line_Extent }
+sdlhost.Host :: struct { /* ..., */ inline_text: Inline_Text_State, native_menu: Native_Menu_State, line_extents: [dynamic]dagda.Line_Extent }
+```
+
+For a level or upright `.Line` whose first transitioned `Graphic` paints a
+visible stroke (`stroke.a > 0`, positive finite `stroke_width`), the host
+records its logical stroke half-width in `Frame.line_extents` and widens the
+zero axis of its current bounds at query time:
+
+- `tree` (and `--tree`) now report non-null `drawn` and `drawn_pixels` covering
+  the stroked box (clipped as usual by the canvas, zoom region, scroll
+  container and window), instead of `null`;
+- `capture <id>` returns the line's stroke band PNG instead of `Not_Drawn`;
+- `hit-test` (and `dagda.hit_test`) hits the stroked box (respecting rotation
+  and clips) instead of never matching the line;
+- real pointer input changes too: `dagda.hit_test` drives clicks, hover,
+  tooltips, drop targets and dropdown presses, so the stroke band of a level or
+  upright `.Line` drawn after another element now takes those events instead of
+  the element underneath. A decorative line should not overlap clickable
+  elements, or should be drawn before them;
+- a level or upright line with opacity 0 (fixed, or mid-fade) reports `drawn`
+  as null and is not hit, because it paints nothing;
+- `bounds` and `canvas_bounds` in `inspect` / `tree`, and the painted pixels,
+  are unchanged.
+
+Lines with non-zero width and height, unstroked lines, and all other elements
+keep their exact previous reports. Apps without level or upright `.Line`
+elements allocate nothing; one pass over elements per rebuild when
+`App.graphics` is set.
+
+### Fix
+
+Named-field `dagda.Frame` literals compile unchanged. Any positional
+`dagda.Frame` or `sdlhost.Host` literal must name its fields or append a
+trailing `nil` / `{}`. Any test or script that previously asserted
+`"drawn":null` or `Not_Drawn` for a stroked zero-height or zero-width `.Line`
+should expect its stroked box instead.
+
+### Check
+
+Build with the pinned compiler and run:
+
+```sh
+SDL_VIDEODRIVER=dummy ./scripts/odin.sh test dagda -collection:dagda=.
+SDL_VIDEODRIVER=dummy ./scripts/odin.sh test dagda/driver -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
+SDL_VIDEODRIVER=dummy python3 examples/dashed-strokes/tests/e2e_dashed_strokes.py
+```
+
 ## v0.18.0: the macOS system menu bar and `App.menu_bar`
 
 ### What changed
@@ -152,6 +215,7 @@ larger than 64 megapixels can raise or disable the limit via
 ### Check
 
 Build with `./scripts/odin.sh` and run `python3 examples/image-formats/tests/e2e_image_formats.py`.
+
 ## v0.18.0: native display density by default
 
 Before v0.18.0, a window requested SDL's high-density backing buffer only

@@ -508,6 +508,9 @@ transition_advance :: proc(h: ^Host, dt_ms: f32) -> bool {
 		}
 		h.transitions.active_count = 0
 		transition_apply_to_frame(h)
+		if len(h.app.graphics) > 0 {
+			_ = host_resolve_line_extents(h)
+		}
 		h.needs_redraw = true
 		return true
 	}
@@ -639,6 +642,9 @@ transition_advance :: proc(h: ^Host, dt_ms: f32) -> bool {
 	h.transitions.active_count = active
 	if moved {
 		transition_apply_to_frame(h)
+		if len(h.app.graphics) > 0 {
+			_ = host_resolve_line_extents(h)
+		}
 		h.needs_redraw = true
 	}
 	return moved
