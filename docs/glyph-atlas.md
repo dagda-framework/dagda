@@ -14,7 +14,8 @@ output pixels and uses nearest sampling.
 
 The font keeps eight warm atlas pages. It recycles the least recently used
 page outside the current frame when a shelf fills. If all pages are in use,
-the working set grows. The host trims unused surplus pages after drawing. Each cached glyph records its page generation.
+the working set grows. The host trims unused surplus pages after drawing.
+Each cached glyph records its page generation.
 Visible glyphs repopulate evicted pages from their cached bitmap. Ordinary
 text submits coverage quads in painter order across colour and background
 changes. On Apple-family GPUs with an 8-bit unorm target, Metal reads the destination attachment in tile memory. Desktop
@@ -71,15 +72,26 @@ and number of alpha quads after each frame.
 
 | Scene | Renderer | Density | Median ms, before → after | p95 ms, before → after | Reads/frame, before → after |
 | --- | --- | ---: | ---: | ---: | ---: |
-| 2,000 labels | Metal | 1× | 33.51 → 8.31 | 34.35 → 9.45 | 0 → 0 |
-| 2,000 labels | Metal | 2× | 33.46 → 8.16 | 34.44 → 9.42 | 0 → 0 |
-| 2,000 labels | Software | 1× | 15.45 → 8.29 | 16.74 → 9.30 | 0 → 0 |
-| 2,000 labels | Software | 2× | 37.15 → 8.51 | 37.72 → 9.44 | 0 → 0 |
-| 200 emoji | Metal | 1× | 61.09 → 8.43 | 61.91 → 12.33 | 200 → 1 |
-| 200 emoji | Metal | 2× | 43.02 → 8.18 | 52.38 → 11.93 | 200 → 1 |
-| 200 emoji | Software | 1× | 7.94 → 7.84 | 9.41 → 9.37 | 200 → 1 |
-| 200 emoji | Software | 2× | 8.29 → 8.07 | 8.60 → 9.55 | 200 → 1 |
-| Mixed gallery | Metal | 1× | 8.43 → 8.42 | 12.48 → 12.07 | 2 → 2 |
-| Mixed gallery | Metal | 2× | 8.53 → 8.41 | 12.22 → 13.07 | 2 → 2 |
-| Mixed gallery | Software | 1× | 8.45 → 8.63 | 9.37 → 9.16 | 2 → 2 |
-| Mixed gallery | Software | 2× | 7.91 → 8.19 | 9.34 → 9.35 | 2 → 2 |
+| 2,000 labels | Metal | 1× | 33.84 → 8.08 | 51.91 → 9.58 | 0 → 0 |
+| 2,000 labels | Metal | 2× | 35.64 → 8.21 | 53.39 → 9.65 | 0 → 0 |
+| 2,000 labels | Software | 1× | 15.37 → 8.19 | 15.46 → 9.39 | 0 → 0 |
+| 2,000 labels | Software | 2× | 36.77 → 8.51 | 37.56 → 9.18 | 0 → 0 |
+| 200 emoji | Metal | 1× | 62.31 → 8.20 | 256.00 → 9.52 | 200 → 1 |
+| 200 emoji | Metal | 2× | 58.31 → 8.38 | 62.18 → 9.63 | 200 → 1 |
+| 200 emoji | Software | 1× | 8.68 → 8.28 | 17.39 → 10.23 | 200 → 1 |
+| 200 emoji | Software | 2× | 7.90 → 7.94 | 9.89 → 9.52 | 200 → 1 |
+| Mixed gallery | Metal | 1× | 8.45 → 8.09 | 9.24 → 9.48 | 2 → 2 |
+| Mixed gallery | Metal | 2× | 8.59 → 8.55 | 9.66 → 9.63 | 2 → 2 |
+| Mixed gallery | Software | 1× | 8.32 → 8.45 | 8.68 → 8.85 | 2 → 2 |
+| Mixed gallery | Software | 2× | 8.20 → 8.05 | 9.26 → 9.39 | 2 → 2 |
+| 10,000 labels | Metal | 1× | 208.09 → 49.20 | 283.51 → 63.55 | 0 → 0 |
+
+The CJK comparison below uses the eight-page implementation in `74ea198`
+as its baseline. The CJK benchmark used Hiragino Sans GB as the primary font. It painted all 640 distinct glyphs on an 800 × 640 point canvas. On the first 2× frame the reviewed implementation created 26 pages and evicted 18. It then replaced 25 pages on every measured frame. The new implementation created 26 alpha pages on the first frame (1.625 MiB of CPU atlas pixels) and kept them throughout measurement. Both versions made zero renderer reads. The measured wall times include presentation. Removing the churn produced little change in those frame times.
+
+| Renderer | Density | Warm resident pages, before → after | Creates and evictions per warm frame, before → after | Median ms, before → after | p95 ms, before → after |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Metal | 1× | 7 → 7 | 0/0 → 0/0 | 8.19 → 8.47 | 9.24 → 9.46 |
+| Metal | 2× | 8 → 26 | 25/25 → 0/0 | 8.22 → 8.34 | 9.44 → 9.40 |
+| Software | 1× | 7 → 7 | 0/0 → 0/0 | 8.40 → 8.20 | 9.15 → 9.53 |
+| Software | 2× | 8 → 26 | 25/25 → 0/0 | 8.34 → 8.23 | 9.11 → 9.04 |
