@@ -1056,7 +1056,10 @@ test_state_dir_sanitizes_app_id :: proc(t: ^testing.T) {
 
 	cfg := Config{app_id = "dev.dagda.Updates", state_dir = "/tmp/custom-state"}
 	p, p_ok := key_state_path(cfg, context.temp_allocator)
-	testing.expect(t, p_ok && filepath.base(p) == KEY_STATE_FILE && strings.has_prefix(p, "/tmp/custom-state"))
+	// filepath.join normalises separators (backslashes on Windows), so compare
+	// against the same join rather than a literal POSIX prefix.
+	want, _ := filepath.join({cfg.state_dir, KEY_STATE_FILE}, context.temp_allocator)
+	testing.expectf(t, p_ok && p == want, "key_state_path = %q, want %q", p, want)
 }
 
 @(test)
