@@ -90,6 +90,7 @@ skin := dagda.Surface{
 | `.Fit` | the image at its aspect ratio, centred; the rest shows the colour |
 | `.Tile` | the image repeated at its natural size, from the top-left |
 | `.Nine_Slice` | corners at natural size, edges stretched along one axis, the centre stretched (or tiled with `slice_tile_center = true`) |
+| `.Cover` | the image at its aspect ratio, covering the box, centred and cropped (#343; for avatars, see [Smooth images](smooth-images.md#avatars)) |
 
 The values and meanings are those of `Graphic.image_fit`. The natural
 size is the image's pixels divided by `Image_Source.scale`, so an @2x

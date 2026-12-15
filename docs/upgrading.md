@@ -4,6 +4,39 @@ Changes between releases that can stop an existing app from compiling or
 change what it receives. Each section says what changed, how to fix your
 code and how to check the fix.
 
+## v0.18.0: smooth images, asynchronous decode and `Cover` (#343)
+
+### What changed
+
+[Smooth images](smooth-images.md) (#343) append fields and one enum value
+at the end; existing values keep their order and meaning, and an app that
+sets none of the new options paints exactly as before (verified
+byte-identical `--snap` PNG and `--tree` JSON for `counter`, `surfaces`,
+`shapes`, `image-fills` and the controls gallery):
+
+```odin
+// Image_Source: before
+{id, format, width, height, bytes, scale}
+// Image_Source: after
+{id, format, width, height, bytes, scale,
+ sampling: Image_Sampling, async: bool, placeholder: dagda.Color,
+ max_width, max_height: int}
+// dagda.Image_Fit and Graphic.image_fit: before
+enum {Stretch, Fit, Tile, Nine_Slice}
+// after
+enum {Stretch, Fit, Tile, Nine_Slice, Cover}
+// sdlhost.App: two fields at the end
+on_image: proc(user_data: rawptr, id: u64, width, height: int, ok: bool),
+image_cache_max_bytes: i64,
+```
+
+The zero values are nearest sampling, synchronous decode, no placeholder,
+no decode-time bound, no callback and the default cache cap
+(`IMAGE_CACHE_DEFAULT_MAX_BYTES`, 256 MiB). The cap applies to every
+decoded image; an app whose images together stay under 256 MiB never
+sees an eviction. `image_fit_name(.Cover)` is `"cover"` in driver
+surface reports.
+
 ## v0.18.0: URL scheme handling and single-instance apps on `App` and `Multi_App`
 
 ### What changed

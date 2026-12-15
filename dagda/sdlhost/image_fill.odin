@@ -5,7 +5,8 @@ import "core:math"
 import "dagda:dagda"
 import sdl "vendor:sdl3"
 
-// Tile and nine-slice image fills (#311).
+// Tile and nine-slice image fills (#311), and every fill of a smooth or
+// pending image (#343, image_smooth.odin).
 //
 // The whole filled area is rasterized on the CPU into one RGBA32 texture,
 // as gradients do (#264), and blitted 1:1 with NEAREST. There is no quad
@@ -121,6 +122,7 @@ Image_Fill_Map :: struct {
 	axis_x, axis_y: Slice_Axis,
 	fit_x, fit_y:   f32, // Fit: top-left of the fitted image, in points
 	tile_center:    bool,
+	level:          Smooth_Level, // #343: the mip level a smooth image samples
 }
 
 image_fill_map :: proc(
@@ -139,10 +141,12 @@ image_fill_map :: proc(
 	case .Stretch:
 		m.axis_x = slice_axis(ew_pt, item.width, 0, 0, scale)
 		m.axis_y = slice_axis(eh_pt, item.height, 0, 0, scale)
-	case .Fit:
+	case .Fit, .Cover:
+		// Fit is the largest box of the image's aspect ratio inside the
+		// element; Cover (#343) the smallest that covers it, cropped.
 		k: f32 = 0
 		if nat_w > 0 && nat_h > 0 {
-			k = min(ew_pt / nat_w, eh_pt / nat_h)
+			k = fit == .Cover ? max(ew_pt / nat_w, eh_pt / nat_h) : min(ew_pt / nat_w, eh_pt / nat_h)
 		}
 		fw := nat_w * k
 		fh := nat_h * k
@@ -181,6 +185,9 @@ image_fill_map_offset :: proc(m: Image_Fill_Map, item: Cached_Image, x_pt, y_pt:
 		}
 		src_x, _ = slice_axis_src(m.axis_x, fx, false)
 		src_y, _ = slice_axis_src(m.axis_y, fy, false)
+	case .Cover:
+		src_x, _ = slice_axis_src(m.axis_x, x_pt - m.fit_x, false)
+		src_y, _ = slice_axis_src(m.axis_y, y_pt - m.fit_y, false)
 	}
 	ix := image_fill_sample_index(src_x, item.width)
 	iy := image_fill_sample_index(src_y, item.height)
@@ -199,8 +206,16 @@ rasterize_image_fill :: proc(
 	if item.width <= 0 || item.height <= 0 || len(item.pixels) < item.width * item.height * 4 { return }
 	if !(sx_eff > 0) || !(sy_eff > 0) { return }
 	fit := dagda.Image_Fit(int(g.image_fit))
-	if fit != .Tile && fit != .Nine_Slice { return }
-	m := image_fill_map(item, fit, g.slice_left, g.slice_top, g.slice_right, g.slice_bottom,
+	// Stretch, Fit and Cover reach the CPU only for smooth or pending
+	// images (#343); nearest Stretch and Fit keep the texture path.
+	if fit != .Tile && fit != .Nine_Slice && !item.smooth && !item.pending && fit != .Cover { return }
+	sl, st, sr, sb := g.slice_left, g.slice_top, g.slice_right, g.slice_bottom
+	if item.pending {
+		// A placeholder fills the whole box, whatever the fit.
+		fit = .Stretch
+		sl, st, sr, sb = 0, 0, 0, 0
+	}
+	m := image_fill_map(item, fit, sl, st, sr, sb,
 		g.slice_tile_center, bounds.w / sx_eff, bounds.h / sy_eff)
 
 	cx := bounds.x + bounds.w * 0.5
@@ -227,13 +242,23 @@ rasterize_image_fill :: proc(
 				inset := corner_inset(local_y, bounds.h, rx, ry)
 				if local_x < inset || local_x >= bounds.w - inset { continue }
 			}
-			src_off, has_src := image_fill_map_offset(m, item, local_x / sx_eff, local_y / sy_eff)
-			if !has_src { continue }
 			off := row_off + col * 4
-			dst[off + 0] = item.pixels[src_off + 0]
-			dst[off + 1] = item.pixels[src_off + 1]
-			dst[off + 2] = item.pixels[src_off + 2]
-			a := item.pixels[src_off + 3]
+			a: u8
+			if item.smooth {
+				c, has_src := image_fill_map_smooth(&m, item, local_x / sx_eff, local_y / sy_eff, sx_eff, sy_eff)
+				if !has_src { continue }
+				dst[off + 0] = c[0]
+				dst[off + 1] = c[1]
+				dst[off + 2] = c[2]
+				a = c[3]
+			} else {
+				src_off, has_src := image_fill_map_offset(m, item, local_x / sx_eff, local_y / sy_eff)
+				if !has_src { continue }
+				dst[off + 0] = item.pixels[src_off + 0]
+				dst[off + 1] = item.pixels[src_off + 1]
+				dst[off + 2] = item.pixels[src_off + 2]
+				a = item.pixels[src_off + 3]
+			}
 			if opacity < 1 {
 				a = u8(clamp(math.round(f32(a) * clamp(opacity, 0, 1)), 0, 255))
 			}
@@ -263,6 +288,10 @@ Image_Fill_Cache_Key :: struct {
 	img_scale_bits: u32,
 	slice_bits:   [4]u32,
 	tile_center:  bool,
+	// #343: smooth sampling, and a pending image's placeholder colour.
+	smooth:       bool,
+	pending:      bool,
+	placeholder:  [4]u8,
 }
 
 @(private = "package")
@@ -345,7 +374,7 @@ draw_image_fill :: proc(h: ^Host, g: Graphic, bounds: sdl.FRect, sx, sy, canvas_
 	r := h.renderer
 	if r == nil || !(bounds.w > 0 && bounds.h > 0) || opacity <= 0 { return false }
 	item, pixels_ok := ensure_image_pixels(h, g.image_id)
-	if !pixels_ok || item.texture == nil || item.width <= 0 || item.height <= 0 { return false }
+	if !pixels_ok || !image_item_ready(item) { return false }
 	if len(item.pixels) < item.width * item.height * 4 { return false }
 
 	cs_scale := canvas_scale
@@ -397,6 +426,11 @@ draw_image_fill :: proc(h: ^Host, g: Graphic, bounds: sdl.FRect, sx, sy, canvas_
 			transmute(u32)(g.slice_bottom == 0 ? f32(0) : g.slice_bottom),
 		},
 		tile_center = g.slice_tile_center,
+		smooth = item.smooth,
+		pending = item.pending,
+	}
+	if item.pending {
+		key.placeholder = {item.pixels[0], item.pixels[1], item.pixels[2], item.pixels[3]}
 	}
 
 	h.image_fill_cache.tick += 1
