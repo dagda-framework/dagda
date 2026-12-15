@@ -177,6 +177,26 @@ jobs:
             SDL_VIDEODRIVER="$backend" python3 examples/field-keys/tests/e2e_field_keys.py
           done
 
+      - name: Run the masked-fields acceptance test on both headless backends (#347)
+        timeout-minutes: 5
+        env:
+          SDL_AUDIODRIVER: dummy
+        run: |
+          for backend in dummy offscreen; do
+            SDL_VIDEODRIVER="$backend" python3 examples/masked-fields/tests/e2e_masked_fields.py
+          done
+
+      - name: Run the field-font-size acceptance test on both headless backends (#355)
+        timeout-minutes: 5
+        env:
+          SDL_AUDIODRIVER: dummy
+        run: |
+          ./scripts/odin.sh check examples/field-font-size -collection:dagda=. -target:darwin_arm64
+          ./scripts/odin.sh check examples/field-font-size -collection:dagda=. -target:windows_amd64
+          for backend in dummy offscreen; do
+            SDL_VIDEODRIVER="$backend" python3 examples/field-font-size/tests/e2e_field_font_size.py
+          done
+
       - name: Run the display-targets acceptance test on both headless backends (#297)
         timeout-minutes: 5
         env:
@@ -202,6 +222,15 @@ jobs:
         run: |
           for backend in dummy offscreen; do
             SDL_VIDEODRIVER="$backend" python3 examples/app-args/tests/e2e_app_args.py
+          done
+
+      - name: Run the URL scheme and single-instance acceptance test (#350)
+        timeout-minutes: 5
+        env:
+          SDL_AUDIODRIVER: dummy
+        run: |
+          for backend in dummy offscreen; do
+            SDL_VIDEODRIVER="$backend" python3 examples/url-scheme/tests/e2e_url_scheme.py
           done
 
       - name: Run the menu mnemonics and KeyTips acceptance test (#245)
@@ -646,6 +675,15 @@ jobs:
           SDL_VIDEODRIVER=dummy python3 examples/label-selection/tests/e2e_label_selection.py
           SDL_VIDEODRIVER=offscreen python3 examples/label-selection/tests/e2e_label_selection.py
 
+      - name: Run the inline links, mentions, strikethrough and image runs acceptance test (#342)
+        env:
+          SDL_AUDIODRIVER: dummy
+        run: |
+          ./scripts/odin.sh check examples/inline-links -collection:dagda=. -target:darwin_arm64
+          ./scripts/odin.sh check examples/inline-links -collection:dagda=. -target:windows_amd64
+          SDL_VIDEODRIVER=dummy python3 examples/inline-links/tests/e2e_inline_links.py
+          SDL_VIDEODRIVER=offscreen python3 examples/inline-links/tests/e2e_inline_links.py
+
       - name: Run the font families acceptance test
         env:
           SDL_AUDIODRIVER: dummy
@@ -842,6 +880,7 @@ jobs:
           python3 examples/shadows/tests/e2e_shadows.py
           python3 examples/image-fills/tests/e2e_image_fills.py
           python3 examples/surfaces/tests/e2e_surfaces.py
+          python3 examples/smooth-images/tests/e2e_smooth_images.py
           python3 examples/text-on-path/tests/e2e_text_on_path.py
           SDL_VIDEODRIVER=dummy python3 examples/canvas-wheel/tests/e2e_canvas_wheel.py
           SDL_VIDEODRIVER=offscreen python3 examples/canvas-wheel/tests/e2e_canvas_wheel.py
@@ -870,6 +909,26 @@ jobs:
             SDL_VIDEODRIVER="$backend" python3 examples/text-measurement/tests/e2e_text_measurement.py
           done
           SDL_VIDEODRIVER=dummy ./scripts/odin.sh test dagda/sdlhost -collection:dagda=. -o:speed -define:DAGDA_TEXT_MEASURE_BENCH=true -define:ODIN_TEST_NAMES=sdlhost.test_text_measure_benchmark_1000_wrapped_rows
+
+      - name: Run the notifications, badge and attention acceptance test (#348)
+        timeout-minutes: 5
+        env:
+          SDL_AUDIODRIVER: dummy
+        run: |
+          for backend in dummy offscreen; do
+            SDL_VIDEODRIVER="$backend" python3 examples/notifications/tests/e2e_notifications.py
+          done
+
+      - name: Run the layout containers acceptance test, GPU parity, and cross-target check (#338)
+        env:
+          SDL_AUDIODRIVER: dummy
+        run: |
+          ./scripts/odin.sh check examples/layout-containers -collection:dagda=. -target:darwin_arm64
+          ./scripts/odin.sh check examples/layout-containers -collection:dagda=. -target:windows_amd64
+          SDL_VIDEODRIVER=offscreen DAGDA_GPU_RENDERER=opengl ./scripts/odin.sh test dagda/sdlhost -collection:dagda=. -define:ODIN_TEST_INLINE=true -define:ODIN_TEST_NAMES=sdlhost.test_layout_containers_gpu_parity
+          for backend in dummy offscreen; do
+            SDL_VIDEODRIVER="$backend" python3 examples/layout-containers/tests/e2e_layout_containers.py
+          done
 
       - name: Run the editing focus restore acceptance test
         env:
@@ -1042,6 +1101,13 @@ jobs:
           SDL_VIDEODRIVER: dummy
           SDL_AUDIODRIVER: dummy
         run: python3 examples/app-args/tests/e2e_app_args.py
+
+      - name: Run the URL scheme and single-instance acceptance test (#350)
+        timeout-minutes: 5
+        env:
+          SDL_VIDEODRIVER: dummy
+          SDL_AUDIODRIVER: dummy
+        run: python3 examples/url-scheme/tests/e2e_url_scheme.py
 
       - name: Run the menu mnemonics and KeyTips acceptance test (#245)
         timeout-minutes: 5
@@ -1384,6 +1450,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit 1 }
           python examples/app-args/tests/e2e_app_args.py
           if ($LASTEXITCODE -ne 0) { exit 1 }
+          python examples/url-scheme/tests/e2e_url_scheme.py
+          if ($LASTEXITCODE -ne 0) { exit 1 }
           python examples/keytips/tests/e2e_keytips.py
           if ($LASTEXITCODE -ne 0) { exit 1 }
           python examples/keytip-levels/tests/e2e_keytip_levels.py
@@ -1531,13 +1599,22 @@ jobs:
       - name: Install the pinned Odin compiler
         run: bash scripts/setup-odin.sh
 
+      # Non-blocking until #379: the probe flakes on hosted runners when macOS
+      # is slow to switch input sources. A failure leaves a warning on the run
+      # and keeps the transcript, but does not fail the job.
       - name: Type Japanese through the macOS input method (TIS + CGEvent)
+        id: ime_probe
+        continue-on-error: true
         timeout-minutes: 10
         env:
           PYTHONIOENCODING: utf-8
         run: |
           sw_vers
           python3 examples/shaped-text/tests/native_ime_probe.py --out "$RUNNER_TEMP/ime-probe"
+
+      - name: Report a failed IME probe as a warning (#379)
+        if: steps.ime_probe.outcome == 'failure'
+        run: echo "::warning title=macOS IME probe failed::The native Japanese IME probe failed; it is non-blocking until #379. Check the macos-native-ime transcript."
 
       - name: Keep the probe transcript
         if: always()

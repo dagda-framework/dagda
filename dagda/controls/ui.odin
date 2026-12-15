@@ -66,6 +66,10 @@ Ui :: struct {
 
 	// Registered skins and the theme inputs (#314, skin.odin).
 	skin: Skin_State,
+
+	// Masked password fields (#347).
+	masked_fields:   []dagda.Masked_Field,
+	n_masked_fields: int,
 }
 
 Capacity :: struct {
@@ -112,6 +116,7 @@ ui_init :: proc(ui: ^Ui, scheme: Scheme, scale: f32 = 1, capacity := DEFAULT_CAP
 	ui.button_styles = alloc(&ok, dagda.Button_Style_Entry, c.styles, allocator)
 	ui.toggles = alloc(&ok, dagda.Toggle_Button, c.toggles, allocator)
 	ui.edit_targets = alloc(&ok, dagda.Object_Id, c.edit_targets, allocator)
+	ui.masked_fields = alloc(&ok, dagda.Masked_Field, c.edit_targets, allocator)
 	ui.field_colors = alloc(&ok, sdlhost.Field_Editing_Colors, c.edit_targets, allocator)
 	ui.placeholders = alloc(&ok, sdlhost.Text_Placeholder, c.edit_targets, allocator)
 	ui.a11y = alloc(&ok, sdlhost.Accessibility_Node, c.elements, allocator)
@@ -140,6 +145,7 @@ ui_destroy :: proc(ui: ^Ui) {
 	delete(ui.button_styles, a)
 	delete(ui.toggles, a)
 	delete(ui.edit_targets, a)
+	delete(ui.masked_fields, a)
 	delete(ui.field_colors, a)
 	delete(ui.placeholders, a)
 	delete(ui.a11y, a)
@@ -186,6 +192,7 @@ attach :: proc(ui: ^Ui, app: ^sdlhost.App) {
 	app.button_styles = ui.button_styles
 	app.toggle_buttons = ui.toggles
 	app.editable_text_targets = ui.edit_targets
+	app.masked_fields = ui.masked_fields
 	app.field_editing_colors = ui.field_colors
 	app.text_placeholders = ui.placeholders
 	app.accessibility_nodes = ui.a11y
@@ -204,6 +211,7 @@ ui_begin :: proc(ui: ^Ui, size: dagda.Size) {
 	ui.n_elements, ui.n_graphics, ui.n_label_styles, ui.n_button_styles = 0, 0, 0, 0
 	ui.n_toggles, ui.n_edit_targets, ui.n_field_colors, ui.n_placeholders = 0, 0, 0, 0
 	ui.n_a11y, ui.n_hits, ui.n_scopes, ui.n_scope_log, ui.n_open = 0, 0, 0, 0, 0
+	ui.n_masked_fields = 0
 	ui.overflow, ui.failed = false, false
 	ui.text_side = 1 - ui.text_side
 	ui.text_used = 0
@@ -228,6 +236,7 @@ pad_tables :: proc(ui: ^Ui) {
 	for &e in ui.button_styles[ui.n_button_styles:] { e = {id = r} }
 	for &e in ui.toggles[ui.n_toggles:] { e = {id = r} }
 	for &e in ui.edit_targets[ui.n_edit_targets:] { e = r }
+	for &e in ui.masked_fields[ui.n_masked_fields:] { e = {id = r} }
 	for &e in ui.field_colors[ui.n_field_colors:] { e = {id = r} }
 	for &e in ui.placeholders[ui.n_placeholders:] { e = {id = r} }
 	for &e in ui.a11y[ui.n_a11y:] { e = {id = r} }
@@ -250,16 +259,16 @@ part_id :: proc(owner: dagda.Object_Id, part: u64) -> dagda.Object_Id {
 // Mark is the state of every table before a control starts.
 @(private = "package")
 Mark :: struct {
-	n:           [14]int,
+	n:           [15]int,
 	prev_failed: bool,
 }
 
 @(private = "package")
-counts :: proc(ui: ^Ui) -> [14]int {
+counts :: proc(ui: ^Ui) -> [15]int {
 	return {
 		ui.n_elements, ui.n_graphics, ui.n_label_styles, ui.n_button_styles, ui.n_toggles,
 		ui.n_edit_targets, ui.n_field_colors, ui.n_placeholders, ui.n_a11y, ui.n_hits,
-		ui.n_scopes, ui.n_scope_log, ui.n_open, ui.text_used,
+		ui.n_scopes, ui.n_scope_log, ui.n_open, ui.text_used, ui.n_masked_fields,
 	}
 }
 
@@ -281,7 +290,7 @@ control_end :: proc(ui: ^Ui, m: Mark) -> (ok: bool) {
 		n := m.n
 		ui.n_elements, ui.n_graphics, ui.n_label_styles, ui.n_button_styles, ui.n_toggles = n[0], n[1], n[2], n[3], n[4]
 		ui.n_edit_targets, ui.n_field_colors, ui.n_placeholders, ui.n_a11y, ui.n_hits = n[5], n[6], n[7], n[8], n[9]
-		ui.n_scopes, ui.n_scope_log, ui.n_open, ui.text_used = n[10], n[11], n[12], n[13]
+		ui.n_scopes, ui.n_scope_log, ui.n_open, ui.text_used, ui.n_masked_fields = n[10], n[11], n[12], n[13], n[14]
 		ui.overflow = true
 	}
 	ui.failed = m.prev_failed || failed

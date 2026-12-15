@@ -409,7 +409,9 @@ def phase_native(evidence, client_path, app, stock_app, step):
 
         # Selection in UTF-16 units.
         c.run("set-range", BODY, 6, 4)
-        sel = c.poll("selection café", lambda: (lambda e: e if e.get("AXSelectedText") == "café" else None)(c.element(BODY)))
+        # set-range is applied on a later frame and each attribute is read on
+        # its own, so wait until the range and the text agree in one snapshot.
+        sel = c.poll("selection café", lambda: (lambda e: e if e.get("AXSelectedText") == "café" and e.get("AXSelectedTextRange") == {"location": 6, "length": 4} else None)(c.element(BODY)))
         expect(sel["AXSelectedTextRange"] == {"location": 6, "length": 4}, f"range: {sel}")
         notes.wait_for(lambda l: "AXSelectedTextChanged" in l, 5, "AXSelectedTextChanged")
         step("native", "selection", range=sel["AXSelectedTextRange"])
@@ -426,7 +428,7 @@ def phase_native(evidence, client_path, app, stock_app, step):
         c.run("set-value", BODY, "Hi 😀 there")
         out.wait_for(lambda l: l == "COMMIT id=2 text=Hi 😀 there", 5, "astral COMMIT")
         c.run("set-range", BODY, 3, 2)
-        astral = c.poll("astral selection", lambda: (lambda e: e if e.get("AXSelectedText") == "😀" else None)(c.element(BODY)))
+        astral = c.poll("astral selection", lambda: (lambda e: e if e.get("AXSelectedText") == "😀" and e.get("AXSelectedTextRange") == {"location": 3, "length": 2} else None)(c.element(BODY)))
         expect(astral["AXNumberOfCharacters"] == 11, f"astral: {astral}")
         c.run("set-range", BODY, 4, 0)
         c.poll("caret inside a surrogate pair rounds down", lambda: c.element(BODY)["AXSelectedTextRange"] == {"location": 3, "length": 0})

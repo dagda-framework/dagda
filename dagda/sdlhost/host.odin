@@ -943,6 +943,46 @@ App :: struct {
 	// Optional borrowed system tray icon, menu and close-to-tray config (#349,
 	// tray.odin). nil leaves tray support off with zero per-frame work.
 	tray: ^Tray_Config,
+	// Optional single-instance lock and argument forwarding (#350, url_scheme.odin).
+	single_instance:    Single_Instance_Config,
+	// Optional borrowed list of URL schemes this app handles (e.g. {"myapp"}).
+	url_schemes:        []string,
+	// Optional host-thread callbacks for open-URL events and second-instance launches (#350).
+	on_open_url:        Open_URL_Handler,
+	on_second_instance: Second_Instance_Handler,
+	// Optional (#343, image_async.odin): called on the host thread when an
+	// Image_Source with async = true finishes decoding, just before the
+	// rebuild that paints it. ok is false when it could not be decoded;
+	// width and height are the decoded (possibly downscaled) pixels.
+	on_image: proc(user_data: rawptr, id: u64, width, height: int, ok: bool),
+	// Optional cap (#343) on the bytes the decoded-image cache holds.
+	// Zero means IMAGE_CACHE_DEFAULT_MAX_BYTES; negative means no cap.
+	image_cache_max_bytes: i64,
+	// Optional callback invoked on the host thread when the person (or a
+	// driver test) activates a posted system notification (#348). The host
+	// brings the window forward before calling it. Return true to request
+	// one frame rebuild.
+	on_notification: Notification_Handler,
+	// Optional borrowed table of masked password fields (#347,
+	// docs/masked-fields.md). While revealed is false, the host draws one
+	// bullet per grapheme cluster; copy and cut are disabled, paste is allowed,
+	// macOS enables secure input while focused, accessibility marks the field
+	// secure, and driver inspect/tree, traces and dagda verify never expose
+	// the plain text. Refresh entries only from the host-thread builder.
+	masked_fields: []dagda.Masked_Field,
+	// Optional borrowed table of per-field text styles for editable fields
+	// (#355, docs/field-font-size.md). Unset fields keep the default 24-point
+	// size. Refresh entries only from the host-thread builder.
+	field_styles: []dagda.Field_Style,
+	// Optional borrowed table of inline links and entities (@mentions,
+	// #channels) on Label elements (#342, see dagda.Text_Link). Keep the
+	// backing array and role strings valid until run returns and refresh only
+	// from the host-thread builder.
+	text_links: []dagda.Text_Link,
+	// Optional borrowed table of inline image runs on Label elements (#342,
+	// see dagda.Inline_Image). Keep the backing array valid until run returns
+	// and refresh only from the host-thread builder.
+	inline_images: []dagda.Inline_Image,
 	// Where the menu bar appears (#352, docs/native-menus.md). The zero value,
 	// .Drawn, draws the bar in the window on every platform, as before.
 	// .Platform (opt-in) puts App.menus in the macOS system menu bar when the
@@ -1153,6 +1193,7 @@ Host :: struct {
 	tab_stops:            [dynamic]dagda.Tab_Stop,         // backs the stops slices above
 	text_families:        [dynamic]dagda.Text_Family_Entry, // frame.text_families
 	image_cache: [dynamic]Cached_Image,
+	image_async: Image_Async, // #343 decode workers and cache order
 	// Bumped by host_sync_driver_frame: the frame or its overlay (menus,
 	// popups) changed, so accessibility adapters rescan their node list.
 	frame_gen:   u64,
@@ -1179,6 +1220,15 @@ Host :: struct {
 	label_sel:               Label_Selection_State,    // read-only label selection (#341)
 	tray:                Tray_State,
 	quit_requested:      bool,
+	single_instance:     Single_Instance_State, // #350
+	notifications: Notification_State,
+	// Resolved masked password fields (#347, backs frame.masked_fields) and
+	// macOS secure event input state.
+	masked_fields: [dynamic]dagda.Masked_Field,
+	secure_input:  Secure_Input_State,
+	// Resolved per-field styles (#355, backs frame.field_styles).
+	field_styles:  [dynamic]dagda.Field_Style,
+	inline_text:   Inline_Text_State, // inline links, entities, and image runs (#342)
 	native_menu:         Native_Menu_State, // the macOS system menu bar (#352, native_menu.odin)
 }
 
@@ -1271,6 +1321,7 @@ host_apply_composition_remap :: proc(h: ^Host, field_id: dagda.Object_Id, old_te
 }
 
 host_rebuild_frame :: proc(h: ^Host) -> bool {
+	image_async_drain(h) // #343: finished decodes, before the builder runs
 	if h.window != nil {
 		w, height: c.int
 		sdl.GetWindowSize(h.window, &w, &height)
@@ -1364,13 +1415,30 @@ host_rebuild_frame :: proc(h: ^Host) -> bool {
 	when dagda.SOURCE_LOCATIONS_ENABLED {
 		h.frame.source_locations = h.app.source_locations
 	}
+	if !host_resolve_masked_fields(h) {
+		h.has_focus_restore = false
+		return false
+	}
 	if !host_resolve_scroll_containers(h) {
 		h.has_focus_restore = false
 		return false
 	}
 	host_resolve_label_styles(h)
 	host_resolve_button_styles(h)
+	host_resolve_field_styles(h)
 	if !host_resolve_toggle_buttons(h) {
+		h.has_focus_restore = false
+		return false
+	}
+	inline_resolve_ns: u64
+	if len(h.app.text_links) > 0 || len(h.app.inline_images) > 0 {
+		ir_start := sdl.GetTicksNS()
+		if !host_resolve_inline_texts(h) {
+			h.has_focus_restore = false
+			return false
+		}
+		inline_resolve_ns = sdl.GetTicksNS() - ir_start
+	} else if !host_resolve_inline_texts(h) {
 		h.has_focus_restore = false
 		return false
 	}
@@ -1458,6 +1526,7 @@ host_rebuild_frame :: proc(h: ^Host) -> bool {
 	host_apply_focus_request(h)
 	host_apply_focus_blur(h)
 	label_sel_reconcile(h)
+	host_sync_masked_input(h)
 	menu_reconcile(h)
 	keytips_reconcile(h)
 	control_popup_reconcile(h)
@@ -1477,8 +1546,13 @@ host_rebuild_frame :: proc(h: ^Host) -> bool {
 	if !host_resolve_text_paths(h) {
 		return false
 	}
+	if len(h.inline_text.text_links) > 0 || len(h.inline_text.inline_images) > 0 {
+		ib_start := sdl.GetTicksNS()
+		host_layout_inline_text_bounds(h)
+		inline_resolve_ns += sdl.GetTicksNS() - ib_start
+	}
 	h.frame_serial += 1
-	perf_finish_build(h, resolver_start - builder_start, resolve_end - resolver_start)
+	perf_finish_build(h, resolver_start - builder_start, (resolve_end - resolver_start) + inline_resolve_ns)
 	host_sync_driver_frame(h) // bumps frame_gen
 	host_tray_sync(h)
 	host_index_surface_reports(h)
@@ -1690,6 +1764,7 @@ host_palette :: proc(h: ^Host) -> dagda.Palette {
 host_draw :: proc(h: ^Host) {
 	r := h.renderer
 	shadow_frame_begin(&h.shadow_cache) // #310
+	image_frame_begin(h) // #343
 	clear(&h.chrome_text_notes) // #313
 	popover_follow_anchor(h) // #346
 	scale_x, scale_y := host_render_scale(h)
@@ -3092,6 +3167,7 @@ host_clear_pressed_on_cancel :: proc(h: ^Host) {
 	}
 	text_edit_drag_end(&h.text_edit)
 	label_sel_drag_end(&h.label_sel)
+	inline_link_cancel_press(h)
 	h.needs_redraw = true
 }
 
@@ -3863,13 +3939,18 @@ host_dispatch_mouse_event :: proc(h: ^Host, ev: ^sdl.Event) -> bool {
 		h.hover.pending = false
 		h.hover.left = true
 		h.hover.outside = true
+		if inline_link_update_hover(h, {}, true) {
+			h.needs_redraw = true
+		}
 	case .MOUSE_MOTION:
-		if h.text_edit.dragging {
+		inline_link_note_motion(h, {ev.motion.x, ev.motion.y})
+		link_click_pending := h.inline_text.press.active && !h.inline_text.press.dragged
+		if h.text_edit.dragging && !link_click_pending {
 			if text_edit_drag_move(&h.text_edit, h.ime_window, &h.font, h.frame, h.app.text_edit, ev.motion.x, h.app.editable_text_targets, ev.motion.y, h.app.multiline_text_targets) {
 				h.needs_redraw = true
 			}
 		}
-		if h.label_sel.dragging {
+		if h.label_sel.dragging && !link_click_pending {
 			if label_sel_drag_move(h, ev.motion.x, ev.motion.y) {
 				h.needs_redraw = true
 			}
@@ -3881,6 +3962,9 @@ host_dispatch_mouse_event :: proc(h: ^Host, ev: ^sdl.Event) -> bool {
 			}
 		}
 		if !pres.consumed && !h.text_edit.dragging && !h.label_sel.dragging {
+			if inline_link_update_hover(h, {ev.motion.x, ev.motion.y}, false) {
+				h.needs_redraw = true
+			}
 			id, hit := dagda.hit_test(h.frame, {x = ev.motion.x, y = ev.motion.y})
 			if hit != h.has_hovered || (hit && id != h.hovered_id) {
 				h.has_hovered = hit
@@ -3921,6 +4005,8 @@ host_dispatch_mouse_event :: proc(h: ^Host, ev: ^sdl.Event) -> bool {
 				} else if editable && region == .Interior {
 					_ = label_sel_clear(&h.label_sel)
 					_ = focus_clear(&h.focus)
+					clicks := ev.button.clicks > 0 ? ev.button.clicks : 1
+					_ = inline_link_arm_press(h, {ev.button.x, ev.button.y}, clicks, .Shift in press_mods)
 					started, changed := text_edit_press_id(&h.text_edit, h.ime_window, &h.font, h.frame, h.app.text_edit, id, ev.button.x, h.app.editable_text_targets, .Shift in press_mods, ev.button.y, h.app.multiline_text_targets)
 					if changed {
 						h.needs_redraw = true
@@ -3941,18 +4027,27 @@ host_dispatch_mouse_event :: proc(h: ^Host, ev: ^sdl.Event) -> bool {
 					}
 				}
 			}
-			// Read-only selectable label selection (#341): start or extend
-			// selection on press, or clear an existing selection when clicking
-			// elsewhere.
+			// Read-only selectable label selection (#341) and inline link press (#342):
+			// in a selectable label, arming both lets a drag select text while
+			// a click without drag activates the link on release.
 			if hit && region == .Interior && dagda.text_selectable(h.frame, id) {
 				_ = focus_clear(&h.focus)
 				clicks := ev.button.clicks > 0 ? ev.button.clicks : 1
+				_ = inline_link_arm_press(h, {ev.button.x, ev.button.y}, clicks, .Shift in press_mods)
 				if label_sel_press(h, id, ev.button.x, ev.button.y, clicks, .Shift in press_mods) {
 					h.needs_redraw = true
 					return true
 				}
 			} else if label_sel_clear(&h.label_sel) {
 				h.needs_redraw = true
+			}
+			if hit && region == .Interior && !text_edit_is_target(h.app.text_edit, h.app.editable_text_targets, id) {
+				clicks := ev.button.clicks > 0 ? ev.button.clicks : 1
+				if inline_link_arm_press(h, {ev.button.x, ev.button.y}, clicks, .Shift in press_mods) {
+					_ = focus_clear(&h.focus)
+					h.needs_redraw = true
+					return true
+				}
 			}
 			// A focusable element in a focus scope takes keyboard focus on
 			// press, unless an editable field kept text focus (#179).
@@ -3994,17 +4089,28 @@ host_dispatch_mouse_event :: proc(h: ^Host, ev: ^sdl.Event) -> bool {
 	case .MOUSE_BUTTON_UP:
 		if ev.button.button == sdl.BUTTON_LEFT {
 			edge_capture := h.pointer.active && h.pointer.region != .Interior
+			inline_link_note_motion(h, {ev.button.x, ev.button.y})
+			link_click_pending := h.inline_text.press.active && !h.inline_text.press.dragged
 			if h.text_edit.dragging {
-				if text_edit_drag_move(&h.text_edit, h.ime_window, &h.font, h.frame, h.app.text_edit, ev.button.x, h.app.editable_text_targets, ev.button.y, h.app.multiline_text_targets) {
+				if !link_click_pending && text_edit_drag_move(&h.text_edit, h.ime_window, &h.font, h.frame, h.app.text_edit, ev.button.x, h.app.editable_text_targets, ev.button.y, h.app.multiline_text_targets) {
 					h.needs_redraw = true
 				}
 				text_edit_drag_end(&h.text_edit)
 			}
 			if h.label_sel.dragging {
-				if label_sel_drag_move(h, ev.button.x, ev.button.y) {
+				if !link_click_pending && label_sel_drag_move(h, ev.button.x, ev.button.y) {
 					h.needs_redraw = true
 				}
 				label_sel_drag_end(&h.label_sel)
+			}
+			link_activated, link_redraw := inline_link_release(h, {ev.button.x, ev.button.y})
+			if link_redraw {
+				h.needs_redraw = true
+			}
+			if link_activated {
+				if !host_rebuild_frame(h) {
+					return false
+				}
 			}
 			pres := pointer_handle_event(&h.pointer, h.frame, ev, h.app.on_pointer, h.app.user_data)
 			if h.has_pressed {
@@ -4410,6 +4516,10 @@ host_init_window_resources :: proc(h: ^Host, control_stdin: bool, reduced_motion
 host_destroy_window_resources :: proc(h: ^Host) {
 	native_menu_destroy(h)
 	host_report_composition(h, {})
+	host_destroy_notifications(h)
+	secure_input_release(&h.secure_input)
+	delete(h.field_styles)
+	delete(h.masked_fields)
 	scroll_destroy(&h.scroll)
 	delete(h.styled_text_aligns)
 	delete(h.paragraph_indents)
@@ -4438,6 +4548,7 @@ host_destroy_window_resources :: proc(h: ^Host) {
 	delete(h.label_styles)
 	delete(h.selectable_text_targets)
 	label_sel_destroy(&h.label_sel)
+	inline_text_destroy(&h.inline_text)
 	dagda.frame_destroy(&h.frame)
 	keymap_state_destroy(&h.keymap)
 	host_clock_destroy(&h.clock)
@@ -4556,6 +4667,8 @@ host_dispatch_window_event_body :: proc(
 		return true, false
 	case .WINDOW_FOCUS_GAINED:
 		host_seed_held_modifiers(h, sdl.GetModState())
+		host_notifications_on_focus_gained(h)
+		host_sync_masked_input(h)
 		native_menu_window_focused(h)
 		// Observed by a11y_sync on the host loop to track real window focus.
 		// Also refresh system appearance in case accessibility/motion settings
@@ -4645,6 +4758,12 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 	callback_host = &h
 	defer callback_host = prev_callback_host
 	headless := run_is_headless(opts)
+	if si_exit, si_code := single_instance_try_enter(&h.single_instance, app.single_instance, headless); si_exit {
+		return si_code
+	}
+	defer single_instance_stop(&h.single_instance)
+	darwin_url_install(app.on_open_url != nil && !headless)
+	defer darwin_url_uninstall()
 
 	when ODIN_OS == .Windows {
 		if app.text_edit.enabled {
@@ -4830,7 +4949,15 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 	if app.rebuild_handle != nil {
 		app.rebuild_handle^ = h.rebuild
 	}
+	if app.on_open_url != nil && !headless {
+		darwin_url_set_wake(h.rebuild.event_type)
+	}
 	dev_session_watch(&dev, h.rebuild)
+	if !host_deliver_launch_urls(&h) {
+		rebuild_mark_closing(h.rebuild)
+		rebuild_unregister(h.rebuild)
+		return 1
+	}
 	host_updates_attach(&h)
 	defer host_updates_detach(&h)
 	if !headless {
@@ -4853,7 +4980,7 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 
 	running := !h.quit_requested
 	exit_code := 0
-	wait_ms: c.int = h.a11y.active ? 16 : 100
+	wait_ms: c.int = (h.a11y.active || h.single_instance.active) ? 16 : 100
 	when DRIVER_ENABLED {
 		if srv.active || control_stdin_on {
 			wait_ms = 16
@@ -4968,6 +5095,22 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 			}
 		}
 		if running && host_poll_file_dialog(&h) {
+			if !host_rebuild_frame(&h) {
+				exit_code = 1
+				running = false
+			} else {
+				h.needs_redraw = true
+			}
+		}
+		if running && host_poll_url_and_instance(&h) {
+			if !host_rebuild_frame(&h) {
+				exit_code = 1
+				running = false
+			} else {
+				h.needs_redraw = true
+			}
+		}
+		if running && host_poll_notifications(&h) {
 			if !host_rebuild_frame(&h) {
 				exit_code = 1
 				running = false

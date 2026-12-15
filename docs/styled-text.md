@@ -25,7 +25,7 @@ app := sdlhost.App{
 }
 ```
 
-- **`dagda.Text_Style`**: optional (`Maybe`) `bold`, `italic`, `underline`, `font_size`, `color`, `font_family` (see [font-families.md](font-families.md)), and `background` (a highlight, see [Highlights](#highlights-background-colour)). Omitted (`nil`) fields inherit the field's default style. `font_size` is in logical points (canvas units for a canvas frame, scaled by the canvas transform; window points for a flow frame).
+- **`dagda.Text_Style`**: optional (`Maybe`) `bold`, `italic`, `underline`, `font_size`, `color`, `font_family` (see [font-families.md](font-families.md)), `background` (a highlight, see [Highlights](#highlights-background-colour)), and `strikethrough` (#342). Omitted (`nil`) fields inherit the field's default style. `font_size` is in logical points (canvas units for a canvas frame, scaled by the canvas transform; window points for a flow frame). `strikethrough = true` paints a 1-logical-pixel horizontal bar across the run's x-height in the run's colour, snapped to physical pixel edges at 1× and 2×.
 - **`dagda.Text_Style_Span`**: applies `style` to committed UTF-8 byte range `[start, end)`. When multiple valid spans overlap, later spans override earlier spans field-by-field (only explicit non-`nil` fields override).
 - **`dagda.Text_Paragraph_Align`**: sets horizontal alignment (`.Left`, `.Center`, `.Right`) for 0-based hard-break paragraph `paragraph`. Later valid entries for the same paragraph win.
 - **`dagda.Styled_Text_Entry`**: binds `spans` and `paragraph_aligns` to a stable `Label` element ID (editable or read-only). Leaving both slices empty leaves a slot unbound (`Object_Id(0)` is valid).
@@ -67,6 +67,62 @@ SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy python3 examples/find-highlights/tes
 SDL_VIDEODRIVER=offscreen SDL_AUDIODRIVER=dummy python3 examples/find-highlights/tests/e2e_find_highlights.py
 ```
 
+## Inline links, mentions and image runs (#342)
+
+Chat messages, rich documents and composers can declare interactive inline spans (`App.text_links`) and inline images (`App.inline_images`) on any `Label` element (read-only, selectable, or editable):
+
+```odin
+links := [?]dagda.Text_Link{
+	{
+		id          = MSG_ID,
+		start       = 19,
+		end         = 23,
+		action_id   = LINK_DOCS_ID,
+		role        = "msg.link.docs",
+		kind        = .Link,
+		style       = {color = dagda.Color{104, 184, 255, 255}, underline = true},
+		hover_style = {color = dagda.Color{255, 224, 112, 255}, underline = true},
+	},
+	{
+		id        = MSG_ID,
+		start     = 33,
+		end       = 39,
+		action_id = MENTION_ALICE_ID,
+		role      = "msg.mention.alice",
+		kind      = .Entity,
+		style     = {color = dagda.Color{130, 232, 168, 255}, bold = true, background = dagda.Color{32, 66, 52, 255}},
+	},
+}
+inline_imgs := [?]dagda.Inline_Image{
+	// Sized to line height (preserving aspect ratio) when width == 0 && height == 0,
+	// or explicit logical points when width/height are provided.
+	{id = MSG_ID, start = 40, end = 43, image_id = IMG_EMOJI_ID},
+	{id = MSG_ID, start = 56, end = 59, image_id = IMG_BADGE_ID, width = 32, height = 18},
+}
+
+app := sdlhost.App{
+	// ...
+	text_links    = links[:],
+	inline_images = inline_imgs[:],
+	images        = images[:],
+}
+```
+
+- **One handler, mouse, keyboard, accessibility and driver.** Clicking a link or mention, pressing `Enter` when focused via `Tab`, activating it through assistive technology, and calling driver `invoke <action_id> activate` (or `dagda invoke --id/--role/--text`) all call `App.handle(user_data, action_id, .Activate)`. Links on a disabled parent element are neither invokable nor focusable.
+- **Hover and cursor.** Hovering a link or entity switches an `.Auto` cursor to the hand pointer (`"hand"`) and applies `hover_style` over `style`. `hover_style` is restricted to colour and decoration (`color`, `background`, `underline`, `strikethrough`); metric-changing fields (`bold`, `italic`, `font_size`, `font_family`) are ignored on hover so glyph layout and hit-testing always agree.
+- **Selectable labels and editable fields.** On both selectable read-only labels (`App.selectable_text_targets`) and editable fields, a click without drag activates the link or entity (placing the caret beside an atomic entity without selecting it), while pressing and dragging (`>= 4` logical points) selects text without activating it. Copying keeps the visible link text, not any app-side URL. Inside a selection that overrides text ink, strikethrough follows the selected text colour.
+- **Atomic entities in editable fields.** Spans with `kind = .Entity` (such as `@mentions` or `#channels`) and inline images act as a single atomic unit for caret movement (`Left`, `Right`, `Up`, `Down`, word moves, click placement) and deletion (`Backspace` / `Delete` removes the whole span in one keypress).
+- **Inline image runs.** Each `dagda.Inline_Image` replaces a single-paragraph, grapheme-aligned range (typically `\uFFFC`, U+FFFC Object Replacement Character) with an image registered in `App.images`. The run sits on the line's baseline (bottom edge aligned with the baseline, raising the line's ascender when taller than the font ascender so it never overlaps the previous line), skips text decorations (`underline`, `strikethrough`), and wraps, hit-tests, selects, moves the caret, and deletes like a single character. Inline images paint through the same `#343` image path as element images, including `sampling = .Smooth` and `async = true` (using a declared size or neutral 1:1 square while pending and updating to the real decoded aspect ratio once decoded). If `width == 0 && height == 0`, it sizes to the font's ascender (the height of capital letters and most emoji), so an auto-sized image never makes its line taller than plain text, while preserving the source image's aspect ratio; if only one dimension is positive, the other is derived from the aspect ratio.
+- **Validation, ordering, and uniqueness.** Like `styled_texts`, entries are borrowed and validated on every rebuild. A `Text_Link` is ignored if its `id` is not a non-overlay, non-text-path `Label`, its `[start, end)` is invalid or not grapheme-aligned, its `action_id` collides with any element ID in the frame or an earlier valid link's `action_id`, or its byte range overlaps an earlier valid link on the same element. An `Inline_Image` is ignored if its range is invalid, crosses a `\n`, or overlaps a valid link or an earlier valid inline image on the same element. Both resolved tables are ordered by element declaration order and start byte offset.
+- **Driver, CLI, permissions, and accessibility.** `inspect` and `tree` report `"links"` (with `id`, `role`, `kind`, `start`, `end`, `text`, primary `bounds`, per-line `rects`, and `actions:["activate"]` or `[]` when the parent is disabled) and `"inline_images"` (with `image_id`, `start`, `end`, `width`, `height`, `bounds`) on labels that have them, omitting both keys on all other elements. For a wrapped link, `"rects"` contains one rectangle per visual line and `"bounds"` is the first rect so clicking its centre always lands on link text. Driver `inspect <link-role>` reports the matching link object itself. The `dagda` CLI (`inspect`, `wait`, `invoke`, `input`) matches links and entities by `--id`, `--role`, and `--text`, aiming pointer inputs inside the link's first visible rect. `allowed_invoke_roles` checks the link's own `role`, falling back to the parent element's `role` when `link.role` is empty. `focus` reports focused links with `"element_kind":"link"`, and `focus-set` accepts a link's `action_id`. Links are exposed as child link nodes (`AXLink` on macOS, `ATSPI_ROLE_LINK` on Linux, `UIA_HyperlinkControlTypeId` on Windows) whose bounds use the link's first rect, with focus and press/invoke actions.
+
+See [examples/inline-links](../examples/inline-links/) for a runnable demo and acceptance test:
+
+```sh
+SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy python3 examples/inline-links/tests/e2e_inline_links.py
+SDL_VIDEODRIVER=offscreen SDL_AUDIODRIVER=dummy python3 examples/inline-links/tests/e2e_inline_links.py
+```
+
 ## Storage lifetime
 
 `App.styled_texts`, each entry's `spans` slice, and each entry's `paragraph_aligns` slice follow Dagda's slice-borrowing contract:
@@ -82,6 +138,7 @@ Invalid entries are ignored deterministically without crashing or partially styl
 - A span is ignored if `start < 0`, `start >= end`, `end > len(text)`, `text` is invalid UTF-8, either `start` or `end` does not lie on a grapheme cluster boundary (for example splitting a decomposed sequence like `e` + `U+0301`), or no valid style field remains after dropping non-positive/non-finite `font_size` (a `background` alone is a valid style).
 - A paragraph alignment is ignored if `paragraph < 0`, `paragraph >= line_count(text)`, or `align` is not a valid `Label_H_Align`.
 - Non-`Label` elements, missing IDs, and duplicate entries after the first valid entry for an ID are ignored.
+- A `Text_Link` or `Inline_Image` on a masked field ([masked-fields.md](masked-fields.md)) is ignored, so a password field never exposes link roles, atomic mentions or image runs.
 
 ## Document styles vs. transient IME decorations
 

@@ -302,11 +302,16 @@ inspector_lines :: proc(h: ^Host, id: dagda.Object_Id) -> []Inspector_Line {
 	kind := strings.builder_make(context.temp_allocator)
 	strings.write_string(&kind, kind_name(el.kind))
 	editable := text_edit_is_target(h.app.text_edit, h.app.editable_text_targets, id)
+	mf, is_masked := dagda.masked_field_of(frame, id)
 	if editable {
 		strings.write_string(&kind, ", editable")
-		if text_edit_is_multiline(h.app.text_edit, h.app.editable_text_targets, h.app.multiline_text_targets, id) {
+		if is_masked {
+			strings.write_string(&kind, mf.revealed ? ", masked (revealed)" : ", masked")
+		} else if text_edit_is_multiline(h.app.text_edit, h.app.editable_text_targets, h.app.multiline_text_targets, id) {
 			strings.write_string(&kind, ", multiline")
 		}
+	} else if is_masked {
+		strings.write_string(&kind, mf.revealed ? ", masked (revealed)" : ", masked")
 	}
 	if el.window_overlay {
 		strings.write_string(&kind, ", host chrome")
@@ -319,7 +324,9 @@ inspector_lines :: proc(h: ^Host, id: dagda.Object_Id) -> []Inspector_Line {
 	}
 	append(&out, Inspector_Line{"kind", strings.to_string(kind)})
 
-	if len(el.text) > 0 {
+	if is_masked {
+		append(&out, Inspector_Line{"text", fmt.tprintf("(masked, %d characters)", dagda.grapheme_count(el.text))})
+	} else if len(el.text) > 0 {
 		t := strings.builder_make(context.temp_allocator)
 		strings.write_byte(&t, '"')
 		n := 0
@@ -367,6 +374,9 @@ inspector_lines :: proc(h: ^Host, id: dagda.Object_Id) -> []Inspector_Line {
 		if f, ok := bs.fill.?; ok { fmt.sbprintf(&style, "fill #%02x%02x%02x%02x, ", f.r, f.g, f.b, f.a) }
 		if c, ok := bs.text.?; ok { fmt.sbprintf(&style, "text #%02x%02x%02x%02x, ", c.r, c.g, c.b, c.a) }
 		if s, ok := bs.font_size.?; ok { fmt.sbprintf(&style, "size %v, ", s) }
+	}
+	if fs, has := dagda.field_font_size_of(frame, id); has {
+		fmt.sbprintf(&style, "size %v, ", fs)
 	}
 	if sh, ok := dagda.shadow_of(frame, id); ok { // #310
 		fmt.sbprintf(&style, "shadow %v,%v blur %v spread %v #%02x%02x%02x%02x, ", sh.offset.x, sh.offset.y, sh.blur, sh.spread, sh.color.r, sh.color.g, sh.color.b, sh.color.a)

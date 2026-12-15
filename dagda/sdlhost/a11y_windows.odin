@@ -75,6 +75,7 @@ win_a11y_map_role :: proc(role: Accessibility_Role) -> Win_A11y_Role {
 	case .Text_Field:   return .Text_Field
 	case .Menu:         return .Menu
 	case .Menu_Item:    return .Menu_Item
+	case .Link:         return .Link
 	}
 	return .Label
 }
@@ -94,6 +95,7 @@ win_a11y_map_flags :: proc(rn: Resolved_A11y_Node) -> Win_A11y_Flags {
 	if rn.can_activate             { flags += {.Can_Activate} }
 	if rn.is_toggle                { flags += {.Is_Toggle} }
 	if rn.is_menu_item                 { flags += {.Is_Menu_Item} }
+	if .Secure in rn.states            { flags += {.Is_Password} }
 	if .Selectable_Text in rn.states   { flags += {.Selectable_Text} }
 	return flags
 }
@@ -245,13 +247,25 @@ a11y_sync :: proc(h: ^Host) {
 			focused_id = rn.id
 		}
 
+		val := rn.value
+		if .Secure in rn.states {
+			if bullets, ok_b := dagda.masked_bullets(rn.masked_length, context.temp_allocator); ok_b {
+				val = bullets
+			}
+		}
+
 		sel_start_utf16 := 0
 		sel_end_utf16 := 0
 		if h.text_edit.focused && h.text_edit.active_id == el.info.id {
 			s0 := min(h.text_edit.session.anchor, h.text_edit.session.caret)
 			s1 := max(h.text_edit.session.anchor, h.text_edit.session.caret)
-			sel_start_utf16 = a11y_utf8_byte_to_utf16_offset(rn.value, s0)
-			sel_end_utf16 = a11y_utf8_byte_to_utf16_offset(rn.value, s1)
+			if .Secure in rn.states {
+				sel_start_utf16 = dagda.grapheme_index_at_byte(el.text, s0)
+				sel_end_utf16 = dagda.grapheme_index_at_byte(el.text, s1)
+			} else {
+				sel_start_utf16 = a11y_utf8_byte_to_utf16_offset(rn.value, s0)
+				sel_end_utf16 = a11y_utf8_byte_to_utf16_offset(rn.value, s1)
+			}
 		} else if s0, s1, has_ls := label_sel_range_for(h, el.info.id); has_ls {
 			sel_start_utf16 = a11y_utf8_byte_to_utf16_offset(rn.value, s0)
 			sel_end_utf16 = a11y_utf8_byte_to_utf16_offset(rn.value, s1)
@@ -269,13 +283,39 @@ a11y_sync :: proc(h: ^Host) {
 			role            = win_a11y_map_role(rn.role),
 			driver_role     = rn.driver_role,
 			name            = rn.name,
-			value           = rn.value,
+			value           = val,
 			level           = rn.level,
 			screen_rect     = screen_rect,
 			flags           = flags,
 			sel_start_utf16 = sel_start_utf16,
 			sel_end_utf16   = sel_end_utf16,
 		})
+		if el.kind == .Label && len(h.frame.text_links) > 0 {
+			for link in h.frame.text_links {
+				if link.id != el.info.id {
+					continue
+				}
+				lrn := a11y_resolve_text_link(h, el, link)
+				lflags := win_a11y_map_flags(lrn)
+				if .Focused in lflags {
+					has_focus = true
+					focused_id = lrn.id
+				}
+				append(&inputs, Win_A11y_Node_Input{
+					id          = lrn.id,
+					role        = .Link,
+					driver_role = lrn.driver_role,
+					name        = lrn.name,
+					screen_rect = {
+						left   = f64(origin.x) + f64(lrn.bounds.x) * scale_x,
+						top    = f64(origin.y) + f64(lrn.bounds.y) * scale_y,
+						width  = f64(lrn.bounds.width) * scale_x,
+						height = f64(lrn.bounds.height) * scale_y,
+					},
+					flags       = lflags,
+				})
+			}
+		}
 	}
 
 	// Emit currently open menu popup levels (menu bar, context menu, and open
@@ -427,6 +467,10 @@ win_a11y_apply_command :: proc(h: ^Host, cmd: Win_A11y_Command) -> bool {
 			if dagda.invoke(h.frame, cmd.id, .Activate, action_dispatch_trampoline, &local_action) == .Applied {
 				applied = true
 			}
+		} else if _, is_link := dagda.text_link_find_action(h.frame, cmd.id); is_link {
+			if dagda.invoke(h.frame, cmd.id, .Activate, action_dispatch_trampoline, &local_action) == .Applied {
+				applied = true
+			}
 		} else if win_a11y_find_enabled_menu_item(h, cmd.id) {
 			if action_dispatch_trampoline(&local_action, cmd.id, .Activate) {
 				applied = true
@@ -466,6 +510,12 @@ win_a11y_apply_command :: proc(h: ^Host, cmd: Win_A11y_Command) -> bool {
 			}
 		} else if el, found := dagda.find(h.frame, cmd.id); found && is_focusable(el) {
 			_ = text_edit_blur(&h.text_edit, h.ime_window)
+			h.focus.has_focus = true
+			h.focus.focused_id = cmd.id
+			h.needs_redraw = true
+		} else if _, is_link := dagda.text_link_find_action(h.frame, cmd.id); is_link {
+			_ = text_edit_blur(&h.text_edit, h.ime_window)
+			_ = label_sel_clear(&h.label_sel)
 			h.focus.has_focus = true
 			h.focus.focused_id = cmd.id
 			h.needs_redraw = true
@@ -565,8 +615,14 @@ win_a11y_apply_command :: proc(h: ^Host, cmd: Win_A11y_Command) -> bool {
 		}
 		if h.text_edit.focused && h.text_edit.active_id == cmd.id && !dagda.is_composing(&h.text_edit.session) {
 			if el, found := dagda.find(h.frame, cmd.id); found {
-				start_byte := a11y_utf16_offset_to_grapheme_byte(el.text, cmd.sel_start_utf16)
-				end_byte := a11y_utf16_offset_to_grapheme_byte(el.text, cmd.sel_end_utf16)
+				start_byte, end_byte: int
+				if host_is_masked_field(h, cmd.id) {
+					start_byte = dagda.byte_offset_at_grapheme(el.text, cmd.sel_start_utf16)
+					end_byte = dagda.byte_offset_at_grapheme(el.text, cmd.sel_end_utf16)
+				} else {
+					start_byte = a11y_utf16_offset_to_grapheme_byte(el.text, cmd.sel_start_utf16)
+					end_byte = a11y_utf16_offset_to_grapheme_byte(el.text, cmd.sel_end_utf16)
+				}
 				h.text_edit.session.anchor = start_byte
 				h.text_edit.session.caret = end_byte
 				h.needs_redraw = true

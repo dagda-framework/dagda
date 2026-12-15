@@ -25,6 +25,7 @@ Text_Command_State :: struct {
 	has_text:      bool,            // focused field has non-empty committed text
 	has_clipboard: bool,            // clipboard currently holds non-empty text
 	composing:     bool,            // focused field has an active IME preedit
+	masked:        bool,            // focused field is masked (#347): Copy and Cut are disabled
 }
 
 @(private = "package", thread_local)
@@ -87,6 +88,7 @@ host_text_command_state :: proc(h: ^Host) -> Text_Command_State {
 		has_text      = has_txt,
 		has_clipboard = clipboard_has_text(h.clipboard),
 		composing     = dagda.is_composing(&h.text_edit.session),
+		masked        = host_is_masked_field(h, h.text_edit.active_id),
 	}
 }
 

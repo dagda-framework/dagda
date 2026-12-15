@@ -385,19 +385,20 @@ run_input :: proc(o: ^Options, t: ^Target, c: ^Conn, wait: Deadline) -> int {
 			}
 			el := matches[0]
 			ok: bool
-			x, y, ok = element_rect_centre(el, "drawn")
+			x, y, ok = element_click_point(el)
 			if !ok {
 				return emit_error(o, t, {code = "Not_Visible", phase = "resolve",
 					message = fmt.tprintf("element %d is not painted anywhere (clipped or scrolled out of view)", el.id),
 					hint = "scroll it into view first, use dagda invoke for its action, or give --x/--y"})
 			}
-			// Confirm the element is what a press there would hit.
+			// Confirm the element (or for an inline link, its parent label) is what a press there would hit.
 			hit, he, hbad := request(c, fmt.tprintf(`{{"op":"hit-test","x":%g,"y":%g}}`, x, y), false)
 			if hbad {
 				return emit_error(o, t, he)
 			}
 			hit_id, hit_found, hit_ok := driver.extract_top_level_u64(hit, "id")
-			if !hit_found || !hit_ok || hit_id != el.id {
+			want_hit_id := el.is_link ? el.parent_id : el.id
+			if !hit_found || !hit_ok || hit_id != want_hit_id {
 				what := "nothing"
 				if hit_found && hit_ok {
 					what = fmt.tprintf("element %d", hit_id)

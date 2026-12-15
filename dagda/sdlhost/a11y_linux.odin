@@ -145,12 +145,14 @@ DBus_API :: struct {
 @(private = "file") ATSPI_ROLE_LABEL           :: u32(29)
 @(private = "file") ATSPI_ROLE_MENU            :: u32(33)
 @(private = "file") ATSPI_ROLE_MENU_ITEM       :: u32(35)
+@(private = "file") ATSPI_ROLE_PASSWORD_TEXT   :: u32(40)
 @(private = "file") ATSPI_ROLE_PUSH_BUTTON     :: u32(43)
 @(private = "file") ATSPI_ROLE_TOGGLE_BUTTON   :: u32(62)
 @(private = "file") ATSPI_ROLE_PARAGRAPH       :: u32(73)
 @(private = "file") ATSPI_ROLE_APPLICATION     :: u32(75)
 @(private = "file") ATSPI_ROLE_ENTRY           :: u32(79)
 @(private = "file") ATSPI_ROLE_HEADING         :: u32(83)
+@(private = "file") ATSPI_ROLE_LINK            :: u32(88)
 
 @(private = "file") ATSPI_STATE_ACTIVE        :: u32(1)
 @(private = "file") ATSPI_STATE_CHECKED       :: u32(4)
@@ -176,6 +178,7 @@ DBus_API :: struct {
 @(private = "file") ATSPI_PATH_EL_PFX   :: "/org/a11y/atspi/accessible/el_"
 @(private = "file") ATSPI_PATH_MENU_PFX :: "/org/a11y/atspi/accessible/menu_"
 @(private = "file") ATSPI_PATH_MI_PFX   :: "/org/a11y/atspi/accessible/mi_"
+@(private = "file") ATSPI_PATH_LINK_PFX :: "/org/a11y/atspi/accessible/link_"
 
 @(private = "file")
 A11y_Node_Kind :: enum {
@@ -184,6 +187,7 @@ A11y_Node_Kind :: enum {
 	Element,
 	Menu,
 	Menu_Item,
+	Text_Link,
 }
 
 @(private = "file")
@@ -394,6 +398,43 @@ a11y_mi_path :: proc(menu_idx: int, item_idx: int, buf: []u8) -> string {
 }
 
 @(private = "file")
+a11y_link_path :: proc(action_id: dagda.Object_Id, buf: []u8) -> string {
+	return fmt.bprintf(buf, "%s%d", ATSPI_PATH_LINK_PFX, u64(action_id))
+}
+
+@(private = "file")
+a11y_element_link_count :: proc(h: ^Host, id: dagda.Object_Id) -> int {
+	n := 0
+	for link in h.frame.text_links {
+		if link.id == id { n += 1 }
+	}
+	return n
+}
+
+@(private = "file")
+a11y_element_link_at :: proc(h: ^Host, id: dagda.Object_Id, index: int) -> (dagda.Resolved_Text_Link, bool) {
+	if index < 0 { return {}, false }
+	cur := 0
+	for link in h.frame.text_links {
+		if link.id != id { continue }
+		if cur == index { return link, true }
+		cur += 1
+	}
+	return {}, false
+}
+
+@(private = "file")
+a11y_link_index_in_parent :: proc(h: ^Host, parent_id, action_id: dagda.Object_Id) -> int {
+	cur := 0
+	for link in h.frame.text_links {
+		if link.id != parent_id { continue }
+		if link.action_id == action_id { return cur }
+		cur += 1
+	}
+	return -1
+}
+
+@(private = "file")
 a11y_is_exposed_element :: proc(el: dagda.Resolved_Element) -> bool {
 	return !dagda.is_decoration(el.kind) && !el.window_overlay
 }
@@ -432,6 +473,9 @@ a11y_exposed_index :: proc(h: ^Host, id: dagda.Object_Id) -> int {
 
 @(private = "file")
 a11y_atspi_role :: proc(node: Resolved_A11y_Node) -> (u32, string) {
+	if .Secure in node.states {
+		return ATSPI_ROLE_PASSWORD_TEXT, "password text"
+	}
 	switch node.role {
 	case .Heading:
 		return ATSPI_ROLE_HEADING, "heading"
@@ -447,6 +491,8 @@ a11y_atspi_role :: proc(node: Resolved_A11y_Node) -> (u32, string) {
 	case .Menu_Item:
 		if node.is_toggle || .Checked in node.states { return ATSPI_ROLE_CHECK_MENU_ITEM, "check menu item" }
 		return ATSPI_ROLE_MENU_ITEM, "menu item"
+	case .Link:
+		return ATSPI_ROLE_LINK, "link"
 	case .Label, .Auto:
 		return ATSPI_ROLE_LABEL, "label"
 	}
@@ -629,6 +675,39 @@ a11y_invalid_args :: proc(api: ^DBus_API, msg: rawptr, detail: cstring) -> rawpt
 	return api.message_new_error(msg, "org.freedesktop.DBus.Error.InvalidArgs", detail)
 }
 
+@(private = "file")
+a11y_linux_element_text :: proc(h: ^Host, el: dagda.Resolved_Element, buf: []u8) -> (text: string, owned: bool, masked: bool) {
+	if dagda.is_masked_field(h.frame, el.info.id) {
+		s, own := masked_display_buf(el.text, buf)
+		return s, own, true
+	}
+	return el.text, false, false
+}
+
+@(private = "file")
+a11y_linux_char_count :: proc(h: ^Host, el: dagda.Resolved_Element) -> int {
+	if dagda.is_masked_field(h.frame, el.info.id) {
+		return dagda.grapheme_count(el.text)
+	}
+	return a11y_utf8_char_count(el.text)
+}
+
+@(private = "file")
+a11y_linux_byte_to_char :: proc(h: ^Host, el: dagda.Resolved_Element, byte_off: int) -> int {
+	if dagda.is_masked_field(h.frame, el.info.id) {
+		return dagda.grapheme_index_at_byte(el.text, byte_off)
+	}
+	return a11y_byte_to_char_offset(el.text, byte_off)
+}
+
+@(private = "file")
+a11y_linux_char_to_byte :: proc(h: ^Host, el: dagda.Resolved_Element, char_off: int) -> int {
+	if dagda.is_masked_field(h.frame, el.info.id) {
+		return dagda.byte_offset_at_grapheme(el.text, char_off)
+	}
+	return a11y_char_to_grapheme_byte_offset(el.text, char_off)
+}
+
 @(private = "package")
 a11y_apply_text_replace :: proc(h: ^Host, id: dagda.Object_Id, start_char, end_char: int, inserted: string) -> bool {
 	trace_assistive(h, "a11y_text_replace", id)
@@ -645,12 +724,12 @@ a11y_apply_text_replace :: proc(h: ^Host, id: dagda.Object_Id, start_char, end_c
 	if !a11y_focus_element(h, id) { return false }
 	el, found := dagda.find(h.frame, id)
 	if !found { return false }
-	char_len := a11y_utf8_char_count(el.text)
+	char_len := a11y_linux_char_count(h, el)
 	if start_char < 0 || end_char < start_char || end_char > char_len {
 		return false
 	}
-	sb := a11y_char_to_grapheme_byte_offset(el.text, start_char)
-	eb := a11y_char_to_grapheme_byte_offset(el.text, end_char)
+	sb := a11y_linux_char_to_byte(h, el, start_char)
+	eb := a11y_linux_char_to_byte(h, el, end_char)
 	if eb < sb { sb, eb = eb, sb }
 	edit := dagda.replace_range(&h.text_edit.session, el.text, sb, eb, inserted)
 	if edit.err != .None {
@@ -777,6 +856,24 @@ a11y_handle_dbus_message :: proc "c" (conn: rawptr, msg: rawptr, user_data: rawp
 		menu_idx = m_i
 		mi_idx = i_i
 		resolved = a11y_resolve_menu_item(h, h.app.menus[m_i].items[i_i], m_i, i_i)
+	} else if strings.has_prefix(path, ATSPI_PATH_LINK_PFX) {
+		v, ok := strconv.parse_u64(path[len(ATSPI_PATH_LINK_PFX):])
+		if !ok { return .NOT_YET_HANDLED }
+		link, found_link := dagda.text_link_find_action(h.frame, dagda.Object_Id(v))
+		if !found_link {
+			err_reply := api.message_new_error(msg, "org.freedesktop.DBus.Error.UnknownObject", "Link not present")
+			if err_reply != nil { _ = api.connection_send(conn, err_reply, nil); api.message_unref(err_reply) }
+			return .HANDLED
+		}
+		found_el, found := dagda.find(h.frame, link.id)
+		if !found || !a11y_is_exposed_element(found_el) {
+			err_reply := api.message_new_error(msg, "org.freedesktop.DBus.Error.UnknownObject", "Link owner not present")
+			if err_reply != nil { _ = api.connection_send(conn, err_reply, nil); api.message_unref(err_reply) }
+			return .HANDLED
+		}
+		node_kind = .Text_Link
+		el = found_el
+		resolved = a11y_resolve_text_link(h, found_el, link)
 	} else {
 		return .NOT_YET_HANDLED
 	}
@@ -831,6 +928,7 @@ a11y_handle_dbus_message :: proc "c" (conn: rawptr, msg: rawptr, user_data: rawp
 								case .Element:   ids = fmt.bprintf(id_buf[:], "%d", u64(resolved.id))
 								case .Menu:      ids = fmt.bprintf(id_buf[:], "menu_%d", menu_idx)
 								case .Menu_Item: ids = fmt.bprintf(id_buf[:], "%d", u64(resolved.id))
+								case .Text_Link: ids = fmt.bprintf(id_buf[:], "%d", u64(resolved.id))
 								}
 								if api.message_iter_open_container(&it, DBUS_TYPE_VARIANT, "s", &v) != 0 {
 									a11y_append_string(api, &v, ids); _ = api.message_iter_close_container(&it, &v)
@@ -842,7 +940,8 @@ a11y_handle_dbus_message :: proc "c" (conn: rawptr, msg: rawptr, user_data: rawp
 								case .Root:      cnt = 1
 								case .Window:    cnt = i32(a11y_exposed_count(h) + len(h.app.menus))
 								case .Menu:      cnt = i32(len(h.app.menus[menu_idx].items))
-								case .Element, .Menu_Item: cnt = 0
+								case .Element:   cnt = el.kind == .Label ? i32(a11y_element_link_count(h, el.info.id)) : 0
+								case .Menu_Item, .Text_Link: cnt = 0
 								}
 								if api.message_iter_open_container(&it, DBUS_TYPE_VARIANT, "i", &v) != 0 {
 									_ = api.message_iter_append_basic(&v, DBUS_TYPE_INT32, &cnt); _ = api.message_iter_close_container(&it, &v)
@@ -864,6 +963,9 @@ a11y_handle_dbus_message :: proc "c" (conn: rawptr, msg: rawptr, user_data: rawp
 									case .Menu_Item:
 										pbuf: [64]u8
 										a11y_append_ref(api, &v, h.a11y.unique_name, a11y_menu_path(menu_idx, pbuf[:]))
+									case .Text_Link:
+										pbuf: [64]u8
+										a11y_append_ref(api, &v, h.a11y.unique_name, a11y_element_path(el.info.id, pbuf[:]))
 									}
 									_ = api.message_iter_close_container(&it, &v)
 								}
@@ -896,7 +998,7 @@ a11y_handle_dbus_message :: proc "c" (conn: rawptr, msg: rawptr, user_data: rawp
 						} else if pi == "org.a11y.atspi.Text" && node_kind == .Element {
 							switch pn {
 							case "CharacterCount":
-								cnt := i32(a11y_utf8_char_count(el.text))
+								cnt := i32(a11y_linux_char_count(h, el))
 								if api.message_iter_open_container(&it, DBUS_TYPE_VARIANT, "i", &v) != 0 {
 									_ = api.message_iter_append_basic(&v, DBUS_TYPE_INT32, &cnt); _ = api.message_iter_close_container(&it, &v)
 								}
@@ -904,16 +1006,16 @@ a11y_handle_dbus_message :: proc "c" (conn: rawptr, msg: rawptr, user_data: rawp
 							case "CaretOffset":
 								off: i32 = 0
 								if h.text_edit.focused && h.text_edit.active_id == el.info.id {
-									off = i32(a11y_byte_to_char_offset(el.text, h.text_edit.session.caret))
+									off = i32(a11y_linux_byte_to_char(h, el, h.text_edit.session.caret))
 								} else if h.label_sel.active && h.label_sel.focus.id == el.info.id {
-									off = i32(a11y_byte_to_char_offset(el.text, h.label_sel.focus.offset))
+									off = i32(a11y_linux_byte_to_char(h, el, h.label_sel.focus.offset))
 								}
 								if api.message_iter_open_container(&it, DBUS_TYPE_VARIANT, "i", &v) != 0 {
 									_ = api.message_iter_append_basic(&v, DBUS_TYPE_INT32, &off); _ = api.message_iter_close_container(&it, &v)
 								}
 								handled_prop = true
 							}
-						} else if pi == "org.a11y.atspi.Action" && (node_kind == .Element || node_kind == .Menu_Item) {
+						} else if pi == "org.a11y.atspi.Action" && (node_kind == .Element || node_kind == .Menu_Item || node_kind == .Text_Link) {
 							if pn == "NActions" {
 								n: i32 = resolved.can_activate ? 1 : 0
 								if api.message_iter_open_container(&it, DBUS_TYPE_VARIANT, "i", &v) != 0 {
@@ -962,7 +1064,7 @@ a11y_handle_dbus_message :: proc "c" (conn: rawptr, msg: rawptr, user_data: rawp
 			trace_kind = iface == "org.a11y.atspi.EditableText" ? "a11y_text_replace" : ""
 		}
 		if len(trace_kind) > 0 {
-			trace_assistive(h, trace_kind, node_kind == .Menu_Item ? resolved.id : el.info.id)
+			trace_assistive(h, trace_kind, (node_kind == .Menu_Item || node_kind == .Text_Link) ? resolved.id : el.info.id)
 			trace_assistive_refused(h, "modal")
 			trace_assistive_done(h)
 			reply = api.message_new_method_return(msg)
@@ -988,7 +1090,7 @@ a11y_handle_dbus_message :: proc "c" (conn: rawptr, msg: rawptr, user_data: rawp
 			switch node_kind {
 			case .Root:   role = ATSPI_ROLE_APPLICATION
 			case .Window: role = ATSPI_ROLE_FRAME
-			case .Element, .Menu, .Menu_Item: role, _ = a11y_atspi_role(resolved)
+			case .Element, .Menu, .Menu_Item, .Text_Link: role, _ = a11y_atspi_role(resolved)
 			}
 			_ = api.message_iter_append_basic(&it, DBUS_TYPE_UINT32, &role)
 		case "GetRoleName", "GetLocalizedRoleName":
@@ -996,7 +1098,7 @@ a11y_handle_dbus_message :: proc "c" (conn: rawptr, msg: rawptr, user_data: rawp
 			switch node_kind {
 			case .Root:   rname = "application"
 			case .Window: rname = "frame"
-			case .Element, .Menu, .Menu_Item: _, rname = a11y_atspi_role(resolved)
+			case .Element, .Menu, .Menu_Item, .Text_Link: _, rname = a11y_atspi_role(resolved)
 			}
 			a11y_append_string(api, &it, rname)
 		case "GetState":
@@ -1005,7 +1107,7 @@ a11y_handle_dbus_message :: proc "c" (conn: rawptr, msg: rawptr, user_data: rawp
 			case .Root:
 			case .Window:
 				bits = a11y_state_bits_from_set({.Enabled, .Sensitive, .Showing, .Visible}, h.a11y.window_active)
-			case .Element, .Menu, .Menu_Item:
+			case .Element, .Menu, .Menu_Item, .Text_Link:
 				bits = a11y_state_bits_from_set(resolved.states)
 			}
 			arr: DBus_Message_Iter
@@ -1017,7 +1119,7 @@ a11y_handle_dbus_message :: proc "c" (conn: rawptr, msg: rawptr, user_data: rawp
 		case "GetAttributes":
 			arr: DBus_Message_Iter
 			if api.message_iter_open_container(&it, DBUS_TYPE_ARRAY, "{ss}", &arr) != 0 {
-				if node_kind == .Element || node_kind == .Menu_Item {
+				if node_kind == .Element || node_kind == .Menu_Item || node_kind == .Text_Link {
 					id_buf: [32]u8
 					a11y_append_kv(api, &arr, "dagda-id", fmt.bprintf(id_buf[:], "%d", u64(resolved.id)))
 					if len(resolved.driver_role) > 0 {
@@ -1061,7 +1163,17 @@ a11y_handle_dbus_message :: proc "c" (conn: rawptr, msg: rawptr, user_data: rawp
 				} else {
 					a11y_append_ref(api, &it, "", ATSPI_PATH_NULL)
 				}
-			case .Element, .Menu_Item:
+			case .Element:
+				if el.kind == .Label {
+					if child_link, ok := a11y_element_link_at(h, el.info.id, int(idx)); ok {
+						a11y_append_ref(api, &it, h.a11y.unique_name, a11y_link_path(child_link.action_id, pbuf[:]))
+					} else {
+						a11y_append_ref(api, &it, "", ATSPI_PATH_NULL)
+					}
+				} else {
+					a11y_append_ref(api, &it, "", ATSPI_PATH_NULL)
+				}
+			case .Menu_Item, .Text_Link:
 				a11y_append_ref(api, &it, "", ATSPI_PATH_NULL)
 			}
 		case "GetChildren":
@@ -1083,7 +1195,14 @@ a11y_handle_dbus_message :: proc "c" (conn: rawptr, msg: rawptr, user_data: rawp
 					for _, ii in h.app.menus[menu_idx].items {
 						a11y_append_ref(api, &arr, h.a11y.unique_name, a11y_mi_path(menu_idx, ii, pbuf[:]))
 					}
-				case .Element, .Menu_Item:
+				case .Element:
+					if el.kind == .Label {
+						for link in h.frame.text_links {
+							if link.id != el.info.id { continue }
+							a11y_append_ref(api, &arr, h.a11y.unique_name, a11y_link_path(link.action_id, pbuf[:]))
+						}
+					}
+				case .Menu_Item, .Text_Link:
 				}
 				_ = api.message_iter_close_container(&it, &arr)
 			}
@@ -1095,6 +1214,7 @@ a11y_handle_dbus_message :: proc "c" (conn: rawptr, msg: rawptr, user_data: rawp
 			case .Element:   idx = i32(a11y_exposed_index(h, el.info.id))
 			case .Menu:      idx = i32(a11y_exposed_count(h) + menu_idx)
 			case .Menu_Item: idx = i32(mi_idx)
+			case .Text_Link: idx = i32(a11y_link_index_in_parent(h, el.info.id, resolved.id))
 			}
 			_ = api.message_iter_append_basic(&it, DBUS_TYPE_INT32, &idx)
 		case "GetInterfaces":
@@ -1106,7 +1226,7 @@ a11y_handle_dbus_message :: proc "c" (conn: rawptr, msg: rawptr, user_data: rawp
 					a11y_append_string(api, &arr, "org.a11y.atspi.Application")
 				case .Window, .Menu:
 					a11y_append_string(api, &arr, "org.a11y.atspi.Component")
-				case .Menu_Item:
+				case .Menu_Item, .Text_Link:
 					a11y_append_string(api, &arr, "org.a11y.atspi.Component")
 					if resolved.can_activate { a11y_append_string(api, &arr, "org.a11y.atspi.Action") }
 				case .Element:
@@ -1153,13 +1273,15 @@ a11y_handle_dbus_message :: proc "c" (conn: rawptr, msg: rawptr, user_data: rawp
 				_ = api.message_iter_close_container(&it, &st)
 			}
 		case "GrabFocus":
+			ok_f: DBus_Bool = 0
 			if node_kind == .Element {
 				trace_assistive(h, "a11y_focus", el.info.id)
-			}
-			ok_f: DBus_Bool = (node_kind == .Element && a11y_focus_element(h, el.info.id)) ? 1 : 0
-			if node_kind == .Element {
+				ok_f = a11y_focus_element(h, el.info.id) ? 1 : 0
 				if ok_f == 0 { trace_assistive_refused(h, "not_focusable") }
 				trace_assistive_done(h)
+			} else if node_kind == .Text_Link {
+				ok_f = a11y_action_focus_link(h, resolved.id) ? 1 : 0
+				if ok_f != 0 { a11y_sync(h) }
 			}
 			_ = api.message_iter_append_basic(&it, DBUS_TYPE_BOOLEAN, &ok_f)
 		case "GetLayer":
@@ -1179,7 +1301,7 @@ a11y_handle_dbus_message :: proc "c" (conn: rawptr, msg: rawptr, user_data: rawp
 	}
 
 	// org.a11y.atspi.Action
-	if iface == "org.a11y.atspi.Action" && (node_kind == .Element || node_kind == .Menu_Item) && resolved.can_activate {
+	if iface == "org.a11y.atspi.Action" && (node_kind == .Element || node_kind == .Menu_Item || node_kind == .Text_Link) && resolved.can_activate {
 		reply = api.message_new_method_return(msg)
 		if reply == nil { return .HANDLED }
 		it: DBus_Message_Iter
@@ -1189,7 +1311,7 @@ a11y_handle_dbus_message :: proc "c" (conn: rawptr, msg: rawptr, user_data: rawp
 			args: DBus_Message_Iter
 			idx: i32 = -1
 			if api.message_iter_init(msg, &args) != 0 { api.message_iter_get_basic(&args, &idx) }
-			a11y_append_string(api, &it, idx == 0 ? "click" : "")
+			a11y_append_string(api, &it, idx == 0 ? (node_kind == .Text_Link ? "activate" : "click") : "")
 		case "GetDescription":
 			args: DBus_Message_Iter
 			idx: i32 = -1
@@ -1205,6 +1327,8 @@ a11y_handle_dbus_message :: proc "c" (conn: rawptr, msg: rawptr, user_data: rawp
 			if idx == 0 {
 				if node_kind == .Element {
 					ok_act = a11y_activate_element(h, el.info.id) ? 1 : 0
+				} else if node_kind == .Text_Link {
+					ok_act = a11y_action_activate_link(h, resolved.id) ? 1 : 0
 				} else if node_kind == .Menu_Item {
 					trace_assistive(h, "a11y_menu_activate", resolved.id)
 					defer trace_assistive_done(h)
@@ -1241,6 +1365,9 @@ a11y_handle_dbus_message :: proc "c" (conn: rawptr, msg: rawptr, user_data: rawp
 		if reply == nil { return .HANDLED }
 		it: DBus_Message_Iter
 		api.message_iter_init_append(reply, &it)
+		m_buf: [192]u8
+		vis_text, vis_owned, _ := a11y_linux_element_text(h, el, m_buf[:])
+		defer if vis_owned { delete(vis_text) }
 		switch member {
 		case "GetText":
 			args: DBus_Message_Iter
@@ -1249,12 +1376,12 @@ a11y_handle_dbus_message :: proc "c" (conn: rawptr, msg: rawptr, user_data: rawp
 				api.message_iter_get_basic(&args, &sc)
 				if api.message_iter_next(&args) != 0 { api.message_iter_get_basic(&args, &ec) }
 			}
-			a11y_append_string(api, &it, a11y_text_slice(el.text, int(sc), int(ec)))
+			a11y_append_string(api, &it, a11y_text_slice(vis_text, int(sc), int(ec)))
 		case "GetCharacterAtOffset":
 			args: DBus_Message_Iter
 			off: i32
 			if api.message_iter_init(msg, &args) != 0 { api.message_iter_get_basic(&args, &off) }
-			ch := a11y_char_at_offset(el.text, int(off))
+			ch := a11y_char_at_offset(vis_text, int(off))
 			_ = api.message_iter_append_basic(&it, DBUS_TYPE_INT32, &ch)
 		case "GetStringAtOffset", "GetTextAtOffset":
 			args: DBus_Message_Iter
@@ -1273,7 +1400,7 @@ a11y_handle_dbus_message :: proc "c" (conn: rawptr, msg: rawptr, user_data: rawp
 				case 5, 6: eff_gran = 3
 				}
 			}
-			sl, sc, ec := a11y_text_granularity_span(el.text, int(off), eff_gran)
+			sl, sc, ec := a11y_text_granularity_span(vis_text, int(off), eff_gran)
 			sc32, ec32 := i32(sc), i32(ec)
 			a11y_append_string(api, &it, sl)
 			_ = api.message_iter_append_basic(&it, DBUS_TYPE_INT32, &sc32)
@@ -1290,10 +1417,10 @@ a11y_handle_dbus_message :: proc "c" (conn: rawptr, msg: rawptr, user_data: rawp
 			sc, ec: i32
 			if sn == 0 && h.text_edit.focused && h.text_edit.active_id == el.info.id && dagda.has_selection(&h.text_edit.session) {
 				sb, eb := dagda.selection_bounds(&h.text_edit.session)
-				sc, ec = i32(a11y_byte_to_char_offset(el.text, sb)), i32(a11y_byte_to_char_offset(el.text, eb))
+				sc, ec = i32(a11y_linux_byte_to_char(h, el, sb)), i32(a11y_linux_byte_to_char(h, el, eb))
 			} else if sn == 0 {
 				if sb, eb, has_ls := label_sel_range_for(h, el.info.id); has_ls {
-					sc, ec = i32(a11y_byte_to_char_offset(el.text, sb)), i32(a11y_byte_to_char_offset(el.text, eb))
+					sc, ec = i32(a11y_linux_byte_to_char(h, el, sb)), i32(a11y_linux_byte_to_char(h, el, eb))
 				}
 			}
 			_ = api.message_iter_append_basic(&it, DBUS_TYPE_INT32, &sc)
@@ -1301,7 +1428,7 @@ a11y_handle_dbus_message :: proc "c" (conn: rawptr, msg: rawptr, user_data: rawp
 		case "SetCaretOffset":
 			args: DBus_Message_Iter
 			off, ok_off := dbus_read_i32(api, &args, api.message_iter_init(msg, &args) != 0)
-			char_len := a11y_utf8_char_count(el.text)
+			char_len := a11y_linux_char_count(h, el)
 			if !ok_off || api.message_iter_next(&args) != 0 || int(off) < 0 || int(off) > char_len {
 				api.message_unref(reply)
 				reply = a11y_invalid_args(api, msg, "SetCaretOffset requires (i) within [0, characterCount]")
@@ -1309,7 +1436,7 @@ a11y_handle_dbus_message :: proc "c" (conn: rawptr, msg: rawptr, user_data: rawp
 			}
 			ok_s: DBus_Bool = 0
 			if .Editable in resolved.states && a11y_focus_element(h, el.info.id) {
-				dagda.set_caret(&h.text_edit.session, el.text, a11y_char_to_grapheme_byte_offset(el.text, int(off)), false)
+				dagda.set_caret(&h.text_edit.session, el.text, a11y_linux_char_to_byte(h, el, int(off)), false)
 				h.needs_redraw = true
 				a11y_sync(h)
 				ok_s = 1
@@ -1319,7 +1446,7 @@ a11y_handle_dbus_message :: proc "c" (conn: rawptr, msg: rawptr, user_data: rawp
 			args: DBus_Message_Iter
 			sc, ok1 := dbus_read_i32(api, &args, api.message_iter_init(msg, &args) != 0)
 			ec, ok2 := dbus_read_i32(api, &args, ok1 && api.message_iter_next(&args) != 0)
-			char_len := a11y_utf8_char_count(el.text)
+			char_len := a11y_linux_char_count(h, el)
 			if !ok1 || !ok2 || api.message_iter_next(&args) != 0 || int(sc) < 0 || int(ec) < int(sc) || int(ec) > char_len {
 				api.message_unref(reply)
 				reply = a11y_invalid_args(api, msg, "AddSelection requires (ii) within [0, characterCount]")
@@ -1327,8 +1454,8 @@ a11y_handle_dbus_message :: proc "c" (conn: rawptr, msg: rawptr, user_data: rawp
 			}
 			ok_s: DBus_Bool = 0
 			if .Editable in resolved.states && a11y_focus_element(h, el.info.id) {
-				h.text_edit.session.anchor = a11y_char_to_grapheme_byte_offset(el.text, int(sc))
-				h.text_edit.session.caret = a11y_char_to_grapheme_byte_offset(el.text, int(ec))
+				h.text_edit.session.anchor = a11y_linux_char_to_byte(h, el, int(sc))
+				h.text_edit.session.caret = a11y_linux_char_to_byte(h, el, int(ec))
 				h.needs_redraw = true
 				a11y_sync(h)
 				ok_s = 1
@@ -1345,7 +1472,7 @@ a11y_handle_dbus_message :: proc "c" (conn: rawptr, msg: rawptr, user_data: rawp
 			sn, ok1 := dbus_read_i32(api, &args, api.message_iter_init(msg, &args) != 0)
 			sc, ok2 := dbus_read_i32(api, &args, ok1 && api.message_iter_next(&args) != 0)
 			ec, ok3 := dbus_read_i32(api, &args, ok2 && api.message_iter_next(&args) != 0)
-			char_len := a11y_utf8_char_count(el.text)
+			char_len := a11y_linux_char_count(h, el)
 			if !ok1 || !ok2 || !ok3 || api.message_iter_next(&args) != 0 || int(sc) < 0 || int(ec) < int(sc) || int(ec) > char_len {
 				api.message_unref(reply)
 				reply = a11y_invalid_args(api, msg, "SetSelection requires (iii) with valid offsets")
@@ -1353,8 +1480,8 @@ a11y_handle_dbus_message :: proc "c" (conn: rawptr, msg: rawptr, user_data: rawp
 			}
 			ok_s: DBus_Bool = 0
 			if sn == 0 && .Editable in resolved.states && a11y_focus_element(h, el.info.id) {
-				h.text_edit.session.anchor = a11y_char_to_grapheme_byte_offset(el.text, int(sc))
-				h.text_edit.session.caret = a11y_char_to_grapheme_byte_offset(el.text, int(ec))
+				h.text_edit.session.anchor = a11y_linux_char_to_byte(h, el, int(sc))
+				h.text_edit.session.caret = a11y_linux_char_to_byte(h, el, int(ec))
 				h.needs_redraw = true
 				a11y_sync(h)
 				ok_s = 1
@@ -1402,7 +1529,7 @@ a11y_handle_dbus_message :: proc "c" (conn: rawptr, msg: rawptr, user_data: rawp
 		if reply == nil { return .HANDLED }
 		it: DBus_Message_Iter
 		api.message_iter_init_append(reply, &it)
-		char_len := a11y_utf8_char_count(el.text)
+		char_len := a11y_linux_char_count(h, el)
 		switch member {
 		case "SetTextContents":
 			args: DBus_Message_Iter
@@ -1476,8 +1603,12 @@ a11y_snapshot_capture :: proc(h: ^Host) -> bool {
 			delete(name_s)
 			return false
 		}
-		text_s, terr := strings.clone(el.text)
-		if terr != nil || len(text_s) != len(el.text) {
+		m_buf: [192]u8
+		vis_t, vis_own, _ := a11y_linux_element_text(h, el, m_buf[:])
+		vis_len := len(vis_t)
+		text_s, terr := strings.clone(vis_t)
+		if vis_own { delete(vis_t) }
+		if terr != nil || len(text_s) != vis_len {
 			delete(name_s)
 			delete(text_s)
 			return false
@@ -1517,10 +1648,10 @@ a11y_snapshot_record_focus :: proc(h: ^Host) {
 			h.a11y.caret_id = h.text_edit.active_id
 			h.a11y.caret_byte = h.text_edit.session.caret
 			h.a11y.anchor_byte = h.text_edit.session.anchor
-			h.a11y.caret_char = a11y_byte_to_char_offset(el.text, h.text_edit.session.caret)
+			h.a11y.caret_char = a11y_linux_byte_to_char(h, el, h.text_edit.session.caret)
 			sb, eb := dagda.selection_bounds(&h.text_edit.session)
-			h.a11y.sel_start_char = a11y_byte_to_char_offset(el.text, sb)
-			h.a11y.sel_end_char = a11y_byte_to_char_offset(el.text, eb)
+			h.a11y.sel_start_char = a11y_linux_byte_to_char(h, el, sb)
+			h.a11y.sel_end_char = a11y_linux_byte_to_char(h, el, eb)
 		}
 	} else if h.focus.has_focus {
 		h.a11y.has_focused = true
@@ -1715,10 +1846,10 @@ a11y_sync :: proc(h: ^Host) {
 			h.a11y.caret_conversions += 1
 			cur_has_caret = true
 			cur_caret_id = el.info.id
-			cur_cc = a11y_byte_to_char_offset(el.text, h.text_edit.session.caret)
+			cur_cc = a11y_linux_byte_to_char(h, el, h.text_edit.session.caret)
 			sb, eb := dagda.selection_bounds(&h.text_edit.session)
-			cur_ss = a11y_byte_to_char_offset(el.text, sb)
-			cur_se = a11y_byte_to_char_offset(el.text, eb)
+			cur_ss = a11y_linux_byte_to_char(h, el, sb)
+			cur_se = a11y_linux_byte_to_char(h, el, eb)
 		}
 	}
 
@@ -1769,13 +1900,18 @@ a11y_sync :: proc(h: ^Host) {
 					a11y_emit_signal(h, path, "org.a11y.atspi.Event.Object", "StateChanged", "enabled", on, 0, .Int32)
 					a11y_emit_signal(h, path, "org.a11y.atspi.Event.Object", "StateChanged", "sensitive", on, 0, .Int32)
 				}
-				if el.kind == .Label && prev.text != el.text {
-					diff := a11y_text_diff(prev.text, el.text)
-					if diff.has_delete {
-						a11y_emit_signal(h, path, "org.a11y.atspi.Event.Object", "TextChanged", "delete", i32(diff.del_start_char), i32(diff.del_len_char), .String, v_str = diff.del_text)
-					}
-					if diff.has_insert {
-						a11y_emit_signal(h, path, "org.a11y.atspi.Event.Object", "TextChanged", "insert", i32(diff.ins_start_char), i32(diff.ins_len_char), .String, v_str = diff.ins_text)
+				if el.kind == .Label {
+					m_buf: [192]u8
+					vis_t, vis_own, _ := a11y_linux_element_text(h, el, m_buf[:])
+					defer if vis_own { delete(vis_t) }
+					if prev.text != vis_t {
+						diff := a11y_text_diff(prev.text, vis_t)
+						if diff.has_delete {
+							a11y_emit_signal(h, path, "org.a11y.atspi.Event.Object", "TextChanged", "delete", i32(diff.del_start_char), i32(diff.del_len_char), .String, v_str = diff.del_text)
+						}
+						if diff.has_insert {
+							a11y_emit_signal(h, path, "org.a11y.atspi.Event.Object", "TextChanged", "insert", i32(diff.ins_start_char), i32(diff.ins_len_char), .String, v_str = diff.ins_text)
+						}
 					}
 				}
 			}

@@ -9,7 +9,8 @@ import "dagda:dagda"
 // image pixels come from the #311 CPU copy (ensure_image_pixels) and are
 // sampled with the #311 Image_Fill_Map, so Tile and Nine_Slice are the
 // same code as Graphic.image_fit. Sampling is nearest, in physical pixels,
-// so software and GPU renderers match at every scale. The image box is the
+// or smooth for an Image_Source.sampling = .Smooth image (#343); both run
+// here on the CPU, so software and GPU renderers match at every scale. The image box is the
 // shape's bounds and the shape test clips it.
 
 @(private = "package")
@@ -31,6 +32,15 @@ surface_image_lookup :: proc(h: ^Host, surf: dagda.Surface) -> Surface_Image_Pai
 	item, ok := ensure_image_pixels(h, spec.id)
 	if !ok || item.width <= 0 || item.height <= 0 || len(item.pixels) < item.width * item.height * 4 {
 		return {}
+	}
+	if item.pending {
+		// #343: the placeholder colour fills the shape until the decode
+		// finishes; a transparent placeholder paints no image.
+		if item.pixels[3] == 0 {
+			return {}
+		}
+		spec.fit = .Stretch
+		spec.slice_left, spec.slice_top, spec.slice_right, spec.slice_bottom = 0, 0, 0, 0
 	}
 	return {ok = true, spec = spec, item = item}
 }
@@ -68,6 +78,18 @@ surface_image_layout :: proc(p: ^Surface_Image_Paint, bw, bh, sx, sy: f32) {
 // #311 applies it. Alpha 0 means no image here.
 @(private = "package")
 surface_image_sample :: proc(p: ^Surface_Image_Paint, local_x, local_y, sx, sy, opacity: f32) -> dagda.Color {
+	if p.item.smooth {
+		// #343: filtered, at sx, sy device pixels per point.
+		c, ok := image_fill_map_smooth(&p.m, p.item, local_x / sx, local_y / sy, sx, sy)
+		if !ok {
+			return {}
+		}
+		a := c[3]
+		if opacity < 1 {
+			a = u8(clamp(math.round(f32(a) * clamp(opacity, 0, 1)), 0, 255))
+		}
+		return {c[0], c[1], c[2], a}
+	}
 	off, ok := image_fill_map_offset(p.m, p.item, local_x / sx, local_y / sy)
 	if !ok {
 		return {}
@@ -161,5 +183,13 @@ surface_image_hash :: proc(h: u64, p: Surface_Image_Paint) -> u64 {
 	out = mix(out, u64(p.item.width))
 	out = mix(out, u64(p.item.height))
 	out = mix(out, bits(image_effective_scale(p.item.scale)))
+	if p.item.smooth || p.item.pending {
+		// #343; unchanged for nearest images.
+		out = mix(out, p.item.smooth ? 0x343 : 0x344)
+		if p.item.pending {
+			px := p.item.pixels
+			out = mix(out, u64(px[0]) | u64(px[1]) << 8 | u64(px[2]) << 16 | u64(px[3]) << 24)
+		}
+	}
 	return out
 }
