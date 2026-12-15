@@ -124,7 +124,7 @@ element_view :: proc(frame: dagda.Frame, info: View_Info, el: dagda.Resolved_Ele
 		clip_px = pixel_intersect(clip_px, pixel_centers(el.clip_window, sx, sy))
 	}
 	v.clip_pixels = clip_px
-	box := dagda.rotated_aabb(el.bounds, dagda.rotation_of(frame, el.info.id))
+	box := dagda.rotated_aabb(dagda.line_extent_bounds(frame, el), dagda.rotation_of(frame, el.info.id))
 	v.drawn = rect_intersect(box, v.clip)
 	if v.drawn.width > 0 && v.drawn.height > 0 {
 		v.drawn_pixels = pixel_intersect(pixel_outward(box, sx, sy), clip_px)

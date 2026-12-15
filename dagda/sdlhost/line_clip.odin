@@ -1,6 +1,7 @@
 package sdlhost
 
 import "core:math"
+import "dagda:dagda"
 import sdl "vendor:sdl3"
 
 // Level and upright lines (#320).
@@ -115,4 +116,59 @@ draw_axis_line :: proc(r: ^sdl.Renderer, a, z: sdl.FPoint, g: Graphic, sx, sy: f
 		return
 	}
 	axis_fill(r, level, start - dir * cap, end + dir * cap, centre - across, centre + across)
+}
+
+// host_resolve_line_extents fills frame.line_extents for level (zero-height)
+// and upright (zero-width) .Line elements whose first Graphic paints a
+// visible stroke (#335). Apps without such lines allocate nothing and leave
+// frame.line_extents nil. Returns false on allocation failure.
+@(private = "package")
+host_resolve_line_extents :: proc(h: ^Host) -> bool {
+	clear(&h.line_extents)
+	h.frame.line_extents = nil
+	if len(h.app.graphics) == 0 {
+		return true
+	}
+	for el in h.frame.elements {
+		if el.window_overlay || el.kind != .Line {
+			continue
+		}
+		b := el.bounds
+		if b.width > 0 && b.height > 0 {
+			continue
+		}
+		if !line_draws_at({b.x, b.y, b.width, b.height}) {
+			continue
+		}
+		g: Graphic
+		found := false
+		for candidate in h.app.graphics {
+			if candidate.id == el.info.id {
+				g = candidate
+				found = true
+				break
+			}
+		}
+		if !found {
+			continue
+		}
+		ls := frame_canvas_scale(h.frame, el.zoomed)
+		if !(ls > 0) || ls >= max(f32) {
+			continue
+		}
+		box := line_clip_box({b.x, b.y, b.width, b.height}, g, ls, ls)
+		ext := dagda.Rect{x = box.x, y = box.y, width = box.w, height = box.h}
+		if !dagda.line_extent_valid(ext) {
+			continue
+		}
+		prev := len(h.line_extents)
+		if n, err := append(&h.line_extents, dagda.Line_Extent{id = el.info.id, bounds = ext}); err != nil || n != 1 || len(h.line_extents) != prev + 1 {
+			clear(&h.line_extents)
+			return false
+		}
+	}
+	if len(h.line_extents) > 0 {
+		h.frame.line_extents = h.line_extents[:]
+	}
+	return true
 }
