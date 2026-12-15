@@ -122,7 +122,11 @@ test_signature_verifies_rfc8032_vector_and_rejects_tampering :: proc(t: ^testing
 }
 
 @(private = "file")
-manifest_text :: proc(id, version, platform, kind, url: string, size: int, sha: string, notes := "") -> string {
+manifest_text :: proc(id, version, platform, kind, url: string, size: int, sha: string, notes := "", expires := "2030-01-01T00:00:00Z") -> string {
+	if len(expires) > 0 {
+		return fmt.tprintf(`{{"format":1,"id":%q,"version":%q,"notes":%q,"expires":%q,"artifacts":[{{"platform":"other-x","kind":"zip","url":"o.zip","size":1,"sha256":"%s"}},{{"platform":%q,"kind":%q,"url":%q,"size":%d,"sha256":"%s"}}]}}`,
+			id, version, notes, expires, sha, platform, kind, url, size, sha)
+	}
 	return fmt.tprintf(`{{"format":1,"id":%q,"version":%q,"notes":%q,"artifacts":[{{"platform":"other-x","kind":"zip","url":"o.zip","size":1,"sha256":"%s"}},{{"platform":%q,"kind":%q,"url":%q,"size":%d,"sha256":"%s"}}]}}`,
 		id, version, notes, sha, platform, kind, url, size, sha)
 }
@@ -189,6 +193,7 @@ test_init_refuses_bad_config_with_a_reason :: proc(t: ^testing.T) {
 		{manifest_url = "https://example.com/u.json", public_key = RFC_PUBLIC, app_id = "a.b", current_version = "one", platform = "linux-x86_64"},
 		{manifest_url = "https://example.com/u.json", public_key = RFC_PUBLIC, app_id = "a.b", current_version = "1.0.0", platform = "plan9-x"},
 		{public_key = RFC_PUBLIC, app_id = "a.b", current_version = "1.0.0", platform = "linux-x86_64"},
+		{manifest_url = "https://example.com/u.json", public_key = RFC_PUBLIC, app_id = "a.b", current_version = "1.0.0", platform = "linux-x86_64", clock_tolerance = -time.Second},
 	}
 	for c, i in bads {
 		init(&u, c)
@@ -285,6 +290,7 @@ test_check_download_verify_and_refusals_against_a_fake_server :: proc(t: ^testin
 		current_version = "1.0.0",
 		platform        = "linux-x86_64",
 		download_dir    = fmt.tprintf("%s/downloads", dir),
+		state_dir       = fmt.tprintf("%s/state", dir),
 		fetch           = fake_fetch,
 		fetch_data      = &srv,
 		on_change       = on_change,
@@ -413,6 +419,7 @@ when ODIN_OS == .Linux {
 		init(&u, {
 			manifest_url = "https://example.com/update.json", public_key = RFC_PUBLIC, app_id = "dev.x.App",
 			current_version = "1.0.0", platform = "linux-x86_64", install_path = target,
+			state_dir = fmt.tprintf("%s/state", dir),
 			fetch = fake_fetch, fetch_data = &srv,
 		})
 		defer destroy(&u)

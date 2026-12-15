@@ -6,6 +6,7 @@ import "core:encoding/base64"
 import "core:encoding/json"
 import "core:strconv"
 import "core:strings"
+import "core:time"
 
 // The update manifest (format 1), served at Config.manifest_url, with its
 // Ed25519 signature at Config.signature_url (default: manifest_url + ".sig").
@@ -86,12 +87,33 @@ platform_kind :: proc(platform: string) -> string {
 // strings are owned by whoever called parse_manifest (offer_destroy frees
 // them).
 Offer :: struct {
-	version: string,
-	notes:   string,
-	kind:    string,
-	url:     string, // absolute, already checked against the URL policy
-	size:    i64,
-	sha256:  [32]u8,
+	version:         string,
+	notes:           string,
+	kind:            string,
+	url:             string, // absolute, already checked against the URL policy
+	size:            i64,
+	sha256:          [32]u8,
+	expires:         time.Time,
+	has_expires:     bool,
+	next_key:        [32]u8,
+	has_next_key:    bool,
+	issued:          time.Time,
+	has_issued:      bool,
+	cancel_next_key: bool,
+}
+
+// Manifest_Header is the validated header of a signed manifest, parsed before
+// matching this platform's artifact.
+Manifest_Header :: struct {
+	version:         string,
+	notes:           string,
+	expires:         time.Time,
+	has_expires:     bool,
+	issued:          time.Time,
+	has_issued:      bool,
+	next_key:        [32]u8,
+	has_next_key:    bool,
+	cancel_next_key: bool,
 }
 
 offer_destroy :: proc(o: ^Offer, allocator := context.allocator) {
@@ -170,6 +192,129 @@ Manifest_Error :: enum u8 {
 	Bad_Url,      // an artifact URL the policy refuses
 }
 
+// parse_manifest_header parses and validates the top-level manifest fields
+// (format, app_id, version, notes, expires, issued, next_key, and artifacts
+// list presence) without requiring a matching platform artifact. Strings in
+// hdr are allocated with allocator.
+parse_manifest_header :: proc(
+	data: []u8,
+	app_id: string,
+	allocator := context.temp_allocator,
+) -> (hdr: Manifest_Header, err: Manifest_Error, detail: string) {
+	_, parsed, perr, pdetail := parse_manifest_root(data, app_id)
+	if perr != .None {
+		return {}, perr, pdetail
+	}
+	parsed.version = strings.clone(parsed.version, allocator)
+	parsed.notes = strings.clone(parsed.notes, allocator)
+	return parsed, .None, ""
+}
+
+@(private)
+parse_manifest_root :: proc(
+	data: []u8,
+	app_id: string,
+) -> (artifacts: json.Array, hdr: Manifest_Header, err: Manifest_Error, detail: string) {
+	value, perr := json.parse(data, json.DEFAULT_SPECIFICATION, true, context.temp_allocator)
+	if perr != nil {
+		return nil, {}, .Bad_Manifest, "manifest is not valid JSON"
+	}
+	root, is_obj := value.(json.Object)
+	if !is_obj {
+		return nil, {}, .Bad_Manifest, "manifest is not a JSON object"
+	}
+	format, has_format := root["format"].(json.Integer)
+	if !has_format || format != MANIFEST_FORMAT {
+		return nil, {}, .Bad_Manifest, "manifest \"format\" is not 1"
+	}
+	id, has_id := root["id"].(json.String)
+	if !has_id {
+		return nil, {}, .Bad_Manifest, "manifest has no \"id\""
+	}
+	if id != app_id {
+		return nil, {}, .Wrong_App, "manifest is for another app id"
+	}
+	version, has_version := root["version"].(json.String)
+	if !has_version || len(version) > MAX_VERSION_BYTES {
+		return nil, {}, .Bad_Manifest, "manifest has no valid \"version\""
+	}
+	if _, ok := parse_version(version); !ok {
+		return nil, {}, .Bad_Manifest, "manifest \"version\" is not MAJOR.MINOR.PATCH[-PRERELEASE]"
+	}
+	notes := ""
+	if raw_notes, has_notes := root["notes"]; has_notes {
+		s, is_str := raw_notes.(json.String)
+		if !is_str || len(s) > MAX_NOTES_BYTES {
+			return nil, {}, .Bad_Manifest, "manifest \"notes\" must be a string of at most 4096 bytes"
+		}
+		notes = s
+	}
+	expires: time.Time
+	has_expires := false
+	if raw_expires, present := root["expires"]; present {
+		s, is_str := raw_expires.(json.String)
+		if !is_str {
+			return nil, {}, .Bad_Manifest, "manifest \"expires\" must be an RFC 3339 timestamp string"
+		}
+		parsed_exp, exp_ok := parse_rfc3339(s)
+		if !exp_ok {
+			return nil, {}, .Bad_Manifest, "manifest \"expires\" is not a valid RFC 3339 timestamp"
+		}
+		expires = parsed_exp
+		has_expires = true
+	}
+	issued: time.Time
+	has_issued := false
+	if raw_issued, present := root["issued"]; present {
+		s, is_str := raw_issued.(json.String)
+		if !is_str {
+			return nil, {}, .Bad_Manifest, "manifest \"issued\" must be an RFC 3339 timestamp string"
+		}
+		parsed_iss, iss_ok := parse_rfc3339(s)
+		if !iss_ok {
+			return nil, {}, .Bad_Manifest, "manifest \"issued\" is not a valid RFC 3339 timestamp"
+		}
+		issued = parsed_iss
+		has_issued = true
+	}
+	next_key: [32]u8
+	has_next_key := false
+	cancel_next_key := false
+	if raw_next, present := root["next_key"]; present {
+		_, is_null := raw_next.(json.Null)
+		if is_null || raw_next == nil {
+			cancel_next_key = true
+		} else {
+			s, is_str := raw_next.(json.String)
+			if !is_str {
+				return nil, {}, .Bad_Manifest, "manifest \"next_key\" must be a 64-hex-digit Ed25519 public key or null"
+			}
+			nk, nk_ok := parse_public_key(s)
+			if !nk_ok || !valid_public_key(nk) {
+				return nil, {}, .Bad_Manifest, "manifest \"next_key\" is not a valid Ed25519 public key"
+			}
+			next_key = nk
+			has_next_key = true
+		}
+	}
+	arts, has_artifacts := root["artifacts"].(json.Array)
+	if !has_artifacts {
+		return nil, {}, .Bad_Manifest, "manifest has no \"artifacts\" list"
+	}
+	hdr = Manifest_Header {
+		version         = version,
+		notes           = notes,
+		expires         = expires,
+		has_expires     = has_expires,
+		issued          = issued,
+		has_issued      = has_issued,
+		next_key        = next_key,
+		has_next_key    = has_next_key,
+		cancel_next_key = cancel_next_key,
+	}
+	return arts, hdr, .None, ""
+}
+
 // parse_manifest reads a manifest whose signature already verified. It
 // returns the entry for platform, with its URL resolved against manifest_url.
 // detail names the offending field.
@@ -182,43 +327,9 @@ parse_manifest :: proc(
 	max_artifact_bytes: i64,
 	allocator := context.allocator,
 ) -> (offer: Offer, err: Manifest_Error, detail: string) {
-	value, perr := json.parse(data, json.DEFAULT_SPECIFICATION, true, context.temp_allocator)
-	if perr != nil {
-		return {}, .Bad_Manifest, "manifest is not valid JSON"
-	}
-	root, is_obj := value.(json.Object)
-	if !is_obj {
-		return {}, .Bad_Manifest, "manifest is not a JSON object"
-	}
-	format, has_format := root["format"].(json.Integer)
-	if !has_format || format != MANIFEST_FORMAT {
-		return {}, .Bad_Manifest, "manifest \"format\" is not 1"
-	}
-	id, has_id := root["id"].(json.String)
-	if !has_id {
-		return {}, .Bad_Manifest, "manifest has no \"id\""
-	}
-	if id != app_id {
-		return {}, .Wrong_App, "manifest is for another app id"
-	}
-	version, has_version := root["version"].(json.String)
-	if !has_version || len(version) > MAX_VERSION_BYTES {
-		return {}, .Bad_Manifest, "manifest has no valid \"version\""
-	}
-	if _, ok := parse_version(version); !ok {
-		return {}, .Bad_Manifest, "manifest \"version\" is not MAJOR.MINOR.PATCH[-PRERELEASE]"
-	}
-	notes := ""
-	if raw_notes, has_notes := root["notes"]; has_notes {
-		s, is_str := raw_notes.(json.String)
-		if !is_str || len(s) > MAX_NOTES_BYTES {
-			return {}, .Bad_Manifest, "manifest \"notes\" must be a string of at most 4096 bytes"
-		}
-		notes = s
-	}
-	artifacts, has_artifacts := root["artifacts"].(json.Array)
-	if !has_artifacts {
-		return {}, .Bad_Manifest, "manifest has no \"artifacts\" list"
+	artifacts, hdr, herr, hdetail := parse_manifest_root(data, app_id)
+	if herr != .None {
+		return {}, herr, hdetail
 	}
 	want_kind := platform_kind(platform)
 	for entry in artifacts {
@@ -261,12 +372,19 @@ parse_manifest :: proc(
 			return {}, .Bad_Url, "the artifact \"url\" is not https"
 		}
 		offer = Offer {
-			version = strings.clone(version, allocator),
-			notes   = strings.clone(notes, allocator),
-			kind    = strings.clone(kind, allocator),
-			url     = strings.clone(resolved, allocator),
-			size    = i64(size),
-			sha256  = digest,
+			version         = strings.clone(hdr.version, allocator),
+			notes           = strings.clone(hdr.notes, allocator),
+			kind            = strings.clone(kind, allocator),
+			url             = strings.clone(resolved, allocator),
+			size            = i64(size),
+			sha256          = digest,
+			expires         = hdr.expires,
+			has_expires     = hdr.has_expires,
+			next_key        = hdr.next_key,
+			has_next_key    = hdr.has_next_key,
+			issued          = hdr.issued,
+			has_issued      = hdr.has_issued,
+			cancel_next_key = hdr.cancel_next_key,
 		}
 		return offer, .None, ""
 	}

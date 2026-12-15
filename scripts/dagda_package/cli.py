@@ -66,6 +66,18 @@ def main(argv: list[str] | None = None) -> int:
     notes = um.add_mutually_exclusive_group()
     notes.add_argument("--notes", default="", help="release notes shown by the app (at most 4096 bytes)")
     notes.add_argument("--notes-file", help="read the release notes from a UTF-8 file")
+    exp = um.add_mutually_exclusive_group()
+    exp.add_argument("--expires", help="signed RFC 3339 expiry timestamp (e.g. 2027-01-15T00:00:00Z)")
+    exp.add_argument("--max-age", help="manifest lifetime from now (e.g. 30d, 72h); default 30d")
+    exp.add_argument("--no-expiry", action="store_true",
+                     help="omit \"expires\" (legacy format; refused by v0.18+ apps by default)")
+    um.add_argument("--allow-past-expiry", action="store_true",
+                    help="allow an --expires timestamp in the past (for tests)")
+    um.add_argument("--issued", help="override signed RFC 3339 \"issued\" timestamp (default: now UTC)")
+    nk = um.add_mutually_exclusive_group()
+    nk.add_argument("--next-key", help="next Ed25519 public key (64 hex digits) to announce for key rotation")
+    nk.add_argument("--cancel-next-key", action="store_true",
+                    help="write \"next_key\": null to cancel a previously staged rotation key")
     um.add_argument("--key-file", help="update-signing-key.txt; default DAGDA_UPDATE_KEY (hex) or "
                     "DAGDA_UPDATE_SIGN_COMMAND")
     um.add_argument("--public-key", help="the public key the app ships (64 hex digits); checked against "
@@ -83,7 +95,11 @@ def main(argv: list[str] | None = None) -> int:
     uv = sub.add_parser("update-verify", help="check a published update directory as an app would")
     uv.add_argument("--dir", required=True, help="directory holding update.json and update.json.sig")
     uv.add_argument("--public-key", required=True, help="the public key the app ships (64 hex digits)")
+    uv.add_argument("--next-key", help="rotated public key (64 hex digits) also trusted during a transition")
     uv.add_argument("--app-id", help="require this app id")
+    uv.add_argument("--allow-no-expiry", action="store_true", help="accept legacy manifests without \"expires\"")
+    uv.add_argument("--clock-tolerance", help="clock skew tolerance (e.g. 24h, 0s); default 24h")
+    uv.add_argument("--now", help="override current UTC time (RFC 3339) for checking expiry")
 
     args = ap.parse_args(argv)
     try:
@@ -180,7 +196,12 @@ def _update_command(args) -> int:
         print(f"build the app with: -define:DAGDA_UPDATE_PUBLIC_KEY={public}  (or put it in your Config.public_key)")
         return 0
     if args.cmd == "update-verify":
-        doc = update.verify_dir(Path(args.dir), args.public_key, args.app_id)
+        tol = update.parse_duration(args.clock_tolerance, allow_zero=True, what="--clock-tolerance") \
+            if args.clock_tolerance is not None else None
+        now = update.parse_rfc3339(args.now, "--now") if args.now is not None else None
+        doc = update.verify_dir(Path(args.dir), args.public_key, args.app_id,
+                                next_key_hex=args.next_key, allow_no_expiry=args.allow_no_expiry,
+                                clock_tolerance=tol, now=now)
         log(f"{args.dir}: signature and {len(doc.get('artifacts', []))} artifact(s) verified for "
             f"{doc.get('id')} {doc.get('version')}")
         return 0
@@ -194,5 +215,7 @@ def _update_command(args) -> int:
         notes = Path(args.notes_file).read_text(encoding="utf-8")
     update.publish(m.id, m.version, [Path(f) for f in args.fragment], out, notes=notes,
                    base_url=args.base_url, key_file=Path(args.key_file) if args.key_file else None,
-                   public_key_hex=args.public_key)
+                   public_key_hex=args.public_key, expires=args.expires, max_age=args.max_age,
+                   no_expiry=args.no_expiry, allow_past_expiry=args.allow_past_expiry,
+                   issued=args.issued, next_key=args.next_key, cancel_next_key=args.cancel_next_key)
     return 0

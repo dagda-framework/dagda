@@ -134,3 +134,13 @@ def verify(public: bytes, message: bytes, signature: bytes) -> bool:
         return False
     h = int.from_bytes(_sha512(rs, public, message), "little") % L
     return _equal(_mul(s, G), _add(r, _mul(h, a)))
+
+
+def is_valid_public_key(public: bytes) -> bool:
+    """Report whether public is a valid, non-small-order Ed25519 public key."""
+    if len(public) != 32:
+        return False
+    pt = _decompress(public)
+    if pt is None:
+        return False
+    return not _equal(_mul(8, pt), (0, 1, 1, 0))
