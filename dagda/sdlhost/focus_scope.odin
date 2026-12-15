@@ -160,7 +160,7 @@ host_focused_id :: proc(h: ^Host) -> (id: dagda.Object_Id, ok: bool) {
 		return h.text_edit.active_id, true
 	}
 	if h.focus.has_focus {
-		if el, found := dagda.find(h.frame, h.focus.focused_id); found && is_focusable(el) {
+		if is_focusable_id(h.frame, h.focus.focused_id) {
 			return h.focus.focused_id, true
 		}
 	}
@@ -176,6 +176,17 @@ host_focus_path :: proc(h: ^Host) -> (path: dagda.Focus_Path, focused: bool) {
 	id, ok := host_focused_id(h)
 	if !ok {
 		return {}, false
+	}
+	if link, is_link := dagda.text_link_find_action(h.frame, id); is_link {
+		path.entries[0] = {id = link.action_id, role = link.role, is_scope = false}
+		path.count = 1
+		if el_path, el_ok := dagda.focus_path_of(h.frame, link.id); el_ok {
+			for i := 1; i < el_path.count && path.count < len(path.entries); i += 1 {
+				path.entries[path.count] = el_path.entries[i]
+				path.count += 1
+			}
+		}
+		return path, true
 	}
 	return dagda.focus_path_of(h.frame, id)
 }
@@ -233,7 +244,13 @@ Tab_Candidate :: struct {
 @(private = "package")
 host_in_modal :: proc(h: ^Host, id: dagda.Object_Id) -> bool {
 	modal, has_modal := dagda.focus_active_modal(h.frame)
-	return !has_modal || dagda.focus_scope_contains(h.frame, modal, id)
+	if !has_modal {
+		return true
+	}
+	if link, is_link := dagda.text_link_find_action(h.frame, id); is_link {
+		return dagda.focus_scope_contains(h.frame, modal, link.id)
+	}
+	return dagda.focus_scope_contains(h.frame, modal, id)
 }
 
 // host_toolbar_stop is the member a Toolbar's single Tab stop focuses: the
@@ -278,11 +295,13 @@ host_tab_stops :: proc(h: ^Host, out: ^[dynamic]dagda.Object_Id, anchor: Maybe(d
 	anchor_id, has_anchor := anchor.?
 	for el, i in h.frame.elements {
 		is_anchor := has_anchor && el.info.id == anchor_id
-		if !is_anchor && !is_tab_target(el, h.app.text_edit, h.app.editable_text_targets) {
+		is_target := is_tab_target(el, h.app.text_edit, h.app.editable_text_targets)
+		has_links := el.kind == .Label && !el.disabled && len(h.frame.text_links) > 0 && dagda.text_has_links(h.frame, el.info.id)
+		if !is_anchor && !is_target && !has_links {
 			continue
 		}
 		index := dagda.tab_index_of(h.frame, el.info.id)
-		toolbar := scoped && !is_anchor ? dagda.focus_outer_toolbar(h.frame, el.info.id) : -1
+		toolbar := scoped && !is_anchor && is_target ? dagda.focus_outer_toolbar(h.frame, el.info.id) : -1
 		if is_anchor && index < 0 && scoped && dagda.focus_outer_toolbar(h.frame, el.info.id) >= 0 {
 			index = 0 // a toolbar member out of Tab order: its toolbar's place
 		}
@@ -293,8 +312,20 @@ host_tab_stops :: proc(h: ^Host, out: ^[dynamic]dagda.Object_Id, anchor: Maybe(d
 		if scoped && !host_in_modal(h, el.info.id) {
 			continue
 		}
-		if _, err := append(&cands, Tab_Candidate{el.info.id, max(index, 0), i, toolbar}); err != nil {
-			return false
+		if is_anchor || is_target {
+			if _, err := append(&cands, Tab_Candidate{el.info.id, max(index, 0), i, toolbar}); err != nil {
+				return false
+			}
+		}
+		if has_links && index >= 0 {
+			for link in h.frame.text_links {
+				if link.id != el.info.id {
+					continue
+				}
+				if _, err := append(&cands, Tab_Candidate{link.action_id, max(index, 0), i, -1}); err != nil {
+					return false
+				}
+			}
 		}
 	}
 	slice.stable_sort_by(cands[:], proc(a, b: Tab_Candidate) -> bool {
@@ -612,7 +643,7 @@ host_reconcile_modals :: proc(h: ^Host, app_restored := false) {
 	// active modal: move focus in.
 	_ = opened
 	cur, focused := host_focused_id(h)
-	if !focused || !dagda.focus_scope_contains(h.frame, modal, cur) {
+	if !focused || !host_in_modal(h, cur) {
 		if host_focus_into_modal(h, modal) {
 			h.needs_redraw = true
 		}
@@ -749,7 +780,9 @@ host_focus_op :: proc(ctx: rawptr, frame: dagda.Frame, req: driver.Request) -> (
 				fmt.sbprintf(&b, `,"scope":true,"kind":"%s"}}`, kind)
 			} else {
 				el_kind := "element"
-				if el, ok := dagda.find(h.frame, e.id); ok {
+				if _, is_link := dagda.text_link_find_action(h.frame, e.id); is_link {
+					el_kind = "link"
+				} else if el, ok := dagda.find(h.frame, e.id); ok {
 					switch el.kind {
 					case .Label:     el_kind = "label"
 					case .Button:    el_kind = "button"

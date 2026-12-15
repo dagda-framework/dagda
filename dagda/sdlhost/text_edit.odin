@@ -139,11 +139,14 @@ Text_Edit_State :: struct {
 	// The last field whose session ended without another element taking
 	// focus, kept for an explicit restore_text_focus. Cleared when any field
 	// or button takes focus.
-	saved:     Text_Focus,
-	has_saved: bool,
+	saved:        Text_Focus,
+	has_saved:    bool,
 	// Current SDL3 text-input property mode (#347). Normal unless a masked
 	// field has focus, so apps without masked fields pay zero extra SDL calls.
-	ime_mode:  Secure_Input_Mode,
+	ime_mode:     Secure_Input_Mode,
+	drag_start_x: f32,
+	drag_start_y: f32,
+	drag_moved:   bool,
 }
 
 text_edit_snapshot_clear :: proc(te: ^Text_Edit_State) {
@@ -1168,6 +1171,11 @@ text_edit_click_id :: proc(
 		rich, has_rich := dagda.styled_text_of(frame, target_id)
 		aff: Caret_Affinity
 		offset := text_edit_hit_test_offset(font, frame, el.bounds, el.text, click_sx, click_sy, click_x, click_y, multiline, rich, has_rich && !masked_hidden, el.zoomed, &aff, masked_hidden, target_id)
+		// A hidden masked field hit-tests bullets, so atomic ranges (which
+		// address the plain text) never apply to it.
+		if !masked_hidden && dagda.text_has_atomic_ranges(frame, target_id) {
+			offset = dagda.text_snap_outside_atomic(frame, target_id, offset, 0)
+		}
 		prev_caret := te.session.caret
 		prev_anchor := te.session.anchor
 		dagda.set_caret(&te.session, el.text, offset, extend_selection && was_same_field)
@@ -1228,6 +1236,9 @@ text_edit_press_id :: proc(
 	if te.focused && te.active_id == target_id && !dagda.is_composing(&te.session) {
 		te.dragging = true
 		te.drag_target_id = target_id
+		te.drag_start_x = press_x
+		te.drag_start_y = press_y
+		te.drag_moved = false
 		started = true
 	}
 	return started, changed
@@ -1249,6 +1260,12 @@ text_edit_drag_move :: proc(
 ) -> bool {
 	if !te.dragging || !te.focused || te.active_id != te.drag_target_id || dagda.is_composing(&te.session) {
 		return false
+	}
+	if !te.drag_moved {
+		if abs(move_x - te.drag_start_x) < 0.5 && abs(move_y - te.drag_start_y) < 0.5 {
+			return false
+		}
+		te.drag_moved = true
 	}
 	if !text_edit_is_target(cfg, targets, te.drag_target_id) {
 		text_edit_drag_end(te)
@@ -1302,6 +1319,10 @@ text_edit_drag_move :: proc(
 		}
 	}
 	te.has_preferred_x = false
+	if dagda.text_has_atomic_ranges(frame, te.drag_target_id) {
+		dir := offset >= te.session.anchor ? 1 : -1
+		offset = dagda.text_snap_outside_atomic(frame, te.drag_target_id, offset, dir)
+	}
 	prev_caret := te.session.caret
 	prev_sx, prev_sy := sx, sy
 	dagda.set_caret(&te.session, el.text, offset, true)
@@ -1316,6 +1337,7 @@ text_edit_drag_move :: proc(
 text_edit_drag_end :: proc(te: ^Text_Edit_State) {
 	te.dragging = false
 	te.drag_target_id = 0
+	te.drag_moved = false
 }
 
 text_edit_blur :: proc(te: ^Text_Edit_State, window: ^sdl.Window) -> bool {
@@ -1393,6 +1415,10 @@ text_edit_reconcile :: proc(
 	te.session.multiline = !dagda.is_masked_field(frame, te.active_id) && text_edit_is_multiline(cfg, targets, multiline_targets, te.active_id)
 	if !dagda.is_composing(&te.session) {
 		dagda.text_session_sync(&te.session, el.text)
+		if dagda.text_has_atomic_ranges(frame, te.active_id) {
+			te.session.caret = dagda.text_snap_outside_atomic(frame, te.active_id, te.session.caret, 0)
+			te.session.anchor = dagda.text_snap_outside_atomic(frame, te.active_id, te.session.anchor, 0)
+		}
 	}
 	text_edit_update_ime_area(te, window, font, frame, cfg, targets, multiline_targets)
 }
@@ -2181,6 +2207,10 @@ text_edit_handle_event :: proc(
 					te.affinity, te.affinity_at = .Auto, target
 				} else {
 					text_edit_move_word(te, font, frame, el, multiline, cmd == .Word_Left ? -1 : 1, extend)
+					if dagda.text_has_atomic_ranges(frame, te.active_id) {
+						te.session.caret = dagda.text_snap_outside_atomic(frame, te.active_id, te.session.caret, cmd == .Word_Left ? -1 : 1)
+						if !extend { te.session.anchor = te.session.caret }
+					}
 				}
 				text_edit_update_ime_area(te, window, font, frame, cfg, targets, multiline_targets)
 				res.needs_redraw = true
@@ -2252,6 +2282,10 @@ text_edit_handle_event :: proc(
 				if !text_edit_move_visual(te, font, frame, el, multiline, -1, shift) {
 					dagda.move_left(&te.session, el.text, shift)
 				}
+				if dagda.text_has_atomic_ranges(frame, te.active_id) {
+					te.session.caret = dagda.text_snap_outside_atomic(frame, te.active_id, te.session.caret, -1)
+					if !shift { te.session.anchor = te.session.caret }
+				}
 				text_edit_update_ime_area(te, window, font, frame, cfg, targets, multiline_targets)
 				res.consumed = true
 				res.needs_redraw = true
@@ -2261,6 +2295,10 @@ text_edit_handle_event :: proc(
 				if !text_edit_move_visual(te, font, frame, el, multiline, 1, shift) {
 					dagda.move_right(&te.session, el.text, shift)
 				}
+				if dagda.text_has_atomic_ranges(frame, te.active_id) {
+					te.session.caret = dagda.text_snap_outside_atomic(frame, te.active_id, te.session.caret, 1)
+					if !shift { te.session.anchor = te.session.caret }
+				}
 				text_edit_update_ime_area(te, window, font, frame, cfg, targets, multiline_targets)
 				res.consumed = true
 				res.needs_redraw = true
@@ -2268,6 +2306,10 @@ text_edit_handle_event :: proc(
 			case sdl.K_UP:
 				if multiline || dagda.text_wraps(frame, te.active_id) {
 					_ = text_edit_move_vertical(te, font, frame, el.bounds, el.text, -1, shift)
+					if dagda.text_has_atomic_ranges(frame, te.active_id) {
+						te.session.caret = dagda.text_snap_outside_atomic(frame, te.active_id, te.session.caret, 0)
+						if !shift { te.session.anchor = te.session.caret }
+					}
 					text_edit_update_ime_area(te, window, font, frame, cfg, targets, multiline_targets)
 					res.needs_redraw = true
 				}
@@ -2276,6 +2318,10 @@ text_edit_handle_event :: proc(
 			case sdl.K_DOWN:
 				if multiline || dagda.text_wraps(frame, te.active_id) {
 					_ = text_edit_move_vertical(te, font, frame, el.bounds, el.text, 1, shift)
+					if dagda.text_has_atomic_ranges(frame, te.active_id) {
+						te.session.caret = dagda.text_snap_outside_atomic(frame, te.active_id, te.session.caret, 0)
+						if !shift { te.session.anchor = te.session.caret }
+					}
 					text_edit_update_ime_area(te, window, font, frame, cfg, targets, multiline_targets)
 					res.needs_redraw = true
 				}
@@ -2297,11 +2343,19 @@ text_edit_handle_event :: proc(
 				return res
 			case sdl.K_BACKSPACE:
 				start, end := dagda.selection_bounds(&te.session)
+				edit: dagda.Text_Edit
 				if start == end && te.session.caret > 0 {
-					start = dagda.prev_grapheme_boundary(el.text, te.session.caret)
-					end = te.session.caret
+					if as, ae, aok := dagda.text_atomic_range_ending_at(frame, te.active_id, te.session.caret); aok {
+						start, end = as, ae
+						edit = dagda.replace_range(&te.session, el.text, as, ae, "")
+					} else {
+						start = dagda.prev_grapheme_boundary(el.text, te.session.caret)
+						end = te.session.caret
+						edit = dagda.backspace(&te.session, el.text)
+					}
+				} else {
+					edit = dagda.backspace(&te.session, el.text)
 				}
-				edit := dagda.backspace(&te.session, el.text)
 				proposal := Text_Edit_Proposal{
 					field_id       = te.active_id,
 					source         = .Backspace,
@@ -2322,11 +2376,19 @@ text_edit_handle_event :: proc(
 				return res
 			case sdl.K_DELETE:
 				start, end := dagda.selection_bounds(&te.session)
+				edit: dagda.Text_Edit
 				if start == end && te.session.caret < len(el.text) {
-					start = te.session.caret
-					end = dagda.next_grapheme_boundary(el.text, te.session.caret)
+					if as, ae, aok := dagda.text_atomic_range_starting_at(frame, te.active_id, te.session.caret); aok {
+						start, end = as, ae
+						edit = dagda.replace_range(&te.session, el.text, as, ae, "")
+					} else {
+						start = te.session.caret
+						end = dagda.next_grapheme_boundary(el.text, te.session.caret)
+						edit = dagda.delete_forward(&te.session, el.text)
+					}
+				} else {
+					edit = dagda.delete_forward(&te.session, el.text)
 				}
-				edit := dagda.delete_forward(&te.session, el.text)
 				proposal := Text_Edit_Proposal{
 					field_id       = te.active_id,
 					source         = .Delete,
@@ -2510,7 +2572,14 @@ text_edit_draw :: proc(
 				}
 			}
 			ts := typing_style_of(h.text_edit.typing_styles[:], id)
-			layout := styled_text_layout_build(&h.font, h.frame, bounds, committed, rich, palette.text, composing, preedit, sel_s, sel_e, pre_caret, typing_style = ts)
+			layout := styled_text_layout_build(
+				&h.font, h.frame, bounds, committed, rich, palette.text, composing, preedit, sel_s, sel_e, pre_caret,
+				typing_style = ts,
+				has_hovered_link = h.inline_text.has_hovered,
+				hovered_action_id = h.inline_text.hovered_action_id,
+				el_links = host_element_text_links(h, id),
+				el_images = host_element_inline_images(h, id),
+			)
 			defer styled_text_layout_destroy(&layout)
 			if focused {
 				styled_layout_sync_scroll(&layout, &h.font, &h.text_edit, id)

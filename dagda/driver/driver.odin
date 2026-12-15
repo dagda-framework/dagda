@@ -681,6 +681,8 @@ write_resolved_element :: proc(b: ^strings.Builder, frame: dagda.Frame, el: dagd
 	if !is_masked {
 		write_spelling(b, frame, el)
 		write_highlights(b, frame, el)
+		write_text_links(b, frame, el)
+		write_inline_images(b, frame, el)
 	}
 	// Only read-only labels are selectable, so a masked field never is.
 	if dagda.text_selectable(frame, el.info.id) {
@@ -1028,21 +1030,22 @@ dispatch_op :: proc(
 			return reply_error("Malformed_Request"), false
 		}
 
-		// Emit each match directly from the frame role walk, in
-		// declaration order; a missing role is Unknown_Role.
+		// Emit each match directly from the frame role walk, in declaration
+		// order: top-level elements matching role_target, and any inline links
+		// whose own role matches role_target (reporting the link itself). A
+		// missing role is Unknown_Role.
 		strings.write_string(&b, "{\"ok\":true,\"elements\":[")
 		emitted := 0
-		query := dagda.query_by_role(frame, string(role_str))
-		for {
-			el, found := dagda.next_match(&query)
-			if !found {
-				break
+		role_target := string(role_str)
+		for el in frame.elements {
+			if el.info.role == role_target {
+				if emitted > 0 {
+					strings.write_byte(&b, ',')
+				}
+				write_resolved_element(&b, frame, el)
+				emitted += 1
 			}
-			if emitted > 0 {
-				strings.write_byte(&b, ',')
-			}
-			write_resolved_element(&b, frame, el)
-			emitted += 1
+			write_matching_link_roles(&b, frame, el, role_target, &emitted)
 		}
 		if emitted == 0 {
 			strings.builder_destroy(&b)

@@ -176,3 +176,53 @@ test_a11y_darwin_caret_rect_field_font_size :: proc(t: ^testing.T) {
 		testing.expect_value(t, rm.y, cym)
 	}
 }
+
+@(test)
+test_a11y_darwin_inline_link_role_and_actions :: proc(t: ^testing.T) {
+	a: IL_Test_App
+	h: Host
+	il_test_setup(&h, &a)
+	m: A11y_Model
+	defer {
+		a11y_model_destroy(&m)
+		il_test_cleanup(&h, &a)
+	}
+	if !font_init(&h.font) {
+		return
+	}
+	testing.expect(t, host_rebuild_frame(&h))
+	_ = a11y_model_update(&h, &m)
+
+	parent := a11y_model_find(&m, {10, .Element})
+	link := a11y_model_find(&m, {101, .Text_Link})
+	mention := a11y_model_find(&m, {102, .Text_Link})
+	testing.expect(t, parent != nil && link != nil && mention != nil)
+	if parent == nil || link == nil || mention == nil {
+		return
+	}
+
+	testing.expect(t, link.has_parent && link.parent == A11y_Key{10, .Element})
+	testing.expect_value(t, mac_role(link), Mac_Role.Link)
+	testing.expect_value(t, mac_role(mention), Mac_Role.Link)
+	testing.expect_value(t, link.name, "Docs")
+	testing.expect_value(t, mention.name, "@alice")
+	testing.expect(t, link.bounds.width > 0 && link.bounds.height > 0)
+
+	press_ok, press_gov := contract_allows(link, "accessibilityPerformPress")
+	focus_ok, focus_gov := contract_allows(link, "setAccessibilityFocused:")
+	testing.expect(t, press_ok && press_gov)
+	testing.expect(t, focus_ok && focus_gov)
+
+	// Focus and activate through the accessibility action path reach the same App.handle.
+	a11y_apply_request(&h, {kind = .Focus, key = {101, .Text_Link}}, link)
+	testing.expect(t, h.focus.has_focus && h.focus.focused_id == 101)
+	_ = a11y_model_update(&h, &m)
+	testing.expect(t, m.has_focus && m.focus == A11y_Key{101, .Text_Link})
+
+	link = a11y_model_find(&m, {101, .Text_Link})
+	a11y_apply_request(&h, {kind = .Press, key = {101, .Text_Link}}, link)
+	testing.expect_value(t, len(a.activated), 1)
+	if len(a.activated) == 1 {
+		testing.expect_value(t, a.activated[0], dagda.Object_Id(101))
+	}
+}

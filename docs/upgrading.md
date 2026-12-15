@@ -4,6 +4,36 @@ Changes between releases that can stop an existing app from compiling or
 change what it receives. Each section says what changed, how to fix your
 code and how to check the fix.
 
+## v0.18.0: inline links, mentions, strikethrough and image runs (#342)
+
+### What changed
+
+Inline links, entity mentions, strikethrough and inline image runs in styled text ([Styled text layout](styled-text.md), #342) appended fields at the end of `dagda.Text_Style`, `dagda.Frame`, and `sdlhost.App`, and one value at the end of `sdlhost.Accessibility_Role`:
+
+```odin
+// before
+dagda.Text_Style          :: struct { /* ..., */ background: Maybe(Color) }
+dagda.Frame               :: struct { /* ..., */ field_styles: []Field_Style }
+sdlhost.App               :: struct { /* ..., */ field_styles: []dagda.Field_Style }
+sdlhost.Accessibility_Role :: enum { /* ..., */ Label, Menu, Menu_Item }
+// after
+dagda.Text_Style          :: struct { /* ..., */ background: Maybe(Color), strikethrough: Maybe(bool) }
+dagda.Frame               :: struct { /* ..., */ field_styles: []Field_Style, text_links: []Resolved_Text_Link, inline_images: []Resolved_Inline_Image }
+sdlhost.App               :: struct { /* ..., */ field_styles: []dagda.Field_Style, text_links: []dagda.Text_Link, inline_images: []dagda.Inline_Image }
+sdlhost.Accessibility_Role :: enum { /* ..., */ Label, Menu, Menu_Item, Link }
+// new types (dagda/inline_text.odin): Text_Link, Resolved_Text_Link (with bounds and per-line rects), Inline_Image, Resolved_Inline_Image
+```
+
+Zero values leave every app unchanged with zero extra per-frame work, identical pixels, and identical driver JSON (`"links"` and `"inline_images"` are omitted when an element has none). No new driver ops were added: links reuse `invoke`, `inspect`/`tree`, `focus`, and `focus-set`.
+
+### Fix
+
+Literals with **named fields** (`dagda.Text_Style{...}`, `sdlhost.App{...}`) compile unchanged. Any **positional** `dagda.Text_Style`, `dagda.Frame`, or `sdlhost.App` literal needs trailing `nil`s (or switch to named fields). Any exhaustive `switch` on `sdlhost.Accessibility_Role` needs a `.Link` case.
+
+### Check
+
+Build with the pinned compiler and compare `--snap` PNG and `--tree` JSON before and after the upgrade on apps that do not set `text_links`, `inline_images`, or `strikethrough`: both are byte-identical.
+
 ## v0.18.0: font size for plain editable fields
 
 ### What changed

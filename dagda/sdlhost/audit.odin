@@ -59,6 +59,7 @@ audit_role_name :: proc(role: Accessibility_Role) -> string {
 	case .Label:      return "label"
 	case .Menu:       return "menu"
 	case .Menu_Item:  return "menu_item"
+	case .Link:       return "link"
 	}
 	return "auto"
 }
