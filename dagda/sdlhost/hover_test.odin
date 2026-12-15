@@ -216,6 +216,7 @@ test_tool_cursor_shapes_mapping_and_driver_op :: proc(t: ^testing.T) {
 	if !sdl.Init({.VIDEO}) {
 		return
 	}
+	defer sdl.Quit()
 	// SDL mapping, including the Copy fallback (no SDL system cursor).
 	testing.expect_value(t, pointer_shape_system_cursor(.Hand), sdl.SystemCursor.POINTER)
 	testing.expect_value(t, pointer_shape_system_cursor(.Crosshair), sdl.SystemCursor.CROSSHAIR)

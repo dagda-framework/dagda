@@ -377,14 +377,16 @@ try:
     m2 = found["Second message"]
     assert m1.get_state_set().contains(Atspi.StateType.SELECTABLE_TEXT)
     assert m2.get_state_set().contains(Atspi.StateType.SELECTABLE_TEXT)
+    # Call the Text interface explicitly: on an Accessible, get_selection
+    # resolves to Atspi.Selection's one-argument method.
     t1 = m1.get_text_iface()
     t2 = m2.get_text_iface()
-    assert t1.get_n_selections() == 1
-    assert t2.get_n_selections() == 1
-    s1 = t1.get_selection(0)
-    s2 = t2.get_selection(0)
-    assert t1.get_text(s1.start_offset, s1.end_offset) == "world from Dagda.\\nSecond paragraph in message one."
-    assert t2.get_text(s2.start_offset, s2.end_offset) == "Deploy"
+    assert Atspi.Text.get_n_selections(t1) == 1
+    assert Atspi.Text.get_n_selections(t2) == 1
+    s1 = Atspi.Text.get_selection(t1, 0)
+    s2 = Atspi.Text.get_selection(t2, 0)
+    assert Atspi.Text.get_text(t1, s1.start_offset, s1.end_offset) == "world from Dagda.\\nSecond paragraph in message one."
+    assert Atspi.Text.get_text(t2, s2.start_offset, s2.end_offset) == "Deploy"
     print("ATSPI_OK")
 finally:
     app.terminate()
