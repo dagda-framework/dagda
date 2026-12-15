@@ -56,3 +56,27 @@ use single-channel mask textures. The portable SDL texture path expands
 a mask to RGBA for upload. Oversized glyphs use clipped 256 × 256 scratch
 tiles. The font's source bitmap cache and the colour-run upload are
 separate from the page budget.
+
+## Reference measurements
+
+Apple M4 with SDL 3.4.20 on Cocoa, against framework sources from
+`351372b`. The table gives 30 warm frame times. The read counter
+interposed SDL_RenderReadPixels for the entire process. The mixed
+gallery's two reads were also present on main. A build with
+`-define:DAGDA_ATLAS_TRACE=true` prints the glyph-specific count
+and number of alpha quads after each frame.
+
+| Scene | Renderer | Density | Median ms, before → after | p95 ms, before → after | Reads/frame, before → after |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 2,000 labels | Metal | 1× | 33.51 → 8.31 | 34.35 → 9.45 | 0 → 0 |
+| 2,000 labels | Metal | 2× | 33.46 → 8.16 | 34.44 → 9.42 | 0 → 0 |
+| 2,000 labels | Software | 1× | 15.45 → 8.29 | 16.74 → 9.30 | 0 → 0 |
+| 2,000 labels | Software | 2× | 37.15 → 8.51 | 37.72 → 9.44 | 0 → 0 |
+| 200 emoji | Metal | 1× | 61.09 → 8.43 | 61.91 → 12.33 | 200 → 1 |
+| 200 emoji | Metal | 2× | 43.02 → 8.18 | 52.38 → 11.93 | 200 → 1 |
+| 200 emoji | Software | 1× | 7.94 → 7.84 | 9.41 → 9.37 | 200 → 1 |
+| 200 emoji | Software | 2× | 8.29 → 8.07 | 8.60 → 9.55 | 200 → 1 |
+| Mixed gallery | Metal | 1× | 8.43 → 8.42 | 12.48 → 12.07 | 2 → 2 |
+| Mixed gallery | Metal | 2× | 8.53 → 8.41 | 12.22 → 13.07 | 2 → 2 |
+| Mixed gallery | Software | 1× | 8.45 → 8.63 | 9.37 → 9.16 | 2 → 2 |
+| Mixed gallery | Software | 2× | 7.91 → 8.19 | 9.34 → 9.35 | 2 → 2 |
