@@ -214,6 +214,11 @@ Frame :: struct {
 	// resolve and resolve_canvas leave it empty, a host fills it with storage
 	// it keeps alive as long as the frame, and frame_destroy does not free it.
 	popovers: []Popover_Entry,
+	// IDs of read-only Label elements opted into text selection and copy
+	// (see text_selectable, #341). Borrowed, not owned: resolve and
+	// resolve_canvas leave it empty, a host fills it with storage it keeps
+	// alive as long as the frame, and frame_destroy does not free it.
+	selectable_text_targets: []Object_Id,
 	// Resolved masked password fields (#347). Borrowed, not owned: the host
 	// fills it and frame_destroy does not free it. Empty when no field is masked.
 	masked_fields: []Masked_Field,

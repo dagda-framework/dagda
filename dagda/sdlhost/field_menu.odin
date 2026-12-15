@@ -176,9 +176,16 @@ field_menu_spell_still_valid :: proc(h: ^Host) -> bool {
 }
 
 // Top-level separators of the combined menu: before Ignore and before the
-// field's first own item.
+// field's first own item (or between a selectable label's Copy row and its
+// own context menu items).
 @(private = "package")
 menu_top_sep_before :: proc(h: ^Host, index: int) -> f32 {
+	if label_sel_menu_active(h) && len(menu_active_context_items(h)) > 0 {
+		if index >= h.menu.label_sel_rows {
+			return menu_metrics(h).sep_h
+		}
+		return 0
+	}
 	if !field_menu_combined(h) {
 		return 0
 	}
@@ -194,7 +201,7 @@ menu_top_sep_before :: proc(h: ^Host, index: int) -> f32 {
 
 @(private = "package")
 menu_top_sep_total :: proc(h: ^Host, count: int) -> f32 {
-	if !field_menu_combined(h) || count <= 0 {
+	if (!field_menu_combined(h) && !(label_sel_menu_active(h) && len(menu_active_context_items(h)) > 0)) || count <= 0 {
 		return 0
 	}
 	return menu_top_sep_before(h, count - 1)
@@ -203,6 +210,19 @@ menu_top_sep_total :: proc(h: ^Host, count: int) -> f32 {
 // menu_draw_top_separators paints the combined menu's separator lines.
 @(private = "package")
 menu_draw_top_separators :: proc(h: ^Host, popup: dagda.Rect, scale_x, scale_y: f32) {
+	if label_sel_menu_active(h) && len(menu_active_context_items(h)) > 0 {
+		ch := host_chrome(h)
+		sep_h := menu_metrics(h).sep_h
+		n := len(menu_active_items(h))
+		at := h.menu.label_sel_rows
+		if at > 0 && at < n {
+			row := menu_level_item_rect(h, 0, popup, at)
+			sep := scale_frect({popup.x + 8, row.y - sep_h * 0.5, popup.width - 16, 1}, scale_x, scale_y)
+			sdl.SetRenderDrawColor(h.renderer, ch.popup_border.r, ch.popup_border.g, ch.popup_border.b, ch.popup_border.a)
+			sdl.RenderFillRect(h.renderer, &sep)
+		}
+		return
+	}
 	if !field_menu_combined(h) {
 		return
 	}
@@ -451,6 +471,10 @@ menu_choose_item :: proc(h: ^Host, item_id: dagda.Object_Id, origin: Action_Orig
 	if row := field_menu_spell_row(h, item_id); row >= 0 {
 		rebuild, _ := spell_choose(h, row, origin)
 		return rebuild
+	}
+	if row := label_sel_menu_row(h, item_id); row >= 0 {
+		_ = label_sel_menu_choose(h, row)
+		return false
 	}
 	text, has_text := h.menu.text, h.menu.has_text
 	_ = menu_close(h)

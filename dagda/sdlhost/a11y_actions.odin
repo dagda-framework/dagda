@@ -35,6 +35,7 @@ a11y_action_focus :: proc(h: ^Host, id: dagda.Object_Id) -> bool {
 		return false
 	}
 	if text_edit_is_target(h.app.text_edit, h.app.editable_text_targets, id) {
+		_ = label_sel_clear(&h.label_sel)
 		_ = focus_clear(&h.focus)
 		if !h.text_edit.focused || h.text_edit.active_id != id {
 			if !text_edit_focus_id(&h.text_edit, h.ime_window, &h.font, h.frame, h.app.text_edit, id, h.app.editable_text_targets, h.app.multiline_text_targets) {

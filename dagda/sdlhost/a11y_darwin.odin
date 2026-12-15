@@ -262,7 +262,7 @@ live_node :: proc "contextless" (self: Obj) -> (^Host, ^A11y_Model_Node) {
 
 @(private = "file")
 is_text :: proc "contextless" (n: ^A11y_Model_Node) -> bool {
-	return n.key.kind == .Element && .Editable in n.states
+	return n.key.kind == .Element && (.Editable in n.states || .Selectable_Text in n.states)
 }
 
 @(private = "file")
@@ -285,12 +285,16 @@ can_edit :: proc "contextless" (n: ^A11y_Model_Node) -> bool {
 	return a11y_node_can_edit(n)
 }
 
-@(private = "file")
+@(private = "package")
 selection_of :: proc "contextless" (h: ^Host, id: dagda.Object_Id) -> (anchor: int, caret: int, ok: bool) {
-	if !h.text_edit.focused || h.text_edit.active_id != id {
-		return 0, 0, false
+	if h.text_edit.focused && h.text_edit.active_id == id {
+		return h.text_edit.session.anchor, h.text_edit.session.caret, true
 	}
-	return h.text_edit.session.anchor, h.text_edit.session.caret, true
+	if h.label_sel.active {
+		context = g_context
+		return label_sel_range_for(h, id)
+	}
+	return 0, 0, false
 }
 
 // ---------------------------------------------------------------------------
@@ -313,7 +317,7 @@ TEXT_SELECTORS :: [?]string{
 
 // contract_allows answers for the selectors the contract governs. governed
 // is false for every other selector, which keeps its default.
-@(private = "file")
+@(private = "package")
 contract_allows :: proc "contextless" (n: ^A11y_Model_Node, name: string) -> (allowed: bool, governed: bool) {
 	switch name {
 	case "accessibilityPerformPress":
@@ -341,7 +345,7 @@ has_prefix :: proc "contextless" (s, prefix: string) -> bool {
 	return len(s) >= len(prefix) && s[:len(prefix)] == prefix
 }
 
-@(private = "file")
+@(private = "package")
 attribute_settable :: proc "contextless" (n: ^A11y_Model_Node, attribute: string) -> bool {
 	switch attribute {
 	case "AXValue", "AXSelectedTextRange", "AXSelectedText":
@@ -385,7 +389,7 @@ screen_point_to_window :: proc "contextless" (st: ^A11y_State, p: NS.Point) -> (
 // ---------------------------------------------------------------------------
 // Role mapping
 
-@(private = "file")
+@(private = "package")
 Mac_Role :: enum {
 	Static_Text,
 	Heading,
@@ -398,7 +402,7 @@ Mac_Role :: enum {
 	Menu_Item,
 }
 
-@(private = "file")
+@(private = "package")
 mac_role :: proc "contextless" (n: ^A11y_Model_Node) -> Mac_Role {
 	switch n.key.kind {
 	case .Menu_Bar_Item:
@@ -947,7 +951,7 @@ el_frame_for_range :: proc "c" (self: Obj, _: objc.SEL, r: NS.Range) -> NS.Rect 
 	h, n := live_node(self)
 	if n == nil {return {}}
 	context = g_context
-	if _, caret, ok := selection_of(h, n.id); ok && is_text(n) && r.length == 0 {
+	if _, caret, ok := selection_of(h, n.id); ok && .Editable in n.states && r.length == 0 {
 		if .Secure in n.states {
 			if el, found := dagda.find(h.frame, n.id); found && int(r.location) == dagda.grapheme_index_at_byte(el.text, caret) {
 				cx, cy, px := text_edit_caret_pos(&h.text_edit, &h.font, h.frame, n.bounds, el.text, false)

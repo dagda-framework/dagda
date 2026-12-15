@@ -681,6 +681,10 @@ write_resolved_element :: proc(b: ^strings.Builder, frame: dagda.Frame, el: dagd
 		write_spelling(b, frame, el)
 		write_highlights(b, frame, el)
 	}
+	// Only read-only labels are selectable, so a masked field never is.
+	if dagda.text_selectable(frame, el.info.id) {
+		strings.write_string(b, ",\"selectable\":true")
+	}
 	if is_masked {
 		strings.write_string(b, ",\"masked\":true,\"text_length\":")
 		strings.write_int(b, dagda.grapheme_count(el.text))

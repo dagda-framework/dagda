@@ -44,6 +44,7 @@ Accessibility_State :: enum {
 	Checked,
 	Indeterminate,
 	Disabled,
+	Selectable_Text, // read-only label opted into selection (#341)
 	Secure, // masked password field (#347); plain text is never exposed
 }
 
@@ -140,6 +141,8 @@ a11y_resolve_element :: proc(h: ^Host, el: dagda.Resolved_Element) -> Resolved_A
 		states += multiline ? {.Multi_Line} : {.Single_Line}
 	} else if is_focusable(el) {
 		states += {.Focusable}
+	} else if dagda.text_selectable(h.frame, el.info.id) {
+		states += {.Selectable_Text}
 	}
 	if masked {
 		states += {.Secure}

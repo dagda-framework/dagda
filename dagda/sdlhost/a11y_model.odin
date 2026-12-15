@@ -50,10 +50,12 @@ A11y_Model_Node :: struct {
 }
 
 A11y_Selection :: struct {
-	active: bool,
-	id:     dagda.Object_Id,
-	anchor: int, // UTF-8 bytes
-	caret:  int,
+	active:    bool,
+	id:        dagda.Object_Id,
+	anchor:    int, // UTF-8 bytes
+	caret:     int,
+	readonly:  bool,            // read-only selectable label selection (#341)
+	anchor_id: dagda.Object_Id, // anchor label ID when readonly (may differ from id across labels)
 }
 
 A11y_Change :: enum {
@@ -127,10 +129,33 @@ a11y_current_focus :: proc (h: ^Host) -> (A11y_Key, bool) {
 }
 
 a11y_current_selection :: proc (h: ^Host) -> A11y_Selection {
-	if !h.text_edit.focused {
-		return {}
+	if h.text_edit.focused {
+		return {active = true, id = h.text_edit.active_id, anchor = h.text_edit.session.anchor, caret = h.text_edit.session.caret}
 	}
-	return {true, h.text_edit.active_id, h.text_edit.session.anchor, h.text_edit.session.caret}
+	if h.label_sel.active {
+		return {
+			active    = true,
+			id        = h.label_sel.focus.id,
+			anchor    = h.label_sel.anchor.offset,
+			caret     = h.label_sel.focus.offset,
+			readonly  = true,
+			anchor_id = h.label_sel.anchor.id,
+		}
+	}
+	return {}
+}
+
+// a11y_element_selection returns the directional (anchor, caret) byte offsets
+// selected in element id: for the focused editable field, or for a selectable
+// read-only label covered by the active label selection (#341).
+a11y_element_selection :: proc(h: ^Host, id: dagda.Object_Id) -> (anchor: int, caret: int, ok: bool) {
+	if h.text_edit.focused && h.text_edit.active_id == id {
+		return h.text_edit.session.anchor, h.text_edit.session.caret, true
+	}
+	if s, e, has_sel := label_sel_range_for(h, id); has_sel {
+		return s, e, true
+	}
+	return 0, 0, false
 }
 
 a11y_window_active :: proc(h: ^Host) -> bool {
