@@ -263,7 +263,7 @@ class ExpiryAndRotationTests(Fixture):
         self.assertEqual(update.parse_duration("15m"), timedelta(minutes=15))
         self.assertEqual(update.parse_duration("60s"), timedelta(seconds=60))
         self.assertEqual(update.parse_duration("0s", allow_zero=True), timedelta(0))
-        for bad in ("", "0d", "-5h", "30", "1y", "abc"):
+        for bad in ("", "0d", "-5h", "30", "1y", "abc", "999999999999999d"):
             with self.assertRaises(PackagingError):
                 update.parse_duration(bad)
 
@@ -271,19 +271,58 @@ class ExpiryAndRotationTests(Fixture):
         dt_off = update.parse_rfc3339("2027-06-01T14:30:00+02:00")
         self.assertEqual(dt_z, dt_off)
         self.assertEqual(update.format_rfc3339(dt_off), "2027-06-01T12:30:00Z")
-        for bad in ("2027-06-01", "2027-06-01T12:30:00", "2025-02-29T00:00:00Z", "2027-06-01T12:30:00+25:00"):
+        for bad in (
+            "2027-06-01",
+            "2027-06-01T12:30:00",
+            "2025-02-29T00:00:00Z",
+            "2027-06-01T12:30:00+25:00",
+            "2261-01-01T00:00:00Z",
+            "2260-12-31T23:59:59-05:00",     # rolls over to UTC year 2261
+            "\u0662\u0660\u0662\u0667-01-15T00:00:00Z",  # Unicode Arabic-Indic digits
+        ):
             with self.assertRaises(PackagingError):
                 update.parse_rfc3339(bad)
+
+    def test_resolve_expires_validation_and_warnings(self):
+        fixed_now = datetime(2027, 6, 1, 12, 0, 0, tzinfo=timezone.utc)
+        # Past or equal expiry is refused unless allow_past_expiry=True.
+        for past in ("2027-06-01T12:00:00Z", "2020-01-01T00:00:00Z"):
+            with self.assertRaisesRegex(PackagingError, "not in the future"):
+                update.resolve_expires(expires=past, now=fixed_now)
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                got = update.resolve_expires(expires=past, allow_past_expiry=True, now=fixed_now)
+            self.assertEqual(got, past)
+            self.assertIn("warning:", buf.getvalue())
+
+        # Huge --max-age or resolved year > 2260 raises PackagingError (never OverflowError).
+        for huge in ("999999999999d", "100000d"):
+            with self.assertRaises(PackagingError):
+                update.resolve_expires(max_age=huge, now=fixed_now)
+
+        # Lifetime > 90 days logs a warning.
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            exp = update.resolve_expires(max_age="120d", now=fixed_now)
+        self.assertEqual(exp, "2027-09-29T12:00:00Z")
+        self.assertIn("exceeds 90 days", buf.getvalue())
+
+        # Lifetime <= 90 days does not warn.
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            update.resolve_expires(max_age="90d", now=fixed_now)
+        self.assertNotIn("warning:", buf.getvalue())
 
     def test_publish_default_expiry_max_age_explicit_and_legacy(self):
         fixed_now = datetime(2027, 6, 1, 12, 0, 0, tzinfo=timezone.utc)
         frag = self.fragment()
 
-        # Default: 30 days from now.
+        # Default: 30 days from now, with signed "issued".
         out_def = prepare_out(self.tmp / "site-default")
         quiet(update.publish, self.m.id, "1.1.0", [frag], out_def, key_file=self.key_path, now=fixed_now)
         doc_def = json.loads((out_def / "update.json").read_text())
         self.assertEqual(doc_def["expires"], "2027-07-01T12:00:00Z")
+        self.assertEqual(doc_def["issued"], "2027-06-01T12:00:00Z")
 
         # --max-age 72h.
         out_age = prepare_out(self.tmp / "site-age")
@@ -318,7 +357,7 @@ class ExpiryAndRotationTests(Fixture):
         out = prepare_out(self.tmp / "site-exp-check")
         frag = self.fragment()
         quiet(update.publish, self.m.id, "1.1.0", [frag], out, key_file=self.key_path,
-              expires="2027-06-01T12:00:00Z", now=fixed_now)
+              expires="2027-06-01T12:00:00Z", allow_past_expiry=True, now=fixed_now)
 
         # Within default 24 h clock tolerance -> accepted.
         quiet(update.verify_dir, out, self.public, now=fixed_now + timedelta(hours=24))
@@ -380,6 +419,14 @@ class ExpiryAndRotationTests(Fixture):
         quiet(update.verify_dir, out_cut, self.public, next_key_hex=self.public2, now=fixed_now)
         quiet(update.verify_dir, out_cut, self.public2, now=fixed_now)
 
+        # Signed cancel manifest ("next_key": null): published and verified cleanly.
+        out_cancel = prepare_out(self.tmp / "site-cancel")
+        quiet(update.publish, self.m.id, "1.1.0", [frag], out_cancel, key_file=self.key_path,
+              cancel_next_key=True, max_age="30d", now=fixed_now)
+        doc_cancel = quiet(update.verify_dir, out_cancel, self.public, "dev.dagda.Updates", now=fixed_now)
+        self.assertIn("next_key", doc_cancel)
+        self.assertIsNone(doc_cancel["next_key"])
+
     def test_cli_expiry_and_next_key_flags(self):
         from contextlib import redirect_stderr
         frag = self.fragment()
@@ -426,6 +473,39 @@ class ExpiryAndRotationTests(Fixture):
                 "update-verify", "--dir", str(site_leg), "--public-key", self.public,
                 "--allow-no-expiry",
             ]), 0)
+
+        # Past --expires refused without --allow-past-expiry, accepted with it.
+        site_past = self.tmp / "cli-past"
+        err = io.StringIO()
+        with redirect_stdout(io.StringIO()), redirect_stderr(err):
+            self.assertEqual(cli.main([
+                "update-manifest", "--manifest", str(PACKAGE), "--version", "1.1.0",
+                "--fragment", str(frag), "--expires", "2020-01-01T00:00:00Z",
+                "--key-file", str(self.key_path), "--out", str(site_past),
+            ]), 1)
+        self.assertIn("not in the future", err.getvalue())
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(cli.main([
+                "update-manifest", "--manifest", str(PACKAGE), "--version", "1.1.0",
+                "--fragment", str(frag), "--expires", "2020-01-01T00:00:00Z",
+                "--allow-past-expiry", "--key-file", str(self.key_path), "--out", str(site_past),
+            ]), 0)
+
+        # --cancel-next-key via CLI writes "next_key": null and verifies.
+        site_cancel = self.tmp / "cli-cancel"
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(cli.main([
+                "update-manifest", "--manifest", str(PACKAGE), "--version", "1.1.0",
+                "--fragment", str(frag), "--expires", "2027-07-01T00:00:00Z",
+                "--cancel-next-key", "--key-file", str(self.key_path), "--out", str(site_cancel),
+            ]), 0)
+            self.assertEqual(cli.main([
+                "update-verify", "--dir", str(site_cancel), "--public-key", self.public,
+                "--now", "2027-06-15T00:00:00Z",
+            ]), 0)
+        cancel_doc = json.loads((site_cancel / "update.json").read_text())
+        self.assertIn("next_key", cancel_doc)
+        self.assertIsNone(cancel_doc["next_key"])
 
 
 if __name__ == "__main__":

@@ -35,14 +35,16 @@ MANIFEST_FORMAT = 1
 FRAGMENT_FORMAT = 1
 MAX_NOTES_BYTES = 4096
 DEFAULT_MAX_AGE_DAYS = 30
+WARN_MAX_AGE_DAYS = 90
 DEFAULT_CLOCK_TOLERANCE = timedelta(hours=24)
 KINDS = {"macos": "app-zip", "linux": "appimage", "windows": "installer"}
-PLATFORM_RE = re.compile(r"^(macos|linux|windows)-[a-z0-9_]+$")
-HEX64_RE = re.compile(r"^[0-9a-fA-F]{64}$")
-DURATION_RE = re.compile(r"^([0-9]+)([smhd])$")
+PLATFORM_RE = re.compile(r"^(macos|linux|windows)-[a-z0-9_]+$", re.ASCII)
+HEX64_RE = re.compile(r"^[0-9a-fA-F]{64}$", re.ASCII)
+DURATION_RE = re.compile(r"^([0-9]+)([smhd])$", re.ASCII)
 RFC3339_RE = re.compile(
-    r"^(\d{4})-(\d{2})-(\d{2})[Tt](\d{2}):(\d{2}):(\d{2})"
-    r"(?:\.(\d+))?(?:([Zz])|([+-])(\d{2}):(\d{2}))$"
+    r"^([0-9]{4})-([0-9]{2})-([0-9]{2})[Tt]([0-9]{2}):([0-9]{2}):([0-9]{2})"
+    r"(?:\.([0-9]+))?(?:([Zz])|([+-])([0-9]{2}):([0-9]{2}))$",
+    re.ASCII,
 )
 KEY_FILE_NAME = "update-signing-key.txt"
 
@@ -57,7 +59,10 @@ def parse_duration(text: str, *, allow_zero: bool = False, what: str = "duration
     if amount == 0 and not allow_zero:
         raise PackagingError(f"{what} must be greater than zero, got {text!r}")
     seconds = amount * {"s": 1, "m": 60, "h": 3600, "d": 86400}[unit]
-    return timedelta(seconds=seconds)
+    try:
+        return timedelta(seconds=seconds)
+    except OverflowError:
+        raise PackagingError(f"{what} is too large: {text!r}")
 
 
 def parse_rfc3339(text: str, what: str = "timestamp") -> datetime:
@@ -85,7 +90,10 @@ def parse_rfc3339(text: str, what: str = "timestamp") -> datetime:
         dt = datetime(year, month, day, hour, minute, second, micro, tzinfo=tz)
     except ValueError as e:
         raise PackagingError(f"{what} is not a valid date/time ({e}): {text!r}")
-    return dt.astimezone(timezone.utc)
+    utc = dt.astimezone(timezone.utc)
+    if utc.year < 1970 or utc.year > 2260:
+        raise PackagingError(f"{what} UTC year must be between 1970 and 2260, got {utc.year}")
+    return utc
 
 
 def format_rfc3339(dt: datetime) -> str:
@@ -94,7 +102,8 @@ def format_rfc3339(dt: datetime) -> str:
 
 
 def resolve_expires(*, expires: str | None = None, max_age: str | None = None,
-                    no_expiry: bool = False, now: datetime | None = None) -> str | None:
+                    no_expiry: bool = False, allow_past_expiry: bool = False,
+                    now: datetime | None = None) -> str | None:
     """Resolve CLI/publish expiry arguments to a normalized RFC 3339 UTC string, or None."""
     chosen = sum(1 for x in (expires is not None, max_age is not None, no_expiry) if x)
     if chosen > 1:
@@ -104,12 +113,25 @@ def resolve_expires(*, expires: str | None = None, max_age: str | None = None,
     cur = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
     if expires is not None:
         dt = parse_rfc3339(expires, "--expires")
-        if dt <= cur:
-            log(f"warning: --expires ({format_rfc3339(dt)}) is in the past")
-        return format_rfc3339(dt)
-    delta = parse_duration(max_age, allow_zero=False, what="--max-age") if max_age is not None \
-        else timedelta(days=DEFAULT_MAX_AGE_DAYS)
-    return format_rfc3339(cur + delta)
+    else:
+        delta = parse_duration(max_age, allow_zero=False, what="--max-age") if max_age is not None \
+            else timedelta(days=DEFAULT_MAX_AGE_DAYS)
+        try:
+            dt = cur + delta
+        except OverflowError:
+            raise PackagingError(f"--max-age produces an expiry past year 2260: {max_age!r}")
+    if dt.year < 1970 or dt.year > 2260:
+        raise PackagingError(f"resolved expiry year must be between 1970 and 2260, got {dt.year}")
+    if dt <= cur:
+        if not allow_past_expiry:
+            raise PackagingError(
+                f"resolved expiry ({format_rfc3339(dt)}) is not in the future (pass --allow-past-expiry to override)"
+            )
+        log(f"warning: --expires ({format_rfc3339(dt)}) is in the past")
+    elif dt - cur > timedelta(days=WARN_MAX_AGE_DAYS):
+        log(f"warning: manifest lifetime ({(dt - cur).days} days) exceeds {WARN_MAX_AGE_DAYS} days; "
+            "shorter lifetimes bound replay risk")
+    return format_rfc3339(dt)
 
 
 def validate_public_key_hex(text: str, what: str) -> str:
@@ -199,7 +221,8 @@ def load_fragment(path: Path) -> dict:
 
 def build_manifest(app_id: str, version: str, fragments: list[dict], notes: str = "",
                    base_url: str | None = None, *, expires: str | None = None,
-                   next_key: str | None = None) -> bytes:
+                   issued: str | None = None, next_key: str | None = None,
+                   cancel_next_key: bool = False) -> bytes:
     if not VERSION_RE.match(version):
         raise PackagingError(f"version must be MAJOR.MINOR.PATCH[-PRERELEASE], got {version!r}")
     if len(notes.encode("utf-8")) > MAX_NOTES_BYTES:
@@ -208,7 +231,10 @@ def build_manifest(app_id: str, version: str, fragments: list[dict], notes: str 
         raise PackagingError(f"--base-url must be https://, got {base_url!r}")
     if not fragments:
         raise PackagingError("give at least one --fragment")
+    if next_key is not None and cancel_next_key:
+        raise PackagingError("choose at most one of --next-key and --cancel-next-key")
     expires_norm = format_rfc3339(parse_rfc3339(expires, "expires")) if expires is not None else None
+    issued_norm = format_rfc3339(parse_rfc3339(issued, "issued")) if issued is not None else None
     next_key_norm = validate_public_key_hex(next_key, "--next-key") if next_key is not None else None
     seen = set()
     artifacts = []
@@ -225,9 +251,13 @@ def build_manifest(app_id: str, version: str, fragments: list[dict], notes: str 
         artifacts.append({"platform": f["platform"], "kind": f["kind"], "url": url,
                           "size": f["size"], "sha256": f["sha256"].lower()})
     doc: dict = {"format": MANIFEST_FORMAT, "id": app_id, "version": version, "notes": notes}
+    if issued_norm is not None:
+        doc["issued"] = issued_norm
     if expires_norm is not None:
         doc["expires"] = expires_norm
-    if next_key_norm is not None:
+    if cancel_next_key:
+        doc["next_key"] = None
+    elif next_key_norm is not None:
         doc["next_key"] = next_key_norm
     doc["artifacts"] = sorted(artifacts, key=lambda a: a["platform"])
     return (json.dumps(doc, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
@@ -330,13 +360,26 @@ def publish(app_id: str, version: str, fragment_paths: list[Path], out: Path, *,
             base_url: str | None = None, key_file: Path | None = None,
             public_key_hex: str | None = None, expires: str | None = None,
             max_age: str | None = None, no_expiry: bool = False,
-            next_key: str | None = None, now: datetime | None = None) -> dict[str, Path]:
+            allow_past_expiry: bool = False, issued: str | None = None,
+            next_key: str | None = None, cancel_next_key: bool = False,
+            now: datetime | None = None) -> dict[str, Path]:
     """Write update.json, update.json.sig and the artifacts into out (claimed with prepare_out)."""
+    if next_key is not None and cancel_next_key:
+        raise PackagingError("choose at most one of --next-key and --cancel-next-key")
+    cur = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
     fragments = [load_fragment(Path(p)) for p in fragment_paths]
-    expires_str = resolve_expires(expires=expires, max_age=max_age, no_expiry=no_expiry, now=now)
+    expires_str = resolve_expires(expires=expires, max_age=max_age, no_expiry=no_expiry,
+                                  allow_past_expiry=allow_past_expiry, now=cur)
+    if issued is not None:
+        issued_str: str | None = format_rfc3339(parse_rfc3339(issued, "--issued"))
+    elif not no_expiry:
+        issued_str = format_rfc3339(cur)
+    else:
+        issued_str = None
     next_key_norm = validate_public_key_hex(next_key, "--next-key") if next_key is not None else None
     data = build_manifest(app_id, version, fragments, notes, base_url,
-                          expires=expires_str, next_key=next_key_norm)
+                          expires=expires_str, issued=issued_str,
+                          next_key=next_key_norm, cancel_next_key=cancel_next_key)
     result: dict[str, Path] = {}
     for f in fragments:
         dst = out / f["file"]
@@ -357,7 +400,9 @@ def publish(app_id: str, version: str, fragment_paths: list[Path], out: Path, *,
     extras = []
     if expires_str is not None:
         extras.append(f"expires {expires_str}")
-    if next_key_norm is not None:
+    if cancel_next_key:
+        extras.append("next_key null (cancel)")
+    elif next_key_norm is not None:
         extras.append(f"next_key {next_key_norm}")
     suffix = f" ({', '.join(extras)})" if extras else ""
     log(f"wrote {manifest} and {sig_path}: {app_id} {version} for "
@@ -390,6 +435,10 @@ def verify_dir(directory: Path, public_key_hex: str, app_id: str | None = None, 
         raise PackagingError("update.json is not format 1")
     if app_id and doc.get("id") != app_id:
         raise PackagingError(f"update.json is for {doc.get('id')!r}, not {app_id!r}")
+    if "issued" in doc:
+        if not isinstance(doc["issued"], str):
+            raise PackagingError('update.json "issued" must be an RFC 3339 timestamp string')
+        parse_rfc3339(doc["issued"], 'update.json "issued"')
     if "expires" in doc:
         if not isinstance(doc["expires"], str):
             raise PackagingError('update.json "expires" must be an RFC 3339 timestamp string')
@@ -401,12 +450,15 @@ def verify_dir(directory: Path, public_key_hex: str, app_id: str | None = None, 
     elif not allow_no_expiry:
         raise PackagingError('update.json has no "expires" timestamp (pass --allow-no-expiry for legacy manifests)')
     if "next_key" in doc:
-        if not isinstance(doc["next_key"], str):
-            raise PackagingError('update.json "next_key" must be a 64-hex-digit Ed25519 public key')
-        nk_hex = validate_public_key_hex(doc["next_key"], 'update.json "next_key"')
-        if nk_hex == signing_key.hex():
-            raise PackagingError('update.json "next_key" must differ from the signing key')
-        log(f"next_key: {nk_hex}")
+        if doc["next_key"] is None:
+            log("next_key: null (cancel staged key)")
+        else:
+            if not isinstance(doc["next_key"], str):
+                raise PackagingError('update.json "next_key" must be a 64-hex-digit Ed25519 public key or null')
+            nk_hex = validate_public_key_hex(doc["next_key"], 'update.json "next_key"')
+            if nk_hex == signing_key.hex():
+                raise PackagingError('update.json "next_key" must differ from the signing key')
+            log(f"next_key: {nk_hex}")
     for a in doc.get("artifacts", []):
         url = a["url"]
         if "://" in url:

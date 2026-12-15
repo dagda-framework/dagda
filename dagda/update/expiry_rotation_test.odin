@@ -8,10 +8,12 @@ import "core:fmt"
 import "core:os"
 import "core:path/filepath"
 import "core:strings"
+import "core:sync"
 import "core:testing"
+import "core:thread"
 import "core:time"
 
-// RFC 8032 section 7.1 TEST 1, TEST 2, TEST 3: three independent Ed25519 key pairs.
+// RFC 8032 section 7.1: four independent Ed25519 key pairs.
 KEY1_SECRET :: "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60"
 KEY1_PUBLIC :: "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"
 
@@ -20,6 +22,9 @@ KEY2_PUBLIC :: "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c
 
 KEY3_SECRET :: "c5aa8df43f9f837bedb7442f31dcb7b166d38535076f094b85ce3a2e0b4458f7"
 KEY3_PUBLIC :: "fc51cd8e6218a1a38da47ed00230f0580816ed13ba3303ac5deb911548908025"
+
+KEY4_SECRET :: "833fe62409237b9d62ec77587520911e9a759cec1d19755b7da901b96dca3d42"
+KEY4_PUBLIC :: "ec172b93ad5e563bf4932c70e1245034c35467ef2efd4d64ebf819683467e2bf"
 
 // Small-order point (the identity point on Curve25519).
 SMALL_ORDER_PUBLIC :: "0100000000000000000000000000000000000000000000000000000000000000"
@@ -36,14 +41,14 @@ er_hex_bytes :: proc(h: string, allocator := context.temp_allocator) -> []u8 {
 }
 
 @(private = "file")
-er_sign :: proc(secret_hex: string, message: []u8) -> string {
+er_sign :: proc(secret_hex: string, message: []u8, allocator := context.temp_allocator) -> string {
 	priv: ed25519.Private_Key
 	ok := ed25519.private_key_set_bytes(&priv, er_hex_bytes(secret_hex))
 	assert(ok)
 	defer ed25519.private_key_clear(&priv)
 	sig: [ed25519.SIGNATURE_SIZE]u8
 	ed25519.sign(&priv, message, sig[:])
-	return base64.encode(sig[:], allocator = context.temp_allocator)
+	return base64.encode(sig[:], allocator = allocator)
 }
 
 @(private = "file")
@@ -56,6 +61,8 @@ er_sha_hex :: proc(data: []u8) -> string {
 	return strings.to_string(b)
 }
 
+// er_manifest builds a test manifest JSON.
+// next_key == "null" emits `"next_key":null` (explicit cancel); "" omits the field.
 @(private = "file")
 er_manifest :: proc(
 	id: string,
@@ -64,16 +71,25 @@ er_manifest :: proc(
 	next_key: string,
 	sha: string,
 	size: int,
+	issued := "",
+	platform := "linux-x86_64",
+	kind := "appimage",
+	allocator := context.temp_allocator,
 ) -> string {
-	b := strings.builder_make(context.temp_allocator)
+	b := strings.builder_make(allocator)
 	fmt.sbprintf(&b, `{{"format":1,"id":%q,"version":%q,"notes":"Release"`, id, version)
+	if len(issued) > 0 {
+		fmt.sbprintf(&b, `,"issued":%q`, issued)
+	}
 	if len(expires) > 0 {
 		fmt.sbprintf(&b, `,"expires":%q`, expires)
 	}
-	if len(next_key) > 0 {
+	if next_key == "null" {
+		strings.write_string(&b, `,"next_key":null`)
+	} else if len(next_key) > 0 {
 		fmt.sbprintf(&b, `,"next_key":%q`, next_key)
 	}
-	fmt.sbprintf(&b, `,"artifacts":[{{"platform":"linux-x86_64","kind":"appimage","url":"app.AppImage","size":%d,"sha256":"%s"}}]}}`, size, sha)
+	fmt.sbprintf(&b, `,"artifacts":[{{"platform":%q,"kind":%q,"url":"app.AppImage","size":%d,"sha256":"%s"}}]}}`, platform, kind, size, sha)
 	return strings.to_string(b)
 }
 
@@ -124,6 +140,25 @@ er_wait :: proc(t: ^testing.T, u: ^Updater) -> Status {
 er_serve :: proc(srv: ^ER_Server, manifest: string, secret_hex: string) {
 	srv.files["https://example.com/app/update.json"] = transmute([]u8)manifest
 	srv.files["https://example.com/app/update.json.sig"] = transmute([]u8)er_sign(secret_hex, transmute([]u8)manifest)
+}
+
+@(private = "file")
+er_make_updater :: proc(dir, state_dir, pub_key, cur_ver: string, srv: ^ER_Server, clk: ^Fake_Clock, platform := "linux-x86_64") -> Updater {
+	u: Updater
+	init(&u, {
+		manifest_url    = "https://example.com/app/update.json",
+		public_key      = pub_key,
+		app_id          = "dev.x.App",
+		current_version = cur_ver,
+		platform        = platform,
+		download_dir    = fmt.tprintf("%s/dl", dir),
+		state_dir       = state_dir,
+		fetch           = er_fetch,
+		fetch_data      = srv,
+		now             = fake_now,
+		now_data        = clk,
+	})
+	return u
 }
 
 @(test)
@@ -245,8 +280,8 @@ test_manifest_expiry_and_clock_tolerance :: proc(t: ^testing.T) {
 	testing.expectf(t, s.state == .Failed && s.error == .Bad_Signature, "tampered expires: %v %v", s.state, s.error)
 
 	// 6. Custom clock_tolerance (1 hour).
-	u_strict: Updater
-	init(&u_strict, {
+	u_custom: Updater
+	init(&u_custom, {
 		manifest_url    = "https://example.com/app/update.json",
 		public_key      = KEY1_PUBLIC,
 		app_id          = "dev.x.App",
@@ -260,17 +295,42 @@ test_manifest_expiry_and_clock_tolerance :: proc(t: ^testing.T) {
 		now             = fake_now,
 		now_data        = &clk,
 	})
-	defer destroy(&u_strict)
+	defer destroy(&u_custom)
 	er_serve(&srv, good, KEY1_SECRET)
 	clk.t = time.time_add(exp_time, time.Hour)
-	testing.expect(t, check(&u_strict))
-	testing.expect(t, er_wait(t, &u_strict).state == .Available)
+	testing.expect(t, check(&u_custom))
+	testing.expect(t, er_wait(t, &u_custom).state == .Available)
 	clk.t = time.time_add(exp_time, time.Hour + time.Second)
-	testing.expect(t, check(&u_strict))
-	s = er_wait(t, &u_strict)
+	testing.expect(t, check(&u_custom))
+	s = er_wait(t, &u_custom)
 	testing.expect(t, s.state == .Failed && s.error == .Manifest_Expired)
 
-	// 7. Opt-in allow_no_expiry accepts legacy manifests without "expires",
+	// 7. Strict clock_tolerance = 0 (Maybe(time.Duration)): refuses 1s past expires.
+	u_strict: Updater
+	init(&u_strict, {
+		manifest_url    = "https://example.com/app/update.json",
+		public_key      = KEY1_PUBLIC,
+		app_id          = "dev.x.App",
+		current_version = "1.0.0",
+		platform        = "linux-x86_64",
+		download_dir    = fmt.tprintf("%s/dl_zero", dir),
+		state_dir       = fmt.tprintf("%s/state_zero", dir),
+		fetch           = er_fetch,
+		fetch_data      = &srv,
+		clock_tolerance = time.Duration(0),
+		now             = fake_now,
+		now_data        = &clk,
+	})
+	defer destroy(&u_strict)
+	clk.t = exp_time
+	testing.expect(t, check(&u_strict))
+	testing.expect(t, er_wait(t, &u_strict).state == .Available)
+	clk.t = time.time_add(exp_time, time.Second)
+	testing.expect(t, check(&u_strict))
+	s = er_wait(t, &u_strict)
+	testing.expectf(t, s.state == .Failed && s.error == .Manifest_Expired, "strict 0s tolerance: %v %v", s.state, s.error)
+
+	// 8. Opt-in allow_no_expiry accepts legacy manifests without "expires",
 	//    but still refuses manifests whose "expires" has passed.
 	u_legacy: Updater
 	init(&u_legacy, {
@@ -300,33 +360,42 @@ test_manifest_expiry_and_clock_tolerance :: proc(t: ^testing.T) {
 }
 
 @(test)
-test_parse_manifest_validates_expires_and_next_key :: proc(t: ^testing.T) {
+test_parse_manifest_validates_expires_issued_and_next_key :: proc(t: ^testing.T) {
 	sha := er_sha_hex(transmute([]u8)string("x"))
 	base := "https://example.com/app/update.json"
 
-	// Legacy manifest without expires or next_key still parses.
+	// Legacy manifest without expires, issued, or next_key still parses.
 	legacy := er_manifest("dev.x.App", "1.1.0", "", "", sha, 10)
 	o, err, detail := parse_manifest(transmute([]u8)legacy, "dev.x.App", "linux-x86_64", base, false, 0, context.allocator)
 	testing.expect(t, err == .None, detail)
-	testing.expect(t, !o.has_expires && !o.has_next_key)
+	testing.expect(t, !o.has_expires && !o.has_issued && !o.has_next_key && !o.cancel_next_key)
 	offer_destroy(&o)
 
-	// Manifest with both expires and next_key parses both fields.
-	both := er_manifest("dev.x.App", "1.1.0", "2027-06-01T12:00:00Z", KEY2_PUBLIC, sha, 10)
+	// Manifest with expires, issued, and next_key parses all fields.
+	both := er_manifest("dev.x.App", "1.1.0", "2027-06-01T12:00:00Z", KEY2_PUBLIC, sha, 10, "2027-05-01T12:00:00Z")
 	o2, err2, detail2 := parse_manifest(transmute([]u8)both, "dev.x.App", "linux-x86_64", base, false, 0, context.allocator)
 	testing.expect(t, err2 == .None, detail2)
-	testing.expect(t, o2.has_expires && o2.has_next_key)
+	testing.expect(t, o2.has_expires && o2.has_issued && o2.has_next_key && !o2.cancel_next_key)
 	want_k2, _ := parse_public_key(KEY2_PUBLIC)
 	testing.expect(t, o2.next_key == want_k2)
 	offer_destroy(&o2)
 
-	// Invalid expires / next_key values are rejected.
+	// Manifest with "next_key": null parses as explicit cancel_next_key.
+	cancel := er_manifest("dev.x.App", "1.1.0", "2027-06-01T12:00:00Z", "null", sha, 10, "2027-05-02T12:00:00Z")
+	o3, err3, detail3 := parse_manifest(transmute([]u8)cancel, "dev.x.App", "linux-x86_64", base, false, 0, context.allocator)
+	testing.expect(t, err3 == .None, detail3)
+	testing.expect(t, !o3.has_next_key && o3.cancel_next_key)
+	offer_destroy(&o3)
+
+	// Invalid expires / issued / next_key values are rejected.
 	bad_manifests := []string{
 		er_manifest("dev.x.App", "1.1.0", "not-a-date", "", sha, 10),
 		er_manifest("dev.x.App", "1.1.0", "2027-06-01T12:00:00", "", sha, 10),
+		er_manifest("dev.x.App", "1.1.0", "2027-06-01T12:00:00Z", "", sha, 10, "not-a-date"),
 		er_manifest("dev.x.App", "1.1.0", "2027-06-01T12:00:00Z", "abcd", sha, 10),
 		er_manifest("dev.x.App", "1.1.0", "2027-06-01T12:00:00Z", SMALL_ORDER_PUBLIC, sha, 10),
 		fmt.tprintf(`{{"format":1,"id":"dev.x.App","version":"1.1.0","expires":12345,"artifacts":[{{"platform":"linux-x86_64","kind":"appimage","url":"a","size":1,"sha256":"%s"}}]}}`, sha),
+		fmt.tprintf(`{{"format":1,"id":"dev.x.App","version":"1.1.0","issued":12345,"artifacts":[{{"platform":"linux-x86_64","kind":"appimage","url":"a","size":1,"sha256":"%s"}}]}}`, sha),
 		fmt.tprintf(`{{"format":1,"id":"dev.x.App","version":"1.1.0","next_key":12345,"artifacts":[{{"platform":"linux-x86_64","kind":"appimage","url":"a","size":1,"sha256":"%s"}}]}}`, sha),
 	}
 	for m, i in bad_manifests {
@@ -354,36 +423,18 @@ test_key_rotation_transition_persistence_and_refusal_after_cutover :: proc(t: ^t
 	now_t, _ := parse_rfc3339("2027-06-01T00:00:00Z")
 	clk := Fake_Clock{t = now_t}
 
-	make_updater :: proc(dir, state_dir, pub_key, cur_ver: string, srv: ^ER_Server, clk: ^Fake_Clock) -> Updater {
-		u: Updater
-		init(&u, {
-			manifest_url    = "https://example.com/app/update.json",
-			public_key      = pub_key,
-			app_id          = "dev.x.App",
-			current_version = cur_ver,
-			platform        = "linux-x86_64",
-			download_dir    = fmt.tprintf("%s/dl", dir),
-			state_dir       = state_dir,
-			fetch           = er_fetch,
-			fetch_data      = srv,
-			now             = fake_now,
-			now_data        = clk,
-		})
-		return u
-	}
-
-	u := make_updater(dir, state_dir, KEY1_PUBLIC, "1.0.0", &srv, &clk)
+	u := er_make_updater(dir, state_dir, KEY1_PUBLIC, "1.0.0", &srv, &clk)
 	defer destroy(&u)
 
 	// 1. Before rotation, a manifest signed by K2 is refused.
-	m_k2 := er_manifest("dev.x.App", "1.1.0", "2027-07-01T00:00:00Z", "", sha, len(artifact))
+	m_k2 := er_manifest("dev.x.App", "1.1.0", "2027-07-01T00:00:00Z", "", sha, len(artifact), "2027-06-01T00:00:00Z")
 	er_serve(&srv, m_k2, KEY2_SECRET)
 	testing.expect(t, check(&u))
 	s := er_wait(t, &u)
 	testing.expectf(t, s.state == .Failed && s.error == .Bad_Signature, "unannounced K2: %v %v", s.state, s.error)
 
 	// 2. Tampering with next_key breaks the signature and writes no state.
-	m_rot := er_manifest("dev.x.App", "1.0.0", "2027-07-01T00:00:00Z", KEY2_PUBLIC, sha, len(artifact))
+	m_rot := er_manifest("dev.x.App", "1.0.0", "2027-07-01T00:00:00Z", KEY2_PUBLIC, sha, len(artifact), "2027-06-01T00:00:00Z")
 	er_serve(&srv, m_rot, KEY1_SECRET)
 	tampered_rot, _ := strings.replace_all(m_rot, KEY2_PUBLIC, KEY3_PUBLIC, context.temp_allocator)
 	srv.files["https://example.com/app/update.json"] = transmute([]u8)tampered_rot
@@ -393,14 +444,14 @@ test_key_rotation_transition_persistence_and_refusal_after_cutover :: proc(t: ^t
 	testing.expect(t, !os.exists(fmt.tprintf("%s/%s", state_dir, KEY_STATE_FILE)))
 
 	// 3. next_key equal to signing key is refused.
-	m_self := er_manifest("dev.x.App", "1.1.0", "2027-07-01T00:00:00Z", KEY1_PUBLIC, sha, len(artifact))
+	m_self := er_manifest("dev.x.App", "1.1.0", "2027-07-01T00:00:00Z", KEY1_PUBLIC, sha, len(artifact), "2027-06-01T00:00:00Z")
 	er_serve(&srv, m_self, KEY1_SECRET)
 	testing.expect(t, check(&u))
 	s = er_wait(t, &u)
 	testing.expect(t, s.state == .Failed && s.error == .Bad_Manifest)
 
 	// 4. Expired manifest announcing next_key=K3 is refused and does not persist.
-	m_exp_rot := er_manifest("dev.x.App", "1.1.0", "2027-05-01T00:00:00Z", KEY3_PUBLIC, sha, len(artifact))
+	m_exp_rot := er_manifest("dev.x.App", "1.1.0", "2027-05-01T00:00:00Z", KEY3_PUBLIC, sha, len(artifact), "2027-04-01T00:00:00Z")
 	er_serve(&srv, m_exp_rot, KEY1_SECRET)
 	testing.expect(t, check(&u))
 	s = er_wait(t, &u)
@@ -408,7 +459,7 @@ test_key_rotation_transition_persistence_and_refusal_after_cutover :: proc(t: ^t
 	testing.expect(t, !os.exists(fmt.tprintf("%s/%s", state_dir, KEY_STATE_FILE)))
 
 	// 5. Wrong-app manifest announcing next_key=K3 is refused and does not persist.
-	m_wrong_app := er_manifest("dev.other.App", "1.1.0", "2027-07-01T00:00:00Z", KEY3_PUBLIC, sha, len(artifact))
+	m_wrong_app := er_manifest("dev.other.App", "1.1.0", "2027-07-01T00:00:00Z", KEY3_PUBLIC, sha, len(artifact), "2027-06-01T00:00:00Z")
 	er_serve(&srv, m_wrong_app, KEY1_SECRET)
 	testing.expect(t, check(&u))
 	s = er_wait(t, &u)
@@ -416,7 +467,7 @@ test_key_rotation_transition_persistence_and_refusal_after_cutover :: proc(t: ^t
 	testing.expect(t, !os.exists(fmt.tprintf("%s/%s", state_dir, KEY_STATE_FILE)))
 
 	// 6. Older-version manifest announcing next_key=K3 does not alter key state.
-	m_old_ver := er_manifest("dev.x.App", "0.9.0", "2027-07-01T00:00:00Z", KEY3_PUBLIC, sha, len(artifact))
+	m_old_ver := er_manifest("dev.x.App", "0.9.0", "2027-07-01T00:00:00Z", KEY3_PUBLIC, sha, len(artifact), "2027-06-01T00:00:00Z")
 	er_serve(&srv, m_old_ver, KEY1_SECRET)
 	testing.expect(t, check(&u))
 	s = er_wait(t, &u)
@@ -424,7 +475,7 @@ test_key_rotation_transition_persistence_and_refusal_after_cutover :: proc(t: ^t
 	testing.expect(t, !os.exists(fmt.tprintf("%s/%s", state_dir, KEY_STATE_FILE)))
 
 	// 7. Announce rotation K1 -> K2 on same version (1.0.0, Up_To_Date):
-	//    app accepts and persists {base: K1, active: K1, next: K2}.
+	//    app verifies and persists signed link in update-keys.json.
 	er_serve(&srv, m_rot, KEY1_SECRET)
 	testing.expect(t, check(&u))
 	s = er_wait(t, &u)
@@ -433,55 +484,60 @@ test_key_rotation_transition_persistence_and_refusal_after_cutover :: proc(t: ^t
 
 	// 8. During transition, old key K1 is still accepted (even a manifest without
 	//    next_key must not cancel the staged K2).
-	m_k1_plain := er_manifest("dev.x.App", "1.1.0", "2027-07-01T00:00:00Z", "", sha, len(artifact))
+	m_k1_plain := er_manifest("dev.x.App", "1.1.0", "2027-07-01T00:00:00Z", "", sha, len(artifact), "2027-06-02T00:00:00Z")
 	er_serve(&srv, m_k1_plain, KEY1_SECRET)
 	testing.expect(t, check(&u))
 	s = er_wait(t, &u)
 	testing.expectf(t, s.state == .Available && s.version == "1.1.0", "K1 during transition: %v %v", s.state, s.error)
 
 	// 9. Restart the app (fresh Updater still compiled with K1): during
-	//    transition, both K1 and K2 are trusted. First check K1 still works...
-	u_restarted := make_updater(dir, state_dir, KEY1_PUBLIC, "1.0.0", &srv, &clk)
+	//    transition, both K1 and K2 are trusted.
+	u_restarted := er_make_updater(dir, state_dir, KEY1_PUBLIC, "1.0.0", &srv, &clk)
 	defer destroy(&u_restarted)
 	testing.expect(t, check(&u_restarted))
 	testing.expect(t, er_wait(t, &u_restarted).state == .Available)
 
-	// 10. ...then cut over: server signs 1.1.0 with K2 -> accepted!
-	//     This promotes K2 to active_key and drops K1.
+	// 10. Cut over: server signs 1.1.0 with K2 -> accepted!
+	//     Promotes K2 to active_key and retires K1.
 	er_serve(&srv, m_k2, KEY2_SECRET)
 	testing.expect(t, check(&u_restarted))
 	s = er_wait(t, &u_restarted)
 	testing.expectf(t, s.state == .Available && s.version == "1.1.0", "K2 cutover: %v %v %s", s.state, s.error, s.detail)
 
-	// 11. After transition: old key K1 is now REFUSED (in the same process...
+	// 11. After transition: old key K1 is REFUSED (same process and after restart).
 	er_serve(&srv, m_k1_plain, KEY1_SECRET)
 	testing.expect(t, check(&u_restarted))
 	s = er_wait(t, &u_restarted)
 	testing.expectf(t, s.state == .Failed && s.error == .Bad_Signature, "K1 after cutover: %v %v", s.state, s.error)
 
-	//     ...and after another restart of the binary still compiled with K1!).
-	u_after := make_updater(dir, state_dir, KEY1_PUBLIC, "1.0.0", &srv, &clk)
+	u_after := er_make_updater(dir, state_dir, KEY1_PUBLIC, "1.0.0", &srv, &clk)
 	defer destroy(&u_after)
 	testing.expect(t, check(&u_after))
 	s = er_wait(t, &u_after)
 	testing.expectf(t, s.state == .Failed && s.error == .Bad_Signature, "K1 after cutover+restart: %v %v", s.state, s.error)
 
-	// 12. K2 continues to work after cutover.
+	// 12. K2 continues to work after cutover, and cannot re-introduce retired K1 as next_key.
 	er_serve(&srv, m_k2, KEY2_SECRET)
 	testing.expect(t, check(&u_after))
 	testing.expect(t, er_wait(t, &u_after).state == .Available)
 
-	// 13. Chained rotation K2 -> K3 without shipping a new binary:
-	//     K2 announces K3, then K3 signs -> K2 is dropped and refused.
-	m_k2_to_k3 := er_manifest("dev.x.App", "1.2.0", "2027-07-01T00:00:00Z", KEY3_PUBLIC, sha, len(artifact))
+	m_k2_to_retired_k1 := er_manifest("dev.x.App", "1.2.0", "2027-07-01T00:00:00Z", KEY1_PUBLIC, sha, len(artifact), "2027-06-03T00:00:00Z")
+	er_serve(&srv, m_k2_to_retired_k1, KEY2_SECRET)
+	testing.expect(t, check(&u_after))
+	s = er_wait(t, &u_after)
+	testing.expectf(t, s.state == .Failed && s.error == .Bad_Manifest, "retired key as next_key: %v %v %s", s.state, s.error, s.detail)
+
+	// 13. Chained rotation K2 -> K3: K2 announces K3, then a K2-compiled binary
+	//     re-roots at K2 (dropping superseded pre-K2 links while keeping K1 retired)
+	//     and cuts over to K3 (retiring K2 too).
+	m_k2_to_k3 := er_manifest("dev.x.App", "1.2.0", "2027-07-01T00:00:00Z", KEY3_PUBLIC, sha, len(artifact), "2027-06-04T00:00:00Z")
 	er_serve(&srv, m_k2_to_k3, KEY2_SECRET)
 	testing.expect(t, check(&u_after))
 	testing.expect(t, er_wait(t, &u_after).state == .Available)
 
-	// A new binary compiled with K2 (matching active_key) keeps staged K3.
-	u_compiled_k2 := make_updater(dir, state_dir, KEY2_PUBLIC, "1.2.0", &srv, &clk)
+	u_compiled_k2 := er_make_updater(dir, state_dir, KEY2_PUBLIC, "1.2.0", &srv, &clk)
 	defer destroy(&u_compiled_k2)
-	m_k3 := er_manifest("dev.x.App", "1.3.0", "2027-07-01T00:00:00Z", "", sha, len(artifact))
+	m_k3 := er_manifest("dev.x.App", "1.3.0", "2027-07-01T00:00:00Z", "", sha, len(artifact), "2027-06-05T00:00:00Z")
 	er_serve(&srv, m_k3, KEY3_SECRET)
 	testing.expect(t, check(&u_compiled_k2))
 	s = er_wait(t, &u_compiled_k2)
@@ -493,23 +549,471 @@ test_key_rotation_transition_persistence_and_refusal_after_cutover :: proc(t: ^t
 	s = er_wait(t, &u_compiled_k2)
 	testing.expect(t, s.state == .Failed && s.error == .Bad_Signature)
 
-	// 14. Out-of-band recovery binary compiled with a fresh key (K1 here,
-	//     which matches neither persisted base_key=K2 nor active_key=K3)
-	//     supersedes the persisted state and trusts its compiled-in key.
-	u_recovery := make_updater(dir, state_dir, KEY1_PUBLIC, "2.0.0", &srv, &clk)
+	// Verify a K3-compiled binary compacts superseded links down to 0 while
+	// preserving both K1 and K2 in retired_keys.
+	u_compiled_k3 := er_make_updater(dir, state_dir, KEY3_PUBLIC, "1.3.0", &srv, &clk)
+	defer destroy(&u_compiled_k3)
+	er_serve(&srv, m_k3, KEY3_SECRET)
+	testing.expect(t, check(&u_compiled_k3))
+	testing.expect(t, er_wait(t, &u_compiled_k3).state == .Up_To_Date)
+	state_file := fmt.tprintf("%s/%s", state_dir, KEY_STATE_FILE)
+	k3_pub, _ := parse_public_key(KEY3_PUBLIC)
+	k1_pub, _ := parse_public_key(KEY1_PUBLIC)
+	k2_pub, _ := parse_public_key(KEY2_PUBLIC)
+	loaded_k3, lerr, ldet := load_key_state(state_file, k3_pub, "dev.x.App", context.allocator)
+	defer key_state_destroy(&loaded_k3)
+	testing.expectf(t, lerr == .None, "load after K3 re-root: %v %s", lerr, ldet)
+	testing.expectf(t, len(loaded_k3.links) == 0, "superseded links dropped after K3 re-root, got %d", len(loaded_k3.links))
+	testing.expect(t, is_retired_key(loaded_k3, k1_pub) && is_retired_key(loaded_k3, k2_pub))
+
+	// 14. Running an OLD K1-compiled binary after K2/K3 re-root MUST keep K1
+	//     permanently refused (never treated as a recovery build!).
+	u_old_k1 := er_make_updater(dir, state_dir, KEY1_PUBLIC, "1.0.0", &srv, &clk)
+	defer destroy(&u_old_k1)
+	m_k1_replay := er_manifest("dev.x.App", "2.1.0", "2027-07-01T00:00:00Z", "", sha, len(artifact), "2027-06-06T00:00:00Z")
+	er_serve(&srv, m_k1_replay, KEY1_SECRET)
+	testing.expect(t, check(&u_old_k1))
+	s = er_wait(t, &u_old_k1)
+	testing.expectf(t, s.state == .Failed && s.error == .Bad_Signature, "old K1 binary after re-root must stay refused: %v %v %s", s.state, s.error, s.detail)
+
+	// Same for an old K2-compiled binary after K3 re-root.
+	u_old_k2 := er_make_updater(dir, state_dir, KEY2_PUBLIC, "1.2.0", &srv, &clk)
+	defer destroy(&u_old_k2)
+	er_serve(&srv, m_k2, KEY2_SECRET)
+	testing.expect(t, check(&u_old_k2))
+	s = er_wait(t, &u_old_k2)
+	testing.expectf(t, s.state == .Failed && s.error == .Bad_Signature, "old K2 binary after K3 re-root must stay refused: %v %v %s", s.state, s.error, s.detail)
+
+	// 15. A real out-of-band recovery binary compiled with a FRESH key (K4,
+	//     never retired) supersedes the persisted state, trusts K4, and keeps
+	//     K1/K2/K3 retired.
+	u_recovery := er_make_updater(dir, state_dir, KEY4_PUBLIC, "2.0.0", &srv, &clk)
 	defer destroy(&u_recovery)
-	m_rec := er_manifest("dev.x.App", "2.1.0", "2027-07-01T00:00:00Z", "", sha, len(artifact))
-	er_serve(&srv, m_rec, KEY1_SECRET)
+	m_rec := er_manifest("dev.x.App", "2.1.0", "2027-07-01T00:00:00Z", "", sha, len(artifact), "2027-06-07T00:00:00Z")
+	er_serve(&srv, m_rec, KEY4_SECRET)
 	testing.expect(t, check(&u_recovery))
 	s = er_wait(t, &u_recovery)
-	testing.expectf(t, s.state == .Available && s.version == "2.1.0", "recovery binary: %v %v %s", s.state, s.error, s.detail)
+	testing.expectf(t, s.state == .Available && s.version == "2.1.0", "fresh recovery binary: %v %v %s", s.state, s.error, s.detail)
 
-	// 15. Corrupted persisted key state fails closed (never silently reverts).
-	state_file := fmt.tprintf("%s/%s", state_dir, KEY_STATE_FILE)
+	// Even K3 is now retired after recovery to K4.
+	er_serve(&srv, m_k3, KEY3_SECRET)
+	testing.expect(t, check(&u_compiled_k3))
+	s = er_wait(t, &u_compiled_k3)
+	testing.expectf(t, s.state == .Failed && s.error == .Bad_Signature, "K3 retired after K4 recovery: %v %v %s", s.state, s.error, s.detail)
+
+	// 16. Corrupted persisted key state fails closed (never silently reverts).
 	_ = os.write_entire_file(state_file, transmute([]u8)string("{not json"))
 	testing.expect(t, check(&u_recovery))
 	s = er_wait(t, &u_recovery)
-	testing.expectf(t, s.state == .Failed && s.error == .Bad_Signature, "corrupted state: %v %v", s.state, s.error)
+	testing.expectf(t, s.state == .Failed && s.error == .State_Error, "corrupted state: %v %v %s", s.state, s.error, s.detail)
+}
+
+@(test)
+test_monotonic_staging_replay_refusal_and_signed_cancel :: proc(t: ^testing.T) {
+	dir, derr := os.make_directory_temp("", "dagda-update-mono-*", context.allocator)
+	testing.expect(t, derr == nil)
+	defer {
+		os.remove_all(dir)
+		delete(dir)
+	}
+	state_dir := fmt.tprintf("%s/state", dir)
+	artifact := transmute([]u8)string("\x7fELF v1.1.0")
+	sha := er_sha_hex(artifact)
+
+	srv: ER_Server
+	defer delete(srv.files)
+	now_t, _ := parse_rfc3339("2027-06-05T00:00:00Z")
+	clk := Fake_Clock{t = now_t}
+
+	u := er_make_updater(dir, state_dir, KEY1_PUBLIC, "1.0.0", &srv, &clk)
+	defer destroy(&u)
+
+	// 1. K1 stages K2 at T1 (2027-06-01).
+	m_stage_k2 := er_manifest("dev.x.App", "1.0.0", "2027-07-01T00:00:00Z", KEY2_PUBLIC, sha, len(artifact), "2027-06-01T00:00:00Z")
+	er_serve(&srv, m_stage_k2, KEY1_SECRET)
+	testing.expect(t, check(&u))
+	testing.expect(t, er_wait(t, &u).state == .Up_To_Date)
+
+	// 2. K1 replaces staged key with K3 at T2 (2027-06-02 > T1).
+	m_stage_k3 := er_manifest("dev.x.App", "1.0.0", "2027-07-02T00:00:00Z", KEY3_PUBLIC, sha, len(artifact), "2027-06-02T00:00:00Z")
+	er_serve(&srv, m_stage_k3, KEY1_SECRET)
+	testing.expect(t, check(&u))
+	testing.expect(t, er_wait(t, &u).state == .Up_To_Date)
+
+	// 3. Mirror attacker replays older still-unexpired T1 manifest announcing K2.
+	//    Monotonic staging refuses to replace K3 with K2!
+	er_serve(&srv, m_stage_k2, KEY1_SECRET)
+	testing.expect(t, check(&u))
+	testing.expect(t, er_wait(t, &u).state == .Up_To_Date)
+
+	// K2 must NOT be trusted (refused with Bad_Signature).
+	m_by_k2 := er_manifest("dev.x.App", "1.1.0", "2027-07-02T00:00:00Z", "", sha, len(artifact), "2027-06-03T00:00:00Z")
+	er_serve(&srv, m_by_k2, KEY2_SECRET)
+	testing.expect(t, check(&u))
+	s := er_wait(t, &u)
+	testing.expectf(t, s.state == .Failed && s.error == .Bad_Signature, "replayed older K2 must be refused: %v %v", s.state, s.error)
+
+	// 4. An un-issued manifest (lacking "issued") also cannot override an issued-stamped staging.
+	m_unissued_k2 := er_manifest("dev.x.App", "1.0.0", "2027-07-10T00:00:00Z", KEY2_PUBLIC, sha, len(artifact))
+	er_serve(&srv, m_unissued_k2, KEY1_SECRET)
+	testing.expect(t, check(&u))
+	testing.expect(t, er_wait(t, &u).state == .Up_To_Date)
+	er_serve(&srv, m_by_k2, KEY2_SECRET)
+	testing.expect(t, check(&u))
+	testing.expect(t, er_wait(t, &u).error == .Bad_Signature)
+
+	// 5. Explicit signed cancel ("next_key": null) at T3 (2027-06-03 > T2) clears K3.
+	m_cancel := er_manifest("dev.x.App", "1.0.0", "2027-07-03T00:00:00Z", "null", sha, len(artifact), "2027-06-03T00:00:00Z")
+	er_serve(&srv, m_cancel, KEY1_SECRET)
+	testing.expect(t, check(&u))
+	testing.expect(t, er_wait(t, &u).state == .Up_To_Date)
+
+	// K3 is now refused!
+	m_by_k3 := er_manifest("dev.x.App", "1.1.0", "2027-07-03T00:00:00Z", "", sha, len(artifact), "2027-06-04T00:00:00Z")
+	er_serve(&srv, m_by_k3, KEY3_SECRET)
+	testing.expect(t, check(&u))
+	s = er_wait(t, &u)
+	testing.expectf(t, s.state == .Failed && s.error == .Bad_Signature, "cancelled K3 must be refused: %v %v", s.state, s.error)
+
+	// 6. Replaying T2 (stage K3) after T3 cancel MUST NOT re-stage K3!
+	er_serve(&srv, m_stage_k3, KEY1_SECRET)
+	testing.expect(t, check(&u))
+	testing.expect(t, er_wait(t, &u).state == .Up_To_Date)
+	er_serve(&srv, m_by_k3, KEY3_SECRET)
+	testing.expect(t, check(&u))
+	s = er_wait(t, &u)
+	testing.expectf(t, s.state == .Failed && s.error == .Bad_Signature, "replayed K3 after cancel must be refused: %v %v", s.state, s.error)
+
+	// 7. A strictly newer announcement T4 (2027-06-04 > T3) staging fresh K4 DOES work.
+	m_stage_k4 := er_manifest("dev.x.App", "1.0.0", "2027-07-04T00:00:00Z", KEY4_PUBLIC, sha, len(artifact), "2027-06-04T00:00:00Z")
+	er_serve(&srv, m_stage_k4, KEY1_SECRET)
+	testing.expect(t, check(&u))
+	testing.expect(t, er_wait(t, &u).state == .Up_To_Date)
+
+	m_by_k4 := er_manifest("dev.x.App", "1.1.0", "2027-07-04T00:00:00Z", "", sha, len(artifact), "2027-06-05T00:00:00Z")
+	er_serve(&srv, m_by_k4, KEY4_SECRET)
+	testing.expect(t, check(&u))
+	s = er_wait(t, &u)
+	testing.expectf(t, s.state == .Available && s.version == "1.1.0", "fresh K4 after cancel: %v %v %s", s.state, s.error, s.detail)
+
+	// 8. A fresh client that never saw K2 sees the T3 cancel first; replaying T1 (K2)
+	//    afterwards must NOT stage abandoned K2.
+	state_dir_fresh := fmt.tprintf("%s/state-fresh", dir)
+	u_fresh := er_make_updater(dir, state_dir_fresh, KEY1_PUBLIC, "1.0.0", &srv, &clk)
+	defer destroy(&u_fresh)
+	er_serve(&srv, m_cancel, KEY1_SECRET)
+	testing.expect(t, check(&u_fresh))
+	testing.expect(t, er_wait(t, &u_fresh).state == .Up_To_Date)
+	er_serve(&srv, m_stage_k2, KEY1_SECRET)
+	testing.expect(t, check(&u_fresh))
+	testing.expect(t, er_wait(t, &u_fresh).state == .Up_To_Date)
+	er_serve(&srv, m_by_k2, KEY2_SECRET)
+	testing.expect(t, check(&u_fresh))
+	testing.expect(t, er_wait(t, &u_fresh).error == .Bad_Signature)
+
+	// 9. Monotonic fallback using "expires" when "issued" is omitted.
+	state_dir_exp := fmt.tprintf("%s/state-exp-mono", dir)
+	u_exp := er_make_updater(dir, state_dir_exp, KEY1_PUBLIC, "1.0.0", &srv, &clk)
+	defer destroy(&u_exp)
+	m_e1 := er_manifest("dev.x.App", "1.0.0", "2027-07-01T00:00:00Z", KEY2_PUBLIC, sha, len(artifact))
+	m_e2 := er_manifest("dev.x.App", "1.0.0", "2027-07-10T00:00:00Z", KEY3_PUBLIC, sha, len(artifact))
+	er_serve(&srv, m_e1, KEY1_SECRET)
+	testing.expect(t, check(&u_exp))
+	testing.expect(t, er_wait(t, &u_exp).state == .Up_To_Date)
+	er_serve(&srv, m_e2, KEY1_SECRET)
+	testing.expect(t, check(&u_exp))
+	testing.expect(t, er_wait(t, &u_exp).state == .Up_To_Date)
+	// Replay older m_e1 -> refused to re-stage K2.
+	er_serve(&srv, m_e1, KEY1_SECRET)
+	testing.expect(t, check(&u_exp))
+	testing.expect(t, er_wait(t, &u_exp).state == .Up_To_Date)
+	er_serve(&srv, m_by_k2, KEY2_SECRET)
+	testing.expect(t, check(&u_exp))
+	testing.expect(t, er_wait(t, &u_exp).error == .Bad_Signature)
+	er_serve(&srv, m_by_k3, KEY3_SECRET)
+	testing.expect(t, check(&u_exp))
+	testing.expect(t, er_wait(t, &u_exp).state == .Available)
+}
+
+@(test)
+test_tampered_state_file_and_posix_permissions_refused :: proc(t: ^testing.T) {
+	dir, derr := os.make_directory_temp("", "dagda-update-sec-*", context.allocator)
+	testing.expect(t, derr == nil)
+	defer {
+		os.remove_all(dir)
+		delete(dir)
+	}
+	k1, _ := parse_public_key(KEY1_PUBLIC)
+	k2, _ := parse_public_key(KEY2_PUBLIC)
+	sha := er_sha_hex(transmute([]u8)string("bin"))
+
+	// 1. Unauthenticated bare-key JSON (attacker installs K2 without K1's signature) is refused.
+	bare_dir := fmt.tprintf("%s/bare", dir)
+	_ = os.make_directory(bare_dir, {.Read_User, .Write_User, .Execute_User})
+	bare_path := fmt.tprintf("%s/%s", bare_dir, KEY_STATE_FILE)
+	bare_body := fmt.tprintf(`{{"format":1,"base_key":%q,"active_key":%q}}`, KEY1_PUBLIC, KEY2_PUBLIC)
+	_ = os.write_entire_file(bare_path, transmute([]u8)bare_body)
+	_ = os.chmod(bare_path, {.Read_User, .Write_User})
+	_, err1, _ := load_key_state(bare_path, k1, "dev.x.App", context.temp_allocator)
+	testing.expectf(t, err1 == .State_Error, "bare unauthenticated state must be refused, got %v", err1)
+
+	// 2. Forged chain link signed by attacker key K2 claiming K1 -> K2 is refused with Bad_Signature.
+	forged_m := er_manifest("dev.x.App", "1.0.0", "2027-07-01T00:00:00Z", KEY2_PUBLIC, sha, 3, "2027-06-01T00:00:00Z")
+	forged_sig := er_sign(KEY2_SECRET, transmute([]u8)forged_m) // wrong signer!
+	forged_body := fmt.tprintf(
+		`{{"format":1,"base_key":%q,"retired_keys":[],"links":[{{"manifest_b64":%q,"sig_b64":%q}}]}}`,
+		KEY1_PUBLIC,
+		base64.encode(transmute([]u8)forged_m, allocator = context.temp_allocator),
+		base64.encode(transmute([]u8)forged_sig, allocator = context.temp_allocator),
+	)
+	_ = os.write_entire_file(bare_path, transmute([]u8)forged_body)
+	_ = os.chmod(bare_path, {.Read_User, .Write_User})
+	_, err2, _ := load_key_state(bare_path, k1, "dev.x.App", context.temp_allocator)
+	testing.expectf(t, err2 == .Bad_Signature, "forged chain link must be refused with Bad_Signature, got %v", err2)
+
+	// 3. Cross-app link (signed by K1, but for dev.other.App) is refused with Bad_Signature.
+	cross_m := er_manifest("dev.other.App", "1.0.0", "2027-07-01T00:00:00Z", KEY2_PUBLIC, sha, 3, "2027-06-01T00:00:00Z")
+	cross_sig := er_sign(KEY1_SECRET, transmute([]u8)cross_m)
+	cross_body := fmt.tprintf(
+		`{{"format":1,"base_key":%q,"retired_keys":[],"links":[{{"manifest_b64":%q,"sig_b64":%q}}]}}`,
+		KEY1_PUBLIC,
+		base64.encode(transmute([]u8)cross_m, allocator = context.temp_allocator),
+		base64.encode(transmute([]u8)cross_sig, allocator = context.temp_allocator),
+	)
+	_ = os.write_entire_file(bare_path, transmute([]u8)cross_body)
+	_ = os.chmod(bare_path, {.Read_User, .Write_User})
+	_, err3, _ := load_key_state(bare_path, k1, "dev.x.App", context.temp_allocator)
+	testing.expectf(t, err3 == .Bad_Signature, "cross-app link must be refused with Bad_Signature, got %v", err3)
+
+	// 4. Valid signed link succeeds cleanly.
+	good_m := er_manifest("dev.x.App", "1.0.0", "2027-07-01T00:00:00Z", KEY2_PUBLIC, sha, 3, "2027-06-01T00:00:00Z")
+	good_sig := er_sign(KEY1_SECRET, transmute([]u8)good_m)
+	good_body := fmt.tprintf(
+		`{{"format":1,"base_key":%q,"retired_keys":[],"links":[{{"manifest_b64":%q,"sig_b64":%q}}]}}`,
+		KEY1_PUBLIC,
+		base64.encode(transmute([]u8)good_m, allocator = context.temp_allocator),
+		base64.encode(transmute([]u8)good_sig, allocator = context.temp_allocator),
+	)
+	_ = os.write_entire_file(bare_path, transmute([]u8)good_body)
+	_ = os.chmod(bare_path, {.Read_User, .Write_User})
+	ks_ok, err4, det4 := load_key_state(bare_path, k1, "dev.x.App", context.allocator)
+	defer key_state_destroy(&ks_ok)
+	testing.expectf(t, err4 == .None && ks_ok.has_next_key && ks_ok.next_key == k2, "valid link: %v %s", err4, det4)
+
+	when ODIN_OS == .Darwin || ODIN_OS == .Linux {
+		// 5. Group-writable state file is refused with State_Error.
+		_ = os.chmod(bare_path, {.Read_User, .Write_User, .Read_Group, .Write_Group})
+		_, err_gw, det_gw := load_key_state(bare_path, k1, "dev.x.App", context.temp_allocator)
+		testing.expectf(t, err_gw == .State_Error && strings.contains(det_gw, "writable"), "group-writable file: %v %q", err_gw, det_gw)
+
+		// 6. World-writable state file is refused with State_Error.
+		_ = os.chmod(bare_path, {.Read_User, .Write_User, .Read_Other, .Write_Other})
+		_, err_ww, det_ww := load_key_state(bare_path, k1, "dev.x.App", context.temp_allocator)
+		testing.expectf(t, err_ww == .State_Error && strings.contains(det_ww, "writable"), "world-writable file: %v %q", err_ww, det_ww)
+		_ = os.chmod(bare_path, {.Read_User, .Write_User})
+
+		// 7. Group- or world-writable parent directory is refused with State_Error.
+		_ = os.chmod(bare_dir, {.Read_User, .Write_User, .Execute_User, .Read_Group, .Write_Group, .Execute_Group})
+		_, err_gd, det_gd := load_key_state(bare_path, k1, "dev.x.App", context.temp_allocator)
+		testing.expectf(t, err_gd == .State_Error && strings.contains(det_gd, "writable"), "group-writable dir: %v %q", err_gd, det_gd)
+
+		_ = os.chmod(bare_dir, {.Read_User, .Write_User, .Execute_User, .Read_Other, .Write_Other, .Execute_Other})
+		_, err_wd, det_wd := load_key_state(bare_path, k1, "dev.x.App", context.temp_allocator)
+		testing.expectf(t, err_wd == .State_Error && strings.contains(det_wd, "writable"), "world-writable dir: %v %q", err_wd, det_wd)
+		_ = os.chmod(bare_dir, {.Read_User, .Write_User, .Execute_User})
+
+		// 8. Symlink at state file path is refused with State_Error.
+		sym_dir := fmt.tprintf("%s/sym", dir)
+		_ = os.make_directory(sym_dir, {.Read_User, .Write_User, .Execute_User})
+		sym_path := fmt.tprintf("%s/%s", sym_dir, KEY_STATE_FILE)
+		_ = os.symlink(bare_path, sym_path)
+		_, err_sym, det_sym := load_key_state(sym_path, k1, "dev.x.App", context.temp_allocator)
+		testing.expectf(t, err_sym == .State_Error && strings.contains(det_sym, "regular file"), "symlink state: %v %q", err_sym, det_sym)
+
+		// 9. Unreadable parent directory fails closed with State_Error (never silently reverts).
+		noaccess_parent := fmt.tprintf("%s/noaccess", dir)
+		noaccess_sub := fmt.tprintf("%s/sub", noaccess_parent)
+		_ = os.make_directory(noaccess_parent, {.Read_User, .Write_User, .Execute_User})
+		_ = os.make_directory(noaccess_sub, {.Read_User, .Write_User, .Execute_User})
+		noaccess_path := fmt.tprintf("%s/%s", noaccess_sub, KEY_STATE_FILE)
+		_ = os.write_entire_file(noaccess_path, transmute([]u8)good_body)
+		_ = os.chmod(noaccess_path, {.Read_User, .Write_User})
+		_ = os.chmod(noaccess_parent, {})
+		defer {
+			_ = os.chmod(noaccess_parent, {.Read_User, .Write_User, .Execute_User})
+		}
+		_, err_na, _ := load_key_state(noaccess_path, k1, "dev.x.App", context.temp_allocator)
+		testing.expectf(t, err_na == .State_Error, "unreadable parent must fail closed with State_Error, got %v", err_na)
+	}
+
+	// 10. Failed state save reports State_Error (not Install_Failed).
+	file_not_dir := fmt.tprintf("%s/regular-file", dir)
+	_ = os.write_entire_file(file_not_dir, transmute([]u8)string("x"))
+	srv: ER_Server
+	defer delete(srv.files)
+	now_t, _ := parse_rfc3339("2027-06-01T00:00:00Z")
+	clk := Fake_Clock{t = now_t}
+	u_badsave := er_make_updater(dir, file_not_dir, KEY1_PUBLIC, "1.0.0", &srv, &clk)
+	defer destroy(&u_badsave)
+	er_serve(&srv, good_m, KEY1_SECRET)
+	testing.expect(t, check(&u_badsave))
+	s := er_wait(t, &u_badsave)
+	testing.expectf(t, s.state == .Failed && s.error == .State_Error, "unwritable state_dir: %v %v %s", s.state, s.error, s.detail)
+}
+
+@(test)
+test_concurrent_saves_do_not_roll_back_cutover :: proc(t: ^testing.T) {
+	dir, derr := os.make_directory_temp("", "dagda-update-conc-*", context.allocator)
+	testing.expect(t, derr == nil)
+	defer {
+		os.remove_all(dir)
+		delete(dir)
+	}
+	state_path := fmt.tprintf("%s/state/%s", dir, KEY_STATE_FILE)
+	k1, _ := parse_public_key(KEY1_PUBLIC)
+	k2, _ := parse_public_key(KEY2_PUBLIC)
+	sha := er_sha_hex(transmute([]u8)string("bin"))
+
+	// Start with K2 staged by K1 at T1.
+	m_stage := er_manifest("dev.x.App", "1.0.0", "2027-07-01T00:00:00Z", KEY2_PUBLIC, sha, 3, "2027-06-01T00:00:00Z", allocator = context.allocator)
+	defer delete(m_stage)
+	s_stage := er_sign(KEY1_SECRET, transmute([]u8)m_stage, context.allocator)
+	defer delete(s_stage)
+	h_stage, _, _ := parse_manifest_header(transmute([]u8)m_stage, "dev.x.App", context.allocator)
+	defer {
+		delete(h_stage.version)
+		delete(h_stage.notes)
+	}
+	e0, d0 := commit_key_rotation(state_path, k1, "dev.x.App", transmute([]u8)m_stage, transmute([]u8)s_stage, h_stage)
+	testing.expectf(t, e0 == .None, "initial stage: %v %s", e0, d0)
+
+	// Prepare a K1 manifest trying to replace staged key with K3 at T2, and a
+	// K2 cutover manifest promoting K2 and retiring K1.
+	m_k1_new := er_manifest("dev.x.App", "1.0.0", "2027-07-02T00:00:00Z", KEY3_PUBLIC, sha, 3, "2027-06-02T00:00:00Z", allocator = context.allocator)
+	defer delete(m_k1_new)
+	s_k1_new := er_sign(KEY1_SECRET, transmute([]u8)m_k1_new, context.allocator)
+	defer delete(s_k1_new)
+	h_k1_new, _, _ := parse_manifest_header(transmute([]u8)m_k1_new, "dev.x.App", context.allocator)
+	defer {
+		delete(h_k1_new.version)
+		delete(h_k1_new.notes)
+	}
+
+	m_cut := er_manifest("dev.x.App", "1.1.0", "2027-07-02T00:00:00Z", "", sha, 3, "2027-06-02T00:00:00Z", allocator = context.allocator)
+	defer delete(m_cut)
+	s_cut := er_sign(KEY2_SECRET, transmute([]u8)m_cut, context.allocator)
+	defer delete(s_cut)
+	h_cut, _, _ := parse_manifest_header(transmute([]u8)m_cut, "dev.x.App", context.allocator)
+	defer {
+		delete(h_cut.version)
+		delete(h_cut.notes)
+	}
+
+	// Cut over to K2 first, then race 6 concurrent threads trying to commit K1
+	// staging and K2 cutover simultaneously; K2 must remain active and K1 retired.
+	e_cut, d_cut := commit_key_rotation(state_path, k1, "dev.x.App", transmute([]u8)m_cut, transmute([]u8)s_cut, h_cut)
+	testing.expectf(t, e_cut == .None, "cutover: %v %s", e_cut, d_cut)
+
+	Race_Arg :: struct {
+		path:     string,
+		k1:       [32]u8,
+		manifest: []u8,
+		sig:      []u8,
+		hdr:      Manifest_Header,
+		ready:    ^sync.Barrier,
+		k1_errs:  ^int,
+	}
+
+	worker :: proc(arg: ^Race_Arg) {
+		defer free_all(context.temp_allocator)
+		sync.barrier_wait(arg.ready)
+		for _ in 0 ..< 10 {
+			err, _ := commit_key_rotation(arg.path, arg.k1, "dev.x.App", arg.manifest, arg.sig, arg.hdr)
+			if err == .Bad_Signature {
+				sync.atomic_add(arg.k1_errs, 1)
+			}
+		}
+	}
+
+	N :: 6
+	bar: sync.Barrier
+	sync.barrier_init(&bar, N)
+	k1_refused := 0
+
+	args: [N]Race_Arg
+	threads: [N]^thread.Thread
+	for i in 0 ..< N {
+		if i % 2 == 0 {
+			args[i] = {state_path, k1, transmute([]u8)m_k1_new, transmute([]u8)s_k1_new, h_k1_new, &bar, &k1_refused}
+		} else {
+			args[i] = {state_path, k1, transmute([]u8)m_cut, transmute([]u8)s_cut, h_cut, &bar, &k1_refused}
+		}
+		threads[i] = thread.create_and_start_with_poly_data(&args[i], worker)
+	}
+	for th in threads {
+		thread.join(th)
+		thread.destroy(th)
+	}
+
+	testing.expect(t, k1_refused == 30, "every stale K1 concurrent write after cutover must be refused")
+	final_ks, ferr, fdet := load_key_state(state_path, k1, "dev.x.App", context.allocator)
+	defer key_state_destroy(&final_ks)
+	testing.expectf(t, ferr == .None, "reload after concurrent race: %v %s", ferr, fdet)
+	testing.expect(t, final_ks.active_key == k2, "cutover to K2 must never be rolled back")
+	testing.expect(t, is_retired_key(final_ks, k1), "K1 must remain retired")
+}
+
+@(test)
+test_rotation_reaches_platform_missing_from_manifest :: proc(t: ^testing.T) {
+	dir, derr := os.make_directory_temp("", "dagda-update-noart-*", context.allocator)
+	testing.expect(t, derr == nil)
+	defer {
+		os.remove_all(dir)
+		delete(dir)
+	}
+	state_dir := fmt.tprintf("%s/state", dir)
+	sha := er_sha_hex(transmute([]u8)string("mac-only"))
+
+	srv: ER_Server
+	defer delete(srv.files)
+	now_t, _ := parse_rfc3339("2027-06-01T00:00:00Z")
+	clk := Fake_Clock{t = now_t}
+
+	// Updater is on linux-x86_64, while manifests only contain macos-arm64.
+	u := er_make_updater(dir, state_dir, KEY1_PUBLIC, "1.0.0", &srv, &clk, "linux-x86_64")
+	defer destroy(&u)
+
+	// 1. K1 publishes macos-only manifest announcing next_key=K2.
+	//    Check fails with No_Artifact, yet K2 MUST be staged and persisted.
+	m_mac_rot := er_manifest("dev.x.App", "1.1.0", "2027-07-01T00:00:00Z", KEY2_PUBLIC, sha, 8,
+		"2027-06-01T00:00:00Z", "macos-arm64", KIND_APP_ZIP)
+	er_serve(&srv, m_mac_rot, KEY1_SECRET)
+	testing.expect(t, check(&u))
+	s := er_wait(t, &u)
+	testing.expectf(t, s.state == .Failed && s.error == .No_Artifact, "missing platform reports No_Artifact: %v %v", s.state, s.error)
+
+	// 2. K2 publishes macos-only cutover manifest.
+	//    Check still reports No_Artifact, yet K2 MUST be promoted and K1 retired!
+	m_mac_k2 := er_manifest("dev.x.App", "1.2.0", "2027-07-01T00:00:00Z", "", sha, 8,
+		"2027-06-02T00:00:00Z", "macos-arm64", KIND_APP_ZIP)
+	er_serve(&srv, m_mac_k2, KEY2_SECRET)
+	testing.expect(t, check(&u))
+	s = er_wait(t, &u)
+	testing.expectf(t, s.state == .Failed && s.error == .No_Artifact, "K2 cutover on missing platform: %v %v %s", s.state, s.error, s.detail)
+
+	// 3. Old key K1 is now refused even on a manifest with linux-x86_64.
+	m_linux_k1 := er_manifest("dev.x.App", "1.3.0", "2027-07-01T00:00:00Z", "", sha, 8, "2027-06-03T00:00:00Z")
+	er_serve(&srv, m_linux_k1, KEY1_SECRET)
+	testing.expect(t, check(&u))
+	s = er_wait(t, &u)
+	testing.expectf(t, s.state == .Failed && s.error == .Bad_Signature, "K1 refused after missing-platform cutover: %v %v", s.state, s.error)
+
+	// 4. A subsequent K2 manifest with linux-x86_64 succeeds.
+	m_linux_k2 := er_manifest("dev.x.App", "1.3.0", "2027-07-01T00:00:00Z", "", sha, 8, "2027-06-03T00:00:00Z")
+	er_serve(&srv, m_linux_k2, KEY2_SECRET)
+	testing.expect(t, check(&u))
+	s = er_wait(t, &u)
+	testing.expectf(t, s.state == .Available && s.version == "1.3.0", "K2 linux release: %v %v %s", s.state, s.error, s.detail)
 }
 
 @(test)
@@ -520,8 +1024,19 @@ test_state_dir_sanitizes_app_id :: proc(t: ^testing.T) {
 	testing.expect(t, ok2 && !strings.contains(s2, "/") && s2 != "..")
 	_, ok3 := sanitize_app_id("..", context.temp_allocator)
 	testing.expect(t, !ok3)
-	_, ok4 := sanitize_app_id("", context.temp_allocator)
+	_, ok4 := sanitize_app_id(".", context.temp_allocator)
 	testing.expect(t, !ok4)
+	_, ok5 := sanitize_app_id("", context.temp_allocator)
+	testing.expect(t, !ok5)
+
+	// Injective escaping: "a/b", "a_b", and "a_2fb" must all map to distinct dirs.
+	sa, oka := sanitize_app_id("a/b", context.temp_allocator)
+	sb, okb := sanitize_app_id("a_b", context.temp_allocator)
+	sc, okc := sanitize_app_id("a_2fb", context.temp_allocator)
+	testing.expect(t, oka && okb && okc)
+	testing.expectf(t, sa != sb, "a/b (%q) and a_b (%q) must not collide", sa, sb)
+	testing.expectf(t, sa != sc, "a/b (%q) and a_2fb (%q) must not collide", sa, sc)
+	testing.expectf(t, sb != sc, "a_b (%q) and a_2fb (%q) must not collide", sb, sc)
 
 	cfg := Config{app_id = "dev.dagda.Updates", state_dir = "/tmp/custom-state"}
 	p, p_ok := key_state_path(cfg, context.temp_allocator)

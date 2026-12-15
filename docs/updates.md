@@ -82,9 +82,10 @@ Every action returns false when it is not allowed, and does nothing.
 | `Not_Configured` | A `Config` field is missing or invalid (`detail` says which). Set at `init`; nothing else works. |
 | `Network` | The download tool failed: offline, DNS, TLS, HTTP 4xx/5xx. `detail` has the tool's message. |
 | `Too_Large` | More bytes arrived than allowed (manifest: `max_manifest_bytes`; artifact: its signed size). |
-| `Bad_Signature` | The manifest's signature does not verify with a trusted key (or the saved key-rotation state is corrupted). Nothing in the manifest was read. |
-| `Bad_Manifest`, `Wrong_App`, `No_Artifact`, `Bad_Url` | The manifest verified, but is malformed (including missing `"expires"` when `allow_no_expiry` is false, invalid `"expires"`/`"next_key"`, or `"next_key"` equal to the signing key), is for another app id, has nothing for this platform, or names a URL the policy refuses. |
+| `Bad_Signature` | The manifest's signature does not verify with a trusted key, the persisted key-rotation chain failed cryptographic verification, or this binary's compiled-in key was permanently retired. Nothing in the manifest was read. |
+| `Bad_Manifest`, `Wrong_App`, `No_Artifact`, `Bad_Url` | The manifest verified, but is malformed (including missing `"expires"` when `allow_no_expiry` is false, invalid `"expires"`/`"issued"`/`"next_key"`, or `"next_key"` equal to the signing key or a retired key), is for another app id, has nothing for this platform, or names a URL the policy refuses. |
 | `Manifest_Expired` | The manifest's signed `"expires"` timestamp has passed beyond `Config.clock_tolerance` (default 24 hours). |
+| `State_Error` | Persisted key-rotation state (`update-keys.json` or its directory) is unreadable, malformed, has unsafe ownership or group/world-writable permissions on POSIX, or could not be saved. |
 | `Size_Mismatch`, `Checksum_Mismatch` | The download differs from the signed manifest. It is deleted. |
 | `Not_Installable` | This copy cannot update itself (see [Install](#install)); `detail` says what to do. |
 | `Install_Failed` | The new version could not be put in place; the old one is unchanged. |
@@ -110,8 +111,9 @@ borrowed arrays.
   "id": "com.example.MyApp",
   "version": "1.1.0",
   "notes": "Faster start-up.",
+  "issued": "2026-12-16T00:00:00Z",
   "expires": "2027-01-15T00:00:00Z",
-  "next_key": "<64 hex digits, optional — present only during key rotation>",
+  "next_key": "<64 hex digits, null to cancel a staged key, or omitted>",
   "artifacts": [
     {"platform": "linux-x86_64", "kind": "appimage", "url": "my-app-1.1.0-x86_64.AppImage", "size": 41234567, "sha256": "…"},
     {"platform": "macos-arm64", "kind": "app-zip", "url": "my-app-1.1.0-macos-arm64.app.zip", "size": 9876543, "sha256": "…"},
@@ -125,11 +127,17 @@ borrowed arrays.
   before the JSON is parsed.
 - `id` must equal `Config.app_id`, so a manifest signed for one app is
   refused by another app that happens to share a key.
+- `issued` is an optional RFC 3339 timestamp inside the signed payload
+  written automatically by `update-manifest`. It provides monotonic
+  ordering for staged `next_key` changes and cancellations (falling back
+  to `expires` when `issued` is omitted).
 - `expires` is an RFC 3339 timestamp inside the signed payload (never in an
   HTTP header or sidecar file). Tampering with `expires` invalidates the
   signature.
-- `next_key` is optional; when present, it is a 64-hex-digit Ed25519 public
-  key inside the signed payload announcing an upcoming signing-key rotation.
+- `next_key` is optional; when present as 64 hex digits, it announces an
+  upcoming signing-key rotation; when explicitly `null`, it cancels any
+  staged rotation key from an older manifest; when omitted, an already
+  staged `next_key` is untouched.
 - `url` is relative to `update.json` or an absolute `https://` URL.
 - `notes` is at most 4096 bytes.
 - Each artifact's `size` and `sha256` are covered by the signature, so the
@@ -142,101 +150,185 @@ can replay an old signed manifest indefinitely so installed copies never
 learn about a newer release (#372).
 
 - **Signed expiry:** `dagda-package.py update-manifest` writes `"expires"`
-  30 days from signing time by default (`--max-age 30d`). Set a different
-  lifetime with `--max-age <duration>` (e.g. `14d`, `72h`) or a fixed UTC
-  timestamp with `--expires <RFC3339>`.
-- **Default policy (fail safe):** `Updater` refuses manifests that omit
-  `"expires"` (`Error.Bad_Manifest`), because accepting unexpiring manifests
-  by default would let an attacker replay any pre-v0.18.0 manifest forever.
-  Legacy manifests without `"expires"` remain parseable by `parse_manifest`
-  and verifiable with `update-verify --allow-no-expiry`; an app that must
-  keep reading legacy manifests during a migration window can opt in with
-  `Config.allow_no_expiry = true` (which still enforces `"expires"` whenever
-  the field is present).
+  30 days from signing time by default (`--max-age 30d`, along with signed
+  `"issued"`). Set a different lifetime with `--max-age <duration>` (e.g.
+  `14d`, `72h`) or a fixed future UTC timestamp with `--expires <RFC3339>`
+  (year must be ≤ 2260; past timestamps are refused unless
+  `--allow-past-expiry` is passed for tests; lifetimes over 90 days emit a
+  warning).
+- **Re-signing cadence and offline keys:** With the default 30-day expiry
+  and 24-hour clock tolerance, installs stop accepting the last published
+  manifest about 31 days after it was signed and report `Manifest_Expired`
+  until a freshly signed manifest is published. Even when you have no new
+  release to ship, you must re-sign `update.json` on a schedule (for
+  example every 14–21 days for a 30-day lifetime, or choose a longer
+  `--max-age` up to ~90 days if your release cadence is slower). Keep the
+  signing key offline or in a hardware token / HSM (`DAGDA_UPDATE_SIGN_COMMAND`):
+  treat periodic manifest refresh as either a scheduled hardware-backed
+  signing job or a brief offline re-signing ceremony using the existing
+  release fragments rather than storing an unprotected secret key on a web
+  host.
+- **Default policy and rollout order:** `Updater` refuses manifests that
+  omit `"expires"` (`Error.Bad_Manifest`), because accepting unexpiring
+  manifests by default would let an attacker replay any pre-v0.18.0
+  manifest forever. **Roll out in order:** re-sign your published manifests
+  in the new format (including `"expires"`) **before** shipping a v0.18+
+  app build; pre-v0.18 apps ignore `"expires"` and `"issued"` safely, while
+  v0.18+ builds refuse legacy manifests without `"expires"` unless the app
+  opts in with `Config.allow_no_expiry = true` (which still enforces
+  `"expires"` whenever the field is present). Legacy manifests remain
+  parseable by `parse_manifest` and verifiable with
+  `update-verify --allow-no-expiry`.
 - **Clock tolerance (24 hours):** A manifest is refused with
   `Error.Manifest_Expired` when the local clock is more than
-  `Config.clock_tolerance` past `"expires"` (default `DEFAULT_CLOCK_TOLERANCE`
-  = 24 hours; override in `Config.clock_tolerance` or `--clock-tolerance`).
-  24 hours covers common desktop clock skew — dual-boot Windows/Linux
-  local-vs-UTC BIOS clock mismatches (up to ±14 hours across timezones) and
-  laptops waking from hibernation before NTP catches up — while keeping the
-  replay window small relative to a normal 14–30 day manifest lifetime.
+  `Config.clock_tolerance` past `"expires"`. `Config.clock_tolerance` is
+  `Maybe(time.Duration)`: `nil` (the default) means
+  `DEFAULT_CLOCK_TOLERANCE` (24 hours); set `clock_tolerance = 0` for
+  strict zero tolerance (matching `update-verify --clock-tolerance 0s`), or
+  any positive `time.Duration`. 24 hours covers common desktop clock skew —
+  dual-boot Windows/Linux local-vs-UTC BIOS clock mismatches (up to ±14
+  hours across timezones) and laptops waking from hibernation before NTP
+  catches up — while keeping the replay window small relative to a normal
+  14–30 day manifest lifetime.
 
 ## Signing-key rotation
 
 A publisher can rotate the update signing key from `K1` (compiled into the
 app) to a new key `K2` without shipping a new app binary first (#372):
 
+> **Pre-v0.18 installs:** Apps built with Dagda before v0.18.0 ignore
+> `"next_key"` and trust only their compiled-in key. A cutover to `K2`
+> strands any pre-v0.18 installs that have not first updated to a v0.18+
+> build (or a build with `K2` compiled in); they will refuse `K2`-signed
+> manifests and require a manual update.
+
 1. **Generate `K2`:** `dagda-package.py update-keygen --out ~/.config/my-app-release-v2`
    (protect `K2` with the same mode `600` / offline discipline as `K1`).
 2. **Announce `K2` (transition window):** Publish manifests signed with `K1`
    and `--next-key <K2>` (even re-signing the current version's manifest works,
    because key rotation is accepted on any valid, unexpired manifest with
-   `version >= current_version`). When an app verifies such a manifest, it
-   persists `{base_key: K1, active_key: K1, next_key: K2}` atomically
-   (mode `0600`) to `update-keys.json` in its app data directory:
+   `version >= current_version`, and is applied before platform artifact
+   matching so a release missing one platform still delivers rotation). When
+   an app verifies such a manifest, it atomically persists the **signed
+   announcement chain** (the exact manifest bytes and `.sig` that caused
+   the transition) plus `retired_keys` (mode `0600`, under a file lock with
+   monotonic re-read-and-merge) to `update-keys.json` in its app data
+   directory:
    - macOS: `~/Library/Application Support/<app_id>/update/update-keys.json`
    - Linux: `$XDG_DATA_HOME/<app_id>/update/update-keys.json` (else `~/.local/share/<app_id>/update/update-keys.json`)
    - Windows: `%LOCALAPPDATA%\<app_id>\update\update-keys.json`
    - Override with `Config.state_dir` (tests must point `state_dir` at a
      temporary directory).
-3. **During the transition:** Apps trust **both** `K1` and `K2`. Replaying an
-   earlier unexpired `K1`-signed manifest without `next_key` never clears the
-   persisted `K2`.
+   - On load, the app re-verifies the entire signed chain starting from its
+     compiled-in key, so bare-key tampering on disk cannot install an
+     attacker key without a valid private key signature.
+3. **During the transition (monotonic staging and cancellation):** Apps
+   trust **both** `K1` and `K2`.
+   - Replaying an earlier unexpired `K1`-signed manifest with no `next_key`
+     field never clears a staged `K2`.
+   - Staging is **monotonic**: replacing a staged key or cancelling it is
+     accepted only from a manifest strictly newer than the last staging or
+     cancellation manifest (by signed `"issued"`, falling back to `"expires"`
+     when `"issued"` is absent). Replaying an older still-unexpired
+     announcement of an abandoned key cannot re-stage it.
+   - To explicitly cancel a staged key before cutover, publish a newer
+     `K1`-signed manifest with `--cancel-next-key` (which writes
+     `"next_key": null`). Treat any abandoned staged key as compromised and
+     always publish the cancel manifest.
 4. **Cut over to `K2`:** Once active installs have had time to check in during
    the transition window, stop passing `--next-key` and sign manifests with
    `K2`. The first time an app verifies a valid, unexpired manifest for
    `version >= current_version` signed by `K2`, it promotes `active_key = K2`,
-   persists `{base_key: K1, active_key: K2}`, and **refuses `K1` from then on**
-   (`Error.Bad_Signature`) — including across restarts of older binaries whose
-   compiled-in key is still `K1`.
+   appends `K1` to `retired_keys`, appends the cutover link, and **refuses
+   `K1` permanently from then on** (`Error.Bad_Signature`).
+   - **CDN and mirror consistency:** Because cutover drops `K1` immediately
+     on the first `K2`-signed manifest, a lagging CDN edge or mirror that
+     later serves a stale `K1`-signed manifest to an already-transitioned
+     install will be refused with `Bad_Signature` until the edge refreshes.
+     Purge CDN caches (or wait for edge propagation) when cutting over.
 5. **Ship `K2` in the next build:** Build subsequent releases with
    `-define:DAGDA_UPDATE_PUBLIC_KEY=<K2>` so fresh installs start directly on
-   `K2`. (If a binary compiled with `K2` starts on a machine whose persisted
-   `active_key` is already `K2`, it keeps any staged `next_key` for a further
-   rotation `K2 -> K3`.)
+   `K2`. When a binary compiled with `K2` loads a state file whose verified
+   chain passed through `K2`, it re-roots at `K2`, drops superseded pre-`K2`
+   manifest links to keep `update-keys.json` small, keeps any subsequent
+   staged key (e.g. `K3`), and **preserves `retired_keys`** (`[K1]`) so
+   running an older `K1`-compiled binary afterward still permanently refuses
+   `K1`.
 
 ### Threat model
 
-- **Network, mirror and CDN replay:** Bounded by `"expires"` + 24 h clock
-  tolerance. Legacy manifests without `"expires"` are refused by default.
-  Older versions (`version < current_version`) are never offered and never
-  modify key state.
-- **Tampered `expires` or `next_key`:** Both fields are inside `update.json`,
-  whose exact bytes are verified under Ed25519 before JSON parsing. Any edit
-  fails with `Bad_Signature` before the manifest is read.
+- **Network, mirror and CDN replay:** Bounded by `"expires"` +
+  `clock_tolerance` (default 24 h). Legacy manifests without `"expires"` are
+  refused by default. Older versions (`version < current_version`) are never
+  offered and never modify key state. Staged `next_key` updates and
+  cancellations are monotonic (by signed `"issued"`, else `"expires"`), so
+  replaying an older announcement of an abandoned staged key cannot re-stage
+  it.
+- **Tampered `expires`, `issued`, or `next_key`:** All are inside
+  `update.json`, whose exact bytes are verified under Ed25519 before JSON
+  parsing. Any edit fails with `Bad_Signature` before the manifest is read.
 - **Cross-app key reuse:** `id == Config.app_id` is checked before accepting
-  an offer or applying key rotation (`Wrong_App`).
+  an offer, applying key rotation, or re-verifying any link in
+  `update-keys.json` (`Wrong_App` / `Bad_Signature`).
 - **Compromise of a retired key (`K1` after cutover):** Once an install has
-  verified a manifest signed by `K2`, `K1` is dropped from its trusted set
-  and permanently refused. A subsequent leak of `K1` cannot forge updates for
-  transitioned installs. Installs that were offline for the entire transition
-  never learned `K2`; they refuse `K2`-signed manifests and require a manual
-  download of a build compiled with `K2`.
-- **Compromise of the current active key (`K1` before cutover, or staged `K2`):**
+  verified a manifest signed by `K2`, `K1` is added to `retired_keys` and
+  permanently refused — including across restarts, after a `K2`-compiled
+  binary re-roots and compacts the chain, and if a future manifest tries to
+  re-introduce `K1` as `next_key` (`Bad_Manifest`). A subsequent leak of
+  `K1` cannot forge updates for transitioned installs. Installs that were
+  offline for the entire transition never learned `K2`; they refuse
+  `K2`-signed manifests and require a manual download of a build compiled
+  with `K2`.
+- **Compromise of an active key (`K1` before cutover) or staged key (`K2`):**
   Single-key Ed25519 trust cannot prevent an attacker holding a currently
-  trusted secret key from signing valid manifests — including announcing an
-  attacker-controlled `next_key` and cutting over to it. If a current key
-  leaks:
-  1. Immediately stop serving compromised manifests and, if you still control
-     the update host and the attacker has not cut users over, rotate to a new
-     key `K_new` and cut over quickly.
-  2. For full recovery (or if an attacker could serve manifests signed by the
-     leaked key), ship an out-of-band release (website or app store) compiled
-     with a fresh `Config.public_key = K_recovery`. Because persisted key
-     state is anchored to `base_key`, a binary whose compiled-in key matches
-     neither `base_key` nor `active_key` discards the old persisted state and
-     trusts only `K_recovery`.
-  3. On macOS, keep a real Developer ID signing identity; the installer checks
-     `codesign --verify --deep --strict`, bundle identifier and version before
-     swapping bundles.
-- **Corrupted local key state:** `update-keys.json` is written atomically
-  via temp file + rename. If an existing `update-keys.json` is unreadable or
-  malformed, the updater fails closed (`Bad_Signature`) rather than silently
-  reverting to the compiled-in key. Local-user tampering with the app data
-  directory is out of scope because an attacker with write access to the
-  user's profile already runs with the user's privileges and can modify the
-  installed app directly.
+  trusted secret key from signing valid manifests.
+  - **If a staged key `K2` leaks or is abandoned before cutover:** Treat `K2`
+    as compromised immediately. Publish a newer `K1`-signed manifest with
+    `--cancel-next-key` (`"next_key": null`) so installs that have not cut
+    over clear `K2` and refuse replays of the old announcement. **Be aware
+    of the race:** any install that already staged `K2` trusts `K2` until it
+    fetches your cancel manifest; an attacker who controls both `K2` and the
+    user's network/mirror can race to deliver a `K2`-signed manifest first,
+    cutting that install over to `K2` (and retiring `K1`). If `K2` may have
+    been actively abused on the network, treat recovery as a full compromise
+    and ship an out-of-band build compiled with a fresh recovery key.
+  - **If the active key `K1` leaks:**
+    1. Immediately stop serving compromised manifests. If you still control
+       the update host and the attacker has not cut users over, you can race
+       to announce and cut over to a fresh key, knowing that any client
+       reached by the attacker first is lost to the leaked key.
+    2. For full recovery, ship an out-of-band release (website or app store)
+       compiled with a **fresh** `Config.public_key = K_recovery` (never
+       reuse a retired key). A binary whose compiled-in key is neither in the
+       verified chain nor in `retired_keys` discards the compromised chain,
+       retires its keys, and trusts only `K_recovery`.
+    3. On macOS, keep a real Developer ID signing identity; the installer
+       checks `codesign --verify --deep --strict`, bundle identifier and
+       version before swapping bundles.
+- **Persisted key state integrity, deletion, and recovery:**
+  - `update-keys.json` stores the signed manifest chain (re-verified from the
+    compiled-in key on every load) rather than bare keys, and is written
+    atomically under a lock with monotonic re-read-and-merge (so concurrent
+    processes cannot roll back a cutover).
+  - On POSIX, the updater refuses `update-keys.json` or its parent directory
+    if it is a symlink, not owned by the current user (`euid`), writable by
+    group or others, or inside an unreadable parent directory (`State_Error`),
+    never silently falling back to the compiled-in key.
+  - **Deleting `update-keys.json`:** If someone with write access to the
+    user's profile deletes `update-keys.json` altogether, the app cannot
+    distinguish deletion from a fresh install and reverts to its compiled-in
+    `Config.public_key`. Shipping updated binaries compiled with the rotated
+    key (`K2`) bounds this to old binaries; local-user compromise of the
+    profile already permits modifying the installed app directly.
+  - **Recovering from a corrupted or permission-rejected state file:** When
+    an update check fails with `State_Error` (or `Bad_Signature` citing the
+    saved key state), first check ownership and permissions on the state
+    directory (`chmod 700`) and `update-keys.json` (`chmod 600`, owned by the
+    user). If the file is truncated or corrupted, either install the latest
+    release binary from the official download page (compiled with the current
+    signing key) and remove the corrupted `update-keys.json`, or—if you have
+    verified the installed binary's compiled-in key is still trusted—delete
+    `update-keys.json` and re-check so a fresh verified chain is written.
 - **Slow local clock:** Because Dagda does not contact an external time
   authority, a client whose clock is far behind real UTC accepts an expired
   manifest until its clock catches up. Version precedence (`is_newer`) still
@@ -317,16 +409,19 @@ python3 "$DAGDA/scripts/dagda-package.py" update-manifest --manifest package.jso
 python3 "$DAGDA/scripts/dagda-package.py" update-verify --dir release-1.1.0 --public-key 3f2c… --app-id com.example.MyApp
 ```
 
-`update-manifest` writes `"expires"` 30 days ahead by default (`--max-age 30d`;
-override with `--max-age <duration>`, `--expires <RFC3339>`, or `--no-expiry`),
-and accepts `--next-key <64 hex>` during a key rotation. It refuses fragments
-for another app id or version, refuses an artifact that changed after its
-fragment was written, refuses `--next-key` equal to the signing key, signs,
-and checks the signature against `--public-key`. `update-verify` checks the
-signature (accepting `--next-key` during a transition), `"expires"` (with
-`--clock-tolerance`, default `24h`, or `--allow-no-expiry` for legacy
-manifests), `"next_key"` when present, and every local artifact's size and
-SHA-256. Upload the contents of
+`update-manifest` writes `"issued"` and `"expires"` 30 days ahead by default
+(`--max-age 30d`; override with `--max-age <duration>`, `--expires <RFC3339>`,
+`--allow-past-expiry`, `--issued <RFC3339>`, or `--no-expiry`), and accepts
+`--next-key <64 hex>` during a key rotation or `--cancel-next-key` to write
+`"next_key": null`. It refuses fragments for another app id or version,
+refuses an artifact that changed after its fragment was written, refuses
+`--next-key` equal to the signing key, refuses past or out-of-range expiry
+(year > 2260), warns when lifetime exceeds 90 days, signs, and checks the
+signature against `--public-key`. `update-verify` checks the signature
+(accepting `--next-key` during a transition), `"issued"` and `"expires"`
+(with `--clock-tolerance`, default `24h`, or `--allow-no-expiry` for legacy
+manifests), `"next_key"` (including `null` cancellation) when present, and
+every local artifact's size and SHA-256. Upload the contents of
 `release-1.1.0/` (`update.json`, `update.json.sig` and the artifacts; the
 `.dagda-package-out` marker can stay behind), with `update.json` and its
 `.sig` last, so no client sees a manifest whose artifacts are not there

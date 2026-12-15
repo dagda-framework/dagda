@@ -258,7 +258,7 @@ def main() -> int:
         # Build manifests for: expired (K1), rotation announcement (K1 + next_key=K2),
         # and the final release signed with rotated key K2.
         run(PACKAGER + ["update-manifest", "--manifest", PACKAGE_JSON, "--version", "1.1.0", "--fragment", fragment,
-                        "--notes", "Expired release", "--expires", "2020-01-01T00:00:00Z",
+                        "--notes", "Expired release", "--expires", "2020-01-01T00:00:00Z", "--allow-past-expiry",
                         "--key-file", key_file, "--public-key", public, "--out", tmp / "site-expired"])
         run(PACKAGER + ["update-manifest", "--manifest", PACKAGE_JSON, "--version", "1.1.0", "--fragment", fragment,
                         "--notes", "Transition release", "--max-age", "30d", "--next-key", public2,
@@ -335,8 +335,8 @@ def main() -> int:
         s = c.wait_state({"available"}, "transition announcement")
         assert s["version"] == "1.1.0" and s["notes"] == "Transition release", s
         key_state = json.loads((state_dir / "update-keys.json").read_text())
-        assert key_state["active_key"] == public and key_state["next_key"] == public2, key_state
-        log("rotation announced: next_key persisted")
+        assert key_state["base_key"] == public and len(key_state["links"]) == 1 and key_state["retired_keys"] == [], key_state
+        log("rotation announced: signed transition link persisted")
 
         # 5. Cutover: publisher signs with K2. App accepts K2 and drops K1.
         site.files["/update.json"] = manifest_k2
@@ -345,8 +345,8 @@ def main() -> int:
         s = c.wait_state({"available"}, "K2 cutover")
         assert s["version"] == "1.1.0" and s["notes"] == "The end-to-end release", s
         key_state = json.loads((state_dir / "update-keys.json").read_text())
-        assert key_state["active_key"] == public2 and "next_key" not in key_state, key_state
-        log("cutover to K2: accepted and K1 dropped")
+        assert key_state["base_key"] == public and len(key_state["links"]) == 2 and public in key_state["retired_keys"], key_state
+        log("cutover to K2: accepted and K1 retired")
 
         # 6. After cutover, old key K1 is refused.
         site.files["/update.json"] = transition_manifest

@@ -56,6 +56,7 @@ Error :: enum u8 {
 	Install_Failed,    // replacing the installed copy failed; the old one is kept
 	Cancelled,         // cancel() stopped the download
 	Manifest_Expired,  // the manifest's signed "expires" timestamp has passed (beyond clock_tolerance)
+	State_Error,       // persisted key-rotation state is unreadable, malformed, has unsafe permissions, or cannot be saved
 }
 
 // Status is a snapshot for the host thread. Its strings stay valid until the
@@ -117,8 +118,9 @@ Config :: struct {
 	fetch:               Fetch_Proc,
 	fetch_data:          rawptr,
 	// Maximum amount the local clock may be ahead of a manifest's signed
-	// "expires" timestamp before refusing it. 0 means DEFAULT_CLOCK_TOLERANCE (24 h).
-	clock_tolerance:     time.Duration,
+	// "expires" timestamp before refusing it. nil means DEFAULT_CLOCK_TOLERANCE (24 h);
+	// set to 0 for strict expiry matching update-verify --clock-tolerance 0s.
+	clock_tolerance:     Maybe(time.Duration),
 	// Allow signed manifests that omit "expires" (pre-#372 legacy manifests).
 	// Default false: manifests without "expires" are refused to prevent
 	// indefinite replay of old signed manifests.
@@ -208,10 +210,10 @@ init :: proc(u: ^Updater, config: Config, allocator := context.allocator) {
 		u.config_error = "no app id"
 	case len(config.current_version) > MAX_VERSION_BYTES:
 		u.config_error = "the current version is too long"
-	case config.clock_tolerance < 0:
-		u.config_error = "clock_tolerance cannot be negative"
 	case:
-		if _, ok := parse_version(config.current_version); !ok {
+		if tol, has_tol := config.clock_tolerance.?; has_tol && tol < 0 {
+			u.config_error = "clock_tolerance cannot be negative"
+		} else if _, ok := parse_version(config.current_version); !ok {
 			u.config_error = "the current version is not MAJOR.MINOR.PATCH[-PRERELEASE]"
 		} else if len(u.platform) == 0 || len(platform_kind(u.platform)) == 0 {
 			u.config_error = "updates are not supported on this platform"
@@ -382,6 +384,7 @@ error_name :: proc(e: Error) -> string {
 	case .Install_Failed:    return "install_failed"
 	case .Cancelled:         return "cancelled"
 	case .Manifest_Expired:  return "manifest_expired"
+	case .State_Error:       return "state_error"
 	}
 	return "unknown"
 }
@@ -561,8 +564,8 @@ fetch_error :: proc(r: Fetch_Result) -> Error {
 
 @(private)
 effective_clock_tolerance :: proc(u: ^Updater) -> time.Duration {
-	if u.config.clock_tolerance > 0 {
-		return u.config.clock_tolerance
+	if tol, has_tol := u.config.clock_tolerance.?; has_tol {
+		return tol
 	}
 	return DEFAULT_CLOCK_TOLERANCE
 }
@@ -603,7 +606,7 @@ run_check :: proc(u: ^Updater) {
 		return
 	}
 	state_path, has_state_path := key_state_path(u.config, context.temp_allocator)
-	ks, ks_err, ks_detail := load_key_state(has_state_path ? state_path : "", u.public_key)
+	ks, ks_err, ks_detail := load_key_state(has_state_path ? state_path : "", u.public_key, u.config.app_id, context.temp_allocator)
 	if ks_err != .None {
 		finish(u, .Failed, ks_err, ks_detail)
 		return
@@ -613,48 +616,56 @@ run_check :: proc(u: ^Updater) {
 		finish(u, .Failed, .Bad_Signature, "the manifest signature does not match a trusted public key")
 		return
 	}
-	max_artifact := u.config.max_artifact_bytes > 0 ? u.config.max_artifact_bytes : DEFAULT_MAX_ARTIFACT_BYTES
-	offer, perr, detail := parse_manifest(manifest, u.config.app_id, u.platform, u.config.manifest_url,
-		u.config.allow_http_loopback, max_artifact, u.allocator)
-	if perr != .None {
-		err: Error
-		switch perr {
-		case .None:         err = .None
-		case .Bad_Manifest: err = .Bad_Manifest
-		case .Wrong_App:    err = .Wrong_App
-		case .No_Artifact:  err = .No_Artifact
-		case .Bad_Url:      err = .Bad_Url
-		}
-		finish(u, .Failed, err, detail)
+	hdr, herr, hdetail := parse_manifest_header(manifest, u.config.app_id, context.temp_allocator)
+	if herr != .None {
+		finish(u, .Failed, manifest_to_error(herr), hdetail)
 		return
 	}
 	signing_key := used_next ? ks.next_key : ks.active_key
-	if offer.has_next_key && offer.next_key == signing_key {
-		offer_destroy(&offer, u.allocator)
-		finish(u, .Failed, .Bad_Manifest, "manifest \"next_key\" must differ from the signing key")
-		return
+	if hdr.has_next_key {
+		if hdr.next_key == signing_key {
+			finish(u, .Failed, .Bad_Manifest, "manifest \"next_key\" must differ from the signing key")
+			return
+		}
+		if is_retired_key(ks, hdr.next_key) {
+			finish(u, .Failed, .Bad_Manifest, "manifest \"next_key\" is a retired signing key")
+			return
+		}
 	}
 	exp_err, exp_detail := check_expiry(
-		offer.expires,
-		offer.has_expires,
+		hdr.expires,
+		hdr.has_expires,
 		current_time(u),
 		effective_clock_tolerance(u),
 		u.config.allow_no_expiry,
 	)
 	if exp_err != .None {
-		offer_destroy(&offer, u.allocator)
 		finish(u, .Failed, exp_err, exp_detail)
 		return
 	}
-	offer_ver, o_ok := parse_version(offer.version)
+	offer_ver, o_ok := parse_version(hdr.version)
 	cur_ver, c_ok := parse_version(u.config.current_version)
 	cmp := (o_ok && c_ok) ? compare_versions(offer_ver, cur_ver) : -1
-	if cmp >= 0 && apply_key_rotation(&ks, used_next, offer.next_key, offer.has_next_key) {
-		if !has_state_path || !save_key_state(state_path, ks) {
-			offer_destroy(&offer, u.allocator)
-			finish(u, .Failed, .Install_Failed, "cannot save update key state")
+	// Apply key rotation after signature and expiry checks, BEFORE platform
+	// artifact matching, so a release missing this platform still delivers
+	// next_key / cancel / cutover.
+	if cmp >= 0 && (used_next || hdr.has_next_key || hdr.cancel_next_key || ks.needs_save) {
+		if !has_state_path {
+			finish(u, .Failed, .State_Error, "cannot determine update key state path")
 			return
 		}
+		rot_err, rot_detail := commit_key_rotation(state_path, u.public_key, u.config.app_id, manifest, sig, hdr)
+		if rot_err != .None {
+			finish(u, .Failed, rot_err, rot_detail)
+			return
+		}
+	}
+	max_artifact := u.config.max_artifact_bytes > 0 ? u.config.max_artifact_bytes : DEFAULT_MAX_ARTIFACT_BYTES
+	offer, perr, detail := parse_manifest(manifest, u.config.app_id, u.platform, u.config.manifest_url,
+		u.config.allow_http_loopback, max_artifact, u.allocator)
+	if perr != .None {
+		finish(u, .Failed, manifest_to_error(perr), detail)
+		return
 	}
 	newer := cmp > 0
 	sync.mutex_lock(&u.mu)
@@ -668,6 +679,18 @@ run_check :: proc(u: ^Updater) {
 	}
 	sync.mutex_unlock(&u.mu)
 	finish(u, newer ? .Available : .Up_To_Date)
+}
+
+@(private)
+manifest_to_error :: proc(perr: Manifest_Error) -> Error {
+	switch perr {
+	case .None:         return .None
+	case .Bad_Manifest: return .Bad_Manifest
+	case .Wrong_App:    return .Wrong_App
+	case .No_Artifact:  return .No_Artifact
+	case .Bad_Url:      return .Bad_Url
+	}
+	return .Bad_Manifest
 }
 
 @(private)

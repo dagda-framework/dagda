@@ -71,7 +71,13 @@ def main(argv: list[str] | None = None) -> int:
     exp.add_argument("--max-age", help="manifest lifetime from now (e.g. 30d, 72h); default 30d")
     exp.add_argument("--no-expiry", action="store_true",
                      help="omit \"expires\" (legacy format; refused by v0.18+ apps by default)")
-    um.add_argument("--next-key", help="next Ed25519 public key (64 hex digits) to announce for key rotation")
+    um.add_argument("--allow-past-expiry", action="store_true",
+                    help="allow an --expires timestamp in the past (for tests)")
+    um.add_argument("--issued", help="override signed RFC 3339 \"issued\" timestamp (default: now UTC)")
+    nk = um.add_mutually_exclusive_group()
+    nk.add_argument("--next-key", help="next Ed25519 public key (64 hex digits) to announce for key rotation")
+    nk.add_argument("--cancel-next-key", action="store_true",
+                    help="write \"next_key\": null to cancel a previously staged rotation key")
     um.add_argument("--key-file", help="update-signing-key.txt; default DAGDA_UPDATE_KEY (hex) or "
                     "DAGDA_UPDATE_SIGN_COMMAND")
     um.add_argument("--public-key", help="the public key the app ships (64 hex digits); checked against "
@@ -210,5 +216,6 @@ def _update_command(args) -> int:
     update.publish(m.id, m.version, [Path(f) for f in args.fragment], out, notes=notes,
                    base_url=args.base_url, key_file=Path(args.key_file) if args.key_file else None,
                    public_key_hex=args.public_key, expires=args.expires, max_age=args.max_age,
-                   no_expiry=args.no_expiry, next_key=args.next_key)
+                   no_expiry=args.no_expiry, allow_past_expiry=args.allow_past_expiry,
+                   issued=args.issued, next_key=args.next_key, cancel_next_key=args.cancel_next_key)
     return 0

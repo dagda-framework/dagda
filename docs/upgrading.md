@@ -8,11 +8,12 @@ code and how to check the fix.
 
 ### What changed
 
-Signed update manifests ([App updates](updates.md), #372) now support a
-signed `"expires"` RFC 3339 timestamp and an optional signed `"next_key"`
-public key for key rotation. One enum value was appended to `update.Error`,
-five fields were appended to `update.Config`, and four fields were appended
-to `update.Offer`:
+Signed update manifests ([App updates](updates.md), #372) now support signed
+`"expires"` and `"issued"` RFC 3339 timestamps and an optional signed
+`"next_key"` field (64-hex public key to stage rotation, or `null` to cancel
+a staged key). Two enum values were appended to `update.Error`, five fields
+were appended to `update.Config`, and seven fields were appended to
+`update.Offer`:
 
 ```odin
 // before
@@ -21,44 +22,74 @@ update.Config :: struct { /* ..., */ fetch: Fetch_Proc, fetch_data: rawptr }
 update.Offer :: struct { version, notes, kind, url, size, sha256 }
 
 // after
-update.Error :: enum u8 { /* ..., */ Install_Failed, Cancelled, Manifest_Expired }
+update.Error :: enum u8 { /* ..., */ Install_Failed, Cancelled, Manifest_Expired, State_Error }
 update.Config :: struct {
 	/* ..., */ fetch: Fetch_Proc, fetch_data: rawptr,
-	clock_tolerance: time.Duration, // 0 means DEFAULT_CLOCK_TOLERANCE (24 h)
-	allow_no_expiry: bool,          // false refuses manifests without "expires"
-	state_dir:       string,        // "" means <user_data_dir>/<app_id>/update
-	now:             Now_Proc,      // nil means time.now()
+	clock_tolerance: Maybe(time.Duration), // nil means DEFAULT_CLOCK_TOLERANCE (24 h); 0 is strict
+	allow_no_expiry: bool,                 // false refuses manifests without "expires"
+	state_dir:       string,               // "" means <user_data_dir>/<app_id>/update
+	now:             Now_Proc,             // nil means time.now()
 	now_data:        rawptr,
 }
 update.Offer :: struct {
 	version, notes, kind, url, size, sha256,
-	expires:      time.Time,
-	has_expires:  bool,
-	next_key:     [32]u8,
-	has_next_key: bool,
+	expires:         time.Time,
+	has_expires:     bool,
+	next_key:        [32]u8,
+	has_next_key:    bool,
+	issued:          time.Time,
+	has_issued:      bool,
+	cancel_next_key: bool,
 }
 ```
 
-**Default policy change:** By default (`allow_no_expiry = false`),
-`update.Updater` now refuses signed manifests that omit `"expires"`
-(`Error.Bad_Manifest`), preventing indefinite replay of pre-v0.18.0
-manifests. `scripts/dagda-package.py update-manifest` now writes `"expires"`
-30 days ahead by default (`--max-age 30d`), and `update-verify` checks both
-`"expires"` (with `--clock-tolerance`, default `24h`) and `"next_key"`.
-Apps that do not use `dagda/update` are unaffected.
+**Default policy and operational changes:**
+
+- **Default expiry policy and rollout order:** By default
+  (`allow_no_expiry = false`), `update.Updater` refuses signed manifests that
+  omit `"expires"` (`Error.Bad_Manifest`), preventing indefinite replay of
+  pre-v0.18.0 manifests. **Re-sign your published manifests in the new format
+  before shipping a v0.18.0 build**, because v0.18.0 refuses legacy manifests
+  unless you opt in with `allow_no_expiry = true`. Pre-v0.18 installs ignore
+  `"expires"` and `"issued"` safely.
+- **Re-signing cadence:** `scripts/dagda-package.py update-manifest` writes
+  `"issued"` and `"expires"` 30 days ahead by default (`--max-age 30d`,
+  refusing past timestamps unless `--allow-past-expiry` is passed and warning
+  above 90 days). With the default 30-day lifetime and 24-hour clock
+  tolerance, installs stop seeing updates roughly 31 days after the last
+  publish and report `Manifest_Expired` until a freshly signed manifest is
+  uploaded. Schedule periodic manifest re-signing (e.g. every 2–3 weeks,
+  using a hardware token / `DAGDA_UPDATE_SIGN_COMMAND` or an offline signing
+  ceremony to preserve offline-key security) or choose a longer `--max-age`.
+- **Pre-v0.18 installs and key rotation:** Pre-v0.18 installs ignore
+  `"next_key"` and will be stranded by a signing-key cutover (they refuse
+  `K2`-signed manifests and need a manual update to a build compiled with
+  `K2`). Wait until users have moved to v0.18+ before cutting over, or plan
+  a manual upgrade path for older installs.
+- **Cutover and lagging CDN edges:** Once an install verifies a `K2`-signed
+  manifest, `K1` is permanently retired; any lagging CDN edge still serving a
+  stale `K1`-signed manifest afterward is refused with `Bad_Signature`. Purge
+  CDN caches when cutting over.
+- **Compromised or abandoned staged keys:** Treat any abandoned staged key as
+  compromised and publish a newer manifest with `--cancel-next-key`
+  (`"next_key": null`). Be aware of the race with any install that already
+  staged the key before seeing the cancel; see the threat model in
+  [App updates](updates.md#threat-model) for full recovery with a fresh
+  compiled-in key.
+- Apps that do not use `dagda/update` are unaffected.
 
 ### Fix
 
 - Literals with **named fields** (`update.Config{...}`) compile unchanged.
   Positional literals for `update.Config` or `update.Offer` must name their
   fields or append trailing zero values.
-- Exhaustive `switch` statements on `update.Error` must add a
-  `.Manifest_Expired` case (or use `#partial switch`).
+- Exhaustive `switch` statements on `update.Error` must add
+  `.Manifest_Expired` and `.State_Error` cases (or use `#partial switch`).
 - Re-sign published manifests with the updated `dagda-package.py update-manifest`
-  (which includes `"expires"` automatically). If your app must temporarily
-  accept legacy manifests without `"expires"` during migration, set
-  `allow_no_expiry = true` in `update.Config` (and pass `--allow-no-expiry`
-  to `update-verify`).
+  before shipping a v0.18.0 build (and schedule periodic re-signing before
+  `"expires"` lapses). If your app must temporarily accept legacy manifests
+  without `"expires"` during migration, set `allow_no_expiry = true` in
+  `update.Config` (and pass `--allow-no-expiry` to `update-verify`).
 
 ### Check
 
