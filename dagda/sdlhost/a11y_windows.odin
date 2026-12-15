@@ -94,6 +94,7 @@ win_a11y_map_flags :: proc(rn: Resolved_A11y_Node) -> Win_A11y_Flags {
 	if rn.can_activate             { flags += {.Can_Activate} }
 	if rn.is_toggle                { flags += {.Is_Toggle} }
 	if rn.is_menu_item                 { flags += {.Is_Menu_Item} }
+	if .Secure in rn.states            { flags += {.Is_Password} }
 	if .Selectable_Text in rn.states   { flags += {.Selectable_Text} }
 	return flags
 }
@@ -245,13 +246,25 @@ a11y_sync :: proc(h: ^Host) {
 			focused_id = rn.id
 		}
 
+		val := rn.value
+		if .Secure in rn.states {
+			if bullets, ok_b := dagda.masked_bullets(rn.masked_length, context.temp_allocator); ok_b {
+				val = bullets
+			}
+		}
+
 		sel_start_utf16 := 0
 		sel_end_utf16 := 0
 		if h.text_edit.focused && h.text_edit.active_id == el.info.id {
 			s0 := min(h.text_edit.session.anchor, h.text_edit.session.caret)
 			s1 := max(h.text_edit.session.anchor, h.text_edit.session.caret)
-			sel_start_utf16 = a11y_utf8_byte_to_utf16_offset(rn.value, s0)
-			sel_end_utf16 = a11y_utf8_byte_to_utf16_offset(rn.value, s1)
+			if .Secure in rn.states {
+				sel_start_utf16 = dagda.grapheme_index_at_byte(el.text, s0)
+				sel_end_utf16 = dagda.grapheme_index_at_byte(el.text, s1)
+			} else {
+				sel_start_utf16 = a11y_utf8_byte_to_utf16_offset(rn.value, s0)
+				sel_end_utf16 = a11y_utf8_byte_to_utf16_offset(rn.value, s1)
+			}
 		} else if s0, s1, has_ls := label_sel_range_for(h, el.info.id); has_ls {
 			sel_start_utf16 = a11y_utf8_byte_to_utf16_offset(rn.value, s0)
 			sel_end_utf16 = a11y_utf8_byte_to_utf16_offset(rn.value, s1)
@@ -269,7 +282,7 @@ a11y_sync :: proc(h: ^Host) {
 			role            = win_a11y_map_role(rn.role),
 			driver_role     = rn.driver_role,
 			name            = rn.name,
-			value           = rn.value,
+			value           = val,
 			level           = rn.level,
 			screen_rect     = screen_rect,
 			flags           = flags,
@@ -565,8 +578,14 @@ win_a11y_apply_command :: proc(h: ^Host, cmd: Win_A11y_Command) -> bool {
 		}
 		if h.text_edit.focused && h.text_edit.active_id == cmd.id && !dagda.is_composing(&h.text_edit.session) {
 			if el, found := dagda.find(h.frame, cmd.id); found {
-				start_byte := a11y_utf16_offset_to_grapheme_byte(el.text, cmd.sel_start_utf16)
-				end_byte := a11y_utf16_offset_to_grapheme_byte(el.text, cmd.sel_end_utf16)
+				start_byte, end_byte: int
+				if host_is_masked_field(h, cmd.id) {
+					start_byte = dagda.byte_offset_at_grapheme(el.text, cmd.sel_start_utf16)
+					end_byte = dagda.byte_offset_at_grapheme(el.text, cmd.sel_end_utf16)
+				} else {
+					start_byte = a11y_utf16_offset_to_grapheme_byte(el.text, cmd.sel_start_utf16)
+					end_byte = a11y_utf16_offset_to_grapheme_byte(el.text, cmd.sel_end_utf16)
+				}
 				h.text_edit.session.anchor = start_byte
 				h.text_edit.session.caret = end_byte
 				h.needs_redraw = true

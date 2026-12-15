@@ -250,6 +250,9 @@ spell_cache_clear :: proc(st: ^Spell_State) {
 
 @(private = "package")
 spell_is_target :: proc(h: ^Host, id: dagda.Object_Id) -> bool {
+	if host_is_masked_field(h, id) {
+		return false
+	}
 	for t in h.app.spell_check.targets {
 		if t == id {
 			return text_edit_is_target(h.app.text_edit, h.app.editable_text_targets, id)

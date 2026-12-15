@@ -868,13 +868,13 @@ dialog_end :: proc(ui: ^Ui, d: ^Dialog) {
 // when error is not empty, the message below (ID part_id(id, 2), role
 // "field.error") with the field outlined in the danger colour. Validation is
 // the app's: it decides `error` from `value` in its model.
-text_input :: proc(ui: ^Ui, info: dagda.Object_Info, rect: dagda.Rect, caption, value: string, placeholder := "", error := "") {
+text_input :: proc(ui: ^Ui, info: dagda.Object_Info, rect: dagda.Rect, caption, value: string, placeholder := "", error := "", masked := false, revealed := false) {
 	t := ui.tokens
 	m := control_begin(ui)
 	defer control_end(ui, m)
 	sunken := role_surface(t, t.surfaces.surface_sunken)
 	_, has_sunken := sunken.?
-	if !room(ui, has_sunken ? 5 : 4, has_sunken ? 2 : 1) || ui.n_edit_targets >= len(ui.edit_targets) {
+	if !room(ui, has_sunken ? 5 : 4, has_sunken ? 2 : 1) || ui.n_edit_targets >= len(ui.edit_targets) || (masked && ui.n_masked_fields >= len(ui.masked_fields)) {
 		full(ui)
 		return
 	}
@@ -896,6 +896,10 @@ text_input :: proc(ui: ^Ui, info: dagda.Object_Info, rect: dagda.Rect, caption, 
 	add_element(ui, info, .Label, f, value)
 	ui.edit_targets[ui.n_edit_targets] = info.id
 	ui.n_edit_targets += 1
+	if masked {
+		ui.masked_fields[ui.n_masked_fields] = {id = info.id, revealed = revealed}
+		ui.n_masked_fields += 1
+	}
 	if ui.n_field_colors < len(ui.field_colors) {
 		ui.field_colors[ui.n_field_colors] = {id = info.id, text = sdl_color(t.text), background = sdl_color(field_bg)}
 		ui.n_field_colors += 1
