@@ -142,6 +142,7 @@ host_apply_text_snapshot :: proc(h: ^Host, snap: Text_Focus_Snapshot) -> Text_Se
 	prior := te.scroll_offsets[snap.id]
 	_, had_prior := te.scroll_offsets[snap.id]
 	if !(te.focused && te.active_id == snap.id) {
+		_ = label_sel_clear(&h.label_sel)
 		_ = focus_clear(&h.focus)
 		if !text_edit_focus_id(te, h.ime_window, &h.font, h.frame, cfg, snap.id, h.app.editable_text_targets, h.app.multiline_text_targets) {
 			return .Not_Editable
@@ -274,25 +275,48 @@ host_queue_text_snapshot :: proc(h: ^Host, snap: Text_Focus_Snapshot) -> bool {
 @(private = "file")
 write_selection_json :: proc(b: ^strings.Builder, h: ^Host) {
 	sel := host_text_selection(h)
-	if !sel.active {
-		strings.write_string(b, `{"ok":true,"active":false}`)
+	if sel.active {
+		scroll := h.text_edit.scroll_offsets[sel.id]
+		fmt.sbprintf(b, `{{"ok":true,"active":true,"id":%d,"anchor":%d,"caret":%d,"composing":%v,"scroll":[%.2f,%.2f]}}`,
+			u64(sel.id), sel.anchor, sel.caret, sel.composing, scroll[0], scroll[1])
 		return
 	}
-	scroll := h.text_edit.scroll_offsets[sel.id]
-	fmt.sbprintf(b, `{{"ok":true,"active":true,"id":%d,"anchor":%d,"caret":%d,"composing":%v,"scroll":[%.2f,%.2f]}}`,
-		u64(sel.id), sel.anchor, sel.caret, sel.composing, scroll[0], scroll[1])
+	if h.label_sel.active {
+		fmt.sbprintf(b, `{{"ok":true,"active":true,"id":%d,"anchor":%d,"caret":%d,"composing":false,"scroll":[0.00,0.00],"readonly":true,"anchor_id":%d,"focus_id":%d,"text":`,
+			u64(h.label_sel.focus.id), h.label_sel.anchor.offset, h.label_sel.focus.offset,
+			u64(h.label_sel.anchor.id), u64(h.label_sel.focus.id))
+		text, has_text := label_sel_selected_text(h)
+		defer if has_text { delete(text) }
+		driver.write_json_string(b, has_text ? text : "")
+		ranges := make([dynamic]Label_Sel_Range, 0, 4)
+		defer delete(ranges)
+		label_sel_ranges(h, &ranges)
+		strings.write_string(b, `,"ranges":[`)
+		for r, i in ranges {
+			if i > 0 {
+				strings.write_byte(b, ',')
+			}
+			fmt.sbprintf(b, `{{"id":%d,"start":%d,"end":%d}}`, u64(r.id), r.start, r.end)
+		}
+		strings.write_string(b, `]}`)
+		return
+	}
+	strings.write_string(b, `{"ok":true,"active":false}`)
 }
 
 // host_text_selection_op answers the driver ops
 //
-//   {"op":"text-selection"}  Read. The focused field's selection and scroll:
+//   {"op":"text-selection"}  Read. The focused field's selection and scroll,
+//     or the active read-only label selection (#341):
 //     {"ok":true,"active":true,"id":10,"anchor":0,"caret":2,"composing":false,"scroll":[0.00,40.00]}
 //     {"ok":true,"active":false}
-//   {"op":"text-select","id":N,"anchor":A,"caret":C}  Mutate. The rules of
-//     request_text_selection, applied at once; the reply is the resulting
-//     selection, or {"ok":false,"error":"Selection_Refused","reason":R}
-//     with R one of not_editable, not_found, modal, composing. Offsets are
-//     non-negative integers (anything else is Malformed_Request).
+//   {"op":"text-select","id":N,"anchor":A,"caret":C[,"focus_id":M]}  Mutate.
+//     Sets selection on editable field N (rules of request_text_selection) or
+//     on selectable read-only label N (or across labels N..M when "focus_id"
+//     is supplied, #341); the reply is the resulting selection, or
+//     {"ok":false,"error":"Selection_Refused","reason":R} with R one of
+//     not_editable, not_found, modal, composing. Offsets are non-negative
+//     integers (anything else is Malformed_Request).
 @(private = "package")
 host_text_selection_op :: proc(ctx: rawptr, frame: dagda.Frame, req: driver.Request) -> (reply: string, applied: bool) {
 	h := (^Host)(ctx)
@@ -305,11 +329,21 @@ host_text_selection_op :: proc(ctx: rawptr, frame: dagda.Frame, req: driver.Requ
 	raw_id, found_id, ok_id := driver.extract_top_level_u64(req.line, "id")
 	raw_a, found_a, ok_a := driver.extract_top_level_u64(req.line, "anchor")
 	raw_c, found_c, ok_c := driver.extract_top_level_u64(req.line, "caret")
-	if !found_id || !ok_id || !found_a || !ok_a || !found_c || !ok_c || raw_a > u64(max(int)) || raw_c > u64(max(int)) {
+	raw_fid, found_fid, ok_fid := driver.extract_top_level_u64(req.line, "focus_id")
+	if !found_id || !ok_id || !found_a || !ok_a || !found_c || !ok_c || raw_a > u64(max(int)) || raw_c > u64(max(int)) || (found_fid && !ok_fid) {
 		strings.builder_destroy(&b)
 		return driver.reply_error("Malformed_Request"), false
 	}
-	res := host_apply_text_snapshot(h, {id = dagda.Object_Id(raw_id), anchor = int(raw_a), caret = int(raw_c)})
+	anchor_id := dagda.Object_Id(raw_id)
+	focus_id := found_fid ? dagda.Object_Id(raw_fid) : anchor_id
+	res: Text_Select_Result
+	if !found_fid && h.app.text_edit.enabled && text_edit_is_target(h.app.text_edit, h.app.editable_text_targets, anchor_id) {
+		res = host_apply_text_snapshot(h, {id = anchor_id, anchor = int(raw_a), caret = int(raw_c)})
+	} else if dagda.text_selectable(h.frame, anchor_id) || (found_fid && dagda.text_selectable(h.frame, focus_id)) {
+		res = host_apply_label_selection(h, anchor_id, int(raw_a), focus_id, int(raw_c))
+	} else {
+		res = host_apply_text_snapshot(h, {id = anchor_id, anchor = int(raw_a), caret = int(raw_c)})
+	}
 	if res != .Ok {
 		strings.write_string(&b, `{"ok":false,"error":"Selection_Refused","reason":`)
 		driver.write_json_string(&b, text_select_result_name[res])
