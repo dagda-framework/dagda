@@ -39,6 +39,8 @@ zero axis of its current bounds at query time:
   upright `.Line` drawn after another element now takes those events instead of
   the element underneath. A decorative line should not overlap clickable
   elements, or should be drawn before them;
+- a level or upright line with opacity 0 (fixed, or mid-fade) reports `drawn`
+  as null and is not hit, because it paints nothing;
 - `bounds` and `canvas_bounds` in `inspect` / `tree`, and the painted pixels,
   are unchanged.
 
