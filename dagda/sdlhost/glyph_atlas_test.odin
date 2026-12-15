@@ -11,6 +11,7 @@ import sdl "vendor:sdl3"
 
 @(test)
 test_glyph_atlas_shelves_formats_and_overlap :: proc(t: ^testing.T) {
+	sync.mutex_guard(&sdl_test_mu)
 	font := Font{allocator = context.allocator}
 	defer atlas_destroy(&font)
 	mask := [200]u8{}
@@ -89,6 +90,7 @@ test_atlas_page_budget_and_stale_slot :: proc(t: ^testing.T) {
 
 @(test)
 test_invalid_popover_tail_restores_element_clip :: proc(t: ^testing.T) {
+	sync.mutex_guard(&sdl_test_mu)
 	surface := sdl.CreateSurface(128,128,.RGBA32)
 	defer sdl.DestroySurface(surface)
 	r := sdl.CreateSoftwareRenderer(surface)
@@ -215,6 +217,7 @@ test_window_density_option_and_override :: proc(t: ^testing.T) {
 
 @(test)
 test_atlas_large_mask_tiles_and_eviction_during_run :: proc(t: ^testing.T) {
+	sync.mutex_guard(&sdl_test_mu)
 	width :: 600
 	height :: 260
 	surf := sdl.CreateSurface(width, height, .XRGB8888)
@@ -282,6 +285,7 @@ test_cull_ten_thousand_labels_without_font_work :: proc(t: ^testing.T) {
 
 @(test)
 test_unshaped_native_draw_keeps_only_native_bitmaps :: proc(t: ^testing.T) {
+	sync.mutex_guard(&sdl_test_mu)
 	font: Font
 	if !testing.expect(t,font_init(&font)) { return }
 	defer font_destroy(&font)
