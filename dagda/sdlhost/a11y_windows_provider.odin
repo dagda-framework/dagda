@@ -50,6 +50,7 @@ Win_A11y_Flag :: enum {
 	Can_Activate,
 	Is_Toggle,
 	Is_Menu_Item,
+	Selectable_Text,
 }
 
 Win_A11y_Flags :: bit_set[Win_A11y_Flag]
@@ -2232,7 +2233,7 @@ node_text_get_supported_selection :: proc "system" (this: ^ITextProvider, pRetVa
 	if !ok {
 		return UIA_E_ELEMENTNOTAVAILABLE
 	}
-	pRetVal^ = (.Editable in s.nodes[idx].flags) ? .Single : .None
+	pRetVal^ = (.Editable in s.nodes[idx].flags || .Selectable_Text in s.nodes[idx].flags) ? .Single : .None
 	return UIA_S_OK
 }
 

@@ -114,6 +114,9 @@ Menu_State :: struct {
 	// offset the menu was opened at (field_menu.odin).
 	spell_rows:         int,
 	spell_ignore_row:   int,
+	// A selectable read-only label's context menu (#341): host-owned Copy
+	// (and Select All when standalone) rows at the top of level 0.
+	label_sel_rows:     int,
 	text:               Context_Menu_Text,
 	has_text:           bool,
 }
@@ -370,6 +373,7 @@ menu_close :: proc(h: ^Host) -> bool {
 	h.menu.context_id = 0
 	h.menu.opened_by_keyboard = false
 	field_menu_clear(h)
+	label_sel_menu_clear(h)
 	menu_set_highlight(h, nil, -1)
 	h.needs_redraw = true
 	host_sync_driver_frame(h)
@@ -387,6 +391,9 @@ menu_active_items :: proc(h: ^Host) -> []Menu_Item {
 	case .Context:
 		if h.menu.spell_rows > 0 {
 			return h.spell.menu.items[:]
+		}
+		if h.menu.label_sel_rows > 0 {
+			return h.label_sel.menu.items[:]
 		}
 		if h.menu.context_index >= 0 && h.menu.context_index < len(h.app.context_menus) {
 			return h.app.context_menus[h.menu.context_index].items
@@ -646,6 +653,27 @@ menu_reconcile_top :: proc(h: ^Host) {
 	case .Context:
 		idx := menu_find_context(h.app.context_menus, h.menu.context_id)
 		_, row_found := dagda.find(h.frame, h.menu.context_id)
+		if h.menu.label_sel_rows > 0 {
+			if !row_found || !dagda.text_selectable(h.frame, h.menu.context_id) {
+				h.menu.kind = .None
+				h.menu.context_index = 0
+				h.menu.context_id = 0
+				label_sel_menu_clear(h)
+				menu_set_highlight(h, nil, -1)
+				return
+			}
+			h.menu.context_index = idx
+			if !label_sel_menu_build_items(h) {
+				h.menu.kind = .None
+				h.menu.context_index = 0
+				h.menu.context_id = 0
+				label_sel_menu_clear(h)
+				menu_set_highlight(h, nil, -1)
+				return
+			}
+			menu_reconcile_highlight(h, menu_active_items(h))
+			return
+		}
 		// A field menu's spelling rows belong to the text it opened on: any
 		// change to that text, its version or its focus closes the menu.
 		if idx < 0 || !row_found || (h.menu.spell_rows > 0 && !field_menu_spell_still_valid(h)) {
@@ -1024,7 +1052,7 @@ menu_handle_mouse_event :: proc(h: ^Host, ev: ^sdl.Event) -> (consumed: bool, ne
 host_driver_frame :: proc(h: ^Host) -> ^dagda.Frame {
 	// Hover and press change the active surface without a rebuild.
 	host_refresh_surface_reports(h)
-	if len(h.app.menus) == 0 && len(h.app.context_menus) == 0 && len(h.dropdown_entries) == 0 && len(h.color_entries) == 0 && !spell_menu_active(h) {
+	if len(h.app.menus) == 0 && len(h.app.context_menus) == 0 && len(h.dropdown_entries) == 0 && len(h.color_entries) == 0 && !spell_menu_active(h) && !label_sel_menu_active(h) {
 		return &h.frame
 	}
 	return &h.driver_frame
@@ -1120,7 +1148,7 @@ host_sync_driver_frame :: proc(h: ^Host) {
 	clear(&h.driver_menu_tree)
 	clear(&h.driver_menu_access_keys)
 	clear(&h.driver_menu_labels)
-	if len(h.app.menus) == 0 && len(h.app.context_menus) == 0 && len(h.dropdown_entries) == 0 && len(h.color_entries) == 0 && !spell_menu_active(h) {
+	if len(h.app.menus) == 0 && len(h.app.context_menus) == 0 && len(h.dropdown_entries) == 0 && len(h.color_entries) == 0 && !spell_menu_active(h) && !label_sel_menu_active(h) {
 		return
 	}
 	if !h.submenu_index.ready && len(h.app.submenus) > 0 {
@@ -1151,7 +1179,8 @@ host_sync_driver_frame :: proc(h: ^Host) {
 		}
 	}
 	spell_rows := spell_menu_active(h) ? len(h.spell.menu.rows) : 0
-	total := len(h.frame.elements) + title_count + visits + len(h.dropdown_options) + len(h.color_swatches) + spell_rows
+	label_sel_rows := label_sel_menu_active(h) ? h.label_sel.menu.row_count : 0
+	total := len(h.frame.elements) + title_count + visits + len(h.dropdown_options) + len(h.color_swatches) + spell_rows + label_sel_rows
 
 	elems, err := make([]dagda.Resolved_Element, total)
 	if err != nil || len(elems) != total {
@@ -1250,6 +1279,31 @@ host_sync_driver_frame :: proc(h: ^Host) {
 				text           = row.text,
 				bounds         = combined ? menu_level_item_rect(h, 0, spell_popup, i) : spell_menu_row_rect(h, spell_popup, i),
 				actions        = choosable ? {.Activate} : {},
+				window_overlay = true,
+			}
+			n += 1
+		}
+	}
+	if label_sel_rows > 0 {
+		ls_popup := menu_popup_rect(h)
+		for i in 0 ..< label_sel_rows {
+			rid := h.label_sel.menu.row_ids[i]
+			if rid == 0 || menu_id_used_host(h, elems[:n], rid, h.dropdown_options[:], h.color_swatches[:]) {
+				for menu_id_used_host(h, elems[:n], dagda.Object_Id(next_title_id), h.dropdown_options[:], h.color_swatches[:]) {
+					next_title_id -= 1
+				}
+				rid = dagda.Object_Id(next_title_id)
+				label_sel_menu_set_row_id(h, i, rid)
+				next_title_id -= 1
+			}
+			kind := h.label_sel.menu.row_kinds[i]
+			enabled := i < len(h.label_sel.menu.items) && h.label_sel.menu.items[i].enabled
+			elems[n] = dagda.Resolved_Element{
+				info           = {id = rid, role = LABEL_SEL_MENU_ROLES[kind]},
+				kind           = enabled ? .Button : .Label,
+				text           = LABEL_SEL_MENU_TEXTS[kind],
+				bounds         = menu_level_item_rect(h, 0, ls_popup, i),
+				actions        = enabled ? {.Activate} : {},
 				window_overlay = true,
 			}
 			n += 1
@@ -1385,6 +1439,7 @@ host_sync_driver_frame :: proc(h: ^Host) {
 		surface_reports = h.frame.surface_reports,
 		spelling       = h.frame.spelling,
 		popovers       = h.frame.popovers,
+		selectable_text_targets = h.frame.selectable_text_targets,
 	}
 	// Dev source metadata follows the projected frame (#168): menu/dropdown/
 	// colour-picker chrome switches inspect/tree to driver_frame, and the

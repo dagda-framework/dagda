@@ -55,6 +55,39 @@ Run the opted-in app on macOS: its menus are in the system menu bar, and Help >
 Search finds a command. `DAGDA_NATIVE_MENU_TRACE=1` prints the installed
 menus. `python3 examples/menu-bar/tests/e2e_native_menu.py` checks them.
 
+## v0.18.0: selectable read-only labels (#341)
+
+### What changed
+
+Opt-in selection and copy on read-only `.Label` elements ([Selectable read-only labels](label-selection.md), #341)
+appended one field at the end of `dagda.Frame`, one field at the end of `sdlhost.App`,
+and one value at the end of `sdlhost.Accessibility_State`:
+
+```odin
+// before
+dagda.Frame               :: struct { /* ..., */ surface_reports: []Surface_Report }
+sdlhost.App               :: struct { /* ..., */ skin_report: ^Skin_Report }
+sdlhost.Accessibility_State :: enum { /* ..., */ Checked, Indeterminate, Disabled }
+// after
+dagda.Frame               :: struct { /* ..., */ surface_reports: []Surface_Report, selectable_text_targets: []Object_Id }
+sdlhost.App               :: struct { /* ..., */ skin_report: ^Skin_Report, selectable_text_targets: []dagda.Object_Id }
+sdlhost.Accessibility_State :: enum { /* ..., */ Checked, Indeterminate, Disabled, Selectable_Text }
+```
+
+Zero values leave every label non-selectable, with no change to rendering, driver JSON, or per-frame work.
+Driver `inspect` adds `"selectable":true` only to elements listed in `selectable_text_targets`.
+
+### Fix
+
+Literals with **named fields** (`sdlhost.App{ ... }`) compile unchanged. Any **positional**
+`dagda.Frame` or `sdlhost.App` literal needs a trailing `nil` (or switch to named fields).
+An exhaustive `switch` on `sdlhost.Accessibility_State` needs a `.Selectable_Text` case.
+
+### Check
+
+Build with the pinned compiler and compare `--snap` PNG and `--tree` JSON before and after
+the upgrade on an app with no selectable labels: both are byte-identical.
+
 ## v0.18.0: app updates and `App.updater`
 
 ### What changed
