@@ -55,7 +55,7 @@
           "path": "dagda/sdlhost/imgdec/nanosvgrast.h",
           "url": "https://raw.githubusercontent.com/memononen/nanosvg/239e102ec2c691f2902e20ace2ed36ee4a35cfe6/src/nanosvgrast.h",
           "upstream_sha256": "79a9c5f4db19debf9f3a648a1589e96d92854f245a5cb4f3d823f263785234d8",
-          "sha256": "9c9918e8d1bf8a2dfdf7925fdd7fbe1170fb94bbab1a18a2b39f9b547940630b",
+          "sha256": "65abd208221b066186223061b58f0e244994821c50712a361fd25ea707b4c301",
           "patches": [
             {
               "location": "nsvg__curveDivs",
@@ -64,6 +64,10 @@
             {
               "location": "nsvg__flattenShapeStroke",
               "reason": "Guard zero/non-finite stroke-dasharray totals and bound dash subdivisions per path to <= 4096 to prevent CPU/memory DoS on hostile tiny dash arrays (#344)"
+            },
+            {
+              "location": "nsvg__addActive and nsvg__rasterizeSortedEdges",
+              "reason": "Saturate fixed-point edge positions, slopes and scanline advances to prevent out-of-range casts and signed overflow at extreme scales (#344)"
             }
           ]
         }

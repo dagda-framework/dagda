@@ -76,6 +76,7 @@ void nsvgDeleteRasterizer(NSVGrasterizer*);
 
 #ifdef NANOSVGRAST_IMPLEMENTATION
 
+#include <limits.h>
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -878,6 +879,14 @@ static int nsvg__cmpEdge(const void *p, const void *q)
 }
 
 
+// Dagda: offscreen fixed-point coordinates and steep slopes can exceed int.
+static int nsvg__saturateFixed(double x)
+{
+	if (x >= INT_MAX) return INT_MAX;
+	if (x <= INT_MIN) return INT_MIN;
+	return isnan(x) ? 0 : (int)x;
+}
+
 static NSVGactiveEdge* nsvg__addActive(NSVGrasterizer* r, NSVGedge* e, float startPoint)
 {
 	 NSVGactiveEdge* z;
@@ -893,14 +902,8 @@ static NSVGactiveEdge* nsvg__addActive(NSVGrasterizer* r, NSVGedge* e, float sta
 	}
 
 	float dxdy = (e->x1 - e->x0) / (e->y1 - e->y0);
-//	STBTT_assert(e->y0 <= start_point);
-	// round dx down to avoid going too far
-	if (dxdy < 0)
-		z->dx = (int)(-nsvg__roundf(NSVG__FIX * -dxdy));
-	else
-		z->dx = (int)nsvg__roundf(NSVG__FIX * dxdy);
-	z->x = (int)nsvg__roundf(NSVG__FIX * (e->x0 + dxdy * (startPoint - e->y0)));
-//	z->x -= off_x * FIX;
+	z->dx = nsvg__saturateFixed(nsvg__roundf(NSVG__FIX * dxdy));
+	z->x = nsvg__saturateFixed(nsvg__roundf(NSVG__FIX * (e->x0 + dxdy * (startPoint - e->y0))));
 	z->ey = e->y1;
 	z->next = 0;
 	z->dir = e->dir;
@@ -1168,7 +1171,7 @@ static void nsvg__rasterizeSortedEdges(NSVGrasterizer *r, float tx, float ty, fl
 //					NSVG__assert(z->valid);
 					nsvg__freeActive(r, z);
 				} else {
-					z->x += z->dx; // advance to position for current scanline
+					z->x = nsvg__saturateFixed((double)z->x + z->dx); // advance to position for current scanline
 					step = &((*step)->next); // advance through list
 				}
 			}

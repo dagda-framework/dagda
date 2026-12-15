@@ -61,6 +61,7 @@ Image_Decode_Result :: struct {
 	dec:          Decoded_Image,
 	// .Svg_Raster:
 	svg_key:      Svg_Raster_Key,
+	svg_doc:      ^Svg_Doc, // retained until the host consumes or discards this result
 	svg_pixels:   []u8, // heap-allocated RGBA8
 	svg_below255: bool,
 	svg_above0:   bool,
@@ -118,6 +119,7 @@ image_result_free :: proc(res: ^Image_Decode_Result) {
 	case .Decode:
 		decoded_image_free(&res.dec)
 	case .Svg_Raster:
+		svg_doc_release(res.svg_doc)
 		delete(res.svg_pixels, runtime.heap_allocator())
 	}
 	res^ = {}
@@ -175,10 +177,12 @@ image_decode_worker :: proc(data: rawptr) {
 				id           = job.svg_id,
 				ok           = ok,
 				svg_key      = job.svg_key,
+				svg_doc      = job.svg_doc,
 				svg_pixels   = px,
 				svg_below255 = b255,
 				svg_above0   = a0,
 			}
+			job.svg_doc = nil // transfer the job reference to the result
 		}
 		image_job_free(&job)
 
@@ -399,15 +403,15 @@ image_async_drain :: proc(h: ^Host) -> (changed: bool) {
 	for &res in results {
 		switch res.kind {
 		case .Svg_Raster:
+			defer image_result_free(&res)
 			entry: ^Cached_Image
 			for &item in h.image_cache {
-				if item.id == res.id && item.svg != nil {
+				if item.id == res.id && item.svg != nil && item.svg.doc == res.svg_doc {
 					entry = &item
 					break
 				}
 			}
 			if entry == nil {
-				image_result_free(&res)
 				continue
 			}
 			svg := entry.svg
@@ -417,7 +421,6 @@ image_async_drain :: proc(h: ^Host) -> (changed: bool) {
 				}
 			}
 			if !res.ok || len(res.svg_pixels) == 0 {
-				image_result_free(&res)
 				continue
 			}
 			dup := false
@@ -429,7 +432,6 @@ image_async_drain :: proc(h: ^Host) -> (changed: bool) {
 				}
 			}
 			if dup {
-				image_result_free(&res)
 				continue
 			}
 			rbytes := i64(len(res.svg_pixels))
@@ -442,7 +444,6 @@ image_async_drain :: proc(h: ^Host) -> (changed: bool) {
 				bytes     = rbytes,
 			}
 			if _, aerr := append(&svg.rasters, raster); aerr != nil {
-				image_result_free(&res)
 				continue
 			}
 			res.svg_pixels = nil
@@ -616,9 +617,8 @@ image_cache_max_bytes :: proc(h: ^Host) -> i64 {
 
 // image_cache_enforce_cap drops least recently drawn SVG raster variants and
 // whole image entries while the cache is over its cap. Entries drawn in the
-// latest frame and pending entries stay, while SVG raster variants from older
-// frames (or excess variants when still over cap) are evicted immediately so
-// resizing/zooming an SVG can never exceed App.image_cache_max_bytes.
+// latest frame, pending entries, and variants drawn or drained this tick stay
+// resident even if their working set exceeds the cap.
 @(private = "package")
 image_cache_enforce_cap :: proc(h: ^Host) {
 	cap := image_cache_max_bytes(h)
@@ -644,6 +644,7 @@ image_cache_enforce_cap :: proc(h: ^Host) {
 						victim = i
 					}
 				}
+				if oldest >= tick { break }
 				item.bytes = max(item.bytes - svg.rasters[victim].bytes, 0)
 				delete(svg.rasters[victim].pixels, heap)
 				unordered_remove(&svg.rasters, victim)
@@ -713,35 +714,6 @@ image_cache_enforce_cap :: proc(h: ^Host) {
 			continue
 		}
 
-		// Fallback: if still over cap because of current-frame SVG variants,
-		// evict the oldest variant (preferring largest on tie) so variants
-		// cannot exceed image_cache_max_bytes even within a single frame.
-		if h.image_async.svg_count > 0 {
-			fb_entry := -1
-			fb_var := -1
-			fb_bytes: i64 = -1
-			for item, ei in h.image_cache {
-				if item.svg == nil || len(item.svg.rasters) == 0 {
-					continue
-				}
-				for r, vi in item.svg.rasters {
-					if fb_entry < 0 || r.bytes > fb_bytes {
-						fb_entry = ei
-						fb_var = vi
-						fb_bytes = r.bytes
-					}
-				}
-			}
-			if fb_entry >= 0 {
-				entry := &h.image_cache[fb_entry]
-				rb := entry.svg.rasters[fb_var].bytes
-				entry.bytes = max(entry.bytes - rb, 0)
-				total = max(total - rb, 0)
-				delete(entry.svg.rasters[fb_var].pixels, heap)
-				unordered_remove(&entry.svg.rasters, fb_var)
-				continue
-			}
-		}
 		return
 	}
 }

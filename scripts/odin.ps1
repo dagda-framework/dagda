@@ -7,10 +7,14 @@ if (-not (Test-Path -LiteralPath $compiler -PathType Leaf)) {
     exit 1
 }
 $imgdecBuild = Join-Path $root 'dagda\sdlhost\imgdec\build_windows.ps1'
-if (Test-Path -LiteralPath $imgdecBuild -PathType Leaf) {
+$odinArgs = @($args)
+if ($odinArgs.Count -gt 0 -and $odinArgs[0] -eq 'check') {
+    # Type checks do not link, so they need no imgdec library (cross-target checks cannot have one).
+    $odinArgs += '-define:DAGDA_CHECK_ONLY=true'
+} elseif (Test-Path -LiteralPath $imgdecBuild -PathType Leaf) {
     & $imgdecBuild
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 }
 
-& $compiler @args
+& $compiler @odinArgs
 exit $LASTEXITCODE

@@ -12,10 +12,14 @@ import "core:c"
 // scripts/odin.sh / .ps1 (rebuilt automatically when C sources change via
 // SHA-256 stamp).
 
+// The pinned compiler wrappers identify type checks, which do not link.
+@(private = "file")
+IMGDEC_CHECK_ONLY :: #config(DAGDA_CHECK_ONLY, false)
+
 when ODIN_OS == .Linux {
 	@(private = "file")
 	IMGDEC_LIB_PATH :: "../../.tools/imgdec/linux/libdagda_imgdec.a"
-	when !#exists(IMGDEC_LIB_PATH) {
+	when !IMGDEC_CHECK_ONLY && !#exists(IMGDEC_LIB_PATH) {
 		#panic("Could not find the compiled dagda_imgdec library at \"" + IMGDEC_LIB_PATH + "\"; build it by running `bash dagda/sdlhost/imgdec/build_unix.sh` (or `bash scripts/setup-odin.sh`).")
 	}
 	foreign import dagda_imgdec {
@@ -25,7 +29,7 @@ when ODIN_OS == .Linux {
 } else when ODIN_OS == .Darwin {
 	@(private = "file")
 	IMGDEC_LIB_PATH :: "../../.tools/imgdec/darwin/libdagda_imgdec.a"
-	when !#exists(IMGDEC_LIB_PATH) {
+	when !IMGDEC_CHECK_ONLY && !#exists(IMGDEC_LIB_PATH) {
 		#panic("Could not find the compiled dagda_imgdec library at \"" + IMGDEC_LIB_PATH + "\"; build it by running `bash dagda/sdlhost/imgdec/build_unix.sh` (or `bash scripts/setup-odin.sh`).")
 	}
 	foreign import dagda_imgdec {
@@ -34,7 +38,7 @@ when ODIN_OS == .Linux {
 } else when ODIN_OS == .Windows {
 	@(private = "file")
 	IMGDEC_LIB_PATH :: "../../.tools/imgdec/windows-amd64/dagda_imgdec.lib"
-	when !#exists(IMGDEC_LIB_PATH) {
+	when !IMGDEC_CHECK_ONLY && !#exists(IMGDEC_LIB_PATH) {
 		#panic("Could not find the compiled dagda_imgdec library at \"" + IMGDEC_LIB_PATH + "\"; build it by running `pwsh -File dagda/sdlhost/imgdec/build_windows.ps1` (or `pwsh -File scripts/setup-odin.ps1`).")
 	}
 	foreign import dagda_imgdec {

@@ -33,7 +33,8 @@ images = {
   `NSVGimage`, rasterized on the `#343` worker pool (never blocking the host
   thread) at the element's exact device pixel size and display density (`1x`,
   `2x`, canvas zoom), cached per `(width_px, height_px, tint)`, pruned after 2
-  unused frames, and accounted under `App.image_cache_max_bytes`. Drawn through
+  unused frames, and accounted under `App.image_cache_max_bytes`. A raster drawn
+  or received from a worker this frame stays resident even if it exceeds the cap. Drawn through
   the CPU image-fill / image-surface path so software and GPU renderers paint
   identical pixels.
 
@@ -106,14 +107,15 @@ SHA-256 checksums, recorded local patches (`SOURCES.json`, verified by
 - `simplewebp.h` (BSD-3-Clause + WebM patent grant) — WebP VP8/VP8L/ALPH.
 - `stb_image.h` compiled with `STBI_ONLY_GIF` and `STBI_MAX_DIMENSIONS=16384`
   (MIT / Unlicense, patched for browser-matching transparent GIF disposal 2) — GIF.
-- `nanosvg.h` + `nanosvgrast.h` (Zlib, patched to bound curve divisions and dash
-  subdivisions) — SVG parse and CPU rasterization.
+- `nanosvg.h` + `nanosvgrast.h` (Zlib, patched to bound curve divisions, dash
+  subdivisions, and fixed-point scanline coordinates) — SVG parse and CPU rasterization.
 
 `scripts/setup-odin.sh` / `scripts/setup-odin.ps1` and `scripts/odin.sh` /
 `scripts/odin.ps1` build the static archive automatically into
 `.tools/imgdec/<platform>/` (universal `arm64` + `x86_64` on macOS, native on
 Linux and Windows via MSVC / `vswhere`) and rebuild automatically via a SHA-256
-stamp whenever any C source changes. Building with a bare `odin` binary without
+stamp whenever any C source changes. The wrappers skip the archive build for
+`check`, including cross-target checks. Building with a bare `odin` binary without
 first running the build script fails at compile time with an actionable `#panic`
 naming the build script.
 

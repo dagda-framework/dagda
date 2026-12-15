@@ -1022,6 +1022,21 @@ test_hostile_svg_sanitization_and_bounds :: proc(t: ^testing.T) {
 		}
 	}
 
+	// Exercise the non-uniform raster size that overflowed fixed-point edges.
+	for data in ([?][]u8{
+		#load("testdata/hostile/crash_svg_21.svg"),
+		#load("testdata/hostile/crash_svg_22.svg"),
+		#load("testdata/hostile/crash_svg_23.svg"),
+	}) {
+		dec, ok := image_decode_svg({id = 1, format = .SVG, bytes = data})
+		defer decoded_image_free(&dec)
+		if testing.expect(t, ok) {
+			px, rok := svg_rasterize_doc(dec.svg.doc, 256, 64, {}, 0, context.allocator)
+			defer delete(px)
+			testing.expect(t, rok)
+		}
+	}
+
 	// Extreme aspect / huge-dimension SVGs clamp safely without OOM.
 	for data in ([?][]u8{HOSTILE_SVG_HUGE_DIMS, HOSTILE_SVG_TINY_DIMS}) {
 		dec, ok := image_decode_svg({id = 1, format = .SVG, bytes = data, max_width = 64, max_height = 64})
@@ -1346,10 +1361,81 @@ test_svg_variant_pruning_and_cache_cap :: proc(t: ^testing.T) {
 	draw_image(&h, {id = 1, image_id = 1, image_fit = .Fit, image_tint = {10, 20, 200, 255}}, {0, 0, 64, 64}, 1, 1)
 	testing.expect(t, image_async_wait(&h, 10 * time.Second))
 	_ = image_async_drain(&h)
+	// Both the fallback and the new raster were used this tick. On the
+	// next draw only the 64x64 raster is needed.
+	image_frame_begin(&h)
+	draw_image(&h, {id = 1, image_id = 1, image_fit = .Fit, image_tint = {10, 20, 200, 255}}, {0, 0, 64, 64}, 1, 1)
+	image_cache_enforce_cap(&h)
 	entry = cached_image_entry_ptr(&h, 1)
 	if testing.expect(t, entry != nil && entry.svg != nil) {
 		testing.expect(t, entry.bytes <= 20_000)
 	}
+}
+
+@(test)
+test_svg_visible_raster_exceeds_byte_cap :: proc(t: ^testing.T) {
+	sync.mutex_guard(&sdl_test_mu)
+	surface := sdl.CreateSurface(220, 220, .RGBA32)
+	if !testing.expect(t, surface != nil) { return }
+	defer sdl.DestroySurface(surface)
+	r := sdl.CreateSoftwareRenderer(surface)
+	if !testing.expect(t, r != nil) { return }
+	defer sdl.DestroyRenderer(r)
+	h := Host{renderer = r, viewport = {220, 220}}
+	defer image_fill_cache_destroy(&h.image_fill_cache)
+	defer destroy_image_cache(&h)
+	h.app.image_cache_max_bytes = 100_000
+	// A quarter-unit stroke is translucent in the base raster but spans two
+	// opaque pixel centres when the document is rasterized at 220x220.
+	data := transmute([]u8)string(`<svg width="24" height="24"><rect x="11" width="0.25" height="24" fill="black"/></svg>`)
+	sources := [?]Image_Source{{id = 1, format = .SVG, bytes = data}}
+	h.app.images = sources[:]
+	g := Graphic{id = 1, image_id = 1, image_fit = .Fit}
+	image_frame_begin(&h)
+	draw_image(&h, g, {0, 0, 220, 220}, 1, 1)
+	testing.expect(t, image_async_wait(&h, 10 * time.Second))
+	testing.expect(t, image_async_drain(&h))
+	for _ in 0 ..< 3 {
+		image_frame_begin(&h)
+		sdl.SetRenderDrawColor(r, 255, 255, 255, 255)
+		sdl.RenderClear(r)
+		draw_image(&h, g, {0, 0, 220, 220}, 1, 1)
+		image_cache_enforce_cap(&h)
+		testing.expect_value(t, fmt_read_px(r, surface, 102, 110), sdl.Color{0, 0, 0, 255})
+		testing.expect(t, !image_async_busy(&h))
+	}
+}
+
+@(test)
+test_svg_replaced_doc_discards_queued_result :: proc(t: ^testing.T) {
+	sync.mutex_guard(&sdl_test_mu)
+	surface := sdl.CreateSurface(48, 48, .RGBA32)
+	if !testing.expect(t, surface != nil) { return }
+	defer sdl.DestroySurface(surface)
+	r := sdl.CreateSoftwareRenderer(surface)
+	if !testing.expect(t, r != nil) { return }
+	defer sdl.DestroyRenderer(r)
+	h := Host{renderer = r, viewport = {48, 48}}
+	defer image_fill_cache_destroy(&h.image_fill_cache)
+	defer destroy_image_cache(&h)
+	red := transmute([]u8)string(`<svg width="24" height="24"><rect width="24" height="24" fill="red"/></svg>`)
+	blue := transmute([]u8)string(`<svg width="24" height="24"><rect width="24" height="24" fill="blue"/></svg>`)
+	sources := [?]Image_Source{{id = 1, format = .SVG, bytes = red}}
+	h.app.images = sources[:]
+	g := Graphic{id = 1, image_id = 1, image_fit = .Fit}
+	draw_image(&h, g, {0, 0, 48, 48}, 1, 1)
+	testing.expect(t, image_async_wait(&h, 10 * time.Second))
+	// Retire red before draining its result, then reuse both its ID and key.
+	h.app.images = nil
+	prune_image_cache(&h)
+	sources[0].bytes = blue
+	h.app.images = sources[:]
+	draw_image(&h, g, {0, 0, 48, 48}, 1, 1)
+	testing.expect(t, image_async_wait(&h, 10 * time.Second))
+	testing.expect(t, image_async_drain(&h))
+	draw_image(&h, g, {0, 0, 48, 48}, 1, 1)
+	testing.expect_value(t, fmt_read_px(r, surface, 24, 24), sdl.Color{0, 0, 255, 255})
+	testing.expect(t, !image_async_busy(&h))
 }
 
 @(test)
