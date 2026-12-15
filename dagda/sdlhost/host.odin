@@ -943,6 +943,13 @@ App :: struct {
 	// Optional borrowed system tray icon, menu and close-to-tray config (#349,
 	// tray.odin). nil leaves tray support off with zero per-frame work.
 	tray: ^Tray_Config,
+	// Optional single-instance lock and argument forwarding (#350, url_scheme.odin).
+	single_instance:    Single_Instance_Config,
+	// Optional borrowed list of URL schemes this app handles (e.g. {"myapp"}).
+	url_schemes:        []string,
+	// Optional host-thread callbacks for open-URL events and second-instance launches (#350).
+	on_open_url:        Open_URL_Handler,
+	on_second_instance: Second_Instance_Handler,
 	// Optional callback invoked on the host thread when the person (or a
 	// driver test) activates a posted system notification (#348). The host
 	// brings the window forward before calling it. Return true to request
@@ -1178,6 +1185,7 @@ Host :: struct {
 	label_sel:               Label_Selection_State,    // read-only label selection (#341)
 	tray:                Tray_State,
 	quit_requested:      bool,
+	single_instance:     Single_Instance_State, // #350
 	notifications: Notification_State,
 }
 
@@ -4642,6 +4650,12 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 	callback_host = &h
 	defer callback_host = prev_callback_host
 	headless := run_is_headless(opts)
+	if si_exit, si_code := single_instance_try_enter(&h.single_instance, app.single_instance, headless); si_exit {
+		return si_code
+	}
+	defer single_instance_stop(&h.single_instance)
+	darwin_url_install(app.on_open_url != nil && !headless)
+	defer darwin_url_uninstall()
 
 	when ODIN_OS == .Windows {
 		if app.text_edit.enabled {
@@ -4827,7 +4841,15 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 	if app.rebuild_handle != nil {
 		app.rebuild_handle^ = h.rebuild
 	}
+	if app.on_open_url != nil && !headless {
+		darwin_url_set_wake(h.rebuild.event_type)
+	}
 	dev_session_watch(&dev, h.rebuild)
+	if !host_deliver_launch_urls(&h) {
+		rebuild_mark_closing(h.rebuild)
+		rebuild_unregister(h.rebuild)
+		return 1
+	}
 	host_updates_attach(&h)
 	defer host_updates_detach(&h)
 	if !headless {
@@ -4850,7 +4872,7 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 
 	running := !h.quit_requested
 	exit_code := 0
-	wait_ms: c.int = h.a11y.active ? 16 : 100
+	wait_ms: c.int = (h.a11y.active || h.single_instance.active) ? 16 : 100
 	when DRIVER_ENABLED {
 		if srv.active || control_stdin_on {
 			wait_ms = 16
@@ -4965,6 +4987,14 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 			}
 		}
 		if running && host_poll_file_dialog(&h) {
+			if !host_rebuild_frame(&h) {
+				exit_code = 1
+				running = false
+			} else {
+				h.needs_redraw = true
+			}
+		}
+		if running && host_poll_url_and_instance(&h) {
 			if !host_rebuild_frame(&h) {
 				exit_code = 1
 				running = false

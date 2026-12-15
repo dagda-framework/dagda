@@ -183,7 +183,7 @@ def inno_script(m: Manifest, stage: Path, out: Path, icon: str, sign: bool,
         "WizardStyle=modern",
         "CloseApplications=yes",
     ]
-    if m.document_types:
+    if m.document_types or m.url_schemes:
         lines.append("ChangesAssociations=yes")
     if sign:
         lines += ["SignTool=dagda", "SignedUninstaller=yes"]
@@ -195,21 +195,31 @@ def inno_script(m: Manifest, stage: Path, out: Path, icon: str, sign: bool,
         "[Icons]",
         f'Name: "{{autoprograms}}\\{_iss_str(m.name)}"; Filename: "{{app}}\\{m.executable}.exe"; IconFilename: "{{app}}\\{icon}"',
     ]
-    if m.document_types:
+    if m.document_types or m.url_schemes:
         lines += ["", "[Registry]"]
-        # Inno doubles quotes inside a quoted value: ""x"" is the literal "x".
-        open_cmd = f'""{{app}}\\{m.executable}.exe""' + (' ""%1""' if m.opens_files else "")
-        for d in m.document_types:
-            for ext in d.extensions:
-                progid = f"{m.id}.{ext}"
-                cls = "Software\\Classes"
+        cls = "Software\\Classes"
+        if m.document_types:
+            # Inno doubles quotes inside a quoted value: ""x"" is the literal "x".
+            open_cmd = f'""{{app}}\\{m.executable}.exe""' + (' ""%1""' if m.opens_files else "")
+            for d in m.document_types:
+                for ext in d.extensions:
+                    progid = f"{m.id}.{ext}"
+                    lines += [
+                        f'Root: HKA; Subkey: "{cls}\\.{ext}\\OpenWithProgids"; ValueType: string; ValueName: "{progid}"; ValueData: ""; Flags: uninsdeletevalue',
+                        f'Root: HKA; Subkey: "{cls}\\.{ext}"; ValueType: string; ValueName: ""; ValueData: "{progid}"; Flags: uninsdeletevalue',
+                        f'Root: HKA; Subkey: "{cls}\\.{ext}"; ValueType: string; ValueName: "Content Type"; ValueData: "{d.mime}"; Flags: uninsdeletevalue',
+                        f'Root: HKA; Subkey: "{cls}\\{progid}"; ValueType: string; ValueName: ""; ValueData: "{_iss_str(d.name)}"; Flags: uninsdeletekey',
+                        f'Root: HKA; Subkey: "{cls}\\{progid}\\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{{app}}\\{icon},0"',
+                        f'Root: HKA; Subkey: "{cls}\\{progid}\\shell\\open\\command"; ValueType: string; ValueName: ""; ValueData: "{open_cmd}"',
+                    ]
+        if m.url_schemes:
+            url_cmd = f'""{{app}}\\{m.executable}.exe"" ""%1""'
+            for u in m.url_schemes:
                 lines += [
-                    f'Root: HKA; Subkey: "{cls}\\.{ext}\\OpenWithProgids"; ValueType: string; ValueName: "{progid}"; ValueData: ""; Flags: uninsdeletevalue',
-                    f'Root: HKA; Subkey: "{cls}\\.{ext}"; ValueType: string; ValueName: ""; ValueData: "{progid}"; Flags: uninsdeletevalue',
-                    f'Root: HKA; Subkey: "{cls}\\.{ext}"; ValueType: string; ValueName: "Content Type"; ValueData: "{d.mime}"; Flags: uninsdeletevalue',
-                    f'Root: HKA; Subkey: "{cls}\\{progid}"; ValueType: string; ValueName: ""; ValueData: "{_iss_str(d.name)}"; Flags: uninsdeletekey',
-                    f'Root: HKA; Subkey: "{cls}\\{progid}\\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{{app}}\\{icon},0"',
-                    f'Root: HKA; Subkey: "{cls}\\{progid}\\shell\\open\\command"; ValueType: string; ValueName: ""; ValueData: "{open_cmd}"',
+                    f'Root: HKA; Subkey: "{cls}\\{u.scheme}"; ValueType: string; ValueName: ""; ValueData: "URL:{_iss_str(u.name)}"; Flags: uninsdeletekey',
+                    f'Root: HKA; Subkey: "{cls}\\{u.scheme}"; ValueType: string; ValueName: "URL Protocol"; ValueData: ""',
+                    f'Root: HKA; Subkey: "{cls}\\{u.scheme}\\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{{app}}\\{icon},0"',
+                    f'Root: HKA; Subkey: "{cls}\\{u.scheme}\\shell\\open\\command"; ValueType: string; ValueName: ""; ValueData: "{url_cmd}"',
                 ]
     lines += ["", upgrade_cleanup_code(owned_files)]
     return "\n".join(lines) + "\n"

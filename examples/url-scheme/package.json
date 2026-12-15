@@ -1,0 +1,33 @@
+{
+  "$comment": "Packaging manifest for examples/url-scheme; see docs/packaging.md and docs/url-scheme.md.",
+  "id": "dev.dagda.UrlScheme",
+  "name": "Dagda URL Scheme Demo",
+  "executable": "url-scheme",
+  "version": "0.1.0",
+  "publisher": "Dagda contributors",
+  "summary": "Demonstrates custom URL scheme handling and single-instance forwarding in Dagda",
+  "icons": [
+    "../../assets/brand/app-icon/dagda-d-32.png",
+    "../../assets/brand/app-icon/dagda-d-128.png",
+    "../../assets/brand/app-icon/dagda-d-256.png",
+    "../../assets/brand/app-icon/dagda-d-512.png"
+  ],
+  "categories": ["Utility"],
+  "url_schemes": [
+    {
+      "scheme": "dagda-demo",
+      "name": "Dagda URL Demo link"
+    }
+  ],
+  "opens_files": false,
+  "windows": {
+    "app_id": "{8E4F12C0-6A9B-4D7E-B3A1-2F5E9C4A1D70}"
+  },
+  "macos": {
+    "minimum_system_version": "13.0",
+    "category": "public.app-category.utilities"
+  },
+  "linux": {
+    "fonts": ["auto"]
+  }
+}

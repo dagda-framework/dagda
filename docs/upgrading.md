@@ -48,6 +48,56 @@ Build with the pinned compiler and run
 `SDL_VIDEODRIVER=dummy ./scripts/odin.sh test dagda/sdlhost -collection:dagda=.`
 and `SDL_VIDEODRIVER=dummy python3 examples/notifications/tests/e2e_notifications.py`.
 
+## v0.18.0: URL scheme handling and single-instance apps on `App` and `Multi_App`
+
+### What changed
+
+URL scheme handling and single-instance apps ([URL schemes](url-scheme.md), #350)
+appended four fields at the end of `sdlhost.App` and `sdlhost.Multi_App`:
+
+```odin
+// before
+sdlhost.App :: struct {
+    /* ..., */ key_tips: []Key_Tip, menu_access_keys: []Menu_Access_Key, skin_report: ^Skin_Report,
+}
+sdlhost.Multi_App :: struct {
+    /* ..., */ on_window_closed, on_display_changed,
+}
+
+// after
+sdlhost.App :: struct {
+    /* ..., */ key_tips: []Key_Tip, menu_access_keys: []Menu_Access_Key, skin_report: ^Skin_Report,
+    single_instance:    Single_Instance_Config,
+    url_schemes:        []string,
+    on_open_url:        Open_URL_Handler,
+    on_second_instance: Second_Instance_Handler,
+}
+sdlhost.Multi_App :: struct {
+    /* ..., */ on_window_closed, on_display_changed,
+    single_instance:    Single_Instance_Config,
+    url_schemes:        []string,
+    on_open_url:        proc(user_data: rawptr, session: ^Window_Session, url: string),
+    on_second_instance: proc(user_data: rawptr, session: ^Window_Session, args: []string),
+}
+```
+
+Every new field defaults to its zero value (single-instance locking disabled,
+no URL callbacks, zero per-frame overhead). Existing apps behave and paint
+identically. Both `run` and `run_multi` also register the `"open-url"` driver
+op (`Mutate` access).
+
+### Fix
+
+Literals with **named fields** compile unchanged. A **positional** `App` or
+`Multi_App` literal must append four trailing zero values (`{}, nil, nil, nil`),
+or switch to named fields.
+
+### Check
+
+Build with the pinned compiler, then compare `--snap` PNG and `--tree` JSON
+before and after the upgrade: they are byte-identical for apps that leave the
+new fields unset.
+
 ## v0.18.0: System tray (`App.tray` and `Multi_App.tray`)
 
 ### What changed

@@ -19,6 +19,7 @@ VERSION_RE = re.compile(r"^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?$")
 GUID_RE = re.compile(r"^\{[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}\}$")
 MIME_RE = re.compile(r"^[a-z]+/[A-Za-z0-9.+-]+$")
 EXT_RE = re.compile(r"^[A-Za-z0-9]+$")
+SCHEME_RE = re.compile(r"^[a-z][a-z0-9+.-]+$")
 
 
 @dataclass
@@ -27,6 +28,12 @@ class DocumentType:
     mime: str
     extensions: list[str]
     uti: str
+
+
+@dataclass
+class URLScheme:
+    scheme: str
+    name: str
 
 
 @dataclass
@@ -41,6 +48,7 @@ class Manifest:
     icons: dict[int, Path]
     categories: list[str] = field(default_factory=list)
     document_types: list[DocumentType] = field(default_factory=list)
+    url_schemes: list[URLScheme] = field(default_factory=list)
     windows_app_id: str = ""
     macos_minimum_system_version: str = "13.0"
     macos_category: str = "public.app-category.productivity"
@@ -81,7 +89,7 @@ def load(path: str | Path, version_override: str | None = None) -> Manifest:
         raise PackagingError(f"{path}: the manifest must be a JSON object")
     where = str(path)
     known = {"id", "name", "executable", "version", "publisher", "summary", "icons",
-             "categories", "document_types", "opens_files", "windows", "macos", "linux", "notices", "$comment"}
+             "categories", "document_types", "url_schemes", "opens_files", "windows", "macos", "linux", "notices", "$comment"}
     unknown = sorted(set(data) - known)
     if unknown:
         raise PackagingError(f"{where}: unknown field(s): {', '.join(unknown)}")
@@ -127,6 +135,34 @@ def load(path: str | Path, version_override: str | None = None) -> Manifest:
             raise PackagingError(f"{dw}: \"uti\" must be reverse-DNS, got {uti!r}")
         docs.append(DocumentType(name=_req(d, "name", dw), mime=mime, extensions=exts, uti=uti))
 
+    app_name = _req(data, "name", where)
+    schemes: list[URLScheme] = []
+    seen_schemes: set[str] = set()
+    raw_schemes = data.get("url_schemes", [])
+    if not isinstance(raw_schemes, list):
+        raise PackagingError(f"{where}: \"url_schemes\" must be a list of scheme names or {{\"scheme\", \"name\"}} objects")
+    for i, raw_u in enumerate(raw_schemes):
+        uw = f"{where}: url_schemes[{i}]"
+        if isinstance(raw_u, str):
+            scheme = raw_u
+            uname = f"{app_name} URL"
+        elif isinstance(raw_u, dict):
+            extra_keys = sorted(set(raw_u) - {"scheme", "name"})
+            if extra_keys:
+                raise PackagingError(f"{uw}: unknown field(s): {', '.join(extra_keys)}")
+            scheme = _req(raw_u, "scheme", uw)
+            uname = _req(raw_u, "name", uw) if "name" in raw_u else f"{app_name} URL"
+        else:
+            raise PackagingError(f"{uw}: must be a scheme string or an object with \"scheme\" (and optional \"name\")")
+        if not SCHEME_RE.match(scheme):
+            raise PackagingError(
+                f"{uw}: invalid URL scheme {scheme!r}; use at least 2 lowercase RFC 3986 characters "
+                "(e.g. 'myapp' or 'my-app')")
+        if scheme in seen_schemes:
+            raise PackagingError(f"{uw}: duplicate URL scheme {scheme!r}")
+        seen_schemes.add(scheme)
+        schemes.append(URLScheme(scheme=scheme, name=uname))
+
     win = data.get("windows", {})
     mac = data.get("macos", {})
     lin = data.get("linux", {})
@@ -156,7 +192,7 @@ def load(path: str | Path, version_override: str | None = None) -> Manifest:
     return Manifest(
         path=path,
         id=app_id,
-        name=_req(data, "name", where),
+        name=app_name,
         executable=exe,
         version=version,
         publisher=_req(data, "publisher", where),
@@ -164,6 +200,7 @@ def load(path: str | Path, version_override: str | None = None) -> Manifest:
         icons=dict(sorted(icons.items())),
         categories=list(data.get("categories", [])),
         document_types=docs,
+        url_schemes=schemes,
         windows_app_id=app_guid.upper(),
         macos_minimum_system_version=mac.get("minimum_system_version", "13.0"),
         macos_category=mac.get("category", "public.app-category.productivity"),

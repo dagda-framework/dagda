@@ -61,6 +61,11 @@ Multi_App :: struct {
 	// Optional borrowed system tray icon, menu and close-to-tray config (#349,
 	// tray.odin). nil leaves tray support off with zero per-frame work.
 	tray:               ^Tray_Config,
+	// Optional single-instance lock, URL schemes, and open-URL / second-instance callbacks (#350).
+	single_instance:    Single_Instance_Config,
+	url_schemes:        []string,
+	on_open_url:        proc(user_data: rawptr, session: ^Window_Session, url: string),
+	on_second_instance: proc(user_data: rawptr, session: ^Window_Session, args: []string),
 }
 
 @(private = "package")
@@ -104,6 +109,7 @@ Window_Session :: struct {
 	headless:         bool,
 	tracer:           ^Tracer,
 	tray:             Tray_State,
+	single_instance:  Single_Instance_State, // #350
 }
 
 @(private = "package", thread_local)
@@ -716,6 +722,9 @@ multi_register_host_ops :: proc(session: ^Window_Session) -> driver.Host_Op_Erro
 	if err := multi_register_display_ops(session); err != .None {
 		return err
 	}
+	if err := multi_register_url_ops(session); err != .None {
+		return err
+	}
 	session.view_source = multi_view_source(session)
 	if err := driver.server_register_view(&session.srv, &session.view_source); err != .None {
 		return err
@@ -1277,6 +1286,12 @@ run_multi :: proc(app: Multi_App, opts: Run_Options = {}) -> int {
 	}
 	headless := run_is_headless(opts)
 	session.headless = headless
+	if si_exit, si_code := single_instance_try_enter(&session.single_instance, app.single_instance, headless); si_exit {
+		return si_code
+	}
+	defer single_instance_stop(&session.single_instance)
+	darwin_url_install(!headless && (app.on_open_url != nil || len(app.url_schemes) > 0 || len(app.single_instance.app_id) > 0))
+	defer darwin_url_uninstall()
 
 	// Always manage last-window quit policy in Dagda so macOS Stay-Running and
 	// per-window close guards work identically and predictably across platforms.
@@ -1401,6 +1416,7 @@ run_multi :: proc(app: Multi_App, opts: Run_Options = {}) -> int {
 			return 1
 		}
 	}
+	multi_deliver_launch_urls(&session)
 	multi_tray_sync(&session)
 
 	if tracing {
@@ -1461,7 +1477,7 @@ run_multi :: proc(app: Multi_App, opts: Run_Options = {}) -> int {
 	last_anim_tick := sdl.GetTicks()
 
 	for session.running && !signal_is_stopped() {
-		wait_ms: c.int = 100
+		wait_ms: c.int = session.single_instance.active ? 16 : 100
 		when DRIVER_ENABLED {
 			if session.srv.active || control_stdin_on {
 				wait_ms = 16
@@ -1498,6 +1514,7 @@ run_multi :: proc(app: Multi_App, opts: Run_Options = {}) -> int {
 
 		if session.running {
 			multi_flush_hover(&session)
+			multi_poll_url_and_instance(&session)
 		}
 
 		when DRIVER_ENABLED {
