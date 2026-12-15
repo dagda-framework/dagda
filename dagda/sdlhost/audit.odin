@@ -162,12 +162,12 @@ host_text_audit :: proc(h: ^Host, el: dagda.Resolved_Element, view: driver.Eleme
 			multiline = false
 		}
 		if multiline {
-			tx, ty, px, line_h, _, _ := text_edit_multiline_layout(h.frame, bounds, el.zoomed)
+			tx, ty, px, line_h, _, _ := text_edit_multiline_layout(h.frame, bounds, el.zoomed, el.info.id)
 			widest, count := audit_lines(h, el.text, px)
 			a.px, a.lines = px, count
 			a.text = {x = tx, y = ty, width = widest, height = f32(count - 1) * line_h + px}
 		} else {
-			tx, ty, px := text_edit_layout(h.frame, bounds, el.zoomed)
+			tx, ty, px := text_edit_layout(h.frame, bounds, el.zoomed, el.info.id)
 			a.px, a.lines = px, 1
 			measured := el.text
 			m_buf: [192]u8
