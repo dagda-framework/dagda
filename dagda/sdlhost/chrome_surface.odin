@@ -331,9 +331,15 @@ audit_write_chrome_text :: proc(h: ^Host, b: ^strings.Builder) {
 	if h == nil || h.renderer == nil || chrome_high_contrast(h) || !dagda.palette_has_chrome_surface(host_palette(h)) {
 		return
 	}
-	// The notes come from painting: paint the current state first, so input
-	// that arrived after the last presented frame is measured as captured.
+	// The notes come from painting: force a full paint of the current state so
+	// every chrome surface on screen records its notes (even after a partial or
+	// zero-dirty-tile frame), without overwriting the live frame's damage stats.
+	saved_last := h.damage.last
+	saved_was_partial := h.damage.last_was_partial
+	damage_invalidate_all(&h.damage)
 	host_draw(h)
+	h.damage.last = saved_last
+	h.damage.last_was_partial = saved_was_partial
 	found := make([dynamic]Chrome_Contrast, 0, 16, context.temp_allocator)
 	chrome_contrast_audit(h, &found)
 	if len(found) == 0 {

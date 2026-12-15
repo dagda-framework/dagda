@@ -897,7 +897,7 @@ shadow_composite :: proc(h: ^Host, items: []Shadow_Item) -> bool {
 	started := time.tick_now()
 	defer c.paint_time += time.tick_since(started)
 
-	if sdl.GetRenderTarget(r) != nil {
+	if !host_is_main_target(h) {
 		// An offscreen target: blend each shadow with the renderer.
 		done := true
 		for &it in items {
@@ -1209,7 +1209,7 @@ painted_px :: proc(h: ^Host, e: dagda.Resolved_Element, g: Graphic, has_graphic:
 @(private = "file")
 shadow_batch_scan :: proc(h: ^Host, el: dagda.Resolved_Element, sx, sy: f32, items: []Shadow_Item) -> int {
 	r := h.renderer
-	if sdl.GetRenderTarget(r) != nil || h.frame.has_zoom || len(h.frame.scroll_containers) > 0 ||
+	if !host_is_main_target(h) || h.damage.has_clip || h.frame.has_zoom || len(h.frame.scroll_containers) > 0 ||
 	   len(h.transitions.tracks) > 0 || el.has_clip || el.zoomed || el.window_overlay {
 		return 1
 	}

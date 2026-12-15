@@ -2372,7 +2372,7 @@ styled_draw_spelling :: proc(layout: ^Styled_Text_Layout, h: ^Host, line: Styled
 			append(&spans, Shaped_Span{x0, x1})
 		}
 		for sp in spans {
-			spell_draw_wave(h.renderer, run_x + sp.x0, run_x + sp.x1, math.floor(baseline) + max(math.round(run.px * 0.14), 2), run.px, scale_x, scale_y)
+			spell_draw_wave(h, run_x + sp.x0, run_x + sp.x1, math.floor(baseline) + max(math.round(run.px * 0.14), 2), run.px, scale_x, scale_y)
 		}
 	}
 }

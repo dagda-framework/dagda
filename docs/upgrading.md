@@ -100,6 +100,50 @@ python3 tests/packaging/test_update_manifest.py
 SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy python3 examples/updates/tests/updates_e2e_test.py
 ```
 
+## v0.18.0: redraw only changed regions (#363)
+
+### What changed
+
+Dirty-region partial repaints ([Dirty-region partial repaints](dirty-regions.md),
+#363) are enabled by default for live hardware-accelerated windows, caching the
+previous frame in a persistent render-target texture and repainting only 64 × 64
+device-pixel tiles whose hashes changed (the CPU `software` renderer defaults to
+direct full repaints unless `DAGDA_DAMAGE_CHECK=1` is active). One opt-out field
+was appended at the end of `sdlhost.App` (and one internal state field at the
+end of `sdlhost.Host`), and five fields were added to each frame record of the
+`perf` driver op:
+
+```odin
+// before
+sdlhost.App :: struct { /* ..., */ menu_bar: Menu_Bar_Mode }
+// after
+sdlhost.App :: struct { /* ..., */ menu_bar: Menu_Bar_Mode, disable_dirty_regions: bool }
+```
+
+The `perf` driver op (`{"op":"perf"}`) now includes `"damage_full"`,
+`"dirty_tiles"`, `"total_tiles"`, `"repainted_pixels"`, and `"total_pixels"` in
+each frame object.
+
+Apps can opt out of partial repaints in code with
+`sdlhost.App{..., disable_dirty_regions = true}` or at runtime with
+`DAGDA_FULL_REPAINT=1`. Build with `-define:DAGDA_DAMAGE_CHECK=true` (or run
+with `DAGDA_DAMAGE_CHECK=1`) to verify partial repaints pixel-for-pixel against
+full repaints.
+
+### Fix
+
+Literals with **named fields** (`sdlhost.App{...}`) compile unchanged. Any
+**positional** `sdlhost.App` literal needs a trailing `false` (or switch to
+named fields). Existing `perf` consumers that read JSON fields by name are
+unaffected.
+
+### Check
+
+Build with the pinned compiler and compare `--snap` PNG and `--tree` JSON
+before and after the upgrade: both are byte-identical. Run your app with
+`DAGDA_DAMAGE_CHECK=1` to confirm every partial repaint matches a full repaint
+pixel for pixel.
+
 ## v0.18.0: driver bounds, capture and hit-test for level and upright `.Line` elements (#335)
 
 ### What changed

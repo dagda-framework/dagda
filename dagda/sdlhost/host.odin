@@ -994,6 +994,12 @@ App :: struct {
 	// window runs on the Cocoa video driver and draws no bar there; lay out
 	// with menu_bar_is_native(). .Native_And_Drawn shows both.
 	menu_bar: Menu_Bar_Mode,
+	// Optional opt-out for dirty-region partial repaints (#363,
+	// docs/dirty-regions.md). false (the default) caches the previous frame in
+	// a render-target texture and repaints only tiles whose hashes changed.
+	// Set true (or set DAGDA_FULL_REPAINT=1 in the environment) to always
+	// repaint the entire window directly.
+	disable_dirty_regions: bool,
 }
 
 Run_Options :: struct {
@@ -1237,6 +1243,7 @@ Host :: struct {
 	inline_text:   Inline_Text_State, // inline links, entities, and image runs (#342)
 	native_menu:         Native_Menu_State, // the macOS system menu bar (#352, native_menu.odin)
 	line_extents:        [dynamic]dagda.Line_Extent, // backs frame.line_extents (#335)
+	damage:        Damage_State,      // dirty-region tile tracking and partial repaint (#363)
 }
 
 @(private="package")
@@ -1772,79 +1779,74 @@ host_palette :: proc(h: ^Host) -> dagda.Palette {
 }
 
 host_draw :: proc(h: ^Host) {
+	damage_draw_frame(h)
+}
+
+@(private = "package")
+host_draw_region :: proc(
+	h: ^Host,
+	region_clip: sdl.Rect,
+	is_partial: bool,
+	scale_x, scale_y: f32,
+	canvas_clip_px, zoom_clip_px: sdl.Rect,
+) {
 	r := h.renderer
-	a := &h.font.atlas
-	a.frame_start, a.in_frame = a.clock, true
-	when #config(DAGDA_ATLAS_TRACE, false) {
-		a.trace_created, a.trace_evicted = 0, 0
-		a.trace_quads, a.trace_reads = 0, 0
-	}
-	defer {
-		when #config(DAGDA_ATLAS_TRACE, false) {
-			fmt.printf("atlas_frame %s quads=%d reads=%d menu=%v editing=%t pages=%d created=%d evicted=%d attempts=%d\n",sdl.GetRendererName(r),
-				h.font.atlas.trace_quads,h.font.atlas.trace_reads,h.menu.kind,h.text_edit.focused,len(a.pages),a.trace_created,a.trace_evicted,a.shader_attempts)
-		}
-	}
-	defer atlas_frame_end(&h.font)
-	shadow_frame_begin(&h.shadow_cache) // #310
-	image_frame_begin(h) // #343
-	clear(&h.chrome_text_notes) // #313
-	popover_follow_anchor(h) // #346
-	scale_x, scale_y := host_render_scale(h)
-	// Keep SDL's render scale at (1, 1) and scale geometry explicitly into
-	// physical output pixels so SDL_SetRenderClipRect / SDL_GetRenderClipRect
-	// preserve exact physical pixel edges (including odd rows/columns at 2x).
-	_ = sdl.SetRenderScale(r, 1, 1)
-	canvas_clip_px: sdl.Rect
-	zoom_clip_px: sdl.Rect
 	if h.frame.has_canvas {
 		// Distinct dark letterbox background outside the fitted canvas.
 		lb := host_palette(h).letterbox.? or_else dagda.Color{14, 16, 22, 255}
-		sdl.SetRenderDrawColor(r, lb.r, lb.g, lb.b, lb.a)
-		sdl.RenderClear(r)
+		if is_partial {
+			old_blend: sdl.BlendMode
+			_ = sdl.GetRenderDrawBlendMode(r, &old_blend)
+			_ = sdl.SetRenderDrawBlendMode(r, sdl.BLENDMODE_NONE)
+			sdl.SetRenderDrawColor(r, lb.r, lb.g, lb.b, lb.a)
+			bg_f := sdl.FRect{f32(region_clip.x), f32(region_clip.y), f32(region_clip.w), f32(region_clip.h)}
+			sdl.RenderFillRect(r, &bg_f)
+			_ = sdl.SetRenderDrawBlendMode(r, old_blend)
+		} else {
+			sdl.SetRenderDrawColor(r, lb.r, lb.g, lb.b, lb.a)
+			sdl.RenderClear(r)
+		}
 
-		t := h.frame.transform
-		fitted_px := sdl.FRect{
-			x = t.offset.x * scale_x,
-			y = t.offset.y * scale_y,
-			w = t.canvas.width * t.scale * scale_x,
-			h = t.canvas.height * t.scale * scale_y,
-		}
-		// Clip canvas sheet and element painting to the exact physical pixel
-		// rows/columns whose centers lie inside the fitted canvas, matching
-		// dagda.hit_test when pixel centers are mapped back to window points.
-		canvas_clip_px = canvas_clip_rect(fitted_px)
-		if h.frame.has_zoom {
-			zr := h.frame.zoom_clip_window
-			zoom_px := sdl.FRect{
-				x = zr.x * scale_x,
-				y = zr.y * scale_y,
-				w = zr.width * scale_x,
-				h = zr.height * scale_y,
-			}
-			zoom_clip_px = intersect_sdl_rect(canvas_clip_rect(zoom_px), canvas_clip_px)
-		}
-		sdl.SetRenderClipRect(r, &canvas_clip_px)
-		if canvas_clip_px.w > 0 && canvas_clip_px.h > 0 {
+		host_set_clip(h, canvas_clip_px)
+		eff_canvas := intersect_sdl_rect(canvas_clip_px, region_clip)
+		if eff_canvas.w > 0 && eff_canvas.h > 0 {
 			sheet := sdl.FRect{
-				x = f32(canvas_clip_px.x),
-				y = f32(canvas_clip_px.y),
-				w = f32(canvas_clip_px.w),
-				h = f32(canvas_clip_px.h),
+				x = f32(eff_canvas.x),
+				y = f32(eff_canvas.y),
+				w = f32(eff_canvas.w),
+				h = f32(eff_canvas.h),
 			}
 			sc := host_palette(h).sheet.? or_else dagda.Color{26, 31, 42, 255}
-			sdl.SetRenderDrawColor(r, sc.r, sc.g, sc.b, sc.a)
-			sdl.RenderFillRect(r, &sheet)
+			if is_partial {
+				old_blend: sdl.BlendMode
+				_ = sdl.GetRenderDrawBlendMode(r, &old_blend)
+				_ = sdl.SetRenderDrawBlendMode(r, sdl.BLENDMODE_NONE)
+				sdl.SetRenderDrawColor(r, sc.r, sc.g, sc.b, sc.a)
+				sdl.RenderFillRect(r, &sheet)
+				_ = sdl.SetRenderDrawBlendMode(r, old_blend)
+			} else {
+				sdl.SetRenderDrawColor(r, sc.r, sc.g, sc.b, sc.a)
+				sdl.RenderFillRect(r, &sheet)
+			}
 		}
 	} else {
 		bg := host_palette(h).background.? or_else dagda.Color{22, 25, 32, 255}
-		sdl.SetRenderDrawColor(r, bg.r, bg.g, bg.b, bg.a)
-		sdl.RenderClear(r)
+		if is_partial {
+			old_blend: sdl.BlendMode
+			_ = sdl.GetRenderDrawBlendMode(r, &old_blend)
+			_ = sdl.SetRenderDrawBlendMode(r, sdl.BLENDMODE_NONE)
+			sdl.SetRenderDrawColor(r, bg.r, bg.g, bg.b, bg.a)
+			bg_f := sdl.FRect{f32(region_clip.x), f32(region_clip.y), f32(region_clip.w), f32(region_clip.h)}
+			sdl.RenderFillRect(r, &bg_f)
+			_ = sdl.SetRenderDrawBlendMode(r, old_blend)
+		} else {
+			sdl.SetRenderDrawColor(r, bg.r, bg.g, bg.b, bg.a)
+			sdl.RenderClear(r)
+		}
 	}
 
 	when FRAME_PROBE { if probe.active != .None { probe.element_start = sdl.GetTicksNS() } }
-	output_clip: sdl.Rect
-	_ = sdl.GetCurrentRenderOutputSize(r, &output_clip.w, &output_clip.h)
+	output_clip := region_clip
 	for el, el_index in h.frame.elements {
 		when FRAME_PROBE {
 			if probe.active != .None {
@@ -1951,16 +1953,16 @@ host_draw :: proc(h: ^Host) {
 		when FRAME_PROBE { if probe.active != .None && el.info.id == 1 { probe.id1_ns += sdl.GetTicksNS()-probe.id1_start } }
 	}
 	if h.frame.has_canvas && (h.frame.has_zoom || len(h.frame.scroll_containers) > 0 || h.popover.has_tail) {
-		sdl.SetRenderClipRect(r, &canvas_clip_px)
+		host_set_clip(h, canvas_clip_px)
 	} else if !h.frame.has_canvas && (len(h.frame.scroll_containers) > 0 || h.popover.has_tail) {
-		sdl.SetRenderClipRect(r, nil)
+		host_reset_clip(h)
 	}
 	scroll_draw_bars(h, scale_x, scale_y)
 	when FRAME_PROBE { if probe.active != .None { probe.element_ns += sdl.GetTicksNS()-probe.element_start } }
 
 	menu_draw_context_outline(h, scale_x, scale_y)
 	if h.frame.has_canvas {
-		sdl.SetRenderClipRect(r, nil)
+		host_reset_clip(h)
 	}
 	menu_draw(h, scale_x, scale_y)
 	keytips_draw(h, scale_x, scale_y)
@@ -4509,6 +4511,7 @@ host_init_window_resources :: proc(h: ^Host, control_stdin: bool, reduced_motion
 	}
 	h.tooltip = tooltip_init()
 	native_menu_init(h, video_driver)
+	damage_init(&h.damage, h.app.disable_dirty_regions)
 }
 
 // host_destroy_window_resources releases all per-window host resources in
@@ -4578,6 +4581,7 @@ host_destroy_window_resources :: proc(h: ^Host) {
 	image_fill_cache_destroy(&h.image_fill_cache)
 	surface_cache_destroy(&h.surface_cache)
 	text_path_cache_destroy(&h.text_path_cache)
+	damage_destroy(&h.damage)
 	if h.renderer != nil {
 		sdl.DestroyRenderer(h.renderer)
 		h.renderer = nil
@@ -4625,6 +4629,14 @@ host_dispatch_window_event_body :: proc(
 		return host_dispatch_control_drop_event(h, ev), false
 	}
 	#partial switch ev.type {
+	case .RENDER_TARGETS_RESET:
+		damage_invalidate_all(&h.damage)
+		h.needs_redraw = true
+		return true, false
+	case .RENDER_DEVICE_RESET, .RENDER_DEVICE_LOST:
+		damage_reset_target(&h.damage)
+		h.needs_redraw = true
+		return true, false
 	case .WINDOW_EXPOSED, .WINDOW_RESIZED, .WINDOW_PIXEL_SIZE_CHANGED, .WINDOW_ENTER_FULLSCREEN, .WINDOW_LEAVE_FULLSCREEN, .WINDOW_DISPLAY_CHANGED, .WINDOW_DISPLAY_SCALE_CHANGED:
 		return host_handle_window_event(h, ev), false
 	case .DISPLAY_ADDED, .DISPLAY_REMOVED, .DISPLAY_MOVED, .DISPLAY_CONTENT_SCALE_CHANGED, .DISPLAY_DESKTOP_MODE_CHANGED, .DISPLAY_CURRENT_MODE_CHANGED:

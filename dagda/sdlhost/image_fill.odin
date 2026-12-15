@@ -456,7 +456,7 @@ draw_image_fill_item :: proc(h: ^Host, item: Cached_Image, g: Graphic, bounds: s
 
 	h.image_fill_cache.tick += 1
 	dst := sdl.FRect{f32(draw_clip.x), f32(draw_clip.y), f32(draw_clip.w), f32(draw_clip.h)}
-	exact_blend := sdl.GetRenderTarget(r) == nil && image_fill_translucent(item, opacity)
+	exact_blend := host_is_main_target(h) && image_fill_translucent(item, opacity)
 	if entry, cached := &h.image_fill_cache.entries[key]; cached {
 		entry.last_use = h.image_fill_cache.tick
 		if exact_blend && len(entry.sw_pixels) == cw * ch * 4 {

@@ -318,9 +318,12 @@ tooltip_draw :: proc(h: ^Host, scale_x, scale_y: f32) {
 		b := e.bounds
 		box := scale_frect({b.x, b.y, b.width, b.height}, scale_x, scale_y)
 		popup_shadow_draw(h, b, menu_window_clip_px(h, scale_x, scale_y), scale_x, scale_y, .Tooltip) // #310
-		clip := sdl.Rect{
+		clip := host_clip_rect(h, sdl.Rect{
 			x = c.int(math.floor(box.x)), y = c.int(math.floor(box.y)),
 			w = c.int(math.ceil(box.w)), h = c.int(math.ceil(box.h)),
+		})
+		if clip.w <= 0 || clip.h <= 0 {
+			continue
 		}
 		sdl.SetRenderClipRect(r, &clip)
 		// #313: a popup surface paints the tooltip in the chrome text and
@@ -354,6 +357,6 @@ tooltip_draw :: proc(h: ^Host, scale_x, scale_y: f32) {
 			sdl.SetRenderDrawColor(r, border_col.r, border_col.g, border_col.b, border_col.a)
 			sdl.RenderRect(r, &box)
 		}
-		sdl.SetRenderClipRect(r, nil)
+		host_reset_clip(h)
 	}
 }

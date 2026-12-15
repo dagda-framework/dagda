@@ -1038,7 +1038,7 @@ keytips_draw :: proc(h: ^Host, scale_x, scale_y: f32) {
 	r := h.renderer
 	win_clip := menu_window_clip_px(h, scale_x, scale_y)
 	sdl.SetRenderClipRect(r, &win_clip)
-	defer sdl.SetRenderClipRect(r, nil)
+	defer host_reset_clip(h)
 
 	ch := host_chrome(h)
 	badge_font_px :: f32(12)

@@ -526,7 +526,7 @@ draw_surface_fill :: proc(
 	// Partial alpha, from the content or from edge coverage, is composited
 	// with the exact readback blend; the cache entry keeps the pixels then.
 	// Coverage depends only on fields already in the key.
-	on_window := sdl.GetRenderTarget(r) == nil
+	on_window := host_is_main_target(h)
 	exact_blend := on_window && (surface_has_translucent(surf.color, grad, has_grad, bev, has_bev, opacity) ||
 		surface_image_translucent(img, surf, grad, has_grad))
 	if entry, cached := &h.surface_cache.entries[key]; cached && entry.edge_count > 0 {

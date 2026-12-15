@@ -47,9 +47,14 @@ Perf_Frame :: struct {
 	total_us:      u64,
 	element_count: int,
 	paint_only:    bool,
-	changed_total: int,
-	changed_count: int,
-	changed:       [PERF_MAX_CHANGED_PER_FRAME]Perf_Changed_Element,
+	changed_total:    int,
+	changed_count:    int,
+	changed:          [PERF_MAX_CHANGED_PER_FRAME]Perf_Changed_Element,
+	damage_full:      bool,
+	dirty_tiles:      int,
+	total_tiles:      int,
+	repainted_pixels: i64,
+	total_pixels:     i64,
 }
 
 @(private = "package")
@@ -253,6 +258,11 @@ perf_finish_present :: proc(h: ^Host, draw_ns: u64, present_ns: u64) {
 	dst.draw_us = draw_ns / 1000
 	dst.present_us = present_ns / 1000
 	dst.total_us = dst.build_us + dst.layout_us + dst.resolve_us + dst.draw_us + dst.present_us
+	dst.damage_full = h.damage.last.full_repaint
+	dst.dirty_tiles = h.damage.last.dirty_tiles
+	dst.total_tiles = h.damage.last.total_tiles
+	dst.repainted_pixels = h.damage.last.repainted_pixels
+	dst.total_pixels = h.damage.last.total_pixels
 	p.total_frames += 1
 }
 
@@ -296,7 +306,15 @@ perf_write_frame_json :: proc(b: ^strings.Builder, pf: ^Perf_Frame) {
 		driver.write_json_string(b, perf_reason_name(c.reason))
 		strings.write_byte(b, '}')
 	}
-	strings.write_string(b, "]}")
+	fmt.sbprintf(
+		b,
+		`],"damage_full":%v,"dirty_tiles":%d,"total_tiles":%d,"repainted_pixels":%d,"total_pixels":%d}}`,
+		pf.damage_full,
+		pf.dirty_tiles,
+		pf.total_tiles,
+		pf.repainted_pixels,
+		pf.total_pixels,
+	)
 }
 
 // --- Driver op: {"op":"perf"} (.Read, Scope.Trace) ---

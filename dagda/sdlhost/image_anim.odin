@@ -133,6 +133,8 @@ image_anim_bind_frame :: proc(item: ^Cached_Image, idx: int, renderer: ^sdl.Rend
 		return
 	}
 	item.anim.frame_index = idx
+	// Invalidate dirty-region tiles that show this image (#363).
+	item.frame_revision += 1
 	f := &item.anim.frames[idx]
 	item.pixels = f.pixels
 	item.mips = f.mips
