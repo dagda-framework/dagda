@@ -135,7 +135,7 @@ machines:
 | Level | macOS | Windows | Who runs it |
 | --- | --- | --- | --- |
 | Unsigned / ad hoc | Always signed ad hoc (`codesign -s -`), which Apple Silicon requires in order to run at all. Gatekeeper blocks it on a machine that downloaded it. | Unsigned. SmartScreen warns. | Default; CI |
-| Test identity | A throwaway self-signed certificate ([`macos_test_identity.sh`](../tests/packaging/macos_test_identity.sh)), with hardened runtime. Gatekeeper still blocks it. | A throwaway self-signed certificate ([`windows_test_certificate.ps1`](../tests/packaging/windows_test_certificate.ps1)), via signtool and Inno Setup's SignTool. Windows reports it untrusted. | CI only, to exercise the signing code path |
+| Test identity | A throwaway self-signed certificate ([`macos_test_identity.sh`](../tests/packaging/macos_test_identity.sh)), with hardened runtime and library validation turned off ([below](#library-validation-and-the-team-id)). Gatekeeper still blocks it. | A throwaway self-signed certificate ([`windows_test_certificate.ps1`](../tests/packaging/windows_test_certificate.ps1)), via signtool and Inno Setup's SignTool. Windows reports it untrusted. | CI only, to exercise the signing code path |
 | Publisher | Developer ID Application certificate + Apple notarization + stapled ticket | The publisher's code signing certificate, with an RFC 3161 timestamp | The publisher, opt-in |
 
 The packager never prints a credential. Every value below is read from the
@@ -162,6 +162,44 @@ the hardened runtime and a secure timestamp. `--notarize` then submits the
 ticket to the `.dmg` and the `.app`. Check the result with
 `spctl --assess --type execute -vv "<Name>.app"`, which must say
 `accepted, source=Notarized Developer ID`.
+
+### Library validation and the Team ID
+
+With the hardened runtime, macOS applies *library validation*: a process
+may map only code signed by Apple or with the same Team ID as its own
+executable. The Team ID comes from the signing certificate, and `codesign`
+takes it only from a certificate Apple issued.
+
+- **Developer ID (publisher).** The certificate carries the publisher's
+  Team ID (the `TEAMID1234` in `Developer ID Application: Example Ltd
+  (TEAMID1234)`). The packager signs every bundled dylib and then the app
+  with that one identity, so the executable and each dylib in
+  `Contents/Frameworks` have the same Team ID and library validation lets
+  them load. A publisher build therefore needs no entitlement for this, and
+  the packager adds none. `codesign -dvv "<Name>.app"` and
+  `codesign -dvv "<Name>.app/Contents/Frameworks/libSDL3.0.dylib"` show the
+  same `TeamIdentifier=` line; check that as part of the release evidence.
+- **Ad hoc (the default).** No hardened runtime, so no library validation;
+  the bundled dylibs load.
+- **Test identity (CI only).** The self-signed certificate has no Team ID
+  (`TeamIdentifier=not set`); a self-signed certificate cannot have one,
+  even with an `OU` field, because `codesign` ignores it outside Apple's
+  chain. On macOS 26 library validation then refuses the app's own
+  dylibs: `mapping process and mapped file (non-platform) have different
+  Team IDs` (issue #378; macOS 15 still loaded them). So CI signs the test build,
+  and only it, with
+  [`macos-test-identity.entitlements`](../tests/packaging/macos-test-identity.entitlements),
+  which holds just `com.apple.security.cs.disable-library-validation`.
+  `macos_clean_host.sh` asserts the test build has it and the ad hoc build
+  does not, and the packager unit tests assert the packager never adds it
+  and that no other CI build passes it.
+
+What CI cannot confirm without a real Developer ID certificate is the
+loading of a Developer ID build on macOS 26 itself; the reasoning above is
+the documented rule, and the `TeamIdentifier` check above is how a
+publisher confirms it on their own build. Do not pass the test
+entitlements file to a publisher build: turning library validation off
+lets any code signed by anyone be loaded into the app.
 
 **Windows, publisher signing:** either a certificate in the Windows
 certificate store, by thumbprint:
@@ -209,8 +247,9 @@ left as they are.
 ## 5. What CI proves
 
 [`.github/workflows/packaging.yml`](../.github/workflows/packaging.yml)
-packages the counter on each OS. A **separate job on a fresh runner** then
-installs the uploaded artifacts and drives the installed app from a
+packages the counter on each OS. A **separate job on a fresh runner** (on
+the self-hosted Mac, a separate job on the same machine, isolated from its
+developer libraries as described below) then installs the uploaded artifacts and drives the installed app from a
 separately built `dagda-client` with
 [`packaged_counter_smoke.py`](../tests/packaging/packaged_counter_smoke.py).
 That smoke:
@@ -232,7 +271,7 @@ That smoke:
 | --- | --- | --- |
 | package-linux | Ubuntu runner (has system SDL3) | packager unit tests; the AppImage run through FUSE still loads the bundled SDL3/FreeType rather than the system's |
 | clean-linux | stock `ubuntu:<runner release>` containers, proven free of SDL3, FreeType, ALSA, PulseAudio, X11, Wayland, xkbcommon, fonts and compilers | AppImage (no-FUSE extract-and-run mode); `install.sh` into `~/.local`; `ldd` resolves into the bundle; then, with only shared-mime-info/desktop-file-utils/gio added: desktop entry validates, `.dcounter` resolves to `application/x-dagda-counter` with the app as handler, reinstall replaces in place, uninstall leaves nothing |
-| package-macos / clean-macos | macOS 15 runners; the clean one launches the app under `sandbox-exec` with reads of Homebrew, `/usr/local`, Xcode and `/Library/Developer` denied (nothing on the host is changed; safe to run on a personal Mac, where it installs into a temp folder instead of `/Applications`) | `.dmg` mounts and installs to `/Applications` (hosted runner only, refused if already present); `codesign --verify --deep --strict`; ad hoc vs. test-certificate leaf; LaunchServices registers the UTI; Gatekeeper **rejects** both (expected); nothing mapped from Homebrew, `/usr/local`, Xcode or `/Library/Developer` |
+| package-macos / clean-macos | the self-hosted macOS 26 runner when it is enabled for the run, otherwise macOS 15 runners; the clean one launches the app under `sandbox-exec` with reads of Homebrew, `/usr/local`, Xcode and `/Library/Developer` denied (nothing on the host is changed; safe to run on a personal Mac, where it installs into a temp folder instead of `/Applications`) | `.dmg` mounts and installs to `/Applications` (hosted runner only, refused if already present); `codesign --verify --deep --strict`; ad hoc vs. test-certificate leaf; hardened runtime, no Team ID and `disable-library-validation` on the test build only; LaunchServices registers the UTI; Gatekeeper **rejects** both (expected); nothing mapped from Homebrew, `/usr/local`, Xcode or `/Library/Developer` |
 | package-windows / clean-windows | Windows Server 2025 runners; the clean one has no vcpkg packages and no SDL3/FreeType on PATH | unsigned zip in a path with spaces passes `check-windows` and runs; test-signed installer installs per user into a path with spaces; signer of exe, DLLs, installer and uninstaller is the test certificate (reported untrusted, expected), VC runtime keeps Microsoft's valid signature; `.dcounter` association and Start menu entry; upgrade 0.5.0 → 0.5.1 keeps an unrelated `user-sentinel.dll` and removes only a file the previous version owned; uninstall removes app, association and entry and keeps the sentinel |
 
 **Not proven by CI, needs publisher evidence:**

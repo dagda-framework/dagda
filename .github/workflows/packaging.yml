@@ -151,10 +151,15 @@ jobs:
       - name: Create a throwaway test signing identity (not a publisher credential)
         run: bash tests/packaging/macos_test_identity.sh "$RUNNER_TEMP/test-identity"
 
-      - name: Package, signed with the test identity (hardened runtime, no timestamp)
+      # The test identity has no Team ID, so macOS 26 library validation
+      # would refuse the app's own bundled dylibs (#378). Only this test
+      # build turns library validation off; ad hoc and publisher builds
+      # never get the entitlement (clean-macos checks both).
+      - name: Package, signed with the test identity (hardened runtime, no timestamp, library validation off)
         run: |
           /usr/bin/python3 scripts/dagda-package.py macos --manifest examples/counter/package.json \
-            --binary build/counter --out dist/macos-test-signed --no-timestamp
+            --binary build/counter --out dist/macos-test-signed --no-timestamp \
+            --entitlements tests/packaging/macos-test-identity.entitlements
           cp "$RUNNER_TEMP/test-identity/test-signing.pem" dist/macos-test-signed/
 
       # A self-hosted runner keeps its user keychain search list between jobs,
@@ -178,10 +183,7 @@ jobs:
   clean-macos:
     name: Clean macOS install and run
     needs: package-macos
-    # The test-signed run fails on macOS 26: a hardened-runtime app signed
-    # by an identity with no Team ID may not load its own bundled libraries
-    # there (#378). Keep this short job on macos-15 until that is settled.
-    runs-on: macos-15
+    runs-on: ${{ vars.DAGDA_MAC_RUNNER == 'on' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","macOS","dagda-mac"]') || 'macos-15' }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4

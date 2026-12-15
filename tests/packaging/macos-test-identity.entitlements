@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  CI test identity only (tests/packaging/macos_test_identity.sh), #378.
+  The self-signed test certificate gives the app no Team ID. Under the
+  hardened runtime, macOS 26 library validation then refuses to map the
+  app's own bundled dylibs ("mapping process and mapped file (non-platform)
+  have different Team IDs"). This entitlement turns library validation off
+  for the test build only. Never pass it for ad hoc, publisher or Developer
+  ID builds: a Developer ID certificate carries a Team ID, so its app and
+  its bundled dylibs match and library validation passes (docs/packaging.md).
+-->
+<plist version="1.0">
+<dict>
+	<key>com.apple.security.cs.disable-library-validation</key>
+	<true/>
+</dict>
+</plist>
