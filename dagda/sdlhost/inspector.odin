@@ -460,7 +460,7 @@ inspector_draw :: proc(h: ^Host, scale_x, scale_y: f32) {
 		_ = sdl.GetRenderDrawBlendMode(r, &old_blend)
 		sdl.SetRenderDrawBlendMode(r, sdl.BLENDMODE_BLEND)
 		defer sdl.SetRenderDrawBlendMode(r, old_blend)
-		sdl.SetRenderClipRect(r, nil)
+		host_reset_clip(h)
 
 		target_rect: Maybe(dagda.Rect)
 		outline :: proc(r: ^sdl.Renderer, rect: dagda.Rect, col: sdl.Color, fill: Maybe(sdl.Color), sx, sy: f32) {
@@ -538,7 +538,7 @@ inspector_draw :: proc(h: ^Host, scale_x, scale_y: f32) {
 		sdl.RenderFillRect(r, &box)
 		sdl.SetRenderDrawColor(r, INSPECTOR_PANEL_BORDER.r, INSPECTOR_PANEL_BORDER.g, INSPECTOR_PANEL_BORDER.b, INSPECTOR_PANEL_BORDER.a)
 		sdl.RenderRect(r, &box)
-		sdl.SetRenderClipRect(r, &clip)
+		host_set_clip(h, clip)
 		y := pos.y + INSPECTOR_PAD
 		for l in lines {
 			x := pos.x + INSPECTOR_PAD
@@ -546,7 +546,7 @@ inspector_draw :: proc(h: ^Host, scale_x, scale_y: f32) {
 			_ = font_draw_text(&h.font, r, l.value, x + INSPECTOR_KEY_W, y, INSPECTOR_FONT_PX, INSPECTOR_VALUE_COLOR, scale_x, scale_y)
 			y += INSPECTOR_LINE_H
 		}
-		sdl.SetRenderClipRect(r, nil)
+		host_reset_clip(h)
 	}
 }
 

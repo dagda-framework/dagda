@@ -2,6 +2,7 @@
 package sdlhost
 
 import "dagda:dagda"
+import "core:c"
 import "core:unicode"
 import sdl "vendor:sdl3"
 
@@ -13,13 +14,21 @@ paint_intersects :: proc(b: sdl.FRect, clip: sdl.Rect) -> bool {
 // Include the largest loaded face's ink box and baseline metrics. Font loading does
 // this once, independent of the number of rows or distinct text strings.
 font_note_ink_extent :: proc(font: ^Font, face: FT_Face) {
+	ext := face_ink_extent_em(face)
+	font.ink_extent_em.x = max(font.ink_extent_em.x, ext.x)
+	font.ink_extent_em.y = max(font.ink_extent_em.y, ext.y)
+}
+
+// One face's ink box and baseline metrics, in em.
+face_ink_extent_em :: proc(face: FT_Face) -> (ext: dagda.Point) {
+	if face == nil { return }
 	if face.units_per_EM == 0 {
 		// Bitmap-only fonts supply their dimensions in strike pixels.
 		for strike in ([^]FT_Bitmap_Size)(face.available_sizes)[:face.num_fixed_sizes] {
 			if strike.y_ppem <= 0 { continue }
 			em := f32(strike.y_ppem) / 64
-			font.ink_extent_em.x = max(font.ink_extent_em.x, f32(strike.width)/em)
-			font.ink_extent_em.y = max(font.ink_extent_em.y, 1 + f32(strike.height)/em)
+			ext.x = max(ext.x, f32(strike.width)/em)
+			ext.y = max(ext.y, 1 + f32(strike.height)/em)
 		}
 		return
 	}
@@ -28,40 +37,61 @@ font_note_ink_extent :: proc(font: ^Font, face: FT_Face) {
 	x := max(abs(f32(box.xMin)), abs(f32(box.xMax)))
 	y := max(abs(f32(box.yMin)), abs(f32(box.yMax)))
 	metrics := max(abs(f32(face.ascender)), abs(f32(face.descender)))
-	font.ink_extent_em.x = max(font.ink_extent_em.x, x/upem)
-	font.ink_extent_em.y = max(font.ink_extent_em.y, (metrics+y)/upem)
+	return {x/upem, (metrics+y)/upem}
+}
+
+// font_text_ink_extent bounds the ink of text drawn in the UI font's regular
+// style (Run_Face{}, as unstyled labels and buttons draw). A fallback face
+// with a huge bounding box (a wide Arabic ligature, say) must not pad every
+// ASCII label, so when the primary face alone draws every glyph the result
+// is the primary face's extent. Otherwise it is the extent over every
+// loaded face, which also covers the primary face's .notdef box.
+//
+// The primary face alone draws the text when every code point is in its cmap
+// and none can start or join an emoji cluster. Then the shaper builds its
+// context without fallbacks (line_needs_fallback in shape.odin), no cluster
+// takes the colour face (emoji_collect_cluster), and the unshaped path
+// resolves every code point to the primary face (font_resolve_glyph_face).
+font_text_ink_extent :: proc(font: ^Font, text: string) -> dagda.Point {
+	if font.face == nil || font.primary_ink_em == {} { return font.ink_extent_em }
+	for ch in text {
+		if !font_primary_draws(font, ch) { return font.ink_extent_em }
+	}
+	return font.primary_ink_em
+}
+
+// text_marks reports whether text has combining marks, and whether any
+// stack on another mark.
+text_marks :: proc(text: string) -> (has_mark, stacked: bool) {
+	previous_mark := false
+	for ch in text {
+		mark := ch >= 0x300 && (unicode.is_nonspacing_mark(ch) || unicode.is_spacing_mark(ch) || unicode.is_enclosing_mark(ch))
+		if mark && previous_mark { return true, true }
+		has_mark = has_mark || mark
+		previous_mark = mark
+	}
+	return
+}
+
+@(private = "file")
+font_primary_draws :: proc(font: ^Font, ch: rune) -> bool {
+	switch ch {
+	case 0x200D, 0x20E3, 0xFE0F: return false // joins or selects an emoji
+	}
+	if emoji_presentation(ch) || unicode.is_emoji_modifier(ch) { return false }
+	return FT_Get_Char_Index(font.face, c.ulong(ch)) != 0
 }
 
 // The advance can overflow a legacy element. Test the vertical ink band
 // first, then use the painter's actual alignment and width for side clips.
 text_band_visible :: proc(h: ^Host, el: dagda.Resolved_Element, b: dagda.Rect, px, sx, sy: f32, clip: sdl.Rect) -> bool {
 	font := &h.font
-	pad_y := max(font.ink_extent_em.y, 1)*px*sy + 2
-	top, bottom := b.y*sy-pad_y, (b.y+b.height)*sy+pad_y
-	if top >= f32(clip.y+clip.h) || bottom <= f32(clip.y) {
-		// A single attached mark can extend another ink box above or below
-		// its base. Only stacked marks can accumulate further GPOS offsets.
-		previous_mark, stacked, has_mark := false, false, false
-		for ch in el.text {
-			mark := ch >= 0x300 && (unicode.is_nonspacing_mark(ch) || unicode.is_spacing_mark(ch) || unicode.is_enclosing_mark(ch))
-			if mark && previous_mark { stacked = true; break }
-			has_mark = has_mark || mark
-			previous_mark = mark
-		}
-		if !has_mark { return false }
-		if !stacked && (top-pad_y >= f32(clip.y+clip.h) || bottom+pad_y <= f32(clip.y)) { return false }
-		line := shape_line(font, el.text, px, {})
-		if line == nil { return false }
-		visible := false
-		for glyph in line.glyphs {
-			if top-glyph.y*sy < f32(clip.y+clip.h) && bottom-glyph.y*sy > f32(clip.y) {
-				visible = true
-				break
-			}
-		}
-		if !visible { return false }
-	}
-	pad_x := max(font.ink_extent_em.x, 1)*px*sx + 2
+	// Every loaded face's extent bounds any string's, so rows outside that
+	// band skip the per-string face lookup.
+	if !text_rows_visible(font, el.text, b, max(font.ink_extent_em.y, 1)*px*sy + 2, px, sy, clip) { return false }
+	ext := font_text_ink_extent(font, el.text)
+	if ext.y < font.ink_extent_em.y && !text_rows_visible(font, el.text, b, max(ext.y, 1)*px*sy + 2, px, sy, clip) { return false }
+	pad_x := max(ext.x, 1)*px*sx + 2
 	if b.x*sx-pad_x < f32(clip.x+clip.w) && (b.x+b.width)*sx+pad_x > f32(clip.x) { return true }
 	if el.kind == .Button {
 		layout := button_text_layout(h, el, b, frame_text_scale(h.frame, el.zoomed))
@@ -71,6 +101,25 @@ text_band_visible :: proc(h: ^Host, el: dagda.Resolved_Element, b: dagda.Rect, p
 	width := font_measure_width(font, el.text, px)
 	x := label_single_line_x(b, width, {}, 0, false)
 	return text_advance_visible(font, el.text, px, x, width, sx, pad_x, clip)
+}
+
+// text_rows_visible reports whether text whose faces' ink reaches pad_y
+// past the box can touch the clip's rows.
+@(private = "file")
+text_rows_visible :: proc(font: ^Font, text: string, b: dagda.Rect, pad_y, px, sy: f32, clip: sdl.Rect) -> bool {
+	top, bottom := b.y*sy-pad_y, (b.y+b.height)*sy+pad_y
+	if top < f32(clip.y+clip.h) && bottom > f32(clip.y) { return true }
+	// A single attached mark can extend another ink box above or below
+	// its base. Only stacked marks can accumulate further GPOS offsets.
+	has_mark, stacked := text_marks(text)
+	if !has_mark { return false }
+	if !stacked && (top-pad_y >= f32(clip.y+clip.h) || bottom+pad_y <= f32(clip.y)) { return false }
+	line := shape_line(font, text, px, {})
+	if line == nil { return false }
+	for glyph in line.glyphs {
+		if top-glyph.y*sy < f32(clip.y+clip.h) && bottom-glyph.y*sy > f32(clip.y) { return true }
+	}
+	return false
 }
 
 text_advance_visible :: proc(font: ^Font, text: string, px, x, width, sx, pad: f32, clip: sdl.Rect) -> bool {
@@ -152,7 +201,7 @@ prepare_element_paint :: proc(h: ^Host, el: dagda.Resolved_Element, index: int, 
 		clip = intersect_sdl_rect(clip, canvas_clip_rect(scale_frect({cr.x,cr.y,cr.width,cr.height},sx,sy)))
 	}
 	if h.popover.has_tail && index >= h.popover.tail_start && index < h.popover.tail_end {
-		_ = sdl.SetRenderClipRect(h.renderer, &clip)
+		host_set_clip(h, clip)
 		if !popover_draw_prelude(h, index, sx, sy) { return false }
 		if sdl.RenderClipEnabled(h.renderer) {
 			panel: sdl.Rect
@@ -163,9 +212,9 @@ prepare_element_paint :: proc(h: ^Host, el: dagda.Resolved_Element, index: int, 
 	}
 	if !element_paint_visible(h,el,bounds,sx,sy,clip) { return false }
 	if el.has_clip || h.frame.has_zoom || (h.frame.has_canvas && len(h.frame.scroll_containers) > 0) {
-		_ = sdl.SetRenderClipRect(h.renderer, &clip)
+		host_set_clip(h, clip)
 	} else if len(h.frame.scroll_containers) > 0 {
-		_ = sdl.SetRenderClipRect(h.renderer, nil)
+		host_reset_clip(h)
 	}
 	return true
 }

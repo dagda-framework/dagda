@@ -86,6 +86,9 @@ Cached_Image :: struct {
 	// Both are nil for static raster images.
 	anim:       ^Image_Anim,
 	svg:        ^Image_Svg,
+	// #363: bumped whenever an animated frame or SVG raster changes, so
+	// dirty-region tile hashes invalidate every tile showing this image.
+	frame_revision: u64,
 }
 
 // image_item_ready reports an entry that can be painted: a texture, or the

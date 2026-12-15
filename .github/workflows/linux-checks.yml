@@ -115,6 +115,8 @@ jobs:
           DAGDA_UCD_DIR="$ucd" ./scripts/odin.sh test tests/bidi-conformance -collection:dagda=.
 
       - name: Compare the dense text list on software and OpenGL (#345)
+        env:
+          DAGDA_DAMAGE_CHECK: "1"
         run: |
           export XDG_RUNTIME_DIR="$(mktemp -d)"
           export WAYLAND_DISPLAY=dagda-atlas DAGDA_GPU_VIDEO=wayland
@@ -125,7 +127,29 @@ jobs:
           python3 examples/glyph-atlas/tests/e2e_glyph_atlas.py
           SDL_VIDEODRIVER=wayland DAGDA_GPU_RENDERER=opengl ./scripts/odin.sh test dagda/sdlhost -collection:dagda=. -define:ODIN_TEST_NAMES=sdlhost.test_tinted_overlapping_quads
 
+      - name: Verify dirty-region partial repaints and DAGDA_DAMAGE_CHECK (#363)
+        env:
+          SDL_VIDEODRIVER: dummy
+          SDL_AUDIODRIVER: dummy
+          DAGDA_DAMAGE_CHECK: "1"
+        run: |
+          python3 examples/dirty-regions/tests/e2e_dirty_regions.py
+          python3 examples/counter/tests/acceptance_test.py
+          python3 examples/popovers/tests/e2e_popovers.py
+          python3 examples/surfaces/tests/e2e_surfaces.py
+          python3 examples/shadows/tests/e2e_shadows.py
+          python3 examples/chrome-surfaces/tests/e2e_chrome_surfaces.py
+          python3 examples/animated-panel/tests/e2e_animated_panel.py
+          python3 examples/spring-switch/tests/e2e_spring_switch.py
+          python3 examples/inline-links/tests/e2e_inline_links.py
+          python3 examples/label-selection/tests/e2e_label_selection.py
+          python3 examples/masked-fields/tests/e2e_masked_fields.py
+          python3 examples/multiwindow/tests/e2e_multiwindow.py
+          python3 tests/scripts/run_scripts.py --only counter,menu-bar,box-edit,file-shortcuts,paragraph-interleaving,paragraph-inspector,stable-ids build/scripts-damage-check
+
       - name: Check colour emoji editing and software/OpenGL pixels at 1x and 2x
+        env:
+          DAGDA_DAMAGE_CHECK: "1"
         run: python3 examples/colour-emoji/tests/e2e_colour_emoji.py
 
       - name: Run the shaped text acceptance test on both headless backends
@@ -1191,7 +1215,14 @@ jobs:
         env:
           SDL_VIDEODRIVER: dummy
           SDL_AUDIODRIVER: dummy
+          DAGDA_DAMAGE_CHECK: "1"
         run: python3 tests/scripts/run_scripts.py --only counter,menu-bar,box-edit,file-shortcuts,paragraph-interleaving,paragraph-inspector,stable-ids build/scripts-macos
+
+      - name: Verify dirty-region partial repaints on macOS (#363)
+        env:
+          SDL_AUDIODRIVER: dummy
+          DAGDA_DAMAGE_CHECK: "1"
+        run: python3 examples/dirty-regions/tests/e2e_dirty_regions.py
 
       - name: Run the macOS shortcuts process check
         run: python3 examples/shared-text/tests/macos_shortcuts_test.py

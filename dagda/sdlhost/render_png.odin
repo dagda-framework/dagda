@@ -123,6 +123,7 @@ render_png :: proc(
 		rotations = tables.rotations,
 		scroll_containers = tables.scroll_containers,
 		wrap_text_targets = tables.wrap_text_targets,
+		disable_dirty_regions = true,
 	}
 	deterministic := appearance_is_headless_driver(string(sdl.GetCurrentVideoDriver()))
 	if !font_init_ex(&h.font, appearance_use_system_fonts(deterministic)) {

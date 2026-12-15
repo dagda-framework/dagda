@@ -423,6 +423,8 @@ image_async_drain :: proc(h: ^Host) -> (changed: bool) {
 			if !res.ok || len(res.svg_pixels) == 0 {
 				continue
 			}
+			// A new raster can change what a clean tile shows (#363).
+			entry.frame_revision += 1
 			dup := false
 			for &r in svg.rasters {
 				if r.key == res.svg_key {

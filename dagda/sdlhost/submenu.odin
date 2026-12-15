@@ -591,7 +591,11 @@ menu_walk_next :: proc(h: ^Host, w: ^Menu_Walk) -> (out: Menu_Walk_Item, ok: boo
 
 // menu_draw_submenu_arrow paints a right-pointing chevron at the trailing
 // edge of a row that opens a submenu.
-menu_draw_submenu_arrow :: proc(r: ^sdl.Renderer, row: dagda.Rect, color: sdl.Color, scale_x, scale_y: f32, pad_x := MENU_ITEM_PAD_X, arrow_w := MENU_SUBMENU_ARROW_W, arrow_h := MENU_SUBMENU_ARROW_H) {
+menu_draw_submenu_arrow :: proc(h: ^Host, row: dagda.Rect, color: sdl.Color, scale_x, scale_y: f32, pad_x := MENU_ITEM_PAD_X, arrow_w := MENU_SUBMENU_ARROW_W, arrow_h := MENU_SUBMENU_ARROW_H) {
+	if h == nil || h.renderer == nil {
+		return
+	}
+	r := h.renderer
 	x0 := row.x + row.width - pad_x - arrow_w
 	cy := row.y + row.height * 0.5
 	pts := [3][2]f32{
@@ -604,7 +608,7 @@ menu_draw_submenu_arrow :: proc(r: ^sdl.Renderer, row: dagda.Rect, color: sdl.Co
 	for k in 0 ..< thick {
 		for seg in 0 ..< 2 {
 			a, b := pts[seg], pts[seg + 1]
-			_ = sdl.RenderLine(r, a[0] * scale_x + f32(k), a[1] * scale_y, b[0] * scale_x + f32(k), b[1] * scale_y)
+			_ = host_render_line(h, a[0] * scale_x + f32(k), a[1] * scale_y, b[0] * scale_x + f32(k), b[1] * scale_y)
 		}
 	}
 }

@@ -522,7 +522,7 @@ draw_gradient_fill :: proc(
 
 	h.gradient_cache.tick += 1
 	dst := sdl.FRect{f32(draw_clip.x), f32(draw_clip.y), f32(draw_clip.w), f32(draw_clip.h)}
-	exact_blend := sdl.GetRenderTarget(r) == nil && gradient_has_translucent(grad, opacity)
+	exact_blend := host_is_main_target(h) && gradient_has_translucent(grad, opacity)
 	if entry, cached := &h.gradient_cache.entries[key]; cached {
 		entry.last_use = h.gradient_cache.tick
 		if exact_blend && len(entry.sw_pixels) == cw * ch * 4 {

@@ -282,7 +282,10 @@ Font :: struct {
 	// faces change (font_clear_metrics) and freed on font_destroy.
 	measure_cache:   Text_Measure_Cache,
 	atlas: Glyph_Atlas,
+	// Ink bounds in em (paint_cull.odin): ink_extent_em over every face ever
+	// loaded, primary_ink_em for the current primary face alone.
 	ink_extent_em: dagda.Point,
+	primary_ink_em: dagda.Point,
 	advances: map[Glyph_Key]f32,
 }
 
@@ -524,6 +527,7 @@ font_load_face :: proc(font: ^Font, path: string, face_index: c.long = 0, face_h
 	font.allocator = owner
 	font.face, font.font_path, font.loaded = candidate.face, candidate.path, true
 	font_note_ink_extent(font, candidate.face)
+	font.primary_ink_em = face_ink_extent_em(candidate.face)
 	font_load_styled_siblings(font, candidate.path)
 	return true
 }

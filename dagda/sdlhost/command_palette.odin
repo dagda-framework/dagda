@@ -1120,7 +1120,7 @@ palette_draw :: proc(h: ^Host, scale_x, scale_y: f32) {
 	clip.w = max(min(i32(math.ceil(panel_px.x + panel_px.w)), win_clip.x + win_clip.w) - clip.x, 0)
 	clip.h = max(min(i32(math.ceil(panel_px.y + panel_px.h)), win_clip.y + win_clip.h) - clip.y, 0)
 	sdl.SetRenderClipRect(r, &clip)
-	defer sdl.SetRenderClipRect(r, nil)
+	defer host_reset_clip(h)
 	fill :: proc(r: ^sdl.Renderer, rect: dagda.Rect, c: sdl.Color, sx, sy: f32) {
 		px := scale_frect({rect.x, rect.y, rect.width, rect.height}, sx, sy)
 		sdl.SetRenderDrawColor(r, c.r, c.g, c.b, c.a)

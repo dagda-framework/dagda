@@ -916,6 +916,8 @@ sdl_event_window_id :: proc(ev: ^sdl.Event) -> sdl.WindowID {
 		return ev.pinch.windowID
 	case .DROP_BEGIN, .DROP_POSITION, .DROP_FILE, .DROP_TEXT, .DROP_COMPLETE:
 		return ev.drop.windowID
+	case .RENDER_TARGETS_RESET, .RENDER_DEVICE_RESET, .RENDER_DEVICE_LOST:
+		return ev.render.windowID
 	}
 	return 0
 }
@@ -1123,6 +1125,22 @@ multi_dispatch_sdl_event :: proc(session: ^Window_Session, ev: ^sdl.Event) {
 			}
 			callback_host = prev_cb
 			active_dispatch_window_id = prev_wid
+		}
+		return
+	}
+
+	// 2c. Broadcast render reset events with windowID == 0 to all live windows.
+	if (ev.type == .RENDER_TARGETS_RESET || ev.type == .RENDER_DEVICE_RESET || ev.type == .RENDER_DEVICE_LOST) && ev.render.windowID == 0 {
+		for slot in session.windows {
+			if slot.closing {
+				continue
+			}
+			if ev.type == .RENDER_TARGETS_RESET {
+				damage_invalidate_all(&slot.host.damage)
+			} else {
+				damage_reset_target(&slot.host.damage)
+			}
+			slot.host.needs_redraw = true
 		}
 		return
 	}

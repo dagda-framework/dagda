@@ -745,7 +745,7 @@ popover_draw_prelude :: proc(h: ^Host, index: int, scale_x, scale_y: f32) -> boo
 		sdl.SetRenderClipRect(r, &clip)
 		return true
 	}
-	sdl.SetRenderClipRect(r, nil)
+	host_reset_clip(h)
 	popup_shadow_draw(h, e.bounds, win_clip, scale_x, scale_y, .Popover)
 	sdl.SetRenderClipRect(r, &clip)
 	ch := host_chrome(h)
