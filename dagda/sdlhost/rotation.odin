@@ -48,7 +48,7 @@ host_resolve_rotations :: proc(h: ^Host) -> bool {
 // degrees about dst's centre using SDL_RenderGeometry, matching the exact
 // rotation pipeline used for shapes across software and GPU SDL3 renderers.
 @(private = "package")
-render_texture_rotated_quad :: proc(r: ^sdl.Renderer, tex: ^sdl.Texture, dst: sdl.FRect, angle: f32, opacity: f32 = 1) -> bool {
+render_texture_rotated_quad :: proc(r: ^sdl.Renderer, tex: ^sdl.Texture, dst: sdl.FRect, angle: f32, opacity: f32 = 1, match_software := false) -> bool {
 	rad := angle * (math.PI / 180.0)
 	cs := math.cos(rad)
 	sn := math.sin(rad)
@@ -64,6 +64,17 @@ render_texture_rotated_quad :: proc(r: ^sdl.Renderer, tex: ^sdl.Texture, dst: sd
 		{position = rot({dst.x + dst.w, dst.y}, center, cs, sn), color = tint, tex_coord = {1, 0}},
 		{position = rot({dst.x + dst.w, dst.y + dst.h}, center, cs, sn), color = tint, tex_coord = {1, 1}},
 		{position = rot({dst.x, dst.y + dst.h}, center, cs, sn), color = tint, tex_coord = {0, 1}},
+	}
+	if match_software {
+		// SDL software truncates triangle corners and indexes the source at
+		// floor(uv * size). Use nearest filtering and bias the low UV edge
+		// by a fraction of a texel to resolve exact integer ties upward.
+		_ = sdl.SetTextureScaleMode(tex, .NEAREST)
+		for &v in verts {
+			v.position = {math.trunc(v.position.x), math.trunc(v.position.y)}
+			v.tex_coord.x += (1-v.tex_coord.x) * 0.0001 / f32(tex.w)
+			v.tex_coord.y += (1-v.tex_coord.y) * 0.0001 / f32(tex.h)
+		}
 	}
 	indices := [6]c.int{0, 1, 2, 0, 2, 3}
 	return sdl.RenderGeometry(r, tex, raw_data(verts[:]), len(verts), raw_data(indices[:]), len(indices))
@@ -88,7 +99,7 @@ draw_rotated_label :: proc(
 	tw := max(c.int(math.ceil(rect_px.w)), 1)
 	th := max(c.int(math.ceil(rect_px.h)), 1)
 	r := h.renderer
-	tex := sdl.CreateTexture(r, .RGBA8888, .TARGET, tw, th)
+	tex := label_render_target(r, tw, th)
 	if tex == nil {
 		return false
 	}
@@ -148,7 +159,7 @@ draw_rotated_label :: proc(
 		sdl.SetRenderClipRect(r, nil)
 	}
 
-	_ = render_texture_rotated_quad(r, tex, rect_px, angle, opacity)
+	_ = render_texture_rotated_quad(r, tex, rect_px, angle, opacity, string(sdl.GetRendererName(r)) == "metal")
 	return true
 }
 
@@ -173,7 +184,7 @@ draw_label_with_opacity :: proc(
 	tw := max(c.int(math.ceil(rect_px.w)), 1)
 	th := max(c.int(math.ceil(rect_px.h)), 1)
 	r := h.renderer
-	tex := sdl.CreateTexture(r, .RGBA8888, .TARGET, tw, th)
+	tex := label_render_target(r, tw, th)
 	if tex == nil {
 		return false
 	}
@@ -239,4 +250,11 @@ draw_label_with_opacity :: proc(
 	_ = sdl.SetTextureAlphaMod(tex, u8(clamp(math.round(opacity * 255), 0, 255)))
 	dst := rect_px
 	return sdl.RenderTexture(r, tex, nil, &dst)
+}
+
+@(private = "package")
+label_render_target :: proc(r: ^sdl.Renderer, width, height: c.int) -> ^sdl.Texture {
+	format := sdl.PixelFormat.RGBA8888
+	if string(sdl.GetRendererName(r)) == "metal" { format = .BGRA32 }
+	return sdl.CreateTexture(r, format, .TARGET, width, height)
 }

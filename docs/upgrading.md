@@ -58,6 +58,43 @@ larger than 64 megapixels can raise or disable the limit via
 
 Build with `./scripts/odin.sh` and run `python3 examples/image-formats/tests/e2e_image_formats.py`.
 
+## v0.18.0: native display density by default
+
+Before v0.18.0, a window requested SDL's high-density backing buffer only
+with `DAGDA_SDL_HIGH_PIXEL_DENSITY=1`. Single- and multi-window apps now
+request it by default. A 360 × 180 window on a 2× display has 720 × 360
+output pixels. Text is rasterized at the backing density. Existing
+`sdlhost.App{}` and `sdlhost.Run_Options{}` literals still compile.
+
+Both `sdlhost.run` and `sdlhost.run_multi` accept the same policy in
+the appended `Run_Options.density` field. The previous literal
+`sdlhost.Run_Options{}` uses `.Default`, which requests native density
+for live windows and 1× for headless output. To request the old window
+mode in code, use `sdlhost.Run_Options{density = .One_X}`. Select
+`.Native` to request display density even for a snapshot.
+
+`DAGDA_SDL_HIGH_PIXEL_DENSITY=0` overrides any of these settings with
+1×. Values `0`, `false`, `no`, and `off` select 1×. Values `1`, `true`,
+`yes`, and `on` select native density. Matching is case-insensitive.
+An empty or unrecognized value emits a warning and uses the app’s policy. The display and
+SDL video driver determine the resulting scale. Inspect and hit-test
+coordinates are logical window points. A live capture uses physical
+pixels. Its JSON and the driver's tree give the conversion in `scale.x`
+and `scale.y`.
+
+At 1×, ordinary text on Metal now uses the SDL software renderer's
+integer blending rules. Antialiased edges can differ from v0.17 Metal
+captures at the same density. At native 2×, glyph masks have twice the
+linear resolution of the old magnified masks.
+
+`dagda verify` explicitly starts its children with SDL's dummy video
+driver and software renderer. That driver supplies one backing pixel per
+window point, including when the app requests native density. The
+report records this fixed environment as `"pixel_density":1`. The
+matrix's text scale changes font size independently. To capture display
+density on a Retina Mac, select Cocoa with `.Native` or the environment
+override. See [capture](capture.md) and the [benchmark](glyph-atlas.md).
+
 ## v0.18.0: inline links, mentions, strikethrough and image runs (#342)
 
 ### What changed

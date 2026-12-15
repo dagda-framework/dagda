@@ -1084,7 +1084,7 @@ write_config :: proc(b: ^strings.Builder, c: Config) {
 	strings.write_int(b, c.width)
 	w(b, `,"height":`)
 	strings.write_int(b, c.height)
-	w(b, `,"text_scale":`)
+	w(b, `,"pixel_density":1,"text_scale":`)
 	w_f32(b, c.text_scale)
 	if len(c.skin) > 0 {
 		w(b, `,"skin":`)
@@ -1325,7 +1325,7 @@ summary_text :: proc(s: ^State, built: bool) -> string {
 			append(&widths, c.width)
 		}
 	}
-	fmt.sbprintf(&b, "  schemes %s; widths %v; text scales %s\n", s.opts.schemes, widths[:], s.opts.text_scales)
+	fmt.sbprintf(&b, "  schemes %s; widths %v; text scales %s; capture density 1x\n", s.opts.schemes, widths[:], s.opts.text_scales)
 	skins := make([dynamic]string)
 	for c in s.configs {
 		if len(c.skin) > 0 && !slice.contains(skins[:], c.skin) {
