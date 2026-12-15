@@ -908,6 +908,17 @@ jobs:
             SDL_VIDEODRIVER="$backend" python3 examples/notifications/tests/e2e_notifications.py
           done
 
+      - name: Run the layout containers acceptance test, GPU parity, and cross-target check (#338)
+        env:
+          SDL_AUDIODRIVER: dummy
+        run: |
+          ./scripts/odin.sh check examples/layout-containers -collection:dagda=. -target:darwin_arm64
+          ./scripts/odin.sh check examples/layout-containers -collection:dagda=. -target:windows_amd64
+          SDL_VIDEODRIVER=offscreen DAGDA_GPU_RENDERER=opengl ./scripts/odin.sh test dagda/sdlhost -collection:dagda=. -define:ODIN_TEST_INLINE=true -define:ODIN_TEST_NAMES=sdlhost.test_layout_containers_gpu_parity
+          for backend in dummy offscreen; do
+            SDL_VIDEODRIVER="$backend" python3 examples/layout-containers/tests/e2e_layout_containers.py
+          done
+
       - name: Run the editing focus restore acceptance test
         env:
           SDL_VIDEODRIVER: dummy
