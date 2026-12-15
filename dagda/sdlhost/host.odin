@@ -100,6 +100,9 @@ action_dispatch_trampoline :: proc(user_data: rawptr, id: dagda.Object_Id, actio
 		if handled, accepted := spell_driver_choose(h, id); handled {
 			return accepted
 		}
+		if handled, accepted := label_sel_menu_driver_choose(h, id); handled {
+			return accepted
+		}
 	}
 	// An item of the shown popover is accepted through App.on_popover (#346).
 	if h != nil && action == .Activate {
@@ -924,6 +927,15 @@ App :: struct {
 	// runs on the host thread, an install-and-relaunch closes the window, and
 	// the "update" and "update-action" driver ops answer. nil: no updates.
 	updater: ^update.Updater,
+	// Optional borrowed list of read-only .Label element IDs whose text can
+	// be selected and copied with the mouse, keyboard, context menu, and
+	// driver (#341). Selection can span adjacent selectable labels in reading
+	// order and joins them with newlines on copy. Editable fields, non-labels,
+	// and curved text paths are ignored. Omitting this (the default) leaves
+	// labels non-selectable with zero per-frame overhead. Keep the backing
+	// array valid until run returns and refresh only from the host-thread
+	// builder. Object ID 0 is valid.
+	selectable_text_targets: []dagda.Object_Id,
 	// Optional (#343, image_async.odin): called on the host thread when an
 	// Image_Source with async = true finishes decoding, just before the
 	// rebuild that paints it. ok is false when it could not be decoded;
@@ -1159,6 +1171,8 @@ Host :: struct {
 	// host_resolve_shadows; button surface shadows follow them (#312).
 	canvas_shadow_count: int,
 	popover:             Popover_State, // the shown popover (popover.odin, #346)
+	selectable_text_targets: [dynamic]dagda.Object_Id, // backs frame.selectable_text_targets (#341)
+	label_sel:               Label_Selection_State,    // read-only label selection (#341)
 }
 
 @(private="package")
@@ -1358,6 +1372,10 @@ host_rebuild_frame :: proc(h: ^Host) -> bool {
 		h.has_focus_restore = false
 		return false
 	}
+	if !host_resolve_selectable_texts(h) {
+		h.has_focus_restore = false
+		return false
+	}
 	menu_submenu_index_rebuild(h)
 	if !host_resolve_dropdowns(h) {
 		h.has_focus_restore = false
@@ -1433,6 +1451,7 @@ host_rebuild_frame :: proc(h: ^Host) -> bool {
 	// overwrite the app's explicit target.
 	host_apply_focus_request(h)
 	host_apply_focus_blur(h)
+	label_sel_reconcile(h)
 	menu_reconcile(h)
 	keytips_reconcile(h)
 	control_popup_reconcile(h)
@@ -1962,6 +1981,20 @@ push_sdl_double_click :: proc(window: ^sdl.Window, x, y: f32) -> bool {
 		return false
 	}
 	return push_sdl_button_clicks(window, x, y, false, sdl.BUTTON_LEFT, 2)
+}
+
+// push_sdl_triple_click injects a native three-click sequence (clicks=1, 2, 3
+// down/up) into SDL3's event queue.
+push_sdl_triple_click :: proc(window: ^sdl.Window, x, y: f32) -> bool {
+	for c in u8(1) ..= 3 {
+		if !push_sdl_button_clicks(window, x, y, true, sdl.BUTTON_LEFT, c) {
+			return false
+		}
+		if !push_sdl_button_clicks(window, x, y, false, sdl.BUTTON_LEFT, c) {
+			return false
+		}
+	}
+	return true
 }
 
 push_sdl_right_click :: proc(window: ^sdl.Window, x, y: f32) -> bool {
@@ -2563,6 +2596,20 @@ poll_control_stdin_lines :: proc(
 					_ = os.flush(os.stdout)
 				}
 			}
+		} else if strings.has_prefix(line, "triple-click ") {
+			rest := line[len("triple-click "):]
+			sp := strings.index_byte(rest, ' ')
+			if sp >= 0 {
+				x, ok_x := strconv.parse_f32(rest[:sp])
+				y, ok_y := strconv.parse_f32(rest[sp + 1:])
+				if ok_x && ok_y && push_sdl_triple_click(h.window, x, y) {
+					fmt.printf("CONTROL_OK triple-click %.2f %.2f\n", x, y)
+					_ = os.flush(os.stdout)
+				} else {
+					fmt.println("CONTROL_ERR invalid triple-click")
+					_ = os.flush(os.stdout)
+				}
+			}
 		} else if strings.has_prefix(line, "right-click ") {
 			rest := line[len("right-click "):]
 			sp := strings.index_byte(rest, ' ')
@@ -3032,6 +3079,7 @@ host_clear_pressed_on_cancel :: proc(h: ^Host) {
 		h.pressed_id = 0
 	}
 	text_edit_drag_end(&h.text_edit)
+	label_sel_drag_end(&h.label_sel)
 	h.needs_redraw = true
 }
 
@@ -3246,6 +3294,12 @@ host_dispatch_key_event :: proc(h: ^Host, ev: ^sdl.Event) -> (needs_rebuild: boo
 			}
 			return
 		}
+		if consumed, rebuild := label_sel_menu_handle_key_event(h, ev); consumed {
+			if rebuild {
+				needs_rebuild = true
+			}
+			return
+		}
 	}
 	if !popup_first && !menu_is_open(&h.menu) {
 		if consumed, rebuild := spell_handle_key_event(h, ev); consumed {
@@ -3318,10 +3372,19 @@ host_dispatch_key_event :: proc(h: ^Host, ev: ^sdl.Event) -> (needs_rebuild: boo
 	if tres.consumed {
 		return
 	}
+	if consumed, redraw := label_sel_handle_key_event(h, ev); consumed {
+		if redraw {
+			h.needs_redraw = true
+		}
+		return
+	}
 
 	if ev.type == .KEY_DOWN && ev.key.key == sdl.K_TAB && (ev.key.mod & (sdl.KMOD_CTRL | sdl.KMOD_ALT | sdl.KMOD_GUI)) == {} {
 		shift := (ev.key.mod & sdl.KMOD_SHIFT) != {}
 		if host_step_keyboard_focus(h, shift) {
+			if h.text_edit.focused {
+				_ = label_sel_clear(&h.label_sel)
+			}
 			h.needs_redraw = true
 		}
 		return
@@ -3687,7 +3750,7 @@ host_dispatch_mouse_event :: proc(h: ^Host, ev: ^sdl.Event) -> bool {
 	case .MOUSE_MOTION:
 		h.hover.point = {ev.motion.x, ev.motion.y}
 		h.hover.has_point, h.hover.outside = true, false
-		h.hover.pending = ev.motion.state == {} && !h.pointer.active && !h.text_edit.dragging
+		h.hover.pending = ev.motion.state == {} && !h.pointer.active && !h.text_edit.dragging && !h.label_sel.dragging
 		h.hover.refresh_cursor = true
 	case .MOUSE_BUTTON_DOWN, .MOUSE_BUTTON_UP:
 		h.hover.point = {ev.button.x, ev.button.y}
@@ -3726,14 +3789,14 @@ host_dispatch_mouse_event :: proc(h: ^Host, ev: ^sdl.Event) -> bool {
 	// first (a press outside one closes it), and a captured gesture keeps it.
 	if ev.type == .MOUSE_BUTTON_DOWN && ev.button.button == sdl.BUTTON_LEFT &&
 	   !menu_is_open(&h.menu) && !control_popup_is_open(h) &&
-	   !h.pointer.active && !h.text_edit.dragging {
+	   !h.pointer.active && !h.text_edit.dragging && !h.label_sel.dragging {
 		if _, disabled := host_disabled_at(h, {ev.button.x, ev.button.y}); disabled {
 			return true
 		}
 	}
 	// Text selections and captured edges own their moves and release even
 	// when a popup appears during the gesture.
-	captured := h.text_edit.dragging || (h.pointer.active && h.pointer.region != .Interior)
+	captured := h.text_edit.dragging || h.label_sel.dragging || (h.pointer.active && h.pointer.region != .Interior)
 	menu_consumed, menu_rebuild: bool
 	if !captured || (ev.type != .MOUSE_MOTION && ev.type != .MOUSE_BUTTON_UP) {
 		// An open dropdown list owns the pointer; a closed one only takes
@@ -3744,11 +3807,15 @@ host_dispatch_mouse_event :: proc(h: ^Host, ev: ^sdl.Event) -> bool {
 		}
 		// A secondary press in an editable field with its own context menu
 		// opens that menu at the press, after any spelling rows (#276); on
-		// a misspelled word of another field it opens the spelling menu.
+		// a misspelled word of another field it opens the spelling menu; on
+		// a selectable read-only label it opens the copy context menu (#341).
 		if !popup_first && h.menu.kind != .Menu_Bar && ev.type == .MOUSE_BUTTON_DOWN && ev.button.button == sdl.BUTTON_RIGHT {
 			menu_consumed, menu_rebuild = field_menu_handle_press(h, ev)
 			if !menu_consumed && !menu_is_open(&h.menu) {
 				menu_consumed, menu_rebuild = spell_handle_mouse_event(h, ev)
+			}
+			if !menu_consumed && !menu_is_open(&h.menu) {
+				menu_consumed, menu_rebuild = label_sel_menu_handle_press(h, ev)
 			}
 		}
 		if !menu_consumed {
@@ -3790,13 +3857,18 @@ host_dispatch_mouse_event :: proc(h: ^Host, ev: ^sdl.Event) -> bool {
 				h.needs_redraw = true
 			}
 		}
+		if h.label_sel.dragging {
+			if label_sel_drag_move(h, ev.motion.x, ev.motion.y) {
+				h.needs_redraw = true
+			}
+		}
 		pres := pointer_handle_event(&h.pointer, h.frame, ev, h.app.on_pointer, h.app.user_data)
 		if pres.changed {
 			if !host_rebuild_frame(h) {
 				return false
 			}
 		}
-		if !pres.consumed && !h.text_edit.dragging {
+		if !pres.consumed && !h.text_edit.dragging && !h.label_sel.dragging {
 			id, hit := dagda.hit_test(h.frame, {x = ev.motion.x, y = ev.motion.y})
 			if hit != h.has_hovered || (hit && id != h.hovered_id) {
 				h.has_hovered = hit
@@ -3835,6 +3907,7 @@ host_dispatch_mouse_event :: proc(h: ^Host, ev: ^sdl.Event) -> bool {
 						h.needs_redraw = true
 					}
 				} else if editable && region == .Interior {
+					_ = label_sel_clear(&h.label_sel)
 					_ = focus_clear(&h.focus)
 					started, changed := text_edit_press_id(&h.text_edit, h.ime_window, &h.font, h.frame, h.app.text_edit, id, ev.button.x, h.app.editable_text_targets, .Shift in press_mods, ev.button.y, h.app.multiline_text_targets)
 					if changed {
@@ -3848,13 +3921,26 @@ host_dispatch_mouse_event :: proc(h: ^Host, ev: ^sdl.Event) -> bool {
 					// In an open modal, a press on a passive element (its
 					// panel, a label) keeps the field and its preedit: focus
 					// has nowhere else to go inside the trap (#179).
-					if !keep && host_press_keeps_modal_text(h, hit, id) {
+					if !keep && !dagda.text_selectable(h.frame, id) && host_press_keeps_modal_text(h, hit, id) {
 						keep = true
 					}
 					if !keep && text_edit_blur(&h.text_edit, h.ime_window) {
 						h.needs_redraw = true
 					}
 				}
+			}
+			// Read-only selectable label selection (#341): start or extend
+			// selection on press, or clear an existing selection when clicking
+			// elsewhere.
+			if hit && region == .Interior && dagda.text_selectable(h.frame, id) {
+				_ = focus_clear(&h.focus)
+				clicks := ev.button.clicks > 0 ? ev.button.clicks : 1
+				if label_sel_press(h, id, ev.button.x, ev.button.y, clicks, .Shift in press_mods) {
+					h.needs_redraw = true
+					return true
+				}
+			} else if label_sel_clear(&h.label_sel) {
+				h.needs_redraw = true
 			}
 			// A focusable element in a focus scope takes keyboard focus on
 			// press, unless an editable field kept text focus (#179).
@@ -3901,6 +3987,12 @@ host_dispatch_mouse_event :: proc(h: ^Host, ev: ^sdl.Event) -> bool {
 					h.needs_redraw = true
 				}
 				text_edit_drag_end(&h.text_edit)
+			}
+			if h.label_sel.dragging {
+				if label_sel_drag_move(h, ev.button.x, ev.button.y) {
+					h.needs_redraw = true
+				}
+				label_sel_drag_end(&h.label_sel)
 			}
 			pres := pointer_handle_event(&h.pointer, h.frame, ev, h.app.on_pointer, h.app.user_data)
 			if h.has_pressed {
@@ -4330,6 +4422,8 @@ host_destroy_window_resources :: proc(h: ^Host) {
 	delete(h.toggle_buttons)
 	delete(h.button_styles)
 	delete(h.label_styles)
+	delete(h.selectable_text_targets)
+	label_sel_destroy(&h.label_sel)
 	dagda.frame_destroy(&h.frame)
 	keymap_state_destroy(&h.keymap)
 	host_clock_destroy(&h.clock)

@@ -194,7 +194,9 @@ hover_shape :: proc(h: ^Host, ev: Hover_Event) -> Pointer_Shape {
 	}
 	if shape == .Auto {
 		shape = .Default
-		if ev.has_target && ev.region == .Interior && text_edit_is_target(h.app.text_edit, h.app.editable_text_targets, ev.target_id) {
+		if ev.has_target && ev.region == .Interior &&
+		   (text_edit_is_target(h.app.text_edit, h.app.editable_text_targets, ev.target_id) ||
+		    dagda.text_selectable(h.frame, ev.target_id)) {
 			shape = .Text
 		}
 	}
@@ -244,7 +246,7 @@ hover_flush :: proc(h: ^Host) -> bool {
 	if !h.hover.pending && !h.hover.left && !h.hover.refresh_cursor { return false }
 	notify := h.hover.pending || h.hover.left
 	h.hover.refresh_cursor = false
-	captured := h.pointer.active || h.text_edit.dragging
+	captured := h.pointer.active || h.text_edit.dragging || h.label_sel.dragging
 	ev: Hover_Event
 	use_default := h.hover.left || h.hover.outside
 	if h.hover.left {
