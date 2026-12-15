@@ -25,7 +25,7 @@ HEADLESS_SETTLE_EVENTS :: 256
 
 host_view_info :: proc(ctx: rawptr) -> (driver.View_Info, bool) {
 	h := (^Host)(ctx)
-	if h == nil || h.renderer == nil {
+	if h == nil || h.renderer == nil || h.tray.window_hidden {
 		return {}, false
 	}
 	out_w, out_h: c.int
@@ -45,7 +45,7 @@ host_view_info :: proc(ctx: rawptr) -> (driver.View_Info, bool) {
 // presented, so the window shows exactly what was captured.
 host_capture_png :: proc(ctx: rawptr, rect: driver.Pixel_Rect, allocator := context.allocator) -> (png: []u8, ok: bool) {
 	h := (^Host)(ctx)
-	if h == nil || h.renderer == nil || rect.width <= 0 || rect.height <= 0 {
+	if h == nil || h.renderer == nil || h.tray.window_hidden || rect.width <= 0 || rect.height <= 0 {
 		return nil, false
 	}
 	host_draw(h)
