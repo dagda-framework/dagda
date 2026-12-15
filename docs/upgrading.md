@@ -52,6 +52,8 @@ and `SDL_VIDEODRIVER=dummy python3 examples/field-font-size/tests/e2e_field_font
 and confirm `--snap` PNG and `--tree` JSON are byte-identical before and after
 on apps without `App.field_styles`.
 
+One measurement change for apps that set no field styles: canvas auto-layout no longer measures an editable field with `App.styled_texts` or `App.text_families` at a stray `App.label_styles` font size for that ID (painting already ignored it). It measures at the field size, 24 pt unless `App.field_styles` sets one, so such an app's layout bounds can change. Give the field a `Field_Style` with the size you meant.
+
 ## v0.18.0: masked password fields
 
 ### What changed

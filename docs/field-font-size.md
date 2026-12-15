@@ -21,6 +21,7 @@ Rules:
 
 - **Unset keeps 24 pt exactly.** Any editable field without a resolved `Field_Style` (or with `font_size = nil`, `<= 0`, `NaN`, or `±Inf`) keeps the legacy 24-point size scaled by `frame_text_scale`. Apps that set no `App.field_styles` do zero extra work per rebuild and paint byte-identically.
 - **Scaling.** An explicit positive finite `font_size` is in logical points (canvas units on a canvas frame, scaled by the fitted canvas scale `frame_canvas_scale`, or window points on a flow frame), matching `Label_Style.font_size`, `Button_Style.font_size`, and `Text_Style.font_size`.
+- **Explicit 24 is not the same as unset at extreme scales.** The unset size uses `frame_text_scale`, which is clamped to 0.4–2.0 with a 12 pt floor; an explicit size uses the unclamped `frame_canvas_scale` with a 1 pt floor, as `Label_Style` does. In a window three times the canvas size, an explicit `font_size = 24` paints at 72 px while an unset field paints at 48 px. Padding keeps the clamped scale, so at large fits the text grows while the inset does not.
 - **Editable targets only.** Entries for read-only labels, buttons, or IDs not in the frame are ignored (`App.label_styles` styles read-only labels; `App.button_styles` styles buttons). `Object_Id(0)` is valid; the first valid entry wins for duplicate IDs.
 
 ## Padding does not scale with font size
