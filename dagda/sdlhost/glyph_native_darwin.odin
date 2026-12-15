@@ -3,6 +3,7 @@ package sdlhost
 
 import NS "core:sys/darwin/Foundation"
 import MTL "vendor:darwin/Metal"
+import CA "vendor:darwin/QuartzCore"
 import sdl "vendor:sdl3"
 
 // The software blitter truncates each product before addition. Fixed-function
@@ -10,10 +11,13 @@ import sdl "vendor:sdl3"
 // later quad sees the exact byte written by an overlapping earlier glyph.
 METAL_GLYPH_SOURCE :: #load("glyph_atlas.metal", string)
 
-Metal_Atlas :: struct { pipeline: ^MTL.RenderPipelineState, format: MTL.PixelFormat }
+Metal_Atlas :: struct {
+	pipelines: [2]^MTL.RenderPipelineState, // BGRA8Unorm and RGBA8Unorm
+	failed: bool,
+}
 
 atlas_metal_release :: proc(metal: ^Metal_Atlas) {
-	metal.pipeline->release()
+	for pipeline in metal.pipelines { pipeline->release() }
 	metal^ = {}
 }
 
@@ -24,6 +28,7 @@ atlas_native_release :: proc(m: ^Atlas_Material) {
 atlas_native_quads :: proc(b: ^Atlas_Batch, page: ^Atlas_Page, run: []Atlas_Draw) -> bool {
 	r := b.renderer
 	metal := &b.font.atlas.metal
+	if metal.failed { return false }
 	encoder := (^MTL.RenderCommandEncoder)(sdl.GetRenderMetalCommandEncoder(r))
 	if encoder == nil { return false }
 	NS.scoped_autoreleasepool()
@@ -36,9 +41,21 @@ atlas_native_quads :: proc(b: ^Atlas_Batch, page: ^Atlas_Page, run: []Atlas_Draw
 		case .BGRA32:
 		case: return false
 		}
+	} else {
+		layer := (^CA.MetalLayer)(sdl.GetRenderMetalLayer(r))
+		if layer == nil { return false }
+		format = MTL.PixelFormat(layer->pixelFormat())
+		if format != .BGRA8Unorm && format != .RGBA8Unorm { return false }
 	}
-	if metal.pipeline == nil || metal.format != format {
-		source := NS.String.alloc()->initWithOdinString(METAL_GLYPH_SOURCE)
+	pipeline := &metal.pipelines[int(format == .RGBA8Unorm)]
+	if pipeline^ == nil {
+		metal.failed = true
+		if !dev->supportsFamily(.Apple1) { return false }
+		when #config(DAGDA_ATLAS_FORCE_SHADER_FAILURE, false) {
+			b.font.atlas.shader_attempts += 1
+		}
+		shader := #config(DAGDA_ATLAS_FORCE_SHADER_FAILURE, false) ? "invalid shader" : METAL_GLYPH_SOURCE
+		source := NS.String.alloc()->initWithOdinString(shader)
 		defer source->release()
 		lib, _ := dev->newLibraryWithSource(source, nil)
 		if lib == nil { return false }
@@ -54,25 +71,33 @@ atlas_native_quads :: proc(b: ^Atlas_Batch, page: ^Atlas_Page, run: []Atlas_Draw
 		desc->colorAttachments()->objectAtIndexedSubscript(0)->setPixelFormat(format)
 		state, _ := dev->newRenderPipelineStateWithDescriptor(desc)
 		if state == nil { return false }
-		metal.pipeline->release()
-		metal.pipeline, metal.format = state, format
+		pipeline^ = state
+		metal.failed = false
 	}
-	if m.metal_texture == nil || m.native_version != page.version {
-		// A preceding draw can still be sampling the previous generation.
+	if m.metal_texture == nil {
 		desc := MTL.TextureDescriptor.texture2DDescriptorWithPixelFormat(.R8Uint, NS.UInteger(page.width), NS.UInteger(page.height), false)
 		desc->setStorageMode(.Shared)
 		tex := dev->newTextureWithDescriptor(desc)
 		if tex == nil { return false }
 		tex->replaceRegion({size = {NS.UInteger(page.width),NS.UInteger(page.height),1}}, 0, raw_data(page.pixels), NS.UInteger(page.width))
-		(^MTL.Texture)(m.metal_texture)->release()
-		m.metal_texture, m.native_version = tex, page.version
+		m.metal_texture = tex
+	} else {
+		// Only upload newly packed slots. Earlier draws may still be sampling
+		// the disjoint, immutable part of this texture.
+		tex := (^MTL.Texture)(m.metal_texture)
+		for rect in m.pending {
+			offset := int(rect.y)*page.width + int(rect.x)
+			tex->replaceRegion({origin = {NS.UInteger(rect.x),NS.UInteger(rect.y),0},
+				size = {NS.UInteger(rect.w),NS.UInteger(rect.h),1}}, 0, &page.pixels[offset], NS.UInteger(page.width))
+		}
+		clear(&m.pending)
 	}
 	w, h: i32
 	_ = sdl.GetCurrentRenderOutputSize(r, &w, &h)
 	encoder->setViewport({0,0,f64(w),f64(h),0,1})
 	clip := b.clip
 	encoder->setScissorRect({NS.UInteger(clip.x),NS.UInteger(clip.y),NS.UInteger(clip.w),NS.UInteger(clip.h)})
-	encoder->setRenderPipelineState(metal.pipeline)
+	encoder->setRenderPipelineState(pipeline^)
 	encoder->setFragmentTexture((^MTL.Texture)(m.metal_texture), 0)
 	size := [2]f32{f32(w), f32(h)}
 	encoder->setVertexBytes(&size, size_of(size), 1)

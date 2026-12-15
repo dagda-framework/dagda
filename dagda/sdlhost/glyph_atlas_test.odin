@@ -137,11 +137,20 @@ test_tinted_overlapping_quads :: proc(t: ^testing.T) {
 	defer sdl.DestroyTexture(tex)
 	_ = sdl.SetTextureBlendMode(tex,sdl.BLENDMODE_BLEND)
 	_ = sdl.UpdateTexture(tex,nil,&pixels[0],64)
+	// The second pass draws onto the same targets used by translucent fields.
+	offscreen_sw := label_render_target(sw, 64, 32)
+	offscreen_test := label_render_target(test_r, 64, 32)
+	defer sdl.DestroyTexture(offscreen_sw)
+	defer sdl.DestroyTexture(offscreen_test)
 	for style in 0..<2 {
+		if style == 1 {
+			testing.expect(t,sdl.SetRenderTarget(sw,offscreen_sw))
+			testing.expect(t,sdl.SetRenderTarget(test_r,offscreen_test))
+		}
 		for r in ([2]^sdl.Renderer{sw,test_r}) {
 			_ = sdl.SetRenderClipRect(r,nil)
 			for x in 0..<64 {
-				_ = sdl.SetRenderDrawColor(r,u8(x*3),u8(220-2*x),u8(20+80*style),255)
+				_ = sdl.SetRenderDrawColor(r,u8(x*3),u8(220-2*x),u8(20+80*style),u8(255-style*90))
 				col := sdl.FRect{f32(x),0,1,32}
 				_ = sdl.RenderFillRect(r,&col)
 			}
@@ -164,10 +173,13 @@ test_tinted_overlapping_quads :: proc(t: ^testing.T) {
 		got := sdl.RenderReadPixels(test_r,nil)
 		if !testing.expect(t, got != nil) { return }
 		defer sdl.DestroySurface(got)
+		reference := sdl.RenderReadPixels(sw,nil)
+		if !testing.expect(t, reference != nil) { return }
+		defer sdl.DestroySurface(reference)
 		for y in i32(0)..<32 {
 			for x in i32(0)..<64 {
 				a,b: sdl.Color
-				_ = sdl.ReadSurfacePixel(ref,x,y,&a.r,&a.g,&a.b,&a.a)
+				_ = sdl.ReadSurfacePixel(reference,x,y,&a.r,&a.g,&a.b,&a.a)
 				_ = sdl.ReadSurfacePixel(got,x,y,&b.r,&b.g,&b.b,&b.a)
 				if !testing.expectf(t,a==b,"pixel %d,%d: expected %v, got %v",x,y,a,b) { return }
 			}
@@ -186,10 +198,19 @@ test_window_density_option_and_override :: proc(t: ^testing.T) {
 	testing.expect(t, !host_high_density(true,.Default))
 	testing.expect(t, !host_high_density(false,.One_X))
 	testing.expect(t, host_high_density(true,.Native))
-	_ = os.set_env(key,"0")
-	testing.expect(t, !host_high_density(false,.Native))
-	_ = os.set_env(key,"1")
-	testing.expect(t, host_high_density(true,.One_X))
+	for value in ([?]string{"0","false","NO","off"}) {
+		_ = os.set_env(key,value)
+		testing.expect(t, !host_high_density(false,.Native))
+	}
+	for value in ([?]string{"1","true","Yes","ON"}) {
+		_ = os.set_env(key,value)
+		testing.expect(t, host_high_density(true,.One_X))
+	}
+	for value in ([?]string{"","unknown"}) {
+		_ = os.set_env(key,value)
+		testing.expect(t, host_high_density(true,.Native))
+		testing.expect(t, !host_high_density(false,.One_X))
+	}
 }
 
 @(test)
@@ -274,8 +295,118 @@ test_unshaped_native_draw_keeps_only_native_bitmaps :: proc(t: ^testing.T) {
 	defer sdl.DestroyRenderer(r)
 	defer font_destroy_textures(&font)
 	width := font_measure_width(&font,"AV",16)
+	testing.expect_value(t,len(font.advances),2)
+	testing.expect_value(t,font_measure_width(&font,"AVAV",16),2*width)
 	testing.expect_value(t,len(font.glyphs),0)
 	testing.expect_value(t,font_draw_text_baseline_face(&font,r,"AV",0,20,16,{},{200,200,200,255},2,2),width)
 	testing.expect_value(t,len(font.glyphs),2)
 	for key in font.glyphs { testing.expect_value(t,key.px_height,u32(32)) }
+}
+
+@(test)
+test_atlas_dense_frames_reuse_then_trim :: proc(t: ^testing.T) {
+	font := Font{allocator = context.allocator}
+	defer atlas_destroy(&font)
+	mask := make([]u8, ATLAS_EDGE*ATLAS_EDGE)
+	defer delete(mask)
+	glyphs: [12]Cached_Glyph
+	for &g in glyphs { g = {width = ATLAS_EDGE, height = ATLAS_EDGE, alpha = mask} }
+	for count, frame in ([?]int{12,12,2,12}) {
+		a := &font.atlas
+		a.frame_start, a.in_frame = a.clock, true
+		for &g,i in glyphs[:count] {
+			old := g.atlas
+			slot := atlas_store(&font,&g)
+			testing.expect(t, slot.page > 0)
+			if frame == 1 || frame >= 2 && i < ATLAS_PAGE_LIMIT { testing.expect_value(t,slot,old) }
+		}
+		atlas_frame_end(&font)
+		testing.expect_value(t,len(a.pages),max(count,ATLAS_PAGE_LIMIT))
+	}
+}
+
+@(test)
+test_unicode_ink_band :: proc(t: ^testing.T) {
+	h: Host
+	if !testing.expect(t,font_init(&h.font)) { return }
+	defer font_destroy(&h.font)
+	clip := sdl.Rect{0,0,120,100}
+	for text in ([?]string{"Crème brûlée à Noël", "😀😃😄😁", "กุ้งแม่น้ำ", "á̧́́", "製品在庫"}) {
+		el := dagda.Resolved_Element{kind = .Label,text = text}
+		testing.expect(t, !element_paint_visible(&h,el,{0,320,120,32},1,1,clip))
+		testing.expect(t, element_paint_visible(&h,el,{0,96,120,32},1,1,clip))
+		testing.expect(t, !element_paint_visible(&h,el,{320,0,120,32},1,1,clip))
+	}
+	overflow := dagda.Resolved_Element{kind = .Label,text = "Crème brûlée à Noël"}
+	testing.expect(t,element_paint_visible(&h,overflow,{-120,0,10,32},1,1,clip))
+}
+
+@(test)
+test_logical_and_raster_advances :: proc(t: ^testing.T) {
+	font: Font
+	if !testing.expect(t,font_init(&font)) { return }
+	defer font_destroy(&font)
+	for height in ([?]f32{14,24,48}) {
+		for ch in "A界😀 " {
+			advance := font_logical_advance(&font,ch,height,{})
+			g := font_get_glyph(&font,ch,height)
+			testing.expect_value(t,advance,g.advance_x)
+		}
+	}
+	testing.expect_value(t,len(font.advances),12)
+	font_clear_metrics(&font)
+	testing.expect_value(t,len(font.advances),0)
+}
+
+@(test)
+test_cull_contains_rendered_unicode_ink :: proc(t: ^testing.T) {
+	sync.mutex_guard(&sdl_test_mu)
+	surface := sdl.CreateSurface(320,256,.RGBA32)
+	if !testing.expect(t,surface != nil) { return }
+	defer sdl.DestroySurface(surface)
+	renderer := sdl.CreateSoftwareRenderer(surface)
+	if !testing.expect(t,renderer != nil) { return }
+	defer sdl.DestroyRenderer(renderer)
+	h := Host{renderer = renderer}
+	if !testing.expect(t,font_init(&h.font)) { return }
+	defer font_destroy(&h.font)
+	// A narrow legacy label can paint past its right edge. Test the actual
+	// first and last painted pixel of each scanline, including stacked ink.
+	box := dagda.Rect{8,160,24,28}
+	for text in ([?]string{"Crème brûlée", "á́́́́́́́́́́́", "नमस्ते", "กุ้งแม่น้ำ", "😀界"}) {
+		el := dagda.Resolved_Element{kind = .Label, text = text}
+		_ = sdl.SetRenderDrawColor(renderer,0,0,0,0)
+		_ = sdl.RenderClear(renderer)
+		px := f32(24)
+		x := label_single_line_x(box,font_measure_width(&h.font,text,px),{},0,false)
+		font_draw_text(&h.font,renderer,text,x,box.y+(box.height-px)*0.5,px,{255,255,255,255})
+		_ = sdl.FlushRenderer(renderer)
+		found := false
+		for y in 0..<int(surface.h) {
+			row := ([^]u8)(surface.pixels)[y*int(surface.pitch):][:int(surface.w)*4]
+			first, last := surface.w, i32(-1)
+			for x in i32(0)..<surface.w {
+				if row[4*x+3] != 0 { first, last = min(first,x), x }
+			}
+			if last < 0 { continue }
+			found = true
+			for edge in ([2]i32{first,last}) {
+				testing.expectf(t,text_band_visible(&h,el,box,px,1,1,{edge,i32(y),1,1}),"culled %s at %d,%d",text,edge,y)
+			}
+		}
+		testing.expect(t,found)
+	}
+}
+
+@(test)
+test_atlas_failure_lifetime :: proc(t: ^testing.T) {
+	font := Font{allocator = context.allocator}
+	font.atlas.gl.failed = true
+	when ODIN_OS == .Darwin { font.atlas.metal.failed = true }
+	font_clear_metrics(&font)
+	testing.expect(t,font.atlas.gl.failed)
+	when ODIN_OS == .Darwin { testing.expect(t,font.atlas.metal.failed) }
+	atlas_release_renderer(&font.atlas)
+	testing.expect(t,!font.atlas.gl.failed)
+	when ODIN_OS == .Darwin { testing.expect(t,!font.atlas.metal.failed) }
 }

@@ -10,5 +10,7 @@ void main() {
     vec3 rgb = all(equal(tint, vec4(255.0))) && a < 255.0
              ? dst.rgb + floor((255.0-dst.rgb)*a/256.0)
              : floor(tint.rgb*a/255.0 + 0.0001) + floor(dst.rgb*(255.0-a)/255.0 + 0.0001);
-    gl_FragColor = vec4(rgb, a+floor(dst.a*(255.0-a)/255.0 + 0.0001))/255.0;
+    float alpha = all(equal(tint, vec4(255.0))) && a > 0.0
+                ? 255.0 : a+floor(dst.a*(255.0-a)/255.0 + 0.0001);
+    gl_FragColor = vec4(rgb, alpha)/255.0;
 }

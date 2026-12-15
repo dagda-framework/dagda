@@ -16,6 +16,7 @@ GL_Atlas :: struct {
 	api: GL_Calls,
 	backdrop, program: u32,
 	region_uniform: i32,
+	failed: bool,
 }
 // Load from the active context. Dagda must not replace an application's
 // process-wide OpenGL dispatch table.
@@ -86,7 +87,8 @@ atlas_gl_program :: proc(api: ^GL_Calls) -> u32 {
 		"#version 120\nvoid main(){gl_Position=gl_Vertex;gl_FrontColor=gl_Color;gl_TexCoord[0]=gl_MultiTexCoord0;}")
 	if vs == 0 { return 0 }
 	defer api.DeleteShader(vs)
-	fs := atlas_gl_shader(api,gl.FRAGMENT_SHADER,#load("glyph_atlas.frag",string))
+	source := #config(DAGDA_ATLAS_FORCE_SHADER_FAILURE, false) ? "invalid shader" : #load("glyph_atlas.frag",string)
+	fs := atlas_gl_shader(api,gl.FRAGMENT_SHADER,source)
 	if fs == 0 { return 0 }
 	defer api.DeleteShader(fs)
 	id := api.CreateProgram()
@@ -100,6 +102,7 @@ atlas_gl_program :: proc(api: ^GL_Calls) -> u32 {
 }
 
 atlas_gl_release :: proc(g: ^GL_Atlas) {
+	defer g^ = {}
 	if g.ctx == nil { return }
 	api := &g.api
 	window, ctx := sdl.GL_GetCurrentWindow(), sdl.GL_GetCurrentContext()
@@ -107,7 +110,6 @@ atlas_gl_release :: proc(g: ^GL_Atlas) {
 	defer if ctx != g.ctx { _ = sdl.GL_MakeCurrent(window,ctx) }
 	api.DeleteProgram(g.program)
 	api.DeleteTextures(1, &g.backdrop)
-	g^ = {}
 }
 
 atlas_gl_release_texture :: proc(g: ^GL_Atlas, m: ^Atlas_Material) {
@@ -119,18 +121,22 @@ atlas_gl_release_texture :: proc(g: ^GL_Atlas, m: ^Atlas_Material) {
 }
 
 atlas_gl_quads :: proc(b: ^Atlas_Batch, page: ^Atlas_Page, run: []Atlas_Draw) -> bool {
+	g := &b.font.atlas.gl
+	if g.failed { return false }
 	r := b.renderer
 	if !sdl.FlushRenderer(r) { return false }
 	ctx := sdl.GL_GetCurrentContext()
 	if ctx == nil || sdl.GL_GetCurrentWindow() != sdl.GetRenderWindow(r) { return false }
-	g := &b.font.atlas.gl
 	m := &page.material
 	api := &g.api
 	if g.program == 0 {
+		g.failed = true
+		when #config(DAGDA_ATLAS_FORCE_SHADER_FAILURE, false) { b.font.atlas.shader_attempts += 1 }
 		if !atlas_gl_load(api) { return false }
 		program := atlas_gl_program(api)
 		if program == 0 { return false }
 		g.ctx, g.window, g.program = ctx, sdl.GetRenderWindow(r), program
+		g.failed = false
 		g.region_uniform = api.GetUniformLocation(program,"region")
 		api.GenTextures(1,&g.backdrop)
 	}

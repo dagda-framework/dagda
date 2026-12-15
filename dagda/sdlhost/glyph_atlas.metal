@@ -20,5 +20,7 @@ fragment float4 glyph_fragment(Vertex v [[stage_in]], texture2d<uint> mask [[tex
     uint3 rgb = all(v.tint == 255) && a < 255
               ? dst.rgb + ((255-dst.rgb)*a >> 8)
               : v.tint.rgb*a/255 + dst.rgb*(255-a)/255;
-    return float4(uint4(rgb, a+dst.a*(255-a)/255)) / 255.0;
+    // The software white RLE blit makes a covered pixel opaque.
+    uint alpha = all(v.tint == 255) && a > 0 ? 255 : a+dst.a*(255-a)/255;
+    return float4(uint4(rgb, alpha)) / 255.0;
 }

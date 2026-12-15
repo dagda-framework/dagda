@@ -1,5 +1,6 @@
 """Drive the 2,000 real rows and compare their text on software and a GPU."""
 import json
+from math import sqrt
 import os
 import re
 from pathlib import Path
@@ -49,6 +50,42 @@ def check_gallery_skin(app, client, env, out):
             assert (out/"gallery.skin.flat.png").read_bytes() != (out/"gallery.skin.bevelled.png").read_bytes()
 
 
+def check_shader_fallback(out, env, video, renderers):
+    binary = out / "forced-shader-failure"
+    subprocess.run([ROOT / "scripts/odin.sh", "build", ROOT / "examples/glyph-atlas",
+                    f"-collection:dagda={ROOT}", "-define:DAGDA_ATLAS_TRACE=true",
+                    "-define:DAGDA_ATLAS_FORCE_SHADER_FAILURE=true", f"-out:{binary}"], check=True)
+    for renderer in renderers:
+        run = subprocess.run([binary, "--bench"], env=dict(env, SDL_VIDEODRIVER=video, SDL_RENDER_DRIVER=renderer),
+                             capture_output=True, text=True, check=True, timeout=90)
+        frames = re.findall(r"atlas_frame \w+ quads=(\d+) reads=(\d+).* attempts=(\d+)", run.stdout)
+        assert len(frames) >= 35 and all(int(q) > 0 and r == "0" and a == "1" for q, r, a in frames), run.stdout
+        print(f"{renderer}: one failed shader compilation across {len(frames)} frames")
+
+
+def check_rotation(out, env, scale):
+    binary = out / "element-rotation"
+    if scale == 1:
+        subprocess.run([ROOT / "scripts/odin.sh", "build", ROOT / "examples/element-rotation",
+                        f"-collection:dagda={ROOT}", f"-out:{binary}"], check=True)
+    images = []
+    for renderer in ("software", "metal"):
+        tree, (w, h, rgb) = frame(binary, out, dict(env, SDL_RENDER_DRIVER=renderer),
+                                  f"rotation-{renderer}-{scale}", "640x400")
+        assert tree["scale"] == {"x": scale, "y": scale}
+        images.append(rgb)
+    # The 180 x 48 field is rotated 30 degrees about (490,284). Include
+    # its edges plus a two-point guard without including the diagonal line.
+    cos = sqrt(3)/2
+    for y in range(216*scale, 352*scale):
+        for x in range(398*scale, 582*scale):
+            dx, dy = (x+.5)/scale-490, (y+.5)/scale-284
+            if abs(cos*dx+.5*dy) <= 92 and abs(-.5*dx+cos*dy) <= 26:
+                i = 3*(y*w+x)
+                assert images[0][i:i+3] == images[1][i:i+3], (scale, x, y)
+    print(f"Metal: rotated field matches software at {scale}x")
+
+
 def main():
     out = ROOT / "build/glyph-atlas-check"
     out.mkdir(parents=True, exist_ok=True)
@@ -69,11 +106,21 @@ def main():
         frames = re.findall(rf"atlas_frame {renderer} quads=(\d+) reads=(\d+)", run.stdout)
         assert frames and all(int(quads) > 0 and int(reads) == 0 for quads, reads in frames), run.stdout
         print(f"{renderer}: gallery submitted glyph quads with zero text read-backs")
+    check_shader_fallback(out, env, video, [gpu, "opengl"] if mac else [gpu])
     check_gallery_skin(out/"controls-gallery", client, env, out)
     scales = (1, 2) if mac or video == "wayland" else (1,)
     for scale in scales:
         size = "640x400"
         backend = dict(env, SDL_VIDEODRIVER=video, DAGDA_SDL_HIGH_PIXEL_DENSITY=str(scale-1))
+        if scale == 2:
+            run = subprocess.run([app, "--bench", "--cjk"], text=True, capture_output=True, timeout=90,
+                                 env=dict(backend, SDL_RENDER_DRIVER=gpu), check=True)
+            pages = re.findall(r"pages=(\d+) created=(\d+) evicted=(\d+)", run.stdout)
+            assert len(pages) >= 35 and all(int(n) > 8 and new == evicted == "0"
+                                           for n, new, evicted in pages[-30:]), run.stdout
+            print(f"{gpu}: dense CJK retained {pages[-1][0]} pages with zero warm replacements")
+        if mac:
+            check_rotation(out, backend, scale)
         sw, image = frame(app, out, backend, f"sw-{scale}", size)
         hw, actual = frame(app, out, dict(backend, SDL_RENDER_DRIVER=gpu), f"gpu-{scale}", size)
         assert sw["scale"] == {"x": scale, "y": scale}, sw["scale"]

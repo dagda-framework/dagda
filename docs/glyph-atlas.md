@@ -12,13 +12,15 @@ one coverage byte per pixel. Emoji use four straight RGBA bytes. Shaping
 and advances stay in window points. The painter places glyphs on integer
 output pixels and uses nearest sampling.
 
-The font keeps eight atlas pages and recycles the least recently used page
-when a new shelf cannot fit. Each cached glyph records its page generation.
+The font keeps eight warm atlas pages. It recycles the least recently used
+page outside the current frame when a shelf fills. If all pages are in use,
+the working set grows. The host trims unused surplus pages after drawing. Each cached glyph records its page generation.
 Visible glyphs repopulate evicted pages from their cached bitmap. Ordinary
 text submits coverage quads in painter order across colour and background
-changes. Metal reads the destination attachment in tile memory. Desktop
+changes. On Apple-family GPUs with an 8-bit unorm target, Metal reads the destination attachment in tile memory. Desktop
 OpenGL copies disjoint groups within GPU memory. Their fragment programs
-reproduce the integer blend of SDL's software texture blitter. A mixed run
+reproduce the integer blend of SDL's software texture blitter. Other Metal
+devices and unsupported drawable formats use SDL geometry blending. A mixed run
 containing colour emoji takes one CPU read-back of its visible rectangle.
 
 ## Frame-time benchmark
@@ -32,6 +34,7 @@ export SDL_VIDEODRIVER=cocoa SDL_RENDER_DRIVER=metal DAGDA_SDL_HIGH_PIXEL_DENSIT
 export DAGDA_FONT="$PWD/tests/fonts/dejavu/DejaVuSans.ttf" DAGDA_FONT_SYSTEM=0
 build/atlas --bench
 build/atlas --bench --emoji
+build/atlas --bench --cjk
 ./scripts/odin.sh build examples/controls-gallery -collection:dagda=. -o:speed -out:build/gallery
 build/gallery --bench
 ```
@@ -50,8 +53,8 @@ column. The reference target for the 2,000-row list and the emoji line is
 a warm median and p95 below 16.7 ms on Apple M4. CI checks rendering and
 read-backs independently of machine speed.
 
-The resident CPU page budget is at most 2 MiB (eight 256 × 256 RGBA
-pages). An alpha page occupies 64 KiB. Metal and desktop OpenGL also
+Eight warm CPU pages occupy up to 2 MiB. Each additional visible RGBA
+page occupies 256 KiB. Each alpha page occupies 64 KiB. Metal and desktop OpenGL also
 use single-channel mask textures. The portable SDL texture path expands
 a mask to RGBA for upload. Oversized glyphs use clipped 256 × 256 scratch
 tiles. The font's source bitmap cache and the colour-run upload are

@@ -20,7 +20,9 @@ mode in code, use `sdlhost.Run_Options{density = .One_X}`. Select
 `.Native` to request display density even for a snapshot.
 
 `DAGDA_SDL_HIGH_PIXEL_DENSITY=0` overrides any of these settings with
-1×. A value of `1` overrides them with native density. The display and
+1×. Values `0`, `false`, `no`, and `off` select 1×. Values `1`, `true`,
+`yes`, and `on` select native density. Matching is case-insensitive.
+An empty or unrecognized value emits a warning and uses the app’s policy. The display and
 SDL video driver determine the resulting scale. Inspect and hit-test
 coordinates are logical window points. A live capture uses physical
 pixels. Its JSON and the driver's tree give the conversion in `scale.x`

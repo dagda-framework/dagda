@@ -2,6 +2,7 @@
 package sdlhost
 
 import "dagda:dagda"
+import "core:unicode"
 import sdl "vendor:sdl3"
 
 paint_intersects :: proc(b: sdl.FRect, clip: sdl.Rect) -> bool {
@@ -9,30 +10,77 @@ paint_intersects :: proc(b: sdl.FRect, clip: sdl.Rect) -> bool {
 		b.x + b.w > f32(clip.x) && b.y + b.h > f32(clip.y)
 }
 
-// Include the largest loaded face's ink box and advance. Font loading does
+// Include the largest loaded face's ink box and baseline metrics. Font loading does
 // this once, independent of the number of rows or distinct text strings.
 font_note_ink_extent :: proc(font: ^Font, face: FT_Face) {
-	if face.units_per_EM == 0 { return } // bitmap strikes use the default allowance
+	if face.units_per_EM == 0 {
+		// Bitmap-only fonts supply their dimensions in strike pixels.
+		for strike in ([^]FT_Bitmap_Size)(face.available_sizes)[:face.num_fixed_sizes] {
+			if strike.y_ppem <= 0 { continue }
+			em := f32(strike.y_ppem) / 64
+			font.ink_extent_em.x = max(font.ink_extent_em.x, f32(strike.width)/em)
+			font.ink_extent_em.y = max(font.ink_extent_em.y, 1 + f32(strike.height)/em)
+		}
+		return
+	}
 	box := face.bbox
 	upem := f32(face.units_per_EM)
-	x := max(abs(f32(box.xMin)), abs(f32(box.xMax)), abs(f32(face.max_advance_width)))
-	y := max(abs(f32(box.yMin)), abs(f32(box.yMax))) + abs(f32(face.ascender))
-	font.ink_extent_em.x = max(font.ink_extent_em.x, 2*x/upem)
-	font.ink_extent_em.y = max(font.ink_extent_em.y, y/upem)
+	x := max(abs(f32(box.xMin)), abs(f32(box.xMax)))
+	y := max(abs(f32(box.yMin)), abs(f32(box.yMax)))
+	metrics := max(abs(f32(face.ascender)), abs(f32(face.descender)))
+	font.ink_extent_em.x = max(font.ink_extent_em.x, x/upem)
+	font.ink_extent_em.y = max(font.ink_extent_em.y, (metrics+y)/upem)
 }
 
-// Legacy single-line text can overflow the layout horizontally. Bound the
-// advance by the byte count (at least the number of input codepoints).
-// Allow stacked marks to accumulate vertical positioning across the run.
-text_band_visible :: proc(font: ^Font, b: dagda.Rect, px, sx, sy: f32, clip: sdl.Rect, text: string) -> bool {
-	width_pad := (max(font.ink_extent_em.x, 4)*max(px,1)*sx+2) * f32(len(text))
-	if b.x*sx-width_pad >= f32(clip.x+clip.w) || (b.x+b.width)*sx+width_pad <= f32(clip.x) { return false }
-	pad := max(font.ink_extent_em.y, 4)*max(px,1)*sy+2
-	if b.y*sy-pad < f32(clip.y+clip.h) && (b.y+b.height)*sy+pad > f32(clip.y) { return true }
-	pad *= f32(len(text))
-	if b.y*sy-pad >= f32(clip.y+clip.h) || (b.y+b.height)*sy+pad <= f32(clip.y) { return false }
-	for ch in transmute([]u8)text { if ch >= 128 { return true } }
-	return false
+// The advance can overflow a legacy element. Test the vertical ink band
+// first, then use the painter's actual alignment and width for side clips.
+text_band_visible :: proc(h: ^Host, el: dagda.Resolved_Element, b: dagda.Rect, px, sx, sy: f32, clip: sdl.Rect) -> bool {
+	font := &h.font
+	pad_y := max(font.ink_extent_em.y, 1)*px*sy + 2
+	top, bottom := b.y*sy-pad_y, (b.y+b.height)*sy+pad_y
+	if top >= f32(clip.y+clip.h) || bottom <= f32(clip.y) {
+		// A single attached mark can extend another ink box above or below
+		// its base. Only stacked marks can accumulate further GPOS offsets.
+		previous_mark, stacked, has_mark := false, false, false
+		for ch in el.text {
+			mark := ch >= 0x300 && (unicode.is_nonspacing_mark(ch) || unicode.is_spacing_mark(ch) || unicode.is_enclosing_mark(ch))
+			if mark && previous_mark { stacked = true; break }
+			has_mark = has_mark || mark
+			previous_mark = mark
+		}
+		if !has_mark { return false }
+		if !stacked && (top-pad_y >= f32(clip.y+clip.h) || bottom+pad_y <= f32(clip.y)) { return false }
+		line := shape_line(font, el.text, px, {})
+		if line == nil { return false }
+		visible := false
+		for glyph in line.glyphs {
+			if top-glyph.y*sy < f32(clip.y+clip.h) && bottom-glyph.y*sy > f32(clip.y) {
+				visible = true
+				break
+			}
+		}
+		if !visible { return false }
+	}
+	pad_x := max(font.ink_extent_em.x, 1)*px*sx + 2
+	if b.x*sx-pad_x < f32(clip.x+clip.w) && (b.x+b.width)*sx+pad_x > f32(clip.x) { return true }
+	if el.kind == .Button {
+		layout := button_text_layout(h, el, b, frame_text_scale(h.frame, el.zoomed))
+		x, width, px_actual := layout.text.x, layout.text.width, layout.px
+		return text_advance_visible(font, el.text, px_actual, x, width, sx, pad_x, clip)
+	}
+	width := font_measure_width(font, el.text, px)
+	x := label_single_line_x(b, width, {}, 0, false)
+	return text_advance_visible(font, el.text, px, x, width, sx, pad_x, clip)
+}
+
+text_advance_visible :: proc(font: ^Font, text: string, px, x, width, sx, pad: f32, clip: sdl.Rect) -> bool {
+	left, right := x, x+width
+	if line := shape_line(font, text, px, {}); line != nil {
+		for glyph in line.glyphs {
+			left, right = min(left, x+glyph.x), max(right, x+glyph.x)
+		}
+	}
+	return left*sx-pad < f32(clip.x+clip.w) && right*sx+pad > f32(clip.x)
 }
 
 // Called after transition bounds and the popover prelude. Exceptional paint
@@ -72,7 +120,7 @@ element_paint_visible :: proc(h: ^Host, el: dagda.Resolved_Element, b: dagda.Rec
 		// Button text may overflow horizontally. Defer near rows to the painter.
 		px := max(18*frame_text_scale(h.frame, el.zoomed), 11)
 		if size,ok := style.font_size.?; ok { px = max(px, size*scale) }
-		return text_band_visible(&h.font, face, px, sx, sy, clip, el.text)
+		return text_band_visible(h, el, face, px, sx, sy, clip)
 
 	case .Label:
 		if path, ok := dagda.text_path_of(h.frame, el.info.id); ok {
@@ -84,7 +132,7 @@ element_paint_visible :: proc(h: ^Host, el: dagda.Resolved_Element, b: dagda.Rec
 		if _, rich := dagda.styled_text_of(h.frame, el.info.id); rich { return false }
 		if dagda.label_style_is_set(dagda.label_style_of(h.frame, el.info.id)) { return false }
 		px := max(24*frame_text_scale(h.frame, el.zoomed), el.zoomed ? 6 : 12)
-		return text_band_visible(&h.font, b, px, sx, sy, clip, el.text)
+		return text_band_visible(h, el, b, px, sx, sy, clip)
 	}
 	return true
 }

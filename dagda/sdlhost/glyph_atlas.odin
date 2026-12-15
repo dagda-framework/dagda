@@ -33,6 +33,9 @@ Glyph_Atlas :: struct {
 	clock: u64,
 	trace_quads, trace_reads: int,
 	current: [2]int, // one-based writable shelf per format
+	frame_start: u64,
+	in_frame: bool,
+	shader_attempts, trace_created, trace_evicted: int,
 }
 Atlas_Batch :: struct {
 	font: ^Font,
@@ -56,24 +59,52 @@ atlas_release_renderer :: proc(a: ^Glyph_Atlas) {
 	a.renderer = nil
 }
 
-atlas_destroy :: proc(font: ^Font) {
+// Changing font faces invalidates slots, but the same renderer still owns
+// its shader programs (including a cached initialization failure).
+atlas_clear_pages :: proc(font: ^Font) {
 	a := &font.atlas
-	atlas_release_renderer(a)
-	for page in a.pages { delete(page.pixels,font.allocator) }
+	for &page in a.pages { atlas_page_destroy(&page,font) }
 	delete(a.pages)
 	delete(a.draws)
-	a^ = {}
+	a.pages, a.draws, a.current = nil, nil, {}
+
 	for _, &g in font.glyphs { g.atlas = {} }
 	if font.shaper != nil {
 		for _, &g in font.shaper.glyphs { g.atlas = {} }
 	}
 }
 
+atlas_destroy :: proc(font: ^Font) {
+	atlas_clear_pages(font)
+	atlas_release_renderer(&font.atlas)
+	font.atlas = {}
+}
+
+atlas_frame_end :: proc(font: ^Font) {
+	a := &font.atlas
+	a.in_frame = false
+	if len(a.pages) <= ATLAS_PAGE_LIMIT { return }
+	// Keep eight warm pages or the current working set, whichever is larger.
+	// Leave holes so live glyphs keep their slot indices.
+	resident := 0
+	for p in a.pages { if p.pixels != nil { resident += 1 } }
+	for i := len(a.pages)-1; i >= 0 && resident > ATLAS_PAGE_LIMIT; i -= 1 {
+		p := &a.pages[i]
+		if p.pixels == nil || p.last_used > a.frame_start { continue }
+		for &active in a.current { if active == i+1 { active = 0 } }
+		atlas_page_destroy(p, font)
+		p^ = {}
+		resident -= 1
+		when #config(DAGDA_ATLAS_TRACE, false) { a.trace_evicted += 1 }
+	}
+	for len(a.pages) > 0 && a.pages[len(a.pages)-1].pixels == nil { pop(&a.pages) }
+}
+
 atlas_store :: proc(font: ^Font, g: ^Cached_Glyph) -> Atlas_Slot {
 	if g.width > ATLAS_EDGE || g.height > ATLAS_EDGE { return {} }
 	a := &font.atlas
 	a.clock += 1
-	if g.atlas.page > 0 && g.atlas.generation == a.pages[g.atlas.page-1].generation {
+	if 0 < g.atlas.page && g.atlas.page <= len(a.pages) && g.atlas.generation == a.pages[g.atlas.page-1].generation {
 		a.pages[g.atlas.page-1].last_used = a.clock
 		return g.atlas
 	}
@@ -95,16 +126,28 @@ atlas_store :: proc(font: ^Font, g: ^Cached_Glyph) -> Atlas_Slot {
 		pixels, err := make([]u8, w*h*channels)
 		if err != nil { return {} }
 		page := Atlas_Page{pixels = pixels, width = w, height = h, channels = channels, generation = a.clock}
-		if len(a.pages) < ATLAS_PAGE_LIMIT {
+		// Reuse only slots whose last draw predates this frame. A dense
+		// working set stays resident across subsequent identical frames.
+		index = -1
+		if len(a.pages) >= ATLAS_PAGE_LIMIT {
+			for p,i in a.pages {
+				if p.pixels == nil { index = i; break }
+				if a.in_frame && p.last_used > a.frame_start { continue }
+				if index < 0 || p.last_used < a.pages[index].last_used { index = i }
+			}
+		}
+		if index < 0 {
 			index = len(a.pages)
 			if _, e := append(&a.pages, page); e != nil { delete(pixels); return {} }
 		} else {
-			index = 0
-			for p,i in a.pages { if p.last_used < a.pages[index].last_used { index = i } }
 			for &active in a.current { if active == index+1 { active = 0 } }
-			atlas_page_destroy(&a.pages[index], font)
+			if a.pages[index].pixels != nil {
+				atlas_page_destroy(&a.pages[index], font)
+				when #config(DAGDA_ATLAS_TRACE, false) { a.trace_evicted += 1 }
+			}
 			a.pages[index] = page
 		}
+		when #config(DAGDA_ATLAS_TRACE, false) { a.trace_created += 1 }
 		a.current[format] = index+1
 	}
 	p := &a.pages[index]
@@ -112,6 +155,13 @@ atlas_store :: proc(font: ^Font, g: ^Cached_Glyph) -> Atlas_Slot {
 	for row in 0..<g.height {
 		at := ((p.y+row)*p.width+p.x)*channels
 		copy(p.pixels[at:], src[row*g.width*channels:][:g.width*channels])
+	}
+	if p.material.metal_texture != nil {
+		if _, err := append(&p.material.pending, rect); err != nil {
+			atlas_native_release(&p.material)
+			p.material.metal_texture = nil
+			clear(&p.material.pending)
+		}
 	}
 	p.version += 1
 	p.x += g.width

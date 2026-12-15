@@ -5,15 +5,17 @@ import sdl "vendor:sdl3"
 
 Atlas_Material :: struct {
 	texture: ^sdl.Texture,
-		sdl_version, native_version: int,
+	sdl_version, native_version: int,
 	metal_texture: rawptr,
 	gl_texture: u32,
+	pending: [dynamic]sdl.Rect, // non-overlapping additions since the last Metal upload
 }
 
 atlas_material_destroy :: proc(m: ^Atlas_Material, gl: ^GL_Atlas) {
 	if m.texture != nil { sdl.DestroyTexture(m.texture) }
 	atlas_native_release(m)
 	atlas_gl_release_texture(gl,m)
+	delete(m.pending)
 	m^ = {}
 }
 
@@ -91,6 +93,9 @@ atlas_draw_large :: proc(b: ^Atlas_Batch, cmd: Atlas_Draw) {
 				}
 			}
 			page.shelf = int(h)
+			// This scratch tile overwrites texels, unlike an append-only atlas page.
+			atlas_native_release(&page.material)
+			page.material.metal_texture = nil
 			page.version += 1
 			tile := [1]Atlas_Draw{{dst = {x,y,w,h}, tint = cmd.tint, glyph = {atlas = {rect = {0,0,w,h}}}}}
 			atlas_submit_quads(b, &page, tile[:])

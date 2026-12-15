@@ -3,6 +3,7 @@ package main
 import "core:fmt"
 import "core:os"
 import "core:strings"
+import "core:unicode/utf8"
 import "dagda:dagda"
 import "dagda:dagda/sdlhost"
 import sdl "vendor:sdl3"
@@ -22,11 +23,16 @@ Demo :: struct {
 	handle: sdlhost.Rebuild_Handle,
 	start_ns: u64,
 	samples: int,
+	cjk: bool,
+	cjk_rows: [20]dagda.Canvas_Element,
+	cjk_text: [20][32*3]u8,
+	cjk_styles: [20]dagda.Label_Style_Entry,
 }
 
 canvas :: proc(data: rawptr) -> dagda.Canvas {
 	d := (^Demo)(data)
 	if d.measure { d.start_ns = sdl.GetTicksNS() }
+	if d.cjk { return {size = d.size, elements = d.cjk_rows[:]} }
 	return {size = d.size, elements = d.rows[:d.emoji ? 1 : len(d.rows)]}
 }
 
@@ -55,6 +61,7 @@ main :: proc() {
 	d.size = {640, 400}
 	for arg in args {
 		switch arg {
+		case "--cjk": d.cjk = true
 		case "--emoji": d.emoji = true
 		case "--bench": d.measure = true
 		case: os.exit(2)
@@ -62,6 +69,25 @@ main :: proc() {
 	}
 	app := sdlhost.App{title = "Glyph atlas", user_data = d, canvas = canvas,
 		on_present = present, rebuild_handle = &d.handle}
+	if d.cjk {
+		d.size = {800,640}
+		ch := rune(0x4e00)
+		for &row,i in d.cjk_rows {
+			for col in 0..<32 {
+				bytes, n := utf8.encode_rune(ch)
+				copy(d.cjk_text[i][3*col:], bytes[:n])
+				ch += 1
+			}
+			id := dagda.Object_Id(ch-32) // permanent first codepoint of this row
+			row = {info = {id = id, role = "atlas.cjk"}, kind = .Label,
+				text = string(d.cjk_text[i][:]), bounds = {0,f32(i*32),800,32}}
+			d.cjk_styles[i] = {id = id, style = {font_size = 24, align = .Left, box = .None}}
+		}
+		app.label_styles = d.cjk_styles[:]
+		app.width, app.height = i32(d.size.width), i32(d.size.height)
+		if code := sdlhost.run(app,opts); code != 0 { os.exit(code) }
+		return
+	}
 	if d.emoji {
 		d.size = {3600, 64}
 		line := strings.repeat("😀", 200)

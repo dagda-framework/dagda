@@ -283,6 +283,7 @@ Font :: struct {
 	measure_cache:   Text_Measure_Cache,
 	atlas: Glyph_Atlas,
 	ink_extent_em: dagda.Point,
+	advances: map[Glyph_Key]f32,
 }
 
 DEFAULT_FONT_PATHS :: dagda.DEFAULT_FONT_PATHS
@@ -580,13 +581,15 @@ font_clear_metrics :: proc(font: ^Font) {
 	paragraph_cache_clear(&font.paragraph_cache)
 	text_measure_cache_clear(&font.measure_cache, font.allocator)
 	font_shaper_destroy(font)
-	font_destroy_textures(font)
+	atlas_clear_pages(font)
 	for _, &g in font.glyphs {
 		delete(g.alpha, font.allocator)
 		delete(g.rgba, font.allocator)
 	}
 	delete(font.glyphs)
 	font.glyphs = nil
+	delete(font.advances)
+	font.advances = nil
 }
 
 @(private = "package")
@@ -609,6 +612,7 @@ font_clear_primary :: proc(font: ^Font) {
 
 font_destroy :: proc(font: ^Font) {
 	font_clear_metrics(font)
+	atlas_release_renderer(&font.atlas)
 	font_families_destroy(font)
 	font_clear_primary(font)
 	for &fb in font.fallbacks {
@@ -758,7 +762,7 @@ font_get_glyph_face :: proc(font: ^Font, ch: rune, px_height: f32, style: Run_Fa
 	context.allocator = font.allocator
 	face, glyph_idx := font_resolve_glyph_face(font, ch, px, style)
 	g, ok := font_raster_glyph(face, glyph_idx, px)
-	if !ok { g.advance_x = px_height * 0.5 }
+	if !ok { g.advance_x = f32(px) * 0.5 }
 	font.glyphs[key] = g
 	return &font.glyphs[key]
 }
@@ -773,14 +777,14 @@ font_logical_advance :: proc(font: ^Font, ch: rune, height: f32, style: Run_Face
 	px := u32(max(math.round(height), 1))
 	key := Glyph_Key{codepoint = ch, px_height = px, style = style.style, family = style.family}
 	if g, ok := font.glyphs[key]; ok { return g.advance_x }
+	if advance, ok := font.advances[key]; ok { return advance }
+	context.allocator = font.allocator
 	face, id := font_resolve_glyph_face(font, ch, px, style)
-	scale := f32(1)
-	if font_is_color(face) && face.num_fixed_sizes > 0 {
-		var_ok: bool
-		scale, var_ok = load_color_strike(face, id, px, 1 << 20)
-		if !var_ok { return height*0.5 }
-	} else if FT_Load_Glyph(face, id, 0) != 0 { return height*0.5 }
-	return f32(face.glyph.advance.x) * scale / 64
+	scale, ok := font_load_sized_glyph(face, id, px, 0)
+	advance := f32(px)*0.5
+	if ok { advance = f32(face.glyph.advance.x)*scale/64 }
+	font.advances[key] = advance
+	return advance
 }
 
 @(private = "package")

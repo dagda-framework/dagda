@@ -1700,15 +1700,19 @@ host_palette :: proc(h: ^Host) -> dagda.Palette {
 
 host_draw :: proc(h: ^Host) {
 	r := h.renderer
+	a := &h.font.atlas
+	a.frame_start, a.in_frame = a.clock, true
 	when #config(DAGDA_ATLAS_TRACE, false) {
-		h.font.atlas.trace_quads, h.font.atlas.trace_reads = 0, 0
+		a.trace_created, a.trace_evicted = 0, 0
+		a.trace_quads, a.trace_reads = 0, 0
 	}
 	defer {
 		when #config(DAGDA_ATLAS_TRACE, false) {
-			fmt.printf("atlas_frame %s quads=%d reads=%d menu=%v editing=%t\n",sdl.GetRendererName(r),
-				h.font.atlas.trace_quads,h.font.atlas.trace_reads,h.menu.kind,h.text_edit.focused)
+			fmt.printf("atlas_frame %s quads=%d reads=%d menu=%v editing=%t pages=%d created=%d evicted=%d attempts=%d\n",sdl.GetRendererName(r),
+				h.font.atlas.trace_quads,h.font.atlas.trace_reads,h.menu.kind,h.text_edit.focused,len(a.pages),a.trace_created,a.trace_evicted,a.shader_attempts)
 		}
 	}
+	defer atlas_frame_end(&h.font)
 	shadow_frame_begin(&h.shadow_cache) // #310
 	image_frame_begin(h) // #343
 	clear(&h.chrome_text_notes) // #313

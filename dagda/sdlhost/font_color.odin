@@ -43,21 +43,24 @@ load_color_strike :: proc(face: FT_Face, id, px: u32, flags: i32) -> (f32, bool)
 	return 1, false
 }
 
-font_raster_glyph :: proc(face: FT_Face, id, px: u32) -> (Cached_Glyph, bool) {
-	if face == nil { return {}, false }
-	flags := i32(FT_LOAD_RENDER)
-	scale := f32(1)
-	loaded := false
+// Keep strike selection, scalable fallback and advance units identical for
+// logical measurements and native-resolution masks.
+font_load_sized_glyph :: proc(face: FT_Face, id, px: u32, flags: i32) -> (f32, bool) {
+	if face == nil { return 1, false }
+	load_flags := flags
 	if font_is_color(face) {
-		flags |= 1 << 20 // FT_LOAD_COLOR also composites FreeType's COLR layers
+		load_flags |= 1 << 20 // FT_LOAD_COLOR
 		if face.num_fixed_sizes > 0 {
-			scale, loaded = load_color_strike(face, id, px, flags)
+			if scale, ok := load_color_strike(face, id, px, load_flags); ok { return scale, true }
+			if FT_Set_Pixel_Sizes(face, 0, px) != 0 { return 1, false }
 		}
 	}
-	if !loaded {
-		if font_is_color(face) && face.num_fixed_sizes > 0 && FT_Set_Pixel_Sizes(face, 0, px) != 0 { return {}, false }
-		if FT_Load_Glyph(face, id, flags) != 0 { return {}, false }
-	}
+	return 1, FT_Load_Glyph(face, id, load_flags) == 0
+}
+
+font_raster_glyph :: proc(face: FT_Face, id, px: u32) -> (Cached_Glyph, bool) {
+	scale, loaded := font_load_sized_glyph(face, id, px, FT_LOAD_RENDER)
+	if !loaded { return {}, false }
 	slot := face.glyph
 	bmp := slot.bitmap
 	g := Cached_Glyph{
