@@ -125,6 +125,14 @@ SCENARIOS = [
         "name": "Alt+V opens the View menu by its letter",
         "steps": CARET + ["key alt+v", "key enter", TYPE_X],
         "expect": [action("flip"), KEPT],
+    }
+    if sys.platform != "darwin"
+    else {
+        # On macOS, Option keeps its typing role and opens no menu (#369);
+        # Ctrl+F2 reaches the menu bar instead (examples/keytips).
+        "name": "Option+V opens no menu on macOS, and the field keeps the keyboard",
+        "steps": CARET + ["key alt+v", "key enter", TYPE_X],
+        "expect": [KEPT],
     },
     {
         "name": "a click on an item runs it once and closes the menu",

@@ -222,11 +222,11 @@ def run(binary, client, env, tmp, scale):
         # editable: typed values validated by the app, Escape reverts.
         start = len(w.lines)
         w.click(ZOOM, 0.2)
-        w.send("key ctrl+a", "text 130", "key enter")
+        w.send("key primary+a", "text 130", "key enter")
         w.wait(lambda l: l.startswith("TEXT"), start)
         assert w.by_role("tb.zoom")["text"] == "130%"
         assert w.dropdown("tb.zoom")["selected"] is None
-        w.send("key ctrl+a", "text abc", "key enter")
+        w.send("key primary+a", "text abc", "key enter")
         w.wait(lambda l: l == "TEXT zoom abc refused", start)
         assert w.by_role("tb.zoom")["text"] == "abc"
         w.send("key escape")
@@ -243,7 +243,7 @@ def run(binary, client, env, tmp, scale):
 
         # ime: a composition keeps Alt+Down and Enter.
         start = len(w.lines)
-        w.send("key ctrl+a", "preedit 日本", "key alt+down", "key enter")
+        w.send("key primary+a", "preedit 日本", "key alt+down", "key enter")
         assert w.dropdown("tb.zoom")["expanded"] is False
         w.expect(start, [])
         w.send("text 200")
