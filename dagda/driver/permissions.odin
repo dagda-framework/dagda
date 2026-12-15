@@ -237,8 +237,16 @@ authorize_request :: proc(
 		if !found_id || !ok_id {
 			return false, "Permission_Denied"
 		}
-		el, found := dagda.find(frame, dagda.Object_Id(id_val))
-		if !found || !role_in_allowlist(el.info.role, policy.allowed_invoke_roles) {
+		target_id := dagda.Object_Id(id_val)
+		if el, found := dagda.find(frame, target_id); found {
+			if !role_in_allowlist(el.info.role, policy.allowed_invoke_roles) {
+				return false, "Permission_Denied"
+			}
+		} else if link, is_link := dagda.text_link_find_action(frame, target_id); is_link {
+			if !role_in_allowlist(link.role, policy.allowed_invoke_roles) {
+				return false, "Permission_Denied"
+			}
+		} else {
 			return false, "Permission_Denied"
 		}
 	}
@@ -317,8 +325,16 @@ authorize_script_children :: proc(srv: ^Server, frame: dagda.Frame, scopes: Scop
 				if !is_int || id_int < 0 {
 					return false
 				}
-				el, found := dagda.find(frame, dagda.Object_Id(u64(id_int)))
-				if !found || !role_in_allowlist(el.info.role, srv.policy.allowed_invoke_roles) {
+				target_id := dagda.Object_Id(u64(id_int))
+				if el, found := dagda.find(frame, target_id); found {
+					if !role_in_allowlist(el.info.role, srv.policy.allowed_invoke_roles) {
+						return false
+					}
+				} else if link, is_link := dagda.text_link_find_action(frame, target_id); is_link {
+					if !role_in_allowlist(link.role, srv.policy.allowed_invoke_roles) {
+						return false
+					}
+				} else {
 					return false
 				}
 			}

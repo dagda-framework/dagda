@@ -203,7 +203,7 @@ label_draw :: proc(h: ^Host, bounds: dagda.Rect, text: string, raw_style: dagda.
 				bounds = bounds,
 				zoomed = zoomed,
 			}
-			layout := label_build_styled_layout(&h.font, h.frame, el_proxy, style, color, sel_start = sel_s, sel_end = sel_e)
+			layout := label_build_styled_layout(&h.font, h.frame, el_proxy, style, color, sel_start = sel_s, sel_end = sel_e, has_hovered_link = h.inline_text.has_hovered, hovered_action_id = h.inline_text.hovered_action_id)
 			defer styled_text_layout_destroy(&layout)
 			palette := editing_field_palette(host_editing_colors(h), color, to_sdl_color(pal.label_fill.? or_else dagda.Color{31, 36, 47, 255}), {})
 			if has_sel {

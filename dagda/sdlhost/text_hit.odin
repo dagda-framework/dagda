@@ -66,6 +66,8 @@ label_build_styled_layout :: proc(
 	sel_start := 0,
 	sel_end := 0,
 	allocator := context.allocator,
+	has_hovered_link := false,
+	hovered_action_id: dagda.Object_Id = 0,
 ) -> Styled_Text_Layout {
 	rich, has_rich := dagda.styled_text_of(frame, el.info.id)
 	if !has_rich {
@@ -107,6 +109,8 @@ label_build_styled_layout :: proc(
 		default_align = default_align,
 		default_valign = default_valign,
 		override_pad_x = override_pad_x,
+		has_hovered_link = has_hovered_link,
+		hovered_action_id = hovered_action_id,
 	)
 }
 
@@ -194,6 +198,23 @@ styled_layout_hit_test_line_detail :: proc(
 			line_index  = idx,
 			inside_run  = false,
 			char_offset = off,
+		}
+	}
+	if run.is_image {
+		run_local_x := local_x - run.x
+		rtl := (run.level % 2) == 1
+		in_right_half := run_local_x >= run.width * 0.5
+		off := (in_right_half != rtl) ? run.byte_end : run.byte_start
+		if line.soft_end && off >= line.byte_end && line.byte_end > line.byte_start {
+			off = run.byte_start
+		}
+		return {
+			offset      = off,
+			affinity    = .Auto,
+			run_index   = pick,
+			line_index  = idx,
+			inside_run  = best_in_x,
+			char_offset = best_in_x ? run.byte_start : off,
 		}
 	}
 	if sl := styled_run_line(font, line, run); sl != nil {

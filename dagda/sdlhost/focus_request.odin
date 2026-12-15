@@ -98,9 +98,16 @@ host_focus_request_target :: proc(h: ^Host, id: dagda.Object_Id) -> (target: dag
 		return 0, .Empty_Scope
 	}
 	el, found := dagda.find(h.frame, id)
-	switch {
-	case !found:
+	if !found {
+		if link, is_link := dagda.text_link_find_action(h.frame, id); is_link {
+			if !host_in_modal(h, link.id) {
+				return 0, .Modal
+			}
+			return id, .Ok
+		}
 		return 0, .Not_Found
+	}
+	switch {
 	case el.window_overlay:
 		return 0, .Not_Focusable
 	case el.disabled:

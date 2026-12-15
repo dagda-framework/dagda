@@ -400,6 +400,7 @@ Mac_Role :: enum {
 	Menu_Bar_Item,
 	Menu,
 	Menu_Item,
+	Link,
 }
 
 @(private = "package")
@@ -417,6 +418,8 @@ mac_role :: proc "contextless" (n: ^A11y_Model_Node) -> Mac_Role {
 		return .Text_Field
 	case .Palette_Row:
 		return n.role == .Heading ? .Heading : .Menu_Item
+	case .Text_Link:
+		return .Link
 	case .Element:
 	}
 	if n.is_toggle {
@@ -432,6 +435,8 @@ mac_role :: proc "contextless" (n: ^A11y_Model_Node) -> Mac_Role {
 		return .Button
 	case .Menu_Item:
 		return .Menu_Item
+	case .Link:
+		return .Link
 	}
 	return .Static_Text
 }
@@ -448,6 +453,7 @@ role_string :: proc "contextless" (r: Mac_Role) -> Obj {
 	case .Menu_Bar_Item: return (Obj)(NS.AT("AXMenuBarItem"))
 	case .Menu:          return (Obj)(NS.AT("AXMenu"))
 	case .Menu_Item:     return (Obj)(NS.AT("AXMenuItem"))
+	case .Link:          return (Obj)(NS.AT("AXLink"))
 	}
 	return (Obj)(NS.AT("AXUnknown"))
 }
@@ -499,7 +505,7 @@ el_title :: proc "c" (self: Obj, _: objc.SEL) -> Obj {
 	if n == nil {return nil}
 	// Menu bar items and menu items carry their text as AXTitle, as AppKit's do.
 	#partial switch mac_role(n) {
-	case .Menu_Bar_Item, .Menu_Item, .Menu:
+	case .Menu_Bar_Item, .Menu_Item, .Menu, .Link:
 		return ns_string(n.name)
 	}
 	return nil

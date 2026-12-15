@@ -194,10 +194,13 @@ hover_shape :: proc(h: ^Host, ev: Hover_Event) -> Pointer_Shape {
 	}
 	if shape == .Auto {
 		shape = .Default
-		if ev.has_target && ev.region == .Interior &&
-		   (text_edit_is_target(h.app.text_edit, h.app.editable_text_targets, ev.target_id) ||
-		    dagda.text_selectable(h.frame, ev.target_id)) {
-			shape = .Text
+		if ev.has_target && ev.region == .Interior {
+			if _, over_link := inline_link_hit_test(h, h.hover.point); over_link {
+				shape = .Hand
+			} else if text_edit_is_target(h.app.text_edit, h.app.editable_text_targets, ev.target_id) ||
+			          dagda.text_selectable(h.frame, ev.target_id) {
+				shape = .Text
+			}
 		}
 	}
 	return shape

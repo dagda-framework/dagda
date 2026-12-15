@@ -646,6 +646,15 @@ jobs:
           SDL_VIDEODRIVER=dummy python3 examples/label-selection/tests/e2e_label_selection.py
           SDL_VIDEODRIVER=offscreen python3 examples/label-selection/tests/e2e_label_selection.py
 
+      - name: Run the inline links, mentions, strikethrough and image runs acceptance test (#342)
+        env:
+          SDL_AUDIODRIVER: dummy
+        run: |
+          ./scripts/odin.sh check examples/inline-links -collection:dagda=. -target:darwin_arm64
+          ./scripts/odin.sh check examples/inline-links -collection:dagda=. -target:windows_amd64
+          SDL_VIDEODRIVER=dummy python3 examples/inline-links/tests/e2e_inline_links.py
+          SDL_VIDEODRIVER=offscreen python3 examples/inline-links/tests/e2e_inline_links.py
+
       - name: Run the font families acceptance test
         env:
           SDL_AUDIODRIVER: dummy

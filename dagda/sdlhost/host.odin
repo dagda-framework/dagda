@@ -936,6 +936,15 @@ App :: struct {
 	// array valid until run returns and refresh only from the host-thread
 	// builder. Object ID 0 is valid.
 	selectable_text_targets: []dagda.Object_Id,
+	// Optional borrowed table of inline links and entities (@mentions,
+	// #channels) on Label elements (#342, see dagda.Text_Link). Keep the
+	// backing array and role strings valid until run returns and refresh only
+	// from the host-thread builder.
+	text_links: []dagda.Text_Link,
+	// Optional borrowed table of inline image runs on Label elements (#342,
+	// see dagda.Inline_Image). Keep the backing array valid until run returns
+	// and refresh only from the host-thread builder.
+	inline_images: []dagda.Inline_Image,
 }
 
 Run_Options :: struct {
@@ -1164,6 +1173,7 @@ Host :: struct {
 	popover:             Popover_State, // the shown popover (popover.odin, #346)
 	selectable_text_targets: [dynamic]dagda.Object_Id, // backs frame.selectable_text_targets (#341)
 	label_sel:               Label_Selection_State,    // read-only label selection (#341)
+	inline_text:             Inline_Text_State,        // inline links, entities, and image runs (#342)
 }
 
 @(private="package")
@@ -1358,6 +1368,10 @@ host_rebuild_frame :: proc(h: ^Host) -> bool {
 		h.has_focus_restore = false
 		return false
 	}
+	if !host_resolve_inline_texts(h) {
+		h.has_focus_restore = false
+		return false
+	}
 	if !host_resolve_styled_texts(h) {
 		h.has_focus_restore = false
 		return false
@@ -1463,6 +1477,7 @@ host_rebuild_frame :: proc(h: ^Host) -> bool {
 	}
 	h.frame_serial += 1
 	perf_finish_build(h, resolver_start - builder_start, resolve_end - resolver_start)
+	host_layout_inline_text_bounds(h)
 	host_sync_driver_frame(h) // bumps frame_gen
 	host_index_surface_reports(h)
 	a11y_sync(h)
@@ -3069,6 +3084,7 @@ host_clear_pressed_on_cancel :: proc(h: ^Host) {
 	}
 	text_edit_drag_end(&h.text_edit)
 	label_sel_drag_end(&h.label_sel)
+	inline_link_cancel_press(h)
 	h.needs_redraw = true
 }
 
@@ -3840,7 +3856,11 @@ host_dispatch_mouse_event :: proc(h: ^Host, ev: ^sdl.Event) -> bool {
 		h.hover.pending = false
 		h.hover.left = true
 		h.hover.outside = true
+		if inline_link_update_hover(h, {}, true) {
+			h.needs_redraw = true
+		}
 	case .MOUSE_MOTION:
+		inline_link_note_motion(h, {ev.motion.x, ev.motion.y})
 		if h.text_edit.dragging {
 			if text_edit_drag_move(&h.text_edit, h.ime_window, &h.font, h.frame, h.app.text_edit, ev.motion.x, h.app.editable_text_targets, ev.motion.y, h.app.multiline_text_targets) {
 				h.needs_redraw = true
@@ -3858,6 +3878,9 @@ host_dispatch_mouse_event :: proc(h: ^Host, ev: ^sdl.Event) -> bool {
 			}
 		}
 		if !pres.consumed && !h.text_edit.dragging && !h.label_sel.dragging {
+			if inline_link_update_hover(h, {ev.motion.x, ev.motion.y}, false) {
+				h.needs_redraw = true
+			}
 			id, hit := dagda.hit_test(h.frame, {x = ev.motion.x, y = ev.motion.y})
 			if hit != h.has_hovered || (hit && id != h.hovered_id) {
 				h.has_hovered = hit
@@ -3898,6 +3921,8 @@ host_dispatch_mouse_event :: proc(h: ^Host, ev: ^sdl.Event) -> bool {
 				} else if editable && region == .Interior {
 					_ = label_sel_clear(&h.label_sel)
 					_ = focus_clear(&h.focus)
+					clicks := ev.button.clicks > 0 ? ev.button.clicks : 1
+					_ = inline_link_arm_press(h, {ev.button.x, ev.button.y}, clicks, .Shift in press_mods)
 					started, changed := text_edit_press_id(&h.text_edit, h.ime_window, &h.font, h.frame, h.app.text_edit, id, ev.button.x, h.app.editable_text_targets, .Shift in press_mods, ev.button.y, h.app.multiline_text_targets)
 					if changed {
 						h.needs_redraw = true
@@ -3918,18 +3943,27 @@ host_dispatch_mouse_event :: proc(h: ^Host, ev: ^sdl.Event) -> bool {
 					}
 				}
 			}
-			// Read-only selectable label selection (#341): start or extend
-			// selection on press, or clear an existing selection when clicking
-			// elsewhere.
+			// Read-only selectable label selection (#341) and inline link press (#342):
+			// in a selectable label, arming both lets a drag select text while
+			// a click without drag activates the link on release.
 			if hit && region == .Interior && dagda.text_selectable(h.frame, id) {
 				_ = focus_clear(&h.focus)
 				clicks := ev.button.clicks > 0 ? ev.button.clicks : 1
+				_ = inline_link_arm_press(h, {ev.button.x, ev.button.y}, clicks, .Shift in press_mods)
 				if label_sel_press(h, id, ev.button.x, ev.button.y, clicks, .Shift in press_mods) {
 					h.needs_redraw = true
 					return true
 				}
 			} else if label_sel_clear(&h.label_sel) {
 				h.needs_redraw = true
+			}
+			if hit && region == .Interior && !text_edit_is_target(h.app.text_edit, h.app.editable_text_targets, id) {
+				clicks := ev.button.clicks > 0 ? ev.button.clicks : 1
+				if inline_link_arm_press(h, {ev.button.x, ev.button.y}, clicks, .Shift in press_mods) {
+					_ = focus_clear(&h.focus)
+					h.needs_redraw = true
+					return true
+				}
 			}
 			// A focusable element in a focus scope takes keyboard focus on
 			// press, unless an editable field kept text focus (#179).
@@ -3982,6 +4016,15 @@ host_dispatch_mouse_event :: proc(h: ^Host, ev: ^sdl.Event) -> bool {
 					h.needs_redraw = true
 				}
 				label_sel_drag_end(&h.label_sel)
+			}
+			link_activated, link_redraw := inline_link_release(h, {ev.button.x, ev.button.y})
+			if link_redraw {
+				h.needs_redraw = true
+			}
+			if link_activated {
+				if !host_rebuild_frame(h) {
+					return false
+				}
 			}
 			pres := pointer_handle_event(&h.pointer, h.frame, ev, h.app.on_pointer, h.app.user_data)
 			if h.has_pressed {
@@ -4413,6 +4456,7 @@ host_destroy_window_resources :: proc(h: ^Host) {
 	delete(h.label_styles)
 	delete(h.selectable_text_targets)
 	label_sel_destroy(&h.label_sel)
+	inline_text_destroy(&h.inline_text)
 	dagda.frame_destroy(&h.frame)
 	keymap_state_destroy(&h.keymap)
 	host_clock_destroy(&h.clock)

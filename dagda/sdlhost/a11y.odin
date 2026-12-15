@@ -15,6 +15,7 @@ Accessibility_Role :: enum {
 	Label,
 	Menu,
 	Menu_Item,
+	Link,
 }
 
 // Accessibility_Node attaches optional accessibility metadata to an element
@@ -168,6 +169,29 @@ a11y_resolve_element :: proc(h: ^Host, el: dagda.Resolved_Element) -> Resolved_A
 		states       = states,
 		can_activate = .Activate in el.actions,
 		is_toggle    = is_toggle,
+	}
+}
+
+// a11y_resolve_text_link builds a platform-neutral Resolved_A11y_Node for an
+// inline link or entity span inside Label element el (#342).
+@(private = "package")
+a11y_resolve_text_link :: proc(h: ^Host, el: dagda.Resolved_Element, link: dagda.Resolved_Text_Link) -> Resolved_A11y_Node {
+	text := ""
+	if link.start >= 0 && link.start <= link.end && link.end <= len(el.text) {
+		text = el.text[link.start:link.end]
+	}
+	states := Accessibility_State_Set{.Enabled, .Sensitive, .Showing, .Visible, .Focusable}
+	if !h.text_edit.focused && h.focus.has_focus && h.focus.focused_id == link.action_id {
+		states += {.Focused}
+	}
+	return {
+		id           = link.action_id,
+		role         = .Link,
+		driver_role  = len(link.role) > 0 ? link.role : el.info.role,
+		name         = text,
+		bounds       = link.has_bounds ? link.bounds : el.bounds,
+		states       = states,
+		can_activate = true,
 	}
 }
 

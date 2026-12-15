@@ -117,7 +117,7 @@ host_resolve_styled_texts :: proc(h: ^Host) -> bool {
 		}
 	}
 
-	if len(h.app.styled_texts) == 0 && len(h.app.paragraph_indents) == 0 && len(h.app.paragraph_tab_stops) == 0 && len(h.text_edit.typing_styles) == 0 && len(h.app.wrap_text_targets) == 0 && len(h.text_families) == 0 {
+	if len(h.app.styled_texts) == 0 && len(h.app.paragraph_indents) == 0 && len(h.app.paragraph_tab_stops) == 0 && len(h.text_edit.typing_styles) == 0 && len(h.app.wrap_text_targets) == 0 && len(h.text_families) == 0 && len(h.frame.text_links) == 0 && len(h.frame.inline_images) == 0 {
 		paragraph_cache_clear(&h.font.paragraph_cache)
 		return true
 	}
@@ -344,16 +344,23 @@ host_resolve_styled_texts :: proc(h: ^Host) -> bool {
 		}
 	}
 
-	// An element with indents or tab stops but no styled entry still
-	// needs the styled layout: synthesize an empty entry for it (spans
-	// stay empty, so all existing has_styled gating applies unchanged).
-	synth_ids := make([dynamic]dagda.Object_Id, 0, len(h.paragraph_indents) + len(h.paragraph_tabs), context.temp_allocator)
+	// An element with indents, tab stops, links, or inline images but no
+	// styled entry still needs the styled layout: synthesize an empty entry
+	// for it (spans stay empty, so all existing has_styled gating applies
+	// unchanged).
+	synth_ids := make([dynamic]dagda.Object_Id, 0, len(h.paragraph_indents) + len(h.paragraph_tabs) + len(h.frame.text_links) + len(h.frame.inline_images), context.temp_allocator)
 	defer delete(synth_ids)
 	for e in h.paragraph_indents {
 		append(&synth_ids, e.id)
 	}
 	for e in h.paragraph_tabs {
 		append(&synth_ids, e.id)
+	}
+	for link in h.frame.text_links {
+		append(&synth_ids, link.id)
+	}
+	for img in h.frame.inline_images {
+		append(&synth_ids, img.id)
 	}
 	for synth_id in synth_ids {
 		e := dagda.Paragraph_Indent{id = synth_id}
@@ -404,11 +411,12 @@ host_resolve_styled_texts :: proc(h: ^Host) -> bool {
 
 @(private = "package")
 Resolved_Run_Style :: struct {
-	px:        f32,
-	style:     Run_Face,
-	underline: bool,
-	color:     sdl.Color,
-	has_color: bool,
+	px:            f32,
+	style:         Run_Face,
+	underline:     bool,
+	color:         sdl.Color,
+	has_color:     bool,
+	strikethrough: bool,
 }
 
 @(private = "package")
@@ -430,6 +438,11 @@ Styled_Run :: struct {
 	disp_start:        int,
 	disp_end:          int,
 	level:             u8,
+	strikethrough:     bool,
+	is_image:          bool,
+	image_id:          u64,
+	image_w:           f32,
+	image_h:           f32,
 }
 
 @(private = "package")
@@ -477,6 +490,12 @@ Styled_Text_Layout :: struct {
 	// highlights painted behind the runs (#291). Highlights never change
 	// the layout, so they are resolved only when painting.
 	spans:               []dagda.Text_Style_Span,
+	// Inline links, entities, and image runs (#342), borrowed from the frame.
+	element_id:          dagda.Object_Id,
+	links:               []dagda.Resolved_Text_Link,
+	inline_images:       []dagda.Resolved_Inline_Image,
+	has_hovered_link:    bool,
+	hovered_action_id:   dagda.Object_Id,
 }
 
 @(private = "package")
@@ -493,7 +512,7 @@ styled_text_layout_destroy :: proc(layout: ^Styled_Text_Layout) {
 // shaped with the line's paragraph context (nil without a shaper).
 @(private = "package")
 styled_run_line :: proc(font: ^Font, line: Styled_Line, run: Styled_Run) -> ^Shaped_Line {
-	if len(line.display) == 0 || run.disp_end <= run.disp_start {
+	if run.is_image || len(line.display) == 0 || run.disp_end <= run.disp_start {
 		return nil
 	}
 	return shape_line_range(font, line.display, run.disp_start, run.disp_end, run.px, run.style)
@@ -602,6 +621,12 @@ styled_line_bidi_place :: proc(layout: ^Styled_Text_Layout, font: ^Font, display
 	for run in runs {
 		piece := run
 		piece.level = byte_level[clamp(run.disp_start, 0, len(display) - 1)] if run.disp_start < len(display) else u8(para)
+		if run.is_image {
+			if _, err := append(&pieces, piece); err != nil {
+				return fallback_w
+			}
+			continue
+		}
 		seg := display[run.disp_start:run.disp_end]
 		it := utf8.decode_grapheme_iterator_make(seg)
 		prev_tab := false
@@ -653,8 +678,10 @@ styled_line_bidi_place :: proc(layout: ^Styled_Text_Layout, font: ^Font, display
 		return fallback_w
 	}
 	for &pc, i in pieces {
-		if sl := shape_line_range(font, display, pc.disp_start, pc.disp_end, pc.px, pc.style); sl != nil {
-			pc.width = sl.width
+		if !pc.is_image {
+			if sl := shape_line_range(font, display, pc.disp_start, pc.disp_end, pc.px, pc.style); sl != nil {
+				pc.width = sl.width
+			}
 		}
 		piece_levels[i] = pc.level
 	}
@@ -1024,6 +1051,21 @@ styled_wrap_breaks :: proc(font: ^Font, display: string, runs: []Styled_Run, fir
 		if run.disp_end <= run.disp_start {
 			continue
 		}
+		if run.is_image {
+			// An inline image is one indivisible character for wrapping (#342).
+			kept := 0
+			for o in opps {
+				if o <= run.disp_start || o >= run.disp_end {
+					opps[kept] = o
+					kept += 1
+				}
+			}
+			resize(&opps, kept)
+			if _, err := append(&clusters, Break_Cluster{start = run.disp_start, width = run.image_w, space = false}); err != nil {
+				return false
+			}
+			continue
+		}
 		sl := shape_line_range(font, display, run.disp_start, run.disp_end, run.px, run.style)
 		if sl == nil {
 			return false
@@ -1132,12 +1174,17 @@ styled_resolve_byte_style :: proc(
 	base_color: sdl.Color,
 	font: ^Font = nil,
 	base_family: u8 = 0,
+	links: []dagda.Resolved_Text_Link = nil,
+	element_id: dagda.Object_Id = 0,
+	has_hovered_link := false,
+	hovered_action_id: dagda.Object_Id = 0,
 ) -> (resolved: Resolved_Run_Style, next_change: int) {
 	next_change = max(int)
 	family := base_family
 	bold := false
 	italic := false
 	underline := false
+	strikethrough := false
 	px := base_px
 	col := base_color
 	has_color := false
@@ -1154,6 +1201,7 @@ styled_resolve_byte_style :: proc(
 			if b, ok := span.style.bold.?; ok { bold = b }
 			if it, ok := span.style.italic.?; ok { italic = it }
 			if ul, ok := span.style.underline.?; ok { underline = ul }
+			if st, ok := span.style.strikethrough.?; ok { strikethrough = st }
 			if sz, ok := dagda.text_style_font_size(span.style); ok {
 				px = max(sz * canvas_scale, 1)
 			}
@@ -1168,12 +1216,21 @@ styled_resolve_byte_style :: proc(
 			}
 		}
 	}
+	if len(links) > 0 {
+		inline_apply_link_styles(
+			links, element_id, offset, canvas_scale, font,
+			has_hovered_link, hovered_action_id,
+			&bold, &italic, &underline, &strikethrough,
+			&px, &col, &has_color, &family, &next_change,
+		)
+	}
 	return {
-		px        = px,
-		style     = {style = font_style_face(bold, italic), family = family},
-		underline = underline,
-		color     = col,
-		has_color = has_color,
+		px            = px,
+		style         = {style = font_style_face(bold, italic), family = family},
+		underline     = underline,
+		color         = col,
+		has_color     = has_color,
+		strikethrough = strikethrough,
 	}, next_change
 }
 
@@ -1235,6 +1292,7 @@ styled_resolve_insertion_style :: proc(
 			}
 		}
 		if ul, ok := ts.underline.?; ok { res.underline = ul }
+		if st, ok := ts.strikethrough.?; ok { res.strikethrough = st }
 		if sz, ok := dagda.text_style_font_size(ts); ok {
 			res.px = max(sz * canvas_scale, 1)
 		}
@@ -1280,36 +1338,88 @@ styled_append_committed_runs :: proc(
 		pen_x, max_px, max_asc: ^f32,
 	) {
 		append(&layout.runs, Styled_Run{
-			byte_start = start,
-			byte_end   = end,
-			x          = pen_x^,
-			width      = w,
-			px         = st.px,
-			ascender   = asc,
-			style      = st.style,
-			underline  = st.underline,
-			color      = st.color,
-			is_preedit = false,
+			byte_start    = start,
+			byte_end      = end,
+			x             = pen_x^,
+			width         = w,
+			px            = st.px,
+			ascender      = asc,
+			style         = st.style,
+			underline     = st.underline,
+			color         = st.color,
+			is_preedit    = false,
+			strikethrough = st.strikethrough,
 		})
 		pen_x^ += w
 		if st.px > max_px^ { max_px^ = st.px }
 		if asc > max_asc^ { max_asc^ = asc }
 	}
 
-	if cached == nil && shaper_get(font) != nil {
+	flush_image :: proc(
+		layout: ^Styled_Text_Layout,
+		font: ^Font,
+		img: dagda.Resolved_Inline_Image,
+		st: Resolved_Run_Style,
+		canvas_scale: f32,
+		pen_x, max_px, max_asc: ^f32,
+	) {
+		img_w, img_h := inline_image_layout_size(img, st.px, canvas_scale)
+		eff_px := max(st.px, math.ceil(img_h / 1.35))
+		base_asc := font_ascender_face(font, st.px, st.style)
+		eff_asc := max(base_asc, math.round(img_h * 0.8))
+		append(&layout.runs, Styled_Run{
+			byte_start    = img.start,
+			byte_end      = img.end,
+			x             = pen_x^,
+			width         = img_w,
+			px            = eff_px,
+			ascender      = eff_asc,
+			style         = st.style,
+			underline     = st.underline,
+			color         = st.color,
+			is_preedit    = false,
+			strikethrough = st.strikethrough,
+			is_image      = true,
+			image_id      = img.image_id,
+			image_w       = img_w,
+			image_h       = img_h,
+		})
+		pen_x^ += img_w
+		if eff_px > max_px^ { max_px^ = eff_px }
+		if eff_asc > max_asc^ { max_asc^ = eff_asc }
+	}
+
+	has_images := len(layout.inline_images) > 0 && dagda.text_has_inline_images({inline_images = layout.inline_images}, layout.element_id)
+
+	if cached == nil && (shaper_get(font) != nil || has_images) {
 		abs_start := seg_start
 		for abs_start < seg_end {
-			st, next_change := styled_resolve_byte_style(spans, abs_start, base_px, canvas_scale, base_color, font, base_family)
-			run_end := min(seg_end, next_change)
+			if has_images {
+				if img, has_img := inline_image_next_in(layout.inline_images, layout.element_id, abs_start, seg_end); has_img && img.start == abs_start && img.end <= seg_end {
+					st, _ := styled_resolve_byte_style(spans, abs_start, base_px, canvas_scale, base_color, font, base_family, layout.links, layout.element_id, layout.has_hovered_link, layout.hovered_action_id)
+					flush_image(layout, font, img, st, canvas_scale, pen_x, max_px, max_asc)
+					measured = true
+					abs_start = img.end
+					continue
+				}
+			}
+			st, next_change := styled_resolve_byte_style(spans, abs_start, base_px, canvas_scale, base_color, font, base_family, layout.links, layout.element_id, layout.has_hovered_link, layout.hovered_action_id)
+			limit_end := seg_end
+			if has_images {
+				if img, has_img := inline_image_next_in(layout.inline_images, layout.element_id, abs_start, seg_end); has_img {
+					limit_end = min(limit_end, img.start)
+				}
+			}
+			run_end := min(limit_end, next_change)
 			if run_end <= abs_start {
 				break
 			}
-			for run_end < seg_end {
-				st2, next2 := styled_resolve_byte_style(spans, run_end, base_px, canvas_scale, base_color, font, base_family)
+			for run_end < limit_end {
+				st2, next2 := styled_resolve_byte_style(spans, run_end, base_px, canvas_scale, base_color, font, base_family, layout.links, layout.element_id, layout.has_hovered_link, layout.hovered_action_id)
 				if st2 != st {
 					break
 				}
-				next_end := min(seg_end, next2)
+				next_end := min(limit_end, next2)
 				if next_end <= run_end {
 					break
 				}
@@ -1337,7 +1447,7 @@ styled_append_committed_runs :: proc(
 			abs_end += len(cluster)
 		}
 		if abs_start >= next_change {
-			st, next_change = styled_resolve_byte_style(spans, abs_start, base_px, canvas_scale, base_color, font, base_family)
+			st, next_change = styled_resolve_byte_style(spans, abs_start, base_px, canvas_scale, base_color, font, base_family, layout.links, layout.element_id, layout.has_hovered_link, layout.hovered_action_id)
 		}
 		cw: f32
 		if cached != nil && cached[i].px == st.px && cached[i].style == st.style {
@@ -1397,6 +1507,8 @@ styled_text_layout_build :: proc(
 	override_pad_x: Maybe(f32) = nil,
 	explicit_view_w: f32 = -1,
 	use_paragraph_cache := true,
+	has_hovered_link := false,
+	hovered_action_id: dagda.Object_Id = 0,
 ) -> (layout: Styled_Text_Layout) {
 	when FRAME_PROBE { if probe.active != .None { probe.styled_layouts += 1 } }
 	zoomed := frame_element_zoomed(frame, styled.id)
@@ -1434,6 +1546,11 @@ styled_text_layout_build :: proc(
 		preedit_caret_bytes = clamp(preedit_caret_bytes, 0, len(preedit)),
 		zoomed              = zoomed,
 		spans               = styled.spans,
+		element_id          = styled.id,
+		links               = frame.text_links,
+		inline_images       = frame.inline_images,
+		has_hovered_link    = has_hovered_link,
+		hovered_action_id   = hovered_action_id,
 	}
 	layout.lines.allocator = allocator
 	layout.runs.allocator = allocator
@@ -1442,7 +1559,8 @@ styled_text_layout_build :: proc(
 	start_line := composing ? text_edit_line_index_at(committed, layout.sel_start) : -1
 	end_line := composing ? text_edit_line_index_at(committed, layout.sel_end) : -1
 
-	field := use_paragraph_cache ? paragraph_cache_field(&font.paragraph_cache, styled.id, font.allocator) : nil
+	use_cache := use_paragraph_cache && !dagda.text_has_links(frame, styled.id) && !dagda.text_has_inline_images(frame, styled.id)
+	field := use_cache ? paragraph_cache_field(&font.paragraph_cache, styled.id, font.allocator) : nil
 	// The element's default family (#219) is the base every run inherits.
 	base_family := font_family_index(font, dagda.text_family_of(frame, styled.id))
 	base_asc := font_ascender_face(font, base_px, {family = base_family})
@@ -1485,6 +1603,7 @@ styled_text_layout_build :: proc(
 					color             = pre_style.color,
 					is_preedit        = true,
 					preedit_use_color = pre_style.has_color,
+					strikethrough     = pre_style.strikethrough,
 				})
 				pen_x += pre_w
 				if pre_style.px > max_px { max_px = pre_style.px }
@@ -1615,7 +1734,7 @@ styled_text_layout_build :: proc(
 							piece.byte_start = run.byte_start + (a - run.disp_start)
 							piece.byte_end = run.byte_start + (e - run.disp_start)
 							piece.disp_start, piece.disp_end = a, e
-							if a != run.disp_start || e != run.disp_end {
+							if !run.is_image && (a != run.disp_start || e != run.disp_end) {
 								piece.width = font_measure_width_face(font, layout.committed[piece.byte_start:piece.byte_end], piece.px, piece.style)
 							}
 							b_start = min(b_start, piece.byte_start)
@@ -1704,6 +1823,13 @@ styled_layout_offset_x_in_line :: proc(layout: ^Styled_Text_Layout, font: ^Font,
 		return line.origin_x + (off <= line.byte_start ? 0 : line.width)
 	}
 	run := layout.runs[pick]
+	if run.is_image {
+		rtl := (run.level % 2) == 1
+		if off <= run.byte_start {
+			return line.origin_x + (rtl ? run.x + run.width : run.x)
+		}
+		return line.origin_x + (rtl ? run.x : run.x + run.width)
+	}
 	if sl := styled_run_line(font, line, run); sl != nil {
 		aff: Caret_Affinity = off == run.byte_end ? .Backward : .Forward
 		return line.origin_x + run.x + shaped_caret_x(sl, off - run.byte_start, aff)
@@ -1782,8 +1908,11 @@ styled_line_caret_stops :: proc(layout: ^Styled_Text_Layout, font: ^Font, line_i
 		}
 		return false
 	}
-	add :: proc(ln: Styled_Line, out: ^[dynamic]Styled_Caret_Stop, x: f32, off: int) -> bool {
+	add :: proc(layout: ^Styled_Text_Layout, ln: Styled_Line, out: ^[dynamic]Styled_Caret_Stop, x: f32, off: int) -> bool {
 		if !owns(ln, off) {
+			return true
+		}
+		if len(layout.links) > 0 && inline_offset_inside_entity(layout.links, layout.element_id, off) {
 			return true
 		}
 		_, err := append(out, Styled_Caret_Stop{x, off})
@@ -1796,17 +1925,27 @@ styled_line_caret_stops :: proc(layout: ^Styled_Text_Layout, font: ^Font, line_i
 		}
 		any_run = true
 		at_end := !starts_run(layout, ln, run.byte_end)
+		if run.is_image {
+			rtl := (run.level % 2) == 1
+			if !add(layout, ln, out, ln.origin_x + (rtl ? run.x + run.width : run.x), run.byte_start) {
+				return false
+			}
+			if at_end && !add(layout, ln, out, ln.origin_x + (rtl ? run.x : run.x + run.width), run.byte_end) {
+				return false
+			}
+			continue
+		}
 		if sl := styled_run_line(font, ln, run); sl != nil && len(sl.clusters) > 0 {
 			base := ln.origin_x + run.x
 			for c in sl.clusters {
 				// Leading edge (shaped_caret_x, .Forward at a cluster start).
-				if !add(ln, out, base + (c.rtl ? c.x1 : c.x0), run.byte_start + c.start) {
+				if !add(layout, ln, out, base + (c.rtl ? c.x1 : c.x0), run.byte_start + c.start) {
 					return false
 				}
 			}
 			if at_end {
 				last := sl.clusters[len(sl.clusters) - 1]
-				if !add(ln, out, base + (last.rtl ? last.x0 : last.x1), run.byte_end) {
+				if !add(layout, ln, out, base + (last.rtl ? last.x0 : last.x1), run.byte_end) {
 					return false
 				}
 			}
@@ -1814,15 +1953,15 @@ styled_line_caret_stops :: proc(layout: ^Styled_Text_Layout, font: ^Font, line_i
 		}
 		// Unshaped: grapheme boundaries, measured as painted.
 		for off := run.byte_start; off < run.byte_end; off = dagda.next_grapheme_boundary(layout.committed, off) {
-			if !add(ln, out, styled_layout_offset_x_in_line(layout, font, ln, off), off) {
+			if !add(layout, ln, out, styled_layout_offset_x_in_line(layout, font, ln, off), off) {
 				return false
 			}
 		}
-		if at_end && !add(ln, out, styled_layout_offset_x_in_line(layout, font, ln, run.byte_end), run.byte_end) {
+		if at_end && !add(layout, ln, out, styled_layout_offset_x_in_line(layout, font, ln, run.byte_end), run.byte_end) {
 			return false
 		}
 	}
-	if !any_run && !add(ln, out, styled_layout_offset_x_in_line(layout, font, ln, ln.byte_start), ln.byte_start) {
+	if !any_run && !add(layout, ln, out, styled_layout_offset_x_in_line(layout, font, ln, ln.byte_start), ln.byte_start) {
 		return false
 	}
 	slice.sort_by(out[:], proc(a, b: Styled_Caret_Stop) -> bool {
@@ -1996,6 +2135,9 @@ styled_text_layout_draw :: proc(
 				fill_rect_with_alpha(r, &rect, {hr.color.r, hr.color.g, hr.color.b, hr.color.a})
 			}
 		}
+		if len(layout.links) > 0 {
+			inline_links_draw_backgrounds(layout, h, line, draw_origin_x, draw_origin_y, scale_x, scale_y)
+		}
 
 		// 1. Selection highlight (focused editable field or read-only selectable label, not composing).
 		if (focused || draw_selection) && !layout.composing && layout.sel_start < layout.sel_end &&
@@ -2013,7 +2155,9 @@ styled_text_layout_draw :: proc(
 				}
 				a, b := max(hl_s, run.byte_start), min(hl_e, run.byte_end)
 				clear(&spans)
-				if sl := styled_run_line(&h.font, line, run); sl != nil {
+				if run.is_image {
+					append(&spans, Shaped_Span{0, run.width})
+				} else if sl := styled_run_line(&h.font, line, run); sl != nil {
 					shaped_selection_spans(sl, a - run.byte_start, b - run.byte_start, &spans)
 				} else {
 					x0 := font_measure_width_face(&h.font, layout.committed[run.byte_start:a], run.px, run.style)
@@ -2078,16 +2222,23 @@ styled_text_layout_draw :: proc(
 						sdl.SetRenderDrawColor(r, pre_col.r, pre_col.g, pre_col.b, pre_col.a)
 						sdl.RenderFillRect(r, &ul_rect)
 					}
+					if run.strikethrough && run.width > 0 {
+						styled_draw_strikethrough(r, run_x, baseline, run.width, run.px, run.ascender, pre_col, scale_x, scale_y)
+					}
 				}
 			} else {
-				seg := layout.committed[run.byte_start:run.byte_end]
-				if seg == "\t" {
-					// A tab stop gap paints no glyph (its underline
-					// below still spans the advance).
-				} else if sl := styled_run_line(&h.font, line, run); sl != nil {
-					editing_draw_shaped_run(&h.font, r, sl, run_x, baseline, run.color, palette, layout.sel_start - run.byte_start, layout.sel_end - run.byte_start, scale_x, scale_y)
-				} else if len(seg) > 0 {
-					editing_draw_run(&h.font, r, seg, run_x, baseline, run.px, run.style, run.color, palette, layout.sel_start - run.byte_start, layout.sel_end - run.byte_start, scale_x, scale_y)
+				if run.is_image {
+					inline_image_draw_run(h, run, run_x, line_y, line.height, scale_x, scale_y)
+				} else {
+					seg := layout.committed[run.byte_start:run.byte_end]
+					if seg == "\t" {
+						// A tab stop gap paints no glyph (its underline
+						// below still spans the advance).
+					} else if sl := styled_run_line(&h.font, line, run); sl != nil {
+						editing_draw_shaped_run(&h.font, r, sl, run_x, baseline, run.color, palette, layout.sel_start - run.byte_start, layout.sel_end - run.byte_start, scale_x, scale_y)
+					} else if len(seg) > 0 {
+						editing_draw_run(&h.font, r, seg, run_x, baseline, run.px, run.style, run.color, palette, layout.sel_start - run.byte_start, layout.sel_end - run.byte_start, scale_x, scale_y)
+					}
 				}
 				if run.underline && run.width > 0 {
 					ul_y := math.floor(baseline) + max(math.round(run.px * 0.12), 2)
@@ -2096,10 +2247,16 @@ styled_text_layout_draw :: proc(
 					sdl.SetRenderDrawColor(r, run.color.r, run.color.g, run.color.b, run.color.a)
 					sdl.RenderFillRect(r, &ul_rect)
 				}
-				if !layout.composing {
+				if run.strikethrough && run.width > 0 {
+					styled_draw_strikethrough(r, run_x, baseline, run.width, run.px, run.ascender, run.color, scale_x, scale_y)
+				}
+				if !layout.composing && !run.is_image {
 					styled_draw_spelling(layout, h, line, run, run_x, baseline, spell_words, spell_typing, scale_x, scale_y)
 				}
 			}
+		}
+		if len(layout.links) > 0 {
+			inline_links_draw_focus_ring(layout, h, line, draw_origin_x, draw_origin_y, scale_x, scale_y)
 		}
 	}
 
@@ -2156,7 +2313,9 @@ styled_line_highlight_rects :: proc(layout: ^Styled_Text_Layout, font: ^Font, li
 			}
 			a, b := max(hl.start, run.byte_start), min(hl.end, run.byte_end)
 			clear(&spans)
-			if sl := styled_run_line(font, line, run); sl != nil {
+			if run.is_image {
+				append(&spans, Shaped_Span{0, run.width})
+			} else if sl := styled_run_line(font, line, run); sl != nil {
 				shaped_selection_spans(sl, a - run.byte_start, b - run.byte_start, &spans)
 			} else {
 				x0 := font_measure_width_face(font, layout.committed[run.byte_start:a], run.px, run.style)

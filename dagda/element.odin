@@ -219,6 +219,14 @@ Frame :: struct {
 	// resolve_canvas leave it empty, a host fills it with storage it keeps
 	// alive as long as the frame, and frame_destroy does not free it.
 	selectable_text_targets: []Object_Id,
+	// Resolved inline links and entities on Label elements (#342, see
+	// inline_text.odin). Borrowed, not owned: resolve and resolve_canvas leave
+	// it empty, a host fills it with storage it keeps alive as long as the
+	// frame, and frame_destroy does not free it.
+	text_links: []Resolved_Text_Link,
+	// Resolved inline image runs on Label elements (#342, see inline_text.odin).
+	// Borrowed, not owned, like text_links.
+	inline_images: []Resolved_Inline_Image,
 }
 
 // element_disabled reports whether an element definition resolves disabled:
@@ -470,6 +478,15 @@ Invoke_Result :: enum {
 invoke :: proc(frame: Frame, id: Object_Id, action: Action, handler: Action_Handler, user_data: rawptr = nil) -> Invoke_Result {
 	element, found := find(frame, id)
 	if !found {
+		if _, is_link := text_link_find_action(frame, id); is_link {
+			if action != .Activate {
+				return .Unsupported_Action
+			}
+			if handler == nil || !handler(user_data, id, action) {
+				return .Not_Handled
+			}
+			return .Applied
+		}
 		return .Unknown_Object
 	}
 	if action not_in element.actions {

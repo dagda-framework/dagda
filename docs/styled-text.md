@@ -25,7 +25,7 @@ app := sdlhost.App{
 }
 ```
 
-- **`dagda.Text_Style`**: optional (`Maybe`) `bold`, `italic`, `underline`, `font_size`, `color`, `font_family` (see [font-families.md](font-families.md)), and `background` (a highlight, see [Highlights](#highlights-background-colour)). Omitted (`nil`) fields inherit the field's default style. `font_size` is in logical points (canvas units for a canvas frame, scaled by the canvas transform; window points for a flow frame).
+- **`dagda.Text_Style`**: optional (`Maybe`) `bold`, `italic`, `underline`, `font_size`, `color`, `font_family` (see [font-families.md](font-families.md)), `background` (a highlight, see [Highlights](#highlights-background-colour)), and `strikethrough` (#342). Omitted (`nil`) fields inherit the field's default style. `font_size` is in logical points (canvas units for a canvas frame, scaled by the canvas transform; window points for a flow frame). `strikethrough = true` paints a 1-logical-pixel horizontal bar across the run's x-height in the run's colour, snapped to physical pixel edges at 1× and 2×.
 - **`dagda.Text_Style_Span`**: applies `style` to committed UTF-8 byte range `[start, end)`. When multiple valid spans overlap, later spans override earlier spans field-by-field (only explicit non-`nil` fields override).
 - **`dagda.Text_Paragraph_Align`**: sets horizontal alignment (`.Left`, `.Center`, `.Right`) for 0-based hard-break paragraph `paragraph`. Later valid entries for the same paragraph win.
 - **`dagda.Styled_Text_Entry`**: binds `spans` and `paragraph_aligns` to a stable `Label` element ID (editable or read-only). Leaving both slices empty leaves a slot unbound (`Object_Id(0)` is valid).
@@ -65,6 +65,62 @@ Elements whose spans set no background omit the key. [examples/find-highlights](
 ```sh
 SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy python3 examples/find-highlights/tests/e2e_find_highlights.py
 SDL_VIDEODRIVER=offscreen SDL_AUDIODRIVER=dummy python3 examples/find-highlights/tests/e2e_find_highlights.py
+```
+
+## Inline links, mentions and image runs (#342)
+
+Chat messages, rich documents and composers can declare interactive inline spans (`App.text_links`) and inline images (`App.inline_images`) on any `Label` element (read-only, selectable, or editable):
+
+```odin
+links := [?]dagda.Text_Link{
+	{
+		id          = MSG_ID,
+		start       = 19,
+		end         = 23,
+		action_id   = LINK_DOCS_ID,
+		role        = "msg.link.docs",
+		kind        = .Link,
+		style       = {color = dagda.Color{104, 184, 255, 255}, underline = true},
+		hover_style = {color = dagda.Color{255, 224, 112, 255}, underline = true},
+	},
+	{
+		id        = MSG_ID,
+		start     = 33,
+		end       = 39,
+		action_id = MENTION_ALICE_ID,
+		role      = "msg.mention.alice",
+		kind      = .Entity,
+		style     = {color = dagda.Color{130, 232, 168, 255}, bold = true, background = dagda.Color{32, 66, 52, 255}},
+	},
+}
+inline_imgs := [?]dagda.Inline_Image{
+	// Sized to line height (preserving aspect ratio) when width == 0 && height == 0,
+	// or explicit logical points when width/height are provided.
+	{id = MSG_ID, start = 40, end = 43, image_id = IMG_EMOJI_ID},
+	{id = MSG_ID, start = 56, end = 59, image_id = IMG_BADGE_ID, width = 32, height = 18},
+}
+
+app := sdlhost.App{
+	// ...
+	text_links    = links[:],
+	inline_images = inline_imgs[:],
+	images        = images[:],
+}
+```
+
+- **One handler, mouse, keyboard, accessibility and driver.** Clicking a link or mention, pressing `Enter` when focused via `Tab`, activating it through assistive technology, and calling driver `invoke <action_id> activate` all call `App.handle(user_data, action_id, .Activate)`.
+- **Hover and cursor.** Hovering a link or entity switches an `.Auto` cursor to the hand pointer (`"hand"`) and applies `hover_style` over `style` (fields omitted from `hover_style` keep `style`).
+- **Selectable read-only labels.** On a label listed in `App.selectable_text_targets`, pressing and dragging selects text without activating the link; a click without a drag activates it. Copying keeps the visible link text, not any app-side URL.
+- **Atomic entities in editable fields.** Spans with `kind = .Entity` (such as `@mentions` or `#channels`) and inline images act as a single atomic unit for caret movement (`Left`, `Right`, `Up`, `Down`, word moves, click placement) and deletion (`Backspace` / `Delete` removes the whole span in one keypress).
+- **Inline image runs.** Each `dagda.Inline_Image` replaces a single-paragraph, grapheme-aligned range (typically `\uFFFC`, U+FFFC Object Replacement Character) with an image registered in `App.images`. The run wraps, hit-tests, selects, moves the caret, and deletes like a single character. If `width == 0 && height == 0`, it sizes to the line height while preserving the source image's aspect ratio; if only one dimension is positive, the other is derived from the aspect ratio.
+- **Validation and uniqueness.** Like `styled_texts`, entries are borrowed and validated on every rebuild. A `Text_Link` is ignored if its `id` is not a non-overlay, non-text-path `Label`, its `[start, end)` is invalid or not grapheme-aligned, its `action_id` collides with any element ID in the frame or an earlier valid link's `action_id`, or its byte range overlaps an earlier valid link on the same element. An `Inline_Image` is ignored if its range is invalid, crosses a `\n`, or overlaps an earlier valid inline image on the same element.
+- **Driver and accessibility.** `inspect` and `tree` report `"links"` (with `action_id`, `role`, `kind`, `start`, `end`, `text`, `bounds`, `actions:["activate"]`) and `"inline_images"` (with `image_id`, `start`, `end`, `width`, `height`, `bounds`) on labels that have them, omitting both keys on all other elements. `inspect <link-role>` finds the containing element, `focus` reports focused links with `"element_kind":"link"`, and `focus-set` accepts a link's `action_id`. Links are exposed as child link nodes (`AXLink` on macOS, `ATSPI_ROLE_LINK` on Linux, `UIA_HyperlinkControlTypeId` on Windows) with focus and press/invoke actions.
+
+See [examples/inline-links](../examples/inline-links/) for a runnable demo and acceptance test:
+
+```sh
+SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy python3 examples/inline-links/tests/e2e_inline_links.py
+SDL_VIDEODRIVER=offscreen SDL_AUDIODRIVER=dummy python3 examples/inline-links/tests/e2e_inline_links.py
 ```
 
 ## Storage lifetime

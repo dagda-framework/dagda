@@ -678,6 +678,8 @@ write_resolved_element :: proc(b: ^strings.Builder, frame: dagda.Frame, el: dagd
 	write_label_style(b, dagda.label_style_of(frame, el.info.id))
 	write_spelling(b, frame, el)
 	write_highlights(b, frame, el)
+	write_text_links(b, frame, el)
+	write_inline_images(b, frame, el)
 	if dagda.text_selectable(frame, el.info.id) {
 		strings.write_string(b, ",\"selectable\":true")
 	}
@@ -1019,14 +1021,14 @@ dispatch_op :: proc(
 		}
 
 		// Emit each match directly from the frame role walk, in
-		// declaration order; a missing role is Unknown_Role.
+		// declaration order (also matching elements whose inline links carry
+		// the queried role); a missing role is Unknown_Role.
 		strings.write_string(&b, "{\"ok\":true,\"elements\":[")
 		emitted := 0
-		query := dagda.query_by_role(frame, string(role_str))
-		for {
-			el, found := dagda.next_match(&query)
-			if !found {
-				break
+		role_target := string(role_str)
+		for el in frame.elements {
+			if el.info.role != role_target && !element_matches_link_role(frame, el.info.id, role_target) {
+				continue
 			}
 			if emitted > 0 {
 				strings.write_byte(&b, ',')

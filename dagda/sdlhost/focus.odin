@@ -52,6 +52,14 @@ is_focusable :: proc(el: dagda.Resolved_Element) -> bool {
 	return .Activate in el.actions
 }
 
+is_focusable_id :: proc(frame: dagda.Frame, id: dagda.Object_Id) -> bool {
+	if el, found := dagda.find(frame, id); found {
+		return is_focusable(el)
+	}
+	_, is_link := dagda.text_link_find_action(frame, id)
+	return is_link
+}
+
 is_tab_target :: proc(el: dagda.Resolved_Element, cfg: Editable_Text_Config, targets: []dagda.Object_Id) -> bool {
 	return is_focusable(el) || text_edit_is_target(cfg, targets, el.info.id)
 }
@@ -85,7 +93,8 @@ focus_reconcile :: proc(f: ^Focus_State, frame: dagda.Frame) -> (changed: bool) 
 		f.has_anchor = false
 		f.anchor_id = 0
 		el, found := dagda.find(frame, f.focused_id)
-		if !found || !is_focusable(el) {
+		_, is_link := dagda.text_link_find_action(frame, f.focused_id)
+		if !is_link && (!found || !is_focusable(el)) {
 			if found && el.disabled {
 				f.has_anchor = true
 				f.anchor_id = f.focused_id
