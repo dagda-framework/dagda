@@ -9,6 +9,7 @@ import "dagda:dagda/driver"
 
 usage :: proc() {
 	fmt.eprintln("usage: dagda-client [--token-file <path>] <socket-path> windows")
+	fmt.eprintln("       dagda-client [--token-file <path>] <socket-path> tray")
 	fmt.eprintln("       dagda-client [--token-file <path>] <socket-path> [--window <id>] inspect [role]")
 	fmt.eprintln("       dagda-client [--token-file <path>] <socket-path> invoke  <id> <action>")
 	fmt.eprintln("       dagda-client [--token-file <path>] <socket-path> hit-test <x> <y>  (logical window coordinates, as in inspect bounds)")
@@ -92,6 +93,12 @@ run_client :: proc() -> int {
 			return 2
 		}
 		strings.write_string(&b, "{\"op\":\"windows\"}")
+	case "tray":
+		if len(args) != 2 || has_window {
+			usage()
+			return 2
+		}
+		strings.write_string(&b, "{\"op\":\"tray\"}")
 	case "raw":
 		if len(args) != 3 {
 			usage()

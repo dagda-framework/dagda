@@ -76,6 +76,9 @@ host_register_run_ops :: proc(srv: ^driver.Server, h: ^Host) -> driver.Host_Op_E
 	if err := host_register_windows_op(srv, h); err != .None {
 		return err
 	}
+	if err := host_register_tray_op(srv, h); err != .None {
+		return err
+	}
 	return host_register_display_ops(srv, h)
 }
 
