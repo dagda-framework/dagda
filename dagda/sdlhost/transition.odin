@@ -148,6 +148,7 @@ set_reduced_motion :: proc(mode: Reduced_Motion_Override) -> bool {
 	dispatch_host.reduced_motion_override = mode
 	if host_reduced_motion(dispatch_host) {
 		_ = transition_advance(dispatch_host, 0)
+		image_anim_apply_reduced_motion(dispatch_host)
 	}
 	return true
 }

@@ -19,9 +19,9 @@ end of `sdlhost.Host`), and five fields were added to each frame record of the
 
 ```odin
 // before
-sdlhost.App :: struct { /* ..., */ inline_images: []dagda.Inline_Image }
+sdlhost.App :: struct { /* ..., */ menu_bar: Menu_Bar_Mode }
 // after
-sdlhost.App :: struct { /* ..., */ inline_images: []dagda.Inline_Image, disable_dirty_regions: bool }
+sdlhost.App :: struct { /* ..., */ menu_bar: Menu_Bar_Mode, disable_dirty_regions: bool }
 ```
 
 The `perf` driver op (`{"op":"perf"}`) now includes `"damage_full"`,
@@ -48,6 +48,110 @@ before and after the upgrade: both are byte-identical. Run your app with
 `DAGDA_DAMAGE_CHECK=1` to confirm every partial repaint matches a full repaint
 pixel for pixel.
 
+## v0.18.0: the macOS system menu bar and `App.menu_bar`
+
+### What changed
+
+An app can now show `App.menus` in the macOS system menu bar instead of
+the drawn bar ([The macOS menu bar](native-menus.md), #352). It is opt-in.
+One field was added at the end of `sdlhost.App`, and one at the end of the
+host's internal `Host`:
+
+```odin
+// before
+sdlhost.App :: struct { /* ..., */ menu_access_keys, skin_report }
+// after
+sdlhost.App :: struct { /* ..., */ menu_access_keys, skin_report, menu_bar: Menu_Bar_Mode }
+sdlhost.Menu_Bar_Mode :: enum u8 { Drawn, Platform, Native_And_Drawn }
+```
+
+The zero value, `.Drawn`, keeps the drawn bar on every platform, so an app
+that sets nothing paints and inspects exactly as before, on macOS too.
+
+With `menu_bar = .Platform` on macOS with a Cocoa window, while the system
+menu bar shows the menus:
+`menu.title` entries leave driver `inspect` (menu items stay, and
+`invoke` works as before), nothing is painted or hit-tested where the drawn
+bar was, and F10, Alt+letter and menu-bar KeyTips open nothing, as with
+`App.menus_hidden`.
+
+### Fix
+
+Nothing, to keep the drawn bar. To use the system menu bar on macOS, set
+`menu_bar = .Platform`, and let the builder move content up into the drawn
+bar's 32-point strip when there is no drawn bar:
+
+```odin
+lift := sdlhost.menu_bar_is_native() ? sdlhost.MENU_BAR_HEIGHT : 0
+title := dagda.Rect{80, 120 - lift, 800, 60}
+```
+
+`menu_bar_is_native()` is false on Linux, Windows and headless runs, so the
+layout and captures there are unchanged. A macOS test that clicks
+`menu.title` entries in a Cocoa window, or compares a Metal frame of the
+drawn bar, runs with `DAGDA_NATIVE_MENU=0`; tests under
+`SDL_VIDEODRIVER=dummy` need nothing. `DAGDA_NATIVE_MENU=1` puts an app that
+has not opted in into the system menu bar, for trying it out.
+
+### Check
+
+Run the opted-in app on macOS: its menus are in the system menu bar, and Help >
+Search finds a command. `DAGDA_NATIVE_MENU_TRACE=1` prints the installed
+menus. `python3 examples/menu-bar/tests/e2e_native_menu.py` checks them.
+
+## v0.18.0: WebP, animated GIF and APNG, and SVG icons (#344)
+
+### What changed
+
+[Image formats](image-formats.md) (#344) append enum values and optional
+monochrome tint / pixel-budget fields at the end of `Image_Source`, `Graphic`,
+`dagda.Surface_Image`, and `sdlhost.App`, and add `--clock driven|real` as a
+host CLI flag alongside `--driven-clock`:
+
+```odin
+// sdlhost.Image_Source: before
+{id, format: enum {RGBA, PNG, JPEG}, width, height, bytes, scale,
+ sampling, async, placeholder, max_width, max_height}
+// sdlhost.Image_Source: after
+{id, format: enum {RGBA, PNG, JPEG, WebP, GIF, APNG, SVG}, width, height, bytes, scale,
+ sampling, async, placeholder, max_width, max_height, tint: dagda.Color}
+
+// sdlhost.Graphic: before
+{..., surface: Maybe(dagda.Surface)}
+// sdlhost.Graphic: after
+{..., surface: Maybe(dagda.Surface), image_tint: dagda.Color}
+
+// dagda.Surface_Image: before
+{id, fit, slice_left, slice_top, slice_right, slice_bottom, slice_tile_center}
+// dagda.Surface_Image: after
+{id, fit, slice_left, slice_top, slice_right, slice_bottom, slice_tile_center, tint: Color}
+
+// sdlhost.App: before
+{..., masked_fields: []dagda.Masked_Field}
+// sdlhost.App: after
+{..., masked_fields: []dagda.Masked_Field, image_max_pixels: i64}
+```
+
+The zero value (`{0, 0, 0, 0}` for tint; `0` for `image_max_pixels`, meaning
+`IMAGE_DEFAULT_MAX_PIXELS` = 64 megapixels) leaves colours untouched and caps
+decoded image headers across every format before allocating pixel buffers.
+APNG animation is opt-in via `format = .APNG`; `format = .PNG` stays strictly
+static. Static RGBA, PNG, and JPEG images paint byte-identically and incur zero
+per-frame animation work. `scripts/setup-odin.sh` / `.ps1` and `scripts/odin.sh`
+/ `.ps1` compile the vendored C decoders (`dagda/sdlhost/imgdec/`) into
+`.tools/imgdec/` automatically (rebuilding on source hash changes).
+
+### Fix
+
+Named-field literals compile unchanged. Positional literals for `Image_Source`,
+`Graphic`, `dagda.Surface_Image`, or `sdlhost.App` must append a trailing `{}`
+/ `0` for the new field, or switch to named fields. Apps decoding single images
+larger than 64 megapixels can raise or disable the limit via
+`App.image_max_pixels`.
+
+### Check
+
+Build with `./scripts/odin.sh` and run `python3 examples/image-formats/tests/e2e_image_formats.py`.
 ## v0.18.0: native display density by default
 
 Before v0.18.0, a window requested SDL's high-density backing buffer only

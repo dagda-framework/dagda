@@ -56,6 +56,8 @@ def run_session(app: Path, client: Path, tmp: Path, label: str, env_extra: dict,
         sock.unlink()
     env = dict(os.environ)
     env.update(env_extra)
+    # A None value removes the variable, e.g. CI's DAGDA_DAMAGE_CHECK=1.
+    env = {k: v for k, v in env.items() if v is not None}
     cmd = [str(app), "--socket", str(sock), "--driven-clock", "--size", "960x640"]
     if extra_args:
         cmd.extend(extra_args)
@@ -162,7 +164,7 @@ def main() -> int:
 
         # 2. Default software run (without DAGDA_DAMAGE_CHECK) defaults to full repaint
         #    and produces a byte-identical capture.
-        sw_default = run_session(app, client, tmp, "sw-default-1x", {**sw_env, "DAGDA_SDL_HIGH_PIXEL_DENSITY": "0"})
+        sw_default = run_session(app, client, tmp, "sw-default-1x", {**sw_env, "DAGDA_SDL_HIGH_PIXEL_DENSITY": "0", "DAGDA_DAMAGE_CHECK": None})
         assert sw_default["spin"]["damage_full"] is True, sw_default["spin"]
         assert sw_default["spin2"]["damage_full"] is True, sw_default["spin2"]
         assert partial["png"] == sw_default["png"], "partial-repaint capture differs from software default full-repaint capture!"

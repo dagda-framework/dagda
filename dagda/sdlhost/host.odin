@@ -983,6 +983,17 @@ App :: struct {
 	// see dagda.Inline_Image). Keep the backing array valid until run returns
 	// and refresh only from the host-thread builder.
 	inline_images: []dagda.Inline_Image,
+	// Optional cap (#344) on decoded pixels (width * height) per image, checked
+	// from the image header before allocating pixel buffers across every format.
+	// Zero means IMAGE_DEFAULT_MAX_PIXELS (64 megapixels); negative removes the
+	// pixel cap (the 16384x16384 dimension limit still applies).
+	image_max_pixels: i64,
+	// Where the menu bar appears (#352, docs/native-menus.md). The zero value,
+	// .Drawn, draws the bar in the window on every platform, as before.
+	// .Platform (opt-in) puts App.menus in the macOS system menu bar when the
+	// window runs on the Cocoa video driver and draws no bar there; lay out
+	// with menu_bar_is_native(). .Native_And_Drawn shows both.
+	menu_bar: Menu_Bar_Mode,
 	// Optional opt-out for dirty-region partial repaints (#363,
 	// docs/dirty-regions.md). false (the default) caches the previous frame in
 	// a render-target texture and repaints only tiles whose hashes changed.
@@ -1230,6 +1241,7 @@ Host :: struct {
 	// Resolved per-field styles (#355, backs frame.field_styles).
 	field_styles:  [dynamic]dagda.Field_Style,
 	inline_text:   Inline_Text_State, // inline links, entities, and image runs (#342)
+	native_menu:         Native_Menu_State, // the macOS system menu bar (#352, native_menu.odin)
 	damage:        Damage_State,      // dirty-region tile tracking and partial repaint (#363)
 }
 
@@ -1557,6 +1569,7 @@ host_rebuild_frame :: proc(h: ^Host) -> bool {
 	host_sync_driver_frame(h) // bumps frame_gen
 	host_tray_sync(h)
 	host_index_surface_reports(h)
+	native_menu_sync(h)
 	a11y_sync(h)
 	host_report_composition(h, host_active_composition(h))
 	h.needs_redraw = true
@@ -2846,6 +2859,7 @@ poll_control_stdin_lines :: proc(
 			if ok_mode {
 				if host_reduced_motion(h) {
 					_ = transition_advance(h, 0)
+					image_anim_apply_reduced_motion(h)
 					_ = host_render(h)
 				}
 				fmt.printf("CONTROL_OK reduced-motion %s\n", mode)
@@ -4492,6 +4506,7 @@ host_init_window_resources :: proc(h: ^Host, control_stdin: bool, reduced_motion
 		h.caret_blink = caret_blink_init_at(h.window, host_clock_now(h))
 	}
 	h.tooltip = tooltip_init()
+	native_menu_init(h, video_driver)
 	damage_init(&h.damage, h.app.disable_dirty_regions)
 }
 
@@ -4501,6 +4516,7 @@ host_init_window_resources :: proc(h: ^Host, control_stdin: bool, reduced_motion
 // allocations (#179, #161, #170, #178) cannot drift between modes.
 @(private = "package")
 host_destroy_window_resources :: proc(h: ^Host) {
+	native_menu_destroy(h)
 	host_report_composition(h, {})
 	host_destroy_notifications(h)
 	secure_input_release(&h.secure_input)
@@ -4664,6 +4680,7 @@ host_dispatch_window_event_body :: proc(
 		host_seed_held_modifiers(h, sdl.GetModState())
 		host_notifications_on_focus_gained(h)
 		host_sync_masked_input(h)
+		native_menu_window_focused(h)
 		// Observed by a11y_sync on the host loop to track real window focus.
 		// Also refresh system appearance in case accessibility/motion settings
 		// changed while unfocused.
@@ -4988,7 +5005,7 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 		if !control_stdin_on && !h.clock.driven && transition_has_active(&h.transitions) && eff_wait_ms > 16 {
 			eff_wait_ms = 16
 		}
-		poll_wait_ms := h.clock.driven ? eff_wait_ms : host_clock_wait_ms(&h, now, keymap_wait_ms(&h, now, tooltip_wait_ms(&h.tooltip, now, caret_wait_ms(&h.caret_blink, now, eff_wait_ms, h.text_edit.focused))))
+		poll_wait_ms := h.clock.driven ? eff_wait_ms : image_anim_wait_ms(&h, now, host_clock_wait_ms(&h, now, keymap_wait_ms(&h, now, tooltip_wait_ms(&h.tooltip, now, caret_wait_ms(&h.caret_blink, now, eff_wait_ms, h.text_edit.focused)))))
 		if sdl.WaitEventTimeout(&ev, poll_wait_ms) {
 			for {
 				when FRAME_PROBE { probe_input(&ev) }
@@ -5209,11 +5226,16 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 				running = false
 			}
 		}
+		if running && len(h.native_menu.pending) > 0 && !native_menu_poll(&h) {
+			exit_code = 1
+			running = false
+		}
 
 		if h.text_edit.focused && caret_blink_tick(&h.caret_blink, host_clock_now(&h)) {
 			when FRAME_PROBE { probe_begin(.Blink, probe.blink_due) }
 			h.needs_redraw = true
 		}
+		if running && image_anim_tick(&h, host_clock_now(&h)) { h.needs_redraw = true }
 		if running && tooltip_update(&h, host_clock_now(&h)) { h.needs_redraw = true }
 		if running && h.needs_redraw && !h.tray.window_hidden {
 			_ = host_present(&h)

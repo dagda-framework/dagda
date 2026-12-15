@@ -916,6 +916,7 @@ jobs:
           python3 examples/image-fills/tests/e2e_image_fills.py
           python3 examples/surfaces/tests/e2e_surfaces.py
           python3 examples/smooth-images/tests/e2e_smooth_images.py
+          python3 examples/image-formats/tests/e2e_image_formats.py
           python3 examples/text-on-path/tests/e2e_text_on_path.py
           SDL_VIDEODRIVER=dummy python3 examples/canvas-wheel/tests/e2e_canvas_wheel.py
           SDL_VIDEODRIVER=offscreen python3 examples/canvas-wheel/tests/e2e_canvas_wheel.py
@@ -1235,6 +1236,15 @@ jobs:
       - name: Run the macOS accessibility acceptance (native AX client + in-process AppKit)
         run: python3 tests/accessibility/macos_ax_acceptance.py --evidence build/macos-ax
 
+      - name: Run the native macOS menu bar e2e (driver, AppKit read-back, AX client) (#352)
+        timeout-minutes: 10
+        env:
+          # GitHub's hosted macOS sessions give no app keyboard focus, so the
+          # real key checks skip there (with a reason); on the self-hosted
+          # runner a real desktop session is in front and they must run.
+          DAGDA_REQUIRE_FRONTMOST: ${{ runner.environment == 'self-hosted' && '1' || '0' }}
+        run: python3 examples/menu-bar/tests/e2e_native_menu.py --evidence build/macos-native-menu
+
       - name: Run the multiwindow acceptance test on macOS (#180)
         env:
           SDL_VIDEODRIVER: dummy
@@ -1269,6 +1279,7 @@ jobs:
             build/macos-ax/*.json
             build/macos-ax/*.jsonl
             build/macos-ax/*.txt
+            build/macos-native-menu/*.json
           if-no-files-found: ignore
 
   windows-x64-checks:

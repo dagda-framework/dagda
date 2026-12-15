@@ -206,9 +206,9 @@ rasterize_image_fill :: proc(
 	if item.width <= 0 || item.height <= 0 || len(item.pixels) < item.width * item.height * 4 { return }
 	if !(sx_eff > 0) || !(sy_eff > 0) { return }
 	fit := dagda.Image_Fit(int(g.image_fit))
-	// Stretch, Fit and Cover reach the CPU only for smooth or pending
-	// images (#343); nearest Stretch and Fit keep the texture path.
-	if fit != .Tile && fit != .Nine_Slice && !item.smooth && !item.pending && fit != .Cover { return }
+	// Stretch, Fit and Cover reach the CPU only for smooth, pending or SVG
+	// images (#343, #344); nearest Stretch and Fit keep the texture path.
+	if fit != .Tile && fit != .Nine_Slice && !item.smooth && !item.pending && item.svg == nil && fit != .Cover { return }
 	sl, st, sr, sb := g.slice_left, g.slice_top, g.slice_right, g.slice_bottom
 	if item.pending {
 		// A placeholder fills the whole box, whatever the fit.
@@ -292,6 +292,9 @@ Image_Fill_Cache_Key :: struct {
 	smooth:       bool,
 	pending:      bool,
 	placeholder:  [4]u8,
+	// #344: current animation frame index (0 for static) and SVG tint override.
+	anim_frame:   i32,
+	tint:         [4]u8,
 }
 
 @(private = "package")
@@ -368,13 +371,29 @@ image_fill_translucent :: proc(item: Cached_Image, opacity: f32) -> bool {
 	return item.has_alpha_below_255
 }
 
-// draw_image_fill rasterizes a Tile or Nine_Slice fill on the CPU and
-// blits it as one texture, honouring corner radius, rotation and opacity.
+// draw_image_fill rasterizes a Tile, Nine_Slice, Cover, smooth, pending or SVG
+// fill on the CPU and blits it as one texture, honouring corner radius,
+// rotation and opacity.
 draw_image_fill :: proc(h: ^Host, g: Graphic, bounds: sdl.FRect, sx, sy, canvas_scale, angle, opacity: f32) -> bool {
 	r := h.renderer
 	if r == nil || !(bounds.w > 0 && bounds.h > 0) || opacity <= 0 { return false }
+	if entry := cached_image_entry_ptr(h, g.image_id); entry != nil {
+		if entry.svg != nil {
+			return draw_svg_image(h, entry, g, bounds, sx, sy, canvas_scale, angle, opacity)
+		}
+		if entry.anim != nil {
+			_ = image_anim_mark_visible(h, g.image_id, bounds, sx, sy, angle)
+		}
+	}
 	item, pixels_ok := ensure_image_pixels(h, g.image_id)
 	if !pixels_ok || !image_item_ready(item) { return false }
+	return draw_image_fill_item(h, item, g, bounds, sx, sy, canvas_scale, angle, opacity)
+}
+
+@(private = "package")
+draw_image_fill_item :: proc(h: ^Host, item: Cached_Image, g: Graphic, bounds: sdl.FRect, sx, sy, canvas_scale, angle, opacity: f32, tint: dagda.Color = {}) -> bool {
+	r := h.renderer
+	if r == nil || !(bounds.w > 0 && bounds.h > 0) || opacity <= 0 { return false }
 	if len(item.pixels) < item.width * item.height * 4 { return false }
 
 	cs_scale := canvas_scale
@@ -428,6 +447,8 @@ draw_image_fill :: proc(h: ^Host, g: Graphic, bounds: sdl.FRect, sx, sy, canvas_
 		tile_center = g.slice_tile_center,
 		smooth = item.smooth,
 		pending = item.pending,
+		anim_frame = item.anim != nil ? i32(item.anim.frame_index) : 0,
+		tint = {tint.r, tint.g, tint.b, tint.a},
 	}
 	if item.pending {
 		key.placeholder = {item.pixels[0], item.pixels[1], item.pixels[2], item.pixels[3]}

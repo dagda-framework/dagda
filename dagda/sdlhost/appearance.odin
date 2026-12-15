@@ -481,6 +481,7 @@ appearance_refresh :: proc(h: ^Host) -> bool {
 	h.system_reduced_motion = h.appearance.current.reduced_motion
 	if host_reduced_motion(h) {
 		_ = transition_advance(h, 0)
+		image_anim_apply_reduced_motion(h)
 	}
 	if h.app.on_appearance != nil {
 		prev_host := dispatch_host
