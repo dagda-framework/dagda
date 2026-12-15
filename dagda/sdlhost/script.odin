@@ -733,12 +733,40 @@ script_step_record :: proc(run: ^Script_Run, k: int) {
 	step := run.steps[k - 1]
 	b := trace_begin(t, "step")
 	fmt.sbprintf(b, `,"step":%d,"verb":"%s","input":"%s"`, k, SCRIPT_VERB_NAMES[step.verb], script_input_kind(step.verb))
+	h := trace_host(t)
+	masked_focused := h != nil && h.text_edit.focused && host_is_masked_field(h, h.text_edit.active_id)
+	redact_step := false
+	if masked_focused {
+		if step.verb == .Text || step.verb == .Preedit {
+			redact_step = true
+		} else if step.verb == .Key {
+			if ks, is_s := step.arg.(json.String); is_s && !trace_key_name_is_safe_in_masked_field(string(ks)) {
+				redact_step = true
+			}
+		}
+	}
+	arg_buf: strings.Builder
+	defer strings.builder_destroy(&arg_buf)
+	arg_redacted := false
+	if !redact_step {
+		raw_arg := json_text(step.arg)
+		trace_write_redacted(&arg_buf, raw_arg, h)
+		arg_redacted = strings.to_string(arg_buf) != raw_arg && strings.contains(strings.to_string(arg_buf), `"[redacted]"`)
+	}
 	if len(step.name) > 0 {
 		strings.write_string(b, `,"name":`)
-		trace_quote(b, step.name)
+		if redact_step || arg_redacted {
+			trace_quote(b, "[redacted]")
+		} else {
+			trace_quote(b, step.name)
+		}
 	}
 	strings.write_string(b, `,"arg":`)
-	trace_write_redacted(b, json_text(step.arg))
+	if redact_step {
+		trace_quote(b, "[redacted]")
+	} else {
+		strings.write_string(b, strings.to_string(arg_buf))
+	}
 	trace_end(t)
 	run.step_line = t.line
 }

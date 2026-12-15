@@ -236,37 +236,40 @@ value_string :: proc(v: json.Value) -> string {
 // can exceed i64 (menu-bar titles count down from max(u64)), so the ID is
 // read from the raw text, and output repeats the raw text unchanged.
 Element :: struct {
-	raw: string,
-	id:  u64,
-	obj: json.Object, // for role, text, bounds; never for the ID
+	raw:        string,
+	id:         u64,
+	obj:        json.Object, // for role, text, bounds; never for the ID
+	is_link:    bool,
+	parent_id:  u64,
+	parent_obj: json.Object, // owning element, for link drawn-clip checks
 }
 
-// split_elements returns the raw objects of the reply's top-level
-// "elements" array (any valid JSON spacing).
-split_elements :: proc(reply: string) -> [dynamic]string {
+// split_top_level_array_objects returns the raw objects inside a top-level
+// (depth 1) array named key in raw (any valid JSON spacing).
+split_top_level_array_objects :: proc(raw: string, key: string) -> [dynamic]string {
 	out := make([dynamic]string)
 	is_space :: proc(ch: u8) -> bool { return ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r' }
-	// Find the array: a top-level (depth 1) key "elements".
+	// Find the array: a top-level (depth 1) key matching key.
 	start := -1
 	{
 		depth := 0
-		for i := 0; i < len(reply); i += 1 {
-			ch := reply[i]
+		for i := 0; i < len(raw); i += 1 {
+			ch := raw[i]
 			if ch == '"' {
 				end := i + 1
-				for end < len(reply) && reply[end] != '"' {
-					if reply[end] == '\\' {
+				for end < len(raw) && raw[end] != '"' {
+					if raw[end] == '\\' {
 						end += 1
 					}
 					end += 1
 				}
-				if depth == 1 && reply[i + 1:min(end, len(reply))] == "elements" {
+				if depth == 1 && raw[i + 1:min(end, len(raw))] == key {
 					k := end + 1
-					for k < len(reply) && is_space(reply[k]) { k += 1 }
-					if k < len(reply) && reply[k] == ':' {
+					for k < len(raw) && is_space(raw[k]) { k += 1 }
+					if k < len(raw) && raw[k] == ':' {
 						k += 1
-						for k < len(reply) && is_space(reply[k]) { k += 1 }
-						if k < len(reply) && reply[k] == '[' {
+						for k < len(raw) && is_space(raw[k]) { k += 1 }
+						if k < len(raw) && raw[k] == '[' {
 							start = k + 1
 							break
 						}
@@ -286,8 +289,8 @@ split_elements :: proc(reply: string) -> [dynamic]string {
 	}
 	depth, obj_start := 0, -1
 	in_str, esc := false, false
-	for i := start; i < len(reply); i += 1 {
-		ch := reply[i]
+	for i := start; i < len(raw); i += 1 {
+		ch := raw[i]
 		if in_str {
 			if esc {
 				esc = false
@@ -312,12 +315,24 @@ split_elements :: proc(reply: string) -> [dynamic]string {
 			}
 			depth -= 1
 			if depth == 0 && ch == '}' && obj_start >= 0 {
-				append(&out, reply[obj_start:i + 1])
+				append(&out, raw[obj_start:i + 1])
 				obj_start = -1
 			}
 		}
 	}
 	return out
+}
+
+// split_elements returns the raw objects of the reply's top-level
+// "elements" array (any valid JSON spacing).
+split_elements :: proc(reply: string) -> [dynamic]string {
+	return split_top_level_array_objects(reply, "elements")
+}
+
+// split_element_links returns the raw link objects of an element's top-level
+// "links" array, preserving exact u64 IDs.
+split_element_links :: proc(el_raw: string) -> [dynamic]string {
+	return split_top_level_array_objects(el_raw, "links")
 }
 
 fetch_elements :: proc(c: ^Conn, tree: bool) -> (elements: [dynamic]Element, err: Cli_Error, failed: bool) {
@@ -403,17 +418,38 @@ resolve_elements :: proc(o: ^Options, c: ^Conn, wait: Deadline, need_one: bool, 
 			return nil, e, true
 		}
 		matches = make([dynamic]Element)
-		for el in elements {
-			if !element_matches(o, el) {
-				continue
+		check_candidate :: proc(o: ^Options, cand: Element, matches: ^[dynamic]Element) {
+			if !element_matches(o, cand) {
+				return
 			}
 			if o.has_text_is {
-				text, _ := el.obj["text"].(json.String)
+				text, _ := cand.obj["text"].(json.String)
 				if string(text) != o.text_is {
-					continue
+					return
 				}
 			}
-			append(&matches, el)
+			append(matches, cand)
+		}
+		for el in elements {
+			check_candidate(o, el, &matches)
+			if _, has_links := el.obj["links"].(json.Array); has_links {
+				for link_raw in split_element_links(el.raw) {
+					lid, lfound, lok := driver.extract_top_level_u64(link_raw, "id")
+					lv, lperr := json.parse_string(link_raw, parse_integers = true)
+					lobj, lis_obj := lv.(json.Object)
+					if !lfound || !lok || lperr != nil || !lis_obj {
+						continue
+					}
+					check_candidate(o, Element{
+						raw        = link_raw,
+						id         = lid,
+						obj        = lobj,
+						is_link    = true,
+						parent_id  = el.id,
+						parent_obj = el.obj,
+					}, &matches)
+				}
+			}
 		}
 		if len(matches) > 0 && (!need_one || len(matches) == 1) {
 			return matches, {}, false
@@ -448,13 +484,12 @@ resolve_elements :: proc(o: ^Options, c: ^Conn, wait: Deadline, need_one: bool, 
 	}
 }
 
-// element_rect_centre is the centre of one of the element's rectangles
-// ("bounds", or "drawn" from tree); ok is false when it is absent, null or
-// empty.
-element_rect_centre :: proc(el: Element, key: string) -> (x, y: f64, ok: bool) {
-	bounds, has := el.obj[key].(json.Object)
+// json_rect extracts {x, y, width, height} from a JSON object; ok is false if
+// empty or not a rect object.
+json_rect :: proc(v: json.Value) -> (x, y, w, h: f64, ok: bool) {
+	bounds, has := v.(json.Object)
 	if !has {
-		return 0, 0, false
+		return 0, 0, 0, 0, false
 	}
 	num :: proc(o: json.Object, k: string) -> f64 {
 		#partial switch n in o[k] {
@@ -463,9 +498,58 @@ element_rect_centre :: proc(el: Element, key: string) -> (x, y: f64, ok: bool) {
 		}
 		return 0
 	}
-	w, h := num(bounds, "width"), num(bounds, "height")
+	w, h = num(bounds, "width"), num(bounds, "height")
 	if w <= 0 || h <= 0 {
+		return 0, 0, 0, 0, false
+	}
+	return num(bounds, "x"), num(bounds, "y"), w, h, true
+}
+
+// element_rect_centre is the centre of one of the element's rectangles
+// ("bounds", or "drawn" from tree); ok is false when it is absent, null or
+// empty.
+element_rect_centre :: proc(el: Element, key: string) -> (x, y: f64, ok: bool) {
+	rx, ry, rw, rh, rok := json_rect(el.obj[key])
+	if !rok {
 		return 0, 0, false
 	}
-	return num(bounds, "x") + w / 2, num(bounds, "y") + h / 2, true
+	return rx + rw / 2, ry + rh / 2, true
+}
+
+// element_click_point picks a painted point inside el for `dagda input`:
+// top-level elements use the centre of "drawn"; inline links use the centre
+// of their first per-line rect (or "bounds") clipped to their parent's
+// "drawn" rect so a wrapped link never aims at non-link text between lines.
+element_click_point :: proc(el: Element) -> (x, y: f64, ok: bool) {
+	if !el.is_link {
+		return element_rect_centre(el, "drawn")
+	}
+	dx, dy, dw, dh, has_drawn := json_rect(el.parent_obj["drawn"])
+	if !has_drawn {
+		return 0, 0, false
+	}
+	intersect_centre :: proc(rx, ry, rw, rh, dx, dy, dw, dh: f64) -> (cx, cy: f64, hit: bool) {
+		x0 := max(rx, dx)
+		y0 := max(ry, dy)
+		x1 := min(rx + rw, dx + dw)
+		y1 := min(ry + rh, dy + dh)
+		if x1 <= x0 || y1 <= y0 {
+			return 0, 0, false
+		}
+		return (x0 + x1) / 2, (y0 + y1) / 2, true
+	}
+	if rects, has_rects := el.obj["rects"].(json.Array); has_rects && len(rects) > 0 {
+		for rv in rects {
+			if rx, ry, rw, rh, rok := json_rect(rv); rok {
+				if cx, cy, hit := intersect_centre(rx, ry, rw, rh, dx, dy, dw, dh); hit {
+					return cx, cy, true
+				}
+			}
+		}
+		return 0, 0, false
+	}
+	if rx, ry, rw, rh, rok := json_rect(el.obj["bounds"]); rok {
+		return intersect_centre(rx, ry, rw, rh, dx, dy, dw, dh)
+	}
+	return 0, 0, false
 }

@@ -107,9 +107,10 @@ UIA_TextUnit :: enum i32 {
 }
 
 // ControlType IDs
-UIA_ButtonControlTypeId   :: i32(50000)
-UIA_EditControlTypeId     :: i32(50004)
-UIA_MenuControlTypeId     :: i32(50009)
+UIA_ButtonControlTypeId    :: i32(50000)
+UIA_EditControlTypeId      :: i32(50004)
+UIA_HyperlinkControlTypeId :: i32(50005)
+UIA_MenuControlTypeId      :: i32(50009)
 UIA_MenuItemControlTypeId :: i32(50011)
 UIA_TextControlTypeId     :: i32(50020)
 UIA_WindowControlTypeId   :: i32(50032)
@@ -135,6 +136,7 @@ UIA_IsEnabledPropertyId            :: i32(30010)
 UIA_AutomationIdPropertyId         :: i32(30011)
 UIA_IsControlElementPropertyId     :: i32(30016)
 UIA_IsContentElementPropertyId     :: i32(30017)
+UIA_IsPasswordPropertyId           :: i32(30019)
 UIA_IsOffscreenPropertyId          :: i32(30022)
 UIA_FrameworkIdPropertyId          :: i32(30024)
 UIA_ValueValuePropertyId           :: i32(30045)

@@ -36,13 +36,14 @@ import "core:unicode/utf8"
 // span's highlight from its range. Curved text (App.text_paths) does not
 // paint backgrounds.
 Text_Style :: struct {
-	bold:        Maybe(bool),
-	italic:      Maybe(bool),
-	underline:   Maybe(bool),
-	font_size:   Maybe(f32),
-	color:       Maybe(Color),
-	font_family: Maybe(string),
-	background:  Maybe(Color),
+	bold:          Maybe(bool),
+	italic:        Maybe(bool),
+	underline:     Maybe(bool),
+	font_size:     Maybe(f32),
+	color:         Maybe(Color),
+	font_family:   Maybe(string),
+	background:    Maybe(Color),
+	strikethrough: Maybe(bool),
 }
 
 // Text_Style_Span applies style to committed UTF-8 byte range [start, end).
@@ -131,7 +132,8 @@ text_style_is_set :: proc(s: Text_Style) -> bool {
 	_, has_color := s.color.?
 	_, has_family := text_style_font_family(s)
 	_, has_background := s.background.?
-	return has_bold || has_italic || has_underline || has_size || has_color || has_family || has_background
+	_, has_strike := s.strikethrough.?
+	return has_bold || has_italic || has_underline || has_size || has_color || has_family || has_background || has_strike
 }
 
 // Text_Highlight is one resolved background range of styled text (#291):

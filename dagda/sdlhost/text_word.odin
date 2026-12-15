@@ -401,9 +401,9 @@ word_target_plain :: proc(
 	text := el.text
 	px: f32
 	if multiline {
-		_, _, px, _, _, _ = text_edit_multiline_layout(frame, el.bounds, el.zoomed)
+		_, _, px, _, _, _ = text_edit_multiline_layout(frame, el.bounds, el.zoomed, el.info.id)
 	} else {
-		_, _, px = text_edit_layout(frame, el.bounds, el.zoomed)
+		_, _, px = text_edit_layout(frame, el.bounds, el.zoomed, el.info.id)
 	}
 	ls, le := dagda.line_start_offset(text, caret), dagda.line_end_offset(text, caret)
 	cx: f32

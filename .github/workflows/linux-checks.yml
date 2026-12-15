@@ -188,6 +188,26 @@ jobs:
             SDL_VIDEODRIVER="$backend" python3 examples/field-keys/tests/e2e_field_keys.py
           done
 
+      - name: Run the masked-fields acceptance test on both headless backends (#347)
+        timeout-minutes: 5
+        env:
+          SDL_AUDIODRIVER: dummy
+        run: |
+          for backend in dummy offscreen; do
+            SDL_VIDEODRIVER="$backend" python3 examples/masked-fields/tests/e2e_masked_fields.py
+          done
+
+      - name: Run the field-font-size acceptance test on both headless backends (#355)
+        timeout-minutes: 5
+        env:
+          SDL_AUDIODRIVER: dummy
+        run: |
+          ./scripts/odin.sh check examples/field-font-size -collection:dagda=. -target:darwin_arm64
+          ./scripts/odin.sh check examples/field-font-size -collection:dagda=. -target:windows_amd64
+          for backend in dummy offscreen; do
+            SDL_VIDEODRIVER="$backend" python3 examples/field-font-size/tests/e2e_field_font_size.py
+          done
+
       - name: Run the display-targets acceptance test on both headless backends (#297)
         timeout-minutes: 5
         env:
@@ -666,6 +686,15 @@ jobs:
           SDL_VIDEODRIVER=dummy python3 examples/label-selection/tests/e2e_label_selection.py
           SDL_VIDEODRIVER=offscreen python3 examples/label-selection/tests/e2e_label_selection.py
 
+      - name: Run the inline links, mentions, strikethrough and image runs acceptance test (#342)
+        env:
+          SDL_AUDIODRIVER: dummy
+        run: |
+          ./scripts/odin.sh check examples/inline-links -collection:dagda=. -target:darwin_arm64
+          ./scripts/odin.sh check examples/inline-links -collection:dagda=. -target:windows_amd64
+          SDL_VIDEODRIVER=dummy python3 examples/inline-links/tests/e2e_inline_links.py
+          SDL_VIDEODRIVER=offscreen python3 examples/inline-links/tests/e2e_inline_links.py
+
       - name: Run the font families acceptance test
         env:
           SDL_AUDIODRIVER: dummy
@@ -891,6 +920,26 @@ jobs:
             SDL_VIDEODRIVER="$backend" python3 examples/text-measurement/tests/e2e_text_measurement.py
           done
           SDL_VIDEODRIVER=dummy ./scripts/odin.sh test dagda/sdlhost -collection:dagda=. -o:speed -define:DAGDA_TEXT_MEASURE_BENCH=true -define:ODIN_TEST_NAMES=sdlhost.test_text_measure_benchmark_1000_wrapped_rows
+
+      - name: Run the notifications, badge and attention acceptance test (#348)
+        timeout-minutes: 5
+        env:
+          SDL_AUDIODRIVER: dummy
+        run: |
+          for backend in dummy offscreen; do
+            SDL_VIDEODRIVER="$backend" python3 examples/notifications/tests/e2e_notifications.py
+          done
+
+      - name: Run the layout containers acceptance test, GPU parity, and cross-target check (#338)
+        env:
+          SDL_AUDIODRIVER: dummy
+        run: |
+          ./scripts/odin.sh check examples/layout-containers -collection:dagda=. -target:darwin_arm64
+          ./scripts/odin.sh check examples/layout-containers -collection:dagda=. -target:windows_amd64
+          SDL_VIDEODRIVER=offscreen DAGDA_GPU_RENDERER=opengl ./scripts/odin.sh test dagda/sdlhost -collection:dagda=. -define:ODIN_TEST_INLINE=true -define:ODIN_TEST_NAMES=sdlhost.test_layout_containers_gpu_parity
+          for backend in dummy offscreen; do
+            SDL_VIDEODRIVER="$backend" python3 examples/layout-containers/tests/e2e_layout_containers.py
+          done
 
       - name: Run the editing focus restore acceptance test
         env:

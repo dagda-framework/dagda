@@ -79,6 +79,9 @@ host_register_cli_ops :: proc(srv: ^driver.Server, h: ^Host) -> driver.Host_Op_E
 	if err := driver.server_register_op(srv, {name = "text-select", access = .Mutate, ctx = h, handle = host_text_selection_op}); err != .None {
 		return err
 	}
+	if err := driver.server_register_op(srv, {name = "ime-area", access = .Read, ctx = h, handle = host_ime_area_op}); err != .None {
+		return err
+	}
 	return driver.server_register_op(srv, {name = "input", access = .Mutate, ctx = h, handle = host_input_op})
 }
 
@@ -242,6 +245,12 @@ host_input_op :: proc(ctx: rawptr, frame: dagda.Frame, req: driver.Request) -> (
 			return input_error("Malformed_Request", `"text" is required`), false
 		}
 		pushed = push_sdl_text_input(h, text)
+	case "preedit":
+		text, ok_text := driver.get_string(req.obj, "text")
+		if !ok_text {
+			return input_error("Malformed_Request", `"text" is required`), false
+		}
+		pushed = push_sdl_preedit(h, text)
 	case:
 		return input_error("Malformed_Request", fmt.tprintf("unknown input kind %q", kind)), false
 	}

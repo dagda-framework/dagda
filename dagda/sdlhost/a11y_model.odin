@@ -29,6 +29,7 @@ A11y_Node_Kind :: enum u8 {
 	Palette,       // its container; key.id is PALETTE_A11Y_ID
 	Palette_Field, // its search field; key.id is PALETTE_A11Y_ID
 	Palette_Row,   // a row or group heading; key.id is the row's uid
+	Text_Link,     // inline link/entity span inside a Label (#342); key.id is link.action_id
 }
 
 // a11y_kind_is_palette reports a node of the open command palette.
@@ -123,6 +124,9 @@ a11y_current_focus :: proc (h: ^Host) -> (A11y_Key, bool) {
 		return {h.text_edit.active_id, .Element}, true
 	}
 	if h.focus.has_focus {
+		if _, is_link := dagda.text_link_find_action(h.frame, h.focus.focused_id); is_link {
+			return {h.focus.focused_id, .Text_Link}, true
+		}
 		return {h.focus.focused_id, .Element}, true
 	}
 	return {}, false
@@ -203,6 +207,19 @@ a11y_model_build :: proc(h: ^Host, m: ^A11y_Model) {
 			n := A11y_Model_Node{node = a11y_resolve_element(h, el), key = {el.info.id, .Element}}
 			popover_a11y_adjust(h, &n) // #346
 			append(&m.nodes, n)
+			if el.kind == .Label && len(h.frame.text_links) > 0 {
+				for link in h.frame.text_links {
+					if link.id != el.info.id {
+						continue
+					}
+					append(&m.nodes, A11y_Model_Node{
+						node       = a11y_resolve_text_link(h, el, link),
+						key        = {link.action_id, .Text_Link},
+						has_parent = true,
+						parent     = {el.info.id, .Element},
+					})
+				}
+			}
 		}
 	}
 
