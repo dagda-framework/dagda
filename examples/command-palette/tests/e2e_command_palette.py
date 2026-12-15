@@ -13,7 +13,7 @@ and a separate dagda-client process:
   - ":3" runs slide.go with arg 3; a disabled action shows its reason and
     the driver cannot run it;
   - "?" in the outline opens the shortcut sheet, grouped, with the sequence
-    and the Ctrl+S conflict marked; a user keymap edit shows live;
+    and the Primary+S conflict marked; a user keymap edit shows live;
   - an inspect-only driver token reads the palette but cannot change it.
 """
 
@@ -22,6 +22,7 @@ import os
 import runpy
 import select
 import subprocess
+import sys
 import tempfile
 import time
 from pathlib import Path
@@ -37,6 +38,14 @@ SLIDE_1 = (100, 67)
 FIRST_ROW_Y = 32 + 24 + 8 + 40 + 8
 DARK_HIGHLIGHT, DARK_POPUP = (58, 118, 212), (30, 35, 46)
 LIGHT_HIGHLIGHT, LIGHT_POPUP = (214, 228, 252), (255, 255, 255)
+
+# Primary is Cmd on macOS and Ctrl elsewhere, in the labels the sheet shows.
+# KeyTip hints open with an Alt tap on Linux and Windows, and with Ctrl+F2
+# on macOS, where Option keeps its typing role (#369).
+MACOS = sys.platform == "darwin"
+PRIMARY = "Cmd" if MACOS else "Ctrl"
+ALT = "Option" if MACOS else "Alt"
+HINTS_KEY = "key ctrl+f2" if MACOS else "key alt"
 
 
 def pixel(path, x, y):
@@ -169,7 +178,7 @@ def run_e2e(app_bin, client_bin, driver_name):
             assert app.palette()["surface"] == "closed"
 
             # 1. From the notes field: open, filter, run; the field keeps focus and text.
-            app.send(f"click {NOTES[0]} {NOTES[1]}", "key ctrl+shift+p")
+            app.send(f"click {NOTES[0]} {NOTES[1]}", "key primary+shift+p")
             st = app.palette()
             assert st["surface"] == "commands" and st["highlight"] == 0, st
             focus = app.op({"op": "focus"})
@@ -177,7 +186,7 @@ def run_e2e(app_bin, client_bin, driver_name):
             app.send("text add sl")
             st = app.palette()
             assert st["query"] == "add sl" and rows(st)[0]["action"] == "slide.add", st
-            assert rows(st)[0]["keys"] == "Ctrl+K Ctrl+A" and rows(st)[0]["chord"], rows(st)[0]
+            assert rows(st)[0]["keys"] == f"{PRIMARY}+K {PRIMARY}+A" and rows(st)[0]["chord"], rows(st)[0]
 
             # Pixels: the highlighted first row and the panel, dark chrome.
             p = app.shot()
@@ -194,7 +203,7 @@ def run_e2e(app_bin, client_bin, driver_name):
             assert any(p["id"] == 30 for p in focus["path"]), focus
 
             # 2. Recent first; light chrome.
-            app.send("appearance scheme=light", "key ctrl+shift+p")
+            app.send("appearance scheme=light", "key primary+shift+p")
             st = app.palette()
             assert rows(st)[0]["action"] == "slide.add" and rows(st)[0]["recent"], rows(st)[0]
             p = app.shot()
@@ -218,7 +227,7 @@ def run_e2e(app_bin, client_bin, driver_name):
             assert len(app.events) == 1
 
             # 4. IME in the notes field: the binding does not open, the driver is refused.
-            app.send(f"click {NOTES[0]} {NOTES[1]}", "preedit か", "key ctrl+shift+p")
+            app.send(f"click {NOTES[0]} {NOTES[1]}", "preedit か", "key primary+shift+p")
             assert app.palette()["surface"] == "closed"
             assert app.op({"op": "palette-set", "surface": "commands"}) == {"ok": False, "error": "Composing"}
             app.send("preedit ")
@@ -245,10 +254,10 @@ def run_e2e(app_bin, client_bin, driver_name):
             assert groups == ["Slide", "File", "Help"], groups
             by = {r["action"]: r for r in rows(st)}
             assert by["slide.next"]["keys"] == "Down" and by["slide.next"]["group"] == "Slide"
-            assert by["slide.add"]["chord"] and by["slide.add"]["keys"] == "Ctrl+K Ctrl+A"
-            assert by["app.publish"]["conflict"] and by["app.publish"]["keys"] == "Ctrl+S"
-            assert by["dagda.save"]["conflict"] and by["dagda.save"]["detail"] == "Ctrl+S runs Publish", by["dagda.save"]
-            assert by["dagda.show_palette"]["keys"] == "Ctrl+Shift+P" and by["dagda.show_palette"]["group"] == "Help"
+            assert by["slide.add"]["chord"] and by["slide.add"]["keys"] == f"{PRIMARY}+K {PRIMARY}+A"
+            assert by["app.publish"]["conflict"] and by["app.publish"]["keys"] == f"{PRIMARY}+S"
+            assert by["dagda.save"]["conflict"] and by["dagda.save"]["detail"] == f"{PRIMARY}+S runs Publish", by["dagda.save"]
+            assert by["dagda.show_palette"]["keys"] == f"{PRIMARY}+Shift+P" and by["dagda.show_palette"]["group"] == "Help"
 
             # 8. A user keymap edit shows live in the open sheet.
             user_keymap.write_text(json.dumps({"bindings": [
@@ -258,7 +267,7 @@ def run_e2e(app_bin, client_bin, driver_name):
             deadline = time.monotonic() + 5.0
             while True:
                 by = {r["action"]: r for r in rows(app.palette())}
-                if by["slide.next"]["keys"] == "Alt+N":
+                if by["slide.next"]["keys"] == f"{ALT}+N":
                     break
                 assert time.monotonic() < deadline, by["slide.next"]
                 time.sleep(0.1)
@@ -273,15 +282,15 @@ def run_e2e(app_bin, client_bin, driver_name):
             def hints():
                 return app.op({"op": "hints"})["active"]
 
-            app.send("key alt")
+            app.send(HINTS_KEY)
             assert hints(), "Alt did not enter hints on a slide"
             app.send("key escape")
             assert not hints()
-            app.send("key ctrl+shift+p")
+            app.send("key primary+shift+p")
             for composing in (False, True):
                 if composing:
                     app.send("preedit すら")
-                app.send("key alt")
+                app.send(HINTS_KEY)
                 assert app.palette()["surface"] == "commands"
                 assert not hints(), f"Alt opened hints behind the palette (composing={composing})"
                 r = app.op({"op": "hint-type", "open": True})
@@ -290,13 +299,13 @@ def run_e2e(app_bin, client_bin, driver_name):
                 assert r["ok"] is False and not hints(), r
             app.send("preedit ", "key escape")
             assert app.palette()["surface"] == "closed"
-            app.send("key alt")
+            app.send(HINTS_KEY)
             assert hints()
-            app.send("key ctrl+shift+p")
+            app.send("key primary+shift+p")
             assert app.palette()["surface"] == "commands" and not hints()
             app.send("key escape")
             assert not hints(), "hints came back when the palette closed"
-            app.send("key alt")
+            app.send(HINTS_KEY)
             assert hints()
             st = app.op({"op": "palette-set", "surface": "commands"})
             assert st["surface"] == "commands" and not hints(), st
