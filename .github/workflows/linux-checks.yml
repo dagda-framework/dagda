@@ -637,6 +637,15 @@ jobs:
           SDL_VIDEODRIVER=dummy python3 examples/find-highlights/tests/e2e_find_highlights.py
           SDL_VIDEODRIVER=offscreen python3 examples/find-highlights/tests/e2e_find_highlights.py
 
+      - name: Run the selectable read-only labels acceptance test (#341)
+        env:
+          SDL_AUDIODRIVER: dummy
+        run: |
+          ./scripts/odin.sh check examples/label-selection -collection:dagda=. -target:darwin_arm64
+          ./scripts/odin.sh check examples/label-selection -collection:dagda=. -target:windows_amd64
+          SDL_VIDEODRIVER=dummy python3 examples/label-selection/tests/e2e_label_selection.py
+          SDL_VIDEODRIVER=offscreen python3 examples/label-selection/tests/e2e_label_selection.py
+
       - name: Run the font families acceptance test
         env:
           SDL_AUDIODRIVER: dummy
