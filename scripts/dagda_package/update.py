@@ -1,0 +1,302 @@
+"""Update manifests for dagda/update (#353, docs/updates.md).
+
+A release publishes one directory over HTTPS:
+
+    update.json        the manifest: app id, version, notes, and one artifact per platform
+    update.json.sig    base64 of the Ed25519 signature over update.json's exact bytes
+    <artifacts>        the files update.json names, with their sizes and SHA-256
+
+The platform commands (`linux`, `macos`, `windows` with `--update`) write each
+platform's artifact and an `update-<platform>.json` fragment beside it.
+`update-manifest` merges fragments, signs the result and copies the artifacts
+into a directory ready to upload. `update-keygen` makes the signing key;
+`update-verify` checks a published directory the way an app does.
+"""
+from __future__ import annotations
+
+import base64
+import binascii
+import hashlib
+import json
+import os
+import re
+import shutil
+import stat
+import subprocess
+from pathlib import Path
+from urllib.parse import quote, unquote
+
+from . import ed25519
+from .manifest import VERSION_RE, Manifest
+from .util import PackagingError, env_value, log, remove_output, run, write_text
+
+MANIFEST_FORMAT = 1
+FRAGMENT_FORMAT = 1
+MAX_NOTES_BYTES = 4096
+KINDS = {"macos": "app-zip", "linux": "appimage", "windows": "installer"}
+PLATFORM_RE = re.compile(r"^(macos|linux|windows)-[a-z0-9_]+$")
+HEX64_RE = re.compile(r"^[0-9a-fA-F]{64}$")
+KEY_FILE_NAME = "update-signing-key.txt"
+
+
+def kind_for(platform: str) -> str:
+    return KINDS[platform.split("-", 1)[0]]
+
+
+def sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+# --- Fragments: one platform's artifact, written by the platform commands ----
+
+def write_fragment(m: Manifest, out: Path, platform: str, artifact: Path) -> Path:
+    """Describe artifact (inside out) as this release's update for platform."""
+    if not PLATFORM_RE.match(platform):
+        raise PackagingError(f"invalid update platform {platform!r}")
+    artifact = Path(artifact)
+    if artifact.parent.resolve() != out.resolve():
+        raise PackagingError(f"internal error: update artifact {artifact} is not in {out}")
+    frag = {
+        "format": FRAGMENT_FORMAT,
+        "id": m.id,
+        "version": m.version,
+        "platform": platform,
+        "kind": kind_for(platform),
+        "file": artifact.name,
+        "size": artifact.stat().st_size,
+        "sha256": sha256_file(artifact),
+    }
+    path = out / f"update-{platform}.json"
+    remove_output(path, out)
+    write_text(path, json.dumps(frag, indent=2) + "\n")
+    log(f"wrote {path} ({frag['kind']}, {frag['size']} bytes, sha256 {frag['sha256']})")
+    return path
+
+
+def make_app_zip(app: Path, m: Manifest, out: Path) -> Path:
+    """Zip the .app the way macOS expects (ditto keeps signatures, symlinks and modes)."""
+    z = out / f"{m.executable}-{m.version}-macos-{os.uname().machine}.app.zip"
+    remove_output(z, out)
+    run(["ditto", "-c", "-k", "--sequesterRsrc", "--keepParent", app, z])
+    return z
+
+
+def load_fragment(path: Path) -> dict:
+    try:
+        frag = json.loads(Path(path).read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        raise PackagingError(f"update fragment not found: {path}")
+    except json.JSONDecodeError as e:
+        raise PackagingError(f"{path}: invalid JSON: {e}")
+    where = str(path)
+    if not isinstance(frag, dict) or frag.get("format") != FRAGMENT_FORMAT:
+        raise PackagingError(f"{where}: not a dagda-package update fragment (format 1)")
+    for key in ("id", "version", "platform", "kind", "file", "sha256"):
+        if not isinstance(frag.get(key), str) or not frag[key]:
+            raise PackagingError(f"{where}: \"{key}\" must be a non-empty string")
+    if not PLATFORM_RE.match(frag["platform"]) or frag["kind"] != kind_for(frag["platform"]):
+        raise PackagingError(f"{where}: platform {frag['platform']!r} and kind {frag['kind']!r} do not match")
+    if not isinstance(frag.get("size"), int) or frag["size"] <= 0:
+        raise PackagingError(f"{where}: \"size\" must be a positive integer")
+    if not HEX64_RE.match(frag["sha256"]):
+        raise PackagingError(f"{where}: \"sha256\" must be 64 hex digits")
+    if "/" in frag["file"] or "\\" in frag["file"] or frag["file"] in (".", ".."):
+        raise PackagingError(f"{where}: \"file\" must be a plain file name")
+    artifact = Path(path).parent / frag["file"]
+    if not artifact.is_file():
+        raise PackagingError(f"{where}: artifact not found beside the fragment: {artifact}")
+    if artifact.stat().st_size != frag["size"] or sha256_file(artifact) != frag["sha256"].lower():
+        raise PackagingError(f"{where}: {artifact.name} changed after the fragment was written")
+    frag["_path"] = artifact
+    return frag
+
+
+# --- The manifest ------------------------------------------------------------
+
+def build_manifest(app_id: str, version: str, fragments: list[dict], notes: str = "",
+                   base_url: str | None = None) -> bytes:
+    if not VERSION_RE.match(version):
+        raise PackagingError(f"version must be MAJOR.MINOR.PATCH[-PRERELEASE], got {version!r}")
+    if len(notes.encode("utf-8")) > MAX_NOTES_BYTES:
+        raise PackagingError(f"release notes are {len(notes.encode('utf-8'))} bytes; the limit is {MAX_NOTES_BYTES}")
+    if base_url is not None and not base_url.startswith("https://"):
+        raise PackagingError(f"--base-url must be https://, got {base_url!r}")
+    if not fragments:
+        raise PackagingError("give at least one --fragment")
+    seen = set()
+    artifacts = []
+    for f in fragments:
+        if f["id"] != app_id:
+            raise PackagingError(f"fragment for {f['platform']} is for app {f['id']!r}, not {app_id!r}")
+        if f["version"] != version:
+            raise PackagingError(f"fragment for {f['platform']} is version {f['version']}, not {version}")
+        if f["platform"] in seen:
+            raise PackagingError(f"two fragments for {f['platform']}")
+        seen.add(f["platform"])
+        name = quote(f["file"], safe="")
+        url = f"{base_url.rstrip('/')}/{name}" if base_url else name
+        artifacts.append({"platform": f["platform"], "kind": f["kind"], "url": url,
+                          "size": f["size"], "sha256": f["sha256"].lower()})
+    doc = {"format": MANIFEST_FORMAT, "id": app_id, "version": version, "notes": notes,
+           "artifacts": sorted(artifacts, key=lambda a: a["platform"])}
+    return (json.dumps(doc, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+
+
+# --- Keys and signatures -----------------------------------------------------
+
+def _hex_key(text: str, what: str) -> bytes:
+    text = text.strip()
+    if not HEX64_RE.match(text):
+        raise PackagingError(f"{what} must be 64 hex digits")
+    return binascii.unhexlify(text)
+
+
+def read_secret_key(path: Path) -> bytes:
+    path = Path(path)
+    if not path.is_file():
+        raise PackagingError(f"signing key not found: {path}")
+    if os.name == "posix" and path.stat().st_mode & (stat.S_IRWXG | stat.S_IRWXO):
+        raise PackagingError(f"{path} is readable by other users; chmod 600 it")
+    return _hex_key(path.read_text(encoding="ascii"), f"the key in {path}")
+
+
+def keygen(out_dir: Path) -> tuple[Path, str]:
+    """Write a new secret key (hex, mode 600) into out_dir; return it and the public key hex."""
+    out_dir = Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    path = out_dir / KEY_FILE_NAME
+    if path.exists():
+        raise PackagingError(f"{path} exists; refusing to replace a signing key")
+    secret = os.urandom(32)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "w", encoding="ascii") as f:
+        f.write(secret.hex() + "\n")
+    return path, ed25519.public_key(secret).hex()
+
+
+def _run_sign_command(command_json: str, manifest: Path) -> bytes:
+    try:
+        argv = json.loads(command_json)
+    except json.JSONDecodeError as e:
+        raise PackagingError(f"DAGDA_UPDATE_SIGN_COMMAND is not a JSON array: {e}")
+    if not isinstance(argv, list) or not argv or not all(isinstance(a, str) for a in argv) \
+            or not any("{file}" in a for a in argv):
+        raise PackagingError("DAGDA_UPDATE_SIGN_COMMAND must be a JSON array of strings with {file} in one")
+    argv = [a.replace("{file}", str(manifest)) for a in argv]
+    log("signing the manifest with DAGDA_UPDATE_SIGN_COMMAND")
+    proc = subprocess.run(argv, capture_output=True)
+    if proc.returncode != 0:
+        raise PackagingError(f"DAGDA_UPDATE_SIGN_COMMAND failed ({proc.returncode})")
+    out = proc.stdout.strip()
+    try:
+        sig = base64.b64decode(out, validate=True)
+    except binascii.Error:
+        sig = b""
+    if len(sig) != 64:
+        raise PackagingError("DAGDA_UPDATE_SIGN_COMMAND must print the base64 of a 64-byte Ed25519 signature")
+    return sig
+
+
+def sign_manifest(manifest_path: Path, *, key_file: Path | None, public_key_hex: str | None) -> bytes:
+    """Sign manifest_path and verify the signature; return the .sig file's bytes.
+
+    The key comes from key_file, else DAGDA_UPDATE_KEY (hex), else
+    DAGDA_UPDATE_SIGN_COMMAND. A sign command needs public_key_hex, and
+    every signature is checked against the public key the app ships.
+    """
+    data = Path(manifest_path).read_bytes()
+    command = env_value("DAGDA_UPDATE_SIGN_COMMAND")
+    secret = None
+    if key_file:
+        secret = read_secret_key(key_file)
+    elif env_value("DAGDA_UPDATE_KEY"):
+        secret = _hex_key(env_value("DAGDA_UPDATE_KEY") or "", "DAGDA_UPDATE_KEY")
+    elif not command:
+        raise PackagingError("no signing key: pass --key-file, or set DAGDA_UPDATE_KEY or DAGDA_UPDATE_SIGN_COMMAND")
+    if secret is not None:
+        sig = ed25519.sign(secret, data)
+        derived = ed25519.public_key(secret)
+        if public_key_hex and _hex_key(public_key_hex, "--public-key") != derived:
+            raise PackagingError("the signing key does not match --public-key")
+        public = derived
+    else:
+        if not public_key_hex:
+            raise PackagingError("DAGDA_UPDATE_SIGN_COMMAND needs --public-key to check the signature")
+        public = _hex_key(public_key_hex, "--public-key")
+        sig = _run_sign_command(command, Path(manifest_path))
+    if not ed25519.verify(public, data, sig):
+        raise PackagingError("the manifest signature does not verify with the public key")
+    log(f"signed with public key {public.hex()}")
+    return base64.b64encode(sig) + b"\n"
+
+
+def publish(app_id: str, version: str, fragment_paths: list[Path], out: Path, *, notes: str = "",
+            base_url: str | None = None, key_file: Path | None = None,
+            public_key_hex: str | None = None) -> dict[str, Path]:
+    """Write update.json, update.json.sig and the artifacts into out (claimed with prepare_out)."""
+    fragments = [load_fragment(Path(p)) for p in fragment_paths]
+    data = build_manifest(app_id, version, fragments, notes, base_url)
+    result: dict[str, Path] = {}
+    for f in fragments:
+        dst = out / f["file"]
+        if f["_path"].resolve() != dst.resolve():
+            remove_output(dst, out)
+            shutil.copyfile(f["_path"], dst)
+        result[f["platform"]] = dst
+    manifest = out / "update.json"
+    remove_output(manifest, out)
+    manifest.write_bytes(data)
+    sig = sign_manifest(manifest, key_file=key_file, public_key_hex=public_key_hex)
+    sig_path = out / "update.json.sig"
+    remove_output(sig_path, out)
+    sig_path.write_bytes(sig)
+    result["manifest"] = manifest
+    result["signature"] = sig_path
+    log(f"wrote {manifest} and {sig_path}: {app_id} {version} for {', '.join(sorted(f['platform'] for f in fragments))}")
+    return result
+
+
+def verify_dir(directory: Path, public_key_hex: str, app_id: str | None = None) -> dict:
+    """Check a published directory as an app would: signature, then each artifact's size and SHA-256."""
+    directory = Path(directory)
+    data = (directory / "update.json").read_bytes()
+    try:
+        sig = base64.b64decode((directory / "update.json.sig").read_bytes().strip(), validate=True)
+    except (FileNotFoundError, binascii.Error):
+        raise PackagingError("update.json.sig is missing or not base64")
+    if not ed25519.verify(_hex_key(public_key_hex, "--public-key"), data, sig):
+        raise PackagingError("update.json's signature does not verify with the public key")
+    doc = json.loads(data)
+    if doc.get("format") != MANIFEST_FORMAT:
+        raise PackagingError("update.json is not format 1")
+    if app_id and doc.get("id") != app_id:
+        raise PackagingError(f"update.json is for {doc.get('id')!r}, not {app_id!r}")
+    for a in doc.get("artifacts", []):
+        url = a["url"]
+        if "://" in url:
+            log(f"{a['platform']}: {url} is absolute; not checked locally")
+            continue
+        path = directory / unquote(url)
+        if not path.is_file():
+            raise PackagingError(f"{a['platform']}: {path.name} is missing")
+        if path.stat().st_size != a["size"] or sha256_file(path) != a["sha256"]:
+            raise PackagingError(f"{a['platform']}: {path.name} does not match its size and SHA-256")
+        log(f"{a['platform']}: {path.name} verified")
+    return doc
+
+
+def fragment_for_file(m: Manifest, out: Path, platform: str, file: Path) -> Path:
+    """update-fragment: copy an artifact built some other way into out and describe it."""
+    file = Path(file)
+    if not file.is_file():
+        raise PackagingError(f"artifact not found: {file}")
+    dst = out / file.name
+    remove_output(dst, out)
+    shutil.copyfile(file, dst)
+    if os.name == "posix":
+        os.chmod(dst, file.stat().st_mode & 0o777)
+    return write_fragment(m, out, platform, dst)
