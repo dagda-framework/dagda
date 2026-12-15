@@ -186,32 +186,30 @@ label_draw :: proc(h: ^Host, bounds: dagda.Rect, text: string, raw_style: dagda.
 	}
 	zoomed := has_id && frame_element_zoomed(h.frame, id)
 	if has_id {
-		if rich, has_rich := dagda.styled_text_of(h.frame, id); has_rich {
+		_, has_rich := dagda.styled_text_of(h.frame, id)
+		is_selectable := dagda.text_selectable(h.frame, id)
+		if has_rich || is_selectable {
 			prev_clip, prev_clip_enabled := text_box_push_interior_clip(r, bounds, scale_x, scale_y)
 			defer text_box_pop_clip(r, prev_clip, prev_clip_enabled)
-			default_px: f32 = 0
-			if size, ok := dagda.label_style_font_size(style); ok {
-				default_px = size * frame_canvas_scale(h.frame, zoomed)
+			sel_s, sel_e := 0, 0
+			has_sel := false
+			if is_selectable {
+				sel_s, sel_e, has_sel = label_sel_range_for(h, id)
 			}
-			default_align := style.align.? or_else dagda.Label_H_Align.Left
-			default_valign := dagda.Label_V_Align.Top
-			if styled {
-				default_valign = style.valign.? or_else (label_is_multiline(text) ? dagda.Label_V_Align.Top : dagda.Label_V_Align.Middle)
+			el_proxy := dagda.Resolved_Element{
+				info   = {id = id},
+				kind   = .Label,
+				text   = text,
+				bounds = bounds,
+				zoomed = zoomed,
 			}
-			layout := styled_text_layout_build(
-				&h.font,
-				h.frame,
-				bounds,
-				text,
-				rich,
-				color,
-				default_px = default_px,
-				default_align = default_align,
-				default_valign = default_valign,
-			)
+			layout := label_build_styled_layout(&h.font, h.frame, el_proxy, style, color, sel_start = sel_s, sel_end = sel_e)
 			defer styled_text_layout_destroy(&layout)
 			palette := editing_field_palette(host_editing_colors(h), color, to_sdl_color(pal.label_fill.? or_else dagda.Color{31, 36, 47, 255}), {})
-			styled_text_layout_draw(&layout, h, bounds, palette, false, 0, 0, scale_x, scale_y)
+			if has_sel {
+				palette.field_override = true
+			}
+			styled_text_layout_draw(&layout, h, bounds, palette, false, 0, 0, scale_x, scale_y, draw_selection = has_sel)
 			return
 		}
 	}
