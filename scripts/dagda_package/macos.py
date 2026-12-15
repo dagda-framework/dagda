@@ -65,6 +65,12 @@ def info_plist(m: Manifest) -> dict:
                 "public.mime-type": [d.mime],
             },
         } for d in m.document_types]
+    if m.url_schemes:
+        plist["CFBundleURLTypes"] = [{
+            "CFBundleTypeRole": "Editor",
+            "CFBundleURLName": f"{m.id}.{u.scheme}",
+            "CFBundleURLSchemes": [u.scheme],
+        } for u in m.url_schemes]
     return plist
 
 
