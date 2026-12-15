@@ -6,11 +6,6 @@ import "core:fmt"
 import "core:strings"
 import "core:testing"
 
-// Set -define:DAGDA_ALLOW_WINDOWS_SPLIT_ZWJ=true to re-enable the legacy
-// Windows exception that accepted 👨‍👩‍👧‍👦 as separate glyphs (#362).
-// Default is false so Windows CI verifies the OpenType GSUB ZWJ fix directly.
-DAGDA_ALLOW_WINDOWS_SPLIT_ZWJ :: #config(DAGDA_ALLOW_WINDOWS_SPLIT_ZWJ, false)
-
 @(test)
 test_color_emoji_clusters :: proc(t: ^testing.T) {
 	font: Font
@@ -61,15 +56,6 @@ test_color_emoji_clusters :: proc(t: ^testing.T) {
 					fmt.printf(" (id=%d x=%v y=%v bx=%d w=%d)", sg.id, sg.x, sg.y, pg.bearing_x, pg.width)
 				}
 				fmt.println()
-			}
-			when DAGDA_ALLOW_WINDOWS_SPLIT_ZWJ && ODIN_OS == .Windows {
-				if sample == "👨‍👩‍👧‍👦" && len(line.glyphs) > 1 {
-					for part in line.glyphs {
-						pg := shaped_glyph_get(&font, font.shaper, part.face, part.id, line.px)
-						testing.expectf(t, len(pg.rgba) > 0, "%s part at %vpx must be colour", sample, size)
-					}
-					continue
-				}
 			}
 			// Real-font proof runs in CI: Noto Color Emoji on Linux (and Apple
 			// Color Emoji on macOS) emit 1 ligature glyph, whereas Segoe UI
