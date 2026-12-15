@@ -795,6 +795,10 @@ multi_tick_windows :: proc(session: ^Window_Session, ticks: u64, anim_dt_ms: f32
 				session.running = false
 			}
 		}
+		if session.running && !slot.closing && len(h.native_menu.pending) > 0 && !native_menu_poll(h) {
+			session.exit_code = 1
+			session.running = false
+		}
 		// As run's loop: keep the focused control in view, and finish a
 		// file dialog that has been answered (#296).
 		poll_rebuild := false
