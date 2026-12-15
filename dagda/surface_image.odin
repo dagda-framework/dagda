@@ -11,6 +11,8 @@ package dagda
 //   Nine_Slice  corners keep their natural size, edges stretch along one
 //               axis and the centre stretches in both (or tiles, with
 //               slice_tile_center).
+//   Cover       (#343) the image keeps its aspect ratio and covers the
+//               whole box, centred and cropped: avatars and photos.
 //
 // The natural size is pixels / Image_Source.scale. slice_* are insets in
 // image pixels, divided by the same scale. The image is clipped to the
@@ -22,6 +24,9 @@ Image_Fit :: enum {
 	Fit,
 	Tile,
 	Nine_Slice,
+	// Cover (#343) keeps the aspect ratio and fills the whole box,
+	// centred; the overflow is cropped. Use it for avatars and photos.
+	Cover,
 }
 
 Surface_Image :: struct {
@@ -41,6 +46,8 @@ image_fit_name :: proc(f: Image_Fit) -> string {
 		return "tile"
 	case .Nine_Slice:
 		return "nine_slice"
+	case .Cover:
+		return "cover"
 	}
 	return "stretch"
 }
