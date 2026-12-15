@@ -23,6 +23,7 @@
 // Build: clang -framework ApplicationServices -framework CoreFoundation
 
 #include <ApplicationServices/ApplicationServices.h>
+#include <stdbool.h>
 #include <CoreFoundation/CoreFoundation.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -244,17 +245,28 @@ int main(int argc, char **argv) {
 		AXUIElementSetAttributeValue(app, kAXFrontmostAttribute, kCFBooleanTrue);
 		CFRelease(app);
 		usleep(500000);
-		AXUIElementRef sys = AXUIElementCreateSystemWide();
-		AXUIElementRef focused = (AXUIElementRef)attr(sys, kAXFocusedApplicationAttribute);
-		CFRelease(sys);
-		pid_t front = 0;
+		// Ask the app itself. On macOS 26 the system-wide focused-application
+		// query can fail with kAXErrorCannotComplete even in an unlocked
+		// session, so it only names the other app when this one is not in
+		// front.
+		AXUIElementRef self_app = AXUIElementCreateApplication(pid);
+		CFTypeRef is_front = attr(self_app, kAXFrontmostAttribute);
+		CFRelease(self_app);
+		bool in_front = is_front && CFGetTypeID(is_front) == CFBooleanGetTypeID() && CFBooleanGetValue((CFBooleanRef)is_front);
+		if (is_front) CFRelease(is_front);
+		pid_t front = in_front ? pid : 0;
 		char name[256] = "";
-		if (focused) {
-			AXUIElementGetPid(focused, &front);
-			string_attr(focused, kAXTitleAttribute, name, sizeof name);
-			CFRelease(focused);
+		if (!in_front) {
+			AXUIElementRef sys = AXUIElementCreateSystemWide();
+			AXUIElementRef focused = (AXUIElementRef)attr(sys, kAXFocusedApplicationAttribute);
+			CFRelease(sys);
+			if (focused) {
+				AXUIElementGetPid(focused, &front);
+				string_attr(focused, kAXTitleAttribute, name, sizeof name);
+				CFRelease(focused);
+			}
 		}
-		printf("{\"frontmost\":%s,\"pid\":%d,\"name\":", front == pid ? "true" : "false", (int)front);
+		printf("{\"frontmost\":%s,\"pid\":%d,\"name\":", in_front ? "true" : "false", (int)front);
 		json_string(name);
 		puts("}");
 		return 0;
