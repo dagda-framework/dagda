@@ -41,7 +41,9 @@ jobs:
         run: bash scripts/setup-odin.sh
 
       - name: Run the packager unit tests
-        run: python3 tests/packaging/test_dagda_package.py
+        run: |
+          python3 tests/packaging/test_dagda_package.py
+          python3 tests/packaging/test_update_manifest.py
 
       - name: Build the counter and a separate dagda-client
         run: |
@@ -49,8 +51,17 @@ jobs:
           ./scripts/odin.sh build examples/counter -collection:dagda=. -o:speed -out:build/counter
           ./scripts/odin.sh build examples/dagda-client -collection:dagda=. -out:build/dagda-client
 
-      - name: Package the counter
-        run: python3 scripts/dagda-package.py linux --manifest examples/counter/package.json --binary build/counter --out dist/linux
+      - name: Package the counter, with its update fragment
+        run: python3 scripts/dagda-package.py linux --manifest examples/counter/package.json --binary build/counter --out dist/linux --update
+
+      - name: Sign and verify an update release of the AppImage (#353)
+        run: |
+          python3 scripts/dagda-package.py update-keygen --out "$RUNNER_TEMP/update-key" | tee "$RUNNER_TEMP/update-keygen.txt"
+          pub=$(sed -n 's/^public key: //p' "$RUNNER_TEMP/update-keygen.txt")
+          python3 scripts/dagda-package.py update-manifest --manifest examples/counter/package.json \
+            --fragment dist/linux/update-linux-x86_64.json --key-file "$RUNNER_TEMP/update-key/update-signing-key.txt" \
+            --public-key "$pub" --out "$RUNNER_TEMP/update-site"
+          python3 scripts/dagda-package.py update-verify --dir "$RUNNER_TEMP/update-site" --public-key "$pub" --app-id dev.dagda.Counter
 
       - name: Run the AppImage through FUSE on this host (system SDL3/FreeType present, bundle must win)
         env:
@@ -108,7 +119,9 @@ jobs:
         run: bash scripts/setup-odin.sh
 
       - name: Run the packager unit tests with the system Python
-        run: /usr/bin/python3 tests/packaging/test_dagda_package.py
+        run: |
+          /usr/bin/python3 tests/packaging/test_dagda_package.py
+          /usr/bin/python3 tests/packaging/test_update_manifest.py
 
       - name: Build the counter and a separate dagda-client
         run: |
@@ -125,6 +138,12 @@ jobs:
           SDL_VIDEODRIVER: dummy
           SDL_AUDIODRIVER: dummy
         run: python3 tests/stale-build/stale_build_test.py
+
+      - name: Update end-to-end (#353), packaged with the system Python, installed into a temp folder
+        env:
+          SDL_VIDEODRIVER: dummy
+          SDL_AUDIODRIVER: dummy
+        run: /usr/bin/python3 examples/updates/tests/updates_e2e_test.py --client build/dagda-client
 
       - name: Package, signed ad hoc
         run: /usr/bin/python3 scripts/dagda-package.py macos --manifest examples/counter/package.json --binary build/counter --out dist/macos-adhoc
@@ -220,13 +239,29 @@ jobs:
         shell: pwsh
         env:
           DAGDA_TEST_PE: build/counter.exe
-        run: python tests/packaging/test_dagda_package.py
+        run: |
+          python tests/packaging/test_dagda_package.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tests/packaging/test_update_manifest.py
 
-      - name: Package, unsigned
+      - name: Package, unsigned, with the installer's update fragment
         shell: pwsh
         run: |
           python scripts/dagda-package.py windows --manifest examples/counter/package.json --binary build/counter.exe `
-            --dll-dir C:\vcpkg\installed\x64-windows\bin --out dist/windows-unsigned --require-installer
+            --dll-dir C:\vcpkg\installed\x64-windows\bin --out dist/windows-unsigned --require-installer --update
+
+      - name: Sign and verify an update release of the installer (#353)
+        shell: pwsh
+        run: |
+          $keygen = python scripts/dagda-package.py update-keygen --out "$env:RUNNER_TEMP/update-key"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $pub = ($keygen | Select-String '^public key: (.+)$').Matches[0].Groups[1].Value.Trim()
+          python scripts/dagda-package.py update-manifest --manifest examples/counter/package.json `
+            --fragment dist/windows-unsigned/update-windows-x64.json --key-file "$env:RUNNER_TEMP/update-key/update-signing-key.txt" `
+            --public-key $pub --out "$env:RUNNER_TEMP/update-site"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python scripts/dagda-package.py update-verify --dir "$env:RUNNER_TEMP/update-site" --public-key $pub --app-id dev.dagda.Counter
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Create a throwaway test signing certificate (not a publisher credential)
         shell: pwsh
