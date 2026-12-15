@@ -141,6 +141,7 @@ Model :: struct {
 	skin_switch: bool,
 	skin_slider: f32,
 	skin_field:  Field,
+	bench: Gallery_Benchmark,
 }
 
 set_status :: proc(m: ^Model, format: string, args: ..any) {
@@ -185,6 +186,7 @@ validate_email :: proc(m: ^Model) {
 
 canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 	m := (^Model)(user_data)
+	if m.bench.active { gallery_bench_begin(m) }
 	ui := &m.ui
 	size, ok := sdlhost.current_viewport()
 	if !ok {
@@ -609,6 +611,8 @@ main :: proc() {
 	for i := 0; i < len(args); i += 1 {
 		a := args[i]
 		switch {
+		case a == "--bench":
+			m.bench.active = true
 		case a == "--list":
 			entries := ENTRIES
 			for e in entries {
@@ -656,6 +660,11 @@ main :: proc() {
 		os.exit(1)
 	}
 	register_gallery_skins(m)
+	if m.bench.active {
+		m.entry = entry_index("text-input/basic")
+		skin = "bevelled"
+		field_set(&m.name, "Inventory report")
+	}
 	if len(skin) > 0 && !controls.use_skin(&m.ui, skin) {
 		fmt.eprintfln("controls-gallery: no skin %q (default, flat, bevelled, textured)", skin)
 		os.exit(2)
@@ -676,5 +685,6 @@ main :: proc() {
 		on_dropdown = on_dropdown,
 	}
 	controls.attach(&m.ui, &app)
+	if m.bench.active { gallery_bench_attach(m, &app) }
 	os.exit(sdlhost.run(app, opts))
 }

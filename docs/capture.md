@@ -32,6 +32,14 @@ back at the caller's priority, so an `OVERRIDE` stays an `OVERRIDE`. If the
 host cannot copy the caller's value, the run fails before `SDL_Init`, with
 the hints untouched.
 
+A default `--snap` uses one output pixel per window point. On a Retina Mac,
+`SDL_VIDEODRIVER=cocoa SDL_RENDER_DRIVER=metal DAGDA_SDL_HIGH_PIXEL_DENSITY=1`
+requests the display's native density for the snapshot. `--size` sets
+logical dimensions. Check the resulting tree's `window`, `pixels` and
+`scale` before comparing images. A live window requests native density
+by default, and its driver capture reads that backing buffer. Hit testing
+and pointer input use logical window points at every density.
+
 The host's own clock stays at launch: the caret is drawn steadily, nothing
 blinks, and no tooltip delay elapses. Two headless runs therefore write
 byte-identical PNGs **when the app's content is deterministic and the

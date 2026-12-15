@@ -377,7 +377,10 @@ class RepositoryNoticeTests(unittest.TestCase):
     # Odin vendor packages that are only bindings to a shared library the
     # packager bundles with that library's own notice. Every other vendor
     # package compiles third-party code into the app executable.
-    BINDINGS_ONLY = {"sdl3"}
+    # sdl3 binds a shared library that ships separately. darwin binds Apple's
+    # system frameworks; its Odin code falls under the Odin license, which
+    # dagda-package already ships.
+    BINDINGS_ONLY = {"sdl3", "darwin"}
 
     def test_statically_linked_vendor_packages_have_a_notice_in_LICENSES(self):
         import re

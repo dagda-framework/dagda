@@ -1,0 +1,171 @@
+#+private
+package sdlhost
+
+import "dagda:dagda"
+import "core:unicode"
+import sdl "vendor:sdl3"
+
+paint_intersects :: proc(b: sdl.FRect, clip: sdl.Rect) -> bool {
+	return b.x < f32(clip.x + clip.w) && b.y < f32(clip.y + clip.h) &&
+		b.x + b.w > f32(clip.x) && b.y + b.h > f32(clip.y)
+}
+
+// Include the largest loaded face's ink box and baseline metrics. Font loading does
+// this once, independent of the number of rows or distinct text strings.
+font_note_ink_extent :: proc(font: ^Font, face: FT_Face) {
+	if face.units_per_EM == 0 {
+		// Bitmap-only fonts supply their dimensions in strike pixels.
+		for strike in ([^]FT_Bitmap_Size)(face.available_sizes)[:face.num_fixed_sizes] {
+			if strike.y_ppem <= 0 { continue }
+			em := f32(strike.y_ppem) / 64
+			font.ink_extent_em.x = max(font.ink_extent_em.x, f32(strike.width)/em)
+			font.ink_extent_em.y = max(font.ink_extent_em.y, 1 + f32(strike.height)/em)
+		}
+		return
+	}
+	box := face.bbox
+	upem := f32(face.units_per_EM)
+	x := max(abs(f32(box.xMin)), abs(f32(box.xMax)))
+	y := max(abs(f32(box.yMin)), abs(f32(box.yMax)))
+	metrics := max(abs(f32(face.ascender)), abs(f32(face.descender)))
+	font.ink_extent_em.x = max(font.ink_extent_em.x, x/upem)
+	font.ink_extent_em.y = max(font.ink_extent_em.y, (metrics+y)/upem)
+}
+
+// The advance can overflow a legacy element. Test the vertical ink band
+// first, then use the painter's actual alignment and width for side clips.
+text_band_visible :: proc(h: ^Host, el: dagda.Resolved_Element, b: dagda.Rect, px, sx, sy: f32, clip: sdl.Rect) -> bool {
+	font := &h.font
+	pad_y := max(font.ink_extent_em.y, 1)*px*sy + 2
+	top, bottom := b.y*sy-pad_y, (b.y+b.height)*sy+pad_y
+	if top >= f32(clip.y+clip.h) || bottom <= f32(clip.y) {
+		// A single attached mark can extend another ink box above or below
+		// its base. Only stacked marks can accumulate further GPOS offsets.
+		previous_mark, stacked, has_mark := false, false, false
+		for ch in el.text {
+			mark := ch >= 0x300 && (unicode.is_nonspacing_mark(ch) || unicode.is_spacing_mark(ch) || unicode.is_enclosing_mark(ch))
+			if mark && previous_mark { stacked = true; break }
+			has_mark = has_mark || mark
+			previous_mark = mark
+		}
+		if !has_mark { return false }
+		if !stacked && (top-pad_y >= f32(clip.y+clip.h) || bottom+pad_y <= f32(clip.y)) { return false }
+		line := shape_line(font, el.text, px, {})
+		if line == nil { return false }
+		visible := false
+		for glyph in line.glyphs {
+			if top-glyph.y*sy < f32(clip.y+clip.h) && bottom-glyph.y*sy > f32(clip.y) {
+				visible = true
+				break
+			}
+		}
+		if !visible { return false }
+	}
+	pad_x := max(font.ink_extent_em.x, 1)*px*sx + 2
+	if b.x*sx-pad_x < f32(clip.x+clip.w) && (b.x+b.width)*sx+pad_x > f32(clip.x) { return true }
+	if el.kind == .Button {
+		layout := button_text_layout(h, el, b, frame_text_scale(h.frame, el.zoomed))
+		x, width, px_actual := layout.text.x, layout.text.width, layout.px
+		return text_advance_visible(font, el.text, px_actual, x, width, sx, pad_x, clip)
+	}
+	width := font_measure_width(font, el.text, px)
+	x := label_single_line_x(b, width, {}, 0, false)
+	return text_advance_visible(font, el.text, px, x, width, sx, pad_x, clip)
+}
+
+text_advance_visible :: proc(font: ^Font, text: string, px, x, width, sx, pad: f32, clip: sdl.Rect) -> bool {
+	left, right := x, x+width
+	if line := shape_line(font, text, px, {}); line != nil {
+		for glyph in line.glyphs {
+			left, right = min(left, x+glyph.x), max(right, x+glyph.x)
+		}
+	}
+	return left*sx-pad < f32(clip.x+clip.w) && right*sx+pad > f32(clip.x)
+}
+
+// Called after transition bounds and the popover prelude. Exceptional paint
+// such as a zero-height stroked line uses the graphic's own exact clip.
+element_paint_visible :: proc(h: ^Host, el: dagda.Resolved_Element, b: dagda.Rect, sx, sy: f32, clip: sdl.Rect) -> bool {
+	if clip.w <= 0 || clip.h <= 0 { return false }
+	box := scale_frect({b.x,b.y,b.width,b.height}, sx, sy)
+	// SDL's software fills truncate coordinates, including negative ones.
+	pad := f32(1)
+	if h.focus.has_focus && h.focus.focused_id == el.info.id { pad += 3*max(sx,sy) }
+	if paint_intersects({box.x-pad,box.y-pad,box.w+2*pad,box.h+2*pad}, clip) { return true }
+	angle := dagda.rotation_of(h.frame, el.info.id)
+	scale := frame_canvas_scale(h.frame, el.zoomed)
+	if sh, ok := dagda.shadow_of(h.frame, el.info.id); ok {
+		x0,y0,x1,y1, valid := dagda.shadow_extent({box.x,box.y,box.w,box.h}, angle, sh, scale*sx, scale*sy)
+		if valid && paint_intersects({f32(x0), f32(y0), f32(x1-x0), f32(y1-y0)}, clip) { return true }
+	}
+	if angle != 0 {
+		aabb := dagda.rotated_aabb({box.x,box.y,box.w,box.h}, angle)
+		if paint_intersects({aabb.x-1,aabb.y-1,aabb.width+2,aabb.height+2}, clip) { return true }
+	}
+	switch el.kind {
+	case .Rectangle, .Ellipse, .Image, .Path, .Frame, .Handle: return false
+	case .Line:
+		// Zero-extent axes expand by the animated graphic stroke width.
+		// graphic_draw already intersects this band's rotated extent.
+		return b.width == 0 || b.height == 0
+	case .Button:
+		face := b
+		style, _ := dagda.button_style_of(h.frame, el.info.id)
+		if off, ok := dagda.button_pressed_offset(style, button_interaction(h,el).pressed); ok {
+			face.x += off.x*scale
+			face.y += off.y*scale
+			if paint_intersects(scale_frect({face.x,face.y,face.width,face.height},sx,sy),clip) { return true }
+		}
+		if len(el.text) == 0 { return false }
+		// Button text may overflow horizontally. Defer near rows to the painter.
+		px := max(18*frame_text_scale(h.frame, el.zoomed), 11)
+		if size,ok := style.font_size.?; ok { px = max(px, size*scale) }
+		return text_band_visible(h, el, face, px, sx, sy, clip)
+
+	case .Label:
+		if path, ok := dagda.text_path_of(h.frame, el.info.id); ok {
+			ext := path.extent_window
+			return paint_intersects({ext.x*sx-2, ext.y*sy-2, ext.width*sx+4, ext.height*sy+4}, clip)
+		}
+		if len(el.text) == 0 || label_is_multiline(el.text) { return false }
+		if text_edit_is_target(h.app.text_edit, h.app.editable_text_targets, el.info.id) { return false }
+		if _, rich := dagda.styled_text_of(h.frame, el.info.id); rich { return false }
+		if dagda.label_style_is_set(dagda.label_style_of(h.frame, el.info.id)) { return false }
+		px := max(24*frame_text_scale(h.frame, el.zoomed), el.zoomed ? 6 : 12)
+		return text_band_visible(h, el, b, px, sx, sy, clip)
+	}
+	return true
+}
+
+
+// Resolve the element's effective physical clip before issuing SDL work.
+// The first member of a popover tail paints the panel itself, even when
+// its content is culled. Subsequent members inherit the panel clip.
+prepare_element_paint :: proc(h: ^Host, el: dagda.Resolved_Element, index: int, bounds: dagda.Rect,
+	sx, sy: f32, output, canvas, zoom: sdl.Rect) -> bool {
+	clip := output
+	if h.frame.has_canvas {
+		clip = intersect_sdl_rect(clip, h.frame.has_zoom && el.zoomed ? zoom : canvas)
+	}
+	if el.has_clip {
+		cr := el.clip_window
+		clip = intersect_sdl_rect(clip, canvas_clip_rect(scale_frect({cr.x,cr.y,cr.width,cr.height},sx,sy)))
+	}
+	if h.popover.has_tail && index >= h.popover.tail_start && index < h.popover.tail_end {
+		_ = sdl.SetRenderClipRect(h.renderer, &clip)
+		if !popover_draw_prelude(h, index, sx, sy) { return false }
+		if sdl.RenderClipEnabled(h.renderer) {
+			panel: sdl.Rect
+			_ = sdl.GetRenderClipRect(h.renderer, &panel)
+			clip = intersect_sdl_rect(panel, output)
+		}
+		return element_paint_visible(h,el,bounds,sx,sy,clip)
+	}
+	if !element_paint_visible(h,el,bounds,sx,sy,clip) { return false }
+	if el.has_clip || h.frame.has_zoom || (h.frame.has_canvas && len(h.frame.scroll_containers) > 0) {
+		_ = sdl.SetRenderClipRect(h.renderer, &clip)
+	} else if len(h.frame.scroll_containers) > 0 {
+		_ = sdl.SetRenderClipRect(h.renderer, nil)
+	}
+	return true
+}

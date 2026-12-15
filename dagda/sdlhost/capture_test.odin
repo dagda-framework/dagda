@@ -3,6 +3,7 @@ package sdlhost
 
 import "base:runtime"
 import "core:c"
+import "core:encoding/json"
 import "core:fmt"
 import "core:image"
 import "core:image/png"
@@ -52,10 +53,15 @@ ct_px :: proc(img: ^image.Image, x, y: int) -> [4]u8 {
 }
 
 @(test)
-test_capture_reads_painted_pixels_at_two_scales :: proc(t: ^testing.T) {
+test_capture_reads_painted_pixels_at_fractional_and_integer_scales :: proc(t: ^testing.T) {
 	sync.mutex_guard(&sdl_test_mu)
+	dir, err := os.make_directory_temp("", "dagda-density-*", context.temp_allocator)
+	if !testing.expect(t, err == nil) { return }
+	defer _ = os.remove_all(dir)
+	snap := fmt.tprintf("%s/snap.png",dir)
+	tree := fmt.tprintf("%s/tree.json",dir)
 	viewport := dagda.Size{width = 480, height = 300}
-	for scale in ([?]int{1, 2}) {
+	for scale in ([?]f32{1, 1.25, 1.5, 1.75, 2}) {
 		surface := sdl.CreateSurface(c.int(480 * scale), c.int(300 * scale), .RGBA32)
 		if !testing.expect(t, surface != nil) { return }
 		defer sdl.DestroySurface(surface)
@@ -82,23 +88,52 @@ test_capture_reads_painted_pixels_at_two_scales :: proc(t: ^testing.T) {
 		info, ok := host_view_info(&h)
 		testing.expect(t, ok)
 		testing.expect_value(t, info.window, viewport)
-		testing.expect_value(t, info.pixel_width, 480 * scale)
-		testing.expect_value(t, info.pixel_height, 300 * scale)
+		testing.expect_value(t, info.pixel_width, int(480 * scale))
+		testing.expect_value(t, info.pixel_height, int(300 * scale))
 		testing.expect_value(t, info.frame_serial, h.frame_serial)
 		serial := h.frame_serial
 		testing.expect(t, host_rebuild_frame(&h))
 		testing.expect_value(t, h.frame_serial, serial + 1)
 		info, _ = host_view_info(&h)
 
+		// Pointer and driver hit tests use window points at every density.
+		event: sdl.Event
+		event.type = .MOUSE_BUTTON_DOWN
+		event.button.button, event.button.x, event.button.y = sdl.BUTTON_LEFT, 80, 100
+		press: Pointer_Event
+		_ = pointer_handle_event(&h.pointer,h.frame,&event,proc(data: rawptr, ev: Pointer_Event) -> bool {
+			(^Pointer_Event)(data)^ = ev
+			return false
+		}, &press)
+		testing.expect(t, press.has_target && press.target_id == 2)
+		testing.expect_value(t, press.point, dagda.Point{40,100})
+		id, hit := dagda.hit_test(h.frame, {80, 100})
+		testing.expect(t, hit && id == 2)
+		sx_actual, sy_actual := host_render_scale(&h)
+		testing.expect_value(t, sx_actual, scale)
+		testing.expect_value(t, sy_actual, scale)
+
 		// The whole-window PNG holds exactly the pixels host_draw paints.
 		full_png, captured := host_capture_png(&h, {width = info.pixel_width, height = info.pixel_height})
 		if !testing.expect(t, captured) { return }
 		defer delete(full_png)
+		// Exercise the same writers as --snap and --tree with a software
+		// output surface whose density is independent of the logical viewport.
+		testing.expect_value(t, host_headless(&h, {snap_path=snap, tree_path=tree}), 0)
+		data, err := os.read_entire_file(snap, context.temp_allocator)
+		testing.expect(t, err == nil && string(data) == string(full_png))
+		tree_data, tree_err := os.read_entire_file(tree, context.temp_allocator)
+		doc: struct {window, pixels: dagda.Size, scale: dagda.Point}
+		testing.expect(t, tree_err == nil && json.unmarshal(tree_data,&doc) == nil)
+		testing.expect_value(t,doc.window,viewport)
+		testing.expect_value(t,doc.pixels,dagda.Size{480*scale,300*scale})
+		testing.expect_value(t,doc.scale,dagda.Point{scale,scale})
+
 		full := ct_decode(t, full_png)
 		if full == nil { return }
 		defer png.destroy(full)
-		testing.expect_value(t, full.width, 480 * scale)
-		testing.expect_value(t, full.height, 300 * scale)
+		testing.expect_value(t, full.width, int(480 * scale))
+		testing.expect_value(t, full.height, int(300 * scale))
 		host_draw(&h)
 		direct := sdl.RenderReadPixels(renderer, nil)
 		if !testing.expect(t, direct != nil) { return }
@@ -152,7 +187,7 @@ test_capture_reads_painted_pixels_at_two_scales :: proc(t: ^testing.T) {
 test_capture_clip_rule_matches_host :: proc(t: ^testing.T) {
 	rects := [?]dagda.Rect{{0, 0, 10, 10}, {50.5, 25.25, 300.3, 249.7}, {0.49, 0.5, 0.02, 1}, {13.75, 7.125, 99.5, 0.5}}
 	for r in rects {
-		for s in ([?]f32{1, 1.5, 2, 3}) {
+		for s in ([?]f32{1, 1.25, 1.5, 1.75, 2, 3}) {
 			want := canvas_clip_rect({r.x * s, r.y * s, r.width * s, r.height * s})
 			got := driver.pixel_centers(r, s, s)
 			testing.expect_value(t, got, driver.Pixel_Rect{int(want.x), int(want.y), int(want.w), int(want.h)})
