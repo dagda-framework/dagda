@@ -51,6 +51,7 @@ Win_A11y_Flag :: enum {
 	Is_Toggle,
 	Is_Menu_Item,
 	Selectable_Text,
+	Is_Password, // masked password field (#347)
 }
 
 Win_A11y_Flags :: bit_set[Win_A11y_Flag]
@@ -1525,6 +1526,8 @@ node_get_property_value :: proc "system" (this: ^IRawElementProviderSimple, prop
 		pRetVal^ = uia_variant_bool(.Focused in n.flags)
 	case UIA_IsControlElementPropertyId, UIA_IsContentElementPropertyId:
 		pRetVal^ = uia_variant_bool(true)
+	case UIA_IsPasswordPropertyId:
+		pRetVal^ = uia_variant_bool(.Is_Password in n.flags)
 	case UIA_IsOffscreenPropertyId:
 		pRetVal^ = uia_variant_bool(.Visible not_in n.flags)
 	case UIA_FrameworkIdPropertyId:

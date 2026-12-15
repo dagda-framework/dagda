@@ -158,6 +158,9 @@ host_text_audit :: proc(h: ^Host, el: dagda.Resolved_Element, view: driver.Eleme
 		// An editable field scrolls its text under the caret: text past its
 		// edges is reachable, not lost.
 		a.intent = .Scrolls
+		if dagda.is_masked_field(h.frame, el.info.id) {
+			multiline = false
+		}
 		if multiline {
 			tx, ty, px, line_h, _, _ := text_edit_multiline_layout(h.frame, bounds, el.zoomed)
 			widest, count := audit_lines(h, el.text, px)
@@ -166,7 +169,14 @@ host_text_audit :: proc(h: ^Host, el: dagda.Resolved_Element, view: driver.Eleme
 		} else {
 			tx, ty, px := text_edit_layout(h.frame, bounds, el.zoomed)
 			a.px, a.lines = px, 1
-			a.text = {x = tx, y = ty, width = font_measure_width(&h.font, el.text, px), height = px}
+			measured := el.text
+			m_buf: [192]u8
+			m_owned := false
+			if dagda.is_masked_hidden(h.frame, el.info.id) {
+				measured, m_owned = masked_display_buf(el.text, m_buf[:])
+			}
+			defer if m_owned { delete(measured) }
+			a.text = {x = tx, y = ty, width = font_measure_width(&h.font, measured, px), height = px}
 		}
 		audit_overflow(&a, bounds)
 		return a, true
@@ -505,6 +515,7 @@ write_audit :: proc(h: ^Host, b: ^strings.Builder, script: ^Final_Script_Status 
 		}
 		first = false
 		view := driver.element_view(h.frame, info, el)
+		mf, is_masked := dagda.masked_field_of(h.frame, el.info.id)
 		strings.write_string(b, `{"id":`)
 		strings.write_u64(b, u64(el.info.id))
 		strings.write_string(b, `,"role":`)
@@ -512,10 +523,15 @@ write_audit :: proc(h: ^Host, b: ^strings.Builder, script: ^Final_Script_Status 
 		strings.write_string(b, `,"kind":`)
 		driver.write_json_string(b, strings.to_lower(fmt.tprint(el.kind), context.temp_allocator))
 		strings.write_string(b, `,"text":`)
-		driver.write_json_string(b, el.text)
+		driver.write_json_string(b, is_masked ? "" : el.text)
+		if is_masked {
+			strings.write_string(b, `,"masked":true,"text_length":`)
+			strings.write_int(b, dagda.grapheme_count(el.text))
+			strings.write_string(b, mf.revealed ? `,"revealed":true` : `,"revealed":false`)
+		}
 		fmt.sbprintf(b, `,"drawn":%v,`, view.visible)
 		audit_write_a11y(b, a11y_resolve_element(h, el))
-		if view.visible {
+		if view.visible && !is_masked {
 			audit_write_highlights(h, b, el)
 		}
 		strings.write_string(b, `,"text_fit":`)
