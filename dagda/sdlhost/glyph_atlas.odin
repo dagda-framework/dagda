@@ -4,41 +4,62 @@ package sdlhost
 import "core:math"
 import sdl "vendor:sdl3"
 
-// The two CPU page formats feed textured quads on a known background or
-// one exact run composite when native texture blending would differ.
-// Slots are indices: growing a page table or glyph map cannot invalidate a
-// queued draw. Glyphs larger than the normal shelf get a dedicated page.
-Atlas_Slot :: struct { page: int, rect: sdl.Rect } // one-based page
+// A generation distinguishes a cached slot from its evicted page.
+ATLAS_PAGE_LIMIT :: 8
+ATLAS_EDGE :: 256
+Atlas_Slot :: struct { page: int, rect: sdl.Rect, generation: u64 }
 Atlas_Page :: struct {
 	pixels: []u8,
 	width, height, channels: int,
 	x, y, shelf: int,
 	version: int,
+	generation, last_used: u64,
 	material: Atlas_Material,
 }
-Atlas_Draw :: struct { slot: Atlas_Slot, dst: sdl.Rect, tint: sdl.Color }
+Atlas_Draw :: struct {
+	dst: sdl.Rect,
+	tint: sdl.Color,
+	// Glyph cache owns the immutable bitmap. A long run can outlive a page.
+	glyph: Cached_Glyph,
+}
 Glyph_Atlas :: struct {
 	pages: [dynamic]Atlas_Page,
 	draws: [dynamic]Atlas_Draw,
 	renderer: ^sdl.Renderer,
+	backend: enum {SDL, Metal, OpenGL},
+	metal: Metal_Atlas,
+	gl: GL_Atlas,
 	upload: ^sdl.Texture,
-	ink: map[Ink_Key]Line_Ink,
-	backdrop: Atlas_Backdrop,
+	clock: u64,
+	trace_quads, trace_reads: int,
+	current: [2]int, // one-based writable shelf per format
 }
 Atlas_Batch :: struct {
 	font: ^Font,
 	renderer: ^sdl.Renderer,
 	clip, area: sdl.Rect,
+	has_color: bool,
+}
+
+atlas_page_destroy :: proc(p: ^Atlas_Page, font: ^Font) {
+	atlas_material_destroy(&p.material,&font.atlas.gl)
+	delete(p.pixels, font.allocator)
+}
+
+// Keep programs and dispatch state for the renderer's lifetime. Evicting a
+// coverage page only releases its texture.
+atlas_release_renderer :: proc(a: ^Glyph_Atlas) {
+	for &page in a.pages { atlas_material_destroy(&page.material,&a.gl) }
+	atlas_metal_release(&a.metal)
+	atlas_gl_release(&a.gl)
+	if a.upload != nil { sdl.DestroyTexture(a.upload); a.upload = nil }
+	a.renderer = nil
 }
 
 atlas_destroy :: proc(font: ^Font) {
 	a := &font.atlas
-	ink_cache_clear(font)
-	if a.upload != nil { sdl.DestroyTexture(a.upload) }
-	for page in a.pages {
-		if page.material.texture != nil { sdl.DestroyTexture(page.material.texture) }
-		delete(page.pixels, font.allocator)
-	}
+	atlas_release_renderer(a)
+	for page in a.pages { delete(page.pixels,font.allocator) }
 	delete(a.pages)
 	delete(a.draws)
 	a^ = {}
@@ -49,30 +70,42 @@ atlas_destroy :: proc(font: ^Font) {
 }
 
 atlas_store :: proc(font: ^Font, g: ^Cached_Glyph) -> Atlas_Slot {
-	if g.atlas.page > 0 { return g.atlas }
+	if g.width > ATLAS_EDGE || g.height > ATLAS_EDGE { return {} }
+	a := &font.atlas
+	a.clock += 1
+	if g.atlas.page > 0 && g.atlas.generation == a.pages[g.atlas.page-1].generation {
+		a.pages[g.atlas.page-1].last_used = a.clock
+		return g.atlas
+	}
 	context.allocator = font.allocator
 	src, channels := g.alpha, 1
 	if len(g.rgba) > 0 { src, channels = g.rgba, 4 }
 	if len(src) == 0 { return {} }
-	a := &font.atlas
-	index := -1
-	for &p, i in a.pages {
-		if p.channels != channels || g.width > p.width { continue }
+	format := int(channels == 4)
+	index := a.current[format]-1
+	if index >= 0 {
+		p := &a.pages[index]
 		if p.x + g.width > p.width {
-			if p.y + p.shelf + g.height > p.height { continue }
 			p.x, p.y, p.shelf = 0, p.y + p.shelf, 0
 		}
-		if p.y + g.height <= p.height { index = i; break }
+		if g.width > p.width || p.y + g.height > p.height { index = -1 }
 	}
 	if index < 0 {
-		w, h := max(256, g.width), max(256, g.height)
+		w, h := ATLAS_EDGE, ATLAS_EDGE
 		pixels, err := make([]u8, w*h*channels)
 		if err != nil { return {} }
-		index = len(a.pages)
-		if _, e := append(&a.pages, Atlas_Page{pixels = pixels, width = w, height = h, channels = channels}); e != nil {
-			delete(pixels)
-			return {}
+		page := Atlas_Page{pixels = pixels, width = w, height = h, channels = channels, generation = a.clock}
+		if len(a.pages) < ATLAS_PAGE_LIMIT {
+			index = len(a.pages)
+			if _, e := append(&a.pages, page); e != nil { delete(pixels); return {} }
+		} else {
+			index = 0
+			for p,i in a.pages { if p.last_used < a.pages[index].last_used { index = i } }
+			for &active in a.current { if active == index+1 { active = 0 } }
+			atlas_page_destroy(&a.pages[index], font)
+			a.pages[index] = page
 		}
+		a.current[format] = index+1
 	}
 	p := &a.pages[index]
 	rect := sdl.Rect{i32(p.x), i32(p.y), i32(g.width), i32(g.height)}
@@ -83,11 +116,22 @@ atlas_store :: proc(font: ^Font, g: ^Cached_Glyph) -> Atlas_Slot {
 	p.version += 1
 	p.x += g.width
 	p.shelf = max(p.shelf, g.height)
-	g.atlas = {index+1, rect}
+	p.last_used = a.clock
+	g.atlas = {index+1, rect, p.generation}
 	return g.atlas
 }
 
 atlas_batch_begin :: proc(font: ^Font, renderer: ^sdl.Renderer) -> Atlas_Batch {
+	a := &font.atlas
+	if a.renderer != renderer {
+		atlas_release_renderer(a)
+		a.renderer = renderer
+		switch string(sdl.GetRendererName(renderer)) {
+		case "metal": a.backend = .Metal
+		case "opengl": a.backend = .OpenGL
+		case: a.backend = .SDL
+		}
+	}
 	b := Atlas_Batch{font = font, renderer = renderer}
 	_ = sdl.GetCurrentRenderOutputSize(renderer, &b.clip.w, &b.clip.h)
 	if sdl.RenderClipEnabled(renderer) {
@@ -112,9 +156,10 @@ atlas_batch_glyph :: proc(b: ^Atlas_Batch, g: ^Cached_Glyph, x, baseline, sx, sy
 	visible := intersect_sdl_rect(dst, b.clip)
 	if visible.w <= 0 || visible.h <= 0 { return }
 	slot := atlas_store(b.font, g)
-	if slot.page == 0 { return }
+	if slot.page == 0 && g.width <= ATLAS_EDGE && g.height <= ATLAS_EDGE { return }
 	context.allocator = b.font.allocator
-	if _, err := append(&b.font.atlas.draws, Atlas_Draw{slot, dst, tint}); err != nil { return }
+	if _, err := append(&b.font.atlas.draws, Atlas_Draw{dst, tint, g^}); err != nil { return }
+	b.has_color = b.has_color || len(g.rgba) > 0
 	if b.area.w == 0 { b.area = visible } else {
 		_ = sdl.GetRectUnion(b.area, visible, &b.area)
 	}
@@ -123,19 +168,15 @@ atlas_batch_glyph :: proc(b: ^Atlas_Batch, g: ^Cached_Glyph, x, baseline, sx, sy
 // Opaque uploads preserve painter order and the exact intermediate result
 // when combining marks, emoji or differently tinted selection spans overlap.
 atlas_batch_draw :: proc(b: ^Atlas_Batch) {
-	if b.area.w <= 0 || atlas_draw_quads(b) { return }
+	if b.area.w <= 0 { return }
+	if !b.has_color {
+		atlas_draw_quads(b)
+		return
+	}
 	r := b.renderer
 	a := &b.font.atlas
-	surface: ^sdl.Surface
-	bg := a.backdrop
-	if bg.color.a == 255 && intersect_sdl_rect(bg.interior, b.area) == b.area {
-		surface = sdl.CreateSurface(b.area.w, b.area.h, .RGBA32)
-		if surface != nil {
-			_ = sdl.FillSurfaceRect(surface, nil, sdl.MapSurfaceRGBA(surface, bg.color.r, bg.color.g, bg.color.b, 255))
-		}
-	} else {
-		surface = sdl.RenderReadPixels(r, &b.area)
-	}
+	when #config(DAGDA_ATLAS_TRACE, false) { a.trace_reads += 1 }
+	surface := sdl.RenderReadPixels(r, &b.area)
 	if surface == nil { return }
 	defer sdl.DestroySurface(surface)
 	if surface.w != b.area.w || surface.h != b.area.h { return }
@@ -146,35 +187,45 @@ atlas_batch_draw :: proc(b: ^Atlas_Batch) {
 	}
 	defer if dst != surface { sdl.DestroySurface(dst) }
 	for cmd in a.draws {
-		page := &a.pages[cmd.slot.page-1]
+		g := cmd.glyph
+		src, stride, channels := g.alpha, g.width, 1
+		if len(g.rgba) > 0 { src, channels = g.rgba, 4 }
+		slot := g.atlas
+		if slot.page != 0 {
+			page := &a.pages[slot.page-1]
+			if page.generation == slot.generation {
+				stride = page.width
+				src = page.pixels[(int(slot.rect.y)*stride+int(slot.rect.x))*channels:]
+			}
+		}
 		visible := intersect_sdl_rect(cmd.dst, b.area)
 		for y in visible.y..<visible.y+visible.h {
-			src_y := cmd.slot.rect.y + y-cmd.dst.y
+			src_y := y-cmd.dst.y
 			dst_row := ([^]u8)(dst.pixels)[int(y-b.area.y)*int(dst.pitch):]
 			for x in visible.x..<visible.x+visible.w {
-				src_x := cmd.slot.rect.x + i32((2*i64(x-cmd.dst.x)+1)*i64(cmd.slot.rect.w)/(2*i64(cmd.dst.w)))
-				i := (int(src_y)*page.width + int(src_x))*page.channels
+				src_x := i32((2*i64(x-cmd.dst.x)+1)*i64(g.width)/(2*i64(cmd.dst.w)))
+				i := int(src_y)*stride + int(src_x)
 				out := dst_row[int(x-b.area.x)*4:][:4]
-				if page.channels == 1 {
-					atlas_tint((^[4]u8)(raw_data(out)), cmd.tint, page.pixels[i])
+				if channels == 1 {
+					atlas_tint((^[4]u8)(raw_data(out)), cmd.tint, src[i])
 				} else {
-					alpha := (int(page.pixels[i+3])*int(cmd.tint.a)+127)/255
+					i *= 4
+					alpha := (int(src[i+3])*int(cmd.tint.a)+127)/255
 					for c in 0..<3 {
-						out[c] = u8((int(page.pixels[i+c])*alpha + int(out[c])*(255-alpha)+127)/255)
+						out[c] = u8((int(src[i+c])*alpha + int(out[c])*(255-alpha)+127)/255)
 					}
 					out[3] = u8(alpha + (int(out[3])*(255-alpha)+127)/255)
 				}
 			}
 		}
 	}
-	if a.upload != nil && (a.renderer != r || a.upload.w < b.area.w || a.upload.h < b.area.h) {
+	if a.upload != nil && (a.upload.w < b.area.w || a.upload.h < b.area.h) {
 		sdl.DestroyTexture(a.upload)
 		a.upload = nil
 	}
 	if a.upload == nil {
 		a.upload = sdl.CreateTexture(r, .RGBA32, .STREAMING, b.area.w, b.area.h)
 		if a.upload == nil { return }
-		a.renderer = r
 		_ = sdl.SetTextureScaleMode(a.upload, .NEAREST)
 		_ = sdl.SetTextureBlendMode(a.upload, sdl.BLENDMODE_NONE)
 	}

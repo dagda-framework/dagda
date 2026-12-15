@@ -1,55 +1,38 @@
 #+private
 package sdlhost
 
-import "core:math"
-import "core:strings"
 import "dagda:dagda"
 import sdl "vendor:sdl3"
-
-// Unstyled single-line labels can paint outside their layout box. Cache
-// their actual ink envelope independently of their position, so scrolling
-// a legacy list doesn't reshape invisible rows on every repaint.
-Ink_Key :: struct { text: string, px, sx, sy: f32 }
-Line_Ink :: struct { left, top, right, bottom, width: f32 }
-
-ink_cache_clear :: proc(font: ^Font) {
-	for key in font.atlas.ink { delete(key.text, font.allocator) }
-	delete(font.atlas.ink)
-	font.atlas.ink = nil
-}
-
-line_ink :: proc(font: ^Font, key: Ink_Key) -> (Line_Ink, bool) {
-	if ink, ok := font.atlas.ink[key]; ok { return ink, true }
-	line := shape_line(font, key.text, key.px, {})
-	if line == nil { return {}, false }
-	height := max(1, u32(math.round(f32(line.px)*key.sy)))
-	ascent := font_ascender(font, key.px)
-	ink := Line_Ink{width = line.width}
-	for sg in line.glyphs {
-		if sg.face == nil { continue }
-		g := shaped_glyph_get(font, font.shaper, sg.face, sg.id, height)
-		left := sg.x*key.sx + math.round(f32(g.bearing_x)*key.sx/key.sy)
-		top := (ascent-sg.y)*key.sy - f32(g.bearing_y)
-		ink.left = min(ink.left, left-key.sx-1)
-		ink.top = min(ink.top, top-key.sy-1)
-		ink.right = max(ink.right, left + math.round(f32(g.width)*key.sx/key.sy)+1)
-		ink.bottom = max(ink.bottom, top + f32(g.height)+1)
-	}
-	context.allocator = font.allocator
-	if len(font.atlas.ink) >= 4096 { ink_cache_clear(font) }
-	owned := key
-	if len(key.text) > 4096 { return ink, true }
-	text, err := strings.clone(key.text)
-	if err == nil {
-		owned.text = text
-		if _, e := map_insert(&font.atlas.ink, owned, ink); e != nil { delete(text) }
-	}
-	return ink, true
-}
 
 paint_intersects :: proc(b: sdl.FRect, clip: sdl.Rect) -> bool {
 	return b.x < f32(clip.x + clip.w) && b.y < f32(clip.y + clip.h) &&
 		b.x + b.w > f32(clip.x) && b.y + b.h > f32(clip.y)
+}
+
+// Include the largest loaded face's ink box and advance. Font loading does
+// this once, independent of the number of rows or distinct text strings.
+font_note_ink_extent :: proc(font: ^Font, face: FT_Face) {
+	if face.units_per_EM == 0 { return } // bitmap strikes use the default allowance
+	box := face.bbox
+	upem := f32(face.units_per_EM)
+	x := max(abs(f32(box.xMin)), abs(f32(box.xMax)), abs(f32(face.max_advance_width)))
+	y := max(abs(f32(box.yMin)), abs(f32(box.yMax))) + abs(f32(face.ascender))
+	font.ink_extent_em.x = max(font.ink_extent_em.x, 2*x/upem)
+	font.ink_extent_em.y = max(font.ink_extent_em.y, y/upem)
+}
+
+// Legacy single-line text can overflow the layout horizontally. Bound the
+// advance by the byte count (at least the number of input codepoints).
+// Allow stacked marks to accumulate vertical positioning across the run.
+text_band_visible :: proc(font: ^Font, b: dagda.Rect, px, sx, sy: f32, clip: sdl.Rect, text: string) -> bool {
+	width_pad := (max(font.ink_extent_em.x, 4)*max(px,1)*sx+2) * f32(len(text))
+	if b.x*sx-width_pad >= f32(clip.x+clip.w) || (b.x+b.width)*sx+width_pad <= f32(clip.x) { return false }
+	pad := max(font.ink_extent_em.y, 4)*max(px,1)*sy+2
+	if b.y*sy-pad < f32(clip.y+clip.h) && (b.y+b.height)*sy+pad > f32(clip.y) { return true }
+	pad *= f32(len(text))
+	if b.y*sy-pad >= f32(clip.y+clip.h) || (b.y+b.height)*sy+pad <= f32(clip.y) { return false }
+	for ch in transmute([]u8)text { if ch >= 128 { return true } }
+	return false
 }
 
 // Called after transition bounds and the popover prelude. Exceptional paint
@@ -86,12 +69,11 @@ element_paint_visible :: proc(h: ^Host, el: dagda.Resolved_Element, b: dagda.Rec
 			if paint_intersects(scale_frect({face.x,face.y,face.width,face.height},sx,sy),clip) { return true }
 		}
 		if len(el.text) == 0 { return false }
-		layout := button_text_layout(h, el, face, frame_text_scale(h.frame, el.zoomed))
-		if layout.is_trigger { return false }
-		ink, ok := line_ink(&h.font, {el.text,layout.px,sx,sy})
-		if !ok { return true }
-		return paint_intersects({layout.text.x*sx+ink.left, layout.text.y*sy+ink.top,
-			ink.right-ink.left, ink.bottom-ink.top}, clip)
+		// Button text may overflow horizontally. Defer near rows to the painter.
+		px := max(18*frame_text_scale(h.frame, el.zoomed), 11)
+		if size,ok := style.font_size.?; ok { px = max(px, size*scale) }
+		return text_band_visible(&h.font, face, px, sx, sy, clip, el.text)
+
 	case .Label:
 		if path, ok := dagda.text_path_of(h.frame, el.info.id); ok {
 			ext := path.extent_window
@@ -102,11 +84,7 @@ element_paint_visible :: proc(h: ^Host, el: dagda.Resolved_Element, b: dagda.Rec
 		if _, rich := dagda.styled_text_of(h.frame, el.info.id); rich { return false }
 		if dagda.label_style_is_set(dagda.label_style_of(h.frame, el.info.id)) { return false }
 		px := max(24*frame_text_scale(h.frame, el.zoomed), el.zoomed ? 6 : 12)
-		ink, ok := line_ink(&h.font, {el.text, px, sx, sy})
-		if !ok { return true }
-		x := (b.x + max((b.width-ink.width)*0.5, LABEL_CENTER_MIN_X))*sx
-		y := (b.y + (b.height-px)*0.5)*sy
-		return paint_intersects({x+ink.left,y+ink.top,ink.right-ink.left,ink.bottom-ink.top}, clip)
+		return text_band_visible(&h.font, b, px, sx, sy, clip, el.text)
 	}
 	return true
 }
@@ -126,6 +104,7 @@ prepare_element_paint :: proc(h: ^Host, el: dagda.Resolved_Element, index: int, 
 		clip = intersect_sdl_rect(clip, canvas_clip_rect(scale_frect({cr.x,cr.y,cr.width,cr.height},sx,sy)))
 	}
 	if h.popover.has_tail && index >= h.popover.tail_start && index < h.popover.tail_end {
+		_ = sdl.SetRenderClipRect(h.renderer, &clip)
 		if !popover_draw_prelude(h, index, sx, sy) { return false }
 		if sdl.RenderClipEnabled(h.renderer) {
 			panel: sdl.Rect

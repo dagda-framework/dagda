@@ -1,25 +1,20 @@
 #+private
 package sdlhost
 
-import "core:math"
 import sdl "vendor:sdl3"
 
-// A uniform opaque fill lets us mix the coverage ramp once and draw a
-// page of ordinary glyphs in one geometry submission, without a readback.
-// Keep the original one-byte coverage page for other foregrounds/backdrops.
-Atlas_Backdrop :: struct { interior: sdl.Rect, color: sdl.Color }
 Atlas_Material :: struct {
 	texture: ^sdl.Texture,
-	renderer: ^sdl.Renderer,
-	tint, background: sdl.Color,
-	version: int,
+		sdl_version, native_version: int,
+	metal_texture: rawptr,
+	gl_texture: u32,
 }
 
-atlas_flat_label :: proc(font: ^Font, box: sdl.FRect, fill: sdl.Color) {
-	// Stay clear of both the border and SDL's subpixel fill rounding.
-	left, top := i32(math.ceil(box.x))+2, i32(math.ceil(box.y))+2
-	right, bottom := i32(math.floor(box.x+box.w))-2, i32(math.floor(box.y+box.h))-2
-	font.atlas.backdrop = {{left, top, max(0,right-left), max(0,bottom-top)}, fill}
+atlas_material_destroy :: proc(m: ^Atlas_Material, gl: ^GL_Atlas) {
+	if m.texture != nil { sdl.DestroyTexture(m.texture) }
+	atlas_native_release(m)
+	atlas_gl_release_texture(gl,m)
+	m^ = {}
 }
 
 atlas_tint :: proc(out: ^[4]u8, tint: sdl.Color, coverage: u8) {
@@ -35,77 +30,105 @@ atlas_tint :: proc(out: ^[4]u8, tint: sdl.Color, coverage: u8) {
 	out[3] = u8(alpha + int(out[3])*(255-alpha)/255)
 }
 
-// Portable SDL texture formats include RGBA on every supported renderer.
-// This derived texture contains the exact colours of the 256 coverage
-// levels for one material. Other colours use the CPU run compositor.
-atlas_material :: proc(p: ^Atlas_Page, r: ^sdl.Renderer, tint, bg: sdl.Color) -> ^sdl.Texture {
+// SDL software recognizes same-colour, axis-aligned quad pairs and uses
+// the same modulated blit as RenderTexture. Keep coverage independent of
+// foreground colour and leave the destination intact between glyphs.
+atlas_material :: proc(p: ^Atlas_Page, r: ^sdl.Renderer) -> ^sdl.Texture {
 	m := &p.material
-	if m.texture != nil && m.renderer != r {
-		sdl.DestroyTexture(m.texture)
-		m^ = {}
-	}
-	if m.texture != nil {
-		if m.tint != tint || m.background != bg { return nil }
-		if m.version == p.version { return m.texture }
-	} else {
-		m.texture = sdl.CreateTexture(r, .RGBA32, .STREAMING, i32(p.width), i32(p.height))
+	if m.texture == nil {
+		m.texture = sdl.CreateTexture(r, .RGBA32, .STATIC, i32(p.width), i32(p.height))
 		if m.texture == nil { return nil }
-		m.renderer, m.tint, m.background = r, tint, bg
 		_ = sdl.SetTextureScaleMode(m.texture, .NEAREST)
-		_ = sdl.SetTextureBlendMode(m.texture, sdl.BLENDMODE_NONE)
-	}
-	data: rawptr
-	pitch: i32
-	if !sdl.LockTexture(m.texture, nil, &data, &pitch) { return nil }
-	defer sdl.UnlockTexture(m.texture)
-	ramp: [256][4]u8
-	for &entry, level in ramp {
-		entry = cast([4]u8)bg
-		atlas_tint(&entry, tint, u8(level))
-	}
-	for y in 0..<p.y+p.shelf {
-		row := ([^][4]u8)(([^]u8)(data)[y*int(pitch):])
-		for x in 0..<p.width { row[x] = ramp[p.pixels[y*p.width+x]] }
-	}
-	m.version = p.version
+		_ = sdl.SetTextureBlendMode(m.texture, sdl.BLENDMODE_BLEND)
+	} else if m.sdl_version == p.version { return m.texture }
+	height := p.y+p.shelf
+	pixels, err := make([]u32, p.width*height)
+	if err != nil || len(pixels) != p.width*height { return nil }
+	defer delete(pixels)
+	for coverage,i in p.pixels[:len(pixels)] { pixels[i] = 0xffffff | u32(coverage)<<24 }
+	rect := sdl.Rect{0,0,i32(p.width),i32(height)}
+	if !sdl.UpdateTexture(m.texture, &rect, raw_data(pixels), rect.w*4) { return nil }
+	m.sdl_version = p.version
 	return m.texture
 }
 
-atlas_draw_quads :: proc(b: ^Atlas_Batch) -> bool {
+atlas_draw_quads :: proc(b: ^Atlas_Batch) {
 	a := &b.font.atlas
-	bg := a.backdrop
-	if bg.color.a != 255 || intersect_sdl_rect(bg.interior, b.area) != b.area { return false }
-	first := a.draws[0]
-	page := &a.pages[first.slot.page-1]
-	if page.channels != 1 { return false }
-	// A pre-blended glyph can overwrite earlier ink where rectangles
-	// overlap. Preserve painter order through the general compositor there.
-	right := min(i32)
-	for cmd in a.draws {
-		if cmd.slot.page != first.slot.page || cmd.tint != first.tint || cmd.dst.x < right { return false }
-		right = cmd.dst.x + cmd.dst.w
+	for offset := 0; offset < len(a.draws); {
+		first := &a.draws[offset]
+		if first.glyph.atlas.page == 0 {
+			atlas_draw_large(b, first^)
+			offset += 1
+			continue
+		}
+		slot := atlas_store(b.font, &first.glyph)
+		if slot.page == 0 { offset += 1; continue }
+
+		end := offset+1
+		for end < len(a.draws) && a.draws[end].glyph.atlas.page == slot.page && a.draws[end].glyph.atlas.generation == slot.generation { end += 1 }
+		page := &a.pages[slot.page-1]
+		atlas_submit_quads(b,page,a.draws[offset:end])
+		offset = end
 	}
-	tex := atlas_material(page, b.renderer, first.tint, bg.color)
-	if tex == nil { return false }
+}
+
+// Oversized masks stay in the font cache. Upload only the visible tiles,
+// so zoom cannot allocate unbounded atlas pages. Sample at destination
+// pixel centres before tiling to preserve nearest sampling at tile seams.
+atlas_draw_large :: proc(b: ^Atlas_Batch, cmd: Atlas_Draw) {
+	visible := intersect_sdl_rect(cmd.dst,b.clip)
+	scratch: [ATLAS_EDGE*ATLAS_EDGE]u8
+	page := Atlas_Page{width = ATLAS_EDGE, height = ATLAS_EDGE, channels = 1, pixels = scratch[:]}
+	defer atlas_material_destroy(&page.material,&b.font.atlas.gl)
+	for y := visible.y; y < visible.y+visible.h; y += ATLAS_EDGE {
+		for x := visible.x; x < visible.x+visible.w; x += ATLAS_EDGE {
+			w, h := min(ATLAS_EDGE, visible.x+visible.w-x), min(ATLAS_EDGE, visible.y+visible.h-y)
+			for j in 0..<h {
+				row := int(y+j-cmd.dst.y)*cmd.glyph.width
+				for i in 0..<w {
+					col := (2*i64(x+i-cmd.dst.x)+1)*i64(cmd.glyph.width)/(2*i64(cmd.dst.w))
+					scratch[j*ATLAS_EDGE+i] = cmd.glyph.alpha[row+int(col)]
+				}
+			}
+			page.shelf = int(h)
+			page.version += 1
+			tile := [1]Atlas_Draw{{dst = {x,y,w,h}, tint = cmd.tint, glyph = {atlas = {rect = {0,0,w,h}}}}}
+			atlas_submit_quads(b, &page, tile[:])
+		}
+	}
+}
+
+atlas_submit_quads :: proc(b: ^Atlas_Batch, page: ^Atlas_Page, run: []Atlas_Draw) {
+	when #config(DAGDA_ATLAS_TRACE, false) { b.font.atlas.trace_quads += len(run) }
+	switch b.font.atlas.backend {
+	case .Metal: if atlas_native_quads(b,page,run) { return }
+	case .OpenGL: if atlas_gl_quads(b,page,run) { return }
+	case .SDL:
+	}
+	atlas_sdl_quads(b,page,run)
+}
+
+atlas_sdl_quads :: proc(b: ^Atlas_Batch, page: ^Atlas_Page, run: []Atlas_Draw) {
+	tex := atlas_material(page, b.renderer)
+	if tex == nil { return }
 	QUADS :: 64
 	vertices: [4*QUADS]sdl.Vertex
 	indices: [6*QUADS]i32
-	for offset := 0; offset < len(a.draws); offset += QUADS {
-		n := min(QUADS, len(a.draws)-offset)
-		for cmd, i in a.draws[offset:][:n] {
+	for offset := 0; offset < len(run); offset += QUADS {
+		n := min(QUADS, len(run)-offset)
+		for cmd, i in run[offset:][:n] {
 			for corner in 0..<4 {
 				x := i32(corner == 1 || corner == 2)
 				y := i32(corner >= 2)
-				dst, src := cmd.dst, cmd.slot.rect
+				dst, src := cmd.dst, cmd.glyph.atlas.rect
 				vertices[4*i+corner] = {
 					position = {f32(dst.x + x*dst.w), f32(dst.y + y*dst.h)},
-					color = {1,1,1,1},
+					color = {f32(cmd.tint.r)/255,f32(cmd.tint.g)/255,f32(cmd.tint.b)/255,f32(cmd.tint.a)/255},
 					tex_coord = {f32(src.x+x*src.w)/f32(page.width), f32(src.y+y*src.h)/f32(page.height)},
 				}
 			}
 			for k, j in ([6]i32{0,1,2,0,2,3}) { indices[6*i+j] = i32(4*i)+k }
 		}
-		if !sdl.RenderGeometry(b.renderer, tex, &vertices[0], i32(4*n), &indices[0], i32(6*n)) { return false }
+		_ = sdl.RenderGeometry(b.renderer, tex, &vertices[0], i32(4*n), &indices[0], i32(6*n))
 	}
-	return true
 }

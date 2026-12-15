@@ -8,10 +8,12 @@ import "dagda:dagda/sdlhost"
 import sdl "vendor:sdl3"
 
 // All rows remain in the resolved frame, including the ones below the clip.
+ROW_COUNT :: #config(DAGDA_ATLAS_ROWS, 2000)
+
 Demo :: struct {
-	rows: [2000]dagda.Canvas_Element,
-	text: [2000][48]u8,
-	ids: [2000]dagda.Object_Id,
+	rows: [ROW_COUNT]dagda.Canvas_Element,
+	text: [ROW_COUNT][48]u8,
+	ids: [ROW_COUNT]dagda.Object_Id,
 	scroll: [1]dagda.Scroll_Container,
 	emoji: bool,
 	labels: [1]dagda.Label_Style_Entry,
@@ -48,7 +50,9 @@ main :: proc() {
 	opts, args, ok := sdlhost.parse_cli_args_split(os.args[1:], context.allocator)
 	if !ok { os.exit(2) }
 	defer delete(args)
-	d := Demo{size = {640, 400}}
+	d := new(Demo)
+	defer free(d)
+	d.size = {640, 400}
 	for arg in args {
 		switch arg {
 		case "--emoji": d.emoji = true
@@ -56,7 +60,7 @@ main :: proc() {
 		case: os.exit(2)
 		}
 	}
-	app := sdlhost.App{title = "Glyph atlas", user_data = &d, canvas = canvas,
+	app := sdlhost.App{title = "Glyph atlas", user_data = d, canvas = canvas,
 		on_present = present, rebuild_handle = &d.handle}
 	if d.emoji {
 		d.size = {3600, 64}

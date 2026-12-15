@@ -1344,7 +1344,7 @@ run_multi :: proc(app: Multi_App, opts: Run_Options = {}) -> int {
 	prev_logger := context.logger
 	context.logger = diagnostics_active ? host_logger_wrap(&logger_data, &session.logs, prev_logger) : prev_logger
 	defer context.logger = prev_logger
-	session.high_dpi = host_high_density(run_is_headless(opts))
+	session.high_dpi = host_high_density(run_is_headless(opts), opts.density)
 
 	prev_session := active_window_session
 	active_window_session = &session

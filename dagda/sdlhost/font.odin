@@ -282,6 +282,7 @@ Font :: struct {
 	// faces change (font_clear_metrics) and freed on font_destroy.
 	measure_cache:   Text_Measure_Cache,
 	atlas: Glyph_Atlas,
+	ink_extent_em: dagda.Point,
 }
 
 DEFAULT_FONT_PATHS :: dagda.DEFAULT_FONT_PATHS
@@ -473,6 +474,7 @@ font_try_load_styled_face :: proc(font: ^Font, style: Font_Style_Face, path: str
 	candidate, ok := font_open_face(font.lib, path, font.allocator)
 	if !ok { return false }
 	font_clear_metrics(font)
+	font_note_ink_extent(font, candidate.face)
 	font.styled_faces[style] = candidate
 	return true
 }
@@ -520,6 +522,7 @@ font_load_face :: proc(font: ^Font, path: string, face_index: c.long = 0, face_h
 	font_clear_primary(font)
 	font.allocator = owner
 	font.face, font.font_path, font.loaded = candidate.face, candidate.path, true
+	font_note_ink_extent(font, candidate.face)
 	font_load_styled_siblings(font, candidate.path)
 	return true
 }
@@ -560,6 +563,7 @@ font_add_fallback_face :: proc(font: ^Font, path: string, face_index: c.long = 0
 		FT_Done_Face(candidate.face)
 		return false
 	}
+	font_note_ink_extent(font, candidate.face)
 	font_clear_metrics(font)
 	return true
 }
@@ -763,6 +767,22 @@ font_get_glyph :: proc(font: ^Font, ch: rune, px_height: f32) -> ^Cached_Glyph {
 	return font_get_glyph_face(font, ch, px_height, {})
 }
 
+// FreeType's hinted logical advance is independent of the backing raster.
+// Loading outline metrics does not render or allocate a second bitmap.
+font_logical_advance :: proc(font: ^Font, ch: rune, height: f32, style: Run_Face) -> f32 {
+	px := u32(max(math.round(height), 1))
+	key := Glyph_Key{codepoint = ch, px_height = px, style = style.style, family = style.family}
+	if g, ok := font.glyphs[key]; ok { return g.advance_x }
+	face, id := font_resolve_glyph_face(font, ch, px, style)
+	scale := f32(1)
+	if font_is_color(face) && face.num_fixed_sizes > 0 {
+		var_ok: bool
+		scale, var_ok = load_color_strike(face, id, px, 1 << 20)
+		if !var_ok { return height*0.5 }
+	} else if FT_Load_Glyph(face, id, 0) != 0 { return height*0.5 }
+	return f32(face.glyph.advance.x) * scale / 64
+}
+
 @(private = "package")
 font_measure_width_face :: proc(font: ^Font, text: string, px_height: f32, style: Run_Face) -> f32 {
 	when FRAME_PROBE { if probe.active != .None { probe.widths += 1 } }
@@ -774,8 +794,7 @@ font_measure_width_face :: proc(font: ^Font, text: string, px_height: f32, style
 	}
 	width: f32 = 0
 	for ch in text {
-		g := font_get_glyph_face(font, ch, px_height, style)
-		width += g.advance_x
+		width += font_logical_advance(font, ch, px_height, style)
 	}
 	return width
 }
@@ -840,10 +859,9 @@ font_draw_text_baseline_face :: proc(
 	batch := atlas_batch_begin(font, renderer)
 	pen_x := x
 	for ch in text {
-		advance := font_get_glyph_face(font, ch, px_height, style).advance_x
 		g := font_get_glyph_face(font, ch, px_height * scale_y, style)
 		atlas_batch_glyph(&batch, g, pen_x, baseline, scale_x, scale_y, color)
-		pen_x += advance
+		pen_x += scale_y == 1 ? g.advance_x : font_logical_advance(font, ch, px_height, style)
 	}
 	atlas_batch_draw(&batch)
 	return pen_x - x

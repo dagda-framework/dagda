@@ -993,6 +993,7 @@ Run_Options :: struct {
 	// --window N (#296): the window --snap, --tree and --final-frame are
 	// taken from. 0 means the first window; run's one window is 1.
 	window_id:       u64,
+	density:         Window_Density,
 }
 
 parse_move_window_args :: proc(s: string) -> (x: c.int, y: c.int, ok: bool) {
@@ -1699,6 +1700,15 @@ host_palette :: proc(h: ^Host) -> dagda.Palette {
 
 host_draw :: proc(h: ^Host) {
 	r := h.renderer
+	when #config(DAGDA_ATLAS_TRACE, false) {
+		h.font.atlas.trace_quads, h.font.atlas.trace_reads = 0, 0
+	}
+	defer {
+		when #config(DAGDA_ATLAS_TRACE, false) {
+			fmt.printf("atlas_frame %s quads=%d reads=%d menu=%v editing=%t\n",sdl.GetRendererName(r),
+				h.font.atlas.trace_quads,h.font.atlas.trace_reads,h.menu.kind,h.text_edit.focused)
+		}
+	}
 	shadow_frame_begin(&h.shadow_cache) // #310
 	image_frame_begin(h) // #343
 	clear(&h.chrome_text_notes) // #313
@@ -4699,7 +4709,7 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 	w := opts.width > 0 ? c.int(opts.width) : (app.width > 0 ? c.int(app.width) : 360)
 	ht := opts.height > 0 ? c.int(opts.height) : (app.height > 0 ? c.int(app.height) : 180)
 	window_flags := sdl.WindowFlags{.RESIZABLE}
-	if host_high_density(headless) { window_flags += {.HIGH_PIXEL_DENSITY} }
+	if host_high_density(headless, opts.density) { window_flags += {.HIGH_PIXEL_DENSITY} }
 	h.display_sim = &h.own_display_sim
 	if !host_create_window_and_renderer(title_cstr, w, ht, window_flags, app.display, h.display_sim, &h.window, &h.renderer, &h.observed_display) {
 		fmt.eprintf("SDL_CreateWindowAndRenderer failed: %s\n", sdl.GetError())
