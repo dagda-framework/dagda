@@ -27,6 +27,7 @@ Setting `revealed = true` lets the app show the characters on screen (for exampl
 - **Word movement and word deletion** jump to the start or end of the field while hidden so spaces or punctuation do not leak word boundaries.
 - **Spell checking** is always disabled on masked fields, even if the ID also appears in `App.spell_check.targets`.
 - **Single-line only**: masked fields stay single-line and ignore multiline or rich-text spans while hidden.
+- **No inline links or images**: `App.text_links` and `App.inline_images` entries on a masked field are dropped (hidden or revealed), so it has no link roles, no atomic mentions and no image runs ([styled-text.md](styled-text.md)).
 
 ## IME behavior per platform
 

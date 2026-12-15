@@ -400,6 +400,7 @@ Mac_Role :: enum {
 	Menu_Bar_Item,
 	Menu,
 	Menu_Item,
+	Link,
 }
 
 @(private = "package")
@@ -417,6 +418,8 @@ mac_role :: proc "contextless" (n: ^A11y_Model_Node) -> Mac_Role {
 		return .Text_Field
 	case .Palette_Row:
 		return n.role == .Heading ? .Heading : .Menu_Item
+	case .Text_Link:
+		return .Link
 	case .Element:
 	}
 	if n.is_toggle {
@@ -432,6 +435,8 @@ mac_role :: proc "contextless" (n: ^A11y_Model_Node) -> Mac_Role {
 		return .Button
 	case .Menu_Item:
 		return .Menu_Item
+	case .Link:
+		return .Link
 	}
 	return .Static_Text
 }
@@ -448,6 +453,7 @@ role_string :: proc "contextless" (r: Mac_Role) -> Obj {
 	case .Menu_Bar_Item: return (Obj)(NS.AT("AXMenuBarItem"))
 	case .Menu:          return (Obj)(NS.AT("AXMenu"))
 	case .Menu_Item:     return (Obj)(NS.AT("AXMenuItem"))
+	case .Link:          return (Obj)(NS.AT("AXLink"))
 	}
 	return (Obj)(NS.AT("AXUnknown"))
 }
@@ -518,7 +524,7 @@ el_title :: proc "c" (self: Obj, _: objc.SEL) -> Obj {
 	if n == nil {return nil}
 	// Menu bar items and menu items carry their text as AXTitle, as AppKit's do.
 	#partial switch mac_role(n) {
-	case .Menu_Bar_Item, .Menu_Item, .Menu:
+	case .Menu_Bar_Item, .Menu_Item, .Menu, .Link:
 		return ns_string(n.name)
 	}
 	return nil
@@ -944,6 +950,25 @@ el_range_for_index :: proc "c" (self: Obj, _: objc.SEL, index: NS.Integer) -> NS
 	return {NS.UInteger(loc), NS.UInteger(length)}
 }
 
+// a11y_darwin_range_window_rect computes the window-space rectangle for a
+// collapsed caret range on a focused editable field (plain or masked), or
+// falls back to n.bounds otherwise. Shared by el_frame_for_range and tests.
+@(private = "package")
+a11y_darwin_range_window_rect :: proc(h: ^Host, n: ^Resolved_A11y_Node, location: int, length: int) -> dagda.Rect {
+	if _, caret, ok := selection_of(h, n.id); ok && .Editable in n.states && length == 0 {
+		if .Secure in n.states {
+			if el, found := dagda.find(h.frame, n.id); found && location == dagda.grapheme_index_at_byte(el.text, caret) {
+				cx, cy, px := text_edit_caret_pos(&h.text_edit, &h.font, h.frame, n.bounds, el.text, false)
+				return {x = cx, y = cy, width = 1, height = max(px, 1)}
+			}
+		} else if a11y_utf16_offset_to_utf8_byte(n.value, location) == caret {
+			cx, cy, px := text_edit_caret_pos(&h.text_edit, &h.font, h.frame, n.bounds, n.value, .Multi_Line in n.states)
+			return {x = cx, y = cy, width = 1, height = max(px, 1)}
+		}
+	}
+	return n.bounds
+}
+
 // el_frame_for_range reports the caret rectangle for a collapsed range at the
 // caret of the focused field, and the field's bounds otherwise.
 @(private = "file")
@@ -951,18 +976,7 @@ el_frame_for_range :: proc "c" (self: Obj, _: objc.SEL, r: NS.Range) -> NS.Rect 
 	h, n := live_node(self)
 	if n == nil {return {}}
 	context = g_context
-	if _, caret, ok := selection_of(h, n.id); ok && .Editable in n.states && r.length == 0 {
-		if .Secure in n.states {
-			if el, found := dagda.find(h.frame, n.id); found && int(r.location) == dagda.grapheme_index_at_byte(el.text, caret) {
-				cx, cy, px := text_edit_caret_pos(&h.text_edit, &h.font, h.frame, n.bounds, el.text, false)
-				return window_rect_to_screen(&h.a11y, {x = cx, y = cy, width = 1, height = max(px, 1)})
-			}
-		} else if a11y_utf16_offset_to_utf8_byte(n.value, int(r.location)) == caret {
-			cx, cy, px := text_edit_caret_pos(&h.text_edit, &h.font, h.frame, n.bounds, n.value, .Multi_Line in n.states)
-			return window_rect_to_screen(&h.a11y, {x = cx, y = cy, width = 1, height = max(px, 1)})
-		}
-	}
-	return window_rect_to_screen(&h.a11y, n.bounds)
+	return window_rect_to_screen(&h.a11y, a11y_darwin_range_window_rect(h, n, int(r.location), int(r.length)))
 }
 
 @(private = "file")

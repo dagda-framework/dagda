@@ -107,9 +107,10 @@ UIA_TextUnit :: enum i32 {
 }
 
 // ControlType IDs
-UIA_ButtonControlTypeId   :: i32(50000)
-UIA_EditControlTypeId     :: i32(50004)
-UIA_MenuControlTypeId     :: i32(50009)
+UIA_ButtonControlTypeId    :: i32(50000)
+UIA_EditControlTypeId      :: i32(50004)
+UIA_HyperlinkControlTypeId :: i32(50005)
+UIA_MenuControlTypeId      :: i32(50009)
 UIA_MenuItemControlTypeId :: i32(50011)
 UIA_TextControlTypeId     :: i32(50020)
 UIA_WindowControlTypeId   :: i32(50032)

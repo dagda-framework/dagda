@@ -970,6 +970,19 @@ App :: struct {
 	// secure, and driver inspect/tree, traces and dagda verify never expose
 	// the plain text. Refresh entries only from the host-thread builder.
 	masked_fields: []dagda.Masked_Field,
+	// Optional borrowed table of per-field text styles for editable fields
+	// (#355, docs/field-font-size.md). Unset fields keep the default 24-point
+	// size. Refresh entries only from the host-thread builder.
+	field_styles: []dagda.Field_Style,
+	// Optional borrowed table of inline links and entities (@mentions,
+	// #channels) on Label elements (#342, see dagda.Text_Link). Keep the
+	// backing array and role strings valid until run returns and refresh only
+	// from the host-thread builder.
+	text_links: []dagda.Text_Link,
+	// Optional borrowed table of inline image runs on Label elements (#342,
+	// see dagda.Inline_Image). Keep the backing array valid until run returns
+	// and refresh only from the host-thread builder.
+	inline_images: []dagda.Inline_Image,
 	// Optional cap (#344) on decoded pixels (width * height) per image, checked
 	// from the image header before allocating pixel buffers across every format.
 	// Zero means IMAGE_DEFAULT_MAX_PIXELS (64 megapixels); negative removes the
@@ -1212,6 +1225,9 @@ Host :: struct {
 	// macOS secure event input state.
 	masked_fields: [dynamic]dagda.Masked_Field,
 	secure_input:  Secure_Input_State,
+	// Resolved per-field styles (#355, backs frame.field_styles).
+	field_styles:  [dynamic]dagda.Field_Style,
+	inline_text:   Inline_Text_State, // inline links, entities, and image runs (#342)
 }
 
 @(private="package")
@@ -1407,7 +1423,20 @@ host_rebuild_frame :: proc(h: ^Host) -> bool {
 	}
 	host_resolve_label_styles(h)
 	host_resolve_button_styles(h)
+	host_resolve_field_styles(h)
 	if !host_resolve_toggle_buttons(h) {
+		h.has_focus_restore = false
+		return false
+	}
+	inline_resolve_ns: u64
+	if len(h.app.text_links) > 0 || len(h.app.inline_images) > 0 {
+		ir_start := sdl.GetTicksNS()
+		if !host_resolve_inline_texts(h) {
+			h.has_focus_restore = false
+			return false
+		}
+		inline_resolve_ns = sdl.GetTicksNS() - ir_start
+	} else if !host_resolve_inline_texts(h) {
 		h.has_focus_restore = false
 		return false
 	}
@@ -1515,8 +1544,13 @@ host_rebuild_frame :: proc(h: ^Host) -> bool {
 	if !host_resolve_text_paths(h) {
 		return false
 	}
+	if len(h.inline_text.text_links) > 0 || len(h.inline_text.inline_images) > 0 {
+		ib_start := sdl.GetTicksNS()
+		host_layout_inline_text_bounds(h)
+		inline_resolve_ns += sdl.GetTicksNS() - ib_start
+	}
 	h.frame_serial += 1
-	perf_finish_build(h, resolver_start - builder_start, resolve_end - resolver_start)
+	perf_finish_build(h, resolver_start - builder_start, (resolve_end - resolver_start) + inline_resolve_ns)
 	host_sync_driver_frame(h) // bumps frame_gen
 	host_tray_sync(h)
 	host_index_surface_reports(h)
@@ -3131,6 +3165,7 @@ host_clear_pressed_on_cancel :: proc(h: ^Host) {
 	}
 	text_edit_drag_end(&h.text_edit)
 	label_sel_drag_end(&h.label_sel)
+	inline_link_cancel_press(h)
 	h.needs_redraw = true
 }
 
@@ -3902,13 +3937,18 @@ host_dispatch_mouse_event :: proc(h: ^Host, ev: ^sdl.Event) -> bool {
 		h.hover.pending = false
 		h.hover.left = true
 		h.hover.outside = true
+		if inline_link_update_hover(h, {}, true) {
+			h.needs_redraw = true
+		}
 	case .MOUSE_MOTION:
-		if h.text_edit.dragging {
+		inline_link_note_motion(h, {ev.motion.x, ev.motion.y})
+		link_click_pending := h.inline_text.press.active && !h.inline_text.press.dragged
+		if h.text_edit.dragging && !link_click_pending {
 			if text_edit_drag_move(&h.text_edit, h.ime_window, &h.font, h.frame, h.app.text_edit, ev.motion.x, h.app.editable_text_targets, ev.motion.y, h.app.multiline_text_targets) {
 				h.needs_redraw = true
 			}
 		}
-		if h.label_sel.dragging {
+		if h.label_sel.dragging && !link_click_pending {
 			if label_sel_drag_move(h, ev.motion.x, ev.motion.y) {
 				h.needs_redraw = true
 			}
@@ -3920,6 +3960,9 @@ host_dispatch_mouse_event :: proc(h: ^Host, ev: ^sdl.Event) -> bool {
 			}
 		}
 		if !pres.consumed && !h.text_edit.dragging && !h.label_sel.dragging {
+			if inline_link_update_hover(h, {ev.motion.x, ev.motion.y}, false) {
+				h.needs_redraw = true
+			}
 			id, hit := dagda.hit_test(h.frame, {x = ev.motion.x, y = ev.motion.y})
 			if hit != h.has_hovered || (hit && id != h.hovered_id) {
 				h.has_hovered = hit
@@ -3960,6 +4003,8 @@ host_dispatch_mouse_event :: proc(h: ^Host, ev: ^sdl.Event) -> bool {
 				} else if editable && region == .Interior {
 					_ = label_sel_clear(&h.label_sel)
 					_ = focus_clear(&h.focus)
+					clicks := ev.button.clicks > 0 ? ev.button.clicks : 1
+					_ = inline_link_arm_press(h, {ev.button.x, ev.button.y}, clicks, .Shift in press_mods)
 					started, changed := text_edit_press_id(&h.text_edit, h.ime_window, &h.font, h.frame, h.app.text_edit, id, ev.button.x, h.app.editable_text_targets, .Shift in press_mods, ev.button.y, h.app.multiline_text_targets)
 					if changed {
 						h.needs_redraw = true
@@ -3980,18 +4025,27 @@ host_dispatch_mouse_event :: proc(h: ^Host, ev: ^sdl.Event) -> bool {
 					}
 				}
 			}
-			// Read-only selectable label selection (#341): start or extend
-			// selection on press, or clear an existing selection when clicking
-			// elsewhere.
+			// Read-only selectable label selection (#341) and inline link press (#342):
+			// in a selectable label, arming both lets a drag select text while
+			// a click without drag activates the link on release.
 			if hit && region == .Interior && dagda.text_selectable(h.frame, id) {
 				_ = focus_clear(&h.focus)
 				clicks := ev.button.clicks > 0 ? ev.button.clicks : 1
+				_ = inline_link_arm_press(h, {ev.button.x, ev.button.y}, clicks, .Shift in press_mods)
 				if label_sel_press(h, id, ev.button.x, ev.button.y, clicks, .Shift in press_mods) {
 					h.needs_redraw = true
 					return true
 				}
 			} else if label_sel_clear(&h.label_sel) {
 				h.needs_redraw = true
+			}
+			if hit && region == .Interior && !text_edit_is_target(h.app.text_edit, h.app.editable_text_targets, id) {
+				clicks := ev.button.clicks > 0 ? ev.button.clicks : 1
+				if inline_link_arm_press(h, {ev.button.x, ev.button.y}, clicks, .Shift in press_mods) {
+					_ = focus_clear(&h.focus)
+					h.needs_redraw = true
+					return true
+				}
 			}
 			// A focusable element in a focus scope takes keyboard focus on
 			// press, unless an editable field kept text focus (#179).
@@ -4033,17 +4087,28 @@ host_dispatch_mouse_event :: proc(h: ^Host, ev: ^sdl.Event) -> bool {
 	case .MOUSE_BUTTON_UP:
 		if ev.button.button == sdl.BUTTON_LEFT {
 			edge_capture := h.pointer.active && h.pointer.region != .Interior
+			inline_link_note_motion(h, {ev.button.x, ev.button.y})
+			link_click_pending := h.inline_text.press.active && !h.inline_text.press.dragged
 			if h.text_edit.dragging {
-				if text_edit_drag_move(&h.text_edit, h.ime_window, &h.font, h.frame, h.app.text_edit, ev.button.x, h.app.editable_text_targets, ev.button.y, h.app.multiline_text_targets) {
+				if !link_click_pending && text_edit_drag_move(&h.text_edit, h.ime_window, &h.font, h.frame, h.app.text_edit, ev.button.x, h.app.editable_text_targets, ev.button.y, h.app.multiline_text_targets) {
 					h.needs_redraw = true
 				}
 				text_edit_drag_end(&h.text_edit)
 			}
 			if h.label_sel.dragging {
-				if label_sel_drag_move(h, ev.button.x, ev.button.y) {
+				if !link_click_pending && label_sel_drag_move(h, ev.button.x, ev.button.y) {
 					h.needs_redraw = true
 				}
 				label_sel_drag_end(&h.label_sel)
+			}
+			link_activated, link_redraw := inline_link_release(h, {ev.button.x, ev.button.y})
+			if link_redraw {
+				h.needs_redraw = true
+			}
+			if link_activated {
+				if !host_rebuild_frame(h) {
+					return false
+				}
 			}
 			pres := pointer_handle_event(&h.pointer, h.frame, ev, h.app.on_pointer, h.app.user_data)
 			if h.has_pressed {
@@ -4449,6 +4514,7 @@ host_destroy_window_resources :: proc(h: ^Host) {
 	host_report_composition(h, {})
 	host_destroy_notifications(h)
 	secure_input_release(&h.secure_input)
+	delete(h.field_styles)
 	delete(h.masked_fields)
 	scroll_destroy(&h.scroll)
 	delete(h.styled_text_aligns)
@@ -4478,6 +4544,7 @@ host_destroy_window_resources :: proc(h: ^Host) {
 	delete(h.label_styles)
 	delete(h.selectable_text_targets)
 	label_sel_destroy(&h.label_sel)
+	inline_text_destroy(&h.inline_text)
 	dagda.frame_destroy(&h.frame)
 	keymap_state_destroy(&h.keymap)
 	host_clock_destroy(&h.clock)

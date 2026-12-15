@@ -75,6 +75,7 @@ win_a11y_map_role :: proc(role: Accessibility_Role) -> Win_A11y_Role {
 	case .Text_Field:   return .Text_Field
 	case .Menu:         return .Menu
 	case .Menu_Item:    return .Menu_Item
+	case .Link:         return .Link
 	}
 	return .Label
 }
@@ -289,6 +290,32 @@ a11y_sync :: proc(h: ^Host) {
 			sel_start_utf16 = sel_start_utf16,
 			sel_end_utf16   = sel_end_utf16,
 		})
+		if el.kind == .Label && len(h.frame.text_links) > 0 {
+			for link in h.frame.text_links {
+				if link.id != el.info.id {
+					continue
+				}
+				lrn := a11y_resolve_text_link(h, el, link)
+				lflags := win_a11y_map_flags(lrn)
+				if .Focused in lflags {
+					has_focus = true
+					focused_id = lrn.id
+				}
+				append(&inputs, Win_A11y_Node_Input{
+					id          = lrn.id,
+					role        = .Link,
+					driver_role = lrn.driver_role,
+					name        = lrn.name,
+					screen_rect = {
+						left   = f64(origin.x) + f64(lrn.bounds.x) * scale_x,
+						top    = f64(origin.y) + f64(lrn.bounds.y) * scale_y,
+						width  = f64(lrn.bounds.width) * scale_x,
+						height = f64(lrn.bounds.height) * scale_y,
+					},
+					flags       = lflags,
+				})
+			}
+		}
 	}
 
 	// Emit currently open menu popup levels (menu bar, context menu, and open
@@ -440,6 +467,10 @@ win_a11y_apply_command :: proc(h: ^Host, cmd: Win_A11y_Command) -> bool {
 			if dagda.invoke(h.frame, cmd.id, .Activate, action_dispatch_trampoline, &local_action) == .Applied {
 				applied = true
 			}
+		} else if _, is_link := dagda.text_link_find_action(h.frame, cmd.id); is_link {
+			if dagda.invoke(h.frame, cmd.id, .Activate, action_dispatch_trampoline, &local_action) == .Applied {
+				applied = true
+			}
 		} else if win_a11y_find_enabled_menu_item(h, cmd.id) {
 			if action_dispatch_trampoline(&local_action, cmd.id, .Activate) {
 				applied = true
@@ -479,6 +510,12 @@ win_a11y_apply_command :: proc(h: ^Host, cmd: Win_A11y_Command) -> bool {
 			}
 		} else if el, found := dagda.find(h.frame, cmd.id); found && is_focusable(el) {
 			_ = text_edit_blur(&h.text_edit, h.ime_window)
+			h.focus.has_focus = true
+			h.focus.focused_id = cmd.id
+			h.needs_redraw = true
+		} else if _, is_link := dagda.text_link_find_action(h.frame, cmd.id); is_link {
+			_ = text_edit_blur(&h.text_edit, h.ime_window)
+			_ = label_sel_clear(&h.label_sel)
 			h.focus.has_focus = true
 			h.focus.focused_id = cmd.id
 			h.needs_redraw = true

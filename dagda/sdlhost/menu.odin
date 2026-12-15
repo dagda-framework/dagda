@@ -1502,6 +1502,9 @@ host_sync_driver_frame :: proc(h: ^Host) {
 		popovers       = h.frame.popovers,
 		selectable_text_targets = h.frame.selectable_text_targets,
 		masked_fields  = h.frame.masked_fields,
+		field_styles   = h.frame.field_styles,
+		text_links     = h.frame.text_links,
+		inline_images  = h.frame.inline_images,
 	}
 	// Dev source metadata follows the projected frame (#168): menu/dropdown/
 	// colour-picker chrome switches inspect/tree to driver_frame, and the

@@ -59,6 +59,45 @@ a11y_action_focus :: proc(h: ^Host, id: dagda.Object_Id) -> bool {
 }
 
 @(private = "package")
+a11y_action_focus_link :: proc(h: ^Host, action_id: dagda.Object_Id) -> bool {
+	trace_assistive(h, "a11y_focus", action_id)
+	defer trace_assistive_done(h)
+	link, ok := dagda.text_link_find_action(h.frame, action_id)
+	if !ok || !host_in_modal(h, link.id) {
+		trace_assistive_refused(h, "not_focusable")
+		return false
+	}
+	_ = text_edit_blur(&h.text_edit, h.ime_window)
+	_ = label_sel_clear(&h.label_sel)
+	_ = focus_cancel_pending_space(&h.focus)
+	h.focus.has_focus = true
+	h.focus.focused_id = action_id
+	h.needs_redraw = true
+	return true
+}
+
+@(private = "package")
+a11y_action_activate_link :: proc(h: ^Host, action_id: dagda.Object_Id) -> bool {
+	trace_assistive(h, "a11y_activate", action_id)
+	defer trace_assistive_done(h)
+	link, ok := dagda.text_link_find_action(h.frame, action_id)
+	if !ok || !host_in_modal(h, link.id) {
+		trace_assistive_refused(h, "not_activatable")
+		return false
+	}
+	if !inline_link_activate(h, action_id, .Local) {
+		trace_assistive_refused(h, "not_activatable")
+		return false
+	}
+	if !host_rebuild_frame(h) {
+		h.a11y.rebuild_failed = true
+		return false
+	}
+	h.needs_redraw = true
+	return true
+}
+
+@(private = "package")
 a11y_action_activate :: proc(h: ^Host, id: dagda.Object_Id) -> bool {
 	trace_assistive(h, "a11y_activate", id)
 	defer trace_assistive_done(h)
@@ -200,7 +239,7 @@ a11y_node_can_press :: proc "contextless" (n: ^A11y_Model_Node) -> bool {
 }
 
 a11y_node_can_focus :: proc "contextless" (n: ^A11y_Model_Node) -> bool {
-	return (n.key.kind == .Element || n.key.kind == .Palette_Row) && .Focusable in n.states && a11y_node_enabled(n)
+	return (n.key.kind == .Element || n.key.kind == .Palette_Row || n.key.kind == .Text_Link) && .Focusable in n.states && a11y_node_enabled(n)
 }
 
 a11y_node_is_text :: proc "contextless" (n: ^A11y_Model_Node) -> bool {
@@ -317,6 +356,8 @@ a11y_apply_request :: proc(h: ^Host, req: A11y_Request, n: ^A11y_Model_Node) {
 		#partial switch n.key.kind {
 		case .Element:
 			_ = a11y_action_activate(h, n.key.id)
+		case .Text_Link:
+			_ = a11y_action_activate_link(h, n.key.id)
 		case .Menu_Bar_Item:
 			_ = a11y_open_menu_bar(h, n.menu_index)
 		case .Menu_Item:
@@ -327,7 +368,11 @@ a11y_apply_request :: proc(h: ^Host, req: A11y_Request, n: ^A11y_Model_Node) {
 			a11y_trace_refused(h, req.kind, n.key, "not_focusable")
 			return
 		}
-		_ = a11y_action_focus(h, n.key.id)
+		if n.key.kind == .Text_Link {
+			_ = a11y_action_focus_link(h, n.key.id)
+		} else {
+			_ = a11y_action_focus(h, n.key.id)
+		}
 	case .Set_Value:
 		el, found := dagda.find(h.frame, n.key.id)
 		if !found || !a11y_node_can_edit(n) {

@@ -35,6 +35,7 @@ Win_A11y_Role :: enum {
 	Label,
 	Menu,
 	Menu_Item,
+	Link,
 }
 
 Win_A11y_Flag :: enum {
@@ -1360,6 +1361,8 @@ win_a11y_control_type :: proc(role: Win_A11y_Role, flags: Win_A11y_Flags) -> i32
 		return UIA_MenuControlTypeId
 	case .Menu_Item:
 		return UIA_MenuItemControlTypeId
+	case .Link:
+		return UIA_HyperlinkControlTypeId
 	}
 	return UIA_TextControlTypeId
 }
@@ -1374,6 +1377,7 @@ win_a11y_localized_control_type :: proc(role: Win_A11y_Role) -> string {
 	case .Label:      return "text"
 	case .Menu:       return "menu"
 	case .Menu_Item:  return "menu item"
+	case .Link:       return "hyperlink"
 	}
 	return "text"
 }
@@ -1395,6 +1399,8 @@ win_a11y_aria_role :: proc(role: Win_A11y_Role, flags: Win_A11y_Flags) -> string
 		return "menu"
 	case .Menu_Item:
 		return "menuitem"
+	case .Link:
+		return "link"
 	}
 	return "text"
 }
