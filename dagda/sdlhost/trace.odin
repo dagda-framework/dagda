@@ -299,12 +299,18 @@ trace_input :: proc(t: ^Tracer, ev: ^sdl.Event) {
 	if ev.type == .MOUSE_MOTION && source == .Device {
 		return
 	}
+	h := trace_host(t)
+	masked_focused := h != nil && h.text_edit.focused && host_is_masked_field(h, h.text_edit.active_id)
 	b := trace_begin(t, "input")
 	fmt.sbprintf(b, `,"origin":"local","source":"%s"`, TRACE_SOURCE_NAMES[source])
 	#partial switch ev.type {
 	case .KEY_DOWN, .KEY_UP:
 		fmt.sbprintf(b, `,"kind":"%s","key":`, ev.type == .KEY_DOWN ? "key_down" : "key_up")
-		trace_quote(b, string(sdl.GetKeyName(ev.key.key)))
+		if masked_focused && !trace_key_is_safe_in_masked_field(ev.key.key, ev.key.mod) {
+			trace_quote(b, "[redacted]")
+		} else {
+			trace_quote(b, string(sdl.GetKeyName(ev.key.key)))
+		}
 		strings.write_string(b, `,"mods":[`)
 		n := 0
 		for m in ([?]struct{bits: sdl.Keymod, name: string}{{sdl.KMOD_CTRL, "ctrl"}, {sdl.KMOD_SHIFT, "shift"}, {sdl.KMOD_ALT, "alt"}, {sdl.KMOD_GUI, "gui"}}) {
@@ -315,12 +321,24 @@ trace_input :: proc(t: ^Tracer, ev: ^sdl.Event) {
 		}
 		fmt.sbprintf(b, `],"repeat":%v`, ev.key.repeat)
 	case .TEXT_INPUT:
+		raw_text := ev.text.text != nil ? string(ev.text.text) : ""
 		strings.write_string(b, `,"kind":"text","text":`)
-		trace_quote(b, string(ev.text.text))
+		if masked_focused {
+			trace_quote(b, "[redacted]")
+			fmt.sbprintf(b, `,"text_length":%d`, dagda.grapheme_count(raw_text))
+		} else {
+			trace_quote(b, raw_text)
+		}
 	case .TEXT_EDITING:
+		raw_pre := ev.edit.text != nil ? string(ev.edit.text) : ""
 		strings.write_string(b, `,"kind":"preedit","text":`)
-		trace_quote(b, string(ev.edit.text))
-		fmt.sbprintf(b, `,"start":%d,"length":%d`, ev.edit.start, ev.edit.length)
+		if masked_focused {
+			trace_quote(b, "[redacted]")
+			fmt.sbprintf(b, `,"text_length":%d,"start":%d,"length":%d`, dagda.grapheme_count(raw_pre), ev.edit.start, ev.edit.length)
+		} else {
+			trace_quote(b, raw_pre)
+			fmt.sbprintf(b, `,"start":%d,"length":%d`, ev.edit.start, ev.edit.length)
+		}
 	case .MOUSE_BUTTON_DOWN, .MOUSE_BUTTON_UP:
 		fmt.sbprintf(b, `,"kind":"%s","button":%d,"clicks":%d,"x":%.2f,"y":%.2f`,
 			ev.type == .MOUSE_BUTTON_DOWN ? "pointer_down" : "pointer_up", ev.button.button, ev.button.clicks, ev.button.x, ev.button.y)
@@ -337,7 +355,6 @@ trace_input :: proc(t: ^Tracer, ev: ^sdl.Event) {
 	case .WINDOW_FOCUS_LOST:
 		strings.write_string(b, `,"kind":"focus_lost"`)
 	}
-	h := trace_host(t)
 	if h != nil && h.text_edit.focused {
 		fmt.sbprintf(b, `,"focus":%d`, u64(h.text_edit.active_id))
 		trace_revision(t, b, h.text_edit.active_id)
@@ -456,7 +473,7 @@ trace_redact :: proc(v: ^json.Value) -> int {
 
 // trace_write_redacted writes line as JSON with credentials redacted.
 @(private = "package")
-trace_write_redacted :: proc(b: ^strings.Builder, line: string) {
+trace_write_redacted :: proc(b: ^strings.Builder, line: string, h: ^Host = nil) {
 	// Exact IDs over the whole u64 range, and strings as written: json_u64.odin.
 	v, ok := json_parse(line)
 	if !ok {
@@ -465,6 +482,9 @@ trace_write_redacted :: proc(b: ^strings.Builder, line: string) {
 	}
 	defer json.destroy_value(v)
 	trace_redact(&v)
+	if h != nil {
+		trace_redact_masked_request(h, &v)
+	}
 	json_write_value(b, v)
 }
 
@@ -473,7 +493,7 @@ trace_request :: proc(ctx: rawptr, line: string) {
 	t := (^Tracer)(ctx)
 	b := trace_begin(t, "driver_request")
 	fmt.sbprintf(b, `,"origin":"driver","source":"%s","request":`, trace_inject_source == .Script ? "script" : "socket")
-	trace_write_redacted(b, line)
+	trace_write_redacted(b, line, trace_host(t))
 	trace_end(t)
 	t.cause, t.cause_driver = t.line, true
 }
@@ -560,7 +580,12 @@ traced_commit :: proc(user_data: rawptr, id: dagda.Object_Id, text: string) -> b
 	r := trace_app(t).text_edit.on_commit(user_data, id, text)
 	b := trace_callback_begin(t, "commit")
 	fmt.sbprintf(b, `,"id":%d,"text":`, u64(id))
-	trace_quote(b, text)
+	if h := trace_host(t); h != nil && host_is_masked_field(h, id) {
+		trace_quote(b, "[redacted]")
+		fmt.sbprintf(b, `,"text_length":%d`, dagda.grapheme_count(text))
+	} else {
+		trace_quote(b, text)
+	}
 	fmt.sbprintf(b, `,"result":%v`, r)
 	trace_revision(t, b, id)
 	trace_callback_end(t)

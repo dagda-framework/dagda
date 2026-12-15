@@ -139,6 +139,13 @@ label_draw :: proc(h: ^Host, bounds: dagda.Rect, text: string, raw_style: dagda.
 	if opacity <= 0 {
 		return
 	}
+	text := text
+	mask_buf: [192]u8
+	mask_owned := false
+	if has_id && dagda.is_masked_hidden(h.frame, id) {
+		text, mask_owned = masked_display_buf(text, mask_buf[:])
+	}
+	defer if mask_owned { delete(text) }
 	r := h.renderer
 	style := has_id ? transition_label_style_of(h, id, raw_style, opacity) : raw_style
 	styled := dagda.label_style_is_set(style)

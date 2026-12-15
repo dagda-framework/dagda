@@ -801,7 +801,8 @@ multi_tick_windows :: proc(session: ^Window_Session, ticks: u64, anim_dt_ms: f32
 		if session.running && !slot.closing {
 			scrolled := scroll_ensure_focused_visible(h)
 			answered := host_poll_file_dialog(h)
-			poll_rebuild = scrolled || answered
+			notified := host_poll_notifications(h)
+			poll_rebuild = scrolled || answered || notified
 		}
 		if session.running && !slot.closing && poll_rebuild {
 			if !host_rebuild_frame(h) {
