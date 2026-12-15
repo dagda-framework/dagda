@@ -222,6 +222,11 @@ Frame :: struct {
 	// Resolved masked password fields (#347). Borrowed, not owned: the host
 	// fills it and frame_destroy does not free it. Empty when no field is masked.
 	masked_fields: []Masked_Field,
+	// Resolved per-field styles for editable fields (see field_style_of, #355).
+	// Borrowed, not owned: resolve and resolve_canvas leave it empty, a host
+	// fills it with storage it keeps alive as long as the frame, and
+	// frame_destroy does not free it.
+	field_styles: []Field_Style,
 	// Resolved inline links and entities on Label elements (#342, see
 	// inline_text.odin). Borrowed, not owned: resolve and resolve_canvas leave
 	// it empty, a host fills it with storage it keeps alive as long as the

@@ -3,6 +3,7 @@ package sdlhost
 
 import "core:fmt"
 import "core:mem"
+import "core:reflect"
 import "core:strings"
 import "core:sync"
 import "core:testing"
@@ -1067,4 +1068,61 @@ test_submenu_index_shadowed_high_id_and_reordering :: proc(t: ^testing.T) {
 	base_id_b, base_ok_b := first_title_id(host_driver_frame(&h))
 	testing.expect(t, base_ok_b)
 	testing.expect_value(t, base_id_b, idx_id_b)
+}
+
+// Every Frame table must be classified for the menu driver frame: shared with
+// h.frame (so inspect/tree report it in apps with menus), rebuilt by
+// host_sync_driver_frame, or not read by the driver. A new Frame table that is
+// in none of the lists fails here, so it cannot silently go missing from
+// inspect in apps with menus (as field_styles did, #355).
+@(test)
+test_driver_frame_shares_every_frame_table :: proc(t: ^testing.T) {
+	sync.mutex_guard(&sdl_test_mu)
+	SHARED :: [?]string{
+		"label_styles", "toggle_buttons", "styled_texts", "paragraph_indents", "paragraph_tabs",
+		"tooltips", "dropdowns", "color_pickers", "rotations", "gradients", "shadows",
+		"text_paths", "surface_reports", "spelling", "popovers", "selectable_text_targets",
+		"masked_fields", "field_styles", "text_links", "inline_images",
+	}
+	REBUILT :: [?]string{"elements", "menu_checks", "menu_tree", "menu_access_keys", "source_locations"}
+	NOT_READ_BY_DRIVER :: [?]string{
+		"focus_scopes", "tab_order", "wrap_text_targets", "text_families", "scroll_containers", "button_styles",
+	}
+	a: SM_App
+	h, ok := sm_setup(t, &a)
+	if !ok { return }
+	defer sm_destroy(&h, &a)
+	testing.expect(t, host_rebuild_frame(&h))
+	df := host_driver_frame(&h)
+	testing.expect(t, df == &h.driver_frame, "an app with menus inspects through the driver frame")
+	// Give each shared table a distinct zero-length marker, so a table that is
+	// not copied shows up even when the test app leaves it empty. Length 0:
+	// nothing reads through the marker. Restored before teardown.
+	markers: [len(SHARED)]u8
+	saved: [len(SHARED)]mem.Raw_Slice
+	for n, i in SHARED {
+		f := reflect.struct_field_by_name(dagda.Frame, n)
+		raw := (^mem.Raw_Slice)(uintptr(&h.frame) + f.offset)
+		saved[i] = raw^
+		raw^ = {data = &markers[i], len = 0}
+	}
+	host_sync_driver_frame(&h)
+	defer for n, i in SHARED {
+		f := reflect.struct_field_by_name(dagda.Frame, n)
+		(^mem.Raw_Slice)(uintptr(&h.frame) + f.offset)^ = saved[i]
+	}
+	for f in reflect.struct_fields_zipped(dagda.Frame) {
+		if !reflect.is_slice(f.type) { continue }
+		listed := false
+		for n in SHARED { if n == f.name { listed = true } }
+		for n in REBUILT { if n == f.name { listed = true } }
+		for n in NOT_READ_BY_DRIVER { if n == f.name { listed = true } }
+		testing.expectf(t, listed, "Frame.%s is not classified for the driver frame: share it in host_sync_driver_frame or list it here", f.name)
+		for n in SHARED {
+			if n != f.name { continue }
+			app_raw := (^mem.Raw_Slice)(uintptr(&h.frame) + f.offset)^
+			drv_raw := (^mem.Raw_Slice)(uintptr(df) + f.offset)^
+			testing.expectf(t, app_raw.data == drv_raw.data && app_raw.len == drv_raw.len, "driver frame does not share Frame.%s", f.name)
+		}
+	}
 }

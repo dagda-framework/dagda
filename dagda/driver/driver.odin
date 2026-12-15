@@ -677,6 +677,7 @@ write_resolved_element :: proc(b: ^strings.Builder, frame: dagda.Frame, el: dagd
 	}
 	write_source(b, frame, el)
 	write_label_style(b, dagda.label_style_of(frame, el.info.id))
+	write_field_style(b, frame, el)
 	if !is_masked {
 		write_spelling(b, frame, el)
 		write_highlights(b, frame, el)

@@ -371,9 +371,11 @@ text_edit_visible_rect :: proc(frame: dagda.Frame, rect: dagda.Rect, zoomed := f
 // placement. When zoomed && frame.has_zoom, layout derives origin and width
 // from the transformed full element rect so panning moves glyphs with the box
 // while rendering and IME candidate rects clip to the visible region.
-text_edit_layout :: proc(frame: dagda.Frame, rect: dagda.Rect, zoomed := false) -> (text_x: f32, text_y: f32, px: f32) {
+// Horizontal padding stays fixed (does not scale with Field_Style.font_size)
+// so mixed-size fields align vertically with each other and with labels.
+text_edit_layout :: proc(frame: dagda.Frame, rect: dagda.Rect, zoomed := false, id: Maybe(dagda.Object_Id) = nil) -> (text_x: f32, text_y: f32, px: f32) {
 	text_scale := frame_text_scale(frame, zoomed)
-	px = max(24 * text_scale, zoomed ? 6 : 12)
+	px = text_edit_px(frame, zoomed, id)
 	pad_x := max(16 * text_scale, zoomed ? 4 : 10)
 	box := (zoomed && frame.has_zoom) ? rect : text_edit_visible_rect(frame, rect, zoomed)
 	pad := min(pad_x, max((box.width - TEXT_EDIT_CARET_WIDTH) * 0.5, 0))
@@ -395,7 +397,7 @@ text_edit_view_width :: proc(frame: dagda.Frame, rect: dagda.Rect, zoomed := fal
 // text_edit_multiline_layout returns the shared top-aligned line geometry for
 // multiline painting, click/drag hit-testing, vertical navigation, scrolling,
 // and IME candidate placement.
-text_edit_multiline_layout :: proc(frame: dagda.Frame, rect: dagda.Rect, zoomed := false) -> (
+text_edit_multiline_layout :: proc(frame: dagda.Frame, rect: dagda.Rect, zoomed := false, id: Maybe(dagda.Object_Id) = nil) -> (
 	text_x: f32,
 	first_line_y: f32,
 	px: f32,
@@ -404,7 +406,7 @@ text_edit_multiline_layout :: proc(frame: dagda.Frame, rect: dagda.Rect, zoomed 
 	view_h: f32,
 ) {
 	text_scale := frame_text_scale(frame, zoomed)
-	px = max(24 * text_scale, zoomed ? 6 : 12)
+	px = text_edit_px(frame, zoomed, id)
 	line_h = math.ceil(px * 1.35)
 	pad_x := max(16 * text_scale, zoomed ? 4 : 10)
 	pad_y := max(12 * text_scale, zoomed ? 3 : 8)
@@ -444,13 +446,18 @@ text_edit_content_metrics :: proc(
 	multiline := false,
 	zoomed := false,
 	masked_hidden := false,
+	id: Maybe(dagda.Object_Id) = nil,
 ) -> (content_w: f32, caret_content_x: f32, total_lines: int, caret_line: int) {
 	total_lines = 1
 	caret_line = 0
 	if font == nil || !font.loaded {
 		return 0, 0, 1, 0
 	}
-	_, _, px := text_edit_layout(frame, bounds, zoomed)
+	fid := id
+	if fid == nil && is_active && te != nil && te.focused {
+		fid = te.active_id
+	}
+	_, _, px := text_edit_layout(frame, bounds, zoomed, fid)
 	if masked_hidden {
 		m_buf: [192]u8
 		m_committed, m_owned := masked_display_buf(committed, m_buf[:])
@@ -592,13 +599,13 @@ text_edit_clamped_scroll_2d :: proc(
 		}
 	}
 	zoomed := frame_element_zoomed(frame, id)
-	content_w, _, total_lines, _ := text_edit_content_metrics(te, font, frame, bounds, committed, is_active, multiline, zoomed, masked_hidden)
+	content_w, _, total_lines, _ := text_edit_content_metrics(te, font, frame, bounds, committed, is_active, multiline, zoomed, masked_hidden, id)
 	if !multiline {
 		view_w := text_edit_view_width(frame, bounds, zoomed)
 		max_scroll_x := max(content_w + TEXT_EDIT_CARET_WIDTH - view_w, 0)
 		return clamp(text_edit_scroll_x(te, id), 0, max_scroll_x), 0
 	}
-	_, _, _, line_h, view_w, view_h := text_edit_multiline_layout(frame, bounds, zoomed)
+	_, _, _, line_h, view_w, view_h := text_edit_multiline_layout(frame, bounds, zoomed, id)
 	max_scroll_x := max(content_w + TEXT_EDIT_CARET_WIDTH - view_w, 0)
 	max_scroll_y := max(f32(total_lines) * line_h - view_h, 0)
 	return clamp(text_edit_scroll_x(te, id), 0, max_scroll_x), clamp(text_edit_scroll_y(te, id), 0, max_scroll_y)
@@ -647,7 +654,7 @@ text_edit_sync_scroll :: proc(
 		}
 	}
 	multiline := !dagda.is_masked_field(frame, te.active_id) && (te.session.multiline || text_edit_is_multiline(cfg, targets, multiline_targets, te.active_id))
-	content_w, caret_content_x, total_lines, caret_line := text_edit_content_metrics(te, font, frame, el.bounds, el.text, true, multiline, el.zoomed, masked_hidden)
+	content_w, caret_content_x, total_lines, caret_line := text_edit_content_metrics(te, font, frame, el.bounds, el.text, true, multiline, el.zoomed, masked_hidden, te.active_id)
 	if !multiline {
 		view_w := text_edit_view_width(frame, el.bounds, el.zoomed)
 		max_scroll := max(content_w + TEXT_EDIT_CARET_WIDTH - view_w, 0)
@@ -661,7 +668,7 @@ text_edit_sync_scroll :: proc(
 		te.scroll_offsets[te.active_id] = {scroll, 0}
 		return
 	}
-	_, _, _, line_h, view_w, view_h := text_edit_multiline_layout(frame, el.bounds, el.zoomed)
+	_, _, _, line_h, view_w, view_h := text_edit_multiline_layout(frame, el.bounds, el.zoomed, te.active_id)
 	max_scroll_x := max(content_w + TEXT_EDIT_CARET_WIDTH - view_w, 0)
 	sx := clamp(text_edit_scroll_x(te, te.active_id), 0, max_scroll_x)
 	if caret_content_x < sx {
@@ -708,6 +715,10 @@ text_edit_caret_pos :: proc(
 	committed: string,
 	multiline := false,
 ) -> (caret_x: f32, caret_y: f32, px: f32) {
+	fid: Maybe(dagda.Object_Id) = nil
+	if te != nil && te.focused {
+		fid = te.active_id
+	}
 	zoomed := te != nil && te.focused && frame_element_zoomed(frame, te.active_id)
 	masked_hidden := te != nil && te.focused && dagda.is_masked_hidden(frame, te.active_id)
 	multiline := multiline
@@ -716,7 +727,7 @@ text_edit_caret_pos :: proc(
 	}
 	if te != nil && te.focused && !masked_hidden {
 		if rich, has_rich := dagda.styled_text_of(frame, te.active_id); has_rich {
-			tx, first_line_y, base_px, _, _, _ := text_edit_multiline_layout(frame, bounds, zoomed)
+			tx, first_line_y, base_px, _, _, _ := text_edit_multiline_layout(frame, bounds, zoomed, fid)
 			if font == nil || !font.loaded {
 				return tx, first_line_y, base_px
 			}
@@ -733,7 +744,7 @@ text_edit_caret_pos :: proc(
 		}
 	}
 	if !multiline {
-		tx, ty, single_px := text_edit_layout(frame, bounds, zoomed)
+		tx, ty, single_px := text_edit_layout(frame, bounds, zoomed, fid)
 		if font == nil || !font.loaded {
 			return tx, ty, single_px
 		}
@@ -741,10 +752,10 @@ text_edit_caret_pos :: proc(
 		if te != nil && te.focused {
 			sx, _ = text_edit_clamped_scroll_2d(te, font, frame, te.active_id, bounds, committed, true, false)
 		}
-		_, caret_content_x, _, _ := text_edit_content_metrics(te, font, frame, bounds, committed, true, false, zoomed, masked_hidden)
+		_, caret_content_x, _, _ := text_edit_content_metrics(te, font, frame, bounds, committed, true, false, zoomed, masked_hidden, fid)
 		return tx - sx + caret_content_x, ty, single_px
 	}
-	tx, first_line_y, multi_px, line_h, _, _ := text_edit_multiline_layout(frame, bounds, zoomed)
+	tx, first_line_y, multi_px, line_h, _, _ := text_edit_multiline_layout(frame, bounds, zoomed, fid)
 	if font == nil || !font.loaded {
 		return tx, first_line_y, multi_px
 	}
@@ -752,7 +763,7 @@ text_edit_caret_pos :: proc(
 	if te != nil && te.focused {
 		sx, sy = text_edit_clamped_scroll_2d(te, font, frame, te.active_id, bounds, committed, true, true)
 	}
-	_, caret_content_x, _, caret_line := text_edit_content_metrics(te, font, frame, bounds, committed, true, true, zoomed)
+	_, caret_content_x, _, caret_line := text_edit_content_metrics(te, font, frame, bounds, committed, true, true, zoomed, false, fid)
 	return tx - sx + caret_content_x, first_line_y + f32(caret_line) * line_h - sy, multi_px
 }
 
@@ -1071,12 +1082,13 @@ text_edit_hit_test_offset :: proc(
 	zoomed := false,
 	affinity_out: ^Caret_Affinity = nil,
 	masked_hidden := false,
+	id: Maybe(dagda.Object_Id) = nil,
 ) -> int {
 	if font == nil || !font.loaded {
 		return 0
 	}
 	if masked_hidden {
-		text_x, _, px := text_edit_layout(frame, bounds, zoomed)
+		text_x, _, px := text_edit_layout(frame, bounds, zoomed, id)
 		m_buf: [192]u8
 		m_text, m_owned := masked_display_buf(text, m_buf[:])
 		defer if m_owned { delete(m_text) }
@@ -1090,12 +1102,12 @@ text_edit_hit_test_offset :: proc(
 		return styled_layout_hit_test(&layout, font, scroll_x, scroll_y, point_x, point_y)
 	}
 	if !multiline {
-		text_x, _, px := text_edit_layout(frame, bounds, zoomed)
+		text_x, _, px := text_edit_layout(frame, bounds, zoomed, id)
 		offset, aff := text_hit_test(font, text, px, {}, point_x - (text_x - scroll_x))
 		if affinity_out != nil { affinity_out^ = aff }
 		return offset
 	}
-	text_x, first_line_y, px, line_h, _, _ := text_edit_multiline_layout(frame, bounds, zoomed)
+	text_x, first_line_y, px, line_h, _, _ := text_edit_multiline_layout(frame, bounds, zoomed, id)
 	num_lines := text_edit_line_count(text)
 	raw_line := line_h > 0 ? int(math.floor((point_y - (first_line_y - scroll_y)) / line_h)) : 0
 	line_idx := clamp(raw_line, 0, num_lines - 1)
@@ -1158,7 +1170,7 @@ text_edit_click_id :: proc(
 	if font != nil && font.loaded {
 		rich, has_rich := dagda.styled_text_of(frame, target_id)
 		aff: Caret_Affinity
-		offset := text_edit_hit_test_offset(font, frame, el.bounds, el.text, click_sx, click_sy, click_x, click_y, multiline, rich, has_rich && !masked_hidden, el.zoomed, &aff, masked_hidden)
+		offset := text_edit_hit_test_offset(font, frame, el.bounds, el.text, click_sx, click_sy, click_x, click_y, multiline, rich, has_rich && !masked_hidden, el.zoomed, &aff, masked_hidden, target_id)
 		// A hidden masked field hit-tests bullets, so atomic ranges (which
 		// address the plain text) never apply to it.
 		if !masked_hidden && dagda.text_has_atomic_ranges(frame, target_id) {
@@ -1278,7 +1290,7 @@ text_edit_drag_move :: proc(
 	offset: int
 	aff: Caret_Affinity
 	if !multiline && !has_rich {
-		text_x, _, px := text_edit_layout(frame, el.bounds, el.zoomed)
+		text_x, _, px := text_edit_layout(frame, el.bounds, el.zoomed, te.drag_target_id)
 		// Past the field's visual edges, the caret goes to the text's visual
 		// edge (the logical end on the left of a right-to-left line).
 		rel_x := move_x - (text_x - sx)
@@ -1303,7 +1315,7 @@ text_edit_drag_move :: proc(
 		} else if move_y >= vis.y + vis.height && move_x >= vis.x + vis.width {
 			offset = len(el.text)
 		} else {
-			offset = text_edit_hit_test_offset(font, frame, el.bounds, el.text, sx, sy, move_x, move_y, true, rich, has_rich, el.zoomed, &aff)
+			offset = text_edit_hit_test_offset(font, frame, el.bounds, el.text, sx, sy, move_x, move_y, true, rich, has_rich, el.zoomed, &aff, false, te.drag_target_id)
 		}
 	}
 	te.has_preferred_x = false
@@ -1601,7 +1613,7 @@ text_edit_move_vertical :: proc(
 		dagda.set_caret(&te.session, text, target_off, extend_selection)
 		return true
 	}
-	_, _, px, _, _, _ := text_edit_multiline_layout(frame, bounds, frame_element_zoomed(frame, te.active_id))
+	_, _, px, _, _, _ := text_edit_multiline_layout(frame, bounds, frame_element_zoomed(frame, te.active_id), te.active_id)
 	base_off := clamp(te.session.caret, 0, len(text))
 	if !extend_selection && dagda.has_selection(&te.session) {
 		sel_s, sel_e := dagda.selection_bounds(&te.session)
@@ -1657,9 +1669,9 @@ text_edit_move_visual :: proc(
 	text := el.text
 	px: f32
 	if multiline {
-		_, _, px, _, _, _ = text_edit_multiline_layout(frame, el.bounds, el.zoomed)
+		_, _, px, _, _, _ = text_edit_multiline_layout(frame, el.bounds, el.zoomed, el.info.id)
 	} else {
-		_, _, px = text_edit_layout(frame, el.bounds, el.zoomed)
+		_, _, px = text_edit_layout(frame, el.bounds, el.zoomed, el.info.id)
 	}
 	caret := clamp(te.session.caret, 0, len(text))
 	ls, le := dagda.line_start_offset(text, caret), dagda.line_end_offset(text, caret)
@@ -2469,7 +2481,7 @@ text_edit_draw :: proc(
 	zoomed := frame_element_zoomed(h.frame, id)
 	box := sdl.FRect{x = bounds.x, y = bounds.y, w = bounds.width, h = bounds.height}
 	box_px := scale_frect(box, scale_x, scale_y)
-	tx, ty, px := text_edit_layout(h.frame, bounds, zoomed)
+	tx, ty, px := text_edit_layout(h.frame, bounds, zoomed, id)
 
 	base_bg := focused ? sdl.Color{34, 41, 56, 255} : sdl.Color{31, 36, 47, 255}
 	field: Field_Editing_Colors
@@ -2553,7 +2565,7 @@ text_edit_draw :: proc(
 			}
 			if show_placeholder {
 				if !is_masked && text_edit_is_multiline(h.app.text_edit, h.app.editable_text_targets, h.app.multiline_text_targets, id) {
-					mtx, first_line_y, mpx, line_h, _, _ := text_edit_multiline_layout(h.frame, bounds, zoomed)
+					mtx, first_line_y, mpx, line_h, _, _ := text_edit_multiline_layout(h.frame, bounds, zoomed, id)
 					text_placeholder_draw_multiline(h, ph_entry.text, mtx, first_line_y, mpx, line_h, text_edit_visible_rect(h.frame, bounds, zoomed), ph_color, scale_x, scale_y)
 				} else {
 					font_draw_text(&h.font, r, ph_entry.text, tx, ty, px, ph_color, scale_x, scale_y)
@@ -2650,7 +2662,7 @@ text_edit_draw :: proc(
 
 	// Multiline painting: top-aligned lines clipped to the field interior,
 	// sharing layout, scroll, selection, preedit, and caret coordinates.
-	mtx, first_line_y, mpx, line_h, _, _ := text_edit_multiline_layout(h.frame, bounds, zoomed)
+	mtx, first_line_y, mpx, line_h, _, _ := text_edit_multiline_layout(h.frame, bounds, zoomed, id)
 	vis := text_edit_visible_rect(h.frame, bounds, zoomed)
 	if focused {
 		text_edit_sync_scroll(&h.text_edit, &h.font, h.frame, h.app.text_edit, h.app.editable_text_targets, h.app.multiline_text_targets)

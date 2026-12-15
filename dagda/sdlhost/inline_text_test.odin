@@ -1187,3 +1187,101 @@ test_masked_field_drops_inline_links_and_atomic_ranges :: proc(t: ^testing.T) {
 	testing.expect(t, !strings.contains(rep, `composer.mention.bob`))
 	testing.expect(t, !strings.contains(rep, `@bob`))
 }
+
+// A field with a per-field font size (#355) lays out, hovers, hit-tests and
+// activates its mention at its own size, and the driver frame reports the
+// scaled link rect.
+@(test)
+test_field_font_size_scales_mention_rect_and_click :: proc(t: ^testing.T) {
+	sync.mutex_guard(&sdl_test_mu)
+	measure :: proc(t: ^testing.T, size: f32) -> (rect, img: dagda.Rect, ok: bool) {
+		a: IL_Test_App
+		h: Host
+		il_test_setup(&h, &a)
+		defer il_test_cleanup(&h, &a)
+		styles := [1]dagda.Field_Style{{id = IL_EDIT_ID, font_size = size}}
+		if size > 0 {
+			h.app.field_styles = styles[:]
+		}
+		if !font_init(&h.font) {
+			return
+		}
+		testing.expect(t, host_rebuild_frame(&h))
+		if size > 0 {
+			got, has := dagda.field_font_size_of(h.frame, IL_EDIT_ID)
+			testing.expect(t, has && got == size)
+		}
+		bob, ok_bob := dagda.text_link_find_action(h.frame, IL_ACT_EDIT_BOB)
+		testing.expect(t, ok_bob && bob.has_bounds)
+		if !ok_bob || !bob.has_bounds {
+			return
+		}
+		// The driver frame shares the same resolved links, so inspect/tree
+		// report this rect.
+		drv, ok_drv := dagda.text_link_find_action(host_driver_frame(&h)^, IL_ACT_EDIT_BOB)
+		testing.expect(t, ok_drv && drv.bounds == bob.bounds)
+		for im in h.frame.inline_images {
+			if im.id == IL_EDIT_ID && im.has_bounds {
+				img = im.bounds
+			}
+		}
+
+		bx := bob.bounds.x + bob.bounds.width * 0.5
+		by := bob.bounds.y + bob.bounds.height * 0.5
+		_ = inline_link_update_hover(&h, {bx, by}, false)
+		testing.expect(t, h.inline_text.has_hovered && h.inline_text.hovered_action_id == IL_ACT_EDIT_BOB)
+		down := il_mouse_ev(.MOUSE_BUTTON_DOWN, bx, by)
+		up := il_mouse_ev(.MOUSE_BUTTON_UP, bx, by)
+		testing.expect(t, host_dispatch_mouse_event(&h, &down))
+		testing.expect(t, host_dispatch_mouse_event(&h, &up))
+		testing.expect_value(t, len(a.activated), 1)
+		if len(a.activated) == 1 {
+			testing.expect_value(t, a.activated[0], IL_ACT_EDIT_BOB)
+		}
+		testing.expect(t, !dagda.has_selection(&h.text_edit.session))
+		testing.expect(t, h.text_edit.session.caret == 3 || h.text_edit.session.caret == 7)
+		// Just past the mention's right edge the caret lands after it, and a
+		// click there activates nothing.
+		ax := bob.bounds.x + bob.bounds.width + 1
+		d2 := il_mouse_ev(.MOUSE_BUTTON_DOWN, ax, by)
+		u2 := il_mouse_ev(.MOUSE_BUTTON_UP, ax, by)
+		_ = host_dispatch_mouse_event(&h, &d2)
+		_ = host_dispatch_mouse_event(&h, &u2)
+		testing.expect_value(t, len(a.activated), 1)
+		testing.expect_value(t, h.text_edit.session.caret, 7)
+		return bob.bounds, img, true
+	}
+	base, base_img, ok0 := measure(t, 0)
+	small, small_img, ok1 := measure(t, 14)
+	large, large_img, ok2 := measure(t, 32)
+	if !ok0 || !ok1 || !ok2 {
+		return
+	}
+	// Width and height follow the font size (default 24 at scale 1).
+	testing.expectf(t, small.width < base.width && base.width < large.width, "widths %v %v %v", small.width, base.width, large.width)
+	testing.expectf(t, small.height < base.height && base.height < large.height, "heights %v %v %v", small.height, base.height, large.height)
+	ratio := large.width / small.width
+	testing.expectf(t, ratio > 1.9 && ratio < 2.7, "32/14 width ratio %v", ratio)
+	// The inline image auto-sizes from the run's ascender, so it follows too.
+	testing.expectf(t, small_img.height < base_img.height && base_img.height < large_img.height, "image heights %v %v %v", small_img.height, base_img.height, large_img.height)
+
+	// Changing only the field's font size between rebuilds must not reuse the
+	// cached link rects from the old size.
+	{
+		a: IL_Test_App
+		h: Host
+		il_test_setup(&h, &a)
+		defer il_test_cleanup(&h, &a)
+		styles := [1]dagda.Field_Style{{id = IL_EDIT_ID, font_size = 14}}
+		h.app.field_styles = styles[:]
+		if !font_init(&h.font) {
+			return
+		}
+		testing.expect(t, host_rebuild_frame(&h))
+		r1, _ := dagda.text_link_find_action(h.frame, IL_ACT_EDIT_BOB)
+		styles[0].font_size = 32
+		testing.expect(t, host_rebuild_frame(&h))
+		r2, _ := dagda.text_link_find_action(h.frame, IL_ACT_EDIT_BOB)
+		testing.expectf(t, r1.bounds == small && r2.bounds == large, "rebuilt rects %v -> %v, want %v -> %v", r1.bounds, r2.bounds, small, large)
+	}
+}

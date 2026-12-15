@@ -13,13 +13,13 @@ Inline links, entity mentions, strikethrough and inline image runs in styled tex
 ```odin
 // before
 dagda.Text_Style          :: struct { /* ..., */ background: Maybe(Color) }
-dagda.Frame               :: struct { /* ..., */ selectable_text_targets: []Object_Id }
-sdlhost.App               :: struct { /* ..., */ selectable_text_targets: []dagda.Object_Id }
+dagda.Frame               :: struct { /* ..., */ field_styles: []Field_Style }
+sdlhost.App               :: struct { /* ..., */ field_styles: []dagda.Field_Style }
 sdlhost.Accessibility_Role :: enum { /* ..., */ Label, Menu, Menu_Item }
 // after
 dagda.Text_Style          :: struct { /* ..., */ background: Maybe(Color), strikethrough: Maybe(bool) }
-dagda.Frame               :: struct { /* ..., */ selectable_text_targets: []Object_Id, text_links: []Resolved_Text_Link, inline_images: []Resolved_Inline_Image }
-sdlhost.App               :: struct { /* ..., */ selectable_text_targets: []dagda.Object_Id, text_links: []dagda.Text_Link, inline_images: []dagda.Inline_Image }
+dagda.Frame               :: struct { /* ..., */ field_styles: []Field_Style, text_links: []Resolved_Text_Link, inline_images: []Resolved_Inline_Image }
+sdlhost.App               :: struct { /* ..., */ field_styles: []dagda.Field_Style, text_links: []dagda.Text_Link, inline_images: []dagda.Inline_Image }
 sdlhost.Accessibility_Role :: enum { /* ..., */ Label, Menu, Menu_Item, Link }
 // new types (dagda/inline_text.odin): Text_Link, Resolved_Text_Link (with bounds and per-line rects), Inline_Image, Resolved_Inline_Image
 ```
@@ -33,6 +33,56 @@ Literals with **named fields** (`dagda.Text_Style{...}`, `sdlhost.App{...}`) com
 ### Check
 
 Build with the pinned compiler and compare `--snap` PNG and `--tree` JSON before and after the upgrade on apps that do not set `text_links`, `inline_images`, or `strikethrough`: both are byte-identical.
+
+## v0.18.0: font size for plain editable fields
+
+### What changed
+
+Per-field font sizes for plain editable fields ([Font size for plain editable
+fields](field-font-size.md), #355) added `dagda.Field_Style` and appended one
+field at the end of `dagda.Frame`, `sdlhost.App`, and `sdlhost.Host`. Existing
+fields keep their order, and apps that set no `App.field_styles` do zero extra
+work per frame and paint byte-identically to before:
+
+```odin
+// dagda.Frame
+// before: { ..., masked_fields: []Masked_Field }
+// after:  { ..., masked_fields: []Masked_Field, field_styles: []Field_Style }
+
+// sdlhost.App
+// before: { ..., masked_fields: []dagda.Masked_Field }
+// after:  { ..., masked_fields: []dagda.Masked_Field, field_styles: []dagda.Field_Style }
+
+// sdlhost.Host
+// before: { ..., masked_fields: [dynamic]dagda.Masked_Field, secure_input: Secure_Input_State }
+// after:  { ..., masked_fields: [dynamic]dagda.Masked_Field, secure_input: Secure_Input_State, field_styles: [dynamic]dagda.Field_Style }
+```
+
+Field padding does **not** scale with `Field_Style.font_size` (horizontal inset
+stays 16 pt, multiline vertical inset stays 12 pt, clamped for compact boxes),
+so mixed-size fields align with each other, with `Styled_Text_Entry` fields,
+and with read-only labels.
+
+`text_edit_layout`, `text_edit_multiline_layout`, `text_edit_content_metrics`,
+and `text_edit_hit_test_offset` gained a trailing optional parameter
+`id: Maybe(dagda.Object_Id) = nil`. One read-only driver op (`{"op":"ime-area"}`)
+was registered on both `sdlhost.run` and `sdlhost.run_multi`, and
+`{"op":"input"}` gained `"kind":"preedit"`.
+
+### Fix
+
+Literals with **named fields** compile unchanged. Any **positional** literal
+for `dagda.Frame`, `sdlhost.App`, or `sdlhost.Host` must name its fields or
+append the trailing `nil` / `{}` value.
+
+### Check
+
+Build with the pinned compiler, run `SDL_VIDEODRIVER=dummy ./scripts/odin.sh test dagda/sdlhost -collection:dagda=.`
+and `SDL_VIDEODRIVER=dummy python3 examples/field-font-size/tests/e2e_field_font_size.py`,
+and confirm `--snap` PNG and `--tree` JSON are byte-identical before and after
+on apps without `App.field_styles`.
+
+One measurement change for apps that set no field styles: canvas auto-layout no longer measures an editable field with `App.styled_texts` or `App.text_families` at a stray `App.label_styles` font size for that ID (painting already ignored it). It measures at the field size, 24 pt unless `App.field_styles` sets one, so such an app's layout bounds can change. Give the field a `Field_Style` with the size you meant.
 
 ## v0.18.0: Layout containers (`Stack`, `Wrap`, RTL)
 

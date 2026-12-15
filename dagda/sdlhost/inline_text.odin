@@ -757,6 +757,10 @@ inline_bounds_signature :: proc(
 		if ins, ok := dagda.label_style_inset(label_style); ok { inline_hash_f32(&sig, ins) } else { inline_hash_mix(&sig, 0) }
 		if al, ok := label_style.align.?; ok { inline_hash_mix(&sig, u64(al) + 1) } else { inline_hash_mix(&sig, 0) }
 		if va, ok := label_style.valign.?; ok { inline_hash_mix(&sig, u64(va) + 1) } else { inline_hash_mix(&sig, 0) }
+	} else {
+		// Per-field font size (#355) sets an editable field's base px, so it
+		// moves every link rect and inline image bound in the field.
+		if sz, ok := dagda.field_font_size_of(h.frame, el.info.id); ok { inline_hash_f32(&sig, sz) } else { inline_hash_mix(&sig, 0) }
 	}
 	inline_hash_mix(&sig, has_rich ? 1 : 0)
 	for sp in rich.spans {

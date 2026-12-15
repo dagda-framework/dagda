@@ -535,7 +535,7 @@ spell_offset_at :: proc(h: ^Host, el: dagda.Resolved_Element, p: dagda.Point) ->
 	} else {
 		sx, sy = text_edit_clamped_scroll_2d(&h.text_edit, &h.font, h.frame, id, el.bounds, el.text, focused, multiline)
 	}
-	return text_edit_hit_test_offset(&h.font, h.frame, el.bounds, el.text, sx, sy, p.x, p.y, multiline, rich, has_rich, zoomed)
+	return text_edit_hit_test_offset(&h.font, h.frame, el.bounds, el.text, sx, sy, p.x, p.y, multiline, rich, has_rich, zoomed, nil, false, id)
 }
 
 // spell_misspelled_at is the misspelled word of field id that contains
