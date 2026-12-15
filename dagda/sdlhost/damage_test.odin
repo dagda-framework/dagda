@@ -648,7 +648,9 @@ test_damage_chrome_text_notes_bounded_and_audit_complete :: proc(t: ^testing.T) 
 		menus     = a.menus[:],
 		palette   = &a.palette,
 	}
-	if !testing.expect(t, font_init_ex(&h.font, false)) {
+	// The vendored face keeps every label's ink pad, and so the partial
+	// frames this test needs, the same whatever fonts the machine has.
+	if !testing.expect(t, font_init_with_paths(&h.font, DM_TEST_FONT)) {
 		sdl.DestroyRenderer(r)
 		sdl.DestroySurface(surf)
 		return
@@ -672,18 +674,6 @@ test_damage_chrome_text_notes_bounded_and_audit_complete :: proc(t: ^testing.T) 
 		a.counter = i
 		testing.expect(t, host_rebuild_frame(&h))
 		testing.expect(t, host_render(&h))
-		if h.damage.last.full_repaint && i == 1 {
-			// TEMP #385 Linux diagnosis
-			fmt.printf("DIAG385 valid=%v cols=%d rows=%d\n", h.damage.valid, h.damage.cols, h.damage.rows)
-			for ty in 0 ..< h.damage.rows {
-				for tx in 0 ..< h.damage.cols {
-					k := ty * h.damage.cols + tx
-					fmt.printf("%s", h.damage.cur_hashes[k] != h.damage.prev_hashes[k] ? "X" : ".")
-				}
-				fmt.printf("\n")
-			}
-			for e in h.frame.elements { fmt.printf("DIAG385 el id=%v bounds=%v\n", e.info.id, e.bounds) }
-		}
 		testing.expect_value(t, h.damage.last.full_repaint, false)
 		testing.expect(t, len(h.chrome_text_notes) <= base_notes * 2)
 		testing.expect_value(t, h.damage.last_failure.failed, false)
@@ -868,4 +858,66 @@ test_damage_software_defaults_to_full_repaint_unless_check :: proc(t: ^testing.T
 	testing.expect(t, host_render(&h))
 	testing.expect_value(t, h.damage.last.full_repaint, false)
 	testing.expect_value(t, h.damage.last_failure.failed, false)
+}
+
+@(private = "file")
+DM_TEST_FONT :: #directory + "/../../tests/fonts/dejavu/DejaVuSans.ttf"
+
+// A fallback face with a huge bounding box (Linux CI loads one, about 8 em)
+// pads only the text it draws. An ASCII label in the primary face keeps a
+// bound near its box; text the primary face lacks, and text with combining
+// marks, keep the larger pads. Paint culling agrees.
+@(test)
+test_damage_text_pad_uses_only_faces_that_draw_it :: proc(t: ^testing.T) {
+	h: Host
+	fallbacks := [?]string{DM_TEST_FONT}
+	if !testing.expect(t, font_init_with_paths(&h.font, #directory + "/../../tests/fonts/adwaita/AdwaitaSans-Subset.ttf", fallbacks[:])) { return }
+	defer font_destroy(&h.font)
+	if !testing.expect_value(t, len(h.font.fallbacks), 1) { return }
+	// Give the fallback the 8 em ink box of the face Linux CI loads. FreeType
+	// rasterizes outlines without reading face.bbox, so only the pads change.
+	fb := h.font.fallbacks[0].face
+	em := FT_Pos(fb.units_per_EM)
+	fb.bbox = {xMin = -8 * em, yMin = -8 * em, xMax = 8 * em, yMax = 8 * em}
+	font_note_ink_extent(&h.font, fb)
+	primary := h.font.primary_ink_em
+	testing.expect(t, h.font.ink_extent_em.x >= 8 && h.font.ink_extent_em.y >= 8)
+	testing.expect(t, primary.x < 3 && primary.y < 3)
+	// The fallback, not the primary face, draws this one.
+	testing.expect(t, FT_Get_Char_Index(h.font.face, 0x416) == 0)
+	testing.expect(t, FT_Get_Char_Index(fb, 0x416) != 0)
+
+	box := dagda.Rect{600, 500, 160, 30}
+	window := sdl.Rect{0, 0, 1600, 1200}
+	bound :: proc(h: ^Host, kind: dagda.Element_Kind, text: string, box: dagda.Rect, clip: sdl.Rect) -> sdl.Rect {
+		return damage_element_bounds_px(h, {info = {id = 7}, kind = kind, text = text, bounds = box}, box, 1, 1, clip)
+	}
+	for kind in ([?]dagda.Element_Kind{.Label, .Button}) {
+		px := f32(kind == .Label ? 24 : 18) // unstyled label and button text
+		near_x, near_y := i32(primary.x * px) + 8, i32(primary.y * px) + 8
+		far := i32(8 * px)
+		ascii := bound(&h, kind, "Total: 42", box, window)
+		testing.expectf(t, ascii.x >= 600 - near_x && ascii.x + ascii.w <= 760 + near_x, "%v ASCII x pad %v", kind, ascii)
+		testing.expectf(t, ascii.y >= 500 - near_y && ascii.y + ascii.h <= 530 + near_y, "%v ASCII y pad %v", kind, ascii)
+		cyrillic := bound(&h, kind, "Total: Ж", box, window)
+		testing.expectf(t, cyrillic.x <= 600 - far && cyrillic.y <= 500 - far, "%v fallback pad %v", kind, cyrillic)
+		emoji := bound(&h, kind, "Total \u2764\ufe0f", box, window)
+		testing.expectf(t, emoji.x <= 600 - far && emoji.y <= 500 - far, "%v emoji pad %v", kind, emoji)
+	}
+	// Combining marks still triple the label's vertical pad.
+	plain := bound(&h, .Label, "A", box, window)
+	marked := bound(&h, .Label, "A\u0301", box, window)
+	testing.expectf(t, marked.y < plain.y && marked.y + marked.h > plain.y + plain.h, "marks %v plain %v", marked, plain)
+	// Text far below the clip adds no ink band.
+	below := bound(&h, .Label, "Total: Ж", {600, 4000, 160, 30}, window)
+	testing.expectf(t, below.w <= 0 || below.h <= 0, "offscreen row %v", below)
+
+	// Paint culling: a clip 100 px right of the box is beyond the primary
+	// face's ink but within the fallback's.
+	px := f32(24)
+	clip := sdl.Rect{760 + 100, 510, 4, 4}
+	ascii_el := dagda.Resolved_Element{info = {id = 7}, kind = .Label, text = "Total: 42", bounds = box}
+	testing.expect(t, !text_band_visible(&h, ascii_el, box, px, 1, 1, clip))
+	cyr_el := dagda.Resolved_Element{info = {id = 7}, kind = .Label, text = "Total: Ж", bounds = box}
+	testing.expect(t, text_band_visible(&h, cyr_el, box, px, 1, 1, clip))
 }

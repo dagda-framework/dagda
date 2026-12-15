@@ -5,7 +5,6 @@ import "core:fmt"
 import "core:math"
 import "core:os"
 import "core:strings"
-import "core:unicode"
 import "dagda:dagda"
 import sdl "vendor:sdl3"
 
@@ -917,7 +916,7 @@ damage_path_of :: proc(h: ^Host, id: dagda.Object_Id) -> (Element_Path, bool) {
 // damage_element_bounds_px computes a conservative device-pixel bounding box
 // for el (already intersected with its effective clip), matching or slightly
 // exceeding every pixel that host_draw can paint for el.
-@(private = "file")
+@(private = "package")
 damage_element_bounds_px :: proc(
 	h: ^Host,
 	el: dagda.Resolved_Element,
@@ -1005,15 +1004,20 @@ damage_element_bounds_px :: proc(
 			if size, ok := style.font_size.?; ok {
 				px = max(px, size * scale)
 			}
-			pad_y := max(font.ink_extent_em.y, 1) * px * scale_y + 4
-			top := face.y * scale_y - pad_y
-			bottom := (face.y + face.height) * scale_y + pad_y
-			if top < f32(clip.y + clip.h) && bottom > f32(clip.y) {
-				layout := button_text_layout(h, el, face, frame_text_scale(h.frame, el.zoomed))
-				pad_x := max(font.ink_extent_em.x, 1) * layout.px * scale_x + 4
-				tx0 := min(layout.text.x, face.x) * scale_x - pad_x
-				tx1 := max(layout.text.x + layout.text.width, face.x + face.width) * scale_x + pad_x
-				paint = damage_union_rect(paint, damage_frect_to_px({tx0, top, tx1 - tx0, bottom - top}, 2))
+			// Every loaded face's extent bounds any string's: an O(1) test.
+			far_y := max(font.ink_extent_em.y, 1) * px * scale_y + 4
+			if face.y * scale_y - far_y < f32(clip.y + clip.h) && (face.y + face.height) * scale_y + far_y > f32(clip.y) {
+				ext := font_text_ink_extent(font, el.text)
+				pad_y := max(ext.y, 1) * px * scale_y + 4
+				top := face.y * scale_y - pad_y
+				bottom := (face.y + face.height) * scale_y + pad_y
+				if top < f32(clip.y + clip.h) && bottom > f32(clip.y) {
+					layout := button_text_layout(h, el, face, frame_text_scale(h.frame, el.zoomed))
+					pad_x := max(ext.x, 1) * layout.px * scale_x + 4
+					tx0 := min(layout.text.x, face.x) * scale_x - pad_x
+					tx1 := max(layout.text.x + layout.text.width, face.x + face.width) * scale_x + pad_x
+					paint = damage_union_rect(paint, damage_frect_to_px({tx0, top, tx1 - tx0, bottom - top}, 2))
+				}
 			}
 		}
 	case .Label:
@@ -1029,28 +1033,27 @@ damage_element_bounds_px :: proc(
 				// Unstyled single-line read-only labels can overflow their box.
 				font := &h.font
 				px := max(24 * frame_text_scale(h.frame, el.zoomed), el.zoomed ? 6 : 12)
-				pad_y := max(font.ink_extent_em.y, 1) * px * scale_y + 4
-				top := b.y * scale_y - pad_y
-				bottom := (b.y + b.height) * scale_y + pad_y
-				has_marks := false
-				for ch in el.text {
-					if ch >= 0x300 && (unicode.is_nonspacing_mark(ch) || unicode.is_spacing_mark(ch) || unicode.is_enclosing_mark(ch)) {
-						has_marks = true
-						break
+				// Fast vertical band rejection keeps offscreen rows in huge lists
+				// O(1): every loaded face's extent, tripled for combining marks,
+				// bounds any string's band below.
+				far_y := 3 * (max(font.ink_extent_em.y, 1) * px * scale_y + 4)
+				if b.y * scale_y - far_y < f32(clip.y + clip.h) && (b.y + b.height) * scale_y + far_y > f32(clip.y) {
+					ext := font_text_ink_extent(font, el.text)
+					pad_y := max(ext.y, 1) * px * scale_y + 4
+					top := b.y * scale_y - pad_y
+					bottom := (b.y + b.height) * scale_y + pad_y
+					if has_marks, _ := text_marks(el.text); has_marks {
+						top -= pad_y * 2
+						bottom += pad_y * 2
 					}
-				}
-				if has_marks {
-					top -= pad_y * 2
-					bottom += pad_y * 2
-				}
-				// Fast vertical band rejection keeps offscreen rows in huge lists O(1).
-				if top < f32(clip.y + clip.h) && bottom > f32(clip.y) {
-					tw := font_measure_width(font, el.text, px)
-					tx := label_single_line_x(b, tw, {}, 0, false)
-					pad_x := max(font.ink_extent_em.x, 1) * px * scale_x + 4
-					tx0 := min(tx, b.x) * scale_x - pad_x
-					tx1 := max(tx + tw, b.x + b.width) * scale_x + pad_x
-					paint = damage_union_rect(paint, damage_frect_to_px({tx0, top, tx1 - tx0, bottom - top}, 2))
+					if top < f32(clip.y + clip.h) && bottom > f32(clip.y) {
+						tw := font_measure_width(font, el.text, px)
+						tx := label_single_line_x(b, tw, {}, 0, false)
+						pad_x := max(ext.x, 1) * px * scale_x + 4
+						tx0 := min(tx, b.x) * scale_x - pad_x
+						tx1 := max(tx + tw, b.x + b.width) * scale_x + pad_x
+						paint = damage_union_rect(paint, damage_frect_to_px({tx0, top, tx1 - tx0, bottom - top}, 2))
+					}
 				}
 			}
 		}
