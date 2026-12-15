@@ -46,6 +46,39 @@ unchanged and produce identical bounds and pixels.
 - Any positional `dagda.Layout_Node` literal must name its fields or append
   `, nil, nil, nil, .Inherit`.
 
+## v0.18.0: System tray (`App.tray` and `Multi_App.tray`)
+
+### What changed
+
+System tray and close-to-tray support ([System tray](tray.md), #349) appends
+one optional pointer field at the end of `sdlhost.App` and `sdlhost.Multi_App`:
+
+```odin
+// before
+sdlhost.App       :: struct { /* ..., */ key_tips, menu_access_keys, skin_report: ^Skin_Report }
+sdlhost.Multi_App :: struct { /* ..., */ on_start, on_window_closed, on_display_changed }
+// after
+sdlhost.App       :: struct { /* ..., */ key_tips, menu_access_keys, skin_report: ^Skin_Report, tray: ^Tray_Config }
+sdlhost.Multi_App :: struct { /* ..., */ on_start, on_window_closed, on_display_changed, tray: ^Tray_Config }
+```
+
+The zero value (`nil`) leaves tray support off with zero per-frame work and
+keeps existing last-window-quit behavior unchanged. Close to tray is opt-in via
+`Tray_Config.close_to_tray = true`. Both `run` and `run_multi` register a new
+read-only `"tray"` driver op (`.Inspect` scope under `driver.Policy`).
+
+### Fix
+
+Named-field literals compile unchanged. A positional `App` or `Multi_App`
+literal must name its fields or append `, nil`.
+
+### Check
+
+Build with the pinned compiler and run
+`SDL_VIDEODRIVER=dummy python3 examples/tray/tests/e2e_tray.py`. Existing apps
+that leave `tray == nil` write byte-identical `--snap` PNG and `--tree` JSON
+output.
+
 ## v0.18.0: selectable read-only labels (#341)
 
 ### What changed
