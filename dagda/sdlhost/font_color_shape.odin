@@ -5,50 +5,33 @@ import "core:c"
 import "core:strings"
 import "core:unicode"
 import "core:unicode/utf8"
-import kbts "vendor:kb_text_shape"
 
-// Segoe UI Emoji and Noto Color Emoji use OpenType substitutions. Shape
-// the whole grapheme against the colour face, including its join controls.
-emoji_sequence_id :: proc(s: ^Shaper, fb: ^Fallback_Face, cluster: string) -> u16 {
-	when ODIN_OS == .Darwin {
-		if ps := FT_Get_Postscript_Name(fb.face); ps != nil && string(ps) == "AppleColorEmoji" {
-			return apple_emoji_sequence_id(fb, cluster)
-		}
-	}
-	e := &s.emoji
-	if !e.face.loaded && !shape_face_load(&e.face, fb.path, int(fb.face.face_index), &s.allocator) { return 0 }
-	if e.ctx == nil {
-		fn, fd := kbts.AllocatorFromOdinAllocator(shape_kbts_allocator(&s.allocator))
-		e.ctx = kbts.CreateShapeContext(fn, fd)
-		if e.ctx == nil { return 0 }
-		shape_push_face(e.ctx, &e.face)
-	}
-	kbts.ShapeBegin(e.ctx, .KBTS_DIRECTION_LTR, .DONT_KNOW)
-	kbts.ShapeUtf8(e.ctx, cluster, .CODEPOINT_INDEX)
-	kbts.ShapeEnd(e.ctx)
-	id: u16
-	for run in kbts.ShapeRun(e.ctx) {
-		run := run
-		for g in kbts.GlyphIteratorNext(&run.Glyphs) {
-			if id != 0 || g.Id == 0 { return 0 }
-			id = g.Id
-		}
-	}
-	return kbts.ShapeError(e.ctx) == .NONE ? id : 0
+Emoji_Span :: struct {
+	first, count: int,
+}
+
+Emoji_Collect :: struct {
+	by_cp:  map[int]Emoji_Span,
+	glyphs: [dynamic]Raw_Glyph,
+}
+
+emoji_collect_destroy :: proc(ec: ^Emoji_Collect) {
+	delete(ec.by_cp)
+	delete(ec.glyphs)
 }
 
 Emoji_Shaper :: struct {
-	face: Shape_Face,
-	ctx: ^kbts.shape_context,
+	face:  Shape_Face,
+	ot:    Emoji_OT_Face,
 	tried: bool,
 }
 
 emoji_shaper_destroy :: proc(s: ^Shaper) {
-	if s.emoji.ctx != nil { kbts.DestroyShapeContext(s.emoji.ctx) }
+	emoji_ot_face_free(&s.emoji.ot, s.allocator)
 	shape_face_free(&s.emoji.face, s.allocator)
 }
 
-emoji_collect_cluster :: proc(font: ^Font, s: ^Shaper, cluster: string, start: int, px: u32, glyphs: ^map[int]Raw_Glyph) -> bool {
+emoji_collect_cluster :: proc(font: ^Font, s: ^Shaper, cluster: string, start: int, px: u32, ec: ^Emoji_Collect) -> bool {
 	if len(cluster) < 2 { return true }
 	first, _ := utf8.decode_rune_in_string(cluster)
 	if !emoji_presentation(first) && !strings.contains(cluster, "\ufe0f") && !strings.contains(cluster, "\u20e3") {
@@ -82,30 +65,91 @@ emoji_collect_cluster :: proc(font: ^Font, s: ^Shaper, cluster: string, start: i
 	if rest == "\ufe0f" {
 		// An emoji-only face often has the colour glyph in its base cmap.
 		if variant := FT_Face_GetCharVariantIndex(fb.face, c.ulong(first), 0xfe0f); variant != 0 { id = variant }
-	} else if len(rest) > 0 {
-		id = u32(emoji_sequence_id(s, fb, cluster))
-		if id == 0 {
-			// Older faces may have just the individual family members or
-			// regional indicators. They still share one edit/selection stop.
-			k := start
-			for r in cluster {
-				if r != 0x200d && r != 0xfe0f {
-					part := FT_Get_Char_Index(fb.face, c.ulong(r))
-					if part != 0 && !emoji_store_component(font, s, u16(part), px, k, glyphs) { return false }
-				}
-				k += 1
+		return emoji_store_single(font, s, u16(id), px, start, ec)
+	}
+	if len(rest) == 0 {
+		return emoji_store_single(font, s, u16(id), px, start, ec)
+	}
+
+	when ODIN_OS == .Darwin {
+		if ps := FT_Get_Postscript_Name(fb.face); ps != nil && string(ps) == "AppleColorEmoji" {
+			if aid := apple_emoji_sequence_id(fb, cluster); aid != 0 {
+				return emoji_store_single(font, s, aid, px, start, ec)
 			}
-			return true
+			return emoji_store_fallback_parts(font, s, fb.face, cluster, px, start, ec)
 		}
 	}
-	return emoji_store_component(font, s, u16(id), px, start, glyphs)
+
+	if emoji_ot_face_load(&e.ot, fb.path, int(fb.face.face_index), s.allocator) {
+		e.face.upem = e.ot.upem
+		if st, ok := emoji_ot_shape_cluster(&e.ot, fb.face, cluster); ok {
+			scale := e.ot.upem > 0 ? f32(px) / e.ot.upem : 0
+			first_idx := len(ec.glyphs)
+			for i in 0 ..< st.count {
+				otg := st.buf[i]
+				if otg.id == 0 { continue }
+				g := shaped_glyph_get(font, s, &e.face, otg.id, px)
+				if len(g.rgba) == 0 { continue }
+				// Carry unrounded font-unit advances consistently with GPOS
+				// offsets so mark attachment sums match the pen exactly. For
+				// single-glyph bitmap-strike fonts (e.g. NotoColorEmoji CBDT)
+				// without GPOS adjustments, keep FreeType's strike advance to
+				// match emoji_store_single.
+				adv := f32(otg.x_advance) * scale
+				if e.ot.num_hmetrics == 0 {
+					adv = g.advance_x + f32(otg.x_advance) * scale
+				} else if fb.face.num_fixed_sizes > 0 && st.count == 1 && !otg.gpos_touched && !otg.mark_zeroed {
+					adv = g.advance_x
+				}
+				rg := Raw_Glyph{
+					face     = &e.face,
+					id       = otg.id,
+					offset_x = f32(otg.x_offset) * scale,
+					offset_y = f32(otg.y_offset) * scale,
+					advance  = adv,
+				}
+				if _, err := append(&ec.glyphs, rg); err != nil { return false }
+			}
+			if len(ec.glyphs) > first_idx {
+				_, err := map_insert(&ec.by_cp, start, Emoji_Span{first = first_idx, count = len(ec.glyphs) - first_idx})
+				return err == nil
+			}
+		}
+	}
+	return emoji_store_fallback_parts(font, s, fb.face, cluster, px, start, ec)
 }
 
-emoji_store_component :: proc(font: ^Font, s: ^Shaper, id: u16, px: u32, cp: int, glyphs: ^map[int]Raw_Glyph) -> bool {
+emoji_store_single :: proc(font: ^Font, s: ^Shaper, id: u16, px: u32, cp: int, ec: ^Emoji_Collect) -> bool {
 	g := shaped_glyph_get(font, s, &s.emoji.face, id, px)
 	if len(g.rgba) == 0 { return true }
-	_, err := map_insert(glyphs, cp, Raw_Glyph{face = &s.emoji.face, id = id, advance = g.advance_x})
+	first_idx := len(ec.glyphs)
+	if _, err := append(&ec.glyphs, Raw_Glyph{face = &s.emoji.face, id = id, advance = g.advance_x}); err != nil {
+		return false
+	}
+	_, err := map_insert(&ec.by_cp, cp, Emoji_Span{first = first_idx, count = 1})
 	return err == nil
+}
+
+emoji_store_fallback_parts :: proc(font: ^Font, s: ^Shaper, face: FT_Face, cluster: string, px: u32, start: int, ec: ^Emoji_Collect) -> bool {
+	// Older faces or sequences without combined artwork (e.g., regional
+	// indicators on Segoe UI Emoji) keep their individual colour glyphs in the
+	// same grapheme cluster so caret and selection still move in one step.
+	first_idx := len(ec.glyphs)
+	for r in cluster {
+		if r == 0x200d || r == 0xfe0f { continue }
+		part := FT_Get_Char_Index(face, c.ulong(r))
+		if part == 0 { continue }
+		g := shaped_glyph_get(font, s, &s.emoji.face, u16(part), px)
+		if len(g.rgba) == 0 { continue }
+		if _, err := append(&ec.glyphs, Raw_Glyph{face = &s.emoji.face, id = u16(part), advance = g.advance_x}); err != nil {
+			return false
+		}
+	}
+	if len(ec.glyphs) > first_idx {
+		_, err := map_insert(&ec.by_cp, start, Emoji_Span{first = first_idx, count = len(ec.glyphs) - first_idx})
+		return err == nil
+	}
+	return true
 }
 
 // Unicode 18.0 Emoji_Presentation. Text-default symbols need VS16.
