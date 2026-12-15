@@ -337,7 +337,14 @@ authorize_script_children :: proc(srv: ^Server, frame: dagda.Frame, scopes: Scop
 						return false
 					}
 				} else if link, is_link := dagda.text_link_find_action(frame, target_id); is_link {
-					if !role_in_allowlist(link.role, srv.policy.allowed_invoke_roles) {
+					// Same rule as a direct invoke: an empty link role falls back to its element's role.
+					link_role := link.role
+					if len(link_role) == 0 {
+						if parent, has_parent := dagda.find(frame, link.id); has_parent {
+							link_role = parent.info.role
+						}
+					}
+					if !role_in_allowlist(link_role, srv.policy.allowed_invoke_roles) {
 						return false
 					}
 				} else {

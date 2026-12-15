@@ -480,9 +480,11 @@ host_resolve_inline_texts :: proc(h: ^Host) -> bool {
 // inline_image_layout_size resolves an inline image's size in layout pixels
 // (logical window coordinates) for a run at font size run_px and canvas_scale.
 @(private = "package")
-inline_image_layout_size :: proc(img: dagda.Resolved_Inline_Image, run_px, canvas_scale: f32) -> (w, h: f32) {
+// auto_h is the height for an image with no declared size: the run's font
+// ascender, so an auto-sized image sitting on the baseline never makes its
+// line taller than a line of plain text.
+inline_image_layout_size :: proc(img: dagda.Resolved_Inline_Image, run_px, canvas_scale, auto_h: f32) -> (w, h: f32) {
 	aspect := img.aspect > 0 ? img.aspect : 1
-	line_h := math.ceil(run_px * 1.35)
 	has_w := img.width > 0
 	has_h := img.height > 0
 	switch {
@@ -496,7 +498,7 @@ inline_image_layout_size :: proc(img: dagda.Resolved_Inline_Image, run_px, canva
 		w = max(img.width * canvas_scale, 1)
 		h = max(math.round(w / aspect), 1)
 	case:
-		h = max(line_h, 1)
+		h = max(math.ceil(auto_h), 1)
 		w = max(math.round(h * aspect), 1)
 	}
 	return

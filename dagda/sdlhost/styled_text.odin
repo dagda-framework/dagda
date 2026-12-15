@@ -1361,8 +1361,8 @@ styled_append_committed_runs :: proc(
 		canvas_scale: f32,
 		pen_x, max_px, max_asc: ^f32,
 	) {
-		img_w, img_h := inline_image_layout_size(img, st.px, canvas_scale)
 		base_asc := font_ascender_face(font, st.px, st.style)
+		img_w, img_h := inline_image_layout_size(img, st.px, canvas_scale, base_asc)
 		base_line_h := math.ceil(st.px * 1.35)
 		descender := max(base_line_h - base_asc, 0)
 		eff_asc := max(base_asc, img_h)
