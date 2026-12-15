@@ -4,6 +4,48 @@ Changes between releases that can stop an existing app from compiling or
 change what it receives. Each section says what changed, how to fix your
 code and how to check the fix.
 
+## v0.18.0: Layout containers (`Stack`, `Wrap`, RTL)
+
+### What changed
+
+Layout containers ([Layout Containers](layout.md), #338) append two values to
+`dagda.Layout_Kind` and four fields at the end of `dagda.Layout_Node`:
+
+```odin
+// before
+dagda.Layout_Kind :: enum { Element, Row, Column }
+dagda.Layout_Node :: struct {
+	kind, position, element_index, children,
+	width, height, min_width, max_width, min_height, max_height,
+	grow, shrink, gap, padding, align, justify, bounds,
+}
+// after
+dagda.Layout_Kind :: enum { Element, Row, Column, Stack, Wrap }
+dagda.Layout_Node :: struct {
+	kind, position, element_index, children,
+	width, height, min_width, max_width, min_height, max_height,
+	grow, shrink, gap, padding, align, justify, bounds,
+	cross_gap:  Maybe(f32),
+	align_self: Maybe(Layout_Align),
+	valign:     Maybe(Layout_Align),
+	direction:  Layout_Direction,
+}
+```
+
+All four trailing fields default to zero/nil (`cross_gap = nil` inherits `gap`,
+`align_self = nil` inherits container `align`, `valign = nil` inherits `align`,
+`direction = .Inherit` resolves to `.LTR` at the root). `layout_element`,
+`layout_row`, and `layout_column` also append optional defaulted parameters at
+the end. Existing apps that use named fields or the helper constructors compile
+unchanged and produce identical bounds and pixels.
+
+### Fix
+
+- Any exhaustive `switch` on `dagda.Layout_Kind` must handle `.Stack` and
+  `.Wrap` (or use `#partial switch`).
+- Any positional `dagda.Layout_Node` literal must name its fields or append
+  `, nil, nil, nil, .Inherit`.
+
 ## v0.18.0: masked password fields
 
 ### What changed
