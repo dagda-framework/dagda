@@ -5,13 +5,14 @@ Issue #164 adds a **driven clock** mode (`--driven-clock` / `Run_Options.driven_
 ## Normal vs. Driven Mode
 
 - **Normal production runs** (`driven_clock = false`, the default) are unchanged: every host time source and app timer reads monotonic wall time (`SDL_GetTicks()`), and `clock-advance` / `clock-settle` return `Clock_Not_Driven`.
-- **Driven runs** (`--driven-clock`) start host time at `0 ms` and advance it **only** when the driver issues `clock +<ms>` (`clock-advance`) or `clock settle` (`clock-settle`).
+- **Driven runs** (`--clock driven` or `--driven-clock`) start host time at `0 ms` and advance it **only** when the driver issues `clock +<ms>` (`clock-advance`) or `clock settle` (`clock-settle`).
 
 Every host time source reads the same host clock:
 - caret blink (`caret_blink_tick`)
 - tooltip hover/focus delay (`tooltip_update`)
 - keymap sequence timeouts and user keymap reload polls (`keymap_tick`, `keymap_poll_user`)
 - element transitions (`transition_advance`)
+- animated images (`image_anim_tick` — WebP, GIF, APNG)
 - periodic system appearance polls (`appearance_poll_periodic`)
 - app timers (`sdlhost.set_timer`, `sdlhost.set_interval`, `sdlhost.cancel_timer`, `sdlhost.host_now_ms`)
 

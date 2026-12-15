@@ -407,6 +407,9 @@ host_clock_next_event_ms :: proc(h: ^Host, include_repeating: bool, target_ms: u
 			consider(&next_ms, &has_event, caret_due, now, target_ms)
 		}
 	}
+	if anim_due, anim_ok := image_anim_next_due_ms(h, now, include_repeating); anim_ok {
+		consider(&next_ms, &has_event, anim_due, now, target_ms)
+	}
 	if transition_has_active(&h.transitions) {
 		step := clock_add_u64_saturating(now, CLOCK_TRANSITION_STEP_MS)
 		if step > target_ms {
@@ -491,8 +494,12 @@ host_clock_step_subsystems :: proc(h: ^Host, dt_ms: f32) -> (changed: bool, fail
 		}
 	}
 
-	// 4. Caret blink and tooltip delay.
+	// 4. Caret blink, animated images and tooltip delay.
 	if h.text_edit.focused && caret_blink_tick(&h.caret_blink, now) {
+		h.needs_redraw = true
+		changed = true
+	}
+	if image_anim_tick(h, now) {
 		h.needs_redraw = true
 		changed = true
 	}

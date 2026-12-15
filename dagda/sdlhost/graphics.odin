@@ -40,6 +40,9 @@ Graphic :: struct {
 	// Optional surface fill (#312). Nil keeps fill and any element gradient.
 	// Lines and images ignore it. A set surface replaces both.
 	surface: Maybe(dagda.Surface),
+	// Optional monochrome colour override for SVG icons (#344), appended at
+	// the end. Zero alpha leaves the SVG's own colours (or Image_Source.tint).
+	image_tint: dagda.Color,
 }
 
 // --- Dashed strokes (#240) -------------------------------------------------

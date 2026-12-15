@@ -4,6 +4,60 @@ Changes between releases that can stop an existing app from compiling or
 change what it receives. Each section says what changed, how to fix your
 code and how to check the fix.
 
+## v0.18.0: WebP, animated GIF and APNG, and SVG icons (#344)
+
+### What changed
+
+[Image formats](image-formats.md) (#344) append enum values and optional
+monochrome tint / pixel-budget fields at the end of `Image_Source`, `Graphic`,
+`dagda.Surface_Image`, and `sdlhost.App`, and add `--clock driven|real` as a
+host CLI flag alongside `--driven-clock`:
+
+```odin
+// sdlhost.Image_Source: before
+{id, format: enum {RGBA, PNG, JPEG}, width, height, bytes, scale,
+ sampling, async, placeholder, max_width, max_height}
+// sdlhost.Image_Source: after
+{id, format: enum {RGBA, PNG, JPEG, WebP, GIF, APNG, SVG}, width, height, bytes, scale,
+ sampling, async, placeholder, max_width, max_height, tint: dagda.Color}
+
+// sdlhost.Graphic: before
+{..., surface: Maybe(dagda.Surface)}
+// sdlhost.Graphic: after
+{..., surface: Maybe(dagda.Surface), image_tint: dagda.Color}
+
+// dagda.Surface_Image: before
+{id, fit, slice_left, slice_top, slice_right, slice_bottom, slice_tile_center}
+// dagda.Surface_Image: after
+{id, fit, slice_left, slice_top, slice_right, slice_bottom, slice_tile_center, tint: Color}
+
+// sdlhost.App: before
+{..., masked_fields: []dagda.Masked_Field}
+// sdlhost.App: after
+{..., masked_fields: []dagda.Masked_Field, image_max_pixels: i64}
+```
+
+The zero value (`{0, 0, 0, 0}` for tint; `0` for `image_max_pixels`, meaning
+`IMAGE_DEFAULT_MAX_PIXELS` = 64 megapixels) leaves colours untouched and caps
+decoded image headers across every format before allocating pixel buffers.
+APNG animation is opt-in via `format = .APNG`; `format = .PNG` stays strictly
+static. Static RGBA, PNG, and JPEG images paint byte-identically and incur zero
+per-frame animation work. `scripts/setup-odin.sh` / `.ps1` and `scripts/odin.sh`
+/ `.ps1` compile the vendored C decoders (`dagda/sdlhost/imgdec/`) into
+`.tools/imgdec/` automatically (rebuilding on source hash changes).
+
+### Fix
+
+Named-field literals compile unchanged. Positional literals for `Image_Source`,
+`Graphic`, `dagda.Surface_Image`, or `sdlhost.App` must append a trailing `{}`
+/ `0` for the new field, or switch to named fields. Apps decoding single images
+larger than 64 megapixels can raise or disable the limit via
+`App.image_max_pixels`.
+
+### Check
+
+Build with `./scripts/odin.sh` and run `python3 examples/image-formats/tests/e2e_image_formats.py`.
+
 ## v0.18.0: native display density by default
 
 Before v0.18.0, a window requested SDL's high-density backing buffer only

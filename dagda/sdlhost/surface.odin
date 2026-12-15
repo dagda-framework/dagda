@@ -490,6 +490,9 @@ draw_surface_fill :: proc(
 	if hard && has_grad && !has_bev && !img.ok {
 		return draw_gradient_fill(h, el, bounds, grad, corner_radius, path_pts, sx, sy, angle, opacity, clip)
 	}
+	if img.ok {
+		surface_image_prepare(h, &img, b, sx, sy, angle)
+	}
 
 	cw, ch := int(draw_clip.w), int(draw_clip.h)
 	if cw > 16384 || ch > 16384 || cw <= 0 || ch <= 0 {

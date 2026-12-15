@@ -37,9 +37,15 @@ ensure_kb_text_shape() {
     echo "Built $vendor/lib/kb_text_shape.a"
   fi
 }
+ensure_imgdec() {
+  if [[ -f "$PWD/dagda/sdlhost/imgdec/build_unix.sh" ]]; then
+    bash "$PWD/dagda/sdlhost/imgdec/build_unix.sh"
+  fi
+}
 if [[ -x "$destination/odin" ]]; then
   "$destination/odin" version
   ensure_kb_text_shape
+  ensure_imgdec
   exit 0
 fi
 mkdir -p .tools
@@ -77,5 +83,6 @@ PY
 "$compiler/odin" version
 mv -- "$compiler" "$destination"
 ensure_kb_text_shape
+ensure_imgdec
 echo "Installed Odin at $destination/odin"
 echo 'Use ./scripts/odin.sh for the pinned compiler.'

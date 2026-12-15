@@ -983,6 +983,11 @@ App :: struct {
 	// see dagda.Inline_Image). Keep the backing array valid until run returns
 	// and refresh only from the host-thread builder.
 	inline_images: []dagda.Inline_Image,
+	// Optional cap (#344) on decoded pixels (width * height) per image, checked
+	// from the image header before allocating pixel buffers across every format.
+	// Zero means IMAGE_DEFAULT_MAX_PIXELS (64 megapixels); negative removes the
+	// pixel cap (the 16384x16384 dimension limit still applies).
+	image_max_pixels: i64,
 }
 
 Run_Options :: struct {
@@ -2844,6 +2849,7 @@ poll_control_stdin_lines :: proc(
 			if ok_mode {
 				if host_reduced_motion(h) {
 					_ = transition_advance(h, 0)
+					image_anim_apply_reduced_motion(h)
 					_ = host_render(h)
 				}
 				fmt.printf("CONTROL_OK reduced-motion %s\n", mode)
@@ -4976,7 +4982,7 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 		if !control_stdin_on && !h.clock.driven && transition_has_active(&h.transitions) && eff_wait_ms > 16 {
 			eff_wait_ms = 16
 		}
-		poll_wait_ms := h.clock.driven ? eff_wait_ms : host_clock_wait_ms(&h, now, keymap_wait_ms(&h, now, tooltip_wait_ms(&h.tooltip, now, caret_wait_ms(&h.caret_blink, now, eff_wait_ms, h.text_edit.focused))))
+		poll_wait_ms := h.clock.driven ? eff_wait_ms : image_anim_wait_ms(&h, now, host_clock_wait_ms(&h, now, keymap_wait_ms(&h, now, tooltip_wait_ms(&h.tooltip, now, caret_wait_ms(&h.caret_blink, now, eff_wait_ms, h.text_edit.focused)))))
 		if sdl.WaitEventTimeout(&ev, poll_wait_ms) {
 			for {
 				when FRAME_PROBE { probe_input(&ev) }
@@ -5202,6 +5208,7 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 			when FRAME_PROBE { probe_begin(.Blink, probe.blink_due) }
 			h.needs_redraw = true
 		}
+		if running && image_anim_tick(&h, host_clock_now(&h)) { h.needs_redraw = true }
 		if running && tooltip_update(&h, host_clock_now(&h)) { h.needs_redraw = true }
 		if running && h.needs_redraw && !h.tray.window_hidden {
 			_ = host_present(&h)

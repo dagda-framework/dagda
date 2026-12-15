@@ -59,6 +59,7 @@ Host_Flag_Id :: enum u8 {
 	Final_Frame,
 	Driven_Clock,
 	Window,
+	Clock,
 }
 
 @(private = "package", rodata)
@@ -77,6 +78,7 @@ HOST_CLI_FLAGS := [Host_Flag_Id]Host_Flag_Spec{
 	.Final_Frame     = {"--final-frame",     .Value},
 	.Driven_Clock    = {"--driven-clock",    .Bool},
 	.Window          = {"--window",          .Value},
+	.Clock           = {"--clock",           .Value},
 }
 
 @(private = "file")
@@ -184,6 +186,15 @@ apply_host_flag :: proc(opts: ^Run_Options, id: Host_Flag_Id, val: string) -> bo
 			return false
 		}
 		opts.window_id = id
+	case .Clock:
+		switch val {
+		case "driven":
+			opts.driven_clock = true
+		case "real", "wall":
+			opts.driven_clock = false
+		case:
+			return false
+		}
 	}
 	return true
 }
