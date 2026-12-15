@@ -672,6 +672,18 @@ test_damage_chrome_text_notes_bounded_and_audit_complete :: proc(t: ^testing.T) 
 		a.counter = i
 		testing.expect(t, host_rebuild_frame(&h))
 		testing.expect(t, host_render(&h))
+		if h.damage.last.full_repaint && i == 1 {
+			// TEMP #385 Linux diagnosis
+			fmt.printf("DIAG385 valid=%v cols=%d rows=%d\n", h.damage.valid, h.damage.cols, h.damage.rows)
+			for ty in 0 ..< h.damage.rows {
+				for tx in 0 ..< h.damage.cols {
+					k := ty * h.damage.cols + tx
+					fmt.printf("%s", h.damage.cur_hashes[k] != h.damage.prev_hashes[k] ? "X" : ".")
+				}
+				fmt.printf("\n")
+			}
+			for e in h.frame.elements { fmt.printf("DIAG385 el id=%v bounds=%v\n", e.info.id, e.bounds) }
+		}
 		testing.expect_value(t, h.damage.last.full_repaint, false)
 		testing.expect(t, len(h.chrome_text_notes) <= base_notes * 2)
 		testing.expect_value(t, h.damage.last_failure.failed, false)
