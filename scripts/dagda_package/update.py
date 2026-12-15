@@ -362,16 +362,23 @@ def publish(app_id: str, version: str, fragment_paths: list[Path], out: Path, *,
             max_age: str | None = None, no_expiry: bool = False,
             allow_past_expiry: bool = False, issued: str | None = None,
             next_key: str | None = None, cancel_next_key: bool = False,
+            clock_tolerance: timedelta | None = None,
             now: datetime | None = None) -> dict[str, Path]:
     """Write update.json, update.json.sig and the artifacts into out (claimed with prepare_out)."""
     if next_key is not None and cancel_next_key:
         raise PackagingError("choose at most one of --next-key and --cancel-next-key")
     cur = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    tol = DEFAULT_CLOCK_TOLERANCE if clock_tolerance is None else clock_tolerance
     fragments = [load_fragment(Path(p)) for p in fragment_paths]
     expires_str = resolve_expires(expires=expires, max_age=max_age, no_expiry=no_expiry,
                                   allow_past_expiry=allow_past_expiry, now=cur)
     if issued is not None:
-        issued_str: str | None = format_rfc3339(parse_rfc3339(issued, "--issued"))
+        issued_dt = parse_rfc3339(issued, "--issued")
+        if issued_dt > cur + tol:
+            raise PackagingError(
+                f"--issued ({format_rfc3339(issued_dt)}) is in the future beyond clock tolerance"
+            )
+        issued_str: str | None = format_rfc3339(issued_dt)
     elif not no_expiry:
         issued_str = format_rfc3339(cur)
     else:
@@ -435,16 +442,18 @@ def verify_dir(directory: Path, public_key_hex: str, app_id: str | None = None, 
         raise PackagingError("update.json is not format 1")
     if app_id and doc.get("id") != app_id:
         raise PackagingError(f"update.json is for {doc.get('id')!r}, not {app_id!r}")
+    tol = DEFAULT_CLOCK_TOLERANCE if clock_tolerance is None else clock_tolerance
+    cur = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
     if "issued" in doc:
         if not isinstance(doc["issued"], str):
             raise PackagingError('update.json "issued" must be an RFC 3339 timestamp string')
-        parse_rfc3339(doc["issued"], 'update.json "issued"')
+        issued_dt = parse_rfc3339(doc["issued"], 'update.json "issued"')
+        if issued_dt > cur + tol:
+            raise PackagingError(f'update.json "issued" ({doc["issued"]}) is in the future beyond clock tolerance')
     if "expires" in doc:
         if not isinstance(doc["expires"], str):
             raise PackagingError('update.json "expires" must be an RFC 3339 timestamp string')
         exp_dt = parse_rfc3339(doc["expires"], 'update.json "expires"')
-        tol = DEFAULT_CLOCK_TOLERANCE if clock_tolerance is None else clock_tolerance
-        cur = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
         if cur > exp_dt + tol:
             raise PackagingError(f"update.json expired at {doc['expires']}")
     elif not allow_no_expiry:

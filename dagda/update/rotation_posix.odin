@@ -13,13 +13,22 @@ State_Lock :: struct {
 	locked: bool,
 }
 
+@(private = "file")
+trim_trailing_slash :: proc(dir: string) -> string {
+	d := dir
+	for len(d) > 1 && d[len(d) - 1] == '/' {
+		d = d[:len(d) - 1]
+	}
+	return d
+}
+
 @(private)
 check_state_file_security :: proc(path: string) -> (exists: bool, err: Error, detail: string) {
-	dir := filepath.dir(path)
+	dir := trim_trailing_slash(filepath.dir(path))
 	if len(dir) > 0 {
 		dir_c := strings.clone_to_cstring(dir, context.temp_allocator)
 		dir_st: posix.stat_t
-		if posix.stat(dir_c, &dir_st) != .OK {
+		if posix.lstat(dir_c, &dir_st) != .OK {
 			if posix.errno() == .ENOENT {
 				return false, .None, ""
 			}
@@ -60,20 +69,21 @@ check_state_file_security :: proc(path: string) -> (exists: bool, err: Error, de
 
 @(private)
 ensure_state_dir_for_write :: proc(dir: string) -> (err: Error, detail: string) {
-	if len(dir) == 0 {
+	clean_dir := trim_trailing_slash(dir)
+	if len(clean_dir) == 0 {
 		return .State_Error, "cannot determine update key state directory"
 	}
-	dir_c := strings.clone_to_cstring(dir, context.temp_allocator)
+	dir_c := strings.clone_to_cstring(clean_dir, context.temp_allocator)
 	st: posix.stat_t
-	if posix.stat(dir_c, &st) != .OK {
+	if posix.lstat(dir_c, &st) != .OK {
 		if posix.errno() != .ENOENT {
 			return .State_Error, "cannot access update key state directory"
 		}
-		if os.make_directory_all(dir, {.Read_User, .Write_User, .Execute_User}) != nil {
+		if os.make_directory_all(clean_dir, {.Read_User, .Write_User, .Execute_User}) != nil {
 			return .State_Error, "cannot create update key state directory"
 		}
 		_ = posix.chmod(dir_c, posix.S_IRWXU)
-		if posix.stat(dir_c, &st) != .OK {
+		if posix.lstat(dir_c, &st) != .OK {
 			return .State_Error, "cannot access update key state directory"
 		}
 	}

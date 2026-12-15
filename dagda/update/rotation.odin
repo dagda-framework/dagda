@@ -16,9 +16,10 @@ import "core:time"
 // Persisted state stores the signed announcement chain (exact update.json
 // bytes + update.json.sig bytes for each link) and the set of retired keys
 // rather than bare unauthenticated public keys. On load, the chain is
-// re-verified cryptographically from the compiled-in key so tampering with
-// update-keys.json cannot install an attacker-chosen key without possessing
-// the private key.
+// re-verified cryptographically from the file's base_key and the compiled-in
+// key must appear along that verified chain (or match the staged next_key) for
+// the chain to be trusted, so tampering with update-keys.json cannot install
+// an attacker-chosen key without possessing the private key.
 //
 // Lifecycle from compiled-in key K1 to rotated key K2:
 //
@@ -40,10 +41,18 @@ import "core:time"
 //        - if Config.public_key matches a key along the verified chain, the
 //          chain re-roots at Config.public_key, drops superseded links before
 //          it, and preserves retired_keys;
+//        - if Config.public_key matches the currently staged next_key (a build
+//          compiled with K2 run before cutover), this is treated as an early
+//          cutover: re-root at Config.public_key, drop superseded pre-K2
+//          links, and retire the previous active key;
 //        - if Config.public_key is in retired_keys (e.g. an old K1 binary run
 //          after a K2 binary re-rooted), it is refused with Bad_Signature;
-//        - otherwise (a genuine out-of-band recovery build with a fresh key),
-//          only the compiled-in key is trusted and previous keys stay retired.
+//        - otherwise (an unrelated key, e.g. a dev/test build sharing app_id):
+//          by default (Config.allow_key_recovery == false), trust only
+//          Config.public_key in isolation without mutating update-keys.json or
+//          retiring anything; when Config.allow_key_recovery == true (an
+//          intentional out-of-band recovery build), supersede the persisted
+//          chain, trust only Config.public_key, and retire the prior keys.
 
 KEY_STATE_FORMAT :: 1
 KEY_STATE_FILE :: "update-keys.json"
@@ -54,6 +63,7 @@ MAX_RETIRED_KEYS :: 64
 
 // Key_State_Link is one signed manifest + detached signature that caused a
 // staging, cancellation, or cutover step in the key rotation chain.
+@(private)
 Key_State_Link :: struct {
 	manifest: []u8,
 	sig:      []u8,
@@ -61,6 +71,7 @@ Key_State_Link :: struct {
 
 // Staging_Stamp records the signed timestamp of the manifest that last set,
 // replaced, or cancelled the staged next_key for the current active_key.
+@(private)
 Staging_Stamp :: struct {
 	has_stamp:   bool,
 	has_issued:  bool,
@@ -71,6 +82,7 @@ Staging_Stamp :: struct {
 
 // Key_State holds the updater's verified trust root, optional staged next key,
 // retired keys, and the minimal signed announcement chain backing them.
+@(private)
 Key_State :: struct {
 	base_key:     [32]u8, // compiled-in public key this state is rooted at
 	active_key:   [32]u8, // current primary trusted key
@@ -80,6 +92,7 @@ Key_State :: struct {
 	retired_keys: [dynamic][32]u8,
 	links:        [dynamic]Key_State_Link,
 	needs_save:   bool, // true when re-rooting or recovery should compact/update disk
+	isolated:     bool, // true when compiled_key is unrelated to disk state and allow_key_recovery is false
 }
 
 @(private = "file")
@@ -88,6 +101,7 @@ key_state_mu: sync.Mutex
 @(private = "file")
 tmp_file_seq: u64
 
+@(private)
 key_state_destroy :: proc(ks: ^Key_State, allocator := context.allocator) {
 	for lnk in ks.links {
 		delete(lnk.manifest, allocator)
@@ -181,6 +195,7 @@ key_state_path :: proc(config: Config, allocator := context.allocator) -> (path:
 }
 
 // is_retired_key reports whether key is in ks.retired_keys.
+@(private)
 is_retired_key :: proc(ks: Key_State, key: [32]u8) -> bool {
 	return key_in_slice(ks.retired_keys[:], key)
 }
@@ -217,6 +232,7 @@ header_staging_stamp :: proc(hdr: Manifest_Header) -> Staging_Stamp {
 // monotonic staging updates. When both carry signed "issued", compares
 // "issued"; when neither carries "issued", falls back to "expires". An
 // un-issued manifest never overrides an "issued"-stamped staging state.
+@(private)
 is_strictly_newer_stamp :: proc(cand, prev: Staging_Stamp) -> bool {
 	if !prev.has_stamp {
 		return true
@@ -246,7 +262,7 @@ is_strictly_newer_stamp :: proc(cand, prev: Staging_Stamp) -> bool {
 	return false
 }
 
-@(private = "file")
+@(private)
 clone_link :: proc(manifest, sig: []u8, allocator: runtime.Allocator) -> Key_State_Link {
 	m := make([]u8, len(manifest), allocator)
 	copy(m, manifest)
@@ -255,7 +271,7 @@ clone_link :: proc(manifest, sig: []u8, allocator: runtime.Allocator) -> Key_Sta
 	return Key_State_Link{manifest = m, sig = s}
 }
 
-@(private = "file")
+@(private)
 make_initial_state :: proc(compiled_key: [32]u8, allocator: runtime.Allocator) -> Key_State {
 	return Key_State {
 		base_key     = compiled_key,
@@ -274,11 +290,13 @@ make_initial_state :: proc(compiled_key: [32]u8, allocator: runtime.Allocator) -
 // If the file exists but cannot be read or parsed, fails closed (State_Error).
 // If the signed announcement chain fails verification or compiled_key is in
 // retired_keys, fails closed (Bad_Signature).
+@(private)
 load_key_state :: proc(
 	path: string,
 	compiled_key: [32]u8,
 	app_id: string,
 	allocator := context.allocator,
+	allow_key_recovery := false,
 ) -> (ks: Key_State, err: Error, detail: string) {
 	if len(path) == 0 {
 		return make_initial_state(compiled_key, allocator), .None, ""
@@ -486,16 +504,49 @@ load_key_state :: proc(
 		return {}, .Bad_Signature, "compiled-in signing key has been retired"
 	}
 
-	// Case 5: out-of-band recovery build with a fresh compiled-in key that is
-	// neither in the chain nor in retired_keys. Trust only compiled_key and
-	// retire the superseded chain's keys so they cannot return.
+	// Case 4b: compiled_key matches the currently staged next_key (a build
+	// compiled with K2 started before cutover). Treat as an early cutover:
+	// re-root at compiled_key, drop superseded pre-K2 links, and retire the
+	// previous active key.
+	if sim.has_next_key && sim.next_key == compiled_key {
+		out := make_initial_state(compiled_key, allocator)
+		out.needs_save = true
+		for rk in all_retired {
+			if rk != compiled_key {
+				add_unique_key(&out.retired_keys, rk)
+			}
+		}
+		if sim.active_key != compiled_key {
+			add_unique_key(&out.retired_keys, sim.active_key)
+		}
+		return out, .None, ""
+	}
+
+	// Case 5: compiled_key is unrelated to the verified on-disk chain (neither
+	// in the chain, nor the staged next_key, nor in retired_keys).
+	//
+	// By default (allow_key_recovery == false), trust only compiled_key in
+	// isolation without mutating the persisted state or retiring any keys.
+	if !allow_key_recovery {
+		iso := make_initial_state(compiled_key, allocator)
+		iso.isolated = true
+		return iso, .None, ""
+	}
+
+	// Explicit out-of-band recovery opt-in (Config.allow_key_recovery == true):
+	// trust only compiled_key and retire the superseded chain's keys so they
+	// cannot return. Never add compiled_key itself to retired_keys.
 	rec := make_initial_state(compiled_key, allocator)
 	rec.needs_save = true
 	for rk in all_retired {
-		add_unique_key(&rec.retired_keys, rk)
+		if rk != compiled_key {
+			add_unique_key(&rec.retired_keys, rk)
+		}
 	}
-	add_unique_key(&rec.retired_keys, sim.active_key)
-	if sim.has_next_key {
+	if sim.active_key != compiled_key {
+		add_unique_key(&rec.retired_keys, sim.active_key)
+	}
+	if sim.has_next_key && sim.next_key != compiled_key {
 		add_unique_key(&rec.retired_keys, sim.next_key)
 	}
 	return rec, .None, ""
@@ -553,7 +604,16 @@ write_key_state_unlocked :: proc(path: string, ks: Key_State) -> (ok: bool, err:
 	if _, serr, sdet := check_state_file_security(path); serr != .None {
 		return false, serr, sdet
 	}
+	if len(ks.retired_keys) > MAX_RETIRED_KEYS {
+		return false, .State_Error, "update key state exceeds maximum retired key count"
+	}
+	if len(ks.links) > MAX_KEY_STATE_LINKS {
+		return false, .State_Error, "update key state exceeds maximum link count"
+	}
 	body := serialize_key_state(ks, context.temp_allocator)
+	if len(body) == 0 || len(body) > MAX_KEY_STATE_BYTES {
+		return false, .State_Error, "update key state exceeds maximum size"
+	}
 	seq := sync.atomic_add(&tmp_file_seq, 1)
 	tmp_path := fmt.tprintf("%s.tmp.%d.%d", path, os.get_pid(), seq)
 	if !write_private_temp_file(tmp_path, transmute([]u8)body) {
@@ -568,6 +628,7 @@ write_key_state_unlocked :: proc(path: string, ks: Key_State) -> (ok: bool, err:
 
 // save_key_state atomically writes ks to path under the state lock with
 // private user permissions (mode 0600 on POSIX).
+@(private)
 save_key_state :: proc(path: string, ks: Key_State) -> (ok: bool, err: Error, detail: string) {
 	if len(path) == 0 {
 		return false, .State_Error, "cannot save update key state"
@@ -593,6 +654,7 @@ save_key_state :: proc(path: string, ks: Key_State) -> (ok: bool, err: Error, de
 // monotonically, and atomically writes the merged state if changed. This
 // prevents concurrent processes or threads from rolling back a cutover or
 // overwriting a newer staged key.
+@(private)
 commit_key_rotation :: proc(
 	path: string,
 	compiled_key: [32]u8,
@@ -600,6 +662,7 @@ commit_key_rotation :: proc(
 	manifest: []u8,
 	sig: []u8,
 	hdr: Manifest_Header,
+	allow_key_recovery := false,
 ) -> (err: Error, detail: string) {
 	if len(path) == 0 {
 		return .State_Error, "cannot determine update key state path"
@@ -617,13 +680,17 @@ commit_key_rotation :: proc(
 	}
 	defer release_state_lock(&lock)
 
-	disk_ks, kerr, kdet := load_key_state(path, compiled_key, app_id, context.temp_allocator)
+	disk_ks, kerr, kdet := load_key_state(path, compiled_key, app_id, context.temp_allocator, allow_key_recovery)
 	if kerr != .None {
 		return kerr, kdet
 	}
 	used_next, sig_ok := verify_with_keys(disk_ks, manifest, sig)
 	if !sig_ok {
 		return .Bad_Signature, "the manifest signature does not match the current trusted public key"
+	}
+	if disk_ks.isolated {
+		// Unrelated compiled_key without allow_key_recovery: never mutate disk state.
+		return .None, ""
 	}
 	signing_key := used_next ? disk_ks.next_key : disk_ks.active_key
 	if hdr.has_next_key {
@@ -647,6 +714,7 @@ commit_key_rotation :: proc(
 // verify_with_keys checks the detached signature against active_key and, if
 // staged, next_key. Reports whether verification succeeded and whether
 // next_key was the key that verified it.
+@(private)
 verify_with_keys :: proc(ks: Key_State, message: []u8, signature_file: []u8) -> (used_next: bool, ok: bool) {
 	if !is_retired_key(ks, ks.active_key) && verify_signature(ks.active_key, message, signature_file) {
 		return false, true
@@ -672,6 +740,7 @@ verify_with_keys :: proc(ks: Key_State, message: []u8, signature_file: []u8) -> 
 //         "next_key": null (explicit cancel) is accepted ONLY if the manifest
 //         is strictly newer than ks.staged_stamp (monotonic staging). When
 //         accepted, the superseded link signed by active_key is replaced.
+@(private)
 apply_key_rotation :: proc(
 	ks: ^Key_State,
 	used_next: bool,

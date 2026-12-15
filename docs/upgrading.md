@@ -11,7 +11,7 @@ code and how to check the fix.
 Signed update manifests ([App updates](updates.md), #372) now support signed
 `"expires"` and `"issued"` RFC 3339 timestamps and an optional signed
 `"next_key"` field (64-hex public key to stage rotation, or `null` to cancel
-a staged key). Two enum values were appended to `update.Error`, five fields
+a staged key). Two enum values were appended to `update.Error`, six fields
 were appended to `update.Config`, and seven fields were appended to
 `update.Offer`:
 
@@ -25,11 +25,12 @@ update.Offer :: struct { version, notes, kind, url, size, sha256 }
 update.Error :: enum u8 { /* ..., */ Install_Failed, Cancelled, Manifest_Expired, State_Error }
 update.Config :: struct {
 	/* ..., */ fetch: Fetch_Proc, fetch_data: rawptr,
-	clock_tolerance: Maybe(time.Duration), // nil means DEFAULT_CLOCK_TOLERANCE (24 h); 0 is strict
-	allow_no_expiry: bool,                 // false refuses manifests without "expires"
-	state_dir:       string,               // "" means <user_data_dir>/<app_id>/update
-	now:             Now_Proc,             // nil means time.now()
-	now_data:        rawptr,
+	clock_tolerance:    Maybe(time.Duration), // nil means DEFAULT_CLOCK_TOLERANCE (24 h); 0 is strict
+	allow_no_expiry:    bool,                 // false refuses manifests without "expires"
+	state_dir:          string,               // "" means <user_data_dir>/<app_id>/update
+	now:                Now_Proc,             // nil means time.now()
+	now_data:           rawptr,
+	allow_key_recovery: bool,                 // false isolates unrelated compiled keys; true lets recovery builds retire prior chains
 }
 update.Offer :: struct {
 	version, notes, kind, url, size, sha256,

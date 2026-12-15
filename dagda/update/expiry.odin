@@ -159,3 +159,27 @@ check_expiry :: proc(
 	}
 	return .None, ""
 }
+
+// check_issued_future refuses a manifest whose signed "issued" timestamp is
+// more than tolerance ahead of now. Bounding "issued" during key-rotation
+// staging prevents a far-future timestamp (e.g. year 2099) from freezing
+// monotonic staging against later replacements or cancellations.
+check_issued_future :: proc(
+	issued: time.Time,
+	has_issued: bool,
+	now: time.Time,
+	tolerance: time.Duration,
+) -> (err: Error, detail: string) {
+	if !has_issued {
+		return .None, ""
+	}
+	if issued._nsec <= now._nsec {
+		return .None, ""
+	}
+	tol := tolerance > 0 ? u64(tolerance) : 0
+	ahead := u64(issued._nsec - now._nsec)
+	if ahead > tol {
+		return .Bad_Manifest, "manifest \"issued\" timestamp is in the future beyond clock_tolerance"
+	}
+	return .None, ""
+}

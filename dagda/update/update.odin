@@ -132,6 +132,13 @@ Config :: struct {
 	// Current UTC wall-clock time source; nil means time.now(). For tests.
 	now:                 Now_Proc,
 	now_data:            rawptr,
+	// Allow an unrelated compiled-in public_key (neither in the persisted
+	// rotation chain nor in retired_keys) to supersede and retire the
+	// persisted chain on disk. Leave false in normal and developer builds so a
+	// dev/test build with a different key trusts only itself without mutating
+	// update-keys.json or retiring production keys. Set true only on an
+	// intentional out-of-band recovery release replacing a compromised key.
+	allow_key_recovery:  bool,
 }
 
 DEFAULT_MAX_MANIFEST_BYTES :: 256 * 1024
@@ -606,7 +613,13 @@ run_check :: proc(u: ^Updater) {
 		return
 	}
 	state_path, has_state_path := key_state_path(u.config, context.temp_allocator)
-	ks, ks_err, ks_detail := load_key_state(has_state_path ? state_path : "", u.public_key, u.config.app_id, context.temp_allocator)
+	ks, ks_err, ks_detail := load_key_state(
+		has_state_path ? state_path : "",
+		u.public_key,
+		u.config.app_id,
+		context.temp_allocator,
+		u.config.allow_key_recovery,
+	)
 	if ks_err != .None {
 		finish(u, .Failed, ks_err, ks_detail)
 		return
@@ -632,29 +645,45 @@ run_check :: proc(u: ^Updater) {
 			return
 		}
 	}
+	now := current_time(u)
+	tol := effective_clock_tolerance(u)
 	exp_err, exp_detail := check_expiry(
 		hdr.expires,
 		hdr.has_expires,
-		current_time(u),
-		effective_clock_tolerance(u),
+		now,
+		tol,
 		u.config.allow_no_expiry,
 	)
 	if exp_err != .None {
 		finish(u, .Failed, exp_err, exp_detail)
 		return
 	}
+	if hdr.has_next_key || hdr.cancel_next_key {
+		if iss_err, iss_detail := check_issued_future(hdr.issued, hdr.has_issued, now, tol); iss_err != .None {
+			finish(u, .Failed, iss_err, iss_detail)
+			return
+		}
+	}
 	offer_ver, o_ok := parse_version(hdr.version)
 	cur_ver, c_ok := parse_version(u.config.current_version)
 	cmp := (o_ok && c_ok) ? compare_versions(offer_ver, cur_ver) : -1
 	// Apply key rotation after signature and expiry checks, BEFORE platform
 	// artifact matching, so a release missing this platform still delivers
-	// next_key / cancel / cutover.
-	if cmp >= 0 && (used_next || hdr.has_next_key || hdr.cancel_next_key || ks.needs_save) {
+	// next_key / cancel / cutover. Never mutate disk state when ks.isolated.
+	if !ks.isolated && cmp >= 0 && (used_next || hdr.has_next_key || hdr.cancel_next_key || ks.needs_save) {
 		if !has_state_path {
 			finish(u, .Failed, .State_Error, "cannot determine update key state path")
 			return
 		}
-		rot_err, rot_detail := commit_key_rotation(state_path, u.public_key, u.config.app_id, manifest, sig, hdr)
+		rot_err, rot_detail := commit_key_rotation(
+			state_path,
+			u.public_key,
+			u.config.app_id,
+			manifest,
+			sig,
+			hdr,
+			u.config.allow_key_recovery,
+		)
 		if rot_err != .None {
 			finish(u, .Failed, rot_err, rot_detail)
 			return

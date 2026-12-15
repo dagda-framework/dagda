@@ -313,6 +313,42 @@ class ExpiryAndRotationTests(Fixture):
             update.resolve_expires(max_age="90d", now=fixed_now)
         self.assertNotIn("warning:", buf.getvalue())
 
+    def test_issued_future_bound_in_publish_verify_and_cli(self):
+        from contextlib import redirect_stderr
+        fixed_now = datetime(2027, 6, 1, 12, 0, 0, tzinfo=timezone.utc)
+        frag = self.fragment()
+
+        # Far-future --issued (e.g. 2099) or > now + clock_tolerance is refused in publish.
+        for bad_issued in ("2099-01-01T00:00:00Z", "2027-06-02T12:00:01Z"):
+            out_bad = prepare_out(self.tmp / f"site-iss-{bad_issued[:4]}-{bad_issued[17:19]}")
+            with self.assertRaisesRegex(PackagingError, "future"):
+                quiet(update.publish, self.m.id, "1.1.0", [frag], out_bad, key_file=self.key_path,
+                      expires="2099-07-01T00:00:00Z", issued=bad_issued, now=fixed_now)
+
+        # Boundary: issued == now + 24h is accepted.
+        out_ok = prepare_out(self.tmp / "site-iss-ok")
+        quiet(update.publish, self.m.id, "1.1.0", [frag], out_ok, key_file=self.key_path,
+              expires="2027-07-01T00:00:00Z", issued="2027-06-02T12:00:00Z", now=fixed_now)
+        quiet(update.verify_dir, out_ok, self.public, now=fixed_now)
+
+        # verify_dir refuses a manifest whose issued is > now + clock_tolerance.
+        with self.assertRaisesRegex(PackagingError, "future"):
+            quiet(update.verify_dir, out_ok, self.public, now=fixed_now - timedelta(seconds=1))
+        with self.assertRaisesRegex(PackagingError, "future"):
+            quiet(update.verify_dir, out_ok, self.public, clock_tolerance=timedelta(0), now=fixed_now)
+
+        # CLI update-manifest refuses --issued in 2099 cleanly with exit 1.
+        site_cli = self.tmp / "cli-iss-2099"
+        err = io.StringIO()
+        with redirect_stdout(io.StringIO()), redirect_stderr(err):
+            self.assertEqual(cli.main([
+                "update-manifest", "--manifest", str(PACKAGE), "--version", "1.1.0",
+                "--fragment", str(frag), "--expires", "2099-07-01T00:00:00Z",
+                "--issued", "2099-01-01T00:00:00Z",
+                "--key-file", str(self.key_path), "--out", str(site_cli),
+            ]), 1)
+        self.assertIn("future", err.getvalue())
+
     def test_publish_default_expiry_max_age_explicit_and_legacy(self):
         fixed_now = datetime(2027, 6, 1, 12, 0, 0, tzinfo=timezone.utc)
         frag = self.fragment()

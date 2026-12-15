@@ -3,6 +3,7 @@
 #+build !freebsd
 #+build !openbsd
 #+build !netbsd
+#+build !windows
 package update
 
 import "core:os"

@@ -130,7 +130,10 @@ borrowed arrays.
 - `issued` is an optional RFC 3339 timestamp inside the signed payload
   written automatically by `update-manifest`. It provides monotonic
   ordering for staged `next_key` changes and cancellations (falling back
-  to `expires` when `issued` is omitted).
+  to `expires` when `issued` is omitted). Both `update-manifest` /
+  `update-verify` and the client during staging refuse `"issued"`
+  timestamps more than `clock_tolerance` in the future so a mis-dated
+  manifest cannot freeze staging.
 - `expires` is an RFC 3339 timestamp inside the signed payload (never in an
   HTTP header or sidecar file). Tampering with `expires` invalidates the
   signature.
@@ -219,9 +222,13 @@ app) to a new key `K2` without shipping a new app binary first (#372):
    - Windows: `%LOCALAPPDATA%\<app_id>\update\update-keys.json`
    - Override with `Config.state_dir` (tests must point `state_dir` at a
      temporary directory).
-   - On load, the app re-verifies the entire signed chain starting from its
-     compiled-in key, so bare-key tampering on disk cannot install an
-     attacker key without a valid private key signature.
+   - On load, the app re-verifies the entire signed chain from the file's
+     `base_key` and requires its compiled-in key to appear along that verified
+     chain (as `base_key`, a promoted key, or the currently staged `next_key`)
+     for the chain to be trusted. If the compiled-in key is in `retired_keys`,
+     it is refused with `Bad_Signature`; otherwise an unrelated key is isolated
+     to itself and does not trust the file's chain. Bare-key tampering on disk
+     cannot install an attacker key without a valid private key signature.
 3. **During the transition (monotonic staging and cancellation):** Apps
    trust **both** `K1` and `K2`.
    - Replaying an earlier unexpired `K1`-signed manifest with no `next_key`
@@ -248,12 +255,22 @@ app) to a new key `K2` without shipping a new app binary first (#372):
      Purge CDN caches (or wait for edge propagation) when cutting over.
 5. **Ship `K2` in the next build:** Build subsequent releases with
    `-define:DAGDA_UPDATE_PUBLIC_KEY=<K2>` so fresh installs start directly on
-   `K2`. When a binary compiled with `K2` loads a state file whose verified
-   chain passed through `K2`, it re-roots at `K2`, drops superseded pre-`K2`
-   manifest links to keep `update-keys.json` small, keeps any subsequent
-   staged key (e.g. `K3`), and **preserves `retired_keys`** (`[K1]`) so
-   running an older `K1`-compiled binary afterward still permanently refuses
-   `K1`.
+   `K2`.
+   - **After cutover:** When a binary compiled with `K2` loads a state file
+     whose verified chain passed through `K2`, it re-roots at `K2`, drops
+     superseded pre-`K2` manifest links to keep `update-keys.json` small, keeps
+     any subsequent staged key (e.g. `K3`), and **preserves `retired_keys`**
+     (`K1`) so running an older `K1`-compiled binary afterward still
+     permanently refuses `K1`.
+   - **Before cutover (early cutover):** Shipping a `K2`-compiled build while
+     `K2` is still only staged as `next_key` is also supported. When a
+     `K2`-compiled binary loads a state file where `K2` is the currently staged
+     `next_key`, it performs an **early cutover**: it re-roots at `K2`, drops
+     the superseded pre-`K2` staging link, and adds `K1` to `retired_keys`
+     (persisted on the next verified manifest check with
+     `version >= current_version`). From that point on it accepts `K2`-signed
+     manifests and refuses `K1`-signed ones, so ship a `K2`-compiled build only
+     when you are ready for those installs to trust `K2` exclusively.
 
 ### Threat model
 
@@ -298,28 +315,47 @@ app) to a new key `K2` without shipping a new app binary first (#372):
        to announce and cut over to a fresh key, knowing that any client
        reached by the attacker first is lost to the leaked key.
     2. For full recovery, ship an out-of-band release (website or app store)
-       compiled with a **fresh** `Config.public_key = K_recovery` (never
-       reuse a retired key). A binary whose compiled-in key is neither in the
-       verified chain nor in `retired_keys` discards the compromised chain,
-       retires its keys, and trusts only `K_recovery`.
+       compiled with a **fresh** `Config.public_key = K_recovery` (never reuse
+       a retired key) **and** `Config.allow_key_recovery = true`.
+       - By default (`Config.allow_key_recovery = false`), a binary whose
+         compiled-in key is unrelated to the persisted chain (not in the
+         chain, not the staged `next_key`, and not in `retired_keys`) gets
+         isolated trust for its own compiled-in key only and does **not**
+         mutate `update-keys.json` or retire any existing keys. This prevents a
+         developer or test build sharing the same `app_id` on a machine with
+         release state from retiring the production signing key.
+       - With `Config.allow_key_recovery = true`, a fresh unrelated
+         `K_recovery` supersedes the compromised chain on disk, trusts only
+         `K_recovery`, and retires the previous chain's keys (never retiring
+         `K_recovery` itself).
     3. On macOS, keep a real Developer ID signing identity; the installer
        checks `codesign --verify --deep --strict`, bundle identifier and
        version before swapping bundles.
-- **Persisted key state integrity, deletion, and recovery:**
-  - `update-keys.json` stores the signed manifest chain (re-verified from the
-    compiled-in key on every load) rather than bare keys, and is written
-    atomically under a lock with monotonic re-read-and-merge (so concurrent
-    processes cannot roll back a cutover).
+- **Persisted key state integrity, deletion, rollback, and recovery:**
+  - `update-keys.json` stores the signed manifest chain rather than bare keys:
+    on every load, the chain is re-verified from the file's `base_key`, and the
+    compiled-in key must appear in that verified chain (or match the staged
+    `next_key`) for the chain to be trusted. Writes enforce size and link
+    bounds before saving (`State_Error` rather than writing an unloadable file)
+    and happen atomically under a cross-process file lock (`fcntl(F_SETLKW)` on
+    POSIX, `LockFileEx`/`UnlockFileEx` on Windows; in-process mutex everywhere)
+    with monotonic re-read-and-merge, so concurrent processes on macOS, Linux,
+    and Windows cannot roll back a cutover.
   - On POSIX, the updater refuses `update-keys.json` or its parent directory
-    if it is a symlink, not owned by the current user (`euid`), writable by
-    group or others, or inside an unreadable parent directory (`State_Error`),
-    never silently falling back to the compiled-in key.
-  - **Deleting `update-keys.json`:** If someone with write access to the
-    user's profile deletes `update-keys.json` altogether, the app cannot
-    distinguish deletion from a fresh install and reverts to its compiled-in
-    `Config.public_key`. Shipping updated binaries compiled with the rotated
-    key (`K2`) bounds this to old binaries; local-user compromise of the
-    profile already permits modifying the installed app directly.
+    if it is a symlink (`lstat`), not owned by the current user (`euid`),
+    writable by group or others, or inside an unreadable parent directory
+    (`State_Error`), never silently falling back to the compiled-in key. On
+    Windows, symlink/reparse-point state files, directories, and lock files are
+    likewise refused with `State_Error`.
+  - **Deleting or restoring an older copy of `update-keys.json`:** If someone
+    with write access to the user's profile deletes `update-keys.json` — or
+    restores any older copy/backup of `update-keys.json` (which is equivalent
+    to deleting it) — the app has no external state to detect the rollback and
+    reverts to its compiled-in `Config.public_key` (or the older persisted
+    state) until it sees a newer signed manifest. Shipping updated binaries
+    compiled with the rotated key (`K2`) bounds this to old binaries;
+    local-user compromise of the profile already permits modifying the
+    installed app directly.
   - **Recovering from a corrupted or permission-rejected state file:** When
     an update check fails with `State_Error` (or `Bad_Signature` citing the
     saved key state), first check ownership and permissions on the state
@@ -415,7 +451,8 @@ python3 "$DAGDA/scripts/dagda-package.py" update-verify --dir release-1.1.0 --pu
 `--next-key <64 hex>` during a key rotation or `--cancel-next-key` to write
 `"next_key": null`. It refuses fragments for another app id or version,
 refuses an artifact that changed after its fragment was written, refuses
-`--next-key` equal to the signing key, refuses past or out-of-range expiry
+`--next-key` equal to the signing key, refuses `--issued` more than clock
+tolerance in the future, refuses past or out-of-range expiry
 (year > 2260), warns when lifetime exceeds 90 days, signs, and checks the
 signature against `--public-key`. `update-verify` checks the signature
 (accepting `--next-key` during a transition), `"issued"` and `"expires"`
