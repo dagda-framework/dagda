@@ -109,6 +109,7 @@ cached_image_free :: proc(item: ^Cached_Image) {
 		delete(item.mips, a)
 	} else {
 		delete(item.pixels)
+		delete(item.mips)
 	}
 	if item.svg != nil {
 		image_svg_free(item.svg)
@@ -121,6 +122,7 @@ destroy_image_cache :: proc(h: ^Host) {
 	for &item in h.image_cache { cached_image_free(&item) }
 	delete(h.image_cache)
 	h.image_async.anim_count = 0
+	h.image_async.svg_count = 0
 }
 
 prune_image_cache :: proc(h: ^Host) {
@@ -130,6 +132,9 @@ prune_image_cache :: proc(h: ^Host) {
 		}
 		if h.image_cache[i].anim != nil && h.image_async.anim_count > 0 {
 			h.image_async.anim_count -= 1
+		}
+		if h.image_cache[i].svg != nil && h.image_async.svg_count > 0 {
+			h.image_async.svg_count -= 1
 		}
 		cached_image_free(&h.image_cache[i])
 		unordered_remove(&h.image_cache, i)
@@ -150,8 +155,11 @@ upload_rgba :: proc(r: ^sdl.Renderer, w, h: int, pixels: []u8) -> ^sdl.Texture {
 	return tex
 }
 
-load_image :: proc(r: ^sdl.Renderer, src: Image_Source) -> Cached_Image {
+load_image :: proc(r: ^sdl.Renderer, src: Image_Source, max_pixels: i64 = 0) -> Cached_Image {
 	scale := image_effective_scale(src.scale)
+	if !image_source_header_within_budget(src, max_pixels) {
+		return {}
+	}
 	if src.format == .RGBA {
 		tex := upload_rgba(r, src.width, src.height, src.bytes)
 		return {id = src.id, texture = tex, width = src.width, height = src.height, scale = scale}
@@ -162,7 +170,7 @@ load_image :: proc(r: ^sdl.Renderer, src: Image_Source) -> Cached_Image {
 	// A failed PNG decode may still own a partial image.
 	defer image.destroy(img)
 	if err != nil || img == nil { return {} }
-	if img.channels != 4 { return {} }
+	if img.channels != 4 || !image_dims_within_budget(img.width, img.height, max_pixels) { return {} }
 	pixels := img.pixels[:]
 	if img.depth == 16 {
 		rgba, ok := image.to_rgba16(img)
@@ -184,7 +192,10 @@ load_image :: proc(r: ^sdl.Renderer, src: Image_Source) -> Cached_Image {
 // image_source_pixels returns an owned RGBA8 copy of src's pixels, decoded
 // again from the source bytes. Used lazily for Tile/Nine_Slice fills only.
 @(private = "package")
-image_source_pixels :: proc(src: Image_Source) -> (pixels: []u8, width, height: int, ok: bool) {
+image_source_pixels :: proc(src: Image_Source, max_pixels: i64 = 0) -> (pixels: []u8, width, height: int, ok: bool) {
+	if !image_source_header_within_budget(src, max_pixels) {
+		return nil, 0, 0, false
+	}
 	if src.format == .RGBA {
 		if src.width <= 0 || src.height <= 0 || len(src.bytes) != 4*src.width*src.height { return nil, 0, 0, false }
 		buf, err := make([]u8, len(src.bytes))
@@ -196,7 +207,9 @@ image_source_pixels :: proc(src: Image_Source) -> (pixels: []u8, width, height: 
 	if image.which_bytes(src.bytes) != want { return nil, 0, 0, false }
 	img, err := image.load_from_bytes(src.bytes, {.alpha_add_if_missing})
 	defer image.destroy(img)
-	if err != nil || img == nil || img.channels != 4 { return nil, 0, 0, false }
+	if err != nil || img == nil || img.channels != 4 || !image_dims_within_budget(img.width, img.height, max_pixels) {
+		return nil, 0, 0, false
+	}
 	if img.depth == 16 {
 		rgba, rok := image.to_rgba16(img)
 		if !rok { return nil, 0, 0, false }
@@ -245,7 +258,7 @@ ensure_image_pixels :: proc(h: ^Host, id: u64) -> (Cached_Image, bool) {
 	}
 	for src in h.app.images {
 		if len(src.bytes) == 0 || src.id != id { continue }
-		pixels, w, height, ok := image_source_pixels(src)
+		pixels, w, height, ok := image_source_pixels(src, image_max_pixels(h))
 		if !ok { return {}, false }
 		if w != entry.width || height != entry.height || len(pixels) != w*height*4 {
 			delete(pixels)
@@ -274,7 +287,7 @@ cached_image :: proc(h: ^Host, id: u64) -> Cached_Image {
 			// #343: smooth, asynchronous or bounded (image_async.odin).
 			return image_load_processed(h, src)
 		}
-		item := load_image(h.renderer, src)
+		item := load_image(h.renderer, src, image_max_pixels(h))
 		if item.texture == nil { return {} }
 		item.last_use = h.image_async.draw_tick
 		item.bytes = i64(item.width) * i64(item.height) * 4

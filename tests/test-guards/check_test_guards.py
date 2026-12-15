@@ -70,6 +70,11 @@ def main() -> int:
             dst = tree / rel.decode()
             dst.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(src, dst)
+        imgdec_src = ROOT / ".tools" / "imgdec"
+        if imgdec_src.is_dir():
+            imgdec_dst = tree / ".tools" / "imgdec"
+            imgdec_dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copytree(imgdec_src, imgdec_dst)
         for pkg, name in PROBES.items():
             probe = tree / pkg / "zz_guard_probe_test.odin"
             body = f"package {name}\n\nguard_probe_{name} :: proc() {{ x: int = \"guard probe\"; _ = x }}\n"

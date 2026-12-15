@@ -5,6 +5,10 @@ import "dagda:dagda"
 
 // Deterministic synthetic assets for examples/image-formats (#344), so the
 // example compiles and runs with zero external binary files.
+//
+// The three animated assets (WebP, GIF, APNG) each use 4 frames (100 ms per
+// frame, 400 ms cycle) exercising partial sub-frames, transparency / alpha
+// blending, and frame disposal modes (background/2 and previous/3).
 
 // Real 16x16 lossy VP8 WebP encoded with cwebp (warm orange, ~220, 90, 40).
 LOSSY_VP8_WEBP := [72]u8{
@@ -93,29 +97,40 @@ synth_still_webp :: proc(w, h: int, c: dagda.Color) -> []u8 {
 	return out[:]
 }
 
-synth_anim_webp :: proc(w, h: int, colors: []dagda.Color, delay_ms: u32) -> []u8 {
+Webp_Anim_Spec :: struct {
+	x, y, w, h: int,
+	color:      dagda.Color,
+	delay_ms:   u32,
+	dispose_bg: bool,
+	no_blend:   bool,
+}
+
+synth_anim_webp_frames :: proc(cw, ch: int, frames: []Webp_Anim_Spec) -> []u8 {
 	out := make([dynamic]u8, 0, 256)
 	append(&out, 'R', 'I', 'F', 'F', 0, 0, 0, 0, 'W', 'E', 'B', 'P')
 	vp8x := [10]u8{
 		0x12, 0, 0, 0,
-		u8(w - 1), u8((w - 1) >> 8), u8((w - 1) >> 16),
-		u8(h - 1), u8((h - 1) >> 8), u8((h - 1) >> 16),
+		u8(cw - 1), u8((cw - 1) >> 8), u8((cw - 1) >> 16),
+		u8(ch - 1), u8((ch - 1) >> 8), u8((ch - 1) >> 16),
 	}
 	riff_chunk(&out, "VP8X", vp8x[:])
 	anim := [6]u8{0, 0, 0, 0, 0, 0} // infinite loop
 	riff_chunk(&out, "ANIM", anim[:])
-	for c in colors {
-		vp8l := make_vp8l_solid(w, h, c)
+	for f in frames {
+		vp8l := make_vp8l_solid(f.w, f.h, f.color)
 		defer delete(vp8l)
 		anmf := make([dynamic]u8, 0, 24 + len(vp8l))
 		defer delete(anmf)
-		fw, fh := u32(w - 1), u32(h - 1)
+		hx, hy := u32(f.x / 2), u32(f.y / 2)
+		fw, fh := u32(f.w - 1), u32(f.h - 1)
+		flags: u8 = (f.dispose_bg ? 0x01 : 0) | (f.no_blend ? 0x02 : 0)
 		append(&anmf,
-			0, 0, 0, 0, 0, 0,
+			u8(hx), u8(hx >> 8), u8(hx >> 16),
+			u8(hy), u8(hy >> 8), u8(hy >> 16),
 			u8(fw), u8(fw >> 8), u8(fw >> 16),
 			u8(fh), u8(fh >> 8), u8(fh >> 16),
-			u8(delay_ms), u8(delay_ms >> 8), u8(delay_ms >> 16),
-			0x02, // overwrite (no_blend)
+			u8(f.delay_ms), u8(f.delay_ms >> 8), u8(f.delay_ms >> 16),
+			flags,
 		)
 		riff_chunk(&anmf, "VP8L", vp8l)
 		riff_chunk(&out, "ANMF", anmf[:])
@@ -125,29 +140,44 @@ synth_anim_webp :: proc(w, h: int, colors: []dagda.Color, delay_ms: u32) -> []u8
 	return out[:]
 }
 
-synth_anim_gif :: proc(w, h: int, palette: [4][3]u8, indices: []u8, delay_cs: u16) -> []u8 {
-	out := make([dynamic]u8, 0, 256)
+Gif_Anim_Spec :: struct {
+	x, y, w, h: int,
+	left_idx:   u8,
+	right_idx:  u8,
+	delay_cs:   u16,
+	dispose:    u8,
+	has_trans:  bool,
+	trans_idx:  u8,
+}
+
+synth_anim_gif_frames :: proc(cw, ch: int, palette: [4][3]u8, frames: []Gif_Anim_Spec) -> []u8 {
+	out := make([dynamic]u8, 0, 512)
 	append(&out, 'G', 'I', 'F', '8', '9', 'a')
-	append(&out, u8(w), u8(w >> 8), u8(h), u8(h >> 8), 0x91, 0x00, 0x00)
+	// GCT 4 entries, bg_index = 0 (proves browser-matching transparent disposal 2).
+	append(&out, u8(cw), u8(cw >> 8), u8(ch), u8(ch >> 8), 0x91, 0x00, 0x00)
 	for c in palette { append(&out, c[0], c[1], c[2]) }
 	// NETSCAPE2.0 infinite loop.
 	append(&out, 0x21, 0xFF, 0x0B)
-	for ch in "NETSCAPE2.0" { append(&out, u8(ch)) }
+	for ch_b in "NETSCAPE2.0" { append(&out, u8(ch_b)) }
 	append(&out, 0x03, 0x01, 0x00, 0x00, 0x00)
 
-	for idx in indices {
-		append(&out, 0x21, 0xF9, 0x04, 0x04, u8(delay_cs), u8(delay_cs >> 8), 0x00, 0x00)
-		append(&out, 0x2C, 0, 0, 0, 0, u8(w), u8(w >> 8), u8(h), u8(h >> 8), 0x00, 0x02)
-		bw := Bit_Writer{buf = make([dynamic]u8, 0, 64)}
+	for f in frames {
+		eflags: u8 = ((f.dispose & 0x07) << 2) | (f.has_trans ? 0x01 : 0x00)
+		append(&out, 0x21, 0xF9, 0x04, eflags, u8(f.delay_cs), u8(f.delay_cs >> 8), f.trans_idx, 0x00)
+		append(&out, 0x2C, u8(f.x), u8(f.x >> 8), u8(f.y), u8(f.y >> 8), u8(f.w), u8(f.w >> 8), u8(f.h), u8(f.h >> 8), 0x00, 0x02)
+		bw := Bit_Writer{buf = make([dynamic]u8, 0, 128)}
 		defer delete(bw.buf)
 		bw_put(&bw, 4, 3)
 		since := 0
-		for _ in 0 ..< w * h {
-			bw_put(&bw, u64(idx & 3), 3)
-			since += 1
-			if since == 2 {
-				bw_put(&bw, 4, 3)
-				since = 0
+		for _ in 0 ..< f.h {
+			for x in 0 ..< f.w {
+				idx := x < f.w / 2 ? f.left_idx : f.right_idx
+				bw_put(&bw, u64(idx & 3), 3)
+				since += 1
+				if since == 2 {
+					bw_put(&bw, 4, 3)
+					since = 0
+				}
 			}
 		}
 		bw_put(&bw, 5, 3)
@@ -194,8 +224,17 @@ zlib_store_rgba :: proc(w, h: int, c: dagda.Color) -> []u8 {
 	return out[:]
 }
 
-synth_apng :: proc(w, h: int, colors: []dagda.Color, delay_num, delay_den: u16) -> []u8 {
-	out := make([dynamic]u8, 0, 512)
+Apng_Anim_Spec :: struct {
+	x, y, w, h: int,
+	color:      dagda.Color,
+	delay_num:  u16,
+	delay_den:  u16,
+	dispose_op: u8,
+	blend_op:   u8,
+}
+
+synth_apng_frames :: proc(cw, ch: int, frames: []Apng_Anim_Spec) -> []u8 {
+	out := make([dynamic]u8, 0, 1024)
 	append(&out, 0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A)
 	put_be32 :: proc(dst: []u8, v: u32) {
 		dst[0], dst[1], dst[2], dst[3] = u8(v >> 24), u8(v >> 16), u8(v >> 8), u8(v)
@@ -211,27 +250,31 @@ synth_apng :: proc(w, h: int, colors: []dagda.Color, delay_num, delay_den: u16) 
 		put_be32(out[base + 8 + len(payload) : base + 12 + len(payload)], crc)
 	}
 	ihdr: [13]u8
-	put_be32(ihdr[0:4], u32(w))
-	put_be32(ihdr[4:8], u32(h))
+	put_be32(ihdr[0:4], u32(cw))
+	put_be32(ihdr[4:8], u32(ch))
 	ihdr[8], ihdr[9] = 8, 6
 	put_chunk(&out, {'I', 'H', 'D', 'R'}, ihdr[:])
 
 	actl: [8]u8
-	put_be32(actl[0:4], u32(len(colors)))
+	put_be32(actl[0:4], u32(len(frames)))
 	put_be32(actl[4:8], 0) // infinite loop
 	put_chunk(&out, {'a', 'c', 'T', 'L'}, actl[:])
 
 	seq: u32 = 0
-	for c, i in colors {
+	for f, i in frames {
 		fctl: [26]u8
 		put_be32(fctl[0:4], seq); seq += 1
-		put_be32(fctl[4:8], u32(w))
-		put_be32(fctl[8:12], u32(h))
-		fctl[20], fctl[21] = u8(delay_num >> 8), u8(delay_num)
-		fctl[22], fctl[23] = u8(delay_den >> 8), u8(delay_den)
+		put_be32(fctl[4:8], u32(f.w))
+		put_be32(fctl[8:12], u32(f.h))
+		put_be32(fctl[12:16], u32(f.x))
+		put_be32(fctl[16:20], u32(f.y))
+		fctl[20], fctl[21] = u8(f.delay_num >> 8), u8(f.delay_num)
+		fctl[22], fctl[23] = u8(f.delay_den >> 8), u8(f.delay_den)
+		fctl[24] = f.dispose_op
+		fctl[25] = f.blend_op
 		put_chunk(&out, {'f', 'c', 'T', 'L'}, fctl[:])
 
-		z := zlib_store_rgba(w, h, c)
+		z := zlib_store_rgba(f.w, f.h, f.color)
 		defer delete(z)
 		if i == 0 {
 			put_chunk(&out, {'I', 'D', 'A', 'T'}, z)

@@ -7,17 +7,12 @@ import "core:slice"
 // WebP decoding, still and animated (#344).
 //
 // Still images (VP8, VP8L, VP8X+ALPH) decode directly through the vendored
-// simplewebp.h decoder. Animated WebP containers (VP8X with animation flag +
-// ANIM + ANMF chunks per RFC 9649) are demuxed here: each ANMF frame's
-// sub-chunks (optional ALPH + VP8/VP8L) are wrapped into a minimal RIFF WEBP
-// buffer, decoded by simplewebp, and composited onto the RGBA8 canvas with
-// the frame's blend and disposal rules.
-
-@(private = "file")
-WEBP_MAX_DIM :: 16384
-
-@(private = "file")
-WEBP_MAX_PIXELS :: i64(16384) * i64(16384)
+// simplewebp.h decoder after checking header dimensions against the shared
+// pixel budget. Animated WebP containers (VP8X with animation flag + ANIM +
+// ANMF chunks per RFC 9649) are pre-scanned for frame count, dimensions, and
+// working-set + mip byte budgets before allocating the canvas, then each ANMF
+// frame's sub-chunks (optional ALPH + VP8/VP8L) are wrapped into a minimal
+// RIFF WEBP buffer, decoded by simplewebp, and composited onto the RGBA8 canvas.
 
 @(private = "file")
 webp_u16_le :: proc(b: []u8) -> u16 {
@@ -60,21 +55,26 @@ webp_is_header :: proc(bytes: []u8) -> bool {
 	return len(bytes) >= 12 && webp_fourcc(bytes[0:4], "RIFF") && webp_fourcc(bytes[8:12], "WEBP")
 }
 
-// webp_decode_still_rgba decodes a single-image WebP buffer to a heap-allocated
-// straight-alpha RGBA8 slice. Safe to call on any thread.
+// webp_decode_still_rgba decodes a single-image WebP buffer to a straight-alpha
+// RGBA8 slice allocated from allocator. Safe to call on any thread.
 @(private = "file")
-webp_decode_still_rgba :: proc(bytes: []u8, allocator: runtime.Allocator) -> (pixels: []u8, w, h: int, ok: bool) {
+webp_decode_still_rgba :: proc(
+	bytes: []u8,
+	max_pixels: i64,
+	allocator: runtime.Allocator,
+) -> (pixels: []u8, w, h: int, ok: bool) {
 	if !webp_is_header(bytes) {
 		return nil, 0, 0, false
 	}
+	eff_cap := image_effective_max_pixels(max_pixels)
 	cw, ch: c.int
-	raw := dagda_webp_decode(raw_data(bytes), c.size_t(len(bytes)), &cw, &ch)
+	raw := dagda_webp_decode(raw_data(bytes), c.size_t(len(bytes)), c.size_t(eff_cap), &cw, &ch)
 	if raw == nil {
 		return nil, 0, 0, false
 	}
 	defer dagda_imgdec_free(raw)
 	w, h = int(cw), int(ch)
-	if w <= 0 || h <= 0 || w > WEBP_MAX_DIM || h > WEBP_MAX_DIM || i64(w) * i64(h) > WEBP_MAX_PIXELS {
+	if !image_dims_within_budget(w, h, eff_cap) {
 		return nil, 0, 0, false
 	}
 	n := w * h * 4
@@ -92,6 +92,7 @@ webp_decode_still_rgba :: proc(bytes: []u8, allocator: runtime.Allocator) -> (pi
 webp_decode_anmf_subimage :: proc(
 	sub: []u8,
 	frame_w, frame_h: int,
+	max_pixels: i64,
 	allocator: runtime.Allocator,
 ) -> (pixels: []u8, ok: bool) {
 	alph_start, alph_len := -1, 0
@@ -146,7 +147,7 @@ webp_decode_anmf_subimage :: proc(
 	}
 	copy(buf[off : off + img_len], sub[img_start : img_start + img_len])
 
-	px, dw, dh, dok := webp_decode_still_rgba(buf, allocator)
+	px, dw, dh, dok := webp_decode_still_rgba(buf, max_pixels, allocator)
 	if !dok {
 		return nil, false
 	}
@@ -233,14 +234,23 @@ image_clear_rect :: proc(canvas: []u8, cw, ch, rx, ry, rw, rh: int) {
 	}
 }
 
-// image_decode_webp decodes a still or animated WebP into Decoded_Image (on the
-// heap allocator). Safe to run on any worker thread.
+// image_decode_webp decodes a still or animated WebP into Decoded_Image using
+// allocator. Safe to run on any worker thread when allocator is thread-safe.
 @(private = "package")
-image_decode_webp :: proc(bytes: []u8, scale: f32) -> (d: Decoded_Image, ok: bool) {
+image_decode_webp :: proc(
+	bytes: []u8,
+	scale: f32,
+	max_pixels: i64 = 0,
+	smooth: bool = false,
+	max_w: int = 0,
+	max_h: int = 0,
+	allocator := context.allocator,
+) -> (d: Decoded_Image, ok: bool) {
 	if !webp_is_header(bytes) {
 		return {}, false
 	}
-	a := runtime.heap_allocator()
+	a := allocator
+	eff_cap := image_effective_max_pixels(max_pixels)
 	riff_size := int(webp_u32_le(bytes[4:8]))
 	limit := min(len(bytes), 8 + riff_size)
 	if limit < 12 {
@@ -263,28 +273,73 @@ image_decode_webp :: proc(bytes: []u8, scale: f32) -> (d: Decoded_Image, ok: boo
 	}
 
 	if !is_anim {
-		px, w, h, pok := webp_decode_still_rgba(bytes, a)
+		px, w, h, pok := webp_decode_still_rgba(bytes, eff_cap, a)
 		if !pok {
 			return {}, false
 		}
 		return Decoded_Image{
-			pixels = px, width = w, height = h, scale = scale, mip_levels = 1,
+			pixels = px, width = w, height = h, scale = scale, mip_levels = 1, allocator = a,
 		}, true
 	}
 
-	if canvas_w <= 0 || canvas_h <= 0 || canvas_w > WEBP_MAX_DIM || canvas_h > WEBP_MAX_DIM ||
-	   i64(canvas_w) * i64(canvas_h) > WEBP_MAX_PIXELS {
+	if !image_dims_within_budget(canvas_w, canvas_h, eff_cap) {
 		return {}, false
 	}
 
-	canvas_bytes := canvas_w * canvas_h * 4
-	canvas, cerr := make([]u8, canvas_bytes, a)
+	// Pre-scan all ANMF chunks BEFORE allocating canvas or decoding frames.
+	canvas_bytes := i64(canvas_w) * i64(canvas_h) * 4
+	nw, nh := image_bounded_size(canvas_w, canvas_h, max_w, max_h)
+	mip_per_frame := smooth ? image_mip_bytes(nw, nh) : 0
+	nframes := 0
+	max_sub_bytes: i64 = 0
+	scan_pos := 12
+	for scan_pos + 8 <= limit {
+		tag := bytes[scan_pos : scan_pos + 4]
+		sz := int(webp_u32_le(bytes[scan_pos + 4 : scan_pos + 8]))
+		if sz < 0 || scan_pos + 8 + sz > limit {
+			break
+		}
+		payload := bytes[scan_pos + 8 : scan_pos + 8 + sz]
+		if webp_fourcc(tag, "ANMF") && len(payload) >= 16 {
+			nframes += 1
+			if nframes > IMAGE_ANIM_MAX_FRAMES {
+				return {}, false
+			}
+			fw := int(webp_u24_le(payload[6:9])) + 1
+			fh := int(webp_u24_le(payload[9:12])) + 1
+			if !image_dims_within_budget(fw, fh, eff_cap) {
+				return {}, false
+			}
+			sub_b := i64(fw) * i64(fh) * 4
+			if sub_b > max_sub_bytes {
+				max_sub_bytes = sub_b
+			}
+			// Check working-set + output + mip budget early.
+			if i64(nframes) > IMAGE_ANIM_MAX_DECODE_BYTES / max(canvas_bytes + mip_per_frame, 1) {
+				return {}, false
+			}
+			est := i64(nframes) * (canvas_bytes + mip_per_frame) + canvas_bytes + max_sub_bytes
+			if est > IMAGE_ANIM_MAX_DECODE_BYTES {
+				return {}, false
+			}
+		}
+		padded := sz + (sz & 1)
+		if scan_pos + 8 + padded > limit {
+			break
+		}
+		scan_pos += 8 + padded
+	}
+	if nframes == 0 {
+		return {}, false
+	}
+
+	canvas, cerr := make([]u8, int(canvas_bytes), a)
 	if cerr != nil {
 		return {}, false
 	}
 	defer delete(canvas, a)
 
-	frames := make([dynamic]Image_Anim_Frame, 0, 4, a)
+	frames := make([dynamic]Image_Anim_Frame, 0, min(nframes, 64), a)
 	free_frames :: proc(frames: ^[dynamic]Image_Anim_Frame, a: runtime.Allocator) {
 		for &f in frames {
 			delete(f.pixels, a)
@@ -294,7 +349,6 @@ image_decode_webp :: proc(bytes: []u8, scale: f32) -> (d: Decoded_Image, ok: boo
 	}
 
 	loop_count: u32 = 0
-	total_frame_bytes: i64 = 0
 	pos := 12
 	for pos + 8 <= limit {
 		tag := bytes[pos : pos + 4]
@@ -306,10 +360,6 @@ image_decode_webp :: proc(bytes: []u8, scale: f32) -> (d: Decoded_Image, ok: boo
 		if webp_fourcc(tag, "ANIM") && len(payload) >= 6 {
 			loop_count = u32(webp_u16_le(payload[4:6]))
 		} else if webp_fourcc(tag, "ANMF") && len(payload) >= 16 {
-			if len(frames) >= IMAGE_ANIM_MAX_FRAMES || total_frame_bytes + i64(canvas_bytes) > IMAGE_ANIM_MAX_DECODE_BYTES {
-				free_frames(&frames, a)
-				return {}, false
-			}
 			fx := int(webp_u24_le(payload[0:3])) * 2
 			fy := int(webp_u24_le(payload[3:6])) * 2
 			fw := int(webp_u24_le(payload[6:9])) + 1
@@ -319,11 +369,7 @@ image_decode_webp :: proc(bytes: []u8, scale: f32) -> (d: Decoded_Image, ok: boo
 			dispose_bg := (fflags & 0x01) != 0
 			blend_over := (fflags & 0x02) == 0
 
-			if fw <= 0 || fh <= 0 || fw > WEBP_MAX_DIM || fh > WEBP_MAX_DIM {
-				free_frames(&frames, a)
-				return {}, false
-			}
-			sub_px, sok := webp_decode_anmf_subimage(payload[16:], fw, fh, a)
+			sub_px, sok := webp_decode_anmf_subimage(payload[16:], fw, fh, eff_cap, a)
 			if !sok {
 				free_frames(&frames, a)
 				return {}, false
@@ -331,7 +377,7 @@ image_decode_webp :: proc(bytes: []u8, scale: f32) -> (d: Decoded_Image, ok: boo
 			image_composite_rect(canvas, canvas_w, canvas_h, sub_px, fx, fy, fw, fh, blend_over)
 			delete(sub_px, a)
 
-			snap, serr := make([]u8, canvas_bytes, a)
+			snap, serr := make([]u8, int(canvas_bytes), a)
 			if serr != nil {
 				free_frames(&frames, a)
 				return {}, false
@@ -350,7 +396,6 @@ image_decode_webp :: proc(bytes: []u8, scale: f32) -> (d: Decoded_Image, ok: boo
 				free_frames(&frames, a)
 				return {}, false
 			}
-			total_frame_bytes += i64(canvas_bytes)
 
 			if dispose_bg {
 				image_clear_rect(canvas, canvas_w, canvas_h, fx, fy, fw, fh)
@@ -371,7 +416,7 @@ image_decode_webp :: proc(bytes: []u8, scale: f32) -> (d: Decoded_Image, ok: boo
 		px := frames[0].pixels
 		delete(frames)
 		return Decoded_Image{
-			pixels = px, width = canvas_w, height = canvas_h, scale = scale, mip_levels = 1,
+			pixels = px, width = canvas_w, height = canvas_h, scale = scale, mip_levels = 1, allocator = a,
 		}, true
 	}
 
@@ -383,5 +428,6 @@ image_decode_webp :: proc(bytes: []u8, scale: f32) -> (d: Decoded_Image, ok: boo
 		mip_levels = 1,
 		frames     = frames[:],
 		loop_count = loop_count,
+		allocator  = a,
 	}, true
 }

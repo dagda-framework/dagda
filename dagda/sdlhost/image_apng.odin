@@ -9,11 +9,10 @@ import "core:math"
 // Animated PNG (APNG) decoding (#344), built on Odin's core:image/png.
 //
 // Parses acTL, fcTL and fdAT chunks per the W3C PNG 3rd Edition / APNG spec.
-// Each frame's sub-image (IDAT for frame 0 when preceded by fcTL, or fdAT with
-// its 4-byte sequence number stripped) is wrapped into a minimal standard PNG
-// with the frame's IHDR dimensions and the file's shared PLTE/tRNS chunks,
-// decoded via core:image/png, and composited onto the canvas according to
-// dispose_op (NONE, BACKGROUND, PREVIOUS) and blend_op (SOURCE, OVER).
+// Animation is opt-in via Image_Source.format = .APNG (static .PNG sources
+// stay on the untouched static PNG loader). Checks header dimensions against
+// the shared pixel budget and accounts for frames, canvas, prev_canvas,
+// sub-decode buffers and smooth mips before allocating.
 
 @(private = "file")
 PNG_SIG := [8]u8{0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A}
@@ -68,7 +67,7 @@ apng_tag_eq :: proc(b: []u8, tag: string) -> bool {
 
 // png_has_actl reports whether bytes is a PNG with an acTL chunk declaring
 // more than one animation frame. Per the APNG spec, acTL must appear before
-// the first IDAT chunk, so static PNGs stop scanning after 1-2 headers.
+// the first IDAT chunk.
 @(private = "package")
 png_has_actl :: proc(bytes: []u8) -> bool {
 	if !apng_is_png(bytes) {
@@ -219,24 +218,42 @@ apng_fctl_delay_ms :: proc(num, den: u16) -> u32 {
 	}
 	d := den == 0 ? u32(100) : u32(den)
 	ms := math.round(f64(num) * 1000.0 / f64(d))
-	return max(u32(1), u32(ms))
+	if !(ms > 0) {
+		return image_anim_normalize_delay(0)
+	}
+	return image_anim_normalize_delay(u32(min(ms, f64(max(u32)))))
 }
 
 // image_decode_apng decodes an APNG (or static PNG passed with format = .APNG)
-// into Decoded_Image on the heap allocator. Safe to run on any worker thread.
+// into Decoded_Image using allocator. Safe to run on any worker thread when
+// allocator is thread-safe.
 @(private = "package")
-image_decode_apng :: proc(bytes: []u8, scale: f32) -> (d: Decoded_Image, ok: bool) {
+image_decode_apng :: proc(
+	bytes: []u8,
+	scale: f32,
+	max_pixels: i64 = 0,
+	smooth: bool = false,
+	max_w: int = 0,
+	max_h: int = 0,
+	allocator := context.allocator,
+) -> (d: Decoded_Image, ok: bool) {
 	if !apng_is_png(bytes) {
 		return {}, false
 	}
-	a := runtime.heap_allocator()
+	eff_cap := image_effective_max_pixels(max_pixels)
+	hdr_w, hdr_h, hdr_ok := png_header_dimensions(bytes)
+	if !hdr_ok || !image_dims_within_budget(hdr_w, hdr_h, eff_cap) {
+		return {}, false
+	}
+
+	a := allocator
 	context.allocator = a
 
 	// If there is no multi-frame acTL, decode as a regular static PNG.
 	if !png_has_actl(bytes) {
 		img, err := image.load_from_bytes(bytes, {.alpha_add_if_missing})
 		defer image.destroy(img)
-		if err != nil || img == nil || img.channels != 4 {
+		if err != nil || img == nil || img.channels != 4 || !image_dims_within_budget(img.width, img.height, eff_cap) {
 			return {}, false
 		}
 		if img.depth == 16 {
@@ -253,7 +270,7 @@ image_decode_apng :: proc(bytes: []u8, scale: f32) -> (d: Decoded_Image, ok: boo
 					out[4 * i + ch] = u8(px[ch] >> 8)
 				}
 			}
-			return Decoded_Image{pixels = out, width = img.width, height = img.height, scale = scale, mip_levels = 1}, true
+			return Decoded_Image{pixels = out, width = img.width, height = img.height, scale = scale, mip_levels = 1, allocator = a}, true
 		}
 		if img.depth != 8 {
 			return {}, false
@@ -263,7 +280,7 @@ image_decode_apng :: proc(bytes: []u8, scale: f32) -> (d: Decoded_Image, ok: boo
 			return {}, false
 		}
 		copy(out, img.pixels[:])
-		return Decoded_Image{pixels = out, width = img.width, height = img.height, scale = scale, mip_levels = 1}, true
+		return Decoded_Image{pixels = out, width = img.width, height = img.height, scale = scale, mip_levels = 1, allocator = a}, true
 	}
 
 	// Parse IHDR, acTL, PLTE, tRNS, fcTL, IDAT, fdAT in order.
@@ -290,6 +307,8 @@ image_decode_apng :: proc(bytes: []u8, scale: f32) -> (d: Decoded_Image, ok: boo
 	seen_idat := false
 	expected_seq: u32 = 0
 	has_fctl_before_idat := false
+	need_prev := false
+	max_sub_bytes: i64 = 0
 
 	pos := 8
 	for pos + 12 <= len(bytes) {
@@ -307,6 +326,9 @@ image_decode_apng :: proc(bytes: []u8, scale: f32) -> (d: Decoded_Image, ok: boo
 			}
 			canvas_w = int(apng_u32_be(payload[0:4]))
 			canvas_h = int(apng_u32_be(payload[4:8]))
+			if !image_dims_within_budget(canvas_w, canvas_h, eff_cap) {
+				return {}, false
+			}
 			copy(ihdr_tail[:], payload[8:13])
 			has_ihdr = true
 		} else if apng_tag_eq(tag, "acTL") {
@@ -315,6 +337,9 @@ image_decode_apng :: proc(bytes: []u8, scale: f32) -> (d: Decoded_Image, ok: boo
 			}
 			num_frames = apng_u32_be(payload[0:4])
 			num_plays = apng_u32_be(payload[4:8])
+			if num_frames == 0 || num_frames > u32(IMAGE_ANIM_MAX_FRAMES) {
+				return {}, false
+			}
 		} else if apng_tag_eq(tag, "PLTE") {
 			plte = payload
 		} else if apng_tag_eq(tag, "tRNS") {
@@ -338,6 +363,14 @@ image_decode_apng :: proc(bytes: []u8, scale: f32) -> (d: Decoded_Image, ok: boo
 			if fw <= 0 || fh <= 0 || fx < 0 || fy < 0 || fx + fw > canvas_w || fy + fh > canvas_h {
 				return {}, false
 			}
+			dispose_op := payload[24]
+			if len(raw_frames) > 0 && dispose_op == APNG_DISPOSE_PREVIOUS {
+				need_prev = true
+			}
+			sub_b := i64(fw) * i64(fh) * 4
+			if sub_b > max_sub_bytes {
+				max_sub_bytes = sub_b
+			}
 			rf := Apng_Raw_Frame{
 				fctl = {
 					w          = fw,
@@ -346,7 +379,7 @@ image_decode_apng :: proc(bytes: []u8, scale: f32) -> (d: Decoded_Image, ok: boo
 					y          = fy,
 					delay_num  = apng_u16_be(payload[20:22]),
 					delay_den  = apng_u16_be(payload[22:24]),
-					dispose_op = payload[24],
+					dispose_op = dispose_op,
 					blend_op   = payload[25],
 				},
 				idats = make([dynamic][]u8, 0, 2, a),
@@ -382,23 +415,38 @@ image_decode_apng :: proc(bytes: []u8, scale: f32) -> (d: Decoded_Image, ok: boo
 		}
 	}
 
-	if !has_ihdr || canvas_w <= 0 || canvas_h <= 0 || canvas_w > 16384 || canvas_h > 16384 ||
+	if !has_ihdr || !image_dims_within_budget(canvas_w, canvas_h, eff_cap) ||
 	   len(raw_frames) == 0 || num_frames == 0 {
 		return {}, false
 	}
-	canvas_bytes := canvas_w * canvas_h * 4
-	if i64(canvas_bytes) * i64(len(raw_frames)) > IMAGE_ANIM_MAX_DECODE_BYTES {
+
+	// Include output frames, smooth mips, canvas, optional prev_canvas, and
+	// sub-decode buffers (core:image/png + copied subframe) in the byte cap
+	// BEFORE allocating the canvas.
+	canvas_bytes := i64(canvas_w) * i64(canvas_h) * 4
+	nw, nh := image_bounded_size(canvas_w, canvas_h, max_w, max_h)
+	mip_per_frame := smooth ? image_mip_bytes(nw, nh) : 0
+	per_frame := canvas_bytes + mip_per_frame
+	if i64(len(raw_frames)) > IMAGE_ANIM_MAX_DECODE_BYTES / max(per_frame, 1) {
+		return {}, false
+	}
+	working_bytes := canvas_bytes + (need_prev ? canvas_bytes : 0) + 2 * max_sub_bytes
+	if i64(len(raw_frames)) * per_frame + working_bytes > IMAGE_ANIM_MAX_DECODE_BYTES {
 		return {}, false
 	}
 
-	canvas, cerr := make([]u8, canvas_bytes, a)
+	canvas, cerr := make([]u8, int(canvas_bytes), a)
 	if cerr != nil {
 		return {}, false
 	}
 	defer delete(canvas, a)
-	prev_canvas, perr := make([]u8, canvas_bytes, a)
-	if perr != nil {
-		return {}, false
+	prev_canvas: []u8
+	if need_prev {
+		perr: runtime.Allocator_Error
+		prev_canvas, perr = make([]u8, int(canvas_bytes), a)
+		if perr != nil {
+			return {}, false
+		}
 	}
 	defer delete(prev_canvas, a)
 
@@ -426,14 +474,14 @@ image_decode_apng :: proc(bytes: []u8, scale: f32) -> (d: Decoded_Image, ok: boo
 		if idx == 0 && dispose == APNG_DISPOSE_PREVIOUS {
 			dispose = APNG_DISPOSE_BACKGROUND
 		}
-		if dispose == APNG_DISPOSE_PREVIOUS {
+		if dispose == APNG_DISPOSE_PREVIOUS && len(prev_canvas) == len(canvas) {
 			copy(prev_canvas, canvas)
 		}
 		blend_over := rf.fctl.blend_op == APNG_BLEND_OVER
 		image_composite_rect(canvas, canvas_w, canvas_h, sub_px, rf.fctl.x, rf.fctl.y, rf.fctl.w, rf.fctl.h, blend_over)
 		delete(sub_px, a)
 
-		snap, serr := make([]u8, canvas_bytes, a)
+		snap, serr := make([]u8, int(canvas_bytes), a)
 		if serr != nil {
 			free_frames(&frames, a)
 			return {}, false
@@ -457,7 +505,9 @@ image_decode_apng :: proc(bytes: []u8, scale: f32) -> (d: Decoded_Image, ok: boo
 		case APNG_DISPOSE_BACKGROUND:
 			image_clear_rect(canvas, canvas_w, canvas_h, rf.fctl.x, rf.fctl.y, rf.fctl.w, rf.fctl.h)
 		case APNG_DISPOSE_PREVIOUS:
-			copy(canvas, prev_canvas)
+			if len(prev_canvas) == len(canvas) {
+				copy(canvas, prev_canvas)
+			}
 		}
 	}
 
@@ -465,7 +515,7 @@ image_decode_apng :: proc(bytes: []u8, scale: f32) -> (d: Decoded_Image, ok: boo
 		px := frames[0].pixels
 		delete(frames)
 		return Decoded_Image{
-			pixels = px, width = canvas_w, height = canvas_h, scale = scale, mip_levels = 1,
+			pixels = px, width = canvas_w, height = canvas_h, scale = scale, mip_levels = 1, allocator = a,
 		}, true
 	}
 
@@ -477,5 +527,6 @@ image_decode_apng :: proc(bytes: []u8, scale: f32) -> (d: Decoded_Image, ok: boo
 		mip_levels = 1,
 		frames     = frames[:],
 		loop_count = num_plays,
+		allocator  = a,
 	}, true
 }

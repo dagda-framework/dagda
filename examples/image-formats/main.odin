@@ -98,17 +98,34 @@ main :: proc() {
 
 	s := new(State)
 
-	// Synthesize assets in every format.
+	// Synthesize assets in every format. Animated WebP, GIF, and APNG each use
+	// 4 frames (100 ms per frame) covering partial sub-frames, disposal modes,
+	// and transparency / alpha blending.
 	s.webp_lossless = synth_still_webp(16, 16, {48, 176, 112, 180})
-	webp_anim_cols := [3]dagda.Color{{210, 44, 52, 255}, {44, 188, 92, 255}, {44, 96, 224, 255}}
-	s.webp_anim = synth_anim_webp(16, 16, webp_anim_cols[:], 100)
+	webp_frames := [4]Webp_Anim_Spec{
+		{x = 0, y = 0, w = 16, h = 16, color = {210, 44, 52, 255}, delay_ms = 100, dispose_bg = false, no_blend = true},
+		{x = 8, y = 8, w = 8, h = 8, color = {44, 188, 92, 180}, delay_ms = 100, dispose_bg = true, no_blend = false},
+		{x = 0, y = 0, w = 8, h = 8, color = {44, 96, 224, 255}, delay_ms = 100, dispose_bg = true, no_blend = true},
+		{x = 0, y = 8, w = 8, h = 8, color = {232, 180, 36, 180}, delay_ms = 100, dispose_bg = false, no_blend = false},
+	}
+	s.webp_anim = synth_anim_webp_frames(16, 16, webp_frames[:])
 
-	gif_pal := [4][3]u8{{232, 168, 36}, {32, 176, 176}, {152, 68, 212}, {0, 0, 0}}
-	gif_idx := [3]u8{0, 1, 2}
-	s.gif_anim = synth_anim_gif(16, 16, gif_pal, gif_idx[:], 10) // 100 ms per frame
+	gif_pal := [4][3]u8{{232, 168, 36}, {32, 176, 176}, {152, 68, 212}, {220, 76, 128}}
+	gif_frames := [4]Gif_Anim_Spec{
+		{x = 0, y = 0, w = 16, h = 16, left_idx = 0, right_idx = 0, delay_cs = 10, dispose = 1, has_trans = false},
+		{x = 8, y = 8, w = 8, h = 8, left_idx = 1, right_idx = 1, delay_cs = 10, dispose = 2, has_trans = false},
+		{x = 0, y = 0, w = 8, h = 8, left_idx = 3, right_idx = 2, delay_cs = 10, dispose = 3, has_trans = true, trans_idx = 3},
+		{x = 0, y = 8, w = 8, h = 8, left_idx = 3, right_idx = 3, delay_cs = 10, dispose = 1, has_trans = false},
+	}
+	s.gif_anim = synth_anim_gif_frames(16, 16, gif_pal, gif_frames[:])
 
-	apng_cols := [3]dagda.Color{{236, 92, 68, 255}, {124, 200, 48, 255}, {56, 164, 236, 255}}
-	s.apng_anim = synth_apng(16, 16, apng_cols[:], 1, 10) // 100 ms per frame
+	apng_frames := [4]Apng_Anim_Spec{
+		{x = 0, y = 0, w = 16, h = 16, color = {236, 92, 68, 255}, delay_num = 1, delay_den = 10, dispose_op = 0, blend_op = 0},
+		{x = 8, y = 0, w = 8, h = 8, color = {124, 200, 48, 255}, delay_num = 1, delay_den = 10, dispose_op = 2, blend_op = 0},
+		{x = 0, y = 8, w = 8, h = 8, color = {56, 164, 236, 180}, delay_num = 1, delay_den = 10, dispose_op = 1, blend_op = 1},
+		{x = 8, y = 8, w = 8, h = 8, color = {92, 84, 212, 255}, delay_num = 1, delay_den = 10, dispose_op = 0, blend_op = 0},
+	}
+	s.apng_anim = synth_apng_frames(16, 16, apng_frames[:])
 
 	s.webp_async = synth_still_webp(32, 32, {84, 128, 210, 255})
 

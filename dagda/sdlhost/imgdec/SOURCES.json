@@ -27,7 +27,14 @@
         {
           "path": "dagda/sdlhost/imgdec/stb_image.h",
           "url": "https://raw.githubusercontent.com/nothings/stb/1da9ade1e66195252114f5da497f244704a6c58d/stb_image.h",
-          "sha256": "dfc2aadda6295f67f677587773f25e5bf8c8ad427ed0db7c518525c91e72e020"
+          "upstream_sha256": "dfc2aadda6295f67f677587773f25e5bf8c8ad427ed0db7c518525c91e72e020",
+          "sha256": "d2a19de02a0b2d7bce378398103a2ae5ac252ee0a1f98adcb94e261d10947fdb",
+          "patches": [
+            {
+              "location": "stbi__gif_load_next",
+              "reason": "Match browser GIF disposal 2 and initial canvas: always clear to transparent RGBA(0,0,0,0) rather than opaque global background palette colour when no transparent index is set (#344)"
+            }
+          ]
         }
       ]
     },
@@ -47,7 +54,18 @@
         {
           "path": "dagda/sdlhost/imgdec/nanosvgrast.h",
           "url": "https://raw.githubusercontent.com/memononen/nanosvg/239e102ec2c691f2902e20ace2ed36ee4a35cfe6/src/nanosvgrast.h",
-          "sha256": "79a9c5f4db19debf9f3a648a1589e96d92854f245a5cb4f3d823f263785234d8"
+          "upstream_sha256": "79a9c5f4db19debf9f3a648a1589e96d92854f245a5cb4f3d823f263785234d8",
+          "sha256": "9c9918e8d1bf8a2dfdf7925fdd7fbe1170fb94bbab1a18a2b39f9b547940630b",
+          "patches": [
+            {
+              "location": "nsvg__curveDivs",
+              "reason": "Guard non-finite/extreme stroke widths where acosf(r/(r+tol)) rounds to 0 and (int)ceilf(inf) is UB, bounding cap/join curve divisions to <= 64 (#344)"
+            },
+            {
+              "location": "nsvg__flattenShapeStroke",
+              "reason": "Guard zero/non-finite stroke-dasharray totals and bound dash subdivisions per path to <= 4096 to prevent CPU/memory DoS on hostile tiny dash arrays (#344)"
+            }
+          ]
         }
       ]
     }

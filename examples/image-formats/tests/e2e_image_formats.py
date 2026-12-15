@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """End-to-end acceptance test for WebP, animated GIF, APNG and SVG icons (#344).
 
-1. Verifies vendored decoder SHA-256 digests and license files.
+1. Verifies vendored decoder SHA-256 digests, patch provenance, and license files.
 2. Captures examples/image-formats at 1x (640x360) and 2x (1280x720) on the
    software renderer and verifies every format's pixels:
    - lossy VP8 WebP, lossless VP8L WebP with alpha, animated WebP, animated
@@ -11,8 +11,10 @@
 3. Compares software captures against GPU (Metal on macOS, OpenGL on Linux) for
    exact 0-diff pixel parity in every image region at 1x and 2x.
 4. Drives the real host with `--clock driven` across fixed timestamps (0, 100,
-   200, 300 ms), asserting exact animated frame colours for WebP, GIF and APNG,
-   and byte-identical full-window PNGs across two independent runs.
+   200, 300, 400 ms), asserting exact per-quadrant pixels for WebP, GIF and
+   APNG covering partial frames, alpha blending, transparency, background/2
+   disposal (transparent), and previous/3 disposal, plus byte-identical
+   full-window PNGs across two independent runs.
 5. Verifies offscreen animation pausing and resume through `format.toggle_offscreen`.
 6. Verifies `--reduced-motion` holds frame 0 across driven clock advances.
 """
@@ -34,9 +36,22 @@ CANVAS_W, CANVAS_H = 640, 360
 BG = (236, 238, 242)
 CARD_BG = (222, 226, 234)
 WEBP_LOSSY = (220, 90, 40)
-WEBP_ANIM = [(210, 44, 52), (44, 188, 92), (44, 96, 224)]
-GIF_ANIM = [(232, 168, 36), (32, 176, 176), (152, 68, 212)]
-APNG_ANIM = [(236, 92, 68), (124, 200, 48), (56, 164, 236)]
+
+WEBP_RED = (210, 44, 52)
+WEBP_GREEN = (44, 188, 92)
+WEBP_BLUE = (44, 96, 224)
+WEBP_GOLD = (232, 180, 36)
+
+GIF_AMBER = (232, 168, 36)
+GIF_TEAL = (32, 176, 176)
+GIF_PURPLE = (152, 68, 212)
+GIF_ROSE = (220, 76, 128)
+
+APNG_CORAL = (236, 92, 68)
+APNG_LIME = (124, 200, 48)
+APNG_SKY = (56, 164, 236)
+APNG_INDIGO = (92, 84, 212)
+
 SVG_BLUE = (28, 108, 224)
 SVG_RED = (216, 48, 64)
 SVG_GREEN = (32, 168, 88)
@@ -55,6 +70,10 @@ IMAGE_RECTS = {
     "format.svg_surface": (264, 176, 64, 64),
     "format.webp_async": (352, 176, 64, 64),
 }
+
+
+def blend_over(src, alpha, dst):
+    return tuple(round((s * alpha + d * (255 - alpha)) / 255) for s, d in zip(src, dst))
 
 
 def read_png_rgb(path: Path):
@@ -133,6 +152,11 @@ def rect_center(rect):
     return x + w / 2, y + h / 2
 
 
+def rect_frac(rect, fx, fy):
+    x, y, w, h = rect
+    return x + w * fx, y + h * fy
+
+
 def check_initial_frame(f: Frame, tree: dict):
     tag = f"{f.s}x"
     # Lossy VP8 WebP (~orange)
@@ -140,12 +164,12 @@ def check_initial_frame(f: Frame, tree: dict):
     assert close(c_lossy, WEBP_LOSSY, 14), f"{tag} webp_lossy: {c_lossy}"
     # Lossless VP8L WebP with alpha=180 blended over BG
     c_lossless = f.pt(*rect_center(IMAGE_RECTS["format.webp_lossless"]))
-    exp_ll = tuple(round((c * 180 + bg * 75) / 255) for c, bg in zip((48, 176, 112), BG))
+    exp_ll = blend_over((48, 176, 112), 180, BG)
     assert close(c_lossless, exp_ll, 2), f"{tag} webp_lossless: {c_lossless} vs {exp_ll}"
     # Animated formats at t = 0 show frame 0.
-    assert f.pt(*rect_center(IMAGE_RECTS["format.webp_anim"])) == WEBP_ANIM[0]
-    assert f.pt(*rect_center(IMAGE_RECTS["format.gif_anim"])) == GIF_ANIM[0]
-    assert f.pt(*rect_center(IMAGE_RECTS["format.apng_anim"])) == APNG_ANIM[0]
+    assert f.pt(*rect_center(IMAGE_RECTS["format.webp_anim"])) == WEBP_RED
+    assert f.pt(*rect_center(IMAGE_RECTS["format.gif_anim"])) == GIF_AMBER
+    assert f.pt(*rect_center(IMAGE_RECTS["format.apng_anim"])) == APNG_CORAL
     # Multi-colour SVG: centre is yellow star, outside circle corner is BG.
     assert close(f.pt(*rect_center(IMAGE_RECTS["format.svg_color"])), SVG_STAR, 2)
     assert f.pt(17, 177) == BG
@@ -159,6 +183,77 @@ def check_initial_frame(f: Frame, tree: dict):
     assert f.pt(*rect_center(IMAGE_RECTS["format.webp_async"])) == WEBP_ASYNC
     status = next(e for e in tree["elements"] if e["role"] == "format.status")
     assert status["text"] == "ready 32x32", status
+
+
+def check_anim_frame(f: Frame, idx: int, label: str):
+    w = IMAGE_RECTS["format.webp_anim"]
+    g = IMAGE_RECTS["format.gif_anim"]
+    a = IMAGE_RECTS["format.apng_anim"]
+
+    # WebP: partial frames, BLEND_OVER alpha compositing, dispose_bg -> transparent (BG).
+    w_tl = f.pt(*rect_frac(w, 0.25, 0.25))
+    w_tr = f.pt(*rect_frac(w, 0.75, 0.25))
+    w_bl = f.pt(*rect_frac(w, 0.25, 0.75))
+    w_br = f.pt(*rect_frac(w, 0.75, 0.75))
+    if idx == 0:
+        assert (w_tl, w_tr, w_bl, w_br) == (WEBP_RED, WEBP_RED, WEBP_RED, WEBP_RED), f"{label} webp f0"
+    elif idx == 1:
+        exp_br = blend_over(WEBP_GREEN, 180, WEBP_RED)
+        assert (w_tl, w_tr, w_bl) == (WEBP_RED, WEBP_RED, WEBP_RED), f"{label} webp f1 bg"
+        assert close(w_br, exp_br, 2), f"{label} webp f1 br: {w_br} vs {exp_br}"
+    elif idx == 2:
+        assert w_tl == WEBP_BLUE, f"{label} webp f2 tl: {w_tl}"
+        assert (w_tr, w_bl) == (WEBP_RED, WEBP_RED), f"{label} webp f2 tr/bl"
+        assert w_br == BG, f"{label} webp f2 br (dispose_bg -> transparent): {w_br} vs {BG}"
+    elif idx == 3:
+        exp_bl = blend_over(WEBP_GOLD, 180, WEBP_RED)
+        assert w_tl == BG, f"{label} webp f3 tl (dispose_bg -> transparent): {w_tl}"
+        assert w_tr == WEBP_RED, f"{label} webp f3 tr: {w_tr}"
+        assert close(w_bl, exp_bl, 2), f"{label} webp f3 bl: {w_bl} vs {exp_bl}"
+        assert w_br == BG, f"{label} webp f3 br: {w_br}"
+
+    # GIF: partial frames, disposal 2 -> transparent without trans flag, transparent index, disposal 3 restore.
+    g_tl_l = f.pt(*rect_frac(g, 0.125, 0.25))
+    g_tl_r = f.pt(*rect_frac(g, 0.375, 0.25))
+    g_tr = f.pt(*rect_frac(g, 0.75, 0.25))
+    g_bl = f.pt(*rect_frac(g, 0.25, 0.75))
+    g_br = f.pt(*rect_frac(g, 0.75, 0.75))
+    if idx == 0:
+        assert (g_tl_l, g_tl_r, g_tr, g_bl, g_br) == (GIF_AMBER,) * 5, f"{label} gif f0"
+    elif idx == 1:
+        assert (g_tl_l, g_tl_r, g_tr, g_bl) == (GIF_AMBER,) * 4, f"{label} gif f1 bg"
+        assert g_br == GIF_TEAL, f"{label} gif f1 br: {g_br}"
+    elif idx == 2:
+        assert g_tl_l == GIF_AMBER, f"{label} gif f2 transparent left preserved amber: {g_tl_l}"
+        assert g_tl_r == GIF_PURPLE, f"{label} gif f2 opaque right purple: {g_tl_r}"
+        assert (g_tr, g_bl) == (GIF_AMBER, GIF_AMBER), f"{label} gif f2 tr/bl"
+        assert g_br == BG, f"{label} gif f2 disposal 2 cleared br to transparent (BG): {g_br} vs {BG}"
+    elif idx == 3:
+        assert g_tl_r == GIF_AMBER, f"{label} gif f3 disposal 3 restored tl_r to amber: {g_tl_r}"
+        assert g_tr == GIF_AMBER, f"{label} gif f3 tr: {g_tr}"
+        assert g_bl == GIF_ROSE, f"{label} gif f3 bl: {g_bl}"
+        assert g_br == BG, f"{label} gif f3 br stays transparent: {g_br}"
+
+    # APNG: partial frames, DISPOSE_PREVIOUS, BLEND_OVER alpha, DISPOSE_BACKGROUND -> transparent.
+    a_tl = f.pt(*rect_frac(a, 0.25, 0.25))
+    a_tr = f.pt(*rect_frac(a, 0.75, 0.25))
+    a_bl = f.pt(*rect_frac(a, 0.25, 0.75))
+    a_br = f.pt(*rect_frac(a, 0.75, 0.75))
+    if idx == 0:
+        assert (a_tl, a_tr, a_bl, a_br) == (APNG_CORAL,) * 4, f"{label} apng f0"
+    elif idx == 1:
+        assert (a_tl, a_bl, a_br) == (APNG_CORAL,) * 3, f"{label} apng f1 bg"
+        assert a_tr == APNG_LIME, f"{label} apng f1 tr: {a_tr}"
+    elif idx == 2:
+        exp_bl = blend_over(APNG_SKY, 180, APNG_CORAL)
+        assert a_tl == APNG_CORAL, f"{label} apng f2 tl"
+        assert a_tr == APNG_CORAL, f"{label} apng f2 DISPOSE_PREVIOUS restored tr to coral: {a_tr}"
+        assert close(a_bl, exp_bl, 2), f"{label} apng f2 BLEND_OVER bl: {a_bl} vs {exp_bl}"
+        assert a_br == APNG_CORAL, f"{label} apng f2 br"
+    elif idx == 3:
+        assert (a_tl, a_tr) == (APNG_CORAL, APNG_CORAL), f"{label} apng f3 tl/tr"
+        assert a_bl == BG, f"{label} apng f3 DISPOSE_BACKGROUND cleared bl to transparent (BG): {a_bl} vs {BG}"
+        assert a_br == APNG_INDIGO, f"{label} apng f3 br: {a_br}"
 
 
 def check_svg_2x_sharpness(f1: Frame, f2: Frame):
@@ -196,7 +291,7 @@ def client(client_bin: Path, sock: Path, *args) -> dict:
     return json.loads(out.stdout)
 
 
-def start_driven(app_bin: Path, client_bin: Path, sock: Path, reduced_motion: bool = False):
+def start_driven(app_bin: Path, client_bin: Path, sock: Path, tmp: Path, reduced_motion: bool = False):
     env = dict(
         os.environ,
         SDL_VIDEODRIVER="dummy",
@@ -213,15 +308,23 @@ def start_driven(app_bin: Path, client_bin: Path, sock: Path, reduced_motion: bo
             break
         time.sleep(0.05)
     assert sock.exists(), f"socket {sock} never appeared"
-    # Wait for async WebP decode to settle at t = 0 so captures are deterministic.
+    # Wait for async WebP decode and async SVG target-size rasters to settle at t = 0.
     deadline = time.time() + 15.0
+    probe = tmp / f"probe_{sock.stem}.png"
     while time.time() < deadline:
         st = client(client_bin, sock, "inspect", "format.status")
         if st["elements"][0]["text"] == "ready 32x32":
-            break
+            client(client_bin, sock, "capture", "--out", str(probe))
+            pf = Frame(probe, 1)
+            if (
+                pf.pt(*rect_center(IMAGE_RECTS["format.svg_tint_blue"])) == SVG_BLUE
+                and pf.pt(*rect_center(IMAGE_RECTS["format.svg_tint_red"])) == SVG_RED
+                and pf.pt(*rect_center(IMAGE_RECTS["format.svg_surface"])) == SVG_GREEN
+            ):
+                break
         time.sleep(0.02)
     else:
-        raise AssertionError("async WebP did not finish before deadline")
+        raise AssertionError("async WebP and SVG rasters did not settle before deadline")
     return proc
 
 
@@ -236,27 +339,25 @@ def stop_proc(proc):
 
 def run_driven_sequence(app_bin: Path, client_bin: Path, tmp: Path, tag: str):
     sock = tmp / f"driven_{tag}.sock"
-    proc = start_driven(app_bin, client_bin, sock, reduced_motion=False)
+    proc = start_driven(app_bin, client_bin, sock, tmp, reduced_motion=False)
     hashes = {}
     try:
-        for step, expected_idx in ((0, 0), (100, 1), (200, 2), (300, 0)):
+        for step, expected_idx in ((0, 0), (100, 1), (200, 2), (300, 3), (400, 0)):
             if step > 0:
                 client(client_bin, sock, "clock", "+100")
             png = tmp / f"{tag}_t{step}.png"
             client(client_bin, sock, "capture", "--out", str(png))
             f = Frame(png, 1)
-            assert f.pt(*rect_center(IMAGE_RECTS["format.webp_anim"])) == WEBP_ANIM[expected_idx], f"webp t={step}"
-            assert f.pt(*rect_center(IMAGE_RECTS["format.gif_anim"])) == GIF_ANIM[expected_idx], f"gif t={step}"
-            assert f.pt(*rect_center(IMAGE_RECTS["format.apng_anim"])) == APNG_ANIM[expected_idx], f"apng t={step}"
+            check_anim_frame(f, expected_idx, f"{tag} t={step}")
             hashes[step] = hashlib.sha256(png.read_bytes()).hexdigest()
 
         # Offscreen pause/resume test (only needed once).
         if tag == "run1":
-            # Currently at t=300 (frame 0). Advance +100 -> frame 1.
+            # Currently at t=400 (frame 0). Advance +100 -> frame 1.
             client(client_bin, sock, "clock", "+100")
             png_pre = tmp / "off_pre.png"
             client(client_bin, sock, "capture", "--out", str(png_pre))
-            assert Frame(png_pre, 1).pt(*rect_center(IMAGE_RECTS["format.gif_anim"])) == GIF_ANIM[1]
+            check_anim_frame(Frame(png_pre, 1), 1, "off_pre")
 
             # Move animated images offscreen, advance +500 ms, then bring back.
             client(client_bin, sock, "invoke", "12", "activate")
@@ -264,19 +365,13 @@ def run_driven_sequence(app_bin: Path, client_bin: Path, tmp: Path, tag: str):
             client(client_bin, sock, "invoke", "12", "activate")
             png_resumed = tmp / "off_resumed.png"
             client(client_bin, sock, "capture", "--out", str(png_resumed))
-            f_res = Frame(png_resumed, 1)
-            assert f_res.pt(*rect_center(IMAGE_RECTS["format.webp_anim"])) == WEBP_ANIM[1]
-            assert f_res.pt(*rect_center(IMAGE_RECTS["format.gif_anim"])) == GIF_ANIM[1]
-            assert f_res.pt(*rect_center(IMAGE_RECTS["format.apng_anim"])) == APNG_ANIM[1]
+            check_anim_frame(Frame(png_resumed, 1), 1, "off_resumed")
 
             # Advance +100 ms after returning onscreen -> advances to frame 2.
             client(client_bin, sock, "clock", "+100")
             png_next = tmp / "off_next.png"
             client(client_bin, sock, "capture", "--out", str(png_next))
-            f_next = Frame(png_next, 1)
-            assert f_next.pt(*rect_center(IMAGE_RECTS["format.webp_anim"])) == WEBP_ANIM[2]
-            assert f_next.pt(*rect_center(IMAGE_RECTS["format.gif_anim"])) == GIF_ANIM[2]
-            assert f_next.pt(*rect_center(IMAGE_RECTS["format.apng_anim"])) == APNG_ANIM[2]
+            check_anim_frame(Frame(png_next, 1), 2, "off_next")
     finally:
         stop_proc(proc)
     return hashes
@@ -284,7 +379,7 @@ def run_driven_sequence(app_bin: Path, client_bin: Path, tmp: Path, tag: str):
 
 def check_reduced_motion(app_bin: Path, client_bin: Path, tmp: Path):
     sock = tmp / "reduced_motion.sock"
-    proc = start_driven(app_bin, client_bin, sock, reduced_motion=True)
+    proc = start_driven(app_bin, client_bin, sock, tmp, reduced_motion=True)
     try:
         p0 = tmp / "rm_t0.png"
         p200 = tmp / "rm_t200.png"
@@ -292,10 +387,7 @@ def check_reduced_motion(app_bin: Path, client_bin: Path, tmp: Path):
         client(client_bin, sock, "clock", "+100")
         client(client_bin, sock, "clock", "+100")
         client(client_bin, sock, "capture", "--out", str(p200))
-        f200 = Frame(p200, 1)
-        assert f200.pt(*rect_center(IMAGE_RECTS["format.webp_anim"])) == WEBP_ANIM[0]
-        assert f200.pt(*rect_center(IMAGE_RECTS["format.gif_anim"])) == GIF_ANIM[0]
-        assert f200.pt(*rect_center(IMAGE_RECTS["format.apng_anim"])) == APNG_ANIM[0]
+        check_anim_frame(Frame(p200, 1), 0, "reduced_motion t=200")
         assert p0.read_bytes() == p200.read_bytes(), "reduced motion capture changed after clock +200"
     finally:
         stop_proc(proc)
@@ -356,7 +448,7 @@ def main():
             checked.append(f"{scale}x")
         parity = f"exact {gpu_name} parity at {' and '.join(checked)}" if checked else f"{gpu_name} unavailable"
 
-        # 3. Driven clock determinism (two independent runs byte-identical) + offscreen pause.
+        # 3. Driven clock determinism (two independent runs byte-identical) + partial frames / disposal / transparency + offscreen pause.
         h1 = run_driven_sequence(app_bin, client_bin, tmp, "run1")
         h2 = run_driven_sequence(app_bin, client_bin, tmp, "run2")
         assert h1 == h2, f"driven-clock captures differed across runs: {h1} vs {h2}"
@@ -366,8 +458,8 @@ def main():
 
         print(
             "e2e_image_formats: OK (WebP still/animated, GIF animated, APNG, SVG color/tinted/surface "
-            f"at 1x and 2x; {parity}; --clock driven byte-identical at 0/100/200/300 ms; "
-            "offscreen pause/resume; --reduced-motion first-frame lock)"
+            f"at 1x and 2x; {parity}; --clock driven byte-identical at 0/100/200/300/400 ms with "
+            "partial frames, disposal 2/3 & alpha transparency; offscreen pause/resume; --reduced-motion)"
         )
 
 

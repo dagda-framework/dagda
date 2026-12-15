@@ -970,6 +970,11 @@ App :: struct {
 	// secure, and driver inspect/tree, traces and dagda verify never expose
 	// the plain text. Refresh entries only from the host-thread builder.
 	masked_fields: []dagda.Masked_Field,
+	// Optional cap (#344) on decoded pixels (width * height) per image, checked
+	// from the image header before allocating pixel buffers across every format.
+	// Zero means IMAGE_DEFAULT_MAX_PIXELS (64 megapixels); negative removes the
+	// pixel cap (the 16384x16384 dimension limit still applies).
+	image_max_pixels: i64,
 }
 
 Run_Options :: struct {

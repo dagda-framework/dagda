@@ -6,10 +6,10 @@ import "core:slice"
 
 // GIF decoding, still and animated (#344).
 //
-// Uses the vendored stb_image.h GIF decoder (compiled with STBI_ONLY_GIF and
-// STBI_NO_FAILURE_STRINGS), which handles LZW, interlacing, global/local colour
-// tables, transparency, and all four GIF disposal modes. Loop count is read
-// from the NETSCAPE2.0 / ANIMEXTS1.0 application extension block.
+// Uses the vendored stb_image.h GIF decoder (compiled with STBI_ONLY_GIF,
+// STBI_MAX_DIMENSIONS=16384, and browser-matching transparent disposal 2),
+// guarded by dagda_gif_prescan in dagda_imgdec.c before stb allocates pixel
+// memory. Loop count is read from NETSCAPE2.0 / ANIMEXTS1.0.
 
 @(private = "file")
 gif_is_header :: proc(bytes: []u8) -> bool {
@@ -49,16 +49,34 @@ gif_parse_loop_count :: proc(bytes: []u8) -> u32 {
 	return 1
 }
 
-// image_decode_gif decodes a still or animated GIF into Decoded_Image on the
-// heap allocator. Safe to run on any worker thread.
+// image_decode_gif decodes a still or animated GIF into Decoded_Image using
+// allocator. Safe to run on any worker thread when allocator is thread-safe.
 @(private = "package")
-image_decode_gif :: proc(bytes: []u8, scale: f32) -> (d: Decoded_Image, ok: bool) {
+image_decode_gif :: proc(
+	bytes: []u8,
+	scale: f32,
+	max_pixels: i64 = 0,
+	smooth: bool = false,
+	max_w: int = 0,
+	max_h: int = 0,
+	allocator := context.allocator,
+) -> (d: Decoded_Image, ok: bool) {
 	if !gif_is_header(bytes) {
 		return {}, false
 	}
+	eff_cap := image_effective_max_pixels(max_pixels)
+	byte_cap := IMAGE_ANIM_MAX_DECODE_BYTES
+	if smooth && max_w <= 0 && max_h <= 0 {
+		// Reserve ~1/3 per frame for packed mip levels 1.. inside the byte cap.
+		byte_cap = (IMAGE_ANIM_MAX_DECODE_BYTES * 3) / 4
+	}
 	cw, ch, cframes: c.int
 	delays_ptr: [^]c.int
-	raw := dagda_gif_decode(raw_data(bytes), c.size_t(len(bytes)), &cw, &ch, &cframes, &delays_ptr)
+	raw := dagda_gif_decode(
+		raw_data(bytes), c.size_t(len(bytes)),
+		c.size_t(eff_cap), c.size_t(byte_cap),
+		&cw, &ch, &cframes, &delays_ptr,
+	)
 	if raw == nil {
 		return {}, false
 	}
@@ -70,25 +88,28 @@ image_decode_gif :: proc(bytes: []u8, scale: f32) -> (d: Decoded_Image, ok: bool
 	}
 
 	w, h, nframes := int(cw), int(ch), int(cframes)
-	if w <= 0 || h <= 0 || nframes <= 0 || nframes > IMAGE_ANIM_MAX_FRAMES {
+	if !image_dims_within_budget(w, h, eff_cap) || nframes <= 0 || nframes > IMAGE_ANIM_MAX_FRAMES {
 		return {}, false
 	}
-	frame_bytes := w * h * 4
-	if i64(frame_bytes) * i64(nframes) > IMAGE_ANIM_MAX_DECODE_BYTES {
+	frame_bytes := i64(w) * i64(h) * 4
+	nw, nh := image_bounded_size(w, h, max_w, max_h)
+	mip_per_frame := smooth ? image_mip_bytes(nw, nh) : 0
+	if nframes > 1 && (frame_bytes + mip_per_frame) * i64(nframes) > IMAGE_ANIM_MAX_DECODE_BYTES {
 		return {}, false
 	}
 
-	a := runtime.heap_allocator()
-	all_pixels := slice.from_ptr(raw, frame_bytes * nframes)
+	a := allocator
+	fb := int(frame_bytes)
+	all_pixels := slice.from_ptr(raw, fb * nframes)
 
 	if nframes == 1 {
-		px, err := make([]u8, frame_bytes, a)
+		px, err := make([]u8, fb, a)
 		if err != nil {
 			return {}, false
 		}
 		copy(px, all_pixels)
 		return Decoded_Image{
-			pixels = px, width = w, height = h, scale = scale, mip_levels = 1,
+			pixels = px, width = w, height = h, scale = scale, mip_levels = 1, allocator = a,
 		}, true
 	}
 
@@ -98,7 +119,7 @@ image_decode_gif :: proc(bytes: []u8, scale: f32) -> (d: Decoded_Image, ok: bool
 	}
 	delays := delays_ptr != nil ? slice.from_ptr(delays_ptr, nframes) : nil
 	for i in 0 ..< nframes {
-		px, perr := make([]u8, frame_bytes, a)
+		px, perr := make([]u8, fb, a)
 		if perr != nil {
 			for j in 0 ..< i {
 				delete(frames[j].pixels, a)
@@ -106,7 +127,7 @@ image_decode_gif :: proc(bytes: []u8, scale: f32) -> (d: Decoded_Image, ok: bool
 			delete(frames, a)
 			return {}, false
 		}
-		copy(px, all_pixels[i * frame_bytes : (i + 1) * frame_bytes])
+		copy(px, all_pixels[i * fb : (i + 1) * fb])
 		raw_delay := delays != nil && delays[i] > 0 ? u32(delays[i]) : 0
 		b255, a0 := image_alpha_flags(px)
 		frames[i] = {
@@ -126,5 +147,6 @@ image_decode_gif :: proc(bytes: []u8, scale: f32) -> (d: Decoded_Image, ok: bool
 		mip_levels = 1,
 		frames     = frames,
 		loop_count = gif_parse_loop_count(bytes),
+		allocator  = a,
 	}, true
 }

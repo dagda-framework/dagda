@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify SHA-256 digests and license files for vendored image decoders (#344)."""
+"""Verify SHA-256 digests, local patch records, and license files for vendored image decoders (#344)."""
 
 import hashlib
 import json
@@ -12,6 +12,7 @@ MANIFEST = Path(__file__).resolve().parent / "SOURCES.json"
 
 def main() -> int:
     data = json.loads(MANIFEST.read_text(encoding="utf-8"))
+    patched_files = 0
     for dec in data["decoders"]:
         lic = ROOT / dec["license_file"]
         if not lic.is_file():
@@ -26,7 +27,17 @@ def main() -> int:
             if got != f["sha256"]:
                 print(f"FAIL: {f['path']}: sha256 {got} != expected {f['sha256']}", file=sys.stderr)
                 return 1
-    print(f"ok: verified {len(data['decoders'])} vendored image decoders")
+            patches = f.get("patches")
+            if patches:
+                if not f.get("upstream_sha256"):
+                    print(f"FAIL: {f['path']}: patched file missing upstream_sha256", file=sys.stderr)
+                    return 1
+                for p in patches:
+                    if not p.get("location") or not p.get("reason"):
+                        print(f"FAIL: {f['path']}: patch entry must record location and reason", file=sys.stderr)
+                        return 1
+                patched_files += 1
+    print(f"ok: verified {len(data['decoders'])} vendored image decoders ({patched_files} patched with provenance)")
     return 0
 
 

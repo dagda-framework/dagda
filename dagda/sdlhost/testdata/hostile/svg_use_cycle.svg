@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="24" height="24">
+<defs><g id="a"><use xlink:href="#b"/></g><g id="b"><use xlink:href="#a"/></g>
+<linearGradient id="g1" xlink:href="#g2"/><linearGradient id="g2" xlink:href="#g1"/></defs>
+<use xlink:href="#a"/><image xlink:href="http://127.0.0.1:9/x.png" width="24" height="24"/>
+<image href="file:///etc/passwd" width="24" height="24"/>
+<rect width="24" height="24" fill="url(#g1)"/><circle cx="12" cy="12" r="6" fill="black"/></svg>

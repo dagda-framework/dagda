@@ -601,8 +601,19 @@ static void nsvg__straightJoin(NSVGrasterizer* r, NSVGpoint* left, NSVGpoint* ri
 
 static int nsvg__curveDivs(float r, float arc, float tol)
 {
-	float da = acosf(r / (r + tol)) * 2.0f;
-	int divs = (int)ceilf(arc / da);
+	/* Dagda patch (#344): guard extreme stroke widths / non-finite values and bound divisions. */
+	if (!(r > 0.0f) || !(tol > 0.0f) || !isfinite(r) || !isfinite(arc) || !isfinite(tol))
+		return 2;
+	float ratio = r / (r + tol);
+	if (!(ratio < 1.0f))
+		return 64;
+	float da = acosf(ratio) * 2.0f;
+	if (!(da > 1e-5f) || !isfinite(da))
+		return 64;
+	float fdivs = ceilf(arc / da);
+	if (!isfinite(fdivs) || fdivs > 64.0f)
+		return 64;
+	int divs = (int)fdivs;
 	if (divs < 2) divs = 2;
 	return divs;
 }
@@ -772,6 +783,19 @@ static void nsvg__flattenShapeStroke(NSVGrasterizer* r, NSVGshape* shape, float 
 			float totalDist = 0, dashLen, allDashLen, dashOffset;
 			NSVGpoint cur;
 
+			// Figure out dash offset.
+			allDashLen = 0;
+			for (j = 0; j < shape->strokeDashCount; j++)
+				allDashLen += shape->strokeDashArray[j];
+			if (shape->strokeDashCount & 1)
+				allDashLen *= 2.0f;
+			/* Dagda patch (#344): guard degenerate zero/non-finite dash arrays. */
+			if (!(allDashLen > 1e-5f) || !isfinite(allDashLen)) {
+				nsvg__prepareStroke(r, miterLimit, lineJoin);
+				nsvg__expandStroke(r, r->points, r->npoints, closed, lineJoin, lineCap, lineWidth);
+				continue;
+			}
+
 			if (closed)
 				nsvg__appendPathPoint(r, r->points[0]);
 
@@ -782,12 +806,6 @@ static void nsvg__flattenShapeStroke(NSVGrasterizer* r, NSVGshape* shape, float 
  			cur = r->points2[0];
 			nsvg__appendPathPoint(r, cur);
 
-			// Figure out dash offset.
-			allDashLen = 0;
-			for (j = 0; j < shape->strokeDashCount; j++)
-				allDashLen += shape->strokeDashArray[j];
-			if (shape->strokeDashCount & 1)
-				allDashLen *= 2.0f;
 			// Find location inside pattern
 			dashOffset = fmodf(shape->strokeDashOffset, allDashLen);
 			if (dashOffset < 0.0f)
@@ -799,12 +817,15 @@ static void nsvg__flattenShapeStroke(NSVGrasterizer* r, NSVGshape* shape, float 
 			}
 			dashLen = (shape->strokeDashArray[idash] - dashOffset) * scale;
 
+			/* Dagda patch (#344): bound dash subdivisions per path to avoid CPU/memory DoS. */
+			int dashIters = 0;
 			for (j = 1; j < r->npoints2; ) {
 				float dx = r->points2[j].x - cur.x;
 				float dy = r->points2[j].y - cur.y;
 				float dist = sqrtf(dx*dx + dy*dy);
 
-				if ((totalDist + dist) > dashLen) {
+				if ((totalDist + dist) > dashLen && dashLen > 1e-5f && dist > 0.0f && dashIters < 4096) {
+					dashIters++;
 					// Calculate intermediate point
 					float d = (dashLen - totalDist) / dist;
 					float x = cur.x + dx * d;

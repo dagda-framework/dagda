@@ -6606,15 +6606,9 @@ static stbi_uc *stbi__gif_load_next(stbi__context *s, stbi__gif *g, int *comp, i
             memcpy(&g->out[y + g->start_x], &saved[y + g->start_x], g->max_x - g->start_x);
          }
       } else if (dispose == 2) { // use background color
+         /* Dagda patch (#344): match browsers — disposal 2 always clears to transparent RGBA(0,0,0,0). */
          for (y = g->start_y; y < g->max_y; y += g->line_size) {
-            stbi_uc bg[4] = { 0, 0, 0, 0 };
-
-            if (g->bgindex >= 0 && g->transparent < 0) {
-               memcpy(bg, g->pal[g->bgindex], 3);
-               bg[3] = 255;
-            }
-            for (x = g->start_x; x < g->max_x; ++x)
-               g->out[y + x] = bg[x & 3];
+            memset(&g->out[y + g->start_x], 0, g->max_x - g->start_x);
          }
       } else {
          // This is a non-disposal case either way, just leave the pixels as they are.
@@ -6666,15 +6660,8 @@ static stbi_uc *stbi__gif_load_next(stbi__context *s, stbi__gif *g, int *comp, i
             } else
                return stbi__errpuc("missing color table", "Corrupt GIF");
 
-            // if we have a background color set and no transparent color, first frame should clear to background
-            // first frame needs to initialize the image
-            if (first_frame && g->bgindex >= 0 && g->transparent < 0) {
-               stbi_uc bg[4] = { 0, 0, 0, 255 };
-               for (x = 0; x < 3; ++x)
-                  bg[x] = g->pal[g->bgindex][x];
-               for (x = 0; x < g->h * g->line_size; ++x)
-                  g->out[x] = bg[x & 3];
-            }
+            /* Dagda patch (#344): match browsers — initial GIF canvas starts transparent RGBA(0,0,0,0). */
+            (void)first_frame;
 
             return stbi__process_gif_raster(s, g);
          }

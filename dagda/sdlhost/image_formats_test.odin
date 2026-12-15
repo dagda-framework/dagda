@@ -459,7 +459,7 @@ test_gif_still_and_animated_decode :: proc(t: ^testing.T) {
 }
 
 @(test)
-test_apng_decode_and_png_autodetect :: proc(t: ^testing.T) {
+test_apng_decode_and_png_opt_in :: proc(t: ^testing.T) {
 	spec := [?]Test_Apng_Frame{
 		{x = 0, y = 0, w = 8, h = 8, color = {200, 30, 30, 255}, delay_num = 1, delay_den = 10, dispose_op = 0, blend_op = 0},
 		{x = 4, y = 0, w = 4, h = 4, color = {30, 200, 30, 255}, delay_num = 15, delay_den = 100, dispose_op = 2, blend_op = 0}, // PREVIOUS
@@ -469,30 +469,39 @@ test_apng_decode_and_png_autodetect :: proc(t: ^testing.T) {
 	defer delete(bytes)
 
 	testing.expect(t, png_has_actl(bytes))
-	// Explicit .APNG and auto-detected .PNG both route through image_decode_processed.
-	for fmt in ([?]type_of(Image_Source{}.format){.APNG, .PNG}) {
-		src := Image_Source{id = 1, format = fmt, bytes = bytes}
-		testing.expect(t, image_source_processed(src))
-		dec, ok := image_decode_processed(src)
-		defer decoded_image_free(&dec)
-		testing.expect(t, ok)
-		testing.expect_value(t, dec.width, 8)
-		testing.expect_value(t, dec.height, 8)
-		testing.expect_value(t, len(dec.frames), 3)
-		testing.expect_value(t, dec.loop_count, u32(0))
-		if len(dec.frames) == 3 {
-			testing.expect_value(t, dec.frames[0].delay_ms, u32(100))
-			testing.expect_value(t, dec.frames[1].delay_ms, u32(150))
-			testing.expect_value(t, dec.frames[2].delay_ms, u32(200))
-			// Frame 1 top-right (4,0) is green; frame 2 restored previous (red) there and put blue at (0,4).
-			f1_tr := dec.frames[1].pixels[4 * 4 : 4 * 4 + 4]
-			f2_tr := dec.frames[2].pixels[4 * 4 : 4 * 4 + 4]
-			f2_bl := dec.frames[2].pixels[(4 * 8 + 0) * 4 : (4 * 8 + 0) * 4 + 4]
-			testing.expect_value(t, [4]u8{f1_tr[0], f1_tr[1], f1_tr[2], f1_tr[3]}, [4]u8{30, 200, 30, 255})
-			testing.expect_value(t, [4]u8{f2_tr[0], f2_tr[1], f2_tr[2], f2_tr[3]}, [4]u8{200, 30, 30, 255})
-			testing.expect_value(t, [4]u8{f2_bl[0], f2_bl[1], f2_bl[2], f2_bl[3]}, [4]u8{30, 30, 210, 255})
-		}
+
+	// Explicit .APNG animates all 3 frames.
+	src_apng := Image_Source{id = 1, format = .APNG, bytes = bytes}
+	testing.expect(t, image_source_processed(src_apng))
+	dec, ok := image_decode_processed(src_apng)
+	defer decoded_image_free(&dec)
+	testing.expect(t, ok)
+	testing.expect_value(t, dec.width, 8)
+	testing.expect_value(t, dec.height, 8)
+	testing.expect_value(t, len(dec.frames), 3)
+	testing.expect_value(t, dec.loop_count, u32(0))
+	if len(dec.frames) == 3 {
+		testing.expect_value(t, dec.frames[0].delay_ms, u32(100))
+		testing.expect_value(t, dec.frames[1].delay_ms, u32(150))
+		testing.expect_value(t, dec.frames[2].delay_ms, u32(200))
+		// Frame 1 top-right (4,0) is green; frame 2 restored previous (red) there and put blue at (0,4).
+		f1_tr := dec.frames[1].pixels[4 * 4 : 4 * 4 + 4]
+		f2_tr := dec.frames[2].pixels[4 * 4 : 4 * 4 + 4]
+		f2_bl := dec.frames[2].pixels[(4 * 8 + 0) * 4 : (4 * 8 + 0) * 4 + 4]
+		testing.expect_value(t, [4]u8{f1_tr[0], f1_tr[1], f1_tr[2], f1_tr[3]}, [4]u8{30, 200, 30, 255})
+		testing.expect_value(t, [4]u8{f2_tr[0], f2_tr[1], f2_tr[2], f2_tr[3]}, [4]u8{200, 30, 30, 255})
+		testing.expect_value(t, [4]u8{f2_bl[0], f2_bl[1], f2_bl[2], f2_bl[3]}, [4]u8{30, 30, 210, 255})
 	}
+
+	// .PNG stays strictly static (animation is opt-in via .APNG).
+	src_png := Image_Source{id = 2, format = .PNG, bytes = bytes}
+	testing.expect(t, !image_source_processed(src_png))
+	dec_static, ok_static := image_decode_processed(src_png)
+	defer decoded_image_free(&dec_static)
+	testing.expect(t, ok_static)
+	testing.expect_value(t, len(dec_static.frames), 0)
+	testing.expect_value(t, dec_static.width, 8)
+	testing.expect_value(t, dec_static.height, 8)
 }
 
 @(test)
@@ -515,7 +524,8 @@ test_svg_rasterize_size_density_tint_and_cache :: proc(t: ^testing.T) {
 	sources := [?]Image_Source{{id = 10, format = .SVG, bytes = svg_bytes}}
 	h.app.images = sources[:]
 
-	// Clear background white, then draw tinted blue at 1x (24x24) and red at 2x (48x48).
+	// Frame 1: tinted blue (24x24) and red (48x48) miss the untinted base raster,
+	// queue worker rasterization without blocking the host, and paint nothing yet.
 	sdl.SetRenderDrawColor(r, 255, 255, 255, 255)
 	sdl.RenderClear(r)
 	image_frame_begin(&h)
@@ -523,24 +533,45 @@ test_svg_rasterize_size_density_tint_and_cache :: proc(t: ^testing.T) {
 	draw_image(&h, g1, {0, 0, 24, 24}, 1, 1)
 	g2 := Graphic{id = 2, image_id = 10, image_fit = .Fit, image_tint = {230, 40, 50, 255}}
 	draw_image(&h, g2, {24, 0, 48, 48}, 2, 2)
+	testing.expect_value(t, fmt_read_px(r, surface, 12, 12), sdl.Color{255, 255, 255, 255})
 
-	// Center of 1x icon (12, 12) must be blue; center of 2x icon (48, 24) must be red.
+	// Wait for worker rasterization and drain into cache.
+	testing.expect(t, image_async_wait(&h, 10 * time.Second))
+	testing.expect(t, image_async_drain(&h))
+
+	// Frame 2: both target-size tinted rasters hit cache and paint crisp.
+	sdl.SetRenderDrawColor(r, 255, 255, 255, 255)
+	sdl.RenderClear(r)
+	image_frame_begin(&h)
+	draw_image(&h, g1, {0, 0, 24, 24}, 1, 1)
+	draw_image(&h, g2, {24, 0, 48, 48}, 2, 2)
+
 	c1 := fmt_read_px(r, surface, 12, 12)
 	c2 := fmt_read_px(r, surface, 48, 24)
 	testing.expect_value(t, c1, sdl.Color{20, 100, 240, 255})
 	testing.expect_value(t, c2, sdl.Color{230, 40, 50, 255})
-	// Corner outside the circle stays background white.
 	testing.expect_value(t, fmt_read_px(r, surface, 0, 0), sdl.Color{255, 255, 255, 255})
 
-	// Cache must hold two distinct rasters (24x24 blue and 48x48 red).
+	// Cache holds two distinct rasters (24x24 blue and 48x48 red).
 	entry := cached_image_entry_ptr(&h, 10)
 	if testing.expect(t, entry != nil && entry.svg != nil) {
 		testing.expect_value(t, len(entry.svg.rasters), 2)
-		// Drawing the same sizes/tints again hits the cache without adding variants.
+		// Drawing the same sizes/tints again hits cache without enqueueing worker jobs.
 		image_frame_begin(&h)
 		draw_image(&h, g1, {0, 0, 24, 24}, 1, 1)
 		draw_image(&h, g2, {24, 0, 48, 48}, 2, 2)
+		testing.expect(t, !image_async_busy(&h))
 		testing.expect_value(t, len(entry.svg.rasters), 2)
+
+		// Resizing blue icon to 36x36 immediately displays the previous blue raster
+		// (no blank flash!) while queuing 36x36 on the worker.
+		sdl.SetRenderDrawColor(r, 255, 255, 255, 255)
+		sdl.RenderClear(r)
+		image_frame_begin(&h)
+		draw_image(&h, g1, {0, 0, 36, 36}, 1, 1)
+		testing.expect_value(t, fmt_read_px(r, surface, 18, 18), sdl.Color{20, 100, 240, 255})
+		testing.expect(t, image_async_wait(&h, 10 * time.Second))
+		testing.expect(t, image_async_drain(&h))
 	}
 
 	// Invalid SVG fails cleanly.
@@ -819,6 +850,10 @@ test_anim_finite_loop_smooth_surface_and_cache_eviction :: proc(t: ^testing.T) {
 
 	if !testing.expect(t, host_rebuild_frame(&h)) { return }
 	host_draw(&h)
+	// Settle async worker rasterization for the green-tinted SVG on the surface.
+	testing.expect(t, image_async_wait(&h, 10 * time.Second))
+	if !testing.expect(t, host_rebuild_frame(&h)) { return }
+	host_draw(&h)
 	testing.expect_value(t, h.image_async.anim_count, 1)
 	testing.expect_value(t, fmt_read_px(r, surface, 8, 8), sdl.Color{210, 50, 50, 255})
 	testing.expect_value(t, fmt_read_px(r, surface, 24, 8), sdl.Color{40, 210, 110, 255})
@@ -834,20 +869,27 @@ test_anim_finite_loop_smooth_surface_and_cache_eviction :: proc(t: ^testing.T) {
 	image_frame_begin(&h)
 	// Draw only the SVG on this tick (animated WebP is now older than draw_tick).
 	draw_image(&h, {id = 9, image_id = 2, image_fit = .Fit, image_tint = {255, 0, 0, 255}}, {0, 0, 12, 12}, 1, 1)
+	testing.expect(t, image_async_wait(&h, 10 * time.Second))
+	_ = image_async_drain(&h)
 	testing.expect_value(t, h.image_async.anim_count, 0)
 }
 
 @(test)
 test_svg_2x_raster_sharper_than_1x :: proc(t: ^testing.T) {
-	// Diagonal triangle SVG: rasterizing natively at 48x48 (2x) must differ
-	// from nearest-doubling the 24x24 (1x) raster along the diagonal edge.
+	// Diagonal triangle SVG: parse ONCE into Svg_Doc, then rasterize natively at
+	// 24x24 (1x) and 48x48 (2x) from the cached NSVGimage without re-parsing.
 	svg_str := `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><polygon points="2,22 22,2 22,22" fill="#2040a0"/></svg>`
 	svg_bytes := transmute([]u8)svg_str
 
-	p1, ok1 := svg_rasterize_heap(svg_bytes, 24, 24, {})
-	defer delete(p1, runtime.heap_allocator())
-	p2, ok2 := svg_rasterize_heap(svg_bytes, 48, 48, {})
-	defer delete(p2, runtime.heap_allocator())
+	dec, dok := image_decode_svg({id = 1, format = .SVG, bytes = svg_bytes})
+	defer decoded_image_free(&dec)
+	if !testing.expect(t, dok && dec.svg != nil && dec.svg.doc != nil) {
+		return
+	}
+	p1, ok1 := svg_rasterize_doc(dec.svg.doc, 24, 24, {}, 0, context.allocator)
+	defer delete(p1)
+	p2, ok2 := svg_rasterize_doc(dec.svg.doc, 48, 48, {}, 0, context.allocator)
+	defer delete(p2)
 	testing.expect(t, ok1 && ok2)
 	if !ok1 || !ok2 {
 		return
@@ -863,4 +905,472 @@ test_svg_2x_raster_sharper_than_1x :: proc(t: ^testing.T) {
 		}
 	}
 	testing.expect(t, diffs > 10)
+}
+
+// --- Hostile input & security regression tests (#344) ----------------------
+
+@(private = "file")
+HOSTILE_GIF_HUGE_SCREEN :: #load("testdata/hostile/gif_huge_screen_1f.gif")
+@(private = "file")
+HOSTILE_GIF_16K_2F :: #load("testdata/hostile/gif_16k_2f.gif")
+@(private = "file")
+HOSTILE_GIF_1000_600F :: #load("testdata/hostile/gif_1000_600f.gif")
+@(private = "file")
+HOSTILE_GIF_DELAY1 :: #load("testdata/hostile/gif_delay1.gif")
+@(private = "file")
+HOSTILE_GIF_TRUNC :: #load("testdata/hostile/gif_trunc.gif")
+@(private = "file")
+HOSTILE_GIF_HDR_ONLY :: #load("testdata/hostile/gif_hdr_only.gif")
+@(private = "file")
+HOSTILE_GIF_FUZZ1 :: #load("testdata/hostile/gif_fuzz_crash1.bin")
+@(private = "file")
+HOSTILE_GIF_FUZZ2 :: #load("testdata/hostile/gif_fuzz_crash2.bin")
+@(private = "file")
+HOSTILE_GIF_FUZZ3 :: #load("testdata/hostile/gif_fuzz_crash3.bin")
+@(private = "file")
+HOSTILE_SVG_ROUNDCAP :: #load("testdata/hostile/svg_roundcap.svg")
+@(private = "file")
+HOSTILE_SVG_BIGSTROKE :: #load("testdata/hostile/svg_bigstroke.svg")
+@(private = "file")
+HOSTILE_SVG_HUGE_DIMS :: #load("testdata/hostile/svg_huge_dims.svg")
+@(private = "file")
+HOSTILE_SVG_NEG_DIMS :: #load("testdata/hostile/svg_neg_dims.svg")
+@(private = "file")
+HOSTILE_SVG_TINY_DIMS :: #load("testdata/hostile/svg_tiny_dims.svg")
+@(private = "file")
+HOSTILE_SVG_USE_CYCLE :: #load("testdata/hostile/svg_use_cycle.svg")
+@(private = "file")
+HOSTILE_SVG_ENTITY :: #load("testdata/hostile/svg_entity.svg")
+@(private = "file")
+HOSTILE_SVG_TRUNC :: #load("testdata/hostile/svg_trunc.svg")
+@(private = "file")
+HOSTILE_WEBP_BIG16K :: #load("testdata/hostile/big16k.webp")
+@(private = "file")
+HOSTILE_WEBP_ANIM_16K :: #load("testdata/hostile/webp_anim_16k_valid.webp")
+@(private = "file")
+HOSTILE_WEBP_ANIM_8000 :: #load("testdata/hostile/webp_anim_8000_valid.webp")
+@(private = "file")
+HOSTILE_WEBP_DELAY1 :: #load("testdata/hostile/webp_anim_delay1.webp")
+@(private = "file")
+HOSTILE_WEBP_TRUNC :: #load("testdata/hostile/webp_trunc.webp")
+@(private = "file")
+HOSTILE_WEBP_VP8L_16K_TRUNC :: #load("testdata/hostile/webp_vp8l_16k_trunc.webp")
+@(private = "file")
+HOSTILE_APNG_DELAY1 :: #load("testdata/hostile/apng_delay1ms.png")
+@(private = "file")
+HOSTILE_APNG_TRUNC :: #load("testdata/hostile/apng_trunc.png")
+@(private = "file")
+HOSTILE_PNG_HUGE_IHDR :: #load("testdata/hostile/png_huge_ihdr.png")
+
+@(test)
+test_hostile_gif_prescan_rejects_before_stb :: proc(t: ^testing.T) {
+	t0 := time.tick_now()
+	cases := [?][]u8{
+		HOSTILE_GIF_HUGE_SCREEN,
+		HOSTILE_GIF_16K_2F,
+		HOSTILE_GIF_1000_600F,
+		HOSTILE_GIF_TRUNC,
+		HOSTILE_GIF_HDR_ONLY,
+		HOSTILE_GIF_FUZZ1,
+		HOSTILE_GIF_FUZZ2,
+		HOSTILE_GIF_FUZZ3,
+	}
+	for data in cases {
+		dec, ok := image_decode_gif(data, 1)
+		defer decoded_image_free(&dec)
+		testing.expect(t, !ok)
+	}
+
+	// Synthesize a 64x64 4097-frame GIF (exceeds IMAGE_ANIM_MAX_FRAMES = 4096).
+	many := make([dynamic]u8, 0, 120_000)
+	defer delete(many)
+	append(&many, 'G', 'I', 'F', '8', '9', 'a', 64, 0, 64, 0, 0x80, 0, 0, 0, 0, 0, 255, 255, 255)
+	for _ in 0 ..< 4097 {
+		append(&many, 0x21, 0xF9, 0x04, 0x04, 10, 0, 0, 0)
+		append(&many, 0x2C, 0, 0, 0, 0, 1, 0, 1, 0, 0, 2, 2, 0x4C, 1, 0)
+	}
+	append(&many, 0x3B)
+	dec_many, ok_many := image_decode_gif(many[:], 1)
+	defer decoded_image_free(&dec_many)
+	testing.expect(t, !ok_many)
+
+	// Pre-scan must reject all 9 hostile GIFs quickly without calling stb.
+	elapsed := time.tick_since(t0)
+	testing.expect(t, elapsed < 500 * time.Millisecond)
+}
+
+@(test)
+test_hostile_svg_sanitization_and_bounds :: proc(t: ^testing.T) {
+	t0 := time.tick_now()
+
+	// Rejected SVGs (negative/NaN dimensions or truncated with no shapes).
+	for data in ([?][]u8{HOSTILE_SVG_NEG_DIMS, HOSTILE_SVG_TRUNC}) {
+		dec, ok := image_decode_svg({id = 1, format = .SVG, bytes = data})
+		defer decoded_image_free(&dec)
+		testing.expect(t, !ok)
+	}
+
+	// Sanitized hostile SVGs must parse and rasterize cleanly without stalling.
+	for data in ([?][]u8{HOSTILE_SVG_ROUNDCAP, HOSTILE_SVG_BIGSTROKE, HOSTILE_SVG_USE_CYCLE, HOSTILE_SVG_ENTITY}) {
+		dec, ok := image_decode_svg({id = 1, format = .SVG, bytes = data})
+		defer decoded_image_free(&dec)
+		testing.expect(t, ok)
+		if ok && dec.svg != nil && dec.svg.doc != nil {
+			px, rok := svg_rasterize_doc(dec.svg.doc, 200, 200, {}, 0, context.allocator)
+			defer delete(px)
+			testing.expect(t, rok)
+		}
+	}
+
+	// Extreme aspect / huge-dimension SVGs clamp safely without OOM.
+	for data in ([?][]u8{HOSTILE_SVG_HUGE_DIMS, HOSTILE_SVG_TINY_DIMS}) {
+		dec, ok := image_decode_svg({id = 1, format = .SVG, bytes = data, max_width = 64, max_height = 64})
+		defer decoded_image_free(&dec)
+		testing.expect(t, ok)
+		testing.expect(t, dec.width <= 64 && dec.height <= 64)
+	}
+
+	elapsed := time.tick_since(t0)
+	testing.expect(t, elapsed < 500 * time.Millisecond)
+}
+
+@(test)
+test_hostile_shared_pixel_budget_and_caps :: proc(t: ^testing.T) {
+	// 1. Hostile WebP (36-byte 16383^2 still, 16k anim, 8000^2 anim, truncated) rejected before allocating.
+	for data in ([?][]u8{
+		HOSTILE_WEBP_BIG16K,
+		HOSTILE_WEBP_ANIM_16K,
+		HOSTILE_WEBP_ANIM_8000,
+		HOSTILE_WEBP_TRUNC,
+		HOSTILE_WEBP_VP8L_16K_TRUNC,
+	}) {
+		dec, ok := image_decode_webp(data, 1)
+		defer decoded_image_free(&dec)
+		testing.expect(t, !ok)
+	}
+
+	// 2. Hostile PNG / APNG rejected from header before allocating.
+	{
+		px, _, _, pok := image_source_pixels({id = 1, format = .PNG, bytes = HOSTILE_PNG_HUGE_IHDR})
+		defer delete(px)
+		testing.expect(t, !pok)
+	}
+	{
+		dec, ok := image_decode_apng(HOSTILE_APNG_TRUNC, 1)
+		defer decoded_image_free(&dec)
+		testing.expect(t, !ok)
+	}
+
+	// 3. Minimal JPEG header declaring 16384x16384 (268 MP > 64 MP) rejected from SOF header.
+	fake_jpg := [?]u8{
+		0xFF, 0xD8, // SOI
+		0xFF, 0xC0, // SOF0
+		0x00, 0x0B, // length 11
+		0x08,       // precision 8
+		0x40, 0x00, // height = 16384
+		0x40, 0x00, // width = 16384
+		0x01, 0x01, 0x11, 0x00,
+		0xFF, 0xD9, // EOI
+	}
+	jw, jh, jok := jpeg_header_dimensions(fake_jpg[:])
+	testing.expect(t, jok && jw == 16384 && jh == 16384)
+	testing.expect(t, !image_source_header_within_budget({id = 1, format = .JPEG, bytes = fake_jpg[:]}))
+
+	// 4. Custom App.image_max_pixels applies uniformly across RGBA, PNG, JPEG, WebP, GIF.
+	small_webp := make_still_webp_solid(8, 8, {10, 20, 30, 255})
+	defer delete(small_webp)
+	{
+		dec_reject, ok_reject := image_decode_webp(small_webp, 1, max_pixels = 32)
+		defer decoded_image_free(&dec_reject)
+		testing.expect(t, !ok_reject)
+	}
+	{
+		dec_ok, ok_ok := image_decode_webp(small_webp, 1, max_pixels = 64)
+		defer decoded_image_free(&dec_ok)
+		testing.expect(t, ok_ok)
+	}
+	pal := [4][3]u8{{10, 20, 30}, {40, 50, 60}, {0, 0, 0}, {0, 0, 0}}
+	small_gif := make_test_gif(8, 8, pal, {0}, {10}, -1)
+	defer delete(small_gif)
+	{
+		dec_reject, ok_reject := image_decode_gif(small_gif, 1, max_pixels = 32)
+		defer decoded_image_free(&dec_reject)
+		testing.expect(t, !ok_reject)
+	}
+	testing.expect(t, !image_source_header_within_budget({id = 1, format = .RGBA, width = 8, height = 8}, max_pixels = 32))
+	testing.expect(t, image_source_header_within_budget({id = 1, format = .RGBA, width = 4, height = 8}, max_pixels = 32))
+
+	// 5. APNG working-set cap rejects 8192x8192 1-frame APNG (canvas + 2*sub + frame > 256 MB) before allocating.
+	// Build a minimal header-only 8192x8192 APNG with 1x1 fcTL and empty compressed data.
+	big_apng := make([dynamic]u8, 0, 256)
+	defer delete(big_apng)
+	append(&big_apng, 0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A)
+	put32 := proc(dst: []u8, v: u32) {
+		dst[0], dst[1], dst[2], dst[3] = u8(v >> 24), u8(v >> 16), u8(v >> 8), u8(v)
+	}
+	put_chk := proc(out: ^[dynamic]u8, tag: [4]u8, payload: []u8) {
+		base := len(out)
+		resize(out, base + 12 + len(payload))
+		out[base + 0] = u8(u32(len(payload)) >> 24)
+		out[base + 1] = u8(u32(len(payload)) >> 16)
+		out[base + 2] = u8(u32(len(payload)) >> 8)
+		out[base + 3] = u8(u32(len(payload)))
+		t := tag
+		copy(out[base + 4 : base + 8], t[:])
+		if len(payload) > 0 { copy(out[base + 8 : base + 8 + len(payload)], payload) }
+		crc := hash.crc32(out[base + 4 : base + 8 + len(payload)])
+		out[base + 8 + len(payload) + 0] = u8(crc >> 24)
+		out[base + 8 + len(payload) + 1] = u8(crc >> 16)
+		out[base + 8 + len(payload) + 2] = u8(crc >> 8)
+		out[base + 8 + len(payload) + 3] = u8(crc)
+	}
+	ihdr: [13]u8
+	put32(ihdr[0:4], 8192); put32(ihdr[4:8], 8192); ihdr[8] = 8; ihdr[9] = 6
+	put_chk(&big_apng, {'I', 'H', 'D', 'R'}, ihdr[:])
+	actl: [8]u8
+	put32(actl[0:4], 2); put32(actl[4:8], 0)
+	put_chk(&big_apng, {'a', 'c', 'T', 'L'}, actl[:])
+	fctl: [26]u8
+	put32(fctl[0:4], 0); put32(fctl[4:8], 8192); put32(fctl[8:12], 8192); fctl[21] = 1; fctl[23] = 10
+	put_chk(&big_apng, {'f', 'c', 'T', 'L'}, fctl[:])
+	put_chk(&big_apng, {'I', 'D', 'A', 'T'}, {0x78, 0x01, 0x00})
+	put_chk(&big_apng, {'I', 'E', 'N', 'D'}, nil)
+	dec_big_apng, ok_big_apng := image_decode_apng(big_apng[:], 1)
+	defer decoded_image_free(&dec_big_apng)
+	testing.expect(t, !ok_big_apng)
+}
+
+@(test)
+test_anim_short_delay_browser_clamping :: proc(t: ^testing.T) {
+	// Browser-style clamping: <= 10 ms -> 100 ms; 11..15 ms -> 16 ms; >= 16 ms -> unchanged.
+	testing.expect_value(t, image_anim_normalize_delay(0), u32(100))
+	testing.expect_value(t, image_anim_normalize_delay(1), u32(100))
+	testing.expect_value(t, image_anim_normalize_delay(10), u32(100))
+	testing.expect_value(t, image_anim_normalize_delay(11), u32(16))
+	testing.expect_value(t, image_anim_normalize_delay(15), u32(16))
+	testing.expect_value(t, image_anim_normalize_delay(16), u32(16))
+	testing.expect_value(t, image_anim_normalize_delay(50), u32(50))
+
+	// Hostile 1 ms / 10 ms fixtures across GIF, WebP, and APNG all normalize to 100 ms.
+	{
+		dec, ok := image_decode_gif(HOSTILE_GIF_DELAY1, 1)
+		defer decoded_image_free(&dec)
+		testing.expect(t, ok && len(dec.frames) > 1)
+		for f in dec.frames { testing.expect_value(t, f.delay_ms, u32(100)) }
+	}
+	{
+		dec, ok := image_decode_webp(HOSTILE_WEBP_DELAY1, 1)
+		defer decoded_image_free(&dec)
+		testing.expect(t, ok && len(dec.frames) > 1)
+		for f in dec.frames { testing.expect_value(t, f.delay_ms, u32(100)) }
+	}
+	{
+		dec, ok := image_decode_apng(HOSTILE_APNG_DELAY1, 1)
+		defer decoded_image_free(&dec)
+		testing.expect(t, ok && len(dec.frames) > 1)
+		for f in dec.frames { testing.expect_value(t, f.delay_ms, u32(100)) }
+	}
+
+	// Explicit 12 ms delay clamps to 16 ms in WebP and APNG.
+	wspec := [?]Test_Webp_Frame{
+		{x = 0, y = 0, w = 4, h = 4, color = {200, 0, 0, 255}, delay_ms = 12, no_blend = true},
+		{x = 0, y = 0, w = 4, h = 4, color = {0, 200, 0, 255}, delay_ms = 20, no_blend = true},
+	}
+	wbytes := make_anim_webp(4, 4, 0, wspec[:])
+	defer delete(wbytes)
+	wdec, wok := image_decode_webp(wbytes, 1)
+	defer decoded_image_free(&wdec)
+	testing.expect(t, wok && len(wdec.frames) == 2)
+	if len(wdec.frames) == 2 {
+		testing.expect_value(t, wdec.frames[0].delay_ms, u32(16))
+		testing.expect_value(t, wdec.frames[1].delay_ms, u32(20))
+	}
+}
+
+@(private = "file")
+Test_Gif_Frame :: struct {
+	x, y, w, h:   int,
+	pixels:       []u8, // palette indices (w * h)
+	delay_cs:     u16,
+	dispose:      u8,   // 0..3
+	has_trans:    bool,
+	trans_idx:    u8,
+}
+
+@(private = "file")
+make_rich_test_gif :: proc(
+	cw, ch: int,
+	palette: [4][3]u8,
+	bg_index: u8,
+	frames: []Test_Gif_Frame,
+	allocator := context.allocator,
+) -> []u8 {
+	out := make([dynamic]u8, 0, 256, allocator)
+	append(&out, 'G', 'I', 'F', '8', '9', 'a')
+	append(&out, u8(cw), u8(cw >> 8), u8(ch), u8(ch >> 8))
+	append(&out, 0x91, bg_index, 0x00) // GCT 4 entries, bg_index set
+	for c in palette { append(&out, c[0], c[1], c[2]) }
+	append(&out, 0x21, 0xFF, 0x0B)
+	for ch_b in "NETSCAPE2.0" { append(&out, u8(ch_b)) }
+	append(&out, 0x03, 0x01, 0x00, 0x00, 0x00)
+
+	for f in frames {
+		eflags: u8 = ((f.dispose & 0x07) << 2) | (f.has_trans ? 0x01 : 0x00)
+		append(&out, 0x21, 0xF9, 0x04, eflags, u8(f.delay_cs), u8(f.delay_cs >> 8), f.trans_idx, 0x00)
+		append(&out, 0x2C, u8(f.x), u8(f.x >> 8), u8(f.y), u8(f.y >> 8), u8(f.w), u8(f.w >> 8), u8(f.h), u8(f.h >> 8), 0x00)
+		append(&out, 0x02)
+		bw := Bit_Writer_LE{buf = make([dynamic]u8, 0, 64, allocator)}
+		defer delete(bw.buf)
+		bw_put(&bw, 4, 3)
+		since_clear := 0
+		for p in f.pixels {
+			bw_put(&bw, u64(p & 3), 3)
+			since_clear += 1
+			if since_clear == 2 {
+				bw_put(&bw, 4, 3)
+				since_clear = 0
+			}
+		}
+		bw_put(&bw, 5, 3)
+		bw_flush(&bw)
+		pos := 0
+		for pos < len(bw.buf) {
+			chunk := min(255, len(bw.buf) - pos)
+			append(&out, u8(chunk))
+			append(&out, ..bw.buf[pos : pos + chunk])
+			pos += chunk
+		}
+		append(&out, 0x00)
+	}
+	append(&out, 0x3B)
+	return out[:]
+}
+
+@(test)
+test_gif_disposal_2_3_and_transparency :: proc(t: ^testing.T) {
+	// Global palette: 0=red (bg_index=0!), 1=green, 2=blue, 3=yellow.
+	pal := [4][3]u8{{220, 40, 40}, {40, 200, 60}, {40, 80, 230}, {240, 220, 40}}
+	px_f0 := [16]u8{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0} // 4x4 red
+	px_f1 := [4]u8{1, 1, 1, 1}                                       // 2x2 green at (2,2), dispose 2, NO transparency
+	px_f2 := [4]u8{3, 2, 3, 2}                                       // 2x2 at (0,0), index 3 transparent, col 1 blue, dispose 3
+	px_f3 := [4]u8{3, 3, 3, 3}                                       // 2x2 yellow at (0,2), dispose 1
+
+	spec := [?]Test_Gif_Frame{
+		{x = 0, y = 0, w = 4, h = 4, pixels = px_f0[:], delay_cs = 10, dispose = 1, has_trans = false},
+		{x = 2, y = 2, w = 2, h = 2, pixels = px_f1[:], delay_cs = 10, dispose = 2, has_trans = false},
+		{x = 0, y = 0, w = 2, h = 2, pixels = px_f2[:], delay_cs = 10, dispose = 3, has_trans = true, trans_idx = 3},
+		{x = 0, y = 2, w = 2, h = 2, pixels = px_f3[:], delay_cs = 10, dispose = 1, has_trans = false},
+	}
+	gif_bytes := make_rich_test_gif(4, 4, pal, bg_index = 0, frames = spec[:])
+	defer delete(gif_bytes)
+
+	dec, ok := image_decode_gif(gif_bytes, 1)
+	defer decoded_image_free(&dec)
+	if !testing.expect(t, ok && len(dec.frames) == 4) {
+		return
+	}
+	px_at :: proc(frame: Image_Anim_Frame, w, x, y: int) -> [4]u8 {
+		o := (y * w + x) * 4
+		return {frame.pixels[o], frame.pixels[o + 1], frame.pixels[o + 2], frame.pixels[o + 3]}
+	}
+
+	// Frame 0: full red.
+	testing.expect_value(t, px_at(dec.frames[0], 4, 0, 0), [4]u8{220, 40, 40, 255})
+	testing.expect_value(t, px_at(dec.frames[0], 4, 2, 2), [4]u8{220, 40, 40, 255})
+
+	// Frame 1: top-left red, bottom-right green.
+	testing.expect_value(t, px_at(dec.frames[1], 4, 0, 0), [4]u8{220, 40, 40, 255})
+	testing.expect_value(t, px_at(dec.frames[1], 4, 2, 2), [4]u8{40, 200, 60, 255})
+
+	// Frame 2:
+	// - (2,2) was cleared by Frame 1's disposal 2 to TRANSPARENT (matching browsers),
+	//   NOT opaque global bg color red, even though Frame 1 had no transparency flag!
+	// - (0,0) had transparent index 3 -> preserved Frame 0's red!
+	// - (1,0) had index 2 -> blue!
+	testing.expect_value(t, px_at(dec.frames[2], 4, 2, 2), [4]u8{0, 0, 0, 0})
+	testing.expect_value(t, px_at(dec.frames[2], 4, 0, 0), [4]u8{220, 40, 40, 255})
+	testing.expect_value(t, px_at(dec.frames[2], 4, 1, 0), [4]u8{40, 80, 230, 255})
+
+	// Frame 3:
+	// - (1,0) was restored by Frame 2's disposal 3 back to pre-Frame-2 red!
+	// - (2,2) stays transparent!
+	// - (0,2) is yellow!
+	testing.expect_value(t, px_at(dec.frames[3], 4, 1, 0), [4]u8{220, 40, 40, 255})
+	testing.expect_value(t, px_at(dec.frames[3], 4, 2, 2), [4]u8{0, 0, 0, 0})
+	testing.expect_value(t, px_at(dec.frames[3], 4, 0, 2), [4]u8{240, 220, 40, 255})
+}
+
+@(test)
+test_svg_variant_pruning_and_cache_cap :: proc(t: ^testing.T) {
+	sync.mutex_guard(&sdl_test_mu)
+	svg_str := `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10" fill="currentColor"/></svg>`
+	svg_bytes := transmute([]u8)svg_str
+
+	surface := sdl.CreateSurface(128, 128, .RGBA32)
+	if !testing.expect(t, surface != nil) { return }
+	defer sdl.DestroySurface(surface)
+	r := sdl.CreateSoftwareRenderer(surface)
+	if !testing.expect(t, r != nil) { return }
+	defer sdl.DestroyRenderer(r)
+
+	h := Host{renderer = r, viewport = {128, 128}}
+	defer image_fill_cache_destroy(&h.image_fill_cache)
+	defer destroy_image_cache(&h)
+
+	sources := [?]Image_Source{{id = 1, format = .SVG, bytes = svg_bytes}}
+	h.app.images = sources[:]
+
+	// Draw size 32x32 on tick 1, settle it.
+	image_frame_begin(&h) // tick 1
+	draw_image(&h, {id = 1, image_id = 1, image_fit = .Fit, image_tint = {10, 20, 200, 255}}, {0, 0, 32, 32}, 1, 1)
+	testing.expect(t, image_async_wait(&h, 10 * time.Second))
+	_ = image_async_drain(&h)
+
+	// Draw size 48x48 on ticks 2, 3, 4 (32x32 is unused for > 2 frames -> pruned!).
+	for _ in 0 ..< 4 {
+		image_frame_begin(&h)
+		draw_image(&h, {id = 1, image_id = 1, image_fit = .Fit, image_tint = {10, 20, 200, 255}}, {0, 0, 48, 48}, 1, 1)
+		testing.expect(t, image_async_wait(&h, 10 * time.Second))
+		_ = image_async_drain(&h)
+	}
+	entry := cached_image_entry_ptr(&h, 1)
+	if testing.expect(t, entry != nil && entry.svg != nil) {
+		testing.expect_value(t, len(entry.svg.rasters), 1)
+		testing.expect_value(t, entry.svg.rasters[0].key.w, 48)
+	}
+
+	// Enforce image_cache_max_bytes against SVG variants even while the SVG entry is drawn every frame.
+	// 64x64 variant is 16,384 bytes; cap at 20,000 bytes so 48x48 (9,216) + 64x64 (16,384) cannot coexist.
+	h.app.image_cache_max_bytes = 20_000
+	image_frame_begin(&h)
+	draw_image(&h, {id = 1, image_id = 1, image_fit = .Fit, image_tint = {10, 20, 200, 255}}, {0, 0, 64, 64}, 1, 1)
+	testing.expect(t, image_async_wait(&h, 10 * time.Second))
+	_ = image_async_drain(&h)
+	entry = cached_image_entry_ptr(&h, 1)
+	if testing.expect(t, entry != nil && entry.svg != nil) {
+		testing.expect(t, entry.bytes <= 20_000)
+	}
+}
+
+@(test)
+test_virtual_time_skips_extra_draw_for_static_images :: proc(t: ^testing.T) {
+	sync.mutex_guard(&sdl_test_mu)
+	surface := sdl.CreateSurface(16, 16, .RGBA32)
+	if !testing.expect(t, surface != nil) { return }
+	defer sdl.DestroySurface(surface)
+	r := sdl.CreateSoftwareRenderer(surface)
+	if !testing.expect(t, r != nil) { return }
+	defer sdl.DestroyRenderer(r)
+
+	h := Host{renderer = r, viewport = {16, 16}}
+	defer image_fill_cache_destroy(&h.image_fill_cache)
+	defer destroy_image_cache(&h)
+
+	rgba := [16]u8{255, 0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255}
+	sources := [?]Image_Source{{id = 1, format = .RGBA, width = 2, height = 2, bytes = rgba[:]}}
+	h.app.images = sources[:]
+	testing.expect_value(t, h.image_async.draw_tick, u64(0))
+	image_anim_advance_virtual(&h, 100)
+	// No extra host_draw ran for a static-only app!
+	testing.expect_value(t, h.image_async.draw_tick, u64(0))
 }

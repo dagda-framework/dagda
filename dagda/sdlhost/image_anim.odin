@@ -14,6 +14,9 @@ import sdl "vendor:sdl3"
 //   every hook on a single integer check (zero per-frame work).
 // - Animation runs on host_clock_now(h): wall time in normal runs, virtual
 //   time in --clock driven / --driven-clock runs.
+// - Frame delays match browser clamping across all three formats: delays
+//   <= 10 ms normalize to 100 ms, and delays in 11..15 ms clamp to 16 ms so
+//   hostile short delays never pin a core.
 // - Offscreen images (not painted with a non-empty clip in the latest frame,
 //   or while the window is hidden/minimized) pause and preserve their frame
 //   and phase until visible again.
@@ -22,13 +25,15 @@ import sdl "vendor:sdl3"
 //   soonest visible animation's next frame deadline.
 
 IMAGE_ANIM_DEFAULT_DELAY_MS :: u32(100)
+IMAGE_ANIM_SHORT_DELAY_THRESHOLD_MS :: u32(10)
+IMAGE_ANIM_MIN_DELAY_MS :: u32(16)
 IMAGE_ANIM_MAX_FRAMES :: 4096
 IMAGE_ANIM_MAX_DECODE_BYTES :: i64(256 * 1024 * 1024)
 
 @(private = "package")
 Image_Anim_Frame :: struct {
-	pixels:     []u8, // heap-allocated straight-alpha RGBA8
-	mips:       []u8, // heap-allocated mip levels 1.. (when smooth)
+	pixels:     []u8, // straight-alpha RGBA8
+	mips:       []u8, // mip levels 1.. (when smooth)
 	mip_levels: int,
 	delay_ms:   u32,
 	below_255:  bool,
@@ -48,19 +53,29 @@ Image_Anim :: struct {
 	clock_synced:      bool,
 	last_visible_tick: u64,
 	was_visible:       bool,
+	allocator:         runtime.Allocator,
 }
 
+// image_anim_normalize_delay clamps frame delays like browsers across WebP,
+// GIF, and APNG: delays <= 10 ms become 100 ms, and delays < 16 ms clamp to
+// 16 ms so animations never spin at ~1000 fps.
 @(private = "package")
 image_anim_normalize_delay :: proc(ms: u32) -> u32 {
-	return ms == 0 ? IMAGE_ANIM_DEFAULT_DELAY_MS : ms
+	if ms <= IMAGE_ANIM_SHORT_DELAY_THRESHOLD_MS {
+		return IMAGE_ANIM_DEFAULT_DELAY_MS
+	}
+	if ms < IMAGE_ANIM_MIN_DELAY_MS {
+		return IMAGE_ANIM_MIN_DELAY_MS
+	}
+	return ms
 }
 
 @(private = "package")
-image_anim_frames_free :: proc(frames: []Image_Anim_Frame) {
+image_anim_frames_free :: proc(frames: []Image_Anim_Frame, allocator := context.allocator) {
 	if len(frames) == 0 {
 		return
 	}
-	a := runtime.heap_allocator()
+	a := allocator.procedure != nil ? allocator : context.allocator
 	for &f in frames {
 		delete(f.pixels, a)
 		delete(f.mips, a)
@@ -73,16 +88,17 @@ image_anim_free :: proc(anim: ^Image_Anim) {
 	if anim == nil {
 		return
 	}
-	image_anim_frames_free(anim.frames)
-	free(anim, runtime.heap_allocator())
+	a := anim.allocator.procedure != nil ? anim.allocator : context.allocator
+	image_anim_frames_free(anim.frames, a)
+	free(anim, a)
 }
 
 @(private = "package")
-image_anim_create :: proc(frames: []Image_Anim_Frame, loop_count: u32) -> ^Image_Anim {
+image_anim_create :: proc(frames: []Image_Anim_Frame, loop_count: u32, allocator := context.allocator) -> ^Image_Anim {
 	if len(frames) <= 1 {
 		return nil
 	}
-	a := runtime.heap_allocator()
+	a := allocator.procedure != nil ? allocator : context.allocator
 	anim, err := new(Image_Anim, a)
 	if err != nil {
 		return nil
@@ -95,6 +111,7 @@ image_anim_create :: proc(frames: []Image_Anim_Frame, loop_count: u32) -> ^Image
 	anim.frames = frames
 	anim.loop_count = loop_count
 	anim.cycle_ms = max(cycle, 1)
+	anim.allocator = a
 	return anim
 }
 
@@ -234,7 +251,7 @@ image_anim_step_one :: proc(anim: ^Image_Anim, elapsed: u64) -> bool {
 	}
 
 	for !anim.finished {
-		d := u64(max(anim.frames[anim.frame_index].delay_ms, 1))
+		d := u64(max(anim.frames[anim.frame_index].delay_ms, IMAGE_ANIM_MIN_DELAY_MS))
 		if rem < d {
 			break
 		}
@@ -345,7 +362,7 @@ image_anim_next_due_ms :: proc(h: ^Host, now: u64, include_repeating: bool) -> (
 		if !image_anim_is_visible(h, anim) || !anim.clock_synced {
 			continue
 		}
-		d := u64(max(anim.frames[anim.frame_index].delay_ms, 1))
+		d := u64(max(anim.frames[anim.frame_index].delay_ms, IMAGE_ANIM_MIN_DELAY_MS))
 		rem := d > anim.accum_ms ? d - anim.accum_ms : 0
 		due := rem > max(u64) - anim.last_step_ms ? max(u64) : anim.last_step_ms + rem
 		if !found || due < best {
@@ -383,15 +400,32 @@ image_anim_wait_ms :: proc(h: ^Host, now: u64, wait_ms: c.int) -> c.int {
 }
 
 // image_anim_advance_virtual advances visible animated images by ms for
-// headless --virtual-time captures.
+// headless --virtual-time captures. Skips drawing when the app has no
+// potentially animated image formats.
 @(private = "package")
 image_anim_advance_virtual :: proc(h: ^Host, ms: f32) {
 	if h == nil || !(ms > 0) || math.is_nan(ms) || math.is_inf(ms) || host_reduced_motion(h) {
 		return
 	}
-	// Ensure first-frame images are loaded and marked visible before advancing.
-	if len(h.app.images) > 0 && h.image_async.anim_count == 0 {
-		host_draw(h)
+	// Ensure first-frame animated images are loaded and marked visible before
+	// advancing, without adding an extra draw for apps with only static images.
+	if h.image_async.anim_count == 0 && h.image_async.draw_tick == 0 {
+		has_anim_candidate := false
+		for src in h.app.images {
+			if len(src.bytes) == 0 {
+				continue
+			}
+			#partial switch src.format {
+			case .WebP, .GIF, .APNG:
+				has_anim_candidate = true
+			}
+			if has_anim_candidate {
+				break
+			}
+		}
+		if has_anim_candidate {
+			host_draw(h)
+		}
 	}
 	if h.image_async.anim_count == 0 {
 		return

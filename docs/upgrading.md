@@ -9,9 +9,9 @@ code and how to check the fix.
 ### What changed
 
 [Image formats](image-formats.md) (#344) append enum values and optional
-monochrome tint fields at the end of `Image_Source`, `Graphic`, and
-`dagda.Surface_Image`, and add `--clock driven|real` as a host CLI flag
-alongside `--driven-clock`:
+monochrome tint / pixel-budget fields at the end of `Image_Source`, `Graphic`,
+`dagda.Surface_Image`, and `sdlhost.App`, and add `--clock driven|real` as a
+host CLI flag alongside `--driven-clock`:
 
 ```odin
 // sdlhost.Image_Source: before
@@ -30,19 +30,29 @@ alongside `--driven-clock`:
 {id, fit, slice_left, slice_top, slice_right, slice_bottom, slice_tile_center}
 // dagda.Surface_Image: after
 {id, fit, slice_left, slice_top, slice_right, slice_bottom, slice_tile_center, tint: Color}
+
+// sdlhost.App: before
+{..., masked_fields: []dagda.Masked_Field}
+// sdlhost.App: after
+{..., masked_fields: []dagda.Masked_Field, image_max_pixels: i64}
 ```
 
-The zero value (`{0, 0, 0, 0}`) leaves colours untouched. Static RGBA, PNG,
-and JPEG images paint byte-identically and incur zero per-frame animation
-work. `scripts/setup-odin.sh` / `.ps1` and `scripts/odin.sh` / `.ps1` compile
-the vendored C decoders (`dagda/sdlhost/imgdec/`) into `.tools/imgdec/`
-automatically.
+The zero value (`{0, 0, 0, 0}` for tint; `0` for `image_max_pixels`, meaning
+`IMAGE_DEFAULT_MAX_PIXELS` = 64 megapixels) leaves colours untouched and caps
+decoded image headers across every format before allocating pixel buffers.
+APNG animation is opt-in via `format = .APNG`; `format = .PNG` stays strictly
+static. Static RGBA, PNG, and JPEG images paint byte-identically and incur zero
+per-frame animation work. `scripts/setup-odin.sh` / `.ps1` and `scripts/odin.sh`
+/ `.ps1` compile the vendored C decoders (`dagda/sdlhost/imgdec/`) into
+`.tools/imgdec/` automatically (rebuilding on source hash changes).
 
 ### Fix
 
-Named-field literals compile unchanged. Positional literals for
-`Image_Source`, `Graphic`, or `dagda.Surface_Image` must append a trailing `{}`
-for the new colour field, or switch to named fields.
+Named-field literals compile unchanged. Positional literals for `Image_Source`,
+`Graphic`, `dagda.Surface_Image`, or `sdlhost.App` must append a trailing `{}`
+/ `0` for the new field, or switch to named fields. Apps decoding single images
+larger than 64 megapixels can raise or disable the limit via
+`App.image_max_pixels`.
 
 ### Check
 
