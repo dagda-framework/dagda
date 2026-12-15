@@ -1236,6 +1236,7 @@ Host :: struct {
 	field_styles:  [dynamic]dagda.Field_Style,
 	inline_text:   Inline_Text_State, // inline links, entities, and image runs (#342)
 	native_menu:         Native_Menu_State, // the macOS system menu bar (#352, native_menu.odin)
+	line_extents:        [dynamic]dagda.Line_Extent, // backs frame.line_extents (#335)
 }
 
 @(private="package")
@@ -1547,6 +1548,9 @@ host_rebuild_frame :: proc(h: ^Host) -> bool {
 		return false
 	}
 	if !host_resolve_shadows(h) {
+		return false
+	}
+	if !host_resolve_line_extents(h) {
 		return false
 	}
 	if !host_resolve_text_paths(h) {
@@ -4531,6 +4535,7 @@ host_destroy_window_resources :: proc(h: ^Host) {
 	delete(h.gradients)
 	delete(h.gradient_stops)
 	delete(h.shadows)
+	delete(h.line_extents)
 	delete(h.surface_reports)
 	delete(h.chrome_text_notes)
 	delete(h.text_paths)

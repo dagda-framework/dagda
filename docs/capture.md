@@ -137,11 +137,14 @@ dagda-client PATH capture 2 --shadow --out card.png  # the element and its drop 
   canvas for canvas elements, and the canvas and zoom region together for
   zoomed elements.
 - `drawn` is where the element is painted, in logical points: its bounds (the
-  axis-aligned box of a rotated element) clipped by `clip` and the window.
+  axis-aligned box of a rotated element, or the stroked box for a level or
+  upright `.Line`, #335) clipped by `clip` and the window.
 - `drawn_pixels` is the same in output pixels: every pixel the element's
   rectangle touches, rounded outward, inside the clip's pixels. Clip edges use
   the host's own rule (a pixel is inside when its centre is), so the
-  rectangle stops exactly where painting stops.
+  rectangle stops exactly where painting stops. For a level or upright `.Line`
+  with an odd stroke width at 1×, `drawn_pixels` and `capture` round outward,
+  as rectangles do.
 - Both are `null` for an element that paints nothing: zero size (a closed
   menu's items) or clipped away.
 
@@ -265,10 +268,6 @@ distinguishable, and a gate on the driver socket does not cover
   painted up to 3 points outside it, is not included; capture the window, or a
   parent, to see it. Neither is a drop shadow unless the capture asks for it
   with `"shadow":true`.
-- A level or upright `.Line` (zero-height or zero-width bounds) paints its
-  stroke (#320), but `drawn` and `drawn_pixels` follow its zero-size bounds:
-  they are `null`, a capture by its ID answers `Not_Drawn`, and hit-testing
-  does not reach it. Capture the window or a parent to see it.
 - An editable label that has focus is drawn unrotated, while `drawn` still
   reports the rotated box.
 - Element styles beyond `Label_Style` (button colours, decoration tints) are

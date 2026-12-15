@@ -1247,6 +1247,23 @@ jobs:
           SDL_AUDIODRIVER: dummy
         run: python3 examples/tray/tests/e2e_tray.py
 
+      - name: Run the text, palette, menu and toolbar acceptance tests on macOS (#369)
+        timeout-minutes: 20
+        env:
+          SDL_VIDEODRIVER: dummy
+          SDL_AUDIODRIVER: dummy
+          # Freed memory is overwritten at once, so an app that reads a
+          # string after freeing it fails every run, not now and then (#369).
+          MallocNanoZone: "0"
+          MallocScribble: "1"
+        run: |
+          python3 examples/command-palette/tests/e2e_command_palette.py
+          MULTILINE=1 python3 examples/multiline-text/tests/e2e_multiline_text.py
+          python3 examples/shared-text/tests/e2e_shared_text.py build/shared-text-capture-macos
+          python3 examples/styled-text/tests/e2e_styled_text.py
+          MENUS=1 python3 examples/menu-bar/tests/e2e_menu_bar.py
+          python3 examples/toolbar-dropdowns/tests/e2e_toolbar_dropdowns.py
+
       - name: Upload the macOS accessibility evidence
         if: always()
         uses: actions/upload-artifact@v4

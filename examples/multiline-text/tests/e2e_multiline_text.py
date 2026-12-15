@@ -43,8 +43,8 @@ BODY_BOTTOM_RIGHT = "876 316"
 
 # The caret after a click depends on layout, so scenarios park it first:
 # select everything, then collapse the selection to one end.
-TO_END = ["key ctrl+a", "key right"]
-TO_START = ["key ctrl+a", "key left"]
+TO_END = ["key primary+a", "key right"]
+TO_START = ["key primary+a", "key left"]
 
 
 def commit(text, field=BODY):
@@ -104,10 +104,10 @@ SCENARIOS = [
         "text": "",
         "batches": [
             [CLICK_BODY],
-            ["clipboard Première ligne\\nZweite Zeile", "key ctrl+v"],
+            ["clipboard Première ligne\\nZweite Zeile", "key primary+v"],
             ["text !"],
-            ["key ctrl+z"],
-            ["key ctrl+z"],
+            ["key primary+z"],
+            ["key primary+z"],
         ],
         "expect": [
             commit("Première ligne\nZweite Zeile"),
@@ -121,7 +121,7 @@ SCENARIOS = [
         "text": "",
         "batches": [
             [CLICK_BODY],
-            ["clipboard one\\r\\ntwo\\rthree", "key ctrl+v"],
+            ["clipboard one\\r\\ntwo\\rthree", "key primary+v"],
             ["text !"],
         ],
         "expect": [commit("one\ntwo\nthree"), commit("one\ntwo\nthree!")],
@@ -203,8 +203,8 @@ SCENARIOS = [
         "batches": [
             [CLICK_BODY] + TO_END,
             keys("shift+left", 8),
-            ["key ctrl+x"],
-            ["key ctrl+v"],
+            ["key primary+x"],
+            ["key primary+v"],
             ["text !"],
         ],
         "expect": [commit("one\nt"), commit("one\ntwo\nthree"), commit("one\ntwo\nthree!")],
@@ -218,7 +218,7 @@ SCENARIOS = [
     {
         "name": "select all covers every line",
         "text": "one\ntwo\nthree",
-        "batches": [[CLICK_BODY], ["key ctrl+a", "text Z"]],
+        "batches": [[CLICK_BODY], ["key primary+a", "text Z"]],
         "expect": [commit("Z")],
     },
     {
@@ -373,7 +373,7 @@ SCENARIOS = [
         "batches": [
             [CLICK_TITLE] + TO_END,
             ["key enter"],
-            ["clipboard x\\ny", "key ctrl+v"],
+            ["clipboard x\\ny", "key primary+v"],
             ["text !"],
         ],
         "expect": [commit("Title!", TITLE)],
