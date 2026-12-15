@@ -90,12 +90,23 @@ emoji_collect_cluster :: proc(font: ^Font, s: ^Shaper, cluster: string, start: i
 				if otg.id == 0 { continue }
 				g := shaped_glyph_get(font, s, &e.face, otg.id, px)
 				if len(g.rgba) == 0 { continue }
+				// Carry unrounded font-unit advances consistently with GPOS
+				// offsets so mark attachment sums match the pen exactly. For
+				// single-glyph bitmap-strike fonts (e.g. NotoColorEmoji CBDT)
+				// without GPOS adjustments, keep FreeType's strike advance to
+				// match emoji_store_single.
+				adv := f32(otg.x_advance) * scale
+				if e.ot.num_hmetrics == 0 {
+					adv = g.advance_x + f32(otg.x_advance) * scale
+				} else if fb.face.num_fixed_sizes > 0 && st.count == 1 && !otg.gpos_touched && !otg.mark_zeroed {
+					adv = g.advance_x
+				}
 				rg := Raw_Glyph{
 					face     = &e.face,
 					id       = otg.id,
 					offset_x = f32(otg.x_offset) * scale,
 					offset_y = f32(otg.y_offset) * scale,
-					advance  = g.advance_x + f32(otg.x_advance) * scale,
+					advance  = adv,
 				}
 				if _, err := append(&ec.glyphs, rg); err != nil { return false }
 			}

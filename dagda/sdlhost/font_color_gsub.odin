@@ -28,15 +28,19 @@ EMOJI_OT_MIN_OPS     :: 4096
 EMOJI_OT_MAX_OPS_CAP :: 16384
 
 Emoji_OT_Glyph :: struct {
-	id:        u16,
-	cp:        rune,
-	from_gsub: bool,
-	lig_id:    u16,
-	lig_comp:  u8,
-	x_offset:  i32,
-	y_offset:  i32,
-	x_advance: i32,
-	y_advance: i32,
+	id:            u16,
+	cp:            rune,
+	cluster:       u32,
+	from_gsub:     bool,
+	gpos_touched:  bool,
+	mark_zeroed:   bool,
+	lig_id:        u16,
+	lig_comp:      u8,
+	attach_parent: i16, // -1 if unattached, otherwise parent glyph index in st.buf
+	x_offset:      i32,
+	y_offset:      i32,
+	x_advance:     i32,
+	y_advance:     i32,
 }
 
 Emoji_OT_Face :: struct {
@@ -527,14 +531,14 @@ emoji_ot_shape_cluster :: proc(ot: ^Emoji_OT_Face, face: FT_Face, cluster: strin
 		if i + 1 < rcount && runes[i + 1] == 0xfe0f {
 			uvs := FT_Face_GetCharVariantIndex(face, c.ulong(r), 0xfe0f)
 			if uvs != 0 && uvs != gid {
-				st.buf[st.count] = {id = u16(uvs), cp = r}
+				st.buf[st.count] = {id = u16(uvs), cp = r, cluster = u32(i), attach_parent = -1}
 				st.count += 1
 				i += 2
 				continue
 			}
 		}
 		if gid != 0 {
-			st.buf[st.count] = {id = u16(gid), cp = r}
+			st.buf[st.count] = {id = u16(gid), cp = r, cluster = u32(i), attach_parent = -1}
 			st.count += 1
 		}
 		i += 1
@@ -558,15 +562,52 @@ emoji_ot_shape_cluster :: proc(ot: ^Emoji_OT_Face, face: FT_Face, cluster: strin
 	}
 	st.count = w
 
-	// Apply GPOS when multiple glyphs remain (e.g., stacked/positioned family
-	// compositions).
-	if st.count > 1 && len(ot.gpos) > 0 && len(ot.gpos_lookups) > 0 {
+	// Initialize advances from hmtx in font units (mirroring HarfBuzz's
+	// hb_ot_position_default), run GPOS lookups, zero GDEF class-3 (mark)
+	// advances, and finally propagate attachment anchor chains.
+	for k in 0 ..< st.count {
+		st.buf[k].x_advance = ot_hmtx_advance(ot, st.buf[k].id)
+		st.buf[k].y_advance = 0
+		st.buf[k].x_offset = 0
+		st.buf[k].y_offset = 0
+		st.buf[k].attach_parent = -1
+		st.buf[k].gpos_touched = false
+		st.buf[k].mark_zeroed = false
+	}
+
+	if st.count > 0 && len(ot.gpos) > 0 && len(ot.gpos_lookups) > 0 {
 		for li in ot.gpos_lookups {
 			if st.ops_exhausted { return st, false }
 			ot_apply_gpos_lookup(ot, &st, li)
 		}
 	}
 	if st.ops_exhausted { return st, false }
+
+	// Zero the advance of GDEF class-3 (mark) glyphs after GPOS, matching
+	// HarfBuzz's HB_OT_SHAPE_ZERO_WIDTH_MARKS_BY_GDEF_LATE.
+	if len(ot.gdef) >= 12 {
+		for k in 0 ..< st.count {
+			if ot_gdef_glyph_class(ot.gdef, st.buf[k].id) == 3 {
+				st.buf[k].x_advance = 0
+				st.buf[k].y_advance = 0
+				st.buf[k].mark_zeroed = true
+			}
+		}
+	}
+
+	// Propagate MarkToBase / MarkToLig / MarkToMark attachment offsets using
+	// final post-GPOS (and mark-zeroed) advances, matching HarfBuzz's
+	// propagate_attachment_offsets.
+	for k in 0 ..< st.count {
+		p := int(st.buf[k].attach_parent)
+		if p < 0 || p >= k { continue }
+		sum_adv_x: i32 = 0
+		for m in p ..< k {
+			sum_adv_x += st.buf[m].x_advance
+		}
+		st.buf[k].x_offset += st.buf[p].x_offset - sum_adv_x
+		st.buf[k].y_offset += st.buf[p].y_offset
+	}
 	return st, st.substituted && st.count > 0
 }
 
@@ -1289,19 +1330,19 @@ ot_value_record_size :: proc(vf: u16) -> int {
 ot_apply_value_record :: proc(tbl: []u8, off: int, vf: u16, g: ^Emoji_OT_Glyph) {
 	p := off
 	if (vf & 0x0001) != 0 {
-		if v, ok := ot_i16(tbl, p); ok { g.x_offset += i32(v) }
+		if v, ok := ot_i16(tbl, p); ok { g.x_offset += i32(v); g.gpos_touched = true }
 		p += 2
 	}
 	if (vf & 0x0002) != 0 {
-		if v, ok := ot_i16(tbl, p); ok { g.y_offset += i32(v) }
+		if v, ok := ot_i16(tbl, p); ok { g.y_offset += i32(v); g.gpos_touched = true }
 		p += 2
 	}
 	if (vf & 0x0004) != 0 {
-		if v, ok := ot_i16(tbl, p); ok { g.x_advance += i32(v) }
+		if v, ok := ot_i16(tbl, p); ok { g.x_advance += i32(v); g.gpos_touched = true }
 		p += 2
 	}
 	if (vf & 0x0008) != 0 {
-		if v, ok := ot_i16(tbl, p); ok { g.y_advance += i32(v) }
+		if v, ok := ot_i16(tbl, p); ok { g.y_advance += i32(v); g.gpos_touched = true }
 		p += 2
 	}
 }
@@ -1368,13 +1409,11 @@ ot_anchor :: proc(tbl: []u8, off: int) -> (i32, i32, bool) {
 	return i32(x), i32(y), true
 }
 
-ot_gpos_attach_anchor :: proc(ot: ^Emoji_OT_Face, st: ^Emoji_OT_State, base_pos: int, mark_pos: int, bx, by, mx, my: i32) {
-	sum_adv_x: i32 = 0
-	for k in base_pos ..< mark_pos {
-		sum_adv_x += ot_hmtx_advance(ot, st.buf[k].id) + st.buf[k].x_advance
-	}
-	st.buf[mark_pos].x_offset = st.buf[base_pos].x_offset + (bx - mx) - sum_adv_x
-	st.buf[mark_pos].y_offset = st.buf[base_pos].y_offset + (by - my)
+ot_gpos_attach_anchor :: proc(st: ^Emoji_OT_State, base_pos: int, mark_pos: int, bx, by, mx, my: i32) {
+	st.buf[mark_pos].x_offset = bx - mx
+	st.buf[mark_pos].y_offset = by - my
+	st.buf[mark_pos].attach_parent = i16(base_pos)
+	st.buf[mark_pos].gpos_touched = true
 }
 
 ot_gpos_mark_base :: proc(ot: ^Emoji_OT_Face, sub: int, st: ^Emoji_OT_State, pos: int) -> bool {
@@ -1414,7 +1453,7 @@ ot_gpos_mark_base :: proc(ot: ^Emoji_OT_Face, sub: int, st: ^Emoji_OT_State, pos
 	mx, my, ok_mxy := ot_anchor(tbl, marr + int(manc_rel))
 	bx, by, ok_bxy := ot_anchor(tbl, barr + int(banc_rel))
 	if !ok_mxy || !ok_bxy { return false }
-	ot_gpos_attach_anchor(ot, st, bpos, pos, bx, by, mx, my)
+	ot_gpos_attach_anchor(st, bpos, pos, bx, by, mx, my)
 	return true
 }
 
@@ -1464,7 +1503,7 @@ ot_gpos_mark_lig :: proc(ot: ^Emoji_OT_Face, sub: int, st: ^Emoji_OT_State, pos:
 	mx, my, ok_mxy := ot_anchor(tbl, marr + int(manc_rel))
 	lx, ly, ok_lxy := ot_anchor(tbl, att + int(lanc_rel))
 	if !ok_mxy || !ok_lxy { return false }
-	ot_gpos_attach_anchor(ot, st, lpos, pos, lx, ly, mx, my)
+	ot_gpos_attach_anchor(st, lpos, pos, lx, ly, mx, my)
 	return true
 }
 
@@ -1504,7 +1543,7 @@ ot_gpos_mark_mark :: proc(ot: ^Emoji_OT_Face, props: OT_Lookup_Props, sub: int, 
 	m1x, m1y, ok_1xy := ot_anchor(tbl, m1arr + int(m1anc_rel))
 	m2x, m2y, ok_2xy := ot_anchor(tbl, m2arr + int(m2anc_rel))
 	if !ok_1xy || !ok_2xy { return false }
-	ot_gpos_attach_anchor(ot, st, m2pos, pos, m2x, m2y, m1x, m1y)
+	ot_gpos_attach_anchor(st, m2pos, pos, m2x, m2y, m1x, m1y)
 	return true
 }
 
@@ -1668,7 +1707,7 @@ emoji_ot_diag_dump :: proc(ot: ^Emoji_OT_Face, face: FT_Face, path: string, clus
 	fmt.printf("[emoji-diag] ot_shape ok=%v substituted=%v ops_exhausted=%v count=%d:", ok, st.substituted, st.ops_exhausted, st.count)
 	for i in 0 ..< st.count {
 		g := st.buf[i]
-		fmt.printf(" [gid=%d gsub=%v off=(%d,%d) dadv=%d]", g.id, g.from_gsub, g.x_offset, g.y_offset, g.x_advance)
+		fmt.printf(" [gid=%d cl=%d gsub=%v off=(%d,%d) adv=%d]", g.id, g.cluster, g.from_gsub, g.x_offset, g.y_offset, g.x_advance)
 	}
 	fmt.println()
 }

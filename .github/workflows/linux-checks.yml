@@ -128,6 +128,14 @@ jobs:
       - name: Check colour emoji editing and software/OpenGL pixels at 1x and 2x
         run: python3 examples/colour-emoji/tests/e2e_colour_emoji.py
 
+      - name: Compare Linux emoji shaping against HarfBuzz oracle (#362)
+        env:
+          SDL_VIDEODRIVER: dummy
+          SDL_AUDIODRIVER: dummy
+        run: |
+          python3 -m pip install --break-system-packages uharfbuzz==0.57.0
+          python3 tests/fonts/emoji_oracle.py --font /usr/share/fonts/truetype/noto/NotoColorEmoji.ttf
+
       - name: Run the shaped text acceptance test on both headless backends
         env:
           SDL_AUDIODRIVER: dummy
@@ -1380,6 +1388,20 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           # The in-window inspector's tests (#184), in a development build.
           & ./scripts/odin.ps1 test dagda/sdlhost "-collection:dagda=." "-define:DAGDA_INSPECTOR=true" "-define:DAGDA_SOURCE_LOCATIONS=true" "-define:ODIN_TEST_NAMES=sdlhost.test_inspector_picks_without_touching_the_app,sdlhost.test_inspector_shortcut_leaves_a_composition_alone,sdlhost.test_inspector_set_refuses_during_a_composition,sdlhost.test_inspector_restarts_text_input_only_for_a_live_field,sdlhost.test_inspector_driver_ops,sdlhost.test_inspector_short_path,sdlhost.test_inspector_pick_follows_rotated_hit_testing"
+
+      - name: Compare Windows emoji shaping against HarfBuzz oracle (#362)
+        shell: pwsh
+        timeout-minutes: 5
+        env:
+          SDL_VIDEODRIVER: dummy
+          SDL_AUDIODRIVER: dummy
+        run: |
+          $env:LIB = "C:\vcpkg\installed\x64-windows\lib;$env:LIB"
+          $env:PATH = "C:\vcpkg\installed\x64-windows\bin;$env:PATH"
+          python -m pip install uharfbuzz==0.57.0
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tests/fonts/emoji_oracle.py --font C:/Windows/Fonts/seguiemj.ttf
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Run the dev loop tests natively on Windows (#152)
         shell: pwsh

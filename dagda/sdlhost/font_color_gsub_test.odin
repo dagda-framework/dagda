@@ -306,9 +306,14 @@ ttf_make_gsub_or_gpos :: proc(script_tag, feat_tag: [4]u8, lookups: []OT_Lookup_
 }
 
 @(private = "file")
-ttf_build_emoji_font :: proc(gsub: []u8, gdef: []u8 = nil, gpos: []u8 = nil) -> []u8 {
+Adv_Override :: struct {
+	gid: u16,
+	adv: u16,
+}
+
+@(private = "file")
+ttf_build_emoji_font :: proc(gsub: []u8, gdef: []u8 = nil, gpos: []u8 = nil, upem: u16 = 1000, adv_overrides: []Adv_Override = nil) -> []u8 {
 	NUM_GLYPHS :: 22
-	UPEM :: 1000
 
 	sq := make([dynamic]u8); defer delete(sq)
 	ttf_push_i16(&sq, 1)
@@ -328,12 +333,17 @@ ttf_build_emoji_font :: proc(gsub: []u8, gdef: []u8 = nil, gpos: []u8 = nil) -> 
 	ttf_push_u32(&loca, u32(len(glyf)))
 
 	hmtx := make([dynamic]u8); defer delete(hmtx)
+	max_adv := u16(1000)
 	for gid in 0 ..< NUM_GLYPHS {
 		adv := u16(1000)
 		switch gid {
 		case 1: adv = 500
 		case 2, 11, 17, 18, 19: adv = 0
 		}
+		for ov in adv_overrides {
+			if int(ov.gid) == gid { adv = ov.adv }
+		}
+		max_adv = max(max_adv, adv)
 		ttf_push_u16(&hmtx, adv)
 		ttf_push_i16(&hmtx, 0)
 	}
@@ -341,14 +351,14 @@ ttf_build_emoji_font :: proc(gsub: []u8, gdef: []u8 = nil, gpos: []u8 = nil) -> 
 	head := make([dynamic]u8); defer delete(head)
 	ttf_push_u32(&head, 0x00010000); ttf_push_u32(&head, 0x00010000)
 	ttf_push_u32(&head, 0); ttf_push_u32(&head, 0x5F0F3CF5)
-	ttf_push_u16(&head, 0x000B); ttf_push_u16(&head, UPEM)
+	ttf_push_u16(&head, 0x000B); ttf_push_u16(&head, upem)
 	for _ in 0 ..< 16 { append(&head, 0) }
-	ttf_push_i16(&head, 0); ttf_push_i16(&head, 0); ttf_push_i16(&head, 1000); ttf_push_i16(&head, 1000)
+	ttf_push_i16(&head, 0); ttf_push_i16(&head, 0); ttf_push_i16(&head, i16(upem)); ttf_push_i16(&head, i16(upem))
 	ttf_push_u16(&head, 0); ttf_push_u16(&head, 8); ttf_push_i16(&head, 2); ttf_push_i16(&head, 1); ttf_push_i16(&head, 0)
 
 	hhea := make([dynamic]u8); defer delete(hhea)
 	ttf_push_u32(&hhea, 0x00010000); ttf_push_i16(&hhea, 850); ttf_push_i16(&hhea, -150); ttf_push_i16(&hhea, 0)
-	ttf_push_u16(&hhea, 1000); ttf_push_i16(&hhea, 0); ttf_push_i16(&hhea, 0); ttf_push_i16(&hhea, 1000)
+	ttf_push_u16(&hhea, max_adv); ttf_push_i16(&hhea, 0); ttf_push_i16(&hhea, 0); ttf_push_i16(&hhea, i16(max_adv))
 	ttf_push_i16(&hhea, 1); ttf_push_i16(&hhea, 0); ttf_push_i16(&hhea, 0)
 	for _ in 0 ..< 8 { append(&hhea, 0) }
 	ttf_push_i16(&hhea, 0); ttf_push_u16(&hhea, NUM_GLYPHS)
@@ -1055,4 +1065,169 @@ test_color_emoji_gpos_mark_and_chain_context :: proc(t: ^testing.T) {
 		testing.expectf(t, line.glyphs[3].x < -2.3 && line.glyphs[3].x > -2.7, "ctxpos x=%v", line.glyphs[3].x)
 		testing.expectf(t, line.width > 29.5 && line.width < 30.5, "ctxpos width=%v", line.width)
 	})
+}
+
+// Non-zero-advance intervening bases between a mark and its attachment target
+// must not drift from FreeType advance rounding, GDEF class-3 mark advances
+// must be zeroed after GPOS (as HarfBuzz does), and attachment chains must
+// propagate after all GPOS lookups complete (#362).
+@(test)
+test_color_emoji_gpos_intervening_bases_and_mark_zero_advance :: proc(t: ^testing.T) {
+	make_mark_attach :: proc(mark_gid, target_gid: u16, tx, ty, mx, my: i16) -> []u8 {
+		mcov := ttf_cov_fmt1({mark_gid}); defer delete(mcov)
+		tcov := ttf_cov_fmt1({target_gid}); defer delete(tcov)
+		mcov_off := 12
+		tcov_off := mcov_off + len(mcov)
+		marr_off := tcov_off + len(tcov)
+		tarr_off := marr_off + 6 + 6
+		out := make([dynamic]u8)
+		ttf_push_u16(&out, 1)
+		ttf_push_u16(&out, u16(mcov_off))
+		ttf_push_u16(&out, u16(tcov_off))
+		ttf_push_u16(&out, 1)
+		ttf_push_u16(&out, u16(marr_off))
+		ttf_push_u16(&out, u16(tarr_off))
+		append(&out, ..mcov)
+		append(&out, ..tcov)
+		ttf_push_u16(&out, 1); ttf_push_u16(&out, 0); ttf_push_u16(&out, 6)
+		ttf_push_u16(&out, 1); ttf_push_i16(&out, mx); ttf_push_i16(&out, my)
+		ttf_push_u16(&out, 1); ttf_push_u16(&out, 4)
+		ttf_push_u16(&out, 1); ttf_push_i16(&out, tx); ttf_push_i16(&out, ty)
+		return out[:]
+	}
+
+	zwj := [?]u16{2}
+	lig_m := ttf_lig_subtable({{first = 3, rest = zwj[:], lig = 17}}); defer delete(lig_m)
+	lig_w := ttf_lig_subtable({{first = 4, rest = zwj[:], lig = 18}}); defer delete(lig_w)
+	lig_g := ttf_lig_subtable({{first = 5, rest = zwj[:], lig = 19}}); defer delete(lig_g)
+	sing_b := ttf_single_subst_fmt2({6}, {20}); defer delete(sing_b)
+	c3 := [?]u16{3}; c2 := [?]u16{2}; c4 := [?]u16{4}; c5 := [?]u16{5}; c6 := [?]u16{6}
+	inp := [?][]u16{c3[:], c2[:], c4[:], c2[:], c5[:], c2[:], c6[:]}
+	recs := [?]Seq_Rec{{0, 1}, {1, 2}, {2, 3}, {3, 4}}
+	ctx := ttf_chain_ctx_fmt3(nil, inp[:], nil, recs[:]); defer delete(ctx)
+	gsub := ttf_make_gsub_or_gpos({'D','F','L','T'}, {'c','c','m','p'}, {
+		{ltype = 6, flag = 0, sub = ctx},
+		{ltype = 4, flag = 0, sub = lig_m},
+		{ltype = 4, flag = 0, sub = lig_w},
+		{ltype = 4, flag = 0, sub = lig_g},
+		{ltype = 1, flag = 0, sub = sing_b},
+	}, {0})
+	defer delete(gsub)
+
+	// Case 1: Two non-zero-advance bases (18 and 19, adv=950 each at UPEM=2048 ->
+	// 7.421875px at 16px, which FreeType rounds to 7.0px) lie between mark 20
+	// and its target mark 17 (LookupFlag=0x0002 IgnoreBaseGlyphs). Both marks
+	// also carry non-zero hmtx advances (500 and 600) that must be zeroed after
+	// GPOS.
+	{
+		// GDEF: 17=Mark(3), 18=Base(1), 19=Base(1), 20=Mark(3)
+		gdef := make([dynamic]u8); defer delete(gdef)
+		ttf_push_u16(&gdef, 1); ttf_push_u16(&gdef, 0); ttf_push_u16(&gdef, 12)
+		ttf_push_u16(&gdef, 0); ttf_push_u16(&gdef, 0); ttf_push_u16(&gdef, 0)
+		ttf_push_u16(&gdef, 1); ttf_push_u16(&gdef, 17); ttf_push_u16(&gdef, 4)
+		ttf_push_u16(&gdef, 3); ttf_push_u16(&gdef, 1); ttf_push_u16(&gdef, 1); ttf_push_u16(&gdef, 3)
+
+		// MarkToMark attaches 20 onto 17 across intervening bases 18 and 19:
+		// anchor delta = (300 - 100, 64 - 0) = (+200, +64).
+		m2m := make_mark_attach(20, 17, 300, 64, 100, 0); defer delete(m2m)
+		gpos := ttf_make_gsub_or_gpos({'D','F','L','T'}, {'m','k','m','k'}, {
+			{ltype = 6, flag = 0x0002, sub = m2m}, // IgnoreBaseGlyphs
+		}, {0})
+		defer delete(gpos)
+
+		advs := [?]Adv_Override{{17, 500}, {18, 950}, {19, 950}, {20, 600}}
+		ttf := ttf_build_emoji_font(gsub, gdef[:], gpos, upem = 2048, adv_overrides = advs[:])
+		defer delete(ttf)
+
+		with_synthetic_emoji_font(t, "gpos_intervening_bases.ttf", ttf, proc(t: ^testing.T, font: ^Font) {
+			line := shape_line(font, "👨‍👩‍👧‍👦", 16, {})
+			if !testing.expect(t, line != nil) { return }
+			if !testing.expect_value(t, len(line.glyphs), 4) { return }
+
+			scale := f32(16) / f32(2048)
+			// Mark 17 and mark 20 advances zeroed -> total width is only 950 + 950 = 1900 units.
+			want_w := f32(1900) * scale
+			testing.expectf(t, abs(line.width - want_w) < 0.01, "expected width %v (marks zeroed), got %v", want_w, line.width)
+			// Mark 20 must land at exactly +200 font units from mark 17 (1.5625px),
+			// NOT drifted by ~0.84px from FreeType's rounded 7.0px advances.
+			want_x := f32(200) * scale
+			want_y := f32(64) * scale
+			testing.expectf(t, abs(line.glyphs[3].x - (line.glyphs[0].x + want_x)) < 0.01,
+				"intervening-base mark x=%v, expected %v", line.glyphs[3].x, line.glyphs[0].x + want_x)
+			testing.expectf(t, abs(line.glyphs[3].y - want_y) < 0.01,
+				"intervening-base mark y=%v, expected %v", line.glyphs[3].y, want_y)
+
+			// Verify font-unit output directly matches HarfBuzz semantics.
+			st, ok := emoji_ot_shape_cluster(&font.shaper.emoji.ot, font.fallbacks[0].face, "👨‍👩‍👧‍👦")
+			if testing.expect(t, ok && st.count == 4) {
+				testing.expect_value(t, st.buf[0].x_advance, i32(0))     // mark 17 zeroed
+				testing.expect_value(t, st.buf[1].x_advance, i32(950))   // base 18
+				testing.expect_value(t, st.buf[2].x_advance, i32(950))   // base 19
+				testing.expect_value(t, st.buf[3].x_advance, i32(0))     // mark 20 zeroed
+				testing.expect_value(t, st.buf[3].x_offset, i32(200 - 1900))
+				testing.expect_value(t, st.buf[3].y_offset, i32(64))
+			}
+		})
+	}
+
+	// Case 2: Deferred attachment propagation when a later GPOS SinglePos adjusts
+	// the base's offset and advance AFTER MarkToBase/MarkToMark, plus non-zero
+	// hmtx advances on class-3 marks zeroed before chain propagation.
+	{
+		// GDEF: 17=Base(1), 18=Base(1), 19=Mark(3), 20=Mark(3)
+		gdef := make([dynamic]u8); defer delete(gdef)
+		ttf_push_u16(&gdef, 1); ttf_push_u16(&gdef, 0); ttf_push_u16(&gdef, 12)
+		ttf_push_u16(&gdef, 0); ttf_push_u16(&gdef, 0); ttf_push_u16(&gdef, 0)
+		ttf_push_u16(&gdef, 1); ttf_push_u16(&gdef, 17); ttf_push_u16(&gdef, 4)
+		ttf_push_u16(&gdef, 1); ttf_push_u16(&gdef, 1); ttf_push_u16(&gdef, 3); ttf_push_u16(&gdef, 3)
+
+		// Lookup 0: MarkToBase attaches 19 onto 18: delta = (+200, +32).
+		m2b := make_mark_attach(19, 18, 300, 32, 100, 0); defer delete(m2b)
+		// Lookup 1: MarkToMark attaches 20 onto 19: delta = (+50, +16).
+		m2m := make_mark_attach(20, 19, 80, 16, 30, 0); defer delete(m2m)
+		// Lookup 2 (runs AFTER mark/mkmk): SinglePos shifts 18 by x_offset=+120, x_advance=+123.
+		cov18 := ttf_cov_fmt1({18}); defer delete(cov18)
+		spos18 := make([dynamic]u8); defer delete(spos18)
+		ttf_push_u16(&spos18, 1); ttf_push_u16(&spos18, 10); ttf_push_u16(&spos18, 0x0005)
+		ttf_push_i16(&spos18, 120); ttf_push_i16(&spos18, 123)
+		append(&spos18, ..cov18)
+
+		gpos := ttf_make_gsub_or_gpos({'D','F','L','T'}, {'m','a','r','k'}, {
+			{ltype = 4, flag = 0, sub = m2b},
+			{ltype = 6, flag = 0, sub = m2m},
+			{ltype = 1, flag = 0, sub = spos18[:]},
+		}, {0, 1, 2})
+		defer delete(gpos)
+
+		advs := [?]Adv_Override{{17, 950}, {18, 950}, {19, 500}, {20, 600}}
+		ttf := ttf_build_emoji_font(gsub, gdef[:], gpos, upem = 2048, adv_overrides = advs[:])
+		defer delete(ttf)
+
+		with_synthetic_emoji_font(t, "gpos_deferred_prop.ttf", ttf, proc(t: ^testing.T, font: ^Font) {
+			line := shape_line(font, "👨‍👩‍👧‍👦", 16, {})
+			if !testing.expect(t, line != nil) { return }
+			if !testing.expect_value(t, len(line.glyphs), 4) { return }
+
+			scale := f32(16) / f32(2048)
+			// Total advance = 950 + (950 + 123) + 0 + 0 = 2023.
+			want_w := f32(2023) * scale
+			testing.expectf(t, abs(line.width - want_w) < 0.01, "expected width %v, got %v", want_w, line.width)
+			// Base 18 drawn at (950 + 120) * scale; mark 19 at base18.x + 200 * scale; mark 20 at mark19.x + 50 * scale.
+			testing.expectf(t, abs(line.glyphs[2].x - (line.glyphs[1].x + f32(200) * scale)) < 0.01,
+				"mark19 x=%v, expected %v", line.glyphs[2].x, line.glyphs[1].x + f32(200) * scale)
+			testing.expectf(t, abs(line.glyphs[3].x - (line.glyphs[2].x + f32(50) * scale)) < 0.01,
+				"mark20 x=%v, expected %v", line.glyphs[3].x, line.glyphs[2].x + f32(50) * scale)
+
+			st, ok := emoji_ot_shape_cluster(&font.shaper.emoji.ot, font.fallbacks[0].face, "👨‍👩‍👧‍👦")
+			if testing.expect(t, ok && st.count == 4) {
+				testing.expect_value(t, st.buf[1].x_advance, i32(1073))
+				testing.expect_value(t, st.buf[2].x_advance, i32(0))
+				testing.expect_value(t, st.buf[3].x_advance, i32(0))
+				// Mark 19 offset = 200 + 120 - 1073 = -753.
+				testing.expect_value(t, st.buf[2].x_offset, i32(-753))
+				// Mark 20 offset = 50 + (-753) - 0 = -703.
+				testing.expect_value(t, st.buf[3].x_offset, i32(-703))
+			}
+		})
+	}
 }
