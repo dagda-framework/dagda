@@ -137,8 +137,8 @@ server_dispatch_line_routed :: proc(
 		}
 	}
 
-	// "windows" lists live windows at app scope even when zero windows are open.
-	if req.op == "windows" {
+	// "windows" and "tray" operate at app scope even when zero windows are open.
+	if req.op == "windows" || req.op == "tray" {
 		if client != nil && srv.policy.enabled {
 			if ok_auth, err_code := authorize_request(srv, {}, client.scopes, req); !ok_auth {
 				return reply_error(err_code), false, nil, nil
