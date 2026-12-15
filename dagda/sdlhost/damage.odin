@@ -94,12 +94,19 @@ Damage_State :: struct {
 	last_was_partial:  bool,
 
 	// Verification mode (DAGDA_DAMAGE_CHECK or unit tests).
-	check_enabled:     bool,
-	check_record_only: bool,
-	check_target:      ^sdl.Texture,
-	check_target_w:    c.int,
-	check_target_h:    c.int,
-	last_failure:      Damage_Check_Failure,
+	check_enabled:       bool,
+	check_record_only:   bool,
+	check_target:        ^sdl.Texture,
+	check_target_w:      c.int,
+	check_target_h:      c.int,
+	check_target_format: sdl.PixelFormat,
+	last_failure:        Damage_Check_Failure,
+
+	// Reusable scratch target for clip-invariant diagonal lines crossing a tile edge.
+	line_scratch:        ^sdl.Texture,
+	line_scratch_w:      c.int,
+	line_scratch_h:      c.int,
+	line_scratch_format: sdl.PixelFormat,
 }
 
 @(private = "file")
@@ -122,14 +129,23 @@ damage_env_bool :: proc(name: string) -> (val: bool, set: bool) {
 }
 
 @(private = "package")
+damage_resolve_disabled :: proc(app_disable, env_val, env_set: bool) -> bool {
+	if app_disable {
+		return true
+	}
+	if env_set && env_val {
+		return true
+	}
+	return false
+}
+
+@(private = "package")
 damage_init :: proc(d: ^Damage_State, app_disable: bool) {
 	if d == nil {
 		return
 	}
-	disabled := app_disable
-	if v, set := damage_env_bool(DAMAGE_ENV_FULL_REPAINT); set {
-		disabled = v
-	}
+	env_val, env_set := damage_env_bool(DAMAGE_ENV_FULL_REPAINT)
+	disabled := damage_resolve_disabled(app_disable, env_val, env_set)
 	check := DAMAGE_CHECK
 	if v, set := damage_env_bool(DAMAGE_ENV_CHECK); set {
 		check = v
@@ -151,6 +167,10 @@ damage_destroy :: proc(d: ^Damage_State) {
 	if d.check_target != nil {
 		sdl.DestroyTexture(d.check_target)
 		d.check_target = nil
+	}
+	if d.line_scratch != nil {
+		sdl.DestroyTexture(d.line_scratch)
+		d.line_scratch = nil
 	}
 	delete(d.prev_hashes)
 	delete(d.cur_hashes)
@@ -181,10 +201,19 @@ damage_reset_target :: proc(d: ^Damage_State) {
 		sdl.DestroyTexture(d.check_target)
 		d.check_target = nil
 	}
+	if d.line_scratch != nil {
+		sdl.DestroyTexture(d.line_scratch)
+		d.line_scratch = nil
+	}
 	d.target_w = 0
 	d.target_h = 0
+	d.target_format = .UNKNOWN
 	d.check_target_w = 0
 	d.check_target_h = 0
+	d.check_target_format = .UNKNOWN
+	d.line_scratch_w = 0
+	d.line_scratch_h = 0
+	d.line_scratch_format = .UNKNOWN
 	d.valid = false
 }
 
@@ -238,21 +267,53 @@ host_reset_clip :: proc(h: ^Host) {
 }
 
 @(private = "file")
-damage_active_has_clip: bool
-@(private = "file")
-damage_active_clip: sdl.Rect
+damage_ensure_line_scratch :: proc(d: ^Damage_State, r: ^sdl.Renderer, w, ht: c.int) -> ^sdl.Texture {
+	if w <= 0 || ht <= 0 || w > 2048 || ht > 2048 {
+		return nil
+	}
+	fmt_want := damage_target_format(r)
+	if d.line_scratch != nil && d.line_scratch_w >= w && d.line_scratch_h >= ht && d.line_scratch_format == fmt_want {
+		return d.line_scratch
+	}
+	alloc_w := min(max(w, max(d.line_scratch_w, c.int(64))), c.int(2048))
+	alloc_h := min(max(ht, max(d.line_scratch_h, c.int(64))), c.int(2048))
+	if d.line_scratch != nil {
+		sdl.DestroyTexture(d.line_scratch)
+		d.line_scratch = nil
+		d.line_scratch_w = 0
+		d.line_scratch_h = 0
+		d.line_scratch_format = .UNKNOWN
+	}
+	tex := sdl.CreateTexture(r, fmt_want, .TARGET, alloc_w, alloc_h)
+	if tex == nil {
+		return nil
+	}
+	_ = sdl.SetTextureBlendMode(tex, sdl.BLENDMODE_BLEND)
+	_ = sdl.SetTextureScaleMode(tex, .NEAREST)
+	d.line_scratch = tex
+	d.line_scratch_w = alloc_w
+	d.line_scratch_h = alloc_h
+	d.line_scratch_format = fmt_want
+	return tex
+}
 
 // host_render_line draws a 1-pixel line clip-invariantly across dirty-tile
 // boundaries. SDL3's software SDL_RenderLine clips endpoints before Bresenham
 // rasterization, which can shift pixels by 1 px when a diagonal line crosses a
-// tile clip edge. When a line straddles the active damage clip, we rasterize
-// it unclipped into a tiny integer-aligned scratch target and blit it clipped.
+// tile clip edge. When drawing directly into h.damage.target with an active
+// damage clip and the line straddles the clip edge, we rasterize it unclipped
+// into a cached scratch target and blit it clipped. Offscreen label targets
+// (rotation / group opacity) use texture-local coordinates and draw directly.
 @(private = "package")
-host_render_line :: proc(r: ^sdl.Renderer, x0, y0, x1, y1: f32) -> bool {
-	if !damage_active_has_clip || r == nil {
+host_render_line :: proc(h: ^Host, x0, y0, x1, y1: f32) -> bool {
+	if h == nil || h.renderer == nil {
+		return false
+	}
+	r := h.renderer
+	if !h.damage.has_clip || sdl.GetRenderTarget(r) != h.damage.target {
 		return sdl.RenderLine(r, x0, y0, x1, y1)
 	}
-	clip := damage_active_clip
+	clip := h.damage.clip
 	lx0 := i32(math.floor(min(x0, x1))) - 1
 	ly0 := i32(math.floor(min(y0, y1))) - 1
 	lx1 := i32(math.ceil(max(x0, x1))) + 2
@@ -265,8 +326,9 @@ host_render_line :: proc(r: ^sdl.Renderer, x0, y0, x1, y1: f32) -> bool {
 		return sdl.RenderLine(r, x0, y0, x1, y1)
 	}
 	// Line crosses the active dirty-rect boundary: rasterize unclipped at the
-	// same subpixel coordinates into a tiny scratch target, then blit clipped.
-	if lbox.w > 2048 || lbox.h > 2048 {
+	// same subpixel coordinates into the cached scratch target, then blit clipped.
+	tex := damage_ensure_line_scratch(&h.damage, r, lbox.w, lbox.h)
+	if tex == nil {
 		return sdl.RenderLine(r, x0, y0, x1, y1)
 	}
 	col_r, col_g, col_b, col_a: u8
@@ -279,20 +341,14 @@ host_render_line :: proc(r: ^sdl.Renderer, x0, y0, x1, y1: f32) -> bool {
 	if had_clip {
 		_ = sdl.GetRenderClipRect(r, &prev_clip)
 	}
-	tex := sdl.CreateTexture(r, damage_target_format(r), .TARGET, lbox.w, lbox.h)
-	if tex == nil {
-		return sdl.RenderLine(r, x0, y0, x1, y1)
-	}
-	defer sdl.DestroyTexture(tex)
-	_ = sdl.SetTextureBlendMode(tex, sdl.BLENDMODE_BLEND)
-	_ = sdl.SetTextureScaleMode(tex, .NEAREST)
 	if !sdl.SetRenderTarget(r, tex) {
 		return sdl.RenderLine(r, x0, y0, x1, y1)
 	}
 	_ = sdl.SetRenderClipRect(r, nil)
 	_ = sdl.SetRenderDrawBlendMode(r, sdl.BLENDMODE_NONE)
 	_ = sdl.SetRenderDrawColor(r, 0, 0, 0, 0)
-	_ = sdl.RenderClear(r)
+	clear_rc := sdl.FRect{0, 0, f32(lbox.w), f32(lbox.h)}
+	_ = sdl.RenderFillRect(r, &clear_rc)
 	_ = sdl.SetRenderDrawColor(r, col_r, col_g, col_b, col_a)
 	_ = sdl.RenderLine(r, x0 - f32(lx0), y0 - f32(ly0), x1 - f32(lx0), y1 - f32(ly0))
 	_ = sdl.SetRenderTarget(r, prev_target)
@@ -303,16 +359,21 @@ host_render_line :: proc(r: ^sdl.Renderer, x0, y0, x1, y1: f32) -> bool {
 	}
 	_ = sdl.SetRenderDrawBlendMode(r, old_blend)
 	_ = sdl.SetRenderDrawColor(r, col_r, col_g, col_b, col_a)
+	src := sdl.FRect{0, 0, f32(lbox.w), f32(lbox.h)}
 	dst := sdl.FRect{f32(lx0), f32(ly0), f32(lbox.w), f32(lbox.h)}
-	return sdl.RenderTexture(r, tex, nil, &dst)
+	return sdl.RenderTexture(r, tex, &src, &dst)
 }
 
 @(private = "package")
-host_render_lines :: proc(r: ^sdl.Renderer, pts: []sdl.FPoint) -> bool {
+host_render_lines :: proc(h: ^Host, pts: []sdl.FPoint) -> bool {
 	if len(pts) < 2 {
 		return true
 	}
-	if !damage_active_has_clip || r == nil {
+	if h == nil || h.renderer == nil {
+		return false
+	}
+	r := h.renderer
+	if !h.damage.has_clip || sdl.GetRenderTarget(r) != h.damage.target {
 		return sdl.RenderLines(r, raw_data(pts), i32(len(pts)))
 	}
 	min_x, max_x := pts[0].x, pts[0].x
@@ -323,7 +384,7 @@ host_render_lines :: proc(r: ^sdl.Renderer, pts: []sdl.FPoint) -> bool {
 		min_y = min(min_y, p.y)
 		max_y = max(max_y, p.y)
 	}
-	clip := damage_active_clip
+	clip := h.damage.clip
 	lx0 := i32(math.floor(min_x)) - 1
 	ly0 := i32(math.floor(min_y)) - 1
 	lx1 := i32(math.ceil(max_x)) + 2
@@ -337,7 +398,7 @@ host_render_lines :: proc(r: ^sdl.Renderer, pts: []sdl.FPoint) -> bool {
 	}
 	ok := true
 	for i in 0 ..< len(pts) - 1 {
-		ok = host_render_line(r, pts[i].x, pts[i].y, pts[i + 1].x, pts[i + 1].y) && ok
+		ok = host_render_line(h, pts[i].x, pts[i].y, pts[i + 1].x, pts[i + 1].y) && ok
 	}
 	return ok
 }
@@ -492,7 +553,9 @@ dh_image_ref :: proc(h: ^Host, hv: ^u64, image_id: u64) {
 		}
 	}
 	// Hash decoded Cached_Image state for async decode transitions and
-	// Cached_Image.frame_revision (hook for #344 animated images).
+	// Cached_Image.frame_revision (hook for #344 animated images). Also mark
+	// the cached image as used in this frame so visible images sitting in
+	// clean tiles are not evicted by image_cache_enforce_cap (#343, #363).
 	// Before an async image enters h.image_cache on its first draw, that frame
 	// paints its pending placeholder; defaulting pending = src_async ensures
 	// pending -> decoded always invalidates the tile while keeping synchronous
@@ -501,8 +564,9 @@ dh_image_ref :: proc(h: ^Host, hv: ^u64, image_id: u64) {
 	failed := false
 	frame_rev := u64(0)
 	placeholder := src_async ? src_placeholder : dagda.Color{}
-	for item in h.image_cache {
+	for &item in h.image_cache {
 		if item.id == image_id {
+			item.last_use = h.image_async.draw_tick
 			pending = item.pending
 			failed = item.failed
 			frame_rev = item.frame_revision
@@ -588,6 +652,7 @@ dh_button_style :: proc(h: ^Host, hv: ^u64, st: dagda.Button_Style) {
 	if v, ok := st.corner_radius.?; ok { dh_bool(hv, true); dh_f32(hv, v) } else { dh_bool(hv, false) }
 	if v, ok := st.font_size.?; ok { dh_bool(hv, true); dh_f32(hv, v) } else { dh_bool(hv, false) }
 	if v, ok := st.align.?; ok { dh_bool(hv, true); dh_int(hv, int(v)) } else { dh_bool(hv, false) }
+	if v, ok := st.inset.?; ok { dh_bool(hv, true); dh_f32(hv, v) } else { dh_bool(hv, false) }
 	dh_maybe_color(hv, st.disabled_fill)
 	dh_maybe_color(hv, st.disabled_border)
 	dh_maybe_color(hv, st.disabled_text)
@@ -615,9 +680,9 @@ dh_palette :: proc(h: ^Host, hv: ^u64, p: dagda.Palette) {
 	dh_maybe_color(hv, p.background)
 	dh_maybe_color(hv, p.letterbox)
 	dh_maybe_color(hv, p.sheet)
+	dh_maybe_color(hv, p.label_text)
 	dh_maybe_color(hv, p.label_fill)
 	dh_maybe_color(hv, p.label_border)
-	dh_maybe_color(hv, p.label_text)
 	dh_maybe_color(hv, p.button_fill)
 	dh_maybe_color(hv, p.button_hover)
 	dh_maybe_color(hv, p.button_pressed)
@@ -629,6 +694,13 @@ dh_palette :: proc(h: ^Host, hv: ^u64, p: dagda.Palette) {
 	dh_maybe_color(hv, p.field_caret)
 	dh_maybe_color(hv, p.field_selection)
 	dh_maybe_color(hv, p.field_focus_border)
+	dh_maybe_color(hv, p.chrome_bar)
+	dh_maybe_color(hv, p.chrome_surface)
+	dh_maybe_color(hv, p.chrome_border)
+	dh_maybe_color(hv, p.chrome_text)
+	dh_maybe_color(hv, p.chrome_highlight)
+	dh_maybe_color(hv, p.chrome_highlight_text)
+	dh_maybe_color(hv, p.accent)
 	dh_maybe_color(hv, p.button_disabled_fill)
 	dh_maybe_color(hv, p.button_disabled_border)
 	dh_maybe_color(hv, p.button_disabled_text)
@@ -641,9 +713,22 @@ dh_palette :: proc(h: ^Host, hv: ^u64, p: dagda.Palette) {
 	dh_maybe_surface(h, hv, p.chrome_bar_surface)
 	dh_maybe_surface(h, hv, p.chrome_popup_surface)
 	dh_maybe_surface(h, hv, p.chrome_highlight_surface)
+	dh_maybe_color(hv, p.scrollbar_track)
+	dh_maybe_color(hv, p.scrollbar_thumb)
+	dh_maybe_color(hv, p.scrollbar_thumb_active)
 }
 
 @(private = "file")
+dh_chrome :: proc(hv: ^u64, ch: Chrome) {
+	// Chrome contains only sdl.Color ([4]u8) fields and arrays of them, with
+	// alignment 1 and zero padding bytes, so hashing its raw representation
+	// covers every field automatically even if new fields are added.
+	#assert(align_of(Chrome) == 1)
+	local := ch
+	dh_bytes(hv, ([^]u8)(&local)[:size_of(Chrome)])
+}
+
+@(private = "package")
 damage_global_hash :: proc(h: ^Host, out_w, out_h: c.int, scale_x, scale_y: f32) -> u64 {
 	hv := DAMAGE_FNV_OFFSET
 	dh_int(&hv, int(out_w))
@@ -701,6 +786,7 @@ damage_global_hash :: proc(h: ^Host, out_w, out_h: c.int, scale_x, scale_y: f32)
 
 	pal := host_palette(h)
 	dh_palette(h, &hv, pal)
+	dh_chrome(&hv, host_chrome(h))
 
 	ec := host_editing_colors(h)
 	dh_maybe_sdl_color(&hv, ec.text)
@@ -1222,7 +1308,7 @@ damage_hash_element :: proc(
 			}
 			if fs, ok := dagda.field_style_of(h.frame, el.info.id); ok {
 				dh_bool(&hv, true)
-				if sz, has_sz := fs.font_size.?; ok {
+				if sz, has_sz := fs.font_size.?; has_sz {
 					dh_bool(&hv, true)
 					dh_f32(&hv, sz)
 				} else {
@@ -1795,7 +1881,7 @@ damage_ensure_check_target :: proc(d: ^Damage_State, r: ^sdl.Renderer, out_w, ou
 		return false
 	}
 	fmt_want := damage_target_format(r)
-	if d.check_target != nil && d.check_target_w == out_w && d.check_target_h == out_h {
+	if d.check_target != nil && d.check_target_w == out_w && d.check_target_h == out_h && d.check_target_format == fmt_want {
 		return true
 	}
 	if d.check_target != nil {
@@ -1806,6 +1892,7 @@ damage_ensure_check_target :: proc(d: ^Damage_State, r: ^sdl.Renderer, out_w, ou
 	if tex == nil {
 		d.check_target_w = 0
 		d.check_target_h = 0
+		d.check_target_format = .UNKNOWN
 		return false
 	}
 	_ = sdl.SetTextureBlendMode(tex, sdl.BLENDMODE_NONE)
@@ -1813,6 +1900,7 @@ damage_ensure_check_target :: proc(d: ^Damage_State, r: ^sdl.Renderer, out_w, ou
 	d.check_target = tex
 	d.check_target_w = out_w
 	d.check_target_h = out_h
+	d.check_target_format = fmt_want
 	return true
 }
 
@@ -1901,6 +1989,7 @@ damage_verify_frame :: proc(
 	// Render a full reference frame into check_target without damage clipping.
 	prev_has_clip := d.has_clip
 	prev_clip := d.clip
+	prev_notes_len := len(h.chrome_text_notes)
 	d.has_clip = false
 	d.clip = {}
 	d.drawing_reference = true
@@ -1908,6 +1997,7 @@ damage_verify_frame :: proc(
 		d.has_clip = prev_has_clip
 		d.clip = prev_clip
 		d.drawing_reference = false
+		resize(&h.chrome_text_notes, prev_notes_len)
 	}
 
 	if !sdl.SetRenderTarget(r, d.check_target) {
@@ -2017,6 +2107,7 @@ damage_draw_frame :: proc(h: ^Host) {
 	shadow_frame_begin(&h.shadow_cache) // #310
 	image_frame_begin(h)                // #343
 	popover_follow_anchor(h)            // #346: update caret popover bounds before hashing
+	clear(&h.chrome_text_notes)         // #313: never accumulate across partial frames
 
 	scale_x, scale_y := host_render_scale(h)
 	// Keep SDL's render scale at (1, 1) and scale geometry explicitly into
@@ -2056,9 +2147,15 @@ damage_draw_frame :: proc(h: ^Host) {
 	rows := max((int(out_h) + DAMAGE_TILE_SIZE - 1) / DAMAGE_TILE_SIZE, 1)
 	total_tiles := cols * rows
 
-	// Opt-out path, uninitialized test Host, or degenerate output: draw directly.
-	if !d.initialized || d.disabled || out_w <= 0 || out_h <= 0 || !damage_ensure_target(d, r, out_w, out_h) {
-		clear(&h.chrome_text_notes)
+	// On the CPU software renderer, copying a persistent full-window render
+	// target to the swapchain each frame (required because SDL3 does not
+	// guarantee the window surface survives SDL_RenderPresent) costs more than
+	// a direct full repaint for sparse and medium windows. Default software to
+	// direct full repaints unless DAGDA_DAMAGE_CHECK verification is enabled.
+	software_default_full := string(sdl.GetRendererName(r)) == "software" && !d.check_enabled
+
+	// Opt-out path, software default, uninitialized test Host, or degenerate output: draw directly.
+	if !d.initialized || d.disabled || software_default_full || out_w <= 0 || out_h <= 0 || !damage_ensure_target(d, r, out_w, out_h) {
 		d.has_clip = false
 		d.clip = {}
 		host_draw_region(h, full_rect, false, scale_x, scale_y, canvas_clip_px, zoom_clip_px)
@@ -2093,7 +2190,6 @@ damage_draw_frame :: proc(h: ^Host) {
 	// Render into the persistent render-target texture.
 	if !sdl.SetRenderTarget(r, d.target) {
 		// Fallback to direct full repaint if SetRenderTarget fails.
-		clear(&h.chrome_text_notes)
 		d.has_clip = false
 		d.clip = {}
 		d.valid = false
@@ -2111,7 +2207,6 @@ damage_draw_frame :: proc(h: ^Host) {
 	_ = sdl.SetRenderScale(r, 1, 1)
 
 	if do_full {
-		clear(&h.chrome_text_notes)
 		d.has_clip = false
 		d.clip = {}
 		_ = sdl.SetRenderClipRect(r, nil)
@@ -2126,22 +2221,18 @@ damage_draw_frame :: proc(h: ^Host) {
 		d.last_was_partial = false
 	} else {
 		defer {
-			damage_active_has_clip = false
-			damage_active_clip = {}
+			d.has_clip = false
+			d.clip = {}
 		}
 		for &rc in d.dirty_rects {
 			d.has_clip = true
 			d.clip = rc
-			damage_active_has_clip = true
-			damage_active_clip = rc
 			_ = sdl.SetRenderClipRect(r, &rc)
 			shadow_frame_begin(&h.shadow_cache)
 			host_draw_region(h, rc, true, scale_x, scale_y, canvas_clip_px, zoom_clip_px)
 		}
 		d.has_clip = false
 		d.clip = {}
-		damage_active_has_clip = false
-		damage_active_clip = {}
 		_ = sdl.SetRenderClipRect(r, nil)
 		d.last = {
 			full_repaint     = false,

@@ -461,17 +461,18 @@ spell_draw_line :: proc(h: ^Host, line: string, line_start: int, marks: []dagda.
 		clear(&spans)
 		text_spans(&h.font, line, px, {}, m.start - line_start, m.end - line_start, &spans)
 		for sp in spans {
-			spell_draw_wave(h.renderer, x + sp.x0, x + sp.x1, baseline + max(math.round(px * 0.14), 2), px, scale_x, scale_y)
+			spell_draw_wave(h, x + sp.x0, x + sp.x1, baseline + max(math.round(px * 0.14), 2), px, scale_x, scale_y)
 		}
 	}
 }
 
 // spell_draw_wave draws the misspelling underline: a zigzag from x0 to x1.
 @(private = "package")
-spell_draw_wave :: proc(r: ^sdl.Renderer, x0, x1, y, px: f32, scale_x, scale_y: f32) {
-	if x1 - x0 < 1 {
+spell_draw_wave :: proc(h: ^Host, x0, x1, y, px: f32, scale_x, scale_y: f32) {
+	if h == nil || h.renderer == nil || x1 - x0 < 1 {
 		return
 	}
+	r := h.renderer
 	amp := max(px * 0.07, 1.25)
 	step := max(px * 0.18, 2.5)
 	pts: [256]sdl.FPoint
@@ -488,7 +489,7 @@ spell_draw_wave :: proc(r: ^sdl.Renderer, x0, x1, y, px: f32, scale_x, scale_y: 
 	}
 	sdl.SetRenderDrawColor(r, SPELL_UNDERLINE_COLOR.r, SPELL_UNDERLINE_COLOR.g, SPELL_UNDERLINE_COLOR.b, SPELL_UNDERLINE_COLOR.a)
 	if n >= 2 {
-		_ = host_render_lines(r, pts[:n])
+		_ = host_render_lines(h, pts[:n])
 	}
 }
 

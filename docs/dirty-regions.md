@@ -35,9 +35,10 @@ glyphs, shadows, or surfaces.
    (`BGRA8Unorm` / `RGBA8Unorm`) operate on the persistent target identically
    under a tile clip. Diagonal 1-pixel `SDL_RenderLine` icons (dropdown
    chevrons, menu check marks, submenu arrows, spelling squiggles) that cross a
-   dirty-rect edge are rasterized unclipped into a tiny integer-aligned scratch
-   target before blitting clipped, eliminating SDL software Bresenham
-   clip-boundary seams.
+   dirty-rect edge on the persistent target are rasterized unclipped into a
+   reused integer-aligned scratch target before blitting clipped, eliminating
+   SDL software Bresenham clip-boundary seams. Offscreen label targets
+   (rotation and group opacity) draw directly in texture-local coordinates.
 
 ## Full repaint triggers
 
@@ -45,13 +46,32 @@ The host falls back to a single unclipped full-window repaint on:
 
 - the first frame (or whenever the persistent render target is created),
 - window resize, viewport change, or display density / scale change,
-- palette, system appearance, canvas transform, or font change,
+- palette, resolved host chrome, system appearance, canvas transform, or font
+  change,
 - render target or device reset (`SDL_EVENT_RENDER_TARGETS_RESET`,
   `SDL_EVENT_RENDER_DEVICE_RESET`, `SDL_EVENT_RENDER_DEVICE_LOST`),
 - dirty area exceeding **50% of total tiles** (above 50%, repeated per-rect
   element-loop traversal and clip changes cost as much as one full-window pass,
   and fragmented dirty patterns can visit overlapping elements multiple times),
+- the CPU `software` renderer by default (see [Software renderer](#software-renderer)),
 - explicit opt-out (see below).
+
+## Software renderer
+
+Hardware GPU renderers (`metal`, `opengl`, `vulkan`, `direct3d*`) keep dirty-region
+partial repaints enabled by default. On SDL's CPU `software` renderer, SDL3 does
+not guarantee that the window surface survives `SDL_RenderPresent` (for example,
+double-buffered Wayland `wl_shm` swapchains), so preserving a persistent
+render-target texture requires blitting the entire window backbuffer on the CPU
+every frame. For sparse and medium windows that full-window CPU copy costs more
+than painting directly into the window surface, so the `software` renderer
+defaults to direct full repaints.
+
+Enabling verification mode (`-define:DAGDA_DAMAGE_CHECK=true` or
+`DAGDA_DAMAGE_CHECK=1`) activates dirty-region partial repaints and
+pixel-for-pixel checking on the `software` renderer as well (unless the app
+opted out or `DAGDA_FULL_REPAINT=1` is set), so headless CI and unit tests
+continue to verify partial repaint correctness without a GPU.
 
 ## Opt-out
 
@@ -59,11 +79,12 @@ Apps and users can force full repaints at any time:
 
 - **In code:** set `App.disable_dirty_regions = true` (appended at the end of
   `sdlhost.App`; defaults to `false`). When set, the host draws directly to the
-  window swapchain with no persistent render target and no tile hashing.
+  window swapchain with no persistent render target and no tile hashing. The
+  app's opt-out always wins.
 - **In the environment:** set `DAGDA_FULL_REPAINT=1` (accepts `1`, `true`,
-  `yes`, `on` to force full repaints, or `0`, `false`, `no`, `off` to enable
-  dirty regions, case-insensitive). The environment variable overrides
-  `App.disable_dirty_regions`.
+  `yes`, `on`, case-insensitive) to force full repaints. The environment
+  variable can only force full repaints; setting `DAGDA_FULL_REPAINT=0` never
+  re-enables dirty regions when `App.disable_dirty_regions = true`.
 
 ## Verification mode (`DAGDA_DAMAGE_CHECK`)
 

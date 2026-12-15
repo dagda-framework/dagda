@@ -40,6 +40,7 @@ This builds the app and a separate driver client, runs the interaction above wit
 | Build an editor or toolbar | [Editing across style boundaries](docs/styled-editing.md), [controls](docs/controls.md), [theming menus and toolbars](docs/host-chrome.md), [keyboard menus for selected objects](docs/object-context-menus.md), [field context menus with spelling](docs/object-context-menus.md#editable-fields), and [modifier-clicks on editable objects](docs/modifier-clicks.md) |
 | Drive a running app | [CLI guide](docs/cli.md) for discovery, inspection, and actions over the local driver |
 | Find a layout or input problem | [In-window inspector](docs/inspector.md), [input scripts and traces](docs/scripts.md), and [`dagda verify`](docs/verify.md) for checks across window sizes, themes, and text scales |
+| Understand or tune rendering | [Dense text rendering and glyph atlas](docs/glyph-atlas.md), [dirty-region partial repaints](docs/dirty-regions.md), and [smooth images](docs/smooth-images.md) |
 | Ship an app | [Packaging and signing](docs/packaging.md) for Linux AppImage, macOS DMG, and Windows installer builds, and [signed in-app updates](docs/updates.md) |
 | Work on a Dagda app with a coding agent | [Repository guide](AGENTS.md) and [installable app-authoring skill](skills/dagda-app/SKILL.md) |
 

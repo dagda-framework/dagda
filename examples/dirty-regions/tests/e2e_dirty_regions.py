@@ -160,20 +160,33 @@ def main() -> int:
             f"({blink['repainted_pixels']}/{blink['total_pixels']} px)"
         )
 
-        # 2. Forced full repaint via DAGDA_FULL_REPAINT=1 must produce byte-identical capture.
-        full_env = run_session(app, client, tmp, "full-env-1x", {**sw_env, "DAGDA_SDL_HIGH_PIXEL_DENSITY": "0", "DAGDA_FULL_REPAINT": "1"})
+        # 2. Default software run (without DAGDA_DAMAGE_CHECK) defaults to full repaint
+        #    and produces a byte-identical capture.
+        sw_default = run_session(app, client, tmp, "sw-default-1x", {**sw_env, "DAGDA_SDL_HIGH_PIXEL_DENSITY": "0"})
+        assert sw_default["spin"]["damage_full"] is True, sw_default["spin"]
+        assert sw_default["spin2"]["damage_full"] is True, sw_default["spin2"]
+        assert partial["png"] == sw_default["png"], "partial-repaint capture differs from software default full-repaint capture!"
+        print("PASS sw-default-1x: software renderer defaults to full repaints and capture is byte-identical")
+
+        # 3. Forced full repaint via DAGDA_FULL_REPAINT=1 (even with check binary) produces byte-identical capture.
+        full_env = run_session(app_check, client, tmp, "full-env-1x", {**sw_env, "DAGDA_SDL_HIGH_PIXEL_DENSITY": "0", "DAGDA_FULL_REPAINT": "1"})
         assert full_env["spin"]["damage_full"] is True, full_env["spin"]
         assert full_env["spin2"]["damage_full"] is True, full_env["spin2"]
         assert partial["png"] == full_env["png"], "partial-repaint capture differs from DAGDA_FULL_REPAINT=1 capture!"
         print("PASS full-env-1x: DAGDA_FULL_REPAINT=1 forced full repaints and capture is byte-identical")
 
-        # 3. Opt-out via App.disable_dirty_regions (--full).
-        full_app = run_session(app, client, tmp, "full-app-1x", {**sw_env, "DAGDA_SDL_HIGH_PIXEL_DENSITY": "0"}, extra_args=["--full"])
+        # 4. Opt-out via App.disable_dirty_regions (--full) wins even when DAGDA_FULL_REPAINT=0 and check is enabled.
+        full_app = run_session(
+            app_check, client, tmp, "full-app-1x",
+            {**sw_env, "DAGDA_SDL_HIGH_PIXEL_DENSITY": "0", "DAGDA_FULL_REPAINT": "0"},
+            extra_args=["--full"],
+        )
         assert full_app["spin"]["damage_full"] is True, full_app["spin"]
         assert partial["png"] == full_app["png"], "partial-repaint capture differs from App.disable_dirty_regions capture!"
-        print("PASS full-app-1x: App.disable_dirty_regions forced full repaints and capture is byte-identical")
+        print("PASS full-app-1x: App.disable_dirty_regions wins over DAGDA_FULL_REPAINT=0 and capture is byte-identical")
 
-        # 4. On macOS, also run DAGDA_DAMAGE_CHECK on Cocoa + Metal (live 2x/native density).
+        # 5. On macOS, also run DAGDA_DAMAGE_CHECK on Cocoa + Metal (live 2x/native density)
+        #    and verify default Metal (without check mode) uses partial repaints.
         if platform.system() == "Darwin" and os.environ.get("DAGDA_SKIP_METAL_E2E") != "1":
             metal_env = {
                 "SDL_VIDEODRIVER": "cocoa",
@@ -187,8 +200,12 @@ def main() -> int:
                 m_spin = m_partial["spin"]
                 assert m_spin["damage_full"] is False, f"metal spinner should be partial: {m_spin}"
                 assert 0 < m_spin["dirty_tiles"] < m_spin["total_tiles"] * 0.15, m_spin
+                m_default = run_session(app, client, tmp, "metal-default", metal_env)
+                assert m_default["spin"]["damage_full"] is False, f"metal default should be partial: {m_default['spin']}"
                 m_full = run_session(app, client, tmp, "metal-full", {**metal_env, "DAGDA_FULL_REPAINT": "1"})
+                assert m_full["spin"]["damage_full"] is True, m_full["spin"]
                 assert m_partial["png"] == m_full["png"], "Metal partial-repaint capture differs from Metal full-repaint capture!"
+                assert m_default["png"] == m_full["png"], "Metal default partial capture differs from Metal full capture!"
                 print(
                     f"PASS metal: spin={m_spin['dirty_tiles']}/{m_spin['total_tiles']} tiles "
                     f"({m_spin['repainted_pixels']}/{m_spin['total_pixels']} px), exact Metal partial==full capture"

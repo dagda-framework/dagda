@@ -9,11 +9,13 @@ code and how to check the fix.
 ### What changed
 
 Dirty-region partial repaints ([Dirty-region partial repaints](dirty-regions.md),
-#363) are enabled by default for live windows, caching the previous frame in a
-persistent render-target texture and repainting only 64 × 64 device-pixel tiles
-whose hashes changed. One opt-out field was appended at the end of `sdlhost.App`
-(and one internal state field at the end of `sdlhost.Host`), and five fields
-were added to each frame record of the `perf` driver op:
+#363) are enabled by default for live hardware-accelerated windows, caching the
+previous frame in a persistent render-target texture and repainting only 64 × 64
+device-pixel tiles whose hashes changed (the CPU `software` renderer defaults to
+direct full repaints unless `DAGDA_DAMAGE_CHECK=1` is active). One opt-out field
+was appended at the end of `sdlhost.App` (and one internal state field at the
+end of `sdlhost.Host`), and five fields were added to each frame record of the
+`perf` driver op:
 
 ```odin
 // before

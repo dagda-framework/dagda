@@ -3,6 +3,8 @@ package sdlhost
 
 import "core:c"
 import "core:fmt"
+import "core:reflect"
+import "core:strings"
 import "core:sync"
 import "core:testing"
 import "dagda:dagda"
@@ -344,12 +346,513 @@ test_damage_line_crossing_tile_boundary :: proc(t: ^testing.T) {
 	defer dm_destroy_host(&h, surf)
 
 	// Element 3 ("dm.dd") sits at {16, 48, 96, 32}, so its dropdown chevron
-	// straddles the y = 64 tile boundary. Opening the dropdown forces a
-	// partial repaint with a tile seam across the chevron.
+	// straddles the y = 64 tile boundary inside tile column 1 (x = 64..128).
+	// Dirtying only tile (1, 0) forces a partial repaint clipped to {64, 0, 64, 64}
+	// so the chevron crosses the dirty-rect bottom edge and uses line_scratch.
 	testing.expect(t, host_render(&h))
+	h.damage.prev_hashes[0 * h.damage.cols + 1] ~= 1
+	testing.expect(t, host_render(&h))
+	testing.expect_value(t, h.damage.last.full_repaint, false)
+	testing.expect_value(t, h.damage.last_failure.failed, false)
+	first_scratch := h.damage.line_scratch
+	testing.expect(t, first_scratch != nil)
+
+	// Dirtying tile (1, 0) a second time must reuse the cached scratch texture.
+	h.damage.prev_hashes[0 * h.damage.cols + 1] ~= 2
+	testing.expect(t, host_render(&h))
+	testing.expect_value(t, h.damage.last.full_repaint, false)
+	testing.expect_value(t, h.damage.last_failure.failed, false)
+	testing.expect_value(t, h.damage.line_scratch, first_scratch)
+
+	// Also verify opening the dropdown passes DAGDA_DAMAGE_CHECK cleanly.
 	if e, has_dd := dropdown_find(&h, 3); testing.expect(t, has_dd) {
 		dropdown_open(&h, e)
 	}
+	testing.expect(t, host_render(&h))
+	testing.expect_value(t, h.damage.last.full_repaint, false)
+	testing.expect_value(t, h.damage.last_failure.failed, false)
+	_ = control_popup_close(&h)
+}
+
+@(test)
+test_damage_palette_every_field_invalidates :: proc(t: ^testing.T) {
+	sync.mutex_guard(&sdl_test_mu)
+	// Guard against new Palette fields being added without updating dh_palette
+	// and this test.
+	testing.expect_value(t, len(reflect.struct_field_names(dagda.Palette)), 34)
+
+	Probe_App :: struct {
+		elements: [2]dagda.Canvas_Element,
+		toggles:  [1]dagda.Toggle_Button,
+		items:    [1]Menu_Item,
+		menus:    [1]Menu,
+		palette:  dagda.Palette,
+	}
+	probe_canvas :: proc(data: rawptr) -> dagda.Canvas {
+		p := (^Probe_App)(data)
+		p.elements = {
+			{info = {id = 1, role = "probe.toggle"}, kind = .Button, text = "Bold", bounds = {20, 60, 120, 40}},
+			{info = {id = 2, role = "probe.other"}, kind = .Button, text = "Recolor", bounds = {480, 320, 140, 40}},
+		}
+		return {size = {640, 400}, elements = p.elements[:]}
+	}
+
+	p: Probe_App
+	p.toggles = {{id = 1, state = .On}}
+	p.items = {{info = {id = 50, role = "file.quit"}, text = "Quit", enabled = true}}
+	p.menus = {{text = "File", items = p.items[:]}}
+
+	surf := sdl.CreateSurface(640, 400, .RGBA32)
+	if !testing.expect(t, surf != nil) { return }
+	r := sdl.CreateSoftwareRenderer(surf)
+	if !testing.expect(t, r != nil) {
+		sdl.DestroySurface(surf)
+		return
+	}
+	h: Host
+	h.renderer = r
+	h.viewport = {640, 400}
+	h.app = App{
+		title          = "palette-every-field",
+		width          = 640,
+		height         = 400,
+		user_data      = &p,
+		canvas         = probe_canvas,
+		toggle_buttons = p.toggles[:],
+		menus          = p.menus[:],
+		palette        = &p.palette,
+	}
+	if !testing.expect(t, font_init_ex(&h.font, false)) {
+		sdl.DestroyRenderer(r)
+		sdl.DestroySurface(surf)
+		return
+	}
+	host_init_window_resources(&h, true, driven_clock = true, video_driver = "dummy")
+	h.damage.check_enabled = true
+	h.damage.check_record_only = true
+	appearance_init(&h, true)
+	defer dm_destroy_host(&h, surf)
+	if !testing.expect(t, host_rebuild_frame(&h)) { return }
+
+	// Baseline render (full).
+	testing.expect(t, host_render(&h))
+	testing.expect_value(t, h.damage.last.full_repaint, true)
+
+	// Every single Palette field change must alter damage_global_hash AND
+	// trigger a full repaint with zero DAGDA_DAMAGE_CHECK mismatches.
+	c1 := dagda.Color{40, 200, 40, 255}
+	sh1 := dagda.Shadow{color = {0, 0, 0, 140}, offset = {0, 4}, blur = 8}
+	sf1 := dagda.Surface{color = {50, 60, 80, 255}}
+
+	check_field :: proc(t: ^testing.T, h: ^Host, p: ^dagda.Palette, name: string, mutate: proc(p: ^dagda.Palette, c: dagda.Color, sh: dagda.Shadow, sf: dagda.Surface), c: dagda.Color, sh: dagda.Shadow, sf: dagda.Surface) {
+		p^ = {}
+		testing.expect(t, host_render(h))
+		before := damage_global_hash(h, 640, 400, 1, 1)
+		mutate(p, c, sh, sf)
+		after := damage_global_hash(h, 640, 400, 1, 1)
+		testing.expectf(t, after != before, "Palette.%s did not change damage_global_hash", name)
+		testing.expect(t, host_render(h))
+		testing.expectf(t, h.damage.last.full_repaint, "Palette.%s did not trigger full repaint", name)
+		testing.expectf(t, !h.damage.last_failure.failed, "Palette.%s failed damage check", name)
+	}
+
+	check_field(t, &h, &p.palette, "background",               proc(p: ^dagda.Palette, c: dagda.Color, sh: dagda.Shadow, sf: dagda.Surface) { p.background = c }, c1, sh1, sf1)
+	check_field(t, &h, &p.palette, "letterbox",                proc(p: ^dagda.Palette, c: dagda.Color, sh: dagda.Shadow, sf: dagda.Surface) { p.letterbox = c }, c1, sh1, sf1)
+	check_field(t, &h, &p.palette, "sheet",                    proc(p: ^dagda.Palette, c: dagda.Color, sh: dagda.Shadow, sf: dagda.Surface) { p.sheet = c }, c1, sh1, sf1)
+	check_field(t, &h, &p.palette, "label_text",               proc(p: ^dagda.Palette, c: dagda.Color, sh: dagda.Shadow, sf: dagda.Surface) { p.label_text = c }, c1, sh1, sf1)
+	check_field(t, &h, &p.palette, "label_fill",               proc(p: ^dagda.Palette, c: dagda.Color, sh: dagda.Shadow, sf: dagda.Surface) { p.label_fill = c }, c1, sh1, sf1)
+	check_field(t, &h, &p.palette, "label_border",             proc(p: ^dagda.Palette, c: dagda.Color, sh: dagda.Shadow, sf: dagda.Surface) { p.label_border = c }, c1, sh1, sf1)
+	check_field(t, &h, &p.palette, "button_fill",              proc(p: ^dagda.Palette, c: dagda.Color, sh: dagda.Shadow, sf: dagda.Surface) { p.button_fill = c }, c1, sh1, sf1)
+	check_field(t, &h, &p.palette, "button_hover",             proc(p: ^dagda.Palette, c: dagda.Color, sh: dagda.Shadow, sf: dagda.Surface) { p.button_hover = c }, c1, sh1, sf1)
+	check_field(t, &h, &p.palette, "button_pressed",           proc(p: ^dagda.Palette, c: dagda.Color, sh: dagda.Shadow, sf: dagda.Surface) { p.button_pressed = c }, c1, sh1, sf1)
+	check_field(t, &h, &p.palette, "button_border",            proc(p: ^dagda.Palette, c: dagda.Color, sh: dagda.Shadow, sf: dagda.Surface) { p.button_border = c }, c1, sh1, sf1)
+	check_field(t, &h, &p.palette, "button_text",              proc(p: ^dagda.Palette, c: dagda.Color, sh: dagda.Shadow, sf: dagda.Surface) { p.button_text = c }, c1, sh1, sf1)
+	check_field(t, &h, &p.palette, "focus_ring",               proc(p: ^dagda.Palette, c: dagda.Color, sh: dagda.Shadow, sf: dagda.Surface) { p.focus_ring = c }, c1, sh1, sf1)
+	check_field(t, &h, &p.palette, "field_text",               proc(p: ^dagda.Palette, c: dagda.Color, sh: dagda.Shadow, sf: dagda.Surface) { p.field_text = c }, c1, sh1, sf1)
+	check_field(t, &h, &p.palette, "field_background",         proc(p: ^dagda.Palette, c: dagda.Color, sh: dagda.Shadow, sf: dagda.Surface) { p.field_background = c }, c1, sh1, sf1)
+	check_field(t, &h, &p.palette, "field_caret",              proc(p: ^dagda.Palette, c: dagda.Color, sh: dagda.Shadow, sf: dagda.Surface) { p.field_caret = c }, c1, sh1, sf1)
+	check_field(t, &h, &p.palette, "field_selection",          proc(p: ^dagda.Palette, c: dagda.Color, sh: dagda.Shadow, sf: dagda.Surface) { p.field_selection = c }, c1, sh1, sf1)
+	check_field(t, &h, &p.palette, "field_focus_border",       proc(p: ^dagda.Palette, c: dagda.Color, sh: dagda.Shadow, sf: dagda.Surface) { p.field_focus_border = c }, c1, sh1, sf1)
+	check_field(t, &h, &p.palette, "chrome_bar",               proc(p: ^dagda.Palette, c: dagda.Color, sh: dagda.Shadow, sf: dagda.Surface) { p.chrome_bar = c }, c1, sh1, sf1)
+	check_field(t, &h, &p.palette, "chrome_surface",           proc(p: ^dagda.Palette, c: dagda.Color, sh: dagda.Shadow, sf: dagda.Surface) { p.chrome_surface = c }, c1, sh1, sf1)
+	check_field(t, &h, &p.palette, "chrome_border",            proc(p: ^dagda.Palette, c: dagda.Color, sh: dagda.Shadow, sf: dagda.Surface) { p.chrome_border = c }, c1, sh1, sf1)
+	check_field(t, &h, &p.palette, "chrome_text",              proc(p: ^dagda.Palette, c: dagda.Color, sh: dagda.Shadow, sf: dagda.Surface) { p.chrome_text = c }, c1, sh1, sf1)
+	check_field(t, &h, &p.palette, "chrome_highlight",         proc(p: ^dagda.Palette, c: dagda.Color, sh: dagda.Shadow, sf: dagda.Surface) { p.chrome_highlight = c }, c1, sh1, sf1)
+	check_field(t, &h, &p.palette, "chrome_highlight_text",    proc(p: ^dagda.Palette, c: dagda.Color, sh: dagda.Shadow, sf: dagda.Surface) { p.chrome_highlight_text = c }, c1, sh1, sf1)
+	check_field(t, &h, &p.palette, "accent",                   proc(p: ^dagda.Palette, c: dagda.Color, sh: dagda.Shadow, sf: dagda.Surface) { p.accent = c }, c1, sh1, sf1)
+	check_field(t, &h, &p.palette, "button_disabled_fill",     proc(p: ^dagda.Palette, c: dagda.Color, sh: dagda.Shadow, sf: dagda.Surface) { p.button_disabled_fill = c }, c1, sh1, sf1)
+	check_field(t, &h, &p.palette, "button_disabled_border",   proc(p: ^dagda.Palette, c: dagda.Color, sh: dagda.Shadow, sf: dagda.Surface) { p.button_disabled_border = c }, c1, sh1, sf1)
+	check_field(t, &h, &p.palette, "button_disabled_text",     proc(p: ^dagda.Palette, c: dagda.Color, sh: dagda.Shadow, sf: dagda.Surface) { p.button_disabled_text = c }, c1, sh1, sf1)
+	check_field(t, &h, &p.palette, "popup_shadow",             proc(p: ^dagda.Palette, c: dagda.Color, sh: dagda.Shadow, sf: dagda.Surface) { p.popup_shadow = sh }, c1, sh1, sf1)
+	check_field(t, &h, &p.palette, "chrome_bar_surface",       proc(p: ^dagda.Palette, c: dagda.Color, sh: dagda.Shadow, sf: dagda.Surface) { p.chrome_bar_surface = sf }, c1, sh1, sf1)
+	check_field(t, &h, &p.palette, "chrome_popup_surface",     proc(p: ^dagda.Palette, c: dagda.Color, sh: dagda.Shadow, sf: dagda.Surface) { p.chrome_popup_surface = sf }, c1, sh1, sf1)
+	check_field(t, &h, &p.palette, "chrome_highlight_surface", proc(p: ^dagda.Palette, c: dagda.Color, sh: dagda.Shadow, sf: dagda.Surface) { p.chrome_highlight_surface = sf }, c1, sh1, sf1)
+	check_field(t, &h, &p.palette, "scrollbar_track",          proc(p: ^dagda.Palette, c: dagda.Color, sh: dagda.Shadow, sf: dagda.Surface) { p.scrollbar_track = c }, c1, sh1, sf1)
+	check_field(t, &h, &p.palette, "scrollbar_thumb",          proc(p: ^dagda.Palette, c: dagda.Color, sh: dagda.Shadow, sf: dagda.Surface) { p.scrollbar_thumb = c }, c1, sh1, sf1)
+	check_field(t, &h, &p.palette, "scrollbar_thumb_active",   proc(p: ^dagda.Palette, c: dagda.Color, sh: dagda.Shadow, sf: dagda.Surface) { p.scrollbar_thumb_active = c }, c1, sh1, sf1)
+}
+
+@(test)
+test_damage_offscreen_label_opacity_and_rotation_lines :: proc(t: ^testing.T) {
+	sync.mutex_guard(&sdl_test_mu)
+	Off_App :: struct {
+		elements:  [3]dagda.Canvas_Element,
+		editable:  [3]dagda.Object_Id,
+		dropdowns: [1]dagda.Dropdown,
+		dd_opts:   [2]dagda.Dropdown_Option,
+		opacities: [2]dagda.Element_Opacity,
+		rotations: [1]dagda.Element_Rotation,
+		spell_ids: [2]dagda.Object_Id,
+		zoom_text: string,
+		sp_text:   string,
+		rot_text:  string,
+	}
+	off_canvas :: proc(data: rawptr) -> dagda.Canvas {
+		a := (^Off_App)(data)
+		a.elements = {
+			{info = {id = 11, role = "tb.zoom"}, kind = .Label, text = a.zoom_text, bounds = {400, 300, 120, 40}},
+			{info = {id = 12, role = "sp.fade"}, kind = .Label, text = a.sp_text, bounds = {360, 120, 200, 40}},
+			{info = {id = 13, role = "sp.rot"},  kind = .Label, text = a.rot_text, bounds = {360, 200, 200, 40}},
+		}
+		a.dd_opts = {
+			{info = {id = 200, role = "zoom.opt"}, text = "100%"},
+			{info = {id = 201, role = "zoom.opt"}, text = "150%"},
+		}
+		a.dropdowns = {{id = 11, kind = .Editable, options = a.dd_opts[:], selected = 200}}
+		return {size = {720, 452}, elements = a.elements[:]}
+	}
+
+	a := Off_App{
+		editable  = {11, 12, 13},
+		opacities = {{id = 11, opacity = 0.6}, {id = 12, opacity = 0.6}},
+		rotations = {{id = 13, angle_degrees = 15}},
+		spell_ids = {12, 13},
+		zoom_text = "100%",
+		sp_text   = "hello wrngword",
+		rot_text  = "hello wrngword",
+	}
+	dict := "hello\nworld\n"
+
+	surf := sdl.CreateSurface(720, 452, .RGBA32)
+	if !testing.expect(t, surf != nil) { return }
+	r := sdl.CreateSoftwareRenderer(surf)
+	if !testing.expect(t, r != nil) {
+		sdl.DestroySurface(surf)
+		return
+	}
+	h: Host
+	h.renderer = r
+	h.viewport = {720, 452}
+	h.app = App{
+		title                 = "offscreen-lines",
+		width                 = 720,
+		height                = 452,
+		user_data             = &a,
+		canvas                = off_canvas,
+		text_edit             = {enabled = true},
+		editable_text_targets = a.editable[:],
+		dropdowns             = a.dropdowns[:],
+		opacities             = a.opacities[:],
+		rotations             = a.rotations[:],
+		spell_check           = {targets = a.spell_ids[:], provider = .Bundled, fallback = transmute([]u8)dict},
+	}
+	if !testing.expect(t, font_init_ex(&h.font, false)) {
+		sdl.DestroyRenderer(r)
+		sdl.DestroySurface(surf)
+		return
+	}
+	host_init_window_resources(&h, true, driven_clock = true, video_driver = "dummy")
+	h.damage.check_enabled = true
+	h.damage.check_record_only = true
+	appearance_init(&h, true)
+	defer dm_destroy_host(&h, surf)
+	if !testing.expect(t, host_rebuild_frame(&h)) { return }
+
+	// Frame 1: full repaint.
+	testing.expect(t, host_render(&h))
+	testing.expect_value(t, h.damage.last.full_repaint, true)
+	testing.expect_value(t, h.damage.last_failure.failed, false)
+
+	// Frame 2: focus the opacity-0.6 editable dropdown at (400, 300) -> partial
+	// repaint must preserve the dropdown chevron drawn into the offscreen target.
+	h.text_edit.focused = true
+	h.text_edit.active_id = 11
+	testing.expect(t, host_render(&h))
+	testing.expect_value(t, h.damage.last.full_repaint, false)
+	testing.expect(t, h.damage.last.dirty_tiles > 0)
+	testing.expect_value(t, h.damage.last_failure.failed, false)
+
+	// Frame 3: focus the opacity-0.6 spell-checked field -> partial repaint must
+	// preserve the spelling squiggle drawn into the offscreen target.
+	h.text_edit.active_id = 12
+	testing.expect(t, host_render(&h))
+	testing.expect_value(t, h.damage.last.full_repaint, false)
+	testing.expect(t, h.damage.last.dirty_tiles > 0)
+	testing.expect_value(t, h.damage.last_failure.failed, false)
+
+	// Frame 4: mutate text in the rotated spell-checked field -> partial repaint
+	// must preserve the spelling squiggle drawn into the rotated offscreen target.
+	a.rot_text = "world wrngword"
+	testing.expect(t, host_rebuild_frame(&h))
+	testing.expect(t, host_render(&h))
+	testing.expect_value(t, h.damage.last.full_repaint, false)
+	testing.expect(t, h.damage.last.dirty_tiles > 0)
+	testing.expect_value(t, h.damage.last_failure.failed, false)
+}
+
+@(test)
+test_damage_chrome_text_notes_bounded_and_audit_complete :: proc(t: ^testing.T) {
+	sync.mutex_guard(&sdl_test_mu)
+	Notes_App :: struct {
+		elements:    [2]dagda.Canvas_Element,
+		items:       [1]Menu_Item,
+		menus:       [2]Menu,
+		palette:     dagda.Palette,
+		counter:     int,
+		counter_buf: [32]u8,
+		top_buf:     [32]u8,
+	}
+	notes_canvas :: proc(data: rawptr) -> dagda.Canvas {
+		a := (^Notes_App)(data)
+		a.elements = {
+			{info = {id = 1, role = "top.counter"}, kind = .Label, text = fmt.bprintf(a.top_buf[:], "T:%d", a.counter), bounds = {10, 20, 120, 30}},
+			{info = {id = 2, role = "bot.counter"}, kind = .Label, text = fmt.bprintf(a.counter_buf[:], "B:%d", a.counter), bounds = {400, 320, 160, 30}},
+		}
+		return {size = {640, 400}, elements = a.elements[:]}
+	}
+
+	a: Notes_App
+	a.items = {{info = {id = 50, role = "file.quit"}, text = "Quit", enabled = true}}
+	a.menus = {
+		{text = "File", items = a.items[:]},
+		{text = "Edit", items = a.items[:]},
+	}
+	a.palette.chrome_bar_surface = dagda.Surface{color = {38, 44, 58, 255}}
+
+	surf := sdl.CreateSurface(640, 400, .RGBA32)
+	if !testing.expect(t, surf != nil) { return }
+	r := sdl.CreateSoftwareRenderer(surf)
+	if !testing.expect(t, r != nil) {
+		sdl.DestroySurface(surf)
+		return
+	}
+	h: Host
+	h.renderer = r
+	h.viewport = {640, 400}
+	h.app = App{
+		title     = "notes-bounded",
+		width     = 640,
+		height    = 400,
+		user_data = &a,
+		canvas    = notes_canvas,
+		menus     = a.menus[:],
+		palette   = &a.palette,
+	}
+	if !testing.expect(t, font_init_ex(&h.font, false)) {
+		sdl.DestroyRenderer(r)
+		sdl.DestroySurface(surf)
+		return
+	}
+	host_init_window_resources(&h, true, driven_clock = true, video_driver = "dummy")
+	h.damage.check_enabled = true
+	h.damage.check_record_only = true
+	appearance_init(&h, true)
+	defer dm_destroy_host(&h, surf)
+	if !testing.expect(t, host_rebuild_frame(&h)) { return }
+
+	// Frame 1 (full): captures baseline menu bar notes (File + Edit = 2).
+	testing.expect(t, host_render(&h))
+	base_notes := len(h.chrome_text_notes)
+	testing.expect(t, base_notes >= 2)
+
+	// Run 30 partial frames where both a top element (touching the menu bar
+	// tiles) and a bottom element change; chrome_text_notes must stay bounded
+	// and never accumulate across frames.
+	for i in 1 ..= 30 {
+		a.counter = i
+		testing.expect(t, host_rebuild_frame(&h))
+		testing.expect(t, host_render(&h))
+		testing.expect_value(t, h.damage.last.full_repaint, false)
+		testing.expect(t, len(h.chrome_text_notes) <= base_notes * 2)
+		testing.expect_value(t, h.damage.last_failure.failed, false)
+	}
+
+	// Render a 0-dirty-tile partial frame (chrome_text_notes is cleared to 0).
+	testing.expect(t, host_render(&h))
+	testing.expect_value(t, h.damage.last.full_repaint, false)
+	testing.expect_value(t, h.damage.last.dirty_tiles, 0)
+	testing.expect_value(t, len(h.chrome_text_notes), 0)
+
+	// Save the stats before capture and audit; neither may overwrite h.damage.last.
+	// Move back to a non-zero partial frame first so we verify non-trivial stats survive.
+	a.counter = 99
+	testing.expect(t, host_rebuild_frame(&h))
+	testing.expect(t, host_render(&h))
+	saved_stats := h.damage.last
+	testing.expect_value(t, saved_stats.full_repaint, false)
+	testing.expect(t, saved_stats.dirty_tiles > 0)
+
+	png, cap_ok := host_capture_png(&h, {width = 640, height = 400})
+	defer delete(png)
+	testing.expect(t, cap_ok)
+	testing.expect_value(t, h.damage.last, saved_stats)
+
+	// Audit must still emit complete chrome_text notes for both menu titles and
+	// preserve h.damage.last.
+	ab: strings.Builder
+	strings.builder_init(&ab)
+	defer strings.builder_destroy(&ab)
+	testing.expect(t, write_audit(&h, &ab))
+	audit_json := strings.to_string(ab)
+	testing.expect(t, strings.contains(audit_json, `"chrome_text":[`))
+	testing.expect(t, strings.contains(audit_json, `"text":"File"`))
+	testing.expect(t, strings.contains(audit_json, `"text":"Edit"`))
+	testing.expect_value(t, h.damage.last, saved_stats)
+}
+
+@(test)
+test_damage_visible_images_not_evicted_on_partial_repaints :: proc(t: ^testing.T) {
+	sync.mutex_guard(&sdl_test_mu)
+	Img_App :: struct {
+		elements:     [4]dagda.Canvas_Element,
+		graphics:     [3]Graphic,
+		images:       [3]Image_Source,
+		pix_a:        [16]u8,
+		pix_b:        [16]u8,
+		pix_c:        [16]u8,
+		c_offscreen:  bool,
+		counter:      int,
+		counter_buf:  [32]u8,
+	}
+	img_canvas :: proc(data: rawptr) -> dagda.Canvas {
+		a := (^Img_App)(data)
+		c_bounds := a.c_offscreen ? dagda.Rect{1200, 1200, 32, 32} : dagda.Rect{16, 200, 32, 32}
+		a.elements = {
+			{info = {id = 1, role = "img.a"},   kind = .Image, bounds = {16, 16, 32, 32}},
+			{info = {id = 2, role = "img.b"},   kind = .Image, bounds = {560, 16, 32, 32}},
+			{info = {id = 3, role = "img.c"},   kind = .Image, bounds = c_bounds},
+			{info = {id = 4, role = "counter"}, kind = .Label, text = fmt.bprintf(a.counter_buf[:], "N=%d", a.counter), bounds = {400, 320, 140, 32}},
+		}
+		a.graphics = {
+			{id = 1, image_id = 101},
+			{id = 2, image_id = 102},
+			{id = 3, image_id = 103},
+		}
+		return {size = {640, 400}, elements = a.elements[:]}
+	}
+
+	a: Img_App
+	for i := 0; i < 16; i += 4 {
+		a.pix_a[i], a.pix_a[i+1], a.pix_a[i+2], a.pix_a[i+3] = 200, 40, 40, 255
+		a.pix_b[i], a.pix_b[i+1], a.pix_b[i+2], a.pix_b[i+3] = 40, 200, 40, 255
+		a.pix_c[i], a.pix_c[i+1], a.pix_c[i+2], a.pix_c[i+3] = 40, 40, 200, 255
+	}
+	a.images = {
+		{id = 101, format = .RGBA, width = 2, height = 2, bytes = a.pix_a[:], sampling = .Smooth},
+		{id = 102, format = .RGBA, width = 2, height = 2, bytes = a.pix_b[:], sampling = .Smooth},
+		{id = 103, format = .RGBA, width = 2, height = 2, bytes = a.pix_c[:], sampling = .Smooth},
+	}
+
+	surf := sdl.CreateSurface(640, 400, .RGBA32)
+	if !testing.expect(t, surf != nil) { return }
+	r := sdl.CreateSoftwareRenderer(surf)
+	if !testing.expect(t, r != nil) {
+		sdl.DestroySurface(surf)
+		return
+	}
+	h: Host
+	h.renderer = r
+	h.viewport = {640, 400}
+	h.app = App{
+		title                 = "img-evict",
+		width                 = 640,
+		height                = 400,
+		user_data             = &a,
+		canvas                = img_canvas,
+		graphics              = a.graphics[:],
+		images                = a.images[:],
+		image_cache_max_bytes = 1, // tiny cap: evicts anything with last_use < draw_tick
+	}
+	if !testing.expect(t, font_init_ex(&h.font, false)) {
+		sdl.DestroyRenderer(r)
+		sdl.DestroySurface(surf)
+		return
+	}
+	host_init_window_resources(&h, true, driven_clock = true, video_driver = "dummy")
+	h.damage.check_enabled = true
+	h.damage.check_record_only = true
+	appearance_init(&h, true)
+	defer dm_destroy_host(&h, surf)
+	if !testing.expect(t, host_rebuild_frame(&h)) { return }
+
+	// Frame 1: all three images are visible and loaded into h.image_cache.
+	testing.expect(t, host_render(&h))
+	testing.expect_value(t, len(h.image_cache), 3)
+
+	// Move image 103 offscreen; keep 101 and 102 visible in clean tiles while
+	// only the bottom-right counter updates across partial frames.
+	a.c_offscreen = true
+	a.counter = 1
+	testing.expect(t, host_rebuild_frame(&h))
+	testing.expect(t, host_render(&h))
+	testing.expect_value(t, h.damage.last.full_repaint, false)
+	testing.expect_value(t, h.damage.last_failure.failed, false)
+
+	// Enforce the 1-byte cap: visible images 101 and 102 must have been marked
+	// used during tile hashing and survive; offscreen 103 must be evicted.
+	image_cache_enforce_cap(&h)
+	has_101, has_102, has_103 := false, false, false
+	for item in h.image_cache {
+		if item.id == 101 { has_101 = true; testing.expect_value(t, item.last_use, h.image_async.draw_tick) }
+		if item.id == 102 { has_102 = true; testing.expect_value(t, item.last_use, h.image_async.draw_tick) }
+		if item.id == 103 { has_103 = true }
+	}
+	testing.expect(t, has_101)
+	testing.expect(t, has_102)
+	testing.expect(t, !has_103)
+}
+
+@(test)
+test_damage_app_opt_out_wins_over_env_zero :: proc(t: ^testing.T) {
+	// App.disable_dirty_regions = true must win even when DAGDA_FULL_REPAINT=0.
+	testing.expect_value(t, damage_resolve_disabled(true, false, true), true)
+	testing.expect_value(t, damage_resolve_disabled(true, true, true), true)
+	testing.expect_value(t, damage_resolve_disabled(true, false, false), true)
+	// When app does not opt out, DAGDA_FULL_REPAINT=1 forces full repaint.
+	testing.expect_value(t, damage_resolve_disabled(false, true, true), true)
+	testing.expect_value(t, damage_resolve_disabled(false, false, true), false)
+	testing.expect_value(t, damage_resolve_disabled(false, false, false), false)
+}
+
+@(test)
+test_damage_software_defaults_to_full_repaint_unless_check :: proc(t: ^testing.T) {
+	sync.mutex_guard(&sdl_test_mu)
+	a: DM_App
+	h, surf, ok := dm_make_host(t, &a, 640, 400)
+	if !ok { return }
+	defer dm_destroy_host(&h, surf)
+
+	// Without check mode, the software renderer defaults to direct full repaints
+	// with no persistent render target.
+	h.damage.check_enabled = false
+	testing.expect(t, host_render(&h))
+	testing.expect_value(t, h.damage.last.full_repaint, true)
+	testing.expect(t, h.damage.target == nil)
+
+	a.counter += 1
+	testing.expect(t, host_rebuild_frame(&h))
+	testing.expect(t, host_render(&h))
+	testing.expect_value(t, h.damage.last.full_repaint, true)
+	testing.expect(t, h.damage.target == nil)
+
+	// Enabling check mode activates dirty-tile partial repaints on software.
+	h.damage.check_enabled = true
+	testing.expect(t, host_render(&h))
+	testing.expect_value(t, h.damage.last.full_repaint, true)
+	testing.expect(t, h.damage.target != nil)
+
+	a.counter += 1
+	testing.expect(t, host_rebuild_frame(&h))
 	testing.expect(t, host_render(&h))
 	testing.expect_value(t, h.damage.last.full_repaint, false)
 	testing.expect_value(t, h.damage.last_failure.failed, false)

@@ -115,6 +115,8 @@ jobs:
           DAGDA_UCD_DIR="$ucd" ./scripts/odin.sh test tests/bidi-conformance -collection:dagda=.
 
       - name: Compare the dense text list on software and OpenGL (#345)
+        env:
+          DAGDA_DAMAGE_CHECK: "1"
         run: |
           export XDG_RUNTIME_DIR="$(mktemp -d)"
           export WAYLAND_DISPLAY=dagda-atlas DAGDA_GPU_VIDEO=wayland
@@ -146,6 +148,8 @@ jobs:
           python3 tests/scripts/run_scripts.py --only counter,menu-bar,box-edit,file-shortcuts,paragraph-interleaving,paragraph-inspector,stable-ids build/scripts-damage-check
 
       - name: Check colour emoji editing and software/OpenGL pixels at 1x and 2x
+        env:
+          DAGDA_DAMAGE_CHECK: "1"
         run: python3 examples/colour-emoji/tests/e2e_colour_emoji.py
 
       - name: Run the shaped text acceptance test on both headless backends

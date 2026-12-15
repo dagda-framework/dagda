@@ -703,8 +703,8 @@ dropdown_draw_chevron :: proc(h: ^Host, zone: dagda.Rect, expanded: bool, color:
 		x0, y0 := (cx - half) * scale_x, (cy - dir * half * 0.5 + off) * scale_y
 		x1, y1 := cx * scale_x, (cy + dir * half * 0.5 + off) * scale_y
 		x2, y2 := (cx + half) * scale_x, y0
-		_ = host_render_line(r, x0, y0, x1, y1)
-		_ = host_render_line(r, x1, y1, x2, y2)
+		_ = host_render_line(h, x0, y0, x1, y1)
+		_ = host_render_line(h, x1, y1, x2, y2)
 	}
 }
 

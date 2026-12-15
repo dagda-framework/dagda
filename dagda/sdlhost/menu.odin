@@ -1687,7 +1687,11 @@ menu_draw_fitted_label :: proc(
 
 // menu_draw_check_mark paints a check mark in the leading column of an item
 // row, in the row's text color, about two logical points thick.
-menu_draw_check_mark :: proc(r: ^sdl.Renderer, row: dagda.Rect, color: sdl.Color, scale_x, scale_y: f32, check_x := MENU_CHECK_X, check_w := MENU_CHECK_W, check_h := MENU_CHECK_H) {
+menu_draw_check_mark :: proc(h: ^Host, row: dagda.Rect, color: sdl.Color, scale_x, scale_y: f32, check_x := MENU_CHECK_X, check_w := MENU_CHECK_W, check_h := MENU_CHECK_H) {
+	if h == nil || h.renderer == nil {
+		return
+	}
+	r := h.renderer
 	x0 := row.x + check_x
 	cy := row.y + row.height * 0.5
 	pts := [3][2]f32{
@@ -1700,7 +1704,7 @@ menu_draw_check_mark :: proc(r: ^sdl.Renderer, row: dagda.Rect, color: sdl.Color
 	for k in 0 ..< thick {
 		for seg in 0 ..< 2 {
 			a, b := pts[seg], pts[seg + 1]
-			_ = host_render_line(r, a[0] * scale_x, a[1] * scale_y + f32(k), b[0] * scale_x, b[1] * scale_y + f32(k))
+			_ = host_render_line(h, a[0] * scale_x, a[1] * scale_y + f32(k), b[0] * scale_x, b[1] * scale_y + f32(k))
 		}
 	}
 }
@@ -1826,7 +1830,7 @@ menu_draw_level :: proc(h: ^Host, level: int, win_clip: sdl.Rect, scale_x, scale
 			color = ch.inert_text // inert here: inside its own chain or at the depth limit
 		}
 		if checked, ok := menu_item_checked(h, item.info.id); ok && checked {
-			menu_draw_check_mark(r, ir, color, scale_x, scale_y, m.check_x, m.check_w, m.check_h)
+			menu_draw_check_mark(h, ir, color, scale_x, scale_y, m.check_x, m.check_w, m.check_h)
 		}
 		disp, _, ul_byte, ul_len, _ := menu_parse_mnemonic_alloc(item.text, menu_item_explicit_access_key(h, item.info.id), false)
 		if !show_ul {
@@ -1842,7 +1846,7 @@ menu_draw_level :: proc(h: ^Host, level: int, win_clip: sdl.Rect, scale_x, scale
 		}
 		if is_submenu {
 			// A submenu row shows an arrow instead of a shortcut.
-			menu_draw_submenu_arrow(r, ir, color, scale_x, scale_y, m.item_pad_x, m.arrow_w, m.arrow_h)
+			menu_draw_submenu_arrow(h, ir, color, scale_x, scale_y, m.item_pad_x, m.arrow_w, m.arrow_h)
 			label_max_w := max(popup.x + popup.width - m.item_pad_x - m.arrow_col - tx, 0)
 			menu_draw_fitted_label(&h.font, r, disp, tx, ty, label_max_w, color, scale_x, scale_y, &popup_clip, ul_byte, ul_len, m.font_px, m.face)
 			continue
