@@ -11,6 +11,7 @@ import "core:strings"
 import "core:sync"
 import "dagda:dagda"
 import "dagda:dagda/driver"
+import "dagda:dagda/update"
 import sdl "vendor:sdl3"
 
 @(private="package")
@@ -918,6 +919,11 @@ App :: struct {
 	// or a driver), on the host thread; it is required for popovers to show.
 	popovers:   []dagda.Popover,
 	on_popover: Popover_Handler,
+	// Optional app-owned updater (#353, updates.odin, docs/updates.md). While
+	// run is live, the updater's worker wakes this window, Config.on_change
+	// runs on the host thread, an install-and-relaunch closes the window, and
+	// the "update" and "update-action" driver ops answer. nil: no updates.
+	updater: ^update.Updater,
 }
 
 Run_Options :: struct {
@@ -4703,6 +4709,8 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 		app.rebuild_handle^ = h.rebuild
 	}
 	dev_session_watch(&dev, h.rebuild)
+	host_updates_attach(&h)
+	defer host_updates_detach(&h)
 	if !headless {
 		_ = host_present(&h)
 	}
@@ -4760,6 +4768,9 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 						break
 					}
 					need_rebuild := wake.rebuild
+					if need_rebuild {
+						host_updates_pump(&h)
+					}
 					if wake.fullscreen_requested {
 						if host_apply_fullscreen_request(&h, wake.fullscreen_target, wake.fullscreen_display) {
 							need_rebuild = true
