@@ -5,6 +5,11 @@ import "core:os"
 import "core:fmt"
 import "core:testing"
 
+// Set -define:DAGDA_ALLOW_WINDOWS_SPLIT_ZWJ=true to re-enable the legacy
+// Windows exception that accepted 👨‍👩‍👧‍👦 as separate glyphs (#362).
+// Default is false so Windows CI verifies the OpenType GSUB ZWJ fix directly.
+DAGDA_ALLOW_WINDOWS_SPLIT_ZWJ :: #config(DAGDA_ALLOW_WINDOWS_SPLIT_ZWJ, false)
+
 @(test)
 test_color_emoji_clusters :: proc(t: ^testing.T) {
 	font: Font
@@ -14,9 +19,11 @@ test_color_emoji_clusters :: proc(t: ^testing.T) {
 		if !testing.expect(t, font_init_with_paths(&font, #directory + "/../../tests/fonts/dejavu/DejaVuSans.ttf", fallbacks[:])) { return }
 	} else if !testing.expect(t, font_init(&font)) { return }
 	defer font_destroy(&font)
-	found := false
-	for face in font.fallbacks { found = found || font_is_color(face.face) }
-	if !found {
+	color_fb := -1
+	for face, i in font.fallbacks {
+		if font_is_color(face.face) { color_fb = i; break }
+	}
+	if color_fb < 0 {
 		fmt.println("SKIP: No colour emoji fallback installed (Apple Color Emoji, Segoe UI Emoji or Noto Color Emoji)")
 		return
 	}
@@ -28,6 +35,9 @@ test_color_emoji_clusters :: proc(t: ^testing.T) {
 	for sg in text.glyphs {
 		testing.expect_value(t, len(shaped_glyph_get(&font, font.shaper, sg.face, sg.id, text.px).rgba), 0)
 	}
+	diag_env, has_diag_env := os.lookup_env("DAGDA_EMOJI_DIAG", context.allocator)
+	defer if has_diag_env { delete(diag_env) }
+	dumped_diag := false
 	for size in ([?]f32{16, 24, 32, 48, 64}) {
 		for sample in ([?]string{"😀", "👨‍👩‍👧‍👦", "👍🏽", "🇯🇵", "❤️"}) {
 			line := shape_line(&font, sample, size, {})
@@ -36,16 +46,27 @@ test_color_emoji_clusters :: proc(t: ^testing.T) {
 			// Segoe UI Emoji versions without country artwork show two
 			// regional indicators in the same grapheme.
 			if sample == "🇯🇵" && len(line.glyphs) == 2 && ODIN_OS == .Windows { continue }
-			// On the Windows CI image the ZWJ family shapes as its four
-			// people, still one grapheme cluster (caret and selection are
-			// right). Each part must still be a colour glyph. The combined
-			// artwork on Windows is #362.
-			if sample == "👨‍👩‍👧‍👦" && len(line.glyphs) > 1 && ODIN_OS == .Windows {
-				for part in line.glyphs {
-					pg := shaped_glyph_get(&font, font.shaper, part.face, part.id, line.px)
-					testing.expectf(t, len(pg.rgba) > 0, "%s part at %vpx must be colour", sample, size)
+			if sample == "👨‍👩‍👧‍👦" && !dumped_diag && (has_diag_env || len(line.glyphs) != 1) {
+				dumped_diag = true
+				fb := font.fallbacks[color_fb]
+				if font.shaper != nil && font.shaper.emoji.ot.loaded {
+					emoji_ot_diag_dump(&font.shaper.emoji.ot, fb.face, fb.path, sample)
 				}
-				continue
+				fmt.printf("[emoji-diag] shaped %q at %vpx: %d glyphs, total_width=%v (single_adv=%v):",
+					sample, size, len(line.glyphs), line.width, single.advance_x)
+				for sg in line.glyphs {
+					fmt.printf(" (id=%d x=%v y=%v)", sg.id, sg.x, sg.y)
+				}
+				fmt.println()
+			}
+			when DAGDA_ALLOW_WINDOWS_SPLIT_ZWJ && ODIN_OS == .Windows {
+				if sample == "👨‍👩‍👧‍👦" && len(line.glyphs) > 1 {
+					for part in line.glyphs {
+						pg := shaped_glyph_get(&font, font.shaper, part.face, part.id, line.px)
+						testing.expectf(t, len(pg.rgba) > 0, "%s part at %vpx must be colour", sample, size)
+					}
+					continue
+				}
 			}
 			if !testing.expectf(t, len(line.glyphs) == 1, "%s at %v: %d glyphs", sample, size, len(line.glyphs)) { continue }
 			sg := line.glyphs[0]

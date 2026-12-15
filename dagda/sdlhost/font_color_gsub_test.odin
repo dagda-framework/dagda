@@ -1,0 +1,761 @@
+#+test
+package sdlhost
+
+import "core:fmt"
+import "core:os"
+import "core:path/filepath"
+import "core:slice"
+import "core:testing"
+
+// Minimal in-memory COLRv0 + GSUB (+ optional GDEF/GPOS) TrueType builder for
+// proving colour emoji ZWJ shaping without checking binary fonts into git (#362).
+//
+// Glyph map:
+//   0: .notdef
+//   1: space (U+0020)
+//   2: ZWJ (U+200D)
+//   3: U+1F468 man
+//   4: U+1F469 woman
+//   5: U+1F467 girl
+//   6: U+1F466 boy
+//   7: U+1F44D thumbs up
+//   8: U+1F3FD skin tone
+//   9: U+1F600 grinning face
+//  10: U+2764 heart
+//  11: U+FE0F VS16
+//  12: U+1F1EF RI J
+//  13: U+1F1F5 RI P
+//  14: combined family ligature (1 glyph, advance 1000)
+//  15: thumbs up medium skin tone ligature
+//  16: JP flag ligature
+//  17: man.fam (advance 0, stacked layer)
+//  18: woman.fam (advance 0, stacked layer)
+//  19: girl.fam (advance 0, stacked layer)
+//  20: boy.fam (advance 1000, stacked layer)
+//  21: square contour glyph referenced by COLR layers
+
+@(private = "file")
+ttf_push_u16 :: proc(buf: ^[dynamic]u8, v: u16) {
+	append(buf, u8(v >> 8), u8(v & 0xff))
+}
+
+@(private = "file")
+ttf_push_i16 :: proc(buf: ^[dynamic]u8, v: i16) {
+	ttf_push_u16(buf, u16(v))
+}
+
+@(private = "file")
+ttf_push_u32 :: proc(buf: ^[dynamic]u8, v: u32) {
+	append(buf, u8(v >> 24), u8((v >> 16) & 0xff), u8((v >> 8) & 0xff), u8(v & 0xff))
+}
+
+@(private = "file")
+ttf_push_tag :: proc(buf: ^[dynamic]u8, tag: [4]u8) {
+	append(buf, tag[0], tag[1], tag[2], tag[3])
+}
+
+@(private = "file")
+ttf_cov_fmt1 :: proc(gids: []u16) -> []u8 {
+	out := make([dynamic]u8)
+	ttf_push_u16(&out, 1)
+	ttf_push_u16(&out, u16(len(gids)))
+	for g in gids { ttf_push_u16(&out, g) }
+	return out[:]
+}
+
+@(private = "file")
+ttf_classdef_fmt1 :: proc(start: u16, classes: []u16) -> []u8 {
+	out := make([dynamic]u8)
+	ttf_push_u16(&out, 1)
+	ttf_push_u16(&out, start)
+	ttf_push_u16(&out, u16(len(classes)))
+	for c_ in classes { ttf_push_u16(&out, c_) }
+	return out[:]
+}
+
+@(private = "file")
+Lig_Entry :: struct {
+	first: u16,
+	rest:  []u16,
+	lig:   u16,
+}
+
+// Assumes entries are grouped by ascending `first` (one entry per `first` suffices for tests).
+@(private = "file")
+ttf_lig_subtable :: proc(entries: []Lig_Entry) -> []u8 {
+	firsts := make([dynamic]u16)
+	defer delete(firsts)
+	for e in entries { append(&firsts, e.first) }
+	cov := ttf_cov_fmt1(firsts[:])
+	defer delete(cov)
+
+	hdr_len := 6 + 2 * len(entries)
+	sets := make([dynamic]u8)
+	defer delete(sets)
+	set_offs := make([dynamic]u16)
+	defer delete(set_offs)
+	pos := hdr_len + len(cov)
+	for e in entries {
+		append(&set_offs, u16(pos))
+		// LigatureSet with 1 Ligature at offset 4.
+		ttf_push_u16(&sets, 1)
+		ttf_push_u16(&sets, 4)
+		ttf_push_u16(&sets, e.lig)
+		ttf_push_u16(&sets, u16(1 + len(e.rest)))
+		for c_ in e.rest { ttf_push_u16(&sets, c_) }
+		pos += 4 + 4 + 2 * len(e.rest)
+	}
+	out := make([dynamic]u8)
+	ttf_push_u16(&out, 1)
+	ttf_push_u16(&out, u16(hdr_len))
+	ttf_push_u16(&out, u16(len(entries)))
+	for o in set_offs { ttf_push_u16(&out, o) }
+	append(&out, ..cov)
+	append(&out, ..sets[:])
+	return out[:]
+}
+
+@(private = "file")
+ttf_single_subst_fmt2 :: proc(from, to: []u16) -> []u8 {
+	cov := ttf_cov_fmt1(from)
+	defer delete(cov)
+	out := make([dynamic]u8)
+	ttf_push_u16(&out, 2)
+	ttf_push_u16(&out, u16(6 + 2 * len(from)))
+	ttf_push_u16(&out, u16(len(from)))
+	for g in to { ttf_push_u16(&out, g) }
+	append(&out, ..cov)
+	return out[:]
+}
+
+@(private = "file")
+Seq_Rec :: struct {
+	seq_idx:    u16,
+	lookup_idx: u16,
+}
+
+@(private = "file")
+ttf_chain_ctx_fmt3 :: proc(back, input, look: [][]u16, recs: []Seq_Rec) -> []u8 {
+	hdr_len := 2 + 2 + 2 * len(back) + 2 + 2 * len(input) + 2 + 2 * len(look) + 2 + 4 * len(recs)
+	cov_blob := make([dynamic]u8)
+	defer delete(cov_blob)
+	pos := hdr_len
+	add_covs :: proc(list: [][]u16, blob: ^[dynamic]u8, pos: ^int) -> []u16 {
+		offs := make([dynamic]u16)
+		for gids in list {
+			append(&offs, u16(pos^))
+			c_ := ttf_cov_fmt1(gids)
+			append(blob, ..c_)
+			pos^ += len(c_)
+			delete(c_)
+		}
+		return offs[:]
+	}
+	bo := add_covs(back, &cov_blob, &pos); defer delete(bo)
+	io := add_covs(input, &cov_blob, &pos); defer delete(io)
+	lo := add_covs(look, &cov_blob, &pos); defer delete(lo)
+	out := make([dynamic]u8)
+	ttf_push_u16(&out, 3)
+	ttf_push_u16(&out, u16(len(bo))); for o in bo { ttf_push_u16(&out, o) }
+	ttf_push_u16(&out, u16(len(io))); for o in io { ttf_push_u16(&out, o) }
+	ttf_push_u16(&out, u16(len(lo))); for o in lo { ttf_push_u16(&out, o) }
+	ttf_push_u16(&out, u16(len(recs)))
+	for r in recs { ttf_push_u16(&out, r.seq_idx); ttf_push_u16(&out, r.lookup_idx) }
+	append(&out, ..cov_blob[:])
+	return out[:]
+}
+
+@(private = "file")
+ttf_chain_ctx_fmt1 :: proc(first: u16, rest: []u16, recs: []Seq_Rec) -> []u8 {
+	f := [1]u16{first}
+	cov := ttf_cov_fmt1(f[:])
+	defer delete(cov)
+	rule := make([dynamic]u8)
+	defer delete(rule)
+	ttf_push_u16(&rule, 0) // backtrack
+	ttf_push_u16(&rule, u16(1 + len(rest)))
+	for g in rest { ttf_push_u16(&rule, g) }
+	ttf_push_u16(&rule, 0) // lookahead
+	ttf_push_u16(&rule, u16(len(recs)))
+	for r in recs { ttf_push_u16(&rule, r.seq_idx); ttf_push_u16(&rule, r.lookup_idx) }
+	out := make([dynamic]u8)
+	ttf_push_u16(&out, 1)
+	ttf_push_u16(&out, 8) // cov offset
+	ttf_push_u16(&out, 1) // ruleSetCount
+	ttf_push_u16(&out, u16(8 + len(cov)))
+	append(&out, ..cov)
+	ttf_push_u16(&out, 1) // ruleCount
+	ttf_push_u16(&out, 4) // ruleOffset
+	append(&out, ..rule[:])
+	return out[:]
+}
+
+@(private = "file")
+ttf_chain_ctx_fmt2 :: proc(cov_gids: []u16, icdef: []u8, first_cls: u16, rest_cls: []u16, recs: []Seq_Rec) -> []u8 {
+	cov := ttf_cov_fmt1(cov_gids)
+	defer delete(cov)
+	rule := make([dynamic]u8)
+	defer delete(rule)
+	ttf_push_u16(&rule, 0) // backtrack
+	ttf_push_u16(&rule, u16(1 + len(rest_cls)))
+	for c_ in rest_cls { ttf_push_u16(&rule, c_) }
+	ttf_push_u16(&rule, 0) // lookahead
+	ttf_push_u16(&rule, u16(len(recs)))
+	for r in recs { ttf_push_u16(&rule, r.seq_idx); ttf_push_u16(&rule, r.lookup_idx) }
+
+	cset_count := int(first_cls) + 1
+	hdr := 12 + 2 * cset_count
+	cov_off := hdr
+	icdef_off := cov_off + len(cov)
+	cset_off := icdef_off + len(icdef)
+	out := make([dynamic]u8)
+	ttf_push_u16(&out, 2)
+	ttf_push_u16(&out, u16(cov_off))
+	ttf_push_u16(&out, 0) // backtrackClassDef
+	ttf_push_u16(&out, u16(icdef_off))
+	ttf_push_u16(&out, 0) // lookaheadClassDef
+	ttf_push_u16(&out, u16(cset_count))
+	for i in 0 ..< cset_count {
+		ttf_push_u16(&out, i == int(first_cls) ? u16(cset_off) : 0)
+	}
+	append(&out, ..cov)
+	append(&out, ..icdef)
+	ttf_push_u16(&out, 1) // ruleCount
+	ttf_push_u16(&out, 4) // ruleOffset
+	append(&out, ..rule[:])
+	return out[:]
+}
+
+@(private = "file")
+ttf_ext_subtable :: proc(inner_type: u16, inner: []u8) -> []u8 {
+	out := make([dynamic]u8)
+	ttf_push_u16(&out, 1)
+	ttf_push_u16(&out, inner_type)
+	ttf_push_u32(&out, 8)
+	append(&out, ..inner)
+	return out[:]
+}
+
+@(private = "file")
+OT_Lookup_Spec :: struct {
+	ltype: u16,
+	flag:  u16,
+	sub:   []u8,
+}
+
+@(private = "file")
+ttf_make_gsub_or_gpos :: proc(script_tag, feat_tag: [4]u8, lookups: []OT_Lookup_Spec, feat_lookups: []u16, required_only := false) -> []u8 {
+	slist := make([dynamic]u8); defer delete(slist)
+	ttf_push_u16(&slist, 1)
+	ttf_push_tag(&slist, script_tag)
+	ttf_push_u16(&slist, 8) // script offset
+	ttf_push_u16(&slist, 4) // defaultLangSysOffset
+	ttf_push_u16(&slist, 0) // langSysCount
+	ttf_push_u16(&slist, 0) // lookupOrder
+	if required_only {
+		ttf_push_u16(&slist, 0) // reqFeatureIndex = 0
+		ttf_push_u16(&slist, 0) // featureIndexCount = 0
+	} else {
+		ttf_push_u16(&slist, 0xffff)
+		ttf_push_u16(&slist, 1)
+		ttf_push_u16(&slist, 0)
+	}
+
+	flist := make([dynamic]u8); defer delete(flist)
+	ttf_push_u16(&flist, 1)
+	ttf_push_tag(&flist, feat_tag)
+	ttf_push_u16(&flist, 8)
+	ttf_push_u16(&flist, 0) // featureParams
+	ttf_push_u16(&flist, u16(len(feat_lookups)))
+	for li in feat_lookups { ttf_push_u16(&flist, li) }
+
+	ll_hdr := 2 + 2 * len(lookups)
+	l_offs := make([dynamic]u16); defer delete(l_offs)
+	l_blob := make([dynamic]u8); defer delete(l_blob)
+	pos := ll_hdr
+	for lk in lookups {
+		append(&l_offs, u16(pos))
+		ttf_push_u16(&l_blob, lk.ltype)
+		ttf_push_u16(&l_blob, lk.flag)
+		ttf_push_u16(&l_blob, 1) // subtableCount
+		ttf_push_u16(&l_blob, 8) // subtableOffset
+		append(&l_blob, ..lk.sub)
+		pos += 8 + len(lk.sub)
+	}
+	llist := make([dynamic]u8); defer delete(llist)
+	ttf_push_u16(&llist, u16(len(lookups)))
+	for o in l_offs { ttf_push_u16(&llist, o) }
+	append(&llist, ..l_blob[:])
+
+	out := make([dynamic]u8)
+	ttf_push_u32(&out, 0x00010000)
+	s_off := 10
+	f_off := s_off + len(slist)
+	l_off := f_off + len(flist)
+	ttf_push_u16(&out, u16(s_off))
+	ttf_push_u16(&out, u16(f_off))
+	ttf_push_u16(&out, u16(l_off))
+	append(&out, ..slist[:])
+	append(&out, ..flist[:])
+	append(&out, ..llist[:])
+	return out[:]
+}
+
+@(private = "file")
+ttf_build_emoji_font :: proc(gsub: []u8, gdef: []u8 = nil, gpos: []u8 = nil) -> []u8 {
+	NUM_GLYPHS :: 22
+	UPEM :: 1000
+
+	sq := make([dynamic]u8); defer delete(sq)
+	ttf_push_i16(&sq, 1)
+	ttf_push_i16(&sq, 50); ttf_push_i16(&sq, 50); ttf_push_i16(&sq, 950); ttf_push_i16(&sq, 950)
+	ttf_push_u16(&sq, 3); ttf_push_u16(&sq, 0)
+	append(&sq, 1, 1, 1, 1)
+	ttf_push_i16(&sq, 50); ttf_push_i16(&sq, 0); ttf_push_i16(&sq, 900); ttf_push_i16(&sq, 0)
+	ttf_push_i16(&sq, 50); ttf_push_i16(&sq, 900); ttf_push_i16(&sq, 0); ttf_push_i16(&sq, -900)
+	for len(sq) % 4 != 0 { append(&sq, 0) }
+
+	glyf := make([dynamic]u8); defer delete(glyf)
+	loca := make([dynamic]u8); defer delete(loca)
+	for gid in 0 ..< NUM_GLYPHS {
+		ttf_push_u32(&loca, u32(len(glyf)))
+		if gid != 1 && gid != 2 && gid != 11 { append(&glyf, ..sq[:]) }
+	}
+	ttf_push_u32(&loca, u32(len(glyf)))
+
+	hmtx := make([dynamic]u8); defer delete(hmtx)
+	for gid in 0 ..< NUM_GLYPHS {
+		adv := u16(1000)
+		switch gid {
+		case 1: adv = 500
+		case 2, 11, 17, 18, 19: adv = 0
+		}
+		ttf_push_u16(&hmtx, adv)
+		ttf_push_i16(&hmtx, 0)
+	}
+
+	head := make([dynamic]u8); defer delete(head)
+	ttf_push_u32(&head, 0x00010000); ttf_push_u32(&head, 0x00010000)
+	ttf_push_u32(&head, 0); ttf_push_u32(&head, 0x5F0F3CF5)
+	ttf_push_u16(&head, 0x000B); ttf_push_u16(&head, UPEM)
+	for _ in 0 ..< 16 { append(&head, 0) }
+	ttf_push_i16(&head, 0); ttf_push_i16(&head, 0); ttf_push_i16(&head, 1000); ttf_push_i16(&head, 1000)
+	ttf_push_u16(&head, 0); ttf_push_u16(&head, 8); ttf_push_i16(&head, 2); ttf_push_i16(&head, 1); ttf_push_i16(&head, 0)
+
+	hhea := make([dynamic]u8); defer delete(hhea)
+	ttf_push_u32(&hhea, 0x00010000); ttf_push_i16(&hhea, 850); ttf_push_i16(&hhea, -150); ttf_push_i16(&hhea, 0)
+	ttf_push_u16(&hhea, 1000); ttf_push_i16(&hhea, 0); ttf_push_i16(&hhea, 0); ttf_push_i16(&hhea, 1000)
+	ttf_push_i16(&hhea, 1); ttf_push_i16(&hhea, 0); ttf_push_i16(&hhea, 0)
+	for _ in 0 ..< 8 { append(&hhea, 0) }
+	ttf_push_i16(&hhea, 0); ttf_push_u16(&hhea, NUM_GLYPHS)
+
+	maxp := make([dynamic]u8); defer delete(maxp)
+	ttf_push_u32(&maxp, 0x00010000); ttf_push_u16(&maxp, NUM_GLYPHS)
+	ttf_push_u16(&maxp, 4); ttf_push_u16(&maxp, 1); ttf_push_u16(&maxp, 0); ttf_push_u16(&maxp, 0); ttf_push_u16(&maxp, 2)
+	for _ in 0 ..< 8 { ttf_push_u16(&maxp, 0) }
+
+	os2 := make([dynamic]u8); defer delete(os2)
+	ttf_push_u16(&os2, 4); ttf_push_i16(&os2, 1000); ttf_push_u16(&os2, 400); ttf_push_u16(&os2, 5); ttf_push_u16(&os2, 0)
+	ttf_push_i16(&os2, 650); ttf_push_i16(&os2, 600); ttf_push_i16(&os2, 0); ttf_push_i16(&os2, 75)
+	ttf_push_i16(&os2, 650); ttf_push_i16(&os2, 600); ttf_push_i16(&os2, 0); ttf_push_i16(&os2, 350)
+	ttf_push_i16(&os2, 50); ttf_push_i16(&os2, 300); ttf_push_i16(&os2, 0)
+	for _ in 0 ..< 10 { append(&os2, 0) }
+	for _ in 0 ..< 4 { ttf_push_u32(&os2, 0) }
+	ttf_push_tag(&os2, {'T', 'E', 'S', 'T'})
+	ttf_push_u16(&os2, 0x0040); ttf_push_u16(&os2, 0x0020); ttf_push_u16(&os2, 0xffff)
+	ttf_push_i16(&os2, 850); ttf_push_i16(&os2, -150); ttf_push_i16(&os2, 0)
+	ttf_push_u16(&os2, 850); ttf_push_u16(&os2, 150)
+	ttf_push_u32(&os2, 1); ttf_push_u32(&os2, 0)
+	ttf_push_i16(&os2, 500); ttf_push_i16(&os2, 700); ttf_push_u16(&os2, 0); ttf_push_u16(&os2, 0x20); ttf_push_u16(&os2, 1)
+
+	post := make([dynamic]u8); defer delete(post)
+	ttf_push_u32(&post, 0x00030000); ttf_push_u32(&post, 0); ttf_push_i16(&post, -100); ttf_push_i16(&post, 50)
+	for _ in 0 ..< 5 { ttf_push_u32(&post, 0) }
+
+	name := make([dynamic]u8); defer delete(name)
+	str_bytes := [?]u8{0, 'T', 0, 'e', 0, 's', 0, 't', 0, 'E', 0, 'm', 0, 'o', 0, 'j', 0, 'i'}
+	ttf_push_u16(&name, 0); ttf_push_u16(&name, 4); ttf_push_u16(&name, 6 + 4 * 12)
+	for nid in ([?]u16{1, 2, 4, 6}) {
+		ttf_push_u16(&name, 3); ttf_push_u16(&name, 1); ttf_push_u16(&name, 0x0409)
+		ttf_push_u16(&name, nid); ttf_push_u16(&name, u16(len(str_bytes))); ttf_push_u16(&name, 0)
+	}
+	append(&name, ..str_bytes[:])
+
+	Cmap_Pair :: struct { cp, gid: u32 }
+	pairs := [?]Cmap_Pair{
+		{0x0020, 1}, {0x200D, 2}, {0x2764, 10}, {0xFE0F, 11},
+		{0x1F1EF, 12}, {0x1F1F5, 13}, {0x1F3FD, 8}, {0x1F44D, 7},
+		{0x1F466, 6}, {0x1F467, 5}, {0x1F468, 3}, {0x1F469, 4}, {0x1F600, 9},
+	}
+	cmap := make([dynamic]u8); defer delete(cmap)
+	ttf_push_u16(&cmap, 0); ttf_push_u16(&cmap, 1)
+	ttf_push_u16(&cmap, 3); ttf_push_u16(&cmap, 10); ttf_push_u32(&cmap, 12)
+	ttf_push_u16(&cmap, 12); ttf_push_u16(&cmap, 0)
+	ttf_push_u32(&cmap, u32(16 + len(pairs) * 12)); ttf_push_u32(&cmap, 0); ttf_push_u32(&cmap, u32(len(pairs)))
+	for p in pairs { ttf_push_u32(&cmap, p.cp); ttf_push_u32(&cmap, p.cp); ttf_push_u32(&cmap, p.gid) }
+
+	colored := [?]u16{3, 4, 5, 6, 7, 8, 9, 10, 12, 13, 14, 15, 16, 17, 18, 19, 20}
+	colr := make([dynamic]u8); defer delete(colr)
+	ttf_push_u16(&colr, 0); ttf_push_u16(&colr, u16(len(colored)))
+	ttf_push_u32(&colr, 14); ttf_push_u32(&colr, u32(14 + len(colored) * 6))
+	ttf_push_u16(&colr, u16(len(colored)))
+	for gid, i in colored { ttf_push_u16(&colr, gid); ttf_push_u16(&colr, u16(i)); ttf_push_u16(&colr, 1) }
+	for _, i in colored { ttf_push_u16(&colr, 21); ttf_push_u16(&colr, u16(i % 4)) }
+
+	cpal := make([dynamic]u8); defer delete(cpal)
+	ttf_push_u16(&cpal, 0); ttf_push_u16(&cpal, 4); ttf_push_u16(&cpal, 1); ttf_push_u16(&cpal, 4)
+	ttf_push_u32(&cpal, 14); ttf_push_u16(&cpal, 0)
+	append(&cpal, 40, 200, 250, 255,  220, 100, 40, 255,  80, 220, 80, 255,  60, 60, 240, 255)
+
+	Tbl :: struct { tag: [4]u8, data: []u8 }
+	tbls := make([dynamic]Tbl); defer delete(tbls)
+	append(&tbls,
+		Tbl{{'C','O','L','R'}, colr[:]},
+		Tbl{{'C','P','A','L'}, cpal[:]},
+		Tbl{{'O','S','/','2'}, os2[:]},
+		Tbl{{'c','m','a','p'}, cmap[:]},
+		Tbl{{'g','l','y','f'}, glyf[:]},
+		Tbl{{'h','e','a','d'}, head[:]},
+		Tbl{{'h','h','e','a'}, hhea[:]},
+		Tbl{{'h','m','t','x'}, hmtx[:]},
+		Tbl{{'l','o','c','a'}, loca[:]},
+		Tbl{{'m','a','x','p'}, maxp[:]},
+		Tbl{{'n','a','m','e'}, name[:]},
+		Tbl{{'p','o','s','t'}, post[:]},
+	)
+	if len(gsub) > 0 { append(&tbls, Tbl{{'G','S','U','B'}, gsub}) }
+	if len(gdef) > 0 { append(&tbls, Tbl{{'G','D','E','F'}, gdef}) }
+	if len(gpos) > 0 { append(&tbls, Tbl{{'G','P','O','S'}, gpos}) }
+	slice.sort_by(tbls[:], proc(a, b: Tbl) -> bool {
+		return emoji_ot_tag(a.tag[0], a.tag[1], a.tag[2], a.tag[3]) < emoji_ot_tag(b.tag[0], b.tag[1], b.tag[2], b.tag[3])
+	})
+
+	nt := len(tbls)
+	sr, es := 1, 0
+	for sr * 2 <= nt { sr *= 2; es += 1 }
+	sr *= 16
+	out := make([dynamic]u8)
+	ttf_push_u32(&out, 0x00010000)
+	ttf_push_u16(&out, u16(nt)); ttf_push_u16(&out, u16(sr)); ttf_push_u16(&out, u16(es)); ttf_push_u16(&out, u16(nt * 16 - sr))
+	offset := u32(12 + nt * 16)
+	body := make([dynamic]u8); defer delete(body)
+	for tb in tbls {
+		pad := (4 - len(tb.data) % 4) % 4
+		ttf_push_tag(&out, tb.tag)
+		ttf_push_u32(&out, 0) // checksum
+		ttf_push_u32(&out, offset)
+		ttf_push_u32(&out, u32(len(tb.data)))
+		append(&body, ..tb.data)
+		for _ in 0 ..< pad { append(&body, 0) }
+		offset += u32(len(tb.data) + pad)
+	}
+	append(&out, ..body[:])
+	return out[:]
+}
+
+@(private = "file")
+with_synthetic_emoji_font :: proc(t: ^testing.T, name: string, bytes: []u8, check: proc(t: ^testing.T, font: ^Font)) {
+	dir, derr := os.make_directory_temp("", "dagda-emoji-gsub-*", context.allocator)
+	if !testing.expect(t, derr == nil) { return }
+	defer { _ = os.remove_all(dir); delete(dir) }
+	path, perr := filepath.join({dir, name}, context.allocator)
+	if !testing.expect(t, perr == nil) { return }
+	defer delete(path)
+	if !testing.expect(t, os.write_entire_file(path, bytes) == nil) { return }
+	font: Font
+	fallbacks := [?]string{path}
+	if !testing.expect(t, font_init_with_paths(&font, #directory + "/../../tests/fonts/dejavu/DejaVuSans.ttf", fallbacks[:])) { return }
+	defer font_destroy(&font)
+	check(t, &font)
+}
+
+// LookupType 6 (ChainContextSubst format 1, 2, 3) explicitly matching U+200D
+// (ZWJ) and invoking a LookupType 4 ligature. kb_text_shape skips U+200D in
+// LookupType 5/6 and leaves four separate glyphs; our GSUB shaper collapses
+// 👨‍👩‍👧‍👦 to the single combined colour glyph (gid 14) at every size (#362).
+@(test)
+test_color_emoji_gsub_chain_context_zwj_formats :: proc(t: ^testing.T) {
+	fam_rest := [?]u16{2, 4, 2, 5, 2, 6}
+	thumb_rest := [?]u16{8}
+	lig_sub := ttf_lig_subtable({
+		{first = 3, rest = fam_rest[:], lig = 14},
+		{first = 7, rest = thumb_rest[:], lig = 15},
+	})
+	defer delete(lig_sub)
+	recs := [?]Seq_Rec{{seq_idx = 0, lookup_idx = 1}}
+
+	// Format 3 (coverage-based)
+	{
+		c3 := [?]u16{3}; c2 := [?]u16{2}; c4 := [?]u16{4}; c5 := [?]u16{5}; c6 := [?]u16{6}
+		inp := [?][]u16{c3[:], c2[:], c4[:], c2[:], c5[:], c2[:], c6[:]}
+		ctx3 := ttf_chain_ctx_fmt3(nil, inp[:], nil, recs[:]); defer delete(ctx3)
+		ext_ctx := ttf_ext_subtable(6, ctx3); defer delete(ext_ctx)
+		ext_lig := ttf_ext_subtable(4, lig_sub); defer delete(ext_lig)
+		gsub := ttf_make_gsub_or_gpos({'D','F','L','T'}, {'c','c','m','p'}, {
+			{ltype = 7, flag = 0, sub = ext_ctx},
+			{ltype = 7, flag = 0, sub = ext_lig},
+		}, {0})
+		defer delete(gsub)
+		ttf := ttf_build_emoji_font(gsub); defer delete(ttf)
+		with_synthetic_emoji_font(t, "ctx6_fmt3.ttf", ttf, proc(t: ^testing.T, font: ^Font) {
+			for size in ([?]f32{16, 24, 32, 48, 64}) {
+				line := shape_line(font, "👨‍👩‍👧‍👦", size, {})
+				if !testing.expect(t, line != nil) { return }
+				testing.expect_value(t, len(line.clusters), 1)
+				if testing.expectf(t, len(line.glyphs) == 1, "fmt3 at %vpx: %d glyphs", size, len(line.glyphs)) {
+					testing.expect_value(t, line.glyphs[0].id, u16(14))
+					g := shaped_glyph_get(font, font.shaper, line.glyphs[0].face, line.glyphs[0].id, line.px)
+					testing.expect(t, len(g.rgba) > 0 && g.advance_x > 0)
+				}
+			}
+		})
+	}
+
+	// Format 1 (glyph-ID-based)
+	{
+		ctx1 := ttf_chain_ctx_fmt1(3, fam_rest[:], recs[:]); defer delete(ctx1)
+		gsub := ttf_make_gsub_or_gpos({'D','F','L','T'}, {'c','c','m','p'}, {
+			{ltype = 6, flag = 0, sub = ctx1},
+			{ltype = 4, flag = 0, sub = lig_sub},
+		}, {0})
+		defer delete(gsub)
+		ttf := ttf_build_emoji_font(gsub); defer delete(ttf)
+		with_synthetic_emoji_font(t, "ctx6_fmt1.ttf", ttf, proc(t: ^testing.T, font: ^Font) {
+			line := shape_line(font, "👨‍👩‍👧‍👦", 24, {})
+			if !testing.expect(t, line != nil) { return }
+			testing.expect_value(t, len(line.clusters), 1)
+			if testing.expect_value(t, len(line.glyphs), 1) {
+				testing.expect_value(t, line.glyphs[0].id, u16(14))
+			}
+		})
+	}
+
+	// Format 2 (class-based, matching ZWJ class explicitly)
+	{
+		// Classes for gids 2..6: gid2->1(ZWJ), gid3->2, gid4->3, gid5->4, gid6->5
+		icdef := ttf_classdef_fmt1(2, {1, 2, 3, 4, 5}); defer delete(icdef)
+		cov := [?]u16{3}
+		rest_cls := [?]u16{1, 3, 1, 4, 1, 5}
+		ctx2 := ttf_chain_ctx_fmt2(cov[:], icdef, 2, rest_cls[:], recs[:]); defer delete(ctx2)
+		gsub := ttf_make_gsub_or_gpos({'l','a','t','n'}, {'r','l','i','g'}, {
+			{ltype = 6, flag = 0, sub = ctx2},
+			{ltype = 4, flag = 0, sub = lig_sub},
+		}, {0})
+		defer delete(gsub)
+		ttf := ttf_build_emoji_font(gsub); defer delete(ttf)
+		with_synthetic_emoji_font(t, "ctx6_fmt2.ttf", ttf, proc(t: ^testing.T, font: ^Font) {
+			line := shape_line(font, "👨‍👩‍👧‍👦", 24, {})
+			if !testing.expect(t, line != nil) { return }
+			testing.expect_value(t, len(line.clusters), 1)
+			if testing.expect_value(t, len(line.glyphs), 1) {
+				testing.expect_value(t, line.glyphs[0].id, u16(14))
+			}
+		})
+	}
+}
+
+// LangSys.RequiredFeatureIndex (with FeatureIndexCount == 0) is honoured.
+@(test)
+test_color_emoji_gsub_required_feature :: proc(t: ^testing.T) {
+	fam_rest := [?]u16{2, 4, 2, 5, 2, 6}
+	lig_sub := ttf_lig_subtable({{first = 3, rest = fam_rest[:], lig = 14}})
+	defer delete(lig_sub)
+	gsub := ttf_make_gsub_or_gpos({'D','F','L','T'}, {'c','c','m','p'}, {
+		{ltype = 4, flag = 0, sub = lig_sub},
+	}, {0}, required_only = true)
+	defer delete(gsub)
+	ttf := ttf_build_emoji_font(gsub); defer delete(ttf)
+	with_synthetic_emoji_font(t, "req_feat.ttf", ttf, proc(t: ^testing.T, font: ^Font) {
+		line := shape_line(font, "👨‍👩‍👧‍👦", 24, {})
+		if !testing.expect(t, line != nil) { return }
+		testing.expect_value(t, len(line.clusters), 1)
+		if testing.expect_value(t, len(line.glyphs), 1) {
+			testing.expect_value(t, line.glyphs[0].id, u16(14))
+		}
+	})
+}
+
+// Multi-glyph stacked family composition (as used by Segoe UI Emoji's dynamic
+// skin-tone family glyphs: ChainContextSubst turns man+ZWJ, woman+ZWJ,
+// girl+ZWJ, boy into four layered glyphs with 0,0,0,1em advances + GPOS
+// offset) keeps all four shaped glyphs in ONE grapheme cluster with ~1em total
+// width instead of falling back to four standalone full-width people.
+@(test)
+test_color_emoji_gsub_stacked_layers_and_gpos :: proc(t: ^testing.T) {
+	zwj := [?]u16{2}
+	lig_m := ttf_lig_subtable({{first = 3, rest = zwj[:], lig = 17}}); defer delete(lig_m)
+	lig_w := ttf_lig_subtable({{first = 4, rest = zwj[:], lig = 18}}); defer delete(lig_w)
+	lig_g := ttf_lig_subtable({{first = 5, rest = zwj[:], lig = 19}}); defer delete(lig_g)
+	sing_b := ttf_single_subst_fmt2({6}, {20}); defer delete(sing_b)
+	c3 := [?]u16{3}; c2 := [?]u16{2}; c4 := [?]u16{4}; c5 := [?]u16{5}; c6 := [?]u16{6}
+	inp := [?][]u16{c3[:], c2[:], c4[:], c2[:], c5[:], c2[:], c6[:]}
+	recs := [?]Seq_Rec{{0, 1}, {1, 2}, {2, 3}, {3, 4}}
+	ctx := ttf_chain_ctx_fmt3(nil, inp[:], nil, recs[:]); defer delete(ctx)
+	gsub := ttf_make_gsub_or_gpos({'D','F','L','T'}, {'c','c','m','p'}, {
+		{ltype = 6, flag = 0, sub = ctx},
+		{ltype = 4, flag = 0, sub = lig_m},
+		{ltype = 4, flag = 0, sub = lig_w},
+		{ltype = 4, flag = 0, sub = lig_g},
+		{ltype = 1, flag = 0, sub = sing_b},
+	}, {0})
+	defer delete(gsub)
+
+	// GPOS SinglePos format 1: shift gid 18 by x_offset=+100, y_offset=+50.
+	cov18 := ttf_cov_fmt1({18}); defer delete(cov18)
+	spos := make([dynamic]u8); defer delete(spos)
+	ttf_push_u16(&spos, 1)      // format 1
+	ttf_push_u16(&spos, 10)     // coverage offset
+	ttf_push_u16(&spos, 0x0003) // XPlacement | YPlacement
+	ttf_push_i16(&spos, 100)
+	ttf_push_i16(&spos, 50)
+	append(&spos, ..cov18)
+	gpos := ttf_make_gsub_or_gpos({'D','F','L','T'}, {'d','i','s','t'}, {
+		{ltype = 1, flag = 0, sub = spos[:]},
+	}, {0})
+	defer delete(gpos)
+
+	ttf := ttf_build_emoji_font(gsub, nil, gpos); defer delete(ttf)
+	with_synthetic_emoji_font(t, "stacked_gpos.ttf", ttf, proc(t: ^testing.T, font: ^Font) {
+		single := shape_line(font, "😀", 24, {})
+		if !testing.expect(t, single != nil) { return }
+		line := shape_line(font, "A👨‍👩‍👧‍👦B", 24, {})
+		if !testing.expect(t, line != nil) { return }
+		testing.expect_value(t, len(line.clusters), 3)
+		// Total glyphs: 'A' + 4 stacked family layers + 'B' = 6.
+		if !testing.expect_value(t, len(line.glyphs), 6) { return }
+		testing.expect_value(t, line.glyphs[1].id, u16(17))
+		testing.expect_value(t, line.glyphs[2].id, u16(18))
+		testing.expect_value(t, line.glyphs[3].id, u16(19))
+		testing.expect_value(t, line.glyphs[4].id, u16(20))
+		// All four layers share cluster 1 and span only ~1 single emoji width.
+		for k in 1 ..= 4 { testing.expect_value(t, line.glyphs[k].cluster, i32(1)) }
+		fam_w := line.clusters[1].x1 - line.clusters[1].x0
+		testing.expectf(t, fam_w > 0 && fam_w <= single.width + 1, "expected ~1em stacked width, got %v vs single %v", fam_w, single.width)
+		// GPOS shifted gid 18 by +100/1000 * 24 = +2.4px in x, +50/1000 * 24 = +1.2px in y.
+		dx := line.glyphs[2].x - line.glyphs[1].x
+		testing.expectf(t, dx > 2.0 && dx < 2.8, "expected GPOS dx ~2.4, got %v", dx)
+		testing.expectf(t, line.glyphs[2].y > 1.0 && line.glyphs[2].y < 1.4, "expected GPOS y ~1.2, got %v", line.glyphs[2].y)
+	})
+}
+
+// GDEF IgnoreMarks respects hard skip (matching HarfBuzz), while a truncated
+// or malformed GSUB table degrades cleanly without crashing.
+@(test)
+test_color_emoji_gsub_gdef_and_malformed :: proc(t: ^testing.T) {
+	fam_rest := [?]u16{2, 4, 2, 5, 2, 6}
+	lig_sub := ttf_lig_subtable({{first = 3, rest = fam_rest[:], lig = 14}})
+	defer delete(lig_sub)
+	// GDEF marks gid 2 (ZWJ) as Mark (class 3); LookupFlag 0x0008 = IgnoreMarks.
+	gdef := make([dynamic]u8); defer delete(gdef)
+	ttf_push_u16(&gdef, 1); ttf_push_u16(&gdef, 0); ttf_push_u16(&gdef, 12)
+	ttf_push_u16(&gdef, 0); ttf_push_u16(&gdef, 0); ttf_push_u16(&gdef, 0)
+	ttf_push_u16(&gdef, 1); ttf_push_u16(&gdef, 2); ttf_push_u16(&gdef, 1); ttf_push_u16(&gdef, 3)
+
+	gsub := ttf_make_gsub_or_gpos({'D','F','L','T'}, {'c','c','m','p'}, {
+		{ltype = 4, flag = 0x0008, sub = lig_sub},
+	}, {0})
+	defer delete(gsub)
+	ttf := ttf_build_emoji_font(gsub, gdef[:]); defer delete(ttf)
+	with_synthetic_emoji_font(t, "gdef_ignmarks.ttf", ttf, proc(t: ^testing.T, font: ^Font) {
+		line := shape_line(font, "👨‍👩‍👧‍👦", 24, {})
+		if !testing.expect(t, line != nil) { return }
+		testing.expect_value(t, len(line.clusters), 1)
+		// Hard-skipped ZWJ prevented the ligature; fallback keeps the 4 colour people.
+		testing.expect_value(t, len(line.glyphs), 4)
+	})
+
+	// Truncated GSUB table must not crash and must still render fallback glyphs.
+	bad_gsub := [?]u8{0x00, 0x01, 0x00, 0x00, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff}
+	ttf_bad := ttf_build_emoji_font(bad_gsub[:]); defer delete(ttf_bad)
+	with_synthetic_emoji_font(t, "bad_gsub.ttf", ttf_bad, proc(t: ^testing.T, font: ^Font) {
+		line := shape_line(font, "👨‍👩‍👧‍👦", 24, {})
+		if !testing.expect(t, line != nil) { return }
+		testing.expect_value(t, len(line.clusters), 1)
+		testing.expect_value(t, len(line.glyphs), 4)
+	})
+}
+
+// Sanity check that our diagnostic dump proc runs cleanly on a synthetic face.
+@(test)
+test_color_emoji_gsub_diag_smoke :: proc(t: ^testing.T) {
+	fam_rest := [?]u16{2, 4, 2, 5, 2, 6}
+	lig_sub := ttf_lig_subtable({{first = 3, rest = fam_rest[:], lig = 14}})
+	defer delete(lig_sub)
+	gsub := ttf_make_gsub_or_gpos({'D','F','L','T'}, {'c','c','m','p'}, {
+		{ltype = 4, flag = 0, sub = lig_sub},
+	}, {0})
+	defer delete(gsub)
+	ttf := ttf_build_emoji_font(gsub); defer delete(ttf)
+	with_synthetic_emoji_font(t, "diag.ttf", ttf, proc(t: ^testing.T, font: ^Font) {
+		line := shape_line(font, "👨‍👩‍👧‍👦", 24, {})
+		if !testing.expect(t, line != nil && len(line.glyphs) == 1) { return }
+		testing.expect(t, font.shaper != nil && font.shaper.emoji.ot.loaded)
+		fb := font.fallbacks[0]
+		emoji_ot_diag_dump(&font.shaper.emoji.ot, fb.face, fb.path, "👨‍👩‍👧‍👦")
+		_ = fmt.tprintf("ok %d", line.glyphs[0].id)
+	})
+}
+
+// LookupType 6 rule that omits ZWJ (testing SKIP_MAYBE soft skip), and a
+// multi-glyph stacked emoji inside an RTL Arabic line preserving back-to-front
+// draw order across bidi reordering.
+@(test)
+test_color_emoji_gsub_soft_skip_and_rtl_stack :: proc(t: ^testing.T) {
+	// 1. ChainContextSubst format 3 without ZWJ in input coverages -> invokes ligature
+	fam_rest := [?]u16{2, 4, 2, 5, 2, 6}
+	lig_sub := ttf_lig_subtable({{first = 3, rest = fam_rest[:], lig = 14}})
+	defer delete(lig_sub)
+	c3 := [?]u16{3}; c4 := [?]u16{4}; c5 := [?]u16{5}; c6 := [?]u16{6}
+	inp_no_zwj := [?][]u16{c3[:], c4[:], c5[:], c6[:]}
+	recs := [?]Seq_Rec{{seq_idx = 0, lookup_idx = 1}}
+	ctx_no_zwj := ttf_chain_ctx_fmt3(nil, inp_no_zwj[:], nil, recs[:]); defer delete(ctx_no_zwj)
+	gsub1 := ttf_make_gsub_or_gpos({'D','F','L','T'}, {'c','c','m','p'}, {
+		{ltype = 6, flag = 0, sub = ctx_no_zwj},
+		{ltype = 4, flag = 0, sub = lig_sub},
+	}, {0})
+	defer delete(gsub1)
+	ttf1 := ttf_build_emoji_font(gsub1); defer delete(ttf1)
+	with_synthetic_emoji_font(t, "no_zwj_ctx.ttf", ttf1, proc(t: ^testing.T, font: ^Font) {
+		line := shape_line(font, "👨‍👩‍👧‍👦", 24, {})
+		if !testing.expect(t, line != nil) { return }
+		if testing.expect_value(t, len(line.glyphs), 1) {
+			testing.expect_value(t, line.glyphs[0].id, u16(14))
+		}
+	})
+
+	// 2. Stacked 4-layer emoji inside an RTL paragraph keeps order [17, 18, 19, 20].
+	zwj := [?]u16{2}
+	lig_m := ttf_lig_subtable({{first = 3, rest = zwj[:], lig = 17}}); defer delete(lig_m)
+	lig_w := ttf_lig_subtable({{first = 4, rest = zwj[:], lig = 18}}); defer delete(lig_w)
+	lig_g := ttf_lig_subtable({{first = 5, rest = zwj[:], lig = 19}}); defer delete(lig_g)
+	sing_b := ttf_single_subst_fmt2({6}, {20}); defer delete(sing_b)
+	c2 := [?]u16{2}
+	inp_zwj := [?][]u16{c3[:], c2[:], c4[:], c2[:], c5[:], c2[:], c6[:]}
+	srecs := [?]Seq_Rec{{0, 1}, {1, 2}, {2, 3}, {3, 4}}
+	ctx_s := ttf_chain_ctx_fmt3(nil, inp_zwj[:], nil, srecs[:]); defer delete(ctx_s)
+	gsub2 := ttf_make_gsub_or_gpos({'D','F','L','T'}, {'c','c','m','p'}, {
+		{ltype = 6, flag = 0, sub = ctx_s},
+		{ltype = 4, flag = 0, sub = lig_m},
+		{ltype = 4, flag = 0, sub = lig_w},
+		{ltype = 4, flag = 0, sub = lig_g},
+		{ltype = 1, flag = 0, sub = sing_b},
+	}, {0})
+	defer delete(gsub2)
+	ttf2 := ttf_build_emoji_font(gsub2); defer delete(ttf2)
+	with_synthetic_emoji_font(t, "rtl_stack.ttf", ttf2, proc(t: ^testing.T, font: ^Font) {
+		line := shape_line(font, "א 👨‍👩‍👧‍👦 ב", 24, {})
+		if !testing.expect(t, line != nil) { return }
+		testing.expect(t, line.rtl)
+		ids: [4]u16
+		found := 0
+		for sg in line.glyphs {
+			if sg.face == &font.shaper.emoji.face && found < 4 {
+				ids[found] = sg.id
+				found += 1
+			}
+		}
+		if testing.expect_value(t, found, 4) {
+			testing.expect_value(t, ids, [4]u16{17, 18, 19, 20})
+		}
+	})
+}

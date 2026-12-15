@@ -522,8 +522,8 @@ shape_line_build :: proc(font: ^Font, s: ^Shaper, line: ^Shaped_Line, start: int
 	if cl_err != nil {
 		return false
 	}
-	emoji: map[int]Raw_Glyph // keyed by the first code point of each resolved emoji
-	defer delete(emoji)
+	emoji: Emoji_Collect // keyed by the first code point of each resolved emoji cluster
+	defer emoji_collect_destroy(&emoji)
 	cp_cluster, cp_err := make([dynamic]i32, 0, len(text))
 	defer delete(cp_cluster)
 	if cp_err != nil {
@@ -605,19 +605,19 @@ shape_line_build :: proc(font: ^Font, s: ^Shaper, line: ^Shaped_Line, start: int
 		return true
 	}
 
-	ctx := shaper_context(font, s, style, line_needs_fallback(font, runes[cp_start:cp_end], style, emoji, cp_cluster[:]))
+	ctx := shaper_context(font, s, style, line_needs_fallback(font, runes[cp_start:cp_end], style, &emoji, cp_cluster[:]))
 	if ctx == nil {
 		return false
 	}
 	kbts.ShapeBegin(ctx, line.rtl ? .KBTS_DIRECTION_RTL : .KBTS_DIRECTION_LTR, .DONT_KNOW)
-	if len(emoji) == 0 {
+	if len(emoji.by_cp) == 0 {
 		kbts.ShapeUtf8(ctx, text, .CODEPOINT_INDEX)
 	} else {
 		// Shape each resolved emoji as an inline object. Keep original code
 		// point IDs so surrounding runs retain their bidi and caret geometry.
 		emoji_ci := i32(-1)
 		for r, k in runes[cp_start:cp_end] {
-			if k in emoji {
+			if k in emoji.by_cp {
 				emoji_ci = cp_cluster[k]
 				kbts.ShapeCodepointWithUserId(ctx, 0xfffc, c.int(k))
 			} else if cp_cluster[k] != emoji_ci {
@@ -652,7 +652,7 @@ shape_line_build :: proc(font: ^Font, s: ^Shaper, line: ^Shaped_Line, start: int
 		min_cp := max(int)
 		for g in kbts.GlyphIteratorNext(&run.Glyphs) {
 			cp := int(g.UserIdOrCodepointIndex)
-			if len(emoji) > 0 {
+			if len(emoji.by_cp) > 0 {
 				input: kbts.shape_codepoint
 				if !kbts.ShapeGetShapeCodepoint(ctx, c.int(cp), &input) { continue }
 				cp = int(input.UserId)
@@ -664,6 +664,20 @@ shape_line_build :: proc(font: ^Font, s: ^Shaper, line: ^Shaped_Line, start: int
 			if dagda.bidi_removed(cls) || cls == .LRI || cls == .RLI || cls == .FSI || cls == .PDI {
 				continue
 			}
+			if span, ok := emoji.by_cp[cp]; ok {
+				lvl := levels[cp_start + cp]
+				// Preserve LTR back-to-front order across RTL run reversal + L2.
+				flip := span.count > 1 && ((lvl % 2 == 1) != (run.Direction == .KBTS_DIRECTION_RTL))
+				for idx in 0 ..< span.count {
+					src := emoji.glyphs[span.first + (flip ? span.count - 1 - idx : idx)]
+					src.cp, src.level = cp, lvl
+					if _, err := append(&raw, src); err != nil {
+						alloc_failed = true
+					}
+				}
+				min_cp = min(min_cp, cp)
+				continue
+			}
 			scale := face != nil ? px / face.upem : 0
 			item := Raw_Glyph{
 				face     = face,
@@ -673,10 +687,6 @@ shape_line_build :: proc(font: ^Font, s: ^Shaper, line: ^Shaped_Line, start: int
 				offset_x = f32(g.OffsetX) * scale,
 				offset_y = f32(g.OffsetY) * scale,
 				advance  = f32(g.AdvanceX) * scale,
-			}
-			if replacement, ok := emoji[cp]; ok {
-				item.face, item.id, item.advance = replacement.face, replacement.id, replacement.advance
-				item.offset_x, item.offset_y = 0, 0
 			}
 			if _, err := append(&raw, item); err != nil {
 				alloc_failed = true
@@ -796,15 +806,15 @@ shape_line_build :: proc(font: ^Font, s: ^Shaper, line: ^Shaped_Line, start: int
 // line_needs_fallback reports whether a code point is missing from the
 // style's own faces, loading the fallback fonts if so.
 @(private = "file")
-line_needs_fallback :: proc(font: ^Font, runes: []rune, face: Run_Face, emoji: map[int]Raw_Glyph, cp_cluster: []i32) -> bool {
+line_needs_fallback :: proc(font: ^Font, runes: []rune, face: Run_Face, emoji: ^Emoji_Collect, cp_cluster: []i32) -> bool {
 	style := face.style
 	sf := style != .Regular ? font.styled_faces[style].face : nil
 	ff, _ := font_family_style_face(font, face)
 	fam := font_family_faces(font, face)
 	emoji_ci := i32(-1)
 	for r, k in runes {
-		if len(emoji) > 0 {
-			if k in emoji { emoji_ci = cp_cluster[k] }
+		if len(emoji.by_cp) > 0 {
+			if k in emoji.by_cp { emoji_ci = cp_cluster[k] }
 			if cp_cluster[k] == emoji_ci { continue }
 		}
 		if ff != nil && FT_Get_Char_Index(ff.face, c.ulong(r)) != 0 {
