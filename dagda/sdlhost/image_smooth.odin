@@ -48,22 +48,42 @@ Decoded_Image :: struct {
 	mip_levels:    int,  // including level 0; 1 = no mips
 	below_255:     bool,
 	above_0:       bool,
+	// #344: animated frames (pixels/mips borrow frames[0] when len > 0) and SVG.
+	frames:        []Image_Anim_Frame,
+	loop_count:    u32,
+	svg:           ^Image_Svg,
 }
 
 @(private = "package")
 decoded_image_free :: proc(d: ^Decoded_Image) {
 	a := runtime.heap_allocator()
-	delete(d.pixels, a)
-	delete(d.mips, a)
+	if len(d.frames) > 0 {
+		image_anim_frames_free(d.frames)
+	} else {
+		delete(d.pixels, a)
+		delete(d.mips, a)
+	}
+	if d.svg != nil {
+		image_svg_free(d.svg)
+	}
 	d^ = {}
 }
 
-// image_source_processed reports a source that takes the #343 path:
-// smooth, asynchronous or bounded. Every other source loads exactly as
-// before.
+// image_source_processed reports a source that takes the #343/#344 path:
+// smooth, asynchronous, bounded, or one of the extended formats (WebP, GIF,
+// APNG, SVG). Every other source loads exactly as before.
 @(private = "package")
 image_source_processed :: proc(src: Image_Source) -> bool {
-	return src.sampling == .Smooth || src.async || src.max_width > 0 || src.max_height > 0
+	if src.sampling == .Smooth || src.async || src.max_width > 0 || src.max_height > 0 {
+		return true
+	}
+	#partial switch src.format {
+	case .WebP, .GIF, .APNG, .SVG:
+		return true
+	case .PNG:
+		return png_has_actl(src.bytes)
+	}
+	return false
 }
 
 // image_bounded_size is the decode size for w x h under max_w x max_h
@@ -182,79 +202,147 @@ image_mip_size :: proc(w, h, k: int) -> (int, int) {
 	return lw, lh
 }
 
-// image_build_mips fills d.mips with levels 1.. by halving with the area
-// filter until both sides are one pixel.
-@(private = "package")
-image_build_mips :: proc(d: ^Decoded_Image) -> bool {
-	d.mip_levels = 1
-	if d.width <= 1 && d.height <= 1 {
-		return true
+// image_build_mips_buf builds packed mip levels 1.. for one w x h RGBA8 buffer.
+@(private = "file")
+image_build_mips_buf :: proc(base: []u8, w, h: int) -> (mips: []u8, levels: int, ok: bool) {
+	if w <= 1 && h <= 1 {
+		return nil, 1, true
 	}
 	total := 0
-	levels := 1
+	levels = 1
 	for levels < IMAGE_MAX_MIP_LEVELS {
-		lw, lh := image_mip_size(d.width, d.height, levels)
-		pw, ph := image_mip_size(d.width, d.height, levels - 1)
+		lw, lh := image_mip_size(w, h, levels)
+		pw, ph := image_mip_size(w, h, levels - 1)
 		if lw == pw && lh == ph { break }
 		total += lw * lh * 4
 		levels += 1
 	}
 	a := runtime.heap_allocator()
-	mips, err := make([]u8, total, a)
+	buf, err := make([]u8, total, a)
 	if err != nil {
-		return false
+		return nil, 1, false
 	}
-	prev := d.pixels
-	pw, ph := d.width, d.height
+	prev := base
+	pw, ph := w, h
 	off := 0
 	for k in 1 ..< levels {
-		lw, lh := image_mip_size(d.width, d.height, k)
-		lvl, ok := image_area_resample(prev, pw, ph, lw, lh, a)
-		if !ok {
-			delete(mips, a)
-			return false
+		lw, lh := image_mip_size(w, h, k)
+		lvl, rok := image_area_resample(prev, pw, ph, lw, lh, a)
+		if !rok {
+			delete(buf, a)
+			return nil, 1, false
 		}
-		copy(mips[off:], lvl)
+		copy(buf[off:], lvl)
 		delete(lvl, a)
-		prev = mips[off:off + lw * lh * 4]
+		prev = buf[off:off + lw * lh * 4]
 		off += lw * lh * 4
 		pw, ph = lw, lh
+	}
+	return buf, levels, true
+}
+
+// image_build_mips fills d.mips with levels 1.. by halving with the area
+// filter until both sides are one pixel.
+@(private = "package")
+image_build_mips :: proc(d: ^Decoded_Image) -> bool {
+	mips, levels, ok := image_build_mips_buf(d.pixels, d.width, d.height)
+	if !ok {
+		return false
 	}
 	d.mips = mips
 	d.mip_levels = levels
 	return true
 }
 
-// image_decode_processed decodes src for the #343 path: pixels, then the
-// decode-time downscale, then the mips of a smooth image. It never touches
-// SDL, so a worker can run it. Buffers come from the heap allocator.
+// image_decode_processed decodes src for the #343/#344 path: pixels (or
+// animated frames, or SVG), then the decode-time downscale, then the mips of
+// a smooth image. It never touches SDL, so a worker can run it. Buffers come
+// from the heap allocator.
 @(private = "package")
 image_decode_processed :: proc(src: Image_Source) -> (d: Decoded_Image, ok: bool) {
 	context.allocator = runtime.heap_allocator()
 	a := context.allocator
-	pixels, w, h, pok := image_source_pixels(src)
-	if !pok {
-		return {}, false
+	scale := image_effective_scale(src.scale)
+
+	switch src.format {
+	case .SVG:
+		return image_decode_svg(src)
+	case .WebP:
+		d, ok = image_decode_webp(src.bytes, scale)
+		if !ok { return {}, false }
+	case .GIF:
+		d, ok = image_decode_gif(src.bytes, scale)
+		if !ok { return {}, false }
+	case .APNG:
+		d, ok = image_decode_apng(src.bytes, scale)
+		if !ok { return {}, false }
+	case .PNG:
+		if png_has_actl(src.bytes) {
+			d, ok = image_decode_apng(src.bytes, scale)
+			if !ok { return {}, false }
+		} else {
+			pixels, w, h, pok := image_source_pixels(src)
+			if !pok { return {}, false }
+			d = {pixels = pixels, width = w, height = h, scale = scale, mip_levels = 1}
+		}
+	case .RGBA, .JPEG:
+		pixels, w, h, pok := image_source_pixels(src)
+		if !pok { return {}, false }
+		d = {pixels = pixels, width = w, height = h, scale = scale, mip_levels = 1}
 	}
-	d = {pixels = pixels, width = w, height = h, scale = image_effective_scale(src.scale), mip_levels = 1}
+
+	w, h := d.width, d.height
 	nw, nh := image_bounded_size(w, h, src.max_width, src.max_height)
 	if nw != w || nh != h {
-		small, rok := image_area_resample(pixels, w, h, nw, nh, a)
-		if !rok {
-			decoded_image_free(&d)
-			return {}, false
+		if len(d.frames) > 0 {
+			for &f in d.frames {
+				small, rok := image_area_resample(f.pixels, w, h, nw, nh, a)
+				if !rok {
+					decoded_image_free(&d)
+					return {}, false
+				}
+				delete(f.pixels, a)
+				f.pixels = small
+				f.below_255, f.above_0 = image_alpha_flags(small)
+			}
+			d.pixels = d.frames[0].pixels
+		} else {
+			small, rok := image_area_resample(d.pixels, w, h, nw, nh, a)
+			if !rok {
+				decoded_image_free(&d)
+				return {}, false
+			}
+			delete(d.pixels, a)
+			d.pixels = small
 		}
-		delete(d.pixels, a)
-		d.pixels = small
 		// Keep the natural width in points: pixels / scale.
 		d.scale = d.scale * f32(nw) / f32(w)
 		d.width, d.height = nw, nh
 	}
-	if src.sampling == .Smooth && !image_build_mips(&d) {
-		decoded_image_free(&d)
-		return {}, false
+	if src.sampling == .Smooth {
+		if len(d.frames) > 0 {
+			for &f in d.frames {
+				mips, levels, mok := image_build_mips_buf(f.pixels, d.width, d.height)
+				if !mok {
+					decoded_image_free(&d)
+					return {}, false
+				}
+				f.mips = mips
+				f.mip_levels = levels
+			}
+			d.mips = d.frames[0].mips
+			d.mip_levels = d.frames[0].mip_levels
+		} else if !image_build_mips(&d) {
+			decoded_image_free(&d)
+			return {}, false
+		}
 	}
-	d.below_255, d.above_0 = image_alpha_flags(d.pixels)
+	if len(d.frames) > 0 {
+		d.below_255 = d.frames[0].below_255
+		d.above_0 = d.frames[0].above_0
+	} else {
+		d.below_255, d.above_0 = image_alpha_flags(d.pixels)
+	}
 	return d, true
 }
 

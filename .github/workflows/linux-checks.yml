@@ -852,6 +852,7 @@ jobs:
           python3 examples/image-fills/tests/e2e_image_fills.py
           python3 examples/surfaces/tests/e2e_surfaces.py
           python3 examples/smooth-images/tests/e2e_smooth_images.py
+          python3 examples/image-formats/tests/e2e_image_formats.py
           python3 examples/text-on-path/tests/e2e_text_on_path.py
           SDL_VIDEODRIVER=dummy python3 examples/canvas-wheel/tests/e2e_canvas_wheel.py
           SDL_VIDEODRIVER=offscreen python3 examples/canvas-wheel/tests/e2e_canvas_wheel.py

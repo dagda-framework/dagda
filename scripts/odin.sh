@@ -6,4 +6,7 @@ if [[ ! -x "$compiler" ]]; then
   echo 'Pinned Odin is missing. Run: bash scripts/setup-odin.sh' >&2
   exit 1
 fi
+if [[ -f "$root/dagda/sdlhost/imgdec/build_unix.sh" ]]; then
+  bash "$root/dagda/sdlhost/imgdec/build_unix.sh"
+fi
 exec "$compiler" "$@"

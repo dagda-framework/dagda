@@ -2,6 +2,7 @@ package sdlhost
 
 import "core:math"
 import "dagda:dagda"
+import sdl "vendor:sdl3"
 
 // Image surfaces (#312). draw_surface_fill composites the image of a
 // Surface between its colour (or gradient) and its bevel, per pixel, in
@@ -43,6 +44,37 @@ surface_image_lookup :: proc(h: ^Host, surf: dagda.Surface) -> Surface_Image_Pai
 		spec.slice_left, spec.slice_top, spec.slice_right, spec.slice_bottom = 0, 0, 0, 0
 	}
 	return {ok = true, spec = spec, item = item}
+}
+
+// surface_image_prepare resolves size-dependent SVG rasters (with optional
+// monochrome tint) and records visibility for animated images (#344) once the
+// surface's visible box is known. Static raster images return immediately.
+@(private = "package")
+surface_image_prepare :: proc(h: ^Host, p: ^Surface_Image_Paint, bounds: sdl.FRect, sx, sy, angle: f32) {
+	if !p.ok || h == nil {
+		return
+	}
+	if p.item.svg != nil {
+		entry := cached_image_entry_ptr(h, p.spec.id)
+		if entry == nil || entry.svg == nil {
+			p.ok = false
+			return
+		}
+		rw, rh := svg_target_pixel_size(entry.svg.natural_w, entry.svg.natural_h, bounds.w, bounds.h, sx, sy, p.spec.fit)
+		view, ok := svg_raster_lookup(h, entry, rw, rh, p.spec.tint)
+		if !ok {
+			p.ok = false
+			return
+		}
+		p.item = view
+		return
+	}
+	if p.item.anim != nil {
+		_ = image_anim_mark_visible(h, p.spec.id, bounds, sx, sy, angle)
+		if updated, ok := ensure_image_pixels(h, p.spec.id); ok {
+			p.item = updated
+		}
+	}
 }
 
 // surface_needs_raster_on is dagda.surface_needs_raster with an image that
@@ -190,6 +222,15 @@ surface_image_hash :: proc(h: u64, p: Surface_Image_Paint) -> u64 {
 			px := p.item.pixels
 			out = mix(out, u64(px[0]) | u64(px[1]) << 8 | u64(px[2]) << 16 | u64(px[3]) << 24)
 		}
+	}
+	if p.item.anim != nil {
+		out = mix(out, 0x344A)
+		out = mix(out, u64(p.item.anim.frame_index))
+	}
+	if p.item.svg != nil {
+		eff_tint := p.spec.tint.a > 0 ? p.spec.tint : p.item.svg.default_tint
+		out = mix(out, 0x344B)
+		out = mix(out, u64(eff_tint.r) | u64(eff_tint.g) << 8 | u64(eff_tint.b) << 16 | u64(eff_tint.a) << 24)
 	}
 	return out
 }

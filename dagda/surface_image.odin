@@ -34,6 +34,9 @@ Surface_Image :: struct {
 	fit:                                              Image_Fit,
 	slice_left, slice_top, slice_right, slice_bottom: f32,
 	slice_tile_center:                                bool,
+	// Optional monochrome colour override for SVG icons (#344), appended at
+	// the end. Zero alpha leaves the image's own colours untouched.
+	tint:                                             Color,
 }
 
 image_fit_name :: proc(f: Image_Fit) -> string {

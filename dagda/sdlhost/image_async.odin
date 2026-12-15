@@ -60,12 +60,13 @@ Image_Decoder :: struct {
 	rebuild: Rebuild_Handle,
 }
 
-// Image_Async is the host's #343 state.
+// Image_Async is the host's #343/#344 state.
 @(private = "package")
 Image_Async :: struct {
 	decoder:    ^Image_Decoder,
 	next_token: u64,
 	draw_tick:  u64,
+	anim_count: int, // #344: cached animated images; zero skips all per-frame animation work
 }
 
 // image_frame_begin marks the start of a painted frame for the cache's
@@ -239,14 +240,55 @@ image_load_processed :: proc(h: ^Host, src: Image_Source) -> Cached_Image {
 		cached_image_free(&item)
 		return {}
 	}
+	if item.anim != nil {
+		h.image_async.anim_count += 1
+	}
 	image_cache_enforce_cap(h)
 	return item
 }
 
 // image_item_from_decoded turns a decode into a cache entry, taking its
-// buffers. A nearest image gets a texture for the Stretch and Fit path.
+// buffers. A nearest raster image gets a texture for the Stretch and Fit path.
 @(private = "package")
 image_item_from_decoded :: proc(h: ^Host, id: u64, smooth: bool, dec: ^Decoded_Image) -> Cached_Image {
+	if dec.svg != nil {
+		item := Cached_Image{
+			id = id, width = dec.width, height = dec.height, scale = dec.scale,
+			pixels = dec.pixels, mip_levels = 1, heap = true,
+			has_alpha_below_255 = dec.below_255, has_alpha_above_0 = dec.above_0,
+			bytes = i64(len(dec.pixels)) + i64(len(dec.svg.source)),
+			svg = dec.svg,
+		}
+		dec^ = {}
+		return item
+	}
+	if len(dec.frames) > 0 {
+		anim := image_anim_create(dec.frames, dec.loop_count)
+		if anim == nil {
+			decoded_image_free(dec)
+			return {}
+		}
+		item := Cached_Image{
+			id = id, width = dec.width, height = dec.height, scale = dec.scale,
+			pixels = anim.frames[0].pixels, mips = anim.frames[0].mips,
+			mip_levels = max(anim.frames[0].mip_levels, 1),
+			smooth = smooth, heap = true,
+			has_alpha_below_255 = anim.frames[0].below_255,
+			has_alpha_above_0 = anim.frames[0].above_0,
+			bytes = image_anim_bytes(anim),
+			anim = anim,
+		}
+		dec^ = {}
+		if !smooth {
+			item.texture = upload_rgba(h.renderer, item.width, item.height, item.pixels)
+			if item.texture == nil {
+				cached_image_free(&item)
+				return {}
+			}
+			item.bytes += i64(item.width) * i64(item.height) * 4
+		}
+		return item
+	}
 	item := Cached_Image{
 		id = id, width = dec.width, height = dec.height, scale = dec.scale,
 		pixels = dec.pixels, mips = dec.mips, mip_levels = max(dec.mip_levels, 1),
@@ -318,8 +360,14 @@ image_async_drain :: proc(h: ^Host) -> (changed: bool) {
 			item = {id = res.id, failed = true}
 		}
 		item.last_use = last_use
+		if old.anim != nil && h.image_async.anim_count > 0 {
+			h.image_async.anim_count -= 1
+		}
 		cached_image_free(old)
 		old^ = item
+		if item.anim != nil {
+			h.image_async.anim_count += 1
+		}
 		changed = true
 		if h.app.on_image != nil {
 			h.app.on_image(h.app.user_data, res.id, item.width, item.height, ok)
@@ -465,6 +513,9 @@ image_cache_enforce_cap :: proc(h: ^Host) {
 			return
 		}
 		total -= h.image_cache[victim].bytes
+		if h.image_cache[victim].anim != nil && h.image_async.anim_count > 0 {
+			h.image_async.anim_count -= 1
+		}
 		cached_image_free(&h.image_cache[victim])
 		unordered_remove(&h.image_cache, victim)
 	}

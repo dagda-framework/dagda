@@ -15,7 +15,7 @@ import sdl "vendor:sdl3"
 // including when id is zero. Raw input is tightly packed RGBA8.
 Image_Source :: struct {
 	id: u64,
-	format: enum {RGBA, PNG, JPEG},
+	format: enum {RGBA, PNG, JPEG, WebP, GIF, APNG, SVG},
 	width, height: int, // raw input only
 	bytes: []u8,
 	// Density of the image in pixels per logical point (#311), appended
@@ -39,6 +39,10 @@ Image_Source :: struct {
 	// image at decode time, keeping its aspect ratio and its natural size
 	// in points.
 	max_width, max_height: int,
+	// Optional monochrome colour override for SVG icons (#344), appended at
+	// the end. Zero alpha preserves the SVG's own colours; Graphic.image_tint
+	// and Surface_Image.tint override this per element.
+	tint: dagda.Color,
 }
 
 // image_effective_scale is the declared scale, or 1 when unset or invalid.
@@ -78,26 +82,36 @@ Cached_Image :: struct {
 	token:      u64,
 	last_use:   u64,
 	bytes:      i64,
+	// #344: animated frame state (WebP/GIF/APNG) and vector raster cache (SVG).
+	// Both are nil for static raster images.
+	anim:       ^Image_Anim,
+	svg:        ^Image_Svg,
 }
 
 // image_item_ready reports an entry that can be painted: a texture, or the
-// CPU pixels of a smooth or pending image.
+// CPU pixels of a smooth, pending or SVG image.
 @(private = "package")
 image_item_ready :: proc(item: Cached_Image) -> bool {
 	if item.width <= 0 || item.height <= 0 || item.failed { return false }
-	return item.texture != nil || ((item.smooth || item.pending) && len(item.pixels) >= item.width * item.height * 4)
+	return item.texture != nil || ((item.smooth || item.pending || item.svg != nil) && len(item.pixels) >= item.width * item.height * 4)
 }
 
 // cached_image_free releases what one cache entry owns.
 @(private = "package")
 cached_image_free :: proc(item: ^Cached_Image) {
 	if item.texture != nil { sdl.DestroyTexture(item.texture) }
-	if item.heap {
+	if item.anim != nil {
+		// item.pixels and item.mips borrow from anim.frames[frame_index].
+		image_anim_free(item.anim)
+	} else if item.heap {
 		a := runtime.heap_allocator()
 		delete(item.pixels, a)
 		delete(item.mips, a)
 	} else {
 		delete(item.pixels)
+	}
+	if item.svg != nil {
+		image_svg_free(item.svg)
 	}
 	item^ = {}
 }
@@ -106,12 +120,16 @@ destroy_image_cache :: proc(h: ^Host) {
 	image_async_destroy(h)
 	for &item in h.image_cache { cached_image_free(&item) }
 	delete(h.image_cache)
+	h.image_async.anim_count = 0
 }
 
 prune_image_cache :: proc(h: ^Host) {
 	outer: for i := len(h.image_cache)-1; i >= 0; i -= 1 {
 		for src in h.app.images {
 			if len(src.bytes) != 0 && src.id == h.image_cache[i].id { continue outer }
+		}
+		if h.image_cache[i].anim != nil && h.image_async.anim_count > 0 {
+			h.image_async.anim_count -= 1
 		}
 		cached_image_free(&h.image_cache[i])
 		unordered_remove(&h.image_cache, i)
@@ -278,6 +296,16 @@ draw_image :: proc(h: ^Host, g: Graphic, bounds: sdl.FRect, sx, sy: f32, angle: 
 		return
 	}
 	item := cached_image(h, g.image_id)
+	if item.svg != nil {
+		if entry := cached_image_entry_ptr(h, g.image_id); entry != nil {
+			_ = draw_svg_image(h, entry, g, bounds, sx, sy, canvas_scale, angle, opacity)
+		}
+		return
+	}
+	if item.anim != nil {
+		_ = image_anim_mark_visible(h, g.image_id, bounds, sx, sy, angle)
+		item = cached_image(h, g.image_id)
+	}
 	if item.smooth || item.pending {
 		// #343: smooth images and placeholders paint on the CPU.
 		if item.pending && item.pixels[3] == 0 { return }
