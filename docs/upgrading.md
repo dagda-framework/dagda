@@ -4,6 +4,65 @@ Changes between releases that can stop an existing app from compiling or
 change what it receives. Each section says what changed, how to fix your
 code and how to check the fix.
 
+## v0.19.0: corner radius and borderless mode on editable text fields (#397)
+
+### What changed
+
+`dagda.Field_Style` now supports rounded corners and a borderless box mode for
+editable text fields ([Styles for editable fields](field-font-size.md#corner-radius-and-borderless-box-mode-397)).
+Two optional fields were appended to `dagda.Field_Style`, and a new enum
+`dagda.Field_Box` was added:
+
+```odin
+// before
+dagda.Field_Style :: struct {
+	id:        Object_Id,
+	font_size: Maybe(f32),
+}
+
+// after
+dagda.Field_Box :: enum u8 {
+	Box,  // field fill, resting border, and focus border (default)
+	None, // no fill, no resting border, and no focus border
+}
+
+dagda.Field_Style :: struct {
+	id:            Object_Id,
+	font_size:     Maybe(f32),
+	corner_radius: Maybe(f32),
+	box:           Maybe(Field_Box),
+}
+```
+
+- When `corner_radius` and `box` are omitted (`nil`), editable fields paint
+  byte-identically to v0.18.0 and emit the same driver `inspect`/`tree` JSON.
+- When `corner_radius` is positive, the field paints an anti-aliased rounded
+  fill, 1-pt resting border, and 2-pt focus border drawn as rounded contours
+  like rounded buttons, and clips selection, caret, preedit, and text to the
+  rounded inner box. The borders scale with display density, so at 2x a rounded
+  field's borders are 2 and 4 device pixels where a sharp field's are 1 and two
+  1-pixel lines.
+- When `box = .None`, the field paints no background fill, no resting border,
+  and no focus border (suppressing the sharp focus rectangle); focus remains
+  visible through the caret, active selection highlight, and IME preedit.
+- Driver `inspect` and `tree` include `"corner_radius"` and `"box"` inside
+  `"field_style"` only when explicitly set.
+
+### Fix
+
+- Struct literals with **named fields** (`dagda.Field_Style{id = 1, font_size = 14}`)
+  compile unchanged.
+- Positional `dagda.Field_Style{1, 14}` literals must name their fields or
+  append trailing `nil, nil`.
+
+### Check
+
+```sh
+SDL_VIDEODRIVER=dummy ./scripts/odin.sh test dagda -collection:dagda=.
+SDL_VIDEODRIVER=dummy ./scripts/odin.sh test dagda/driver -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
+SDL_VIDEODRIVER=dummy DAGDA_DAMAGE_CHECK=1 python3 examples/field-styles/tests/e2e_field_styles.py
+```
+
 ## v0.19.0: rectangle fills snap to device pixels (#329, #319)
 
 ### What changed

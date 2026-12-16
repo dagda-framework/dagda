@@ -145,6 +145,7 @@ jobs:
           python3 examples/inline-links/tests/e2e_inline_links.py
           python3 examples/label-selection/tests/e2e_label_selection.py
           python3 examples/masked-fields/tests/e2e_masked_fields.py
+          python3 examples/field-styles/tests/e2e_field_styles.py
           python3 examples/multiwindow/tests/e2e_multiwindow.py
           python3 tests/scripts/run_scripts.py --only counter,menu-bar,box-edit,file-shortcuts,paragraph-interleaving,paragraph-inspector,stable-ids build/scripts-damage-check
 
@@ -253,6 +254,18 @@ jobs:
           ./scripts/odin.sh check examples/field-font-size -collection:dagda=. -target:windows_amd64
           for backend in dummy offscreen; do
             SDL_VIDEODRIVER="$backend" python3 examples/field-font-size/tests/e2e_field_font_size.py
+          done
+
+      - name: Run the field-styles acceptance test on both headless backends (#397)
+        timeout-minutes: 5
+        env:
+          SDL_AUDIODRIVER: dummy
+          DAGDA_DAMAGE_CHECK: "1"
+        run: |
+          ./scripts/odin.sh check examples/field-styles -collection:dagda=. -target:darwin_arm64
+          ./scripts/odin.sh check examples/field-styles -collection:dagda=. -target:windows_amd64
+          for backend in dummy offscreen; do
+            SDL_VIDEODRIVER="$backend" python3 examples/field-styles/tests/e2e_field_styles.py
           done
 
       - name: Run the display-targets acceptance test on both headless backends (#297)

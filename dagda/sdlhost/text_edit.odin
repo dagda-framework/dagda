@@ -2502,33 +2502,17 @@ text_edit_draw :: proc(
 			palette.caret = editing_ink(palette.text, palette.selection)
 		}
 	}
-	if grad, has_grad := dagda.gradient_of(h.frame, id); has_grad {
-		if !skip_gradient {
-			bg_clip := canvas_clip_rect(box_px)
-			prev_clip: sdl.Rect
-			if sdl.RenderClipEnabled(r) {
-				sdl.GetRenderClipRect(r, &prev_clip)
-				bg_clip = intersect_sdl_rect(bg_clip, prev_clip)
-			}
-			if bg_clip.w > 0 && bg_clip.h > 0 {
-				el_proxy := dagda.Resolved_Element{info = {id = id}, kind = .Label}
-				_ = draw_gradient_fill(h, el_proxy, box_px, grad, 0, nil, scale_x, scale_y, 0, 1, bg_clip)
-			}
-		}
-	} else {
-		fill_rect_with_alpha(r, &box_px, palette.background)
-	}
-	if !focused {
-		stroke_rect_with_alpha(r, &box_px, palette.border)
-	} else {
-		set_edit_color(r, palette.focus_border)
-		stroke_rect_snapped(r, box_px)
-		inner_px := scale_frect(sdl.FRect{x = box.x + 1, y = box.y + 1, w = max(box.w - 2, 0), h = max(box.h - 2, 0)}, scale_x, scale_y)
-		stroke_rect_snapped(r, inner_px)
-	}
+	box_mode, corner_radius := field_box_style(h.frame, id)
+	rclip, clip_ix, clip_iy, has_custom_inset := field_draw_box(
+		h, id, box, box_px, zoomed, focused, palette, scale_x, scale_y, skip_gradient, box_mode, corner_radius,
+	)
 
-	prev_clip, prev_clip_enabled := text_box_push_interior_clip(r, bounds, scale_x, scale_y)
+	prev_clip, prev_clip_enabled, active_clip := field_push_interior_clip(
+		r, bounds, box_px, scale_x, scale_y, clip_ix, clip_iy, has_custom_inset,
+	)
 	defer text_box_pop_clip(r, prev_clip, prev_clip_enabled)
+	round_clips: [dynamic]sdl.Rect
+	defer delete(round_clips)
 
 	is_composing_now := focused && dagda.is_composing(&h.text_edit.session)
 	// Misspelled words (#158): none while composing, and not the word being
@@ -2566,9 +2550,29 @@ text_edit_draw :: proc(
 			if show_placeholder {
 				if !is_masked && text_edit_is_multiline(h.app.text_edit, h.app.editable_text_targets, h.app.multiline_text_targets, id) {
 					mtx, first_line_y, mpx, line_h, _, _ := text_edit_multiline_layout(h.frame, bounds, zoomed, id)
-					text_placeholder_draw_multiline(h, ph_entry.text, mtx, first_line_y, mpx, line_h, text_edit_visible_rect(h.frame, bounds, zoomed), ph_color, scale_x, scale_y)
+					if rclip.active && field_rounded_clip_regions(rclip, active_clip, active_clip.y, active_clip.y + active_clip.h, &round_clips) {
+						for clip in round_clips {
+							cl := clip
+							_ = sdl.SetRenderClipRect(r, &cl)
+							text_placeholder_draw_multiline(h, ph_entry.text, mtx, first_line_y, mpx, line_h, text_edit_visible_rect(h.frame, bounds, zoomed), ph_color, scale_x, scale_y)
+						}
+						restore := active_clip
+						_ = sdl.SetRenderClipRect(r, &restore)
+					} else {
+						text_placeholder_draw_multiline(h, ph_entry.text, mtx, first_line_y, mpx, line_h, text_edit_visible_rect(h.frame, bounds, zoomed), ph_color, scale_x, scale_y)
+					}
 				} else {
-					font_draw_text(&h.font, r, ph_entry.text, tx, ty, px, ph_color, scale_x, scale_y)
+					if rclip.active && field_rounded_clip_regions(rclip, active_clip, c.int(math.floor((ty - px * 0.5) * scale_y)), c.int(math.ceil((ty + px * 1.5) * scale_y)), &round_clips) {
+						for clip in round_clips {
+							cl := clip
+							_ = sdl.SetRenderClipRect(r, &cl)
+							font_draw_text(&h.font, r, ph_entry.text, tx, ty, px, ph_color, scale_x, scale_y)
+						}
+						restore := active_clip
+						_ = sdl.SetRenderClipRect(r, &restore)
+					} else {
+						font_draw_text(&h.font, r, ph_entry.text, tx, ty, px, ph_color, scale_x, scale_y)
+					}
 				}
 			}
 			ts := typing_style_of(h.text_edit.typing_styles[:], id)
@@ -2585,7 +2589,7 @@ text_edit_draw :: proc(
 				styled_layout_sync_scroll(&layout, &h.font, &h.text_edit, id)
 			}
 			sx, sy := styled_layout_clamped_scroll(&layout, &h.text_edit, id)
-			styled_text_layout_draw(&layout, h, bounds, palette, focused, sx, sy, scale_x, scale_y, spell_words, spell_typing)
+			styled_text_layout_draw(&layout, h, bounds, palette, focused, sx, sy, scale_x, scale_y, spell_words, spell_typing, rclip = rclip, base_clip = active_clip)
 			return
 		}
 	}
@@ -2604,12 +2608,36 @@ text_edit_draw :: proc(
 			scroll := text_edit_clamped_scroll(&h.text_edit, &h.font, h.frame, id, bounds, committed, false)
 			draw_x := tx - scroll
 			if len(drawn_text) > 0 {
-				font_draw_text(&h.font, r, drawn_text, draw_x, ty, px, palette.text, scale_x, scale_y)
-				if !is_masked {
-					spell_draw_line(h, committed, 0, spell_words, spell_typing, draw_x, ty + font_ascender_face(&h.font, px, {}), px, scale_x, scale_y)
+				asc := font_ascender_face(&h.font, px, {})
+				if rclip.active && field_rounded_clip_regions(rclip, active_clip, c.int(math.floor((ty - px * 0.5) * scale_y)), c.int(math.ceil((ty + px * 1.5) * scale_y)), &round_clips) {
+					for clip in round_clips {
+						cl := clip
+						_ = sdl.SetRenderClipRect(r, &cl)
+						font_draw_text(&h.font, r, drawn_text, draw_x, ty, px, palette.text, scale_x, scale_y)
+						if !is_masked {
+							spell_draw_line(h, committed, 0, spell_words, spell_typing, draw_x, ty + asc, px, scale_x, scale_y)
+						}
+					}
+					restore := active_clip
+					_ = sdl.SetRenderClipRect(r, &restore)
+				} else {
+					font_draw_text(&h.font, r, drawn_text, draw_x, ty, px, palette.text, scale_x, scale_y)
+					if !is_masked {
+						spell_draw_line(h, committed, 0, spell_words, spell_typing, draw_x, ty + asc, px, scale_x, scale_y)
+					}
 				}
 			} else if show_placeholder {
-				font_draw_text(&h.font, r, ph_entry.text, tx, ty, px, ph_color, scale_x, scale_y)
+				if rclip.active && field_rounded_clip_regions(rclip, active_clip, c.int(math.floor((ty - px * 0.5) * scale_y)), c.int(math.ceil((ty + px * 1.5) * scale_y)), &round_clips) {
+					for clip in round_clips {
+						cl := clip
+						_ = sdl.SetRenderClipRect(r, &cl)
+						font_draw_text(&h.font, r, ph_entry.text, tx, ty, px, ph_color, scale_x, scale_y)
+					}
+					restore := active_clip
+					_ = sdl.SetRenderClipRect(r, &restore)
+				} else {
+					font_draw_text(&h.font, r, ph_entry.text, tx, ty, px, ph_color, scale_x, scale_y)
+				}
 			}
 			return
 		}
@@ -2636,27 +2664,49 @@ text_edit_draw :: proc(
 			defer if pre_owned { delete(drawn_pre) }
 			display, spliced := splice_preedit(drawn_text, draw_sel_start, draw_sel_end, drawn_pre)
 			defer if spliced { delete(display) }
-			editing_draw_preedit_line(&h.font, r, display, draw_sel_start, spliced ? len(drawn_pre) : 0, draw_x, ty, px, caret_h, palette, scale_x, scale_y)
+			editing_draw_preedit_line(&h.font, r, display, draw_sel_start, spliced ? len(drawn_pre) : 0, draw_x, ty, px, caret_h, palette, scale_x, scale_y, rclip, active_clip)
 		} else {
 			if draw_sel_start < draw_sel_end {
-				editing_draw_selection(&h.font, r, drawn_text, draw_sel_start, draw_sel_end, draw_x, ty, px, caret_h, 0, palette, scale_x, scale_y)
+				editing_draw_selection(&h.font, r, drawn_text, draw_sel_start, draw_sel_end, draw_x, ty, px, caret_h, 0, palette, scale_x, scale_y, rclip)
 			}
 			if len(drawn_text) > 0 {
 				baseline := ty + font_ascender_face(&h.font, px, {})
-				editing_draw_run(&h.font, r, drawn_text, draw_x, baseline, px, {}, palette.text, palette, draw_sel_start, draw_sel_end, scale_x, scale_y)
-				if !is_masked {
-					spell_draw_line(h, committed, 0, spell_words, spell_typing, draw_x, baseline, px, scale_x, scale_y)
+				if rclip.active && field_rounded_clip_regions(rclip, active_clip, c.int(math.floor((ty - px * 0.5) * scale_y)), c.int(math.ceil((ty + px * 1.5) * scale_y)), &round_clips) {
+					for clip in round_clips {
+						cl := clip
+						_ = sdl.SetRenderClipRect(r, &cl)
+						editing_draw_run(&h.font, r, drawn_text, draw_x, baseline, px, {}, palette.text, palette, draw_sel_start, draw_sel_end, scale_x, scale_y)
+						if !is_masked {
+							spell_draw_line(h, committed, 0, spell_words, spell_typing, draw_x, baseline, px, scale_x, scale_y)
+						}
+					}
+					restore := active_clip
+					_ = sdl.SetRenderClipRect(r, &restore)
+				} else {
+					editing_draw_run(&h.font, r, drawn_text, draw_x, baseline, px, {}, palette.text, palette, draw_sel_start, draw_sel_end, scale_x, scale_y)
+					if !is_masked {
+						spell_draw_line(h, committed, 0, spell_words, spell_typing, draw_x, baseline, px, scale_x, scale_y)
+					}
 				}
 			} else if show_placeholder {
-				font_draw_text(&h.font, r, ph_entry.text, draw_x, ty, px, ph_color, scale_x, scale_y)
+				if rclip.active && field_rounded_clip_regions(rclip, active_clip, c.int(math.floor((ty - px * 0.5) * scale_y)), c.int(math.ceil((ty + px * 1.5) * scale_y)), &round_clips) {
+					for clip in round_clips {
+						cl := clip
+						_ = sdl.SetRenderClipRect(r, &cl)
+						font_draw_text(&h.font, r, ph_entry.text, draw_x, ty, px, ph_color, scale_x, scale_y)
+					}
+					restore := active_clip
+					_ = sdl.SetRenderClipRect(r, &restore)
+				} else {
+					font_draw_text(&h.font, r, ph_entry.text, draw_x, ty, px, ph_color, scale_x, scale_y)
+				}
 			}
 		}
 
 		if h.caret_blink.hidden { return }
 		caret_x := text_edit_caret_x(&h.text_edit, &h.font, h.frame, bounds, committed)
 		caret_rect := scale_frect(sdl.FRect{x = caret_x, y = ty - 3, w = TEXT_EDIT_CARET_WIDTH, h = caret_h}, scale_x, scale_y)
-		set_edit_color(r, palette.caret)
-		fill_rect_snapped(r, caret_rect)
+		field_fill_rect_clipped(r, caret_rect, palette.caret, rclip)
 		return
 	}
 
@@ -2672,7 +2722,17 @@ text_edit_draw :: proc(
 	caret_h := mpx + 6
 
 	if show_placeholder {
-		text_placeholder_draw_multiline(h, ph_entry.text, draw_x, first_line_y - sy, mpx, line_h, vis, ph_color, scale_x, scale_y)
+		if rclip.active && field_rounded_clip_regions(rclip, active_clip, active_clip.y, active_clip.y + active_clip.h, &round_clips) {
+			for clip in round_clips {
+				cl := clip
+				_ = sdl.SetRenderClipRect(r, &cl)
+				text_placeholder_draw_multiline(h, ph_entry.text, draw_x, first_line_y - sy, mpx, line_h, vis, ph_color, scale_x, scale_y)
+			}
+			restore := active_clip
+			_ = sdl.SetRenderClipRect(r, &restore)
+		} else {
+			text_placeholder_draw_multiline(h, ph_entry.text, draw_x, first_line_y - sy, mpx, line_h, vis, ph_color, scale_x, scale_y)
+		}
 	}
 
 	composing := is_composing_now
@@ -2703,21 +2763,32 @@ text_edit_draw :: proc(
 					preedit := h.text_edit.session.preedit
 					display, spliced := splice_preedit(committed[line_start:end_line_end], sel_start - line_start, sel_end - line_start, preedit)
 					defer if spliced { delete(display) }
-					editing_draw_preedit_line(&h.font, r, display, sel_start - line_start, spliced ? len(preedit) : 0, draw_x, line_y, mpx, caret_h, palette, scale_x, scale_y)
+					editing_draw_preedit_line(&h.font, r, display, sel_start - line_start, spliced ? len(preedit) : 0, draw_x, line_y, mpx, caret_h, palette, scale_x, scale_y, rclip, active_clip)
 				} else {
 					if focused && !composing && sel_start < sel_end && sel_end > line_start && sel_start <= line_end {
 						hl_s := clamp(sel_start, line_start, line_end)
 						hl_e := clamp(sel_end, line_start, line_end)
 						// A selection continuing past the line shows its newline.
 						newline_w: f32 = sel_end > line_end ? max(mpx * 0.35, 6) : 0
-						editing_draw_selection(&h.font, r, committed[line_start:line_end], hl_s - line_start, hl_e - line_start, draw_x, line_y, mpx, caret_h, newline_w, palette, scale_x, scale_y)
+						editing_draw_selection(&h.font, r, committed[line_start:line_end], hl_s - line_start, hl_e - line_start, draw_x, line_y, mpx, caret_h, newline_w, palette, scale_x, scale_y, rclip)
 					}
 
 					line_text := committed[line_start:line_end]
 					if len(line_text) > 0 {
 						baseline := line_y + font_ascender_face(&h.font, mpx, {})
-						editing_draw_run(&h.font, r, line_text, draw_x, baseline, mpx, {}, palette.text, palette, sel_start - line_start, sel_end - line_start, scale_x, scale_y)
-						spell_draw_line(h, line_text, line_start, spell_words, spell_typing, draw_x, baseline, mpx, scale_x, scale_y)
+						if rclip.active && field_rounded_clip_regions(rclip, active_clip, c.int(math.floor((line_y - mpx * 0.5) * scale_y)), c.int(math.ceil((line_y + mpx * 1.5) * scale_y)), &round_clips) {
+							for clip in round_clips {
+								cl := clip
+								_ = sdl.SetRenderClipRect(r, &cl)
+								editing_draw_run(&h.font, r, line_text, draw_x, baseline, mpx, {}, palette.text, palette, sel_start - line_start, sel_end - line_start, scale_x, scale_y)
+								spell_draw_line(h, line_text, line_start, spell_words, spell_typing, draw_x, baseline, mpx, scale_x, scale_y)
+							}
+							restore := active_clip
+							_ = sdl.SetRenderClipRect(r, &restore)
+						} else {
+							editing_draw_run(&h.font, r, line_text, draw_x, baseline, mpx, {}, palette.text, palette, sel_start - line_start, sel_end - line_start, scale_x, scale_y)
+							spell_draw_line(h, line_text, line_start, spell_words, spell_typing, draw_x, baseline, mpx, scale_x, scale_y)
+						}
 					}
 				}
 			}
@@ -2733,8 +2804,7 @@ text_edit_draw :: proc(
 	if focused && !h.caret_blink.hidden {
 		caret_x, caret_y, _ := text_edit_caret_pos(&h.text_edit, &h.font, h.frame, bounds, committed, true)
 		caret_rect := scale_frect(sdl.FRect{x = caret_x, y = caret_y - 3, w = TEXT_EDIT_CARET_WIDTH, h = caret_h}, scale_x, scale_y)
-		set_edit_color(r, palette.caret)
-		fill_rect_snapped(r, caret_rect)
+		field_fill_rect_clipped(r, caret_rect, palette.caret, rclip)
 	}
 }
 
