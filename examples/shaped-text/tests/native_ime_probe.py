@@ -155,23 +155,41 @@ class Mac:
         info = {"trust": trust, "original_source": self.original}
         if "post=false" in trust:
             raise Unavailable(f"event posting not permitted: {trust}")
-        self.window = None
-        for _ in range(40):
-            out = self.run("window", fx.proc.pid, check=False)
-            if out.startswith("WINDOW ") and "none" not in out:
-                self.window = [float(v) for v in out.split()[1:]]
-                break
-            time.sleep(0.25)
+        self.pid = fx.proc.pid
+        self.window = self.settled_window()
         if not self.window:
             raise Unavailable("fixture window not found")
         info["window"] = self.window
-        info["activate"] = self.run("activate", fx.proc.pid)
+        info["activate"] = self.run("activate", self.pid)
         return info
 
+    def settled_window(self):
+        """The fixture window's bounds once two reads agree: macOS 26 zooms a
+        new window in from about 90% size, so an early read is off."""
+        last = None
+        for _ in range(40):
+            out = self.run("window", self.pid, check=False)
+            if out.startswith("WINDOW ") and "none" not in out:
+                cur = [float(v) for v in out.split()[1:]]
+                if cur == last:
+                    return cur
+                last = cur
+            time.sleep(0.25)
+        return last
+
     def click(self, x, y, attempt):
-        wx, wy, _, wh = self.window
-        title = attempt * 28  # title bar height guess on retries
-        self.run("click", wx + x, wy + y + title)
+        """Click a content point. The content origin comes from the window
+        height (the title bar is 28 points on macOS 15 and 32 on macOS 26).
+        A retry re-reads the window and re-activates the fixture first."""
+        if attempt:
+            self.window = self.settled_window() or self.window
+            self.attempts.append({"attempt": attempt, "activate": self.run("activate", self.pid, check=False)})
+        else:
+            self.attempts = [{"attempt": 0}]
+        ox, oy = self.content_origin()
+        sx, sy = ox + x, oy + y
+        self.attempts[-1].update(window=self.window, at=self.run("at", sx, sy, check=False))
+        self.run("click", sx, sy)
 
     def select_japanese(self):
         out = self.run("select-japanese", check=False)
@@ -208,6 +226,12 @@ class Mac:
         include the title bar above a content area of the fixture's height."""
         wx, wy, _, wh = self.window
         return wx, wy + (wh - FIXTURE_HEIGHT)
+
+    def macos_major(self):
+        try:
+            return int(platform.mac_ver()[0].split(".")[0])
+        except ValueError:
+            return 0
 
     def restore(self):
         if getattr(self, "original", None):
@@ -443,7 +467,9 @@ def run_case(fx, os_, name, keys, accept, report):
         # Space asks the input method to convert and show its candidates: then
         # a panel must be observed and placed at the clause. Plain typing does
         # not request one; a panel that appears anyway is still checked.
-        requested = "space" in keys
+        # macOS 15's Kotoeri opens the list on the first Space; macOS 26's
+        # converts the clause inline and opens it on the second (#379).
+        requested = keys.count("space") >= (2 if os_.macos_major() >= 26 else 1)
         res["device"]["candidate_list_requested"] = requested
         res["device"]["panel_reference"] = ref
         if requested:
@@ -537,7 +563,9 @@ def main():
             if fx.wait(lambda: fx.edits() and fx.edits()[-1]["focused"], timeout=1.5):
                 break
         else:
+            report["click_attempts"] = getattr(os_, "attempts", None)
             raise Unavailable("could not focus the field with a native click")
+        report["click_attempts"] = getattr(os_, "attempts", None)
         report["focused"] = fx.edits()[-1]
         if system == "Darwin":
             report["input_after_focus"] = os_.run("current")

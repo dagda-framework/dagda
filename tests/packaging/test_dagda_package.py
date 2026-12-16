@@ -173,6 +173,81 @@ class MacTests(unittest.TestCase):
         self.assertEqual(found["libz.1.dylib"], Path("/opt/homebrew/Cellar/zlib/1.3/lib/libz.1.dylib"))
 
 
+DLV = "com.apple.security.cs.disable-library-validation"
+TEST_ENTITLEMENTS = ROOT / "tests" / "packaging" / "macos-test-identity.entitlements"
+
+
+class MacLibraryValidationTests(unittest.TestCase):
+    """#378: only the throwaway CI test identity turns library validation off."""
+
+    def _codesign_commands(self, identity, entitlements=None):
+        calls = []
+        real = macos.run
+        macos.run = lambda cmd, **kw: calls.append([str(c) for c in cmd])
+        try:
+            with tempfile.TemporaryDirectory() as td:
+                app = Path(td) / "A.app"
+                (app / "Contents" / "Frameworks").mkdir(parents=True)
+                (app / "Contents" / "Frameworks" / "libSDL3.0.dylib").write_bytes(b"")
+                macos.codesign(app, identity, None, identity != "-", identity != "-", entitlements, [])
+        finally:
+            macos.run = real
+        return calls
+
+    def test_ad_hoc_and_publisher_signing_pass_no_entitlements(self):
+        for identity in ("-", "Developer ID Application: Example Ltd (TEAMID1234)"):
+            calls = self._codesign_commands(identity)
+            self.assertEqual(len(calls), 3, calls)  # dylib, app, verify
+            for cmd in calls:
+                self.assertNotIn("--entitlements", cmd, (identity, cmd))
+                self.assertFalse(any(DLV in c for c in cmd), (identity, cmd))
+
+    def test_entitlements_apply_to_the_app_only_when_given(self):
+        dylib, app, _verify = self._codesign_commands("ABC123", TEST_ENTITLEMENTS)
+        self.assertNotIn("--entitlements", dylib)
+        self.assertEqual(app[app.index("--entitlements") + 1], str(TEST_ENTITLEMENTS))
+        self.assertIn("runtime", app)
+
+    def test_cli_default_is_no_entitlements(self):
+        from dagda_package import cli
+        seen = {}
+        real_package, real_host = macos.package, cli._require_host
+        saved_identity = os.environ.pop("DAGDA_MACOS_SIGN_IDENTITY", None)
+        macos.package = lambda *a, **kw: seen.update(kw) or {}
+        cli._require_host = lambda *_: None
+        try:
+            with tempfile.TemporaryDirectory() as td, redirect_stdout(io.StringIO()):
+                binary = Path(td) / "counter"
+                binary.write_bytes(b"")
+                cli.main(["macos", "--manifest", str(COUNTER), "--binary", str(binary),
+                          "--out", str(Path(td) / "out")])
+        finally:
+            macos.package, cli._require_host = real_package, real_host
+            if saved_identity is not None:
+                os.environ["DAGDA_MACOS_SIGN_IDENTITY"] = saved_identity
+        self.assertEqual(seen.get("identity"), "-")
+        self.assertIsNone(seen.get("entitlements"))
+
+    def test_packager_never_adds_library_validation_itself(self):
+        for f in (ROOT / "scripts" / "dagda_package").glob("*.py"):
+            self.assertNotIn("disable-library-validation", f.read_text(encoding="utf-8"), f)
+
+    def test_test_identity_entitlements_hold_only_that_key(self):
+        self.assertEqual(plistlib.loads(TEST_ENTITLEMENTS.read_bytes()), {DLV: True})
+
+    def test_only_the_test_signed_ci_build_uses_them(self):
+        """Every workflow step that passes the test entitlements writes
+        dist/macos-test-signed, the build made with the throwaway identity."""
+        uses = 0
+        for wf in sorted((ROOT / ".github" / "workflows").glob("*.yml")):
+            for step in wf.read_text(encoding="utf-8").split("- name:"):
+                if TEST_ENTITLEMENTS.name in step or DLV in step:
+                    uses += 1
+                    self.assertIn("--out dist/macos-test-signed", step, (wf.name, step))
+                    self.assertNotIn("dist/macos-adhoc", step, (wf.name, step))
+        self.assertEqual(uses, 1)
+
+
 class WindowsTests(unittest.TestCase):
     def test_vswhere_paths_with_spaces(self):
         out = ("C:\\Program Files\\Microsoft Visual Studio\\2022\\Enterprise\r\n"

@@ -7,7 +7,8 @@
 //   swift macos_ime_keys.swift select-japanese
 //   swift macos_ime_keys.swift select <input-source-id>
 //   swift macos_ime_keys.swift window <pid>          -> WINDOW x y w h
-//   swift macos_ime_keys.swift activate <pid>
+//   swift macos_ime_keys.swift activate <pid>        -> ACTIVATE <b> via=<how> frontmost=<b>
+//   swift macos_ime_keys.swift at <x> <y>            -> AT owner=<name> pid=<pid> layer=<n> bounds=x,y,w,h
 //   swift macos_ime_keys.swift click <x> <y>         (global points)
 //   swift macos_ime_keys.swift keys n i h o n g o return
 //   swift macos_ime_keys.swift trust                 -> TRUST post=<b> ax=<b>
@@ -163,8 +164,48 @@ case "diffbox":
     if n == 0 { print("DIFFBOX none scale=\(scale)"); exit(0) }
     print("DIFFBOX \(Double(x0) / scale) \(Double(y0) / scale) \(Double(x1 - x0 + 1) / scale) \(Double(y1 - y0 + 1) / scale) pixels=\(n) scale=\(scale)")
 case "activate":
-    let ok = NSRunningApplication(processIdentifier: Int32(rest[0])!)?.activate(options: [.activateAllWindows]) ?? false
-    print("ACTIVATE \(ok)")
+    // A background process's activate request may be ignored (cooperative
+    // activation) while still returning true, so check the app's own
+    // AXFrontmost (the system-wide focused-application query fails on
+    // macOS 26 with -25204) and fall back to setting it through AX.
+    let pid = Int32(rest[0])!
+    let ok = NSRunningApplication(processIdentifier: pid)?.activate(options: [.activateAllWindows]) ?? false
+    let app = AXUIElementCreateApplication(pid)
+    func frontmost() -> Bool {
+        var v: AnyObject?
+        return AXUIElementCopyAttributeValue(app, kAXFrontmostAttribute as CFString, &v) == .success && (v as? Bool ?? false)
+    }
+    var via = "nsrunningapplication"
+    var front = false
+    for _ in 0 ..< 10 where !front { Thread.sleep(forTimeInterval: 0.1); front = frontmost() }
+    if !front {
+        via = "ax"
+        AXUIElementSetAttributeValue(app, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
+        var wins: AnyObject?
+        if AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &wins) == .success,
+           let w = (wins as? [AXUIElement])?.first {
+            AXUIElementPerformAction(w, kAXRaiseAction as CFString)
+        }
+        for _ in 0 ..< 20 where !front { Thread.sleep(forTimeInterval: 0.1); front = frontmost() }
+    }
+    print("ACTIVATE \(ok) via=\(via) frontmost=\(front)")
+case "at":
+    // at <x> <y>: the topmost on-screen window under a global point, so a
+    // click that did not land says what it hit instead.
+    let p = CGPoint(x: Double(rest[0])!, y: Double(rest[1])!)
+    let info = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as! [[String: Any]]
+    for w in info {
+        let b = w[kCGWindowBounds as String] as! [String: CGFloat]
+        let r = CGRect(x: b["X"]!, y: b["Y"]!, width: b["Width"]!, height: b["Height"]!)
+        let layer = w[kCGWindowLayer as String] as? Int ?? 0
+        let alpha = w[kCGWindowAlpha as String] as? Double ?? 1
+        // Skip the full-screen Dock and menu-bar layers and invisible overlays.
+        if !r.contains(p) || alpha == 0 || layer < 0 || layer == 20 || layer >= 24 { continue }
+        let owner = (w[kCGWindowOwnerName as String] as? String ?? "?").replacingOccurrences(of: " ", with: "_")
+        print("AT owner=\(owner) pid=\(w[kCGWindowOwnerPID as String] as? Int32 ?? 0) layer=\(layer) bounds=\(r.origin.x),\(r.origin.y),\(r.width),\(r.height)")
+        exit(0)
+    }
+    print("AT none")
 case "click":
     let p = CGPoint(x: Double(rest[0])!, y: Double(rest[1])!)
     for t in [CGEventType.leftMouseDown, .leftMouseUp] {
