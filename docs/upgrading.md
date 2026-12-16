@@ -4,6 +4,33 @@ Changes between releases that can stop an existing app from compiling or
 change what it receives. Each section says what changed, how to fix your
 code and how to check the fix.
 
+## v0.19.0: rectangle fills snap to device pixels (#329, #319)
+
+### What changed
+
+Plain rectangle fills and borders (element fills, carets, selections,
+preedit underlines, menu and popup fills) now snap each edge to the
+nearest device-pixel centre, `[ceil(x - 0.5), ceil(x + w - 0.5))`, on every
+renderer. Before, the software renderer truncated fractional edges while GPU
+renderers rounded them, so the two drew different columns. No API changed.
+
+### What you might see
+
+- Rectangles already on whole device pixels draw exactly as before.
+- A fill or caret at a fractional x can move by one pixel column in
+  `--snap` and `capture` output from the software renderer. Update stored
+  reference images; the GPU renderers already drew the new columns.
+- A fill narrower than one pixel that covers no pixel centre now paints
+  nothing on every renderer (it used to paint one column on some).
+- Anti-aliased edges of rounded rectangles and ellipses, and translucent
+  fills, still blend on the GPU and may differ from software by up to two
+  levels per channel (#319). See [capture.md](capture.md).
+
+### How to check
+
+Rebuild and compare `--snap` output before and after. Only fractional
+rectangles should move, by at most one column or row.
+
 ## v0.18.0: update manifest expiry and signing-key rotation (#372)
 
 ### What changed

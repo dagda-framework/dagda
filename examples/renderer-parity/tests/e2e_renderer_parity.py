@@ -348,7 +348,9 @@ def check_dashed_strokes(dashed_app: Path, out: Path, base_env: dict, video: str
 
         diffs = sum(1 for i in range(0, len(b1), 3) if b1[i : i + 3] != b2[i : i + 3])
         if gpu == "metal":
-            ceiling = 1354 if scale == 1 else 2780
+            # v0.18.0 (8cccaff) measured 1354 / 2780; allow 10% for other SDL
+            # and macOS versions. Vanished dashes cost several thousand pixels.
+            ceiling = 1490 if scale == 1 else 3060
         else:
             ceiling = 1600 if scale == 1 else 3200
         assert diffs <= ceiling, (

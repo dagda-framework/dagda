@@ -78,7 +78,7 @@ when #config(DAGDA_RENDERER_BENCH, false) {
 			}
 			ov := dagda.Object_Id(5000)
 			s.elements[n] = {info = {id = ov, role = "ov"}, kind = .Rectangle, bounds = {20, 20, RP_BW - 40, RP_BH - 40}}
-			s.graphics[n] = {id = ov, fill = {0, 0, 0, s.mode >= 2 ? 128 : 0}, corner_radius = s.mode == 3 ? 0 : 16}
+			s.graphics[n] = {id = ov, fill = {0, 0, 0, s.mode == 2 || s.mode == 3 ? 128 : 0}, corner_radius = s.mode == 3 ? 0 : 16}
 			n += 1
 		}
 		s.count = n
