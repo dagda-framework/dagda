@@ -1189,8 +1189,8 @@ test_unrelated_compiled_key_isolated_unless_recovery_opt_in :: proc(t: ^testing.
 	s := er_wait(t, &u_dev)
 	testing.expectf(t, s.state == .Failed && s.error == .Bad_Signature, "dev build refuses prod K2: %v %v", s.state, s.error)
 
-	// Accepts its own K4 manifest (even one with next_key) WITHOUT mutating update-keys.json.
-	m_dev := er_manifest("dev.x.App", "1.2.0", "2027-07-10T00:00:00Z", KEY3_PUBLIC, sha, len(artifact), "2027-06-04T00:00:00Z")
+	// An ordinary K4 release leaves the production state byte-for-byte intact.
+	m_dev := er_manifest("dev.x.App", "1.2.0", "2027-07-10T00:00:00Z", "", sha, len(artifact), "2027-06-04T00:00:00Z")
 	er_serve(&srv, m_dev, KEY4_SECRET)
 	testing.expect(t, check(&u_dev))
 	s = er_wait(t, &u_dev)
@@ -1206,6 +1206,13 @@ test_unrelated_compiled_key_isolated_unless_recovery_opt_in :: proc(t: ^testing.
 	testing.expect(t, check(&u_rel))
 	s = er_wait(t, &u_rel)
 	testing.expectf(t, s.state == .Available && s.version == "1.2.0", "prod build unaffected after dev run: %v %v %s", s.state, s.error, s.detail)
+
+	// A rotation signed by the isolated key must still respect earlier retirements.
+	er_serve(&srv, er_manifest("dev.x.App", "1.2.0", "2027-07-10T00:00:00Z", KEY1_PUBLIC, sha, len(artifact)), KEY4_SECRET)
+	testing.expect(t, check(&u_dev))
+	testing.expect(t, er_wait(t, &u_dev).error == .Bad_Manifest)
+	unchanged, read_err := os.read_entire_file(state_file, context.temp_allocator)
+	testing.expect(t, read_err == nil && string(unchanged) == string(before_bytes))
 
 	// 3. Explicit recovery build (allow_key_recovery = true) DOES supersede state and retire K1/K2/K3.
 	u_rec := er_make_updater(dir, state_dir, KEY4_PUBLIC, "2.0.0", &srv, &clk, allow_key_recovery = true)
@@ -1236,6 +1243,52 @@ test_unrelated_compiled_key_isolated_unless_recovery_opt_in :: proc(t: ^testing.
 }
 
 @(test)
+test_isolated_rotation_preserves_retirements_and_staging_order :: proc(t: ^testing.T) {
+	dir, derr := os.make_directory_temp("", "dagda-update-cancel-*", context.allocator)
+	testing.expect(t, derr == nil)
+	defer {
+		os.remove_all(dir)
+		delete(dir)
+	}
+	path := fmt.tprintf("%s/%s", dir, KEY_STATE_FILE)
+	k1, _ := parse_public_key(KEY1_PUBLIC)
+	k2, _ := parse_public_key(KEY2_PUBLIC)
+	k4, _ := parse_public_key(KEY4_PUBLIC)
+	prod := make_initial_state(k2, context.temp_allocator)
+	append(&prod.retired_keys, k1)
+	srv: ER_Server
+	defer delete(srv.files)
+	now, _ := parse_rfc3339("2027-06-10T00:00:00Z")
+	clk := Fake_Clock{t = now}
+	u := er_make_updater(dir, dir, KEY4_PUBLIC, "1.0.0", &srv, &clk)
+	defer destroy(&u)
+	sha := er_sha_hex([]u8{1})
+	k3, _ := parse_public_key(KEY3_PUBLIC)
+	directives := [?]string{"null", KEY3_PUBLIC}
+	for first, i in directives {
+		ok, _, _ := save_key_state(path, prod)
+		testing.expect(t, ok)
+		// Replay the opposite (older) instruction after the signed re-root.
+		older := directives[1 - i]
+		er_serve(&srv, er_manifest("dev.x.App", "1.0.0", "2027-07-01T00:00:00Z", first, sha, 1, "2027-06-02T00:00:00Z"), KEY4_SECRET)
+		testing.expect(t, check(&u))
+		testing.expect(t, er_wait(t, &u).state == .Up_To_Date)
+		er_serve(&srv, er_manifest("dev.x.App", "1.0.0", "2027-07-01T00:00:00Z", older, sha, 1, "2027-06-01T00:00:00Z"), KEY4_SECRET)
+		testing.expect(t, check(&u))
+		testing.expect(t, er_wait(t, &u).state == .Up_To_Date)
+
+		ks, err, detail := load_key_state(path, k4, "dev.x.App", context.temp_allocator)
+		testing.expectf(t, err == .None, "%v %s", err, detail)
+		testing.expect(t, ks.active_key == k4 && len(ks.links) == 1)
+		testing.expect(t, is_retired_key(ks, k1) && !is_retired_key(ks, k2))
+		testing.expect(t, ks.has_next_key == (first == KEY3_PUBLIC))
+		if ks.has_next_key {
+			testing.expect(t, ks.next_key == k3)
+		}
+	}
+}
+
+@(test)
 test_future_issued_timestamp_refused_when_staging :: proc(t: ^testing.T) {
 	dir, derr := os.make_directory_temp("", "dagda-update-iss-*", context.allocator)
 	testing.expect(t, derr == nil)
@@ -1255,6 +1308,15 @@ test_future_issued_timestamp_refused_when_staging :: proc(t: ^testing.T) {
 
 	u := er_make_updater(dir, state_dir, KEY1_PUBLIC, "1.0.0", &srv, &clk)
 	defer destroy(&u)
+
+	directives := [?]string{KEY2_PUBLIC, "null"}
+	for directive in directives {
+		old := er_manifest("dev.x.App", "0.9.0", "2099-07-01T00:00:00Z", directive, sha, len(artifact), "2099-01-01T00:00:00Z")
+		er_serve(&srv, old, KEY1_SECRET)
+		testing.expect(t, check(&u))
+		testing.expect(t, er_wait(t, &u).state == .Up_To_Date)
+		testing.expect(t, !os.exists(state_file))
+	}
 
 	// 1. Far-future issued (2099) while staging K2 is refused with Bad_Manifest
 	//    and writes no state, so staging cannot be frozen.
@@ -1367,6 +1429,13 @@ test_cross_process_state_lock :: proc(t: ^testing.T) {
 			time.sleep(10 * time.Millisecond)
 		}
 		time.sleep(200 * time.Millisecond)
+		k1, _ := parse_public_key(KEY1_PUBLIC)
+		k2, _ := parse_public_key(KEY2_PUBLIC)
+		replacement := make_initial_state(k1, context.temp_allocator)
+		append(&replacement.retired_keys, k2)
+		path := fmt.tprintf("%s/%s", helper_dir, KEY_STATE_FILE)
+		ok, err, detail := write_key_state_unlocked(path, replacement)
+		testing.expectf(t, ok, "child replace state: %v %s", err, detail)
 		_ = os.write_entire_file(releasing_path, transmute([]u8)string("1"))
 		release_state_lock(&lock)
 		return
@@ -1382,6 +1451,11 @@ test_cross_process_state_lock :: proc(t: ^testing.T) {
 	if derr2, ddet2 := ensure_state_dir_for_write(state_dir); derr2 != .None {
 		testing.fail_now(t, ddet2)
 	}
+
+	k1, _ := parse_public_key(KEY1_PUBLIC)
+	path := fmt.tprintf("%s/%s", state_dir, KEY_STATE_FILE)
+	ok, _, _ := save_key_state(path, make_initial_state(k1, context.temp_allocator))
+	testing.expect(t, ok)
 
 	exe, eerr := os.get_executable_path(context.allocator)
 	testing.expect(t, eerr == nil && len(exe) > 0)
@@ -1415,12 +1489,18 @@ test_cross_process_state_lock :: proc(t: ^testing.T) {
 	// Signal the child that we are entering acquire_state_lock, then block until
 	// the child writes child-releasing and unlocks.
 	_ = os.write_entire_file(waiting_path, transmute([]u8)string("1"))
-	lock, lerr, ldet := acquire_state_lock(state_dir)
-	testing.expectf(t, lerr == .None, "parent acquire_state_lock: %v %s", lerr, ldet)
-	child_released_first := os.exists(releasing_path)
-	if lerr == .None {
-		release_state_lock(&lock)
+	when ODIN_OS == .Windows {
+		ks, err, detail := load_key_state(path, k1, "dev.x.App", context.temp_allocator)
+		k2, _ := parse_public_key(KEY2_PUBLIC)
+		testing.expectf(t, err == .None && is_retired_key(ks, k2), "parent read replacement state: %v %s", err, detail)
+	} else {
+		lock, lerr, ldet := acquire_state_lock(state_dir)
+		testing.expectf(t, lerr == .None, "parent acquire_state_lock: %v %s", lerr, ldet)
+		if lerr == .None {
+			release_state_lock(&lock)
+		}
 	}
+	child_released_first := os.exists(releasing_path)
 	state, werr := os.process_wait(proc_h)
 	testing.expectf(t, werr == nil && state.exit_code == 0, "child exit: err=%v code=%d", werr, state.exit_code)
 	testing.expect(t, child_released_first, "parent must block in OS lock until child releases it")

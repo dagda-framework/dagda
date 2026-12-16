@@ -285,6 +285,15 @@ def main() -> int:
 
         pid_file = tmp / "app.pid"
         state_dir = tmp / "state"
+        # Simulate another build sharing this app_id. K1 can replace this chain
+        # with its signed announcement and must preserve prior retirements.
+        unrelated = "fc51cd8e6218a1a38da47ed00230f0580816ed13ba3303ac5deb911548908025"
+        retired = "ec172b93ad5e563bf4932c70e1245034c35467ef2efd4d64ebf819683467e2bf"
+        state_dir.mkdir(mode=0o700)
+        state_file = state_dir / "update-keys.json"
+        state_file.write_text(json.dumps({"format": 1, "base_key": unrelated, "links": [], "retired_keys": [retired]}))
+        state_file.chmod(0o600)
+        original_state = state_file.read_bytes()
         env["DAGDA_UPDATES_EXAMPLE_URL"] = site.url("update.json")
         env["DAGDA_UPDATES_EXAMPLE_PID_FILE"] = str(pid_file)
         env["DAGDA_UPDATES_EXAMPLE_STATE_DIR"] = str(state_dir)
@@ -327,6 +336,8 @@ def main() -> int:
         assert s["error"] == "bad_signature" and s["version"] == "", s
         log("unannounced K2 manifest: refused with bad_signature")
 
+        assert state_file.read_bytes() == original_state
+
         # 4. Key rotation announcement: K1 signs manifest carrying next_key=K2.
         #    App verifies with K1 and persists next_key in state_dir/update-keys.json.
         site.files["/update.json"] = transition_manifest
@@ -334,8 +345,8 @@ def main() -> int:
         c.invoke("updates.check")
         s = c.wait_state({"available"}, "transition announcement")
         assert s["version"] == "1.1.0" and s["notes"] == "Transition release", s
-        key_state = json.loads((state_dir / "update-keys.json").read_text())
-        assert key_state["base_key"] == public and len(key_state["links"]) == 1 and key_state["retired_keys"] == [], key_state
+        key_state = json.loads(state_file.read_text())
+        assert key_state["base_key"] == public and len(key_state["links"]) == 1 and key_state["retired_keys"] == [retired], key_state
         log("rotation announced: signed transition link persisted")
 
         # 5. Cutover: publisher signs with K2. App accepts K2 and drops K1.
@@ -344,8 +355,8 @@ def main() -> int:
         c.invoke("updates.check")
         s = c.wait_state({"available"}, "K2 cutover")
         assert s["version"] == "1.1.0" and s["notes"] == "The end-to-end release", s
-        key_state = json.loads((state_dir / "update-keys.json").read_text())
-        assert key_state["base_key"] == public and len(key_state["links"]) == 2 and public in key_state["retired_keys"], key_state
+        key_state = json.loads(state_file.read_text())
+        assert key_state["base_key"] == public and len(key_state["links"]) == 2 and set(key_state["retired_keys"]) == {retired, public}, key_state
         log("cutover to K2: accepted and K1 retired")
 
         # 6. After cutover, old key K1 is refused.

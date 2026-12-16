@@ -319,15 +319,22 @@ app) to a new key `K2` without shipping a new app binary first (#372):
        a retired key) **and** `Config.allow_key_recovery = true`.
        - By default (`Config.allow_key_recovery = false`), a binary whose
          compiled-in key is unrelated to the persisted chain (not in the
-         chain, not the staged `next_key`, and not in `retired_keys`) gets
-         isolated trust for its own compiled-in key only and does **not**
-         mutate `update-keys.json` or retire any existing keys. This prevents a
-         developer or test build sharing the same `app_id` on a machine with
-         release state from retiring the production signing key.
-         Because an isolated build writes no state, it cannot follow a later
-         rotation: a `next_key` it sees is never staged, so it is refused
-         after the next cutover (#389). Set `allow_key_recovery` in a build
-         meant to take over from a stale chain.
+         chain, not the staged `next_key`, and not in `retired_keys`) will
+         trust only its compiled-in key. An ordinary signed release leaves
+         shared state intact. An unexpired manifest for this app at the
+         installed version or newer, signed by that compiled-in key, can
+         start a new chain with `next_key` or record a signed cancellation
+         with `"next_key": null`. The updater replaces the old links under
+         the state lock, preserves every retired key, and records the signed
+         staging timestamp. A staged successor can then sign the cutover.
+         A cutover without a prior signed announcement cannot start a chain.
+       - The installed binary supplies the new trust root. Sharing an
+         `app_id` alone gives a development feed no signing authority in a
+         production binary. A signed development rotation *can* displace
+         production's staged successor and its replay history, however.
+         The displaced active and staged keys are not retired by this
+         operation. Use separate app IDs or state directories for feeds
+         that need to rotate independently.
        - With `Config.allow_key_recovery = true`, a fresh unrelated
          `K_recovery` supersedes the compromised chain on disk, trusts only
          `K_recovery`, and retires the previous chain's keys (never retiring
@@ -350,7 +357,9 @@ app) to a new key `K2` without shipping a new app binary first (#372):
     writable by group or others, or inside an unreadable parent directory
     (`State_Error`), never silently falling back to the compiled-in key. On
     Windows, symlink/reparse-point state files, directories, and lock files are
-    likewise refused with `State_Error`.
+    likewise refused with `State_Error`. Windows readers hold the same lock
+    while opening and reading existing state so their handles cannot block
+    replacement. Windows does not check the owner or ACL of these paths.
   - **Deleting or restoring an older copy of `update-keys.json`:** If someone
     with write access to the user's profile deletes `update-keys.json` — or
     restores any older copy/backup of `update-keys.json` (which is equivalent

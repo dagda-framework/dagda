@@ -49,8 +49,8 @@ import "core:time"
 //          after a K2 binary re-rooted), it is refused with Bad_Signature;
 //        - otherwise (an unrelated key, e.g. a dev/test build sharing app_id):
 //          by default (Config.allow_key_recovery == false), trust only
-//          Config.public_key in isolation without mutating update-keys.json or
-//          retiring anything; when Config.allow_key_recovery == true (an
+//          Config.public_key and persist a new chain only on signed rotation;
+//          when Config.allow_key_recovery == true (an
 //          intentional out-of-band recovery build), supersede the persisted
 //          chain, trust only Config.public_key, and retire the prior keys.
 
@@ -92,7 +92,6 @@ Key_State :: struct {
 	retired_keys: [dynamic][32]u8,
 	links:        [dynamic]Key_State_Link,
 	needs_save:   bool, // true when re-rooting or recovery should compact/update disk
-	isolated:     bool, // true when compiled_key is unrelated to disk state and allow_key_recovery is false
 }
 
 @(private = "file")
@@ -297,6 +296,35 @@ load_key_state :: proc(
 	app_id: string,
 	allocator := context.allocator,
 	allow_key_recovery := false,
+) -> (ks: Key_State, err: Error, detail: string) {
+	when ODIN_OS == .Windows {
+		// An open reader can prevent MoveFileExW from replacing the file.
+		// A missing state needs no file handle and no new lock directory.
+		exists, sec_err, sec_detail := check_state_file_security(path)
+		if sec_err != .None {
+			return {}, sec_err, sec_detail
+		}
+		if !exists {
+			return make_initial_state(compiled_key, allocator), .None, ""
+		}
+		lock, lerr, ldet := acquire_state_lock(filepath.dir(path))
+		if lerr != .None {
+			return {}, lerr, ldet
+		}
+		defer release_state_lock(&lock)
+		return load_key_state_unlocked(path, compiled_key, app_id, allocator, allow_key_recovery)
+	} else {
+		return load_key_state_unlocked(path, compiled_key, app_id, allocator, allow_key_recovery)
+	}
+}
+
+@(private = "file")
+load_key_state_unlocked :: proc(
+	path: string,
+	compiled_key: [32]u8,
+	app_id: string,
+	allocator: runtime.Allocator,
+	allow_key_recovery: bool,
 ) -> (ks: Key_State, err: Error, detail: string) {
 	if len(path) == 0 {
 		return make_initial_state(compiled_key, allocator), .None, ""
@@ -526,10 +554,10 @@ load_key_state :: proc(
 	// in the chain, nor the staged next_key, nor in retired_keys).
 	//
 	// By default (allow_key_recovery == false), trust only compiled_key in
-	// isolation without mutating the persisted state or retiring any keys.
+	// isolation. Only a signed rotation can make this state dirty.
 	if !allow_key_recovery {
 		iso := make_initial_state(compiled_key, allocator)
-		iso.isolated = true
+		append(&iso.retired_keys, ..all_retired[:])
 		return iso, .None, ""
 	}
 
@@ -590,7 +618,7 @@ serialize_key_state :: proc(ks: Key_State, allocator := context.temp_allocator) 
 	return strings.to_string(b)
 }
 
-@(private = "file")
+@(private)
 write_key_state_unlocked :: proc(path: string, ks: Key_State) -> (ok: bool, err: Error, detail: string) {
 	if len(path) == 0 {
 		return false, .State_Error, "cannot save update key state"
@@ -680,17 +708,13 @@ commit_key_rotation :: proc(
 	}
 	defer release_state_lock(&lock)
 
-	disk_ks, kerr, kdet := load_key_state(path, compiled_key, app_id, context.temp_allocator, allow_key_recovery)
+	disk_ks, kerr, kdet := load_key_state_unlocked(path, compiled_key, app_id, context.temp_allocator, allow_key_recovery)
 	if kerr != .None {
 		return kerr, kdet
 	}
 	used_next, sig_ok := verify_with_keys(disk_ks, manifest, sig)
 	if !sig_ok {
 		return .Bad_Signature, "the manifest signature does not match the current trusted public key"
-	}
-	if disk_ks.isolated {
-		// Unrelated compiled_key without allow_key_recovery: never mutate disk state.
-		return .None, ""
 	}
 	signing_key := used_next ? disk_ks.next_key : disk_ks.active_key
 	if hdr.has_next_key {

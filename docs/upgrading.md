@@ -4,6 +4,20 @@ Changes between releases that can stop an existing app from compiling or
 change what it receives. Each section says what changed, how to fix your
 code and how to check the fix.
 
+## v0.19.0: isolated updater keys can rotate (#389, #390)
+
+Existing `update.Config` literals compile as written. With the default
+`allow_key_recovery = false`, a build with an unrelated key previously
+ignored its own signed rotation announcements. It now persists a signed
+stage or cancellation under its compiled key and can follow the subsequent
+cutover. This replaces any other chain sharing the state directory and
+preserves retired keys. Give independently rotating test and production
+feeds separate state directories or app IDs.
+
+An otherwise valid older-version manifest with a future `issued` now yields
+`Up_To_Date` and leaves rotation state intact. Current and newer staging
+and cancellation manifests still enforce the clock bound.
+
 ## v0.18.0: update manifest expiry and signing-key rotation (#372)
 
 ### What changed

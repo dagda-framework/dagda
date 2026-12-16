@@ -135,8 +135,8 @@ Config :: struct {
 	// Allow an unrelated compiled-in public_key (neither in the persisted
 	// rotation chain nor in retired_keys) to supersede and retire the
 	// persisted chain on disk. Leave false in normal and developer builds so a
-	// dev/test build with a different key trusts only itself without mutating
-	// update-keys.json or retiring production keys. Set true only on an
+	// dev/test build replaces shared state only on its own signed rotation,
+	// preserving retired keys. Set true only on an
 	// intentional out-of-band recovery release replacing a compromised key.
 	allow_key_recovery:  bool,
 }
@@ -658,19 +658,19 @@ run_check :: proc(u: ^Updater) {
 		finish(u, .Failed, exp_err, exp_detail)
 		return
 	}
-	if hdr.has_next_key || hdr.cancel_next_key {
+	offer_ver, o_ok := parse_version(hdr.version)
+	cur_ver, c_ok := parse_version(u.config.current_version)
+	cmp := (o_ok && c_ok) ? compare_versions(offer_ver, cur_ver) : -1
+	if cmp >= 0 && (hdr.has_next_key || hdr.cancel_next_key) {
 		if iss_err, iss_detail := check_issued_future(hdr.issued, hdr.has_issued, now, tol); iss_err != .None {
 			finish(u, .Failed, iss_err, iss_detail)
 			return
 		}
 	}
-	offer_ver, o_ok := parse_version(hdr.version)
-	cur_ver, c_ok := parse_version(u.config.current_version)
-	cmp := (o_ok && c_ok) ? compare_versions(offer_ver, cur_ver) : -1
 	// Apply key rotation after signature and expiry checks, BEFORE platform
 	// artifact matching, so a release missing this platform still delivers
-	// next_key / cancel / cutover. Never mutate disk state when ks.isolated.
-	if !ks.isolated && cmp >= 0 && (used_next || hdr.has_next_key || hdr.cancel_next_key || ks.needs_save) {
+	// next_key / cancel / cutover.
+	if cmp >= 0 && (used_next || hdr.has_next_key || hdr.cancel_next_key || ks.needs_save) {
 		if !has_state_path {
 			finish(u, .Failed, .State_Error, "cannot determine update key state path")
 			return
