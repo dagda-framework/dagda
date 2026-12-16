@@ -1,6 +1,7 @@
 package controls
 
 import "core:fmt"
+import "core:slice"
 import "core:unicode/utf8"
 import "dagda:dagda"
 import "dagda:dagda/sdlhost"
@@ -28,6 +29,7 @@ Table_Model :: struct {
 	// Add custom controls over the cell, in body content coordinates.
 	build_cell: proc(data: rawptr, ui: ^Ui, row, column, cell: dagda.Object_Id, rect: dagda.Rect),
 	multiple, cell_cursor: bool,
+	data_generation: u64, // bump when changed values should invalidate automatic fits
 }
 
 Table_Event :: struct {
@@ -37,7 +39,7 @@ Table_Event :: struct {
 }
 
 Table_Hit :: struct {
-	kind: enum {Row, Cell, Header, Divider, Editor},
+	kind: enum {Row, Cell, Header, Divider, Editor, Part},
 	row: dagda.Object_Id,
 	column: int,
 }
@@ -58,11 +60,14 @@ Data_Table :: struct {
 	dragging: bool,
 	drag_column: dagda.Object_Id,
 	drag_x, drag_width, drag_min: f32,
+	fit_widths: map[dagda.Object_Id]f32,
+	cursor_part, cursor_toggle: Maybe(dagda.Object_Id),
 }
 
 table_destroy :: proc(t: ^Data_Table) {
 	delete(t.info.selected)
 	delete(t.override_width)
+	delete(t.fit_widths)
 	delete(t.widths)
 	delete(t.hits)
 	delete(t.children)
@@ -122,6 +127,8 @@ table_face :: proc(ui: ^Ui, id: dagda.Object_Id, role: string, rect: dagda.Rect,
 data_table :: proc(ui: ^Ui, t: ^Data_Table, info: dagda.Object_Info, rect: dagda.Rect, model: Table_Model) -> bool {
 	assert(model.rows.row_id_of != nil && model.rows.row_index_of != nil && model.text != nil)
 	m := control_begin(ui)
+	if t.model.data_generation != model.data_generation { clear(&t.fit_widths) }
+	t.cursor_part, t.cursor_toggle = nil, nil
 	t.model = model
 	t.info.id, t.info.row_count, t.info.column_count = info.id, model.rows.row_count, len(model.columns)
 	clear(&t.children)
@@ -146,8 +153,14 @@ data_table :: proc(ui: ^Ui, t: ^Data_Table, info: dagda.Object_Info, rect: dagda
 				t.override_width[col.id] = override
 			}
 			w = max(override, table_min_width(col))
-		} else if col.mode == .Fit { w = max(table_fit(ui, col, model, vis), table_min_width(col)) }
-		else if col.mode == .Flex { flex += 1 }
+		} else if col.mode == .Fit {
+			fitted, cached := t.fit_widths[col.id]
+			if !cached {
+				fitted = table_fit(ui, col, model, vis)
+				t.fit_widths[col.id] = fitted
+			}
+			w = max(fitted, table_min_width(col))
+		} else if col.mode == .Flex { flex += 1 }
 		t.widths[i] = w
 		total += w
 	}
@@ -224,9 +237,20 @@ data_table :: proc(ui: ^Ui, t: ^Data_Table, info: dagda.Object_Info, rect: dagda
 				} else { full(ui) }
 			} else if model.build_cell != nil {
 				start_custom, start_a11y := ui.n_elements, ui.n_a11y
+				start_toggles, start_fields := ui.n_toggles, ui.n_edit_targets
 				model.build_cell(model.rows.row_lookup_data, ui, row, col.id, cell, r)
 				for &part in ui.elements[start_custom:ui.n_elements] {
-					part.focus = .Child
+					field := slice.contains(ui.edit_targets[start_fields:ui.n_edit_targets], part.info.id)
+					if model.cell_cursor && (part.kind == .Button || field) && !part.disabled && part.focus != .Child {
+						part.focus, part.focus_owner = .Composite_Part, info.id
+						t.hits[part.info.id] = {kind = .Part, row = row, column = i}
+						if current {
+							if t.cursor_part == nil { t.cursor_part = part.info.id }
+							for toggle in ui.toggles[start_toggles:ui.n_toggles] {
+								if toggle.id == part.info.id && t.cursor_toggle == nil { t.cursor_toggle = part.info.id }
+							}
+						}
+					} else { part.focus = .Child }
 					declared := false
 					for &node in ui.a11y[start_a11y:ui.n_a11y] {
 						if node.id == part.info.id {

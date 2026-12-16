@@ -63,3 +63,41 @@ test_table_key :: proc(t: ^testing.T) {
 		testing.expect_value(t, table_key_for_focus(&table, .Enter, {}, mac, focus).row, table.cursor)
 	}
 }
+
+@(test)
+test_table_fit_generation_and_refit :: proc(t: ^testing.T) {
+	ui: Ui
+	testing.expect(t, ui_init(&ui, .Light))
+	defer ui_destroy(&ui)
+	table := table_test_model()
+	defer table_destroy(&table)
+	calls := 0
+	cols := [?]Table_Column{{id = 10, mode = .Fit}}
+	model := table.model
+	model.columns = cols[:]
+	model.rows.row_lookup_data = &calls
+	model.text = proc(data: rawptr, row, col: dagda.Object_Id, buf: []u8) -> string {
+		(^int)(data)^ += 1
+		return "value"
+	}
+	build :: proc(ui: ^Ui, table: ^Data_Table, model: Table_Model) {
+		ui_begin(ui, {200, 180})
+		data_table(ui, table, {id = 1}, {0, 0, 200, 180}, model)
+		_ = ui_end(ui)
+	}
+	build(&ui, &table, model)
+	first := calls
+	calls = 0
+	build(&ui, &table, model)
+	testing.expect(t, calls > 0 && first == 2*calls) // fit and render vs render alone
+	model.data_generation += 1
+	calls = 0
+	build(&ui, &table, model)
+	testing.expect_value(t, calls, first)
+	table.override_width[10] = 200
+	table_refit(&table, 10)
+	calls = 0
+	build(&ui, &table, model)
+	testing.expect_value(t, calls, first)
+	testing.expect(t, 10 not_in table.override_width)
+}

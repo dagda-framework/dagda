@@ -23,7 +23,7 @@ Canvas_Zoom :: struct {
 
 // An element placed on a canvas. The app supplies the stable ID,
 // semantic role, and its rectangle in canvas coordinates.
-Canvas_Focus :: enum {Auto, Composite, Child}
+Canvas_Focus :: enum {Auto, Composite, Child, Composite_Part}
 
 Canvas_Element :: struct {
 	info:   Object_Info,
@@ -33,6 +33,7 @@ Canvas_Element :: struct {
 	// disabled: a .Button shown but not usable, exactly as Element.disabled.
 	disabled: bool,
 	focus: Canvas_Focus,
+	focus_owner: Object_Id, // Tab traversal for a Composite_Part resumes from this composite
 }
 
 // A logical canvas: its declared size plus its placed elements.
@@ -173,6 +174,7 @@ resolve_canvas_zoom :: proc(canvas: Canvas, viewport: Size, zoom: Canvas_Zoom, a
 			canvas_bounds = element.bounds,
 			actions       = element_actions(element.kind, element.disabled),
 			focus = element.focus,
+			focus_owner = element.focus_owner,
 			disabled      = element_disabled(element.kind, element.disabled),
 			zoomed        = is_zoomed,
 		}

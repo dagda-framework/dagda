@@ -49,10 +49,21 @@ table_activate :: proc(t: ^Data_Table, id: dagda.Object_Id) -> Table_Event {
 		}
 		if !t.editing { _ = sdlhost.request_focus(t.info.id) }
 		return {kind = .Changed}
-	case .Divider, .Editor:
+	case .Divider, .Editor, .Part:
 		return {}
 	}
 	return {}
+}
+
+// Fit columns return to automatic sizing. Other modes retain the new measurement as an override.
+table_refit :: proc(t: ^Data_Table, column: dagda.Object_Id) {
+	delete_key(&t.fit_widths, column)
+	for col in t.model.columns {
+		if col.id != column { continue }
+		if col.mode == .Fit { delete_key(&t.override_width, column) }
+		else { t.override_width[column] = 0 }
+		break
+	}
 }
 
 table_pointer :: proc(t: ^Data_Table, ev: sdlhost.Pointer_Event) -> bool {
@@ -67,7 +78,7 @@ table_pointer :: proc(t: ^Data_Table, ev: sdlhost.Pointer_Event) -> bool {
 		if hit.kind != .Divider { return false }
 		id := t.model.columns[hit.column].id
 		if sdlhost.current_pointer_clicks() >= 2 {
-			t.override_width[id] = 0 // remeasure in the builder
+			table_refit(t, id)
 			return true
 		}
 		t.dragging, t.drag_column = true, id
@@ -98,13 +109,23 @@ table_key :: proc(t: ^Data_Table, key: sdlhost.Key, mods: sdlhost.Key_Mods) -> T
 table_key_for_focus :: proc(t: ^Data_Table, key: sdlhost.Key, mods: sdlhost.Key_Mods, mac: bool, focus: sdlhost.Focused_Button) -> Table_Event {
 	spec := t.model.rows
 	if spec.row_count == 0 || len(t.widths) == 0 { return {} }
-	if !focus.focused || focus.id != t.info.id { return {} }
+	if !focus.focused { return {} }
+	if focus.id != t.info.id {
+		if hit, found := t.hits[focus.id]; found && hit.kind == .Part && key == .Escape {
+			if sdlhost.request_focus(t.info.id) { return {kind = .Changed} }
+		}
+		return {}
+	}
 	index, ok := spec.row_index_of(spec.row_lookup_data, t.cursor)
 	if !t.has_cursor || !ok { index = -1 }
 	column := clamp(t.cursor_column, 0, len(t.widths) - 1)
 	page := max(1, int(t.containers[0].viewport.height / max(1, dagda.virtual_list_estimated_height(spec))))
 	#partial switch key {
 	case .Space:
+		if toggle, has := t.cursor_toggle.?; has && index >= 0 && mods == {} {
+			if sdlhost.activate_composite_part(toggle) { return {kind = .Changed} }
+			return {}
+		}
 		if mac || mods != {.Ctrl} || index < 0 || !t.model.multiple { return {} }
 		table_select(t, t.cursor, column, mods, mac)
 		return {kind = .Changed}
@@ -118,6 +139,7 @@ table_key_for_focus :: proc(t: ^Data_Table, key: sdlhost.Key, mods: sdlhost.Key_
 		if !t.model.cell_cursor { return {} }
 		column = clamp(column + (key == .Left ? -1 : 1), 0, len(t.widths) - 1)
 	case .Enter:
+		if part, has := t.cursor_part.?; has && index >= 0 && sdlhost.request_focus(part) { return {kind = .Changed} }
 		if index >= 0 { return {kind = .Activate, row = t.cursor} }
 		return {}
 	case: return {}
@@ -140,7 +162,15 @@ table_key_for_focus :: proc(t: ^Data_Table, key: sdlhost.Key, mods: sdlhost.Key_
 
 // End the inline editor when focus leaves its cell (including Escape or Tab).
 table_focus_changed :: proc(t: ^Data_Table, ev: sdlhost.Focus_Change) -> bool {
-	if !t.editing || ev.entered || ev.is_scope { return false }
+	if ev.is_scope { return false }
+	if ev.entered {
+		if hit, ok := t.hits[ev.id]; ok && hit.kind == .Part {
+			t.cursor, t.cursor_column, t.has_cursor = hit.row, hit.column, true
+			return true
+		}
+		return false
+	}
+	if !t.editing { return false }
 	hit, ok := t.hits[ev.id]
 	if !ok || hit.kind != .Editor || hit.row != t.cursor || hit.column != t.cursor_column { return false }
 	t.editing = false

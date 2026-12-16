@@ -22,9 +22,10 @@ header := sdlhost.Accessibility_Node{id = name_id, role = .Column_Header, parent
 `Accessibility_Node` appends `parent` and `Resolved_A11y_Node` appends
 `parent_id`. Both also append `table` for logical indices, counts and selection.
 Switches over `Accessibility_Role` should handle `.Table`, `.Column_Header`, `.Row`, `.Cell` and `.Table_Header`.
-`Canvas_Element` and `Resolved_Element` append `focus`. A zero value keeps the existing focus behavior.
+`Canvas_Element` and `Resolved_Element` append `focus` and `focus_owner`. The new `.Composite_Part` focus mode uses the owner ID for Tab traversal. A zero value keeps the existing focus behavior.
 For example, change a positional `Canvas_Element{info, .Button, text, rect, false}` to
 `Canvas_Element{info = info, kind = .Button, text = text, bounds = rect}`.
+`Table_Model` appends `data_generation`. Existing named literals start at generation zero.
 For table inspect clients, read inclusive `selected_ranges` and `selected_count`, or request
 `full_selection: true` to receive the expanded `selected` array. See [data tables](data-table.md).
 

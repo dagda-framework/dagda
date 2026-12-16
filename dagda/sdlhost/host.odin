@@ -3463,6 +3463,12 @@ host_dispatch_key_event :: proc(h: ^Host, ev: ^sdl.Event) -> (needs_rebuild: boo
 		return
 	}
 
+	if ev.type == .KEY_DOWN && ev.key.key == sdl.K_ESCAPE && h.text_edit.focused && !dagda.is_composing(&h.text_edit.session) {
+		if el, ok := dagda.find(h.frame, h.text_edit.active_id); ok && el.focus == .Composite_Part {
+			if result, _ := host_focus_apply(h, el.focus_owner); result == .Ok { return }
+		}
+	}
+
 	h.text_edit.logical_arrows = h.app.text_caret_movement == .Logical
 	tres := text_edit_handle_event(
 		&h.text_edit,

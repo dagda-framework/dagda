@@ -99,11 +99,11 @@ a11y_find_node :: proc(nodes: []Accessibility_Node, id: dagda.Object_Id) -> (Acc
 @(private = "package")
 a11y_effective_role :: proc(
 	el: dagda.Resolved_Element,
-	nodes: []Accessibility_Node,
+	node: Accessibility_Node,
 	editable: bool,
 	multiline: bool,
 ) -> Accessibility_Role {
-	if node, found := a11y_find_node(nodes, el.info.id); found && node.role != .Auto {
+	if node.role != .Auto {
 		return node.role
 	}
 	#partial switch el.kind {
@@ -121,11 +121,11 @@ a11y_effective_role :: proc(
 @(private = "package")
 a11y_effective_name :: proc(
 	el: dagda.Resolved_Element,
-	nodes: []Accessibility_Node,
+	node: Accessibility_Node,
 	editable: bool,
 	masked := false,
 ) -> string {
-	if node, found := a11y_find_node(nodes, el.info.id); found && len(node.name) > 0 {
+	if len(node.name) > 0 {
 		return node.name
 	}
 	if editable || masked {
@@ -138,13 +138,18 @@ a11y_effective_name :: proc(
 // resolved frame element and live host state.
 @(private = "package")
 a11y_resolve_element :: proc(h: ^Host, el: dagda.Resolved_Element) -> Resolved_A11y_Node {
+	node, _ := a11y_find_node(h.app.accessibility_nodes, el.info.id)
+	return a11y_resolve_declared_element(h, el, node)
+}
+
+@(private = "package")
+a11y_resolve_declared_element :: proc(h: ^Host, el: dagda.Resolved_Element, node: Accessibility_Node) -> Resolved_A11y_Node {
 	masked := dagda.is_masked_field(h.frame, el.info.id)
 	editable := text_edit_is_target(h.app.text_edit, h.app.editable_text_targets, el.info.id)
 	multiline := !masked && text_edit_is_multiline(h.app.text_edit, h.app.editable_text_targets, h.app.multiline_text_targets, el.info.id)
-	role := a11y_effective_role(el, h.app.accessibility_nodes, editable, multiline)
-	name := a11y_effective_name(el, h.app.accessibility_nodes, editable, masked)
+	role := a11y_effective_role(el, node, editable, multiline)
+	name := a11y_effective_name(el, node, editable, masked)
 	level := 0
-	node, _ := a11y_find_node(h.app.accessibility_nodes, el.info.id)
 	if role == .Heading {
 		level = max(node.level, 0)
 	}

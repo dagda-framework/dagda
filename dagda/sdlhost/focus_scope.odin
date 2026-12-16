@@ -392,6 +392,7 @@ host_step_keyboard_focus :: proc(h: ^Host, backward: bool) -> bool {
 	}
 	cur := -1
 	if id, ok := host_focused_id(h); ok {
+		if el, found := dagda.find(h.frame, id); found && el.focus == .Composite_Part { id = el.focus_owner }
 		for s, i in stops {
 			if s == id {
 				cur = i

@@ -53,7 +53,7 @@ def run(folder):
 
         try:
             wait(sock.exists)
-            assert state()["row_count"] == 100_000 and state()["column_count"] == 3
+            assert state()["row_count"] == 100_000 and state()["column_count"] == 4
             assert 8 < len(items("table.row")) < 20
             assert items("table.row")[0]["id"] == 1_099_999
             control("click 80 60")
@@ -65,6 +65,11 @@ def run(folder):
             control(f"down {x} 62", f"move {x + 80} 62", f"up {x + 80} 62")
             wait(lambda: items("table.header")[0]["bounds"]["width"] == old + 80)
             sc = call("scroll")["containers"][0]["id"]
+            size_width = items("table.header")[1]["bounds"]["width"]
+            call("scroll-set", id=sc, y=500 * 32)
+            assert any("…" in cell["text"] for cell in items("table.cell")[1::4])
+            assert items("table.header")[1]["bounds"]["width"] == size_width
+            call("scroll-set", id=sc, y=0)
             call("scroll-set", id=sc, x=40)
             assert items("table.header")[0]["bounds"]["x"] == items("table.cell")[0]["bounds"]["x"] == -24
             call("scroll-set", id=sc, x=0)
@@ -113,6 +118,19 @@ def run(folder):
             wait(lambda: state()["selected"] == [1_000_010])
             control("key pageup")
             wait(lambda: state()["selected"] == [1_000_000])
+            control("key right", "key right", "key right", "key space")
+            wait(lambda: items("files.flag")[0]["toggle"] == "on")
+            assert call("focus")["path"][0]["role"] == "files.table"
+            control("key enter")
+            wait(lambda: call("focus")["path"][0]["id"] == items("files.flag")[0]["id"])
+            control("key space")
+            wait(lambda: items("files.flag")[0]["toggle"] == "off")
+            control("key escape")
+            wait(lambda: call("focus")["path"][0]["role"] == "files.table")
+            control("key enter", "key tab")
+            wait(lambda: call("focus")["path"][0]["role"] == "files.open")
+            control("key shift+tab")
+            wait(lambda: call("focus")["path"][0]["role"] == "files.table")
             cell = items("table.cell")[2]
             cx = int(cell["bounds"]["x"]) + 12
             control(f"double-click {cx} 96")

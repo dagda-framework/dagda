@@ -13,12 +13,14 @@ FILES :: 1
 NAME :: 11
 SIZE :: 12
 NOTE :: 13
+FLAG :: 14
 BASE :: 1_000_000
 
 File :: struct {
 	id: dagda.Object_Id,
 	kib: int,
 	note: string,
+	flagged: bool,
 }
 
 App :: struct {
@@ -27,7 +29,7 @@ App :: struct {
 	files: []File,
 	order: []dagda.Object_Id,
 	position: []int,
-	columns: [3]controls.Table_Column,
+	columns: [4]controls.Table_Column,
 	opened: dagda.Object_Id,
 	edit_context: [1]sdlhost.Key_Context,
 	actions: [1]dagda.Named_Action,
@@ -59,9 +61,12 @@ value :: proc(data: rawptr, row, col: dagda.Object_Id, buf: []u8) -> string {
 // A narrow usage bar below the right-aligned size. Its control-relative ID
 // and scroll membership follow the cell through sorting and virtualisation.
 build_cell :: proc(data: rawptr, ui: ^controls.Ui, row, col, cell: dagda.Object_Id, r: dagda.Rect) {
-	if col == SIZE {
+	if col == FLAG {
+		flagged := (^App)(data).files[int(row) - BASE].flagged
+		controls.checkbox(ui, {id = controls.part_id(cell, 0), role = "files.flag"}, r, "Flag", flagged ? .On : .Off)
+	} else if col == SIZE {
 		f := (^App)(data).files[int(row) - BASE]
-		controls.panel(ui, controls.part_id(cell, 0), {r.x + 4, r.y + r.height - 4, (r.width - 8) * f32(f.kib) / 4096, 3}, "table.usage")
+		controls.panel(ui, controls.part_id(cell, 0), {r.x + 4, r.y + r.height - 4, (r.width - 8) * min(1, f32(f.kib) / 4096), 3}, "table.usage")
 	}
 }
 
@@ -88,6 +93,7 @@ less :: proc(a, b: dagda.Object_Id, data: rawptr) -> bool {
 	if s.table.info.sort == .Descending { left, right = right, left }
 	switch s.table.info.sort_column {
 	case SIZE: if left.kib != right.kib { return left.kib < right.kib }
+	case FLAG: if left.flagged != right.flagged { return !left.flagged }
 	case NOTE: if left.note != right.note { return left.note < right.note }
 	}
 	return left.id < right.id
@@ -115,6 +121,11 @@ handle :: proc(data: rawptr, id: dagda.Object_Id, action: dagda.Action) -> bool 
 	s := (^App)(data)
 	if id == 3 && action == .Activate && s.table.has_cursor {
 		return apply(s, {kind = .Activate, row = s.table.cursor})
+	}
+	if part, ok := s.table.hits[id]; ok && part.kind == .Part && s.columns[part.column].id == FLAG && action == .Activate {
+		file := &s.files[int(part.row) - BASE]
+		file.flagged = !file.flagged
+		return true
 	}
 	return action == .Activate && apply(s, controls.table_activate(&s.table, id))
 }
@@ -173,13 +184,15 @@ main :: proc() {
 		f.id = next_id
 		next_id += 1
 		f.kib = (i * 7919)%4096 + 1
+		if i == 500 { f.kib = 2_000_000_000 } // an outlier outside the initial fit window
 		pos := COUNT - 1 - i
 		s.order[pos], s.position[i] = f.id, pos
 	}
 	s.columns = {
 		{id = NAME, title = "File name", mode = .Flex, width = 220},
-		{id = SIZE, title = "Size", mode = .Fit, fit_sample = "4096 KiB", align = .Right},
-		{id = NOTE, title = "Notes", width = 280, editable = true},
+		{id = SIZE, title = "Size", mode = .Fit, align = .Right},
+		{id = NOTE, title = "Notes", width = 180, editable = true},
+		{id = FLAG, title = "Flag", width = 100},
 	}
 	ok = controls.ui_init(&s.ui, .Light)
 	if !ok { os.exit(1) }
