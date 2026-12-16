@@ -42,6 +42,7 @@ Rebuild_Entry :: struct {
 	fullscreen_requested: bool,       // request_fullscreen asked to change fullscreen state
 	fullscreen_target:    bool,
 	fullscreen_display:   Display_Id, // optional target display (#297); 0 = current display
+	tasks:                bool,       // task pool has completed work to drain on the host thread (#160)
 }
 
 @(private)
@@ -49,6 +50,7 @@ Wake_Kind :: enum {
 	Rebuild,
 	Close,
 	Fullscreen,
+	Tasks,
 }
 
 @(private)
@@ -58,6 +60,7 @@ Wake_Request :: struct {
 	fullscreen_requested: bool,
 	fullscreen_target:    bool,
 	fullscreen_display:   Display_Id,
+	tasks:                bool,
 }
 
 @(private)
@@ -175,6 +178,14 @@ request_fullscreen_on_display :: proc(handle: Rebuild_Handle, fullscreen: bool, 
 	return rebuild_post(handle, .Fullscreen, fullscreen, fullscreen ? display : 0)
 }
 
+// rebuild_post_tasks wakes the live host window to drain completed background
+// tasks on the host thread (#160). Shares the single coalesced wake event with
+// request_rebuild, request_close, and request_fullscreen.
+@(private = "package")
+rebuild_post_tasks :: proc(handle: Rebuild_Handle) -> Rebuild_Result {
+	return rebuild_post(handle, .Tasks, false)
+}
+
 @(private)
 rebuild_post :: proc(handle: Rebuild_Handle, kind: Wake_Kind, fullscreen: bool, fullscreen_display: Display_Id = 0) -> Rebuild_Result {
 	if handle.id == 0 || handle.event_type == 0 {
@@ -203,6 +214,7 @@ rebuild_post :: proc(handle: Rebuild_Handle, kind: Wake_Kind, fullscreen: bool, 
 	prev_fs_req := live.fullscreen_requested
 	prev_fs_target := live.fullscreen_target
 	prev_fs_display := live.fullscreen_display
+	prev_tasks := live.tasks
 	switch kind {
 	case .Rebuild:
 		live.rebuild = true
@@ -212,6 +224,8 @@ rebuild_post :: proc(handle: Rebuild_Handle, kind: Wake_Kind, fullscreen: bool, 
 		live.fullscreen_requested = true
 		live.fullscreen_target = fullscreen
 		live.fullscreen_display = fullscreen_display
+	case .Tasks:
+		live.tasks = true
 	}
 	if live.pending {
 		// Covered by the wake already queued: still Posted,
@@ -238,6 +252,7 @@ rebuild_post :: proc(handle: Rebuild_Handle, kind: Wake_Kind, fullscreen: bool, 
 		live.fullscreen_requested = prev_fs_req
 		live.fullscreen_target = prev_fs_target
 		live.fullscreen_display = prev_fs_display
+		live.tasks = prev_tasks
 	}
 	sync.mutex_unlock(&rebuild_registry_mutex)
 	return posted ? .Posted : .Closed
@@ -257,11 +272,13 @@ rebuild_consume_wake :: proc(handle: Rebuild_Handle) -> (wake: Wake_Request) {
 				fullscreen_requested = entry.fullscreen_requested,
 				fullscreen_target    = entry.fullscreen_target,
 				fullscreen_display   = entry.fullscreen_display,
+				tasks                = entry.tasks,
 			}
 			entry.pending = false
 			entry.rebuild = false
 			entry.fullscreen_requested = false
 			entry.fullscreen_display = 0
+			entry.tasks = false
 		}
 	}
 	sync.mutex_unlock(&rebuild_registry_mutex)
@@ -275,8 +292,8 @@ rebuild_consume_pending :: proc(handle: Rebuild_Handle) -> (close: bool) {
 	return rebuild_consume_wake(handle).close
 }
 
-// rebuild_has_pending_rebuild reports whether request_rebuild has queued a
-// rebuild that has not yet been consumed.
+// rebuild_has_pending_rebuild reports whether request_rebuild or completed
+// background tasks have queued a wake that has not yet been consumed.
 @(private = "package")
 rebuild_has_pending_rebuild :: proc(handle: Rebuild_Handle) -> bool {
 	if handle.event_type == 0 {
@@ -286,7 +303,7 @@ rebuild_has_pending_rebuild :: proc(handle: Rebuild_Handle) -> bool {
 	has := false
 	for entry in rebuild_live[:rebuild_live_count] {
 		if entry.id == handle.id {
-			has = entry.rebuild
+			has = entry.rebuild || entry.tasks
 			break
 		}
 	}
@@ -294,20 +311,21 @@ rebuild_has_pending_rebuild :: proc(handle: Rebuild_Handle) -> bool {
 	return has
 }
 
-// rebuild_consume_rebuild_only consumes a pending request_rebuild wake while
-// preserving any pending close or fullscreen request for the main event loop.
+// rebuild_consume_rebuild_only consumes a pending request_rebuild / tasks wake
+// while preserving any pending close or fullscreen request for the main event loop.
 @(private = "package")
-rebuild_consume_rebuild_only :: proc(handle: Rebuild_Handle) -> bool {
+rebuild_consume_rebuild_only :: proc(handle: Rebuild_Handle) -> (rebuild: bool, tasks: bool) {
 	if handle.event_type == 0 {
-		return false
+		return false, false
 	}
 	sync.mutex_lock(&rebuild_registry_mutex)
-	consumed := false
 	for &entry in rebuild_live[:rebuild_live_count] {
 		if entry.id == handle.id {
-			if entry.rebuild {
-				consumed = true
+			if entry.rebuild || entry.tasks {
+				rebuild = entry.rebuild
+				tasks = entry.tasks
 				entry.rebuild = false
+				entry.tasks = false
 				if !entry.close && !entry.fullscreen_requested {
 					entry.pending = false
 				}
@@ -316,5 +334,5 @@ rebuild_consume_rebuild_only :: proc(handle: Rebuild_Handle) -> bool {
 		}
 	}
 	sync.mutex_unlock(&rebuild_registry_mutex)
-	return consumed
+	return rebuild, tasks
 }

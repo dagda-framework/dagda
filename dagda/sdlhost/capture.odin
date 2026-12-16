@@ -132,7 +132,8 @@ host_headless :: proc(h: ^Host, opts: Run_Options) -> int {
 			if wake.close {
 				break
 			}
-			if wake.rebuild && !host_rebuild_frame(h) {
+			tasks_rebuilt := wake.tasks ? host_tasks_pump(h) : false
+			if (wake.rebuild || tasks_rebuilt) && !host_rebuild_frame(h) {
 				return 1
 			}
 			continue

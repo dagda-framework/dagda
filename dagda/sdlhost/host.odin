@@ -1267,6 +1267,7 @@ Host :: struct {
 	native_menu:         Native_Menu_State, // the macOS system menu bar (#352, native_menu.odin)
 	line_extents:        [dynamic]dagda.Line_Extent, // backs frame.line_extents (#335)
 	damage:        Damage_State,      // dirty-region tile tracking and partial repaint (#363)
+	tasks:         Host_Tasks,        // shared background task pool (#160)
 	lcd_request: Text_AA,
 	lcd_display: sdl.DisplayID, // output for which an explicit stripe order was supplied
 }
@@ -4573,6 +4574,7 @@ host_init_window_resources :: proc(h: ^Host, control_stdin: bool, reduced_motion
 // allocations (#179, #161, #170, #178) cannot drift between modes.
 @(private = "package")
 host_destroy_window_resources :: proc(h: ^Host) {
+	host_tasks_destroy(h)
 	native_menu_destroy(h)
 	host_report_composition(h, {})
 	host_destroy_notifications(h)
@@ -5102,8 +5104,9 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 						running = false
 						break
 					}
-					need_rebuild := wake.rebuild
-					if need_rebuild {
+					tasks_rebuilt := wake.tasks ? host_tasks_pump(&h) : false
+					need_rebuild := wake.rebuild || tasks_rebuilt
+					if wake.rebuild {
 						host_updates_pump(&h)
 					}
 					if wake.fullscreen_requested {
