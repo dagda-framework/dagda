@@ -1322,6 +1322,20 @@ damage_hash_element :: proc(
 				} else {
 					dh_bool(&hv, false)
 				}
+				if cr, has_cr := fs.corner_radius.?; has_cr {
+					dh_bool(&hv, true)
+					dh_f32(&hv, cr)
+				} else {
+					dh_bool(&hv, false)
+				}
+				if bx, has_bx := fs.box.?; has_bx {
+					dh_bool(&hv, true)
+					dh_int(&hv, int(bx))
+				} else {
+					dh_bool(&hv, false)
+				}
+			} else {
+				dh_bool(&hv, false)
 			}
 			if len(el.text) == 0 {
 				for ph in h.app.text_placeholders {
@@ -1498,7 +1512,10 @@ damage_hash_overlays :: proc(h: ^Host, output_clip: sdl.Rect, scale_x, scale_y: 
 				dh_u64(&hv, u64(item.info.id))
 				dh_string(&hv, item.text)
 				dh_bool(&hv, item.enabled)
-				if chk, ok := dagda.menu_check_of(h.frame, item.info.id); ok {
+				// Hash what the painter reads (h.app.menu_checks via
+				// menu_item_checked); h.frame carries no menu checks, so a
+				// check toggled while the menu stays open went unseen.
+				if chk, ok := menu_item_checked(h, item.info.id); ok {
 					dh_bool(&hv, true)
 					dh_bool(&hv, chk)
 				} else {

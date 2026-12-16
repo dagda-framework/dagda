@@ -2113,11 +2113,15 @@ styled_text_layout_draw :: proc(
 	spell_words: []dagda.Spell_Range = nil, // misspelled words to underline (#158)
 	spell_typing := -1,                     // start of the word being typed, not underlined
 	draw_selection := false,                // paint selection highlight without focus/caret (read-only selectable labels, #341)
+	rclip: Rounded_Clip = {},               // optional rounded inner clip (#397)
+	base_clip: sdl.Rect = {},               // active rectangular clip rect when rclip.active
 ) {
 	r := h.renderer
 	vis := text_edit_visible_rect(h.frame, bounds, layout.zoomed)
 	draw_origin_x := layout.text_x - sx
 	draw_origin_y := layout.first_line_y - sy
+	round_clips: [dynamic]sdl.Rect
+	defer delete(round_clips)
 
 	// Highlights (#291), resolved once per paint: nothing to do (and no
 	// allocation) when no span sets a background.
@@ -2145,11 +2149,31 @@ styled_text_layout_draw :: proc(
 			styled_line_highlight_rects(layout, &h.font, line, highlights[:], &hl_rects)
 			for hr in hl_rects {
 				rect := scale_frect(sdl.FRect{x = draw_origin_x + hr.x, y = draw_origin_y + hr.y, w = hr.width, h = hr.height}, scale_x, scale_y)
-				fill_rect_with_alpha(r, &rect, {hr.color.r, hr.color.g, hr.color.b, hr.color.a})
+				if rclip.active {
+					field_fill_rect_clipped(r, rect, {hr.color.r, hr.color.g, hr.color.b, hr.color.a}, rclip)
+				} else {
+					fill_rect_with_alpha(r, &rect, {hr.color.r, hr.color.g, hr.color.b, hr.color.a})
+				}
 			}
 		}
+		line_split := false
+		if rclip.active {
+			line_y0 := i32(math.floor((line_y - line.max_px * 0.5 - 3) * scale_y))
+			line_y1 := i32(math.ceil((line_y + line.max_px * 1.5 + 3) * scale_y))
+			line_split = field_rounded_clip_regions(rclip, base_clip, line_y0, line_y1, &round_clips)
+		}
 		if len(layout.links) > 0 {
-			inline_links_draw_backgrounds(layout, h, line, draw_origin_x, draw_origin_y, scale_x, scale_y)
+			if line_split {
+				for clip in round_clips {
+					cl := clip
+					_ = sdl.SetRenderClipRect(r, &cl)
+					inline_links_draw_backgrounds(layout, h, line, draw_origin_x, draw_origin_y, scale_x, scale_y)
+				}
+				restore := base_clip
+				_ = sdl.SetRenderClipRect(r, &restore)
+			} else {
+				inline_links_draw_backgrounds(layout, h, line, draw_origin_x, draw_origin_y, scale_x, scale_y)
+			}
 		}
 
 		// 1. Selection highlight (focused editable field or read-only selectable label, not composing).
@@ -2157,7 +2181,9 @@ styled_text_layout_draw :: proc(
 		   layout.sel_end > line.byte_start && layout.sel_start <= line.byte_end {
 			hl_s := clamp(layout.sel_start, line.byte_start, line.byte_end)
 			hl_e := clamp(layout.sel_end, line.byte_start, line.byte_end)
-			set_edit_color(r, palette.selection)
+			if !rclip.active {
+				set_edit_color(r, palette.selection)
+			}
 			// One rectangle per visual span of each run the selection covers
 			// (bidirectional text splits a logical range).
 			spans := make([dynamic]Shaped_Span, 0, 4, context.temp_allocator)
@@ -2187,7 +2213,11 @@ styled_text_layout_draw :: proc(
 							y1 := math.round(sel_rect.y + sel_rect.h)
 							sel_rect = {x = x0, y = y0, w = max(x1 - x0, 0), h = max(y1 - y0, 0)}
 						}
-						fill_rect_snapped(r, sel_rect)
+						if rclip.active {
+							field_fill_rect_clipped(r, sel_rect, palette.selection, rclip)
+						} else {
+							fill_rect_snapped(r, sel_rect)
+						}
 					}
 				}
 			}
@@ -2202,74 +2232,97 @@ styled_text_layout_draw :: proc(
 					y1 := math.round(nl_rect.y + nl_rect.h)
 					nl_rect = {x = x0, y = y0, w = max(x1 - x0, 0), h = max(y1 - y0, 0)}
 				}
-				fill_rect_snapped(r, nl_rect)
+				if rclip.active {
+					field_fill_rect_clipped(r, nl_rect, palette.selection, rclip)
+				} else {
+					fill_rect_snapped(r, nl_rect)
+				}
 			}
 		}
 
 		// 2. Runs aligned on the line's shared baseline.
 		baseline := line_y + line.ascender
 		line_x := draw_origin_x + line.origin_x
-		for run in layout.runs[line.run_start:line.run_end] {
-			run_x := line_x + run.x
-			if run.is_preedit {
-				// Transient IME preedit decoration: strictly separate from document styles.
-				pre_bg := scale_frect(sdl.FRect{x = run_x - 2, y = line_y - 3, w = max(run.width + 4, 6), h = caret_h}, scale_x, scale_y)
-				set_edit_color(r, palette.preedit_background)
-				fill_rect_snapped(r, pre_bg)
-
-				ime_ul := scale_frect(sdl.FRect{x = run_x, y = line_y + line.max_px + 2, w = max(run.width, 6), h = 2}, scale_x, scale_y)
-				set_edit_color(r, palette.preedit_underline)
-				fill_rect_snapped(r, ime_ul)
-
-				if len(layout.preedit) > 0 {
-					pre_col := run.preedit_use_color ? run.color : palette.preedit_text
-					if sl := styled_run_line(&h.font, line, run); sl != nil {
-						_ = shaped_draw(&h.font, r, sl, run_x, baseline, pre_col, scale_x, scale_y)
+		pass_count := line_split ? len(round_clips) : 1
+		for pass in 0 ..< pass_count {
+			if line_split {
+				cl := round_clips[pass]
+				_ = sdl.SetRenderClipRect(r, &cl)
+			}
+			for run in layout.runs[line.run_start:line.run_end] {
+				run_x := line_x + run.x
+				if run.is_preedit {
+					// Transient IME preedit decoration: strictly separate from document styles.
+					pre_bg := scale_frect(sdl.FRect{x = run_x - 2, y = line_y - 3, w = max(run.width + 4, 6), h = caret_h}, scale_x, scale_y)
+					if rclip.active && !line_split {
+						field_fill_rect_clipped(r, pre_bg, palette.preedit_background, rclip)
 					} else {
-						_ = font_draw_text_baseline_face(&h.font, r, layout.preedit, run_x, baseline, run.px, run.style, pre_col, scale_x, scale_y)
+						set_edit_color(r, palette.preedit_background)
+						fill_rect_snapped(r, pre_bg)
 					}
-					if run.underline && run.width > 0 {
+
+					ime_ul := scale_frect(sdl.FRect{x = run_x, y = line_y + line.max_px + 2, w = max(run.width, 6), h = 2}, scale_x, scale_y)
+					if rclip.active && !line_split {
+						field_fill_rect_clipped(r, ime_ul, palette.preedit_underline, rclip)
+					} else {
+						set_edit_color(r, palette.preedit_underline)
+						fill_rect_snapped(r, ime_ul)
+					}
+
+					if len(layout.preedit) > 0 {
+						pre_col := run.preedit_use_color ? run.color : palette.preedit_text
+						if sl := styled_run_line(&h.font, line, run); sl != nil {
+							_ = shaped_draw(&h.font, r, sl, run_x, baseline, pre_col, scale_x, scale_y)
+						} else {
+							_ = font_draw_text_baseline_face(&h.font, r, layout.preedit, run_x, baseline, run.px, run.style, pre_col, scale_x, scale_y)
+						}
+						if run.underline && run.width > 0 {
+							ul_y := math.floor(baseline) + max(math.round(run.px * 0.12), 2)
+							ul_h := max(math.round(run.px * 0.06), 1)
+							ul_rect := scale_frect(sdl.FRect{x = run_x, y = ul_y, w = run.width, h = ul_h}, scale_x, scale_y)
+							sdl.SetRenderDrawColor(r, pre_col.r, pre_col.g, pre_col.b, pre_col.a)
+							fill_rect_snapped(r, ul_rect)
+						}
+						if run.strikethrough && run.width > 0 {
+							styled_draw_strikethrough(r, run_x, baseline, run.width, run.px, run.ascender, pre_col, scale_x, scale_y)
+						}
+					}
+				} else {
+					if run.is_image {
+						inline_image_draw_run(h, layout.element_id, run, run_x, baseline, scale_x, scale_y, frame_canvas_scale(h.frame, layout.zoomed))
+					} else {
+						seg := layout.committed[run.byte_start:run.byte_end]
+						if seg == "\t" {
+							// A tab stop gap paints no glyph (its underline
+							// below still spans the advance).
+						} else if sl := styled_run_line(&h.font, line, run); sl != nil {
+							editing_draw_shaped_run(&h.font, r, sl, run_x, baseline, run.color, palette, layout.sel_start - run.byte_start, layout.sel_end - run.byte_start, scale_x, scale_y)
+						} else if len(seg) > 0 {
+							editing_draw_run(&h.font, r, seg, run_x, baseline, run.px, run.style, run.color, palette, layout.sel_start - run.byte_start, layout.sel_end - run.byte_start, scale_x, scale_y)
+						}
+					}
+					if !run.is_image && run.underline && run.width > 0 {
 						ul_y := math.floor(baseline) + max(math.round(run.px * 0.12), 2)
 						ul_h := max(math.round(run.px * 0.06), 1)
 						ul_rect := scale_frect(sdl.FRect{x = run_x, y = ul_y, w = run.width, h = ul_h}, scale_x, scale_y)
-						sdl.SetRenderDrawColor(r, pre_col.r, pre_col.g, pre_col.b, pre_col.a)
+						sdl.SetRenderDrawColor(r, run.color.r, run.color.g, run.color.b, run.color.a)
 						fill_rect_snapped(r, ul_rect)
 					}
-					if run.strikethrough && run.width > 0 {
-						styled_draw_strikethrough(r, run_x, baseline, run.width, run.px, run.ascender, pre_col, scale_x, scale_y)
+					if !run.is_image && run.strikethrough && run.width > 0 {
+						styled_draw_strikethrough_run(layout, h, line, run, run_x, baseline, palette, focused || draw_selection, scale_x, scale_y)
 					}
-				}
-			} else {
-				if run.is_image {
-					inline_image_draw_run(h, layout.element_id, run, run_x, baseline, scale_x, scale_y, frame_canvas_scale(h.frame, layout.zoomed))
-				} else {
-					seg := layout.committed[run.byte_start:run.byte_end]
-					if seg == "\t" {
-						// A tab stop gap paints no glyph (its underline
-						// below still spans the advance).
-					} else if sl := styled_run_line(&h.font, line, run); sl != nil {
-						editing_draw_shaped_run(&h.font, r, sl, run_x, baseline, run.color, palette, layout.sel_start - run.byte_start, layout.sel_end - run.byte_start, scale_x, scale_y)
-					} else if len(seg) > 0 {
-						editing_draw_run(&h.font, r, seg, run_x, baseline, run.px, run.style, run.color, palette, layout.sel_start - run.byte_start, layout.sel_end - run.byte_start, scale_x, scale_y)
+					if !layout.composing && !run.is_image {
+						styled_draw_spelling(layout, h, line, run, run_x, baseline, spell_words, spell_typing, scale_x, scale_y)
 					}
-				}
-				if !run.is_image && run.underline && run.width > 0 {
-					ul_y := math.floor(baseline) + max(math.round(run.px * 0.12), 2)
-					ul_h := max(math.round(run.px * 0.06), 1)
-					ul_rect := scale_frect(sdl.FRect{x = run_x, y = ul_y, w = run.width, h = ul_h}, scale_x, scale_y)
-					sdl.SetRenderDrawColor(r, run.color.r, run.color.g, run.color.b, run.color.a)
-					fill_rect_snapped(r, ul_rect)
-				}
-				if !run.is_image && run.strikethrough && run.width > 0 {
-					styled_draw_strikethrough_run(layout, h, line, run, run_x, baseline, palette, focused || draw_selection, scale_x, scale_y)
-				}
-				if !layout.composing && !run.is_image {
-					styled_draw_spelling(layout, h, line, run, run_x, baseline, spell_words, spell_typing, scale_x, scale_y)
 				}
 			}
+			if len(layout.links) > 0 {
+				inline_links_draw_focus_ring(layout, h, line, draw_origin_x, draw_origin_y, scale_x, scale_y)
+			}
 		}
-		if len(layout.links) > 0 {
-			inline_links_draw_focus_ring(layout, h, line, draw_origin_x, draw_origin_y, scale_x, scale_y)
+		if line_split {
+			restore := base_clip
+			_ = sdl.SetRenderClipRect(r, &restore)
 		}
 	}
 
@@ -2277,8 +2330,7 @@ styled_text_layout_draw :: proc(
 	if focused && !h.caret_blink.hidden {
 		cx, cy, cpx, _, _ := styled_layout_caret(layout, &h.font, h.text_edit.session.caret)
 		caret_rect := scale_frect(sdl.FRect{x = draw_origin_x + cx, y = draw_origin_y + cy - 3, w = TEXT_EDIT_CARET_WIDTH, h = cpx + 6}, scale_x, scale_y)
-		set_edit_color(r, palette.caret)
-		fill_rect_snapped(r, caret_rect)
+		field_fill_rect_clipped(r, caret_rect, palette.caret, rclip)
 	}
 }
 

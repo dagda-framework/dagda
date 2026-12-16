@@ -67,3 +67,66 @@ test_field_style_frame_lookup :: proc(t: ^testing.T) {
 	_, ok3 := field_font_size_of(frame, 99)
 	testing.expect(t, !ok3)
 }
+
+@(test)
+test_field_style_corner_radius_and_box :: proc(t: ^testing.T) {
+	// Valid corner radii (>= 0, finite).
+	for good in ([?]f32{0, 4, 12.5}) {
+		fs := Field_Style{id = 1, corner_radius = good}
+		r, ok := field_style_corner_radius(fs)
+		testing.expect(t, ok && r == good)
+		testing.expect(t, field_style_is_set(fs))
+	}
+
+	// Invalid corner radii are dropped as omitted.
+	for bad in ([?]Maybe(f32){nil, -0.5, -10, math.nan_f32(), math.inf_f32(1), math.inf_f32(-1)}) {
+		fs := Field_Style{id = 1, corner_radius = bad}
+		_, valid := field_style_corner_radius(fs)
+		testing.expect(t, !valid)
+		testing.expect(t, !field_style_is_set(fs))
+		san := field_style_sanitize(fs)
+		testing.expect(t, san.corner_radius == nil)
+	}
+
+	// Box mode alone marks style as set.
+	testing.expect(t, field_style_is_set({id = 1, box = .None}))
+	testing.expect(t, field_style_is_set({id = 1, box = .Box}))
+	testing.expect(t, !field_style_is_set({id = 1}))
+
+	// Sanitizing drops an invalid radius while keeping a valid box mode.
+	mixed := field_style_sanitize({id = 1, font_size = -5, corner_radius = math.nan_f32(), box = .None})
+	testing.expect(t, mixed.font_size == nil && mixed.corner_radius == nil && mixed.box == .None)
+	testing.expect(t, field_style_is_set(mixed))
+
+	// Frame lookups for corner_radius and box.
+	els := [?]Element{
+		{info = {id = 1, role = "a"}, kind = .Label, text = "rounded"},
+		{info = {id = 2, role = "b"}, kind = .Label, text = "borderless"},
+		{info = {id = 3, role = "c"}, kind = .Label, text = "plain"},
+	}
+	frame, ok := resolve({elements = els[:]}, {400, 200})
+	testing.expect(t, ok)
+	defer frame_destroy(&frame)
+
+	_, has_r0 := field_corner_radius_of(frame, 1)
+	testing.expect(t, !has_r0)
+	testing.expect_value(t, field_box_of(frame, 1), Field_Box.Box)
+
+	styles := [?]Field_Style{
+		{id = 1, corner_radius = 10},
+		{id = 2, box = .None},
+	}
+	frame.field_styles = styles[:]
+
+	r1, ok1 := field_corner_radius_of(frame, 1)
+	testing.expect(t, ok1 && r1 == 10)
+	testing.expect_value(t, field_box_of(frame, 1), Field_Box.Box)
+
+	_, ok2 := field_corner_radius_of(frame, 2)
+	testing.expect(t, !ok2)
+	testing.expect_value(t, field_box_of(frame, 2), Field_Box.None)
+
+	_, ok3 := field_corner_radius_of(frame, 3)
+	testing.expect(t, !ok3)
+	testing.expect_value(t, field_box_of(frame, 3), Field_Box.Box)
+}
