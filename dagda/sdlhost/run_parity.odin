@@ -224,7 +224,7 @@ multi_script_driver_line :: proc(ctx: rawptr, has_window: bool, window_id: u64, 
 	}
 	if slot := s.routed_slot; slot != nil && !slot.closing {
 		slot.host.has_focus_restore = false
-		if !host_sync_text_selection(&slot.host) {
+		if !host_sync_text_selection(&slot.host) || !host_sync_hover_target(&slot.host) {
 			return reply, true
 		}
 	}

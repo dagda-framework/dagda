@@ -401,6 +401,17 @@ jobs:
           SDL_VIDEODRIVER=dummy python3 examples/variable-virtual-list/tests/e2e_variable_virtual_list.py
           SDL_VIDEODRIVER=offscreen python3 examples/variable-virtual-list/tests/e2e_variable_virtual_list.py
 
+      - name: Run the hover-actions reveal-on-hover acceptance test (#400)
+        env:
+          SDL_AUDIODRIVER: dummy
+          NO_AT_BRIDGE: "1"
+        run: |
+          ./scripts/odin.sh check examples/hover-actions -collection:dagda=. -target:darwin_arm64
+          ./scripts/odin.sh check examples/hover-actions -collection:dagda=. -target:windows_amd64
+          SDL_VIDEODRIVER=dummy python3 examples/hover-actions/tests/e2e_hover_actions.py
+          SDL_VIDEODRIVER=dummy DAGDA_DAMAGE_CHECK=1 python3 examples/hover-actions/tests/e2e_hover_actions.py
+          SDL_VIDEODRIVER=offscreen python3 examples/hover-actions/tests/e2e_hover_actions.py
+
       - name: Run appearance and beside-live-window export acceptance tests (#170, #288)
         env:
           SDL_AUDIODRIVER: dummy

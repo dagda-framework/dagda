@@ -11,6 +11,7 @@ usage :: proc() {
 	fmt.eprintln("usage: dagda-client [--token-file <path>] <socket-path> windows")
 	fmt.eprintln("       dagda-client [--token-file <path>] <socket-path> tray")
 	fmt.eprintln("       dagda-client [--token-file <path>] <socket-path> [--window <id>] inspect [role]")
+	fmt.eprintln("       dagda-client [--token-file <path>] <socket-path> [--window <id>] hover [id | clear | <x> <y>]")
 	fmt.eprintln("       dagda-client [--token-file <path>] <socket-path> invoke  <id> <action>")
 	fmt.eprintln("       dagda-client [--token-file <path>] <socket-path> hit-test <x> <y>  (logical window coordinates, as in inspect bounds)")
 	fmt.eprintln("       dagda-client [--token-file <path>] <socket-path> tree")
@@ -269,6 +270,31 @@ run_client :: proc() -> int {
 			return 2
 		}
 		fmt.sbprintf(&b, "{{\"op\":\"hit-test\",\"x\":%g,\"y\":%g}}", x, y)
+	case "hover":
+		if len(args) == 2 {
+			strings.write_string(&b, "{\"op\":\"hover\"}")
+		} else if len(args) == 3 {
+			if args[2] == "clear" || args[2] == "leave" {
+				strings.write_string(&b, "{\"op\":\"hover-set\",\"clear\":true}")
+			} else if id, ok_id := strconv.parse_u64(args[2]); ok_id {
+				fmt.sbprintf(&b, "{{\"op\":\"hover-set\",\"id\":%d}}", id)
+			} else {
+				usage()
+				return 2
+			}
+		} else if len(args) == 4 {
+			x, ok_x := strconv.parse_f64(args[2])
+			y, ok_y := strconv.parse_f64(args[3])
+			max_coord := f64(transmute(f32)u32(0x7F7FFFFF))
+			if !ok_x || !ok_y || x != x || y != y || x > max_coord || x < -max_coord || y > max_coord || y < -max_coord {
+				usage()
+				return 2
+			}
+			fmt.sbprintf(&b, "{{\"op\":\"hover-set\",\"x\":%g,\"y\":%g}}", x, y)
+		} else {
+			usage()
+			return 2
+		}
 	case "clock":
 		if len(args) < 3 || len(args) > 4 {
 			usage()

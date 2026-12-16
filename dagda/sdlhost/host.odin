@@ -1000,6 +1000,20 @@ App :: struct {
 	// Set true (or set DAGDA_FULL_REPAINT=1 in the environment) to always
 	// repaint the entire window directly.
 	disable_dirty_regions: bool,
+	// Optional borrowed list of element IDs opted into hover target tracking
+	// (#400, docs/hover.md). When non-empty, only listed IDs enter Hover_Change
+	// (so non-target children such as labels or revealed toolbar buttons drawn
+	// over a hovered row keep the row hovered without flicker or rebuilds).
+	// When empty and on_hover_change is set, all non-decoration elements in the
+	// active layer participate. Refresh entries only from the host-thread
+	// builder; Object_Id 0 is valid.
+	hover_targets: []dagda.Object_Id,
+	// Optional host-thread observer invoked only when the hovered target stack
+	// changes (pointer motion, pen hover, window leave, scroll under a still
+	// pointer, rebuild removing/moving a target, overlay open/close, or driver
+	// hover). Return true to request one frame rebuild. Leaving nil incurs zero
+	// per-frame work and no extra rebuilds (#400).
+	on_hover_change: Hover_Change_Handler,
 }
 
 Run_Options :: struct {
@@ -1602,7 +1616,7 @@ host_rebuild_cb :: proc(ctx: rawptr) -> bool {
 		host_tray_sync(h)
 		return true
 	}
-	return host_rebuild_frame(h) && host_sync_text_selection(h)
+	return host_rebuild_frame(h) && host_sync_text_selection(h) && host_sync_hover_target(h)
 }
 
 // canvas_clip_rect returns the exact integer pixel clip rectangle whose pixel
@@ -2759,6 +2773,14 @@ poll_control_stdin_lines :: proc(
 					_ = os.flush(os.stdout)
 				}
 			}
+		} else if line == "leave" {
+			if push_sdl_mouse_leave(h.window) {
+				fmt.println("CONTROL_OK leave")
+				_ = os.flush(os.stdout)
+			} else {
+				fmt.println("CONTROL_ERR leave failed")
+				_ = os.flush(os.stdout)
+			}
 		} else if strings.has_prefix(line, "down ") {
 			rest := line[len("down "):]
 			sp := strings.index_byte(rest, ' ')
@@ -3841,20 +3863,34 @@ host_dispatch_mouse_event :: proc(h: ^Host, ev: ^sdl.Event) -> bool {
 	defer host_report_composition(h, host_active_composition(h))
 	#partial switch ev.type {
 	case .MOUSE_MOTION:
-		h.hover.point = {ev.motion.x, ev.motion.y}
-		h.hover.has_point, h.hover.outside = true, false
-		h.hover.pending = ev.motion.state == {} && !h.pointer.active && !h.text_edit.dragging && !h.label_sel.dragging
-		h.hover.refresh_cursor = true
+		if ev.motion.which == sdl.TOUCH_MOUSEID {
+			hover_note_touch(h)
+		} else {
+			h.hover.point = {ev.motion.x, ev.motion.y}
+			h.hover.has_point, h.hover.outside = true, false
+			h.hover.pending = ev.motion.state == {} && !h.pointer.active && !h.text_edit.dragging && !h.label_sel.dragging
+			h.hover.refresh_cursor = true
+			h.hover.target.dirty = true
+		}
 	case .MOUSE_BUTTON_DOWN, .MOUSE_BUTTON_UP:
 		h.hover.point = {ev.button.x, ev.button.y}
 		h.hover.pending = false
-		h.hover.has_point = true
-		if ev.type == .MOUSE_BUTTON_DOWN {
-			h.hover.outside = false
-			keytips_note_non_alt_activity(h)
-			_ = keytips_leave(h)
+		if ev.button.which == sdl.TOUCH_MOUSEID {
+			hover_note_touch(h)
+			if ev.type == .MOUSE_BUTTON_DOWN {
+				keytips_note_non_alt_activity(h)
+				_ = keytips_leave(h)
+			}
+		} else {
+			h.hover.has_point = true
+			if ev.type == .MOUSE_BUTTON_DOWN {
+				h.hover.outside = false
+				keytips_note_non_alt_activity(h)
+				_ = keytips_leave(h)
+			}
+			h.hover.refresh_cursor = true
+			h.hover.target.dirty = true
 		}
-		h.hover.refresh_cursor = true
 	}
 	// An open palette (#246) takes the pointer; the release of a press it took
 	// is swallowed after it closes.
@@ -3939,14 +3975,10 @@ host_dispatch_mouse_event :: proc(h: ^Host, ev: ^sdl.Event) -> bool {
 			_ = sdl.GetMouseState(&h.hover.point.x, &h.hover.point.y)
 			h.hover.has_point, h.hover.outside = true, false
 			h.hover.refresh_cursor = true
+			h.hover.target.dirty = true
 		}
 	case .WINDOW_MOUSE_LEAVE:
-		h.hover.pending = false
-		h.hover.left = true
-		h.hover.outside = true
-		if inline_link_update_hover(h, {}, true) {
-			h.needs_redraw = true
-		}
+		hover_note_leave(h)
 	case .MOUSE_MOTION:
 		inline_link_note_motion(h, {ev.motion.x, ev.motion.y})
 		link_click_pending := h.inline_text.press.active && !h.inline_text.press.dragged
@@ -4643,6 +4675,15 @@ host_dispatch_window_event_body :: proc(
 		return host_handle_display_event(h, ev), false
 	case .WINDOW_MOUSE_ENTER, .WINDOW_MOUSE_LEAVE, .MOUSE_MOTION, .MOUSE_BUTTON_DOWN, .MOUSE_BUTTON_UP:
 		return host_dispatch_mouse_event(h, ev), false
+	case .PEN_MOTION:
+		hover_note_pen_motion(h, {ev.pmotion.x, ev.pmotion.y})
+		return true, false
+	case .PEN_PROXIMITY_OUT:
+		hover_note_leave(h)
+		return true, false
+	case .FINGER_DOWN, .FINGER_MOTION, .FINGER_UP, .FINGER_CANCELED:
+		hover_note_touch(h)
+		return true, false
 	case .MOUSE_WHEEL:
 		if h.popup.kind == .Dropdown {
 			return host_dispatch_mouse_event(h, ev), false
@@ -5096,7 +5137,13 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 			host_clear_control_cstrs(&h)
 		}
 
-		if running { hover_flush(&h) }
+		if running {
+			hover_flush(&h)
+			if !host_sync_hover_target(&h) {
+				exit_code = 1
+				running = false
+			}
+		}
 		if running && scroll_ensure_focused_visible(&h) {
 			if !host_rebuild_frame(&h) {
 				exit_code = 1
@@ -5220,6 +5267,10 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 			}
 		}
 		if running && !host_sync_text_selection(&h) {
+			exit_code = 1
+			running = false
+		}
+		if running && !host_sync_hover_target(&h) {
 			exit_code = 1
 			running = false
 		}
