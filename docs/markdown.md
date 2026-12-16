@@ -172,9 +172,9 @@ Block IDs are never derived from sibling positions or flat loop indices.
 2. `Flat_Block_Kind` (`.Heading`, `.Paragraph`, `.List_Item`, `.Code_Block`,
    `.Table`, `.Thematic_Break`, `.Block_Image`),
 3. **normalized content**:
-   - **Headings** use their lowercase ASCII/alphanumeric slug
-     (`markdown.heading_slug`), so changing heading level or punctuation/case
-     keeps the same slug ID;
+   - **Headings** use their slug (`markdown.heading_slug`): Unicode letters
+     and digits, lowercased, with other characters dropped, so changing
+     heading level, punctuation or case keeps the same ID;
    - **Paragraphs, list items, code blocks, tables, and images** use their
      whitespace-normalized text/content (`markdown.normalize_block_key`);
 4. **0-based `occurrence` counter** incremented only when another earlier block
@@ -194,6 +194,8 @@ Sub-parts derive deterministically from their owning block ID:
 - Decorative parts: `markdown.block_part_id(owner_id, part_tag, sub_index)`
 - Table cells and virtual rows: `markdown.table_cell_id(table_id, row, col)` and
   `markdown.table_row_id(table_id, row)`
+  (both derive from the whole table's ID, so editing any cell gives every
+  cell and row in that table new IDs)
 - Table grid lines (collision-free at any row/column count):
   `markdown.table_h_grid_id(table_id, row)` (`.Table_H_Grid`) and
   `markdown.table_v_grid_id(table_id, col)` (`.Table_V_Grid`)

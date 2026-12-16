@@ -197,15 +197,17 @@ test_hostile_patterns_linear_and_fast :: proc(t: ^testing.T) {
 			{"- a\\n", "- a\n"},
 		}
 		for p in linear_cases {
-			// Compare size S vs 2*S (taking median of 3 runs to suppress CI jitter).
-			s1 := make_pattern_bytes(p.unit, 16_000)
+			// Compare size S vs 4*S, best of 5 runs each. Linear growth is ~4x and
+			// quadratic ~16x, so a 9x limit separates them with room for loaded
+			// CI runners (a 2x step at 3.5x flaked under parallel load).
+			s1 := make_pattern_bytes(p.unit, 8_000)
 			defer delete(s1)
 			s2 := make_pattern_bytes(p.unit, 32_000)
 			defer delete(s2)
 
 			best1 := time.Duration(1 << 62)
 			best2 := time.Duration(1 << 62)
-			for _ in 0 ..< 3 {
+			for _ in 0 ..< 5 {
 				d1, _, _ := measure_parse_and_model(s1, theme)
 				d2, _, _ := measure_parse_and_model(s2, theme)
 				if d1 < best1 { best1 = d1 }
@@ -213,11 +215,9 @@ test_hostile_patterns_linear_and_fast :: proc(t: ^testing.T) {
 			}
 			ms1 := time.duration_milliseconds(best1)
 			ms2 := time.duration_milliseconds(best2)
-			// Linear doubling is ~2x; allow 3.5x (plus 3ms floor for fast sub-ms cases)
-			// so genuine O(n^2) (4x+ sustained) is caught while noisy CI runners never flake.
-			max_allowed := max(ms1 * 3.5, ms1 + 3.0)
+			max_allowed := max(ms1 * 9.0, ms1 + 5.0)
 			testing.expectf(t, ms2 <= max_allowed,
-				"non-linear growth on %q: 16KB=%.2fms, 32KB=%.2fms (limit %.2fms)",
+				"non-linear growth on %q: 8k reps=%.2fms, 32k reps=%.2fms (limit %.2fms)",
 				p.name, ms1, ms2, max_allowed)
 		}
 	}

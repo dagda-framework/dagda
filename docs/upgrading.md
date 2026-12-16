@@ -37,6 +37,10 @@ sdlhost.App :: struct {
   `sdlhost.set_frame_tables`, `sdlhost.current_label_selection`,
   `sdlhost.request_label_selection`, and `sdlhost.set_clipboard_text` are now
   exported from `package sdlhost`.
+- Behaviour change for every app with selectable labels: scrolling with the
+  wheel while dragging a label selection now extends the selection to the
+  label under the pointer. Before, the selection stayed where it was until the
+  pointer moved.
 - Apps that leave `App.on_label_copy == nil` and `App.label_selection_source`
   zero-initialized keep exact existing plain-text copy and label selection
   behavior and incur zero per-frame work.
