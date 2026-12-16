@@ -4,6 +4,45 @@ Changes between releases that can stop an existing app from compiling or
 change what it receives. Each section says what changed, how to fix your
 code and how to check the fix.
 
+## v0.20.0: code view, syntax highlighting and diff theme tokens (#409)
+
+### What changed
+
+Dagda now ships a pure-Odin incremental table-driven syntax highlighter and diff
+engine (`dagda/highlight`), a virtualised read-only code and diff view widget
+with a reusable block entry point (`dagda/codeview`), and syntax/diff colour
+tokens in light and dark schemes ([docs/code-view.md](code-view.md)). One field
+was appended at the end of `controls.Tokens`:
+
+```odin
+// before
+controls.Tokens :: struct { /* ..., */ high_contrast: bool, surfaces: Token_Surfaces }
+
+// after
+controls.Tokens :: struct { /* ..., */ high_contrast: bool, surfaces: Token_Surfaces, code: highlight.Theme }
+```
+
+- `controls.tokens(scheme, scale, high_contrast)` populates `t.code` with
+  `highlight.theme_light(high_contrast)` or `highlight.theme_dark(high_contrast)`.
+- Apps that do not use `dagda/highlight`, `dagda/codeview`, or `Tokens.code`
+  incur zero per-frame work and paint byte-identically to v0.19.0.
+
+### Fix
+
+Named-field `controls.Tokens{...}` literals and calls to `controls.tokens(...)`
+compile unchanged. Any positional `controls.Tokens` literal must name its
+fields or append a trailing `{}` (or `highlight.theme_light()` /
+`highlight.theme_dark()`).
+
+### Check
+
+```sh
+SDL_VIDEODRIVER=dummy ./scripts/odin.sh test dagda/highlight -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
+SDL_VIDEODRIVER=dummy ./scripts/odin.sh test dagda/codeview -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
+SDL_VIDEODRIVER=dummy ./scripts/odin.sh test dagda/controls -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
+SDL_VIDEODRIVER=dummy DAGDA_DAMAGE_CHECK=1 python3 examples/code-view/tests/e2e_code_view.py
+```
+
 ## v0.19.0: opt-in hovered-element callback and driver hover ops (#400)
 
 ### What changed
