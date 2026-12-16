@@ -427,6 +427,22 @@ find :: proc(frame: Frame, id: Object_Id) -> (Resolved_Element, bool) {
 	return {}, false
 }
 
+// element_hits reports whether window point p falls inside non-overlay element
+// el in frame, applying zoom clip, scroll clip, text-path extents, line
+// extents, and element rotation.
+element_hits :: proc(frame: Frame, el: Resolved_Element, p: Point) -> bool {
+	if el.zoomed && frame.has_zoom && !contains(frame.zoom_clip_window, p) {
+		return false
+	}
+	if el.has_clip && !contains(el.clip_window, p) {
+		return false
+	}
+	if tp, has_tp := text_path_of(frame, el.info.id); has_tp && tp.extent_window.width > 0 && tp.extent_window.height > 0 {
+		return contains(tp.extent_window, p)
+	}
+	return contains_rotated(line_extent_bounds(frame, el), p, rotation_of(frame, el.info.id))
+}
+
 // hit_test is the one hit-testing path for every frame. Visible window overlays
 // (such as host menu bars and open popups) are tested in reverse draw order
 // first, before canvas clipping is applied to underlying elements. For a canvas
@@ -455,20 +471,8 @@ hit_test :: proc(frame: Frame, p: Point) -> (Object_Id, bool) {
 	}
 	for i := len(frame.elements) - 1; i >= 0; i -= 1 {
 		el := frame.elements[i]
-		if !el.window_overlay && !is_decoration(el.kind) {
-			if el.zoomed && frame.has_zoom && !contains(frame.zoom_clip_window, p) {
-				continue
-			}
-			if el.has_clip && !contains(el.clip_window, p) {
-				continue
-			}
-			if tp, has_tp := text_path_of(frame, el.info.id); has_tp && tp.extent_window.width > 0 && tp.extent_window.height > 0 {
-				if contains(tp.extent_window, p) {
-					return el.info.id, true
-				}
-			} else if contains_rotated(line_extent_bounds(frame, el), p, rotation_of(frame, el.info.id)) {
-				return el.info.id, true
-			}
+		if !el.window_overlay && !is_decoration(el.kind) && element_hits(frame, el, p) {
+			return el.info.id, true
 		}
 	}
 	return 0, false

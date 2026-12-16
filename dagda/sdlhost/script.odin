@@ -540,7 +540,12 @@ script_calls_check_for_test :: proc(run: ^Script_Run, want: json.Array) -> bool 
 host_driver_line :: proc(h: ^Host, srv: ^driver.Server, line: string) -> (reply: string, failed: bool) {
 	prev_host := dispatch_host
 	dispatch_host = h
-	defer dispatch_host = prev_host
+	prev_driver_rebuild := driver_will_rebuild_on_applied
+	driver_will_rebuild_on_applied = true
+	defer {
+		driver_will_rebuild_on_applied = prev_driver_rebuild
+		dispatch_host = prev_host
+	}
 	driver_action := Action_Dispatch{handler = h.app.handle, user_data = h.app.user_data, origin = .Driver, host = h}
 	driver_handler: dagda.Action_Handler = h.app.handle != nil || h.app.on_dropdown != nil || h.app.on_color != nil || h.app.on_action != nil ? action_dispatch_trampoline : nil
 	applied: bool

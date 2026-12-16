@@ -102,6 +102,7 @@ Hover_State :: struct {
 	has_saved_cursor: bool,
 	cursors: [Pointer_Shape]^sdl.Cursor,
 	attempted: bit_set[Pointer_Shape], // unsupported backends can return nil
+	target: Hover_Target_State,        // opt-in hover target tracking (#400)
 }
 
 // Window menus own the whole painted bar, including gaps between titles.
@@ -300,11 +301,27 @@ hover_register_ops :: proc(srv: ^driver.Server, h: ^Host) -> driver.Host_Op_Erro
 	if srv == nil || h == nil {
 		return .Invalid
 	}
-	return driver.server_register_op(srv, {
+	if err := driver.server_register_op(srv, {
 		name   = "cursor",
 		access = .Read,
 		ctx    = h,
 		handle = host_driver_cursor_op,
+	}); err != .None {
+		return err
+	}
+	if err := driver.server_register_op(srv, {
+		name   = "hover",
+		access = .Read,
+		ctx    = h,
+		handle = host_driver_hover_op,
+	}); err != .None {
+		return err
+	}
+	return driver.server_register_op(srv, {
+		name   = "hover-set",
+		access = .Mutate,
+		ctx    = h,
+		handle = host_driver_hover_set_op,
 	})
 }
 

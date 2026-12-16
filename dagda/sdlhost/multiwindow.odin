@@ -66,6 +66,10 @@ Multi_App :: struct {
 	url_schemes:        []string,
 	on_open_url:        proc(user_data: rawptr, session: ^Window_Session, url: string),
 	on_second_instance: proc(user_data: rawptr, session: ^Window_Session, args: []string),
+	// Optional host-thread hover target observer across windows (#400, docs/hover.md).
+	// Called only when a window's hovered target stack changes; returning true
+	// rebuilds that window once. nil incurs zero per-frame work.
+	on_hover_change:    Multi_Hover_Change_Handler,
 }
 
 @(private = "package")
@@ -622,11 +626,16 @@ multi_rebuild_slot_cb :: proc(ctx: rawptr) -> bool {
 		callback_host = prev_cb
 		active_dispatch_window_id = prev_wid
 	}
-	if !host_rebuild_frame(&slot.host) {
+	if slot.host.hover.target.rebuilt_in_driver_op {
+		slot.host.hover.target.rebuilt_in_driver_op = false
+	} else if !host_rebuild_frame(&slot.host) {
 		return false
 	}
 	slot.host.has_focus_restore = false
 	if !host_sync_text_selection(&slot.host) {
+		return false
+	}
+	if !host_sync_hover_target(&slot.host) {
 		return false
 	}
 	slot.host.needs_redraw = true
@@ -757,6 +766,10 @@ multi_flush_hover :: proc(session: ^Window_Session) {
 		callback_host = h
 		active_dispatch_window_id = slot.id
 		_ = hover_flush(h)
+		if !slot.closing && !host_sync_hover_target(h) {
+			session.exit_code = 1
+			session.running = false
+		}
 		callback_host = prev_cb
 		active_dispatch_window_id = prev_wid
 	}
@@ -851,6 +864,10 @@ multi_tick_windows :: proc(session: ^Window_Session, ticks: u64, anim_dt_ms: f32
 		if session.running && !slot.closing && !h.clock.driven && anim_dt_ms > 0 {
 			_ = transition_advance(h, anim_dt_ms)
 		}
+		if session.running && !slot.closing && !host_sync_hover_target(h) {
+			session.exit_code = 1
+			session.running = false
+		}
 		if session.running && !slot.closing && h.needs_redraw {
 			_ = host_present(h)
 		}
@@ -912,6 +929,12 @@ sdl_event_window_id :: proc(ev: ^sdl.Event) -> sdl.WindowID {
 		return ev.button.windowID
 	case .MOUSE_WHEEL:
 		return ev.wheel.windowID
+	case .PEN_MOTION:
+		return ev.pmotion.windowID
+	case .PEN_PROXIMITY_IN, .PEN_PROXIMITY_OUT:
+		return ev.pproximity.windowID
+	case .FINGER_DOWN, .FINGER_UP, .FINGER_MOTION, .FINGER_CANCELED:
+		return ev.tfinger.windowID
 	case .PINCH_BEGIN, .PINCH_UPDATE, .PINCH_END:
 		return ev.pinch.windowID
 	case .DROP_BEGIN, .DROP_POSITION, .DROP_FILE, .DROP_TEXT, .DROP_COMPLETE:
@@ -1544,9 +1567,12 @@ run_multi :: proc(app: Multi_App, opts: Run_Options = {}) -> int {
 				prev_host := dispatch_host
 				prev_cb := callback_host
 				prev_wid := active_dispatch_window_id
+				prev_driver_rebuild := driver_will_rebuild_on_applied
+				driver_will_rebuild_on_applied = true
 				multi_dispatch_enter(&session)
 				applied, rebuild_failed := driver.server_poll_windows(&session.srv, &session, multi_window_resolve)
 				multi_dispatch_leave(&session)
+				driver_will_rebuild_on_applied = prev_driver_rebuild
 				dispatch_host = prev_host
 				callback_host = prev_cb
 				active_dispatch_window_id = prev_wid

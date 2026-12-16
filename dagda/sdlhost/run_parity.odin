@@ -207,9 +207,12 @@ multi_script_driver_line :: proc(ctx: rawptr, has_window: bool, window_id: u64, 
 	prev_dispatch := dispatch_host
 	prev_cb := callback_host
 	prev_wid := active_dispatch_window_id
+	prev_driver_rebuild := driver_will_rebuild_on_applied
+	driver_will_rebuild_on_applied = true
 	multi_dispatch_enter(s)
 	defer {
 		multi_dispatch_leave(s)
+		driver_will_rebuild_on_applied = prev_driver_rebuild
 		dispatch_host = prev_dispatch
 		callback_host = prev_cb
 		active_dispatch_window_id = prev_wid
@@ -224,7 +227,7 @@ multi_script_driver_line :: proc(ctx: rawptr, has_window: bool, window_id: u64, 
 	}
 	if slot := s.routed_slot; slot != nil && !slot.closing {
 		slot.host.has_focus_restore = false
-		if !host_sync_text_selection(&slot.host) {
+		if !host_sync_text_selection(&slot.host) || !host_sync_hover_target(&slot.host) {
 			return reply, true
 		}
 	}

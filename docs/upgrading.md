@@ -4,6 +4,65 @@ Changes between releases that can stop an existing app from compiling or
 change what it receives. Each section says what changed, how to fix your
 code and how to check the fix.
 
+## v0.19.0: opt-in hovered-element callback and driver hover ops (#400)
+
+### What changed
+
+Applications can now observe changes in the hovered element target(s) on the
+host thread and request a frame rebuild only when the target changes (for
+example to reveal per-row action toolbars in a message list; see
+[docs/hover.md](hover.md)). Two fields were appended at the end of
+`sdlhost.App` and one field was appended at the end of `sdlhost.Multi_App`:
+
+```odin
+// before
+sdlhost.App :: struct { /* ..., */ disable_dirty_regions: bool }
+sdlhost.Multi_App :: struct { /* ..., */ on_open_url: proc(...), on_second_instance: proc(...) }
+
+// after
+sdlhost.App :: struct {
+	/* ..., */ disable_dirty_regions: bool,
+	hover_targets:   []dagda.Object_Id,
+	on_hover_change: Hover_Change_Handler,
+}
+sdlhost.Multi_App :: struct {
+	/* ..., */ on_open_url: proc(...), on_second_instance: proc(...),
+	on_hover_change: Multi_Hover_Change_Handler,
+}
+```
+
+- The existing `App.on_hover` passive motion callback is unchanged.
+- `sdlhost.set_hover_targets` updates the current window's borrowed
+  `hover_targets` slice from the host thread (for dynamic lists whose visible
+  row count varies).
+- Two per-window driver ops were added in both `sdlhost.run` and
+  `sdlhost.run_multi`: `{"op":"hover"}` (Read) and `{"op":"hover-set"}`
+  (Mutate), wrapped by `dagda-client <sock> hover [id | clear | <x> <y>]`.
+- Touch mouse events (`SDL_TOUCH_MOUSEID`, including touch presses and drags)
+  and `SDL_EVENT_FINGER_*` clear hover (`outside = true` and button hover fill)
+  instead of establishing sticky hover; `SDL_EVENT_WINDOW_MOUSE_LEAVE` and
+  `SDL_EVENT_PEN_PROXIMITY_OUT` clear both hover target tracking and button
+  hover fill.
+- Apps that do not set `App.on_hover_change` or `Multi_App.on_hover_change`
+  incur zero per-frame hover-target work and zero extra rebuilds. Apart from
+  the window-leave and touch hover-fill clearing noted above, they paint
+  identically (initial `--snap` frames and pointer-inside frames are
+  byte-identical).
+
+### Fix
+
+Literals with **named fields** (`sdlhost.App{...}`, `sdlhost.Multi_App{...}`)
+compile unchanged. Any **positional** `sdlhost.App` literal needs trailing
+`nil, nil`, and any positional `sdlhost.Multi_App` literal needs a trailing
+`nil` (or switch to named fields).
+
+### Check
+
+```sh
+SDL_VIDEODRIVER=dummy python3 examples/hover-actions/tests/e2e_hover_actions.py
+SDL_VIDEODRIVER=dummy DAGDA_DAMAGE_CHECK=1 python3 examples/hover-actions/tests/e2e_hover_actions.py
+```
+
 ## v0.19.0: variable UI fonts supply missing styles (#399)
 
 On macOS, live windows using the default system UI font now draw
