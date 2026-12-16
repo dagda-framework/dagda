@@ -1628,11 +1628,18 @@ jobs:
         run: |
           & ./scripts/odin.ps1 test dagda/driver "-collection:dagda=." "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true"
 
-      - name: Run the app update unit tests on Windows (#353)
+      - name: Run Windows updater tests including cross-process rotation reads (#389, #390)
         shell: pwsh
         timeout-minutes: 5
         run: |
-          & ./scripts/odin.ps1 test dagda/update "-collection:dagda=." "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true"
+          $suite = Join-Path $env:RUNNER_TEMP "update-tests.exe"
+          & ./scripts/odin.ps1 test dagda/update "-collection:dagda=." "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true" -keep-executable "-out:$suite"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # Exercise the native reader/writer handoff across several process launches.
+          foreach ($i in 1..5) {
+            & $suite "-tests:test_cross_process_state_lock,test_cross_process_rotation_read_save_loop"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
 
       - name: Run the driver permissions acceptance test on Windows
         shell: pwsh
