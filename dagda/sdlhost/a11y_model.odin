@@ -30,6 +30,7 @@ A11y_Node_Kind :: enum u8 {
 	Palette_Field, // its search field; key.id is PALETTE_A11Y_ID
 	Palette_Row,   // a row or group heading; key.id is the row's uid
 	Text_Link,     // inline link/entity span inside a Label (#342); key.id is link.action_id
+	Table_Column, // macOS AXColumn, keyed by its header ID
 }
 
 // a11y_kind_is_palette reports a node of the open command palette.
@@ -210,6 +211,15 @@ a11y_model_build :: proc(h: ^Host, m: ^A11y_Model) {
 			}
 			popover_a11y_adjust(h, &n) // #346
 			append(&m.nodes, n)
+			when ODIN_OS == .Darwin {
+				if n.role == .Column_Header {
+					column := n
+					column.key.kind = .Table_Column
+					column.parent = {n.table.table_id, .Element}
+					column.can_activate = false
+					append(&m.nodes, column)
+				}
+			}
 			if el.kind == .Label && len(h.frame.text_links) > 0 {
 				for link in h.frame.text_links {
 					if link.id != el.info.id {

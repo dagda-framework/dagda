@@ -95,6 +95,7 @@ Resolved_Element :: struct {
 	has_clip:            bool, // true when clipped to a scroll container viewport
 	clip_window:         Rect, // scroll container clip rectangle in logical window coordinates
 	scroll_container_id: Object_Id, // owning scroll container ID when has_clip is true
+	focus: Canvas_Focus,
 }
 
 // A resolved frame. Element IDs are unique within a frame and

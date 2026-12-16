@@ -20,6 +20,14 @@ Accessibility_Role :: enum {
 	Column_Header,
 	Row,
 	Cell,
+	Table_Header,
+}
+
+// Coordinates are logical indices in the complete application-owned ordering.
+Accessibility_Table_Position :: struct {
+	table_id: dagda.Object_Id,
+	row, column, row_count, column_count: int,
+	selected, multiple, has_selection: bool,
 }
 
 // Accessibility_Node attaches optional accessibility metadata to an element
@@ -33,6 +41,7 @@ Accessibility_Node :: struct {
 	name:  string, // optional accessible name override
 	level: int,    // optional heading level (e.g. 1..6) for .Heading
 	parent: Maybe(dagda.Object_Id), // table for a header/row, row for a cell
+	table: Accessibility_Table_Position,
 }
 
 // Accessibility_State represents platform-neutral accessibility states derived
@@ -74,6 +83,7 @@ Resolved_A11y_Node :: struct {
 	is_menu_item:  bool,
 	masked_length: int, // grapheme count when .Secure in states (#347); value is ""
 	parent_id: Maybe(dagda.Object_Id),
+	table: Accessibility_Table_Position,
 }
 
 @(private = "package")
@@ -180,6 +190,7 @@ a11y_resolve_element :: proc(h: ^Host, el: dagda.Resolved_Element) -> Resolved_A
 		value         = (el.kind == .Label && !masked) ? el.text : "",
 		level         = level,
 		parent_id     = node.parent,
+		table         = node.table,
 		bounds        = el.bounds,
 		states        = states,
 		can_activate  = .Activate in el.actions,

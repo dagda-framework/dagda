@@ -40,6 +40,7 @@ Win_A11y_Role :: enum {
 	Column_Header,
 	Row,
 	Cell,
+	Table_Header,
 }
 
 Win_A11y_Flag :: enum {
@@ -75,6 +76,7 @@ Win_A11y_Node_Input :: struct {
 	sel_start_utf16: int,
 	sel_end_utf16:   int,
 	parent: Maybe(dagda.Object_Id),
+	table: Accessibility_Table_Position,
 }
 
 // Win_A11y_Snapshot_Node is the owned, thread-safe snapshot of one accessible node.
@@ -91,13 +93,20 @@ Win_A11y_Snapshot_Node :: struct {
 	sel_start_utf16: int,
 	sel_end_utf16:   int,
 	parent: Maybe(dagda.Object_Id),
+	table: Accessibility_Table_Position,
+	children: Win_Child_Range,
+	next, previous: int,
+
 }
+
+Win_Child_Range :: struct {first, last: int} // one-based indices, zero means absent
 
 Win_A11y_Command_Kind :: enum {
 	Activate,
 	Set_Focus,
 	Set_Value,
 	Select_Text_Range,
+	Select_Row, Add_Row, Remove_Row,
 }
 
 Win_A11y_Command :: struct {
@@ -132,6 +141,9 @@ Win_A11y_State :: struct {
 	focused_id:    dagda.Object_Id,
 	nodes:         [dynamic]Win_A11y_Snapshot_Node,
 
+	node_index: map[dagda.Object_Id]int,
+	root_children: Win_Child_Range,
+
 	// Pending commands queued from COM calls, drained on the host thread.
 	commands:      [dynamic]Win_A11y_Command,
 }
@@ -156,6 +168,12 @@ Win_A11y_Node_Provider :: struct {
 	ref_count: i32,
 	state:     ^Win_A11y_State,
 	node_id:   dagda.Object_Id,
+	grid: Win_Table_Interface,
+	grid_item: Win_Table_Interface,
+	table: Win_Table_Interface,
+	table_item: Win_Table_Interface,
+	selection_item: Win_Table_Interface,
+	selection: Win_Table_Interface,
 }
 
 Win_A11y_Text_Range_Provider :: struct {
@@ -203,6 +221,7 @@ win_a11y_state_release :: proc(s: ^Win_A11y_State) {
 			win_a11y_snapshot_node_destroy(&n, alloc)
 		}
 		delete(s.nodes)
+		delete(s.node_index)
 		for &cmd in s.commands {
 			win_a11y_command_destroy(&cmd, alloc)
 		}
@@ -379,17 +398,13 @@ win_a11y_state_teardown :: proc(s: ^Win_A11y_State) {
 
 // --- Snapshot Lookup Helpers (caller holds s.mu) ---
 
-@(private = "file")
+@(private = "package")
 win_a11y_find_node_locked :: proc(s: ^Win_A11y_State, id: dagda.Object_Id) -> (idx: int, ok: bool) {
-	for n, i in s.nodes {
-		if n.id == id {
-			return i, true
-		}
-	}
-	return -1, false
+	idx, ok = s.node_index[id]
+	return
 }
 
-@(private = "file")
+@(private = "package")
 win_a11y_get_or_create_provider_locked :: proc(s: ^Win_A11y_State, id: dagda.Object_Id) -> ^Win_A11y_Node_Provider {
 	if prov, ok := s.providers[id]; ok {
 		return prov
@@ -404,7 +419,7 @@ win_a11y_get_or_create_provider_locked :: proc(s: ^Win_A11y_State, id: dagda.Obj
 
 // --- Command Queue ---
 
-@(private = "file")
+@(private = "package")
 win_a11y_enqueue_command :: proc(s: ^Win_A11y_State, cmd: Win_A11y_Command) -> bool {
 	if s == nil {
 		return false
@@ -603,6 +618,7 @@ win_a11y_update_snapshot :: proc(
 			id              = inp.id,
 			role            = inp.role,
 			parent          = inp.parent,
+			table           = inp.table,
 			driver_role     = dr,
 			name            = nm,
 			value           = vl,
@@ -629,6 +645,26 @@ win_a11y_update_snapshot :: proc(
 		new_title = t
 	}
 
+	index, index_err := make(map[dagda.Object_Id]int, len(new_nodes), alloc)
+	if index_err != nil {
+		delete(new_title, alloc)
+		cleanup_new_nodes(&new_nodes, alloc)
+		return false
+	}
+	for n, i in new_nodes { index[n.id] = i }
+	root_children: Win_Child_Range
+	for &n, i in new_nodes {
+		children := &root_children
+		if parent, has := n.parent.?; has {
+			p, found := index[parent]
+			if !found { continue }
+			children = &new_nodes[p].children
+		}
+		n.previous = children.last
+		if children.last != 0 { new_nodes[children.last-1].next = i+1 } else { children.first = i+1 }
+		children.last = i+1
+	}
+
 	old_nodes: [dynamic]Win_A11y_Snapshot_Node
 	old_title: string
 
@@ -636,6 +672,7 @@ win_a11y_update_snapshot :: proc(
 	if !s.alive {
 		sync.mutex_unlock(&s.mu)
 		delete(new_title, alloc)
+		delete(index)
 		cleanup_new_nodes(&new_nodes, alloc)
 		return false
 	}
@@ -645,6 +682,9 @@ win_a11y_update_snapshot :: proc(
 	old_nodes = s.nodes
 	old_title = s.window_title
 
+	old_index := s.node_index
+	defer delete(old_index)
+	s.node_index, s.root_children = index, root_children
 	s.nodes = new_nodes
 	s.window_title = new_title
 	s.has_focus = has_focus
@@ -685,14 +725,8 @@ win_a11y_update_snapshot :: proc(
 
 		// Per-node diff for text/selection/value/toggle/enabled/name changes
 		for &cur in s.nodes {
-			prev_idx := -1
-			for &old_n, j in old_nodes {
-				if old_n.id == cur.id {
-					prev_idx = j
-					break
-				}
-			}
-			if prev_idx < 0 {
+			prev_idx, found := old_index[cur.id]
+			if !found {
 				continue
 			}
 			prev := &old_nodes[prev_idx]
@@ -1073,9 +1107,9 @@ root_frag_navigate :: proc "system" (this: ^IRawElementProviderFragment, directi
 	target_idx := -1
 	#partial switch direction {
 	case .FirstChild:
-		target_idx = win_a11y_child_from(s, nil, 0, 1)
+		target_idx = s.root_children.first - 1
 	case .LastChild:
-		target_idx = win_a11y_child_from(s, nil, len(s.nodes)-1, -1)
+		target_idx = s.root_children.last - 1
 	}
 	if target_idx >= 0 {
 		prov := win_a11y_get_or_create_provider_locked(s, s.nodes[target_idx].id)
@@ -1298,6 +1332,12 @@ win_a11y_node_create :: proc(s: ^Win_A11y_State, id: dagda.Object_Id) -> ^Win_A1
 	p.toggle.vtbl = &win_a11y_node_toggle_vtbl
 	p.value.vtbl = &win_a11y_node_value_vtbl
 	p.text.vtbl = &win_a11y_node_text_vtbl
+	p.grid = {&win_Grid_vtbl, p}
+	p.grid_item = {&win_GridItem_vtbl, p}
+	p.table = {&win_Table_vtbl, p}
+	p.table_item = {&win_TableItem_vtbl, p}
+	p.selection_item = {&win_SelectionItem_vtbl, p}
+	p.selection = {&win_Selection_vtbl, p}
 	p.ref_count = 1
 	p.state = s
 	p.node_id = id
@@ -1305,7 +1345,7 @@ win_a11y_node_create :: proc(s: ^Win_A11y_State, id: dagda.Object_Id) -> ^Win_A1
 	return p
 }
 
-@(private = "file")
+@(private = "package")
 node_qi_impl :: proc(p: ^Win_A11y_Node_Provider, riid: win.REFIID, ppv: ^rawptr) -> win.HRESULT {
 	if ppv == nil {
 		return UIA_E_POINTER
@@ -1326,6 +1366,13 @@ node_qi_impl :: proc(p: ^Win_A11y_Node_Provider, riid: win.REFIID, ppv: ^rawptr)
 		ppv^ = &p.value
 	} else if uia_guid_equal(riid, &IID_ITextProvider) {
 		ppv^ = &p.text
+	} else if uia_guid_equal(riid, &IID_IGridProvider) {
+		ppv^ = &p.grid } else if uia_guid_equal(riid, &IID_IGridItemProvider) {
+		ppv^ = &p.grid_item } else if uia_guid_equal(riid, &IID_ITableProvider) {
+		ppv^ = &p.table } else if uia_guid_equal(riid, &IID_ITableItemProvider) {
+		ppv^ = &p.table_item } else if uia_guid_equal(riid, &IID_ISelectionItemProvider) {
+		ppv^ = &p.selection_item } else if uia_guid_equal(riid, &IID_ISelectionProvider) {
+		ppv^ = &p.selection
 	} else {
 		return UIA_E_NOINTERFACE
 	}
@@ -1333,12 +1380,12 @@ node_qi_impl :: proc(p: ^Win_A11y_Node_Provider, riid: win.REFIID, ppv: ^rawptr)
 	return UIA_S_OK
 }
 
-@(private = "file")
+@(private = "package")
 node_add_ref_impl :: proc "contextless" (p: ^Win_A11y_Node_Provider) -> win.ULONG {
 	return win.ULONG(sync.atomic_add_explicit(&p.ref_count, 1, .Relaxed) + 1)
 }
 
-@(private = "file")
+@(private = "package")
 node_release_impl :: proc(p: ^Win_A11y_Node_Provider) -> win.ULONG {
 	prev := sync.atomic_sub_explicit(&p.ref_count, 1, .Acq_Rel)
 	rem := prev - 1
@@ -1354,6 +1401,7 @@ node_release_impl :: proc(p: ^Win_A11y_Node_Provider) -> win.ULONG {
 @(private = "package")
 win_a11y_control_type :: proc(role: Win_A11y_Role, flags: Win_A11y_Flags) -> i32 {
 	switch role {
+	case .Table_Header: return 50034 // Header
 	case .Table: return 50036 // Table
 	case .Column_Header: return 50035 // HeaderItem
 	case .Row: return 50029 // DataItem
@@ -1381,6 +1429,7 @@ win_a11y_control_type :: proc(role: Win_A11y_Role, flags: Win_A11y_Flags) -> i32
 @(private = "file")
 win_a11y_localized_control_type :: proc(role: Win_A11y_Role) -> string {
 	switch role {
+	case .Table_Header: return "header"
 	case .Table: return "table"
 	case .Column_Header: return "column header"
 	case .Row: return "row"
@@ -1400,6 +1449,7 @@ win_a11y_localized_control_type :: proc(role: Win_A11y_Role) -> string {
 @(private = "package")
 win_a11y_aria_role :: proc(role: Win_A11y_Role, flags: Win_A11y_Flags) -> string {
 	switch role {
+	case .Table_Header: return "header"
 	case .Table: return "table"
 	case .Column_Header: return "columnheader"
 	case .Row: return "row"
@@ -1483,6 +1533,36 @@ node_get_pattern_provider :: proc "system" (this: ^IRawElementProviderSimple, pa
 	n := &s.nodes[idx]
 
 	switch patternId {
+	case UIA_GridPatternId:
+		if n.role == .Table {
+			_ = node_add_ref_impl(p)
+			pRetVal^ = (^win.IUnknown)(&p.grid)
+		}
+	case UIA_GridItemPatternId:
+		if n.role == .Cell {
+			_ = node_add_ref_impl(p)
+			pRetVal^ = (^win.IUnknown)(&p.grid_item)
+		}
+	case UIA_TablePatternId:
+		if n.role == .Table {
+			_ = node_add_ref_impl(p)
+			pRetVal^ = (^win.IUnknown)(&p.table)
+		}
+	case UIA_TableItemPatternId:
+		if n.role == .Cell {
+			_ = node_add_ref_impl(p)
+			pRetVal^ = (^win.IUnknown)(&p.table_item)
+		}
+	case UIA_SelectionItemPatternId:
+		if n.role == .Row {
+			_ = node_add_ref_impl(p)
+			pRetVal^ = (^win.IUnknown)(&p.selection_item)
+		}
+	case UIA_SelectionPatternId:
+		if n.role == .Table {
+			_ = node_add_ref_impl(p)
+			pRetVal^ = (^win.IUnknown)(&p.selection)
+		}
 	case UIA_InvokePatternId:
 		if win_a11y_node_supports_invoke(n.flags) {
 			_ = node_add_ref_impl(p)
@@ -1627,14 +1707,6 @@ node_frag_release :: proc "system" (this: ^IRawElementProviderFragment) -> win.U
 }
 
 @(private = "file")
-win_a11y_child_from :: proc(s: ^Win_A11y_State, parent: Maybe(dagda.Object_Id), start, step: int) -> int {
-	for i := start; i >= 0 && i < len(s.nodes); i += step {
-		if s.nodes[i].parent == parent { return i }
-	}
-	return -1
-}
-
-@(private = "file")
 node_frag_navigate :: proc "system" (this: ^IRawElementProviderFragment, direction: UIA_NavigateDirection, pRetVal: ^^IRawElementProviderFragment) -> win.HRESULT {
 	if pRetVal == nil {
 		return UIA_E_POINTER
@@ -1666,10 +1738,10 @@ node_frag_navigate :: proc "system" (this: ^IRawElementProviderFragment, directi
 			_ = root_add_ref_impl(s.root)
 			pRetVal^ = &s.root.fragment
 		}
-	case .NextSibling: target = win_a11y_child_from(s, parent, idx+1, 1)
-	case .PreviousSibling: target = win_a11y_child_from(s, parent, idx-1, -1)
-	case .FirstChild: target = win_a11y_child_from(s, p.node_id, 0, 1)
-	case .LastChild: target = win_a11y_child_from(s, p.node_id, len(s.nodes)-1, -1)
+	case .NextSibling: target = s.nodes[idx].next - 1
+	case .PreviousSibling: target = s.nodes[idx].previous - 1
+	case .FirstChild: target = s.nodes[idx].children.first - 1
+	case .LastChild: target = s.nodes[idx].children.last - 1
 	}
 	if target >= 0 {
 		prov := win_a11y_get_or_create_provider_locked(s, s.nodes[target].id)

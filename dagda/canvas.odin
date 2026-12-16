@@ -23,6 +23,8 @@ Canvas_Zoom :: struct {
 
 // An element placed on a canvas. The app supplies the stable ID,
 // semantic role, and its rectangle in canvas coordinates.
+Canvas_Focus :: enum {Auto, Composite, Child}
+
 Canvas_Element :: struct {
 	info:   Object_Info,
 	kind:   Element_Kind,
@@ -30,6 +32,7 @@ Canvas_Element :: struct {
 	bounds: Rect, // canvas coordinates
 	// disabled: a .Button shown but not usable, exactly as Element.disabled.
 	disabled: bool,
+	focus: Canvas_Focus,
 }
 
 // A logical canvas: its declared size plus its placed elements.
@@ -169,6 +172,7 @@ resolve_canvas_zoom :: proc(canvas: Canvas, viewport: Size, zoom: Canvas_Zoom, a
 			bounds        = canvas_rect_to_window(el_t, element.bounds),
 			canvas_bounds = element.bounds,
 			actions       = element_actions(element.kind, element.disabled),
+			focus = element.focus,
 			disabled      = element_disabled(element.kind, element.disabled),
 			zoomed        = is_zoomed,
 		}

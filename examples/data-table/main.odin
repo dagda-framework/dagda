@@ -71,11 +71,12 @@ build :: proc(data: rawptr) -> dagda.Canvas {
 	controls.ui_begin(&s.ui, size)
 	status := fmt.bprintf(s.status[:], "Files   /   %d records", len(s.order))
 	if s.opened != 0 { status = fmt.bprintf(s.status[:], "Opened Archive-%06d", int(s.opened) - BASE) }
-	controls.label(&s.ui, {id = 2, role = "files.status"}, {16, 8, size.width - 32, 32}, status, .Title)
+	controls.label(&s.ui, {id = 2, role = "files.status"}, {16, 8, max(0, size.width - 168), 32}, status, .Title)
 	controls.data_table(&s.ui, &s.table, {id = FILES, role = "files.table"}, {16, 48, max(1, size.width - 32), max(48, size.height - 64)}, {
 		rows = {row_count = len(s.order), row_height = 32, row_lookup_data = s, row_id_of = row_id, row_index_of = row_index},
 		columns = s.columns[:], text = value, build_cell = build_cell, multiple = true, cell_cursor = true,
 	})
+	controls.button(&s.ui, {id = 3, role = "files.open"}, {max(16, size.width - 128), 8, 112, 32}, "Open file")
 	s.edit_context[0] = {id = s.ui.reserved_id, name = "note"}
 	if s.table.editing { s.edit_context[0].id = s.table.editor_id }
 	return controls.ui_end(&s.ui)
@@ -112,6 +113,9 @@ apply :: proc(s: ^App, ev: controls.Table_Event) -> bool {
 
 handle :: proc(data: rawptr, id: dagda.Object_Id, action: dagda.Action) -> bool {
 	s := (^App)(data)
+	if id == 3 && action == .Activate && s.table.has_cursor {
+		return apply(s, {kind = .Activate, row = s.table.cursor})
+	}
 	return action == .Activate && apply(s, controls.table_activate(&s.table, id))
 }
 
@@ -142,7 +146,7 @@ finish_edit :: proc(data: rawptr, inv: sdlhost.Action_Invocation) -> bool {
 	s := (^App)(data)
 	if inv.name != "note.finish" || !s.table.editing { return false }
 	s.table.editing = false
-	_ = sdlhost.request_focus(s.table.cursor)
+	_ = sdlhost.request_focus(s.table.info.id)
 	return true
 }
 

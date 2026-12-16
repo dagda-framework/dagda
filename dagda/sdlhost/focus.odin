@@ -49,7 +49,7 @@ host_focused_button :: proc(h: ^Host) -> Focused_Button {
 }
 
 is_focusable :: proc(el: dagda.Resolved_Element) -> bool {
-	return .Activate in el.actions
+	return !el.disabled && (el.focus == .Composite || (el.focus != .Child && .Activate in el.actions))
 }
 
 is_focusable_id :: proc(frame: dagda.Frame, id: dagda.Object_Id) -> bool {
@@ -64,7 +64,7 @@ is_focusable_id :: proc(frame: dagda.Frame, id: dagda.Object_Id) -> bool {
 }
 
 is_tab_target :: proc(el: dagda.Resolved_Element, cfg: Editable_Text_Config, targets: []dagda.Object_Id) -> bool {
-	return is_focusable(el) || text_edit_is_target(cfg, targets, el.info.id)
+	return el.focus != .Child && (is_focusable(el) || text_edit_is_target(cfg, targets, el.info.id))
 }
 
 focus_cancel_pending_space :: proc(f: ^Focus_State) -> bool {
@@ -222,7 +222,7 @@ focus_handle_event :: proc(
 				return false, false
 			}
 			el, found := dagda.find(frame, f.focused_id)
-			if found && is_focusable(el) {
+			if found && .Activate in el.actions {
 				f.has_space_pending = true
 				f.space_pending_id = f.focused_id
 				return false, true

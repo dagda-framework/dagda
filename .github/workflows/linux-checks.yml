@@ -418,6 +418,7 @@ jobs:
           subprocess.run(["bash", "-eu", "-c", commands], check=True)
           PYTHON
           DAGDA_DAMAGE_CHECK=1 python3 examples/data-table/tests/e2e_data_table.py
+          SDL_VIDEODRIVER=offscreen DAGDA_DAMAGE_CHECK=1 python3 examples/data-table/tests/e2e_data_table.py
 
       - name: Run the variable-height virtual list 100,000-row acceptance test (#340)
         env:

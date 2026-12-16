@@ -196,6 +196,8 @@ A11y_Element_Snapshot :: struct {
 	name:     string,
 	text:     string,
 	disabled: bool, // a disabled button (#243), to signal enabled/sensitive changes
+	parent: Maybe(dagda.Object_Id),
+	sibling_index: int,
 }
 
 A11y_State :: struct {
@@ -440,20 +442,26 @@ a11y_is_exposed_element :: proc(el: dagda.Resolved_Element) -> bool {
 }
 
 @(private = "file")
-a11y_exposed_count :: proc(h: ^Host) -> int {
+a11y_child_of :: proc(h: ^Host, el: dagda.Resolved_Element, parent: Maybe(dagda.Object_Id)) -> bool {
+	if !a11y_is_exposed_element(el) { return false }
+	node, _ := a11y_find_node(h.app.accessibility_nodes, el.info.id)
+	return node.parent == parent
+}
+
+a11y_exposed_count :: proc(h: ^Host, parent: Maybe(dagda.Object_Id) = nil) -> int {
 	count := 0
 	for el in h.frame.elements {
-		if a11y_is_exposed_element(el) { count += 1 }
+		if a11y_child_of(h, el, parent) { count += 1 }
 	}
 	return count
 }
 
 @(private = "file")
-a11y_exposed_at :: proc(h: ^Host, index: int) -> (dagda.Resolved_Element, bool) {
+a11y_exposed_at :: proc(h: ^Host, index: int, parent: Maybe(dagda.Object_Id) = nil) -> (dagda.Resolved_Element, bool) {
 	if index < 0 { return {}, false }
 	cur := 0
 	for el in h.frame.elements {
-		if !a11y_is_exposed_element(el) { continue }
+		if !a11y_child_of(h, el, parent) { continue }
 		if cur == index { return el, true }
 		cur += 1
 	}
@@ -461,10 +469,10 @@ a11y_exposed_at :: proc(h: ^Host, index: int) -> (dagda.Resolved_Element, bool) 
 }
 
 @(private = "file")
-a11y_exposed_index :: proc(h: ^Host, id: dagda.Object_Id) -> int {
+a11y_exposed_index :: proc(h: ^Host, id: dagda.Object_Id, parent: Maybe(dagda.Object_Id) = nil) -> int {
 	cur := 0
 	for el in h.frame.elements {
-		if !a11y_is_exposed_element(el) { continue }
+		if !a11y_child_of(h, el, parent) { continue }
 		if el.info.id == id { return cur }
 		cur += 1
 	}
@@ -477,6 +485,7 @@ a11y_atspi_role :: proc(node: Resolved_A11y_Node) -> (u32, string) {
 		return ATSPI_ROLE_PASSWORD_TEXT, "password text"
 	}
 	switch node.role {
+	case .Table_Header: return 39, "panel"
 	case .Table: return 55, "table"
 	case .Column_Header: return 57, "table column header"
 	case .Row: return 90, "table row"
@@ -944,7 +953,7 @@ a11y_handle_dbus_message :: proc "c" (conn: rawptr, msg: rawptr, user_data: rawp
 								case .Root:      cnt = 1
 								case .Window:    cnt = i32(a11y_exposed_count(h) + len(h.app.menus))
 								case .Menu:      cnt = i32(len(h.app.menus[menu_idx].items))
-								case .Element:   cnt = el.kind == .Label ? i32(a11y_element_link_count(h, el.info.id)) : 0
+								case .Element:   cnt = i32(a11y_element_link_count(h, el.info.id) + a11y_exposed_count(h, el.info.id))
 								case .Menu_Item, .Text_Link: cnt = 0
 								}
 								if api.message_iter_open_container(&it, DBUS_TYPE_VARIANT, "i", &v) != 0 {
@@ -962,7 +971,12 @@ a11y_handle_dbus_message :: proc "c" (conn: rawptr, msg: rawptr, user_data: rawp
 										}
 									case .Window:
 										a11y_append_ref(api, &v, h.a11y.unique_name, ATSPI_PATH_ROOT)
-									case .Element, .Menu:
+									case .Element:
+										pbuf: [64]u8
+										path := ATSPI_PATH_WINDOW
+										if id, ok := resolved.parent_id.?; ok { path = a11y_element_path(id, pbuf[:]) }
+										a11y_append_ref(api, &v, h.a11y.unique_name, path)
+									case .Menu:
 										a11y_append_ref(api, &v, h.a11y.unique_name, ATSPI_PATH_WINDOW)
 									case .Menu_Item:
 										pbuf: [64]u8
@@ -1113,6 +1127,10 @@ a11y_handle_dbus_message :: proc "c" (conn: rawptr, msg: rawptr, user_data: rawp
 				bits = a11y_state_bits_from_set({.Enabled, .Sensitive, .Showing, .Visible}, h.a11y.window_active)
 			case .Element, .Menu, .Menu_Item, .Text_Link:
 				bits = a11y_state_bits_from_set(resolved.states)
+				if resolved.role == .Row {
+					bits[0] |= 1 << 22 // ATSPI_STATE_SELECTABLE
+					if resolved.table.selected { bits[0] |= 1 << 23 } // ATSPI_STATE_SELECTED
+				}
 			}
 			arr: DBus_Message_Iter
 			if api.message_iter_open_container(&it, DBUS_TYPE_ARRAY, "u", &arr) != 0 {
@@ -1168,12 +1186,10 @@ a11y_handle_dbus_message :: proc "c" (conn: rawptr, msg: rawptr, user_data: rawp
 					a11y_append_ref(api, &it, "", ATSPI_PATH_NULL)
 				}
 			case .Element:
-				if el.kind == .Label {
-					if child_link, ok := a11y_element_link_at(h, el.info.id, int(idx)); ok {
-						a11y_append_ref(api, &it, h.a11y.unique_name, a11y_link_path(child_link.action_id, pbuf[:]))
-					} else {
-						a11y_append_ref(api, &it, "", ATSPI_PATH_NULL)
-					}
+				if link, ok := a11y_element_link_at(h, el.info.id, int(idx)); ok {
+					a11y_append_ref(api, &it, h.a11y.unique_name, a11y_link_path(link.action_id, pbuf[:]))
+				} else if child, found := a11y_exposed_at(h, int(idx) - a11y_element_link_count(h, el.info.id), el.info.id); found {
+					a11y_append_ref(api, &it, h.a11y.unique_name, a11y_element_path(child.info.id, pbuf[:]))
 				} else {
 					a11y_append_ref(api, &it, "", ATSPI_PATH_NULL)
 				}
@@ -1189,7 +1205,7 @@ a11y_handle_dbus_message :: proc "c" (conn: rawptr, msg: rawptr, user_data: rawp
 					a11y_append_ref(api, &arr, h.a11y.unique_name, ATSPI_PATH_WINDOW)
 				case .Window:
 					for child in h.frame.elements {
-						if !a11y_is_exposed_element(child) { continue }
+						if !a11y_child_of(h, child, nil) { continue }
 						a11y_append_ref(api, &arr, h.a11y.unique_name, a11y_element_path(child.info.id, pbuf[:]))
 					}
 					for _, mi in h.app.menus {
@@ -1206,6 +1222,11 @@ a11y_handle_dbus_message :: proc "c" (conn: rawptr, msg: rawptr, user_data: rawp
 							a11y_append_ref(api, &arr, h.a11y.unique_name, a11y_link_path(link.action_id, pbuf[:]))
 						}
 					}
+					for child in h.frame.elements {
+						if a11y_child_of(h, child, el.info.id) {
+							a11y_append_ref(api, &arr, h.a11y.unique_name, a11y_element_path(child.info.id, pbuf[:]))
+						}
+					}
 				case .Menu_Item, .Text_Link:
 				}
 				_ = api.message_iter_close_container(&it, &arr)
@@ -1215,7 +1236,9 @@ a11y_handle_dbus_message :: proc "c" (conn: rawptr, msg: rawptr, user_data: rawp
 			switch node_kind {
 			case .Root:      idx = -1
 			case .Window:    idx = 0
-			case .Element:   idx = i32(a11y_exposed_index(h, el.info.id))
+			case .Element:
+				idx = i32(a11y_exposed_index(h, el.info.id, resolved.parent_id))
+				if p, ok := resolved.parent_id.?; ok { idx += i32(a11y_element_link_count(h, p)) }
 			case .Menu:      idx = i32(a11y_exposed_count(h) + menu_idx)
 			case .Menu_Item: idx = i32(mi_idx)
 			case .Text_Link: idx = i32(a11y_link_index_in_parent(h, el.info.id, resolved.id))
@@ -1586,6 +1609,19 @@ a11y_snapshot_clear :: proc(a: ^A11y_State) {
 	clear(&a.element_index)
 }
 
+@(private = "file")
+a11y_next_child_index :: proc(h: ^Host, parent: Maybe(dagda.Object_Id), siblings: ^map[dagda.Object_Id]int, root_index: ^int) -> int {
+	if id, has := parent.?; has {
+		next, seen := siblings^[id]
+		if !seen { next = a11y_element_link_count(h, id) }
+		siblings^[id] = next + 1
+		return next
+	}
+	next := root_index^
+	root_index^ += 1
+	return next
+}
+
 @(private = "package")
 a11y_snapshot_capture :: proc(h: ^Host) -> bool {
 	// Rebuild snapshot using owned allocations; reuse existing strings when
@@ -1599,6 +1635,9 @@ a11y_snapshot_capture :: proc(h: ^Host) -> bool {
 		delete(new_idx)
 	}
 
+	siblings: map[dagda.Object_Id]int
+	defer delete(siblings)
+	root_index := 0
 	for el in h.frame.elements {
 		if !a11y_is_exposed_element(el) { continue }
 		r := a11y_resolve_element(h, el)
@@ -1617,8 +1656,9 @@ a11y_snapshot_capture :: proc(h: ^Host) -> bool {
 			delete(text_s)
 			return false
 		}
+		idx := a11y_next_child_index(h, r.parent_id, &siblings, &root_index)
 		prev_len := len(new_els)
-		_, aerr := append(&new_els, A11y_Element_Snapshot{id = el.info.id, name = name_s, text = text_s, disabled = .Disabled in r.states})
+		_, aerr := append(&new_els, A11y_Element_Snapshot{id = el.info.id, parent = r.parent_id, sibling_index = idx, name = name_s, text = text_s, disabled = .Disabled in r.states})
 		if aerr != nil || len(new_els) != prev_len + 1 {
 			delete(name_s)
 			delete(text_s)
@@ -1875,24 +1915,35 @@ a11y_sync :: proc(h: ^Host) {
 
 	if frame_dirty {
 		h.a11y.sync_scans += 1
-		for old_el, old_idx in h.a11y.elements {
+		for old_el in h.a11y.elements {
 			el, found := dagda.find(h.frame, old_el.id)
 			if !found || !a11y_is_exposed_element(el) {
 				pbuf: [64]u8
-				a11y_emit_signal(h, ATSPI_PATH_WINDOW, "org.a11y.atspi.Event.Object", "ChildrenChanged", "remove", i32(old_idx), 0, .Ref,
+				parent_buf: [64]u8
+				parent_path := ATSPI_PATH_WINDOW
+				if p, has := old_el.parent.?; has { parent_path = a11y_element_path(p, parent_buf[:]) }
+				a11y_emit_signal(h, parent_path, "org.a11y.atspi.Event.Object", "ChildrenChanged", "remove", i32(old_el.sibling_index), 0, .Ref,
 					v_ref_bus = h.a11y.unique_name, v_ref_path = a11y_element_path(old_el.id, pbuf[:]))
 			}
 		}
 
-		cur_idx := 0
+		siblings: map[dagda.Object_Id]int
+		defer delete(siblings)
+		root_index := 0
 		for el in h.frame.elements {
 			if !a11y_is_exposed_element(el) { continue }
 			pbuf: [64]u8
 			path := a11y_element_path(el.info.id, pbuf[:])
 			r := a11y_resolve_element(h, el)
+			idx := a11y_next_child_index(h, r.parent_id, &siblings, &root_index)
 			prev_idx, existed := h.a11y.element_index[el.info.id]
 			if !existed {
-				a11y_emit_signal(h, ATSPI_PATH_WINDOW, "org.a11y.atspi.Event.Object", "ChildrenChanged", "add", i32(cur_idx), 0, .Ref,
+				parent_buf: [64]u8
+				parent_path := ATSPI_PATH_WINDOW
+				if p, has := r.parent_id.?; has {
+					parent_path = a11y_element_path(p, parent_buf[:])
+				}
+				a11y_emit_signal(h, parent_path, "org.a11y.atspi.Event.Object", "ChildrenChanged", "add", i32(idx), 0, .Ref,
 					v_ref_bus = h.a11y.unique_name, v_ref_path = path)
 			} else {
 				prev := h.a11y.elements[prev_idx]
@@ -1919,7 +1970,6 @@ a11y_sync :: proc(h: ^Host) {
 					}
 				}
 			}
-			cur_idx += 1
 		}
 		if !a11y_snapshot_capture(h) {
 			a11y_destroy(h)

@@ -17,6 +17,7 @@ Table_Column :: struct {
 	fit_sample: string, // app-supplied widest representative value
 	align: dagda.Label_H_Align,
 	editable: bool,
+	min_width: f32, // explicit resize minimum; Flex also respects width
 }
 
 Table_Model :: struct {
@@ -56,7 +57,7 @@ Data_Table :: struct {
 	children, headers: [dynamic]dagda.Object_Id,
 	dragging: bool,
 	drag_column: dagda.Object_Id,
-	drag_x, drag_width: f32,
+	drag_x, drag_width, drag_min: f32,
 }
 
 table_destroy :: proc(t: ^Data_Table) {
@@ -67,6 +68,10 @@ table_destroy :: proc(t: ^Data_Table) {
 	delete(t.children)
 	delete(t.headers)
 	t^ = {}
+}
+
+table_min_width :: proc(c: Table_Column) -> f32 {
+	return max(40, c.min_width, c.mode == .Flex ? c.width : 0)
 }
 
 @(private = "file")
@@ -108,7 +113,7 @@ table_text :: proc(ui: ^Ui, s: string, width: f32) -> string {
 
 @(private = "file")
 table_face :: proc(ui: ^Ui, id: dagda.Object_Id, role: string, rect: dagda.Rect, text: string, fill, ink: Color, align: dagda.Label_H_Align, border: Color) {
-	add_element(ui, {id = id, role = role}, .Button, rect, text)
+	add_element(ui, {id = id, role = role}, .Button, rect, text, .Child)
 	add_button_style(ui, id, {fill = fill, hover = fill, pressed = fill, border = border, text = ink, corner_radius = 0, font_size = px(ui.tokens, ui.tokens.font_body), align = align, inset = 8})
 }
 
@@ -134,9 +139,14 @@ data_table :: proc(ui: ^Ui, t: ^Data_Table, info: dagda.Object_Info, rect: dagda
 	total: f32 = 0
 	flex := 0
 	for col, i in model.columns {
-		w := max(col.width, 40)
-		if override, ok := t.override_width[col.id]; ok { w = override > 0 ? override : table_fit(ui, col, model, vis) }
-		else if col.mode == .Fit { w = table_fit(ui, col, model, vis) }
+		w := max(col.width, table_min_width(col))
+		if override, ok := t.override_width[col.id]; ok {
+			if override == 0 {
+				override = max(table_fit(ui, col, model, vis), table_min_width(col))
+				t.override_width[col.id] = override
+			}
+			w = max(override, table_min_width(col))
+		} else if col.mode == .Fit { w = max(table_fit(ui, col, model, vis), table_min_width(col)) }
 		else if col.mode == .Flex { flex += 1 }
 		t.widths[i] = w
 		total += w
@@ -148,8 +158,12 @@ data_table :: proc(ui: ^Ui, t: ^Data_Table, info: dagda.Object_Info, rect: dagda
 		}
 		total = body.width
 	}
-	add_element(ui, info, .Label, rect)
-	add_a11y(ui, {id = info.id, role = .Table, name = info.role})
+	add_element(ui, info, .Label, rect, focus = .Composite)
+	add_a11y(ui, {id = info.id, role = .Table, name = info.role, table = {table_id = info.id, row_count = model.rows.row_count, column_count = len(model.columns), multiple = model.multiple, has_selection = len(t.info.selected) > 0}})
+	header_id := part_id(info.id, 3)
+	add_element(ui, {id = header_id, role = "table.header_group"}, .Label, {0, 0, rect.width, header_h})
+	append(&t.headers, header_id)
+	add_a11y(ui, {id = header_id, role = .Table_Header, parent = info.id, name = "Column headers"})
 	off, _ := sdlhost.scroll_offset_of(body_id)
 	x := -clamp(off.x, 0, max(total - body.width, 0))
 	for col, i in model.columns {
@@ -160,9 +174,10 @@ data_table :: proc(ui: ^Ui, t: ^Data_Table, info: dagda.Object_Info, rect: dagda
 			title = fmt.bprintf(buf[:], "%s %s", title, t.info.sort == .Ascending ? "↑" : "↓")
 		}
 		table_face(ui, col.id, "table.header", {x, 0, w - 6, header_h}, table_text(ui, title, w - 22), tok.surface_raised, tok.text, col.align, grid)
-		add_a11y(ui, {id = col.id, role = .Column_Header, parent = info.id, name = col.title})
+		add_a11y(ui, {id = col.id, role = .Column_Header, parent = header_id, table = {table_id = info.id, column = i}, name = col.title})
 		grip := part_id(col.id, 0)
 		add_element(ui, {id = grip, role = "table.divider"}, .Label, {x + w - 6, 0, 6, header_h})
+		add_a11y(ui, {id = grip, parent = header_id, name = "Resize column"})
 		append(&t.headers, col.id, grip)
 		t.hits[col.id] = {kind = .Header, column = i}
 		t.hits[grip] = {kind = .Divider, column = i}
@@ -182,7 +197,7 @@ data_table :: proc(ui: ^Ui, t: ^Data_Table, info: dagda.Object_Info, rect: dagda
 		start := ui.n_elements
 		table_face(ui, row, "table.row", {0, y, total, h}, "", fill, ink, .Left, grid)
 		name_buf: [64]u8
-		add_a11y(ui, {id = row, role = .Row, parent = info.id, name = keep_text(ui, fmt.bprintf(name_buf[:], "Row %d", index + 1))})
+		add_a11y(ui, {id = row, role = .Row, parent = info.id, table = {table_id = info.id, row = index, selected = row in t.info.selected, multiple = model.multiple, has_selection = len(t.info.selected) > 0}, name = keep_text(ui, fmt.bprintf(name_buf[:], "Row %d", index + 1))})
 		t.hits[row] = {kind = .Row, row = row}
 		x = 0
 		for col, i in model.columns {
@@ -191,8 +206,8 @@ data_table :: proc(ui: ^Ui, t: ^Data_Table, info: dagda.Object_Info, rect: dagda
 			scratch: [1024]u8
 			value := model.text(model.rows.row_lookup_data, row, col.id, scratch[:])
 			current := t.has_cursor && t.cursor == row && t.cursor_column == i
-			table_face(ui, cell, "table.cell", r, table_text(ui, value, r.width - 18), fill, ink, col.align, current && model.cell_cursor ? tok.focus : grid)
-			add_a11y(ui, {id = cell, role = .Cell, parent = row, name = keep_text(ui, value)})
+			table_face(ui, cell, "table.cell", r, table_text(ui, value, r.width - 18), fill, ink, col.align, t.has_cursor && t.cursor == row && (!model.cell_cursor || current) ? tok.focus : grid)
+			add_a11y(ui, {id = cell, role = .Cell, parent = row, table = {table_id = info.id, row = index, column = i}, name = keep_text(ui, value)})
 			t.hits[cell] = {kind = .Cell, row = row, column = i}
 			if current && t.editing && col.editable {
 				t.editor_id = part_id(cell, 1)
@@ -208,7 +223,20 @@ data_table :: proc(ui: ^Ui, t: ^Data_Table, info: dagda.Object_Info, rect: dagda
 					}
 				} else { full(ui) }
 			} else if model.build_cell != nil {
+				start_custom, start_a11y := ui.n_elements, ui.n_a11y
 				model.build_cell(model.rows.row_lookup_data, ui, row, col.id, cell, r)
+				for &part in ui.elements[start_custom:ui.n_elements] {
+					part.focus = .Child
+					declared := false
+					for &node in ui.a11y[start_a11y:ui.n_a11y] {
+						if node.id == part.info.id {
+							if node.parent == nil { node.parent = cell }
+							declared = true
+							break
+						}
+					}
+					if !declared { add_a11y(ui, {id = part.info.id, parent = cell}) }
+				}
 			}
 			x += r.width
 		}

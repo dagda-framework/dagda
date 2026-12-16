@@ -39,7 +39,7 @@ def run(folder):
             return [e for e in call("inspect")["elements"] if e["role"] == "table.editor"]
 
         def state():
-            return items("files.table")[0]["table"]
+            return call("inspect", role="files.table", full_selection=True)["elements"][0]["table"]
 
         def control(*commands):
             app.stdin.write("\n".join(commands) + "\n")
@@ -70,20 +70,45 @@ def run(folder):
             call("scroll-set", id=sc, x=0)
             control(f"double-click {x + 80} 62")
             wait(lambda: items("table.header")[0]["bounds"]["width"] < old)
+            divider = items("table.divider")[0]["bounds"]
+            x = round(divider["x"] + 3)
+            control(f"down {x} 62", "move 40 62", "up 40 62")
+            wait(lambda: items("table.header")[0]["bounds"]["width"] == 220 - 6)
             control("click 40 96", "key shift+down", "key shift+down")
             wait(lambda: state()["selected"] == [1_000_000, 1_000_001, 1_000_002])
+            control("key tab")
+            wait(lambda: call("focus")["path"][0]["role"] == "files.open")
+            control("key shift+tab")
+            wait(lambda: call("focus")["path"][0]["role"] == "files.table")
             control("key enter")
             wait(lambda: items("files.status")[0]["text"] == "Opened Archive-000002")
             primary = "cmd" if sys.platform == "darwin" else "ctrl"
             control(f"{primary}+click 40 128")
             wait(lambda: state()["selected"] == [1_000_000, 1_000_002])
             control("shift+click 40 192")
-            wait(lambda: state()["selected"] == [1_000_001, 1_000_002, 1_000_003])
+            start = 1_000_000 if sys.platform == "darwin" else 1_000_001
+            wait(lambda: state()["selected"] == list(range(start, 1_000_004)))
             control("key end")
             wait(lambda: state()["selected"] == [1_099_999])
             assert items("table.row")[-1]["id"] == 1_099_999
             control("key home")
             wait(lambda: state()["selected"] == [1_000_000])
+            control("key shift+end")
+            compact = lambda: items("files.table")[0]["table"]
+            wait(lambda: compact()["selected_count"] == 100_000)
+            started = time.monotonic()
+            summary = compact()
+            elapsed = time.monotonic() - started
+            print(f"100,000 selected IDs: {len(json.dumps(summary))} bytes of table metadata, {elapsed*1000:.1f} ms including the client process")
+            assert summary["selected_ranges"] == [[1_000_000, 1_099_999]]
+            assert "selected" not in compact()
+            control("key home")
+            wait(lambda: compact()["selected_ranges"] == [[1_000_000, 1_000_000]])
+            if sys.platform != "darwin":
+                control("key ctrl+down", "key ctrl+space")
+                wait(lambda: state()["selected"] == [1_000_000, 1_000_001])
+                control("key ctrl+space", "key home")
+                wait(lambda: state()["selected"] == [1_000_000])
             control("key pagedown")
             wait(lambda: state()["selected"] == [1_000_010])
             control("key pageup")
@@ -94,6 +119,13 @@ def run(folder):
             wait(lambda: len(editors()) == 1)
             control("text review", "text ed", "key enter")
             wait(lambda: items("table.cell")[2]["text"] == "reviewed" and not editors())
+            note_divider = items("table.divider")[2]["bounds"]
+            control(f"double-click {round(note_divider['x'] + 3)} 62")
+            wait(lambda: items("table.header")[2]["bounds"]["width"] < 200)
+            fitted = items("table.header")[2]["bounds"]["width"]
+            call("scroll-set", id=sc, y=16000)
+            assert items("table.header")[2]["bounds"]["width"] == fitted
+            call("scroll-set", id=sc, y=0)
             call("invoke", id=11, action="activate")
             assert state()["sort"] == "Descending" and state()["selected"] == [1_000_000]
             first = items("table.cell")[0]

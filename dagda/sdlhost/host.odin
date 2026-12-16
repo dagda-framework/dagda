@@ -3564,7 +3564,8 @@ host_dispatch_key_event :: proc(h: ^Host, ev: ^sdl.Event) -> (needs_rebuild: boo
 			return
 		}
 		if (ev.key.key == sdl.K_RETURN || ev.key.key == sdl.K_KP_ENTER) && (h.focus.has_focus || h.text_edit.focused) {
-			return
+			el, ok := dagda.find(h.frame, h.focus.focused_id)
+			if h.text_edit.focused || !ok || el.focus != .Composite { return }
 		}
 		if h.text_edit.focused {
 			switch ev.key.key {

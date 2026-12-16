@@ -3,13 +3,13 @@ package controls
 import "dagda:dagda"
 import "dagda:dagda/sdlhost"
 
-@(private = "file")
-table_select :: proc(t: ^Data_Table, row: dagda.Object_Id, column: int, mods: sdlhost.Key_Mods) {
+@(private = "package")
+table_select :: proc(t: ^Data_Table, row: dagda.Object_Id, column: int, mods: sdlhost.Key_Mods, mac := ODIN_OS == .Darwin, keyboard := false) {
 	spec := t.model.rows
-	when ODIN_OS == .Darwin { toggle := .GUI in mods } else { toggle := .Ctrl in mods }
+	toggle := mac ? .GUI in mods : .Ctrl in mods
 	toggle = toggle && t.model.multiple
 	extend := t.model.multiple && .Shift in mods && t.has_anchor
-	if !toggle { clear(&t.info.selected) }
+	if !toggle && !(mac && extend && !keyboard) { clear(&t.info.selected) }
 	if extend {
 		a, found := spec.row_index_of(spec.row_lookup_data, t.anchor)
 		b, ok := spec.row_index_of(spec.row_lookup_data, row)
@@ -36,6 +36,7 @@ table_activate :: proc(t: ^Data_Table, id: dagda.Object_Id) -> Table_Event {
 	if !ok { return {} }
 	switch hit.kind {
 	case .Header:
+		_ = sdlhost.request_focus(t.info.id)
 		return {kind = .Sort, column = id, descending = t.info.sort_column == id && t.info.sort == .Ascending}
 	case .Row:
 		return {kind = .Activate, row = hit.row}
@@ -46,7 +47,7 @@ table_activate :: proc(t: ^Data_Table, id: dagda.Object_Id) -> Table_Event {
 			if t.model.columns[hit.column].editable { t.editing, t.focus_editor = true, true }
 			else { return {kind = .Activate, row = hit.row} }
 		}
-		if !t.editing { _ = sdlhost.request_focus(hit.row) }
+		if !t.editing { _ = sdlhost.request_focus(t.info.id) }
 		return {kind = .Changed}
 	case .Divider, .Editor:
 		return {}
@@ -70,12 +71,13 @@ table_pointer :: proc(t: ^Data_Table, ev: sdlhost.Pointer_Event) -> bool {
 			return true
 		}
 		t.dragging, t.drag_column = true, id
+		t.drag_min = table_min_width(t.model.columns[hit.column])
 		t.drag_width, t.drag_x = t.widths[hit.column], ev.point.x
 		return false
 	}
 	if !t.dragging { return false }
 	if ev.phase == .Cancel { t.dragging = false; return false }
-	t.override_width[t.drag_column] = max(40, t.drag_width + ev.point.x - t.drag_x)
+	t.override_width[t.drag_column] = max(t.drag_min, t.drag_width + ev.point.x - t.drag_x)
 	if ev.phase == .Release { t.dragging = false }
 	return true
 }
@@ -89,14 +91,23 @@ table_hover :: proc(t: ^Data_Table, ev: sdlhost.Hover_Change) -> bool {
 }
 
 table_key :: proc(t: ^Data_Table, key: sdlhost.Key, mods: sdlhost.Key_Mods) -> Table_Event {
+	return table_key_for_focus(t, key, mods, ODIN_OS == .Darwin, sdlhost.current_focused_button())
+}
+
+@(private = "package")
+table_key_for_focus :: proc(t: ^Data_Table, key: sdlhost.Key, mods: sdlhost.Key_Mods, mac: bool, focus: sdlhost.Focused_Button) -> Table_Event {
 	spec := t.model.rows
 	if spec.row_count == 0 || len(t.widths) == 0 { return {} }
-	if f := sdlhost.current_focused_button(); f.focused && f.id not_in t.hits { return {} }
+	if !focus.focused || focus.id != t.info.id { return {} }
 	index, ok := spec.row_index_of(spec.row_lookup_data, t.cursor)
 	if !t.has_cursor || !ok { index = -1 }
 	column := clamp(t.cursor_column, 0, len(t.widths) - 1)
 	page := max(1, int(t.containers[0].viewport.height / max(1, dagda.virtual_list_estimated_height(spec))))
 	#partial switch key {
+	case .Space:
+		if mac || mods != {.Ctrl} || index < 0 || !t.model.multiple { return {} }
+		table_select(t, t.cursor, column, mods, mac)
+		return {kind = .Changed}
 	case .Down: index += 1
 	case .Up: index -= 1
 	case .PageDown: index += page
@@ -114,12 +125,16 @@ table_key :: proc(t: ^Data_Table, key: sdlhost.Key, mods: sdlhost.Key_Mods) -> T
 	index = clamp(index, 0, spec.row_count - 1)
 	row, found := spec.row_id_of(spec.row_lookup_data, index)
 	if !found { return {} }
-	table_select(t, row, column, mods)
+	if !mac && .Ctrl in mods && .Shift not_in mods {
+		t.cursor, t.has_cursor, t.cursor_column, t.editing = row, true, column, false
+	} else {
+		// Command does not toggle during keyboard movement.
+		table_select(t, row, column, mods - {.GUI}, mac, keyboard = true)
+	}
 	x: f32
 	for w in t.widths[:column] { x += w }
 	y, h := sdlhost.scroll_row_metrics(t.containers[0].id, index, spec.row_height)
 	_ = sdlhost.scroll_into_view(t.containers[0].id, {x, y, t.widths[column], h})
-	_ = sdlhost.request_focus(row)
 	return {kind = .Changed}
 }
 

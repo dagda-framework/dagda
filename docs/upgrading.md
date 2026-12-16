@@ -14,14 +14,19 @@ node := sdlhost.Accessibility_Node{id, .Heading, "Files", 1}
 // After
 node := sdlhost.Accessibility_Node{id = id, role = .Heading, name = "Files", level = 1}
 // A table child can identify its parent
-header := sdlhost.Accessibility_Node{id = name_id, role = .Column_Header, parent = table_id}
+header := sdlhost.Accessibility_Node{id = name_id, role = .Column_Header, parent = header_group_id}
 ```
 
 `controls.Tokens` appends `table: Table_Colors` after `surfaces`.
 `App` and `Frame` append `data_tables` (an empty slice by default).
 `Accessibility_Node` appends `parent` and `Resolved_A11y_Node` appends
-`parent_id`. Switches over `Accessibility_Role` should handle the four appended
-values `.Table`, `.Column_Header`, `.Row` and `.Cell`. See [data tables](data-table.md).
+`parent_id`. Both also append `table` for logical indices, counts and selection.
+Switches over `Accessibility_Role` should handle `.Table`, `.Column_Header`, `.Row`, `.Cell` and `.Table_Header`.
+`Canvas_Element` and `Resolved_Element` append `focus`. A zero value keeps the existing focus behavior.
+For example, change a positional `Canvas_Element{info, .Button, text, rect, false}` to
+`Canvas_Element{info = info, kind = .Button, text = text, bounds = rect}`.
+For table inspect clients, read inclusive `selected_ranges` and `selected_count`, or request
+`full_selection: true` to receive the expanded `selected` array. See [data tables](data-table.md).
 
 ## v0.19.0: opt-in hovered-element callback and driver hover ops (#400)
 
