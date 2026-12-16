@@ -55,6 +55,7 @@ import "core:time"
 //          chain, trust only Config.public_key, and retire the prior keys.
 
 KEY_STATE_FORMAT :: 1
+KEY_STATE_FORMAT_WITH_FLOOR :: 2
 KEY_STATE_FILE :: "update-keys.json"
 KEY_STATE_LOCK_FILE :: "update-keys.lock"
 MAX_KEY_STATE_BYTES :: 512 * 1024
@@ -92,6 +93,7 @@ Key_State :: struct {
 	retired_keys: [dynamic][32]u8,
 	links:        [dynamic]Key_State_Link,
 	needs_save:   bool, // true when re-rooting or recovery should compact/update disk
+	staging_floor: Staging_Stamp, // high-water mark inherited from displaced chains
 }
 
 @(private = "file")
@@ -353,8 +355,34 @@ load_key_state_unlocked :: proc(
 		return {}, .State_Error, "saved update key state is corrupted"
 	}
 	format, has_format := root["format"].(json.Integer)
-	if !has_format || format != KEY_STATE_FORMAT {
+	if !has_format || (format != KEY_STATE_FORMAT && format != KEY_STATE_FORMAT_WITH_FLOOR) {
 		return {}, .State_Error, "saved update key state has unsupported format"
+	}
+	// A floor can only restrict staging. Trust still requires a signed link,
+	// and the updater bounds a signed issued timestamp by now + tolerance.
+	floor: Staging_Stamp
+	if format == KEY_STATE_FORMAT_WITH_FLOOR {
+		obj, ok := root["staging_floor"].(json.Object)
+		if !ok {
+			return {}, .State_Error, "saved update key state is missing staging_floor"
+		}
+		floor.has_stamp = true
+		for name, value in obj {
+			ns, integer := value.(json.Integer)
+			if !integer {
+				return {}, .State_Error, "invalid staging_floor timestamp"
+			}
+			switch name {
+			case "issued_ns":
+				floor.has_issued = true
+				floor.issued._nsec = ns
+			case "expires_ns":
+				floor.has_expires = true
+				floor.expires._nsec = ns
+			case:
+				return {}, .State_Error, "unknown staging_floor field"
+			}
+		}
 	}
 	base_str, has_base := root["base_key"].(json.String)
 	if !has_base {
@@ -411,6 +439,7 @@ load_key_state_unlocked :: proc(
 	sim := Key_State {
 		base_key     = file_base_key,
 		active_key   = file_base_key,
+		staging_floor = floor,
 		retired_keys = make([dynamic][32]u8, 0, len(file_retired) + len(file_links), context.temp_allocator),
 		links        = make([dynamic]Key_State_Link, 0, len(file_links), context.temp_allocator),
 	}
@@ -443,22 +472,11 @@ load_key_state_unlocked :: proc(
 			if is_retired_key(sim, promoted) {
 				return {}, .Bad_Signature, "saved update key state cuts over to a retired key"
 			}
-			add_unique_key(&sim.retired_keys, sim.active_key)
-			sim.active_key = promoted
-			sim.next_key = {}
-			sim.has_next_key = false
-			sim.staged_stamp = {}
+			promote_next_key(&sim, hdr)
 			append(&chain_keys, promoted)
-			if hdr.has_next_key {
-				sim.next_key = hdr.next_key
-				sim.has_next_key = true
-				sim.staged_stamp = header_staging_stamp(hdr)
-			} else if hdr.cancel_next_key {
-				sim.staged_stamp = header_staging_stamp(hdr)
-			}
 			if !reroot_found && promoted == compiled_key {
 				reroot_found = true
-				if hdr.has_next_key || hdr.cancel_next_key {
+				if sim.staged_stamp.has_stamp {
 					reroot_idx = i
 				} else {
 					reroot_idx = i + 1
@@ -469,7 +487,7 @@ load_key_state_unlocked :: proc(
 				return {}, .Bad_Signature, "saved update key state contains an unexpected link without next_key"
 			}
 			cand := header_staging_stamp(hdr)
-			if !is_strictly_newer_stamp(cand, sim.staged_stamp) {
+			if !is_strictly_newer_stamp(cand, sim.staged_stamp) || !is_strictly_newer_stamp(cand, floor) {
 				return {}, .Bad_Signature, "saved update key state contains a non-monotonic staging link"
 			}
 			if hdr.has_next_key {
@@ -514,6 +532,7 @@ load_key_state_unlocked :: proc(
 			next_key     = sim.next_key,
 			has_next_key = sim.has_next_key,
 			staged_stamp = sim.staged_stamp,
+			staging_floor = floor,
 			retired_keys = make([dynamic][32]u8, 0, len(all_retired), allocator),
 			links        = make([dynamic]Key_State_Link, 0, len(file_links) - reroot_idx, allocator),
 			needs_save   = compiled_key != file_base_key || reroot_idx > 0,
@@ -538,6 +557,7 @@ load_key_state_unlocked :: proc(
 	// previous active key.
 	if sim.has_next_key && sim.next_key == compiled_key {
 		out := make_initial_state(compiled_key, allocator)
+		out.staging_floor = floor
 		out.needs_save = true
 		for rk in all_retired {
 			if rk != compiled_key {
@@ -550,6 +570,12 @@ load_key_state_unlocked :: proc(
 		return out, .None, ""
 	}
 
+	// Re-rooting below drops the old links. Keep the strongest restriction
+	// they supplied, including a cancellation with no staged key.
+	if sim.staged_stamp.has_stamp && is_strictly_newer_stamp(sim.staged_stamp, floor) {
+		floor = sim.staged_stamp
+	}
+
 	// Case 5: compiled_key is unrelated to the verified on-disk chain (neither
 	// in the chain, nor the staged next_key, nor in retired_keys).
 	//
@@ -557,6 +583,7 @@ load_key_state_unlocked :: proc(
 	// isolation. Only a signed rotation can make this state dirty.
 	if !allow_key_recovery {
 		iso := make_initial_state(compiled_key, allocator)
+		iso.staging_floor = floor
 		append(&iso.retired_keys, ..all_retired[:])
 		return iso, .None, ""
 	}
@@ -565,6 +592,7 @@ load_key_state_unlocked :: proc(
 	// trust only compiled_key and retire the superseded chain's keys so they
 	// cannot return. Never add compiled_key itself to retired_keys.
 	rec := make_initial_state(compiled_key, allocator)
+	rec.staging_floor = floor
 	rec.needs_save = true
 	for rk in all_retired {
 		if rk != compiled_key {
@@ -580,14 +608,29 @@ load_key_state_unlocked :: proc(
 	return rec, .None, ""
 }
 
-// serialize_key_state encodes ks as JSON (format 1) containing base_key,
-// retired_keys, and the signed announcement chain links.
+// Only states carrying a floor need format 2. Older readers fail closed
+// instead of ignoring the floor or dropping it on their next write.
 @(private = "file")
 serialize_key_state :: proc(ks: Key_State, allocator := context.temp_allocator) -> string {
 	b := strings.builder_make(allocator)
 	base_hex := format_key_hex(ks.base_key, context.temp_allocator)
 	strings.write_string(&b, "{\n")
-	fmt.sbprintf(&b, "  \"format\": %d,\n", KEY_STATE_FORMAT)
+	if floor := ks.staging_floor; floor.has_stamp {
+		fmt.sbprintf(&b, "  \"format\": %d,\n", KEY_STATE_FORMAT_WITH_FLOOR)
+		strings.write_string(&b, "  \"staging_floor\": {")
+		if floor.has_issued {
+			fmt.sbprintf(&b, "\"issued_ns\": %d", floor.issued._nsec)
+		}
+		if floor.has_expires {
+			if floor.has_issued {
+				strings.write_string(&b, ", ")
+			}
+			fmt.sbprintf(&b, "\"expires_ns\": %d", floor.expires._nsec)
+		}
+		strings.write_string(&b, "},\n")
+	} else {
+		fmt.sbprintf(&b, "  \"format\": %d,\n", KEY_STATE_FORMAT)
+	}
 	fmt.sbprintf(&b, "  \"base_key\": %q,\n", base_hex)
 	strings.write_string(&b, "  \"retired_keys\": [")
 	for rk, i in ks.retired_keys {
@@ -647,7 +690,19 @@ write_key_state_unlocked :: proc(path: string, ks: Key_State) -> (ok: bool, err:
 	if !write_private_temp_file(tmp_path, transmute([]u8)body) {
 		return false, .State_Error, "cannot save update key state"
 	}
-	if os.rename(tmp_path, path) != nil {
+	rename_err := os.rename(tmp_path, path)
+	when ODIN_OS == .Windows {
+		// Odin maps ERROR_SHARING_VIOLATION and ERROR_ACCESS_DENIED to
+		// Permission_Denied. An external reader may briefly block replacement.
+		for retry in 1 ..= 4 {
+			if rename_err != .Permission_Denied {
+				break
+			}
+			time.sleep(time.Duration(retry) * 10 * time.Millisecond)
+			rename_err = os.rename(tmp_path, path)
+		}
+	}
+	if rename_err != nil {
 		_ = os.remove(tmp_path)
 		return false, .State_Error, "cannot save update key state"
 	}
@@ -749,6 +804,26 @@ verify_with_keys :: proc(ks: Key_State, message: []u8, signature_file: []u8) -> 
 	return false, false
 }
 
+// The signature establishes cutover even when a directive in the same
+// manifest is too old to stage a subsequent key. Replay uses the same rule.
+@(private = "file")
+promote_next_key :: proc(ks: ^Key_State, hdr: Manifest_Header) {
+	add_unique_key(&ks.retired_keys, ks.active_key)
+	ks.active_key = ks.next_key
+	ks.next_key = {}
+	ks.has_next_key = false
+	ks.staged_stamp = {}
+	cand := header_staging_stamp(hdr)
+	if hdr.has_next_key && (hdr.next_key == ks.active_key || is_retired_key(ks^, hdr.next_key)) {
+		return
+	}
+	if (hdr.has_next_key || hdr.cancel_next_key) && is_strictly_newer_stamp(cand, ks.staging_floor) {
+		ks.staged_stamp = cand
+		ks.has_next_key = hdr.has_next_key
+		ks.next_key = hdr.next_key
+	}
+}
+
 // apply_key_rotation updates ks monotonically after a verified, unexpired
 // manifest for this app (with version >= current_version) has been parsed.
 // Returns true when ks changed and must be persisted.
@@ -777,18 +852,7 @@ apply_key_rotation :: proc(
 		if is_retired_key(ks^, ks.next_key) {
 			return false
 		}
-		add_unique_key(&ks.retired_keys, ks.active_key)
-		ks.active_key = ks.next_key
-		ks.next_key = {}
-		ks.has_next_key = false
-		ks.staged_stamp = {}
-		if hdr.has_next_key && hdr.next_key != ks.active_key && !is_retired_key(ks^, hdr.next_key) {
-			ks.next_key = hdr.next_key
-			ks.has_next_key = true
-			ks.staged_stamp = header_staging_stamp(hdr)
-		} else if hdr.cancel_next_key {
-			ks.staged_stamp = header_staging_stamp(hdr)
-		}
+		promote_next_key(ks, hdr)
 		append(&ks.links, clone_link(manifest, sig, allocator))
 		return true
 	}
@@ -799,7 +863,7 @@ apply_key_rotation :: proc(
 		return false
 	}
 	cand := header_staging_stamp(hdr)
-	if !is_strictly_newer_stamp(cand, ks.staged_stamp) {
+	if !is_strictly_newer_stamp(cand, ks.staging_floor) || !is_strictly_newer_stamp(cand, ks.staged_stamp) {
 		return false
 	}
 	if hdr.has_next_key {

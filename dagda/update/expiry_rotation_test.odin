@@ -1505,3 +1505,200 @@ test_cross_process_state_lock :: proc(t: ^testing.T) {
 	testing.expectf(t, werr == nil && state.exit_code == 0, "child exit: err=%v code=%d", werr, state.exit_code)
 	testing.expect(t, child_released_first, "parent must block in OS lock until child releases it")
 }
+
+@(test)
+test_cancelled_stage_cannot_return_after_unrelated_rotation :: proc(t: ^testing.T) {
+	dir, derr := os.make_directory_temp("", "dagda-update-replay-*", context.allocator)
+	testing.expect(t, derr == nil)
+	defer {
+		os.remove_all(dir)
+		delete(dir)
+	}
+	state_dir := fmt.tprintf("%s/state", dir)
+	srv: ER_Server
+	defer delete(srv.files)
+	now, _ := parse_rfc3339("2027-06-10T00:00:00Z")
+	clk := Fake_Clock{t = now}
+	sha := er_sha_hex([]u8{1})
+	prod := er_make_updater(dir, state_dir, KEY1_PUBLIC, "1.0.0", &srv, &clk)
+	defer destroy(&prod)
+	dev := er_make_updater(dir, state_dir, KEY4_PUBLIC, "1.0.0", &srv, &clk)
+	defer destroy(&dev)
+
+	stage_k2 := er_manifest("dev.x.App", "1.0.0", "2027-07-01T00:00:00Z", KEY2_PUBLIC, sha, 1, "2027-06-01T00:00:00Z")
+	cancel := er_manifest("dev.x.App", "1.0.0", "2027-07-01T00:00:00Z", "null", sha, 1, "2027-06-02T00:00:00Z")
+	// 1. Production stages K2, then cancels it (K2 leaked).
+	er_serve(&srv, stage_k2, KEY1_SECRET)
+	testing.expect(t, check(&prod))
+	s := er_wait(t, &prod)
+	testing.expectf(t, s.state == .Up_To_Date, "stage: %v %v", s.state, s.error)
+	er_serve(&srv, cancel, KEY1_SECRET)
+	testing.expect(t, check(&prod))
+	s = er_wait(t, &prod)
+	testing.expectf(t, s.state == .Up_To_Date, "cancel: %v %v", s.state, s.error)
+	// 2. Replay of the old stage is refused (monotonic). K2 signature refused.
+	er_serve(&srv, stage_k2, KEY1_SECRET)
+	testing.expect(t, check(&prod))
+	_ = er_wait(t, &prod)
+	er_serve(&srv, er_manifest("dev.x.App", "1.0.0", "2027-07-01T00:00:00Z", "", sha, 1, "2027-06-05T00:00:00Z"), KEY2_SECRET)
+	testing.expect(t, check(&prod))
+	s = er_wait(t, &prod)
+	testing.expectf(t, s.error == .Bad_Signature, "before reroot K2 refused: %v %v", s.state, s.error)
+
+	// 3. A second feed (K4) sharing app_id/state dir announces its own rotation.
+	er_serve(&srv, er_manifest("dev.x.App", "1.0.0", "2027-07-01T00:00:00Z", KEY3_PUBLIC, sha, 1, "2027-06-03T00:00:00Z"), KEY4_SECRET)
+	testing.expect(t, check(&dev))
+	s = er_wait(t, &dev)
+	testing.expectf(t, s.state == .Up_To_Date, "dev reroot: %v %v %s", s.state, s.error, s.detail)
+
+	path := fmt.tprintf("%s/%s", state_dir, KEY_STATE_FILE)
+	before, berr := os.read_entire_file(path, context.temp_allocator)
+	testing.expect(t, berr == nil)
+	// 4. Network attacker replays the cancelled K1->K2 staging to production.
+	er_serve(&srv, stage_k2, KEY1_SECRET)
+	testing.expect(t, check(&prod))
+	s = er_wait(t, &prod)
+	testing.expectf(t, s.state == .Up_To_Date, "replay: %v %v", s.state, s.error)
+	// 5. Attacker signs with leaked K2.
+	er_serve(&srv, er_manifest("dev.x.App", "1.0.0", "2027-07-01T00:00:00Z", "", sha, 1, "2027-06-06T00:00:00Z"), KEY2_SECRET)
+	testing.expect(t, check(&prod))
+	s = er_wait(t, &prod)
+	testing.expectf(t, s.state == .Failed && s.error == .Bad_Signature, "cancelled K2: %v %v", s.state, s.error)
+	after, aerr := os.read_entire_file(path, context.temp_allocator)
+	testing.expect(t, aerr == nil && string(before) == string(after))
+
+	// The legitimate, isolated K4 -> K3 transition still completes and reloads.
+	er_serve(&srv, er_manifest("dev.x.App", "1.0.0", "2027-07-01T00:00:00Z", "", sha, 1), KEY3_SECRET)
+	testing.expect(t, check(&dev))
+	testing.expect(t, er_wait(t, &dev).state == .Up_To_Date)
+	k4, _ := parse_public_key(KEY4_PUBLIC)
+	k3, _ := parse_public_key(KEY3_PUBLIC)
+	ks, kerr, detail := load_key_state(path, k4, "dev.x.App", context.temp_allocator)
+	testing.expectf(t, kerr == .None && ks.active_key == k3 && is_retired_key(ks, k4), "reload K3: %v %s", kerr, detail)
+}
+
+@(test)
+test_rotating_feeds_share_a_staging_floor :: proc(t: ^testing.T) {
+	dir, derr := os.make_directory_temp("", "dagda-update-feeds-*", context.allocator)
+	testing.expect(t, derr == nil)
+	defer {
+		os.remove_all(dir)
+		delete(dir)
+	}
+	srv: ER_Server
+	defer delete(srv.files)
+	now, _ := parse_rfc3339("2027-06-10T00:00:00Z")
+	clk := Fake_Clock{t = now}
+	prod := er_make_updater(dir, dir, KEY1_PUBLIC, "1.0.0", &srv, &clk)
+	dev := er_make_updater(dir, dir, KEY4_PUBLIC, "1.0.0", &srv, &clk)
+	defer destroy(&prod)
+	defer destroy(&dev)
+	path := fmt.tprintf("%s/%s", dir, KEY_STATE_FILE)
+	sha := er_sha_hex([]u8{1})
+
+	// A stale stage/cancel is ignored even if the manifest itself is current.
+	// Check the file bytes after each replay and after each refused signature.
+	steps := [?]struct {
+		build: ^Updater,
+		signer, directive: string,
+		day: int,
+		err: Error,
+		writes: bool,
+	}{
+		{&prod, KEY1_SECRET, KEY2_PUBLIC, 1, .None, true},
+		{&dev,  KEY4_SECRET, KEY3_PUBLIC, 2, .None, true},
+		{&prod, KEY1_SECRET, KEY2_PUBLIC, 1, .None, false},
+		{&prod, KEY1_SECRET, "null",      3, .None, true},
+		{&dev,  KEY4_SECRET, KEY3_PUBLIC, 2, .None, false},
+		{&dev,  KEY3_SECRET, "",          4, .Bad_Signature, false},
+		{&dev,  KEY4_SECRET, KEY3_PUBLIC, 4, .None, true},
+		{&prod, KEY1_SECRET, "null",      3, .None, false},
+		// K3 cuts over, but its simultaneous stage at the displaced floor is stale.
+		{&dev,  KEY3_SECRET, KEY2_PUBLIC, 3, .None, true},
+		{&dev,  KEY2_SECRET, "",          5, .Bad_Signature, false},
+		{&dev,  KEY3_SECRET, "",          5, .None, false},
+		{&prod, KEY1_SECRET, "null",      3, .None, false},
+		{&prod, KEY1_SECRET, KEY2_PUBLIC, 5, .None, true},
+		{&prod, KEY2_SECRET, "",          6, .None, true},
+		{&prod, KEY2_SECRET, KEY4_PUBLIC, 7, .Bad_Manifest, false},
+		{&dev,  KEY4_SECRET, KEY3_PUBLIC, 8, .Bad_Signature, false},
+		{&prod, KEY1_SECRET, KEY2_PUBLIC, 9, .Bad_Signature, false},
+	}
+	before: []u8
+	for step in steps {
+		issued := fmt.tprintf("2027-06-%02dT00:00:00Z", step.day)
+		m := er_manifest("dev.x.App", "1.0.0", "2027-07-01T00:00:00Z", step.directive, sha, 1, issued)
+		er_serve(&srv, m, step.signer)
+		testing.expect(t, check(step.build))
+		s := er_wait(t, step.build)
+		testing.expectf(t, s.error == step.err, "day %d %s: %v %s", step.day, step.directive, s.error, s.detail)
+		after, err := os.read_entire_file(path, context.temp_allocator)
+		testing.expectf(t, err == nil && (string(after) != string(before)) == step.writes, "day %d %s state change", step.day, step.directive)
+		before = after
+	}
+}
+
+@(test)
+test_cross_process_rotation_read_save_loop :: proc(t: ^testing.T) {
+	k1, _ := parse_public_key(KEY1_PUBLIC)
+	k2, _ := parse_public_key(KEY2_PUBLIC)
+	if dir, child := os.lookup_env("DAGDA_UPDATE_READ_LOOP_DIR", context.allocator); child {
+		defer delete(dir)
+		path := fmt.tprintf("%s/%s", dir, KEY_STATE_FILE)
+		ready := fmt.tprintf("%s/reader-ready", dir)
+		done := fmt.tprintf("%s/writer-done", dir)
+		start := time.tick_now()
+		for i := 0; ; i += 1 {
+			state, err, detail := load_key_state(path, k1, "dev.x.App", context.allocator)
+			testing.expectf(t, err == .None && is_retired_key(state, k2), "read %d: %v %s", i, err, detail)
+			key_state_destroy(&state)
+			if i == 0 {
+				testing.expect(t, os.write_entire_file(ready, "1") == nil)
+			} else if os.exists(done) {
+				break
+			}
+			if time.tick_since(start) > 30 * time.Second {
+				testing.fail_now(t, "writer did not finish")
+			}
+		}
+		return
+	}
+
+	dir, derr := os.make_directory_temp("", "dagda-update-stress-*", context.allocator)
+	testing.expect(t, derr == nil)
+	defer {
+		os.remove_all(dir)
+		delete(dir)
+	}
+	path := fmt.tprintf("%s/%s", dir, KEY_STATE_FILE)
+	state := make_initial_state(k1, context.temp_allocator)
+	append(&state.retired_keys, k2)
+	ok, _, _ := save_key_state(path, state)
+	testing.expect(t, ok)
+	exe, eerr := os.get_executable_path(context.temp_allocator)
+	testing.expect(t, eerr == nil)
+	reader, perr := os.process_start({
+		command = {exe, "-tests:test_cross_process_rotation_read_save_loop"},
+		env = environ_with(context.temp_allocator, {fmt.tprintf("DAGDA_UPDATE_READ_LOOP_DIR=%s", dir)}),
+	})
+	if perr != nil {
+		testing.fail_now(t, "could not start reader process")
+	}
+	ready := fmt.tprintf("%s/reader-ready", dir)
+	start := time.tick_now()
+	for !os.exists(ready) {
+		if time.tick_since(start) > 10 * time.Second {
+			_ = os.process_kill(reader)
+			_, _ = os.process_wait(reader)
+			testing.fail_now(t, "reader did not start")
+		}
+		time.sleep(5 * time.Millisecond)
+	}
+	for i in 0 ..< 128 {
+		saved, err, detail := save_key_state(path, state)
+		testing.expectf(t, saved, "save %d: %v %s", i, err, detail)
+	}
+	testing.expect(t, os.write_entire_file(fmt.tprintf("%s/writer-done", dir), "1") == nil)
+	exit, werr := os.process_wait(reader)
+	testing.expectf(t, werr == nil && exit.exit_code == 0, "reader exit: %v %d", werr, exit.exit_code)
+}

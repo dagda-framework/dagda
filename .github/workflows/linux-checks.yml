@@ -1639,7 +1639,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           # Exercise the native reader/writer handoff across several process launches.
           foreach ($i in 1..5) {
-            & $suite "-tests:test_cross_process_state_lock"
+            & $suite "-tests:test_cross_process_state_lock,test_cross_process_rotation_read_save_loop"
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
 

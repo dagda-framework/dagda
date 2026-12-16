@@ -271,6 +271,19 @@ app) to a new key `K2` without shipping a new app binary first (#372):
      `version >= current_version`). From that point on it accepts `K2`-signed
      manifests and refuses `K1`-signed ones, so ship a `K2`-compiled build only
      when you are ready for those installs to trust `K2` exclusively.
+   - **Unrelated build (default `allow_key_recovery = false`).** A binary
+     whose compiled key is outside the chain, staged key and retired set
+     trusts its compiled key. Ordinary signed releases leave the file intact.
+     To start its own chain, that key must sign an unexpired stage or cancel
+     for this app at the installed version or newer. The directive must pass
+     the shared staging floor described below. A staged successor can then
+     sign the cutover, which persists across restarts.
+   - **Two feeds sharing a state directory.** The file stores one chain and
+     its staged successor. Each qualifying re-root replaces
+     them and preserves every retired key. The displaced active and staged
+     keys are not retired merely by displacement. A returning feed needs
+     a fresh signed announcement to stage its successor again. Give feeds
+     separate state directories or app IDs to rotate independently.
 
 ### Threat model
 
@@ -278,9 +291,10 @@ app) to a new key `K2` without shipping a new app binary first (#372):
   `clock_tolerance` (default 24 h). Legacy manifests without `"expires"` are
   refused by default. Older versions (`version < current_version`) are never
   offered and never modify key state. Staged `next_key` updates and
-  cancellations are monotonic (by signed `"issued"`, else `"expires"`), so
-  replaying an older announcement of an abandoned staged key cannot re-stage
-  it.
+  cancellations must clear both the current staging timestamp and the
+  floor inherited from displaced chains, even on the first stage after a
+  re-root. Once an install records a cancellation, replaying the cancelled
+  announcement cannot restore the key through another feed's rotation.
 - **Tampered `expires`, `issued`, or `next_key`:** All are inside
   `update.json`, whose exact bytes are verified under Ed25519 before JSON
   parsing. Any edit fails with `Bad_Signature` before the manifest is read.
@@ -300,10 +314,12 @@ app) to a new key `K2` without shipping a new app binary first (#372):
   Single-key Ed25519 trust cannot prevent an attacker holding a currently
   trusted secret key from signing valid manifests.
   - **If a staged key `K2` leaks or is abandoned before cutover:** Treat `K2`
-    as compromised immediately. Publish a newer `K1`-signed manifest with
-    `--cancel-next-key` (`"next_key": null`) so installs that have not cut
-    over clear `K2` and refuse replays of the old announcement. **Be aware
-    of the race:** any install that already staged `K2` trusts `K2` until it
+    as compromised immediately. Publish a `K1`-signed manifest with
+    `--cancel-next-key` (`"next_key": null`) and an `issued` newer than
+    the last signed `issued` on each feed sharing the directory. If a prior
+    directive carried only `expires`, give the cancel a strictly later
+    expiry as well. Once an install records the cancel, re-rooting preserves
+    its replay protection. **Be aware of the race:** any install that already staged `K2` trusts `K2` until it
     fetches your cancel manifest; an attacker who controls both `K2` and the
     user's network/mirror can race to deliver a `K2`-signed manifest first,
     cutting that install over to `K2` (and retiring `K1`). If `K2` may have
@@ -317,28 +333,13 @@ app) to a new key `K2` without shipping a new app binary first (#372):
     2. For full recovery, ship an out-of-band release (website or app store)
        compiled with a **fresh** `Config.public_key = K_recovery` (never reuse
        a retired key) **and** `Config.allow_key_recovery = true`.
-       - By default (`Config.allow_key_recovery = false`), a binary whose
-         compiled-in key is unrelated to the persisted chain (not in the
-         chain, not the staged `next_key`, and not in `retired_keys`) will
-         trust only its compiled-in key. An ordinary signed release leaves
-         shared state intact. An unexpired manifest for this app at the
-         installed version or newer, signed by that compiled-in key, can
-         start a new chain with `next_key` or record a signed cancellation
-         with `"next_key": null`. The updater replaces the old links under
-         the state lock, preserves every retired key, and records the signed
-         staging timestamp. A staged successor can then sign the cutover.
-         A cutover without a prior signed announcement cannot start a chain.
-       - The installed binary supplies the new trust root. Sharing an
-         `app_id` alone gives a development feed no signing authority in a
-         production binary. A signed development rotation *can* displace
-         production's staged successor and its replay history, however.
-         The displaced active and staged keys are not retired by this
-         operation. Use separate app IDs or state directories for feeds
-         that need to rotate independently.
-       - With `Config.allow_key_recovery = true`, a fresh unrelated
-         `K_recovery` supersedes the compromised chain on disk, trusts only
-         `K_recovery`, and retires the previous chain's keys (never retiring
-         `K_recovery` itself).
+       On a verified check at the installed version or newer, this build
+       persists the new root and retires the displaced chain's active and
+       staged keys. It preserves earlier retirements and the staging floor.
+       If another feed already displaced the compromised chain, its former
+       keys may be absent from the file. Distribute the recovery binary to
+       every affected install and stop using binaries compiled with leaked
+       keys.
     3. On macOS, keep a real Developer ID signing identity; the installer
        checks `codesign --verify --deep --strict`, bundle identifier and
        version before swapping bundles.
@@ -352,6 +353,15 @@ app) to a new key `K2` without shipping a new app binary first (#372):
     POSIX, `LockFileEx`/`UnlockFileEx` on Windows; in-process mutex everywhere)
     with monotonic re-read-and-merge, so concurrent processes on macOS, Linux,
     and Windows cannot roll back a cutover.
+  - When an unrelated root displaces a chain, the updater carries forward
+    the newer of the displaced staging timestamp and any inherited floor.
+    Stage, replace and cancel directives must be strictly newer than that
+    floor under the same signed `issued` / legacy `expires` comparison.
+    The floor needs no signature of its own because it only restricts
+    staging. Every grant of trust still requires a signed announcement,
+    and accepted `issued` timestamps are bounded by now + clock tolerance.
+    A file carrying a floor uses state format 2. Older updaters report
+    `State_Error` on that file. State without a floor still uses format 1.
   - On POSIX, the updater refuses `update-keys.json` or its parent directory
     if it is a symlink (`lstat`), not owned by the current user (`euid`),
     writable by group or others, or inside an unreadable parent directory
@@ -359,6 +369,7 @@ app) to a new key `K2` without shipping a new app binary first (#372):
     Windows, symlink/reparse-point state files, directories, and lock files are
     likewise refused with `State_Error`. Windows readers hold the same lock
     while opening and reading existing state so their handles cannot block
+    replacement. The writer also retries briefly if an external reader blocks
     replacement. Windows does not check the owner or ACL of these paths.
   - **Deleting or restoring an older copy of `update-keys.json`:** If someone
     with write access to the user's profile deletes `update-keys.json` — or

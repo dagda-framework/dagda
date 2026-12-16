@@ -11,8 +11,11 @@ Existing `update.Config` literals compile as written. With the default
 ignored its own signed rotation announcements. It now persists a signed
 stage or cancellation under its compiled key and can follow the subsequent
 cutover. This replaces any other chain sharing the state directory and
-preserves retired keys. Give independently rotating test and production
-feeds separate state directories or app IDs.
+preserves retired keys and the displaced chain's staging floor. Give independently
+rotating test and production feeds separate state directories or app IDs.
+An isolated build with an unwritable state directory now fails rotation checks
+with `State_Error`. Older updaters also report `State_Error` when the shared
+file carries a format-2 staging floor.
 
 An otherwise valid older-version manifest with a future `issued` now yields
 `Up_To_Date` and leaves rotation state intact. Current and newer staging
