@@ -54,10 +54,12 @@ def composing_geometry(png_path, bounds):
         for x in range(x0, x1):
             px = base.pixel_at(w, rgb, x, y)
             # The highlight is a solid block; an anti-aliased glyph edge
-            # can match its grey for one pixel, so require a run of three.
-            if base.rgb_close(px, base.PREEDIT_BG_RGB) and x + 2 < x1 and all(
-                    base.rgb_close(base.pixel_at(w, rgb, x + d, y), base.PREEDIT_BG_RGB) for d in (1, 2)):
-                bg.extend((x + d, y) for d in range(3))
+            # can match its grey along a one-row stroke, so require a
+            # 3x3 block.
+            if base.rgb_close(px, base.PREEDIT_BG_RGB) and x + 2 < x1 and y + 2 < y1 and all(
+                    base.rgb_close(base.pixel_at(w, rgb, x + dx, y + dy), base.PREEDIT_BG_RGB)
+                    for dx in range(3) for dy in range(3)):
+                bg.extend((x + dx, y + dy) for dx in range(3) for dy in range(3))
             elif px == (240, 244, 250):
                 text_cols[x] = text_cols.get(x, 0) + 1
     assert bg, f"no composing highlight in {png_path}"
