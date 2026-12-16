@@ -146,8 +146,7 @@ menu_bar_height :: proc() -> f32 {
 	return menu_metrics(h).bar_h
 }
 
-// font_draw_text_face draws text with its top at y in a run face; with the
-// zero face it is exactly font_draw_text.
+// Chrome rows supply a text origin fitted to the output pixel grid.
 @(private = "package")
 font_draw_text_face :: proc(
 	font: ^Font,
@@ -164,7 +163,7 @@ font_draw_text_face :: proc(
 		return 0
 	}
 	baseline := y + font_ascender_face(font, px_height, face)
-	return font_draw_text_baseline_face(font, renderer, text, x, baseline, px_height, face, color, scale_x, scale_y)
+	return font_draw_text_baseline_face(font, renderer, text, x, baseline, px_height, face, color, scale_x, scale_y, device_baseline = true)
 }
 
 // Popup_List_Metrics sizes the dropdown and spelling lists.

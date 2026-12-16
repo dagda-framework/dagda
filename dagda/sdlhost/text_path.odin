@@ -307,11 +307,15 @@ text_path_build_layout :: proc(
 					return {}, nil, false
 				}
 			}
+			// Ink comes from the bitmap actually drawn (same tone, phase 0), so
+			// extents always contain the rendered pixels and legacy mode keeps
+			// v0.18.0's --tree bounds.
+			tone := smooth_text_tone(res.color, h.font.legacy_text)
 			for sg in line.glyphs {
 				if sg.face == nil {
 					continue
 				}
-				cg := shaped_glyph_get(&h.font, s, sg.face, sg.id, line.px)
+				cg := shaped_glyph_get(&h.font, s, sg.face, sg.id, line.px, 0, tone)
 				ink: dagda.Rect
 				if cg.width > 0 && cg.height > 0 {
 					ink = {
@@ -527,7 +531,7 @@ draw_text_path :: proc(h: ^Host, el: dagda.Resolved_Element, scale_x, scale_y: f
 		sx_bits      = transmute(u32)scale_x,
 		sy_bits      = transmute(u32)scale_y,
 		opacity_bits = transmute(u32)clamp(opacity, 0, 1),
-		content_hash = text_path_content_hash(el, entry, style, base_color, base_family, spans, el_t),
+		content_hash = tp_fnv_u32(text_path_content_hash(el, entry, style, base_color, base_family, spans, el_t), u32(h.font.legacy_text)),
 	}
 
 	h.text_path_cache.tick += 1
@@ -567,7 +571,8 @@ draw_text_path :: proc(h: ^Host, el: dagda.Resolved_Element, scale_x, scale_y: f
 			continue
 		}
 		ref := refs[pl.glyph]
-		cg := shaped_glyph_get(&h.font, s, ref.face, ref.glyph_id, ref.px)
+		tone := smooth_text_tone(ref.color, h.font.legacy_text)
+		cg := shaped_glyph_get(&h.font, s, ref.face, ref.glyph_id, ref.px, 0, tone)
 		if cg.width <= 0 || cg.height <= 0 || (len(cg.alpha) == 0 && len(cg.rgba) == 0) {
 			continue
 		}
