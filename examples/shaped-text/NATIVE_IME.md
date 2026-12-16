@@ -75,7 +75,7 @@ Then check these visually:
   - Compiles `macos_ime_keys.swift`.
   - Selects `com.apple.inputmethod.Kotoeri.RomajiTyping.Japanese` via TIS and reports the actual `TISInputSourceID`.
   - Brings the fixture to the front. If `NSRunningApplication.activate` is ignored (macOS 14 and later ignore it from a process that is not active), it sets the app's `AXFrontmost` through Accessibility.
-  - Clicks and types with HID-tap `CGEvent`s. The click goes to the field's point in the content area, found from the window height, since the title bar is 28 points on macOS 15 and 32 on macOS 26. Each attempt records the window under the click point (`click_attempts` in `result.json`).
+  - Clicks and types with HID-tap `CGEvent`s. The click goes to the field's point in the content area, found from the window height, since the title bar is 28 points on macOS 15 and 32 on macOS 26. It moves the pointer onto the point before pressing: a press that jumps the pointer into the window gives SDL no mouse focus, and the click is dropped. Each attempt records the window under the click point (`click_attempts` in `result.json`).
   - Restores the original source afterwards.
 - Writes `DIR/result.json` (per-case checks, preedit updates seen, commit), plus `trace.txt` and `stdout.txt`.
 - Exit codes: 0 pass, 1 a check failed, 2 native input unavailable (reported, never a pass).
