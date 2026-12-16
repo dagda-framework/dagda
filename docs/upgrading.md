@@ -4,6 +4,23 @@ Changes between releases that can stop an existing app from compiling or
 change what it receives. Each section says what changed, how to fix your
 code and how to check the fix.
 
+## v0.19.0: variable UI fonts supply missing styles (#399)
+
+On macOS, live windows using the default system UI font now draw
+`style = {bold = true}` in SF Bold, `{italic = true}` in SF Italic (found as
+`SFNSItalic.ttf`; it drew upright before), and `{bold = true, italic = true}`
+in a bold italic. Headless runs normally use Arial.
+Set `DAGDA_FONT_SYSTEM=1` to see the system font there too. In the stock
+styled-text example, “Café” becomes bold and the wider glyphs move “Big”
+to the right. Line breaks, caret positions and screenshots can also change.
+
+The same change applies to variable fonts such as Adwaita Sans that
+supply bold as an instance in the regular or italic file. There is no
+switch for the old style lookup. To keep the old appearance of a span that fell
+back to regular, remove the `bold` flag. For example, change
+`style = {bold = true, underline = true}` to `style = {underline = true}`.
+Clear `italic` too if the span previously fell back to upright.
+
 ## v0.19.0: corner radius and borderless mode on editable text fields (#397)
 
 ### What changed

@@ -494,6 +494,7 @@ font_load_styled_siblings :: proc(font: ^Font, base_path: string) {
 		{"-Regular.ttf", "-Bold.ttf", "-Italic.ttf", "-BoldItalic.ttf"},
 		{"-Regular.otf", "-Bold.otf", "-Italic.otf", "-BoldItalic.otf"},
 		{"DejaVuSans.ttf", "DejaVuSans-Bold.ttf", "DejaVuSans-Oblique.ttf", "DejaVuSans-BoldOblique.ttf"},
+		{"SFNS.ttf", "SFNSBold.ttf", "SFNSItalic.ttf", "SFNSBoldItalic.ttf"},
 		{"Arial.ttf", "Arial Bold.ttf", "Arial Italic.ttf", "Arial Bold Italic.ttf"},
 		{"arial.ttf", "arialbd.ttf", "ariali.ttf", "arialbi.ttf"},
 		{"segoeui.ttf", "segoeuib.ttf", "segoeuii.ttf", "segoeuiz.ttf"},
@@ -510,9 +511,14 @@ font_load_styled_siblings :: proc(font: ^Font, base_path: string) {
 			_ = font_try_load_styled_face(font, .Bold, b)
 			_ = font_try_load_styled_face(font, .Italic, i)
 			_ = font_try_load_styled_face(font, .Bold_Italic, bi)
-			return
+			break
 		}
 	}
+	font_try_style_variation(font, .Bold, font.face, base_path)
+	font_try_style_variation(font, .Italic, font.face, base_path)
+	italic := font.styled_faces[.Italic]
+	font_try_style_variation(font, .Bold_Italic, italic.face, italic.path, italic_source = true)
+	font_try_style_variation(font, .Bold_Italic, font.face, base_path, allow_upright = italic.face == nil)
 }
 
 font_load_face :: proc(font: ^Font, path: string, face_index: c.long = 0, face_hint: string = "") -> bool {

@@ -92,24 +92,36 @@ app_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 }
 
 main :: proc() {
-	present := false
+	present, weights := false, false
 	host_args: [dynamic]string
 	for i := 1; i < len(os.args); i += 1 {
 		if os.args[i] == "--present" {
 			present = true
+		} else if os.args[i] == "--weights" {
+			weights = true
 		} else {
 			append(&host_args, os.args[i])
 		}
 	}
 	opts, ok := sdlhost.parse_cli_args(host_args[:])
 	if !ok {
-		fmt.eprintln("usage: styled-text [--present] [--size WxH] [--socket <path>] [--control-stdin]")
+		fmt.eprintln("usage: styled-text [--present] [--weights] [--size WxH] [--socket <path>] [--control-stdin]")
 		os.exit(2)
 	}
 
 	state: Styled_App
 	app_init(&state, present)
 	defer app_destroy(&state)
+	if weights {
+		delete(state.text)
+		state.text = strings.clone("HHHH\nHHHH\nHHHH\nHHHH")
+		state.spans = {
+			{start = 5, end = 9, style = {bold = true}},
+			{start = 10, end = 14, style = {italic = true}},
+			{start = 15, end = 19, style = {bold = true, italic = true}},
+		}
+		state.styled_list[0].paragraph_aligns = nil
+	}
 
 	app := sdlhost.App{
 		title        = "Dagda — Styled Text",
