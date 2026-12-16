@@ -710,3 +710,31 @@ test_code_view_borrowed_frame_text_survives_edit_before_rebuild :: proc(t: ^test
 	testing.expect_value(t, tracker.current_memory_allocated, i64(0))
 	testing.expect_value(t, len(tracker.bad_free_array), 0)
 }
+
+@(test)
+test_replaced_diff_stays_valid_until_next_emit :: proc(t: ^testing.T) {
+	cv: Code_View
+	init(&cv, 4000, default_options(dark = true))
+	defer destroy(&cv)
+	patch_a := "--- a/x.sql\n+++ b/x.sql\n@@ -1,2 +1,2 @@\n-select 1;\n+select 2;\n keep;\n"
+	patch_b := "--- a/y.sql\n+++ b/y.sql\n@@ -1 +1 @@\n-a\n+b\n"
+	set_unified_diff(&cv, "sql", patch_a)
+	old_text := string(cv.diff.patch_buf[:])
+	testing.expect(t, len(old_text) > 0)
+	set_unified_diff(&cv, "sql", patch_b)
+	// The frame built from patch_a may still be on screen: its text must survive.
+	// Each replacement retires the previous diff (the first one retires the empty initial diff).
+	testing.expect_value(t, len(cv.retired_diffs), 2)
+	testing.expect_value(t, old_text, patch_a)
+	set_diff_texts(&cv, "sql", "a\n", "c\n")
+	testing.expect_value(t, len(cv.retired_diffs), 3)
+
+	target: Target
+	testing.expect(t, target_init(&target))
+	defer target_destroy(&target)
+	target_begin(&target)
+	emit(&cv, &target, {0, 0, 800, 500})
+	canvas := target_end(&target, {800, 500})
+	_ = canvas
+	testing.expect_value(t, len(cv.retired_diffs), 0)
+}

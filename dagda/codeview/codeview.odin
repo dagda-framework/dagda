@@ -124,6 +124,7 @@ Code_View :: struct {
 
 	doc:  highlight.Document,
 	diff: highlight.Diff_Document,
+	retired_diffs: [dynamic]highlight.Diff_Document, // replaced diffs the on-screen frame may still borrow; freed at the next emit
 
 	// Cached layout measurements (host-thread only).
 	last_rect:         dagda.Rect,
@@ -353,6 +354,7 @@ init :: proc(cv: ^Code_View, id: dagda.Object_Id, opts := Options{}, allocator :
 	cv.scratch_code.allocator = allocator
 	cv.scratch_gutter.allocator = allocator
 	cv.visible_rows.allocator = allocator
+	cv.retired_diffs.allocator = allocator
 	cv.diff_id_to_row.allocator = allocator
 	highlight.doc_init(&cv.doc, "", "", nil, allocator)
 	reserve(&cv.scratch_toks, 64)
@@ -382,6 +384,8 @@ destroy :: proc(cv: ^Code_View) {
 	release_id_range(cv.id_range_token)
 	highlight.doc_destroy(&cv.doc)
 	highlight.diff_doc_destroy(&cv.diff)
+	cv_free_retired_diffs(cv)
+	delete(cv.retired_diffs)
 	delete(cv.scratch_toks)
 	delete(cv.scratch_spans)
 	delete(cv.scratch_code)
@@ -465,6 +469,22 @@ cv_schedule_lex_step :: proc(cv: ^Code_View, vis_first, target_line: int) {
 	}
 }
 
+// cv_retire_diff keeps the current diff alive until the next emit: the frame on
+// screen still borrows its text, so it can't be freed before the rebuild.
+@(private = "file")
+cv_retire_diff :: proc(cv: ^Code_View) {
+	append(&cv.retired_diffs, cv.diff)
+	cv.diff = {}
+}
+
+@(private = "file")
+cv_free_retired_diffs :: proc(cv: ^Code_View) {
+	for &d in cv.retired_diffs {
+		highlight.diff_doc_destroy(&d)
+	}
+	clear(&cv.retired_diffs)
+}
+
 set_diff_texts :: proc(
 	cv: ^Code_View,
 	language: string,
@@ -476,6 +496,7 @@ set_diff_texts :: proc(
 	cv.mode = .Diff
 	cv.id_range_overflow = false
 	cv.id_range_overflow_logged = false
+	cv_retire_diff(cv)
 	highlight.diff_from_texts(
 		&cv.diff,
 		language,
@@ -495,6 +516,7 @@ set_unified_diff :: proc(cv: ^Code_View, language: string, patch_text: string) {
 	cv.mode = .Diff
 	cv.id_range_overflow = false
 	cv.id_range_overflow_logged = false
+	cv_retire_diff(cv)
 	highlight.diff_from_unified(
 		&cv.diff,
 		language,
@@ -953,6 +975,7 @@ emit_at_scroll_y :: proc(cv: ^Code_View, target: ^Target, rect: dagda.Rect, fall
 		return
 	}
 	highlight.doc_begin_frame(&cv.doc)
+	cv_free_retired_diffs(cv)
 	check_range_capacity(cv, target)
 	cv.last_rect = rect
 	cv.last_overflow_rows = 0
