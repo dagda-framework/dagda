@@ -33,6 +33,11 @@ app := sdlhost.App{
     badges, and revealed toolbar buttons inside a row keep the row hovered with
     zero callbacks and zero rebuilds, while overlapping floating panels or
     sheets occlude rows behind them.
+    Keep a revealed toolbar fully inside its row's bounds, or list a wrapper
+    target that encloses both. A toolbar that sticks out past the row (for
+    example straddling its top edge) covers the row when the pointer is on
+    it, so the row stops being hovered, the toolbar is hidden, and the pair
+    flickers until the loop guard stops it.
   - When **empty** (unfiltered mode) and `App.on_hover_change` is set, every
     non-decoration element in the active layer participates.
 - **`App.on_hover_change`** (`Hover_Change_Handler`): called on the **host
