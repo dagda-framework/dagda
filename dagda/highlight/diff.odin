@@ -323,6 +323,8 @@ diff_from_unified :: proc(
 	s := d.patch_buf
 	old_no := 0
 	new_no := 0
+	rem_old := 0
+	rem_new := 0
 	old_state: Line_State
 	new_state: Line_State
 	next_id: u64 = 1
@@ -342,9 +344,109 @@ diff_from_unified :: proc(
 		raw := s[start:end]
 		start = i + 1
 
-		switch {
-		case strings.has_prefix(raw, "diff "), strings.has_prefix(raw, "index "),
-		     strings.has_prefix(raw, "--- "), strings.has_prefix(raw, "+++ "):
+		if strings.has_prefix(raw, "\\ No newline") {
+			continue
+		}
+
+		// Inside an active hunk, honor the hunk's remaining old/new line counts
+		// so body lines beginning with "--- ", "+++ ", "diff ", or "index "
+		// (e.g. removed SQL/Lua "--" comments, YAML "---" markers, or "++"
+		// additions) are never misread as file headers.
+		if rem_old > 0 || rem_new > 0 {
+			if len(raw) > 0 && raw[0] == '-' && rem_old > 0 {
+				body := raw[1:]
+				st := old_state
+				if d.language != nil {
+					old_state = lex_line(d.language, body, old_state, nil)
+				}
+				append(&d.entries, Diff_Entry{
+					id          = next_id,
+					kind        = .Removed,
+					old_line_no = old_no,
+					text        = body,
+					in_state    = st,
+					region_idx  = -1,
+				})
+				old_no += 1
+				rem_old -= 1
+				next_id += 1
+				if len(body) > d.max_line_len { d.max_line_len = len(body) }
+				continue
+			}
+			if len(raw) > 0 && raw[0] == '+' && rem_new > 0 {
+				body := raw[1:]
+				st := new_state
+				if d.language != nil {
+					new_state = lex_line(d.language, body, new_state, nil)
+				}
+				append(&d.entries, Diff_Entry{
+					id          = next_id,
+					kind        = .Added,
+					new_line_no = new_no,
+					text        = body,
+					in_state    = st,
+					region_idx  = -1,
+				})
+				new_no += 1
+				rem_new -= 1
+				next_id += 1
+				if len(body) > d.max_line_len { d.max_line_len = len(body) }
+				continue
+			}
+			if (len(raw) == 0 || raw[0] == ' ') && rem_old > 0 && rem_new > 0 {
+				body := len(raw) > 0 ? raw[1:] : ""
+				st := new_state
+				if d.language != nil {
+					next_st := lex_line(d.language, body, new_state, nil)
+					old_state = next_st
+					new_state = next_st
+				}
+				append(&d.entries, Diff_Entry{
+					id          = next_id,
+					kind        = .Context,
+					old_line_no = old_no,
+					new_line_no = new_no,
+					text        = body,
+					in_state    = st,
+					region_idx  = -1,
+				})
+				old_no += 1
+				new_no += 1
+				rem_old -= 1
+				rem_new -= 1
+				next_id += 1
+				if len(body) > d.max_line_len { d.max_line_len = len(body) }
+				continue
+			}
+			// Truncated/malformed hunk: leave hunk mode and parse as between-hunk header.
+			rem_old = 0
+			rem_new = 0
+		}
+
+		// Between hunks: accept hunk headers and git/unified preamble metadata
+		// only; skip blank lines and non-patch text so preamble lines never
+		// become numbered context lines.
+		if strings.has_prefix(raw, "@@") {
+			if os_n, oc_n, ns_n, nc_n, ok := parse_hunk_header(raw); ok {
+				old_no = os_n
+				new_no = ns_n
+				rem_old = oc_n
+				rem_new = nc_n
+				old_state = {}
+				new_state = {}
+				append(&d.entries, Diff_Entry{
+					id         = next_id,
+					kind       = .Hunk_Header,
+					text       = raw,
+					region_idx = -1,
+				})
+				next_id += 1
+				if len(raw) > d.max_line_len { d.max_line_len = len(raw) }
+				continue
+			}
+		}
+
+		if is_diff_preamble_line(raw) {
 			append(&d.entries, Diff_Entry{
 				id         = next_id,
 				kind       = .File_Header,
@@ -353,84 +455,6 @@ diff_from_unified :: proc(
 			})
 			next_id += 1
 			if len(raw) > d.max_line_len { d.max_line_len = len(raw) }
-
-		case strings.has_prefix(raw, "@@"):
-			os_n, ns_n, ok := parse_hunk_header(raw)
-			if ok {
-				old_no = os_n
-				new_no = ns_n
-			}
-			old_state = {}
-			new_state = {}
-			append(&d.entries, Diff_Entry{
-				id         = next_id,
-				kind       = .Hunk_Header,
-				text       = raw,
-				region_idx = -1,
-			})
-			next_id += 1
-			if len(raw) > d.max_line_len { d.max_line_len = len(raw) }
-
-		case len(raw) > 0 && raw[0] == '+':
-			body := raw[1:]
-			st := new_state
-			if d.language != nil {
-				new_state = lex_line(d.language, body, new_state, nil)
-			}
-			append(&d.entries, Diff_Entry{
-				id          = next_id,
-				kind        = .Added,
-				new_line_no = new_no,
-				text        = body,
-				in_state    = st,
-				region_idx  = -1,
-			})
-			new_no += 1
-			next_id += 1
-			if len(body) > d.max_line_len { d.max_line_len = len(body) }
-
-		case len(raw) > 0 && raw[0] == '-':
-			body := raw[1:]
-			st := old_state
-			if d.language != nil {
-				old_state = lex_line(d.language, body, old_state, nil)
-			}
-			append(&d.entries, Diff_Entry{
-				id          = next_id,
-				kind        = .Removed,
-				old_line_no = old_no,
-				text        = body,
-				in_state    = st,
-				region_idx  = -1,
-			})
-			old_no += 1
-			next_id += 1
-			if len(body) > d.max_line_len { d.max_line_len = len(body) }
-
-		case strings.has_prefix(raw, "\\ No newline"):
-			continue
-
-		case:
-			body := (len(raw) > 0 && raw[0] == ' ') ? raw[1:] : raw
-			st := new_state
-			if d.language != nil {
-				next_st := lex_line(d.language, body, new_state, nil)
-				old_state = next_st
-				new_state = next_st
-			}
-			append(&d.entries, Diff_Entry{
-				id          = next_id,
-				kind        = .Context,
-				old_line_no = old_no,
-				new_line_no = new_no,
-				text        = body,
-				in_state    = st,
-				region_idx  = -1,
-			})
-			old_no += 1
-			new_no += 1
-			next_id += 1
-			if len(body) > d.max_line_len { d.max_line_len = len(body) }
 		}
 	}
 
@@ -541,7 +565,7 @@ diff_rebuild_rows :: proc(d: ^Diff_Document) {
 				left_line_no   = e.old_line_no,
 				left_text      = e.text,
 				left_in_state  = e.in_state,
-				right_id       = e.id + 500_000_000,
+				right_id       = e.id,
 				right_kind     = .Context,
 				right_line_no  = e.new_line_no,
 				right_text     = e.text,
@@ -595,36 +619,94 @@ diff_rebuild_rows :: proc(d: ^Diff_Document) {
 	}
 }
 
-// --- Hunk header parser ------------------------------------------------------
+// --- Hunk header & preamble parser -------------------------------------------
 
 @(private = "file")
-parse_hunk_header :: proc(line: string) -> (old_start, new_start: int, ok: bool) {
-	// Format: @@ -old_s[,old_c] +new_s[,new_c] @@
-	minus := strings.index_byte(line, '-')
-	if minus < 0 { return 0, 0, false }
-	plus := strings.index_byte(line[minus + 1:], '+')
-	if plus < 0 { return 0, 0, false }
-	plus += minus + 1
-
-	old_s, ok1 := parse_leading_uint(line[minus + 1:])
-	new_s, ok2 := parse_leading_uint(line[plus + 1:])
-	if !ok1 || !ok2 { return 0, 0, false }
-	return old_s, new_s, true
+is_diff_preamble_line :: proc(raw: string) -> bool {
+	return strings.has_prefix(raw, "diff ") ||
+		strings.has_prefix(raw, "index ") ||
+		strings.has_prefix(raw, "--- ") ||
+		strings.has_prefix(raw, "+++ ") ||
+		raw == "---" || raw == "+++" ||
+		strings.has_prefix(raw, "old mode ") ||
+		strings.has_prefix(raw, "new mode ") ||
+		strings.has_prefix(raw, "new file mode ") ||
+		strings.has_prefix(raw, "deleted file mode ") ||
+		strings.has_prefix(raw, "copy from ") ||
+		strings.has_prefix(raw, "copy to ") ||
+		strings.has_prefix(raw, "rename from ") ||
+		strings.has_prefix(raw, "rename to ") ||
+		strings.has_prefix(raw, "similarity index ") ||
+		strings.has_prefix(raw, "dissimilarity index ") ||
+		strings.has_prefix(raw, "Binary files ")
 }
 
 @(private = "file")
-parse_leading_uint :: proc(s: string) -> (int, bool) {
+parse_hunk_header :: proc(line: string) -> (old_start, old_count, new_start, new_count: int, ok: bool) {
+	// Format: @@ -old_s[,old_c] +new_s[,new_c] @@[ optional context]
+	if !strings.has_prefix(line, "@@") {
+		return 0, 0, 0, 0, false
+	}
+	minus := strings.index_byte(line[2:], '-')
+	if minus < 0 { return 0, 0, 0, 0, false }
+	minus += 2
+
+	old_s, n1, ok1 := parse_leading_uint(line[minus + 1:])
+	if !ok1 { return 0, 0, 0, 0, false }
+	pos := minus + 1 + n1
+	old_c := 1
+	if pos < len(line) && line[pos] == ',' {
+		c, nc, okc := parse_leading_uint(line[pos + 1:])
+		if !okc { return 0, 0, 0, 0, false }
+		old_c = c
+		pos += 1 + nc
+	}
+
+	plus_rel := strings.index_byte(line[pos:], '+')
+	if plus_rel < 0 { return 0, 0, 0, 0, false }
+	plus := pos + plus_rel
+
+	new_s, m1, ok2 := parse_leading_uint(line[plus + 1:])
+	if !ok2 { return 0, 0, 0, 0, false }
+	pos = plus + 1 + m1
+	new_c := 1
+	if pos < len(line) && line[pos] == ',' {
+		c, nc, okc := parse_leading_uint(line[pos + 1:])
+		if !okc { return 0, 0, 0, 0, false }
+		new_c = c
+		pos += 1 + nc
+	}
+
+	if strings.index(line[pos:], "@@") < 0 {
+		return 0, 0, 0, 0, false
+	}
+	return old_s, old_c, new_s, new_c, true
+}
+
+@(private = "file")
+parse_leading_uint :: proc(s: string) -> (val: int, consumed: int, ok: bool) {
 	j := 0
 	for j < len(s) && s[j] >= '0' && s[j] <= '9' {
 		j += 1
 	}
-	if j == 0 { return 0, false }
-	return strconv.parse_int(s[:j])
+	if j == 0 { return 0, 0, false }
+	v, v_ok := strconv.parse_int(s[:j])
+	return v, j, v_ok
 }
 
-// --- Myers O(ND) line diff ---------------------------------------------------
+// --- Linear-space Myers divide-and-conquer line diff -------------------------
+//
+// Uses Myers (1986) Section 4b middle-snake divide-and-conquer with two
+// reusable O(MYERS_MAX_D) vectors (~16 KiB total working memory), instead of
+// an O(D^2) trace table. When the differing middle slice's edit distance
+// exceeds MYERS_MAX_D, it falls back cleanly to a single line-replace hunk
+// (all removed lines followed by all added lines) so huge unrelated diffs stay
+// strictly bounded in both time and memory.
 
-@(private = "file")
+MYERS_MAX_D         :: 1024
+MAX_WORD_DIFF_BLOCK :: 256
+
+@(private = "package")
 Line_Diff_Op :: struct {
 	kind:    Diff_Line_Kind,
 	old_idx: int,
@@ -632,139 +714,211 @@ Line_Diff_Op :: struct {
 }
 
 @(private = "file")
-compute_line_diff_ops :: proc(old_lines, new_lines: []string, allocator := context.allocator) -> [dynamic]Line_Diff_Op {
-	ops := make([dynamic]Line_Diff_Op, 0, len(old_lines) + len(new_lines), allocator)
+Middle_Snake :: struct {
+	x_start, y_start: int,
+	x_end, y_end:     int,
+	found:            bool,
+}
 
-	// Trim identical prefix and suffix first so common edits stay O(changed).
+@(private = "file")
+myers_find_middle_snake :: proc(a, b: []string, vf, vb: []int, max_d: int) -> Middle_Snake {
+	n := len(a)
+	m := len(b)
+	delta := n - m
+	odd := (delta & 1) != 0
+	half_max := min((n + m + 1) / 2, (max_d + 1) / 2)
+	off := half_max + 1
+
+	// Reset only the slice of vf/vb used by this call.
+	span := 2 * half_max + 3
+	for i in 0 ..< span {
+		vf[i] = -1
+		vb[i] = -1
+	}
+	vf[off + 1] = 0
+	vb[off + 1] = 0
+
+	for d := 0; d <= half_max; d += 1 {
+		// Forward step.
+		for k := -d; k <= d; k += 2 {
+			x_start: int
+			if d == 0 {
+				x_start = 0
+			} else {
+				down_ok := k != d && vf[off + k + 1] >= 0
+				right_ok := k != -d && vf[off + k - 1] >= 0
+				down_x := down_ok ? vf[off + k + 1] : -1
+				right_x := right_ok ? vf[off + k - 1] + 1 : -1
+				if down_ok && (down_x > n || down_x - k > m) {
+					down_ok = false
+				}
+				if right_ok && (right_x > n || right_x - k > m) {
+					right_ok = false
+				}
+				if !down_ok && !right_ok {
+					vf[off + k] = -1
+					continue
+				}
+				if down_ok && (!right_ok || down_x >= right_x) {
+					x_start = down_x
+				} else {
+					x_start = right_x
+				}
+			}
+			y_start := x_start - k
+			x := x_start
+			y := y_start
+			for x < n && y < m && a[x] == b[y] {
+				x += 1
+				y += 1
+			}
+			vf[off + k] = x
+			if odd {
+				kb := delta - k
+				if kb >= -(d - 1) && kb <= (d - 1) && vb[off + kb] >= 0 && x + vb[off + kb] >= n {
+					return Middle_Snake{
+						x_start = x_start,
+						y_start = y_start,
+						x_end   = x,
+						y_end   = y,
+						found   = true,
+					}
+				}
+			}
+		}
+
+		// Backward step (mirrored coordinates u = n - x, v = m - y, kb = u - v).
+		for kb := -d; kb <= d; kb += 2 {
+			u_start: int
+			if d == 0 {
+				u_start = 0
+			} else {
+				down_ok := kb != d && vb[off + kb + 1] >= 0
+				right_ok := kb != -d && vb[off + kb - 1] >= 0
+				down_u := down_ok ? vb[off + kb + 1] : -1
+				right_u := right_ok ? vb[off + kb - 1] + 1 : -1
+				if down_ok && (down_u > n || down_u - kb > m) {
+					down_ok = false
+				}
+				if right_ok && (right_u > n || right_u - kb > m) {
+					right_ok = false
+				}
+				if !down_ok && !right_ok {
+					vb[off + kb] = -1
+					continue
+				}
+				if down_ok && (!right_ok || down_u >= right_u) {
+					u_start = down_u
+				} else {
+					u_start = right_u
+				}
+			}
+			v_start := u_start - kb
+			u := u_start
+			v := v_start
+			for u < n && v < m && a[n - 1 - u] == b[m - 1 - v] {
+				u += 1
+				v += 1
+			}
+			vb[off + kb] = u
+			if !odd {
+				k := delta - kb
+				if k >= -d && k <= d && vf[off + k] >= 0 && vf[off + k] + u >= n {
+					return Middle_Snake{
+						x_start = n - u,
+						y_start = m - v,
+						x_end   = n - u_start,
+						y_end   = m - v_start,
+						found   = true,
+					}
+				}
+			}
+		}
+	}
+	return {}
+}
+
+@(private = "file")
+myers_diff_rec :: proc(
+	a, b: []string,
+	a_base, b_base: int,
+	vf, vb: []int,
+	max_d: int,
+	ops: ^[dynamic]Line_Diff_Op,
+) {
+	// Trim common prefix and suffix before dividing.
 	prefix := 0
-	min_len := min(len(old_lines), len(new_lines))
-	for prefix < min_len && old_lines[prefix] == new_lines[prefix] {
+	min_len := min(len(a), len(b))
+	for prefix < min_len && a[prefix] == b[prefix] {
 		prefix += 1
 	}
 	suffix := 0
 	for suffix < (min_len - prefix) &&
-	    old_lines[len(old_lines) - 1 - suffix] == new_lines[len(new_lines) - 1 - suffix] {
+	    a[len(a) - 1 - suffix] == b[len(b) - 1 - suffix] {
 		suffix += 1
 	}
 
 	for i in 0 ..< prefix {
-		append(&ops, Line_Diff_Op{kind = .Context, old_idx = i, new_idx = i})
+		append(ops, Line_Diff_Op{kind = .Context, old_idx = a_base + i, new_idx = b_base + i})
 	}
 
-	a := old_lines[prefix:len(old_lines) - suffix]
-	b := new_lines[prefix:len(new_lines) - suffix]
-	n := len(a)
-	m := len(b)
+	ma := a[prefix:len(a) - suffix]
+	mb := b[prefix:len(b) - suffix]
+	ma_base := a_base + prefix
+	mb_base := b_base + prefix
+	n := len(ma)
+	m := len(mb)
 
 	if n == 0 {
 		for j in 0 ..< m {
-			append(&ops, Line_Diff_Op{kind = .Added, new_idx = prefix + j})
+			append(ops, Line_Diff_Op{kind = .Added, new_idx = mb_base + j})
 		}
 	} else if m == 0 {
 		for i in 0 ..< n {
-			append(&ops, Line_Diff_Op{kind = .Removed, old_idx = prefix + i})
+			append(ops, Line_Diff_Op{kind = .Removed, old_idx = ma_base + i})
 		}
 	} else {
-		// Myers O(ND) with a bounded D cap for pathological huge diffs.
-		max_d := min(n + m, 4096)
-		offset := max_d
-		v_len := 2 * max_d + 1
-		v := make([]int, v_len, context.temp_allocator)
-		defer delete(v, context.temp_allocator)
-		trace := make([dynamic][]int, 0, min(max_d + 1, 256), context.temp_allocator)
-		defer {
-			for snap in trace {
-				delete(snap, context.temp_allocator)
-			}
-			delete(trace)
-		}
-
-		found_d := -1
-		outer: for d := 0; d <= max_d; d += 1 {
-			snap := make([]int, 2 * d + 1, context.temp_allocator)
-			for idx in 0 ..< len(snap) {
-				snap[idx] = v[offset - d + idx]
-			}
-			append(&trace, snap)
-
-			for k := -d; k <= d; k += 2 {
-				x: int
-				if k == -d || (k != d && v[offset + k - 1] < v[offset + k + 1]) {
-					x = v[offset + k + 1]
-				} else {
-					x = v[offset + k - 1] + 1
-				}
-				y := x - k
-				for x < n && y < m && a[x] == b[y] {
-					x += 1
-					y += 1
-				}
-				v[offset + k] = x
-				if x >= n && y >= m {
-					found_d = d
-					break outer
-				}
-			}
-		}
-
-		if found_d >= 0 {
-			// Backtrack shortest edit script in reverse.
-			mid := make([dynamic]Line_Diff_Op, 0, n + m, context.temp_allocator)
-			defer delete(mid)
-			x := n
-			y := m
-			for d := found_d; d > 0; d -= 1 {
-				snap := trace[d]
-				k := x - y
-				prev_k: int
-				if k == -d || (k != d && snap[k - 1 + d] < snap[k + 1 + d]) {
-					prev_k = k + 1
-				} else {
-					prev_k = k - 1
-				}
-				prev_x := snap[prev_k + d]
-				prev_y := prev_x - prev_k
-				for x > prev_x && y > prev_y {
-					x -= 1
-					y -= 1
-					append(&mid, Line_Diff_Op{kind = .Context, old_idx = prefix + x, new_idx = prefix + y})
-				}
-				if x == prev_x {
-					y -= 1
-					append(&mid, Line_Diff_Op{kind = .Added, new_idx = prefix + y})
-				} else {
-					x -= 1
-					append(&mid, Line_Diff_Op{kind = .Removed, old_idx = prefix + x})
-				}
-			}
-			for x > 0 && y > 0 {
-				x -= 1
-				y -= 1
-				append(&mid, Line_Diff_Op{kind = .Context, old_idx = prefix + x, new_idx = prefix + y})
-			}
-			for j := len(mid) - 1; j >= 0; j -= 1 {
-				append(&ops, mid[j])
-			}
-		} else {
-			// Fallback when edit distance exceeds cap: emit all removed then added.
+		snake := myers_find_middle_snake(ma, mb, vf, vb, max_d)
+		if !snake.found {
+			// Fallback when edit distance exceeds MYERS_MAX_D: line-replace hunk.
 			for i in 0 ..< n {
-				append(&ops, Line_Diff_Op{kind = .Removed, old_idx = prefix + i})
+				append(ops, Line_Diff_Op{kind = .Removed, old_idx = ma_base + i})
 			}
 			for j in 0 ..< m {
-				append(&ops, Line_Diff_Op{kind = .Added, new_idx = prefix + j})
+				append(ops, Line_Diff_Op{kind = .Added, new_idx = mb_base + j})
 			}
+		} else {
+			myers_diff_rec(ma[:snake.x_start], mb[:snake.y_start], ma_base, mb_base, vf, vb, max_d, ops)
+			for x, y := snake.x_start, snake.y_start; x < snake.x_end && y < snake.y_end; x, y = x + 1, y + 1 {
+				append(ops, Line_Diff_Op{kind = .Context, old_idx = ma_base + x, new_idx = mb_base + y})
+			}
+			myers_diff_rec(ma[snake.x_end:], mb[snake.y_end:], ma_base + snake.x_end, mb_base + snake.y_end, vf, vb, max_d, ops)
 		}
 	}
 
-	old_suf_start := len(old_lines) - suffix
-	new_suf_start := len(new_lines) - suffix
+	a_suf := len(a) - suffix
+	b_suf := len(b) - suffix
 	for i in 0 ..< suffix {
-		append(&ops, Line_Diff_Op{
+		append(ops, Line_Diff_Op{
 			kind    = .Context,
-			old_idx = old_suf_start + i,
-			new_idx = new_suf_start + i,
+			old_idx = a_base + a_suf + i,
+			new_idx = b_base + b_suf + i,
 		})
 	}
+}
+
+@(private = "package")
+compute_line_diff_ops :: proc(old_lines, new_lines: []string, allocator := context.allocator) -> [dynamic]Line_Diff_Op {
+	ops := make([dynamic]Line_Diff_Op, 0, len(old_lines) + len(new_lines), allocator)
+	max_d := min(len(old_lines) + len(new_lines), MYERS_MAX_D)
+	half_max := (max_d + 1) / 2
+	buf_len := 2 * half_max + 3
+	vf := make([]int, buf_len, context.temp_allocator)
+	vb := make([]int, buf_len, context.temp_allocator)
+	defer delete(vf, context.temp_allocator)
+	defer delete(vb, context.temp_allocator)
+
+	myers_diff_rec(old_lines, new_lines, 0, 0, vf, vb, max_d, &ops)
 	return ops
 }
 
@@ -838,8 +992,22 @@ compute_word_diff :: proc(
 	na := len(a) - pre - suf
 	nb := len(b) - pre - suf
 
-	old_out := make([dynamic]Diff_Word_Span, 0, 4, allocator)
-	new_out := make([dynamic]Diff_Word_Span, 0, 4, allocator)
+	old_out := make([dynamic]Diff_Word_Span, allocator)
+	new_out := make([dynamic]Diff_Word_Span, allocator)
+
+	finish :: proc(old_out, new_out: ^[dynamic]Diff_Word_Span) -> (old_s, new_s: []Diff_Word_Span) {
+		if len(old_out) == 0 {
+			delete(old_out^)
+		} else {
+			old_s = old_out[:]
+		}
+		if len(new_out) == 0 {
+			delete(new_out^)
+		} else {
+			new_s = new_out[:]
+		}
+		return old_s, new_s
+	}
 
 	append_span :: proc(dst: ^[dynamic]Diff_Word_Span, s, e: int) {
 		if s >= e { return }
@@ -859,7 +1027,7 @@ compute_word_diff :: proc(
 		if nb > 0 {
 			append_span(&new_out, b[pre].start, b[pre + nb - 1].end)
 		}
-		return old_out[:], new_out[:]
+		return finish(&old_out, &new_out)
 	}
 
 	// DP LCS table on [0..na] x [0..nb].
@@ -903,7 +1071,7 @@ compute_word_diff :: proc(
 		j += 1
 	}
 
-	return old_out[:], new_out[:]
+	return finish(&old_out, &new_out)
 }
 
 @(private = "file")
@@ -926,6 +1094,9 @@ attach_word_diffs :: proc(d: ^Diff_Document) {
 		}
 		add_e := i
 		pairs := min(rem_e - rem_s, add_e - add_s)
+		if pairs > MAX_WORD_DIFF_BLOCK {
+			continue
+		}
 		for k in 0 ..< pairs {
 			old_e := &d.entries[rem_s + k]
 			new_e := &d.entries[add_s + k]

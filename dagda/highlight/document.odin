@@ -3,21 +3,28 @@ package highlight
 import "core:mem"
 import "core:strings"
 
+// Default upper bound on lines re-lexed synchronously inside a single
+// doc_edit_line call when an edit changes carried state without converging
+// (e.g. opening an unclosed block comment near the top of a 100k-line file).
+// Beyond this bound, lexed_to is pulled back to the last updated line so the
+// remainder stays lazy and frame times stay strictly bounded (#409).
+DEFAULT_EDIT_RELEX_BUDGET :: 256
+
 // Document holds a line-indexed source buffer with per-line carried lexer
-// states for O(1) incremental single-line re-lexing and lazy highlighting of
-// large (100,000+ line) files (#409).
+// states for O(1) incremental single-line re-lexing and lazy, bounded-chunk
+// highlighting of large (100,000+ line) files (#409).
 Document :: struct {
 	allocator:           mem.Allocator,
 	language_name:       string,
 	language:            ^Language,
-	backing:             string,          // owned snapshot from doc_set_text
-	lines:               [dynamic]string, // slices into backing or edited_lines
-	edited_lines:        [dynamic]string, // owned strings created by edit/append
+	backing:             string,              // owned snapshot from doc_set_text
+	lines:               [dynamic]string,     // slices into backing or owned_lines
+	owned_lines:         map[int][dynamic]u8, // reusable per-line buffers for edited/appended lines
 	states:              [dynamic]Line_State, // outgoing Line_State after line i
-	lexed_to:            int,             // states[0..<lexed_to] are valid
-	max_line_len:        int,             // longest line byte length (for horizontal scroll)
-	last_relexed_lines:  int,             // lines lexed during the most recent edit/append
-	total_relexed_lines: int,             // cumulative lines lexed across edits/ensures
+	lexed_to:            int,                 // states[0..<lexed_to] are valid
+	max_line_len:        int,                 // longest line byte length (for horizontal scroll)
+	last_relexed_lines:  int,                 // exact lines lexed during the most recent edit/append
+	total_relexed_lines: int,                 // cumulative lines lexed across edits/ensures
 }
 
 // doc_init initializes a Document with the given language and source text.
@@ -30,7 +37,7 @@ doc_init :: proc(
 ) {
 	doc^ = {allocator = allocator}
 	doc.lines.allocator = allocator
-	doc.edited_lines.allocator = allocator
+	doc.owned_lines.allocator = allocator
 	doc.states.allocator = allocator
 	doc_set_text(doc, language_name, text, reg)
 }
@@ -46,18 +53,18 @@ doc_destroy :: proc(doc: ^Document) {
 	}
 	delete(doc.language_name, a)
 	delete(doc.backing, a)
-	for s in doc.edited_lines {
-		delete(s, a)
+	for _, buf in doc.owned_lines {
+		delete(buf)
 	}
-	delete(doc.edited_lines)
+	delete(doc.owned_lines)
 	delete(doc.lines)
 	delete(doc.states)
 	doc^ = {}
 }
 
 // doc_set_text replaces the document's language and text, indexing all line
-// boundaries without eagerly lexing every line (states are computed lazily up
-// to the visible window or edited line).
+// boundaries without eagerly lexing every line (states are computed lazily in
+// bounded chunks up to the visible window).
 doc_set_text :: proc(doc: ^Document, language_name: string, text: string, reg: ^Registry = nil) {
 	if doc == nil {
 		return
@@ -65,7 +72,7 @@ doc_set_text :: proc(doc: ^Document, language_name: string, text: string, reg: ^
 	if doc.allocator.procedure == nil {
 		doc.allocator = context.allocator
 		doc.lines.allocator = doc.allocator
-		doc.edited_lines.allocator = doc.allocator
+		doc.owned_lines.allocator = doc.allocator
 		doc.states.allocator = doc.allocator
 	}
 	a := doc.allocator
@@ -75,10 +82,10 @@ doc_set_text :: proc(doc: ^Document, language_name: string, text: string, reg: ^
 	doc.language = find_language(language_name, reg)
 
 	delete(doc.backing, a)
-	for s in doc.edited_lines {
-		delete(s, a)
+	for _, buf in doc.owned_lines {
+		delete(buf)
 	}
-	clear(&doc.edited_lines)
+	clear(&doc.owned_lines)
 	clear(&doc.lines)
 	clear(&doc.states)
 
@@ -87,11 +94,6 @@ doc_set_text :: proc(doc: ^Document, language_name: string, text: string, reg: ^
 	doc.max_line_len = 0
 	doc.last_relexed_lines = 0
 
-	// Split backing into lines without trailing '\r' or '\n'.
-	// An empty string still represents 1 empty line so views stay non-empty,
-	// unless text is completely empty (0 bytes -> 0 lines if empty? Keep 1 empty
-	// line only if caller expects it? Let's keep 0 lines for "" and N lines for
-	// non-empty text).
 	s := doc.backing
 	if len(s) > 0 {
 		// Pre-count newlines for a single allocation on 100k-line files.
@@ -156,32 +158,53 @@ doc_line :: proc(doc: ^Document, index: int) -> string {
 	return doc.lines[index]
 }
 
-// doc_ensure_states_to advances the lazy lexer state frontier so states[0..=target_line]
-// are up to date. Returns the number of lines lexed during this call.
-doc_ensure_states_to :: proc(doc: ^Document, target_line: int) -> int {
+// doc_has_state reports whether line index's incoming lexer state is already
+// computed (so doc_lex_line can highlight it in O(1) without advancing the
+// frontier across prior lines).
+doc_has_state :: proc(doc: ^Document, index: int) -> bool {
+	if doc == nil || doc.language == nil || index <= 0 {
+		return true
+	}
+	return index <= doc.lexed_to
+}
+
+// doc_lex_chunk advances the lazy lexer state frontier toward target_line by
+// at most max_lines lines (or all the way when max_lines <= 0). Returns the
+// exact number of lines lexed and whether the frontier now covers target_line.
+doc_lex_chunk :: proc(doc: ^Document, target_line: int, max_lines: int) -> (lexed: int, reached: bool) {
 	if doc == nil || len(doc.lines) == 0 || target_line < 0 {
-		return 0
+		return 0, true
 	}
 	limit := min(target_line + 1, len(doc.lines))
 	if doc.lexed_to >= limit {
-		return 0
+		return 0, true
 	}
 	if doc.language == nil {
 		doc.lexed_to = limit
-		return 0
+		return 0, true
+	}
+	stop := limit
+	if max_lines > 0 && doc.lexed_to + max_lines < stop {
+		stop = doc.lexed_to + max_lines
 	}
 	state: Line_State
 	if doc.lexed_to > 0 {
 		state = doc.states[doc.lexed_to - 1]
 	}
-	lexed := 0
-	for i := doc.lexed_to; i < limit; i += 1 {
+	for i := doc.lexed_to; i < stop; i += 1 {
 		state = lex_line(doc.language, doc.lines[i], state, nil)
 		doc.states[i] = state
 		lexed += 1
 	}
-	doc.lexed_to = limit
+	doc.lexed_to = stop
 	doc.total_relexed_lines += lexed
+	return lexed, doc.lexed_to >= limit
+}
+
+// doc_ensure_states_to advances the lazy lexer state frontier so states[0..=target_line]
+// are up to date. Returns the exact number of lines lexed during this call.
+doc_ensure_states_to :: proc(doc: ^Document, target_line: int) -> int {
+	lexed, _ := doc_lex_chunk(doc, target_line, 0)
 	return lexed
 }
 
@@ -213,22 +236,53 @@ doc_lex_line :: proc(doc: ^Document, index: int, out: ^[dynamic]Token) -> Line_S
 	return out_state
 }
 
-// doc_edit_line replaces a single line and incrementally re-lexes ONLY the
-// edited line (plus any subsequent already-lexed lines until outgoing state
-// converges back to the cached state). Returns the number of lines re-lexed
-// and stores it in doc.last_relexed_lines.
-doc_edit_line :: proc(doc: ^Document, index: int, new_line: string) -> int {
-	if doc == nil || index < 0 || index >= len(doc.lines) {
-		return 0
-	}
+@(private = "file")
+doc_store_owned_line :: proc(doc: ^Document, index: int, clean: string) -> string {
 	a := doc.allocator
 	if a.procedure == nil {
 		a = context.allocator
 	}
-	// Strip any trailing CR/LF from single-line replacement.
+	if buf, exists := &doc.owned_lines[index]; exists {
+		// Reclaim excess capacity if a line shrank dramatically; otherwise
+		// reuse the existing buffer in place so repeated edits keep memory flat.
+		if cap(buf^) > 4096 && len(clean) * 4 < cap(buf^) {
+			delete(buf^)
+			buf^ = make([dynamic]u8, 0, len(clean), a)
+		} else {
+			clear(buf)
+		}
+		append(buf, clean)
+		return string(buf[:])
+	}
+	buf := make([dynamic]u8, 0, len(clean), a)
+	append(&buf, clean)
+	doc.owned_lines[index] = buf
+	return string(doc.owned_lines[index][:])
+}
+
+// doc_edit_line replaces a single line, reusing/freeing any previous owned
+// line buffer, and incrementally re-lexes ONLY the edited line plus subsequent
+// already-lexed lines until outgoing state converges back to the cached state
+// or max_relex lines have been lexed.
+//
+// - If index > doc.lexed_to (past the lazy frontier), no cached state is
+//   invalidated: 0 lines are lexed and the document stays lazy.
+// - If the edit does not converge within max_relex lines (when max_relex > 0,
+//   default DEFAULT_EDIT_RELEX_BUDGET), doc.lexed_to is pulled back to the
+//   last updated line + 1 so subsequent lines remain lazy.
+// - Returns the exact number of lines lexed and records it in
+//   doc.last_relexed_lines.
+doc_edit_line :: proc(
+	doc: ^Document,
+	index: int,
+	new_line: string,
+	max_relex := DEFAULT_EDIT_RELEX_BUDGET,
+) -> int {
+	if doc == nil || index < 0 || index >= len(doc.lines) {
+		return 0
+	}
 	clean := strings.trim_right(new_line, "\r\n")
-	owned := strings.clone(clean, a)
-	append(&doc.edited_lines, owned)
+	owned := doc_store_owned_line(doc, index, clean)
 	doc.lines[index] = owned
 	if len(owned) > doc.max_line_len {
 		doc.max_line_len = len(owned)
@@ -239,12 +293,16 @@ doc_edit_line :: proc(doc: ^Document, index: int, new_line: string) -> int {
 		return 0
 	}
 
-	// If this line lies beyond the already-lexed frontier, nothing cached is
-	// invalidated yet; lexing will happen lazily when scrolled into view.
-	// Wait: if index == doc.lexed_to (right at the frontier) or inside
-	// [0, doc.lexed_to), re-lex it immediately and stop as soon as state matches.
-	if index >= doc.lexed_to {
-		_ = doc_ensure_states_to(doc, index - 1)
+	// Past the already-lexed frontier: no cached state is invalidated, so
+	// stay lazy and report the true relexed count (0).
+	if index > doc.lexed_to {
+		doc.last_relexed_lines = 0
+		return 0
+	}
+
+	// Right at the frontier: incoming state is already cached, so lex just
+	// this 1 line and advance lexed_to by 1.
+	if index == doc.lexed_to {
 		in_state := index > 0 ? doc.states[index - 1] : Line_State{}
 		doc.states[index] = lex_line(doc.language, doc.lines[index], in_state, nil)
 		doc.lexed_to = index + 1
@@ -255,15 +313,27 @@ doc_edit_line :: proc(doc: ^Document, index: int, new_line: string) -> int {
 
 	in_state := index > 0 ? doc.states[index - 1] : Line_State{}
 	relexed := 0
+	converged := false
+	last_i := index
 	for i := index; i < doc.lexed_to; i += 1 {
 		new_state := lex_line(doc.language, doc.lines[i], in_state, nil)
 		relexed += 1
+		last_i = i
 		old_state := doc.states[i]
 		doc.states[i] = new_state
 		in_state = new_state
 		if new_state == old_state {
+			converged = true
 			break
 		}
+		if max_relex > 0 && relexed >= max_relex {
+			break
+		}
+	}
+	// If state did not converge back to the cached states before stopping,
+	// invalidate the stale suffix by pulling lexed_to back to last_i + 1.
+	if !converged && last_i + 1 < doc.lexed_to {
+		doc.lexed_to = last_i + 1
 	}
 	doc.last_relexed_lines = relexed
 	doc.total_relexed_lines += relexed
@@ -276,14 +346,9 @@ doc_append_line :: proc(doc: ^Document, new_line: string) -> int {
 	if doc == nil {
 		return 0
 	}
-	a := doc.allocator
-	if a.procedure == nil {
-		a = context.allocator
-	}
 	clean := strings.trim_right(new_line, "\r\n")
-	owned := strings.clone(clean, a)
-	append(&doc.edited_lines, owned)
 	old_n := len(doc.lines)
+	owned := doc_store_owned_line(doc, old_n, clean)
 	append(&doc.lines, owned)
 	append(&doc.states, Line_State{})
 	if len(owned) > doc.max_line_len {

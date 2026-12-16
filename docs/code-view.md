@@ -5,19 +5,19 @@ Issue #409. Dagda provides a pure-Odin incremental syntax highlighter and diff e
 ## Architecture
 
 - **`dagda/highlight`** (pure Odin, no SDL dependency, compiles for desktop and `js_wasm32`):
-  - Table-driven per-line lexers carrying `Line_State` between lines for multi-line comments (including nested `/* ... */` in Odin and Rust), raw/template/triple-quoted strings, Rust `r#"..."#` raw strings, and Markdown fenced code blocks.
+  - Table-driven per-line lexers carrying `Line_State` between lines for multi-line comments (including saturating nested `/* ... */` in Odin and Rust), raw/escaped template/triple-quoted strings, Rust `r#"..."#` raw strings, and CommonMark-compliant Markdown fenced code blocks.
   - Starter languages: **Odin**, **C** (`c`, `h`, `cpp`, `c++`), **Rust** (`rs`), **Go** (`golang`), **Python** (`py`), **JavaScript** (`js`, `jsx`), **TypeScript** (`ts`, `tsx`), **JSON** (`jsonc`), **TOML**, **YAML** (`yml`), **Shell** (`sh`, `bash`, `zsh`), **Markdown** (`md`), and **Diff** (`patch`).
   - Extensible via `highlight.Registry` + `highlight.register_language`. Unknown or blank language names fall back cleanly to plain text.
-  - `highlight.Document`: line-indexed buffer with lazy state frontier (`doc_ensure_states_to`) and O(1) incremental single-line re-lexing (`doc_edit_line`, `doc_append_line`) that stops as soon as the outgoing `Line_State` matches the cached state.
-  - `highlight.Diff_Document`: Myers line diff (`diff_from_texts`) with collapsible unchanged regions and word-level intra-line diff spans, plus a unified patch parser (`diff_from_unified`), projected into `.Unified` or `.Side_By_Side` rows with permanent stable IDs.
+  - `highlight.Document`: line-indexed buffer with reusable per-line edit buffers (flat memory across repeated edits), bounded-chunk lazy lexing (`doc_lex_chunk`), and O(1) incremental single-line re-lexing (`doc_edit_line`, `doc_append_line`) that stops as soon as the outgoing `Line_State` matches the cached state or `DEFAULT_EDIT_RELEX_BUDGET` (256 lines) is reached (pulling `lexed_to` back to stay lazy when a state change does not converge).
+  - `highlight.Diff_Document`: linear-space Myers divide-and-conquer line diff (`diff_from_texts`, capped at `MYERS_MAX_D = 1024` with a clean fallback to a line-replace hunk, using ~16 KiB working memory) with collapsible unchanged regions and word-level intra-line diff spans (capped at `MAX_WORD_DIFF_BLOCK = 256` per contiguous block), plus a hunk-count-aware unified patch parser (`diff_from_unified`), projected into `.Unified` or `.Side_By_Side` rows with permanent stable IDs.
   - `highlight.Theme`: light, dark, and high-contrast token colours (`theme_light`, `theme_dark`), also exposed as `controls.Tokens.code`.
 - **`dagda/codeview`** (canvas widget on top of `dagda/sdlhost`):
   - Monospace font via `App.text_families` and `default_monospace_family()` (probing Liberation Mono / DejaVu Sans Mono / Noto Sans Mono on Linux, Courier New / SFNSMono / Menlo / Monaco on macOS, Consolas / Courier New on Windows — registered in `App.font_families` so headless `--snap` runs use the monospace face too).
-  - Optional line-number gutter clipped inside a separate zero-scroll container so the gutter stays pinned horizontally while code scrolls sideways.
-  - Soft wrap (variable-height virtual list with lazy `measure_row`) or horizontal scroll (fixed-height virtual list), virtualised for 100,000+ line files.
-  - Current-line highlight band spanning both gutter and code.
+  - Optional line-number gutter clipped inside a separate zero-scroll container that stays pinned horizontally while code scrolls sideways and forwards wheel events directly to `code.view` via `Scroll_Container.wheel_target`.
+  - Soft wrap (variable-height virtual list with lazy `measure_row`) or horizontal scroll (fixed-height virtual list), virtualised for 100,000+ line files. Cold jumps advance the lexer in bounded `LEX_LINES_PER_FRAME` (4,096-line) chunks, painting not-yet-lexed lines plain briefly and repainting automatically via a host timer once the frontier catches up.
+  - Current-line highlight band spanning both gutter and code; clicking a gutter line number or invoking `activate` on `code.gutter.line` through the driver reaches `codeview.handle` (one handler, accurate in both wrap and horizontal-scroll modes).
   - Selection and copy via `App.selectable_text_targets` on `code.line` elements only — gutter line numbers and hunk banners are never selected or copied.
-  - Stable IDs and semantic roles: `code.view`, `code.line`, `code.hunk`.
+  - Collision-free per-view ID ranges checked on every frame, with semantic roles `code.view`, `code.line`, `code.gutter.line`, and `code.hunk`.
 
 ## Quick start
 
@@ -41,12 +41,26 @@ codeview.target_begin(&target)
 codeview.emit(&cv, &target, {0, 0, 800, 600})
 canvas := codeview.target_end(&target, {800, 600})
 
-// In your action handler (expands collapsed diff regions via click or driver invoke):
+// In your action handler (sets current_line from gutter lines and expands
+// collapsed diff regions via click or driver invoke):
 if codeview.handle(&cv, id, action) { return true }
 
-// Before sdlhost.run:
+// Before sdlhost.run (composes with any tables already populated on app):
 codeview.target_attach(&target, &app)
 ```
+
+## Reserving element IDs (multiple views)
+
+Each `Code_View` owns a contiguous `codeview.Id_Range` `[base, base + count)` for every internal element it emits (gutter chrome, `code.line`, `code.gutter.line`, `code.hunk`, and backgrounds):
+
+- **Automatic disjoint ranges**: leaving `Options.id_range` zeroed reserves a 2²⁸-ID block (`268,435,456` IDs, >29M lines) in the high reserved namespace `[2^48, 2^52)` keyed by the view's root `id`, so distinct views (such as `id = 1000` and `id = 1001`) never collide with each other or with ordinary app IDs below `2^48`.
+- **Explicit ranges**: pass `opts.id_range = codeview.id_range_for_slot(slot)` or `codeview.Id_Range{base = ..., count = ...}` (minimum `MIN_ID_RANGE_SIZE = 65536`).
+- **Overlap checking**: `Target` records every `Code_View` emitted during a frame and checks `id_ranges_overlap` (and root-ID containment) on every `emit`, setting `target.id_collision = true` and logging once in development builds if two views overlap.
+
+## Target table composition and capacities
+
+- **Composing with your own `App` tables**: populate your own `app.graphics`, `app.label_styles`, `app.button_styles`, `app.styled_texts`, `app.text_families`, `app.selectable_text_targets`, `app.wrap_text_targets`, `app.scroll_containers`, and `app.font_families` *before* calling `codeview.target_attach(&target, &app)`. `target_attach` enlarges `Target`'s backing buffers to hold both your tables and the code view, composes `app.font_families` (preserving your fonts alongside `DEFAULT_MONO_FAMILY`), and `target_end` copies your live entries into the combined tables every frame. Use `target_append_elements(&target, my_elements[:])` if you build your own `Canvas_Element` array.
+- **Growth and overflow**: `elements`, `spans`, `child_ids`, and formatted text chunks grow automatically even after `target_attach`, so syntax highlighting spans are never silently dropped. The 8 host-borrowed `App` tables cannot relocate after `sdlhost.run` starts, so `DEFAULT_TARGET_CAPACITY` is sized for worst-case 160-row side-by-side diffs plus app chrome; if an app with multiple views needs larger fixed tables, pass a larger `Target_Capacity` to `target_init`. Exhausting an attached table sets `target.overflow = true`, records `target.overflow_table`, and logs once in development builds.
 
 ## Adding a custom language
 
@@ -70,16 +84,16 @@ opts := codeview.default_options(dark = true)
 opts.registry = &reg
 ```
 
-## Diff mode
+## Diff mode and large-file threading
 
 Pass either two source texts or a unified patch:
 
 ```odin
-// Two texts: computes Myers line diff, collapses unchanged regions, and
-// highlights word-level changes inside modified lines.
+// Two texts: computes linear-space Myers line diff, collapses unchanged regions,
+// and highlights word-level changes inside modified lines.
 codeview.set_diff_texts(&cv, "odin", old_src, new_src, context_lines = 3)
 
-// Or parse an existing unified diff patch:
+// Or parse an existing unified diff patch (tracking hunk counts & git preambles):
 codeview.set_unified_diff(&cv, "odin", patch_text)
 
 // Switch between unified and side-by-side layouts:
@@ -87,6 +101,8 @@ codeview.set_diff_layout(&cv, .Side_By_Side)
 ```
 
 Collapsed regions are emitted as `.Button` elements with role `code.hunk` and permanent stable IDs. Clicking the banner or calling `invoke <id> activate` through the driver reaches `codeview.handle`, expanding the unchanged lines in place.
+
+**Large diffs off the host thread**: `diff_from_texts` bounds working memory to ~16 KiB via linear-space Myers (`MYERS_MAX_D = 1024`, falling back to a single line-replace hunk above that edit distance) and skips intra-line word diffs on contiguous rewrite blocks larger than `MAX_WORD_DIFF_BLOCK = 256` lines. For very large files (tens of thousands of lines), lexing both full texts still takes several milliseconds, so compute `highlight.Diff_Document` on a worker thread (`dagda/highlight` has zero SDL dependencies), swap it in under your lock, and wake the window with `sdlhost.request_rebuild`.
 
 ## Embedding a highlighted block (for Markdown views, #408)
 
@@ -114,20 +130,22 @@ Two entry points take `(language, text)` so another view (such as a Markdown ren
 ## Driver roles and IDs
 
 - **`code.view`**: the code view container and primary `Scroll_Container` (inspectable via `inspect code.view` and scrollable via `scroll` / `scroll-set` / `scroll-into-view`).
-- **`code.line`**: each visible source or diff line (`.Label`, `"selectable": true`, permanent ID derived from line/entry identity).
+- **`code.line`**: each visible source or diff line (`.Label`, `"selectable": true`, permanent ID inside `cv.id_range`).
+- **`code.gutter.line`**: line-number element in the gutter (never included in selection or copy; in Code mode, emitted as an activatable `.Button` covering the full wrapped row height so clicking or calling `invoke <id> activate` sets `current_line` through `codeview.handle`).
 - **`code.hunk`**: each diff hunk header or expandable collapsed unchanged region (`.Button` with `"actions": ["activate"]` when expandable).
-- **`code.gutter.line`**: non-selectable line-number label in the gutter (never included in selection or copy).
 
 ## Example, tests and benchmark
+
+See [docs/benchmarks/code-view/README.md](benchmarks/code-view/README.md) for the 100,000-line frame budget (`p95 <= 16.67 ms` enforced in CI across `cold_jump`, `scroll`, `edit_1l`, and `edit_unclosed`).
 
 ```sh
 # Unit tests (pure-Odin highlighter + codeview)
 SDL_VIDEODRIVER=dummy ./scripts/odin.sh test dagda/highlight -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
 SDL_VIDEODRIVER=dummy ./scripts/odin.sh test dagda/codeview -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
 
-# End-to-end acceptance test (1x & 2x, selection/copy, sticky gutter, 100k lines, diff expand)
+# End-to-end acceptance test (1x & 2x, selection/copy, sticky gutter, gutter wheel, wrap gutter click, 100k lines, diff expand)
 SDL_VIDEODRIVER=dummy DAGDA_DAMAGE_CHECK=1 python3 examples/code-view/tests/e2e_code_view.py
 
-# 100,000-line scroll and 1-line edit benchmark
-python3 benchmarks/code-view/measure.py --rows 100000 --samples 101
+# 100,000-line cold-jump, scroll, 1-line edit and unclosed-comment edit benchmark
+python3 benchmarks/code-view/measure.py --rows 100000 --samples 101 --max-p95-ms 16.67
 ```

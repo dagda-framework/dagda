@@ -2,6 +2,7 @@
 package highlight
 
 import "core:fmt"
+import "core:mem"
 import "core:strings"
 import "core:testing"
 
@@ -280,19 +281,32 @@ test_incremental_edit_touches_only_one_line_on_100k_file :: proc(t: ^testing.T) 
 	testing.expect_value(t, relexed, 1)
 	testing.expect_value(t, doc.last_relexed_lines, 1)
 
-	// Opening a block comment on line 10 and closing it on line 12 stops at line 12!
+	// Opening an unclosed block comment near the top is bounded by
+	// DEFAULT_EDIT_RELEX_BUDGET and pulls lexed_to back so the tail stays lazy.
 	relexed_open := doc_edit_line(&doc, 10, "/* comment starts")
-	// Without a closing */, it runs to end of lexed_to — test a bounded 3-line span first:
-	_ = relexed_open
-	// Restore line 10, then place a closer on line 12 first, then opener on line 10.
+	testing.expect_value(t, relexed_open, DEFAULT_EDIT_RELEX_BUDGET)
+	testing.expect_value(t, doc.last_relexed_lines, DEFAULT_EDIT_RELEX_BUDGET)
+	testing.expect_value(t, doc.lexed_to, 10 + DEFAULT_EDIT_RELEX_BUDGET)
+	testing.expect_value(t, doc.states[10].mode, State_Mode.Block_Comment)
+	testing.expect_value(t, doc.states[10 + DEFAULT_EDIT_RELEX_BUDGET - 1].mode, State_Mode.Block_Comment)
+
+	// Editing past the lazy frontier must NOT eagerly lex intermediate lines
+	// and must report the true relexed count (0).
+	relexed_past := doc_edit_line(&doc, 50_000, "line_50000 :: proc(x: int) -> int { return x + 777 }")
+	testing.expect_value(t, relexed_past, 0)
+	testing.expect_value(t, doc.last_relexed_lines, 0)
+	testing.expect_value(t, doc.lexed_to, 10 + DEFAULT_EDIT_RELEX_BUDGET)
+
+	// Restore line 10, place a closer on line 12, then reopen on line 10:
+	// re-lexes line 10 (Normal->Block_Comment), line 11 (Block_Comment->Block_Comment),
+	// line 12 (Block_Comment->Normal == old Normal) -> stops at 3 lines!
 	_ = doc_edit_line(&doc, 10, "line_10 :: proc(x: int) -> int { return x + 10 }")
 	_ = doc_edit_line(&doc, 12, "*/ line_12 :: proc(x: int) -> int { return x + 12 }")
 	relexed_span := doc_edit_line(&doc, 10, "/* comment starts")
-	// Re-lexes line 10 (Normal->Block_Comment), line 11 (Block_Comment->Block_Comment),
-	// line 12 (Block_Comment->Normal == old Normal) -> stops at 3 lines!
 	testing.expect_value(t, relexed_span, 3)
 
-	// Appending one line re-lexes ONLY that 1 line!
+	// Ensure to end, then appending one line re-lexes ONLY that 1 line!
+	_ = doc_ensure_states_to(&doc, 99_999)
 	relexed_app := doc_append_line(&doc, "// appended")
 	testing.expect_value(t, relexed_app, 1)
 	testing.expect_value(t, doc_line_count(&doc), 100_001)
@@ -434,4 +448,339 @@ test_diff_from_unified_patch :: proc(t: ^testing.T) {
 
 	diff_set_layout(&d, .Side_By_Side)
 	testing.expect(t, len(d.rows) > 0)
+}
+
+@(test)
+test_word_diff_pure_insertions_and_deletions_no_leak :: proc(t: ^testing.T) {
+	// Direct compute_word_diff: empty side must return nil (no backing leak).
+	os1, ns1 := compute_word_diff("foo", "foo bar")
+	defer delete(os1)
+	defer delete(ns1)
+	testing.expect_value(t, len(os1), 0)
+	testing.expect(t, raw_data(os1) == nil)
+	testing.expect(t, len(ns1) > 0)
+
+	os2, ns2 := compute_word_diff("foo bar", "foo")
+	defer delete(os2)
+	defer delete(ns2)
+	testing.expect(t, len(os2) > 0)
+	testing.expect_value(t, len(ns2), 0)
+	testing.expect(t, raw_data(ns2) == nil)
+
+	os3, ns3 := compute_word_diff("alpha omega", "alpha middle omega")
+	defer delete(os3)
+	defer delete(ns3)
+	testing.expect_value(t, len(os3), 0)
+	testing.expect(t, raw_data(os3) == nil)
+	testing.expect(t, len(ns3) > 0)
+
+	// Full diff_from_texts & diff_from_unified with pure insertions and pure
+	// deletions inside modified lines (run under ODIN_TEST_FAIL_ON_BAD_MEMORY).
+	old_src := "foo\nalpha middle omega\none two three\n"
+	new_src := "foo bar\nalpha omega\none three\n"
+	d: Diff_Document
+	diff_from_texts(&d, "odin", old_src, new_src, .Unified, 3)
+	defer diff_doc_destroy(&d)
+
+	saw_pure_ins := false
+	saw_pure_del := false
+	for e in d.entries {
+		if e.kind == .Added && e.text == "foo bar" && len(e.words) > 0 {
+			saw_pure_ins = true
+		}
+		if e.kind == .Removed && e.text == "alpha middle omega" && len(e.words) > 0 {
+			saw_pure_del = true
+		}
+	}
+	testing.expect(t, saw_pure_ins)
+	testing.expect(t, saw_pure_del)
+}
+
+@(test)
+test_unified_diff_hunk_counts_special_prefixes_and_git_preamble :: proc(t: ^testing.T) {
+	// Covers:
+	//   - Git preamble metadata (diff --git, new file mode, index, Binary files differ)
+	//     kept as unnumbered File_Header metadata (never numbered Context lines).
+	//   - Removed SQL/Lua "--" comments (raw "--- old comment") inside a hunk.
+	//   - Removed/added YAML "---" document markers (raw "----" and "+---").
+	//   - Added "++ " lines (raw "+++ counter" and "++++").
+	//   - Accurate line numbering across all following lines and hunks.
+	patch := `diff --git a/query.sql b/query.sql
+old mode 100644
+new mode 100755
+index 1234567..89abcdef 100755
+--- a/query.sql
++++ b/query.sql
+@@ -1,4 +1,4 @@
+ SELECT 1;
+--- old sql comment
++-- new sql comment
+----
++---
+ SELECT 2;
+diff --git a/inc.c b/inc.c
+new file mode 100644
+index 0000000..1111111
+--- /dev/null
++++ b/inc.c
+@@ -0,0 +1,3 @@
++++ count;
+++++
++return count;
+diff --git a/logo.png b/logo.png
+index aaaaaaa..bbbbbbb 100644
+Binary files a/logo.png and b/logo.png differ
+Binary files differ
+`
+	d: Diff_Document
+	diff_from_unified(&d, "", patch, .Unified)
+	defer diff_doc_destroy(&d)
+
+	found_sql_rem := false
+	found_yaml_rem := false
+	found_yaml_add := false
+	found_select2_ok := false
+	found_pp_add := false
+	found_ppp_add := false
+	found_new_mode_hdr := false
+	found_binary_hdr := false
+
+	for e in d.entries {
+		// Preamble lines must NEVER become numbered Context lines.
+		if e.kind == .Context {
+			testing.expect(t, !strings.has_prefix(e.text, "new file mode"))
+			testing.expect(t, !strings.has_prefix(e.text, "old mode"))
+			testing.expect(t, !strings.has_prefix(e.text, "Binary files"))
+			testing.expect(t, !strings.has_prefix(e.text, "diff --git"))
+			testing.expect(t, !strings.has_prefix(e.text, "index "))
+		}
+		if e.kind == .File_Header {
+			testing.expect_value(t, e.old_line_no, 0)
+			testing.expect_value(t, e.new_line_no, 0)
+			if strings.has_prefix(e.text, "new file mode") { found_new_mode_hdr = true }
+			if strings.has_prefix(e.text, "Binary files") { found_binary_hdr = true }
+		}
+		if e.kind == .Removed && e.text == "-- old sql comment" && e.old_line_no == 2 {
+			found_sql_rem = true
+		}
+		if e.kind == .Removed && e.text == "---" && e.old_line_no == 3 {
+			found_yaml_rem = true
+		}
+		if e.kind == .Added && e.text == "---" && e.new_line_no == 3 {
+			found_yaml_add = true
+		}
+		if e.kind == .Context && e.text == "SELECT 2;" && e.old_line_no == 4 && e.new_line_no == 4 {
+			found_select2_ok = true
+		}
+		if e.kind == .Added && e.text == "++ count;" && e.new_line_no == 1 {
+			found_pp_add = true
+		}
+		if e.kind == .Added && e.text == "+++" && e.new_line_no == 2 {
+			found_ppp_add = true
+		}
+	}
+
+	testing.expect(t, found_sql_rem)
+	testing.expect(t, found_yaml_rem)
+	testing.expect(t, found_yaml_add)
+	testing.expect(t, found_select2_ok)
+	testing.expect(t, found_pp_add)
+	testing.expect(t, found_ppp_add)
+	testing.expect(t, found_new_mode_hdr)
+	testing.expect(t, found_binary_hdr)
+}
+
+@(test)
+test_lexer_markdown_fence_js_template_escape_and_nested_depth_saturation :: proc(t: ^testing.T) {
+	toks := make([dynamic]Token)
+	defer delete(toks)
+
+	// 1. Markdown closing fence followed by non-whitespace text must NOT close the block.
+	md := find_language("markdown")
+	st := lex_line(md, "```odin", {}, &toks)
+	testing.expect_value(t, st.mode, State_Mode.Markdown_Fence)
+
+	clear(&toks)
+	st = lex_line(md, "``` python", st, &toks)
+	testing.expect_value(t, st.mode, State_Mode.Markdown_Fence)
+	testing.expect(t, has_token(toks[:], "``` python", "``` python", .String))
+
+	clear(&toks)
+	st = lex_line(md, "```   ", st, &toks)
+	testing.expect_value(t, st.mode, State_Mode.Normal)
+
+	// 2. Escaped backtick inside JS & TS template literals (single-line & multi-line).
+	for name in ([?]string{"javascript", "typescript"}) {
+		lang := find_language(name)
+		line := "const s = `hello \\`world\\` \\\\` + 42"
+		clear(&toks)
+		st = lex_line(lang, line, {}, &toks)
+		testing.expect_value(t, st.mode, State_Mode.Normal)
+		testing.expect(t, has_token(toks[:], line, "`hello \\`world\\` \\\\`", .String))
+		testing.expect(t, has_token(toks[:], line, "42", .Number))
+
+		// Multi-line JS/TS template with escaped backticks on both lines.
+		clear(&toks)
+		st = lex_line(lang, "const m = `line1 \\`still", {}, &toks)
+		testing.expect_value(t, st.mode, State_Mode.String_Backtick)
+		clear(&toks)
+		st = lex_line(lang, "still \\`inside\\` done` + 9", st, &toks)
+		testing.expect_value(t, st.mode, State_Mode.Normal)
+		testing.expect(t, has_token(toks[:], "still \\`inside\\` done` + 9", "still \\`inside\\` done`", .String))
+		testing.expect(t, has_token(toks[:], "still \\`inside\\` done` + 9", "9", .Number))
+	}
+	// Odin/Go raw backtick strings still do NOT treat backslash as escape.
+	odin := find_language("odin")
+	clear(&toks)
+	st = lex_line(odin, "s := `raw\\` + 7", {}, &toks)
+	testing.expect_value(t, st.mode, State_Mode.Normal)
+	testing.expect(t, has_token(toks[:], "s := `raw\\` + 7", "`raw\\`", .String))
+	testing.expect(t, has_token(toks[:], "s := `raw\\` + 7", "7", .Number))
+
+	// 3. Odin & Rust nested block comment depth saturates at max(u16) instead of wrapping.
+	for name in ([?]string{"odin", "rust"}) {
+		lang := find_language(name)
+		near_max := Line_State{mode = .Block_Comment, depth = max(u16) - 1}
+		clear(&toks)
+		st = lex_line(lang, "/* /* /* still comment", near_max, &toks)
+		testing.expect_value(t, st.mode, State_Mode.Block_Comment)
+		testing.expect_value(t, st.depth, max(u16))
+		testing.expect(t, has_token(toks[:], "/* /* /* still comment", "/* /* /* still comment", .Comment))
+	}
+}
+
+@(test)
+test_document_10000_edits_keep_memory_flat :: proc(t: ^testing.T) {
+	tracker: mem.Tracking_Allocator
+	mem.tracking_allocator_init(&tracker, context.allocator)
+	defer mem.tracking_allocator_destroy(&tracker)
+	ta := mem.tracking_allocator(&tracker)
+
+	doc: Document
+	doc_init(&doc, "odin", "line_0 := 0\nline_1 := 1\nline_2 := 2\nline_3 := 3\n", nil, ta)
+	defer doc_destroy(&doc)
+
+	// Warm up owned line slots for 4 lines.
+	buf: [128]u8
+	for i in 0 ..< 4 {
+		s := fmt.bprintf(buf[:], "line_%d := %d // warm", i, i)
+		_ = doc_edit_line(&doc, i, s)
+	}
+	baseline_bytes := tracker.current_memory_allocated
+
+	// Perform 10,000 edits across the lines; memory must stay flat.
+	for step in 0 ..< 10_000 {
+		idx := step % 4
+		s := fmt.bprintf(buf[:], "line_%d := %d // edit step %d", idx, step, step)
+		_ = doc_edit_line(&doc, idx, s)
+	}
+	after_bytes := tracker.current_memory_allocated
+	testing.expectf(
+		t,
+		after_bytes <= baseline_bytes + 4096,
+		"expected flat memory after 10,000 edits: baseline=%d after=%d",
+		baseline_bytes, after_bytes,
+	)
+
+	// Verify doc_destroy releases everything with zero leaks.
+	doc_destroy(&doc)
+	testing.expect_value(t, tracker.current_memory_allocated, i64(0))
+	testing.expect_value(t, len(tracker.bad_free_array), 0)
+}
+
+@(test)
+test_myers_linear_space_correctness_and_20k_diff_memory_bound :: proc(t: ^testing.T) {
+	// 1. Verify reconstruction and exact minimal edit distance against DP LCS
+	//    on 40 deterministic pseudo-random pairs of sequences.
+	state: u64 = 0x9E37_79B9_7F4A_7C15
+	next_u32 :: proc(s: ^u64) -> u32 {
+		s^ = s^ * 6364136223846793005 + 1442695040888963407
+		return u32(s^ >> 32)
+	}
+	alphabet := [?]string{"a", "b", "c", "d", "e", "f"}
+
+	for _ in 0 ..< 40 {
+		n := int(next_u32(&state) % 24)
+		m := int(next_u32(&state) % 24)
+		a := make([]string, n, context.temp_allocator)
+		b := make([]string, m, context.temp_allocator)
+		defer delete(a, context.temp_allocator)
+		defer delete(b, context.temp_allocator)
+		for i in 0 ..< n { a[i] = alphabet[next_u32(&state) % u32(len(alphabet))] }
+		for j in 0 ..< m { b[j] = alphabet[next_u32(&state) % u32(len(alphabet))] }
+
+		ops := compute_line_diff_ops(a, b, context.temp_allocator)
+		defer delete(ops)
+
+		// Reconstruct old and new sequences from ops and count edits.
+		oi, ni, edits := 0, 0, 0
+		for op in ops {
+			#partial switch op.kind {
+			case .Context:
+				testing.expect_value(t, op.old_idx, oi)
+				testing.expect_value(t, op.new_idx, ni)
+				testing.expect_value(t, a[oi], b[ni])
+				oi += 1
+				ni += 1
+			case .Removed:
+				testing.expect_value(t, op.old_idx, oi)
+				oi += 1
+				edits += 1
+			case .Added:
+				testing.expect_value(t, op.new_idx, ni)
+				ni += 1
+				edits += 1
+			}
+		}
+		testing.expect_value(t, oi, n)
+		testing.expect_value(t, ni, m)
+
+		// Exact DP LCS edit distance check.
+		stride := m + 1
+		dp := make([]int, (n + 1) * stride, context.temp_allocator)
+		defer delete(dp, context.temp_allocator)
+		for i := n - 1; i >= 0; i -= 1 {
+			for j := m - 1; j >= 0; j -= 1 {
+				if a[i] == b[j] {
+					dp[i * stride + j] = dp[(i + 1) * stride + (j + 1)] + 1
+				} else {
+					dp[i * stride + j] = max(dp[(i + 1) * stride + j], dp[i * stride + (j + 1)])
+				}
+			}
+		}
+		want_edits := n + m - 2 * dp[0]
+		testing.expect_value(t, edits, want_edits)
+	}
+
+	// 2. Two completely different 20,000-line files must stay strictly bounded
+	//    in working memory (well below the old 134 MB O(D^2) blowup).
+	old_b, new_b: strings.Builder
+	strings.builder_init_len_cap(&old_b, 0, 20_000 * 24)
+	strings.builder_init_len_cap(&new_b, 0, 20_000 * 24)
+	defer strings.builder_destroy(&old_b)
+	defer strings.builder_destroy(&new_b)
+	for i in 0 ..< 20_000 {
+		fmt.sbprintf(&old_b, "old_unique_line_%d\n", i)
+		fmt.sbprintf(&new_b, "new_unique_line_%d\n", i)
+	}
+
+	temp_tracker: mem.Tracking_Allocator
+	mem.tracking_allocator_init(&temp_tracker, context.temp_allocator)
+	defer mem.tracking_allocator_destroy(&temp_tracker)
+
+	d: Diff_Document
+	{
+		context.temp_allocator = mem.tracking_allocator(&temp_tracker)
+		diff_from_texts(&d, "", strings.to_string(old_b), strings.to_string(new_b), .Unified, 3)
+	}
+	defer diff_doc_destroy(&d)
+
+	// Linear-space Myers + ops scratch must stay well under 8 MB peak (vs 134 MB before).
+	testing.expectf(
+		t,
+		temp_tracker.peak_memory_allocated < 8 * 1024 * 1024,
+		"expected bounded Myers peak temp memory < 8 MB, got %d bytes",
+		temp_tracker.peak_memory_allocated,
+	)
+	testing.expect_value(t, len(d.entries), 40_000)
 }

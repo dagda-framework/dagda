@@ -525,3 +525,58 @@ test_scroll_driver_full_u64_ids_and_invalid_tokens :: proc(t: ^testing.T) {
 		delete(rep)
 	}
 }
+
+@(test)
+test_scroll_wheel_target_and_clip_only_fallthrough :: proc(t: ^testing.T) {
+	Gutter_Wheel_App :: struct {
+		elements:   [2]dagda.Canvas_Element,
+		containers: [3]dagda.Scroll_Container,
+	}
+	a: Gutter_Wheel_App
+	h: Host
+	h.viewport = {320, 200}
+	h.app = {
+		user_data         = &a,
+		scroll_containers = a.containers[:],
+		canvas            = proc(d: rawptr) -> dagda.Canvas {
+			ap := (^Gutter_Wheel_App)(d)
+			ap.elements[0] = {info = {id = 1, role = "code"}, kind = .Rectangle, bounds = {60, 0, 260, 200}}
+			ap.elements[1] = {info = {id = 2, role = "gutter"}, kind = .Rectangle, bounds = {0, 0, 60, 200}}
+			// 0: main scrollable pane
+			ap.containers[0] = {id = 1, viewport = {60, 0, 260, 200}, content_size = {260, 1000}}
+			// 1: clip-only gutter forwarding wheel events to pane 1
+			ap.containers[1] = {id = 2, viewport = {0, 0, 60, 200}, content_size = {60, 200}, wheel_target = dagda.Object_Id(1)}
+			// 2: plain clip-only box without wheel_target (should not consume wheel)
+			ap.containers[2] = {id = 3, viewport = {260, 0, 60, 200}, content_size = {60, 200}}
+			return {size = {320, 200}, elements = ap.elements[:]}
+		},
+	}
+	defer {
+		scroll_destroy(&h.scroll)
+		dagda.frame_destroy(&h.driver_frame)
+		dagda.frame_destroy(&h.frame)
+	}
+	testing.expect(t, host_rebuild_frame(&h))
+
+	// Wheel over the pinned gutter (x=20, y=100) scrolls container 1!
+	wev: sdl.Event
+	wev.type = .MOUSE_WHEEL
+	wev.wheel.mouse_x = 20
+	wev.wheel.mouse_y = 100
+	wev.wheel.y = -2.0 // down by 96px
+	consumed, ok := scroll_handle_wheel(&h, &wev)
+	testing.expect(t, consumed && ok)
+	sc, ok_sc := dagda.scroll_container_of(h.frame, 1)
+	testing.expect(t, ok_sc)
+	testing.expect_value(t, sc.offset.y, f32(96))
+
+	// Wheel over clip-only overlay (id=3) on top of scrollable pane (id=1)
+	// skips id=3 and scrolls id=1 instead of swallowing the event!
+	wev.wheel.mouse_x = 290
+	wev.wheel.y = -1.0 // down by another 48px -> 144px
+	consumed, ok = scroll_handle_wheel(&h, &wev)
+	testing.expect(t, consumed && ok)
+	sc, ok_sc = dagda.scroll_container_of(h.frame, 1)
+	testing.expect(t, ok_sc)
+	testing.expect_value(t, sc.offset.y, f32(144))
+}

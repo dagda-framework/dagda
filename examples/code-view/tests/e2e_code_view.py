@@ -265,24 +265,66 @@ def run_scale(binary: Path, client: Path, tmp: Path, scale: int):
         assert abs(gutter_after - gutter_x_before) < 0.01, (gutter_x_before, gutter_after)
         assert abs((code_x_before - code_after) - shift_x * scale) < 1.0, (code_x_before, code_after, shift_x)
 
+        # 3b. Driver invoke on code.gutter.line sets current_line via one handler.
+        g5 = gutter_lines[5]
+        assert "activate" in g5["actions"], g5
+        inv_g = app.op({"op": "invoke", "id": g5["id"], "action": "activate"})
+        assert inv_g.get("ok"), inv_g
+        assert "cur=5" in app.first_role("demo.status")["text"], app.first_role("demo.status")["text"]
+
         # Reset horizontal scroll and toggle soft wrap.
         app.invoke_role("demo.toggle.wrap")
         assert "wrap=true" in app.first_role("demo.status")["text"]
         sc_info = app.op({"op": "scroll", "id": 1000})
         assert sc_info["ok"] and sc_info["container"]["max_offset"]["x"] == 0, sc_info
+
+        # 3c. In wrap mode, clicking the gutter of a line AFTER a wrapped long
+        # line selects that exact line (not the wrong fixed-row-height line).
+        wrapped_gutters = app.by_role("code.gutter.line")
+        line15_g = next((g for g in wrapped_gutters if g["text"] == "16"), None)
+        assert line15_g is not None, [g["text"] for g in wrapped_gutters]
+        gb = line15_g["bounds"]
+        app.send(f"click {gb['x'] + gb['width'] * 0.5:.1f} {gb['y'] + gb['height'] * 0.5:.1f}")
+        assert "cur=15" in app.first_role("demo.status")["text"], app.first_role("demo.status")["text"]
+
         app.invoke_role("demo.toggle.wrap")
         assert "wrap=false" in app.first_role("demo.status")["text"]
 
-        # 4. 100,000-line virtualised mode: only visible rows built, jump to 50,000, edit 1 line -> relexed=1.
+        # 4. 100,000-line virtualised mode: only visible rows built, wheel over
+        # gutter scrolls code, cold jump to 50,000 settles lazily, edit 1 line -> relexed=1.
         app.invoke_role("demo.mode.large")
         status_large = app.first_role("demo.status")["text"]
         assert "rows=100000" in status_large, status_large
         large_lines = app.by_role("code.line")
         assert 10 <= len(large_lines) <= 40, len(large_lines)
 
+        # Wheel over the pinned gutter scrolls code.view!
+        lg0 = app.by_role("code.gutter.line")[2]["bounds"]
+        wx = lg0["x"] + lg0["width"] * 0.5
+        wy = lg0["y"] + lg0["height"] * 0.5
+        w_res = app.op({"op": "input", "kind": "wheel", "x": wx, "y": wy, "dx": 0, "dy": -3})
+        assert w_res.get("ok"), w_res
+        app.send("window-info")
+        sc_after_wheel = app.op({"op": "scroll", "id": 1000})
+        assert sc_after_wheel["ok"] and sc_after_wheel["container"]["offset"]["y"] > 0, sc_after_wheel
+
         app.invoke_role("demo.jump.50k")
         jumped_texts = [el["text"] for el in app.by_role("code.line")]
         assert any("item_050000" in t for t in jumped_texts), jumped_texts[:5]
+
+        # Wait briefly for bounded-chunk background lexing to catch up past 50,000.
+        deadline = time.monotonic() + 5.0
+        lexed_val = 0
+        while time.monotonic() < deadline:
+            st = app.first_role("demo.status")["text"]
+            for part in st.split("|"):
+                part = part.strip()
+                if part.startswith("lexed="):
+                    lexed_val = int(part.split("=", 1)[1])
+            if lexed_val > 50_000:
+                break
+            time.sleep(0.02)
+        assert lexed_val > 50_000, f"lazy lex frontier did not catch up: lexed={lexed_val}"
 
         app.invoke_role("demo.edit.line")
         status_edited = app.first_role("demo.status")["text"]

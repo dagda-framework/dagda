@@ -285,13 +285,15 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 	}
 	status := fmt.bprintf(
 		a.status_buf[:],
-		"mode=%s | lang=%s | rows=%d | visible=%d | wrap=%v | relexed=%d",
+		"mode=%s | lang=%s | rows=%d | visible=%d | wrap=%v | cur=%d | relexed=%d | lexed=%d",
 		mode_name,
 		a.demo_mode == .Code ? a.language : "odin",
 		codeview.line_count(&a.cv),
 		a.cv.last_visible_rows,
 		a.cv.opts.wrap,
+		a.cv.opts.current_line,
 		a.cv.doc.last_relexed_lines,
+		a.cv.doc.lexed_to,
 	)
 	_ = codeview.target_add_element(t, {
 		info   = {id = ID_STATUS, role = "demo.status"},
@@ -372,8 +374,6 @@ on_handle :: proc(user_data: rawptr, id: dagda.Object_Id, action: dagda.Action) 
 			if target_line >= codeview.line_count(&a.cv) {
 				target_line = 0
 			}
-			// Ensure states up to target_line first so edit measures incremental cost cleanly.
-			_ = highlight.doc_ensure_states_to(&a.cv.doc, min(target_line + 10, codeview.line_count(&a.cv) - 1))
 			buf: [128]u8
 			new_line := fmt.bprintf(buf[:], "edited_%d :: proc(x: int) -> int {{ return x + %d }} // edit #%d", target_line, a.edit_counter, a.edit_counter)
 			_ = codeview.edit_line(&a.cv, target_line, new_line)

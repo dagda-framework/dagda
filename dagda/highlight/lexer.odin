@@ -60,6 +60,7 @@ String_Feature :: enum u8 {
 	Rust_Raw,            // r#"..."# multi-line raw strings
 	Python_Prefixes,     // f/r/b/u prefixes before quotes
 	Rust_Lifetimes,      // 'a lifetime tokens without closing quote
+	Backtick_Escaped,    // backslash escapes inside `...` template strings (JS/TS)
 }
 
 String_Features :: bit_set[String_Feature]
@@ -364,6 +365,23 @@ scan_triple_quoted :: proc(line: string, start: int, quote: u8) -> (end: int, cl
 }
 
 @(private = "file")
+scan_backtick :: proc(line: string, start: int, allow_escape: bool) -> (end: int, closed: bool) {
+	i := start
+	n := len(line)
+	for i < n {
+		if allow_escape && line[i] == '\\' && i + 1 < n {
+			i += 2
+			continue
+		}
+		if line[i] == '`' {
+			return i + 1, true
+		}
+		i += 1
+	}
+	return n, false
+}
+
+@(private = "file")
 scan_block_comment :: proc(lang: ^Language, line: string, start: int, depth: u16) -> (end: int, out_depth: u16) {
 	i := start
 	n := len(line)
@@ -372,7 +390,9 @@ scan_block_comment :: proc(lang: ^Language, line: string, start: int, depth: u16
 	close := lang.block_comment_close
 	for i < n && d > 0 {
 		if lang.nested_block_comments && len(open) > 0 && has_prefix_at(line, i, open) {
-			d += 1
+			if d < max(u16) {
+				d += 1
+			}
 			i += len(open)
 			continue
 		}
@@ -457,15 +477,12 @@ lex_generic_line :: proc(lang: ^Language, line: string, in_state: Line_State, ou
 			return state
 		}
 	case .String_Backtick:
-		for i < n && line[i] != '`' {
-			i += 1
-		}
-		if i < n {
-			i += 1
-			emit_tok(out, 0, i, .String)
+		end, closed := scan_backtick(line, 0, .Backtick_Escaped in lang.strings)
+		emit_tok(out, 0, end, .String)
+		i = end
+		if closed {
 			state = {}
 		} else {
-			emit_tok(out, 0, n, .String)
 			return state
 		}
 	case .String_Triple_Double:
@@ -590,15 +607,10 @@ lex_generic_line :: proc(lang: ^Language, line: string, in_state: Line_State, ou
 		// Backtick raw / template strings (Odin, Go, JS/TS).
 		if .Backtick_Multiline in lang.strings && c == '`' {
 			start := i
-			i += 1
-			for i < n && line[i] != '`' {
-				i += 1
-			}
-			if i < n {
-				i += 1
-				emit_tok(out, start, i, .String)
-			} else {
-				emit_tok(out, start, n, .String)
+			end, closed := scan_backtick(line, i + 1, .Backtick_Escaped in lang.strings)
+			emit_tok(out, start, end, .String)
+			i = end
+			if !closed {
 				return Line_State{mode = .String_Backtick}
 			}
 			continue
@@ -1167,8 +1179,17 @@ lex_markdown_line :: proc(line: string, in_state: Line_State, out: ^[dynamic]Tok
 	if in_state.mode == .Markdown_Fence {
 		ch, cnt := count_fence(line, i)
 		if ch == in_state.delim && cnt >= int(in_state.delim_count) {
-			emit_tok(out, 0, n, .Attribute)
-			return {}
+			only_ws := true
+			for j := i + cnt; j < n; j += 1 {
+				if !is_space(line[j]) {
+					only_ws = false
+					break
+				}
+			}
+			if only_ws {
+				emit_tok(out, 0, n, .Attribute)
+				return {}
+			}
 		}
 		emit_tok(out, 0, n, .String)
 		return in_state

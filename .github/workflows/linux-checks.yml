@@ -428,7 +428,7 @@ jobs:
           SDL_VIDEODRIVER=dummy python3 examples/code-view/tests/e2e_code_view.py
           SDL_VIDEODRIVER=dummy DAGDA_DAMAGE_CHECK=1 python3 examples/code-view/tests/e2e_code_view.py
           SDL_VIDEODRIVER=offscreen python3 examples/code-view/tests/e2e_code_view.py
-          python3 benchmarks/code-view/measure.py --rows 100000 --samples 15 --max-p95-ms 0
+          python3 benchmarks/code-view/measure.py --rows 100000 --samples 15 --max-p95-ms 16.67
 
       - name: Run the hover-actions reveal-on-hover acceptance test (#400)
         env:

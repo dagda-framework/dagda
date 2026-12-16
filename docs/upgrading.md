@@ -12,27 +12,34 @@ Dagda now ships a pure-Odin incremental table-driven syntax highlighter and diff
 engine (`dagda/highlight`), a virtualised read-only code and diff view widget
 with a reusable block entry point (`dagda/codeview`), and syntax/diff colour
 tokens in light and dark schemes ([docs/code-view.md](code-view.md)). One field
-was appended at the end of `controls.Tokens`:
+was appended at the end of `controls.Tokens`, and one field (`wheel_target`) was
+appended at the end of `dagda.Scroll_Container` and `dagda.Resolved_Scroll_Container`
+so clip-only containers (such as a pinned line-number gutter) can forward wheel
+scrolling to their sibling scroll container:
 
 ```odin
 // before
-controls.Tokens :: struct { /* ..., */ high_contrast: bool, surfaces: Token_Surfaces }
+controls.Tokens                 :: struct { /* ..., */ high_contrast: bool, surfaces: Token_Surfaces }
+dagda.Scroll_Container          :: struct { /* ..., */ child_ids: []Object_Id, virtual_list: Virtual_List_Spec }
+dagda.Resolved_Scroll_Container :: struct { /* ..., */ has_visible_row_ids: bool }
 
 // after
-controls.Tokens :: struct { /* ..., */ high_contrast: bool, surfaces: Token_Surfaces, code: highlight.Theme }
+controls.Tokens                 :: struct { /* ..., */ high_contrast: bool, surfaces: Token_Surfaces, code: highlight.Theme }
+dagda.Scroll_Container          :: struct { /* ..., */ child_ids: []Object_Id, virtual_list: Virtual_List_Spec, wheel_target: Maybe(Object_Id) }
+dagda.Resolved_Scroll_Container :: struct { /* ..., */ has_visible_row_ids: bool, wheel_target: Maybe(Object_Id) }
 ```
 
 - `controls.tokens(scheme, scale, high_contrast)` populates `t.code` with
   `highlight.theme_light(high_contrast)` or `highlight.theme_dark(high_contrast)`.
-- Apps that do not use `dagda/highlight`, `dagda/codeview`, or `Tokens.code`
-  incur zero per-frame work and paint byte-identically to v0.19.0.
+- Apps that do not use `dagda/highlight`, `dagda/codeview`, `Tokens.code`, or
+  `Scroll_Container.wheel_target` incur zero per-frame work and paint
+  byte-identically to v0.19.0.
 
 ### Fix
 
-Named-field `controls.Tokens{...}` literals and calls to `controls.tokens(...)`
-compile unchanged. Any positional `controls.Tokens` literal must name its
-fields or append a trailing `{}` (or `highlight.theme_light()` /
-`highlight.theme_dark()`).
+Named-field `controls.Tokens{...}` and `dagda.Scroll_Container{...}` literals
+and calls to `controls.tokens(...)` compile unchanged. Any positional literal
+must name its fields or append a trailing `{}` / `nil`.
 
 ### Check
 
