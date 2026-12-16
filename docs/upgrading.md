@@ -6,7 +6,7 @@ code and how to check the fix.
 
 ## v0.20.0: optional locale switching (#411)
 
-A final field on `sdlhost.App` accepts a driver request to change language.
+A final field on `sdlhost.App` optionally filters the languages accepted by `prefer --locale`.
 Existing named literals need no edit. A positional literal that supplied every
 field can append `nil` or the callback.
 
@@ -14,7 +14,7 @@ field can append `nil` or the callback.
 // Before
 app := sdlhost.App{canvas = canvas, handle = handle}
 // With live language switching
-app := sdlhost.App{canvas = canvas, handle = handle, on_locale = set_locale}
+app := sdlhost.App{canvas = canvas, handle = handle, supports_locale = supports_locale, on_appearance = appearance_changed}
 ```
 
 See [Localisation](localisation.md) for catalogue storage and fallback.

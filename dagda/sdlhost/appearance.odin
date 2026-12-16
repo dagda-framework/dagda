@@ -77,6 +77,8 @@ Appearance_State :: struct {
 	omarchy_pending_len:       int,
 	omarchy_has_pending:       bool,
 	omarchy_pending_since_ms:  u64,
+	system_locale_buf: [APPEARANCE_LOCALE_MAX_BYTES]u8,
+	system_locale_len: int,
 }
 
 @(private = "package")
@@ -406,6 +408,7 @@ appearance_query_effective :: proc(s: ^Appearance_State) -> dagda.System_Appeara
 			base.color_scheme = .Dark
 		}
 	}
+	base.locale = string(s.system_locale_buf[:s.system_locale_len])
 	base = omarchy_apply_appearance(s, base)
 	with_env := appearance_apply_env_overrides(base)
 	return appearance_apply_control_overrides(s, with_env)
@@ -452,6 +455,7 @@ appearance_init :: proc(h: ^Host, headless: bool) {
 		headless     = headless,
 		last_poll_ms = host_clock_now(h),
 	}
+	read_system_locale(h)
 	omarchy_watch_init(&h.appearance)
 	appearance_store_current(&h.appearance, appearance_query_effective(&h.appearance))
 	omarchy_watch_seed(&h.appearance)
@@ -805,21 +809,9 @@ host_driver_prefer_op :: proc(ctx: rawptr, frame: dagda.Frame, req: driver.Reque
 			any_field = true
 		case "locale":
 			s, is_str := val.(json.String)
-			if !is_str || len(s) > APPEARANCE_LOCALE_MAX_BYTES {
-				return driver.reply_error("Invalid_Preference"), false
-			}
-			for ch in transmute([]u8)s {
-				if ch < 0x20 || ch == 0x7f {
-					return driver.reply_error("Invalid_Preference"), false
-				}
-			}
-			if len(s) == 0 {
-				next_mask -= {.Locale}
-				next_loc_len = 0
-			} else {
-				copy(next_loc_buf[:len(s)], s)
-				next_loc_len = len(s)
-				next_mask += {.Locale}
+			if !is_str { return driver.reply_error("Invalid_Preference"), false }
+			if err := prepare_locale_override(h, s, &next_mask, next_loc_buf[:], &next_loc_len); err != "" {
+				return driver.reply_error(err), false
 			}
 			any_field = true
 		case "accent":

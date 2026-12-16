@@ -565,10 +565,12 @@ shape_line_build :: proc(font: ^Font, s: ^Shaper, line: ^Shaped_Line, start: int
 	if r_err != nil || o_err != nil || c_err != nil || l_err != nil {
 		return false
 	}
+	has_nbsp := false
 	{
 		k := 0
 		for r in line.para {
 			runes[k] = r
+			if nonbreaking_space(r) { has_nbsp = true }
 			k += 1
 		}
 	}
@@ -595,12 +597,27 @@ shape_line_build :: proc(font: ^Font, s: ^Shaper, line: ^Shaped_Line, start: int
 		return true
 	}
 
+	// Substitute only the shaper input. Bidi resolution, wrapping and clusters
+	// continue to use the original nonbreaking character and byte offsets.
+	substituted := false
+	if has_nbsp {
+		for &r in runes[cp_start:cp_end] {
+			if nonbreaking_space(r) {
+				if _, id := font_find_glyph_face(font, r, u32(px), style); id == 0 {
+					r = ' '
+					substituted = true
+				}
+			}
+		}
+	}
 	ctx := shaper_context(font, s, style, line_needs_fallback(font, runes[cp_start:cp_end], style, &emoji, cp_cluster[:]))
 	if ctx == nil {
 		return false
 	}
 	kbts.ShapeBegin(ctx, line.rtl ? .KBTS_DIRECTION_RTL : .KBTS_DIRECTION_LTR, .DONT_KNOW)
-	if len(emoji.by_cp) == 0 {
+	if substituted && len(emoji.by_cp) == 0 {
+		for r in runes[cp_start:cp_end] { kbts.ShapeCodepoint(ctx, r) }
+	} else if len(emoji.by_cp) == 0 {
 		kbts.ShapeUtf8(ctx, text, .CODEPOINT_INDEX)
 	} else {
 		// Shape each resolved emoji as an inline object. Keep original code

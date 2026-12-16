@@ -15,11 +15,6 @@ languages :: [?]Language{
 	{13, "language.ja", "ja", "日本語", #load("locales/ja.json", string)},
 }
 
-when ODIN_OS == .Darwin {
-	clock_fonts := [?]sdlhost.Font_Family{{name = "Clock", regular = "/System/Library/Fonts/HelveticaNeue.ttc"}}
-	clock_labels := [?]sdlhost.Text_Family_Entry{{id = 6, family = "Clock"}}
-}
-
 Library :: struct {
 	bundle: i18n.Bundle,
 	locale: string,
@@ -32,6 +27,7 @@ canvas :: proc(data: rawptr) -> dagda.Canvas {
 	app := (^Library)(data)
 	virtual.arena_free_all(&app.frame_text)
 	context.temp_allocator = virtual.arena_allocator(&app.frame_text)
+	if app.locale == "" { appearance_changed(data, sdlhost.system_appearance()) }
 	tag := app.locale
 	args := [?]i18n.Arg{{"count", fmt.tprintf("%d", app.count)}}
 	// The app owns the frame arena until this builder runs again.
@@ -64,19 +60,22 @@ canvas :: proc(data: rawptr) -> dagda.Canvas {
 	return view
 }
 
-set_locale :: proc(data: rawptr, tag: string) -> bool {
+supports_locale :: proc(data: rawptr, tag: string) -> bool {
 	app := (^Library)(data)
-	resolved := i18n.choose(&app.bundle, {tag})
-	// choose uses the source language when there is no match.
-	app.locale = resolved
-	return true
+	_, ok := i18n.match(&app.bundle, {tag})
+	return ok
+}
+
+appearance_changed :: proc(data: rawptr, appearance: dagda.System_Appearance) {
+	app := (^Library)(data)
+	app.locale = i18n.choose(&app.bundle, {appearance.locale})
 }
 
 handle :: proc(data: rawptr, id: dagda.Object_Id, action: dagda.Action) -> bool {
 	if action != .Activate { return false }
 	app := (^Library)(data)
 	if id == 8 { app.count += 1; return true }
-	for lang in languages { if id == lang.id { return set_locale(data, lang.tag) } }
+	for lang in languages { if id == lang.id { return sdlhost.set_locale(lang.tag) } }
 	return false
 }
 
@@ -88,17 +87,10 @@ main :: proc() {
 	for lang in languages {
 		if !i18n.load(&app.bundle, lang.tag, lang.json) { fmt.eprintln("Invalid catalogue", lang.tag); os.exit(1) }
 	}
-	app.locale = i18n.choose(&app.bundle, sdlhost.preferred_languages())
 	opts, ok := sdlhost.parse_cli_args(os.args[1:])
 	if !ok { os.exit(2) }
-	// The English short time contains a narrow no-break space (U+202F).
-	// Some default sans faces lack it, including the macOS headless font.
 	app_options := sdlhost.App{title = "Dagda", width = 580, height = 570, user_data = &app,
-	                     canvas = canvas, handle = handle, on_locale = set_locale}
-	when ODIN_OS == .Darwin {
-		app_options.font_families = clock_fonts[:]
-		app_options.text_families = clock_labels[:]
-	}
+	                     canvas = canvas, handle = handle, on_appearance = appearance_changed, supports_locale = supports_locale}
 	code := sdlhost.run(app_options, opts)
 	if code != 0 { os.exit(code) }
 }

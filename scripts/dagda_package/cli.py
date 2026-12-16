@@ -105,6 +105,7 @@ def main(argv: list[str] | None = None) -> int:
     loc.add_argument("mode", choices=("extract", "check"))
     loc.add_argument("app", type=Path, help="directory containing the Odin sources")
     loc.add_argument("--locales", type=Path, help="catalogue directory (default: APP/locales)")
+    loc.add_argument("--strict", action="store_true", help="fail on missing translations")
     loc.add_argument("--source", default="en", help="source catalogue tag (default: en)")
 
     args = ap.parse_args(argv)

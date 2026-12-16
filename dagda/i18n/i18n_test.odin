@@ -2,6 +2,7 @@
 package i18n
 
 import "core:testing"
+import "core:strings"
 
 @(test)
 cardinal_samples :: proc(t: ^testing.T) {
@@ -60,4 +61,53 @@ nested_select :: proc(t: ^testing.T) {
 		_, valid := format_message("en", invalid, {{"n","1"}})
 		testing.expect(t, !valid)
 	}
+}
+
+// All finite CLDR 47 @integer and @decimal samples, with inclusive ranges
+// expanded at their original precision.
+@(test)
+cldr_cardinal_samples :: proc(t: ^testing.T) {
+	for row in ([?][3]string{
+		{"en", "one", "1"},
+		{"en", "other", "0 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 100 1000 10000 100000 1000000 0.0 0.1 0.2 0.3 0.4 0.5 0.6 0.7 0.8 0.9 1.0 1.1 1.2 1.3 1.4 1.5 10.0 100.0 1000.0 10000.0 100000.0 1000000.0"},
+		{"de", "one", "1"},
+		{"de", "other", "0 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 100 1000 10000 100000 1000000 0.0 0.1 0.2 0.3 0.4 0.5 0.6 0.7 0.8 0.9 1.0 1.1 1.2 1.3 1.4 1.5 10.0 100.0 1000.0 10000.0 100000.0 1000000.0"},
+		{"ar", "zero", "0 0.0 0.00 0.000 0.0000"},
+		{"ar", "one", "1 1.0 1.00 1.000 1.0000"},
+		{"ar", "two", "2 2.0 2.00 2.000 2.0000"},
+		{"ar", "few", "3 4 5 6 7 8 9 10 103 104 105 106 107 108 109 110 1003 3.0 4.0 5.0 6.0 7.0 8.0 9.0 10.0 103.0 1003.0"},
+		{"ar", "many", "11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 111 1011 11.0 12.0 13.0 14.0 15.0 16.0 17.0 18.0 111.0 1011.0"},
+		{"ar", "other", "100 101 102 200 201 202 300 301 302 400 401 402 500 501 502 600 1000 10000 100000 1000000 0.1 0.2 0.3 0.4 0.5 0.6 0.7 0.8 0.9 1.1 1.2 1.3 1.4 1.5 1.6 1.7 10.1 100.0 1000.0 10000.0 100000.0 1000000.0"},
+		{"ja", "other", "0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 100 1000 10000 100000 1000000 0.0 0.1 0.2 0.3 0.4 0.5 0.6 0.7 0.8 0.9 1.0 1.1 1.2 1.3 1.4 1.5 10.0 100.0 1000.0 10000.0 100000.0 1000000.0"},
+	}) {
+		for n in strings.split(row[2], " ", context.temp_allocator) {
+			testing.expect_value(t, plural(row[0], n), row[1])
+		}
+	}
+}
+
+@(test)
+explicit_plural_selectors :: proc(t: ^testing.T) {
+	for row in ([?][2]string{{"0","No books"},{"-0.00","No books"},{"1.00","Exactly one"},{"-1","One"},{"2","Other"}}) {
+		msg := "{n, plural, =0 {No books} one {One} other {Other} =1 {Exactly one}}"
+		text, ok := format_message("en", msg, {{"n", row[0]}})
+		testing.expect(t, ok)
+		testing.expect_value(t, text, row[1])
+	}
+}
+
+@(test)
+locale_direction :: proc(t: ^testing.T) {
+	for tag in ([?]string{"ar", "HE-il", "fa", "ur", "ps", "sd", "ug", "yi", "dv", "ckb",
+	                      "az-Arab-IR", "en_Hebr", "und-Thaa", "und-Syrc", "und-Nkoo"}) {
+		testing.expect(t, is_rtl(tag))
+	}
+	for tag in ([?]string{"ja", "az-Latn", "en-x-arab"}) { testing.expect(t, !is_rtl(tag)) }
+}
+
+@(test)
+unavailable_cldr_falls_back_to_english :: proc(t: ^testing.T) {
+	testing.expect_value(t, plural("fr", "1.5"), "other")
+	testing.expect_value(t, format_number("fr", "1234.5"), "1,234.5")
+	testing.expect_value(t, format_date("fr", 2026, 4, 5), "4/5/26")
 }

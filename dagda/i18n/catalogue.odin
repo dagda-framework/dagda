@@ -52,12 +52,18 @@ parent_tag :: proc(tag: string) -> string {
 
 // Returns the best loaded tag in preference order; borrows catalogue keys.
 choose :: proc(b: ^Bundle, preferred: []string) -> string {
+	if tag, ok := match(b, preferred); ok { return tag }
+	return b.source
+}
+
+// Like choose, but reports when no loaded catalogue matches.
+match :: proc(b: ^Bundle, preferred: []string) -> (string, bool) {
 	for preference in preferred {
 		for tag := canonical(preference); tag != ""; tag = parent_tag(tag) {
-			for name in b.catalogues { if name == tag { return name } }
+			for name in b.catalogues { if name == tag { return name, true } }
 		}
 	}
-	return b.source
+	return "", false
 }
 
 lookup :: proc(b: ^Bundle, locale, id: string) -> (message, message_locale: string) {

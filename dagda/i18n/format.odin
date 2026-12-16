@@ -2,6 +2,7 @@ package i18n
 
 import "core:fmt"
 import "core:strings"
+import "core:sync"
 
 Unit :: enum {Second, Minute, Hour, Day, Week, Month, Year}
 categories :: [?]string{"zero", "one", "two", "few", "many", "other"}
@@ -25,14 +26,37 @@ language :: proc(tag: string) -> string {
 	return tag
 }
 
+when ODIN_DEBUG { fallback_warning: sync.Once }
+
 locale_data :: proc(tag: string) -> ^Locale_Data {
 	for &d in DATA {
 		if strings.equal_fold(d.tag, language(tag)) { return &d }
 	}
+	when ODIN_DEBUG {
+		missing := tag
+		sync.once_do(&fallback_warning, proc(data: rawptr) {
+			fmt.eprintf("dagda/i18n: no CLDR data for %s; using English plurals and formats\n", (^string)(data)^)
+		}, &missing)
+	}
 	return &DATA[0]
 }
 
-is_rtl :: proc(tag: string) -> bool { return locale_data(tag).tag == "ar" }
+is_rtl :: proc(tag: string) -> bool {
+	name := canonical(tag)
+	lang, _, tail := strings.partition(name, "-")
+	for code in ([?]string{"ar", "he", "fa", "ur", "ps", "sd", "ug", "yi", "dv", "ckb"}) {
+		if lang == code { return true }
+	}
+	for tail != "" {
+		script: string
+		script, _, tail = strings.partition(tail, "-")
+		if len(script) == 1 { break } // extensions and private use
+		switch script {
+		case "arab", "hebr", "thaa", "syrc", "nkoo": return true
+		}
+	}
+	return false
+}
 
 // Decimal inputs retain visible fractional digits (1 and 1.0 can select different forms).
 Decimal :: struct { whole, fraction: string, negative: bool }
@@ -53,10 +77,11 @@ parse_decimal :: proc(input: string) -> (d: Decimal, ok: bool) {
 plural :: proc(tag, decimal: string) -> string {
 	d, ok := parse_decimal(decimal)
 	if !ok { return "other" }
+	data := locale_data(tag)
 	for c in d.fraction { if c != '0' { return "other" } }
 	last_two := 0
 	for c in d.whole { last_two = (last_two * 10 + int(c - '0')) % 100 }
-	for rule in locale_data(tag).rules {
+	for rule in data.rules {
 		if rule.no_fraction_digits && len(d.fraction) > 0 { continue }
 		if !rule.mod100 && len(d.whole) > 2 { continue }
 		if rule.low <= last_two && last_two <= rule.high { return rule.category }

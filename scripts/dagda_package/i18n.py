@@ -67,7 +67,7 @@ def run(args):
         paths = sorted(directory.glob("*.json"))
         if directory / (args.source + ".json") not in paths:
             raise PackagingError(f"missing source catalogue {args.source}.json in {directory}")
-        clean = True
+        by_path = {}
         for path in paths:
             try:
                 data = json.loads(path.read_text(encoding="utf8"), object_pairs_hook=catalogue)
@@ -75,10 +75,22 @@ def run(args):
                     raise ValueError("expected an object of messages")
             except ValueError as error:
                 raise PackagingError(f"{path}: {error}") from error
-            for label, diff in (("missing", keys - data.keys()), ("unused", data.keys() - keys)):
-                for key in sorted(diff):
-                    print(f"{path.name}: {label} {key}")
+            by_path[path] = data.keys()
+        source_path = directory / (args.source + ".json")
+        source = by_path[source_path]
+        clean = True
+        for path, ids in by_path.items():
+            required = keys if path == source_path else source
+            for key in sorted(required - ids):
+                error = path == source_path or args.strict
+                print(f"{path.name}: {'missing' if error else 'warning: missing'} {key}")
+                clean &= not error
+            for key in sorted(ids - required):
+                if path != source_path:
+                    print(f"{path.name}: {key} missing from {source_path.name}")
                     clean = False
+                else:
+                    print(f"{path.name}: warning: unused {key}")
         return 0 if clean else 1
     except OSError as error:
         raise PackagingError(str(error)) from error

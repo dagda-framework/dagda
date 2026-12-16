@@ -44,8 +44,14 @@ def check_keys(tmp):
     (tmp / "en.json").write_text('{"old":"Old"}')
     (tmp / "de.json").write_text('{"needed":"Gut"}')
     result = subprocess.run([*cli, "check", tmp, "--locales", tmp], capture_output=True, text=True)
-    assert result.returncode == 1 and result.stdout.splitlines() == [
-        "en.json: missing needed", "en.json: unused old"], result
+    assert result.returncode == 1 and "en.json: missing needed" in result.stdout, result
+    assert "de.json: needed missing from en.json" in result.stdout
+    (tmp / "en.json").write_text('{"needed":"Needed"}')
+    (tmp / "de.json").write_text('{}')
+    check = [*cli, "check", tmp, "--locales", tmp]
+    assert "warning: missing needed" in run(*check, capture_output=True, text=True).stdout
+    result = subprocess.run([*check, "--strict"], capture_output=True, text=True)
+    assert result.returncode == 1 and "de.json: missing needed" in result.stdout, result
 
 
 def main():
@@ -64,13 +70,21 @@ def main():
         if sys.platform.startswith("linux"):
             env = dict(os.environ, LANG="ja_JP.UTF-8", LC_MESSAGES="ar", LC_ALL="de_AT.UTF-8")
             env.pop("DAGDA_LOCALE", None)
+            env.pop("SDL_PREFERRED_LOCALES", None)
+            env["LANGUAGE"] = "fr:ja"
             for variable, lang in (("LC_ALL", "de"), ("LC_MESSAGES", "ar"), ("LANG", "ja")):
                 tree = tmp / "system.json"
                 run(out / "app", "--tree", tree, env=env)
                 check_view(json.loads(tree.read_bytes())["elements"], lang, 1)
                 env.pop(variable)
+            env["LANG"] = "C"
+            run(out / "app", "--tree", tree, env=env)
+            check_view(json.loads(tree.read_bytes())["elements"], "ja", 1)
         sock = tmp / "app.sock"
-        proc = subprocess.Popen([out / "app", "--socket", sock], env=dict(os.environ, DAGDA_LOCALE="en"))
+        env = dict(os.environ, SDL_PREFERRED_LOCALES="fr,de_AT")
+        for name in ("DAGDA_LOCALE", "LC_ALL", "LC_MESSAGES"):
+            env.pop(name, None)
+        proc = subprocess.Popen([out / "app", "--socket", sock], env=env)
 
         def client(*args):
             response = json.loads(run(out / "client", sock, *args, capture_output=True).stdout)
@@ -82,13 +96,28 @@ def main():
             while not sock.is_socket():
                 assert proc.poll() is None and time.monotonic() < deadline, "socket startup failed"
                 time.sleep(.02)
+            def appearance():
+                return client("appearance")["locale"]
+
+            assert appearance() == "de-AT"
+            check_view(client("inspect")["elements"], "de", 1)
             for count in (1, 2, 3):
                 if count > 1:
                     client("invoke", "8", "activate")
                 for lang in EXPECTED:
-                    client("raw", json.dumps({"op": "locale-set", "locale": lang}))
+                    assert client("prefer", "--locale", lang)["locale"] == lang
+                    assert appearance() == lang
                     check_view(client("inspect")["elements"], lang, count)
+            rejected = subprocess.run([out / "client", sock, "prefer", "--locale", "fr"],
+                                      capture_output=True, timeout=10)
+            assert json.loads(rejected.stdout) == {"ok": False, "error": "Unsupported_Locale"}
+            assert appearance() == "ja"
+            check_view(client("inspect")["elements"], "ja", 3)
             client("invoke", "11", "activate")
+            assert appearance() == "de"
+            check_view(client("inspect")["elements"], "de", 3)
+            client("prefer", "--reset")
+            assert appearance() == "de-AT"
             check_view(client("inspect")["elements"], "de", 3)
         finally:
             proc.terminate()

@@ -19,6 +19,12 @@ braced :: proc(input: string) -> (body, rest: string, ok: bool) {
 	return
 }
 
+decimal_equal :: proc(a, b: Decimal) -> bool {
+	af := strings.trim_right(a.fraction, "0")
+	bf := strings.trim_right(b.fraction, "0")
+	return a.whole == b.whole && af == bf && (a.negative == b.negative || (a.whole == "0" && af == ""))
+}
+
 render :: proc(out: ^strings.Builder, tag, message: string, args: []Arg, pound: string, depth: int) -> bool {
 	if depth > 32 { return false }
 	s := message
@@ -47,16 +53,20 @@ render :: proc(out: ^strings.Builder, tag, message: string, args: []Arg, pound: 
 		kind, sep, branches := strings.partition(options, ",")
 		if sep == "" { return false }
 		selector, number := value, pound
+		plural_value: Decimal
+		is_plural := strings.trim_space(kind) == "plural"
 		switch strings.trim_space(kind) {
 		case "plural":
-			if _, ok := parse_decimal(value); !ok { return false }
+			ok: bool
+			plural_value, ok = parse_decimal(value)
+			if !ok { return false }
 			selector = plural(tag, value)
 			number = format_number(tag, value)
 		case "select":
 		case: return false
 		}
 		chosen, fallback: string
-		matched, has_other := false, false
+		matched, exact, has_other := false, false, false
 		for {
 			branches = strings.trim_space(branches)
 			if len(branches) == 0 { break }
@@ -65,7 +75,11 @@ render :: proc(out: ^strings.Builder, tag, message: string, args: []Arg, pound: 
 			label := strings.trim_space(branches[:open])
 			body, tail, ok := braced(branches[open:])
 			if !ok { return false }
-			if label == selector { chosen = body; matched = true }
+			if is_plural && strings.has_prefix(label, "=") {
+				explicit, valid := parse_decimal(label[1:])
+				if !valid { return false }
+				if decimal_equal(plural_value, explicit) { chosen = body; matched = true; exact = true }
+			} else if !exact && label == selector { chosen = body; matched = true }
 			if label == "other" { fallback = body; has_other = true }
 			branches = tail
 		}
