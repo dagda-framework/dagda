@@ -11,7 +11,8 @@ Dagda's host-thread rules apply strictly to background tasks:
 - **`Task_Work`** runs on a worker thread off the host thread. It **must never** touch SDL, the `Host`, or borrowed `App` / `View` / `Canvas` slices. Read immutable or job-owned inputs from `job`, write outputs into `job`, and check `sdlhost.task_is_canceled(cancel)` periodically during long work.
 - **`Task_Deliver`** runs on the **host thread** after `Task_Work` finishes (unless the task was canceled, superseded, or dropped during shutdown). Update your app model here and return `true` to request one coalesced frame rebuild, or `false` if no visual state changed.
 - **`Task_Cleanup`** runs on the **host thread** once the task's lifecycle ends — immediately after `Task_Deliver` on normal completion, or directly (without `Task_Deliver`) if the task was canceled, superseded, or dropped during shutdown. Free `job` and any buffers it still owns here.
-- **Cross-thread allocations (`task_allocator()`):** Inside `Task_Work`, `context.allocator` is `sdlhost.task_allocator()` (`runtime.heap_allocator()`). Allocate buffers created on a worker thread (or shared across host and worker) with `sdlhost.task_allocator()` and free them with it in `Task_Deliver` / `Task_Cleanup` so memory-tracking builds (`ODIN_TEST_FAIL_ON_BAD_MEMORY=true`) never see an allocator mismatch.
+- **Cross-thread allocations (`task_allocator()`):** Worker threads run with `runtime.default_context()`, so `context.allocator` inside `Task_Work` is `sdlhost.task_allocator()` (`runtime.heap_allocator()`). Allocate buffers created on a worker thread (or shared across host and worker) with `sdlhost.task_allocator()` and free them with it in `Task_Deliver` / `Task_Cleanup` so memory-tracking builds (`ODIN_TEST_FAIL_ON_BAD_MEMORY=true`) never see an allocator mismatch.
+- **Panics and error handling:** Because workers run with `runtime.default_context()`, there is no panic recovery across threads — a `panic` or failed `assert` in `Task_Work` aborts the process. Return recoverable errors through fields on the `job` struct and handle them on the host thread in `Task_Deliver`.
 
 ## Shared Task Pool
 
@@ -19,8 +20,8 @@ Each live host window owns a lazily-created shared `Task_Pool` bounded to `TASK_
 
 - **Zero overhead when unused:** No worker threads are spawned and no pool memory is allocated until the first task (or asynchronous image decode) is submitted.
 - **Coalesced delivery:** Completed tasks wake the host through the same coalesced wake mechanism as `sdlhost.request_rebuild`. Multiple completions arriving before the host wakes are drained together on the host thread and produce at most **one** frame rebuild and present.
-- **Clean shutdown:** When `sdlhost.run` returns (or a window closes in `sdlhost.run_multi`), the host marks its pool closing, sets cooperative cancellation on running tasks, **joins every worker thread cleanly**, and runs `Task_Cleanup` on the host thread for all queued or undelivered tasks before returning. Any read-only data owned by the caller (such as a 100,000-row table freed after `sdlhost.run` returns) is guaranteed not to be accessed by workers after `run` returns.
-- **Shared with image decoding:** Asynchronous image decodes (`Image_Source.async = true`) and async SVG rasterizations (`#343`, `#344`) run on the same shared pool rather than spawning a separate worker pool.
+- **Clean shutdown:** When `sdlhost.run` returns (or a window closes in `sdlhost.run_multi`), the host marks its pool closing, sets cooperative cancellation on running tasks, **joins every worker thread cleanly**, and runs `Task_Cleanup` on the host thread for all queued or undelivered tasks before returning. Any read-only data owned by the caller (such as a 100,000-row table freed after `sdlhost.run` returns) is guaranteed not to be accessed by workers after `run` returns. Tasks cannot be re-submitted from `Task_Cleanup` during teardown (`submit_task` returns `0`).
+- **Shared with image decoding:** Asynchronous image decodes (`Image_Source.async = true`) and async SVG rasterizations (`#343`, `#344`) share the window's task pool rather than spawning a separate thread pool. Decodes are queued ahead of queued app tasks so a backlog of queued app work does not starve them, **but long-running app jobs that occupy all workers and ignore `task_is_canceled` can still delay image decodes** until a worker becomes free. Poll `task_is_canceled(cancel)` regularly in long jobs.
 
 ### Submitting a one-off task
 
@@ -113,11 +114,12 @@ if !ok {
 }
 ```
 
-Helper queries (host thread only):
-- `sdlhost.latest_request_pending(&app.search) -> bool`: `true` while a request is debouncing or running on the pool (useful for displaying a `"Filtering..."` status indicator).
+Helper queries and lifecycle (host thread only):
+- `sdlhost.latest_request_pending(&app.search) -> bool`: `true` while a request is debouncing or running on the pool (useful for displaying a `"Filtering..."` status indicator). Automatically clears to `false` when delivered, canceled, or dropped on window/pool close.
 - `sdlhost.latest_request_generation(&app.search) -> u64`: the latest submitted generation.
-- `sdlhost.latest_request_cancel(&app.search)`: cancels any staged or in-flight request without destroying `app.search`.
-- `sdlhost.latest_request_destroy(&app.search)`: cancels pending/in-flight work and releases internal state. Safe to call either while the host is running or after `sdlhost.run` returns.
+- `sdlhost.latest_request_cancel(&app.search)`: cancels any staged or in-flight request on its recorded host/pool without destroying `app.search`. Safe across windows in `run_multi`, and a no-op once the bound window has closed.
+- `sdlhost.latest_request_destroy(&app.search)`: cancels pending/in-flight work and releases internal state. Safe to call either while the host is running or after `sdlhost.run` / window close returns.
+- **Failure handling:** `latest_request_submit` validates the target host/pool and schedules the debounce timer (or submits immediately) *before* canceling or superseding the previous request, so a failed submit leaves the prior request intact and returns `(0, false)`. If a debounced request later fails to dispatch when its debounce timer fires, the optional `Latest_Request_Config.on_fail` callback runs on the host thread before `Task_Cleanup` (and even without `on_fail`, the host requests a frame rebuild so pending indicators clear).
 
 ## Example and Verification
 

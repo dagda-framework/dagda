@@ -30,7 +30,6 @@ import "core:time"
 // crisp decoded pixels.
 
 IMAGE_CACHE_DEFAULT_MAX_BYTES :: i64(256 * 1024 * 1024)
-IMAGE_DECODE_WORKERS :: 2
 IMAGE_HEADLESS_DECODE_TIMEOUT :: 60 * time.Second
 
 @(private = "package")
@@ -269,7 +268,7 @@ image_decoder_enqueue :: proc(h: ^Host, d: ^Image_Decoder, job: Image_Decode_Job
 	d.refs += 1
 	sync.mutex_unlock(&d.mu)
 
-	tid := task_pool_submit(p, {
+	tid := task_pool_submit_priority(p, {
 		work    = image_task_work,
 		deliver = image_task_deliver,
 		cleanup = image_task_cleanup,
