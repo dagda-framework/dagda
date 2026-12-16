@@ -1362,6 +1362,9 @@ host_rebuild_frame :: proc(h: ^Host) -> bool {
 		sdl.GetWindowSize(h.window, &w, &height)
 		h.viewport = {width = f32(w), height = f32(height)}
 	}
+	if h.app.text_edit.enabled {
+		_, h.text_edit.render_scale_y = host_render_scale(h)
+	}
 	// Keymaps (#178): App.keymap on the first rebuild, then the user file
 	// whenever it changed (polled, so labels below are current).
 	keymap_sync_app_layer(h)

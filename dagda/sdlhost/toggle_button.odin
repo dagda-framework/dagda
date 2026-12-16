@@ -375,10 +375,11 @@ button_text_layout :: proc(h: ^Host, el: dagda.Resolved_Element, bounds: dagda.R
 			}
 		}
 	}
-	ty := optical_text_y(&h.font, bounds, px, scale_y = scale_y)
+	text_box := bounds
 	if is_picker {
-		ty -= 3
+		text_box.y -= 3
 	}
+	ty := optical_text_y(&h.font, text_box, px, scale_y = scale_y)
 	out.px = px
 	out.text = {x = tx, y = ty, width = tw, height = px}
 	return

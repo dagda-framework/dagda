@@ -728,7 +728,7 @@ inline_bounds_signature :: proc(
 	rich: dagda.Styled_Text_Entry,
 	has_rich: bool,
 	label_style: dagda.Label_Style,
-	sx, sy: f32,
+	sx, sy, scale_y: f32,
 	el_links: []dagda.Resolved_Text_Link,
 	el_images: []dagda.Resolved_Inline_Image,
 ) -> u64 {
@@ -745,6 +745,7 @@ inline_bounds_signature :: proc(
 	inline_hash_f32(&sig, frame_text_scale(h.frame, el.zoomed))
 	inline_hash_mix(&sig, is_editable ? 1 : 0)
 	inline_hash_mix(&sig, multiline ? 1 : 0)
+	inline_hash_f32(&sig, scale_y)
 	inline_hash_f32(&sig, sx)
 	inline_hash_f32(&sig, sy)
 	inline_hash_mix(&sig, dagda.text_wraps(h.frame, el.info.id) ? 1 : 0)
@@ -814,6 +815,7 @@ host_layout_inline_text_bounds :: proc(h: ^Host) {
 	if (len(h.inline_text.text_links) == 0 && len(h.inline_text.inline_images) == 0) || !h.font.loaded {
 		return
 	}
+	_, scale_y := host_render_scale(h)
 	clear(&h.inline_text.next_bounds_map)
 	clear(&h.inline_text.next_link_rects)
 	clear(&h.inline_text.next_link_spans)
@@ -855,7 +857,7 @@ host_layout_inline_text_bounds :: proc(h: ^Host) {
 		raw_sx := is_editable ? text_edit_scroll_x(&h.text_edit, id) : 0
 		raw_sy := is_editable ? text_edit_scroll_y(&h.text_edit, id) : 0
 
-		sig := inline_bounds_signature(h, el, is_editable, multiline, rich, has_rich, label_style, raw_sx, raw_sy, el_links, el_images)
+		sig := inline_bounds_signature(h, el, is_editable, multiline, rich, has_rich, label_style, raw_sx, raw_sy, scale_y, el_links, el_images)
 		if prev, cached := h.inline_text.prev_bounds_map[id]; cached &&
 		   prev.sig == sig && prev.text_len == len(el.text) && prev.el_bounds == el.bounds &&
 		   prev.link_count == len(el_links) && prev.img_count == len(el_images) {
@@ -913,7 +915,7 @@ host_layout_inline_text_bounds :: proc(h: ^Host) {
 			valign: dagda.Label_V_Align = (has_rich || multiline) ? .Top : .Middle
 			layout = styled_text_layout_build(
 				&h.font, h.frame, el.bounds, el.text, rich, LABEL_TEXT_COLOR,
-				default_align = .Left, default_valign = valign,
+				default_align = .Left, default_valign = valign, scale_y = scale_y,
 				el_links = el_links,
 				el_images = el_images,
 			)
@@ -924,7 +926,7 @@ host_layout_inline_text_bounds :: proc(h: ^Host) {
 				&h.font, h.frame, el, label_style, LABEL_TEXT_COLOR,
 				el_links = el_links,
 				el_images = el_images,
-				pre_rich = pre_rich,
+				pre_rich = pre_rich, scale_y = scale_y,
 			)
 		}
 		defer styled_text_layout_destroy(&layout)
@@ -1371,6 +1373,7 @@ inline_link_hit_test :: proc(h: ^Host, p: dagda.Point) -> (link_index: int, ok: 
 	}
 
 	sx, sy: f32
+	_, scale_y := host_render_scale(h)
 	raw_sx, raw_sy := cur_sx, cur_sy
 	layout: Styled_Text_Layout
 	rich, has_rich := host_styled_text_of(h, hit_id)
@@ -1383,7 +1386,7 @@ inline_link_hit_test :: proc(h: ^Host, p: dagda.Point) -> (link_index: int, ok: 
 		valign: dagda.Label_V_Align = (has_rich || multiline) ? .Top : .Middle
 		layout = styled_text_layout_build(
 			&h.font, h.frame, el.bounds, el.text, rich, LABEL_TEXT_COLOR,
-			default_align = .Left, default_valign = valign,
+			default_align = .Left, default_valign = valign, scale_y = scale_y,
 			el_links = el_links,
 			el_images = el_images,
 		)
@@ -1395,7 +1398,7 @@ inline_link_hit_test :: proc(h: ^Host, p: dagda.Point) -> (link_index: int, ok: 
 			&h.font, h.frame, el, style, LABEL_TEXT_COLOR,
 			el_links = el_links,
 			el_images = el_images,
-			pre_rich = pre_rich,
+			pre_rich = pre_rich, scale_y = scale_y,
 		)
 	}
 	defer styled_text_layout_destroy(&layout)

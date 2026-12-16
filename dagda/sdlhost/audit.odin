@@ -123,6 +123,15 @@ audit_lines :: proc(h: ^Host, text: string, px: f32) -> (widest: f32, count: int
 	return
 }
 
+// The paint origin is the top of the ascender box. Measure the em around
+// the fitted cap centre instead, so tall ascenders do not imply overflow.
+@(private = "file")
+audit_optical_em_y :: proc(font: ^Font, ty, px, scale_y: f32) -> f32 {
+	if !font.loaded { return ty }
+	cap := font_cap_height(font, u32(max(math.round(px * scale_y), 1)), {}) / scale_y
+	return ty + font_ascender_face(font, px, {}) - (cap + px) * 0.5
+}
+
 // host_text_audit measures where el's text is laid out, with the geometry
 // the host paints it with. ok is false for an element with no text or that
 // paints nothing.
@@ -169,7 +178,7 @@ host_text_audit :: proc(h: ^Host, el: dagda.Resolved_Element, view: driver.Eleme
 			a.px, a.lines = px, count
 			a.text = {x = tx, y = ty, width = widest, height = f32(count - 1) * line_h + px}
 		} else {
-			tx, ty, px := text_edit_layout(h.frame, bounds, el.zoomed, el.info.id, &h.font)
+			tx, ty, px := text_edit_layout(h.frame, bounds, el.zoomed, el.info.id, &h.font, scale_y)
 			a.px, a.lines = px, 1
 			measured := el.text
 			m_buf: [192]u8
@@ -178,7 +187,7 @@ host_text_audit :: proc(h: ^Host, el: dagda.Resolved_Element, view: driver.Eleme
 				measured, m_owned = masked_display_buf(el.text, m_buf[:])
 			}
 			defer if m_owned { delete(measured) }
-			a.text = {x = tx, y = ty, width = font_measure_width(&h.font, measured, px), height = px}
+			a.text = {x = tx, y = audit_optical_em_y(&h.font, ty, px, scale_y), width = font_measure_width(&h.font, measured, px), height = px}
 		}
 		audit_overflow(&a, bounds)
 		return a, true
@@ -196,6 +205,7 @@ host_text_audit :: proc(h: ^Host, el: dagda.Resolved_Element, view: driver.Eleme
 		}
 		a.px, a.lines = lay.px, 1
 		a.text = lay.text
+		a.text.y = audit_optical_em_y(&h.font, lay.text.y, lay.px, scale_y)
 		audit_overflow(&a, bounds)
 		return a, true
 	}
@@ -221,6 +231,10 @@ host_text_audit :: proc(h: ^Host, el: dagda.Resolved_Element, view: driver.Eleme
 			a.px = max(a.px, ln.max_px)
 		}
 		a.text = {x = layout.text_x + layout.min_x, y = layout.first_line_y, width = max(layout.max_x - layout.min_x, 0), height = layout.total_height}
+		if layout.device_baseline {
+			a.text.height = layout.lines[0].max_px
+			a.text.y += layout.lines[0].ascender - (layout.optical_cap_height + a.text.height) * 0.5
+		}
 		audit_overflow(&a, bounds)
 		return a, true
 	}
@@ -241,7 +255,9 @@ host_text_audit :: proc(h: ^Host, el: dagda.Resolved_Element, view: driver.Eleme
 		ty: f32
 		switch style.valign.? or_else .Middle {
 		case .Top:    ty = bounds.y + min(pad_y, max((bounds.height - px) * 0.5, 0))
-		case .Middle: ty = optical_text_y(&h.font, bounds, px, scale_y = scale_y)
+		case .Middle:
+			ty = optical_text_y(&h.font, bounds, px, scale_y = scale_y)
+			ty = audit_optical_em_y(&h.font, ty, px, scale_y)
 		}
 		a.lines = 1
 		a.text = {x = tx, y = ty, width = tw, height = px}

@@ -147,6 +147,8 @@ Text_Edit_State :: struct {
 	drag_start_x: f32,
 	drag_start_y: f32,
 	drag_moved:   bool,
+	// Updated on rebuild, including window density changes, for caret and IME geometry.
+	render_scale_y: f32,
 }
 
 text_edit_snapshot_clear :: proc(te: ^Text_Edit_State) {
@@ -373,15 +375,15 @@ text_edit_visible_rect :: proc(frame: dagda.Frame, rect: dagda.Rect, zoomed := f
 // while rendering and IME candidate rects clip to the visible region.
 // Horizontal padding stays fixed (does not scale with Field_Style.font_size)
 // so mixed-size fields align vertically with each other and with labels.
-// Callers that consume text_y supply the font. Horizontal-only queries can omit it.
-text_edit_layout :: proc(frame: dagda.Frame, rect: dagda.Rect, zoomed := false, id: Maybe(dagda.Object_Id) = nil, font: ^Font = nil) -> (text_x: f32, text_y: f32, px: f32) {
+// Vertical queries supply the font and backing scale used by the painter.
+text_edit_layout :: proc(frame: dagda.Frame, rect: dagda.Rect, zoomed := false, id: Maybe(dagda.Object_Id) = nil, font: ^Font = nil, scale_y: f32 = 1) -> (text_x: f32, text_y: f32, px: f32) {
 	text_scale := frame_text_scale(frame, zoomed)
 	px = text_edit_px(frame, zoomed, id)
 	pad_x := max(16 * text_scale, zoomed ? 4 : 10)
 	box := (zoomed && frame.has_zoom) ? rect : text_edit_visible_rect(frame, rect, zoomed)
 	pad := min(pad_x, max((box.width - TEXT_EDIT_CARET_WIDTH) * 0.5, 0))
 	text_x = box.x + pad
-	text_y = optical_text_y(font, rect, px)
+	text_y = optical_text_y(font, rect, px, scale_y = scale_y)
 	return
 }
 
@@ -745,7 +747,8 @@ text_edit_caret_pos :: proc(
 		}
 	}
 	if !multiline {
-		tx, ty, single_px := text_edit_layout(frame, bounds, zoomed, fid, font)
+		scale_y := te != nil && te.render_scale_y > 0 ? te.render_scale_y : 1
+		tx, ty, single_px := text_edit_layout(frame, bounds, zoomed, fid, font, scale_y)
 		if font == nil || !font.loaded {
 			return tx, ty, single_px
 		}
@@ -2601,7 +2604,7 @@ text_edit_draw :: proc(
 	multiline := !is_masked && text_edit_is_multiline(h.app.text_edit, h.app.editable_text_targets, h.app.multiline_text_targets, id)
 
 	if !multiline {
-		tx, ty, px := text_edit_layout(h.frame, bounds, zoomed, id, &h.font)
+		tx, ty, px := text_edit_layout(h.frame, bounds, zoomed, id, &h.font, scale_y)
 		m_buf: [192]u8
 		drawn_text := committed
 		drawn_owned := false
@@ -2618,7 +2621,7 @@ text_edit_draw :: proc(
 					for clip in round_clips {
 						cl := clip
 						_ = sdl.SetRenderClipRect(r, &cl)
-						font_draw_text(&h.font, r, drawn_text, draw_x, ty, px, palette.text, scale_x, scale_y)
+						font_draw_text(&h.font, r, drawn_text, draw_x, ty, px, palette.text, scale_x, scale_y, device_baseline = true)
 						if !is_masked {
 							spell_draw_line(h, committed, 0, spell_words, spell_typing, draw_x, ty + asc, px, scale_x, scale_y)
 						}
@@ -2626,7 +2629,7 @@ text_edit_draw :: proc(
 					restore := active_clip
 					_ = sdl.SetRenderClipRect(r, &restore)
 				} else {
-					font_draw_text(&h.font, r, drawn_text, draw_x, ty, px, palette.text, scale_x, scale_y)
+					font_draw_text(&h.font, r, drawn_text, draw_x, ty, px, palette.text, scale_x, scale_y, device_baseline = true)
 					if !is_masked {
 						spell_draw_line(h, committed, 0, spell_words, spell_typing, draw_x, ty + asc, px, scale_x, scale_y)
 					}
@@ -2636,12 +2639,12 @@ text_edit_draw :: proc(
 					for clip in round_clips {
 						cl := clip
 						_ = sdl.SetRenderClipRect(r, &cl)
-						font_draw_text(&h.font, r, ph_entry.text, tx, ty, px, ph_color, scale_x, scale_y)
+						font_draw_text(&h.font, r, ph_entry.text, tx, ty, px, ph_color, scale_x, scale_y, device_baseline = true)
 					}
 					restore := active_clip
 					_ = sdl.SetRenderClipRect(r, &restore)
 				} else {
-					font_draw_text(&h.font, r, ph_entry.text, tx, ty, px, ph_color, scale_x, scale_y)
+					font_draw_text(&h.font, r, ph_entry.text, tx, ty, px, ph_color, scale_x, scale_y, device_baseline = true)
 				}
 			}
 			return
@@ -2669,7 +2672,7 @@ text_edit_draw :: proc(
 			defer if pre_owned { delete(drawn_pre) }
 			display, spliced := splice_preedit(drawn_text, draw_sel_start, draw_sel_end, drawn_pre)
 			defer if spliced { delete(display) }
-			editing_draw_preedit_line(&h.font, r, display, draw_sel_start, spliced ? len(drawn_pre) : 0, draw_x, ty, px, caret_h, palette, scale_x, scale_y, rclip, active_clip)
+			editing_draw_preedit_line(&h.font, r, display, draw_sel_start, spliced ? len(drawn_pre) : 0, draw_x, ty, px, caret_h, palette, scale_x, scale_y, rclip, active_clip, device_baseline = true)
 		} else {
 			if draw_sel_start < draw_sel_end {
 				editing_draw_selection(&h.font, r, drawn_text, draw_sel_start, draw_sel_end, draw_x, ty, px, caret_h, 0, palette, scale_x, scale_y, rclip)
@@ -2680,7 +2683,7 @@ text_edit_draw :: proc(
 					for clip in round_clips {
 						cl := clip
 						_ = sdl.SetRenderClipRect(r, &cl)
-						editing_draw_run(&h.font, r, drawn_text, draw_x, baseline, px, {}, palette.text, palette, draw_sel_start, draw_sel_end, scale_x, scale_y)
+						editing_draw_run(&h.font, r, drawn_text, draw_x, baseline, px, {}, palette.text, palette, draw_sel_start, draw_sel_end, scale_x, scale_y, device_baseline = true)
 						if !is_masked {
 							spell_draw_line(h, committed, 0, spell_words, spell_typing, draw_x, baseline, px, scale_x, scale_y)
 						}
@@ -2688,7 +2691,7 @@ text_edit_draw :: proc(
 					restore := active_clip
 					_ = sdl.SetRenderClipRect(r, &restore)
 				} else {
-					editing_draw_run(&h.font, r, drawn_text, draw_x, baseline, px, {}, palette.text, palette, draw_sel_start, draw_sel_end, scale_x, scale_y)
+					editing_draw_run(&h.font, r, drawn_text, draw_x, baseline, px, {}, palette.text, palette, draw_sel_start, draw_sel_end, scale_x, scale_y, device_baseline = true)
 					if !is_masked {
 						spell_draw_line(h, committed, 0, spell_words, spell_typing, draw_x, baseline, px, scale_x, scale_y)
 					}
@@ -2698,12 +2701,12 @@ text_edit_draw :: proc(
 					for clip in round_clips {
 						cl := clip
 						_ = sdl.SetRenderClipRect(r, &cl)
-						font_draw_text(&h.font, r, ph_entry.text, draw_x, ty, px, ph_color, scale_x, scale_y)
+						font_draw_text(&h.font, r, ph_entry.text, draw_x, ty, px, ph_color, scale_x, scale_y, device_baseline = true)
 					}
 					restore := active_clip
 					_ = sdl.SetRenderClipRect(r, &restore)
 				} else {
-					font_draw_text(&h.font, r, ph_entry.text, draw_x, ty, px, ph_color, scale_x, scale_y)
+					font_draw_text(&h.font, r, ph_entry.text, draw_x, ty, px, ph_color, scale_x, scale_y, device_baseline = true)
 				}
 			}
 		}

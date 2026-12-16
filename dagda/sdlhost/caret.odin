@@ -190,7 +190,7 @@ editing_draw_selection :: proc(
 @(private = "package")
 editing_draw_preedit_line :: proc(
 	font: ^Font, r: ^sdl.Renderer, display: string, pre_start, pre_len: int, x, y, px, h: f32,
-	palette: Editing_Draw_Palette, scale_x, scale_y: f32, rclip: Rounded_Clip = {}, base_clip: sdl.Rect = {},
+	palette: Editing_Draw_Palette, scale_x, scale_y: f32, rclip: Rounded_Clip = {}, base_clip: sdl.Rect = {}, device_baseline := false,
 ) {
 	spans := make([dynamic]Shaped_Span, 0, 4)
 	defer delete(spans)
@@ -219,14 +219,14 @@ editing_draw_preedit_line :: proc(
 				for clip in clips {
 					cl := clip
 					_ = sdl.SetRenderClipRect(r, &cl)
-					text_draw_colored(font, r, display, x, baseline, px, {}, palette.text, ranges[:], scale_x, scale_y)
+					text_draw_colored(font, r, display, x, baseline, px, {}, palette.text, ranges[:], scale_x, scale_y, device_baseline)
 				}
 				restore := base_clip
 				_ = sdl.SetRenderClipRect(r, &restore)
 				return
 			}
 		}
-		text_draw_colored(font, r, display, x, baseline, px, {}, palette.text, ranges[:], scale_x, scale_y)
+		text_draw_colored(font, r, display, x, baseline, px, {}, palette.text, ranges[:], scale_x, scale_y, device_baseline)
 	}
 }
 

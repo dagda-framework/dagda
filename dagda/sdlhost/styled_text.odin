@@ -495,6 +495,7 @@ Styled_Text_Layout :: struct {
 	has_hovered_link:    bool,
 	hovered_action_id:   dagda.Object_Id,
 	device_baseline:     bool,
+	optical_cap_height:  f32, // logical height of the tallest fitted cap
 }
 
 @(private = "package")
@@ -1812,6 +1813,7 @@ styled_text_layout_build :: proc(
 			}
 			if cap > 0 {
 				layout.first_line_y = math.round((bounds.y + bounds.height * 0.5) * scale_y + cap * 0.5) / scale_y - last.ascender
+				layout.optical_cap_height = cap / scale_y
 				layout.device_baseline = true
 			}
 		}

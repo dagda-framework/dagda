@@ -389,6 +389,7 @@ test_field_font_size_pixels_1x_and_2x :: proc(t: ^testing.T) {
 			host_draw(&h)
 			_ = sdl.RenderPresent(h.renderer)
 			cx, cy, px := text_edit_caret_pos(&h.text_edit, &h.font, h.frame, el.bounds, el.text, false)
+			testing.expect_value(t, cy, optical_text_y(&h.font, el.bounds, px, scale_y = f32(scale)))
 			exp_x := int(math.round(cx * f32(scale)))
 			lo, hi, bx, cnt := fs_caret_column_span(surf, exp_x - 2 * scale, exp_x + 2 * scale + 1, int(el.bounds.y * f32(scale)), int((el.bounds.y + el.bounds.height) * f32(scale)), caret_col)
 			testing.expect(t, cnt > 0)

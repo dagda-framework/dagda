@@ -362,6 +362,7 @@ text_hit_test_element :: proc(
 	scroll_y: f32 = 0,
 	is_editable := false,
 	multiline := false,
+	scale_y: f32 = 1,
 ) -> (hit: Text_Hit, ok: bool) {
 	if font == nil || !font.loaded || el.kind != .Label {
 		return {run_index = -1, line_index = -1}, false
@@ -380,13 +381,13 @@ text_hit_test_element :: proc(
 			rich,
 			LABEL_TEXT_COLOR,
 			default_align = .Left,
-			default_valign = valign,
+			default_valign = valign, scale_y = scale_y,
 		)
 		defer styled_text_layout_destroy(&layout)
 		return styled_layout_hit_test_detail(&layout, font, scroll_x, scroll_y, point_x, point_y), true
 	}
 	style := dagda.label_style_of(frame, el.info.id)
-	layout := label_build_styled_layout(font, frame, el, style, LABEL_TEXT_COLOR)
+	layout := label_build_styled_layout(font, frame, el, style, LABEL_TEXT_COLOR, scale_y = scale_y)
 	defer styled_text_layout_destroy(&layout)
 	return styled_layout_hit_test_detail(&layout, font, scroll_x, scroll_y, point_x, point_y), true
 }
