@@ -63,10 +63,10 @@ written.
   `measure_styled_text`, and `--tree` / `audit.json` bounds for straight text)
   are unchanged because shaping already used unhinted `kb_text_shape` advances.
   Curved `text-on-path` extents (`text_path.extent`, `bounds`, `drawn`, and
-  `drawn_pixels`) now derive from unhinted glyph outline control boxes
-  (`FT_Outline_Get_CBox`) rather than hinted glyph bitmaps, so they no longer
-  depend on the hinting mode (and may shift by up to ~1 px relative to
-  v0.18.0's bitmap-derived boxes). Only the unshaped fallback path
+  `drawn_pixels`) come from the glyph bitmaps actually drawn, so with smooth
+  text on they may shift by about 1 px from v0.18.0; with
+  `DAGDA_LEGACY_TEXT=1` they are unchanged.
+  Only the unshaped fallback path
   (`font_logical_advance`, when a font cannot be parsed by the shaper) now
   reads `FT_LOAD_TARGET_LIGHT` advances instead of full-hinted advances.
 

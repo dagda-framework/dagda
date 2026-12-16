@@ -230,49 +230,6 @@ text_path_element_transform :: proc(frame: dagda.Frame, el: dagda.Resolved_Eleme
 	return frame.transform
 }
 
-// Derive curved-text glyph ink bounds from the unhinted outline control box so
-// measured extents and --tree bounds do not depend on the FreeType hinting mode.
-// Non-outline and colour glyphs fall back to their rasterized bitmap bounds.
-@(private = "file")
-text_path_glyph_ink :: proc(font: ^Font, s: ^Shaper, face: ^Shape_Face, id: u16, px: u32, inv_s: f32) -> dagda.Rect {
-	ft, src := shaped_face_ft(font, face)
-	if ft != nil && !font_is_color(ft) {
-		if src != nil {
-			if src.current_px != px {
-				_ = FT_Set_Pixel_Sizes(ft, 0, px)
-				src.current_px = px
-			}
-		} else {
-			font_set_size(font, px)
-		}
-		if FT_Load_Glyph(ft, u32(id), FT_LOAD_NO_HINTING | FT_LOAD_NO_BITMAP) == 0 &&
-		   ft.glyph != nil && ft.glyph.format == FT_GLYPH_FORMAT_OUTLINE {
-			cbox: FT_BBox
-			FT_Outline_Get_CBox(&ft.glyph.outline, &cbox)
-			if cbox.xMax > cbox.xMin && cbox.yMax > cbox.yMin {
-				scale := inv_s / 64.0
-				return {
-					x      = f32(cbox.xMin) * scale,
-					y      = -f32(cbox.yMax) * scale,
-					width  = f32(cbox.xMax - cbox.xMin) * scale,
-					height = f32(cbox.yMax - cbox.yMin) * scale,
-				}
-			}
-			return {}
-		}
-	}
-	cg := shaped_glyph_get(font, s, face, id, px, 0, .Raw)
-	if cg.width > 0 && cg.height > 0 {
-		return {
-			x      = f32(cg.bearing_x) * inv_s,
-			y      = -f32(cg.bearing_y) * inv_s,
-			width  = f32(cg.width) * inv_s,
-			height = f32(cg.height) * inv_s,
-		}
-	}
-	return {}
-}
-
 // text_path_build_layout shapes el's text (reusing App.styled_texts,
 // App.label_styles, App.text_families, OpenType kerning, and FreeType fallback
 // faces such as Hangul) at physical pixel height and places every glyph along
@@ -350,11 +307,24 @@ text_path_build_layout :: proc(
 					return {}, nil, false
 				}
 			}
+			// Ink comes from the bitmap actually drawn (same tone, phase 0), so
+			// extents always contain the rendered pixels and legacy mode keeps
+			// v0.18.0's --tree bounds.
+			tone := smooth_text_tone(res.color, h.font.legacy_text)
 			for sg in line.glyphs {
 				if sg.face == nil {
 					continue
 				}
-				ink := text_path_glyph_ink(&h.font, s, sg.face, sg.id, line.px, inv_s)
+				cg := shaped_glyph_get(&h.font, s, sg.face, sg.id, line.px, 0, tone)
+				ink: dagda.Rect
+				if cg.width > 0 && cg.height > 0 {
+					ink = {
+						x      = f32(cg.bearing_x) * inv_s,
+						y      = -f32(cg.bearing_y) * inv_s,
+						width  = f32(cg.width) * inv_s,
+						height = f32(cg.height) * inv_s,
+					}
+				}
 				if _, aerr := append(&glyphs, dagda.Path_Glyph{
 					cluster = cluster_base + int(sg.cluster),
 					x       = cursor_canvas + sg.x * inv_s,

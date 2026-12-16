@@ -461,7 +461,7 @@ test_smooth_text_glyph_cache_trim :: proc(t: ^testing.T) {
 }
 
 @(test)
-test_smooth_text_path_extent_independent_of_hinting :: proc(t: ^testing.T) {
+test_smooth_text_path_extent_close_to_legacy :: proc(t: ^testing.T) {
 	sync.mutex_guard(&sdl_test_mu)
 	surf := sdl.CreateSurface(400, 240, .RGBA32)
 	if !testing.expect(t, surf != nil) { return }
@@ -509,10 +509,16 @@ test_smooth_text_path_extent_independent_of_hinting :: proc(t: ^testing.T) {
 	s_arc, s_bez, s_ab, s_bb := resolve_once(t, r, false)
 	l_arc, l_bez, l_ab, l_bb := resolve_once(t, r, true)
 	testing.expect(t, s_arc.width > 50 && s_bez.width > 50)
-	testing.expect_value(t, s_arc, l_arc)
-	testing.expect_value(t, s_bez, l_bez)
-	testing.expect_value(t, s_ab, l_ab)
-	testing.expect_value(t, s_bb, l_bb)
+	// Smooth extents come from light-hinted bitmaps: within 2 px of legacy.
+	close :: proc(a, b: dagda.Rect) -> bool {
+		return abs(a.x - b.x) <= 2 && abs(a.y - b.y) <= 2 &&
+		       abs((a.x + a.width) - (b.x + b.width)) <= 2 &&
+		       abs((a.y + a.height) - (b.y + b.height)) <= 2
+	}
+	testing.expectf(t, close(s_arc, l_arc), "arc smooth %v legacy %v", s_arc, l_arc)
+	testing.expectf(t, close(s_bez, l_bez), "bezier smooth %v legacy %v", s_bez, l_bez)
+	testing.expectf(t, close(s_ab, l_ab), "arc bounds smooth %v legacy %v", s_ab, l_ab)
+	testing.expectf(t, close(s_bb, l_bb), "bezier bounds smooth %v legacy %v", s_bb, l_bb)
 }
 
 @(test)
