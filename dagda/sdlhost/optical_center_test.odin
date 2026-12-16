@@ -53,7 +53,11 @@ test_single_line_ink_center :: proc(t: ^testing.T) {
 							sdl.FlushRenderer(renderer)
 							center, painted := optical_test_ink_center(surface, box, scale)
 							target := (box.y + height * 0.5) * scale
-							testing.expectf(t, painted && abs(center - target) <= 0.5,
+							// Flat capitals must centre exactly. Under smooth text's light
+							// hinting a round figure can keep a one-row antialiased
+							// overshoot below the baseline, which this faint-ink measure counts.
+							tolerance: f32 = text == "H" ? 0.5 : 1
+							testing.expectf(t, painted && abs(center - target) <= tolerance,
 								"%s %s %s at %g pt, box %g, scale %g: ink centre %g, box centre %g",
 								kind, path, text, size, height, scale, center, target)
 						}
