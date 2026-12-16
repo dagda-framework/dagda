@@ -1,7 +1,9 @@
 package codeview
 
+import "core:fmt"
 import "core:math"
 import "core:mem"
+import "core:sync"
 import "dagda:dagda"
 import "dagda:dagda/highlight"
 import "dagda:dagda/sdlhost"
@@ -58,15 +60,48 @@ LEX_LINES_PER_FRAME        :: 4096
 // Reserved high ID namespace for automatic per-view ranges (stays within 53-bit
 // IEEE-754 integer precision so JSON tooling never loses precision).
 DEFAULT_ID_NAMESPACE_BASE  :: u64(1 << 48)
-DEFAULT_ID_RANGE_SIZE      :: u64(1 << 28) // 268,435,456 IDs per view (>29M lines)
-MIN_ID_RANGE_SIZE          :: u64(1 << 16) // 65,536 minimum IDs for custom ranges
+DEFAULT_ID_RANGE_SIZE      :: u64(1 << 28) // 268,435,456 IDs per view (29,360,121 lines)
+MIN_ID_RANGE_SIZE          :: u64(1 << 16) // 65,536 minimum IDs for custom ranges (7,161 lines)
+AUTO_ID_SLOT_COUNT         :: u64(1 << 20) // 1,048,576 automatic slots in [2^48, 2^49)
+
+CHROME_ID_SLOTS            :: u64(64)
+HUNK_SUB_SLOTS             :: u64(4)
+LINE_SUB_SLOTS             :: u64(8)
 
 @(private = "file")
-CHROME_ID_SLOTS            :: u64(64)
+AUTO_ID_SLOT_MASK          :: AUTO_ID_SLOT_COUNT - 1
 @(private = "file")
-HUNK_SUB_SLOTS             :: u64(4)
+MAX_LIVE_ID_RANGES         :: 4096
+
+// Id_Range_Capacity reports the exact element capacities that fit inside an
+// Id_Range without spilling past [base, base + count):
+//   usable   = count - CHROME_ID_SLOTS (64)
+//   hunk_ids = max((usable / 8) & ~7, 256)
+//   line_ids = usable - hunk_ids
+//   hunks    = hunk_ids / 8   (odd 4-ID slots: File_Header / Hunk_Header banners)
+//   regions  = hunk_ids / 8   (even 4-ID slots: collapsed unchanged regions)
+//   lines    = line_ids / 8   (8-ID slots: code lines or diff line entries)
+Id_Range_Capacity :: struct {
+	chrome:  u64,
+	hunks:   u64,
+	regions: u64,
+	lines:   u64,
+}
+
 @(private = "file")
-LINE_SUB_SLOTS             :: u64(8)
+Live_Range_Entry :: struct {
+	token: u64,
+	range: Id_Range,
+}
+
+@(private = "file")
+id_registry_mu: sync.Mutex
+@(private = "file")
+id_registry_entries: [MAX_LIVE_ID_RANGES]Live_Range_Entry
+@(private = "file")
+id_registry_len: int
+@(private = "file")
+id_registry_next_token: u64 = 1
 
 // Visible_Row_Geom records a materialized row's real canvas-relative Y span so
 // gutter pointer hit-testing matches wrapped multi-line rows exactly.
@@ -112,6 +147,16 @@ Code_View :: struct {
 	visible_rows:   [dynamic]Visible_Row_Geom,
 	// Diff row lookup for O(1) id -> row_index.
 	diff_id_to_row: map[dagda.Object_Id]int,
+
+	// Exact capacities derived from id_range and range-registry lifetime token.
+	hunk_slot_capacity:       u64,
+	hunk_capacity:            u64,
+	region_capacity:          u64,
+	line_capacity:            u64,
+	id_range_token:           u64,
+	id_range_overflow:        bool,
+	id_range_overflow_logged: bool,
+	last_overflow_rows:       int,
 }
 
 // id_range_for_slot returns a disjoint Id_Range for the given 0-based view
@@ -125,29 +170,142 @@ id_range_for_slot :: proc(slot: u64, count := DEFAULT_ID_RANGE_SIZE) -> Id_Range
 }
 
 @(private = "file")
-resolve_id_range :: proc(id: dagda.Object_Id, requested: Id_Range) -> (r: Id_Range, hunk_base, line_base: dagda.Object_Id) {
-	if requested.count > 0 {
-		r = {
-			base  = requested.base,
-			count = max(requested.count, MIN_ID_RANGE_SIZE),
-		}
-	} else {
-		// Derive a disjoint 2^28-ID block per view ID (supports up to 2^20
-		// distinct automatic view IDs within 53-bit JSON-safe integers).
-		slot := u64(id) & 0xFFFFF
-		r = Id_Range{
+partition_id_range :: proc(count: u64) -> (hunk_span, line_span: u64) {
+	if count <= CHROME_ID_SLOTS {
+		return 0, 0
+	}
+	usable := count - CHROME_ID_SLOTS
+	hunk_span = (usable / 8) & ~(HUNK_SUB_SLOTS * 2 - 1)
+	if hunk_span < HUNK_SUB_SLOTS * 64 {
+		hunk_span = min(HUNK_SUB_SLOTS * 64, usable & ~(HUNK_SUB_SLOTS * 2 - 1))
+	}
+	line_span = usable - hunk_span
+	return hunk_span, line_span
+}
+
+// id_range_capacity computes the exact chrome, hunk-header, collapsed-region,
+// and line capacities for r.
+id_range_capacity :: proc(r: Id_Range) -> Id_Range_Capacity {
+	if r.count < MIN_ID_RANGE_SIZE {
+		return {}
+	}
+	hunk_span, line_span := partition_id_range(r.count)
+	hunk_slots := hunk_span / HUNK_SUB_SLOTS
+	return Id_Range_Capacity{
+		chrome  = CHROME_ID_SLOTS,
+		hunks   = hunk_slots / 2,
+		regions = hunk_slots / 2,
+		lines   = line_span / LINE_SUB_SLOTS,
+	}
+}
+
+@(private = "file")
+acquire_auto_id_range :: proc(id: dagda.Object_Id) -> (r: Id_Range, token: u64, ok: bool) {
+	sync.mutex_guard(&id_registry_mu)
+	if id_registry_len >= MAX_LIVE_ID_RANGES {
+		return {}, 0, false
+	}
+	start := u64(id) & AUTO_ID_SLOT_MASK
+	for probe in u64(0) ..< AUTO_ID_SLOT_COUNT {
+		slot := (start + probe) & AUTO_ID_SLOT_MASK
+		cand := Id_Range{
 			base  = dagda.Object_Id(DEFAULT_ID_NAMESPACE_BASE + slot * DEFAULT_ID_RANGE_SIZE),
 			count = DEFAULT_ID_RANGE_SIZE,
 		}
+		if id_range_contains(cand, id) {
+			continue
+		}
+		conflict := false
+		for i in 0 ..< id_registry_len {
+			if id_ranges_overlap(id_registry_entries[i].range, cand) {
+				conflict = true
+				break
+			}
+		}
+		if !conflict {
+			tok := id_registry_next_token
+			id_registry_next_token += 1
+			id_registry_entries[id_registry_len] = Live_Range_Entry{token = tok, range = cand}
+			id_registry_len += 1
+			return cand, tok, true
+		}
 	}
-	usable := r.count - CHROME_ID_SLOTS
-	hunk_span := (usable / 8) & ~(HUNK_SUB_SLOTS * 2 - 1)
-	if hunk_span < HUNK_SUB_SLOTS * 64 {
-		hunk_span = HUNK_SUB_SLOTS * 64
+	return {}, 0, false
+}
+
+@(private = "file")
+register_explicit_id_range :: proc(r: Id_Range) -> u64 {
+	if r.count == 0 {
+		return 0
 	}
+	sync.mutex_guard(&id_registry_mu)
+	if id_registry_len >= MAX_LIVE_ID_RANGES {
+		return 0
+	}
+	tok := id_registry_next_token
+	id_registry_next_token += 1
+	id_registry_entries[id_registry_len] = Live_Range_Entry{token = tok, range = r}
+	id_registry_len += 1
+	return tok
+}
+
+@(private = "file")
+release_id_range :: proc(token: u64) {
+	if token == 0 {
+		return
+	}
+	sync.mutex_guard(&id_registry_mu)
+	for i in 0 ..< id_registry_len {
+		if id_registry_entries[i].token == token {
+			id_registry_len -= 1
+			id_registry_entries[i] = id_registry_entries[id_registry_len]
+			id_registry_entries[id_registry_len] = {}
+			return
+		}
+	}
+}
+
+@(private = "file")
+resolve_id_range :: proc(
+	id: dagda.Object_Id,
+	requested: Id_Range,
+) -> (
+	r: Id_Range,
+	hunk_base, line_base: dagda.Object_Id,
+	hunk_slot_cap, line_cap, token: u64,
+) {
+	if requested.count > 0 {
+		avail := max(u64) - u64(requested.base)
+		want := max(requested.count, MIN_ID_RANGE_SIZE)
+		if avail < MIN_ID_RANGE_SIZE {
+			fmt.eprintf(
+				"dagda/codeview: explicit Id_Range base=%d for Code_View id=%d overflows u64 address space\n",
+				u64(requested.base), u64(id),
+			)
+			return {}, 0, 0, 0, 0, 0
+		}
+		r = Id_Range{
+			base  = requested.base,
+			count = min(want, avail),
+		}
+		token = register_explicit_id_range(r)
+	} else {
+		ok: bool
+		r, token, ok = acquire_auto_id_range(id)
+		if !ok {
+			fmt.eprintf(
+				"dagda/codeview: automatic Id_Range registry exhausted (%d live views) for Code_View id=%d; pass explicit Options.id_range\n",
+				MAX_LIVE_ID_RANGES, u64(id),
+			)
+			return {}, 0, 0, 0, 0, 0
+		}
+	}
+	hunk_span, line_span := partition_id_range(r.count)
 	hunk_base = dagda.Object_Id(u64(r.base) + CHROME_ID_SLOTS)
 	line_base = dagda.Object_Id(u64(hunk_base) + hunk_span)
-	return r, hunk_base, line_base
+	hunk_slot_cap = hunk_span / HUNK_SUB_SLOTS
+	line_cap = line_span / LINE_SUB_SLOTS
+	return r, hunk_base, line_base, hunk_slot_cap, line_cap, token
 }
 
 default_options :: proc(dark := true) -> Options {
@@ -173,17 +331,22 @@ init :: proc(cv: ^Code_View, id: dagda.Object_Id, opts := Options{}, allocator :
 	if resolved.theme.background.a == 0 {
 		resolved.theme = highlight.theme_dark()
 	}
-	id_range, hunk_base, line_base := resolve_id_range(id, resolved.id_range)
+	id_range, hunk_base, line_base, hunk_slot_cap, line_cap, token := resolve_id_range(id, resolved.id_range)
 	resolved.id_range = id_range
 	cv^ = {
-		allocator       = allocator,
-		id              = id,
-		id_range        = id_range,
-		hunk_id_base    = hunk_base,
-		line_id_base    = line_base,
-		mode            = .Code,
-		opts            = resolved,
-		lex_target_line = -1,
+		allocator          = allocator,
+		id                 = id,
+		id_range           = id_range,
+		hunk_id_base       = hunk_base,
+		line_id_base       = line_base,
+		mode               = .Code,
+		opts               = resolved,
+		lex_target_line    = -1,
+		hunk_slot_capacity = hunk_slot_cap,
+		hunk_capacity      = hunk_slot_cap / 2,
+		region_capacity    = hunk_slot_cap / 2,
+		line_capacity      = line_cap,
+		id_range_token     = token,
 	}
 	cv.scratch_toks.allocator = allocator
 	cv.scratch_spans.allocator = allocator
@@ -191,6 +354,7 @@ init :: proc(cv: ^Code_View, id: dagda.Object_Id, opts := Options{}, allocator :
 	cv.scratch_gutter.allocator = allocator
 	cv.visible_rows.allocator = allocator
 	cv.diff_id_to_row.allocator = allocator
+	highlight.doc_init(&cv.doc, "", "", nil, allocator)
 	reserve(&cv.scratch_toks, 64)
 	reserve(&cv.scratch_spans, 64)
 	reserve(&cv.scratch_code, MAX_VISIBLE_ROWS * 3)
@@ -215,6 +379,7 @@ destroy :: proc(cv: ^Code_View) {
 		return
 	}
 	cv_cancel_lex_timer(cv)
+	release_id_range(cv.id_range_token)
 	highlight.doc_destroy(&cv.doc)
 	highlight.diff_doc_destroy(&cv.diff)
 	delete(cv.scratch_toks)
@@ -231,6 +396,8 @@ destroy :: proc(cv: ^Code_View) {
 set_code :: proc(cv: ^Code_View, language: string, text: string) {
 	cv_cancel_lex_timer(cv)
 	cv.mode = .Code
+	cv.id_range_overflow = false
+	cv.id_range_overflow_logged = false
 	highlight.doc_set_text(&cv.doc, language, text, cv.opts.registry)
 	if cv.opts.current_line >= highlight.doc_line_count(&cv.doc) {
 		cv.opts.current_line = -1
@@ -307,6 +474,8 @@ set_diff_texts :: proc(
 ) {
 	cv_cancel_lex_timer(cv)
 	cv.mode = .Diff
+	cv.id_range_overflow = false
+	cv.id_range_overflow_logged = false
 	highlight.diff_from_texts(
 		&cv.diff,
 		language,
@@ -324,6 +493,8 @@ set_diff_texts :: proc(
 set_unified_diff :: proc(cv: ^Code_View, language: string, patch_text: string) {
 	cv_cancel_lex_timer(cv)
 	cv.mode = .Diff
+	cv.id_range_overflow = false
+	cv.id_range_overflow_logged = false
 	highlight.diff_from_unified(
 		&cv.diff,
 		language,
@@ -379,35 +550,64 @@ line_count :: proc(cv: ^Code_View) -> int {
 // --- Collision-free internal ID derivation -----------------------------------
 
 @(private = "file")
+try_chrome_id :: proc(cv: ^Code_View, slot: u64) -> (dagda.Object_Id, bool) {
+	if cv == nil || cv.id_range.count < CHROME_ID_SLOTS || slot >= CHROME_ID_SLOTS {
+		return 0, false
+	}
+	return dagda.Object_Id(u64(cv.id_range.base) + slot), true
+}
+
+@(private = "file")
 chrome_id :: proc(cv: ^Code_View, slot: u64) -> dagda.Object_Id {
-	return dagda.Object_Id(u64(cv.id_range.base) + (slot % CHROME_ID_SLOTS))
+	id, _ := try_chrome_id(cv, slot)
+	return id
 }
 
 @(private = "file")
-hunk_sub_id :: proc(cv: ^Code_View, slot: u64, sub: u64) -> dagda.Object_Id {
-	return dagda.Object_Id(u64(cv.hunk_id_base) + slot * HUNK_SUB_SLOTS + (sub % HUNK_SUB_SLOTS))
+try_hunk_sub_id :: proc(cv: ^Code_View, slot: u64, sub: u64) -> (dagda.Object_Id, bool) {
+	if cv == nil || slot >= cv.hunk_slot_capacity || sub >= HUNK_SUB_SLOTS {
+		return 0, false
+	}
+	return dagda.Object_Id(u64(cv.hunk_id_base) + slot * HUNK_SUB_SLOTS + sub), true
 }
 
 @(private = "file")
-line_sub_id :: proc(cv: ^Code_View, idx: u64, sub: u64) -> dagda.Object_Id {
-	return dagda.Object_Id(u64(cv.line_id_base) + idx * LINE_SUB_SLOTS + (sub % LINE_SUB_SLOTS))
+try_line_sub_id :: proc(cv: ^Code_View, idx: u64, sub: u64) -> (dagda.Object_Id, bool) {
+	if cv == nil || idx >= cv.line_capacity || sub >= LINE_SUB_SLOTS {
+		return 0, false
+	}
+	return dagda.Object_Id(u64(cv.line_id_base) + idx * LINE_SUB_SLOTS + sub), true
 }
 
-// line_id returns the permanent stable Object_Id for 0-based line_idx in Code mode.
+// line_id returns the permanent stable Object_Id for 0-based line_idx in Code
+// mode, or 0 if line_idx is negative or exceeds cv.line_capacity.
 line_id :: proc(cv: ^Code_View, line_idx: int) -> dagda.Object_Id {
-	return line_sub_id(cv, u64(max(line_idx, 0)), 0)
+	if line_idx < 0 {
+		return 0
+	}
+	id, ok := try_line_sub_id(cv, u64(line_idx), 0)
+	return ok ? id : 0
 }
 
 // gutter_line_id returns the permanent stable Object_Id for the activatable
-// code.gutter.line button of 0-based line_idx in Code mode.
+// code.gutter.line button of 0-based line_idx in Code mode, or 0 if out of
+// range for cv.id_range.
 gutter_line_id :: proc(cv: ^Code_View, line_idx: int) -> dagda.Object_Id {
-	return line_sub_id(cv, u64(max(line_idx, 0)), 2)
+	if line_idx < 0 {
+		return 0
+	}
+	id, ok := try_line_sub_id(cv, u64(line_idx), 2)
+	return ok ? id : 0
 }
 
 // hunk_id returns the permanent stable Object_Id for a collapsed diff region
-// by 0-based region_idx.
+// by 0-based region_idx, or 0 if out of range for cv.id_range.
 hunk_id :: proc(cv: ^Code_View, region_idx: int) -> dagda.Object_Id {
-	return hunk_sub_id(cv, u64(max(region_idx, 0)) * 2, 0)
+	if region_idx < 0 {
+		return 0
+	}
+	id, ok := try_hunk_sub_id(cv, u64(region_idx) * 2, 0)
+	return ok ? id : 0
 }
 
 // handle processes activation actions for the code view via the one handler
@@ -522,7 +722,9 @@ ensure_char_width :: proc(cv: ^Code_View) -> f32 {
 rebuild_diff_row_index :: proc(cv: ^Code_View) {
 	clear(&cv.diff_id_to_row)
 	for row, idx in cv.diff.rows {
-		cv.diff_id_to_row[diff_row_primary_id(cv, row)] = idx
+		if pid, ok := try_diff_row_primary_id(cv, row); ok {
+			cv.diff_id_to_row[pid] = idx
+		}
 	}
 }
 
@@ -531,18 +733,32 @@ diff_banner_slot :: proc(row: highlight.Diff_Row) -> u64 {
 	if row.banner_kind == .Collapsed && row.region_idx >= 0 {
 		return u64(row.region_idx) * 2
 	}
+	if row.banner_idx >= 0 {
+		return u64(row.banner_idx) * 2 + 1
+	}
 	return row.id * 2 + 1
 }
 
 @(private = "file")
-diff_row_primary_id :: proc(cv: ^Code_View, row: highlight.Diff_Row) -> dagda.Object_Id {
+diff_line_idx :: proc(raw_id: u64) -> (u64, bool) {
+	if raw_id == 0 {
+		return 0, false
+	}
+	return raw_id - 1, true
+}
+
+@(private = "file")
+try_diff_row_primary_id :: proc(cv: ^Code_View, row: highlight.Diff_Row) -> (dagda.Object_Id, bool) {
 	if row.is_banner {
-		return hunk_sub_id(cv, diff_banner_slot(row), 0)
+		return try_hunk_sub_id(cv, diff_banner_slot(row), 0)
 	}
-	if row.left_id != 0 {
-		return line_sub_id(cv, row.left_id, 0)
+	if idx, ok := diff_line_idx(row.left_id); ok {
+		return try_line_sub_id(cv, idx, 0)
 	}
-	return line_sub_id(cv, row.right_id, 4)
+	if idx, ok := diff_line_idx(row.right_id); ok {
+		return try_line_sub_id(cv, idx, 4)
+	}
+	return 0, false
 }
 
 @(private = "file")
@@ -552,12 +768,12 @@ cv_lookup_row_id :: proc(data: rawptr, row_index: int) -> (dagda.Object_Id, bool
 		if row_index < 0 || row_index >= len(cv.diff.rows) {
 			return 0, false
 		}
-		return diff_row_primary_id(cv, cv.diff.rows[row_index]), true
+		return try_diff_row_primary_id(cv, cv.diff.rows[row_index])
 	}
 	if row_index < 0 || row_index >= highlight.doc_line_count(&cv.doc) {
 		return 0, false
 	}
-	return line_id(cv, row_index), true
+	return try_line_sub_id(cv, u64(row_index), 0)
 }
 
 @(private = "file")
@@ -579,7 +795,11 @@ cv_lookup_row_index :: proc(data: rawptr, id: dagda.Object_Id) -> (int, bool) {
 	if rel % LINE_SUB_SLOTS != 0 {
 		return 0, false
 	}
-	idx := int(rel / LINE_SUB_SLOTS)
+	slot := rel / LINE_SUB_SLOTS
+	if slot >= cv.line_capacity {
+		return 0, false
+	}
+	idx := int(slot)
 	if idx < 0 || idx >= highlight.doc_line_count(&cv.doc) {
 		return 0, false
 	}
@@ -654,24 +874,97 @@ make_vlist_spec :: proc(cv: ^Code_View) -> dagda.Virtual_List_Spec {
 
 // --- Emit into Target --------------------------------------------------------
 
-// emit builds the visible portion of cv inside rect into target. Safe to call
-// on every rebuild for 100,000+ line files: only visible (+ overscan) rows are
-// materialized and lexing advances in bounded per-frame chunks.
-emit :: proc(cv: ^Code_View, target: ^Target, rect: dagda.Rect) {
-	if cv == nil || target == nil || rect.width <= 0 || rect.height <= 0 {
-		return
+@(private = "file")
+check_range_capacity :: proc(cv: ^Code_View, target: ^Target) {
+	lines: u64 = 0
+	hunks: u64 = 0
+	regions: u64 = 0
+	if cv.mode == .Diff {
+		lines = cv.diff.max_line_id
+		hunks = u64(cv.diff.banner_count)
+		regions = u64(len(cv.diff.regions))
+	} else {
+		lines = u64(highlight.doc_line_count(&cv.doc))
 	}
-	_ = target_register_view_range(target, cv.id, cv.id_range)
-	cv.last_rect = rect
-	if cv.mode == .Diff && cv.diff.layout == .Side_By_Side {
-		emit_diff_side_by_side(cv, target, rect)
-		return
+	exceeded := lines > cv.line_capacity || hunks > cv.hunk_capacity || regions > cv.region_capacity
+	cv.id_range_overflow = exceeded
+	if exceeded {
+		target.id_range_overflow = true
+		if !cv.id_range_overflow_logged {
+			cv.id_range_overflow_logged = true
+			fmt.eprintf(
+				"dagda/codeview: Code_View id=%d content exceeds Id_Range capacity (lines=%d/%d, hunks=%d/%d, regions=%d/%d); omitting out-of-range element IDs — enlarge Options.id_range\n",
+				u64(cv.id), lines, cv.line_capacity, hunks, cv.hunk_capacity, regions, cv.region_capacity,
+			)
+		}
 	}
-	emit_single_stream(cv, target, rect)
 }
 
 @(private = "file")
-emit_single_stream :: proc(cv: ^Code_View, target: ^Target, rect: dagda.Rect) {
+emit_overflow_notice :: proc(cv: ^Code_View, target: ^Target, y, width, height: f32) {
+	notice_id, ok := try_chrome_id(cv, 6)
+	if !ok {
+		return
+	}
+	msg := target_fmt_text(
+		target,
+		"ID range capacity exceeded (%d lines / %d hunks max); enlarge Options.id_range",
+		cv.line_capacity,
+		cv.hunk_capacity,
+	)
+	_ = target_add_element(target, {
+		info   = {id = notice_id, role = "code.overflow"},
+		kind   = .Label,
+		text   = msg,
+		bounds = {0, y, max(width, 40), height},
+	})
+	_ = target_add_label_style(target, notice_id, {
+		box       = .None,
+		color     = cv.opts.theme.gutter_text,
+		font_size = cv.opts.font_size,
+		align     = .Left,
+		valign    = .Middle,
+	})
+	_ = target_add_text_family(target, notice_id, cv.opts.font_family)
+	append(&cv.scratch_code, notice_id)
+}
+
+// emit builds the visible portion of cv inside rect into target. Safe to call
+// on every rebuild for 100,000+ line files: only visible (+ overscan) rows are
+// materialized and lexing advances in bounded per-frame chunks.
+//
+// Collision & capacity guarantees:
+//   - If cv's root ID or Id_Range collides with a previously emitted view in
+//     this frame (or is invalid), emit refuses to emit any elements for cv,
+//     marks target.id_collision = true, and logs an error in every build.
+//   - On every build, actual line, hunk, and collapsed-region counts are
+//     checked against cv's Id_Range capacities; rows whose IDs do not fit are
+//     never emitted (no silent spill into adjacent ranges).
+emit :: proc(cv: ^Code_View, target: ^Target, rect: dagda.Rect) {
+	emit_at_scroll_y(cv, target, rect, 0)
+}
+
+@(private = "package")
+emit_at_scroll_y :: proc(cv: ^Code_View, target: ^Target, rect: dagda.Rect, fallback_scroll_y: f32) {
+	if cv == nil || target == nil || rect.width <= 0 || rect.height <= 0 {
+		return
+	}
+	if !target_register_view_range(target, cv.id, cv.id_range) {
+		return
+	}
+	highlight.doc_begin_frame(&cv.doc)
+	check_range_capacity(cv, target)
+	cv.last_rect = rect
+	cv.last_overflow_rows = 0
+	if cv.mode == .Diff && cv.diff.layout == .Side_By_Side {
+		emit_diff_side_by_side(cv, target, rect, fallback_scroll_y)
+		return
+	}
+	emit_single_stream(cv, target, rect, fallback_scroll_y)
+}
+
+@(private = "file")
+emit_single_stream :: proc(cv: ^Code_View, target: ^Target, rect: dagda.Rect, fallback_scroll_y: f32 = 0) {
 	theme := cv.opts.theme
 	fs := cv.opts.font_size
 	fam := cv.opts.font_family
@@ -733,16 +1026,20 @@ emit_single_stream :: proc(cv: ^Code_View, target: ^Target, rect: dagda.Rect) {
 		)
 	}
 
+	off, has_off := sdlhost.scroll_offset_of(cv.id)
 	spec := make_vlist_spec(cv)
-	vis := sdlhost.scroll_virtual_rows(cv.id, code_vp.height, spec, overscan = 1)
-	if vis.count == 0 && total_rows > 0 {
-		// Outside sdlhost (e.g. direct unit test call without a running Host).
-		vis = dagda.virtual_row_range(0, code_vp.height, total_rows, row_h, overscan = 1)
+	vis: dagda.Virtual_Row_Range
+	if !has_off && fallback_scroll_y > 0 {
+		vis = dagda.virtual_row_range(fallback_scroll_y, code_vp.height, total_rows, row_h, overscan = 1)
+	} else {
+		vis = sdlhost.scroll_virtual_rows(cv.id, code_vp.height, spec, overscan = 1)
+		if vis.count == 0 && total_rows > 0 {
+			// Outside sdlhost (e.g. direct unit test call without a running Host).
+			vis = dagda.virtual_row_range(fallback_scroll_y, code_vp.height, total_rows, row_h, overscan = 1)
+		}
 	}
 	count := min(vis.count, MAX_VISIBLE_ROWS)
 	cv.last_visible_rows = count
-
-	off, _ := sdlhost.scroll_offset_of(cv.id)
 
 	max_len := cv.mode == .Diff ? cv.diff.max_line_len : cv.doc.max_line_len
 	content_w := code_vp.width
@@ -775,18 +1072,23 @@ emit_single_stream :: proc(cv: ^Code_View, target: ^Target, rect: dagda.Rect) {
 	for i in 0 ..< count {
 		row_idx := vis.first + i
 		ry, rh := row_y_and_h(cv, row_idx, row_h)
-		append(&cv.visible_rows, Visible_Row_Geom{row_idx = row_idx, y = ry - off.y, height = rh})
 
 		if cv.mode == .Code {
+			if row_idx < 0 || u64(row_idx) >= cv.line_capacity {
+				continue
+			}
+			append(&cv.visible_rows, Visible_Row_Geom{row_idx = row_idx, y = ry - off.y, height = rh})
 			is_cur := cv.opts.current_line == row_idx
 			if is_cur {
-				bg_id := line_sub_id(cv, u64(row_idx), 1)
-				_ = target_add_rect(target, bg_id, "code.line.bg", {0, ry, content_w, rh}, theme.current_line)
-				append(&cv.scratch_code, bg_id)
+				if bg_id, ok_bg := try_line_sub_id(cv, u64(row_idx), 1); ok_bg {
+					_ = target_add_rect(target, bg_id, "code.line.bg", {0, ry, content_w, rh}, theme.current_line)
+					append(&cv.scratch_code, bg_id)
+				}
 				if gutter_w > 0 {
-					gbg_id := line_sub_id(cv, u64(row_idx), 3)
-					_ = target_add_rect(target, gbg_id, "code.gutter.bg.line", {0, ry - off.y, gutter_w - 1, rh}, theme.current_line)
-					append(&cv.scratch_gutter, gbg_id)
+					if gbg_id, ok_gbg := try_line_sub_id(cv, u64(row_idx), 3); ok_gbg {
+						_ = target_add_rect(target, gbg_id, "code.gutter.bg.line", {0, ry - off.y, gutter_w - 1, rh}, theme.current_line)
+						append(&cv.scratch_gutter, gbg_id)
+					}
 				}
 			}
 			if gutter_w > 0 {
@@ -794,37 +1096,45 @@ emit_single_stream :: proc(cv: ^Code_View, target: ^Target, rect: dagda.Rect) {
 				// height so both clicking the gutter and driver `invoke`
 				// reach the exact same codeview.handle proc (one-handler rule),
 				// while remaining excluded from selectable_text_targets.
-				gid := gutter_line_id(cv, row_idx)
-				num_txt := target_fmt_text(target, "%d", row_idx + 1)
-				_ = target_add_element(target, {
-					info   = {id = gid, role = "code.gutter.line"},
-					kind   = .Button,
-					text   = num_txt,
-					bounds = {0, ry - off.y, gutter_w - 2, rh},
-				})
-				_ = target_add_button_style(target, gid, {
-					fill          = dagda.Color{0, 0, 0, 0},
-					hover         = theme.current_line,
-					pressed       = theme.current_line,
-					border        = dagda.Color{0, 0, 0, 0},
-					text          = is_cur ? theme.plain : theme.gutter_text,
-					font_size     = fs,
-					align         = .Right,
-					inset         = 8,
-					corner_radius = 0,
-				})
-				append(&cv.scratch_gutter, gid)
+				if gid, ok_g := try_line_sub_id(cv, u64(row_idx), 2); ok_g {
+					num_txt := target_fmt_text(target, "%d", row_idx + 1)
+					_ = target_add_element(target, {
+						info   = {id = gid, role = "code.gutter.line"},
+						kind   = .Button,
+						text   = num_txt,
+						bounds = {0, ry - off.y, gutter_w - 2, rh},
+					})
+					_ = target_add_button_style(target, gid, {
+						fill          = dagda.Color{0, 0, 0, 0},
+						hover         = theme.current_line,
+						pressed       = theme.current_line,
+						border        = dagda.Color{0, 0, 0, 0},
+						text          = is_cur ? theme.plain : theme.gutter_text,
+						font_size     = fs,
+						align         = .Right,
+						inset         = 8,
+						corner_radius = 0,
+					})
+					append(&cv.scratch_gutter, gid)
+				}
 			}
 		} else {
 			drow := cv.diff.rows[row_idx]
 			if drow.is_banner {
 				if gutter_w > 0 {
-					gbg_id := hunk_sub_id(cv, diff_banner_slot(drow), 2)
-					_ = target_add_rect(target, gbg_id, "code.gutter.bg.line", {0, ry - off.y, gutter_w - 1, rh}, theme.diff_hunk_bg)
-					append(&cv.scratch_gutter, gbg_id)
+					if gbg_id, ok_gbg := try_hunk_sub_id(cv, diff_banner_slot(drow), 2); ok_gbg {
+						_ = target_add_rect(target, gbg_id, "code.gutter.bg.line", {0, ry - off.y, gutter_w - 1, rh}, theme.diff_hunk_bg)
+						append(&cv.scratch_gutter, gbg_id)
+					}
 				}
 				continue
 			}
+
+			lidx, ok_li := diff_line_idx(drow.left_id)
+			if !ok_li || lidx >= cv.line_capacity {
+				continue
+			}
+			append(&cv.visible_rows, Visible_Row_Geom{row_idx = row_idx, y = ry - off.y, height = rh})
 
 			bg_col: dagda.Color
 			has_bg := false
@@ -839,55 +1149,69 @@ emit_single_stream :: proc(cv: ^Code_View, target: ^Target, rect: dagda.Rect) {
 				sign, sign_col = "-", theme.diff_remove_gutter
 			}
 			if has_bg {
-				bg_id := line_sub_id(cv, drow.left_id, 1)
-				_ = target_add_rect(target, bg_id, "code.line.bg", {0, ry, content_w, rh}, bg_col)
-				append(&cv.scratch_code, bg_id)
+				if bg_id, ok_bg := try_line_sub_id(cv, lidx, 1); ok_bg {
+					_ = target_add_rect(target, bg_id, "code.line.bg", {0, ry, content_w, rh}, bg_col)
+					append(&cv.scratch_code, bg_id)
+				}
 				if gutter_w > 0 {
-					gbg_id := line_sub_id(cv, drow.left_id, 3)
-					_ = target_add_rect(target, gbg_id, "code.gutter.bg.line", {0, ry - off.y, gutter_w - 1, rh}, bg_col)
-					append(&cv.scratch_gutter, gbg_id)
+					if gbg_id, ok_gbg := try_line_sub_id(cv, lidx, 3); ok_gbg {
+						_ = target_add_rect(target, gbg_id, "code.gutter.bg.line", {0, ry - off.y, gutter_w - 1, rh}, bg_col)
+						append(&cv.scratch_gutter, gbg_id)
+					}
 				}
 			}
 			if gutter_w > 0 {
-				gid := line_sub_id(cv, drow.left_id, 2)
-				gtxt: string
-				if drow.left_kind == .Added {
-					gtxt = target_fmt_text(target, "%*s %*d %s", diff_digits, "", diff_digits, drow.right_line_no, sign)
-				} else if drow.left_kind == .Removed {
-					gtxt = target_fmt_text(target, "%*d %*s %s", diff_digits, drow.left_line_no, diff_digits, "", sign)
-				} else {
-					gtxt = target_fmt_text(target, "%*d %*d %s", diff_digits, drow.left_line_no, diff_digits, drow.right_line_no, sign)
+				if gid, ok_g := try_line_sub_id(cv, lidx, 2); ok_g {
+					gtxt: string
+					if drow.left_kind == .Added {
+						gtxt = target_fmt_text(target, "%*s %*d %s", diff_digits, "", diff_digits, drow.right_line_no, sign)
+					} else if drow.left_kind == .Removed {
+						gtxt = target_fmt_text(target, "%*d %*s %s", diff_digits, drow.left_line_no, diff_digits, "", sign)
+					} else {
+						gtxt = target_fmt_text(target, "%*d %*d %s", diff_digits, drow.left_line_no, diff_digits, drow.right_line_no, sign)
+					}
+					_ = target_add_element(target, {
+						info   = {id = gid, role = "code.gutter.line"},
+						kind   = .Label,
+						text   = gtxt,
+						bounds = {0, ry - off.y, gutter_w - 2, row_h},
+					})
+					_ = target_add_label_style(target, gid, {
+						box       = .None,
+						color     = sign_col,
+						font_size = fs,
+						align     = .Right,
+						valign    = .Middle,
+						inset     = 6,
+					})
+					_ = target_add_text_family(target, gid, fam)
+					append(&cv.scratch_gutter, gid)
 				}
-				_ = target_add_element(target, {
-					info   = {id = gid, role = "code.gutter.line"},
-					kind   = .Label,
-					text   = gtxt,
-					bounds = {0, ry - off.y, gutter_w - 2, row_h},
-				})
-				_ = target_add_label_style(target, gid, {
-					box       = .None,
-					color     = sign_col,
-					font_size = fs,
-					align     = .Right,
-					valign    = .Middle,
-					inset     = 6,
-				})
-				_ = target_add_text_family(target, gid, fam)
-				append(&cv.scratch_gutter, gid)
 			}
 		}
 	}
 
 	// Pass 2: Selectable code.line labels and interactive code.hunk banners
-	// in strict ascending reading order.
+	// in strict ascending reading order. Rows whose IDs exceed cv.id_range
+	// capacity are refused (never spilling into adjacent ranges).
+	overflow_rows := 0
+	first_overflow_y: f32 = 0
+	label_w := cv.opts.wrap ? max(code_vp.width - SCROLLBAR_RESERVE, 40) : content_w
+
 	for i in 0 ..< count {
 		row_idx := vis.first + i
 		ry, rh := row_y_and_h(cv, row_idx, row_h)
 
 		if cv.mode == .Code {
-			lid := line_id(cv, row_idx)
+			lid, ok_l := try_line_sub_id(cv, u64(max(row_idx, 0)), 0)
+			if row_idx < 0 || !ok_l {
+				if overflow_rows == 0 {
+					first_overflow_y = ry
+				}
+				overflow_rows += 1
+				continue
+			}
 			line_text := highlight.doc_line(&cv.doc, row_idx)
-			label_w := cv.opts.wrap ? max(code_vp.width - SCROLLBAR_RESERVE, 40) : content_w
 
 			_ = target_add_element(target, {
 				info   = {id = lid, role = "code.line"},
@@ -919,15 +1243,22 @@ emit_single_stream :: proc(cv: ^Code_View, target: ^Target, rect: dagda.Rect) {
 			append(&cv.scratch_code, lid)
 		} else {
 			drow := cv.diff.rows[row_idx]
-			pid := diff_row_primary_id(cv, drow)
-			label_w := cv.opts.wrap ? max(code_vp.width - SCROLLBAR_RESERVE, 40) : content_w
+			pid, ok_p := try_diff_row_primary_id(cv, drow)
+			if !ok_p {
+				if overflow_rows == 0 {
+					first_overflow_y = ry
+				}
+				overflow_rows += 1
+				continue
+			}
 
 			if drow.is_banner {
 				is_expandable := drow.banner_kind == .Collapsed && drow.region_idx >= 0
 				if !is_expandable {
-					bg_id := hunk_sub_id(cv, diff_banner_slot(drow), 1)
-					_ = target_add_rect(target, bg_id, "code.hunk.bg", {0, ry, label_w, rh}, theme.diff_hunk_bg)
-					append(&cv.scratch_code, bg_id)
+					if bg_id, ok_bg := try_hunk_sub_id(cv, diff_banner_slot(drow), 1); ok_bg {
+						_ = target_add_rect(target, bg_id, "code.hunk.bg", {0, ry, label_w, rh}, theme.diff_hunk_bg)
+						append(&cv.scratch_code, bg_id)
+					}
 				}
 				_ = target_add_element(target, {
 					info   = {id = pid, role = "code.hunk"},
@@ -998,6 +1329,11 @@ emit_single_stream :: proc(cv: ^Code_View, target: ^Target, rect: dagda.Rect) {
 		}
 	}
 
+	cv.last_overflow_rows = overflow_rows
+	if overflow_rows > 0 {
+		emit_overflow_notice(cv, target, first_overflow_y, label_w, row_h)
+	}
+
 	// Register the primary code scroll container FIRST so keyboard scrolling
 	// (Up/Down/PageUp/PageDown/Home/End) always targets code.view.
 	_ = target_add_scroll_with_children(target, {
@@ -1023,7 +1359,7 @@ emit_single_stream :: proc(cv: ^Code_View, target: ^Target, rect: dagda.Rect) {
 }
 
 @(private = "file")
-emit_diff_side_by_side :: proc(cv: ^Code_View, target: ^Target, rect: dagda.Rect) {
+emit_diff_side_by_side :: proc(cv: ^Code_View, target: ^Target, rect: dagda.Rect, fallback_scroll_y: f32 = 0) {
 	theme := cv.opts.theme
 	fs := cv.opts.font_size
 	fam := cv.opts.font_family
@@ -1057,10 +1393,16 @@ emit_diff_side_by_side :: proc(cv: ^Code_View, target: ^Target, rect: dagda.Rect
 	}
 	_ = target_add_rect(target, chrome_id(cv, 4), "code.diff.divider", {rect.x + half_w, rect.y, 1, rect.height}, theme.gutter_border)
 
+	_, has_off := sdlhost.scroll_offset_of(cv.id)
 	spec := make_vlist_spec(cv)
-	vis := sdlhost.scroll_virtual_rows(cv.id, rect.height, spec, overscan = 1)
-	if vis.count == 0 && total_rows > 0 {
-		vis = dagda.virtual_row_range(0, rect.height, total_rows, row_h, overscan = 1)
+	vis: dagda.Virtual_Row_Range
+	if !has_off && fallback_scroll_y > 0 {
+		vis = dagda.virtual_row_range(fallback_scroll_y, rect.height, total_rows, row_h, overscan = 1)
+	} else {
+		vis = sdlhost.scroll_virtual_rows(cv.id, rect.height, spec, overscan = 1)
+		if vis.count == 0 && total_rows > 0 {
+			vis = dagda.virtual_row_range(fallback_scroll_y, rect.height, total_rows, row_h, overscan = 1)
+		}
 	}
 	count := min(vis.count, MAX_VISIBLE_ROWS)
 	cv.last_visible_rows = count
@@ -1069,19 +1411,30 @@ emit_diff_side_by_side :: proc(cv: ^Code_View, target: ^Target, rect: dagda.Rect
 	clear(&cv.scratch_code)
 	clear(&cv.visible_rows)
 
+	overflow_rows := 0
+	first_overflow_y: f32 = 0
+
 	// Pass 1: Backgrounds, non-selectable gutters, and hunk banners.
 	for i in 0 ..< count {
 		row_idx := vis.first + i
 		ry, rh := row_y_and_h(cv, row_idx, row_h)
 		drow := cv.diff.rows[row_idx]
-		pid := diff_row_primary_id(cv, drow)
 
 		if drow.is_banner {
+			pid, ok_p := try_diff_row_primary_id(cv, drow)
+			if !ok_p {
+				if overflow_rows == 0 {
+					first_overflow_y = ry
+				}
+				overflow_rows += 1
+				continue
+			}
 			is_expandable := drow.banner_kind == .Collapsed && drow.region_idx >= 0
 			if !is_expandable {
-				bg_id := hunk_sub_id(cv, diff_banner_slot(drow), 1)
-				_ = target_add_rect(target, bg_id, "code.hunk.bg", {0, ry, rect.width - SCROLLBAR_RESERVE, rh}, theme.diff_hunk_bg)
-				append(&cv.scratch_code, bg_id)
+				if bg_id, ok_bg := try_hunk_sub_id(cv, diff_banner_slot(drow), 1); ok_bg {
+					_ = target_add_rect(target, bg_id, "code.hunk.bg", {0, ry, rect.width - SCROLLBAR_RESERVE, rh}, theme.diff_hunk_bg)
+					append(&cv.scratch_code, bg_id)
+				}
 			}
 			_ = target_add_element(target, {
 				info   = {id = pid, role = "code.hunk"},
@@ -1116,6 +1469,10 @@ emit_diff_side_by_side :: proc(cv: ^Code_View, target: ^Target, rect: dagda.Rect
 
 		// Row key for backgrounds & gutters: left_id when present, else right_id.
 		row_key := drow.left_id != 0 ? drow.left_id : drow.right_id
+		ridx, ok_rk := diff_line_idx(row_key)
+		if !ok_rk || ridx >= cv.line_capacity {
+			continue
+		}
 
 		// Left side background & gutter.
 		l_bg: dagda.Color
@@ -1126,29 +1483,31 @@ emit_diff_side_by_side :: proc(cv: ^Code_View, target: ^Target, rect: dagda.Rect
 			l_bg, has_l_bg = theme.diff_empty_bg, true
 		}
 		if has_l_bg {
-			bg_id := line_sub_id(cv, row_key, 1)
-			_ = target_add_rect(target, bg_id, "code.line.bg", {0, ry, half_w, rh}, l_bg)
-			append(&cv.scratch_code, bg_id)
+			if bg_id, ok_bg := try_line_sub_id(cv, ridx, 1); ok_bg {
+				_ = target_add_rect(target, bg_id, "code.line.bg", {0, ry, half_w, rh}, l_bg)
+				append(&cv.scratch_code, bg_id)
+			}
 		}
 		if sbs_gutter_w > 0 && drow.left_kind != .Empty && drow.left_line_no > 0 {
-			gid := line_sub_id(cv, row_key, 2)
-			gtxt := target_fmt_text(target, "%d", drow.left_line_no)
-			_ = target_add_element(target, {
-				info   = {id = gid, role = "code.gutter.line"},
-				kind   = .Label,
-				text   = gtxt,
-				bounds = {0, ry, sbs_gutter_w - 2, row_h},
-			})
-			_ = target_add_label_style(target, gid, {
-				box       = .None,
-				color     = drow.left_kind == .Removed ? theme.diff_remove_gutter : theme.gutter_text,
-				font_size = fs,
-				align     = .Right,
-				valign    = .Middle,
-				inset     = 6,
-			})
-			_ = target_add_text_family(target, gid, fam)
-			append(&cv.scratch_code, gid)
+			if gid, ok_g := try_line_sub_id(cv, ridx, 2); ok_g {
+				gtxt := target_fmt_text(target, "%d", drow.left_line_no)
+				_ = target_add_element(target, {
+					info   = {id = gid, role = "code.gutter.line"},
+					kind   = .Label,
+					text   = gtxt,
+					bounds = {0, ry, sbs_gutter_w - 2, row_h},
+				})
+				_ = target_add_label_style(target, gid, {
+					box       = .None,
+					color     = drow.left_kind == .Removed ? theme.diff_remove_gutter : theme.gutter_text,
+					font_size = fs,
+					align     = .Right,
+					valign    = .Middle,
+					inset     = 6,
+				})
+				_ = target_add_text_family(target, gid, fam)
+				append(&cv.scratch_code, gid)
+			}
 		}
 
 		// Right side background & gutter.
@@ -1160,29 +1519,31 @@ emit_diff_side_by_side :: proc(cv: ^Code_View, target: ^Target, rect: dagda.Rect
 			r_bg, has_r_bg = theme.diff_empty_bg, true
 		}
 		if has_r_bg {
-			bg_id := line_sub_id(cv, row_key, 5)
-			_ = target_add_rect(target, bg_id, "code.line.bg", {half_w + 1, ry, half_w, rh}, r_bg)
-			append(&cv.scratch_code, bg_id)
+			if bg_id, ok_bg := try_line_sub_id(cv, ridx, 5); ok_bg {
+				_ = target_add_rect(target, bg_id, "code.line.bg", {half_w + 1, ry, half_w, rh}, r_bg)
+				append(&cv.scratch_code, bg_id)
+			}
 		}
 		if sbs_gutter_w > 0 && drow.right_kind != .Empty && drow.right_line_no > 0 {
-			gid := line_sub_id(cv, row_key, 6)
-			gtxt := target_fmt_text(target, "%d", drow.right_line_no)
-			_ = target_add_element(target, {
-				info   = {id = gid, role = "code.gutter.line"},
-				kind   = .Label,
-				text   = gtxt,
-				bounds = {half_w + 1, ry, sbs_gutter_w - 2, row_h},
-			})
-			_ = target_add_label_style(target, gid, {
-				box       = .None,
-				color     = drow.right_kind == .Added ? theme.diff_add_gutter : theme.gutter_text,
-				font_size = fs,
-				align     = .Right,
-				valign    = .Middle,
-				inset     = 6,
-			})
-			_ = target_add_text_family(target, gid, fam)
-			append(&cv.scratch_code, gid)
+			if gid, ok_g := try_line_sub_id(cv, ridx, 6); ok_g {
+				gtxt := target_fmt_text(target, "%d", drow.right_line_no)
+				_ = target_add_element(target, {
+					info   = {id = gid, role = "code.gutter.line"},
+					kind   = .Label,
+					text   = gtxt,
+					bounds = {half_w + 1, ry, sbs_gutter_w - 2, row_h},
+				})
+				_ = target_add_label_style(target, gid, {
+					box       = .None,
+					color     = drow.right_kind == .Added ? theme.diff_add_gutter : theme.gutter_text,
+					font_size = fs,
+					align     = .Right,
+					valign    = .Middle,
+					inset     = 6,
+				})
+				_ = target_add_text_family(target, gid, fam)
+				append(&cv.scratch_code, gid)
+			}
 		}
 	}
 
@@ -1204,10 +1565,18 @@ emit_diff_side_by_side :: proc(cv: ^Code_View, target: ^Target, rect: dagda.Rect
 				continue
 			}
 			raw_id := side == 0 ? drow.left_id : drow.right_id
+			lidx, ok_li := diff_line_idx(raw_id)
+			lid, ok_l := try_line_sub_id(cv, lidx, side == 0 ? 0 : 4)
+			if !ok_li || !ok_l {
+				if overflow_rows == 0 {
+					first_overflow_y = ry
+				}
+				overflow_rows += 1
+				continue
+			}
 			text := side == 0 ? drow.left_text : drow.right_text
 			in_st := side == 0 ? drow.left_in_state : drow.right_in_state
 			words := side == 0 ? drow.left_words : drow.right_words
-			lid := line_sub_id(cv, raw_id, side == 0 ? 0 : 4)
 			x := side == 0 ? sbs_gutter_w : (half_w + 1 + sbs_gutter_w)
 
 			_ = target_add_element(target, {
@@ -1246,6 +1615,11 @@ emit_diff_side_by_side :: proc(cv: ^Code_View, target: ^Target, rect: dagda.Rect
 			_ = target_add_styled_spans(target, lid, cv.scratch_spans[:])
 			append(&cv.scratch_code, lid)
 		}
+	}
+
+	cv.last_overflow_rows = overflow_rows
+	if overflow_rows > 0 {
+		emit_overflow_notice(cv, target, first_overflow_y, rect.width - SCROLLBAR_RESERVE, row_h)
 	}
 
 	_ = target_add_scroll_with_children(target, {

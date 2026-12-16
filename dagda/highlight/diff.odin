@@ -44,6 +44,7 @@ Diff_Entry :: struct {
 	in_state:    Line_State,     // lexer state entering this line
 	words:       []Diff_Word_Span,
 	region_idx:  int,            // >= 0 if this entry belongs to a collapsible region, else -1
+	banner_idx:  int,            // >= 0 for File_Header / Hunk_Header banners, else -1
 }
 
 // Diff_Collapsed_Region describes a collapsible run of unchanged lines.
@@ -78,6 +79,8 @@ Diff_Row :: struct {
 	right_text:     string,
 	right_in_state: Line_State,
 	right_words:    []Diff_Word_Span,
+
+	banner_idx: int, // >= 0 for File_Header / Hunk_Header banners, else -1
 }
 
 Diff_Document :: struct {
@@ -98,6 +101,8 @@ Diff_Document :: struct {
 	word_pool:  [dynamic][]Diff_Word_Span, // owned word-span slices freed on destroy
 
 	max_line_len: int,
+	banner_count: int, // count of File_Header + Hunk_Header banners
+	max_line_id:  u64, // highest 1-based line entry ID in entries
 }
 
 diff_doc_destroy :: proc(d: ^Diff_Document) {
@@ -213,6 +218,7 @@ diff_from_texts :: proc(
 						text        = d.new_doc.lines[op.new_idx],
 						in_state    = doc_in_state(&d.new_doc, op.new_idx),
 						region_idx  = -1,
+						banner_idx  = -1,
 					})
 					next_entry_id += 1
 				}
@@ -248,6 +254,7 @@ diff_from_texts :: proc(
 					text        = d.new_doc.lines[op.new_idx],
 					in_state    = doc_in_state(&d.new_doc, op.new_idx),
 					region_idx  = reg_idx,
+					banner_idx  = -1,
 				})
 				next_entry_id += 1
 			}
@@ -265,6 +272,7 @@ diff_from_texts :: proc(
 				text        = d.new_doc.lines[op.new_idx],
 				in_state    = doc_in_state(&d.new_doc, op.new_idx),
 				region_idx  = -1,
+				banner_idx  = -1,
 			})
 			next_entry_id += 1
 		case .Removed:
@@ -275,6 +283,7 @@ diff_from_texts :: proc(
 				text        = d.old_doc.lines[op.old_idx],
 				in_state    = doc_in_state(&d.old_doc, op.old_idx),
 				region_idx  = -1,
+				banner_idx  = -1,
 			})
 			next_entry_id += 1
 		case .Added:
@@ -285,6 +294,7 @@ diff_from_texts :: proc(
 				text        = d.new_doc.lines[op.new_idx],
 				in_state    = doc_in_state(&d.new_doc, op.new_idx),
 				region_idx  = -1,
+				banner_idx  = -1,
 			})
 			next_entry_id += 1
 		case .Hunk_Header, .Collapsed, .File_Header, .Empty:
@@ -292,6 +302,8 @@ diff_from_texts :: proc(
 		i += 1
 	}
 
+	d.max_line_id = next_entry_id - 1
+	d.banner_count = 0
 	attach_word_diffs(d)
 	diff_rebuild_rows(d)
 }
@@ -327,7 +339,8 @@ diff_from_unified :: proc(
 	rem_new := 0
 	old_state: Line_State
 	new_state: Line_State
-	next_id: u64 = 1
+	next_line_id: u64 = 1
+	next_banner_idx := 0
 
 	start := 0
 	for i := 0; i <= len(s); i += 1 {
@@ -360,16 +373,17 @@ diff_from_unified :: proc(
 					old_state = lex_line(d.language, body, old_state, nil)
 				}
 				append(&d.entries, Diff_Entry{
-					id          = next_id,
+					id          = next_line_id,
 					kind        = .Removed,
 					old_line_no = old_no,
 					text        = body,
 					in_state    = st,
 					region_idx  = -1,
+					banner_idx  = -1,
 				})
 				old_no += 1
 				rem_old -= 1
-				next_id += 1
+				next_line_id += 1
 				if len(body) > d.max_line_len { d.max_line_len = len(body) }
 				continue
 			}
@@ -380,16 +394,17 @@ diff_from_unified :: proc(
 					new_state = lex_line(d.language, body, new_state, nil)
 				}
 				append(&d.entries, Diff_Entry{
-					id          = next_id,
+					id          = next_line_id,
 					kind        = .Added,
 					new_line_no = new_no,
 					text        = body,
 					in_state    = st,
 					region_idx  = -1,
+					banner_idx  = -1,
 				})
 				new_no += 1
 				rem_new -= 1
-				next_id += 1
+				next_line_id += 1
 				if len(body) > d.max_line_len { d.max_line_len = len(body) }
 				continue
 			}
@@ -402,19 +417,20 @@ diff_from_unified :: proc(
 					new_state = next_st
 				}
 				append(&d.entries, Diff_Entry{
-					id          = next_id,
+					id          = next_line_id,
 					kind        = .Context,
 					old_line_no = old_no,
 					new_line_no = new_no,
 					text        = body,
 					in_state    = st,
 					region_idx  = -1,
+					banner_idx  = -1,
 				})
 				old_no += 1
 				new_no += 1
 				rem_old -= 1
 				rem_new -= 1
-				next_id += 1
+				next_line_id += 1
 				if len(body) > d.max_line_len { d.max_line_len = len(body) }
 				continue
 			}
@@ -435,12 +451,13 @@ diff_from_unified :: proc(
 				old_state = {}
 				new_state = {}
 				append(&d.entries, Diff_Entry{
-					id         = next_id,
+					id         = u64(next_banner_idx) + 1,
 					kind       = .Hunk_Header,
 					text       = raw,
 					region_idx = -1,
+					banner_idx = next_banner_idx,
 				})
-				next_id += 1
+				next_banner_idx += 1
 				if len(raw) > d.max_line_len { d.max_line_len = len(raw) }
 				continue
 			}
@@ -448,16 +465,19 @@ diff_from_unified :: proc(
 
 		if is_diff_preamble_line(raw) {
 			append(&d.entries, Diff_Entry{
-				id         = next_id,
+				id         = u64(next_banner_idx) + 1,
 				kind       = .File_Header,
 				text       = raw,
 				region_idx = -1,
+				banner_idx = next_banner_idx,
 			})
-			next_id += 1
+			next_banner_idx += 1
 			if len(raw) > d.max_line_len { d.max_line_len = len(raw) }
 		}
 	}
 
+	d.max_line_id = next_line_id - 1
+	d.banner_count = next_banner_idx
 	attach_word_diffs(d)
 	diff_rebuild_rows(d)
 }
@@ -519,6 +539,7 @@ diff_rebuild_rows :: proc(d: ^Diff_Document) {
 				banner_kind = .Collapsed,
 				banner_text = reg.label,
 				region_idx  = reg_idx,
+				banner_idx  = -1,
 			})
 			for i < n && d.entries[i].region_idx == reg_idx {
 				i += 1
@@ -534,6 +555,7 @@ diff_rebuild_rows :: proc(d: ^Diff_Document) {
 				banner_kind = e.kind,
 				banner_text = e.text,
 				region_idx  = -1,
+				banner_idx  = e.banner_idx,
 			})
 			i += 1
 			continue
@@ -550,6 +572,7 @@ diff_rebuild_rows :: proc(d: ^Diff_Document) {
 				left_text     = e.text,
 				left_in_state = e.in_state,
 				left_words    = e.words,
+				banner_idx    = -1,
 			})
 			i += 1
 			continue
@@ -570,6 +593,7 @@ diff_rebuild_rows :: proc(d: ^Diff_Document) {
 				right_line_no  = e.new_line_no,
 				right_text     = e.text,
 				right_in_state = e.in_state,
+				banner_idx     = -1,
 			})
 			i += 1
 			continue
@@ -591,7 +615,7 @@ diff_rebuild_rows :: proc(d: ^Diff_Document) {
 		add_n := add_end - add_start
 		pairs := max(rem_n, add_n)
 		for k in 0 ..< pairs {
-			row := Diff_Row{region_idx = -1, left_kind = .Empty, right_kind = .Empty}
+			row := Diff_Row{region_idx = -1, left_kind = .Empty, right_kind = .Empty, banner_idx = -1}
 			if k < rem_n {
 				re := d.entries[rem_start + k]
 				row.id = re.id

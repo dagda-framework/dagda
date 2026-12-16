@@ -8,7 +8,7 @@ Issue #409. Dagda provides a pure-Odin incremental syntax highlighter and diff e
   - Table-driven per-line lexers carrying `Line_State` between lines for multi-line comments (including saturating nested `/* ... */` in Odin and Rust), raw/escaped template/triple-quoted strings, Rust `r#"..."#` raw strings, and CommonMark-compliant Markdown fenced code blocks.
   - Starter languages: **Odin**, **C** (`c`, `h`, `cpp`, `c++`), **Rust** (`rs`), **Go** (`golang`), **Python** (`py`), **JavaScript** (`js`, `jsx`), **TypeScript** (`ts`, `tsx`), **JSON** (`jsonc`), **TOML**, **YAML** (`yml`), **Shell** (`sh`, `bash`, `zsh`), **Markdown** (`md`), and **Diff** (`patch`).
   - Extensible via `highlight.Registry` + `highlight.register_language`. Unknown or blank language names fall back cleanly to plain text.
-  - `highlight.Document`: line-indexed buffer with reusable per-line edit buffers (flat memory across repeated edits), bounded-chunk lazy lexing (`doc_lex_chunk`), and O(1) incremental single-line re-lexing (`doc_edit_line`, `doc_append_line`) that stops as soon as the outgoing `Line_State` matches the cached state or `DEFAULT_EDIT_RELEX_BUDGET` (256 lines) is reached (pulling `lexed_to` back to stay lazy when a state change does not converge).
+  - `highlight.Document`: line-indexed buffer with double-buffered per-line edit buffers and a retired buffer list freed on the next view build (`doc_begin_frame`) — keeping memory flat across repeated edits while guaranteeing strings borrowed by the on-screen frame are never overwritten or freed before rebuild — plus bounded-chunk lazy lexing (`doc_lex_chunk`) and O(1) incremental single-line re-lexing (`doc_edit_line`, `doc_append_line`) that stops as soon as the outgoing `Line_State` matches the cached state or `DEFAULT_EDIT_RELEX_BUDGET` (256 lines) is reached (pulling `lexed_to` back to stay lazy when a state change does not converge).
   - `highlight.Diff_Document`: linear-space Myers divide-and-conquer line diff (`diff_from_texts`, capped at `MYERS_MAX_D = 1024` with a clean fallback to a line-replace hunk, using ~16 KiB working memory) with collapsible unchanged regions and word-level intra-line diff spans (capped at `MAX_WORD_DIFF_BLOCK = 256` per contiguous block), plus a hunk-count-aware unified patch parser (`diff_from_unified`), projected into `.Unified` or `.Side_By_Side` rows with permanent stable IDs.
   - `highlight.Theme`: light, dark, and high-contrast token colours (`theme_light`, `theme_dark`), also exposed as `controls.Tokens.code`.
 - **`dagda/codeview`** (canvas widget on top of `dagda/sdlhost`):
@@ -53,9 +53,22 @@ codeview.target_attach(&target, &app)
 
 Each `Code_View` owns a contiguous `codeview.Id_Range` `[base, base + count)` for every internal element it emits (gutter chrome, `code.line`, `code.gutter.line`, `code.hunk`, and backgrounds):
 
-- **Automatic disjoint ranges**: leaving `Options.id_range` zeroed reserves a 2²⁸-ID block (`268,435,456` IDs, >29M lines) in the high reserved namespace `[2^48, 2^52)` keyed by the view's root `id`, so distinct views (such as `id = 1000` and `id = 1001`) never collide with each other or with ordinary app IDs below `2^48`.
+- **Automatic disjoint ranges**: leaving `Options.id_range` zeroed acquires a 2²⁸-ID block (`268,435,456` IDs, `29,360,121` lines) in the high reserved namespace `[2^48, 2^49)` (within 53-bit IEEE-754 JSON-safe integers) from a process-wide mutex-guarded live range registry. Allocation starts at `slot = u64(id) & (2^20 - 1)` and linear-probes for a free slot that does not overlap any live view's range (automatic or explicit) and does not contain `id`. The assigned range stays fixed for the view's entire lifetime and is released by `codeview.destroy(&cv)`. Even view IDs that share their low 20 bits (such as `5` and `5 + 2^20`) therefore receive disjoint ranges and never collide.
 - **Explicit ranges**: pass `opts.id_range = codeview.id_range_for_slot(slot)` or `codeview.Id_Range{base = ..., count = ...}` (minimum `MIN_ID_RANGE_SIZE = 65536`).
-- **Overlap checking**: `Target` records every `Code_View` emitted during a frame and checks `id_ranges_overlap` (and root-ID containment) on every `emit`, setting `target.id_collision = true` and logging once in development builds if two views overlap.
+- **Hard collision refusal (every build)**: `Target` records every `Code_View` emitted during a frame and checks `id_ranges_overlap`, duplicate root `view_id`, self-containment (`id_range_contains(r, view_id)`), and minimum size (`r.count >= MIN_ID_RANGE_SIZE`) on every `emit`. If a collision or invalid range is detected (including if the automatic registry's 4,096 concurrent live-view limit is reached), `emit` refuses to emit any elements for the colliding view, sets `target.id_collision = true`, and logs an error to `stderr` in every build. Duplicate element IDs are never emitted.
+- **Capacity formula and overflow enforcement**: an `Id_Range` of size `count` (`>= 65,536`) is partitioned deterministically (queryable via `codeview.id_range_capacity(r)`):
+  ```text
+  chrome   = 64                                  // [base, base + 64)
+  usable   = count - 64
+  hunk_ids = max((usable / 8) & ~7, 256)         // [hunk_base, line_base), 4 IDs per slot
+  line_ids = usable - hunk_ids                   // [line_base, base + count), 8 IDs per line
+  hunks    = hunk_ids / 8                        // odd 4-ID slots (File_Header / Hunk_Header banners)
+  regions  = hunk_ids / 8                        // even 4-ID slots (expandable collapsed regions)
+  lines    = line_ids / 8                        // 8-ID slots (code lines or diff line entries)
+  ```
+  - `MIN_ID_RANGE_SIZE` (`65,536`): `64` chrome, `1,023` hunks, `1,023` collapsed regions, `7,161` lines.
+  - `DEFAULT_ID_RANGE_SIZE` (`2^28 = 268,435,456`): `64` chrome, `4,194,303` hunks, `4,194,303` collapsed regions, `29,360,121` lines.
+  - On every `emit`, `Code_View` checks actual line, hunk, and collapsed-region counts against these capacities. If any count exceeds capacity, `cv.id_range_overflow` and `target.id_range_overflow` are set to `true` and an error is logged in every build. Out-of-range ID queries (`line_id`, `gutter_line_id`, `hunk_id`) return `0`, and `emit` refuses to emit per-line/per-hunk elements that do not fit (rendering a single in-range chrome-ID `code.overflow` notice instead), so an oversized file never spills into an adjacent view's ID range.
 
 ## Target table composition and capacities
 

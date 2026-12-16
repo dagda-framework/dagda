@@ -170,10 +170,11 @@ Target :: struct {
 	n_spans:             int,
 	n_child_ids:         int,
 
-	overflow:        bool,
-	overflow_count:  int,
-	overflow_table:  string,
-	overflow_logged: bool,
+	overflow:          bool,
+	overflow_count:    int,
+	overflow_table:    string,
+	overflow_logged:   bool,
+	id_range_overflow: bool,
 }
 
 target_init :: proc(
@@ -398,6 +399,7 @@ target_begin :: proc(t: ^Target) {
 	t.overflow = false
 	t.overflow_table = ""
 	t.id_collision = false
+	t.id_range_overflow = false
 	t.text_side = 1 - t.text_side
 	t.text_chunk_idx = 0
 	t.text_used = 0
@@ -444,35 +446,38 @@ target_end :: proc(t: ^Target, size: dagda.Size) -> dagda.Canvas {
 
 // target_register_view_range records a Code_View's root ID and internal ID
 // range for the current frame and checks for overlaps against other emitted
-// views. Returns false if an overlap is detected.
+// views (and self-containment of view_id inside r). Returns false and logs an
+// error in every build if a collision or invalid range is detected; callers
+// must refuse to emit elements for a rejected view so duplicate IDs are never
+// emitted.
 target_register_view_range :: proc(t: ^Target, view_id: dagda.Object_Id, r: Id_Range) -> bool {
 	if t == nil {
 		return true
 	}
-	collision := r.count == 0
-	for prev in t.emitted_views {
-		if prev.id == view_id ||
-		   id_ranges_overlap(prev.range, r) ||
-		   id_range_contains(prev.range, view_id) ||
-		   id_range_contains(r, prev.id) {
-			collision = true
-			break
+	collision := r.count < MIN_ID_RANGE_SIZE || id_range_contains(r, view_id)
+	if !collision {
+		for prev in t.emitted_views {
+			if prev.id == view_id ||
+			   id_ranges_overlap(prev.range, r) ||
+			   id_range_contains(prev.range, view_id) ||
+			   id_range_contains(r, prev.id) {
+				collision = true
+				break
+			}
 		}
 	}
-	append(&t.emitted_views, Emitted_View_Range{id = view_id, range = r})
 	if collision {
 		t.id_collision = true
 		if !t.collision_logged {
 			t.collision_logged = true
-			when ODIN_OPTIMIZATION_MODE == .None || ODIN_DEBUG {
-				fmt.eprintf(
-					"dagda/codeview: overlapping Code_View ID ranges detected for view id=%d range=[%d, +%d); assign disjoint Options.id_range values\n",
-					u64(view_id), u64(r.base), r.count,
-				)
-			}
+			fmt.eprintf(
+				"dagda/codeview: refusing to emit Code_View id=%d with invalid or colliding Id_Range [%d, +%d); assign disjoint Options.id_range values\n",
+				u64(view_id), u64(r.base), r.count,
+			)
 		}
 		return false
 	}
+	append(&t.emitted_views, Emitted_View_Range{id = view_id, range = r})
 	return true
 }
 

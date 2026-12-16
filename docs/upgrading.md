@@ -31,6 +31,9 @@ dagda.Resolved_Scroll_Container :: struct { /* ..., */ has_visible_row_ids: bool
 
 - `controls.tokens(scheme, scale, high_contrast)` populates `t.code` with
   `highlight.theme_light(high_contrast)` or `highlight.theme_dark(high_contrast)`.
+- **Mouse-wheel dispatch over non-scrolling `Scroll_Container`s (`dagda/sdlhost/scroll.odin`)**:
+  - **Before (v0.19.0)**: `scroll_handle_wheel` selected the topmost `Scroll_Container` whose viewport contained the pointer and consumed the wheel event even when that container could not scroll (`max_offset.x <= 0 && max_offset.y <= 0`), swallowing the wheel so enclosing or underlying scrollable containers did not scroll.
+  - **After (v0.20.0)**: a `Scroll_Container` under the pointer that cannot scroll (`max_offset.x <= 0 && max_offset.y <= 0`) and has `wheel_target == nil` no longer swallows the wheel event; dispatch skips it and delivers the wheel to the next scrollable ancestor/container under the pointer (or leaves it unconsumed if none can scroll). A clip-only container that sets `wheel_target = target_id` forwards wheel events to `target_id` (set `wheel_target = self_id` if you explicitly want a non-scrolling container to absorb wheel events).
 - Apps that do not use `dagda/highlight`, `dagda/codeview`, `Tokens.code`, or
   `Scroll_Container.wheel_target` incur zero per-frame work and paint
   byte-identically to v0.19.0.
@@ -39,7 +42,10 @@ dagda.Resolved_Scroll_Container :: struct { /* ..., */ has_visible_row_ids: bool
 
 Named-field `controls.Tokens{...}` and `dagda.Scroll_Container{...}` literals
 and calls to `controls.tokens(...)` compile unchanged. Any positional literal
-must name its fields or append a trailing `{}` / `nil`.
+must name its fields or append a trailing `{}` / `nil`. If an app relied on a
+non-scrolling clip-only `Scroll_Container` to block wheel scrolling on an
+enclosing scroll container, set `wheel_target = self_id` on that inner
+container.
 
 ### Check
 

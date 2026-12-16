@@ -10,6 +10,14 @@ import "core:strings"
 // remainder stays lazy and frame times stay strictly bounded (#409).
 DEFAULT_EDIT_RELEX_BUDGET :: 256
 
+// Owned_Line_Slot double-buffers edited line text so an edit between frames
+// never rewrites or frees the buffer still borrowed by the on-screen frame.
+Owned_Line_Slot :: struct {
+	bufs:        [2][dynamic]u8,
+	active:      u8,
+	written_gen: u64,
+}
+
 // Document holds a line-indexed source buffer with per-line carried lexer
 // states for O(1) incremental single-line re-lexing and lazy, bounded-chunk
 // highlighting of large (100,000+ line) files (#409).
@@ -17,14 +25,68 @@ Document :: struct {
 	allocator:           mem.Allocator,
 	language_name:       string,
 	language:            ^Language,
-	backing:             string,              // owned snapshot from doc_set_text
-	lines:               [dynamic]string,     // slices into backing or owned_lines
-	owned_lines:         map[int][dynamic]u8, // reusable per-line buffers for edited/appended lines
-	states:              [dynamic]Line_State, // outgoing Line_State after line i
-	lexed_to:            int,                 // states[0..<lexed_to] are valid
-	max_line_len:        int,                 // longest line byte length (for horizontal scroll)
-	last_relexed_lines:  int,                 // exact lines lexed during the most recent edit/append
-	total_relexed_lines: int,                 // cumulative lines lexed across edits/ensures
+	backing:             string,                  // owned snapshot from doc_set_text
+	lines:               [dynamic]string,         // slices into backing or owned_lines
+	owned_lines:         map[int]Owned_Line_Slot, // double-buffered per-line buffers for edited/appended lines
+	states:              [dynamic]Line_State,     // outgoing Line_State after line i
+	lexed_to:            int,                     // states[0..<lexed_to] are valid
+	max_line_len:        int,                     // longest line byte length (for horizontal scroll)
+	last_relexed_lines:  int,                     // exact lines lexed during the most recent edit/append
+	total_relexed_lines: int,                     // cumulative lines lexed across edits/ensures
+	frame_gen:           u64,                     // advanced by doc_begin_frame on each view rebuild
+	backing_gen:         u64,                     // frame_gen when backing was allocated
+	retired_bufs:        [dynamic][dynamic]u8,    // oversized/replaced line buffers freed on next doc_begin_frame
+	retired_strings:     [dynamic]string,         // replaced backing strings freed on next doc_begin_frame
+}
+
+@(private = "file")
+doc_ensure_allocators :: proc(doc: ^Document) -> mem.Allocator {
+	if doc.allocator.procedure == nil {
+		doc.allocator = context.allocator
+		doc.lines.allocator = doc.allocator
+		doc.owned_lines.allocator = doc.allocator
+		doc.states.allocator = doc.allocator
+		doc.retired_bufs.allocator = doc.allocator
+		doc.retired_strings.allocator = doc.allocator
+	}
+	if doc.frame_gen == 0 {
+		doc.frame_gen = 1
+	}
+	return doc.allocator
+}
+
+@(private = "file")
+doc_free_retired :: proc(doc: ^Document) {
+	if doc == nil {
+		return
+	}
+	a := doc.allocator
+	if a.procedure == nil {
+		a = context.allocator
+	}
+	for buf in doc.retired_bufs {
+		delete(buf)
+	}
+	clear(&doc.retired_bufs)
+	for s in doc.retired_strings {
+		delete(s, a)
+	}
+	clear(&doc.retired_strings)
+}
+
+// doc_begin_frame marks the start of a new view/canvas build: any buffers
+// retired while the previous on-screen frame was live are freed, and frame_gen
+// advances so edits made after this build never overwrite or free strings
+// borrowed by the frame being constructed.
+doc_begin_frame :: proc(doc: ^Document) {
+	if doc == nil {
+		return
+	}
+	doc_free_retired(doc)
+	if doc.frame_gen == 0 {
+		doc.frame_gen = 1
+	}
+	doc.frame_gen += 1
 }
 
 // doc_init initializes a Document with the given language and source text.
@@ -35,10 +97,12 @@ doc_init :: proc(
 	reg: ^Registry = nil,
 	allocator := context.allocator,
 ) {
-	doc^ = {allocator = allocator}
+	doc^ = {allocator = allocator, frame_gen = 1}
 	doc.lines.allocator = allocator
 	doc.owned_lines.allocator = allocator
 	doc.states.allocator = allocator
+	doc.retired_bufs.allocator = allocator
+	doc.retired_strings.allocator = allocator
 	doc_set_text(doc, language_name, text, reg)
 }
 
@@ -51,10 +115,14 @@ doc_destroy :: proc(doc: ^Document) {
 	if a.procedure == nil {
 		a = context.allocator
 	}
+	doc_free_retired(doc)
+	delete(doc.retired_bufs)
+	delete(doc.retired_strings)
 	delete(doc.language_name, a)
 	delete(doc.backing, a)
-	for _, buf in doc.owned_lines {
-		delete(buf)
+	for _, slot in doc.owned_lines {
+		delete(slot.bufs[0])
+		delete(slot.bufs[1])
 	}
 	delete(doc.owned_lines)
 	delete(doc.lines)
@@ -64,32 +132,51 @@ doc_destroy :: proc(doc: ^Document) {
 
 // doc_set_text replaces the document's language and text, indexing all line
 // boundaries without eagerly lexing every line (states are computed lazily in
-// bounded chunks up to the visible window).
+// bounded chunks up to the visible window). Any buffers still borrowed by the
+// on-screen frame are retired until the next doc_begin_frame.
 doc_set_text :: proc(doc: ^Document, language_name: string, text: string, reg: ^Registry = nil) {
 	if doc == nil {
 		return
 	}
-	if doc.allocator.procedure == nil {
-		doc.allocator = context.allocator
-		doc.lines.allocator = doc.allocator
-		doc.owned_lines.allocator = doc.allocator
-		doc.states.allocator = doc.allocator
-	}
-	a := doc.allocator
+	a := doc_ensure_allocators(doc)
 
 	delete(doc.language_name, a)
 	doc.language_name = strings.clone(language_name, a)
 	doc.language = find_language(language_name, reg)
 
-	delete(doc.backing, a)
-	for _, buf in doc.owned_lines {
-		delete(buf)
+	if len(doc.backing) > 0 {
+		if doc.backing_gen != doc.frame_gen {
+			append(&doc.retired_strings, doc.backing)
+		} else {
+			delete(doc.backing, a)
+		}
+		doc.backing = ""
+	}
+	for _, slot in doc.owned_lines {
+		active := slot.active
+		other := 1 - active
+		if slot.written_gen != doc.frame_gen {
+			if cap(slot.bufs[active]) > 0 {
+				append(&doc.retired_bufs, slot.bufs[active])
+			} else {
+				delete(slot.bufs[active])
+			}
+			delete(slot.bufs[other])
+		} else {
+			delete(slot.bufs[active])
+			if cap(slot.bufs[other]) > 0 {
+				append(&doc.retired_bufs, slot.bufs[other])
+			} else {
+				delete(slot.bufs[other])
+			}
+		}
 	}
 	clear(&doc.owned_lines)
 	clear(&doc.lines)
 	clear(&doc.states)
 
 	doc.backing = strings.clone(text, a)
+	doc.backing_gen = doc.frame_gen
 	doc.lexed_to = 0
 	doc.max_line_len = 0
 	doc.last_relexed_lines = 0
@@ -238,26 +325,42 @@ doc_lex_line :: proc(doc: ^Document, index: int, out: ^[dynamic]Token) -> Line_S
 
 @(private = "file")
 doc_store_owned_line :: proc(doc: ^Document, index: int, clean: string) -> string {
-	a := doc.allocator
-	if a.procedure == nil {
-		a = context.allocator
-	}
-	if buf, exists := &doc.owned_lines[index]; exists {
-		// Reclaim excess capacity if a line shrank dramatically; otherwise
-		// reuse the existing buffer in place so repeated edits keep memory flat.
+	a := doc_ensure_allocators(doc)
+	if slot, exists := &doc.owned_lines[index]; exists {
+		side := slot.active
+		if slot.written_gen != doc.frame_gen {
+			// The active buffer may still be borrowed by the on-screen frame.
+			// Never rewrite or free it before the next doc_begin_frame: retire
+			// it if oversized, and write into the alternate buffer instead.
+			old_buf := &slot.bufs[side]
+			if cap(old_buf^) > 4096 && len(clean) * 4 < cap(old_buf^) {
+				append(&doc.retired_bufs, old_buf^)
+				old_buf^ = {}
+			}
+			side = 1 - side
+		}
+		buf := &slot.bufs[side]
 		if cap(buf^) > 4096 && len(clean) * 4 < cap(buf^) {
 			delete(buf^)
+			buf^ = make([dynamic]u8, 0, len(clean), a)
+		} else if buf.allocator.procedure == nil {
 			buf^ = make([dynamic]u8, 0, len(clean), a)
 		} else {
 			clear(buf)
 		}
 		append(buf, clean)
+		slot.active = side
+		slot.written_gen = doc.frame_gen
 		return string(buf[:])
 	}
 	buf := make([dynamic]u8, 0, len(clean), a)
 	append(&buf, clean)
-	doc.owned_lines[index] = buf
-	return string(doc.owned_lines[index][:])
+	doc.owned_lines[index] = Owned_Line_Slot{
+		bufs        = {0 = buf},
+		active      = 0,
+		written_gen = doc.frame_gen,
+	}
+	return string(doc.owned_lines[index].bufs[0][:])
 }
 
 // doc_edit_line replaces a single line, reusing/freeing any previous owned

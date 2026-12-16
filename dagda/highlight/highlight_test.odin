@@ -689,6 +689,84 @@ test_document_10000_edits_keep_memory_flat :: proc(t: ^testing.T) {
 }
 
 @(test)
+test_document_borrowed_storage_survives_edits_and_shrinks_until_next_frame :: proc(t: ^testing.T) {
+	tracker: mem.Tracking_Allocator
+	mem.tracking_allocator_init(&tracker, context.allocator)
+	defer mem.tracking_allocator_destroy(&tracker)
+	ta := mem.tracking_allocator(&tracker)
+
+	doc: Document
+	doc_init(&doc, "odin", "initial_line_0\ninitial_line_1\n", nil, ta)
+	defer doc_destroy(&doc)
+
+	// Build a large (>4096 B) line so shrinking triggers the shrink-reclaim path.
+	big_b: strings.Builder
+	strings.builder_init(&big_b)
+	defer strings.builder_destroy(&big_b)
+	for i in 0 ..< 512 {
+		fmt.sbprintf(&big_b, "chunk_%04d_", i)
+	}
+	big_line := strings.to_string(big_b)
+	testing.expect(t, len(big_line) > 4096)
+
+	// 1. Frame 1 borrows from doc.backing; editing line 0 to big_line must keep
+	//    Frame 1's borrowed string intact until Frame 2.
+	doc_begin_frame(&doc)
+	frame1_line0 := doc_line(&doc, 0)
+	_ = doc_edit_line(&doc, 0, big_line)
+	testing.expect_value(t, frame1_line0, "initial_line_0")
+	testing.expect_value(t, doc_line(&doc, 0), big_line)
+
+	// 2. Frame 2 borrows big_line (from owned_lines); shrinking line 0 to a tiny
+	//    string BEFORE Frame 3 must NOT free or overwrite Frame 2's 8 KiB buffer!
+	doc_begin_frame(&doc)
+	frame2_line0 := doc_line(&doc, 0)
+	testing.expect_value(t, frame2_line0, big_line)
+	bytes_before_shrink := tracker.current_memory_allocated
+
+	_ = doc_edit_line(&doc, 0, "tiny")
+	_ = doc_edit_line(&doc, 0, "tiny2")
+	// Frame 2's borrowed text must STILL be readable and untouched!
+	testing.expect_value(t, frame2_line0, big_line)
+	testing.expect_value(t, doc_line(&doc, 0), "tiny2")
+	// Retired big buffer is still alive until the next doc_begin_frame.
+	testing.expect(t, len(doc.retired_bufs) >= 1)
+	testing.expect(t, tracker.current_memory_allocated >= bytes_before_shrink)
+
+	// 3. Frame 3 starts: doc_begin_frame frees the retired big buffer, and
+	//    Frame 3 borrows "tiny2". A same-size rewrite before Frame 4 must NOT
+	//    corrupt Frame 3's borrowed "tiny2"!
+	doc_begin_frame(&doc)
+	testing.expect_value(t, len(doc.retired_bufs), 0)
+	testing.expect(t, tracker.current_memory_allocated < bytes_before_shrink)
+
+	frame3_line0 := doc_line(&doc, 0)
+	testing.expect_value(t, frame3_line0, "tiny2")
+	_ = doc_edit_line(&doc, 0, "XXXXX")
+	testing.expect_value(t, frame3_line0, "tiny2")
+	testing.expect_value(t, doc_line(&doc, 0), "XXXXX")
+
+	// 4. Replacing the whole document via doc_set_text before Frame 4 must also
+	//    keep Frame 3's borrowed lines (both owned and backing) valid until Frame 4.
+	frame3_line1 := doc_line(&doc, 1)
+	testing.expect_value(t, frame3_line1, "initial_line_1")
+	doc_set_text(&doc, "odin", "replacement_0\nreplacement_1\n")
+	testing.expect_value(t, frame3_line0, "tiny2")
+	testing.expect_value(t, frame3_line1, "initial_line_1")
+	testing.expect_value(t, doc_line(&doc, 0), "replacement_0")
+
+	// Frame 4 releases retired strings & buffers.
+	doc_begin_frame(&doc)
+	testing.expect_value(t, len(doc.retired_bufs), 0)
+	testing.expect_value(t, len(doc.retired_strings), 0)
+
+	// Destroy releases everything with zero leaks and zero bad frees.
+	doc_destroy(&doc)
+	testing.expect_value(t, tracker.current_memory_allocated, i64(0))
+	testing.expect_value(t, len(tracker.bad_free_array), 0)
+}
+
+@(test)
 test_myers_linear_space_correctness_and_20k_diff_memory_bound :: proc(t: ^testing.T) {
 	// 1. Verify reconstruction and exact minimal edit distance against DP LCS
 	//    on 40 deterministic pseudo-random pairs of sequences.

@@ -2,6 +2,7 @@
 package codeview
 
 import "core:fmt"
+import "core:mem"
 import "core:strings"
 import "core:testing"
 import "dagda:dagda"
@@ -395,4 +396,317 @@ test_gutter_driver_invoke_and_wrapped_row_pointer_geometry :: proc(t: ^testing.T
 	ev.point = {10, 115}
 	testing.expect(t, handle_pointer(&cv, ev))
 	testing.expect_value(t, cv.opts.current_line, 2)
+}
+
+@(test)
+test_auto_ranges_5_and_5_plus_2_20_never_collide_and_overlapping_views_are_refused :: proc(t: ^testing.T) {
+	// 1. Automatic ranges for view IDs 5 and 5 + 2^20 must probe to disjoint
+	//    slots and stay stable for both views' lifetimes.
+	a, b: Code_View
+	init(&a, 5, default_options(dark = true))
+	init(&b, dagda.Object_Id(5 + (1 << 20)), default_options(dark = true))
+	defer destroy(&a)
+	defer destroy(&b)
+
+	testing.expect(t, !id_ranges_overlap(a.id_range, b.id_range))
+	testing.expect(t, line_id(&a, 0) != 0)
+	testing.expect(t, line_id(&b, 0) != 0)
+	testing.expect(t, line_id(&a, 0) != line_id(&b, 0))
+	testing.expect(t, gutter_line_id(&a, 0) != gutter_line_id(&b, 0))
+	testing.expect(t, hunk_id(&a, 0) != hunk_id(&b, 0))
+
+	set_code(&a, "odin", "alpha := 1\nbeta := 2\n")
+	set_code(&b, "odin", "gamma := 3\ndelta := 4\n")
+
+	target: Target
+	testing.expect(t, target_init(&target))
+	defer target_destroy(&target)
+
+	a_line0 := line_id(&a, 0)
+	b_line0 := line_id(&b, 0)
+
+	// Emit both views across two rebuilds: zero collisions, unique resolved IDs,
+	// and stable line IDs across frames.
+	for _ in 0 ..< 2 {
+		target_begin(&target)
+		emit(&a, &target, {0, 0, 400, 200})
+		emit(&b, &target, {410, 0, 400, 200})
+		canvas := target_end(&target, {820, 200})
+		testing.expect(t, !target.id_collision)
+		testing.expect(t, !target.id_range_overflow)
+		frame, ok := dagda.resolve_canvas(canvas, {820, 200})
+		testing.expect(t, ok)
+		defer dagda.frame_destroy(&frame)
+
+		_, found_a := dagda.find(frame, a_line0)
+		_, found_b := dagda.find(frame, b_line0)
+		testing.expect(t, found_a)
+		testing.expect(t, found_b)
+	}
+
+	// 2. Explicit overlapping ranges: second view MUST be refused (no duplicate
+	//    IDs emitted, target.id_collision == true, canvas still resolves cleanly).
+	o1 := default_options(dark = true)
+	o1.id_range = Id_Range{base = 900_000, count = MIN_ID_RANGE_SIZE}
+	o2 := default_options(dark = true)
+	o2.id_range = Id_Range{base = 900_000 + 128, count = MIN_ID_RANGE_SIZE}
+
+	c1, c2: Code_View
+	init(&c1, 3001, o1)
+	init(&c2, 3002, o2)
+	defer destroy(&c1)
+	defer destroy(&c2)
+	set_code(&c1, "odin", "one := 1\n")
+	set_code(&c2, "odin", "two := 2\n")
+
+	target_begin(&target)
+	emit(&c1, &target, {0, 0, 300, 200})
+	elems_after_c1 := target.n_elements
+	emit(&c2, &target, {310, 0, 300, 200})
+	canvas := target_end(&target, {620, 200})
+
+	testing.expect(t, target.id_collision)
+	testing.expect_value(t, target.n_elements, elems_after_c1) // c2 completely refused
+	frame, ok := dagda.resolve_canvas(canvas, {620, 200})
+	testing.expect(t, ok)
+	defer dagda.frame_destroy(&frame)
+	_, has_c1 := dagda.find(frame, 3001)
+	_, has_c2 := dagda.find(frame, 3002)
+	testing.expect(t, has_c1)
+	testing.expect(t, !has_c2)
+
+	// 3. Duplicate root view ID is also refused without emitting duplicates.
+	c3: Code_View
+	init(&c3, 3001, default_options(dark = true))
+	defer destroy(&c3)
+	set_code(&c3, "odin", "dup_root := 3\n")
+
+	target_begin(&target)
+	emit(&c1, &target, {0, 0, 300, 200})
+	n1 := target.n_elements
+	emit(&c3, &target, {310, 0, 300, 200})
+	canvas_dup := target_end(&target, {620, 200})
+	testing.expect(t, target.id_collision)
+	testing.expect_value(t, target.n_elements, n1)
+	frame_dup, ok_dup := dagda.resolve_canvas(canvas_dup, {620, 200})
+	testing.expect(t, ok_dup)
+	defer dagda.frame_destroy(&frame_dup)
+}
+
+@(test)
+test_adjacent_min_ranges_8k_file_never_spills_and_reports_overflow :: proc(t: ^testing.T) {
+	o1 := default_options(dark = true)
+	o1.id_range = id_range_for_slot(0, MIN_ID_RANGE_SIZE)
+	o2 := default_options(dark = true)
+	o2.id_range = id_range_for_slot(1, MIN_ID_RANGE_SIZE)
+
+	c, d: Code_View
+	init(&c, 100, o1)
+	init(&d, 200, o2)
+	defer destroy(&c)
+	defer destroy(&d)
+
+	// Verify exact documented capacity formula for MIN_ID_RANGE_SIZE (65,536).
+	cap := id_range_capacity(c.id_range)
+	testing.expect_value(t, cap.chrome, u64(64))
+	testing.expect_value(t, cap.hunks, u64(1023))
+	testing.expect_value(t, cap.regions, u64(1023))
+	testing.expect_value(t, cap.lines, u64(7161))
+	testing.expect(t, !id_ranges_overlap(c.id_range, d.id_range))
+
+	// In-range line IDs belong strictly to c; out-of-range IDs return 0 and
+	// NEVER spill into adjacent view d.
+	testing.expect(t, id_range_contains(c.id_range, line_id(&c, 7000)))
+	testing.expect(t, !id_range_contains(d.id_range, line_id(&c, 7000)))
+	testing.expect(t, id_range_contains(c.id_range, line_id(&c, 7160)))
+	testing.expect(t, !id_range_contains(d.id_range, line_id(&c, 7160)))
+	for n in ([?]int{7161, 8000, 10_000, 100_000}) {
+		lid := line_id(&c, n)
+		gid := gutter_line_id(&c, n)
+		testing.expect_value(t, lid, dagda.Object_Id(0))
+		testing.expect_value(t, gid, dagda.Object_Id(0))
+		testing.expect(t, !id_range_contains(c.id_range, lid))
+		testing.expect(t, !id_range_contains(d.id_range, lid))
+	}
+	testing.expect_value(t, hunk_id(&c, 1023), dagda.Object_Id(0))
+
+	// Build an 8,000-line file (> 7,161 capacity) in c and a small file in d.
+	b: strings.Builder
+	strings.builder_init_len_cap(&b, 0, 8000 * 24)
+	defer strings.builder_destroy(&b)
+	for i in 0 ..< 8000 {
+		fmt.sbprintf(&b, "line_%04d := %d\n", i, i)
+	}
+	set_code(&c, "odin", strings.to_string(b))
+	set_code(&d, "odin", "other_0 := 0\nother_1 := 1\n")
+
+	target: Target
+	testing.expect(t, target_init(&target))
+	defer target_destroy(&target)
+
+	row_h := single_row_height(c.opts.font_size)
+
+	// 1. At scroll 0: overflow is still detected and reported on the build
+	//    because 8,000 > 7,161, while visible lines 0..15 emit cleanly.
+	target_begin(&target)
+	emit_at_scroll_y(&c, &target, {0, 0, 400, 300}, 0)
+	emit_at_scroll_y(&d, &target, {410, 0, 400, 300}, 0)
+	canvas0 := target_end(&target, {820, 300})
+	testing.expect(t, !target.id_collision)
+	testing.expect(t, c.id_range_overflow)
+	testing.expect(t, target.id_range_overflow)
+	testing.expect(t, !d.id_range_overflow)
+	frame0, ok0 := dagda.resolve_canvas(canvas0, {820, 300})
+	testing.expect(t, ok0)
+	defer dagda.frame_destroy(&frame0)
+
+	// 2. Scrolled straddling the 7,161 boundary (row 7,155): rows 7155..7160
+	//    emit strictly inside c.id_range, rows >= 7161 are refused with an
+	//    in-range overflow notice, and ZERO IDs spill into d.id_range!
+	target_begin(&target)
+	emit_at_scroll_y(&c, &target, {0, 0, 400, 300}, f32(7155) * row_h)
+	n_c_elems := target.n_elements
+	emit_at_scroll_y(&d, &target, {410, 0, 400, 300}, 0)
+	canvas_mid := target_end(&target, {820, 300})
+
+	testing.expect(t, !target.id_collision)
+	testing.expect(t, c.id_range_overflow)
+	testing.expect(t, target.id_range_overflow)
+	testing.expect(t, c.last_overflow_rows > 0)
+
+	saw_overflow_notice := false
+	for el in canvas_mid.elements[:n_c_elems] {
+		if el.info.id != c.id {
+			testing.expect(t, id_range_contains(c.id_range, el.info.id))
+			testing.expect(t, !id_range_contains(d.id_range, el.info.id))
+		}
+		if el.info.role == "code.overflow" {
+			saw_overflow_notice = true
+		}
+	}
+	testing.expect(t, saw_overflow_notice)
+
+	frame_mid, ok_mid := dagda.resolve_canvas(canvas_mid, {820, 300})
+	testing.expect(t, ok_mid)
+	defer dagda.frame_destroy(&frame_mid)
+	_, has_last_fit := dagda.find(frame_mid, line_id(&c, 7160))
+	testing.expect(t, has_last_fit)
+
+	// 3. Scrolled completely past capacity (row 7,500): zero code.line elements
+	//    for c, zero spill into d.id_range, canvas resolves with unique IDs.
+	target_begin(&target)
+	emit_at_scroll_y(&c, &target, {0, 0, 400, 300}, f32(7500) * row_h)
+	n_c_past := target.n_elements
+	emit_at_scroll_y(&d, &target, {410, 0, 400, 300}, 0)
+	canvas_past := target_end(&target, {820, 300})
+
+	c_code_lines := 0
+	for el in canvas_past.elements[:n_c_past] {
+		if el.info.id != c.id {
+			testing.expect(t, id_range_contains(c.id_range, el.info.id))
+			testing.expect(t, !id_range_contains(d.id_range, el.info.id))
+		}
+		if el.info.role == "code.line" {
+			c_code_lines += 1
+		}
+	}
+	testing.expect_value(t, c_code_lines, 0)
+	frame_past, ok_past := dagda.resolve_canvas(canvas_past, {820, 300})
+	testing.expect(t, ok_past)
+	defer dagda.frame_destroy(&frame_past)
+
+	// 4. Diff mode hunk count exceeding 1,023 in MIN_ID_RANGE_SIZE is also
+	//    detected and refused without spilling into adjacent view d.
+	pb: strings.Builder
+	strings.builder_init(&pb)
+	defer strings.builder_destroy(&pb)
+	for h in 0 ..< 1100 {
+		fmt.sbprintf(&pb, "@@ -%d,1 +%d,1 @@\n-old_%d\n+new_%d\n", h * 10 + 1, h * 10 + 1, h, h)
+	}
+	set_unified_diff(&c, "", strings.to_string(pb))
+	target_begin(&target)
+	emit_at_scroll_y(&c, &target, {0, 0, 400, 300}, f32(1050 * 3) * row_h)
+	n_c_diff := target.n_elements
+	emit_at_scroll_y(&d, &target, {410, 0, 400, 300}, 0)
+	canvas_diff := target_end(&target, {820, 300})
+
+	testing.expect(t, c.id_range_overflow)
+	testing.expect(t, target.id_range_overflow)
+	for el in canvas_diff.elements[:n_c_diff] {
+		if el.info.id != c.id {
+			testing.expect(t, id_range_contains(c.id_range, el.info.id))
+			testing.expect(t, !id_range_contains(d.id_range, el.info.id))
+		}
+	}
+	frame_diff, ok_diff := dagda.resolve_canvas(canvas_diff, {820, 300})
+	testing.expect(t, ok_diff)
+	defer dagda.frame_destroy(&frame_diff)
+}
+
+@(test)
+test_code_view_borrowed_frame_text_survives_edit_before_rebuild :: proc(t: ^testing.T) {
+	tracker: mem.Tracking_Allocator
+	mem.tracking_allocator_init(&tracker, context.allocator)
+	defer mem.tracking_allocator_destroy(&tracker)
+	ta := mem.tracking_allocator(&tracker)
+
+	cv: Code_View
+	init(&cv, 6000, default_options(dark = true), ta)
+	defer destroy(&cv)
+
+	target: Target
+	testing.expect(t, target_init(&target, DEFAULT_TARGET_CAPACITY, DEFAULT_RESERVED_ID, ta))
+	defer target_destroy(&target)
+
+	// Create a >4096-byte line so shrinking exercises the retire/shrink path.
+	big_b: strings.Builder
+	strings.builder_init(&big_b)
+	defer strings.builder_destroy(&big_b)
+	for i in 0 ..< 512 {
+		fmt.sbprintf(&big_b, "tok_%04d_", i)
+	}
+	big_line := strings.to_string(big_b)
+
+	set_code(&cv, "odin", "start_line_0\nstart_line_1\n")
+	_ = edit_line(&cv, 0, big_line)
+
+	// Build Frame 1: borrows big_line from cv.doc.
+	target_begin(&target)
+	emit(&cv, &target, {0, 0, 720, 200})
+	canvas1 := target_end(&target, {720, 200})
+	frame1, ok1 := dagda.resolve_canvas(canvas1, {720, 200}, ta)
+	testing.expect(t, ok1)
+
+	el1, found1 := dagda.find(frame1, line_id(&cv, 0))
+	testing.expect(t, found1)
+	testing.expect_value(t, el1.text, big_line)
+
+	// Edit line 0 (shrink dramatically from ~4.6 KiB to 5 bytes) BEFORE Frame 2!
+	_ = edit_line(&cv, 0, "short")
+	// Frame 1's borrowed text MUST still be readable and intact!
+	testing.expect_value(t, el1.text, big_line)
+	testing.expect_value(t, len(tracker.bad_free_array), 0)
+
+	// Destroy Frame 1 and build Frame 2: retired buffer freed, Frame 2 sees "short".
+	dagda.frame_destroy(&frame1)
+	target_begin(&target)
+	emit(&cv, &target, {0, 0, 720, 200})
+	canvas2 := target_end(&target, {720, 200})
+	frame2, ok2 := dagda.resolve_canvas(canvas2, {720, 200}, ta)
+	testing.expect(t, ok2)
+
+	el2, found2 := dagda.find(frame2, line_id(&cv, 0))
+	testing.expect(t, found2)
+	testing.expect_value(t, el2.text, "short")
+
+	// Same-length rewrite BEFORE Frame 3 must NOT overwrite Frame 2's borrowed "short"!
+	_ = edit_line(&cv, 0, "ZZZZZ")
+	testing.expect_value(t, el2.text, "short")
+	dagda.frame_destroy(&frame2)
+
+	// Clean destroy -> zero leaks and zero bad frees.
+	destroy(&cv)
+	target_destroy(&target)
+	testing.expect_value(t, tracker.current_memory_allocated, i64(0))
+	testing.expect_value(t, len(tracker.bad_free_array), 0)
 }
