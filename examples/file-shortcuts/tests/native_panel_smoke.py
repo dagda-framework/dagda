@@ -91,10 +91,36 @@ def read_until(proc, q: queue.Queue, predicate, timeout=10.0):
 
 
 def observe_and_cancel_macos(pid: int) -> str:
+    # Where the Cancel button sits differs by macOS version: directly in the
+    # sheet or window (macOS 15), or inside the panel's split view (macOS 26,
+    # #379: there the sheet's only child is a splitter group, so
+    # `button "Cancel" of sh` does not exist). Clicking the button through
+    # AX needs no keyboard focus; Escape is only the last resort, since it
+    # reaches the panel only when the app really is frontmost.
     script = f"""
+    on clickCancel(c)
+      tell application "System Events"
+        try
+          click button "Cancel" of c
+          return "direct"
+        end try
+        try
+          click button "Cancel" of splitter group 1 of c
+          return "splitter-group"
+        end try
+        try
+          click button "Cancel" of group 1 of c
+          return "group"
+        end try
+      end tell
+      return ""
+    end clickCancel
+
     tell application "System Events"
       set targetProc to first process whose unix id is {pid}
-      set frontmost of targetProc to true
+      try
+        set frontmost of targetProc to true
+      end try
       delay 0.5
       set info to "no-panel"
       repeat 20 times
@@ -102,22 +128,21 @@ def observe_and_cancel_macos(pid: int) -> str:
           if (count of windows of targetProc) > 1 then
             set w to window 1 of targetProc
             set info to "window:" & (name of w as text)
-            try
-              click button "Cancel" of w
-              return "ax-clicked-cancel:" & info
-            end try
+            set how to my clickCancel(w)
+            if how is not "" then return "ax-clicked-cancel:" & info & ":" & how
           end if
           if (count of sheets of window 1 of targetProc) > 0 then
             set sh to sheet 1 of window 1 of targetProc
             set info to "sheet"
-            try
-              click button "Cancel" of sh
-              return "ax-clicked-cancel:" & info
-            end try
+            set how to my clickCancel(sh)
+            if how is not "" then return "ax-clicked-cancel:" & info & ":" & how
           end if
         end try
         delay 0.2
       end repeat
+      try
+        set frontmost of targetProc to true
+      end try
       key code 53
       return "escape-sent:" & info
     end tell

@@ -74,14 +74,15 @@ Then check these visually:
 - **macOS:**
   - Compiles `macos_ime_keys.swift`.
   - Selects `com.apple.inputmethod.Kotoeri.RomajiTyping.Japanese` via TIS and reports the actual `TISInputSourceID`.
-  - Clicks and types with HID-tap `CGEvent`s.
+  - Brings the fixture to the front. If `NSRunningApplication.activate` is ignored (macOS 14 and later ignore it from a process that is not active), it sets the app's `AXFrontmost` through Accessibility.
+  - Clicks and types with HID-tap `CGEvent`s. The click goes to the field's point in the content area, found from the window height, since the title bar is 28 points on macOS 15 and 32 on macOS 26. Each attempt records the window under the click point (`click_attempts` in `result.json`).
   - Restores the original source afterwards.
 - Writes `DIR/result.json` (per-case checks, preedit updates seen, commit), plus `trace.txt` and `stdout.txt`.
 - Exit codes: 0 pass, 1 a check failed, 2 native input unavailable (reported, never a pass).
 
 ## In CI
 
-- **macOS:** the `macos-native-ime` job in `linux-checks.yml` runs the probe on every PR. Hosted macOS images ship Kotoeri, so it selects `com.apple.inputmethod.Kotoeri.RomajiTyping.Japanese` and types with CGEvent.
+- **macOS:** the `macos-native-ime` job in `linux-checks.yml` runs the probe on every PR, on the self-hosted macOS 26 runner when it is enabled for the run and on `macos-15` otherwise. Both ship Kotoeri, so it selects `com.apple.inputmethod.Kotoeri.RomajiTyping.Japanese` and types with CGEvent.
 - **Windows:** hosted images have no Japanese IME, and `Install-Language ja-JP` takes about 25 minutes. The Windows probe therefore runs only on request, via `native-ime-windows.yml`:
 
   ```
@@ -95,4 +96,4 @@ Then check these visually:
 
 SDL's Cocoa backend answers `firstRectForCharacterRange` with the text-input rect and ignores the cursor offset. Kotoeri places its candidate panel from that rect. So under the `cocoa` video driver, the host sets a narrow rect on the caret's line band, starting at the IME-selected clause (or at the caret when nothing is selected). Other backends keep the field-wide rect plus the cursor offset.
 
-The probe records input-method windows that appear while composing (`device.panels`, screen points) against the clause's screen x (`device.clause_screen_x`, which is app x plus the content origin), and checks that the panel is within 48 pt of the clause.
+The probe records input-method windows that appear while composing (`device.panels`, screen points) against the clause's screen x (`device.clause_screen_x`, which is app x plus the content origin), and checks that the panel is within 48 pt of the clause. On macOS 15, Kotoeri opens its candidate list on the first Space, so the `convert` case requires a panel. On macOS 26 the first Space converts the clause inline with no list, so only the `candidates` case (two Spaces) requires one; a panel that appears anyway is still checked.

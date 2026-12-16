@@ -1195,9 +1195,7 @@ jobs:
         run: python3 examples/file-shortcuts/tests/dialog_e2e_test.py
 
       - name: Run the macOS native NSOpenPanel appearance and cancel smoke
-        # Skipped on the self-hosted macOS 26 runner, where System Events
-        # sees no windows at all (#379).
-        if: runner.environment == 'github-hosted'
+        timeout-minutes: 10
         run: python3 examples/file-shortcuts/tests/native_panel_smoke.py
 
       - name: Run the driver permissions acceptance test
@@ -1674,9 +1672,7 @@ jobs:
 
   macos-native-ime:
     name: macOS native Japanese IME probe
-    # On the self-hosted macOS 26 runner the probe's native click does not
-    # focus the field yet (#379), so this short job stays on macos-15.
-    runs-on: macos-15
+    runs-on: ${{ vars.DAGDA_MAC_RUNNER == 'on' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","macOS","dagda-mac"]') || 'macos-15' }}
     timeout-minutes: 15
     steps:
       - name: Check out the repository
@@ -1688,22 +1684,13 @@ jobs:
       - name: Install the pinned Odin compiler
         run: bash scripts/setup-odin.sh
 
-      # Non-blocking until #379: the probe flakes on hosted runners when macOS
-      # is slow to switch input sources. A failure leaves a warning on the run
-      # and keeps the transcript, but does not fail the job.
       - name: Type Japanese through the macOS input method (TIS + CGEvent)
-        id: ime_probe
-        continue-on-error: true
         timeout-minutes: 10
         env:
           PYTHONIOENCODING: utf-8
         run: |
           sw_vers
           python3 examples/shaped-text/tests/native_ime_probe.py --out "$RUNNER_TEMP/ime-probe"
-
-      - name: Report a failed IME probe as a warning (#379)
-        if: steps.ime_probe.outcome == 'failure'
-        run: echo "::warning title=macOS IME probe failed::The native Japanese IME probe failed; it is non-blocking until #379. Check the macos-native-ime transcript."
 
       - name: Keep the probe transcript
         if: always()

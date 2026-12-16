@@ -18,9 +18,12 @@
 # register the bundle with LaunchServices. Both are undone at exit.
 #
 # Signing evidence, by kind:
-#   adhoc        codesign --verify passes; signature is ad hoc.
+#   adhoc        codesign --verify passes; signature is ad hoc; no
+#                disable-library-validation entitlement.
 #   test-signed  codesign --verify passes; the leaf certificate equals the
-#                throwaway test certificate made by macos_test_identity.sh.
+#                throwaway test certificate made by macos_test_identity.sh;
+#                hardened runtime, no Team ID, and the
+#                disable-library-validation entitlement (#378).
 # Both: Gatekeeper (spctl) REJECTS the app, which is expected and recorded.
 # Only a Developer ID signature plus Apple notarization passes Gatekeeper;
 # that needs the publisher's credentials and is not exercised here.
@@ -97,9 +100,18 @@ echo "== signature ($kind)"
 codesign --verify --deep --strict --verbose=2 "$dest"
 details=$(codesign -dvvv "$dest" 2>&1)
 echo "$details" | grep -E "^(Identifier|Format|Signature|Authority|TeamIdentifier|Runtime|CodeDirectory)" || true
+# Library validation may be turned off only for the throwaway test identity
+# (#378); an ad hoc build, like a publisher's, must never carry it.
+codesign -d --entitlements - --xml "$dest" > "$work/entitlements.plist" 2>/dev/null || true
+dlv=$(/usr/bin/python3 -c 'import plistlib,sys
+d=sys.stdin.buffer.read()
+print(plistlib.loads(d).get("com.apple.security.cs.disable-library-validation") is True if d.strip() else False)' \
+  < "$work/entitlements.plist")
+echo "disable-library-validation entitlement: $dlv"
 case "$kind" in
   adhoc)
-    echo "$details" | grep -q "^Signature=adhoc" || { echo "expected an ad hoc signature"; exit 1; } ;;
+    echo "$details" | grep -q "^Signature=adhoc" || { echo "expected an ad hoc signature"; exit 1; }
+    [ "$dlv" = False ] || { echo "an ad hoc build must not disable library validation"; exit 1; } ;;
   test-signed)
     [ -n "$pem" ] || { echo "test-signed needs the test certificate"; exit 1; }
     (cd "$work" && codesign -d --extract-certificates "$dest" 2>/dev/null)
@@ -107,7 +119,13 @@ case "$kind" in
     want=$(/usr/bin/openssl x509 -in "$pem" -noout -fingerprint -sha1 | sed 's/.*=//')
     [ "$leaf" = "$want" ] || { echo "signed by $leaf, expected the test certificate $want"; exit 1; }
     echo "leaf certificate is the throwaway test certificate ($want)"
-    if echo "$details" | grep -q "flags=.*runtime"; then echo "hardened runtime is on"; fi ;;
+    echo "$details" | grep -q "flags=.*runtime" || { echo "expected the hardened runtime"; exit 1; }
+    echo "hardened runtime is on"
+    echo "$details" | grep -q "^TeamIdentifier=not set" || { echo "the test identity should have no Team ID"; exit 1; }
+    # No Team ID: under the hardened runtime, library validation on macOS 26
+    # refuses the bundled dylibs, so the test build carries this
+    # entitlement and nothing else does.
+    [ "$dlv" = True ] || { echo "the test-signed build needs disable-library-validation (#378)"; exit 1; } ;;
   *) echo "unknown kind $kind"; exit 2 ;;
 esac
 if spctl --assess --type execute --verbose=4 "$dest" 2>"$work/spctl.txt"; then
