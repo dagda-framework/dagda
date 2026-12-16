@@ -1,8 +1,11 @@
-AdwaitaSans-Regular.ttf and AdwaitaSans-Italic.ttf are small test subsets of
-adwaita-fonts 51.0 (sans/AdwaitaSans-{Regular,Italic}.ttf). Both were subset
+AdwaitaSans-Subset.ttf, AdwaitaSans-Regular.ttf, AdwaitaSans-Display.ttf and
+AdwaitaSans-Italic.ttf are small test subsets of
+adwaita-fonts 51.0 (sans/AdwaitaSans-{Regular,Italic}.ttf). Regular and Italic were subset
 with fontTools pyftsubset --text='Hlmoi BCafeRght' --name-IDs='*'. The upright
 was subset from the existing AdwaitaSans-Subset.ttf and its fvar.instances
 list was cleared with fontTools to exercise style selection by axis value.
+Display contains H from Subset, with wght restricted to 100..650 and test
+instances Display Regular (opsz 32, wght 400) and Bold (opsz 14, wght 600).
 The italic keeps its named instances. The fonts declare no Reserved Font Name.
 
 Copyright (c) 2016, The Inter Project Authors (https://github.com/rsms/inter)

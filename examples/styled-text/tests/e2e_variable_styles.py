@@ -7,7 +7,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from e2e_styled_text import DECODE_PNG, EXAMPLE, ODIN, ROOT
+from e2e_styled_text import DECODE_PNG, EXAMPLE, FixtureWindow, ODIN, ROOT
 
 
 def main():
@@ -16,9 +16,8 @@ def main():
         app = tmp / "styled-text"
         subprocess.run([ODIN, "build", EXAMPLE, f"-collection:dagda={ROOT}", f"-out:{app}"], check=True)
         env = dict(os.environ, DAGDA_FONT=str(ROOT / "tests/fonts/adwaita/AdwaitaSans-Regular.ttf"))
-        for scale in (1, 2):
+        for size in ("480x220", "960x440"):
             png = tmp / "styles.png"
-            size = f"{480 * scale}x{220 * scale}"
             subprocess.run([app, "--weights", "--present", "--size", size, "--snap", png], env=env, check=True)
             w, h, rgb = DECODE_PNG(png)
             # Four rows of light text on the canvas label's dark background.
@@ -29,6 +28,18 @@ def main():
             assert bold > regular * 1.25 and bold_italic > italic * 1.25, (size, regular, bold, italic, bold_italic)
             assert bands[0] != bands[2] and bands[1] != bands[3], size
             print(f"PASS {size}: upright and italic bold stems carry more ink")
+
+        window = FixtureWindow(app, "480x220", env.get("SDL_VIDEODRIVER", "dummy"),
+                               extra_args=["--weights"], env=env)
+        try:
+            window.send(["click 55 80"])  # Inside the second (bold) row at 480x220.
+            window.send(["text H"])
+            assert window.commits[-1] == r"HHHH\nHHHHH\nHHHH\nHHHH", window.commits
+            window.send(["key backspace"])
+            assert window.commits[-1] == r"HHHH\nHHHH\nHHHH\nHHHH", window.commits
+        finally:
+            window.close()
+        print("PASS live bold row insertion and backspace")
 
 
 if __name__ == "__main__":

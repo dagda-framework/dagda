@@ -79,9 +79,12 @@ The UI font selected by `DAGDA_FONT`, Core Text or fontconfig uses the same
 style lookup. Separate bold, italic and bold italic sibling files take
 precedence. For a missing style, Dagda tries the variable font's named Bold,
 Italic or Bold Italic instance. For bold italic it tries the italic sibling
-first. Without a matching name, it requests weight 700 for bold and uses
-an available italic or slant axis for italic. FreeType supplies the selected
-coordinates to the shaper so glyph widths and caret positions follow the style.
+first. Named styles must preserve the source’s non-weight coordinates.
+Without a matching instance, Dagda requests weight 700 (clamped to the
+font’s range) for bold and uses an available italic or slant axis for italic.
+A variable font with bold and no italic uses upright bold for bold italic.
+FreeType supplies the selected coordinates to the shaper so glyph widths
+and caret positions follow the style.
 
 ## Platforms
 
