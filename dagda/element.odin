@@ -240,6 +240,7 @@ Frame :: struct {
 	// leave it empty, a host fills it with storage it keeps alive as long as
 	// the frame, and frame_destroy does not free it.
 	line_extents: []Line_Extent,
+	data_tables: []Data_Table_Info,
 }
 
 // element_disabled reports whether an element definition resolves disabled:

@@ -65,9 +65,13 @@ win_a11y_is_exposed_element :: proc(el: dagda.Resolved_Element) -> bool {
 	return false
 }
 
-@(private = "file")
+@(private = "package")
 win_a11y_map_role :: proc(role: Accessibility_Role) -> Win_A11y_Role {
 	switch role {
+	case .Table: return .Table
+	case .Column_Header: return .Column_Header
+	case .Row: return .Row
+	case .Cell: return .Cell
 	case .Auto, .Label: return .Label
 	case .Heading:      return .Heading
 	case .Paragraph:    return .Paragraph
@@ -281,6 +285,7 @@ a11y_sync :: proc(h: ^Host) {
 		append(&inputs, Win_A11y_Node_Input{
 			id              = rn.id,
 			role            = win_a11y_map_role(rn.role),
+			parent          = rn.parent_id,
 			driver_role     = rn.driver_role,
 			name            = rn.name,
 			value           = val,

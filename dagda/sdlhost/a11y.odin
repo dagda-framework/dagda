@@ -16,6 +16,10 @@ Accessibility_Role :: enum {
 	Menu,
 	Menu_Item,
 	Link,
+	Table,
+	Column_Header,
+	Row,
+	Cell,
 }
 
 // Accessibility_Node attaches optional accessibility metadata to an element
@@ -28,6 +32,7 @@ Accessibility_Node :: struct {
 	role:  Accessibility_Role,
 	name:  string, // optional accessible name override
 	level: int,    // optional heading level (e.g. 1..6) for .Heading
+	parent: Maybe(dagda.Object_Id), // table for a header/row, row for a cell
 }
 
 // Accessibility_State represents platform-neutral accessibility states derived
@@ -68,6 +73,7 @@ Resolved_A11y_Node :: struct {
 	is_toggle:     bool,
 	is_menu_item:  bool,
 	masked_length: int, // grapheme count when .Secure in states (#347); value is ""
+	parent_id: Maybe(dagda.Object_Id),
 }
 
 @(private = "package")
@@ -128,8 +134,9 @@ a11y_resolve_element :: proc(h: ^Host, el: dagda.Resolved_Element) -> Resolved_A
 	role := a11y_effective_role(el, h.app.accessibility_nodes, editable, multiline)
 	name := a11y_effective_name(el, h.app.accessibility_nodes, editable, masked)
 	level := 0
-	if node, found := a11y_find_node(h.app.accessibility_nodes, el.info.id); found && role == .Heading && node.level > 0 {
-		level = node.level
+	node, _ := a11y_find_node(h.app.accessibility_nodes, el.info.id)
+	if role == .Heading {
+		level = max(node.level, 0)
 	}
 
 	states := Accessibility_State_Set{.Enabled, .Sensitive, .Showing, .Visible}
@@ -172,6 +179,7 @@ a11y_resolve_element :: proc(h: ^Host, el: dagda.Resolved_Element) -> Resolved_A
 		name          = name,
 		value         = (el.kind == .Label && !masked) ? el.text : "",
 		level         = level,
+		parent_id     = node.parent,
 		bounds        = el.bounds,
 		states        = states,
 		can_activate  = .Activate in el.actions,

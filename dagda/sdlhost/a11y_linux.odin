@@ -477,6 +477,10 @@ a11y_atspi_role :: proc(node: Resolved_A11y_Node) -> (u32, string) {
 		return ATSPI_ROLE_PASSWORD_TEXT, "password text"
 	}
 	switch node.role {
+	case .Table: return 55, "table"
+	case .Column_Header: return 57, "table column header"
+	case .Row: return 90, "table row"
+	case .Cell: return 56, "table cell"
 	case .Heading:
 		return ATSPI_ROLE_HEADING, "heading"
 	case .Paragraph:

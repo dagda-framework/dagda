@@ -1014,6 +1014,7 @@ App :: struct {
 	// hover). Return true to request one frame rebuild. Leaving nil incurs zero
 	// per-frame work and no extra rebuilds (#400).
 	on_hover_change: Hover_Change_Handler,
+	data_tables: []dagda.Data_Table_Info,
 }
 
 Run_Options :: struct {
@@ -1439,6 +1440,7 @@ host_rebuild_frame :: proc(h: ^Host) -> bool {
 		fmt.eprintln("dagda.resolve failed")
 		return false
 	}
+	frame.data_tables = h.app.data_tables
 	h.frame = frame
 	when dagda.SOURCE_LOCATIONS_ENABLED {
 		h.frame.source_locations = h.app.source_locations
@@ -4153,6 +4155,7 @@ host_dispatch_mouse_event :: proc(h: ^Host, ev: ^sdl.Event) -> bool {
 					return false
 				}
 			}
+			press_mods := h.pointer.modifiers
 			pres := pointer_handle_event(&h.pointer, h.frame, ev, h.app.on_pointer, h.app.user_data)
 			if h.has_pressed {
 				h.has_pressed = false
@@ -4167,13 +4170,17 @@ host_dispatch_mouse_event :: proc(h: ^Host, ev: ^sdl.Event) -> bool {
 			if !edge_capture && pres.consumed && !pres.suppress_click && pres.has_click_id {
 				local_action := Action_Dispatch{handler = h.app.handle, user_data = h.app.user_data, origin = .Local, host = h}
 				local_handler: dagda.Action_Handler = h.app.handle != nil || h.app.on_action != nil ? action_dispatch_trampoline : nil
-				if pointer_try_activate(
+				previous_click := activation_click
+				activation_click = {press_mods, max(ev.button.clicks, 1)}
+				applied := pointer_try_activate(
 					h.frame,
 					{x = ev.button.x, y = ev.button.y},
 					pres.click_target_id,
 					local_handler,
 					&local_action,
-				) {
+				)
+				activation_click = previous_click
+				if applied {
 					if !host_rebuild_frame(h) {
 						return false
 					}

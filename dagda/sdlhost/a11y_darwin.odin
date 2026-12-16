@@ -187,7 +187,7 @@ is_kind_of :: proc "contextless" (o: Obj, class_name: cstring) -> bool {
 	return o != nil && cls != nil && send(bool, o, "isKindOfClass:", cls)
 }
 
-@(private = "file")
+@(private = "package")
 ns_equal :: proc "contextless" (a: Obj, b: Obj) -> bool {
 	return a != nil && b != nil && send(bool, a, "isEqualToString:", b)
 }
@@ -401,6 +401,10 @@ Mac_Role :: enum {
 	Menu,
 	Menu_Item,
 	Link,
+	Table,
+	Column_Header,
+	Row,
+	Cell,
 }
 
 @(private = "package")
@@ -429,6 +433,10 @@ mac_role :: proc "contextless" (n: ^A11y_Model_Node) -> Mac_Role {
 		return .Multi_Line in n.states ? .Text_Area : .Text_Field
 	}
 	#partial switch n.role {
+	case .Table: return .Table
+	case .Column_Header: return .Column_Header
+	case .Row: return .Row
+	case .Cell: return .Cell
 	case .Heading:
 		return .Heading
 	case .Button:
@@ -441,9 +449,13 @@ mac_role :: proc "contextless" (n: ^A11y_Model_Node) -> Mac_Role {
 	return .Static_Text
 }
 
-@(private = "file")
+@(private = "package")
 role_string :: proc "contextless" (r: Mac_Role) -> Obj {
 	switch r {
+	case .Table: return (Obj)(NS.AT("AXTable"))
+	case .Column_Header: return (Obj)(NS.AT("AXButton"))
+	case .Row: return (Obj)(NS.AT("AXRow"))
+	case .Cell: return (Obj)(NS.AT("AXCell"))
 	case .Static_Text:   return (Obj)(NS.AT("AXStaticText"))
 	case .Heading:       return (Obj)(NS.AT("AXHeading"))
 	case .Text_Field:    return (Obj)(NS.AT("AXTextField"))
@@ -487,6 +499,7 @@ el_subrole :: proc "c" (self: Obj, _: objc.SEL) -> Obj {
 	_, n := live_node(self)
 	if n == nil {return nil}
 	r := mac_role(n)
+	if r == .Column_Header {return (Obj)(NS.AT("AXSortButton"))}
 	if r == .Toggle {return (Obj)(NS.AT("AXToggle"))}
 	if r == .Text_Field && .Secure in n.states {return (Obj)(NS.AT("AXSecureTextField"))}
 	return nil

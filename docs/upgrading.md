@@ -4,6 +4,25 @@ Changes between releases that can stop an existing app from compiling or
 change what it receives. Each section says what changed, how to fix your
 code and how to check the fix.
 
+## v0.20.0: data tables (#410)
+
+Named literals continue to work. For positional literals, append the new optional fields or switch to named fields. For example:
+
+```odin
+// Before
+node := sdlhost.Accessibility_Node{id, .Heading, "Files", 1}
+// After
+node := sdlhost.Accessibility_Node{id = id, role = .Heading, name = "Files", level = 1}
+// A table child can identify its parent
+header := sdlhost.Accessibility_Node{id = name_id, role = .Column_Header, parent = table_id}
+```
+
+`controls.Tokens` appends `table: Table_Colors` after `surfaces`.
+`App` and `Frame` append `data_tables` (an empty slice by default).
+`Accessibility_Node` appends `parent` and `Resolved_A11y_Node` appends
+`parent_id`. Switches over `Accessibility_Role` should handle the four appended
+values `.Table`, `.Column_Header`, `.Row` and `.Cell`. See [data tables](data-table.md).
+
 ## v0.19.0: opt-in hovered-element callback and driver hover ops (#400)
 
 ### What changed

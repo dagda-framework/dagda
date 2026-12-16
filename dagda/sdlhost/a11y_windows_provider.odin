@@ -36,6 +36,10 @@ Win_A11y_Role :: enum {
 	Menu,
 	Menu_Item,
 	Link,
+	Table,
+	Column_Header,
+	Row,
+	Cell,
 }
 
 Win_A11y_Flag :: enum {
@@ -70,6 +74,7 @@ Win_A11y_Node_Input :: struct {
 	flags:           Win_A11y_Flags,
 	sel_start_utf16: int,
 	sel_end_utf16:   int,
+	parent: Maybe(dagda.Object_Id),
 }
 
 // Win_A11y_Snapshot_Node is the owned, thread-safe snapshot of one accessible node.
@@ -85,6 +90,7 @@ Win_A11y_Snapshot_Node :: struct {
 	flags:           Win_A11y_Flags,
 	sel_start_utf16: int,
 	sel_end_utf16:   int,
+	parent: Maybe(dagda.Object_Id),
 }
 
 Win_A11y_Command_Kind :: enum {
@@ -596,6 +602,7 @@ win_a11y_update_snapshot :: proc(
 		n := Win_A11y_Snapshot_Node{
 			id              = inp.id,
 			role            = inp.role,
+			parent          = inp.parent,
 			driver_role     = dr,
 			name            = nm,
 			value           = vl,
@@ -1066,9 +1073,9 @@ root_frag_navigate :: proc "system" (this: ^IRawElementProviderFragment, directi
 	target_idx := -1
 	#partial switch direction {
 	case .FirstChild:
-		target_idx = 0
+		target_idx = win_a11y_child_from(s, nil, 0, 1)
 	case .LastChild:
-		target_idx = len(s.nodes) - 1
+		target_idx = win_a11y_child_from(s, nil, len(s.nodes)-1, -1)
 	}
 	if target_idx >= 0 {
 		prov := win_a11y_get_or_create_provider_locked(s, s.nodes[target_idx].id)
@@ -1344,9 +1351,13 @@ node_release_impl :: proc(p: ^Win_A11y_Node_Provider) -> win.ULONG {
 	return win.ULONG(rem)
 }
 
-@(private = "file")
+@(private = "package")
 win_a11y_control_type :: proc(role: Win_A11y_Role, flags: Win_A11y_Flags) -> i32 {
 	switch role {
+	case .Table: return 50036 // Table
+	case .Column_Header: return 50035 // HeaderItem
+	case .Row: return 50029 // DataItem
+	case .Cell: return 50029 // DataItem
 	case .Heading:
 		return UIA_TextControlTypeId
 	case .Paragraph:
@@ -1370,6 +1381,10 @@ win_a11y_control_type :: proc(role: Win_A11y_Role, flags: Win_A11y_Flags) -> i32
 @(private = "file")
 win_a11y_localized_control_type :: proc(role: Win_A11y_Role) -> string {
 	switch role {
+	case .Table: return "table"
+	case .Column_Header: return "column header"
+	case .Row: return "row"
+	case .Cell: return "cell"
 	case .Heading:    return "heading"
 	case .Paragraph:  return "paragraph"
 	case .Button:     return "button"
@@ -1382,9 +1397,13 @@ win_a11y_localized_control_type :: proc(role: Win_A11y_Role) -> string {
 	return "text"
 }
 
-@(private = "file")
+@(private = "package")
 win_a11y_aria_role :: proc(role: Win_A11y_Role, flags: Win_A11y_Flags) -> string {
 	switch role {
+	case .Table: return "table"
+	case .Column_Header: return "columnheader"
+	case .Row: return "row"
+	case .Cell: return "cell"
 	case .Heading:
 		return "heading"
 	case .Paragraph:
@@ -1608,6 +1627,14 @@ node_frag_release :: proc "system" (this: ^IRawElementProviderFragment) -> win.U
 }
 
 @(private = "file")
+win_a11y_child_from :: proc(s: ^Win_A11y_State, parent: Maybe(dagda.Object_Id), start, step: int) -> int {
+	for i := start; i >= 0 && i < len(s.nodes); i += step {
+		if s.nodes[i].parent == parent { return i }
+	}
+	return -1
+}
+
+@(private = "file")
 node_frag_navigate :: proc "system" (this: ^IRawElementProviderFragment, direction: UIA_NavigateDirection, pRetVal: ^^IRawElementProviderFragment) -> win.HRESULT {
 	if pRetVal == nil {
 		return UIA_E_POINTER
@@ -1628,30 +1655,27 @@ node_frag_navigate :: proc "system" (this: ^IRawElementProviderFragment, directi
 		return UIA_E_ELEMENTNOTAVAILABLE
 	}
 
+	parent := s.nodes[idx].parent
+	target := -1
 	#partial switch direction {
 	case .Parent:
-		if s.root != nil {
+		if id, has := parent.?; has {
+			target, ok = win_a11y_find_node_locked(s, id)
+			if !ok { return UIA_S_OK }
+		} else if s.root != nil {
 			_ = root_add_ref_impl(s.root)
 			pRetVal^ = &s.root.fragment
 		}
-	case .NextSibling:
-		if idx + 1 < len(s.nodes) {
-			prov := win_a11y_get_or_create_provider_locked(s, s.nodes[idx + 1].id)
-			if prov == nil {
-				return UIA_E_OUTOFMEMORY
-			}
-			_ = node_add_ref_impl(prov)
-			pRetVal^ = &prov.fragment
-		}
-	case .PreviousSibling:
-		if idx > 0 {
-			prov := win_a11y_get_or_create_provider_locked(s, s.nodes[idx - 1].id)
-			if prov == nil {
-				return UIA_E_OUTOFMEMORY
-			}
-			_ = node_add_ref_impl(prov)
-			pRetVal^ = &prov.fragment
-		}
+	case .NextSibling: target = win_a11y_child_from(s, parent, idx+1, 1)
+	case .PreviousSibling: target = win_a11y_child_from(s, parent, idx-1, -1)
+	case .FirstChild: target = win_a11y_child_from(s, p.node_id, 0, 1)
+	case .LastChild: target = win_a11y_child_from(s, p.node_id, len(s.nodes)-1, -1)
+	}
+	if target >= 0 {
+		prov := win_a11y_get_or_create_provider_locked(s, s.nodes[target].id)
+		if prov == nil { return UIA_E_OUTOFMEMORY }
+		_ = node_add_ref_impl(prov)
+		pRetVal^ = &prov.fragment
 	}
 	return UIA_S_OK
 }

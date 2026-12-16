@@ -405,6 +405,20 @@ jobs:
           SDL_VIDEODRIVER=dummy python3 examples/virtual-list/tests/e2e_virtual_list.py
           SDL_VIDEODRIVER=offscreen python3 examples/virtual-list/tests/e2e_virtual_list.py
 
+      - name: Build and drive the 100,000-row data table from its guide (#410)
+        env:
+          SDL_VIDEODRIVER: dummy
+          SDL_AUDIODRIVER: dummy
+          NO_AT_BRIDGE: "1"
+        run: |
+          python3 - <<'PYTHON'
+          import pathlib, re, subprocess
+          guide = pathlib.Path("docs/data-table.md").read_text()
+          commands, = re.findall(r"^```sh\n(.*?)^```$", guide, re.M | re.S)
+          subprocess.run(["bash", "-eu", "-c", commands], check=True)
+          PYTHON
+          DAGDA_DAMAGE_CHECK=1 python3 examples/data-table/tests/e2e_data_table.py
+
       - name: Run the variable-height virtual list 100,000-row acceptance test (#340)
         env:
           SDL_AUDIODRIVER: dummy

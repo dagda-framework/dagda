@@ -595,6 +595,7 @@ write_resolved_element :: proc(b: ^strings.Builder, frame: dagda.Frame, el: dagd
 	write_json_string(b, kind_name(el.kind))
 	strings.write_string(b, ",\"text\":")
 	write_json_string(b, is_masked ? "" : el.text)
+	write_data_table(b, frame.data_tables, el.info.id)
 	strings.write_string(b, ",\"bounds\":{\"x\":")
 	write_f32_exact(b, el.bounds.x)
 	strings.write_string(b, ",\"y\":")

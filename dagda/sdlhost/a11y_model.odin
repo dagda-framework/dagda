@@ -205,6 +205,9 @@ a11y_model_build :: proc(h: ^Host, m: ^A11y_Model) {
 	for el in h.frame.elements {
 		if a11y_is_exposed_element(el) {
 			n := A11y_Model_Node{node = a11y_resolve_element(h, el), key = {el.info.id, .Element}}
+			if parent, ok := n.node.parent_id.?; ok {
+				n.has_parent, n.parent = true, {parent, .Element}
+			}
 			popover_a11y_adjust(h, &n) // #346
 			append(&m.nodes, n)
 			if el.kind == .Label && len(h.frame.text_links) > 0 {

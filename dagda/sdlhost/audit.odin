@@ -51,6 +51,10 @@ Text_Audit :: struct {
 @(private = "file")
 audit_role_name :: proc(role: Accessibility_Role) -> string {
 	switch role {
+	case .Table: return "table"
+	case .Column_Header: return "column_header"
+	case .Row: return "row"
+	case .Cell: return "cell"
 	case .Auto:       return "auto"
 	case .Heading:    return "heading"
 	case .Paragraph:  return "paragraph"

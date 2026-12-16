@@ -1507,6 +1507,7 @@ host_sync_driver_frame :: proc(h: ^Host) {
 		text_links     = h.frame.text_links,
 		inline_images  = h.frame.inline_images,
 		line_extents   = h.frame.line_extents,
+		data_tables    = h.frame.data_tables,
 	}
 	// Dev source metadata follows the projected frame (#168): menu/dropdown/
 	// colour-picker chrome switches inspect/tree to driver_frame, and the
