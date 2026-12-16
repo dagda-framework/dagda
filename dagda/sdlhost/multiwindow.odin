@@ -387,6 +387,7 @@ open_window :: proc(session: ^Window_Session, app: App) -> (id: Window_Id, handl
 		multi_window_destroy(slot)
 		return 0, {}, false
 	}
+	if h.app.disable_smooth_text { h.font.legacy_text = true }
 
 	title_cstr := strings.clone_to_cstring(len(h.app.title) > 0 ? h.app.title : "Dagda")
 	defer delete(title_cstr)

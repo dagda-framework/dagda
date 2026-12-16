@@ -9,8 +9,56 @@ extend beyond an unstyled label's box.
 
 The font packs glyphs into shelves on 256 × 256 pages. Ordinary text uses
 one coverage byte per pixel. Emoji use four straight RGBA bytes. Shaping
-and advances stay in window points. The painter places glyphs on integer
-output pixels and uses nearest sampling.
+and advances stay in window points.
+
+## Smooth 1× text rendering (#396)
+
+By default, grayscale text uses three improvements over v0.18.0 so 12–15 px UI
+and body text stays crisp and evenly spaced on 1× displays:
+
+1. **Light vertical-only hinting (`FT_LOAD_TARGET_LIGHT`).** FreeType hints
+   horizontal stems onto integer pixel rows while preserving horizontal design
+   advances, matching `kb_text_shape` advances instead of shifting stems onto a
+   conflicting full-hinted grid.
+2. **Physical-pixel rounding and 4-phase horizontal subpixel positioning.**
+   At 1× and fractional scales (`scale_x < 1.75`, isotropic scale, raster height
+   `<= 48` px), each glyph's horizontal pen position `x * scale_x` is quantized
+   to quarter-pixels (`0, 0.25, 0.5, 0.75` px) and its FreeType outline is
+   translated by `phase * 16` (26.6 fixed point) before rasterization. At 2×+
+   or for larger glyphs and colour emoji, glyphs round directly in physical
+   pixels (`floor(x * scale_x + 0.5)`) rather than flooring logical `x`.
+3. **Foreground-luminance gamma-correct coverage with dark-ink stem darkening.**
+   A precomputed 4-bucket tone LUT (`Dark`, `Mid_Dark`, `Mid_Light`, `Light`,
+   indexed by quantized Rec. 709 foreground luminance; `gamma = 1.5`, dark-ink
+   stem-darkening contrast `0.7`) is applied once when caching each grayscale
+   glyph mask. Because coverage adjustment lives in the cached mask, software,
+   Metal, OpenGL and fallback SDL renderers stay pixel-identical with zero
+   extra GPU read-backs and zero per-frame shader cost.
+
+On the controls gallery (`DejaVuSans.ttf`, 960 × 640), resident atlas storage
+remains **1 page (64 KiB)** at both 1× (81 → 205 cached glyph variants, shelf
+height 48 → 102 px) and 2× (1 page, 64 KiB), well within the eight-page warm
+budget.
+
+The [smooth-text specimen](../examples/smooth-text/) renders dark-mode and
+light-mode 12–15 px UI text at 1× (`AdwaitaSans-Subset.ttf`):
+
+| Before (`--legacy` / v0.18.0) | After (default smooth 1×) |
+| --- | --- |
+| ![Before smooth 1x text](text-1x-before.png) | ![After smooth 1x text](text-1x-after.png) |
+
+### Opting out
+
+To restore v0.18.0 full-hinted, logical-`x`-floored, unadjusted sRGB text
+rendering (byte-identical to v0.18.0):
+
+- Set `App.disable_smooth_text = true` in code, or
+- Set `DAGDA_LEGACY_TEXT=1` (also accepts `true`, `yes`, `on`) in the
+  environment.
+
+RGB/LCD subpixel antialiasing is intentionally out of scope (it requires
+dual-source blending, breaks screenshot parity across renderers, and depends on
+knowing the physical display subpixel layout).
 
 The font keeps eight warm atlas pages. It recycles the least recently used
 page outside the current frame when a shelf fills. If all pages are in use,

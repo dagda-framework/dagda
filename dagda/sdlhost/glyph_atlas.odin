@@ -193,14 +193,13 @@ atlas_batch_begin :: proc(font: ^Font, renderer: ^sdl.Renderer) -> Atlas_Batch {
 	return b
 }
 
-atlas_batch_glyph :: proc(b: ^Atlas_Batch, g: ^Cached_Glyph, x, baseline, sx, sy: f32, tint: sdl.Color) {
+atlas_batch_glyph_at :: proc(b: ^Atlas_Batch, g: ^Cached_Glyph, phys_x: i32, baseline, sx, sy: f32, tint: sdl.Color) {
 	if tint.a == 0 || g.width <= 0 || g.height <= 0 || sy <= 0 { return }
 	aspect := sx/sy
-	// Keep the original logical pen and baseline snap. Only bearings
-	// and masks come from the native-resolution raster.
+	base_y := b.font.legacy_text ? i32(math.round(math.floor(baseline)*sy)) : i32(math.floor(baseline*sy + 0.5))
 	dst := sdl.Rect{
-		x = i32(math.round(math.floor(x)*sx) + math.round(f32(g.bearing_x)*aspect)),
-		y = i32(math.round(math.floor(baseline)*sy)) - i32(g.bearing_y),
+		x = phys_x + i32(math.round(f32(g.bearing_x)*aspect)),
+		y = base_y - i32(g.bearing_y),
 		w = i32(math.round(f32(g.width)*aspect)), h = i32(g.height),
 	}
 	visible := intersect_sdl_rect(dst, b.clip)
@@ -213,6 +212,11 @@ atlas_batch_glyph :: proc(b: ^Atlas_Batch, g: ^Cached_Glyph, x, baseline, sx, sy
 	if b.area.w == 0 { b.area = visible } else {
 		_ = sdl.GetRectUnion(b.area, visible, &b.area)
 	}
+}
+
+atlas_batch_glyph :: proc(b: ^Atlas_Batch, g: ^Cached_Glyph, x, baseline, sx, sy: f32, tint: sdl.Color) {
+	phys_x := b.font.legacy_text ? i32(math.round(math.floor(x)*sx)) : i32(math.floor(x*sx + 0.5))
+	atlas_batch_glyph_at(b, g, phys_x, baseline, sx, sy, tint)
 }
 
 // Opaque uploads preserve painter order and the exact intermediate result

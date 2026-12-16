@@ -101,9 +101,11 @@ Shape_Key :: struct {
 
 @(private = "package")
 Shaped_Glyph_Key :: struct {
-	face: ^Shape_Face,
-	id:   u16,
-	px:   u32,
+	face:  ^Shape_Face,
+	id:    u16,
+	px:    u32,
+	phase: u8,
+	tone:  Glyph_Tone,
 }
 
 // Shaper is heap-allocated so Font can be copied (Host is moved by value in
@@ -1198,8 +1200,8 @@ shaped_break_lines :: proc(line: ^Shaped_Line, max_width: f32, out: ^[dynamic]in
 // --- Rasterizing and drawing ---------------------------------------------
 
 @(private = "package")
-shaped_glyph_get :: proc(font: ^Font, s: ^Shaper, face: ^Shape_Face, id: u16, px: u32) -> ^Cached_Glyph {
-	key := Shaped_Glyph_Key{face = face, id = id, px = px}
+shaped_glyph_get :: proc(font: ^Font, s: ^Shaper, face: ^Shape_Face, id: u16, px: u32, phase: u8 = 0, tone: Glyph_Tone = .Raw) -> ^Cached_Glyph {
+	key := Shaped_Glyph_Key{face = face, id = id, px = px, phase = phase, tone = tone}
 	if g, ok := &s.glyphs[key]; ok {
 		return g
 	}
@@ -1223,7 +1225,7 @@ shaped_glyph_get :: proc(font: ^Font, s: ^Shaper, face: ^Shape_Face, id: u16, px
 		ft = font.face
 		font_set_size(font, px)
 	}
-	g, _ := font_raster_glyph(ft, u32(id), px)
+	g, _ := font_raster_glyph_ex(ft, u32(id), px, font.legacy_text, phase, tone)
 	return shaped_glyph_store(s, key, g)
 }
 
@@ -1261,6 +1263,7 @@ shaped_draw :: proc(
 	}
 	batch := atlas_batch_begin(font, renderer)
 	raster_px := max(1, u32(math.round(f32(line.px) * scale_y)))
+	primary_color := font_is_color(font.face)
 	for sg in line.glyphs {
 		if sg.face == nil {
 			continue
@@ -1274,8 +1277,11 @@ shaped_draw :: proc(
 				}
 			}
 		}
-		g := shaped_glyph_get(font, s, sg.face, sg.id, raster_px)
-		atlas_batch_glyph(&batch, g, x + sg.x, baseline - sg.y, scale_x, scale_y, col)
+		is_color := sg.face == &s.emoji.face || (primary_color && sg.face == &s.primary)
+		phys_x, phase := smooth_text_subpixel_position(x + sg.x, scale_x, scale_y, raster_px, font.legacy_text, !is_color)
+		tone := is_color ? Glyph_Tone.Raw : smooth_text_tone(col, font.legacy_text)
+		g := shaped_glyph_get(font, s, sg.face, sg.id, raster_px, phase, tone)
+		atlas_batch_glyph_at(&batch, g, phys_x, baseline - sg.y, scale_x, scale_y, col)
 	}
 	atlas_batch_draw(&batch)
 	return line.width
