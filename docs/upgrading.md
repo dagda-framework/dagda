@@ -4,6 +4,14 @@ Changes between releases that can stop an existing app from compiling or
 change what it receives. Each section says what changed, how to fix your
 code and how to check the fix.
 
+## v0.19.0: variable UI fonts supply missing styles (#399)
+
+With a variable UI font such as Adwaita Sans, `style = {bold = true}` can
+now select weight 700 even when the family ships only regular and italic
+files. The same literal previously drew regular weight in that case.
+Bold text may be wider, changing line breaks, caret positions and stored
+screenshots. Existing style literals work without edits.
+
 ## v0.19.0: rectangle fills snap to device pixels (#329, #319)
 
 ### What changed

@@ -711,6 +711,7 @@ jobs:
         run: |
           SDL_VIDEODRIVER=dummy python3 examples/styled-text/tests/e2e_styled_text.py
           SDL_VIDEODRIVER=offscreen python3 examples/styled-text/tests/e2e_styled_text.py
+          SDL_VIDEODRIVER=dummy DAGDA_DAMAGE_CHECK=1 python3 examples/styled-text/tests/e2e_variable_styles.py
           SDL_VIDEODRIVER=dummy python3 examples/paragraph-indents/tests/e2e_paragraph_indents.py
           SDL_VIDEODRIVER=offscreen python3 examples/paragraph-indents/tests/e2e_paragraph_indents.py
 
