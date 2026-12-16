@@ -283,12 +283,14 @@ atlas_batch_begin :: proc(font: ^Font, renderer: ^sdl.Renderer) -> Atlas_Batch {
 	return b
 }
 
-atlas_batch_glyph_at :: proc(b: ^Atlas_Batch, g: ^Cached_Glyph, phys_x: i32, baseline, sx, sy: f32, tint: sdl.Color) {
+atlas_batch_glyph_at :: proc(b: ^Atlas_Batch, g: ^Cached_Glyph, phys_x: i32, baseline, sx, sy: f32, tint: sdl.Color, device_baseline := false) {
 	if tint.a == 0 || g.width <= 0 || g.height <= 0 || sy <= 0 { return }
 	aspect := sx/sy
+	// Optical baselines are already fitted to device pixels. Paragraphs
+	// and top-aligned text retain their logical baseline snap.
 	dst := sdl.Rect{
 		x = phys_x + i32(math.round(f32(g.bearing_x)*aspect)),
-		y = i32(math.round(math.floor(baseline)*sy)) - i32(g.bearing_y),
+		y = i32(math.round((device_baseline ? baseline : math.floor(baseline))*sy)) - i32(g.bearing_y),
 		w = i32(math.round(f32(g.width)*aspect)), h = i32(g.height),
 	}
 	visible := intersect_sdl_rect(dst, b.clip)

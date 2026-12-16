@@ -220,10 +220,10 @@ test_field_font_size_layout_hit_test_scroll_and_caret :: proc(t: ^testing.T) {
 	e6, _ := dagda.find(h.frame, 6)
 
 	// Layout: fixed horizontal padding (all start at x = 24 + 16 = 40), distinct px.
-	tx1, ty1, px1 := text_edit_layout(h.frame, e1.bounds, false, e1.info.id)
-	tx2, ty2, px2 := text_edit_layout(h.frame, e2.bounds, false, e2.info.id)
-	tx3, ty3, px3 := text_edit_layout(h.frame, e3.bounds, false, e3.info.id)
-	tx4, ty4, px4 := text_edit_layout(h.frame, e4.bounds, false, e4.info.id)
+	tx1, ty1, px1 := text_edit_layout(h.frame, e1.bounds, false, e1.info.id, &h.font)
+	tx2, ty2, px2 := text_edit_layout(h.frame, e2.bounds, false, e2.info.id, &h.font)
+	tx3, ty3, px3 := text_edit_layout(h.frame, e3.bounds, false, e3.info.id, &h.font)
+	tx4, ty4, px4 := text_edit_layout(h.frame, e4.bounds, false, e4.info.id, &h.font)
 	testing.expect_value(t, px1, f32(14))
 	testing.expect_value(t, px2, f32(24))
 	testing.expect_value(t, px3, f32(24))
@@ -232,9 +232,9 @@ test_field_font_size_layout_hit_test_scroll_and_caret :: proc(t: ^testing.T) {
 	testing.expect_value(t, tx2, f32(40))
 	testing.expect_value(t, tx3, f32(40))
 	testing.expect_value(t, tx4, f32(40))
-	testing.expect_value(t, ty1, e1.bounds.y + (e1.bounds.height - 14) * 0.5)
+	testing.expect_value(t, ty1, optical_text_y(&h.font, e1.bounds, 14))
 	testing.expect_value(t, ty2 - e2.bounds.y, ty3 - e3.bounds.y)
-	testing.expect_value(t, ty4, e4.bounds.y + (e4.bounds.height - 32) * 0.5)
+	testing.expect_value(t, ty4, optical_text_y(&h.font, e4.bounds, 32))
 
 	// Caret positions at end of identical text scale strictly: cx1 < cx2 == cx3 < cx4.
 	testing.expect(t, text_edit_focus_id(&h.text_edit, nil, &h.font, h.frame, h.app.text_edit, 1, h.app.editable_text_targets, h.app.multiline_text_targets))
@@ -389,6 +389,7 @@ test_field_font_size_pixels_1x_and_2x :: proc(t: ^testing.T) {
 			host_draw(&h)
 			_ = sdl.RenderPresent(h.renderer)
 			cx, cy, px := text_edit_caret_pos(&h.text_edit, &h.font, h.frame, el.bounds, el.text, false)
+			testing.expect_value(t, cy, optical_text_y(&h.font, el.bounds, px, scale_y = f32(scale)))
 			exp_x := int(math.round(cx * f32(scale)))
 			lo, hi, bx, cnt := fs_caret_column_span(surf, exp_x - 2 * scale, exp_x + 2 * scale + 1, int(el.bounds.y * f32(scale)), int((el.bounds.y + el.bounds.height) * f32(scale)), caret_col)
 			testing.expect(t, cnt > 0)
@@ -505,7 +506,7 @@ test_field_font_size_masked_bullets_caret_and_selection :: proc(t: ^testing.T) {
 		cx_vals[i] = cx
 
 		// Click after 3 bullets -> offset 3.
-		tx, ty, _ := text_edit_layout(h.frame, el.bounds, false, id)
+		tx, ty, _ := text_edit_layout(h.frame, el.bounds, false, id, &h.font)
 		three_bullets_w := font_measure_width(&h.font, "•••", exp_px[i])
 		_ = text_edit_click_id(&h.text_edit, nil, &h.font, h.frame, h.app.text_edit, id, tx + three_bullets_w, h.app.editable_text_targets, false, ty + exp_px[i] * 0.5)
 		testing.expect_value(t, h.text_edit.session.caret, 3)

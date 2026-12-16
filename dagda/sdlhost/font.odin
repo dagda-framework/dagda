@@ -204,6 +204,7 @@ when ODIN_OS == .Windows {
 
 @(default_calling_convention = "c")
 foreign freetype {
+	FT_Load_Sfnt_Table :: proc(face: FT_Face, tag: c.ulong, offset: c.long, buffer: [^]u8, length: ^c.ulong) -> FT_Error ---
 	FT_Face_GetCharVariantIndex :: proc(face: FT_Face, charcode, selector: c.ulong) -> FT_UInt ---
 	FT_Select_Size :: proc(face: FT_Face, strike: c.int) -> FT_Error ---
 	FT_Init_FreeType   :: proc(alibrary: ^FT_Library) -> FT_Error ---
@@ -303,6 +304,7 @@ Font :: struct {
 	advances: map[Glyph_Key]f32,
 	legacy_text: bool, // opt-out to v0.18.0 text rasterization (#396)
 	glyph_is_color: map[Glyph_Color_Key]bool, // cached resolved-face colour flag for unshaped drawing (#396)
+	cap_heights: map[Glyph_Key]f32,
 }
 
 DEFAULT_FONT_PATHS :: dagda.DEFAULT_FONT_PATHS
@@ -620,6 +622,8 @@ font_clear_metrics :: proc(font: ^Font) {
 	font.advances = nil
 	delete(font.glyph_is_color)
 	font.glyph_is_color = nil
+	delete(font.cap_heights)
+	font.cap_heights = nil
 }
 
 @(private = "package")
@@ -894,12 +898,13 @@ font_draw_text_baseline_face :: proc(
 	color: sdl.Color,
 	scale_x: f32 = 1.0,
 	scale_y: f32 = 1.0,
+	device_baseline := false,
 ) -> f32 {
 	if !font.loaded || len(text) == 0 {
 		return 0
 	}
 	if line := shape_line(font, text, px_height, style); line != nil {
-		return shaped_draw(font, renderer, line, x, baseline, color, scale_x, scale_y)
+		return shaped_draw(font, renderer, line, x, baseline, color, scale_x, scale_y, device_baseline = device_baseline)
 	}
 	batch := atlas_batch_begin(font, renderer)
 	raster_px := u32(max(math.round(px_height * scale_y), 1))
@@ -920,7 +925,7 @@ font_draw_text_baseline_face :: proc(
 		phys_x, phase := smooth_text_subpixel_position(pen_x, scale_x, scale_y, raster_px, font.legacy_text, !is_color)
 		tone := is_color ? Glyph_Tone.Raw : smooth_text_tone(color, font.legacy_text)
 		g := font_get_glyph_face(font, ch, px_height * scale_y, style, phase, tone)
-		atlas_batch_glyph_at(&batch, g, phys_x, baseline, scale_x, scale_y, color)
+		atlas_batch_glyph_at(&batch, g, phys_x, baseline, scale_x, scale_y, color, device_baseline)
 		pen_x += scale_y == 1 ? g.advance_x : font_logical_advance(font, ch, px_height, style)
 	}
 	atlas_batch_draw(&batch)
@@ -936,12 +941,13 @@ font_draw_text :: proc(
 	color: sdl.Color,
 	scale_x: f32 = 1.0,
 	scale_y: f32 = 1.0,
+	device_baseline := false,
 ) -> f32 {
 	if !font.loaded || len(text) == 0 {
 		return 0
 	}
 	baseline := y + font_ascender_face(font, px_height, {})
-	return font_draw_text_baseline_face(font, renderer, text, x, baseline, px_height, {}, color, scale_x, scale_y)
+	return font_draw_text_baseline_face(font, renderer, text, x, baseline, px_height, {}, color, scale_x, scale_y, device_baseline)
 }
 
 // The public *_styled procedures and font_draw_text_baseline keep their

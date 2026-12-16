@@ -404,7 +404,8 @@ label_sel_press :: proc(h: ^Host, id: dagda.Object_Id, x, y: f32, clicks: u8, sh
 	if !found {
 		return false
 	}
-	th, ok := text_hit_test_element(&h.font, h.frame, el, x, y)
+	_, scale_y := host_render_scale(h)
+	th, ok := text_hit_test_element(&h.font, h.frame, el, x, y, scale_y = scale_y)
 	if !ok {
 		th = {offset = 0, char_offset = 0, run_index = -1, line_index = -1}
 	}
@@ -469,7 +470,8 @@ label_sel_hit_for_drag :: proc(h: ^Host, x, y: f32) -> (target_id: dagda.Object_
 	p := dagda.Point{x = x, y = y}
 	if hit_id, got := dagda.hit_test(h.frame, p); got && dagda.text_selectable(h.frame, hit_id) && host_in_modal(h, hit_id) {
 		if el, found := dagda.find(h.frame, hit_id); found {
-			th, th_ok := text_hit_test_element(&h.font, h.frame, el, x, y)
+			_, scale_y := host_render_scale(h)
+			th, th_ok := text_hit_test_element(&h.font, h.frame, el, x, y, scale_y = scale_y)
 			if !th_ok {
 				th = {offset = 0, char_offset = 0, run_index = -1, line_index = -1}
 			}
@@ -522,7 +524,8 @@ label_sel_hit_for_drag :: proc(h: ^Host, x, y: f32) -> (target_id: dagda.Object_
 
 	if band_idx >= 0 {
 		el := h.frame.elements[band_idx]
-		th, th_ok := text_hit_test_element(&h.font, h.frame, el, x, y)
+		_, scale_y := host_render_scale(h)
+		th, th_ok := text_hit_test_element(&h.font, h.frame, el, x, y, scale_y = scale_y)
 		if !th_ok {
 			th = {offset = 0, char_offset = 0, run_index = -1, line_index = -1}
 		}
@@ -617,7 +620,8 @@ label_sel_step_horizontal :: proc(h: ^Host, el: dagda.Resolved_Element, dir: int
 	moved := false
 	if h.app.text_caret_movement != .Logical && h.font.loaded {
 		style := dagda.label_style_of(h.frame, el.info.id)
-		layout := label_build_styled_layout(&h.font, h.frame, el, style, LABEL_TEXT_COLOR)
+		_, scale_y := host_render_scale(h)
+		layout := label_build_styled_layout(&h.font, h.frame, el, style, LABEL_TEXT_COLOR, scale_y = scale_y)
 		defer styled_text_layout_destroy(&layout)
 		if vn, ok := styled_layout_visual_move(&layout, &h.font, cur, dir); ok {
 			next = vn
@@ -659,7 +663,8 @@ label_sel_step_vertical :: proc(h: ^Host, el: dagda.Resolved_Element, dir: int) 
 		return
 	}
 	style := dagda.label_style_of(h.frame, el.info.id)
-	layout := label_build_styled_layout(&h.font, h.frame, el, style, LABEL_TEXT_COLOR)
+	_, scale_y := host_render_scale(h)
+	layout := label_build_styled_layout(&h.font, h.frame, el, style, LABEL_TEXT_COLOR, scale_y = scale_y)
 	defer styled_text_layout_destroy(&layout)
 	if len(layout.lines) == 0 {
 		return
@@ -678,7 +683,7 @@ label_sel_step_vertical :: proc(h: ^Host, el: dagda.Resolved_Element, dir: int) 
 	}
 	if adj, has_adj := label_adjacent_selectable(h, el.info.id, dir); has_adj {
 		adj_style := dagda.label_style_of(h.frame, adj.info.id)
-		adj_layout := label_build_styled_layout(&h.font, h.frame, adj, adj_style, LABEL_TEXT_COLOR)
+		adj_layout := label_build_styled_layout(&h.font, h.frame, adj, adj_style, LABEL_TEXT_COLOR, scale_y = scale_y)
 		defer styled_text_layout_destroy(&adj_layout)
 		if len(adj_layout.lines) > 0 {
 			adj_li := dir < 0 ? len(adj_layout.lines) - 1 : 0
@@ -781,7 +786,8 @@ label_sel_handle_key_event :: proc(h: ^Host, ev: ^sdl.Event) -> (consumed: bool,
 			h.label_sel.has_pref_x = false
 			if h.font.loaded {
 				style := dagda.label_style_of(h.frame, el.info.id)
-				layout := label_build_styled_layout(&h.font, h.frame, el, style, LABEL_TEXT_COLOR)
+				_, scale_y := host_render_scale(h)
+				layout := label_build_styled_layout(&h.font, h.frame, el, style, LABEL_TEXT_COLOR, scale_y = scale_y)
 				defer styled_text_layout_destroy(&layout)
 				if len(layout.lines) > 0 {
 					_, _, _, _, li := styled_layout_caret(&layout, &h.font, h.label_sel.focus.offset)

@@ -1264,6 +1264,7 @@ shaped_draw :: proc(
 	scale_x: f32 = 1.0,
 	scale_y: f32 = 1.0,
 	ranges: []Color_Range = nil,
+	device_baseline := false,
 ) -> f32 {
 	s := font.shaper
 	if s == nil || line == nil {
@@ -1289,7 +1290,7 @@ shaped_draw :: proc(
 		phys_x, phase := smooth_text_subpixel_position(x + sg.x, scale_x, scale_y, raster_px, font.legacy_text, !is_color)
 		tone := is_color ? Glyph_Tone.Raw : smooth_text_tone(col, font.legacy_text)
 		g := shaped_glyph_get(font, s, sg.face, sg.id, raster_px, phase, tone)
-		atlas_batch_glyph_at(&batch, g, phys_x, baseline - sg.y, scale_x, scale_y, col)
+		atlas_batch_glyph_at(&batch, g, phys_x, baseline - sg.y, scale_x, scale_y, col, device_baseline)
 	}
 	atlas_batch_draw(&batch)
 	return line.width
@@ -1382,13 +1383,13 @@ Color_Range :: struct {
 text_draw_colored :: proc(
 	font: ^Font, r: ^sdl.Renderer, text: string, x, baseline, px: f32,
 	style: Run_Face, base: sdl.Color, ranges: []Color_Range,
-	scale_x: f32 = 1.0, scale_y: f32 = 1.0,
+	scale_x: f32 = 1.0, scale_y: f32 = 1.0, device_baseline := false,
 ) -> f32 {
 	if !font.loaded || len(text) == 0 {
 		return 0
 	}
 	if line := shape_line(font, text, px, style); line != nil {
-		return shaped_draw(font, r, line, x, baseline, base, scale_x, scale_y, ranges)
+		return shaped_draw(font, r, line, x, baseline, base, scale_x, scale_y, ranges, device_baseline)
 	}
 	// Unshaped fallback: draw segment by segment (ranges sorted, disjoint).
 	pen := x
@@ -1398,11 +1399,11 @@ text_draw_colored :: proc(
 		if s >= e {
 			continue
 		}
-		pen += font_draw_text_baseline_face(font, r, text[at:s], pen, baseline, px, style, base, scale_x, scale_y)
-		pen += font_draw_text_baseline_face(font, r, text[s:e], pen, baseline, px, style, rg.color, scale_x, scale_y)
+		pen += font_draw_text_baseline_face(font, r, text[at:s], pen, baseline, px, style, base, scale_x, scale_y, device_baseline)
+		pen += font_draw_text_baseline_face(font, r, text[s:e], pen, baseline, px, style, rg.color, scale_x, scale_y, device_baseline)
 		at = e
 	}
-	pen += font_draw_text_baseline_face(font, r, text[at:], pen, baseline, px, style, base, scale_x, scale_y)
+	pen += font_draw_text_baseline_face(font, r, text[at:], pen, baseline, px, style, base, scale_x, scale_y, device_baseline)
 	return pen - x
 }
 
