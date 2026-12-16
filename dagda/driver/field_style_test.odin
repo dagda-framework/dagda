@@ -44,4 +44,24 @@ test_inspect_field_style_and_masked :: proc(t: ^testing.T) {
 	testing.expect(t, strings.contains(r3, `"field_style":{"font_size":32}`))
 	testing.expect(t, strings.contains(r3, `"masked":true`))
 	testing.expect(t, !strings.contains(r3, "hunter2"))
+
+	// Corner radius and box mode serialize only explicit keys (#397).
+	styles_ext := [?]dagda.Field_Style{
+		{id = 1, corner_radius = 12},
+		{id = 2, font_size = 14, corner_radius = 8, box = .None},
+		{id = 3, box = .Box},
+	}
+	frame.field_styles = styles_ext[:]
+
+	r4, _ := dispatch(frame, nil, nil, `{"op":"inspect","role":"field.plain"}`)
+	defer delete(r4)
+	testing.expect(t, strings.contains(r4, `"field_style":{"corner_radius":12}`))
+
+	r5, _ := dispatch(frame, nil, nil, `{"op":"inspect","role":"field.small"}`)
+	defer delete(r5)
+	testing.expect(t, strings.contains(r5, `"field_style":{"font_size":14,"corner_radius":8,"box":"none"}`))
+
+	r6, _ := dispatch(frame, nil, nil, `{"op":"inspect","role":"field.secret"}`)
+	defer delete(r6)
+	testing.expect(t, strings.contains(r6, `"field_style":{"box":"box"}`))
 }

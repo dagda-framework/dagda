@@ -2,15 +2,35 @@ package dagda
 
 import "core:math"
 
-// Field_Style is an optional per-element text style for an editable field
-// (#355), bound by stable element ID through a borrowed table
-// (sdlhost App.field_styles, resolved into Frame.field_styles on each rebuild).
+// Field_Box chooses whether an editable field paints its box (background fill,
+// resting border, and focus border) (#397).
+Field_Box :: enum u8 {
+	Box,  // the host's field fill, resting border, and focus border (default)
+	None, // no fill, no resting border, and no focus border (caret, selection, and preedit still show focus)
+}
+
+// Field_Style is an optional per-element style for an editable field (#355,
+// #397), bound by stable element ID through a borrowed table (sdlhost
+// App.field_styles, resolved into Frame.field_styles on each rebuild).
 //
-// Each style field is a Maybe; nil keeps the host default. For font_size, nil
-// (or any non-positive or non-finite value) keeps the legacy 24-point size
-// scaled by the clamped text scale. A positive finite font_size is in logical
-// points (canvas units on a canvas frame, scaled by the fitted canvas scale,
-// or window points on a flow frame), matching Label_Style.font_size.
+// Each style field is a Maybe; nil keeps the host default:
+//   font_size      nil (or <= 0 / non-finite) keeps the legacy 24-point size
+//                  scaled by the clamped text scale; a positive finite value
+//                  is in logical points (canvas units on a canvas frame,
+//                  scaled by the fitted canvas scale, or window points on a
+//                  flow frame), matching Label_Style.font_size.
+//   corner_radius  nil (or < 0 / non-finite) keeps sharp 90-degree corners;
+//                  a finite value >= 0 is in logical points (canvas units on a
+//                  canvas frame, matching Button_Style.corner_radius and
+//                  Graphic.corner_radius). Zero paints sharp corners
+//                  identically to nil. Positive radii round the background
+//                  fill, resting border, focus border, and selection, and clip
+//                  the caret and text to the rounded inner box.
+//   box            nil or .Box paints the field fill, resting border, and
+//                  focus border; .None paints none of those (including no
+//                  default focus rectangle) so apps can place an editable
+//                  field inside their own rounded container while the caret,
+//                  selection highlight, and IME preedit still indicate focus.
 //
 // Field padding does not scale with font_size: horizontal padding stays at 16
 // logical points and multiline vertical padding at 12 logical points (clamped
@@ -22,8 +42,10 @@ import "core:math"
 // sdlhost.run returns and refresh entries only from the host-thread builder.
 // Object_Id 0 is valid; the first valid entry wins for duplicate IDs.
 Field_Style :: struct {
-	id:        Object_Id,
-	font_size: Maybe(f32),
+	id:            Object_Id,
+	font_size:     Maybe(f32),
+	corner_radius: Maybe(f32),
+	box:           Maybe(Field_Box),
 }
 
 // field_style_font_size returns the explicit font size when it is a positive
@@ -36,17 +58,33 @@ field_style_font_size :: proc "contextless" (s: Field_Style) -> (size: f32, ok: 
 	return v, true
 }
 
+// field_style_corner_radius returns the explicit corner radius when it is a
+// finite number of at least zero.
+field_style_corner_radius :: proc "contextless" (s: Field_Style) -> (radius: f32, ok: bool) {
+	v, has := s.corner_radius.?
+	if !has || !(v >= 0) || math.is_inf(v) {
+		return 0, false
+	}
+	return v, true
+}
+
 // field_style_is_set reports whether any optional field of s has a valid value.
 field_style_is_set :: proc "contextless" (s: Field_Style) -> bool {
 	_, has_size := field_style_font_size(s)
-	return has_size
+	_, has_radius := field_style_corner_radius(s)
+	_, has_box := s.box.?
+	return has_size || has_radius || has_box
 }
 
-// field_style_sanitize drops an invalid font_size, leaving it omitted.
+// field_style_sanitize drops an invalid font_size or corner_radius, leaving it
+// omitted.
 field_style_sanitize :: proc "contextless" (s: Field_Style) -> Field_Style {
 	out := s
 	if _, ok := field_style_font_size(s); !ok {
 		out.font_size = nil
+	}
+	if _, ok := field_style_corner_radius(s); !ok {
+		out.corner_radius = nil
 	}
 	return out
 }
@@ -90,4 +128,32 @@ field_font_size_of :: proc "contextless" (frame: Frame, id: Object_Id) -> (size:
 		}
 	}
 	return 0, false
+}
+
+// field_corner_radius_of returns the resolved explicit corner radius for id in
+// frame. Fast-paths to false when frame has no field styles.
+field_corner_radius_of :: proc "contextless" (frame: Frame, id: Object_Id) -> (radius: f32, ok: bool) {
+	if len(frame.field_styles) == 0 {
+		return 0, false
+	}
+	for e in frame.field_styles {
+		if e.id == id {
+			return field_style_corner_radius(e)
+		}
+	}
+	return 0, false
+}
+
+// field_box_of returns the resolved box mode for id in frame, defaulting to
+// .Box when omitted. Fast-paths to .Box when frame has no field styles.
+field_box_of :: proc "contextless" (frame: Frame, id: Object_Id) -> Field_Box {
+	if len(frame.field_styles) == 0 {
+		return .Box
+	}
+	for e in frame.field_styles {
+		if e.id == id {
+			return e.box.? or_else .Box
+		}
+	}
+	return .Box
 }

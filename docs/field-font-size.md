@@ -1,6 +1,6 @@
-# Font size for plain editable fields
+# Styles for editable fields
 
-Plain editable fields (single-line, multiline, and masked password fields) can set their font size per field through `App.field_styles` without opting into rich text (`App.styled_texts`).
+Editable text fields (single-line, multiline, masked password, and styled-text fields) can configure per-field font size, corner radius, and box mode through `App.field_styles` (`dagda.Field_Style`, #355, #397).
 
 ## Declaring a field font size
 
@@ -50,8 +50,34 @@ All editable-field geometry reads `text_edit_layout`, `text_edit_multiline_layou
 - **Caret-anchored popovers (#346)**: `popover_anchor_rect` uses `text_edit_caret_band`, so a popover anchored to a 14 pt field opens immediately below the 20 pt caret band.
 - **Accessibility caret rectangles**: macOS `accessibilityFrameForRange:` (`el_frame_for_range`) uses `text_edit_caret_pos` and reports the field's caret X, Y, and `px` height for both plain and masked fields.
 - **`dagda verify` and `measure_canvas_element`**: `host_text_audit` (`audit.json` `text_fit.px` and measured text rect) and `measure_canvas_element` measure editable fields at their configured `font_size`.
-- **Driver `inspect` and `tree`**: editable fields with a resolved `Field_Style` include `"field_style":{"font_size":...}`; unstyled fields omit the key.
+- **Driver `inspect` and `tree`**: editable fields with a resolved `Field_Style` include `"field_style":{...}` containing only explicit fields (`"font_size"`, `"corner_radius"`, `"box"`); unstyled fields omit the key.
 
-## Example
+## Corner radius and borderless box mode (#397)
 
-See [examples/field-font-size/main.odin](../examples/field-font-size/main.odin) and [examples/field-font-size/tests/e2e_field_font_size.py](../examples/field-font-size/tests/e2e_field_font_size.py).
+`dagda.Field_Style` accepts two additional optional fields:
+
+```odin
+field_styles: [3]dagda.Field_Style
+
+// Rounded chat input matching adjacent rounded buttons:
+s.field_styles[0] = {id = COMPOSER_ID, font_size = 14, corner_radius = 12}
+
+// Borderless field embedded inside a custom rounded card:
+s.field_styles[1] = {id = CARD_FIELD_ID, font_size = 14, box = .None}
+
+// Full pill input (radius clamped to half the minor dimension):
+s.field_styles[2] = {id = PILL_ID, font_size = 14, corner_radius = 18}
+```
+
+Rules:
+
+- **`corner_radius: Maybe(f32)`**: Logical points (canvas units on a canvas frame, scaled by `frame_canvas_scale`, or window points on a flow frame), matching `Button_Style.corner_radius` and `Graphic.corner_radius`. `nil`, `0`, negative, or non-finite values keep sharp 90° corners byte-identically to the legacy path. Positive radii paint anti-aliased rounded background fills (including gradients), 1-pt resting borders, and 2-pt focus borders through the same contour renderer used by buttons and graphics (`draw_contour`). Selection highlights, IME preedit decorations, carets, and scrolled/multiline text clip cleanly to the concentric rounded inner box so nothing leaks outside the rounded border.
+- **`box: Maybe(dagda.Field_Box)`**: `nil` or `.Box` paints the field's background fill, resting border, and focus border. `.None` suppresses the background fill (and any gradient), resting border, and focus border — including the default sharp focus rectangle — so an app can place an editable field inside its own rounded container.
+- **Focus visibility in `box = .None` mode**: When a borderless field has focus, the host still paints the caret, active selection highlight, and IME preedit background/underline (and continues reporting focus through the driver and accessibility). An app may also highlight its outer container card on focus if desired.
+- **Combining `box = .None` and `corner_radius`**: Setting both suppresses the box fill and borders while still clipping interior selection, caret, and text to the rounded bounds.
+- **Dirty-region partial repaints**: Changing `corner_radius` or `box` between frames invalidates only the field's overlapping tiles in `damage.odin`.
+
+## Examples
+
+- Font sizes: [examples/field-font-size/main.odin](../examples/field-font-size/main.odin) and [examples/field-font-size/tests/e2e_field_font_size.py](../examples/field-font-size/tests/e2e_field_font_size.py).
+- Corner radius and borderless card composer: [examples/field-styles/main.odin](../examples/field-styles/main.odin) and [examples/field-styles/tests/e2e_field_styles.py](../examples/field-styles/tests/e2e_field_styles.py).

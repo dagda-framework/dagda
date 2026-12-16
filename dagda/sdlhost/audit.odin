@@ -335,6 +335,9 @@ host_text_colors :: proc(h: ^Host, el: dagda.Resolved_Element) -> (text, backdro
 			}
 		}
 		palette := editing_field_palette(host_editing_colors(h), LABEL_TEXT_COLOR, base_bg, field)
+		if dagda.field_box_of(h.frame, el.info.id) == .None {
+			return palette.text, page
+		}
 		return palette.text, composite_over(palette.background, page)
 	}
 	style := dagda.label_style_of(h.frame, el.info.id)
