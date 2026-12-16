@@ -15,6 +15,11 @@ languages :: [?]Language{
 	{13, "language.ja", "ja", "日本語", #load("locales/ja.json", string)},
 }
 
+when ODIN_OS == .Darwin {
+	clock_fonts := [?]sdlhost.Font_Family{{name = "Clock", regular = "/System/Library/Fonts/HelveticaNeue.ttc"}}
+	clock_labels := [?]sdlhost.Text_Family_Entry{{id = 6, family = "Clock"}}
+}
+
 Library :: struct {
 	bundle: i18n.Bundle,
 	locale: string,
@@ -86,7 +91,14 @@ main :: proc() {
 	app.locale = i18n.choose(&app.bundle, sdlhost.preferred_languages())
 	opts, ok := sdlhost.parse_cli_args(os.args[1:])
 	if !ok { os.exit(2) }
-	code := sdlhost.run({title = "Dagda", width = 580, height = 570, user_data = &app,
-	                     canvas = canvas, handle = handle, on_locale = set_locale}, opts)
+	// The English short time contains a narrow no-break space (U+202F).
+	// Some default sans faces lack it, including the macOS headless font.
+	app_options := sdlhost.App{title = "Dagda", width = 580, height = 570, user_data = &app,
+	                     canvas = canvas, handle = handle, on_locale = set_locale}
+	when ODIN_OS == .Darwin {
+		app_options.font_families = clock_fonts[:]
+		app_options.text_families = clock_labels[:]
+	}
+	code := sdlhost.run(app_options, opts)
 	if code != 0 { os.exit(code) }
 }

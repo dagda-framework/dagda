@@ -1008,6 +1008,8 @@ jobs:
           SDL_VIDEODRIVER: dummy
           DAGDA_DAMAGE_CHECK: "1"
         run: |
+          ./scripts/odin.sh check examples/localised-app -collection:dagda=. -target:windows_amd64
+          ./scripts/odin.sh check examples/localised-app -collection:dagda=. -target:darwin_arm64
           ./scripts/odin.sh test dagda/i18n -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
           python3 examples/localised-app/tests/e2e_localisation.py
 

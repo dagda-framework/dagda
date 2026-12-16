@@ -61,6 +61,14 @@ def main():
             run(out / "app", "--snap", png, "--tree", tree, env=dict(os.environ, DAGDA_LOCALE=lang))
             assert png.read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
             check_view(json.loads(tree.read_bytes())["elements"], lang, 1)
+        if sys.platform.startswith("linux"):
+            env = dict(os.environ, LANG="ja_JP.UTF-8", LC_MESSAGES="ar", LC_ALL="de_AT.UTF-8")
+            env.pop("DAGDA_LOCALE", None)
+            for variable, lang in (("LC_ALL", "de"), ("LC_MESSAGES", "ar"), ("LANG", "ja")):
+                tree = tmp / "system.json"
+                run(out / "app", "--tree", tree, env=env)
+                check_view(json.loads(tree.read_bytes())["elements"], lang, 1)
+                env.pop(variable)
         sock = tmp / "app.sock"
         proc = subprocess.Popen([out / "app", "--socket", sock], env=dict(os.environ, DAGDA_LOCALE="en"))
 

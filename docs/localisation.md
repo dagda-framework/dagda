@@ -64,7 +64,7 @@ take valid local Gregorian components and use the CLDR short patterns.
 `format_relative(tag, -3, .Minute)` formats a signed offset in seconds,
 minutes, hours, days, weeks, months or years. Zero uses the future pattern.
 
-The shipped regional catalogues inherit formatting from the base language.
+Regional catalogues inherit formatting from the base language.
 Base Arabic uses CLDR 47's default Latin numbering system. Formatting results
 use `context.temp_allocator` or borrow their input. For canvas and view text,
 point that allocator at an app-owned frame arena and reset it at the next
