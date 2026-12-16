@@ -570,12 +570,6 @@ load_key_state_unlocked :: proc(
 		return out, .None, ""
 	}
 
-	// Re-rooting below drops the old links. Keep the strongest restriction
-	// they supplied, including a cancellation with no staged key.
-	if sim.staged_stamp.has_stamp && is_strictly_newer_stamp(sim.staged_stamp, floor) {
-		floor = sim.staged_stamp
-	}
-
 	// Case 5: compiled_key is unrelated to the verified on-disk chain (neither
 	// in the chain, nor the staged next_key, nor in retired_keys).
 	//
@@ -583,7 +577,23 @@ load_key_state_unlocked :: proc(
 	// isolation. Only a signed rotation can make this state dirty.
 	if !allow_key_recovery {
 		iso := make_initial_state(compiled_key, allocator)
-		iso.staging_floor = floor
+		// Only issued times order directives across feeds. With only an
+		// expiry, require an issued directive so an undated replay cannot
+		// restore a cancelled key. The minimum timestamp encodes that
+		// restriction in format 2, including for existing readers.
+		displaced := [?]Staging_Stamp{floor, sim.staged_stamp}
+		for stamp in displaced {
+			if !stamp.has_stamp {
+				continue
+			}
+			issued := stamp.issued
+			if !stamp.has_issued {
+				issued = time.Time{_nsec = min(i64)}
+			}
+			if !iso.staging_floor.has_stamp || issued._nsec > iso.staging_floor.issued._nsec {
+				iso.staging_floor = {has_stamp = true, has_issued = true, issued = issued}
+			}
+		}
 		append(&iso.retired_keys, ..all_retired[:])
 		return iso, .None, ""
 	}

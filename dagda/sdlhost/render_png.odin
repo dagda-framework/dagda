@@ -49,6 +49,7 @@ Render_Png_Tables :: struct {
 	rotations:           []dagda.Element_Rotation,
 	scroll_containers:   []dagda.Scroll_Container,
 	wrap_text_targets:   []dagda.Object_Id,
+	disable_smooth_text: bool,
 }
 
 // RENDER_PNG_MAX_PIXELS bounds one output dimension before any
@@ -102,6 +103,7 @@ render_png :: proc(
 	prev_callback_host := callback_host
 	callback_host = &h
 	defer callback_host = prev_callback_host
+	disable_smooth := tables.disable_smooth_text || (prev_callback_host != nil && prev_callback_host.app.disable_smooth_text)
 	h.viewport = size
 	h.app = App{
 		title = "dagda-render", width = i32(size.width), height = i32(size.height),
@@ -124,11 +126,15 @@ render_png :: proc(
 		scroll_containers = tables.scroll_containers,
 		wrap_text_targets = tables.wrap_text_targets,
 		disable_dirty_regions = true,
+		disable_smooth_text = disable_smooth,
 	}
 	deterministic := appearance_is_headless_driver(string(sdl.GetCurrentVideoDriver()))
 	if !font_init_ex(&h.font, appearance_use_system_fonts(deterministic)) {
 		sdl.DestroySurface(surface)
 		return nil, false
+	}
+	if h.app.disable_smooth_text {
+		h.font.legacy_text = true
 	}
 	defer font_destroy(&h.font)
 

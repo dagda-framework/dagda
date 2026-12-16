@@ -59,9 +59,23 @@ font_load_sized_glyph :: proc(face: FT_Face, id, px: u32, flags: i32) -> (f32, b
 }
 
 font_raster_glyph :: proc(face: FT_Face, id, px: u32) -> (Cached_Glyph, bool) {
-	scale, loaded := font_load_sized_glyph(face, id, px, FT_LOAD_RENDER)
+	return font_raster_glyph_ex(face, id, px, false, 0, .Raw)
+}
+
+font_raster_glyph_ex :: proc(face: FT_Face, id, px: u32, legacy: bool, phase: u8, tone: Glyph_Tone) -> (Cached_Glyph, bool) {
+	is_color := font_is_color(face)
+	hint_flag := (legacy || is_color) ? i32(0) : FT_LOAD_TARGET_LIGHT
+	use_subpixel := !legacy && !is_color && phase > 0 && phase < TEXT_SUBPIXEL_PHASES
+	load_flags := use_subpixel ? hint_flag : (FT_LOAD_RENDER | hint_flag)
+	scale, loaded := font_load_sized_glyph(face, id, px, load_flags)
 	if !loaded { return {}, false }
 	slot := face.glyph
+	if use_subpixel {
+		if slot.format == FT_GLYPH_FORMAT_OUTLINE {
+			FT_Outline_Translate(&slot.outline, FT_Pos(phase) * TEXT_SUBPIXEL_STEP, 0)
+		}
+		if FT_Render_Glyph(slot, FT_RENDER_MODE_NORMAL) != 0 { return {}, false }
+	}
 	bmp := slot.bitmap
 	g := Cached_Glyph{
 		advance_x = f32(slot.advance.x) * scale / 64,
@@ -70,7 +84,10 @@ font_raster_glyph :: proc(face: FT_Face, id, px: u32) -> (Cached_Glyph, bool) {
 	}
 	if bmp.pixel_mode != FT_PIXEL_MODE_BGRA {
 		g.alpha, _ = copy_ft_bitmap_alpha(bmp)
-		if len(g.alpha) > 0 { g.width, g.height = int(bmp.width), int(bmp.rows) }
+		if len(g.alpha) > 0 {
+			if !legacy { smooth_text_apply_tone(g.alpha, tone) }
+			g.width, g.height = int(bmp.width), int(bmp.rows)
+		}
 		return g, true
 	}
 	w, h := int(bmp.width), int(bmp.rows)

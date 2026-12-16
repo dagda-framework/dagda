@@ -1014,6 +1014,13 @@ App :: struct {
 	// hover). Return true to request one frame rebuild. Leaving nil incurs zero
 	// per-frame work and no extra rebuilds (#400).
 	on_hover_change: Hover_Change_Handler,
+	// Optional opt-out for smooth 1x text rendering (#396,
+	// docs/glyph-atlas.md). false (the default) uses light vertical-only
+	// hinting (FT_LOAD_TARGET_LIGHT), 4-phase horizontal subpixel positioning
+	// at 1x, physical-pixel glyph rounding, and gamma-correct grayscale
+	// coverage. Set true (or set DAGDA_LEGACY_TEXT=1 in the environment) to
+	// restore v0.18.0 full-hinted, logical-x-floored sRGB text rendering.
+	disable_smooth_text: bool,
 	// Optional host-thread hook invoked when copying a read-only label selection
 	// (Primary+C or context menu Copy), allowing an app or view (such as the
 	// Markdown view, #408) to place formatted text (e.g. Markdown source) on the
@@ -1367,6 +1374,9 @@ host_rebuild_frame :: proc(h: ^Host) -> bool {
 		w, height: c.int
 		sdl.GetWindowSize(h.window, &w, &height)
 		h.viewport = {width = f32(w), height = f32(height)}
+	}
+	if h.app.text_edit.enabled {
+		_, h.text_edit.render_scale_y = host_render_scale(h)
 	}
 	// Keymaps (#178): App.keymap on the first rebuild, then the user file
 	// whenever it changed (polled, so labels below are current).
@@ -4889,6 +4899,7 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 	if !font_init_ex(&h.font, appearance_use_system_fonts(deterministic), h.app.follow_desktop_font) {
 		return 1
 	}
+	if h.app.disable_smooth_text { h.font.legacy_text = true }
 	defer font_destroy(&h.font)
 	if tracing {
 		tracer_watch(&tracer)

@@ -305,13 +305,13 @@ ttf_make_gsub_or_gpos :: proc(script_tag, feat_tag: [4]u8, lookups: []OT_Lookup_
 	return out[:]
 }
 
-@(private = "file")
+@(private = "package")
 Adv_Override :: struct {
 	gid: u16,
 	adv: u16,
 }
 
-@(private = "file")
+@(private = "package")
 ttf_build_emoji_font :: proc(gsub: []u8, gdef: []u8 = nil, gpos: []u8 = nil, upem: u16 = 1000, adv_overrides: []Adv_Override = nil) -> []u8 {
 	NUM_GLYPHS :: 22
 
@@ -467,7 +467,7 @@ ttf_build_emoji_font :: proc(gsub: []u8, gdef: []u8 = nil, gpos: []u8 = nil, upe
 	return out[:]
 }
 
-@(private = "file")
+@(private = "package")
 with_synthetic_emoji_font :: proc(t: ^testing.T, name: string, bytes: []u8, check: proc(t: ^testing.T, font: ^Font)) {
 	dir, derr := os.make_directory_temp("", "dagda-emoji-gsub-*", context.allocator)
 	if !testing.expect(t, derr == nil) { return }

@@ -221,6 +221,7 @@ chrome_notes_for_closed_menus :: proc(h: ^Host, out: ^[dynamic]Chrome_Text_Note)
 	}
 	ch := host_chrome(h)
 	m := menu_metrics(h)
+	_, scale_y := host_render_scale(h)
 	vp_w := h.viewport.width > 0 ? h.viewport.width : 960
 	vp_h := h.viewport.height > 0 ? h.viewport.height : 540
 	for menu, mi in h.app.menus[:menu_bar_count(h)] {
@@ -245,7 +246,7 @@ chrome_notes_for_closed_menus :: proc(h: ^Host, out: ^[dynamic]Chrome_Text_Note)
 			ir := dagda.Rect{popup.x + 2, popup.y + m.popup_pad_y + f32(i) * m.item_h, max(popup.width - 4, 0), m.item_h}
 			disp := menu_display_text_temp(item.text)
 			tx := ir.x + m.item_pad_x - 2 + gutter
-			ty := ir.y + (ir.height - m.font_px) * 0.5
+			ty := optical_text_y(&h.font, ir, m.font_px, m.face, scale_y)
 			right := popup.x + popup.width - m.item_pad_x
 			if menu_item_is_submenu(h, item.info.id) {
 				right -= m.arrow_col

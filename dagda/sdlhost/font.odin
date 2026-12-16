@@ -27,7 +27,9 @@ FT_UShort :: u16
 FT_Library :: distinct rawptr
 FT_Face :: ^FT_FaceRec
 
-FT_LOAD_RENDER :: 4
+FT_LOAD_NO_HINTING :: i32(1 << 1)
+FT_LOAD_RENDER     :: 4
+FT_LOAD_NO_BITMAP  :: i32(1 << 3)
 
 FT_PIXEL_MODE_NONE  :: u8(0)
 FT_PIXEL_MODE_MONO  :: u8(1)
@@ -202,6 +204,7 @@ when ODIN_OS == .Windows {
 
 @(default_calling_convention = "c")
 foreign freetype {
+	FT_Load_Sfnt_Table :: proc(face: FT_Face, tag: c.ulong, offset: c.long, buffer: [^]u8, length: ^c.ulong) -> FT_Error ---
 	FT_Face_GetCharVariantIndex :: proc(face: FT_Face, charcode, selector: c.ulong) -> FT_UInt ---
 	FT_Select_Size :: proc(face: FT_Face, strike: c.int) -> FT_Error ---
 	FT_Init_FreeType   :: proc(alibrary: ^FT_Library) -> FT_Error ---
@@ -211,6 +214,9 @@ foreign freetype {
 	FT_Set_Pixel_Sizes :: proc(face: FT_Face, pixel_width: u32, pixel_height: u32) -> FT_Error ---
 	FT_Get_Char_Index      :: proc(face: FT_Face, charcode: c.ulong) -> u32 ---
 	FT_Load_Glyph          :: proc(face: FT_Face, glyph_index: u32, load_flags: i32) -> FT_Error ---
+	FT_Outline_Get_CBox    :: proc(outline: ^FT_Outline, acbox: ^FT_BBox) ---
+	FT_Outline_Translate   :: proc(outline: ^FT_Outline, xOffset: FT_Pos, yOffset: FT_Pos) ---
+	FT_Render_Glyph        :: proc(slot: ^FT_GlyphSlotRec, render_mode: c.int) -> FT_Error ---
 	FT_Get_Postscript_Name :: proc(face: FT_Face) -> cstring ---
 }
 
@@ -233,6 +239,14 @@ Glyph_Key :: struct {
 	px_height: u32,
 	style:     Font_Style_Face,
 	family:    u8, // 0: the UI font; see Run_Face (#219)
+	phase:     u8, // 0..3 horizontal subpixel phase (#396)
+	tone:      Glyph_Tone,
+}
+
+Glyph_Color_Key :: struct {
+	codepoint: rune,
+	style:     Font_Style_Face,
+	family:    u8,
 }
 
 Cached_Glyph :: struct {
@@ -245,7 +259,8 @@ Cached_Glyph :: struct {
 	texture:      ^sdl.Texture, // legacy field; atlas pages own the textures
 	tex_renderer: ^sdl.Renderer,
 	rgba:         []u8, // straight RGBA for intrinsic-colour glyphs
-	atlas: Atlas_Slot,
+	atlas:        Atlas_Slot,
+	last_frame:   u64, // frame index when this glyph was last used (#396)
 }
 
 Fallback_Face :: struct {
@@ -287,6 +302,9 @@ Font :: struct {
 	ink_extent_em: dagda.Point,
 	primary_ink_em: dagda.Point,
 	advances: map[Glyph_Key]f32,
+	legacy_text: bool, // opt-out to v0.18.0 text rasterization (#396)
+	glyph_is_color: map[Glyph_Color_Key]bool, // cached resolved-face colour flag for unshaped drawing (#396)
+	cap_heights: map[Glyph_Key]f32,
 }
 
 DEFAULT_FONT_PATHS :: dagda.DEFAULT_FONT_PATHS
@@ -343,6 +361,7 @@ font_init_ex :: proc(font: ^Font, use_system_fonts: bool, follow_desktop := fals
 	}
 	font.system_families = use_system_fonts
 	font.follow_desktop = follow_desktop
+	font.legacy_text = smooth_text_env_legacy()
 	defer if has_sys_fonts {
 		platform_font_list_destroy(&sys_fonts)
 	}
@@ -411,6 +430,7 @@ font_init_with_paths :: proc(font: ^Font, primary_path: string, fallback_paths: 
 	if FT_Init_FreeType(&font.lib) != 0 {
 		return false
 	}
+	font.legacy_text = smooth_text_env_legacy()
 	if !font_load_face(font, primary_path) {
 		FT_Done_FreeType(font.lib)
 		font.lib = nil
@@ -600,6 +620,10 @@ font_clear_metrics :: proc(font: ^Font) {
 	font.glyphs = nil
 	delete(font.advances)
 	font.advances = nil
+	delete(font.glyph_is_color)
+	font.glyph_is_color = nil
+	delete(font.cap_heights)
+	font.cap_heights = nil
 }
 
 @(private = "package")
@@ -762,17 +786,28 @@ font_resolve_glyph :: proc(font: ^Font, ch: rune, px: u32) -> (face: FT_Face, gl
 }
 
 @(private = "package")
-font_get_glyph_face :: proc(font: ^Font, ch: rune, px_height: f32, style: Run_Face) -> ^Cached_Glyph {
+font_get_glyph_face :: proc(font: ^Font, ch: rune, px_height: f32, style: Run_Face, phase: u8 = 0, tone: Glyph_Tone = .Raw) -> ^Cached_Glyph {
 	px := u32(max(math.round(px_height), 1))
-	key := Glyph_Key{codepoint = ch, px_height = px, style = style.style, family = style.family}
+	key := Glyph_Key{codepoint = ch, px_height = px, style = style.style, family = style.family, phase = phase, tone = tone}
 	if g, ok := &font.glyphs[key]; ok {
+		g.last_frame = font.atlas.frame
 		return g
 	}
 	// The next draw or a face change can run in a different allocator scope.
 	context.allocator = font.allocator
 	face, glyph_idx := font_resolve_glyph_face(font, ch, px, style)
-	g, ok := font_raster_glyph(face, glyph_idx, px)
+	if font_is_color(face) {
+		key.phase = 0
+		key.tone = .Raw
+		if g, ok := &font.glyphs[key]; ok {
+			g.last_frame = font.atlas.frame
+			return g
+		}
+	}
+	font.atlas.trace_rasters += 1
+	g, ok := font_raster_glyph_ex(face, glyph_idx, px, font.legacy_text, key.phase, key.tone)
 	if !ok { g.advance_x = f32(px) * 0.5 }
+	g.last_frame = font.atlas.frame
 	font.glyphs[key] = g
 	return &font.glyphs[key]
 }
@@ -790,7 +825,7 @@ font_logical_advance :: proc(font: ^Font, ch: rune, height: f32, style: Run_Face
 	if advance, ok := font.advances[key]; ok { return advance }
 	context.allocator = font.allocator
 	face, id := font_resolve_glyph_face(font, ch, px, style)
-	scale, ok := font_load_sized_glyph(face, id, px, 0)
+	scale, ok := font_load_sized_glyph(face, id, px, font_hint_load_flags(font))
 	advance := f32(px)*0.5
 	if ok { advance = f32(face.glyph.advance.x)*scale/64 }
 	font.advances[key] = advance
@@ -863,18 +898,34 @@ font_draw_text_baseline_face :: proc(
 	color: sdl.Color,
 	scale_x: f32 = 1.0,
 	scale_y: f32 = 1.0,
+	device_baseline := false,
 ) -> f32 {
 	if !font.loaded || len(text) == 0 {
 		return 0
 	}
 	if line := shape_line(font, text, px_height, style); line != nil {
-		return shaped_draw(font, renderer, line, x, baseline, color, scale_x, scale_y)
+		return shaped_draw(font, renderer, line, x, baseline, color, scale_x, scale_y, device_baseline = device_baseline)
 	}
 	batch := atlas_batch_begin(font, renderer)
+	raster_px := u32(max(math.round(px_height * scale_y), 1))
 	pen_x := x
 	for ch in text {
-		g := font_get_glyph_face(font, ch, px_height * scale_y, style)
-		atlas_batch_glyph(&batch, g, pen_x, baseline, scale_x, scale_y, color)
+		is_color := false
+		if !font.legacy_text {
+			ckey := Glyph_Color_Key{codepoint = ch, style = style.style, family = style.family}
+			if cached, ok := font.glyph_is_color[ckey]; ok {
+				is_color = cached
+			} else {
+				face, _ := font_resolve_glyph_face(font, ch, raster_px, style)
+				is_color = font_is_color(face)
+				context.allocator = font.allocator
+				font.glyph_is_color[ckey] = is_color
+			}
+		}
+		phys_x, phase := smooth_text_subpixel_position(pen_x, scale_x, scale_y, raster_px, font.legacy_text, !is_color)
+		tone := is_color ? Glyph_Tone.Raw : smooth_text_tone(color, font.legacy_text)
+		g := font_get_glyph_face(font, ch, px_height * scale_y, style, phase, tone)
+		atlas_batch_glyph_at(&batch, g, phys_x, baseline, scale_x, scale_y, color, device_baseline)
 		pen_x += scale_y == 1 ? g.advance_x : font_logical_advance(font, ch, px_height, style)
 	}
 	atlas_batch_draw(&batch)
@@ -890,12 +941,13 @@ font_draw_text :: proc(
 	color: sdl.Color,
 	scale_x: f32 = 1.0,
 	scale_y: f32 = 1.0,
+	device_baseline := false,
 ) -> f32 {
 	if !font.loaded || len(text) == 0 {
 		return 0
 	}
 	baseline := y + font_ascender_face(font, px_height, {})
-	return font_draw_text_baseline_face(font, renderer, text, x, baseline, px_height, {}, color, scale_x, scale_y)
+	return font_draw_text_baseline_face(font, renderer, text, x, baseline, px_height, {}, color, scale_x, scale_y, device_baseline)
 }
 
 // The public *_styled procedures and font_draw_text_baseline keep their
