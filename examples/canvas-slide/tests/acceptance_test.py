@@ -261,7 +261,10 @@ def inspect_headline_visual_state(png_path: Path, bounds: dict) -> tuple[int, in
             px = (rgb[row_off + x * 3], rgb[row_off + x * 3 + 1], rgb[row_off + x * 3 + 2])
             offset = (y * w + x) * 3
             run = rgb[offset:offset + 9] if x + 2 < x1 else b""
-            if run == preedit_run:
+            # A painted fill is a solid block; a 1 px glyph edge row can match the
+            # grey exactly, so also require the two rows below to match.
+            if run == preedit_run and y + 2 < y1 and all(
+                    rgb[offset + d * w * 3:offset + d * w * 3 + 9] == preedit_run for d in (1, 2)):
                 preedit_bg_hits += 1
             elif run == selection_run:
                 sel_bg_hits += 1
