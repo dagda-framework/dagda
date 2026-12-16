@@ -694,11 +694,13 @@ write_key_state_unlocked :: proc(path: string, ks: Key_State) -> (ok: bool, err:
 	when ODIN_OS == .Windows {
 		// Odin maps ERROR_SHARING_VIOLATION and ERROR_ACCESS_DENIED to
 		// Permission_Denied. An external reader may briefly block replacement.
-		for retry in 1 ..= 4 {
+		// Antivirus and indexer handles can last hundreds of milliseconds, so
+		// back off linearly for about 0.9 s in total before giving up.
+		for retry in 1 ..= 8 {
 			if rename_err != .Permission_Denied {
 				break
 			}
-			time.sleep(time.Duration(retry) * 10 * time.Millisecond)
+			time.sleep(time.Duration(retry) * 25 * time.Millisecond)
 			rename_err = os.rename(tmp_path, path)
 		}
 	}

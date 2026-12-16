@@ -361,7 +361,14 @@ app) to a new key `K2` without shipping a new app binary first (#372):
     staging. Every grant of trust still requires a signed announcement,
     and accepted `issued` timestamps are bounded by now + clock tolerance.
     A file carrying a floor uses state format 2. Older updaters report
-    `State_Error` on that file. State without a floor still uses format 1.
+    `State_Error` on that file until it is deleted, which also drops the
+    floor and the chain; a floor is never lowered, so the file stays format
+    2. State without a floor (a single feed that never shares its state
+    directory) still uses format 1. Move every build sharing an app ID or
+    state directory to 0.19 or later before any of their feeds rotates.
+    A directive with no `issued` contributes its `expires` to the floor,
+    which can delay the other feed's staging until a manifest expires later
+    (#393); `dagda-package update-manifest` always writes `issued`.
   - On POSIX, the updater refuses `update-keys.json` or its parent directory
     if it is a symlink (`lstat`), not owned by the current user (`euid`),
     writable by group or others, or inside an unreadable parent directory
