@@ -20,20 +20,27 @@ and body text stays crisp and evenly spaced on 1× displays:
    horizontal stems onto integer pixel rows while preserving horizontal design
    advances, matching `kb_text_shape` advances instead of shifting stems onto a
    conflicting full-hinted grid.
-2. **Physical-pixel rounding and 4-phase horizontal subpixel positioning.**
+2. **Horizontal physical-pixel rounding and 4-phase subpixel positioning.**
    At 1× and fractional scales (`scale_x < 1.75`, isotropic scale, raster height
    `<= 48` px), each glyph's horizontal pen position `x * scale_x` is quantized
    to quarter-pixels (`0, 0.25, 0.5, 0.75` px) and its FreeType outline is
-   translated by `phase * 16` (26.6 fixed point) before rasterization. At 2×+
-   or for larger glyphs and colour emoji, glyphs round directly in physical
-   pixels (`floor(x * scale_x + 0.5)`) rather than flooring logical `x`.
-3. **Foreground-luminance gamma-correct coverage with dark-ink stem darkening.**
+   translated horizontally by `phase * 16` (26.6 fixed point) before
+   rasterization. At 2×+ or for larger glyphs and colour emoji, glyphs round
+   horizontally in physical pixels (`floor(x * scale_x + 0.5)`) rather than
+   flooring logical `x`. Vertical baseline placement stays unchanged so
+   underlines, strikethroughs and mnemonic rules remain aligned.
+3. **Foreground-luminance coverage curve with dark-ink stem darkening.**
    A precomputed 4-bucket tone LUT (`Dark`, `Mid_Dark`, `Mid_Light`, `Light`,
    indexed by quantized Rec. 709 foreground luminance; `gamma = 1.5`, dark-ink
    stem-darkening contrast `0.7`) is applied once when caching each grayscale
-   glyph mask. Because coverage adjustment lives in the cached mask, software,
-   Metal, OpenGL and fallback SDL renderers stay pixel-identical with zero
-   extra GPU read-backs and zero per-frame shader cost.
+   glyph mask (including text-on-path). On light ink (`Light`), `a^(1/1.5)`
+   lifts mid-tone coverage noticeably (+33/255 at 50%) so light-on-dark stems do
+   not erode; on dark ink (`Dark`), stem darkening offsets the `gamma = 1.5`
+   darkening so the resulting curve stays close to plain sRGB blending (within
+   +7/255 in mid-tones) without washing out thin strokes. Because the curve
+   lives in the cached mask, software, Metal, OpenGL and fallback SDL renderers
+   stay pixel-identical with zero extra GPU read-backs and zero per-frame shader
+   cost.
 
 On the controls gallery (`DejaVuSans.ttf`, 960 × 640), resident atlas storage
 remains **1 page (64 KiB)** at both 1× (81 → 205 cached glyph variants, shelf
@@ -52,7 +59,7 @@ light-mode 12–15 px UI text at 1× (`AdwaitaSans-Subset.ttf`):
 To restore v0.18.0 full-hinted, logical-`x`-floored, unadjusted sRGB text
 rendering (byte-identical to v0.18.0):
 
-- Set `App.disable_smooth_text = true` in code, or
+- Set `App.disable_smooth_text = true` in code (and `Render_Png_Tables.disable_smooth_text = true` for standalone `render_png` calls; `render_png` invoked from a live window also inherits the live `App.disable_smooth_text`), or
 - Set `DAGDA_LEGACY_TEXT=1` (also accepts `true`, `yes`, `on`) in the
   environment.
 

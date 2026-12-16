@@ -772,7 +772,14 @@ font_get_glyph_face :: proc(font: ^Font, ch: rune, px_height: f32, style: Run_Fa
 	// The next draw or a face change can run in a different allocator scope.
 	context.allocator = font.allocator
 	face, glyph_idx := font_resolve_glyph_face(font, ch, px, style)
-	g, ok := font_raster_glyph_ex(face, glyph_idx, px, font.legacy_text, phase, tone)
+	if font_is_color(face) {
+		key.phase = 0
+		key.tone = .Raw
+		if g, ok := &font.glyphs[key]; ok {
+			return g
+		}
+	}
+	g, ok := font_raster_glyph_ex(face, glyph_idx, px, font.legacy_text, key.phase, key.tone)
 	if !ok { g.advance_x = f32(px) * 0.5 }
 	font.glyphs[key] = g
 	return &font.glyphs[key]
@@ -875,7 +882,8 @@ font_draw_text_baseline_face :: proc(
 	raster_px := u32(max(math.round(px_height * scale_y), 1))
 	pen_x := x
 	for ch in text {
-		is_color := emoji_presentation(ch) || font_is_color(font.face)
+		face, _ := font_resolve_glyph_face(font, ch, raster_px, style)
+		is_color := font_is_color(face)
 		phys_x, phase := smooth_text_subpixel_position(pen_x, scale_x, scale_y, raster_px, font.legacy_text, !is_color)
 		tone := is_color ? Glyph_Tone.Raw : smooth_text_tone(color, font.legacy_text)
 		g := font_get_glyph_face(font, ch, px_height * scale_y, style, phase, tone)

@@ -10,12 +10,15 @@ code and how to check the fix.
 
 Grayscale text now rasterizes with light vertical-only hinting
 (`FT_LOAD_TARGET_LIGHT`), 4-phase horizontal subpixel positioning at 1× and
-fractional scales (`< 1.75×`, up to 48 px), physical-pixel rounding instead of
-logical-`x` flooring at all scales, and foreground-luminance gamma-correct
-coverage with gentle dark-ink stem darkening (see
+fractional scales (`< 1.75×`, up to 48 px), horizontal physical-pixel rounding
+instead of logical-`x` flooring at all scales (vertical baseline placement is
+unchanged), and a foreground-luminance coverage LUT (lifting light-on-dark
+mid-tones while keeping dark-on-light close to plain sRGB blending once stem
+darkening is applied; see
 [docs/glyph-atlas.md](glyph-atlas.md#smooth-1-text-rendering-396)).
 
-One opt-out field was appended at the end of `sdlhost.App`:
+One opt-out field was appended at the end of `sdlhost.App` and
+`sdlhost.Render_Png_Tables`:
 
 ```odin
 // before
@@ -23,6 +26,11 @@ sdlhost.App :: struct {
 	/* ..., */
 	menu_bar:              Menu_Bar_Mode,
 	disable_dirty_regions: bool,
+}
+sdlhost.Render_Png_Tables :: struct {
+	/* ..., */
+	scroll_containers: []dagda.Scroll_Container,
+	wrap_text_targets: []dagda.Object_Id,
 }
 
 // after
@@ -32,9 +40,16 @@ sdlhost.App :: struct {
 	disable_dirty_regions: bool,
 	disable_smooth_text:   bool, // true (or DAGDA_LEGACY_TEXT=1) restores v0.18.0 text rendering
 }
+sdlhost.Render_Png_Tables :: struct {
+	/* ..., */
+	scroll_containers:   []dagda.Scroll_Container,
+	wrap_text_targets:   []dagda.Object_Id,
+	disable_smooth_text: bool, // also inherited from active App.disable_smooth_text during live exports
+}
 ```
 
-Existing `sdlhost.App` literals compile as written.
+Existing `sdlhost.App` and `sdlhost.Render_Png_Tables` literals compile as
+written.
 
 ### What you might see
 

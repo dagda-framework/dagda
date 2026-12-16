@@ -15,7 +15,7 @@ Checks:
 
 import json
 import os
-import statistics
+import struct
 import subprocess
 import sys
 import tempfile
@@ -38,6 +38,78 @@ def snap(binary: Path, out: Path, env: dict, extra_args=()):
         timeout=30,
     )
     return json.loads(tree.read_bytes()), decode_png_rgb(png), png.read_bytes()
+
+
+def font_design_intra_word_gaps(font_path: Path, text: str, px: float):
+    """Read unhinted TrueType sidebearings to compute design inter-letter gaps in px."""
+    data = font_path.read_bytes()
+    nt = struct.unpack(">H", data[4:6])[0]
+    tables = {}
+    for i in range(nt):
+        off = 12 + i * 16
+        tag = data[off : off + 4].decode("ascii")
+        t_off, t_len = struct.unpack(">II", data[off + 8 : off + 16])
+        tables[tag] = (t_off, t_len)
+    head_off = tables["head"][0]
+    upem = struct.unpack(">H", data[head_off + 18 : head_off + 20])[0]
+    loca_fmt = struct.unpack(">H", data[head_off + 50 : head_off + 52])[0]
+    nhm = struct.unpack(">H", data[tables["hhea"][0] + 34 : tables["hhea"][0] + 36])[0]
+    hmtx_off, loca_off, glyf_off = tables["hmtx"][0], tables["loca"][0], tables["glyf"][0]
+
+    cmap_off = tables["cmap"][0]
+    nsub = struct.unpack(">H", data[cmap_off + 2 : cmap_off + 4])[0]
+    f4 = None
+    for i in range(nsub):
+        _, _, so = struct.unpack(">HHI", data[cmap_off + 4 + i * 8 : cmap_off + 12 + i * 8])
+        if struct.unpack(">H", data[cmap_off + so : cmap_off + so + 2])[0] == 4:
+            f4 = cmap_off + so
+            break
+    assert f4 is not None, "cmap format 4 table missing"
+    seg2 = struct.unpack(">H", data[f4 + 6 : f4 + 8])[0]
+    seg = seg2 // 2
+    ends = struct.unpack(f">{seg}H", data[f4 + 14 : f4 + 14 + seg2])
+    starts = struct.unpack(f">{seg}H", data[f4 + 16 + seg2 : f4 + 16 + 2 * seg2])
+    deltas = struct.unpack(f">{seg}h", data[f4 + 16 + 2 * seg2 : f4 + 16 + 3 * seg2])
+    ro_base = f4 + 16 + 3 * seg2
+    ros = struct.unpack(f">{seg}H", data[ro_base : ro_base + seg2])
+
+    def gid_of(ch):
+        cp = ord(ch)
+        for i in range(seg):
+            if starts[i] <= cp <= ends[i]:
+                if ros[i] == 0:
+                    return (cp + deltas[i]) & 0xFFFF
+                addr = ro_base + i * 2 + ros[i] + (cp - starts[i]) * 2
+                g = struct.unpack(">H", data[addr : addr + 2])[0]
+                return (g + deltas[i]) & 0xFFFF if g else 0
+        return 0
+
+    def sidebearings(ch):
+        g = gid_of(ch)
+        if g < nhm:
+            adv, lsb = struct.unpack(">Hh", data[hmtx_off + g * 4 : hmtx_off + g * 4 + 4])
+        else:
+            adv = struct.unpack(">H", data[hmtx_off + (nhm - 1) * 4 : hmtx_off + (nhm - 1) * 4 + 2])[0]
+            lsb = struct.unpack(">h", data[hmtx_off + nhm * 4 + (g - nhm) * 2 : hmtx_off + nhm * 4 + (g - nhm) * 2 + 2])[0]
+        if loca_fmt == 0:
+            o0, o1 = struct.unpack(">HH", data[loca_off + g * 2 : loca_off + g * 2 + 4])
+            o0 *= 2
+            o1 *= 2
+        else:
+            o0, o1 = struct.unpack(">II", data[loca_off + g * 4 : loca_off + g * 4 + 8])
+        xmin, xmax = (0, 0) if o0 == o1 else struct.unpack(">hh", data[glyf_off + o0 + 2 : glyf_off + o0 + 4] + data[glyf_off + o0 + 6 : glyf_off + o0 + 8])
+        rsb = adv - (lsb + (xmax - xmin))
+        return lsb, rsb
+
+    scale = px / upem
+    out = []
+    for a, b in zip(text, text[1:]):
+        if a == " " or b == " ":
+            continue
+        _, rsb_a = sidebearings(a)
+        lsb_b, _ = sidebearings(b)
+        out.append((rsb_a + lsb_b) * scale)
+    return out
 
 
 def glyph_gap_std(w, h, rgb, box, bg):
@@ -120,13 +192,28 @@ def main():
                         nontext_diffs += 1
         assert nontext_diffs == 0, f"non-text pixels changed: {nontext_diffs}"
 
-        # Check dark-mode 14px "No messages" no longer has the wide legacy 'm'/'e' split.
+        # Check 14px "No messages" in both dark and light modes against the font's
+        # actual design inter-letter spacing: every rendered intra-word gap must be
+        # uniform and within 1 px of the font's design gap range (whereas legacy
+        # collapses adjacent pairs and blows up 'm'-'e' to 3 px).
+        design_gaps = font_design_intra_word_gaps(Path(font_path), "No messages", 14.0)
+        lo_design, hi_design = min(design_gaps), max(design_gaps)
         by_role = {e["role"]: e["drawn_pixels"] for e in tree_s["elements"]}
-        gaps_legacy = glyph_gap_std(w, h, rgb_l, by_role["dark.14"], (30, 33, 40))
-        gaps_smooth = glyph_gap_std(w, h, rgb_s, by_role["dark.14"], (30, 33, 40))
-        assert gaps_legacy and gaps_smooth, (gaps_legacy, gaps_smooth)
-        assert max(gaps_smooth) <= max(gaps_legacy), (gaps_smooth, gaps_legacy)
-        print(f"dark.14 'No messages' intra-word gaps: legacy={gaps_legacy} -> smooth={gaps_smooth}")
+        for role, bg in (("dark.14", (30, 33, 40)), ("light.14", (247, 248, 250))):
+            gaps_legacy = glyph_gap_std(w, h, rgb_l, by_role[role], bg)
+            gaps_smooth = glyph_gap_std(w, h, rgb_s, by_role[role], bg)
+            assert len(gaps_smooth) >= 7, (role, gaps_smooth, gaps_legacy)
+            assert len(gaps_smooth) > len(gaps_legacy), (role, gaps_smooth, gaps_legacy)
+            assert max(gaps_smooth) - min(gaps_smooth) <= 1, (role, gaps_smooth)
+            for g in gaps_smooth:
+                assert lo_design - 1.0 <= g <= hi_design + 1.0, (
+                    f"{role}: smooth gap {g} px outside design range [{lo_design:.2f}, {hi_design:.2f}] +/- 1 px"
+                )
+            assert max(gaps_smooth) < max(gaps_legacy), (role, gaps_smooth, gaps_legacy)
+            print(
+                f"{role} 'No messages' intra-word gaps: legacy={gaps_legacy} -> smooth={gaps_smooth} "
+                f"(design [{lo_design:.2f}, {hi_design:.2f}] px)"
+            )
 
         # GPU parity check (Metal on macOS; OpenGL on Linux when DAGDA_GPU_VIDEO is set).
         if sys.platform == "darwin":

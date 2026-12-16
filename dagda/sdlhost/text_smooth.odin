@@ -31,8 +31,7 @@ TEXT_ENV_LEGACY      :: "DAGDA_LEGACY_TEXT"
 
 // Glyph_Tone selects the precomputed gamma/stem-darkening coverage LUT baked
 // into a cached grayscale glyph bitmap. .Raw leaves FreeType coverage untouched
-// (used by legacy mode, direct font_get_glyph callers, curved text paths and
-// colour emoji).
+// (used by legacy mode, direct font_get_glyph callers, and colour emoji).
 Glyph_Tone :: enum u8 {
 	Raw,
 	Dark,      // dark foreground (light background): L_fg ~ 0.00
@@ -41,10 +40,8 @@ Glyph_Tone :: enum u8 {
 	Light,     // light foreground (dark background): L_fg ~ 1.00
 }
 
-smooth_text_env_legacy :: proc() -> bool {
-	buf: [32]u8
-	raw, err := os.lookup_env_buf(buf[:], TEXT_ENV_LEGACY)
-	if err != nil || len(raw) == 0 {
+smooth_text_parse_legacy :: proc(raw: string) -> bool {
+	if len(raw) == 0 {
 		return false
 	}
 	trimmed := strings.trim_space(raw)
@@ -54,8 +51,17 @@ smooth_text_env_legacy :: proc() -> bool {
 		strings.equal_fold(trimmed, "on")
 }
 
-smooth_text_resolve_legacy :: proc(app_disable: bool) -> bool {
-	return app_disable || smooth_text_env_legacy()
+smooth_text_env_legacy :: proc() -> bool {
+	buf: [32]u8
+	raw, err := os.lookup_env_buf(buf[:], TEXT_ENV_LEGACY)
+	if err != nil {
+		return false
+	}
+	return smooth_text_parse_legacy(raw)
+}
+
+smooth_text_resolve_legacy :: proc(app_disable: bool, env_value: string) -> bool {
+	return app_disable || smooth_text_parse_legacy(env_value)
 }
 
 font_hint_load_flags :: proc(font: ^Font) -> i32 {
@@ -101,6 +107,10 @@ smooth_text_tone :: proc(color: sdl.Color, legacy: bool) -> Glyph_Tone {
 //   a_w    = a^(1 / 1.5)
 //   out(L) = round(255 * ((1 - L) * a_b + L * a_w))
 // for L in {0, 1/3, 2/3, 1}. Strictly monotonic with 0 -> 0 and 255 -> 255.
+// Because stem darkening largely cancels the dark-ink gamma darkening, the
+// Dark (L = 0) curve stays close to plain sRGB blending (at most +7/255 in
+// mid-tones), whereas Light (L = 1) lifts mid-coverage noticeably (+33/255 at
+// 50%) so light-on-dark stems stay full.
 @(rodata)
 SMOOTH_TEXT_TONE_LUTS := [4][256]u8{
 	// Dark (L = 0.00)

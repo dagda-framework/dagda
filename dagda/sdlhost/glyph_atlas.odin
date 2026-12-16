@@ -7,6 +7,7 @@ import sdl "vendor:sdl3"
 // A generation distinguishes a cached slot from its evicted page.
 ATLAS_PAGE_LIMIT :: 8
 ATLAS_EDGE :: 256
+GLYPH_CACHE_LIMIT :: 8192
 Atlas_Slot :: struct { page: int, rect: sdl.Rect, generation: u64 }
 Atlas_Page :: struct {
 	pixels: []u8,
@@ -80,9 +81,61 @@ atlas_destroy :: proc(font: ^Font) {
 	font.atlas = {}
 }
 
+// Trim cold CPU glyph masks once a cache exceeds limit. Called at frame end,
+// after every Atlas_Batch has finished drawing, so no Cached_Glyph pointers or
+// Atlas_Draw slices are live. Glyphs whose atlas slot lives on a page touched
+// during the just-finished frame stay cached; cold entries are freed and
+// re-rasterize on demand if needed again.
+glyph_cache_trim :: proc(font: ^Font, limit: int = GLYPH_CACHE_LIMIT) {
+	a := &font.atlas
+	is_warm :: proc(a: ^Glyph_Atlas, g: Cached_Glyph) -> bool {
+		if g.atlas.page <= 0 || g.atlas.page > len(a.pages) {
+			return false
+		}
+		p := a.pages[g.atlas.page - 1]
+		return p.pixels != nil && p.generation == g.atlas.generation && p.last_used > a.frame_start
+	}
+	if len(font.glyphs) > limit {
+		stale := make([dynamic]Glyph_Key, 0, len(font.glyphs), font.allocator)
+		defer delete(stale)
+		for k, g in font.glyphs {
+			if !is_warm(a, g) {
+				append(&stale, k)
+			}
+		}
+		for k in stale {
+			if g, ok := font.glyphs[k]; ok {
+				delete(g.alpha, font.allocator)
+				delete(g.rgba, font.allocator)
+				if g.texture != nil { sdl.DestroyTexture(g.texture) }
+				delete_key(&font.glyphs, k)
+			}
+		}
+	}
+	if s := font.shaper; s != nil && len(s.glyphs) > limit {
+		stale := make([dynamic]Shaped_Glyph_Key, 0, len(s.glyphs), s.allocator)
+		defer delete(stale)
+		for k, g in s.glyphs {
+			if !is_warm(a, g) {
+				append(&stale, k)
+			}
+		}
+		for k in stale {
+			if g, ok := s.glyphs[k]; ok {
+				delete(g.alpha, s.allocator)
+				delete(g.rgba, s.allocator)
+				delete_key(&s.glyphs, k)
+			}
+		}
+	}
+}
+
 atlas_frame_end :: proc(font: ^Font) {
 	a := &font.atlas
 	a.in_frame = false
+	defer if a.clock > a.frame_start && (len(font.glyphs) > GLYPH_CACHE_LIMIT || (font.shaper != nil && len(font.shaper.glyphs) > GLYPH_CACHE_LIMIT)) {
+		glyph_cache_trim(font, GLYPH_CACHE_LIMIT)
+	}
 	if len(a.pages) <= ATLAS_PAGE_LIMIT { return }
 	// Keep eight warm pages or the current working set, whichever is larger.
 	// Leave holes so live glyphs keep their slot indices.
@@ -95,7 +148,7 @@ atlas_frame_end :: proc(font: ^Font) {
 		atlas_page_destroy(p, font)
 		p^ = {}
 		resident -= 1
-		when #config(DAGDA_ATLAS_TRACE, false) { a.trace_evicted += 1 }
+		a.trace_evicted += 1
 	}
 	for len(a.pages) > 0 && a.pages[len(a.pages)-1].pixels == nil { pop(&a.pages) }
 }
@@ -143,11 +196,11 @@ atlas_store :: proc(font: ^Font, g: ^Cached_Glyph) -> Atlas_Slot {
 			for &active in a.current { if active == index+1 { active = 0 } }
 			if a.pages[index].pixels != nil {
 				atlas_page_destroy(&a.pages[index], font)
-				when #config(DAGDA_ATLAS_TRACE, false) { a.trace_evicted += 1 }
+				a.trace_evicted += 1
 			}
 			a.pages[index] = page
 		}
-		when #config(DAGDA_ATLAS_TRACE, false) { a.trace_created += 1 }
+		a.trace_created += 1
 		a.current[format] = index+1
 	}
 	p := &a.pages[index]
@@ -196,10 +249,9 @@ atlas_batch_begin :: proc(font: ^Font, renderer: ^sdl.Renderer) -> Atlas_Batch {
 atlas_batch_glyph_at :: proc(b: ^Atlas_Batch, g: ^Cached_Glyph, phys_x: i32, baseline, sx, sy: f32, tint: sdl.Color) {
 	if tint.a == 0 || g.width <= 0 || g.height <= 0 || sy <= 0 { return }
 	aspect := sx/sy
-	base_y := b.font.legacy_text ? i32(math.round(math.floor(baseline)*sy)) : i32(math.floor(baseline*sy + 0.5))
 	dst := sdl.Rect{
 		x = phys_x + i32(math.round(f32(g.bearing_x)*aspect)),
-		y = base_y - i32(g.bearing_y),
+		y = i32(math.round(math.floor(baseline)*sy)) - i32(g.bearing_y),
 		w = i32(math.round(f32(g.width)*aspect)), h = i32(g.height),
 	}
 	visible := intersect_sdl_rect(dst, b.clip)

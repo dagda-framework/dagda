@@ -1200,32 +1200,47 @@ shaped_break_lines :: proc(line: ^Shaped_Line, max_width: f32, out: ^[dynamic]in
 // --- Rasterizing and drawing ---------------------------------------------
 
 @(private = "package")
+shaped_face_ft :: proc(font: ^Font, face: ^Shape_Face) -> (ft: FT_Face, src: ^Fallback_Face) {
+	if face == nil {
+		return nil, nil
+	}
+	if face.fallback >= 0 && face.fallback < len(font.fallbacks) {
+		src = &font.fallbacks[face.fallback]
+		return src.face, src
+	}
+	if fam := font_family_faces(font, {family = face.family}); face.family > 0 && fam != nil {
+		src = &fam.faces[face.styled]
+		return src.face, src
+	}
+	if face.styled != .Regular {
+		src = &font.styled_faces[face.styled]
+		return src.face, src
+	}
+	return font.face, nil
+}
+
+@(private = "package")
 shaped_glyph_get :: proc(font: ^Font, s: ^Shaper, face: ^Shape_Face, id: u16, px: u32, phase: u8 = 0, tone: Glyph_Tone = .Raw) -> ^Cached_Glyph {
-	key := Shaped_Glyph_Key{face = face, id = id, px = px, phase = phase, tone = tone}
+	ft, src := shaped_face_ft(font, face)
+	p, tn := phase, tone
+	if font_is_color(ft) {
+		p = 0
+		tn = .Raw
+	}
+	key := Shaped_Glyph_Key{face = face, id = id, px = px, phase = p, tone = tn}
 	if g, ok := &s.glyphs[key]; ok {
 		return g
 	}
 	context.allocator = s.allocator
-	ft: FT_Face
-	src: ^Fallback_Face
-	if face.fallback >= 0 && face.fallback < len(font.fallbacks) {
-		src = &font.fallbacks[face.fallback]
-	} else if fam := font_family_faces(font, {family = face.family}); face.family > 0 && fam != nil {
-		src = &fam.faces[face.styled]
-	} else if face.styled != .Regular {
-		src = &font.styled_faces[face.styled]
-	}
 	if src != nil {
-		ft = src.face
 		if ft != nil && src.current_px != px {
 			_ = FT_Set_Pixel_Sizes(ft, 0, px)
 			src.current_px = px
 		}
 	} else {
-		ft = font.face
 		font_set_size(font, px)
 	}
-	g, _ := font_raster_glyph_ex(ft, u32(id), px, font.legacy_text, phase, tone)
+	g, _ := font_raster_glyph_ex(ft, u32(id), px, font.legacy_text, p, tn)
 	return shaped_glyph_store(s, key, g)
 }
 
@@ -1263,7 +1278,6 @@ shaped_draw :: proc(
 	}
 	batch := atlas_batch_begin(font, renderer)
 	raster_px := max(1, u32(math.round(f32(line.px) * scale_y)))
-	primary_color := font_is_color(font.face)
 	for sg in line.glyphs {
 		if sg.face == nil {
 			continue
@@ -1277,7 +1291,8 @@ shaped_draw :: proc(
 				}
 			}
 		}
-		is_color := sg.face == &s.emoji.face || (primary_color && sg.face == &s.primary)
+		ft, _ := shaped_face_ft(font, sg.face)
+		is_color := font_is_color(ft)
 		phys_x, phase := smooth_text_subpixel_position(x + sg.x, scale_x, scale_y, raster_px, font.legacy_text, !is_color)
 		tone := is_color ? Glyph_Tone.Raw : smooth_text_tone(col, font.legacy_text)
 		g := shaped_glyph_get(font, s, sg.face, sg.id, raster_px, phase, tone)
