@@ -15,6 +15,12 @@ Focus_State :: struct {
 	// starting over. Any later focus change forgets it.
 	has_anchor: bool,
 	anchor_id:  dagda.Object_Id,
+	// The composite that owns the focused Composite_Part (for example a table
+	// cell control). If the part leaves the frame, such as a virtualised row
+	// scrolling away, focus returns to its owner instead of being lost.
+	has_part_owner: bool,
+	part_id:        dagda.Object_Id,
+	part_owner_id:  dagda.Object_Id,
 }
 
 // Focused_Button identifies the keyboard-focused focusable element (such as a
@@ -84,6 +90,9 @@ focus_clear :: proc(f: ^Focus_State) -> bool {
 	f.anchor_id = 0
 	f.has_space_pending = false
 	f.space_pending_id = 0
+	f.has_part_owner = false
+	f.part_id = 0
+	f.part_owner_id = 0
 	return changed
 }
 
@@ -101,6 +110,14 @@ focus_reconcile :: proc(f: ^Focus_State, frame: dagda.Frame) -> (changed: bool) 
 			parent, has_parent := dagda.find(frame, link.id)
 			link_focusable = has_parent && !parent.disabled
 		}
+		if !link_focusable && !found && f.has_part_owner && f.part_id == f.focused_id {
+			if owner, owner_found := dagda.find(frame, f.part_owner_id); owner_found && is_focusable(owner) {
+				f.focused_id = f.part_owner_id
+				f.has_part_owner = false
+				el, found = owner, true
+				changed = true
+			}
+		}
 		if !link_focusable && (!found || !is_focusable(el)) {
 			if found && el.disabled {
 				f.has_anchor = true
@@ -109,6 +126,14 @@ focus_reconcile :: proc(f: ^Focus_State, frame: dagda.Frame) -> (changed: bool) 
 			f.has_focus = false
 			f.focused_id = 0
 			changed = true
+		}
+	}
+	f.has_part_owner = false
+	if f.has_focus {
+		if el, found := dagda.find(frame, f.focused_id); found && el.focus == .Composite_Part {
+			f.has_part_owner = true
+			f.part_id = f.focused_id
+			f.part_owner_id = el.focus_owner
 		}
 	}
 	if f.has_space_pending {
