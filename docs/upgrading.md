@@ -19,6 +19,12 @@ app := sdlhost.App{canvas = canvas, handle = handle, supports_locale = supports_
 
 See [Localisation](localisation.md) for catalogue storage and fallback.
 
+Every app now receives the system locale, including apps that don't use
+`dagda/i18n`. `Appearance.locale` reports the user's preferred language
+(for example `en-US`) where it used to report `""`. A change to the system
+language now calls `on_appearance`. Headless runs with no locale
+environment can still report `""`.
+
 ## v0.19.0: opt-in hovered-element callback and driver hover ops (#400)
 
 ### What changed

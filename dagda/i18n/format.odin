@@ -44,16 +44,21 @@ locale_data :: proc(tag: string) -> ^Locale_Data {
 is_rtl :: proc(tag: string) -> bool {
 	name := canonical(tag)
 	lang, _, tail := strings.partition(name, "-")
-	for code in ([?]string{"ar", "he", "fa", "ur", "ps", "sd", "ug", "yi", "dv", "ckb"}) {
-		if lang == code { return true }
-	}
+	// An explicit script subtag decides (ar-Latn is left to right).
 	for tail != "" {
-		script: string
-		script, _, tail = strings.partition(tail, "-")
-		if len(script) == 1 { break } // extensions and private use
-		switch script {
-		case "arab", "hebr", "thaa", "syrc", "nkoo": return true
+		sub: string
+		sub, _, tail = strings.partition(tail, "-")
+		if len(sub) == 1 { break } // extensions and private use
+		if len(sub) == 4 {
+			switch sub {
+			case "arab", "hebr", "thaa", "syrc", "nkoo", "adlm", "rohg": return true
+			}
+			return false
 		}
+	}
+	// "iw" is the legacy code for Hebrew that some platforms still report.
+	for code in ([?]string{"ar", "he", "iw", "fa", "ur", "ps", "sd", "ug", "yi", "dv", "ckb"}) {
+		if lang == code { return true }
 	}
 	return false
 }

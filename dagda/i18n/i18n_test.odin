@@ -102,7 +102,8 @@ locale_direction :: proc(t: ^testing.T) {
 	                      "az-Arab-IR", "en_Hebr", "und-Thaa", "und-Syrc", "und-Nkoo"}) {
 		testing.expect(t, is_rtl(tag))
 	}
-	for tag in ([?]string{"ja", "az-Latn", "en-x-arab"}) { testing.expect(t, !is_rtl(tag)) }
+	for tag in ([?]string{"ja", "az-Latn", "en-x-arab", "ar-Latn"}) { testing.expect(t, !is_rtl(tag)) }
+	testing.expect(t, is_rtl("iw") && is_rtl("iw-IL") && is_rtl("pa-Arab"))
 }
 
 @(test)
