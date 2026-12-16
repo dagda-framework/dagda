@@ -71,6 +71,7 @@ label_build_styled_layout :: proc(
 	el_links: Maybe([]dagda.Resolved_Text_Link) = nil,
 	el_images: Maybe([]dagda.Resolved_Inline_Image) = nil,
 	pre_rich: Maybe(dagda.Styled_Text_Entry) = nil,
+	scale_y: f32 = 1,
 ) -> Styled_Text_Layout {
 	rich: dagda.Styled_Text_Entry
 	has_rich: bool
@@ -117,6 +118,7 @@ label_build_styled_layout :: proc(
 		default_px = default_px,
 		default_align = default_align,
 		default_valign = default_valign,
+		scale_y = scale_y,
 		override_pad_x = override_pad_x,
 		has_hovered_link = has_hovered_link,
 		hovered_action_id = hovered_action_id,

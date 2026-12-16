@@ -494,6 +494,7 @@ Styled_Text_Layout :: struct {
 	inline_images:       []dagda.Resolved_Inline_Image,
 	has_hovered_link:    bool,
 	hovered_action_id:   dagda.Object_Id,
+	device_baseline:     bool,
 }
 
 @(private = "package")
@@ -1511,6 +1512,7 @@ styled_text_layout_build :: proc(
 	hovered_action_id: dagda.Object_Id = 0,
 	el_links: Maybe([]dagda.Resolved_Text_Link) = nil,
 	el_images: Maybe([]dagda.Resolved_Inline_Image) = nil,
+	scale_y: f32 = 1,
 ) -> (layout: Styled_Text_Layout) {
 	when FRAME_PROBE { if probe.active != .None { probe.styled_layouts += 1 } }
 	zoomed := frame_element_zoomed(frame, styled.id)
@@ -1800,6 +1802,19 @@ styled_text_layout_build :: proc(
 		last := layout.lines[len(layout.lines) - 1]
 		block_h := layout.total_height - (last.height - last.max_px)
 		layout.first_line_y = bounds.y + (bounds.height - block_h) * 0.5
+		// Runs share a baseline. Centre the tallest cap on a text-only
+		// line; an inline image or a paragraph keeps its block alignment.
+		if len(layout.lines) == 1 && font.loaded {
+			cap: f32
+			for run in layout.runs[last.run_start:last.run_end] {
+				if run.is_image { return layout }
+				cap = max(cap, font_cap_height(font, u32(max(math.round(run.px * scale_y), 1)), run.style))
+			}
+			if cap > 0 {
+				layout.first_line_y = math.round((bounds.y + bounds.height * 0.5) * scale_y + cap * 0.5) / scale_y - last.ascender
+				layout.device_baseline = true
+			}
+		}
 	}
 	return layout
 }
@@ -2296,9 +2311,9 @@ styled_text_layout_draw :: proc(
 							// A tab stop gap paints no glyph (its underline
 							// below still spans the advance).
 						} else if sl := styled_run_line(&h.font, line, run); sl != nil {
-							editing_draw_shaped_run(&h.font, r, sl, run_x, baseline, run.color, palette, layout.sel_start - run.byte_start, layout.sel_end - run.byte_start, scale_x, scale_y)
+							editing_draw_shaped_run(&h.font, r, sl, run_x, baseline, run.color, palette, layout.sel_start - run.byte_start, layout.sel_end - run.byte_start, scale_x, scale_y, layout.device_baseline)
 						} else if len(seg) > 0 {
-							editing_draw_run(&h.font, r, seg, run_x, baseline, run.px, run.style, run.color, palette, layout.sel_start - run.byte_start, layout.sel_end - run.byte_start, scale_x, scale_y)
+							editing_draw_run(&h.font, r, seg, run_x, baseline, run.px, run.style, run.color, palette, layout.sel_start - run.byte_start, layout.sel_end - run.byte_start, scale_x, scale_y, layout.device_baseline)
 						}
 					}
 					if !run.is_image && run.underline && run.width > 0 {

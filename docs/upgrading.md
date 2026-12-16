@@ -4,6 +4,28 @@ Changes between releases that can stop an existing app from compiling or
 change what it receives. Each section says what changed, how to fix your
 code and how to check the fix.
 
+## v0.19.0: single-line text centres on capital height (#398)
+
+A button or a single-line label with `valign = .Middle` (the default)
+now aligns its capital letters and digits with the centre of the face.
+Previously the host centred the font's em box and added the ascender.
+With a tall-ascender font, switching to the cap-height baseline typically
+moves the text up 1–3 pixels. Dropdowns, menu rows, tooltips, KeyTips,
+palette rows and plain single-line fields use the same alignment. Field
+selections, carets and preedit decorations follow the text.
+
+Both releases accept the same literal, for example
+`{font_size = 18, valign = .Middle}`. Remove any manual vertical offset
+added to compensate for low text. Keep the font, window size and output
+density fixed, rerun `--snap`, and update reference images after checking
+the text against adjacent icons. Top-aligned labels and multiline text
+keep their previous layout.
+
+The toolbar below uses Adwaita Sans. The chevrons mark the same position in both captures.
+
+| Before | After |
+| --- | --- |
+| ![Toolbar before cap-height alignment](images/optical-center-before.png) | ![Toolbar after cap-height alignment](images/optical-center-after.png) |
 ## v0.19.0: opt-in hovered-element callback and driver hover ops (#400)
 
 ### What changed

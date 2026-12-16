@@ -44,7 +44,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[3]
 ODIN = os.environ.get("ODIN") or str(ROOT / "scripts" / "odin.sh")
 TIMEOUT = 5.0
-CASES = 8
+CASES = 9
 HIGHLIGHT = (58, 118, 212)
 SIZE_OPT, ZOOM_OPT = 100, 200
 decode_png_rgb = runpy.run_path(str(ROOT / "examples/shared-text/tests/e2e_shared_text.py"))["decode_png_rgb"]
@@ -170,6 +170,18 @@ def run(binary, client, env, tmp, scale):
         assert els[SIZE_OPT + 11]["kind"] == "label" and els[SIZE_OPT + 11]["actions"] == []
         passed.append("inspect")
 
+        # A capital on the ordinary button and digits beside the dropdown
+        # chevron share the geometric centre of their respective faces.
+        width, _, pixels = w.shot()
+        for role in ("tb.bold", "tb.size"):
+            box = w.by_role(role)["bounds"]
+            x, y, bw, bh = (int(box[k]) for k in ("x", "y", "width", "height"))
+            right = x + (bw // 2 if role == "tb.size" else bw - 2)
+            rows = [j for j in range(y + 2, y + bh - 2)
+                    if any(pixels[(j * width + i) * 3] > 150 for i in range(x + 2, right))]
+            assert rows and abs((rows[0] + rows[-1] + 1) / 2 - (y + bh / 2)) <= 0.5, (role, rows, box)
+        passed.append("optical centre")
+
         # pointer: open, painted below the control, choose 18; doc keeps focus.
         w.click(w.by_role("doc.body")["id"], 0.02)
         w.send("key home", "key shift+right", "key shift+right")
@@ -290,6 +302,7 @@ def main():
     env.setdefault("SDL_VIDEODRIVER", "dummy")
     env.setdefault("SDL_AUDIODRIVER", "dummy")
     env["DAGDA_CARET_BLINK"] = "0"
+    env["DAGDA_FONT"] = str(ROOT / "tests/fonts/adwaita/AdwaitaSans-Subset.ttf")
     with tempfile.TemporaryDirectory(prefix="dagda-dropdowns-") as tmp:
         binary, client = Path(tmp) / "toolbar-dropdowns", Path(tmp) / "client"
         for pkg, out in (("examples/toolbar-dropdowns", binary), ("examples/dagda-client", client)):

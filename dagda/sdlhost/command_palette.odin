@@ -1138,7 +1138,7 @@ palette_draw :: proc(h: ^Host, scale_x, scale_y: f32) {
 	sdl.SetRenderDrawColor(r, ch.field_focus.r, ch.field_focus.g, ch.field_focus.b, ch.field_focus.a)
 	stroke_rect_snapped(r, f_px)
 	tx := f.x + 10
-	ty := f.y + (f.height - pm.font_px) * 0.5
+	ty := optical_text_y(&h.font, f, pm.font_px, pm.face, scale_y)
 	q := palette_query(h)
 	pre := string(p.preedit[:p.preedit_len])
 	if len(q) == 0 && len(pre) == 0 {
@@ -1159,7 +1159,7 @@ palette_draw :: proc(h: ^Host, scale_x, scale_y: f32) {
 	if len(p.entries) == 0 {
 		rr := dagda.Rect{f.x, f.y + f.height + pm.pad, f.width, pm.row_h}
 		empty := p.surface == .Keymap ? "No matching shortcuts" : "No matching commands"
-		menu_draw_fitted_label(&h.font, r, empty, rr.x + 10, rr.y + (rr.height - pm.font_px) * 0.5, rr.width - 20, ch.inert_text, scale_x, scale_y, &clip, px = pm.font_px, face = pm.face)
+		menu_draw_fitted_label(&h.font, r, empty, rr.x + 10, optical_text_y(&h.font, rr, pm.font_px, pm.face, scale_y), rr.width - 20, ch.inert_text, scale_x, scale_y, &clip, px = pm.font_px, face = pm.face)
 		return
 	}
 	for i in p.first_row ..< len(p.entries) {
@@ -1168,7 +1168,7 @@ palette_draw :: proc(h: ^Host, scale_x, scale_y: f32) {
 			break
 		}
 		e := p.entries[i]
-		ry := rr.y + (rr.height - pm.font_px) * 0.5
+		ry := optical_text_y(&h.font, rr, pm.font_px, pm.face, scale_y)
 		if e.kind == .Group {
 			menu_draw_fitted_label(&h.font, r, e.label, rr.x + 6, ry, rr.width - 12, ch.shortcut, scale_x, scale_y, &clip, px = pm.font_px, face = pm.face)
 			continue

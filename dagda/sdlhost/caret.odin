@@ -116,18 +116,18 @@ editing_field_palette :: proc(colors: Editing_Colors, text, background: sdl.Colo
 editing_draw_run :: proc(
 	font: ^Font, r: ^sdl.Renderer, text: string, x, baseline, px: f32,
 	style: Run_Face, color: sdl.Color, palette: Editing_Draw_Palette,
-	sel_start, sel_end: int, scale_x, scale_y: f32,
+	sel_start, sel_end: int, scale_x, scale_y: f32, device_baseline := false,
 ) {
 	start, end := clamp(sel_start, 0, len(text)), clamp(sel_end, 0, len(text))
 	if palette.field_override && start < end {
 		selected := editing_ink(color, palette.selection)
 		if selected != color {
 			ranges := [1]Color_Range{{start, end, selected}}
-			text_draw_colored(font, r, text, x, baseline, px, style, color, ranges[:], scale_x, scale_y)
+			text_draw_colored(font, r, text, x, baseline, px, style, color, ranges[:], scale_x, scale_y, device_baseline = device_baseline)
 			return
 		}
 	}
-	font_draw_text_baseline_face(font, r, text, x, baseline, px, style, color, scale_x, scale_y)
+	font_draw_text_baseline_face(font, r, text, x, baseline, px, style, color, scale_x, scale_y, device_baseline = device_baseline)
 }
 
 // editing_draw_shaped_run is editing_draw_run for a run already shaped in its
@@ -135,18 +135,18 @@ editing_draw_run :: proc(
 @(private = "package")
 editing_draw_shaped_run :: proc(
 	font: ^Font, r: ^sdl.Renderer, line: ^Shaped_Line, x, baseline: f32,
-	color: sdl.Color, palette: Editing_Draw_Palette, sel_start, sel_end: int, scale_x, scale_y: f32,
+	color: sdl.Color, palette: Editing_Draw_Palette, sel_start, sel_end: int, scale_x, scale_y: f32, device_baseline := false,
 ) {
 	start, end := clamp(sel_start, 0, len(line.text)), clamp(sel_end, 0, len(line.text))
 	if palette.field_override && start < end {
 		selected := editing_ink(color, palette.selection)
 		if selected != color {
 			ranges := [1]Color_Range{{start, end, selected}}
-			_ = shaped_draw(font, r, line, x, baseline, color, scale_x, scale_y, ranges[:])
+			_ = shaped_draw(font, r, line, x, baseline, color, scale_x, scale_y, ranges[:], device_baseline)
 			return
 		}
 	}
-	_ = shaped_draw(font, r, line, x, baseline, color, scale_x, scale_y)
+	_ = shaped_draw(font, r, line, x, baseline, color, scale_x, scale_y, device_baseline = device_baseline)
 }
 
 // editing_draw_selection fills the selection highlight of bytes [a, b) of

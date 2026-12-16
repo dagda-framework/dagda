@@ -131,6 +131,7 @@ host_text_audit :: proc(h: ^Host, el: dagda.Resolved_Element, view: driver.Eleme
 		return {}, false
 	}
 	bounds := el.bounds
+	_, scale_y := host_render_scale(h)
 	zoomed := el.zoomed && h.frame.has_zoom
 	a.box = audit_intersect(bounds, view.clip)
 	shrunk := a.box.x > bounds.x + AUDIT_EPSILON || a.box.y > bounds.y + AUDIT_EPSILON ||
@@ -168,7 +169,7 @@ host_text_audit :: proc(h: ^Host, el: dagda.Resolved_Element, view: driver.Eleme
 			a.px, a.lines = px, count
 			a.text = {x = tx, y = ty, width = widest, height = f32(count - 1) * line_h + px}
 		} else {
-			tx, ty, px := text_edit_layout(h.frame, bounds, el.zoomed, el.info.id)
+			tx, ty, px := text_edit_layout(h.frame, bounds, el.zoomed, el.info.id, &h.font)
 			a.px, a.lines = px, 1
 			measured := el.text
 			m_buf: [192]u8
@@ -188,7 +189,7 @@ host_text_audit :: proc(h: ^Host, el: dagda.Resolved_Element, view: driver.Eleme
 	text_scale := frame_text_scale(h.frame, el.zoomed)
 
 	if el.kind == .Button {
-		lay := button_text_layout(h, el, bounds, text_scale)
+		lay := button_text_layout(h, el, bounds, text_scale, scale_y)
 		if lay.is_trigger {
 			// The chevron slot is not room for the value.
 			a.box.width = max(min(a.box.x + a.box.width, lay.chevron.x) - a.box.x, 0)
@@ -213,7 +214,7 @@ host_text_audit :: proc(h: ^Host, el: dagda.Resolved_Element, view: driver.Eleme
 			default_valign = style.valign.? or_else (label_is_multiline(el.text) ? dagda.Label_V_Align.Top : dagda.Label_V_Align.Middle)
 		}
 		layout := styled_text_layout_build(&h.font, h.frame, bounds, el.text, rich, {}, default_px = default_px,
-			default_align = style.align.? or_else dagda.Label_H_Align.Left, default_valign = default_valign)
+			default_align = style.align.? or_else dagda.Label_H_Align.Left, default_valign = default_valign, scale_y = scale_y)
 		defer styled_text_layout_destroy(&layout)
 		a.px, a.lines = layout.base_px, len(layout.lines)
 		for ln in layout.lines {
@@ -240,7 +241,7 @@ host_text_audit :: proc(h: ^Host, el: dagda.Resolved_Element, view: driver.Eleme
 		ty: f32
 		switch style.valign.? or_else .Middle {
 		case .Top:    ty = bounds.y + min(pad_y, max((bounds.height - px) * 0.5, 0))
-		case .Middle: ty = bounds.y + (bounds.height - px) * 0.5
+		case .Middle: ty = optical_text_y(&h.font, bounds, px, scale_y = scale_y)
 		}
 		a.lines = 1
 		a.text = {x = tx, y = ty, width = tw, height = px}
@@ -392,8 +393,9 @@ host_highlight_audit :: proc(h: ^Host, el: dagda.Resolved_Element, out: ^[dynami
 		if dagda.label_style_is_set(style) {
 			default_valign = style.valign.? or_else (label_is_multiline(el.text) ? dagda.Label_V_Align.Top : dagda.Label_V_Align.Middle)
 		}
+		_, scale_y := host_render_scale(h)
 		layout = styled_text_layout_build(&h.font, h.frame, el.bounds, el.text, rich, text_col,
-			default_px = default_px, default_align = style.align.? or_else dagda.Label_H_Align.Left, default_valign = default_valign)
+			default_px = default_px, default_align = style.align.? or_else dagda.Label_H_Align.Left, default_valign = default_valign, scale_y = scale_y)
 	}
 	defer styled_text_layout_destroy(&layout)
 	for run in layout.runs {
