@@ -207,7 +207,18 @@ case "at":
     }
     print("AT none")
 case "click":
+    // Move the pointer onto the point before pressing, as a person does. A
+    // bare down/up that jumps the pointer into the window from outside it
+    // sends no mouse-entered event, so SDL's Cocoa backend has no mouse focus
+    // for the window and drops the click: the field never focuses. That
+    // happened whenever the pointer was outside the fixture window at launch
+    // (left there by an earlier CI job), on any commit.
     let p = CGPoint(x: Double(rest[0])!, y: Double(rest[1])!)
+    for q in [CGPoint(x: p.x - 4, y: p.y - 4), p] {
+        CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: q, mouseButton: .left)!.post(tap: .cghidEventTap)
+        Thread.sleep(forTimeInterval: 0.1)
+    }
+    Thread.sleep(forTimeInterval: 0.1)
     for t in [CGEventType.leftMouseDown, .leftMouseUp] {
         CGEvent(mouseEventSource: nil, mouseType: t, mouseCursorPosition: p, mouseButton: .left)!.post(tap: .cghidEventTap)
         Thread.sleep(forTimeInterval: 0.08)
