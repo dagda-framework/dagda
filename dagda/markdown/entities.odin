@@ -7,79 +7,24 @@ import "core:unicode/utf8"
 // into plain UTF-8 text; raw HTML tags (<div>, <script>, etc.) are NEVER parsed
 // or interpreted as HTML anywhere in this package.
 
+// Lookup in the sorted full WHATWG HTML5 named entity table (entities_table.odin).
 @(private = "file")
-Named_Entity :: struct {
-	name: string,
-	text: string,
-}
-
-// Common HTML5 named character references encountered in Markdown documents.
-@(private = "file")
-NAMED_ENTITIES := [?]Named_Entity{
-	{"amp", "&"},
-	{"AMP", "&"},
-	{"lt", "<"},
-	{"LT", "<"},
-	{"gt", ">"},
-	{"GT", ">"},
-	{"quot", "\""},
-	{"QUOT", "\""},
-	{"apos", "'"},
-	{"nbsp", "\u00A0"},
-	{"copy", "\u00A9"},
-	{"COPY", "\u00A9"},
-	{"reg", "\u00AE"},
-	{"REG", "\u00AE"},
-	{"trade", "\u2122"},
-	{"ndash", "\u2013"},
-	{"mdash", "\u2014"},
-	{"lsquo", "\u2018"},
-	{"rsquo", "\u2019"},
-	{"ldquo", "\u201C"},
-	{"rdquo", "\u201D"},
-	{"hellip", "\u2026"},
-	{"bull", "\u2022"},
-	{"middot", "\u00B7"},
-	{"times", "\u00D7"},
-	{"divide", "\u00F7"},
-	{"plusmn", "\u00B1"},
-	{"deg", "\u00B0"},
-	{"sect", "\u00A7"},
-	{"para", "\u00B6"},
-	{"euro", "\u20AC"},
-	{"pound", "\u00A3"},
-	{"yen", "\u00A5"},
-	{"cent", "\u00A2"},
-	{"laquo", "\u00AB"},
-	{"raquo", "\u00BB"},
-	{"larr", "\u2190"},
-	{"uarr", "\u2191"},
-	{"rarr", "\u2192"},
-	{"darr", "\u2193"},
-	{"harr", "\u2194"},
-	{"le", "\u2264"},
-	{"ge", "\u2265"},
-	{"ne", "\u2260"},
-	{"approx", "\u2248"},
-	{"infin", "\u221E"},
-	{"check", "\u2713"},
-	{"cross", "\u2717"},
-	{"star", "\u2606"},
-	{"starf", "\u2605"},
-	{"ouml", "\u00F6"},
-	{"Ouml", "\u00D6"},
-	{"auml", "\u00E4"},
-	{"Auml", "\u00C4"},
-	{"uuml", "\u00FC"},
-	{"Uuml", "\u00DC"},
-	{"eacute", "\u00E9"},
-	{"Eacute", "\u00C9"},
-	{"egrave", "\u00E8"},
-	{"aacute", "\u00E1"},
-	{"agrave", "\u00E0"},
-	{"ntilde", "\u00F1"},
-	{"ccedil", "\u00E7"},
-	{"szlig", "\u00DF"},
+lookup_named_entity :: proc(name: string) -> (text: string, ok: bool) {
+	lo := 0
+	hi := len(NAMED_ENTITIES)
+	for lo < hi {
+		mid := lo + (hi - lo) / 2
+		e := NAMED_ENTITIES[mid]
+		if e.name == name {
+			return e.text, true
+		}
+		if e.name < name {
+			lo = mid + 1
+		} else {
+			hi = mid
+		}
+	}
+	return "", false
 }
 
 // decode_entity tries to decode a CommonMark character reference starting at
@@ -158,10 +103,8 @@ decode_entity :: proc(s: string, buf: ^[8]u8) -> (decoded: string, consumed: int
 		return "", 0, false
 	}
 	name := s[1:i]
-	for e in NAMED_ENTITIES {
-		if e.name == name {
-			return e.text, i + 1, true
-		}
+	if text, found := lookup_named_entity(name); found {
+		return text, i + 1, true
 	}
 	return "", 0, false
 }

@@ -10,9 +10,9 @@ code and how to check the fix.
 
 Dagda adds a pure-Odin CommonMark + GFM parser (`dagda/markdown`) and a
 native virtualized Markdown view (`dagda/markdown/view`, see
-[docs/markdown.md](markdown.md)). To support optional "Copy as Markdown"
-alongside default plain-text copy on read-only label selections, one optional
-callback field was appended at the end of `sdlhost.App`:
+[docs/markdown.md](markdown.md)). To support optional "Copy as Markdown" and
+document-level selection across virtualized read-only documents, two optional
+fields were appended at the end of `sdlhost.App`:
 
 ```odin
 // before
@@ -25,23 +25,27 @@ sdlhost.App :: struct {
 // after
 sdlhost.App :: struct {
 	/* ..., */
-	hover_targets:   []dagda.Object_Id,
-	on_hover_change: Hover_Change_Handler,
-	on_label_copy:   Label_Copy_Handler,
+	hover_targets:          []dagda.Object_Id,
+	on_hover_change:        Hover_Change_Handler,
+	on_label_copy:          Label_Copy_Handler,
+	label_selection_source: Label_Selection_Source,
 }
 ```
 
 - `sdlhost.Label_Selection_Range`, `sdlhost.Label_Copy_Handler`,
-  `sdlhost.current_label_selection`, `sdlhost.request_label_selection`, and
-  `sdlhost.set_clipboard_text` are now exported from `package sdlhost`.
-- Apps that leave `App.on_label_copy == nil` keep exact existing plain-text
-  copy behavior and incur zero per-frame work.
+  `sdlhost.Label_Selection_Source`, `sdlhost.Frame_Tables`,
+  `sdlhost.set_frame_tables`, `sdlhost.current_label_selection`,
+  `sdlhost.request_label_selection`, and `sdlhost.set_clipboard_text` are now
+  exported from `package sdlhost`.
+- Apps that leave `App.on_label_copy == nil` and `App.label_selection_source`
+  zero-initialized keep exact existing plain-text copy and label selection
+  behavior and incur zero per-frame work.
 
 ### Fix
 
 Literals with **named fields** (`sdlhost.App{...}`) compile unchanged. Any
-**positional** `sdlhost.App` literal needs a trailing `nil` (or switch to named
-fields).
+**positional** `sdlhost.App` literal needs trailing zero values (`nil, {}`) or
+switching to named fields.
 
 ### Check
 

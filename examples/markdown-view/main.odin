@@ -25,6 +25,7 @@ ID_STATUS     :: dagda.Object_Id(11)
 ID_THEME_BTN  :: dagda.Object_Id(12)
 ID_MODE_BTN   :: dagda.Object_Id(13)
 ID_COPYMD_BTN :: dagda.Object_Id(14)
+ID_PREPEND_BTN :: dagda.Object_Id(15)
 ID_PASTE_BG   :: dagda.Object_Id(20)
 ID_PASTE_BOX  :: dagda.Object_Id(21)
 ID_PASTE_CLR  :: dagda.Object_Id(22)
@@ -81,6 +82,7 @@ Demo_App :: struct {
 	mv:            mdview.View,
 	scheme:        md.Scheme,
 	copy_md:       bool,
+	prepended:     bool,
 	long_sections: int,
 	source_owned:  string,
 
@@ -91,7 +93,7 @@ Demo_App :: struct {
 	paste_text:    string,
 	editable:      [1]dagda.Object_Id,
 	multiline:     [1]dagda.Object_Id,
-	button_styles: [4]dagda.Button_Style_Entry,
+	button_styles: [5]dagda.Button_Style_Entry,
 
 	banner_png:    []u8,
 	badge_rgba:    [20 * 20 * 4]u8,
@@ -249,6 +251,31 @@ build_long_markdown :: proc(sections: int) -> string {
 	return strings.to_string(b)
 }
 
+PREPEND_NOTICE :: "Prepended notice paragraph.\n\n"
+
+apply_current_markdown :: proc(a: ^Demo_App) {
+	base := a.long_sections > 0 ? build_long_markdown(a.long_sections) : ""
+	defer delete(base)
+	src := a.long_sections > 0 ? base : FIXTURE_MARKDOWN
+	delete(a.source_owned)
+	if a.prepended {
+		a.source_owned = strings.concatenate({PREPEND_NOTICE, src})
+		mdview.view_set_markdown(&a.mv, a.source_owned)
+	} else if a.long_sections > 0 {
+		a.source_owned = strings.clone(src)
+		mdview.view_set_markdown(&a.mv, a.source_owned)
+	} else {
+		a.source_owned = ""
+		mdview.view_set_markdown(&a.mv, FIXTURE_MARKDOWN)
+	}
+}
+
+url_scheme_allowed :: proc(url: string) -> bool {
+	return strings.has_prefix(url, "https://") ||
+	       strings.has_prefix(url, "http://") ||
+	       strings.has_prefix(url, "mailto:")
+}
+
 demo_build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 	a := (^Demo_App)(user_data)
 	vp, ok := sdlhost.current_viewport()
@@ -285,13 +312,14 @@ demo_build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 		font_size     = 13,
 	}
 	a.button_styles = {
+		{id = ID_PREPEND_BTN, style = btn_style},
 		{id = ID_THEME_BTN, style = btn_style},
 		{id = ID_MODE_BTN, style = btn_style},
 		{id = ID_COPYMD_BTN, style = btn_style},
 		{id = ID_PASTE_CLR, style = btn_style},
 	}
 
-	status_w := max(vp.width - 372, 120)
+	status_w := max(vp.width - 462, 100)
 	if mdview.view_emit_element(&a.mv, {
 		info   = {id = ID_STATUS, role = "app.status"},
 		kind   = .Label,
@@ -304,24 +332,30 @@ demo_build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 		})
 	}
 
-	rx := vp.width - 352
+	rx := vp.width - 442
+	_ = mdview.view_emit_element(&a.mv, {
+		info   = {id = ID_PREPEND_BTN, role = "app.prepend"},
+		kind   = .Button,
+		text   = a.prepended ? "Unprepend" : "Prepend",
+		bounds = {rx, 7, 84, 30},
+	})
 	_ = mdview.view_emit_element(&a.mv, {
 		info   = {id = ID_THEME_BTN, role = "app.theme"},
 		kind   = .Button,
 		text   = a.scheme == .Dark ? "Theme: Dark" : "Theme: Light",
-		bounds = {rx, 7, 108, 30},
+		bounds = {rx + 90, 7, 108, 30},
 	})
 	_ = mdview.view_emit_element(&a.mv, {
 		info   = {id = ID_MODE_BTN, role = "app.copy_mode"},
 		kind   = .Button,
 		text   = a.copy_md ? "Copy: MD" : "Copy: Plain",
-		bounds = {rx + 114, 7, 112, 30},
+		bounds = {rx + 204, 7, 112, 30},
 	})
 	_ = mdview.view_emit_element(&a.mv, {
 		info   = {id = ID_COPYMD_BTN, role = "app.copy_md"},
 		kind   = .Button,
 		text   = "Copy as MD",
-		bounds = {rx + 232, 7, 108, 30},
+		bounds = {rx + 322, 7, 108, 30},
 	})
 
 	// 3. Bottom paste verification bar.
@@ -355,6 +389,10 @@ demo_handle :: proc(user_data: rawptr, id: dagda.Object_Id, action: dagda.Action
 		return false
 	}
 	if ev, ok := mdview.view_handle_link(&a.mv, id, action); ok {
+		if !url_scheme_allowed(ev.url) {
+			a.status_text = fmt.bprintf(a.status_buf[:], "Blocked unsafe URL scheme")
+			return true
+		}
 		a.link_hits += 1
 		a.status_text = fmt.bprintf(a.status_buf[:], "Link (%d): %s", a.link_hits, ev.url)
 		fmt.printf("LINK_OPEN id=%d url=%s text=%s count=%d\n", u64(ev.action_id), ev.url, ev.text, a.link_hits)
@@ -362,6 +400,11 @@ demo_handle :: proc(user_data: rawptr, id: dagda.Object_Id, action: dagda.Action
 		return true
 	}
 	switch id {
+	case ID_PREPEND_BTN:
+		a.prepended = !a.prepended
+		apply_current_markdown(a)
+		a.status_text = fmt.bprintf(a.status_buf[:], a.prepended ? "Prepended paragraph" : "Removed prepended paragraph")
+		return true
 	case ID_THEME_BTN:
 		a.scheme = a.scheme == .Dark ? .Light : .Dark
 		mdview.view_set_scheme(&a.mv, a.scheme)
@@ -476,12 +519,7 @@ main :: proc() {
 	mdview.view_set_copy_mode(&a.mv, copy_md ? .Markdown : .Plain_Text)
 	mdview.view_set_image_resolver(&a.mv, resolve_image, a)
 
-	if long_n > 0 {
-		a.source_owned = build_long_markdown(long_n)
-		mdview.view_set_markdown(&a.mv, a.source_owned)
-	} else {
-		mdview.view_set_markdown(&a.mv, FIXTURE_MARKDOWN)
-	}
+	apply_current_markdown(a)
 
 	app := sdlhost.App{
 		title                  = "Dagda — Markdown View",

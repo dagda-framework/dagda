@@ -26,6 +26,7 @@ parse :: proc(input: string, limits := DEFAULT_LIMITS, allocator := context.allo
 	doc.inlines.allocator = allocator
 	doc.table_aligns.allocator = allocator
 	doc.link_defs.allocator = allocator
+	doc.link_def_map.allocator = allocator
 	doc.owned_strings.allocator = allocator
 
 	doc.source = sanitize_source(input, lim.max_input_bytes, &doc.truncated, allocator)
@@ -560,6 +561,8 @@ split_table_row :: proc(doc: ^Document, line: string, max_cols: int, allocator: 
 				raw_cell := trim_spaces_tabs(trimmed[seg_start:i])
 				cell := unescape_table_pipes(doc, raw_cell)
 				append(&cells, cell)
+			} else if has_pipe {
+				break
 			}
 			seg_start = i + 1
 		}
@@ -587,8 +590,22 @@ unescape_table_pipes :: proc(doc: ^Document, s: string) -> string {
 
 @(private = "file")
 parse_table_delimiter_row :: proc(doc: ^Document, line: string, max_cols: int, allocator: mem.Allocator) -> (aligns: [dynamic]Table_Align, ok: bool) {
-	cols, _ := count_indent(line)
-	if cols > 3 {
+	cols, pos := count_indent(line)
+	if cols > 3 || pos >= len(line) {
+		return nil, false
+	}
+	// Fast reject: a GFM delimiter row only contains spaces, tabs, '|', '-', ':'.
+	has_dash := false
+	for k in pos ..< len(line) {
+		switch line[k] {
+		case '-':
+			has_dash = true
+		case ' ', '\t', '|', ':':
+		case:
+			return nil, false
+		}
+	}
+	if !has_dash {
 		return nil, false
 	}
 	cells, has_pipe := split_table_row(doc, line, max_cols, context.temp_allocator)
@@ -688,7 +705,7 @@ try_consume_link_def :: proc(doc: ^Document, s: string, lim: Limits) -> (consume
 	}
 	i += 1
 	label_start := i
-	for i < len(s) {
+	for i < len(s) && i - label_start <= 999 {
 		if s[i] == '\\' && i + 1 < len(s) {
 			i += 2
 			continue
@@ -795,6 +812,344 @@ try_consume_link_def :: proc(doc: ^Document, s: string, lim: Limits) -> (consume
 	return end_pos, true
 }
 
+// --- CommonMark 4.6 HTML blocks (stored verbatim as literal text, never interpreted) ---
+
+@(private = "file")
+HTML_BLOCK_TYPE6_TAGS := [?]string{
+	"address", "article", "aside", "base", "basefont", "blockquote", "body",
+	"caption", "center", "col", "colgroup", "dd", "details", "dialog", "dir",
+	"div", "dl", "dt", "fieldset", "figcaption", "figure", "footer", "form",
+	"frame", "frameset", "h1", "h2", "h3", "h4", "h5", "h6", "head", "header",
+	"hr", "html", "iframe", "legend", "li", "link", "main", "menu", "menuitem",
+	"nav", "noframes", "ol", "optgroup", "option", "p", "param", "search",
+	"section", "summary", "table", "tbody", "td", "tfoot", "th", "thead",
+	"title", "tr", "track", "ul",
+}
+
+@(private = "file")
+ascii_lower_eq :: proc(a, b: string) -> bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i in 0 ..< len(a) {
+		ca := a[i]
+		if ca >= 'A' && ca <= 'Z' {
+			ca += 'a' - 'A'
+		}
+		if ca != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+@(private = "file")
+contains_ascii_ci :: proc(s, sub: string) -> bool {
+	if len(sub) == 0 || len(sub) > len(s) {
+		return false
+	}
+	limit := len(s) - len(sub)
+	for i := 0; i <= limit; i += 1 {
+		if ascii_lower_eq(s[i:i + len(sub)], sub) {
+			return true
+		}
+	}
+	return false
+}
+
+@(private = "file")
+match_html_type7_line :: proc(s: string) -> bool {
+	// s starts at '<'. Must be a single complete open tag or closing tag
+	// followed only by optional spaces/tabs to end of line.
+	if len(s) < 3 || s[0] != '<' {
+		return false
+	}
+	i := 1
+	is_close := false
+	if s[i] == '/' {
+		is_close = true
+		i += 1
+	}
+	if i >= len(s) || !is_ascii_alpha(s[i]) {
+		return false
+	}
+	tag_start := i
+	i += 1
+	for i < len(s) && (is_ascii_alnum(s[i]) || s[i] == '-') {
+		i += 1
+	}
+	tag := s[tag_start:i]
+	if is_close {
+		for i < len(s) && (s[i] == ' ' || s[i] == '\t') {
+			i += 1
+		}
+		if i >= len(s) || s[i] != '>' {
+			return false
+		}
+		i += 1
+		return is_blank_line(s[i:])
+	}
+
+	// Type 7 open tags cannot be Type 1 tags.
+	if ascii_lower_eq(tag, "pre") || ascii_lower_eq(tag, "script") ||
+	   ascii_lower_eq(tag, "style") || ascii_lower_eq(tag, "textarea") {
+		return false
+	}
+
+	// Zero or more attributes.
+	for i < len(s) {
+		ws_start := i
+		for i < len(s) && (s[i] == ' ' || s[i] == '\t') {
+			i += 1
+		}
+		if i >= len(s) {
+			return false
+		}
+		if s[i] == '>' {
+			return is_blank_line(s[i + 1:])
+		}
+		if s[i] == '/' && i + 1 < len(s) && s[i + 1] == '>' {
+			return is_blank_line(s[i + 2:])
+		}
+		if i == ws_start {
+			return false
+		}
+		// Attribute name: [A-Za-z_:][A-Za-z0-9_.:-]*
+		c := s[i]
+		if !is_ascii_alpha(c) && c != '_' && c != ':' {
+			return false
+		}
+		i += 1
+		for i < len(s) {
+			ch := s[i]
+			if is_ascii_alnum(ch) || ch == '_' || ch == '.' || ch == ':' || ch == '-' {
+				i += 1
+			} else {
+				break
+			}
+		}
+		// Optional attribute value: ws '=' ws value
+		save := i
+		for i < len(s) && (s[i] == ' ' || s[i] == '\t') {
+			i += 1
+		}
+		if i < len(s) && s[i] == '=' {
+			i += 1
+			for i < len(s) && (s[i] == ' ' || s[i] == '\t') {
+				i += 1
+			}
+			if i >= len(s) {
+				return false
+			}
+			if s[i] == '\'' || s[i] == '"' {
+				q := s[i]
+				i += 1
+				for i < len(s) && s[i] != q {
+					i += 1
+				}
+				if i >= len(s) {
+					return false
+				}
+				i += 1
+			} else {
+				v_start := i
+				for i < len(s) {
+					vc := s[i]
+					if vc <= 0x20 || vc == '"' || vc == '\'' || vc == '=' || vc == '<' || vc == '>' || vc == '`' {
+						break
+					}
+					i += 1
+				}
+				if i == v_start {
+					return false
+				}
+			}
+		} else {
+			i = save
+		}
+	}
+	return false
+}
+
+// match_html_block_open checks CommonMark 4.6 HTML block start conditions (types 1..7).
+// When allow_type7 is false (interrupting a paragraph), Type 7 is ignored.
+@(private = "file")
+match_html_block_open :: proc(s: string, allow_type7 := true) -> (html_type: u8, ok: bool) {
+	cols, pos := count_indent(s)
+	if cols > 3 || pos >= len(s) || s[pos] != '<' {
+		return 0, false
+	}
+	rest := s[pos:]
+	if len(rest) < 2 {
+		return 0, false
+	}
+
+	// Type 2: <!--
+	if strings.has_prefix(rest, "<!--") {
+		return 2, true
+	}
+	// Type 3: <?
+	if strings.has_prefix(rest, "<?") {
+		return 3, true
+	}
+	// Type 5: <![CDATA[
+	if strings.has_prefix(rest, "<![CDATA[") {
+		return 5, true
+	}
+	// Type 4: <![A-Z]
+	if len(rest) >= 3 && rest[1] == '!' && rest[2] >= 'A' && rest[2] <= 'Z' {
+		return 4, true
+	}
+
+	// Parse tag name after '<' or '</'.
+	ti := 1
+	is_close := false
+	if rest[ti] == '/' {
+		is_close = true
+		ti += 1
+	}
+	if ti < len(rest) && is_ascii_alpha(rest[ti]) {
+		tstart := ti
+		for ti < len(rest) && (is_ascii_alnum(rest[ti]) || rest[ti] == '-') {
+			ti += 1
+		}
+		tag := rest[tstart:ti]
+		// Type 1: <pre, <script, <style, <textarea followed by space, tab, EOL, or '>'.
+		if !is_close &&
+		   (ascii_lower_eq(tag, "pre") || ascii_lower_eq(tag, "script") ||
+		    ascii_lower_eq(tag, "style") || ascii_lower_eq(tag, "textarea")) {
+			if ti == len(rest) || rest[ti] == ' ' || rest[ti] == '\t' || rest[ti] == '>' {
+				return 1, true
+			}
+		}
+		// Type 6: known block tag followed by space, tab, EOL, '>', or '/>'.
+		if ti == len(rest) || rest[ti] == ' ' || rest[ti] == '\t' || rest[ti] == '>' ||
+		   (ti + 1 < len(rest) && rest[ti] == '/' && rest[ti + 1] == '>') {
+			for known in HTML_BLOCK_TYPE6_TAGS {
+				if ascii_lower_eq(tag, known) {
+					return 6, true
+				}
+			}
+		}
+	}
+
+	// Type 7: complete open/close tag alone on the line (cannot interrupt paragraph).
+	if allow_type7 && match_html_type7_line(rest) {
+		return 7, true
+	}
+	return 0, false
+}
+
+@(private = "file")
+match_html_block_end :: proc(s: string, html_type: u8) -> bool {
+	switch html_type {
+	case 1:
+		return contains_ascii_ci(s, "</pre>") || contains_ascii_ci(s, "</script>") ||
+		       contains_ascii_ci(s, "</style>") || contains_ascii_ci(s, "</textarea>")
+	case 2:
+		return strings.index(s, "-->") >= 0
+	case 3:
+		return strings.index(s, "?>") >= 0
+	case 4:
+		return strings.index_byte(s, '>') >= 0
+	case 5:
+		return strings.index(s, "]]>") >= 0
+	case 6, 7:
+		return false // types 6 & 7 terminate on a blank line
+	}
+	return false
+}
+
+// --- Lazy continuation open-paragraph tracker (O(1) per line) ----------------
+
+@(private = "file")
+Lazy_State :: struct {
+	in_paragraph: bool,
+	in_fence:     bool,
+	fence_char:   u8,
+	fence_len:    int,
+	in_html:      bool,
+	html_type:    u8,
+}
+
+@(private = "file")
+lazy_state_update :: proc(st: ^Lazy_State, doc: ^Document, line_text: string, max_depth: int) {
+	cur := line_text
+	// Unwrap nested blockquote / list-item prefixes only when not already inside
+	// a leaf fence or HTML block at this container level.
+	if !st.in_fence && !st.in_html {
+		for step := 0; step < max_depth; step += 1 {
+			if rest, ok := match_blockquote(doc, cur); ok {
+				cur = rest
+				continue
+			}
+			if !st.in_paragraph {
+				if lm, ok := match_list_marker(doc, cur, interrupting_paragraph = false); ok {
+					cur = lm.first_line
+					continue
+				}
+			}
+			break
+		}
+	}
+
+	if st.in_fence {
+		if match_fence_close(cur, st.fence_char, st.fence_len) {
+			st.in_fence = false
+		}
+		st.in_paragraph = false
+		return
+	}
+	if st.in_html {
+		if is_blank_line(cur) && (st.html_type == 6 || st.html_type == 7) {
+			st.in_html = false
+		} else if match_html_block_end(cur, st.html_type) {
+			st.in_html = false
+		}
+		st.in_paragraph = false
+		return
+	}
+	if is_blank_line(cur) {
+		st.in_paragraph = false
+		return
+	}
+	if !st.in_paragraph {
+		if cols, _ := count_indent(cur); cols >= 4 {
+			st.in_paragraph = false
+			return
+		}
+	}
+	if fch, flen, _, _, ok := match_fence_open(cur); ok {
+		st.in_fence = true
+		st.fence_char = fch
+		st.fence_len = flen
+		st.in_paragraph = false
+		return
+	}
+	if _, _, ok := match_atx_heading(cur); ok {
+		st.in_paragraph = false
+		return
+	}
+	if match_thematic_break(cur) {
+		st.in_paragraph = false
+		return
+	}
+	if htype, hok := match_html_block_open(cur, allow_type7 = !st.in_paragraph); hok {
+		st.in_paragraph = false
+		if !match_html_block_end(cur, htype) {
+			st.in_html = true
+			st.html_type = htype
+		}
+		return
+	}
+	st.in_paragraph = true
+}
+
+@(private = "file")
+lazy_state_can_continue :: proc(st: ^Lazy_State) -> bool {
+	return st.in_paragraph && !st.in_fence && !st.in_html
+}
+
 // --- Core recursive block parser ---------------------------------------------
 
 @(private = "file")
@@ -809,6 +1164,9 @@ line_interrupts_paragraph :: proc(doc: ^Document, line: string, next_line: strin
 		return true
 	}
 	if match_thematic_break(line) {
+		return true
+	}
+	if _, ok := match_html_block_open(line, allow_type7 = false); ok {
 		return true
 	}
 	if _, ok := match_blockquote(doc, line); ok {
@@ -959,6 +1317,39 @@ parse_blocks_in :: proc(doc: ^Document, parent: int, lines: []Line_Slice, depth:
 			continue
 		}
 
+		// 4b. CommonMark 4.6 HTML block (kept verbatim as literal text, never inline-parsed).
+		if htype, hok := match_html_block_open(line.text, allow_type7 = true); hok {
+			start_i := i
+			end_i := i
+			hb: strings.Builder
+			strings.builder_init(&hb, doc.allocator)
+			strings.write_string(&hb, line.text)
+			closed := match_html_block_end(line.text, htype)
+			i += 1
+			for !closed && i < n {
+				if (htype == 6 || htype == 7) && is_blank_line(lines[i].text) {
+					break
+				}
+				strings.write_byte(&hb, '\n')
+				strings.write_string(&hb, lines[i].text)
+				end_i = i
+				if match_html_block_end(lines[i].text, htype) {
+					i += 1
+					break
+				}
+				i += 1
+			}
+			blk, bok := doc_add_block(doc, parent, .Html_Block, lim)
+			if !bok {
+				strings.builder_destroy(&hb)
+				return
+			}
+			doc.blocks[blk].raw_inline = doc_take_string(doc, strings.to_string(hb))
+			doc.blocks[blk].src_start = lines[start_i].src_start
+			doc.blocks[blk].src_end = lines[end_i].src_end
+			continue
+		}
+
 		// 5. Block quote (>, guarded by max_nesting_depth).
 		if first_rest, ok := match_blockquote(doc, line.text); ok {
 			if depth + 1 >= lim.max_nesting_depth {
@@ -979,15 +1370,19 @@ parse_blocks_in :: proc(doc: ^Document, parent: int, lines: []Line_Slice, depth:
 			inner := make([dynamic]Line_Slice, 0, 8, context.temp_allocator)
 			defer delete(inner)
 			append(&inner, Line_Slice{text = first_rest, src_start = line.src_start, src_end = line.src_end})
+			lazy: Lazy_State
+			lazy_state_update(&lazy, doc, first_rest, lim.max_nesting_depth)
 			i += 1
 			for i < n {
 				if rest, qok := match_blockquote(doc, lines[i].text); qok {
 					append(&inner, Line_Slice{text = rest, src_start = lines[i].src_start, src_end = lines[i].src_end})
+					lazy_state_update(&lazy, doc, rest, lim.max_nesting_depth)
 					i += 1
-				} else if !is_blank_line(lines[i].text) && len(inner) > 0 && !is_blank_line(inner[len(inner) - 1].text) &&
+				} else if lazy_state_can_continue(&lazy) && !is_blank_line(lines[i].text) &&
 				          !line_interrupts_paragraph(doc, lines[i].text, i + 1 < n ? lines[i + 1].text : "", i + 1 < n, lim) {
-					// Lazy continuation line of a paragraph inside the blockquote.
+					// Lazy continuation line of an open paragraph inside the blockquote.
 					append(&inner, lines[i])
+					lazy_state_update(&lazy, doc, lines[i].text, lim.max_nesting_depth)
 					i += 1
 				} else {
 					break
@@ -1146,6 +1541,8 @@ parse_list :: proc(doc: ^Document, parent: int, lines: []Line_Slice, start_i: in
 			src_start = lines[i].src_start,
 			src_end   = lines[i].src_end,
 		})
+		lazy: Lazy_State
+		lazy_state_update(&lazy, doc, cur_m.first_line, lim.max_nesting_depth)
 		i += 1
 
 		saw_blank_in_item := false
@@ -1168,6 +1565,7 @@ parse_list :: proc(doc: ^Document, parent: int, lines: []Line_Slice, start_i: in
 					saw_blank_in_item = true
 					for k in i ..< j {
 						append(&item_lines, Line_Slice{text = "", src_start = lines[k].src_start, src_end = lines[k].src_end})
+						lazy_state_update(&lazy, doc, "", lim.max_nesting_depth)
 					}
 					i = j
 					continue
@@ -1188,11 +1586,13 @@ parse_list :: proc(doc: ^Document, parent: int, lines: []Line_Slice, start_i: in
 
 			c_cols, _ := count_indent(lines[i].text)
 			if c_cols >= cur_m.content_cols {
+				stripped := strip_columns(doc, lines[i].text, cur_m.content_cols)
 				append(&item_lines, Line_Slice{
-					text      = strip_columns(doc, lines[i].text, cur_m.content_cols),
+					text      = stripped,
 					src_start = lines[i].src_start,
 					src_end   = lines[i].src_end,
 				})
+				lazy_state_update(&lazy, doc, stripped, lim.max_nesting_depth)
 				i += 1
 				continue
 			}
@@ -1204,11 +1604,12 @@ parse_list :: proc(doc: ^Document, parent: int, lines: []Line_Slice, start_i: in
 			if _, nok := match_list_marker(doc, lines[i].text, interrupting_paragraph = false); nok {
 				break
 			}
-			// Lazy continuation line if item has open paragraph and line doesn't interrupt.
+			// Lazy continuation line ONLY if item ends in an open paragraph (never a fenced code block or HTML block).
 			next_txt := i + 1 < n ? lines[i + 1].text : ""
-			if len(item_lines) > 0 && !is_blank_line(item_lines[len(item_lines) - 1].text) &&
+			if lazy_state_can_continue(&lazy) &&
 			   !line_interrupts_paragraph(doc, lines[i].text, next_txt, i + 1 < n, lim) {
 				append(&item_lines, lines[i])
+				lazy_state_update(&lazy, doc, lines[i].text, lim.max_nesting_depth)
 				i += 1
 				continue
 			}
@@ -1316,6 +1717,9 @@ parse_table :: proc(
 			break
 		}
 		if match_thematic_break(lines[i].text) {
+			break
+		}
+		if _, ok := match_html_block_open(lines[i].text, allow_type7 = false); ok {
 			break
 		}
 		if _, ok := match_blockquote(doc, lines[i].text); ok {

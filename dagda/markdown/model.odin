@@ -3,6 +3,7 @@ package markdown
 import "core:fmt"
 import "core:mem"
 import "core:strings"
+import "core:unicode/utf8"
 import "dagda:dagda"
 
 // Flat document model for native Dagda layout, virtualization, inline styling,
@@ -134,20 +135,32 @@ Flat_Block :: struct {
 	table_align_start: int,
 }
 
+// Selectable_Item is one selectable text target (block or table cell) in
+// document reading order, independent of viewport virtualization.
+Selectable_Item :: struct {
+	id:   dagda.Object_Id,
+	text: string,
+}
+
 // Doc_Model is the flattened, virtualizable representation of a parsed Document
 // styled with Theme tokens. Release with doc_model_destroy.
 Doc_Model :: struct {
-	allocator:     mem.Allocator,
-	doc_id:        dagda.Object_Id,
-	blocks:        [dynamic]Flat_Block,
-	spans:         [dynamic]dagda.Text_Style_Span,
-	links:         [dynamic]Link_Ref,
-	inline_images: [dynamic]Inline_Image_Ref,
-	pieces:        [dynamic]Inline_Markdown_Piece,
-	table_rows:    [dynamic]Flat_Table_Row,
-	table_cells:   [dynamic]Flat_Table_Cell,
-	table_aligns:  [dynamic]Table_Align,
-	owned_strings: [dynamic]string,
+	allocator:         mem.Allocator,
+	doc_id:            dagda.Object_Id,
+	blocks:            [dynamic]Flat_Block,
+	spans:             [dynamic]dagda.Text_Style_Span,
+	links:             [dynamic]Link_Ref,
+	inline_images:     [dynamic]Inline_Image_Ref,
+	pieces:            [dynamic]Inline_Markdown_Piece,
+	table_rows:        [dynamic]Flat_Table_Row,
+	table_cells:       [dynamic]Flat_Table_Cell,
+	table_aligns:      [dynamic]Table_Align,
+	owned_strings:     [dynamic]string,
+	selectable_items:  [dynamic]Selectable_Item,
+	block_id_map:      map[dagda.Object_Id]int,
+	cell_id_map:       map[dagda.Object_Id]int,
+	link_action_map:   map[dagda.Object_Id]int,
+	selectable_id_map: map[dagda.Object_Id]int,
 }
 
 doc_model_destroy :: proc(m: ^Doc_Model) {
@@ -170,6 +183,11 @@ doc_model_destroy :: proc(m: ^Doc_Model) {
 	delete(m.table_rows)
 	delete(m.table_cells)
 	delete(m.table_aligns)
+	delete(m.selectable_items)
+	delete(m.block_id_map)
+	delete(m.cell_id_map)
+	delete(m.link_action_map)
+	delete(m.selectable_id_map)
 	m^ = {}
 }
 
@@ -195,7 +213,7 @@ model_take_string :: proc(m: ^Doc_Model, s: string) -> string {
 	return s
 }
 
-// build_model flattens doc into a Doc_Model with path-derived stable IDs,
+// build_model flattens doc into a Doc_Model with content-derived stable IDs,
 // Dagda Text_Style_Spans, Text_Link metadata, inline images, and Markdown copy
 // reconstruction metadata.
 build_model :: proc(doc: ^Document, doc_id: dagda.Object_Id, theme: Theme, allocator := context.allocator) -> Doc_Model {
@@ -212,21 +230,59 @@ build_model :: proc(doc: ^Document, doc_id: dagda.Object_Id, theme: Theme, alloc
 	m.table_cells.allocator = allocator
 	m.table_aligns.allocator = allocator
 	m.owned_strings.allocator = allocator
+	m.selectable_items.allocator = allocator
+	m.block_id_map.allocator = allocator
+	m.cell_id_map.allocator = allocator
+	m.link_action_map.allocator = allocator
+	m.selectable_id_map.allocator = allocator
 
 	if doc == nil || len(doc.blocks) == 0 {
 		return m
 	}
 
-	path := make([dynamic]u32, 0, 16, context.temp_allocator)
-	defer delete(path)
+	est_blocks := max(len(doc.blocks), 16)
+	reserve(&m.blocks, est_blocks)
+	occ_counts := make(map[u64]u32, min(est_blocks, 4096), context.temp_allocator)
+	defer delete(occ_counts)
 
 	ctx := Flatten_Ctx{
-		doc   = doc,
-		model = &m,
-		theme = theme,
-		path  = &path,
+		doc        = doc,
+		model      = &m,
+		theme      = theme,
+		occ_counts = &occ_counts,
 	}
 	flatten_children(&ctx, doc.root)
+
+	// Build O(1) lookup maps and document-order selectable target list.
+	reserve(&m.block_id_map, len(m.blocks))
+	reserve(&m.selectable_items, len(m.blocks))
+	reserve(&m.selectable_id_map, len(m.blocks))
+	reserve(&m.link_action_map, len(m.links))
+	for blk, bi in m.blocks {
+		m.block_id_map[blk.id] = bi
+		switch blk.kind {
+		case .Heading, .Paragraph, .List_Item, .Code_Block:
+			sidx := len(m.selectable_items)
+			append(&m.selectable_items, Selectable_Item{id = blk.id, text = blk.text})
+			m.selectable_id_map[blk.id] = sidx
+		case .Table:
+			for r in 0 ..< blk.table_row_count {
+				row := m.table_rows[blk.table_row_start + r]
+				for ci in 0 ..< row.cell_count {
+					cidx := row.cell_start + ci
+					cell := m.table_cells[cidx]
+					m.cell_id_map[cell.id] = cidx
+					sidx := len(m.selectable_items)
+					append(&m.selectable_items, Selectable_Item{id = cell.id, text = cell.text})
+					m.selectable_id_map[cell.id] = sidx
+				}
+			}
+		case .Thematic_Break, .Block_Image:
+		}
+	}
+	for lk, li in m.links {
+		m.link_action_map[lk.action_id] = li
+	}
 	return m
 }
 
@@ -235,7 +291,7 @@ Flatten_Ctx :: struct {
 	doc:            ^Document,
 	model:          ^Doc_Model,
 	theme:          Theme,
-	path:           ^[dynamic]u32,
+	occ_counts:     ^map[u64]u32,
 	quote_depth:    int,
 	list_depth:     int,
 	list_ordered:   bool,
@@ -244,7 +300,92 @@ Flatten_Ctx :: struct {
 	list_delimiter: u8,
 	pending_item:   bool,
 	pending_task:   Task_State,
-	pending_item_id: dagda.Object_Id,
+}
+
+@(private = "file")
+is_normalized_block_key :: proc(s: string) -> bool {
+	if len(s) == 0 {
+		return true
+	}
+	prev_sp := false
+	for i in 0 ..< len(s) {
+		c := s[i]
+		if c == '\t' || c == '\n' || c == '\r' {
+			return false
+		}
+		if c == ' ' {
+			if prev_sp {
+				return false
+			}
+			prev_sp = true
+		} else {
+			prev_sp = false
+		}
+	}
+	return true
+}
+
+@(private = "file")
+alloc_content_block_id :: proc(ctx: ^Flatten_Ctx, kind: Flat_Block_Kind, content: string) -> dagda.Object_Id {
+	base: u64
+	if kind == .Heading {
+		norm := heading_slug(content, context.temp_allocator)
+		defer delete(norm, context.temp_allocator)
+		base = block_content_hash(ctx.model.doc_id, kind, norm)
+	} else {
+		trimmed := strings.trim_space(content)
+		if is_normalized_block_key(trimmed) {
+			base = block_content_hash(ctx.model.doc_id, kind, trimmed)
+		} else {
+			norm := normalize_block_key(trimmed, context.temp_allocator)
+			defer delete(norm, context.temp_allocator)
+			base = block_content_hash(ctx.model.doc_id, kind, norm)
+		}
+	}
+	occ := ctx.occ_counts^[base]
+	ctx.occ_counts^[base] = occ + 1
+	return finalize_id_from_base(base, occ)
+}
+
+// write_md_link_dest writes url as a valid CommonMark link destination,
+// wrapping in `<...>` whenever url contains whitespace, control bytes, '<',
+// '>', or unbalanced parentheses.
+@(private = "file")
+write_md_link_dest :: proc(b: ^strings.Builder, url: string) {
+	needs_angles := false
+	parens := 0
+	for i in 0 ..< len(url) {
+		c := url[i]
+		if c <= 0x20 || c == 0x7F || c == '<' || c == '>' {
+			needs_angles = true
+			break
+		}
+		if c == '(' {
+			parens += 1
+		} else if c == ')' {
+			parens -= 1
+			if parens < 0 {
+				needs_angles = true
+				break
+			}
+		}
+	}
+	if parens != 0 {
+		needs_angles = true
+	}
+	if !needs_angles {
+		strings.write_string(b, url)
+		return
+	}
+	strings.write_byte(b, '<')
+	for i in 0 ..< len(url) {
+		c := url[i]
+		if c == '\\' || c == '<' || c == '>' {
+			strings.write_byte(b, '\\')
+		}
+		strings.write_byte(b, c)
+	}
+	strings.write_byte(b, '>')
 }
 
 @(private = "file")
@@ -252,9 +393,7 @@ flatten_children :: proc(ctx: ^Flatten_Ctx, parent_idx: int) {
 	child := ctx.doc.blocks[parent_idx].first_child
 	for child >= 0 {
 		blk := ctx.doc.blocks[child]
-		append(ctx.path, blk.child_index)
 		flatten_block(ctx, child)
-		pop(ctx.path)
 		child = blk.next_sibling
 	}
 }
@@ -313,7 +452,17 @@ collect_inline_plain_text :: proc(doc: ^Document, first_inline: int, b: ^strings
 }
 
 @(private = "file")
+HEADING_PREFIXES := [6]string{"# ", "## ", "### ", "#### ", "##### ", "###### "}
+
+@(private = "file")
 build_block_prefix :: proc(m: ^Doc_Model, kind: Flat_Block_Kind, heading_level: u8, quote_depth: int, list_depth: int, list_ordered: bool, list_number: int, list_delimiter: u8, task_state: Task_State, is_list_first: bool) -> string {
+	if quote_depth == 0 && !is_list_first {
+		if kind == .Heading {
+			lvl := clamp(int(heading_level), 1, 6)
+			return HEADING_PREFIXES[lvl - 1]
+		}
+		return ""
+	}
 	b: strings.Builder
 	strings.builder_init(&b, m.allocator)
 	for _ in 0 ..< quote_depth {
@@ -338,10 +487,7 @@ build_block_prefix :: proc(m: ^Doc_Model, kind: Flat_Block_Kind, heading_level: 
 	}
 	if kind == .Heading {
 		lvl := clamp(int(heading_level), 1, 6)
-		for _ in 0 ..< lvl {
-			strings.write_byte(&b, '#')
-		}
-		strings.write_byte(&b, ' ')
+		strings.write_string(&b, HEADING_PREFIXES[lvl - 1])
 	}
 	return model_take_string(m, strings.to_string(b))
 }
@@ -350,7 +496,6 @@ build_block_prefix :: proc(m: ^Doc_Model, kind: Flat_Block_Kind, heading_level: 
 flatten_block :: proc(ctx: ^Flatten_Ctx, block_idx: int) {
 	blk := ctx.doc.blocks[block_idx]
 	m := ctx.model
-	id := block_id(m.doc_id, ctx.path[:])
 
 	switch blk.kind {
 	case .Document:
@@ -378,9 +523,7 @@ flatten_block :: proc(ctx: ^Flatten_Ctx, block_idx: int) {
 		item := blk.first_child
 		for item >= 0 {
 			iblk := ctx.doc.blocks[item]
-			append(ctx.path, iblk.child_index)
 			flatten_list_item(ctx, item)
-			pop(ctx.path)
 			ctx.list_number += 1
 			item = iblk.next_sibling
 		}
@@ -395,7 +538,7 @@ flatten_block :: proc(ctx: ^Flatten_Ctx, block_idx: int) {
 		flatten_list_item(ctx, block_idx)
 
 	case .Heading:
-		emit_text_block(ctx, block_idx, id, .Heading, ROLE_HEADING, blk.heading_level, false)
+		emit_text_block(ctx, block_idx, .Heading, ROLE_HEADING, blk.heading_level, false)
 
 	case .Paragraph:
 		// If this paragraph is a standalone image (and not the header of a list item),
@@ -410,6 +553,14 @@ flatten_block :: proc(ctx: ^Flatten_Ctx, block_idx: int) {
 				src := model_own_string(m, inl.url)
 				title := model_own_string(m, inl.title)
 
+				key_b: strings.Builder
+				strings.builder_init(&key_b, context.temp_allocator)
+				defer strings.builder_destroy(&key_b)
+				strings.write_string(&key_b, src)
+				strings.write_byte(&key_b, 0)
+				strings.write_string(&key_b, alt)
+				id := alloc_content_block_id(ctx, .Block_Image, strings.to_string(key_b))
+
 				md_b: strings.Builder
 				strings.builder_init(&md_b, m.allocator)
 				for _ in 0 ..< ctx.quote_depth {
@@ -418,7 +569,7 @@ flatten_block :: proc(ctx: ^Flatten_Ctx, block_idx: int) {
 				strings.write_string(&md_b, "![")
 				strings.write_string(&md_b, alt)
 				strings.write_string(&md_b, "](")
-				strings.write_string(&md_b, src)
+				write_md_link_dest(&md_b, src)
 				if len(title) > 0 {
 					strings.write_string(&md_b, " \"")
 					strings.write_string(&md_b, title)
@@ -444,15 +595,48 @@ flatten_block :: proc(ctx: ^Flatten_Ctx, block_idx: int) {
 		}
 
 		is_item := ctx.pending_item
-		use_id := is_item ? ctx.pending_item_id : id
 		kind := is_item ? Flat_Block_Kind.List_Item : Flat_Block_Kind.Paragraph
 		role := is_item ? ROLE_LIST_ITEM : ROLE_PARAGRAPH
 		ctx.pending_item = false
-		emit_text_block(ctx, block_idx, use_id, kind, role, 0, is_item)
+		emit_text_block(ctx, block_idx, kind, role, 0, is_item)
+
+	case .Html_Block:
+		// Raw HTML block: stored verbatim as literal paragraph text, never inline-parsed.
+		raw_txt := model_own_string(m, blk.raw_inline)
+		id := alloc_content_block_id(ctx, .Paragraph, raw_txt)
+		md_txt := raw_txt
+		if ctx.quote_depth > 0 {
+			mb: strings.Builder
+			strings.builder_init(&mb, m.allocator)
+			for _ in 0 ..< ctx.quote_depth {
+				strings.write_string(&mb, "> ")
+			}
+			strings.write_string(&mb, raw_txt)
+			md_txt = model_take_string(m, strings.to_string(mb))
+		}
+		append(&m.blocks, Flat_Block{
+			id          = id,
+			kind        = .Paragraph,
+			role        = ROLE_PARAGRAPH,
+			ast_block   = block_idx,
+			quote_depth = ctx.quote_depth,
+			list_depth  = ctx.list_depth,
+			text        = raw_txt,
+			markdown    = md_txt,
+		})
 
 	case .Code_Block:
 		code_txt := model_own_string(m, blk.code_text)
 		lang := model_own_string(m, blk.code_info)
+
+		key_b: strings.Builder
+		strings.builder_init(&key_b, context.temp_allocator)
+		defer strings.builder_destroy(&key_b)
+		strings.write_string(&key_b, lang)
+		strings.write_byte(&key_b, 0)
+		strings.write_string(&key_b, code_txt)
+		id := alloc_content_block_id(ctx, .Code_Block, strings.to_string(key_b))
+
 		md_b: strings.Builder
 		strings.builder_init(&md_b, m.allocator)
 		for _ in 0 ..< ctx.quote_depth {
@@ -478,6 +662,7 @@ flatten_block :: proc(ctx: ^Flatten_Ctx, block_idx: int) {
 		})
 
 	case .Thematic_Break:
+		id := alloc_content_block_id(ctx, .Thematic_Break, "")
 		append(&m.blocks, Flat_Block{
 			id          = id,
 			kind        = .Thematic_Break,
@@ -489,7 +674,7 @@ flatten_block :: proc(ctx: ^Flatten_Ctx, block_idx: int) {
 		})
 
 	case .Table:
-		emit_table_block(ctx, block_idx, id)
+		emit_table_block(ctx, block_idx)
 
 	case .Table_Row, .Table_Cell:
 		// Handled by emit_table_block.
@@ -499,10 +684,10 @@ flatten_block :: proc(ctx: ^Flatten_Ctx, block_idx: int) {
 @(private = "file")
 flatten_list_item :: proc(ctx: ^Flatten_Ctx, item_idx: int) {
 	iblk := ctx.doc.blocks[item_idx]
-	item_id := block_id(ctx.model.doc_id, ctx.path[:])
 
 	if iblk.first_child < 0 {
 		// Empty list item: still emit one Flat_Block with role md.list_item.
+		item_id := alloc_content_block_id(ctx, .List_Item, "")
 		prefix := build_block_prefix(
 			ctx.model, .List_Item, 0, ctx.quote_depth, ctx.list_depth,
 			ctx.list_ordered, ctx.list_number, ctx.list_delimiter, iblk.task_state, true,
@@ -528,11 +713,9 @@ flatten_list_item :: proc(ctx: ^Flatten_Ctx, item_idx: int) {
 
 	prev_pending := ctx.pending_item
 	prev_task := ctx.pending_task
-	prev_id := ctx.pending_item_id
 
 	ctx.pending_item = true
 	ctx.pending_task = iblk.task_state
-	ctx.pending_item_id = item_id
 
 	child := iblk.first_child
 	first := true
@@ -540,13 +723,9 @@ flatten_list_item :: proc(ctx: ^Flatten_Ctx, item_idx: int) {
 		cblk := ctx.doc.blocks[child]
 		if first && cblk.kind != .Paragraph {
 			// List item starts with a non-paragraph (e.g. code block or nested list).
-			// Emit the list item header block if it has a task checkbox or just let
-			// the child render indented.
 			ctx.pending_item = false
 		}
-		append(ctx.path, cblk.child_index)
 		flatten_block(ctx, child)
-		pop(ctx.path)
 		ctx.pending_item = false
 		first = false
 		child = cblk.next_sibling
@@ -554,7 +733,6 @@ flatten_list_item :: proc(ctx: ^Flatten_Ctx, item_idx: int) {
 
 	ctx.pending_item = prev_pending
 	ctx.pending_task = prev_task
-	ctx.pending_item_id = prev_id
 }
 
 // Inline_Accum collects plain text, Text_Style_Spans, Link_Refs, Inline_Image_Refs,
@@ -690,7 +868,7 @@ emit_inlines_rec :: proc(acc: ^Inline_Accum, first_inline: int, depth: int = 0) 
 			strings.write_byte(&acc.md, '[')
 			emit_inlines_rec(acc, inl.first_child, depth + 1)
 			strings.write_string(&acc.md, "](")
-			strings.write_string(&acc.md, inl.url)
+			write_md_link_dest(&acc.md, inl.url)
 			if len(inl.title) > 0 {
 				strings.write_string(&acc.md, " \"")
 				strings.write_string(&acc.md, inl.title)
@@ -720,7 +898,7 @@ emit_inlines_rec :: proc(acc: ^Inline_Accum, first_inline: int, depth: int = 0) 
 				suf_b: strings.Builder
 				strings.builder_init(&suf_b, m.allocator)
 				strings.write_string(&suf_b, "](")
-				strings.write_string(&suf_b, url_owned)
+				write_md_link_dest(&suf_b, url_owned)
 				if len(title_owned) > 0 {
 					strings.write_string(&suf_b, " \"")
 					strings.write_string(&suf_b, title_owned)
@@ -761,7 +939,7 @@ emit_inlines_rec :: proc(acc: ^Inline_Accum, first_inline: int, depth: int = 0) 
 			strings.write_string(&img_md_b, "![")
 			strings.write_string(&img_md_b, alt)
 			strings.write_string(&img_md_b, "](")
-			strings.write_string(&img_md_b, src)
+			write_md_link_dest(&img_md_b, src)
 			if len(title) > 0 {
 				strings.write_string(&img_md_b, " \"")
 				strings.write_string(&img_md_b, title)
@@ -781,14 +959,67 @@ emit_inlines_rec :: proc(acc: ^Inline_Accum, first_inline: int, depth: int = 0) 
 	}
 }
 
+// sanitize_text_ranges validates spans, links, and inline images in O(len(text) + num_ranges):
+// validates UTF-8 once and precomputes grapheme boundaries in a single forward pass.
 @(private = "file")
 sanitize_text_ranges :: proc(m: ^Doc_Model, text: string, span_start, link_start, img_start: int) {
-	// Filter any spans that split a grapheme cluster (e.g. combining mark across
-	// a Markdown delimiter boundary in adversarial input).
+	if len(m.spans) == span_start && len(m.links) == link_start && len(m.inline_images) == img_start {
+		return
+	}
+	if !utf8.valid_string(text) {
+		resize(&m.spans, span_start)
+		resize(&m.links, link_start)
+		resize(&m.inline_images, img_start)
+		return
+	}
+
+	n := len(text)
+	// Fast path: pure ASCII without '\r' has a grapheme boundary at every byte index.
+	ascii_no_cr := true
+	for i in 0 ..< n {
+		c := text[i]
+		if c >= 0x80 || c == '\r' {
+			ascii_no_cr = false
+			break
+		}
+	}
+
+	boundaries: []bool
+	if !ascii_no_cr {
+		boundaries = make([]bool, n + 1, context.temp_allocator)
+		boundaries[0] = true
+		boundaries[n] = true
+		it := utf8.decode_grapheme_iterator_make(text)
+		for {
+			_, g, ok := utf8.decode_grapheme_iterate(&it)
+			if !ok {
+				break
+			}
+			if g.byte_index >= 0 && g.byte_index <= n {
+				boundaries[g.byte_index] = true
+			}
+		}
+	}
+	defer if len(boundaries) > 0 { delete(boundaries, context.temp_allocator) }
+
+	is_boundary :: proc(ascii: bool, bounds: []bool, n, pos: int) -> bool {
+		if pos < 0 || pos > n {
+			return false
+		}
+		if ascii {
+			return true
+		}
+		return bounds[pos]
+	}
+
+	// Filter spans that split a grapheme cluster or carry no valid style field.
 	w := span_start
 	for i in span_start ..< len(m.spans) {
 		sp := m.spans[i]
-		if dagda.text_style_span_valid(text, sp) {
+		if sp.start >= 0 && sp.start < sp.end && sp.end <= n &&
+		   is_boundary(ascii_no_cr, boundaries, n, sp.start) &&
+		   is_boundary(ascii_no_cr, boundaries, n, sp.end) &&
+		   dagda.text_style_is_set(dagda.text_style_sanitize(sp.style)) {
 			m.spans[w] = sp
 			w += 1
 		}
@@ -799,9 +1030,9 @@ sanitize_text_ranges :: proc(m: ^Doc_Model, text: string, span_start, link_start
 	lw := link_start
 	for i in link_start ..< len(m.links) {
 		lk := m.links[i]
-		if lk.start >= 0 && lk.start < lk.end && lk.end <= len(text) &&
-		   dagda.clamp_grapheme_boundary(text, lk.start) == lk.start &&
-		   dagda.clamp_grapheme_boundary(text, lk.end) == lk.end {
+		if lk.start >= 0 && lk.start < lk.end && lk.end <= n &&
+		   is_boundary(ascii_no_cr, boundaries, n, lk.start) &&
+		   is_boundary(ascii_no_cr, boundaries, n, lk.end) {
 			m.links[lw] = lk
 			lw += 1
 		}
@@ -812,7 +1043,18 @@ sanitize_text_ranges :: proc(m: ^Doc_Model, text: string, span_start, link_start
 	iw := img_start
 	for i in img_start ..< len(m.inline_images) {
 		im := m.inline_images[i]
-		if dagda.inline_image_valid(text, {id = im.owner_id, start = im.start, end = im.end}) {
+		valid := im.start >= 0 && im.start < im.end && im.end <= n &&
+		         is_boundary(ascii_no_cr, boundaries, n, im.start) &&
+		         is_boundary(ascii_no_cr, boundaries, n, im.end)
+		if valid {
+			for k in im.start ..< im.end {
+				if text[k] == '\n' || text[k] == '\r' {
+					valid = false
+					break
+				}
+			}
+		}
+		if valid {
 			m.inline_images[iw] = im
 			iw += 1
 		}
@@ -824,7 +1066,6 @@ sanitize_text_ranges :: proc(m: ^Doc_Model, text: string, span_start, link_start
 emit_text_block :: proc(
 	ctx: ^Flatten_Ctx,
 	block_idx: int,
-	id: dagda.Object_Id,
 	kind: Flat_Block_Kind,
 	role: string,
 	heading_level: u8,
@@ -837,7 +1078,6 @@ emit_text_block :: proc(
 	piece_start := len(m.pieces)
 
 	// Headings start with an explicit base bold span so inner spans inherit bold.
-	// We emit the base bold span first (later spans override field-by-field).
 	base_bold_idx := -1
 	if kind == .Heading {
 		base_bold_idx = len(m.spans)
@@ -848,26 +1088,43 @@ emit_text_block :: proc(
 		})
 	}
 
-	acc := Inline_Accum{
-		doc      = ctx.doc,
-		model    = m,
-		theme    = ctx.theme,
-		owner_id = id,
-	}
-	strings.builder_init(&acc.plain, m.allocator)
-	strings.builder_init(&acc.md, m.allocator)
-
 	task := is_list_item ? ctx.pending_task : Task_State.None
 	prefix := build_block_prefix(
 		m, kind, heading_level, ctx.quote_depth, ctx.list_depth,
 		ctx.list_ordered, ctx.list_number, ctx.list_delimiter, task, is_list_item,
 	)
-	strings.write_string(&acc.md, prefix)
 
-	emit_inlines_rec(&acc, ctx.doc.blocks[block_idx].first_inline)
+	first_inl := ctx.doc.blocks[block_idx].first_inline
+	plain_txt: string
+	md_txt: string
+	if first_inl >= 0 && ctx.doc.inlines[first_inl].kind == .Text && ctx.doc.inlines[first_inl].next_sibling < 0 {
+		plain_txt = model_own_string(m, ctx.doc.inlines[first_inl].text)
+		if len(prefix) == 0 {
+			md_txt = plain_txt
+		} else {
+			mb: strings.Builder
+			strings.builder_init_len_cap(&mb, 0, len(prefix) + len(plain_txt), m.allocator)
+			strings.write_string(&mb, prefix)
+			strings.write_string(&mb, plain_txt)
+			md_txt = model_take_string(m, strings.to_string(mb))
+		}
+	} else {
+		acc := Inline_Accum{
+			doc      = ctx.doc,
+			model    = m,
+			theme    = ctx.theme,
+			owner_id = 0,
+		}
+		strings.builder_init(&acc.plain, m.allocator)
+		strings.builder_init(&acc.md, m.allocator)
+		strings.write_string(&acc.md, prefix)
+		emit_inlines_rec(&acc, first_inl)
+		plain_txt = model_take_string(m, strings.to_string(acc.plain))
+		md_txt = model_take_string(m, strings.to_string(acc.md))
+	}
 
-	plain_txt := model_take_string(m, strings.to_string(acc.plain))
-	md_txt := model_take_string(m, strings.to_string(acc.md))
+	// Derive content-based stable ID from block kind and plain text (or heading slug).
+	id := alloc_content_block_id(ctx, kind, plain_txt)
 
 	if base_bold_idx >= 0 {
 		if len(plain_txt) > 0 {
@@ -877,6 +1134,15 @@ emit_text_block :: proc(
 		}
 	}
 	sanitize_text_ranges(m, plain_txt, span_start, link_start, img_start)
+
+	// Patch owner_id and action_id now that content-derived block ID is known.
+	for i in link_start ..< len(m.links) {
+		m.links[i].owner_id = id
+		m.links[i].action_id = link_action_id(id, u32(i - link_start))
+	}
+	for i in img_start ..< len(m.inline_images) {
+		m.inline_images[i].owner_id = id
+	}
 
 	append(&m.blocks, Flat_Block{
 		id              = id,
@@ -906,7 +1172,7 @@ emit_text_block :: proc(
 }
 
 @(private = "file")
-emit_table_block :: proc(ctx: ^Flatten_Ctx, block_idx: int, table_id: dagda.Object_Id) {
+emit_table_block :: proc(ctx: ^Flatten_Ctx, block_idx: int) {
 	m := ctx.model
 	aligns := table_alignments(ctx.doc, block_idx)
 	col_count := len(aligns)
@@ -919,6 +1185,7 @@ emit_table_block :: proc(ctx: ^Flatten_Ctx, block_idx: int, table_id: dagda.Obje
 		append(&m.table_aligns, al)
 	}
 	row_start := len(m.table_rows)
+	cells_base := len(m.table_cells)
 
 	md_b: strings.Builder
 	strings.builder_init(&md_b, m.allocator)
@@ -940,7 +1207,6 @@ emit_table_block :: proc(ctx: ^Flatten_Ctx, block_idx: int, table_id: dagda.Obje
 		c_ord: u32 = 0
 		for cell_idx >= 0 && int(c_ord) < col_count {
 			cblk := ctx.doc.blocks[cell_idx]
-			cid := table_cell_id(table_id, r_ord, c_ord)
 
 			sp_s := len(m.spans)
 			lk_s := len(m.links)
@@ -957,7 +1223,7 @@ emit_table_block :: proc(ctx: ^Flatten_Ctx, block_idx: int, table_id: dagda.Obje
 				doc      = ctx.doc,
 				model    = m,
 				theme    = ctx.theme,
-				owner_id = cid,
+				owner_id = 0,
 			}
 			strings.builder_init(&acc.plain, m.allocator)
 			strings.builder_init(&acc.md, m.allocator)
@@ -983,8 +1249,8 @@ emit_table_block :: proc(ctx: ^Flatten_Ctx, block_idx: int, table_id: dagda.Obje
 			strings.write_string(&md_b, " |")
 
 			append(&m.table_cells, Flat_Table_Cell{
-				id          = cid,
-				table_id    = table_id,
+				id          = 0,
+				table_id    = 0,
 				row         = r_ord,
 				col         = c_ord,
 				is_header   = rblk.table_header,
@@ -1027,6 +1293,26 @@ emit_table_block :: proc(ctx: ^Flatten_Ctx, block_idx: int, table_id: dagda.Obje
 		row_idx = rblk.next_sibling
 	}
 
+	table_plain := model_take_string(m, strings.to_string(plain_b))
+	table_md := model_take_string(m, strings.to_string(md_b))
+	table_id := alloc_content_block_id(ctx, .Table, table_plain)
+
+	// Patch table_id, cell IDs, and per-cell link/image IDs now that table_id is known.
+	for ci in cells_base ..< len(m.table_cells) {
+		cell := &m.table_cells[ci]
+		cid := table_cell_id(table_id, cell.row, cell.col)
+		cell.table_id = table_id
+		cell.id = cid
+		for li in 0 ..< cell.link_count {
+			idx := cell.link_start + li
+			m.links[idx].owner_id = cid
+			m.links[idx].action_id = link_action_id(cid, u32(li))
+		}
+		for ii in 0 ..< cell.img_count {
+			m.inline_images[cell.img_start + ii].owner_id = cid
+		}
+	}
+
 	append(&m.blocks, Flat_Block{
 		id                = table_id,
 		kind              = .Table,
@@ -1034,8 +1320,8 @@ emit_table_block :: proc(ctx: ^Flatten_Ctx, block_idx: int, table_id: dagda.Obje
 		ast_block         = block_idx,
 		quote_depth       = ctx.quote_depth,
 		list_depth        = ctx.list_depth,
-		text              = model_take_string(m, strings.to_string(plain_b)),
-		markdown          = model_take_string(m, strings.to_string(md_b)),
+		text              = table_plain,
+		markdown          = table_md,
 		table_cols        = col_count,
 		table_row_start   = row_start,
 		table_row_count   = len(m.table_rows) - row_start,
@@ -1079,10 +1365,8 @@ find_link_by_action_id :: proc(m: ^Doc_Model, action_id: dagda.Object_Id) -> (re
 	if m == nil {
 		return {}, false
 	}
-	for l in m.links {
-		if l.action_id == action_id {
-			return l, true
-		}
+	if idx, found := m.link_action_map[action_id]; found && idx >= 0 && idx < len(m.links) {
+		return m.links[idx], true
 	}
 	return {}, false
 }
@@ -1091,10 +1375,8 @@ find_block_by_id :: proc(m: ^Doc_Model, id: dagda.Object_Id) -> (idx: int, ok: b
 	if m == nil {
 		return -1, false
 	}
-	for b, i in m.blocks {
-		if b.id == id {
-			return i, true
-		}
+	if i, found := m.block_id_map[id]; found && i >= 0 && i < len(m.blocks) {
+		return i, true
 	}
 	return -1, false
 }
@@ -1103,10 +1385,18 @@ find_table_cell_by_id :: proc(m: ^Doc_Model, id: dagda.Object_Id) -> (cell_idx: 
 	if m == nil {
 		return -1, false
 	}
-	for c, i in m.table_cells {
-		if c.id == id {
-			return i, true
-		}
+	if i, found := m.cell_id_map[id]; found && i >= 0 && i < len(m.table_cells) {
+		return i, true
+	}
+	return -1, false
+}
+
+find_selectable_item_by_id :: proc(m: ^Doc_Model, id: dagda.Object_Id) -> (idx: int, ok: bool) {
+	if m == nil {
+		return -1, false
+	}
+	if i, found := m.selectable_id_map[id]; found && i >= 0 && i < len(m.selectable_items) {
+		return i, true
 	}
 	return -1, false
 }
@@ -1312,6 +1602,105 @@ copy_selection_markdown :: proc(m: ^Doc_Model, ranges: []Selection_Slice, alloca
 		return "", false
 	}
 	return strings.to_string(b), true
+}
+
+// Document-level selection model independent of viewport materialization.
+Doc_Pos :: struct {
+	id:     dagda.Object_Id,
+	offset: int,
+}
+
+Doc_Selection :: struct {
+	active: bool,
+	anchor: Doc_Pos,
+	focus:  Doc_Pos,
+}
+
+// doc_select_all returns a Doc_Selection spanning every selectable block and
+// table cell in the document in reading order.
+doc_select_all :: proc(m: ^Doc_Model) -> Doc_Selection {
+	if m == nil || len(m.selectable_items) == 0 {
+		return {}
+	}
+	first := m.selectable_items[0]
+	last := m.selectable_items[len(m.selectable_items) - 1]
+	return Doc_Selection{
+		active = true,
+		anchor = {id = first.id, offset = 0},
+		focus  = {id = last.id, offset = len(last.text)},
+	}
+}
+
+// doc_selection_ranges expands a document-level Doc_Selection into per-item
+// Selection_Slices in reading order across the full document (including
+// unmaterialized blocks and table rows).
+doc_selection_ranges :: proc(m: ^Doc_Model, sel: Doc_Selection, out: ^[dynamic]Selection_Slice) -> bool {
+	if out != nil {
+		clear(out)
+	}
+	if m == nil || out == nil || !sel.active {
+		return false
+	}
+	ia, oka := find_selectable_item_by_id(m, sel.anchor.id)
+	if_, okf := find_selectable_item_by_id(m, sel.focus.id)
+	if !oka || !okf {
+		return false
+	}
+	lo_idx, hi_idx: int
+	lo_off, hi_off: int
+	if ia < if_ || (ia == if_ && sel.anchor.offset <= sel.focus.offset) {
+		lo_idx, hi_idx = ia, if_
+		lo_off, hi_off = sel.anchor.offset, sel.focus.offset
+	} else {
+		lo_idx, hi_idx = if_, ia
+		lo_off, hi_off = sel.focus.offset, sel.anchor.offset
+	}
+	if lo_idx == hi_idx && lo_off >= hi_off {
+		return false
+	}
+	for idx in lo_idx ..= hi_idx {
+		it := m.selectable_items[idx]
+		n := len(it.text)
+		s, e: int
+		switch {
+		case idx == lo_idx && idx == hi_idx:
+			s = clamp(lo_off, 0, n)
+			e = clamp(hi_off, s, n)
+		case idx == lo_idx:
+			s = clamp(lo_off, 0, n)
+			e = n
+		case idx == hi_idx:
+			s = 0
+			e = clamp(hi_off, 0, n)
+		case:
+			s = 0
+			e = n
+		}
+		append(out, Selection_Slice{id = it.id, start = s, end = e})
+	}
+	return len(out^) > 0
+}
+
+// doc_selection_plain formats a document-level selection as plain text across
+// the full document, regardless of which blocks are currently materialized.
+doc_selection_plain :: proc(m: ^Doc_Model, sel: Doc_Selection, allocator := context.allocator) -> (text: string, ok: bool) {
+	ranges := make([dynamic]Selection_Slice, 0, 16, context.temp_allocator)
+	defer delete(ranges)
+	if !doc_selection_ranges(m, sel, &ranges) {
+		return "", false
+	}
+	return copy_selection_plain(m, ranges[:], allocator)
+}
+
+// doc_selection_markdown formats a document-level selection as canonical
+// Markdown source across the full document, regardless of materialization.
+doc_selection_markdown :: proc(m: ^Doc_Model, sel: Doc_Selection, allocator := context.allocator) -> (text: string, ok: bool) {
+	ranges := make([dynamic]Selection_Slice, 0, 16, context.temp_allocator)
+	defer delete(ranges)
+	if !doc_selection_ranges(m, sel, &ranges) {
+		return "", false
+	}
+	return copy_selection_markdown(m, ranges[:], allocator)
 }
 
 // copy_selection_plain formats the selected ranges of Doc_Model as plain text,

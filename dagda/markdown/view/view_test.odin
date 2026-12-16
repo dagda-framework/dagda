@@ -165,3 +165,145 @@ test_code_block_hook_409_override :: proc(t: ^testing.T) {
 	}
 	testing.expect(t, found_custom, "custom #409 code block element emitted")
 }
+
+@(test)
+test_borrowed_storage_deferred_free_until_view_begin :: proc(t: ^testing.T) {
+	v := new(View)
+	defer {
+		view_destroy(v)
+		free(v)
+	}
+	testing.expect(t, view_init(v, 8100, .Dark))
+	view_set_markdown(v, "# Initial Heading\n\nBody paragraph text.")
+
+	view_begin(v, {720, 480})
+	view_build_document(v, {0, 0, 720, 480})
+	canvas := view_end(v)
+
+	// Find the heading text slice borrowed by the current frame.
+	borrowed_heading := ""
+	for el in canvas.elements {
+		if el.info.role == md.ROLE_HEADING {
+			borrowed_heading = el.text
+			break
+		}
+	}
+	testing.expect_value(t, borrowed_heading, "Initial Heading")
+
+	// Simulating App.handle calling view_set_scheme and view_set_markdown while
+	// the current frame still borrows `borrowed_heading`.
+	view_set_scheme(v, .Light)
+	view_set_markdown(v, "# Replaced Heading\n\nDifferent content.")
+	testing.expect(t, len(v.retired_models) >= 2, "old models must stay alive until next view_begin")
+	testing.expect_value(t, borrowed_heading, "Initial Heading")
+
+	// Next view_begin releases all retired models cleanly (zero leaks verified by test runner).
+	view_begin(v, {720, 480})
+	testing.expect_value(t, len(v.retired_models), 0)
+	testing.expect_value(t, len(v.retired_docs), 0)
+	view_build_document(v, {0, 0, 720, 480})
+	canvas2 := view_end(v)
+	new_heading := ""
+	for el in canvas2.elements {
+		if el.info.role == md.ROLE_HEADING {
+			new_heading = el.text
+			break
+		}
+	}
+	testing.expect_value(t, new_heading, "Replaced Heading")
+}
+
+@(test)
+test_large_gfm_table_row_virtualization_and_dynamic_growth :: proc(t: ^testing.T) {
+	v := new(View)
+	defer {
+		view_destroy(v)
+		free(v)
+	}
+	// Intentionally tiny initial capacity hints to prove dynamic growth never drops content.
+	tiny := Capacity{
+		elements      = 4,
+		graphics      = 4,
+		label_styles  = 4,
+		styled_texts  = 4,
+		text_links    = 2,
+		inline_images = 2,
+		selectable    = 4,
+		wrap          = 4,
+		text_families = 2,
+		a11y          = 4,
+		scroll_kids   = 4,
+		text_bytes    = 16,
+	}
+	testing.expect(t, view_init(v, 8200, .Dark, capacity = tiny))
+
+	// 1. Tall 500-row x 6-column table with a link in every row.
+	b: strings.Builder
+	strings.builder_init(&b)
+	defer strings.builder_destroy(&b)
+	strings.write_string(&b, "| C0 | C1 | C2 | C3 | C4 | C5 |\n| --- | --- | --- | --- | --- | --- |\n")
+	for r in 0 ..< 500 {
+		fmt.sbprintf(&b, "| r%d | [lnk%d](https://example.com/%d) | a | b | c | d |\n", r, r, r)
+	}
+	view_set_markdown(v, strings.to_string(b))
+	testing.expect_value(t, len(v.model.blocks), 1)
+	testing.expect_value(t, len(v.virtual_rows), 501) // header + 500 body rows
+
+	view_begin(v, {800, 480})
+	view_build_document(v, {0, 0, 800, 480})
+	canvas := view_end(v)
+
+	testing.expect(t, !v.overflow, "dynamic tables must never overflow")
+	testing.expect(t, v.last_vis_count > 0 && v.last_vis_count < 40, "large table must virtualize rows")
+
+	// Every materialized row's 6 cells and links must be present (zero dropped cells/links).
+	emitted_cells := 0
+	for el in canvas.elements {
+		if el.info.role == md.ROLE_TABLE_HEADER || el.info.role == md.ROLE_TABLE_CELL {
+			emitted_cells += 1
+		}
+	}
+	testing.expect_value(t, emitted_cells, v.last_vis_count * 6)
+	// Every body row (all materialized rows except header row 0) has 1 link.
+	testing.expect_value(t, v.n_text_links, max(v.last_vis_count - 1, 0))
+}
+
+@(test)
+test_view_document_selection_source_covers_unmaterialized_blocks :: proc(t: ^testing.T) {
+	v := new(View)
+	defer {
+		view_destroy(v)
+		free(v)
+	}
+	testing.expect(t, view_init(v, 8300, .Dark))
+
+	b: strings.Builder
+	strings.builder_init(&b)
+	defer strings.builder_destroy(&b)
+	for i in 0 ..< 80 {
+		fmt.sbprintf(&b, "## Heading %d\n\nParagraph **%d** text.\n\n", i, i)
+	}
+	view_set_markdown(v, strings.to_string(b))
+
+	view_begin(v, {720, 400})
+	view_build_document(v, {0, 0, 720, 400})
+	_ = view_end(v)
+
+	// Only a small slice is materialized in the viewport...
+	testing.expect(t, v.last_vis_count < 30, "only small viewport slice materialized")
+	// ...yet the document selection source exposes ALL 160 selectable blocks!
+	src := view_selection_source(v)
+	testing.expect_value(t, src.count(src.user_data), 160)
+
+	full_plain, pok := view_full_plain_text(v)
+	defer delete(full_plain)
+	testing.expect(t, pok)
+	testing.expect(t, strings.has_prefix(full_plain, "Heading 0\nParagraph 0 text."), full_plain)
+	testing.expect(t, strings.has_suffix(full_plain, "Heading 79\nParagraph 79 text."), full_plain)
+
+	full_md, mok := view_full_markdown(v)
+	defer delete(full_md)
+	testing.expect(t, mok)
+	testing.expect(t, strings.has_prefix(full_md, "## Heading 0\n\nParagraph **0** text."), full_md)
+	testing.expect(t, strings.has_suffix(full_md, "## Heading 79\n\nParagraph **79** text."), full_md)
+}

@@ -46,6 +46,18 @@ Label_Copy_Handler :: #type proc(
 	allocator: mem.Allocator,
 ) -> (override_text: string, handled: bool)
 
+// Label_Selection_Source supplies document-level reading order and text for a
+// virtualized multi-block document (such as mdview.View, #408) so selection
+// stays independent of which rows are currently materialized: Select All covers
+// the whole document, drag selections survive scrolling, and copy includes
+// unmaterialized blocks/cells in between. Leave zero-initialized when unused.
+Label_Selection_Source :: struct {
+	user_data: rawptr,
+	index_of:  proc(user_data: rawptr, id: dagda.Object_Id) -> (doc_index: int, text_len: int, ok: bool),
+	count:     proc(user_data: rawptr) -> int,
+	item_at:   proc(user_data: rawptr, doc_index: int) -> (id: dagda.Object_Id, text: string, ok: bool),
+}
+
 // Label_Text_Pos is a UTF-8 byte offset on a grapheme boundary in one
 // selectable read-only label.
 @(private = "package")
@@ -154,6 +166,75 @@ host_resolve_selectable_texts :: proc(h: ^Host) -> bool {
 	return true
 }
 
+@(private = "package")
+label_sel_has_source :: proc(h: ^Host) -> bool {
+	if h == nil {
+		return false
+	}
+	s := h.app.label_selection_source
+	return s.index_of != nil && s.count != nil && s.item_at != nil
+}
+
+@(private = "package")
+label_sel_is_virtual_id :: proc(h: ^Host, id: dagda.Object_Id) -> bool {
+	if !label_sel_has_source(h) {
+		return false
+	}
+	s := h.app.label_selection_source
+	_, _, ok := s.index_of(s.user_data, id)
+	return ok
+}
+
+@(private = "file")
+label_sel_virtual_endpoints :: proc(h: ^Host) -> (a_idx, f_idx: int, ok: bool) {
+	if !label_sel_has_source(h) {
+		return -1, -1, false
+	}
+	s := h.app.label_selection_source
+	ai, _, aok := s.index_of(s.user_data, h.label_sel.anchor.id)
+	if !aok {
+		return -1, -1, false
+	}
+	fi, _, fok := s.index_of(s.user_data, h.label_sel.focus.id)
+	if !fok {
+		return -1, -1, false
+	}
+	return ai, fi, true
+}
+
+@(private = "file")
+label_sel_virtual_text :: proc(h: ^Host, doc_idx: int) -> (text: string, ok: bool) {
+	s := h.app.label_selection_source
+	_, txt, found := s.item_at(s.user_data, doc_idx)
+	return txt, found
+}
+
+@(private = "file")
+label_sel_select_all_virtual :: proc(h: ^Host) -> bool {
+	if !label_sel_has_source(h) {
+		return false
+	}
+	s := h.app.label_selection_source
+	n := s.count(s.user_data)
+	if n <= 0 {
+		return false
+	}
+	first_id, _, ok1 := s.item_at(s.user_data, 0)
+	last_id, last_txt, ok2 := s.item_at(s.user_data, n - 1)
+	if !ok1 || !ok2 {
+		return false
+	}
+	h.label_sel.active = true
+	h.label_sel.anchor = {id = first_id, offset = 0}
+	h.label_sel.focus = {id = last_id, offset = len(last_txt)}
+	h.label_sel.anchor_lo = 0
+	h.label_sel.anchor_hi = 0
+	h.label_sel.granularity = .Char
+	h.label_sel.dragging = false
+	h.label_sel.has_pref_x = false
+	return true
+}
+
 // label_sel_reconcile clamps or clears an active read-only label selection
 // after a frame rebuild. Does nothing when no label selection is active.
 @(private = "package")
@@ -165,6 +246,42 @@ label_sel_reconcile :: proc(h: ^Host) {
 		_ = label_sel_clear(&h.label_sel)
 		return
 	}
+	// Document-level virtual selection survives scrolling even when anchor
+	// and/or focus rows are currently unmaterialized.
+	if a_idx, f_idx, is_virt := label_sel_virtual_endpoints(h); is_virt {
+		a_txt: string
+		if a_el, a_ok := dagda.find(h.frame, h.label_sel.anchor.id); a_ok {
+			if !host_in_modal(h, a_el.info.id) {
+				_ = label_sel_clear(&h.label_sel)
+				return
+			}
+			a_txt = a_el.text
+		} else if vt, vok := label_sel_virtual_text(h, a_idx); vok {
+			a_txt = vt
+		} else {
+			_ = label_sel_clear(&h.label_sel)
+			return
+		}
+		f_txt: string
+		if f_el, f_ok := dagda.find(h.frame, h.label_sel.focus.id); f_ok {
+			if !host_in_modal(h, f_el.info.id) {
+				_ = label_sel_clear(&h.label_sel)
+				return
+			}
+			f_txt = f_el.text
+		} else if vt, vok := label_sel_virtual_text(h, f_idx); vok {
+			f_txt = vt
+		} else {
+			_ = label_sel_clear(&h.label_sel)
+			return
+		}
+		h.label_sel.anchor.offset = dagda.clamp_grapheme_boundary(a_txt, h.label_sel.anchor.offset)
+		h.label_sel.focus.offset = dagda.clamp_grapheme_boundary(f_txt, h.label_sel.focus.offset)
+		h.label_sel.anchor_lo = dagda.clamp_grapheme_boundary(a_txt, h.label_sel.anchor_lo)
+		h.label_sel.anchor_hi = dagda.clamp_grapheme_boundary(a_txt, h.label_sel.anchor_hi)
+		return
+	}
+
 	a_el, a_ok := dagda.find(h.frame, h.label_sel.anchor.id)
 	f_el, f_ok := dagda.find(h.frame, h.label_sel.focus.id)
 	if !a_ok || !f_ok ||
@@ -192,9 +309,23 @@ label_frame_index :: proc(frame: dagda.Frame, id: dagda.Object_Id) -> int {
 }
 
 @(private = "file")
-label_pos_compare :: proc(frame: dagda.Frame, a, b: Label_Text_Pos) -> int {
-	ia := label_frame_index(frame, a.id)
-	ib := label_frame_index(frame, b.id)
+label_pos_compare_host :: proc(h: ^Host, a, b: Label_Text_Pos) -> int {
+	if label_sel_has_source(h) {
+		s := h.app.label_selection_source
+		ia, _, oka := s.index_of(s.user_data, a.id)
+		ib, _, okb := s.index_of(s.user_data, b.id)
+		if oka && okb {
+			if ia != ib {
+				return ia < ib ? -1 : 1
+			}
+			if a.offset != b.offset {
+				return a.offset < b.offset ? -1 : 1
+			}
+			return 0
+		}
+	}
+	ia := label_frame_index(h.frame, a.id)
+	ib := label_frame_index(h.frame, b.id)
 	if ia != ib {
 		return ia < ib ? -1 : 1
 	}
@@ -204,29 +335,42 @@ label_pos_compare :: proc(frame: dagda.Frame, a, b: Label_Text_Pos) -> int {
 	return 0
 }
 
-// label_sel_ordered returns the normalized (start, end) endpoints in frame
-// reading order along with their indices in frame.elements.
-@(private = "package")
-label_sel_ordered :: proc(h: ^Host) -> (lo, hi: Label_Text_Pos, lo_idx, hi_idx: int, ok: bool) {
+@(private = "file")
+label_sel_ordered_ex :: proc(h: ^Host) -> (lo, hi: Label_Text_Pos, lo_idx, hi_idx: int, is_virtual: bool, ok: bool) {
 	if h == nil || !h.label_sel.active {
-		return {}, {}, -1, -1, false
+		return {}, {}, -1, -1, false, false
+	}
+	if ia, if_, virt := label_sel_virtual_endpoints(h); virt {
+		if ia < if_ || (ia == if_ && h.label_sel.anchor.offset <= h.label_sel.focus.offset) {
+			return h.label_sel.anchor, h.label_sel.focus, ia, if_, true, true
+		}
+		return h.label_sel.focus, h.label_sel.anchor, if_, ia, true, true
 	}
 	ia := label_frame_index(h.frame, h.label_sel.anchor.id)
 	if_ := label_frame_index(h.frame, h.label_sel.focus.id)
 	if ia < 0 || if_ < 0 {
-		return {}, {}, -1, -1, false
+		return {}, {}, -1, -1, false, false
 	}
 	if ia < if_ || (ia == if_ && h.label_sel.anchor.offset <= h.label_sel.focus.offset) {
-		return h.label_sel.anchor, h.label_sel.focus, ia, if_, true
+		return h.label_sel.anchor, h.label_sel.focus, ia, if_, false, true
 	}
-	return h.label_sel.focus, h.label_sel.anchor, if_, ia, true
+	return h.label_sel.focus, h.label_sel.anchor, if_, ia, false, true
+}
+
+// label_sel_ordered returns the normalized (start, end) endpoints in reading
+// order along with their indices (in document order when virtual, else in
+// frame.elements).
+@(private = "package")
+label_sel_ordered :: proc(h: ^Host) -> (lo, hi: Label_Text_Pos, lo_idx, hi_idx: int, ok: bool) {
+	lo, hi, lo_idx, hi_idx, _, ok = label_sel_ordered_ex(h)
+	return
 }
 
 // label_sel_has_selection reports whether a non-empty read-only label
 // selection is active.
 @(private = "package")
 label_sel_has_selection :: proc(h: ^Host) -> bool {
-	lo, hi, _, _, ok := label_sel_ordered(h)
+	lo, hi, _, _, _, ok := label_sel_ordered_ex(h)
 	if !ok {
 		return false
 	}
@@ -241,18 +385,34 @@ label_sel_range_for :: proc(h: ^Host, id: dagda.Object_Id) -> (start, end: int, 
 	if h == nil || !h.label_sel.active || !dagda.text_selectable(h.frame, id) {
 		return 0, 0, false
 	}
-	lo, hi, lo_idx, hi_idx, ok := label_sel_ordered(h)
+	lo, hi, lo_idx, hi_idx, is_virtual, ok := label_sel_ordered_ex(h)
 	if !ok || (lo.id == hi.id && lo.offset >= hi.offset) {
-		return 0, 0, false
-	}
-	idx := label_frame_index(h.frame, id)
-	if idx < lo_idx || idx > hi_idx {
 		return 0, 0, false
 	}
 	if !host_in_modal(h, id) {
 		return 0, 0, false
 	}
-	el := h.frame.elements[idx]
+	idx: int
+	el: dagda.Resolved_Element
+	if is_virtual {
+		s := h.app.label_selection_source
+		doc_idx, _, in_src := s.index_of(s.user_data, id)
+		if !in_src || doc_idx < lo_idx || doc_idx > hi_idx {
+			return 0, 0, false
+		}
+		found: bool
+		el, found = dagda.find(h.frame, id)
+		if !found {
+			return 0, 0, false
+		}
+		idx = doc_idx
+	} else {
+		idx = label_frame_index(h.frame, id)
+		if idx < lo_idx || idx > hi_idx {
+			return 0, 0, false
+		}
+		el = h.frame.elements[idx]
+	}
 	n := len(el.text)
 	switch {
 	case idx == lo_idx && idx == hi_idx:
@@ -272,12 +432,40 @@ label_sel_range_for :: proc(h: ^Host, id: dagda.Object_Id) -> (start, end: int, 
 }
 
 // label_sel_ranges appends one Label_Sel_Range per selectable label covered by
-// the current selection in reading order.
+// the current selection in reading order (including unmaterialized items when
+// a Label_Selection_Source is active).
 @(private = "package")
 label_sel_ranges :: proc(h: ^Host, out: ^[dynamic]Label_Sel_Range) {
 	clear(out)
-	lo, hi, lo_idx, hi_idx, ok := label_sel_ordered(h)
+	lo, hi, lo_idx, hi_idx, is_virtual, ok := label_sel_ordered_ex(h)
 	if !ok || (lo.id == hi.id && lo.offset >= hi.offset) {
+		return
+	}
+	if is_virtual {
+		src := h.app.label_selection_source
+		for i in lo_idx ..= hi_idx {
+			id, txt, found := src.item_at(src.user_data, i)
+			if !found {
+				continue
+			}
+			n := len(txt)
+			s, e: int
+			switch {
+			case i == lo_idx && i == hi_idx:
+				s = clamp(lo.offset, 0, n)
+				e = clamp(hi.offset, s, n)
+			case i == lo_idx:
+				s = clamp(lo.offset, 0, n)
+				e = n
+			case i == hi_idx:
+				s = 0
+				e = clamp(hi.offset, 0, n)
+			case:
+				s = 0
+				e = n
+			}
+			append(out, Label_Sel_Range{id = id, start = s, end = e})
+		}
 		return
 	}
 	for i in lo_idx ..= hi_idx {
@@ -310,13 +498,50 @@ label_sel_ranges :: proc(h: ^Host, out: ^[dynamic]Label_Sel_Range) {
 // Caller owns the returned string (free with delete(text, allocator)).
 @(private = "package")
 label_sel_selected_text :: proc(h: ^Host, allocator := context.allocator) -> (text: string, ok: bool) {
-	lo, hi, lo_idx, hi_idx, has_ord := label_sel_ordered(h)
+	lo, hi, lo_idx, hi_idx, is_virtual, has_ord := label_sel_ordered_ex(h)
 	if !has_ord || (lo.id == hi.id && lo.offset >= hi.offset) {
 		return "", false
 	}
 	b: strings.Builder
 	strings.builder_init(&b, allocator)
 	first := true
+	if is_virtual {
+		src := h.app.label_selection_source
+		for i in lo_idx ..= hi_idx {
+			_, txt, found := src.item_at(src.user_data, i)
+			if !found {
+				continue
+			}
+			n := len(txt)
+			s, e: int
+			switch {
+			case i == lo_idx && i == hi_idx:
+				s = clamp(lo.offset, 0, n)
+				e = clamp(hi.offset, s, n)
+			case i == lo_idx:
+				s = clamp(lo.offset, 0, n)
+				e = n
+			case i == hi_idx:
+				s = 0
+				e = clamp(hi.offset, 0, n)
+			case:
+				s = 0
+				e = n
+			}
+			if !first {
+				strings.write_byte(&b, '\n')
+			}
+			first = false
+			if s < e {
+				strings.write_string(&b, txt[s:e])
+			}
+		}
+		if first {
+			strings.builder_destroy(&b)
+			return "", false
+		}
+		return strings.to_string(b), true
+	}
 	for i in lo_idx ..= hi_idx {
 		el := h.frame.elements[i]
 		if !dagda.text_selectable(h.frame, el.info.id) || !host_in_modal(h, el.info.id) {
@@ -604,8 +829,20 @@ label_sel_hit_for_drag :: proc(h: ^Host, x, y: f32) -> (target_id: dagda.Object_
 		return el.info.id, {offset = n, char_offset = n, run_index = -1, line_index = -1}, true
 	}
 	// Pointer is in the vertical gap between above_idx and below_idx.
-	anchor_idx := label_frame_index(h.frame, h.label_sel.anchor.id)
-	if anchor_idx <= above_idx {
+	anchor_le_above := false
+	if label_sel_has_source(h) {
+		src := h.app.label_selection_source
+		ai, _, oka := src.index_of(src.user_data, h.label_sel.anchor.id)
+		bi, _, okb := src.index_of(src.user_data, h.frame.elements[above_idx].info.id)
+		if oka && okb {
+			anchor_le_above = ai <= bi
+		} else {
+			anchor_le_above = label_frame_index(h.frame, h.label_sel.anchor.id) <= above_idx
+		}
+	} else {
+		anchor_le_above = label_frame_index(h.frame, h.label_sel.anchor.id) <= above_idx
+	}
+	if anchor_le_above {
 		el := h.frame.elements[above_idx]
 		n := len(el.text)
 		return el.info.id, {offset = n, char_offset = n, run_index = -1, line_index = -1}, true
@@ -645,7 +882,7 @@ label_sel_drag_move :: proc(h: ^Host, x, y: f32) -> bool {
 		anchor_id := h.label_sel.anchor.id
 		origin_lo := Label_Text_Pos{id = anchor_id, offset = h.label_sel.anchor_lo}
 		target_lo := Label_Text_Pos{id = target_id, offset = r_lo}
-		if label_pos_compare(h.frame, target_lo, origin_lo) < 0 {
+		if label_pos_compare_host(h, target_lo, origin_lo) < 0 {
 			h.label_sel.anchor = {id = anchor_id, offset = h.label_sel.anchor_hi}
 			h.label_sel.focus = {id = target_id, offset = r_lo}
 		} else {
@@ -761,13 +998,8 @@ label_sel_step_vertical :: proc(h: ^Host, el: dagda.Resolved_Element, dir: int) 
 // has focus.
 @(private = "package")
 label_sel_handle_key_event :: proc(h: ^Host, ev: ^sdl.Event) -> (consumed: bool, needs_redraw: bool) {
-	if !h.label_sel.active || h.text_edit.focused || ev.type != .KEY_DOWN {
+	if h.text_edit.focused || ev.type != .KEY_DOWN {
 		return false, false
-	}
-	el, found := dagda.find(h.frame, h.label_sel.focus.id)
-	if !found || !dagda.text_selectable(h.frame, el.info.id) {
-		_ = label_sel_clear(&h.label_sel)
-		return false, true
 	}
 
 	key := ev.key.key
@@ -776,6 +1008,21 @@ label_sel_handle_key_event :: proc(h: ^Host, ev: ^sdl.Event) -> (consumed: bool,
 	ctrl := has_primary_modifier(mod)
 	alt_or_gui := (mod & (sdl.KMOD_ALT | non_primary_modifier())) != {}
 
+	// Document-level Primary+A selects the entire virtual document even if no
+	// label has been clicked yet or the current focus scrolled offscreen.
+	if ctrl && !shift && !alt_or_gui && key == sdl.K_A {
+		if label_sel_has_source(h) && (!h.label_sel.active || label_sel_is_virtual_id(h, h.label_sel.focus.id)) {
+			if label_sel_select_all_virtual(h) {
+				return true, true
+			}
+		}
+	}
+
+	if !h.label_sel.active {
+		return false, false
+	}
+
+	// Primary+C works even when anchor/focus scrolled out of the current viewport.
 	if ctrl && !shift && !alt_or_gui && key == sdl.K_C {
 		if label_sel_has_selection(h) {
 			_ = label_sel_copy_to_clipboard(h)
@@ -783,6 +1030,16 @@ label_sel_handle_key_event :: proc(h: ^Host, ev: ^sdl.Event) -> (consumed: bool,
 		}
 		return false, false
 	}
+
+	el, found := dagda.find(h.frame, h.label_sel.focus.id)
+	if !found || !dagda.text_selectable(h.frame, el.info.id) {
+		if label_sel_is_virtual_id(h, h.label_sel.focus.id) {
+			return false, false
+		}
+		_ = label_sel_clear(&h.label_sel)
+		return false, true
+	}
+
 	if ctrl && !shift && !alt_or_gui && key == sdl.K_A {
 		h.label_sel.anchor = {id = el.info.id, offset = 0}
 		h.label_sel.focus = {id = el.info.id, offset = len(el.text)}
@@ -1010,6 +1267,17 @@ label_sel_menu_choose :: proc(h: ^Host, row_idx: int) -> bool {
 	case .Copy:
 		return label_sel_copy_to_clipboard(h)
 	case .Select_All:
+		if label_sel_is_virtual_id(h, target_id) {
+			if h.text_edit.focused {
+				_ = text_edit_blur(&h.text_edit, h.ime_window)
+			}
+			_ = focus_clear(&h.focus)
+			if label_sel_select_all_virtual(h) {
+				h.needs_redraw = true
+				a11y_sync(h)
+				return true
+			}
+		}
 		if el, found := dagda.find(h.frame, target_id); found && dagda.text_selectable(h.frame, target_id) && len(el.text) > 0 {
 			if h.text_edit.focused {
 				_ = text_edit_blur(&h.text_edit, h.ime_window)
@@ -1107,6 +1375,50 @@ host_apply_label_selection :: proc(
 	if dagda.is_composing(&h.text_edit.session) {
 		return .Composing
 	}
+	if label_sel_has_source(h) {
+		src := h.app.label_selection_source
+		ia, _, oka := src.index_of(src.user_data, anchor_id)
+		if_, _, okf := src.index_of(src.user_data, focus_id)
+		if oka && okf {
+			_, a_txt, a_ok := src.item_at(src.user_data, ia)
+			_, f_txt, f_ok := src.item_at(src.user_data, if_)
+			if !a_ok || !f_ok {
+				return .Not_Found
+			}
+			if _, found := dagda.find(h.frame, anchor_id); found && !host_in_modal(h, anchor_id) {
+				return .Modal
+			}
+			if _, found := dagda.find(h.frame, focus_id); found && !host_in_modal(h, focus_id) {
+				return .Modal
+			}
+			if h.text_edit.focused {
+				_ = text_edit_blur(&h.text_edit, h.ime_window)
+			}
+			_ = focus_clear(&h.focus)
+			a, c: int
+			if anchor_id == focus_id {
+				a, c = text_selection_clamp(a_txt, anchor_off, focus_off)
+			} else if ia <= if_ {
+				a = dagda.clamp_grapheme_boundary(a_txt, anchor_off)
+				c = text_grapheme_ceil(f_txt, focus_off)
+			} else {
+				a = text_grapheme_ceil(a_txt, anchor_off)
+				c = dagda.clamp_grapheme_boundary(f_txt, focus_off)
+			}
+			h.label_sel.active = true
+			h.label_sel.anchor = {id = anchor_id, offset = a}
+			h.label_sel.focus = {id = focus_id, offset = c}
+			h.label_sel.anchor_lo = a
+			h.label_sel.anchor_hi = c
+			h.label_sel.granularity = .Char
+			h.label_sel.dragging = false
+			h.label_sel.has_pref_x = false
+			h.needs_redraw = true
+			a11y_sync(h)
+			return .Ok
+		}
+	}
+
 	a_el, a_found := dagda.find(h.frame, anchor_id)
 	f_el, f_found := dagda.find(h.frame, focus_id)
 	if !a_found || !f_found {

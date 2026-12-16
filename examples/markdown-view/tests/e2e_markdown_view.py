@@ -318,32 +318,176 @@ def run_interactive(binary: Path, tmp: Path, scale: int):
         assert inv_th.get("ok"), inv_th
         els_after = {e["role"]: e for e in app.inspect()}
         assert els_after["app.theme"]["text"] == "Theme: Light", els_after["app.theme"]
+
+        # 6. Content-based ID stability across a live edit (prepend paragraph at top).
+        content_roles = ("md.heading", "md.paragraph", "md.list_item", "md.code", "md.table.header", "md.table.cell")
+        before_ids = {
+            (e["role"], e["text"]): e["id"]
+            for e in app.inspect()
+            if e["role"] in content_roles and e.get("text")
+        }
+        assert len(before_ids) >= 10, before_ids
+
+        inv_pre = app.op({"op": "invoke", "id": els_after["app.prepend"]["id"], "action": "activate"})
+        assert inv_pre.get("ok"), inv_pre
+        after_els = app.inspect()
+        after_ids = {
+            (e["role"], e["text"]): e["id"]
+            for e in after_els
+            if e["role"] in content_roles and e.get("text")
+        }
+        assert ("md.paragraph", "Prepended notice paragraph.") in after_ids, "prepended block missing"
+        for key, old_id in before_ids.items():
+            if key in after_ids:
+                assert after_ids[key] == old_id, f"ID shifted after prepend edit for {key}: {old_id} -> {after_ids[key]}"
+
+        # Remove prepended paragraph and verify IDs remain identical.
+        els_pre = {e["role"]: e for e in after_els}
+        inv_unpre = app.op({"op": "invoke", "id": els_pre["app.prepend"]["id"], "action": "activate"})
+        assert inv_unpre.get("ok"), inv_unpre
+        restored_ids = {
+            (e["role"], e["text"]): e["id"]
+            for e in app.inspect()
+            if e["role"] in content_roles and e.get("text")
+        }
+        for key, old_id in before_ids.items():
+            assert restored_ids.get(key) == old_id, f"ID shifted after unprepend for {key}: {old_id} -> {restored_ids.get(key)}"
     finally:
         app.close()
 
 
-def run_virtualization_check(binary: Path, tmp: Path):
-    app = App(binary, tmp, "md-long", w=760, h=640, scale=1, extra_args=["--long", "200"])
+def expected_long_doc_plain_and_md(sections: int) -> tuple[str, str]:
+    plain_parts = [
+        "Dagda Markdown View",
+        "Welcome to Dagda native Markdown with deprecated styling, inline_code, Dagda Docs, Release Notes, and https://github.com/dagda-framework/dagda. Status: \ufffc and \ufffc.",
+        'Raw HTML is literal text: <script>alert("xss")</script> and <b>not bold</b>.',
+        "Quotes and Lists",
+        "Native text selection works across every block in reading order.",
+        "Nested quotes indent cleanly with themed bars.",
+        "Unordered item with emphasis",
+        "Nested bullet with code",
+        "CommonMark + GFM parser",
+        "Companion code view hook (#409)",
+        "Ordered step one",
+        "Ordered step two",
+        "Fenced Code Block",
+        'package main\n\nimport "dagda:dagda/markdown"\n\nmain :: proc() {\n    doc := markdown.parse("# Hello")\n    defer markdown.document_destroy(&doc)\n}',
+        "indented_code_line := 42",
+        "Feature Matrix",
+        "Construct",
+        "Alignment",
+        "Reference",
+        "Headings & Lists",
+        "Centered",
+        "CommonMark",
+        "Tables & Tasks",
+        "Centered",
+        "GFM",
+    ]
+    md_parts = [
+        "# Dagda Markdown View",
+        'Welcome to **Dagda** *native* ***Markdown*** with ~~deprecated~~ styling, `inline_code`, [Dagda Docs](https://dagda.dev/docs "Official Docs"), [Release Notes](https://dagda.dev/releases "Releases"), and [https://github.com/dagda-framework/dagda](https://github.com/dagda-framework/dagda). Status: ![ok](badge.png) and ![star](icon.svg).',
+        'Raw HTML is literal text: <script>alert("xss")</script> and <b>not bold</b>.',
+        "## Quotes and Lists",
+        "> Native text selection works across every block in reading order.",
+        "> > Nested quotes indent cleanly with themed bars.",
+        "- Unordered item with *emphasis*\n  - Nested bullet with `code`\n- [x] CommonMark + GFM parser\n- [ ] Companion code view hook (#409)\n1. Ordered step one\n2. Ordered step two",
+        "### Fenced Code Block",
+        '```odin\npackage main\n\nimport "dagda:dagda/markdown"\n\nmain :: proc() {\n    doc := markdown.parse("# Hello")\n    defer markdown.document_destroy(&doc)\n}\n```',
+        "```\nindented_code_line := 42\n```",
+        "### Feature Matrix",
+        "| Construct | Alignment | Reference |\n| :--- | :---: | ---: |\n| Headings & Lists | Centered | [CommonMark](https://commonmark.org) |\n| Tables & Tasks | Centered | GFM |",
+    ]
+    for i in range(1, sections + 1):
+        plain_parts.append(f"Virtualized Section {i}")
+        plain_parts.append(f"This is paragraph {i} with a section link and code_{i}.")
+        md_parts.append(f"## Virtualized Section {i}")
+        md_parts.append(f"This is paragraph **{i}** with a [section link](https://dagda.dev/s/{i}) and `code_{i}`.")
+    return "\n".join(plain_parts), "\n\n".join(md_parts)
+
+
+def run_virtualization_and_whole_doc_selection(binary: Path, tmp: Path):
+    sections = 40
+    app = App(binary, tmp, "md-long", w=760, h=640, scale=1, extra_args=["--long", str(sections)])
     try:
         els_top = app.inspect()
         md_top = [e for e in els_top if e["role"] in ("md.heading", "md.paragraph", "md.list_item", "md.code", "md.table")]
-        # 200 extra sections = 400+ blocks; virtualization must only build a small window!
+        # 40 extra sections = 100+ blocks across ~8+ viewports; virtualization must only build a small window!
         assert 3 <= len(md_top) < 40, f"expected virtualized subset, got {len(md_top)} blocks"
 
-        # Find scroll container ID and scroll far down into the virtualized sections.
+        top_heading = next(e for e in els_top if e["role"] == "md.heading" and e["text"] == "Dagda Markdown View")
+
+        # 1. Select All (Primary+A) + Copy Plain (Primary+C) must cover the WHOLE multi-viewport document!
+        expected_plain, expected_md = expected_long_doc_plain_and_md(sections)
+        app.send(f"key {PRIMARY}+a")
+        app.send(f"key {PRIMARY}+c")
+        copied_plain = app.paste_and_read_clipboard()
+        assert copied_plain == expected_plain, (
+            f"full plain copy mismatch: got len={len(copied_plain)} want len={len(expected_plain)}\n"
+            f"head got={copied_plain[:120]!r}\ntail got={copied_plain[-120:]!r}\ntail want={expected_plain[-120:]!r}"
+        )
+
+        # 2. Switch to Copy as Markdown, Select All (Primary+A) + Copy (Primary+C) -> FULL Markdown!
+        els_now = {e["role"]: e for e in app.inspect()}
+        inv_mode = app.op({"op": "invoke", "id": els_now["app.copy_mode"]["id"], "action": "activate"})
+        assert inv_mode.get("ok"), inv_mode
+
+        # Click inside the markdown view (to blur paste.box), then Primary+A + Primary+C.
+        hb = top_heading["bounds"]
+        app.send(f"click {hb['x'] + 20:.1f} {hb['y'] + hb['height'] * 0.5:.1f}")
+        app.send(f"key {PRIMARY}+a")
+        app.send(f"key {PRIMARY}+c")
+        copied_md = app.paste_and_read_clipboard()
+        assert copied_md == expected_md, (
+            f"full markdown copy mismatch: got len={len(copied_md)} want len={len(expected_md)}\n"
+            f"head got={copied_md[:120]!r}\ntail got={copied_md[-120:]!r}\ntail want={expected_md[-120:]!r}"
+        )
+
+        # Switch back to Plain copy mode for drag+scroll test.
+        els_now = {e["role"]: e for e in app.inspect()}
+        inv_mode2 = app.op({"op": "invoke", "id": els_now["app.copy_mode"]["id"], "action": "activate"})
+        assert inv_mode2.get("ok"), inv_mode2
+
+        # 3. Drag selection must survive scrolling several viewports down!
         sc_res = app.op({"op": "scroll"})
         assert sc_res.get("ok") and len(sc_res["containers"]) == 1, sc_res
         cid = sc_res["containers"][0]["id"]
         max_y = sc_res["containers"][0]["max_offset"]["y"]
         assert max_y > 2000, f"expected tall virtualized content, max_y={max_y}"
 
+        # Press and start dragging on the top heading.
+        app.send(f"down {hb['x'] + 12:.1f} {hb['y'] + hb['height'] * 0.5:.1f}")
+        app.send(f"move {hb['x'] + 80:.1f} {hb['y'] + hb['height'] * 0.5:.1f}")
+
+        # Scroll far down while dragging so the top heading is completely virtualized out!
         set_res = app.op({"op": "scroll-set", "id": cid, "x": 0, "y": max_y * 0.6})
         assert set_res.get("ok"), set_res
 
         els_mid = app.inspect()
-        mid_headings = [e["text"] for e in els_mid if e["role"] == "md.heading"]
-        assert any(h.startswith("Virtualized Section ") for h in mid_headings), mid_headings
-        assert "Dagda Markdown View" not in mid_headings, "top heading should be virtualized out"
+        mid_headings = [e for e in els_mid if e["role"] == "md.heading" and e["text"].startswith("Virtualized Section ")]
+        assert len(mid_headings) > 0, els_mid
+        assert not any(e["text"] == "Dagda Markdown View" for e in els_mid if e["role"] == "md.heading"), "top heading should be virtualized out"
+
+        # Selection must still be anchored at the offscreen top heading!
+        sel_mid = app.op({"op": "text-selection"})
+        assert sel_mid["ok"] and sel_mid["active"] and sel_mid["anchor_id"] == top_heading["id"], sel_mid
+
+        # Complete drag onto a visible lower Virtualized Section heading!
+        target_h = mid_headings[0]
+        tb = target_h["bounds"]
+        app.send(f"move {tb['x'] + tb['width'] - 10:.1f} {tb['y'] + tb['height'] * 0.5:.1f}")
+        app.send(f"up {tb['x'] + tb['width'] - 10:.1f} {tb['y'] + tb['height'] * 0.5:.1f}")
+
+        sel_done = app.op({"op": "text-selection"})
+        assert sel_done["ok"] and sel_done["active"], sel_done
+        assert sel_done["anchor_id"] == top_heading["id"] and sel_done["focus_id"] == target_h["id"], sel_done
+
+        # Copy the cross-viewport drag selection and verify it spans from top heading to target_h!
+        app.send(f"key {PRIMARY}+c")
+        drag_plain = app.paste_and_read_clipboard()
+        assert "Dagda Markdown View" in drag_plain, drag_plain[:120]
+        assert "Quotes and Lists" in drag_plain, "offscreen middle blocks must be included in drag copy"
+        assert target_h["text"] in drag_plain, drag_plain[-120:]
     finally:
         app.close()
 
@@ -356,7 +500,7 @@ def main():
         check_deterministic_snaps(binary, tmp)
         for scale in (1, 2):
             run_interactive(binary, tmp, scale)
-        run_virtualization_check(binary, tmp)
+        run_virtualization_and_whole_doc_selection(binary, tmp)
     print("e2e_markdown_view: PASS")
 
 

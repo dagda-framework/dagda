@@ -66,6 +66,7 @@ Block_Kind :: enum u8 {
 	Table,
 	Table_Row,
 	Table_Cell,
+	Html_Block,
 }
 
 Table_Align :: enum u8 {
@@ -121,6 +122,7 @@ Block :: struct {
 	// Source byte range in Document.source [src_start, src_end)
 	src_start:      int,
 	src_end:        int,
+	child_count:    u32,
 }
 
 Inline_Kind :: enum u8 {
@@ -163,6 +165,7 @@ Document :: struct {
 	inlines:       [dynamic]Inline,
 	table_aligns:  [dynamic]Table_Align,
 	link_defs:     [dynamic]Link_Def,
+	link_def_map:  map[string]int,
 	owned_strings: [dynamic]string,
 	root:          int,
 	truncated:     bool,
@@ -187,6 +190,7 @@ document_destroy :: proc(doc: ^Document) {
 	delete(doc.inlines)
 	delete(doc.table_aligns)
 	delete(doc.link_defs)
+	delete(doc.link_def_map)
 	doc^ = {}
 }
 
@@ -237,12 +241,7 @@ doc_add_block :: proc(doc: ^Document, parent: int, kind: Block_Kind, lim: Limits
 	}
 	child_ord: u32 = 0
 	if parent >= 0 && parent < len(doc.blocks) {
-		p := &doc.blocks[parent]
-		cur := p.first_child
-		for cur >= 0 {
-			child_ord += 1
-			cur = doc.blocks[cur].next_sibling
-		}
+		child_ord = doc.blocks[parent].child_count
 	}
 	idx = len(doc.blocks)
 	append(&doc.blocks, Block{
@@ -264,6 +263,7 @@ doc_add_block :: proc(doc: ^Document, parent: int, kind: Block_Kind, lim: Limits
 			doc.blocks[p.last_child].next_sibling = idx
 			p.last_child = idx
 		}
+		p.child_count += 1
 	}
 	return idx, true
 }
@@ -309,10 +309,8 @@ doc_find_link_def :: proc(doc: ^Document, norm_label: string) -> (def: Link_Def,
 	if len(norm_label) == 0 {
 		return {}, false
 	}
-	for d in doc.link_defs {
-		if d.label == norm_label {
-			return d, true
-		}
+	if idx, found := doc.link_def_map[norm_label]; found && idx >= 0 && idx < len(doc.link_defs) {
+		return doc.link_defs[idx], true
 	}
 	return {}, false
 }
@@ -322,7 +320,7 @@ doc_add_link_def :: proc(doc: ^Document, norm_label, url, title: string, lim: Li
 	if len(norm_label) == 0 {
 		return false
 	}
-	if _, exists := doc_find_link_def(doc, norm_label); exists {
+	if _, exists := doc.link_def_map[norm_label]; exists {
 		// CommonMark: first definition wins.
 		return false
 	}
@@ -330,10 +328,13 @@ doc_add_link_def :: proc(doc: ^Document, norm_label, url, title: string, lim: Li
 		doc.truncated = true
 		return false
 	}
+	owned_label := doc_own_string(doc, norm_label)
+	idx := len(doc.link_defs)
 	append(&doc.link_defs, Link_Def{
-		label = doc_own_string(doc, norm_label),
+		label = owned_label,
 		url   = doc_own_string(doc, url),
 		title = doc_own_string(doc, title),
 	})
+	doc.link_def_map[owned_label] = idx
 	return true
 }

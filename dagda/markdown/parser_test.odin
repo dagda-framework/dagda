@@ -428,3 +428,282 @@ test_theme_tokens_meet_wcag_aa_contrast :: proc(t: ^testing.T) {
 		}
 	}
 }
+
+@(test)
+test_content_based_id_stability_under_edits :: proc(t: ^testing.T) {
+	theme := theme_tokens(.Dark)
+
+	build :: proc(src: string, theme: Theme) -> (Document, Doc_Model) {
+		d := parse(src)
+		m := build_model(&d, 4080, theme)
+		return d, m
+	}
+
+	id_by_text :: proc(m: ^Doc_Model, text: string) -> (dagda.Object_Id, bool) {
+		for b in m.blocks {
+			if b.text == text {
+				return b.id, true
+			}
+		}
+		return 0, false
+	}
+
+	base_src := `# Title
+
+Para one
+
+Para two
+
+- item a
+- item b
+
+| Col 1 | Col 2 |
+| --- | --- |
+| x | y |
+`
+	d0, m0 := build(base_src, theme)
+	defer { doc_model_destroy(&m0); document_destroy(&d0) }
+
+	title_id, ok0 := id_by_text(&m0, "Title")
+	p1_id, ok1 := id_by_text(&m0, "Para one")
+	p2_id, ok2 := id_by_text(&m0, "Para two")
+	ia_id, ok3 := id_by_text(&m0, "item a")
+	ib_id, ok4 := id_by_text(&m0, "item b")
+	tbl_id := m0.blocks[len(m0.blocks) - 1].id
+	testing.expect(t, ok0 && ok1 && ok2 && ok3 && ok4 && tbl_id != 0)
+
+	// 1. Insert paragraph at top & list item above: every untouched block keeps its ID.
+	ins_src := `New first paragraph
+
+# Title
+
+Para one
+
+Para two
+
+- inserted item
+- item a
+- item b
+
+| Col 1 | Col 2 |
+| --- | --- |
+| x | y |
+`
+	d1, m1 := build(ins_src, theme)
+	defer { doc_model_destroy(&m1); document_destroy(&d1) }
+
+	t1, _ := id_by_text(&m1, "Title")
+	q1, _ := id_by_text(&m1, "Para one")
+	q2, _ := id_by_text(&m1, "Para two")
+	qa, _ := id_by_text(&m1, "item a")
+	qb, _ := id_by_text(&m1, "item b")
+	testing.expect_value(t, t1, title_id)
+	testing.expect_value(t, q1, p1_id)
+	testing.expect_value(t, q2, p2_id)
+	testing.expect_value(t, qa, ia_id)
+	testing.expect_value(t, qb, ib_id)
+	testing.expect_value(t, m1.blocks[len(m1.blocks) - 1].id, tbl_id)
+
+	// 2. Delete blocks above: remaining untouched blocks keep their IDs.
+	del_src := `Para two
+
+- item b
+
+| Col 1 | Col 2 |
+| --- | --- |
+| x | y |
+`
+	d2, m2 := build(del_src, theme)
+	defer { doc_model_destroy(&m2); document_destroy(&d2) }
+
+	r2, _ := id_by_text(&m2, "Para two")
+	rb, _ := id_by_text(&m2, "item b")
+	testing.expect_value(t, r2, p2_id)
+	testing.expect_value(t, rb, ib_id)
+	testing.expect_value(t, m2.blocks[len(m2.blocks) - 1].id, tbl_id)
+
+	// 3. Reorder blocks: every untouched unique block keeps its exact ID.
+	reord_src := `- item b
+- item a
+
+Para two
+
+Para one
+
+# Title
+`
+	d3, m3 := build(reord_src, theme)
+	defer { doc_model_destroy(&m3); document_destroy(&d3) }
+
+	st, _ := id_by_text(&m3, "Title")
+	s1, _ := id_by_text(&m3, "Para one")
+	s2, _ := id_by_text(&m3, "Para two")
+	sa, _ := id_by_text(&m3, "item a")
+	sb, _ := id_by_text(&m3, "item b")
+	testing.expect_value(t, st, title_id)
+	testing.expect_value(t, s1, p1_id)
+	testing.expect_value(t, s2, p2_id)
+	testing.expect_value(t, sa, ia_id)
+	testing.expect_value(t, sb, ib_id)
+
+	// 4. Duplicate blocks get distinct IDs via occurrence counter, and remain stable
+	//    when a different block is inserted above.
+	dup_a := "Same\n\nSame"
+	dup_b := "Prefix\n\nSame\n\nSame"
+	da, ma := build(dup_a, theme)
+	defer { doc_model_destroy(&ma); document_destroy(&da) }
+	db, mb := build(dup_b, theme)
+	defer { doc_model_destroy(&mb); document_destroy(&db) }
+	testing.expect(t, ma.blocks[0].id != ma.blocks[1].id, "identical blocks must have distinct IDs")
+	testing.expect_value(t, mb.blocks[1].id, ma.blocks[0].id)
+	testing.expect_value(t, mb.blocks[2].id, ma.blocks[1].id)
+
+	// 5. Editing a block's own text produces a new ID for that block only.
+	edit_src := "# Title\n\nPara one edited\n\nPara two"
+	de, me := build(edit_src, theme)
+	defer { doc_model_destroy(&me); document_destroy(&de) }
+	testing.expect_value(t, me.blocks[0].id, title_id)
+	testing.expect(t, me.blocks[1].id != p1_id, "edited block receives a new ID")
+	testing.expect_value(t, me.blocks[2].id, p2_id)
+
+	// 6. Headings use slug normalization (case/punctuation).
+	dh, mh := build("## title!", theme)
+	defer { doc_model_destroy(&mh); document_destroy(&dh) }
+	testing.expect_value(t, mh.blocks[0].id, title_id)
+}
+
+@(test)
+test_table_grid_ids_collision_free :: proc(t: ^testing.T) {
+	tid := block_id(100, .Table, "big table", 0)
+	// Historically horizontal divider r collided with vertical divider 10000+c.
+	for c in u32(1) ..< 64 {
+		v_id := table_v_grid_id(tid, c)
+		h_id_old_collision := table_h_grid_id(tid, 10000 + c)
+		testing.expect(t, v_id != h_id_old_collision, "horizontal and vertical grid IDs must never collide")
+		testing.expect(t, v_id != table_h_grid_id(tid, c), "same-index H and V grid IDs must differ")
+	}
+}
+
+@(test)
+test_commonmark_gfm_and_html5_entity_fixes :: proc(t: ^testing.T) {
+	theme := theme_tokens(.Dark)
+
+	// 1. Lazy continuation must not pull "not code" into a fenced block in a list item or blockquote.
+	{
+		doc := parse("- ```\n  code\nnot code")
+		defer document_destroy(&doc)
+		m := build_model(&doc, 1, theme)
+		defer doc_model_destroy(&m)
+		testing.expect_value(t, len(m.blocks), 2)
+		testing.expect_value(t, m.blocks[0].kind, Flat_Block_Kind.Code_Block)
+		testing.expect_value(t, m.blocks[0].text, "code")
+		testing.expect_value(t, m.blocks[1].kind, Flat_Block_Kind.Paragraph)
+		testing.expect_value(t, m.blocks[1].text, "not code")
+	}
+	{
+		doc := parse("> ```\n> code\nnot code")
+		defer document_destroy(&doc)
+		m := build_model(&doc, 2, theme)
+		defer doc_model_destroy(&m)
+		testing.expect_value(t, len(m.blocks), 2)
+		testing.expect_value(t, m.blocks[0].kind, Flat_Block_Kind.Code_Block)
+		testing.expect_value(t, m.blocks[0].text, "code")
+		testing.expect_value(t, m.blocks[1].kind, Flat_Block_Kind.Paragraph)
+		testing.expect_value(t, m.blocks[1].text, "not code")
+	}
+
+	// 2. GFM www. autolinks (with trailing paren/punct trimming) + invalid www. rejected.
+	{
+		doc := parse("www.example.com/x) and https://a.b/c. Also www. and www.foo and www.a_b.c_d.")
+		defer document_destroy(&doc)
+		m := build_model(&doc, 3, theme)
+		defer doc_model_destroy(&m)
+		testing.expect_value(t, len(m.blocks), 1)
+		links := block_links(&m, m.blocks[0])
+		testing.expect_value(t, len(links), 2)
+		testing.expect_value(t, links[0].text, "www.example.com/x")
+		testing.expect_value(t, links[0].url, "http://www.example.com/x")
+		testing.expect_value(t, links[1].text, "https://a.b/c")
+		testing.expect_value(t, links[1].url, "https://a.b/c")
+	}
+
+	// 3. Copy as Markdown preserves <...> link destinations containing spaces.
+	{
+		doc := parse("See [link](</my uri>) and [img](</path with spaces.png>)")
+		defer document_destroy(&doc)
+		m := build_model(&doc, 4, theme)
+		defer doc_model_destroy(&m)
+		testing.expect_value(t, len(m.blocks), 1)
+		testing.expect_value(t, m.blocks[0].markdown, "See [link](</my uri>) and [img](</path with spaces.png>)")
+		// Partial selection covering the first link must also keep <...>.
+		lo := strings.index(m.blocks[0].text, "link")
+		part_md, ok := copy_selection_markdown(&m, []Selection_Slice{{id = m.blocks[0].id, start = lo, end = lo + len("link")}})
+		defer delete(part_md)
+		testing.expect(t, ok)
+		testing.expect_value(t, part_md, "[link](</my uri>)")
+	}
+
+	// 4. Text inside an HTML block must not be inline-parsed.
+	{
+		doc := parse("<div>\n*hi*\n</div>")
+		defer document_destroy(&doc)
+		m := build_model(&doc, 5, theme)
+		defer doc_model_destroy(&m)
+		testing.expect_value(t, len(m.blocks), 1)
+		testing.expect_value(t, m.blocks[0].text, "<div>\n*hi*\n</div>")
+		testing.expect_value(t, m.blocks[0].span_count, 0)
+		testing.expect_value(t, m.blocks[0].link_count, 0)
+	}
+
+	// 5. Full HTML5 named entity table (including rare, case-sensitive, and multi-codepoint entities).
+	{
+		doc := parse("&copy; &AElig; &aelig; &NotEqualTilde; &CounterClockwiseContourIntegral; &RightArrow; &bogus;")
+		defer document_destroy(&doc)
+		m := build_model(&doc, 6, theme)
+		defer doc_model_destroy(&m)
+		testing.expect_value(t, len(m.blocks), 1)
+		testing.expect_value(t, m.blocks[0].text, "\u00A9 \u00C6 \u00E6 \u2242\u0338 \u2233 \u2192 &bogus;")
+	}
+}
+
+@(test)
+test_document_level_selection_model :: proc(t: ^testing.T) {
+	src := `# First
+
+Middle **bold** text.
+
+| A | B |
+| --- | --- |
+| 1 | 2 |
+
+Final paragraph.
+`
+	doc := parse(src)
+	defer document_destroy(&doc)
+	m := build_model(&doc, 888, theme_tokens(.Light))
+	defer doc_model_destroy(&m)
+
+	// Full document selection covers heading, paragraph, all 4 table cells, and final paragraph.
+	sel := doc_select_all(&m)
+	testing.expect(t, sel.active)
+	testing.expect_value(t, len(m.selectable_items), 7)
+
+	plain, pok := doc_selection_plain(&m, sel)
+	defer delete(plain)
+	testing.expect(t, pok)
+	testing.expect_value(t, plain, "First\nMiddle bold text.\nA\nB\n1\n2\nFinal paragraph.")
+
+	md_out, mok := doc_selection_markdown(&m, sel)
+	defer delete(md_out)
+	testing.expect(t, mok)
+	testing.expect(t, strings.has_prefix(md_out, "# First\n\nMiddle **bold** text."), md_out)
+	testing.expect(t, strings.contains(md_out, "| A | B |\n| --- | --- |\n| 1 | 2 |"), md_out)
+	testing.expect(t, strings.has_suffix(md_out, "\n\nFinal paragraph."), md_out)
+
+	// Reversed selection (anchor after focus) produces the exact same output.
+	rev := Doc_Selection{active = true, anchor = sel.focus, focus = sel.anchor}
+	plain_rev, prok := doc_selection_plain(&m, rev)
+	defer delete(plain_rev)
+	testing.expect(t, prok)
+	testing.expect_value(t, plain_rev, plain)
+}
