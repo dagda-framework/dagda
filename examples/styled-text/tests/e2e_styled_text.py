@@ -51,11 +51,11 @@ class LineReader:
 
 
 class FixtureWindow:
-    def __init__(self, binary, size, driver_name, present=False):
-        cmd = [str(binary), "--size", size, "--control-stdin"]
+    def __init__(self, binary, size, driver_name, present=False, extra_args=(), env=None):
+        cmd = [str(binary), "--size", size, "--control-stdin", *extra_args]
         if present:
             cmd.append("--present")
-        env = os.environ.copy()
+        env = dict(os.environ if env is None else env)
         env["SDL_VIDEODRIVER"] = driver_name
         env.setdefault("SDL_AUDIODRIVER", "dummy")
         env["DAGDA_CARET_BLINK"] = "0"
