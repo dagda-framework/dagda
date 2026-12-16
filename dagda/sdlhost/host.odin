@@ -1616,6 +1616,10 @@ host_rebuild_cb :: proc(ctx: rawptr) -> bool {
 		host_tray_sync(h)
 		return true
 	}
+	if h.hover.target.rebuilt_in_driver_op {
+		h.hover.target.rebuilt_in_driver_op = false
+		return host_sync_text_selection(h) && host_sync_hover_target(h)
+	}
 	return host_rebuild_frame(h) && host_sync_text_selection(h) && host_sync_hover_target(h)
 }
 
@@ -3998,7 +4002,7 @@ host_dispatch_mouse_event :: proc(h: ^Host, ev: ^sdl.Event) -> bool {
 				return false
 			}
 		}
-		if !pres.consumed && !h.text_edit.dragging && !h.label_sel.dragging {
+		if ev.motion.which != sdl.TOUCH_MOUSEID && !pres.consumed && !h.text_edit.dragging && !h.label_sel.dragging {
 			if inline_link_update_hover(h, {ev.motion.x, ev.motion.y}, false) {
 				h.needs_redraw = true
 			}
@@ -5204,6 +5208,8 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 			if running && srv.active {
 				prev_host := dispatch_host
 				dispatch_host = &h
+				prev_driver_rebuild := driver_will_rebuild_on_applied
+				driver_will_rebuild_on_applied = true
 				driver_action := Action_Dispatch{handler = h.app.handle, user_data = h.app.user_data, origin = .Driver, host = &h}
 				driver_handler: dagda.Action_Handler = h.app.handle != nil || h.app.on_dropdown != nil || h.app.on_color != nil || h.app.on_action != nil ? action_dispatch_trampoline : nil
 				applied, rebuild_failed: bool
@@ -5212,6 +5218,7 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 				} else {
 					applied, rebuild_failed = driver.server_poll(&srv, host_driver_frame(&h), driver_handler, &driver_action, &h, host_rebuild_cb)
 				}
+				driver_will_rebuild_on_applied = prev_driver_rebuild
 				dispatch_host = prev_host
 				h.has_focus_restore = false
 				if !rebuild_failed && !host_sync_text_selection(&h) {

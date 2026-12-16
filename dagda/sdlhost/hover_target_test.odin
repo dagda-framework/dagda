@@ -14,47 +14,61 @@ import sdl "vendor:sdl3"
 
 @(private = "file")
 HT_App :: struct {
-	elements:         [16]dagda.Canvas_Element,
-	hover_targets:    [8]dagda.Object_Id,
-	scroll_children:  [8]dagda.Object_Id,
-	containers:       [1]dagda.Scroll_Container,
-	popovers:         [1]dagda.Popover,
-	popover_content:  [2]dagda.Object_Id,
-	popover_items:    [1]dagda.Object_Id,
-	focus_scopes:     [1]dagda.Focus_Scope,
-	modal_members:    [2]dagda.Object_Id,
-	menus:            [1]Menu,
-	menu_items:       [1]Menu_Item,
+	elements:           [16]dagda.Canvas_Element,
+	hover_targets:      [8]dagda.Object_Id,
+	hover_target_count: int,
+	scroll_children:    [8]dagda.Object_Id,
+	containers:         [1]dagda.Scroll_Container,
+	popovers:           [1]dagda.Popover,
+	popover_content:    [2]dagda.Object_Id,
+	popover_items:      [1]dagda.Object_Id,
+	focus_scopes:       [1]dagda.Focus_Scope,
+	modal_members:      [2]dagda.Object_Id,
+	menus:              [1]Menu,
+	menu_items:         [1]Menu_Item,
+	dropdowns:          [1]dagda.Dropdown,
+	dropdown_options:   [2]dagda.Dropdown_Option,
+	rotations:          [1]dagda.Element_Rotation,
 
-	build_count:      int,
-	hovered_row:      dagda.Object_Id,
-	has_hovered:      bool,
-	show_row1:        bool,
-	show_popover:     bool,
-	show_modal:       bool,
-	show_scroll:      bool,
-	show_nested:      bool,
-	show_floating:    bool,
-	disable_row2:     bool,
-	rebuild_on_hover: bool,
+	build_count:        int,
+	hovered_row:        dagda.Object_Id,
+	has_hovered:        bool,
+	show_row1:          bool,
+	show_popover:       bool,
+	anchor_pop_to_btn:  bool,
+	show_modal:         bool,
+	show_scroll:        bool,
+	show_nested:        bool,
+	show_floating:      bool,
+	show_panel:         bool,
+	show_more_btn:      bool,
+	oscillate:          bool,
+	rotate_row2:        bool,
+	disable_row2:       bool,
+	rebuild_on_hover:   bool,
+	popover_dismissed:  int,
 
-	changes:          [dynamic]Hover_Change,
-	queried_id:       dagda.Object_Id,
-	queried_ok:       bool,
+	changes:            [dynamic]Hover_Change,
+	queried_id:         dagda.Object_Id,
+	queried_ok:         bool,
 }
 
-@(private = "file") HT_ROW_1      :: dagda.Object_Id(101)
-@(private = "file") HT_ROW_1_TEXT :: dagda.Object_Id(102)
-@(private = "file") HT_ROW_1_EDIT :: dagda.Object_Id(103)
-@(private = "file") HT_ROW_2      :: dagda.Object_Id(201)
-@(private = "file") HT_ROW_3      :: dagda.Object_Id(301)
-@(private = "file") HT_ROW_4      :: dagda.Object_Id(401)
-@(private = "file") HT_SECTION    :: dagda.Object_Id(500)
-@(private = "file") HT_BADGE      :: dagda.Object_Id(501)
-@(private = "file") HT_SCROLL     :: dagda.Object_Id(600)
-@(private = "file") HT_FLOAT_BTN  :: dagda.Object_Id(700)
-@(private = "file") HT_POP_PANEL  :: dagda.Object_Id(800)
-@(private = "file") HT_POP_ITEM   :: dagda.Object_Id(801)
+@(private = "file") HT_ROW_1       :: dagda.Object_Id(101)
+@(private = "file") HT_ROW_1_TEXT  :: dagda.Object_Id(102)
+@(private = "file") HT_ROW_1_EDIT  :: dagda.Object_Id(103)
+@(private = "file") HT_ROW_1_MORE  :: dagda.Object_Id(104)
+@(private = "file") HT_MORE_OPT_1  :: dagda.Object_Id(105)
+@(private = "file") HT_MORE_OPT_2  :: dagda.Object_Id(106)
+@(private = "file") HT_ROW_2       :: dagda.Object_Id(201)
+@(private = "file") HT_ROW_3       :: dagda.Object_Id(301)
+@(private = "file") HT_ROW_4       :: dagda.Object_Id(401)
+@(private = "file") HT_SECTION     :: dagda.Object_Id(500)
+@(private = "file") HT_BADGE       :: dagda.Object_Id(501)
+@(private = "file") HT_SCROLL      :: dagda.Object_Id(600)
+@(private = "file") HT_FLOAT_BTN   :: dagda.Object_Id(700)
+@(private = "file") HT_PANEL       :: dagda.Object_Id(750)
+@(private = "file") HT_POP_PANEL   :: dagda.Object_Id(800)
+@(private = "file") HT_POP_ITEM    :: dagda.Object_Id(801)
 @(private = "file") HT_MODAL_SCOPE :: dagda.Object_Id(900)
 @(private = "file") HT_MODAL_BTN   :: dagda.Object_Id(901)
 @(private = "file") HT_MENU_ITEM   :: dagda.Object_Id(950)
@@ -111,31 +125,67 @@ ht_build :: proc(data: rawptr) -> dagda.Canvas {
 	}
 
 	if a.show_row1 {
-		a.elements[n] = {info = {id = HT_ROW_1, role = "msg.row"}, kind = .Rectangle, bounds = {20, 20, 300, 60}}
+		ay := f32(20)
+		if a.oscillate && a.has_hovered && a.hovered_row == HT_ROW_1 {
+			ay = 200
+		}
+		a.elements[n] = {info = {id = HT_ROW_1, role = "msg.row"}, kind = .Rectangle, bounds = {20, ay, 300, 60}}
 		n += 1
-		a.elements[n] = {info = {id = HT_ROW_1_TEXT, role = "msg.text"}, kind = .Label, text = "Hello", bounds = {30, 30, 140, 24}}
+		a.elements[n] = {info = {id = HT_ROW_1_TEXT, role = "msg.text"}, kind = .Label, text = "Hello", bounds = {30, ay + 10, 140, 24}}
 		n += 1
 		if a.has_hovered && a.hovered_row == HT_ROW_1 {
-			a.elements[n] = {info = {id = HT_ROW_1_EDIT, role = "msg.edit"}, kind = .Button, text = "Edit", bounds = {240, 30, 60, 28}}
+			a.elements[n] = {info = {id = HT_ROW_1_EDIT, role = "msg.edit"}, kind = .Button, text = "Edit", bounds = {190, ay + 10, 55, 28}}
 			n += 1
+			if a.show_more_btn {
+				a.elements[n] = {info = {id = HT_ROW_1_MORE, role = "msg.more"}, kind = .Button, text = "More", bounds = {252, ay + 10, 60, 28}}
+				n += 1
+			}
 		}
 	}
 	a.elements[n] = {info = {id = HT_ROW_2, role = "msg.row"}, kind = .Button, text = "Row 2", bounds = {20, 100, 300, 60}, disabled = a.disable_row2}
 	n += 1
+	if a.show_panel {
+		// Unclipped non-target panel floating over Row 1 (e.g. a side sheet or toast).
+		a.elements[n] = {info = {id = HT_PANEL, role = "overlay.panel"}, kind = .Rectangle, bounds = {0, 0, 120, 300}}
+		n += 1
+	}
+
+	a.dropdown_options = {
+		{info = {id = HT_MORE_OPT_1, role = "more.copy"}, text = "Copy link"},
+		{info = {id = HT_MORE_OPT_2, role = "more.unread"}, text = "Mark unread"},
+	}
+	if a.show_more_btn {
+		a.dropdowns[0] = {id = HT_ROW_1_MORE, kind = .List, options = a.dropdown_options[:]}
+	} else {
+		a.dropdowns[0] = {}
+	}
+	a.rotations[0] = a.rotate_row2 ? {id = HT_ROW_2, angle_degrees = 45} : {}
 
 	if a.show_popover {
 		a.elements[n] = {info = {id = HT_POP_ITEM, role = "pop.item"}, kind = .Button, text = "React", bounds = {4, 4, 100, 28}}
 		n += 1
 		a.popover_content = {HT_POP_ITEM, 0}
 		a.popover_items = {HT_POP_ITEM}
-		a.popovers[0] = {
-			info    = {id = HT_POP_PANEL, role = "pop.panel"},
-			anchor  = .Point,
-			point   = {20, 20},
-			side    = .Below,
-			size    = {120, 40},
-			content = a.popover_content[:1],
-			items   = a.popover_items[:],
+		if a.anchor_pop_to_btn {
+			a.popovers[0] = {
+				info      = {id = HT_POP_PANEL, role = "pop.panel"},
+				anchor    = .Element,
+				anchor_id = HT_ROW_1_EDIT,
+				side      = .Below,
+				size      = {140, 80},
+				content   = a.popover_content[:1],
+				items     = a.popover_items[:],
+			}
+		} else {
+			a.popovers[0] = {
+				info    = {id = HT_POP_PANEL, role = "pop.panel"},
+				anchor  = .Point,
+				point   = {20, 20},
+				side    = .Below,
+				size    = {120, 40},
+				content = a.popover_content[:1],
+				items   = a.popover_items[:],
+			}
 		}
 	} else {
 		a.popovers[0] = {}
@@ -169,9 +219,22 @@ ht_on_hover_change :: proc(data: rawptr, change: Hover_Change) -> bool {
 
 @(private = "file")
 ht_on_popover :: proc(data: rawptr, ev: Popover_Event) -> bool {
-	_ = data
-	_ = ev
+	a := (^HT_App)(data)
+	if ev.kind == .Dismiss {
+		a.popover_dismissed += 1
+		a.show_popover = false
+		return true
+	}
 	return false
+}
+
+@(private = "file")
+ht_set_targets :: proc(a: ^HT_App, ids: ..dagda.Object_Id) {
+	n := min(len(ids), len(a.hover_targets))
+	for i in 0 ..< n {
+		a.hover_targets[i] = ids[i]
+	}
+	a.hover_target_count = n
 }
 
 @(private = "file")
@@ -180,21 +243,23 @@ ht_init_host :: proc(t: ^testing.T, a: ^HT_App, opt_in: bool, filtered: bool) ->
 	a.menu_items[0] = {info = {id = HT_MENU_ITEM, role = "cmd.test"}, text = "Test", enabled = true}
 	a.menus[0] = {text = "File", items = a.menu_items[:]}
 	app := App{
-		title         = "Hover Target Test",
-		width         = 400,
-		height        = 300,
-		user_data     = a,
-		canvas        = ht_build,
-		popovers      = a.popovers[:],
-		on_popover    = ht_on_popover,
-		focus_scopes  = a.focus_scopes[:],
-		menus         = a.menus[:],
+		title        = "Hover Target Test",
+		width        = 400,
+		height       = 300,
+		user_data    = a,
+		canvas       = ht_build,
+		popovers     = a.popovers[:],
+		on_popover   = ht_on_popover,
+		focus_scopes = a.focus_scopes[:],
+		menus        = a.menus[:],
+		dropdowns    = a.dropdowns[:],
+		rotations    = a.rotations[:],
 	}
 	if a.show_scroll {
 		app.scroll_containers = a.containers[:]
 	}
 	if filtered {
-		app.hover_targets = a.hover_targets[:]
+		app.hover_targets = a.hover_targets[:a.hover_target_count]
 	}
 	if opt_in {
 		app.on_hover_change = ht_on_hover_change
@@ -261,7 +326,7 @@ test_hover_opt_out_no_rebuilds :: proc(t: ^testing.T) {
 test_hover_target_transitions_and_same_target_no_rebuild :: proc(t: ^testing.T) {
 	sync.mutex_guard(&sdl_test_mu)
 	a := HT_App{show_row1 = true, rebuild_on_hover = true}
-	a.hover_targets = {HT_ROW_1, HT_ROW_2, 0, 0, 0, 0, 0, 0}
+	ht_set_targets(&a, HT_ROW_1, HT_ROW_2)
 	h, ok := ht_init_host(t, &a, opt_in = true, filtered = true)
 	if !ok { return }
 	defer ht_destroy(&h, &a)
@@ -284,9 +349,9 @@ test_hover_target_transitions_and_same_target_no_rebuild :: proc(t: ^testing.T) 
 	_, has_edit = dagda.find(h.frame, HT_ROW_1_EDIT)
 	testing.expect(t, has_edit)
 
-	// Move across Row 1 background, non-target text label (30..170), and revealed Edit button (240..300):
+	// Move across Row 1 background, non-target text label (30..170), and revealed Edit button (190..245):
 	// ZERO additional callbacks and ZERO rebuilds!
-	for x in ([?]f32{35, 80, 120, 200, 255, 280, 290}) {
+	for x in ([?]f32{35, 80, 120, 200, 220, 240, 290}) {
 		testing.expect(t, ht_motion(&h, x, 42))
 		testing.expect(t, host_sync_hover_target(&h))
 	}
@@ -325,7 +390,7 @@ test_hover_target_transitions_and_same_target_no_rebuild :: proc(t: ^testing.T) 
 test_hover_nested_targets_stack :: proc(t: ^testing.T) {
 	sync.mutex_guard(&sdl_test_mu)
 	a := HT_App{show_nested = true, rebuild_on_hover = false}
-	a.hover_targets = {HT_SECTION, HT_ROW_1, HT_BADGE, 0, 0, 0, 0, 0}
+	ht_set_targets(&a, HT_SECTION, HT_ROW_1, HT_BADGE)
 	h, ok := ht_init_host(t, &a, opt_in = true, filtered = true)
 	if !ok { return }
 	defer ht_destroy(&h, &a)
@@ -395,7 +460,7 @@ test_hover_unfiltered_disabled_button_blocks :: proc(t: ^testing.T) {
 test_hover_overlays_menu_popover_modal :: proc(t: ^testing.T) {
 	sync.mutex_guard(&sdl_test_mu)
 	a := HT_App{show_row1 = true, rebuild_on_hover = true}
-	a.hover_targets = {HT_ROW_1, HT_ROW_2, HT_MODAL_BTN, 0, 0, 0, 0, 0}
+	ht_set_targets(&a, HT_ROW_1, HT_ROW_2, HT_MODAL_BTN)
 	h, ok := ht_init_host(t, &a, opt_in = true, filtered = true)
 	if !ok { return }
 	defer ht_destroy(&h, &a)
@@ -406,52 +471,61 @@ test_hover_overlays_menu_popover_modal :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(a.changes), 1)
 	testing.expect(t, a.changes[0].has_target && a.changes[0].target_id == HT_ROW_1)
 
-	// Opening a menu clears hover even without pointer motion or rebuild.
+	// Opening a menu FREEZES the reported hover stack (even if pointer moves over Row 2),
+	// so opening a menu from a hover-revealed toolbar does not tear down its anchor.
 	h.menu.kind = .Menu_Bar
+	testing.expect(t, ht_motion(&h, 100, 125))
+	testing.expect(t, host_sync_hover_target(&h))
+	testing.expect_value(t, len(a.changes), 1)
+	testing.expect(t, a.has_hovered && a.hovered_row == HT_ROW_1)
+
+	// Closing the menu re-evaluates hover at the current pointer position (Row 2).
+	h.menu.kind = .None
 	testing.expect(t, host_sync_hover_target(&h))
 	testing.expect_value(t, len(a.changes), 2)
-	testing.expect(t, !a.changes[1].has_target)
+	testing.expect(t, a.changes[1].has_target && a.changes[1].target_id == HT_ROW_2)
 
-	// Closing the menu restores hover to Row 1 under the stationary pointer.
-	h.menu.kind = .None
+	// Hover back to Row 1.
+	testing.expect(t, ht_motion(&h, 60, 45))
 	testing.expect(t, host_sync_hover_target(&h))
 	testing.expect_value(t, len(a.changes), 3)
 	testing.expect(t, a.changes[2].has_target && a.changes[2].target_id == HT_ROW_1)
 
-	// Opening a popover anchored over Row 1 occludes Row 1 beneath the popover.
+	// Opening a popover also FREEZES the reported hover stack even when the pointer moves.
 	a.show_popover = true
 	testing.expect(t, host_rebuild_frame(&h))
 	testing.expect(t, h.popover.shown)
+	testing.expect(t, ht_motion(&h, 100, 125))
 	testing.expect(t, host_sync_hover_target(&h))
-	testing.expect_value(t, len(a.changes), 4)
-	testing.expect(t, !a.changes[3].has_target)
+	testing.expect_value(t, len(a.changes), 3)
+	testing.expect(t, a.has_hovered && a.hovered_row == HT_ROW_1)
 
-	// Closing the popover restores Row 1 hover.
+	// Closing the popover re-evaluates hover at the pointer (Row 2).
 	a.show_popover = false
 	testing.expect(t, host_rebuild_frame(&h))
 	testing.expect(t, host_sync_hover_target(&h))
-	testing.expect_value(t, len(a.changes), 5)
-	testing.expect(t, a.changes[4].has_target && a.changes[4].target_id == HT_ROW_1)
+	testing.expect_value(t, len(a.changes), 4)
+	testing.expect(t, a.changes[3].has_target && a.changes[3].target_id == HT_ROW_2)
 
 	// Opening a modal suppresses hover on rows outside the modal.
 	a.show_modal = true
 	testing.expect(t, host_rebuild_frame(&h))
 	testing.expect(t, host_sync_hover_target(&h))
-	testing.expect_value(t, len(a.changes), 6)
-	testing.expect(t, !a.changes[5].has_target)
+	testing.expect_value(t, len(a.changes), 5)
+	testing.expect(t, !a.changes[4].has_target)
 
 	// Moving into the modal button hovers it.
 	testing.expect(t, ht_motion(&h, 180, 215))
 	testing.expect(t, host_sync_hover_target(&h))
-	testing.expect_value(t, len(a.changes), 7)
-	testing.expect(t, a.changes[6].has_target && a.changes[6].target_id == HT_MODAL_BTN)
+	testing.expect_value(t, len(a.changes), 6)
+	testing.expect(t, a.changes[5].has_target && a.changes[5].target_id == HT_MODAL_BTN)
 }
 
 @(test)
 test_hover_touch_and_pen_input :: proc(t: ^testing.T) {
 	sync.mutex_guard(&sdl_test_mu)
 	a := HT_App{show_row1 = true, rebuild_on_hover = false}
-	a.hover_targets = {HT_ROW_1, HT_ROW_2, 0, 0, 0, 0, 0, 0}
+	ht_set_targets(&a, HT_ROW_1, HT_ROW_2)
 	h, ok := ht_init_host(t, &a, opt_in = true, filtered = true)
 	if !ok { return }
 	defer ht_destroy(&h, &a)
@@ -504,7 +578,7 @@ test_hover_touch_and_pen_input :: proc(t: ^testing.T) {
 test_hover_scroll_under_still_pointer_and_occlusion :: proc(t: ^testing.T) {
 	sync.mutex_guard(&sdl_test_mu)
 	a := HT_App{show_scroll = true, rebuild_on_hover = true}
-	a.hover_targets = {HT_ROW_1, HT_ROW_2, HT_ROW_3, HT_ROW_4, 0, 0, 0, 0}
+	ht_set_targets(&a, HT_ROW_1, HT_ROW_2, HT_ROW_3, HT_ROW_4)
 	h, ok := ht_init_host(t, &a, opt_in = true, filtered = true)
 	if !ok { return }
 	defer ht_destroy(&h, &a)
@@ -547,7 +621,7 @@ test_hover_scroll_under_still_pointer_and_occlusion :: proc(t: ^testing.T) {
 test_hover_rebuild_removes_hovered_element :: proc(t: ^testing.T) {
 	sync.mutex_guard(&sdl_test_mu)
 	a := HT_App{show_row1 = true, rebuild_on_hover = true}
-	a.hover_targets = {HT_ROW_1, HT_ROW_2, 0, 0, 0, 0, 0, 0}
+	ht_set_targets(&a, HT_ROW_1, HT_ROW_2)
 	h, ok := ht_init_host(t, &a, opt_in = true, filtered = true)
 	if !ok { return }
 	defer ht_destroy(&h, &a)
@@ -570,7 +644,7 @@ test_hover_rebuild_removes_hovered_element :: proc(t: ^testing.T) {
 test_hover_keyboard_focus_is_not_hover :: proc(t: ^testing.T) {
 	sync.mutex_guard(&sdl_test_mu)
 	a := HT_App{show_row1 = true, rebuild_on_hover = true}
-	a.hover_targets = {HT_ROW_1, HT_ROW_2, 0, 0, 0, 0, 0, 0}
+	ht_set_targets(&a, HT_ROW_1, HT_ROW_2)
 	h, ok := ht_init_host(t, &a, opt_in = true, filtered = true)
 	if !ok { return }
 	defer ht_destroy(&h, &a)
@@ -586,7 +660,7 @@ test_hover_keyboard_focus_is_not_hover :: proc(t: ^testing.T) {
 test_hover_driver_ops_same_handler :: proc(t: ^testing.T) {
 	sync.mutex_guard(&sdl_test_mu)
 	a := HT_App{show_row1 = true, rebuild_on_hover = true}
-	a.hover_targets = {HT_ROW_1, HT_ROW_2, 0, 0, 0, 0, 0, 0}
+	ht_set_targets(&a, HT_ROW_1, HT_ROW_2)
 	h, ok := ht_init_host(t, &a, opt_in = true, filtered = true)
 	if !ok { return }
 	defer ht_destroy(&h, &a)
@@ -594,55 +668,80 @@ test_hover_driver_ops_same_handler :: proc(t: ^testing.T) {
 	srv: driver.Server
 	testing.expect_value(t, hover_register_ops(&srv, &h), driver.Host_Op_Error.None)
 
-	dispatch :: proc(srv: ^driver.Server, h: ^Host, line: string) -> string {
-		reply, _ := driver.server_dispatch_line(srv, host_driver_frame(h)^, nil, nil, {}, false, line)
-		return reply
+	dispatch :: proc(srv: ^driver.Server, h: ^Host, line: string) -> (string, bool) {
+		return driver.server_dispatch_line(srv, host_driver_frame(h)^, nil, nil, {}, false, line)
 	}
 
 	// Initial read: nothing hovered.
-	r0 := dispatch(&srv, &h, `{"op":"hover"}`)
+	r0, ap0 := dispatch(&srv, &h, `{"op":"hover"}`)
 	defer delete(r0)
 	testing.expect_value(t, r0, `{"ok":true,"hovered":false,"id":null,"stack":[],"point":null}`)
+	testing.expect(t, !ap0)
 
-	// Driver hover-set by element ID -> fires App.on_hover_change, rebuilds once, reveals Edit button.
+	// Driver hover-set by element ID -> fires App.on_hover_change, rebuilds once,
+	// reports applied=true, and reveals Edit button.
 	builds_before := a.build_count
-	r1 := dispatch(&srv, &h, fmt.tprintf(`{{"op":"hover-set","id":%d}}`, u64(HT_ROW_1)))
+	r1, ap1 := dispatch(&srv, &h, fmt.tprintf(`{{"op":"hover-set","id":%d}}`, u64(HT_ROW_1)))
 	defer delete(r1)
 	testing.expect(t, strings.contains(r1, `"ok":true,"hovered":true,"id":101,"stack":[101]`), r1)
+	testing.expect(t, ap1)
 	testing.expect_value(t, len(a.changes), 1)
 	testing.expect_value(t, a.build_count, builds_before + 1)
 	_, has_edit := dagda.find(h.frame, HT_ROW_1_EDIT)
 	testing.expect(t, has_edit)
 
-	// Hovering the same target again causes 0 extra callbacks and 0 extra rebuilds.
-	r2 := dispatch(&srv, &h, fmt.tprintf(`{{"op":"hover-set","id":%d}}`, u64(HT_ROW_1)))
+	// Hovering the same target again causes 0 extra callbacks, 0 rebuilds, and applied=false.
+	r2, ap2 := dispatch(&srv, &h, fmt.tprintf(`{{"op":"hover-set","id":%d}}`, u64(HT_ROW_1)))
 	defer delete(r2)
+	testing.expect(t, !ap2)
 	testing.expect_value(t, len(a.changes), 1)
 	testing.expect_value(t, a.build_count, builds_before + 1)
 
-	// Hover by coordinates onto Row 2.
-	r3 := dispatch(&srv, &h, `{"op":"hover-set","x":100,"y":125}`)
+	// Hover by coordinates onto Row 2 -> rebuilds and reports applied=true.
+	r3, ap3 := dispatch(&srv, &h, `{"op":"hover-set","x":100,"y":125}`)
 	defer delete(r3)
 	testing.expect(t, strings.contains(r3, `"ok":true,"hovered":true,"id":201,"stack":[201]`), r3)
+	testing.expect(t, ap3)
 	testing.expect_value(t, len(a.changes), 2)
 	testing.expect_value(t, a.build_count, builds_before + 2)
 
-	// Driver hover-set clear -> fires on_hover_change with has_target = false.
-	r4 := dispatch(&srv, &h, `{"op":"hover-set","clear":true}`)
+	// While a menu is open, hover is frozen on Row 2 and read op `hover` returns
+	// the stack the app was last told (Row 2), even if hover-set moves over Row 1.
+	h.menu.kind = .Menu_Bar
+	r_frozen, ap_frozen := dispatch(&srv, &h, fmt.tprintf(`{{"op":"hover-set","id":%d}}`, u64(HT_ROW_1)))
+	defer delete(r_frozen)
+	testing.expect(t, strings.contains(r_frozen, `"ok":true,"hovered":true,"id":201,"stack":[201]`), r_frozen)
+	testing.expect(t, !ap_frozen)
+	testing.expect_value(t, len(a.changes), 2)
+	r_read_frozen, _ := dispatch(&srv, &h, `{"op":"hover"}`)
+	defer delete(r_read_frozen)
+	testing.expect(t, strings.contains(r_read_frozen, `"ok":true,"hovered":true,"id":201,"stack":[201]`), r_read_frozen)
+	h.menu.kind = .None
+
+	// Driver hover-set clear -> fires on_hover_change with has_target = false, applied=true.
+	r4, ap4 := dispatch(&srv, &h, `{"op":"hover-set","clear":true}`)
 	defer delete(r4)
 	testing.expect_value(t, r4, `{"ok":true,"hovered":false,"id":null,"stack":[],"point":null}`)
+	testing.expect(t, ap4)
 	testing.expect_value(t, len(a.changes), 3)
 	testing.expect(t, !a.changes[2].has_target)
 
+	// Repeating clear causes no rebuild and applied=false.
+	r4b, ap4b := dispatch(&srv, &h, `{"op":"hover-set","clear":true}`)
+	defer delete(r4b)
+	testing.expect(t, !ap4b)
+
 	// Unknown ID returns Unknown_Object.
-	r5 := dispatch(&srv, &h, `{"op":"hover-set","id":99999}`)
+	r5, ap5 := dispatch(&srv, &h, `{"op":"hover-set","id":99999}`)
 	defer delete(r5)
+	testing.expect(t, !ap5)
 	testing.expect(t, strings.contains(r5, `"error":"Unknown_Object"`), r5)
 
-	// Under an open menu, driver hover-set respects occlusion (no bypass).
+	// Under an open menu with nothing hovered, driver hover-set keeps hover frozen at empty.
 	h.menu.kind = .Menu_Bar
-	r6 := dispatch(&srv, &h, fmt.tprintf(`{{"op":"hover-set","id":%d}}`, u64(HT_ROW_1)))
+	r6, ap6 := dispatch(&srv, &h, fmt.tprintf(`{{"op":"hover-set","id":%d}}`, u64(HT_ROW_1)))
 	defer delete(r6)
+	testing.expect(t, !ap6)
 	testing.expect(t, strings.contains(r6, `"ok":true,"hovered":false,"id":null,"stack":[]`), r6)
 	testing.expect_value(t, len(a.changes), 3)
 }
@@ -672,9 +771,9 @@ test_hover_multi_window_observer :: proc(t: ^testing.T) {
 	}
 
 	a1 := HT_App{show_row1 = true}
-	a1.hover_targets = {HT_ROW_1, HT_ROW_2, 0, 0, 0, 0, 0, 0}
+	ht_set_targets(&a1, HT_ROW_1, HT_ROW_2)
 	a2 := HT_App{show_row1 = true}
-	a2.hover_targets = {HT_ROW_1, HT_ROW_2, 0, 0, 0, 0, 0, 0}
+	ht_set_targets(&a2, HT_ROW_1, HT_ROW_2)
 
 	sess: Window_Session
 	sess.next_id = 1
@@ -699,7 +798,7 @@ test_hover_multi_window_observer :: proc(t: ^testing.T) {
 		height        = 300,
 		user_data     = &a1,
 		canvas        = ht_build,
-		hover_targets = a1.hover_targets[:],
+		hover_targets = a1.hover_targets[:a1.hover_target_count],
 	})
 	w2, _, ok2 := open_window(&sess, App{
 		title         = "Win 2",
@@ -707,7 +806,7 @@ test_hover_multi_window_observer :: proc(t: ^testing.T) {
 		height        = 300,
 		user_data     = &a2,
 		canvas        = ht_build,
-		hover_targets = a2.hover_targets[:],
+		hover_targets = a2.hover_targets[:a2.hover_target_count],
 	})
 	if !testing.expect(t, ok1 && ok2) {
 		return
@@ -718,15 +817,288 @@ test_hover_multi_window_observer :: proc(t: ^testing.T) {
 	defer delete(r1)
 	testing.expect(t, strings.contains(r1, `"hovered":true,"id":101`), r1)
 
-	// Hover Row 2 in window 2 via driver op routed to window 2.
+	// Hover Row 2 in window 2 via driver op routed to window 2:
+	// clears hover on window 1 first, as a real single pointer would.
 	r2, _, _, _ := driver.server_dispatch_line_routed(&sess.srv, &sess, multi_window_resolve, fmt.tprintf(`{{"window":%d,"op":"hover-set","id":%d}}`, u64(w2), u64(HT_ROW_2)))
 	defer delete(r2)
 	testing.expect(t, strings.contains(r2, `"hovered":true,"id":201`), r2)
 
-	if testing.expect_value(t, len(ms.recs), 2) {
+	// Querying window 1 now reports no hover.
+	r1_after, _, _, _ := driver.server_dispatch_line_routed(&sess.srv, &sess, multi_window_resolve, fmt.tprintf(`{{"window":%d,"op":"hover"}}`, u64(w1)))
+	defer delete(r1_after)
+	testing.expect_value(t, r1_after, `{"ok":true,"hovered":false,"id":null,"stack":[],"point":null}`)
+
+	if testing.expect_value(t, len(ms.recs), 3) {
 		testing.expect_value(t, ms.recs[0].win_id, w1)
-		testing.expect_value(t, ms.recs[0].change.target_id, HT_ROW_1)
-		testing.expect_value(t, ms.recs[1].win_id, w2)
-		testing.expect_value(t, ms.recs[1].change.target_id, HT_ROW_2)
+		testing.expect(t, ms.recs[0].change.has_target && ms.recs[0].change.target_id == HT_ROW_1)
+		testing.expect_value(t, ms.recs[1].win_id, w1)
+		testing.expect(t, !ms.recs[1].change.has_target && ms.recs[1].change.prev_target_id == HT_ROW_1)
+		testing.expect_value(t, ms.recs[2].win_id, w2)
+		testing.expect(t, ms.recs[2].change.has_target && ms.recs[2].change.target_id == HT_ROW_2)
+	}
+}
+
+@(test)
+test_hover_popover_from_revealed_toolbar :: proc(t: ^testing.T) {
+	sync.mutex_guard(&sdl_test_mu)
+	a := HT_App{show_row1 = true, anchor_pop_to_btn = true, rebuild_on_hover = true}
+	ht_set_targets(&a, HT_ROW_1, HT_ROW_2)
+	h, ok := ht_init_host(t, &a, opt_in = true, filtered = true)
+	if !ok { return }
+	defer ht_destroy(&h, &a)
+
+	// Hover Row 1 -> Edit button (popover anchor) appears.
+	testing.expect(t, ht_motion(&h, 100, 45))
+	_ = hover_flush(&h)
+	testing.expect(t, host_sync_hover_target(&h))
+	testing.expect(t, a.has_hovered && a.hovered_row == HT_ROW_1)
+	_, has_anchor := dagda.find(h.frame, HT_ROW_1_EDIT)
+	testing.expect(t, has_anchor)
+
+	// Open popover anchored to revealed toolbar button.
+	a.show_popover = true
+	testing.expect(t, host_rebuild_frame(&h))
+	testing.expect(t, h.popover.shown)
+	pe := popover_entry(&h)
+	if !testing.expect(t, pe != nil) { return }
+	b := pe.bounds
+
+	// Move pointer inside popover panel -> hover stays frozen on Row 1,
+	// anchor stays present, popover is NOT dismissed with Anchor_Hidden.
+	testing.expect(t, ht_motion(&h, b.x + b.width * 0.5, b.y + b.height * 0.5))
+	_ = hover_flush(&h)
+	testing.expect(t, host_sync_hover_target(&h))
+	_ = popover_flush_hidden(&h)
+	testing.expect_value(t, a.popover_dismissed, 0)
+	testing.expect(t, h.popover.shown)
+	_, has_anchor = dagda.find(h.frame, HT_ROW_1_EDIT)
+	testing.expect(t, has_anchor)
+	testing.expect(t, a.has_hovered && a.hovered_row == HT_ROW_1)
+
+	// Move pointer over Row 2 and close popover -> hover resumes to Row 2.
+	testing.expect(t, ht_motion(&h, 100, 125))
+	_ = hover_flush(&h)
+	testing.expect(t, host_sync_hover_target(&h))
+	testing.expect(t, a.hovered_row == HT_ROW_1) // still frozen while open
+
+	a.show_popover = false
+	testing.expect(t, host_rebuild_frame(&h))
+	testing.expect(t, !h.popover.shown)
+	testing.expect(t, host_sync_hover_target(&h))
+	testing.expect(t, a.has_hovered && a.hovered_row == HT_ROW_2)
+}
+
+@(test)
+test_hover_dropdown_from_revealed_toolbar :: proc(t: ^testing.T) {
+	sync.mutex_guard(&sdl_test_mu)
+	a := HT_App{show_row1 = true, show_more_btn = true, rebuild_on_hover = true}
+	ht_set_targets(&a, HT_ROW_1, HT_ROW_2)
+	h, ok := ht_init_host(t, &a, opt_in = true, filtered = true)
+	if !ok { return }
+	defer ht_destroy(&h, &a)
+
+	// Hover Row 1 -> More dropdown button appears.
+	testing.expect(t, ht_motion(&h, 100, 45))
+	_ = hover_flush(&h)
+	testing.expect(t, host_sync_hover_target(&h))
+	testing.expect(t, a.has_hovered && a.hovered_row == HT_ROW_1)
+
+	e, found := dropdown_find(&h, HT_ROW_1_MORE)
+	if !testing.expect(t, found) { return }
+	dropdown_open(&h, e)
+	testing.expect(t, control_popup_is_open(&h))
+
+	// Syncing hover while dropdown is open must freeze hover and keep More + popup alive.
+	testing.expect(t, host_sync_hover_target(&h))
+	_, has_more := dagda.find(h.frame, HT_ROW_1_MORE)
+	testing.expect(t, has_more)
+	testing.expect(t, control_popup_is_open(&h))
+	testing.expect(t, a.has_hovered && a.hovered_row == HT_ROW_1)
+
+	// Moving pointer onto option 2 highlights it without tearing down the toolbar.
+	df := host_driver_frame(&h)^
+	opt2, ok2 := dagda.find(df, HT_MORE_OPT_2)
+	if !testing.expect(t, ok2) { return }
+	testing.expect(t, ht_motion(&h, opt2.bounds.x + opt2.bounds.width * 0.5, opt2.bounds.y + opt2.bounds.height * 0.5))
+	_ = hover_flush(&h)
+	testing.expect(t, host_sync_hover_target(&h))
+	testing.expect_value(t, h.popup.highlighted_id, HT_MORE_OPT_2)
+	testing.expect(t, control_popup_is_open(&h))
+	testing.expect(t, a.hovered_row == HT_ROW_1)
+
+	// Move pointer over Row 2 and close dropdown -> hover resumes to Row 2.
+	testing.expect(t, ht_motion(&h, 100, 125))
+	_ = hover_flush(&h)
+	testing.expect(t, host_sync_hover_target(&h))
+	testing.expect(t, a.hovered_row == HT_ROW_1) // still frozen while open
+
+	_ = control_popup_close(&h)
+	testing.expect(t, !control_popup_is_open(&h))
+	testing.expect(t, host_sync_hover_target(&h))
+	testing.expect(t, a.has_hovered && a.hovered_row == HT_ROW_2)
+}
+
+@(test)
+test_hover_driver_hover_set_matches_motion_on_dropdown :: proc(t: ^testing.T) {
+	sync.mutex_guard(&sdl_test_mu)
+	for mode in 0 ..< 3 {
+		// mode 0: real SDL motion, mode 1: driver hover-set x/y, mode 2: driver hover-set id
+		a := HT_App{show_row1 = true, show_more_btn = true, has_hovered = true, hovered_row = HT_ROW_1}
+		h, ok := ht_init_host(t, &a, opt_in = false, filtered = false)
+		if !ok { return }
+		defer ht_destroy(&h, &a)
+
+		e, found := dropdown_find(&h, HT_ROW_1_MORE)
+		if !testing.expect(t, found) { return }
+		dropdown_open(&h, e)
+		df := host_driver_frame(&h)^
+		opt2, ok2 := dagda.find(df, HT_MORE_OPT_2)
+		if !testing.expect(t, ok2) { return }
+		cx := opt2.bounds.x + opt2.bounds.width * 0.5
+		cy := opt2.bounds.y + opt2.bounds.height * 0.5
+
+		if mode == 0 {
+			testing.expect(t, ht_motion(&h, cx, cy))
+			_ = hover_flush(&h)
+			testing.expect(t, host_sync_hover_target(&h))
+		} else {
+			srv: driver.Server
+			testing.expect_value(t, hover_register_ops(&srv, &h), driver.Host_Op_Error.None)
+			line := mode == 1 ? fmt.tprintf(`{{"op":"hover-set","x":%v,"y":%v}}`, cx, cy) : fmt.tprintf(`{{"op":"hover-set","id":%d}}`, u64(HT_MORE_OPT_2))
+			rep, _ := driver.server_dispatch_line(&srv, host_driver_frame(&h)^, nil, nil, {}, false, line)
+			delete(rep)
+		}
+		testing.expect_value(t, h.popup.highlighted_id, HT_MORE_OPT_2)
+	}
+}
+
+@(test)
+test_hover_unclipped_overlay_occlusion :: proc(t: ^testing.T) {
+	sync.mutex_guard(&sdl_test_mu)
+	a := HT_App{show_row1 = true, show_panel = true, rebuild_on_hover = true}
+	ht_set_targets(&a, HT_ROW_1, HT_ROW_2)
+	h, ok := ht_init_host(t, &a, opt_in = true, filtered = true)
+	if !ok { return }
+	defer ht_destroy(&h, &a)
+
+	// Over the unclipped floating panel (0..120) covering Row 1 (20..320): Row 1 is occluded.
+	testing.expect(t, ht_motion(&h, 60, 45))
+	testing.expect(t, host_sync_hover_target(&h))
+	testing.expect(t, !a.has_hovered)
+
+	// Moving outside the panel onto the exposed right half of Row 1 hovers Row 1.
+	testing.expect(t, ht_motion(&h, 150, 45))
+	testing.expect(t, host_sync_hover_target(&h))
+	testing.expect(t, a.has_hovered && a.hovered_row == HT_ROW_1)
+
+	// Moving onto the revealed Edit button (190..245, contained inside Row 1) keeps Row 1 hovered.
+	testing.expect(t, ht_motion(&h, 210, 42))
+	testing.expect(t, host_sync_hover_target(&h))
+	testing.expect(t, a.has_hovered && a.hovered_row == HT_ROW_1)
+
+	// Moving back under the floating panel clears Row 1 hover.
+	testing.expect(t, ht_motion(&h, 60, 45))
+	testing.expect(t, host_sync_hover_target(&h))
+	testing.expect(t, !a.has_hovered)
+}
+
+@(test)
+test_hover_oscillating_builder_stops :: proc(t: ^testing.T) {
+	sync.mutex_guard(&sdl_test_mu)
+	a := HT_App{show_row1 = true, oscillate = true, rebuild_on_hover = true}
+	ht_set_targets(&a, HT_ROW_1, HT_ROW_2)
+	h, ok := ht_init_host(t, &a, opt_in = true, filtered = true)
+	if !ok { return }
+	defer ht_destroy(&h, &a)
+
+	// Initial motion over Row 1 triggers the oscillating builder up to HOVER_SYNC_LIMIT.
+	testing.expect(t, ht_motion(&h, 100, 45))
+	testing.expect(t, host_sync_hover_target(&h))
+	b0 := a.build_count
+	c0 := len(a.changes)
+	testing.expect(t, b0 <= 1 + HOVER_SYNC_LIMIT)
+
+	// 10 subsequent idle main-loop passes with no new input must do ZERO rebuilds.
+	for _ in 0 ..< 10 {
+		testing.expect(t, host_sync_hover_target(&h))
+	}
+	testing.expect_value(t, a.build_count, b0)
+	testing.expect_value(t, len(a.changes), c0)
+
+	// Real input resumes tracking normally.
+	a.oscillate = false
+	testing.expect(t, ht_motion(&h, 100, 125))
+	testing.expect(t, host_sync_hover_target(&h))
+	testing.expect(t, a.has_hovered && a.hovered_row == HT_ROW_2)
+}
+
+@(test)
+test_hover_touch_drag_no_button_fill :: proc(t: ^testing.T) {
+	sync.mutex_guard(&sdl_test_mu)
+	a := HT_App{show_row1 = true, rebuild_on_hover = false}
+	ht_set_targets(&a, HT_ROW_1, HT_ROW_2)
+	h, ok := ht_init_host(t, &a, opt_in = true, filtered = true)
+	if !ok { return }
+	defer ht_destroy(&h, &a)
+
+	// Touch motion with button pressed over Row 2 (a Button) must NOT set button hover fill.
+	ev: sdl.Event
+	ev.type = .MOUSE_MOTION
+	ev.motion.x = 100
+	ev.motion.y = 125
+	ev.motion.which = sdl.TOUCH_MOUSEID
+	ev.motion.state = {.LEFT}
+	testing.expect(t, host_dispatch_mouse_event(&h, &ev))
+	testing.expect(t, host_sync_hover_target(&h))
+	testing.expect(t, !h.has_hovered)
+	testing.expect(t, !a.has_hovered)
+}
+
+@(test)
+test_hover_drag_freeze_and_release :: proc(t: ^testing.T) {
+	sync.mutex_guard(&sdl_test_mu)
+	a := HT_App{show_row1 = true, rebuild_on_hover = true}
+	ht_set_targets(&a, HT_ROW_1, HT_ROW_2)
+	h, ok := ht_init_host(t, &a, opt_in = true, filtered = true)
+	if !ok { return }
+	defer ht_destroy(&h, &a)
+
+	testing.expect(t, ht_motion(&h, 100, 45))
+	testing.expect(t, host_sync_hover_target(&h))
+	testing.expect(t, a.has_hovered && a.hovered_row == HT_ROW_1)
+
+	h.pointer.active = true
+	testing.expect(t, ht_motion(&h, 100, 125))
+	testing.expect(t, host_sync_hover_target(&h))
+	testing.expect(t, a.hovered_row == HT_ROW_1)
+	testing.expect_value(t, len(a.changes), 1)
+
+	h.pointer.active = false
+	up: sdl.Event
+	up.type = .MOUSE_BUTTON_UP
+	up.button.button = sdl.BUTTON_LEFT
+	up.button.x = 100
+	up.button.y = 125
+	testing.expect(t, host_dispatch_mouse_event(&h, &up))
+	testing.expect(t, host_sync_hover_target(&h))
+	testing.expect(t, a.has_hovered && a.hovered_row == HT_ROW_2)
+}
+
+@(test)
+test_hover_rotated_target_matches_hit_test :: proc(t: ^testing.T) {
+	sync.mutex_guard(&sdl_test_mu)
+	a := HT_App{show_row1 = true, rotate_row2 = true, rebuild_on_hover = false}
+	ht_set_targets(&a, HT_ROW_1, HT_ROW_2)
+	h, ok := ht_init_host(t, &a, opt_in = true, filtered = true)
+	if !ok { return }
+	defer ht_destroy(&h, &a)
+
+	for p in ([?]dagda.Point{{25, 105}, {170, 130}, {170, 60}}) {
+		testing.expect(t, ht_motion(&h, p.x, p.y))
+		testing.expect(t, host_sync_hover_target(&h))
+		top, hit := dagda.hit_test(h.frame, p)
+		if hit && (top == HT_ROW_1 || top == HT_ROW_2) {
+			testing.expect(t, a.has_hovered && a.hovered_row == top)
+		}
 	}
 }

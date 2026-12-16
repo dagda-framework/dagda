@@ -32,15 +32,22 @@ sdlhost.Multi_App :: struct {
 ```
 
 - The existing `App.on_hover` passive motion callback is unchanged.
+- `sdlhost.set_hover_targets` updates the current window's borrowed
+  `hover_targets` slice from the host thread (for dynamic lists whose visible
+  row count varies).
 - Two per-window driver ops were added in both `sdlhost.run` and
   `sdlhost.run_multi`: `{"op":"hover"}` (Read) and `{"op":"hover-set"}`
   (Mutate), wrapped by `dagda-client <sock> hover [id | clear | <x> <y>]`.
-- Touch mouse events (`SDL_TOUCH_MOUSEID`) and `SDL_EVENT_FINGER_*` clear
-  hover instead of establishing sticky hover; `SDL_EVENT_WINDOW_MOUSE_LEAVE`
-  and `SDL_EVENT_PEN_PROXIMITY_OUT` clear both hover target tracking and
-  button hover fill.
+- Touch mouse events (`SDL_TOUCH_MOUSEID`, including touch presses and drags)
+  and `SDL_EVENT_FINGER_*` clear hover (`outside = true` and button hover fill)
+  instead of establishing sticky hover; `SDL_EVENT_WINDOW_MOUSE_LEAVE` and
+  `SDL_EVENT_PEN_PROXIMITY_OUT` clear both hover target tracking and button
+  hover fill.
 - Apps that do not set `App.on_hover_change` or `Multi_App.on_hover_change`
-  incur zero per-frame work and zero extra rebuilds, and paint byte-identically.
+  incur zero per-frame hover-target work and zero extra rebuilds. Apart from
+  the window-leave and touch hover-fill clearing noted above, they paint
+  identically (initial `--snap` frames and pointer-inside frames are
+  byte-identical).
 
 ### Fix
 

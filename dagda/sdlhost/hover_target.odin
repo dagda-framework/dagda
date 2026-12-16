@@ -22,7 +22,7 @@ HOVER_STACK_MAX :: 16
 
 // Bounds the notify-and-rebuild cycle when an app's rebuild keeps altering
 // what lies under a stationary pointer.
-@(private = "file")
+@(private = "package")
 HOVER_SYNC_LIMIT :: 4
 
 // Hover_Change describes a transition in the hovered target stack, delivered
@@ -59,12 +59,20 @@ Hover_Stack :: struct {
 
 @(private = "package")
 Hover_Target_State :: struct {
-	reported:          Hover_Stack,
-	last_frame_serial: u64,
-	last_overlay_key:  u64,
-	dirty:             bool,
-	initialized:       bool,
+	reported:             Hover_Stack,
+	last_frame_serial:    u64,
+	last_overlay_key:     u64,
+	dirty:                bool,
+	initialized:          bool,
+	rebuilt_in_driver_op: bool,
 }
+
+// Set by server_poll / script dispatch loops that immediately call
+// host_rebuild_cb / multi_rebuild_slot_cb when a host op returns applied=true.
+// Lets hover-set report applied=true when it rebuilt without causing a second
+// redundant rebuild in the poll loop.
+@(private = "package")
+driver_will_rebuild_on_applied: bool
 
 // hover_change_contains reports whether id appears anywhere in change.stack[:change.stack_len].
 hover_change_contains :: proc(change: Hover_Change, id: dagda.Object_Id) -> bool {
@@ -85,6 +93,28 @@ hover_active_host :: proc() -> ^Host {
 	return dispatch_host
 }
 
+// set_hover_targets updates the current window's borrowed hover_targets slice
+// on the host thread (for example inside a virtual-list builder so the slice
+// length matches the currently visible rows without padding unused slots with 0).
+set_hover_targets :: proc(targets: []dagda.Object_Id) {
+	h := hover_active_host()
+	if h == nil {
+		return
+	}
+	h.app.hover_targets = targets
+	if !dispatch_in_builder {
+		h.hover.target.dirty = true
+	}
+}
+
+@(private = "file")
+hover_effective_stack :: proc(h: ^Host) -> Hover_Stack {
+	if hover_target_tracking_active(h) {
+		return h.hover.target.reported
+	}
+	return host_compute_hover_stack(h)
+}
+
 // current_hovered_target reports the innermost (frontmost) hovered target ID
 // of the current window on the host thread, or ok = false when no target is
 // hovered or outside a host-thread callback/builder.
@@ -103,10 +133,7 @@ current_hover_stack :: proc() -> (stack: [HOVER_STACK_MAX]dagda.Object_Id, count
 	if h == nil {
 		return {}, 0
 	}
-	if hover_target_tracking_active(h) && h.hover.target.initialized {
-		return h.hover.target.reported.ids, h.hover.target.reported.count
-	}
-	s := host_compute_hover_stack(h)
+	s := hover_effective_stack(h)
 	return s.ids, s.count
 }
 
@@ -137,6 +164,15 @@ hover_target_tracking_active :: proc(h: ^Host) -> bool {
 @(private = "package")
 hover_is_captured :: proc(h: ^Host) -> bool {
 	return h.pointer.active || h.text_edit.dragging || h.label_sel.dragging || h.scroll.dragging
+}
+
+// hover_overlay_open reports whether a transient host overlay (menu, control
+// popup such as a dropdown/colour picker, command palette, or popover) is open.
+// While open, hover target tracking freezes the last reported stack so opening
+// an overlay from a hover-revealed toolbar does not tear down its anchor.
+@(private = "package")
+hover_overlay_open :: proc(h: ^Host) -> bool {
+	return menu_is_open(&h.menu) || control_popup_is_open(h) || palette_is_open(h) || h.popover.shown
 }
 
 @(private = "file")
@@ -170,17 +206,12 @@ hover_point_in_scrollbar :: proc(h: ^Host, sc_id: dagda.Object_Id, p: dagda.Poin
 }
 
 @(private = "file")
-hover_element_hits :: proc(frame: dagda.Frame, el: dagda.Resolved_Element, p: dagda.Point) -> bool {
-	if el.zoomed && frame.has_zoom && !dagda.contains(frame.zoom_clip_window, p) {
-		return false
-	}
-	if el.has_clip && !dagda.contains(el.clip_window, p) {
-		return false
-	}
-	if tp, has_tp := dagda.text_path_of(frame, el.info.id); has_tp && tp.extent_window.width > 0 && tp.extent_window.height > 0 {
-		return dagda.contains(tp.extent_window, p)
-	}
-	return dagda.contains_rotated(dagda.line_extent_bounds(frame, el), p, dagda.rotation_of(frame, el.info.id))
+rect_contains_rect :: proc(outer, inner: dagda.Rect) -> bool {
+	eps :: f32(1e-3)
+	return inner.x >= outer.x - eps &&
+	       inner.y >= outer.y - eps &&
+	       inner.x + inner.width <= outer.x + outer.width + eps &&
+	       inner.y + inner.height <= outer.y + outer.height + eps
 }
 
 @(private = "file")
@@ -197,12 +228,10 @@ hover_in_targets_list :: proc(targets: []dagda.Object_Id, id: dagda.Object_Id) -
 // from h.hover.point against h.frame.
 //
 // Rules (documented in docs/hover.md):
-// - No pointer point, pointer outside window, open menu/dropdown/colour-picker/
-//   command-palette, pointer over a drawn menu bar, or pointer in the canvas
-//   letterbox yields an empty stack.
-// - An open popover occludes everything behind its panel bounds: when the
-//   pointer lies inside the popover panel, only the panel and its content
-//   elements can match.
+// - No pointer point, pointer outside window, pointer over a drawn menu bar, or
+//   pointer in the canvas letterbox yields an empty stack. (While a menu,
+//   control popup, command palette, or popover is open, host_sync_hover_target
+//   freezes the previously reported stack until it closes.)
 // - An active modal focus scope suppresses hover on elements outside the modal.
 // - Scrollbar tracks/thumbs occlude scrolled elements in that container, and a
 //   topmost element outside a scroll container (such as a floating overlay
@@ -211,9 +240,10 @@ hover_in_targets_list :: proc(targets: []dagda.Object_Id, id: dagda.Object_Id) -
 //   never reported as hovered targets. In unfiltered mode (App.hover_targets
 //   empty), a disabled button covers everything beneath it and yields an empty
 //   stack (docs/disabled-buttons.md). In filtered mode (App.hover_targets
-//   non-empty), only listed IDs enter the stack, so non-target children (such
-//   as row labels and revealed toolbar buttons, including disabled ones) drawn
-//   in the same layer over a hovered row keep the row hovered without flicker.
+//   non-empty), only listed IDs enter the stack, and a non-target topmost hit
+//   passes through to a candidate target only when its bounds lie inside the
+//   candidate target's bounds (so row labels and revealed toolbar buttons keep
+//   the row hovered, while unclipped floating panels/sheets cover it).
 @(private = "package")
 host_compute_hover_stack :: proc(h: ^Host) -> Hover_Stack {
 	if h == nil || !h.hover.has_point || h.hover.outside {
@@ -258,6 +288,7 @@ host_compute_hover_stack :: proc(h: ^Host) -> Hover_Stack {
 	if !filtered && top_hit && top_el.disabled {
 		return {}
 	}
+	top_is_non_target := filtered && top_hit && !hover_in_targets_list(h.app.hover_targets, top_el.info.id)
 
 	out: Hover_Stack
 	for i := len(h.frame.elements) - 1; i >= 0; i -= 1 {
@@ -293,7 +324,10 @@ host_compute_hover_stack :: proc(h: ^Host) -> Hover_Stack {
 		if filtered && !hover_in_targets_list(h.app.hover_targets, el.info.id) {
 			continue
 		}
-		if !hover_element_hits(h.frame, el, p) {
+		if top_is_non_target && top_el.info.id != el.info.id && !rect_contains_rect(el.bounds, top_el.bounds) {
+			continue
+		}
+		if !dagda.element_hits(h.frame, el, p) {
 			continue
 		}
 		out.ids[out.count] = el.info.id
@@ -405,8 +439,10 @@ host_sync_hover_target :: proc(h: ^Host) -> bool {
 	   h.hover.target.last_overlay_key == ov {
 		return true
 	}
-	// Hold hover targets steady while a pointer/selection/scrollbar drag is captured.
-	if hover_is_captured(h) {
+	// Hold hover targets steady while a pointer/selection/scrollbar drag is
+	// captured or a transient overlay (menu, control popup, command palette,
+	// or popover) is open, then re-evaluate once it ends.
+	if hover_is_captured(h) || hover_overlay_open(h) {
 		h.hover.target.dirty = false
 		h.hover.target.last_frame_serial = h.frame_serial
 		h.hover.target.last_overlay_key = ov
@@ -424,6 +460,9 @@ host_sync_hover_target :: proc(h: ^Host) -> bool {
 	}
 
 	for _ in 0 ..< HOVER_SYNC_LIMIT {
+		if hover_is_captured(h) || hover_overlay_open(h) {
+			break
+		}
 		current := host_compute_hover_stack(h)
 		h.hover.target.dirty = false
 		h.hover.target.last_frame_serial = h.frame_serial
@@ -470,6 +509,13 @@ host_sync_hover_target :: proc(h: ^Host) -> bool {
 		}
 		hover_refresh_button_hover(h)
 	}
+	// Cap reached (or overlay/capture opened during sync): record the latest
+	// frame serial and overlay key so idle main-loop passes do not keep
+	// re-entering the loop until real input or another frame/overlay change.
+	h.hover.target.dirty = false
+	h.hover.target.last_frame_serial = h.frame_serial
+	h.hover.target.last_overlay_key = hover_overlay_key(h)
+	h.hover.target.initialized = true
 	return true
 }
 
@@ -525,11 +571,53 @@ host_driver_hover_op :: proc(ctx: rawptr, frame: dagda.Frame, req: driver.Reques
 	if h == nil {
 		return driver.reply_error("Host_Unavailable"), false
 	}
-	stack := host_compute_hover_stack(h)
+	stack := hover_effective_stack(h)
 	b: strings.Builder
 	strings.builder_init(&b)
 	write_hover_state_json(&b, h, stack)
 	return strings.to_string(b), false
+}
+
+@(private = "file")
+hover_clear_other_windows :: proc(target: ^Host) -> bool {
+	sess := active_window_session
+	if sess == nil {
+		return true
+	}
+	prev_dispatch := dispatch_host
+	prev_cb := callback_host
+	prev_wid := active_dispatch_window_id
+	defer {
+		dispatch_host = prev_dispatch
+		callback_host = prev_cb
+		active_dispatch_window_id = prev_wid
+	}
+	for i := 0; i < len(sess.windows); i += 1 {
+		slot := sess.windows[i]
+		if slot == nil || slot.closing || &slot.host == target {
+			continue
+		}
+		oh := &slot.host
+		if !((oh.hover.has_point && !oh.hover.outside) || oh.hover.target.reported.count > 0 || oh.has_hovered) {
+			continue
+		}
+		dispatch_host = oh
+		callback_host = oh
+		active_dispatch_window_id = slot.id
+		ev: sdl.Event
+		ev.type = .WINDOW_MOUSE_LEAVE
+		if oh.window != nil {
+			ev.window.windowID = sdl.GetWindowID(oh.window)
+		}
+		if !host_dispatch_mouse_event(oh, &ev) {
+			return false
+		}
+		_ = hover_flush(oh)
+		if !slot.closing && !host_sync_hover_target(oh) {
+			return false
+		}
+	}
+	return true
 }
 
 @(private = "package")
@@ -562,17 +650,30 @@ host_driver_hover_set_op :: proc(ctx: rawptr, frame: dagda.Frame, req: driver.Re
 		is_clear = true
 	}
 
+	serial_before := h.frame_serial
+
 	if is_clear {
-		hover_note_leave(h)
+		ev: sdl.Event
+		ev.type = .WINDOW_MOUSE_LEAVE
+		if h.window != nil {
+			ev.window.windowID = sdl.GetWindowID(h.window)
+		}
+		if !host_dispatch_mouse_event(h, &ev) {
+			return driver.reply_error("Frame_Invalid"), false
+		}
 		_ = hover_flush(h)
 		if !host_sync_hover_target(h) {
 			return driver.reply_error("Frame_Invalid"), false
 		}
-		stack := host_compute_hover_stack(h)
+		rebuilt := h.frame_serial != serial_before
+		if rebuilt && driver_will_rebuild_on_applied {
+			h.hover.target.rebuilt_in_driver_op = true
+		}
+		stack := hover_effective_stack(h)
 		b: strings.Builder
 		strings.builder_init(&b)
 		write_hover_state_json(&b, h, stack)
-		return strings.to_string(b), false
+		return strings.to_string(b), rebuilt
 	}
 
 	target_point: dagda.Point
@@ -583,7 +684,8 @@ host_driver_hover_set_op :: proc(ctx: rawptr, frame: dagda.Frame, req: driver.Re
 		if !ok_id {
 			return driver.reply_error("Malformed_Request"), false
 		}
-		el, found := dagda.find(h.frame, dagda.Object_Id(id_u64))
+		driver_frame := host_driver_frame(h)^
+		el, found := dagda.find(driver_frame, dagda.Object_Id(id_u64))
 		if !found {
 			return driver.reply_error("Unknown_Object"), false
 		}
@@ -593,7 +695,7 @@ host_driver_hover_set_op :: proc(ctx: rawptr, frame: dagda.Frame, req: driver.Re
 			pixel_height = max(int(math.round(h.viewport.height)), 1),
 			frame_serial = h.frame_serial,
 		}
-		ev := driver.element_view(h.frame, info, el)
+		ev := driver.element_view(driver_frame, info, el)
 		if !ev.visible {
 			return driver.reply_error("Not_Visible"), false
 		}
@@ -617,44 +719,40 @@ host_driver_hover_set_op :: proc(ctx: rawptr, frame: dagda.Frame, req: driver.Re
 		return driver.reply_error("Malformed_Request"), false
 	}
 
-	// Drive the exact same hover state update as local pointer motion.
-	h.hover.point = target_point
-	h.hover.has_point = true
-	h.hover.outside = false
-	h.hover.left = false
-	h.hover.pending = !hover_is_captured(h)
-	h.hover.refresh_cursor = true
-	h.hover.target.dirty = true
-
-	// Popover highlight on hover, matching popover_handle_mouse_event.
-	if h.popover.shown && !menu_is_open(&h.menu) && !control_popup_is_open(h) {
-		if pe := popover_entry(h); pe != nil && dagda.contains(pe.bounds, target_point) {
-			if hit_id, hit := dagda.hit_test(h.frame, target_point); hit && popover_item_choosable(h, pe, hit_id) {
-				if popover_set_highlight(h, hit_id, .Driver) {
-					if !host_rebuild_frame(h) {
-						return driver.reply_error("Frame_Invalid"), false
-					}
-				}
-			}
-		}
+	// Moving hover into this window leaves any other open window in the
+	// session, matching a real single system pointer.
+	if !hover_clear_other_windows(h) {
+		return driver.reply_error("Frame_Invalid"), false
+	}
+	if h.closing {
+		return driver.reply_error("Host_Unavailable"), false
 	}
 
-	if !hover_is_captured(h) {
-		if inline_link_update_hover(h, target_point, false) {
-			h.needs_redraw = true
-		}
-		hover_refresh_button_hover(h)
+	// Drive the exact same mouse-motion path as local pointer input.
+	ev: sdl.Event
+	ev.type = .MOUSE_MOTION
+	ev.motion.x = target_point.x
+	ev.motion.y = target_point.y
+	if h.window != nil {
+		ev.motion.windowID = sdl.GetWindowID(h.window)
+	}
+	if !host_dispatch_mouse_event(h, &ev) {
+		return driver.reply_error("Frame_Invalid"), false
 	}
 	_ = hover_flush(h)
 	if !host_sync_hover_target(h) {
 		return driver.reply_error("Frame_Invalid"), false
 	}
 
-	stack := host_compute_hover_stack(h)
+	rebuilt := h.frame_serial != serial_before
+	if rebuilt && driver_will_rebuild_on_applied {
+		h.hover.target.rebuilt_in_driver_op = true
+	}
+	stack := hover_effective_stack(h)
 	b: strings.Builder
 	strings.builder_init(&b)
 	write_hover_state_json(&b, h, stack)
-	return strings.to_string(b), false
+	return strings.to_string(b), rebuilt
 }
 
 // push_sdl_mouse_leave injects an SDL_EVENT_WINDOW_MOUSE_LEAVE event for --control-stdin.

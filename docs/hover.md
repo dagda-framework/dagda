@@ -2,34 +2,39 @@
 
 `App.on_hover_change` and `App.hover_targets` let an application learn when the
 element under the pointer changes, so it can reveal per-row action toolbars
-(Edit, Delete, Pin, React) or row hover highlights without writing custom
+(Edit, Delete, Pin, React, More) or row hover highlights without writing custom
 hit-testing or rebuilding on every pixel of pointer motion (#400).
 
 [`examples/hover-actions`](../examples/hover-actions/main.odin) shows a
 variable-height virtual message list where each row reveals an action toolbar
-only while hovered.
+(with a **More** dropdown and a **React** popover) while hovered or keyboard
+focused.
 
 ## API
 
 ```odin
 app := sdlhost.App{
 	// ...
-	hover_targets   = state.hover_targets[:], // optional borrowed ID list
-	on_hover_change = on_hover_change,        // proc(user_data: rawptr, change: sdlhost.Hover_Change) -> bool
+	hover_targets   = state.hover_targets[:state.hover_target_count], // optional borrowed ID list
+	on_hover_change = on_hover_change, // proc(user_data: rawptr, change: sdlhost.Hover_Change) -> bool
 }
 ```
 
 - **`App.hover_targets`** (`[]dagda.Object_Id`, borrowed): optional list of
-  element IDs that act as hover targets. Refresh entries in the host-thread
-  builder (leave unused slots at an ID absent from the frame, such as `0` when
-  your element IDs start above `0`; `Object_Id(0)` is a valid ID if an element
-  actually uses it).
-  - When **non-empty**, only listed IDs participate. Non-target children drawn
-    in the same layer over a row — message text labels, badges, and the
-    revealed toolbar buttons themselves — do not disturb the hovered row and
-    cause zero callbacks and zero rebuilds.
-  - When **empty** and `App.on_hover_change` is set, every non-decoration
-    element in the active layer participates.
+  element IDs that act as hover targets.
+  - Because `Object_Id(0)` is a valid ID, do **not** pad unused slots with `0`.
+    For dynamic lists (such as virtual lists whose visible row count changes as
+    you scroll), call `sdlhost.set_hover_targets(state.hover_targets[:count])`
+    from your host-thread builder so the slice always has the exact current
+    length.
+  - When **non-empty** (filtered mode), only listed IDs participate. A
+    non-target topmost element passes through to a candidate target only when
+    its bounds lie inside the candidate target's bounds — so row labels,
+    badges, and revealed toolbar buttons inside a row keep the row hovered with
+    zero callbacks and zero rebuilds, while overlapping floating panels or
+    sheets occlude rows behind them.
+  - When **empty** (unfiltered mode) and `App.on_hover_change` is set, every
+    non-decoration element in the active layer participates.
 - **`App.on_hover_change`** (`Hover_Change_Handler`): called on the **host
   thread** only when the hovered target stack changes. Return `true` to request
   one frame rebuild, or `false` to skip rebuilding.
@@ -49,9 +54,34 @@ app := sdlhost.App{
     `HOVER_STACK_MAX` (16).
   - `sdlhost.hover_change_contains(change, id)` tests whether `id` is anywhere
     in `change.stack[:change.stack_len]`.
-- **Host-thread queries**: `sdlhost.current_hovered_target() -> (id, ok)` and
-  `sdlhost.current_hover_stack() -> (stack, count)` return the current window's
-  hovered target(s) inside builders, `handle`, and other host-thread callbacks.
+- **Host-thread helpers**:
+  - `sdlhost.current_hovered_target() -> (id, ok)` and
+    `sdlhost.current_hover_stack() -> (stack, count)` return the current
+    window's last reported hovered target(s) inside builders, `handle`, and
+    other host-thread callbacks.
+  - `sdlhost.set_hover_targets(targets: []dagda.Object_Id)` updates the current
+    window's borrowed `hover_targets` slice from the host thread.
+
+## Pattern: stable IDs and keyboard focus for revealed toolbars
+
+Never give revealed toolbar buttons fixed global IDs (like `201..204`) that act
+on `state.hovered_row`. That breaks the stable-ID rule: if someone tabs onto
+row A's **Edit** button, moves the mouse over row B, and presses `Enter`, the
+handler would edit row B — and a driver `invoke` would depend on pointer state.
+
+Instead, follow [`examples/hover-actions/main.odin`](../examples/hover-actions/main.odin):
+
+1. **Derive action IDs from the row's stable ID.** Reserve a fixed stride per
+   row (for example `ACTION_ID_BASE + row_id * 16 + slot`) for the row's
+   buttons, dropdown options, and popover items.
+2. **Decode the row ID in handlers.** In `App.handle`, `App.on_dropdown`, and
+   `App.on_popover`, decode `(row_id, action)` directly from the invoked
+   element/option/item ID — never from `state.hovered_row`.
+3. **Keep a keyboard-focused row's toolbar visible.** Track the focused row in
+   `App.on_focus_change` and render a row's toolbar whenever it is hovered,
+   has keyboard focus inside it, or owns an open popover. Then `Tab` -> move
+   mouse -> `Enter` keeps the focused row's toolbar alive and activates the
+   right row.
 
 ### Relationship to `App.on_hover`
 
@@ -72,7 +102,7 @@ rebuilds on pointer motion, scrolling, or window leave.
 ### Nested and overlapping targets
 
 Elements are tested in reverse draw order (frontmost first) using the same
-clipped and rotated geometry as `dagda.hit_test`.
+clipped and rotated geometry (`dagda.element_hits`) as `dagda.hit_test`.
 
 - `change.target_id` is the **innermost (frontmost)** matching target
   (`stack[0]`).
@@ -92,23 +122,25 @@ When the pointer leaves the window (`SDL_EVENT_WINDOW_MOUSE_LEAVE`), the
 hovered stack becomes empty (`has_target = false`, `stack_len = 0`) and
 `on_hover_change` fires once if a target was previously hovered.
 
-### Popovers, menus, modals, scrollbars, and disabled buttons
+### Menus, dropdowns, popovers, modals, scrollbars, overlays, and disabled buttons
 
-- **Menus, dropdowns, colour pickers, command palette, and the drawn menu
-  bar**: while any host popup is open — or while the pointer rests on a
-  visible drawn menu bar — the hovered stack is empty. Opening a menu over a
-  hovered row immediately clears hover; closing it while the pointer stays
-  over the row restores hover.
-- **Popovers** (`App.popovers`): when a popover is shown and the pointer lies
-  inside its panel bounds, the popover occludes everything behind it; only the
-  popover panel and its own `content` elements can match. A row behind the
-  popover is not hovered while covered.
+- **Open menus, dropdowns, colour pickers, spelling menus, command palette, and
+  popovers**: while any of these transient host overlays is open, the reported
+  hover stack is **frozen** (just like during an active drag). Opening a
+  dropdown or popover from a hover-revealed toolbar therefore keeps the row
+  hovered and the toolbar/anchor alive while the pointer moves into the popup.
+  As soon as the overlay closes, hover re-evaluates at the current pointer
+  position.
+- **Closed menu bar**: while the pointer rests on a visible drawn menu bar (with
+  no popup open), the hovered stack is empty.
 - **Modal focus scopes**: while a `.Modal` focus scope is active, elements
   outside the modal cannot be hovered; elements inside the modal can.
 - **Scrollbars and floating overlays**: a scroll container's scrollbar
-  track/thumb occludes rows in that container. Likewise, a topmost element
-  drawn outside a scroll container (such as a floating "New messages" button)
-  occludes scrolled rows underneath it.
+  track/thumb occludes rows in that container, and a topmost element drawn
+  outside a scroll container occludes scrolled rows behind it. In filtered mode,
+  an unclipped non-target overlay (such as a floating side sheet or toast) also
+  occludes any target behind it unless the overlay's bounds lie completely
+  inside that target's bounds.
 - **Decorations and disabled buttons**: `.Frame` and `.Handle` decorations and
   disabled `.Button` elements are never reported as hovered targets. In
   unfiltered mode (`hover_targets` empty), a disabled button covers everything
@@ -122,8 +154,8 @@ hovered stack becomes empty (`has_target = false`, `stack_len = 0`) and
 
 - **Touch** (`SDL_TOUCH_MOUSEID` mouse events and `SDL_EVENT_FINGER_*`):
   fingers have no passive hover. Touch input never establishes a hovered
-  target and clears any prior mouse hover so tapping a row never leaves a
-  sticky hover toolbar behind.
+  target or button hover fill and clears any prior mouse hover so tapping or
+  dragging a row never leaves a sticky hover toolbar behind.
 - **Pen / stylus** (`SDL_PEN_MOUSEID` mouse motion and `SDL_EVENT_PEN_MOTION`):
   a hovering pen updates the hovered target just like a mouse pointer. Lifting
   the pen out of proximity (`SDL_EVENT_PEN_PROXIMITY_OUT`) clears hover just
@@ -145,7 +177,9 @@ example clicking Delete on the hovered row, a background worker calling
 `request_rebuild`, a timer, or a window resize), the host re-evaluates hover
 against the new frame at the stationary pointer and fires `on_hover_change` if
 the target changed. Notify-and-rebuild loops are capped at 4 iterations per
-sync so an oscillating builder cannot spin forever.
+sync; once the cap is hit, the host records the post-rebuild frame serial and
+overlay state so idle main-loop iterations do not spin again until real input
+or another frame/overlay change arrives.
 
 ### Keyboard focus and drags
 
@@ -158,19 +192,21 @@ sync so an oscillating builder cannot spin forever.
 
 ## Driver access ("one handler" rule)
 
-Agents reach the exact same hit-test and `App.on_hover_change` path through
-the driver socket (in both `sdlhost.run` and `sdlhost.run_multi`, with
-optional `"window": N` / `--window N`):
+Agents reach the exact same mouse-event dispatch, hit-test, and
+`App.on_hover_change` path through the driver socket (in both `sdlhost.run` and
+`sdlhost.run_multi`, with optional `"window": N` / `--window N`):
 
 | Request | Access | Effect |
 | --- | --- | --- |
-| `{"op":"hover"}` | Read | Reports `{"ok":true,"hovered":bool,"id":u64\|null,"stack":[...],"point":{"x":f,"y":f}\|null}` |
-| `{"op":"hover-set","id":N}` | Mutate | Moves hover to the centre of element `N`'s visible drawn rect, fires `on_hover_change`, rebuilds synchronously if requested (`Unknown_Object` if missing, `Not_Visible` if clipped out) |
-| `{"op":"hover-set","x":X,"y":Y}` | Mutate | Moves hover to logical window point `(X, Y)` through the same path |
-| `{"op":"hover-set","clear":true}` | Mutate | Clears hover (same path as `WINDOW_MOUSE_LEAVE`) |
+| `{"op":"hover"}` | Read | Reports the stack last told to the app (or computed when not opted in): `{"ok":true,"hovered":bool,"id":u64\|null,"stack":[...],"point":{"x":f,"y":f}\|null}` |
+| `{"op":"hover-set","id":N}` | Mutate | Dispatches `MOUSE_MOTION` to the centre of element `N`'s visible drawn rect (including open menu/dropdown items) through `host_dispatch_mouse_event`, clears hover on other windows in a multi-window session, fires `on_hover_change`, and rebuilds synchronously if requested (`Unknown_Object` if missing, `Not_Visible` if clipped out). Reports `applied=true` when it rebuilt. |
+| `{"op":"hover-set","x":X,"y":Y}` | Mutate | Dispatches `MOUSE_MOTION` at logical window point `(X, Y)` through the same path |
+| `{"op":"hover-set","clear":true}` | Mutate | Dispatches `WINDOW_MOUSE_LEAVE` through the same path |
 
-`hover-set` respects all occlusion rules (open menus, popovers, modals,
-scrollbars) and never bypasses hit-testing. `dagda-client` wraps both ops:
+`hover-set` goes through the same `host_dispatch_mouse_event` handler as real
+pointer motion (including command palette routing, menu/dropdown/popover
+highlights, scrollbar hover, `on_pointer`, and all occlusion/freeze rules).
+`dagda-client` wraps both ops:
 
 ```sh
 ./build/dagda-client "$SOCK" hover              # read current hover state

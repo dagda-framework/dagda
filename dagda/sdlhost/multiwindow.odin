@@ -626,11 +626,16 @@ multi_rebuild_slot_cb :: proc(ctx: rawptr) -> bool {
 		callback_host = prev_cb
 		active_dispatch_window_id = prev_wid
 	}
-	if !host_rebuild_frame(&slot.host) {
+	if slot.host.hover.target.rebuilt_in_driver_op {
+		slot.host.hover.target.rebuilt_in_driver_op = false
+	} else if !host_rebuild_frame(&slot.host) {
 		return false
 	}
 	slot.host.has_focus_restore = false
 	if !host_sync_text_selection(&slot.host) {
+		return false
+	}
+	if !host_sync_hover_target(&slot.host) {
 		return false
 	}
 	slot.host.needs_redraw = true
@@ -1562,9 +1567,12 @@ run_multi :: proc(app: Multi_App, opts: Run_Options = {}) -> int {
 				prev_host := dispatch_host
 				prev_cb := callback_host
 				prev_wid := active_dispatch_window_id
+				prev_driver_rebuild := driver_will_rebuild_on_applied
+				driver_will_rebuild_on_applied = true
 				multi_dispatch_enter(&session)
 				applied, rebuild_failed := driver.server_poll_windows(&session.srv, &session, multi_window_resolve)
 				multi_dispatch_leave(&session)
+				driver_will_rebuild_on_applied = prev_driver_rebuild
 				dispatch_host = prev_host
 				callback_host = prev_cb
 				active_dispatch_window_id = prev_wid
