@@ -801,6 +801,7 @@ damage_global_hash :: proc(h: ^Host, out_w, out_h: c.int, scale_x, scale_y: f32)
 
 	// Font identity (tracks desktop font swaps or registered font family changes).
 	dh_u64(&hv, u64(uintptr(h.font.face)))
+	dh_bool(&hv, h.font.legacy_text)
 	dh_int(&hv, len(h.app.font_families))
 	for ff in h.app.font_families {
 		dh_string(&hv, ff.name)

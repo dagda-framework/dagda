@@ -218,7 +218,7 @@ label_draw :: proc(h: ^Host, bounds: dagda.Rect, text: string, raw_style: dagda.
 				hovered_action_id = h.inline_text.hovered_action_id,
 				el_links = host_element_text_links(h, id),
 				el_images = host_element_inline_images(h, id),
-				pre_rich = pre_rich,
+				pre_rich = pre_rich, scale_y = scale_y,
 			)
 			defer styled_text_layout_destroy(&layout)
 			palette := editing_field_palette(host_editing_colors(h), color, to_sdl_color(pal.label_fill.? or_else dagda.Color{31, 36, 47, 255}), {})
@@ -256,11 +256,12 @@ label_draw :: proc(h: ^Host, bounds: dagda.Rect, text: string, raw_style: dagda.
 		tw := font_measure_width(&h.font, text, px)
 		tx := label_single_line_x(bounds, tw, style, pad_x, explicit_inset)
 		ty: f32
-		switch style.valign.? or_else .Middle {
+		valign := style.valign.? or_else .Middle
+		switch valign {
 		case .Top:    ty = bounds.y + min(pad_y, max((bounds.height - px) * 0.5, 0))
-		case .Middle: ty = bounds.y + (bounds.height - px) * 0.5
+		case .Middle: ty = optical_text_y(&h.font, bounds, px, scale_y = scale_y)
 		}
-		_ = font_draw_text(&h.font, r, text, tx, ty, px, color, scale_x, scale_y)
+		_ = font_draw_text(&h.font, r, text, tx, ty, px, color, scale_x, scale_y, device_baseline = valign == .Middle)
 		return
 	}
 

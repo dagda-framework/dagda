@@ -53,8 +53,13 @@ def composing_geometry(png_path, bounds):
     for y in range(y0, y1):
         for x in range(x0, x1):
             px = base.pixel_at(w, rgb, x, y)
-            if base.rgb_close(px, base.PREEDIT_BG_RGB):
-                bg.append((x, y))
+            # The highlight is a solid block; an anti-aliased glyph edge
+            # can match its grey along a one-row stroke, so require a
+            # 3x3 block.
+            if base.rgb_close(px, base.PREEDIT_BG_RGB) and x + 2 < x1 and y + 2 < y1 and all(
+                    base.rgb_close(base.pixel_at(w, rgb, x + dx, y + dy), base.PREEDIT_BG_RGB)
+                    for dx in range(3) for dy in range(3)):
+                bg.extend((x + dx, y + dy) for dx in range(3) for dy in range(3))
             elif px == (240, 244, 250):
                 text_cols[x] = text_cols.get(x, 0) + 1
     assert bg, f"no composing highlight in {png_path}"
@@ -250,7 +255,12 @@ def main():
                                          "Slide Canvas", f"selected=false, clicks=0, rev={R}, undo=0")
         paired_resized = capture_current(proc, reader, client_bin, sock, tmp / "composing-resized.png")
         geo_resized = composing_geometry(tmp / "composing-resized.png", paired_resized["bounds"])
-        assert all(abs(a - b) <= 0.02 for a, b in zip(geo_before, geo_resized)), (geo_before, geo_resized)
+        # Text and fills snap to whole device pixels at each window size,
+        # so allow one pixel of rounding per capture on top of 2%.
+        bb, br = paired_before["bounds"], paired_resized["bounds"]
+        dims = [(bb[k], br[k]) for k in ("width", "height", "width", "height", "width")]
+        assert all(abs(a - b) <= 0.02 + 1 / d0 + 1 / d1
+                   for (a, b), (d0, d1) in zip(zip(geo_before, geo_resized), dims)), (geo_before, geo_resized, bb, br)
         resized_size = base.decode_png_rgb(tmp / "composing-resized.png")[:2]
         init_size = base.decode_png_rgb(tmp / "init.png")[:2]
         # Dummy SDL grants the requested size, so the captured

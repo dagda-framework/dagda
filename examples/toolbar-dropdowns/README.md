@@ -16,3 +16,5 @@ SDL_VIDEODRIVER=offscreen SDL_AUDIODRIVER=dummy python3 examples/toolbar-dropdow
 ```
 
 The example prints `READY`, then one line per callback: `CHOOSE`, `TEXT … accepted|refused`, `REVERT`, `ACTIVATE` and `COMMIT`.
+
+The pixel test checks the Size digits beside the chevron and the Bold capital against the centre of each button. See the [before and after toolbar captures](../../docs/upgrading.md#v0190-single-line-text-centres-on-capital-height-398).

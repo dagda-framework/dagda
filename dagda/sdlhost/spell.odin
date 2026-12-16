@@ -1265,7 +1265,7 @@ spell_menu_draw :: proc(h: ^Host, scale_x, scale_y: f32) {
 			fill_rect_snapped(r, row_px)
 		}
 		tx := rr.x + lm.pad_x
-		ty := rr.y + (rr.height - lm.font_px) * 0.5
+		ty := optical_text_y(&h.font, rr, lm.font_px, lm.face, scale_y)
 		color := choosable ? MENU_ITEM_ENABLED_TEXT : MENU_ITEM_DISABLED_TEXT
 		menu_draw_fitted_label(&h.font, r, row.text, tx, ty, max(rr.x + rr.width - lm.pad_x - tx, 0), color, scale_x, scale_y, &clip, px = lm.font_px, face = lm.face)
 	}

@@ -783,7 +783,7 @@ dropdown_draw_popup :: proc(h: ^Host, scale_x, scale_y: f32) {
 		}
 		lm := popup_list_metrics(h)
 		tx := row.x + lm.pad_x
-		ty := row.y + (row.height - lm.font_px) * 0.5
+		ty := optical_text_y(&h.font, row, lm.font_px, lm.face, scale_y)
 		color := choosable ? (highlighted ? ch.highlight_text : ch.text) : ch.inert_text
 		label_w := max(row.x + row.width - lm.pad_x - tx, 0)
 		if choosable && (row_surface || (!highlighted && popup_surface)) {

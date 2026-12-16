@@ -1043,13 +1043,13 @@ color_picker_draw_popup :: proc(h: ^Host, scale_x, scale_y: f32) {
 				}
 			}
 			more_x := more.x + CONTROL_POPUP_PAD_X - 4
-			more_y := more.y + (more.height - CONTROL_POPUP_FONT_PX) * 0.5
+			more_y := optical_text_y(&h.font, more, CONTROL_POPUP_FONT_PX, scale_y = scale_y)
 			more_col := more_hi ? ch.highlight_text : ch.text
 			if more_surface || (!more_hi && popup_surface) {
 				chrome_note_text(h, more_hi ? .Highlight : .Popup, "color.more", 0, "More colours...", more_hi ? more : popup,
 					chrome_text_rect(h, "More colours...", more_x, more_y, more.width, CONTROL_POPUP_FONT_PX), CONTROL_POPUP_FONT_PX, more_col)
 			}
-			_ = font_draw_text(&h.font, r, "More colours...", more_x, more_y, CONTROL_POPUP_FONT_PX, more_col, scale_x, scale_y)
+			_ = font_draw_text(&h.font, r, "More colours...", more_x, more_y, CONTROL_POPUP_FONT_PX, more_col, scale_x, scale_y, device_baseline = true)
 		}
 	} else {
 		// Preview: the committed value (left) beside the draft (right).
@@ -1066,21 +1066,21 @@ color_picker_draw_popup :: proc(h: ^Host, scale_x, scale_y: f32) {
 		for f in color_fields(e) {
 			row := color_field_row(e, popup, f)
 			focused := h.color_popup.field == f
-			ty := row.y + (row.height - CONTROL_POPUP_FONT_PX) * 0.5
+			ty := optical_text_y(&h.font, row, CONTROL_POPUP_FONT_PX, scale_y = scale_y)
 			switch f {
 			case .OK, .Cancel:
 				fill(r, row, focused ? ch.highlight : ch.control_hover, scale_x, scale_y)
 				tw := font_measure_width(&h.font, labels[f], CONTROL_POPUP_FONT_PX)
-				_ = font_draw_text(&h.font, r, labels[f], row.x + (row.width - tw) * 0.5, ty, CONTROL_POPUP_FONT_PX, focused ? ch.highlight_text : ch.text, scale_x, scale_y)
+				_ = font_draw_text(&h.font, r, labels[f], row.x + (row.width - tw) * 0.5, ty, CONTROL_POPUP_FONT_PX, focused ? ch.highlight_text : ch.text, scale_x, scale_y, device_baseline = true)
 			case .Hex, .R, .G, .B, .A:
-				_ = font_draw_text(&h.font, r, labels[f], row.x, ty, CONTROL_POPUP_FONT_PX, ch.text, scale_x, scale_y)
+				_ = font_draw_text(&h.font, r, labels[f], row.x, ty, CONTROL_POPUP_FONT_PX, ch.text, scale_x, scale_y, device_baseline = true)
 				box := color_field_box(row)
 				fill(r, box, ch.field_bg, scale_x, scale_y)
 				if f == .Hex {
 					buf: [9]u8
 					buf[0] = '#'
 					n := copy(buf[1:], h.color_popup.hex[:h.color_popup.hex_len])
-					_ = font_draw_text(&h.font, r, string(buf[:n + 1]), box.x + 6, ty, CONTROL_POPUP_FONT_PX, ch.text, scale_x, scale_y)
+					_ = font_draw_text(&h.font, r, string(buf[:n + 1]), box.x + 6, ty, CONTROL_POPUP_FONT_PX, ch.text, scale_x, scale_y, device_baseline = true)
 				} else {
 					d := h.color_popup.draft
 					v := color_channel(&d, f)^
@@ -1092,7 +1092,7 @@ color_picker_draw_popup :: proc(h: ^Host, scale_x, scale_y: f32) {
 						n += 1
 						if x < 10 { break }
 					}
-					_ = font_draw_text(&h.font, r, string(digits[3 - n:]), box.x + box.width + 8, ty, CONTROL_POPUP_FONT_PX, ch.text, scale_x, scale_y)
+					_ = font_draw_text(&h.font, r, string(digits[3 - n:]), box.x + box.width + 8, ty, CONTROL_POPUP_FONT_PX, ch.text, scale_x, scale_y, device_baseline = true)
 				}
 				border_outline(r, box, focused ? ch.field_focus : ch.swatch_border, scale_x, scale_y)
 			}

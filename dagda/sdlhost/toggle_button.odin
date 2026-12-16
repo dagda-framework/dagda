@@ -291,7 +291,7 @@ button_draw :: proc(
 		}
 	}
 
-	lay := button_text_layout(h, el, {rect_face.x, rect_face.y, rect_face.w, rect_face.h}, text_scale)
+	lay := button_text_layout(h, el, {rect_face.x, rect_face.y, rect_face.w, rect_face.h}, text_scale, scale_y)
 	if lay.is_trigger {
 		dropdown_draw_chevron(h, lay.chevron, dropdown.expanded, text_col, scale_x, scale_y)
 	}
@@ -312,12 +312,12 @@ button_draw :: proc(
 		}
 		if clip.w > 0 && clip.h > 0 {
 			sdl.SetRenderClipRect(r, &clip)
-			font_draw_text(&h.font, r, el.text, tx, ty, px, text_col, scale_x, scale_y)
+			font_draw_text(&h.font, r, el.text, tx, ty, px, text_col, scale_x, scale_y, device_baseline = true)
 		}
 		text_box_pop_clip(r, previous, had_clip)
 		return
 	}
-	font_draw_text(&h.font, r, el.text, tx, ty, px, text_col, scale_x, scale_y)
+	font_draw_text(&h.font, r, el.text, tx, ty, px, text_col, scale_x, scale_y, device_baseline = true)
 }
 
 @(private = "package")
@@ -341,7 +341,7 @@ Button_Text_Layout :: struct {
 // the leading edge (default 10), else its align and inset. A colour
 // picker's value bar sits under its text, which moves up 3 points.
 @(private = "package")
-button_text_layout :: proc(h: ^Host, el: dagda.Resolved_Element, bounds: dagda.Rect, text_scale: f32) -> (out: Button_Text_Layout) {
+button_text_layout :: proc(h: ^Host, el: dagda.Resolved_Element, bounds: dagda.Rect, text_scale: f32, scale_y: f32 = 1) -> (out: Button_Text_Layout) {
 	style, styled := dagda.button_style_of(h.frame, el.info.id)
 	// Only face fields lay the text out; disabled_* colours do not (#243).
 	styled = styled && dagda.button_style_face_is_set(style)
@@ -375,10 +375,11 @@ button_text_layout :: proc(h: ^Host, el: dagda.Resolved_Element, bounds: dagda.R
 			}
 		}
 	}
-	ty := bounds.y + (bounds.height - px) * 0.5
+	text_box := bounds
 	if is_picker {
-		ty -= 3
+		text_box.y -= 3
 	}
+	ty := optical_text_y(&h.font, text_box, px, scale_y = scale_y)
 	out.px = px
 	out.text = {x = tx, y = ty, width = tw, height = px}
 	return
