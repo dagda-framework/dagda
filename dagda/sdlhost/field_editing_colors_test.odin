@@ -1,6 +1,7 @@
 #+test
 package sdlhost
 
+import "core:math"
 import "core:strings"
 import "core:sync"
 import "core:testing"
@@ -114,15 +115,16 @@ test_field_editing_colors_rebuild_and_paint :: proc(t: ^testing.T) {
 		bounds := el.bounds
 		dagda.set_caret(&h.text_edit.session, s.text, 2, false)
 		x, y, px := text_edit_caret_pos(&h.text_edit, &h.font, h.frame, bounds, s.text, path != .Single)
+		cx := i32(math.ceil(x - 0.5))
 		for theme in ([?]Field_Editing_Colors{light, dark}) {
 			s.next = theme
 			testing.expect(t, host_rebuild_frame(&h))
 			el, found = dagda.find(h.frame, 0)
 			testing.expect(t, found && el.bounds == bounds)
 			draw(&h)
-			testing.expect_value(t, pixel(surface, i32(x), i32(y)-2), theme.text.?)
-			testing.expect_value(t, pixel(surface, i32(x)+1, i32(y)-2), theme.background.?)
-			testing.expect(t, has_glyph(surface, 15, i32(y), i32(x)-1, i32(y+px), theme.text.?))
+			testing.expect_value(t, pixel(surface, cx, i32(y)-2), theme.text.?)
+			testing.expect_value(t, pixel(surface, cx+1, i32(y)-2), theme.background.?)
+			testing.expect(t, has_glyph(surface, 15, i32(y), cx-1, i32(y+px), theme.text.?))
 			testing.expect_value(t, pixel(surface, 225, 70), theme.background.?)
 		}
 		fin: sdl.Event
@@ -136,6 +138,7 @@ test_field_editing_colors_rebuild_and_paint :: proc(t: ^testing.T) {
 		dagda.set_caret(&h.text_edit.session, s.text, 3, false)
 		dagda.set_caret(&h.text_edit.session, s.text, 1, true)
 		x, y, px = text_edit_caret_pos(&h.text_edit, &h.font, h.frame, bounds, s.text, path != .Single)
+		cx = i32(math.ceil(x - 0.5))
 		for theme in ([?]Field_Editing_Colors{light, dark}) {
 			s.next = theme
 			testing.expect(t, host_rebuild_frame(&h))
@@ -143,9 +146,9 @@ test_field_editing_colors_rebuild_and_paint :: proc(t: ^testing.T) {
 			testing.expect_value(t, h.text_edit.session.caret, 1)
 			draw(&h)
 			highlight := theme == light ? sdl.Color{153, 153, 153, 255} : sdl.Color{51, 51, 51, 255}
-			testing.expect_value(t, pixel(surface, i32(x)+4, i32(y)-2), highlight)
-			testing.expect_value(t, pixel(surface, i32(x), i32(y)-2), theme == light ? black : white)
-			testing.expect(t, has_glyph(surface, i32(x)+2, i32(y), i32(x)+16, i32(y+px), theme == light ? black : white))
+			testing.expect_value(t, pixel(surface, cx+4, i32(y)-2), highlight)
+			testing.expect_value(t, pixel(surface, cx, i32(y)-2), theme == light ? black : white)
+			testing.expect(t, has_glyph(surface, cx+2, i32(y), cx+16, i32(y+px), theme == light ? black : white))
 		}
 		pre: sdl.Event
 		pre.type, pre.edit.text = .TEXT_EDITING, "WW"
@@ -160,10 +163,10 @@ test_field_editing_colors_rebuild_and_paint :: proc(t: ^testing.T) {
 			draw(&h)
 			marked_bg := theme == light ? sdl.Color{204, 204, 204, 255} : sdl.Color{26, 26, 26, 255}
 			marked_ink := theme == light ? black : white
-			testing.expect_value(t, pixel(surface, i32(x)+5, i32(y)-2), marked_bg)
-			testing.expect_value(t, pixel(surface, i32(x), i32(y)-2), marked_ink)
-			testing.expect_value(t, pixel(surface, i32(x)+5, i32(y+px)+2), marked_ink)
-			testing.expect(t, has_glyph(surface, i32(x)+2, i32(y), i32(x)+22, i32(y+px), marked_ink))
+			testing.expect_value(t, pixel(surface, cx+5, i32(y)-2), marked_bg)
+			testing.expect_value(t, pixel(surface, cx, i32(y)-2), marked_ink)
+			testing.expect_value(t, pixel(surface, cx+5, i32(y+px)+2), marked_ink)
+			testing.expect(t, has_glyph(surface, cx+2, i32(y), cx+22, i32(y+px), marked_ink))
 		}
 		// Removing the override in the builder restores the window palette
 		// even during composition, including the original marked-text colors.

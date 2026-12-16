@@ -2522,9 +2522,9 @@ text_edit_draw :: proc(
 		stroke_rect_with_alpha(r, &box_px, palette.border)
 	} else {
 		set_edit_color(r, palette.focus_border)
-		sdl.RenderRect(r, &box_px)
+		stroke_rect_snapped(r, box_px)
 		inner_px := scale_frect(sdl.FRect{x = box.x + 1, y = box.y + 1, w = max(box.w - 2, 0), h = max(box.h - 2, 0)}, scale_x, scale_y)
-		sdl.RenderRect(r, &inner_px)
+		stroke_rect_snapped(r, inner_px)
 	}
 
 	prev_clip, prev_clip_enabled := text_box_push_interior_clip(r, bounds, scale_x, scale_y)
@@ -2656,7 +2656,7 @@ text_edit_draw :: proc(
 		caret_x := text_edit_caret_x(&h.text_edit, &h.font, h.frame, bounds, committed)
 		caret_rect := scale_frect(sdl.FRect{x = caret_x, y = ty - 3, w = TEXT_EDIT_CARET_WIDTH, h = caret_h}, scale_x, scale_y)
 		set_edit_color(r, palette.caret)
-		sdl.RenderFillRect(r, &caret_rect)
+		fill_rect_snapped(r, caret_rect)
 		return
 	}
 
@@ -2734,7 +2734,7 @@ text_edit_draw :: proc(
 		caret_x, caret_y, _ := text_edit_caret_pos(&h.text_edit, &h.font, h.frame, bounds, committed, true)
 		caret_rect := scale_frect(sdl.FRect{x = caret_x, y = caret_y - 3, w = TEXT_EDIT_CARET_WIDTH, h = caret_h}, scale_x, scale_y)
 		set_edit_color(r, palette.caret)
-		sdl.RenderFillRect(r, &caret_rect)
+		fill_rect_snapped(r, caret_rect)
 	}
 }
 

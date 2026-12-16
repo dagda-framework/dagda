@@ -49,7 +49,7 @@ test_multiline_field_caret_pixels :: proc(t: ^testing.T) {
 			sdlhost.host_draw(&h)
 			_ = sdl.FlushRenderer(r)
 			x, y, _ := sdlhost.text_edit_caret_pos(&h.text_edit, &h.font, h.frame, el.bounds, el.text, true)
-			cx, cy := i32(math.floor(x*f32(scale))), i32(math.floor((y-2)*f32(scale)))
+			cx, cy := i32(math.ceil(x*f32(scale) - 0.5)), i32(math.ceil((y-2)*f32(scale) - 0.5))
 			testing.expect(t, read(surface, cx-1, cy) != want)
 			for i in 0..<scale { testing.expect_value(t, read(surface, cx+i, cy), want) }
 			testing.expect(t, read(surface, cx+scale, cy) != want)

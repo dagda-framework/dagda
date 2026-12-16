@@ -1568,8 +1568,8 @@ menu_draw_context_outline :: proc(h: ^Host, scale_x, scale_y: f32) {
 	sdl.SetRenderDrawColor(r, outline.r, outline.g, outline.b, outline.a)
 	ring1 := scale_frect(sdl.FRect{x = rect.x - 2, y = rect.y - 2, w = rect.w + 4, h = rect.h + 4}, scale_x, scale_y)
 	ring2 := scale_frect(sdl.FRect{x = rect.x - 1, y = rect.y - 1, w = rect.w + 2, h = rect.h + 2}, scale_x, scale_y)
-	sdl.RenderRect(r, &ring1)
-	sdl.RenderRect(r, &ring2)
+	stroke_rect_snapped(r, ring1)
+	stroke_rect_snapped(r, ring2)
 }
 
 menu_window_clip_px :: proc(h: ^Host, scale_x, scale_y: f32) -> sdl.Rect {
@@ -1611,7 +1611,7 @@ menu_draw_underline :: proc(
 		rect_px.h = 1
 	}
 	sdl.SetRenderDrawColor(r, color.r, color.g, color.b, color.a)
-	sdl.RenderFillRect(r, &rect_px)
+	fill_rect_snapped(r, rect_px)
 }
 
 // menu_draw_fitted_label draws a menu item label within max_width logical
@@ -1730,13 +1730,13 @@ menu_draw :: proc(h: ^Host, scale_x, scale_y: f32) {
 		if !bar_surface {
 			bar := scale_frect({x = 0, y = 0, w = h.viewport.width, h = m.bar_h}, scale_x, scale_y)
 			sdl.SetRenderDrawColor(r, ch.bar.r, ch.bar.g, ch.bar.b, ch.bar.a)
-			sdl.RenderFillRect(r, &bar)
+			fill_rect_snapped(r, bar)
 		}
 		// A chrome border with alpha 0 is not drawn (chrome_border_drawn).
 		if chrome_border_drawn(ch.bar_border) {
 			border_y := scale_frect({x = 0, y = m.bar_h - 1, w = h.viewport.width, h = 1}, scale_x, scale_y)
 			sdl.SetRenderDrawColor(r, ch.bar_border.r, ch.bar_border.g, ch.bar_border.b, ch.bar_border.a)
-			sdl.RenderFillRect(r, &border_y)
+			fill_rect_snapped(r, border_y)
 		}
 
 		show_ul := menu_show_underlines(h)
@@ -1750,7 +1750,7 @@ menu_draw :: proc(h: ^Host, scale_x, scale_y: f32) {
 				title_surface = chrome_surface_fill(h, .Highlight, .Title, 0, tr, scale_x, scale_y, win_clip) // #313
 				if !title_surface {
 					sdl.SetRenderDrawColor(r, ch.title_open.r, ch.title_open.g, ch.title_open.b, ch.title_open.a)
-					sdl.RenderFillRect(r, &tr_px)
+					fill_rect_snapped(r, tr_px)
 				}
 			}
 			tx := tr.x + m.title_pad_x
@@ -1805,7 +1805,7 @@ menu_draw_level :: proc(h: ^Host, level: int, win_clip: sdl.Rect, scale_x, scale
 	popup_surface := chrome_surface_fill(h, .Popup, .Menu, level, popup, scale_x, scale_y, popup_clip) // #313
 	if !popup_surface {
 		sdl.SetRenderDrawColor(r, ch.popup.r, ch.popup.g, ch.popup.b, ch.popup.a)
-		sdl.RenderFillRect(r, &popup_px)
+		fill_rect_snapped(r, popup_px)
 	}
 	if level == 0 {
 		menu_draw_top_separators(h, popup, scale_x, scale_y)
@@ -1823,7 +1823,7 @@ menu_draw_level :: proc(h: ^Host, level: int, win_clip: sdl.Rect, scale_x, scale
 			row_surface = chrome_surface_fill(h, .Highlight, .Menu_Row, level, ir, scale_x, scale_y, popup_clip) // #313
 			if !row_surface {
 				sdl.SetRenderDrawColor(r, ch.highlight.r, ch.highlight.g, ch.highlight.b, ch.highlight.a)
-				sdl.RenderFillRect(r, &ir_px)
+				fill_rect_snapped(r, ir_px)
 			}
 		}
 		color := item.enabled ? (highlighted ? ch.highlight_text : ch.text) : ch.inert_text
@@ -1872,6 +1872,6 @@ menu_draw_level :: proc(h: ^Host, level: int, win_clip: sdl.Rect, scale_x, scale
 
 	if chrome_border_drawn(ch.popup_border) {
 		sdl.SetRenderDrawColor(r, ch.popup_border.r, ch.popup_border.g, ch.popup_border.b, ch.popup_border.a)
-		sdl.RenderRect(r, &popup_px)
+		stroke_rect_snapped(r, popup_px)
 	}
 }

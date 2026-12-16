@@ -238,7 +238,7 @@ button_draw :: proc(
 				}
 			} else {
 				sdl.SetRenderDrawColor(r, border.r, border.g, border.b, border.a)
-				sdl.RenderRect(r, &rect_draw)
+				stroke_rect_snapped(r, rect_draw)
 			}
 		}
 	} else if styled {
@@ -265,9 +265,9 @@ button_draw :: proc(
 		}
 	} else {
 		sdl.SetRenderDrawColor(r, fill.r, fill.g, fill.b, fill.a)
-		sdl.RenderFillRect(r, &rect_draw)
+		fill_rect_snapped(r, rect_draw)
 		sdl.SetRenderDrawColor(r, border.r, border.g, border.b, border.a)
-		sdl.RenderRect(r, &rect_draw)
+		stroke_rect_snapped(r, rect_draw)
 	}
 
 	if !styled && is_toggle && (toggle_state == .On || toggle_state == .Mixed) {
@@ -287,7 +287,7 @@ button_draw :: proc(
 			bar_col = transition_scale_sdl_alpha(bar_col, opacity)
 			bar_px := scale_frect({bar_x, rect_face.y + rect_face.h - 2 - bar_h, bar_w, bar_h}, scale_x, scale_y)
 			sdl.SetRenderDrawColor(r, bar_col.r, bar_col.g, bar_col.b, bar_col.a)
-			sdl.RenderFillRect(r, &bar_px)
+			fill_rect_snapped(r, bar_px)
 		}
 	}
 

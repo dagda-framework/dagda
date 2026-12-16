@@ -1034,7 +1034,7 @@ styled_draw_strikethrough :: proc(
 	raw := scale_frect(sdl.FRect{x = run_x, y = st_y, w = run_width, h = st_h}, scale_x, scale_y)
 	snapped := snap_physical_rect(raw, max(math.round(st_h * scale_y), 1))
 	sdl.SetRenderDrawColor(r, col.r, col.g, col.b, col.a)
-	sdl.RenderFillRect(r, &snapped)
+	fill_rect_snapped(r, snapped)
 }
 
 // styled_draw_strikethrough_run draws strikethrough across a committed run,
@@ -1266,7 +1266,7 @@ inline_links_draw_focus_ring :: proc(
 			}, scale_x, scale_y)
 			rect := snap_physical_rect(raw)
 			sdl.SetRenderDrawColor(h.renderer, ring.r, ring.g, ring.b, ring.a)
-			sdl.RenderRect(h.renderer, &rect)
+			stroke_rect_snapped(h.renderer, rect)
 		}
 		return
 	}

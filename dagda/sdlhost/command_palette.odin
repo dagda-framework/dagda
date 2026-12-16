@@ -1106,7 +1106,7 @@ palette_draw :: proc(h: ^Host, scale_x, scale_y: f32) {
 	_ = sdl.SetRenderDrawBlendMode(r, sdl.BLENDMODE_BLEND)
 	sdl.SetRenderDrawColor(r, 0, 0, 0, 96)
 	all := sdl.FRect{f32(win_clip.x), f32(win_clip.y), f32(win_clip.w), f32(win_clip.h)}
-	sdl.RenderFillRect(r, &all)
+	fill_rect_snapped(r, all)
 	_ = sdl.SetRenderDrawBlendMode(r, prev)
 
 	pm := palette_metrics(h)
@@ -1124,7 +1124,7 @@ palette_draw :: proc(h: ^Host, scale_x, scale_y: f32) {
 	fill :: proc(r: ^sdl.Renderer, rect: dagda.Rect, c: sdl.Color, sx, sy: f32) {
 		px := scale_frect({rect.x, rect.y, rect.width, rect.height}, sx, sy)
 		sdl.SetRenderDrawColor(r, c.r, c.g, c.b, c.a)
-		sdl.RenderFillRect(r, &px)
+		fill_rect_snapped(r, px)
 	}
 	panel_surface := chrome_surface_fill(h, .Popup, .Palette, 0, panel, scale_x, scale_y, clip) // #313
 	if !panel_surface {
@@ -1136,7 +1136,7 @@ palette_draw :: proc(h: ^Host, scale_x, scale_y: f32) {
 	fill(r, f, ch.field_bg, scale_x, scale_y)
 	f_px := scale_frect({f.x, f.y, f.width, f.height}, scale_x, scale_y)
 	sdl.SetRenderDrawColor(r, ch.field_focus.r, ch.field_focus.g, ch.field_focus.b, ch.field_focus.a)
-	sdl.RenderRect(r, &f_px)
+	stroke_rect_snapped(r, f_px)
 	tx := f.x + 10
 	ty := f.y + (f.height - pm.font_px) * 0.5
 	q := palette_query(h)
@@ -1218,7 +1218,7 @@ palette_draw :: proc(h: ^Host, scale_x, scale_y: f32) {
 	}
 	if chrome_border_drawn(ch.popup_border) {
 		sdl.SetRenderDrawColor(r, ch.popup_border.r, ch.popup_border.g, ch.popup_border.b, ch.popup_border.a)
-		sdl.RenderRect(r, &panel_px)
+		stroke_rect_snapped(r, panel_px)
 	}
 }
 

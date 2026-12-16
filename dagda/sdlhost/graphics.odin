@@ -536,8 +536,9 @@ draw_contour :: proc(r: ^sdl.Renderer, bounds: sdl.FRect, g: Graphic, ellipse: b
 	rows := clip
 	if g.stroke.a == 0 && g.fill.a == 0 { return }
 	if !ellipse && !(g.corner_radius > 0) && (g.stroke.a == 0 || !(g.stroke_width > 0)) {
+		if g.fill.a == 0 { return }
 		sdl.SetRenderDrawColor(r, g.fill.r, g.fill.g, g.fill.b, g.fill.a)
-		sdl.RenderFillRect(r, &b)
+		fill_rect_snapped(r, b)
 		return
 	}
 	if ellipse && g.corner_radius > 0 {

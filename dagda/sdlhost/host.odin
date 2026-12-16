@@ -1800,7 +1800,7 @@ host_draw_region :: proc(
 			_ = sdl.SetRenderDrawBlendMode(r, sdl.BLENDMODE_NONE)
 			sdl.SetRenderDrawColor(r, lb.r, lb.g, lb.b, lb.a)
 			bg_f := sdl.FRect{f32(region_clip.x), f32(region_clip.y), f32(region_clip.w), f32(region_clip.h)}
-			sdl.RenderFillRect(r, &bg_f)
+			fill_rect_snapped(r, bg_f)
 			_ = sdl.SetRenderDrawBlendMode(r, old_blend)
 		} else {
 			sdl.SetRenderDrawColor(r, lb.r, lb.g, lb.b, lb.a)
@@ -1822,11 +1822,11 @@ host_draw_region :: proc(
 				_ = sdl.GetRenderDrawBlendMode(r, &old_blend)
 				_ = sdl.SetRenderDrawBlendMode(r, sdl.BLENDMODE_NONE)
 				sdl.SetRenderDrawColor(r, sc.r, sc.g, sc.b, sc.a)
-				sdl.RenderFillRect(r, &sheet)
+				fill_rect_snapped(r, sheet)
 				_ = sdl.SetRenderDrawBlendMode(r, old_blend)
 			} else {
 				sdl.SetRenderDrawColor(r, sc.r, sc.g, sc.b, sc.a)
-				sdl.RenderFillRect(r, &sheet)
+				fill_rect_snapped(r, sheet)
 			}
 		}
 	} else {
@@ -1837,7 +1837,7 @@ host_draw_region :: proc(
 			_ = sdl.SetRenderDrawBlendMode(r, sdl.BLENDMODE_NONE)
 			sdl.SetRenderDrawColor(r, bg.r, bg.g, bg.b, bg.a)
 			bg_f := sdl.FRect{f32(region_clip.x), f32(region_clip.y), f32(region_clip.w), f32(region_clip.h)}
-			sdl.RenderFillRect(r, &bg_f)
+			fill_rect_snapped(r, bg_f)
 			_ = sdl.SetRenderDrawBlendMode(r, old_blend)
 		} else {
 			sdl.SetRenderDrawColor(r, bg.r, bg.g, bg.b, bg.a)
@@ -1898,11 +1898,11 @@ host_draw_region :: proc(
 			}
 			sdl.SetRenderDrawColor(r, col.r, col.g, col.b, col.a)
 			if el.kind == .Frame {
-				sdl.RenderRect(r, &rect_px)
+				stroke_rect_snapped(r, rect_px)
 			} else {
 				side := min(rect.w, rect.h)
 				square := scale_frect({rect.x + (rect.w-side)/2, rect.y + (rect.h-side)/2, side, side}, scale_x, scale_y)
-				sdl.RenderFillRect(r, &square)
+				fill_rect_snapped(r, square)
 			}
 			if el_opacity < 1 {
 				sdl.SetRenderDrawBlendMode(r, old_blend)
@@ -1944,8 +1944,8 @@ host_draw_region :: proc(
 			sdl.SetRenderDrawColor(r, ring_col.r, ring_col.g, ring_col.b, ring_col.a)
 			ring1 := scale_frect(sdl.FRect{x = rect.x - 3, y = rect.y - 3, w = rect.w + 6, h = rect.h + 6}, scale_x, scale_y)
 			ring2 := scale_frect(sdl.FRect{x = rect.x - 2, y = rect.y - 2, w = rect.w + 4, h = rect.h + 4}, scale_x, scale_y)
-			sdl.RenderRect(r, &ring1)
-			sdl.RenderRect(r, &ring2)
+			stroke_rect_snapped(r, ring1)
+			stroke_rect_snapped(r, ring2)
 			if el_opacity < 1 {
 				sdl.SetRenderDrawBlendMode(r, old_ring_blend)
 			}

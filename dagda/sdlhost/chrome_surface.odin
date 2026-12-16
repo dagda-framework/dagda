@@ -127,7 +127,7 @@ chrome_surface_fill :: proc(
 	_ = sdl.GetRenderDrawBlendMode(r, &old)
 	_ = sdl.SetRenderDrawBlendMode(r, sdl.BLENDMODE_BLEND)
 	sdl.SetRenderDrawColor(r, c.r, c.g, c.b, c.a)
-	sdl.RenderFillRect(r, &px)
+	fill_rect_snapped(r, px)
 	_ = sdl.SetRenderDrawBlendMode(r, old)
 	return true
 }

@@ -2187,7 +2187,7 @@ styled_text_layout_draw :: proc(
 							y1 := math.round(sel_rect.y + sel_rect.h)
 							sel_rect = {x = x0, y = y0, w = max(x1 - x0, 0), h = max(y1 - y0, 0)}
 						}
-						sdl.RenderFillRect(r, &sel_rect)
+						fill_rect_snapped(r, sel_rect)
 					}
 				}
 			}
@@ -2202,7 +2202,7 @@ styled_text_layout_draw :: proc(
 					y1 := math.round(nl_rect.y + nl_rect.h)
 					nl_rect = {x = x0, y = y0, w = max(x1 - x0, 0), h = max(y1 - y0, 0)}
 				}
-				sdl.RenderFillRect(r, &nl_rect)
+				fill_rect_snapped(r, nl_rect)
 			}
 		}
 
@@ -2215,11 +2215,11 @@ styled_text_layout_draw :: proc(
 				// Transient IME preedit decoration: strictly separate from document styles.
 				pre_bg := scale_frect(sdl.FRect{x = run_x - 2, y = line_y - 3, w = max(run.width + 4, 6), h = caret_h}, scale_x, scale_y)
 				set_edit_color(r, palette.preedit_background)
-				sdl.RenderFillRect(r, &pre_bg)
+				fill_rect_snapped(r, pre_bg)
 
 				ime_ul := scale_frect(sdl.FRect{x = run_x, y = line_y + line.max_px + 2, w = max(run.width, 6), h = 2}, scale_x, scale_y)
 				set_edit_color(r, palette.preedit_underline)
-				sdl.RenderFillRect(r, &ime_ul)
+				fill_rect_snapped(r, ime_ul)
 
 				if len(layout.preedit) > 0 {
 					pre_col := run.preedit_use_color ? run.color : palette.preedit_text
@@ -2233,7 +2233,7 @@ styled_text_layout_draw :: proc(
 						ul_h := max(math.round(run.px * 0.06), 1)
 						ul_rect := scale_frect(sdl.FRect{x = run_x, y = ul_y, w = run.width, h = ul_h}, scale_x, scale_y)
 						sdl.SetRenderDrawColor(r, pre_col.r, pre_col.g, pre_col.b, pre_col.a)
-						sdl.RenderFillRect(r, &ul_rect)
+						fill_rect_snapped(r, ul_rect)
 					}
 					if run.strikethrough && run.width > 0 {
 						styled_draw_strikethrough(r, run_x, baseline, run.width, run.px, run.ascender, pre_col, scale_x, scale_y)
@@ -2258,7 +2258,7 @@ styled_text_layout_draw :: proc(
 					ul_h := max(math.round(run.px * 0.06), 1)
 					ul_rect := scale_frect(sdl.FRect{x = run_x, y = ul_y, w = run.width, h = ul_h}, scale_x, scale_y)
 					sdl.SetRenderDrawColor(r, run.color.r, run.color.g, run.color.b, run.color.a)
-					sdl.RenderFillRect(r, &ul_rect)
+					fill_rect_snapped(r, ul_rect)
 				}
 				if !run.is_image && run.strikethrough && run.width > 0 {
 					styled_draw_strikethrough_run(layout, h, line, run, run_x, baseline, palette, focused || draw_selection, scale_x, scale_y)
@@ -2278,7 +2278,7 @@ styled_text_layout_draw :: proc(
 		cx, cy, cpx, _, _ := styled_layout_caret(layout, &h.font, h.text_edit.session.caret)
 		caret_rect := scale_frect(sdl.FRect{x = draw_origin_x + cx, y = draw_origin_y + cy - 3, w = TEXT_EDIT_CARET_WIDTH, h = cpx + 6}, scale_x, scale_y)
 		set_edit_color(r, palette.caret)
-		sdl.RenderFillRect(r, &caret_rect)
+		fill_rect_snapped(r, caret_rect)
 	}
 }
 
