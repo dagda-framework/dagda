@@ -1755,7 +1755,7 @@ menu_draw :: proc(h: ^Host, scale_x, scale_y: f32) {
 				}
 			}
 			tx := tr.x + m.title_pad_x
-			ty := tr.y + (tr.height - m.font_px) * 0.5
+			ty := optical_text_y(&h.font, tr, m.font_px, m.face, scale_y)
 			title_col := title_active ? ch.title_open_text : ch.title_text
 			disp, _, ul_byte, ul_len, _ := menu_parse_mnemonic_alloc(menu.text, menu_explicit_access_key(h, i), true)
 			if title_surface || (!title_active && bar_surface) {
@@ -1840,7 +1840,7 @@ menu_draw_level :: proc(h: ^Host, level: int, win_clip: sdl.Rect, scale_x, scale
 			ul_byte, ul_len = -1, 0
 		}
 		tx := ir.x + m.item_pad_x - 2 + gutter
-		ty := ir.y + (ir.height - m.font_px) * 0.5
+		ty := optical_text_y(&h.font, ir, m.font_px, m.face, scale_y)
 		inert := !item.enabled || (is_submenu && !menu_item_opens(h, level, item.info.id))
 		if !inert && (row_surface || (!highlighted && popup_surface)) {
 			label_right := popup.x + popup.width - m.item_pad_x - (is_submenu ? m.arrow_col : 0)

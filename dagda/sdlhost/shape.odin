@@ -99,9 +99,11 @@ Shape_Key :: struct {
 
 @(private = "package")
 Shaped_Glyph_Key :: struct {
-	face: ^Shape_Face,
-	id:   u16,
-	px:   u32,
+	face:  ^Shape_Face,
+	id:    u16,
+	px:    u32,
+	phase: u8,
+	tone:  Glyph_Tone,
 }
 
 // Shaper is heap-allocated so Font can be copied (Host is moved by value in
@@ -1188,32 +1190,50 @@ shaped_break_lines :: proc(line: ^Shaped_Line, max_width: f32, out: ^[dynamic]in
 // --- Rasterizing and drawing ---------------------------------------------
 
 @(private = "package")
-shaped_glyph_get :: proc(font: ^Font, s: ^Shaper, face: ^Shape_Face, id: u16, px: u32) -> ^Cached_Glyph {
-	key := Shaped_Glyph_Key{face = face, id = id, px = px}
+shaped_face_ft :: proc(font: ^Font, face: ^Shape_Face) -> (ft: FT_Face, src: ^Fallback_Face) {
+	if face == nil {
+		return nil, nil
+	}
+	if face.fallback >= 0 && face.fallback < len(font.fallbacks) {
+		src = &font.fallbacks[face.fallback]
+		return src.face, src
+	}
+	if fam := font_family_faces(font, {family = face.family}); face.family > 0 && fam != nil {
+		src = &fam.faces[face.styled]
+		return src.face, src
+	}
+	if face.styled != .Regular {
+		src = &font.styled_faces[face.styled]
+		return src.face, src
+	}
+	return font.face, nil
+}
+
+@(private = "package")
+shaped_glyph_get :: proc(font: ^Font, s: ^Shaper, face: ^Shape_Face, id: u16, px: u32, phase: u8 = 0, tone: Glyph_Tone = .Raw) -> ^Cached_Glyph {
+	ft, src := shaped_face_ft(font, face)
+	p, tn := phase, tone
+	if font_is_color(ft) {
+		p = 0
+		tn = .Raw
+	}
+	key := Shaped_Glyph_Key{face = face, id = id, px = px, phase = p, tone = tn}
 	if g, ok := &s.glyphs[key]; ok {
+		g.last_frame = font.atlas.frame
 		return g
 	}
 	context.allocator = s.allocator
-	ft: FT_Face
-	src: ^Fallback_Face
-	if face.fallback >= 0 && face.fallback < len(font.fallbacks) {
-		src = &font.fallbacks[face.fallback]
-	} else if fam := font_family_faces(font, {family = face.family}); face.family > 0 && fam != nil {
-		src = &fam.faces[face.styled]
-	} else if face.styled != .Regular {
-		src = &font.styled_faces[face.styled]
-	}
 	if src != nil {
-		ft = src.face
 		if ft != nil && src.current_px != px {
 			_ = FT_Set_Pixel_Sizes(ft, 0, px)
 			src.current_px = px
 		}
 	} else {
-		ft = font.face
 		font_set_size(font, px)
 	}
-	g, _ := font_raster_glyph(ft, u32(id), px)
+	font.atlas.trace_rasters += 1
+	g, _ := font_raster_glyph_ex(ft, u32(id), px, font.legacy_text, p, tn)
+	g.last_frame = font.atlas.frame
 	return shaped_glyph_store(s, key, g)
 }
 
@@ -1244,6 +1264,7 @@ shaped_draw :: proc(
 	scale_x: f32 = 1.0,
 	scale_y: f32 = 1.0,
 	ranges: []Color_Range = nil,
+	device_baseline := false,
 ) -> f32 {
 	s := font.shaper
 	if s == nil || line == nil {
@@ -1264,8 +1285,12 @@ shaped_draw :: proc(
 				}
 			}
 		}
-		g := shaped_glyph_get(font, s, sg.face, sg.id, raster_px)
-		atlas_batch_glyph(&batch, g, x + sg.x, baseline - sg.y, scale_x, scale_y, col)
+		ft, _ := shaped_face_ft(font, sg.face)
+		is_color := font_is_color(ft)
+		phys_x, phase := smooth_text_subpixel_position(x + sg.x, scale_x, scale_y, raster_px, font.legacy_text, !is_color)
+		tone := is_color ? Glyph_Tone.Raw : smooth_text_tone(col, font.legacy_text)
+		g := shaped_glyph_get(font, s, sg.face, sg.id, raster_px, phase, tone)
+		atlas_batch_glyph_at(&batch, g, phys_x, baseline - sg.y, scale_x, scale_y, col, device_baseline)
 	}
 	atlas_batch_draw(&batch)
 	return line.width
@@ -1358,13 +1383,13 @@ Color_Range :: struct {
 text_draw_colored :: proc(
 	font: ^Font, r: ^sdl.Renderer, text: string, x, baseline, px: f32,
 	style: Run_Face, base: sdl.Color, ranges: []Color_Range,
-	scale_x: f32 = 1.0, scale_y: f32 = 1.0,
+	scale_x: f32 = 1.0, scale_y: f32 = 1.0, device_baseline := false,
 ) -> f32 {
 	if !font.loaded || len(text) == 0 {
 		return 0
 	}
 	if line := shape_line(font, text, px, style); line != nil {
-		return shaped_draw(font, r, line, x, baseline, base, scale_x, scale_y, ranges)
+		return shaped_draw(font, r, line, x, baseline, base, scale_x, scale_y, ranges, device_baseline)
 	}
 	// Unshaped fallback: draw segment by segment (ranges sorted, disjoint).
 	pen := x
@@ -1374,11 +1399,11 @@ text_draw_colored :: proc(
 		if s >= e {
 			continue
 		}
-		pen += font_draw_text_baseline_face(font, r, text[at:s], pen, baseline, px, style, base, scale_x, scale_y)
-		pen += font_draw_text_baseline_face(font, r, text[s:e], pen, baseline, px, style, rg.color, scale_x, scale_y)
+		pen += font_draw_text_baseline_face(font, r, text[at:s], pen, baseline, px, style, base, scale_x, scale_y, device_baseline)
+		pen += font_draw_text_baseline_face(font, r, text[s:e], pen, baseline, px, style, rg.color, scale_x, scale_y, device_baseline)
 		at = e
 	}
-	pen += font_draw_text_baseline_face(font, r, text[at:], pen, baseline, px, style, base, scale_x, scale_y)
+	pen += font_draw_text_baseline_face(font, r, text[at:], pen, baseline, px, style, base, scale_x, scale_y, device_baseline)
 	return pen - x
 }
 

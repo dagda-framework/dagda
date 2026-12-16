@@ -353,22 +353,24 @@ app) to a new key `K2` without shipping a new app binary first (#372):
     POSIX, `LockFileEx`/`UnlockFileEx` on Windows; in-process mutex everywhere)
     with monotonic re-read-and-merge, so concurrent processes on macOS, Linux,
     and Windows cannot roll back a cutover.
-  - When an unrelated root displaces a chain, the updater carries forward
-    the newer of the displaced staging timestamp and any inherited floor.
-    Stage, replace and cancel directives must be strictly newer than that
-    floor under the same signed `issued` / legacy `expires` comparison.
-    The floor needs no signature of its own because it only restricts
-    staging. Every grant of trust still requires a signed announcement,
-    and accepted `issued` timestamps are bounded by now + clock tolerance.
-    A file carrying a floor uses state format 2. Older updaters report
+  - When an unrelated feed starts its own chain, the shared staging floor
+    keeps the latest signed `issued` from the displaced staging directive
+    and any inherited floor. Stage, replace and cancel directives must carry
+    an `issued` strictly later than that time. If the displaced directive
+    had only an `expires` and there was no earlier `issued` floor, any valid
+    `issued` clears the floor. This lets the other feed stage immediately,
+    even if the legacy directive expires years from now. Requiring `issued`
+    prevents replay of an undated announcement after a cancellation.
+    The floor only restricts staging. Each grant of trust still requires
+    a signed announcement.
+    `dagda-package update-manifest` always writes `issued`, and the updater
+    accepts it only up to the current time plus `clock_tolerance`.
+  - Explicit recovery retires the displaced active and staged keys and
+    preserves the existing floor. Recovery from format 1 therefore writes
+    format 1. A file carrying a floor uses format 2. Older updaters report
     `State_Error` on that file until it is deleted, which also drops the
-    floor and the chain; a floor is never lowered, so the file stays format
-    2. State without a floor (a single feed that never shares its state
-    directory) still uses format 1. Move every build sharing an app ID or
-    state directory to 0.19 or later before any of their feeds rotates.
-    A directive with no `issued` contributes its `expires` to the floor,
-    which can delay the other feed's staging until a manifest expires later
-    (#393); `dagda-package update-manifest` always writes `issued`.
+    floor and the chain. Move every build sharing an app ID or state
+    directory to 0.19 or later before any of their feeds rotates.
   - On POSIX, the updater refuses `update-keys.json` or its parent directory
     if it is a symlink (`lstat`), not owned by the current user (`euid`),
     writable by group or others, or inside an unreadable parent directory

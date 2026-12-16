@@ -34,7 +34,7 @@ Field padding stays fixed at the host's existing insets:
 Why fixed padding:
 
 1. **Vertical alignment across mixed-size forms.** Stacked fields at 14 pt, 24 pt, and 32 pt all start their text at the same horizontal margin (`x + 16`), aligning with each other, with `Styled_Text_Entry` fields, and with read-only `Label` elements (`LABEL_INSET = 16`).
-2. **Graceful compact boxes.** Single-line fields center their text vertically (`rect.y + (rect.height - px) * 0.5`), and multiline fields clamp `pad_top` to `max((box.height - line_h) * 0.5, 0)`, so small 28–32 pt boxes remain centered without shrinking margins on wider forms.
+2. **Graceful compact boxes.** Single-line fields centre their capital height vertically, and multiline fields clamp `pad_top` to `max((box.height - line_h) * 0.5, 0)`, so small 28–32 pt boxes remain centered without shrinking margins on wider forms.
 3. **Consistency with `Label_Style` and `Styled_Text_Layout`.** Neither `Label_Style.font_size` nor `Styled_Text_Entry` scales horizontal or vertical padding when only the font size changes.
 
 Line height (`ceil(px * 1.35)`), caret height (`px + 6`), selection highlight height, preedit underline, and multiline newline selection width (`max(px * 0.35, 6)`) all scale with `px`.

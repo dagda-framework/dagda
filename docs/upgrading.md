@@ -29,6 +29,28 @@ For example, change a positional `Canvas_Element{info, .Button, text, rect, fals
 For table inspect clients, read inclusive `selected_ranges` and `selected_count`, or request
 `full_selection: true` to receive the expanded `selected` array. See [data tables](data-table.md).
 
+## v0.19.0: single-line text centres on capital height (#398)
+
+A button or a single-line label with `valign = .Middle` (the default)
+now aligns its capital letters and digits with the centre of the face.
+Previously the host centred the font's em box and added the ascender.
+With a tall-ascender font, switching to the cap-height baseline typically
+moves the text up 1–3 pixels. Dropdowns, menu rows, tooltips, KeyTips,
+palette rows and plain single-line fields use the same alignment. Field
+selections, carets and preedit decorations follow the text.
+
+Both releases accept the same literal, for example
+`{font_size = 18, valign = .Middle}`. Remove any manual vertical offset
+added to compensate for low text. Keep the font, window size and output
+density fixed, rerun `--snap`, and update reference images after checking
+the text against adjacent icons. Top-aligned labels and multiline text
+keep their previous layout.
+
+The toolbar below uses Adwaita Sans. The chevrons mark the same position in both captures.
+
+| Before | After |
+| --- | --- |
+| ![Toolbar before cap-height alignment](images/optical-center-before.png) | ![Toolbar after cap-height alignment](images/optical-center-after.png) |
 ## v0.19.0: opt-in hovered-element callback and driver hover ops (#400)
 
 ### What changed
@@ -163,6 +185,78 @@ SDL_VIDEODRIVER=dummy ./scripts/odin.sh test dagda -collection:dagda=.
 SDL_VIDEODRIVER=dummy ./scripts/odin.sh test dagda/driver -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
 SDL_VIDEODRIVER=dummy DAGDA_DAMAGE_CHECK=1 python3 examples/field-styles/tests/e2e_field_styles.py
 ```
+## v0.19.0: smooth 1x text rendering (#396)
+
+### What changed
+
+Grayscale text now rasterizes with light vertical-only hinting
+(`FT_LOAD_TARGET_LIGHT`), 4-phase horizontal subpixel positioning at 1× and
+fractional scales (`< 1.75×`, up to 48 px), horizontal physical-pixel rounding
+instead of logical-`x` flooring at all scales (vertical baseline placement is
+unchanged), and a foreground-luminance coverage LUT (lifting light-on-dark
+mid-tones while keeping dark-on-light close to plain sRGB blending once stem
+darkening is applied; see
+[docs/glyph-atlas.md](glyph-atlas.md#smooth-1-text-rendering-396)).
+
+One opt-out field was appended at the end of `sdlhost.App` and
+`sdlhost.Render_Png_Tables`:
+
+```odin
+// before
+sdlhost.App :: struct {
+	/* ..., */
+	menu_bar:              Menu_Bar_Mode,
+	disable_dirty_regions: bool,
+}
+sdlhost.Render_Png_Tables :: struct {
+	/* ..., */
+	scroll_containers: []dagda.Scroll_Container,
+	wrap_text_targets: []dagda.Object_Id,
+}
+
+// after
+sdlhost.App :: struct {
+	/* ..., */
+	menu_bar:              Menu_Bar_Mode,
+	disable_dirty_regions: bool,
+	disable_smooth_text:   bool, // true (or DAGDA_LEGACY_TEXT=1) restores v0.18.0 text rendering
+}
+sdlhost.Render_Png_Tables :: struct {
+	/* ..., */
+	scroll_containers:   []dagda.Scroll_Container,
+	wrap_text_targets:   []dagda.Object_Id,
+	disable_smooth_text: bool, // also inherited from active App.disable_smooth_text during live exports
+}
+```
+
+Existing `sdlhost.App` and `sdlhost.Render_Png_Tables` literals compile as
+written.
+
+### What you might see
+
+- Non-text pixels are unchanged (byte-identical to v0.18.0).
+- Text pixels in `--snap` and `capture` output change because glyphs now use
+  light hinting, subpixel horizontal placement and gamma-corrected coverage.
+  Update stored visual reference images for text-bearing screens, or set
+  `App.disable_smooth_text = true` / `DAGDA_LEGACY_TEXT=1` to keep exact
+  v0.18.0 text bytes.
+- Shaped text measurements (`measure_text`, `measure_text_metrics`,
+  `measure_styled_text`, and `--tree` / `audit.json` bounds for straight text)
+  are unchanged because shaping already used unhinted `kb_text_shape` advances.
+  Curved `text-on-path` extents (`text_path.extent`, `bounds`, `drawn`, and
+  `drawn_pixels`) come from the glyph bitmaps actually drawn, so with smooth
+  text on they may shift by about 1 px from v0.18.0; with
+  `DAGDA_LEGACY_TEXT=1` they are unchanged.
+  Only the unshaped fallback path
+  (`font_logical_advance`, when a font cannot be parsed by the shaper) now
+  reads `FT_LOAD_TARGET_LIGHT` advances instead of full-hinted advances.
+
+### How to check
+
+Run your app with `--snap` and compare against a run with
+`DAGDA_LEGACY_TEXT=1`: the `--legacy` / `DAGDA_LEGACY_TEXT=1` output is
+byte-identical to v0.18.0, and the default output differs only inside text
+regions.
 
 ## v0.19.0: rectangle fills snap to device pixels (#329, #319)
 
@@ -191,6 +285,16 @@ renderers rounded them, so the two drew different columns. No API changed.
 Rebuild and compare `--snap` output before and after. Only fractional
 rectangles should move, by at most one column or row.
 
+## v0.19.0: staging floors are bounded (#393)
+
+When an unrelated feed replaces a chain, a legacy directive expiring in 2035
+used to hold up a fresh rotation expiring in 30 days. The new floor uses only
+`issued` to order rotations across feeds. A fresh signed directive can stage
+immediately if the displaced directive had only an expiry and there is no
+later or equal inherited `issued` timestamp. Include `issued` in hand-written
+directives that must clear a shared floor. Explicit recovery keeps the
+existing floor and leaves a format-1 state file in format 1.
+
 ## v0.19.0: isolated updater keys can rotate (#389, #390)
 
 Existing `update.Config` literals compile as written. With the default
@@ -202,8 +306,7 @@ preserves retired keys and the displaced chain's staging floor. Give independent
 rotating test and production feeds separate state directories or app IDs.
 An isolated build with an unwritable state directory now fails rotation checks
 with `State_Error`. Older updaters also report `State_Error` when the shared
-file carries a format-2 staging floor. That lasts until the file is deleted:
-nothing ever lowers a floor, so the file never returns to format 1. Deleting
+file carries a format-2 staging floor. Subsequent saves retain format 2. Deleting
 `update-keys.json` restores the older updater but also drops the floor and the
 chain (see "Persisted key state" in docs/updates.md). Upgrade every build that
 shares an app ID or state directory to 0.19 or later before any of their feeds
