@@ -7,7 +7,9 @@ code and how to check the fix.
 ## v0.19.0: variable UI fonts supply missing styles (#399)
 
 On macOS, live windows using the default system UI font now draw
-`style = {bold = true}` in SF Bold. Headless runs normally use Arial.
+`style = {bold = true}` in SF Bold, `{italic = true}` in SF Italic (found as
+`SFNSItalic.ttf`; it drew upright before), and `{bold = true, italic = true}`
+in a bold italic. Headless runs normally use Arial.
 Set `DAGDA_FONT_SYSTEM=1` to see the system font there too. In the stock
 styled-text example, “Café” becomes bold and the wider glyphs move “Big”
 to the right. Line breaks, caret positions and screenshots can also change.
