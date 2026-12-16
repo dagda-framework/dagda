@@ -73,6 +73,19 @@ face, then the UI font with its bold and italic siblings, then the fallback
 fonts. So a character the family cannot draw still appears: an Arabic or Hebrew
 word in a DejaVu Serif run comes from the fallback chain.
 
+## Variable UI fonts
+
+The UI font selected by `DAGDA_FONT`, Core Text or fontconfig uses the same
+style lookup. Separate bold, italic and bold italic sibling files take
+precedence. For a missing style, Dagda tries the variable font's named Bold,
+Italic or Bold Italic instance. For bold italic it tries the italic sibling
+first. Named styles must preserve the source’s non-weight coordinates.
+Without a matching instance, Dagda requests weight 700 (clamped to the
+font’s range) for bold and uses an available italic or slant axis for italic.
+A variable font with bold and no italic uses upright bold for bold italic.
+FreeType supplies the selected coordinates to the shaper so glyph widths
+and caret positions follow the style.
+
 ## Platforms
 
 A named family that is not registered is looked up among the installed fonts on
@@ -117,8 +130,8 @@ counts, compared without regard to case.
   - Up to 64 axes are applied (real fonts have a handful). A font with more axes shapes at its default
     instance (advances then follow the default, while FreeType still draws the
     instance).
-  - Apps cannot set axis values of their own (for example, wght 650); only the
-    font's named instances are reachable.
+  - Apps cannot set axis values of their own (for example, wght 650); the host chooses the
+    coordinates when resolving a style.
 
 When the lookup runs:
 

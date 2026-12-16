@@ -136,6 +136,7 @@ jobs:
         run: |
           python3 examples/dirty-regions/tests/e2e_dirty_regions.py
           python3 examples/counter/tests/acceptance_test.py
+          python3 examples/field-menu/tests/e2e_field_menu.py
           python3 examples/popovers/tests/e2e_popovers.py
           python3 examples/surfaces/tests/e2e_surfaces.py
           python3 examples/shadows/tests/e2e_shadows.py
@@ -145,6 +146,7 @@ jobs:
           python3 examples/inline-links/tests/e2e_inline_links.py
           python3 examples/label-selection/tests/e2e_label_selection.py
           python3 examples/masked-fields/tests/e2e_masked_fields.py
+          python3 examples/field-styles/tests/e2e_field_styles.py
           python3 examples/multiwindow/tests/e2e_multiwindow.py
           python3 tests/scripts/run_scripts.py --only counter,menu-bar,box-edit,file-shortcuts,paragraph-interleaving,paragraph-inspector,stable-ids build/scripts-damage-check
 
@@ -253,6 +255,18 @@ jobs:
           ./scripts/odin.sh check examples/field-font-size -collection:dagda=. -target:windows_amd64
           for backend in dummy offscreen; do
             SDL_VIDEODRIVER="$backend" python3 examples/field-font-size/tests/e2e_field_font_size.py
+          done
+
+      - name: Run the field-styles acceptance test on both headless backends (#397)
+        timeout-minutes: 5
+        env:
+          SDL_AUDIODRIVER: dummy
+          DAGDA_DAMAGE_CHECK: "1"
+        run: |
+          ./scripts/odin.sh check examples/field-styles -collection:dagda=. -target:darwin_arm64
+          ./scripts/odin.sh check examples/field-styles -collection:dagda=. -target:windows_amd64
+          for backend in dummy offscreen; do
+            SDL_VIDEODRIVER="$backend" python3 examples/field-styles/tests/e2e_field_styles.py
           done
 
       - name: Run the display-targets acceptance test on both headless backends (#297)
@@ -401,6 +415,17 @@ jobs:
           ./scripts/odin.sh check examples/variable-virtual-list -collection:dagda=. -target:windows_amd64
           SDL_VIDEODRIVER=dummy python3 examples/variable-virtual-list/tests/e2e_variable_virtual_list.py
           SDL_VIDEODRIVER=offscreen python3 examples/variable-virtual-list/tests/e2e_variable_virtual_list.py
+
+      - name: Run the hover-actions reveal-on-hover acceptance test (#400)
+        env:
+          SDL_AUDIODRIVER: dummy
+          NO_AT_BRIDGE: "1"
+        run: |
+          ./scripts/odin.sh check examples/hover-actions -collection:dagda=. -target:darwin_arm64
+          ./scripts/odin.sh check examples/hover-actions -collection:dagda=. -target:windows_amd64
+          SDL_VIDEODRIVER=dummy python3 examples/hover-actions/tests/e2e_hover_actions.py
+          SDL_VIDEODRIVER=dummy DAGDA_DAMAGE_CHECK=1 python3 examples/hover-actions/tests/e2e_hover_actions.py
+          SDL_VIDEODRIVER=offscreen python3 examples/hover-actions/tests/e2e_hover_actions.py
 
       - name: Run appearance and beside-live-window export acceptance tests (#170, #288)
         env:
@@ -712,6 +737,7 @@ jobs:
         run: |
           SDL_VIDEODRIVER=dummy python3 examples/styled-text/tests/e2e_styled_text.py
           SDL_VIDEODRIVER=offscreen python3 examples/styled-text/tests/e2e_styled_text.py
+          SDL_VIDEODRIVER=dummy DAGDA_DAMAGE_CHECK=1 python3 examples/styled-text/tests/e2e_variable_styles.py
           SDL_VIDEODRIVER=dummy python3 examples/paragraph-indents/tests/e2e_paragraph_indents.py
           SDL_VIDEODRIVER=offscreen python3 examples/paragraph-indents/tests/e2e_paragraph_indents.py
 

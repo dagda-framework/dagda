@@ -50,10 +50,8 @@ Shape_Face :: struct {
 	family:   u8,              // > 0: Font.families[family - 1].faces[styled]
 	upem:   f32,
 	loaded: bool,
-	// The axis coordinates of a variable font's named instance, when
-	// FreeType opened one (face_index >> 16 > 0, as fontconfig picks a
-	// variable family's bold), pushed with the font so advances and GPOS
-	// match the outlines FreeType draws (#219). At most SHAPE_AXES_MAX (64) axes.
+	// The raster face's active design coordinates, pushed with the font so
+	// advances and GPOS match FreeType for named and axis-selected styles.
 	variations:     [SHAPE_AXES_MAX]kbts.variation,
 	variation_count: int,
 }
@@ -153,8 +151,8 @@ shape_kbts_allocator :: proc(owner: ^mem.Allocator) -> ^mem.Allocator {
 }
 
 @(private = "package")
-shape_face_load :: proc(sf: ^Shape_Face, path: string, face_index: int, alloc: ^mem.Allocator) -> bool {
-	if len(path) == 0 {
+shape_face_load :: proc(sf: ^Shape_Face, path: string, face: FT_Face, alloc: ^mem.Allocator) -> bool {
+	if face == nil || len(path) == 0 {
 		return false
 	}
 	data, err := os.read_entire_file(path, alloc^)
@@ -165,27 +163,23 @@ shape_face_load :: proc(sf: ^Shape_Face, path: string, face_index: int, alloc: ^
 	// FreeType's face_index carries the collection face in its low 16 bits
 	// and a variable font's named instance (1-based) in the high bits; kbts
 	// takes the collection face, and the instance as axis coordinates.
-	idx := face_index >= 0 ? face_index & 0xffff : 0
-	instance := face_index >= 0 ? face_index >> 16 : 0
-	kb := kbts.FontFromMemory(data, i32(idx), fn, fd)
+	kb := kbts.FontFromMemory(data, i32(face.face_index & 0xffff), fn, fd)
 	if !kbts.FontIsValid(&kb) {
 		delete(data, alloc^)
 		return false
 	}
 	sf.variation_count = 0
-	if instance > 0 {
-		axes, instances: c.int
-		kbts.GetVariationInfo(&kb, &axes, &instances)
-		if axes > 0 && int(axes) <= SHAPE_AXES_MAX && instance <= int(instances) {
-			coords: [SHAPE_AXES_MAX]f32
-			inst_info: kbts.variation_instance_info
-			if kbts.GetVariationInstance(&kb, c.int(instance - 1), &inst_info, raw_data(coords[:])) {
-				for a in 0 ..< int(axes) {
-					axis: kbts.variation_axis_info
-					if kbts.GetVariationAxisInfo(&kb, c.int(a), &axis) {
-						sf.variations[sf.variation_count] = {Tag = axis.Tag, Value = coords[a]}
-						sf.variation_count += 1
-					}
+	if face.face_index >> 16 > 0 || face.face_flags & FT_FACE_FLAG_VARIATION != 0 {
+		axes: c.int
+		kbts.GetVariationInfo(&kb, &axes, nil)
+		coords: [SHAPE_AXES_MAX]FT_Fixed
+		if axes > 0 && int(axes) <= len(coords) &&
+		   FT_Get_Var_Design_Coordinates(face, FT_UInt(axes), raw_data(coords[:])) == 0 {
+			for a in 0 ..< int(axes) {
+				axis: kbts.variation_axis_info
+				if kbts.GetVariationAxisInfo(&kb, c.int(a), &axis) {
+					sf.variations[sf.variation_count] = {Tag = axis.Tag, Value = f32(coords[a]) / 65536}
+					sf.variation_count += 1
 				}
 			}
 		}
@@ -230,15 +224,13 @@ shaper_get :: proc(font: ^Font) -> ^Shaper {
 	font.shaper = s
 	context.allocator = owner
 	s.primary.fallback = -1
-	primary_idx := font.face != nil && font.face.face_index >= 0 ? int(font.face.face_index) : 0
-	if !shape_face_load(&s.primary, font.font_path, primary_idx, &s.allocator) {
+	if !shape_face_load(&s.primary, font.font_path, font.face, &s.allocator) {
 		s.failed = true
 		return nil
 	}
 	for style in Font_Style_Face {
 		if style != .Regular && font.styled_faces[style].face != nil {
-			styled_idx := font.styled_faces[style].face.face_index >= 0 ? int(font.styled_faces[style].face.face_index) : 0
-			if shape_face_load(&s.styled[style], font.styled_faces[style].path, styled_idx, &s.allocator) {
+			if shape_face_load(&s.styled[style], font.styled_faces[style].path, font.styled_faces[style].face, &s.allocator) {
 				s.styled[style].styled, s.styled[style].fallback = style, -1
 			}
 		}
@@ -265,8 +257,7 @@ shaper_load_fallbacks :: proc(font: ^Font, s: ^Shaper) {
 		if err != nil || sf == nil {
 			continue
 		}
-		fb_idx := fb.face != nil && fb.face.face_index >= 0 ? int(fb.face.face_index) : 0
-		if !shape_face_load(sf, fb.path, fb_idx, &s.allocator) {
+		if !shape_face_load(sf, fb.path, fb.face, &s.allocator) {
 			free(sf, owner)
 			continue
 		}
@@ -308,8 +299,7 @@ shaper_family :: proc(font: ^Font, s: ^Shaper, family: u8) -> ^Shaper_Family {
 			if ff.face == nil {
 				continue
 			}
-			idx := ff.face.face_index >= 0 ? int(ff.face.face_index) : 0
-			if shape_face_load(&sfam.faces[style], ff.path, idx, &s.allocator) {
+			if shape_face_load(&sfam.faces[style], ff.path, ff.face, &s.allocator) {
 				sfam.faces[style].styled, sfam.faces[style].fallback, sfam.faces[style].family = style, -1, family
 			}
 		}

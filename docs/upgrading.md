@@ -4,6 +4,140 @@ Changes between releases that can stop an existing app from compiling or
 change what it receives. Each section says what changed, how to fix your
 code and how to check the fix.
 
+## v0.19.0: opt-in hovered-element callback and driver hover ops (#400)
+
+### What changed
+
+Applications can now observe changes in the hovered element target(s) on the
+host thread and request a frame rebuild only when the target changes (for
+example to reveal per-row action toolbars in a message list; see
+[docs/hover.md](hover.md)). Two fields were appended at the end of
+`sdlhost.App` and one field was appended at the end of `sdlhost.Multi_App`:
+
+```odin
+// before
+sdlhost.App :: struct { /* ..., */ disable_dirty_regions: bool }
+sdlhost.Multi_App :: struct { /* ..., */ on_open_url: proc(...), on_second_instance: proc(...) }
+
+// after
+sdlhost.App :: struct {
+	/* ..., */ disable_dirty_regions: bool,
+	hover_targets:   []dagda.Object_Id,
+	on_hover_change: Hover_Change_Handler,
+}
+sdlhost.Multi_App :: struct {
+	/* ..., */ on_open_url: proc(...), on_second_instance: proc(...),
+	on_hover_change: Multi_Hover_Change_Handler,
+}
+```
+
+- The existing `App.on_hover` passive motion callback is unchanged.
+- `sdlhost.set_hover_targets` updates the current window's borrowed
+  `hover_targets` slice from the host thread (for dynamic lists whose visible
+  row count varies).
+- Two per-window driver ops were added in both `sdlhost.run` and
+  `sdlhost.run_multi`: `{"op":"hover"}` (Read) and `{"op":"hover-set"}`
+  (Mutate), wrapped by `dagda-client <sock> hover [id | clear | <x> <y>]`.
+- Touch mouse events (`SDL_TOUCH_MOUSEID`, including touch presses and drags)
+  and `SDL_EVENT_FINGER_*` clear hover (`outside = true` and button hover fill)
+  instead of establishing sticky hover; `SDL_EVENT_WINDOW_MOUSE_LEAVE` and
+  `SDL_EVENT_PEN_PROXIMITY_OUT` clear both hover target tracking and button
+  hover fill.
+- Apps that do not set `App.on_hover_change` or `Multi_App.on_hover_change`
+  incur zero per-frame hover-target work and zero extra rebuilds. Apart from
+  the window-leave and touch hover-fill clearing noted above, they paint
+  identically (initial `--snap` frames and pointer-inside frames are
+  byte-identical).
+
+### Fix
+
+Literals with **named fields** (`sdlhost.App{...}`, `sdlhost.Multi_App{...}`)
+compile unchanged. Any **positional** `sdlhost.App` literal needs trailing
+`nil, nil`, and any positional `sdlhost.Multi_App` literal needs a trailing
+`nil` (or switch to named fields).
+
+### Check
+
+```sh
+SDL_VIDEODRIVER=dummy python3 examples/hover-actions/tests/e2e_hover_actions.py
+SDL_VIDEODRIVER=dummy DAGDA_DAMAGE_CHECK=1 python3 examples/hover-actions/tests/e2e_hover_actions.py
+```
+
+## v0.19.0: variable UI fonts supply missing styles (#399)
+
+On macOS, live windows using the default system UI font now draw
+`style = {bold = true}` in SF Bold, `{italic = true}` in SF Italic (found as
+`SFNSItalic.ttf`; it drew upright before), and `{bold = true, italic = true}`
+in a bold italic. Headless runs normally use Arial.
+Set `DAGDA_FONT_SYSTEM=1` to see the system font there too. In the stock
+styled-text example, “Café” becomes bold and the wider glyphs move “Big”
+to the right. Line breaks, caret positions and screenshots can also change.
+
+The same change applies to variable fonts such as Adwaita Sans that
+supply bold as an instance in the regular or italic file. There is no
+switch for the old style lookup. To keep the old appearance of a span that fell
+back to regular, remove the `bold` flag. For example, change
+`style = {bold = true, underline = true}` to `style = {underline = true}`.
+Clear `italic` too if the span previously fell back to upright.
+
+## v0.19.0: corner radius and borderless mode on editable text fields (#397)
+
+### What changed
+
+`dagda.Field_Style` now supports rounded corners and a borderless box mode for
+editable text fields ([Styles for editable fields](field-font-size.md#corner-radius-and-borderless-box-mode-397)).
+Two optional fields were appended to `dagda.Field_Style`, and a new enum
+`dagda.Field_Box` was added:
+
+```odin
+// before
+dagda.Field_Style :: struct {
+	id:        Object_Id,
+	font_size: Maybe(f32),
+}
+
+// after
+dagda.Field_Box :: enum u8 {
+	Box,  // field fill, resting border, and focus border (default)
+	None, // no fill, no resting border, and no focus border
+}
+
+dagda.Field_Style :: struct {
+	id:            Object_Id,
+	font_size:     Maybe(f32),
+	corner_radius: Maybe(f32),
+	box:           Maybe(Field_Box),
+}
+```
+
+- When `corner_radius` and `box` are omitted (`nil`), editable fields paint
+  byte-identically to v0.18.0 and emit the same driver `inspect`/`tree` JSON.
+- When `corner_radius` is positive, the field paints an anti-aliased rounded
+  fill, 1-pt resting border, and 2-pt focus border drawn as rounded contours
+  like rounded buttons, and clips selection, caret, preedit, and text to the
+  rounded inner box. The borders scale with display density, so at 2x a rounded
+  field's borders are 2 and 4 device pixels where a sharp field's are 1 and two
+  1-pixel lines.
+- When `box = .None`, the field paints no background fill, no resting border,
+  and no focus border (suppressing the sharp focus rectangle); focus remains
+  visible through the caret, active selection highlight, and IME preedit.
+- Driver `inspect` and `tree` include `"corner_radius"` and `"box"` inside
+  `"field_style"` only when explicitly set.
+
+### Fix
+
+- Struct literals with **named fields** (`dagda.Field_Style{id = 1, font_size = 14}`)
+  compile unchanged.
+- Positional `dagda.Field_Style{1, 14}` literals must name their fields or
+  append trailing `nil, nil`.
+
+### Check
+
+```sh
+SDL_VIDEODRIVER=dummy ./scripts/odin.sh test dagda -collection:dagda=.
+SDL_VIDEODRIVER=dummy ./scripts/odin.sh test dagda/driver -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
+SDL_VIDEODRIVER=dummy DAGDA_DAMAGE_CHECK=1 python3 examples/field-styles/tests/e2e_field_styles.py
+```
 ## v0.19.0: smooth 1x text rendering (#396)
 
 ### What changed

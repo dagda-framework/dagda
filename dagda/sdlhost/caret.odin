@@ -156,7 +156,7 @@ editing_draw_shaped_run :: proc(
 @(private = "package")
 editing_draw_selection :: proc(
 	font: ^Font, r: ^sdl.Renderer, text: string, a, b: int, x, y, px, h, extra_w: f32,
-	palette: Editing_Draw_Palette, scale_x, scale_y: f32,
+	palette: Editing_Draw_Palette, scale_x, scale_y: f32, rclip: Rounded_Clip = {},
 ) {
 	spans := make([dynamic]Shaped_Span, 0, 4)
 	defer delete(spans)
@@ -165,11 +165,20 @@ editing_draw_selection :: proc(
 		end_x := text_caret_x(font, text, px, {}, len(text))
 		append(&spans, Shaped_Span{end_x, end_x + extra_w})
 	}
-	set_edit_color(r, palette.selection)
+	if !rclip.active {
+		set_edit_color(r, palette.selection)
+		for sp in spans {
+			if sp.x1 > sp.x0 {
+				rect := scale_frect(sdl.FRect{x = x + sp.x0, y = y - 3, w = sp.x1 - sp.x0, h = h}, scale_x, scale_y)
+				fill_rect_snapped(r, rect)
+			}
+		}
+		return
+	}
 	for sp in spans {
 		if sp.x1 > sp.x0 {
 			rect := scale_frect(sdl.FRect{x = x + sp.x0, y = y - 3, w = sp.x1 - sp.x0, h = h}, scale_x, scale_y)
-			fill_rect_snapped(r, rect)
+			field_fill_rect_clipped(r, rect, palette.selection, rclip)
 		}
 	}
 }
@@ -181,7 +190,7 @@ editing_draw_selection :: proc(
 @(private = "package")
 editing_draw_preedit_line :: proc(
 	font: ^Font, r: ^sdl.Renderer, display: string, pre_start, pre_len: int, x, y, px, h: f32,
-	palette: Editing_Draw_Palette, scale_x, scale_y: f32,
+	palette: Editing_Draw_Palette, scale_x, scale_y: f32, rclip: Rounded_Clip = {}, base_clip: sdl.Rect = {},
 ) {
 	spans := make([dynamic]Shaped_Span, 0, 4)
 	defer delete(spans)
@@ -192,17 +201,31 @@ editing_draw_preedit_line :: proc(
 	}
 	for sp in spans {
 		bg := scale_frect(sdl.FRect{x = x + sp.x0 - 2, y = y - 3, w = max(sp.x1 - sp.x0 + 4, 6), h = h}, scale_x, scale_y)
-		set_edit_color(r, palette.preedit_background)
-		fill_rect_snapped(r, bg)
+		field_fill_rect_clipped(r, bg, palette.preedit_background, rclip)
 	}
 	for sp in spans {
 		ul := scale_frect(sdl.FRect{x = x + sp.x0, y = y + px + 2, w = max(sp.x1 - sp.x0, 6), h = 2}, scale_x, scale_y)
-		set_edit_color(r, palette.preedit_underline)
-		fill_rect_snapped(r, ul)
+		field_fill_rect_clipped(r, ul, palette.preedit_underline, rclip)
 	}
 	if len(display) > 0 {
 		ranges := [1]Color_Range{{pre_start, pre_start + pre_len, palette.preedit_text}}
 		baseline := y + font_ascender_face(font, px, {})
+		if rclip.active {
+			clips := make([dynamic]sdl.Rect, 0, 16, context.temp_allocator)
+			defer delete(clips)
+			y0 := c.int(math.floor((y - px * 0.5) * scale_y))
+			y1 := c.int(math.ceil((y + px * 1.5) * scale_y))
+			if field_rounded_clip_regions(rclip, base_clip, y0, y1, &clips) {
+				for clip in clips {
+					cl := clip
+					_ = sdl.SetRenderClipRect(r, &cl)
+					text_draw_colored(font, r, display, x, baseline, px, {}, palette.text, ranges[:], scale_x, scale_y)
+				}
+				restore := base_clip
+				_ = sdl.SetRenderClipRect(r, &restore)
+				return
+			}
+		}
 		text_draw_colored(font, r, display, x, baseline, px, {}, palette.text, ranges[:], scale_x, scale_y)
 	}
 }
