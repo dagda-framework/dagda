@@ -2,6 +2,7 @@ package update
 
 import "base:runtime"
 import "core:crypto/hash"
+import "core:fmt"
 import "core:os"
 import "core:strings"
 import "core:sync"
@@ -586,13 +587,21 @@ current_time :: proc(u: ^Updater) -> time.Time {
 }
 
 @(private)
+check_file_seq: u64
+
+@(private)
 run_check :: proc(u: ^Updater) {
 	if !ensure_work_dir(u) {
 		finish(u, .Failed, .Network, "cannot create the download directory")
 		return
 	}
-	manifest_path := strings.concatenate({u.work_dir, "/update.json"}, context.temp_allocator)
-	sig_path := strings.concatenate({u.work_dir, "/update.json.sig"}, context.temp_allocator)
+	// Each check downloads to its own names. run_check reports its result
+	// before its deferred cleanup runs, so with shared names a check started
+	// right after (or by another Updater sharing download_dir) could have its
+	// fresh manifest deleted by the previous check's cleanup.
+	seq := sync.atomic_add(&check_file_seq, 1)
+	manifest_path := fmt.tprintf("%s/update-%d.json", u.work_dir, seq)
+	sig_path := fmt.tprintf("%s/update-%d.json.sig", u.work_dir, seq)
 	defer {
 		_ = os.remove(manifest_path)
 		_ = os.remove(sig_path)
