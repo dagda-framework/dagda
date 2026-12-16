@@ -135,6 +135,7 @@ jobs:
         run: |
           python3 examples/dirty-regions/tests/e2e_dirty_regions.py
           python3 examples/counter/tests/acceptance_test.py
+          python3 examples/field-menu/tests/e2e_field_menu.py
           python3 examples/popovers/tests/e2e_popovers.py
           python3 examples/surfaces/tests/e2e_surfaces.py
           python3 examples/shadows/tests/e2e_shadows.py
