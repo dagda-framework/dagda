@@ -5,7 +5,8 @@ import sdl "vendor:sdl3"
 
 Atlas_Material :: struct {
 	texture: ^sdl.Texture,
-	sdl_version, native_version: int,
+	white_texture: ^sdl.Texture, // separate .STATIC texture for white quads to avoid SDL3 software RLE thrashing
+	sdl_version, white_version, native_version: int,
 	metal_texture: rawptr,
 	gl_texture: u32,
 	pending: [dynamic]sdl.Rect, // non-overlapping additions since the last Metal upload
@@ -13,6 +14,7 @@ Atlas_Material :: struct {
 
 atlas_material_destroy :: proc(m: ^Atlas_Material, gl: ^GL_Atlas) {
 	if m.texture != nil { sdl.DestroyTexture(m.texture) }
+	if m.white_texture != nil { sdl.DestroyTexture(m.white_texture) }
 	atlas_native_release(m)
 	atlas_gl_release_texture(gl,m)
 	delete(m.pending)
@@ -35,23 +37,28 @@ atlas_tint :: proc(out: ^[4]u8, tint: sdl.Color, coverage: u8) {
 // SDL software recognizes same-colour, axis-aligned quad pairs and uses
 // the same modulated blit as RenderTexture. Keep coverage independent of
 // foreground colour and leave the destination intact between glyphs.
-atlas_material :: proc(p: ^Atlas_Page, r: ^sdl.Renderer) -> ^sdl.Texture {
-	m := &p.material
-	if m.texture == nil {
-		m.texture = sdl.CreateTexture(r, .RGBA32, .STATIC, i32(p.width), i32(p.height))
-		if m.texture == nil { return nil }
-		_ = sdl.SetTextureScaleMode(m.texture, .NEAREST)
-		_ = sdl.SetTextureBlendMode(m.texture, sdl.BLENDMODE_BLEND)
-	} else if m.sdl_version == p.version { return m.texture }
+atlas_material_slot :: proc(p: ^Atlas_Page, r: ^sdl.Renderer, slot: ^^sdl.Texture, ver: ^int) -> ^sdl.Texture {
+	if slot^ == nil {
+		slot^ = sdl.CreateTexture(r, .RGBA32, .STATIC, i32(p.width), i32(p.height))
+		if slot^ == nil { return nil }
+		_ = sdl.SetTextureScaleMode(slot^, .NEAREST)
+		_ = sdl.SetTextureBlendMode(slot^, sdl.BLENDMODE_BLEND)
+	} else if ver^ == p.version { return slot^ }
 	height := p.y+p.shelf
 	pixels, err := make([]u32, p.width*height)
 	if err != nil || len(pixels) != p.width*height { return nil }
 	defer delete(pixels)
 	for coverage,i in p.pixels[:len(pixels)] { pixels[i] = 0xffffff | u32(coverage)<<24 }
 	rect := sdl.Rect{0,0,i32(p.width),i32(height)}
-	if !sdl.UpdateTexture(m.texture, &rect, raw_data(pixels), rect.w*4) { return nil }
-	m.sdl_version = p.version
-	return m.texture
+	if !sdl.UpdateTexture(slot^, &rect, raw_data(pixels), rect.w*4) { return nil }
+	ver^ = p.version
+	return slot^
+}
+
+atlas_material :: proc(p: ^Atlas_Page, r: ^sdl.Renderer, white := false) -> ^sdl.Texture {
+	m := &p.material
+	if white { return atlas_material_slot(p, r, &m.white_texture, &m.white_version) }
+	return atlas_material_slot(p, r, &m.texture, &m.sdl_version)
 }
 
 atlas_draw_quads :: proc(b: ^Atlas_Batch) {
@@ -114,14 +121,19 @@ atlas_submit_quads :: proc(b: ^Atlas_Batch, page: ^Atlas_Page, run: []Atlas_Draw
 }
 
 atlas_sdl_quads :: proc(b: ^Atlas_Batch, page: ^Atlas_Page, run: []Atlas_Draw) {
-	tex := atlas_material(page, b.renderer)
-	if tex == nil { return }
 	QUADS :: 64
 	vertices: [4*QUADS]sdl.Vertex
 	indices: [6*QUADS]i32
-	for offset := 0; offset < len(run); offset += QUADS {
-		n := min(QUADS, len(run)-offset)
-		for cmd, i in run[offset:][:n] {
+	for offset := 0; offset < len(run); {
+		white := run[offset].tint == (sdl.Color{255, 255, 255, 255})
+		end := offset + 1
+		for end < len(run) && end - offset < QUADS && (run[end].tint == (sdl.Color{255, 255, 255, 255})) == white {
+			end += 1
+		}
+		tex := atlas_material(page, b.renderer, white)
+		if tex == nil { offset = end; continue }
+		n := end - offset
+		for cmd, i in run[offset:end] {
 			for corner in 0..<4 {
 				x := i32(corner == 1 || corner == 2)
 				y := i32(corner >= 2)
@@ -135,5 +147,6 @@ atlas_sdl_quads :: proc(b: ^Atlas_Batch, page: ^Atlas_Page, run: []Atlas_Draw) {
 			for k, j in ([6]i32{0,1,2,0,2,3}) { indices[6*i+j] = i32(4*i)+k }
 		}
 		_ = sdl.RenderGeometry(b.renderer, tex, &vertices[0], i32(4*n), &indices[0], i32(6*n))
+		offset = end
 	}
 }

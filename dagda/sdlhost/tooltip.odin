@@ -337,7 +337,7 @@ tooltip_draw :: proc(h: ^Host, scale_x, scale_y: f32) {
 			sdl.SetRenderDrawColor(r, TOOLTIP_BG.r, TOOLTIP_BG.g, TOOLTIP_BG.b, TOOLTIP_BG.a)
 			fill_rect_snapped(r, box)
 		}
-		ty := b.y + tm.pad_y
+		ty := optical_text_y(&h.font, b, tm.font_px, tm.face, scale_y)
 		tx := b.x + tm.pad_x
 		right := b.x + b.width - tm.pad_x
 		label_w := max(right - tx, 0)

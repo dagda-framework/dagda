@@ -1230,6 +1230,9 @@ test_unrelated_compiled_key_isolated_unless_recovery_opt_in :: proc(t: ^testing.
 	ks_rec, rerr, rdet := load_key_state(state_file, k4, "dev.x.App", context.allocator)
 	defer key_state_destroy(&ks_rec)
 	testing.expectf(t, rerr == .None, "load after recovery: %v %s", rerr, rdet)
+	testing.expect(t, !ks_rec.staging_floor.has_stamp)
+	recovered, read_recovery_err := os.read_entire_file(state_file, context.temp_allocator)
+	testing.expect(t, read_recovery_err == nil && strings.contains(string(recovered), `"format": 1,`))
 	testing.expect(t, ks_rec.active_key == k4 && !is_retired_key(ks_rec, k4))
 	testing.expect(t, is_retired_key(ks_rec, k1) && is_retired_key(ks_rec, k2) && is_retired_key(ks_rec, k3))
 
@@ -1575,6 +1578,65 @@ test_cancelled_stage_cannot_return_after_unrelated_rotation :: proc(t: ^testing.
 	k3, _ := parse_public_key(KEY3_PUBLIC)
 	ks, kerr, detail := load_key_state(path, k4, "dev.x.App", context.temp_allocator)
 	testing.expectf(t, kerr == .None && ks.active_key == k3 && is_retired_key(ks, k4), "reload K3: %v %s", kerr, detail)
+}
+
+@(test)
+test_legacy_expiry_does_not_delay_another_feed :: proc(t: ^testing.T) {
+	dir, derr := os.make_directory_temp("", "dagda-update-legacy-floor-*", context.allocator)
+	testing.expect(t, derr == nil)
+	defer {
+		os.remove_all(dir)
+		delete(dir)
+	}
+	srv: ER_Server
+	defer delete(srv.files)
+	now, _ := parse_rfc3339("2027-06-10T00:00:00Z")
+	clk := Fake_Clock{t = now}
+	prod := er_make_updater(dir, dir, KEY1_PUBLIC, "1.0.0", &srv, &clk)
+	dev := er_make_updater(dir, dir, KEY4_PUBLIC, "1.0.0", &srv, &clk)
+	defer destroy(&prod)
+	defer destroy(&dev)
+	sha := er_sha_hex([]u8{1})
+	stage := er_manifest("dev.x.App", "1.0.0", "2034-01-01T00:00:00Z", KEY2_PUBLIC, sha, 1)
+	cancel := er_manifest("dev.x.App", "1.0.0", "2035-01-01T00:00:00Z", "null", sha, 1)
+	directives := [?]string{stage, cancel}
+	for directive in directives {
+		er_serve(&srv, directive, KEY1_SECRET)
+		testing.expect(t, check(&prod))
+		testing.expect(t, er_wait(t, &prod).state == .Up_To_Date)
+	}
+
+	path := fmt.tprintf("%s/%s", dir, KEY_STATE_FILE)
+	k1, _ := parse_public_key(KEY1_PUBLIC)
+	cancelled, cerr, _ := load_key_state(path, k1, "dev.x.App", context.temp_allocator)
+	expiry, _ := parse_rfc3339("2035-01-01T00:00:00Z")
+	testing.expect(t, cerr == .None && !cancelled.has_next_key && !cancelled.staged_stamp.has_issued)
+	testing.expect(t, cancelled.staged_stamp.has_expires && cancelled.staged_stamp.expires == expiry)
+
+	er_serve(&srv, er_manifest("dev.x.App", "1.0.0", "2027-07-10T00:00:00Z", KEY3_PUBLIC, sha, 1, "2027-06-10T00:00:00Z"), KEY4_SECRET)
+	testing.expect(t, check(&dev))
+	testing.expect(t, er_wait(t, &dev).state == .Up_To_Date)
+	// Recovery would retire K4 and K3. Keep the inherited floor even
+	// though the staged K3 directive has a more recent issued timestamp.
+	k4, _ := parse_public_key(KEY4_PUBLIC)
+	stored, err, _ := load_key_state(path, k4, "dev.x.App", context.temp_allocator)
+	testing.expect(t, err == .None && stored.staging_floor.has_stamp && stored.has_next_key)
+	recovery, rec_err, _ := load_key_state(path, k1, "dev.x.App", context.temp_allocator, allow_key_recovery = true)
+	testing.expect(t, rec_err == .None && recovery.staging_floor == stored.staging_floor)
+
+	ordinary := er_manifest("dev.x.App", "1.0.0", "2027-07-10T00:00:00Z", "", sha, 1)
+	er_serve(&srv, ordinary, KEY3_SECRET)
+	testing.expect(t, check(&dev))
+	testing.expect(t, er_wait(t, &dev).state == .Up_To_Date, "the other feed's staged key must cut over")
+
+	// Cutover dropped the second feed's staged stamp. Only the floor now
+	// prevents a replay of the first feed's cancelled announcement.
+	er_serve(&srv, stage, KEY1_SECRET)
+	testing.expect(t, check(&prod))
+	testing.expect(t, er_wait(t, &prod).state == .Up_To_Date)
+	er_serve(&srv, ordinary, KEY2_SECRET)
+	testing.expect(t, check(&prod))
+	testing.expect(t, er_wait(t, &prod).error == .Bad_Signature)
 }
 
 @(test)

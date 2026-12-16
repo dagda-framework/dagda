@@ -23,6 +23,7 @@ and reads dropdowns back through dagda-client inspect, which reports
             open it, and the driver cannot choose its options.
   driver    invoke on an option chooses it with origin Driver and does not open
             or close the person's list.
+  optical   With Adwaita Sans, the capital and digits centre on the trigger faces.
 
 Every case runs at 1x and 2x window size.
 
@@ -44,7 +45,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[3]
 ODIN = os.environ.get("ODIN") or str(ROOT / "scripts" / "odin.sh")
 TIMEOUT = 5.0
-CASES = 8
+CASES = 9
 HIGHLIGHT = (58, 118, 212)
 SIZE_OPT, ZOOM_OPT = 100, 200
 decode_png_rgb = runpy.run_path(str(ROOT / "examples/shared-text/tests/e2e_shared_text.py"))["decode_png_rgb"]
@@ -149,6 +150,25 @@ class Window:
             except (OSError, subprocess.TimeoutExpired):
                 self.proc.kill()
                 self.proc.wait(timeout=3)
+
+
+def optical_case(binary, client, env, tmp, scale):
+    font = str(ROOT / "tests/fonts/adwaita/AdwaitaSans-Subset.ttf")
+    w = Window(binary, client, dict(env, DAGDA_FONT=font), tmp, scale)
+    try:
+        w.wait(lambda l: l == "READY")
+        # A capital on the ordinary button and digits beside the dropdown
+        # chevron share the geometric centre of their respective faces.
+        width, _, pixels = w.shot()
+        for role in ("tb.bold", "tb.size"):
+            box = w.by_role(role)["bounds"]
+            x, y, bw, bh = (int(box[k]) for k in ("x", "y", "width", "height"))
+            right = x + (bw // 2 if role == "tb.size" else bw - 2)
+            rows = [j for j in range(y + 2, y + bh - 2)
+                    if any(pixels[(j * width + i) * 3] > 150 for i in range(x + 2, right))]
+            assert rows and abs((rows[0] + rows[-1] + 1) / 2 - (y + bh / 2)) <= 0.5, (role, rows, box)
+    finally:
+        w.close()
 
 
 def run(binary, client, env, tmp, scale):
@@ -298,6 +318,8 @@ def main():
         for scale in (1, 2):
             try:
                 results[scale] = run(binary, client, env, tmp, scale)
+                optical_case(binary, client, env, tmp, scale)
+                results[scale].append("optical centre")
             except Exception as exc:  # report and keep the other scale
                 print(f"FAIL {env['SDL_VIDEODRIVER']} {scale}x: {exc!r}")
                 results[scale] = []

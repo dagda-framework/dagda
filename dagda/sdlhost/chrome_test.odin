@@ -2,6 +2,7 @@
 package sdlhost
 
 import "core:encoding/json"
+import "core:math"
 import "core:strings"
 import "core:sync"
 import "core:testing"
@@ -465,8 +466,15 @@ test_chrome_audit_matches_painted_trigger_text :: proc(t: ^testing.T) {
 		// The chevron slot is not room for text.
 		chevron := dropdown_chevron_zone(bounds)
 		testing.expectf(t, num(box["x"]) + num(box["width"]) == chevron.x, "%d box ends at %v, chevron at %v", c.id, num(box["x"]) + num(box["width"]), chevron.x)
-		lay := button_text_layout(&h, dagda.find(h.frame, c.id) or_else {}, bounds, frame_text_scale(h.frame, false))
-		testing.expect_value(t, num(text["y"]), lay.text.y)
+		middle := bounds.y + bounds.height * 0.5
+		if c.id == CT_PICK || c.id == CT_PLAIN_PICK {
+			middle -= 3 // leave room for the colour bar
+			el, _ := dagda.find(h.frame, c.id)
+			lay := button_text_layout(&h, el, bounds, frame_text_scale(h.frame, false), 1.5)
+			baseline := (lay.text.y + font_ascender_face(&h.font, lay.px, {})) * 1.5
+			testing.expect(t, abs(baseline - math.round(baseline)) < 0.001)
+		}
+		testing.expect(t, abs(num(text["y"]) + c.px * 0.5 - middle) <= 0.5)
 		// Painted ink starts at the measured x (glyph side bearing aside)
 		// and is no taller than the measured size.
 		ch := host_chrome(&h)

@@ -30,6 +30,7 @@ Every `dagda.Label_Style` field is a `Maybe`, and `nil` means omitted. An omitte
 | `valign` | `.Top`, `.Middle` | single line: `.Middle`; multiline: `.Top` |
 | `inset` | logical points between each side and the text, like `font_size` (`0` puts the text at the edge) | 16 points at the clamped canvas scale (at least 10 window points), with or without a box |
 
+- Single-line `.Middle` aligns the capital height with the box centre. Lowercase and descenders share that baseline. Multiline `.Middle` centres the whole block.
 - Explicit `.Center` centers the text exactly in the box, and `.Right` keeps the field padding from the box's right edge, even when the text overflows. A label with any explicit field is clipped to its interior, so overflow never paints outside its box.
 - Hard line breaks (LF, CR, CRLF), the multiline interior clip, the canvas clip and the output scale all apply as before.
 - A `font_size` that is not a positive finite number counts as omitted, and so does a negative or non-finite `inset`.
