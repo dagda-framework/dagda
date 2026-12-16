@@ -1498,7 +1498,10 @@ damage_hash_overlays :: proc(h: ^Host, output_clip: sdl.Rect, scale_x, scale_y: 
 				dh_u64(&hv, u64(item.info.id))
 				dh_string(&hv, item.text)
 				dh_bool(&hv, item.enabled)
-				if chk, ok := dagda.menu_check_of(h.frame, item.info.id); ok {
+				// Hash what the painter reads (h.app.menu_checks via
+				// menu_item_checked); h.frame carries no menu checks, so a
+				// check toggled while the menu stays open went unseen.
+				if chk, ok := menu_item_checked(h, item.info.id); ok {
 					dh_bool(&hv, true)
 					dh_bool(&hv, chk)
 				} else {
