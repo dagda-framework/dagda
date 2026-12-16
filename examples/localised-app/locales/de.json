@@ -1,0 +1,5 @@
+{
+  "reading.title": "Leseliste",
+  "reading.count": "{count, plural, one {# Buch} other {# Bücher}}",
+  "reading.add": "Buch hinzufügen"
+}

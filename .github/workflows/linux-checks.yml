@@ -1003,6 +1003,14 @@ jobs:
             SDL_VIDEODRIVER="$backend" python3 examples/notifications/tests/e2e_notifications.py
           done
 
+      - name: Check localisation formats, catalogue coverage and live switching (#411)
+        env:
+          SDL_VIDEODRIVER: dummy
+          DAGDA_DAMAGE_CHECK: "1"
+        run: |
+          ./scripts/odin.sh test dagda/i18n -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
+          python3 examples/localised-app/tests/e2e_localisation.py
+
       - name: Run the layout containers acceptance test, GPU parity, and cross-target check (#338)
         env:
           SDL_AUDIODRIVER: dummy

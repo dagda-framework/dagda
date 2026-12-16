@@ -17,6 +17,9 @@ import "dagda:dagda/driver"
 // app-scope "windows"), answered by h.
 @(private = "package")
 host_register_window_ops :: proc(srv: ^driver.Server, h: ^Host) -> driver.Host_Op_Error {
+	if err := driver.server_register_op(srv, {name = "locale-set", access = .Mutate, ctx = h, handle = locale_set_op}); err != .None {
+		return err
+	}
 	if err := file_dialog_register_ops(srv, h); err != .None {
 		return err
 	}

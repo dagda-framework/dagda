@@ -1,0 +1,5 @@
+{
+  "reading.title": "Reading list",
+  "reading.count": "{count, plural, one {# book} other {# books}}",
+  "reading.add": "Add a book"
+}

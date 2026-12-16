@@ -1014,6 +1014,8 @@ App :: struct {
 	// hover). Return true to request one frame rebuild. Leaving nil incurs zero
 	// per-frame work and no extra rebuilds (#400).
 	on_hover_change: Hover_Change_Handler,
+	// Host-thread locale-set callback. Accepting the tag requests a rebuild.
+	on_locale: proc(user_data: rawptr, tag: string) -> bool,
 }
 
 Run_Options :: struct {
