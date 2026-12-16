@@ -85,26 +85,45 @@ test_contour_blend_pixel_matches_sdl_software :: proc(t: ^testing.T) {
 	if !testing.expect(t, r != nil) { return }
 	defer sdl.DestroyRenderer(r)
 
-	vals := [?]u8{0, 22, 30, 58, 110, 128, 232, 255}
-	for d in vals {
-		for s in vals {
+	// Exercise all four channels (R, G, B, A) with distinct per-channel values
+	// and non-255 destination alpha across all 256 source alpha levels.
+	dst_samples := [?][4]u8{
+		{0, 0, 0, 0},
+		{1, 17, 254, 1},
+		{22, 34, 42, 64},
+		{30, 58, 110, 128},
+		{95, 160, 211, 200},
+		{127, 128, 129, 255},
+		{232, 236, 242, 255},
+		{255, 199, 73, 255},
+	}
+	src_samples := [?][3]u8{
+		{0, 0, 0},
+		{1, 63, 254},
+		{30, 58, 110},
+		{42, 128, 220},
+		{190, 65, 55},
+		{255, 255, 255},
+	}
+	for d in dst_samples {
+		for s in src_samples {
 			_ = sdl.SetRenderDrawBlendMode(r, sdl.BLENDMODE_NONE)
-			sdl.SetRenderDrawColor(r, d, d, d, 255)
+			sdl.SetRenderDrawColor(r, d[0], d[1], d[2], d[3])
 			row := sdl.FRect{0, 0, 256, 1}
 			sdl.RenderFillRect(r, &row)
 			_ = sdl.SetRenderDrawBlendMode(r, sdl.BLENDMODE_BLEND)
 			for a in 0 ..< 256 {
-				sdl.SetRenderDrawColor(r, s, s, s, u8(a))
+				sdl.SetRenderDrawColor(r, s[0], s[1], s[2], u8(a))
 				px := sdl.FRect{f32(a), 0, 1, 1}
 				sdl.RenderFillRect(r, &px)
 			}
 			sdl.RenderPresent(r)
 			bytes := ([^]u8)(surf.pixels)
 			for a in 0 ..< 256 {
-				dst := [4]u8{d, d, d, 255}
-				contour_blend_pixel(&dst, {s, s, s, u8(a)})
-				got := bytes[a * 4]
-				if !testing.expectf(t, dst[0] == got, "d=%d s=%d a=%d: contour_blend_pixel=%d sdl_sw=%d", d, s, a, dst[0], got) {
+				dst := d
+				contour_blend_pixel(&dst, {s[0], s[1], s[2], u8(a)})
+				got := [4]u8{bytes[a * 4 + 0], bytes[a * 4 + 1], bytes[a * 4 + 2], bytes[a * 4 + 3]}
+				if !testing.expectf(t, dst == got, "d=%v s=%v a=%d: contour_blend_pixel=%v sdl_sw=%v", d, s, a, dst, got) {
 					return
 				}
 			}
@@ -120,8 +139,8 @@ PARITY_H :: 240
 @(private = "file")
 Parity_Scene :: struct {
 	toggled:  bool,
-	elements: [10]dagda.Canvas_Element,
-	graphics: [10]Graphic,
+	elements: [12]dagda.Canvas_Element,
+	graphics: [12]Graphic,
 }
 
 @(private = "file")
@@ -136,16 +155,20 @@ parity_build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 		{info = {id = 3, role = "ellipse"}, kind = .Ellipse, bounds = {184, 12, 160, 100}},
 		// Stroked rounded rect straddling tile edge x=64, y=128
 		{info = {id = 4, role = "stroked.rounded"}, kind = .Rectangle, bounds = {20, 122, 80, 36}},
-		// Translucent rounded rect
-		{info = {id = 5, role = "alpha.rounded"}, kind = .Rectangle, bounds = {112, 122, 80, 36}},
+		// Translucent rounded rect overlapping rounded rect and background
+		{info = {id = 5, role = "alpha.rounded"}, kind = .Rectangle, bounds = {112, 100, 96, 58}},
 		// Fractional non-raster rectangle fills at n+0.25, n+0.5, n+0.75 (#329)
 		{info = {id = 6, role = "frac.25"}, kind = .Rectangle, bounds = {20.25, 174.25, 30, 24}},
 		{info = {id = 7, role = "frac.50"}, kind = .Rectangle, bounds = {60.5, 174.5, 30, 24}},
 		{info = {id = 8, role = "frac.75"}, kind = .Rectangle, bounds = {100.75, 174.75, 30, 24}},
 		// 1px fractional toolbar separator (#329: x=167.6, w=1)
 		{info = {id = 9, role = "frac.sep"}, kind = .Rectangle, bounds = {167.6, 174, 1, 30}},
+		// Translucent sharp scrim overlapping ellipse and translucent rounded rect
+		{info = {id = 10, role = "alpha.scrim"}, kind = .Rectangle, bounds = {180.25, 92.75, 70, 68}},
+		// Unstyled fractional button with snapped fill and border (#329)
+		{info = {id = 11, role = "frac.btn"}, kind = .Button, bounds = {196.6, 174.4, 58.5, 28}},
 		// Small toggleable badge for partial-repaint verification (#363)
-		{info = {id = 10, role = "badge"}, kind = .Rectangle, bounds = {270, 174, 48, 28}},
+		{info = {id = 12, role = "badge"}, kind = .Rectangle, bounds = {270, 174, 48, 28}},
 	}
 	badge_fill := s.toggled ? dagda.Color{40, 110, 220, 255} : dagda.Color{190, 65, 55, 255}
 	s.graphics = {
@@ -158,7 +181,9 @@ parity_build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 		{id = 7, fill = {30, 120, 70, 255}},
 		{id = 8, fill = {160, 60, 40, 255}},
 		{id = 9, fill = {52, 59, 72, 255}},
-		{id = 10, fill = badge_fill, corner_radius = 8},
+		{id = 10, fill = {0, 0, 0, 128}},
+		{id = 11},
+		{id = 12, fill = badge_fill, corner_radius = 8},
 	}
 	return {size = {PARITY_W, PARITY_H}, elements = s.elements[:]}
 }
@@ -240,7 +265,7 @@ test_renderer_parity_gpu :: proc(t: ^testing.T) {
 		return
 	}
 	if !sdl.Init({.VIDEO}) {
-		log.warnf("skipped: SDL_Init(VIDEO) failed: %s", sdl.GetError())
+		testing.expectf(t, false, "DAGDA_GPU_RENDERER=%s set, but SDL_Init(VIDEO) failed: %s", gpu, sdl.GetError())
 		return
 	}
 	defer sdl.Quit()
@@ -261,18 +286,19 @@ test_renderer_parity_gpu :: proc(t: ^testing.T) {
 			sdl.DestroyRenderer(sw)
 
 			window := sdl.CreateWindow("renderer-parity-gpu", w, h_px, {.HIDDEN})
-			if window == nil {
-				log.warnf("skipped: CreateWindow: %s", sdl.GetError())
+			if !testing.expectf(t, window != nil, "DAGDA_GPU_RENDERER=%s: CreateWindow failed: %s", gpu, sdl.GetError()) {
 				return
 			}
 			defer sdl.DestroyWindow(window)
 			cname := strings.clone_to_cstring(gpu, context.temp_allocator)
 			gr := sdl.CreateRenderer(window, cname)
-			if gr == nil {
-				log.warnf("skipped: CreateRenderer(%s): %s", gpu, sdl.GetError())
+			if !testing.expectf(t, gr != nil, "DAGDA_GPU_RENDERER=%s: CreateRenderer failed: %s", gpu, sdl.GetError()) {
 				return
 			}
-			defer sdl.DestroyRenderer(gr)
+			defer {
+				contour_gpu_release_renderer(gr)
+				sdl.DestroyRenderer(gr)
+			}
 			ow, oh: i32
 			testing.expect(t, sdl.GetCurrentRenderOutputSize(gr, &ow, &oh))
 			if !testing.expectf(t, ow == w && oh == h_px, "GPU output %dx%d, want %dx%d", ow, oh, w, h_px) { return }

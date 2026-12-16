@@ -1247,7 +1247,7 @@ spell_menu_draw :: proc(h: ^Host, scale_x, scale_y: f32) {
 	defer host_reset_clip(h)
 
 	sdl.SetRenderDrawColor(r, MENU_POPUP_BG.r, MENU_POPUP_BG.g, MENU_POPUP_BG.b, MENU_POPUP_BG.a)
-	sdl.RenderFillRect(r, &popup_px)
+	fill_rect_snapped(r, popup_px)
 	sep_drawn := false
 	lm := popup_list_metrics(h)
 	for row, i in h.spell.menu.rows {
@@ -1255,14 +1255,14 @@ spell_menu_draw :: proc(h: ^Host, scale_x, scale_y: f32) {
 		if (row.kind == .Ignore || row.kind == .Add) && !sep_drawn {
 			sep := scale_frect({popup.x + 8, rr.y - lm.sep_h * 0.5, popup.width - 16, 1}, scale_x, scale_y)
 			sdl.SetRenderDrawColor(r, MENU_POPUP_BORDER.r, MENU_POPUP_BORDER.g, MENU_POPUP_BORDER.b, MENU_POPUP_BORDER.a)
-			sdl.RenderFillRect(r, &sep)
+			fill_rect_snapped(r, sep)
 			sep_drawn = true
 		}
 		choosable := spell_row_choosable(row)
 		if choosable && h.popup.has_highlighted && h.popup.highlighted == i {
 			row_px := scale_frect({rr.x, rr.y, rr.width, rr.height}, scale_x, scale_y)
 			sdl.SetRenderDrawColor(r, MENU_ITEM_HIGHLIGHT_BG.r, MENU_ITEM_HIGHLIGHT_BG.g, MENU_ITEM_HIGHLIGHT_BG.b, MENU_ITEM_HIGHLIGHT_BG.a)
-			sdl.RenderFillRect(r, &row_px)
+			fill_rect_snapped(r, row_px)
 		}
 		tx := rr.x + lm.pad_x
 		ty := rr.y + (rr.height - lm.font_px) * 0.5
@@ -1270,5 +1270,5 @@ spell_menu_draw :: proc(h: ^Host, scale_x, scale_y: f32) {
 		menu_draw_fitted_label(&h.font, r, row.text, tx, ty, max(rr.x + rr.width - lm.pad_x - tx, 0), color, scale_x, scale_y, &clip, px = lm.font_px, face = lm.face)
 	}
 	sdl.SetRenderDrawColor(r, MENU_POPUP_BORDER.r, MENU_POPUP_BORDER.g, MENU_POPUP_BORDER.b, MENU_POPUP_BORDER.a)
-	sdl.RenderRect(r, &popup_px)
+	stroke_rect_snapped(r, popup_px)
 }

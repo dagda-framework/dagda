@@ -238,7 +238,7 @@ button_draw :: proc(
 				}
 			} else {
 				sdl.SetRenderDrawColor(r, border.r, border.g, border.b, border.a)
-				sdl.RenderRect(r, &rect_draw)
+				stroke_rect_snapped(r, rect_draw)
 			}
 		}
 	} else if styled {
@@ -267,7 +267,7 @@ button_draw :: proc(
 		sdl.SetRenderDrawColor(r, fill.r, fill.g, fill.b, fill.a)
 		fill_rect_snapped(r, rect_draw)
 		sdl.SetRenderDrawColor(r, border.r, border.g, border.b, border.a)
-		sdl.RenderRect(r, &rect_draw)
+		stroke_rect_snapped(r, rect_draw)
 	}
 
 	if !styled && is_toggle && (toggle_state == .On || toggle_state == .Mixed) {

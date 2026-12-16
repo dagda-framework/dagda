@@ -1791,6 +1791,8 @@ host_draw_region :: proc(
 	canvas_clip_px, zoom_clip_px: sdl.Rect,
 ) {
 	r := h.renderer
+	contour_scope := contour_deferred_begin(r)
+	defer contour_deferred_end(r, contour_scope)
 	if h.frame.has_canvas {
 		// Distinct dark letterbox background outside the fitted canvas.
 		lb := host_palette(h).letterbox.? or_else dagda.Color{14, 16, 22, 255}
@@ -1800,7 +1802,7 @@ host_draw_region :: proc(
 			_ = sdl.SetRenderDrawBlendMode(r, sdl.BLENDMODE_NONE)
 			sdl.SetRenderDrawColor(r, lb.r, lb.g, lb.b, lb.a)
 			bg_f := sdl.FRect{f32(region_clip.x), f32(region_clip.y), f32(region_clip.w), f32(region_clip.h)}
-			sdl.RenderFillRect(r, &bg_f)
+			fill_rect_snapped(r, bg_f)
 			_ = sdl.SetRenderDrawBlendMode(r, old_blend)
 		} else {
 			sdl.SetRenderDrawColor(r, lb.r, lb.g, lb.b, lb.a)
@@ -1822,11 +1824,11 @@ host_draw_region :: proc(
 				_ = sdl.GetRenderDrawBlendMode(r, &old_blend)
 				_ = sdl.SetRenderDrawBlendMode(r, sdl.BLENDMODE_NONE)
 				sdl.SetRenderDrawColor(r, sc.r, sc.g, sc.b, sc.a)
-				sdl.RenderFillRect(r, &sheet)
+				fill_rect_snapped(r, sheet)
 				_ = sdl.SetRenderDrawBlendMode(r, old_blend)
 			} else {
 				sdl.SetRenderDrawColor(r, sc.r, sc.g, sc.b, sc.a)
-				sdl.RenderFillRect(r, &sheet)
+				fill_rect_snapped(r, sheet)
 			}
 		}
 	} else {
@@ -1837,7 +1839,7 @@ host_draw_region :: proc(
 			_ = sdl.SetRenderDrawBlendMode(r, sdl.BLENDMODE_NONE)
 			sdl.SetRenderDrawColor(r, bg.r, bg.g, bg.b, bg.a)
 			bg_f := sdl.FRect{f32(region_clip.x), f32(region_clip.y), f32(region_clip.w), f32(region_clip.h)}
-			sdl.RenderFillRect(r, &bg_f)
+			fill_rect_snapped(r, bg_f)
 			_ = sdl.SetRenderDrawBlendMode(r, old_blend)
 		} else {
 			sdl.SetRenderDrawColor(r, bg.r, bg.g, bg.b, bg.a)
@@ -1898,7 +1900,7 @@ host_draw_region :: proc(
 			}
 			sdl.SetRenderDrawColor(r, col.r, col.g, col.b, col.a)
 			if el.kind == .Frame {
-				sdl.RenderRect(r, &rect_px)
+				stroke_rect_snapped(r, rect_px)
 			} else {
 				side := min(rect.w, rect.h)
 				square := scale_frect({rect.x + (rect.w-side)/2, rect.y + (rect.h-side)/2, side, side}, scale_x, scale_y)
@@ -1909,6 +1911,7 @@ host_draw_region :: proc(
 			}
 		case .Label:
 			if _, is_text_path := dagda.text_path_of(h.frame, el.info.id); is_text_path {
+				contour_deferred_flush_all(r)
 				_ = draw_text_path(h, el, scale_x, scale_y, el_opacity)
 				break
 			}
@@ -1916,10 +1919,30 @@ host_draw_region :: proc(
 			is_edit := text_edit_is_target(h.app.text_edit, h.app.editable_text_targets, el.info.id)
 			is_focused := is_edit && h.text_edit.focused && h.text_edit.active_id == el.info.id
 			_, has_rich := dagda.styled_text_of(h.frame, el.info.id)
-			if angle != 0 && !is_focused && draw_rotated_label(h, el, rect_px, angle, is_edit, scale_x, scale_y, el_opacity) {
-				// Painted rotated into offscreen target texture.
-			} else if el_opacity < 1 && (is_edit || has_rich) && draw_label_with_opacity(h, el, el_bounds, rect_px, is_edit, is_focused, scale_x, scale_y, el_opacity) {
-				// Painted into offscreen target texture with uniform opacity.
+			if angle != 0 && !is_focused {
+				contour_deferred_flush_all(r)
+				if draw_rotated_label(h, el, rect_px, angle, is_edit, scale_x, scale_y, el_opacity) {
+					// Painted rotated into offscreen target texture.
+				} else if is_edit {
+					text_edit_draw(h, el.info.id, el_bounds, el.text, is_focused, scale_x, scale_y)
+					if dd, is_dd := dagda.dropdown_of(h.frame, el.info.id); is_dd {
+						dropdown_draw_editable_chevron(h, el, dd, scale_x, scale_y)
+					}
+				} else {
+					label_draw(h, el_bounds, el.text, dagda.label_style_of(h.frame, el.info.id), scale_x, scale_y, el.info.id, true, el_opacity)
+				}
+			} else if el_opacity < 1 && (is_edit || has_rich) {
+				contour_deferred_flush_if_overlaps_frect(r, rect_px)
+				if draw_label_with_opacity(h, el, el_bounds, rect_px, is_edit, is_focused, scale_x, scale_y, el_opacity) {
+					// Painted into offscreen target texture with uniform opacity.
+				} else if is_edit {
+					text_edit_draw(h, el.info.id, el_bounds, el.text, is_focused, scale_x, scale_y)
+					if dd, is_dd := dagda.dropdown_of(h.frame, el.info.id); is_dd {
+						dropdown_draw_editable_chevron(h, el, dd, scale_x, scale_y)
+					}
+				} else {
+					label_draw(h, el_bounds, el.text, dagda.label_style_of(h.frame, el.info.id), scale_x, scale_y, el.info.id, true, el_opacity)
+				}
 			} else if is_edit {
 				text_edit_draw(h, el.info.id, el_bounds, el.text, is_focused, scale_x, scale_y)
 				if dd, is_dd := dagda.dropdown_of(h.frame, el.info.id); is_dd {
@@ -1944,8 +1967,8 @@ host_draw_region :: proc(
 			sdl.SetRenderDrawColor(r, ring_col.r, ring_col.g, ring_col.b, ring_col.a)
 			ring1 := scale_frect(sdl.FRect{x = rect.x - 3, y = rect.y - 3, w = rect.w + 6, h = rect.h + 6}, scale_x, scale_y)
 			ring2 := scale_frect(sdl.FRect{x = rect.x - 2, y = rect.y - 2, w = rect.w + 4, h = rect.h + 4}, scale_x, scale_y)
-			sdl.RenderRect(r, &ring1)
-			sdl.RenderRect(r, &ring2)
+			stroke_rect_snapped(r, ring1)
+			stroke_rect_snapped(r, ring2)
 			if el_opacity < 1 {
 				sdl.SetRenderDrawBlendMode(r, old_ring_blend)
 			}
@@ -1957,6 +1980,7 @@ host_draw_region :: proc(
 	} else if !h.frame.has_canvas && (len(h.frame.scroll_containers) > 0 || h.popover.has_tail) {
 		host_reset_clip(h)
 	}
+	contour_deferred_flush_all(r)
 	scroll_draw_bars(h, scale_x, scale_y)
 	when FRAME_PROBE { if probe.active != .None { probe.element_ns += sdl.GetTicksNS()-probe.element_start } }
 
@@ -4583,6 +4607,7 @@ host_destroy_window_resources :: proc(h: ^Host) {
 	text_path_cache_destroy(&h.text_path_cache)
 	damage_destroy(&h.damage)
 	if h.renderer != nil {
+		contour_gpu_release_renderer(h.renderer)
 		sdl.DestroyRenderer(h.renderer)
 		h.renderer = nil
 	}

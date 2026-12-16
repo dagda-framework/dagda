@@ -187,22 +187,34 @@ nothing), `Malformed_Request` (an `id` that is not an unsigned integer),
 ### Pixels depend on the renderer
 
 A capture is what this renderer painted. The software renderer paints the
-same bytes for the same frame; a GPU renderer may antialias glyphs differently, so
-compare captures taken with the same `SDL_RENDER_DRIVER`. With
-`SDL_RENDER_DRIVER=software`, a driver capture of a running window is
-byte-identical to a headless `--snap` of the same state.
+same bytes for the same frame; with `SDL_RENDER_DRIVER=software`, a driver
+capture of a running window is byte-identical to a headless `--snap` of the
+same state.
+
+Plain rectangle fills and snapped 1-pixel borders snap to whole device pixels
+under the pixel-centre rule `[ceil(x - 0.5), ceil(x + w - 0.5))` (#329),
+matching `canvas_clip_rect`, axis-aligned lines, gradient fills, surface
+rasters and GPU top-left rasterization. Rectangles already on whole device
+pixels are unchanged, and adjacent fractional rectangles meet without gaps or
+overlaps; a sub-pixel sliver that contains no pixel centre (for example
+`[10.6, 10.8)`) paints nothing.
 
 Filled and stroked ellipses and rounded rectangles have anti-aliased edges
-(#300). A pixel the outline crosses blends the shape's colour with what lies
-under it in proportion to how much of the pixel the shape covers; a pixel the
-shape covers completely keeps exactly the shape's colour, and a pixel wholly
-outside the element's bounds is untouched. A pixel test that expects an exact
-colour should sample inside the shape, not on its outline. The blend of an
-edge pixel is done by the renderer, so a GPU renderer can differ from the
-software renderer there by one level per channel. Plain rectangles without a
-stroke, rotated shapes, gradients and paths are not anti-aliased.
+(#300, #319). A pixel the outline crosses blends the shape's colour with what
+lies under it in proportion to how much of the pixel the shape covers; a pixel
+the shape covers completely keeps exactly the shape's colour, and a pixel
+wholly outside the element's bounds is untouched. A pixel test that expects an
+exact colour should sample inside the shape, not on its outline. On Apple
+Silicon Metal (tile-memory programmable blending) and OpenGL (batched GPU
+backdrop shader), anti-aliased contour edges and translucent plain fills
+composite with SDL3 software's exact truncating integer blend formula
+(`(src * a) / 255 + (dst * (255 - a)) / 255`), matching the software renderer
+bit-for-bit at 1x and 2x without per-shape CPU readbacks. Plain rectangles
+without a stroke, rotated shapes, gradients and paths are not anti-aliased.
 [`examples/smooth-curves`](../examples/smooth-curves/) checks every edge pixel
-of a switch track and knob at output scale 1 and 2.
+of a switch track and knob at output scale 1 and 2, and
+[`examples/renderer-parity`](../examples/renderer-parity/) verifies 0 differing
+pixels across software, Metal and OpenGL.
 
 ## For hosts: one registry of host operations
 

@@ -467,12 +467,12 @@ inspector_draw :: proc(h: ^Host, scale_x, scale_y: f32) {
 			box := scale_frect({rect.x, rect.y, rect.width, rect.height}, sx, sy)
 			if f, ok := fill.?; ok {
 				sdl.SetRenderDrawColor(r, f.r, f.g, f.b, f.a)
-				sdl.RenderFillRect(r, &box)
+				fill_rect_snapped(r, box)
 			}
 			sdl.SetRenderDrawColor(r, col.r, col.g, col.b, col.a)
-			sdl.RenderRect(r, &box)
+			stroke_rect_snapped(r, box)
 			inner := sdl.FRect{box.x + 1, box.y + 1, max(box.w - 2, 0), max(box.h - 2, 0)}
-			sdl.RenderRect(r, &inner)
+			stroke_rect_snapped(r, inner)
 		}
 		if ins.has_hover {
 			if el, ok := dagda.find(frame, ins.hover_id); ok {
@@ -535,9 +535,9 @@ inspector_draw :: proc(h: ^Host, scale_x, scale_y: f32) {
 		box := scale_frect({pos.x, pos.y, w, ph}, scale_x, scale_y)
 		clip := sdl.Rect{x = i32(math.floor(box.x)), y = i32(math.floor(box.y)), w = i32(math.ceil(box.w)), h = i32(math.ceil(box.h))}
 		sdl.SetRenderDrawColor(r, INSPECTOR_PANEL_BG.r, INSPECTOR_PANEL_BG.g, INSPECTOR_PANEL_BG.b, INSPECTOR_PANEL_BG.a)
-		sdl.RenderFillRect(r, &box)
+		fill_rect_snapped(r, box)
 		sdl.SetRenderDrawColor(r, INSPECTOR_PANEL_BORDER.r, INSPECTOR_PANEL_BORDER.g, INSPECTOR_PANEL_BORDER.b, INSPECTOR_PANEL_BORDER.a)
-		sdl.RenderRect(r, &box)
+		stroke_rect_snapped(r, box)
 		host_set_clip(h, clip)
 		y := pos.y + INSPECTOR_PAD
 		for l in lines {

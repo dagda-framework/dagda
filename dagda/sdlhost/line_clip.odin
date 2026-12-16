@@ -86,7 +86,7 @@ axis_fill :: proc(r: ^sdl.Renderer, level: bool, p0, p1, c0, c1: f32) {
 	k0, k1 := axis_span(c0, c1)
 	if a1 <= a0 || k1 <= k0 { return }
 	rect := level ? sdl.FRect{f32(a0), f32(k0), f32(a1 - a0), f32(k1 - k0)} : sdl.FRect{f32(k0), f32(a0), f32(k1 - k0), f32(a1 - a0)}
-	sdl.RenderFillRect(r, &rect)
+	fill_rect_snapped(r, rect)
 }
 
 // draw_axis_line draws a level or upright line from a to z (device pixels).

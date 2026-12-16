@@ -604,6 +604,7 @@ surface_draw_split :: proc(c: ^Surface_Cache, r: ^sdl.Renderer, tex: ^sdl.Textur
 		max_px = max(max_px, int(rc.w) * int(rc.h))
 	}
 	read := sdl.Rect{area.x + ux0, area.y + uy0, ux1 - ux0, uy1 - uy0}
+	contour_deferred_flush_if_overlaps(r, read)
 	back := sdl.RenderReadPixels(r, &read)
 	if back == nil {
 		return true

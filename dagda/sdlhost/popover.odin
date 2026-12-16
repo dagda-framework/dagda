@@ -751,20 +751,20 @@ popover_draw_prelude :: proc(h: ^Host, index: int, scale_x, scale_y: f32) -> boo
 	ch := host_chrome(h)
 	if !chrome_surface_fill(h, .Popup, .Popover, 0, e.bounds, scale_x, scale_y, clip) {
 		sdl.SetRenderDrawColor(r, ch.popup.r, ch.popup.g, ch.popup.b, ch.popup.a)
-		sdl.RenderFillRect(r, &panel_px)
+		fill_rect_snapped(r, panel_px)
 	}
 	if e.has_highlighted {
 		if el, found := dagda.find(h.frame, e.highlighted); found && popover_has_area(el.bounds) {
 			if !chrome_surface_fill(h, .Highlight, .Popover_Row, 0, el.bounds, scale_x, scale_y, clip) {
 				row_px := scale_frect({el.bounds.x, el.bounds.y, el.bounds.width, el.bounds.height}, scale_x, scale_y)
 				sdl.SetRenderDrawColor(r, ch.highlight.r, ch.highlight.g, ch.highlight.b, ch.highlight.a)
-				sdl.RenderFillRect(r, &row_px)
+				fill_rect_snapped(r, row_px)
 			}
 		}
 	}
 	if chrome_border_drawn(ch.popup_border) {
 		sdl.SetRenderDrawColor(r, ch.popup_border.r, ch.popup_border.g, ch.popup_border.b, ch.popup_border.a)
-		sdl.RenderRect(r, &panel_px)
+		stroke_rect_snapped(r, panel_px)
 	}
 	return false
 }

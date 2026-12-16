@@ -169,7 +169,7 @@ editing_draw_selection :: proc(
 	for sp in spans {
 		if sp.x1 > sp.x0 {
 			rect := scale_frect(sdl.FRect{x = x + sp.x0, y = y - 3, w = sp.x1 - sp.x0, h = h}, scale_x, scale_y)
-			sdl.RenderFillRect(r, &rect)
+			fill_rect_snapped(r, rect)
 		}
 	}
 }
@@ -193,12 +193,12 @@ editing_draw_preedit_line :: proc(
 	for sp in spans {
 		bg := scale_frect(sdl.FRect{x = x + sp.x0 - 2, y = y - 3, w = max(sp.x1 - sp.x0 + 4, 6), h = h}, scale_x, scale_y)
 		set_edit_color(r, palette.preedit_background)
-		sdl.RenderFillRect(r, &bg)
+		fill_rect_snapped(r, bg)
 	}
 	for sp in spans {
 		ul := scale_frect(sdl.FRect{x = x + sp.x0, y = y + px + 2, w = max(sp.x1 - sp.x0, 6), h = 2}, scale_x, scale_y)
 		set_edit_color(r, palette.preedit_underline)
-		sdl.RenderFillRect(r, &ul)
+		fill_rect_snapped(r, ul)
 	}
 	if len(display) > 0 {
 		ranges := [1]Color_Range{{pre_start, pre_start + pre_len, palette.preedit_text}}
@@ -267,7 +267,7 @@ set_edit_color :: proc(r: ^sdl.Renderer, color: sdl.Color) {
 fill_rect_with_alpha :: proc(r: ^sdl.Renderer, rect: ^sdl.FRect, color: sdl.Color) {
 	set_edit_color(r, color)
 	if color.a == 255 {
-		sdl.RenderFillRect(r, rect)
+		fill_rect_snapped(r, rect^)
 		return
 	}
 	if color.a == 0 {
@@ -278,7 +278,7 @@ fill_rect_with_alpha :: proc(r: ^sdl.Renderer, rect: ^sdl.FRect, color: sdl.Colo
 		previous = {}
 	}
 	_ = sdl.SetRenderDrawBlendMode(r, sdl.BLENDMODE_BLEND)
-	sdl.RenderFillRect(r, rect)
+	fill_rect_snapped(r, rect^)
 	_ = sdl.SetRenderDrawBlendMode(r, previous)
 }
 
@@ -292,7 +292,7 @@ stroke_rect_with_alpha :: proc(r: ^sdl.Renderer, rect: ^sdl.FRect, color: sdl.Co
 	}
 	set_edit_color(r, color)
 	if color.a == 255 {
-		sdl.RenderRect(r, rect)
+		stroke_rect_snapped(r, rect^)
 		return
 	}
 	previous: sdl.BlendMode
@@ -300,7 +300,7 @@ stroke_rect_with_alpha :: proc(r: ^sdl.Renderer, rect: ^sdl.FRect, color: sdl.Co
 		previous = {}
 	}
 	_ = sdl.SetRenderDrawBlendMode(r, sdl.BLENDMODE_BLEND)
-	sdl.RenderRect(r, rect)
+	stroke_rect_snapped(r, rect^)
 	_ = sdl.SetRenderDrawBlendMode(r, previous)
 }
 

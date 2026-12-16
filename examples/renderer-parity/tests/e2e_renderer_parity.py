@@ -11,8 +11,9 @@ Checks:
   3. Live partial-repaint verification with DAGDA_DAMAGE_CHECK=1 via driver invoke,
      on software and on GPU (when live GPU capture is supported).
   4. examples/controls-gallery default entry (960x640): GPU --final-frame matches
-     software --snap everywhere except label glyphs, including the toolbar
-     separator at x=168, y=7..36 and all rounded controls, at 1x and 2x.
+     software --snap across the entire frame (0 differing pixels), including the
+     toolbar separator at x=168, y=7..36, all labels, and all rounded controls,
+     at 1x and 2x.
 """
 
 import json
@@ -149,7 +150,7 @@ def check_partial_repaint(app: Path, client: Path, out: Path, base_env: dict, vi
 
 
 def check_controls_gallery(gallery: Path, out: Path, base_env: dict, video: str, gpu: str):
-    """Default controls-gallery entry: GPU matches software everywhere except label glyphs."""
+    """Default controls-gallery entry: GPU matches software across the entire frame."""
     mac = sys.platform == "darwin"
     runs = [("1x", 0, 1)]
     if mac or video == "wayland":
@@ -168,30 +169,9 @@ def check_controls_gallery(gallery: Path, out: Path, base_env: dict, video: str,
                        env=sw_env, check=True, timeout=60, stdout=subprocess.DEVNULL)
         subprocess.run([str(gallery), "--size", "960x640", "--final-frame", str(gpu_dir)],
                        env=gpu_env, check=True, timeout=60, stdout=subprocess.DEVNULL)
-        tree = json.loads(sw_tree_path.read_bytes())
-        w1, h1, b1 = decode_png_rgb(sw_png)
-        w2, h2, b2 = decode_png_rgb(gpu_dir / "frame.png")
-        assert (w1, h1) == (w2, h2), ((w1, h1), (w2, h2))
-
-        # Collect label boxes (kind == "label") as the only allowed glyph exclusion.
-        sx = tree["scale"]["x"]
-        sy = tree["scale"]["y"]
-        label_boxes = []
-        for el in tree["elements"]:
-            if el["kind"] == "label":
-                b = el["bounds"]
-                label_boxes.append((
-                    int(b["x"] * sx) - 2,
-                    int(b["y"] * sy) - 2,
-                    int((b["x"] + b["width"]) * sx) + 2,
-                    int((b["y"] + b["height"]) * sy) + 2,
-                ))
-
-        def in_label(x: int, y: int) -> bool:
-            for x0, y0, x1, y1 in label_boxes:
-                if x0 <= x <= x1 and y0 <= y <= y1:
-                    return True
-            return False
+        sw_img = decode_png_rgb(sw_png)
+        gpu_img = decode_png_rgb(gpu_dir / "frame.png")
+        w1, h1, b1 = sw_img
 
         # Toolbar separator column x=168 (1x) must be painted and match exactly.
         if scale == 1:
@@ -199,21 +179,7 @@ def check_controls_gallery(gallery: Path, out: Path, base_env: dict, video: str,
             sep_col = pixel(b1, w1, 168, 15)
             assert sep_col != bg_col, f"toolbar separator missing on software at (168,15): {sep_col}"
 
-        diffs = 0
-        first = None
-        for y in range(h1):
-            row_s = y * w1 * 3
-            row_e = row_s + w1 * 3
-            if b1[row_s:row_e] == b2[row_s:row_e]:
-                continue
-            for x in range(w1):
-                i = row_s + x * 3
-                if b1[i : i + 3] != b2[i : i + 3] and not in_label(x, y):
-                    if first is None:
-                        first = (x, y, tuple(b1[i : i + 3]), tuple(b2[i : i + 3]))
-                    diffs += 1
-        assert diffs == 0, f"controls-gallery {gpu} {tag}: {diffs} non-label pixels differ, first at {first}"
-        print(f"PASS controls-gallery default {gpu} {tag}: 0 differing non-label pixels ({w1}x{h1})")
+        compare_exact(f"controls-gallery default {gpu} {tag}", sw_img, gpu_img)
 
 
 def main():

@@ -751,7 +751,7 @@ button_paint_surface :: proc(
 	} else {
 		face := rect_draw
 		sdl.SetRenderDrawColor(r, border.r, border.g, border.b, border.a)
-		sdl.RenderRect(r, &face)
+		stroke_rect_snapped(r, face)
 	}
 	return true
 }

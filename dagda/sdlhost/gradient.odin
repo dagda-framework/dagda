@@ -371,6 +371,7 @@ gradient_blend_exact :: proc(r: ^sdl.Renderer, draw_clip: sdl.Rect, src_rgba: []
 		return false
 	}
 	area := draw_clip
+	contour_deferred_flush_if_overlaps(r, area)
 	surf := sdl.RenderReadPixels(r, &area)
 	if surf == nil {
 		return false

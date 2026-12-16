@@ -1093,16 +1093,16 @@ keytips_draw :: proc(h: ^Host, scale_x, scale_y: f32) {
 		if chrome_surface_fill(h, .Popup, .Keytip, kt_index, badge, scale_x, scale_y, win_clip) {
 			if chrome_border_drawn(ch.popup_border) {
 				sdl.SetRenderDrawColor(r, ch.popup_border.r, ch.popup_border.g, ch.popup_border.b, ch.popup_border.a)
-				sdl.RenderRect(r, &rect_px)
+				stroke_rect_snapped(r, rect_px)
 			}
 			chrome_note_text(h, .Popup, "keytip", el.info.id, rem_text, badge, {tx, ty, tw, badge_font_px}, badge_font_px, ch.text)
 			_ = font_draw_text(&h.font, r, rem_text, tx, ty, badge_font_px, ch.text, scale_x, scale_y)
 			continue
 		}
 		sdl.SetRenderDrawColor(r, ch.highlight.r, ch.highlight.g, ch.highlight.b, 245)
-		sdl.RenderFillRect(r, &rect_px)
+		fill_rect_snapped(r, rect_px)
 		sdl.SetRenderDrawColor(r, ch.highlight_text.r, ch.highlight_text.g, ch.highlight_text.b, 220)
-		sdl.RenderRect(r, &rect_px)
+		stroke_rect_snapped(r, rect_px)
 
 		_ = font_draw_text(&h.font, r, rem_text, tx, ty, badge_font_px, ch.highlight_text, scale_x, scale_y)
 	}

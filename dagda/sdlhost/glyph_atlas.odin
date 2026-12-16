@@ -219,6 +219,7 @@ atlas_batch_glyph :: proc(b: ^Atlas_Batch, g: ^Cached_Glyph, x, baseline, sx, sy
 // when combining marks, emoji or differently tinted selection spans overlap.
 atlas_batch_draw :: proc(b: ^Atlas_Batch) {
 	if b.area.w <= 0 { return }
+	contour_deferred_flush_if_overlaps(b.renderer, b.area)
 	if !b.has_color {
 		atlas_draw_quads(b)
 		return

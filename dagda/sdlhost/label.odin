@@ -178,7 +178,7 @@ label_draw :: proc(h: ^Host, bounds: dagda.Rect, text: string, raw_style: dagda.
 		}
 		box_border := transition_scale_sdl_alpha(to_sdl_color(pal.label_border.? or_else dagda.Color{56, 65, 84, 255}), opacity)
 		sdl.SetRenderDrawColor(r, box_border.r, box_border.g, box_border.b, box_border.a)
-		sdl.RenderRect(r, &rect_px)
+		stroke_rect_snapped(r, rect_px)
 		if opacity < 1 {
 			sdl.SetRenderDrawBlendMode(r, old_blend)
 		}

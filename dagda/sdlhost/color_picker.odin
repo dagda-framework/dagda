@@ -946,7 +946,7 @@ COLOR_FIELD_BG :: sdl.Color{20, 24, 33, 255}
 fill :: proc(r: ^sdl.Renderer, rect: dagda.Rect, c: sdl.Color, sx, sy: f32) {
 	px := scale_frect({rect.x, rect.y, rect.width, rect.height}, sx, sy)
 	sdl.SetRenderDrawColor(r, c.r, c.g, c.b, c.a)
-	sdl.RenderFillRect(r, &px)
+	fill_rect_snapped(r, px)
 }
 
 // border_outline is outline for a chrome border colour (popup_border,
@@ -962,7 +962,7 @@ border_outline :: proc(r: ^sdl.Renderer, rect: dagda.Rect, c: sdl.Color, sx, sy:
 outline :: proc(r: ^sdl.Renderer, rect: dagda.Rect, c: sdl.Color, sx, sy: f32) {
 	px := scale_frect({rect.x, rect.y, rect.width, rect.height}, sx, sy)
 	sdl.SetRenderDrawColor(r, c.r, c.g, c.b, c.a)
-	sdl.RenderRect(r, &px)
+	stroke_rect_snapped(r, px)
 }
 
 // color_fill_checked paints c over a light/dark checkerboard so alpha shows.

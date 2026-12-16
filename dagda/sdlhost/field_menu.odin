@@ -219,7 +219,7 @@ menu_draw_top_separators :: proc(h: ^Host, popup: dagda.Rect, scale_x, scale_y: 
 			row := menu_level_item_rect(h, 0, popup, at)
 			sep := scale_frect({popup.x + 8, row.y - sep_h * 0.5, popup.width - 16, 1}, scale_x, scale_y)
 			sdl.SetRenderDrawColor(h.renderer, ch.popup_border.r, ch.popup_border.g, ch.popup_border.b, ch.popup_border.a)
-			sdl.RenderFillRect(h.renderer, &sep)
+			fill_rect_snapped(h.renderer, sep)
 		}
 		return
 	}
@@ -236,7 +236,7 @@ menu_draw_top_separators :: proc(h: ^Host, popup: dagda.Rect, scale_x, scale_y: 
 		row := menu_level_item_rect(h, 0, popup, at)
 		sep := scale_frect({popup.x + 8, row.y - sep_h * 0.5, popup.width - 16, 1}, scale_x, scale_y)
 		sdl.SetRenderDrawColor(h.renderer, ch.popup_border.r, ch.popup_border.g, ch.popup_border.b, ch.popup_border.a)
-		sdl.RenderFillRect(h.renderer, &sep)
+		fill_rect_snapped(h.renderer, sep)
 	}
 }
 

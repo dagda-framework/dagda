@@ -718,9 +718,9 @@ dropdown_draw_editable_chevron :: proc(h: ^Host, el: dagda.Resolved_Element, e: 
 	fill := e.disabled ? ch.inert_control : ch.control_hover
 	px := scale_frect({zone.x, zone.y, zone.width, zone.height}, scale_x, scale_y)
 	sdl.SetRenderDrawColor(r, fill.r, fill.g, fill.b, fill.a)
-	sdl.RenderFillRect(r, &px)
+	fill_rect_snapped(r, px)
 	sdl.SetRenderDrawColor(r, ch.control_border.r, ch.control_border.g, ch.control_border.b, ch.control_border.a)
-	sdl.RenderRect(r, &px)
+	stroke_rect_snapped(r, px)
 	dropdown_draw_chevron(h, zone, e.expanded, e.disabled ? ch.inert_text : ch.chevron, scale_x, scale_y)
 }
 
@@ -757,7 +757,7 @@ dropdown_draw_popup :: proc(h: ^Host, scale_x, scale_y: f32) {
 	popup_surface := chrome_surface_fill(h, .Popup, .Dropdown, 0, popup, scale_x, scale_y, clip) // #313
 	if !popup_surface {
 		sdl.SetRenderDrawColor(r, ch.popup.r, ch.popup.g, ch.popup.b, ch.popup.a)
-		sdl.RenderFillRect(r, &popup_px)
+		fill_rect_snapped(r, popup_px)
 	}
 	sel, has_sel := e.selected.?
 	for o, i in e.options {
@@ -773,13 +773,13 @@ dropdown_draw_popup :: proc(h: ^Host, scale_x, scale_y: f32) {
 			if !row_surface {
 				row_px := scale_frect({row.x, row.y, row.width, row.height}, scale_x, scale_y)
 				sdl.SetRenderDrawColor(r, ch.highlight.r, ch.highlight.g, ch.highlight.b, ch.highlight.a)
-				sdl.RenderFillRect(r, &row_px)
+				fill_rect_snapped(r, row_px)
 			}
 		}
 		if has_sel && sel == o.info.id {
 			mark := scale_frect({row.x + 4, row.y + 7, 3, row.height - 14}, scale_x, scale_y)
 			sdl.SetRenderDrawColor(r, ch.selected_mark.r, ch.selected_mark.g, ch.selected_mark.b, ch.selected_mark.a)
-			sdl.RenderFillRect(r, &mark)
+			fill_rect_snapped(r, mark)
 		}
 		lm := popup_list_metrics(h)
 		tx := row.x + lm.pad_x
@@ -794,6 +794,6 @@ dropdown_draw_popup :: proc(h: ^Host, scale_x, scale_y: f32) {
 	}
 	if chrome_border_drawn(ch.popup_border) {
 		sdl.SetRenderDrawColor(r, ch.popup_border.r, ch.popup_border.g, ch.popup_border.b, ch.popup_border.a)
-		sdl.RenderRect(r, &popup_px)
+		stroke_rect_snapped(r, popup_px)
 	}
 }

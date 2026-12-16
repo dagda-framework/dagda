@@ -335,7 +335,7 @@ tooltip_draw :: proc(h: ^Host, scale_x, scale_y: f32) {
 			text_col, shortcut_col, border_col = ch.text, ch.shortcut, ch.popup_border
 		} else {
 			sdl.SetRenderDrawColor(r, TOOLTIP_BG.r, TOOLTIP_BG.g, TOOLTIP_BG.b, TOOLTIP_BG.a)
-			sdl.RenderFillRect(r, &box)
+			fill_rect_snapped(r, box)
 		}
 		ty := b.y + tm.pad_y
 		tx := b.x + tm.pad_x
@@ -355,7 +355,7 @@ tooltip_draw :: proc(h: ^Host, scale_x, scale_y: f32) {
 		}
 		if chrome_border_drawn(border_col) {
 			sdl.SetRenderDrawColor(r, border_col.r, border_col.g, border_col.b, border_col.a)
-			sdl.RenderRect(r, &box)
+			stroke_rect_snapped(r, box)
 		}
 		host_reset_clip(h)
 	}
