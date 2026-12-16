@@ -1902,7 +1902,7 @@ host_draw_region :: proc(
 			} else {
 				side := min(rect.w, rect.h)
 				square := scale_frect({rect.x + (rect.w-side)/2, rect.y + (rect.h-side)/2, side, side}, scale_x, scale_y)
-				sdl.RenderFillRect(r, &square)
+				fill_rect_snapped(r, square)
 			}
 			if el_opacity < 1 {
 				sdl.SetRenderDrawBlendMode(r, old_blend)

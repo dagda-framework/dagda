@@ -359,9 +359,15 @@ span_run_paint :: proc(r: ^sdl.Renderer, run: Span_Run) {
 
 // paint_pixels paints columns [x0, x1) of row y, extending the run that
 // ended on the row above with the same columns and colour if there is one.
+// On GPU renderers, partially transparent edge pixels are batched for exact
+// CPU compositing (#319) so they match SDL software bit-for-bit.
 @(private = "file")
-paint_pixels :: proc(r: ^sdl.Renderer, runs: ^Span_Runs, y: f32, x0, x1: int, color: dagda.Color) {
+paint_pixels :: proc(r: ^sdl.Renderer, runs: ^Span_Runs, edges: ^Contour_Edge_Batch, y: f32, x0, x1: int, color: dagda.Color) {
 	if x1 <= x0 || color.a == 0 { return }
+	if edges.enabled && color.a < 255 {
+		contour_edge_batch_push(edges, i32(y), i32(x0), i32(x1), color)
+		return
+	}
 	for &run in runs.runs[:runs.n] {
 		if run.x0 == x0 && run.x1 == x1 && run.y1 == y && run.color == color {
 			run.y1 = y + 1
@@ -412,7 +418,11 @@ paint_contour_rows :: proc(r: ^sdl.Renderer, b: sdl.FRect, rx, ry, dx, dy: f32, 
 	if dx <= 0 && dy <= 0 { ib, irx, iry = b, rx, ry }
 	clip_x0, clip_x1 := int(rows.x), int(rows.x + rows.w)
 	runs: Span_Runs
-	defer span_runs_flush(r, &runs)
+	edge_batch := contour_edge_batch_init(r)
+	defer {
+		span_runs_flush(r, &runs)
+		contour_edge_batch_flush(r, &edge_batch)
+	}
 	for iy in rows.y ..< rows.y + rows.h {
 		defer span_runs_end_row(r, &runs)
 		y := f32(iy)
@@ -508,20 +518,20 @@ paint_contour_rows :: proc(r: ^sdl.Renderer, b: sdl.FRect, rx, ry, dx, dy: f32, 
 						color, ok = contour_edge_color(co, ci, fill, stroke)
 					}
 					if !run_ok || !ok || color != run_color {
-						if run_ok { paint_pixels(r, &runs, y, run_x, x, run_color) }
+						if run_ok { paint_pixels(r, &runs, &edge_batch, y, run_x, x, run_color) }
 						run_x, run_color, run_ok = x, color, ok
 					}
 					x += 1
 				}
-				if run_ok { paint_pixels(r, &runs, y, run_x, x, run_color) }
+				if run_ok { paint_pixels(r, &runs, &edge_batch, y, run_x, x, run_color) }
 				continue
 			}
 			co, ci := contour_row_coverage(&row, f32(x))
 			// A run of interior columns, solid in one colour.
 			if ci >= 1 {
-				paint_pixels(r, &runs, y, x, next_edge, fill)
+				paint_pixels(r, &runs, &edge_batch, y, x, next_edge, fill)
 			} else if co >= 1 {
-				paint_pixels(r, &runs, y, x, next_edge, stroke)
+				paint_pixels(r, &runs, &edge_batch, y, x, next_edge, stroke)
 			}
 			x = next_edge
 		}
@@ -536,8 +546,7 @@ draw_contour :: proc(r: ^sdl.Renderer, bounds: sdl.FRect, g: Graphic, ellipse: b
 	rows := clip
 	if g.stroke.a == 0 && g.fill.a == 0 { return }
 	if !ellipse && !(g.corner_radius > 0) && (g.stroke.a == 0 || !(g.stroke_width > 0)) {
-		sdl.SetRenderDrawColor(r, g.fill.r, g.fill.g, g.fill.b, g.fill.a)
-		sdl.RenderFillRect(r, &b)
+		fill_rect_exact(r, b, g.fill)
 		return
 	}
 	if ellipse && g.corner_radius > 0 {

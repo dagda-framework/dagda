@@ -1,0 +1,305 @@
+#+test
+package sdlhost
+
+import "core:log"
+import "core:math"
+import "core:os"
+import "core:strings"
+import "core:sync"
+import "core:testing"
+import "dagda:dagda"
+import sdl "vendor:sdl3"
+
+@(test)
+test_snap_fill_rect_pixel_centre_rule :: proc(t: ^testing.T) {
+	// Whole-pixel rectangles are unchanged.
+	r, ok := snap_fill_rect({10, 20, 30, 40})
+	testing.expectf(t, ok && r == {10, 20, 30, 40}, "whole pixels: got %v ok=%v", r, ok)
+
+	// Fractional x = n + 0.25, n + 0.5, n + 0.75 under the pixel-centre rule.
+	r, ok = snap_fill_rect({20.25, 10, 12, 8})
+	testing.expectf(t, ok && r == {20, 10, 12, 8}, "n+0.25: got %v ok=%v", r, ok)
+
+	r, ok = snap_fill_rect({20.5, 10, 12, 8})
+	testing.expectf(t, ok && r == {20, 10, 12, 8}, "n+0.5: got %v ok=%v", r, ok)
+
+	r, ok = snap_fill_rect({20.75, 10, 12, 8})
+	testing.expectf(t, ok && r == {21, 10, 12, 8}, "n+0.75: got %v ok=%v", r, ok)
+
+	// At 2x scale, n+0.25 -> 2n+0.5, n+0.5 -> 2n+1.0, n+0.75 -> 2n+1.5.
+	r, ok = snap_fill_rect({40.5, 20, 24, 16})
+	testing.expectf(t, ok && r == {40, 20, 24, 16}, "2x n+0.25: got %v ok=%v", r, ok)
+
+	r, ok = snap_fill_rect({41.0, 20, 24, 16})
+	testing.expectf(t, ok && r == {41, 20, 24, 16}, "2x n+0.5: got %v ok=%v", r, ok)
+
+	r, ok = snap_fill_rect({41.5, 20, 24, 16})
+	testing.expectf(t, ok && r == {41, 20, 24, 16}, "2x n+0.75: got %v ok=%v", r, ok)
+
+	// Controls gallery toolbar separator (#329) and bevelled toggle button.
+	r, ok = snap_fill_rect({167.6, 7, 1, 30})
+	testing.expectf(t, ok && r == {168, 7, 1, 30}, "toolbar sep: got %v ok=%v", r, ok)
+
+	r, ok = snap_fill_rect({174.6, 8, 66.5, 28})
+	testing.expectf(t, ok && r == {175, 8, 66, 28}, "bevelled toggle: got %v ok=%v", r, ok)
+
+	// Adjacent fractional rectangles meet without gap or overlap.
+	for split in ([?]f32{50.0, 50.25, 50.5, 50.75}) {
+		left, ok_l := snap_fill_rect({10, 0, split - 10, 10})
+		right, ok_r := snap_fill_rect({split, 0, 90 - split, 10})
+		testing.expectf(t, ok_l && ok_r && left.x + left.w == right.x,
+			"seam at %v: left=%v right=%v", split, left, right)
+	}
+
+	// Sub-pixel sliver with no pixel centre returns false; one covering a centre returns 1 px.
+	_, ok = snap_fill_rect({10.6, 5, 0.2, 10})
+	testing.expect(t, !ok)
+	r, ok = snap_fill_rect({10.4, 5, 0.2, 10})
+	testing.expectf(t, ok && r == {10, 5, 1, 10}, "sliver over centre: got %v ok=%v", r, ok)
+
+	// Non-positive or non-finite bounds return false.
+	_, ok = snap_fill_rect({0, 0, 0, 10})
+	testing.expect(t, !ok)
+	_, ok = snap_fill_rect({0, 0, -5, 10})
+	testing.expect(t, !ok)
+	nan := math.nan_f32()
+	inf := math.inf_f32(1)
+	_, ok = snap_fill_rect({nan, 0, 10, 10})
+	testing.expect(t, !ok)
+	_, ok = snap_fill_rect({inf, 0, 10, 10})
+	testing.expect(t, !ok)
+}
+
+@(test)
+test_contour_blend_pixel_matches_sdl_software :: proc(t: ^testing.T) {
+	sync.mutex_guard(&sdl_test_mu)
+	if !sdl.Init({.VIDEO}) {
+		testing.fail_now(t, "SDL_Init(VIDEO) failed")
+	}
+	defer sdl.Quit()
+
+	surf := sdl.CreateSurface(256, 2, .RGBA32)
+	if !testing.expect(t, surf != nil) { return }
+	defer sdl.DestroySurface(surf)
+	r := sdl.CreateSoftwareRenderer(surf)
+	if !testing.expect(t, r != nil) { return }
+	defer sdl.DestroyRenderer(r)
+
+	vals := [?]u8{0, 22, 30, 58, 110, 128, 232, 255}
+	for d in vals {
+		for s in vals {
+			_ = sdl.SetRenderDrawBlendMode(r, sdl.BLENDMODE_NONE)
+			sdl.SetRenderDrawColor(r, d, d, d, 255)
+			row := sdl.FRect{0, 0, 256, 1}
+			sdl.RenderFillRect(r, &row)
+			_ = sdl.SetRenderDrawBlendMode(r, sdl.BLENDMODE_BLEND)
+			for a in 0 ..< 256 {
+				sdl.SetRenderDrawColor(r, s, s, s, u8(a))
+				px := sdl.FRect{f32(a), 0, 1, 1}
+				sdl.RenderFillRect(r, &px)
+			}
+			sdl.RenderPresent(r)
+			bytes := ([^]u8)(surf.pixels)
+			for a in 0 ..< 256 {
+				dst := [4]u8{d, d, d, 255}
+				contour_blend_pixel(&dst, {s, s, s, u8(a)})
+				got := bytes[a * 4]
+				if !testing.expectf(t, dst[0] == got, "d=%d s=%d a=%d: contour_blend_pixel=%d sdl_sw=%d", d, s, a, dst[0], got) {
+					return
+				}
+			}
+		}
+	}
+}
+
+@(private = "file")
+PARITY_W :: 360
+@(private = "file")
+PARITY_H :: 240
+
+@(private = "file")
+Parity_Scene :: struct {
+	toggled:  bool,
+	elements: [10]dagda.Canvas_Element,
+	graphics: [10]Graphic,
+}
+
+@(private = "file")
+parity_build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
+	s := (^Parity_Scene)(user_data)
+	s.elements = {
+		// Background (#E8ECF2, from #319)
+		{info = {id = 1, role = "bg"}, kind = .Rectangle, bounds = {0, 0, PARITY_W, PARITY_H}},
+		// Filled rounded rect (160x100, radius 12, white on #E8ECF2 — #319)
+		{info = {id = 2, role = "rounded"}, kind = .Rectangle, bounds = {12, 12, 160, 100}},
+		// Filled ellipse (160x100, white on #E8ECF2 — #319)
+		{info = {id = 3, role = "ellipse"}, kind = .Ellipse, bounds = {184, 12, 160, 100}},
+		// Stroked rounded rect straddling tile edge x=64, y=128
+		{info = {id = 4, role = "stroked.rounded"}, kind = .Rectangle, bounds = {20, 122, 80, 36}},
+		// Translucent rounded rect
+		{info = {id = 5, role = "alpha.rounded"}, kind = .Rectangle, bounds = {112, 122, 80, 36}},
+		// Fractional non-raster rectangle fills at n+0.25, n+0.5, n+0.75 (#329)
+		{info = {id = 6, role = "frac.25"}, kind = .Rectangle, bounds = {20.25, 174.25, 30, 24}},
+		{info = {id = 7, role = "frac.50"}, kind = .Rectangle, bounds = {60.5, 174.5, 30, 24}},
+		{info = {id = 8, role = "frac.75"}, kind = .Rectangle, bounds = {100.75, 174.75, 30, 24}},
+		// 1px fractional toolbar separator (#329: x=167.6, w=1)
+		{info = {id = 9, role = "frac.sep"}, kind = .Rectangle, bounds = {167.6, 174, 1, 30}},
+		// Small toggleable badge for partial-repaint verification (#363)
+		{info = {id = 10, role = "badge"}, kind = .Rectangle, bounds = {270, 174, 48, 28}},
+	}
+	badge_fill := s.toggled ? dagda.Color{40, 110, 220, 255} : dagda.Color{190, 65, 55, 255}
+	s.graphics = {
+		{id = 1, fill = {0xE8, 0xEC, 0xF2, 255}},
+		{id = 2, fill = {255, 255, 255, 255}, corner_radius = 12},
+		{id = 3, fill = {255, 255, 255, 255}},
+		{id = 4, fill = {42, 48, 59, 255}, stroke = {30, 58, 110, 255}, stroke_width = 1, corner_radius = 8},
+		{id = 5, fill = {40, 110, 220, 160}, corner_radius = 10},
+		{id = 6, fill = {0, 0, 128, 255}},
+		{id = 7, fill = {30, 120, 70, 255}},
+		{id = 8, fill = {160, 60, 40, 255}},
+		{id = 9, fill = {52, 59, 72, 255}},
+		{id = 10, fill = badge_fill, corner_radius = 8},
+	}
+	return {size = {PARITY_W, PARITY_H}, elements = s.elements[:]}
+}
+
+@(private = "file")
+parity_host_destroy :: proc(h: ^Host) {
+	damage_destroy(&h.damage)
+	gradient_cache_destroy(&h.gradient_cache)
+	surface_cache_destroy(&h.surface_cache)
+	shadow_cache_destroy(&h.shadow_cache)
+	delete(h.shadows)
+	delete(h.gradients)
+	delete(h.gradient_stops)
+	delete(h.rotations)
+	delete(h.label_styles)
+	delete(h.button_styles)
+	delete(h.toggle_buttons)
+	delete(h.driver_menu_checks)
+	delete(h.driver_menu_tree)
+	delete(h.driver_menu_labels)
+	delete(h.driver_menu_access_keys)
+	delete(h.menu_walk_levels)
+	menu_submenu_index_destroy(&h.submenu_index)
+	dagda.frame_destroy(&h.driver_frame)
+	dagda.frame_destroy(&h.frame)
+}
+
+@(private = "file")
+parity_px_at :: proc(s: ^sdl.Surface, x, y: i32) -> [3]u8 {
+	r, g, b, a: u8
+	sdl.ReadSurfacePixel(s, x, y, &r, &g, &b, &a)
+	return {r, g, b}
+}
+
+@(private = "file")
+parity_render_host :: proc(t: ^testing.T, s: ^Parity_Scene, r: ^sdl.Renderer, partial: bool) -> (Host, bool) {
+	_ = parity_build_canvas(s)
+	h := Host{
+		renderer = r,
+		viewport = {PARITY_W, PARITY_H},
+		app = {
+			user_data = s,
+			canvas    = parity_build_canvas,
+			graphics  = s.graphics[:],
+		},
+	}
+	damage_init(&h.damage, false)
+	h.damage.check_enabled = true
+	h.damage.check_record_only = true
+	if !testing.expect(t, host_rebuild_frame(&h)) {
+		parity_host_destroy(&h)
+		return {}, false
+	}
+	host_draw(&h)
+	if partial {
+		s.toggled = !s.toggled
+		if !testing.expect(t, host_rebuild_frame(&h)) {
+			parity_host_destroy(&h)
+			return {}, false
+		}
+		host_draw(&h)
+		testing.expectf(t, !h.damage.last_failure.failed, "damage check mismatch at (%d,%d)",
+			h.damage.last_failure.pixel_x, h.damage.last_failure.pixel_y)
+	}
+	return h, true
+}
+
+// Software vs GPU parity for filled rounded rectangles and ellipses (#319) and
+// fractional non-raster rectangle fills at x = n+0.25, n+0.5, n+0.75 (#329),
+// at 1x and 2x, for both full and partial dirty-region repaints (#363).
+// Run with DAGDA_GPU_RENDERER=metal (macOS: SDL_VIDEODRIVER=cocoa -define:ODIN_TEST_INLINE=true)
+// or DAGDA_GPU_RENDERER=opengl (Linux: SDL_VIDEODRIVER=offscreen -define:ODIN_TEST_INLINE=true).
+@(test)
+test_renderer_parity_gpu :: proc(t: ^testing.T) {
+	sync.mutex_guard(&sdl_test_mu)
+	gpu := os.get_env("DAGDA_GPU_RENDERER", context.temp_allocator)
+	if len(gpu) == 0 {
+		log.infof("skipped: set DAGDA_GPU_RENDERER (and SDL_VIDEODRIVER) to compare a GPU renderer")
+		return
+	}
+	if !sdl.Init({.VIDEO}) {
+		log.warnf("skipped: SDL_Init(VIDEO) failed: %s", sdl.GetError())
+		return
+	}
+	defer sdl.Quit()
+
+	for scale in 1 ..= 2 {
+		w := i32(PARITY_W * scale)
+		h_px := i32(PARITY_H * scale)
+		for partial in ([?]bool{false, true}) {
+			surface := sdl.CreateSurface(w, h_px, .RGBA8888)
+			if !testing.expect(t, surface != nil) { return }
+			defer sdl.DestroySurface(surface)
+			sw := sdl.CreateSoftwareRenderer(surface)
+			if !testing.expect(t, sw != nil) { return }
+			s1: Parity_Scene
+			h1, ok1 := parity_render_host(t, &s1, sw, partial)
+			if !ok1 { sdl.DestroyRenderer(sw); return }
+			parity_host_destroy(&h1)
+			sdl.DestroyRenderer(sw)
+
+			window := sdl.CreateWindow("renderer-parity-gpu", w, h_px, {.HIDDEN})
+			if window == nil {
+				log.warnf("skipped: CreateWindow: %s", sdl.GetError())
+				return
+			}
+			defer sdl.DestroyWindow(window)
+			cname := strings.clone_to_cstring(gpu, context.temp_allocator)
+			gr := sdl.CreateRenderer(window, cname)
+			if gr == nil {
+				log.warnf("skipped: CreateRenderer(%s): %s", gpu, sdl.GetError())
+				return
+			}
+			defer sdl.DestroyRenderer(gr)
+			ow, oh: i32
+			testing.expect(t, sdl.GetCurrentRenderOutputSize(gr, &ow, &oh))
+			if !testing.expectf(t, ow == w && oh == h_px, "GPU output %dx%d, want %dx%d", ow, oh, w, h_px) { return }
+
+			s2: Parity_Scene
+			h2, ok2 := parity_render_host(t, &s2, gr, partial)
+			if !ok2 { return }
+			defer parity_host_destroy(&h2)
+			area := sdl.Rect{0, 0, w, h_px}
+			read := sdl.RenderReadPixels(gr, &area)
+			if !testing.expectf(t, read != nil, "RenderReadPixels: %s", sdl.GetError()) { return }
+			defer sdl.DestroySurface(read)
+
+			diffs := 0
+			first: [2]i32
+			for y in 0 ..< h_px {
+				for x in 0 ..< w {
+					if parity_px_at(read, x, y) != parity_px_at(surface, x, y) {
+						if diffs == 0 { first = {x, y} }
+						diffs += 1
+					}
+				}
+			}
+			testing.expectf(t, diffs == 0, "%s %dx partial=%v: %d pixels differ from software, first at %v: %v vs %v",
+				gpu, scale, partial, diffs, first,
+				parity_px_at(read, first.x, first.y), parity_px_at(surface, first.x, first.y))
+			log.infof("%s %dx partial=%v: %d pixels equal to software", gpu, scale, partial, w * h_px)
+		}
+	}
+}

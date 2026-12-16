@@ -152,6 +152,19 @@ jobs:
           DAGDA_DAMAGE_CHECK: "1"
         run: python3 examples/colour-emoji/tests/e2e_colour_emoji.py
 
+      - name: Check filled curves and fractional rectangle parity on software and OpenGL (#319, #329)
+        env:
+          DAGDA_DAMAGE_CHECK: "1"
+        run: |
+          export XDG_RUNTIME_DIR="$(mktemp -d)"
+          export WAYLAND_DISPLAY=dagda-parity DAGDA_GPU_VIDEO=wayland
+          weston --backend=headless --width=1920 --height=1344 --scale=2 --socket="$WAYLAND_DISPLAY" --idle-time=0 >"$RUNNER_TEMP/weston-parity.log" 2>&1 &
+          compositor=$!
+          trap 'kill "$compositor" || true' EXIT
+          for i in $(seq 100); do [ -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ] && break; sleep 0.1; done
+          python3 examples/renderer-parity/tests/e2e_renderer_parity.py
+          SDL_VIDEODRIVER=offscreen DAGDA_GPU_RENDERER=opengl ./scripts/odin.sh test dagda/sdlhost -collection:dagda=. -define:ODIN_TEST_INLINE=true -define:ODIN_TEST_NAMES=sdlhost.test_renderer_parity_gpu
+
       - name: Compare Linux emoji shaping against HarfBuzz oracle (#362)
         env:
           SDL_VIDEODRIVER: dummy
@@ -1231,6 +1244,14 @@ jobs:
           SDL_AUDIODRIVER: dummy
           DAGDA_DAMAGE_CHECK: "1"
         run: python3 examples/dirty-regions/tests/e2e_dirty_regions.py
+
+      - name: Check filled curves and fractional rectangle parity on software and Metal (#319, #329)
+        env:
+          SDL_AUDIODRIVER: dummy
+          DAGDA_DAMAGE_CHECK: "1"
+        run: |
+          python3 examples/renderer-parity/tests/e2e_renderer_parity.py
+          SDL_VIDEODRIVER=cocoa DAGDA_GPU_RENDERER=metal ./scripts/odin.sh test dagda/sdlhost -collection:dagda=. -define:ODIN_TEST_INLINE=true -define:ODIN_TEST_NAMES=sdlhost.test_renderer_parity_gpu
 
       - name: Run the macOS shortcuts process check
         run: python3 examples/shared-text/tests/macos_shortcuts_test.py

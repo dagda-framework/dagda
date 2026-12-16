@@ -174,7 +174,7 @@ label_draw :: proc(h: ^Host, bounds: dagda.Rect, text: string, raw_style: dagda.
 		if !has_label_grad {
 			box_fill := transition_scale_sdl_alpha(to_sdl_color(pal.label_fill.? or_else dagda.Color{31, 36, 47, 255}), opacity)
 			sdl.SetRenderDrawColor(r, box_fill.r, box_fill.g, box_fill.b, box_fill.a)
-			sdl.RenderFillRect(r, &rect_px)
+			fill_rect_snapped(r, rect_px)
 		}
 		box_border := transition_scale_sdl_alpha(to_sdl_color(pal.label_border.? or_else dagda.Color{56, 65, 84, 255}), opacity)
 		sdl.SetRenderDrawColor(r, box_border.r, box_border.g, box_border.b, box_border.a)

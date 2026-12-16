@@ -568,28 +568,28 @@ scroll_draw_bars :: proc(h: ^Host, scale_x, scale_y: f32) {
 			if chrome.scrollbar_track.a != 0 {
 				t_px := scale_frect({track.x, track.y, track.width, track.height}, scale_x, scale_y)
 				sdl.SetRenderDrawColor(r, chrome.scrollbar_track.r, chrome.scrollbar_track.g, chrome.scrollbar_track.b, chrome.scrollbar_track.a)
-				sdl.RenderFillRect(r, &t_px)
+				fill_rect_snapped(r, t_px)
 			}
 			is_drag := h.scroll.dragging && h.scroll.drag_id == sc.id && !h.scroll.drag_horizontal
 			th_col := is_drag ? chrome.scrollbar_thumb_active : chrome.scrollbar_thumb
 			if th_col.a != 0 {
 				th_px := scale_frect({thumb.x, thumb.y, thumb.width, thumb.height}, scale_x, scale_y)
 				sdl.SetRenderDrawColor(r, th_col.r, th_col.g, th_col.b, th_col.a)
-				sdl.RenderFillRect(r, &th_px)
+				fill_rect_snapped(r, th_px)
 			}
 		}
 		if track, thumb, ok := scroll_hbar_rects(sc); ok {
 			if chrome.scrollbar_track.a != 0 {
 				t_px := scale_frect({track.x, track.y, track.width, track.height}, scale_x, scale_y)
 				sdl.SetRenderDrawColor(r, chrome.scrollbar_track.r, chrome.scrollbar_track.g, chrome.scrollbar_track.b, chrome.scrollbar_track.a)
-				sdl.RenderFillRect(r, &t_px)
+				fill_rect_snapped(r, t_px)
 			}
 			is_drag := h.scroll.dragging && h.scroll.drag_id == sc.id && h.scroll.drag_horizontal
 			th_col := is_drag ? chrome.scrollbar_thumb_active : chrome.scrollbar_thumb
 			if th_col.a != 0 {
 				th_px := scale_frect({thumb.x, thumb.y, thumb.width, thumb.height}, scale_x, scale_y)
 				sdl.SetRenderDrawColor(r, th_col.r, th_col.g, th_col.b, th_col.a)
-				sdl.RenderFillRect(r, &th_px)
+				fill_rect_snapped(r, th_px)
 			}
 		}
 	}
