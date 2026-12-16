@@ -152,6 +152,9 @@ draw_rotated_label :: proc(
 	sdl.SetRenderDrawColor(r, 0, 0, 0, 0)
 	sdl.RenderClear(r)
 
+	saved_order := h.font.lcd_order
+	h.font.lcd_order = .Gray
+	defer h.font.lcd_order = saved_order
 	saved_frame := h.frame
 	base_s := h.frame.transform.scale > 0 ? h.frame.transform.scale : f32(1)
 	h.frame.transform.offset = {0, 0}
@@ -252,6 +255,9 @@ draw_label_with_opacity :: proc(
 	sdl.SetRenderDrawColor(r, 0, 0, 0, 0)
 	sdl.RenderClear(r)
 
+	saved_order := h.font.lcd_order
+	h.font.lcd_order = .Gray
+	defer h.font.lcd_order = saved_order
 	saved_frame := h.frame
 	base_s := h.frame.transform.scale > 0 ? h.frame.transform.scale : f32(1)
 	h.frame.transform.offset = {0, 0}

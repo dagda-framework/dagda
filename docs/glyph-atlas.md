@@ -63,9 +63,39 @@ rendering (byte-identical to v0.18.0):
 - Set `DAGDA_LEGACY_TEXT=1` (also accepts `true`, `yes`, `on`) in the
   environment.
 
-RGB/LCD subpixel antialiasing is intentionally out of scope (it requires
-dual-source blending, breaks screenshot parity across renderers, and depends on
-knowing the physical display subpixel layout).
+### Horizontal LCD text at 1× (#413)
+
+Set `App.text_aa = .Auto` to use a display's reported horizontal stripe
+order. Try `examples/smooth-text` with `--lcd` in a live window. On X11 the
+host reads the active XRandR output. On Wayland it reads the compositor's
+`wl_output.geometry` and matches a unique version-4 output description to
+the SDL display. Windows reads the monitor’s configured ClearType
+`PixelStructure` and checks its current device orientation. Vertical stripes, rotated or reflected outputs, ambiguous
+matches and missing information all select grayscale.
+
+For a known panel, `.RGB` or `.BGR` supplies the order for the window's
+initial display. Moving to another display disables that override. The
+environment variable `DAGDA_TEXT_AA=grayscale|auto|rgb|bgr` overrides the
+app setting. Grayscale is the default. Automatic discovery on macOS
+currently returns grayscale. An explicit order requires a known,
+unrotated display orientation.
+
+LCD uses FreeType's horizontal LCD raster with three coverage samples per
+pixel. The grayscale tone curve applies to each sample. RGB and BGR share
+the same three-channel atlas pages and exchange red and blue at blend time.
+Shaped and unshaped text keep their existing advances. Runs that contain
+LCD text or emoji composite against their visible background in painter
+order, using one renderer read-back and an opaque copy of the result.
+If the renderer cannot read and replace those pixels, the host retries
+ordinary text with grayscale coverage.
+
+At a scale of 1.75 or higher, with unequal horizontal and vertical scales,
+or in legacy mode, text uses its usual raster. Colour emoji retain their
+intrinsic colours. Rotated labels use grayscale. Public captures (including
+driver crops, `--snap`, `--final-frame` and `render_png`) and the dummy and
+offscreen video drivers always use grayscale for ordinary text. A driver
+capture of a live LCD window restores its on-screen rendering before
+presentation.
 
 The font keeps eight warm atlas pages. It recycles the least recently used
 page outside the current frame when a shelf fills. If all pages are in use,

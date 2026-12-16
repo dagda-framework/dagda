@@ -48,13 +48,24 @@ host_capture_png :: proc(ctx: rawptr, rect: driver.Pixel_Rect, allocator := cont
 	if h == nil || h.renderer == nil || h.tray.window_hidden || rect.width <= 0 || rect.height <= 0 {
 		return nil, false
 	}
+	live_order := h.font.lcd_order
+	if live_order != .Gray {
+		h.font.lcd_order = .Gray
+		damage_invalidate_all(&h.damage)
+	}
 	saved_last := h.damage.last
 	saved_was_partial := h.damage.last_was_partial
 	host_draw(h)
-	h.damage.last = saved_last
-	h.damage.last_was_partial = saved_was_partial
+
 	area := sdl.Rect{x = c.int(rect.x), y = c.int(rect.y), w = c.int(rect.width), h = c.int(rect.height)}
 	surface := sdl.RenderReadPixels(h.renderer, &area)
+	if live_order != .Gray {
+		h.font.lcd_order = live_order
+		damage_invalidate_all(&h.damage)
+		host_draw(h)
+	}
+	h.damage.last = saved_last
+	h.damage.last_was_partial = saved_was_partial
 	_ = sdl.RenderPresent(h.renderer)
 	h.needs_redraw = false
 	if surface == nil {

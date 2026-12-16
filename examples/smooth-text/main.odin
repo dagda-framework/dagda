@@ -105,14 +105,17 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 main :: proc() {
 	opts, args, ok := sdlhost.parse_cli_args_split(os.args[1:], context.allocator)
 	if !ok {
-		fmt.eprintln("usage: smooth-text [--legacy] [--snap PNG] [--tree JSON] [--final-frame DIR] [--size WxH]")
+		fmt.eprintln("usage: smooth-text [--legacy] [--lcd] [--snap PNG] [--tree JSON] [--final-frame DIR] [--size WxH]")
 		os.exit(2)
 	}
 	defer delete(args)
 
 	s: Specimen
+	aa: sdlhost.Text_AA
 	for arg in args {
 		switch arg {
+		case "--lcd":
+			aa = .Auto
 		case "--legacy":
 			s.legacy = true
 		case:
@@ -130,6 +133,7 @@ main :: proc() {
 		graphics            = s.graphics[:],
 		label_styles        = s.label_styles[:],
 		disable_smooth_text = s.legacy,
+		text_aa             = aa,
 	}
 	if code := sdlhost.run(app, opts); code != 0 {
 		os.exit(code)
