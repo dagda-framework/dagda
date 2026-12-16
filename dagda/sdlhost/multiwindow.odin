@@ -1046,8 +1046,9 @@ multi_dispatch_sdl_event :: proc(session: ^Window_Session, ev: ^sdl.Event) {
 				callback_host = prev_cb
 				active_dispatch_window_id = prev_wid
 			}
-			need_rebuild := wake.rebuild
-			if need_rebuild {
+			tasks_rebuilt := wake.tasks ? host_tasks_pump(h) : false
+			need_rebuild := wake.rebuild || tasks_rebuilt
+			if wake.rebuild {
 				host_updates_pump(h)
 			}
 			if wake.fullscreen_requested {

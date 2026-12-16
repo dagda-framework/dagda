@@ -427,6 +427,18 @@ jobs:
           SDL_VIDEODRIVER=dummy DAGDA_DAMAGE_CHECK=1 python3 examples/hover-actions/tests/e2e_hover_actions.py
           SDL_VIDEODRIVER=offscreen python3 examples/hover-actions/tests/e2e_hover_actions.py
 
+      - name: Run the filter-search 100,000-row background task acceptance test (#160)
+        timeout-minutes: 5
+        env:
+          SDL_AUDIODRIVER: dummy
+          NO_AT_BRIDGE: "1"
+        run: |
+          ./scripts/odin.sh check examples/filter-search -collection:dagda=. -target:darwin_arm64
+          ./scripts/odin.sh check examples/filter-search -collection:dagda=. -target:windows_amd64
+          SDL_VIDEODRIVER=dummy python3 examples/filter-search/tests/e2e_filter_search.py
+          SDL_VIDEODRIVER=dummy DAGDA_DAMAGE_CHECK=1 python3 examples/filter-search/tests/e2e_filter_search.py
+          SDL_VIDEODRIVER=offscreen python3 examples/filter-search/tests/e2e_filter_search.py
+
       - name: Run appearance and beside-live-window export acceptance tests (#170, #288)
         env:
           SDL_AUDIODRIVER: dummy
