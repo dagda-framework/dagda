@@ -279,7 +279,7 @@ svg_enqueue_raster :: proc(h: ^Host, id: u64, svg: ^Image_Svg, key: Svg_Raster_K
 		svg_doc    = svg.doc,
 		svg_key    = key,
 	}
-	if !image_decoder_enqueue(d, job) {
+	if !image_decoder_enqueue(h, d, job) {
 		svg_doc_release(svg.doc)
 		return
 	}

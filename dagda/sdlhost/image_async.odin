@@ -2,7 +2,6 @@ package sdlhost
 
 import "base:runtime"
 import "core:sync"
-import "core:thread"
 import "core:time"
 
 // Asynchronous image decode, async SVG rasterization, and the decoded-image
@@ -67,19 +66,24 @@ Image_Decode_Result :: struct {
 	svg_above0:   bool,
 }
 
-// Image_Decoder is shared by the host and its workers and freed by the
-// last of them to let go (refs).
+// Image_Decoder tracks in-flight and completed async image decodes and SVG
+// rasterizations running on the host's shared Task_Pool (#343, #344, #160).
+// Shared by the host and submitted Image_Tasks and freed by the last to let go.
 @(private = "package")
 Image_Decoder :: struct {
-	mu:      sync.Mutex,
-	cond:    sync.Cond,
-	jobs:    [dynamic]Image_Decode_Job,
-	done:    [dynamic]Image_Decode_Result,
-	busy:    int,
-	workers: int,
-	refs:    int,
-	closed:  bool,
-	rebuild: Rebuild_Handle,
+	mu:        sync.Mutex,
+	done:      [dynamic]Image_Decode_Result,
+	in_flight: int,
+	refs:      int,
+	closed:    bool,
+}
+
+@(private = "file")
+Image_Task :: struct {
+	decoder:   ^Image_Decoder,
+	job:       Image_Decode_Job,
+	ran:       bool,
+	job_freed: bool,
 }
 
 // Image_Async is the host's #343/#344 state.
@@ -134,72 +138,94 @@ image_decoder_release_locked :: proc(d: ^Image_Decoder) -> (last: bool) {
 @(private = "file")
 image_decoder_free :: proc(d: ^Image_Decoder) {
 	a := runtime.heap_allocator()
-	for &job in d.jobs { image_job_free(&job) }
 	for &res in d.done { image_result_free(&res) }
-	delete(d.jobs)
 	delete(d.done)
 	free(d, a)
 }
 
 @(private = "file")
-image_decode_worker :: proc(data: rawptr) {
-	d := (^Image_Decoder)(data)
+image_task_work :: proc(raw_job: rawptr, cancel: ^Task_Cancel) {
+	it := (^Image_Task)(raw_job)
+	d := it.decoder
+	it.ran = true
 	heap := runtime.heap_allocator()
-	for {
-		sync.mutex_lock(&d.mu)
-		for !d.closed && len(d.jobs) == 0 {
-			sync.cond_wait(&d.cond, &d.mu)
-		}
-		if d.closed {
-			last := image_decoder_release_locked(d)
-			sync.mutex_unlock(&d.mu)
-			if last { image_decoder_free(d) }
-			return
-		}
-		job := d.jobs[0]
-		ordered_remove(&d.jobs, 0)
-		d.busy += 1
-		sync.mutex_unlock(&d.mu)
 
-		res: Image_Decode_Result
-		switch job.kind {
-		case .Decode:
-			dec, ok := image_decode_processed(job.src, job.max_pixels, heap)
-			res = {kind = .Decode, id = job.src.id, token = job.token, ok = ok, smooth = job.src.sampling == .Smooth, dec = dec}
-		case .Svg_Raster:
-			px, ok := svg_rasterize_doc(job.svg_doc, job.svg_key.w, job.svg_key.h, job.svg_key.tint, job.max_pixels, heap)
-			b255, a0: bool
-			if ok {
-				b255, a0 = image_alpha_flags(px)
-			}
-			res = {
-				kind         = .Svg_Raster,
-				id           = job.svg_id,
-				ok           = ok,
-				svg_key      = job.svg_key,
-				svg_doc      = job.svg_doc,
-				svg_pixels   = px,
-				svg_below255 = b255,
-				svg_above0   = a0,
-			}
-			job.svg_doc = nil // transfer the job reference to the result
-		}
-		image_job_free(&job)
-
+	sync.mutex_lock(&d.mu)
+	closed := d.closed
+	sync.mutex_unlock(&d.mu)
+	if closed || task_is_canceled(cancel) {
+		image_job_free(&it.job)
+		it.job_freed = true
 		sync.mutex_lock(&d.mu)
-		d.busy -= 1
-		closed := d.closed
-		rebuild := d.rebuild
-		if closed {
-			image_result_free(&res)
-		} else if _, err := append(&d.done, res); err != nil {
-			image_result_free(&res)
-		}
+		d.in_flight -= 1
 		sync.mutex_unlock(&d.mu)
-		if !closed {
-			_ = request_rebuild(rebuild)
-		}
+		return
 	}
+
+	res: Image_Decode_Result
+	switch it.job.kind {
+	case .Decode:
+		dec, ok := image_decode_processed(it.job.src, it.job.max_pixels, heap)
+		res = {kind = .Decode, id = it.job.src.id, token = it.job.token, ok = ok, smooth = it.job.src.sampling == .Smooth, dec = dec}
+	case .Svg_Raster:
+		px, ok := svg_rasterize_doc(it.job.svg_doc, it.job.svg_key.w, it.job.svg_key.h, it.job.svg_key.tint, it.job.max_pixels, heap)
+		b255, a0: bool
+		if ok {
+			b255, a0 = image_alpha_flags(px)
+		}
+		res = {
+			kind         = .Svg_Raster,
+			id           = it.job.svg_id,
+			ok           = ok,
+			svg_key      = it.job.svg_key,
+			svg_doc      = it.job.svg_doc,
+			svg_pixels   = px,
+			svg_below255 = b255,
+			svg_above0   = a0,
+		}
+		it.job.svg_doc = nil // transfer the job reference to the result
+	}
+	image_job_free(&it.job)
+	it.job_freed = true
+
+	sync.mutex_lock(&d.mu)
+	if d.closed {
+		image_result_free(&res)
+	} else if _, err := append(&d.done, res); err != nil {
+		image_result_free(&res)
+	}
+	d.in_flight -= 1
+	sync.mutex_unlock(&d.mu)
+}
+
+@(private = "file")
+image_task_deliver :: proc(_: rawptr, raw_job: rawptr) -> bool {
+	it := (^Image_Task)(raw_job)
+	d := it.decoder
+	sync.mutex_lock(&d.mu)
+	has_done := !d.closed && len(d.done) > 0
+	sync.mutex_unlock(&d.mu)
+	return has_done
+}
+
+@(private = "file")
+image_task_cleanup :: proc(_: rawptr, raw_job: rawptr) {
+	it := (^Image_Task)(raw_job)
+	d := it.decoder
+	if !it.job_freed {
+		image_job_free(&it.job)
+		it.job_freed = true
+	}
+	sync.mutex_lock(&d.mu)
+	if !it.ran {
+		d.in_flight -= 1
+	}
+	last := image_decoder_release_locked(d)
+	sync.mutex_unlock(&d.mu)
+	if last {
+		image_decoder_free(d)
+	}
+	free(it, runtime.heap_allocator())
 }
 
 // image_decoder_get returns the host's decoder, creating it on first use.
@@ -213,43 +239,52 @@ image_decoder_get :: proc(h: ^Host) -> ^Image_Decoder {
 	if err != nil {
 		return nil
 	}
-	d.jobs = make([dynamic]Image_Decode_Job, a)
 	d.done = make([dynamic]Image_Decode_Result, a)
 	d.refs = 1
-	d.rebuild = h.rebuild
 	h.image_async.decoder = d
 	return d
 }
 
-// image_decoder_enqueue hands a job to the workers, starting one when all
-// are busy and there are fewer than IMAGE_DECODE_WORKERS.
+// image_decoder_enqueue submits an image decode or SVG raster job to the
+// host's shared Task_Pool (#160).
 @(private = "package")
-image_decoder_enqueue :: proc(d: ^Image_Decoder, job: Image_Decode_Job) -> bool {
-	sync.mutex_lock(&d.mu)
-	if _, err := append(&d.jobs, job); err != nil {
-		sync.mutex_unlock(&d.mu)
+image_decoder_enqueue :: proc(h: ^Host, d: ^Image_Decoder, job: Image_Decode_Job) -> bool {
+	p := host_task_pool(h)
+	if p == nil {
 		return false
 	}
-	start := d.workers < IMAGE_DECODE_WORKERS && d.workers <= d.busy + len(d.jobs) - 1
-	if start {
-		d.workers += 1
-		d.refs += 1
+	heap := runtime.heap_allocator()
+	it, ierr := new(Image_Task, heap)
+	if ierr != nil {
+		return false
 	}
-	sync.cond_signal(&d.cond)
+	it^ = {decoder = d, job = job}
+	sync.mutex_lock(&d.mu)
+	if d.closed {
+		sync.mutex_unlock(&d.mu)
+		free(it, heap)
+		return false
+	}
+	d.in_flight += 1
+	d.refs += 1
 	sync.mutex_unlock(&d.mu)
-	if start {
-		// The Thread record is freed by the worker itself (self_cleanup),
-		// so it must come from a thread-safe allocator.
-		context.allocator = runtime.heap_allocator()
-		t := thread.create_and_start_with_data(d, image_decode_worker, runtime.default_context(), self_cleanup = true)
-		if t == nil {
-			sync.mutex_lock(&d.mu)
-			d.workers -= 1
-			d.refs -= 1
-			started := d.workers
-			sync.mutex_unlock(&d.mu)
-			return started > 0
+
+	tid := task_pool_submit(p, {
+		work    = image_task_work,
+		deliver = image_task_deliver,
+		cleanup = image_task_cleanup,
+		job     = it,
+	})
+	if tid == 0 {
+		sync.mutex_lock(&d.mu)
+		d.in_flight -= 1
+		last := image_decoder_release_locked(d)
+		sync.mutex_unlock(&d.mu)
+		free(it, heap)
+		if last {
+			image_decoder_free(d)
 		}
+		return false
 	}
 	return true
 }
@@ -272,7 +307,7 @@ image_load_processed :: proc(h: ^Host, src: Image_Source) -> Cached_Image {
 				job_src.bytes = bytes
 				h.image_async.next_token += 1
 				token := h.image_async.next_token
-				if image_decoder_enqueue(d, {kind = .Decode, src = job_src, token = token, max_pixels = max_pix}) {
+				if image_decoder_enqueue(h, d, {kind = .Decode, src = job_src, token = token, max_pixels = max_pix}) {
 					c := src.placeholder
 					placeholder[0], placeholder[1], placeholder[2], placeholder[3] = c.r, c.g, c.b, c.a
 					item = {
@@ -520,7 +555,7 @@ image_async_busy :: proc(h: ^Host) -> bool {
 	}
 	sync.mutex_lock(&d.mu)
 	defer sync.mutex_unlock(&d.mu)
-	return len(d.jobs) > 0 || d.busy > 0 || len(d.done) > 0
+	return d.in_flight > 0 || len(d.done) > 0
 }
 
 // image_async_wait waits up to timeout for every queued decode and SVG raster job to finish.
@@ -533,7 +568,7 @@ image_async_wait :: proc(h: ^Host, timeout: time.Duration) -> bool {
 	deadline := time.tick_now()
 	for {
 		sync.mutex_lock(&d.mu)
-		idle := len(d.jobs) == 0 && d.busy == 0
+		idle := d.in_flight == 0
 		sync.mutex_unlock(&d.mu)
 		if idle {
 			return true
@@ -583,8 +618,9 @@ image_async_settle :: proc(h: ^Host) -> bool {
 	return true
 }
 
-// image_async_destroy lets go of the decoder. Running workers finish the
-// job in hand, drop it, and exit; the last one frees the decoder.
+// image_async_destroy closes the decoder, joins the host's shared task pool if
+// still active (for tests that destroy the image cache directly), and releases
+// the host's reference to the decoder.
 @(private = "package")
 image_async_destroy :: proc(h: ^Host) {
 	d := h.image_async.decoder
@@ -594,12 +630,16 @@ image_async_destroy :: proc(h: ^Host) {
 	h.image_async.decoder = nil
 	sync.mutex_lock(&d.mu)
 	d.closed = true
-	for &job in d.jobs { image_job_free(&job) }
-	clear(&d.jobs)
 	for &res in d.done { image_result_free(&res) }
 	clear(&d.done)
+	sync.mutex_unlock(&d.mu)
+
+	if h.tasks.pool != nil {
+		host_tasks_destroy(h)
+	}
+
+	sync.mutex_lock(&d.mu)
 	last := image_decoder_release_locked(d)
-	sync.cond_broadcast(&d.cond)
 	sync.mutex_unlock(&d.mu)
 	if last {
 		image_decoder_free(d)
