@@ -425,14 +425,23 @@ host_clock_drain_pending_rebuild :: proc(h: ^Host) -> (rebuilt: bool, failed: bo
 	if h == nil || host_clock_window_closing(h) {
 		return false, false
 	}
-	if !rebuild_consume_rebuild_only(h.rebuild) {
+	want_rebuild, want_tasks := rebuild_consume_rebuild_only(h.rebuild)
+	if !want_rebuild && !want_tasks {
 		return false, false
 	}
 	prev_cb := callback_host
 	prev_disp := dispatch_host
 	callback_host = h
 	dispatch_host = h
-	host_updates_pump(h)
+	tasks_rebuilt := want_tasks ? host_tasks_pump(h) : false
+	if want_rebuild {
+		host_updates_pump(h)
+	}
+	if !want_rebuild && !tasks_rebuilt {
+		callback_host = prev_cb
+		dispatch_host = prev_disp
+		return false, false
+	}
 	ok := host_rebuild_frame(h)
 	callback_host = prev_cb
 	dispatch_host = prev_disp
