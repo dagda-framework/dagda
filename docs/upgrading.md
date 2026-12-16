@@ -166,6 +166,16 @@ renderers rounded them, so the two drew different columns. No API changed.
 Rebuild and compare `--snap` output before and after. Only fractional
 rectangles should move, by at most one column or row.
 
+## v0.19.0: staging floors are bounded (#393)
+
+When an unrelated feed replaces a chain, a legacy directive expiring in 2035
+used to hold up a fresh rotation expiring in 30 days. The new floor uses only
+`issued` to order rotations across feeds. A fresh signed directive can stage
+immediately if the displaced directive had only an expiry and there is no
+later or equal inherited `issued` timestamp. Include `issued` in hand-written
+directives that must clear a shared floor. Explicit recovery keeps the
+existing floor and leaves a format-1 state file in format 1.
+
 ## v0.19.0: isolated updater keys can rotate (#389, #390)
 
 Existing `update.Config` literals compile as written. With the default
@@ -177,8 +187,7 @@ preserves retired keys and the displaced chain's staging floor. Give independent
 rotating test and production feeds separate state directories or app IDs.
 An isolated build with an unwritable state directory now fails rotation checks
 with `State_Error`. Older updaters also report `State_Error` when the shared
-file carries a format-2 staging floor. That lasts until the file is deleted:
-nothing ever lowers a floor, so the file never returns to format 1. Deleting
+file carries a format-2 staging floor. Subsequent saves retain format 2. Deleting
 `update-keys.json` restores the older updater but also drops the floor and the
 chain (see "Persisted key state" in docs/updates.md). Upgrade every build that
 shares an app ID or state directory to 0.19 or later before any of their feeds
