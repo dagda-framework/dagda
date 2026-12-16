@@ -1322,6 +1322,20 @@ damage_hash_element :: proc(
 				} else {
 					dh_bool(&hv, false)
 				}
+				if cr, has_cr := fs.corner_radius.?; has_cr {
+					dh_bool(&hv, true)
+					dh_f32(&hv, cr)
+				} else {
+					dh_bool(&hv, false)
+				}
+				if bx, has_bx := fs.box.?; has_bx {
+					dh_bool(&hv, true)
+					dh_int(&hv, int(bx))
+				} else {
+					dh_bool(&hv, false)
+				}
+			} else {
+				dh_bool(&hv, false)
 			}
 			if len(el.text) == 0 {
 				for ph in h.app.text_placeholders {

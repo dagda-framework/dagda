@@ -110,15 +110,31 @@ draw_rotated_label :: proc(
 	// angle and opacity) before rendering border/text into the intermediate
 	// target texture, so translucent gradients never double-blend through tex.
 	if grad, has_grad := dagda.gradient_of(h.frame, el.info.id); has_grad {
-		aabb := dagda.rotated_aabb({rect_px.x, rect_px.y, rect_px.w, rect_px.h}, angle)
-		bg_clip := canvas_clip_rect({aabb.x, aabb.y, aabb.width, aabb.height})
-		if sdl.RenderClipEnabled(r) {
-			prev_c: sdl.Rect
-			sdl.GetRenderClipRect(r, &prev_c)
-			bg_clip = intersect_sdl_rect(bg_clip, prev_c)
+		skip_grad := false
+		grad_radius: f32 = 0
+		grad_sx, grad_sy := scale_x, scale_y
+		if is_edit {
+			box_mode, rad := field_box_style(h.frame, el.info.id)
+			if box_mode == .None {
+				skip_grad = true
+			} else if rad > 0 {
+				cs := frame_canvas_scale(h.frame, el.zoomed)
+				grad_radius = rad
+				grad_sx = cs * scale_x
+				grad_sy = cs * scale_y
+			}
 		}
-		if bg_clip.w > 0 && bg_clip.h > 0 {
-			_ = draw_gradient_fill(h, el, rect_px, grad, 0, nil, scale_x, scale_y, angle, opacity, bg_clip)
+		if !skip_grad {
+			aabb := dagda.rotated_aabb({rect_px.x, rect_px.y, rect_px.w, rect_px.h}, angle)
+			bg_clip := canvas_clip_rect({aabb.x, aabb.y, aabb.width, aabb.height})
+			if sdl.RenderClipEnabled(r) {
+				prev_c: sdl.Rect
+				sdl.GetRenderClipRect(r, &prev_c)
+				bg_clip = intersect_sdl_rect(bg_clip, prev_c)
+			}
+			if bg_clip.w > 0 && bg_clip.h > 0 {
+				_ = draw_gradient_fill(h, el, rect_px, grad, grad_radius, nil, grad_sx, grad_sy, angle, opacity, bg_clip)
+			}
 		}
 	}
 
@@ -195,14 +211,30 @@ draw_label_with_opacity :: proc(
 	// uniform opacity) before rendering border/text/caret into the intermediate
 	// target texture, so translucent gradients never double-blend through tex.
 	if grad, has_grad := dagda.gradient_of(h.frame, el.info.id); has_grad {
-		bg_clip := canvas_clip_rect(rect_px)
-		if sdl.RenderClipEnabled(r) {
-			prev_c: sdl.Rect
-			sdl.GetRenderClipRect(r, &prev_c)
-			bg_clip = intersect_sdl_rect(bg_clip, prev_c)
+		skip_grad := false
+		grad_radius: f32 = 0
+		grad_sx, grad_sy := scale_x, scale_y
+		if is_edit {
+			box_mode, rad := field_box_style(h.frame, el.info.id)
+			if box_mode == .None {
+				skip_grad = true
+			} else if rad > 0 {
+				cs := frame_canvas_scale(h.frame, el.zoomed)
+				grad_radius = rad
+				grad_sx = cs * scale_x
+				grad_sy = cs * scale_y
+			}
 		}
-		if bg_clip.w > 0 && bg_clip.h > 0 {
-			_ = draw_gradient_fill(h, el, rect_px, grad, 0, nil, scale_x, scale_y, 0, opacity, bg_clip)
+		if !skip_grad {
+			bg_clip := canvas_clip_rect(rect_px)
+			if sdl.RenderClipEnabled(r) {
+				prev_c: sdl.Rect
+				sdl.GetRenderClipRect(r, &prev_c)
+				bg_clip = intersect_sdl_rect(bg_clip, prev_c)
+			}
+			if bg_clip.w > 0 && bg_clip.h > 0 {
+				_ = draw_gradient_fill(h, el, rect_px, grad, grad_radius, nil, grad_sx, grad_sy, 0, opacity, bg_clip)
+			}
 		}
 	}
 
