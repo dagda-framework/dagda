@@ -37,8 +37,11 @@ dagda.Field_Style :: struct {
 - When `corner_radius` and `box` are omitted (`nil`), editable fields paint
   byte-identically to v0.18.0 and emit the same driver `inspect`/`tree` JSON.
 - When `corner_radius` is positive, the field paints an anti-aliased rounded
-  fill, 1-pt resting border, and 2-pt focus border matching `Button_Style`, and
-  clips selection, caret, preedit, and text to the rounded inner box.
+  fill, 1-pt resting border, and 2-pt focus border drawn as rounded contours
+  like rounded buttons, and clips selection, caret, preedit, and text to the
+  rounded inner box. The borders scale with display density, so at 2x a rounded
+  field's borders are 2 and 4 device pixels where a sharp field's are 1 and two
+  1-pixel lines.
 - When `box = .None`, the field paints no background fill, no resting border,
   and no focus border (suppressing the sharp focus rectangle); focus remains
   visible through the caret, active selection highlight, and IME preedit.

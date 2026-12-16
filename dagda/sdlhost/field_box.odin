@@ -76,7 +76,10 @@ field_draw_box :: proc(
 			rx := clamp(radius * sx, 0, box_px.w * 0.5)
 			ry := clamp(radius * sy, 0, box_px.h * 0.5)
 			if rx > 0 && ry > 0 {
-				return {active = true, inner = box_px, rx = rx, ry = ry}, 0, 0, true
+				// Keep the same text clip inset as a borderless field without a
+				// radius (TEXT_BOX_CLIP_INSET), so adding a radius never lets
+				// text run closer to the edge.
+				return {active = true, inner = box_px, rx = rx, ry = ry}, TEXT_BOX_CLIP_INSET * scale_x, TEXT_BOX_CLIP_INSET * scale_y, true
 			}
 		}
 		return {}, 0, 0, false
