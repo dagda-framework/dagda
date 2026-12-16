@@ -2,12 +2,14 @@
 package sdlhost
 
 import "core:math"
+import "core:slice"
 import sdl "vendor:sdl3"
 
 // A generation distinguishes a cached slot from its evicted page.
 ATLAS_PAGE_LIMIT :: 8
 ATLAS_EDGE :: 256
 GLYPH_CACHE_LIMIT :: 8192
+GLYPH_CACHE_STALE_FRAMES :: u64(60)
 Atlas_Slot :: struct { page: int, rect: sdl.Rect, generation: u64 }
 Atlas_Page :: struct {
 	pixels: []u8,
@@ -36,7 +38,8 @@ Glyph_Atlas :: struct {
 	current: [2]int, // one-based writable shelf per format
 	frame_start: u64,
 	in_frame: bool,
-	shader_attempts, trace_created, trace_evicted: int,
+	shader_attempts, trace_created, trace_evicted, trace_rasters: int,
+	frame, next_trim_frame: u64,
 }
 Atlas_Batch :: struct {
 	font: ^Font,
@@ -81,50 +84,79 @@ atlas_destroy :: proc(font: ^Font) {
 	font.atlas = {}
 }
 
-// Trim cold CPU glyph masks once a cache exceeds limit. Called at frame end,
+glyph_has_valid_slot :: proc(a: ^Glyph_Atlas, g: Cached_Glyph) -> bool {
+	if g.atlas.page <= 0 || g.atlas.page > len(a.pages) {
+		return false
+	}
+	p := a.pages[g.atlas.page - 1]
+	return p.pixels != nil && p.generation == g.atlas.generation
+}
+
+// Trim stale CPU glyph masks once a cache exceeds limit. Called at frame end,
 // after every Atlas_Batch has finished drawing, so no Cached_Glyph pointers or
-// Atlas_Draw slices are live. Glyphs whose atlas slot lives on a page touched
-// during the just-finished frame stay cached; cold entries are freed and
-// re-rasterize on demand if needed again.
-glyph_cache_trim :: proc(font: ^Font, limit: int = GLYPH_CACHE_LIMIT) {
+// Atlas_Draw slices are live. Entries whose atlas slot is still valid (matching
+// page generation) are never trimmed, so dirty-region partial repaints such as
+// caret blinks cannot thrash resident glyphs. Only entries on evicted pages or
+// with no atlas slot that have gone unused for at least min_age frames are
+// eligible, trimmed oldest-first down to limit/2 (hysteresis).
+glyph_cache_trim :: proc(font: ^Font, limit: int = GLYPH_CACHE_LIMIT, min_age: u64 = GLYPH_CACHE_STALE_FRAMES) {
 	a := &font.atlas
-	is_warm :: proc(a: ^Glyph_Atlas, g: Cached_Glyph) -> bool {
-		if g.atlas.page <= 0 || g.atlas.page > len(a.pages) {
+	target := limit / 2
+	is_evictable :: proc(a: ^Glyph_Atlas, g: Cached_Glyph, min_age: u64) -> bool {
+		if glyph_has_valid_slot(a, g) {
 			return false
 		}
-		p := a.pages[g.atlas.page - 1]
-		return p.pixels != nil && p.generation == g.atlas.generation && p.last_used > a.frame_start
+		age := a.frame >= g.last_frame ? a.frame - g.last_frame : 0
+		return age >= min_age
 	}
 	if len(font.glyphs) > limit {
-		stale := make([dynamic]Glyph_Key, 0, len(font.glyphs), font.allocator)
+		Candidate :: struct {
+			key:        Glyph_Key,
+			last_frame: u64,
+		}
+		stale := make([dynamic]Candidate, 0, len(font.glyphs), font.allocator)
 		defer delete(stale)
 		for k, g in font.glyphs {
-			if !is_warm(a, g) {
-				append(&stale, k)
+			if is_evictable(a, g, min_age) {
+				append(&stale, Candidate{k, g.last_frame})
 			}
 		}
-		for k in stale {
-			if g, ok := font.glyphs[k]; ok {
+		need := len(font.glyphs) - target
+		if len(stale) > need {
+			slice.sort_by(stale[:], proc(x, y: Candidate) -> bool { return x.last_frame < y.last_frame })
+			resize(&stale, need)
+		}
+		for c in stale {
+			if g, ok := font.glyphs[c.key]; ok {
 				delete(g.alpha, font.allocator)
 				delete(g.rgba, font.allocator)
 				if g.texture != nil { sdl.DestroyTexture(g.texture) }
-				delete_key(&font.glyphs, k)
+				delete_key(&font.glyphs, c.key)
 			}
 		}
 	}
 	if s := font.shaper; s != nil && len(s.glyphs) > limit {
-		stale := make([dynamic]Shaped_Glyph_Key, 0, len(s.glyphs), s.allocator)
+		Candidate :: struct {
+			key:        Shaped_Glyph_Key,
+			last_frame: u64,
+		}
+		stale := make([dynamic]Candidate, 0, len(s.glyphs), s.allocator)
 		defer delete(stale)
 		for k, g in s.glyphs {
-			if !is_warm(a, g) {
-				append(&stale, k)
+			if is_evictable(a, g, min_age) {
+				append(&stale, Candidate{k, g.last_frame})
 			}
 		}
-		for k in stale {
-			if g, ok := s.glyphs[k]; ok {
+		need := len(s.glyphs) - target
+		if len(stale) > need {
+			slice.sort_by(stale[:], proc(x, y: Candidate) -> bool { return x.last_frame < y.last_frame })
+			resize(&stale, need)
+		}
+		for c in stale {
+			if g, ok := s.glyphs[c.key]; ok {
 				delete(g.alpha, s.allocator)
 				delete(g.rgba, s.allocator)
-				delete_key(&s.glyphs, k)
+				delete_key(&s.glyphs, c.key)
 			}
 		}
 	}
@@ -133,30 +165,35 @@ glyph_cache_trim :: proc(font: ^Font, limit: int = GLYPH_CACHE_LIMIT) {
 atlas_frame_end :: proc(font: ^Font) {
 	a := &font.atlas
 	a.in_frame = false
-	defer if a.clock > a.frame_start && (len(font.glyphs) > GLYPH_CACHE_LIMIT || (font.shaper != nil && len(font.shaper.glyphs) > GLYPH_CACHE_LIMIT)) {
-		glyph_cache_trim(font, GLYPH_CACHE_LIMIT)
+	if len(a.pages) > ATLAS_PAGE_LIMIT {
+		// Keep eight warm pages or the current working set, whichever is larger.
+		// Leave holes so live glyphs keep their slot indices.
+		resident := 0
+		for p in a.pages { if p.pixels != nil { resident += 1 } }
+		for i := len(a.pages)-1; i >= 0 && resident > ATLAS_PAGE_LIMIT; i -= 1 {
+			p := &a.pages[i]
+			if p.pixels == nil || p.last_used > a.frame_start { continue }
+			for &active in a.current { if active == i+1 { active = 0 } }
+			atlas_page_destroy(p, font)
+			p^ = {}
+			resident -= 1
+			a.trace_evicted += 1
+		}
+		for len(a.pages) > 0 && a.pages[len(a.pages)-1].pixels == nil { pop(&a.pages) }
 	}
-	if len(a.pages) <= ATLAS_PAGE_LIMIT { return }
-	// Keep eight warm pages or the current working set, whichever is larger.
-	// Leave holes so live glyphs keep their slot indices.
-	resident := 0
-	for p in a.pages { if p.pixels != nil { resident += 1 } }
-	for i := len(a.pages)-1; i >= 0 && resident > ATLAS_PAGE_LIMIT; i -= 1 {
-		p := &a.pages[i]
-		if p.pixels == nil || p.last_used > a.frame_start { continue }
-		for &active in a.current { if active == i+1 { active = 0 } }
-		atlas_page_destroy(p, font)
-		p^ = {}
-		resident -= 1
-		a.trace_evicted += 1
+	over_cap := len(font.glyphs) > GLYPH_CACHE_LIMIT || (font.shaper != nil && len(font.shaper.glyphs) > GLYPH_CACHE_LIMIT)
+	if over_cap && a.frame >= a.next_trim_frame {
+		glyph_cache_trim(font, GLYPH_CACHE_LIMIT, GLYPH_CACHE_STALE_FRAMES)
+		a.next_trim_frame = a.frame + GLYPH_CACHE_STALE_FRAMES
 	}
-	for len(a.pages) > 0 && a.pages[len(a.pages)-1].pixels == nil { pop(&a.pages) }
+	a.frame += 1
 }
 
 atlas_store :: proc(font: ^Font, g: ^Cached_Glyph) -> Atlas_Slot {
 	if g.width > ATLAS_EDGE || g.height > ATLAS_EDGE { return {} }
 	a := &font.atlas
 	a.clock += 1
+	g.last_frame = a.frame
 	if 0 < g.atlas.page && g.atlas.page <= len(a.pages) && g.atlas.generation == a.pages[g.atlas.page-1].generation {
 		a.pages[g.atlas.page-1].last_used = a.clock
 		return g.atlas

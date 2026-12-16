@@ -372,7 +372,7 @@ test_smooth_text_color_fallback_folds_phase_and_tone :: proc(t: ^testing.T) {
 @(test)
 test_smooth_text_glyph_cache_trim :: proc(t: ^testing.T) {
 	sync.mutex_guard(&sdl_test_mu)
-	surf := sdl.CreateSurface(256, 64, .RGBA32)
+	surf := sdl.CreateSurface(480, 64, .RGBA32)
 	if !testing.expect(t, surf != nil) { return }
 	defer sdl.DestroySurface(surf)
 	r := sdl.CreateSoftwareRenderer(surf)
@@ -383,31 +383,136 @@ test_smooth_text_glyph_cache_trim :: proc(t: ^testing.T) {
 	if !testing.expect(t, font_init(&font)) { return }
 	defer font_destroy(&font)
 
-	// Frame 0: populate shaped glyphs (and unshaped glyphs via font_get_glyph).
+	full_text := "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+
+	// Full frame 0: populate shaped glyphs onto a valid atlas page, plus unslotted CPU glyphs.
 	font.atlas.frame_start = font.atlas.clock
 	font.atlas.in_frame = true
-	_ = font_draw_text(&font, r, "ABCDEFGHIJKLMNOPQRSTUVWXYZ", 4, 10, 14, {234, 236, 239, 255}, 1, 1)
-	for ch in "abcdefghij" {
-		_ = font_get_glyph(&font, ch, 14) // unslotted cold CPU masks
+	_ = font_draw_text(&font, r, full_text, 4, 10, 14, {234, 236, 239, 255}, 1, 1)
+	for ch in "abcdefghijklmnop" {
+		_ = font_get_glyph(&font, ch, 14) // unslotted CPU masks (no atlas slot)
 	}
 	atlas_frame_end(&font)
-	before_shaped := len(font.shaper.glyphs)
-	before_unshaped := len(font.glyphs)
-	testing.expect(t, before_shaped >= 20)
-	testing.expect_value(t, before_unshaped, 10)
 
-	// Invalidate atlas pages so frame-0 glyphs become cold, then draw only "Hi" on frame 1.
-	atlas_clear_pages(&font)
+	before_shaped := len(font.shaper.glyphs)
+	testing.expect(t, before_shaped >= 30)
+	testing.expect_value(t, len(font.glyphs), 16)
+
+	// Warm the partial-frame caret glyph once, then record raster count.
 	font.atlas.frame_start = font.atlas.clock
 	font.atlas.in_frame = true
-	_ = font_draw_text(&font, r, "Hi", 4, 10, 14, {234, 236, 239, 255}, 1, 1)
+	_ = font_draw_text(&font, r, "|", 4, 34, 14, {234, 236, 239, 255}, 1, 1)
 	atlas_frame_end(&font)
+	rasters_before_partials := font.atlas.trace_rasters
 
-	glyph_cache_trim(&font, 4)
-	testing.expectf(t, len(font.shaper.glyphs) < before_shaped && len(font.shaper.glyphs) >= 2,
-		"expected trim to drop cold shaped glyphs while keeping warm 'Hi': before=%d after=%d",
-		before_shaped, len(font.shaper.glyphs))
-	testing.expect_value(t, len(font.glyphs), 0)
+	// Run 80 partial frames (exceeding GLYPH_CACHE_STALE_FRAMES) with a trim cap
+	// far below the resident working set. Resident glyphs with valid atlas slots
+	// must NEVER be trimmed, while unslotted stale entries trim with hysteresis
+	// down to limit/2 (= 4).
+	for _ in 0 ..< 80 {
+		font.atlas.frame_start = font.atlas.clock
+		font.atlas.in_frame = true
+		_ = font_draw_text(&font, r, "|", 4, 34, 14, {234, 236, 239, 255}, 1, 1)
+		atlas_frame_end(&font)
+		glyph_cache_trim(&font, 8, 10)
+	}
+
+	// Unslotted stale entries trimmed with hysteresis to limit/2 (4), not 0.
+	testing.expect_value(t, len(font.glyphs), 4)
+	// Valid-slot shaped glyphs stayed intact despite 80 partial frames over the cap.
+	testing.expect(t, len(font.shaper.glyphs) >= before_shaped)
+
+	// Next full frame must cause ZERO re-rasterisations.
+	font.atlas.frame_start = font.atlas.clock
+	font.atlas.in_frame = true
+	_ = font_draw_text(&font, r, full_text, 4, 10, 14, {234, 236, 239, 255}, 1, 1)
+	atlas_frame_end(&font)
+	testing.expect_value(t, font.atlas.trace_rasters, rasters_before_partials)
+
+	// Now simulate page eviction (invalid slots) followed by a short burst of
+	// partial frames (< min_age): hysteresis age protects recently used evicted
+	// entries so the next full frame still causes ZERO re-rasterisations.
+	atlas_clear_pages(&font)
+	for _ in 0 ..< 4 {
+		font.atlas.frame_start = font.atlas.clock
+		font.atlas.in_frame = true
+		_ = font_draw_text(&font, r, "|", 4, 34, 14, {234, 236, 239, 255}, 1, 1)
+		atlas_frame_end(&font)
+		glyph_cache_trim(&font, 8, 10)
+	}
+	font.atlas.frame_start = font.atlas.clock
+	font.atlas.in_frame = true
+	_ = font_draw_text(&font, r, full_text, 4, 10, 14, {234, 236, 239, 255}, 1, 1)
+	atlas_frame_end(&font)
+	testing.expect_value(t, font.atlas.trace_rasters, rasters_before_partials)
+
+	// Finally, once evicted entries age past min_age, trim reclaims them down to
+	// limit/2 while keeping entries on the current valid page.
+	atlas_clear_pages(&font)
+	for _ in 0 ..< 12 {
+		font.atlas.frame_start = font.atlas.clock
+		font.atlas.in_frame = true
+		_ = font_draw_text(&font, r, "|", 4, 34, 14, {234, 236, 239, 255}, 1, 1)
+		atlas_frame_end(&font)
+	}
+	glyph_cache_trim(&font, 8, 10)
+	testing.expectf(t, len(font.shaper.glyphs) == 4,
+		"expected aged evicted shaped glyphs to trim to limit/2 (4), got %d", len(font.shaper.glyphs))
+}
+
+@(test)
+test_smooth_text_path_extent_independent_of_hinting :: proc(t: ^testing.T) {
+	sync.mutex_guard(&sdl_test_mu)
+	surf := sdl.CreateSurface(400, 240, .RGBA32)
+	if !testing.expect(t, surf != nil) { return }
+	defer sdl.DestroySurface(surf)
+	r := sdl.CreateSoftwareRenderer(surf)
+	if !testing.expect(t, r != nil) { return }
+	defer sdl.DestroyRenderer(r)
+
+	resolve_once :: proc(t: ^testing.T, r: ^sdl.Renderer, legacy: bool) -> (arc_ext, bez_ext, arc_bounds, bez_bounds: dagda.Rect) {
+		h: Host
+		h.renderer = r
+		h.viewport = {400, 240}
+		if !testing.expect(t, font_init(&h.font)) { return }
+		defer {
+			text_path_cache_destroy(&h.text_path_cache)
+			delete(h.text_paths)
+			font_destroy(&h.font)
+		}
+		h.font.legacy_text = legacy
+
+		els := [2]dagda.Resolved_Element{
+			{info = {id = 1, role = "path.arc_up"}, kind = .Label, text = "DAGDA ARC TOP"},
+			{info = {id = 2, role = "path.bezier"}, kind = .Label, text = "Smooth Curve"},
+		}
+		entries := [2]Text_Path_Entry{
+			{id = 1, path = dagda.Path_Arc{center = {200, 140}, radii = {100, 80}, start = 200, sweep = 140}, options = {align = .Center}},
+			{id = 2, path = dagda.Path_Cubic{p0 = {40, 200}, p1 = {140, 150}, p2 = {260, 230}, p3 = {360, 190}}, options = {align = .Center}},
+		}
+		lstyles := [2]dagda.Label_Style_Entry{
+			{id = 1, style = {color = dagda.Color{234, 236, 239, 255}, font_size = 18}},
+			{id = 2, style = {color = dagda.Color{234, 236, 239, 255}, font_size = 16}},
+		}
+		h.app.text_paths = entries[:]
+		h.frame.has_canvas = true
+		h.frame.transform = {scale = 1}
+		h.frame.elements = els[:]
+		h.frame.label_styles = lstyles[:]
+		if !testing.expect(t, host_resolve_text_paths(&h)) { return }
+		tp1, ok1 := dagda.text_path_of(h.frame, 1)
+		tp2, ok2 := dagda.text_path_of(h.frame, 2)
+		testing.expect(t, ok1 && ok2)
+		return tp1.extent_window, tp2.extent_window, h.frame.elements[0].bounds, h.frame.elements[1].bounds
+	}
+
+	s_arc, s_bez, s_ab, s_bb := resolve_once(t, r, false)
+	l_arc, l_bez, l_ab, l_bb := resolve_once(t, r, true)
+	testing.expect(t, s_arc.width > 50 && s_bez.width > 50)
+	testing.expect_value(t, s_arc, l_arc)
+	testing.expect_value(t, s_bez, l_bez)
+	testing.expect_value(t, s_ab, l_ab)
+	testing.expect_value(t, s_bb, l_bb)
 }
 
 @(test)

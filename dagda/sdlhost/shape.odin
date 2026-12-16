@@ -1229,6 +1229,7 @@ shaped_glyph_get :: proc(font: ^Font, s: ^Shaper, face: ^Shape_Face, id: u16, px
 	}
 	key := Shaped_Glyph_Key{face = face, id = id, px = px, phase = p, tone = tn}
 	if g, ok := &s.glyphs[key]; ok {
+		g.last_frame = font.atlas.frame
 		return g
 	}
 	context.allocator = s.allocator
@@ -1240,7 +1241,9 @@ shaped_glyph_get :: proc(font: ^Font, s: ^Shaper, face: ^Shape_Face, id: u16, px
 	} else {
 		font_set_size(font, px)
 	}
+	font.atlas.trace_rasters += 1
 	g, _ := font_raster_glyph_ex(ft, u32(id), px, font.legacy_text, p, tn)
+	g.last_frame = font.atlas.frame
 	return shaped_glyph_store(s, key, g)
 }
 

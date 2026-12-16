@@ -60,11 +60,15 @@ written.
   `App.disable_smooth_text = true` / `DAGDA_LEGACY_TEXT=1` to keep exact
   v0.18.0 text bytes.
 - Shaped text measurements (`measure_text`, `measure_text_metrics`,
-  `measure_styled_text`, and `--tree` / `audit.json` bounds) are unchanged
-  because shaping already used unhinted `kb_text_shape` advances. Only the
-  unshaped fallback path (`font_logical_advance`, when a font cannot be parsed
-  by the shaper) now reads `FT_LOAD_TARGET_LIGHT` advances instead of
-  full-hinted advances.
+  `measure_styled_text`, and `--tree` / `audit.json` bounds for straight text)
+  are unchanged because shaping already used unhinted `kb_text_shape` advances.
+  Curved `text-on-path` extents (`text_path.extent`, `bounds`, `drawn`, and
+  `drawn_pixels`) now derive from unhinted glyph outline control boxes
+  (`FT_Outline_Get_CBox`) rather than hinted glyph bitmaps, so they no longer
+  depend on the hinting mode (and may shift by up to ~1 px relative to
+  v0.18.0's bitmap-derived boxes). Only the unshaped fallback path
+  (`font_logical_advance`, when a font cannot be parsed by the shaper) now
+  reads `FT_LOAD_TARGET_LIGHT` advances instead of full-hinted advances.
 
 ### How to check
 
