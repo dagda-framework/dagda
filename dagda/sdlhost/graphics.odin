@@ -244,8 +244,9 @@ paint_span :: proc(r: ^sdl.Renderer, y, left, right: f32, color: dagda.Color) {
 	x0 := math.ceil(left - 0.5)
 	x1 := math.ceil(right - 0.5)
 	if x1 <= x0 || color.a == 0 { return }
+	sdl.SetRenderDrawColor(r, color.r, color.g, color.b, color.a)
 	row := sdl.FRect{x0, y, x1-x0, 1}
-	fill_rect_exact(r, row, color)
+	sdl.RenderFillRect(r, &row)
 }
 
 // --- Anti-aliased contour rows (#300) ---------------------------------------
@@ -350,11 +351,7 @@ Span_Runs :: struct {
 }
 
 @(private = "file")
-span_run_paint :: proc(r: ^sdl.Renderer, edges: ^Contour_Edge_Batch, run: Span_Run) {
-	if edges.enabled && (edges.all_metal || run.color.a < 255) {
-		contour_edge_batch_push_rect(edges, i32(run.x0), i32(run.y0), i32(run.x1 - run.x0), i32(run.y1 - run.y0), run.color)
-		return
-	}
+span_run_paint :: proc(r: ^sdl.Renderer, run: Span_Run) {
 	sdl.SetRenderDrawColor(r, run.color.r, run.color.g, run.color.b, run.color.a)
 	rect := sdl.FRect{f32(run.x0), run.y0, f32(run.x1 - run.x0), run.y1 - run.y0}
 	sdl.RenderFillRect(r, &rect)
@@ -362,11 +359,8 @@ span_run_paint :: proc(r: ^sdl.Renderer, edges: ^Contour_Edge_Batch, run: Span_R
 
 // paint_pixels paints columns [x0, x1) of row y, extending the run that
 // ended on the row above with the same columns and colour if there is one.
-// On GPU renderers, translucent spans (and on Metal, all spans of the
-// contour) are routed through Contour_Edge_Batch for exact integer blending
-// (#319) so they match SDL software bit-for-bit.
 @(private = "file")
-paint_pixels :: proc(r: ^sdl.Renderer, runs: ^Span_Runs, edges: ^Contour_Edge_Batch, y: f32, x0, x1: int, color: dagda.Color) {
+paint_pixels :: proc(r: ^sdl.Renderer, runs: ^Span_Runs, y: f32, x0, x1: int, color: dagda.Color) {
 	if x1 <= x0 || color.a == 0 { return }
 	for &run in runs.runs[:runs.n] {
 		if run.x0 == x0 && run.x1 == x1 && run.y1 == y && run.color == color {
@@ -376,7 +370,7 @@ paint_pixels :: proc(r: ^sdl.Renderer, runs: ^Span_Runs, edges: ^Contour_Edge_Ba
 		}
 	}
 	if runs.n == SPAN_RUNS_MAX {
-		span_run_paint(r, edges, runs.runs[0])
+		span_run_paint(r, runs.runs[0])
 		copy(runs.runs[:], runs.runs[1:runs.n])
 		runs.n -= 1
 	}
@@ -387,7 +381,7 @@ paint_pixels :: proc(r: ^sdl.Renderer, runs: ^Span_Runs, edges: ^Contour_Edge_Ba
 // span_runs_end_row paints and drops every run the row just finished did
 // not extend; they cannot continue past a gap.
 @(private = "file")
-span_runs_end_row :: proc(r: ^sdl.Renderer, runs: ^Span_Runs, edges: ^Contour_Edge_Batch) {
+span_runs_end_row :: proc(r: ^sdl.Renderer, runs: ^Span_Runs) {
 	kept := 0
 	for i in 0 ..< runs.n {
 		run := runs.runs[i]
@@ -396,15 +390,15 @@ span_runs_end_row :: proc(r: ^sdl.Renderer, runs: ^Span_Runs, edges: ^Contour_Ed
 			runs.runs[kept] = run
 			kept += 1
 		} else {
-			span_run_paint(r, edges, run)
+			span_run_paint(r, run)
 		}
 	}
 	runs.n = kept
 }
 
 @(private = "file")
-span_runs_flush :: proc(r: ^sdl.Renderer, runs: ^Span_Runs, edges: ^Contour_Edge_Batch) {
-	for run in runs.runs[:runs.n] { span_run_paint(r, edges, run) }
+span_runs_flush :: proc(r: ^sdl.Renderer, runs: ^Span_Runs) {
+	for run in runs.runs[:runs.n] { span_run_paint(r, run) }
 	runs.n = 0
 }
 
@@ -418,13 +412,9 @@ paint_contour_rows :: proc(r: ^sdl.Renderer, b: sdl.FRect, rx, ry, dx, dy: f32, 
 	if dx <= 0 && dy <= 0 { ib, irx, iry = b, rx, ry }
 	clip_x0, clip_x1 := int(rows.x), int(rows.x + rows.w)
 	runs: Span_Runs
-	edge_batch := contour_edge_batch_init(r, rows)
-	defer {
-		span_runs_flush(r, &runs, &edge_batch)
-		contour_edge_batch_flush(r, &edge_batch)
-	}
+	defer span_runs_flush(r, &runs)
 	for iy in rows.y ..< rows.y + rows.h {
-		defer span_runs_end_row(r, &runs, &edge_batch)
+		defer span_runs_end_row(r, &runs)
 		y := f32(iy)
 		row: Contour_Row
 		any_outer, all_outer, any_inner, all_inner := false, true, false, true
@@ -518,20 +508,20 @@ paint_contour_rows :: proc(r: ^sdl.Renderer, b: sdl.FRect, rx, ry, dx, dy: f32, 
 						color, ok = contour_edge_color(co, ci, fill, stroke)
 					}
 					if !run_ok || !ok || color != run_color {
-						if run_ok { paint_pixels(r, &runs, &edge_batch, y, run_x, x, run_color) }
+						if run_ok { paint_pixels(r, &runs, y, run_x, x, run_color) }
 						run_x, run_color, run_ok = x, color, ok
 					}
 					x += 1
 				}
-				if run_ok { paint_pixels(r, &runs, &edge_batch, y, run_x, x, run_color) }
+				if run_ok { paint_pixels(r, &runs, y, run_x, x, run_color) }
 				continue
 			}
 			co, ci := contour_row_coverage(&row, f32(x))
 			// A run of interior columns, solid in one colour.
 			if ci >= 1 {
-				paint_pixels(r, &runs, &edge_batch, y, x, next_edge, fill)
+				paint_pixels(r, &runs, y, x, next_edge, fill)
 			} else if co >= 1 {
-				paint_pixels(r, &runs, &edge_batch, y, x, next_edge, stroke)
+				paint_pixels(r, &runs, y, x, next_edge, stroke)
 			}
 			x = next_edge
 		}
@@ -546,7 +536,9 @@ draw_contour :: proc(r: ^sdl.Renderer, bounds: sdl.FRect, g: Graphic, ellipse: b
 	rows := clip
 	if g.stroke.a == 0 && g.fill.a == 0 { return }
 	if !ellipse && !(g.corner_radius > 0) && (g.stroke.a == 0 || !(g.stroke_width > 0)) {
-		fill_rect_exact(r, b, g.fill)
+		if g.fill.a == 0 { return }
+		sdl.SetRenderDrawColor(r, g.fill.r, g.fill.g, g.fill.b, g.fill.a)
+		fill_rect_snapped(r, b)
 		return
 	}
 	if ellipse && g.corner_radius > 0 {
@@ -841,7 +833,6 @@ graphic_draw :: proc(h: ^Host, el: dagda.Resolved_Element, b: sdl.FRect, sx, sy:
 	}
 	if el.kind == .Image {
 		if has_graphic {
-			contour_deferred_flush_if_overlaps_frect(r, b)
 			draw_image(h, g, b, sx, sy, angle, opacity, frame_canvas_scale(h.frame, el.zoomed))
 		}
 		return
@@ -892,7 +883,6 @@ graphic_draw :: proc(h: ^Host, el: dagda.Resolved_Element, b: sdl.FRect, sx, sy:
 	scale := frame_canvas_scale(h.frame, el.zoomed)
 	if el.kind == .Line {
 		if has_graphic {
-			contour_deferred_flush_if_overlaps(r, clip)
 			// A level or upright line fills whole-pixel rectangles
 			// (draw_axis_line, #320 and #336); the clip above is the
 			// stroke band and cuts the caps at the bounds.
@@ -901,7 +891,6 @@ graphic_draw :: proc(h: ^Host, el: dagda.Resolved_Element, b: sdl.FRect, sx, sy:
 		return
 	}
 	if surf_raster {
-		contour_deferred_flush_if_overlaps(r, clip)
 		path_pts: []dagda.Point
 		ok_pts := el.kind != .Path
 		if el.kind == .Path {
@@ -934,7 +923,6 @@ graphic_draw :: proc(h: ^Host, el: dagda.Resolved_Element, b: sdl.FRect, sx, sy:
 		has_grad = false
 	}
 	if el.kind == .Path {
-		contour_deferred_flush_if_overlaps(r, clip)
 		path_pts, has_pts := path_points_for(h, el.info.id)
 		if !has_pts {
 			return
@@ -950,7 +938,6 @@ graphic_draw :: proc(h: ^Host, el: dagda.Resolved_Element, b: sdl.FRect, sx, sy:
 		return
 	}
 	if has_grad {
-		contour_deferred_flush_if_overlaps(r, clip)
 		_ = draw_gradient_fill(h, el, b, grad, g.corner_radius, nil, scale*sx, scale*sy, angle, opacity, clip)
 		if g.stroke.a > 0 && g.stroke_width > 0 {
 			g_stroke := g
@@ -968,7 +955,6 @@ graphic_draw :: proc(h: ^Host, el: dagda.Resolved_Element, b: sdl.FRect, sx, sy:
 		return
 	}
 	if angle != 0 {
-		contour_deferred_flush_if_overlaps(r, clip)
 		if el.kind == .Ellipse {
 			draw_rotated_ellipse(r, b, g, scale*sx, scale*sy, angle)
 		} else {

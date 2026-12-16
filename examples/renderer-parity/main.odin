@@ -1,8 +1,9 @@
 // renderer-parity draws the #319 anti-aliased curved shapes (filled rounded
-// rectangle, filled ellipse, stroked curves, translucent curve) and the #329
-// fractional non-raster rectangle fills (x = n+0.25, n+0.5, n+0.75, and a 1px
-// separator at x = 207.6) on a 420 x 280 canvas for software vs GPU parity
-// testing at 1x and 2x (both full and dirty-region partial repaints).
+// rectangle, filled ellipse, stroked curves, translucent curve, dashed filled
+// rounded rectangle) and the #329 fractional non-raster rectangle fills
+// (x = n+0.25, n+0.5, n+0.75, and a 1px separator at x = 207.6) on a
+// 420 x 280 canvas for software vs GPU parity testing at 1x and 2x (both full
+// and dirty-region partial repaints).
 package main
 
 import "core:fmt"
@@ -12,22 +13,23 @@ import "dagda:dagda/sdlhost"
 
 CANVAS :: dagda.Size{420, 280}
 
-ID_BG            :: dagda.Object_Id(1)
-ID_ROUNDED       :: dagda.Object_Id(2)
-ID_ELLIPSE       :: dagda.Object_Id(3)
-ID_STROKED_RECT  :: dagda.Object_Id(4)
-ID_STROKED_ELL   :: dagda.Object_Id(5)
-ID_ALPHA_ROUNDED :: dagda.Object_Id(6)
-ID_FRAC_25       :: dagda.Object_Id(7)
-ID_FRAC_50       :: dagda.Object_Id(8)
-ID_FRAC_75       :: dagda.Object_Id(9)
-ID_FRAC_SEP      :: dagda.Object_Id(10)
-ID_TOGGLE        :: dagda.Object_Id(11)
+ID_BG             :: dagda.Object_Id(1)
+ID_ROUNDED        :: dagda.Object_Id(2)
+ID_ELLIPSE        :: dagda.Object_Id(3)
+ID_STROKED_RECT   :: dagda.Object_Id(4)
+ID_STROKED_ELL    :: dagda.Object_Id(5)
+ID_ALPHA_ROUNDED  :: dagda.Object_Id(6)
+ID_FRAC_25        :: dagda.Object_Id(7)
+ID_FRAC_50        :: dagda.Object_Id(8)
+ID_FRAC_75        :: dagda.Object_Id(9)
+ID_FRAC_SEP       :: dagda.Object_Id(10)
+ID_TOGGLE         :: dagda.Object_Id(11)
+ID_DASHED_ROUNDED :: dagda.Object_Id(12)
 
 App_State :: struct {
 	toggled:       bool,
-	elements:      [11]dagda.Canvas_Element,
-	graphics:      [10]sdlhost.Graphic,
+	elements:      [12]dagda.Canvas_Element,
+	graphics:      [11]sdlhost.Graphic,
 	button_styles: [1]dagda.Button_Style_Entry,
 }
 
@@ -48,7 +50,9 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 		{info = {id = ID_FRAC_75, role = "parity.frac.75"}, kind = .Rectangle, bounds = {140.75, 200.75, 36, 28}},
 		{info = {id = ID_FRAC_SEP, role = "parity.frac.sep"}, kind = .Rectangle, bounds = {207.6, 200, 1, 30}},
 		// Interactive rounded button in its own 64x64 tile to trigger partial repaints (#363)
-		{info = {id = ID_TOGGLE, role = "parity.toggle"}, kind = .Button, bounds = {270, 200, 56, 32}},
+		{info = {id = ID_TOGGLE, role = "parity.toggle"}, kind = .Button, bounds = {260, 200, 54, 32}},
+		// Dashed filled rounded rectangle: ensures dashes are painted above the fill on every renderer
+		{info = {id = ID_DASHED_ROUNDED, role = "parity.dashed.rounded"}, kind = .Rectangle, bounds = {328, 196, 80, 44}},
 	}
 	toggle_fill := a.toggled ? dagda.Color{40, 110, 220, 255} : dagda.Color{190, 65, 55, 255}
 	a.graphics = {
@@ -62,6 +66,7 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 		{id = ID_FRAC_50, fill = {30, 120, 70, 255}},
 		{id = ID_FRAC_75, fill = {160, 60, 40, 255}},
 		{id = ID_FRAC_SEP, fill = {52, 59, 72, 255}},
+		{id = ID_DASHED_ROUNDED, fill = {16, 60, 120, 255}, stroke = {250, 240, 200, 255}, stroke_width = 3, corner_radius = 10, dash_length = 12, dash_gap = 8},
 	}
 	a.button_styles = {
 		{id = ID_TOGGLE, style = {fill = toggle_fill, border = dagda.Color{0, 0, 0, 0}, corner_radius = 8}},

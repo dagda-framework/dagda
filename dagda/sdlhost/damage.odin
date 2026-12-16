@@ -309,9 +309,6 @@ host_render_line :: proc(h: ^Host, x0, y0, x1, y1: f32) -> bool {
 		return false
 	}
 	r := h.renderer
-	lx0_f := min(x0, x1) - 1
-	ly0_f := min(y0, y1) - 1
-	contour_deferred_flush_if_overlaps_frect(r, {lx0_f, ly0_f, max(x0, x1) - lx0_f + 2, max(y0, y1) - ly0_f + 2})
 	if !h.damage.has_clip || sdl.GetRenderTarget(r) != h.damage.target {
 		return sdl.RenderLine(r, x0, y0, x1, y1)
 	}
@@ -375,6 +372,9 @@ host_render_lines :: proc(h: ^Host, pts: []sdl.FPoint) -> bool {
 		return false
 	}
 	r := h.renderer
+	if !h.damage.has_clip || sdl.GetRenderTarget(r) != h.damage.target {
+		return sdl.RenderLines(r, raw_data(pts), i32(len(pts)))
+	}
 	min_x, max_x := pts[0].x, pts[0].x
 	min_y, max_y := pts[0].y, pts[0].y
 	for p in pts[1:] {
@@ -382,10 +382,6 @@ host_render_lines :: proc(h: ^Host, pts: []sdl.FPoint) -> bool {
 		max_x = max(max_x, p.x)
 		min_y = min(min_y, p.y)
 		max_y = max(max_y, p.y)
-	}
-	contour_deferred_flush_if_overlaps_frect(r, {min_x - 1, min_y - 1, max_x - min_x + 2, max_y - min_y + 2})
-	if !h.damage.has_clip || sdl.GetRenderTarget(r) != h.damage.target {
-		return sdl.RenderLines(r, raw_data(pts), i32(len(pts)))
 	}
 	clip := h.damage.clip
 	lx0 := i32(math.floor(min_x)) - 1

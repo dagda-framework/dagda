@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """Run the renderer-parity throughput benchmark (#319, #329) and check for regressions.
 
-Measures four 1200x800 full-repaint scenes of 400 shapes (50x30):
+Measures five 1200x800 full-repaint scenes of 400 shapes (50x30):
   mode 0: 400 sharp opaque rectangles
   mode 1: 400 rounded rectangles (r = 6)
   mode 2: 400 rounded rectangles + translucent rounded overlay (a = 128, r = 16)
   mode 3: 400 rounded rectangles + translucent sharp scrim (a = 128, r = 0)
+  mode 4: 400 rounded rectangles (r = 6) + a 2px line across each rect's edge
 
 Defaults to Metal on macOS (SDL_VIDEODRIVER=cocoa DAGDA_GPU_RENDERER=metal)
 and OpenGL on Linux (SDL_VIDEODRIVER=offscreen DAGDA_GPU_RENDERER=opengl).
@@ -22,8 +23,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 BENCH_RE = re.compile(
-    r"BENCH renderer=(\S+) mode=(\d+) mean=([0-9.]+) ms median=([0-9.]+) ms "
-    r"metal_draws/f=(\d+) gl_copies/f=(\d+) readbacks/f=(\d+)"
+    r"BENCH renderer=(\S+) mode=(\d+) mean=([0-9.]+) ms median=([0-9.]+) ms"
 )
 
 
@@ -68,11 +68,11 @@ def main() -> int:
             rows.append(m.groups())
 
     if rows:
-        print(f"{'Renderer':<10} {'Mode':<5} {'Mean ms':>9} {'Median ms':>10} {'Metal/f':>8} {'GLcopy/f':>9} {'Read/f':>7}")
-        for rname, mode, mean_s, med_s, md, gc, rb in rows:
-            print(f"{rname:<10} {mode:<5} {mean_s:>9} {med_s:>10} {md:>8} {gc:>9} {rb:>7}")
+        print(f"{'Renderer':<10} {'Mode':<5} {'Mean ms':>9} {'Median ms':>10}")
+        for rname, mode, mean_s, med_s in rows:
+            print(f"{rname:<10} {mode:<5} {mean_s:>9} {med_s:>10}")
 
-    if proc.returncode != 0 or len(rows) != 4:
+    if proc.returncode != 0 or len(rows) != 5:
         sys.stderr.write(combined)
         return proc.returncode or 1
     return 0

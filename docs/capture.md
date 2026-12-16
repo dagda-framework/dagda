@@ -197,24 +197,28 @@ matching `canvas_clip_rect`, axis-aligned lines, gradient fills, surface
 rasters and GPU top-left rasterization. Rectangles already on whole device
 pixels are unchanged, and adjacent fractional rectangles meet without gaps or
 overlaps; a sub-pixel sliver that contains no pixel centre (for example
-`[10.6, 10.8)`) paints nothing.
+`[10.6, 10.8)`) paints nothing. Opaque axis-aligned fills match the software
+renderer exactly on GPU renderers.
 
 Filled and stroked ellipses and rounded rectangles have anti-aliased edges
-(#300, #319). A pixel the outline crosses blends the shape's colour with what
-lies under it in proportion to how much of the pixel the shape covers; a pixel
-the shape covers completely keeps exactly the shape's colour, and a pixel
-wholly outside the element's bounds is untouched. A pixel test that expects an
-exact colour should sample inside the shape, not on its outline. On Apple
-Silicon Metal (tile-memory programmable blending) and OpenGL (batched GPU
-backdrop shader), anti-aliased contour edges and translucent plain fills
-composite with SDL3 software's exact truncating integer blend formula
-(`(src * a) / 255 + (dst * (255 - a)) / 255`), matching the software renderer
-bit-for-bit at 1x and 2x without per-shape CPU readbacks. Plain rectangles
-without a stroke, rotated shapes, gradients and paths are not anti-aliased.
+(#300). A pixel the outline crosses blends the shape's colour with what lies
+under it in proportion to how much of the pixel the shape covers; a pixel the
+shape covers completely keeps exactly the shape's colour, and a pixel wholly
+outside the element's bounds is untouched. A pixel test that expects an exact
+colour should sample inside the shape, not on its outline. On GPU renderers,
+anti-aliased edges of rounded rectangles and ellipses, translucent fills,
+dashes, diagonal lines, rotated shapes and paths may differ from software by
+at most one to two levels per channel (SDL software truncates both terms of
+`(src * a) / 255 + (dst * (255 - a)) / 255`, while GPU renderers round in
+floating point: up to one level for black or white, up to two for general
+colours) — or by a few edge pixels for dash and diagonal geometry — because
+each renderer uses its own blend rounding and triangle rasterization (#319). Plain rectangles without a stroke, rotated shapes,
+gradients and paths are not anti-aliased.
 [`examples/smooth-curves`](../examples/smooth-curves/) checks every edge pixel
 of a switch track and knob at output scale 1 and 2, and
-[`examples/renderer-parity`](../examples/renderer-parity/) verifies 0 differing
-pixels across software, Metal and OpenGL.
+[`examples/renderer-parity`](../examples/renderer-parity/) verifies exact
+snapped opaque fills and bounded edge tolerances across software, Metal and
+OpenGL.
 
 ## For hosts: one registry of host operations
 

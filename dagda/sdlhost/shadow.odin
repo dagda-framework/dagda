@@ -923,7 +923,6 @@ shadow_composite :: proc(h: ^Host, items: []Shadow_Item) -> bool {
 	}
 	defer text_box_pop_clip(r, prev_clip, had_clip)
 	sdl.SetRenderClipRect(r, &area)
-	contour_deferred_flush_if_overlaps(r, area)
 	surf := sdl.RenderReadPixels(r, &area)
 	if surf == nil {
 		return false
