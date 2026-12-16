@@ -207,3 +207,13 @@ clipboard_data :: proc(mime_type: string, allocator := context.allocator) -> (da
 	}
 	return clipboard_get_data(dispatch_host.clipboard, mime_type, allocator)
 }
+
+// set_clipboard_text writes UTF-8 text to the active host window's clipboard.
+// Permitted on the host thread during host-delivered callbacks (App.handle,
+// App.on_key, App.on_action, etc.). Returns false outside host callbacks.
+set_clipboard_text :: proc(text: string) -> bool {
+	if dispatch_host == nil || dispatch_in_builder {
+		return false
+	}
+	return clipboard_set(dispatch_host.clipboard, text)
+}

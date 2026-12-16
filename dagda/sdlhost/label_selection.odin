@@ -21,9 +21,30 @@ package sdlhost
 //     and palette selection colours (editing_field_palette / Palette.field_selection).
 //   - Apps with no selectable_text_targets do zero per-frame work.
 
+import "core:mem"
 import "core:strings"
 import "dagda:dagda"
 import sdl "vendor:sdl3"
+
+// Label_Selection_Range is one selectable read-only label's selected UTF-8
+// byte range [start, end) in reading order.
+Label_Selection_Range :: struct {
+	id:    dagda.Object_Id,
+	start: int,
+	end:   int,
+}
+
+// Label_Copy_Handler lets an app format the clipboard payload when the user
+// copies a read-only label selection (Primary+C or context menu Copy), for
+// example to copy selected Markdown blocks as Markdown source instead of plain
+// text (#408). Allocate override_text with allocator; the host frees it after
+// writing to the clipboard. Return handled = false to copy plain_text as usual.
+Label_Copy_Handler :: #type proc(
+	user_data: rawptr,
+	ranges: []Label_Selection_Range,
+	plain_text: string,
+	allocator: mem.Allocator,
+) -> (override_text: string, handled: bool)
 
 // Label_Text_Pos is a UTF-8 byte offset on a grapheme boundary in one
 // selectable read-only label.
@@ -40,13 +61,9 @@ Label_Sel_Granularity :: enum u8 {
 	Paragraph,
 }
 
-// Label_Sel_Range is one label's selected byte range [start, end) in reading order.
+// Label_Sel_Range is an internal alias for Label_Selection_Range.
 @(private = "package")
-Label_Sel_Range :: struct {
-	id:    dagda.Object_Id,
-	start: int,
-	end:   int,
-}
+Label_Sel_Range :: Label_Selection_Range
 
 @(private = "package")
 Label_Sel_Menu_Kind :: enum u8 {
@@ -346,7 +363,53 @@ label_sel_copy_to_clipboard :: proc(h: ^Host) -> bool {
 	if len(text) == 0 {
 		return false
 	}
+	if h.app.on_label_copy != nil {
+		ranges := make([dynamic]Label_Selection_Range, 0, 8)
+		defer delete(ranges)
+		label_sel_ranges(h, &ranges)
+		if override_text, handled := h.app.on_label_copy(h.app.user_data, ranges[:], text, context.allocator); handled {
+			defer delete(override_text)
+			if len(override_text) == 0 {
+				return false
+			}
+			return clipboard_set(h.clipboard, override_text)
+		}
+	}
 	return clipboard_set(h.clipboard, text)
+}
+
+// current_label_selection fills out with the active read-only label selection
+// ranges in reading order and returns true when a non-empty selection is active.
+// Permitted on the host thread during host callbacks (App.handle, App.on_key,
+// App.on_action, etc.).
+current_label_selection :: proc(out: ^[dynamic]Label_Selection_Range) -> bool {
+	if out != nil {
+		clear(out)
+	}
+	if dispatch_host == nil || dispatch_in_builder || out == nil {
+		return false
+	}
+	if !label_sel_has_selection(dispatch_host) {
+		return false
+	}
+	label_sel_ranges(dispatch_host, out)
+	return len(out) > 0
+}
+
+// request_label_selection sets the read-only label selection across one or
+// multiple selectable labels in the current frame (for example Select All
+// across a multi-block Markdown document). Permitted on the host thread during
+// host callbacks (not inside App.view or App.canvas builders).
+request_label_selection :: proc(
+	anchor_id: dagda.Object_Id,
+	anchor_offset: int,
+	focus_id: dagda.Object_Id,
+	focus_offset: int,
+) -> bool {
+	if dispatch_host == nil || dispatch_in_builder {
+		return false
+	}
+	return host_apply_label_selection(dispatch_host, anchor_id, anchor_offset, focus_id, focus_offset) == .Ok
 }
 
 // --- Word and paragraph ranges -----------------------------------------------

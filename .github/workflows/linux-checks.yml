@@ -64,6 +64,9 @@ jobs:
           # in-window inspector and source locations compiled in (#184).
           ./scripts/odin.sh test dagda/sdlhost -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -define:DAGDA_INSPECTOR=true -define:DAGDA_SOURCE_LOCATIONS=true
           ./scripts/odin.sh test dagda/controls -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
+          ./scripts/odin.sh test dagda/markdown -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
+          ./scripts/odin.sh check dagda/markdown -no-entry-point -collection:dagda=. -target:js_wasm32
+          ./scripts/odin.sh test dagda/markdown/view -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
           ./scripts/odin.sh test benchmarks/outline -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
           ./scripts/odin.sh test examples/title-model -collection:dagda=.
           ./scripts/odin.sh test examples/title-driver -collection:dagda=.
@@ -766,6 +769,15 @@ jobs:
           ./scripts/odin.sh check examples/inline-links -collection:dagda=. -target:windows_amd64
           SDL_VIDEODRIVER=dummy python3 examples/inline-links/tests/e2e_inline_links.py
           SDL_VIDEODRIVER=offscreen python3 examples/inline-links/tests/e2e_inline_links.py
+
+      - name: Run the native Markdown view acceptance test (#408)
+        env:
+          SDL_AUDIODRIVER: dummy
+        run: |
+          ./scripts/odin.sh check examples/markdown-view -collection:dagda=. -target:darwin_arm64
+          ./scripts/odin.sh check examples/markdown-view -collection:dagda=. -target:windows_amd64
+          SDL_VIDEODRIVER=dummy DAGDA_DAMAGE_CHECK=1 python3 examples/markdown-view/tests/e2e_markdown_view.py
+          SDL_VIDEODRIVER=offscreen python3 examples/markdown-view/tests/e2e_markdown_view.py
 
       - name: Run the font families acceptance test
         env:

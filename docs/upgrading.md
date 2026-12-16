@@ -4,6 +4,52 @@ Changes between releases that can stop an existing app from compiling or
 change what it receives. Each section says what changed, how to fix your
 code and how to check the fix.
 
+## v0.20.0: native Markdown view and read-only label copy hook (#408)
+
+### What changed
+
+Dagda adds a pure-Odin CommonMark + GFM parser (`dagda/markdown`) and a
+native virtualized Markdown view (`dagda/markdown/view`, see
+[docs/markdown.md](markdown.md)). To support optional "Copy as Markdown"
+alongside default plain-text copy on read-only label selections, one optional
+callback field was appended at the end of `sdlhost.App`:
+
+```odin
+// before
+sdlhost.App :: struct {
+	/* ..., */
+	hover_targets:   []dagda.Object_Id,
+	on_hover_change: Hover_Change_Handler,
+}
+
+// after
+sdlhost.App :: struct {
+	/* ..., */
+	hover_targets:   []dagda.Object_Id,
+	on_hover_change: Hover_Change_Handler,
+	on_label_copy:   Label_Copy_Handler,
+}
+```
+
+- `sdlhost.Label_Selection_Range`, `sdlhost.Label_Copy_Handler`,
+  `sdlhost.current_label_selection`, `sdlhost.request_label_selection`, and
+  `sdlhost.set_clipboard_text` are now exported from `package sdlhost`.
+- Apps that leave `App.on_label_copy == nil` keep exact existing plain-text
+  copy behavior and incur zero per-frame work.
+
+### Fix
+
+Literals with **named fields** (`sdlhost.App{...}`) compile unchanged. Any
+**positional** `sdlhost.App` literal needs a trailing `nil` (or switch to named
+fields).
+
+### Check
+
+```sh
+./scripts/odin.sh test dagda/markdown -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
+SDL_VIDEODRIVER=dummy DAGDA_DAMAGE_CHECK=1 python3 examples/markdown-view/tests/e2e_markdown_view.py
+```
+
 ## v0.19.0: opt-in hovered-element callback and driver hover ops (#400)
 
 ### What changed

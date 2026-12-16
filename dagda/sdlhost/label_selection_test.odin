@@ -2,6 +2,7 @@
 package sdlhost
 
 import "core:encoding/json"
+import "core:mem"
 import "core:strings"
 import "core:sync"
 import "core:testing"
@@ -539,4 +540,44 @@ test_label_selection_paints_palette_selection_color :: proc(t: ^testing.T) {
 	host_draw(&h)
 	_ = sdl.RenderPresent(ren)
 	testing.expect_value(t, count_sel_pixels(surf, want), 0)
+}
+
+@(test)
+test_label_selection_on_label_copy_and_helpers :: proc(t: ^testing.T) {
+	a: LS_Test_App
+	h: Host
+	ls_test_setup(&h, &a)
+	defer host_destroy_window_resources(&h)
+
+	testing.expect(t, host_rebuild_frame(&h))
+
+	// Exercise request_label_selection, current_label_selection, set_clipboard_text, and on_label_copy.
+	prev_host := dispatch_host
+	dispatch_host = &h
+	defer dispatch_host = prev_host
+
+	testing.expect(t, request_label_selection(10, 0, 12, 5))
+	ranges := make([dynamic]Label_Selection_Range, 0, 4)
+	defer delete(ranges)
+	testing.expect(t, current_label_selection(&ranges))
+	testing.expect_value(t, len(ranges), 2)
+	testing.expect_value(t, ranges[0].id, dagda.Object_Id(10))
+	testing.expect_value(t, ranges[1].id, dagda.Object_Id(12))
+
+	// Default copy (on_label_copy == nil) copies plain text.
+	testing.expect(t, label_sel_copy_to_clipboard(&h))
+	testing.expect_value(t, h.mem_clipboard.text, "Hello world\nSecond paragraph here\nAlpha")
+
+	// With on_label_copy set and returning handled = true, clipboard gets override text.
+	h.app.on_label_copy = proc(ud: rawptr, rs: []Label_Selection_Range, plain: string, alloc: mem.Allocator) -> (string, bool) {
+		_ = ud
+		_ = rs
+		return strings.concatenate({"MD:", plain}, alloc), true
+	}
+	testing.expect(t, label_sel_copy_to_clipboard(&h))
+	testing.expect_value(t, h.mem_clipboard.text, "MD:Hello world\nSecond paragraph here\nAlpha")
+
+	// Direct set_clipboard_text helper works on host thread.
+	testing.expect(t, set_clipboard_text("direct-md"))
+	testing.expect_value(t, h.mem_clipboard.text, "direct-md")
 }

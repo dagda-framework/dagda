@@ -1014,6 +1014,12 @@ App :: struct {
 	// hover). Return true to request one frame rebuild. Leaving nil incurs zero
 	// per-frame work and no extra rebuilds (#400).
 	on_hover_change: Hover_Change_Handler,
+	// Optional host-thread hook invoked when copying a read-only label selection
+	// (Primary+C or context menu Copy), allowing an app or view (such as the
+	// Markdown view, #408) to place formatted text (e.g. Markdown source) on the
+	// clipboard instead of the default plain text. Leaving nil incurs zero
+	// per-frame work and preserves the default plain-text copy behavior.
+	on_label_copy: Label_Copy_Handler,
 }
 
 Run_Options :: struct {
