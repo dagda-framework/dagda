@@ -138,6 +138,78 @@ SDL_VIDEODRIVER=dummy ./scripts/odin.sh test dagda -collection:dagda=.
 SDL_VIDEODRIVER=dummy ./scripts/odin.sh test dagda/driver -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
 SDL_VIDEODRIVER=dummy DAGDA_DAMAGE_CHECK=1 python3 examples/field-styles/tests/e2e_field_styles.py
 ```
+## v0.19.0: smooth 1x text rendering (#396)
+
+### What changed
+
+Grayscale text now rasterizes with light vertical-only hinting
+(`FT_LOAD_TARGET_LIGHT`), 4-phase horizontal subpixel positioning at 1× and
+fractional scales (`< 1.75×`, up to 48 px), horizontal physical-pixel rounding
+instead of logical-`x` flooring at all scales (vertical baseline placement is
+unchanged), and a foreground-luminance coverage LUT (lifting light-on-dark
+mid-tones while keeping dark-on-light close to plain sRGB blending once stem
+darkening is applied; see
+[docs/glyph-atlas.md](glyph-atlas.md#smooth-1-text-rendering-396)).
+
+One opt-out field was appended at the end of `sdlhost.App` and
+`sdlhost.Render_Png_Tables`:
+
+```odin
+// before
+sdlhost.App :: struct {
+	/* ..., */
+	menu_bar:              Menu_Bar_Mode,
+	disable_dirty_regions: bool,
+}
+sdlhost.Render_Png_Tables :: struct {
+	/* ..., */
+	scroll_containers: []dagda.Scroll_Container,
+	wrap_text_targets: []dagda.Object_Id,
+}
+
+// after
+sdlhost.App :: struct {
+	/* ..., */
+	menu_bar:              Menu_Bar_Mode,
+	disable_dirty_regions: bool,
+	disable_smooth_text:   bool, // true (or DAGDA_LEGACY_TEXT=1) restores v0.18.0 text rendering
+}
+sdlhost.Render_Png_Tables :: struct {
+	/* ..., */
+	scroll_containers:   []dagda.Scroll_Container,
+	wrap_text_targets:   []dagda.Object_Id,
+	disable_smooth_text: bool, // also inherited from active App.disable_smooth_text during live exports
+}
+```
+
+Existing `sdlhost.App` and `sdlhost.Render_Png_Tables` literals compile as
+written.
+
+### What you might see
+
+- Non-text pixels are unchanged (byte-identical to v0.18.0).
+- Text pixels in `--snap` and `capture` output change because glyphs now use
+  light hinting, subpixel horizontal placement and gamma-corrected coverage.
+  Update stored visual reference images for text-bearing screens, or set
+  `App.disable_smooth_text = true` / `DAGDA_LEGACY_TEXT=1` to keep exact
+  v0.18.0 text bytes.
+- Shaped text measurements (`measure_text`, `measure_text_metrics`,
+  `measure_styled_text`, and `--tree` / `audit.json` bounds for straight text)
+  are unchanged because shaping already used unhinted `kb_text_shape` advances.
+  Curved `text-on-path` extents (`text_path.extent`, `bounds`, `drawn`, and
+  `drawn_pixels`) come from the glyph bitmaps actually drawn, so with smooth
+  text on they may shift by about 1 px from v0.18.0; with
+  `DAGDA_LEGACY_TEXT=1` they are unchanged.
+  Only the unshaped fallback path
+  (`font_logical_advance`, when a font cannot be parsed by the shaper) now
+  reads `FT_LOAD_TARGET_LIGHT` advances instead of full-hinted advances.
+
+### How to check
+
+Run your app with `--snap` and compare against a run with
+`DAGDA_LEGACY_TEXT=1`: the `--legacy` / `DAGDA_LEGACY_TEXT=1` output is
+byte-identical to v0.18.0, and the default output differs only inside text
+regions.
 
 ## v0.19.0: rectangle fills snap to device pixels (#329, #319)
 

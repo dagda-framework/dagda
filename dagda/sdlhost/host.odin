@@ -1014,6 +1014,13 @@ App :: struct {
 	// hover). Return true to request one frame rebuild. Leaving nil incurs zero
 	// per-frame work and no extra rebuilds (#400).
 	on_hover_change: Hover_Change_Handler,
+	// Optional opt-out for smooth 1x text rendering (#396,
+	// docs/glyph-atlas.md). false (the default) uses light vertical-only
+	// hinting (FT_LOAD_TARGET_LIGHT), 4-phase horizontal subpixel positioning
+	// at 1x, physical-pixel glyph rounding, and gamma-correct grayscale
+	// coverage. Set true (or set DAGDA_LEGACY_TEXT=1 in the environment) to
+	// restore v0.18.0 full-hinted, logical-x-floored sRGB text rendering.
+	disable_smooth_text: bool,
 }
 
 Run_Options :: struct {
@@ -4873,6 +4880,7 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 	if !font_init_ex(&h.font, appearance_use_system_fonts(deterministic), h.app.follow_desktop_font) {
 		return 1
 	}
+	if h.app.disable_smooth_text { h.font.legacy_text = true }
 	defer font_destroy(&h.font)
 	if tracing {
 		tracer_watch(&tracer)
