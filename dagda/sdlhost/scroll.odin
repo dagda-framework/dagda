@@ -415,6 +415,7 @@ host_resolve_scroll_containers :: proc(h: ^Host) -> bool {
 			first_visible_row_id = first_vis_id,
 			last_visible_row_id  = last_vis_id,
 			has_visible_row_ids  = has_vis_ids,
+			wheel_target         = sc.wheel_target,
 		})
 		if aerr != nil || len(h.scroll.resolved) != prev_len + 1 {
 			clear(&h.scroll.resolved)
@@ -615,16 +616,26 @@ scroll_handle_wheel :: proc(h: ^Host, ev: ^sdl.Event) -> (consumed: bool, ok: bo
 	p := dagda.Point{x = ev.wheel.mouse_x, y = ev.wheel.mouse_y}
 	target_idx := -1
 	for i := len(h.frame.scroll_containers) - 1; i >= 0; i -= 1 {
-		if dagda.contains(h.frame.scroll_containers[i].viewport_window, p) {
-			target_idx = i
-			break
+		cand := h.frame.scroll_containers[i]
+		if !dagda.contains(cand.viewport_window, p) {
+			continue
 		}
+		if cand.wheel_target == nil && cand.max_offset.x <= 0 && cand.max_offset.y <= 0 {
+			continue
+		}
+		target_idx = i
+		break
 	}
 	if target_idx < 0 {
 		return false, true
 	}
 
 	sc := h.frame.scroll_containers[target_idx]
+	if wt, has_wt := sc.wheel_target.?; has_wt {
+		if redirected, ok_r := dagda.scroll_container_of(h.frame, wt); ok_r {
+			sc = redirected
+		}
+	}
 	dx := ev.wheel.x
 	dy := ev.wheel.y
 	if ev.wheel.direction == .FLIPPED {

@@ -49,6 +49,58 @@ For example, change a positional `Canvas_Element{info, .Button, text, rect, fals
 For table inspect clients, read inclusive `selected_ranges` and `selected_count`, or request
 `full_selection: true` to receive the expanded `selected` array. See [data tables](data-table.md).
 
+## v0.20.0: code view, syntax highlighting and diff theme tokens (#409)
+
+### What changed
+
+Dagda now ships a pure-Odin incremental table-driven syntax highlighter and diff
+engine (`dagda/highlight`), a virtualised read-only code and diff view widget
+with a reusable block entry point (`dagda/codeview`), and syntax/diff colour
+tokens in light and dark schemes ([docs/code-view.md](code-view.md)). One field
+was appended at the end of `controls.Tokens`, and one field (`wheel_target`) was
+appended at the end of `dagda.Scroll_Container` and `dagda.Resolved_Scroll_Container`
+so clip-only containers (such as a pinned line-number gutter) can forward wheel
+scrolling to their sibling scroll container:
+
+```odin
+// before
+controls.Tokens                 :: struct { /* ..., */ high_contrast: bool, surfaces: Token_Surfaces }
+dagda.Scroll_Container          :: struct { /* ..., */ child_ids: []Object_Id, virtual_list: Virtual_List_Spec }
+dagda.Resolved_Scroll_Container :: struct { /* ..., */ has_visible_row_ids: bool }
+
+// after
+controls.Tokens                 :: struct { /* ..., */ high_contrast: bool, surfaces: Token_Surfaces, code: highlight.Theme }
+dagda.Scroll_Container          :: struct { /* ..., */ child_ids: []Object_Id, virtual_list: Virtual_List_Spec, wheel_target: Maybe(Object_Id) }
+dagda.Resolved_Scroll_Container :: struct { /* ..., */ has_visible_row_ids: bool, wheel_target: Maybe(Object_Id) }
+```
+
+- `controls.tokens(scheme, scale, high_contrast)` populates `t.code` with
+  `highlight.theme_light(high_contrast)` or `highlight.theme_dark(high_contrast)`.
+- **Mouse-wheel dispatch over non-scrolling `Scroll_Container`s (`dagda/sdlhost/scroll.odin`)**:
+  - **Before (v0.19.0)**: `scroll_handle_wheel` selected the topmost `Scroll_Container` whose viewport contained the pointer and consumed the wheel event even when that container could not scroll (`max_offset.x <= 0 && max_offset.y <= 0`), swallowing the wheel so enclosing or underlying scrollable containers did not scroll.
+  - **After (v0.20.0)**: a `Scroll_Container` under the pointer that cannot scroll (`max_offset.x <= 0 && max_offset.y <= 0`) and has `wheel_target == nil` no longer swallows the wheel event; dispatch skips it and delivers the wheel to the next scrollable ancestor/container under the pointer (or leaves it unconsumed if none can scroll). A clip-only container that sets `wheel_target = target_id` forwards wheel events to `target_id` (set `wheel_target = self_id` if you explicitly want a non-scrolling container to absorb wheel events).
+- Apps that do not use `dagda/highlight`, `dagda/codeview`, `Tokens.code`, or
+  `Scroll_Container.wheel_target` incur zero per-frame work and paint
+  byte-identically to v0.19.0.
+
+### Fix
+
+Named-field `controls.Tokens{...}` and `dagda.Scroll_Container{...}` literals
+and calls to `controls.tokens(...)` compile unchanged. Any positional literal
+must name its fields or append a trailing `{}` / `nil`. If an app relied on a
+non-scrolling clip-only `Scroll_Container` to block wheel scrolling on an
+enclosing scroll container, set `wheel_target = self_id` on that inner
+container.
+
+### Check
+
+```sh
+SDL_VIDEODRIVER=dummy ./scripts/odin.sh test dagda/highlight -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
+SDL_VIDEODRIVER=dummy ./scripts/odin.sh test dagda/codeview -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
+SDL_VIDEODRIVER=dummy ./scripts/odin.sh test dagda/controls -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
+SDL_VIDEODRIVER=dummy DAGDA_DAMAGE_CHECK=1 python3 examples/code-view/tests/e2e_code_view.py
+```
+
 ## v0.19.0: single-line text centres on capital height (#398)
 
 A button or a single-line label with `valign = .Middle` (the default)

@@ -64,6 +64,8 @@ jobs:
           # in-window inspector and source locations compiled in (#184).
           ./scripts/odin.sh test dagda/sdlhost -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -define:DAGDA_INSPECTOR=true -define:DAGDA_SOURCE_LOCATIONS=true
           ./scripts/odin.sh test dagda/controls -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
+          ./scripts/odin.sh test dagda/highlight -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
+          ./scripts/odin.sh test dagda/codeview -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
           ./scripts/odin.sh test benchmarks/outline -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
           ./scripts/odin.sh test examples/title-model -collection:dagda=.
           ./scripts/odin.sh test examples/title-driver -collection:dagda=.
@@ -430,6 +432,19 @@ jobs:
           ./scripts/odin.sh check examples/variable-virtual-list -collection:dagda=. -target:windows_amd64
           SDL_VIDEODRIVER=dummy python3 examples/variable-virtual-list/tests/e2e_variable_virtual_list.py
           SDL_VIDEODRIVER=offscreen python3 examples/variable-virtual-list/tests/e2e_variable_virtual_list.py
+
+      - name: Run the code view acceptance test and 100k-line benchmark smoke (#409)
+        env:
+          SDL_AUDIODRIVER: dummy
+          NO_AT_BRIDGE: "1"
+        run: |
+          ./scripts/odin.sh check dagda/highlight -collection:dagda=. -no-entry-point -target:js_wasm32
+          ./scripts/odin.sh check examples/code-view -collection:dagda=. -target:darwin_arm64
+          ./scripts/odin.sh check examples/code-view -collection:dagda=. -target:windows_amd64
+          SDL_VIDEODRIVER=dummy python3 examples/code-view/tests/e2e_code_view.py
+          SDL_VIDEODRIVER=dummy DAGDA_DAMAGE_CHECK=1 python3 examples/code-view/tests/e2e_code_view.py
+          SDL_VIDEODRIVER=offscreen python3 examples/code-view/tests/e2e_code_view.py
+          python3 benchmarks/code-view/measure.py --rows 100000 --samples 15 --max-p95-ms 16.67
 
       - name: Run the hover-actions reveal-on-hover acceptance test (#400)
         env:
