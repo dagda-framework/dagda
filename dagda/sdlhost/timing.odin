@@ -89,6 +89,8 @@ startup_timing_begin :: proc(flag: bool) -> (t: Startup_Timing) {
 	t.mark_tick = t.start_tick
 	if raw, ok := os.lookup_env(SPAWN_NS_ENV, context.temp_allocator); ok {
 		t.process_start_ms, t.has_spawn = startup_timing_parse_spawn_ms(raw, now_ns)
+		// Measured from this process's own spawn; don't hand it to children.
+		_ = os.unset_env(SPAWN_NS_ENV)
 	}
 	return
 }

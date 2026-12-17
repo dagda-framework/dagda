@@ -9,8 +9,20 @@ import "core:sys/kqueue"
 import "core:sys/posix"
 import "core:time"
 
+// Each watched file or directory holds an fd while builds and the app start.
+// GUI-launched macOS processes default to a soft limit of 256, so use at most
+// a quarter of the current limit (files beyond it fall back to polling).
 @(private = "file")
-MAX_WATCH_FDS :: 256
+MAX_WATCH_FDS_CAP :: 256
+
+@(private = "file")
+max_watch_fds :: proc() -> int {
+	lim: posix.rlimit
+	if posix.getrlimit(.NOFILE, &lim) != .OK || lim.rlim_cur == posix.RLIM_INFINITY {
+		return MAX_WATCH_FDS_CAP
+	}
+	return clamp(int(lim.rlim_cur / 4), 16, MAX_WATCH_FDS_CAP)
+}
 
 @(private = "file")
 VNODE_FLAGS :: kqueue.VNode_Flags{
@@ -26,11 +38,12 @@ Source_Watcher :: struct {
 	kq:     kqueue.KQ,
 	fds:    [dynamic]posix.FD,
 	active: bool,
+	max_fds: int,
 }
 
 @(private = "file")
 watcher_add_path :: proc(w: ^Source_Watcher, path: string) -> bool {
-	if len(w.fds) >= MAX_WATCH_FDS {
+	if len(w.fds) >= w.max_fds {
 		return false
 	}
 	cpath := strings.clone_to_cstring(path, context.temp_allocator)
@@ -56,7 +69,7 @@ watcher_add_path :: proc(w: ^Source_Watcher, path: string) -> bool {
 
 @(private = "file")
 watcher_add_tree :: proc(w: ^Source_Watcher, dir: string, depth: int) {
-	if len(w.fds) >= MAX_WATCH_FDS {
+	if len(w.fds) >= w.max_fds {
 		return
 	}
 	_ = watcher_add_path(w, dir)
@@ -68,7 +81,7 @@ watcher_add_tree :: proc(w: ^Source_Watcher, dir: string, depth: int) {
 		return
 	}
 	for e in entries {
-		if len(w.fds) >= MAX_WATCH_FDS {
+		if len(w.fds) >= w.max_fds {
 			return
 		}
 		#partial switch e.type {
@@ -102,6 +115,7 @@ watcher_open :: proc(pkg_dir: string) -> Source_Watcher {
 		kq     = kq,
 		fds    = make([dynamic]posix.FD, runtime.heap_allocator()),
 		active = true,
+		max_fds = max_watch_fds(),
 	}
 	watcher_add_tree(&w, pkg_dir, 0)
 	if len(w.fds) == 0 {
