@@ -339,7 +339,7 @@ host_text_selection_op :: proc(ctx: rawptr, frame: dagda.Frame, req: driver.Requ
 	res: Text_Select_Result
 	if !found_fid && h.app.text_edit.enabled && text_edit_is_target(h.app.text_edit, h.app.editable_text_targets, anchor_id) {
 		res = host_apply_text_snapshot(h, {id = anchor_id, anchor = int(raw_a), caret = int(raw_c)})
-	} else if dagda.text_selectable(h.frame, anchor_id) || (found_fid && dagda.text_selectable(h.frame, focus_id)) {
+	} else if dagda.text_selectable(h.frame, anchor_id) || (found_fid && dagda.text_selectable(h.frame, focus_id)) || label_sel_is_virtual_id(h, anchor_id) {
 		res = host_apply_label_selection(h, anchor_id, int(raw_a), focus_id, int(raw_c))
 	} else {
 		res = host_apply_text_snapshot(h, {id = anchor_id, anchor = int(raw_a), caret = int(raw_c)})

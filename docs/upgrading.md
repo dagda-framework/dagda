@@ -91,6 +91,52 @@ must name its fields or append a trailing `{}` / `nil`. If an app relied on a
 non-scrolling clip-only `Scroll_Container` to block wheel scrolling on an
 enclosing scroll container, set `wheel_target = self_id` on that inner
 container.
+## v0.20.0: native Markdown view and read-only label copy hook (#408)
+
+### What changed
+
+Dagda adds a pure-Odin CommonMark + GFM parser (`dagda/markdown`) and a
+native virtualized Markdown view (`dagda/markdown/view`, see
+[docs/markdown.md](markdown.md)). To support optional "Copy as Markdown" and
+document-level selection across virtualized read-only documents, two optional
+fields were appended at the end of `sdlhost.App`:
+
+```odin
+// before
+sdlhost.App :: struct {
+	/* ..., */
+	hover_targets:   []dagda.Object_Id,
+	on_hover_change: Hover_Change_Handler,
+}
+
+// after
+sdlhost.App :: struct {
+	/* ..., */
+	hover_targets:          []dagda.Object_Id,
+	on_hover_change:        Hover_Change_Handler,
+	on_label_copy:          Label_Copy_Handler,
+	label_selection_source: Label_Selection_Source,
+}
+```
+
+- `sdlhost.Label_Selection_Range`, `sdlhost.Label_Copy_Handler`,
+  `sdlhost.Label_Selection_Source`, `sdlhost.Frame_Tables`,
+  `sdlhost.set_frame_tables`, `sdlhost.current_label_selection`,
+  `sdlhost.request_label_selection`, and `sdlhost.set_clipboard_text` are now
+  exported from `package sdlhost`.
+- Behaviour change for every app with selectable labels: scrolling with the
+  wheel while dragging a label selection now extends the selection to the
+  label under the pointer. Before, the selection stayed where it was until the
+  pointer moved.
+- Apps that leave `App.on_label_copy == nil` and `App.label_selection_source`
+  zero-initialized keep exact existing plain-text copy and label selection
+  behavior and incur zero per-frame work.
+
+### Fix
+
+Literals with **named fields** (`sdlhost.App{...}`) compile unchanged. Any
+**positional** `sdlhost.App` literal needs trailing zero values (`nil, {}`) or
+switching to named fields.
 
 ### Check
 
@@ -99,6 +145,8 @@ SDL_VIDEODRIVER=dummy ./scripts/odin.sh test dagda/highlight -collection:dagda=.
 SDL_VIDEODRIVER=dummy ./scripts/odin.sh test dagda/codeview -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
 SDL_VIDEODRIVER=dummy ./scripts/odin.sh test dagda/controls -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
 SDL_VIDEODRIVER=dummy DAGDA_DAMAGE_CHECK=1 python3 examples/code-view/tests/e2e_code_view.py
+./scripts/odin.sh test dagda/markdown -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
+SDL_VIDEODRIVER=dummy DAGDA_DAMAGE_CHECK=1 python3 examples/markdown-view/tests/e2e_markdown_view.py
 ```
 
 ## v0.19.0: single-line text centres on capital height (#398)

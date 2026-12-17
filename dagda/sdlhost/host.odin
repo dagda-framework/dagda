@@ -1021,6 +1021,19 @@ App :: struct {
 	// coverage. Set true (or set DAGDA_LEGACY_TEXT=1 in the environment) to
 	// restore v0.18.0 full-hinted, logical-x-floored sRGB text rendering.
 	disable_smooth_text: bool,
+	// Optional host-thread hook invoked when copying a read-only label selection
+	// (Primary+C or context menu Copy), allowing an app or view (such as the
+	// Markdown view, #408) to place formatted text (e.g. Markdown source) on the
+	// clipboard instead of the default plain text. Leaving nil incurs zero
+	// per-frame work and preserves the default plain-text copy behavior.
+	on_label_copy: Label_Copy_Handler,
+	// Optional document-level read-only label selection source for virtualized
+	// documents (such as mdview.View, #408). Keeps selections alive across
+	// scrolling when anchor/focus rows scroll out of view, makes Select All
+	// (Primary+A / context menu) cover the entire document, and copies all
+	// selected blocks/cells including unmaterialized ones. Leaving empty incurs
+	// zero per-frame work.
+	label_selection_source: Label_Selection_Source,
 	data_tables: []dagda.Data_Table_Info,
 	// Optional host-thread predicate for catalogue negotiation and locale overrides.
 	supports_locale: proc(user_data: rawptr, tag: string) -> bool,
@@ -4728,6 +4741,9 @@ host_dispatch_window_event_body :: proc(
 			return false, false
 		}
 		if scroll_consumed {
+			if h.label_sel.dragging && label_sel_drag_move(h, ev.wheel.mouse_x, ev.wheel.mouse_y) {
+				h.needs_redraw = true
+			}
 			return true, false
 		}
 		zoom_consumed, zoom_ok := host_dispatch_zoom_event_ex(h, ev)

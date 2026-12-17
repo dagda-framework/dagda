@@ -2,6 +2,7 @@
 package sdlhost
 
 import "core:encoding/json"
+import "core:mem"
 import "core:strings"
 import "core:sync"
 import "core:testing"
@@ -539,4 +540,157 @@ test_label_selection_paints_palette_selection_color :: proc(t: ^testing.T) {
 	host_draw(&h)
 	_ = sdl.RenderPresent(ren)
 	testing.expect_value(t, count_sel_pixels(surf, want), 0)
+}
+
+@(test)
+test_label_selection_on_label_copy_and_helpers :: proc(t: ^testing.T) {
+	a: LS_Test_App
+	h: Host
+	ls_test_setup(&h, &a)
+	defer host_destroy_window_resources(&h)
+
+	testing.expect(t, host_rebuild_frame(&h))
+
+	// Exercise request_label_selection, current_label_selection, set_clipboard_text, and on_label_copy.
+	prev_host := dispatch_host
+	dispatch_host = &h
+	defer dispatch_host = prev_host
+
+	testing.expect(t, request_label_selection(10, 0, 12, 5))
+	ranges := make([dynamic]Label_Selection_Range, 0, 4)
+	defer delete(ranges)
+	testing.expect(t, current_label_selection(&ranges))
+	testing.expect_value(t, len(ranges), 2)
+	testing.expect_value(t, ranges[0].id, dagda.Object_Id(10))
+	testing.expect_value(t, ranges[1].id, dagda.Object_Id(12))
+
+	// Default copy (on_label_copy == nil) copies plain text.
+	testing.expect(t, label_sel_copy_to_clipboard(&h))
+	testing.expect_value(t, h.mem_clipboard.text, "Hello world\nSecond paragraph here\nAlpha")
+
+	// With on_label_copy set and returning handled = true, clipboard gets override text.
+	h.app.on_label_copy = proc(ud: rawptr, rs: []Label_Selection_Range, plain: string, alloc: mem.Allocator) -> (string, bool) {
+		_ = ud
+		_ = rs
+		return strings.concatenate({"MD:", plain}, alloc), true
+	}
+	testing.expect(t, label_sel_copy_to_clipboard(&h))
+	testing.expect_value(t, h.mem_clipboard.text, "MD:Hello world\nSecond paragraph here\nAlpha")
+
+	// Direct set_clipboard_text helper works on host thread.
+	testing.expect(t, set_clipboard_text("direct-md"))
+	testing.expect_value(t, h.mem_clipboard.text, "direct-md")
+}
+
+@(test)
+test_label_selection_virtual_document_select_all_and_scroll :: proc(t: ^testing.T) {
+	Virt_App :: struct {
+		ids:        [10]dagda.Object_Id,
+		texts:      [10]string,
+		vis_start:  int,
+		vis_count:  int,
+		elements:   [10]dagda.Canvas_Element,
+		selectable: [10]dagda.Object_Id,
+	}
+
+	va := Virt_App{
+		vis_start = 0,
+		vis_count = 3,
+	}
+	for i in 0 ..< 10 {
+		va.ids[i] = dagda.Object_Id(500 + i)
+	}
+	va.texts = {"Row 0", "Row 1", "Row 2", "Row 3", "Row 4", "Row 5", "Row 6", "Row 7", "Row 8", "Row 9"}
+
+	h: Host
+	h.viewport = {400, 300}
+	h.clipboard = memory_clipboard_interface(&h.mem_clipboard)
+	h.app = App{
+		user_data = &va,
+		canvas = proc(ud: rawptr) -> dagda.Canvas {
+			a := (^Virt_App)(ud)
+			for k in 0 ..< a.vis_count {
+				idx := a.vis_start + k
+				a.elements[k] = {
+					info   = {id = a.ids[idx], role = "doc.row"},
+					kind   = .Label,
+					text   = a.texts[idx],
+					bounds = {10, f32(10 + k * 30), 300, 24},
+				}
+				a.selectable[k] = a.ids[idx]
+			}
+			set_frame_tables({selectable_text_targets = a.selectable[:a.vis_count]})
+			return {size = {400, 300}, elements = a.elements[:a.vis_count]}
+		},
+		label_selection_source = {
+			user_data = &va,
+			index_of = proc(ud: rawptr, id: dagda.Object_Id) -> (int, int, bool) {
+				a := (^Virt_App)(ud)
+				for rid, i in a.ids {
+					if rid == id {
+						return i, len(a.texts[i]), true
+					}
+				}
+				return -1, 0, false
+			},
+			count = proc(ud: rawptr) -> int {
+				return 10
+			},
+			item_at = proc(ud: rawptr, doc_index: int) -> (dagda.Object_Id, string, bool) {
+				a := (^Virt_App)(ud)
+				if doc_index < 0 || doc_index >= len(a.ids) {
+					return 0, "", false
+				}
+				return a.ids[doc_index], a.texts[doc_index], true
+			},
+		},
+	}
+	defer host_destroy_window_resources(&h)
+
+	testing.expect(t, host_rebuild_frame(&h))
+
+	// 1. Start selection at Row 0 offset 2 while Rows 0..2 are visible.
+	testing.expect_value(t, host_apply_label_selection(&h, va.ids[0], 2, va.ids[1], 4), Text_Select_Result.Ok)
+
+	// 2. Scroll down so ONLY Rows 6..8 are materialized (anchor Row 0 and focus Row 1 are offscreen).
+	va.vis_start = 6
+	va.vis_count = 3
+	testing.expect(t, host_rebuild_frame(&h))
+	testing.expect(t, h.label_sel.active, "selection must survive scrolling anchor & focus out of viewport")
+	testing.expect_value(t, h.label_sel.anchor.id, va.ids[0])
+	testing.expect_value(t, h.label_sel.focus.id, va.ids[1])
+
+	// 3. Extend focus to Row 7 offset 3 (now materialized) -> spans Rows 0..7 including unmaterialized 1..6.
+	h.label_sel.focus = {id = va.ids[7], offset = 3}
+	s6, e6, has6 := label_sel_range_for(&h, va.ids[6])
+	testing.expect(t, has6 && s6 == 0 && e6 == len("Row 6"), "interior materialized row fully highlighted")
+	s7, e7, has7 := label_sel_range_for(&h, va.ids[7])
+	testing.expect(t, has7 && s7 == 0 && e7 == 3, "end materialized row partially highlighted")
+	_, _, has8 := label_sel_range_for(&h, va.ids[8])
+	testing.expect(t, !has8, "row after focus not highlighted")
+
+	txt, tok := label_sel_selected_text(&h)
+	defer delete(txt)
+	testing.expect(t, tok)
+	testing.expect_value(t, txt, "w 0\nRow 1\nRow 2\nRow 3\nRow 4\nRow 5\nRow 6\nRow")
+
+	// 4. Primary+A selects ALL 10 rows (even though only 6..8 are materialized), and Primary+C copies all 10.
+	ev_a: sdl.Event
+	ev_a.type = .KEY_DOWN
+	ev_a.key.key = sdl.K_A
+	when ODIN_OS == .Darwin {
+		ev_a.key.mod = sdl.KMOD_LGUI
+	} else {
+		ev_a.key.mod = sdl.KMOD_LCTRL
+	}
+	consumed_a, _ := label_sel_handle_key_event(&h, &ev_a)
+	testing.expect(t, consumed_a)
+	testing.expect_value(t, h.label_sel.anchor.id, va.ids[0])
+	testing.expect_value(t, h.label_sel.focus.id, va.ids[9])
+
+	ev_c := ev_a
+	ev_c.key.key = sdl.K_C
+	consumed_c, _ := label_sel_handle_key_event(&h, &ev_c)
+	testing.expect(t, consumed_c)
+	testing.expect_value(t, h.mem_clipboard.text, "Row 0\nRow 1\nRow 2\nRow 3\nRow 4\nRow 5\nRow 6\nRow 7\nRow 8\nRow 9")
 }
