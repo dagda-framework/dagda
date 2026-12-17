@@ -4,6 +4,160 @@ Changes between releases that can stop an existing app from compiling or
 change what it receives. Each section says what changed, how to fix your
 code and how to check the fix.
 
+## v0.20.0: optional locale switching (#411)
+
+A final field on `sdlhost.App` optionally filters the languages accepted by `prefer --locale`.
+Existing named literals need no edit. A positional literal that supplied every
+field can append `nil` or the callback.
+
+```odin
+// Before
+app := sdlhost.App{canvas = canvas, handle = handle}
+// With live language switching
+app := sdlhost.App{canvas = canvas, handle = handle, supports_locale = supports_locale, on_appearance = appearance_changed}
+```
+
+See [Localisation](localisation.md) for catalogue storage and fallback.
+
+Every app now receives the system locale, including apps that don't use
+`dagda/i18n`. `Appearance.locale` reports the user's preferred language
+(for example `en-US`) where it used to report `""`. A change to the system
+language now calls `on_appearance`. Headless runs with no locale
+environment can still report `""`.
+## v0.20.0: data tables (#410)
+
+Named literals continue to work. For positional literals, append the new optional fields or switch to named fields. For example:
+
+```odin
+// Before
+node := sdlhost.Accessibility_Node{id, .Heading, "Files", 1}
+// After
+node := sdlhost.Accessibility_Node{id = id, role = .Heading, name = "Files", level = 1}
+// A table child can identify its parent
+header := sdlhost.Accessibility_Node{id = name_id, role = .Column_Header, parent = header_group_id}
+```
+
+`controls.Tokens` appends `table: Table_Colors` after `surfaces`.
+`App` and `Frame` append `data_tables` (an empty slice by default).
+`Accessibility_Node` appends `parent` and `Resolved_A11y_Node` appends
+`parent_id`. Both also append `table` for logical indices, counts and selection.
+Switches over `Accessibility_Role` should handle `.Table`, `.Column_Header`, `.Row`, `.Cell` and `.Table_Header`.
+`Canvas_Element` and `Resolved_Element` append `focus` and `focus_owner`. The new `.Composite_Part` focus mode uses the owner ID for Tab traversal. A zero value keeps the existing focus behavior.
+For example, change a positional `Canvas_Element{info, .Button, text, rect, false}` to
+`Canvas_Element{info = info, kind = .Button, text = text, bounds = rect}`.
+`Table_Model` appends `data_generation`. Existing named literals start at generation zero.
+For table inspect clients, read inclusive `selected_ranges` and `selected_count`, or request
+`full_selection: true` to receive the expanded `selected` array. See [data tables](data-table.md).
+
+## v0.20.0: code view, syntax highlighting and diff theme tokens (#409)
+
+### What changed
+
+Dagda now ships a pure-Odin incremental table-driven syntax highlighter and diff
+engine (`dagda/highlight`), a virtualised read-only code and diff view widget
+with a reusable block entry point (`dagda/codeview`), and syntax/diff colour
+tokens in light and dark schemes ([docs/code-view.md](code-view.md)). One field
+was appended at the end of `controls.Tokens`, and one field (`wheel_target`) was
+appended at the end of `dagda.Scroll_Container` and `dagda.Resolved_Scroll_Container`
+so clip-only containers (such as a pinned line-number gutter) can forward wheel
+scrolling to their sibling scroll container:
+
+```odin
+// before
+controls.Tokens                 :: struct { /* ..., */ high_contrast: bool, surfaces: Token_Surfaces }
+dagda.Scroll_Container          :: struct { /* ..., */ child_ids: []Object_Id, virtual_list: Virtual_List_Spec }
+dagda.Resolved_Scroll_Container :: struct { /* ..., */ has_visible_row_ids: bool }
+
+// after
+controls.Tokens                 :: struct { /* ..., */ high_contrast: bool, surfaces: Token_Surfaces, code: highlight.Theme }
+dagda.Scroll_Container          :: struct { /* ..., */ child_ids: []Object_Id, virtual_list: Virtual_List_Spec, wheel_target: Maybe(Object_Id) }
+dagda.Resolved_Scroll_Container :: struct { /* ..., */ has_visible_row_ids: bool, wheel_target: Maybe(Object_Id) }
+```
+
+- `controls.tokens(scheme, scale, high_contrast)` populates `t.code` with
+  `highlight.theme_light(high_contrast)` or `highlight.theme_dark(high_contrast)`.
+- **Mouse-wheel dispatch over non-scrolling `Scroll_Container`s (`dagda/sdlhost/scroll.odin`)**:
+  - **Before (v0.19.0)**: `scroll_handle_wheel` selected the topmost `Scroll_Container` whose viewport contained the pointer and consumed the wheel event even when that container could not scroll (`max_offset.x <= 0 && max_offset.y <= 0`), swallowing the wheel so enclosing or underlying scrollable containers did not scroll.
+  - **After (v0.20.0)**: a `Scroll_Container` under the pointer that cannot scroll (`max_offset.x <= 0 && max_offset.y <= 0`) and has `wheel_target == nil` no longer swallows the wheel event; dispatch skips it and delivers the wheel to the next scrollable ancestor/container under the pointer (or leaves it unconsumed if none can scroll). A clip-only container that sets `wheel_target = target_id` forwards wheel events to `target_id` (set `wheel_target = self_id` if you explicitly want a non-scrolling container to absorb wheel events).
+- Apps that do not use `dagda/highlight`, `dagda/codeview`, `Tokens.code`, or
+  `Scroll_Container.wheel_target` incur zero per-frame work and paint
+  byte-identically to v0.19.0.
+
+### Fix
+
+Named-field `controls.Tokens{...}` and `dagda.Scroll_Container{...}` literals
+and calls to `controls.tokens(...)` compile unchanged. Any positional literal
+must name its fields or append a trailing `{}` / `nil`. If an app relied on a
+non-scrolling clip-only `Scroll_Container` to block wheel scrolling on an
+enclosing scroll container, set `wheel_target = self_id` on that inner
+container.
+## v0.20.0: native Markdown view and read-only label copy hook (#408)
+
+### What changed
+
+Dagda adds a pure-Odin CommonMark + GFM parser (`dagda/markdown`) and a
+native virtualized Markdown view (`dagda/markdown/view`, see
+[docs/markdown.md](markdown.md)). To support optional "Copy as Markdown" and
+document-level selection across virtualized read-only documents, two optional
+fields were appended at the end of `sdlhost.App`:
+
+```odin
+// before
+sdlhost.App :: struct {
+	/* ..., */
+	hover_targets:   []dagda.Object_Id,
+	on_hover_change: Hover_Change_Handler,
+}
+
+// after
+sdlhost.App :: struct {
+	/* ..., */
+	hover_targets:          []dagda.Object_Id,
+	on_hover_change:        Hover_Change_Handler,
+	on_label_copy:          Label_Copy_Handler,
+	label_selection_source: Label_Selection_Source,
+}
+```
+
+- `sdlhost.Label_Selection_Range`, `sdlhost.Label_Copy_Handler`,
+  `sdlhost.Label_Selection_Source`, `sdlhost.Frame_Tables`,
+  `sdlhost.set_frame_tables`, `sdlhost.current_label_selection`,
+  `sdlhost.request_label_selection`, and `sdlhost.set_clipboard_text` are now
+  exported from `package sdlhost`.
+- Behaviour change for every app with selectable labels: scrolling with the
+  wheel while dragging a label selection now extends the selection to the
+  label under the pointer. Before, the selection stayed where it was until the
+  pointer moved.
+- Apps that leave `App.on_label_copy == nil` and `App.label_selection_source`
+  zero-initialized keep exact existing plain-text copy and label selection
+  behavior and incur zero per-frame work.
+
+### Fix
+
+Literals with **named fields** (`sdlhost.App{...}`) compile unchanged. Any
+**positional** `sdlhost.App` literal needs trailing zero values (`nil, {}`) or
+switching to named fields.
+
+### Check
+
+```sh
+SDL_VIDEODRIVER=dummy ./scripts/odin.sh test dagda/highlight -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
+SDL_VIDEODRIVER=dummy ./scripts/odin.sh test dagda/codeview -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
+SDL_VIDEODRIVER=dummy ./scripts/odin.sh test dagda/controls -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
+SDL_VIDEODRIVER=dummy DAGDA_DAMAGE_CHECK=1 python3 examples/code-view/tests/e2e_code_view.py
+./scripts/odin.sh test dagda/markdown -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
+SDL_VIDEODRIVER=dummy DAGDA_DAMAGE_CHECK=1 python3 examples/markdown-view/tests/e2e_markdown_view.py
+```
+## v0.20.0: optional LCD text on horizontal-stripe displays (#413)
+
+`sdlhost.App` appends `text_aa: Text_AA`. Existing named literals, such as
+`sdlhost.App{view = view}`, still select grayscale. To enable output
+discovery, use `sdlhost.App{view = view, text_aa = .Auto}`. Full positional
+literals gain a trailing `.Grayscale` field. Code that constructs the
+low-level `Glyph_Key`, `Shaped_Glyph_Key` or `Cached_Glyph` positionally
+appends `false` for the LCD flag. Zero-initialized fonts still use grayscale. See the
+[LCD settings and capture behaviour](glyph-atlas.md#horizontal-lcd-text-at-1-413).
+
 ## v0.19.0: single-line text centres on capital height (#398)
 
 A button or a single-line label with `valign = .Middle` (the default)

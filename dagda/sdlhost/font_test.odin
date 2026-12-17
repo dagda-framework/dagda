@@ -423,3 +423,28 @@ test_font_add_fallback_face_alloc_failure :: proc(t: ^testing.T) {
 	testing.expect(t, glyph_equal(g_actual, g_ref), "primary font must remain intact after failed fallback addition")
 	testing.expect_value(t, font_measure_width(&font, "Alpha", px), font_measure_width(&ref_primary, "Alpha", px))
 }
+
+@(test)
+test_missing_nonbreaking_spaces :: proc(t: ^testing.T) {
+	sync.mutex_guard(&sdl_test_mu)
+	font: Font
+	if !testing.expect(t, font_init_with_paths(&font, FF_ADWAITA)) { return }
+	defer font_destroy(&font)
+	space := FT_Get_Char_Index(font.face, ' ')
+	reference := shape_line(&font, "A B", 20, {})
+	if !testing.expect(t, reference != nil) { return }
+	for text in ([?]string{"A\u00a0B", "A\u202fB"}) {
+		for ch in text {
+			if nonbreaking_space(ch) {
+				testing.expect_value(t, FT_Get_Char_Index(font.face, c.ulong(ch)), u32(0))
+				_, id := font_resolve_glyph(&font, ch, 20)
+				testing.expect_value(t, id, space)
+			}
+		}
+		line := shape_line(&font, text, 20, {})
+		if !testing.expect(t, line != nil && len(line.glyphs) == 3 && len(line.clusters) == 3) { return }
+		testing.expect_value(t, u32(line.glyphs[1].id), space)
+		testing.expect_value(t, line.width, reference.width)
+		testing.expect_value(t, line.clusters[1].end, len(text)-1)
+	}
+}

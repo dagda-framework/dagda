@@ -16,6 +16,18 @@ Accessibility_Role :: enum {
 	Menu,
 	Menu_Item,
 	Link,
+	Table,
+	Column_Header,
+	Row,
+	Cell,
+	Table_Header,
+}
+
+// Coordinates are logical indices in the complete application-owned ordering.
+Accessibility_Table_Position :: struct {
+	table_id: dagda.Object_Id,
+	row, column, row_count, column_count: int,
+	selected, multiple, has_selection: bool,
 }
 
 // Accessibility_Node attaches optional accessibility metadata to an element
@@ -28,6 +40,8 @@ Accessibility_Node :: struct {
 	role:  Accessibility_Role,
 	name:  string, // optional accessible name override
 	level: int,    // optional heading level (e.g. 1..6) for .Heading
+	parent: Maybe(dagda.Object_Id), // table for a header/row, row for a cell
+	table: Accessibility_Table_Position,
 }
 
 // Accessibility_State represents platform-neutral accessibility states derived
@@ -68,6 +82,8 @@ Resolved_A11y_Node :: struct {
 	is_toggle:     bool,
 	is_menu_item:  bool,
 	masked_length: int, // grapheme count when .Secure in states (#347); value is ""
+	parent_id: Maybe(dagda.Object_Id),
+	table: Accessibility_Table_Position,
 }
 
 @(private = "package")
@@ -83,11 +99,11 @@ a11y_find_node :: proc(nodes: []Accessibility_Node, id: dagda.Object_Id) -> (Acc
 @(private = "package")
 a11y_effective_role :: proc(
 	el: dagda.Resolved_Element,
-	nodes: []Accessibility_Node,
+	node: Accessibility_Node,
 	editable: bool,
 	multiline: bool,
 ) -> Accessibility_Role {
-	if node, found := a11y_find_node(nodes, el.info.id); found && node.role != .Auto {
+	if node.role != .Auto {
 		return node.role
 	}
 	#partial switch el.kind {
@@ -105,11 +121,11 @@ a11y_effective_role :: proc(
 @(private = "package")
 a11y_effective_name :: proc(
 	el: dagda.Resolved_Element,
-	nodes: []Accessibility_Node,
+	node: Accessibility_Node,
 	editable: bool,
 	masked := false,
 ) -> string {
-	if node, found := a11y_find_node(nodes, el.info.id); found && len(node.name) > 0 {
+	if len(node.name) > 0 {
 		return node.name
 	}
 	if editable || masked {
@@ -122,14 +138,20 @@ a11y_effective_name :: proc(
 // resolved frame element and live host state.
 @(private = "package")
 a11y_resolve_element :: proc(h: ^Host, el: dagda.Resolved_Element) -> Resolved_A11y_Node {
+	node, _ := a11y_find_node(h.app.accessibility_nodes, el.info.id)
+	return a11y_resolve_declared_element(h, el, node)
+}
+
+@(private = "package")
+a11y_resolve_declared_element :: proc(h: ^Host, el: dagda.Resolved_Element, node: Accessibility_Node) -> Resolved_A11y_Node {
 	masked := dagda.is_masked_field(h.frame, el.info.id)
 	editable := text_edit_is_target(h.app.text_edit, h.app.editable_text_targets, el.info.id)
 	multiline := !masked && text_edit_is_multiline(h.app.text_edit, h.app.editable_text_targets, h.app.multiline_text_targets, el.info.id)
-	role := a11y_effective_role(el, h.app.accessibility_nodes, editable, multiline)
-	name := a11y_effective_name(el, h.app.accessibility_nodes, editable, masked)
+	role := a11y_effective_role(el, node, editable, multiline)
+	name := a11y_effective_name(el, node, editable, masked)
 	level := 0
-	if node, found := a11y_find_node(h.app.accessibility_nodes, el.info.id); found && role == .Heading && node.level > 0 {
-		level = node.level
+	if role == .Heading {
+		level = max(node.level, 0)
 	}
 
 	states := Accessibility_State_Set{.Enabled, .Sensitive, .Showing, .Visible}
@@ -172,6 +194,8 @@ a11y_resolve_element :: proc(h: ^Host, el: dagda.Resolved_Element) -> Resolved_A
 		name          = name,
 		value         = (el.kind == .Label && !masked) ? el.text : "",
 		level         = level,
+		parent_id     = node.parent,
+		table         = node.table,
 		bounds        = el.bounds,
 		states        = states,
 		can_activate  = .Activate in el.actions,

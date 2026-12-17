@@ -54,3 +54,7 @@ Apple Silicon macOS and Windows x64 have no native benchmark samples in this dat
 ## Test suites out of app builds
 
 [test-guards](test-guards/README.md) records how much of an app build the `dagda/` test suites cost before they were guarded with `#+test` (#260), with paired timings and the check that keeps them out.
+
+## Code view 100,000-line frame budget
+
+[code-view](code-view/README.md) documents the 16.67 ms p95 frame budget enforced in CI for cold jumps, scrolling, one-line edits, and unclosed block-comment edits on a 100,000-line syntax-highlighted file (#409).

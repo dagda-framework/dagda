@@ -15,6 +15,12 @@ Focus_State :: struct {
 	// starting over. Any later focus change forgets it.
 	has_anchor: bool,
 	anchor_id:  dagda.Object_Id,
+	// The composite that owns the focused Composite_Part (for example a table
+	// cell control). If the part leaves the frame, such as a virtualised row
+	// scrolling away, focus returns to its owner instead of being lost.
+	has_part_owner: bool,
+	part_id:        dagda.Object_Id,
+	part_owner_id:  dagda.Object_Id,
 }
 
 // Focused_Button identifies the keyboard-focused focusable element (such as a
@@ -49,7 +55,7 @@ host_focused_button :: proc(h: ^Host) -> Focused_Button {
 }
 
 is_focusable :: proc(el: dagda.Resolved_Element) -> bool {
-	return .Activate in el.actions
+	return !el.disabled && (el.focus == .Composite || (el.focus != .Child && .Activate in el.actions))
 }
 
 is_focusable_id :: proc(frame: dagda.Frame, id: dagda.Object_Id) -> bool {
@@ -64,7 +70,7 @@ is_focusable_id :: proc(frame: dagda.Frame, id: dagda.Object_Id) -> bool {
 }
 
 is_tab_target :: proc(el: dagda.Resolved_Element, cfg: Editable_Text_Config, targets: []dagda.Object_Id) -> bool {
-	return is_focusable(el) || text_edit_is_target(cfg, targets, el.info.id)
+	return el.focus != .Child && el.focus != .Composite_Part && (is_focusable(el) || text_edit_is_target(cfg, targets, el.info.id))
 }
 
 focus_cancel_pending_space :: proc(f: ^Focus_State) -> bool {
@@ -84,6 +90,9 @@ focus_clear :: proc(f: ^Focus_State) -> bool {
 	f.anchor_id = 0
 	f.has_space_pending = false
 	f.space_pending_id = 0
+	f.has_part_owner = false
+	f.part_id = 0
+	f.part_owner_id = 0
 	return changed
 }
 
@@ -101,6 +110,14 @@ focus_reconcile :: proc(f: ^Focus_State, frame: dagda.Frame) -> (changed: bool) 
 			parent, has_parent := dagda.find(frame, link.id)
 			link_focusable = has_parent && !parent.disabled
 		}
+		if !link_focusable && !found && f.has_part_owner && f.part_id == f.focused_id {
+			if owner, owner_found := dagda.find(frame, f.part_owner_id); owner_found && is_focusable(owner) {
+				f.focused_id = f.part_owner_id
+				f.has_part_owner = false
+				el, found = owner, true
+				changed = true
+			}
+		}
 		if !link_focusable && (!found || !is_focusable(el)) {
 			if found && el.disabled {
 				f.has_anchor = true
@@ -109,6 +126,14 @@ focus_reconcile :: proc(f: ^Focus_State, frame: dagda.Frame) -> (changed: bool) 
 			f.has_focus = false
 			f.focused_id = 0
 			changed = true
+		}
+	}
+	f.has_part_owner = false
+	if f.has_focus {
+		if el, found := dagda.find(frame, f.focused_id); found && el.focus == .Composite_Part {
+			f.has_part_owner = true
+			f.part_id = f.focused_id
+			f.part_owner_id = el.focus_owner
 		}
 	}
 	if f.has_space_pending {
@@ -130,18 +155,22 @@ focus_step :: proc(f: ^Focus_State, frame: dagda.Frame, backward: bool) -> (chan
 	first_idx := -1
 	last_idx := -1
 	cur_idx := -1
+	current := f.focused_id
+	if f.has_focus {
+		if el, ok := dagda.find(frame, current); ok && el.focus == .Composite_Part { current = el.focus_owner }
+	}
 	for el, i in frame.elements {
 		if !f.has_focus && f.has_anchor && el.info.id == f.anchor_id {
 			cur_idx = i // step from a disabled button's place (#243)
 		}
-		if !is_focusable(el) {
+		if !is_tab_target(el, {}, nil) {
 			continue
 		}
 		if first_idx < 0 {
 			first_idx = i
 		}
 		last_idx = i
-		if f.has_focus && el.info.id == f.focused_id {
+		if f.has_focus && el.info.id == current {
 			cur_idx = i
 		}
 	}
@@ -156,7 +185,7 @@ focus_step :: proc(f: ^Focus_State, frame: dagda.Frame, backward: bool) -> (chan
 	} else if !backward {
 		next_idx = first_idx
 		for i := cur_idx + 1; i < len(frame.elements); i += 1 {
-			if is_focusable(frame.elements[i]) {
+			if is_tab_target(frame.elements[i], {}, nil) {
 				next_idx = i
 				break
 			}
@@ -164,7 +193,7 @@ focus_step :: proc(f: ^Focus_State, frame: dagda.Frame, backward: bool) -> (chan
 	} else {
 		next_idx = last_idx
 		for i := cur_idx - 1; i >= 0; i -= 1 {
-			if is_focusable(frame.elements[i]) {
+			if is_tab_target(frame.elements[i], {}, nil) {
 				next_idx = i
 				break
 			}
@@ -222,7 +251,7 @@ focus_handle_event :: proc(
 				return false, false
 			}
 			el, found := dagda.find(frame, f.focused_id)
-			if found && is_focusable(el) {
+			if found && .Activate in el.actions {
 				f.has_space_pending = true
 				f.space_pending_id = f.focused_id
 				return false, true
@@ -249,4 +278,15 @@ focus_handle_event :: proc(
 		}
 	}
 	return false, false
+}
+
+// During on_key, activate an enabled part of the focused composite through the usual local handler.
+activate_composite_part :: proc(id: dagda.Object_Id) -> bool {
+	h := callback_host
+	focus := current_focused_button()
+	if h == nil || !focus.focused { return false }
+	el, found := dagda.find(h.frame, id)
+	if !found || el.focus != .Composite_Part || el.focus_owner != focus.id { return false }
+	action := Action_Dispatch{handler = h.app.handle, user_data = h.app.user_data, origin = .Local, host = h}
+	return dagda.invoke(h.frame, id, .Activate, action_dispatch_trampoline, &action) == .Applied
 }

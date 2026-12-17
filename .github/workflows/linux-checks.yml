@@ -15,8 +15,8 @@ jobs:
   linux-checks:
     name: Linux x86_64 checks
     runs-on: ubuntu-latest
-    # Runs in about 40 minutes. A hung test suite once held this job for the six-hour default.
-    timeout-minutes: 75
+    # Runs in about 70 minutes. A hung test suite once held this job for the six-hour default.
+    timeout-minutes: 90
     steps:
       - name: Check out the repository
         uses: actions/checkout@v4
@@ -64,6 +64,13 @@ jobs:
           # in-window inspector and source locations compiled in (#184).
           ./scripts/odin.sh test dagda/sdlhost -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -define:DAGDA_INSPECTOR=true -define:DAGDA_SOURCE_LOCATIONS=true
           ./scripts/odin.sh test dagda/controls -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
+          python3 scripts/gen-html5-entities.py --check
+          ./scripts/odin.sh test dagda/markdown -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
+          ./scripts/odin.sh test dagda/markdown -collection:dagda=. -o:speed -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
+          ./scripts/odin.sh check dagda/markdown -no-entry-point -collection:dagda=. -target:js_wasm32
+          ./scripts/odin.sh test dagda/markdown/view -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
+          ./scripts/odin.sh test dagda/highlight -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
+          ./scripts/odin.sh test dagda/codeview -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
           ./scripts/odin.sh test benchmarks/outline -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
           ./scripts/odin.sh test examples/title-model -collection:dagda=.
           ./scripts/odin.sh test examples/title-driver -collection:dagda=.
@@ -125,8 +132,9 @@ jobs:
           trap 'kill "$compositor" || true' EXIT
           for i in $(seq 100); do [ -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ] && break; sleep 0.1; done
           python3 examples/glyph-atlas/tests/e2e_glyph_atlas.py
+          SDL_VIDEODRIVER=dummy python3 examples/smooth-text/tests/e2e_lcd_capture.py
           python3 examples/smooth-text/tests/e2e_smooth_text.py
-          SDL_VIDEODRIVER=wayland DAGDA_GPU_RENDERER=opengl ./scripts/odin.sh test dagda/sdlhost -collection:dagda=. -define:ODIN_TEST_NAMES=sdlhost.test_tinted_overlapping_quads,sdlhost.test_smooth_text_gpu_parity
+          SDL_VIDEODRIVER=wayland DAGDA_GPU_RENDERER=opengl ./scripts/odin.sh test dagda/sdlhost -collection:dagda=. -define:ODIN_TEST_NAMES=sdlhost.test_tinted_overlapping_quads,sdlhost.test_smooth_text_gpu_parity,sdlhost.test_lcd_text_gpu_parity
 
       - name: Verify dirty-region partial repaints and DAGDA_DAMAGE_CHECK (#363)
         env:
@@ -406,6 +414,21 @@ jobs:
           SDL_VIDEODRIVER=dummy python3 examples/virtual-list/tests/e2e_virtual_list.py
           SDL_VIDEODRIVER=offscreen python3 examples/virtual-list/tests/e2e_virtual_list.py
 
+      - name: Build and drive the 100,000-row data table from its guide (#410)
+        env:
+          SDL_VIDEODRIVER: dummy
+          SDL_AUDIODRIVER: dummy
+          NO_AT_BRIDGE: "1"
+        run: |
+          python3 - <<'PYTHON'
+          import pathlib, re, subprocess
+          guide = pathlib.Path("docs/data-table.md").read_text()
+          commands, = re.findall(r"^```sh\n(.*?)^```$", guide, re.M | re.S)
+          subprocess.run(["bash", "-eu", "-c", commands], check=True)
+          PYTHON
+          DAGDA_DAMAGE_CHECK=1 python3 examples/data-table/tests/e2e_data_table.py
+          SDL_VIDEODRIVER=offscreen DAGDA_DAMAGE_CHECK=1 python3 examples/data-table/tests/e2e_data_table.py
+
       - name: Run the variable-height virtual list 100,000-row acceptance test (#340)
         env:
           SDL_AUDIODRIVER: dummy
@@ -415,6 +438,19 @@ jobs:
           ./scripts/odin.sh check examples/variable-virtual-list -collection:dagda=. -target:windows_amd64
           SDL_VIDEODRIVER=dummy python3 examples/variable-virtual-list/tests/e2e_variable_virtual_list.py
           SDL_VIDEODRIVER=offscreen python3 examples/variable-virtual-list/tests/e2e_variable_virtual_list.py
+
+      - name: Run the code view acceptance test and 100k-line benchmark smoke (#409)
+        env:
+          SDL_AUDIODRIVER: dummy
+          NO_AT_BRIDGE: "1"
+        run: |
+          ./scripts/odin.sh check dagda/highlight -collection:dagda=. -no-entry-point -target:js_wasm32
+          ./scripts/odin.sh check examples/code-view -collection:dagda=. -target:darwin_arm64
+          ./scripts/odin.sh check examples/code-view -collection:dagda=. -target:windows_amd64
+          SDL_VIDEODRIVER=dummy python3 examples/code-view/tests/e2e_code_view.py
+          SDL_VIDEODRIVER=dummy DAGDA_DAMAGE_CHECK=1 python3 examples/code-view/tests/e2e_code_view.py
+          SDL_VIDEODRIVER=offscreen python3 examples/code-view/tests/e2e_code_view.py
+          python3 benchmarks/code-view/measure.py --rows 100000 --samples 15 --max-p95-ms 16.67
 
       - name: Run the hover-actions reveal-on-hover acceptance test (#400)
         env:
@@ -780,6 +816,15 @@ jobs:
           SDL_VIDEODRIVER=dummy python3 examples/inline-links/tests/e2e_inline_links.py
           SDL_VIDEODRIVER=offscreen python3 examples/inline-links/tests/e2e_inline_links.py
 
+      - name: Run the native Markdown view acceptance test (#408)
+        env:
+          SDL_AUDIODRIVER: dummy
+        run: |
+          ./scripts/odin.sh check examples/markdown-view -collection:dagda=. -target:darwin_arm64
+          ./scripts/odin.sh check examples/markdown-view -collection:dagda=. -target:windows_amd64
+          SDL_VIDEODRIVER=dummy DAGDA_DAMAGE_CHECK=1 python3 examples/markdown-view/tests/e2e_markdown_view.py
+          SDL_VIDEODRIVER=offscreen DAGDA_DAMAGE_CHECK=1 python3 examples/markdown-view/tests/e2e_markdown_view.py
+
       - name: Run the font families acceptance test
         env:
           SDL_AUDIODRIVER: dummy
@@ -1015,6 +1060,16 @@ jobs:
           for backend in dummy offscreen; do
             SDL_VIDEODRIVER="$backend" python3 examples/notifications/tests/e2e_notifications.py
           done
+
+      - name: Check localisation formats, catalogue coverage and live switching (#411)
+        env:
+          SDL_VIDEODRIVER: dummy
+          DAGDA_DAMAGE_CHECK: "1"
+        run: |
+          ./scripts/odin.sh check examples/localised-app -collection:dagda=. -target:windows_amd64
+          ./scripts/odin.sh check examples/localised-app -collection:dagda=. -target:darwin_arm64
+          ./scripts/odin.sh test dagda/i18n -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
+          python3 examples/localised-app/tests/e2e_localisation.py
 
       - name: Run the layout containers acceptance test, GPU parity, and cross-target check (#338)
         env:
@@ -1289,7 +1344,7 @@ jobs:
           DAGDA_DAMAGE_CHECK: "1"
         run: |
           python3 examples/renderer-parity/tests/e2e_renderer_parity.py
-          SDL_VIDEODRIVER=cocoa DAGDA_GPU_RENDERER=metal ./scripts/odin.sh test dagda/sdlhost -collection:dagda=. -define:ODIN_TEST_INLINE=true -define:ODIN_TEST_NAMES=sdlhost.test_renderer_parity_gpu
+          SDL_VIDEODRIVER=cocoa DAGDA_GPU_RENDERER=metal ./scripts/odin.sh test dagda/sdlhost -collection:dagda=. -define:ODIN_TEST_INLINE=true -define:ODIN_TEST_NAMES=sdlhost.test_renderer_parity_gpu,sdlhost.test_lcd_text_gpu_parity
           python3 benchmarks/renderer-parity/run.py
 
       - name: Run the macOS shortcuts process check
@@ -1391,10 +1446,6 @@ jobs:
         shell: pwsh
         run: '& ./scripts/odin.ps1 test dagda "-collection:dagda=."'
 
-      - name: Run the controls unit suite
-        shell: pwsh
-        run: '& ./scripts/odin.ps1 test dagda/controls "-collection:dagda=." "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true"'
-
       - name: Test Windows local driver transport
         shell: pwsh
         run: |
@@ -1425,6 +1476,17 @@ jobs:
           cl /nologo /I"C:\vcpkg\installed\x64-windows\include" ft_check.c /Fe:ft_check.exe || exit /b 1
           ft_check.exe || exit /b 1
           del ft_check.c ft_check.obj ft_check.exe
+
+      # Controls link FreeType through sdlhost text measurement (data table, #410).
+      - name: Run the controls unit suite
+        shell: pwsh
+        env:
+          SDL_VIDEODRIVER: dummy
+          SDL_AUDIODRIVER: dummy
+        run: |
+          $env:LIB = "C:\vcpkg\installed\x64-windows\lib;$env:LIB"
+          $env:PATH = "C:\vcpkg\installed\x64-windows\bin;$env:PATH"
+          & ./scripts/odin.ps1 test dagda/controls "-collection:dagda=." "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true"
 
       - name: Run the native counter acceptance test on Windows
         shell: pwsh

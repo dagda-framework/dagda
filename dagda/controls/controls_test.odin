@@ -614,3 +614,23 @@ test_palette_of_scrollbar_tokens :: proc(t: ^testing.T) {
 		testing.expect(t, has_act && act == tok.accent)
 	}
 }
+
+@(test)
+test_tokens_code_syntax_and_diff_contrast :: proc(t: ^testing.T) {
+	light := tokens(.Light)
+	dark := tokens(.Dark)
+	testing.expect(t, light.code.background != dark.code.background)
+	testing.expect(t, light.code.diff_add_bg != dark.code.diff_add_bg)
+	testing.expect(t, light.code.diff_remove_bg != dark.code.diff_remove_bg)
+	for scheme in Scheme {
+		tok := tokens(scheme)
+		c := tok.code
+		testing.expect(t, contrast(c.plain, c.background) >= 4.5)
+		testing.expect(t, contrast(c.keyword, c.background) >= 4.5)
+		testing.expect(t, contrast(c.string_lit, c.background) >= 4.5)
+		testing.expect(t, contrast(c.comment, c.background) >= 4.5)
+		testing.expect(t, contrast(c.plain, c.diff_add_bg) >= 4.5)
+		testing.expect(t, contrast(c.plain, c.diff_remove_bg) >= 4.5)
+		testing.expect(t, contrast(c.diff_hunk_text, c.diff_hunk_bg) >= 4.5)
+	}
+}

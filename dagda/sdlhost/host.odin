@@ -1021,6 +1021,24 @@ App :: struct {
 	// coverage. Set true (or set DAGDA_LEGACY_TEXT=1 in the environment) to
 	// restore v0.18.0 full-hinted, logical-x-floored sRGB text rendering.
 	disable_smooth_text: bool,
+	// Opt in to horizontal LCD coverage on a known display (#413).
+	text_aa: Text_AA,
+	// Optional host-thread hook invoked when copying a read-only label selection
+	// (Primary+C or context menu Copy), allowing an app or view (such as the
+	// Markdown view, #408) to place formatted text (e.g. Markdown source) on the
+	// clipboard instead of the default plain text. Leaving nil incurs zero
+	// per-frame work and preserves the default plain-text copy behavior.
+	on_label_copy: Label_Copy_Handler,
+	// Optional document-level read-only label selection source for virtualized
+	// documents (such as mdview.View, #408). Keeps selections alive across
+	// scrolling when anchor/focus rows scroll out of view, makes Select All
+	// (Primary+A / context menu) cover the entire document, and copies all
+	// selected blocks/cells including unmaterialized ones. Leaving empty incurs
+	// zero per-frame work.
+	label_selection_source: Label_Selection_Source,
+	data_tables: []dagda.Data_Table_Info,
+	// Optional host-thread predicate for catalogue negotiation and locale overrides.
+	supports_locale: proc(user_data: rawptr, tag: string) -> bool,
 }
 
 Run_Options :: struct {
@@ -1266,6 +1284,8 @@ Host :: struct {
 	line_extents:        [dynamic]dagda.Line_Extent, // backs frame.line_extents (#335)
 	damage:        Damage_State,      // dirty-region tile tracking and partial repaint (#363)
 	tasks:         Host_Tasks,        // shared background task pool (#160)
+	lcd_request: Text_AA,
+	lcd_display: sdl.DisplayID, // output for which an explicit stripe order was supplied
 }
 
 @(private="package")
@@ -1450,6 +1470,7 @@ host_rebuild_frame :: proc(h: ^Host) -> bool {
 		fmt.eprintln("dagda.resolve failed")
 		return false
 	}
+	frame.data_tables = h.app.data_tables
 	h.frame = frame
 	when dagda.SOURCE_LOCATIONS_ENABLED {
 		h.frame.source_locations = h.app.source_locations
@@ -3472,6 +3493,12 @@ host_dispatch_key_event :: proc(h: ^Host, ev: ^sdl.Event) -> (needs_rebuild: boo
 		return
 	}
 
+	if ev.type == .KEY_DOWN && ev.key.key == sdl.K_ESCAPE && h.text_edit.focused && !dagda.is_composing(&h.text_edit.session) {
+		if el, ok := dagda.find(h.frame, h.text_edit.active_id); ok && el.focus == .Composite_Part {
+			if result, _ := host_focus_apply(h, el.focus_owner); result == .Ok { return }
+		}
+	}
+
 	h.text_edit.logical_arrows = h.app.text_caret_movement == .Logical
 	tres := text_edit_handle_event(
 		&h.text_edit,
@@ -3573,7 +3600,8 @@ host_dispatch_key_event :: proc(h: ^Host, ev: ^sdl.Event) -> (needs_rebuild: boo
 			return
 		}
 		if (ev.key.key == sdl.K_RETURN || ev.key.key == sdl.K_KP_ENTER) && (h.focus.has_focus || h.text_edit.focused) {
-			return
+			el, ok := dagda.find(h.frame, h.focus.focused_id)
+			if h.text_edit.focused || !ok || el.focus != .Composite { return }
 		}
 		if h.text_edit.focused {
 			switch ev.key.key {
@@ -4164,6 +4192,7 @@ host_dispatch_mouse_event :: proc(h: ^Host, ev: ^sdl.Event) -> bool {
 					return false
 				}
 			}
+			press_mods := h.pointer.modifiers
 			pres := pointer_handle_event(&h.pointer, h.frame, ev, h.app.on_pointer, h.app.user_data)
 			if h.has_pressed {
 				h.has_pressed = false
@@ -4178,13 +4207,17 @@ host_dispatch_mouse_event :: proc(h: ^Host, ev: ^sdl.Event) -> bool {
 			if !edge_capture && pres.consumed && !pres.suppress_click && pres.has_click_id {
 				local_action := Action_Dispatch{handler = h.app.handle, user_data = h.app.user_data, origin = .Local, host = h}
 				local_handler: dagda.Action_Handler = h.app.handle != nil || h.app.on_action != nil ? action_dispatch_trampoline : nil
-				if pointer_try_activate(
+				previous_click := activation_click
+				activation_click = {press_mods, max(ev.button.clicks, 1)}
+				applied := pointer_try_activate(
 					h.frame,
 					{x = ev.button.x, y = ev.button.y},
 					pres.click_target_id,
 					local_handler,
 					&local_action,
-				) {
+				)
+				activation_click = previous_click
+				if applied {
 					if !host_rebuild_frame(h) {
 						return false
 					}
@@ -4478,6 +4511,7 @@ host_handle_window_event :: proc(h: ^Host, ev: ^sdl.Event) -> bool {
 			return host_rebuild_frame(h)
 		}
 	case .WINDOW_DISPLAY_CHANGED:
+		lcd_window_refresh(h)
 		if h.display_sim != nil && h.display_sim.active {
 			return true
 		}
@@ -4509,6 +4543,7 @@ host_handle_window_event :: proc(h: ^Host, ev: ^sdl.Event) -> bool {
 			}
 		}
 	case .WINDOW_DISPLAY_SCALE_CHANGED:
+		lcd_window_refresh(h)
 		if h.display_sim != nil && h.display_sim.active {
 			return true
 		}
@@ -4534,6 +4569,7 @@ host_handle_window_event :: proc(h: ^Host, ev: ^sdl.Event) -> bool {
 		}
 		return host_rebuild_frame(h)
 	case .WINDOW_EXPOSED, .WINDOW_RESIZED, .WINDOW_PIXEL_SIZE_CHANGED:
+		if ev.type == .WINDOW_PIXEL_SIZE_CHANGED { lcd_window_refresh(h) }
 		_, _ = host_sync_fullscreen_state(h, host_window_is_fullscreen(h))
 		return host_rebuild_frame(h)
 	}
@@ -4687,7 +4723,11 @@ host_dispatch_window_event_body :: proc(
 		return true, false
 	case .WINDOW_EXPOSED, .WINDOW_RESIZED, .WINDOW_PIXEL_SIZE_CHANGED, .WINDOW_ENTER_FULLSCREEN, .WINDOW_LEAVE_FULLSCREEN, .WINDOW_DISPLAY_CHANGED, .WINDOW_DISPLAY_SCALE_CHANGED:
 		return host_handle_window_event(h, ev), false
+	case .DISPLAY_ORIENTATION:
+		lcd_window_refresh(h)
+		return true, false
 	case .DISPLAY_ADDED, .DISPLAY_REMOVED, .DISPLAY_MOVED, .DISPLAY_CONTENT_SCALE_CHANGED, .DISPLAY_DESKTOP_MODE_CHANGED, .DISPLAY_CURRENT_MODE_CHANGED:
+		lcd_window_refresh(h)
 		return host_handle_display_event(h, ev), false
 	case .WINDOW_MOUSE_ENTER, .WINDOW_MOUSE_LEAVE, .MOUSE_MOTION, .MOUSE_BUTTON_DOWN, .MOUSE_BUTTON_UP:
 		return host_dispatch_mouse_event(h, ev), false
@@ -4712,6 +4752,9 @@ host_dispatch_window_event_body :: proc(
 			return false, false
 		}
 		if scroll_consumed {
+			if h.label_sel.dragging && label_sel_drag_move(h, ev.wheel.mouse_x, ev.wheel.mouse_y) {
+				h.needs_redraw = true
+			}
 			return true, false
 		}
 		zoom_consumed, zoom_ok := host_dispatch_zoom_event_ex(h, ev)
@@ -4728,7 +4771,8 @@ host_dispatch_window_event_body :: proc(
 		return host_dispatch_drop_event(h, ev), false
 	case .TEXT_EDITING, .TEXT_INPUT:
 		return host_dispatch_queued_text_event(h, ev, video_driver, next_ev)
-	case .SYSTEM_THEME_CHANGED:
+	case .SYSTEM_THEME_CHANGED, .LOCALE_CHANGED:
+		if ev.type == .LOCALE_CHANGED { read_system_locale(h) }
 		if appearance_refresh(h) && !h.closing {
 			if !host_rebuild_frame(h) {
 				return false, false
@@ -4905,6 +4949,7 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 		fmt.eprintf("SDL_CreateWindowAndRenderer failed: %s\n", sdl.GetError())
 		return 1
 	}
+	lcd_window_init(&h, deterministic)
 	control_stdin_on := false
 	when DRIVER_ENABLED {
 		control_stdin_on = opts.control_stdin

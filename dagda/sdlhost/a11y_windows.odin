@@ -65,9 +65,14 @@ win_a11y_is_exposed_element :: proc(el: dagda.Resolved_Element) -> bool {
 	return false
 }
 
-@(private = "file")
+@(private = "package")
 win_a11y_map_role :: proc(role: Accessibility_Role) -> Win_A11y_Role {
 	switch role {
+	case .Table_Header: return .Table_Header
+	case .Table: return .Table
+	case .Column_Header: return .Column_Header
+	case .Row: return .Row
+	case .Cell: return .Cell
 	case .Auto, .Label: return .Label
 	case .Heading:      return .Heading
 	case .Paragraph:    return .Paragraph
@@ -281,6 +286,8 @@ a11y_sync :: proc(h: ^Host) {
 		append(&inputs, Win_A11y_Node_Input{
 			id              = rn.id,
 			role            = win_a11y_map_role(rn.role),
+			parent          = rn.parent_id,
+			table           = rn.table,
 			driver_role     = rn.driver_role,
 			name            = rn.name,
 			value           = val,
@@ -434,6 +441,8 @@ win_a11y_apply_command :: proc(h: ^Host, cmd: Win_A11y_Command) -> bool {
 		trace_assistive(h, "a11y_focus", cmd.id)
 	case .Set_Value:
 		trace_assistive(h, "a11y_text_replace", cmd.id)
+	case .Select_Row, .Add_Row, .Remove_Row:
+		trace_assistive(h, "a11y_select_row", cmd.id)
 	case .Select_Text_Range:
 		trace_assistive(h, "a11y_select", cmd.id)
 	}
@@ -446,7 +455,26 @@ win_a11y_apply_command :: proc(h: ^Host, cmd: Win_A11y_Command) -> bool {
 		return true
 	}
 	switch cmd.kind {
-	case .Activate:
+	case .Activate, .Select_Row, .Add_Row, .Remove_Row:
+		target := cmd.id
+		prev_click := activation_click
+		defer activation_click = prev_click
+		if cmd.kind != .Activate {
+			row, ok := a11y_find_node(h.app.accessibility_nodes, cmd.id)
+			if !ok || row.role != .Row { return true }
+			if cmd.kind == .Add_Row && row.table.selected || cmd.kind == .Remove_Row && !row.table.selected { return true }
+			if !row.table.multiple && (cmd.kind == .Remove_Row || cmd.kind == .Add_Row && row.table.has_selection) { return true }
+			found := false
+			for cell in h.app.accessibility_nodes {
+				if cell.role == .Cell && cell.parent == cmd.id {
+					target, found = cell.id, true
+					break
+				}
+			}
+			if !found { return true }
+			activation_click = {}
+			if cmd.kind != .Select_Row && row.table.multiple { activation_click.mods = {.Ctrl} }
+		}
 		// Preserve focused editable field & caret/selection across action dispatch
 		// (e.g. toggling Bold while an editable paragraph is focused).
 		had_te := h.text_edit.focused
@@ -463,8 +491,8 @@ win_a11y_apply_command :: proc(h: ^Host, cmd: Win_A11y_Command) -> bool {
 			host      = h,
 		}
 		applied := false
-		if el, found := dagda.find(h.frame, cmd.id); found && (.Activate in el.actions) {
-			if dagda.invoke(h.frame, cmd.id, .Activate, action_dispatch_trampoline, &local_action) == .Applied {
+		if el, found := dagda.find(h.frame, target); found && (.Activate in el.actions) {
+			if dagda.invoke(h.frame, target, .Activate, action_dispatch_trampoline, &local_action) == .Applied {
 				applied = true
 			}
 		} else if _, is_link := dagda.text_link_find_action(h.frame, cmd.id); is_link {

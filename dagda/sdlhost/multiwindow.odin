@@ -417,6 +417,7 @@ open_window :: proc(session: ^Window_Session, app: App) -> (id: Window_Id, handl
 		multi_window_destroy(slot)
 		return 0, {}, false
 	}
+	lcd_window_init(h, deterministic)
 	slot.sdl_window_id = sdl.GetWindowID(h.window)
 	control_stdin_on := false
 	when DRIVER_ENABLED {
@@ -1073,7 +1074,9 @@ multi_dispatch_sdl_event :: proc(session: ^Window_Session, ev: ^sdl.Event) {
 	}
 
 	// 2. Display topology events (app-level, delivered to Multi_App and live windows).
-	if host_is_display_event(ev) {
+	if host_is_display_event(ev) || ev.type == .DISPLAY_ORIENTATION {
+		for slot in session.windows { lcd_window_refresh(&slot.host) }
+		if ev.type == .DISPLAY_ORIENTATION { return }
 		multi_handle_display_event(session, ev)
 		return
 	}
@@ -1122,7 +1125,7 @@ multi_dispatch_sdl_event :: proc(session: ^Window_Session, ev: ^sdl.Event) {
 	}
 
 	// 2b. App-level SYSTEM_THEME_CHANGED: refresh appearance on every live window.
-	if ev.type == .SYSTEM_THEME_CHANGED {
+	if ev.type == .SYSTEM_THEME_CHANGED || ev.type == .LOCALE_CHANGED {
 		multi_dispatch_enter(session)
 		defer multi_dispatch_leave(session)
 
@@ -1136,6 +1139,7 @@ multi_dispatch_sdl_event :: proc(session: ^Window_Session, ev: ^sdl.Event) {
 			prev_wid := active_dispatch_window_id
 			callback_host = h
 			active_dispatch_window_id = slot.id
+			if ev.type == .LOCALE_CHANGED { read_system_locale(h) }
 			if appearance_refresh(h) && !slot.closing {
 				if !host_rebuild_frame(h) {
 					session.exit_code = 1

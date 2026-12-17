@@ -54,6 +54,11 @@ Scroll_Container :: struct {
 	content_size: Size,   // scrollable content dimensions in canvas coordinates
 	child_ids:    []Object_Id,
 	virtual_list: Virtual_List_Spec,
+	// Appended in v0.20.0 (#409): optional ID of another Scroll_Container that
+	// receives wheel events arriving over this container's viewport (e.g. a
+	// pinned clip-only line-number gutter forwarding wheel input to its code
+	// pane). nil (the zero value) scrolls this container itself.
+	wheel_target: Maybe(Object_Id),
 }
 
 Resolved_Scroll_Container :: struct {
@@ -73,6 +78,9 @@ Resolved_Scroll_Container :: struct {
 	first_visible_row_id: Object_Id,
 	last_visible_row_id:  Object_Id,
 	has_visible_row_ids:  bool,
+
+	// Appended in v0.20.0 (#409): forwarded wheel target from Scroll_Container.
+	wheel_target: Maybe(Object_Id),
 }
 
 scroll_finite :: proc(v: f32) -> bool {

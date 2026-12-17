@@ -454,8 +454,10 @@ class RepositoryNoticeTests(unittest.TestCase):
     # package compiles third-party code into the app executable.
     # sdl3 binds a shared library that ships separately. darwin binds Apple's
     # system frameworks; its Odin code falls under the Odin license, which
-    # dagda-package already ships.
-    BINDINGS_ONLY = {"sdl3", "darwin"}
+    # dagda-package already ships. x11 binds the desktop's own libX11 and
+    # libXrandr (loaded at run time for the LCD stripe probe, #413); its Odin
+    # code also falls under the Odin license.
+    BINDINGS_ONLY = {"sdl3", "darwin", "x11"}
 
     def test_statically_linked_vendor_packages_have_a_notice_in_LICENSES(self):
         import re

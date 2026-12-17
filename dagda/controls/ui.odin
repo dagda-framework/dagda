@@ -316,12 +316,12 @@ room :: proc(ui: ^Ui, elements: int, graphics := 0) -> bool {
 }
 
 @(private = "package")
-add_element :: proc(ui: ^Ui, info: dagda.Object_Info, kind: dagda.Element_Kind, rect: dagda.Rect, text := "") {
+add_element :: proc(ui: ^Ui, info: dagda.Object_Info, kind: dagda.Element_Kind, rect: dagda.Rect, text := "", focus: dagda.Canvas_Focus = .Auto) {
 	if ui.n_elements >= len(ui.elements) {
 		full(ui)
 		return
 	}
-	ui.elements[ui.n_elements] = {info = info, kind = kind, text = text, bounds = rect}
+	ui.elements[ui.n_elements] = {info = info, kind = kind, text = text, bounds = rect, focus = focus}
 	ui.n_elements += 1
 }
 

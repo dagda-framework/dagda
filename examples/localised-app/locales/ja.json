@@ -1,0 +1,5 @@
+{
+  "reading.title": "読書リスト",
+  "reading.count": "{count, plural, other {# 冊}}",
+  "reading.add": "本を追加"
+}

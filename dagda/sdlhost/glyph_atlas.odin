@@ -35,17 +35,18 @@ Glyph_Atlas :: struct {
 	upload: ^sdl.Texture,
 	clock: u64,
 	trace_quads, trace_reads: int,
-	current: [2]int, // one-based writable shelf per format
+	current: [3]int, // one-based writable shelf per format
 	frame_start: u64,
 	in_frame: bool,
 	shader_attempts, trace_created, trace_evicted, trace_rasters: int,
 	frame, next_trim_frame: u64,
+	lcd_unavailable: bool, // renderer could not read or replace the destination
 }
 Atlas_Batch :: struct {
 	font: ^Font,
 	renderer: ^sdl.Renderer,
 	clip, area: sdl.Rect,
-	has_color: bool,
+	composite: bool,
 }
 
 atlas_page_destroy :: proc(p: ^Atlas_Page, font: ^Font) {
@@ -61,6 +62,7 @@ atlas_release_renderer :: proc(a: ^Glyph_Atlas) {
 	atlas_gl_release(&a.gl)
 	if a.upload != nil { sdl.DestroyTexture(a.upload); a.upload = nil }
 	a.renderer = nil
+	a.lcd_unavailable = false
 }
 
 // Changing font faces invalidates slots, but the same renderer still owns
@@ -203,6 +205,7 @@ atlas_store :: proc(font: ^Font, g: ^Cached_Glyph) -> Atlas_Slot {
 	if len(g.rgba) > 0 { src, channels = g.rgba, 4 }
 	if len(src) == 0 { return {} }
 	format := int(channels == 4)
+	if g.lcd { channels, format = 3, 2 }
 	index := a.current[format]-1
 	if index >= 0 {
 		p := &a.pages[index]
@@ -299,7 +302,7 @@ atlas_batch_glyph_at :: proc(b: ^Atlas_Batch, g: ^Cached_Glyph, phys_x: i32, bas
 	if slot.page == 0 && g.width <= ATLAS_EDGE && g.height <= ATLAS_EDGE { return }
 	context.allocator = b.font.allocator
 	if _, err := append(&b.font.atlas.draws, Atlas_Draw{dst, tint, g^}); err != nil { return }
-	b.has_color = b.has_color || len(g.rgba) > 0
+	b.composite = b.composite || len(g.rgba) > 0 || g.lcd
 	if b.area.w == 0 { b.area = visible } else {
 		_ = sdl.GetRectUnion(b.area, visible, &b.area)
 	}
@@ -312,29 +315,30 @@ atlas_batch_glyph :: proc(b: ^Atlas_Batch, g: ^Cached_Glyph, x, baseline, sx, sy
 
 // Opaque uploads preserve painter order and the exact intermediate result
 // when combining marks, emoji or differently tinted selection spans overlap.
-atlas_batch_draw :: proc(b: ^Atlas_Batch) {
-	if b.area.w <= 0 { return }
-	if !b.has_color {
+atlas_batch_draw :: proc(b: ^Atlas_Batch) -> bool {
+	if b.area.w <= 0 { return true }
+	if !b.composite {
 		atlas_draw_quads(b)
-		return
+		return true
 	}
 	r := b.renderer
 	a := &b.font.atlas
 	when #config(DAGDA_ATLAS_TRACE, false) { a.trace_reads += 1 }
 	surface := sdl.RenderReadPixels(r, &b.area)
-	if surface == nil { return }
+	if surface == nil { return false }
 	defer sdl.DestroySurface(surface)
-	if surface.w != b.area.w || surface.h != b.area.h { return }
+	if surface.w != b.area.w || surface.h != b.area.h { return false }
 	dst := surface
 	if surface.format != .RGBA32 {
 		dst = sdl.ConvertSurface(surface, .RGBA32)
-		if dst == nil { return }
+		if dst == nil { return false }
 	}
 	defer if dst != surface { sdl.DestroySurface(dst) }
 	for cmd in a.draws {
 		g := cmd.glyph
 		src, stride, channels := g.alpha, g.width, 1
 		if len(g.rgba) > 0 { src, channels = g.rgba, 4 }
+		if g.lcd { channels = 3 }
 		slot := g.atlas
 		if slot.page != 0 {
 			page := &a.pages[slot.page-1]
@@ -347,6 +351,13 @@ atlas_batch_draw :: proc(b: ^Atlas_Batch) {
 		for y in visible.y..<visible.y+visible.h {
 			src_y := y-cmd.dst.y
 			dst_row := ([^]u8)(dst.pixels)[int(y-b.area.y)*int(dst.pitch):]
+			if channels == 3 {
+				// LCD is only drawn at isotropic scale, one texel per pixel.
+				start := 3 * (int(src_y)*stride + int(visible.x-cmd.dst.x))
+				row := dst_row[int(visible.x-b.area.x)*4:][:4*int(visible.w)]
+				lcd_blend_row(row, src[start:][:3*int(visible.w)], cmd.tint, b.font.lcd_order)
+				continue
+			}
 			for x in visible.x..<visible.x+visible.w {
 				src_x := i32((2*i64(x-cmd.dst.x)+1)*i64(g.width)/(2*i64(cmd.dst.w)))
 				i := int(src_y)*stride + int(src_x)
@@ -370,7 +381,7 @@ atlas_batch_draw :: proc(b: ^Atlas_Batch) {
 	}
 	if a.upload == nil {
 		a.upload = sdl.CreateTexture(r, .RGBA32, .STREAMING, b.area.w, b.area.h)
-		if a.upload == nil { return }
+		if a.upload == nil { return false }
 		_ = sdl.SetTextureScaleMode(a.upload, .NEAREST)
 		_ = sdl.SetTextureBlendMode(a.upload, sdl.BLENDMODE_NONE)
 	}
@@ -378,6 +389,7 @@ atlas_batch_draw :: proc(b: ^Atlas_Batch) {
 	if sdl.UpdateTexture(a.upload, &src, dst.pixels, dst.pitch) {
 		from := sdl.FRect{0,0,f32(src.w),f32(src.h)}
 		to := sdl.FRect{f32(b.area.x),f32(b.area.y),from.w,from.h}
-		_ = sdl.RenderTexture(r, a.upload, &from, &to)
+		return sdl.RenderTexture(r, a.upload, &from, &to)
 	}
+	return false
 }

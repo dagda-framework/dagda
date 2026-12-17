@@ -187,7 +187,7 @@ is_kind_of :: proc "contextless" (o: Obj, class_name: cstring) -> bool {
 	return o != nil && cls != nil && send(bool, o, "isKindOfClass:", cls)
 }
 
-@(private = "file")
+@(private = "package")
 ns_equal :: proc "contextless" (a: Obj, b: Obj) -> bool {
 	return a != nil && b != nil && send(bool, a, "isEqualToString:", b)
 }
@@ -320,6 +320,12 @@ TEXT_SELECTORS :: [?]string{
 @(private = "package")
 contract_allows :: proc "contextless" (n: ^A11y_Model_Node, name: string) -> (allowed: bool, governed: bool) {
 	switch name {
+	case "accessibilityRows", "accessibilityColumns", "accessibilitySelectedRows", "accessibilityRowCount", "accessibilityColumnCount":
+		return n.role == .Table, true
+	case "accessibilityHeader": return n.role == .Table || n.key.kind == .Table_Column, true
+	case "accessibilityIndex": return n.role == .Row || n.key.kind == .Table_Column, true
+	case "isAccessibilitySelected": return n.role == .Row, true
+	case "accessibilityRowIndexRange", "accessibilityColumnIndexRange": return n.role == .Cell, true
 	case "accessibilityPerformPress":
 		return can_press(n), true
 	case "setAccessibilityFocused:":
@@ -401,6 +407,12 @@ Mac_Role :: enum {
 	Menu,
 	Menu_Item,
 	Link,
+	Table,
+	Column_Header,
+	Row,
+	Cell,
+	Table_Header,
+	Column,
 }
 
 @(private = "package")
@@ -418,6 +430,7 @@ mac_role :: proc "contextless" (n: ^A11y_Model_Node) -> Mac_Role {
 		return .Text_Field
 	case .Palette_Row:
 		return n.role == .Heading ? .Heading : .Menu_Item
+	case .Table_Column: return .Column
 	case .Text_Link:
 		return .Link
 	case .Element:
@@ -429,6 +442,11 @@ mac_role :: proc "contextless" (n: ^A11y_Model_Node) -> Mac_Role {
 		return .Multi_Line in n.states ? .Text_Area : .Text_Field
 	}
 	#partial switch n.role {
+	case .Table_Header: return .Table_Header
+	case .Table: return .Table
+	case .Column_Header: return .Column_Header
+	case .Row: return .Row
+	case .Cell: return .Cell
 	case .Heading:
 		return .Heading
 	case .Button:
@@ -441,9 +459,15 @@ mac_role :: proc "contextless" (n: ^A11y_Model_Node) -> Mac_Role {
 	return .Static_Text
 }
 
-@(private = "file")
+@(private = "package")
 role_string :: proc "contextless" (r: Mac_Role) -> Obj {
 	switch r {
+	case .Table_Header: return (Obj)(NS.AT("AXGroup"))
+	case .Column: return (Obj)(NS.AT("AXColumn"))
+	case .Table: return (Obj)(NS.AT("AXTable"))
+	case .Column_Header: return (Obj)(NS.AT("AXButton"))
+	case .Row: return (Obj)(NS.AT("AXRow"))
+	case .Cell: return (Obj)(NS.AT("AXCell"))
 	case .Static_Text:   return (Obj)(NS.AT("AXStaticText"))
 	case .Heading:       return (Obj)(NS.AT("AXHeading"))
 	case .Text_Field:    return (Obj)(NS.AT("AXTextField"))
@@ -461,6 +485,66 @@ role_string :: proc "contextless" (r: Mac_Role) -> Obj {
 // ---------------------------------------------------------------------------
 // DagdaAccessibilityElement methods. Each starts with live_node and answers
 // nothing useful for a stale element.
+
+el_table_members :: proc "c" (self: Obj, cmd: objc.SEL) -> Obj {
+	h, n := live_node(self)
+	if n == nil { return nil }
+	context = g_context
+	return ax_table_members(&h.a11y, n, cmd == objc.sel_registerName("accessibilityColumns"), cmd == objc.sel_registerName("accessibilitySelectedRows"))
+}
+
+@(private = "package")
+ax_table_members :: proc(st: ^A11y_State, n: ^A11y_Model_Node, cols, selected: bool) -> Obj {
+	items: [dynamic]Obj
+	defer delete(items)
+	for child in st.model.nodes {
+		if !child.has_parent || child.parent != n.key { continue }
+		if cols && child.key.kind != .Table_Column { continue }
+		if !cols && (child.role != .Row || (selected && !child.table.selected)) { continue }
+		append(&items, st.elements[child.key])
+	}
+	return ns_array(items[:])
+}
+
+el_table_header :: proc "c" (self: Obj, _: objc.SEL) -> Obj {
+	h, n := live_node(self)
+	if n == nil { return nil }
+	if n.key.kind == .Table_Column { return h.a11y.elements[{n.id, .Element}] }
+	for child in h.a11y.model.nodes {
+		if child.role == .Table_Header && child.has_parent && child.parent == n.key { return h.a11y.elements[child.key] }
+	}
+	return nil
+}
+
+el_table_number :: proc "c" (self: Obj, cmd: objc.SEL) -> int {
+	_, n := live_node(self)
+	if n == nil { return 0 }
+	return ax_table_number(n, cmd)
+}
+
+@(private = "package")
+ax_table_number :: proc "contextless" (n: ^A11y_Model_Node, cmd: objc.SEL) -> int {
+	if cmd == objc.sel_registerName("accessibilityRowCount") { return n.table.row_count }
+	if cmd == objc.sel_registerName("accessibilityColumnCount") { return n.table.column_count }
+	return n.key.kind == .Table_Column ? n.table.column : n.table.row
+}
+
+el_row_selected :: proc "c" (self: Obj, _: objc.SEL) -> bool {
+	_, n := live_node(self)
+	return n != nil && n.table.selected
+}
+
+el_cell_range :: proc "c" (self: Obj, cmd: objc.SEL) -> NS.Range {
+	_, n := live_node(self)
+	if n == nil { return {} }
+	return ax_cell_range(n, cmd)
+}
+
+@(private = "package")
+ax_cell_range :: proc "contextless" (n: ^A11y_Model_Node, cmd: objc.SEL) -> NS.Range {
+	i := cmd == objc.sel_registerName("accessibilityRowIndexRange") ? n.table.row : n.table.column
+	return {NS.UInteger(i), 1}
+}
 
 @(private = "file")
 el_role :: proc "c" (self: Obj, _: objc.SEL) -> Obj {
@@ -487,6 +571,7 @@ el_subrole :: proc "c" (self: Obj, _: objc.SEL) -> Obj {
 	_, n := live_node(self)
 	if n == nil {return nil}
 	r := mac_role(n)
+	if r == .Column_Header {return (Obj)(NS.AT("AXSortButton"))}
 	if r == .Toggle {return (Obj)(NS.AT("AXToggle"))}
 	if r == .Text_Field && .Secure in n.states {return (Obj)(NS.AT("AXSecureTextField"))}
 	return nil
@@ -703,6 +788,17 @@ el_window :: proc "c" (self: Obj, _: objc.SEL) -> Obj {
 el_children :: proc "c" (self: Obj, _: objc.SEL) -> Obj {
 	h, n := live_node(self)
 	if n == nil {return nil}
+	if n.key.kind == .Table_Column {
+		context = g_context
+		cells: [dynamic]Obj
+		defer delete(cells)
+		for cell in h.a11y.model.nodes {
+			if cell.role == .Cell && cell.table.table_id == n.table.table_id && cell.table.column == n.table.column {
+				append(&cells, h.a11y.elements[cell.key])
+			}
+		}
+		return ns_array(cells[:])
+	}
 	if arr, ok := h.a11y.child_arrays[n.key]; ok {return arr}
 	return nil
 }
@@ -1132,6 +1228,16 @@ register_element_class :: proc() -> bool {
 			types: cstring,
 		}
 		methods := [?]Method{
+			{"accessibilityRows", rawptr(el_table_members), "@@:"},
+			{"accessibilityColumns", rawptr(el_table_members), "@@:"},
+			{"accessibilitySelectedRows", rawptr(el_table_members), "@@:"},
+			{"accessibilityHeader", rawptr(el_table_header), "@@:"},
+			{"accessibilityRowCount", rawptr(el_table_number), "q@:"},
+			{"accessibilityColumnCount", rawptr(el_table_number), "q@:"},
+			{"accessibilityIndex", rawptr(el_table_number), "q@:"},
+			{"isAccessibilitySelected", rawptr(el_row_selected), "B@:"},
+			{"accessibilityRowIndexRange", rawptr(el_cell_range), RANGE + "@:"},
+			{"accessibilityColumnIndexRange", rawptr(el_cell_range), RANGE + "@:"},
 			{"accessibilityRole", rawptr(el_role), "@@:"},
 			{"accessibilitySubrole", rawptr(el_subrole), "@@:"},
 			{"accessibilityRoleDescription", rawptr(el_role_description), "@@:"},
@@ -1263,7 +1369,7 @@ view_hit_test :: proc "c" (self: Obj, cmd: objc.SEL, p: NS.Point) -> Obj {
 		#reverse for n in h.a11y.model.nodes {
 			b := n.bounds
 			if b.width > 0 && b.height > 0 && x >= b.x && y >= b.y && x < b.x + b.width && y < b.y + b.height {
-				if n.key.kind == .Menu || n.key.kind == .Palette {continue} // prefer the item under the point
+				if n.key.kind == .Menu || n.key.kind == .Palette || n.key.kind == .Table_Column {continue} // prefer the item under the point
 				if el, ok := h.a11y.elements[n.key]; ok {
 					return el
 				}
@@ -1506,7 +1612,9 @@ a11y_sync :: proc(h: ^Host) {
 reconcile :: proc(st: ^A11y_State) -> (value_changed_focused: bool) {
 	m := &st.model
 	changed_set := false
+	has_table := false
 	for n in m.nodes {
+		if n.role == .Table { has_table = true }
 		if _, ok := st.elements[n.key]; ok {continue}
 		if el := element_create(st, n.key); el != nil {
 			st.elements[n.key] = el
@@ -1531,9 +1639,9 @@ reconcile :: proc(st: ^A11y_State) -> (value_changed_focused: bool) {
 		delete_key(&st.prev_numbers, key)
 		changed_set = true
 	}
-	if changed_set || st.root_children == nil {
+	if changed_set || has_table || st.root_children == nil {
 		rebuild_children(st)
-		if st.synced {post(st.window, "AXLayoutChanged")}
+		if st.synced && changed_set {post(st.window, "AXLayoutChanged")}
 	}
 
 	for &n in m.nodes {

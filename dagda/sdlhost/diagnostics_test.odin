@@ -251,6 +251,9 @@ test_prefer_overrides_validation_reset_and_multiwindow_isolation :: proc(t: ^tes
 	id2, _, ok2 := open_window(&sess, {title = "P2", width = 200, height = 80, user_data = &w2, canvas = build_fn, on_appearance = on_ap})
 	testing.expect(t, ok1 && ok2 && id1 == 1 && id2 == 2)
 
+	initial := diag_dispatch_multi(&sess.srv, &sess, `{"op":"appearance","window":1}`)
+	defer delete(initial)
+
 	// Invalid prefer requests rejected atomically without mutating window 2.
 	r_bad1 := diag_dispatch_multi(&sess.srv, &sess, `{"op":"prefer","window":2,"appearance":"neon"}`)
 	defer delete(r_bad1)
@@ -272,12 +275,15 @@ test_prefer_overrides_validation_reset_and_multiwindow_isolation :: proc(t: ^tes
 	// Window 1 remains untouched.
 	r_a1 := diag_dispatch_multi(&sess.srv, &sess, `{"op":"appearance","window":1}`)
 	defer delete(r_a1)
-	testing.expect(t, strings.contains(r_a1, `"color_scheme":"dark"`) && strings.contains(r_a1, `"locale":""`))
+	testing.expect_value(t, r_a1, initial)
 
 	// Reset restores window 2 back to defaults.
 	r_rst := diag_dispatch_multi(&sess.srv, &sess, `{"op":"prefer","window":2,"reset":true}`)
 	defer delete(r_rst)
-	testing.expect(t, strings.contains(r_rst, `"ok":true`) && strings.contains(r_rst, `"color_scheme":"dark"`) && strings.contains(r_rst, `"locale":""`))
+	testing.expect(t, strings.contains(r_rst, `"ok":true`) && strings.contains(r_rst, `"color_scheme":"dark"`))
+	after_reset := diag_dispatch_multi(&sess.srv, &sess, `{"op":"appearance","window":2}`)
+	defer delete(after_reset)
+	testing.expect_value(t, after_reset, initial)
 }
 
 @(test)

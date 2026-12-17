@@ -284,3 +284,12 @@ pointer_handle_event :: proc(
 
 	return {}
 }
+
+// current_activation_click describes a pointer click during App.handle.
+// Keyboard, accessibility and driver activations have a zero click count.
+@(thread_local, private="package")
+activation_click: struct {mods: Key_Mods, count: u8}
+
+current_activation_click :: proc() -> (Key_Mods, u8) {
+	return activation_click.mods, activation_click.count
+}

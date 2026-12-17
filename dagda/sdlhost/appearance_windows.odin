@@ -106,7 +106,7 @@ foreign kernel32_app {
 	GetWindowsDirectoryW :: proc "system" (lpBuffer: [^]u16, uSize: u32) -> u32 ---
 }
 
-@(private = "file")
+@(private = "package")
 win_reg_read_u32 :: proc(root: win32.HKEY, subkey: string, value: string) -> (res: u32, ok: bool) {
 	sk := win32.utf8_to_wstring(subkey, context.temp_allocator)
 	vn := win32.utf8_to_wstring(value, context.temp_allocator)

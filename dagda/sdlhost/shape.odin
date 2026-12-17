@@ -104,6 +104,7 @@ Shaped_Glyph_Key :: struct {
 	px:    u32,
 	phase: u8,
 	tone:  Glyph_Tone,
+	lcd:   bool,
 }
 
 // Shaper is heap-allocated so Font can be copied (Host is moved by value in
@@ -567,10 +568,12 @@ shape_line_build :: proc(font: ^Font, s: ^Shaper, line: ^Shaped_Line, start: int
 	if r_err != nil || o_err != nil || c_err != nil || l_err != nil {
 		return false
 	}
+	has_nbsp := false
 	{
 		k := 0
 		for r in line.para {
 			runes[k] = r
+			if nonbreaking_space(r) { has_nbsp = true }
 			k += 1
 		}
 	}
@@ -597,12 +600,27 @@ shape_line_build :: proc(font: ^Font, s: ^Shaper, line: ^Shaped_Line, start: int
 		return true
 	}
 
+	// Substitute only the shaper input. Bidi resolution, wrapping and clusters
+	// continue to use the original nonbreaking character and byte offsets.
+	substituted := false
+	if has_nbsp {
+		for &r in runes[cp_start:cp_end] {
+			if nonbreaking_space(r) {
+				if _, id := font_find_glyph_face(font, r, u32(px), style); id == 0 {
+					r = ' '
+					substituted = true
+				}
+			}
+		}
+	}
 	ctx := shaper_context(font, s, style, line_needs_fallback(font, runes[cp_start:cp_end], style, &emoji, cp_cluster[:]))
 	if ctx == nil {
 		return false
 	}
 	kbts.ShapeBegin(ctx, line.rtl ? .KBTS_DIRECTION_RTL : .KBTS_DIRECTION_LTR, .DONT_KNOW)
-	if len(emoji.by_cp) == 0 {
+	if substituted && len(emoji.by_cp) == 0 {
+		for r in runes[cp_start:cp_end] { kbts.ShapeCodepoint(ctx, r) }
+	} else if len(emoji.by_cp) == 0 {
 		kbts.ShapeUtf8(ctx, text, .CODEPOINT_INDEX)
 	} else {
 		// Shape each resolved emoji as an inline object. Keep original code
@@ -1210,14 +1228,15 @@ shaped_face_ft :: proc(font: ^Font, face: ^Shape_Face) -> (ft: FT_Face, src: ^Fa
 }
 
 @(private = "package")
-shaped_glyph_get :: proc(font: ^Font, s: ^Shaper, face: ^Shape_Face, id: u16, px: u32, phase: u8 = 0, tone: Glyph_Tone = .Raw) -> ^Cached_Glyph {
+shaped_glyph_get :: proc(font: ^Font, s: ^Shaper, face: ^Shape_Face, id: u16, px: u32, phase: u8 = 0, tone: Glyph_Tone = .Raw, lcd := false) -> ^Cached_Glyph {
 	ft, src := shaped_face_ft(font, face)
 	p, tn := phase, tone
-	if font_is_color(ft) {
+	is_color := font_is_color(ft)
+	if is_color {
 		p = 0
 		tn = .Raw
 	}
-	key := Shaped_Glyph_Key{face = face, id = id, px = px, phase = p, tone = tn}
+	key := Shaped_Glyph_Key{face = face, id = id, px = px, phase = p, tone = tn, lcd = lcd && !is_color}
 	if g, ok := &s.glyphs[key]; ok {
 		g.last_frame = font.atlas.frame
 		return g
@@ -1232,7 +1251,7 @@ shaped_glyph_get :: proc(font: ^Font, s: ^Shaper, face: ^Shape_Face, id: u16, px
 		font_set_size(font, px)
 	}
 	font.atlas.trace_rasters += 1
-	g, _ := font_raster_glyph_ex(ft, u32(id), px, font.legacy_text, p, tn)
+	g, _ := font_raster_glyph_ex(ft, u32(id), px, font.legacy_text, p, tn, key.lcd)
 	g.last_frame = font.atlas.frame
 	return shaped_glyph_store(s, key, g)
 }
@@ -1272,6 +1291,7 @@ shaped_draw :: proc(
 	}
 	batch := atlas_batch_begin(font, renderer)
 	raster_px := max(1, u32(math.round(f32(line.px) * scale_y)))
+	lcd := lcd_text_enabled(font, scale_x, scale_y)
 	for sg in line.glyphs {
 		if sg.face == nil {
 			continue
@@ -1289,10 +1309,13 @@ shaped_draw :: proc(
 		is_color := font_is_color(ft)
 		phys_x, phase := smooth_text_subpixel_position(x + sg.x, scale_x, scale_y, raster_px, font.legacy_text, !is_color)
 		tone := is_color ? Glyph_Tone.Raw : smooth_text_tone(col, font.legacy_text)
-		g := shaped_glyph_get(font, s, sg.face, sg.id, raster_px, phase, tone)
+		g := shaped_glyph_get(font, s, sg.face, sg.id, raster_px, phase, tone, lcd && !is_color)
 		atlas_batch_glyph_at(&batch, g, phys_x, baseline - sg.y, scale_x, scale_y, col, device_baseline)
 	}
-	atlas_batch_draw(&batch)
+	if !atlas_batch_draw(&batch) && lcd {
+		font.atlas.lcd_unavailable = true
+		return shaped_draw(font, renderer, line, x, baseline, color, scale_x, scale_y, ranges, device_baseline)
+	}
 	return line.width
 }
 

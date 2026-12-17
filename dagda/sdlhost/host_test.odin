@@ -5018,3 +5018,48 @@ test_signal_stop_flag_and_handler_lifetime :: proc(t: ^testing.T) {
 	signal_reset()
 	testing.expect_value(t, signal_is_stopped(), false)
 }
+
+@(test)
+test_focus_returns_to_owner_when_part_leaves_frame :: proc(t: ^testing.T) {
+	// Canvas parts carry focus/focus_owner on the resolved element.
+	build :: proc(t: ^testing.T, elements: []dagda.Element) -> dagda.Frame {
+		frame, ok := dagda.resolve({elements = elements}, {width = 320, height = 200})
+		testing.expect(t, ok)
+		for &el in frame.elements {
+			if el.info.id == 11 {
+				el.focus, el.focus_owner = .Composite_Part, 10
+			}
+		}
+		return frame
+	}
+	all := [3]dagda.Element{
+		{info = {id = 10, role = "table"}, kind = .Button, text = "Table"},
+		{info = {id = 11, role = "table.cell.toggle"}, kind = .Button, text = "On"},
+		{info = {id = 12, role = "other"}, kind = .Button, text = "Other"},
+	}
+	gone := [2]dagda.Element{all[0], all[2]}
+	only_table := [1]dagda.Element{all[0]}
+
+	frame := build(t, all[:])
+	f := Focus_State{has_focus = true, focused_id = 11}
+	_ = focus_reconcile(&f, frame)
+	testing.expect(t, f.has_focus && f.focused_id == 11)
+
+	// The row with the part scrolls away: focus returns to the table.
+	dagda.frame_destroy(&frame)
+	frame = build(t, gone[:])
+	testing.expect(t, focus_reconcile(&f, frame))
+	testing.expect(t, f.has_focus && f.focused_id == 10)
+
+	// Focus that moved elsewhere is not redirected to a stale owner.
+	dagda.frame_destroy(&frame)
+	frame = build(t, all[:])
+	f = Focus_State{has_focus = true, focused_id = 11}
+	_ = focus_reconcile(&f, frame)
+	f.focused_id = 12
+	dagda.frame_destroy(&frame)
+	frame = build(t, only_table[:])
+	_ = focus_reconcile(&f, frame)
+	testing.expect(t, !f.has_focus)
+	dagda.frame_destroy(&frame)
+}

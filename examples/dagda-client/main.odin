@@ -25,6 +25,7 @@ usage :: proc() {
 	fmt.eprintln("       dagda-client [--token-file <path>] <socket-path> [--window <id>] clock now|+<ms>|settle [max_ms]")
 	fmt.eprintln("       dagda-client [--token-file <path>] <socket-path> [--window <id>] logs [--cursor <n>] [--level <lvl>] [--limit <n>]")
 	fmt.eprintln("       dagda-client [--token-file <path>] <socket-path> [--window <id>] perf [--limit <n>]")
+	fmt.eprintln("       dagda-client [--token-file <path>] <socket-path> [--window <id>] appearance")
 	fmt.eprintln("       dagda-client [--token-file <path>] <socket-path> [--window <id>] prefer [--appearance light|dark] [--text-scale <f>] [--reduced-motion on|off] [--high-contrast on|off] [--locale <tag>] [--reset]")
 	fmt.eprintln("       dagda-client [--token-file <path>] <socket-path> [--window <id>] hints")
 	fmt.eprintln("       dagda-client [--token-file <path>] <socket-path> [--window <id>] hint-type [--open] [--step back|cancel] [keys]")
@@ -134,12 +135,12 @@ run_client :: proc() -> int {
 		} else {
 			strings.write_string(&b, args[2])
 		}
-	case "tree":
+	case "tree", "appearance":
 		if len(args) != 2 {
 			usage()
 			return 2
 		}
-		strings.write_string(&b, "{\"op\":\"tree\"}")
+		fmt.sbprintf(&b, "{{\"op\":\"%s\"}}", cmd)
 	case "capture":
 		// dagda-client <sock> capture [id] [--shadow] [--out file.png]
 		has_id := false
