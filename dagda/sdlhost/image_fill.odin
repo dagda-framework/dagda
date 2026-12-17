@@ -332,7 +332,7 @@ image_fill_cache_remove :: proc(cache: ^Image_Fill_Cache, key: Image_Fill_Cache_
 	}
 }
 
-@(private = "file")
+@(private = "package")
 image_fill_cache_evict_id :: proc(cache: ^Image_Fill_Cache, id: dagda.Object_Id) {
 	for {
 		victim: Image_Fill_Cache_Key

@@ -152,7 +152,7 @@ element_paint_visible :: proc(h: ^Host, el: dagda.Resolved_Element, b: dagda.Rec
 		if paint_intersects({aabb.x-1,aabb.y-1,aabb.width+2,aabb.height+2}, clip) { return true }
 	}
 	switch el.kind {
-	case .Rectangle, .Ellipse, .Image, .Path, .Frame, .Handle: return false
+	case .Rectangle, .Ellipse, .Custom, .Image, .Path, .Frame, .Handle: return false
 	case .Line:
 		// Zero-extent axes expand by the animated graphic stroke width.
 		// graphic_draw already intersects this band's rotated extent.

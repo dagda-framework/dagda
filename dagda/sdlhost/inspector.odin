@@ -270,6 +270,7 @@ kind_name :: proc(k: dagda.Element_Kind) -> string {
 	case .Line:      return "line"
 	case .Image:     return "image"
 	case .Path:      return "path"
+	case .Custom:      return "custom"
 	}
 	return "element"
 }

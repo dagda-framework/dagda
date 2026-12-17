@@ -160,7 +160,7 @@ host_resolve_gradients :: proc(h: ^Host) -> bool {
 		}
 		switch el.kind {
 		case .Rectangle, .Ellipse, .Path, .Label, .Button:
-		case .Frame, .Handle, .Line, .Image:
+		case .Frame, .Handle, .Line, .Image, .Custom:
 			continue
 		}
 
