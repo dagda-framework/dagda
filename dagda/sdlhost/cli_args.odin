@@ -60,6 +60,7 @@ Host_Flag_Id :: enum u8 {
 	Driven_Clock,
 	Window,
 	Clock,
+	Timing,
 }
 
 @(private = "package", rodata)
@@ -79,6 +80,7 @@ HOST_CLI_FLAGS := [Host_Flag_Id]Host_Flag_Spec{
 	.Driven_Clock    = {"--driven-clock",    .Bool},
 	.Window          = {"--window",          .Value},
 	.Clock           = {"--clock",           .Value},
+	.Timing          = {"--timing",          .Bool},
 }
 
 @(private = "file")
@@ -195,6 +197,8 @@ apply_host_flag :: proc(opts: ^Run_Options, id: Host_Flag_Id, val: string) -> bo
 		case:
 			return false
 		}
+	case .Timing:
+		opts.timing = true
 	}
 	return true
 }

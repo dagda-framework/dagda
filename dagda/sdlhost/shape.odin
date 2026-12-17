@@ -114,6 +114,7 @@ Shaper :: struct {
 	allocator: mem.Allocator,
 	primary:   Shape_Face,
 	styled:    [Font_Style_Face]Shape_Face,
+	styled_tried: [Font_Style_Face]bool,
 	fallbacks: [dynamic]^Shape_Face,
 	contexts:  [Font_Style_Face]^kbts.shape_context, // own faces only
 	full:      [Font_Style_Face]^kbts.shape_context, // plus fallbacks
@@ -229,17 +230,27 @@ shaper_get :: proc(font: ^Font) -> ^Shaper {
 		s.failed = true
 		return nil
 	}
-	for style in Font_Style_Face {
-		if style != .Regular && font.styled_faces[style].face != nil {
-			if shape_face_load(&s.styled[style], font.styled_faces[style].path, font.styled_faces[style].face, &s.allocator) {
-				s.styled[style].styled, s.styled[style].fallback = style, -1
-			}
-		}
-	}
 	s.fallbacks.allocator = owner
 	s.lines.allocator = owner
 	s.glyphs.allocator = owner
 	return s
+}
+
+// shaper_ensure_styled loads a non-Regular UI style's shaping face on first
+// use (#185), avoiding re-reading large variable fonts like SFNS.ttf four
+// times at startup when only Regular text is drawn.
+@(private = "file")
+shaper_ensure_styled :: proc(font: ^Font, s: ^Shaper, style: Font_Style_Face) {
+	if style == .Regular || s.styled_tried[style] {
+		return
+	}
+	s.styled_tried[style] = true
+	font_ensure_styled_faces(font)
+	if font.styled_faces[style].face != nil {
+		if shape_face_load(&s.styled[style], font.styled_faces[style].path, font.styled_faces[style].face, &s.allocator) {
+			s.styled[style].styled, s.styled[style].fallback = style, -1
+		}
+	}
 }
 
 // shaper_load_fallbacks parses the fallback fonts the first time a line
@@ -250,6 +261,7 @@ shaper_load_fallbacks :: proc(font: ^Font, s: ^Shaper) {
 		return
 	}
 	s.fallbacks_loaded = true
+	font_ensure_fallbacks(font)
 	owner := s.allocator
 	context.allocator = owner
 	for fb, fi in font.fallbacks {
@@ -334,8 +346,11 @@ shaper_context :: proc(font: ^Font, s: ^Shaper, face: Run_Face, with_fallbacks: 
 		}
 	}
 	shape_push_face(ctx, &s.primary)
-	if style != .Regular && s.styled[style].loaded {
-		shape_push_face(ctx, &s.styled[style])
+	if style != .Regular {
+		shaper_ensure_styled(font, s, style)
+		if s.styled[style].loaded {
+			shape_push_face(ctx, &s.styled[style])
+		}
 	}
 	// A family's faces go above the UI font's: its regular face, then its
 	// face for the style on top.
@@ -818,6 +833,9 @@ shape_line_build :: proc(font: ^Font, s: ^Shaper, line: ^Shaped_Line, start: int
 @(private = "file")
 line_needs_fallback :: proc(font: ^Font, runes: []rune, face: Run_Face, emoji: ^Emoji_Collect, cp_cluster: []i32) -> bool {
 	style := face.style
+	if style != .Regular {
+		font_ensure_styled_faces(font)
+	}
 	sf := style != .Regular ? font.styled_faces[style].face : nil
 	ff, _ := font_family_style_face(font, face)
 	fam := font_family_faces(font, face)

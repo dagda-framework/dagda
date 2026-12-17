@@ -993,7 +993,7 @@ damage_element_bounds_px :: proc(
 				}
 			}
 		}
-	case .Handle:
+	case .Handle, .Custom:
 	case .Button:
 		face := b
 		style, _ := dagda.button_style_of(h.frame, el.info.id)
@@ -1010,7 +1010,7 @@ damage_element_bounds_px :: proc(
 			}
 			// Every loaded face's extent bounds any string's: an O(1) test,
 			// tripled to cover combining marks as the label case does.
-			far_y := 3 * (max(font.ink_extent_em.y, 1) * px * scale_y + 4)
+			far_y := 3 * (font_ink_extent_y_bound(font) * px * scale_y + 4)
 			if face.y * scale_y - far_y < f32(clip.y + clip.h) && (face.y + face.height) * scale_y + far_y > f32(clip.y) {
 				ext := font_text_ink_extent(font, el.text)
 				pad_y := max(ext.y, 1) * px * scale_y + 4
@@ -1045,7 +1045,7 @@ damage_element_bounds_px :: proc(
 				// Fast vertical band rejection keeps offscreen rows in huge lists
 				// O(1): every loaded face's extent, tripled for combining marks,
 				// bounds any string's band below.
-				far_y := 3 * (max(font.ink_extent_em.y, 1) * px * scale_y + 4)
+				far_y := 3 * (font_ink_extent_y_bound(font) * px * scale_y + 4)
 				if b.y * scale_y - far_y < f32(clip.y + clip.h) && (b.y + b.height) * scale_y + far_y > f32(clip.y) {
 					ext := font_text_ink_extent(font, el.text)
 					pad_y := max(ext.y, 1) * px * scale_y + 4
@@ -1116,6 +1116,11 @@ damage_hash_element :: proc(
 	}
 
 	switch el.kind {
+	case .Custom:
+		if layer := custom_layer_of(h, el.info.id); layer != nil {
+			dh_u64(&hv, layer.serial)
+			dh_f32(&hv, layer.drawing.corner_radius)
+		}
 	case .Rectangle, .Ellipse, .Line, .Image, .Path:
 		if g_raw, ok := damage_graphic_of(h, el.info.id); ok {
 			g := transition_graphic_of(h, el.info.id, g_raw, opacity)
@@ -1976,7 +1981,7 @@ damage_find_element_at_pixel :: proc(
 	return 0, "", false
 }
 
-@(private = "file")
+@(private = "package")
 damage_read_target_rgba :: proc(r: ^sdl.Renderer, target: ^sdl.Texture) -> ^sdl.Surface {
 	if !sdl.SetRenderTarget(r, target) {
 		return nil

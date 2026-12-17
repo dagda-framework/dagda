@@ -50,6 +50,7 @@ Render_Png_Tables :: struct {
 	scroll_containers:   []dagda.Scroll_Container,
 	wrap_text_targets:   []dagda.Object_Id,
 	disable_smooth_text: bool,
+	custom_drawings: []Custom_Drawing,
 }
 
 // RENDER_PNG_MAX_PIXELS bounds one output dimension before any
@@ -93,69 +94,16 @@ render_png :: proc(
 		return nil, false
 	}
 
-	h: Host
-	// Scope host-thread callbacks to this private host for the whole
-	// call. dispatch_host identifies the export during rebuild/draw,
-	// but focus helpers and the builder scope key off callback_host:
-	// left untouched, a canvas builder running here could read or
-	// queue focus changes on the caller's live editor. Restore the
-	// outer host on every exit (like the multiwindow routing does).
-	prev_callback_host := callback_host
-	callback_host = &h
-	defer callback_host = prev_callback_host
-	disable_smooth := tables.disable_smooth_text || (prev_callback_host != nil && prev_callback_host.app.disable_smooth_text)
-	h.viewport = size
-	h.app = App{
-		title = "dagda-render", width = i32(size.width), height = i32(size.height),
-		user_data = user_data, canvas = canvas,
-		graphics = tables.graphics,
-		paths = tables.paths,
-		gradients = tables.gradients,
-		text_paths = tables.text_paths,
-		images = tables.images,
-		label_styles = tables.label_styles,
-		button_styles = tables.button_styles,
-		toggle_buttons = tables.toggle_buttons,
-		styled_texts = tables.styled_texts,
-		paragraph_indents = tables.paragraph_indents,
-		paragraph_tab_stops = tables.paragraph_tab_stops,
-		font_families = tables.font_families,
-		palette = tables.palette,
-		text_families = tables.text_families,
-		rotations = tables.rotations,
-		scroll_containers = tables.scroll_containers,
-		wrap_text_targets = tables.wrap_text_targets,
-		disable_dirty_regions = true,
-		disable_smooth_text = disable_smooth,
-	}
-	deterministic := appearance_is_headless_driver(string(sdl.GetCurrentVideoDriver()))
-	if !font_init_ex(&h.font, appearance_use_system_fonts(deterministic)) {
-		sdl.DestroySurface(surface)
-		return nil, false
-	}
-	if h.app.disable_smooth_text {
-		h.font.legacy_text = true
-	}
-	defer font_destroy(&h.font)
-
-	h.renderer = sdl.CreateSoftwareRenderer(surface)
-	if h.renderer == nil {
-		fmt.eprintf("render_png: SDL_CreateSoftwareRenderer failed: %s\n", sdl.GetError())
-		sdl.DestroySurface(surface)
-		return nil, false
-	}
-	host_init_window_resources(&h, false)
-	// The surface is registered for destruction before the host
-	// teardown so (LIFO) the renderer dies first and the surface last.
 	defer sdl.DestroySurface(surface)
-	defer host_destroy_window_resources(&h)
-
-	appearance_init(&h, deterministic)
-	if !host_rebuild_frame(&h) {
-		return nil, false
-	}
-	// No editor state exists in this host (nothing focused, composing
-	// or hovered), so the capture has no focus ring, caret, IME,
-	// tooltip or menu chrome.
-	return host_capture_png(&h, {width = out_w, height = out_h}, allocator)
+	local_tables := tables
+	if callback_host != nil && callback_host.app.disable_smooth_text { local_tables.disable_smooth_text = true }
+	embedded := embed_surface(surface, size, canvas, user_data, local_tables)
+	if embedded == nil { return nil, false }
+	defer embed_destroy(embedded)
+	h := &embedded.host
+	prev := callback_host
+	callback_host = h
+	defer callback_host = prev
+	if !host_rebuild_frame(h) { return nil, false }
+	return host_capture_png(h, {width=int(surface.w), height=int(surface.h)}, allocator)
 }

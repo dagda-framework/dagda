@@ -184,7 +184,7 @@ measure_canvas_element_with_font :: proc(
 			height = math.ceil(px) + 2 * pad_y,
 		}
 
-	case .Frame, .Handle, .Rectangle, .Ellipse, .Line, .Image, .Path:
+	case .Frame, .Handle, .Rectangle, .Ellipse, .Line, .Image, .Path, .Custom:
 		return {
 			width  = max(el.bounds.width, 0),
 			height = max(el.bounds.height, 0),
