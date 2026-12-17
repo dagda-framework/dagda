@@ -1446,10 +1446,6 @@ jobs:
         shell: pwsh
         run: '& ./scripts/odin.ps1 test dagda "-collection:dagda=."'
 
-      - name: Run the controls unit suite
-        shell: pwsh
-        run: '& ./scripts/odin.ps1 test dagda/controls "-collection:dagda=." "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true"'
-
       - name: Test Windows local driver transport
         shell: pwsh
         run: |
@@ -1480,6 +1476,17 @@ jobs:
           cl /nologo /I"C:\vcpkg\installed\x64-windows\include" ft_check.c /Fe:ft_check.exe || exit /b 1
           ft_check.exe || exit /b 1
           del ft_check.c ft_check.obj ft_check.exe
+
+      # Controls link FreeType through sdlhost text measurement (data table, #410).
+      - name: Run the controls unit suite
+        shell: pwsh
+        env:
+          SDL_VIDEODRIVER: dummy
+          SDL_AUDIODRIVER: dummy
+        run: |
+          $env:LIB = "C:\vcpkg\installed\x64-windows\lib;$env:LIB"
+          $env:PATH = "C:\vcpkg\installed\x64-windows\bin;$env:PATH"
+          & ./scripts/odin.ps1 test dagda/controls "-collection:dagda=." "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true"
 
       - name: Run the native counter acceptance test on Windows
         shell: pwsh
