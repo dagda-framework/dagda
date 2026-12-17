@@ -62,19 +62,26 @@ font_raster_glyph :: proc(face: FT_Face, id, px: u32) -> (Cached_Glyph, bool) {
 	return font_raster_glyph_ex(face, id, px, false, 0, .Raw)
 }
 
-font_raster_glyph_ex :: proc(face: FT_Face, id, px: u32, legacy: bool, phase: u8, tone: Glyph_Tone) -> (Cached_Glyph, bool) {
+font_raster_glyph_ex :: proc(face: FT_Face, id, px: u32, legacy: bool, phase: u8, tone: Glyph_Tone, lcd := false) -> (Cached_Glyph, bool) {
 	is_color := font_is_color(face)
 	hint_flag := (legacy || is_color) ? i32(0) : FT_LOAD_TARGET_LIGHT
 	use_subpixel := !legacy && !is_color && phase > 0 && phase < TEXT_SUBPIXEL_PHASES
-	load_flags := use_subpixel ? hint_flag : (FT_LOAD_RENDER | hint_flag)
+	use_lcd := lcd && !legacy && !is_color
+	load_flags := (use_subpixel || use_lcd) ? hint_flag : (FT_LOAD_RENDER | hint_flag)
 	scale, loaded := font_load_sized_glyph(face, id, px, load_flags)
 	if !loaded { return {}, false }
 	slot := face.glyph
-	if use_subpixel {
-		if slot.format == FT_GLYPH_FORMAT_OUTLINE {
+	if use_subpixel || use_lcd {
+		if use_subpixel && slot.format == FT_GLYPH_FORMAT_OUTLINE {
 			FT_Outline_Translate(&slot.outline, FT_Pos(phase) * TEXT_SUBPIXEL_STEP, 0)
 		}
-		if FT_Render_Glyph(slot, FT_RENDER_MODE_NORMAL) != 0 { return {}, false }
+		mode := FT_RENDER_MODE_NORMAL
+		if use_lcd && slot.format == FT_GLYPH_FORMAT_OUTLINE { mode = FT_RENDER_MODE_LCD }
+		if FT_Render_Glyph(slot, mode) != 0 {
+			// Some FreeType builds lack the LCD rasterizer. Reload the outline.
+			if use_lcd { return font_raster_glyph_ex(face, id, px, legacy, phase, tone) }
+			return {}, false
+		}
 	}
 	bmp := slot.bitmap
 	g := Cached_Glyph{
@@ -83,10 +90,12 @@ font_raster_glyph_ex :: proc(face: FT_Face, id, px: u32, legacy: bool, phase: u8
 		bearing_y = int(math.round(f32(slot.bitmap_top) * scale)),
 	}
 	if bmp.pixel_mode != FT_PIXEL_MODE_BGRA {
-		g.alpha, _ = copy_ft_bitmap_alpha(bmp)
+		g.lcd = use_lcd && bmp.pixel_mode == FT_PIXEL_MODE_LCD
+		g.alpha, _ = copy_ft_bitmap_alpha(bmp, lcd = g.lcd)
 		if len(g.alpha) > 0 {
 			if !legacy { smooth_text_apply_tone(g.alpha, tone) }
 			g.width, g.height = int(bmp.width), int(bmp.rows)
+			if g.lcd { g.width /= 3 }
 		}
 		return g, true
 	}

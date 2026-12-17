@@ -417,6 +417,7 @@ open_window :: proc(session: ^Window_Session, app: App) -> (id: Window_Id, handl
 		multi_window_destroy(slot)
 		return 0, {}, false
 	}
+	lcd_window_init(h, deterministic)
 	slot.sdl_window_id = sdl.GetWindowID(h.window)
 	control_stdin_on := false
 	when DRIVER_ENABLED {
@@ -1073,7 +1074,9 @@ multi_dispatch_sdl_event :: proc(session: ^Window_Session, ev: ^sdl.Event) {
 	}
 
 	// 2. Display topology events (app-level, delivered to Multi_App and live windows).
-	if host_is_display_event(ev) {
+	if host_is_display_event(ev) || ev.type == .DISPLAY_ORIENTATION {
+		for slot in session.windows { lcd_window_refresh(&slot.host) }
+		if ev.type == .DISPLAY_ORIENTATION { return }
 		multi_handle_display_event(session, ev)
 		return
 	}

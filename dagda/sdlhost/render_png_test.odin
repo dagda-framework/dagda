@@ -114,11 +114,15 @@ test_render_png_matches_live_capture_and_repeats :: proc(t: ^testing.T) {
 		if !testing.expect(t, rebuilt) {
 			return false
 		}
+		// Simulate a live LCD output independently of the video driver.
+		live.font.lcd_order = .RGB
+		host_draw(&live)
 		live_png, captured := host_capture_png(&live, {width = int(live_w), height = int(live_h)})
 		if !testing.expect(t, captured) {
 			return false
 		}
 		defer delete(live_png)
+		testing.expect_value(t, live.font.lcd_order, LCD_Order.RGB)
 
 		off, ok := render_png(rp_canvas, a, {480, 300}, rp_tables(a), scale = f32(scale))
 		if !testing.expect(t, ok) {

@@ -1021,6 +1021,8 @@ App :: struct {
 	// coverage. Set true (or set DAGDA_LEGACY_TEXT=1 in the environment) to
 	// restore v0.18.0 full-hinted, logical-x-floored sRGB text rendering.
 	disable_smooth_text: bool,
+	// Opt in to horizontal LCD coverage on a known display (#413).
+	text_aa: Text_AA,
 	// Optional host-thread hook invoked when copying a read-only label selection
 	// (Primary+C or context menu Copy), allowing an app or view (such as the
 	// Markdown view, #408) to place formatted text (e.g. Markdown source) on the
@@ -1282,6 +1284,8 @@ Host :: struct {
 	line_extents:        [dynamic]dagda.Line_Extent, // backs frame.line_extents (#335)
 	damage:        Damage_State,      // dirty-region tile tracking and partial repaint (#363)
 	tasks:         Host_Tasks,        // shared background task pool (#160)
+	lcd_request: Text_AA,
+	lcd_display: sdl.DisplayID, // output for which an explicit stripe order was supplied
 }
 
 @(private="package")
@@ -4507,6 +4511,7 @@ host_handle_window_event :: proc(h: ^Host, ev: ^sdl.Event) -> bool {
 			return host_rebuild_frame(h)
 		}
 	case .WINDOW_DISPLAY_CHANGED:
+		lcd_window_refresh(h)
 		if h.display_sim != nil && h.display_sim.active {
 			return true
 		}
@@ -4538,6 +4543,7 @@ host_handle_window_event :: proc(h: ^Host, ev: ^sdl.Event) -> bool {
 			}
 		}
 	case .WINDOW_DISPLAY_SCALE_CHANGED:
+		lcd_window_refresh(h)
 		if h.display_sim != nil && h.display_sim.active {
 			return true
 		}
@@ -4563,6 +4569,7 @@ host_handle_window_event :: proc(h: ^Host, ev: ^sdl.Event) -> bool {
 		}
 		return host_rebuild_frame(h)
 	case .WINDOW_EXPOSED, .WINDOW_RESIZED, .WINDOW_PIXEL_SIZE_CHANGED:
+		if ev.type == .WINDOW_PIXEL_SIZE_CHANGED { lcd_window_refresh(h) }
 		_, _ = host_sync_fullscreen_state(h, host_window_is_fullscreen(h))
 		return host_rebuild_frame(h)
 	}
@@ -4716,7 +4723,11 @@ host_dispatch_window_event_body :: proc(
 		return true, false
 	case .WINDOW_EXPOSED, .WINDOW_RESIZED, .WINDOW_PIXEL_SIZE_CHANGED, .WINDOW_ENTER_FULLSCREEN, .WINDOW_LEAVE_FULLSCREEN, .WINDOW_DISPLAY_CHANGED, .WINDOW_DISPLAY_SCALE_CHANGED:
 		return host_handle_window_event(h, ev), false
+	case .DISPLAY_ORIENTATION:
+		lcd_window_refresh(h)
+		return true, false
 	case .DISPLAY_ADDED, .DISPLAY_REMOVED, .DISPLAY_MOVED, .DISPLAY_CONTENT_SCALE_CHANGED, .DISPLAY_DESKTOP_MODE_CHANGED, .DISPLAY_CURRENT_MODE_CHANGED:
+		lcd_window_refresh(h)
 		return host_handle_display_event(h, ev), false
 	case .WINDOW_MOUSE_ENTER, .WINDOW_MOUSE_LEAVE, .MOUSE_MOTION, .MOUSE_BUTTON_DOWN, .MOUSE_BUTTON_UP:
 		return host_dispatch_mouse_event(h, ev), false
@@ -4938,6 +4949,7 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 		fmt.eprintf("SDL_CreateWindowAndRenderer failed: %s\n", sdl.GetError())
 		return 1
 	}
+	lcd_window_init(&h, deterministic)
 	control_stdin_on := false
 	when DRIVER_ENABLED {
 		control_stdin_on = opts.control_stdin

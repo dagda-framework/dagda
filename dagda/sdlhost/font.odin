@@ -241,6 +241,7 @@ Glyph_Key :: struct {
 	family:    u8, // 0: the UI font; see Run_Face (#219)
 	phase:     u8, // 0..3 horizontal subpixel phase (#396)
 	tone:      Glyph_Tone,
+	lcd:       bool,
 }
 
 Glyph_Color_Key :: struct {
@@ -261,6 +262,7 @@ Cached_Glyph :: struct {
 	rgba:         []u8, // straight RGBA for intrinsic-colour glyphs
 	atlas:        Atlas_Slot,
 	last_frame:   u64, // frame index when this glyph was last used (#396)
+	lcd:          bool, // alpha holds three coverage samples per physical pixel
 }
 
 Fallback_Face :: struct {
@@ -305,6 +307,7 @@ Font :: struct {
 	legacy_text: bool, // opt-out to v0.18.0 text rasterization (#396)
 	glyph_is_color: map[Glyph_Color_Key]bool, // cached resolved-face colour flag for unshaped drawing (#396)
 	cap_heights: map[Glyph_Key]f32,
+	lcd_order: LCD_Order,
 }
 
 DEFAULT_FONT_PATHS :: dagda.DEFAULT_FONT_PATHS
@@ -697,7 +700,7 @@ font_ascender :: proc(font: ^Font, px_height: f32) -> f32 {
 	return font_ascender_face(font, px_height, {})
 }
 
-copy_ft_bitmap_alpha :: proc(bmp: FT_Bitmap, allocator := context.allocator) -> (alpha: []u8, ok: bool) {
+copy_ft_bitmap_alpha :: proc(bmp: FT_Bitmap, allocator := context.allocator, lcd := false) -> (alpha: []u8, ok: bool) {
 	w := int(bmp.width)
 	h := int(bmp.rows)
 	if w == 0 || h == 0 {
@@ -706,7 +709,9 @@ copy_ft_bitmap_alpha :: proc(bmp: FT_Bitmap, allocator := context.allocator) -> 
 	if bmp.buffer == nil {
 		return nil, false
 	}
-	if bmp.pixel_mode != FT_PIXEL_MODE_GRAY || bmp.num_grays != 256 {
+	if lcd {
+		if bmp.pixel_mode != FT_PIXEL_MODE_LCD || w % 3 != 0 { return nil, false }
+	} else if bmp.pixel_mode != FT_PIXEL_MODE_GRAY || bmp.num_grays != 256 {
 		return nil, false
 	}
 	pitch := int(bmp.pitch)
@@ -798,9 +803,9 @@ font_resolve_glyph :: proc(font: ^Font, ch: rune, px: u32) -> (face: FT_Face, gl
 }
 
 @(private = "package")
-font_get_glyph_face :: proc(font: ^Font, ch: rune, px_height: f32, style: Run_Face, phase: u8 = 0, tone: Glyph_Tone = .Raw) -> ^Cached_Glyph {
+font_get_glyph_face :: proc(font: ^Font, ch: rune, px_height: f32, style: Run_Face, phase: u8 = 0, tone: Glyph_Tone = .Raw, lcd := false) -> ^Cached_Glyph {
 	px := u32(max(math.round(px_height), 1))
-	key := Glyph_Key{codepoint = ch, px_height = px, style = style.style, family = style.family, phase = phase, tone = tone}
+	key := Glyph_Key{codepoint = ch, px_height = px, style = style.style, family = style.family, phase = phase, tone = tone, lcd = lcd}
 	if g, ok := &font.glyphs[key]; ok {
 		g.last_frame = font.atlas.frame
 		return g
@@ -811,13 +816,14 @@ font_get_glyph_face :: proc(font: ^Font, ch: rune, px_height: f32, style: Run_Fa
 	if font_is_color(face) {
 		key.phase = 0
 		key.tone = .Raw
+		key.lcd = false
 		if g, ok := &font.glyphs[key]; ok {
 			g.last_frame = font.atlas.frame
 			return g
 		}
 	}
 	font.atlas.trace_rasters += 1
-	g, ok := font_raster_glyph_ex(face, glyph_idx, px, font.legacy_text, key.phase, key.tone)
+	g, ok := font_raster_glyph_ex(face, glyph_idx, px, font.legacy_text, key.phase, key.tone, key.lcd)
 	if !ok { g.advance_x = f32(px) * 0.5 }
 	g.last_frame = font.atlas.frame
 	font.glyphs[key] = g
@@ -920,6 +926,7 @@ font_draw_text_baseline_face :: proc(
 	}
 	batch := atlas_batch_begin(font, renderer)
 	raster_px := u32(max(math.round(px_height * scale_y), 1))
+	lcd := lcd_text_enabled(font, scale_x, scale_y)
 	pen_x := x
 	for ch in text {
 		is_color := false
@@ -936,11 +943,14 @@ font_draw_text_baseline_face :: proc(
 		}
 		phys_x, phase := smooth_text_subpixel_position(pen_x, scale_x, scale_y, raster_px, font.legacy_text, !is_color)
 		tone := is_color ? Glyph_Tone.Raw : smooth_text_tone(color, font.legacy_text)
-		g := font_get_glyph_face(font, ch, px_height * scale_y, style, phase, tone)
+		g := font_get_glyph_face(font, ch, px_height * scale_y, style, phase, tone, lcd && !is_color)
 		atlas_batch_glyph_at(&batch, g, phys_x, baseline, scale_x, scale_y, color, device_baseline)
 		pen_x += scale_y == 1 ? g.advance_x : font_logical_advance(font, ch, px_height, style)
 	}
-	atlas_batch_draw(&batch)
+	if !atlas_batch_draw(&batch) && lcd {
+		font.atlas.lcd_unavailable = true
+		return font_draw_text_baseline_face(font, renderer, text, x, baseline, px_height, style, color, scale_x, scale_y, device_baseline)
+	}
 	return pen_x - x
 }
 

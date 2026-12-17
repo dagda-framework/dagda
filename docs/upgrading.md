@@ -148,6 +148,15 @@ SDL_VIDEODRIVER=dummy DAGDA_DAMAGE_CHECK=1 python3 examples/code-view/tests/e2e_
 ./scripts/odin.sh test dagda/markdown -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
 SDL_VIDEODRIVER=dummy DAGDA_DAMAGE_CHECK=1 python3 examples/markdown-view/tests/e2e_markdown_view.py
 ```
+## v0.20.0: optional LCD text on horizontal-stripe displays (#413)
+
+`sdlhost.App` appends `text_aa: Text_AA`. Existing named literals, such as
+`sdlhost.App{view = view}`, still select grayscale. To enable output
+discovery, use `sdlhost.App{view = view, text_aa = .Auto}`. Full positional
+literals gain a trailing `.Grayscale` field. Code that constructs the
+low-level `Glyph_Key`, `Shaped_Glyph_Key` or `Cached_Glyph` positionally
+appends `false` for the LCD flag. Zero-initialized fonts still use grayscale. See the
+[LCD settings and capture behaviour](glyph-atlas.md#horizontal-lcd-text-at-1-413).
 
 ## v0.19.0: single-line text centres on capital height (#398)
 

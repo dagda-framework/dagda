@@ -280,6 +280,7 @@ test_smooth_text_color_fallback_folds_phase_and_tone :: proc(t: ^testing.T) {
 		// U+1F1EF (Regional Indicator J) is absent from DejaVuSans and skipped by
 		// emoji_collect_cluster (no emoji_presentation), so shaping resolves it
 		// through s.fallbacks[0] rather than s.emoji.face.
+		font.lcd_order = .RGB
 		ri := "\U0001F1EF"
 		colors := [4]sdl.Color{
 			{20, 20, 20, 255},
@@ -299,6 +300,7 @@ test_smooth_text_color_fallback_folds_phase_and_tone :: proc(t: ^testing.T) {
 			for key, g in font.shaper.glyphs {
 				if len(g.rgba) > 0 {
 					rgba_entries += 1
+					testing.expect(t, !key.lcd && !g.lcd)
 					testing.expect_value(t, key.phase, u8(0))
 					testing.expect_value(t, key.tone, Glyph_Tone.Raw)
 				}
@@ -582,6 +584,16 @@ test_smooth_text_path_uses_tone_lut :: proc(t: ^testing.T) {
 
 @(test)
 test_smooth_text_gpu_parity :: proc(t: ^testing.T) {
+	text_gpu_parity(t, .Gray)
+}
+
+@(test)
+test_lcd_text_gpu_parity :: proc(t: ^testing.T) {
+	text_gpu_parity(t, .RGB)
+	text_gpu_parity(t, .BGR)
+}
+
+text_gpu_parity :: proc(t: ^testing.T, order: LCD_Order) {
 	sync.mutex_guard(&sdl_test_mu)
 	gpu := os.get_env("DAGDA_GPU_RENDERER", context.temp_allocator)
 	if len(gpu) == 0 {
@@ -623,6 +635,7 @@ test_smooth_text_gpu_parity :: proc(t: ^testing.T) {
 		f_sw: Font
 		if !testing.expect(t, font_init(&f_sw)) { return }
 		defer font_destroy(&f_sw)
+		f_sw.lcd_order = order
 		draw_sample(&f_sw, sw, f32(scale))
 		_ = sdl.FlushRenderer(sw)
 
@@ -637,6 +650,7 @@ test_smooth_text_gpu_parity :: proc(t: ^testing.T) {
 		f_gpu: Font
 		if !testing.expect(t, font_init(&f_gpu)) { return }
 		defer font_destroy(&f_gpu)
+		f_gpu.lcd_order = order
 		draw_sample(&f_gpu, gr, f32(scale))
 		_ = sdl.FlushRenderer(gr)
 
@@ -655,7 +669,14 @@ test_smooth_text_gpu_parity :: proc(t: ^testing.T) {
 				if d > max_diff { max_diff = d }
 			}
 		}
+		if order != .Gray {
+			testing.expect(t, !f_gpu.atlas.lcd_unavailable && !f_sw.atlas.lcd_unavailable)
+			lcd_pages := 0
+			for page in f_gpu.atlas.pages { if page.channels == 3 { lcd_pages += 1 } }
+			testing.expect_value(t, lcd_pages > 0, scale == 1)
+			if scale == 1 { testing.expect_value(t, max_diff, 0) }
+		}
 		testing.expectf(t, max_diff <= 3, "%s %dx smooth text max diff = %d (want <= 3)", gpu, scale, max_diff)
-		log.infof("%s %dx smooth text parity: max_diff=%d", gpu, scale, max_diff)
+		log.infof("%s %dx text order=%v max_diff=%d", gpu, scale, order, max_diff)
 	}
 }
