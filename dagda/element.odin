@@ -247,9 +247,9 @@ Frame :: struct {
 }
 
 // element_disabled reports whether an element definition resolves disabled:
-// only a .Button can be.
+// only a .Button or a .Custom drawing can be.
 element_disabled :: proc(kind: Element_Kind, disabled: bool) -> bool {
-	return disabled && kind == .Button
+	return disabled && (kind == .Button || kind == .Custom)
 }
 
 // element_actions is the action set a resolved element offers: the kind's

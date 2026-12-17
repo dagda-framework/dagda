@@ -108,3 +108,41 @@ test_custom_layer_gpu :: proc(t: ^testing.T) {
 		}
 	}
 }
+
+// A layer larger than one texture must not fail the rebuild (which ends the
+// app); it rasterises at a reduced size and still fills its bounds.
+@(test)
+test_custom_layer_oversize_is_clamped :: proc(t: ^testing.T) {
+	sync.mutex_guard(&sdl_test_mu)
+	State :: struct {
+		elements: [1]dagda.Canvas_Element,
+	}
+	canvas :: proc(data: rawptr) -> dagda.Canvas {
+		return {size={160,120}, elements=(^State)(data).elements[:]}
+	}
+	paint :: proc(_: rawptr, _: dagda.Object_Id, ctx: ^Draw_Context) {
+		draw_fill_rect(ctx, {0,0,ctx.size.width,ctx.size.height}, {200,0,0,255})
+	}
+	// 10,000 x 1,000 points at 2x is 20,000 x 2,000 pixels: over both limits.
+	state := State{elements={{info={21,"test.custom.huge"}, kind=.Custom, bounds={0,0,10000,1000}}}}
+	surface := sdl.CreateSurface(320,240,.RGBA32)
+	if !testing.expect(t, surface != nil) { return }
+	defer sdl.DestroySurface(surface)
+	drawings := [?]Custom_Drawing{{id=21, paint=paint}}
+	e := embed_surface(surface, {160,120}, canvas, &state, {custom_drawings=drawings[:]})
+	if !testing.expect(t, e != nil) { return }
+	defer embed_destroy(e)
+	testing.expect(t, embed_step(e))
+	layer := custom_layer_of(&e.host, 21)
+	if !testing.expect(t, layer != nil) { return }
+	testing.expect(t, layer.image.width <= 16384 && layer.image.width*layer.image.height <= 16777216)
+	r,g,b,a: u8
+	testing.expect(t, sdl.ReadSurfacePixel(surface, 40, 40, &r,&g,&b,&a))
+	testing.expectf(t, r >= 190 && g <= 10, "expected the clamped layer to fill its bounds, got rg=(%d,%d)", r, g)
+}
+
+@(test)
+test_custom_element_can_be_disabled :: proc(t: ^testing.T) {
+	testing.expect_value(t, dagda.element_actions(.Custom, false), dagda.Action_Set{.Activate})
+	testing.expect_value(t, dagda.element_actions(.Custom, true), dagda.Action_Set{})
+}

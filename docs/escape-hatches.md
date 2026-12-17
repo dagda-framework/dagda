@@ -36,8 +36,12 @@ revision into the table in the host-thread builder.
 
 Dagda retains the raster between revisions. Resizing the layer or changing
 its output density also reruns the callback. The raster is bounded to
-16,384 pixels per side and 16,777,216 pixels total. An oversize layer fails
-the rebuild. The compositor applies the corner radius, canvas and scroll
+16,384 pixels per side and 16,777,216 pixels total; a larger layer is painted
+at a reduced size and stretched to its bounds. If painting fails (for example
+`draw_rgba` cannot create a texture), the element is left blank for that frame.
+A custom drawing is activatable by default; set `disabled = true` on a purely
+decorative one to take it out of Tab order and click and `invoke` handling.
+The compositor applies the corner radius, canvas and scroll
 clips, element rotation and group opacity to the completed layer. Hit testing
 follows the same rotated rectangular bounds and scroll clip as other canvas
 graphics. The driver reports `kind="custom"`, `actions=["activate"]` and the

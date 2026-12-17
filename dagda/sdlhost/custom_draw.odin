@@ -114,12 +114,22 @@ custom_rebuild :: proc(h: ^Host) -> bool {
 		}
 		size := dagda.Size{el.canvas_bounds.width, el.canvas_bounds.height}
 		pw, ph := math.ceil(el.bounds.width*sx), math.ceil(el.bounds.height*sy)
-		if !(pw > 0 && ph > 0 && pw <= 16384 && ph <= 16384 && pw*ph <= 16777216) { return false }
+		if !(pw > 0 && ph > 0) {
+			custom_discard(h, layer)
+			continue
+		}
+		// A layer larger than one texture (a maximised chart on a large 2x
+		// display, a tall element in a scroll container, a zoomed canvas)
+		// rasterises at a reduced size and is stretched to its bounds.
+		fit := min(f32(1), 16384/pw, 16384/ph, math.sqrt(16777216/(pw*ph)))
+		if fit < 1 { pw, ph = max(1, math.floor(pw*fit)), max(1, math.floor(ph*fit)) }
 		w, ht := int(pw), int(ph)
 		if layer.drawing == drawing && layer.size == size && layer.image.width == w && layer.image.height == ht { continue }
 		custom_discard(h, layer)
 		image, ok := custom_raster(h, drawing, size, w, ht)
-		if !ok { return false }
+		// A failed paint (texture creation, readback, ctx.failed) leaves this
+		// element blank for the frame; it must not end the app.
+		if !ok { continue }
 		layer^ = {drawing, size, image, h.frame_serial+1}
 	}
 	return true
