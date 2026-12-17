@@ -585,7 +585,7 @@ write_source :: proc(b: ^strings.Builder, frame: dagda.Frame, el: dagda.Resolved
 	strings.write_byte(b, '}')
 }
 
-write_resolved_element :: proc(b: ^strings.Builder, frame: dagda.Frame, el: dagda.Resolved_Element) {
+write_resolved_element :: proc(b: ^strings.Builder, frame: dagda.Frame, el: dagda.Resolved_Element, full_selection := false) {
 	mf, is_masked := dagda.masked_field_of(frame, el.info.id)
 	strings.write_string(b, "{\"id\":")
 	strings.write_u64(b, u64(el.info.id))
@@ -595,6 +595,7 @@ write_resolved_element :: proc(b: ^strings.Builder, frame: dagda.Frame, el: dagd
 	write_json_string(b, kind_name(el.kind))
 	strings.write_string(b, ",\"text\":")
 	write_json_string(b, is_masked ? "" : el.text)
+	write_data_table(b, frame.data_tables, el.info.id, full_selection)
 	strings.write_string(b, ",\"bounds\":{\"x\":")
 	write_f32_exact(b, el.bounds.x)
 	strings.write_string(b, ",\"y\":")
@@ -1008,6 +1009,8 @@ dispatch_op :: proc(
 	obj, op, line := req.obj, req.op, req.line
 	switch op {
 	case "inspect":
+		full_selection, valid_full := obj["full_selection"].(json.Boolean)
+		if "full_selection" in obj && !valid_full { return reply_error("Malformed_Request"), false }
 		role_val, has_role_key := obj["role"]
 		b: strings.Builder
 		strings.builder_init(&b)
@@ -1018,7 +1021,7 @@ dispatch_op :: proc(
 				if i > 0 {
 					strings.write_byte(&b, ',')
 				}
-				write_resolved_element(&b, frame, el)
+				write_resolved_element(&b, frame, el, bool(full_selection))
 			}
 			strings.write_string(&b, "]}")
 			return strings.to_string(b), false
@@ -1042,7 +1045,7 @@ dispatch_op :: proc(
 				if emitted > 0 {
 					strings.write_byte(&b, ',')
 				}
-				write_resolved_element(&b, frame, el)
+				write_resolved_element(&b, frame, el, bool(full_selection))
 				emitted += 1
 			}
 			write_matching_link_roles(&b, frame, el, role_target, &emitted)

@@ -115,7 +115,7 @@ host_focus_request_target :: proc(h: ^Host, id: dagda.Object_Id) -> (target: dag
 		return 0, .Not_Focusable
 	case el.disabled:
 		return 0, .Disabled
-	case !is_tab_target(el, h.app.text_edit, h.app.editable_text_targets):
+	case el.focus == .Child || !(is_focusable(el) || text_edit_is_target(h.app.text_edit, h.app.editable_text_targets, id)):
 		return 0, .Not_Focusable
 	case !host_in_modal(h, id):
 		return 0, .Modal

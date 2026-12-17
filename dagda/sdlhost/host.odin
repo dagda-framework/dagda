@@ -1021,6 +1021,7 @@ App :: struct {
 	// coverage. Set true (or set DAGDA_LEGACY_TEXT=1 in the environment) to
 	// restore v0.18.0 full-hinted, logical-x-floored sRGB text rendering.
 	disable_smooth_text: bool,
+	data_tables: []dagda.Data_Table_Info,
 	// Optional host-thread predicate for catalogue negotiation and locale overrides.
 	supports_locale: proc(user_data: rawptr, tag: string) -> bool,
 }
@@ -1452,6 +1453,7 @@ host_rebuild_frame :: proc(h: ^Host) -> bool {
 		fmt.eprintln("dagda.resolve failed")
 		return false
 	}
+	frame.data_tables = h.app.data_tables
 	h.frame = frame
 	when dagda.SOURCE_LOCATIONS_ENABLED {
 		h.frame.source_locations = h.app.source_locations
@@ -3474,6 +3476,12 @@ host_dispatch_key_event :: proc(h: ^Host, ev: ^sdl.Event) -> (needs_rebuild: boo
 		return
 	}
 
+	if ev.type == .KEY_DOWN && ev.key.key == sdl.K_ESCAPE && h.text_edit.focused && !dagda.is_composing(&h.text_edit.session) {
+		if el, ok := dagda.find(h.frame, h.text_edit.active_id); ok && el.focus == .Composite_Part {
+			if result, _ := host_focus_apply(h, el.focus_owner); result == .Ok { return }
+		}
+	}
+
 	h.text_edit.logical_arrows = h.app.text_caret_movement == .Logical
 	tres := text_edit_handle_event(
 		&h.text_edit,
@@ -3575,7 +3583,8 @@ host_dispatch_key_event :: proc(h: ^Host, ev: ^sdl.Event) -> (needs_rebuild: boo
 			return
 		}
 		if (ev.key.key == sdl.K_RETURN || ev.key.key == sdl.K_KP_ENTER) && (h.focus.has_focus || h.text_edit.focused) {
-			return
+			el, ok := dagda.find(h.frame, h.focus.focused_id)
+			if h.text_edit.focused || !ok || el.focus != .Composite { return }
 		}
 		if h.text_edit.focused {
 			switch ev.key.key {
@@ -4166,6 +4175,7 @@ host_dispatch_mouse_event :: proc(h: ^Host, ev: ^sdl.Event) -> bool {
 					return false
 				}
 			}
+			press_mods := h.pointer.modifiers
 			pres := pointer_handle_event(&h.pointer, h.frame, ev, h.app.on_pointer, h.app.user_data)
 			if h.has_pressed {
 				h.has_pressed = false
@@ -4180,13 +4190,17 @@ host_dispatch_mouse_event :: proc(h: ^Host, ev: ^sdl.Event) -> bool {
 			if !edge_capture && pres.consumed && !pres.suppress_click && pres.has_click_id {
 				local_action := Action_Dispatch{handler = h.app.handle, user_data = h.app.user_data, origin = .Local, host = h}
 				local_handler: dagda.Action_Handler = h.app.handle != nil || h.app.on_action != nil ? action_dispatch_trampoline : nil
-				if pointer_try_activate(
+				previous_click := activation_click
+				activation_click = {press_mods, max(ev.button.clicks, 1)}
+				applied := pointer_try_activate(
 					h.frame,
 					{x = ev.button.x, y = ev.button.y},
 					pres.click_target_id,
 					local_handler,
 					&local_action,
-				) {
+				)
+				activation_click = previous_click
+				if applied {
 					if !host_rebuild_frame(h) {
 						return false
 					}

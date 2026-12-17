@@ -454,6 +454,21 @@ uia_make_runtime_id_safearray :: proc(id: u64) -> ^UIA_SAFEARRAY {
 	return sa
 }
 
+uia_destroy_provider_array :: proc(sa: ^UIA_SAFEARRAY) { _ = SafeArrayDestroy(sa) }
+
+uia_provider_array :: proc(items: []^IRawElementProviderSimple) -> ^UIA_SAFEARRAY {
+	sa := SafeArrayCreateVector(UIA_VT_UNKNOWN, 0, u32(len(items)))
+	if sa == nil { return nil }
+	for item, i in items {
+		idx := i32(i)
+		if SafeArrayPutElement(sa, &idx, rawptr(item)) != UIA_S_OK {
+			_ = SafeArrayDestroy(sa)
+			return nil
+		}
+	}
+	return sa
+}
+
 uia_make_unknown_safearray_1 :: proc(unk: ^win.IUnknown) -> ^UIA_SAFEARRAY {
 	sa := SafeArrayCreateVector(UIA_VT_UNKNOWN, 0, 1)
 	if sa == nil {
