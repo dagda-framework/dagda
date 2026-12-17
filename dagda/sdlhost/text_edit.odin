@@ -1942,6 +1942,10 @@ text_edit_handle_event :: proc(
 
 	#partial switch ev.type {
 	case .TEXT_EDITING:
+		// An empty preedit with no active composition is a no-op during selection.
+		if te.dragging && len(ev.edit.text) == 0 && !dagda.is_composing(&te.session) {
+			return {consumed = true}
+		}
 		text_edit_drag_end(te)
 		te.has_preferred_x = false
 		was_composing := dagda.is_composing(&te.session)
