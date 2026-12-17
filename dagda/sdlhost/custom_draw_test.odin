@@ -24,6 +24,8 @@ test_custom_layer_composition :: proc(t: ^testing.T) {
 		draw_stroke_rect(ctx, {0,0,80,40}, 6, {200,200,200,255})
 		rgba := [4]u8{200,0,0,255}
 		draw_rgba(ctx, {0,0,40,40}, 1, 1, rgba[:])
+		polygon := [?]dagda.Point{{44,10},{60,10},{60,30},{44,30}}
+		draw_polygon(ctx, polygon[:], {0,200,0,255})
 	}
 	state := State{elements={{info={17,"test.custom"}, kind=.Custom, bounds={10,10,80,40}}}}
 	surface := sdl.CreateSurface(320,240,.RGBA32)
@@ -44,13 +46,15 @@ test_custom_layer_composition :: proc(t: ^testing.T) {
 	testing.expect_value(t, state.calls, 1)
 	// Centre (80,50). Rotation turns the red left half upward. The
 	// scroll viewport clips the first ten logical rows of the rotated box.
-	for sample in ([4][4]int{{80,15,0,0},{80,25,100,0},{80,65,0,0},{62,65,100,100}}) {
+	for sample in ([5][4]int{{80,57,0,100},{80,15,0,0},{80,25,100,0},{80,75,0,0},{62,65,100,100}}) {
 		for dy in 0..<3 {
 			for dx in 0..<3 {
 				r,g,b,a: u8
 				testing.expect(t, sdl.ReadSurfacePixel(surface, i32(2*sample[0]+dx),
 					i32(2*sample[1]+dy), &r,&g,&b,&a))
-				testing.expect(t, abs(int(r)-sample[2]) <= 1 && abs(int(g)-sample[3]) <= 1)
+				testing.expectf(t, abs(int(r)-sample[2]) <= 1 && abs(int(g)-sample[3]) <= 1,
+					"block (%d,%d) offset (%d,%d): rg=(%d,%d), expected (%d,%d)",
+					sample[0],sample[1],dx,dy,r,g,sample[2],sample[3])
 			}
 		}
 	}

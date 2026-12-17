@@ -45,6 +45,16 @@ draw_segment :: proc(ctx: ^Draw_Context, a, b: dagda.Point, width: f32, color: d
 		{stroke=color, stroke_width=width}, ctx.sx, ctx.sy, true, true)
 }
 
+// Fill a closed path using the canvas path painter's even-odd rule.
+draw_polygon :: proc(ctx: ^Draw_Context, points: []dagda.Point, color: dagda.Color) {
+	w, h: c.int
+	r := ctx.host.renderer
+	if !sdl.GetCurrentRenderOutputSize(r, &w, &h) { return }
+	// The path painter maps each point through its supplied box. A box
+	// one logical unit wide and high scales local coordinates directly.
+	draw_path_solid(r, {0,0,ctx.sx,ctx.sy}, color, points, 0, {0,0,w,h})
+}
+
 draw_string :: proc(ctx: ^Draw_Context, at: dagda.Point, text: string, height: f32, color: dagda.Color) {
 	if height <= 0 { return }
 	font_draw_text(&ctx.host.font, ctx.host.renderer, text, at.x, at.y, height,

@@ -23,6 +23,7 @@ context within this callback. Colours are straight-alpha RGBA.
 | `draw_fill_rect(ctx, box, color)` | Filled rectangle |
 | `draw_stroke_rect(ctx, box, width, color)` | Border inside the rectangle |
 | `draw_segment(ctx, a, b, width, color)` | Straight line with square caps |
+| `draw_polygon(ctx, points, color)` | Filled closed path through local points, using the even-odd rule |
 | `draw_string(ctx, at, text, height, color)` | Single line of UI text positioned at its top left |
 | `draw_rgba(ctx, box, w, h, pixels)` | Stretch tightly packed RGBA8 pixels into a rectangle. The buffer is borrowed for the call. |
 
