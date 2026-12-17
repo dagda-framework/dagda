@@ -2217,8 +2217,18 @@ test_mouse_drag_selection_grapheme_bounds_clamping_composition_and_canvas_drag :
 
 	// 3. Dragging past right end and past left end clamps cleanly to [0, len(title)].
 	d = mouse_down(x_after_a, y1)
-	m = mouse_move(el1.bounds.x + el1.bounds.width + 120, y1)
 	_ = host_dispatch_mouse_event(&h, &d)
+	m = mouse_move(x_after_e, y1)
+	_ = host_dispatch_mouse_event(&h, &m)
+	// An idle IME can send an empty preedit after the first selected grapheme.
+	empty: sdl.Event
+	empty.type = .TEXT_EDITING
+	empty.edit.text = ""
+	_ = host_dispatch_text_event(&h, &empty)
+	testing.expect(t, h.text_edit.dragging)
+	testing.expect_value(t, h.text_edit.session.anchor, 1)
+	testing.expect_value(t, h.text_edit.session.caret, 4)
+	m = mouse_move(el1.bounds.x + el1.bounds.width + 120, y1)
 	_ = host_dispatch_mouse_event(&h, &m)
 	testing.expect_value(t, h.text_edit.session.anchor, 1)
 	testing.expect_value(t, h.text_edit.session.caret, len(s.title))
@@ -2238,12 +2248,18 @@ test_mouse_drag_selection_grapheme_bounds_clamping_composition_and_canvas_drag :
 	testing.expect_value(t, h.text_edit.session.caret, 4)
 
 	// 5. Active IME composition in field 1: pressing/dragging field 2 preserves field 1's composition.
+	d = mouse_down(x_after_e, y1)
+	_ = host_dispatch_mouse_event(&h, &d)
+	testing.expect(t, h.text_edit.dragging)
 	pre: sdl.Event
 	pre.type = .TEXT_EDITING
 	pre.edit.text = "e"
 	pre.edit.start = 0
 	pre.edit.length = 1
 	_ = text_edit_handle_event(&h.text_edit, nil, &h.font, h.frame, h.app.text_edit, &s, &pre, s.editable[:], h.clipboard)
+	testing.expect(t, !h.text_edit.dragging)
+	u = mouse_up(x_after_e, y1)
+	_ = host_dispatch_mouse_event(&h, &u)
 	testing.expect_value(t, dagda.is_composing(&h.text_edit.session), true)
 
 	d = mouse_down(x_after_a, y2)
