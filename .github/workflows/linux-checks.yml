@@ -24,10 +24,29 @@ jobs:
       - name: Install SDL3, FreeType, a font, and the WebAssembly linker
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends weston libsdl3-dev libfreetype-dev fonts-liberation fonts-nanum fonts-noto-core fonts-noto-cjk fonts-noto-color-emoji lld at-spi2-core dbus-x11 python3-gi gir1.2-atspi-2.0 libenchant-2-2 hunspell-en-us
+          sudo apt-get install -y --no-install-recommends weston xvfb xauth libsdl3-dev libfreetype-dev fonts-liberation fonts-nanum fonts-noto-core fonts-noto-cjk fonts-noto-color-emoji lld at-spi2-core dbus-x11 python3-gi gir1.2-atspi-2.0 libenchant-2-2 hunspell-en-us
 
       - name: Install the pinned Odin compiler
         run: bash scripts/setup-odin.sh
+
+      - name: Drive the custom chart and step an embedded canvas (#173)
+        env:
+          SDL_VIDEODRIVER: dummy
+          SDL_AUDIODRIVER: dummy
+          DAGDA_DAMAGE_CHECK: "1"
+        run: |
+          mkdir -p build
+          for app in custom-draw native-window embedded-canvas dagda-client; do
+            ./scripts/odin.sh build "examples/$app" -collection:dagda=. "-out:build/$app"
+          done
+          for app in custom-draw native-window embedded-canvas; do
+            ./scripts/odin.sh check "examples/$app" -collection:dagda=. -target:windows_amd64
+            ./scripts/odin.sh check "examples/$app" -collection:dagda=. -target:darwin_arm64
+          done
+          python3 examples/custom-draw/tests/e2e_custom_draw.py build/custom-draw build/dagda-client
+          python3 examples/native-window/tests/native_window.py build/native-window dummy
+          python3 examples/embedded-canvas/tests/embedded_canvas.py build/embedded-canvas
+          SDL_VIDEODRIVER=x11 xvfb-run -a python3 examples/native-window/tests/native_window.py build/native-window x11
 
       - name: Run the canvas slide unit tests
         run: ./scripts/odin.sh test examples/canvas-slide -collection:dagda=.
@@ -173,8 +192,9 @@ jobs:
           compositor=$!
           trap 'kill "$compositor" || true' EXIT
           for i in $(seq 100); do [ -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ] && break; sleep 0.1; done
+          SDL_VIDEODRIVER=wayland python3 examples/native-window/tests/native_window.py build/native-window wayland
           python3 examples/renderer-parity/tests/e2e_renderer_parity.py
-          SDL_VIDEODRIVER=offscreen DAGDA_GPU_RENDERER=opengl ./scripts/odin.sh test dagda/sdlhost -collection:dagda=. -define:ODIN_TEST_INLINE=true -define:ODIN_TEST_NAMES=sdlhost.test_renderer_parity_gpu
+          SDL_VIDEODRIVER=offscreen DAGDA_GPU_RENDERER=opengl ./scripts/odin.sh test dagda/sdlhost -collection:dagda=. -define:ODIN_TEST_INLINE=true -define:ODIN_TEST_NAMES=sdlhost.test_renderer_parity_gpu,sdlhost.test_custom_layer_gpu
           python3 benchmarks/renderer-parity/run.py
 
       - name: Compare Linux emoji shaping against HarfBuzz oracle (#362)
@@ -1161,6 +1181,13 @@ jobs:
           ./scripts/odin.sh version
           echo "compiler: $(./scripts/odin.sh version)"
 
+      - name: Present two Dagda frames to a detached NSImageView (#173)
+        env:
+          SDL_VIDEODRIVER: dummy
+        run: |
+          ./scripts/odin.sh build examples/embedded-canvas -collection:dagda=. -out:"$RUNNER_TEMP/embedded-canvas"
+          python3 examples/embedded-canvas/tests/embedded_canvas.py "$RUNNER_TEMP/embedded-canvas"
+
       - name: Run the first-app guide smoke test
         run: python3 tests/docs/first_app_smoke.py
 
@@ -1344,7 +1371,7 @@ jobs:
           DAGDA_DAMAGE_CHECK: "1"
         run: |
           python3 examples/renderer-parity/tests/e2e_renderer_parity.py
-          SDL_VIDEODRIVER=cocoa DAGDA_GPU_RENDERER=metal ./scripts/odin.sh test dagda/sdlhost -collection:dagda=. -define:ODIN_TEST_INLINE=true -define:ODIN_TEST_NAMES=sdlhost.test_renderer_parity_gpu,sdlhost.test_lcd_text_gpu_parity
+          SDL_VIDEODRIVER=cocoa DAGDA_GPU_RENDERER=metal ./scripts/odin.sh test dagda/sdlhost -collection:dagda=. -define:ODIN_TEST_INLINE=true -define:ODIN_TEST_NAMES=sdlhost.test_renderer_parity_gpu,sdlhost.test_lcd_text_gpu_parity,sdlhost.test_custom_layer_gpu,sdlhost.test_native_window_hidden
           python3 benchmarks/renderer-parity/run.py
 
       - name: Run the macOS shortcuts process check
@@ -1487,6 +1514,19 @@ jobs:
           $env:LIB = "C:\vcpkg\installed\x64-windows\lib;$env:LIB"
           $env:PATH = "C:\vcpkg\installed\x64-windows\bin;$env:PATH"
           & ./scripts/odin.ps1 test dagda/controls "-collection:dagda=." "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true"
+
+      - name: Query the HWND of a hidden window and step an offscreen canvas (#173)
+        shell: pwsh
+        run: |
+          $env:LIB = "C:\vcpkg\installed\x64-windows\lib;$env:LIB"
+          $env:PATH = "C:\vcpkg\installed\x64-windows\bin;$env:PATH"
+          $env:SDL_VIDEODRIVER = "windows"
+          & ./scripts/odin.ps1 test dagda/sdlhost "-collection:dagda=." "-define:ODIN_TEST_INLINE=true" "-define:ODIN_TEST_NAMES=sdlhost.test_native_window_hidden"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $env:SDL_VIDEODRIVER = "dummy"
+          & ./scripts/odin.ps1 build examples/embedded-canvas "-collection:dagda=." "-out:$env:RUNNER_TEMP/embedded-canvas.exe"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python examples/embedded-canvas/tests/embedded_canvas.py "$env:RUNNER_TEMP/embedded-canvas.exe"
 
       - name: Run the native counter acceptance test on Windows
         shell: pwsh

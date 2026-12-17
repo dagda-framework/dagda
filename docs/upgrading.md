@@ -4,6 +4,24 @@ Changes between releases that can stop an existing app from compiling or
 change what it receives. Each section says what changed, how to fix your
 code and how to check the fix.
 
+## v0.20.0: escape hatches (#173)
+
+`Element_Kind` appends `.Custom`. Add a case to exhaustive switches.
+`sdlhost.App` and `sdlhost.Render_Png_Tables` each append
+`custom_drawings: []sdlhost.Custom_Drawing`. Named literals continue to work.
+For a complete positional literal append a trailing `nil`, or use named fields.
+
+```odin
+// Before
+app := sdlhost.App{canvas=canvas, handle=handle}
+tables := sdlhost.Render_Png_Tables{graphics=graphics[:]}
+// After, for an app that opts in
+app := sdlhost.App{canvas=canvas, handle=handle, custom_drawings=drawings[:]}
+tables := sdlhost.Render_Png_Tables{graphics=graphics[:], custom_drawings=drawings[:]}
+```
+
+See [Custom drawing, native handles and embedding](escape-hatches.md).
+
 ## v0.20.0: optional locale switching (#411)
 
 A final field on `sdlhost.App` optionally filters the languages accepted by `prefer --locale`.

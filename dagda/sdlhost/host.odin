@@ -1039,6 +1039,7 @@ App :: struct {
 	data_tables: []dagda.Data_Table_Info,
 	// Optional host-thread predicate for catalogue negotiation and locale overrides.
 	supports_locale: proc(user_data: rawptr, tag: string) -> bool,
+	custom_drawings: []Custom_Drawing,
 }
 
 Run_Options :: struct {
@@ -1286,6 +1287,7 @@ Host :: struct {
 	tasks:         Host_Tasks,        // shared background task pool (#160)
 	lcd_request: Text_AA,
 	lcd_display: sdl.DisplayID, // output for which an explicit stripe order was supplied
+	custom_layers: [dynamic]Custom_Layer,
 }
 
 @(private="package")
@@ -1614,6 +1616,7 @@ host_rebuild_frame :: proc(h: ^Host) -> bool {
 		host_layout_inline_text_bounds(h)
 		inline_resolve_ns += sdl.GetTicksNS() - ib_start
 	}
+	if len(h.app.custom_drawings) + len(h.custom_layers) > 0 && !custom_rebuild(h) { return false }
 	h.frame_serial += 1
 	perf_finish_build(h, resolver_start - builder_start, (resolve_end - resolver_start) + inline_resolve_ns)
 	host_sync_driver_frame(h) // bumps frame_gen
@@ -1918,6 +1921,8 @@ host_draw_region :: proc(
 		}
 		rect_px := scale_frect(rect, scale_x, scale_y)
 		switch el.kind {
+		case .Custom:
+			custom_paint(h, el, rect_px, scale_x, scale_y, el_opacity)
 		case .Rectangle, .Ellipse, .Line, .Image, .Path:
 			graphic_draw(h, el, rect_px, scale_x, scale_y, el_opacity)
 		case .Frame, .Handle:
@@ -4662,6 +4667,8 @@ host_destroy_window_resources :: proc(h: ^Host) {
 	destroy_image_cache(h)
 	gradient_cache_destroy(&h.gradient_cache)
 	shadow_cache_destroy(&h.shadow_cache)
+	for layer in h.custom_layers { delete(layer.image.pixels) }
+	delete(h.custom_layers)
 	image_fill_cache_destroy(&h.image_fill_cache)
 	surface_cache_destroy(&h.surface_cache)
 	text_path_cache_destroy(&h.text_path_cache)

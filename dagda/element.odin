@@ -16,6 +16,7 @@ Element_Kind :: enum {
 	Line,
 	Image,
 	Path,
+	Custom,
 }
 
 // Frame and Handle are visual overlays. They are inspectable by ID and role,
@@ -264,7 +265,7 @@ actions_for :: proc(kind: Element_Kind) -> Action_Set {
 	switch kind {
 	case .Label, .Frame, .Handle, .Rectangle, .Ellipse, .Line, .Image, .Path:
 		return {}
-	case .Button:
+	case .Button, .Custom:
 		return {.Activate}
 	}
 	return {}

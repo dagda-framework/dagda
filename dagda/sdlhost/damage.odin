@@ -993,7 +993,7 @@ damage_element_bounds_px :: proc(
 				}
 			}
 		}
-	case .Handle:
+	case .Handle, .Custom:
 	case .Button:
 		face := b
 		style, _ := dagda.button_style_of(h.frame, el.info.id)
@@ -1116,6 +1116,11 @@ damage_hash_element :: proc(
 	}
 
 	switch el.kind {
+	case .Custom:
+		if layer := custom_layer_of(h, el.info.id); layer != nil {
+			dh_u64(&hv, layer.serial)
+			dh_f32(&hv, layer.drawing.corner_radius)
+		}
 	case .Rectangle, .Ellipse, .Line, .Image, .Path:
 		if g_raw, ok := damage_graphic_of(h, el.info.id); ok {
 			g := transition_graphic_of(h, el.info.id, g_raw, opacity)
@@ -1976,7 +1981,7 @@ damage_find_element_at_pixel :: proc(
 	return 0, "", false
 }
 
-@(private = "file")
+@(private = "package")
 damage_read_target_rgba :: proc(r: ^sdl.Renderer, target: ^sdl.Texture) -> ^sdl.Surface {
 	if !sdl.SetRenderTarget(r, target) {
 		return nil

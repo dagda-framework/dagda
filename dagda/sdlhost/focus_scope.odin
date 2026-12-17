@@ -794,6 +794,7 @@ host_focus_op :: proc(ctx: rawptr, frame: dagda.Frame, req: driver.Request) -> (
 					case .Line:      el_kind = "line"
 					case .Image:     el_kind = "image"
 					case .Path:      el_kind = "path"
+					case .Custom:      el_kind = "custom"
 					}
 				}
 				text := text_edit_is_target(h.app.text_edit, h.app.editable_text_targets, e.id)
