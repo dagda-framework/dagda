@@ -64,16 +64,13 @@ jobs:
           # in-window inspector and source locations compiled in (#184).
           ./scripts/odin.sh test dagda/sdlhost -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -define:DAGDA_INSPECTOR=true -define:DAGDA_SOURCE_LOCATIONS=true
           ./scripts/odin.sh test dagda/controls -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
-<<<<<<< HEAD
-          ./scripts/odin.sh test dagda/highlight -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
-          ./scripts/odin.sh test dagda/codeview -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
-=======
           python3 scripts/gen-html5-entities.py --check
           ./scripts/odin.sh test dagda/markdown -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
           ./scripts/odin.sh test dagda/markdown -collection:dagda=. -o:speed -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
           ./scripts/odin.sh check dagda/markdown -no-entry-point -collection:dagda=. -target:js_wasm32
           ./scripts/odin.sh test dagda/markdown/view -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
->>>>>>> origin/feat/408-markdown
+          ./scripts/odin.sh test dagda/highlight -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
+          ./scripts/odin.sh test dagda/codeview -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
           ./scripts/odin.sh test benchmarks/outline -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
           ./scripts/odin.sh test examples/title-model -collection:dagda=.
           ./scripts/odin.sh test examples/title-driver -collection:dagda=.

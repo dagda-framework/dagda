@@ -65,14 +65,11 @@ Tokens :: struct {
 	// A face for each surface role (#314, skin.odin), appended last. nil,
 	// the default and what tokens() returns, paints the flat colour above.
 	surfaces: Token_Surfaces,
-<<<<<<< HEAD
-	// Optional data-table colours. Omitted colours follow the base theme.
-	table: Table_Colors,
-=======
 
 	// Syntax highlighting and diff colour tokens (#409), appended in v0.20.0.
 	code: highlight.Theme,
->>>>>>> origin/feat/409-code-view
+	// Optional data-table colours. Omitted colours follow the base theme.
+	table: Table_Colors,
 }
 
 @(private = "file")
