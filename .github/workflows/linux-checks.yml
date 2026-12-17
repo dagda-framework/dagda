@@ -15,8 +15,8 @@ jobs:
   linux-checks:
     name: Linux x86_64 checks
     runs-on: ubuntu-latest
-    # Runs in about 40 minutes. A hung test suite once held this job for the six-hour default.
-    timeout-minutes: 75
+    # Runs in about 70 minutes. A hung test suite once held this job for the six-hour default.
+    timeout-minutes: 90
     steps:
       - name: Check out the repository
         uses: actions/checkout@v4
@@ -1015,6 +1015,16 @@ jobs:
           for backend in dummy offscreen; do
             SDL_VIDEODRIVER="$backend" python3 examples/notifications/tests/e2e_notifications.py
           done
+
+      - name: Check localisation formats, catalogue coverage and live switching (#411)
+        env:
+          SDL_VIDEODRIVER: dummy
+          DAGDA_DAMAGE_CHECK: "1"
+        run: |
+          ./scripts/odin.sh check examples/localised-app -collection:dagda=. -target:windows_amd64
+          ./scripts/odin.sh check examples/localised-app -collection:dagda=. -target:darwin_arm64
+          ./scripts/odin.sh test dagda/i18n -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
+          python3 examples/localised-app/tests/e2e_localisation.py
 
       - name: Run the layout containers acceptance test, GPU parity, and cross-target check (#338)
         env:

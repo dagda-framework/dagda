@@ -730,6 +730,18 @@ copy_ft_bitmap_alpha :: proc(bmp: FT_Bitmap, allocator := context.allocator) -> 
 
 @(private = "package")
 font_resolve_glyph_face :: proc(font: ^Font, ch: rune, px: u32, run_face: Run_Face) -> (face: FT_Face, glyph_idx: u32) {
+	face, glyph_idx = font_find_glyph_face(font, ch, px, run_face)
+	if glyph_idx == 0 && nonbreaking_space(ch) {
+		return font_find_glyph_face(font, ' ', px, run_face)
+	}
+	return
+}
+
+@(private = "package")
+nonbreaking_space :: proc(ch: rune) -> bool { return ch == 0x00a0 || ch == 0x202f }
+
+@(private = "package")
+font_find_glyph_face :: proc(font: ^Font, ch: rune, px: u32, run_face: Run_Face) -> (face: FT_Face, glyph_idx: u32) {
 	if emoji_presentation(ch) {
 		if color_face, id := font_color_fallback(font, ch, px); id != 0 { return color_face, id }
 	}

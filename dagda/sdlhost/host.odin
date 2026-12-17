@@ -1021,6 +1021,8 @@ App :: struct {
 	// coverage. Set true (or set DAGDA_LEGACY_TEXT=1 in the environment) to
 	// restore v0.18.0 full-hinted, logical-x-floored sRGB text rendering.
 	disable_smooth_text: bool,
+	// Optional host-thread predicate for catalogue negotiation and locale overrides.
+	supports_locale: proc(user_data: rawptr, tag: string) -> bool,
 }
 
 Run_Options :: struct {
@@ -4728,7 +4730,8 @@ host_dispatch_window_event_body :: proc(
 		return host_dispatch_drop_event(h, ev), false
 	case .TEXT_EDITING, .TEXT_INPUT:
 		return host_dispatch_queued_text_event(h, ev, video_driver, next_ev)
-	case .SYSTEM_THEME_CHANGED:
+	case .SYSTEM_THEME_CHANGED, .LOCALE_CHANGED:
+		if ev.type == .LOCALE_CHANGED { read_system_locale(h) }
 		if appearance_refresh(h) && !h.closing {
 			if !host_rebuild_frame(h) {
 				return false, false

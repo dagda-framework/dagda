@@ -4,6 +4,27 @@ Changes between releases that can stop an existing app from compiling or
 change what it receives. Each section says what changed, how to fix your
 code and how to check the fix.
 
+## v0.20.0: optional locale switching (#411)
+
+A final field on `sdlhost.App` optionally filters the languages accepted by `prefer --locale`.
+Existing named literals need no edit. A positional literal that supplied every
+field can append `nil` or the callback.
+
+```odin
+// Before
+app := sdlhost.App{canvas = canvas, handle = handle}
+// With live language switching
+app := sdlhost.App{canvas = canvas, handle = handle, supports_locale = supports_locale, on_appearance = appearance_changed}
+```
+
+See [Localisation](localisation.md) for catalogue storage and fallback.
+
+Every app now receives the system locale, including apps that don't use
+`dagda/i18n`. `Appearance.locale` reports the user's preferred language
+(for example `en-US`) where it used to report `""`. A change to the system
+language now calls `on_appearance`. Headless runs with no locale
+environment can still report `""`.
+
 ## v0.19.0: single-line text centres on capital height (#398)
 
 A button or a single-line label with `valign = .Middle` (the default)

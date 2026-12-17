@@ -101,8 +101,18 @@ def main(argv: list[str] | None = None) -> int:
     uv.add_argument("--clock-tolerance", help="clock skew tolerance (e.g. 24h, 0s); default 24h")
     uv.add_argument("--now", help="override current UTC time (RFC 3339) for checking expiry")
 
+    loc = sub.add_parser("i18n", help="extract translation keys or check catalogue coverage")
+    loc.add_argument("mode", choices=("extract", "check"))
+    loc.add_argument("app", type=Path, help="directory containing the Odin sources")
+    loc.add_argument("--locales", type=Path, help="catalogue directory (default: APP/locales)")
+    loc.add_argument("--strict", action="store_true", help="fail on missing translations")
+    loc.add_argument("--source", default="en", help="source catalogue tag (default: en)")
+
     args = ap.parse_args(argv)
     try:
+        if args.cmd == "i18n":
+            from . import i18n
+            return i18n.run(args)
         if args.cmd == "check-windows":
             import os
             from .windows import check_folder, os_imports

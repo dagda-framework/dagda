@@ -1,0 +1,5 @@
+{
+  "reading.title": "قائمة القراءة",
+  "reading.count": "{count, plural, zero {لا كتب} one {كتاب واحد} two {كتابان} few {# كتب} many {# كتابًا} other {# كتاب}}",
+  "reading.add": "أضف كتابًا"
+}

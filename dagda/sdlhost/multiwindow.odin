@@ -1122,7 +1122,7 @@ multi_dispatch_sdl_event :: proc(session: ^Window_Session, ev: ^sdl.Event) {
 	}
 
 	// 2b. App-level SYSTEM_THEME_CHANGED: refresh appearance on every live window.
-	if ev.type == .SYSTEM_THEME_CHANGED {
+	if ev.type == .SYSTEM_THEME_CHANGED || ev.type == .LOCALE_CHANGED {
 		multi_dispatch_enter(session)
 		defer multi_dispatch_leave(session)
 
@@ -1136,6 +1136,7 @@ multi_dispatch_sdl_event :: proc(session: ^Window_Session, ev: ^sdl.Event) {
 			prev_wid := active_dispatch_window_id
 			callback_host = h
 			active_dispatch_window_id = slot.id
+			if ev.type == .LOCALE_CHANGED { read_system_locale(h) }
 			if appearance_refresh(h) && !slot.closing {
 				if !host_rebuild_frame(h) {
 					session.exit_code = 1
