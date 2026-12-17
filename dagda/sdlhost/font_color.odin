@@ -141,6 +141,7 @@ font_color_fallback :: proc(font: ^Font, ch: rune, px: u32) -> (FT_Face, u32) {
 			return font.face, id
 		}
 	}
+	font_ensure_fallbacks(font)
 	for &fb in font.fallbacks {
 		if !font_is_color(fb.face) { continue }
 		if id := FT_Get_Char_Index(fb.face, c.ulong(ch)); id != 0 {

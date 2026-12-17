@@ -129,7 +129,7 @@ render_png :: proc(
 		disable_smooth_text = disable_smooth,
 	}
 	deterministic := appearance_is_headless_driver(string(sdl.GetCurrentVideoDriver()))
-	if !font_init_ex(&h.font, appearance_use_system_fonts(deterministic)) {
+	if !font_init_ex(&h.font, appearance_use_system_fonts(deterministic), lazy = true) {
 		sdl.DestroySurface(surface)
 		return nil, false
 	}

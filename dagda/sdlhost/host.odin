@@ -1075,6 +1075,9 @@ Run_Options :: struct {
 	// taken from. 0 means the first window; run's one window is 1.
 	window_id:       u64,
 	density:         Window_Density,
+	// --timing (#185): print startup phase timings through the first present
+	// to stderr (also enabled by DAGDA_TIMING=1).
+	timing:          bool,
 }
 
 parse_move_window_args :: proc(s: string) -> (x: c.int, y: c.int, ok: bool) {
@@ -4817,6 +4820,7 @@ host_dispatch_window_event_body :: proc(
 }
 
 run :: proc(app: App, opts: Run_Options = {}) -> int {
+	startup_timing := startup_timing_begin(opts.timing)
 	when !DRIVER_ENABLED {
 		if !driver_check_run_options(opts) {
 			return 2
@@ -4924,13 +4928,15 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 		return 1
 	}
 	defer sdl.Quit()
+	startup_timing_phase(&startup_timing, &startup_timing.sdl_init_ms)
 
 	deterministic := headless || appearance_is_headless_driver(string(sdl.GetCurrentVideoDriver()))
-	if !font_init_ex(&h.font, appearance_use_system_fonts(deterministic), h.app.follow_desktop_font) {
+	if !font_init_ex(&h.font, appearance_use_system_fonts(deterministic), h.app.follow_desktop_font, lazy = true) {
 		return 1
 	}
 	if h.app.disable_smooth_text { h.font.legacy_text = true }
 	defer font_destroy(&h.font)
+	startup_timing_phase(&startup_timing, &startup_timing.font_init_ms)
 	if tracing {
 		tracer_watch(&tracer)
 	}
@@ -4956,6 +4962,7 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 	}
 	host_init_window_resources(&h, control_stdin_on, opts.reduced_motion, opts.driven_clock, string(sdl.GetCurrentVideoDriver()))
 	defer host_destroy_window_resources(&h)
+	startup_timing_phase(&startup_timing, &startup_timing.window_init_ms)
 
 	diagnostics_active := len(opts.script_path) > 0
 	when DRIVER_ENABLED {
@@ -4977,9 +4984,11 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 	// Seed restored scroll offsets before the first resolution computes
 	// geometry from them.
 	dev_session_seed_scroll(&dev, &h)
+	startup_timing_phase(&startup_timing, &startup_timing.dev_restore_ms)
 
 	appearance_init(&h, deterministic)
 	host_tray_init(&h, string(sdl.GetCurrentVideoDriver()), headless)
+	startup_timing_phase(&startup_timing, &startup_timing.appearance_ms)
 	if !host_rebuild_frame(&h) {
 		return 1
 	}
@@ -4987,6 +4996,7 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 	// frame (the app's state already restored its content in
 	// dev_session_begin), before anything is presented.
 	dev_session_apply_ui(&dev, &h)
+	startup_timing_phase(&startup_timing, &startup_timing.first_build_ms)
 
 	srv: driver.Server
 	// Registered on every run, like the view ops, so a script's driver steps
@@ -5074,14 +5084,19 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 	}
 	host_updates_attach(&h)
 	defer host_updates_detach(&h)
+	startup_timing_phase(&startup_timing, &startup_timing.services_ms)
 	if !headless {
 		_ = host_present(&h)
+		startup_timing_phase(&startup_timing, &startup_timing.first_present_ms)
+		startup_timing_emit(&startup_timing, &h, false)
 	}
 	if app.on_ready != nil {
 		app.on_ready(app.user_data, h.rebuild)
 	}
 	if headless {
 		code := host_headless(&h, opts)
+		startup_timing_phase(&startup_timing, &startup_timing.first_present_ms)
+		startup_timing_emit(&startup_timing, &h, true)
 		rebuild_mark_closing(h.rebuild)
 		rebuild_unregister(h.rebuild)
 		return code

@@ -4,6 +4,27 @@ Changes between releases that can stop an existing app from compiling or
 change what it receives. Each section says what changed, how to fix your
 code and how to check the fix.
 
+## v0.20.0: startup phase timing and lazy font loading (#185)
+
+One optional field (`timing: bool`) was appended at the end of `sdlhost.Run_Options`
+for the `--timing` host flag (also enabled by `DAGDA_TIMING=1`), and three
+internal state fields (`styled_pending`, `fallbacks_pending`, `fallbacks_system`)
+were appended at the end of `sdlhost.Font` for deferred loading of styled and
+fallback font faces in `sdlhost.run`, `sdlhost.run_multi`, and `render_png`.
+`font_init_ex` and `font_load_face` gain trailing default-`false` parameters
+(`lazy := false` / `lazy_styled := false`), so direct callers keep eager
+loading unchanged.
+
+```odin
+// Before
+opts := sdlhost.Run_Options{width = 360, height = 180}
+// After (named literals unchanged; positional literals append `false`)
+opts := sdlhost.Run_Options{width = 360, height = 180, timing = true}
+```
+
+See [The dev loop](dev-loop.md#timing-the-edit-to-present-loop-185) for the
+timing phases and benchmark script.
+
 ## v0.20.0: optional locale switching (#411)
 
 A final field on `sdlhost.App` optionally filters the languages accepted by `prefer --locale`.
