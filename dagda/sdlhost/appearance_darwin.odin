@@ -194,7 +194,7 @@ darwin_ct_font_to_ref :: proc(ct_font: rawptr, path_buf: []u8, ps_buf: []u8) -> 
 }
 
 @(private = "package")
-platform_system_fonts :: proc(follow_desktop := false) -> (list: Platform_Font_List, ok: bool) {
+platform_system_fonts :: proc(follow_desktop := false, include_fallbacks := true) -> (list: Platform_Font_List, ok: bool) {
 	_ = follow_desktop // the platform UI font is the desktop font here
 	path_buf: [1024]u8
 	ps_buf: [256]u8
@@ -208,7 +208,7 @@ platform_system_fonts :: proc(follow_desktop := false) -> (list: Platform_Font_L
 			face_idx := len(ps) > 0 ? c.long(-1) : c.long(0)
 			_ = platform_font_list_set_primary(&list, p, face_idx, ps)
 		}
-		cascade := CTFontCopyDefaultCascadeListForLanguages(ui_font, nil)
+		cascade := include_fallbacks ? CTFontCopyDefaultCascadeListForLanguages(ui_font, nil) : nil
 		if cascade != nil {
 			defer cf.Release(cf.TypeRef(cascade))
 			MAX_FALLBACKS :: 20
@@ -267,7 +267,7 @@ platform_system_fonts :: proc(follow_desktop := false) -> (list: Platform_Font_L
 		platform_font_list_destroy(&list)
 		return {}, false
 	}
-	if len(list.fallbacks) == 0 {
+	if include_fallbacks && len(list.fallbacks) == 0 {
 		fallbacks := [?]string{
 			"/System/Library/Fonts/GeezaPro.ttc",
 			"/System/Library/Fonts/AppleSDGothicNeo.ttc",

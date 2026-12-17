@@ -618,6 +618,7 @@ jobs:
           python3 tests/devloop/scaffold_ci_test.py build/dagda
           python3 tests/devloop/dev_loop_test.py build/dagda build/dagda-client
           python3 tests/devloop/dev_restore_test.py build/dagda build/dagda-client
+          DAGDA_DAMAGE_CHECK=1 python3 examples/fast-reload/tests/e2e_fast_reload.py
 
       - name: Run the stale build acceptance test on both headless backends (#167)
         env:

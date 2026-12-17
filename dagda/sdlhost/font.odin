@@ -308,6 +308,11 @@ Font :: struct {
 	glyph_is_color: map[Glyph_Color_Key]bool, // cached resolved-face colour flag for unshaped drawing (#396)
 	cap_heights: map[Glyph_Key]f32,
 	lcd_order: LCD_Order,
+	// Deferred font face loading (#185): styled siblings and fallback/colour
+	// faces are opened on first use when font_init_ex is called with lazy=true.
+	styled_pending:    bool,
+	fallbacks_pending: bool,
+	fallbacks_system:  bool,
 }
 
 DEFAULT_FONT_PATHS :: dagda.DEFAULT_FONT_PATHS
@@ -345,7 +350,7 @@ font_init :: proc(font: ^Font) -> bool {
 	return font_init_ex(font, false)
 }
 
-font_init_ex :: proc(font: ^Font, use_system_fonts: bool, follow_desktop := false) -> bool {
+font_init_ex :: proc(font: ^Font, use_system_fonts: bool, follow_desktop := false, lazy := false) -> bool {
 	if FT_Init_FreeType(&font.lib) != 0 {
 		fmt.eprintln("FT_Init_FreeType failed")
 		return false
@@ -353,14 +358,14 @@ font_init_ex :: proc(font: ^Font, use_system_fonts: bool, follow_desktop := fals
 	loaded := false
 	if custom_path, ok := os.lookup_env("DAGDA_FONT", context.allocator); ok {
 		defer delete(custom_path)
-		if font_load_face(font, custom_path) {
+		if font_load_face(font, custom_path, lazy_styled = lazy) {
 			loaded = true
 		}
 	}
 	sys_fonts: Platform_Font_List
 	has_sys_fonts := false
-	if use_system_fonts {
-		sys_fonts, has_sys_fonts = platform_system_fonts(follow_desktop)
+	if use_system_fonts && (!loaded || !lazy) {
+		sys_fonts, has_sys_fonts = platform_system_fonts(follow_desktop, include_fallbacks = !lazy)
 	}
 	font.system_families = use_system_fonts
 	font.follow_desktop = follow_desktop
@@ -369,13 +374,13 @@ font_init_ex :: proc(font: ^Font, use_system_fonts: bool, follow_desktop := fals
 		platform_font_list_destroy(&sys_fonts)
 	}
 	if !loaded && has_sys_fonts && len(sys_fonts.primary.path) > 0 {
-		if font_load_face(font, sys_fonts.primary.path, sys_fonts.primary.face_index, sys_fonts.primary.face_hint) {
+		if font_load_face(font, sys_fonts.primary.path, sys_fonts.primary.face_index, sys_fonts.primary.face_hint, lazy_styled = lazy) {
 			loaded = true
 		}
 	}
 	if !loaded {
 		for path in DEFAULT_FONT_PATHS {
-			if font_load_face(font, path) {
+			if font_load_face(font, path, lazy_styled = lazy) {
 				loaded = true
 				break
 			}
@@ -386,6 +391,11 @@ font_init_ex :: proc(font: ^Font, use_system_fonts: bool, follow_desktop := fals
 		font.lib = nil
 		fmt.eprintln("No TrueType font found. Set DAGDA_FONT or install ttf-liberation / fonts-liberation.")
 		return false
+	}
+	if lazy {
+		font.fallbacks_pending = true
+		font.fallbacks_system = use_system_fonts
+		return true
 	}
 	if has_sys_fonts {
 		for fb in sys_fonts.fallbacks {
@@ -401,6 +411,51 @@ font_init_ex :: proc(font: ^Font, use_system_fonts: bool, follow_desktop := fals
 	return true
 }
 
+// font_ensure_styled_faces opens the primary face's Bold, Italic and
+// Bold_Italic sibling/variation faces on first non-Regular use when
+// font_init_ex ran with lazy=true (#185). Does not clear already-cached
+// Regular metrics or tear down an active Shaper.
+@(private = "package")
+font_ensure_styled_faces :: proc(font: ^Font) {
+	if font == nil || !font.styled_pending || !font.loaded || font.lib == nil {
+		return
+	}
+	font.styled_pending = false
+	if font.allocator.procedure != nil {
+		context.allocator = font.allocator
+	}
+	font_load_styled_siblings_ex(font, font.font_path, clear_metrics = false)
+}
+
+// font_ensure_fallbacks opens the deferred system, default and colour fallback
+// faces on first miss from the primary face (or first emoji lookup) when
+// font_init_ex ran with lazy=true (#185). Does not clear already-cached
+// primary glyphs or tear down an active Shaper.
+@(private = "package")
+font_ensure_fallbacks :: proc(font: ^Font) {
+	if font == nil || !font.fallbacks_pending || !font.loaded || font.lib == nil {
+		return
+	}
+	font.fallbacks_pending = false
+	if font.allocator.procedure != nil {
+		context.allocator = font.allocator
+	}
+	if font.fallbacks_system {
+		if sys_fonts, ok := platform_system_fonts(font.follow_desktop, include_fallbacks = true); ok {
+			defer platform_font_list_destroy(&sys_fonts)
+			for fb in sys_fonts.fallbacks {
+				_ = font_add_fallback_face_ex(font, fb.path, fb.face_index, fb.face_hint, clear_metrics = false)
+			}
+		}
+	}
+	for path in DEFAULT_FALLBACK_FONT_PATHS {
+		_ = font_add_fallback_face_ex(font, path, clear_metrics = false)
+	}
+	for path in COLOR_FONT_PATHS {
+		if font_add_fallback_face_ex(font, path, clear_metrics = false) { break }
+	}
+}
+
 // font_reload_system_primary loads the desktop's current interface font as
 // the primary face of a font that follows the desktop (Font.follow_desktop),
 // when the desktop now names a different one (#307). Other fonts, fonts from
@@ -414,7 +469,7 @@ font_reload_system_primary :: proc(font: ^Font) -> bool {
 		delete(v)
 		return false
 	}
-	sys, ok := platform_system_fonts(true)
+	sys, ok := platform_system_fonts(true, include_fallbacks = false)
 	if !ok {
 		return false
 	}
@@ -426,7 +481,7 @@ font_reload_system_primary :: proc(font: ^Font) -> bool {
 	if p.path == font.font_path && font.face != nil && (p.face_index < 0 || c.long(font.face.face_index) == p.face_index) {
 		return false
 	}
-	return font_load_face(font, p.path, p.face_index, p.face_hint)
+	return font_load_face(font, p.path, p.face_index, p.face_hint, lazy_styled = true)
 }
 
 font_init_with_paths :: proc(font: ^Font, primary_path: string, fallback_paths: []string = nil) -> bool {
@@ -496,17 +551,22 @@ font_open_face :: proc(lib: FT_Library, path: string, owner: mem.Allocator, face
 	return {face = face, path = owned}, true
 }
 
-font_try_load_styled_face :: proc(font: ^Font, style: Font_Style_Face, path: string) -> bool {
+font_try_load_styled_face :: proc(font: ^Font, style: Font_Style_Face, path: string, clear_metrics := true) -> bool {
 	if font.styled_faces[style].face != nil { return false }
 	candidate, ok := font_open_face(font.lib, path, font.allocator)
 	if !ok { return false }
-	font_clear_metrics(font)
+	if clear_metrics { font_clear_metrics(font) }
 	font_note_ink_extent(font, candidate.face)
 	font.styled_faces[style] = candidate
 	return true
 }
 
 font_load_styled_siblings :: proc(font: ^Font, base_path: string) {
+	font_load_styled_siblings_ex(font, base_path, clear_metrics = true)
+}
+
+@(private = "file")
+font_load_styled_siblings_ex :: proc(font: ^Font, base_path: string, clear_metrics: bool) {
 	Replacement_Pair :: struct {
 		from:        string,
 		bold:        string,
@@ -531,9 +591,9 @@ font_load_styled_siblings :: proc(font: ^Font, base_path: string) {
 			defer delete(b)
 			defer delete(i)
 			defer delete(bi)
-			_ = font_try_load_styled_face(font, .Bold, b)
-			_ = font_try_load_styled_face(font, .Italic, i)
-			_ = font_try_load_styled_face(font, .Bold_Italic, bi)
+			_ = font_try_load_styled_face(font, .Bold, b, clear_metrics)
+			_ = font_try_load_styled_face(font, .Italic, i, clear_metrics)
+			_ = font_try_load_styled_face(font, .Bold_Italic, bi, clear_metrics)
 			break
 		}
 	}
@@ -544,7 +604,7 @@ font_load_styled_siblings :: proc(font: ^Font, base_path: string) {
 	font_try_style_variation(font, .Bold_Italic, font.face, base_path, allow_upright = italic.face == nil)
 }
 
-font_load_face :: proc(font: ^Font, path: string, face_index: c.long = 0, face_hint: string = "") -> bool {
+font_load_face :: proc(font: ^Font, path: string, face_index: c.long = 0, face_hint: string = "", lazy_styled := false) -> bool {
 	owner := font.allocator
 	if owner.procedure == nil { owner = context.allocator }
 	// path may be borrowed from the current font. Acquire it before replacing
@@ -557,11 +617,20 @@ font_load_face :: proc(font: ^Font, path: string, face_index: c.long = 0, face_h
 	font.face, font.font_path, font.loaded = candidate.face, candidate.path, true
 	font_note_ink_extent(font, candidate.face)
 	font.primary_ink_em = face_ink_extent_em(candidate.face)
-	font_load_styled_siblings(font, candidate.path)
+	if lazy_styled {
+		font.styled_pending = true
+	} else {
+		font_load_styled_siblings(font, candidate.path)
+	}
 	return true
 }
 
 font_add_fallback_face :: proc(font: ^Font, path: string, face_index: c.long = 0, face_hint: string = "") -> bool {
+	return font_add_fallback_face_ex(font, path, face_index, face_hint, clear_metrics = true)
+}
+
+@(private = "file")
+font_add_fallback_face_ex :: proc(font: ^Font, path: string, face_index: c.long = 0, face_hint: string = "", clear_metrics := true) -> bool {
 	if !font.loaded || font.lib == nil || len(path) == 0 {
 		return false
 	}
@@ -598,7 +667,7 @@ font_add_fallback_face :: proc(font: ^Font, path: string, face_index: c.long = 0
 		return false
 	}
 	font_note_ink_extent(font, candidate.face)
-	font_clear_metrics(font)
+	if clear_metrics { font_clear_metrics(font) }
 	return true
 }
 
@@ -645,6 +714,7 @@ font_clear_primary :: proc(font: ^Font) {
 	if font.face != nil { FT_Done_Face(font.face) }
 	font.face = nil
 	font.current_px = 0
+	font.styled_pending = false
 }
 
 font_destroy :: proc(font: ^Font) {
@@ -683,6 +753,7 @@ font_ascender_face :: proc(font: ^Font, px_height: f32, face: Run_Face) -> f32 {
 	}
 	style := face.style
 	if style != .Regular {
+		font_ensure_styled_faces(font)
 		sf := &font.styled_faces[style]
 		if sf.face != nil {
 			if sf.current_px != px {
@@ -767,6 +838,7 @@ font_find_glyph_face :: proc(font: ^Font, ch: rune, px: u32, run_face: Run_Face)
 	}
 	style := run_face.style
 	if style != .Regular {
+		font_ensure_styled_faces(font)
 		sf := &font.styled_faces[style]
 		if sf.face != nil {
 			idx := FT_Get_Char_Index(sf.face, c.ulong(ch))
@@ -784,6 +856,7 @@ font_find_glyph_face :: proc(font: ^Font, ch: rune, px: u32, run_face: Run_Face)
 		font_set_size(font, px)
 		return font.face, glyph_idx
 	}
+	font_ensure_fallbacks(font)
 	for &fb in font.fallbacks {
 		fb_idx := FT_Get_Char_Index(fb.face, c.ulong(ch))
 		if fb_idx != 0 {

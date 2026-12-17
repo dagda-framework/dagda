@@ -36,7 +36,8 @@ was built in.
 parents. It builds the package with `-o:minimal`, starts the app, and watches
 its sources for changes. Pass `--opt none` for shorter builds when testing
 changes. On Linux, `dev` uses LLD when `ld.lld` is on `PATH` and watches files
-with inotify. It falls back to polling when file notifications are unavailable.
+with inotify; on macOS, it watches sources with kqueue. It falls back to
+polling when file notifications are unavailable.
 
 - **A saved change** is built while the old app keeps running. If the build
   succeeds, `dev` asks the app to close and starts the new build. The app
@@ -201,6 +202,95 @@ whose save format changed.
   the app through XWayland with `SDL_VIDEODRIVER=x11`.
 - A fullscreen exit keeps the previous windowed geometry.
 
+## Timing the edit-to-present loop (#185)
+
+Pass `--timing` to any Dagda app, or set `DAGDA_TIMING=1` in the environment,
+to print one `DAGDA_TIMING` line on stderr right after the first frame is
+presented (both live and headless `--snap` runs; inert when off):
+
+```sh
+DAGDA_TIMING=1 ./build/counter --snap build/counter.png
+# DAGDA_TIMING video=dummy renderer=software headless=true process_start_ms=0.000 sdl_init_ms=0.656 font_init_ms=0.086 window_init_ms=0.047 dev_restore_ms=0.001 appearance_ms=1.311 first_build_ms=0.295 services_ms=0.011 first_present_ms=0.951 total_ms=3.315 spawn_to_present_ms=3.315
+```
+
+When `DAGDA_TIMING=1` is set (or `--timing` is forwarded after `--`), `dagda dev`
+also sets `DAGDA_SPAWN_NS` right before spawning each build so the app reports
+OS process-launch time (`process_start_ms` and `spawn_to_present_ms`), and
+prints a `DAGDA_DEV_TIMING` line for the rebuild, old-process stop, and spawn
+phases.
+
+Run the benchmark script to measure the full loop on your machine:
+
+```sh
+# Real desktop window (Cocoa/Metal on macOS):
+python3 scripts/bench-edit-to-present.py
+
+# Headless (CI / non-interactive):
+python3 scripts/bench-edit-to-present.py --video dummy --renderer software
+```
+
+### Measured breakdown (`examples/counter`, Apple M4)
+
+Measured on an Apple M4 (macOS arm64, Dagda `cc41ae7`, Odin `dev-2026-12`,
+`-o:minimal`, headless `SDL_VIDEODRIVER=dummy` + `SDL_RENDER_DRIVER=software`
+unless noted):
+
+| Phase | Before (`cc41ae7`) | After (#185) | Notes |
+|---|---|---|---|
+| Edit detection + settle | 121.3 ms | 11.7 ms | macOS kqueue (`watch_darwin.odin`) + 10 ms settle (was 200 ms poll + 25 ms settle) |
+| Rebuild (`-o:minimal`) | ~965 ms | ~913–965 ms | 131 LLVM modules (`sdlhost` + `driver` + `dagda`): ~31 ms parse, ~115 ms check, ~665 ms LLVM codegen, ~101 ms `ld-link` |
+| Stop previous app (`stop_ms`) | ~8–12 ms | 3.3 ms | `dev_watch_proc` polls every 2 ms (was 10 ms) |
+| Spawn (`spawn_ms`) | ~1.0 ms | 1.0 ms | `os.process_start` |
+| OS process start (fresh binary) | ~125 ms | ~122 ms | macOS arm64 AMFI/dyld first-exec verification on each newly linked Mach-O (warmed binary: ~6.6 ms) |
+| In-process startup (`dummy` + `software`) | 7.8 ms | 6.1 ms | `font_init` 1.1 ms -> 0.27 ms; `first_build` 1.9 ms -> 1.25 ms; `first_present` ~0.6 ms |
+| In-process startup (`DAGDA_FONT_SYSTEM=1`, `software`) | 11.7 ms | 5.5 ms | `font_init` 5.6 ms -> 2.7 ms (lazy CoreText cascade & fallbacks); `first_build` 4.9 ms -> 1.7 ms (lazy styled shaping faces) |
+| **Total edit-to-present (dummy/software)** | **~1250 ms** | **~1120 ms** | Real Cocoa/Metal window adds native window/renderer init (confirm with `scripts/bench-edit-to-present.py`) |
+
+Why glyph-atlas disk caching was not added: rasterizing and presenting the
+counter's glyphs already takes ~0.36 ms (`first_present_ms`), less than the
+I/O and validation cost of loading an on-disk cache.
+
+### Evaluating in-process shared-library reload
+
+Because full-executable rebuilds compile all 131 LLVM modules reachable from
+`sdlhost.run()` (~913 ms) and incur macOS arm64 first-exec Mach-O verification
+(~122 ms) on every edit, a process-restart loop cannot reach the 250 ms target
+on current Dagda.
+
+We prototyped compiling an app as a shared library (`-build-mode:shared`) on
+the same Apple M4:
+
+| Shared-library build | Compile + link | Fresh `dlopen` | Estimated edit-to-present (warm host) |
+|---|---|---|---|
+| Pure `dagda:dagda` core (no `sdlhost` import), `-o:none` | 170.3 ms (87 modules, 40 ms `ld-link`) | 42–45 ms | **~224 ms** (11 ms kqueue + 170 ms build + 42 ms `dlopen` + 1 ms rebuild/present) |
+| Pure `dagda:dagda` core (no `sdlhost` import), `-o:minimal` | 192.5 ms (87 modules, 41 ms `ld-link`) | 42–45 ms | **~246 ms** |
+| App importing `dagda/sdlhost` (without `run`), `-o:minimal` | 467.0 ms (161 modules, 77 ms `ld-link`) | 42–45 ms | ~521 ms |
+
+In-process reload was **not** shipped in this change because making it safe for
+ordinary Dagda apps requires an ABI split first:
+
+1. **Duplicate host globals and runtime.** Existing apps (including
+   `examples/counter`) import `dagda/sdlhost` for `current_viewport()`,
+   `layout_canvas()`, and `App`. Linking `dagda/sdlhost` into both the host
+   binary and the app `.dylib` duplicates package globals, `@(thread_local)`
+   state (`dispatch_host`, `dispatch_in_builder`, `callback_host`), and Odin's
+   `base:runtime`, breaking host callbacks and pushing compile time back to
+   ~467 ms.
+2. **Borrowed storage across `dlclose`.** `Frame` elements, menus, tooltips,
+   and log records borrow `.rodata` string slices and procedure pointers from
+   the app image. Unloading the old library while any reference survives causes
+   a use-after-free; conversely, macOS and glibc retain images with TLS/ObjC
+   sections across `dlclose`, leaking address space on repeated reloads.
+3. **State layout drift.** Holding an in-memory `user_data` pointer across
+   reloads corrupts state whenever fields are added or reordered; state still
+   must pass through `on_save_dev_state` / `on_restore_dev_state`.
+
+To reach < 250 ms in a future milestone, Dagda needs a thin host-vtable
+package (pure `dagda:dagda` types plus host service function pointers) so app
+`.dylib`s never import `dagda/sdlhost`, combined with a persistent `dagda-host`
+process that copies borrowed frame strings and swaps libraries via serialized
+dev state.
+
 ## Checking it
 
 ```sh
@@ -208,5 +298,7 @@ whose save format changed.
 python3 tests/devloop/dev_owner_test.py build/dagda                      # one dev per project, --json
 python3 tests/devloop/scaffold_ci_test.py build/dagda                    # the generated CI's steps
 python3 tests/devloop/dev_loop_test.py build/dagda build/dagda-client    # the full loop (Linux, macOS)
+python3 tests/devloop/dev_restore_test.py build/dagda build/dagda-client # focus, caret and scroll across restarts
+python3 examples/fast-reload/tests/e2e_fast_reload.py                    # timing flags + app state, focus and caret reload
 python3 tests/devloop/dev_cross_smoke.py --repo . --cli build/dagda --client build/dagda-client   # Windows, macOS, Linux
 ```

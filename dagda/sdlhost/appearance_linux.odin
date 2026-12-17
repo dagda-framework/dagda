@@ -282,6 +282,7 @@ linux_fontconfig_query :: proc(
 	fc_get_int: proc "c" (rawptr, cstring, c.int, ^c.int) -> c.int,
 	fc_set_destroy: proc "c" (^FcFontSet_Linux),
 	fc_pat_destroy: proc "c" (rawptr),
+	include_fallbacks := true,
 ) -> (list: Platform_Font_List, ok: bool) {
 	pat := fc_name_parse(pattern_cstr)
 	if pat == nil { return {}, false }
@@ -319,6 +320,9 @@ linux_fontconfig_query :: proc(
 		}
 		if len(list.primary.path) == 0 {
 			_ = platform_font_list_set_primary(&list, path, face_idx)
+			if !include_fallbacks {
+				break
+			}
 			continue
 		}
 		if len(list.fallbacks) >= MAX_FALLBACKS {
@@ -347,7 +351,7 @@ FcFontSet_Linux :: struct {
 // without it, the face Dagda has always loaded: GNOME's font-name on a GNOME
 // desktop, else fontconfig's sans-serif.
 @(private = "package")
-platform_system_fonts :: proc(follow_desktop := false) -> (list: Platform_Font_List, ok: bool) {
+platform_system_fonts :: proc(follow_desktop := false, include_fallbacks := true) -> (list: Platform_Font_List, ok: bool) {
 	lib, loaded := dynlib.load_library("libfontconfig.so.1")
 	if !loaded { return {}, false }
 	defer dynlib.unload_library(lib)
@@ -393,12 +397,12 @@ platform_system_fonts :: proc(follow_desktop := false) -> (list: Platform_Font_L
 	}
 	if len(desktop_pattern) > 0 {
 		if cpat, cerr := strings.clone_to_cstring(desktop_pattern, context.temp_allocator); cerr == nil {
-			if dl, dok := linux_fontconfig_query(cfg, cpat, fc_name_parse, fc_config_sub, fc_default_sub, fc_font_sort, fc_get_str, fc_get_int, fc_set_destroy, fc_pat_destroy); dok {
+			if dl, dok := linux_fontconfig_query(cfg, cpat, fc_name_parse, fc_config_sub, fc_default_sub, fc_font_sort, fc_get_str, fc_get_int, fc_set_destroy, fc_pat_destroy, include_fallbacks); dok {
 				return dl, true
 			}
 		}
 	}
 
 	// 2. Fallback to fontconfig's configured sans-serif UI face + ordered fallback chain.
-	return linux_fontconfig_query(cfg, "sans-serif:style=Regular", fc_name_parse, fc_config_sub, fc_default_sub, fc_font_sort, fc_get_str, fc_get_int, fc_set_destroy, fc_pat_destroy)
+	return linux_fontconfig_query(cfg, "sans-serif:style=Regular", fc_name_parse, fc_config_sub, fc_default_sub, fc_font_sort, fc_get_str, fc_get_int, fc_set_destroy, fc_pat_destroy, include_fallbacks)
 }

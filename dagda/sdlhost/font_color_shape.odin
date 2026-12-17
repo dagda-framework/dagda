@@ -46,6 +46,7 @@ emoji_collect_cluster :: proc(font: ^Font, s: ^Shaper, cluster: string, start: i
 		e.tried = true
 		e.face.fallback = -1
 		if !font_is_color(font.face) {
+			font_ensure_fallbacks(font)
 			for fb, i in font.fallbacks {
 				if font_is_color(fb.face) {
 					e.face.fallback = i

@@ -46,7 +46,7 @@ embed_surface :: proc(surface: ^sdl.Surface, size: dagda.Size, canvas: proc(rawp
 	}
 	h.app.handle = handle
 	deterministic := appearance_is_headless_driver(string(sdl.GetCurrentVideoDriver()))
-	if !font_init_ex(&h.font, appearance_use_system_fonts(deterministic)) {
+	if !font_init_ex(&h.font, appearance_use_system_fonts(deterministic), lazy = true) {
 		free(e)
 		return nil
 	}

@@ -52,10 +52,24 @@ face_ink_extent_em :: proc(face: FT_Face) -> (ext: dagda.Point) {
 // context without fallbacks (line_needs_fallback in shape.odin), no cluster
 // takes the colour face (emoji_collect_cluster), and the unshaped path
 // resolves every code point to the primary face (font_resolve_glyph_face).
+font_ink_extent_y_bound :: proc(font: ^Font) -> f32 {
+	y := max(font.ink_extent_em.y, 1)
+	if font.fallbacks_pending {
+		return max(y, 4)
+	}
+	return y
+}
+
 font_text_ink_extent :: proc(font: ^Font, text: string) -> dagda.Point {
-	if font.face == nil || font.primary_ink_em == {} { return font.ink_extent_em }
+	if font.face == nil || font.primary_ink_em == {} {
+		font_ensure_fallbacks(font)
+		return font.ink_extent_em
+	}
 	for ch in text {
-		if !font_primary_draws(font, ch) { return font.ink_extent_em }
+		if !font_primary_draws(font, ch) {
+			font_ensure_fallbacks(font)
+			return font.ink_extent_em
+		}
 	}
 	return font.primary_ink_em
 }
@@ -88,9 +102,9 @@ text_band_visible :: proc(h: ^Host, el: dagda.Resolved_Element, b: dagda.Rect, p
 	font := &h.font
 	// Every loaded face's extent bounds any string's, so rows outside that
 	// band skip the per-string face lookup.
-	if !text_rows_visible(font, el.text, b, max(font.ink_extent_em.y, 1)*px*sy + 2, px, sy, clip) { return false }
+	if !text_rows_visible(font, el.text, b, font_ink_extent_y_bound(font)*px*sy + 2, px, sy, clip) { return false }
 	ext := font_text_ink_extent(font, el.text)
-	if ext.y < font.ink_extent_em.y && !text_rows_visible(font, el.text, b, max(ext.y, 1)*px*sy + 2, px, sy, clip) { return false }
+	if ext.y < font_ink_extent_y_bound(font) && !text_rows_visible(font, el.text, b, max(ext.y, 1)*px*sy + 2, px, sy, clip) { return false }
 	pad_x := max(ext.x, 1)*px*sx + 2
 	if b.x*sx-pad_x < f32(clip.x+clip.w) && (b.x+b.width)*sx+pad_x > f32(clip.x) { return true }
 	if el.kind == .Button {

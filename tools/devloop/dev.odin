@@ -22,7 +22,7 @@ DEV_USAGE :: "usage: dagda dev [DIR] [--dagda DAGDA_CHECKOUT] [--fresh] [--poll 
 STOP_GRACE :: 10 * time.Second
 // A change must stay unchanged this long before it is built (editors often
 // write a file in several steps).
-SETTLE :: 25 * time.Millisecond
+SETTLE :: 10 * time.Millisecond
 
 Dev_Options :: struct {
 	dir:                  string,
@@ -177,11 +177,28 @@ build :: proc(tc: Toolchain, project: Project, out: string, fingerprint: string,
 }
 
 @(private)
+dev_timing_enabled :: proc(opts: Dev_Options) -> bool {
+	for a in opts.app_args {
+		if a == "--timing" {
+			return true
+		}
+	}
+	if v, ok := os.lookup_env("DAGDA_TIMING", context.temp_allocator); ok {
+		trimmed := strings.trim_space(v)
+		if len(trimmed) > 0 && trimmed != "0" && !strings.equal_fold(trimmed, "false") &&
+		   !strings.equal_fold(trimmed, "off") && !strings.equal_fold(trimmed, "no") {
+			return true
+		}
+	}
+	return false
+}
+
+@(private)
 start_child :: proc(c: ^Child, exe: string, paths: Dev_Paths, opts: Dev_Options, project: Project) -> bool {
 	env_base, _ := os.environ(context.temp_allocator)
 	env := make([dynamic]string, context.temp_allocator)
 	for e in env_base {
-		if strings.has_prefix(e, "DAGDA_DEV_STATE=") || strings.has_prefix(e, "DAGDA_DEV_STOP=") {
+		if strings.has_prefix(e, "DAGDA_DEV_STATE=") || strings.has_prefix(e, "DAGDA_DEV_STOP=") || strings.has_prefix(e, "DAGDA_SPAWN_NS=") {
 			continue
 		}
 		append(&env, e)
@@ -189,6 +206,9 @@ start_child :: proc(c: ^Child, exe: string, paths: Dev_Paths, opts: Dev_Options,
 	append(&env,
 		fmt.tprintf("DAGDA_DEV_STATE=%s", paths.state),
 		fmt.tprintf("DAGDA_DEV_STOP=%s", paths.stop))
+	if dev_timing_enabled(opts) {
+		append(&env, fmt.tprintf("DAGDA_SPAWN_NS=%d", time.to_unix_nanoseconds(time.now())))
+	}
 	cmd := make([dynamic]string, context.temp_allocator)
 	append(&cmd, exe)
 	append(&cmd, ..opts.app_args)
@@ -371,19 +391,32 @@ cmd_dev :: proc(argv: []string) -> int {
 			} else {
 				restart_start := time.now()
 				was_running := child.running
+				stop_took: time.Duration
 				if was_running {
 					graceful, code := stop_child(&child, paths)
+					stop_took = time.since(restart_start)
 					if graceful {
 						dev_log("previous app closed (exit %d)", code)
 					}
 				}
+				spawn_start := time.now()
 				if start_child(&child, out, paths, opts, project) {
+					spawn_took := time.since(spawn_start)
+					restart_took := time.since(restart_start)
 					starts += 1
 					slot = 1 - slot
 					if was_running {
-						dev_log("built in %.1fs; restarted in %.1fs", time.duration_seconds(took), time.duration_seconds(time.since(restart_start)))
+						dev_log("built in %.1fs; restarted in %.1fs", time.duration_seconds(took), time.duration_seconds(restart_took))
 					} else {
 						dev_log("built in %.1fs; started %s", time.duration_seconds(took), out)
+					}
+					if dev_timing_enabled(opts) {
+						fmt.eprintf("DAGDA_DEV_TIMING restart=%v build_ms=%.3f stop_ms=%.3f spawn_ms=%.3f restart_ms=%.3f\n",
+							was_running,
+							time.duration_milliseconds(took),
+							time.duration_milliseconds(stop_took),
+							time.duration_milliseconds(spawn_took),
+							time.duration_milliseconds(restart_took))
 					}
 				}
 				if changed_since {

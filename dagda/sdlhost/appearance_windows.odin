@@ -299,7 +299,7 @@ platform_query_appearance :: proc() -> dagda.System_Appearance {
 }
 
 @(private = "package")
-platform_system_fonts :: proc(follow_desktop := false) -> (list: Platform_Font_List, ok: bool) {
+platform_system_fonts :: proc(follow_desktop := false, include_fallbacks := true) -> (list: Platform_Font_List, ok: bool) {
 	_ = follow_desktop // the platform UI font is the desktop font here
 	fonts_dir := win_fonts_dir(context.temp_allocator)
 	ui_family := ""
@@ -323,7 +323,9 @@ platform_system_fonts :: proc(follow_desktop := false) -> (list: Platform_Font_L
 			_ = platform_font_list_set_primary(&list, primary_path, -1, ui_family)
 		}
 		// 2. Query Windows FontLink\SystemLink fallback chain for the OS UI family.
-		win_add_system_link_fallbacks(&list, fonts_dir, ui_family)
+		if include_fallbacks {
+			win_add_system_link_fallbacks(&list, fonts_dir, ui_family)
+		}
 	}
 
 	// 3. Last-resort fallback under live <WinDir>\Fonts if registry lookup failed.
@@ -341,7 +343,7 @@ platform_system_fonts :: proc(follow_desktop := false) -> (list: Platform_Font_L
 		platform_font_list_destroy(&list)
 		return {}, false
 	}
-	if len(list.fallbacks) == 0 {
+	if include_fallbacks && len(list.fallbacks) == 0 {
 		for fname in ([?]string{"seguisym.ttf", "malgun.ttf", "YuGothM.ttc", "meiryo.ttc", "msgothic.ttc", "msyh.ttc"}) {
 			p := win_resolve_font_path(fonts_dir, fname, context.temp_allocator)
 			if len(p) > 0 && os.exists(p) {
