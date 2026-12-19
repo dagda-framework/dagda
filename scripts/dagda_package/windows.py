@@ -14,11 +14,15 @@ upgrades in place because AppId stays the same across versions.
 from __future__ import annotations
 
 import glob
+import hashlib
 import json
+import lzma
 import os
 import shutil
+import struct
 import subprocess
 import zipfile
+from collections.abc import Callable
 from pathlib import Path
 
 from . import pe
@@ -226,6 +230,150 @@ def inno_script(m: Manifest, stage: Path, out: Path, icon: str, sign: bool,
 
 
 OWNED_LIST = ".dagda-installed-files"
+INSTALL_MANIFEST_FILE = ".dagda-install.json"
+FOOTER_MAGIC = b"DAGDASETUP\x00\x01"
+ARCHIVE_MAGIC = b"DGAR\x00\x01"
+ENTRY_MANIFEST = 0
+ENTRY_UI_RUNTIME = 1
+ENTRY_APP_FILE = 2
+
+
+def install_manifest_dict(m: Manifest, icon: str, owned_files: list[str], total_bytes: int) -> dict:
+    """Build install.json matching dagda/installer/manifest.odin."""
+    return {
+        "format": 1,
+        "id": m.id,
+        "name": m.name,
+        "version": m.version,
+        "publisher": m.publisher,
+        "executable": f"{m.executable}.exe",
+        "icon": icon,
+        "app_id": m.windows_app_id,
+        "opens_files": m.opens_files,
+        "estimated_size_kb": max(1, (total_bytes + 1023) // 1024),
+        "document_types": [
+            {"name": d.name, "mime": d.mime, "extensions": list(d.extensions)}
+            for d in m.document_types
+        ],
+        "url_schemes": [
+            {"scheme": u.scheme, "name": u.name}
+            for u in m.url_schemes
+        ],
+        "owned_files": list(owned_files),
+    }
+
+
+def build_archive(manifest_bytes: bytes, app_files: list[tuple[str, bytes]],
+                  ui_files: list[tuple[str, bytes]] | None = None) -> bytes:
+    """Pack install.json, reserved UI runtime entries, and app files into a solid xz archive."""
+    ui_files = ui_files or []
+    entries: list[tuple[int, str, bytes]] = [(ENTRY_MANIFEST, "install.json", manifest_bytes)]
+    for rel, data in ui_files:
+        entries.append((ENTRY_UI_RUNTIME, rel.replace("\\", "/"), data))
+    for rel, data in app_files:
+        entries.append((ENTRY_APP_FILE, rel.replace("\\", "/"), data))
+
+    buf = bytearray()
+    buf += ARCHIVE_MAGIC
+    buf += struct.pack("<I", len(entries))
+    for kind, rel, data in entries:
+        rel_b = rel.encode("utf-8")
+        if not rel_b or len(rel_b) > 4096:
+            raise PackagingError(f"invalid archive entry path: {rel!r}")
+        buf += struct.pack("<BHQ", kind, len(rel_b), len(data))
+        buf += rel_b
+        buf += data
+    return lzma.compress(bytes(buf), format=lzma.FORMAT_XZ, preset=6)
+
+
+def assemble_setup_exe(stub_bytes: bytes, archive_bytes: bytes) -> bytes:
+    """Append the xz archive and 60-byte footer to the stub PE image, 8-byte aligned."""
+    footer_len = 60
+    pad = (8 - ((len(stub_bytes) + len(archive_bytes) + footer_len) % 8)) % 8
+    archive_offset = len(stub_bytes) + pad
+    sha = hashlib.sha256(archive_bytes).digest()
+    footer = FOOTER_MAGIC + struct.pack("<QQ", archive_offset, len(archive_bytes)) + sha
+    assert len(footer) == footer_len
+    return stub_bytes + (b"\x00" * pad) + archive_bytes + footer
+
+
+def odin_build_cmd(repo: Path, src: Path, out: Path, *extra: str) -> list[str]:
+    """An "odin build" command line for a package that imports no SDL.
+
+    On Windows this calls the pinned odin.exe directly: Windows PowerShell 5.1
+    splits "-collection:dagda=..." at the colon when it is passed through
+    "powershell -File scripts/odin.ps1", and these packages need none of the
+    imgdec build odin.ps1 adds.
+    """
+    if os.name == "nt":
+        try:
+            version = json.loads((repo / "dagda.lock").read_text(encoding="utf-8"))["odin"]["version"]
+        except (OSError, ValueError, KeyError) as e:
+            raise PackagingError(f"cannot read the pinned Odin version from {repo / 'dagda.lock'}: {e}")
+        odin = repo / ".tools" / f"odin-{version}" / "odin.exe"
+        if not odin.is_file():
+            raise PackagingError(f"pinned Odin is missing at {odin}; run scripts/setup-odin.ps1")
+    else:
+        odin = repo / "scripts" / "odin.sh"
+    return [str(odin), "build", str(src), f"-collection:dagda={repo}", *extra, f"-out:{out}"]
+
+
+def build_setup_ui(out_exe: Path, repo_root: Path | None = None) -> Path:
+    """Build tools/installer-ui (the installer window) with the pinned Odin compiler.
+
+    It links SDL3 like an app, so on Windows the imgdec library that
+    scripts/odin.ps1 builds is built first, then odin.exe is called directly
+    (see odin_build_cmd for why not through odin.ps1).
+    """
+    repo = repo_root or Path(__file__).resolve().parents[2]
+    src = repo / "tools" / "installer-ui"
+    if not src.is_dir():
+        raise PackagingError(f"installer window source not found: {src}")
+    out_exe.parent.mkdir(parents=True, exist_ok=True)
+    imgdec = repo / "dagda" / "sdlhost" / "imgdec" / "build_windows.ps1"
+    if imgdec.is_file():
+        run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(imgdec)])
+    run(odin_build_cmd(repo, src, out_exe, "-o:speed", "-subsystem:windows"))
+    if not out_exe.is_file():
+        raise PackagingError(f"failed to build the installer window at {out_exe}")
+    return out_exe
+
+
+def setup_ui_files(ui_exe: Path, search: list[Path], icons: dict[int, Path], work: Path,
+                   sign: Callable[[Path], None] | None = None) -> list[tuple[str, bytes]]:
+    """UI_Runtime entries: the window, every DLL it needs, and icon.png."""
+    folder = fresh_dir(work, work.parent)
+    exe = copy_file(ui_exe, folder / "dagda-setup-ui.exe", 0o755)
+    for src in dll_closure(ui_exe, search).values():
+        copy_file(src, folder / src.name, 0o755)
+    system_dir = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" if os.name == "nt" else None
+    problems = check_folder(folder, system_dir)
+    if problems:
+        raise PackagingError("unresolved imports in the installer window:\n  " + "\n  ".join(problems))
+    if sign is not None:
+        for f in sorted(folder.iterdir()):
+            if f.suffix.lower() in (".exe", ".dll") and (f == exe or not pe.read(f).has_signature):
+                sign(f)
+    # The window shows the icon at 96 points; prefer a 192px or larger image.
+    usable = sorted(icons.items())
+    if usable:
+        size, png = next(((s, p) for s, p in usable if s >= 192), usable[-1])
+        copy_file(Path(png), folder / "icon.png", 0o644)
+    return [(f.name, f.read_bytes()) for f in sorted(folder.iterdir()) if f.is_file()]
+
+
+def build_dagda_stub(out_exe: Path, repo_root: Path | None = None) -> Path:
+    """Build tools/dagda-setup with the pinned Odin compiler."""
+    repo = repo_root or Path(__file__).resolve().parents[2]
+    src = repo / "tools" / "dagda-setup"
+    if not src.is_dir():
+        raise PackagingError(f"Dagda installer stub source not found: {src}")
+    out_exe.parent.mkdir(parents=True, exist_ok=True)
+    extra = ["-o:speed", "-subsystem:windows"] if os.name == "nt" else ["-o:speed"]
+    run(odin_build_cmd(repo, src, out_exe, *extra))
+    if not out_exe.is_file():
+        raise PackagingError(f"failed to build Dagda installer stub at {out_exe}")
+    return out_exe
 
 
 def owned_file_list(stage: Path) -> list[str]:
@@ -335,6 +483,8 @@ def _inno_sign_param(cmd: list[str]) -> str:
 
 
 def package(m: Manifest, binary: Path, out: Path, *, dll_dirs: list[Path], installer: bool = True,
+            installer_kind: str = "inno", setup_stub: Path | None = None,
+            setup_ui: Path | None = None, with_setup_ui: bool = True,
             iscc: str | None = None, cert_sha1: str | None = None, sign_command_json: str | None = None,
             timestamp_url: str | None = None, require_installer: bool = False) -> dict[str, Path]:
     if not binary.is_file():
@@ -393,22 +543,88 @@ def package(m: Manifest, binary: Path, out: Path, *, dll_dirs: list[Path], insta
     log(f"wrote {zpath}")
 
     if installer:
-        remove_output(out / f"{m.executable}-{m.version}-windows-x64-setup.exe", out)
-        iss = write_text(out / "staging" / f"{m.executable}.iss", inno_script(m, stage, out, icon, bool(sign_cmd), owned))
-        tool = find_iscc(iscc)
-        if not tool:
-            msg = "Inno Setup (ISCC.exe) not found; wrote the script but no installer"
-            if require_installer:
-                raise PackagingError(msg)
-            log(msg)
-        else:
-            cmd = [tool, "/Qp"]
+        setup = out / f"{m.executable}-{m.version}-windows-x64-setup.exe"
+        remove_output(setup, out)
+        if installer_kind == "dagda":
+            if setup_stub is not None:
+                if not setup_stub.is_file():
+                    raise PackagingError(f"setup stub not found: {setup_stub}")
+                stub_path = setup_stub
+            else:
+                stub_path = build_dagda_stub(out / "staging" / "dagda-setup-stub.exe")
+
+            # Verify the stub has no non-OS DLL imports so it runs on a clean machine.
+            bad_stub_imports = [n for n in pe.read(stub_path).imports if not is_os_dll(n)]
+            if bad_stub_imports:
+                raise PackagingError(f"setup stub imports non-OS DLLs: {', '.join(bad_stub_imports)}")
+
+            uninst_path = copy_file(stub_path, out / "staging" / "uninstall.exe", 0o755)
             if sign_cmd:
-                cmd.append("/S" + _inno_sign_param(sign_cmd))
-            run(cmd + [iss], secrets=secrets)
-            setup = out / f"{m.executable}-{m.version}-windows-x64-setup.exe"
-            if not setup.is_file():
-                raise PackagingError(f"ISCC did not produce {setup}")
+                _sign(sign_cmd, uninst_path, secrets)
+
+            # Build the installer payload file list from stage, plus uninstall.exe
+            # and .dagda-install.json (keeping the portable zip untouched).
+            app_entries: dict[str, bytes] = {}
+            for f in sorted(stage.rglob("*")):
+                if f.is_file():
+                    rel = str(f.relative_to(stage)).replace("\\", "/")
+                    if rel != OWNED_LIST:
+                        app_entries[rel] = f.read_bytes()
+            app_entries["uninstall.exe"] = uninst_path.read_bytes()
+
+            dagda_owned = sorted(
+                {rel.replace("/", "\\") for rel in app_entries} | {OWNED_LIST, INSTALL_MANIFEST_FILE},
+                key=str.lower,
+            )
+            owned_bytes = ("\r\n".join(dagda_owned) + "\r\n").encode("utf-8")
+            total_bytes = sum(len(b) for b in app_entries.values()) + len(owned_bytes)
+            manifest_dict = install_manifest_dict(m, icon, dagda_owned, total_bytes)
+            manifest_bytes = (json.dumps(manifest_dict, indent=2) + "\n").encode("utf-8")
+
+            app_entries[INSTALL_MANIFEST_FILE] = manifest_bytes
+            app_entries[OWNED_LIST] = owned_bytes
+            ordered_files = sorted(app_entries.items(), key=lambda kv: kv[0].lower())
+
+            ui_files: list[tuple[str, bytes]] = []
+            if setup_ui is not None:
+                if not setup_ui.is_file():
+                    raise PackagingError(f"installer window not found: {setup_ui}")
+                ui_path: Path | None = setup_ui
+            elif with_setup_ui and os.name == "nt":
+                ui_path = build_setup_ui(out / "staging" / "dagda-setup-ui.exe")
+            else:
+                ui_path = None
+                if with_setup_ui:
+                    log("not building the installer window off Windows; setup.exe installs silently")
+            if ui_path is not None:
+                ui_files = setup_ui_files(
+                    ui_path, search, m.icons, out / "staging" / "setup-ui",
+                    (lambda f: _sign(sign_cmd, f, secrets)) if sign_cmd else None)
+                log(f"installer window: {len(ui_files)} files")
+
+            archive_bytes = build_archive(manifest_bytes, ordered_files, ui_files)
+            setup.write_bytes(assemble_setup_exe(stub_path.read_bytes(), archive_bytes))
+            if sign_cmd:
+                _sign(sign_cmd, setup, secrets)
             result["installer"] = setup
-            log(f"wrote {setup}")
+            log(f"wrote {setup} ({len(archive_bytes)} bytes compressed)")
+        elif installer_kind == "inno":
+            iss = write_text(out / "staging" / f"{m.executable}.iss", inno_script(m, stage, out, icon, bool(sign_cmd), owned))
+            tool = find_iscc(iscc)
+            if not tool:
+                msg = "Inno Setup (ISCC.exe) not found; wrote the script but no installer"
+                if require_installer:
+                    raise PackagingError(msg)
+                log(msg)
+            else:
+                cmd = [tool, "/Qp"]
+                if sign_cmd:
+                    cmd.append("/S" + _inno_sign_param(sign_cmd))
+                run(cmd + [iss], secrets=secrets)
+                if not setup.is_file():
+                    raise PackagingError(f"ISCC did not produce {setup}")
+                result["installer"] = setup
+                log(f"wrote {setup}")
+        else:
+            raise PackagingError(f"unknown installer backend: {installer_kind!r}")
     return result

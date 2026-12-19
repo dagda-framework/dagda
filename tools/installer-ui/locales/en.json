@@ -1,0 +1,22 @@
+{
+  "installer.window_title": "Install {name}",
+  "installer.version": "Version {version}",
+  "installer.upgrade_title": "Update {name} {from} \u2192 {to}",
+  "installer.reinstall_subtitle": "Reinstall \u00b7 Version {version}",
+  "installer.publisher_unverified": "Unverified publisher",
+  "installer.action.install": "Install",
+  "installer.action.update": "Update",
+  "installer.action.reinstall": "Reinstall",
+  "installer.action.open": "Open {name}",
+  "installer.action.close": "Close",
+  "installer.action.retry": "Retry",
+  "installer.status.installing": "Installing\u2026 {percent}% ({done} of {total})",
+  "installer.status.installing_starting": "Preparing installation\u2026",
+  "installer.status.waiting": "Close {name} to continue installing.",
+  "installer.status.done": "{name} is ready to use.",
+  "installer.status.done_upgrade": "{name} has been updated to {version}.",
+  "installer.status.already_newer": "{name} {installed} is already installed.",
+  "installer.status.failed_with_log": "{error}\nLog: {log}",
+  "installer.status.failed": "{error}",
+  "installer.status.failed_generic": "Installation could not be completed."
+}
