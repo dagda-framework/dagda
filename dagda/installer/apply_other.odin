@@ -30,3 +30,20 @@ relaunch_uninstaller_from_temp :: proc(args: Stub_Args) -> (launched: bool, err_
 	_ = args
 	return false, "Windows uninstaller is only supported on Windows"
 }
+
+// No HKCU off Windows: nothing is ever installed.
+read_installed_state :: proc(app_id: string, allocator := context.allocator) -> Installed_State {
+	_, _ = app_id, allocator
+	return {}
+}
+
+installed_state_destroy :: proc(s: ^Installed_State, allocator := context.allocator) {
+	_ = allocator
+	s^ = {}
+}
+
+// Off Windows there is no Authenticode trust store to ask.
+signature_trusted :: proc(path: string) -> bool {
+	_ = path
+	return false
+}

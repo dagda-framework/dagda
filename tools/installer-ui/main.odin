@@ -539,6 +539,7 @@ icon_image_source :: proc(icon: Icon) -> sdlhost.Image_Source {
 main :: proc() {
 	demo_state := Demo_State.Ready
 	demo_step_ms := DEMO_DEFAULT_STEP_MS
+	real: Real_Options
 
 	host_args := make([dynamic]string)
 	defer delete(host_args)
@@ -547,6 +548,26 @@ main :: proc() {
 	for i := 0; i < len(args); i += 1 {
 		arg := args[i]
 		switch {
+		// Real install, passed by setup.exe (tools/dagda-setup).
+		case arg == "--payload" && i + 1 < len(args):
+			i += 1
+			real.payload = args[i]
+		case arg == "--dir" && i + 1 < len(args):
+			i += 1
+			real.install_dir = args[i]
+		case arg == "--log" && i + 1 < len(args):
+			i += 1
+			real.log_path = args[i]
+		case arg == "--allow-downgrade":
+			real.allow_downgrade = true
+		case arg == "--wait-pid" && i + 1 < len(args):
+			i += 1
+			v, ok := strconv.parse_uint(args[i])
+			if !ok {
+				fmt.eprintfln("dagda-setup-ui: --wait-pid must be a process id")
+				os.exit(2)
+			}
+			real.wait_pid = u32(v)
 		case arg == "--demo-state" && i + 1 < len(args):
 			i += 1
 			parsed, ok := parse_demo_state(args[i])
@@ -573,20 +594,30 @@ main :: proc() {
 
 	opts, ok := sdlhost.parse_cli_args(host_args[:])
 	if !ok {
-		fmt.eprintln("usage: dagda-setup-ui [--demo-state <state>] [--demo-step-ms <ms>] [host options]")
+		fmt.eprintln("usage: dagda-setup-ui [--payload <setup.exe> [--dir D] [--log F] [--wait-pid P] [--allow-downgrade]] [--demo-state <state>] [--demo-step-ms <ms>] [host options]")
 		os.exit(2)
 	}
 
-	fe := new(Fake_Engine)
-	fake_engine_init(fe, demo_state, demo_step_ms)
+	// Without --payload the window runs on the fake engine, for screenshots
+	// and tests.
+	fe: ^Fake_Engine
+	re: ^Real_Engine
 	defer {
-		fake_engine_destroy(fe)
-		free(fe)
+		if fe != nil { fake_engine_destroy(fe); free(fe) }
+		if re != nil { real_engine_destroy(re); free(re) }
 	}
 
 	a := new(Installer_App)
 	defer free(a)
-	a.engine = fake_engine_interface(fe)
+	if len(real.payload) > 0 {
+		re = new(Real_Engine)
+		real_engine_init(re, real)
+		a.engine = real_engine_interface(re)
+	} else {
+		fe = new(Fake_Engine)
+		fake_engine_init(fe, demo_state, demo_step_ms)
+		a.engine = fake_engine_interface(fe)
+	}
 	a.meta = a.engine.metadata(a.engine.user_data)
 	a.bundle = i18n.Bundle{source = "en", development = ODIN_DEBUG}
 	defer i18n.destroy(&a.bundle)
@@ -630,6 +661,10 @@ main :: proc() {
 	code := sdlhost.run(app, opts)
 	if a.engine.close != nil {
 		a.engine.close(a.engine.user_data)
+	}
+	if code == 0 && re != nil {
+		// setup.exe returns this, so scripts see the install result.
+		code = real_engine_exit_code(re)
 	}
 	if code != 0 {
 		os.exit(code)

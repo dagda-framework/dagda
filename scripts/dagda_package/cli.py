@@ -46,6 +46,9 @@ def main(argv: list[str] | None = None) -> int:
     wp.add_argument("--installer", choices=("inno", "dagda"), default="inno",
                     help="installer backend: inno (default) or dagda")
     wp.add_argument("--setup-stub", help="prebuilt Dagda setup.exe stub (default: built from tools/dagda-setup)")
+    wp.add_argument("--setup-ui", help="prebuilt Dagda installer window (default: built from tools/installer-ui)")
+    wp.add_argument("--no-setup-ui", action="store_true",
+                    help="leave the window out: setup.exe always installs silently")
     wp.add_argument("--require-installer", action="store_true", help="fail when the installer tool is missing")
     wp.add_argument("--iscc", help="path to ISCC.exe")
     wp.add_argument("--sign-cert-sha1", help="thumbprint of a code signing certificate in the Windows "
@@ -164,6 +167,8 @@ def main(argv: list[str] | None = None) -> int:
             result = package(m, binary, out, dll_dirs=[Path(d) for d in args.dll_dir],
                     installer=not args.no_installer, installer_kind=args.installer,
                     setup_stub=Path(args.setup_stub) if args.setup_stub else None,
+                    setup_ui=Path(args.setup_ui) if args.setup_ui else None,
+                    with_setup_ui=not args.no_setup_ui,
                     iscc=args.iscc,
                     cert_sha1=args.sign_cert_sha1 or env_value("DAGDA_WINDOWS_SIGN_SHA1"),
                     sign_command_json=env_value("DAGDA_WINDOWS_SIGN_COMMAND"),
