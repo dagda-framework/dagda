@@ -347,6 +347,105 @@ class WindowsTests(unittest.TestCase):
         self.assertIn("sdl3.dll", names)
         self.assertIn("kernel32.dll", names)
 
+    def test_dagda_installer_cli_default_and_flag(self):
+        from dagda_package import cli
+        seen = {}
+        real_package, real_host = windows.package, cli._require_host
+        windows.package = lambda *a, **kw: seen.update(kw) or {}
+        cli._require_host = lambda *_: None
+        try:
+            with tempfile.TemporaryDirectory() as td, redirect_stdout(io.StringIO()):
+                binary = Path(td) / "counter.exe"
+                binary.write_bytes(b"MZ")
+                cli.main(["windows", "--manifest", str(COUNTER), "--binary", str(binary),
+                          "--out", str(Path(td) / "out1")])
+                self.assertEqual(seen.get("installer_kind"), "inno")
+                self.assertIsNone(seen.get("setup_stub"))
+
+                stub = Path(td) / "stub.exe"
+                stub.write_bytes(b"MZ")
+                seen.clear()
+                cli.main(["windows", "--manifest", str(COUNTER), "--binary", str(binary),
+                          "--out", str(Path(td) / "out2"), "--installer", "dagda", "--setup-stub", str(stub)])
+                self.assertEqual(seen.get("installer_kind"), "dagda")
+                self.assertEqual(seen.get("setup_stub"), stub)
+        finally:
+            windows.package, cli._require_host = real_package, real_host
+
+    def test_dagda_installer_archive_and_footer_round_trip(self):
+        import hashlib
+        import struct
+        import subprocess
+
+        m = manifest.load(COUNTER)
+        owned = [".dagda-install.json", ".dagda-installed-files", "counter.exe", "licenses\\SDL3--copyright", "uninstall.exe"]
+        app_files = [
+            ("counter.exe", b"MZ-fake-counter-binary"),
+            ("licenses/SDL3--copyright", b"zlib license text\n"),
+            ("uninstall.exe", b"MZ-fake-uninstaller"),
+            (".dagda-installed-files", ("\r\n".join(owned) + "\r\n").encode("utf-8")),
+        ]
+        total_bytes = sum(len(b) for _, b in app_files)
+        mdict = windows.install_manifest_dict(m, "counter.ico", owned, total_bytes)
+        mbytes = (json.dumps(mdict, indent=2) + "\n").encode("utf-8")
+        app_files.append((".dagda-install.json", mbytes))
+
+        archive = windows.build_archive(mbytes, app_files)
+        # Build a minimal valid PE32+ stub image (512 bytes)
+        stub = bytearray(512)
+        stub[0:2] = b"MZ"
+        pe_off = 0x80
+        struct.pack_into("<I", stub, 0x3C, pe_off)
+        stub[pe_off:pe_off + 4] = b"PE\0\0"
+        struct.pack_into("<H", stub, pe_off + 20, 240)  # SizeOfOptionalHeader
+        opt = pe_off + 24
+        struct.pack_into("<H", stub, opt, 0x20B)        # PE32+
+        dd = opt + 112
+        struct.pack_into("<I", stub, dd - 4, 16)        # NumberOfRvaAndSizes
+
+        setup_bytes = windows.assemble_setup_exe(bytes(stub), archive)
+        self.assertEqual(len(setup_bytes) % 8, 0)
+        footer = setup_bytes[-60:]
+        self.assertEqual(footer[:12], windows.FOOTER_MAGIC)
+        arch_off, arch_len = struct.unpack_from("<QQ", footer, 12)
+        self.assertEqual(arch_len, len(archive))
+        self.assertEqual(setup_bytes[arch_off:arch_off + arch_len], archive)
+        self.assertEqual(footer[28:60], hashlib.sha256(archive).digest())
+
+        # Also test with an appended Authenticode-like certificate table (5 bytes padding + 64-byte cert).
+        signed_bytes = bytearray(setup_bytes)
+        signed_bytes += b"\x00" * 5
+        cert_off = len(signed_bytes)
+        cert_blob = b"\x40\x00\x00\x00\x00\x02\x02\x00" + b"\xAB" * 56
+        signed_bytes += cert_blob
+        struct.pack_into("<II", signed_bytes, dd + 4 * 8, cert_off, len(cert_blob))
+
+        # Run the real Odin reader (dagda/installer) against both unsigned and signed payloads
+        # whenever the pinned compiler is available.
+        odin_sh = ROOT / "scripts" / "odin.sh"
+        odin_ps1 = ROOT / "scripts" / "odin.ps1"
+        has_tools = (ROOT / ".tools").exists()
+        if not has_tools:
+            return
+        with tempfile.TemporaryDirectory() as td:
+            unsigned_p = Path(td) / "unsigned-setup.exe"
+            signed_p = Path(td) / "signed-setup.exe"
+            unsigned_p.write_bytes(setup_bytes)
+            signed_p.write_bytes(bytes(signed_bytes))
+            checker = ROOT / "tests" / "packaging" / "installer_roundtrip"
+            checker_bin = Path(td) / ("roundtrip.exe" if os.name == "nt" else "roundtrip")
+            if os.name == "nt":
+                build_cmd = ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(odin_ps1),
+                             "build", str(checker), f"-collection:dagda={ROOT}", f"-out:{checker_bin}"]
+            else:
+                build_cmd = [str(odin_sh), "build", str(checker), f"-collection:dagda={ROOT}", f"-out:{checker_bin}"]
+            subprocess.run(build_cmd, check=True)
+            for p, expect_signed in [(unsigned_p, "false"), (signed_p, "true")]:
+                out = subprocess.check_output([str(checker_bin), str(p)], text=True)
+                self.assertIn(f"OK id=dev.dagda.Counter version=0.5.0 signed={expect_signed} entries={1 + len(app_files)}", out)
+                self.assertIn("ENTRY kind=0 path=install.json", out)
+                self.assertIn("ENTRY kind=2 path=counter.exe", out)
+
 
 class StaticNoticeTests(unittest.TestCase):
     def fake_repo(self, t: Path) -> Path:
