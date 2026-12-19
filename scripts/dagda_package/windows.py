@@ -339,10 +339,10 @@ def build_setup_ui(out_exe: Path, repo_root: Path | None = None) -> Path:
     return out_exe
 
 
-def setup_ui_files(ui_exe: Path, search: list[Path], icons: dict[int, Path], work: Path,
+def setup_ui_files(ui_exe: Path, search: list[Path], icons: dict[int, Path], work: Path, out: Path,
                    sign: Callable[[Path], None] | None = None) -> list[tuple[str, bytes]]:
     """UI_Runtime entries: the window, every DLL it needs, and icon.png."""
-    folder = fresh_dir(work, work.parent)
+    folder = fresh_dir(work, out)
     exe = copy_file(ui_exe, folder / "dagda-setup-ui.exe", 0o755)
     for src in dll_closure(ui_exe, search).values():
         copy_file(src, folder / src.name, 0o755)
@@ -598,7 +598,7 @@ def package(m: Manifest, binary: Path, out: Path, *, dll_dirs: list[Path], insta
                     log("not building the installer window off Windows; setup.exe installs silently")
             if ui_path is not None:
                 ui_files = setup_ui_files(
-                    ui_path, search, m.icons, out / "staging" / "setup-ui",
+                    ui_path, search, m.icons, out / "staging" / "setup-ui", out,
                     (lambda f: _sign(sign_cmd, f, secrets)) if sign_cmd else None)
                 log(f"installer window: {len(ui_files)} files")
 

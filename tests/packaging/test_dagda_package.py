@@ -347,6 +347,21 @@ class WindowsTests(unittest.TestCase):
         self.assertIn("sdl3.dll", names)
         self.assertIn("kernel32.dll", names)
 
+    @unittest.skipUnless(os.environ.get("DAGDA_TEST_PE"), "set DAGDA_TEST_PE to a built .exe")
+    def test_setup_ui_files_bundle_window_dlls_and_icon(self):
+        # The counter stands in for the window: both link SDL3 and FreeType.
+        exe = Path(os.environ["DAGDA_TEST_PE"]).resolve()
+        dll_dir = Path(os.environ.get("DAGDA_TEST_DLL_DIR", r"C:\vcpkg\installed\x64-windows\bin"))
+        m = manifest.load(COUNTER)
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td, redirect_stdout(io.StringIO()):
+            out = prepare_out(Path(td) / "out")
+            files = dict(windows.setup_ui_files(exe, [exe.parent, dll_dir, *windows.vc_redist_dirs()],
+                                                m.icons, out / "staging" / "setup-ui", out))
+        self.assertTrue(files["dagda-setup-ui.exe"].startswith(b"MZ"))
+        self.assertIn("SDL3.dll", files)
+        self.assertIn("freetype.dll", files)
+        self.assertTrue(files["icon.png"].startswith(b"\x89PNG"))
+
     def test_dagda_installer_cli_default_and_flag(self):
         from dagda_package import cli
         seen = {}
