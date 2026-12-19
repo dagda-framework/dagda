@@ -246,6 +246,7 @@ jobs:
           New-Item -ItemType Directory -Force build | Out-Null
           & ./scripts/odin.ps1 build examples/counter "-collection:dagda=." -o:speed "-out:build/counter.exe"
           & ./scripts/odin.ps1 build examples/dagda-client "-collection:dagda=." "-out:build/dagda-client.exe"
+          & ./scripts/odin.ps1 build tools/installer-ui "-collection:dagda=." -o:speed -subsystem:windows "-out:build/dagda-setup-ui.exe"
           foreach ($f in 'build/counter.exe', 'build/dagda-client.exe') { if (-not (Test-Path $f)) { throw "$f was not built" } }
 
       - name: Run the packager unit tests, including the PE reader on the real counter.exe
@@ -264,7 +265,7 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $true
           python scripts/dagda-package.py windows --manifest examples/counter/package.json --binary build/counter.exe `
             --dll-dir C:\vcpkg\installed\x64-windows\bin --out dist/windows-unsigned --require-installer --update
-          python scripts/dagda-package.py windows --installer dagda --manifest examples/counter/package.json --binary build/counter.exe `
+          python scripts/dagda-package.py windows --installer dagda --setup-ui build/dagda-setup-ui.exe --manifest examples/counter/package.json --binary build/counter.exe `
             --dll-dir C:\vcpkg\installed\x64-windows\bin --out dist/windows-dagda-unsigned --require-installer --update
 
       - name: Sign and verify an update release of the installer (#353)
@@ -294,9 +295,9 @@ jobs:
             --dll-dir C:\vcpkg\installed\x64-windows\bin --out dist/windows-test-signed --require-installer
           python scripts/dagda-package.py windows --manifest examples/counter/package.json --binary build/counter.exe `
             --dll-dir C:\vcpkg\installed\x64-windows\bin --out dist/windows-upgrade --require-installer --version 0.5.1
-          python scripts/dagda-package.py windows --installer dagda --manifest examples/counter/package.json --binary build/counter.exe `
+          python scripts/dagda-package.py windows --installer dagda --setup-ui build/dagda-setup-ui.exe --manifest examples/counter/package.json --binary build/counter.exe `
             --dll-dir C:\vcpkg\installed\x64-windows\bin --out dist/windows-dagda-test-signed --require-installer
-          python scripts/dagda-package.py windows --installer dagda --manifest examples/counter/package.json --binary build/counter.exe `
+          python scripts/dagda-package.py windows --installer dagda --setup-ui build/dagda-setup-ui.exe --manifest examples/counter/package.json --binary build/counter.exe `
             --dll-dir C:\vcpkg\installed\x64-windows\bin --out dist/windows-dagda-upgrade --require-installer --version 0.5.1
 
       - name: Read back every output and its signature before upload
@@ -348,6 +349,7 @@ jobs:
             dist/windows-upgrade/*-setup.exe
             dist/windows-dagda-unsigned/*.zip
             dist/windows-dagda-unsigned/*-setup.exe
+            dist/windows-dagda-unsigned/staging/setup-ui/*
             dist/windows-dagda-test-signed/*-setup.exe
             dist/windows-dagda-upgrade/*-setup.exe
             dist/test-certificate/test-signing.cer
@@ -389,3 +391,12 @@ jobs:
           & ./tests/packaging/windows_clean_host.ps1 -Installer dagda -Unsigned artifact/dist/windows-dagda-unsigned `
             -Signed artifact/dist/windows-dagda-test-signed -Upgrade $upgrade `
             -Client artifact/build/dagda-client.exe -TestCert artifact/dist/test-certificate/test-signing.cer
+
+      - name: Install through the Dagda installer window, driven by dagda-client (#427)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $setup = (Get-ChildItem artifact/dist/windows-dagda-unsigned/*-setup.exe).FullName
+          python tests/packaging/installer_window_e2e.py --ui-dir artifact/dist/windows-dagda-unsigned/staging/setup-ui `
+            --payload $setup --client artifact/build/dagda-client.exe

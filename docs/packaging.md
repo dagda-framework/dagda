@@ -127,6 +127,41 @@ What each step does:
   per-user by default, adds a Start menu entry, registers the document
   types under `Software\Classes`, and has an uninstaller.
 
+### The Dagda installer (opt-in)
+
+`--installer dagda` builds the installer with Dagda instead of Inno Setup.
+Inno stays the default for now. The result has the same file name and
+installs to the same place, with the same registry entries and Start menu
+entry. It needs no Inno Setup, only the toolchain you build the app with.
+
+```powershell
+python "$env:DAGDA\scripts\dagda-package.py" windows --installer dagda --manifest package.json `
+  --binary my-app.exe --dll-dir C:\vcpkg\installed\x64-windows\bin --out dist
+```
+
+`setup.exe` is a small program with no SDL in it, followed by your app
+compressed with xz. Opened normally, it unpacks a one-screen installer
+window, written in Dagda, to a temporary folder. The window uses its own
+copy of your app's SDL3 and FreeType, shows your icon, name and version,
+and installs when the user clicks Install. Upgrades and reinstalls are
+detected and labelled as such. The window names the publisher only when
+Windows trusts the installer's signature; otherwise it says "Unverified
+publisher". If the app is open during an upgrade, the window asks the user
+to close it and retry.
+
+- `--silent` (or Inno's `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART`) installs
+  with no window; `--dir`, `--log` and `--wait-pid` work as with Inno's
+  `/DIR=`, `/LOG=` and the updater.
+- `uninstall.exe` in the app folder asks before it removes anything and
+  says when it is done; `--silent` skips both. It removes only the files
+  the installer put there.
+- `--setup-ui <exe>` packs a window you built yourself
+  (`tools/installer-ui`); `--no-setup-ui` leaves it out, so `setup.exe`
+  always installs silently. The window is built only on Windows.
+- Exit codes: 0 installed, 1 error or closed before installing, 2 the app
+  stayed open, 3 a newer version is installed, 4 the installer is damaged,
+  5 bad arguments.
+
 ## 3. Signing and notarization
 
 There are three levels, and only the last one is trusted by other people's
