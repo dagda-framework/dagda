@@ -78,6 +78,10 @@ jobs:
           ./scripts/odin.sh test dagda/driver -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
           # App updates (#353): manifest, signature, versions, the worker and the AppImage install.
           ./scripts/odin.sh test dagda/update -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
+          # Windows installer engine (#426): payload, archive, planning, CLI aliases, and Windows type-check.
+          ./scripts/odin.sh test dagda/installer -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
+          ./scripts/odin.sh check dagda/installer -no-entry-point -collection:dagda=. -target:windows_amd64
+          ./scripts/odin.sh check tools/dagda-setup -collection:dagda=. -target:windows_amd64
           ./scripts/odin.sh test dagda/sdlhost -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
           # The whole host suite again in a development build with the
           # in-window inspector and source locations compiled in (#184).
