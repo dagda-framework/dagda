@@ -304,11 +304,20 @@ def build_dagda_stub(out_exe: Path, repo_root: Path | None = None) -> Path:
         raise PackagingError(f"Dagda installer stub source not found: {src}")
     out_exe.parent.mkdir(parents=True, exist_ok=True)
     if os.name == "nt":
-        odin_ps1 = repo / "scripts" / "odin.ps1"
+        # Call the pinned compiler directly. Windows PowerShell 5.1 splits
+        # "-collection:dagda=..." at the colon when it passes it through
+        # "powershell -File scripts/odin.ps1", and the stub needs none of the
+        # imgdec build odin.ps1 adds, since it imports no SDL.
+        try:
+            version = json.loads((repo / "dagda.lock").read_text(encoding="utf-8"))["odin"]["version"]
+        except (OSError, ValueError, KeyError) as e:
+            raise PackagingError(f"cannot read the pinned Odin version from {repo / 'dagda.lock'}: {e}")
+        odin_exe = repo / ".tools" / f"odin-{version}" / "odin.exe"
+        if not odin_exe.is_file():
+            raise PackagingError(f"pinned Odin is missing at {odin_exe}; run scripts/setup-odin.ps1")
         cmd = [
-            "powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(odin_ps1),
-            "build", str(src), f"-collection:dagda={repo}", "-o:speed", "-subsystem:windows",
-            f"-out:{out_exe}",
+            str(odin_exe), "build", str(src), f"-collection:dagda={repo}", "-o:speed",
+            "-subsystem:windows", f"-out:{out_exe}",
         ]
     else:
         odin_sh = repo / "scripts" / "odin.sh"
