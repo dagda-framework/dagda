@@ -296,6 +296,27 @@ def assemble_setup_exe(stub_bytes: bytes, archive_bytes: bytes) -> bytes:
     return stub_bytes + (b"\x00" * pad) + archive_bytes + footer
 
 
+def odin_build_cmd(repo: Path, src: Path, out: Path, *extra: str) -> list[str]:
+    """An "odin build" command line for a package that imports no SDL.
+
+    On Windows this calls the pinned odin.exe directly: Windows PowerShell 5.1
+    splits "-collection:dagda=..." at the colon when it is passed through
+    "powershell -File scripts/odin.ps1", and these packages need none of the
+    imgdec build odin.ps1 adds.
+    """
+    if os.name == "nt":
+        try:
+            version = json.loads((repo / "dagda.lock").read_text(encoding="utf-8"))["odin"]["version"]
+        except (OSError, ValueError, KeyError) as e:
+            raise PackagingError(f"cannot read the pinned Odin version from {repo / 'dagda.lock'}: {e}")
+        odin = repo / ".tools" / f"odin-{version}" / "odin.exe"
+        if not odin.is_file():
+            raise PackagingError(f"pinned Odin is missing at {odin}; run scripts/setup-odin.ps1")
+    else:
+        odin = repo / "scripts" / "odin.sh"
+    return [str(odin), "build", str(src), f"-collection:dagda={repo}", *extra, f"-out:{out}"]
+
+
 def build_dagda_stub(out_exe: Path, repo_root: Path | None = None) -> Path:
     """Build tools/dagda-setup with the pinned Odin compiler."""
     repo = repo_root or Path(__file__).resolve().parents[2]
@@ -303,29 +324,8 @@ def build_dagda_stub(out_exe: Path, repo_root: Path | None = None) -> Path:
     if not src.is_dir():
         raise PackagingError(f"Dagda installer stub source not found: {src}")
     out_exe.parent.mkdir(parents=True, exist_ok=True)
-    if os.name == "nt":
-        # Call the pinned compiler directly. Windows PowerShell 5.1 splits
-        # "-collection:dagda=..." at the colon when it passes it through
-        # "powershell -File scripts/odin.ps1", and the stub needs none of the
-        # imgdec build odin.ps1 adds, since it imports no SDL.
-        try:
-            version = json.loads((repo / "dagda.lock").read_text(encoding="utf-8"))["odin"]["version"]
-        except (OSError, ValueError, KeyError) as e:
-            raise PackagingError(f"cannot read the pinned Odin version from {repo / 'dagda.lock'}: {e}")
-        odin_exe = repo / ".tools" / f"odin-{version}" / "odin.exe"
-        if not odin_exe.is_file():
-            raise PackagingError(f"pinned Odin is missing at {odin_exe}; run scripts/setup-odin.ps1")
-        cmd = [
-            str(odin_exe), "build", str(src), f"-collection:dagda={repo}", "-o:speed",
-            "-subsystem:windows", f"-out:{out_exe}",
-        ]
-    else:
-        odin_sh = repo / "scripts" / "odin.sh"
-        cmd = [
-            str(odin_sh), "build", str(src), f"-collection:dagda={repo}", "-o:speed",
-            f"-out:{out_exe}",
-        ]
-    run(cmd)
+    extra = ["-o:speed", "-subsystem:windows"] if os.name == "nt" else ["-o:speed"]
+    run(odin_build_cmd(repo, src, out_exe, *extra))
     if not out_exe.is_file():
         raise PackagingError(f"failed to build Dagda installer stub at {out_exe}")
     return out_exe

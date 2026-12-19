@@ -422,24 +422,17 @@ class WindowsTests(unittest.TestCase):
 
         # Run the real Odin reader (dagda/installer) against both unsigned and signed payloads
         # whenever the pinned compiler is available.
-        odin_sh = ROOT / "scripts" / "odin.sh"
-        odin_ps1 = ROOT / "scripts" / "odin.ps1"
         has_tools = (ROOT / ".tools").exists()
         if not has_tools:
             return
-        with tempfile.TemporaryDirectory() as td:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:  # Windows may still lock the fresh exe
             unsigned_p = Path(td) / "unsigned-setup.exe"
             signed_p = Path(td) / "signed-setup.exe"
             unsigned_p.write_bytes(setup_bytes)
             signed_p.write_bytes(bytes(signed_bytes))
             checker = ROOT / "tests" / "packaging" / "installer_roundtrip"
             checker_bin = Path(td) / ("roundtrip.exe" if os.name == "nt" else "roundtrip")
-            if os.name == "nt":
-                build_cmd = ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(odin_ps1),
-                             "build", str(checker), f"-collection:dagda={ROOT}", f"-out:{checker_bin}"]
-            else:
-                build_cmd = [str(odin_sh), "build", str(checker), f"-collection:dagda={ROOT}", f"-out:{checker_bin}"]
-            subprocess.run(build_cmd, check=True)
+            subprocess.run(windows.odin_build_cmd(ROOT, checker, checker_bin), check=True)
             for p, expect_signed in [(unsigned_p, "false"), (signed_p, "true")]:
                 out = subprocess.check_output([str(checker_bin), str(p)], text=True)
                 self.assertIn(f"OK id=dev.dagda.Counter version=0.5.0 signed={expect_signed} entries={1 + len(app_files)}", out)
