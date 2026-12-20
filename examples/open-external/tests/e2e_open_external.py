@@ -70,7 +70,13 @@ def build(build_dir):
 
 
 class App:
+    runs = 0
+
     def __init__(self, bins, tmp, env, args=(), cwd=None, name="app"):
+        # A fresh name per run: on Windows terminate() ends the app without
+        # letting it remove its socket file.
+        App.runs += 1
+        name = f"{name}-{App.runs}"
         self.client = bins["dagda-client"]
         self.sock = Path(tmp) / f"{name}.sock"
         self.err = open(Path(tmp) / f"{name}.stderr.txt", "wb")
@@ -393,7 +399,8 @@ def main():
         dbus_child(bins, tmp_arg)
         return
     bins = build(build_dir)
-    with tempfile.TemporaryDirectory(prefix="dagda-open-") as tmp:
+    # A slow fake opener may still hold a file open on Windows.
+    with tempfile.TemporaryDirectory(prefix="dagda-open-", ignore_cleanup_errors=True) as tmp:
         test_test_hook(bins, tmp)
         if LINUX:
             test_linux_xdg_open(bins, tmp)
