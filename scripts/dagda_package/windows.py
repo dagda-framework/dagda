@@ -22,6 +22,7 @@ import shutil
 import struct
 import subprocess
 import zipfile
+from collections.abc import Callable
 from pathlib import Path
 
 from . import pe
@@ -317,6 +318,50 @@ def odin_build_cmd(repo: Path, src: Path, out: Path, *extra: str) -> list[str]:
     return [str(odin), "build", str(src), f"-collection:dagda={repo}", *extra, f"-out:{out}"]
 
 
+def build_setup_ui(out_exe: Path, repo_root: Path | None = None) -> Path:
+    """Build tools/installer-ui (the installer window) with the pinned Odin compiler.
+
+    It links SDL3 like an app, so on Windows the imgdec library that
+    scripts/odin.ps1 builds is built first, then odin.exe is called directly
+    (see odin_build_cmd for why not through odin.ps1).
+    """
+    repo = repo_root or Path(__file__).resolve().parents[2]
+    src = repo / "tools" / "installer-ui"
+    if not src.is_dir():
+        raise PackagingError(f"installer window source not found: {src}")
+    out_exe.parent.mkdir(parents=True, exist_ok=True)
+    imgdec = repo / "dagda" / "sdlhost" / "imgdec" / "build_windows.ps1"
+    if imgdec.is_file():
+        run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(imgdec)])
+    run(odin_build_cmd(repo, src, out_exe, "-o:speed", "-subsystem:windows"))
+    if not out_exe.is_file():
+        raise PackagingError(f"failed to build the installer window at {out_exe}")
+    return out_exe
+
+
+def setup_ui_files(ui_exe: Path, search: list[Path], icons: dict[int, Path], work: Path, out: Path,
+                   sign: Callable[[Path], None] | None = None) -> list[tuple[str, bytes]]:
+    """UI_Runtime entries: the window, every DLL it needs, and icon.png."""
+    folder = fresh_dir(work, out)
+    exe = copy_file(ui_exe, folder / "dagda-setup-ui.exe", 0o755)
+    for src in dll_closure(ui_exe, search).values():
+        copy_file(src, folder / src.name, 0o755)
+    system_dir = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" if os.name == "nt" else None
+    problems = check_folder(folder, system_dir)
+    if problems:
+        raise PackagingError("unresolved imports in the installer window:\n  " + "\n  ".join(problems))
+    if sign is not None:
+        for f in sorted(folder.iterdir()):
+            if f.suffix.lower() in (".exe", ".dll") and (f == exe or not pe.read(f).has_signature):
+                sign(f)
+    # The window shows the icon at 96 points; prefer a 192px or larger image.
+    usable = sorted(icons.items())
+    if usable:
+        size, png = next(((s, p) for s, p in usable if s >= 192), usable[-1])
+        copy_file(Path(png), folder / "icon.png", 0o644)
+    return [(f.name, f.read_bytes()) for f in sorted(folder.iterdir()) if f.is_file()]
+
+
 def build_dagda_stub(out_exe: Path, repo_root: Path | None = None) -> Path:
     """Build tools/dagda-setup with the pinned Odin compiler."""
     repo = repo_root or Path(__file__).resolve().parents[2]
@@ -439,6 +484,7 @@ def _inno_sign_param(cmd: list[str]) -> str:
 
 def package(m: Manifest, binary: Path, out: Path, *, dll_dirs: list[Path], installer: bool = True,
             installer_kind: str = "inno", setup_stub: Path | None = None,
+            setup_ui: Path | None = None, with_setup_ui: bool = True,
             iscc: str | None = None, cert_sha1: str | None = None, sign_command_json: str | None = None,
             timestamp_url: str | None = None, require_installer: bool = False) -> dict[str, Path]:
     if not binary.is_file():
@@ -539,7 +585,24 @@ def package(m: Manifest, binary: Path, out: Path, *, dll_dirs: list[Path], insta
             app_entries[OWNED_LIST] = owned_bytes
             ordered_files = sorted(app_entries.items(), key=lambda kv: kv[0].lower())
 
-            archive_bytes = build_archive(manifest_bytes, ordered_files)
+            ui_files: list[tuple[str, bytes]] = []
+            if setup_ui is not None:
+                if not setup_ui.is_file():
+                    raise PackagingError(f"installer window not found: {setup_ui}")
+                ui_path: Path | None = setup_ui
+            elif with_setup_ui and os.name == "nt":
+                ui_path = build_setup_ui(out / "staging" / "dagda-setup-ui.exe")
+            else:
+                ui_path = None
+                if with_setup_ui:
+                    log("not building the installer window off Windows; setup.exe installs silently")
+            if ui_path is not None:
+                ui_files = setup_ui_files(
+                    ui_path, search, m.icons, out / "staging" / "setup-ui", out,
+                    (lambda f: _sign(sign_cmd, f, secrets)) if sign_cmd else None)
+                log(f"installer window: {len(ui_files)} files")
+
+            archive_bytes = build_archive(manifest_bytes, ordered_files, ui_files)
             setup.write_bytes(assemble_setup_exe(stub_path.read_bytes(), archive_bytes))
             if sign_cmd:
                 _sign(sign_cmd, setup, secrets)

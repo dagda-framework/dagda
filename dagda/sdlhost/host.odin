@@ -1040,6 +1040,8 @@ App :: struct {
 	// Optional host-thread predicate for catalogue negotiation and locale overrides.
 	supports_locale: proc(user_data: rawptr, tag: string) -> bool,
 	custom_drawings: []Custom_Drawing,
+	// When true, the window is created without SDL_WINDOW_RESIZABLE (#427).
+	fixed_size: bool,
 }
 
 Run_Options :: struct {
@@ -4955,7 +4957,8 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 	defer delete(title_cstr)
 	w := opts.width > 0 ? c.int(opts.width) : (app.width > 0 ? c.int(app.width) : 360)
 	ht := opts.height > 0 ? c.int(opts.height) : (app.height > 0 ? c.int(app.height) : 180)
-	window_flags := sdl.WindowFlags{.RESIZABLE}
+	window_flags: sdl.WindowFlags
+	if !app.fixed_size { window_flags += {.RESIZABLE} }
 	if host_high_density(headless, opts.density) { window_flags += {.HIGH_PIXEL_DENSITY} }
 	h.display_sim = &h.own_display_sim
 	if !host_create_window_and_renderer(title_cstr, w, ht, window_flags, app.display, h.display_sim, &h.window, &h.renderer, &h.observed_display) {

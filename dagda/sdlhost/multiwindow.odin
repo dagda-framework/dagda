@@ -407,7 +407,10 @@ open_window :: proc(session: ^Window_Session, app: App) -> (id: Window_Id, handl
 			sdl.SetHintWithPriority(sdl.HINT_IME_IMPLEMENTED_UI, "composition", .DEFAULT)
 		}
 	}
-	window_flags := sdl.WindowFlags{.RESIZABLE}
+	window_flags: sdl.WindowFlags
+	if !h.app.fixed_size {
+		window_flags += {.RESIZABLE}
+	}
 	if session.high_dpi {
 		window_flags += {.HIGH_PIXEL_DENSITY}
 	}

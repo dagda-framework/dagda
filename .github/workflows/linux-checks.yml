@@ -112,6 +112,18 @@ jobs:
           python3 tests/packaging/test_update_manifest.py
           python3 examples/updates/tests/updates_e2e_test.py
 
+      - name: Installer UI unit, snap, and driver tests (#427)
+        timeout-minutes: 5
+        env:
+          SDL_VIDEODRIVER: dummy
+          SDL_AUDIODRIVER: dummy
+          DAGDA_DAMAGE_CHECK: "1"
+        run: |
+          ./scripts/odin.sh test tools/installer-ui -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
+          ./scripts/odin.sh check tools/installer-ui -collection:dagda=. -target:windows_amd64
+          ./scripts/odin.sh check tools/installer-ui -collection:dagda=. -target:darwin_arm64
+          python3 tools/installer-ui/tests/e2e_installer_ui.py
+
       - name: Verify read-only driver inspection does not rebuild or redraw offscreen (#212)
         env:
           SDL_VIDEODRIVER: offscreen
