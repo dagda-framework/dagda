@@ -27,7 +27,8 @@ param(
   [Parameter(Mandatory = $true)][string]$Signed,
   [Parameter(Mandatory = $true)][string]$Upgrade,
   [Parameter(Mandatory = $true)][string]$Client,
-  [Parameter(Mandatory = $true)][string]$TestCert
+  [Parameter(Mandatory = $true)][string]$TestCert,
+  [ValidateSet('inno', 'dagda')][string]$Installer = 'inno'
 )
 $ErrorActionPreference = 'Stop'
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
@@ -42,8 +43,14 @@ $Client = (Resolve-Path $Client).Path
 $python = (Get-Command python).Source
 $powershell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
 
-$work = Join-Path $env:RUNNER_TEMP 'dagda clean host'
+$work = Join-Path $env:RUNNER_TEMP "dagda clean host $Installer"
 $installDir = Join-Path $env:LOCALAPPDATA 'Programs\Dagda Test Apps\Dagda Counter'
+$uninstExeName = if ($Installer -eq 'dagda') { 'uninstall.exe' } else { 'unins000.exe' }
+$uninstKey = if ($Installer -eq 'dagda') {
+  "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\$appGuid"
+} else {
+  "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\$($appGuid)_is1"
+}
 if (Test-Path $work) { throw "$work already exists; refusing to reuse it" }
 if (Test-Path $installDir) { throw "$installDir already exists; refusing to install over it" }
 New-Item -ItemType Directory -Path $work | Out-Null
@@ -147,7 +154,7 @@ if (-not (Test-Path $exe)) { Fail "$exe was not installed" }
 if ($LASTEXITCODE -ne 0) { Fail 'installed folder has unresolved imports' }
 Assert-Signer $exe $testThumb
 Assert-Signer (Join-Path $installDir 'SDL3.dll') $testThumb
-Assert-Signer (Join-Path $installDir 'unins000.exe') $testThumb
+Assert-Signer (Join-Path $installDir $uninstExeName) $testThumb
 $vc = Get-AuthenticodeSignature (Join-Path $installDir 'vcruntime140.dll')
 if ($vc.Status -ne 'Valid' -or $vc.SignerCertificate.Subject -notmatch 'Microsoft') { Fail "vcruntime140.dll: $($vc.Status) $($vc.SignerCertificate.Subject)" }
 Write-Host "  vcruntime140.dll: Microsoft signature kept, status Valid"
@@ -159,9 +166,12 @@ if ($cmd -ne "`"$exe`"") { Fail "open command is '$cmd'" }
 Write-Host "  .dcounter -> dev.dagda.Counter.dcounter, open command $cmd"
 $lnk = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\Dagda Counter.lnk'
 if (-not (Test-Path $lnk)) { Fail 'no Start menu shortcut' }
-$uninstKey = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\$($appGuid)_is1"
 $ver1 = (Get-ItemProperty $uninstKey).DisplayVersion
-Write-Host "  Start menu shortcut present; Apps & features lists version $ver1"
+Write-Host "  Start menu shortcut present; Apps & features ($Installer) lists version $ver1"
+if ($Installer -eq 'dagda') {
+  $aumidKey = 'HKCU:\Software\Classes\AppUserModelId\dev.dagda.Counter'
+  if (-not (Test-Path $aumidKey)) { Fail "AUMID key missing: $aumidKey" }
+}
 Invoke-Smoke $exe 'installed'
 
 Write-Host '== upgrade in place keeps unrelated files and removes only files the old version owned'
@@ -183,12 +193,13 @@ Write-Host "  upgraded $ver1 -> $ver2; obsolete file removed; user-sentinel.dll 
 Invoke-Smoke $exe 'upgraded'
 
 Write-Host '== uninstall'
-$p = Start-Process -FilePath (Join-Path $installDir 'unins000.exe') -Wait -PassThru `
+$p = Start-Process -FilePath (Join-Path $installDir $uninstExeName) -Wait -PassThru `
   -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART'
 Wait-Gone $exe 60
 Wait-Gone (Join-Path $installDir 'SDL3.dll') 10
 if (Test-Path 'HKCU:\Software\Classes\dev.dagda.Counter.dcounter') { Fail 'ProgID left behind' }
 if (Test-Path $uninstKey) { Fail 'uninstall entry left behind' }
+if ($Installer -eq 'dagda' -and (Test-Path 'HKCU:\Software\Classes\AppUserModelId\dev.dagda.Counter')) { Fail 'AUMID key left behind' }
 if (Test-Path $lnk) { Fail 'Start menu shortcut left behind' }
 if (-not (Test-Path $sentinel)) { Fail 'uninstall deleted an unrelated file' }
 Write-Host '  app files, ProgID, uninstall entry and shortcut removed; user-sentinel.dll kept'
