@@ -125,8 +125,10 @@ delete_file_with_retry :: proc(path: string, timeout_ms: u32) -> (locked: bool, 
 
 @(private = "file")
 to_win_rel :: proc(archive_path: string, allocator := context.temp_allocator) -> string {
-	s, _ := strings.replace_all(archive_path, "/", "\\", allocator)
-	return s
+	// replace_all returns archive_path itself when there is no '/', and the
+	// caller deletes the result with allocator: always return a fresh copy.
+	s, allocated := strings.replace_all(archive_path, "/", "\\", allocator)
+	return allocated ? s : strings.clone(s, allocator)
 }
 
 @(private = "file")
