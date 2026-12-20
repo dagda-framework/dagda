@@ -4,6 +4,25 @@ Changes between releases that can stop an existing app from compiling or
 change what it receives. Each section says what changed, how to fix your
 code and how to check the fix.
 
+## v0.21.2: Windows display scale (#435)
+
+- **What changed:** on Windows above 100% scaling, apps now render at the
+  display's scale instead of 1x. A window opens at `App.width` and
+  `App.height` times the scale (540x270 for 360x180 at 150%), and
+  everything the app sees stays in logical points. On Windows,
+  `Display_Info.bounds` width and height are now logical points (the origin
+  stays in desktop pixels), and the `dagda` CLI's window `width` and
+  `height` are logical beside `pixel_width` and `pixel_height`. Linux and
+  macOS are unchanged.
+- **Fix:** remove any scaling an app added on Windows to make up for 1x
+  rendering (a larger `App.width`, bigger font sizes, or a zoom), or it
+  will be scaled twice. Code that used `bounds.width` on Windows as
+  pixels should use `pixel_bounds`.
+- **Check:** at 150%, text in the app is the same size as in other apps on
+  that display, and `window-info` on `--control-stdin` ends with
+  `content_scale=1.5000`. To check on any machine, run with
+  `DAGDA_CONTENT_SCALE=1.5`. See [displays.md](displays.md#display-scale).
+
 ## v0.21.0: fixed-size windows (#427)
 
 - **What changed:** `sdlhost.App` has a new last field, `fixed_size: bool`.
