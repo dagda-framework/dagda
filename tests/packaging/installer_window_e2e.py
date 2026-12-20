@@ -10,8 +10,8 @@ dagda-client process drives it, as a person clicking would:
      setup.exe, "Unverified publisher" rather than the manifest's publisher;
   2. activating Install installs the app (files and uninstall entry) and
      reaches the Done state with an Open button; Close exits 0;
-  3. run again, the window offers Reinstall, and closing it without
-     installing exits non-zero;
+  3. run again, the window offers Reinstall, and closing it from the title
+     bar without installing exits non-zero;
   4. the app's own uninstall.exe --silent removes it again.
 
   installer_window_e2e.py --ui-dir DIR --payload SETUP.EXE --client DAGDA-CLIENT.EXE
@@ -61,8 +61,10 @@ class Window:
         self.sock = str(sock_dir / "setup.sock")
         self.client = client_exe
         env = dict(os.environ, SDL_VIDEODRIVER="dummy")
-        self.proc = subprocess.Popen([str(ui_exe), "--payload", payload, "--socket", self.sock],
-                                     cwd=str(ui_exe.parent), env=env)
+        # --control-stdin lets the test close the window the way its title
+        # bar button does ("quit"), for states that show no Close button.
+        self.proc = subprocess.Popen([str(ui_exe), "--payload", payload, "--socket", self.sock, "--control-stdin"],
+                                     cwd=str(ui_exe.parent), env=env, stdin=subprocess.PIPE, text=True)
         wait_for("the window's socket", lambda: os.path.exists(self.sock) or self.proc.poll() is not None, 20)
         assert self.proc.poll() is None, f"window exited early with {self.proc.returncode}"
 
@@ -71,6 +73,10 @@ class Window:
 
     def invoke(self, id_: int) -> dict:
         return client(self.client, self.sock, "invoke", str(id_), "activate")
+
+    def quit(self) -> None:
+        self.proc.stdin.write("quit\n")
+        self.proc.stdin.flush()
 
     def wait_exit(self, timeout: float = 30) -> int:
         return self.proc.wait(timeout=timeout)
@@ -121,7 +127,7 @@ def main() -> int:
         w = Window(ui_exe, payload, sock_dir, client_exe)
         button = w.text("installer.install")
         assert button == "Reinstall", f"install button on the second run {button!r}"
-        w.invoke(CLOSE_ID)
+        w.quit()
         code = w.wait_exit()
         assert code != 0, "closing without installing must not report success"
         print(f"  button {button!r}; closed without installing, exit {code}")

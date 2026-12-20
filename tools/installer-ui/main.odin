@@ -662,8 +662,9 @@ main :: proc() {
 	if a.engine.close != nil {
 		a.engine.close(a.engine.user_data)
 	}
-	if code == 0 && re != nil {
-		// setup.exe returns this, so scripts see the install result.
+	if code == 0 && re != nil && len(opts.snap_path) == 0 && len(opts.tree_path) == 0 {
+		// setup.exe returns this, so scripts see the install result. A
+		// --snap or --tree run renders one frame and still exits 0.
 		code = real_engine_exit_code(re)
 	}
 	if code != 0 {
