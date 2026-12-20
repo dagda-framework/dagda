@@ -176,6 +176,18 @@ def test_test_hook(bins, tmp):
         app.close()
     check(True, "a refusal from the system is reported")
 
+    # An opener that stays running (as xdg-open does on Omarchy until the
+    # editor it started closes) counts as success after the settle time.
+    env_slow = dict(env, FAKE_OPENER_SLEEP="8", FAKE_OPENER_EXIT="1")
+    app = App(bins, tmp, env_slow, ["--url", TRICKY_URL, "--file", str(target)], name="slow")
+    try:
+        started = time.monotonic()
+        app.press_and_wait(ID_FILE, "Opened file")
+        waited = time.monotonic() - started
+    finally:
+        app.close()
+    check(2.0 < waited < 10.0, f"an opener still running after the settle time counts as opened ({waited:.1f}s)")
+
     for bad in ["file:///etc/passwd", "javascript:alert(1)", "ms-msdt:/id", "search-ms:query=x",
                 "https://exa mple.com", "https:", "notaurl"]:
         before = len(read_log(log))

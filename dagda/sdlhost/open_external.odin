@@ -6,6 +6,7 @@ import "core:path/filepath"
 import "core:strings"
 import "core:sync"
 import "core:thread"
+import "core:time"
 import "core:unicode/utf8"
 
 // Open links, files and folders with the system, and show a file selected in
@@ -213,8 +214,17 @@ open_worker :: proc(req: ^Open_Request) {
 @(private = "file")
 g_open_spawn_lock: sync.Mutex
 
-// open_run_command runs argv directly (no shell), waits for it, and reports
-// whether it exited with status 0.
+// OPEN_SETTLE_TIME is how long open_run_command waits for the opener to
+// exit. Some openers stay running until the app they started closes (on
+// Omarchy, xdg-open waits for the terminal editor), so an opener still
+// running after this long is taken to have succeeded.
+@(private = "package")
+OPEN_SETTLE_TIME :: 3 * time.Second
+
+// open_run_command runs argv directly (no shell) and reports whether it
+// exited with status 0, or was still running after OPEN_SETTLE_TIME. A
+// process still running is waited for on its own thread, so it is reaped
+// when it exits.
 @(private = "package")
 open_run_command :: proc(argv: []string) -> bool {
 	p: os.Process
@@ -226,6 +236,15 @@ open_run_command :: proc(argv: []string) -> bool {
 	if err != nil {
 		return false
 	}
-	state, werr := os.process_wait(p)
+	state, werr := os.process_wait(p, OPEN_SETTLE_TIME)
+	if werr == os.General_Error.Timeout {
+		reap :: proc(p: os.Process) {
+			_, _ = os.process_wait(p)
+		}
+		if thread.create_and_start_with_poly_data(p, reap, nil, .Normal, true, "dagda-open-reap") == nil {
+			_, _ = os.process_wait(p)
+		}
+		return true
+	}
 	return werr == nil && state.exited && state.exit_code == 0
 }

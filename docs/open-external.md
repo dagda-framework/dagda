@@ -78,9 +78,10 @@ sdlhost.open_url(url, nil, open_done, &state)
 
 `ok` is `false` when the system reported that it could not open the target,
 for example when no app handles that kind of file. It is `true` once the
-system has accepted the request. On Linux with `xdg-open`, the callback runs
-when `xdg-open` exits, which some desktops delay until the app it started has
-opened.
+system has accepted the request. On Linux, some desktops keep `xdg-open`
+running until the app it started closes (Omarchy does this for its terminal
+editor), so an `xdg-open` still running after three seconds counts as
+success and the callback runs then.
 
 ## Testing without opening anything
 
