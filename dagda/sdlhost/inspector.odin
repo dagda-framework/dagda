@@ -163,7 +163,7 @@ when INSPECTOR_ENABLED {
 		// Outline what is under the pointer already, before it moves.
 		if h.window != nil && sdl.GetMouseFocus() == h.window {
 			x, y: f32
-			_ = sdl.GetMouseState(&x, &y)
+			mouse_state_logical(h.window, &x, &y)
 			inspector_hover_at(h, {x, y})
 		}
 		h.needs_redraw = true
@@ -191,7 +191,7 @@ when INSPECTOR_ENABLED {
 		h.rshift_held = .RSHIFT in mods
 		// The pointer moved without the app seeing it: deliver where it is now.
 		if h.window != nil && sdl.GetMouseFocus() == h.window {
-			_ = sdl.GetMouseState(&h.hover.point.x, &h.hover.point.y)
+			mouse_state_logical(h.window, &h.hover.point.x, &h.hover.point.y)
 			h.hover.has_point, h.hover.outside, h.hover.pending = true, false, true
 		}
 		h.hover.refresh_cursor = true

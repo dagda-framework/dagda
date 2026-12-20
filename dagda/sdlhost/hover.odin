@@ -261,7 +261,7 @@ hover_flush :: proc(h: ^Host) -> bool {
 		if !h.hover.has_point && h.fullscreen && !h.hover.outside && h.window != nil && h.app.pointer_shape != nil {
 			// Keyboard/driver entry into Present may precede the first motion.
 			if owner := sdl.GetMouseFocus(); owner != nil && owner != h.window { return false }
-			_ = sdl.GetMouseState(&h.hover.point.x, &h.hover.point.y)
+			mouse_state_logical(h.window, &h.hover.point.x, &h.hover.point.y)
 			h.hover.has_point = true
 		}
 		if captured || !h.hover.has_point { return false }

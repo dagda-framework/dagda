@@ -179,6 +179,8 @@ jobs:
         run: |
           python3 examples/dirty-regions/tests/e2e_dirty_regions.py
           python3 examples/counter/tests/acceptance_test.py
+          # Windows display scale (#435), forced with DAGDA_CONTENT_SCALE.
+          python3 examples/counter/tests/e2e_content_scale.py
           python3 examples/field-menu/tests/e2e_field_menu.py
           python3 examples/popovers/tests/e2e_popovers.py
           python3 examples/surfaces/tests/e2e_surfaces.py
@@ -1880,6 +1882,21 @@ jobs:
           & ./scripts/odin.ps1 test dagda/sdlhost "-collection:dagda=." "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true" "-define:ODIN_TEST_NAMES=sdlhost.open_url_allowed_default_schemes,sdlhost.open_url_allowed_custom_schemes,sdlhost.open_path_valid_checks,sdlhost.file_uri_from_path_encodes"
           if ($LASTEXITCODE -ne 0) { exit 1 }
           python examples/open-external/tests/e2e_open_external.py
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+
+      - name: Run the display scale acceptance test on Windows (#435)
+        timeout-minutes: 10
+        env:
+          SDL_VIDEODRIVER: dummy
+          SDL_AUDIODRIVER: dummy
+        run: |
+          $pin = (Get-Content -Raw dagda.lock | ConvertFrom-Json).platforms.'windows-amd64'
+          $env:ODIN = (Resolve-Path ".tools/odin-$($pin.version)/odin.exe").Path
+          $env:LIB = "C:\vcpkg\installed\x64-windows\lib;$env:LIB"
+          $env:PATH = "C:\vcpkg\installed\x64-windows\bin;$env:PATH"
+          & ./scripts/odin.ps1 test dagda/sdlhost "-collection:dagda=." "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true" "-define:ODIN_TEST_NAMES=sdlhost.content_scale_from_sdl_cases,sdlhost.content_scale_parse_cases,sdlhost.content_scale_converts_pointer_events"
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          python examples/counter/tests/e2e_content_scale.py
           if ($LASTEXITCODE -ne 0) { exit 1 }
 
   macos-native-ime:
