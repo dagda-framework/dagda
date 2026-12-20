@@ -38,7 +38,10 @@ def odin_cmd() -> list[str]:
     if os.environ.get("ODIN"):
         return [os.environ["ODIN"]]
     if os.name == "nt":
-        return ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(ROOT / "scripts" / "odin.ps1")]
+        # The pinned compiler itself: `powershell -File odin.ps1` would
+        # split arguments like -collection:dagda=... at the colon.
+        version = json.loads((ROOT / "dagda.lock").read_text())["platforms"]["windows-amd64"]["version"]
+        return [str(ROOT / ".tools" / f"odin-{version}" / "odin.exe")]
     return [str(ROOT / "scripts" / "odin.sh")]
 
 
