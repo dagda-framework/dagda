@@ -28,6 +28,7 @@ import sys
 import tempfile
 import threading
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -43,6 +44,20 @@ if WINDOWS:
 else:
     TRICKY_NAME = "Café ; it's \"quoted\" $(touch pwned) & `x` notes.txt"
 TRICKY_URL = "https://example.com/search?q=caf%C3%A9&x=1;y='2'#frag"
+
+
+@contextmanager
+def scratch_dir(prefix=None):
+    """A temporary directory whose removal never fails the test.
+
+    TemporaryDirectory(ignore_cleanup_errors=True) needs Python 3.10, and
+    macOS ships 3.9 as /usr/bin/python3. Windows may still lock a fresh exe.
+    """
+    d = tempfile.mkdtemp(prefix=prefix)
+    try:
+        yield d
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
 
 
 def odin_command():
@@ -400,7 +415,7 @@ def main():
         return
     bins = build(build_dir)
     # A slow fake opener may still hold a file open on Windows.
-    with tempfile.TemporaryDirectory(prefix="dagda-open-", ignore_cleanup_errors=True) as tmp:
+    with scratch_dir("dagda-open-") as tmp:
         test_test_hook(bins, tmp)
         if LINUX:
             test_linux_xdg_open(bins, tmp)

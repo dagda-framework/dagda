@@ -23,15 +23,31 @@ import queue
 import struct
 import subprocess
 import sys
+import shutil
 import tempfile
 import threading
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
 BUILD = ROOT / "build" / "content-scale-e2e"
 EXE = ".exe" if os.name == "nt" else ""
 SCALES = ["1", "1.25", "1.5", "2"]
+
+
+@contextmanager
+def scratch_dir(prefix=None):
+    """A temporary directory whose removal never fails the test.
+
+    TemporaryDirectory(ignore_cleanup_errors=True) needs Python 3.10, and
+    macOS ships 3.9 as /usr/bin/python3. Windows may still lock a fresh exe.
+    """
+    d = tempfile.mkdtemp(prefix=prefix)
+    try:
+        yield d
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
 
 
 def odin_cmd() -> list[str]:
@@ -241,7 +257,7 @@ def main() -> int:
     vlist = build("examples/virtual-list", "virtual-list")
     CLIENT = build("examples/dagda-client", "dagda-client")
 
-    with tempfile.TemporaryDirectory(prefix="dagda-scale-", ignore_cleanup_errors=True) as d:
+    with scratch_dir("dagda-scale-") as d:
         tmp = Path(d)
         base_tree = tmp / "base.json"
         subprocess.run(
