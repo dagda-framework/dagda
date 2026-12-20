@@ -4,6 +4,19 @@ Changes between releases that can stop an existing app from compiling or
 change what it receives. Each section says what changed, how to fix your
 code and how to check the fix.
 
+## v0.21.0: fixed-size windows (#427)
+
+- **What changed:** `sdlhost.App` has a new last field, `fixed_size: bool`.
+  When true, the window is created without `SDL_WINDOW_RESIZABLE`. It
+  defaults to false, so windows stay resizable.
+- **Fix:** nothing, if you build `App` with field names. A positional
+  `App{...}` literal needs one more trailing value (`false`).
+- **Check:** the app compiles, and its window still resizes.
+
+The Dagda installer (`--installer dagda`) is new and opt-in; Inno Setup
+stays the default and existing packaging commands produce the same output.
+See [docs/packaging.md](packaging.md#the-dagda-installer-opt-in).
+
 ## v0.20.0: escape hatches (#173)
 
 `Element_Kind` appends `.Custom`. Add a case to exhaustive switches.
