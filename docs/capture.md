@@ -39,6 +39,9 @@ logical dimensions. Check the resulting tree's `window`, `pixels` and
 `scale` before comparing images. A live window requests native density
 by default, and its driver capture reads that backing buffer. Hit testing
 and pointer input use logical window points at every density.
+`DAGDA_CONTENT_SCALE=1.5` renders a snapshot (or a live window) as
+Windows does at 150%: the same logical tree, 1.5 times the pixels. See
+[displays.md](displays.md#display-scale).
 
 The host's own clock stays at launch: the caret is drawn steadily, nothing
 blinks, and no tooltip delay elapses. Two headless runs therefore write

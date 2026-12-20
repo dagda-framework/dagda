@@ -161,6 +161,15 @@ display_query_live_one :: proc(id: Display_Id, primary_id: Display_Id, allocator
 		width  = int(rect.w),
 		height = int(rect.h),
 	}
+	when ODIN_OS == .Windows {
+		// Windows reports display bounds in desktop pixels (#435). The
+		// size becomes logical points, as on macOS and Wayland; the origin
+		// stays in desktop coordinates, where mixed-scale displays meet.
+		if scale != 1 {
+			bounds.width = int(math.round(f64(rect.w) / f64(scale)))
+			bounds.height = int(math.round(f64(rect.h) / f64(scale)))
+		}
+	}
 	pixel_bounds := display_pixel_bounds_from_logical(bounds, scale)
 	if mode := sdl.GetDesktopDisplayMode(sdl_id); mode != nil && mode.w > 0 && mode.h > 0 {
 		density := display_scale_normalized(mode.pixel_density)
@@ -297,8 +306,39 @@ open_window_on_display :: proc(session: ^Window_Session, app: App, display: Disp
 // placing the window on target_display when requested and recording the
 // actually observed display in out_observed_display. Under display simulation,
 // real OS display positions are never touched.
+// host_create_window_and_renderer creates a window of w x ht logical
+// points: on a display where window coordinates are physical pixels
+// (Windows), at w x ht times its content scale (#435).
 @(private = "package")
 host_create_window_and_renderer :: proc(
+	title_cstr: cstring,
+	w: c.int,
+	ht: c.int,
+	window_flags: sdl.WindowFlags,
+	target_display: Display_Id,
+	sim: ^Display_Sim_State,
+	out_window: ^^sdl.Window,
+	out_renderer: ^^sdl.Renderer,
+	out_observed_display: ^Display_Id,
+) -> bool {
+	guess := content_scale_for_new_window(window_flags, target_display)
+	pw := c.int(math.round(f32(w) * guess))
+	ph := c.int(math.round(f32(ht) * guess))
+	if !host_create_window_and_renderer_px(title_cstr, pw, ph, window_flags, target_display, sim, out_window, out_renderer, out_observed_display) {
+		return false
+	}
+	win := out_window^
+	_ = window_content_scale_refresh(win)
+	if window_content_scale(win) != guess {
+		// It opened on a display with another scale than the guess.
+		_ = set_window_logical_size(win, w, ht)
+		_ = sdl.SyncWindow(win)
+	}
+	return true
+}
+
+@(private = "file")
+host_create_window_and_renderer_px :: proc(
 	title_cstr: cstring,
 	w: c.int,
 	ht: c.int,

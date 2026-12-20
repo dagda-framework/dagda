@@ -1556,6 +1556,7 @@ run_multi :: proc(app: Multi_App, opts: Run_Options = {}) -> int {
 		ev: sdl.Event
 		if sdl.WaitEventTimeout(&ev, wait_ms) {
 			for {
+				event_to_logical(&ev)
 				multi_dispatch_sdl_event(&session, &ev)
 				if !session.running || !sdl.PollEvent(&ev) {
 					break

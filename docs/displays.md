@@ -16,11 +16,51 @@ for d in list {
 }
 ```
 
+On Windows, `d.bounds.x` and `d.bounds.y` are desktop pixels, because
+displays with different scales share one pixel desktop there. The width
+and height are logical points, as on macOS and Wayland.
+
 - `sdlhost.window_display(session, window_id)` returns the **observed**
   `Display_Id` for a live window in `run_multi`.
 - `sdlhost.current_window_display()` returns the observed `Display_Id` of the
   currently dispatching window on the host thread (for `run` and callbacks in
   `run_multi`).
+
+## Display Scale
+
+Apps work in logical points on every platform: `App.width` and
+`App.height`, `current_viewport()`, element bounds, font sizes, hit
+testing, and every bound the driver reports. The host renders them at the
+display's scale, so text and controls are the same physical size as in
+other apps on that display.
+
+- **macOS and Wayland:** SDL window coordinates are already logical points
+  and the renderer's output is denser.
+- **Windows:** SDL window coordinates are physical pixels. At 150% the
+  window's display scale is 1.5 and its pixel density 1, so the host
+  takes a **content scale** of 1.5. It creates the window at 1.5 times
+  `App.width` and `App.height`, divides pointer, wheel, pen and drop
+  positions by 1.5, and multiplies the IME text area by 1.5 so the
+  candidate window sits under the caret. Moving the window to a display
+  with another scale updates the content scale; the logical layout stays.
+
+Only a window at native density gets a content scale. `--snap`, headless
+runs, `density = .One_X` and `DAGDA_SDL_HIGH_PIXEL_DENSITY=0` stay at 1, so
+snapshots are byte-identical whatever the machine's display setting.
+
+`window-info` on `--control-stdin` ends with `content_scale=`, and the
+`dagda` CLI reports each window's logical `width` and `height` beside its
+`pixel_width` and `pixel_height`.
+
+To test the Windows path anywhere, set `DAGDA_CONTENT_SCALE` (0.5 to 4):
+
+```sh
+DAGDA_CONTENT_SCALE=1.5 ./build/counter --snap build/counter-150.png --tree build/counter-150.json
+```
+
+The PNG is 540x270 instead of 360x180, and the tree's logical bounds are
+the same as at 1x. `examples/counter/tests/e2e_content_scale.py` drives a
+live window at several scales this way.
 
 ## Placing a Window & Desktop Fullscreen on a Chosen Display
 

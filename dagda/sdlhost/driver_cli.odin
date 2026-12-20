@@ -111,7 +111,10 @@ host_about_op :: proc(ctx: rawptr, frame: dagda.Frame, req: driver.Request) -> (
 	ww, wh: i32
 	pw, ph: i32
 	if h.window != nil {
-		_ = sdl.GetWindowSize(h.window, &ww, &wh)
+		// Logical points, as every other bound the driver reports (#435).
+		if lw, lh, ok := window_logical_size(h.window); ok {
+			ww, wh = i32(math.round(lw)), i32(math.round(lh))
+		}
 		_ = sdl.GetWindowSizeInPixels(h.window, &pw, &ph)
 	}
 	strings.write_string(&b, `,"windows":[{"title":`)

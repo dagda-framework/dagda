@@ -789,7 +789,7 @@ palette_sync_ime_area :: proc(h: ^Host) {
 	pm := palette_metrics(h)
 	tx := f.x + 10 + font_measure_width_face(&h.font, palette_query(h), pm.font_px, pm.face)
 	area := sdl.Rect{x = i32(f.x), y = i32(f.y), w = i32(f.width), h = i32(f.height)}
-	_ = sdl.SetTextInputArea(h.ime_window, &area, i32(tx - f.x))
+	_ = set_text_input_area_logical(h.ime_window, area, i32(tx - f.x))
 }
 
 // Running.

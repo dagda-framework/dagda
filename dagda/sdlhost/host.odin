@@ -1386,9 +1386,10 @@ host_apply_composition_remap :: proc(h: ^Host, field_id: dagda.Object_Id, old_te
 host_rebuild_frame :: proc(h: ^Host) -> bool {
 	image_async_drain(h) // #343: finished decodes, before the builder runs
 	if h.window != nil {
-		w, height: c.int
-		sdl.GetWindowSize(h.window, &w, &height)
-		h.viewport = {width = f32(w), height = f32(height)}
+		// Logical points: on Windows the window size is in pixels (#435).
+		if w, height, ok := window_logical_size(h.window); ok {
+			h.viewport = {width = w, height = height}
+		}
 	}
 	if h.app.text_edit.enabled {
 		_, h.text_edit.render_scale_y = host_render_scale(h)
@@ -2097,8 +2098,8 @@ push_sdl_button_clicks :: proc(window: ^sdl.Window, x, y: f32, down: bool, butto
 	ev.button.button = button
 	ev.button.down = down
 	ev.button.clicks = clicks
-	ev.button.x = x
-	ev.button.y = y
+	// Window coordinates, as SDL delivers real input (#435).
+	ev.button.x, ev.button.y = window_point_from_logical(window, x, y)
 	return sdl.PushEvent(&ev)
 }
 
@@ -2264,8 +2265,7 @@ push_sdl_wheel :: proc(window: ^sdl.Window, x, y, dx, dy: f32, mods: Key_Mods = 
 	ev.wheel.which = mods == {} ? sdl.MouseID(0) : scoped_mods_mouse_id(mods)
 	ev.wheel.x = dx
 	ev.wheel.y = dy
-	ev.wheel.mouse_x = x
-	ev.wheel.mouse_y = y
+	ev.wheel.mouse_x, ev.wheel.mouse_y = window_point_from_logical(window, x, y)
 	ev.wheel.direction = flipped ? .FLIPPED : .NORMAL
 	return sdl.PushEvent(&ev)
 }
@@ -2313,8 +2313,7 @@ push_sdl_hover :: proc(window: ^sdl.Window, x, y: f32) -> bool {
 	motion: sdl.Event
 	motion.type = .MOUSE_MOTION
 	motion.motion.windowID = win_id
-	motion.motion.x = x
-	motion.motion.y = y
+	motion.motion.x, motion.motion.y = window_point_from_logical(window, x, y)
 	return sdl.PushEvent(&motion)
 }
 
@@ -2970,7 +2969,7 @@ poll_control_stdin_lines :: proc(
 		} else if strings.has_prefix(line, "resize ") {
 			w, ht, ok_size := parse_size_arg(line[len("resize "):])
 			if ok_size {
-				sdl.SetWindowSize(h.window, w, ht)
+				set_window_logical_size(h.window, w, ht)
 				_ = sdl.SyncWindow(h.window)
 				if !host_rebuild_frame(h) {
 					fmt.println("CONTROL_ERR resize rebuild failed")
@@ -3048,8 +3047,7 @@ poll_control_stdin_lines :: proc(
 				ev.wheel.windowID = sdl.GetWindowID(h.window)
 				ev.wheel.x = dx
 				ev.wheel.y = dy
-				ev.wheel.mouse_x = px
-				ev.wheel.mouse_y = py
+				ev.wheel.mouse_x, ev.wheel.mouse_y = window_point_from_logical(h.window, px, py)
 				ev.wheel.direction = .NORMAL
 				_ = sdl.PushEvent(&ev)
 				fmt.printf("CONTROL_OK wheel %.2f\n", dy)
@@ -3147,7 +3145,7 @@ poll_control_stdin_lines :: proc(
 				shape := h.hover.shape == .Auto ? Pointer_Shape.Default : h.hover.shape
 				if pos_ok {
 					fmt.printf(
-						"CONTROL_OK window-info driver=%s pos=%d,%d win=%dx%d output=%dx%d density=%.4f display_scale=%.4f focused=%d fullscreen=%d cursor=%v\n",
+						"CONTROL_OK window-info driver=%s pos=%d,%d win=%dx%d output=%dx%d density=%.4f display_scale=%.4f focused=%d fullscreen=%d cursor=%v content_scale=%.4f\n",
 						drv_str,
 						pos_x,
 						pos_y,
@@ -3160,10 +3158,11 @@ poll_control_stdin_lines :: proc(
 						focused,
 						fullscreen,
 						shape,
+						window_content_scale(h.window),
 					)
 				} else {
 					fmt.printf(
-						"CONTROL_OK window-info driver=%s pos=unavailable win=%dx%d output=%dx%d density=%.4f display_scale=%.4f focused=%d fullscreen=%d cursor=%v\n",
+						"CONTROL_OK window-info driver=%s pos=unavailable win=%dx%d output=%dx%d density=%.4f display_scale=%.4f focused=%d fullscreen=%d cursor=%v content_scale=%.4f\n",
 						drv_str,
 						win_w,
 						win_h,
@@ -3174,6 +3173,7 @@ poll_control_stdin_lines :: proc(
 						focused,
 						fullscreen,
 						shape,
+						window_content_scale(h.window),
 					)
 				}
 				_ = os.flush(os.stdout)
@@ -4025,7 +4025,7 @@ host_dispatch_mouse_event :: proc(h: ^Host, ev: ^sdl.Event) -> bool {
 	#partial switch ev.type {
 	case .WINDOW_MOUSE_ENTER:
 		if h.window != nil && sdl.GetMouseFocus() == h.window {
-			_ = sdl.GetMouseState(&h.hover.point.x, &h.hover.point.y)
+			mouse_state_logical(h.window, &h.hover.point.x, &h.hover.point.y)
 			h.hover.has_point, h.hover.outside = true, false
 			h.hover.refresh_cursor = true
 			h.hover.target.dirty = true
@@ -4369,11 +4369,11 @@ host_window_size_changed :: proc(h: ^Host) -> bool {
 	if h.window == nil {
 		return false
 	}
-	w, height: c.int
-	if !sdl.GetWindowSize(h.window, &w, &height) {
+	w, height, ok := window_logical_size(h.window)
+	if !ok {
 		return false
 	}
-	return f32(w) != h.viewport.width || f32(height) != h.viewport.height
+	return w != h.viewport.width || height != h.viewport.height
 }
 
 // host_sync_fullscreen_state updates h.fullscreen when the window's observed
@@ -5141,6 +5141,7 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 		poll_wait_ms := h.clock.driven ? eff_wait_ms : image_anim_wait_ms(&h, now, host_clock_wait_ms(&h, now, keymap_wait_ms(&h, now, tooltip_wait_ms(&h.tooltip, now, caret_wait_ms(&h.caret_blink, now, eff_wait_ms, h.text_edit.focused)))))
 		if sdl.WaitEventTimeout(&ev, poll_wait_ms) {
 			for {
+				event_to_logical(&ev)
 				when FRAME_PROBE { probe_input(&ev) }
 				if host_consume_input_marker(&h, &ev) {
 					if !running || !sdl.PollEvent(&ev) {

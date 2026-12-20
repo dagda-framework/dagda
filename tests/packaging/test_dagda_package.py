@@ -11,9 +11,10 @@ import json
 import os
 import plistlib
 import sys
+import shutil
 import tempfile
 import unittest
-from contextlib import redirect_stdout
+from contextlib import contextmanager, redirect_stdout
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -23,6 +24,20 @@ from dagda_package import icons, linux, macos, manifest, notices, pe, windows  #
 from dagda_package.util import OUT_MARKER, PackagingError, fresh_dir, prepare_out, remove_output, run  # noqa: E402
 
 COUNTER = ROOT / "examples" / "counter" / "package.json"
+
+
+@contextmanager
+def scratch_dir(prefix=None):
+    """A temporary directory whose removal never fails the test.
+
+    TemporaryDirectory(ignore_cleanup_errors=True) needs Python 3.10, and
+    macOS ships 3.9 as /usr/bin/python3. Windows may still lock a fresh exe.
+    """
+    d = tempfile.mkdtemp(prefix=prefix)
+    try:
+        yield d
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
 
 
 def write_manifest(tmp: Path, **changes) -> Path:
@@ -353,7 +368,7 @@ class WindowsTests(unittest.TestCase):
         exe = Path(os.environ["DAGDA_TEST_PE"]).resolve()
         dll_dir = Path(os.environ.get("DAGDA_TEST_DLL_DIR", r"C:\vcpkg\installed\x64-windows\bin"))
         m = manifest.load(COUNTER)
-        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td, redirect_stdout(io.StringIO()):
+        with scratch_dir() as td, redirect_stdout(io.StringIO()):
             out = prepare_out(Path(td) / "out")
             files = dict(windows.setup_ui_files(exe, [exe.parent, dll_dir, *windows.vc_redist_dirs()],
                                                 m.icons, out / "staging" / "setup-ui", out))
@@ -440,7 +455,7 @@ class WindowsTests(unittest.TestCase):
         has_tools = (ROOT / ".tools").exists()
         if not has_tools:
             return
-        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:  # Windows may still lock the fresh exe
+        with scratch_dir() as td:  # Windows may still lock the fresh exe
             unsigned_p = Path(td) / "unsigned-setup.exe"
             signed_p = Path(td) / "signed-setup.exe"
             unsigned_p.write_bytes(setup_bytes)

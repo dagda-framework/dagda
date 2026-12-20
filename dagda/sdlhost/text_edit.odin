@@ -1009,7 +1009,7 @@ text_edit_update_ime_area :: proc(
 		}
 	}
 	area, cursor := ime_area_rect(vis, caret_x, band_y, band_h, multiline, narrow, cx0, cx1)
-	_ = sdl.SetTextInputArea(window, &area, cursor)
+	_ = set_text_input_area_logical(window, area, cursor)
 }
 
 text_edit_focus_id :: proc(
