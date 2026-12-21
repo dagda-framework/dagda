@@ -15,8 +15,8 @@ jobs:
   linux-checks:
     name: Linux x86_64 checks
     runs-on: ubuntu-latest
-    # Runs in about 70 minutes. A hung test suite once held this job for the six-hour default.
-    timeout-minutes: 90
+    # Runs in 60 to 90 minutes. A hung test suite once held this job for the six-hour default.
+    timeout-minutes: 120
     steps:
       - name: Check out the repository
         uses: actions/checkout@v4
@@ -179,6 +179,11 @@ jobs:
         run: |
           python3 examples/dirty-regions/tests/e2e_dirty_regions.py
           python3 examples/counter/tests/acceptance_test.py
+          # Windows display scale (#435), forced with DAGDA_CONTENT_SCALE.
+          python3 examples/counter/tests/e2e_content_scale.py
+          # New windows fit on their display (#446): never under dummy; under X11 they do.
+          python3 examples/counter/tests/e2e_window_fit.py
+          SDL_VIDEODRIVER=x11 xvfb-run -a python3 examples/counter/tests/e2e_window_fit.py
           python3 examples/field-menu/tests/e2e_field_menu.py
           python3 examples/popovers/tests/e2e_popovers.py
           python3 examples/surfaces/tests/e2e_surfaces.py
@@ -977,6 +982,8 @@ jobs:
           ./scripts/odin.sh check examples/themed-chrome -collection:dagda=. -target:windows_amd64
           SDL_VIDEODRIVER=dummy python3 examples/themed-chrome/tests/e2e_themed_chrome.py
           SDL_VIDEODRIVER=offscreen python3 examples/themed-chrome/tests/e2e_themed_chrome.py
+          # System title bar colours (#449): the wanted colours and theme switch.
+          SDL_VIDEODRIVER=dummy python3 examples/themed-chrome/tests/e2e_title_bar_color.py
 
       - name: Run the chrome surfaces acceptance test (#313)
         env:
@@ -1165,6 +1172,13 @@ jobs:
           SDL_VIDEODRIVER=dummy python3 examples/credentials/tests/e2e_credentials.py
           SDL_VIDEODRIVER=offscreen python3 examples/credentials/tests/e2e_credentials.py
 
+      - name: Run the open link, open file and show in folder acceptance test (#433)
+        timeout-minutes: 5
+        env:
+          SDL_VIDEODRIVER: dummy
+          SDL_AUDIODRIVER: dummy
+        run: python3 examples/open-external/tests/e2e_open_external.py
+
       - name: Run the system tray and close-to-tray acceptance test on both headless backends (#349)
         timeout-minutes: 5
         env:
@@ -1174,6 +1188,16 @@ jobs:
           ./scripts/odin.sh check examples/tray -collection:dagda=. -target:windows_amd64
           SDL_VIDEODRIVER=dummy python3 examples/tray/tests/e2e_tray.py
           SDL_VIDEODRIVER=offscreen python3 examples/tray/tests/e2e_tray.py
+
+      - name: Run the start-hidden tray and launch-at-login acceptance test on both headless backends (#432)
+        timeout-minutes: 5
+        env:
+          SDL_AUDIODRIVER: dummy
+        run: |
+          ./scripts/odin.sh check examples/tray-start-hidden -collection:dagda=. -target:darwin_arm64
+          ./scripts/odin.sh check examples/tray-start-hidden -collection:dagda=. -target:windows_amd64
+          SDL_VIDEODRIVER=dummy python3 examples/tray-start-hidden/tests/e2e_tray_start_hidden.py
+          SDL_VIDEODRIVER=offscreen python3 examples/tray-start-hidden/tests/e2e_tray_start_hidden.py
 
   macos-arm64-checks:
     name: macOS ARM64 counter
@@ -1431,11 +1455,28 @@ jobs:
           SDL_AUDIODRIVER: dummy
         run: python3 examples/credentials/tests/e2e_credentials.py
 
+      - name: Run the open link, open file and show in folder acceptance test on macOS (#433)
+        timeout-minutes: 5
+        env:
+          SDL_VIDEODRIVER: dummy
+          SDL_AUDIODRIVER: dummy
+        run: |
+          ./scripts/odin.sh test dagda/sdlhost -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -define:ODIN_TEST_NAMES=sdlhost.open_url_allowed_default_schemes,sdlhost.open_url_allowed_custom_schemes,sdlhost.open_path_valid_checks,sdlhost.file_uri_from_path_encodes
+          python3 examples/open-external/tests/e2e_open_external.py
+
       - name: Run the system tray and close-to-tray acceptance test on macOS (#349)
         env:
           SDL_VIDEODRIVER: dummy
           SDL_AUDIODRIVER: dummy
         run: python3 examples/tray/tests/e2e_tray.py
+
+      - name: Run the start-hidden tray and launch-at-login tests on macOS (#432)
+        env:
+          SDL_VIDEODRIVER: dummy
+          SDL_AUDIODRIVER: dummy
+        run: |
+          ./scripts/odin.sh test dagda/sdlhost -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -define:ODIN_TEST_NAMES=sdlhost.test_launch_at_login_valid_app_id,sdlhost.test_darwin_sm_status_mapping,sdlhost.test_darwin_launch_at_login_unbundled,sdlhost.test_tray_start_hidden_fallback_policy
+          python3 examples/tray-start-hidden/tests/e2e_tray_start_hidden.py
 
       - name: Run the text, palette, menu and toolbar acceptance tests on macOS (#369)
         timeout-minutes: 20
@@ -1803,6 +1844,20 @@ jobs:
           $env:PATH = "C:\vcpkg\installed\x64-windows\bin;$env:PATH"
           python examples/tray/tests/e2e_tray.py
 
+      - name: Run the start-hidden tray and launch-at-login tests on Windows (#432)
+        shell: pwsh
+        timeout-minutes: 5
+        env:
+          SDL_VIDEODRIVER: dummy
+          SDL_AUDIODRIVER: dummy
+        run: |
+          $pin = (Get-Content -Raw dagda.lock | ConvertFrom-Json).platforms.'windows-amd64'
+          $env:ODIN = (Resolve-Path ".tools/odin-$($pin.version)/odin.exe").Path
+          $env:LIB = "C:\vcpkg\installed\x64-windows\lib;$env:LIB"
+          $env:PATH = "C:\vcpkg\installed\x64-windows\bin;$env:PATH"
+          & $env:ODIN test dagda/sdlhost "-collection:dagda=." "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true" "-define:ODIN_TEST_NAMES=sdlhost.test_launch_at_login_valid_app_id,sdlhost.test_windows_run_command_and_startup_approved,sdlhost.test_windows_launch_at_login_roundtrip,sdlhost.test_tray_start_hidden_fallback_policy"
+          python examples/tray-start-hidden/tests/e2e_tray_start_hidden.py
+
       - name: Run the driver permissions unit tests on Windows
         shell: pwsh
         timeout-minutes: 5
@@ -1849,6 +1904,64 @@ jobs:
           & ./scripts/odin.ps1 test dagda/sdlhost "-collection:dagda=." "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true" "-define:ODIN_TEST_NAMES=sdlhost.test_credential_invalid_arguments,sdlhost.test_credential_error_string_and_zeroing,sdlhost.test_credential_target_name_encoding,sdlhost.test_credential_platform_error_mapping,sdlhost.test_credential_roundtrip_set_get_overwrite_delete"
           if ($LASTEXITCODE -ne 0) { exit 1 }
           python examples/credentials/tests/e2e_credentials.py
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+
+      - name: Run the open link, open file and show in folder acceptance test on Windows (#433)
+        timeout-minutes: 10
+        env:
+          SDL_VIDEODRIVER: dummy
+          SDL_AUDIODRIVER: dummy
+        run: |
+          $pin = (Get-Content -Raw dagda.lock | ConvertFrom-Json).platforms.'windows-amd64'
+          $env:ODIN = (Resolve-Path ".tools/odin-$($pin.version)/odin.exe").Path
+          $env:LIB = "C:\vcpkg\installed\x64-windows\lib;$env:LIB"
+          $env:PATH = "C:\vcpkg\installed\x64-windows\bin;$env:PATH"
+          & ./scripts/odin.ps1 test dagda/sdlhost "-collection:dagda=." "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true" "-define:ODIN_TEST_NAMES=sdlhost.open_url_allowed_default_schemes,sdlhost.open_url_allowed_custom_schemes,sdlhost.open_path_valid_checks,sdlhost.file_uri_from_path_encodes"
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          python examples/open-external/tests/e2e_open_external.py
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+
+      - name: Colour the system title bar on Windows (#449)
+        timeout-minutes: 10
+        env:
+          SDL_AUDIODRIVER: dummy
+        run: |
+          $pin = (Get-Content -Raw dagda.lock | ConvertFrom-Json).platforms.'windows-amd64'
+          $env:ODIN = (Resolve-Path ".tools/odin-$($pin.version)/odin.exe").Path
+          $env:LIB = "C:\vcpkg\installed\x64-windows\lib;$env:LIB"
+          $env:PATH = "C:\vcpkg\installed\x64-windows\bin;$env:PATH"
+          & ./scripts/odin.ps1 test dagda/sdlhost "-collection:dagda=." "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true" "-define:ODIN_TEST_NAMES=sdlhost.test_title_bar_colors_want,sdlhost.test_title_bar_color_is_dark,sdlhost.test_title_bar_colorref"
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          python examples/themed-chrome/tests/e2e_title_bar_color.py
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+
+      - name: Run the display scale acceptance test on Windows (#435)
+        timeout-minutes: 10
+        env:
+          SDL_VIDEODRIVER: dummy
+          SDL_AUDIODRIVER: dummy
+        run: |
+          $pin = (Get-Content -Raw dagda.lock | ConvertFrom-Json).platforms.'windows-amd64'
+          $env:ODIN = (Resolve-Path ".tools/odin-$($pin.version)/odin.exe").Path
+          $env:LIB = "C:\vcpkg\installed\x64-windows\lib;$env:LIB"
+          $env:PATH = "C:\vcpkg\installed\x64-windows\bin;$env:PATH"
+          & ./scripts/odin.ps1 test dagda/sdlhost "-collection:dagda=." "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true" "-define:ODIN_TEST_NAMES=sdlhost.content_scale_from_sdl_cases,sdlhost.content_scale_parse_cases,sdlhost.content_scale_converts_pointer_events"
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          python examples/counter/tests/e2e_content_scale.py
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+
+      - name: Fit new windows on the display on Windows (#446)
+        timeout-minutes: 10
+        env:
+          SDL_AUDIODRIVER: dummy
+        run: |
+          $pin = (Get-Content -Raw dagda.lock | ConvertFrom-Json).platforms.'windows-amd64'
+          $env:ODIN = (Resolve-Path ".tools/odin-$($pin.version)/odin.exe").Path
+          $env:LIB = "C:\vcpkg\installed\x64-windows\lib;$env:LIB"
+          $env:PATH = "C:\vcpkg\installed\x64-windows\bin;$env:PATH"
+          & ./scripts/odin.ps1 test dagda/sdlhost "-collection:dagda=." "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true" "-define:ODIN_TEST_NAMES=sdlhost.test_window_fit_size,sdlhost.test_window_frame_inside"
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          python examples/counter/tests/e2e_window_fit.py
           if ($LASTEXITCODE -ne 0) { exit 1 }
 
   macos-native-ime:

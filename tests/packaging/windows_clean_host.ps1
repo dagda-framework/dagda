@@ -20,8 +20,9 @@
 # publisher signature needs the publisher's certificate and is not exercised.
 #
 # Cleanup touches only what this script created: its own folders under
-# RUNNER_TEMP and LOCALAPPDATA, the sentinel files, and the app it installed
-# (through the app's own uninstaller).
+# RUNNER_TEMP and LOCALAPPDATA, the sentinel files, the .dcounter and
+# .dshared extension keys (refused if they already exist), and the app it
+# installed (through the app's own uninstaller).
 param(
   [Parameter(Mandatory = $true)][string]$Unsigned,
   [Parameter(Mandatory = $true)][string]$Signed,
@@ -53,6 +54,11 @@ $uninstKey = if ($Installer -eq 'dagda') {
 }
 if (Test-Path $work) { throw "$work already exists; refusing to reuse it" }
 if (Test-Path $installDir) { throw "$installDir already exists; refusing to install over it" }
+$dcounterKey = 'HKCU:\Software\Classes\.dcounter'
+$dsharedKey = 'HKCU:\Software\Classes\.dshared'
+foreach ($k in $dcounterKey, $dsharedKey) {
+  if (Test-Path $k) { throw "$k already exists; refusing to change another app's association" }
+}
 New-Item -ItemType Directory -Path $work | Out-Null
 
 function Fail($msg) { throw "FAIL: $msg" }
@@ -144,6 +150,11 @@ Write-Host "  counter.exe: $st (unsigned build, as built)"
 Invoke-Smoke (Join-Path $pdir 'counter.exe') 'portable'
 
 Write-Host '== test-signed installer'
+# .dshared is open_with_only. Pretend an earlier version made the app its
+# default: installing this version must give that default up.
+New-Item -Path $dsharedKey -Force | Out-Null
+Set-ItemProperty -Path $dsharedKey -Name '(default)' -Value 'dev.dagda.Counter.dshared'
+Set-ItemProperty -Path $dsharedKey -Name 'Content Type' -Value 'application/x-dagda-shared'
 $setup = Get-ChildItem -Path $Signed -Filter '*-windows-x64-setup.exe' | Select-Object -First 1
 if (-not $setup) { Fail "no installer in $Signed" }
 Assert-Signer $setup.FullName $testThumb
@@ -164,6 +175,16 @@ if ($ext.'(default)' -ne 'dev.dagda.Counter.dcounter') { Fail ".dcounter maps to
 $cmd = (Get-ItemProperty 'HKCU:\Software\Classes\dev.dagda.Counter.dcounter\shell\open\command').'(default)'
 if ($cmd -ne "`"$exe`"") { Fail "open command is '$cmd'" }
 Write-Host "  .dcounter -> dev.dagda.Counter.dcounter, open command $cmd"
+$shared = Get-ItemProperty $dsharedKey
+if ($null -ne $shared.'(default)') { Fail ".dshared (open_with_only) still maps to '$($shared.'(default)')'" }
+if ($null -ne $shared.'Content Type') { Fail ".dshared (open_with_only) still has Content Type '$($shared.'Content Type')'" }
+$owp = Get-ItemProperty "$dsharedKey\OpenWithProgids"
+if ($null -eq $owp.'dev.dagda.Counter.dshared') { Fail '.dshared\OpenWithProgids does not list dev.dagda.Counter.dshared' }
+$cmd = (Get-ItemProperty 'HKCU:\Software\Classes\dev.dagda.Counter.dshared\shell\open\command').'(default)'
+if ($cmd -ne "`"$exe`"") { Fail ".dshared open command is '$cmd'" }
+Write-Host '  .dshared: in Open with only (no default, no Content Type; the earlier default was released)'
+# Another app becomes the .dshared default; nothing below may change that.
+Set-ItemProperty -Path $dsharedKey -Name '(default)' -Value 'Other.App.dshared'
 $lnk = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\Dagda Counter.lnk'
 if (-not (Test-Path $lnk)) { Fail 'no Start menu shortcut' }
 $ver1 = (Get-ItemProperty $uninstKey).DisplayVersion
@@ -193,11 +214,25 @@ Write-Host "  upgraded $ver1 -> $ver2; obsolete file removed; user-sentinel.dll 
 Invoke-Smoke $exe 'upgraded'
 
 Write-Host '== uninstall'
+if ((Get-ItemProperty $dsharedKey).'(default)' -ne 'Other.App.dshared') { Fail 'the upgrade changed the .dshared default another app set' }
+# Another app takes .dcounter over after install: uninstall must leave its
+# default and Content Type alone.
+Set-ItemProperty -Path $dcounterKey -Name '(default)' -Value 'Other.App.dcounter'
 $p = Start-Process -FilePath (Join-Path $installDir $uninstExeName) -Wait -PassThru `
   -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART'
 Wait-Gone $exe 60
 Wait-Gone (Join-Path $installDir 'SDL3.dll') 10
 if (Test-Path 'HKCU:\Software\Classes\dev.dagda.Counter.dcounter') { Fail 'ProgID left behind' }
+if (Test-Path 'HKCU:\Software\Classes\dev.dagda.Counter.dshared') { Fail '.dshared ProgID left behind' }
+$ext = Get-ItemProperty $dcounterKey
+if ($ext.'(default)' -ne 'Other.App.dcounter') { Fail "uninstall changed the .dcounter default another app set to '$($ext.'(default)')'" }
+if ($ext.'Content Type' -ne 'application/x-dagda-counter') { Fail 'uninstall removed .dcounter Content Type while another app owns the type' }
+if ((Get-ItemProperty $dsharedKey).'(default)' -ne 'Other.App.dshared') { Fail 'uninstall changed the .dshared default another app set' }
+foreach ($k in "$dcounterKey\OpenWithProgids", "$dsharedKey\OpenWithProgids") {
+  $names = if (Test-Path $k) { (Get-Item $k).Property } else { @() }
+  if ($names -match '^dev\.dagda\.Counter\.') { Fail "$k still lists the app" }
+}
+Write-Host '  both ProgIDs and Open with entries removed; another app''s .dcounter and .dshared defaults kept'
 if (Test-Path $uninstKey) { Fail 'uninstall entry left behind' }
 if ($Installer -eq 'dagda' -and (Test-Path 'HKCU:\Software\Classes\AppUserModelId\dev.dagda.Counter')) { Fail 'AUMID key left behind' }
 if (Test-Path $lnk) { Fail 'Start menu shortcut left behind' }
@@ -207,5 +242,6 @@ Write-Host '  app files, ProgID, uninstall entry and shortcut removed; user-sent
 # Remove only what this script created.
 Remove-Item -Force $sentinel
 Remove-Item -Force $installDir -ErrorAction SilentlyContinue   # empty by now; fails safely if not
+Remove-Item -Recurse -Force $dcounterKey, $dsharedKey
 Remove-Item -Recurse -Force $work
 Write-Host 'WINDOWS CLEAN HOST: PASS'

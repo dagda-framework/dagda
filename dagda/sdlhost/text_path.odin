@@ -254,7 +254,7 @@ text_path_build_layout :: proc(
 	inv_s := 1.0 / shape_scale
 
 	pal := host_palette(h)
-	style := dagda.label_style_of(h.frame, el.info.id)
+	style := host_label_style_of(h, el.info.id)
 	base_color := LABEL_TEXT_COLOR
 	if c, has := pal.label_text.?; has {
 		base_color = {c.r, c.g, c.b, c.a}
@@ -508,7 +508,7 @@ draw_text_path :: proc(h: ^Host, el: dagda.Resolved_Element, scale_x, scale_y: f
 
 	el_t := text_path_element_transform(h.frame, el)
 	pal := host_palette(h)
-	style := dagda.label_style_of(h.frame, el.info.id)
+	style := host_label_style_of(h, el.info.id)
 	base_color := LABEL_TEXT_COLOR
 	if c, has := pal.label_text.?; has {
 		base_color = {c.r, c.g, c.b, c.a}

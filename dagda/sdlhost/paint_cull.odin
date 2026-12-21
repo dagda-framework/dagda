@@ -173,7 +173,7 @@ element_paint_visible :: proc(h: ^Host, el: dagda.Resolved_Element, b: dagda.Rec
 		return b.width == 0 || b.height == 0
 	case .Button:
 		face := b
-		style, _ := dagda.button_style_of(h.frame, el.info.id)
+		style, _ := host_button_style_of(h, el.info.id)
 		if off, ok := dagda.button_pressed_offset(style, button_interaction(h,el).pressed); ok {
 			face.x += off.x*scale
 			face.y += off.y*scale

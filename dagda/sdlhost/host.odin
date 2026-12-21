@@ -1159,6 +1159,7 @@ Host :: struct {
 	drop:          Drop_State,
 	file_dialog:   File_Dialog_State,
 	appearance:    Appearance_State,
+	title_bar_color: Title_Bar_Color_State, // App.palette's title bar colours on the window (#449)
 	focus:         Focus_State,
 	text_edit:                 Text_Edit_State,
 	text_edit_had_text:        bool,
@@ -1227,7 +1228,7 @@ Host :: struct {
 	graphics_index:       map[dagda.Object_Id]int,          // lazily built for large graphics tables (> 32)
 	graphics_index_valid: bool,
 	label_style_index:    map[dagda.Object_Id]int,          // O(1) lookup into label_styles when > 32
-	button_style_index:   map[dagda.Object_Id]int,          // O(1) dedup for button_styles when > 32
+	button_style_index:   map[dagda.Object_Id]int,          // O(1) lookup into button_styles when > 32
 	toggle_buttons:       [dynamic]dagda.Toggle_Button,     // backs frame.toggle_buttons
 	button_styles:        [dynamic]dagda.Button_Style_Entry, // backs frame.button_styles
 	tooltips:             [dynamic]dagda.Tooltip_Entry,     // backs frame.tooltips
@@ -1392,9 +1393,10 @@ host_apply_composition_remap :: proc(h: ^Host, field_id: dagda.Object_Id, old_te
 host_rebuild_frame :: proc(h: ^Host) -> bool {
 	image_async_drain(h) // #343: finished decodes, before the builder runs
 	if h.window != nil {
-		w, height: c.int
-		sdl.GetWindowSize(h.window, &w, &height)
-		h.viewport = {width = f32(w), height = f32(height)}
+		// Logical points: on Windows the window size is in pixels (#435).
+		if w, height, ok := window_logical_size(h.window); ok {
+			h.viewport = {width = w, height = height}
+		}
 	}
 	if h.app.text_edit.enabled {
 		_, h.text_edit.render_scale_y = host_render_scale(h)
@@ -2067,6 +2069,7 @@ host_save_screenshot :: proc(h: ^Host, path: string) -> bool {
 host_render :: proc(h: ^Host, screenshot_path := "") -> bool {
 	draw_start := sdl.GetTicksNS()
 	when FRAME_PROBE { if probe.active != .None { probe.draw_start = draw_start } }
+	title_bar_color_sync(h)
 	host_draw(h)
 	text_edit_update_ime_area(&h.text_edit, h.window, &h.font, h.frame, h.app.text_edit, h.app.editable_text_targets, h.app.multiline_text_targets)
 	edit_trace_frame(h)
@@ -2105,8 +2108,8 @@ push_sdl_button_clicks :: proc(window: ^sdl.Window, x, y: f32, down: bool, butto
 	ev.button.button = button
 	ev.button.down = down
 	ev.button.clicks = clicks
-	ev.button.x = x
-	ev.button.y = y
+	// Window coordinates, as SDL delivers real input (#435).
+	ev.button.x, ev.button.y = window_point_from_logical(window, x, y)
 	return sdl.PushEvent(&ev)
 }
 
@@ -2272,8 +2275,7 @@ push_sdl_wheel :: proc(window: ^sdl.Window, x, y, dx, dy: f32, mods: Key_Mods = 
 	ev.wheel.which = mods == {} ? sdl.MouseID(0) : scoped_mods_mouse_id(mods)
 	ev.wheel.x = dx
 	ev.wheel.y = dy
-	ev.wheel.mouse_x = x
-	ev.wheel.mouse_y = y
+	ev.wheel.mouse_x, ev.wheel.mouse_y = window_point_from_logical(window, x, y)
 	ev.wheel.direction = flipped ? .FLIPPED : .NORMAL
 	return sdl.PushEvent(&ev)
 }
@@ -2321,8 +2323,7 @@ push_sdl_hover :: proc(window: ^sdl.Window, x, y: f32) -> bool {
 	motion: sdl.Event
 	motion.type = .MOUSE_MOTION
 	motion.motion.windowID = win_id
-	motion.motion.x = x
-	motion.motion.y = y
+	motion.motion.x, motion.motion.y = window_point_from_logical(window, x, y)
 	return sdl.PushEvent(&motion)
 }
 
@@ -2978,7 +2979,7 @@ poll_control_stdin_lines :: proc(
 		} else if strings.has_prefix(line, "resize ") {
 			w, ht, ok_size := parse_size_arg(line[len("resize "):])
 			if ok_size {
-				sdl.SetWindowSize(h.window, w, ht)
+				set_window_logical_size(h.window, w, ht)
 				_ = sdl.SyncWindow(h.window)
 				if !host_rebuild_frame(h) {
 					fmt.println("CONTROL_ERR resize rebuild failed")
@@ -3056,8 +3057,7 @@ poll_control_stdin_lines :: proc(
 				ev.wheel.windowID = sdl.GetWindowID(h.window)
 				ev.wheel.x = dx
 				ev.wheel.y = dy
-				ev.wheel.mouse_x = px
-				ev.wheel.mouse_y = py
+				ev.wheel.mouse_x, ev.wheel.mouse_y = window_point_from_logical(h.window, px, py)
 				ev.wheel.direction = .NORMAL
 				_ = sdl.PushEvent(&ev)
 				fmt.printf("CONTROL_OK wheel %.2f\n", dy)
@@ -3134,6 +3134,29 @@ poll_control_stdin_lines :: proc(
 				fmt.println("CONTROL_ERR ime-area failed")
 			}
 			_ = os.flush(os.stdout)
+		} else if line == "title-bar-color" {
+			// What App.palette's title bar colours ask for, and what the
+			// window has now (read live, #449): "-" not asked, "x" refused,
+			// "?" accepted but not readable.
+			r := title_bar_color_platform_report(h)
+			want := h.title_bar_color.last
+			hex :: proc(ok: bool, c: dagda.Color) -> string {
+				return ok ? fmt.tprintf("%02X%02X%02X", c.r, c.g, c.b) : "-"
+			}
+			fmt.printf(
+				"CONTROL_OK title-bar-color want=%s want_text=%s want_border=%s want_dark=%d platform=%s applied=%d caption=%s text=%s border=%s dark=%s\n",
+				hex(want.has_caption, want.caption),
+				hex(want.has_text, want.text),
+				hex(want.has_border, want.border),
+				want.dark ? 1 : 0,
+				r.platform,
+				h.title_bar_color.ever_set ? 1 : 0,
+				title_bar_readback_string(r.caption),
+				title_bar_readback_string(r.text),
+				title_bar_readback_string(r.border),
+				title_bar_dark_string(r.dark, r.dark_on),
+			)
+			_ = os.flush(os.stdout)
 		} else if line == "window-info" {
 			drv := sdl.GetCurrentVideoDriver()
 			drv_str := drv != nil ? string(drv) : "unknown"
@@ -3153,9 +3176,15 @@ poll_control_stdin_lines :: proc(
 				focused := (.INPUT_FOCUS in flags) ? 1 : 0
 				fullscreen := (.FULLSCREEN in flags) ? 1 : 0
 				shape := h.hover.shape == .Auto ? Pointer_Shape.Default : h.hover.shape
+				// The display's usable area and the frame, to check a new
+				// window fits (#446). Zero when SDL cannot tell.
+				usable: sdl.Rect
+				_ = sdl.GetDisplayUsableBounds(sdl.GetDisplayForWindow(h.window), &usable)
+				b_top, b_left, b_bottom, b_right: c.int
+				_ = sdl.GetWindowBordersSize(h.window, &b_top, &b_left, &b_bottom, &b_right)
 				if pos_ok {
 					fmt.printf(
-						"CONTROL_OK window-info driver=%s pos=%d,%d win=%dx%d output=%dx%d density=%.4f display_scale=%.4f focused=%d fullscreen=%d cursor=%v\n",
+						"CONTROL_OK window-info driver=%s pos=%d,%d win=%dx%d output=%dx%d density=%.4f display_scale=%.4f focused=%d fullscreen=%d cursor=%v content_scale=%.4f usable=%d,%d,%dx%d borders=%d,%d,%d,%d\n",
 						drv_str,
 						pos_x,
 						pos_y,
@@ -3168,10 +3197,13 @@ poll_control_stdin_lines :: proc(
 						focused,
 						fullscreen,
 						shape,
+						window_content_scale(h.window),
+						usable.x, usable.y, usable.w, usable.h,
+						b_top, b_left, b_bottom, b_right,
 					)
 				} else {
 					fmt.printf(
-						"CONTROL_OK window-info driver=%s pos=unavailable win=%dx%d output=%dx%d density=%.4f display_scale=%.4f focused=%d fullscreen=%d cursor=%v\n",
+						"CONTROL_OK window-info driver=%s pos=unavailable win=%dx%d output=%dx%d density=%.4f display_scale=%.4f focused=%d fullscreen=%d cursor=%v content_scale=%.4f usable=%d,%d,%dx%d borders=%d,%d,%d,%d\n",
 						drv_str,
 						win_w,
 						win_h,
@@ -3182,6 +3214,9 @@ poll_control_stdin_lines :: proc(
 						focused,
 						fullscreen,
 						shape,
+						window_content_scale(h.window),
+						usable.x, usable.y, usable.w, usable.h,
+						b_top, b_left, b_bottom, b_right,
 					)
 				}
 				_ = os.flush(os.stdout)
@@ -4033,7 +4068,7 @@ host_dispatch_mouse_event :: proc(h: ^Host, ev: ^sdl.Event) -> bool {
 	#partial switch ev.type {
 	case .WINDOW_MOUSE_ENTER:
 		if h.window != nil && sdl.GetMouseFocus() == h.window {
-			_ = sdl.GetMouseState(&h.hover.point.x, &h.hover.point.y)
+			mouse_state_logical(h.window, &h.hover.point.x, &h.hover.point.y)
 			h.hover.has_point, h.hover.outside = true, false
 			h.hover.refresh_cursor = true
 			h.hover.target.dirty = true
@@ -4377,11 +4412,11 @@ host_window_size_changed :: proc(h: ^Host) -> bool {
 	if h.window == nil {
 		return false
 	}
-	w, height: c.int
-	if !sdl.GetWindowSize(h.window, &w, &height) {
+	w, height, ok := window_logical_size(h.window)
+	if !ok {
 		return false
 	}
-	return f32(w) != h.viewport.width || f32(height) != h.viewport.height
+	return w != h.viewport.width || height != h.viewport.height
 }
 
 // host_sync_fullscreen_state updates h.fullscreen when the window's observed
@@ -4613,6 +4648,8 @@ host_init_window_resources :: proc(h: ^Host, control_stdin: bool, reduced_motion
 	h.tooltip = tooltip_init()
 	native_menu_init(h, video_driver)
 	damage_init(&h.damage, h.app.disable_dirty_regions)
+	// The title bar colours are first applied by appearance_init, once the
+	// system scheme is known (#449).
 }
 
 // host_destroy_window_resources releases all per-window host resources in
@@ -4623,6 +4660,7 @@ host_init_window_resources :: proc(h: ^Host, control_stdin: bool, reduced_motion
 host_destroy_window_resources :: proc(h: ^Host) {
 	host_tasks_destroy(h)
 	native_menu_destroy(h)
+	title_bar_color_platform_destroy(h)
 	host_report_composition(h, {})
 	host_destroy_notifications(h)
 	secure_input_release(&h.secure_input)
@@ -4710,10 +4748,39 @@ host_destroy_window_resources :: proc(h: ^Host) {
 	memory_clipboard_destroy(&h.mem_clipboard)
 }
 
-// host_coalesce_queued_wheel_event merges consecutive queued MOUSE_WHEEL events
-// targeting the same window, source device, and scroll direction into ev so
-// high-rate trackpads and mice trigger a single rebuild and repaint per batch
-// (#455). If a non-matching event terminates the run, it is returned in next_ev.
+// host_enable_vsync paces an interactive window to the display refresh (#455),
+// so a high-rate scroll or motion stream presents once per refresh instead of
+// drawing frames nobody sees. Scripted and --control-stdin runs stay unpaced.
+@(private = "package")
+host_enable_vsync :: proc(h: ^Host, control_stdin, scripted: bool) {
+	if h.renderer == nil || control_stdin || scripted {
+		return
+	}
+	driver := sdl.GetCurrentVideoDriver()
+	if driver == nil || string(driver) == "dummy" {
+		return
+	}
+	_ = sdl.SetRenderVSync(h.renderer, 1)
+}
+
+// wheel_events_merge reports whether next continues the same scroll as ev:
+// same window, device and direction flag, finite deltas, and no axis that
+// reverses. A reversal must not merge, because an offset clamped at an edge
+// between the two events would end somewhere else.
+@(private = "file")
+wheel_events_merge :: proc(ev, next: sdl.MouseWheelEvent) -> bool {
+	finite :: proc(v: f32) -> bool { return !math.is_nan(v) && !math.is_inf(v) }
+	return next.windowID == ev.windowID &&
+	       next.which == ev.which &&
+	       next.direction == ev.direction &&
+	       finite(ev.x) && finite(ev.y) && finite(next.x) && finite(next.y) &&
+	       ev.x * next.x >= 0 && ev.y * next.y >= 0
+}
+
+// host_coalesce_queued_wheel_event adds the queued MOUSE_WHEEL events that
+// continue ev's scroll (wheel_events_merge) into ev, so high-rate trackpads
+// and mice trigger a single rebuild and repaint per batch (#455). The event
+// that ends the run, if any, is returned in next_ev.
 @(private = "package")
 host_coalesce_queued_wheel_event :: proc(ev: ^sdl.Event, next_ev: ^sdl.Event) -> (has_next: bool) {
 	if ev == nil || ev.type != .MOUSE_WHEEL || next_ev == nil {
@@ -4721,21 +4788,14 @@ host_coalesce_queued_wheel_event :: proc(ev: ^sdl.Event, next_ev: ^sdl.Event) ->
 	}
 	peek: sdl.Event
 	for sdl.PollEvent(&peek) {
-		if peek.type == .MOUSE_WHEEL &&
-		   peek.wheel.windowID == ev.wheel.windowID &&
-		   peek.wheel.which == ev.wheel.which &&
-		   peek.wheel.direction == ev.wheel.direction {
-			if !math.is_nan(peek.wheel.x) && !math.is_inf(peek.wheel.x) &&
-			   !math.is_nan(peek.wheel.y) && !math.is_inf(peek.wheel.y) {
-				ev.wheel.x += peek.wheel.x
-				ev.wheel.y += peek.wheel.y
-				ev.wheel.mouse_x = peek.wheel.mouse_x
-				ev.wheel.mouse_y = peek.wheel.mouse_y
-			}
-			continue
+		if peek.type != .MOUSE_WHEEL || !wheel_events_merge(ev.wheel, peek.wheel) {
+			next_ev^ = peek
+			return true
 		}
-		next_ev^ = peek
-		return true
+		ev.wheel.x += peek.wheel.x
+		ev.wheel.y += peek.wheel.y
+		ev.wheel.mouse_x = peek.wheel.mouse_x
+		ev.wheel.mouse_y = peek.wheel.mouse_y
 	}
 	return false
 }
@@ -4949,7 +5009,7 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 	// last window. The caller's own value is put back on every exit path,
 	// including a failed startup.
 	quit_hint: Quit_Hint_Override
-	if app.on_close_request != nil || tray_close_to_tray(app.tray) {
+	if app.on_close_request != nil || tray_close_to_tray(app.tray) || tray_start_hidden(app.tray) {
 		ok: bool
 		quit_hint, ok = quit_hint_override()
 		if !ok {
@@ -5003,6 +5063,12 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 	window_flags: sdl.WindowFlags
 	if !app.fixed_size { window_flags += {.RESIZABLE} }
 	if host_high_density(headless, opts.density) { window_flags += {.HIGH_PIXEL_DENSITY} }
+	created_hidden := tray_start_hidden(app.tray) && !headless
+	if created_hidden { window_flags += {.HIDDEN} }
+	// With title bar colours, show the window only after they are on it,
+	// so it never shows the system colour first (#449).
+	colour_hidden := !created_hidden && title_bar_color_wants_hidden_start(app.palette, headless)
+	if colour_hidden { window_flags += {.HIDDEN} }
 	h.display_sim = &h.own_display_sim
 	if !host_create_window_and_renderer(title_cstr, w, ht, window_flags, app.display, h.display_sim, &h.window, &h.renderer, &h.observed_display) {
 		fmt.eprintf("SDL_CreateWindowAndRenderer failed: %s\n", sdl.GetError())
@@ -5040,7 +5106,18 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 	startup_timing_phase(&startup_timing, &startup_timing.dev_restore_ms)
 
 	appearance_init(&h, deterministic)
+	if colour_hidden && h.window != nil {
+		_ = sdl.ShowWindow(h.window)
+	}
 	host_tray_init(&h, string(sdl.GetCurrentVideoDriver()), headless)
+	if tray_should_start_hidden(h.app.tray, &h.tray, headless) {
+		h.tray.window_hidden = true
+	} else if created_hidden && h.window != nil {
+		// Tray could not be created on a desktop video driver (e.g. GNOME
+		// without a tray extension): show the window anyway so the app is
+		// never unreachable. tray_native_active() remains false.
+		_ = sdl.ShowWindow(h.window)
+	}
 	startup_timing_phase(&startup_timing, &startup_timing.appearance_ms)
 	if !host_rebuild_frame(&h) {
 		return 1
@@ -5138,22 +5215,29 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 	host_updates_attach(&h)
 	defer host_updates_detach(&h)
 	startup_timing_phase(&startup_timing, &startup_timing.services_ms)
-	if !headless {
-		// Pace interactive GPU windows to the compositor refresh (#455) so
-		// high-rate scroll/motion streams coalesce into 1 commit per refresh
-		// instead of burning CPU on redundant intermediate frames.
-		if !control_stdin_on && len(opts.script_path) == 0 {
-			drv_c := sdl.GetCurrentVideoDriver()
-			if drv_c != nil && string(drv_c) != "dummy" {
-				_ = sdl.SetRenderVSync(h.renderer, 1)
-			}
-		}
+	if !headless { host_enable_vsync(&h, control_stdin_on, len(opts.script_path) > 0) }
+	if !headless && !h.tray.window_hidden {
 		_ = host_present(&h)
 		startup_timing_phase(&startup_timing, &startup_timing.first_present_ms)
 		startup_timing_emit(&startup_timing, &h, false)
 	}
 	if app.on_ready != nil {
+		h.tray.visibility_changed = false
 		app.on_ready(app.user_data, h.rebuild)
+		if h.tray.visibility_changed {
+			h.tray.visibility_changed = false
+			if h.tray.window_hidden {
+				host_sync_driver_frame(&h)
+				host_tray_sync(&h)
+			} else if !headless {
+				if !host_rebuild_frame(&h) {
+					rebuild_mark_closing(h.rebuild)
+					rebuild_unregister(h.rebuild)
+					return 1
+				}
+				_ = host_present(&h)
+			}
+		}
 	}
 	if headless {
 		code := host_headless(&h, opts)
@@ -5193,6 +5277,7 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 		poll_wait_ms := h.clock.driven ? eff_wait_ms : image_anim_wait_ms(&h, now, host_clock_wait_ms(&h, now, keymap_wait_ms(&h, now, tooltip_wait_ms(&h.tooltip, now, caret_wait_ms(&h.caret_blink, now, eff_wait_ms, h.text_edit.focused)))))
 		if sdl.WaitEventTimeout(&ev, poll_wait_ms) {
 			for {
+				event_to_logical(&ev)
 				when FRAME_PROBE { probe_input(&ev) }
 				if host_consume_input_marker(&h, &ev) {
 					if !running || !sdl.PollEvent(&ev) {
@@ -5301,7 +5386,10 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 			}
 		}
 		if running && host_poll_url_and_instance(&h) {
-			if !host_rebuild_frame(&h) {
+			if h.tray.window_hidden {
+				host_sync_driver_frame(&h)
+				host_tray_sync(&h)
+			} else if !host_rebuild_frame(&h) {
 				exit_code = 1
 				running = false
 			} else {

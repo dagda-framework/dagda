@@ -852,7 +852,7 @@ host_layout_inline_text_bounds :: proc(h: ^Host) {
 		}
 		label_style: dagda.Label_Style
 		if !is_editable {
-			label_style = dagda.label_style_of(h.frame, id)
+			label_style = host_label_style_of(h, id)
 		}
 		raw_sx := is_editable ? text_edit_scroll_x(&h.text_edit, id) : 0
 		raw_sy := is_editable ? text_edit_scroll_y(&h.text_edit, id) : 0
@@ -1392,7 +1392,7 @@ inline_link_hit_test :: proc(h: ^Host, p: dagda.Point) -> (link_index: int, ok: 
 		)
 		sx, sy = styled_layout_clamped_scroll(&layout, &h.text_edit, hit_id)
 	} else {
-		style := dagda.label_style_of(h.frame, hit_id)
+		style := host_label_style_of(h, hit_id)
 		pre_rich: Maybe(dagda.Styled_Text_Entry) = has_rich ? rich : nil
 		layout = label_build_styled_layout(
 			&h.font, h.frame, el, style, LABEL_TEXT_COLOR,

@@ -88,6 +88,10 @@ echo "== bundle metadata"
 plutil -extract CFBundleIdentifier raw "$dest/Contents/Info.plist"
 plutil -extract CFBundleShortVersionString raw "$dest/Contents/Info.plist"
 plutil -extract UTExportedTypeDeclarations.0.UTTypeIdentifier raw "$dest/Contents/Info.plist"
+# The open_with_only type: imported, ranked Alternate, so this app is never its default.
+[ "$(plutil -extract UTImportedTypeDeclarations.0.UTTypeIdentifier raw "$dest/Contents/Info.plist")" = dev.dagda.shared-document ]
+[ "$(plutil -extract CFBundleDocumentTypes.1.LSHandlerRank raw "$dest/Contents/Info.plist")" = Alternate ]
+[ "$(plutil -extract CFBundleDocumentTypes.0.LSHandlerRank raw "$dest/Contents/Info.plist")" = Owner ]
 if [ -n "$hosted_ci" ]; then
   "$lsregister" -f "$dest"
   registered=1

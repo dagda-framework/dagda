@@ -19,6 +19,13 @@
       "mime": "application/x-dagda-counter",
       "extensions": ["dcounter"],
       "uti": "dev.dagda.counter-document"
+    },
+    {
+      "name": "Dagda shared document",
+      "mime": "application/x-dagda-shared",
+      "extensions": ["dshared"],
+      "uti": "dev.dagda.shared-document",
+      "open_with_only": true
     }
   ],
   "opens_files": false,

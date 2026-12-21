@@ -414,6 +414,11 @@ open_window :: proc(session: ^Window_Session, app: App) -> (id: Window_Id, handl
 	if session.high_dpi {
 		window_flags += {.HIGH_PIXEL_DENSITY}
 	}
+	// As run: with title bar colours, show the window once they are on it (#449).
+	colour_hidden := title_bar_color_wants_hidden_start(h.app.palette, deterministic)
+	if colour_hidden {
+		window_flags += {.HIDDEN}
+	}
 	h.display_sim = &session.display_sim
 	if !host_create_window_and_renderer(title_cstr, w, ht, window_flags, h.app.display, h.display_sim, &h.window, &h.renderer, &h.observed_display) {
 		fmt.eprintf("SDL_CreateWindowAndRenderer failed: %s\n", sdl.GetError())
@@ -430,6 +435,9 @@ open_window :: proc(session: ^Window_Session, app: App) -> (id: Window_Id, handl
 	h.logs = &session.logs
 	h.perf.enabled = session.logs.enabled
 	appearance_init(h, deterministic)
+	if colour_hidden && h.window != nil {
+		_ = sdl.ShowWindow(h.window)
+	}
 
 	if !host_rebuild_frame(h) {
 		multi_window_destroy(slot)
@@ -461,6 +469,7 @@ open_window :: proc(session: ^Window_Session, app: App) -> (id: Window_Id, handl
 	out_handle := h.rebuild
 	rebuild_handle_out := h.app.rebuild_handle
 
+	if !deterministic { host_enable_vsync(h, control_stdin_on, len(session.opts.script_path) > 0) }
 	_ = host_present(h)
 	host_updates_attach(h)
 	closed_in_ready := false
@@ -1556,6 +1565,7 @@ run_multi :: proc(app: Multi_App, opts: Run_Options = {}) -> int {
 		ev: sdl.Event
 		if sdl.WaitEventTimeout(&ev, wait_ms) {
 			for {
+				event_to_logical(&ev)
 				multi_dispatch_sdl_event(&session, &ev)
 				if !session.running || !sdl.PollEvent(&ev) {
 					break

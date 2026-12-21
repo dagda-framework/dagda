@@ -130,7 +130,7 @@ button_shadow_batch_scan :: proc(h: ^Host, el: dagda.Resolved_Element, sx, sy: f
 	   dagda.rotation_of(h.frame, el.info.id) != 0 {
 		return 1
 	}
-	style0, _ := dagda.button_style_of(h.frame, el.info.id)
+	style0, _ := host_button_style_of(h, el.info.id)
 	inter0 := button_interaction(h, el)
 	if off, has := dagda.button_pressed_offset(style0, inter0.pressed); has && (off.x != 0 || off.y != 0) {
 		return 1
@@ -158,7 +158,7 @@ button_shadow_batch_scan :: proc(h: ^Host, el: dagda.Resolved_Element, sx, sy: f
 		if e.kind != .Button || e.has_clip || e.zoomed || e.window_overlay || dagda.rotation_of(h.frame, e.info.id) != 0 {
 			break scan
 		}
-		style, has := dagda.button_style_of(h.frame, e.info.id)
+		style, has := host_button_style_of(h, e.info.id)
 		inter := button_interaction(h, e)
 		if off, ok := dagda.button_pressed_offset(style, inter.pressed); ok && (off.x != 0 || off.y != 0) {
 			break scan
@@ -227,7 +227,7 @@ host_refresh_button_shadows :: proc(h: ^Host) {
 		if el.kind != .Button || el.window_overlay {
 			continue
 		}
-		style, has := dagda.button_style_of(h.frame, el.info.id)
+		style, has := host_button_style_of(h, el.info.id)
 		if !has {
 			continue
 		}

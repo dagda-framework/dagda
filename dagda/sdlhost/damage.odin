@@ -715,6 +715,8 @@ dh_palette :: proc(h: ^Host, hv: ^u64, p: dagda.Palette) {
 	dh_maybe_color(hv, p.scrollbar_track)
 	dh_maybe_color(hv, p.scrollbar_thumb)
 	dh_maybe_color(hv, p.scrollbar_thumb_active)
+	// title_bar, title_bar_text and title_bar_border (#449) colour the OS
+	// title bar, not window pixels: deliberately not hashed.
 }
 
 @(private = "file")
@@ -991,7 +993,7 @@ damage_element_bounds_px :: proc(
 	case .Handle, .Custom:
 	case .Button:
 		face := b
-		style, _ := dagda.button_style_of(h.frame, el.info.id)
+		style, _ := host_button_style_of(h, el.info.id)
 		if off, ok := dagda.button_pressed_offset(style, button_interaction(h, el).pressed); ok {
 			face.x += off.x * scale
 			face.y += off.y * scale
@@ -1403,7 +1405,7 @@ damage_hash_element :: proc(
 		dh_bool(&hv, inter.hovered)
 		dh_bool(&hv, inter.pressed)
 		dh_bool(&hv, inter.toggled)
-		if st, has_st := dagda.button_style_of(h.frame, el.info.id); has_st {
+		if st, has_st := host_button_style_of(h, el.info.id); has_st {
 			dh_bool(&hv, true)
 			dh_button_style(h, &hv, st)
 		} else {

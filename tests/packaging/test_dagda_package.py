@@ -11,9 +11,10 @@ import json
 import os
 import plistlib
 import sys
+import shutil
 import tempfile
 import unittest
-from contextlib import redirect_stdout
+from contextlib import contextmanager, redirect_stdout
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -23,6 +24,20 @@ from dagda_package import icons, linux, macos, manifest, notices, pe, windows  #
 from dagda_package.util import OUT_MARKER, PackagingError, fresh_dir, prepare_out, remove_output, run  # noqa: E402
 
 COUNTER = ROOT / "examples" / "counter" / "package.json"
+
+
+@contextmanager
+def scratch_dir(prefix=None):
+    """A temporary directory whose removal never fails the test.
+
+    TemporaryDirectory(ignore_cleanup_errors=True) needs Python 3.10, and
+    macOS ships 3.9 as /usr/bin/python3. Windows may still lock a fresh exe.
+    """
+    d = tempfile.mkdtemp(prefix=prefix)
+    try:
+        yield d
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
 
 
 def write_manifest(tmp: Path, **changes) -> Path:
@@ -63,6 +78,25 @@ class ManifestTests(unittest.TestCase):
             with self.subTest(key=key), tempfile.TemporaryDirectory() as t:
                 with self.assertRaises(PackagingError) as cm:
                     manifest.load(write_manifest(Path(t), **{key: value}))
+                self.assertIn(message, str(cm.exception))
+
+    def test_open_with_only(self):
+        m = manifest.load(COUNTER)
+        self.assertEqual([(d.extensions, d.open_with_only) for d in m.document_types],
+                         [(["dcounter"], False), (["dshared"], True)])
+        doc = {"name": "Doc", "mime": "application/x-doc", "extensions": ["doc1"], "uti": "dev.example.doc"}
+        with tempfile.TemporaryDirectory() as t:
+            # Absent means false: every existing manifest keeps its defaults.
+            m = manifest.load(write_manifest(Path(t), document_types=[doc]))
+            self.assertFalse(m.document_types[0].open_with_only)
+            m = manifest.load(write_manifest(Path(t), document_types=[dict(doc, open_with_only=True)]))
+            self.assertTrue(m.document_types[0].open_with_only)
+            for bad, message in [(dict(doc, open_with_only="yes"), "must be true or false"),
+                                 (dict(doc, open_with_only=1), "must be true or false"),
+                                 (dict(doc, default=False), "unknown field(s): default"),
+                                 ("doc", "must be an object")]:
+                with self.subTest(bad=bad), self.assertRaises(PackagingError) as cm:
+                    manifest.load(write_manifest(Path(t), document_types=[bad]))
                 self.assertIn(message, str(cm.exception))
 
     def test_icons_must_include_256(self):
@@ -128,7 +162,9 @@ class LinuxTests(unittest.TestCase):
         d = linux.desktop_entry(m)
         self.assertIn("Exec=@PREFIX@/bin/counter\n", d)
         self.assertIn("Icon=dev.dagda.Counter\n", d)
-        self.assertIn("MimeType=application/x-dagda-counter;\n", d)
+        # Linux leaves the default to the user (mimeapps.list): open_with_only
+        # types are listed like any other.
+        self.assertIn("MimeType=application/x-dagda-counter;application/x-dagda-shared;\n", d)
         m.opens_files = True
         self.assertIn("Exec=@PREFIX@/bin/counter %f\n", linux.desktop_entry(m))
         x = linux.mime_xml(m)
@@ -153,6 +189,19 @@ class MacTests(unittest.TestCase):
         self.assertEqual(p["CFBundleDocumentTypes"][0]["LSItemContentTypes"], ["dev.dagda.counter-document"])
         tags = p["UTExportedTypeDeclarations"][0]["UTTypeTagSpecification"]
         self.assertEqual(tags["public.filename-extension"], ["dcounter"])
+        # open_with_only: Alternate rank, and the UTI is imported, not exported.
+        self.assertEqual([(d["LSItemContentTypes"], d["LSHandlerRank"]) for d in p["CFBundleDocumentTypes"]],
+                         [(["dev.dagda.counter-document"], "Owner"), (["dev.dagda.shared-document"], "Alternate")])
+        self.assertEqual([u["UTTypeIdentifier"] for u in p["UTExportedTypeDeclarations"]], ["dev.dagda.counter-document"])
+        self.assertEqual([u["UTTypeIdentifier"] for u in p["UTImportedTypeDeclarations"]], ["dev.dagda.shared-document"])
+        self.assertEqual(p["UTImportedTypeDeclarations"][0]["UTTypeTagSpecification"]["public.filename-extension"],
+                         ["dshared"])
+        with tempfile.TemporaryDirectory() as t:
+            m = manifest.load(write_manifest(Path(t), document_types=[dict(
+                name="Doc", mime="application/x-doc", extensions=["doc1"], uti="dev.example.doc")]))
+            p = macos.info_plist(m)
+            self.assertEqual(p["CFBundleDocumentTypes"][0]["LSHandlerRank"], "Owner")
+            self.assertNotIn("UTImportedTypeDeclarations", p)
 
     def test_parse_otool(self):
         text = """/x/counter:
@@ -311,7 +360,7 @@ class WindowsTests(unittest.TestCase):
     def test_os_dlls(self):
         # mpr/msimg32: imported by Inno Setup's unins000.exe, which sits in the installed folder.
         for name in ["KERNEL32.dll", "api-ms-win-crt-runtime-l1-1-0.dll", "USER32.dll", "ucrtbase.dll",
-                     "mpr.dll", "MSIMG32.dll"]:
+                     "mpr.dll", "MSIMG32.dll", "icu.dll"]:
             self.assertTrue(windows.is_os_dll(name), name)
         for name in ["SDL3.dll", "freetype.dll", "VCRUNTIME140.dll", "MSVCP140.dll", "zlib1.dll"]:
             self.assertFalse(windows.is_os_dll(name), name)
@@ -325,6 +374,40 @@ class WindowsTests(unittest.TestCase):
         self.assertIn('Subkey: "Software\\Classes\\.dcounter\\OpenWithProgids"', s)
         self.assertIn('ValueData: """{app}\\counter.exe"""', s)
         self.assertNotIn("SignTool", s)
+        cls = "Software\\Classes"
+        reg = [line for line in s.splitlines() if line.startswith("Root: HKA;")]
+        # Default type: .ext default and Content Type are written, but with no
+        # uninsdeletevalue: [Code] removes them only while they still name this app.
+        self.assertIn(f'Root: HKA; Subkey: "{cls}\\.dcounter"; ValueType: string; ValueName: ""; '
+                      'ValueData: "dev.dagda.Counter.dcounter"', reg)
+        self.assertIn(f'Root: HKA; Subkey: "{cls}\\.dcounter"; ValueType: string; ValueName: "Content Type"; '
+                      'ValueData: "application/x-dagda-counter"', reg)
+        self.assertIn(f'Root: HKA; Subkey: "{cls}\\.dcounter\\OpenWithProgids"; ValueType: string; '
+                      'ValueName: "dev.dagda.Counter.dcounter"; ValueData: ""; Flags: uninsdeletevalue', reg)
+        # open_with_only type: ProgID and OpenWithProgids only, nothing on .dshared itself.
+        self.assertEqual([line for line in reg if f'Subkey: "{cls}\\.dshared"' in line], [])
+        self.assertIn(f'Root: HKA; Subkey: "{cls}\\.dshared\\OpenWithProgids"; ValueType: string; '
+                      'ValueName: "dev.dagda.Counter.dshared"; ValueData: ""; Flags: uninsdeletevalue', reg)
+        self.assertIn(f'Root: HKA; Subkey: "{cls}\\dev.dagda.Counter.dshared"; ValueType: string; ValueName: ""; '
+                      'ValueData: "Dagda shared document"; Flags: uninsdeletekey', reg)
+        self.assertIn(f'Root: HKA; Subkey: "{cls}\\dev.dagda.Counter.dshared\\shell\\open\\command"; '
+                      'ValueType: string; ValueName: ""; ValueData: """{app}\\counter.exe"""', reg)
+        # [Code]: after install, release a default an earlier version claimed for
+        # .dshared; at uninstall, release .dcounter's only while it is still ours.
+        code = s[s.index("[Code]"):]
+        post = code[code.index("procedure ReleaseOpenWithOnlyDefaults"):code.index("procedure ReleaseOwnedDefaults")]
+        unin = code[code.index("procedure ReleaseOwnedDefaults"):code.index("procedure CurUninstallStepChanged")]
+        self.assertEqual(post.count("ReleaseIfOwned("), 1)
+        self.assertIn("ReleaseIfOwned('Software\\Classes\\.dshared', 'dev.dagda.Counter.dshared', "
+                      "'application/x-dagda-shared');", post)
+        self.assertEqual(unin.count("ReleaseIfOwned("), 1)
+        self.assertIn("ReleaseIfOwned('Software\\Classes\\.dcounter', 'dev.dagda.Counter.dcounter', "
+                      "'application/x-dagda-counter');", unin)
+        self.assertIn("if CurUninstallStep = usUninstall then ReleaseOwnedDefaults();", code)
+        self.assertIn("if CurStep = ssPostInstall then ReleaseOpenWithOnlyDefaults();", code)
+        self.assertIn("if CompareText(CurDefault, Owner) <> 0 then Exit;", code)
+        self.assertLess(code.index("DeleteValueIfOwned(Subkey, 'Content Type', Mime, ProgId);"),
+                        code.index("DeleteValueIfOwned(Subkey, '', ProgId, ProgId);"))
         self.assertIn("SignTool=dagda", windows.inno_script(m, Path("C:/s"), Path("C:/o"), "c.ico", sign=True))
 
     def test_sign_command_validation(self):
@@ -353,7 +436,7 @@ class WindowsTests(unittest.TestCase):
         exe = Path(os.environ["DAGDA_TEST_PE"]).resolve()
         dll_dir = Path(os.environ.get("DAGDA_TEST_DLL_DIR", r"C:\vcpkg\installed\x64-windows\bin"))
         m = manifest.load(COUNTER)
-        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td, redirect_stdout(io.StringIO()):
+        with scratch_dir() as td, redirect_stdout(io.StringIO()):
             out = prepare_out(Path(td) / "out")
             files = dict(windows.setup_ui_files(exe, [exe.parent, dll_dir, *windows.vc_redist_dirs()],
                                                 m.icons, out / "staging" / "setup-ui", out))
@@ -402,6 +485,8 @@ class WindowsTests(unittest.TestCase):
         ]
         total_bytes = sum(len(b) for _, b in app_files)
         mdict = windows.install_manifest_dict(m, "counter.ico", owned, total_bytes)
+        self.assertEqual([(d["extensions"], d["open_with_only"]) for d in mdict["document_types"]],
+                         [(["dcounter"], False), (["dshared"], True)])
         mbytes = (json.dumps(mdict, indent=2) + "\n").encode("utf-8")
         app_files.append((".dagda-install.json", mbytes))
 
@@ -440,7 +525,7 @@ class WindowsTests(unittest.TestCase):
         has_tools = (ROOT / ".tools").exists()
         if not has_tools:
             return
-        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:  # Windows may still lock the fresh exe
+        with scratch_dir() as td:  # Windows may still lock the fresh exe
             unsigned_p = Path(td) / "unsigned-setup.exe"
             signed_p = Path(td) / "signed-setup.exe"
             unsigned_p.write_bytes(setup_bytes)
@@ -453,6 +538,8 @@ class WindowsTests(unittest.TestCase):
                 self.assertIn(f"OK id=dev.dagda.Counter version=0.5.0 signed={expect_signed} entries={1 + len(app_files)}", out)
                 self.assertIn("ENTRY kind=0 path=install.json", out)
                 self.assertIn("ENTRY kind=2 path=counter.exe", out)
+                self.assertIn("DOC ext=dcounter mime=application/x-dagda-counter open_with_only=false", out)
+                self.assertIn("DOC ext=dshared mime=application/x-dagda-shared open_with_only=true", out)
 
 
 class StaticNoticeTests(unittest.TestCase):
@@ -714,11 +801,11 @@ class URLSchemePackagingTests(unittest.TestCase):
             ))
             d = linux.desktop_entry(m)
             self.assertIn("Exec=@PREFIX@/bin/counter %u\n", d)
-            self.assertIn("MimeType=application/x-dagda-counter;x-scheme-handler/dagda-demo;\n", d)
+            self.assertIn("MimeType=application/x-dagda-counter;application/x-dagda-shared;x-scheme-handler/dagda-demo;\n", d)
             # AppImage desktop entry uses bare executable with %u as well
             ai = linux.desktop_entry(m, exec_target=m.executable, extra=[f"X-AppImage-Version={m.version}"])
             self.assertIn("Exec=counter %u\n", ai)
-            self.assertIn("MimeType=application/x-dagda-counter;x-scheme-handler/dagda-demo;\n", ai)
+            self.assertIn("MimeType=application/x-dagda-counter;application/x-dagda-shared;x-scheme-handler/dagda-demo;\n", ai)
 
             # URL schemes only (no document_types)
             m2 = manifest.load(write_manifest(

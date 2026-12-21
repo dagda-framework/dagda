@@ -11,6 +11,8 @@ HOST_TABLE_LINEAR_THRESHOLD :: 32
 
 // host_find_element looks up an element by ID in h.frame, switching from a
 // linear scan to a lazily populated reusable hash map on large frames (> 32).
+// Code that replaces or reorders h.frame.elements after the first lookup must
+// clear h.frame_el_index_valid.
 @(private = "package")
 host_find_element :: proc(h: ^Host, id: dagda.Object_Id) -> (dagda.Resolved_Element, bool) {
 	if len(h.frame.elements) <= HOST_TABLE_LINEAR_THRESHOLD {
@@ -20,7 +22,9 @@ host_find_element :: proc(h: ^Host, id: dagda.Object_Id) -> (dagda.Resolved_Elem
 		clear(&h.frame_el_index)
 		reserve(&h.frame_el_index, len(h.frame.elements))
 		for el, idx in h.frame.elements {
-			h.frame_el_index[el.info.id] = idx
+			if el.info.id not_in h.frame_el_index {
+				h.frame_el_index[el.info.id] = idx
+			}
 		}
 		h.frame_el_index_valid = true
 	}
@@ -80,6 +84,18 @@ host_label_style_of :: proc(h: ^Host, id: dagda.Object_Id) -> dagda.Label_Style 
 		return {}
 	}
 	return dagda.label_style_of(h.frame, id)
+}
+
+// host_button_style_of is host_label_style_of for h.frame.button_styles.
+@(private = "package")
+host_button_style_of :: proc(h: ^Host, id: dagda.Object_Id) -> (dagda.Button_Style, bool) {
+	if len(h.button_style_index) > 0 {
+		if idx, ok := h.button_style_index[id]; ok && idx >= 0 && idx < len(h.frame.button_styles) {
+			return h.frame.button_styles[idx].style, true
+		}
+		return {}, false
+	}
+	return dagda.button_style_of(h.frame, id)
 }
 
 // host_resolve_label_styles rebuilds the frame's resolved label-style table

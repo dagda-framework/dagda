@@ -31,8 +31,10 @@ from .manifest import Manifest
 from .notices import add_static_notices
 from .util import PackagingError, copy_file, env_value, fresh_dir, log, remove_output, run, write_text
 
-# DLLs every supported Windows (10 1809+ / 11, x64) provides. They are
+# DLLs every supported Windows (10 1903+ / 11, x64) provides. They are
 # never bundled. Anything else an app imports must be in the bundle.
+# icu: Windows' own ICU (10 1903+). Odin's core:time/timezone uses it on
+# Windows, so any app reading or writing zip files imports it.
 OS_DLLS = {n.lower() for n in """
 advapi32 avrt bcrypt cfgmgr32 combase comctl32 comdlg32 crypt32 d2d1 d3d11 d3d12
 d3d9 d3dcompiler_47 dbghelp dcomp dinput8 dwmapi dwrite dxgi gdi32 gdiplus hid imm32
@@ -40,7 +42,7 @@ iphlpapi kernel32 kernelbase mf mfplat mfreadwrite mmdevapi msvcrt ncrypt netapi
 normaliz ntdll ole32 oleaut32 opengl32 powrprof propsys psapi rpcrt4 sechost secur32
 setupapi shcore shell32 shlwapi sspicli ucrtbase user32 userenv uxtheme version
 windowscodecs winhttp wininet winmm winspool.drv ws2_32 wtsapi32 xinput1_4
-credui dnsapi imagehlp mpr msimg32 oleacc shfolder usp10 wintrust
+credui dnsapi icu imagehlp mpr msimg32 oleacc shfolder usp10 wintrust
 """.split()}
 
 # The Visual C++ runtime is not part of Windows; ship it app-locally
@@ -208,10 +210,16 @@ def inno_script(m: Manifest, stage: Path, out: Path, icon: str, sign: bool,
             for d in m.document_types:
                 for ext in d.extensions:
                     progid = f"{m.id}.{ext}"
+                    lines.append(
+                        f'Root: HKA; Subkey: "{cls}\\.{ext}\\OpenWithProgids"; ValueType: string; ValueName: "{progid}"; ValueData: ""; Flags: uninsdeletevalue')
+                    if not d.open_with_only:
+                        # No uninsdeletevalue: [Code] removes these at uninstall
+                        # only while they still point at this app.
+                        lines += [
+                            f'Root: HKA; Subkey: "{cls}\\.{ext}"; ValueType: string; ValueName: ""; ValueData: "{progid}"',
+                            f'Root: HKA; Subkey: "{cls}\\.{ext}"; ValueType: string; ValueName: "Content Type"; ValueData: "{d.mime}"',
+                        ]
                     lines += [
-                        f'Root: HKA; Subkey: "{cls}\\.{ext}\\OpenWithProgids"; ValueType: string; ValueName: "{progid}"; ValueData: ""; Flags: uninsdeletevalue',
-                        f'Root: HKA; Subkey: "{cls}\\.{ext}"; ValueType: string; ValueName: ""; ValueData: "{progid}"; Flags: uninsdeletevalue',
-                        f'Root: HKA; Subkey: "{cls}\\.{ext}"; ValueType: string; ValueName: "Content Type"; ValueData: "{d.mime}"; Flags: uninsdeletevalue',
                         f'Root: HKA; Subkey: "{cls}\\{progid}"; ValueType: string; ValueName: ""; ValueData: "{_iss_str(d.name)}"; Flags: uninsdeletekey',
                         f'Root: HKA; Subkey: "{cls}\\{progid}\\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{{app}}\\{icon},0"',
                         f'Root: HKA; Subkey: "{cls}\\{progid}\\shell\\open\\command"; ValueType: string; ValueName: ""; ValueData: "{open_cmd}"',
@@ -225,7 +233,7 @@ def inno_script(m: Manifest, stage: Path, out: Path, icon: str, sign: bool,
                     f'Root: HKA; Subkey: "{cls}\\{u.scheme}\\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{{app}}\\{icon},0"',
                     f'Root: HKA; Subkey: "{cls}\\{u.scheme}\\shell\\open\\command"; ValueType: string; ValueName: ""; ValueData: "{url_cmd}"',
                 ]
-    lines += ["", upgrade_cleanup_code(owned_files)]
+    lines += ["", upgrade_cleanup_code(owned_files, association_claims(m))]
     return "\n".join(lines) + "\n"
 
 
@@ -252,7 +260,8 @@ def install_manifest_dict(m: Manifest, icon: str, owned_files: list[str], total_
         "opens_files": m.opens_files,
         "estimated_size_kb": max(1, (total_bytes + 1023) // 1024),
         "document_types": [
-            {"name": d.name, "mime": d.mime, "extensions": list(d.extensions)}
+            {"name": d.name, "mime": d.mime, "extensions": list(d.extensions),
+             "open_with_only": d.open_with_only}
             for d in m.document_types
         ],
         "url_schemes": [
@@ -387,11 +396,67 @@ def _pascal_str(s: str) -> str:
     return "'" + s.replace("'", "''") + "'"
 
 
-def upgrade_cleanup_code(owned_files: list[str]) -> str:
+def association_claims(m: Manifest) -> list[tuple[str, str, str, bool]]:
+    """(extension key, ProgID, MIME type, open_with_only) for every document extension."""
+    return [(f"Software\\Classes\\.{ext}", f"{m.id}.{ext}", d.mime, d.open_with_only)
+            for d in m.document_types for ext in d.extensions]
+
+
+def _release_if_owned_calls(claims: list[tuple[str, str, str, bool]]) -> str:
+    return "\n".join(f"  ReleaseIfOwned({_pascal_str(key)}, {_pascal_str(progid)}, {_pascal_str(mime)});"
+                     for key, progid, mime, _ in claims)
+
+
+def upgrade_cleanup_code(owned_files: list[str], claims: list[tuple[str, str, str, bool]] | None = None) -> str:
     """Inno [Code]: on upgrade, delete only files the previous version listed as its own
-    and this version no longer ships. Nothing else in {app} is ever deleted."""
+    and this version no longer ships. Nothing else in {app} is ever deleted.
+
+    It also does what dagda/installer/plan.odin's Delete_Value_If_Owned steps
+    do: after install, an "open_with_only" extension gives up a default an
+    earlier version claimed; at uninstall, a default extension's default and
+    Content Type are removed only while they still point at this app."""
+    claims = claims or []
     checks = "\n".join(f"  if CompareText(F, {_pascal_str(f)}) = 0 then Result := True;" for f in owned_files)
+    post_install = _release_if_owned_calls([c for c in claims if c[3]])
+    uninstall = _release_if_owned_calls([c for c in claims if not c[3]])
     return f"""[Code]
+procedure DeleteValueIfOwned(Subkey, Name, Expected, Owner: String);
+var
+  CurDefault, Current: String;
+begin
+  if not RegQueryStringValue(HKA, Subkey, '', CurDefault) then Exit;
+  if CompareText(CurDefault, Owner) <> 0 then Exit;
+  if Name = '' then
+    Current := CurDefault
+  else if not RegQueryStringValue(HKA, Subkey, Name, Current) then
+    Exit;
+  if CompareText(Current, Expected) <> 0 then Exit;
+  if RegDeleteValue(HKA, Subkey, Name) then
+    Log('Removed ' + Subkey + ' value "' + Name + '"');
+end;
+
+// Content Type first: its check reads the default.
+procedure ReleaseIfOwned(Subkey, ProgId, Mime: String);
+begin
+  DeleteValueIfOwned(Subkey, 'Content Type', Mime, ProgId);
+  DeleteValueIfOwned(Subkey, '', ProgId, ProgId);
+end;
+
+procedure ReleaseOpenWithOnlyDefaults();
+begin
+{post_install}
+end;
+
+procedure ReleaseOwnedDefaults();
+begin
+{uninstall}
+end;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+begin
+  if CurUninstallStep = usUninstall then ReleaseOwnedDefaults();
+end;
+
 function ShippedByThisVersion(F: String): Boolean;
 begin
   Result := False;
@@ -410,6 +475,7 @@ var
   I: Integer;
   F: String;
 begin
+  if CurStep = ssPostInstall then ReleaseOpenWithOnlyDefaults();
   if CurStep <> ssInstall then Exit;
   if not LoadStringsFromFile(ExpandConstant('{{app}}\\{OWNED_LIST}'), Lines) then Exit;
   for I := 0 to GetArrayLength(Lines) - 1 do

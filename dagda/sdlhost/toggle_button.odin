@@ -114,7 +114,7 @@ button_draw :: proc(
 	// disabled_* colours (#243; see dagda.Button_Style for the order).
 	// styled: the style shapes the face (fill, radius, font, alignment); a
 	// style with only disabled_* colours leaves the face unstyled.
-	style, has_style := dagda.button_style_of(h.frame, el.info.id)
+	style, has_style := host_button_style_of(h, el.info.id)
 	styled := has_style && dagda.button_style_face_is_set(style)
 	inert := disabled || (is_dropdown && dropdown.disabled)
 	if has_style && inert {
@@ -342,7 +342,7 @@ Button_Text_Layout :: struct {
 // picker's value bar sits under its text, which moves up 3 points.
 @(private = "package")
 button_text_layout :: proc(h: ^Host, el: dagda.Resolved_Element, bounds: dagda.Rect, text_scale: f32, scale_y: f32 = 1) -> (out: Button_Text_Layout) {
-	style, styled := dagda.button_style_of(h.frame, el.info.id)
+	style, styled := host_button_style_of(h, el.info.id)
 	// Only face fields lay the text out; disabled_* colours do not (#243).
 	styled = styled && dagda.button_style_face_is_set(style)
 	_, is_dropdown := dagda.dropdown_of(h.frame, el.info.id)

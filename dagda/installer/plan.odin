@@ -26,6 +26,11 @@ Reg_Op_Kind :: enum {
 	Set_Dword,
 	Delete_Value,
 	Delete_Key_Tree,
+	// Delete value_name only while the key still belongs to this app: the
+	// key's (Default) value equals owner and value_name still holds
+	// str_value (both compared case-insensitively). Otherwise another app
+	// has taken the file type over since, and its entries are left alone.
+	Delete_Value_If_Owned,
 }
 
 // All registry operations target HKCU (per-user, no elevation).
@@ -33,8 +38,18 @@ Reg_Op :: struct {
 	kind:        Reg_Op_Kind,
 	subkey:      string, // relative to HKCU, e.g. "Software\\Classes\\.dcounter"
 	value_name:  string, // "" for (Default) value
-	str_value:   string, // used for Set_String
+	str_value:   string, // used for Set_String; the expected value for Delete_Value_If_Owned
 	dword_value: u32,    // used for Set_Dword
+	owner:       string, // used for Delete_Value_If_Owned: the (Default) value that marks the key as ours
+}
+
+// reg_delete_if_owned_applies decides a Delete_Value_If_Owned op from the
+// key's current (Default) value and the current value of op.value_name.
+reg_delete_if_owned_applies :: proc(op: Reg_Op, current_default: string, has_default: bool, current_value: string, has_value: bool) -> bool {
+	if !has_default || !strings.equal_fold(current_default, op.owner) {
+		return false
+	}
+	return has_value && strings.equal_fold(current_value, op.str_value)
 }
 
 Shortcut_Spec :: struct {
@@ -83,6 +98,7 @@ plan_destroy :: proc(p: ^Plan, allocator := context.allocator) {
 		delete(op.subkey, allocator)
 		delete(op.value_name, allocator)
 		delete(op.str_value, allocator)
+		delete(op.owner, allocator)
 	}
 	delete(p.reg_ops, allocator)
 	delete(p.shortcut.lnk_path, allocator)
@@ -157,6 +173,17 @@ default_install_dir :: proc(local_app_data, app_name: string, allocator := conte
 start_menu_lnk_path :: proc(roaming_app_data, app_name: string, allocator := context.allocator) -> string {
 	base := strings.trim_right(roaming_app_data, "\\/")
 	return fmt.aprintf("%s\\Microsoft\\Windows\\Start Menu\\Programs\\%s.lnk", base, app_name, allocator = allocator)
+}
+
+@(private)
+del_if_owned :: proc(reg: ^[dynamic]Reg_Op, subkey, name, expected, owner: string, allocator: runtime.Allocator) {
+	append(reg, Reg_Op{
+		kind       = .Delete_Value_If_Owned,
+		subkey     = strings.clone(subkey, allocator),
+		value_name = strings.clone(name, allocator),
+		str_value  = strings.clone(expected, allocator),
+		owner      = strings.clone(owner, allocator),
+	})
 }
 
 // plan_install computes the complete install or upgrade plan from the payload
@@ -247,7 +274,8 @@ plan_install :: proc(m: Install_Manifest, installed: Installed_State, env: Plan_
 	add_dword(&reg, uninst_key, "NoModify", 1, allocator)
 	add_dword(&reg, uninst_key, "NoRepair", 1, allocator)
 
-	// 2. Document types (exact match with scripts/dagda_package/windows.py inno_script).
+	// 2. Document types (exact match with scripts/dagda_package/windows.py inno_script;
+	//    its [Code] does the Delete_Value_If_Owned steps).
 	if len(m.document_types) > 0 {
 		p.notify_associations = true
 		open_cmd := m.opens_files \
@@ -273,8 +301,17 @@ plan_install :: proc(m: Install_Manifest, installed: Installed_State, env: Plan_
 				defer delete(prog_cmd, allocator)
 
 				add_str(&reg, owp_key, progid, "", allocator)
-				add_str(&reg, ext_key, "", progid, allocator)
-				add_str(&reg, ext_key, "Content Type", d.mime, allocator)
+				if d.open_with_only {
+					// Listed under "Open with" only: never claim .ext's default
+					// or Content Type. If an earlier version made this app the
+					// default and it still is, give that up (Content Type first:
+					// its check reads the default).
+					del_if_owned(&reg, ext_key, "Content Type", d.mime, progid, allocator)
+					del_if_owned(&reg, ext_key, "", progid, progid, allocator)
+				} else {
+					add_str(&reg, ext_key, "", progid, allocator)
+					add_str(&reg, ext_key, "Content Type", d.mime, allocator)
+				}
 				add_str(&reg, prog_key, "", d.name, allocator)
 				add_str(&reg, prog_icon, "", icon_idx, allocator)
 				add_str(&reg, prog_cmd, "", open_cmd, allocator)
@@ -392,8 +429,13 @@ plan_uninstall :: proc(m: Install_Manifest, install_dir: string, owned_lines: []
 				defer delete(prog_key, allocator)
 
 				del_val(&reg, owp_key, progid, allocator)
-				del_val(&reg, ext_key, "", allocator)
-				del_val(&reg, ext_key, "Content Type", allocator)
+				if !d.open_with_only {
+					// Only while .ext still points at this app: another app
+					// that took the type over since keeps its association.
+					// Content Type first, while the default still says ours.
+					del_if_owned(&reg, ext_key, "Content Type", d.mime, progid, allocator)
+					del_if_owned(&reg, ext_key, "", progid, progid, allocator)
+				}
 				del_tree(&reg, prog_key, allocator)
 			}
 		}
@@ -411,6 +453,10 @@ plan_uninstall :: proc(m: Install_Manifest, install_dir: string, owned_lines: []
 	aumid_key := fmt.aprintf("Software\\Classes\\AppUserModelId\\%s", m.id, allocator = allocator)
 	defer delete(aumid_key, allocator)
 	del_tree(&reg, aumid_key, allocator)
+
+	// Remove any per-user launch-at-login Run entry (#432).
+	del_val(&reg, "Software\\Microsoft\\Windows\\CurrentVersion\\Run", m.id, allocator)
+	del_val(&reg, "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run", m.id, allocator)
 
 	uninst_key := fmt.aprintf("Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\%s", m.app_id, allocator = allocator)
 	defer delete(uninst_key, allocator)
