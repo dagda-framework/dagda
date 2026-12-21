@@ -3143,9 +3143,15 @@ poll_control_stdin_lines :: proc(
 				focused := (.INPUT_FOCUS in flags) ? 1 : 0
 				fullscreen := (.FULLSCREEN in flags) ? 1 : 0
 				shape := h.hover.shape == .Auto ? Pointer_Shape.Default : h.hover.shape
+				// The display's usable area and the frame, to check a new
+				// window fits (#446). Zero when SDL cannot tell.
+				usable: sdl.Rect
+				_ = sdl.GetDisplayUsableBounds(sdl.GetDisplayForWindow(h.window), &usable)
+				b_top, b_left, b_bottom, b_right: c.int
+				_ = sdl.GetWindowBordersSize(h.window, &b_top, &b_left, &b_bottom, &b_right)
 				if pos_ok {
 					fmt.printf(
-						"CONTROL_OK window-info driver=%s pos=%d,%d win=%dx%d output=%dx%d density=%.4f display_scale=%.4f focused=%d fullscreen=%d cursor=%v content_scale=%.4f\n",
+						"CONTROL_OK window-info driver=%s pos=%d,%d win=%dx%d output=%dx%d density=%.4f display_scale=%.4f focused=%d fullscreen=%d cursor=%v content_scale=%.4f usable=%d,%d,%dx%d borders=%d,%d,%d,%d\n",
 						drv_str,
 						pos_x,
 						pos_y,
@@ -3159,10 +3165,12 @@ poll_control_stdin_lines :: proc(
 						fullscreen,
 						shape,
 						window_content_scale(h.window),
+						usable.x, usable.y, usable.w, usable.h,
+						b_top, b_left, b_bottom, b_right,
 					)
 				} else {
 					fmt.printf(
-						"CONTROL_OK window-info driver=%s pos=unavailable win=%dx%d output=%dx%d density=%.4f display_scale=%.4f focused=%d fullscreen=%d cursor=%v content_scale=%.4f\n",
+						"CONTROL_OK window-info driver=%s pos=unavailable win=%dx%d output=%dx%d density=%.4f display_scale=%.4f focused=%d fullscreen=%d cursor=%v content_scale=%.4f usable=%d,%d,%dx%d borders=%d,%d,%d,%d\n",
 						drv_str,
 						win_w,
 						win_h,
@@ -3174,6 +3182,8 @@ poll_control_stdin_lines :: proc(
 						fullscreen,
 						shape,
 						window_content_scale(h.window),
+						usable.x, usable.y, usable.w, usable.h,
+						b_top, b_left, b_bottom, b_right,
 					)
 				}
 				_ = os.flush(os.stdout)

@@ -19,7 +19,7 @@ code and how to check the fix.
   will be scaled twice. Code that used `bounds.width` on Windows as
   pixels should use `pixel_bounds`.
 - **Check:** at 150%, text in the app is the same size as in other apps on
-  that display, and `window-info` on `--control-stdin` ends with
+  that display, and `window-info` on `--control-stdin` includes
   `content_scale=1.5000`. To check on any machine, run with
   `DAGDA_CONTENT_SCALE=1.5`. See [displays.md](displays.md#display-scale).
 
