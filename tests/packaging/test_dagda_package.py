@@ -326,7 +326,7 @@ class WindowsTests(unittest.TestCase):
     def test_os_dlls(self):
         # mpr/msimg32: imported by Inno Setup's unins000.exe, which sits in the installed folder.
         for name in ["KERNEL32.dll", "api-ms-win-crt-runtime-l1-1-0.dll", "USER32.dll", "ucrtbase.dll",
-                     "mpr.dll", "MSIMG32.dll"]:
+                     "mpr.dll", "MSIMG32.dll", "icu.dll"]:
             self.assertTrue(windows.is_os_dll(name), name)
         for name in ["SDL3.dll", "freetype.dll", "VCRUNTIME140.dll", "MSVCP140.dll", "zlib1.dll"]:
             self.assertFalse(windows.is_os_dll(name), name)
