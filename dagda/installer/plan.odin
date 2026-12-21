@@ -412,6 +412,10 @@ plan_uninstall :: proc(m: Install_Manifest, install_dir: string, owned_lines: []
 	defer delete(aumid_key, allocator)
 	del_tree(&reg, aumid_key, allocator)
 
+	// Remove any per-user launch-at-login Run entry (#432).
+	del_val(&reg, "Software\\Microsoft\\Windows\\CurrentVersion\\Run", m.id, allocator)
+	del_val(&reg, "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run", m.id, allocator)
+
 	uninst_key := fmt.aprintf("Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\%s", m.app_id, allocator = allocator)
 	defer delete(uninst_key, allocator)
 	del_tree(&reg, uninst_key, allocator)

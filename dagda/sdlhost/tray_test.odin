@@ -741,3 +741,43 @@ test_tray_native_smoke_when_supported :: proc(t: ^testing.T) {
 		testing.expect(t, sdl.GetTrayEntryChecked(entry))
 	}
 }
+
+@(test)
+test_tray_start_hidden_fallback_policy :: proc(t: ^testing.T) {
+	cfg := Tray_Config{enabled = true, start_hidden = true}
+	fake_native := (^sdl.Tray)(rawptr(uintptr(0x1)))
+
+	// Disabled or start_hidden=false -> never starts hidden.
+	cfg_off := Tray_Config{enabled = true, start_hidden = false}
+	st_dummy := Tray_State{active = true, video_driver = "dummy"}
+	testing.expect(t, !tray_should_start_hidden(&cfg_off, &st_dummy, false))
+	testing.expect(t, !tray_should_start_hidden(nil, &st_dummy, false))
+
+	// --snap / --tree headless capture -> never hides the window frame.
+	testing.expect(t, !tray_should_start_hidden(&cfg, &st_dummy, true))
+
+	// Headless video drivers (dummy, offscreen) -> keep hidden so driver tests
+	// can exercise the start-hidden lifecycle without a real tray daemon.
+	testing.expect(t, tray_should_start_hidden(&cfg, &st_dummy, false))
+	st_offscreen := Tray_State{active = true, video_driver = "offscreen"}
+	testing.expect(t, tray_should_start_hidden(&cfg, &st_offscreen, false))
+
+	// Real desktop video drivers with a native tray -> start hidden.
+	st_wayland_ok := Tray_State{active = true, video_driver = "wayland", native = fake_native}
+	testing.expect(t, tray_should_start_hidden(&cfg, &st_wayland_ok, false))
+	st_win_ok := Tray_State{active = true, video_driver = "windows", native = fake_native}
+	testing.expect(t, tray_should_start_hidden(&cfg, &st_win_ok, false))
+
+	// Real desktop video driver where SDL_CreateTray failed (e.g. GNOME without
+	// an AppIndicator extension) -> fall back to showing the window.
+	st_wayland_no_tray := Tray_State{active = true, video_driver = "wayland", native = nil}
+	testing.expect(t, !tray_should_start_hidden(&cfg, &st_wayland_no_tray, false))
+	st_x11_no_tray := Tray_State{active = true, video_driver = "x11", native = nil}
+	testing.expect(t, !tray_should_start_hidden(&cfg, &st_x11_no_tray, false))
+
+	// format_tray_reply reports start_hidden accurately.
+	reply := format_tray_reply(&st_dummy, &cfg, nil, nil, false)
+	defer delete(reply)
+	testing.expect(t, strings.contains(reply, `"start_hidden":true`), reply)
+	testing.expect(t, strings.contains(reply, `"window_visible":false`), reply)
+}

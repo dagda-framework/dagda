@@ -197,6 +197,8 @@ test_plan_uninstall_only_removes_owned :: proc(t: ^testing.T) {
 	testing.expect(t, has_reg_op(p.reg_ops, .Delete_Key_Tree, `Software\Classes\dev.dagda.Counter.dcounter`, ""))
 	testing.expect(t, has_reg_op(p.reg_ops, .Delete_Key_Tree, `Software\Classes\dagda-demo`, ""))
 	testing.expect(t, has_reg_op(p.reg_ops, .Delete_Key_Tree, `Software\Classes\AppUserModelId\dev.dagda.Counter`, ""))
+	testing.expect(t, has_reg_op(p.reg_ops, .Delete_Value, `Software\Microsoft\Windows\CurrentVersion\Run`, "dev.dagda.Counter"))
+	testing.expect(t, has_reg_op(p.reg_ops, .Delete_Value, `Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run`, "dev.dagda.Counter"))
 	testing.expect(t, has_reg_op(p.reg_ops, .Delete_Key_Tree, `Software\Microsoft\Windows\CurrentVersion\Uninstall\{A1B2C3D4-E5F6-4789-ABCD-0123456789AB}`, ""))
 	testing.expect(t, p.shortcut.remove)
 }
