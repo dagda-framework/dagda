@@ -74,18 +74,30 @@ def raw_request(cli_bin: Path, sock_path: str, req: dict) -> dict:
     return client_cmd(cli_bin, sock_path, "raw", json.dumps(req, separators=(",", ":")))
 
 
-def wait_for_socket(cli_bin: Path, sock_path: str, proc: subprocess.Popen, timeout: float = 10.0) -> None:
+def wait_for_socket(cli_bin: Path, sock_path: str, proc: subprocess.Popen, out_path: Path, timeout: float = 20.0) -> None:
+    # Connect only once the app has printed "Listening", as the other Windows
+    # e2e tests do, then retry inspect until the first frame answers.
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         if proc.poll() is not None:
-            out, err = proc.communicate()
-            raise RuntimeError(f"app exited early ({proc.returncode}): stdout={out!r} stderr={err!r}")
-        res = subprocess.run(
-            [str(cli_bin), sock_path, "inspect"],
-            capture_output=True,
-            text=True,
-            timeout=5,
-        )
+            raise RuntimeError(f"app exited early ({proc.returncode})")
+        if "Listening" in out_path.read_text(encoding="utf-8", errors="replace"):
+            break
+        time.sleep(0.05)
+    else:
+        raise TimeoutError("app never printed Listening")
+    while time.monotonic() < deadline:
+        if proc.poll() is not None:
+            raise RuntimeError(f"app exited early ({proc.returncode})")
+        try:
+            res = subprocess.run(
+                [str(cli_bin), sock_path, "inspect"],
+                capture_output=True,
+                text=True,
+                timeout=5,
+            )
+        except subprocess.TimeoutExpired:
+            continue
         if res.returncode == 0:
             try:
                 if json.loads(res.stdout.strip()).get("ok"):
@@ -106,6 +118,9 @@ def find_by_role(elements: list[dict], role: str) -> dict:
 def main() -> int:
     tmp = Path(tempfile.mkdtemp(prefix="dagda-tb-e2e-"))
     proc = None
+    out_path = tmp / "app-stdout.txt"
+    err_path = tmp / "app-stderr.txt"
+    out_f = err_f = None
     try:
         app_bin, cli_bin = build_binaries(tmp)
         sock_path = str(tmp / "app.sock")
@@ -121,16 +136,19 @@ def main() -> int:
         assert chat_png.stat().st_size > 100, "chat.png empty"
         assert doc_png.stat().st_size > 100, "doc.png empty"
 
-        # 1. Start live app with socket + control-stdin.
+        # 1. Start live app with socket + control-stdin. Its output goes to
+        # files: an undrained pipe can block the app on Windows.
+        out_f = open(out_path, "wb")
+        err_f = open(err_path, "wb")
         proc = subprocess.Popen(
             [str(app_bin), "--mode", "chat", "--socket", sock_path, "--control-stdin"],
             stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
+            stdout=out_f,
+            stderr=err_f,
             text=True,
             env=env,
         )
-        wait_for_socket(cli_bin, sock_path, proc)
+        wait_for_socket(cli_bin, sock_path, proc, out_path)
 
         # Inspect reports drag region, window buttons, and search field.
         insp = client_cmd(cli_bin, sock_path, "inspect")
@@ -222,6 +240,12 @@ def main() -> int:
 
         print("PASS: custom-titlebar e2e")
         return 0
+    except BaseException:
+        for label, path in (("stdout", out_path), ("stderr", err_path)):
+            if path.exists():
+                text = path.read_text(encoding="utf-8", errors="replace")
+                print(f"--- app {label} (last 3000 chars) ---\n{text[-3000:]}", file=sys.stderr)
+        raise
     finally:
         if proc is not None and proc.poll() is None:
             proc.terminate()
@@ -229,6 +253,9 @@ def main() -> int:
                 proc.wait(timeout=3.0)
             except subprocess.TimeoutExpired:
                 proc.kill()
+        for f in (out_f, err_f):
+            if f is not None:
+                f.close()
         shutil.rmtree(tmp, ignore_errors=True)
 
 
