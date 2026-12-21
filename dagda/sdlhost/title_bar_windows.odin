@@ -308,6 +308,15 @@ title_bar_platform_init :: proc(h: ^Host, video_driver: string) {
 		return
 	}
 
+	// Remember where the client area is before the caption goes: once
+	// WM_NCCALCSIZE makes the whole window client, the window must shrink to
+	// this rectangle, or the app gets the old frame added to App.width and
+	// App.height (and its content jumps up and left).
+	client: win.RECT
+	client_origin: win.POINT
+	keep_client := win.GetClientRect(hwnd, &client) != false && win.ClientToScreen(hwnd, &client_origin) != false
+	keep_client = keep_client && client.right > 0 && client.bottom > 0 && IsZoomed(hwnd) == false
+
 	// Ensure standard frame style flags are present so Aero Snap, shadow,
 	// animations, and Windows 11 rounded corners work.
 	style := win.GetWindowLongW(hwnd, win.GWL_STYLE)
@@ -333,6 +342,14 @@ title_bar_platform_init :: proc(h: ^Host, video_driver: string) {
 		0, 0, 0, 0,
 		win.SWP_FRAMECHANGED | win.SWP_NOMOVE | win.SWP_NOSIZE | win.SWP_NOZORDER | win.SWP_NOACTIVATE,
 	)
+	if keep_client {
+		win.SetWindowPos(
+			hwnd,
+			nil,
+			client_origin.x, client_origin.y, client.right, client.bottom,
+			win.SWP_NOZORDER | win.SWP_NOACTIVATE,
+		)
+	}
 }
 
 @(private = "package")
