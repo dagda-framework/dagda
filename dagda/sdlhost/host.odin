@@ -1159,6 +1159,7 @@ Host :: struct {
 	drop:          Drop_State,
 	file_dialog:   File_Dialog_State,
 	appearance:    Appearance_State,
+	title_bar_color: Title_Bar_Color_State, // App.palette's title bar colours on the window (#449)
 	focus:         Focus_State,
 	text_edit:                 Text_Edit_State,
 	text_edit_had_text:        bool,
@@ -2060,6 +2061,7 @@ host_save_screenshot :: proc(h: ^Host, path: string) -> bool {
 host_render :: proc(h: ^Host, screenshot_path := "") -> bool {
 	draw_start := sdl.GetTicksNS()
 	when FRAME_PROBE { if probe.active != .None { probe.draw_start = draw_start } }
+	title_bar_color_sync(h)
 	host_draw(h)
 	text_edit_update_ime_area(&h.text_edit, h.window, &h.font, h.frame, h.app.text_edit, h.app.editable_text_targets, h.app.multiline_text_targets)
 	edit_trace_frame(h)
@@ -3123,6 +3125,30 @@ poll_control_stdin_lines :: proc(
 			} else {
 				fmt.println("CONTROL_ERR ime-area failed")
 			}
+			_ = os.flush(os.stdout)
+		} else if line == "title-bar-color" {
+			// What App.palette's title bar colours did on the window (#449).
+			r := h.title_bar_color.report
+			want := h.title_bar_color.last
+			if len(r.platform) == 0 {
+				r.platform = "none"
+			}
+			hex :: proc(ok: bool, c: dagda.Color) -> string {
+				return ok ? fmt.tprintf("%02X%02X%02X", c.r, c.g, c.b) : "-"
+			}
+			fmt.printf(
+				"CONTROL_OK title-bar-color want=%s want_text=%s want_border=%s want_dark=%d platform=%s applied=%d caption=%s text=%s border=%s dark=%s\n",
+				hex(want.has_caption, want.caption),
+				hex(want.has_text, want.text),
+				hex(want.has_border, want.border),
+				want.dark ? 1 : 0,
+				r.platform,
+				h.title_bar_color.ever_set ? 1 : 0,
+				hex(r.caption_ok, r.caption),
+				hex(r.text_ok, r.text),
+				hex(r.border_ok, r.border),
+				r.dark_ok ? (r.dark ? "1" : "0") : "-",
+			)
 			_ = os.flush(os.stdout)
 		} else if line == "window-info" {
 			drv := sdl.GetCurrentVideoDriver()
@@ -4605,6 +4631,9 @@ host_init_window_resources :: proc(h: ^Host, control_stdin: bool, reduced_motion
 	h.tooltip = tooltip_init()
 	native_menu_init(h, video_driver)
 	damage_init(&h.damage, h.app.disable_dirty_regions)
+	// Colour the title bar before the first frame, so it never shows the
+	// system colour first (#449).
+	title_bar_color_sync(h)
 }
 
 // host_destroy_window_resources releases all per-window host resources in
