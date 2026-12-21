@@ -15,6 +15,9 @@ when ODIN_OS == .Windows {
 	foreign launch_test_advapi32 {
 		@(link_name = "RegDeleteTreeW")
 		win_test_reg_delete_tree_w :: proc(hKey: win32.HKEY, lpSubKey: win32.LPCWSTR) -> win32.LSTATUS ---
+		// Fails while the key has subkeys, so a parallel run's root survives.
+		@(link_name = "RegDeleteKeyW")
+		win_test_reg_delete_key_w :: proc(hKey: win32.HKEY, lpSubKey: win32.LPCWSTR) -> win32.LSTATUS ---
 	}
 }
 
@@ -217,6 +220,7 @@ when ODIN_OS == .Windows {
 		defer {
 			root_w := win32.utf8_to_wstring(root, context.temp_allocator)
 			_ = win_test_reg_delete_tree_w(win32.HKEY_CURRENT_USER, root_w)
+			_ = win_test_reg_delete_key_w(win32.HKEY_CURRENT_USER, win32.utf8_to_wstring(`Software\DagdaTest`, context.temp_allocator))
 		}
 
 		prev_root, had_root := os.lookup_env("DAGDA_LAUNCH_AT_LOGIN_REG_ROOT", context.allocator)

@@ -43,7 +43,15 @@ def odin_command():
     if os.environ.get("ODIN"):
         return [os.environ["ODIN"]]
     if WINDOWS:
-        return ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(ROOT / "scripts" / "odin.ps1")]
+        # The pinned compiler itself: `powershell -File odin.ps1` splits
+        # -define:NAME=value at the colon. odin.ps1 would also build the
+        # imgdec library first, so do that here.
+        subprocess.run(
+            ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
+             str(ROOT / "dagda" / "sdlhost" / "imgdec" / "build_windows.ps1")],
+            cwd=ROOT, check=True)
+        version = json.loads((ROOT / "dagda.lock").read_text())["platforms"]["windows-amd64"]["version"]
+        return [str(ROOT / ".tools" / f"odin-{version}" / "odin.exe")]
     return [str(ROOT / "scripts" / "odin.sh")]
 
 
@@ -172,6 +180,11 @@ def cleanup_windows_reg_root(root: str):
             pass
 
     delete_tree(root)
+    try:
+        # Only succeeds once empty, so another run's root is left alone.
+        winreg.DeleteKey(winreg.HKEY_CURRENT_USER, root.rsplit("\\", 1)[0])
+    except OSError:
+        pass
 
 
 def test_start_hidden_open_second_instance_and_login(binary: Path, client: Path, tmp: Path, base_env: dict):
