@@ -1184,6 +1184,16 @@ jobs:
           SDL_VIDEODRIVER=dummy python3 examples/tray/tests/e2e_tray.py
           SDL_VIDEODRIVER=offscreen python3 examples/tray/tests/e2e_tray.py
 
+      - name: Run the start-hidden tray and launch-at-login acceptance test on both headless backends (#432)
+        timeout-minutes: 5
+        env:
+          SDL_AUDIODRIVER: dummy
+        run: |
+          ./scripts/odin.sh check examples/tray-start-hidden -collection:dagda=. -target:darwin_arm64
+          ./scripts/odin.sh check examples/tray-start-hidden -collection:dagda=. -target:windows_amd64
+          SDL_VIDEODRIVER=dummy python3 examples/tray-start-hidden/tests/e2e_tray_start_hidden.py
+          SDL_VIDEODRIVER=offscreen python3 examples/tray-start-hidden/tests/e2e_tray_start_hidden.py
+
   macos-arm64-checks:
     name: macOS ARM64 counter
     runs-on: ${{ vars.DAGDA_MAC_RUNNER == 'on' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","macOS","dagda-mac"]') || 'macos-15' }}
@@ -1454,6 +1464,14 @@ jobs:
           SDL_VIDEODRIVER: dummy
           SDL_AUDIODRIVER: dummy
         run: python3 examples/tray/tests/e2e_tray.py
+
+      - name: Run the start-hidden tray and launch-at-login tests on macOS (#432)
+        env:
+          SDL_VIDEODRIVER: dummy
+          SDL_AUDIODRIVER: dummy
+        run: |
+          ./scripts/odin.sh test dagda/sdlhost -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -define:ODIN_TEST_NAMES=sdlhost.test_launch_at_login_valid_app_id,sdlhost.test_darwin_sm_status_mapping,sdlhost.test_darwin_launch_at_login_unbundled,sdlhost.test_tray_start_hidden_fallback_policy
+          python3 examples/tray-start-hidden/tests/e2e_tray_start_hidden.py
 
       - name: Run the text, palette, menu and toolbar acceptance tests on macOS (#369)
         timeout-minutes: 20
@@ -1820,6 +1838,20 @@ jobs:
           $env:LIB = "C:\vcpkg\installed\x64-windows\lib;$env:LIB"
           $env:PATH = "C:\vcpkg\installed\x64-windows\bin;$env:PATH"
           python examples/tray/tests/e2e_tray.py
+
+      - name: Run the start-hidden tray and launch-at-login tests on Windows (#432)
+        shell: pwsh
+        timeout-minutes: 5
+        env:
+          SDL_VIDEODRIVER: dummy
+          SDL_AUDIODRIVER: dummy
+        run: |
+          $pin = (Get-Content -Raw dagda.lock | ConvertFrom-Json).platforms.'windows-amd64'
+          $env:ODIN = (Resolve-Path ".tools/odin-$($pin.version)/odin.exe").Path
+          $env:LIB = "C:\vcpkg\installed\x64-windows\lib;$env:LIB"
+          $env:PATH = "C:\vcpkg\installed\x64-windows\bin;$env:PATH"
+          & $env:ODIN test dagda/sdlhost "-collection:dagda=." "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true" "-define:ODIN_TEST_NAMES=sdlhost.test_launch_at_login_valid_app_id,sdlhost.test_windows_run_command_and_startup_approved,sdlhost.test_windows_launch_at_login_roundtrip,sdlhost.test_tray_start_hidden_fallback_policy"
+          python examples/tray-start-hidden/tests/e2e_tray_start_hidden.py
 
       - name: Run the driver permissions unit tests on Windows
         shell: pwsh

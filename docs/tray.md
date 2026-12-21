@@ -9,6 +9,9 @@ closes.
 
 [`examples/tray/main.odin`](../examples/tray/main.odin) shows a complete
 companion app with Open, Mute, Quit, an unread badge, and close to tray.
+[`examples/tray-start-hidden/main.odin`](../examples/tray-start-hidden/main.odin)
+shows starting hidden in the tray, reopening from a single-instance second
+launch, and toggling launch at login.
 
 ## Setup
 
@@ -105,6 +108,76 @@ When `close_to_tray = true`:
   until `quit_app()` or `request_quit(session)` is called, so a tray command
   can call `open_window(session, ...)` to open a fresh window.
 
+## Start hidden
+
+Set `Tray_Config.start_hidden = true` (alongside `enabled = true`) to start an
+app in the system tray without flashing a window:
+
+- **`sdlhost.run`**: creates the window with `SDL_WINDOW_HIDDEN` and never
+  maps or presents it until `sdlhost.show_window()` is called. A driver can
+  still inspect the tray menu (`inspect`), invoke tray items, and observe
+  `"windows": []` and `"window_visible": false` while hidden, just as after
+  close to tray. Headless `--snap` / `--tree` captures still render the window
+  frame normally.
+- **No-tray fallback**: on a desktop session where SDL cannot create a native
+  tray (for example GNOME without an AppIndicator extension), `sdlhost.run`
+  shows the window anyway so the app is never unreachable.
+  `sdlhost.tray_native_active()` remains `false` so the app can adapt its UI
+  wording (for example explaining that closing the window keeps running in the
+  background). Under headless video drivers (`dummy`, `offscreen`), the window
+  stays hidden so automated driver tests can exercise the hidden-start flow.
+- **Single-instance reopen**: when a second launch forwards to the running
+  instance (`App.on_second_instance`), the handler can call
+  `sdlhost.show_window()` to map and raise the window.
+- **`sdlhost.run_multi`**: the tray is initialized before `Multi_App.on_start`
+  runs, so `on_start` can skip `open_window()` when `tray_native_active()` is
+  `true` (or under headless drivers) and open a window as a fallback otherwise.
+
+## Launch at login
+
+Use `sdlhost.launch_at_login` and `sdlhost.set_launch_at_login` to query and
+toggle whether the OS starts the app automatically when the user signs in:
+
+```odin
+login_cfg := sdlhost.Launch_At_Login_Config{
+	app_id = "dev.example.MyApp", // match package.json "id"
+	name   = "My App",
+}
+
+state := sdlhost.launch_at_login(login_cfg) // .Off, .On, .Needs_Approval, .Unavailable
+args := [1]string{"--hidden"}
+ok := sdlhost.set_launch_at_login(login_cfg, true, args[:])
+```
+
+`launch_at_login` always reads the real OS state (never a cached bool):
+
+- **Linux**: writes `$XDG_CONFIG_HOME/autostart/<app_id>.desktop` (default
+  `~/.config/autostart/<app_id>.desktop`) with `Exec=` quoted per the
+  FreeDesktop Desktop Entry Specification. When running from an AppImage,
+  `$APPIMAGE` is written instead of the temporary `/tmp/.mount_*` path.
+  Reading back treats `Hidden=true` or `X-GNOME-Autostart-enabled=false` as
+  `.Off`. Flatpak sandboxes currently report `.Unavailable` (Background portal
+  support is planned).
+- **Windows**: writes a `REG_SZ` value named `<app_id>` under
+  `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` with the quoted
+  executable path followed by `args`. Reading back also inspects
+  `HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run`,
+  so an app disabled in Task Manager or Windows Settings reads as `.Off`.
+  Re-enabling clears any stale `StartupApproved\Run` disable. Matching
+  `app_id` to `package.json` `"id"` ensures the Dagda Windows installer
+  (`dagda/installer`) deletes both values on uninstall.
+- **macOS**: uses `SMAppService.mainAppService` (macOS 13+). Unbundled dev
+  builds report `.Unavailable`. If macOS requires user approval,
+  `launch_at_login` returns `.Needs_Approval` so the app can direct the user
+  to **System Settings → Login Items**. Because `SMAppService.mainAppService`
+  passes no custom launch arguments (`args` is ignored on macOS), apps wanting
+  a hidden login start on macOS should set `Tray_Config.start_hidden = true`
+  whenever `launch_at_login()` is `.On`.
+
+For automated tests without touching real login items, set `XDG_CONFIG_HOME`
+or `DAGDA_AUTOSTART_DIR` on Linux, or `DAGDA_LAUNCH_AT_LOGIN_REG_ROOT`
+(an `HKCU` subkey root) on Windows.
+
 ## Driver inspection and headless tests
 
 Tray menu items are reachable through the driver socket whether a window is
@@ -128,6 +201,7 @@ a native OS tray:
   "native": false,
   "video_driver": "dummy",
   "close_to_tray": true,
+  "start_hidden": false,
   "window_visible": false,
   "tooltip": "Dagda Tray — 2 unread",
   "unread": true,
