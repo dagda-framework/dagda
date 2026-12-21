@@ -15,8 +15,8 @@ jobs:
   linux-checks:
     name: Linux x86_64 checks
     runs-on: ubuntu-latest
-    # Runs in about 70 minutes. A hung test suite once held this job for the six-hour default.
-    timeout-minutes: 90
+    # Runs in 60 to 90 minutes. A hung test suite once held this job for the six-hour default.
+    timeout-minutes: 120
     steps:
       - name: Check out the repository
         uses: actions/checkout@v4
