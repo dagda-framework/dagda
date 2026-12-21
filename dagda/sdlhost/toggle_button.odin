@@ -329,11 +329,7 @@ button_draw :: proc(
 		}
 		if clip.w > 0 && clip.h > 0 {
 			sdl.SetRenderClipRect(r, &clip)
-			if is_window_btn && len(el.text) == 0 {
-		title_bar_draw_button_icon(h, tb_role, rect_face, text_col, scale_x, scale_y)
-		return
-	}
-	font_draw_text(&h.font, r, el.text, tx, ty, px, text_col, scale_x, scale_y, device_baseline = true)
+			font_draw_text(&h.font, r, el.text, tx, ty, px, text_col, scale_x, scale_y, device_baseline = true)
 		}
 		text_box_pop_clip(r, previous, had_clip)
 		return

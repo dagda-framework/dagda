@@ -123,6 +123,22 @@ host_window_state :: proc(h: ^Host) -> Window_State {
 	}
 }
 
+// title_bar_create_flags returns extra flags for creating app's window. On
+// Windows a custom title bar window is created BORDERLESS: SDL then keeps the
+// caption and resize-frame styles (snap, shadow, animations) but removes the
+// non-client area in WM_NCCALCSIZE itself, maximizes to the monitor's work
+// area, and never adds a frame when it sizes or moves the window (DPI
+// changes, SetWindowSize, min/max limits, leaving fullscreen).
+@(private = "package")
+title_bar_create_flags :: proc(app: App) -> sdl.WindowFlags {
+	when ODIN_OS == .Windows {
+		if app.title_bar == .Custom && string(sdl.GetCurrentVideoDriver()) == "windows" {
+			return {.BORDERLESS}
+		}
+	}
+	return {}
+}
+
 @(private = "package")
 title_bar_init :: proc(h: ^Host, video_driver: string) {
 	if h == nil {

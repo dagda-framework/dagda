@@ -38,6 +38,7 @@ ID_BODY_BG    :: dagda.Object_Id(20)
 ID_TOGGLE_BTN :: dagda.Object_Id(21)
 ID_STATUS     :: dagda.Object_Id(22)
 ID_HINT       :: dagda.Object_Id(23)
+ID_FULLSCREEN :: dagda.Object_Id(24)
 
 ID_MENU_NEW   :: dagda.Object_Id(100)
 ID_MENU_SAVE  :: dagda.Object_Id(101)
@@ -50,11 +51,14 @@ WIN_BTN_W    :: f32(46)
 State :: struct {
 	mode:                Strip_Mode,
 	hide_traffic_lights: bool,
+	fixed_size:          bool,
+	fullscreen:          bool,
+	handle:              sdlhost.Rebuild_Handle,
 	menus_hidden:        bool,
 	search_text:         string,
 	last_command:        string,
 
-	elements:       [12]dagda.Canvas_Element,
+	elements:       [13]dagda.Canvas_Element,
 	graphics:       [4]sdlhost.Graphic,
 	label_styles:   [4]dagda.Label_Style_Entry,
 	field_styles:   [1]dagda.Field_Style,
@@ -222,6 +226,16 @@ app_canvas :: proc(data: rawptr) -> dagda.Canvas {
 	}
 	n_el += 1
 
+	// Fullscreen hides the strip's window behaviour; the same button leaves it.
+	s.fullscreen = ws.fullscreen
+	s.elements[n_el] = {
+		info   = {id = ID_FULLSCREEN, role = "mode.fullscreen"},
+		kind   = .Button,
+		text   = ws.fullscreen ? "Leave Fullscreen" : "Fullscreen",
+		bounds = {280, STRIP_HEIGHT + 28, 180, 36},
+	}
+	n_el += 1
+
 	mode_name := s.mode == .Chat ? "chat" : "document"
 	status := fmt.bprintf(
 		s.status_buf[:],
@@ -284,6 +298,9 @@ app_handle :: proc(data: rawptr, id: dagda.Object_Id, action: dagda.Action) -> b
 	case ID_TOGGLE_BTN:
 		s.mode = s.mode == .Chat ? .Document : .Chat
 		return true
+	case ID_FULLSCREEN:
+		_ = sdlhost.request_fullscreen(s.handle, !s.fullscreen)
+		return true
 	case ID_MENU_NEW:
 		s.last_command = "file.new"
 		return true
@@ -332,6 +349,8 @@ main :: proc() {
 			}
 		} else if arg == "--hide-traffic-lights" {
 			s.hide_traffic_lights = true
+		} else if arg == "--fixed-size" {
+			s.fixed_size = true
 		} else {
 			append(&host_args, arg)
 		}
@@ -339,7 +358,7 @@ main :: proc() {
 
 	opts, ok := sdlhost.parse_cli_args(host_args[:])
 	if !ok {
-		fmt.eprintln("usage: custom-titlebar [--mode chat|document] [--hide-traffic-lights] [--size WxH] [--socket <path>] [--snap <png>] [--tree <json>] [--control-stdin]")
+		fmt.eprintln("usage: custom-titlebar [--mode chat|document] [--hide-traffic-lights] [--fixed-size] [--size WxH] [--socket <path>] [--snap <png>] [--tree <json>] [--control-stdin]")
 		os.exit(2)
 	}
 
@@ -380,6 +399,10 @@ main :: proc() {
 		user_data                     = &s,
 		canvas                        = app_canvas,
 		handle                        = app_handle,
+		fixed_size                    = s.fixed_size,
+		on_ready                      = proc(data: rawptr, handle: sdlhost.Rebuild_Handle) {
+			(^State)(data).handle = handle
+		},
 		title_bar                     = .Custom,
 		title_bar_hide_traffic_lights = s.hide_traffic_lights,
 		title_bar_elements            = s.title_bar_els[:],

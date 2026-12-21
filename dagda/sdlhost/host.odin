@@ -4632,23 +4632,19 @@ host_handle_window_event :: proc(h: ^Host, ev: ^sdl.Event) -> bool {
 			h.window_minimized = .MINIMIZED in flags
 		}
 		return host_rebuild_frame(h)
-	case .WINDOW_MAXIMIZED:
-		changed := !h.window_maximized || h.window_minimized
-		h.window_maximized = true
-		h.window_minimized = false
-		if changed && h.app.title_bar == .Custom {
-			return host_rebuild_frame(h)
+	case .WINDOW_MAXIMIZED, .WINDOW_RESTORED, .WINDOW_MINIMIZED:
+		// Read the window's real state: events arrive after the fact and a
+		// restore can leave the window maximized (restoring a minimized,
+		// maximized window).
+		maximized, minimized := ev.type == .WINDOW_MAXIMIZED, ev.type == .WINDOW_MINIMIZED
+		if h.window != nil && !appearance_is_headless_driver(string(sdl.GetCurrentVideoDriver())) {
+			flags := sdl.GetWindowFlags(h.window)
+			maximized = .MAXIMIZED in flags
+			minimized = .MINIMIZED in flags
 		}
-	case .WINDOW_RESTORED:
-		changed := h.window_maximized || h.window_minimized
-		h.window_maximized = false
-		h.window_minimized = false
-		if changed && h.app.title_bar == .Custom {
-			return host_rebuild_frame(h)
-		}
-	case .WINDOW_MINIMIZED:
-		changed := !h.window_minimized
-		h.window_minimized = true
+		changed := maximized != h.window_maximized || minimized != h.window_minimized
+		h.window_maximized = maximized
+		h.window_minimized = minimized
 		if changed && h.app.title_bar == .Custom {
 			return host_rebuild_frame(h)
 		}
@@ -5045,6 +5041,7 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 	if host_high_density(headless, opts.density) { window_flags += {.HIGH_PIXEL_DENSITY} }
 	created_hidden := tray_start_hidden(app.tray) && !headless
 	if created_hidden { window_flags += {.HIDDEN} }
+	window_flags += title_bar_create_flags(app)
 	h.display_sim = &h.own_display_sim
 	if !host_create_window_and_renderer(title_cstr, w, ht, window_flags, app.display, h.display_sim, &h.window, &h.renderer, &h.observed_display) {
 		fmt.eprintf("SDL_CreateWindowAndRenderer failed: %s\n", sdl.GetError())

@@ -414,6 +414,7 @@ open_window :: proc(session: ^Window_Session, app: App) -> (id: Window_Id, handl
 	if session.high_dpi {
 		window_flags += {.HIGH_PIXEL_DENSITY}
 	}
+	window_flags += title_bar_create_flags(h.app)
 	h.display_sim = &session.display_sim
 	if !host_create_window_and_renderer(title_cstr, w, ht, window_flags, h.app.display, h.display_sim, &h.window, &h.renderer, &h.observed_display) {
 		fmt.eprintf("SDL_CreateWindowAndRenderer failed: %s\n", sdl.GetError())

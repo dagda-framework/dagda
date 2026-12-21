@@ -238,6 +238,23 @@ def main() -> int:
         assert rc == 0, f"expected clean exit 0 after invoking window.close, got {rc}"
         proc = None
 
+        # 7. Partial repaint keeps the window buttons right: the maximize glyph
+        # changes with the window state, so a click on it must repaint it.
+        mb = max_el["bounds"]
+        mx, my = int(mb["x"] + mb["width"] / 2), int(mb["y"] + mb["height"] / 2)
+        dmg_env = dict(env, DAGDA_DAMAGE_CHECK="1")
+        dmg = subprocess.run(
+            [str(app_bin), "--mode", "chat", "--control-stdin"],
+            input=f"click {mx} {my}\nwindow-info\nclick {mx} {my}\nwindow-info\nquit\n",
+            capture_output=True,
+            text=True,
+            env=dmg_env,
+            timeout=30,
+        )
+        assert dmg.returncode == 0 and "DAGDA_DAMAGE_CHECK FAILED" not in dmg.stdout + dmg.stderr, (
+            f"damage check after maximize clicks: rc={dmg.returncode}\n{dmg.stdout[-1500:]}\n{dmg.stderr[-1500:]}"
+        )
+
         print("PASS: custom-titlebar e2e")
         return 0
     except BaseException:

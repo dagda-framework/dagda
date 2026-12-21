@@ -53,9 +53,14 @@ title_bar_darwin_hit_test :: proc "c" (win: ^sdl.Window, area: ^sdl.Point, data:
 
 @(private = "package")
 title_bar_platform_init :: proc(h: ^Host, video_driver: string) {
-	if h == nil || h.window == nil || video_driver != "cocoa" {
-		h.title_bar.active = false
-		h.title_bar.system_window_buttons = true
+	if h == nil {
+		return
+	}
+	// Until the window is set up the system title bar is what the user sees.
+	h.title_bar.active = false
+	h.title_bar.system_window_buttons = true
+	h.title_bar.insets = {}
+	if h.window == nil || video_driver != "cocoa" {
 		return
 	}
 	props := sdl.GetWindowProperties(h.window)

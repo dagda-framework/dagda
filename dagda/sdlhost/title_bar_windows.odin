@@ -9,20 +9,22 @@ import sdl "vendor:sdl3"
 
 // Windows custom title bar (#448):
 //
-// - Keeps WS_THICKFRAME, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_CAPTION, WS_SYSMENU
-//   so Aero Snap, DWM drop shadow, minimize/maximize animations, and Windows 11
-//   rounded corners stay intact.
-// - Removes the system caption area via WM_NCCALCSIZE (insetting the client
-//   area by the frame thickness when maximized so it does not overhang the
-//   monitor).
-// - Restores the DWM shadow and rounded corners with DwmExtendFrameIntoClientArea.
-// - Answers WM_NCHITTEST from title_bar_hit_test: HTCAPTION for drag regions,
-//   resize edges, and HTMAXBUTTON for the maximize button (enabling the
-//   Windows 11 snap layout flyout on hover).
-// - Handles non-client mouse messages over HTMAXBUTTON (WM_NCMOUSEMOVE,
-//   WM_NCMOUSELEAVE, WM_NCLBUTTONDOWN, WM_NCLBUTTONUP) and routes clicks
-//   through the same action_dispatch_trampoline path as normal clicks and driver
-//   invokes.
+// - The window is created SDL_WINDOW_BORDERLESS (title_bar_create_flags). SDL
+//   then keeps WS_CAPTION, WS_SYSMENU, WS_MINIMIZEBOX and, when resizable,
+//   WS_THICKFRAME and WS_MAXIMIZEBOX, so Aero Snap, the DWM shadow, the
+//   minimize/maximize animations and Windows 11 rounded corners stay. SDL
+//   itself removes the non-client area in WM_NCCALCSIZE, maximizes to the
+//   monitor's work area, and sizes the window without a frame (DPI changes,
+//   SetWindowSize, min/max limits, leaving fullscreen).
+// - DwmExtendFrameIntoClientArea keeps the shadow.
+// - The window is subclassed to answer WM_NCHITTEST from title_bar_hit_test:
+//   HTCAPTION for drag regions, the resize edges, and HTMAXBUTTON over the
+//   maximize button (enabling the Windows 11 snap layout flyout on hover).
+// - Non-client mouse messages over HTMAXBUTTON (WM_NCMOUSEMOVE,
+//   WM_NCMOUSELEAVE, WM_NCLBUTTONDOWN, WM_NCLBUTTONUP) drive the button's hover
+//   and press state and route its click through the same action as normal
+//   clicks and driver invokes. They wake the host loop so nothing waits for
+//   the next event timeout.
 
 foreign import dwmapi "system:Dwmapi.lib"
 foreign import user32_tb "system:User32.lib"
@@ -33,12 +35,6 @@ DWM_MARGINS :: struct {
 	cxRightWidth:   c.int,
 	cyTopHeight:    c.int,
 	cyBottomHeight: c.int,
-}
-
-@(private = "file")
-NCCALCSIZE_PARAMS_TB :: struct {
-	rgrc:  [3]win.RECT,
-	lppos: rawptr,
 }
 
 @(private = "file")
@@ -58,16 +54,12 @@ foreign dwmapi {
 foreign user32_tb {
 	IsZoomed :: proc(hwnd: win.HWND) -> win.BOOL ---
 	ScreenToClient :: proc(hwnd: win.HWND, lpPoint: ^win.POINT) -> win.BOOL ---
-	GetDpiForWindow :: proc(hwnd: win.HWND) -> win.UINT ---
-	GetSystemMetricsForDpi :: proc(nIndex: c.int, dpi: win.UINT) -> c.int ---
 	TrackMouseEvent :: proc(lpEventTrack: ^TRACKMOUSEEVENT_TB) -> win.BOOL ---
 }
 
 @(private = "file")
 TITLE_BAR_SUBCLASS_ID :: win.UINT_PTR(0xDA6DA448)
 
-@(private = "file")
-TB_WM_NCCALCSIZE :: win.UINT(0x0083)
 @(private = "file")
 TB_WM_NCHITTEST :: win.UINT(0x0084)
 @(private = "file")
@@ -107,13 +99,6 @@ TB_HTBOTTOMLEFT :: win.LRESULT(16)
 TB_HTBOTTOMRIGHT :: win.LRESULT(17)
 
 @(private = "file")
-TB_SM_CXFRAME :: c.int(32)
-@(private = "file")
-TB_SM_CYFRAME :: c.int(33)
-@(private = "file")
-TB_SM_CXPADDEDBORDER :: c.int(92)
-
-@(private = "file")
 TB_TME_LEAVE :: win.DWORD(0x00000002)
 @(private = "file")
 TB_TME_NONCLIENT :: win.DWORD(0x00000010)
@@ -124,10 +109,22 @@ title_bar_win_extend_frame :: proc "contextless" (hwnd: win.HWND) {
 	_ = DwmExtendFrameIntoClientArea(hwnd, &margins)
 }
 
+// title_bar_win_wake redraws h and wakes its loop, which may be sleeping in
+// SDL_WaitEventTimeout: non-client messages are not SDL events.
 @(private = "file")
-title_bar_win_dpi :: proc "contextless" (hwnd: win.HWND) -> win.UINT {
-	dpi := GetDpiForWindow(hwnd)
-	return dpi > 0 ? dpi : 96
+title_bar_win_wake :: proc(h: ^Host) {
+	h.needs_redraw = true
+	if h.rebuild.event_type != 0 {
+		request_rebuild(h.rebuild)
+	}
+}
+
+// title_bar_win_has_caption reports whether hwnd currently has the windowed
+// (custom title bar) style. Fullscreen windows are WS_POPUP without a caption;
+// h.fullscreen lags the style change while SDL is switching.
+@(private = "file")
+title_bar_win_has_caption :: proc(hwnd: win.HWND) -> bool {
+	return u32(win.GetWindowLongW(hwnd, win.GWL_STYLE)) & u32(win.WS_CAPTION) == u32(win.WS_CAPTION)
 }
 
 @(private = "file")
@@ -167,26 +164,8 @@ title_bar_win_subclass_proc :: proc "system" (
 	case TB_WM_DWMCOMPOSITIONCHANGED:
 		title_bar_win_extend_frame(hwnd)
 
-	case TB_WM_NCCALCSIZE:
-		if !h.fullscreen {
-			if wparam != 0 {
-				params := (^NCCALCSIZE_PARAMS_TB)(uintptr(lparam))
-				if params != nil && IsZoomed(hwnd) != false {
-					dpi := title_bar_win_dpi(hwnd)
-					pad := GetSystemMetricsForDpi(TB_SM_CXPADDEDBORDER, dpi)
-					fx := GetSystemMetricsForDpi(TB_SM_CXFRAME, dpi) + pad
-					fy := GetSystemMetricsForDpi(TB_SM_CYFRAME, dpi) + pad
-					params.rgrc[0].left += fx
-					params.rgrc[0].right -= fx
-					params.rgrc[0].top += fy
-					params.rgrc[0].bottom -= fy
-				}
-			}
-			return 0
-		}
-
 	case TB_WM_NCHITTEST:
-		if h.fullscreen {
+		if !title_bar_win_has_caption(hwnd) {
 			return TB_HTCLIENT
 		}
 		// Extract signed 16-bit screen coordinates (supports negative multi-monitor coords).
@@ -201,7 +180,13 @@ title_bar_win_subclass_proc :: proc "system" (
 			scale = 1
 		}
 		lp := dagda.Point{x = f32(pt.x) / scale, y = f32(pt.y) / scale}
-		hit := title_bar_hit_test(h, lp, check_resize = true)
+		// Ask Windows whether the window is maximized: the host's flag only
+		// updates when the loop drains the event.
+		hit := title_bar_hit_test(h, lp, check_resize = IsZoomed(hwnd) == false)
+		if hit == .Maximize_Button && h.app.fixed_size {
+			// No WS_MAXIMIZEBOX: Windows would ignore the click.
+			hit = .Client
+		}
 		return title_bar_win_hit_to_lresult(hit)
 
 	case TB_WM_NCMOUSEMOVE:
@@ -210,7 +195,7 @@ title_bar_win_subclass_proc :: proc "system" (
 				if !h.has_hovered || h.hovered_id != max_id {
 					h.has_hovered = true
 					h.hovered_id = max_id
-					h.needs_redraw = true
+					title_bar_win_wake(h)
 				}
 				if !h.title_bar.win_nc_tracking {
 					tme := TRACKMOUSEEVENT_TB{
@@ -228,14 +213,14 @@ title_bar_win_subclass_proc :: proc "system" (
 				if h.has_hovered && h.hovered_id == max_id {
 					h.has_hovered = false
 					h.hovered_id = 0
-					h.needs_redraw = true
+					title_bar_win_wake(h)
 				}
 			}
 			if h.title_bar.win_max_pressed {
 				h.title_bar.win_max_pressed = false
 				h.has_pressed = false
 				h.pressed_id = 0
-				h.needs_redraw = true
+				title_bar_win_wake(h)
 			}
 		}
 
@@ -245,13 +230,13 @@ title_bar_win_subclass_proc :: proc "system" (
 			if h.has_hovered && h.hovered_id == max_id {
 				h.has_hovered = false
 				h.hovered_id = 0
-				h.needs_redraw = true
+				title_bar_win_wake(h)
 			}
 			if h.title_bar.win_max_pressed || (h.has_pressed && h.pressed_id == max_id) {
 				h.title_bar.win_max_pressed = false
 				h.has_pressed = false
 				h.pressed_id = 0
-				h.needs_redraw = true
+				title_bar_win_wake(h)
 			}
 		}
 
@@ -261,7 +246,7 @@ title_bar_win_subclass_proc :: proc "system" (
 				h.title_bar.win_max_pressed = true
 				h.has_pressed = true
 				h.pressed_id = max_id
-				h.needs_redraw = true
+				title_bar_win_wake(h)
 			}
 			// Consume so DefWindowProc does not enter its modal caption-button loop.
 			return 0
@@ -273,7 +258,7 @@ title_bar_win_subclass_proc :: proc "system" (
 			h.title_bar.win_max_pressed = false
 			h.has_pressed = false
 			h.pressed_id = 0
-			h.needs_redraw = true
+			title_bar_win_wake(h)
 			if was_pressed {
 				if max_id, ok := title_bar_maximize_button_id(h); ok {
 					h.title_bar.has_pending_activate = true
@@ -294,9 +279,15 @@ title_bar_win_subclass_proc :: proc "system" (
 
 @(private = "package")
 title_bar_platform_init :: proc(h: ^Host, video_driver: string) {
-	if h == nil || h.window == nil || video_driver != "windows" {
-		h.title_bar.active = false
-		h.title_bar.system_window_buttons = true
+	if h == nil {
+		return
+	}
+	// Until the subclass is in place the system caption and buttons are what
+	// the user sees, so the app must not draw a second set.
+	h.title_bar.active = false
+	h.title_bar.system_window_buttons = true
+	h.title_bar.insets = {}
+	if h.window == nil || video_driver != "windows" || .BORDERLESS not_in sdl.GetWindowFlags(h.window) {
 		return
 	}
 	props := sdl.GetWindowProperties(h.window)
@@ -307,49 +298,12 @@ title_bar_platform_init :: proc(h: ^Host, video_driver: string) {
 	if hwnd == nil {
 		return
 	}
-
-	// Remember where the client area is before the caption goes: once
-	// WM_NCCALCSIZE makes the whole window client, the window must shrink to
-	// this rectangle, or the app gets the old frame added to App.width and
-	// App.height (and its content jumps up and left).
-	client: win.RECT
-	client_origin: win.POINT
-	keep_client := win.GetClientRect(hwnd, &client) != false && win.ClientToScreen(hwnd, &client_origin) != false
-	keep_client = keep_client && client.right > 0 && client.bottom > 0 && IsZoomed(hwnd) == false
-
-	// Ensure standard frame style flags are present so Aero Snap, shadow,
-	// animations, and Windows 11 rounded corners work.
-	style := win.GetWindowLongW(hwnd, win.GWL_STYLE)
-	want := i32(win.WS_CAPTION | win.WS_SYSMENU | win.WS_MINIMIZEBOX)
-	if !h.app.fixed_size {
-		want |= i32(win.WS_THICKFRAME | win.WS_MAXIMIZEBOX)
-	}
-	if (style & want) != want {
-		win.SetWindowLongW(hwnd, win.GWL_STYLE, style | want)
-	}
-
+	win.SetWindowSubclass(hwnd, title_bar_win_subclass_proc, TITLE_BAR_SUBCLASS_ID, win.DWORD_PTR(uintptr(h)))
 	h.title_bar.win_hwnd = rawptr(hwnd)
 	h.title_bar.active = true
 	h.title_bar.system_window_buttons = false
-	h.title_bar.insets = {}
-
-	win.SetWindowSubclass(hwnd, title_bar_win_subclass_proc, TITLE_BAR_SUBCLASS_ID, win.DWORD_PTR(uintptr(h)))
 	h.title_bar.platform_installed = true
 	title_bar_win_extend_frame(hwnd)
-	win.SetWindowPos(
-		hwnd,
-		nil,
-		0, 0, 0, 0,
-		win.SWP_FRAMECHANGED | win.SWP_NOMOVE | win.SWP_NOSIZE | win.SWP_NOZORDER | win.SWP_NOACTIVATE,
-	)
-	if keep_client {
-		win.SetWindowPos(
-			hwnd,
-			nil,
-			client_origin.x, client_origin.y, client.right, client.bottom,
-			win.SWP_NOZORDER | win.SWP_NOACTIVATE,
-		)
-	}
 }
 
 @(private = "package")

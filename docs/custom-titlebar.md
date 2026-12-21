@@ -81,20 +81,25 @@ On macOS with `App.menu_bar = .Platform` ([native-menus.md](native-menus.md)),
 
 ## Platform behaviour
 
-- **Windows:** Keeps `WS_THICKFRAME`, `WS_MAXIMIZEBOX`, `WS_MINIMIZEBOX`,
-  `WS_CAPTION`, and `WS_SYSMENU` so Aero Snap, DWM drop shadow,
-  minimize/maximize animations, and Windows 11 rounded corners work. Subclasses
-  the `HWND` (`SetWindowSubclass`) to remove the caption via `WM_NCCALCSIZE`
-  (insetting the client area by the frame thickness while maximized so content
-  does not overhang the monitor), restores the DWM shadow with
-  `DwmExtendFrameIntoClientArea`, and answers `WM_NCHITTEST` (`HTCAPTION`,
-  resize edges, and `HTMAXBUTTON` over `.Window_Maximize` for the Windows 11
-  Snap Layout flyout). Non-client clicks on `HTMAXBUTTON`
-  (`WM_NCLBUTTONDOWN`/`WM_NCLBUTTONUP`) route to the same window-button action.
+- **Windows:** The window is created `SDL_WINDOW_BORDERLESS`. SDL keeps
+  `WS_CAPTION`, `WS_SYSMENU`, `WS_MINIMIZEBOX` and, unless `App.fixed_size`,
+  `WS_THICKFRAME` and `WS_MAXIMIZEBOX`, so Aero Snap, the DWM shadow, the
+  minimize/maximize animations and Windows 11 rounded corners work. SDL removes
+  the caption in `WM_NCCALCSIZE`, maximizes to the monitor's work area (the
+  taskbar stays visible), and sizes the window without a frame, so
+  `App.width`×`App.height` is the whole window and stays that way across DPI
+  changes, `SDL_SetWindowSize`, `dagda dev` reloads and leaving fullscreen.
+  Dagda subclasses the `HWND` (`SetWindowSubclass`) to answer `WM_NCHITTEST`
+  (`HTCAPTION`, the resize edges, and `HTMAXBUTTON` over `.Window_Maximize` for
+  the Windows 11 Snap Layout flyout) and keeps the shadow with
+  `DwmExtendFrameIntoClientArea`. Non-client hover and clicks on `HTMAXBUTTON`
+  route to the same window-button action. Double-clicking a `.Drag` region is
+  handled by Windows itself (it is caption).
 - **macOS:** Enables `NSWindowStyleMaskFullSizeContentView`,
   `titlebarAppearsTransparent = YES`, and `titleVisibility = NSWindowTitleHidden`,
   and installs `SDL_SetWindowHitTest` for `.Drag` regions (macOS keeps native
-  resize edges). Keeps the system traffic lights by default and reports their
+  resize edges). Not yet checked on a Mac: SDL takes the mouse-down on a drag
+  region to move the window, so double-clicking the strip may not zoom. Keeps the system traffic lights by default and reports their
   width in `title_bar_insets.left`; set `App.title_bar_hide_traffic_lights = true`
   to hide them instead.
 - **Linux (X11 / Wayland):** Stage 1 keeps the system title bar on live Linux
