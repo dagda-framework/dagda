@@ -181,6 +181,9 @@ jobs:
           python3 examples/counter/tests/acceptance_test.py
           # Windows display scale (#435), forced with DAGDA_CONTENT_SCALE.
           python3 examples/counter/tests/e2e_content_scale.py
+          # New windows fit on their display (#446): never under dummy; under X11 they do.
+          python3 examples/counter/tests/e2e_window_fit.py
+          SDL_VIDEODRIVER=x11 xvfb-run -a python3 examples/counter/tests/e2e_window_fit.py
           python3 examples/field-menu/tests/e2e_field_menu.py
           python3 examples/popovers/tests/e2e_popovers.py
           python3 examples/surfaces/tests/e2e_surfaces.py
@@ -1897,6 +1900,20 @@ jobs:
           & ./scripts/odin.ps1 test dagda/sdlhost "-collection:dagda=." "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true" "-define:ODIN_TEST_NAMES=sdlhost.content_scale_from_sdl_cases,sdlhost.content_scale_parse_cases,sdlhost.content_scale_converts_pointer_events"
           if ($LASTEXITCODE -ne 0) { exit 1 }
           python examples/counter/tests/e2e_content_scale.py
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+
+      - name: Fit new windows on the display on Windows (#446)
+        timeout-minutes: 10
+        env:
+          SDL_AUDIODRIVER: dummy
+        run: |
+          $pin = (Get-Content -Raw dagda.lock | ConvertFrom-Json).platforms.'windows-amd64'
+          $env:ODIN = (Resolve-Path ".tools/odin-$($pin.version)/odin.exe").Path
+          $env:LIB = "C:\vcpkg\installed\x64-windows\lib;$env:LIB"
+          $env:PATH = "C:\vcpkg\installed\x64-windows\bin;$env:PATH"
+          & ./scripts/odin.ps1 test dagda/sdlhost "-collection:dagda=." "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true" "-define:ODIN_TEST_NAMES=sdlhost.test_window_fit_size,sdlhost.test_window_frame_inside"
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          python examples/counter/tests/e2e_window_fit.py
           if ($LASTEXITCODE -ne 0) { exit 1 }
 
   macos-native-ime:
