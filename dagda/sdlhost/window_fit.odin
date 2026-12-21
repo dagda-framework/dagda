@@ -42,6 +42,14 @@ window_fit_size :: proc(w, h, usable_w, usable_h, top, left, bottom, right: c.in
 	return
 }
 
+// window_frame_inside reports whether a w x h client area at x, y, with
+// the given frame sizes around it, lies inside usable.
+@(private = "package")
+window_frame_inside :: proc(x, y, w, h: c.int, usable: sdl.Rect, top, left, bottom, right: c.int) -> bool {
+	return x - left >= usable.x && y - top >= usable.y &&
+		x + w + right <= usable.x + usable.w && y + h + bottom <= usable.y + usable.h
+}
+
 // window_fit_enabled reports whether a window about to be created with
 // flags should be fitted to its display.
 @(private = "package")
@@ -95,9 +103,15 @@ window_fit_to_display :: proc(win: ^sdl.Window) -> bool {
 	}
 	fw, fh := window_fit_size(cw, ch, usable.w, usable.h, top, left, bottom, right)
 	if fw == cw && fh == ch {
-		return false
+		// The size fits, but Windows centres the client area, which can
+		// still leave the title bar above the screen.
+		x, y: c.int
+		if !sdl.GetWindowPosition(win, &x, &y) || window_frame_inside(x, y, cw, ch, usable, top, left, bottom, right) {
+			return false
+		}
+	} else {
+		_ = sdl.SetWindowSize(win, fw, fh)
 	}
-	_ = sdl.SetWindowSize(win, fw, fh)
 	// SDL positions the client area; centre the whole frame.
 	x := usable.x + left + (usable.w - left - right - fw) / 2
 	y := usable.y + top + (usable.h - top - bottom - fh) / 2
