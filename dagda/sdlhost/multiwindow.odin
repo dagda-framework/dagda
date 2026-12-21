@@ -469,6 +469,7 @@ open_window :: proc(session: ^Window_Session, app: App) -> (id: Window_Id, handl
 	out_handle := h.rebuild
 	rebuild_handle_out := h.app.rebuild_handle
 
+	if !deterministic { host_enable_vsync(h, control_stdin_on, len(session.opts.script_path) > 0) }
 	_ = host_present(h)
 	host_updates_attach(h)
 	closed_in_ready := false

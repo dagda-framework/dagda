@@ -59,6 +59,7 @@ Scroll_Offset_Entry :: struct {
 Scroll_State :: struct {
 	entries:         [dynamic]Scroll_Offset_Entry,
 	resolved:        [dynamic]dagda.Resolved_Scroll_Container, // backs frame.scroll_containers
+	child_id_set:    map[dagda.Object_Id]struct{},           // O(1) membership when len(child_ids) > 32
 	dragging:        bool,
 	drag_id:         dagda.Object_Id,
 	drag_horizontal: bool,
@@ -74,6 +75,7 @@ scroll_destroy :: proc(s: ^Scroll_State) {
 	}
 	delete(s.entries)
 	delete(s.resolved)
+	delete(s.child_id_set)
 	s^ = {}
 }
 
@@ -431,15 +433,27 @@ host_resolve_scroll_containers :: proc(h: ^Host) -> bool {
 		vis_child_first: dagda.Object_Id
 		vis_child_last: dagda.Object_Id
 		if len(sc.child_ids) > 0 {
+			use_child_set := len(sc.child_ids) > HOST_TABLE_LINEAR_THRESHOLD
+			if use_child_set {
+				clear(&h.scroll.child_id_set)
+				reserve(&h.scroll.child_id_set, len(sc.child_ids))
+				for cid in sc.child_ids {
+					h.scroll.child_id_set[cid] = {}
+				}
+			}
 			for &el in h.frame.elements {
 				if el.window_overlay {
 					continue
 				}
 				is_child := false
-				for cid in sc.child_ids {
-					if el.info.id == cid {
-						is_child = true
-						break
+				if use_child_set {
+					_, is_child = h.scroll.child_id_set[el.info.id]
+				} else {
+					for cid in sc.child_ids {
+						if el.info.id == cid {
+							is_child = true
+							break
+						}
 					}
 				}
 				if !is_child {

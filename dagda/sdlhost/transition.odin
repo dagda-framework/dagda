@@ -185,7 +185,7 @@ graphic_colors_target_of :: proc(graphics: []Graphic, id: dagda.Object_Id) -> (f
 
 @(private = "file")
 label_color_target_of :: proc(h: ^Host, id: dagda.Object_Id) -> dagda.Color {
-	style := dagda.label_style_of(h.frame, id)
+	style := host_label_style_of(h, id)
 	if c, ok := style.color.?; ok {
 		return c
 	}

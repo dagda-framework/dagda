@@ -186,17 +186,11 @@ host_resolve_shadows :: proc(h: ^Host) -> bool {
 		if !ok {
 			continue
 		}
-		first := true
-		for earlier in h.app.graphics[:i] {
-			if earlier.id == g.id {
-				first = false
-				break
-			}
-		}
-		if !first {
+		first_idx, has_first := host_graphic_index_of(h, g.id)
+		if !has_first || first_idx != i {
 			continue
 		}
-		el, found := dagda.find(h.frame, g.id)
+		el, found := host_find_element(h, g.id)
 		if !found || !shadow_kind_paints(el.kind) {
 			continue
 		}

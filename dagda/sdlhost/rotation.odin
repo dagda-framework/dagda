@@ -167,7 +167,7 @@ draw_rotated_label :: proc(
 	if is_edit {
 		text_edit_draw(h, el.info.id, local_bounds, el.text, false, scale_x, scale_y, skip_gradient = true)
 	} else {
-		label_draw(h, local_bounds, el.text, dagda.label_style_of(h.frame, el.info.id), scale_x, scale_y, el.info.id, true, skip_gradient = true)
+		label_draw(h, local_bounds, el.text, host_label_style_of(h, el.info.id), scale_x, scale_y, el.info.id, true, skip_gradient = true)
 	}
 	h.frame = saved_frame
 
@@ -275,7 +275,7 @@ draw_label_with_opacity :: proc(
 			dropdown_draw_editable_chevron(h, local_el, dd, scale_x, scale_y)
 		}
 	} else {
-		label_draw(h, local_bounds, el.text, dagda.label_style_of(h.frame, el.info.id), scale_x, scale_y, el.info.id, true, skip_gradient = true)
+		label_draw(h, local_bounds, el.text, host_label_style_of(h, el.info.id), scale_x, scale_y, el.info.id, true, skip_gradient = true)
 	}
 	h.frame = saved_frame
 

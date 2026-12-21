@@ -330,6 +330,7 @@ host_resolve_popovers :: proc(h: ^Host) -> bool {
 	}
 	delete(old, allocator)
 	h.frame.elements = elems[:n]
+	h.frame_el_index_valid = false // the order changed
 	st.has_tail = true
 	st.tail_start = panel_at
 	st.tail_end = n
