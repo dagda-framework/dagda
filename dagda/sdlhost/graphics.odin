@@ -43,6 +43,9 @@ Graphic :: struct {
 	// Optional monochrome colour override for SVG icons (#344), appended at
 	// the end. Zero alpha leaves the SVG's own colours (or Image_Source.tint).
 	image_tint: dagda.Color,
+	// Corner curve style for rounded rectangles (#441), appended last.
+	// .Circular keeps quarter-ellipse arcs; .Continuous draws G² squircle corners.
+	corner_style: dagda.Corner_Style,
 }
 
 // --- Dashed strokes (#240) -------------------------------------------------
@@ -187,32 +190,46 @@ draw_dash_band :: proc(r: ^sdl.Renderer, outer, inner: []sdl.FPoint, pattern: Da
 }
 
 
-rounded_rect_points :: proc(b: sdl.FRect, rx, ry: f32, points: ^[192]sdl.FPoint) -> []sdl.FPoint {
+rounded_rect_points :: proc(b: sdl.FRect, rx, ry: f32, points: ^[192]sdl.FPoint, corner_style: dagda.Corner_Style = .Circular) -> []sdl.FPoint {
 	// Fixed sampling for every radius (including a square inner contour
 	// under a rounded outer one, e.g. radius 2 with stroke 4): the outer
 	// and inner calls always return the same count, so the dash band
 	// aligns. Duplicate points on degenerate arcs make zero-length
 	// segments, which draw_dash_band skips.
-	STEPS :: 8
+	STEPS :: 12
 	n := 0
 	append_raw :: proc(points: ^[192]sdl.FPoint, n: ^int, p: sdl.FPoint) {
 		if n^ < len(points) { points[n^] = p; n^ += 1 }
 	}
-	append_raw(points, &n, {b.x + rx, b.y})
-	append_raw(points, &n, {b.x + b.w - rx, b.y})
+	sx := dagda.corner_style_reach(rx, b.w, corner_style)
+	sy := dagda.corner_style_reach(ry, b.h, corner_style)
+	append_raw(points, &n, {b.x + sx, b.y})
+	append_raw(points, &n, {b.x + b.w - sx, b.y})
 	corners := [4][3]f32{
-		{b.x + b.w - rx, b.y + ry, -90},
-		{b.x + b.w - rx, b.y + b.h - ry, 0},
-		{b.x + rx, b.y + b.h - ry, 90},
-		{b.x + rx, b.y + ry, 180},
+		{b.x + b.w - sx, b.y + sy, -90},
+		{b.x + b.w - sx, b.y + b.h - sy, 0},
+		{b.x + sx, b.y + b.h - sy, 90},
+		{b.x + sx, b.y + sy, 180},
 	}
 	edges := [4]sdl.FPoint{
-		{b.x + b.w, b.y + b.h - ry}, {b.x + rx, b.y + b.h}, {b.x, b.y + ry}, {b.x + rx, b.y},
+		{b.x + b.w, b.y + b.h - sy}, {b.x + sx, b.y + b.h}, {b.x, b.y + sy}, {b.x + sx, b.y},
 	}
 	for corner, ci in corners {
 		for step in 1 ..= STEPS {
 			t := (corner.z + 90 * f32(step) / STEPS) * math.PI / 180
-			append_raw(points, &n, {corner.x + rx * math.cos(t), corner.y + ry * math.sin(t)})
+			ct := math.cos(t)
+			st := math.sin(t)
+			if corner_style == .Continuous {
+				// Exact n = 4 superellipse: |x|^4 + |y|^4 = 1 via radial
+				// projection (ct, st) / (ct^4 + st^4)^(1/4), which distributes
+				// vertices evenly around the corner bend and tangent joins.
+				c2 := ct * ct
+				s2 := st * st
+				inv := 1 / math.sqrt(math.sqrt(c2 * c2 + s2 * s2))
+				ct *= inv
+				st *= inv
+			}
+			append_raw(points, &n, {corner.x + sx * ct, corner.y + sy * st})
 		}
 		append_raw(points, &n, edges[ci])
 	}
@@ -232,10 +249,21 @@ ellipse_points :: proc(b: sdl.FRect, rx, ry: f32, points: ^[192]sdl.FPoint) -> [
 	return points[:n]
 }
 
-// Horizontal inset of one side of an elliptical corner at a pixel center.
+// Horizontal inset of one side of a rounded corner at a pixel center.
 // A full ellipse is the same contour with radii equal to half the bounds.
-corner_inset :: proc(y, height, rx, ry: f32) -> f32 {
+// When corner_style is .Continuous, uses a G² curvature-continuous n = 4
+// superellipse with tangent reach scaled by CONTINUOUS_CORNER_SMOOTHING (#441).
+corner_inset :: proc(y, height, rx, ry: f32, width: f32 = 0, corner_style: dagda.Corner_Style = .Circular) -> f32 {
 	if rx <= 0 || ry <= 0 { return 0 }
+	if corner_style == .Continuous {
+		sx := width > 0 ? dagda.corner_style_reach(rx, width, .Continuous) : rx * dagda.CONTINUOUS_CORNER_SMOOTHING
+		sy := dagda.corner_style_reach(ry, height, .Continuous)
+		if sx <= 0 || sy <= 0 { return 0 }
+		dy := max(0, sy - min(y, height - y)) / sy
+		if dy <= 0 { return 0 }
+		dy2 := dy * dy
+		return sx * (1 - math.sqrt(math.sqrt(max(0, 1 - dy2 * dy2))))
+	}
 	dy := max(0, ry - min(y, height-y)) / ry
 	return rx * (1 - math.sqrt(max(0, 1 - dy*dy)))
 }
@@ -276,9 +304,9 @@ canvas_outer_rect :: proc(b: sdl.FRect) -> sdl.Rect {
 
 // Horizontal extent of a rounded contour (corner radii rx, ry) on the line
 // local_y below its top; ok is false when the line misses the contour.
-contour_extent :: proc(local_y, x, w, h, rx, ry: f32) -> (left, right: f32, ok: bool) {
+contour_extent :: proc(local_y, x, w, h, rx, ry: f32, corner_style: dagda.Corner_Style = .Circular) -> (left, right: f32, ok: bool) {
 	if !(w > 0) || !(h > 0) || local_y < 0 || local_y >= h { return 0, 0, false }
-	inset := corner_inset(local_y, h, rx, ry)
+	inset := corner_inset(local_y, h, rx, ry, w, corner_style)
 	if inset * 2 >= w { return 0, 0, false }
 	return x + inset, x + w - inset, true
 }
@@ -406,10 +434,12 @@ span_runs_flush :: proc(r: ^sdl.Renderer, runs: ^Span_Runs) {
 // device row of rows, with a stroke band dx, dy device pixels wide. The
 // inner contour is b inset by the band; with no band it equals the outer
 // contour and the whole shape is fill. Columns outside clip are skipped.
-paint_contour_rows :: proc(r: ^sdl.Renderer, b: sdl.FRect, rx, ry, dx, dy: f32, fill, stroke: dagda.Color, rows: sdl.Rect) {
+paint_contour_rows :: proc(r: ^sdl.Renderer, b: sdl.FRect, rx, ry, dx, dy: f32, fill, stroke: dagda.Color, rows: sdl.Rect, corner_style: dagda.Corner_Style = .Circular) {
 	ib := sdl.FRect{b.x + dx, b.y + dy, b.w - 2*dx, b.h - 2*dy}
 	irx, iry := max(0, rx-dx), max(0, ry-dy)
 	if dx <= 0 && dy <= 0 { ib, irx, iry = b, rx, ry }
+	outer_reach_y := dagda.corner_style_reach(ry, b.h, corner_style)
+	inner_reach_y := dagda.corner_style_reach(iry, ib.h, corner_style)
 	clip_x0, clip_x1 := int(rows.x), int(rows.x + rows.w)
 	runs: Span_Runs
 	defer span_runs_flush(r, &runs)
@@ -423,18 +453,18 @@ paint_contour_rows :: proc(r: ^sdl.Renderer, b: sdl.FRect, rx, ry, dx, dy: f32, 
 		// A row wholly on the straight sides of both contours (or wholly
 		// clear of the inner one) has the same extents on every sample
 		// line: one sample is exact.
-		straight :: proc(y0, top, h, ry: f32) -> bool {
-			return y0 - top >= ry && y0 + 1 - top <= h - ry
+		straight :: proc(y0, top, h, reach_y: f32) -> bool {
+			return y0 - top >= reach_y && y0 + 1 - top <= h - reach_y
 		}
 		clear_of :: proc(y0, top, h: f32) -> bool {
 			return y0 + 1 <= top || y0 >= top + h || !(h > 0)
 		}
-		row.uniform = straight(y, b.y, b.h, ry) && (straight(y, ib.y, ib.h, iry) || clear_of(y, ib.y, ib.h))
+		row.uniform = straight(y, b.y, b.h, outer_reach_y) && (straight(y, ib.y, ib.h, inner_reach_y) || clear_of(y, ib.y, ib.h))
 		lines := row.uniform ? 1 : CONTOUR_SUBROWS
 		for k in 0 ..< lines {
 			sy := y + (f32(k) + 0.5) / CONTOUR_SUBROWS
 			if row.uniform { sy = y + 0.5 }
-			l, rr, ok := contour_extent(sy - b.y, b.x, b.w, b.h, rx, ry)
+			l, rr, ok := contour_extent(sy - b.y, b.x, b.w, b.h, rx, ry, corner_style)
 			row.outer_l[k], row.outer_r[k], row.outer_ok[k] = l, rr, ok
 			if ok {
 				any_outer = true
@@ -442,7 +472,7 @@ paint_contour_rows :: proc(r: ^sdl.Renderer, b: sdl.FRect, rx, ry, dx, dy: f32, 
 			} else {
 				all_outer = false
 			}
-			il, ir, iok := contour_extent(sy - ib.y, ib.x, ib.w, ib.h, irx, iry)
+			il, ir, iok := contour_extent(sy - ib.y, ib.x, ib.w, ib.h, irx, iry, corner_style)
 			row.inner_l[k], row.inner_r[k], row.inner_ok[k] = il, ir, iok
 			if iok {
 				any_inner = true
@@ -550,6 +580,7 @@ draw_contour :: proc(r: ^sdl.Renderer, bounds: sdl.FRect, g: Graphic, ellipse: b
 		b.y += (bounds.h-b.h)/2
 		rows = intersect_sdl_rect(rows, canvas_outer_rect(b))
 	}
+	cstyle := ellipse ? dagda.Corner_Style.Circular : g.corner_style
 	rx := clamp(g.corner_radius*sx, 0, b.w/2)
 	ry := clamp(g.corner_radius*sy, 0, b.h/2)
 	if ellipse { rx, ry = b.w/2, b.h/2 }
@@ -566,8 +597,8 @@ draw_contour :: proc(r: ^sdl.Renderer, bounds: sdl.FRect, g: Graphic, ellipse: b
 			outer = ellipse_points(b, b.w/2, b.h/2, &outer_buf)
 			inner = ellipse_points(b, max(0, b.w/2-bx), max(0, b.h/2-by), &inner_buf)
 		} else {
-			outer = rounded_rect_points(b, rx, ry, &outer_buf)
-			inner = rounded_rect_points({b.x + bx, b.y + by, b.w - 2*bx, b.h - 2*by}, max(0, rx-bx), max(0, ry-by), &inner_buf)
+			outer = rounded_rect_points(b, rx, ry, &outer_buf, cstyle)
+			inner = rounded_rect_points({b.x + bx, b.y + by, b.w - 2*bx, b.h - 2*by}, max(0, rx-bx), max(0, ry-by), &inner_buf, cstyle)
 		}
 		if _, _, viable := dash_band_perimeter(outer, inner); viable {
 			// Paint the full filled contour under the dashed stroke, as
@@ -575,7 +606,7 @@ draw_contour :: proc(r: ^sdl.Renderer, bounds: sdl.FRect, g: Graphic, ellipse: b
 			// border (top included) shows the fill — and a transparent
 			// fill still reveals the backdrop.
 			if g.fill.a > 0 {
-				paint_contour_rows(r, b, rx, ry, 0, 0, g.fill, {}, rows)
+				paint_contour_rows(r, b, rx, ry, 0, 0, g.fill, {}, rows, cstyle)
 			}
 			draw_dash_band(r, outer, inner, pattern, to_fcolor(g.stroke))
 			return
@@ -583,7 +614,7 @@ draw_contour :: proc(r: ^sdl.Renderer, bounds: sdl.FRect, g: Graphic, ellipse: b
 		// Non-finite or mismatched contour geometry falls through to the
 		// solid stroke.
 	}
-	paint_contour_rows(r, b, rx, ry, dx, dy, g.fill, g.stroke, rows)
+	paint_contour_rows(r, b, rx, ry, dx, dy, g.fill, g.stroke, rows, cstyle)
 }
 
 @(private = "file")
@@ -890,7 +921,7 @@ graphic_draw :: proc(h: ^Host, el: dagda.Resolved_Element, b: sdl.FRect, sx, sy:
 		}
 		painted := false
 		if ok_pts {
-			painted = draw_surface_fill(h, el, b, surf, g.corner_radius, path_pts, scale*sx, scale*sy, angle, opacity, clip)
+			painted = draw_surface_fill(h, el, b, surf, g.corner_radius, path_pts, scale*sx, scale*sy, angle, opacity, clip, g.corner_style)
 		}
 		if painted {
 			if g.stroke.a > 0 && g.stroke_width > 0 {
@@ -930,7 +961,7 @@ graphic_draw :: proc(h: ^Host, el: dagda.Resolved_Element, b: sdl.FRect, sx, sy:
 		return
 	}
 	if has_grad {
-		_ = draw_gradient_fill(h, el, b, grad, g.corner_radius, nil, scale*sx, scale*sy, angle, opacity, clip)
+		_ = draw_gradient_fill(h, el, b, grad, g.corner_radius, nil, scale*sx, scale*sy, angle, opacity, clip, g.corner_style)
 		if g.stroke.a > 0 && g.stroke_width > 0 {
 			g_stroke := g
 			g_stroke.fill = {}

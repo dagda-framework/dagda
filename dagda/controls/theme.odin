@@ -70,6 +70,8 @@ Tokens :: struct {
 	code: highlight.Theme,
 	// Optional data-table colours. Omitted colours follow the base theme.
 	table: Table_Colors,
+	// Default corner curve for rounded controls and surfaces (#441).
+	corner_style: dagda.Corner_Style,
 }
 
 @(private = "file")

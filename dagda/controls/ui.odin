@@ -335,7 +335,15 @@ add_shape :: proc(ui: ^Ui, id: dagda.Object_Id, role: string, kind: dagda.Elemen
 		return
 	}
 	add_element(ui, {id = id, role = role}, kind, rect)
-	ui.graphics[ui.n_graphics] = {id = id, fill = fill, stroke = stroke, stroke_width = stroke_width, corner_radius = radius, surface = surface}
+	ui.graphics[ui.n_graphics] = {
+		id            = id,
+		fill          = fill,
+		stroke        = stroke,
+		stroke_width  = stroke_width,
+		corner_radius = radius,
+		surface       = surface,
+		corner_style  = kind == .Rectangle ? ui.tokens.corner_style : .Circular,
+	}
 	ui.n_graphics += 1
 }
 

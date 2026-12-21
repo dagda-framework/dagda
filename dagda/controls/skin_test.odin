@@ -349,3 +349,51 @@ test_skin_env_pins :: proc(t: ^testing.T) {
 	testing.expect_value(t, f.ui.skin.selected, 1)
 	testing.expect_value(t, f.ui.skin.report.active, "bevel")
 }
+
+// A skin that sets Tokens.corner_style = .Continuous applies continuous
+// (squircle) corners to panels, buttons, checkboxes, sliders and inputs,
+// and reverts to .Circular when switched back to DEFAULT_SKIN (#441).
+@(test)
+test_skin_continuous_corners :: proc(t: ^testing.T) {
+	f := new(Skin_Fixture)
+	defer free(f)
+	testing.expect(t, ui_init(&f.ui, .Light))
+	defer ui_destroy(&f.ui)
+	lt := tokens(.Light)
+	lt.corner_style = .Continuous
+	lt.radius = 12
+	dt := tokens(.Dark)
+	dt.corner_style = .Continuous
+	dt.radius = 12
+	f.skins[0] = {name = "squircle", light = lt, dark = dt}
+	err, _ := set_skins(&f.ui, f.skins[:1])
+	testing.expect_value(t, err, Skin_Error.None)
+
+	// Default skin keeps .Circular.
+	build_skinned(&f.ui)
+	p0, _ := graphic_of(&f.ui, 1)
+	testing.expect_value(t, p0.corner_style, dagda.Corner_Style.Circular)
+	b0, _ := button_style_of(&f.ui, 2)
+	testing.expect_value(t, b0.corner_style, dagda.Corner_Style.Circular)
+
+	// Switching to the squircle skin propagates .Continuous everywhere.
+	testing.expect(t, use_skin(&f.ui, "squircle"))
+	build_skinned(&f.ui)
+	for id in ([?]dagda.Object_Id{1, part_id(4, 1), part_id(5, 3), part_id(6, 1), part_id(7, 1)}) {
+		g, found := graphic_of(&f.ui, id)
+		testing.expectf(t, found, "graphic %v", id)
+		testing.expectf(t, g.corner_style == .Continuous, "graphic %v corner_style=%v want .Continuous", id, g.corner_style)
+	}
+	b1, _ := button_style_of(&f.ui, 2)
+	testing.expect_value(t, b1.corner_style, dagda.Corner_Style.Continuous)
+	b2, _ := button_style_of(&f.ui, 3)
+	testing.expect_value(t, b2.corner_style, dagda.Corner_Style.Continuous)
+
+	// Switching back to DEFAULT_SKIN restores .Circular.
+	testing.expect(t, use_skin(&f.ui, DEFAULT_SKIN))
+	build_skinned(&f.ui)
+	p2, _ := graphic_of(&f.ui, 1)
+	testing.expect_value(t, p2.corner_style, dagda.Corner_Style.Circular)
+	b3, _ := button_style_of(&f.ui, 2)
+	testing.expect_value(t, b3.corner_style, dagda.Corner_Style.Circular)
+}

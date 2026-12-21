@@ -2672,9 +2672,9 @@ text_edit_draw :: proc(
 			palette.caret = editing_ink(palette.text, palette.selection)
 		}
 	}
-	box_mode, corner_radius := field_box_style(h.frame, id)
+	box_mode, corner_radius, corner_style := field_box_style(h.frame, id)
 	rclip, clip_ix, clip_iy, has_custom_inset := field_draw_box(
-		h, id, box, box_px, zoomed, focused, palette, scale_x, scale_y, skip_gradient, box_mode, corner_radius,
+		h, id, box, box_px, zoomed, focused, palette, scale_x, scale_y, skip_gradient, box_mode, corner_radius, corner_style,
 	)
 
 	prev_clip, prev_clip_enabled, active_clip := field_push_interior_clip(

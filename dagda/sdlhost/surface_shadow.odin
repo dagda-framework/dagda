@@ -34,12 +34,13 @@ button_shadow_draw :: proc(
 	radius: f32,
 	s: dagda.Shadow,
 	scale_x, scale_y, opacity: f32,
+	corner_style: dagda.Corner_Style = .Circular,
 ) {
 	c := &h.shadow_cache
 	if el.info.id in c.batch_done {
 		return
 	}
-	job, ok := button_shadow_job(h, el, rect_px, radius, s, scale_x, scale_y, opacity)
+	job, ok := button_shadow_job(h, el, rect_px, radius, s, scale_x, scale_y, opacity, corner_style)
 	if !ok || h.renderer == nil {
 		return
 	}
@@ -69,6 +70,7 @@ button_shadow_job :: proc(
 	radius: f32,
 	s: dagda.Shadow,
 	scale_x, scale_y, opacity: f32,
+	corner_style: dagda.Corner_Style = .Circular,
 ) -> (job: Shadow_Job, ok: bool) {
 	if !dagda.shadow_valid(s) || !(rect_px.w > 0) || !(rect_px.h > 0) || opacity <= 0 {
 		return
@@ -81,9 +83,10 @@ button_shadow_job :: proc(
 	kx := cs * scale_x
 	ky := cs * scale_y
 	shape := Shadow_Shape{
-		kind  = .Rectangle,
-		b     = rect_px,
-		angle = dagda.rotation_of(h.frame, el.info.id),
+		kind         = .Rectangle,
+		b            = rect_px,
+		angle        = dagda.rotation_of(h.frame, el.info.id),
+		corner_style = corner_style,
 	}
 	if radius > 0 && kx > 0 && ky > 0 {
 		shape.rx = clamp(radius * kx, 0, rect_px.w * 0.5)
@@ -174,7 +177,7 @@ button_shadow_batch_scan :: proc(h: ^Host, el: dagda.Resolved_Element, sx, sy: f
 			if dagda.button_style_face_is_set(style) {
 				radius = max(style.corner_radius.? or_else 0, 0)
 			}
-			job, jok := button_shadow_job(h, e, b, radius, sh, sx, sy, 1)
+			job, jok := button_shadow_job(h, e, b, radius, sh, sx, sy, 1, style.corner_style)
 			if !jok {
 				break scan
 			}
