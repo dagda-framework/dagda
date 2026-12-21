@@ -487,11 +487,13 @@ write_rgba :: proc(b: ^strings.Builder, c: dagda.Color) {
 }
 
 // write_highlights adds "highlights":[{"start","end","text","background",
-// "color"?}] for a styled Label whose spans set a background (#291): the
-// resolved, non-overlapping highlight ranges as committed UTF-8 byte ranges,
-// after later spans override earlier ones. "color" is the explicit text
-// colour over the range; absent, the text uses the element's default colour.
-// Elements without highlights omit the key.
+// "color"?,"background_radius"?,"background_padding"?}] for a styled Label
+// whose spans set a background (#291, #460): the resolved, non-overlapping
+// highlight ranges as committed UTF-8 byte ranges, after later spans override
+// earlier ones. "color" is the explicit text colour over the range; absent,
+// the text uses the element's default colour. "background_radius" and
+// "background_padding" appear only when set. Elements without highlights omit
+// the key.
 write_highlights :: proc(b: ^strings.Builder, frame: dagda.Frame, el: dagda.Resolved_Element) {
 	st, ok := dagda.styled_text_of(frame, el.info.id)
 	if !ok || !dagda.text_style_spans_have_background(st.spans) {
@@ -520,6 +522,14 @@ write_highlights :: proc(b: ^strings.Builder, frame: dagda.Frame, el: dagda.Reso
 		if c, has := hl.color.?; has {
 			strings.write_string(b, ",\"color\":")
 			write_rgba(b, c)
+		}
+		if r, has := hl.background_radius.?; has {
+			strings.write_string(b, ",\"background_radius\":")
+			write_f32_exact(b, r)
+		}
+		if p, has := hl.background_padding.?; has {
+			strings.write_string(b, ",\"background_padding\":")
+			write_f32_exact(b, p)
 		}
 		strings.write_byte(b, '}')
 	}

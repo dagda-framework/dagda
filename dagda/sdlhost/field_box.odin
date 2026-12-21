@@ -380,6 +380,180 @@ field_fill_rect_clipped :: proc(r: ^sdl.Renderer, rect: sdl.FRect, color: sdl.Co
 	}
 }
 
+// field_fill_rounded_rect_clipped fills a device-pixel rounded rectangle
+// (radii rx, ry) clipped against rclip's inner rounded contour with 16-subrow
+// anti-aliasing matching draw_contour and field_fill_rect_clipped (#460).
+@(private = "package")
+field_fill_rounded_rect_clipped :: proc(
+	r: ^sdl.Renderer,
+	phys: sdl.FRect,
+	rx, ry: f32,
+	color: dagda.Color,
+	rclip: Rounded_Clip,
+) {
+	if color.a == 0 || !(phys.w > 0) || !(phys.h > 0) {
+		return
+	}
+	ib := rclip.inner
+	bx0 := max(phys.x, ib.x)
+	by0 := max(phys.y, ib.y)
+	bx1 := min(phys.x + phys.w, ib.x + ib.w)
+	by1 := min(phys.y + phys.h, ib.y + ib.h)
+	if bx1 <= bx0 || by1 <= by0 {
+		return
+	}
+	row_y0 := c.int(math.floor(by0))
+	row_y1 := c.int(math.ceil(by1))
+	col_x0 := c.int(math.floor(bx0))
+	col_x1 := c.int(math.ceil(bx1))
+	if sdl.RenderClipEnabled(r) {
+		clip: sdl.Rect
+		_ = sdl.GetRenderClipRect(r, &clip)
+		row_y0 = max(row_y0, clip.y)
+		row_y1 = min(row_y1, clip.y + clip.h)
+		col_x0 = max(col_x0, clip.x)
+		col_x1 = min(col_x1, clip.x + clip.w)
+	}
+	if row_y1 <= row_y0 || col_x1 <= col_x0 {
+		return
+	}
+
+	old_blend: sdl.BlendMode
+	if !sdl.GetRenderDrawBlendMode(r, &old_blend) {
+		old_blend = {}
+	}
+	_ = sdl.SetRenderDrawBlendMode(r, sdl.BLENDMODE_BLEND)
+	defer _ = sdl.SetRenderDrawBlendMode(r, old_blend)
+
+	for iy in row_y0 ..< row_y1 {
+		y := f32(iy)
+		sub_l, sub_r: [CONTOUR_SUBROWS]f32
+		sub_ok: [CONTOUR_SUBROWS]bool
+		any_ok := false
+		lmin, rmax := f32(math.F32_MAX), f32(-math.F32_MAX)
+		for k in 0 ..< CONTOUR_SUBROWS {
+			sy := y + (f32(k) + 0.5) / CONTOUR_SUBROWS
+			pl, pr, pok := contour_extent(sy - phys.y, phys.x, phys.w, phys.h, rx, ry)
+			if !pok {
+				continue
+			}
+			cl, cr, cok := contour_extent(sy - ib.y, ib.x, ib.w, ib.h, rclip.rx, rclip.ry)
+			if !cok {
+				continue
+			}
+			l := max(pl, cl)
+			rr := min(pr, cr)
+			if rr > l {
+				sub_l[k], sub_r[k], sub_ok[k] = l, rr, true
+				any_ok = true
+				lmin = min(lmin, l)
+				rmax = max(rmax, rr)
+			}
+		}
+		if !any_ok {
+			continue
+		}
+		x0 := max(col_x0, c.int(math.floor(lmin)))
+		x1 := min(col_x1, c.int(math.ceil(rmax)))
+		run_x := x0
+		run_a: u8 = 0
+		for ix in x0 ..< x1 {
+			px := f32(ix)
+			cov: f32 = 0
+			for k in 0 ..< CONTOUR_SUBROWS {
+				if sub_ok[k] {
+					cov += max(0, min(sub_r[k], px + 1) - max(sub_l[k], px))
+				}
+			}
+			cov /= CONTOUR_SUBROWS
+			a := u8(clamp(math.round(cov * f32(color.a)), 0, 255))
+			if a != run_a {
+				if run_a > 0 {
+					sdl.SetRenderDrawColor(r, color.r, color.g, color.b, run_a)
+					span := sdl.FRect{x = f32(run_x), y = y, w = f32(ix - run_x), h = 1}
+					sdl.RenderFillRect(r, &span)
+				}
+				run_x = ix
+				run_a = a
+			}
+		}
+		if run_a > 0 {
+			sdl.SetRenderDrawColor(r, color.r, color.g, color.b, run_a)
+			span := sdl.FRect{x = f32(run_x), y = y, w = f32(x1 - run_x), h = 1}
+			sdl.RenderFillRect(r, &span)
+		}
+	}
+}
+
+// draw_text_background_chip fills one text background chip (for a Text_Link or
+// Text_Style highlight with background_radius or background_padding set, #460),
+// scaling radius_pt by (sx, sy) and clamping to half the chip width/height.
+// Uses draw_contour's 16-subrow anti-aliasing and clips against rclip when
+// inside a rounded editable field.
+@(private = "package")
+draw_text_background_chip :: proc(
+	r: ^sdl.Renderer,
+	phys: sdl.FRect,
+	color: dagda.Color,
+	radius_pt: f32,
+	sx, sy: f32,
+	rclip: Rounded_Clip = {},
+) {
+	if color.a == 0 || !(phys.w > 0) || !(phys.h > 0) {
+		return
+	}
+	rx := radius_pt > 0 ? clamp(radius_pt * sx, 0, phys.w * 0.5) : 0
+	ry := radius_pt > 0 ? clamp(radius_pt * sy, 0, phys.h * 0.5) : 0
+
+	if rx <= 0 || ry <= 0 {
+		if rclip.active {
+			field_fill_rect_clipped(r, phys, {color.r, color.g, color.b, color.a}, rclip)
+		} else if snapped, ok := snap_fill_rect(phys); ok {
+			fill_rect_with_alpha(r, &snapped, {color.r, color.g, color.b, color.a})
+		}
+		return
+	}
+
+	if rclip.active {
+		ib := rclip.inner
+		bx0 := max(phys.x, ib.x)
+		by0 := max(phys.y, ib.y)
+		bx1 := min(phys.x + phys.w, ib.x + ib.w)
+		by1 := min(phys.y + phys.h, ib.y + ib.h)
+		if bx1 <= bx0 || by1 <= by0 {
+			return
+		}
+		outside_ib := phys.x < ib.x || phys.y < ib.y || phys.x + phys.w > ib.x + ib.w || phys.y + phys.h > ib.y + ib.h
+		in_vert_cap := by0 < ib.y + rclip.ry || by1 > ib.y + ib.h - rclip.ry
+		in_horiz_cap := bx0 < ib.x + rclip.rx || bx1 > ib.x + ib.w - rclip.rx
+		if outside_ib || (in_vert_cap && in_horiz_cap) {
+			field_fill_rounded_rect_clipped(r, phys, rx, ry, color, rclip)
+			return
+		}
+	}
+
+	clip := canvas_outer_rect(phys)
+	if sdl.RenderClipEnabled(r) {
+		prev: sdl.Rect
+		_ = sdl.GetRenderClipRect(r, &prev)
+		clip = intersect_sdl_rect(clip, prev)
+	}
+	if clip.w <= 0 || clip.h <= 0 {
+		return
+	}
+	old_blend: sdl.BlendMode
+	if !sdl.GetRenderDrawBlendMode(r, &old_blend) {
+		old_blend = {}
+	}
+	_ = sdl.SetRenderDrawBlendMode(r, sdl.BLENDMODE_BLEND)
+	g := Graphic{
+		fill          = color,
+		corner_radius = radius_pt,
+	}
+	draw_contour(r, phys, g, false, sx, sy, clip)
+	_ = sdl.SetRenderDrawBlendMode(r, old_blend)
+}
+
 // field_rounded_clip_regions partitions the intersection of base_clip and the
 // vertical content band [content_y0, content_y1) into pairwise-disjoint device
 // pixel rectangles whose pixel centres lie inside rclip's rounded inner box.

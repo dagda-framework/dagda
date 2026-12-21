@@ -4,7 +4,24 @@ Changes between releases that can stop an existing app from compiling or
 change what it receives. Each section says what changed, how to fix your
 code and how to check the fix.
 
-## Unreleased: open-with-only document types
+## v0.23.0: rounded, padded text backgrounds (#460)
+
+- **What changed:** `dagda.Text_Style` and `dagda.Text_Highlight` each
+  append two optional fields: `background_radius: Maybe(f32)` and
+  `background_padding: Maybe(f32)`. When neither is set, link and
+  highlight backgrounds paint byte-identically to before and driver
+  `inspect` omits both keys from `"highlights"`. When either is set, the
+  background paints as a rounded, horizontally padded chip centred
+  vertically on the glyphs' ascender and descender (see
+  [styled-text.md](styled-text.md#rounded-padded-backgrounds-mention-chips-460)).
+- **Fix:** nothing to do for existing apps that use named struct
+  literals. Positional `Text_Style{...}` or `Text_Highlight{...}`
+  literals need two trailing `nil` values.
+- **Check:** your app compiles and renders unchanged; setting
+  `background_radius` and `background_padding` on a `Text_Link` or
+  `Text_Style_Span` paints rounded, padded chips.
+
+## v0.23.0: open-with-only document types
 
 - **What changed:** a `document_types` entry in `package.json` takes an
   optional `"open_with_only": true`, which offers the app under "Open

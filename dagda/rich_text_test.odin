@@ -144,20 +144,84 @@ test_text_highlights_resolve :: proc(t: ^testing.T) {
 	}
 }
 
-// #291: which spans glyph layout may skip.
+// #291, #460: which spans glyph layout may skip.
 @(test)
 test_text_style_only_background :: proc(t: ^testing.T) {
 	yellow := Color{255, 230, 0, 255}
 	testing.expect(t, text_style_only_background({background = yellow}))
 	testing.expect(t, text_style_only_background({background = Color{}}))
+	testing.expect(t, text_style_only_background({background = yellow, background_radius = 4, background_padding = 3}))
+	testing.expect(t, text_style_only_background({background_radius = 4}))
+	testing.expect(t, text_style_only_background({background_padding = 2}))
+	testing.expect(t, !text_style_only_background({background_radius = -1}))
+	testing.expect(t, !text_style_only_background({background_padding = math.nan_f32()}))
 	// Fields dropped as invalid do not count as glyph styles.
 	testing.expect(t, text_style_only_background({background = yellow, font_size = 0}))
 	testing.expect(t, text_style_only_background({background = yellow, font_family = "  "}))
+	testing.expect(t, !text_style_only_background({background = yellow, background_radius = 4, color = Color{0, 0, 0, 255}}))
 	testing.expect(t, !text_style_only_background({background = yellow, color = Color{0, 0, 0, 255}}))
 	testing.expect(t, !text_style_only_background({background = yellow, bold = false}))
 	testing.expect(t, !text_style_only_background({background = yellow, font_size = 12}))
 	testing.expect(t, !text_style_only_background({bold = true}))
 	testing.expect(t, !text_style_only_background({}))
+}
+
+// #460: background_radius and background_padding sanitize, resolve through
+// text_highlights_resolve with later-span-wins, and split/merge properly.
+@(test)
+test_text_highlights_resolve_radius_and_padding :: proc(t: ^testing.T) {
+	blue := Color{40, 80, 140, 255}
+	green := Color{32, 96, 64, 255}
+
+	// Sanitization drops negative/NaN/Inf, keeps >= 0.
+	san := text_style_sanitize({
+		background         = blue,
+		background_radius  = -2,
+		background_padding = math.inf_f32(1),
+	})
+	testing.expect(t, san.background_radius == nil)
+	testing.expect(t, san.background_padding == nil)
+	san_zero := text_style_sanitize({background_radius = 0, background_padding = 0})
+	testing.expect_value(t, san_zero.background_radius.? or_else -1, f32(0))
+	testing.expect_value(t, san_zero.background_padding.? or_else -1, f32(0))
+	testing.expect(t, text_style_is_set(san_zero))
+
+	spans := [?]Text_Style_Span{
+		{start = 0, end = 10, style = {background = blue, background_radius = 4, background_padding = 3}},
+		{start = 3, end = 7, style = {background = green}},                                // keeps radius=4, padding=3
+		{start = 5, end = 8, style = {background_radius = 6, background_padding = 0}},     // overrides radius & padding
+		{start = 12, end = 16, style = {background = blue, background_radius = 4}},
+		{start = 16, end = 20, style = {background = blue, background_radius = 4}},        // merges with [12,16)
+	}
+	out: [dynamic]Text_Highlight
+	defer delete(out)
+	text_highlights_resolve(spans[:], &out)
+	if !testing.expect_value(t, len(out), 6) { return }
+
+	// [0, 3): blue, r=4, p=3
+	testing.expect(t, out[0].start == 0 && out[0].end == 3 && out[0].background == blue)
+	testing.expect_value(t, out[0].background_radius.? or_else -1, f32(4))
+	testing.expect_value(t, out[0].background_padding.? or_else -1, f32(3))
+	// [3, 5): green, r=4, p=3
+	testing.expect(t, out[1].start == 3 && out[1].end == 5 && out[1].background == green)
+	testing.expect_value(t, out[1].background_radius.? or_else -1, f32(4))
+	testing.expect_value(t, out[1].background_padding.? or_else -1, f32(3))
+	// [5, 7): green, r=6, p=0
+	testing.expect(t, out[2].start == 5 && out[2].end == 7 && out[2].background == green)
+	testing.expect_value(t, out[2].background_radius.? or_else -1, f32(6))
+	testing.expect_value(t, out[2].background_padding.? or_else -1, f32(0))
+	// [7, 8): blue, r=6, p=0
+	testing.expect(t, out[3].start == 7 && out[3].end == 8 && out[3].background == blue)
+	testing.expect_value(t, out[3].background_radius.? or_else -1, f32(6))
+	testing.expect_value(t, out[3].background_padding.? or_else -1, f32(0))
+	// [8, 10): blue, r=4, p=3
+	testing.expect(t, out[4].start == 8 && out[4].end == 10 && out[4].background == blue)
+	testing.expect_value(t, out[4].background_radius.? or_else -1, f32(4))
+	testing.expect_value(t, out[4].background_padding.? or_else -1, f32(3))
+	// [12, 20): merged blue, r=4, padding nil
+	testing.expect(t, out[5].start == 12 && out[5].end == 20 && out[5].background == blue)
+	testing.expect_value(t, out[5].background_radius.? or_else -1, f32(4))
+	testing.expect(t, out[5].background_padding == nil)
 }
 
 // #291: the common find workload, thousands of disjoint matches, each with

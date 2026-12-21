@@ -858,6 +858,15 @@ jobs:
           SDL_VIDEODRIVER=dummy python3 examples/inline-links/tests/e2e_inline_links.py
           SDL_VIDEODRIVER=offscreen python3 examples/inline-links/tests/e2e_inline_links.py
 
+      - name: Run the mention chips acceptance test (#460)
+        env:
+          SDL_AUDIODRIVER: dummy
+        run: |
+          ./scripts/odin.sh check examples/mention-chips -collection:dagda=. -target:darwin_arm64
+          ./scripts/odin.sh check examples/mention-chips -collection:dagda=. -target:windows_amd64
+          SDL_VIDEODRIVER=dummy DAGDA_DAMAGE_CHECK=1 python3 examples/mention-chips/tests/e2e_mention_chips.py
+          SDL_VIDEODRIVER=offscreen DAGDA_DAMAGE_CHECK=1 python3 examples/mention-chips/tests/e2e_mention_chips.py
+
       - name: Run the native Markdown view acceptance test (#408)
         env:
           SDL_AUDIODRIVER: dummy

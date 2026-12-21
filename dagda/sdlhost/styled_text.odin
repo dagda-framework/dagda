@@ -2159,38 +2159,32 @@ styled_text_layout_draw :: proc(
 			continue
 		}
 
-		// 0. Highlights: behind the glyphs, in the selection's line boxes,
-		// and under the selection painted next.
+		// 0. Highlights: behind the glyphs, in the selection's line boxes
+		// (or centred rounded/padded chips when background_radius or
+		// background_padding is set, #460), and under the selection painted next.
+		cs := frame_canvas_scale(h.frame, layout.zoomed)
 		if len(highlights) > 0 {
 			clear(&hl_rects)
-			styled_line_highlight_rects(layout, &h.font, line, highlights[:], &hl_rects)
+			styled_line_highlight_rects(layout, &h.font, line, highlights[:], &hl_rects, cs)
 			for hr in hl_rects {
 				rect := scale_frect(sdl.FRect{x = draw_origin_x + hr.x, y = draw_origin_y + hr.y, w = hr.width, h = hr.height}, scale_x, scale_y)
-				if rclip.active {
+				if hr.is_chip {
+					draw_text_background_chip(r, rect, hr.color, hr.radius, cs * scale_x, cs * scale_y, rclip)
+				} else if rclip.active {
 					field_fill_rect_clipped(r, rect, {hr.color.r, hr.color.g, hr.color.b, hr.color.a}, rclip)
 				} else {
 					fill_rect_with_alpha(r, &rect, {hr.color.r, hr.color.g, hr.color.b, hr.color.a})
 				}
 			}
 		}
+		if len(layout.links) > 0 {
+			inline_links_draw_backgrounds(layout, h, line, draw_origin_x, draw_origin_y, scale_x, scale_y, rclip)
+		}
 		line_split := false
 		if rclip.active {
 			line_y0 := i32(math.floor((line_y - line.max_px * 0.5 - 3) * scale_y))
 			line_y1 := i32(math.ceil((line_y + line.max_px * 1.5 + 3) * scale_y))
 			line_split = field_rounded_clip_regions(rclip, base_clip, line_y0, line_y1, &round_clips)
-		}
-		if len(layout.links) > 0 {
-			if line_split {
-				for clip in round_clips {
-					cl := clip
-					_ = sdl.SetRenderClipRect(r, &cl)
-					inline_links_draw_backgrounds(layout, h, line, draw_origin_x, draw_origin_y, scale_x, scale_y)
-				}
-				restore := base_clip
-				_ = sdl.SetRenderClipRect(r, &restore)
-			} else {
-				inline_links_draw_backgrounds(layout, h, line, draw_origin_x, draw_origin_y, scale_x, scale_y)
-			}
 		}
 
 		// 1. Selection highlight (focused editable field or read-only selectable label, not composing).
@@ -2351,15 +2345,21 @@ styled_text_layout_draw :: proc(
 	}
 }
 
-// Highlight_Rect is one painted piece of a text highlight (#291), relative to
-// the layout's text origin (layout.text_x, layout.first_line_y) before
-// scrolling: one per visual span of each run a highlight covers, in the same
-// line box (line.y - 3, line.max_px + 6 tall) a selection fills.
+// Highlight_Rect is one painted piece of a text highlight (#291, #460),
+// relative to the layout's text origin (layout.text_x, layout.first_line_y)
+// before scrolling. Without background_radius or background_padding, each piece
+// covers one visual span in the selection's line box (line.y - 3,
+// line.max_px + 6 tall). When either chip field is set, is_chip is true,
+// contiguous visual spans on the line are joined into one piece with horizontal
+// padding applied and vertical bounds centred on the glyphs' ascender/descender,
+// and radius carries the corner radius in logical points.
 @(private = "package")
 Highlight_Rect :: struct {
 	x, y, width, height: f32,
 	color:               dagda.Color,
-	start, end:          int, // the committed bytes this piece paints behind
+	start, end:          int,  // the committed bytes this piece paints behind
+	radius:              f32,  // logical points (0 when sharp)
+	is_chip:             bool, // true when background_radius or background_padding is set
 }
 
 // styled_line_highlight_rects appends the rectangles that paint highlights
@@ -2369,7 +2369,7 @@ Highlight_Rect :: struct {
 // and bidirectional reordering exactly as the glyphs do. A preedit run is
 // not highlighted (it has its own decoration), nor is the line's newline.
 @(private = "package")
-styled_line_highlight_rects :: proc(layout: ^Styled_Text_Layout, font: ^Font, line: Styled_Line, highlights: []dagda.Text_Highlight, out: ^[dynamic]Highlight_Rect) {
+styled_line_highlight_rects :: proc(layout: ^Styled_Text_Layout, font: ^Font, line: Styled_Line, highlights: []dagda.Text_Highlight, out: ^[dynamic]Highlight_Rect, canvas_scale: f32 = 1) {
 	if len(highlights) == 0 || line.run_end <= line.run_start {
 		return
 	}
@@ -2382,18 +2382,122 @@ styled_line_highlight_rects :: proc(layout: ^Styled_Text_Layout, font: ^Font, li
 	if lo >= len(highlights) || highlights[lo].start >= line.byte_end {
 		return
 	}
+
+	hl_is_chip :: proc(hl: dagda.Text_Highlight) -> bool {
+		_, has_r := hl.background_radius.?
+		_, has_p := hl.background_padding.?
+		return has_r || has_p
+	}
+	maybe_f32_eq :: proc(a, b: Maybe(f32)) -> bool {
+		va, ha := a.?
+		vb, hb := b.?
+		return ha == hb && (!ha || va == vb)
+	}
+
+	any_chip := false
+	for k := lo; k < len(highlights) && highlights[k].start < line.byte_end; k += 1 {
+		if hl_is_chip(highlights[k]) {
+			any_chip = true
+			break
+		}
+	}
+
 	spans := make([dynamic]Shaped_Span, 0, 4, context.temp_allocator)
 	defer delete(spans)
-	for run in layout.runs[line.run_start:line.run_end] {
-		if run.is_preedit || run.byte_end <= run.byte_start {
-			continue
-		}
-		for k := lo; k < len(highlights) && highlights[k].start < run.byte_end; k += 1 {
-			hl := highlights[k]
-			if hl.end <= run.byte_start {
+
+	if !any_chip {
+		for run in layout.runs[line.run_start:line.run_end] {
+			if run.is_preedit || run.byte_end <= run.byte_start {
 				continue
 			}
-			a, b := max(hl.start, run.byte_start), min(hl.end, run.byte_end)
+			for k := lo; k < len(highlights) && highlights[k].start < run.byte_end; k += 1 {
+				hl := highlights[k]
+				if hl.end <= run.byte_start {
+					continue
+				}
+				a, b := max(hl.start, run.byte_start), min(hl.end, run.byte_end)
+				clear(&spans)
+				if run.is_image {
+					append(&spans, Shaped_Span{0, run.width})
+				} else if sl := styled_run_line(font, line, run); sl != nil {
+					shaped_selection_spans(sl, a - run.byte_start, b - run.byte_start, &spans)
+				} else {
+					x0 := font_measure_width_face(font, layout.committed[run.byte_start:a], run.px, run.style)
+					x1 := x0 + font_measure_width_face(font, layout.committed[a:b], run.px, run.style)
+					append(&spans, Shaped_Span{x0, x1})
+				}
+				for sp in spans {
+					if sp.x1 > sp.x0 {
+						append(out, Highlight_Rect{
+							x = line.origin_x + run.x + sp.x0, y = line.y - 3,
+							width = sp.x1 - sp.x0, height = line.max_px + 6,
+							color = hl.background, start = a, end = b,
+						})
+					}
+				}
+			}
+		}
+		return
+	}
+
+	chip_spans := make([dynamic]Shaped_Span, 0, 4, context.temp_allocator)
+	defer delete(chip_spans)
+	for k := lo; k < len(highlights) && highlights[k].start < line.byte_end; {
+		hl := highlights[k]
+		if !hl_is_chip(hl) {
+			for run in layout.runs[line.run_start:line.run_end] {
+				if run.is_preedit || run.byte_end <= run.byte_start || hl.end <= run.byte_start || hl.start >= run.byte_end {
+					continue
+				}
+				a, b := max(hl.start, run.byte_start), min(hl.end, run.byte_end)
+				clear(&spans)
+				if run.is_image {
+					append(&spans, Shaped_Span{0, run.width})
+				} else if sl := styled_run_line(font, line, run); sl != nil {
+					shaped_selection_spans(sl, a - run.byte_start, b - run.byte_start, &spans)
+				} else {
+					x0 := font_measure_width_face(font, layout.committed[run.byte_start:a], run.px, run.style)
+					x1 := x0 + font_measure_width_face(font, layout.committed[a:b], run.px, run.style)
+					append(&spans, Shaped_Span{x0, x1})
+				}
+				for sp in spans {
+					if sp.x1 > sp.x0 {
+						append(out, Highlight_Rect{
+							x = line.origin_x + run.x + sp.x0, y = line.y - 3,
+							width = sp.x1 - sp.x0, height = line.max_px + 6,
+							color = hl.background, start = a, end = b,
+						})
+					}
+				}
+			}
+			k += 1
+			continue
+		}
+
+		// Join adjacent highlights that differ only in text colour so one
+		// chip with mixed ink colours paints as a single seamless shape.
+		grp_start := hl.start
+		grp_end := hl.end
+		k2 := k + 1
+		for k2 < len(highlights) && highlights[k2].start < line.byte_end {
+			nxt := highlights[k2]
+			if nxt.start != grp_end || nxt.background != hl.background ||
+			   !maybe_f32_eq(nxt.background_radius, hl.background_radius) ||
+			   !maybe_f32_eq(nxt.background_padding, hl.background_padding) {
+				break
+			}
+			grp_end = nxt.end
+			k2 += 1
+		}
+		k = k2
+
+		clear(&chip_spans)
+		max_asc, max_desc: f32
+		for run in layout.runs[line.run_start:line.run_end] {
+			if run.is_preedit || run.byte_end <= run.byte_start || grp_end <= run.byte_start || grp_start >= run.byte_end {
+				continue
+			}
+			a, b := max(grp_start, run.byte_start), min(grp_end, run.byte_end)
 			clear(&spans)
 			if run.is_image {
 				append(&spans, Shaped_Span{0, run.width})
@@ -2404,15 +2508,45 @@ styled_line_highlight_rects :: proc(layout: ^Styled_Text_Layout, font: ^Font, li
 				x1 := x0 + font_measure_width_face(font, layout.committed[a:b], run.px, run.style)
 				append(&spans, Shaped_Span{x0, x1})
 			}
+			added := false
 			for sp in spans {
 				if sp.x1 > sp.x0 {
-					append(out, Highlight_Rect{
-						x = line.origin_x + run.x + sp.x0, y = line.y - 3,
-						width = sp.x1 - sp.x0, height = line.max_px + 6,
-						color = hl.background, start = a, end = b,
-					})
+					append(&chip_spans, Shaped_Span{line.origin_x + run.x + sp.x0, line.origin_x + run.x + sp.x1})
+					added = true
 				}
 			}
+			if added {
+				if run.is_image {
+					max_asc = max(max_asc, run.image_h)
+				} else {
+					asc := run.ascender > 0 ? run.ascender : font_ascender_face(font, run.px, run.style)
+					desc := font_descender_face(font, run.px, run.style)
+					max_asc = max(max_asc, asc)
+					max_desc = max(max_desc, desc)
+				}
+			}
+		}
+		if len(chip_spans) == 0 {
+			continue
+		}
+		merge_visual_spans(&chip_spans)
+		chip_y, chip_h := text_chip_vertical_bounds(line, font, max_asc, max_desc)
+		rad_pt := hl.background_radius.? or_else 0
+		pad := (hl.background_padding.? or_else 0) * canvas_scale
+		piece_start := max(grp_start, line.byte_start)
+		piece_end := min(grp_end, line.byte_end)
+		for sp in chip_spans {
+			append(out, Highlight_Rect{
+				x       = sp.x0 - pad,
+				y       = chip_y,
+				width   = (sp.x1 - sp.x0) + 2 * pad,
+				height  = chip_h,
+				color   = hl.background,
+				start   = piece_start,
+				end     = piece_end,
+				radius  = rad_pt,
+				is_chip = true,
+			})
 		}
 	}
 }

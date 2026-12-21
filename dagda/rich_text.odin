@@ -35,15 +35,26 @@ import "core:unicode/utf8"
 // span with a fully transparent background (alpha 0) removes an earlier
 // span's highlight from its range. Curved text (App.text_paths) does not
 // paint backgrounds.
+//
+// background_radius and background_padding (#460) shape a background into a
+// rounded, horizontally padded chip (such as an @mention) in logical points
+// (finite values >= 0; negative or non-finite values are treated as omitted).
+// Setting either field also centres the background vertically on the glyphs'
+// ascender/descender rather than the line box, and joins pieces on the same
+// visual line into one rounded shape. Both are paint-only: layout, wrapping,
+// glyph positions, hit-testing, caret and selection geometry are unchanged.
+// When neither is set, painting is unchanged.
 Text_Style :: struct {
-	bold:          Maybe(bool),
-	italic:        Maybe(bool),
-	underline:     Maybe(bool),
-	font_size:     Maybe(f32),
-	color:         Maybe(Color),
-	font_family:   Maybe(string),
-	background:    Maybe(Color),
-	strikethrough: Maybe(bool),
+	bold:               Maybe(bool),
+	italic:             Maybe(bool),
+	underline:          Maybe(bool),
+	font_size:          Maybe(f32),
+	color:              Maybe(Color),
+	font_family:        Maybe(string),
+	background:         Maybe(Color),
+	strikethrough:      Maybe(bool),
+	background_radius:  Maybe(f32),
+	background_padding: Maybe(f32),
 }
 
 // Text_Style_Span applies style to committed UTF-8 byte range [start, end).
@@ -108,8 +119,29 @@ text_family_trim :: proc(name: string) -> string {
 	return name[a:b]
 }
 
-// text_style_sanitize drops an invalid font_size or a blank font_family,
-// leaving it omitted, and trims the family name.
+// text_style_background_radius returns the explicit corner radius when it is a
+// finite number of at least zero.
+text_style_background_radius :: proc(s: Text_Style) -> (radius: f32, ok: bool) {
+	v, has := s.background_radius.?
+	if !has || !(v >= 0) || math.is_inf(v) {
+		return 0, false
+	}
+	return v, true
+}
+
+// text_style_background_padding returns the explicit horizontal padding when
+// it is a finite number of at least zero.
+text_style_background_padding :: proc(s: Text_Style) -> (padding: f32, ok: bool) {
+	v, has := s.background_padding.?
+	if !has || !(v >= 0) || math.is_inf(v) {
+		return 0, false
+	}
+	return v, true
+}
+
+// text_style_sanitize drops invalid numeric fields (non-positive/non-finite
+// font_size, negative/non-finite background_radius or background_padding) or a
+// blank font_family, leaving them omitted, and trims the family name.
 text_style_sanitize :: proc(s: Text_Style) -> Text_Style {
 	out := s
 	if _, ok := text_style_font_size(s); !ok {
@@ -119,6 +151,12 @@ text_style_sanitize :: proc(s: Text_Style) -> Text_Style {
 		out.font_family = f
 	} else {
 		out.font_family = nil
+	}
+	if _, ok := text_style_background_radius(s); !ok {
+		out.background_radius = nil
+	}
+	if _, ok := text_style_background_padding(s); !ok {
+		out.background_padding = nil
 	}
 	return out
 }
@@ -133,31 +171,43 @@ text_style_is_set :: proc(s: Text_Style) -> bool {
 	_, has_family := text_style_font_family(s)
 	_, has_background := s.background.?
 	_, has_strike := s.strikethrough.?
-	return has_bold || has_italic || has_underline || has_size || has_color || has_family || has_background || has_strike
+	_, has_bg_radius := text_style_background_radius(s)
+	_, has_bg_padding := text_style_background_padding(s)
+	return has_bold || has_italic || has_underline || has_size || has_color || has_family || has_background || has_strike || has_bg_radius || has_bg_padding
 }
 
-// Text_Highlight is one resolved background range of styled text (#291):
+// Text_Highlight is one resolved background range of styled text (#291, #460):
 // committed UTF-8 bytes [start, end) painted with background. color is the
 // explicit text colour over the whole range, or nil where the text uses the
-// element's default colour. Ranges are sorted, do not overlap, and are split
-// wherever the background or the explicit text colour changes.
+// element's default colour. background_radius and background_padding carry the
+// resolved chip corner radius and horizontal padding when set. Ranges are
+// sorted, do not overlap, and are split wherever the background, explicit text
+// colour, radius, or padding changes.
 Text_Highlight :: struct {
-	start:      int,
-	end:        int,
-	background: Color,
-	color:      Maybe(Color),
+	start:              int,
+	end:                int,
+	background:         Color,
+	color:              Maybe(Color),
+	background_radius:  Maybe(f32),
+	background_padding: Maybe(f32),
 }
 
-// text_style_only_background reports whether s sets a background and no
-// field that affects the glyphs (bold, italic, underline, a valid font size,
-// colour or a non-blank family). Such a span never changes a run's glyph
+// text_style_only_background reports whether s sets a background field
+// (background, background_radius, or background_padding) and no field that
+// affects the glyphs (bold, italic, underline, strikethrough, a valid font
+// size, colour or a non-blank family). Such a span never changes a run's glyph
 // style, so glyph layout skips it: its boundaries are not style boundaries.
 text_style_only_background :: proc(s: Text_Style) -> bool {
-	if _, has := s.background.?; !has {
+	_, has_bg := s.background.?
+	_, has_rad := text_style_background_radius(s)
+	_, has_pad := text_style_background_padding(s)
+	if !has_bg && !has_rad && !has_pad {
 		return false
 	}
 	glyph := s
 	glyph.background = nil
+	glyph.background_radius = nil
+	glyph.background_padding = nil
 	return !text_style_is_set(text_style_sanitize(glyph))
 }
 
@@ -196,7 +246,9 @@ text_highlights_resolve :: proc(spans: []Text_Style_Span, out: ^[dynamic]Text_Hi
 	for sp, i in spans {
 		_, has_bg := sp.style.background.?
 		_, has_col := sp.style.color.?
-		if (has_bg || has_col) && sp.start < sp.end {
+		_, has_rad := text_style_background_radius(sp.style)
+		_, has_pad := text_style_background_padding(sp.style)
+		if (has_bg || has_col || has_rad || has_pad) && sp.start < sp.end {
 			append(&events, Event{sp.start, i}, Event{sp.end, i})
 		}
 	}
@@ -204,6 +256,11 @@ text_highlights_resolve :: proc(spans: []Text_Style_Span, out: ^[dynamic]Text_Hi
 	// Spans covering the current position, by index (the last one wins).
 	active := make([dynamic]int, 0, 8, scratch)
 	defer delete(active)
+	maybe_f32_eq :: proc(a, b: Maybe(f32)) -> bool {
+		va, ha := a.?
+		vb, hb := b.?
+		return ha == hb && (!ha || va == vb)
+	}
 	for e := 0; e < len(events); {
 		pos := events[e].pos
 		for e < len(events) && events[e].pos == pos {
@@ -225,10 +282,12 @@ text_highlights_resolve :: proc(spans: []Text_Style_Span, out: ^[dynamic]Text_Hi
 			continue
 		}
 		next := events[e].pos
-		bg_idx, col_idx := -1, -1
+		bg_idx, col_idx, rad_idx, pad_idx := -1, -1, -1, -1
 		for a in active {
 			if _, ok := spans[a].style.background.?; ok && a > bg_idx { bg_idx = a }
 			if _, ok := spans[a].style.color.?; ok && a > col_idx { col_idx = a }
+			if _, ok := text_style_background_radius(spans[a].style); ok && a > rad_idx { rad_idx = a }
+			if _, ok := text_style_background_padding(spans[a].style); ok && a > pad_idx { pad_idx = a }
 		}
 		if bg_idx < 0 {
 			continue
@@ -241,16 +300,36 @@ text_highlights_resolve :: proc(spans: []Text_Style_Span, out: ^[dynamic]Text_Hi
 		if col_idx >= 0 {
 			col = spans[col_idx].style.color.?
 		}
+		rad: Maybe(f32)
+		if rad_idx >= 0 {
+			if r, ok := text_style_background_radius(spans[rad_idx].style); ok {
+				rad = r
+			}
+		}
+		pad: Maybe(f32)
+		if pad_idx >= 0 {
+			if p, ok := text_style_background_padding(spans[pad_idx].style); ok {
+				pad = p
+			}
+		}
 		if n := len(out); n > first {
 			last := &out[n - 1]
 			lc, lhas := last.color.?
 			cc, chas := col.?
-			if last.end == pos && last.background == bg && lhas == chas && (!lhas || lc == cc) {
+			if last.end == pos && last.background == bg && lhas == chas && (!lhas || lc == cc) &&
+			   maybe_f32_eq(last.background_radius, rad) && maybe_f32_eq(last.background_padding, pad) {
 				last.end = next
 				continue
 			}
 		}
-		append(out, Text_Highlight{start = pos, end = next, background = bg, color = col})
+		append(out, Text_Highlight{
+			start              = pos,
+			end                = next,
+			background         = bg,
+			color              = col,
+			background_radius  = rad,
+			background_padding = pad,
+		})
 	}
 }
 

@@ -98,8 +98,9 @@ text_link_kind_valid :: proc(k: Text_Link_Kind) -> bool {
 
 // text_link_hover_style_sanitize strips metric-changing fields (bold, italic,
 // font_size, font_family) from a link's hover_style so hovering never alters
-// glyph layout or disagrees with hit-testing. Only colour and decoration
-// fields (color, background, underline, strikethrough) apply on hover.
+// glyph layout or disagrees with hit-testing. Only colour and paint-only
+// decoration fields (color, background, background_radius, background_padding,
+// underline, strikethrough) apply on hover.
 text_link_hover_style_sanitize :: proc(style: Text_Style) -> Text_Style {
 	s := text_style_sanitize(style)
 	s.bold = nil
