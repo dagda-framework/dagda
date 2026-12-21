@@ -266,6 +266,56 @@ the low-contrast build. `dagda/sdlhost/chrome_surface_test.odin` checks
 the pixels at 1× and 2× on the software renderer, high contrast, the
 shadow rule, the driver report, the audit and `surface_text_contrast`.
 
+## System title bar colours (#449)
+
+The system title bar is drawn by the OS, not by Dagda, so on Windows it
+shows in the system's colour whatever the app's theme. Three `App.palette`
+fields colour it to match:
+
+```odin
+palette.title_bar        = dagda.Color{0x1E, 0x22, 0x2A, 255} // the bar
+palette.title_bar_text   = dagda.Color{0xE6, 0xE6, 0xE6, 255} // optional
+palette.title_bar_border = dagda.Color{0x1E, 0x22, 0x2A, 255} // optional
+```
+
+- **Windows 11:** the bar, title and 1-pixel border take the colours
+  (`DWMWA_CAPTION_COLOR`, `DWMWA_TEXT_COLOR`, `DWMWA_BORDER_COLOR`). Dark
+  mode (`DWMWA_USE_IMMERSIVE_DARK_MODE`) follows the bar's lightness, so
+  the minimize, maximize and close glyphs stay readable.
+- **Windows 10:** no caption colours; dark mode still follows the bar.
+- **macOS:** with `title_bar` set, the window's appearance follows the
+  bar's lightness and the bar shows `title_bar` (a transparent title bar
+  over the window's background colour). Text and border colours do not
+  apply, so without `title_bar` the window is left alone.
+- **Linux:** the desktop draws the title bar; nothing changes.
+
+`title_bar_text` defaults to white on a dark bar and black on a light one.
+While all three fields are nil the title bar is never touched, so existing
+apps look exactly as before. A theme switch that rewrites the palette and
+requests a rebuild (as `examples/themed-chrome` does in tokens mode, on
+`on_appearance`) restyles the bar at the next frame; setting the fields back
+to nil restores the system look (on Windows, dark mode goes back to the
+system theme). A window whose palette sets title bar colours is created
+hidden and shown once they are applied, after the system scheme is known,
+so it does not flash the system colour.
+
+Windows also resets dark mode itself: on a theme or accent colour change,
+SDL sets it back from the system theme, with no event when Dagda's own
+appearance is unchanged. The window puts the app's dark mode back straight
+after.
+
+`title-bar-color` on `--control-stdin` reports the wanted colours
+(`want=`, `want_text=`, `want_border=`, `want_dark=`) and what the window
+has now, read when asked (`caption=`, `text=`, `border=`, `dark=`): a value
+read back, `?` accepted but not readable (DWM does not read back caption,
+text or border colours, and macOS values are reported this way), `x`
+refused (Windows 10 has no caption colours) or `-` not asked. Dark mode
+reads back on Windows. `examples/themed-chrome/tests/e2e_title_bar_color.py`
+checks this, including a live light-to-dark switch and, on a Windows
+desktop, that dark mode survives SDL's reset.
+
+For a title bar the app draws itself, with its own controls in it, see #448.
+
 ## Limits
 
 - **Tooltips** keep their built-in colours (a tooltip takes the chrome text and border colours only while a popup surface paints it). **Scrollbars** (#340) follow `Palette.scrollbar_track`, `scrollbar_thumb` and `scrollbar_thumb_active`, deriving from `field_background` / `chrome_surface`, `chrome_border` / `label_border` and `accent` when nil, and `controls.palette_of` fills them from `surface_sunken`, `border_strong` and `accent`. With no palette and a dark or headless appearance, scrollbars keep their original dark colours.

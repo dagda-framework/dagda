@@ -1183,6 +1183,7 @@ Host :: struct {
 	drop:          Drop_State,
 	file_dialog:   File_Dialog_State,
 	appearance:    Appearance_State,
+	title_bar_color: Title_Bar_Color_State, // App.palette's title bar colours on the window (#449)
 	focus:         Focus_State,
 	text_edit:                 Text_Edit_State,
 	text_edit_had_text:        bool,
@@ -2085,6 +2086,7 @@ host_save_screenshot :: proc(h: ^Host, path: string) -> bool {
 host_render :: proc(h: ^Host, screenshot_path := "") -> bool {
 	draw_start := sdl.GetTicksNS()
 	when FRAME_PROBE { if probe.active != .None { probe.draw_start = draw_start } }
+	title_bar_color_sync(h)
 	host_draw(h)
 	text_edit_update_ime_area(&h.text_edit, h.window, &h.font, h.frame, h.app.text_edit, h.app.editable_text_targets, h.app.multiline_text_targets)
 	edit_trace_frame(h)
@@ -3148,6 +3150,29 @@ poll_control_stdin_lines :: proc(
 			} else {
 				fmt.println("CONTROL_ERR ime-area failed")
 			}
+			_ = os.flush(os.stdout)
+		} else if line == "title-bar-color" {
+			// What App.palette's title bar colours ask for, and what the
+			// window has now (read live, #449): "-" not asked, "x" refused,
+			// "?" accepted but not readable.
+			r := title_bar_color_platform_report(h)
+			want := h.title_bar_color.last
+			hex :: proc(ok: bool, c: dagda.Color) -> string {
+				return ok ? fmt.tprintf("%02X%02X%02X", c.r, c.g, c.b) : "-"
+			}
+			fmt.printf(
+				"CONTROL_OK title-bar-color want=%s want_text=%s want_border=%s want_dark=%d platform=%s applied=%d caption=%s text=%s border=%s dark=%s\n",
+				hex(want.has_caption, want.caption),
+				hex(want.has_text, want.text),
+				hex(want.has_border, want.border),
+				want.dark ? 1 : 0,
+				r.platform,
+				h.title_bar_color.ever_set ? 1 : 0,
+				title_bar_readback_string(r.caption),
+				title_bar_readback_string(r.text),
+				title_bar_readback_string(r.border),
+				title_bar_dark_string(r.dark, r.dark_on),
+			)
 			_ = os.flush(os.stdout)
 		} else if line == "window-info" {
 			drv := sdl.GetCurrentVideoDriver()
@@ -4672,6 +4697,8 @@ host_init_window_resources :: proc(h: ^Host, control_stdin: bool, reduced_motion
 	native_menu_init(h, video_driver)
 	title_bar_init(h, video_driver)
 	damage_init(&h.damage, h.app.disable_dirty_regions)
+	// The title bar colours are first applied by appearance_init, once the
+	// system scheme is known (#449).
 }
 
 // host_destroy_window_resources releases all per-window host resources in
@@ -4682,6 +4709,7 @@ host_init_window_resources :: proc(h: ^Host, control_stdin: bool, reduced_motion
 host_destroy_window_resources :: proc(h: ^Host) {
 	host_tasks_destroy(h)
 	native_menu_destroy(h)
+	title_bar_color_platform_destroy(h)
 	host_report_composition(h, {})
 	host_destroy_notifications(h)
 	secure_input_release(&h.secure_input)
@@ -5042,6 +5070,10 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 	created_hidden := tray_start_hidden(app.tray) && !headless
 	if created_hidden { window_flags += {.HIDDEN} }
 	window_flags += title_bar_create_flags(app)
+	// With title bar colours, show the window only after they are on it,
+	// so it never shows the system colour first (#449).
+	colour_hidden := !created_hidden && title_bar_color_wants_hidden_start(app.palette, headless)
+	if colour_hidden { window_flags += {.HIDDEN} }
 	h.display_sim = &h.own_display_sim
 	if !host_create_window_and_renderer(title_cstr, w, ht, window_flags, app.display, h.display_sim, &h.window, &h.renderer, &h.observed_display) {
 		fmt.eprintf("SDL_CreateWindowAndRenderer failed: %s\n", sdl.GetError())
@@ -5079,6 +5111,9 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 	startup_timing_phase(&startup_timing, &startup_timing.dev_restore_ms)
 
 	appearance_init(&h, deterministic)
+	if colour_hidden && h.window != nil {
+		_ = sdl.ShowWindow(h.window)
+	}
 	host_tray_init(&h, string(sdl.GetCurrentVideoDriver()), headless)
 	if tray_should_start_hidden(h.app.tray, &h.tray, headless) {
 		h.tray.window_hidden = true

@@ -715,6 +715,8 @@ dh_palette :: proc(h: ^Host, hv: ^u64, p: dagda.Palette) {
 	dh_maybe_color(hv, p.scrollbar_track)
 	dh_maybe_color(hv, p.scrollbar_thumb)
 	dh_maybe_color(hv, p.scrollbar_thumb_active)
+	// title_bar, title_bar_text and title_bar_border (#449) colour the OS
+	// title bar, not window pixels: deliberately not hashed.
 }
 
 @(private = "file")

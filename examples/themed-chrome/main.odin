@@ -63,6 +63,10 @@ SEPIA :: dagda.Palette{
 	chrome_highlight      = dagda.Color{200, 160, 90, 255},
 	chrome_highlight_text = dagda.Color{30, 20, 10, 255},
 	accent                = dagda.Color{160, 80, 20, 255},
+	// The system title bar matches the menu bar (#449).
+	title_bar             = dagda.Color{240, 230, 210, 255},
+	title_bar_text        = dagda.Color{50, 34, 18, 255},
+	title_bar_border      = dagda.Color{170, 140, 100, 255},
 }
 
 Palette_Mode :: enum {
@@ -171,6 +175,13 @@ theme :: proc(s: ^State) {
 	case .Tokens:
 		a := sdlhost.system_appearance()
 		s.palette = controls.palette_of(controls.tokens(controls.scheme_for(a), 1, a.contrast == .High))
+		// The system title bar matches the menu bar, and follows light and
+		// dark with the rest of the theme (#449).
+		if bar, ok := s.palette.chrome_bar.?; ok {
+			s.palette.title_bar = bar
+		} else {
+			s.palette.title_bar = s.palette.background
+		}
 	case .Custom:
 		s.palette = SEPIA
 	}

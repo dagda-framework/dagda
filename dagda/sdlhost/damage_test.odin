@@ -379,7 +379,9 @@ test_damage_palette_every_field_invalidates :: proc(t: ^testing.T) {
 	sync.mutex_guard(&sdl_test_mu)
 	// Guard against new Palette fields being added without updating dh_palette
 	// and this test.
-	testing.expect_value(t, len(reflect.struct_field_names(dagda.Palette)), 34)
+	// The three title bar fields (#449) colour the OS title bar, outside the
+	// window's pixels, so they are checked below to leave the hash alone.
+	testing.expect_value(t, len(reflect.struct_field_names(dagda.Palette)), 37)
 
 	Probe_App :: struct {
 		elements: [2]dagda.Canvas_Element,
@@ -490,6 +492,18 @@ test_damage_palette_every_field_invalidates :: proc(t: ^testing.T) {
 	check_field(t, &h, &p.palette, "scrollbar_track",          proc(p: ^dagda.Palette, c: dagda.Color, sh: dagda.Shadow, sf: dagda.Surface) { p.scrollbar_track = c }, c1, sh1, sf1)
 	check_field(t, &h, &p.palette, "scrollbar_thumb",          proc(p: ^dagda.Palette, c: dagda.Color, sh: dagda.Shadow, sf: dagda.Surface) { p.scrollbar_thumb = c }, c1, sh1, sf1)
 	check_field(t, &h, &p.palette, "scrollbar_thumb_active",   proc(p: ^dagda.Palette, c: dagda.Color, sh: dagda.Shadow, sf: dagda.Surface) { p.scrollbar_thumb_active = c }, c1, sh1, sf1)
+
+	// Title bar colours (#449) are applied to the OS title bar by
+	// title_bar_color_sync, not painted, so they must not force a repaint.
+	{
+		p.palette = {}
+		testing.expect(t, host_render(&h))
+		before := damage_global_hash(&h, 640, 400, 1, 1)
+		p.palette.title_bar = c1
+		p.palette.title_bar_text = c1
+		p.palette.title_bar_border = c1
+		testing.expect_value(t, damage_global_hash(&h, 640, 400, 1, 1), before)
+	}
 }
 
 @(test)
