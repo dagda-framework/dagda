@@ -182,7 +182,6 @@ def test_start_hidden_open_second_instance_and_login(binary: Path, client: Path,
     xdg_config = tmp / "xdg-config"
     win_reg_root = ""
     if LINUX:
-        env.pop("DAGDA_AUTOSTART_DIR", None)
         env.pop("APPIMAGE", None)
         env.pop("FLATPAK_ID", None)
         env["XDG_CONFIG_HOME"] = str(xdg_config)
@@ -334,7 +333,12 @@ def main():
         binary = tmp / f"tray-start-hidden{EXE}"
         client = tmp / f"dagda-client{EXE}"
         odin = odin_command()
-        subprocess.run(odin + ["build", "examples/tray-start-hidden", "-collection:dagda=.", f"-out:{binary}"], cwd=ROOT, check=True)
+        # The define lets the Windows run read DAGDA_LAUNCH_AT_LOGIN_REG_ROOT, so it
+        # never touches the real HKCU Run key. Shipped apps are built without it.
+        subprocess.run(
+            odin + ["build", "examples/tray-start-hidden", "-collection:dagda=.",
+                    "-define:DAGDA_LAUNCH_AT_LOGIN_TEST_ROOT=true", f"-out:{binary}"],
+            cwd=ROOT, check=True)
         subprocess.run(odin + ["build", "examples/dagda-client", "-collection:dagda=.", f"-out:{client}"], cwd=ROOT, check=True)
 
         test_start_hidden_open_second_instance_and_login(binary, client, tmp, env)

@@ -160,8 +160,6 @@ when ODIN_OS == .Linux {
 			delete(tmp)
 		}
 
-		prev_override, had_override := os.lookup_env("DAGDA_AUTOSTART_DIR", context.allocator)
-		defer { restore_env("DAGDA_AUTOSTART_DIR", prev_override, had_override); delete(prev_override) }
 		prev_xdg, had_xdg := os.lookup_env("XDG_CONFIG_HOME", context.allocator)
 		defer { restore_env("XDG_CONFIG_HOME", prev_xdg, had_xdg); delete(prev_xdg) }
 		prev_appimage, had_appimage := os.lookup_env("APPIMAGE", context.allocator)
@@ -169,7 +167,6 @@ when ODIN_OS == .Linux {
 		prev_flatpak, had_flatpak := os.lookup_env("FLATPAK_ID", context.allocator)
 		defer { restore_env("FLATPAK_ID", prev_flatpak, had_flatpak); delete(prev_flatpak) }
 
-		_ = os.unset_env("DAGDA_AUTOSTART_DIR")
 		_ = os.unset_env("APPIMAGE")
 		_ = os.unset_env("FLATPAK_ID")
 		_ = os.set_env("XDG_CONFIG_HOME", tmp)

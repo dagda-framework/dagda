@@ -8,9 +8,14 @@ import win32 "core:sys/windows"
 
 // Windows HKCU\...\Run + StartupApproved\Run backend for launch_at_login (#432).
 //
-// Tests may set DAGDA_LAUNCH_AT_LOGIN_REG_ROOT (for example
+// Test builds may set DAGDA_LAUNCH_AT_LOGIN_REG_ROOT (for example
 // "Software\DagdaTest\run-1234") to redirect both Run and StartupApproved\Run
-// under HKCU\<root> without touching the user's real startup entries.
+// under HKCU\<root> without touching the user's real startup entries. Only
+// `odin test` builds and builds made with
+// -define:DAGDA_LAUNCH_AT_LOGIN_TEST_ROOT=true read it; shipped apps ignore it.
+
+@(private = "file")
+LAUNCH_AT_LOGIN_TEST_ROOT :: #config(DAGDA_LAUNCH_AT_LOGIN_TEST_ROOT, false) || ODIN_TEST
 
 foreign import launch_advapi32 "system:Advapi32.lib"
 
@@ -42,7 +47,8 @@ WIN_DEFAULT_STARTUP_APPROVED_SUBKEY :: `Software\Microsoft\Windows\CurrentVersio
 
 @(private = "file")
 win_launch_subkeys :: proc(allocator := context.temp_allocator) -> (run_subkey, approved_subkey: string) {
-	if root := os.get_env("DAGDA_LAUNCH_AT_LOGIN_REG_ROOT", context.temp_allocator); len(root) > 0 {
+	when LAUNCH_AT_LOGIN_TEST_ROOT {
+		root := os.get_env("DAGDA_LAUNCH_AT_LOGIN_REG_ROOT", context.temp_allocator)
 		clean := strings.trim_right(root, `\/`)
 		if len(clean) > 0 {
 			return fmt.aprintf(`%s\Run`, clean, allocator = allocator),

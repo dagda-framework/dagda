@@ -9,9 +9,8 @@ import "core:strings"
 // Linux XDG autostart backend for launch_at_login (#432).
 //
 // Writes $XDG_CONFIG_HOME/autostart/<app_id>.desktop (default
-// ~/.config/autostart/<app_id>.desktop). Tests may set DAGDA_AUTOSTART_DIR or
-// XDG_CONFIG_HOME to isolate autostart files without touching the user's real
-// ~/.config/autostart directory.
+// ~/.config/autostart/<app_id>.desktop). Tests set XDG_CONFIG_HOME to isolate
+// autostart files without touching the user's real ~/.config/autostart.
 
 @(private = "file")
 linux_is_flatpak :: proc() -> bool {
@@ -23,9 +22,6 @@ linux_is_flatpak :: proc() -> bool {
 
 @(private = "file")
 linux_autostart_dir :: proc(allocator := context.temp_allocator) -> (dir: string, ok: bool) {
-	if override := os.get_env("DAGDA_AUTOSTART_DIR", context.temp_allocator); len(override) > 0 {
-		return strings.clone(override, allocator), true
-	}
 	if xdg := os.get_env("XDG_CONFIG_HOME", context.temp_allocator); len(xdg) > 0 {
 		joined, err := filepath.join({xdg, "autostart"}, allocator)
 		if err == nil && len(joined) > 0 {

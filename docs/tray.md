@@ -140,7 +140,7 @@ toggle whether the OS starts the app automatically when the user signs in:
 
 ```odin
 login_cfg := sdlhost.Launch_At_Login_Config{
-	app_id = "dev.example.MyApp", // match package.json "id"
+	app_id = "dev.example.MyApp", // package.json "id", not "windows.app_id"
 	name   = "My App",
 }
 
@@ -163,9 +163,14 @@ ok := sdlhost.set_launch_at_login(login_cfg, true, args[:])
   executable path followed by `args`. Reading back also inspects
   `HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run`,
   so an app disabled in Task Manager or Windows Settings reads as `.Off`.
-  Re-enabling clears any stale `StartupApproved\Run` disable. Matching
-  `app_id` to `package.json` `"id"` ensures the Dagda Windows installer
-  (`dagda/installer`) deletes both values on uninstall.
+  Re-enabling clears any stale `StartupApproved\Run` disable.
+
+  **Set `app_id` to your `package.json` `"id"`** (the reverse-DNS name, such
+  as `dev.example.MyApp`), the same value you pass to `single_instance` and
+  `updates`. It is not `windows.app_id`, the installer's GUID. The Dagda
+  Windows installer removes the `Run` and `StartupApproved\Run` values named
+  `"id"` on uninstall; under any other name they stay behind and Windows
+  keeps trying to start the deleted app at every sign-in.
 - **macOS**: uses `SMAppService.mainAppService` (macOS 13+). Unbundled dev
   builds report `.Unavailable`. If macOS requires user approval,
   `launch_at_login` returns `.Needs_Approval` so the app can direct the user
@@ -175,8 +180,10 @@ ok := sdlhost.set_launch_at_login(login_cfg, true, args[:])
   whenever `launch_at_login()` is `.On`.
 
 For automated tests without touching real login items, set `XDG_CONFIG_HOME`
-or `DAGDA_AUTOSTART_DIR` on Linux, or `DAGDA_LAUNCH_AT_LOGIN_REG_ROOT`
-(an `HKCU` subkey root) on Windows.
+on Linux. On Windows, build with `-define:DAGDA_LAUNCH_AT_LOGIN_TEST_ROOT=true`
+and set `DAGDA_LAUNCH_AT_LOGIN_REG_ROOT` to an `HKCU` subkey such as
+`Software\MyAppTest\run-1`; apps built without the define (and every app you
+ship) ignore the variable. `odin test` builds always honour it.
 
 ## Driver inspection and headless tests
 

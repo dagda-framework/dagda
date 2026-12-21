@@ -37,8 +37,9 @@ Launch_At_Login :: enum {
 Launch_At_Login_Config :: struct {
 	// Stable reverse-DNS application identifier (e.g. "dev.dagda.Tray").
 	// Required on Linux (filename stem <app_id>.desktop) and Windows (Run
-	// value name; match package.json "id" so the Dagda installer removes the
-	// same value on uninstall).
+	// value name). Use package.json "id", not the "windows.app_id" GUID: the
+	// Dagda installer removes the Run value named "id" on uninstall, and a
+	// value under any other name keeps launching the deleted app at sign-in.
 	app_id: string,
 	// Human-readable display name written to Name= in the Linux .desktop
 	// entry. Falls back to app_id when empty.
