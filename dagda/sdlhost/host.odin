@@ -4132,7 +4132,7 @@ host_dispatch_mouse_event :: proc(h: ^Host, ev: ^sdl.Event) -> bool {
 					_ = focus_clear(&h.focus)
 					clicks := ev.button.clicks > 0 ? ev.button.clicks : 1
 					_ = inline_link_arm_press(h, {ev.button.x, ev.button.y}, clicks, .Shift in press_mods)
-					started, changed := text_edit_press_id(&h.text_edit, h.ime_window, &h.font, h.frame, h.app.text_edit, id, ev.button.x, h.app.editable_text_targets, .Shift in press_mods, ev.button.y, h.app.multiline_text_targets)
+					started, changed := text_edit_press_id(&h.text_edit, h.ime_window, &h.font, h.frame, h.app.text_edit, id, ev.button.x, h.app.editable_text_targets, .Shift in press_mods, ev.button.y, h.app.multiline_text_targets, clicks)
 					if changed {
 						h.needs_redraw = true
 					}

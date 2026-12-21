@@ -157,6 +157,69 @@ shaped_cluster_char_offset :: proc(line: ^Shaped_Line, local_x: f32) -> (byte_of
 	return best_start, true
 }
 
+// text_hit_test_detail returns both the nearest caret boundary (offset,
+// affinity) and the starting byte offset of the grapheme cluster directly
+// under line_x (char_offset, with inside_run true when line_x falls strictly
+// inside the painted line width [0, width)). Used by editable fields for
+// double-click word selection and triple-click paragraph selection (#458).
+@(private = "package")
+text_hit_test_detail :: proc(
+	font: ^Font,
+	text: string,
+	px: f32,
+	style: Run_Face,
+	line_x: f32,
+) -> (offset: int, affinity: Caret_Affinity, char_offset: int, inside_run: bool) {
+	if len(text) == 0 {
+		return 0, .Auto, 0, false
+	}
+	if line := shape_line(font, text, px, style); line != nil {
+		off, aff := shaped_hit_test(line, line_x)
+		inside := line_x >= 0 && line_x < line.width
+		char_off := off
+		if inside {
+			if c, ok := shaped_cluster_char_offset(line, line_x); ok {
+				char_off = clamp(c, 0, max(len(text) - 1, 0))
+			}
+		}
+		return off, aff, char_off, inside
+	}
+
+	// Unshaped fallback: walk grapheme clusters with per-cluster widths.
+	left: f32 = 0
+	hit_off := len(text)
+	hit_found := false
+	char_off := 0
+	char_found := false
+	last_cluster_start := 0
+	it := utf8.decode_grapheme_iterator_make(text)
+	for {
+		cluster, g, ok := utf8.decode_grapheme_iterate(&it)
+		if !ok {
+			break
+		}
+		c_start := g.byte_index
+		last_cluster_start = c_start
+		adv := font_measure_width_face(font, cluster, px, style)
+		if !hit_found && line_x < left + adv * 0.5 {
+			hit_off = c_start
+			hit_found = true
+		}
+		if !char_found && line_x >= left && line_x < left + adv {
+			char_off = c_start
+			char_found = true
+		}
+		left += adv
+	}
+	inside := line_x >= 0 && line_x < left
+	if !inside {
+		char_off = hit_off
+	} else if !char_found {
+		char_off = last_cluster_start
+	}
+	return hit_off, .Auto, char_off, inside
+}
+
 // styled_layout_hit_test_line_detail hit-tests target_rel_x (relative to
 // layout.text_x) against visual line line_idx, returning the full Text_Hit
 // (byte offset, bidi affinity, run index, visual line index, strict horizontal
