@@ -1,5 +1,6 @@
 package sdlhost
 
+import "core:fmt"
 import "dagda:dagda"
 
 // System title bar colours (#449).
@@ -38,25 +39,72 @@ Title_Bar_Color_State :: struct {
 	applied:    bool, // last is on the window
 	last:       Title_Bar_Colors,
 	ever_set:   bool, // colours were applied once, so unset must restore
-	// Read back from the platform after applying, for `title-bar-color`.
-	report:     Title_Bar_Color_Report,
+	accepted:   Title_Bar_Accepted, // what the platform took at the last apply
+	hooked:     bool, // Windows: the window is subclassed to re-apply after SDL resets
+}
+
+// Title_Bar_Accepted records which parts of the last apply the platform
+// took; `title-bar-color` reports the rest as refused.
+@(private = "package")
+Title_Bar_Accepted :: struct {
+	caption, text, border, dark: bool,
+}
+
+// Title_Bar_Readback is what `title-bar-color` can say about one value.
+@(private = "package")
+Title_Bar_Readback :: enum u8 {
+	Not_Asked,  // "-": the palette does not set it, or the platform has no title bar
+	Refused,    // "x": the platform refused it (Windows 10 has no caption colours)
+	Unreadable, // "?": accepted, but the platform cannot read it back
+	Read,       // the value read back from the window now
 }
 
 @(private = "package")
-Title_Bar_Color_Report :: struct {
-	platform:   string, // "windows", "cocoa" or "none"
-	caption_ok: bool,   // the platform took (and on Windows reads back) the colour
-	caption:    dagda.Color,
-	text_ok:    bool,
-	text:       dagda.Color,
-	border_ok:  bool,
-	border:     dagda.Color,
-	dark_ok:    bool,
-	dark:       bool,
+Title_Bar_Color_Value :: struct {
+	state: Title_Bar_Readback,
+	color: dagda.Color,
 }
 
-// title_bar_color_is_dark reports whether light text reads better on c
-// (relative luminance below one half, sRGB weights).
+// Title_Bar_Color_Report is read from the window when `title-bar-color` is
+// asked, not remembered from the last apply, so it shows a reset made
+// behind Dagda's back.
+@(private = "package")
+Title_Bar_Color_Report :: struct {
+	platform: string, // "windows", "cocoa" or "none"
+	caption:  Title_Bar_Color_Value,
+	text:     Title_Bar_Color_Value,
+	border:   Title_Bar_Color_Value,
+	dark:     Title_Bar_Readback,
+	dark_on:  bool,
+}
+
+// title_bar_readback_string formats one report value for `title-bar-color`.
+@(private = "package")
+title_bar_readback_string :: proc(v: Title_Bar_Color_Value, allocator := context.temp_allocator) -> string {
+	switch v.state {
+	case .Not_Asked:  return "-"
+	case .Refused:    return "x"
+	case .Unreadable: return "?"
+	case .Read:       return fmt.aprintf("%02X%02X%02X", v.color.r, v.color.g, v.color.b, allocator = allocator)
+	}
+	return "-"
+}
+
+// title_bar_dark_string formats the dark-mode report value.
+@(private = "package")
+title_bar_dark_string :: proc(state: Title_Bar_Readback, on: bool) -> string {
+	switch state {
+	case .Not_Asked:  return "-"
+	case .Refused:    return "x"
+	case .Unreadable: return "?"
+	case .Read:       return on ? "1" : "0"
+	}
+	return "-"
+}
+
+// title_bar_color_is_dark reports whether light text reads better on c:
+// a Rec. 709 weighted sum of the gamma-encoded channels below one half (a
+// cheap approximation of relative luminance, which would linearise first).
 @(private = "package")
 title_bar_color_is_dark :: proc(c: dagda.Color) -> bool {
 	l := 0.2126 * f32(c.r) + 0.7152 * f32(c.g) + 0.0722 * f32(c.b)
@@ -89,7 +137,9 @@ title_bar_colors_want :: proc(palette: ^dagda.Palette, system_dark: bool) -> (wa
 }
 
 // title_bar_color_sync applies App.palette's title bar colours when they
-// differ from what is on the window. Called before each present.
+// differ from what is on the window. Called once the appearance is known
+// (appearance_init, before the window is first shown when colours are set)
+// and before each present.
 @(private = "package")
 title_bar_color_sync :: proc(h: ^Host) {
 	if h == nil || h.window == nil {
@@ -103,7 +153,7 @@ title_bar_color_sync :: proc(h: ^Host) {
 	if st.applied && st.last == want {
 		return
 	}
-	title_bar_color_platform_apply(h, want)
+	st.accepted = title_bar_color_platform_apply(h, want)
 	st.last = want
 	st.applied = true
 	if want.set {
@@ -112,10 +162,23 @@ title_bar_color_sync :: proc(h: ^Host) {
 }
 
 // title_bar_color_invalidate makes the next frame apply the colours again,
-// after a desktop theme change (SDL resets Windows dark mode then).
+// after Dagda's effective appearance changes (the system dark mode used when
+// only text or border is set may have changed).
 @(private = "package")
 title_bar_color_invalidate :: proc(h: ^Host) {
 	if h != nil {
 		h.title_bar_color.applied = false
+	}
+}
+
+// title_bar_color_wants_hidden_start reports whether a new window should be
+// created hidden and shown only after title_bar_color_sync, so it never
+// shows the system title bar colour first. Only where colours apply.
+@(private = "package")
+title_bar_color_wants_hidden_start :: proc(palette: ^dagda.Palette, headless: bool) -> bool {
+	when ODIN_OS == .Windows || ODIN_OS == .Darwin {
+		return !headless && title_bar_colors_want(palette, false).set
+	} else {
+		return false
 	}
 }

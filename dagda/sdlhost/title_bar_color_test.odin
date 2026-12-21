@@ -45,6 +45,28 @@ test_title_bar_color_is_dark :: proc(t: ^testing.T) {
 	testing.expect(t, !title_bar_color_is_dark({0xFA, 0xCC, 0x15, 255}))
 }
 
+@(test)
+test_title_bar_readback_strings :: proc(t: ^testing.T) {
+	// "-" not asked, "x" refused, "?" accepted but unreadable, else the value read.
+	testing.expect_value(t, title_bar_readback_string({state = .Not_Asked}), "-")
+	testing.expect_value(t, title_bar_readback_string({state = .Refused}), "x")
+	testing.expect_value(t, title_bar_readback_string({state = .Unreadable}), "?")
+	testing.expect_value(t, title_bar_readback_string({state = .Read, color = {0xF0, 0xE6, 0xD2, 255}}), "F0E6D2")
+	testing.expect_value(t, title_bar_dark_string(.Read, true), "1")
+	testing.expect_value(t, title_bar_dark_string(.Read, false), "0")
+	testing.expect_value(t, title_bar_dark_string(.Unreadable, true), "?")
+	testing.expect_value(t, title_bar_dark_string(.Not_Asked, false), "-")
+	// A colour palette asks for a hidden start only where colours apply.
+	p := dagda.Palette{title_bar = dagda.Color{1, 2, 3, 255}}
+	when ODIN_OS == .Windows || ODIN_OS == .Darwin {
+		testing.expect(t, title_bar_color_wants_hidden_start(&p, false))
+	} else {
+		testing.expect(t, !title_bar_color_wants_hidden_start(&p, false))
+	}
+	testing.expect(t, !title_bar_color_wants_hidden_start(&p, true))
+	testing.expect(t, !title_bar_color_wants_hidden_start(nil, false))
+}
+
 when ODIN_OS == .Windows {
 	@(test)
 	test_title_bar_colorref :: proc(t: ^testing.T) {

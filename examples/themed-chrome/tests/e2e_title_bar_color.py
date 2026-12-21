@@ -10,10 +10,14 @@ Starts examples/themed-chrome and reads `title-bar-color` on --control-stdin:
           `prefer --appearance dark`, the palette is rebuilt dark and the
           title bar follows (dark mode on, a dark caption).
 
-With the windows video driver it also checks what DWM reports back: dark mode
-matches, and each colour reads back as asked, or "-" where Windows does not
-support it (Windows 10 and Server 2022 have no caption colour). Headless
-drivers report platform=none.
+With the windows video driver it also checks what the window has now (read
+live when asked): dark mode reads back as wanted, and each colour was
+accepted ("?": DWM takes caption, text and border colours but does not read
+them back) or refused ("x": Windows 10 and Server 2022 have no caption
+colours). It then sends the window WM_SETTINGCHANGE "ImmersiveColorSet",
+which makes SDL reset dark mode from the system theme (an accent colour
+change does this too, with no SDL event), and checks the app's dark mode is
+back. Headless drivers report platform=none.
 
 Usage:
     SDL_VIDEODRIVER=dummy python3 examples/themed-chrome/tests/e2e_title_bar_color.py
@@ -125,10 +129,44 @@ def check_platform(c: dict[str, str], label: str) -> None:
             assert c["platform"] == "none", f"{label}: {c}"
         return
     assert c["platform"] == "windows", f"{label}: {c}"
-    assert c["dark"] == c["want_dark"], f"{label}: dark mode not applied: {c}"
+    assert c["dark"] == c["want_dark"], f"{label}: dark mode reads back {c['dark']}, wanted {c['want_dark']}: {c}"
     for got, want in (("caption", "want"), ("text", "want_text"), ("border", "want_border")):
-        # "-": not supported on this Windows build (no caption colours before Windows 11).
-        assert c[got] in (c[want], "-"), f"{label}: {got} reads back {c[got]}, wanted {c[want]}: {c}"
+        if c[want] == "-":
+            assert c[got] == "-", f"{label}: {got} reported without being asked: {c}"
+        else:
+            # A read-back value must match; "?" accepted but unreadable;
+            # "x" refused (no caption colours before Windows 11).
+            assert c[got] in (c[want], "?", "x"), f"{label}: {got} is {c[got]}, wanted {c[want]}: {c}"
+
+
+def immersive_color_set(app: "App", label: str) -> None:
+    """Send the app's window the theme message SDL resets dark mode on, then
+    check the app's dark mode is back (Windows desktop only)."""
+    if HEADLESS or os.name != "nt":
+        return
+    import ctypes
+    from ctypes import wintypes as W
+
+    u32 = ctypes.WinDLL("user32")
+    found: list[int] = []
+    proto = ctypes.WINFUNCTYPE(W.BOOL, W.HWND, W.LPARAM)
+
+    def each(hwnd, _):
+        pid = W.DWORD()
+        u32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        if pid.value == app.proc.pid and u32.IsWindowVisible(hwnd):
+            found.append(hwnd)
+        return True
+
+    u32.EnumWindows(proto(each), 0)
+    assert found, f"{label}: no visible window for pid {app.proc.pid}"
+    u32.SendMessageTimeoutW.argtypes = [W.HWND, W.UINT, W.WPARAM, ctypes.c_wchar_p, W.UINT, W.UINT, ctypes.POINTER(ctypes.c_size_t)]
+    res = ctypes.c_size_t()
+    sent = u32.SendMessageTimeoutW(found[0], 0x001A, 0, "ImmersiveColorSet", 0x0002, 5000, ctypes.byref(res))
+    assert sent, f"{label}: WM_SETTINGCHANGE was not delivered"
+    c = app.colors()
+    assert c["dark"] == c["want_dark"], f"{label}: dark mode {c['dark']} after ImmersiveColorSet, wanted {c['want_dark']}: {c}"
+    print(f"ok {label}: dark mode {c['dark']} kept after ImmersiveColorSet")
 
 
 def main() -> None:
@@ -153,6 +191,7 @@ def main() -> None:
             assert c["applied"] == "1", c
             check_platform(c, "custom")
             print(f"ok custom: {c}")
+            immersive_color_set(app, "custom")
         finally:
             app.close()
 
@@ -165,6 +204,7 @@ def main() -> None:
             dark = app.wait_colors(lambda c: c["want_dark"] == "1", "switching to dark")
             assert dark["want"] != light["want"], f"caption did not change: {light} -> {dark}"
             check_platform(dark, "tokens dark")
+            immersive_color_set(app, "tokens dark")
             print(f"ok tokens: light {light['want']} -> dark {dark['want']} (platform {dark['platform']}, dark={dark['dark']})")
         finally:
             app.close()

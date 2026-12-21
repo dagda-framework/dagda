@@ -283,9 +283,10 @@ palette.title_bar_border = dagda.Color{0x1E, 0x22, 0x2A, 255} // optional
   mode (`DWMWA_USE_IMMERSIVE_DARK_MODE`) follows the bar's lightness, so
   the minimize, maximize and close glyphs stay readable.
 - **Windows 10:** no caption colours; dark mode still follows the bar.
-- **macOS:** the window's appearance follows the bar's lightness, and the
-  bar shows `title_bar` (a transparent title bar over the window's
-  background colour). Text and border colours do not apply.
+- **macOS:** with `title_bar` set, the window's appearance follows the
+  bar's lightness and the bar shows `title_bar` (a transparent title bar
+  over the window's background colour). Text and border colours do not
+  apply, so without `title_bar` the window is left alone.
 - **Linux:** the desktop draws the title bar; nothing changes.
 
 `title_bar_text` defaults to white on a dark bar and black on a light one.
@@ -293,14 +294,25 @@ While all three fields are nil the title bar is never touched, so existing
 apps look exactly as before. A theme switch that rewrites the palette and
 requests a rebuild (as `examples/themed-chrome` does in tokens mode, on
 `on_appearance`) restyles the bar at the next frame; setting the fields back
-to nil restores the system look. The colours are applied before the first
-frame, so a new window does not flash the system colour.
+to nil restores the system look (on Windows, dark mode goes back to the
+system theme). A window whose palette sets title bar colours is created
+hidden and shown once they are applied, after the system scheme is known,
+so it does not flash the system colour.
+
+Windows also resets dark mode itself: on a theme or accent colour change,
+SDL sets it back from the system theme, with no event when Dagda's own
+appearance is unchanged. The window puts the app's dark mode back straight
+after.
 
 `title-bar-color` on `--control-stdin` reports the wanted colours
-(`want=`, `want_text=`, `want_border=`, `want_dark=`) and, on Windows, what
-DWM reads back (`caption=`, `text=`, `border=`, `dark=`; `-` where the
-build does not support it). `examples/themed-chrome/tests/e2e_title_bar_color.py`
-checks both, including a live light-to-dark switch.
+(`want=`, `want_text=`, `want_border=`, `want_dark=`) and what the window
+has now, read when asked (`caption=`, `text=`, `border=`, `dark=`): a value
+read back, `?` accepted but not readable (DWM does not read back caption,
+text or border colours, and macOS values are reported this way), `x`
+refused (Windows 10 has no caption colours) or `-` not asked. Dark mode
+reads back on Windows. `examples/themed-chrome/tests/e2e_title_bar_color.py`
+checks this, including a live light-to-dark switch and, on a Windows
+desktop, that dark mode survives SDL's reset.
 
 For a title bar the app draws itself, with its own controls in it, see #448.
 
