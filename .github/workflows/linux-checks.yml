@@ -939,6 +939,12 @@ jobs:
           SDL_AUDIODRIVER: dummy
         run: python3 examples/menu-bar/tests/e2e_menu_bar.py
 
+      - name: Run the custom title bar acceptance test (#448)
+        env:
+          SDL_VIDEODRIVER: dummy
+          SDL_AUDIODRIVER: dummy
+        run: python3 examples/custom-titlebar/tests/e2e_custom_titlebar.py
+
       - name: Run the format shortcuts acceptance test
         env:
           SDL_AUDIODRIVER: dummy
@@ -1494,6 +1500,7 @@ jobs:
           python3 examples/styled-text/tests/e2e_styled_text.py
           MENUS=1 python3 examples/menu-bar/tests/e2e_menu_bar.py
           python3 examples/toolbar-dropdowns/tests/e2e_toolbar_dropdowns.py
+          python3 examples/custom-titlebar/tests/e2e_custom_titlebar.py
 
       - name: Upload the macOS accessibility evidence
         if: always()
@@ -1948,6 +1955,21 @@ jobs:
           & ./scripts/odin.ps1 test dagda/sdlhost "-collection:dagda=." "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true" "-define:ODIN_TEST_NAMES=sdlhost.content_scale_from_sdl_cases,sdlhost.content_scale_parse_cases,sdlhost.content_scale_converts_pointer_events"
           if ($LASTEXITCODE -ne 0) { exit 1 }
           python examples/counter/tests/e2e_content_scale.py
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+
+      - name: Run the custom title bar unit and acceptance tests on Windows (#448)
+        timeout-minutes: 10
+        env:
+          SDL_VIDEODRIVER: dummy
+          SDL_AUDIODRIVER: dummy
+        run: |
+          $pin = (Get-Content -Raw dagda.lock | ConvertFrom-Json).platforms.'windows-amd64'
+          $env:ODIN = (Resolve-Path ".tools/odin-$($pin.version)/odin.exe").Path
+          $env:LIB = "C:\vcpkg\installed\x64-windows\lib;$env:LIB"
+          $env:PATH = "C:\vcpkg\installed\x64-windows\bin;$env:PATH"
+          & ./scripts/odin.ps1 test dagda/sdlhost "-collection:dagda=." "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true" "-define:ODIN_TEST_NAMES=sdlhost.test_title_bar_hit_test_resize_edges,sdlhost.test_title_bar_hit_test_drag_vs_interactive_vs_max,sdlhost.test_title_bar_actions_and_double_click,sdlhost.test_title_bar_a11y_names,sdlhost.test_title_bar_menu_in_strip_and_driver"
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          python examples/custom-titlebar/tests/e2e_custom_titlebar.py
           if ($LASTEXITCODE -ne 0) { exit 1 }
 
       - name: Fit new windows on the display on Windows (#446)

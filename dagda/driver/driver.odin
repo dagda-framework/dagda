@@ -716,6 +716,10 @@ write_resolved_element :: proc(b: ^strings.Builder, frame: dagda.Frame, el: dagd
 	write_shadow(b, frame, el)
 	write_text_path(b, frame, el)
 	write_surface(b, frame, el)
+	if tb_role := dagda.title_bar_role_of(frame, el.info.id); tb_role != .None {
+		strings.write_string(b, ",\"title_bar\":")
+		write_json_string(b, dagda.title_bar_role_name(tb_role))
+	}
 	strings.write_string(b, ",\"actions\":[")
 	first := true
 	if .Activate in el.actions {

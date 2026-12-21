@@ -67,6 +67,8 @@ button_draw :: proc(
 	is_hovered := !disabled && h.has_hovered && h.hovered_id == el.info.id
 
 	fill, border, text_col: sdl.Color
+	tb_role := dagda.title_bar_role_of(h.frame, el.info.id)
+	is_window_btn := title_bar_is_window_button(tb_role)
 	toggle_state, is_toggle := dagda.toggle_state_of(h.frame, el.info.id)
 	dropdown, is_dropdown := dagda.dropdown_of(h.frame, el.info.id)
 	picker, is_picker := dagda.color_picker_of(h.frame, el.info.id)
@@ -90,6 +92,8 @@ button_draw :: proc(
 		}
 		border = dropdown.expanded ? ch.control_open_border : ch.control_border
 		text_col = ch.control_text
+	} else if is_window_btn {
+		fill, border, text_col = title_bar_default_button_colors(h, tb_role, is_hovered, is_pressed)
 	} else if !is_toggle {
 		pal := host_palette(h)
 		if is_pressed {
@@ -263,6 +267,19 @@ button_draw :: proc(
 				text_box_pop_clip(r, previous, had_clip)
 			}
 		}
+	} else if is_window_btn {
+		if fill.a > 0 {
+			wb_blend: sdl.BlendMode
+			sdl.GetRenderDrawBlendMode(r, &wb_blend)
+			sdl.SetRenderDrawBlendMode(r, sdl.BLENDMODE_BLEND)
+			sdl.SetRenderDrawColor(r, fill.r, fill.g, fill.b, fill.a)
+			fill_rect_snapped(r, rect_draw)
+			sdl.SetRenderDrawBlendMode(r, wb_blend)
+		}
+		if border.a > 0 {
+			sdl.SetRenderDrawColor(r, border.r, border.g, border.b, border.a)
+			stroke_rect_snapped(r, rect_draw)
+		}
 	} else {
 		sdl.SetRenderDrawColor(r, fill.r, fill.g, fill.b, fill.a)
 		fill_rect_snapped(r, rect_draw)
@@ -315,6 +332,10 @@ button_draw :: proc(
 			font_draw_text(&h.font, r, el.text, tx, ty, px, text_col, scale_x, scale_y, device_baseline = true)
 		}
 		text_box_pop_clip(r, previous, had_clip)
+		return
+	}
+	if is_window_btn && len(el.text) == 0 {
+		title_bar_draw_button_icon(h, tb_role, rect_face, text_col, scale_x, scale_y)
 		return
 	}
 	font_draw_text(&h.font, r, el.text, tx, ty, px, text_col, scale_x, scale_y, device_baseline = true)

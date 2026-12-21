@@ -149,6 +149,11 @@ a11y_resolve_declared_element :: proc(h: ^Host, el: dagda.Resolved_Element, node
 	multiline := !masked && text_edit_is_multiline(h.app.text_edit, h.app.editable_text_targets, h.app.multiline_text_targets, el.info.id)
 	role := a11y_effective_role(el, node, editable, multiline)
 	name := a11y_effective_name(el, node, editable, masked)
+	if len(node.name) == 0 {
+		if tb_name := title_bar_a11y_default_name(h, el.info.id); len(tb_name) > 0 {
+			name = tb_name
+		}
+	}
 	level := 0
 	if role == .Heading {
 		level = max(node.level, 0)

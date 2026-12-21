@@ -244,6 +244,10 @@ Frame :: struct {
 	// the frame, and frame_destroy does not free it.
 	line_extents: []Line_Extent,
 	data_tables: []Data_Table_Info,
+	// Resolved custom title bar roles (#448). Borrowed, not owned: resolve and
+	// resolve_canvas leave it empty, a host fills it with storage it keeps
+	// alive as long as the frame, and frame_destroy does not free it.
+	title_bar_elements: []Title_Bar_Element,
 }
 
 // element_disabled reports whether an element definition resolves disabled:

@@ -414,6 +414,7 @@ open_window :: proc(session: ^Window_Session, app: App) -> (id: Window_Id, handl
 	if session.high_dpi {
 		window_flags += {.HIGH_PIXEL_DENSITY}
 	}
+	window_flags += title_bar_create_flags(h.app)
 	// As run: with title bar colours, show the window once they are on it (#449).
 	colour_hidden := title_bar_color_wants_hidden_start(h.app.palette, deterministic)
 	if colour_hidden {
@@ -825,6 +826,10 @@ multi_tick_windows :: proc(session: ^Window_Session, ticks: u64, anim_dt_ms: f32
 			session.exit_code = 1
 			session.running = false
 		}
+		if session.running && !slot.closing && h.title_bar.has_pending_activate && !title_bar_drain_pending(h) {
+			session.exit_code = 1
+			session.running = false
+		}
 		// As run's loop: keep the focused control in view, and finish a
 		// file dialog that has been answered (#296).
 		poll_rebuild := false
@@ -925,6 +930,7 @@ sdl_event_window_id :: proc(ev: ^sdl.Event) -> sdl.WindowID {
 	case .WINDOW_EXPOSED, .WINDOW_RESIZED, .WINDOW_PIXEL_SIZE_CHANGED,
 	     .WINDOW_ENTER_FULLSCREEN, .WINDOW_LEAVE_FULLSCREEN,
 	     .WINDOW_DISPLAY_CHANGED, .WINDOW_DISPLAY_SCALE_CHANGED,
+	     .WINDOW_MAXIMIZED, .WINDOW_RESTORED, .WINDOW_MINIMIZED,
 	     .WINDOW_CLOSE_REQUESTED, .WINDOW_FOCUS_GAINED, .WINDOW_FOCUS_LOST,
 	     .WINDOW_MOUSE_ENTER, .WINDOW_MOUSE_LEAVE:
 		return ev.window.windowID

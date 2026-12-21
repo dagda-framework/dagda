@@ -469,13 +469,20 @@ menu_bar_title_rect :: proc(h: ^Host, index: int) -> dagda.Rect {
 		return {}
 	}
 	m := menu_metrics(h)
-	x: f32 = 8
+	slot, has_slot := title_bar_menu_bar_rect(h)
+	x: f32 = has_slot ? slot.x : 8
+	ty: f32 = m.title_y
+	th: f32 = m.title_h
+	if has_slot {
+		th = min(m.title_h, slot.height)
+		ty = slot.y + max((slot.height - th) * 0.5, 0)
+	}
 	for i in 0 ..= index {
 		disp := menu_display_text_temp(h.app.menus[i].text)
 		tw := font_measure_width_face(&h.font, disp, m.font_px, m.face)
 		w := max(math.ceil(tw) + m.title_pad_x * 2, m.title_min_w)
 		if i == index {
-			return {x = x, y = m.title_y, width = w, height = m.title_h}
+			return {x = x, y = ty, width = w, height = th}
 		}
 		x += w + m.title_gap
 	}
@@ -503,7 +510,11 @@ menu_popup_rect :: proc(h: ^Host) -> dagda.Rect {
 	case .Menu_Bar:
 		tr := menu_bar_title_rect(h, h.menu.menu_index)
 		x = tr.x
-		y = m.bar_h
+		if slot, has_slot := title_bar_menu_bar_rect(h); has_slot {
+			y = slot.y + slot.height
+		} else {
+			y = m.bar_h
+		}
 	case .Context:
 		x = h.menu.anchor.x
 		y = h.menu.anchor.y
@@ -1508,6 +1519,7 @@ host_sync_driver_frame :: proc(h: ^Host) {
 		inline_images  = h.frame.inline_images,
 		line_extents   = h.frame.line_extents,
 		data_tables    = h.frame.data_tables,
+		title_bar_elements = h.frame.title_bar_elements,
 	}
 	// Dev source metadata follows the projected frame (#168): menu/dropdown/
 	// colour-picker chrome switches inspect/tree to driver_frame, and the
@@ -1726,18 +1738,22 @@ menu_draw :: proc(h: ^Host, scale_x, scale_y: f32) {
 	m := menu_metrics(h)
 	// 1. Menu bar strip and titles.
 	if bar_visible {
-		bar_rect := dagda.Rect{0, 0, h.viewport.width, m.bar_h}
-		bar_surface := chrome_surface_fill(h, .Bar, .Bar, 0, bar_rect, scale_x, scale_y, win_clip) // #313
-		if !bar_surface {
-			bar := scale_frect({x = 0, y = 0, w = h.viewport.width, h = m.bar_h}, scale_x, scale_y)
-			sdl.SetRenderDrawColor(r, ch.bar.r, ch.bar.g, ch.bar.b, ch.bar.a)
-			fill_rect_snapped(r, bar)
-		}
-		// A chrome border with alpha 0 is not drawn (chrome_border_drawn).
-		if chrome_border_drawn(ch.bar_border) {
-			border_y := scale_frect({x = 0, y = m.bar_h - 1, w = h.viewport.width, h = 1}, scale_x, scale_y)
-			sdl.SetRenderDrawColor(r, ch.bar_border.r, ch.bar_border.g, ch.bar_border.b, ch.bar_border.a)
-			fill_rect_snapped(r, border_y)
+		slot_rect, in_strip := title_bar_menu_bar_rect(h)
+		bar_rect := in_strip ? slot_rect : dagda.Rect{0, 0, h.viewport.width, m.bar_h}
+		bar_surface := false
+		if !in_strip {
+			bar_surface = chrome_surface_fill(h, .Bar, .Bar, 0, bar_rect, scale_x, scale_y, win_clip) // #313
+			if !bar_surface {
+				bar := scale_frect({x = 0, y = 0, w = h.viewport.width, h = m.bar_h}, scale_x, scale_y)
+				sdl.SetRenderDrawColor(r, ch.bar.r, ch.bar.g, ch.bar.b, ch.bar.a)
+				fill_rect_snapped(r, bar)
+			}
+			// A chrome border with alpha 0 is not drawn (chrome_border_drawn).
+			if chrome_border_drawn(ch.bar_border) {
+				border_y := scale_frect({x = 0, y = m.bar_h - 1, w = h.viewport.width, h = 1}, scale_x, scale_y)
+				sdl.SetRenderDrawColor(r, ch.bar_border.r, ch.bar_border.g, ch.bar_border.b, ch.bar_border.a)
+				fill_rect_snapped(r, border_y)
+			}
 		}
 
 		show_ul := menu_show_underlines(h)

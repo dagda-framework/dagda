@@ -1420,6 +1420,13 @@ damage_hash_element :: proc(
 			dh_bool(&hv, true)
 			dh_int(&hv, int(tstate))
 		}
+		// Custom title bar window buttons (#448) draw from window state: the
+		// glyph dims while inactive and maximize becomes restore.
+		if tb_role := dagda.title_bar_role_of(h.frame, el.info.id); title_bar_is_window_button(tb_role) {
+			dh_int(&hv, int(tb_role))
+			dh_bool(&hv, h.window_active)
+			dh_bool(&hv, h.window_maximized)
+		}
 		if dd, is_dd := dagda.dropdown_of(h.frame, el.info.id); is_dd {
 			dh_bool(&hv, true)
 			dh_bool(&hv, dd.disabled)

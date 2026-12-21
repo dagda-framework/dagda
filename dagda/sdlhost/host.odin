@@ -116,6 +116,12 @@ action_dispatch_trampoline :: proc(user_data: rawptr, id: dagda.Object_Id, actio
 			return rebuild
 		}
 	}
+	// A custom title bar window button performs its window action (#448).
+	if h != nil && action == .Activate {
+		if handled, rebuild := title_bar_activate(h, id); handled {
+			return rebuild
+		}
+	}
 	return action_dispatch_handle(d, h, id, action)
 }
 
@@ -1042,6 +1048,20 @@ App :: struct {
 	custom_drawings: []Custom_Drawing,
 	// When true, the window is created without SDL_WINDOW_RESIZABLE (#427).
 	fixed_size: bool,
+	// Opt-in custom title bar mode (#448, docs/custom-titlebar.md). .System
+	// (the default) keeps the OS title bar unchanged. .Custom removes the
+	// system caption on Windows (preserving Aero Snap, shadow, rounded corners,
+	// and Windows 11 snap layouts) and enables a transparent full-size-content
+	// title bar on macOS; Linux desktop keeps the system title bar.
+	title_bar: Title_Bar_Mode,
+	// macOS only: when true in .Custom mode, hides the system traffic light
+	// buttons instead of keeping them and reporting their inset.
+	title_bar_hide_traffic_lights: bool,
+	// Optional borrowed table marking elements in a custom title bar as .Drag,
+	// .Window_Minimize, .Window_Maximize, .Window_Close, or .Menu_Bar (#448).
+	// Keep the backing array valid until run returns and refresh entries only
+	// from the host-thread builder.
+	title_bar_elements: []dagda.Title_Bar_Element,
 }
 
 Run_Options :: struct {
@@ -1148,6 +1168,10 @@ Host :: struct {
 	submenu_index:           Submenu_Index, // O(1) lookup of active App.submenus entries (#266)
 	viewport:                  dagda.Size,
 	fullscreen:                bool,
+	window_active:             bool,
+	window_maximized:          bool,
+	window_minimized:          bool,
+	title_bar:                 Title_Bar_State,
 	has_fullscreen_request:    bool,
 	last_fullscreen_request:   bool,
 	fullscreen_ops:            Fullscreen_Ops,
@@ -1494,6 +1518,7 @@ host_rebuild_frame :: proc(h: ^Host) -> bool {
 	}
 	host_resolve_label_styles(h)
 	host_resolve_button_styles(h)
+	host_resolve_title_bar_elements(h)
 	host_resolve_field_styles(h)
 	if !host_resolve_toggle_buttons(h) {
 		h.has_focus_restore = false
@@ -4048,6 +4073,16 @@ host_dispatch_mouse_event :: proc(h: ^Host, ev: ^sdl.Event) -> bool {
 		}
 	}
 	if menu_consumed { return true }
+	// Double-clicking a custom title bar .Drag region toggles maximize/restore (#448).
+	if ev.type == .MOUSE_BUTTON_DOWN && ev.button.button == sdl.BUTTON_LEFT && ev.button.clicks == 2 {
+		if consumed, rebuild := title_bar_handle_double_click(h, {ev.button.x, ev.button.y}); consumed {
+			if rebuild && !host_rebuild_frame(h) {
+				return false
+			}
+			h.needs_redraw = true
+			return true
+		}
+	}
 	if !captured {
 		scroll_consumed, scroll_rebuild := scroll_handle_mouse(h, ev)
 		if scroll_rebuild {
@@ -4616,7 +4651,28 @@ host_handle_window_event :: proc(h: ^Host, ev: ^sdl.Event) -> bool {
 	case .WINDOW_EXPOSED, .WINDOW_RESIZED, .WINDOW_PIXEL_SIZE_CHANGED:
 		if ev.type == .WINDOW_PIXEL_SIZE_CHANGED { lcd_window_refresh(h) }
 		_, _ = host_sync_fullscreen_state(h, host_window_is_fullscreen(h))
+		if h.window != nil {
+			flags := sdl.GetWindowFlags(h.window)
+			h.window_maximized = .MAXIMIZED in flags
+			h.window_minimized = .MINIMIZED in flags
+		}
 		return host_rebuild_frame(h)
+	case .WINDOW_MAXIMIZED, .WINDOW_RESTORED, .WINDOW_MINIMIZED:
+		// Read the window's real state: events arrive after the fact and a
+		// restore can leave the window maximized (restoring a minimized,
+		// maximized window).
+		maximized, minimized := ev.type == .WINDOW_MAXIMIZED, ev.type == .WINDOW_MINIMIZED
+		if h.window != nil && !appearance_is_headless_driver(string(sdl.GetCurrentVideoDriver())) {
+			flags := sdl.GetWindowFlags(h.window)
+			maximized = .MAXIMIZED in flags
+			minimized = .MINIMIZED in flags
+		}
+		changed := maximized != h.window_maximized || minimized != h.window_minimized
+		h.window_maximized = maximized
+		h.window_minimized = minimized
+		if changed && h.app.title_bar == .Custom {
+			return host_rebuild_frame(h)
+		}
 	}
 	return true
 }
@@ -4639,6 +4695,7 @@ host_init_window_resources :: proc(h: ^Host, control_stdin: bool, reduced_motion
 	}
 	h.tooltip = tooltip_init()
 	native_menu_init(h, video_driver)
+	title_bar_init(h, video_driver)
 	damage_init(&h.damage, h.app.disable_dirty_regions)
 	// The title bar colours are first applied by appearance_init, once the
 	// system scheme is known (#449).
@@ -4722,6 +4779,7 @@ host_destroy_window_resources :: proc(h: ^Host) {
 	}
 	hover_destroy(&h.hover)
 	tray_destroy(&h.tray)
+	title_bar_destroy(h)
 	if h.window != nil {
 		sdl.DestroyWindow(h.window)
 		h.window = nil
@@ -4771,7 +4829,7 @@ host_dispatch_window_event_body :: proc(
 		damage_reset_target(&h.damage)
 		h.needs_redraw = true
 		return true, false
-	case .WINDOW_EXPOSED, .WINDOW_RESIZED, .WINDOW_PIXEL_SIZE_CHANGED, .WINDOW_ENTER_FULLSCREEN, .WINDOW_LEAVE_FULLSCREEN, .WINDOW_DISPLAY_CHANGED, .WINDOW_DISPLAY_SCALE_CHANGED:
+	case .WINDOW_EXPOSED, .WINDOW_RESIZED, .WINDOW_PIXEL_SIZE_CHANGED, .WINDOW_ENTER_FULLSCREEN, .WINDOW_LEAVE_FULLSCREEN, .WINDOW_DISPLAY_CHANGED, .WINDOW_DISPLAY_SCALE_CHANGED, .WINDOW_MAXIMIZED, .WINDOW_RESTORED, .WINDOW_MINIMIZED:
 		return host_handle_window_event(h, ev), false
 	case .DISPLAY_ORIENTATION:
 		lcd_window_refresh(h)
@@ -4833,6 +4891,8 @@ host_dispatch_window_event_body :: proc(
 		}
 		return true, false
 	case .WINDOW_FOCUS_GAINED:
+		active_changed := !h.window_active
+		h.window_active = true
 		host_seed_held_modifiers(h, sdl.GetModState())
 		host_notifications_on_focus_gained(h)
 		host_sync_masked_input(h)
@@ -4840,7 +4900,7 @@ host_dispatch_window_event_body :: proc(
 		// Observed by a11y_sync on the host loop to track real window focus.
 		// Also refresh system appearance in case accessibility/motion settings
 		// changed while unfocused.
-		if appearance_refresh(h) && !h.closing {
+		if (appearance_refresh(h) || (active_changed && h.app.title_bar == .Custom)) && !h.closing {
 			if !host_rebuild_frame(h) {
 				return false, false
 			}
@@ -4850,8 +4910,17 @@ host_dispatch_window_event_body :: proc(
 		}
 		return true, false
 	case .KEY_DOWN, .KEY_UP, .WINDOW_FOCUS_LOST:
+		focus_lost_rebuild := false
+		if ev.type == .WINDOW_FOCUS_LOST {
+			if h.window_active {
+				h.window_active = false
+				if h.app.title_bar == .Custom {
+					focus_lost_rebuild = true
+				}
+			}
+		}
 		needs_rebuild, has_pending_edit, pending_edit := host_dispatch_key_event(h, ev)
-		if needs_rebuild {
+		if needs_rebuild || focus_lost_rebuild {
 			if !host_rebuild_frame(h) {
 				if has_pending_edit {
 					dagda.edit_destroy(&h.text_edit.session, &pending_edit)
@@ -5000,6 +5069,7 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 	if host_high_density(headless, opts.density) { window_flags += {.HIGH_PIXEL_DENSITY} }
 	created_hidden := tray_start_hidden(app.tray) && !headless
 	if created_hidden { window_flags += {.HIDDEN} }
+	window_flags += title_bar_create_flags(app)
 	// With title bar colours, show the window only after they are on it,
 	// so it never shows the system colour first (#449).
 	colour_hidden := !created_hidden && title_bar_color_wants_hidden_start(app.palette, headless)
@@ -5448,6 +5518,10 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 			}
 		}
 		if running && len(h.native_menu.pending) > 0 && !native_menu_poll(&h) {
+			exit_code = 1
+			running = false
+		}
+		if running && h.title_bar.has_pending_activate && !title_bar_drain_pending(&h) {
 			exit_code = 1
 			running = false
 		}
