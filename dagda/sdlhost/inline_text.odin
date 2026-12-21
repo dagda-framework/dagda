@@ -1138,9 +1138,57 @@ inline_image_draw_run :: proc(
 	}
 }
 
+// merge_visual_spans sorts spans left-to-right and merges overlapping or
+// touching pieces (within 0.5 layout pixels) so a multi-run or bidi link /
+// highlight on one visual line paints as one continuous rounded shape (#460).
+@(private = "package")
+merge_visual_spans :: proc(spans: ^[dynamic]Shaped_Span) {
+	if len(spans^) <= 1 {
+		return
+	}
+	slice.sort_by(spans^[:], proc(a, b: Shaped_Span) -> bool {
+		if a.x0 != b.x0 { return a.x0 < b.x0 }
+		return a.x1 < b.x1
+	})
+	out_len := 0
+	for sp in spans^ {
+		if sp.x1 <= sp.x0 {
+			continue
+		}
+		if out_len > 0 && sp.x0 <= spans^[out_len - 1].x1 + 0.5 {
+			spans^[out_len - 1].x1 = max(spans^[out_len - 1].x1, sp.x1)
+		} else {
+			spans^[out_len] = sp
+			out_len += 1
+		}
+	}
+	resize(spans, out_len)
+}
+
+// text_chip_vertical_bounds computes the layout-relative (y, height) of a
+// rounded or padded text background chip centred vertically on the covered
+// glyphs' ascender and descender on line's shared baseline (#460).
+@(private = "package")
+text_chip_vertical_bounds :: proc(line: Styled_Line, font: ^Font, max_asc, max_desc: f32) -> (rel_y, height: f32) {
+	asc := max_asc
+	desc := max_desc
+	if asc <= 0 && desc <= 0 {
+		asc = line.ascender
+		desc = font_descender_face(font, line.max_px, {})
+	}
+	baseline_rel := line.y + line.ascender
+	rel_y = baseline_rel - asc
+	height = max(asc + desc, 1)
+	return
+}
+
 // inline_links_draw_backgrounds paints any Text_Link.style.background or
 // hovered Text_Link.hover_style.background on line, behind the glyphs and
-// under any active selection.
+// under any active selection. When neither background_radius nor
+// background_padding is set, it runs the legacy sharp-rectangle path
+// byte-identically; when either is set (#460), spans on line are merged into
+// one rounded, horizontally padded shape centred vertically on the glyphs'
+// ascender/descender.
 @(private = "package")
 inline_links_draw_backgrounds :: proc(
 	layout: ^Styled_Text_Layout,
@@ -1148,12 +1196,16 @@ inline_links_draw_backgrounds :: proc(
 	line: Styled_Line,
 	draw_origin_x, draw_origin_y: f32,
 	scale_x, scale_y: f32,
+	rclip: Rounded_Clip = {},
 ) {
 	if len(layout.links) == 0 {
 		return
 	}
 	spans := make([dynamic]Shaped_Span, 0, 4, context.temp_allocator)
 	defer delete(spans)
+	chip_spans := make([dynamic]Shaped_Span, 0, 4, context.temp_allocator)
+	defer delete(chip_spans)
+	cs := frame_canvas_scale(h.frame, layout.zoomed)
 	for link in layout.links {
 		if link.id != layout.element_id || link.end <= line.byte_start || link.start >= line.byte_end {
 			continue
@@ -1164,6 +1216,8 @@ inline_links_draw_backgrounds :: proc(
 			bg = c
 			has_bg = true
 		}
+		bg_radius := link.style.background_radius
+		bg_padding := link.style.background_padding
 		if layout.has_hovered_link && link.action_id == layout.hovered_action_id {
 			if c, ok := link.hover_style.background.?; ok {
 				if c.a > 0 {
@@ -1173,10 +1227,57 @@ inline_links_draw_backgrounds :: proc(
 					has_bg = false
 				}
 			}
+			if r, ok := dagda.text_style_background_radius(link.hover_style); ok {
+				bg_radius = r
+			}
+			if p, ok := dagda.text_style_background_padding(link.hover_style); ok {
+				bg_padding = p
+			}
 		}
 		if !has_bg {
 			continue
 		}
+		rad_pt, has_rad := dagda.text_style_background_radius({background_radius = bg_radius})
+		pad_pt, has_pad := dagda.text_style_background_padding({background_padding = bg_padding})
+		if !has_rad && !has_pad {
+			for run in layout.runs[line.run_start:line.run_end] {
+				if run.is_preedit || link.end <= run.byte_start || link.start >= run.byte_end {
+					continue
+				}
+				a := max(link.start, run.byte_start)
+				b := min(link.end, run.byte_end)
+				clear(&spans)
+				if run.is_image {
+					append(&spans, Shaped_Span{0, run.width})
+				} else if sl := styled_run_line(&h.font, line, run); sl != nil {
+					shaped_selection_spans(sl, a - run.byte_start, b - run.byte_start, &spans)
+				} else {
+					x0 := font_measure_width_face(&h.font, layout.committed[run.byte_start:a], run.px, run.style)
+					x1 := x0 + font_measure_width_face(&h.font, layout.committed[a:b], run.px, run.style)
+					append(&spans, Shaped_Span{x0, x1})
+				}
+				for sp in spans {
+					if sp.x1 > sp.x0 {
+						raw := scale_frect(sdl.FRect{
+							x = draw_origin_x + line.origin_x + run.x + sp.x0,
+							y = draw_origin_y + line.y - 2,
+							w = sp.x1 - sp.x0,
+							h = line.max_px + 4,
+						}, scale_x, scale_y)
+						if rclip.active {
+							field_fill_rect_clipped(h.renderer, raw, {bg.r, bg.g, bg.b, bg.a}, rclip)
+						} else {
+							rect := snap_physical_rect(raw)
+							fill_rect_with_alpha(h.renderer, &rect, {bg.r, bg.g, bg.b, bg.a})
+						}
+					}
+				}
+			}
+			continue
+		}
+
+		clear(&chip_spans)
+		max_asc, max_desc: f32
 		for run in layout.runs[line.run_start:line.run_end] {
 			if run.is_preedit || link.end <= run.byte_start || link.start >= run.byte_end {
 				continue
@@ -1193,18 +1294,38 @@ inline_links_draw_backgrounds :: proc(
 				x1 := x0 + font_measure_width_face(&h.font, layout.committed[a:b], run.px, run.style)
 				append(&spans, Shaped_Span{x0, x1})
 			}
+			added := false
 			for sp in spans {
 				if sp.x1 > sp.x0 {
-					raw := scale_frect(sdl.FRect{
-						x = draw_origin_x + line.origin_x + run.x + sp.x0,
-						y = draw_origin_y + line.y - 2,
-						w = sp.x1 - sp.x0,
-						h = line.max_px + 4,
-					}, scale_x, scale_y)
-					rect := snap_physical_rect(raw)
-					fill_rect_with_alpha(h.renderer, &rect, {bg.r, bg.g, bg.b, bg.a})
+					append(&chip_spans, Shaped_Span{line.origin_x + run.x + sp.x0, line.origin_x + run.x + sp.x1})
+					added = true
 				}
 			}
+			if added {
+				if run.is_image {
+					max_asc = max(max_asc, run.image_h)
+				} else {
+					asc := run.ascender > 0 ? run.ascender : font_ascender_face(&h.font, run.px, run.style)
+					desc := font_descender_face(&h.font, run.px, run.style)
+					max_asc = max(max_asc, asc)
+					max_desc = max(max_desc, desc)
+				}
+			}
+		}
+		if len(chip_spans) == 0 {
+			continue
+		}
+		merge_visual_spans(&chip_spans)
+		chip_y, chip_h := text_chip_vertical_bounds(line, &h.font, max_asc, max_desc)
+		pad := pad_pt * cs
+		for sp in chip_spans {
+			phys := scale_frect(sdl.FRect{
+				x = draw_origin_x + sp.x0 - pad,
+				y = draw_origin_y + chip_y,
+				w = (sp.x1 - sp.x0) + 2 * pad,
+				h = chip_h,
+			}, scale_x, scale_y)
+			draw_text_background_chip(h.renderer, phys, bg, rad_pt, cs * scale_x, cs * scale_y, rclip)
 		}
 	}
 }

@@ -90,14 +90,16 @@ test_invoke_dispatches_text_link_through_same_handler :: proc(t: ^testing.T) {
 @(test)
 test_hover_style_sanitize_and_primary_rect :: proc(t: ^testing.T) {
 	raw := Text_Style{
-		bold          = true,
-		italic        = true,
-		font_size     = 32,
-		font_family   = "mono",
-		color         = Color{255, 200, 80, 255},
-		background    = Color{40, 50, 60, 255},
-		underline     = true,
-		strikethrough = true,
+		bold               = true,
+		italic             = true,
+		font_size          = 32,
+		font_family        = "mono",
+		color              = Color{255, 200, 80, 255},
+		background         = Color{40, 50, 60, 255},
+		underline          = true,
+		strikethrough      = true,
+		background_radius  = 4,
+		background_padding = 3,
 	}
 	san := text_link_hover_style_sanitize(raw)
 	testing.expect(t, san.bold == nil)
@@ -108,6 +110,8 @@ test_hover_style_sanitize_and_primary_rect :: proc(t: ^testing.T) {
 	testing.expect(t, san.background != nil)
 	testing.expect_value(t, san.underline.? or_else false, true)
 	testing.expect_value(t, san.strikethrough.? or_else false, true)
+	testing.expect_value(t, san.background_radius.? or_else -1, f32(4))
+	testing.expect_value(t, san.background_padding.? or_else -1, f32(3))
 
 	r0 := Rect{x = 200, y = 10, width = 40, height = 20}
 	r1 := Rect{x = 10, y = 30, width = 50, height = 20}

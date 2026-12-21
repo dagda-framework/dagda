@@ -25,7 +25,7 @@ app := sdlhost.App{
 }
 ```
 
-- **`dagda.Text_Style`**: optional (`Maybe`) `bold`, `italic`, `underline`, `font_size`, `color`, `font_family` (see [font-families.md](font-families.md)), `background` (a highlight, see [Highlights](#highlights-background-colour)), and `strikethrough` (#342). Omitted (`nil`) fields inherit the field's default style. `font_size` is in logical points (canvas units for a canvas frame, scaled by the canvas transform; window points for a flow frame). `strikethrough = true` paints a 1-logical-pixel horizontal bar across the run's x-height in the run's colour, snapped to physical pixel edges at 1× and 2×.
+- **`dagda.Text_Style`**: optional (`Maybe`) `bold`, `italic`, `underline`, `font_size`, `color`, `font_family` (see [font-families.md](font-families.md)), `background` (a highlight, see [Highlights](#highlights-background-colour)), `strikethrough` (#342), `background_radius`, and `background_padding` (#460, see [Rounded, padded backgrounds (mention chips)](#rounded-padded-backgrounds-mention-chips-460)). Omitted (`nil`) fields inherit the field's default style. `font_size` is in logical points (canvas units for a canvas frame, scaled by the canvas transform; window points for a flow frame). `strikethrough = true` paints a 1-logical-pixel horizontal bar across the run's x-height in the run's colour, snapped to physical pixel edges at 1× and 2×.
 - **`dagda.Text_Style_Span`**: applies `style` to committed UTF-8 byte range `[start, end)`. When multiple valid spans overlap, later spans override earlier spans field-by-field (only explicit non-`nil` fields override).
 - **`dagda.Text_Paragraph_Align`**: sets horizontal alignment (`.Left`, `.Center`, `.Right`) for 0-based hard-break paragraph `paragraph`. Later valid entries for the same paragraph win.
 - **`dagda.Styled_Text_Entry`**: binds `spans` and `paragraph_aligns` to a stable `Label` element ID (editable or read-only). Leaving both slices empty leaves a slot unbound (`Object_Id(0)` is valid).
@@ -121,6 +121,50 @@ See [examples/inline-links](../examples/inline-links/) for a runnable demo and a
 ```sh
 SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy python3 examples/inline-links/tests/e2e_inline_links.py
 SDL_VIDEODRIVER=offscreen SDL_AUDIODRIVER=dummy python3 examples/inline-links/tests/e2e_inline_links.py
+```
+
+## Rounded, padded backgrounds (mention chips, #460)
+
+Two optional fields on `dagda.Text_Style` turn an inline link background (`Text_Link.style` / `Text_Link.hover_style`) or a highlight span (`Text_Style_Span.style`) into a rounded, padded chip — for example `@mention` and `#channel` pills in chat messages and composers:
+
+- **`background_radius: Maybe(f32)`** — corner radius in logical points (clamped to half the chip's height and width; scaled to physical pixels with the canvas and display scale, anti-aliased like rounded buttons and fields).
+- **`background_padding: Maybe(f32)`** — horizontal paint-only padding in logical points on each side of the background.
+
+Negative or non-finite values are treated as omitted. When neither field is set, painting is unchanged (byte-identical to existing apps).
+
+```odin
+links := [?]dagda.Text_Link{
+	{
+		id          = MSG_ID,
+		start       = 4,
+		end         = 10,
+		action_id   = MENTION_ALICE_ID,
+		role        = "msg.mention.alice",
+		kind        = .Entity,
+		style       = {
+			color              = dagda.Color{138, 226, 178, 255},
+			bold               = true,
+			background         = dagda.Color{32, 68, 54, 255},
+			background_radius  = 4,
+			background_padding = 3,
+		},
+		hover_style = {background = dagda.Color{44, 94, 74, 255}},
+	},
+}
+```
+
+- **Paint only.** Neither field affects layout, wrapping, glyph positions, hit-testing, caret stops, selection geometry, or `Resolved_Text_Link` bounds. Both fields are background-only, so `dagda.text_style_only_background` skips spans that set only background fields.
+- **Vertical centring on the glyphs.** When either field is set, the chip centres vertically on the covered runs' ascender and descender on the shared baseline rather than on the line box.
+- **One shape per line piece.** Contiguous spans of one link or highlight on a visual line (such as mixed font styles or bidirectional runs) are joined into a single rounded shape with no internal seams. A wrapped link or highlight gets one rounded shape on each visual line.
+- **Hover and overrides.** `Text_Link.hover_style` inherits `background_radius` and `background_padding` from `Text_Link.style` and may override either. Overlapping `Text_Style_Span` highlights carry both fields through `dagda.text_highlights_resolve` with the usual later-span-wins rule.
+- **Rounded editable fields.** Inside an editable field with `Field_Style.corner_radius`, rounded chips clip smoothly against the field's rounded inner boundary.
+- **Driver output.** `inspect` includes `"background_radius"` and `"background_padding"` on each resolved `"highlights"` entry when set, omitting them when unset.
+
+See [examples/mention-chips](../examples/mention-chips/) for a dark/light demo with read-only messages and a rounded editable composer:
+
+```sh
+SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy python3 examples/mention-chips/tests/e2e_mention_chips.py
+SDL_VIDEODRIVER=offscreen SDL_AUDIODRIVER=dummy python3 examples/mention-chips/tests/e2e_mention_chips.py
 ```
 
 ## Storage lifetime

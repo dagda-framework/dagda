@@ -771,6 +771,35 @@ font_ascender :: proc(font: ^Font, px_height: f32) -> f32 {
 	return font_ascender_face(font, px_height, {})
 }
 
+// font_descender_face returns the positive depth below the baseline for face
+// at px_height (FreeType's metrics.descender is negative). Falls back to
+// px_height * 0.2 when no font is loaded.
+@(private = "package")
+font_descender_face :: proc(font: ^Font, px_height: f32, face: Run_Face) -> f32 {
+	if !font.loaded {
+		return px_height * 0.2
+	}
+	px := u32(max(math.round(px_height), 1))
+	if ff, _ := font_family_style_face(font, face); ff != nil {
+		fallback_face_size(ff, px)
+		return max(-f32(ff.face.size.metrics.descender) / 64.0, 0)
+	}
+	style := face.style
+	if style != .Regular {
+		font_ensure_styled_faces(font)
+		sf := &font.styled_faces[style]
+		if sf.face != nil {
+			if sf.current_px != px {
+				_ = FT_Set_Pixel_Sizes(sf.face, 0, px)
+				sf.current_px = px
+			}
+			return max(-f32(sf.face.size.metrics.descender) / 64.0, 0)
+		}
+	}
+	font_set_size(font, px)
+	return max(-f32(font.face.size.metrics.descender) / 64.0, 0)
+}
+
 copy_ft_bitmap_alpha :: proc(bmp: FT_Bitmap, allocator := context.allocator, lcd := false) -> (alpha: []u8, ok: bool) {
 	w := int(bmp.width)
 	h := int(bmp.rows)
