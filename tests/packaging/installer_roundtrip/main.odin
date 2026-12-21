@@ -65,5 +65,10 @@ main :: proc() {
 		delete(e.path)
 		count += 1
 	}
+	for d in m.document_types {
+		for ext in d.extensions {
+			fmt.printf("DOC ext=%s mime=%s open_with_only=%v\n", ext, d.mime, d.open_with_only)
+		}
+	}
 	fmt.printf("OK id=%s version=%s signed=%v entries=%d\n", m.id, m.version, ft.signed_pe, count)
 }

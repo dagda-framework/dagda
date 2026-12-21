@@ -28,6 +28,9 @@ class DocumentType:
     mime: str
     extensions: list[str]
     uti: str
+    # True: offer the app in "Open with" for this type without making it the
+    # default (another app usually owns it). See docs/packaging.md.
+    open_with_only: bool = False
 
 
 @dataclass
@@ -124,6 +127,14 @@ def load(path: str | Path, version_override: str | None = None) -> Manifest:
     docs = []
     for i, d in enumerate(data.get("document_types", [])):
         dw = f"{where}: document_types[{i}]"
+        if not isinstance(d, dict):
+            raise PackagingError(f"{dw}: must be an object with \"name\", \"mime\", \"extensions\" and \"uti\"")
+        extra_keys = sorted(set(d) - {"name", "mime", "extensions", "uti", "open_with_only", "$comment"})
+        if extra_keys:
+            raise PackagingError(f"{dw}: unknown field(s): {', '.join(extra_keys)}")
+        open_with_only = d.get("open_with_only", False)
+        if not isinstance(open_with_only, bool):
+            raise PackagingError(f"{dw}: \"open_with_only\" must be true or false")
         mime = _req(d, "mime", dw)
         if not MIME_RE.match(mime):
             raise PackagingError(f"{dw}: invalid MIME type {mime!r}")
@@ -133,7 +144,8 @@ def load(path: str | Path, version_override: str | None = None) -> Manifest:
         uti = _req(d, "uti", dw)
         if not ID_RE.match(uti):
             raise PackagingError(f"{dw}: \"uti\" must be reverse-DNS, got {uti!r}")
-        docs.append(DocumentType(name=_req(d, "name", dw), mime=mime, extensions=exts, uti=uti))
+        docs.append(DocumentType(name=_req(d, "name", dw), mime=mime, extensions=exts, uti=uti,
+                                 open_with_only=open_with_only))
 
     app_name = _req(data, "name", where)
     schemes: list[URLScheme] = []

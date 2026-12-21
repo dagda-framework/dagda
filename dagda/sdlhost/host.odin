@@ -3168,9 +3168,15 @@ poll_control_stdin_lines :: proc(
 				focused := (.INPUT_FOCUS in flags) ? 1 : 0
 				fullscreen := (.FULLSCREEN in flags) ? 1 : 0
 				shape := h.hover.shape == .Auto ? Pointer_Shape.Default : h.hover.shape
+				// The display's usable area and the frame, to check a new
+				// window fits (#446). Zero when SDL cannot tell.
+				usable: sdl.Rect
+				_ = sdl.GetDisplayUsableBounds(sdl.GetDisplayForWindow(h.window), &usable)
+				b_top, b_left, b_bottom, b_right: c.int
+				_ = sdl.GetWindowBordersSize(h.window, &b_top, &b_left, &b_bottom, &b_right)
 				if pos_ok {
 					fmt.printf(
-						"CONTROL_OK window-info driver=%s pos=%d,%d win=%dx%d output=%dx%d density=%.4f display_scale=%.4f focused=%d fullscreen=%d cursor=%v content_scale=%.4f\n",
+						"CONTROL_OK window-info driver=%s pos=%d,%d win=%dx%d output=%dx%d density=%.4f display_scale=%.4f focused=%d fullscreen=%d cursor=%v content_scale=%.4f usable=%d,%d,%dx%d borders=%d,%d,%d,%d\n",
 						drv_str,
 						pos_x,
 						pos_y,
@@ -3184,10 +3190,12 @@ poll_control_stdin_lines :: proc(
 						fullscreen,
 						shape,
 						window_content_scale(h.window),
+						usable.x, usable.y, usable.w, usable.h,
+						b_top, b_left, b_bottom, b_right,
 					)
 				} else {
 					fmt.printf(
-						"CONTROL_OK window-info driver=%s pos=unavailable win=%dx%d output=%dx%d density=%.4f display_scale=%.4f focused=%d fullscreen=%d cursor=%v content_scale=%.4f\n",
+						"CONTROL_OK window-info driver=%s pos=unavailable win=%dx%d output=%dx%d density=%.4f display_scale=%.4f focused=%d fullscreen=%d cursor=%v content_scale=%.4f usable=%d,%d,%dx%d borders=%d,%d,%d,%d\n",
 						drv_str,
 						win_w,
 						win_h,
@@ -3199,6 +3207,8 @@ poll_control_stdin_lines :: proc(
 						fullscreen,
 						shape,
 						window_content_scale(h.window),
+						usable.x, usable.y, usable.w, usable.h,
+						b_top, b_left, b_bottom, b_right,
 					)
 				}
 				_ = os.flush(os.stdout)
@@ -4979,7 +4989,7 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 	// last window. The caller's own value is put back on every exit path,
 	// including a failed startup.
 	quit_hint: Quit_Hint_Override
-	if app.on_close_request != nil || tray_close_to_tray(app.tray) {
+	if app.on_close_request != nil || tray_close_to_tray(app.tray) || tray_start_hidden(app.tray) {
 		ok: bool
 		quit_hint, ok = quit_hint_override()
 		if !ok {
@@ -5033,6 +5043,8 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 	window_flags: sdl.WindowFlags
 	if !app.fixed_size { window_flags += {.RESIZABLE} }
 	if host_high_density(headless, opts.density) { window_flags += {.HIGH_PIXEL_DENSITY} }
+	created_hidden := tray_start_hidden(app.tray) && !headless
+	if created_hidden { window_flags += {.HIDDEN} }
 	h.display_sim = &h.own_display_sim
 	if !host_create_window_and_renderer(title_cstr, w, ht, window_flags, app.display, h.display_sim, &h.window, &h.renderer, &h.observed_display) {
 		fmt.eprintf("SDL_CreateWindowAndRenderer failed: %s\n", sdl.GetError())
@@ -5071,6 +5083,14 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 
 	appearance_init(&h, deterministic)
 	host_tray_init(&h, string(sdl.GetCurrentVideoDriver()), headless)
+	if tray_should_start_hidden(h.app.tray, &h.tray, headless) {
+		h.tray.window_hidden = true
+	} else if created_hidden && h.window != nil {
+		// Tray could not be created on a desktop video driver (e.g. GNOME
+		// without a tray extension): show the window anyway so the app is
+		// never unreachable. tray_native_active() remains false.
+		_ = sdl.ShowWindow(h.window)
+	}
 	startup_timing_phase(&startup_timing, &startup_timing.appearance_ms)
 	if !host_rebuild_frame(&h) {
 		return 1
@@ -5168,13 +5188,28 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 	host_updates_attach(&h)
 	defer host_updates_detach(&h)
 	startup_timing_phase(&startup_timing, &startup_timing.services_ms)
-	if !headless {
+	if !headless && !h.tray.window_hidden {
 		_ = host_present(&h)
 		startup_timing_phase(&startup_timing, &startup_timing.first_present_ms)
 		startup_timing_emit(&startup_timing, &h, false)
 	}
 	if app.on_ready != nil {
+		h.tray.visibility_changed = false
 		app.on_ready(app.user_data, h.rebuild)
+		if h.tray.visibility_changed {
+			h.tray.visibility_changed = false
+			if h.tray.window_hidden {
+				host_sync_driver_frame(&h)
+				host_tray_sync(&h)
+			} else if !headless {
+				if !host_rebuild_frame(&h) {
+					rebuild_mark_closing(h.rebuild)
+					rebuild_unregister(h.rebuild)
+					return 1
+				}
+				_ = host_present(&h)
+			}
+		}
 	}
 	if headless {
 		code := host_headless(&h, opts)
@@ -5323,7 +5358,10 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 			}
 		}
 		if running && host_poll_url_and_instance(&h) {
-			if !host_rebuild_frame(&h) {
+			if h.tray.window_hidden {
+				host_sync_driver_frame(&h)
+				host_tray_sync(&h)
+			} else if !host_rebuild_frame(&h) {
 				exit_code = 1
 				running = false
 			} else {

@@ -610,7 +610,7 @@ host_bring_window_forward :: proc(h: ^Host) {
 		return
 	}
 	h.single_instance.raise_count += 1
-	if h.window != nil {
+	if h.window != nil && !h.tray.window_hidden {
 		flags := sdl.GetWindowFlags(h.window)
 		if .MINIMIZED in flags {
 			_ = sdl.RestoreWindow(h.window)
@@ -640,6 +640,7 @@ host_deliver_second_instance :: proc(h: ^Host, args: []string) -> (rebuild: bool
 	if h == nil {
 		return false
 	}
+	h.tray.visibility_changed = false
 	host_bring_window_forward(h)
 	if h.app.on_open_url != nil {
 		for arg in args {
@@ -663,6 +664,10 @@ host_deliver_second_instance :: proc(h: ^Host, args: []string) -> (rebuild: bool
 		if h.app.on_second_instance(h.app.user_data, args) {
 			rebuild = true
 		}
+	}
+	if h.tray.visibility_changed {
+		h.tray.visibility_changed = false
+		rebuild = true
 	}
 	return rebuild
 }

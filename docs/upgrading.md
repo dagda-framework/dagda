@@ -4,6 +4,36 @@ Changes between releases that can stop an existing app from compiling or
 change what it receives. Each section says what changed, how to fix your
 code and how to check the fix.
 
+## Unreleased: open-with-only document types
+
+- **What changed:** a `document_types` entry in `package.json` takes an
+  optional `"open_with_only": true`, which offers the app under "Open
+  with" for that type without making it the default (see
+  [packaging.md](packaging.md#file-associations)). Without it, every
+  installer registers exactly what it did before. `install.json` in the
+  Dagda installer carries the same field; older ones without it mean
+  `false`. Document types now reject unknown fields, as the top level
+  already did, so a misspelt `open_with_only` is an error rather than a
+  silent default.
+- **Uninstall on Windows changed.** Both installers used to delete the
+  extension's default and `Content Type` under `Software\Classes`
+  unconditionally, which broke the association of another app that had
+  registered the type since. They now remove them only while the default
+  still names this app's ProgID (and `Content Type` still holds this
+  app's MIME type). An app first installed by an Inno installer built
+  with an older Dagda keeps the old unconditional removal in its uninstall
+  log.
+- **Upgrading a type to `open_with_only`:** the new version's installer
+  releases the extension's default and `Content Type` if they still name
+  this app, so users who already had the app as the default lose it on
+  upgrade, unless they chose it themselves in "Open with" (Windows keeps
+  that choice separately).
+- **Fix:** nothing for existing manifests. Remove any field other than
+  `name`, `mime`, `extensions`, `uti`, `open_with_only` and `$comment`
+  from `document_types` entries.
+- **Check:** `dagda-package.py` accepts your manifest; on Windows, a type
+  with `open_with_only` appears under "Open with" and not as the default.
+
 ## v0.21.2: Windows display scale (#435)
 
 - **What changed:** on Windows above 100% scaling, apps now render at the
@@ -19,7 +49,7 @@ code and how to check the fix.
   will be scaled twice. Code that used `bounds.width` on Windows as
   pixels should use `pixel_bounds`.
 - **Check:** at 150%, text in the app is the same size as in other apps on
-  that display, and `window-info` on `--control-stdin` ends with
+  that display, and `window-info` on `--control-stdin` includes
   `content_scale=1.5000`. To check on any machine, run with
   `DAGDA_CONTENT_SCALE=1.5`. See [displays.md](displays.md#display-scale).
 

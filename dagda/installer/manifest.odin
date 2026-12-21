@@ -11,9 +11,12 @@ OWNED_FILES_LIST :: ".dagda-installed-files"
 INSTALLED_MANIFEST_FILE :: ".dagda-install.json"
 
 Document_Type :: struct {
-	name:       string,
-	mime:       string,
-	extensions: []string,
+	name:           string,
+	mime:           string,
+	extensions:     []string,
+	// true: register the app under "Open with" for these extensions without
+	// making it their default. Absent (older install.json) means false.
+	open_with_only: bool,
 }
 
 URL_Scheme :: struct {

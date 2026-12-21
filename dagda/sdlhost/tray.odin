@@ -82,6 +82,21 @@ Tray_Config :: struct {
 	// - In run_multi: closing the last window keeps run_multi alive so a tray
 	//   command can call open_window(); quit with quit_app() or request_quit().
 	close_to_tray: bool,
+	// Opt-in start-hidden behavior (#432). When enabled = true and
+	// start_hidden = true:
+	// - In run: the SDL window is created with SDL_WINDOW_HIDDEN and never
+	//   mapped or presented until show_window() is called. A driver can still
+	//   inspect the tray menu and observe "window_visible":false / "windows":[],
+	//   just as after close-to-tray.
+	// - If SDL cannot create a native tray on a desktop video driver (for
+	//   example GNOME without a tray extension), run shows the window anyway so
+	//   the app is never unreachable; tray_native_active() remains false so the
+	//   app can adapt its UI. Under headless drivers (dummy, offscreen), the
+	//   window stays hidden so driver tests can exercise the hidden-start flow.
+	// - In run_multi: multi_tray_init runs before Multi_App.on_start, so
+	//   on_start can skip open_window() while tray_native_active() is true (or
+	//   under headless drivers) and open a window as a fallback otherwise.
+	start_hidden: bool,
 	// Optional host-thread callback invoked in run when the window hides to
 	// tray (visible = false) or reopens from tray (visible = true).
 	on_window_visibility: proc(user_data: rawptr, visible: bool),
@@ -273,6 +288,27 @@ tray_enabled :: proc(cfg: ^Tray_Config) -> bool {
 @(private = "package")
 tray_close_to_tray :: proc(cfg: ^Tray_Config) -> bool {
 	return cfg != nil && cfg.enabled && cfg.close_to_tray
+}
+
+@(private = "package")
+tray_start_hidden :: proc(cfg: ^Tray_Config) -> bool {
+	return cfg != nil && cfg.enabled && cfg.start_hidden
+}
+
+// tray_should_start_hidden reports whether run should keep the newly created
+// window hidden at startup. On desktop video drivers where SDL could not create
+// a native tray (for example GNOME without a tray extension), it returns false
+// so run falls back to showing the window. Under headless drivers (dummy,
+// offscreen), it returns true so driver e2e tests can exercise start_hidden.
+@(private = "package")
+tray_should_start_hidden :: proc(cfg: ^Tray_Config, st: ^Tray_State, headless: bool) -> bool {
+	if !tray_start_hidden(cfg) || headless || st == nil || !st.active {
+		return false
+	}
+	if !appearance_is_headless_driver(st.video_driver) && st.native == nil {
+		return false
+	}
+	return true
 }
 
 @(private = "package")
@@ -1415,6 +1451,7 @@ format_tray_reply :: proc(
 	native := st != nil && st.native != nil
 	vdrv := st != nil ? st.video_driver : ""
 	c2t := tray_close_to_tray(cfg)
+	sh := tray_start_hidden(cfg)
 	tooltip := enabled ? cfg.tooltip : ""
 	unread := enabled && cfg.unread
 
@@ -1426,6 +1463,8 @@ format_tray_reply :: proc(
 	driver.write_json_string(&b, vdrv)
 	strings.write_string(&b, `,"close_to_tray":`)
 	strings.write_string(&b, c2t ? "true" : "false")
+	strings.write_string(&b, `,"start_hidden":`)
+	strings.write_string(&b, sh ? "true" : "false")
 	strings.write_string(&b, `,"window_visible":`)
 	strings.write_string(&b, window_vis ? "true" : "false")
 	strings.write_string(&b, `,"tooltip":`)
