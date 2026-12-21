@@ -10,8 +10,8 @@ import sdl "vendor:sdl3"
 
 @(private = "file")
 TE_Click_App :: struct {
-	elements:     [7]dagda.Canvas_Element,
-	editable:     [7]dagda.Object_Id,
+	elements:     [8]dagda.Canvas_Element,
+	editable:     [8]dagda.Object_Id,
 	multiline:    [2]dagda.Object_Id,
 	wrap:         [1]dagda.Object_Id,
 	masked:       [2]dagda.Masked_Field,
@@ -27,6 +27,7 @@ TE_ID_RICH     :: dagda.Object_Id(13)
 TE_ID_MASK_HID :: dagda.Object_Id(14)
 TE_ID_MASK_REV :: dagda.Object_Id(15)
 TE_ID_ATOMIC   :: dagda.Object_Id(16)
+TE_ID_NARROW   :: dagda.Object_Id(17)
 
 @(private = "file")
 te_click_canvas :: proc(data: rawptr) -> dagda.Canvas {
@@ -39,6 +40,7 @@ te_click_canvas :: proc(data: rawptr) -> dagda.Canvas {
 		{info = {id = TE_ID_MASK_HID, role = "f.mask_hid"}, kind = .Label, text = "secret pass word", bounds = {20, 380, 420, 40}},
 		{info = {id = TE_ID_MASK_REV, role = "f.mask_rev"}, kind = .Label, text = "secret pass word", bounds = {20, 430, 420, 40}},
 		{info = {id = TE_ID_ATOMIC, role = "f.atomic"}, kind = .Label, text = "hi @alice_smith and @bob", bounds = {20, 480, 420, 40}},
+		{info = {id = TE_ID_NARROW, role = "f.narrow"}, kind = .Label, text = "alpha beta gamma delta epsilon", bounds = {20, 522, 160, 36}},
 	}
 	return {size = {480, 560}, elements = a.elements[:]}
 }
@@ -46,7 +48,7 @@ te_click_canvas :: proc(data: rawptr) -> dagda.Canvas {
 @(private = "file")
 te_click_setup :: proc(t: ^testing.T, h: ^Host, a: ^TE_Click_App) -> bool {
 	a^ = {
-		editable  = {TE_ID_SINGLE, TE_ID_EMPTY, TE_ID_MULTI, TE_ID_RICH, TE_ID_MASK_HID, TE_ID_MASK_REV, TE_ID_ATOMIC},
+		editable  = {TE_ID_SINGLE, TE_ID_EMPTY, TE_ID_MULTI, TE_ID_RICH, TE_ID_MASK_HID, TE_ID_MASK_REV, TE_ID_ATOMIC, TE_ID_NARROW},
 		multiline = {TE_ID_MULTI, TE_ID_RICH},
 		wrap      = {TE_ID_RICH},
 		masked = {
@@ -394,4 +396,62 @@ test_text_edit_atomic_range_and_ime_click_selection :: proc(t: ^testing.T) {
 	te_send_mouse(&h, .MOUSE_BUTTON_UP, (sx_lo + sx_hi) * 0.5, sy, 2)
 	testing.expect(t, !dagda.is_composing(&h.text_edit.session))
 	testing.expect_value(t, te_selected_text(&h, TE_ID_SINGLE), "beta")
+}
+
+// Double-clicking a word cut off at the field's right edge scrolls the field to
+// show its end, so the pointer is then over the next word. A tiny movement
+// before the release must keep the word; a deliberate drag still extends.
+@(test)
+test_text_edit_double_click_at_clipped_edge_ignores_jitter :: proc(t: ^testing.T) {
+	a: TE_Click_App
+	h: Host
+	if !te_click_setup(t, &h, &a) {
+		return
+	}
+	defer te_click_teardown(&h)
+
+	el, _ := dagda.find(h.frame, TE_ID_NARROW)
+	vis := text_edit_visible_rect(h.frame, el.bounds, el.zoomed)
+	edge := vis.x + vis.width
+	// The word cut off by the right edge, pressed just inside that edge.
+	word, next: string
+	word_lo: int
+	words := []string{"alpha", "beta", "gamma", "delta", "epsilon"}
+	at := 0
+	for w, i in words {
+		lo, _ := te_single_x_for_byte(&h, TE_ID_NARROW, at)
+		hi, _ := te_single_x_for_byte(&h, TE_ID_NARROW, at + len(w))
+		if lo < edge - 3 && hi > edge + 3 && i + 1 < len(words) {
+			word, next, word_lo = w, words[i + 1], at
+		}
+		at += len(w) + 1
+	}
+	if !testing.expect(t, word != "", "the fixture needs a word cut off at the right edge") {
+		return
+	}
+	x := edge - 2
+	y := el.bounds.y + el.bounds.height * 0.5
+
+	te_send_mouse(&h, .MOUSE_BUTTON_DOWN, x, y, 2)
+	testing.expect_value(t, te_selected_text(&h, TE_ID_NARROW), word)
+	testing.expect(t, text_edit_scroll_x(&h.text_edit, TE_ID_NARROW) > 0, "the press must scroll the field for this test to mean anything")
+	te_send_mouse(&h, .MOUSE_MOTION, x + 1, y)
+	testing.expect_value(t, te_selected_text(&h, TE_ID_NARROW), word)
+	te_send_mouse(&h, .MOUSE_MOTION, x - 3, y + 2)
+	testing.expect_value(t, te_selected_text(&h, TE_ID_NARROW), word)
+	te_send_mouse(&h, .MOUSE_BUTTON_UP, x + 1, y, 2)
+	testing.expect_value(t, te_selected_text(&h, TE_ID_NARROW), word)
+	testing.expect(t, !h.text_edit.dragging)
+
+	// A deliberate drag past the edge still adds the next word. Start again from
+	// an unscrolled field.
+	_ = text_edit_blur(&h.text_edit, h.ime_window)
+	delete_key(&h.text_edit.scroll_offsets, TE_ID_NARROW)
+	te_send_mouse(&h, .MOUSE_BUTTON_DOWN, x, y, 2)
+	testing.expect_value(t, te_selected_text(&h, TE_ID_NARROW), word)
+	te_send_mouse(&h, .MOUSE_MOTION, edge + 20, y)
+	s, e := dagda.selection_bounds(&h.text_edit.session)
+	testing.expect_value(t, s, word_lo)
+	testing.expect(t, e >= word_lo + len(word) + 1 + len(next), "a deliberate drag must extend by whole words")
+	te_send_mouse(&h, .MOUSE_BUTTON_UP, edge + 20, y, 2)
 }

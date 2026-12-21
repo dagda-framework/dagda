@@ -1376,6 +1376,15 @@ text_edit_press_id :: proc(
 	return started, changed
 }
 
+// How far the pointer must move, on either axis, before a press becomes a
+// drag. A multi-click press can scroll the field to show the end of its word or
+// paragraph, which leaves the pointer over other text, so a word or paragraph
+// drag needs a deliberate movement: a hand tremor must not add the next word.
+@(private = "file")
+TEXT_EDIT_DRAG_THRESHOLD :: f32(0.5)
+@(private = "file")
+TEXT_EDIT_UNIT_DRAG_THRESHOLD :: f32(4)
+
 // text_edit_drag_move extends the selection in either direction along the
 // originating field, clamping past either end and landing on grapheme
 // boundaries through Text_Session (or word/paragraph units when started from
@@ -1395,7 +1404,8 @@ text_edit_drag_move :: proc(
 		return false
 	}
 	if !te.drag_moved {
-		if abs(move_x - te.drag_start_x) < 0.5 && abs(move_y - te.drag_start_y) < 0.5 {
+		threshold := te.drag_granularity == .Char ? TEXT_EDIT_DRAG_THRESHOLD : TEXT_EDIT_UNIT_DRAG_THRESHOLD
+		if abs(move_x - te.drag_start_x) < threshold && abs(move_y - te.drag_start_y) < threshold {
 			return false
 		}
 		te.drag_moved = true

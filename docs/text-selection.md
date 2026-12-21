@@ -72,6 +72,25 @@ remember not to ask again. `save_text_focus` reads the frame on screen, so
 call it from a callback, not a builder: while a builder runs the previous
 frame has already been released, and it returns `ok = false`.
 
+## Selecting with the mouse
+
+Every editable field has these gestures with nothing to turn on (#458). They
+match [selectable labels](label-selection.md):
+
+| Gesture | Selects |
+| --- | --- |
+| Double-click | The word under the pointer; past the end of a line, its last word |
+| Triple-click | The paragraph up to its hard line breaks; all of a single-line field |
+| Drag after either | More whole words or paragraphs, in either direction |
+| Shift+click | From the existing anchor to the pointer |
+
+- A fourth click places the caret again, and the cycle repeats.
+- After a double or triple press the pointer must move 4 points before it
+  counts as a drag, so a small tremor does not add the next word.
+- In a [masked field](masked-fields.md) whose text is hidden, both gestures
+  select the whole value, so word boundaries stay hidden.
+- A mention or other atomic range is always selected whole.
+
 ## Returning after a non-modal panel
 
 `restore_text_focus` only works while no other field has had focus. A find
@@ -143,6 +162,11 @@ Shift+F3 and Primary+F until then.
   restoring a snapshot taken on another page, a builder's request, and the
   checks made on the rebuilt frame (still absent, a modal opening or closing
   on that rebuild, a composition started before it applied).
+- `dagda/sdlhost/text_edit_click_selection_test.odin` (#458): word and
+  paragraph clicks and drags in single-line, multiline, styled, masked and
+  atomic fields, and a double-click on a word cut off at the field's edge.
+  `examples/word-editing/tests/e2e_word_editing.py` runs the clicks through
+  a real process.
 - The acceptance test drives the example with real keys and clicks:
 
 ```sh
