@@ -95,6 +95,31 @@ installed_state_destroy :: proc(s: ^Installed_State, allocator := context.alloca
 	s^ = {}
 }
 
+// reg_delete_value deletes op.value_name under HKCU\op.subkey; a missing key
+// or value is not an error.
+@(private = "file")
+reg_delete_value :: proc(op: Reg_Op) -> (err_msg: string, ok: bool) {
+	subkey_w := win32.utf8_to_wstring(op.subkey, context.temp_allocator)
+	hkey: win32.HKEY
+	st := win32.RegOpenKeyExW(win32.HKEY_CURRENT_USER, subkey_w, 0, win32.KEY_SET_VALUE, &hkey)
+	if st == ERROR_FILE_NOT_FOUND || st == ERROR_PATH_NOT_FOUND {
+		return "", true
+	}
+	if st != ERROR_SUCCESS {
+		return fmt.tprintf("RegOpenKeyExW(%s) failed: %d", op.subkey, st), false
+	}
+	defer win32.RegCloseKey(hkey)
+	name_w: win32.LPCWSTR = nil
+	if len(op.value_name) > 0 {
+		name_w = win32.utf8_to_wstring(op.value_name, context.temp_allocator)
+	}
+	st = RegDeleteValueW(hkey, name_w)
+	if st != ERROR_SUCCESS && st != ERROR_FILE_NOT_FOUND && st != ERROR_PATH_NOT_FOUND {
+		return fmt.tprintf("RegDeleteValueW(%s\\%s) failed: %d", op.subkey, op.value_name, st), false
+	}
+	return "", true
+}
+
 // apply_reg_ops executes every HKCU registry operation in order.
 apply_reg_ops :: proc(ops: []Reg_Op) -> (err_msg: string, ok: bool) {
 	for op in ops {
@@ -134,22 +159,20 @@ apply_reg_ops :: proc(ops: []Reg_Op) -> (err_msg: string, ok: bool) {
 				return fmt.tprintf("RegSetValueExW(%s\\%s) failed: %d", op.subkey, op.value_name, st), false
 			}
 		case .Delete_Value:
-			hkey: win32.HKEY
-			st := win32.RegOpenKeyExW(win32.HKEY_CURRENT_USER, subkey_w, 0, win32.KEY_SET_VALUE, &hkey)
-			if st == ERROR_FILE_NOT_FOUND || st == ERROR_PATH_NOT_FOUND {
+			if msg, dok := reg_delete_value(op); !dok {
+				return msg, false
+			}
+		case .Delete_Value_If_Owned:
+			cur_default, has_default := reg_read_string(op.subkey, "", context.temp_allocator)
+			cur_value, has_value := cur_default, has_default
+			if len(op.value_name) > 0 {
+				cur_value, has_value = reg_read_string(op.subkey, op.value_name, context.temp_allocator)
+			}
+			if !reg_delete_if_owned_applies(op, cur_default, has_default, cur_value, has_value) {
 				continue
 			}
-			if st != ERROR_SUCCESS {
-				return fmt.tprintf("RegOpenKeyExW(%s) failed: %d", op.subkey, st), false
-			}
-			defer win32.RegCloseKey(hkey)
-			name_w: win32.LPCWSTR = nil
-			if len(op.value_name) > 0 {
-				name_w = win32.utf8_to_wstring(op.value_name, context.temp_allocator)
-			}
-			st = RegDeleteValueW(hkey, name_w)
-			if st != ERROR_SUCCESS && st != ERROR_FILE_NOT_FOUND && st != ERROR_PATH_NOT_FOUND {
-				return fmt.tprintf("RegDeleteValueW(%s\\%s) failed: %d", op.subkey, op.value_name, st), false
+			if msg, dok := reg_delete_value(op); !dok {
+				return msg, false
 			}
 		case .Delete_Key_Tree:
 			st := RegDeleteTreeW(win32.HKEY_CURRENT_USER, subkey_w)

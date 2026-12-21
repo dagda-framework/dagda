@@ -50,21 +50,32 @@ def info_plist(m: Manifest) -> dict:
         "NSHumanReadableCopyright": f"© {m.publisher}",
     }
     if m.document_types:
+        # An "open_with_only" type belongs to another app: rank Alternate so
+        # Launch Services never picks this app as its default, and import
+        # its UTI rather than export it.
         plist["CFBundleDocumentTypes"] = [{
             "CFBundleTypeName": d.name,
             "CFBundleTypeRole": "Editor",
-            "LSHandlerRank": "Owner",
+            "LSHandlerRank": "Alternate" if d.open_with_only else "Owner",
             "LSItemContentTypes": [d.uti],
         } for d in m.document_types]
-        plist["UTExportedTypeDeclarations"] = [{
-            "UTTypeIdentifier": d.uti,
-            "UTTypeDescription": d.name,
-            "UTTypeConformsTo": ["public.data"],
-            "UTTypeTagSpecification": {
-                "public.filename-extension": d.extensions,
-                "public.mime-type": [d.mime],
-            },
-        } for d in m.document_types]
+
+        def declaration(d) -> dict:
+            return {
+                "UTTypeIdentifier": d.uti,
+                "UTTypeDescription": d.name,
+                "UTTypeConformsTo": ["public.data"],
+                "UTTypeTagSpecification": {
+                    "public.filename-extension": d.extensions,
+                    "public.mime-type": [d.mime],
+                },
+            }
+        exported = [declaration(d) for d in m.document_types if not d.open_with_only]
+        imported = [declaration(d) for d in m.document_types if d.open_with_only]
+        if exported:
+            plist["UTExportedTypeDeclarations"] = exported
+        if imported:
+            plist["UTImportedTypeDeclarations"] = imported
     if m.url_schemes:
         plist["CFBundleURLTypes"] = [{
             "CFBundleTypeRole": "Editor",

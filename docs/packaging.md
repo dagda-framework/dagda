@@ -32,7 +32,9 @@ Keep one manifest beside your app. The counter's is
   "categories": ["Utility"],
   "document_types": [
     {"name": "Dagda Counter document", "mime": "application/x-dagda-counter",
-     "extensions": ["dcounter"], "uti": "dev.dagda.counter-document"}
+     "extensions": ["dcounter"], "uti": "dev.dagda.counter-document"},
+    {"name": "Dagda shared document", "mime": "application/x-dagda-shared",
+     "extensions": ["dshared"], "uti": "dev.dagda.shared-document", "open_with_only": true}
   ],
   "opens_files": false,
   "windows": {"app_id": "{D903B6A1-1139-4165-88F4-1022CAC20C44}"},
@@ -47,7 +49,8 @@ Keep one manifest beside your app. The counter's is
 | `executable` | File name of the built binary, without `.exe`. |
 | `version` | `MAJOR.MINOR.PATCH[-PRERELEASE]`. Override per build with `--version`, e.g. from a git tag. |
 | `icons` | Square PNGs, at least one of 256 px or larger. Each size goes into the `.icns`, the `.ico` (256 px and below) and the Linux hicolor theme; no resampling is done. |
-| `document_types` | File types the app owns: a MIME type (Linux, Windows `Content Type`), extensions, and a UTI (macOS). Registered by every installer. |
+| `document_types` | File types the app opens: a `name`, a MIME type (Linux, Windows `Content Type`), `extensions`, a UTI (macOS) and optionally `open_with_only`. Registered by every installer; by default the app becomes the type's default (see [File associations](#file-associations)). |
+| `document_types[].open_with_only` | Optional, default `false`. `true` offers the app under "Open with" for this type without making it the default, for a type another app usually owns. Windows registers the ProgID and `OpenWithProgids` entry but never the extension's default or `Content Type`; macOS ranks the type `Alternate` and imports its UTI instead of exporting it; Linux is unchanged (the user picks defaults there). |
 | `url_schemes` | Optional custom URL schemes the app handles (e.g. `[{"scheme": "myapp", "name": "My App link"}]` or `["myapp"]`). Adds `CFBundleURLTypes` to macOS `Info.plist`, `x-scheme-handler/<scheme>` and `%u` to the Linux `.desktop` entry (and AppImage), and `Software\Classes\<scheme>` (`URL Protocol` + `"%1"`) to the Windows installer. |
 | `opens_files` | `true` if the app accepts a document path as its first argument. Adds `%f` to the Linux `Exec` line (or `%u` when `url_schemes` is set) and `"%1"` to the Windows open command. Leave it `false` until your app parses that argument (`sdlhost.parse_cli_args_split`). |
 | `windows.app_id` | A GUID made once (`python3 -c "import uuid; print('{%s}' % str(uuid.uuid4()).upper())"`). Windows uses it to recognise upgrades; never change it. |
@@ -126,6 +129,28 @@ What each step does:
   `python scripts/dagda-package.py check-windows <folder>`. The installer is
   per-user by default, adds a Start menu entry, registers the document
   types under `Software\Classes`, and has an uninstaller.
+
+### File associations
+
+What each installer registers for a `document_types` entry, per extension
+(`<progid>` is `<id>.<ext>`):
+
+| | Default type | `"open_with_only": true` |
+| --- | --- | --- |
+| Windows install | `Software\Classes\<progid>` (name, `DefaultIcon`, `shell\open\command`), `.<ext>\OpenWithProgids\<progid>`, `.<ext>` default = `<progid>`, `.<ext>` `Content Type` = MIME | The ProgID and `OpenWithProgids` entry only. If `.<ext>` still points at `<progid>` from an earlier version, its default (and `Content Type`, if still this MIME) is removed |
+| Windows uninstall | The ProgID key and `OpenWithProgids` entry. `.<ext>`'s default and `Content Type` only while the default is still `<progid>` (and `Content Type` still this MIME); if another app has taken the type over, both are left | The ProgID key and `OpenWithProgids` entry |
+| macOS `Info.plist` | `LSHandlerRank` `Owner`, UTI in `UTExportedTypeDeclarations` | `LSHandlerRank` `Alternate`, UTI in `UTImportedTypeDeclarations` |
+| Linux | MIME type in the `.desktop` `MimeType` line and a shared-mime-info package | The same: Dagda never writes `mimeapps.list`, so the user's chosen default stands |
+
+On Windows, the extension's default under `Software\Classes` only takes
+effect when the user has not picked an app in "Open with"; Windows keeps
+that choice elsewhere and no installer changes it. Both Windows installers
+write the same keys. Inno Setup's own uninstall log cannot make a removal
+conditional, so its script leaves the extension's default and
+`Content Type` out of the log and removes them from `[Code]` with the same
+check. An app first installed by an Inno installer from an older Dagda
+keeps that version's log entries, which remove both values
+unconditionally when it is uninstalled.
 
 ### The Dagda installer (opt-in)
 
@@ -307,7 +332,7 @@ That smoke:
 | package-linux | Ubuntu runner (has system SDL3) | packager unit tests; the AppImage run through FUSE still loads the bundled SDL3/FreeType rather than the system's |
 | clean-linux | stock `ubuntu:<runner release>` containers, proven free of SDL3, FreeType, ALSA, PulseAudio, X11, Wayland, xkbcommon, fonts and compilers | AppImage (no-FUSE extract-and-run mode); `install.sh` into `~/.local`; `ldd` resolves into the bundle; then, with only shared-mime-info/desktop-file-utils/gio added: desktop entry validates, `.dcounter` resolves to `application/x-dagda-counter` with the app as handler, reinstall replaces in place, uninstall leaves nothing |
 | package-macos / clean-macos | the self-hosted macOS 26 runner when it is enabled for the run, otherwise macOS 15 runners; the clean one launches the app under `sandbox-exec` with reads of Homebrew, `/usr/local`, Xcode and `/Library/Developer` denied (nothing on the host is changed; safe to run on a personal Mac, where it installs into a temp folder instead of `/Applications`) | `.dmg` mounts and installs to `/Applications` (hosted runner only, refused if already present); `codesign --verify --deep --strict`; ad hoc vs. test-certificate leaf; hardened runtime, no Team ID and `disable-library-validation` on the test build only; LaunchServices registers the UTI; Gatekeeper **rejects** both (expected); nothing mapped from Homebrew, `/usr/local`, Xcode or `/Library/Developer` |
-| package-windows / clean-windows | Windows Server 2025 runners; the clean one has no vcpkg packages and no SDL3/FreeType on PATH | unsigned zip in a path with spaces passes `check-windows` and runs; test-signed installer installs per user into a path with spaces; signer of exe, DLLs, installer and uninstaller is the test certificate (reported untrusted, expected), VC runtime keeps Microsoft's valid signature; `.dcounter` association and Start menu entry; upgrade 0.5.0 → 0.5.1 keeps an unrelated `user-sentinel.dll` and removes only a file the previous version owned; uninstall removes app, association and entry and keeps the sentinel |
+| package-windows / clean-windows | Windows Server 2025 runners; the clean one has no vcpkg packages and no SDL3/FreeType on PATH | unsigned zip in a path with spaces passes `check-windows` and runs; test-signed installer installs per user into a path with spaces; signer of exe, DLLs, installer and uninstaller is the test certificate (reported untrusted, expected), VC runtime keeps Microsoft's valid signature; `.dcounter` association and Start menu entry; `.dshared` (`open_with_only`) in Open with only, releasing a default an earlier version left; upgrade 0.5.0 → 0.5.1 keeps an unrelated `user-sentinel.dll` and removes only a file the previous version owned; uninstall removes app, ProgIDs, Open with entries and the uninstall entry, keeps the sentinel, and keeps another app's `.dcounter` and `.dshared` defaults |
 
 **Not proven by CI, needs publisher evidence:**
 
