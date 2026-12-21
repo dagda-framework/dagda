@@ -148,7 +148,7 @@ PREFIX=/usr/local sh /tmp/unpack/$top/install.sh
 desktop=/usr/local/share/applications/dev.dagda.Counter.desktop
 desktop-file-validate \"\$desktop\"
 grep -qx 'Exec=/usr/local/bin/counter' \"\$desktop\" || { echo 'Exec not rewritten to the prefix'; cat \"\$desktop\"; exit 1; }
-grep -qx 'MimeType=application/x-dagda-counter;' \"\$desktop\"
+grep -qx 'MimeType=application/x-dagda-counter;application/x-dagda-shared;' \"\$desktop\"
 test -x /usr/local/bin/counter
 echo 7 > /tmp/sample.dcounter
 type=\$(gio info -a standard::content-type /tmp/sample.dcounter | sed -n 's/.*standard::content-type: //p')
