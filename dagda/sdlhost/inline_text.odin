@@ -1264,10 +1264,12 @@ inline_links_draw_backgrounds :: proc(
 							w = sp.x1 - sp.x0,
 							h = line.max_px + 4,
 						}, scale_x, scale_y)
+						// Snap as before #460 so existing link backgrounds keep
+						// their pixels; a rounded field then clips the snapped rect.
+						rect := snap_physical_rect(raw)
 						if rclip.active {
-							field_fill_rect_clipped(h.renderer, raw, {bg.r, bg.g, bg.b, bg.a}, rclip)
+							field_fill_rect_clipped(h.renderer, rect, {bg.r, bg.g, bg.b, bg.a}, rclip)
 						} else {
-							rect := snap_physical_rect(raw)
 							fill_rect_with_alpha(h.renderer, &rect, {bg.r, bg.g, bg.b, bg.a})
 						}
 					}
