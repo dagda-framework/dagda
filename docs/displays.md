@@ -44,11 +44,20 @@ other apps on that display.
   candidate window sits under the caret. Moving the window to a display
   with another scale updates the content scale; the logical layout stays.
 
+A new window that would not fit on its display, frame included, is
+shrunk to fit the display's usable area (the screen minus the taskbar or
+Dock) and centred there (#446). Without this, 1280x820 points at 150% on a
+1920x1080 display would open at 1920x1230 pixels, with the title bar above
+the top of the screen. A size that fits is unchanged, and the app lays out
+at the size the window really has, as after any resize. Headless drivers,
+display simulation and fullscreen windows are never fitted.
+
 Only a window at native density gets a content scale. `--snap`, headless
 runs, `density = .One_X` and `DAGDA_SDL_HIGH_PIXEL_DENSITY=0` stay at 1, so
 snapshots are byte-identical whatever the machine's display setting.
 
-`window-info` on `--control-stdin` ends with `content_scale=`, and the
+`window-info` on `--control-stdin` includes `content_scale=`, the
+display's `usable=x,y,wxh` area and the window's `borders=top,left,bottom,right`, and the
 `dagda` CLI reports each window's logical `width` and `height` beside its
 `pixel_width` and `pixel_height`.
 
