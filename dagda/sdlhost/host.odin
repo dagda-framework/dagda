@@ -1222,6 +1222,12 @@ Host :: struct {
 	focus_request_snapshot:  Text_Focus_Snapshot,
 	focus_restore_scope: bool,
 	label_styles:         [dynamic]dagda.Label_Style_Entry, // backs frame.label_styles
+	frame_el_index:       map[dagda.Object_Id]int,          // lazily built for large frames (> 32 elements)
+	frame_el_index_valid: bool,
+	graphics_index:       map[dagda.Object_Id]int,          // lazily built for large graphics tables (> 32)
+	graphics_index_valid: bool,
+	label_style_index:    map[dagda.Object_Id]int,          // O(1) lookup into label_styles when > 32
+	button_style_index:   map[dagda.Object_Id]int,          // O(1) dedup for button_styles when > 32
 	toggle_buttons:       [dynamic]dagda.Toggle_Button,     // backs frame.toggle_buttons
 	button_styles:        [dynamic]dagda.Button_Style_Entry, // backs frame.button_styles
 	tooltips:             [dynamic]dagda.Tooltip_Entry,     // backs frame.tooltips
@@ -1479,6 +1485,8 @@ host_rebuild_frame :: proc(h: ^Host) -> bool {
 	}
 	frame.data_tables = h.app.data_tables
 	h.frame = frame
+	h.frame_el_index_valid = false
+	h.graphics_index_valid = false
 	when dagda.SOURCE_LOCATIONS_ENABLED {
 		h.frame.source_locations = h.app.source_locations
 	}
@@ -1986,7 +1994,7 @@ host_draw_region :: proc(
 					dropdown_draw_editable_chevron(h, el, dd, scale_x, scale_y)
 				}
 			} else {
-				label_draw(h, el_bounds, el.text, dagda.label_style_of(h.frame, el.info.id), scale_x, scale_y, el.info.id, true, el_opacity)
+				label_draw(h, el_bounds, el.text, host_label_style_of(h, el.info.id), scale_x, scale_y, el.info.id, true, el_opacity)
 			}
 
 		case .Button:
@@ -4647,6 +4655,10 @@ host_destroy_window_resources :: proc(h: ^Host) {
 	delete(h.toggle_buttons)
 	delete(h.button_styles)
 	delete(h.label_styles)
+	delete(h.frame_el_index)
+	delete(h.graphics_index)
+	delete(h.label_style_index)
+	delete(h.button_style_index)
 	delete(h.selectable_text_targets)
 	label_sel_destroy(&h.label_sel)
 	inline_text_destroy(&h.inline_text)
@@ -4696,6 +4708,36 @@ host_destroy_window_resources :: proc(h: ^Host) {
 	delete(h.queued_control_drops)
 	transition_state_destroy(&h.transitions)
 	memory_clipboard_destroy(&h.mem_clipboard)
+}
+
+// host_coalesce_queued_wheel_event merges consecutive queued MOUSE_WHEEL events
+// targeting the same window, source device, and scroll direction into ev so
+// high-rate trackpads and mice trigger a single rebuild and repaint per batch
+// (#455). If a non-matching event terminates the run, it is returned in next_ev.
+@(private = "package")
+host_coalesce_queued_wheel_event :: proc(ev: ^sdl.Event, next_ev: ^sdl.Event) -> (has_next: bool) {
+	if ev == nil || ev.type != .MOUSE_WHEEL || next_ev == nil {
+		return false
+	}
+	peek: sdl.Event
+	for sdl.PollEvent(&peek) {
+		if peek.type == .MOUSE_WHEEL &&
+		   peek.wheel.windowID == ev.wheel.windowID &&
+		   peek.wheel.which == ev.wheel.which &&
+		   peek.wheel.direction == ev.wheel.direction {
+			if !math.is_nan(peek.wheel.x) && !math.is_inf(peek.wheel.x) &&
+			   !math.is_nan(peek.wheel.y) && !math.is_inf(peek.wheel.y) {
+				ev.wheel.x += peek.wheel.x
+				ev.wheel.y += peek.wheel.y
+				ev.wheel.mouse_x = peek.wheel.mouse_x
+				ev.wheel.mouse_y = peek.wheel.mouse_y
+			}
+			continue
+		}
+		next_ev^ = peek
+		return true
+	}
+	return false
 }
 
 // host_dispatch_window_event_body handles one per-window SDL event (everything
@@ -4753,11 +4795,12 @@ host_dispatch_window_event_body :: proc(
 		hover_note_touch(h)
 		return true, false
 	case .MOUSE_WHEEL:
+		has_next := host_coalesce_queued_wheel_event(ev, next_ev)
 		if h.popup.kind == .Dropdown {
-			return host_dispatch_mouse_event(h, ev), false
+			return host_dispatch_mouse_event(h, ev), has_next
 		}
 		if menu_is_open(&h.menu) || control_popup_is_open(h) {
-			return true, false
+			return true, has_next
 		}
 		scroll_consumed, scroll_ok := scroll_handle_wheel(h, ev)
 		if !scroll_ok {
@@ -4767,16 +4810,16 @@ host_dispatch_window_event_body :: proc(
 			if h.label_sel.dragging && label_sel_drag_move(h, ev.wheel.mouse_x, ev.wheel.mouse_y) {
 				h.needs_redraw = true
 			}
-			return true, false
+			return true, has_next
 		}
 		zoom_consumed, zoom_ok := host_dispatch_zoom_event_ex(h, ev)
 		if !zoom_ok {
 			return false, false
 		}
 		if zoom_consumed {
-			return true, false
+			return true, has_next
 		}
-		return host_dispatch_wheel_event(h, ev), false
+		return host_dispatch_wheel_event(h, ev), has_next
 	case .PINCH_UPDATE:
 		return host_dispatch_zoom_event(h, ev), false
 	case .DROP_BEGIN, .DROP_POSITION, .DROP_FILE, .DROP_TEXT, .DROP_COMPLETE:
@@ -5096,6 +5139,15 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 	defer host_updates_detach(&h)
 	startup_timing_phase(&startup_timing, &startup_timing.services_ms)
 	if !headless {
+		// Pace interactive GPU windows to the compositor refresh (#455) so
+		// high-rate scroll/motion streams coalesce into 1 commit per refresh
+		// instead of burning CPU on redundant intermediate frames.
+		if !control_stdin_on && len(opts.script_path) == 0 {
+			drv_c := sdl.GetCurrentVideoDriver()
+			if drv_c != nil && string(drv_c) != "dummy" {
+				_ = sdl.SetRenderVSync(h.renderer, 1)
+			}
+		}
 		_ = host_present(&h)
 		startup_timing_phase(&startup_timing, &startup_timing.first_present_ms)
 		startup_timing_emit(&startup_timing, &h, false)

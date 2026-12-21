@@ -899,12 +899,7 @@ damage_popup_shadow_rect :: proc(h: ^Host, rect: dagda.Rect, scale_x, scale_y: f
 
 @(private = "file")
 damage_graphic_of :: proc(h: ^Host, id: dagda.Object_Id) -> (Graphic, bool) {
-	for g in h.app.graphics {
-		if g.id == id {
-			return g, true
-		}
-	}
-	return {}, false
+	return host_graphic_of(h, id)
 }
 
 @(private = "file")
@@ -1037,7 +1032,7 @@ damage_element_bounds_px :: proc(
 		          !text_edit_is_target(h.app.text_edit, h.app.editable_text_targets, el.info.id) &&
 		          !dagda.text_selectable(h.frame, el.info.id) {
 			_, has_rich := host_styled_text_of(h, el.info.id)
-			st := dagda.label_style_of(h.frame, el.info.id)
+			st := host_label_style_of(h, el.info.id)
 			if !has_rich && !dagda.label_style_is_set(st) {
 				// Unstyled single-line read-only labels can overflow their box.
 				font := &h.font
@@ -1216,7 +1211,7 @@ damage_hash_element :: proc(
 					break
 				}
 			}
-			st := transition_label_style_of(h, el.info.id, dagda.label_style_of(h.frame, el.info.id), opacity)
+			st := transition_label_style_of(h, el.info.id, host_label_style_of(h, el.info.id), opacity)
 			dh_label_style(&hv, st)
 			if rich, has_rich := host_styled_text_of(h, el.info.id); has_rich {
 				dh_int(&hv, len(rich.spans))
@@ -1390,7 +1385,7 @@ damage_hash_element :: proc(
 				dh_int(&hv, h.text_edit.affinity_at)
 			}
 		} else {
-			st := transition_label_style_of(h, el.info.id, dagda.label_style_of(h.frame, el.info.id), opacity)
+			st := transition_label_style_of(h, el.info.id, host_label_style_of(h, el.info.id), opacity)
 			dh_label_style(&hv, st)
 			if dagda.text_selectable(h.frame, el.info.id) {
 				sel_s, sel_e, has_sel := label_sel_range_for(h, el.info.id)

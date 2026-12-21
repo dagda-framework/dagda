@@ -800,8 +800,8 @@ draw_line :: proc(r: ^sdl.Renderer, b: sdl.FRect, g: Graphic, sx, sy: f32, angle
 // stroke. Host-drawn .Frame decorations use it to opt into graphic
 // (dashed) strokes; without one they keep their decoration colours.
 graphic_stroke_for :: proc(h: ^Host, id: dagda.Object_Id) -> bool {
-	for g in h.app.graphics {
-		if g.id == id && g.stroke.a > 0 && g.stroke_width > 0 { return true }
+	if g, ok := host_graphic_of(h, id); ok {
+		return g.stroke.a > 0 && g.stroke_width > 0
 	}
 	return false
 }
@@ -810,15 +810,7 @@ graphic_draw :: proc(h: ^Host, el: dagda.Resolved_Element, b: sdl.FRect, sx, sy:
 	if (!(b.w > 0 && b.h > 0) && !(el.kind == .Line && line_draws_at(b))) || opacity <= 0 { return }
 	angle := dagda.rotation_of(h.frame, el.info.id)
 	grad, has_grad := dagda.gradient_of(h.frame, el.info.id)
-	g_raw: Graphic
-	has_graphic := false
-	for candidate in h.app.graphics {
-		if candidate.id == el.info.id {
-			g_raw = candidate
-			has_graphic = true
-			break
-		}
-	}
+	g_raw, has_graphic := host_graphic_of(h, el.info.id)
 	if !has_graphic && !has_grad {
 		return
 	}
