@@ -16,6 +16,8 @@ Option on macOS; text start/end is Ctrl+Home/End (Command+Home/End on macOS).
             one commit that one undo reverts exactly.
   multi     Ctrl+End / Ctrl+Home (with Shift) reach the ends of the
             multiline text; word Right crosses the hard line.
+  mouse     Double-click selects a word (the last one past the line's end),
+            triple-click the hard line, and a fourth click returns to a caret.
   bidi      On "Hello مرحبا بالعالم world", word Left from "world" visits the
             Arabic words in painted order, each at its visual left edge, with
             strictly decreasing x; word Right comes back with increasing x.
@@ -235,6 +237,29 @@ def run(binary, env, tmp):
         assert s["caret"] == b(MULTI, "naïve") + b("naïve"), s
         passed.append("multi")
 
+        # mouse: clicks just inside the left edge, and right of each text.
+        def selected(s):
+            lo, hi = sorted((s["anchor"], s["caret"]))
+            return s["text"].encode()[lo:hi].decode()
+
+        before = f.state()
+        for x, y, word, line in [(40, sy, "Quarterly", SINGLE), (sx, sy, "notes", SINGLE),
+                                 (40, my, "Hello", MULTI.split("\n")[0]), (mx, my, "world", MULTI.split("\n")[0])]:
+            f.send(f"double-click {x} {y}")
+            s = f.state()
+            assert selected(s) == word, ("double-click", x, y, s)
+            f.send(f"triple-click {x} {y}")
+            s = f.state()
+            assert selected(s) == line, ("triple-click", x, y, s)
+            f.send(f"click {x} {y}")
+            s = f.state()
+            assert selected(s) == "", ("click", x, y, s)
+        # Back to the end of "naïve" for the next step.
+        f.key(f"{WHOLE}+home")
+        while f.state()["caret"] != before["caret"]:
+            f.key("word+right")
+        passed.append("mouse")
+
         # bidi: from the start of "world", Left in painted order.
         s = f.key("word+left")
         assert s["caret"] == b(MULTI, "naïve"), s
@@ -266,8 +291,8 @@ def main():
         try:
             passed = run(binary, env, tmp)
         finally:
-            print(f"{driver}: {len(passed)}/5 passed: {' '.join(passed)}")
-    return 0 if len(passed) == 5 else 1
+            print(f"{driver}: {len(passed)}/6 passed: {' '.join(passed)}")
+    return 0 if len(passed) == 6 else 1
 
 
 if __name__ == "__main__":

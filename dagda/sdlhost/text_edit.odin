@@ -144,9 +144,15 @@ Text_Edit_State :: struct {
 	// Current SDL3 text-input property mode (#347). Normal unless a masked
 	// field has focus, so apps without masked fields pay zero extra SDL calls.
 	ime_mode:     Secure_Input_Mode,
-	drag_start_x: f32,
-	drag_start_y: f32,
-	drag_moved:   bool,
+	drag_start_x:     f32,
+	drag_start_y:     f32,
+	drag_moved:       bool,
+	// Multi-click selection granularity and originating unit bounds (#458):
+	// double-click selects a word, triple-click selects a hard-break paragraph,
+	// and dragging keeps extending by that unit in either direction.
+	drag_granularity: Label_Sel_Granularity,
+	drag_anchor_lo:   int,
+	drag_anchor_hi:   int,
 	// Updated on rebuild, including window density changes, for caret and IME geometry.
 	render_scale_y: f32,
 }
@@ -1073,6 +1079,73 @@ text_edit_focus :: proc(
 	return text_edit_focus_id(te, window, font, frame, cfg, text_edit_default_target(cfg, targets), targets, multiline_targets)
 }
 
+@(private = "package")
+Text_Edit_Hit :: struct {
+	offset:      int,
+	char_offset: int,
+	inside_run:  bool,
+	affinity:    Caret_Affinity,
+}
+
+text_edit_hit_test_detail :: proc(
+	font: ^Font,
+	frame: dagda.Frame,
+	bounds: dagda.Rect,
+	text: string,
+	scroll_x, scroll_y: f32,
+	point_x, point_y: f32,
+	multiline: bool,
+	styled: dagda.Styled_Text_Entry = {},
+	has_styled := false,
+	zoomed := false,
+	masked_hidden := false,
+	id: Maybe(dagda.Object_Id) = nil,
+) -> Text_Edit_Hit {
+	if font == nil || !font.loaded {
+		return {}
+	}
+	if masked_hidden {
+		text_x, _, px := text_edit_layout(frame, bounds, zoomed, id)
+		m_buf: [192]u8
+		m_text, m_owned := masked_display_buf(text, m_buf[:])
+		defer if m_owned { delete(m_text) }
+		m_off, aff := text_hit_test(font, m_text, px, {}, point_x - (text_x - scroll_x))
+		off := dagda.committed_byte_from_masked(text, m_off)
+		return {offset = off, char_offset = off, inside_run = false, affinity = aff}
+	}
+	if has_styled {
+		layout := styled_text_layout_build(font, frame, bounds, text, styled, LABEL_TEXT_COLOR)
+		defer styled_text_layout_destroy(&layout)
+		th := styled_layout_hit_test_detail(&layout, font, scroll_x, scroll_y, point_x, point_y)
+		return {
+			offset      = th.offset,
+			char_offset = th.char_offset,
+			inside_run  = th.inside_run,
+			affinity    = th.affinity,
+		}
+	}
+	if !multiline {
+		text_x, _, px := text_edit_layout(frame, bounds, zoomed, id)
+		off, aff, char_off, inside := text_hit_test_detail(font, text, px, {}, point_x - (text_x - scroll_x))
+		return {offset = off, char_offset = char_off, inside_run = inside, affinity = aff}
+	}
+	text_x, first_line_y, px, line_h, _, _ := text_edit_multiline_layout(frame, bounds, zoomed, id)
+	num_lines := text_edit_line_count(text)
+	raw_line := line_h > 0 ? int(math.floor((point_y - (first_line_y - scroll_y)) / line_h)) : 0
+	line_idx := clamp(raw_line, 0, num_lines - 1)
+	span, ok := text_edit_line_span(text, line_idx)
+	if !ok {
+		return {offset = len(text), char_offset = len(text)}
+	}
+	rel, aff, rel_char, inside := text_hit_test_detail(font, text[span.start:span.end], px, {}, point_x - (text_x - scroll_x))
+	return {
+		offset      = span.start + rel,
+		char_offset = span.start + rel_char,
+		inside_run  = inside,
+		affinity    = aff,
+	}
+}
+
 text_edit_hit_test_offset :: proc(
 	font: ^Font,
 	frame: dagda.Frame,
@@ -1088,40 +1161,67 @@ text_edit_hit_test_offset :: proc(
 	masked_hidden := false,
 	id: Maybe(dagda.Object_Id) = nil,
 ) -> int {
-	if font == nil || !font.loaded {
-		return 0
+	h := text_edit_hit_test_detail(font, frame, bounds, text, scroll_x, scroll_y, point_x, point_y, multiline, styled, has_styled, zoomed, masked_hidden, id)
+	if affinity_out != nil {
+		affinity_out^ = h.affinity
+	}
+	return h.offset
+}
+
+// text_edit_unit_range resolves the [lo, hi) byte range for a word or
+// hard-break paragraph click/drag in an editable field (#458):
+//   - Hidden masked fields select the entire value to avoid revealing word
+//     boundaries.
+//   - Atomic ranges (mentions, inline images) are selected whole on word
+//     selection, and neither selection edge ever lands inside an atomic range.
+@(private = "package")
+text_edit_unit_range :: proc(
+	frame: dagda.Frame,
+	target_id: dagda.Object_Id,
+	text: string,
+	hit: Text_Edit_Hit,
+	granularity: Label_Sel_Granularity,
+	masked_hidden: bool,
+) -> (lo, hi: int) {
+	if len(text) == 0 {
+		return 0, 0
 	}
 	if masked_hidden {
-		text_x, _, px := text_edit_layout(frame, bounds, zoomed, id)
-		m_buf: [192]u8
-		m_text, m_owned := masked_display_buf(text, m_buf[:])
-		defer if m_owned { delete(m_text) }
-		m_off, aff := text_hit_test(font, m_text, px, {}, point_x - (text_x - scroll_x))
-		if affinity_out != nil { affinity_out^ = aff }
-		return dagda.committed_byte_from_masked(text, m_off)
+		return 0, len(text)
 	}
-	if has_styled {
-		layout := styled_text_layout_build(font, frame, bounds, text, styled, LABEL_TEXT_COLOR)
-		defer styled_text_layout_destroy(&layout)
-		return styled_layout_hit_test(&layout, font, scroll_x, scroll_y, point_x, point_y)
+	pos := hit.inside_run ? hit.char_offset : hit.offset
+	pos = clamp(pos, 0, len(text))
+	if granularity == .Paragraph {
+		lo, hi = label_paragraph_range(text, pos)
+		if dagda.text_has_atomic_ranges(frame, target_id) {
+			lo, hi = dagda.text_expand_range_atomic(frame, target_id, lo, hi)
+		}
+		return lo, hi
 	}
-	if !multiline {
-		text_x, _, px := text_edit_layout(frame, bounds, zoomed, id)
-		offset, aff := text_hit_test(font, text, px, {}, point_x - (text_x - scroll_x))
-		if affinity_out != nil { affinity_out^ = aff }
-		return offset
+	// .Word granularity.
+	ls := dagda.line_start_offset(text, pos)
+	le := dagda.line_end_offset(text, pos)
+	if ls >= le {
+		return ls, le
 	}
-	text_x, first_line_y, px, line_h, _, _ := text_edit_multiline_layout(frame, bounds, zoomed, id)
-	num_lines := text_edit_line_count(text)
-	raw_line := line_h > 0 ? int(math.floor((point_y - (first_line_y - scroll_y)) / line_h)) : 0
-	line_idx := clamp(raw_line, 0, num_lines - 1)
-	span, ok := text_edit_line_span(text, line_idx)
-	if !ok {
-		return len(text)
+	probe := clamp(pos, ls, le)
+	if probe >= le {
+		probe = dagda.prev_grapheme_boundary(text, le)
 	}
-	rel, aff := text_hit_test(font, text[span.start:span.end], px, {}, point_x - (text_x - scroll_x))
-	if affinity_out != nil { affinity_out^ = aff }
-	return span.start + rel
+	has_atomic := dagda.text_has_atomic_ranges(frame, target_id)
+	if has_atomic {
+		if s, e, inside := dagda.text_atomic_range_containing(frame, target_id, probe); inside {
+			return s, e
+		}
+		if s, e, ok := dagda.text_atomic_range_starting_at(frame, target_id, probe); ok {
+			return s, e
+		}
+	}
+	lo, hi = label_word_range(text, probe)
+	if has_atomic {
+		lo, hi = dagda.text_expand_range_atomic(frame, target_id, lo, hi)
+	}
+	return lo, hi
 }
 
 // text_edit_affinity is the caret's affinity if it was set for the current
@@ -1149,6 +1249,7 @@ text_edit_click_id :: proc(
 	extend_selection := false,
 	click_y: f32 = 0,
 	multiline_targets: []dagda.Object_Id = nil,
+	clicks: u8 = 1,
 ) -> bool {
 	if !text_edit_is_target(cfg, targets, target_id) {
 		return false
@@ -1171,19 +1272,45 @@ text_edit_click_id :: proc(
 		changed = true
 	}
 	te.has_preferred_x = false
+	te.drag_granularity = .Char
+	te.drag_anchor_lo = 0
+	te.drag_anchor_hi = 0
 	if font != nil && font.loaded {
 		rich, has_rich := dagda.styled_text_of(frame, target_id)
-		aff: Caret_Affinity
-		offset := text_edit_hit_test_offset(font, frame, el.bounds, el.text, click_sx, click_sy, click_x, click_y, multiline, rich, has_rich && !masked_hidden, el.zoomed, &aff, masked_hidden, target_id)
-		// A hidden masked field hit-tests bullets, so atomic ranges (which
-		// address the plain text) never apply to it.
-		if !masked_hidden && dagda.text_has_atomic_ranges(frame, target_id) {
-			offset = dagda.text_snap_outside_atomic(frame, target_id, offset, 0)
-		}
+		hit := text_edit_hit_test_detail(font, frame, el.bounds, el.text, click_sx, click_sy, click_x, click_y, multiline, rich, has_rich && !masked_hidden, el.zoomed, masked_hidden, target_id)
 		prev_caret := te.session.caret
 		prev_anchor := te.session.anchor
-		dagda.set_caret(&te.session, el.text, offset, extend_selection && was_same_field)
-		te.affinity, te.affinity_at = aff, te.session.caret
+		eff_clicks := clicks > 0 ? clicks : 1
+		// Shift+click on the same field always extends from the existing anchor;
+		// otherwise 1 -> char, 2 -> word, 3 -> paragraph, cycling on 4, 5, 6 (#458).
+		gran := Label_Sel_Granularity.Char
+		if !(extend_selection && was_same_field) {
+			switch (eff_clicks - 1) % 3 {
+			case 1: gran = .Word
+			case 2: gran = .Paragraph
+			}
+		}
+		if gran == .Char {
+			offset := hit.offset
+			// A hidden masked field hit-tests bullets, so atomic ranges (which
+			// address the plain text) never apply to it.
+			if !masked_hidden && dagda.text_has_atomic_ranges(frame, target_id) {
+				offset = dagda.text_snap_outside_atomic(frame, target_id, offset, 0)
+			}
+			dagda.set_caret(&te.session, el.text, offset, extend_selection && was_same_field)
+			te.affinity, te.affinity_at = hit.affinity, te.session.caret
+			te.drag_granularity = .Char
+			te.drag_anchor_lo = te.session.anchor
+			te.drag_anchor_hi = te.session.anchor
+		} else {
+			lo, hi := text_edit_unit_range(frame, target_id, el.text, hit, gran, masked_hidden)
+			dagda.set_caret(&te.session, el.text, lo, false)
+			dagda.set_caret(&te.session, el.text, hi, true)
+			te.affinity, te.affinity_at = .Auto, te.session.caret
+			te.drag_granularity = gran
+			te.drag_anchor_lo = lo
+			te.drag_anchor_hi = hi
+		}
 		if te.session.caret != prev_caret || te.session.anchor != prev_anchor {
 			changed = true
 		}
@@ -1226,6 +1353,7 @@ text_edit_press_id :: proc(
 	extend_selection := false,
 	press_y: f32 = 0,
 	multiline_targets: []dagda.Object_Id = nil,
+	clicks: u8 = 1,
 ) -> (started: bool, changed: bool) {
 	if !text_edit_is_target(cfg, targets, target_id) {
 		return false, false
@@ -1236,7 +1364,7 @@ text_edit_press_id :: proc(
 	if _, found := dagda.find(frame, target_id); !found {
 		return false, false
 	}
-	changed = text_edit_click_id(te, window, font, frame, cfg, target_id, press_x, targets, extend_selection, press_y, multiline_targets)
+	changed = text_edit_click_id(te, window, font, frame, cfg, target_id, press_x, targets, extend_selection, press_y, multiline_targets, clicks)
 	if te.focused && te.active_id == target_id && !dagda.is_composing(&te.session) {
 		te.dragging = true
 		te.drag_target_id = target_id
@@ -1248,9 +1376,19 @@ text_edit_press_id :: proc(
 	return started, changed
 }
 
+// How far the pointer must move, on either axis, before a press becomes a
+// drag. A multi-click press can scroll the field to show the end of its word or
+// paragraph, which leaves the pointer over other text, so a word or paragraph
+// drag needs a deliberate movement: a hand tremor must not add the next word.
+@(private = "file")
+TEXT_EDIT_DRAG_THRESHOLD :: f32(0.5)
+@(private = "file")
+TEXT_EDIT_UNIT_DRAG_THRESHOLD :: f32(4)
+
 // text_edit_drag_move extends the selection in either direction along the
 // originating field, clamping past either end and landing on grapheme
-// boundaries through Text_Session.
+// boundaries through Text_Session (or word/paragraph units when started from
+// a double- or triple-click, #458).
 text_edit_drag_move :: proc(
 	te: ^Text_Edit_State,
 	window: ^sdl.Window,
@@ -1266,7 +1404,8 @@ text_edit_drag_move :: proc(
 		return false
 	}
 	if !te.drag_moved {
-		if abs(move_x - te.drag_start_x) < 0.5 && abs(move_y - te.drag_start_y) < 0.5 {
+		threshold := te.drag_granularity == .Char ? TEXT_EDIT_DRAG_THRESHOLD : TEXT_EDIT_UNIT_DRAG_THRESHOLD
+		if abs(move_x - te.drag_start_x) < threshold && abs(move_y - te.drag_start_y) < threshold {
 			return false
 		}
 		te.drag_moved = true
@@ -1291,8 +1430,7 @@ text_edit_drag_move :: proc(
 	if masked_hidden {
 		has_rich = false
 	}
-	offset: int
-	aff: Caret_Affinity
+	hit: Text_Edit_Hit
 	if !multiline && !has_rich {
 		text_x, _, px := text_edit_layout(frame, el.bounds, el.zoomed, te.drag_target_id)
 		// Past the field's visual edges, the caret goes to the text's visual
@@ -1307,32 +1445,50 @@ text_edit_drag_move :: proc(
 			m_buf: [192]u8
 			m_text, m_owned := masked_display_buf(el.text, m_buf[:])
 			defer if m_owned { delete(m_text) }
-			m_off: int
-			m_off, aff = text_hit_test(font, m_text, px, {}, rel_x)
-			offset = dagda.committed_byte_from_masked(el.text, m_off)
+			m_off, aff := text_hit_test(font, m_text, px, {}, rel_x)
+			off := dagda.committed_byte_from_masked(el.text, m_off)
+			hit = {offset = off, char_offset = off, inside_run = false, affinity = aff}
 		} else {
-			offset, aff = text_hit_test(font, el.text, px, {}, rel_x)
+			off, aff, char_off, inside := text_hit_test_detail(font, el.text, px, {}, rel_x)
+			hit = {offset = off, char_offset = char_off, inside_run = inside, affinity = aff}
 		}
 	} else {
 		if move_y <= vis.y && move_x <= vis.x {
-			offset = 0
+			hit = {offset = 0, char_offset = 0}
 		} else if move_y >= vis.y + vis.height && move_x >= vis.x + vis.width {
-			offset = len(el.text)
+			hit = {offset = len(el.text), char_offset = len(el.text)}
 		} else {
-			offset = text_edit_hit_test_offset(font, frame, el.bounds, el.text, sx, sy, move_x, move_y, true, rich, has_rich, el.zoomed, &aff, false, te.drag_target_id)
+			hit = text_edit_hit_test_detail(font, frame, el.bounds, el.text, sx, sy, move_x, move_y, true, rich, has_rich, el.zoomed, false, te.drag_target_id)
 		}
 	}
 	te.has_preferred_x = false
-	if dagda.text_has_atomic_ranges(frame, te.drag_target_id) {
-		dir := offset >= te.session.anchor ? 1 : -1
-		offset = dagda.text_snap_outside_atomic(frame, te.drag_target_id, offset, dir)
-	}
+	prev_anchor := te.session.anchor
 	prev_caret := te.session.caret
 	prev_sx, prev_sy := sx, sy
-	dagda.set_caret(&te.session, el.text, offset, true)
-	te.affinity, te.affinity_at = aff, te.session.caret
+	if te.drag_granularity == .Char {
+		offset := hit.offset
+		if dagda.text_has_atomic_ranges(frame, te.drag_target_id) {
+			dir := offset >= te.session.anchor ? 1 : -1
+			offset = dagda.text_snap_outside_atomic(frame, te.drag_target_id, offset, dir)
+		}
+		dagda.set_caret(&te.session, el.text, offset, true)
+		te.affinity, te.affinity_at = hit.affinity, te.session.caret
+	} else {
+		r_lo, r_hi := text_edit_unit_range(frame, te.drag_target_id, el.text, hit, te.drag_granularity, masked_hidden)
+		new_anchor, new_caret: int
+		if r_lo < te.drag_anchor_lo {
+			new_anchor = te.drag_anchor_hi
+			new_caret = r_lo
+		} else {
+			new_anchor = te.drag_anchor_lo
+			new_caret = r_hi
+		}
+		dagda.set_caret(&te.session, el.text, new_anchor, false)
+		dagda.set_caret(&te.session, el.text, new_caret, true)
+		te.affinity, te.affinity_at = .Auto, te.session.caret
+	}
 	text_edit_update_ime_area(te, window, font, frame, cfg, targets, multiline_targets)
-	if te.session.caret != prev_caret || text_edit_scroll_x(te, te.drag_target_id) != prev_sx || text_edit_scroll_y(te, te.drag_target_id) != prev_sy {
+	if te.session.caret != prev_caret || te.session.anchor != prev_anchor || text_edit_scroll_x(te, te.drag_target_id) != prev_sx || text_edit_scroll_y(te, te.drag_target_id) != prev_sy {
 		return true
 	}
 	return false
@@ -1342,6 +1498,9 @@ text_edit_drag_end :: proc(te: ^Text_Edit_State) {
 	te.dragging = false
 	te.drag_target_id = 0
 	te.drag_moved = false
+	te.drag_granularity = .Char
+	te.drag_anchor_lo = 0
+	te.drag_anchor_hi = 0
 }
 
 text_edit_blur :: proc(te: ^Text_Edit_State, window: ^sdl.Window) -> bool {
@@ -1356,6 +1515,10 @@ text_edit_blur :: proc(te: ^Text_Edit_State, window: ^sdl.Window) -> bool {
 	te.active_id = 0
 	te.dragging = false
 	te.drag_target_id = 0
+	te.drag_moved = false
+	te.drag_granularity = .Char
+	te.drag_anchor_lo = 0
+	te.drag_anchor_hi = 0
 	te.has_preferred_x = false
 	te.preferred_x = 0
 	te.ime_mode = .Normal

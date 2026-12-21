@@ -8,6 +8,7 @@
 //	Ctrl+Backspace / Ctrl+Delete      delete a word (one undo)
 //	Ctrl+Home / Ctrl+End              start / end of the text
 //	                                  (Command+Home/End or Up/Down on macOS)
+//	Double-click / triple-click       select the word / the line (drag extends)
 //	Ctrl+Z                            undo the last edit (Command+Z on macOS)
 //
 // Each field keeps its own undo history. The app prints one line per change:
