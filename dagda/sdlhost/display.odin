@@ -308,7 +308,8 @@ open_window_on_display :: proc(session: ^Window_Session, app: App, display: Disp
 // real OS display positions are never touched.
 // host_create_window_and_renderer creates a window of w x ht logical
 // points: on a display where window coordinates are physical pixels
-// (Windows), at w x ht times its content scale (#435).
+// (Windows), at w x ht times its content scale (#435), shrunk if needed so
+// it fits on its display (#446, window_fit.odin).
 @(private = "package")
 host_create_window_and_renderer :: proc(
 	title_cstr: cstring,
@@ -324,6 +325,10 @@ host_create_window_and_renderer :: proc(
 	guess := content_scale_for_new_window(window_flags, target_display)
 	pw := c.int(math.round(f32(w) * guess))
 	ph := c.int(math.round(f32(ht) * guess))
+	fit := window_fit_enabled(window_flags, sim)
+	if fit {
+		pw, ph = window_fit_estimate(pw, ph, target_display, guess)
+	}
 	if !host_create_window_and_renderer_px(title_cstr, pw, ph, window_flags, target_display, sim, out_window, out_renderer, out_observed_display) {
 		return false
 	}
@@ -333,6 +338,10 @@ host_create_window_and_renderer :: proc(
 		// It opened on a display with another scale than the guess.
 		_ = set_window_logical_size(win, w, ht)
 		_ = sdl.SyncWindow(win)
+	}
+	if fit {
+		// Now the real frame is known (#446).
+		_ = window_fit_to_display(win)
 	}
 	return true
 }
