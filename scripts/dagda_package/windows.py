@@ -31,8 +31,10 @@ from .manifest import Manifest
 from .notices import add_static_notices
 from .util import PackagingError, copy_file, env_value, fresh_dir, log, remove_output, run, write_text
 
-# DLLs every supported Windows (10 1809+ / 11, x64) provides. They are
+# DLLs every supported Windows (10 1903+ / 11, x64) provides. They are
 # never bundled. Anything else an app imports must be in the bundle.
+# icu: Windows' own ICU (10 1903+). Odin's core:time/timezone uses it on
+# Windows, so any app reading or writing zip files imports it.
 OS_DLLS = {n.lower() for n in """
 advapi32 avrt bcrypt cfgmgr32 combase comctl32 comdlg32 crypt32 d2d1 d3d11 d3d12
 d3d9 d3dcompiler_47 dbghelp dcomp dinput8 dwmapi dwrite dxgi gdi32 gdiplus hid imm32
@@ -40,7 +42,7 @@ iphlpapi kernel32 kernelbase mf mfplat mfreadwrite mmdevapi msvcrt ncrypt netapi
 normaliz ntdll ole32 oleaut32 opengl32 powrprof propsys psapi rpcrt4 sechost secur32
 setupapi shcore shell32 shlwapi sspicli ucrtbase user32 userenv uxtheme version
 windowscodecs winhttp wininet winmm winspool.drv ws2_32 wtsapi32 xinput1_4
-credui dnsapi imagehlp mpr msimg32 oleacc shfolder usp10 wintrust
+credui dnsapi icu imagehlp mpr msimg32 oleacc shfolder usp10 wintrust
 """.split()}
 
 # The Visual C++ runtime is not part of Windows; ship it app-locally
