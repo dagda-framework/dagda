@@ -216,7 +216,7 @@ host_text_audit :: proc(h: ^Host, el: dagda.Resolved_Element, view: driver.Eleme
 	}
 
 	// A read-only label, as label_draw lays it out.
-	style := dagda.label_style_of(h.frame, el.info.id)
+	style := host_label_style_of(h, el.info.id)
 	if rich, has_rich := dagda.styled_text_of(h.frame, el.info.id); has_rich {
 		// Rich text: the same layout call label_draw paints with, so every
 		// span's own size and weight, wrapping and alignment are measured.
@@ -362,7 +362,7 @@ host_text_colors :: proc(h: ^Host, el: dagda.Resolved_Element) -> (text, backdro
 		}
 		return palette.text, composite_over(palette.background, page)
 	}
-	style := dagda.label_style_of(h.frame, el.info.id)
+	style := host_label_style_of(h, el.info.id)
 	text = LABEL_TEXT_COLOR
 	if c, ok := pal.label_text.?; ok { text = to_sdl_color(c) }
 	if c, ok := style.color.?; ok { text = to_sdl_color(c) }
@@ -404,7 +404,7 @@ host_highlight_audit :: proc(h: ^Host, el: dagda.Resolved_Element, out: ^[dynami
 	if text_edit_is_target(h.app.text_edit, h.app.editable_text_targets, el.info.id) {
 		layout = styled_text_layout_build(&h.font, h.frame, el.bounds, el.text, rich, text_col)
 	} else {
-		style := dagda.label_style_of(h.frame, el.info.id)
+		style := host_label_style_of(h, el.info.id)
 		zoomed := frame_element_zoomed(h.frame, el.info.id)
 		default_px: f32 = 0
 		if size, ok := dagda.label_style_font_size(style); ok {

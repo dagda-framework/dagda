@@ -173,7 +173,7 @@ element_paint_visible :: proc(h: ^Host, el: dagda.Resolved_Element, b: dagda.Rec
 		return b.width == 0 || b.height == 0
 	case .Button:
 		face := b
-		style, _ := dagda.button_style_of(h.frame, el.info.id)
+		style, _ := host_button_style_of(h, el.info.id)
 		if off, ok := dagda.button_pressed_offset(style, button_interaction(h,el).pressed); ok {
 			face.x += off.x*scale
 			face.y += off.y*scale
@@ -193,7 +193,7 @@ element_paint_visible :: proc(h: ^Host, el: dagda.Resolved_Element, b: dagda.Rec
 		if len(el.text) == 0 || label_is_multiline(el.text) { return false }
 		if text_edit_is_target(h.app.text_edit, h.app.editable_text_targets, el.info.id) { return false }
 		if _, rich := dagda.styled_text_of(h.frame, el.info.id); rich { return false }
-		if dagda.label_style_is_set(dagda.label_style_of(h.frame, el.info.id)) { return false }
+		if dagda.label_style_is_set(host_label_style_of(h, el.info.id)) { return false }
 		px := max(24*frame_text_scale(h.frame, el.zoomed), el.zoomed ? 6 : 12)
 		return text_band_visible(h, el, b, px, sx, sy, clip)
 	}

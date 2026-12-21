@@ -6,6 +6,98 @@ import sdl "vendor:sdl3"
 
 LABEL_TEXT_COLOR :: sdl.Color{240, 244, 250, 255}
 
+@(private = "package")
+HOST_TABLE_LINEAR_THRESHOLD :: 32
+
+// host_find_element looks up an element by ID in h.frame, switching from a
+// linear scan to a lazily populated reusable hash map on large frames (> 32).
+// Code that replaces or reorders h.frame.elements after the first lookup must
+// clear h.frame_el_index_valid.
+@(private = "package")
+host_find_element :: proc(h: ^Host, id: dagda.Object_Id) -> (dagda.Resolved_Element, bool) {
+	if len(h.frame.elements) <= HOST_TABLE_LINEAR_THRESHOLD {
+		return dagda.find(h.frame, id)
+	}
+	if !h.frame_el_index_valid {
+		clear(&h.frame_el_index)
+		reserve(&h.frame_el_index, len(h.frame.elements))
+		for el, idx in h.frame.elements {
+			if el.info.id not_in h.frame_el_index {
+				h.frame_el_index[el.info.id] = idx
+			}
+		}
+		h.frame_el_index_valid = true
+	}
+	if idx, ok := h.frame_el_index[id]; ok && idx >= 0 && idx < len(h.frame.elements) {
+		return h.frame.elements[idx], true
+	}
+	return {}, false
+}
+
+// host_graphic_index_of returns the first index in h.app.graphics matching id,
+// switching from a linear scan to a lazily populated reusable hash map when
+// len(h.app.graphics) > HOST_TABLE_LINEAR_THRESHOLD (#456).
+@(private = "package")
+host_graphic_index_of :: proc(h: ^Host, id: dagda.Object_Id) -> (int, bool) {
+	if len(h.app.graphics) <= HOST_TABLE_LINEAR_THRESHOLD {
+		for g, idx in h.app.graphics {
+			if g.id == id {
+				return idx, true
+			}
+		}
+		return 0, false
+	}
+	if !h.graphics_index_valid {
+		clear(&h.graphics_index)
+		reserve(&h.graphics_index, len(h.app.graphics))
+		for g, idx in h.app.graphics {
+			if _, exists := h.graphics_index[g.id]; !exists {
+				h.graphics_index[g.id] = idx
+			}
+		}
+		h.graphics_index_valid = true
+	}
+	if idx, ok := h.graphics_index[id]; ok && idx >= 0 && idx < len(h.app.graphics) {
+		return idx, true
+	}
+	return 0, false
+}
+
+// host_graphic_of returns the first Graphic in h.app.graphics matching id (#456).
+@(private = "package")
+host_graphic_of :: proc(h: ^Host, id: dagda.Object_Id) -> (Graphic, bool) {
+	if idx, ok := host_graphic_index_of(h, id); ok {
+		return h.app.graphics[idx], true
+	}
+	return {}, false
+}
+
+// host_label_style_of returns the resolved Label_Style for id in h.frame in
+// O(1) when the host built its style index (> 32 entries), falling back to
+// dagda.label_style_of for small tables.
+@(private = "package")
+host_label_style_of :: proc(h: ^Host, id: dagda.Object_Id) -> dagda.Label_Style {
+	if len(h.label_style_index) > 0 {
+		if idx, ok := h.label_style_index[id]; ok && idx >= 0 && idx < len(h.frame.label_styles) {
+			return h.frame.label_styles[idx].style
+		}
+		return {}
+	}
+	return dagda.label_style_of(h.frame, id)
+}
+
+// host_button_style_of is host_label_style_of for h.frame.button_styles.
+@(private = "package")
+host_button_style_of :: proc(h: ^Host, id: dagda.Object_Id) -> (dagda.Button_Style, bool) {
+	if len(h.button_style_index) > 0 {
+		if idx, ok := h.button_style_index[id]; ok && idx >= 0 && idx < len(h.frame.button_styles) {
+			return h.frame.button_styles[idx].style, true
+		}
+		return {}, false
+	}
+	return dagda.button_style_of(h.frame, id)
+}
+
 // host_resolve_label_styles rebuilds the frame's resolved label-style table
 // from App.label_styles. It keeps entries whose ID is a read-only Label in
 // this frame (not an editable target) and whose sanitized style still has an
@@ -14,27 +106,43 @@ LABEL_TEXT_COLOR :: sdl.Color{240, 244, 250, 255}
 @(private = "package")
 host_resolve_label_styles :: proc(h: ^Host) {
 	clear(&h.label_styles)
+	clear(&h.label_style_index)
 	h.frame.label_styles = nil
 	if len(h.app.label_styles) == 0 {
 		return
+	}
+	use_index := len(h.app.label_styles) > HOST_TABLE_LINEAR_THRESHOLD
+	if use_index {
+		reserve(&h.label_style_index, len(h.app.label_styles))
 	}
 	outer: for entry in h.app.label_styles {
 		style := dagda.label_style_sanitize(entry.style)
 		if !dagda.label_style_is_set(style) {
 			continue
 		}
-		for seen in h.label_styles {
-			if seen.id == entry.id {
-				continue outer
+		if use_index {
+			if _, dup := h.label_style_index[entry.id]; dup {
+				continue
+			}
+		} else {
+			for seen in h.label_styles {
+				if seen.id == entry.id {
+					continue outer
+				}
 			}
 		}
-		el, found := dagda.find(h.frame, entry.id)
+		el, found := host_find_element(h, entry.id)
 		if !found || el.kind != .Label || text_edit_is_target(h.app.text_edit, h.app.editable_text_targets, entry.id) {
 			continue
 		}
 		// On allocation failure the label keeps host defaults (and inspect
 		// says so), rather than painting a style inspect does not report.
-		_, _ = append(&h.label_styles, dagda.Label_Style_Entry{id = entry.id, style = style})
+		idx := len(h.label_styles)
+		if n, err := append(&h.label_styles, dagda.Label_Style_Entry{id = entry.id, style = style}); err == nil && n == 1 {
+			if use_index {
+				h.label_style_index[entry.id] = idx
+			}
+		}
 	}
 	h.frame.label_styles = h.label_styles[:]
 }
@@ -45,24 +153,40 @@ host_resolve_label_styles :: proc(h: ^Host) {
 @(private = "package")
 host_resolve_button_styles :: proc(h: ^Host) {
 	clear(&h.button_styles)
+	clear(&h.button_style_index)
 	h.frame.button_styles = nil
 	if len(h.app.button_styles) == 0 {
 		return
+	}
+	use_index := len(h.app.button_styles) > HOST_TABLE_LINEAR_THRESHOLD
+	if use_index {
+		reserve(&h.button_style_index, len(h.app.button_styles))
 	}
 	outer: for entry in h.app.button_styles {
 		if !dagda.button_style_is_set(entry.style) {
 			continue
 		}
-		for seen in h.button_styles {
-			if seen.id == entry.id {
-				continue outer
+		if use_index {
+			if _, dup := h.button_style_index[entry.id]; dup {
+				continue
+			}
+		} else {
+			for seen in h.button_styles {
+				if seen.id == entry.id {
+					continue outer
+				}
 			}
 		}
-		el, found := dagda.find(h.frame, entry.id)
+		el, found := host_find_element(h, entry.id)
 		if !found || el.kind != .Button {
 			continue
 		}
-		_, _ = append(&h.button_styles, entry)
+		idx := len(h.button_styles)
+		if n, err := append(&h.button_styles, entry); err == nil && n == 1 {
+			if use_index {
+				h.button_style_index[entry.id] = idx
+			}
+		}
 	}
 	h.frame.button_styles = h.button_styles[:]
 }
