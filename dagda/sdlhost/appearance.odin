@@ -460,6 +460,9 @@ appearance_init :: proc(h: ^Host, headless: bool) {
 	appearance_store_current(&h.appearance, appearance_query_effective(&h.appearance))
 	omarchy_watch_seed(&h.appearance)
 	h.system_reduced_motion = h.appearance.current.reduced_motion
+	// First apply of App.palette's title bar colours, now that the system
+	// scheme is known; windows with colours are still hidden here (#449).
+	title_bar_color_sync(h)
 }
 
 // appearance_refresh re-queries the OS appearance (plus overrides) and, if

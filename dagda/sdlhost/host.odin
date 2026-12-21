@@ -3127,12 +3127,11 @@ poll_control_stdin_lines :: proc(
 			}
 			_ = os.flush(os.stdout)
 		} else if line == "title-bar-color" {
-			// What App.palette's title bar colours did on the window (#449).
-			r := h.title_bar_color.report
+			// What App.palette's title bar colours ask for, and what the
+			// window has now (read live, #449): "-" not asked, "x" refused,
+			// "?" accepted but not readable.
+			r := title_bar_color_platform_report(h)
 			want := h.title_bar_color.last
-			if len(r.platform) == 0 {
-				r.platform = "none"
-			}
 			hex :: proc(ok: bool, c: dagda.Color) -> string {
 				return ok ? fmt.tprintf("%02X%02X%02X", c.r, c.g, c.b) : "-"
 			}
@@ -3144,10 +3143,10 @@ poll_control_stdin_lines :: proc(
 				want.dark ? 1 : 0,
 				r.platform,
 				h.title_bar_color.ever_set ? 1 : 0,
-				hex(r.caption_ok, r.caption),
-				hex(r.text_ok, r.text),
-				hex(r.border_ok, r.border),
-				r.dark_ok ? (r.dark ? "1" : "0") : "-",
+				title_bar_readback_string(r.caption),
+				title_bar_readback_string(r.text),
+				title_bar_readback_string(r.border),
+				title_bar_dark_string(r.dark, r.dark_on),
 			)
 			_ = os.flush(os.stdout)
 		} else if line == "window-info" {
@@ -4641,9 +4640,8 @@ host_init_window_resources :: proc(h: ^Host, control_stdin: bool, reduced_motion
 	h.tooltip = tooltip_init()
 	native_menu_init(h, video_driver)
 	damage_init(&h.damage, h.app.disable_dirty_regions)
-	// Colour the title bar before the first frame, so it never shows the
-	// system colour first (#449).
-	title_bar_color_sync(h)
+	// The title bar colours are first applied by appearance_init, once the
+	// system scheme is known (#449).
 }
 
 // host_destroy_window_resources releases all per-window host resources in
@@ -4654,6 +4652,7 @@ host_init_window_resources :: proc(h: ^Host, control_stdin: bool, reduced_motion
 host_destroy_window_resources :: proc(h: ^Host) {
 	host_tasks_destroy(h)
 	native_menu_destroy(h)
+	title_bar_color_platform_destroy(h)
 	host_report_composition(h, {})
 	host_destroy_notifications(h)
 	secure_input_release(&h.secure_input)
@@ -5001,6 +5000,10 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 	if host_high_density(headless, opts.density) { window_flags += {.HIGH_PIXEL_DENSITY} }
 	created_hidden := tray_start_hidden(app.tray) && !headless
 	if created_hidden { window_flags += {.HIDDEN} }
+	// With title bar colours, show the window only after they are on it,
+	// so it never shows the system colour first (#449).
+	colour_hidden := !created_hidden && title_bar_color_wants_hidden_start(app.palette, headless)
+	if colour_hidden { window_flags += {.HIDDEN} }
 	h.display_sim = &h.own_display_sim
 	if !host_create_window_and_renderer(title_cstr, w, ht, window_flags, app.display, h.display_sim, &h.window, &h.renderer, &h.observed_display) {
 		fmt.eprintf("SDL_CreateWindowAndRenderer failed: %s\n", sdl.GetError())
@@ -5038,6 +5041,9 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 	startup_timing_phase(&startup_timing, &startup_timing.dev_restore_ms)
 
 	appearance_init(&h, deterministic)
+	if colour_hidden && h.window != nil {
+		_ = sdl.ShowWindow(h.window)
+	}
 	host_tray_init(&h, string(sdl.GetCurrentVideoDriver()), headless)
 	if tray_should_start_hidden(h.app.tray, &h.tray, headless) {
 		h.tray.window_hidden = true
