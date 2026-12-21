@@ -92,6 +92,20 @@ Palette :: struct {
 	scrollbar_track:        Maybe(Color),
 	scrollbar_thumb:        Maybe(Color),
 	scrollbar_thumb_active: Maybe(Color), // thumb while dragging
+
+	// Appended (#449): the system title bar, so it matches the app's theme
+	// (see docs/host-chrome.md). nil leaves the system's colour; while all
+	// three are nil the title bar is not touched at all.
+	//   title_bar:        the bar's background (Windows 11; macOS through a
+	//                     transparent title bar). Its lightness also picks
+	//                     light or dark window buttons and title text
+	//                     (Windows 10 and 11 dark mode, macOS appearance).
+	//   title_bar_text:   the title (Windows 11); defaults to white on a dark
+	//                     title_bar and black on a light one.
+	//   title_bar_border: the 1-pixel window border (Windows 11).
+	title_bar:        Maybe(Color),
+	title_bar_text:   Maybe(Color),
+	title_bar_border: Maybe(Color),
 }
 
 // Button_Style is an optional per-element look for a .Button, bound by ID

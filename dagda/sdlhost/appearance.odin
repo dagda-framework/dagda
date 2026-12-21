@@ -482,6 +482,8 @@ appearance_refresh :: proc(h: ^Host) -> bool {
 		// system UI font loads the new one before the app rebuilds.
 		_ = font_reload_system_primary(&h.font)
 	}
+	// SDL resets Windows dark mode on a desktop theme change (#449).
+	title_bar_color_invalidate(h)
 	h.system_reduced_motion = h.appearance.current.reduced_motion
 	if host_reduced_motion(h) {
 		_ = transition_advance(h, 0)
