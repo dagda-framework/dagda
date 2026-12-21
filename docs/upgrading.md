@@ -4,7 +4,7 @@ Changes between releases that can stop an existing app from compiling or
 change what it receives. Each section says what changed, how to fix your
 code and how to check the fix.
 
-## Unreleased: rounded, padded text backgrounds (#460)
+## v0.23.0: rounded, padded text backgrounds (#460)
 
 - **What changed:** `dagda.Text_Style` and `dagda.Text_Highlight` each
   append two optional fields: `background_radius: Maybe(f32)` and
@@ -21,7 +21,7 @@ code and how to check the fix.
   `background_radius` and `background_padding` on a `Text_Link` or
   `Text_Style_Span` paints rounded, padded chips.
 
-## Unreleased: open-with-only document types
+## v0.23.0: open-with-only document types
 
 - **What changed:** a `document_types` entry in `package.json` takes an
   optional `"open_with_only": true`, which offers the app under "Open
