@@ -4,6 +4,108 @@ Changes between releases that can stop an existing app from compiling or
 change what it receives. Each section says what changed, how to fix your
 code and how to check the fix.
 
+## v0.24.0: continuous corners (#441)
+
+- **What changed:** `dagda.Graphic`, `dagda.Button_Style`,
+  `dagda.Field_Style`, `dagda.Custom_Drawing` and `controls.Tokens` each
+  append `corner_style: Corner_Style` (`.Circular` or `.Continuous`).
+  The zero value is `.Circular`, which draws exactly as before; the
+  built-in skins keep `.Circular`. With `.Continuous`, rounded
+  rectangles, their strokes, shadows, fills, field clips and focus rings
+  use curvature-continuous corners. A skin that sets
+  `Tokens.corner_style = .Continuous` keeps full pills (switch and
+  slider tracks) round. Driver `inspect` adds
+  `"corner_style":"continuous"` to a field style that uses it.
+- **Fix:** nothing for named struct literals. Positional literals of the
+  structs above need one more trailing value.
+- **Check:** your app compiles and `--snap` output is unchanged; setting
+  `corner_style = .Continuous` with a corner radius changes the corners
+  (`examples/continuous-corners`).
+
+## v0.24.0: enter and exit animations, OKLab colours, default motion (#438)
+
+- **What changed:**
+  - `dagda.Element_Transition` appends `enter` and `exit`
+    (`Transition_Presence`, built with `transition_enter` and
+    `transition_exit`). An element removed while its exit is enabled
+    keeps painting until the exit ends, but it leaves the driver tree,
+    hit-testing and accessibility at once.
+  - Colour transitions, timed and spring, now blend in premultiplied
+    OKLab rather than sRGB. Their start and end colours are unchanged,
+    but the colours in between differ.
+  - In interactive windows, menus, submenus, popovers, tooltips and
+    dropdown, colour and spelling popups fade in (110 ms) and out
+    (90 ms), and standard buttons ease their hover (90 ms) and press
+    (60 ms) colours. These fades are off for `--snap`, `--script`,
+    `--control-stdin` and `--driven-clock`, and under reduced motion
+    (where buttons snap and app enter/exit animations become a short
+    opacity fade). `DAGDA_OVERLAY_MOTION=0` turns the default fades
+    off; `=1` forces them on.
+  - Driver `capture` finishes any running menu or popover fade before
+    it reads the pixels, and `clock` counts those fades in
+    `active_transitions`.
+- **Fix:** nothing for named struct literals; positional
+  `Element_Transition{...}` literals need two trailing values. Tests
+  that capture menus in a real-time window right after opening them no
+  longer need to wait. Pixel tests that compare a colour midway through
+  an app transition need new expected values.
+- **Check:** your app compiles and `--snap` output is unchanged; menus
+  and popovers fade in an interactive window.
+
+## v0.24.0: bundled icons (#442)
+
+- **What changed:**
+  - New package `dagda/icons` with 71 stroke icons from Lucide and
+    Feather. Their image IDs resolve without an `App.images` entry,
+    though an app image with the same ID wins.
+  - `dagda.Button_Style` appends `icon_image_id`, `icon_size`,
+    `icon_tint`, `icon_hover_tint` and `icon_disabled_tint`; a style
+    that sets only icon fields keeps the button's normal face.
+  - `sdlhost.App` gains `menu_icons: []Menu_Icon` (borrowed, like the
+    other `App` tables); `Menu_Item` is unchanged and menus without
+    icons get no extra gutter.
+  - `controls` adds `icon`, `icon_by_name`, `icon_button` and
+    `toolbar_icon_button`.
+  - Packaged apps now include `LICENSES/Lucide-Feather-ISC-MIT.txt` in
+    their notices.
+- **Fix:** nothing for named struct literals; positional
+  `Button_Style{...}` literals need five more trailing values (six with
+  `corner_style` above).
+- **Check:** your app compiles and `--snap` output is unchanged;
+  `examples/icons` shows the set (see
+  [image-formats.md](image-formats.md)).
+
+## v0.24.0: momentum scrolling, overscroll and overlay scroll bars (#440)
+
+- **What changed:**
+  - `dagda.System_Appearance` appends `scrollbar_style:
+    Scrollbar_Style` (`.Always` or `.Overlay`), read from the system
+    setting.
+  - In interactive windows, every scroll container (virtual lists,
+    data table, code view, Markdown view) behaves differently:
+    - mouse wheel steps ease over 110 ms;
+    - trackpad scrolling coasts after a flick on Linux and Windows
+      (macOS supplies its own momentum);
+    - macOS rubber-bands at the edges;
+    - where the system prefers overlay scroll bars, bars are thin, show
+      while scrolling and fade out after 900 ms.
+  - Reduced motion turns off the easing, coasting, overscroll and bar
+    fades. `DAGDA_SCROLLBAR_STYLE=overlay|always`,
+    `DAGDA_SCROLL_OVERSCROLL=1|0` and the driver's
+    `prefer scrollbar_style` override the defaults (see
+    [appearance.md](appearance.md)).
+  - Headless runs keep always-visible bars, and driver `scroll`,
+    `wheel`, `scroll-set` and `scroll-into-view` still land exactly and
+    at once.
+- **Fix:** nothing for named struct literals; positional
+  `System_Appearance{...}` literals need one more trailing value. A
+  test that sends real wheel events and reads the offset straight
+  after should use the driver's `wheel`, or advance the clock until it
+  settles.
+- **Check:** your app compiles and `--snap` output is unchanged;
+  scrolling with a trackpad coasts, and `examples/smooth-scroll` shows
+  both bar styles.
+
 ## v0.23.0: rounded, padded text backgrounds (#460)
 
 - **What changed:** `dagda.Text_Style` and `dagda.Text_Highlight` each
