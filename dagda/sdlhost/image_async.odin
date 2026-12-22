@@ -3,6 +3,7 @@ package sdlhost
 import "base:runtime"
 import "core:sync"
 import "core:time"
+import "dagda:dagda/icons"
 
 // Asynchronous image decode, async SVG rasterization, and the decoded-image
 // memory cap (#343, #344).
@@ -590,6 +591,30 @@ image_async_settle :: proc(h: ^Host) -> bool {
 		if len(src.bytes) != 0 && (src.async || src.format == .SVG) {
 			needs_settle = true
 			break
+		}
+	}
+	if !needs_settle {
+		for g in h.app.graphics {
+			if icons.is_icon_image_id(g.image_id) {
+				needs_settle = true
+				break
+			}
+		}
+	}
+	if !needs_settle {
+		for bs in h.app.button_styles {
+			if icons.is_icon_image_id(bs.style.icon_image_id) {
+				needs_settle = true
+				break
+			}
+		}
+	}
+	if !needs_settle {
+		for mi in h.app.menu_icons {
+			if mi.icon != .None {
+				needs_settle = true
+				break
+			}
 		}
 	}
 	if !needs_settle {

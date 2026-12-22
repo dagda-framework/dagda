@@ -988,6 +988,11 @@ App :: struct {
 	// Zero means IMAGE_DEFAULT_MAX_PIXELS (64 megapixels); negative removes the
 	// pixel cap (the 16384x16384 dimension limit still applies).
 	image_max_pixels: i64,
+	// Optional borrowed table of leading bundled icons for menu items (#442,
+	// see Menu_Icon in menu.odin). Items with an icon != .None draw the vector
+	// icon in the leading gutter tinted with the row's resolved text colour
+	// (normal, highlighted, or disabled). A checked item draws its check mark.
+	menu_icons: []Menu_Icon,
 	// Where the menu bar appears (#352, docs/native-menus.md). The zero value,
 	// .Drawn, draws the bar in the window on every platform, as before.
 	// .Platform (opt-in) puts App.menus in the macOS system menu bar when the

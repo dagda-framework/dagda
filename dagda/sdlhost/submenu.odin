@@ -317,7 +317,7 @@ menu_reconcile_levels :: proc(h: ^Host) {
 menu_items_width :: proc(h: ^Host, items: []Menu_Item) -> f32 {
 	m := menu_metrics(h)
 	w := m.popup_min_w
-	gutter := menu_items_checkable(h, items) ? m.check_gutter : 0
+	gutter := menu_items_leading_gutter(h, items) ? m.check_gutter : 0
 	arrow := menu_items_have_submenu(h, items) ? m.arrow_col : 0
 	for item in items {
 		disp := menu_display_text_temp(item.text)

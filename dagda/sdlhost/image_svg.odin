@@ -5,6 +5,7 @@ import "core:c"
 import "core:math"
 import "core:sync"
 import "dagda:dagda"
+import "dagda:dagda/icons"
 import sdl "vendor:sdl3"
 
 // SVG icon decoding, cached parsed NSVGimage, async worker CPU rasterization,
@@ -337,6 +338,65 @@ svg_raster_lookup :: proc(
 				has_alpha_above_0   = r.above_0,
 				svg                 = svg,
 			}, true
+		}
+	}
+
+	// Bundled vector icons (#442) at UI sizes (<= 256 px, covering up to
+	// 128 pt @ 2x) rasterize synchronously into the variant cache on first
+	// miss so toolbars, buttons, menus, and --snap captures paint crisply on
+	// frame 1 without blank flicker. Larger icons fall through to the worker
+	// and are waited on by image_async_settle in --snap.
+	if icons.is_icon_image_id(entry.id) && rw <= 256 && rh <= 256 {
+		heap := runtime.heap_allocator()
+		if px, rok := svg_rasterize_doc(svg.doc, rw, rh, eff_tint, image_max_pixels(h), heap); rok {
+			b255, a0 := image_alpha_flags(px)
+			bytes := i64(len(px))
+			if len(svg.rasters) >= SVG_MAX_CACHED_VARIANTS {
+				// Prefer evicting a variant not used on this draw tick.
+				oldest := -1
+				for k in 0 ..< len(svg.rasters) {
+					if svg.rasters[k].last_use < tick {
+						if oldest < 0 || svg.rasters[k].last_use < svg.rasters[oldest].last_use {
+							oldest = k
+						}
+					}
+				}
+				if oldest < 0 {
+					oldest = 0
+					for k in 1 ..< len(svg.rasters) {
+						if svg.rasters[k].last_use < svg.rasters[oldest].last_use {
+							oldest = k
+						}
+					}
+				}
+				entry.bytes = max(entry.bytes - svg.rasters[oldest].bytes, 0)
+				delete(svg.rasters[oldest].pixels, heap)
+				unordered_remove(&svg.rasters, oldest)
+			}
+			_, aerr := append(&svg.rasters, Svg_Raster{
+				key       = key,
+				pixels    = px,
+				below_255 = b255,
+				above_0   = a0,
+				last_use  = tick,
+				bytes     = bytes,
+			})
+			if aerr == nil {
+				entry.bytes += bytes
+				entry.last_use = tick
+				image_cache_enforce_cap(h)
+				return Cached_Image{
+					id                  = entry.id,
+					width               = rw,
+					height              = rh,
+					pixels              = px,
+					scale               = f32(rw) / svg.natural_w,
+					has_alpha_below_255 = b255,
+					has_alpha_above_0   = a0,
+					svg                 = svg,
+				}, true
+			}
+			delete(px, heap)
 		}
 	}
 

@@ -4,6 +4,7 @@ import "core:c"
 import "core:math"
 import "core:unicode/utf8"
 import "dagda:dagda"
+import "dagda:dagda/icons"
 import sdl "vendor:sdl3"
 
 // Menu_Item describes one command inside a menu bar menu or a context menu.
@@ -14,6 +15,16 @@ Menu_Item :: struct {
 	info:    dagda.Object_Info,
 	text:    string,
 	enabled: bool,
+}
+
+// Menu_Icon binds an optional bundled icon to an app-owned menu item ID in a
+// borrowed table (sdlhost.App.menu_icons), so Menu_Item keeps its existing
+// shape (positional literals included). First entry with icon != .None wins.
+// When an item is also checked in App.menu_checks, the check mark takes
+// precedence in the leading gutter.
+Menu_Icon :: struct {
+	id:   dagda.Object_Id,
+	icon: icons.Icon,
 }
 
 // Menu describes one top-level menu in the window's menu bar.
@@ -313,6 +324,35 @@ menu_item_shortcut_label :: proc(h: ^Host, item_id: dagda.Object_Id) -> string {
 // command.
 menu_item_checked :: proc(h: ^Host, item_id: dagda.Object_Id) -> (checked: bool, ok: bool) {
 	return dagda.menu_check_lookup(h.app.menu_checks, item_id)
+}
+
+// menu_item_icon returns the bundled icon bound to item_id in App.menu_icons
+// (first entry with icon != .None wins), or .None when unbound (#442).
+menu_item_icon :: proc(h: ^Host, item_id: dagda.Object_Id) -> icons.Icon {
+	for entry in h.app.menu_icons {
+		if entry.id == item_id && entry.icon != .None {
+			return entry.icon
+		}
+	}
+	return .None
+}
+
+// menu_items_has_icon reports whether any item in a popup carries a leading
+// bundled icon (#442).
+menu_items_has_icon :: proc(h: ^Host, items: []Menu_Item) -> bool {
+	if len(h.app.menu_icons) == 0 {
+		return false
+	}
+	for item in items {
+		if menu_item_icon(h, item.info.id) != .None {
+			return true
+		}
+	}
+	return false
+}
+
+menu_items_leading_gutter :: proc(h: ^Host, items: []Menu_Item) -> bool {
+	return menu_items_checkable(h, items) || menu_items_has_icon(h, items)
 }
 
 // menu_items_checkable reports whether any item in a popup has a bound
@@ -1853,7 +1893,7 @@ menu_draw_level :: proc(h: ^Host, level: int, win_clip: sdl.Rect, scale_x, scale
 	}
 
 	m := menu_metrics(h)
-	gutter := menu_items_checkable(h, items) ? m.check_gutter : 0
+	gutter := menu_items_leading_gutter(h, items) ? m.check_gutter : 0
 	show_ul := menu_show_underlines(h)
 	for item, i in items {
 		ir := menu_level_item_rect(h, level, popup, i)
@@ -1872,8 +1912,23 @@ menu_draw_level :: proc(h: ^Host, level: int, win_clip: sdl.Rect, scale_x, scale
 		if is_submenu && !menu_item_opens(h, level, item.info.id) {
 			color = ch.inert_text // inert here: inside its own chain or at the depth limit
 		}
+		drew_check := false
 		if checked, ok := menu_item_checked(h, item.info.id); ok && checked {
 			menu_draw_check_mark(h, ir, color, scale_x, scale_y, m.check_x, m.check_w, m.check_h)
+			drew_check = true
+		}
+		if icon := menu_item_icon(h, item.info.id); !drew_check && icon != .None {
+			isz := min(max(m.font_px, 14), max(ir.height - 8, 10))
+			ix := ir.x + m.check_x + (m.check_w - isz) * 0.5
+			iy := ir.y + (ir.height - isz) * 0.5
+			icon_px := scale_frect({ix, iy, isz, isz}, scale_x, scale_y)
+			icon_g := Graphic{
+				id         = item.info.id,
+				image_id   = icons.image_id(icon),
+				image_fit  = .Fit,
+				image_tint = {color.r, color.g, color.b, color.a},
+			}
+			draw_image(h, icon_g, icon_px, scale_x, scale_y, 0, 1, 1)
 		}
 		disp, _, ul_byte, ul_len, _ := menu_parse_mnemonic_alloc(item.text, menu_item_explicit_access_key(h, item.info.id), false)
 		if !show_ul {
