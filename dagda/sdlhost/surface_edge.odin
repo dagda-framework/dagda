@@ -162,12 +162,12 @@ surface_raster_centres :: proc(ras: ^Surface_Raster, sh: ^Surface_Shade, pixels:
 		row_off := row * cw * 4
 		for col_i in 0 ..< cw {
 			lx := f32(int(area.x) + col_i) + 0.5
-			if !surface_inside_round(lx, ly, b, ras.rx, ras.ry) {
+			if !surface_inside_round(lx, ly, b, ras.rx, ras.ry, ras.corner_style) {
 				continue
 			}
 			col := surface_base(ras, sh, lx, ly)
 			if ras.has_bev {
-				if band, nx, ny := surface_band_normal(lx, ly, b, ras.rx, ras.ry, sh.bev_x, sh.bev_y); band {
+				if band, nx, ny := surface_band_normal(lx, ly, b, ras.rx, ras.ry, sh.bev_x, sh.bev_y, ras.corner_style); band {
 					col = surface_bevel_over(ras, sh, col, nx, ny)
 				}
 			}
@@ -189,15 +189,16 @@ Surface_Edge_Row :: struct {
 }
 
 @(private = "file")
-surface_edge_row :: proc(row: ^Surface_Edge_Row, y: f32, box: sdl.FRect, rx, ry: f32) {
+surface_edge_row :: proc(row: ^Surface_Edge_Row, y: f32, box: sdl.FRect, rx, ry: f32, corner_style: dagda.Corner_Style = .Circular) {
 	row.any, row.all = false, true
 	row.lmin, row.rmin = max(f32), max(f32)
 	row.lmax, row.rmax = -max(f32), -max(f32)
-	uniform := y - box.y >= ry && y + 1 - box.y <= box.h - ry
+	reach_y := dagda.corner_style_reach(ry, box.h, corner_style)
+	uniform := y - box.y >= reach_y && y + 1 - box.y <= box.h - reach_y
 	row.n = uniform ? 1 : SURFACE_EDGE_SUBROWS
 	for k in 0 ..< row.n {
 		line := uniform ? y + 0.5 : y + (f32(k) + 0.5) / SURFACE_EDGE_SUBROWS
-		l, r, ok := contour_extent(line - box.y, box.x, box.w, box.h, rx, ry)
+		l, r, ok := contour_extent(line - box.y, box.x, box.w, box.h, rx, ry, corner_style)
 		row.l[k], row.r[k], row.ok[k] = l, r, ok
 		if ok {
 			row.any = true
@@ -244,13 +245,13 @@ surface_raster_rows :: proc(ras: ^Surface_Raster, sh: ^Surface_Shade, pixels: []
 	for row in 0 ..< ch {
 		iy := int(area.y) + row
 		y := f32(iy)
-		surface_edge_row(&outer, y, b, rx, ry)
+		surface_edge_row(&outer, y, b, rx, ry, ras.corner_style)
 		if !outer.any {
 			continue
 		}
 		inner.any = false
 		if has_inner {
-			surface_edge_row(&inner, y, ib, irx, iry)
+			surface_edge_row(&inner, y, ib, irx, iry, ras.corner_style)
 		}
 		x0 := max(int(math.floor(outer.lmin)), int(area.x))
 		x1 := min(int(math.ceil(outer.rmax)), int(area.x) + cw)
@@ -269,7 +270,7 @@ surface_raster_rows :: proc(ras: ^Surface_Raster, sh: ^Surface_Shade, pixels: []
 			} else {
 				ci := surface_edge_row_cover(&inner, px)
 				if !(co >= 1 && ci >= 1) {
-					nx, ny := surface_outer_normal(lx, ly, b, rx, ry)
+					nx, ny := surface_outer_normal(lx, ly, b, rx, ry, ras.corner_style)
 					band := surface_bevel_over(ras, sh, base, nx, ny)
 					if co >= 1 && ci <= 0 {
 						col = band
@@ -458,9 +459,9 @@ surface_raster_grid :: proc(ras: ^Surface_Raster, sh: ^Surface_Shade, pixels: []
 			for c in probes {
 				qx := lx + c[0] * hx[0] + c[1] * hy[0]
 				qy := ly + c[0] * hx[1] + c[1] * hy[1]
-				if surface_inside_round(qx, qy, b, rx, ry) {
+				if surface_inside_round(qx, qy, b, rx, ry, ras.corner_style) {
 					n_out += 1
-					if has_inner && surface_inside_round(qx, qy, ib, irx, iry) {
+					if has_inner && surface_inside_round(qx, qy, ib, irx, iry, ras.corner_style) {
 						n_in += 1
 					}
 				}
@@ -478,9 +479,9 @@ surface_raster_grid :: proc(ras: ^Surface_Raster, sh: ^Surface_Shade, pixels: []
 						ox := 2 * ((f32(gx) + 0.5) / GRID - 0.5)
 						qx := lx + ox * hx[0] + oy * hy[0]
 						qy := ly + ox * hx[1] + oy * hy[1]
-						if surface_inside_round(qx, qy, b, rx, ry) {
+						if surface_inside_round(qx, qy, b, rx, ry, ras.corner_style) {
 							hits_out += 1
-							if has_inner && surface_inside_round(qx, qy, ib, irx, iry) {
+							if has_inner && surface_inside_round(qx, qy, ib, irx, iry, ras.corner_style) {
 								hits_in += 1
 							}
 						}
@@ -497,7 +498,7 @@ surface_raster_grid :: proc(ras: ^Surface_Raster, sh: ^Surface_Shade, pixels: []
 			if !ras.has_bev {
 				col = surface_cover(base, co)
 			} else if !(co >= 1 && ci >= 1) {
-				nx, ny := surface_outer_normal(lx, ly, b, rx, ry)
+				nx, ny := surface_outer_normal(lx, ly, b, rx, ry, ras.corner_style)
 				band := surface_bevel_over(ras, sh, base, nx, ny)
 				if co >= 1 && ci <= 0 {
 					col = band

@@ -18,7 +18,10 @@ import sdl "vendor:sdl3"
 // fades shorten to 70 ms with no movement, and button hover/press states snap.
 
 @(private = "package")
-overlay_motion_should_enable :: proc(script_path: string, control_stdin, driven_clock: bool) -> bool {
+overlay_motion_should_enable :: proc(script_path: string, control_stdin, driven_clock, headless: bool) -> bool {
+	if headless {
+		return false
+	}
 	buf: [32]u8
 	if raw, err := os.lookup_env_buf(buf[:], "DAGDA_OVERLAY_MOTION"); err == nil && len(raw) > 0 {
 		t := strings.trim_space(raw)
@@ -147,7 +150,7 @@ overlay_recount_active :: proc(om: ^Overlay_Motion_State) {
 
 // overlay_motion_sync_buttons prunes cached button colours for buttons that
 // left h.frame so the map stays bounded and a reopened button ID never animates
-// from its stale pressed colour (#438).
+// from its stale pressed colour (#438). Uses O(1) indexed lookup.
 @(private = "package")
 overlay_motion_sync_buttons :: proc(h: ^Host) {
 	if h == nil || len(h.overlay_motion.button_colors) == 0 {
@@ -156,7 +159,7 @@ overlay_motion_sync_buttons :: proc(h: ^Host) {
 	stale: [dynamic]dagda.Object_Id
 	defer delete(stale)
 	for id in h.overlay_motion.button_colors {
-		if el, ok := dagda.find(h.frame, id); !ok || el.kind != .Button {
+		if el, ok := host_find_element(h, id); !ok || el.kind != .Button {
 			append(&stale, id)
 		}
 	}
@@ -166,6 +169,44 @@ overlay_motion_sync_buttons :: proc(h: ^Host) {
 		}
 		overlay_recount_active(&h.overlay_motion)
 	}
+}
+
+// overlay_motion_settle_all finishes all in-flight overlay fades and button
+// colour transitions immediately so real-clock driver captures see settled
+// menus and popovers rather than mid-fade frames (#438).
+@(private = "package")
+overlay_motion_settle_all :: proc(h: ^Host) {
+	if h == nil || h.overlay_motion.active_count == 0 {
+		return
+	}
+	settle_slot :: proc(s: ^Overlay_Fade_Slot) {
+		if !s.active {
+			return
+		}
+		s.alpha = s.target_alpha
+		s.active = false
+		if s.exiting {
+			overlay_slot_clear_exit(s)
+		}
+	}
+	om := &h.overlay_motion
+	for &s in om.menus {
+		settle_slot(&s)
+	}
+	settle_slot(&om.popover)
+	settle_slot(&om.tooltip)
+	settle_slot(&om.dropdown)
+	for id in om.button_colors {
+		b := &om.button_colors[id]
+		if !b.active {
+			continue
+		}
+		b.fill_cur = b.fill_target
+		b.border_cur = b.border_target
+		b.text_cur = b.text_target
+		b.active = false
+	}
+	overlay_recount_active(om)
 }
 
 // overlay_slot_settle_open marks a slot immediately opaque (alpha = 1) with no

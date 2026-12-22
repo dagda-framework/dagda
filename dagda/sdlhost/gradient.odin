@@ -50,6 +50,7 @@ Gradient_Cache_Key :: struct {
 	rot_bits:     u32,
 	opacity_bits: u32,
 	content_hash: u64,
+	corner_style: dagda.Corner_Style,
 }
 
 @(private = "package")
@@ -465,6 +466,7 @@ draw_gradient_fill :: proc(
 	angle: f32,
 	opacity: f32,
 	clip: sdl.Rect,
+	corner_style: dagda.Corner_Style = .Circular,
 ) -> bool {
 	r := h.renderer
 	if r == nil || !(bounds.w > 0 && bounds.h > 0) || opacity <= 0 {
@@ -508,6 +510,7 @@ draw_gradient_fill :: proc(
 		return false
 	}
 
+	cstyle := el.kind == .Ellipse ? dagda.Corner_Style.Circular : corner_style
 	bx_floor := math.floor(b.x)
 	by_floor := math.floor(b.y)
 	key := Gradient_Cache_Key{
@@ -526,6 +529,7 @@ draw_gradient_fill :: proc(
 		rot_bits     = transmute(u32)(angle == 0 ? f32(0) : angle),
 		opacity_bits = transmute(u32)clamp(opacity, 0, 1),
 		content_hash = gradient_content_hash(grad, path_pts),
+		corner_style = cstyle,
 	}
 
 	h.gradient_cache.tick += 1
@@ -620,7 +624,7 @@ draw_gradient_fill :: proc(
 				if local_y < 0 || local_y > b.h {
 					continue
 				}
-				inset := corner_inset(local_y, b.h, rx, ry)
+				inset := corner_inset(local_y, b.h, rx, ry, b.w, cstyle)
 				x0 := max(int(math.ceil(b.x + inset - 0.5)), int(draw_clip.x))
 				x1 := min(int(math.ceil(b.x + b.w - inset - 0.5)), int(draw_clip.x) + cw)
 				if x1 <= x0 {
@@ -672,7 +676,7 @@ draw_gradient_fill :: proc(
 				} else {
 					local_y := ly - b.y
 					if local_y >= 0 && local_y <= b.h {
-						inset := corner_inset(local_y, b.h, rx, ry)
+						inset := corner_inset(local_y, b.h, rx, ry, b.w, cstyle)
 						inside = lx >= b.x + inset && lx <= b.x + b.w - inset
 					}
 				}

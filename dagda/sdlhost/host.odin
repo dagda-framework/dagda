@@ -1967,11 +1967,68 @@ host_draw_element_at :: proc(
 			sdl.GetRenderDrawBlendMode(r, &old_ring_blend)
 			sdl.SetRenderDrawBlendMode(r, sdl.BLENDMODE_BLEND)
 		}
-		sdl.SetRenderDrawColor(r, ring_col.r, ring_col.g, ring_col.b, ring_col.a)
-		ring1 := scale_frect(sdl.FRect{x = rect.x - 3, y = rect.y - 3, w = rect.w + 6, h = rect.h + 6}, scale_x, scale_y)
-		ring2 := scale_frect(sdl.FRect{x = rect.x - 2, y = rect.y - 2, w = rect.w + 4, h = rect.h + 4}, scale_x, scale_y)
-		stroke_rect_snapped(r, ring1)
-		stroke_rect_snapped(r, ring2)
+		// Continuous rounded focus ring when the focused element uses .Continuous corners (#441).
+		ring_corner_style := dagda.Corner_Style.Circular
+		ring_radius: f32 = 0
+		switch el.kind {
+		case .Button:
+			if bs, ok := host_button_style_of(h, el.info.id); ok && bs.corner_style == .Continuous {
+				if cr, has_cr := bs.corner_radius.?; has_cr && cr > 0 {
+					ring_corner_style = .Continuous
+					ring_radius = cr
+				}
+			}
+		case .Label:
+			if fs, ok := dagda.field_style_of(h.frame, el.info.id); ok && fs.corner_style == .Continuous {
+				if cr, has_cr := dagda.field_style_corner_radius(fs); has_cr && cr > 0 {
+					ring_corner_style = .Continuous
+					ring_radius = cr
+				}
+			}
+		case .Rectangle, .Image, .Frame:
+			if g, ok := host_graphic_of(h, el.info.id); ok && g.corner_style == .Continuous && g.corner_radius > 0 {
+				ring_corner_style = .Continuous
+				ring_radius = g.corner_radius
+			}
+		case .Custom:
+			if layer := custom_layer_of(h, el.info.id); layer != nil && layer.drawing.corner_style == .Continuous && layer.drawing.corner_radius > 0 {
+				ring_corner_style = .Continuous
+				ring_radius = layer.drawing.corner_radius
+			}
+		case .Ellipse, .Line, .Handle, .Path:
+		}
+		if ring_corner_style == .Continuous && ring_radius > 0 {
+			ring_outer := scale_frect(sdl.FRect{x = rect.x - 3, y = rect.y - 3, w = rect.w + 6, h = rect.h + 6}, scale_x, scale_y)
+			ring_clip := canvas_outer_rect(ring_outer)
+			prev_rc: sdl.Rect
+			had_rc := sdl.RenderClipEnabled(r)
+			if had_rc {
+				sdl.GetRenderClipRect(r, &prev_rc)
+				ring_clip = intersect_sdl_rect(ring_clip, prev_rc)
+			}
+			if ring_clip.w > 0 && ring_clip.h > 0 {
+				sdl.SetRenderClipRect(r, &ring_clip)
+				ring_blend: sdl.BlendMode
+				sdl.GetRenderDrawBlendMode(r, &ring_blend)
+				sdl.SetRenderDrawBlendMode(r, sdl.BLENDMODE_BLEND)
+				cs := frame_canvas_scale(h.frame, el.zoomed)
+				ring_g := Graphic{
+					stroke        = {ring_col.r, ring_col.g, ring_col.b, ring_col.a},
+					stroke_width  = 2,
+					corner_radius = ring_radius * cs + 3,
+					corner_style  = .Continuous,
+				}
+				draw_contour(r, ring_outer, ring_g, false, scale_x, scale_y, ring_clip)
+				sdl.SetRenderDrawBlendMode(r, ring_blend)
+				text_box_pop_clip(r, prev_rc, had_rc)
+			}
+		} else {
+			sdl.SetRenderDrawColor(r, ring_col.r, ring_col.g, ring_col.b, ring_col.a)
+			ring1 := scale_frect(sdl.FRect{x = rect.x - 3, y = rect.y - 3, w = rect.w + 6, h = rect.h + 6}, scale_x, scale_y)
+			ring2 := scale_frect(sdl.FRect{x = rect.x - 2, y = rect.y - 2, w = rect.w + 4, h = rect.h + 4}, scale_x, scale_y)
+			stroke_rect_snapped(r, ring1)
+			stroke_rect_snapped(r, ring2)
+		}
 		if el_opacity < 1 {
 			sdl.SetRenderDrawBlendMode(r, old_ring_blend)
 		}
@@ -2043,13 +2100,29 @@ host_draw_region :: proc(
 	when FRAME_PROBE { if probe.active != .None { probe.element_start = sdl.GetTicksNS() } }
 	output_clip := region_clip
 	pop_entering := h.overlay_motion.popover.active && !h.overlay_motion.popover.exiting && h.overlay_motion.popover.alpha < 0.999
-	drew_exiting := false
+	exit_cursor := 0
+	exit_len := len(h.transitions.exiting_order)
 	for el, el_index in h.frame.elements {
-		// Paint exiting canvas elements before any open popover tail so they
-		// never render on top of an open popover (#438).
-		if !drew_exiting && h.popover.has_tail && el_index == h.popover.tail_start {
-			transition_draw_exiting(h, output_clip, scale_x, scale_y, canvas_clip_px, zoom_clip_px)
-			drew_exiting = true
+		// Merge-walk exiting elements in snap_z_order so they paint behind
+		// live elements declared after them (and always behind an open popover
+		// tail) (#438).
+		if exit_cursor < exit_len {
+			if h.popover.has_tail && el_index == h.popover.tail_start {
+				for exit_cursor < exit_len {
+					transition_draw_exiting_one(h, h.transitions.exiting_order[exit_cursor], output_clip, scale_x, scale_y, canvas_clip_px, zoom_clip_px)
+					exit_cursor += 1
+				}
+			} else if !(h.popover.has_tail && el_index >= h.popover.tail_start && el_index < h.popover.tail_end) {
+				for exit_cursor < exit_len {
+					eid := h.transitions.exiting_order[exit_cursor]
+					tr, ok := h.transitions.tracks[eid]
+					if ok && tr.snap_z_order > el_index {
+						break
+					}
+					transition_draw_exiting_one(h, eid, output_clip, scale_x, scale_y, canvas_clip_px, zoom_clip_px)
+					exit_cursor += 1
+				}
+			}
 		}
 		if pop_entering && h.popover.has_tail && el_index >= h.popover.tail_start && el_index < h.popover.tail_end {
 			if el_index == h.popover.tail_start {
@@ -2068,8 +2141,9 @@ host_draw_region :: proc(
 		host_draw_element_at(h, el, el_index, output_clip, scale_x, scale_y, canvas_clip_px, zoom_clip_px)
 		when FRAME_PROBE { if probe.active != .None && el.info.id == 1 { probe.id1_ns += sdl.GetTicksNS()-probe.id1_start } }
 	}
-	if !drew_exiting {
-		transition_draw_exiting(h, output_clip, scale_x, scale_y, canvas_clip_px, zoom_clip_px)
+	for exit_cursor < exit_len {
+		transition_draw_exiting_one(h, h.transitions.exiting_order[exit_cursor], output_clip, scale_x, scale_y, canvas_clip_px, zoom_clip_px)
+		exit_cursor += 1
 	}
 	overlay_fade_draw_exiting(h, &h.overlay_motion.popover)
 	if h.frame.has_canvas && (h.frame.has_zoom || len(h.frame.scroll_containers) > 0 || h.popover.has_tail) {
@@ -5305,7 +5379,7 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 	}
 
 	running := !h.quit_requested
-	h.overlay_motion.enabled = overlay_motion_should_enable(opts.script_path, control_stdin_on, h.clock.driven)
+	h.overlay_motion.enabled = overlay_motion_should_enable(opts.script_path, control_stdin_on, h.clock.driven, false)
 	exit_code := 0
 	wait_ms: c.int = (h.a11y.active || h.single_instance.active) ? 16 : 100
 	when DRIVER_ENABLED {

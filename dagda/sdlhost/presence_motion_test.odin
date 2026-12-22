@@ -553,11 +553,13 @@ test_exiting_element_with_shadow_clears_dirty_regions :: proc(t: ^testing.T) {
 @(test)
 test_menu_bar_switch_no_refade_clock_count_and_button_prune :: proc(t: ^testing.T) {
 	sync.mutex_guard(&sdl_test_mu)
-	// Driven-clock disables overlay motion by default so agent captures never freeze at alpha 0.
-	testing.expect(t, !overlay_motion_should_enable("", false, true))
-	testing.expect(t, !overlay_motion_should_enable("", true, false))
-	testing.expect(t, !overlay_motion_should_enable("script.json", false, false))
-	testing.expect(t, overlay_motion_should_enable("", false, false))
+	// Driven-clock and headless/--snap disable overlay motion by default so
+	// snapshots and agent captures never freeze at alpha 0.
+	testing.expect(t, !overlay_motion_should_enable("", false, true, false))
+	testing.expect(t, !overlay_motion_should_enable("", true, false, false))
+	testing.expect(t, !overlay_motion_should_enable("script.json", false, false, false))
+	testing.expect(t, !overlay_motion_should_enable("", false, false, true))
+	testing.expect(t, overlay_motion_should_enable("", false, false, false))
 
 	Switch_App :: struct {
 		show_btn: bool,
@@ -632,6 +634,17 @@ test_menu_bar_switch_no_refade_clock_count_and_button_prune :: proc(t: ^testing.
 	menu_open_bar(&h, 1, true)
 	testing.expect(t, !h.overlay_motion.menus[0].active)
 	testing.expect_value(t, h.overlay_motion.menus[0].alpha, f32(1))
+
+	// Real-clock driver capture settles active overlay fades so immediate
+	// invoke+capture never reads a half-faded menu/popover.
+	testing.expect(t, menu_close(&h))
+	_ = transition_advance(&h, 120)
+	menu_open_bar(&h, 0, true)
+	testing.expect(t, h.overlay_motion.menus[0].active && h.overlay_motion.menus[0].alpha < 0.01)
+	png, ok_cap := host_capture_png(&h, {0, 0, 260, 180})
+	testing.expect(t, ok_cap && len(png) > 0)
+	delete(png)
+	testing.expect(t, !h.overlay_motion.menus[0].active && h.overlay_motion.menus[0].alpha == 1)
 
 	// Button colour cache is pruned when button leaves the frame.
 	host_draw(&h)

@@ -278,6 +278,32 @@ reduced_fade_curve :: proc(c: dagda.Transition_Curve) -> dagda.Transition_Curve 
 }
 
 @(private = "file")
+stops_slice_equal :: proc(a, b: []dagda.Gradient_Stop) -> bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i in 0 ..< len(a) {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+@(private = "file")
+points_slice_equal :: proc(a, b: []dagda.Point) -> bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i in 0 ..< len(a) {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+@(private = "file")
 clone_stops_into :: proc(tr: ^Transition_Track, stops: []dagda.Gradient_Stop) -> []dagda.Gradient_Stop {
 	if len(stops) == 0 {
 		return nil
@@ -286,6 +312,43 @@ clone_stops_into :: proc(tr: ^Transition_Track, stops: []dagda.Gradient_Stop) ->
 	copy(cp, stops)
 	append(&tr.snap_owned_stops, cp)
 	return cp
+}
+
+@(private = "file")
+surface_stops_match :: proc(old_ms, new_ms: Maybe(dagda.Surface)) -> bool {
+	os, has_o := old_ms.?
+	ns, has_n := new_ms.?
+	if has_o != has_n {
+		return false
+	}
+	if !has_o {
+		return true
+	}
+	og, has_og := os.gradient.?
+	ng, has_ng := ns.gradient.?
+	if has_og != has_ng {
+		return false
+	}
+	if !has_og {
+		return true
+	}
+	return stops_slice_equal(og.stops, ng.stops)
+}
+
+@(private = "file")
+reuse_surface_stops :: proc(old_ms: Maybe(dagda.Surface), new_ms: ^Maybe(dagda.Surface)) {
+	os, has_o := old_ms.?
+	ns, has_n := new_ms^.?
+	if !has_o || !has_n {
+		return
+	}
+	og, has_og := os.gradient.?
+	ng, has_ng := ns.gradient.?
+	if has_og && has_ng {
+		ng.stops = og.stops
+		ns.gradient = ng
+		new_ms^ = ns
+	}
 }
 
 @(private = "file")
@@ -303,7 +366,6 @@ clone_surface_stops :: proc(tr: ^Transition_Track, ms: ^Maybe(dagda.Surface)) {
 
 @(private = "file")
 track_capture_snapshot :: proc(h: ^Host, tr: ^Transition_Track, el: dagda.Resolved_Element, z_order: int, keep_exit_data: bool) {
-	track_clear_snapshot(tr)
 	tr.snap_el = el
 	tr.snap_el.info.role = "" // never retain borrowed role strings across rebuilds
 	tr.snap_el.text = ""
@@ -321,43 +383,84 @@ track_capture_snapshot :: proc(h: ^Host, tr: ^Transition_Track, el: dagda.Resolv
 			}
 		}
 	}
+
+	// Only re-clone text/path/stops when they actually changed to avoid
+	// per-rebuild allocation churn on steady frames (#438).
 	if keep_exit_data {
-		if len(el.text) > 0 {
-			tr.snap_text = strings.clone(el.text)
+		if tr.snap_text != el.text {
+			if len(tr.snap_text) > 0 {
+				delete(tr.snap_text)
+				tr.snap_text = ""
+			}
+			if len(el.text) > 0 {
+				tr.snap_text = strings.clone(el.text)
+			}
 		}
 		if el.kind == .Path {
 			if pts, has_pts := path_points_for(h, el.info.id); has_pts && len(pts) >= 3 {
-				cp := make([]dagda.Point, len(pts))
-				copy(cp, pts)
-				tr.snap_path_points = cp
+				if !points_slice_equal(tr.snap_path_points, pts) {
+					if len(tr.snap_path_points) > 0 {
+						delete(tr.snap_path_points)
+					}
+					cp := make([]dagda.Point, len(pts))
+					copy(cp, pts)
+					tr.snap_path_points = cp
+				}
+			} else if len(tr.snap_path_points) > 0 {
+				delete(tr.snap_path_points)
+				tr.snap_path_points = nil
+			}
+		} else if len(tr.snap_path_points) > 0 {
+			delete(tr.snap_path_points)
+			tr.snap_path_points = nil
+		}
+	} else {
+		track_clear_snapshot(tr)
+	}
+
+	g, has_g := host_graphic_of_live(h, el.info.id)
+	bs, has_bs := host_button_style_of_live(h, el.info.id)
+	tr.snap_label_style = host_label_style_of_live(h, el.info.id)
+	tr.has_snap_label_style = el.kind == .Label
+
+	if keep_exit_data {
+		stops_same := has_g == tr.has_snap_graphic &&
+			has_bs == tr.has_snap_button_style &&
+			(!has_g || surface_stops_match(tr.snap_graphic.surface, g.surface)) &&
+			(!has_bs || (surface_stops_match(tr.snap_button_style.surface, bs.surface) &&
+				surface_stops_match(tr.snap_button_style.hover_surface, bs.hover_surface) &&
+				surface_stops_match(tr.snap_button_style.pressed_surface, bs.pressed_surface) &&
+				surface_stops_match(tr.snap_button_style.disabled_surface, bs.disabled_surface)))
+		if stops_same {
+			if has_g {
+				reuse_surface_stops(tr.snap_graphic.surface, &g.surface)
+			}
+			if has_bs {
+				reuse_surface_stops(tr.snap_button_style.surface, &bs.surface)
+				reuse_surface_stops(tr.snap_button_style.hover_surface, &bs.hover_surface)
+				reuse_surface_stops(tr.snap_button_style.pressed_surface, &bs.pressed_surface)
+				reuse_surface_stops(tr.snap_button_style.disabled_surface, &bs.disabled_surface)
+			}
+		} else {
+			for s in tr.snap_owned_stops {
+				delete(s)
+			}
+			clear(&tr.snap_owned_stops)
+			if has_g {
+				clone_surface_stops(tr, &g.surface)
+			}
+			if has_bs {
+				clone_surface_stops(tr, &bs.surface)
+				clone_surface_stops(tr, &bs.hover_surface)
+				clone_surface_stops(tr, &bs.pressed_surface)
+				clone_surface_stops(tr, &bs.disabled_surface)
 			}
 		}
 	}
-	if g, ok := host_graphic_of_live(h, el.info.id); ok {
-		if keep_exit_data {
-			clone_surface_stops(tr, &g.surface)
-		}
-		tr.snap_graphic = g
-		tr.has_snap_graphic = true
-	} else {
-		tr.snap_graphic = {}
-		tr.has_snap_graphic = false
-	}
-	tr.snap_label_style = host_label_style_of_live(h, el.info.id)
-	tr.has_snap_label_style = el.kind == .Label
-	if bs, ok := host_button_style_of_live(h, el.info.id); ok {
-		if keep_exit_data {
-			clone_surface_stops(tr, &bs.surface)
-			clone_surface_stops(tr, &bs.hover_surface)
-			clone_surface_stops(tr, &bs.pressed_surface)
-			clone_surface_stops(tr, &bs.disabled_surface)
-		}
-		tr.snap_button_style = bs
-		tr.has_snap_button_style = true
-	} else {
-		tr.snap_button_style = {}
-		tr.has_snap_button_style = false
-	}
+	tr.snap_graphic = has_g ? g : {}
+	tr.has_snap_graphic = has_g
+	tr.snap_button_style = has_bs ? bs : {}
+	tr.has_snap_button_style = has_bs
 }
 
 @(private = "file")
@@ -1084,88 +1187,86 @@ transition_advance :: proc(h: ^Host, dt_ms: f32) -> bool {
 	return moved || overlay_moved
 }
 
-// transition_draw_exiting paints elements that have left the view and are
-// playing their exit transition. Exiting elements are absent from h.frame and
-// h.driver_frame so they take no input, are not hit-testable, and have no
-// accessibility or inspect node (#438).
+// transition_draw_exiting_one paints one exiting element by ID. Exiting
+// elements are absent from h.frame and h.driver_frame so they take no input,
+// are not hit-testable, and have no accessibility or inspect node (#438).
 @(private = "package")
-transition_draw_exiting :: proc(
+transition_draw_exiting_one :: proc(
 	h: ^Host,
+	id: dagda.Object_Id,
 	output_clip: sdl.Rect,
 	scale_x, scale_y: f32,
 	canvas_clip_px, zoom_clip_px: sdl.Rect,
 ) {
-	if h == nil || len(h.transitions.exiting_order) == 0 {
+	if h == nil {
 		return
 	}
 	r := h.renderer
-	for id in h.transitions.exiting_order {
-		tr, ok := h.transitions.tracks[id]
-		if !ok || !tr.exiting || tr.opacity_cur <= 0 {
-			continue
-		}
-		el := tr.snap_el
-		el.text = tr.snap_text
-		el.bounds = tr.geom_cur
-		el_opacity := tr.opacity_cur
-		if !(el.bounds.width > 0 && el.bounds.height > 0) && el.kind != .Line {
-			continue
-		}
-		// Match host clip setup for canvas / scroll container clips.
-		clip := output_clip
-		if h.frame.has_canvas {
-			clip = intersect_sdl_rect(clip, h.frame.has_zoom && el.zoomed ? zoom_clip_px : canvas_clip_px)
-		}
-		if el.has_clip {
-			cr := el.clip_window
-			clip = intersect_sdl_rect(clip, canvas_clip_rect(scale_frect({cr.x, cr.y, cr.width, cr.height}, scale_x, scale_y)))
-		}
-		if clip.w <= 0 || clip.h <= 0 {
-			continue
-		}
-		host_set_clip(h, clip)
+	tr, ok := h.transitions.tracks[id]
+	if !ok || !tr.exiting || tr.opacity_cur <= 0 {
+		return
+	}
+	el := tr.snap_el
+	el.text = tr.snap_text
+	el.bounds = tr.geom_cur
+	el_opacity := tr.opacity_cur
+	if !(el.bounds.width > 0 && el.bounds.height > 0) && el.kind != .Line {
+		return
+	}
+	// Match host clip setup for canvas / scroll container clips.
+	clip := output_clip
+	if h.frame.has_canvas {
+		clip = intersect_sdl_rect(clip, h.frame.has_zoom && el.zoomed ? zoom_clip_px : canvas_clip_px)
+	}
+	if el.has_clip {
+		cr := el.clip_window
+		clip = intersect_sdl_rect(clip, canvas_clip_rect(scale_frect({cr.x, cr.y, cr.width, cr.height}, scale_x, scale_y)))
+	}
+	if clip.w <= 0 || clip.h <= 0 {
+		return
+	}
+	host_set_clip(h, clip)
 
-		rect := sdl.FRect{x = el.bounds.x, y = el.bounds.y, w = el.bounds.width, h = el.bounds.height}
-		rect_px := scale_frect(rect, scale_x, scale_y)
-		el_text_scale := frame_text_scale(h.frame, el.zoomed)
-		switch el.kind {
-		case .Custom:
-			custom_paint(h, el, rect_px, scale_x, scale_y, el_opacity)
-		case .Rectangle, .Ellipse, .Line, .Image, .Path:
+	rect := sdl.FRect{x = el.bounds.x, y = el.bounds.y, w = el.bounds.width, h = el.bounds.height}
+	rect_px := scale_frect(rect, scale_x, scale_y)
+	el_text_scale := frame_text_scale(h.frame, el.zoomed)
+	switch el.kind {
+	case .Custom:
+		custom_paint(h, el, rect_px, scale_x, scale_y, el_opacity)
+	case .Rectangle, .Ellipse, .Line, .Image, .Path:
+		graphic_draw(h, el, rect_px, scale_x, scale_y, el_opacity)
+	case .Frame, .Handle:
+		if el.kind == .Frame && tr.snap_frame_stroke {
 			graphic_draw(h, el, rect_px, scale_x, scale_y, el_opacity)
-		case .Frame, .Handle:
-			if el.kind == .Frame && tr.snap_frame_stroke {
-				graphic_draw(h, el, rect_px, scale_x, scale_y, el_opacity)
-				break
-			}
-			col: sdl.Color
-			switch tr.snap_dec_role {
-			case .Default:   col = {200, 207, 219, 255}
-			case .Selection: col = {118, 176, 255, 255}
-			case .Muted:     col = {126, 136, 154, 255}
-			}
-			col = transition_scale_sdl_alpha(col, el_opacity)
-			old_blend: sdl.BlendMode
-			sdl.GetRenderDrawBlendMode(r, &old_blend)
-			sdl.SetRenderDrawBlendMode(r, sdl.BLENDMODE_BLEND)
-			sdl.SetRenderDrawColor(r, col.r, col.g, col.b, col.a)
-			if el.kind == .Frame {
-				stroke_rect_snapped(r, rect_px)
-			} else {
-				side := min(rect.w, rect.h)
-				sq := scale_frect({rect.x + (rect.w - side) / 2, rect.y + (rect.h - side) / 2, side, side}, scale_x, scale_y)
-				fill_rect_snapped(r, sq)
-			}
-			sdl.SetRenderDrawBlendMode(r, old_blend)
-		case .Label:
-			if tr.snap_rotation != 0 && draw_rotated_label(h, el, rect_px, tr.snap_rotation, false, scale_x, scale_y, el_opacity) {
-				// Painted rotated with snapshotted angle.
-			} else {
-				label_draw(h, el.bounds, el.text, tr.snap_label_style, scale_x, scale_y, el.info.id, true, el_opacity)
-			}
-		case .Button:
-			button_draw(h, el, rect, rect_px, el_text_scale, scale_x, scale_y, el_opacity)
+			break
 		}
+		col: sdl.Color
+		switch tr.snap_dec_role {
+		case .Default:   col = {200, 207, 219, 255}
+		case .Selection: col = {118, 176, 255, 255}
+		case .Muted:     col = {126, 136, 154, 255}
+		}
+		col = transition_scale_sdl_alpha(col, el_opacity)
+		old_blend: sdl.BlendMode
+		sdl.GetRenderDrawBlendMode(r, &old_blend)
+		sdl.SetRenderDrawBlendMode(r, sdl.BLENDMODE_BLEND)
+		sdl.SetRenderDrawColor(r, col.r, col.g, col.b, col.a)
+		if el.kind == .Frame {
+			stroke_rect_snapped(r, rect_px)
+		} else {
+			side := min(rect.w, rect.h)
+			sq := scale_frect({rect.x + (rect.w - side) / 2, rect.y + (rect.h - side) / 2, side, side}, scale_x, scale_y)
+			fill_rect_snapped(r, sq)
+		}
+		sdl.SetRenderDrawBlendMode(r, old_blend)
+	case .Label:
+		if tr.snap_rotation != 0 && draw_rotated_label(h, el, rect_px, tr.snap_rotation, false, scale_x, scale_y, el_opacity) {
+			// Painted rotated with snapshotted angle.
+		} else {
+			label_draw(h, el.bounds, el.text, tr.snap_label_style, scale_x, scale_y, el.info.id, true, el_opacity)
+		}
+	case .Button:
+		button_draw(h, el, rect, rect_px, el_text_scale, scale_x, scale_y, el_opacity)
 	}
 }
 

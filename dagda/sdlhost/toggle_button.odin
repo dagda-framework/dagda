@@ -186,7 +186,7 @@ button_draw :: proc(
 	if has_active {
 		if sh, ok := dagda.surface_shadow(active); ok {
 			radius := styled ? max(style.corner_radius.? or_else 0, 0) : f32(0)
-			button_shadow_draw(h, el, rect_draw, radius, sh, scale_x, scale_y, opacity)
+			button_shadow_draw(h, el, rect_draw, radius, sh, scale_x, scale_y, opacity, style.corner_style)
 		}
 	}
 	off, has_off := dagda.button_pressed_offset(style, inter.pressed)
@@ -205,7 +205,7 @@ button_draw :: proc(
 	if has_active {
 		if surface_needs_raster_on(h, active) {
 			radius := styled ? max(style.corner_radius.? or_else 0, 0) : f32(0)
-			filled = button_paint_surface(h, el, rect_draw, active, radius, scale_x, scale_y, opacity, border, styled)
+			filled = button_paint_surface(h, el, rect_draw, active, radius, scale_x, scale_y, opacity, border, styled, style.corner_style)
 		}
 		if !filled {
 			fill = to_sdl_color(transition_scale_color_alpha(active.color, opacity))
@@ -225,9 +225,9 @@ button_draw :: proc(
 		}
 		if clip.w > 0 && clip.h > 0 {
 			s := frame_canvas_scale(h.frame, el.zoomed)
-			_ = draw_gradient_fill(h, el, rect_draw, grad, radius, nil, s*scale_x, s*scale_y, 0, opacity, clip)
+			_ = draw_gradient_fill(h, el, rect_draw, grad, radius, nil, s*scale_x, s*scale_y, 0, opacity, clip, style.corner_style)
 			if styled {
-				g := Graphic{stroke = {border.r, border.g, border.b, border.a}, stroke_width = 1, corner_radius = radius}
+				g := Graphic{stroke = {border.r, border.g, border.b, border.a}, stroke_width = 1, corner_radius = radius, corner_style = style.corner_style}
 				if g.stroke.a > 0 {
 					sdl.SetRenderClipRect(r, &clip)
 					old_blend: sdl.BlendMode
@@ -244,7 +244,7 @@ button_draw :: proc(
 		}
 	} else if styled {
 		radius := max(style.corner_radius.? or_else 0, 0)
-		g := Graphic{fill = {fill.r, fill.g, fill.b, fill.a}, stroke = {border.r, border.g, border.b, border.a}, stroke_width = 1, corner_radius = radius}
+		g := Graphic{fill = {fill.r, fill.g, fill.b, fill.a}, stroke = {border.r, border.g, border.b, border.a}, stroke_width = 1, corner_radius = radius, corner_style = style.corner_style}
 		if g.fill.a > 0 || g.stroke.a > 0 {
 			clip := canvas_outer_rect(rect_draw) // anti-aliased contour (#300)
 			previous: sdl.Rect

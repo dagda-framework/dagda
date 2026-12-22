@@ -385,7 +385,7 @@ Button_Variant :: enum u8 {
 
 @(private = "package")
 button_style :: proc(t: Tokens, v: Button_Variant, selected := false) -> dagda.Button_Style {
-	s := dagda.Button_Style{corner_radius = px(t, t.radius), font_size = px(t, t.font_body)}
+	s := dagda.Button_Style{corner_radius = px(t, t.radius), font_size = px(t, t.font_body), corner_style = t.corner_style}
 	switch v {
 	case .Standard:
 		s.fill, s.hover, s.pressed, s.border, s.text = t.control, t.control_hover, t.control_pressed, t.border, t.text
