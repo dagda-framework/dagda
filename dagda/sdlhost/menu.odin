@@ -366,6 +366,14 @@ menu_close :: proc(h: ^Host) -> bool {
 	if h.menu.kind == .None {
 		return false
 	}
+	if h.overlay_motion.enabled {
+		for level in 0 ..= h.menu.depth {
+			if level < len(h.overlay_motion.menus) {
+				rect := menu_level_rect(h, level)
+				overlay_fade_capture_exit(h, &h.overlay_motion.menus[level], rect, overlay_draw_menu_level_cb, level)
+			}
+		}
+	}
 	h.menu.kind = .None
 	h.menu.depth = 0
 	h.menu.menu_index = 0
@@ -542,6 +550,14 @@ menu_open_bar :: proc(h: ^Host, index: int, highlight_first: bool, opened_by_key
 	if index < 0 || index >= menu_bar_count(h) {
 		return
 	}
+	was_bar_open := h.menu.kind == .Menu_Bar
+	if was_bar_open && h.menu.depth > 0 && h.overlay_motion.enabled {
+		for lvl in 1 ..= h.menu.depth {
+			if lvl < len(h.overlay_motion.menus) {
+				overlay_fade_capture_exit(h, &h.overlay_motion.menus[lvl], menu_level_rect(h, lvl), overlay_draw_menu_level_cb, lvl)
+			}
+		}
+	}
 	field_menu_clear(h)
 	h.menu.kind = .Menu_Bar
 	h.menu.depth = 0
@@ -551,6 +567,11 @@ menu_open_bar :: proc(h: ^Host, index: int, highlight_first: bool, opened_by_key
 	h.menu.opened_by_keyboard = opened_by_keyboard
 	items := h.app.menus[index].items
 	menu_set_highlight(h, items, highlight_first ? menu_first_enabled(items) : -1)
+	if was_bar_open {
+		overlay_slot_settle_open(h, &h.overlay_motion.menus[0])
+	} else {
+		overlay_fade_open(h, &h.overlay_motion.menus[0])
+	}
 	h.needs_redraw = true
 	host_sync_driver_frame(h)
 }
@@ -567,6 +588,7 @@ menu_open_context :: proc(h: ^Host, ctx_index: int, anchor: dagda.Point, highlig
 	h.menu.context_id = ctx.target_id
 	h.menu.anchor = anchor
 	menu_set_highlight(h, ctx.items, highlight_first ? menu_first_enabled(ctx.items) : -1)
+	overlay_fade_open(h, &h.overlay_motion.menus[0])
 	h.needs_redraw = true
 	host_sync_driver_frame(h)
 }
@@ -1714,7 +1736,14 @@ menu_draw_check_mark :: proc(h: ^Host, row: dagda.Rect, color: sdl.Color, scale_
 
 menu_draw :: proc(h: ^Host, scale_x, scale_y: f32) {
 	bar_visible := menu_bar_visible(h)
-	if !bar_visible && !menu_is_open(&h.menu) {
+	has_exiting_menu := false
+	for &s in h.overlay_motion.menus {
+		if s.exiting && s.alpha > 0.001 {
+			has_exiting_menu = true
+			break
+		}
+	}
+	if !bar_visible && !menu_is_open(&h.menu) && !has_exiting_menu {
 		return
 	}
 	r := h.renderer
@@ -1770,13 +1799,24 @@ menu_draw :: proc(h: ^Host, scale_x, scale_y: f32) {
 	}
 
 	// 2. Open popups: the menu bar dropdown or context menu, then each open
-	// submenu over its parent.
-	if !menu_is_open(&h.menu) {
-		return
+	// submenu over its parent, plus any fading-out closed levels (#438).
+	if menu_is_open(&h.menu) {
+		for level in 0 ..= h.menu.depth {
+			sdl.SetRenderClipRect(r, &win_clip)
+			if level < len(h.overlay_motion.menus) {
+				slot := &h.overlay_motion.menus[level]
+				if overlay_fade_draw_entering(h, slot, menu_level_rect(h, level), scale_x, scale_y, overlay_draw_menu_level_cb, level) {
+					continue
+				}
+			}
+			menu_draw_level(h, level, win_clip, scale_x, scale_y)
+		}
 	}
-	for level in 0 ..= h.menu.depth {
-		sdl.SetRenderClipRect(r, &win_clip)
-		menu_draw_level(h, level, win_clip, scale_x, scale_y)
+	for &slot in h.overlay_motion.menus {
+		if slot.exiting && slot.alpha > 0.001 {
+			sdl.SetRenderClipRect(r, &win_clip)
+			overlay_fade_draw_exiting(h, &slot)
+		}
 	}
 }
 

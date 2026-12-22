@@ -410,7 +410,7 @@ host_clock_next_event_ms :: proc(h: ^Host, include_repeating: bool, target_ms: u
 	if anim_due, anim_ok := image_anim_next_due_ms(h, now, include_repeating); anim_ok {
 		consider(&next_ms, &has_event, anim_due, now, target_ms)
 	}
-	if transition_has_active(&h.transitions) || scroll_has_active_motion(h) {
+	if transition_has_active(&h.transitions) || overlay_motion_has_active(&h.overlay_motion) || scroll_has_active_motion(h) {
 		step := clock_add_u64_saturating(now, CLOCK_TRANSITION_STEP_MS)
 		if step > target_ms {
 			step = target_ms
@@ -496,8 +496,9 @@ host_clock_step_subsystems :: proc(h: ^Host, dt_ms: f32) -> (changed: bool, fail
 		return changed, false
 	}
 
-	// 3. Active element transitions and scroll physics / overlay bars (#440).
-	if dt_ms > 0 && transition_has_active(&h.transitions) {
+	// 3. Active element transitions and built-in overlay/control motion;
+	// scroll physics and overlay bars follow (#440).
+	if dt_ms > 0 && (transition_has_active(&h.transitions) || overlay_motion_has_active(&h.overlay_motion)) {
 		if transition_advance(h, dt_ms) {
 			changed = true
 		}
@@ -762,7 +763,7 @@ clock_parse_raw_u64_field :: proc(req: driver.Request, key: string, max_val: u64
 	return parsed, true, true
 }
 
-@(private = "file")
+@(private = "package")
 clock_reply_json :: proc(
 	h: ^Host,
 	has_advanced := false,
@@ -784,7 +785,7 @@ clock_reply_json :: proc(
 		host_clock_pending_oneshot_count(h),
 		tip_pending,
 		h.keymap.pending_count > 0,
-		h.transitions.active_count,
+		h.transitions.active_count + h.overlay_motion.active_count,
 	)
 	if has_advanced {
 		fmt.sbprintf(&b, `,"advanced_ms":%d,"steps":%d`, advanced_ms, steps)

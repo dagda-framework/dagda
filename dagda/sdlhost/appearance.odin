@@ -25,6 +25,7 @@ import sdl "vendor:sdl3"
 //   DAGDA_APPEARANCE_TEXT_SCALE=<float in 0.5..4.0>
 //   DAGDA_APPEARANCE_CONTRAST=normal|high
 //   DAGDA_REDUCED_MOTION=1|true|0|false
+//   DAGDA_OVERLAY_MOTION=1|true|0|false         (default overlay fades, #438)
 //   DAGDA_APPEARANCE_UI_FONT="Family 11"|none   (desktop interface font, #307)
 //
 // Headless runs (--snap / --tree) pin to dagda.appearance_default() plus any

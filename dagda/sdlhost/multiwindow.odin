@@ -473,6 +473,10 @@ open_window :: proc(session: ^Window_Session, app: App) -> (id: Window_Id, handl
 
 	if !deterministic { host_enable_vsync(h, control_stdin_on, len(session.opts.script_path) > 0) }
 	_ = host_present(h)
+	// Enable default overlay fades only after the first frame is built and
+	// presented (matching single-window run), and never for headless/--snap
+	// runs, so frame-1 popovers/menus start settled and opaque (#438).
+	h.overlay_motion.enabled = overlay_motion_should_enable(session.opts.script_path, control_stdin_on, session.opts.driven_clock, session.headless)
 	host_updates_attach(h)
 	closed_in_ready := false
 	if h.app.on_ready != nil {
@@ -1564,12 +1568,12 @@ run_multi :: proc(app: Multi_App, opts: Run_Options = {}) -> int {
 				continue
 			}
 			if !control_stdin_on && !slot.host.clock.driven {
-				if transition_has_active(&slot.host.transitions) || scroll_has_active_frame_animation(&slot.host) {
+				if transition_has_active(&slot.host.transitions) || overlay_motion_has_active(&slot.host.overlay_motion) || scroll_has_active_frame_animation(&slot.host) {
 					was_animating = true
 				} else if scroll_has_active_motion(&slot.host) {
 					was_scroll_hold = true
 				}
-				if transition_has_active(&slot.host.transitions) && wait_ms > 16 {
+				if (transition_has_active(&slot.host.transitions) || overlay_motion_has_active(&slot.host.overlay_motion)) && wait_ms > 16 {
 					wait_ms = 16
 				}
 				wait_ms = scroll_wait_ms(&slot.host, wait_ms)
@@ -1667,7 +1671,7 @@ run_multi :: proc(app: Multi_App, opts: Run_Options = {}) -> int {
 			started_anim := false
 			if !was_animating {
 				for slot in session.windows {
-					if !slot.closing && !slot.host.clock.driven && (transition_has_active(&slot.host.transitions) || scroll_has_active_frame_animation(&slot.host)) {
+					if !slot.closing && !slot.host.clock.driven && (transition_has_active(&slot.host.transitions) || overlay_motion_has_active(&slot.host.overlay_motion) || scroll_has_active_frame_animation(&slot.host)) {
 						started_anim = true
 						break
 					}

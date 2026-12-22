@@ -365,6 +365,7 @@ host_resolve_popovers :: proc(h: ^Host) -> bool {
 	st.shown = true
 	h.frame.popovers = st.entries[:]
 	if !same {
+		overlay_fade_open(h, &h.overlay_motion.popover)
 		// Opening a popover closes menus and other host popups; it never
 		// opens under them.
 		_ = menu_close(h)
@@ -379,6 +380,11 @@ host_resolve_popovers :: proc(h: ^Host) -> bool {
 				}
 			}
 		}
+	}
+	// If the popover stayed open (e.g. app refused dismissal), clear any
+	// pending exit snapshot captured by popover_dismiss.
+	if same && h.overlay_motion.popover.exiting {
+		overlay_fade_open(h, &h.overlay_motion.popover)
 	}
 	return true
 }
@@ -501,6 +507,9 @@ popover_dismiss :: proc(h: ^Host, reason: Popover_Dismiss_Reason, origin: Action
 	e := popover_entry(h)
 	if e == nil {
 		return false
+	}
+	if h.overlay_motion.enabled && popover_tail_valid(h) {
+		overlay_fade_capture_exit(h, &h.overlay_motion.popover, e.bounds, overlay_draw_popover_cb, 0)
 	}
 	_ = popover_dispatch(h, {popover_id = e.info.id, kind = .Dismiss, reason = reason}, origin)
 	return true

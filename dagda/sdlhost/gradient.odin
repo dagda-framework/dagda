@@ -214,6 +214,14 @@ host_resolve_gradients :: proc(h: ^Host) -> bool {
 
 @(private = "package")
 path_points_for :: proc(h: ^Host, id: dagda.Object_Id) -> ([]dagda.Point, bool) {
+	if h != nil && len(h.transitions.tracks) > 0 {
+		if tr, ok := h.transitions.tracks[id]; ok && tr.exiting {
+			if len(tr.snap_path_points) < 3 {
+				return nil, false
+			}
+			return tr.snap_path_points, true
+		}
+	}
 	for entry in h.app.paths {
 		if entry.id != id {
 			continue

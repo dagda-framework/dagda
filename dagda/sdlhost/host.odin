@@ -1279,7 +1279,8 @@ Host :: struct {
 	// How many entries at the front of shadows are canvas shadows from
 	// host_resolve_shadows; button surface shadows follow them (#312).
 	canvas_shadow_count: int,
-	popover:             Popover_State, // the shown popover (popover.odin, #346)
+	popover:             Popover_State,        // the shown popover (popover.odin, #346)
+	overlay_motion:      Overlay_Motion_State, // default overlay & control motion (#438)
 	selectable_text_targets: [dynamic]dagda.Object_Id, // backs frame.selectable_text_targets (#341)
 	label_sel:               Label_Selection_State,    // read-only label selection (#341)
 	tray:                Tray_State,
@@ -1435,6 +1436,22 @@ host_rebuild_frame :: proc(h: ^Host) -> bool {
 			h.text_edit_had_text = len(el.text) > 0
 		}
 	}
+	// If an open popover was removed directly by the app before this rebuild,
+	// capture its exit fade while h.frame still holds its tail elements (#438).
+	if h.overlay_motion.enabled && h.popover.shown && !h.overlay_motion.popover.exiting && popover_tail_valid(h) {
+		if pe := popover_entry(h); pe != nil {
+			still_listed := false
+			for p in h.app.popovers {
+				if p.info.id == pe.info.id {
+					still_listed = true
+					break
+				}
+			}
+			if !still_listed {
+				overlay_fade_capture_exit(h, &h.overlay_motion.popover, pe.bounds, overlay_draw_popover_cb, 0)
+			}
+		}
+	}
 	// Release the previous frame before rebuilding the app view/canvas so no
 	// frame outlives borrowed label/role storage.
 	dagda.frame_destroy(&h.frame)
@@ -1537,6 +1554,7 @@ host_rebuild_frame :: proc(h: ^Host) -> bool {
 		return false
 	}
 	transition_sync(h)
+	overlay_motion_sync_buttons(h)
 	prune_image_cache(h)
 	// An external replacement of the composing field's text
 	// is decided here, synchronously on the host thread,
@@ -1851,6 +1869,172 @@ host_draw :: proc(h: ^Host) {
 }
 
 @(private = "package")
+host_draw_element_at :: proc(
+	h: ^Host,
+	el: dagda.Resolved_Element,
+	el_index: int,
+	output_clip: sdl.Rect,
+	scale_x, scale_y: f32,
+	canvas_clip_px, zoom_clip_px: sdl.Rect,
+) {
+	r := h.renderer
+	el_bounds := transition_bounds_of(h, el.info.id, el.bounds)
+	if !prepare_element_paint(h, el, el_index, el_bounds, scale_x, scale_y,
+		output_clip, canvas_clip_px, zoom_clip_px) { return }
+	el_opacity := transition_opacity_of(h, el.info.id)
+	if el_opacity <= 0 { return }
+	el_text_scale := frame_text_scale(h.frame, el.zoomed)
+	rect := sdl.FRect{
+		x = el_bounds.x,
+		y = el_bounds.y,
+		w = el_bounds.width,
+		h = el_bounds.height,
+	}
+	rect_px := scale_frect(rect, scale_x, scale_y)
+	switch el.kind {
+	case .Custom:
+		custom_paint(h, el, rect_px, scale_x, scale_y, el_opacity)
+	case .Rectangle, .Ellipse, .Line, .Image, .Path:
+		graphic_draw(h, el, rect_px, scale_x, scale_y, el_opacity)
+	case .Frame, .Handle:
+		if el.kind == .Frame && graphic_stroke_for(h, el.info.id) {
+			// An explicit Graphic stroke (dashed or solid) replaces the
+			// decoration outline for this frame (#240).
+			graphic_draw(h, el, rect_px, scale_x, scale_y, el_opacity)
+			break
+		}
+		role: Decoration_Color_Role
+		for tint in h.app.decoration_colors {
+			if tint.id == el.info.id {
+				role = tint.role
+				break
+			}
+		}
+		col: sdl.Color
+		switch role {
+		case .Default:   col = {200, 207, 219, 255}
+		case .Selection: col = {118, 176, 255, 255}
+		case .Muted:     col = {126, 136, 154, 255}
+		}
+		col = transition_scale_sdl_alpha(col, el_opacity)
+		old_blend: sdl.BlendMode
+		if el_opacity < 1 {
+			sdl.GetRenderDrawBlendMode(r, &old_blend)
+			sdl.SetRenderDrawBlendMode(r, sdl.BLENDMODE_BLEND)
+		}
+		sdl.SetRenderDrawColor(r, col.r, col.g, col.b, col.a)
+		if el.kind == .Frame {
+			stroke_rect_snapped(r, rect_px)
+		} else {
+			side := min(rect.w, rect.h)
+			square := scale_frect({rect.x + (rect.w-side)/2, rect.y + (rect.h-side)/2, side, side}, scale_x, scale_y)
+			fill_rect_snapped(r, square)
+		}
+		if el_opacity < 1 {
+			sdl.SetRenderDrawBlendMode(r, old_blend)
+		}
+	case .Label:
+		if _, is_text_path := dagda.text_path_of(h.frame, el.info.id); is_text_path {
+			_ = draw_text_path(h, el, scale_x, scale_y, el_opacity)
+			break
+		}
+		angle := dagda.rotation_of(h.frame, el.info.id)
+		is_edit := text_edit_is_target(h.app.text_edit, h.app.editable_text_targets, el.info.id)
+		is_focused := is_edit && h.text_edit.focused && h.text_edit.active_id == el.info.id
+		_, has_rich := dagda.styled_text_of(h.frame, el.info.id)
+		if angle != 0 && !is_focused && draw_rotated_label(h, el, rect_px, angle, is_edit, scale_x, scale_y, el_opacity) {
+			// Painted rotated into offscreen target texture.
+		} else if el_opacity < 1 && (is_edit || has_rich) && draw_label_with_opacity(h, el, el_bounds, rect_px, is_edit, is_focused, scale_x, scale_y, el_opacity) {
+			// Painted into offscreen target texture with uniform opacity.
+		} else if is_edit {
+			text_edit_draw(h, el.info.id, el_bounds, el.text, is_focused, scale_x, scale_y)
+			if dd, is_dd := dagda.dropdown_of(h.frame, el.info.id); is_dd {
+				dropdown_draw_editable_chevron(h, el, dd, scale_x, scale_y)
+			}
+		} else {
+			label_draw(h, el_bounds, el.text, host_label_style_of(h, el.info.id), scale_x, scale_y, el.info.id, true, el_opacity)
+		}
+
+	case .Button:
+		button_draw(h, el, rect, rect_px, el_text_scale, scale_x, scale_y, el_opacity)
+	}
+
+	// Visible focus ring around the keyboard-focused element.
+	if h.focus.has_focus && h.focus.focused_id == el.info.id {
+		ring_col := transition_scale_sdl_alpha(to_sdl_color(host_palette(h).focus_ring.? or_else dagda.Color{255, 206, 84, 255}), el_opacity)
+		old_ring_blend: sdl.BlendMode
+		if el_opacity < 1 {
+			sdl.GetRenderDrawBlendMode(r, &old_ring_blend)
+			sdl.SetRenderDrawBlendMode(r, sdl.BLENDMODE_BLEND)
+		}
+		// Continuous rounded focus ring when the focused element uses .Continuous corners (#441).
+		ring_corner_style := dagda.Corner_Style.Circular
+		ring_radius: f32 = 0
+		switch el.kind {
+		case .Button:
+			if bs, ok := host_button_style_of(h, el.info.id); ok && bs.corner_style == .Continuous {
+				if cr, has_cr := bs.corner_radius.?; has_cr && cr > 0 {
+					ring_corner_style = .Continuous
+					ring_radius = cr
+				}
+			}
+		case .Label:
+			if fs, ok := dagda.field_style_of(h.frame, el.info.id); ok && fs.corner_style == .Continuous {
+				if cr, has_cr := dagda.field_style_corner_radius(fs); has_cr && cr > 0 {
+					ring_corner_style = .Continuous
+					ring_radius = cr
+				}
+			}
+		case .Rectangle, .Image, .Frame:
+			if g, ok := host_graphic_of(h, el.info.id); ok && g.corner_style == .Continuous && g.corner_radius > 0 {
+				ring_corner_style = .Continuous
+				ring_radius = g.corner_radius
+			}
+		case .Custom:
+			if layer := custom_layer_of(h, el.info.id); layer != nil && layer.drawing.corner_style == .Continuous && layer.drawing.corner_radius > 0 {
+				ring_corner_style = .Continuous
+				ring_radius = layer.drawing.corner_radius
+			}
+		case .Ellipse, .Line, .Handle, .Path:
+		}
+		if ring_corner_style == .Continuous && ring_radius > 0 {
+			ring_outer := scale_frect(sdl.FRect{x = rect.x - 3, y = rect.y - 3, w = rect.w + 6, h = rect.h + 6}, scale_x, scale_y)
+			ring_clip := canvas_outer_rect(ring_outer)
+			prev_rc: sdl.Rect
+			had_rc := sdl.RenderClipEnabled(r)
+			if had_rc {
+				sdl.GetRenderClipRect(r, &prev_rc)
+				ring_clip = intersect_sdl_rect(ring_clip, prev_rc)
+			}
+			if ring_clip.w > 0 && ring_clip.h > 0 {
+				sdl.SetRenderClipRect(r, &ring_clip)
+				ring_blend: sdl.BlendMode
+				sdl.GetRenderDrawBlendMode(r, &ring_blend)
+				sdl.SetRenderDrawBlendMode(r, sdl.BLENDMODE_BLEND)
+				cs := frame_canvas_scale(h.frame, el.zoomed)
+				ring_g := Graphic{
+					stroke        = {ring_col.r, ring_col.g, ring_col.b, ring_col.a},
+					stroke_width  = 2,
+					corner_radius = ring_radius * cs + 3,
+					corner_style  = .Continuous,
+				}
+				draw_contour(r, ring_outer, ring_g, false, scale_x, scale_y, ring_clip)
+				sdl.SetRenderDrawBlendMode(r, ring_blend)
+				text_box_pop_clip(r, prev_rc, had_rc)
+			}
+		} else {
+			sdl.SetRenderDrawColor(r, ring_col.r, ring_col.g, ring_col.b, ring_col.a)
+			ring1 := scale_frect(sdl.FRect{x = rect.x - 3, y = rect.y - 3, w = rect.w + 6, h = rect.h + 6}, scale_x, scale_y)
+			ring2 := scale_frect(sdl.FRect{x = rect.x - 2, y = rect.y - 2, w = rect.w + 4, h = rect.h + 4}, scale_x, scale_y)
+			stroke_rect_snapped(r, ring1)
+			stroke_rect_snapped(r, ring2)
+		}
+		if el_opacity < 1 {
+			sdl.SetRenderDrawBlendMode(r, old_ring_blend)
+		}
+	}
+}
+
 host_draw_region :: proc(
 	h: ^Host,
 	region_clip: sdl.Rect,
@@ -1915,170 +2099,53 @@ host_draw_region :: proc(
 
 	when FRAME_PROBE { if probe.active != .None { probe.element_start = sdl.GetTicksNS() } }
 	output_clip := region_clip
+	pop_entering := h.overlay_motion.popover.active && !h.overlay_motion.popover.exiting && h.overlay_motion.popover.alpha < 0.999
+	exit_cursor := 0
+	exit_len := len(h.transitions.exiting_order)
 	for el, el_index in h.frame.elements {
+		// Merge-walk exiting elements in snap_z_order so they paint behind
+		// live elements declared after them (and always behind an open popover
+		// tail) (#438).
+		if exit_cursor < exit_len {
+			if h.popover.has_tail && el_index == h.popover.tail_start {
+				for exit_cursor < exit_len {
+					transition_draw_exiting_one(h, h.transitions.exiting_order[exit_cursor], output_clip, scale_x, scale_y, canvas_clip_px, zoom_clip_px)
+					exit_cursor += 1
+				}
+			} else if !(h.popover.has_tail && el_index >= h.popover.tail_start && el_index < h.popover.tail_end) {
+				for exit_cursor < exit_len {
+					eid := h.transitions.exiting_order[exit_cursor]
+					tr, ok := h.transitions.tracks[eid]
+					if ok && tr.snap_z_order > el_index {
+						break
+					}
+					transition_draw_exiting_one(h, eid, output_clip, scale_x, scale_y, canvas_clip_px, zoom_clip_px)
+					exit_cursor += 1
+				}
+			}
+		}
+		if pop_entering && h.popover.has_tail && el_index >= h.popover.tail_start && el_index < h.popover.tail_end {
+			if el_index == h.popover.tail_start {
+				if pe := popover_entry(h); pe != nil {
+					_ = overlay_fade_draw_entering(h, &h.overlay_motion.popover, pe.bounds, scale_x, scale_y, overlay_draw_popover_cb, 0)
+				}
+			}
+			continue
+		}
 		when FRAME_PROBE {
 			if probe.active != .None {
 				probe.visited += 1
 				if el.info.id == 1 { probe.id1_start = sdl.GetTicksNS() }
 			}
 		}
-		el_bounds := transition_bounds_of(h, el.info.id, el.bounds)
-		if !prepare_element_paint(h, el, el_index, el_bounds, scale_x, scale_y,
-			output_clip, canvas_clip_px, zoom_clip_px) { continue }
-		el_opacity := transition_opacity_of(h, el.info.id)
-		if el_opacity <= 0 { continue }
-		el_text_scale := frame_text_scale(h.frame, el.zoomed)
-		rect := sdl.FRect{
-			x = el_bounds.x,
-			y = el_bounds.y,
-			w = el_bounds.width,
-			h = el_bounds.height,
-		}
-		rect_px := scale_frect(rect, scale_x, scale_y)
-		switch el.kind {
-		case .Custom:
-			custom_paint(h, el, rect_px, scale_x, scale_y, el_opacity)
-		case .Rectangle, .Ellipse, .Line, .Image, .Path:
-			graphic_draw(h, el, rect_px, scale_x, scale_y, el_opacity)
-		case .Frame, .Handle:
-			if el.kind == .Frame && graphic_stroke_for(h, el.info.id) {
-				// An explicit Graphic stroke (dashed or solid) replaces the
-				// decoration outline for this frame (#240).
-				graphic_draw(h, el, rect_px, scale_x, scale_y, el_opacity)
-				break
-			}
-			role: Decoration_Color_Role
-			for tint in h.app.decoration_colors {
-				if tint.id == el.info.id {
-					role = tint.role
-					break
-				}
-			}
-			col: sdl.Color
-			switch role {
-			case .Default:   col = {200, 207, 219, 255}
-			case .Selection: col = {118, 176, 255, 255}
-			case .Muted:     col = {126, 136, 154, 255}
-			}
-			col = transition_scale_sdl_alpha(col, el_opacity)
-			old_blend: sdl.BlendMode
-			if el_opacity < 1 {
-				sdl.GetRenderDrawBlendMode(r, &old_blend)
-				sdl.SetRenderDrawBlendMode(r, sdl.BLENDMODE_BLEND)
-			}
-			sdl.SetRenderDrawColor(r, col.r, col.g, col.b, col.a)
-			if el.kind == .Frame {
-				stroke_rect_snapped(r, rect_px)
-			} else {
-				side := min(rect.w, rect.h)
-				square := scale_frect({rect.x + (rect.w-side)/2, rect.y + (rect.h-side)/2, side, side}, scale_x, scale_y)
-				fill_rect_snapped(r, square)
-			}
-			if el_opacity < 1 {
-				sdl.SetRenderDrawBlendMode(r, old_blend)
-			}
-		case .Label:
-			if _, is_text_path := dagda.text_path_of(h.frame, el.info.id); is_text_path {
-				_ = draw_text_path(h, el, scale_x, scale_y, el_opacity)
-				break
-			}
-			angle := dagda.rotation_of(h.frame, el.info.id)
-			is_edit := text_edit_is_target(h.app.text_edit, h.app.editable_text_targets, el.info.id)
-			is_focused := is_edit && h.text_edit.focused && h.text_edit.active_id == el.info.id
-			_, has_rich := dagda.styled_text_of(h.frame, el.info.id)
-			if angle != 0 && !is_focused && draw_rotated_label(h, el, rect_px, angle, is_edit, scale_x, scale_y, el_opacity) {
-				// Painted rotated into offscreen target texture.
-			} else if el_opacity < 1 && (is_edit || has_rich) && draw_label_with_opacity(h, el, el_bounds, rect_px, is_edit, is_focused, scale_x, scale_y, el_opacity) {
-				// Painted into offscreen target texture with uniform opacity.
-			} else if is_edit {
-				text_edit_draw(h, el.info.id, el_bounds, el.text, is_focused, scale_x, scale_y)
-				if dd, is_dd := dagda.dropdown_of(h.frame, el.info.id); is_dd {
-					dropdown_draw_editable_chevron(h, el, dd, scale_x, scale_y)
-				}
-			} else {
-				label_draw(h, el_bounds, el.text, host_label_style_of(h, el.info.id), scale_x, scale_y, el.info.id, true, el_opacity)
-			}
-
-		case .Button:
-			button_draw(h, el, rect, rect_px, el_text_scale, scale_x, scale_y, el_opacity)
-		}
-
-		// Visible focus ring around the keyboard-focused element.
-		if h.focus.has_focus && h.focus.focused_id == el.info.id {
-			ring_col := transition_scale_sdl_alpha(to_sdl_color(host_palette(h).focus_ring.? or_else dagda.Color{255, 206, 84, 255}), el_opacity)
-			old_ring_blend: sdl.BlendMode
-			if el_opacity < 1 {
-				sdl.GetRenderDrawBlendMode(r, &old_ring_blend)
-				sdl.SetRenderDrawBlendMode(r, sdl.BLENDMODE_BLEND)
-			}
-			// Continuous rounded focus ring when the focused element uses .Continuous corners (#441).
-			ring_corner_style := dagda.Corner_Style.Circular
-			ring_radius: f32 = 0
-			switch el.kind {
-			case .Button:
-				if bs, ok := host_button_style_of(h, el.info.id); ok && bs.corner_style == .Continuous {
-					if cr, has_cr := bs.corner_radius.?; has_cr && cr > 0 {
-						ring_corner_style = .Continuous
-						ring_radius = cr
-					}
-				}
-			case .Label:
-				if fs, ok := dagda.field_style_of(h.frame, el.info.id); ok && fs.corner_style == .Continuous {
-					if cr, has_cr := dagda.field_style_corner_radius(fs); has_cr && cr > 0 {
-						ring_corner_style = .Continuous
-						ring_radius = cr
-					}
-				}
-			case .Rectangle, .Image, .Frame:
-				if g, ok := host_graphic_of(h, el.info.id); ok && g.corner_style == .Continuous && g.corner_radius > 0 {
-					ring_corner_style = .Continuous
-					ring_radius = g.corner_radius
-				}
-			case .Custom:
-				if layer := custom_layer_of(h, el.info.id); layer != nil && layer.drawing.corner_style == .Continuous && layer.drawing.corner_radius > 0 {
-					ring_corner_style = .Continuous
-					ring_radius = layer.drawing.corner_radius
-				}
-			case .Ellipse, .Line, .Handle, .Path:
-			}
-			if ring_corner_style == .Continuous && ring_radius > 0 {
-				ring_outer := scale_frect(sdl.FRect{x = rect.x - 3, y = rect.y - 3, w = rect.w + 6, h = rect.h + 6}, scale_x, scale_y)
-				ring_clip := canvas_outer_rect(ring_outer)
-				prev_rc: sdl.Rect
-				had_rc := sdl.RenderClipEnabled(r)
-				if had_rc {
-					sdl.GetRenderClipRect(r, &prev_rc)
-					ring_clip = intersect_sdl_rect(ring_clip, prev_rc)
-				}
-				if ring_clip.w > 0 && ring_clip.h > 0 {
-					sdl.SetRenderClipRect(r, &ring_clip)
-					ring_blend: sdl.BlendMode
-					sdl.GetRenderDrawBlendMode(r, &ring_blend)
-					sdl.SetRenderDrawBlendMode(r, sdl.BLENDMODE_BLEND)
-					cs := frame_canvas_scale(h.frame, el.zoomed)
-					ring_g := Graphic{
-						stroke        = {ring_col.r, ring_col.g, ring_col.b, ring_col.a},
-						stroke_width  = 2,
-						corner_radius = ring_radius * cs + 3,
-						corner_style  = .Continuous,
-					}
-					draw_contour(r, ring_outer, ring_g, false, scale_x, scale_y, ring_clip)
-					sdl.SetRenderDrawBlendMode(r, ring_blend)
-					text_box_pop_clip(r, prev_rc, had_rc)
-				}
-			} else {
-				sdl.SetRenderDrawColor(r, ring_col.r, ring_col.g, ring_col.b, ring_col.a)
-				ring1 := scale_frect(sdl.FRect{x = rect.x - 3, y = rect.y - 3, w = rect.w + 6, h = rect.h + 6}, scale_x, scale_y)
-				ring2 := scale_frect(sdl.FRect{x = rect.x - 2, y = rect.y - 2, w = rect.w + 4, h = rect.h + 4}, scale_x, scale_y)
-				stroke_rect_snapped(r, ring1)
-				stroke_rect_snapped(r, ring2)
-			}
-			if el_opacity < 1 {
-				sdl.SetRenderDrawBlendMode(r, old_ring_blend)
-			}
-		}
+		host_draw_element_at(h, el, el_index, output_clip, scale_x, scale_y, canvas_clip_px, zoom_clip_px)
 		when FRAME_PROBE { if probe.active != .None && el.info.id == 1 { probe.id1_ns += sdl.GetTicksNS()-probe.id1_start } }
 	}
+	for exit_cursor < exit_len {
+		transition_draw_exiting_one(h, h.transitions.exiting_order[exit_cursor], output_clip, scale_x, scale_y, canvas_clip_px, zoom_clip_px)
+		exit_cursor += 1
+	}
+	overlay_fade_draw_exiting(h, &h.overlay_motion.popover)
 	if h.frame.has_canvas && (h.frame.has_zoom || len(h.frame.scroll_containers) > 0 || h.popover.has_tail) {
 		host_set_clip(h, canvas_clip_px)
 	} else if !h.frame.has_canvas && (len(h.frame.scroll_containers) > 0 || h.popover.has_tail) {
@@ -4792,6 +4859,7 @@ host_destroy_window_resources :: proc(h: ^Host) {
 	surface_cache_destroy(&h.surface_cache)
 	text_path_cache_destroy(&h.text_path_cache)
 	damage_destroy(&h.damage)
+	overlay_motion_destroy(&h.overlay_motion)
 	if h.renderer != nil {
 		sdl.DestroyRenderer(h.renderer)
 		h.renderer = nil
@@ -5326,6 +5394,7 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 	running := !h.quit_requested
 	h.scroll.physics_enabled = len(opts.script_path) == 0 && !control_stdin_on
 	scroll_init_env_overrides(&h.scroll)
+	h.overlay_motion.enabled = overlay_motion_should_enable(opts.script_path, control_stdin_on, h.clock.driven, false)
 	exit_code := 0
 	wait_ms: c.int = (h.a11y.active || h.single_instance.active) ? 16 : 100
 	when DRIVER_ENABLED {
@@ -5342,11 +5411,11 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 	for running && !signal_is_stopped() {
 		ev: sdl.Event
 		now := host_clock_now(&h)
-		was_animating := !control_stdin_on && !h.clock.driven && (transition_has_active(&h.transitions) || scroll_has_active_frame_animation(&h))
+		was_animating := !control_stdin_on && !h.clock.driven && (transition_has_active(&h.transitions) || overlay_motion_has_active(&h.overlay_motion) || scroll_has_active_frame_animation(&h))
 		was_scroll_hold := !control_stdin_on && !h.clock.driven && !was_animating && scroll_has_active_motion(&h)
 		eff_wait_ms := wait_ms
 		if !control_stdin_on && !h.clock.driven {
-			if transition_has_active(&h.transitions) && eff_wait_ms > 16 {
+			if (transition_has_active(&h.transitions) || overlay_motion_has_active(&h.overlay_motion)) && eff_wait_ms > 16 {
 				eff_wait_ms = 16
 			}
 			eff_wait_ms = scroll_wait_ms(&h, eff_wait_ms)
@@ -5544,7 +5613,7 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 		}
 		if running && !control_stdin_on && !h.clock.driven {
 			anim_now := sdl.GetTicks()
-			started_anim := !was_animating && (transition_has_active(&h.transitions) || scroll_has_active_frame_animation(&h))
+			started_anim := !was_animating && (transition_has_active(&h.transitions) || overlay_motion_has_active(&h.overlay_motion) || scroll_has_active_frame_animation(&h))
 			if (!was_animating && !was_scroll_hold) || started_anim {
 				// Any transition, wheel ease, or trackpad/hover animation that
 				// started during an idle or static-overlay-hold WaitEventTimeout

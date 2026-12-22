@@ -262,6 +262,27 @@ tooltip_wait_ms :: proc(t: ^Tooltip_State, now: u64, maximum: c.int) -> c.int {
 @(private = "package")
 tooltip_sync_entries :: proc(h: ^Host) -> bool {
 	t := &h.tooltip
+	was_visible := false
+	prev_bounds: dagda.Rect
+	for e in h.tooltips {
+		if e.visible && e.bounds.width > 0 && e.bounds.height > 0 {
+			was_visible = true
+			prev_bounds = e.bounds
+			break
+		}
+	}
+	now_visible := false
+	for &e in h.tooltips {
+		if t.has_target && t.visible && e.id == t.target_id {
+			if _, found := dagda.find(h.frame, e.id); found {
+				now_visible = true
+				break
+			}
+		}
+	}
+	if was_visible && !now_visible && h.overlay_motion.enabled {
+		overlay_fade_capture_exit(h, &h.overlay_motion.tooltip, prev_bounds, overlay_draw_tooltip_cb, 0)
+	}
 	changed := false
 	for &e in h.tooltips {
 		visible := t.has_target && t.visible && e.id == t.target_id
@@ -275,6 +296,9 @@ tooltip_sync_entries :: proc(h: ^Host) -> bool {
 			e.visible, e.bounds = visible, bounds
 			changed = true
 		}
+	}
+	if !was_visible && now_visible {
+		overlay_fade_open(h, &h.overlay_motion.tooltip)
 	}
 	return changed
 }
@@ -306,9 +330,23 @@ tooltip_layout :: proc(h: ^Host, e: dagda.Tooltip_Entry, anchor: dagda.Rect) -> 
 	return {x = math.round(x), y = math.round(y), width = w, height = ht}
 }
 
-// tooltip_draw paints the shown tooltip over everything else.
+// tooltip_draw paints the shown tooltip over everything else, with default
+// enter/exit fades when overlay motion is enabled (#438).
 @(private = "package")
 tooltip_draw :: proc(h: ^Host, scale_x, scale_y: f32) {
+	slot := &h.overlay_motion.tooltip
+	if bounds, ok := overlay_tooltip_visible_bounds(h); ok {
+		if overlay_fade_draw_entering(h, slot, bounds, scale_x, scale_y, overlay_draw_tooltip_cb, 0) {
+			return
+		}
+		tooltip_draw_direct(h, scale_x, scale_y)
+	} else if slot.exiting && slot.alpha > 0.001 {
+		overlay_fade_draw_exiting(h, slot)
+	}
+}
+
+@(private = "package")
+tooltip_draw_direct :: proc(h: ^Host, scale_x, scale_y: f32) {
 	r := h.renderer
 	tm := tooltip_metrics(h)
 	for e, index in h.tooltips {

@@ -47,37 +47,29 @@ host_resolve_toggle_buttons :: proc(h: ^Host) -> bool {
 // declared toggle buttons with distinct persistent Off, On, and Mixed visuals
 // (fill, border, and bottom indicator geometry) that stay visually distinct
 // from transient pointer/Space press feedback.
+// button_target_colors computes a button's unsettled target fill, border, and
+// text colours (and whether a Button_Style surface replaces its flat fill).
+// Shared by overlay_motion_prepare_buttons (before damage hashing) and
+// button_draw so painting never mutates animation state (#438).
 @(private = "package")
-button_draw :: proc(
-	h: ^Host,
-	el: dagda.Resolved_Element,
-	rect: sdl.FRect,
-	rect_px: sdl.FRect,
-	text_scale, scale_x, scale_y: f32,
-	opacity: f32 = 1,
+button_target_colors :: proc(h: ^Host, el: dagda.Resolved_Element) -> (
+	fill, border, text_col: sdl.Color,
+	is_pressed: bool,
+	has_active_surface: bool,
 ) {
-	if opacity <= 0 {
-		return
-	}
-	r := h.renderer
-	// A disabled button (#243) shows neither hover nor press.
 	disabled := el.disabled
-	is_pressed := !disabled && ((h.has_pressed && h.pressed_id == el.info.id) ||
-	              (h.focus.has_space_pending && h.focus.space_pending_id == el.info.id))
+	is_pressed = !disabled && ((h.has_pressed && h.pressed_id == el.info.id) ||
+	             (h.focus.has_space_pending && h.focus.space_pending_id == el.info.id))
 	is_hovered := !disabled && h.has_hovered && h.hovered_id == el.info.id
 
-	fill, border, text_col: sdl.Color
 	toggle_state, is_toggle := dagda.toggle_state_of(h.frame, el.info.id)
 	dropdown, is_dropdown := dagda.dropdown_of(h.frame, el.info.id)
 	picker, is_picker := dagda.color_picker_of(h.frame, el.info.id)
 	if is_picker && !is_dropdown {
-		// A colour picker control draws like a list dropdown.
 		is_dropdown = true
 		dropdown = {id = picker.id, kind = .List, disabled = picker.disabled, expanded = picker.expanded}
 	}
 	ch := host_chrome(h)
-	// A disabled button or trigger (#243): the palette's disabled colours,
-	// else the appearance's inert ones. A toggle keeps its state bar.
 	if disabled || (is_dropdown && dropdown.disabled) {
 		pal := host_palette(h)
 		fill = pal.button_disabled_fill != nil ? to_sdl_color(pal.button_disabled_fill.?) : ch.inert_control
@@ -108,18 +100,11 @@ button_draw :: proc(
 		text_col = look.text
 	}
 
-	// A Button_Style replaces the colours above, falling back to them for
-	// a dropdown or colour picker trigger (and to the palette's button
-	// colours otherwise). A disabled button or trigger takes the style's
-	// disabled_* colours (#243; see dagda.Button_Style for the order).
-	// styled: the style shapes the face (fill, radius, font, alignment); a
-	// style with only disabled_* colours leaves the face unstyled.
 	style, has_style := host_button_style_of(h, el.info.id)
 	styled := has_style && dagda.button_style_face_is_set(style)
 	inert := disabled || (is_dropdown && dropdown.disabled)
 	if has_style && inert {
 		dc :: proc(c: sdl.Color) -> dagda.Color { return {c.r, c.g, c.b, c.a} }
-		// An ordinary button keeps its own face; a trigger keeps its inert one.
 		face_fill, face_border := dc(fill), dc(border)
 		if !is_dropdown {
 			face_fill = style.fill.? or_else face_fill
@@ -161,6 +146,45 @@ button_draw :: proc(
 		text_col = to_sdl_color(style.text.? or_else (pal.button_text.? or_else dagda.Color{248, 250, 255, 255}))
 	}
 
+	inter := button_interaction(h, el)
+	_, has_active_surface = dagda.button_surface_for(style, dagda.button_surface_state(inter))
+	return
+}
+
+@(private = "package")
+button_draw :: proc(
+	h: ^Host,
+	el: dagda.Resolved_Element,
+	rect: sdl.FRect,
+	rect_px: sdl.FRect,
+	text_scale, scale_x, scale_y: f32,
+	opacity: f32 = 1,
+) {
+	if opacity <= 0 {
+		return
+	}
+	r := h.renderer
+	disabled := el.disabled
+	toggle_state, is_toggle := dagda.toggle_state_of(h.frame, el.info.id)
+	dropdown, is_dropdown := dagda.dropdown_of(h.frame, el.info.id)
+	picker, is_picker := dagda.color_picker_of(h.frame, el.info.id)
+	if is_picker && !is_dropdown {
+		is_dropdown = true
+		dropdown = {id = picker.id, kind = .List, disabled = picker.disabled, expanded = picker.expanded}
+	}
+	ch := host_chrome(h)
+	style, has_style := host_button_style_of(h, el.info.id)
+	styled := has_style && dagda.button_style_face_is_set(style)
+
+	fill, border, text_col, _, _ := button_target_colors(h, el)
+
+	rect_face := rect
+	rect_draw := rect_px
+	inter := button_interaction(h, el)
+	active, has_active := dagda.button_surface_for(style, dagda.button_surface_state(inter))
+	if !has_active {
+		fill, border, text_col = overlay_motion_button_colors(h, el.info.id, fill, border, text_col)
+	}
 	if opacity < 1 {
 		fill = transition_scale_sdl_alpha(fill, opacity)
 		border = transition_scale_sdl_alpha(border, opacity)
@@ -174,12 +198,6 @@ button_draw :: proc(
 	defer if opacity < 1 {
 		sdl.SetRenderDrawBlendMode(r, old_blend)
 	}
-
-
-	rect_face := rect
-	rect_draw := rect_px
-	inter := button_interaction(h, el)
-	active, has_active := dagda.button_surface_for(style, dagda.button_surface_state(inter))
 	// The shadow is the active surface's own, at the unshifted bounds.
 	// pressed_offset moves the face and the label, not the shadow.
 	if has_active {
