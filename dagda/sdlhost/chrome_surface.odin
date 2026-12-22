@@ -105,6 +105,7 @@ chrome_surface_fill :: proc(
 	rect: dagda.Rect,
 	scale_x, scale_y: f32,
 	clip: sdl.Rect,
+	prepared_blur: Backdrop_Blur_Prepared = {},
 ) -> bool {
 	surf, ok := chrome_surface(h, slot)
 	if !ok || h.renderer == nil {
@@ -116,6 +117,11 @@ chrome_surface_fill :: proc(
 	r := h.renderer
 	px := scale_frect({rect.x, rect.y, rect.width, rect.height}, scale_x, scale_y)
 	el := dagda.Resolved_Element{info = {id = chrome_surface_id(part, index)}, kind = .Rectangle}
+	if prepared_blur.active {
+		backdrop_blur_composite(h, prepared_blur)
+	} else if bb, has_bb := dagda.surface_backdrop_blur(surf); has_bb {
+		backdrop_blur_draw(h, el, px, bb, 0, nil, scale_x, scale_y, 0, 1, clip)
+	}
 	if draw_surface_fill(h, el, px, surf, 0, nil, scale_x, scale_y, 0, 1, clip) {
 		return true
 	}

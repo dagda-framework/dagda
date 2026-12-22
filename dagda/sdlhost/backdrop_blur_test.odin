@@ -1,0 +1,612 @@
+#+test
+package sdlhost
+
+import "core:c"
+import "core:fmt"
+import "core:math"
+import "core:os"
+import "core:sync"
+import "core:testing"
+import "dagda:dagda"
+import sdl "vendor:sdl3"
+
+@(private = "file")
+BB_Test_App :: struct {
+	elements:      [14]dagda.Canvas_Element,
+	graphics:      [14]Graphic,
+	opacities:     [1]dagda.Element_Opacity,
+	use_opacity:   bool,
+	panel_opacity: f32,
+	panel_blur:    dagda.Backdrop_Blur,
+	panel_corner:  dagda.Corner_Style,
+	panel_radius:  f32,
+	bg_bar_color:  dagda.Color,
+	halo_color:    dagda.Color,
+	counter:       int,
+	counter_buf:   [32]u8,
+	use_surface:   bool,
+}
+
+@(private = "file")
+bb_test_canvas :: proc(data: rawptr) -> dagda.Canvas {
+	a := (^BB_Test_App)(data)
+	// High-frequency background stripes behind the blurred panel (220..400, 100..240)
+	// plus a halo strip just outside its left edge (206..216, 110..230) and an
+	// unrelated counter in the far bottom-left (16..140, 356..390).
+	a.elements = {
+		{info = {id = 1, role = "bb.bg"}, kind = .Rectangle, bounds = {0, 0, 640, 420}},
+		{info = {id = 2, role = "bb.stripe.0"}, kind = .Rectangle, bounds = {216, 80, 18, 180}},
+		{info = {id = 3, role = "bb.stripe.1"}, kind = .Rectangle, bounds = {234, 80, 18, 180}},
+		{info = {id = 4, role = "bb.stripe.2"}, kind = .Rectangle, bounds = {252, 80, 18, 180}},
+		{info = {id = 5, role = "bb.stripe.3"}, kind = .Rectangle, bounds = {270, 80, 18, 180}},
+		{info = {id = 6, role = "bb.stripe.4"}, kind = .Rectangle, bounds = {288, 80, 18, 180}},
+		{info = {id = 7, role = "bb.stripe.5"}, kind = .Rectangle, bounds = {306, 80, 18, 180}},
+		{info = {id = 8, role = "bb.stripe.6"}, kind = .Rectangle, bounds = {324, 80, 18, 180}},
+		{info = {id = 9, role = "bb.stripe.7"}, kind = .Rectangle, bounds = {342, 80, 18, 180}},
+		{info = {id = 10, role = "bb.stripe.8"}, kind = .Rectangle, bounds = {360, 80, 44, 180}},
+		// Mutable background bar directly behind the panel
+		{info = {id = 11, role = "bb.bg.bar"}, kind = .Rectangle, bounds = {240, 145, 130, 50}},
+		// Mutable strip ONLY inside the blur halo (outside panel bounds x=220)
+		{info = {id = 12, role = "bb.halo.bar"}, kind = .Rectangle, bounds = {206, 120, 10, 100}},
+		// Unrelated counter far away from panel + halo
+		{info = {id = 13, role = "bb.counter"}, kind = .Label, text = fmt.bprintf(a.counter_buf[:], "Tick %d", a.counter), bounds = {16, 356, 120, 32}},
+		// Blurred floating glass panel
+		{info = {id = 14, role = "bb.panel"}, kind = .Rectangle, bounds = {220, 100, 180, 140}},
+	}
+	red := dagda.Color{235, 45, 55, 255}
+	cyan := dagda.Color{30, 215, 235, 255}
+	blue := dagda.Color{35, 85, 235, 255}
+	a.graphics = {
+		{id = 1, fill = {22, 26, 36, 255}},
+		{id = 2, fill = red},
+		{id = 3, fill = cyan},
+		{id = 4, fill = red},
+		{id = 5, fill = cyan},
+		{id = 6, fill = red},
+		{id = 7, fill = cyan},
+		{id = 8, fill = blue},
+		{id = 9, fill = {245, 220, 40, 255}},
+		{id = 10, fill = blue},
+		{id = 11, fill = a.bg_bar_color},
+		{id = 12, fill = a.halo_color},
+		{id = 13},
+		{
+			id            = 14,
+			corner_radius = a.panel_radius,
+			corner_style  = a.panel_corner,
+			stroke        = {255, 255, 255, 90},
+			stroke_width  = 1,
+		},
+	}
+	if a.use_surface {
+		a.graphics[13].surface = dagda.Surface{
+			backdrop_blur = a.panel_blur,
+			shadow        = dagda.Shadow{offset = {0, 6}, blur = 12, color = {0, 0, 0, 80}},
+		}
+	} else {
+		a.graphics[13].backdrop_blur = a.panel_blur
+	}
+	a.opacities = {{id = 14, opacity = a.panel_opacity}}
+	return {size = {640, 420}, elements = a.elements[:]}
+}
+
+@(private = "file")
+bb_make_host :: proc(t: ^testing.T, a: ^BB_Test_App, force_live: bool) -> (h: Host, surf: ^sdl.Surface, ok: bool) {
+	surf = sdl.CreateSurface(640, 420, .RGBA32)
+	if !testing.expect(t, surf != nil) { return }
+	r := sdl.CreateSoftwareRenderer(surf)
+	if !testing.expect(t, r != nil) {
+		sdl.DestroySurface(surf)
+		return
+	}
+	h.renderer = r
+	h.viewport = {640, 420}
+	h.app = App{
+		title     = "backdrop-blur-test",
+		width     = 640,
+		height    = 420,
+		user_data = a,
+		canvas    = bb_test_canvas,
+		graphics  = a.graphics[:],
+		opacities = a.use_opacity ? a.opacities[:] : nil,
+	}
+	if !testing.expect(t, font_init_ex(&h.font, false)) {
+		sdl.DestroyRenderer(r)
+		sdl.DestroySurface(surf)
+		return
+	}
+	host_init_window_resources(&h, true, driven_clock = true, video_driver = "dummy")
+	h.damage.check_enabled = true
+	h.damage.check_record_only = true
+	h.backdrop_blur.force_live_for_test = force_live
+	appearance_init(&h, true)
+	if !testing.expect(t, host_rebuild_frame(&h)) {
+		host_destroy_window_resources(&h)
+		font_destroy(&h.font)
+		sdl.DestroySurface(surf)
+		return
+	}
+	return h, surf, true
+}
+
+@(private = "file")
+bb_destroy_host :: proc(h: ^Host, surf: ^sdl.Surface) {
+	host_destroy_window_resources(h)
+	font_destroy(&h.font)
+	if surf != nil {
+		sdl.DestroySurface(surf)
+	}
+}
+
+@(private = "file")
+bb_read_rgba :: proc(r: ^sdl.Renderer) -> (pixels: []u8, w, h: int, ok: bool) {
+	surf := sdl.RenderReadPixels(r, nil)
+	if surf == nil {
+		return nil, 0, 0, false
+	}
+	defer sdl.DestroySurface(surf)
+	m := surf
+	if surf.format != .RGBA32 {
+		m = sdl.ConvertSurface(surf, .RGBA32)
+		if m == nil {
+			return nil, 0, 0, false
+		}
+	}
+	defer if m != surf { sdl.DestroySurface(m) }
+	w, h = int(m.w), int(m.h)
+	out, err := make([]u8, w * h * 4)
+	if err != nil {
+		return nil, 0, 0, false
+	}
+	src := ([^]u8)(m.pixels)
+	pitch := int(m.pitch)
+	for y in 0 ..< h {
+		copy(out[y * w * 4:(y + 1) * w * 4], src[y * pitch:y * pitch + w * 4])
+	}
+	return out, w, h, true
+}
+
+@(private = "file")
+bb_pixel_at :: proc(px: []u8, w, x, y: int) -> dagda.Color {
+	o := (y * w + x) * 4
+	return {px[o + 0], px[o + 1], px[o + 2], px[o + 3]}
+}
+
+@(private = "file")
+bb_horizontal_stats :: proc(px: []u8, w, x0, x1, y: int) -> (avg_diff: f64, max_step: int) {
+	if x1 <= x0 + 1 {
+		return 0, 0
+	}
+	sum: f64
+	count := 0
+	for x in x0 ..< x1 - 1 {
+		a := bb_pixel_at(px, w, x, y)
+		b := bb_pixel_at(px, w, x + 1, y)
+		step := abs(int(a.r) - int(b.r)) + abs(int(a.g) - int(b.g)) + abs(int(a.b) - int(b.b))
+		if step > max_step {
+			max_step = step
+		}
+		sum += f64(step)
+		count += 1
+	}
+	return sum / f64(max(count, 1)), max_step
+}
+
+@(test)
+test_backdrop_blur_blurs_inside_rounded_corners_without_bleed :: proc(t: ^testing.T) {
+	sync.mutex_guard(&sdl_test_mu)
+	for cstyle in ([2]dagda.Corner_Style{.Circular, .Continuous}) {
+		a := BB_Test_App{
+			panel_blur   = {radius = 16, tint = {255, 255, 255, 50}},
+			panel_corner = cstyle,
+			panel_radius = 24,
+			bg_bar_color = {0, 0, 0, 0}, // transparent so stripes show cleanly
+			halo_color   = {22, 26, 36, 255},
+		}
+		h, surf, ok := bb_make_host(t, &a, force_live = true)
+		if !ok { return }
+		defer bb_destroy_host(&h, surf)
+
+		testing.expect(t, host_render(&h))
+		testing.expect(t, h.backdrop_blur.live_draws > 0)
+		testing.expect_value(t, h.backdrop_blur.fallback_draws, u64(0))
+
+		px, w, _, rok := bb_read_rgba(h.renderer)
+		if !testing.expect(t, rok) { return }
+		defer delete(px)
+
+		// 1. High-frequency red/cyan stripe edges above the panel (y=90) vs
+		//    inside the blurred panel (y=170): blur must dramatically smooth
+		//    sharp step edges and reduce total variation across the stripes.
+		sharp_avg, sharp_max := bb_horizontal_stats(px, w, 224, 340, 90)
+		blur_avg, blur_max := bb_horizontal_stats(px, w, 224, 340, 170)
+		testing.expectf(t, sharp_max >= 500, "expected sharp stripe max_step >= 500, got %d", sharp_max)
+		testing.expectf(t, blur_max < sharp_max / 6,
+			"style=%v expected blurred max_step (%d) < sharp_max/6 (%d)", cstyle, blur_max, sharp_max)
+		testing.expectf(t, blur_avg < sharp_avg * 0.75,
+			"style=%v expected blurred avg_diff (%v) < 75%% of sharp (%v)", cstyle, blur_avg, sharp_avg)
+
+		// 2. Blur is genuinely spatial (not a flat uniform fill): left side over
+		//    red/cyan stripes vs right side over blue/yellow must differ noticeably.
+		left_col := bb_pixel_at(px, w, 240, 170)
+		right_col := bb_pixel_at(px, w, 382, 170)
+		spatial_diff := abs(int(left_col.r) - int(right_col.r)) + abs(int(left_col.g) - int(right_col.g)) + abs(int(left_col.b) - int(right_col.b))
+		testing.expectf(t, spatial_diff > 25, "style=%v expected spatial variation across blurred panel, got left=%v right=%v", cstyle, left_col, right_col)
+
+		// 3. Outside the rounded corner (top-left AABB corner (221, 101) lies
+		//    strictly outside corner_radius=24), the crisp red stripe (235, 45, 55)
+		//    must remain completely untouched with zero blur bleed.
+		corner_out := bb_pixel_at(px, w, 221, 101)
+		testing.expect_value(t, corner_out, dagda.Color{235, 45, 55, 255})
+	}
+}
+
+@(test)
+test_backdrop_blur_damage_check_background_mutation :: proc(t: ^testing.T) {
+	sync.mutex_guard(&sdl_test_mu)
+	a := BB_Test_App{
+		panel_blur   = {radius = 16, tint = {24, 28, 40, 96}},
+		panel_corner = .Continuous,
+		panel_radius = 20,
+		bg_bar_color = {240, 50, 60, 255},
+		halo_color   = {20, 40, 220, 255},
+		use_surface  = true,
+	}
+	h, surf, ok := bb_make_host(t, &a, force_live = true)
+	if !ok { return }
+	defer bb_destroy_host(&h, surf)
+
+	// Frame 1: initial full repaint.
+	testing.expect(t, host_render(&h))
+	testing.expect_value(t, h.damage.last.full_repaint, true)
+	testing.expect_value(t, h.damage.last_failure.failed, false)
+	draws_after_1 := h.backdrop_blur.live_draws
+	testing.expect(t, draws_after_1 > 0)
+
+	px1, w1, _, ok1 := bb_read_rgba(h.renderer)
+	if !testing.expect(t, ok1) { return }
+	defer delete(px1)
+	panel_before := bb_pixel_at(px1, w1, 300, 170)
+
+	// Frame 2: identical state -> 0 dirty tiles, no redraw of blurred panel.
+	testing.expect(t, host_render(&h))
+	testing.expect_value(t, h.damage.last.full_repaint, false)
+	testing.expect_value(t, h.damage.last.dirty_tiles, 0)
+	testing.expect_value(t, h.damage.last_failure.failed, false)
+	testing.expect_value(t, h.backdrop_blur.live_draws, draws_after_1)
+
+	// Frame 3: mutate ONLY the far-away counter -> partial repaint, panel NOT re-blurred!
+	a.counter = 1
+	testing.expect(t, host_rebuild_frame(&h))
+	testing.expect(t, host_render(&h))
+	testing.expect_value(t, h.damage.last.full_repaint, false)
+	testing.expect(t, h.damage.last.dirty_tiles > 0)
+	testing.expect_value(t, h.damage.last_failure.failed, false)
+	testing.expect_value(t, h.backdrop_blur.live_draws, draws_after_1)
+
+	// Frame 4: mutate ONLY bg_bar_color BEHIND the blurred panel (panel itself unchanged!).
+	// Partial repaint MUST propagate dirty tiles to the blurred panel and match full repaint pixel-for-pixel!
+	a.bg_bar_color = {40, 235, 90, 255}
+	testing.expect(t, host_rebuild_frame(&h))
+	testing.expect(t, host_render(&h))
+	testing.expect_value(t, h.damage.last.full_repaint, false)
+	testing.expect(t, h.damage.last.dirty_tiles > 0)
+	testing.expect_value(t, h.damage.last_failure.failed, false)
+	testing.expect(t, h.backdrop_blur.live_draws > draws_after_1)
+	draws_after_4 := h.backdrop_blur.live_draws
+
+	px4, w4, _, ok4 := bb_read_rgba(h.renderer)
+	if !testing.expect(t, ok4) { return }
+	defer delete(px4)
+	panel_after := bb_pixel_at(px4, w4, 300, 170)
+	// Red decreased and green increased inside the blurred panel!
+	testing.expectf(t, int(panel_after.g) > int(panel_before.g) + 30,
+		"expected blurred panel green to rise after background mutation: before=%v after=%v", panel_before, panel_after)
+	testing.expectf(t, int(panel_before.r) > int(panel_after.r) + 30,
+		"expected blurred panel red to drop after background mutation: before=%v after=%v", panel_before, panel_after)
+
+	// Frame 5: mutate ONLY halo_color (strictly OUTSIDE panel bounds x=220,
+	// inside the blur halo x=206..216). Dirty propagation MUST still update the panel
+	// and pass DAGDA_DAMAGE_CHECK with zero pixel mismatches!
+	a.halo_color = {250, 240, 40, 255}
+	testing.expect(t, host_rebuild_frame(&h))
+	testing.expect(t, host_render(&h))
+	testing.expect_value(t, h.damage.last.full_repaint, false)
+	testing.expect(t, h.damage.last.dirty_tiles > 0)
+	testing.expect_value(t, h.damage.last_failure.failed, false)
+	testing.expect(t, h.backdrop_blur.live_draws > draws_after_4)
+}
+
+@(test)
+test_backdrop_blur_software_fallback_deterministic :: proc(t: ^testing.T) {
+	sync.mutex_guard(&sdl_test_mu)
+	// Default software renderer (force_live = false) uses deterministic fallback.
+	a1 := BB_Test_App{
+		panel_blur   = {radius = 18, tint = {32, 38, 52, 160}},
+		panel_corner = .Continuous,
+		panel_radius = 18,
+		bg_bar_color = {240, 50, 60, 255},
+		halo_color   = {20, 40, 220, 255},
+	}
+	h1, s1, ok1 := bb_make_host(t, &a1, force_live = false)
+	if !ok1 { return }
+	defer bb_destroy_host(&h1, s1)
+	testing.expect(t, host_render(&h1))
+	testing.expect_value(t, h1.backdrop_blur.live_draws, u64(0))
+	testing.expect(t, h1.backdrop_blur.fallback_draws > 0)
+	px1, w1, _, r1 := bb_read_rgba(h1.renderer)
+	if !testing.expect(t, r1) { return }
+	defer delete(px1)
+
+	// Second independent run must produce byte-identical pixels.
+	a2 := a1
+	h2, s2, ok2 := bb_make_host(t, &a2, force_live = false)
+	if !ok2 { return }
+	defer bb_destroy_host(&h2, s2)
+	testing.expect(t, host_render(&h2))
+	px2, _, _, r2 := bb_read_rgba(h2.renderer)
+	if !testing.expect(t, r2) { return }
+	defer delete(px2)
+	testing.expect_value(t, len(px1), len(px2))
+	same := true
+	for i in 0 ..< min(len(px1), len(px2)) {
+		if px1[i] != px2[i] {
+			same = false
+			break
+		}
+	}
+	testing.expect(t, same)
+
+	// Verify explicit fallback colour is painted verbatim inside panel and not outside rounded corners.
+	a3 := BB_Test_App{
+		panel_blur   = {radius = 18, tint = {32, 38, 52, 160}, fallback = dagda.Color{48, 54, 68, 255}},
+		panel_corner = .Circular,
+		panel_radius = 22,
+		bg_bar_color = {240, 50, 60, 255},
+		halo_color   = {20, 40, 220, 255},
+	}
+	h3, s3, ok3 := bb_make_host(t, &a3, force_live = false)
+	if !ok3 { return }
+	defer bb_destroy_host(&h3, s3)
+	testing.expect(t, host_render(&h3))
+	px3, w3, _, r3 := bb_read_rgba(h3.renderer)
+	if !testing.expect(t, r3) { return }
+	defer delete(px3)
+	testing.expect_value(t, bb_pixel_at(px3, w3, 300, 170), dagda.Color{48, 54, 68, 255})
+	testing.expect_value(t, bb_pixel_at(px3, w3, 221, 101), dagda.Color{235, 45, 55, 255})
+
+	// High contrast forces fallback even when force_live_for_test is false / GPU.
+	h3.appearance.current.contrast = .High
+	testing.expect(t, backdrop_blur_should_fallback(&h3))
+
+	// Radius <= 0 uses fallback even when force_live_for_test is true.
+	a4 := a3
+	a4.panel_blur.radius = 0
+	h4, s4, ok4 := bb_make_host(t, &a4, force_live = true)
+	if !ok4 { return }
+	defer bb_destroy_host(&h4, s4)
+	testing.expect(t, host_render(&h4))
+	testing.expect_value(t, h4.backdrop_blur.live_draws, u64(0))
+	testing.expect(t, h4.backdrop_blur.fallback_draws > 0)
+	_ = w1
+}
+
+@(test)
+test_backdrop_blur_opacity_fade :: proc(t: ^testing.T) {
+	sync.mutex_guard(&sdl_test_mu)
+	render_with_opacity :: proc(t: ^testing.T, op: f32) -> (col: dagda.Color, ok: bool) {
+		a := BB_Test_App{
+			panel_blur    = {radius = 14, tint = {255, 255, 255, 180}},
+			panel_corner  = .Continuous,
+			panel_radius  = 16,
+			bg_bar_color  = {20, 30, 180, 255},
+			halo_color    = {20, 30, 180, 255},
+			use_opacity   = true,
+			panel_opacity = op,
+		}
+		h, surf, hok := bb_make_host(t, &a, force_live = true)
+		if !hok { return {}, false }
+		defer bb_destroy_host(&h, surf)
+		if !testing.expect(t, host_render(&h)) { return {}, false }
+		px, w, _, rok := bb_read_rgba(h.renderer)
+		if !testing.expect(t, rok) { return {}, false }
+		defer delete(px)
+		return bb_pixel_at(px, w, 300, 170), true
+	}
+
+	c0, ok0 := render_with_opacity(t, 0.0)
+	c5, ok5 := render_with_opacity(t, 0.5)
+	c1, ok1 := render_with_opacity(t, 1.0)
+	if !ok0 || !ok5 || !ok1 { return }
+
+	// opacity=0 leaves crisp blue bar untouched; opacity=1 is bright white-tinted;
+	// opacity=0.5 sits strictly between them.
+	testing.expect_value(t, c0, dagda.Color{20, 30, 180, 255})
+	testing.expectf(t, c0.r < c5.r && c5.r < c1.r, "expected monotonic red across opacity 0/0.5/1: %v, %v, %v", c0, c5, c1)
+	testing.expectf(t, c0.g < c5.g && c5.g < c1.g, "expected monotonic green across opacity 0/0.5/1: %v, %v, %v", c0, c5, c1)
+}
+
+@(private = "file")
+BB_Popover_App :: struct {
+	elements: [4]dagda.Canvas_Element,
+	graphics: [2]Graphic,
+	popovers: [1]dagda.Popover,
+	content:  [1]dagda.Object_Id,
+	items:    [1]dagda.Object_Id,
+	palette:  dagda.Palette,
+	bg_color: dagda.Color,
+}
+
+@(private = "file")
+bb_pop_canvas :: proc(data: rawptr) -> dagda.Canvas {
+	a := (^BB_Popover_App)(data)
+	a.elements = {
+		{info = {id = 1, role = "bg.box"}, kind = .Rectangle, bounds = {0, 0, 480, 320}},
+		{info = {id = 2, role = "bg.patch"}, kind = .Rectangle, bounds = {60, 70, 260, 160}},
+		{info = {id = 3, role = "anchor"}, kind = .Button, text = "Open", bounds = {80, 20, 90, 32}},
+		{info = {id = 4, role = "pop.item"}, kind = .Label, text = "Frosted item", bounds = {8, 8, 164, 28}},
+	}
+	a.graphics = {
+		{id = 1, fill = {22, 26, 36, 255}},
+		{id = 2, fill = a.bg_color},
+	}
+	a.content = {4}
+	a.items = {4}
+	a.popovers = {{
+		info      = {id = 50, role = "pop.panel"},
+		anchor    = .Element,
+		anchor_id = 3,
+		side      = .Below,
+		size      = {180, 90},
+		content   = a.content[:],
+		items     = a.items[:],
+	}}
+	a.palette.chrome_popup_surface = dagda.Surface{
+		backdrop_blur = dagda.Backdrop_Blur{
+			radius   = 14,
+			tint     = {30, 36, 52, 110},
+			fallback = dagda.Color{30, 36, 52, 236},
+		},
+	}
+	return {size = {480, 320}, elements = a.elements[:]}
+}
+
+@(private = "file")
+bb_pop_handler :: proc(data: rawptr, ev: Popover_Event) -> bool {
+	return false
+}
+
+@(test)
+test_backdrop_blur_popover_chrome_damage_check :: proc(t: ^testing.T) {
+	sync.mutex_guard(&sdl_test_mu)
+	a := BB_Popover_App{bg_color = {230, 50, 50, 255}}
+	surf := sdl.CreateSurface(480, 320, .RGBA32)
+	if !testing.expect(t, surf != nil) { return }
+	defer sdl.DestroySurface(surf)
+	r := sdl.CreateSoftwareRenderer(surf)
+	if !testing.expect(t, r != nil) { return }
+
+	h: Host
+	h.renderer = r
+	h.viewport = {480, 320}
+	h.app = App{
+		title      = "bb-popover-test",
+		width      = 480,
+		height     = 320,
+		user_data  = &a,
+		canvas     = bb_pop_canvas,
+		graphics   = a.graphics[:],
+		popovers   = a.popovers[:],
+		on_popover = bb_pop_handler,
+		palette    = &a.palette,
+	}
+	if !testing.expect(t, font_init_ex(&h.font, false)) {
+		sdl.DestroyRenderer(r)
+		return
+	}
+	defer font_destroy(&h.font)
+	host_init_window_resources(&h, true, driven_clock = true, video_driver = "dummy")
+	defer host_destroy_window_resources(&h)
+	h.damage.check_enabled = true
+	h.damage.check_record_only = true
+	h.backdrop_blur.force_live_for_test = true
+	appearance_init(&h, true)
+	if !testing.expect(t, host_rebuild_frame(&h)) { return }
+
+	// Frame 1: full repaint with blurred popover over red patch.
+	testing.expect(t, host_render(&h))
+	testing.expect_value(t, h.damage.last_failure.failed, false)
+	testing.expect(t, h.backdrop_blur.live_draws > 0)
+
+	// Frame 2: mutate background behind popover from red to bright green.
+	// Popover chrome_popup_surface backdrop blur must re-blur and pass DAGDA_DAMAGE_CHECK!
+	a.bg_color = {40, 230, 80, 255}
+	testing.expect(t, host_rebuild_frame(&h))
+	testing.expect(t, host_render(&h))
+	testing.expect_value(t, h.damage.last_failure.failed, false)
+}
+
+@(test)
+test_backdrop_blur_opengl_live :: proc(t: ^testing.T) {
+	sync.mutex_guard(&sdl_test_mu)
+	gpu_buf: [32]u8
+	gpu_want, err := os.lookup_env_buf(gpu_buf[:], "DAGDA_GPU_RENDERER")
+	if err != nil || len(gpu_want) == 0 {
+		return // opt-in GPU test, run with SDL_VIDEODRIVER=offscreen DAGDA_GPU_RENDERER=opengl
+	}
+	if !sdl.Init({.VIDEO}) {
+		testing.fail_now(t, "SDL_Init(.VIDEO) failed")
+	}
+	defer sdl.Quit()
+
+	win := sdl.CreateWindow("bb-gpu-test", 640, 420, {.HIDDEN})
+	if !testing.expect(t, win != nil) { return }
+	defer sdl.DestroyWindow(win)
+
+	cname := make([]u8, len(gpu_want) + 1)
+	defer delete(cname)
+	copy(cname, gpu_want)
+	r := sdl.CreateRenderer(win, cstring(raw_data(cname)))
+	if !testing.expect(t, r != nil) { return }
+
+	a := BB_Test_App{
+		panel_blur   = {radius = 16, tint = {255, 255, 255, 60}},
+		panel_corner = .Continuous,
+		panel_radius = 24,
+		bg_bar_color = {235, 50, 60, 255},
+		halo_color   = {22, 26, 36, 255},
+	}
+	h: Host
+	h.window = win
+	h.renderer = r
+	h.viewport = {640, 420}
+	h.app = App{
+		title     = "bb-gpu-test",
+		width     = 640,
+		height    = 420,
+		user_data = &a,
+		canvas    = bb_test_canvas,
+		graphics  = a.graphics[:],
+	}
+	if !testing.expect(t, font_init_ex(&h.font, false)) {
+		sdl.DestroyRenderer(r)
+		return
+	}
+	defer font_destroy(&h.font)
+	host_init_window_resources(&h, true, driven_clock = true, video_driver = "offscreen")
+	defer {
+		// Prevent host_destroy_window_resources from double-destroying win (deferred above).
+		h.window = nil
+		host_destroy_window_resources(&h)
+	}
+	h.damage.check_enabled = true
+	h.damage.check_record_only = true
+	appearance_init(&h, true)
+	if !testing.expect(t, host_rebuild_frame(&h)) { return }
+
+	// Frame 1: live GPU blur runs automatically (NO force_live_for_test needed!).
+	testing.expect(t, host_render(&h))
+	testing.expect(t, h.backdrop_blur.live_draws > 0)
+	testing.expect_value(t, h.backdrop_blur.fallback_draws, u64(0))
+	testing.expect_value(t, h.damage.last_failure.failed, false)
+
+	px, w, _, rok := bb_read_rgba(h.renderer)
+	if !testing.expect(t, rok) { return }
+	defer delete(px)
+	// High-frequency stripe edges above vs inside blurred panel on OpenGL.
+	sharp_avg, sharp_max := bb_horizontal_stats(px, w, 224, 340, 90)
+	blur_avg, blur_max := bb_horizontal_stats(px, w, 224, 340, 120)
+	testing.expectf(t, sharp_max >= 500 && blur_max < sharp_max / 10,
+		"opengl expected blurred max_step (%d) < sharp_max/10 (%d)", blur_max, sharp_max)
+	testing.expectf(t, blur_avg < sharp_avg * 0.5,
+		"opengl expected blurred avg_diff (%v) < 50%% of sharp (%v)", blur_avg, sharp_avg)
+	// Outside continuous corner: untouched red stripe.
+	testing.expect_value(t, bb_pixel_at(px, w, 221, 101), dagda.Color{235, 45, 55, 255})
+
+	// Frame 2: mutate background behind panel -> partial repaint + DAGDA_DAMAGE_CHECK clean on GPU!
+	a.bg_bar_color = {40, 235, 90, 255}
+	testing.expect(t, host_rebuild_frame(&h))
+	testing.expect(t, host_render(&h))
+	testing.expect_value(t, h.damage.last.full_repaint, false)
+	testing.expect_value(t, h.damage.last_failure.failed, false)
+}

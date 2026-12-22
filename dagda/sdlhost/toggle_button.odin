@@ -201,6 +201,31 @@ button_draw :: proc(
 	defer if opacity < 1 {
 		sdl.SetRenderDrawBlendMode(r, old_blend)
 	}
+	// Prepare backdrop blur BEFORE button shadow so glass never absorbs its
+	// own drop shadow (#443).
+	off, has_off := dagda.button_pressed_offset(style, inter.pressed)
+	rect_blur := rect_draw
+	if has_off {
+		cs := frame_canvas_scale(h.frame, el.zoomed)
+		rect_blur.x += off.x * cs * scale_x
+		rect_blur.y += off.y * cs * scale_y
+	}
+	btn_bb_prep: Backdrop_Blur_Prepared
+	if has_active {
+		if bb, has_bb := dagda.surface_backdrop_blur(active); has_bb {
+			radius := styled ? max(style.corner_radius.? or_else 0, 0) : f32(0)
+			bb_clip := canvas_outer_rect(rect_blur)
+			if sdl.RenderClipEnabled(r) {
+				prev_bb: sdl.Rect
+				_ = sdl.GetRenderClipRect(r, &prev_bb)
+				bb_clip = intersect_sdl_rect(bb_clip, prev_bb)
+			}
+			if bb_clip.w > 0 && bb_clip.h > 0 {
+				s := frame_canvas_scale(h.frame, el.zoomed)
+				btn_bb_prep = backdrop_blur_prepare(h, el, rect_blur, bb, radius, nil, s * scale_x, s * scale_y, 0, opacity, bb_clip, style.corner_style)
+			}
+		}
+	}
 	// The shadow is the active surface's own, at the unshifted bounds.
 	// pressed_offset moves the face and the label, not the shadow.
 	if has_active {
@@ -209,7 +234,6 @@ button_draw :: proc(
 			button_shadow_draw(h, el, rect_draw, radius, sh, scale_x, scale_y, opacity, style.corner_style)
 		}
 	}
-	off, has_off := dagda.button_pressed_offset(style, inter.pressed)
 	if has_off {
 		cs := frame_canvas_scale(h.frame, el.zoomed)
 		dx := off.x * cs
@@ -218,6 +242,9 @@ button_draw :: proc(
 		rect_face.y += dy
 		rect_draw.x += dx * scale_x
 		rect_draw.y += dy * scale_y
+	}
+	if btn_bb_prep.active {
+		backdrop_blur_composite(h, btn_bb_prep)
 	}
 
 	grad, has_grad := dagda.gradient_of(h.frame, el.info.id)
@@ -285,10 +312,22 @@ button_draw :: proc(
 			}
 		}
 	} else {
-		sdl.SetRenderDrawColor(r, fill.r, fill.g, fill.b, fill.a)
-		fill_rect_snapped(r, rect_draw)
-		sdl.SetRenderDrawColor(r, border.r, border.g, border.b, border.a)
-		stroke_rect_snapped(r, rect_draw)
+		if fill.a > 0 {
+			old_fb: sdl.BlendMode
+			if btn_bb_prep.active && fill.a < 255 {
+				sdl.GetRenderDrawBlendMode(r, &old_fb)
+				sdl.SetRenderDrawBlendMode(r, sdl.BLENDMODE_BLEND)
+			}
+			sdl.SetRenderDrawColor(r, fill.r, fill.g, fill.b, fill.a)
+			fill_rect_snapped(r, rect_draw)
+			if btn_bb_prep.active && fill.a < 255 {
+				sdl.SetRenderDrawBlendMode(r, old_fb)
+			}
+		}
+		if border.a > 0 {
+			sdl.SetRenderDrawColor(r, border.r, border.g, border.b, border.a)
+			stroke_rect_snapped(r, rect_draw)
+		}
 	}
 
 	if !styled && is_toggle && (toggle_state == .On || toggle_state == .Mixed) {

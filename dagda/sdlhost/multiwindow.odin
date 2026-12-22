@@ -1189,8 +1189,10 @@ multi_dispatch_sdl_event :: proc(session: ^Window_Session, ev: ^sdl.Event) {
 			}
 			if ev.type == .RENDER_TARGETS_RESET {
 				damage_invalidate_all(&slot.host.damage)
+				backdrop_blur_reset_targets(&slot.host.backdrop_blur)
 			} else {
 				damage_reset_target(&slot.host.damage)
+				backdrop_blur_reset_targets(&slot.host.backdrop_blur)
 			}
 			slot.host.needs_redraw = true
 		}

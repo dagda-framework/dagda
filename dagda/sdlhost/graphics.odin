@@ -46,6 +46,9 @@ Graphic :: struct {
 	// Corner curve style for rounded rectangles (#441), appended last.
 	// .Circular keeps quarter-ellipse arcs; .Continuous draws G² squircle corners.
 	corner_style: dagda.Corner_Style,
+	// Optional in-window backdrop blur (#443). When surface.backdrop_blur is
+	// also set, the surface's backdrop_blur takes precedence.
+	backdrop_blur: Maybe(dagda.Backdrop_Blur),
 }
 
 // --- Dashed strokes (#240) -------------------------------------------------
@@ -827,12 +830,40 @@ draw_line :: proc(r: ^sdl.Renderer, b: sdl.FRect, g: Graphic, sx, sy: f32, angle
 	}
 	draw_line_segment(r, a, z, g, sx, sy, true, true)
 }
+// graphic_resolved_backdrop_blur returns the active backdrop blur for g:
+// surface.backdrop_blur takes precedence over Graphic.backdrop_blur (#443).
+graphic_resolved_backdrop_blur :: proc(g: Graphic) -> (dagda.Backdrop_Blur, bool) {
+	if s, ok := g.surface.?; ok {
+		if bb, has_bb := dagda.surface_backdrop_blur(s); has_bb {
+			return bb, true
+		}
+	}
+	if bb, has_bb := g.backdrop_blur.?; has_bb {
+		return bb, true
+	}
+	return {}, false
+}
+
 // graphic_stroke_for reports whether the app gave this element a Graphic
 // stroke. Host-drawn .Frame decorations use it to opt into graphic
 // (dashed) strokes; without one they keep their decoration colours.
 graphic_stroke_for :: proc(h: ^Host, id: dagda.Object_Id) -> bool {
 	if g, ok := host_graphic_of(h, id); ok {
 		return g.stroke.a > 0 && g.stroke_width > 0
+	}
+	return false
+}
+
+// graphic_paints_frame reports whether a .Frame element should paint via
+// graphic_draw instead of the default 1px decoration outline.
+graphic_paints_frame :: proc(h: ^Host, id: dagda.Object_Id) -> bool {
+	if g, ok := host_graphic_of(h, id); ok {
+		if g.stroke.a > 0 && g.stroke_width > 0 {
+			return true
+		}
+		if _, has_bb := graphic_resolved_backdrop_blur(g); has_bb {
+			return true
+		}
 	}
 	return false
 }
@@ -847,6 +878,37 @@ graphic_draw :: proc(h: ^Host, el: dagda.Resolved_Element, b: sdl.FRect, sx, sy:
 	}
 	g := has_graphic ? transition_graphic_of(h, el.info.id, g_raw, opacity) : Graphic{id = el.info.id}
 	r := h.renderer
+
+	// Resolve backdrop blur (#443) and prepare it BEFORE shadow_draw_graphic
+	// so the blurred glass captures the clean scene without its own shadow.
+	bb, has_bb := dagda.Backdrop_Blur{}, false
+	if has_graphic && (el.kind == .Rectangle || el.kind == .Ellipse || el.kind == .Path || el.kind == .Frame) {
+		bb, has_bb = graphic_resolved_backdrop_blur(g)
+	}
+	scale := frame_canvas_scale(h.frame, el.zoomed)
+	bb_prep: Backdrop_Blur_Prepared
+	if has_bb {
+		bb_box := b
+		if angle != 0 {
+			aabb := dagda.rotated_aabb({b.x, b.y, b.w, b.h}, angle)
+			bb_box = {aabb.x, aabb.y, aabb.width, aabb.height}
+		}
+		bb_clip := intersect_sdl_rect(canvas_outer_rect(bb_box), canvas_outer_rect({0, 0, h.viewport.width * sx, h.viewport.height * sy}))
+		if sdl.RenderClipEnabled(r) {
+			prev_bb: sdl.Rect
+			_ = sdl.GetRenderClipRect(r, &prev_bb)
+			bb_clip = intersect_sdl_rect(bb_clip, prev_bb)
+		}
+		path_pts: []dagda.Point
+		ok_pts := el.kind != .Path
+		if el.kind == .Path {
+			path_pts, ok_pts = path_points_for(h, el.info.id)
+		}
+		if ok_pts && bb_clip.w > 0 && bb_clip.h > 0 {
+			bb_prep = backdrop_blur_prepare(h, el, b, bb, g.corner_radius, path_pts, scale * sx, scale * sy, angle, opacity, bb_clip, g.corner_style)
+		}
+	}
+
 	if has_graphic {
 		// A surface shadow replaces Graphic.shadow. A surface with no
 		// shadow leaves Graphic.shadow (#312).
@@ -856,7 +918,7 @@ graphic_draw :: proc(h: ^Host, el: dagda.Resolved_Element, b: sdl.FRect, sx, sy:
 	}
 	if el.kind == .Image {
 		if has_graphic {
-			draw_image(h, g, b, sx, sy, angle, opacity, frame_canvas_scale(h.frame, el.zoomed))
+			draw_image(h, g, b, sx, sy, angle, opacity, scale)
 		}
 		return
 	}
@@ -874,8 +936,7 @@ graphic_draw :: proc(h: ^Host, el: dagda.Resolved_Element, b: sdl.FRect, sx, sy:
 	clip_box := b
 	if el.kind == .Line {
 		// A level or upright line clips to its stroke band (#320).
-		ls := frame_canvas_scale(h.frame, el.zoomed)
-		clip_box = line_clip_box(b, g, ls*sx, ls*sy)
+		clip_box = line_clip_box(b, g, scale*sx, scale*sy)
 	}
 	if angle != 0 {
 		aabb := dagda.rotated_aabb({clip_box.x, clip_box.y, clip_box.w, clip_box.h}, angle)
@@ -888,7 +949,7 @@ graphic_draw :: proc(h: ^Host, el: dagda.Resolved_Element, b: sdl.FRect, sx, sy:
 	aa_contour := angle == 0 && !has_grad && !surf_raster && el.kind != .Line && el.kind != .Path &&
 		(el.kind == .Ellipse || g.corner_radius > 0 || (g.stroke.a > 0 && g.stroke_width > 0))
 	// A rasterized surface carries its own edge coverage (#312 edges).
-	clip_of := (aa_contour || surf_raster) ? canvas_outer_rect : canvas_clip_rect
+	clip_of := (aa_contour || surf_raster || bb_prep.active) ? canvas_outer_rect : canvas_clip_rect
 	clip := intersect_sdl_rect(clip_of(clip_box), clip_of({0,0,h.viewport.width*sx,h.viewport.height*sy}))
 	previous: sdl.Rect
 	had_clip := sdl.RenderClipEnabled(r)
@@ -903,7 +964,9 @@ graphic_draw :: proc(h: ^Host, el: dagda.Resolved_Element, b: sdl.FRect, sx, sy:
 	sdl.GetRenderDrawBlendMode(r, &old_blend)
 	sdl.SetRenderDrawBlendMode(r, sdl.BLENDMODE_BLEND)
 	defer sdl.SetRenderDrawBlendMode(r, old_blend)
-	scale := frame_canvas_scale(h.frame, el.zoomed)
+	if bb_prep.active {
+		backdrop_blur_composite(h, bb_prep)
+	}
 	if el.kind == .Line {
 		if has_graphic {
 			// A level or upright line fills whole-pixel rectangles
