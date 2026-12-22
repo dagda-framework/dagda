@@ -12,6 +12,7 @@ Custom_Drawing :: struct {
 	revision: u64,
 	corner_radius: f32,
 	paint: proc(user_data: rawptr, id: dagda.Object_Id, ctx: ^Draw_Context),
+	corner_style: dagda.Corner_Style,
 }
 
 Draw_Context :: struct {
@@ -186,7 +187,7 @@ custom_raster :: proc(h: ^Host, drawing: Custom_Drawing, size: dagda.Size, w, ht
 @(private="package")
 custom_paint :: proc(h: ^Host, el: dagda.Resolved_Element, b: sdl.FRect, sx, sy, opacity: f32) {
 	if layer := custom_layer_of(h, el.info.id); layer != nil {
-		g := Graphic{id=el.info.id, corner_radius=layer.drawing.corner_radius}
+		g := Graphic{id=el.info.id, corner_radius=layer.drawing.corner_radius, corner_style=layer.drawing.corner_style}
 		draw_image_fill_item(h, layer.image, g, b, sx, sy, frame_canvas_scale(h.frame, el.zoomed),
 			dagda.rotation_of(h.frame, el.info.id), opacity)
 	}

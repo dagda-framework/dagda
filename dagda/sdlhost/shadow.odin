@@ -55,6 +55,7 @@ Shadow_Cache_Key :: struct {
 	by_frac_bits: u32,
 	rx_bits:      u32,
 	ry_bits:      u32,
+	corner_style: dagda.Corner_Style,
 	rot_bits:     u32,
 	opacity_bits: u32,
 	kx_bits:      u32,
@@ -236,23 +237,25 @@ shadow_content_hash :: proc(s: dagda.Shadow, pts: []dagda.Point) -> u64 {
 
 // Shadow_Shape is the shape a shadow follows, in physical pixels.
 Shadow_Shape :: struct {
-	kind:   dagda.Element_Kind, // .Rectangle (also images and popups), .Ellipse or .Path
-	b:      sdl.FRect,          // unrotated bounds (an ellipse already capped by corner_radius)
-	rx, ry: f32,                // corner radii of a rectangle
-	pts:    []dagda.Point,      // .Path: closed polygon, normalized to b
-	angle:  f32,                // clockwise degrees about b's centre
+	kind:         dagda.Element_Kind, // .Rectangle (also images and popups), .Ellipse or .Path
+	b:            sdl.FRect,          // unrotated bounds (an ellipse already capped by corner_radius)
+	rx, ry:       f32,                // corner radii of a rectangle
+	corner_style: dagda.Corner_Style, // #441: .Circular or .Continuous
+	pts:          []dagda.Point,      // .Path: closed polygon, normalized to b
+	angle:        f32,                // clockwise degrees about b's centre
 }
 
 @(private = "file")
 Shadow_Geom :: struct {
-	kind:     dagda.Element_Kind,
-	cx, cy:   f32, // shape centre after offset
-	hw, hh:   f32, // spread half extents
-	rx, ry:   f32, // spread corner radii (rectangle) or semi-axes (ellipse)
-	cs, sn:   f32, // inverse rotation
-	rotated:  bool,
-	spread:   f32, // .Path: average spread in pixels
-	poly:     []sdl.FPoint, // .Path: vertices relative to the centre
+	kind:         dagda.Element_Kind,
+	cx, cy:       f32, // shape centre after offset
+	hw, hh:       f32, // spread half extents
+	rx, ry:       f32, // spread corner radii (rectangle) or semi-axes (ellipse)
+	corner_style: dagda.Corner_Style,
+	cs, sn:       f32, // inverse rotation
+	rotated:      bool,
+	spread:       f32, // .Path: average spread in pixels
+	poly:         []sdl.FPoint, // .Path: vertices relative to the centre
 }
 
 // ellipse_sd approximates the signed distance from (x, y) to the ellipse
@@ -268,6 +271,31 @@ ellipse_sd :: proc(x, y, a, b: f32) -> f32 {
 		return -min(a, b)
 	}
 	return k1 * (k1 - 1) / k2
+}
+
+// continuous_corner_sd approximates the Euclidean signed distance (in pixels)
+// to an n = 4 superellipse corner of semi-axes (sx, sy) for (qx, qy) >= 0 (#441).
+@(private = "file")
+continuous_corner_sd :: proc(qx, qy, sx, sy: f32) -> f32 {
+	if !(sx > 0) || !(sy > 0) {
+		return max(qx, qy)
+	}
+	u := qx / sx
+	v := qy / sy
+	u2 := u * u
+	v2 := v * v
+	f := u2 * u2 + v2 * v2
+	if f < 1e-12 {
+		return -min(sx, sy)
+	}
+	f_q := math.sqrt(math.sqrt(f))
+	gx := (u2 * u) / sx
+	gy := (v2 * v) / sy
+	gn := math.sqrt(gx * gx + gy * gy)
+	if gn < 1e-12 {
+		return (f_q - 1) * min(sx, sy)
+	}
+	return (f_q * f_q * f_q) * (f_q - 1) / gn
 }
 
 @(private = "file")
@@ -327,6 +355,19 @@ shadow_coverage :: proc(g: ^Shadow_Geom, px, py: f32) -> f32 {
 			return cov_x * cov_y
 		}
 		return clamp(0.5 - max(ax - g.hw, ay - g.hh), 0, 1)
+	}
+	if g.corner_style == .Continuous {
+		sx := min(g.rx * dagda.CONTINUOUS_CORNER_SMOOTHING, g.hw)
+		sy := min(g.ry * dagda.CONTINUOUS_CORNER_SMOOTHING, g.hh)
+		qx := ax - (g.hw - sx)
+		qy := ay - (g.hh - sy)
+		sd: f32
+		if qx > 0 && qy > 0 {
+			sd = continuous_corner_sd(qx, qy, sx, sy)
+		} else {
+			sd = max(qx - sx, qy - sy)
+		}
+		return clamp(0.5 - sd, 0, 1)
 	}
 	qx := ax - (g.hw - g.rx)
 	qy := ay - (g.hh - g.ry)
@@ -497,6 +538,7 @@ shadow_rasterize :: proc(shape: Shadow_Shape, s: dagda.Shadow, kx, ky, opacity: 
 		if shape.rx > 0 && shape.ry > 0 {
 			g.rx = clamp(shape.rx + spread_x, 0, g.hw)
 			g.ry = clamp(shape.ry + spread_y, 0, g.hh)
+			g.corner_style = shape.corner_style
 		}
 	}
 	if shape.angle != 0 {
@@ -538,8 +580,10 @@ shadow_rasterize :: proc(shape: Shadow_Shape, s: dagda.Shadow, kx, ky, opacity: 
 	row_band := Band{-1, -1}
 	col_band := Band{-1, -1}
 	if g.kind == .Rectangle && !g.rotated {
-		row_band = band_of(ry0, h, g.cy, g.hh - g.ry - 1, reach_y)
-		col_band = band_of(rx0, w, g.cx, g.hw - g.rx - 1, reach_x)
+		eff_rx := g.corner_style == .Continuous ? min(g.rx * dagda.CONTINUOUS_CORNER_SMOOTHING, g.hw) : g.rx
+		eff_ry := g.corner_style == .Continuous ? min(g.ry * dagda.CONTINUOUS_CORNER_SMOOTHING, g.hh) : g.ry
+		row_band = band_of(ry0, h, g.cy, g.hh - eff_ry - 1, reach_y)
+		col_band = band_of(rx0, w, g.cx, g.hw - eff_rx - 1, reach_x)
 	}
 	cw := band_compact_len(col_band, w, reach_x)
 	ch := band_compact_len(row_band, h, reach_y)
@@ -680,6 +724,7 @@ shadow_region :: proc(
 		by_frac_bits = transmute(u32)(b.y - fy),
 		rx_bits      = transmute(u32)shape.rx,
 		ry_bits      = transmute(u32)shape.ry,
+		corner_style = shape.corner_style,
 		rot_bits     = transmute(u32)(shape.angle == 0 ? f32(0) : shape.angle),
 		opacity_bits = transmute(u32)clamp(opacity, 0, 1),
 		kx_bits      = transmute(u32)kx,
@@ -1084,6 +1129,7 @@ shadow_graphic_job :: proc(h: ^Host, el: dagda.Resolved_Element, b: sdl.FRect, g
 		if g.corner_radius > 0 {
 			shape.rx = clamp(g.corner_radius * kx, 0, b.w * 0.5)
 			shape.ry = clamp(g.corner_radius * ky, 0, b.h * 0.5)
+			shape.corner_style = g.corner_style
 		}
 	case:
 		shape.kind = .Rectangle

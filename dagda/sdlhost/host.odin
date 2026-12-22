@@ -2011,11 +2011,68 @@ host_draw_region :: proc(
 				sdl.GetRenderDrawBlendMode(r, &old_ring_blend)
 				sdl.SetRenderDrawBlendMode(r, sdl.BLENDMODE_BLEND)
 			}
-			sdl.SetRenderDrawColor(r, ring_col.r, ring_col.g, ring_col.b, ring_col.a)
-			ring1 := scale_frect(sdl.FRect{x = rect.x - 3, y = rect.y - 3, w = rect.w + 6, h = rect.h + 6}, scale_x, scale_y)
-			ring2 := scale_frect(sdl.FRect{x = rect.x - 2, y = rect.y - 2, w = rect.w + 4, h = rect.h + 4}, scale_x, scale_y)
-			stroke_rect_snapped(r, ring1)
-			stroke_rect_snapped(r, ring2)
+			// Continuous rounded focus ring when the focused element uses .Continuous corners (#441).
+			ring_corner_style := dagda.Corner_Style.Circular
+			ring_radius: f32 = 0
+			switch el.kind {
+			case .Button:
+				if bs, ok := host_button_style_of(h, el.info.id); ok && bs.corner_style == .Continuous {
+					if cr, has_cr := bs.corner_radius.?; has_cr && cr > 0 {
+						ring_corner_style = .Continuous
+						ring_radius = cr
+					}
+				}
+			case .Label:
+				if fs, ok := dagda.field_style_of(h.frame, el.info.id); ok && fs.corner_style == .Continuous {
+					if cr, has_cr := dagda.field_style_corner_radius(fs); has_cr && cr > 0 {
+						ring_corner_style = .Continuous
+						ring_radius = cr
+					}
+				}
+			case .Rectangle, .Image, .Frame:
+				if g, ok := host_graphic_of(h, el.info.id); ok && g.corner_style == .Continuous && g.corner_radius > 0 {
+					ring_corner_style = .Continuous
+					ring_radius = g.corner_radius
+				}
+			case .Custom:
+				if layer := custom_layer_of(h, el.info.id); layer != nil && layer.drawing.corner_style == .Continuous && layer.drawing.corner_radius > 0 {
+					ring_corner_style = .Continuous
+					ring_radius = layer.drawing.corner_radius
+				}
+			case .Ellipse, .Line, .Handle, .Path:
+			}
+			if ring_corner_style == .Continuous && ring_radius > 0 {
+				ring_outer := scale_frect(sdl.FRect{x = rect.x - 3, y = rect.y - 3, w = rect.w + 6, h = rect.h + 6}, scale_x, scale_y)
+				ring_clip := canvas_outer_rect(ring_outer)
+				prev_rc: sdl.Rect
+				had_rc := sdl.RenderClipEnabled(r)
+				if had_rc {
+					sdl.GetRenderClipRect(r, &prev_rc)
+					ring_clip = intersect_sdl_rect(ring_clip, prev_rc)
+				}
+				if ring_clip.w > 0 && ring_clip.h > 0 {
+					sdl.SetRenderClipRect(r, &ring_clip)
+					ring_blend: sdl.BlendMode
+					sdl.GetRenderDrawBlendMode(r, &ring_blend)
+					sdl.SetRenderDrawBlendMode(r, sdl.BLENDMODE_BLEND)
+					cs := frame_canvas_scale(h.frame, el.zoomed)
+					ring_g := Graphic{
+						stroke        = {ring_col.r, ring_col.g, ring_col.b, ring_col.a},
+						stroke_width  = 2,
+						corner_radius = ring_radius * cs + 3,
+						corner_style  = .Continuous,
+					}
+					draw_contour(r, ring_outer, ring_g, false, scale_x, scale_y, ring_clip)
+					sdl.SetRenderDrawBlendMode(r, ring_blend)
+					text_box_pop_clip(r, prev_rc, had_rc)
+				}
+			} else {
+				sdl.SetRenderDrawColor(r, ring_col.r, ring_col.g, ring_col.b, ring_col.a)
+				ring1 := scale_frect(sdl.FRect{x = rect.x - 3, y = rect.y - 3, w = rect.w + 6, h = rect.h + 6}, scale_x, scale_y)
+				ring2 := scale_frect(sdl.FRect{x = rect.x - 2, y = rect.y - 2, w = rect.w + 4, h = rect.h + 4}, scale_x, scale_y)
+				stroke_rect_snapped(r, ring1)
+				stroke_rect_snapped(r, ring2)
+			}
 			if el_opacity < 1 {
 				sdl.SetRenderDrawBlendMode(r, old_ring_blend)
 			}

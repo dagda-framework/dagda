@@ -239,7 +239,7 @@ rasterize_image_fill :: proc(
 			local_y := ly - bounds.y
 			if local_x < 0 || local_y < 0 || local_x >= bounds.w || local_y >= bounds.h { continue }
 			if rx > 0 || ry > 0 {
-				inset := corner_inset(local_y, bounds.h, rx, ry)
+				inset := corner_inset(local_y, bounds.h, rx, ry, bounds.w, g.corner_style)
 				if local_x < inset || local_x >= bounds.w - inset { continue }
 			}
 			off := row_off + col * 4
@@ -280,6 +280,7 @@ Image_Fill_Cache_Key :: struct {
 	by_frac_bits: u32,
 	rx_bits:      u32,
 	ry_bits:      u32,
+	corner_style: dagda.Corner_Style,
 	rot_bits:     u32,
 	opacity_bits: u32,
 	sx_bits:      u32,
@@ -433,6 +434,7 @@ draw_image_fill_item :: proc(h: ^Host, item: Cached_Image, g: Graphic, bounds: s
 		bx_frac_bits = transmute(u32)(bounds.x - bx_floor),
 		by_frac_bits = transmute(u32)(bounds.y - by_floor),
 		rx_bits = transmute(u32)rx, ry_bits = transmute(u32)ry,
+		corner_style = g.corner_style,
 		rot_bits = transmute(u32)(angle == 0 ? f32(0) : angle),
 		opacity_bits = transmute(u32)clamp(opacity, 0, 1),
 		sx_bits = transmute(u32)sx_eff, sy_bits = transmute(u32)sy_eff,
