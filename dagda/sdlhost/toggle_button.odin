@@ -370,9 +370,10 @@ Button_Text_Layout :: struct {
 // picker's value bar sits under its text, which moves up 3 points.
 @(private = "package")
 button_text_layout :: proc(h: ^Host, el: dagda.Resolved_Element, bounds: dagda.Rect, text_scale: f32, scale_y: f32 = 1) -> (out: Button_Text_Layout) {
-	style, styled := host_button_style_of(h, el.info.id)
-	// Only face fields lay the text out; disabled_* colours do not (#243).
-	styled = styled && dagda.button_style_face_is_set(style)
+	style, has_style := host_button_style_of(h, el.info.id)
+	// Only face fields lay the text out; disabled_* and icon_* fields do not
+	// restyle the button face (#243, #442).
+	styled := has_style && dagda.button_style_face_is_set(style)
 	_, is_dropdown := dagda.dropdown_of(h.frame, el.info.id)
 	_, is_picker := dagda.color_picker_of(h.frame, el.info.id)
 	canvas_scale := frame_canvas_scale(h.frame, el.zoomed)
@@ -384,7 +385,7 @@ button_text_layout :: proc(h: ^Host, el: dagda.Resolved_Element, bounds: dagda.R
 	}
 	tw := len(el.text) > 0 ? font_measure_width(&h.font, el.text, px) : f32(0)
 	tx := bounds.x + max((bounds.width - tw) * 0.5, 12)
-	if styled && style.icon_image_id != 0 && !is_dropdown && !is_picker {
+	if has_style && style.icon_image_id != 0 && !is_dropdown && !is_picker {
 		isz := (style.icon_size > 0 ? style.icon_size : f32(16)) * canvas_scale
 		isz = min(isz, max(bounds.height - 6, 4))
 		gap := len(el.text) > 0 ? f32(6) * canvas_scale : f32(0)

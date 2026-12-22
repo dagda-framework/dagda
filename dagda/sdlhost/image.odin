@@ -315,8 +315,13 @@ cached_image :: proc(h: ^Host, id: u64) -> Cached_Image {
 			bytes  = icons.svg_bytes(ic),
 		}
 		res := image_load_processed(h, src)
-		if entry := cached_image_entry_ptr(h, id); entry != nil {
-			entry.is_bundled_icon = true
+		if !res.failed {
+			for &it in h.image_cache {
+				if it.id == id {
+					it.is_bundled_icon = true
+					break
+				}
+			}
 		}
 		return res
 	}

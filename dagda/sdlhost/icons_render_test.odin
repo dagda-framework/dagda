@@ -216,15 +216,18 @@ test_button_and_menu_icons_render_with_states :: proc(t: ^testing.T) {
 @(test)
 test_large_bundled_icon_settles_and_icon_only_style_keeps_face :: proc(t: ^testing.T) {
 	// 1. Icon-only Button_Style keeps button_style_is_set == true (entry retained)
-	//    while button_style_face_is_set == false (unstyled button/toggle keeps its face).
+	//    while button_style_face_is_set == false (unstyled button/toggle keeps its face),
+	//    AND actually renders the icon on a raw sdlhost button with default face.
 	bs_only := dagda.Button_Style{icon_image_id = icons.image_id(.Save)}
 	testing.expect(t, dagda.button_style_is_set(bs_only))
 	testing.expect(t, !dagda.button_style_face_is_set(bs_only))
 
 	// 2. Large bundled icon (>256 px, async worker path) settles cleanly in
-	//    image_async_settle (the --snap headless path) and paints non-blank ink.
+	//    image_async_settle (the --snap headless path) and paints non-blank ink,
+	//    while an icon-only Button_Style paints both the default native button face
+	//    and the icon itself.
 	sync.mutex_guard(&sdl_test_mu)
-	surf := sdl.CreateSurface(360, 360, .RGBA32)
+	surf := sdl.CreateSurface(360, 420, .RGBA32)
 	if !testing.expect(t, surf != nil) { return }
 	defer sdl.DestroySurface(surf)
 	ren := sdl.CreateSoftwareRenderer(surf)
@@ -232,16 +235,22 @@ test_large_bundled_icon_settles_and_icon_only_style_keeps_face :: proc(t: ^testi
 	defer sdl.DestroyRenderer(ren)
 
 	Hero_App :: struct {
-		els:      [2]dagda.Canvas_Element,
-		graphics: [2]Graphic,
+		els:           [4]dagda.Canvas_Element,
+		graphics:      [2]Graphic,
+		button_styles: [1]dagda.Button_Style_Entry,
 	}
 	build :: proc(data: rawptr) -> dagda.Canvas {
 		a := (^Hero_App)(data)
 		a.els = {
-			{info = {id = 1, role = "bg"}, kind = .Rectangle, bounds = {0, 0, 360, 360}},
+			{info = {id = 1, role = "bg"}, kind = .Rectangle, bounds = {0, 0, 360, 420}},
 			{info = {id = 2, role = "hero.icon"}, kind = .Image, bounds = {20, 20, 320, 320}},
+			{info = {id = 3, role = "btn.plain"}, kind = .Button, text = "", bounds = {20, 360, 60, 40}},
+			{info = {id = 4, role = "btn.icon_only"}, kind = .Button, text = "", bounds = {100, 360, 60, 40}},
 		}
-		return {size = {360, 360}, elements = a.els[:]}
+		a.button_styles = {
+			{id = 4, style = {icon_image_id = icons.image_id(.Save)}},
+		}
+		return {size = {360, 420}, elements = a.els[:]}
 	}
 	state := Hero_App{
 		graphics = {
@@ -252,11 +261,12 @@ test_large_bundled_icon_settles_and_icon_only_style_keeps_face :: proc(t: ^testi
 
 	h: Host
 	h.renderer = ren
-	h.viewport = {360, 360}
+	h.viewport = {360, 420}
 	h.app = {
-		user_data = &state,
-		canvas    = build,
-		graphics  = state.graphics[:],
+		user_data     = &state,
+		canvas        = build,
+		graphics      = state.graphics[:],
+		button_styles = state.button_styles[:],
 	}
 	defer host_destroy_window_resources(&h)
 	testing.expect(t, host_rebuild_frame(&h))
@@ -275,4 +285,28 @@ test_large_bundled_icon_settles_and_icon_only_style_keeps_face :: proc(t: ^testi
 		}
 	}
 	testing.expectf(t, blue_px > 500, "320x320 bundled icon should settle and paint in --snap (%d blue px)", blue_px)
+
+	// Icon-only button (id=4) must keep the same default face fill as plain
+	// button (id=3) at its corner while painting distinct icon ink in its center.
+	pr, pg, pb, pa: u8
+	ir, ig, ib, ia: u8
+	_ = sdl.ReadSurfacePixel(surf, 24, 364, &pr, &pg, &pb, &pa)
+	_ = sdl.ReadSurfacePixel(surf, 104, 364, &ir, &ig, &ib, &ia)
+	testing.expect_value(t, ir, pr)
+	testing.expect_value(t, ig, pg)
+	testing.expect_value(t, ib, pb)
+
+	icon_diffs := 0
+	for y in i32(364) ..< i32(396) {
+		for x in i32(0) ..< i32(52) {
+			r0, g0, b0, a0: u8
+			r1, g1, b1, a1: u8
+			_ = sdl.ReadSurfacePixel(surf, 24 + x, y, &r0, &g0, &b0, &a0)
+			_ = sdl.ReadSurfacePixel(surf, 104 + x, y, &r1, &g1, &b1, &a1)
+			if abs(int(r1) - int(r0)) + abs(int(g1) - int(g0)) + abs(int(b1) - int(b0)) > 40 {
+				icon_diffs += 1
+			}
+		}
+	}
+	testing.expectf(t, icon_diffs > 20, "icon-only Button_Style must paint its icon on the default button face (%d diffs)", icon_diffs)
 }
