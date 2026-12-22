@@ -31,6 +31,7 @@ Surface_Cache_Key :: struct {
 	sx_bits:      u32,
 	sy_bits:      u32,
 	content_hash: u64,
+	corner_style: dagda.Corner_Style,
 }
 
 @(private = "package")
@@ -269,12 +270,12 @@ surface_fill_color :: proc(base: dagda.Color, grad: dagda.Gradient, has_grad: bo
 }
 
 @(private = "package")
-surface_inside_round :: proc(lx, ly: f32, b: sdl.FRect, rx, ry: f32) -> bool {
+surface_inside_round :: proc(lx, ly: f32, b: sdl.FRect, rx, ry: f32, corner_style: dagda.Corner_Style = .Circular) -> bool {
 	local_y := ly - b.y
 	if local_y < 0 || local_y > b.h {
 		return false
 	}
-	inset := corner_inset(local_y, b.h, rx, ry)
+	inset := corner_inset(local_y, b.h, rx, ry, b.w, corner_style)
 	return lx >= b.x + inset && lx <= b.x + b.w - inset
 }
 
@@ -285,18 +286,18 @@ surface_inside_round :: proc(lx, ly: f32, b: sdl.FRect, rx, ry: f32) -> bool {
 // (its corner centres meet at the ellipse centre), uses the outward normal
 // of that curve.
 @(private = "package")
-surface_band_normal :: proc(lx, ly: f32, b: sdl.FRect, rx, ry, bev_x, bev_y: f32) -> (band: bool, nx, ny: f32) {
+surface_band_normal :: proc(lx, ly: f32, b: sdl.FRect, rx, ry, bev_x, bev_y: f32, corner_style: dagda.Corner_Style = .Circular) -> (band: bool, nx, ny: f32) {
 	iw := b.w - 2 * bev_x
 	ih := b.h - 2 * bev_y
 	if iw > 0 && ih > 0 {
 		inner := sdl.FRect{b.x + bev_x, b.y + bev_y, iw, ih}
 		irx := max(f32(0), rx - bev_x)
 		iry := max(f32(0), ry - bev_y)
-		if surface_inside_round(lx, ly, inner, irx, iry) {
+		if surface_inside_round(lx, ly, inner, irx, iry, corner_style) {
 			return false, 0, 0
 		}
 	}
-	nx, ny = surface_outer_normal(lx, ly, b, rx, ry)
+	nx, ny = surface_outer_normal(lx, ly, b, rx, ry, corner_style)
 	return true, nx, ny
 }
 
@@ -304,19 +305,39 @@ surface_band_normal :: proc(lx, ly: f32, b: sdl.FRect, rx, ry, bev_x, bev_y: f32
 // holds at any point near the shape, inside it or just outside, so an edge
 // pixel whose centre is outside still gets its side's bevel colour.
 @(private = "package")
-surface_outer_normal :: proc(lx, ly: f32, b: sdl.FRect, rx, ry: f32) -> (nx, ny: f32) {
+surface_outer_normal :: proc(lx, ly: f32, b: sdl.FRect, rx, ry: f32, corner_style: dagda.Corner_Style = .Circular) -> (nx, ny: f32) {
 	if rx > 0 && ry > 0 {
-		in_left := lx < b.x + rx
-		in_right := lx > b.x + b.w - rx
-		in_top := ly < b.y + ry
-		in_bottom := ly > b.y + b.h - ry
-		if (in_left || in_right) && (in_top || in_bottom) {
-			ccx := in_left ? b.x + rx : b.x + b.w - rx
-			ccy := in_top ? b.y + ry : b.y + b.h - ry
-			dx := lx - ccx
-			dy := ly - ccy
-			if dx != 0 || dy != 0 {
-				return dx / (rx * rx), dy / (ry * ry)
+		if corner_style == .Continuous {
+			sx := dagda.corner_style_reach(rx, b.w, .Continuous)
+			sy := dagda.corner_style_reach(ry, b.h, .Continuous)
+			in_left := lx < b.x + sx
+			in_right := lx > b.x + b.w - sx
+			in_top := ly < b.y + sy
+			in_bottom := ly > b.y + b.h - sy
+			if (in_left || in_right) && (in_top || in_bottom) {
+				ccx := in_left ? b.x + sx : b.x + b.w - sx
+				ccy := in_top ? b.y + sy : b.y + b.h - sy
+				dx := lx - ccx
+				dy := ly - ccy
+				if dx != 0 || dy != 0 {
+					sx2 := sx * sx
+					sy2 := sy * sy
+					return (dx * dx * dx) / (sx2 * sx2), (dy * dy * dy) / (sy2 * sy2)
+				}
+			}
+		} else {
+			in_left := lx < b.x + rx
+			in_right := lx > b.x + b.w - rx
+			in_top := ly < b.y + ry
+			in_bottom := ly > b.y + b.h - ry
+			if (in_left || in_right) && (in_top || in_bottom) {
+				ccx := in_left ? b.x + rx : b.x + b.w - rx
+				ccy := in_top ? b.y + ry : b.y + b.h - ry
+				dx := lx - ccx
+				dy := ly - ccy
+				if dx != 0 || dy != 0 {
+					return dx / (rx * rx), dy / (ry * ry)
+				}
 			}
 		}
 	}
@@ -435,6 +456,7 @@ draw_surface_fill :: proc(
 	angle: f32,
 	opacity: f32,
 	clip: sdl.Rect,
+	corner_style: dagda.Corner_Style = .Circular,
 ) -> bool {
 	r := h.renderer
 	if r == nil || !(bounds.w > 0 && bounds.h > 0) || opacity <= 0 {
@@ -487,8 +509,9 @@ draw_surface_fill :: proc(
 	if draw_clip.w <= 0 || draw_clip.h <= 0 {
 		return true
 	}
+	cstyle := el.kind == .Ellipse ? dagda.Corner_Style.Circular : corner_style
 	if hard && has_grad && !has_bev && !img.ok {
-		return draw_gradient_fill(h, el, bounds, grad, corner_radius, path_pts, sx, sy, angle, opacity, clip)
+		return draw_gradient_fill(h, el, bounds, grad, corner_radius, path_pts, sx, sy, angle, opacity, clip, cstyle)
 	}
 	if img.ok {
 		surface_image_prepare(h, &img, b, sx, sy, angle)
@@ -519,6 +542,7 @@ draw_surface_fill :: proc(
 		sx_bits      = transmute(u32)sx,
 		sy_bits      = transmute(u32)sy,
 		content_hash = surface_image_hash(surface_content_hash(surf.color, grad, has_grad, bev, has_bev, path_pts), img),
+		corner_style = cstyle,
 	}
 
 	h.surface_cache.tick += 1
@@ -577,7 +601,7 @@ draw_surface_fill :: proc(
 	ras := Surface_Raster{
 		kind = el.kind, b = b, rx = rx, ry = ry, poly = poly, surf = surf,
 		grad = grad, has_grad = has_grad, bev = bev, has_bev = has_bev, img = img,
-		sx = sx, sy = sy, angle = angle, opacity = opacity,
+		sx = sx, sy = sy, angle = angle, opacity = opacity, corner_style = cstyle,
 	}
 	edges := surface_raster_pixels(&ras, pixels, draw_clip)
 
@@ -681,6 +705,7 @@ Surface_Raster :: struct {
 	img:            Surface_Image_Paint,
 	sx, sy:         f32,
 	angle, opacity: f32,
+	corner_style:   dagda.Corner_Style,
 }
 
 // button_interaction matches the press, hover and inert rules button_draw
@@ -716,6 +741,7 @@ button_paint_surface :: proc(
 	radius, scale_x, scale_y, opacity: f32,
 	border: sdl.Color,
 	styled: bool,
+	corner_style: dagda.Corner_Style = .Circular,
 ) -> bool {
 	r := h.renderer
 	if r == nil {
@@ -733,14 +759,14 @@ button_paint_surface :: proc(
 	}
 	s := frame_canvas_scale(h.frame, el.zoomed)
 	angle := dagda.rotation_of(h.frame, el.info.id)
-	if !draw_surface_fill(h, el, rect_draw, surf, radius, nil, s * scale_x, s * scale_y, angle, opacity, clip) {
+	if !draw_surface_fill(h, el, rect_draw, surf, radius, nil, s * scale_x, s * scale_y, angle, opacity, clip, corner_style) {
 		return false
 	}
 	if border.a == 0 {
 		return true
 	}
 	if styled {
-		g := Graphic{stroke = {border.r, border.g, border.b, border.a}, stroke_width = 1, corner_radius = radius}
+		g := Graphic{stroke = {border.r, border.g, border.b, border.a}, stroke_width = 1, corner_radius = radius, corner_style = corner_style}
 		sdl.SetRenderClipRect(r, &clip)
 		old_blend: sdl.BlendMode
 		sdl.GetRenderDrawBlendMode(r, &old_blend)

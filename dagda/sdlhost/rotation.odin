@@ -112,14 +112,16 @@ draw_rotated_label :: proc(
 	if grad, has_grad := dagda.gradient_of(h.frame, el.info.id); has_grad {
 		skip_grad := false
 		grad_radius: f32 = 0
+		grad_corner_style := dagda.Corner_Style.Circular
 		grad_sx, grad_sy := scale_x, scale_y
 		if is_edit {
-			box_mode, rad := field_box_style(h.frame, el.info.id)
+			box_mode, rad, cstyle := field_box_style(h.frame, el.info.id)
 			if box_mode == .None {
 				skip_grad = true
 			} else if rad > 0 {
 				cs := frame_canvas_scale(h.frame, el.zoomed)
 				grad_radius = rad
+				grad_corner_style = cstyle
 				grad_sx = cs * scale_x
 				grad_sy = cs * scale_y
 			}
@@ -133,7 +135,7 @@ draw_rotated_label :: proc(
 				bg_clip = intersect_sdl_rect(bg_clip, prev_c)
 			}
 			if bg_clip.w > 0 && bg_clip.h > 0 {
-				_ = draw_gradient_fill(h, el, rect_px, grad, grad_radius, nil, grad_sx, grad_sy, angle, opacity, bg_clip)
+				_ = draw_gradient_fill(h, el, rect_px, grad, grad_radius, nil, grad_sx, grad_sy, angle, opacity, bg_clip, grad_corner_style)
 			}
 		}
 	}
@@ -216,14 +218,16 @@ draw_label_with_opacity :: proc(
 	if grad, has_grad := dagda.gradient_of(h.frame, el.info.id); has_grad {
 		skip_grad := false
 		grad_radius: f32 = 0
+		grad_corner_style := dagda.Corner_Style.Circular
 		grad_sx, grad_sy := scale_x, scale_y
 		if is_edit {
-			box_mode, rad := field_box_style(h.frame, el.info.id)
+			box_mode, rad, cstyle := field_box_style(h.frame, el.info.id)
 			if box_mode == .None {
 				skip_grad = true
 			} else if rad > 0 {
 				cs := frame_canvas_scale(h.frame, el.zoomed)
 				grad_radius = rad
+				grad_corner_style = cstyle
 				grad_sx = cs * scale_x
 				grad_sy = cs * scale_y
 			}
@@ -236,7 +240,7 @@ draw_label_with_opacity :: proc(
 				bg_clip = intersect_sdl_rect(bg_clip, prev_c)
 			}
 			if bg_clip.w > 0 && bg_clip.h > 0 {
-				_ = draw_gradient_fill(h, el, rect_px, grad, grad_radius, nil, grad_sx, grad_sy, 0, opacity, bg_clip)
+				_ = draw_gradient_fill(h, el, rect_px, grad, grad_radius, nil, grad_sx, grad_sy, 0, opacity, bg_clip, grad_corner_style)
 			}
 		}
 	}

@@ -159,6 +159,8 @@ Button_Style :: struct {
 	pressed_surface:  Maybe(Surface),
 	disabled_surface: Maybe(Surface),
 	pressed_offset:   Maybe(Point),
+	// Corner curve style (#441), appended last so earlier fields keep their order.
+	corner_style:     Corner_Style,
 }
 
 Button_Style_Entry :: struct {

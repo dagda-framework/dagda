@@ -46,6 +46,8 @@ Field_Style :: struct {
 	font_size:     Maybe(f32),
 	corner_radius: Maybe(f32),
 	box:           Maybe(Field_Box),
+	// Corner curve style (#441), appended last.
+	corner_style:  Corner_Style,
 }
 
 // field_style_font_size returns the explicit font size when it is a positive
@@ -73,7 +75,7 @@ field_style_is_set :: proc "contextless" (s: Field_Style) -> bool {
 	_, has_size := field_style_font_size(s)
 	_, has_radius := field_style_corner_radius(s)
 	_, has_box := s.box.?
-	return has_size || has_radius || has_box
+	return has_size || has_radius || has_box || s.corner_style != .Circular
 }
 
 // field_style_sanitize drops an invalid font_size or corner_radius, leaving it

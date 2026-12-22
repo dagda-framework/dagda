@@ -34,5 +34,9 @@ write_field_style :: proc(b: ^strings.Builder, frame: dagda.Frame, el: dagda.Res
 		key(b, &first, "box")
 		write_json_string(b, box == .None ? "none" : "box")
 	}
+	if fs.corner_style == .Continuous {
+		key(b, &first, "corner_style")
+		write_json_string(b, "continuous")
+	}
 	strings.write_byte(b, '}')
 }
