@@ -2,6 +2,7 @@
 package sdlhost
 
 import "core:math"
+import "core:strings"
 import "core:sync"
 import "core:testing"
 import "dagda:dagda"
@@ -395,4 +396,248 @@ test_default_overlay_fades_and_button_hover_easing :: proc(t: ^testing.T) {
 	testing.expect(t, h.overlay_motion.menus[0].alpha > 0.01 && h.overlay_motion.menus[0].alpha < 0.6)
 	testing.expect(t, transition_advance(&h, 60))
 	testing.expect(t, !h.overlay_motion.menus[0].active && !h.overlay_motion.menus[0].exiting && h.overlay_motion.menus[0].exit_tex == nil)
+	// Scratch texture is released once all overlay fades settle.
+	testing.expect(t, h.overlay_motion.scratch_tex == nil)
+}
+
+@(test)
+test_dropping_transition_spec_does_not_exit_live_element :: proc(t: ^testing.T) {
+	Drop_App :: struct {
+		show_card: bool,
+		els:       [2]dagda.Canvas_Element,
+		n:         int,
+	}
+	build :: proc(data: rawptr) -> dagda.Canvas {
+		a := (^Drop_App)(data)
+		a.n = 0
+		a.els[a.n] = {info = {id = 1, role = "bg"}, kind = .Rectangle, bounds = {0, 0, 200, 120}}
+		a.n += 1
+		if a.show_card {
+			a.els[a.n] = {info = {id = 2, role = "card"}, kind = .Rectangle, bounds = {20, 10, 100, 40}}
+			a.n += 1
+		}
+		return {size = {200, 120}, elements = a.els[:a.n]}
+	}
+	state := Drop_App{show_card = true}
+	specs := [?]dagda.Element_Transition{
+		{
+			id    = 2,
+			curve = dagda.transition_ease_out(200),
+			exit  = {enabled = true, opacity = 0, offset = {0, -20}, curve = dagda.transition_ease_out(200)},
+		},
+	}
+	h: Host
+	h.viewport = {200, 120}
+	h.app = {
+		user_data      = &state,
+		canvas         = build,
+		transitions    = specs[:],
+		reduced_motion = .Off,
+	}
+	defer {
+		transition_state_destroy(&h.transitions)
+		dagda.frame_destroy(&h.driver_frame)
+		dagda.frame_destroy(&h.frame)
+	}
+	testing.expect(t, host_rebuild_frame(&h))
+
+	// Drop transition spec while element 2 stays live: must NOT start exit or move element 2.
+	h.app.transitions = nil
+	testing.expect(t, host_rebuild_frame(&h))
+	testing.expect_value(t, len(h.transitions.exiting_order), 0)
+	_ = transition_advance(&h, 100)
+	testing.expect_value(t, transition_opacity_of(&h, 2), f32(1))
+	el2, ok2 := dagda.find(h.frame, 2)
+	testing.expect(t, ok2)
+	testing.expect_value(t, el2.bounds.y, f32(10))
+
+	// Now re-attach spec, remove element 2 so it starts exiting, then re-add element 2 WITHOUT a spec.
+	h.app.transitions = specs[:]
+	testing.expect(t, host_rebuild_frame(&h))
+	state.show_card = false
+	testing.expect(t, host_rebuild_frame(&h))
+	testing.expect_value(t, len(h.transitions.exiting_order), 1)
+	_ = transition_advance(&h, 80)
+
+	state.show_card = true
+	h.app.transitions = nil
+	testing.expect(t, host_rebuild_frame(&h))
+	testing.expect_value(t, len(h.transitions.exiting_order), 0)
+	testing.expect_value(t, transition_opacity_of(&h, 2), f32(1))
+	el2_reused, ok_r := dagda.find(h.frame, 2)
+	testing.expect(t, ok_r)
+	testing.expect_value(t, el2_reused.bounds.y, f32(10))
+}
+
+@(test)
+test_exiting_element_with_shadow_clears_dirty_regions :: proc(t: ^testing.T) {
+	sync.mutex_guard(&sdl_test_mu)
+	Shadow_App :: struct {
+		show_card: bool,
+		els:       [2]dagda.Canvas_Element,
+		n:         int,
+	}
+	build :: proc(data: rawptr) -> dagda.Canvas {
+		a := (^Shadow_App)(data)
+		a.n = 0
+		a.els[a.n] = {info = {id = 1, role = "bg"}, kind = .Rectangle, bounds = {0, 0, 240, 220}}
+		a.n += 1
+		if a.show_card {
+			a.els[a.n] = {info = {id = 2, role = "card"}, kind = .Rectangle, bounds = {40, 30, 120, 60}}
+			a.n += 1
+		}
+		return {size = {240, 220}, elements = a.els[:a.n]}
+	}
+
+	surf := sdl.CreateSurface(240, 220, .RGBA32)
+	if !testing.expect(t, surf != nil) { return }
+	defer sdl.DestroySurface(surf)
+	ren := sdl.CreateSoftwareRenderer(surf)
+	if !testing.expect(t, ren != nil) { return }
+	defer sdl.DestroyRenderer(ren)
+
+	state := Shadow_App{show_card = true}
+	graphics := [?]Graphic{
+		{id = 1, fill = {26, 31, 42, 255}},
+		{
+			id            = 2,
+			fill          = {220, 230, 245, 255},
+			corner_radius = 8,
+			shadow        = dagda.Shadow{offset = {0, 60}, blur = 24, color = {0, 0, 0, 180}},
+		},
+	}
+	specs := [?]dagda.Element_Transition{
+		{
+			id    = 2,
+			curve = dagda.transition_ease_out(160),
+			exit  = {enabled = true, opacity = 0, curve = dagda.transition_ease_out(160)},
+		},
+	}
+
+	h: Host
+	h.renderer = ren
+	h.viewport = {240, 220}
+	h.damage.check_enabled = true
+	h.damage.check_record_only = true
+	h.app = {
+		user_data      = &state,
+		canvas         = build,
+		graphics       = graphics[:],
+		transitions    = specs[:],
+		reduced_motion = .Off,
+	}
+	defer {
+		damage_destroy(&h.damage)
+		shadow_cache_destroy(&h.shadow_cache)
+		delete(h.shadows)
+		transition_state_destroy(&h.transitions)
+		dagda.frame_destroy(&h.driver_frame)
+		dagda.frame_destroy(&h.frame)
+	}
+	testing.expect(t, host_rebuild_frame(&h))
+	testing.expect(t, host_present(&h))
+	testing.expect(t, !h.damage.last_failure.failed, "initial frame damage check failed")
+
+	// Dismiss card with long offset shadow and step through entire exit + settle.
+	state.show_card = false
+	testing.expect(t, host_rebuild_frame(&h))
+	for step in 0 ..< 8 {
+		_ = transition_advance(&h, 30)
+		testing.expect(t, host_present(&h))
+		testing.expectf(t, !h.damage.last_failure.failed, "exit step %d left shadow ghost at (%d,%d)",
+			step, h.damage.last_failure.pixel_x, h.damage.last_failure.pixel_y)
+	}
+	testing.expect_value(t, len(h.transitions.exiting_order), 0)
+}
+
+@(test)
+test_menu_bar_switch_no_refade_clock_count_and_button_prune :: proc(t: ^testing.T) {
+	sync.mutex_guard(&sdl_test_mu)
+	// Driven-clock disables overlay motion by default so agent captures never freeze at alpha 0.
+	testing.expect(t, !overlay_motion_should_enable("", false, true))
+	testing.expect(t, !overlay_motion_should_enable("", true, false))
+	testing.expect(t, !overlay_motion_should_enable("script.json", false, false))
+	testing.expect(t, overlay_motion_should_enable("", false, false))
+
+	Switch_App :: struct {
+		show_btn: bool,
+		els:      [1]dagda.Canvas_Element,
+		styles:   [1]dagda.Button_Style_Entry,
+		file:     [1]Menu_Item,
+		edit:     [1]Menu_Item,
+		menus:    [2]Menu,
+	}
+	build :: proc(data: rawptr) -> dagda.Canvas {
+		a := (^Switch_App)(data)
+		if !a.show_btn {
+			return {size = {260, 180}}
+		}
+		a.els = {{info = {id = 1, role = "btn.ok"}, kind = .Button, text = "OK", bounds = {20, 60, 100, 32}}}
+		a.styles = {{id = 1, style = {fill = dagda.Color{40, 80, 160, 255}, hover = dagda.Color{80, 140, 240, 255}, text = dagda.Color{255, 255, 255, 255}}}}
+		return {size = {260, 180}, elements = a.els[:]}
+	}
+
+	surf := sdl.CreateSurface(260, 180, .RGBA32)
+	if !testing.expect(t, surf != nil) { return }
+	defer sdl.DestroySurface(surf)
+	ren := sdl.CreateSoftwareRenderer(surf)
+	if !testing.expect(t, ren != nil) { return }
+	defer sdl.DestroyRenderer(ren)
+
+	state := Switch_App{
+		show_btn = true,
+		file = {{info = {id = 10, role = "file.new"}, text = "New", enabled = true}},
+		edit = {{info = {id = 11, role = "edit.cut"}, text = "Cut", enabled = true}},
+	}
+	state.menus = {
+		{text = "File", items = state.file[:]},
+		{text = "Edit", items = state.edit[:]},
+	}
+
+	h: Host
+	h.renderer = ren
+	h.viewport = {260, 180}
+	h.overlay_motion.enabled = true
+	h.app = {
+		user_data      = &state,
+		canvas         = build,
+		button_styles  = state.styles[:],
+		menus          = state.menus[:],
+		reduced_motion = .Off,
+	}
+	defer {
+		font_destroy(&h.font)
+		transition_state_destroy(&h.transitions)
+		overlay_motion_destroy(&h.overlay_motion)
+		menu_submenu_index_destroy(&h.submenu_index)
+		delete(h.button_styles)
+		delete(h.driver_menu_checks)
+		delete(h.driver_menu_tree)
+		delete(h.driver_menu_labels)
+		delete(h.driver_menu_access_keys)
+		delete(h.menu_walk_levels)
+		dagda.frame_destroy(&h.driver_frame)
+		dagda.frame_destroy(&h.frame)
+	}
+	if !testing.expect(t, font_init(&h.font) && host_rebuild_frame(&h)) { return }
+
+	// Opening File from closed fades in and is counted in clock reply's active_transitions.
+	menu_open_bar(&h, 0, true)
+	testing.expect(t, h.overlay_motion.menus[0].active)
+	reply := clock_reply_json(&h)
+	defer delete(reply)
+	testing.expect(t, strings.contains(reply, `"active_transitions":1`), reply)
+
+	// Switching from File to Edit while bar is already open stays immediately opaque (no blank re-fade).
+	menu_open_bar(&h, 1, true)
+	testing.expect(t, !h.overlay_motion.menus[0].active)
+	testing.expect_value(t, h.overlay_motion.menus[0].alpha, f32(1))
+
+	// Button colour cache is pruned when button leaves the frame.
+	host_draw(&h)
+	_ = sdl.RenderPresent(ren)
+	testing.expect(t, 1 in h.overlay_motion.button_colors)
+	state.show_btn = false
+	testing.expect(t, host_rebuild_frame(&h))
+	testing.expect(t, 1 not_in h.overlay_motion.button_colors)
 }

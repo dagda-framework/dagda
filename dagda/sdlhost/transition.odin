@@ -37,6 +37,9 @@ Transition_Track :: struct {
 
 	// Paint-only snapshot kept for elements with exit.enabled so exiting
 	// elements continue painting after leaving h.frame/h.driver_frame.
+	// Every variable-length slice (text, gradient stops, path points) is owned
+	// by this track and freed in track_clear_snapshot; borrowed role strings
+	// are cleared so exiting elements never read freed app memory.
 	snap_el:               dagda.Resolved_Element,
 	snap_text:             string,
 	snap_graphic:          Graphic,
@@ -46,6 +49,13 @@ Transition_Track :: struct {
 	snap_button_style:     dagda.Button_Style,
 	has_snap_button_style: bool,
 	snap_z_order:          int,
+	snap_rotation:         f32,
+	snap_shadow:           dagda.Shadow,
+	has_snap_shadow:       bool,
+	snap_dec_role:         Decoration_Color_Role,
+	snap_frame_stroke:     bool,
+	snap_owned_stops:      [dynamic][]dagda.Gradient_Stop,
+	snap_path_points:      []dagda.Point,
 
 	geom_active:     bool,
 	geom_elapsed_ms: f32,
@@ -94,13 +104,35 @@ Transition_State :: struct {
 	initialized:   bool,
 }
 
+@(private = "file")
+track_clear_snapshot :: proc(tr: ^Transition_Track) {
+	if len(tr.snap_text) > 0 {
+		delete(tr.snap_text)
+		tr.snap_text = ""
+	}
+	for s in tr.snap_owned_stops {
+		delete(s)
+	}
+	clear(&tr.snap_owned_stops)
+	if len(tr.snap_path_points) > 0 {
+		delete(tr.snap_path_points)
+		tr.snap_path_points = nil
+	}
+}
+
+@(private = "file")
+track_destroy :: proc(tr: ^Transition_Track) {
+	track_clear_snapshot(tr)
+	delete(tr.snap_owned_stops)
+}
+
 @(private = "package")
 transition_state_destroy :: proc(ts: ^Transition_State) {
 	if ts == nil {
 		return
 	}
 	for _, &tr in ts.tracks {
-		delete(tr.snap_text)
+		track_destroy(&tr)
 	}
 	delete(ts.tracks)
 	delete(ts.exiting_order)
@@ -246,20 +278,65 @@ reduced_fade_curve :: proc(c: dagda.Transition_Curve) -> dagda.Transition_Curve 
 }
 
 @(private = "file")
-track_capture_snapshot :: proc(h: ^Host, tr: ^Transition_Track, el: dagda.Resolved_Element, z_order: int, keep_text: bool) {
+clone_stops_into :: proc(tr: ^Transition_Track, stops: []dagda.Gradient_Stop) -> []dagda.Gradient_Stop {
+	if len(stops) == 0 {
+		return nil
+	}
+	cp := make([]dagda.Gradient_Stop, len(stops))
+	copy(cp, stops)
+	append(&tr.snap_owned_stops, cp)
+	return cp
+}
+
+@(private = "file")
+clone_surface_stops :: proc(tr: ^Transition_Track, ms: ^Maybe(dagda.Surface)) {
+	s, ok := ms.?
+	if !ok {
+		return
+	}
+	if g, has_g := s.gradient.?; has_g && len(g.stops) > 0 {
+		g.stops = clone_stops_into(tr, g.stops)
+		s.gradient = g
+		ms^ = s
+	}
+}
+
+@(private = "file")
+track_capture_snapshot :: proc(h: ^Host, tr: ^Transition_Track, el: dagda.Resolved_Element, z_order: int, keep_exit_data: bool) {
+	track_clear_snapshot(tr)
 	tr.snap_el = el
+	tr.snap_el.info.role = "" // never retain borrowed role strings across rebuilds
 	tr.snap_el.text = ""
 	tr.snap_z_order = z_order
-	if keep_text {
-		if tr.snap_text != el.text {
-			delete(tr.snap_text)
-			tr.snap_text = len(el.text) > 0 ? strings.clone(el.text) : ""
+	tr.snap_rotation = dagda.rotation_of(h.frame, el.info.id)
+	tr.snap_shadow, tr.has_snap_shadow = dagda.shadow_of(h.frame, el.info.id)
+	tr.snap_dec_role = .Default
+	tr.snap_frame_stroke = false
+	if el.kind == .Frame || el.kind == .Handle {
+		tr.snap_frame_stroke = el.kind == .Frame && graphic_stroke_for(h, el.info.id)
+		for tint in h.app.decoration_colors {
+			if tint.id == el.info.id {
+				tr.snap_dec_role = tint.role
+				break
+			}
 		}
-	} else if len(tr.snap_text) > 0 {
-		delete(tr.snap_text)
-		tr.snap_text = ""
+	}
+	if keep_exit_data {
+		if len(el.text) > 0 {
+			tr.snap_text = strings.clone(el.text)
+		}
+		if el.kind == .Path {
+			if pts, has_pts := path_points_for(h, el.info.id); has_pts && len(pts) >= 3 {
+				cp := make([]dagda.Point, len(pts))
+				copy(cp, pts)
+				tr.snap_path_points = cp
+			}
+		}
 	}
 	if g, ok := host_graphic_of_live(h, el.info.id); ok {
+		if keep_exit_data {
+			clone_surface_stops(tr, &g.surface)
+		}
 		tr.snap_graphic = g
 		tr.has_snap_graphic = true
 	} else {
@@ -269,6 +346,12 @@ track_capture_snapshot :: proc(h: ^Host, tr: ^Transition_Track, el: dagda.Resolv
 	tr.snap_label_style = host_label_style_of_live(h, el.info.id)
 	tr.has_snap_label_style = el.kind == .Label
 	if bs, ok := host_button_style_of_live(h, el.info.id); ok {
+		if keep_exit_data {
+			clone_surface_stops(tr, &bs.surface)
+			clone_surface_stops(tr, &bs.hover_surface)
+			clone_surface_stops(tr, &bs.pressed_surface)
+			clone_surface_stops(tr, &bs.disabled_surface)
+		}
 		tr.snap_button_style = bs
 		tr.has_snap_button_style = true
 	} else {
@@ -370,6 +453,14 @@ transition_sync :: proc(h: ^Host) {
 	for el, el_idx in h.frame.elements {
 		spec, has_spec := transition_spec_of(h.app.transitions, el.info.id)
 		if !has_spec {
+			// Element is live in h.frame without a transition spec: drop any
+			// prior or mid-exit track for this ID immediately so dropping a
+			// spec never starts an exit on a live element and reusing an ID
+			// never inherits an old fade (#438).
+			if old_tr, had_old := &h.transitions.tracks[el.info.id]; had_old {
+				track_destroy(old_tr)
+				delete_key(&h.transitions.tracks, el.info.id)
+			}
 			continue
 		}
 		props := dagda.transition_effective_properties(spec.properties)
@@ -744,7 +835,7 @@ transition_sync :: proc(h: ^Host) {
 	}
 	for id in stale {
 		if tr, ok := &h.transitions.tracks[id]; ok {
-			delete(tr.snap_text)
+			track_destroy(tr)
 		}
 		delete_key(&h.transitions.tracks, id)
 	}
@@ -975,7 +1066,7 @@ transition_advance :: proc(h: ^Host, dt_ms: f32) -> bool {
 		moved = true
 		for id in finished_exits {
 			if tr, ok := &h.transitions.tracks[id]; ok {
-				delete(tr.snap_text)
+				track_destroy(tr)
 			}
 			delete_key(&h.transitions.tracks, id)
 		}
@@ -1043,7 +1134,17 @@ transition_draw_exiting :: proc(
 		case .Rectangle, .Ellipse, .Line, .Image, .Path:
 			graphic_draw(h, el, rect_px, scale_x, scale_y, el_opacity)
 		case .Frame, .Handle:
-			col := transition_scale_sdl_alpha({200, 207, 219, 255}, el_opacity)
+			if el.kind == .Frame && tr.snap_frame_stroke {
+				graphic_draw(h, el, rect_px, scale_x, scale_y, el_opacity)
+				break
+			}
+			col: sdl.Color
+			switch tr.snap_dec_role {
+			case .Default:   col = {200, 207, 219, 255}
+			case .Selection: col = {118, 176, 255, 255}
+			case .Muted:     col = {126, 136, 154, 255}
+			}
+			col = transition_scale_sdl_alpha(col, el_opacity)
 			old_blend: sdl.BlendMode
 			sdl.GetRenderDrawBlendMode(r, &old_blend)
 			sdl.SetRenderDrawBlendMode(r, sdl.BLENDMODE_BLEND)
@@ -1057,11 +1158,29 @@ transition_draw_exiting :: proc(
 			}
 			sdl.SetRenderDrawBlendMode(r, old_blend)
 		case .Label:
-			label_draw(h, el.bounds, el.text, tr.snap_label_style, scale_x, scale_y, el.info.id, true, el_opacity)
+			if tr.snap_rotation != 0 && draw_rotated_label(h, el, rect_px, tr.snap_rotation, false, scale_x, scale_y, el_opacity) {
+				// Painted rotated with snapshotted angle.
+			} else {
+				label_draw(h, el.bounds, el.text, tr.snap_label_style, scale_x, scale_y, el.info.id, true, el_opacity)
+			}
 		case .Button:
 			button_draw(h, el, rect, rect_px, el_text_scale, scale_x, scale_y, el_opacity)
 		}
 	}
+}
+
+@(private = "package")
+transition_rotation_of :: proc(h: ^Host, id: dagda.Object_Id) -> f32 {
+	if h == nil {
+		return 0
+	}
+	if a := dagda.rotation_of(h.frame, id); a != 0 {
+		return a
+	}
+	if tr, ok := h.transitions.tracks[id]; ok && tr.exiting {
+		return tr.snap_rotation
+	}
+	return 0
 }
 
 @(private = "package")

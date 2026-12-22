@@ -1855,12 +1855,39 @@ damage_compute_hashes :: proc(
 				continue
 			}
 			paint_px := damage_element_bounds_px(h, el, el.bounds, scale_x, scale_y, clip)
+			// Exiting elements are absent from h.frame, so include their
+			// snapshotted rotation, shadow (from h.frame or snap_graphic), and
+			// stroke width directly in the damage rect (#438).
+			box := scale_frect({el.bounds.x, el.bounds.y, el.bounds.width, el.bounds.height}, scale_x, scale_y)
+			el_scale := frame_canvas_scale(h.frame, el.zoomed)
+			if tr.snap_rotation != 0 {
+				aabb := dagda.rotated_aabb({box.x, box.y, box.w, box.h}, tr.snap_rotation)
+				paint_px = damage_union_rect(paint_px, intersect_sdl_rect(damage_frect_to_px({aabb.x, aabb.y, aabb.width, aabb.height}, 2), clip))
+			}
+			ex_sh, has_ex_sh := tr.snap_shadow, tr.has_snap_shadow
+			if !has_ex_sh && tr.has_snap_graphic && dagda.shadow_valid(tr.snap_graphic.shadow) {
+				ex_sh, has_ex_sh = tr.snap_graphic.shadow, true
+			}
+			if has_ex_sh {
+				sx0, sy0, sx1, sy1, valid := dagda.shadow_extent({box.x, box.y, box.w, box.h}, tr.snap_rotation, ex_sh, el_scale * scale_x, el_scale * scale_y)
+				if valid {
+					sh_px := intersect_sdl_rect({i32(sx0) - 2, i32(sy0) - 2, i32(sx1 - sx0) + 4, i32(sy1 - sy0) + 4}, clip)
+					paint_px = damage_union_rect(paint_px, sh_px)
+				}
+			}
+			if tr.has_snap_graphic && tr.snap_graphic.stroke.a > 0 && tr.snap_graphic.stroke_width > 0 {
+				sw := i32(math.ceil(tr.snap_graphic.stroke_width * el_scale * max(scale_x, scale_y))) + 3
+				paint_px = intersect_sdl_rect(damage_expand_rect(paint_px, sw), clip)
+			}
 			if paint_px.w <= 0 || paint_px.h <= 0 {
 				continue
 			}
 			hv := DAMAGE_FNV_OFFSET
 			dh_u64(&hv, 0xE717_0001)
 			dh_u64(&hv, u64(id))
+			if has_ex_sh {
+				dh_shadow(&hv, ex_sh)
+			}
 			dh_rect(&hv, el.bounds)
 			dh_f32(&hv, tr.opacity_cur)
 			dh_string(&hv, tr.snap_text)

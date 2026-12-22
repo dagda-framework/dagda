@@ -203,7 +203,63 @@ def main() -> int:
                 proc.kill()
                 proc.wait()
 
-        print("e2e_enter_exit_motion: OK (--snap settled, exiting excluded from inspect/hit-test, mid-exit retarget, OKLab midpoint)")
+        # 3. Default overlay fades: under --driven-clock, popovers open immediately
+        #    opaque (never frozen at alpha 0); with DAGDA_OVERLAY_MOTION=1, the
+        #    default fade runs, reports active_transitions in clock, and settles.
+        pop_bin = build_dir / "popovers"
+        build("examples/popovers", pop_bin)
+
+        def run_popover_check(overlay_on: bool) -> None:
+            psock = tmp / ("pop_on.sock" if overlay_on else "pop_off.sock")
+            penv = dict(base_env)
+            if overlay_on:
+                penv["DAGDA_OVERLAY_MOTION"] = "1"
+            else:
+                penv.pop("DAGDA_OVERLAY_MOTION", None)
+            p = subprocess.Popen(
+                [str(pop_bin), "--driven-clock", "--socket", str(psock)],
+                env=penv,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
+            )
+            try:
+                for _ in range(100):
+                    if psock.exists():
+                        break
+                    time.sleep(0.05)
+                assert psock.exists(), "popovers socket did not appear"
+                before = tmp / ("pop_before_on.png" if overlay_on else "pop_before_off.png")
+                client(client_bin, psock, "capture", "--out", str(before))
+                client(client_bin, psock, "invoke", "3", "activate")  # open profile popover
+                clk0 = client(client_bin, psock, "clock", "now")
+                after0 = tmp / ("pop_after0_on.png" if overlay_on else "pop_after0_off.png")
+                client(client_bin, psock, "capture", "--out", str(after0))
+                if not overlay_on:
+                    assert clk0["active_transitions"] == 0, clk0
+                    assert before.read_bytes() != after0.read_bytes(), "driven-clock popover must paint immediately"
+                else:
+                    assert clk0["active_transitions"] >= 1, f"overlay fade should be counted in clock: {clk0}"
+                    client(client_bin, psock, "clock", "+55")
+                    mid = tmp / "pop_mid_on.png"
+                    client(client_bin, psock, "capture", "--out", str(mid))
+                    settle = client(client_bin, psock, "clock", "settle")
+                    assert settle["active_transitions"] == 0 and settle["settled"], settle
+                    final = tmp / "pop_final_on.png"
+                    client(client_bin, psock, "capture", "--out", str(final))
+                    assert mid.read_bytes() != final.read_bytes(), "mid-fade popover should differ from settled"
+                    assert before.read_bytes() != final.read_bytes(), "settled popover should be visible"
+            finally:
+                p.terminate()
+                try:
+                    p.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    p.kill()
+                    p.wait()
+
+        run_popover_check(False)
+        run_popover_check(True)
+
+        print("e2e_enter_exit_motion: OK (--snap settled, exiting excluded from inspect/hit-test, mid-exit retarget, OKLab midpoint, overlay fades)")
     return 0
 
 

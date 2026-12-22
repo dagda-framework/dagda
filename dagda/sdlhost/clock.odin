@@ -753,7 +753,7 @@ clock_parse_raw_u64_field :: proc(req: driver.Request, key: string, max_val: u64
 	return parsed, true, true
 }
 
-@(private = "file")
+@(private = "package")
 clock_reply_json :: proc(
 	h: ^Host,
 	has_advanced := false,
@@ -775,7 +775,7 @@ clock_reply_json :: proc(
 		host_clock_pending_oneshot_count(h),
 		tip_pending,
 		h.keymap.pending_count > 0,
-		h.transitions.active_count,
+		h.transitions.active_count + h.overlay_motion.active_count,
 	)
 	if has_advanced {
 		fmt.sbprintf(&b, `,"advanced_ms":%d,"steps":%d`, advanced_ms, steps)

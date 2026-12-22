@@ -432,6 +432,7 @@ open_window :: proc(session: ^Window_Session, app: App) -> (id: Window_Id, handl
 		control_stdin_on = session.opts.control_stdin
 	}
 	host_init_window_resources(h, control_stdin_on, session.opts.reduced_motion, session.opts.driven_clock, session.video_driver)
+	h.overlay_motion.enabled = overlay_motion_should_enable(session.opts.script_path, control_stdin_on, session.opts.driven_clock)
 	h.logs = &session.logs
 	h.perf.enabled = session.logs.enabled
 	appearance_init(h, deterministic)

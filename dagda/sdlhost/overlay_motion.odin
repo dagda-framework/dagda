@@ -2,6 +2,8 @@ package sdlhost
 
 import "core:c"
 import "core:math"
+import "core:os"
+import "core:strings"
 import "dagda:dagda"
 import sdl "vendor:sdl3"
 
@@ -10,11 +12,25 @@ import sdl "vendor:sdl3"
 // (#438).
 //
 // Built-in overlay surfaces use short ease-out enter (110 ms) and exit (90 ms)
-// fades when overlay_motion.enabled is true (interactive and live-driver
-// windows; disabled on --snap, --script, and --control-stdin so static
-// snapshots and existing control-stdin tests stay deterministic even when
-// --control-stdin is paired with --clock). Under reduced motion, surface fades
-// shorten to 70 ms with no movement, and button hover/press states snap cleanly.
+// fades when overlay_motion.enabled is true (live interactive windows; disabled
+// on --snap, --script, --control-stdin, and --driven-clock unless
+// DAGDA_OVERLAY_MOTION=1 is set explicitly). Under reduced motion, surface
+// fades shorten to 70 ms with no movement, and button hover/press states snap.
+
+@(private = "package")
+overlay_motion_should_enable :: proc(script_path: string, control_stdin, driven_clock: bool) -> bool {
+	buf: [32]u8
+	if raw, err := os.lookup_env_buf(buf[:], "DAGDA_OVERLAY_MOTION"); err == nil && len(raw) > 0 {
+		t := strings.trim_space(raw)
+		if strings.equal_fold(t, "1") || strings.equal_fold(t, "true") || strings.equal_fold(t, "yes") || strings.equal_fold(t, "on") {
+			return true
+		}
+		if strings.equal_fold(t, "0") || strings.equal_fold(t, "false") || strings.equal_fold(t, "no") || strings.equal_fold(t, "off") {
+			return false
+		}
+	}
+	return len(script_path) == 0 && !control_stdin && !driven_clock
+}
 
 OVERLAY_ENTER_MS   :: f32(110)
 OVERLAY_EXIT_MS    :: f32(90)
@@ -119,6 +135,53 @@ overlay_recount_active :: proc(om: ^Overlay_Motion_State) {
 		if b.active { n += 1 }
 	}
 	om.active_count = n
+	// Release the full-window scratch texture once no overlay fade is active.
+	if n == 0 && om.scratch_tex != nil {
+		sdl.DestroyTexture(om.scratch_tex)
+		om.scratch_tex = nil
+		om.scratch_ren = nil
+		om.scratch_w = 0
+		om.scratch_h = 0
+	}
+}
+
+// overlay_motion_sync_buttons prunes cached button colours for buttons that
+// left h.frame so the map stays bounded and a reopened button ID never animates
+// from its stale pressed colour (#438).
+@(private = "package")
+overlay_motion_sync_buttons :: proc(h: ^Host) {
+	if h == nil || len(h.overlay_motion.button_colors) == 0 {
+		return
+	}
+	stale: [dynamic]dagda.Object_Id
+	defer delete(stale)
+	for id in h.overlay_motion.button_colors {
+		if el, ok := dagda.find(h.frame, id); !ok || el.kind != .Button {
+			append(&stale, id)
+		}
+	}
+	if len(stale) > 0 {
+		for id in stale {
+			delete_key(&h.overlay_motion.button_colors, id)
+		}
+		overlay_recount_active(&h.overlay_motion)
+	}
+}
+
+// overlay_slot_settle_open marks a slot immediately opaque (alpha = 1) with no
+// fade, used when switching between already-open menus along the menu bar.
+@(private = "package")
+overlay_slot_settle_open :: proc(h: ^Host, slot: ^Overlay_Fade_Slot) {
+	if h == nil || slot == nil {
+		return
+	}
+	overlay_slot_clear_exit(slot)
+	slot.alpha = 1
+	slot.from_alpha = 1
+	slot.target_alpha = 1
+	slot.elapsed_ms = 0
+	slot.active = false
+	overlay_recount_active(&h.overlay_motion)
 }
 
 @(private = "file")
@@ -215,10 +278,16 @@ overlay_fade_capture_exit :: proc(
 	}
 	start_alpha := slot.active ? slot.alpha : f32(1)
 	overlay_slot_clear_exit(slot)
-	if !h.overlay_motion.enabled || h.renderer == nil || !(bounds.width > 0 && bounds.height > 0) || start_alpha <= 0.001 {
+	captured := false
+	defer if !captured {
 		slot.active = false
 		slot.alpha = 0
+		slot.from_alpha = 0
+		slot.target_alpha = 0
+		slot.elapsed_ms = 0
 		overlay_recount_active(&h.overlay_motion)
+	}
+	if !h.overlay_motion.enabled || h.renderer == nil || !(bounds.width > 0 && bounds.height > 0) || start_alpha <= 0.001 {
 		return
 	}
 	r := h.renderer
@@ -304,6 +373,7 @@ overlay_fade_capture_exit :: proc(
 	slot.elapsed_ms = 0
 	slot.duration_ms = dur
 	slot.active = true
+	captured = true
 	overlay_recount_active(&h.overlay_motion)
 	h.needs_redraw = true
 }
@@ -594,46 +664,10 @@ overlay_draw_popover_cb :: proc(h: ^Host, _: int, scale_x, scale_y: f32) {
 	if !popover_tail_valid(h) {
 		return
 	}
-	e := popover_entry(h)
-	if e == nil {
-		return
-	}
-	r := h.renderer
 	win_clip := menu_window_clip_px(h, scale_x, scale_y)
 	for el_index in h.popover.tail_start ..< h.popover.tail_end {
 		el := h.frame.elements[el_index]
-		if !popover_draw_prelude(h, el_index, scale_x, scale_y) {
-			continue
-		}
-		el_bounds := transition_bounds_of(h, el.info.id, el.bounds)
-		el_opacity := transition_opacity_of(h, el.info.id)
-		if el_opacity <= 0 {
-			continue
-		}
-		rect := sdl.FRect{x = el_bounds.x, y = el_bounds.y, w = el_bounds.width, h = el_bounds.height}
-		rect_px := scale_frect(rect, scale_x, scale_y)
-		el_text_scale := frame_text_scale(h.frame, el.zoomed)
-		switch el.kind {
-		case .Custom:
-			custom_paint(h, el, rect_px, scale_x, scale_y, el_opacity)
-		case .Rectangle, .Ellipse, .Line, .Image, .Path:
-			graphic_draw(h, el, rect_px, scale_x, scale_y, el_opacity)
-		case .Frame, .Handle:
-			col := transition_scale_sdl_alpha({200, 207, 219, 255}, el_opacity)
-			sdl.SetRenderDrawColor(r, col.r, col.g, col.b, col.a)
-			if el.kind == .Frame {
-				stroke_rect_snapped(r, rect_px)
-			} else {
-				side := min(rect.w, rect.h)
-				sq := scale_frect({rect.x + (rect.w - side) / 2, rect.y + (rect.h - side) / 2, side, side}, scale_x, scale_y)
-				fill_rect_snapped(r, sq)
-			}
-		case .Label:
-			label_draw(h, el_bounds, el.text, host_label_style_of(h, el.info.id), scale_x, scale_y, el.info.id, true, el_opacity)
-		case .Button:
-			button_draw(h, el, rect, rect_px, el_text_scale, scale_x, scale_y, el_opacity)
-		}
+		host_draw_element_at(h, el, el_index, win_clip, scale_x, scale_y, win_clip, win_clip)
 	}
-	_ = win_clip
 	host_reset_clip(h)
 }

@@ -550,6 +550,14 @@ menu_open_bar :: proc(h: ^Host, index: int, highlight_first: bool, opened_by_key
 	if index < 0 || index >= menu_bar_count(h) {
 		return
 	}
+	was_bar_open := h.menu.kind == .Menu_Bar
+	if was_bar_open && h.menu.depth > 0 && h.overlay_motion.enabled {
+		for lvl in 1 ..= h.menu.depth {
+			if lvl < len(h.overlay_motion.menus) {
+				overlay_fade_capture_exit(h, &h.overlay_motion.menus[lvl], menu_level_rect(h, lvl), overlay_draw_menu_level_cb, lvl)
+			}
+		}
+	}
 	field_menu_clear(h)
 	h.menu.kind = .Menu_Bar
 	h.menu.depth = 0
@@ -559,7 +567,11 @@ menu_open_bar :: proc(h: ^Host, index: int, highlight_first: bool, opened_by_key
 	h.menu.opened_by_keyboard = opened_by_keyboard
 	items := h.app.menus[index].items
 	menu_set_highlight(h, items, highlight_first ? menu_first_enabled(items) : -1)
-	overlay_fade_open(h, &h.overlay_motion.menus[0])
+	if was_bar_open {
+		overlay_slot_settle_open(h, &h.overlay_motion.menus[0])
+	} else {
+		overlay_fade_open(h, &h.overlay_motion.menus[0])
+	}
 	h.needs_redraw = true
 	host_sync_driver_frame(h)
 }
