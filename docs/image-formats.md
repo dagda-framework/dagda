@@ -77,6 +77,18 @@ Zero alpha leaves the SVG's own colours intact. A non-zero alpha overrides
 every non-`none` fill and stroke (including `fill="currentColor"`) while
 preserving `fill="none"` / `stroke="none"` and shape opacities.
 
+## Bundled vector icons (`dagda/icons`)
+
+`dagda/icons` bundles 71 uniform 24×24 stroke icons (derived from Lucide ISC
+and Feather MIT; see `LICENSES/Lucide-Feather-ISC-MIT.txt`) in a pure Odin
+package (~13 KiB total). Look up icons by enum (`icons.Icon.Save`) or name
+(`icons.by_name("save")`), and pass `icons.image_id(ic)` to `Graphic.image_id`,
+`Button_Style.icon_image_id`, `App.menu_icons`, or the `controls.icon`,
+`controls.icon_button`, and `controls.toolbar_icon_button` helpers. `sdlhost`
+resolves bundled icon IDs automatically without `App.images` boilerplate,
+rasterizes UI sizes (`<= 256 px`) synchronously for frame-1 clarity, and
+settles larger hero sizes during headless `--snap` runs.
+
 ## Animation playback and deterministic testing
 
 - **Host clock & browser-style delay clamping:** animated WebP, GIF and APNG

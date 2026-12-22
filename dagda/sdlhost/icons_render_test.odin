@@ -212,3 +212,67 @@ test_button_and_menu_icons_render_with_states :: proc(t: ^testing.T) {
 	}
 	testing.expectf(t, icon_diffs > 12, "menu item icon missing in leading gutter (%d diffs)", icon_diffs)
 }
+
+@(test)
+test_large_bundled_icon_settles_and_icon_only_style_keeps_face :: proc(t: ^testing.T) {
+	// 1. Icon-only Button_Style keeps button_style_is_set == true (entry retained)
+	//    while button_style_face_is_set == false (unstyled button/toggle keeps its face).
+	bs_only := dagda.Button_Style{icon_image_id = icons.image_id(.Save)}
+	testing.expect(t, dagda.button_style_is_set(bs_only))
+	testing.expect(t, !dagda.button_style_face_is_set(bs_only))
+
+	// 2. Large bundled icon (>256 px, async worker path) settles cleanly in
+	//    image_async_settle (the --snap headless path) and paints non-blank ink.
+	sync.mutex_guard(&sdl_test_mu)
+	surf := sdl.CreateSurface(360, 360, .RGBA32)
+	if !testing.expect(t, surf != nil) { return }
+	defer sdl.DestroySurface(surf)
+	ren := sdl.CreateSoftwareRenderer(surf)
+	if !testing.expect(t, ren != nil) { return }
+	defer sdl.DestroyRenderer(ren)
+
+	Hero_App :: struct {
+		els:      [2]dagda.Canvas_Element,
+		graphics: [2]Graphic,
+	}
+	build :: proc(data: rawptr) -> dagda.Canvas {
+		a := (^Hero_App)(data)
+		a.els = {
+			{info = {id = 1, role = "bg"}, kind = .Rectangle, bounds = {0, 0, 360, 360}},
+			{info = {id = 2, role = "hero.icon"}, kind = .Image, bounds = {20, 20, 320, 320}},
+		}
+		return {size = {360, 360}, elements = a.els[:]}
+	}
+	state := Hero_App{
+		graphics = {
+			{id = 1, fill = {250, 250, 250, 255}},
+			{id = 2, image_id = icons.image_id(.Star), image_fit = .Fit, image_tint = {20, 90, 220, 255}},
+		},
+	}
+
+	h: Host
+	h.renderer = ren
+	h.viewport = {360, 360}
+	h.app = {
+		user_data = &state,
+		canvas    = build,
+		graphics  = state.graphics[:],
+	}
+	defer host_destroy_window_resources(&h)
+	testing.expect(t, host_rebuild_frame(&h))
+	testing.expect(t, image_async_settle(&h))
+	host_draw(&h)
+	_ = sdl.RenderPresent(ren)
+
+	blue_px := 0
+	for y in i32(20) ..< i32(340) {
+		for x in i32(20) ..< i32(340) {
+			r, g, b, a: u8
+			_ = sdl.ReadSurfacePixel(surf, x, y, &r, &g, &b, &a)
+			if int(b) - int(r) > 60 {
+				blue_px += 1
+			}
+		}
+	}
+	testing.expectf(t, blue_px > 500, "320x320 bundled icon should settle and paint in --snap (%d blue px)", blue_px)
+}

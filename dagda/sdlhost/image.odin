@@ -90,6 +90,8 @@ Cached_Image :: struct {
 	// #363: bumped whenever an animated frame or SVG raster changes, so
 	// dirty-region tile hashes invalidate every tile showing this image.
 	frame_revision: u64,
+	// #442: true only when auto-resolved from dagda/icons (never for App.images).
+	is_bundled_icon: bool,
 }
 
 // image_item_ready reports an entry that can be painted: a texture, or the
@@ -131,7 +133,7 @@ destroy_image_cache :: proc(h: ^Host) {
 
 prune_image_cache :: proc(h: ^Host) {
 	outer: for i := len(h.image_cache)-1; i >= 0; i -= 1 {
-		if icons.is_icon_image_id(h.image_cache[i].id) {
+		if h.image_cache[i].is_bundled_icon {
 			continue outer
 		}
 		for src in h.app.images {
@@ -312,7 +314,11 @@ cached_image :: proc(h: ^Host, id: u64) -> Cached_Image {
 			format = .SVG,
 			bytes  = icons.svg_bytes(ic),
 		}
-		return image_load_processed(h, src)
+		res := image_load_processed(h, src)
+		if entry := cached_image_entry_ptr(h, id); entry != nil {
+			entry.is_bundled_icon = true
+		}
+		return res
 	}
 	return {}
 }

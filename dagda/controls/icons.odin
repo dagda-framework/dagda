@@ -118,6 +118,7 @@ icon_button :: proc(
 	tone := Icon_Tone.Text,
 	disabled := false,
 	icon_size: f32 = 16,
+	accessible_name := "",
 ) {
 	m := control_begin(ui)
 	defer control_end(ui, m)
@@ -132,6 +133,12 @@ icon_button :: proc(
 	apply_button_icon(&s, ui.tokens, variant, false, ic, tone, icon_size)
 	add_button_style(ui, info.id, s)
 	add_hit(ui, {id = info.id, kind = .Button, control = info.id})
+	if len(text) == 0 {
+		a11y_name := len(accessible_name) > 0 ? accessible_name : icons.name(ic)
+		if len(a11y_name) > 0 {
+			add_a11y(ui, {id = info.id, role = .Button, name = a11y_name})
+		}
+	}
 	scope_add(ui, {}, info.id)
 }
 
@@ -149,6 +156,7 @@ toolbar_icon_button :: proc(
 	width: f32 = 0,
 	disabled := false,
 	icon_size: f32 = 16,
+	accessible_name := "",
 ) -> (rect: dagda.Rect, ok: bool) {
 	t := ui.tokens
 	h := px(t, t.control_h) - px(t, 4)
@@ -183,6 +191,12 @@ toolbar_icon_button :: proc(
 		add_hit(ui, {id = info.id, kind = .Toggle, control = tb.info.id, index = tb.count, checked = on})
 	} else {
 		add_hit(ui, {id = info.id, kind = .Button, control = tb.info.id, index = tb.count})
+	}
+	if len(text) == 0 {
+		a11y_name := len(accessible_name) > 0 ? accessible_name : icons.name(ic)
+		if len(a11y_name) > 0 {
+			add_a11y(ui, {id = info.id, role = .Button, name = a11y_name})
+		}
 	}
 	scope_add(ui, tb.scope, info.id, tb.count == 0)
 	if !control_end(ui, m) {

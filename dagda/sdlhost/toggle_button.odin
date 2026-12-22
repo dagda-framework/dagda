@@ -161,6 +161,7 @@ button_draw :: proc(
 		text_col = to_sdl_color(style.text.? or_else (pal.button_text.? or_else dagda.Color{248, 250, 255, 255}))
 	}
 
+	text_col_pre_opacity := text_col
 	if opacity < 1 {
 		fill = transition_scale_sdl_alpha(fill, opacity)
 		border = transition_scale_sdl_alpha(border, opacity)
@@ -299,7 +300,10 @@ button_draw :: proc(
 		color_picker_draw_value(h, rect_face, picker, scale_x, scale_y, opacity)
 	}
 	if lay.has_icon && style.icon_image_id != 0 {
-		base_col := dagda.Color{text_col.r, text_col.g, text_col.b, text_col.a}
+		// Use pre-opacity text colour as fallback tint and pass opacity ONLY
+		// once to draw_image (avoiding opacity^2/opacity^3 darkening and
+		// per-frame SVG tint cache churn during fades).
+		base_col := dagda.Color{text_col_pre_opacity.r, text_col_pre_opacity.g, text_col_pre_opacity.b, text_col_pre_opacity.a}
 		icon_col := base_col
 		if inert {
 			icon_col = style.icon_disabled_tint.? or_else base_col
@@ -307,9 +311,6 @@ button_draw :: proc(
 			icon_col = style.icon_hover_tint.? or_else (style.icon_tint.? or_else base_col)
 		} else {
 			icon_col = style.icon_tint.? or_else base_col
-		}
-		if opacity < 1 {
-			icon_col = transition_scale_color_alpha(icon_col, opacity)
 		}
 		icon_px := scale_frect({lay.icon.x, lay.icon.y, lay.icon.width, lay.icon.height}, scale_x, scale_y)
 		icon_g := Graphic{

@@ -341,19 +341,32 @@ svg_raster_lookup :: proc(
 		}
 	}
 
-	// Bundled vector icons (#442) at normal UI icon sizes (<= 128 px) rasterize
-	// synchronously into the variant cache on first miss so toolbars, buttons,
-	// menus, and --snap captures paint crisply on frame 1 without blank flicker.
-	if icons.is_icon_image_id(entry.id) && rw <= 128 && rh <= 128 {
+	// Bundled vector icons (#442) at UI sizes (<= 256 px, covering up to
+	// 128 pt @ 2x) rasterize synchronously into the variant cache on first
+	// miss so toolbars, buttons, menus, and --snap captures paint crisply on
+	// frame 1 without blank flicker. Larger icons fall through to the worker
+	// and are waited on by image_async_settle in --snap.
+	if icons.is_icon_image_id(entry.id) && rw <= 256 && rh <= 256 {
 		heap := runtime.heap_allocator()
 		if px, rok := svg_rasterize_doc(svg.doc, rw, rh, eff_tint, image_max_pixels(h), heap); rok {
 			b255, a0 := image_alpha_flags(px)
 			bytes := i64(len(px))
 			if len(svg.rasters) >= SVG_MAX_CACHED_VARIANTS {
-				oldest := 0
-				for k in 1 ..< len(svg.rasters) {
-					if svg.rasters[k].last_use < svg.rasters[oldest].last_use {
-						oldest = k
+				// Prefer evicting a variant not used on this draw tick.
+				oldest := -1
+				for k in 0 ..< len(svg.rasters) {
+					if svg.rasters[k].last_use < tick {
+						if oldest < 0 || svg.rasters[k].last_use < svg.rasters[oldest].last_use {
+							oldest = k
+						}
+					}
+				}
+				if oldest < 0 {
+					oldest = 0
+					for k in 1 ..< len(svg.rasters) {
+						if svg.rasters[k].last_use < svg.rasters[oldest].last_use {
+							oldest = k
+						}
 					}
 				}
 				entry.bytes = max(entry.bytes - svg.rasters[oldest].bytes, 0)

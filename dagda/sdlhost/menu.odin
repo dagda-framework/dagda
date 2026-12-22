@@ -20,6 +20,8 @@ Menu_Item :: struct {
 // Menu_Icon binds an optional bundled icon to an app-owned menu item ID in a
 // borrowed table (sdlhost.App.menu_icons), so Menu_Item keeps its existing
 // shape (positional literals included). First entry with icon != .None wins.
+// When an item is also checked in App.menu_checks, the check mark takes
+// precedence in the leading gutter.
 Menu_Icon :: struct {
 	id:   dagda.Object_Id,
 	icon: icons.Icon,

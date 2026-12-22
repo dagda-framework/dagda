@@ -5,12 +5,13 @@ import "core:strings"
 // Bundled vector icon set (#442).
 //
 // Uniform 24x24 viewBox, 2-unit stroke, round caps and joins, pure Odin with
-// no SDL or OS imports (compiles for js_wasm32). Licence: LICENSES/Dagda-Icons-ISC.txt.
+// no SDL or OS imports (compiles for js_wasm32). Derived primarily from Lucide
+// (ISC) and Feather Icons (MIT); see LICENSES/Lucide-Feather-ISC-MIT.txt.
 //
 // Lookup icons by enum (`Icon.Save`) or by kebab-case name (`by_name("save")`,
 // supporting common aliases such as "cut", "edit", "close", "stop"). Passing
 // `image_id(icon)` to `sdlhost.Graphic.image_id`, `dagda.Button_Style.icon_image_id`,
-// `sdlhost.Menu_Item.icon`, or `controls.icon` / `controls.toolbar_icon_button`
+// `sdlhost.App.menu_icons`, or `controls.icon` / `controls.toolbar_icon_button`
 // draws the icon as a crisp vector at any display scale and tints it from the
 // active skin.
 

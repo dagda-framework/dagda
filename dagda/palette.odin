@@ -200,15 +200,18 @@ button_style_is_set :: proc(s: Button_Style) -> bool {
 		s.icon_image_id != 0 || r || u || v
 }
 
-// button_style_face_is_set reports whether any field other than the
-// disabled_* colours is explicit. A style that sets only disabled colours
-// leaves the enabled button painting exactly as an unstyled one.
+// button_style_face_is_set reports whether any face/surface field (excluding
+// disabled_* colours, pressed_offset, and icon_* fields) is explicit. A style
+// that sets only icon_* or disabled_* fields leaves an unstyled button or
+// toggle keeping its native face while still painting the icon.
 button_style_face_is_set :: proc(s: Button_Style) -> bool {
 	t := s
 	t.disabled_fill, t.disabled_border, t.disabled_text = nil, nil, nil
 	t.disabled_surface = nil
 	t.pressed_offset = nil
-	t.icon_disabled_tint = nil
+	t.icon_image_id = 0
+	t.icon_size = 0
+	t.icon_tint, t.icon_hover_tint, t.icon_disabled_tint = nil, nil, nil
 	return button_style_is_set(t)
 }
 
