@@ -1434,9 +1434,12 @@ damage_hash_element :: proc(
 			dh_bool(&hv, cp.expanded)
 		}
 		if bc, has_bc := h.overlay_motion.button_colors[el.info.id]; has_bc && bc.active {
+			dh_bool(&hv, true)
 			dh_color(&hv, bc.fill_cur)
 			dh_color(&hv, bc.border_cur)
 			dh_color(&hv, bc.text_cur)
+		} else {
+			dh_bool(&hv, false)
 		}
 	}
 
@@ -2247,6 +2250,7 @@ damage_draw_frame :: proc(h: ^Host) {
 	shadow_frame_begin(&h.shadow_cache) // #310
 	image_frame_begin(h)                // #343
 	popover_follow_anchor(h)            // #346: update caret popover bounds before hashing
+	overlay_motion_prepare_buttons(h)   // #438: reconcile button color targets before hashing
 	clear(&h.chrome_text_notes)         // #313: never accumulate across partial frames
 
 	scale_x, scale_y := host_render_scale(h)

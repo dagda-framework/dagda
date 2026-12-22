@@ -518,52 +518,78 @@ overlay_fade_draw_exiting :: proc(h: ^Host, slot: ^Overlay_Fade_Slot) {
 	_ = sdl.SetTextureAlphaMod(slot.exit_tex, 255)
 }
 
-// overlay_motion_button_colors eases hover/press state colours on standard
-// controls in premultiplied OKLab rather than snapping (#438).
+// overlay_motion_prepare_buttons reconciles button colour transition targets
+// BEFORE damage hashing and painting so damage_hash_element, partial tile
+// repaints, and full DAGDA_DAMAGE_CHECK repaints all observe identical,
+// read-only button colours (#438).
+@(private = "package")
+overlay_motion_prepare_buttons :: proc(h: ^Host) {
+	if h == nil || !h.overlay_motion.enabled || host_reduced_motion(h) {
+		return
+	}
+	recount := false
+	for el in h.frame.elements {
+		if el.kind != .Button {
+			continue
+		}
+		target_fill, target_border, target_text, pressed, has_active_surface := button_target_colors(h, el)
+		if has_active_surface {
+			if _, had := h.overlay_motion.button_colors[el.info.id]; had {
+				delete_key(&h.overlay_motion.button_colors, el.info.id)
+				recount = true
+			}
+			continue
+		}
+		tf := dagda.Color{target_fill.r, target_fill.g, target_fill.b, target_fill.a}
+		tb := dagda.Color{target_border.r, target_border.g, target_border.b, target_border.a}
+		tt := dagda.Color{target_text.r, target_text.g, target_text.b, target_text.a}
+		if existing, found := &h.overlay_motion.button_colors[el.info.id]; found {
+			if existing.fill_target != tf || existing.border_target != tb || existing.text_target != tt {
+				existing.fill_from = existing.fill_cur
+				existing.border_from = existing.border_cur
+				existing.text_from = existing.text_cur
+				existing.fill_target = tf
+				existing.border_target = tb
+				existing.text_target = tt
+				existing.elapsed_ms = 0
+				existing.duration_ms = pressed ? BUTTON_PRESS_MS : BUTTON_HOVER_MS
+				existing.active = true
+				recount = true
+				h.needs_redraw = true
+			}
+		} else {
+			h.overlay_motion.button_colors[el.info.id] = {
+				fill_from     = tf,
+				fill_cur      = tf,
+				fill_target   = tf,
+				border_from   = tb,
+				border_cur    = tb,
+				border_target = tb,
+				text_from     = tt,
+				text_cur      = tt,
+				text_target   = tt,
+			}
+		}
+	}
+	if recount {
+		overlay_recount_active(&h.overlay_motion)
+	}
+}
+
+// overlay_motion_button_colors returns the current eased hover/press colours
+// for a standard button (pure read-only; targets are reconciled beforehand by
+// overlay_motion_prepare_buttons).
 @(private = "package")
 overlay_motion_button_colors :: proc(
 	h: ^Host,
 	id: dagda.Object_Id,
 	target_fill, target_border, target_text: sdl.Color,
-	pressed: bool,
 ) -> (fill, border, text: sdl.Color) {
 	if h == nil || !h.overlay_motion.enabled || host_reduced_motion(h) {
 		return target_fill, target_border, target_text
 	}
-	tf := dagda.Color{target_fill.r, target_fill.g, target_fill.b, target_fill.a}
-	tb := dagda.Color{target_border.r, target_border.g, target_border.b, target_border.a}
-	tt := dagda.Color{target_text.r, target_text.g, target_text.b, target_text.a}
-
-	if existing, found := &h.overlay_motion.button_colors[id]; found {
-		if existing.fill_target != tf || existing.border_target != tb || existing.text_target != tt {
-			existing.fill_from = existing.fill_cur
-			existing.border_from = existing.border_cur
-			existing.text_from = existing.text_cur
-			existing.fill_target = tf
-			existing.border_target = tb
-			existing.text_target = tt
-			existing.elapsed_ms = 0
-			existing.duration_ms = pressed ? BUTTON_PRESS_MS : BUTTON_HOVER_MS
-			existing.active = true
-			overlay_recount_active(&h.overlay_motion)
-			h.needs_redraw = true
-		}
-		if existing.active {
-			return to_sdl_color(existing.fill_cur), to_sdl_color(existing.border_cur), to_sdl_color(existing.text_cur)
-		}
-		return target_fill, target_border, target_text
-	}
-
-	h.overlay_motion.button_colors[id] = {
-		fill_from     = tf,
-		fill_cur      = tf,
-		fill_target   = tf,
-		border_from   = tb,
-		border_cur    = tb,
-		border_target = tb,
-		text_from     = tt,
-		text_cur      = tt,
-		text_target   = tt,
+	if existing, found := h.overlay_motion.button_colors[id]; found && existing.active {
+		return to_sdl_color(existing.fill_cur), to_sdl_color(existing.border_cur), to_sdl_color(existing.text_cur)
 	}
 	return target_fill, target_border, target_text
 }

@@ -709,3 +709,102 @@ test_enabling_exit_later_clones_gradient_stops :: proc(t: ^testing.T) {
 	testing.expect(t, has_g)
 	testing.expect(t, raw_data(grad1.stops) != raw_data(state.stops[:]), "exit snapshot must not alias app stops")
 }
+
+// #438: Partial-repaint damage verification (DAGDA_DAMAGE_CHECK) across button
+// hover, press, style/skin change, mid-ease frames, and overlay_motion_settle_all.
+@(test)
+test_button_color_motion_damage_check :: proc(t: ^testing.T) {
+	sync.mutex_guard(&sdl_test_mu)
+	if !testing.expect(t, sdl.Init({.VIDEO}), "SDL_Init(VIDEO)") { return }
+	defer sdl.Quit()
+
+	surf := sdl.CreateSurface(260, 140, .RGBA32)
+	if !testing.expect(t, surf != nil) { return }
+	defer sdl.DestroySurface(surf)
+	ren := sdl.CreateSoftwareRenderer(surf)
+	if !testing.expect(t, ren != nil) { return }
+	defer sdl.DestroyRenderer(ren)
+
+	Btn_App :: struct {
+		alt_skin: bool,
+		elements: [2]dagda.Canvas_Element,
+		styles:   [1]dagda.Button_Style_Entry,
+	}
+	build :: proc(data: rawptr) -> dagda.Canvas {
+		a := (^Btn_App)(data)
+		a.elements = {
+			{info = {id = 1, role = "bg"}, kind = .Rectangle, bounds = {0, 0, 260, 140}},
+			{info = {id = 18, role = "gallery.theme.system"}, kind = .Button, text = "System", bounds = {40, 40, 120, 40}},
+		}
+		base_fill := a.alt_skin ? dagda.Color{26, 36, 35, 255} : dagda.Color{27, 34, 39, 255}
+		a.styles = {
+			{
+				id = 18,
+				style = {
+					fill    = base_fill,
+					hover   = dagda.Color{54, 72, 96, 255},
+					pressed = dagda.Color{90, 48, 64, 255},
+					border  = dagda.Color{100, 110, 120, 255},
+					text    = dagda.Color{240, 244, 248, 255},
+				},
+			},
+		}
+		return {size = {260, 140}, elements = a.elements[:]}
+	}
+
+	state: Btn_App
+	bg := [?]Graphic{{id = 1, fill = {18, 22, 26, 255}}}
+	h: Host
+	h.renderer = ren
+	h.viewport = {260, 140}
+	h.overlay_motion.enabled = true
+	damage_init(&h.damage, false)
+	h.damage.check_enabled = true
+	h.damage.check_record_only = true
+	h.app = {
+		user_data      = &state,
+		canvas         = build,
+		graphics       = bg[:],
+		button_styles  = state.styles[:],
+		reduced_motion = .Off,
+	}
+	defer {
+		font_destroy(&h.font)
+		host_destroy_window_resources(&h)
+	}
+	if !testing.expect(t, font_init(&h.font) && host_rebuild_frame(&h)) { return }
+
+	// Frame 1: rest state.
+	host_draw(&h)
+	testing.expect(t, !h.damage.last_failure.failed, "frame 1 rest damage check")
+
+	// Frame 2: skin switch changes button target colour -> starts ease before hashing.
+	state.alt_skin = true
+	testing.expect(t, host_rebuild_frame(&h))
+	host_draw(&h)
+	testing.expect(t, !h.damage.last_failure.failed, "frame 2 skin-switch damage check")
+
+	// Frame 3: settle_all (as live capture does) -> must dirty button tile and match full draw.
+	overlay_motion_settle_all(&h)
+	host_draw(&h)
+	testing.expect(t, !h.damage.last_failure.failed, "frame 3 settle-all damage check")
+
+	// Frames 4-6: hover -> mid-ease -> press -> settle.
+	h.has_hovered = true
+	h.hovered_id = 18
+	host_draw(&h)
+	testing.expect(t, !h.damage.last_failure.failed, "frame 4 hover-start damage check")
+
+	_ = overlay_motion_advance(&h, 45)
+	host_draw(&h)
+	testing.expect(t, !h.damage.last_failure.failed, "frame 5 hover-mid damage check")
+
+	h.has_pressed = true
+	h.pressed_id = 18
+	host_draw(&h)
+	testing.expect(t, !h.damage.last_failure.failed, "frame 6 press-start damage check")
+
+	_ = overlay_motion_advance(&h, 80)
+	host_draw(&h)
+	testing.expect(t, !h.damage.last_failure.failed, "frame 7 press-settled damage check")
+}
