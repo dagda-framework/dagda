@@ -4831,12 +4831,15 @@ host_enable_vsync :: proc(h: ^Host, control_stdin, scripted: bool) {
 // same window, device and direction flag, finite deltas, and no axis that
 // reverses. A reversal must not merge, because an offset clamped at an edge
 // between the two events would end somewhere else.
-@(private = "file")
+@(private = "package")
 wheel_events_merge :: proc(ev, next: sdl.MouseWheelEvent) -> bool {
 	finite :: proc(v: f32) -> bool { return !math.is_nan(v) && !math.is_inf(v) }
+	ev_discrete := ev.integer_x != 0 || ev.integer_y != 0
+	next_discrete := next.integer_x != 0 || next.integer_y != 0
 	return next.windowID == ev.windowID &&
 	       next.which == ev.which &&
 	       next.direction == ev.direction &&
+	       ev_discrete == next_discrete &&
 	       finite(ev.x) && finite(ev.y) && finite(next.x) && finite(next.y) &&
 	       ev.x * next.x >= 0 && ev.y * next.y >= 0
 }
@@ -4858,8 +4861,11 @@ host_coalesce_queued_wheel_event :: proc(ev: ^sdl.Event, next_ev: ^sdl.Event) ->
 		}
 		ev.wheel.x += peek.wheel.x
 		ev.wheel.y += peek.wheel.y
+		ev.wheel.integer_x += peek.wheel.integer_x
+		ev.wheel.integer_y += peek.wheel.integer_y
 		ev.wheel.mouse_x = peek.wheel.mouse_x
 		ev.wheel.mouse_y = peek.wheel.mouse_y
+		ev.wheel.timestamp = peek.wheel.timestamp
 	}
 	return false
 }
@@ -5336,9 +5342,13 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 	for running && !signal_is_stopped() {
 		ev: sdl.Event
 		now := host_clock_now(&h)
+		was_animating := !control_stdin_on && !h.clock.driven && (transition_has_active(&h.transitions) || scroll_has_active_motion(&h))
 		eff_wait_ms := wait_ms
-		if !control_stdin_on && !h.clock.driven && (transition_has_active(&h.transitions) || scroll_has_active_motion(&h)) && eff_wait_ms > 16 {
-			eff_wait_ms = 16
+		if !control_stdin_on && !h.clock.driven {
+			if transition_has_active(&h.transitions) && eff_wait_ms > 16 {
+				eff_wait_ms = 16
+			}
+			eff_wait_ms = scroll_wait_ms(&h, eff_wait_ms)
 		}
 		poll_wait_ms := h.clock.driven ? eff_wait_ms : image_anim_wait_ms(&h, now, host_clock_wait_ms(&h, now, keymap_wait_ms(&h, now, tooltip_wait_ms(&h.tooltip, now, caret_wait_ms(&h.caret_blink, now, eff_wait_ms, h.text_edit.focused)))))
 		if sdl.WaitEventTimeout(&ev, poll_wait_ms) {
@@ -5533,7 +5543,12 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 		}
 		if running && !control_stdin_on && !h.clock.driven {
 			anim_now := sdl.GetTicks()
-			if anim_now > last_anim_tick {
+			if !was_animating {
+				// Any transition or scroll motion started during this iteration's
+				// event/timer/driver dispatch begins at t=0 rather than inheriting
+				// the idle WaitEventTimeout duration (#440).
+				last_anim_tick = anim_now
+			} else if anim_now > last_anim_tick {
 				anim_dt := f32(anim_now - last_anim_tick)
 				_ = transition_advance(&h, anim_dt)
 				_, scroll_ok := scroll_tick(&h, anim_dt)

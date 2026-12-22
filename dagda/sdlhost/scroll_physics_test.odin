@@ -1,6 +1,7 @@
 #+test
 package sdlhost
 
+import "core:c"
 import "core:math"
 import "core:sync"
 import "core:testing"
@@ -295,4 +296,103 @@ test_scroll_overlay_bars_wake_hover_fade_pixels :: proc(t: ^testing.T) {
 	testing.expect(t, host_render(&h))
 	blue_hover := count_blue_in_bar(surf)
 	testing.expectf(t, blue_hover > blue_awake, "hovered overlay bar should expand wider (%d vs %d)", blue_hover, blue_awake)
+}
+
+@(test)
+test_scroll_departed_container_settles_and_invisible_overlay_does_not_steal_clicks :: proc(t: ^testing.T) {
+	a: Physics_Scroll_App
+	h: Host
+	h.viewport = {260, 180}
+	h.appearance.current.scrollbar_style = .Overlay
+	h.scroll.physics_enabled = true
+	h.scroll.os_momentum_override = false
+	h.scroll.overscroll_override = false
+	h.clock.driven = true
+	h.app = {
+		user_data         = &a,
+		canvas            = physics_scroll_build,
+		scroll_containers = a.containers[:],
+	}
+	defer {
+		scroll_destroy(&h.scroll)
+		dagda.frame_destroy(&h.driver_frame)
+		dagda.frame_destroy(&h.frame)
+	}
+	testing.expect(t, host_rebuild_frame(&h))
+
+	// Bug 2: In overlay mode with alpha == 0, a click 10 px from the right
+	// edge must NOT grab the invisible scrollbar.
+	down: sdl.Event
+	down.type = .MOUSE_BUTTON_DOWN
+	down.button.button = sdl.BUTTON_LEFT
+	down.button.x = 232 // viewport right edge is 240 -> 8 px from edge
+	down.button.y = 80
+	consumed, _ := scroll_handle_mouse(&h, &down)
+	testing.expect(t, !consumed, "invisible overlay scrollbar must not steal clicks")
+	testing.expect(t, !h.scroll.dragging)
+
+	// Start a wheel notch (wakes overlay bar + wheel ease), then remove the
+	// container from the view (e.g. tab switch or closed popup).
+	wev: sdl.Event
+	wev.type = .MOUSE_WHEEL
+	wev.wheel.which = 1
+	wev.wheel.y = -1
+	wev.wheel.integer_y = -1
+	wev.wheel.mouse_x = 100
+	wev.wheel.mouse_y = 80
+	c_w, ok_w := scroll_handle_wheel(&h, &wev)
+	testing.expect(t, c_w && ok_w)
+	testing.expect(t, scroll_has_active_motion(&h))
+
+	// While wheel ease is active, scroll_wait_ms paces at 16 ms; once wheel ease
+	// and fade-in finish (two 60 ms steps > 110 ms) and only static overlay hold
+	// remains, scroll_wait_ms does not force 16 ms polling.
+	h.clock.driven = false
+	testing.expect_value(t, scroll_wait_ms(&h, 100), c.int(16))
+	_, _ = scroll_tick(&h, 60)
+	_, _ = scroll_tick(&h, 60)
+	testing.expect_value(t, scroll_wait_ms(&h, 100), c.int(100))
+	h.clock.driven = true
+
+	// Bug 1: Remove container from App.scroll_containers and rebuild.
+	h.app.scroll_containers = nil
+	testing.expect(t, host_rebuild_frame(&h))
+	testing.expect(t, !scroll_has_active_motion(&h), "departed scroll container must not keep motion active")
+
+	_, steps, settled, capped, _, failed := host_clock_settle(&h, 10000, 500)
+	testing.expect(t, !failed)
+	testing.expect(t, settled && !capped, "clock settle must settle once container departs")
+	testing.expect_value(t, steps, 0)
+
+	// Restore container, verify clicking inside viewport stops an active fling,
+	// and grabbing the visible overlay bar starts dragging cleanly.
+	h.app.scroll_containers = a.containers[:]
+	testing.expect(t, host_rebuild_frame(&h))
+	e := scroll_ensure_entry(&h.scroll, 50)
+	e.physics.y.momentum_active = true
+	e.physics.y.momentum_vel = 900
+	e.overlay.alpha = 0 // hidden overlay bar
+	click_mid: sdl.Event
+	click_mid.type = .MOUSE_BUTTON_DOWN
+	click_mid.button.button = sdl.BUTTON_LEFT
+	click_mid.button.x = 100
+	click_mid.button.y = 80
+	c_mid, _ := scroll_handle_mouse(&h, &click_mid)
+	testing.expect(t, !c_mid, "viewport click should pass through to content")
+	testing.expect(t, !e.physics.y.momentum_active, "viewport click should stop active fling")
+
+	// Wake overlay bar and click on its visible right edge -> grabs bar.
+	e.overlay.alpha = 1
+	c_bar, _ := scroll_handle_mouse(&h, &down)
+	testing.expect(t, c_bar, "visible overlay scrollbar should accept clicks")
+	testing.expect(t, h.scroll.dragging)
+}
+
+@(test)
+test_wheel_events_merge_respects_discrete_vs_precise :: proc(t: ^testing.T) {
+	disc := sdl.MouseWheelEvent{windowID = 1, which = 1, y = -1, integer_y = -1}
+	prec1 := sdl.MouseWheelEvent{windowID = 1, which = 1, y = -0.5, integer_y = 0}
+	prec2 := sdl.MouseWheelEvent{windowID = 1, which = 1, y = -0.5, integer_y = 0}
+	testing.expect(t, !wheel_events_merge(disc, prec1), "discrete notch must not merge with precise event")
+	testing.expect(t, wheel_events_merge(prec1, prec2), "same-direction precise events should merge")
 }

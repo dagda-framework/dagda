@@ -1557,11 +1557,21 @@ run_multi :: proc(app: Multi_App, opts: Run_Options = {}) -> int {
 			wait_ms = 1 // a script step per pass, as run
 		}
 		now := sdl.GetTicks()
+		was_animating := false
 		for slot in session.windows {
 			if slot.closing {
 				continue
 			}
-			if (slot.host.a11y.active || (!control_stdin_on && !slot.host.clock.driven && (transition_has_active(&slot.host.transitions) || scroll_has_active_motion(&slot.host)))) && wait_ms > 16 {
+			if !control_stdin_on && !slot.host.clock.driven {
+				if transition_has_active(&slot.host.transitions) || scroll_has_active_motion(&slot.host) {
+					was_animating = true
+				}
+				if transition_has_active(&slot.host.transitions) && wait_ms > 16 {
+					wait_ms = 16
+				}
+				wait_ms = scroll_wait_ms(&slot.host, wait_ms)
+			}
+			if slot.host.a11y.active && wait_ms > 16 {
 				wait_ms = 16
 			}
 			if !slot.host.clock.driven {
@@ -1650,9 +1660,13 @@ run_multi :: proc(app: Multi_App, opts: Run_Options = {}) -> int {
 
 		ticks := sdl.GetTicks()
 		anim_dt_ms: f32 = 0
-		if !control_stdin_on && ticks > last_anim_tick {
-			anim_dt_ms = f32(ticks - last_anim_tick)
-			last_anim_tick = ticks
+		if !control_stdin_on {
+			if !was_animating {
+				last_anim_tick = ticks
+			} else if ticks > last_anim_tick {
+				anim_dt_ms = f32(ticks - last_anim_tick)
+				last_anim_tick = ticks
+			}
 		}
 		multi_tick_windows(&session, ticks, anim_dt_ms)
 	}

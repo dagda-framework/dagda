@@ -178,7 +178,8 @@ data_table :: proc(ui: ^Ui, t: ^Data_Table, info: dagda.Object_Info, rect: dagda
 	append(&t.headers, header_id)
 	add_a11y(ui, {id = header_id, role = .Table_Header, parent = info.id, name = "Column headers"})
 	off, _ := sdlhost.scroll_offset_of(body_id)
-	x := -clamp(off.x, 0, max(total - body.width, 0))
+	over := sdlhost.scroll_overscroll_of(body_id)
+	x := -(clamp(off.x, 0, max(total - body.width, 0)) + over.x)
 	for col, i in model.columns {
 		w := t.widths[i]
 		title := col.title

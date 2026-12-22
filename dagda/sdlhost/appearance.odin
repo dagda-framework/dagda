@@ -497,6 +497,9 @@ appearance_refresh :: proc(h: ^Host) -> bool {
 	// SDL resets Windows dark mode on a desktop theme change (#449).
 	title_bar_color_invalidate(h)
 	h.system_reduced_motion = h.appearance.current.reduced_motion
+	if h.appearance.current.scrollbar_style != .Overlay {
+		scroll_clear_overlay_state(h)
+	}
 	if host_reduced_motion(h) {
 		_ = transition_advance(h, 0)
 		image_anim_apply_reduced_motion(h)

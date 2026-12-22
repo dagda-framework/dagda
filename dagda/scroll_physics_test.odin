@@ -12,6 +12,48 @@ test_scroll_classify_wheel_vs_trackpad :: proc(t: ^testing.T) {
 	// Fractional trackpad deltas.
 	testing.expect_value(t, scroll_classify_wheel(0, -0.25, 0, 0), Scroll_Input_Kind.Trackpad_Precise)
 	testing.expect_value(t, scroll_classify_wheel(0.15, -0.42, 0, 0), Scroll_Input_Kind.Trackpad_Precise)
+	// Coalesced fractional trackpad deltas that sum to a whole number (with
+	// integer_x/y == 0) must remain Trackpad_Precise, not Wheel_Notch.
+	testing.expect_value(t, scroll_classify_wheel(0, -1.0, 0, 0), Scroll_Input_Kind.Trackpad_Precise)
+	testing.expect_value(t, scroll_classify_wheel(2.0, 0, 0, 0), Scroll_Input_Kind.Trackpad_Precise)
+}
+
+@(test)
+test_scroll_precise_preserves_wheel_target_and_no_single_event_fling :: proc(t: ^testing.T) {
+	cfg := Scroll_Physics_Config{overscroll_enabled = false, os_supplies_momentum = false}
+
+	// Bug 3: a wheel notch (-1 -> +48) immediately followed by a precise delta
+	// (-0.5 -> +24) must preserve the notch's target and land at 72, not 24.
+	a: Scroll_Axis_Physics
+	off := scroll_axis_apply_delta(&a, 0, 1000, 400, 48, .Wheel_Notch, 16, cfg)
+	testing.expect_value(t, off, 0.0)
+	testing.expect(t, a.wheel_anim_active)
+	off = scroll_axis_apply_delta(&a, off, 1000, 400, 24, .Trackpad_Precise, 16, cfg)
+	testing.expect_value(t, off, 72.0)
+	testing.expect(t, !a.wheel_anim_active)
+
+	// Bug 4: a single isolated small precise event (e.g. hi-res wheel detent
+	// y = -0.1 -> +4.8 px) must NOT arm momentum or coast past 4.8 px.
+	a_single: Scroll_Axis_Physics
+	off_s := scroll_axis_apply_delta(&a_single, 0, 1000, 400, 4.8, .Trackpad_Precise, 16, cfg)
+	testing.expect_value(t, off_s, 4.8)
+	for _ in 0 ..< 40 {
+		off_s, _, _ = scroll_axis_step(&a_single, off_s, 1000, 400, 16, cfg)
+	}
+	testing.expect_value(t, off_s, 4.8)
+	testing.expect(t, !a_single.momentum_active)
+	testing.expect(t, !scroll_axis_has_active(a_single))
+
+	// Same-ms batched events (dt == 0) must not reset tracked velocity.
+	a_same: Scroll_Axis_Physics
+	o := scroll_axis_apply_delta(&a_same, 0, 5000, 400, 16, .Trackpad_Precise, 0, cfg)
+	o = scroll_axis_apply_delta(&a_same, o, 5000, 400, 16, .Trackpad_Precise, 16, cfg)
+	vel_before := a_same.tracked_vel
+	testing.expect(t, vel_before > 900)
+	o = scroll_axis_apply_delta(&a_same, o, 5000, 400, 8, .Trackpad_Precise, 0, cfg)
+	testing.expect_value(t, a_same.tracked_vel, vel_before)
+	o = scroll_axis_apply_delta(&a_same, o, 5000, 400, 8, .Trackpad_Precise, 16, cfg)
+	testing.expect(t, a_same.tracked_vel > 900)
 }
 
 @(test)

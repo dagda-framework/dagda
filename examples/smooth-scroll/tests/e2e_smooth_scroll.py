@@ -167,6 +167,13 @@ def main() -> int:
             sc2 = client_raw(client_bin, sock, {"op": "scroll", "id": 21})["container"]
             assert abs(sc2["offset"]["y"] - 360.0) < 0.01, sc2["offset"]
 
+            # Driver scroll-into-view lands immediately at exact row offset (row 50 * 36 = 1800).
+            client_raw(client_bin, sock, {"op": "scroll-into-view", "container": 21, "row": 50, "align": "top"})
+            sc3 = client_raw(client_bin, sock, {"op": "scroll", "id": 21})["container"]
+            assert abs(sc3["offset"]["y"] - 1800.0) < 0.01, sc3["offset"]
+            # Return to 360 so the overlay capture below exercises the upper-middle thumb region.
+            client_raw(client_bin, sock, {"op": "scroll-set", "id": 21, "y": 360})
+
             # Overlay scrollbar is awake right after scrolling (+100 ms fade-in).
             client_raw(client_bin, sock, {"op": "clock-advance", "ms": 100})
             p_awake = tmp / "awake.png"
@@ -191,15 +198,22 @@ def main() -> int:
             img_hover = read_png_rgb(p_hover)
             d_hover = diff_region(img_faded, img_hover, 370, 98, 384, 490)
             assert d_hover > 50, f"hovering near edge should wake & expand overlay scrollbar ({d_hover} differing px)"
+
+            # Clock settle completes cleanly after leaving the hover edge.
+            client_raw(client_bin, sock, {"op": "input", "kind": "move", "x": 200, "y": 240})
+            settled = client_raw(client_bin, sock, {"op": "clock-settle"})
+            assert settled.get("settled") is True and settled.get("capped") is False, settled
         finally:
             proc.terminate()
             try:
-                proc.wait(timeout=5)
+                rc = proc.wait(timeout=5)
             except subprocess.TimeoutExpired:
                 proc.kill()
-                proc.wait()
+                rc = proc.wait()
+        stderr = proc.stderr.read().decode("utf-8", errors="replace") if proc.stderr else ""
+        assert rc == 0, f"smooth-scroll exited with {rc}: {stderr}"
 
-        print("e2e_smooth_scroll: OK (exact driver wheel/scroll-set, overlay wake/fade/hover)")
+        print("e2e_smooth_scroll: OK (exact driver wheel/scroll-set/scroll-into-view, overlay wake/fade/hover/settle)")
     return 0
 
 

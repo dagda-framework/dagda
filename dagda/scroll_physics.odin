@@ -10,9 +10,8 @@ import "core:math"
 
 SCROLL_WHEEL_ANIM_MS         :: f32(110)   // eased duration for discrete mouse-wheel notches
 SCROLL_MOMENTUM_ARM_MS       :: f32(45)    // quiet gap after precise trackpad input before coast engages
-SCROLL_MOMENTUM_RESET_MS     :: f32(90)    // gap that resets gesture velocity tracker
 SCROLL_MOMENTUM_TAU_SEC      :: f64(0.325) // exponential decay time constant (~0.952 per 16 ms)
-SCROLL_MOMENTUM_MIN_START    :: f64(60.0)  // px/s minimum release speed to start coasting
+SCROLL_MOMENTUM_MIN_START    :: f64(180.0) // px/s minimum release speed to start coasting
 SCROLL_MOMENTUM_STOP_VEL     :: f64(8.0)   // px/s cutoff where coasting settles to rest
 SCROLL_MOMENTUM_MAX_VEL      :: f64(6000.0)
 
@@ -52,11 +51,14 @@ Scroll_Axis_Physics :: struct {
 	wheel_duration_ms:  f32,
 
 	// Trackpad velocity tracker & synthetic momentum coast.
-	tracking_active:    bool,
-	tracking_idle_ms:   f32,
-	tracked_vel:        f64, // px/s
-	momentum_active:    bool,
-	momentum_vel:       f64, // px/s
+	tracking_active:       bool,
+	tracking_idle_ms:      f32,
+	tracking_samples:      int,
+	tracked_vel:           f64, // px/s
+	last_sample_delta:     f64,
+	pending_same_ms_delta: f64,
+	momentum_active:       bool,
+	momentum_vel:          f64, // px/s
 
 	// Rubber-band overscroll displacement & spring-back velocity.
 	// overscroll < 0 means pulled past leading edge (top/left);
@@ -102,13 +104,10 @@ scroll_classify_wheel :: proc(dx, dy: f32, integer_x, integer_y: i32) -> Scroll_
 	if !is_whole(dx) || !is_whole(dy) {
 		return .Trackpad_Precise
 	}
-	// Whole-integer deltas: if SDL reported non-zero integer ticks (or both
-	// integer fields are 0 because of an older/synthetic source with integer
-	// deltas), treat as discrete wheel notch.
+	// Whole-integer deltas require non-zero SDL integer ticks so coalesced
+	// fractional trackpad events that happen to sum to a whole number (with
+	// integer_x == 0 && integer_y == 0) stay Trackpad_Precise.
 	if integer_x != 0 || integer_y != 0 {
-		return .Wheel_Notch
-	}
-	if math.abs(dx) >= 0.99 || math.abs(dy) >= 0.99 {
 		return .Wheel_Notch
 	}
 	return .Trackpad_Precise
@@ -192,6 +191,10 @@ scroll_axis_apply_delta :: proc(
 	if kind == .Wheel_Notch {
 		// Cancel trackpad momentum and start/extend the short eased wheel step.
 		a.tracking_active = false
+		a.tracking_idle_ms = 0
+		a.tracking_samples = 0
+		a.last_sample_delta = 0
+		a.pending_same_ms_delta = 0
 		a.momentum_active = false
 		a.momentum_vel = 0
 		a.tracked_vel = 0
@@ -224,31 +227,66 @@ scroll_axis_apply_delta :: proc(
 	}
 
 	// Precise trackpad delta: apply immediately for 1:1 finger tracking.
-	a.wheel_anim_active = false
+	// If a discrete wheel ease was in flight in the same direction, finish it
+	// into base_offset so switching to precise input never drops distance.
+	base_offset := cur_offset
+	if a.wheel_anim_active {
+		if (a.wheel_target - cur_offset) * delta >= 0 {
+			base_offset = clamp(a.wheel_target, 0, mx)
+		}
+		a.wheel_anim_active = false
+	}
 	a.momentum_active = false
 	a.momentum_vel = 0
 
 	// Track instantaneous velocity for platforms where the OS does not deliver
-	// momentum wheel events.
+	// momentum wheel events. Require at least 2 same-direction samples before
+	// arming momentum so a single isolated fractional event (such as a hi-res
+	// mouse wheel detent) never flings.
 	if !cfg.os_supplies_momentum {
 		sample_dt_ms := dt_since_prev_ms
-		if !a.tracking_active || sample_dt_ms <= 0 || sample_dt_ms > SCROLL_MOMENTUM_RESET_MS {
-			// First sample of a gesture: seed conservatively assuming ~16 ms frame.
-			inst_vel := delta / 0.016
-			a.tracked_vel = clamp(inst_vel * 0.5, -SCROLL_MOMENTUM_MAX_VEL, SCROLL_MOMENTUM_MAX_VEL)
-		} else {
-			clamped_dt_s := f64(clamp(sample_dt_ms, 4, 50)) / 1000.0
-			inst_vel := delta / clamped_dt_s
-			// Reset quickly on direction reversal.
-			if a.tracked_vel * inst_vel < 0 {
-				a.tracked_vel = inst_vel * 0.65
+		if !a.tracking_active || sample_dt_ms > SCROLL_MOMENTUM_ARM_MS {
+			a.tracking_active = true
+			a.tracking_idle_ms = 0
+			a.tracking_samples = 1
+			a.tracked_vel = 0
+			a.last_sample_delta = delta
+			a.pending_same_ms_delta = 0
+		} else if sample_dt_ms <= 0 {
+			// Same-timestamp event: accumulate delta without resetting velocity.
+			if a.last_sample_delta * delta < 0 {
+				a.tracking_samples = 1
+				a.tracked_vel = 0
+				a.last_sample_delta = delta
+				a.pending_same_ms_delta = 0
 			} else {
-				a.tracked_vel = a.tracked_vel * 0.60 + inst_vel * 0.40
+				a.pending_same_ms_delta += delta
+				a.last_sample_delta = delta
 			}
-			a.tracked_vel = clamp(a.tracked_vel, -SCROLL_MOMENTUM_MAX_VEL, SCROLL_MOMENTUM_MAX_VEL)
+			a.tracking_idle_ms = 0
+		} else {
+			if a.last_sample_delta * delta < 0 {
+				a.tracking_samples = 1
+				a.tracked_vel = 0
+				a.last_sample_delta = delta
+				a.pending_same_ms_delta = 0
+			} else {
+				clamped_dt_s := f64(clamp(sample_dt_ms, 2, 80)) / 1000.0
+				inst_vel := (delta + a.pending_same_ms_delta) / clamped_dt_s
+				a.pending_same_ms_delta = 0
+				a.tracking_samples += 1
+				if a.tracking_samples == 2 {
+					a.tracked_vel = inst_vel
+				} else {
+					// Frame-rate independent exponential smoothing (tau = 25 ms).
+					alpha := 1.0 - math.exp(-clamped_dt_s / 0.025)
+					a.tracked_vel = a.tracked_vel * (1.0 - alpha) + inst_vel * alpha
+				}
+				a.tracked_vel = clamp(a.tracked_vel, -SCROLL_MOMENTUM_MAX_VEL, SCROLL_MOMENTUM_MAX_VEL)
+				a.last_sample_delta = delta
+			}
+			a.tracking_idle_ms = 0
 		}
-		a.tracking_active = true
-		a.tracking_idle_ms = 0
 	}
 
 	// Consume existing overscroll before moving the logical offset when
@@ -263,7 +301,7 @@ scroll_axis_apply_delta :: proc(
 				a.overscroll_vel = 0
 				a.overscroll_idle_ms = 0
 				a.spring_active = false
-				return clamp(cur_offset, 0, mx)
+				return clamp(base_offset, 0, mx)
 			}
 			rem += a.overscroll
 			a.overscroll = 0
@@ -273,7 +311,7 @@ scroll_axis_apply_delta :: proc(
 		}
 	}
 
-	raw_next := cur_offset + rem
+	raw_next := base_offset + rem
 	clamped_next := clamp(raw_next, 0, mx)
 	if cfg.overscroll_enabled && viewport_dim > 0 && raw_next != clamped_next {
 		excess := raw_next - clamped_next
@@ -342,11 +380,14 @@ scroll_axis_step :: proc(
 		a.tracking_idle_ms += dt_clamped
 		if a.tracking_idle_ms >= SCROLL_MOMENTUM_ARM_MS {
 			a.tracking_active = false
-			if !cfg.os_supplies_momentum && math.abs(a.tracked_vel) >= SCROLL_MOMENTUM_MIN_START {
+			if !cfg.os_supplies_momentum && a.tracking_samples >= 2 && math.abs(a.tracked_vel) >= SCROLL_MOMENTUM_MIN_START {
 				a.momentum_active = true
 				a.momentum_vel = a.tracked_vel
 			}
 			a.tracked_vel = 0
+			a.tracking_samples = 0
+			a.last_sample_delta = 0
+			a.pending_same_ms_delta = 0
 		}
 	}
 
@@ -507,9 +548,18 @@ scroll_overlay_step :: proc(ov: ^Scroll_Overlay_State, dt_ms: f32, reduced_motio
 	}
 
 	if ov.hold_ms > 0 {
-		ov.hold_ms = max(ov.hold_ms - dt, 0)
-		if ov.hold_ms == 0 && reduced_motion {
+		if dt_ms < ov.hold_ms {
+			ov.hold_ms -= dt_ms
+			return math.abs(ov.alpha - prev_a) > 0.001 || math.abs(ov.hover_expand - prev_e) > 0.001
+		}
+		rem := dt_ms - ov.hold_ms
+		ov.hold_ms = 0
+		if reduced_motion {
 			ov.alpha = 0
+			return math.abs(ov.alpha - prev_a) > 0.001 || math.abs(ov.hover_expand - prev_e) > 0.001
+		}
+		if rem > 0 && ov.alpha > 0 {
+			ov.alpha = max(ov.alpha - min(rem, 100) / SCROLL_OVERLAY_FADE_OUT_MS, 0)
 		}
 		return math.abs(ov.alpha - prev_a) > 0.001 || math.abs(ov.hover_expand - prev_e) > 0.001
 	}

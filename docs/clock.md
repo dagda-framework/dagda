@@ -12,6 +12,7 @@ Every host time source reads the same host clock:
 - tooltip hover/focus delay (`tooltip_update`)
 - keymap sequence timeouts and user keymap reload polls (`keymap_tick`, `keymap_poll_user`)
 - element transitions (`transition_advance`)
+- scroll physics, overscroll spring-back, and overlay scroll bar fades (`scroll_tick`)
 - animated images (`image_anim_tick` — WebP, GIF, APNG)
 - periodic system appearance polls (`appearance_poll_periodic`)
 - app timers (`sdlhost.set_timer`, `sdlhost.set_interval`, `sdlhost.cancel_timer`, `sdlhost.host_now_ms`)
@@ -43,6 +44,7 @@ In multi-window apps, `dagda-client "$SOCK" --window <id> clock ...` (or the raw
 - pending tooltip delays
 - pending keymap sequence timeouts
 - active element transitions
+- active scroll animations (eased wheel steps, momentum coasts, overscroll springs, and overlay scroll bar holds/fades)
 
 Repeating work (caret blink, `set_interval`, periodic keymap polls) still fires as time passes during `advance` or `settle`, but does not prevent `settle` from completing once finite work is done. `settle` is strictly bounded (`max_ms` default `10000`, cap `60000`; `max_steps` default `500`, cap `2000`): an unbounded chain of self-rescheduling one-shot timers stops cleanly with `"settled": false, "capped": true`.
 
