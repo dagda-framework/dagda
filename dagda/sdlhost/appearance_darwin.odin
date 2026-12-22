@@ -138,9 +138,16 @@ platform_always_show_access_keys :: proc() -> bool {
 @(private = "package")
 platform_query_appearance :: proc() -> dagda.System_Appearance {
 	out := dagda.System_Appearance{
-		color_scheme = appearance_sdl_color_scheme(),
-		text_scale   = 1.0,
-		contrast     = .Normal,
+		color_scheme    = appearance_sdl_color_scheme(),
+		text_scale      = 1.0,
+		contrast        = .Normal,
+		scrollbar_style = .Overlay,
+	}
+	sb_buf: [64]u8
+	if sb, ok := cf_pref_string("NSGlobalDomain", "AppleShowScrollBars", sb_buf[:]); ok {
+		if sb == "Always" {
+			out.scrollbar_style = .Always
+		}
 	}
 	if rm, ok := cf_pref_bool("com.apple.universalaccess", "reduceMotion"); ok && rm {
 		out.reduced_motion = true

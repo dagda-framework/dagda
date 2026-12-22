@@ -48,6 +48,7 @@ Appearance_Override_Mask :: enum u8 {
 	Reduced_Motion,
 	Locale,
 	Palette,
+	Scrollbar_Style,
 }
 @(private = "package")
 Appearance_Override_Set :: bit_set[Appearance_Override_Mask]
@@ -365,6 +366,13 @@ appearance_apply_env_overrides :: proc(base: dagda.System_Appearance) -> dagda.S
 			out.reduced_motion = b
 		}
 	}
+	if v, ok := os.lookup_env("DAGDA_SCROLLBAR_STYLE", context.allocator); ok {
+		defer delete(v)
+		switch strings.to_lower(strings.trim_space(v), context.temp_allocator) {
+		case "overlay", "auto", "whenscrolling": out.scrollbar_style = .Overlay
+		case "always", "classic":                out.scrollbar_style = .Always
+		}
+	}
 	appearance_env_ui_font(&out)
 	return dagda.appearance_normalize(out)
 }
@@ -376,7 +384,8 @@ appearance_apply_control_overrides :: proc(s: ^Appearance_State, base: dagda.Sys
 	if .Accent in s.override_mask         { out.accent = s.override_val.accent; out.has_accent = s.override_val.has_accent }
 	if .Text_Scale in s.override_mask     { out.text_scale = s.override_val.text_scale }
 	if .Contrast in s.override_mask       { out.contrast = s.override_val.contrast }
-	if .Reduced_Motion in s.override_mask { out.reduced_motion = s.override_val.reduced_motion }
+	if .Reduced_Motion in s.override_mask  { out.reduced_motion = s.override_val.reduced_motion }
+	if .Scrollbar_Style in s.override_mask { out.scrollbar_style = s.override_val.scrollbar_style }
 	if .Locale in s.override_mask         { out.locale = string(s.override_locale_buf[:s.override_locale_len]) }
 	if .Palette in s.override_mask {
 		out.desktop_palette = s.override_val.desktop_palette
@@ -489,9 +498,13 @@ appearance_refresh :: proc(h: ^Host) -> bool {
 	// SDL resets Windows dark mode on a desktop theme change (#449).
 	title_bar_color_invalidate(h)
 	h.system_reduced_motion = h.appearance.current.reduced_motion
+	if h.appearance.current.scrollbar_style != .Overlay {
+		scroll_clear_overlay_state(h)
+	}
 	if host_reduced_motion(h) {
 		_ = transition_advance(h, 0)
 		image_anim_apply_reduced_motion(h)
+		scroll_apply_reduced_motion(h)
 	}
 	if h.app.on_appearance != nil {
 		prev_host := dispatch_host
@@ -662,6 +675,8 @@ appearance_format_json :: proc(h: ^Host, include_changed := false, changed := fa
 	}
 	strings.write_string(&b, ",\"font_path\":")
 	driver.write_json_string(&b, h.font.loaded ? h.font.font_path : "")
+	strings.write_string(&b, ",\"scrollbar_style\":")
+	driver.write_json_string(&b, dagda.scrollbar_style_name(ap.scrollbar_style))
 	if include_changed {
 		strings.write_string(&b, changed ? ",\"changed\":true" : ",\"changed\":false")
 	}
@@ -864,6 +879,18 @@ host_driver_prefer_op :: proc(ctx: rawptr, frame: dagda.Frame, req: driver.Reque
 			}
 			next_mask += {.Palette}
 			saw_source = true
+			any_field = true
+		case "scrollbar_style":
+			s, is_str := val.(json.String)
+			if !is_str {
+				return driver.reply_error("Invalid_Preference"), false
+			}
+			switch strings.to_lower(s, context.temp_allocator) {
+			case "overlay": next_val.scrollbar_style = .Overlay
+			case "always":  next_val.scrollbar_style = .Always
+			case: return driver.reply_error("Invalid_Preference"), false
+			}
+			next_mask += {.Scrollbar_Style}
 			any_field = true
 		case:
 			return driver.reply_error("Invalid_Preference"), false

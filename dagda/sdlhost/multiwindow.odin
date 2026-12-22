@@ -432,6 +432,8 @@ open_window :: proc(session: ^Window_Session, app: App) -> (id: Window_Id, handl
 		control_stdin_on = session.opts.control_stdin
 	}
 	host_init_window_resources(h, control_stdin_on, session.opts.reduced_motion, session.opts.driven_clock, session.video_driver)
+	h.scroll.physics_enabled = len(session.opts.script_path) == 0 && !control_stdin_on
+	scroll_init_env_overrides(&h.scroll)
 	h.logs = &session.logs
 	h.perf.enabled = session.logs.enabled
 	appearance_init(h, deterministic)
@@ -881,6 +883,11 @@ multi_tick_windows :: proc(session: ^Window_Session, ticks: u64, anim_dt_ms: f32
 		}
 		if session.running && !slot.closing && !h.clock.driven && anim_dt_ms > 0 {
 			_ = transition_advance(h, anim_dt_ms)
+			_, scroll_ok := scroll_tick(h, anim_dt_ms)
+			if !scroll_ok {
+				session.exit_code = 1
+				session.running = false
+			}
 		}
 		if session.running && !slot.closing && !host_sync_hover_target(h) {
 			session.exit_code = 1
@@ -1554,11 +1561,24 @@ run_multi :: proc(app: Multi_App, opts: Run_Options = {}) -> int {
 			wait_ms = 1 // a script step per pass, as run
 		}
 		now := sdl.GetTicks()
+		was_animating := false
+		was_scroll_hold := false
 		for slot in session.windows {
 			if slot.closing {
 				continue
 			}
-			if (slot.host.a11y.active || (!control_stdin_on && !slot.host.clock.driven && (transition_has_active(&slot.host.transitions) || overlay_motion_has_active(&slot.host.overlay_motion)))) && wait_ms > 16 {
+			if !control_stdin_on && !slot.host.clock.driven {
+				if transition_has_active(&slot.host.transitions) || overlay_motion_has_active(&slot.host.overlay_motion) || scroll_has_active_frame_animation(&slot.host) {
+					was_animating = true
+				} else if scroll_has_active_motion(&slot.host) {
+					was_scroll_hold = true
+				}
+				if (transition_has_active(&slot.host.transitions) || overlay_motion_has_active(&slot.host.overlay_motion)) && wait_ms > 16 {
+					wait_ms = 16
+				}
+				wait_ms = scroll_wait_ms(&slot.host, wait_ms)
+			}
+			if slot.host.a11y.active && wait_ms > 16 {
 				wait_ms = 16
 			}
 			if !slot.host.clock.driven {
@@ -1647,9 +1667,22 @@ run_multi :: proc(app: Multi_App, opts: Run_Options = {}) -> int {
 
 		ticks := sdl.GetTicks()
 		anim_dt_ms: f32 = 0
-		if !control_stdin_on && ticks > last_anim_tick {
-			anim_dt_ms = f32(ticks - last_anim_tick)
-			last_anim_tick = ticks
+		if !control_stdin_on {
+			started_anim := false
+			if !was_animating {
+				for slot in session.windows {
+					if !slot.closing && !slot.host.clock.driven && (transition_has_active(&slot.host.transitions) || overlay_motion_has_active(&slot.host.overlay_motion) || scroll_has_active_frame_animation(&slot.host)) {
+						started_anim = true
+						break
+					}
+				}
+			}
+			if (!was_animating && !was_scroll_hold) || started_anim {
+				last_anim_tick = ticks
+			} else if ticks > last_anim_tick {
+				anim_dt_ms = f32(ticks - last_anim_tick)
+				last_anim_tick = ticks
+			}
 		}
 		multi_tick_windows(&session, ticks, anim_dt_ms)
 	}

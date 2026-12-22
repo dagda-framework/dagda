@@ -547,6 +547,12 @@ jobs:
           python3 examples/animated-panel/tests/e2e_animated_panel.py
           python3 examples/enter-exit-motion/tests/e2e_enter_exit_motion.py
 
+      - name: Run the smooth scroll and overlay scrollbar acceptance test (#440)
+        env:
+          SDL_AUDIODRIVER: dummy
+          NO_AT_BRIDGE: "1"
+        run: python3 examples/smooth-scroll/tests/e2e_smooth_scroll.py
+
       - name: Run the bundled icon set tests and light/dark acceptance test (#442)
         env:
           SDL_VIDEODRIVER: dummy

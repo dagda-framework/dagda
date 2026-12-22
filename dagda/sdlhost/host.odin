@@ -2376,10 +2376,17 @@ parse_pointer_modifiers :: proc(names: string) -> (mods: Key_Mods, ok: bool) {
 // instance IDs and reserves the top two values for touch and pen.
 @(private = "package")
 SCOPED_MODS_MOUSE_ID :: sdl.MouseID(0x4D4F_4400)
+@(private = "package")
+SCOPED_MODS_EXACT_WHEEL_BIT :: sdl.MouseID(0x80)
 
 @(private = "package")
 scoped_mods_mouse_id :: proc(mods: Key_Mods) -> sdl.MouseID {
 	return SCOPED_MODS_MOUSE_ID | sdl.MouseID(transmute(u8)mods)
+}
+
+@(private = "package")
+is_exact_wheel_event :: proc(which: sdl.MouseID) -> bool {
+	return (which & ~sdl.MouseID(0xFF)) == SCOPED_MODS_MOUSE_ID && (which & SCOPED_MODS_EXACT_WHEEL_BIT) != 0
 }
 
 // scoped_pointer_modifiers reads the modifiers an injected click carries.
@@ -2401,7 +2408,7 @@ push_sdl_wheel :: proc(window: ^sdl.Window, x, y, dx, dy: f32, mods: Key_Mods = 
 	ev: sdl.Event
 	ev.type = .MOUSE_WHEEL
 	ev.wheel.windowID = sdl.GetWindowID(window)
-	ev.wheel.which = mods == {} ? sdl.MouseID(0) : scoped_mods_mouse_id(mods)
+	ev.wheel.which = SCOPED_MODS_MOUSE_ID | SCOPED_MODS_EXACT_WHEEL_BIT | sdl.MouseID(transmute(u8)mods)
 	ev.wheel.x = dx
 	ev.wheel.y = dy
 	ev.wheel.mouse_x, ev.wheel.mouse_y = window_point_from_logical(window, x, y)
@@ -4897,12 +4904,15 @@ host_enable_vsync :: proc(h: ^Host, control_stdin, scripted: bool) {
 // same window, device and direction flag, finite deltas, and no axis that
 // reverses. A reversal must not merge, because an offset clamped at an edge
 // between the two events would end somewhere else.
-@(private = "file")
+@(private = "package")
 wheel_events_merge :: proc(ev, next: sdl.MouseWheelEvent) -> bool {
 	finite :: proc(v: f32) -> bool { return !math.is_nan(v) && !math.is_inf(v) }
+	ev_discrete := ev.integer_x != 0 || ev.integer_y != 0
+	next_discrete := next.integer_x != 0 || next.integer_y != 0
 	return next.windowID == ev.windowID &&
 	       next.which == ev.which &&
 	       next.direction == ev.direction &&
+	       ev_discrete == next_discrete &&
 	       finite(ev.x) && finite(ev.y) && finite(next.x) && finite(next.y) &&
 	       ev.x * next.x >= 0 && ev.y * next.y >= 0
 }
@@ -4924,8 +4934,11 @@ host_coalesce_queued_wheel_event :: proc(ev: ^sdl.Event, next_ev: ^sdl.Event) ->
 		}
 		ev.wheel.x += peek.wheel.x
 		ev.wheel.y += peek.wheel.y
+		ev.wheel.integer_x += peek.wheel.integer_x
+		ev.wheel.integer_y += peek.wheel.integer_y
 		ev.wheel.mouse_x = peek.wheel.mouse_x
 		ev.wheel.mouse_y = peek.wheel.mouse_y
+		ev.wheel.timestamp = peek.wheel.timestamp
 	}
 	return false
 }
@@ -5384,6 +5397,8 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 	}
 
 	running := !h.quit_requested
+	h.scroll.physics_enabled = len(opts.script_path) == 0 && !control_stdin_on
+	scroll_init_env_overrides(&h.scroll)
 	h.overlay_motion.enabled = overlay_motion_should_enable(opts.script_path, control_stdin_on, h.clock.driven, false)
 	exit_code := 0
 	wait_ms: c.int = (h.a11y.active || h.single_instance.active) ? 16 : 100
@@ -5401,9 +5416,14 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 	for running && !signal_is_stopped() {
 		ev: sdl.Event
 		now := host_clock_now(&h)
+		was_animating := !control_stdin_on && !h.clock.driven && (transition_has_active(&h.transitions) || overlay_motion_has_active(&h.overlay_motion) || scroll_has_active_frame_animation(&h))
+		was_scroll_hold := !control_stdin_on && !h.clock.driven && !was_animating && scroll_has_active_motion(&h)
 		eff_wait_ms := wait_ms
-		if !control_stdin_on && !h.clock.driven && (transition_has_active(&h.transitions) || overlay_motion_has_active(&h.overlay_motion)) && eff_wait_ms > 16 {
-			eff_wait_ms = 16
+		if !control_stdin_on && !h.clock.driven {
+			if (transition_has_active(&h.transitions) || overlay_motion_has_active(&h.overlay_motion)) && eff_wait_ms > 16 {
+				eff_wait_ms = 16
+			}
+			eff_wait_ms = scroll_wait_ms(&h, eff_wait_ms)
 		}
 		poll_wait_ms := h.clock.driven ? eff_wait_ms : image_anim_wait_ms(&h, now, host_clock_wait_ms(&h, now, keymap_wait_ms(&h, now, tooltip_wait_ms(&h.tooltip, now, caret_wait_ms(&h.caret_blink, now, eff_wait_ms, h.text_edit.focused)))))
 		if sdl.WaitEventTimeout(&ev, poll_wait_ms) {
@@ -5598,8 +5618,20 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 		}
 		if running && !control_stdin_on && !h.clock.driven {
 			anim_now := sdl.GetTicks()
-			if anim_now > last_anim_tick {
-				_ = transition_advance(&h, f32(anim_now - last_anim_tick))
+			started_anim := !was_animating && (transition_has_active(&h.transitions) || overlay_motion_has_active(&h.overlay_motion) || scroll_has_active_frame_animation(&h))
+			if (!was_animating && !was_scroll_hold) || started_anim {
+				// Any transition, wheel ease, or trackpad/hover animation that
+				// started during an idle or static-overlay-hold WaitEventTimeout
+				// begins at t=0 rather than inheriting the sleep duration (#440).
+				last_anim_tick = anim_now
+			} else if anim_now > last_anim_tick {
+				anim_dt := f32(anim_now - last_anim_tick)
+				_ = transition_advance(&h, anim_dt)
+				_, scroll_ok := scroll_tick(&h, anim_dt)
+				if !scroll_ok {
+					exit_code = 1
+					running = false
+				}
 				last_anim_tick = anim_now
 			}
 		}

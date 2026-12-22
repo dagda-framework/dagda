@@ -1456,7 +1456,19 @@ damage_hash_overlays :: proc(h: ^Host, output_clip: sdl.Rect, scale_x, scale_y: 
 	d := &h.damage
 
 	// 1. Scrollbars.
+	overlay_mode := h.appearance.current.scrollbar_style == .Overlay
 	for sc in h.frame.scroll_containers {
+		ov_alpha: f32 = 1
+		ov_expand: f32 = 0
+		over_x, over_y: f32 = 0, 0
+		if e := scroll_find_entry(&h.scroll, sc.id); e != nil {
+			if overlay_mode {
+				ov_alpha = e.overlay.alpha
+				ov_expand = e.overlay.hover_expand
+			}
+			over_x = f32(e.physics.x.overscroll)
+			over_y = f32(e.physics.y.overscroll)
+		}
 		if track, thumb, ok := scroll_vbar_rects(sc); ok {
 			hv := DAMAGE_FNV_OFFSET
 			dh_u64(&hv, 0x5C80_0001)
@@ -1464,7 +1476,11 @@ damage_hash_overlays :: proc(h: ^Host, output_clip: sdl.Rect, scale_x, scale_y: 
 			dh_rect(&hv, track)
 			dh_rect(&hv, thumb)
 			dh_bool(&hv, h.scroll.dragging && h.scroll.drag_id == sc.id && !h.scroll.drag_horizontal)
-			r_px := intersect_sdl_rect(damage_frect_to_px(scale_frect({track.x, track.y, track.width, track.height}, scale_x, scale_y), 2), output_clip)
+			dh_bool(&hv, overlay_mode)
+			dh_f32(&hv, ov_alpha)
+			dh_f32(&hv, ov_expand)
+			dh_f32(&hv, over_y)
+			r_px := intersect_sdl_rect(damage_frect_to_px(scale_frect({track.x - 4, track.y, track.width + 6, track.height}, scale_x, scale_y), 2), output_clip)
 			damage_scatter(d, r_px, hv)
 		}
 		if track, thumb, ok := scroll_hbar_rects(sc); ok {
@@ -1474,7 +1490,11 @@ damage_hash_overlays :: proc(h: ^Host, output_clip: sdl.Rect, scale_x, scale_y: 
 			dh_rect(&hv, track)
 			dh_rect(&hv, thumb)
 			dh_bool(&hv, h.scroll.dragging && h.scroll.drag_id == sc.id && h.scroll.drag_horizontal)
-			r_px := intersect_sdl_rect(damage_frect_to_px(scale_frect({track.x, track.y, track.width, track.height}, scale_x, scale_y), 2), output_clip)
+			dh_bool(&hv, overlay_mode)
+			dh_f32(&hv, ov_alpha)
+			dh_f32(&hv, ov_expand)
+			dh_f32(&hv, over_x)
+			r_px := intersect_sdl_rect(damage_frect_to_px(scale_frect({track.x, track.y - 4, track.width, track.height + 6}, scale_x, scale_y), 2), output_clip)
 			damage_scatter(d, r_px, hv)
 		}
 	}
