@@ -159,6 +159,12 @@ Button_Style :: struct {
 	pressed_surface:  Maybe(Surface),
 	disabled_surface: Maybe(Surface),
 	pressed_offset:   Maybe(Point),
+	// Optional vector icon drawn inside the button (#442), appended last.
+	icon_image_id:      u64,
+	icon_size:          f32,          // logical points; <= 0 defaults to 16
+	icon_tint:          Maybe(Color), // defaults to button text colour
+	icon_hover_tint:    Maybe(Color), // defaults to icon_tint
+	icon_disabled_tint: Maybe(Color), // defaults to button disabled_text colour
 }
 
 Button_Style_Entry :: struct {
@@ -185,7 +191,11 @@ button_style_is_set :: proc(s: Button_Style) -> bool {
 	_, o := s.pressed_surface.?
 	_, p := s.disabled_surface.?
 	_, q := s.pressed_offset.?
-	return a || b || c || d || e || f || g || h || i || j || k || l || m || n || o || p || q
+	_, r := s.icon_tint.?
+	_, u := s.icon_hover_tint.?
+	_, v := s.icon_disabled_tint.?
+	return a || b || c || d || e || f || g || h || i || j || k || l || m || n || o || p || q ||
+		s.icon_image_id != 0 || r || u || v
 }
 
 // button_style_face_is_set reports whether any field other than the
@@ -196,6 +206,7 @@ button_style_face_is_set :: proc(s: Button_Style) -> bool {
 	t.disabled_fill, t.disabled_border, t.disabled_text = nil, nil, nil
 	t.disabled_surface = nil
 	t.pressed_offset = nil
+	t.icon_disabled_tint = nil
 	return button_style_is_set(t)
 }
 

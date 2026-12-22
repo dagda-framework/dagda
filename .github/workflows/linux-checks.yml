@@ -544,6 +544,15 @@ jobs:
           NO_AT_BRIDGE: "1"
         run: python3 examples/animated-panel/tests/e2e_animated_panel.py
 
+      - name: Run the bundled icon set tests and light/dark acceptance test (#442)
+        env:
+          SDL_VIDEODRIVER: dummy
+          SDL_AUDIODRIVER: dummy
+          NO_AT_BRIDGE: "1"
+        run: |
+          ./scripts/odin.sh test dagda/icons -collection:dagda=.
+          python3 examples/icons/tests/e2e_icons.py
+
       - name: Measure the painted position of an interrupted spring transition (#301)
         env:
           SDL_AUDIODRIVER: dummy

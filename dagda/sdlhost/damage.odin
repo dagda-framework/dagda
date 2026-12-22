@@ -660,6 +660,11 @@ dh_button_style :: proc(h: ^Host, hv: ^u64, st: dagda.Button_Style) {
 	dh_maybe_surface(h, hv, st.pressed_surface)
 	dh_maybe_surface(h, hv, st.disabled_surface)
 	if v, ok := st.pressed_offset.?; ok { dh_bool(hv, true); dh_point(hv, v) } else { dh_bool(hv, false) }
+	dh_u64(hv, st.icon_image_id)
+	dh_f32(hv, st.icon_size)
+	dh_maybe_color(hv, st.icon_tint)
+	dh_maybe_color(hv, st.icon_hover_tint)
+	dh_maybe_color(hv, st.icon_disabled_tint)
 }
 
 @(private = "file")
@@ -1520,6 +1525,7 @@ damage_hash_overlays :: proc(h: ^Host, output_clip: sdl.Rect, scale_x, scale_y: 
 				dh_u64(&hv, u64(item.info.id))
 				dh_string(&hv, item.text)
 				dh_bool(&hv, item.enabled)
+				dh_int(&hv, int(menu_item_icon(h, item.info.id)))
 				// Hash what the painter reads (h.app.menu_checks via
 				// menu_item_checked); h.frame carries no menu checks, so a
 				// check toggled while the menu stays open went unseen.

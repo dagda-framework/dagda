@@ -298,7 +298,32 @@ button_draw :: proc(
 	if is_picker {
 		color_picker_draw_value(h, rect_face, picker, scale_x, scale_y, opacity)
 	}
+	if lay.has_icon && style.icon_image_id != 0 {
+		base_col := dagda.Color{text_col.r, text_col.g, text_col.b, text_col.a}
+		icon_col := base_col
+		if inert {
+			icon_col = style.icon_disabled_tint.? or_else base_col
+		} else if is_hovered || is_pressed {
+			icon_col = style.icon_hover_tint.? or_else (style.icon_tint.? or_else base_col)
+		} else {
+			icon_col = style.icon_tint.? or_else base_col
+		}
+		if opacity < 1 {
+			icon_col = transition_scale_color_alpha(icon_col, opacity)
+		}
+		icon_px := scale_frect({lay.icon.x, lay.icon.y, lay.icon.width, lay.icon.height}, scale_x, scale_y)
+		icon_g := Graphic{
+			id         = el.info.id,
+			image_id   = style.icon_image_id,
+			image_fit  = .Fit,
+			image_tint = icon_col,
+		}
+		draw_image(h, icon_g, icon_px, scale_x, scale_y, 0, opacity, frame_canvas_scale(h.frame, el.zoomed))
+	}
 	tx, ty, px := lay.text.x, lay.text.y, lay.px
+	if len(el.text) == 0 {
+		return
+	}
 	if lay.is_trigger {
 		// The value stops at the chevron slot, where the audit measures it
 		// as cut (#238), rather than painting under the chevron.
@@ -333,6 +358,8 @@ Button_Text_Layout :: struct {
 	text:       dagda.Rect, // the text's box at its measured width
 	is_trigger: bool,       // a dropdown or colour picker trigger
 	chevron:    dagda.Rect, // its chevron slot at the trailing end
+	has_icon:   bool,       // optional bundled or custom button icon (#442)
+	icon:       dagda.Rect,
 }
 
 // button_text_layout lays out el's text in bounds (logical window points).
@@ -354,9 +381,24 @@ button_text_layout :: proc(h: ^Host, el: dagda.Resolved_Element, bounds: dagda.R
 			px = max(size * canvas_scale, 1)
 		}
 	}
-	tw := font_measure_width(&h.font, el.text, px)
+	tw := len(el.text) > 0 ? font_measure_width(&h.font, el.text, px) : f32(0)
 	tx := bounds.x + max((bounds.width - tw) * 0.5, 12)
-	if styled {
+	if styled && style.icon_image_id != 0 && !is_dropdown && !is_picker {
+		isz := (style.icon_size > 0 ? style.icon_size : f32(16)) * canvas_scale
+		isz = min(isz, max(bounds.height - 6, 4))
+		gap := len(el.text) > 0 ? f32(6) * canvas_scale : f32(0)
+		total_w := isz + gap + tw
+		inset := max(style.inset.? or_else 12, 0) * canvas_scale
+		start_x: f32
+		switch style.align.? or_else .Center {
+		case .Left:   start_x = bounds.x + inset
+		case .Right:  start_x = bounds.x + bounds.width - inset - total_w
+		case .Center: start_x = bounds.x + (bounds.width - total_w) * 0.5
+		}
+		out.has_icon = true
+		out.icon = {x = start_x, y = bounds.y + (bounds.height - isz) * 0.5, width = isz, height = isz}
+		tx = start_x + isz + gap
+	} else if styled {
 		inset := max(style.inset.? or_else 12, 0) * (dagda.button_style_is_set(style) ? canvas_scale : text_scale)
 		switch style.align.? or_else .Center {
 		case .Left:   tx = bounds.x + inset

@@ -7,6 +7,7 @@ import _ "core:image/jpeg"
 import _ "core:image/png"
 import "core:math"
 import "dagda:dagda"
+import "dagda:dagda/icons"
 import sdl "vendor:sdl3"
 
 // Asset IDs identify immutable pixel content across elements and rebuilds.
@@ -130,6 +131,9 @@ destroy_image_cache :: proc(h: ^Host) {
 
 prune_image_cache :: proc(h: ^Host) {
 	outer: for i := len(h.image_cache)-1; i >= 0; i -= 1 {
+		if icons.is_icon_image_id(h.image_cache[i].id) {
+			continue outer
+		}
 		for src in h.app.images {
 			if len(src.bytes) != 0 && src.id == h.image_cache[i].id { continue outer }
 		}
@@ -301,6 +305,14 @@ cached_image :: proc(h: ^Host, id: u64) -> Cached_Image {
 		}
 		image_cache_enforce_cap(h)
 		return item
+	}
+	if ic, ok := icons.from_image_id(id); ok {
+		src := Image_Source{
+			id     = id,
+			format = .SVG,
+			bytes  = icons.svg_bytes(ic),
+		}
+		return image_load_processed(h, src)
 	}
 	return {}
 }
