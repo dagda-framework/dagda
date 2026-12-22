@@ -7,6 +7,7 @@ import _ "core:image/jpeg"
 import _ "core:image/png"
 import "core:math"
 import "dagda:dagda"
+import "dagda:dagda/icons"
 import sdl "vendor:sdl3"
 
 // Asset IDs identify immutable pixel content across elements and rebuilds.
@@ -89,6 +90,8 @@ Cached_Image :: struct {
 	// #363: bumped whenever an animated frame or SVG raster changes, so
 	// dirty-region tile hashes invalidate every tile showing this image.
 	frame_revision: u64,
+	// #442: true only when auto-resolved from dagda/icons (never for App.images).
+	is_bundled_icon: bool,
 }
 
 // image_item_ready reports an entry that can be painted: a texture, or the
@@ -130,6 +133,9 @@ destroy_image_cache :: proc(h: ^Host) {
 
 prune_image_cache :: proc(h: ^Host) {
 	outer: for i := len(h.image_cache)-1; i >= 0; i -= 1 {
+		if h.image_cache[i].is_bundled_icon {
+			continue outer
+		}
 		for src in h.app.images {
 			if len(src.bytes) != 0 && src.id == h.image_cache[i].id { continue outer }
 		}
@@ -301,6 +307,23 @@ cached_image :: proc(h: ^Host, id: u64) -> Cached_Image {
 		}
 		image_cache_enforce_cap(h)
 		return item
+	}
+	if ic, ok := icons.from_image_id(id); ok {
+		src := Image_Source{
+			id     = id,
+			format = .SVG,
+			bytes  = icons.svg_bytes(ic),
+		}
+		res := image_load_processed(h, src)
+		if !res.failed {
+			for &it in h.image_cache {
+				if it.id == id {
+					it.is_bundled_icon = true
+					break
+				}
+			}
+		}
+		return res
 	}
 	return {}
 }

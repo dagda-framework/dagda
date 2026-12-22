@@ -238,7 +238,7 @@ chrome_notes_for_closed_menus :: proc(h: ^Host, out: ^[dynamic]Chrome_Text_Note)
 		x := clamp(tr.x, 0, max(vp_w - w, 0))
 		y := min(m.bar_h, max(vp_h - ht, 0))
 		popup := dagda.Rect{x, y, w, ht}
-		gutter := menu_items_checkable(h, items) ? m.check_gutter : 0
+		gutter := menu_items_leading_gutter(h, items) ? m.check_gutter : 0
 		for item, i in items {
 			if !item.enabled {
 				continue
