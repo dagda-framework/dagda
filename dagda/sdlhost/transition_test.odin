@@ -90,7 +90,8 @@ test_transition_id_keyed_geometry_opacity_color_and_retarget :: proc(t: ^testing
 	testing.expect(t, math.abs(mid_b.width - 160) < 0.5)
 	testing.expect(t, math.abs(transition_opacity_of(&h, 1) - 0.6) < 0.01)
 	mid_g := transition_graphic_of(&h, 1, state.graphics[0], 1)
-	testing.expect_value(t, mid_g.fill.g, u8(90))
+	want_mid := dagda.transition_lerp_color({40, 40, 60, 255}, {40, 140, 220, 255}, 0.5)
+	testing.expect_value(t, mid_g.fill, want_mid)
 
 	// Mid-flight retarget back to closed starts from current mid-flight width (160), not 240.
 	state.open = false

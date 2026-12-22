@@ -256,6 +256,7 @@ dropdown_open :: proc(h: ^Host, e: ^dagda.Dropdown_Entry) {
 	}
 	dropdown_set_highlight(h, e, start)
 	dropdown_sync_expanded(h)
+	overlay_fade_open(h, &h.overlay_motion.dropdown)
 	host_sync_driver_frame(h)
 }
 

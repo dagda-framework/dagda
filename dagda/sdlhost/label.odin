@@ -63,20 +63,32 @@ host_graphic_index_of :: proc(h: ^Host, id: dagda.Object_Id) -> (int, bool) {
 	return 0, false
 }
 
-// host_graphic_of returns the first Graphic in h.app.graphics matching id (#456).
+// host_graphic_of_live returns the first Graphic in h.app.graphics matching id.
 @(private = "package")
-host_graphic_of :: proc(h: ^Host, id: dagda.Object_Id) -> (Graphic, bool) {
+host_graphic_of_live :: proc(h: ^Host, id: dagda.Object_Id) -> (Graphic, bool) {
 	if idx, ok := host_graphic_index_of(h, id); ok {
 		return h.app.graphics[idx], true
 	}
 	return {}, false
 }
 
-// host_label_style_of returns the resolved Label_Style for id in h.frame in
-// O(1) when the host built its style index (> 32 entries), falling back to
-// dagda.label_style_of for small tables.
+// host_graphic_of returns the first Graphic in h.app.graphics matching id (#456),
+// falling back to a snapshotted Graphic for an exiting element (#438).
 @(private = "package")
-host_label_style_of :: proc(h: ^Host, id: dagda.Object_Id) -> dagda.Label_Style {
+host_graphic_of :: proc(h: ^Host, id: dagda.Object_Id) -> (Graphic, bool) {
+	if g, ok := host_graphic_of_live(h, id); ok {
+		return g, true
+	}
+	if len(h.transitions.exiting_order) > 0 {
+		if tr, ok := h.transitions.tracks[id]; ok && tr.exiting && tr.has_snap_graphic {
+			return tr.snap_graphic, true
+		}
+	}
+	return {}, false
+}
+
+@(private = "package")
+host_label_style_of_live :: proc(h: ^Host, id: dagda.Object_Id) -> dagda.Label_Style {
 	if len(h.label_style_index) > 0 {
 		if idx, ok := h.label_style_index[id]; ok && idx >= 0 && idx < len(h.frame.label_styles) {
 			return h.frame.label_styles[idx].style
@@ -86,9 +98,21 @@ host_label_style_of :: proc(h: ^Host, id: dagda.Object_Id) -> dagda.Label_Style 
 	return dagda.label_style_of(h.frame, id)
 }
 
-// host_button_style_of is host_label_style_of for h.frame.button_styles.
+// host_label_style_of returns the resolved Label_Style for id in h.frame in
+// O(1) when the host built its style index (> 32 entries), falling back to
+// dagda.label_style_of for small tables (or exiting snapshot for #438).
 @(private = "package")
-host_button_style_of :: proc(h: ^Host, id: dagda.Object_Id) -> (dagda.Button_Style, bool) {
+host_label_style_of :: proc(h: ^Host, id: dagda.Object_Id) -> dagda.Label_Style {
+	if len(h.transitions.exiting_order) > 0 {
+		if tr, ok := h.transitions.tracks[id]; ok && tr.exiting && tr.has_snap_label_style {
+			return tr.snap_label_style
+		}
+	}
+	return host_label_style_of_live(h, id)
+}
+
+@(private = "package")
+host_button_style_of_live :: proc(h: ^Host, id: dagda.Object_Id) -> (dagda.Button_Style, bool) {
 	if len(h.button_style_index) > 0 {
 		if idx, ok := h.button_style_index[id]; ok && idx >= 0 && idx < len(h.frame.button_styles) {
 			return h.frame.button_styles[idx].style, true
@@ -96,6 +120,20 @@ host_button_style_of :: proc(h: ^Host, id: dagda.Object_Id) -> (dagda.Button_Sty
 		return {}, false
 	}
 	return dagda.button_style_of(h.frame, id)
+}
+
+// host_button_style_of is host_label_style_of for h.frame.button_styles.
+@(private = "package")
+host_button_style_of :: proc(h: ^Host, id: dagda.Object_Id) -> (dagda.Button_Style, bool) {
+	if st, ok := host_button_style_of_live(h, id); ok {
+		return st, true
+	}
+	if len(h.transitions.exiting_order) > 0 {
+		if tr, ok := h.transitions.tracks[id]; ok && tr.exiting && tr.has_snap_button_style {
+			return tr.snap_button_style, true
+		}
+	}
+	return {}, false
 }
 
 // host_resolve_label_styles rebuilds the frame's resolved label-style table

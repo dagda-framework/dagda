@@ -234,6 +234,13 @@ menu_truncate :: proc(h: ^Host, depth: int) {
 	if d >= h.menu.depth {
 		return
 	}
+	if h.overlay_motion.enabled {
+		for lvl in d + 1 ..= h.menu.depth {
+			if lvl < len(h.overlay_motion.menus) {
+				overlay_fade_capture_exit(h, &h.overlay_motion.menus[lvl], menu_level_rect(h, lvl), overlay_draw_menu_level_cb, lvl)
+			}
+		}
+	}
 	h.menu.depth = d
 	h.needs_redraw = true
 	host_sync_driver_frame(h)
@@ -253,6 +260,9 @@ menu_open_submenu :: proc(h: ^Host, level: int, index: int, highlight_first: boo
 	h.menu.depth = level + 1
 	h.menu.sub[level] = {parent_id = items[index].info.id}
 	menu_level_set_highlight(h, level + 1, sub, highlight_first ? menu_first_enabled(sub) : -1)
+	if level + 1 < len(h.overlay_motion.menus) {
+		overlay_fade_open(h, &h.overlay_motion.menus[level + 1])
+	}
 	h.needs_redraw = true
 	host_sync_driver_frame(h)
 	return true

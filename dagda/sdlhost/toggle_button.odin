@@ -161,6 +161,13 @@ button_draw :: proc(
 		text_col = to_sdl_color(style.text.? or_else (pal.button_text.? or_else dagda.Color{248, 250, 255, 255}))
 	}
 
+	rect_face := rect
+	rect_draw := rect_px
+	inter := button_interaction(h, el)
+	active, has_active := dagda.button_surface_for(style, dagda.button_surface_state(inter))
+	if !has_active {
+		fill, border, text_col = overlay_motion_button_colors(h, el.info.id, fill, border, text_col, is_pressed)
+	}
 	if opacity < 1 {
 		fill = transition_scale_sdl_alpha(fill, opacity)
 		border = transition_scale_sdl_alpha(border, opacity)
@@ -174,12 +181,6 @@ button_draw :: proc(
 	defer if opacity < 1 {
 		sdl.SetRenderDrawBlendMode(r, old_blend)
 	}
-
-
-	rect_face := rect
-	rect_draw := rect_px
-	inter := button_interaction(h, el)
-	active, has_active := dagda.button_surface_for(style, dagda.button_surface_state(inter))
 	// The shadow is the active surface's own, at the unshifted bounds.
 	// pressed_offset moves the face and the label, not the shadow.
 	if has_active {

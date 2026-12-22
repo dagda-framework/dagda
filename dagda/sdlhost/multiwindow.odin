@@ -1554,7 +1554,7 @@ run_multi :: proc(app: Multi_App, opts: Run_Options = {}) -> int {
 			if slot.closing {
 				continue
 			}
-			if (slot.host.a11y.active || (!control_stdin_on && !slot.host.clock.driven && transition_has_active(&slot.host.transitions))) && wait_ms > 16 {
+			if (slot.host.a11y.active || (!control_stdin_on && !slot.host.clock.driven && (transition_has_active(&slot.host.transitions) || overlay_motion_has_active(&slot.host.overlay_motion)))) && wait_ms > 16 {
 				wait_ms = 16
 			}
 			if !slot.host.clock.driven {

@@ -27,6 +27,26 @@ Transition_Track :: struct {
 	curve: dagda.Transition_Curve,
 	props: dagda.Transition_Properties,
 
+	// Enter/exit presence specs and state (#438).
+	enter:             dagda.Transition_Presence,
+	exit:              dagda.Transition_Presence,
+	presence_curve:    dagda.Transition_Curve,
+	in_enter:          bool,
+	exiting:           bool,
+	exit_reduced_fade: bool,
+
+	// Paint-only snapshot kept for elements with exit.enabled so exiting
+	// elements continue painting after leaving h.frame/h.driver_frame.
+	snap_el:               dagda.Resolved_Element,
+	snap_text:             string,
+	snap_graphic:          Graphic,
+	has_snap_graphic:      bool,
+	snap_label_style:      dagda.Label_Style,
+	has_snap_label_style:  bool,
+	snap_button_style:     dagda.Button_Style,
+	has_snap_button_style: bool,
+	snap_z_order:          int,
+
 	geom_active:     bool,
 	geom_elapsed_ms: f32,
 	geom_from:       dagda.Rect,
@@ -68,8 +88,10 @@ Transition_Track :: struct {
 
 @(private = "package")
 Transition_State :: struct {
-	tracks:       map[dagda.Object_Id]Transition_Track,
-	active_count: int,
+	tracks:        map[dagda.Object_Id]Transition_Track,
+	exiting_order: [dynamic]dagda.Object_Id,
+	active_count:  int,
+	initialized:   bool,
 }
 
 @(private = "package")
@@ -77,7 +99,11 @@ transition_state_destroy :: proc(ts: ^Transition_State) {
 	if ts == nil {
 		return
 	}
+	for _, &tr in ts.tracks {
+		delete(tr.snap_text)
+	}
 	delete(ts.tracks)
+	delete(ts.exiting_order)
 	ts^ = {}
 }
 
@@ -206,12 +232,82 @@ track_is_active :: proc(tr: Transition_Track) -> bool {
 }
 
 @(private = "file")
-color_to_f32x4 :: proc(c: dagda.Color) -> [4]f32 {
-	return {f32(c.r), f32(c.g), f32(c.b), f32(c.a)}
+color_to_oklab_pos :: proc(c: dagda.Color) -> [4]f32 {
+	return dagda.color_to_oklab_premul(c)
+}
+
+@(private = "file")
+REDUCED_MOTION_FADE_MS :: f32(100)
+
+@(private = "file")
+reduced_fade_curve :: proc(c: dagda.Transition_Curve) -> dagda.Transition_Curve {
+	ms := (c.kind != .Spring && c.duration_ms > 0) ? min(c.duration_ms, REDUCED_MOTION_FADE_MS) : REDUCED_MOTION_FADE_MS
+	return dagda.transition_ease_out(ms)
+}
+
+@(private = "file")
+track_capture_snapshot :: proc(h: ^Host, tr: ^Transition_Track, el: dagda.Resolved_Element, z_order: int, keep_text: bool) {
+	tr.snap_el = el
+	tr.snap_el.text = ""
+	tr.snap_z_order = z_order
+	if keep_text {
+		if tr.snap_text != el.text {
+			delete(tr.snap_text)
+			tr.snap_text = len(el.text) > 0 ? strings.clone(el.text) : ""
+		}
+	} else if len(tr.snap_text) > 0 {
+		delete(tr.snap_text)
+		tr.snap_text = ""
+	}
+	if g, ok := host_graphic_of_live(h, el.info.id); ok {
+		tr.snap_graphic = g
+		tr.has_snap_graphic = true
+	} else {
+		tr.snap_graphic = {}
+		tr.has_snap_graphic = false
+	}
+	tr.snap_label_style = host_label_style_of_live(h, el.info.id)
+	tr.has_snap_label_style = el.kind == .Label
+	if bs, ok := host_button_style_of_live(h, el.info.id); ok {
+		tr.snap_button_style = bs
+		tr.has_snap_button_style = true
+	} else {
+		tr.snap_button_style = {}
+		tr.has_snap_button_style = false
+	}
+}
+
+@(private = "file")
+rebuild_exiting_order :: proc(ts: ^Transition_State) {
+	clear(&ts.exiting_order)
+	for id, tr in ts.tracks {
+		if tr.exiting {
+			append(&ts.exiting_order, id)
+		}
+	}
+	// Stable insertion sort by snap_z_order ascending (tie-break by id).
+	for i := 1; i < len(ts.exiting_order); i += 1 {
+		key := ts.exiting_order[i]
+		key_z := ts.tracks[key].snap_z_order
+		j := i - 1
+		for j >= 0 {
+			prev := ts.exiting_order[j]
+			prev_z := ts.tracks[prev].snap_z_order
+			if prev_z < key_z || (prev_z == key_z && prev < key) {
+				break
+			}
+			ts.exiting_order[j + 1] = prev
+			j -= 1
+		}
+		ts.exiting_order[j + 1] = key
+	}
 }
 
 @(private = "file")
 track_snap_all :: proc(tr: ^Transition_Track) {
+	tr.in_enter = false
+	tr.exit_reduced_fade = false
+
 	tr.geom_cur = tr.geom_target
 	tr.geom_from = tr.geom_target
 	tr.geom_vel = {}
@@ -226,34 +322,39 @@ track_snap_all :: proc(tr: ^Transition_Track) {
 
 	tr.fill_cur = tr.fill_target
 	tr.fill_from = tr.fill_target
-	tr.fill_pos = color_to_f32x4(tr.fill_target)
+	tr.fill_pos = color_to_oklab_pos(tr.fill_target)
 	tr.fill_vel = {}
 	tr.fill_active = false
 	tr.fill_elapsed_ms = 0
 
 	tr.stroke_cur = tr.stroke_target
 	tr.stroke_from = tr.stroke_target
-	tr.stroke_pos = color_to_f32x4(tr.stroke_target)
+	tr.stroke_pos = color_to_oklab_pos(tr.stroke_target)
 	tr.stroke_vel = {}
 	tr.stroke_active = false
 	tr.stroke_elapsed_ms = 0
 
 	tr.label_color_cur = tr.label_color_target
 	tr.label_color_from = tr.label_color_target
-	tr.label_color_pos = color_to_f32x4(tr.label_color_target)
+	tr.label_color_pos = color_to_oklab_pos(tr.label_color_target)
 	tr.label_color_vel = {}
 	tr.label_color_active = false
 	tr.label_color_elapsed_ms = 0
 }
 
 // transition_sync reconciles per-element transition targets after a frame
-// rebuild. Newly appearing IDs start at their target; existing IDs smoothly
-// retarget from their current animated state unless reduced motion is active.
+// rebuild. Newly appearing IDs on the first frame start settled (so --snap
+// captures final states); newly added IDs on subsequent frames play their
+// enter spec if enabled; removed IDs with an exit spec keep painting until
+// their exit settles, and returning mid-exit retargets smoothly (#161, #438).
 @(private = "package")
 transition_sync :: proc(h: ^Host) {
 	if h == nil {
 		return
 	}
+	first_frame := !h.transitions.initialized
+	h.transitions.initialized = true
+
 	if len(h.app.transitions) == 0 && len(h.transitions.tracks) == 0 {
 		h.transitions.active_count = 0
 		return
@@ -266,7 +367,7 @@ transition_sync :: proc(h: ^Host) {
 
 	reduced := host_reduced_motion(h)
 
-	for el in h.frame.elements {
+	for el, el_idx in h.frame.elements {
 		spec, has_spec := transition_spec_of(h.app.transitions, el.info.id)
 		if !has_spec {
 			continue
@@ -278,15 +379,113 @@ transition_sync :: proc(h: ^Host) {
 		target_label_col := label_color_target_of(h, el.info.id)
 
 		if existing, found := &h.transitions.tracks[el.info.id]; found {
+			was_exiting := existing.exiting
 			existing.seen = true
+			existing.exiting = false
 			existing.curve = spec.curve
 			existing.props = props
+			existing.enter = spec.enter
+			existing.exit = spec.exit
+			track_capture_snapshot(h, existing, el, el_idx, spec.exit.enabled)
+
+			if was_exiting {
+				// Element returned mid-exit: retarget smoothly from current
+				// mid-exit geometry/opacity rather than restarting from enter (#438).
+				ret_curve := dagda.transition_presence_curve(spec.enter, spec.curve)
+				existing.in_enter = true
+				existing.presence_curve = ret_curve
+				existing.exit_reduced_fade = false
+
+				if reduced {
+					existing.geom_from = target_bounds
+					existing.geom_cur = target_bounds
+					existing.geom_target = target_bounds
+					existing.geom_vel = {}
+					existing.geom_active = false
+					existing.geom_elapsed_ms = 0
+
+					if math.abs(existing.opacity_cur - target_opacity) > 0.001 {
+						existing.opacity_from = existing.opacity_cur
+						existing.opacity_target = target_opacity
+						existing.opacity_elapsed_ms = 0
+						existing.opacity_active = true
+						existing.presence_curve = reduced_fade_curve(ret_curve)
+						existing.exit_reduced_fade = true
+					} else {
+						existing.opacity_from = target_opacity
+						existing.opacity_cur = target_opacity
+						existing.opacity_target = target_opacity
+						existing.opacity_vel = 0
+						existing.opacity_active = false
+						existing.opacity_elapsed_ms = 0
+						existing.in_enter = false
+					}
+				} else {
+					instant := ret_curve.kind != .Spring && ret_curve.duration_ms <= 0
+					if !instant && rect_differs(existing.geom_cur, target_bounds) {
+						existing.geom_from = existing.geom_cur
+						existing.geom_target = target_bounds
+						existing.geom_elapsed_ms = 0
+						existing.geom_active = true
+					} else {
+						existing.geom_from = target_bounds
+						existing.geom_cur = target_bounds
+						existing.geom_target = target_bounds
+						existing.geom_vel = {}
+						existing.geom_active = false
+						existing.geom_elapsed_ms = 0
+					}
+					if !instant && math.abs(existing.opacity_cur - target_opacity) > 0.001 {
+						existing.opacity_from = existing.opacity_cur
+						existing.opacity_target = target_opacity
+						existing.opacity_elapsed_ms = 0
+						existing.opacity_active = true
+					} else {
+						existing.opacity_from = target_opacity
+						existing.opacity_cur = target_opacity
+						existing.opacity_target = target_opacity
+						existing.opacity_vel = 0
+						existing.opacity_active = false
+						existing.opacity_elapsed_ms = 0
+					}
+					if !existing.geom_active && !existing.opacity_active {
+						existing.in_enter = false
+					}
+				}
+
+				existing.fill_from = target_fill
+				existing.fill_pos = color_to_oklab_pos(target_fill)
+				existing.fill_cur = target_fill
+				existing.fill_target = target_fill
+				existing.fill_vel = {}
+				existing.fill_active = false
+				existing.fill_elapsed_ms = 0
+
+				existing.stroke_from = target_stroke
+				existing.stroke_pos = color_to_oklab_pos(target_stroke)
+				existing.stroke_cur = target_stroke
+				existing.stroke_target = target_stroke
+				existing.stroke_vel = {}
+				existing.stroke_active = false
+				existing.stroke_elapsed_ms = 0
+
+				existing.label_color_from = target_label_col
+				existing.label_color_pos = color_to_oklab_pos(target_label_col)
+				existing.label_color_cur = target_label_col
+				existing.label_color_target = target_label_col
+				existing.label_color_vel = {}
+				existing.label_color_active = false
+				existing.label_color_elapsed_ms = 0
+				continue
+			}
 
 			instant := reduced || (spec.curve.kind != .Spring && spec.curve.duration_ms <= 0)
 
 			// Geometry
 			if .Geometry in props && !instant {
 				if rect_differs(existing.geom_target, target_bounds) {
+					existing.in_enter = false
+					existing.exit_reduced_fade = false
 					existing.geom_from = existing.geom_cur
 					existing.geom_target = target_bounds
 					existing.geom_elapsed_ms = 0
@@ -296,7 +495,7 @@ transition_sync :: proc(h: ^Host) {
 						existing.geom_vel = {}
 					}
 				}
-			} else {
+			} else if !existing.exit_reduced_fade {
 				existing.geom_from = target_bounds
 				existing.geom_cur = target_bounds
 				existing.geom_target = target_bounds
@@ -308,6 +507,8 @@ transition_sync :: proc(h: ^Host) {
 			// Opacity
 			if .Opacity in props && !instant {
 				if math.abs(existing.opacity_target - target_opacity) > 0.001 {
+					existing.in_enter = false
+					existing.exit_reduced_fade = false
 					existing.opacity_from = existing.opacity_cur
 					existing.opacity_target = target_opacity
 					existing.opacity_elapsed_ms = 0
@@ -317,7 +518,7 @@ transition_sync :: proc(h: ^Host) {
 						existing.opacity_vel = 0
 					}
 				}
-			} else {
+			} else if !existing.exit_reduced_fade {
 				existing.opacity_from = target_opacity
 				existing.opacity_cur = target_opacity
 				existing.opacity_target = target_opacity
@@ -331,45 +532,45 @@ transition_sync :: proc(h: ^Host) {
 				if existing.fill_target != target_fill {
 					existing.fill_from = existing.fill_cur
 					if !existing.fill_active {
-						existing.fill_pos = color_to_f32x4(existing.fill_cur)
+						existing.fill_pos = color_to_oklab_pos(existing.fill_cur)
 					}
 					existing.fill_target = target_fill
 					existing.fill_elapsed_ms = 0
 					existing.fill_active = existing.fill_cur != target_fill
 					if !existing.fill_active {
-						existing.fill_pos = color_to_f32x4(target_fill)
+						existing.fill_pos = color_to_oklab_pos(target_fill)
 						existing.fill_vel = {}
 					}
 				}
 				if existing.stroke_target != target_stroke {
 					existing.stroke_from = existing.stroke_cur
 					if !existing.stroke_active {
-						existing.stroke_pos = color_to_f32x4(existing.stroke_cur)
+						existing.stroke_pos = color_to_oklab_pos(existing.stroke_cur)
 					}
 					existing.stroke_target = target_stroke
 					existing.stroke_elapsed_ms = 0
 					existing.stroke_active = existing.stroke_cur != target_stroke
 					if !existing.stroke_active {
-						existing.stroke_pos = color_to_f32x4(target_stroke)
+						existing.stroke_pos = color_to_oklab_pos(target_stroke)
 						existing.stroke_vel = {}
 					}
 				}
 				if existing.label_color_target != target_label_col {
 					existing.label_color_from = existing.label_color_cur
 					if !existing.label_color_active {
-						existing.label_color_pos = color_to_f32x4(existing.label_color_cur)
+						existing.label_color_pos = color_to_oklab_pos(existing.label_color_cur)
 					}
 					existing.label_color_target = target_label_col
 					existing.label_color_elapsed_ms = 0
 					existing.label_color_active = existing.label_color_cur != target_label_col
 					if !existing.label_color_active {
-						existing.label_color_pos = color_to_f32x4(target_label_col)
+						existing.label_color_pos = color_to_oklab_pos(target_label_col)
 						existing.label_color_vel = {}
 					}
 				}
 			} else {
 				existing.fill_from = target_fill
-				existing.fill_pos = color_to_f32x4(target_fill)
+				existing.fill_pos = color_to_oklab_pos(target_fill)
 				existing.fill_cur = target_fill
 				existing.fill_target = target_fill
 				existing.fill_vel = {}
@@ -377,7 +578,7 @@ transition_sync :: proc(h: ^Host) {
 				existing.fill_elapsed_ms = 0
 
 				existing.stroke_from = target_stroke
-				existing.stroke_pos = color_to_f32x4(target_stroke)
+				existing.stroke_pos = color_to_oklab_pos(target_stroke)
 				existing.stroke_cur = target_stroke
 				existing.stroke_target = target_stroke
 				existing.stroke_vel = {}
@@ -385,7 +586,7 @@ transition_sync :: proc(h: ^Host) {
 				existing.stroke_elapsed_ms = 0
 
 				existing.label_color_from = target_label_col
-				existing.label_color_pos = color_to_f32x4(target_label_col)
+				existing.label_color_pos = color_to_oklab_pos(target_label_col)
 				existing.label_color_cur = target_label_col
 				existing.label_color_target = target_label_col
 				existing.label_color_vel = {}
@@ -393,10 +594,12 @@ transition_sync :: proc(h: ^Host) {
 				existing.label_color_elapsed_ms = 0
 			}
 		} else {
-			h.transitions.tracks[el.info.id] = {
+			tr := Transition_Track{
 				seen               = true,
 				curve              = spec.curve,
 				props              = props,
+				enter              = spec.enter,
+				exit               = spec.exit,
 				geom_from          = target_bounds,
 				geom_cur           = target_bounds,
 				geom_target        = target_bounds,
@@ -404,35 +607,148 @@ transition_sync :: proc(h: ^Host) {
 				opacity_cur        = target_opacity,
 				opacity_target     = target_opacity,
 				fill_from          = target_fill,
-				fill_pos           = color_to_f32x4(target_fill),
+				fill_pos           = color_to_oklab_pos(target_fill),
 				fill_cur           = target_fill,
 				fill_target        = target_fill,
 				stroke_from        = target_stroke,
-				stroke_pos         = color_to_f32x4(target_stroke),
+				stroke_pos         = color_to_oklab_pos(target_stroke),
 				stroke_cur         = target_stroke,
 				stroke_target      = target_stroke,
 				label_color_from   = target_label_col,
-				label_color_pos    = color_to_f32x4(target_label_col),
+				label_color_pos    = color_to_oklab_pos(target_label_col),
 				label_color_cur    = target_label_col,
 				label_color_target = target_label_col,
 			}
+			track_capture_snapshot(h, &tr, el, el_idx, spec.exit.enabled)
+
+			// Play enter transition once for elements added after the first frame (#438).
+			if !first_frame && spec.enter.enabled {
+				enter_curve := dagda.transition_presence_curve(spec.enter, spec.curve)
+				start_opacity := target_opacity * dagda.transition_clamp_opacity(spec.enter.opacity)
+				if reduced {
+					// Reduced motion suppresses movement/scale and replaces with a short fade.
+					if math.abs(start_opacity - target_opacity) > 0.001 {
+						tr.opacity_from = start_opacity
+						tr.opacity_cur = start_opacity
+						tr.opacity_target = target_opacity
+						tr.opacity_active = true
+						tr.in_enter = true
+						tr.exit_reduced_fade = true
+						tr.presence_curve = reduced_fade_curve(enter_curve)
+					}
+				} else {
+					instant := enter_curve.kind != .Spring && enter_curve.duration_ms <= 0
+					if !instant {
+						start_bounds := dagda.transition_presence_rect(target_bounds, spec.enter, false)
+						if rect_differs(start_bounds, target_bounds) {
+							tr.geom_from = start_bounds
+							tr.geom_cur = start_bounds
+							tr.geom_target = target_bounds
+							tr.geom_active = true
+						}
+						if math.abs(start_opacity - target_opacity) > 0.001 {
+							tr.opacity_from = start_opacity
+							tr.opacity_cur = start_opacity
+							tr.opacity_target = target_opacity
+							tr.opacity_active = true
+						}
+						if tr.geom_active || tr.opacity_active {
+							tr.in_enter = true
+							tr.presence_curve = enter_curve
+						}
+					}
+				}
+			}
+			h.transitions.tracks[el.info.id] = tr
 		}
 	}
 
-	// Prune tracks whose elements are no longer present or opted out.
+	// Start exit animations for departing elements with exit.enabled; prune others.
 	stale: [dynamic]dagda.Object_Id
 	defer delete(stale)
 	active := 0
-	for id, tr in h.transitions.tracks {
+	for id in h.transitions.tracks {
+		tr := &h.transitions.tracks[id]
 		if !tr.seen {
-			append(&stale, id)
-		} else if track_is_active(tr) {
+			if tr.exiting {
+				if track_is_active(tr^) {
+					active += 1
+				} else {
+					append(&stale, id)
+				}
+				continue
+			}
+			if !first_frame && tr.exit.enabled {
+				exit_curve := dagda.transition_presence_curve(tr.exit, tr.curve)
+				end_opacity := tr.opacity_target * dagda.transition_clamp_opacity(tr.exit.opacity)
+				// Freeze colour animations while leaving.
+				tr.fill_active = false
+				tr.stroke_active = false
+				tr.label_color_active = false
+				tr.in_enter = false
+				tr.exit_reduced_fade = false
+
+				if reduced {
+					tr.geom_active = false
+					tr.geom_target = tr.geom_cur
+					tr.geom_vel = {}
+					if math.abs(tr.opacity_cur - end_opacity) > 0.001 {
+						tr.opacity_from = tr.opacity_cur
+						tr.opacity_target = end_opacity
+						tr.opacity_elapsed_ms = 0
+						tr.opacity_active = true
+						tr.exiting = true
+						tr.exit_reduced_fade = true
+						tr.presence_curve = reduced_fade_curve(exit_curve)
+						active += 1
+					} else {
+						append(&stale, id)
+					}
+				} else {
+					instant := exit_curve.kind != .Spring && exit_curve.duration_ms <= 0
+					if !instant {
+						end_bounds := dagda.transition_presence_rect(tr.geom_target, tr.exit, false)
+						if rect_differs(tr.geom_cur, end_bounds) {
+							tr.geom_from = tr.geom_cur
+							tr.geom_target = end_bounds
+							tr.geom_elapsed_ms = 0
+							tr.geom_active = true
+						} else {
+							tr.geom_active = false
+						}
+						if math.abs(tr.opacity_cur - end_opacity) > 0.001 {
+							tr.opacity_from = tr.opacity_cur
+							tr.opacity_target = end_opacity
+							tr.opacity_elapsed_ms = 0
+							tr.opacity_active = true
+						} else {
+							tr.opacity_active = false
+						}
+						if tr.geom_active || tr.opacity_active {
+							tr.exiting = true
+							tr.presence_curve = exit_curve
+							active += 1
+						} else {
+							append(&stale, id)
+						}
+					} else {
+						append(&stale, id)
+					}
+				}
+			} else {
+				append(&stale, id)
+			}
+		} else if track_is_active(tr^) {
 			active += 1
 		}
 	}
 	for id in stale {
+		if tr, ok := &h.transitions.tracks[id]; ok {
+			delete(tr.snap_text)
+		}
 		delete_key(&h.transitions.tracks, id)
 	}
+	rebuild_exiting_order(&h.transitions)
 	h.transitions.active_count = active
 	transition_apply_to_frame(h)
 }
@@ -473,24 +789,20 @@ transition_apply_to_frame :: proc(h: ^Host) {
 
 @(private = "file")
 step_color_spring :: proc(pos: ^[4]f32, vel: ^[4]f32, cur: ^dagda.Color, target: dagda.Color, curve: dagda.Transition_Curve, dt_sec: f32) -> bool {
-	r, vr, sr := dagda.transition_step_spring(pos[0], vel[0], f32(target.r), curve, dt_sec, 0.25, 0.5)
-	g, vg, sg := dagda.transition_step_spring(pos[1], vel[1], f32(target.g), curve, dt_sec, 0.25, 0.5)
-	b, vb, sb := dagda.transition_step_spring(pos[2], vel[2], f32(target.b), curve, dt_sec, 0.25, 0.5)
-	a, va, sa := dagda.transition_step_spring(pos[3], vel[3], f32(target.a), curve, dt_sec, 0.25, 0.5)
-	pos^ = {r, g, b, a}
-	vel^ = {vr, vg, vb, va}
-	if sr && sg && sb && sa {
-		pos^ = color_to_f32x4(target)
+	tgt := color_to_oklab_pos(target)
+	p0, v0, s0 := dagda.transition_step_spring(pos[0], vel[0], tgt[0], curve, dt_sec, 0.0005, 0.005)
+	p1, v1, s1 := dagda.transition_step_spring(pos[1], vel[1], tgt[1], curve, dt_sec, 0.0005, 0.005)
+	p2, v2, s2 := dagda.transition_step_spring(pos[2], vel[2], tgt[2], curve, dt_sec, 0.0005, 0.005)
+	p3, v3, s3 := dagda.transition_step_spring(pos[3], vel[3], tgt[3], curve, dt_sec, 0.0005, 0.005)
+	pos^ = {p0, p1, p2, p3}
+	vel^ = {v0, v1, v2, v3}
+	if s0 && s1 && s2 && s3 {
+		pos^ = tgt
 		cur^ = target
 		vel^ = {}
 		return true
 	}
-	cur^ = {
-		r = u8(clamp(math.round(r), 0, 255)),
-		g = u8(clamp(math.round(g), 0, 255)),
-		b = u8(clamp(math.round(b), 0, 255)),
-		a = u8(clamp(math.round(a), 0, 255)),
-	}
+	cur^ = dagda.oklab_premul_to_color(pos^)
 	return false
 }
 
@@ -498,38 +810,52 @@ step_color_spring :: proc(pos: ^[4]f32, vel: ^[4]f32, cur: ^dagda.Color, target:
 // Returns true when any transition updated (and marks h.needs_redraw).
 @(private = "package")
 transition_advance :: proc(h: ^Host, dt_ms: f32) -> bool {
-	if h == nil || h.transitions.active_count == 0 {
+	if h == nil {
 		return false
 	}
-	if host_reduced_motion(h) {
-		for id in h.transitions.tracks {
-			tr := &h.transitions.tracks[id]
-			track_snap_all(tr)
-		}
-		h.transitions.active_count = 0
-		transition_apply_to_frame(h)
-		if len(h.app.graphics) > 0 {
-			_ = host_resolve_line_extents(h)
-		}
-		h.needs_redraw = true
-		return true
+	overlay_moved := overlay_motion_advance(h, dt_ms)
+	if h.transitions.active_count == 0 {
+		return overlay_moved
 	}
-	if math.is_nan(dt_ms) || math.is_inf(dt_ms) || dt_ms <= 0 {
-		return false
-	}
-	dt_sec := dt_ms / 1000.0
+	reduced := host_reduced_motion(h)
+	valid_dt := !math.is_nan(dt_ms) && !math.is_inf(dt_ms) && dt_ms > 0
+	dt_sec := valid_dt ? dt_ms / 1000.0 : f32(0)
 	moved := false
 	active := 0
+	finished_exits: [dynamic]dagda.Object_Id
+	defer delete(finished_exits)
 
 	for id in h.transitions.tracks {
 		tr := &h.transitions.tracks[id]
+		if !track_is_active(tr^) {
+			if tr.exiting {
+				append(&finished_exits, id)
+			}
+			continue
+		}
+
+		if reduced && !tr.exit_reduced_fade {
+			track_snap_all(tr)
+			moved = true
+			if tr.exiting {
+				append(&finished_exits, id)
+			}
+			continue
+		}
+		if !valid_dt {
+			active += 1
+			continue
+		}
+
+		active_curve := (tr.in_enter || tr.exiting) ? tr.presence_curve : tr.curve
+
 		if tr.geom_active {
 			moved = true
-			if tr.curve.kind == .Spring {
-				nx, vx, sx := dagda.transition_step_spring(tr.geom_cur.x, tr.geom_vel[0], tr.geom_target.x, tr.curve, dt_sec)
-				ny, vy, sy := dagda.transition_step_spring(tr.geom_cur.y, tr.geom_vel[1], tr.geom_target.y, tr.curve, dt_sec)
-				nw, vw, sw := dagda.transition_step_spring(tr.geom_cur.width, tr.geom_vel[2], tr.geom_target.width, tr.curve, dt_sec)
-				nh, vh, sh := dagda.transition_step_spring(tr.geom_cur.height, tr.geom_vel[3], tr.geom_target.height, tr.curve, dt_sec)
+			if active_curve.kind == .Spring {
+				nx, vx, sx := dagda.transition_step_spring(tr.geom_cur.x, tr.geom_vel[0], tr.geom_target.x, active_curve, dt_sec)
+				ny, vy, sy := dagda.transition_step_spring(tr.geom_cur.y, tr.geom_vel[1], tr.geom_target.y, active_curve, dt_sec)
+				nw, vw, sw := dagda.transition_step_spring(tr.geom_cur.width, tr.geom_vel[2], tr.geom_target.width, active_curve, dt_sec)
+				nh, vh, sh := dagda.transition_step_spring(tr.geom_cur.height, tr.geom_vel[3], tr.geom_target.height, active_curve, dt_sec)
 				tr.geom_vel = {vx, vy, vw, vh}
 				if sx && sy && sw && sh {
 					tr.geom_cur = tr.geom_target
@@ -540,7 +866,7 @@ transition_advance :: proc(h: ^Host, dt_ms: f32) -> bool {
 				}
 			} else {
 				tr.geom_elapsed_ms += dt_ms
-				t, done := dagda.transition_eval_duration(tr.curve, tr.geom_elapsed_ms)
+				t, done := dagda.transition_eval_duration(active_curve, tr.geom_elapsed_ms)
 				if done {
 					tr.geom_cur = tr.geom_target
 					tr.geom_active = false
@@ -552,8 +878,8 @@ transition_advance :: proc(h: ^Host, dt_ms: f32) -> bool {
 
 		if tr.opacity_active {
 			moved = true
-			if tr.curve.kind == .Spring {
-				no, vo, so := dagda.transition_step_spring(tr.opacity_cur, tr.opacity_vel, tr.opacity_target, tr.curve, dt_sec, 0.002, 0.01)
+			if active_curve.kind == .Spring {
+				no, vo, so := dagda.transition_step_spring(tr.opacity_cur, tr.opacity_vel, tr.opacity_target, active_curve, dt_sec, 0.002, 0.01)
 				tr.opacity_vel = vo
 				if so {
 					tr.opacity_cur = tr.opacity_target
@@ -564,7 +890,7 @@ transition_advance :: proc(h: ^Host, dt_ms: f32) -> bool {
 				}
 			} else {
 				tr.opacity_elapsed_ms += dt_ms
-				t, done := dagda.transition_eval_duration(tr.curve, tr.opacity_elapsed_ms)
+				t, done := dagda.transition_eval_duration(active_curve, tr.opacity_elapsed_ms)
 				if done {
 					tr.opacity_cur = tr.opacity_target
 					tr.opacity_active = false
@@ -585,11 +911,11 @@ transition_advance :: proc(h: ^Host, dt_ms: f32) -> bool {
 				t, done := dagda.transition_eval_duration(tr.curve, tr.fill_elapsed_ms)
 				if done {
 					tr.fill_cur = tr.fill_target
-					tr.fill_pos = color_to_f32x4(tr.fill_target)
+					tr.fill_pos = color_to_oklab_pos(tr.fill_target)
 					tr.fill_active = false
 				} else {
 					tr.fill_cur = dagda.transition_lerp_color(tr.fill_from, tr.fill_target, t)
-					tr.fill_pos = color_to_f32x4(tr.fill_cur)
+					tr.fill_pos = color_to_oklab_pos(tr.fill_cur)
 				}
 			}
 		}
@@ -605,11 +931,11 @@ transition_advance :: proc(h: ^Host, dt_ms: f32) -> bool {
 				t, done := dagda.transition_eval_duration(tr.curve, tr.stroke_elapsed_ms)
 				if done {
 					tr.stroke_cur = tr.stroke_target
-					tr.stroke_pos = color_to_f32x4(tr.stroke_target)
+					tr.stroke_pos = color_to_oklab_pos(tr.stroke_target)
 					tr.stroke_active = false
 				} else {
 					tr.stroke_cur = dagda.transition_lerp_color(tr.stroke_from, tr.stroke_target, t)
-					tr.stroke_pos = color_to_f32x4(tr.stroke_cur)
+					tr.stroke_pos = color_to_oklab_pos(tr.stroke_cur)
 				}
 			}
 		}
@@ -625,18 +951,35 @@ transition_advance :: proc(h: ^Host, dt_ms: f32) -> bool {
 				t, done := dagda.transition_eval_duration(tr.curve, tr.label_color_elapsed_ms)
 				if done {
 					tr.label_color_cur = tr.label_color_target
-					tr.label_color_pos = color_to_f32x4(tr.label_color_target)
+					tr.label_color_pos = color_to_oklab_pos(tr.label_color_target)
 					tr.label_color_active = false
 				} else {
 					tr.label_color_cur = dagda.transition_lerp_color(tr.label_color_from, tr.label_color_target, t)
-					tr.label_color_pos = color_to_f32x4(tr.label_color_cur)
+					tr.label_color_pos = color_to_oklab_pos(tr.label_color_cur)
 				}
 			}
 		}
 
 		if track_is_active(tr^) {
 			active += 1
+		} else {
+			tr.in_enter = false
+			tr.exit_reduced_fade = false
+			if tr.exiting {
+				append(&finished_exits, id)
+			}
 		}
+	}
+
+	if len(finished_exits) > 0 {
+		moved = true
+		for id in finished_exits {
+			if tr, ok := &h.transitions.tracks[id]; ok {
+				delete(tr.snap_text)
+			}
+			delete_key(&h.transitions.tracks, id)
+		}
+		rebuild_exiting_order(&h.transitions)
 	}
 
 	h.transitions.active_count = active
@@ -647,7 +990,78 @@ transition_advance :: proc(h: ^Host, dt_ms: f32) -> bool {
 		}
 		h.needs_redraw = true
 	}
-	return moved
+	return moved || overlay_moved
+}
+
+// transition_draw_exiting paints elements that have left the view and are
+// playing their exit transition. Exiting elements are absent from h.frame and
+// h.driver_frame so they take no input, are not hit-testable, and have no
+// accessibility or inspect node (#438).
+@(private = "package")
+transition_draw_exiting :: proc(
+	h: ^Host,
+	output_clip: sdl.Rect,
+	scale_x, scale_y: f32,
+	canvas_clip_px, zoom_clip_px: sdl.Rect,
+) {
+	if h == nil || len(h.transitions.exiting_order) == 0 {
+		return
+	}
+	r := h.renderer
+	for id in h.transitions.exiting_order {
+		tr, ok := h.transitions.tracks[id]
+		if !ok || !tr.exiting || tr.opacity_cur <= 0 {
+			continue
+		}
+		el := tr.snap_el
+		el.text = tr.snap_text
+		el.bounds = tr.geom_cur
+		el_opacity := tr.opacity_cur
+		if !(el.bounds.width > 0 && el.bounds.height > 0) && el.kind != .Line {
+			continue
+		}
+		// Match host clip setup for canvas / scroll container clips.
+		clip := output_clip
+		if h.frame.has_canvas {
+			clip = intersect_sdl_rect(clip, h.frame.has_zoom && el.zoomed ? zoom_clip_px : canvas_clip_px)
+		}
+		if el.has_clip {
+			cr := el.clip_window
+			clip = intersect_sdl_rect(clip, canvas_clip_rect(scale_frect({cr.x, cr.y, cr.width, cr.height}, scale_x, scale_y)))
+		}
+		if clip.w <= 0 || clip.h <= 0 {
+			continue
+		}
+		host_set_clip(h, clip)
+
+		rect := sdl.FRect{x = el.bounds.x, y = el.bounds.y, w = el.bounds.width, h = el.bounds.height}
+		rect_px := scale_frect(rect, scale_x, scale_y)
+		el_text_scale := frame_text_scale(h.frame, el.zoomed)
+		switch el.kind {
+		case .Custom:
+			custom_paint(h, el, rect_px, scale_x, scale_y, el_opacity)
+		case .Rectangle, .Ellipse, .Line, .Image, .Path:
+			graphic_draw(h, el, rect_px, scale_x, scale_y, el_opacity)
+		case .Frame, .Handle:
+			col := transition_scale_sdl_alpha({200, 207, 219, 255}, el_opacity)
+			old_blend: sdl.BlendMode
+			sdl.GetRenderDrawBlendMode(r, &old_blend)
+			sdl.SetRenderDrawBlendMode(r, sdl.BLENDMODE_BLEND)
+			sdl.SetRenderDrawColor(r, col.r, col.g, col.b, col.a)
+			if el.kind == .Frame {
+				stroke_rect_snapped(r, rect_px)
+			} else {
+				side := min(rect.w, rect.h)
+				sq := scale_frect({rect.x + (rect.w - side) / 2, rect.y + (rect.h - side) / 2, side, side}, scale_x, scale_y)
+				fill_rect_snapped(r, sq)
+			}
+			sdl.SetRenderDrawBlendMode(r, old_blend)
+		case .Label:
+			label_draw(h, el.bounds, el.text, tr.snap_label_style, scale_x, scale_y, el.info.id, true, el_opacity)
+		case .Button:
+			button_draw(h, el, rect, rect_px, el_text_scale, scale_x, scale_y, el_opacity)
+		}
+	}
 }
 
 @(private = "package")

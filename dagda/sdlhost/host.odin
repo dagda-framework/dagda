@@ -1279,7 +1279,8 @@ Host :: struct {
 	// How many entries at the front of shadows are canvas shadows from
 	// host_resolve_shadows; button surface shadows follow them (#312).
 	canvas_shadow_count: int,
-	popover:             Popover_State, // the shown popover (popover.odin, #346)
+	popover:             Popover_State,        // the shown popover (popover.odin, #346)
+	overlay_motion:      Overlay_Motion_State, // default overlay & control motion (#438)
 	selectable_text_targets: [dynamic]dagda.Object_Id, // backs frame.selectable_text_targets (#341)
 	label_sel:               Label_Selection_State,    // read-only label selection (#341)
 	tray:                Tray_State,
@@ -1915,7 +1916,16 @@ host_draw_region :: proc(
 
 	when FRAME_PROBE { if probe.active != .None { probe.element_start = sdl.GetTicksNS() } }
 	output_clip := region_clip
+	pop_entering := h.overlay_motion.popover.active && !h.overlay_motion.popover.exiting && h.overlay_motion.popover.alpha < 0.999
 	for el, el_index in h.frame.elements {
+		if pop_entering && h.popover.has_tail && el_index >= h.popover.tail_start && el_index < h.popover.tail_end {
+			if el_index == h.popover.tail_start {
+				if pe := popover_entry(h); pe != nil {
+					_ = overlay_fade_draw_entering(h, &h.overlay_motion.popover, pe.bounds, scale_x, scale_y, overlay_draw_popover_cb, 0)
+				}
+			}
+			continue
+		}
 		when FRAME_PROBE {
 			if probe.active != .None {
 				probe.visited += 1
@@ -2022,6 +2032,8 @@ host_draw_region :: proc(
 		}
 		when FRAME_PROBE { if probe.active != .None && el.info.id == 1 { probe.id1_ns += sdl.GetTicksNS()-probe.id1_start } }
 	}
+	transition_draw_exiting(h, output_clip, scale_x, scale_y, canvas_clip_px, zoom_clip_px)
+	overlay_fade_draw_exiting(h, &h.overlay_motion.popover)
 	if h.frame.has_canvas && (h.frame.has_zoom || len(h.frame.scroll_containers) > 0 || h.popover.has_tail) {
 		host_set_clip(h, canvas_clip_px)
 	} else if !h.frame.has_canvas && (len(h.frame.scroll_containers) > 0 || h.popover.has_tail) {
@@ -4745,6 +4757,7 @@ host_destroy_window_resources :: proc(h: ^Host) {
 	host_clear_control_drops(h)
 	delete(h.queued_control_drops)
 	transition_state_destroy(&h.transitions)
+	overlay_motion_destroy(&h.overlay_motion)
 	memory_clipboard_destroy(&h.mem_clipboard)
 }
 
@@ -5254,6 +5267,7 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 	}
 
 	running := !h.quit_requested
+	h.overlay_motion.enabled = (len(opts.script_path) == 0 && !control_stdin_on) || h.clock.driven
 	exit_code := 0
 	wait_ms: c.int = (h.a11y.active || h.single_instance.active) ? 16 : 100
 	when DRIVER_ENABLED {
@@ -5271,7 +5285,7 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 		ev: sdl.Event
 		now := host_clock_now(&h)
 		eff_wait_ms := wait_ms
-		if !control_stdin_on && !h.clock.driven && transition_has_active(&h.transitions) && eff_wait_ms > 16 {
+		if !control_stdin_on && !h.clock.driven && (transition_has_active(&h.transitions) || overlay_motion_has_active(&h.overlay_motion)) && eff_wait_ms > 16 {
 			eff_wait_ms = 16
 		}
 		poll_wait_ms := h.clock.driven ? eff_wait_ms : image_anim_wait_ms(&h, now, host_clock_wait_ms(&h, now, keymap_wait_ms(&h, now, tooltip_wait_ms(&h.tooltip, now, caret_wait_ms(&h.caret_blink, now, eff_wait_ms, h.text_edit.focused)))))

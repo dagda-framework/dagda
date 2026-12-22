@@ -81,6 +81,11 @@ control_popup_close :: proc(h: ^Host) -> bool {
 	if h.popup.kind == .None {
 		return false
 	}
+	if h.overlay_motion.enabled {
+		if rect, ok := overlay_control_popup_bounds(h); ok {
+			overlay_fade_capture_exit(h, &h.overlay_motion.dropdown, rect, overlay_draw_control_popup_cb, 0)
+		}
+	}
 	was_color := h.popup.kind == .Color
 	was_spelling := h.popup.kind == .Spelling
 	h.popup = {highlighted = -1}
@@ -185,7 +190,17 @@ control_popup_reconcile :: proc(h: ^Host) {
 }
 
 control_popup_draw :: proc(h: ^Host, scale_x, scale_y: f32) {
-	dropdown_draw_popup(h, scale_x, scale_y)
-	color_picker_draw_popup(h, scale_x, scale_y)
-	spell_menu_draw(h, scale_x, scale_y)
+	slot := &h.overlay_motion.dropdown
+	if h.popup.kind != .None {
+		if rect, ok := overlay_control_popup_bounds(h); ok {
+			if overlay_fade_draw_entering(h, slot, rect, scale_x, scale_y, overlay_draw_control_popup_cb, 0) {
+				return
+			}
+		}
+		dropdown_draw_popup(h, scale_x, scale_y)
+		color_picker_draw_popup(h, scale_x, scale_y)
+		spell_menu_draw(h, scale_x, scale_y)
+	} else if slot.exiting && slot.alpha > 0.001 {
+		overlay_fade_draw_exiting(h, slot)
+	}
 }
