@@ -344,13 +344,19 @@ test_scroll_departed_container_settles_and_invisible_overlay_does_not_steal_clic
 	testing.expect(t, c_w && ok_w)
 	testing.expect(t, scroll_has_active_motion(&h))
 
-	// While wheel ease is active, scroll_wait_ms paces at 16 ms; once wheel ease
-	// and fade-in finish (two 60 ms steps > 110 ms) and only static overlay hold
-	// remains, scroll_wait_ms does not force 16 ms polling.
+	// While wheel ease is active, scroll_has_active_frame_animation is true and
+	// scroll_wait_ms paces at 16 ms; once wheel ease and fade-in finish (two
+	// 60 ms steps > 110 ms) and only static overlay hold remains,
+	// scroll_has_active_frame_animation is false (so a wheel notch during the
+	// hold resets last_anim_tick instead of jumping) and scroll_wait_ms does
+	// not force 16 ms polling.
 	h.clock.driven = false
+	testing.expect(t, scroll_has_active_frame_animation(&h))
 	testing.expect_value(t, scroll_wait_ms(&h, 100), c.int(16))
 	_, _ = scroll_tick(&h, 60)
 	_, _ = scroll_tick(&h, 60)
+	testing.expect(t, scroll_has_active_motion(&h))
+	testing.expect(t, !scroll_has_active_frame_animation(&h))
 	testing.expect_value(t, scroll_wait_ms(&h, 100), c.int(100))
 	h.clock.driven = true
 

@@ -5342,7 +5342,8 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 	for running && !signal_is_stopped() {
 		ev: sdl.Event
 		now := host_clock_now(&h)
-		was_animating := !control_stdin_on && !h.clock.driven && (transition_has_active(&h.transitions) || scroll_has_active_motion(&h))
+		was_animating := !control_stdin_on && !h.clock.driven && (transition_has_active(&h.transitions) || scroll_has_active_frame_animation(&h))
+		was_scroll_hold := !control_stdin_on && !h.clock.driven && !was_animating && scroll_has_active_motion(&h)
 		eff_wait_ms := wait_ms
 		if !control_stdin_on && !h.clock.driven {
 			if transition_has_active(&h.transitions) && eff_wait_ms > 16 {
@@ -5543,10 +5544,11 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 		}
 		if running && !control_stdin_on && !h.clock.driven {
 			anim_now := sdl.GetTicks()
-			if !was_animating {
-				// Any transition or scroll motion started during this iteration's
-				// event/timer/driver dispatch begins at t=0 rather than inheriting
-				// the idle WaitEventTimeout duration (#440).
+			started_anim := !was_animating && (transition_has_active(&h.transitions) || scroll_has_active_frame_animation(&h))
+			if (!was_animating && !was_scroll_hold) || started_anim {
+				// Any transition, wheel ease, or trackpad/hover animation that
+				// started during an idle or static-overlay-hold WaitEventTimeout
+				// begins at t=0 rather than inheriting the sleep duration (#440).
 				last_anim_tick = anim_now
 			} else if anim_now > last_anim_tick {
 				anim_dt := f32(anim_now - last_anim_tick)

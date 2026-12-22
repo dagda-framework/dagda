@@ -67,6 +67,7 @@ Scroll_Offset_Entry :: struct {
 	last_wheel_ts_ns:        u64,
 	has_last_wheel_ts:       bool,
 	overlay:                 dagda.Scroll_Overlay_State,
+	resolved_gen:            u64,
 }
 
 @(private = "package")
@@ -84,6 +85,7 @@ Scroll_State :: struct {
 	physics_enabled:      bool,
 	overscroll_override:  Maybe(bool),
 	os_momentum_override: Maybe(bool),
+	resolve_gen:          u64,
 }
 
 @(private = "package")
@@ -287,6 +289,37 @@ scroll_has_active_motion :: proc(h: ^Host) -> bool {
 	return false
 }
 
+// scroll_has_active_frame_animation reports whether any active scroll container
+// currently requires per-frame (16 ms) stepping: active scroll physics, overlay
+// fade-in/fade-out, or overlay hover expansion. Static overlay hold returns
+// false so waking during a hold does not feed stale sleep dt into newly started
+// wheel eases or transitions (#440).
+@(private = "package")
+scroll_has_active_frame_animation :: proc(h: ^Host) -> bool {
+	if h == nil || len(h.frame.scroll_containers) == 0 || len(h.scroll.entries) == 0 {
+		return false
+	}
+	overlay_mode := h.appearance.current.scrollbar_style == .Overlay
+	for sc in h.frame.scroll_containers {
+		e := scroll_find_entry(&h.scroll, sc.id)
+		if e == nil {
+			continue
+		}
+		if h.scroll.physics_enabled && dagda.scroll_physics_has_active(e.physics) {
+			return true
+		}
+		if overlay_mode && dagda.scroll_overlay_has_active(e.overlay) {
+			target_exp: f32 = (e.overlay.hovered || e.overlay.dragging) ? 1 : 0
+			if e.overlay.fading_in ||
+			   math.abs(e.overlay.hover_expand - target_exp) > 0.001 ||
+			   (!e.overlay.hovered && !e.overlay.dragging && e.overlay.hold_ms <= 0 && e.overlay.alpha > 0) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // scroll_wait_ms bounds the event-loop WaitEventTimeout duration for active
 // scroll physics and overlay scroll bars. Active physics and overlay fade/hover
 // transitions pace at 16 ms; static overlay hold waits only until hold expiry.
@@ -295,23 +328,15 @@ scroll_wait_ms :: proc(h: ^Host, wait_ms: c.int) -> c.int {
 	if h == nil || h.clock.driven || len(h.frame.scroll_containers) == 0 || len(h.scroll.entries) == 0 {
 		return wait_ms
 	}
+	if scroll_has_active_frame_animation(h) {
+		return min(wait_ms, 16)
+	}
 	out := wait_ms
-	overlay_mode := h.appearance.current.scrollbar_style == .Overlay
-	for sc in h.frame.scroll_containers {
-		e := scroll_find_entry(&h.scroll, sc.id)
-		if e == nil {
-			continue
-		}
-		if h.scroll.physics_enabled && dagda.scroll_physics_has_active(e.physics) {
-			return min(out, 16)
-		}
-		if overlay_mode && dagda.scroll_overlay_has_active(e.overlay) {
-			target_exp: f32 = (e.overlay.hovered || e.overlay.dragging) ? 1 : 0
-			animating_overlay := e.overlay.fading_in ||
-				math.abs(e.overlay.hover_expand - target_exp) > 0.001 ||
-				(!e.overlay.hovered && !e.overlay.dragging && e.overlay.hold_ms <= 0 && e.overlay.alpha > 0)
-			if animating_overlay {
-				return min(out, 16)
+	if h.appearance.current.scrollbar_style == .Overlay {
+		for sc in h.frame.scroll_containers {
+			e := scroll_find_entry(&h.scroll, sc.id)
+			if e == nil {
+				continue
 			}
 			if !e.overlay.hovered && !e.overlay.dragging && e.overlay.hold_ms > 0 {
 				rem := c.int(math.ceil(e.overlay.hold_ms))
@@ -517,6 +542,7 @@ rect_intersect_f32 :: proc(a, b: dagda.Rect) -> dagda.Rect {
 host_resolve_scroll_containers :: proc(h: ^Host) -> bool {
 	clear(&h.scroll.resolved)
 	h.frame.scroll_containers = nil
+	h.scroll.resolve_gen += 1
 	if len(h.app.scroll_containers) == 0 {
 		for &e in h.scroll.entries {
 			dagda.scroll_physics_cancel(&e.physics)
@@ -570,6 +596,7 @@ host_resolve_scroll_containers :: proc(h: ^Host) -> bool {
 
 		if use_vlist_ext {
 			e := scroll_ensure_entry(&h.scroll, sc.id)
+			e.resolved_gen = h.scroll.resolve_gen
 			if !e.vlist_synced_in_builder {
 				_ = vlist_sync_and_measure(e, sc.virtual_list, f64(vp_canvas.height), 1)
 			}
@@ -624,6 +651,9 @@ host_resolve_scroll_containers :: proc(h: ^Host) -> bool {
 			raw_off, _ := scroll_get_raw_offset(&h.scroll, sc.id)
 			clamped = dagda.scroll_clamp_offset(raw_off, content, vp_size)
 			scroll_set_raw_offset(&h.scroll, sc.id, clamped)
+			if e_mark := scroll_find_entry(&h.scroll, sc.id); e_mark != nil {
+				e_mark.resolved_gen = h.scroll.resolve_gen
+			}
 			mx = dagda.scroll_max_offset(content, vp_size)
 
 			if sc.virtual_list.row_count > 0 && sc.virtual_list.row_height > 0 {
@@ -784,14 +814,7 @@ host_resolve_scroll_containers :: proc(h: ^Host) -> bool {
 	// in this frame (e.g. closed popup or switched tab), while preserving its
 	// stored scroll offset in case it returns.
 	for &e in h.scroll.entries {
-		present := false
-		for sc in h.frame.scroll_containers {
-			if sc.id == e.id {
-				present = true
-				break
-			}
-		}
-		if !present {
+		if e.resolved_gen != h.scroll.resolve_gen {
 			dagda.scroll_physics_cancel(&e.physics)
 			e.overlay = {}
 			e.has_last_wheel_ms = false
@@ -1247,6 +1270,8 @@ scroll_handle_mouse :: proc(h: ^Host, ev: ^sdl.Event) -> (consumed: bool, needs_
 						}
 					}
 				}
+				// Inner containers follow outer ones in App.scroll_containers
+				// (matching scroll_handle_wheel), so stop at the topmost match.
 				if e != nil && dagda.contains(sc.viewport_window, p) {
 					scroll_cancel_active_motion(&e.physics)
 					break
