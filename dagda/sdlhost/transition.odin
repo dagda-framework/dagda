@@ -55,6 +55,7 @@ Transition_Track :: struct {
 	snap_dec_role:         Decoration_Color_Role,
 	snap_frame_stroke:     bool,
 	snap_owned_stops:      [dynamic][]dagda.Gradient_Stop,
+	snap_stops_owned:      bool,
 	snap_path_points:      []dagda.Point,
 
 	geom_active:     bool,
@@ -114,6 +115,7 @@ track_clear_snapshot :: proc(tr: ^Transition_Track) {
 		delete(s)
 	}
 	clear(&tr.snap_owned_stops)
+	tr.snap_stops_owned = false
 	if len(tr.snap_path_points) > 0 {
 		delete(tr.snap_path_points)
 		tr.snap_path_points = nil
@@ -424,7 +426,8 @@ track_capture_snapshot :: proc(h: ^Host, tr: ^Transition_Track, el: dagda.Resolv
 	tr.has_snap_label_style = el.kind == .Label
 
 	if keep_exit_data {
-		stops_same := has_g == tr.has_snap_graphic &&
+		stops_same := tr.snap_stops_owned &&
+			has_g == tr.has_snap_graphic &&
 			has_bs == tr.has_snap_button_style &&
 			(!has_g || surface_stops_match(tr.snap_graphic.surface, g.surface)) &&
 			(!has_bs || (surface_stops_match(tr.snap_button_style.surface, bs.surface) &&
@@ -455,12 +458,19 @@ track_capture_snapshot :: proc(h: ^Host, tr: ^Transition_Track, el: dagda.Resolv
 				clone_surface_stops(tr, &bs.pressed_surface)
 				clone_surface_stops(tr, &bs.disabled_surface)
 			}
+			tr.snap_stops_owned = true
 		}
+		tr.snap_graphic = has_g ? g : {}
+		tr.has_snap_graphic = has_g
+		tr.snap_button_style = has_bs ? bs : {}
+		tr.has_snap_button_style = has_bs
+	} else {
+		tr.snap_stops_owned = false
+		tr.snap_graphic = {}
+		tr.has_snap_graphic = false
+		tr.snap_button_style = {}
+		tr.has_snap_button_style = false
 	}
-	tr.snap_graphic = has_g ? g : {}
-	tr.has_snap_graphic = has_g
-	tr.snap_button_style = has_bs ? bs : {}
-	tr.has_snap_button_style = has_bs
 }
 
 @(private = "file")

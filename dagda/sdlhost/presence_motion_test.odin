@@ -238,11 +238,7 @@ test_enter_exit_reduced_motion_replaces_movement_with_short_fade :: proc(t: ^tes
 		transitions    = state.transitions[:],
 		reduced_motion = .On,
 	}
-	defer {
-		transition_state_destroy(&h.transitions)
-		dagda.frame_destroy(&h.driver_frame)
-		dagda.frame_destroy(&h.frame)
-	}
+	defer host_destroy_window_resources(&h)
 
 	testing.expect(t, host_rebuild_frame(&h)) // Frame 1 empty
 
@@ -434,11 +430,7 @@ test_dropping_transition_spec_does_not_exit_live_element :: proc(t: ^testing.T) 
 		transitions    = specs[:],
 		reduced_motion = .Off,
 	}
-	defer {
-		transition_state_destroy(&h.transitions)
-		dagda.frame_destroy(&h.driver_frame)
-		dagda.frame_destroy(&h.frame)
-	}
+	defer host_destroy_window_resources(&h)
 	testing.expect(t, host_rebuild_frame(&h))
 
 	// Drop transition spec while element 2 stays live: must NOT start exit or move element 2.
@@ -653,4 +645,67 @@ test_menu_bar_switch_no_refade_clock_count_and_button_prune :: proc(t: ^testing.
 	state.show_btn = false
 	testing.expect(t, host_rebuild_frame(&h))
 	testing.expect(t, 1 not_in h.overlay_motion.button_colors)
+}
+
+@(test)
+test_enabling_exit_later_clones_gradient_stops :: proc(t: ^testing.T) {
+	Grad_App :: struct {
+		els:      [1]dagda.Canvas_Element,
+		stops:    [2]dagda.Gradient_Stop,
+		graphics: [1]Graphic,
+		specs:    [1]dagda.Element_Transition,
+	}
+	build :: proc(data: rawptr) -> dagda.Canvas {
+		a := (^Grad_App)(data)
+		a.els[0] = {info = {id = 2, role = "card"}, kind = .Rectangle, bounds = {10, 10, 120, 60}}
+		return {size = {200, 120}, elements = a.els[:]}
+	}
+	state: Grad_App
+	state.stops = {
+		{position = 0, color = {255, 0, 0, 255}},
+		{position = 1, color = {0, 0, 255, 255}},
+	}
+	state.graphics = {
+		{
+			id      = 2,
+			surface = dagda.Surface{
+				gradient = dagda.Gradient{
+					kind          = .Linear,
+					angle_degrees = 90,
+					stops         = state.stops[:],
+				},
+			},
+		},
+	}
+	state.specs = {{id = 2, curve = dagda.transition_ease_out(160)}}
+
+	h: Host
+	h.viewport = {200, 120}
+	h.app = {
+		user_data      = &state,
+		canvas         = build,
+		graphics       = state.graphics[:],
+		transitions    = state.specs[:],
+		reduced_motion = .Off,
+	}
+	defer host_destroy_window_resources(&h)
+
+	// Rebuild twice with exit disabled: no owned stop clones yet.
+	testing.expect(t, host_rebuild_frame(&h))
+	testing.expect(t, host_rebuild_frame(&h))
+	tr0 := h.transitions.tracks[2]
+	testing.expect_value(t, len(tr0.snap_owned_stops), 0)
+	testing.expect(t, !tr0.snap_stops_owned)
+
+	// Enable exit later and rebuild: stops MUST be cloned into snap_owned_stops (never aliasing app stops).
+	state.specs[0].exit = dagda.transition_exit(160)
+	testing.expect(t, host_rebuild_frame(&h))
+	tr1 := h.transitions.tracks[2]
+	testing.expect_value(t, len(tr1.snap_owned_stops), 1)
+	testing.expect(t, tr1.snap_stops_owned)
+	surf1, has_s := tr1.snap_graphic.surface.?
+	testing.expect(t, has_s)
+	grad1, has_g := surf1.gradient.?
+	testing.expect(t, has_g)
+	testing.expect(t, raw_data(grad1.stops) != raw_data(state.stops[:]), "exit snapshot must not alias app stops")
 }
