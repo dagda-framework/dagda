@@ -18,6 +18,7 @@ platform_always_show_access_keys :: proc() -> bool {
 platform_query_appearance :: proc() -> dagda.System_Appearance {
 	out := dagda.appearance_default()
 	out.color_scheme = appearance_sdl_color_scheme()
+	out.scrollbar_style = .Overlay
 	return dagda.appearance_normalize(out)
 }
 

@@ -432,6 +432,8 @@ open_window :: proc(session: ^Window_Session, app: App) -> (id: Window_Id, handl
 		control_stdin_on = session.opts.control_stdin
 	}
 	host_init_window_resources(h, control_stdin_on, session.opts.reduced_motion, session.opts.driven_clock, session.video_driver)
+	h.scroll.physics_enabled = len(session.opts.script_path) == 0 && !control_stdin_on
+	scroll_init_env_overrides(&h.scroll)
 	h.logs = &session.logs
 	h.perf.enabled = session.logs.enabled
 	appearance_init(h, deterministic)
@@ -877,6 +879,11 @@ multi_tick_windows :: proc(session: ^Window_Session, ticks: u64, anim_dt_ms: f32
 		}
 		if session.running && !slot.closing && !h.clock.driven && anim_dt_ms > 0 {
 			_ = transition_advance(h, anim_dt_ms)
+			_, scroll_ok := scroll_tick(h, anim_dt_ms)
+			if !scroll_ok {
+				session.exit_code = 1
+				session.running = false
+			}
 		}
 		if session.running && !slot.closing && !host_sync_hover_target(h) {
 			session.exit_code = 1
@@ -1554,7 +1561,7 @@ run_multi :: proc(app: Multi_App, opts: Run_Options = {}) -> int {
 			if slot.closing {
 				continue
 			}
-			if (slot.host.a11y.active || (!control_stdin_on && !slot.host.clock.driven && transition_has_active(&slot.host.transitions))) && wait_ms > 16 {
+			if (slot.host.a11y.active || (!control_stdin_on && !slot.host.clock.driven && (transition_has_active(&slot.host.transitions) || scroll_has_active_motion(&slot.host)))) && wait_ms > 16 {
 				wait_ms = 16
 			}
 			if !slot.host.clock.driven {

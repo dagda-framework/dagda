@@ -3,6 +3,7 @@ package sdlhost
 import "core:c"
 import "core:encoding/json"
 import "core:math"
+import "core:os"
 import "core:strings"
 import "dagda:dagda"
 import "dagda:dagda/driver"
@@ -20,11 +21,16 @@ import sdl "vendor:sdl3"
 //   - {"op":"scroll-into-view","id":<el_id>}                 (.Mutate / .Invoke)
 //   - {"op":"scroll-into-view","container":<cid>,"row":<i>}  (.Mutate / .Invoke)
 
-SCROLL_WHEEL_STEP    :: f32(48)
-SCROLL_LINE_STEP     :: f32(32)
-SCROLLBAR_THICKNESS  :: f32(10)
-SCROLLBAR_MARGIN     :: f32(2)
-SCROLLBAR_MIN_THUMB  :: f32(24)
+SCROLL_WHEEL_STEP            :: f32(48)
+SCROLL_LINE_STEP             :: f32(32)
+SCROLLBAR_THICKNESS          :: f32(10)
+SCROLLBAR_MARGIN             :: f32(2)
+SCROLLBAR_MIN_THUMB          :: f32(24)
+SCROLLBAR_OVERLAY_THIN       :: f32(6)
+SCROLLBAR_OVERLAY_WIDE       :: f32(9)
+SCROLLBAR_OVERLAY_MARGIN     :: f32(3)
+SCROLLBAR_OVERLAY_HOVER_ZONE :: f32(18)
+SCROLLBAR_OVERLAY_HIT_ZONE   :: f32(14)
 
 @(private = "package")
 Scroll_Offset_Entry :: struct {
@@ -53,19 +59,29 @@ Scroll_Offset_Entry :: struct {
 	anchor_id:               dagda.Object_Id,
 	anchor_row_idx:          int,
 	anchor_screen_y:         f64,
+
+	// Momentum scrolling, macOS overscroll, and overlay bar state (#440).
+	physics:                 dagda.Scroll_Physics_State,
+	last_wheel_ms:           u64,
+	has_last_wheel_ms:       bool,
+	overlay:                 dagda.Scroll_Overlay_State,
 }
 
 @(private = "package")
 Scroll_State :: struct {
-	entries:         [dynamic]Scroll_Offset_Entry,
-	resolved:        [dynamic]dagda.Resolved_Scroll_Container, // backs frame.scroll_containers
-	child_id_set:    map[dagda.Object_Id]struct{},           // O(1) membership when len(child_ids) > 32
-	dragging:        bool,
-	drag_id:         dagda.Object_Id,
-	drag_horizontal: bool,
-	drag_grab_pos:   f32, // pointer offset from thumb leading edge in logical window coords
-	last_focus_id:   dagda.Object_Id,
-	has_last_focus:  bool,
+	entries:              [dynamic]Scroll_Offset_Entry,
+	resolved:             [dynamic]dagda.Resolved_Scroll_Container, // backs frame.scroll_containers
+	child_id_set:         map[dagda.Object_Id]struct{},           // O(1) membership when len(child_ids) > 32
+	dragging:             bool,
+	drag_id:              dagda.Object_Id,
+	drag_horizontal:      bool,
+	drag_grab_pos:        f32, // pointer offset from thumb leading edge in logical window coords
+	last_focus_id:        dagda.Object_Id,
+	has_last_focus:       bool,
+	// Scroll physics & platform policy (#440).
+	physics_enabled:      bool,
+	overscroll_override:  Maybe(bool),
+	os_momentum_override: Maybe(bool),
 }
 
 @(private = "package")
@@ -173,17 +189,167 @@ scroll_into_view :: proc(container_id: dagda.Object_Id, content_rect: dagda.Rect
 }
 
 @(private = "package")
+scroll_init_env_overrides :: proc(s: ^Scroll_State) {
+	if s == nil {
+		return
+	}
+	if v, ok := os.lookup_env("DAGDA_SCROLL_OVERSCROLL", context.allocator); ok {
+		defer delete(v)
+		if b, bok := appearance_parse_bool(v); bok {
+			s.overscroll_override = b
+		}
+	}
+}
+
+@(private = "package")
+scroll_physics_config :: proc(h: ^Host) -> dagda.Scroll_Physics_Config {
+	overscroll := ODIN_OS == .Darwin
+	if ov, ok := h.scroll.overscroll_override.?; ok {
+		overscroll = ov
+	}
+	os_mom := ODIN_OS == .Darwin
+	if om, ok := h.scroll.os_momentum_override.?; ok {
+		os_mom = om
+	}
+	return {
+		overscroll_enabled   = overscroll,
+		os_supplies_momentum = os_mom,
+		reduced_motion       = host_reduced_motion(h),
+	}
+}
+
+@(private = "package")
+scroll_has_active_motion :: proc(h: ^Host) -> bool {
+	if h == nil || len(h.scroll.entries) == 0 {
+		return false
+	}
+	overlay_mode := h.appearance.current.scrollbar_style == .Overlay
+	for &e in h.scroll.entries {
+		if h.scroll.physics_enabled && dagda.scroll_physics_has_active(e.physics) {
+			return true
+		}
+		if overlay_mode && dagda.scroll_overlay_has_active(e.overlay) {
+			return true
+		}
+	}
+	return false
+}
+
+@(private = "package")
+scroll_apply_reduced_motion :: proc(h: ^Host) {
+	if h == nil || len(h.scroll.entries) == 0 {
+		return
+	}
+	cfg := scroll_physics_config(h)
+	cfg.reduced_motion = true
+	need_rebuild := false
+	for sc in h.frame.scroll_containers {
+		e := scroll_find_entry(&h.scroll, sc.id)
+		if e == nil {
+			continue
+		}
+		vp_w := f64(sc.viewport_canvas.width)
+		vp_h := f64(sc.viewport_canvas.height)
+		max_y := f64(sc.max_offset.y)
+		cur_y := e.vlist_initialized ? e.offset_y_f64 : f64(e.offset.y)
+		if e.vlist_variable && e.vlist_initialized {
+			max_y = max(dagda.virtual_heights_total(&e.heights) - vp_h, 0)
+		}
+		nx, cx, ox := dagda.scroll_axis_step(&e.physics.x, f64(e.offset.x), f64(sc.max_offset.x), vp_w, 0, cfg)
+		ny, cy, oy := dagda.scroll_axis_step(&e.physics.y, cur_y, max_y, vp_h, 0, cfg)
+		if cx || cy {
+			_ = host_scroll_set_offset_f64(h, sc.id, f32(nx), ny, keep_physics = true)
+			need_rebuild = true
+		} else if ox || oy {
+			need_rebuild = true
+		}
+		if e.overlay.fading_in {
+			e.overlay.alpha = 1
+			e.overlay.fading_in = false
+			h.needs_redraw = true
+		} else if !e.overlay.hovered && !e.overlay.dragging && e.overlay.hold_ms == 0 && e.overlay.alpha > 0 {
+			e.overlay.alpha = 0
+			h.needs_redraw = true
+		}
+		e.overlay.hover_expand = (e.overlay.hovered || e.overlay.dragging) ? 1 : 0
+	}
+	if need_rebuild {
+		_ = host_rebuild_frame(h)
+		h.needs_redraw = true
+	}
+}
+
+@(private = "package")
+scroll_tick :: proc(h: ^Host, dt_ms: f32) -> (changed: bool, rebuild_ok: bool) {
+	if h == nil || dt_ms <= 0 || len(h.scroll.entries) == 0 {
+		return false, true
+	}
+	cfg := scroll_physics_config(h)
+	overlay_mode := h.appearance.current.scrollbar_style == .Overlay
+	need_rebuild := false
+	need_redraw := false
+
+	for sc in h.frame.scroll_containers {
+		e := scroll_find_entry(&h.scroll, sc.id)
+		if e == nil {
+			continue
+		}
+		if h.scroll.physics_enabled && dagda.scroll_physics_has_active(e.physics) {
+			vp_w := f64(sc.viewport_canvas.width)
+			vp_h := f64(sc.viewport_canvas.height)
+			max_y := f64(sc.max_offset.y)
+			cur_y := e.vlist_initialized ? e.offset_y_f64 : f64(e.offset.y)
+			if e.vlist_variable && e.vlist_initialized {
+				max_y = max(dagda.virtual_heights_total(&e.heights) - vp_h, 0)
+			}
+			nx, cx, ox := dagda.scroll_axis_step(&e.physics.x, f64(e.offset.x), f64(sc.max_offset.x), vp_w, dt_ms, cfg)
+			ny, cy, oy := dagda.scroll_axis_step(&e.physics.y, cur_y, max_y, vp_h, dt_ms, cfg)
+			if cx || cy {
+				_ = host_scroll_set_offset_f64(h, sc.id, f32(nx), ny, keep_physics = true)
+				need_rebuild = true
+			} else if ox || oy {
+				need_rebuild = true
+				dagda.scroll_overlay_wake(&e.overlay, cfg.reduced_motion)
+			}
+		}
+		if overlay_mode && dagda.scroll_overlay_has_active(e.overlay) {
+			if dagda.scroll_overlay_step(&e.overlay, dt_ms, cfg.reduced_motion) {
+				need_redraw = true
+			}
+		}
+	}
+
+	if need_rebuild {
+		if !host_rebuild_frame(h) {
+			return false, false
+		}
+		h.needs_redraw = true
+		return true, true
+	}
+	if need_redraw {
+		h.needs_redraw = true
+		return true, true
+	}
+	return false, true
+}
+
+@(private = "package")
 host_scroll_set_offset :: proc(h: ^Host, container_id: dagda.Object_Id, offset: dagda.Point) -> bool {
 	return host_scroll_set_offset_f64(h, container_id, offset.x, f64(offset.y))
 }
 
 @(private = "package")
-host_scroll_set_offset_f64 :: proc(h: ^Host, container_id: dagda.Object_Id, x: f32, y_f64: f64) -> bool {
+host_scroll_set_offset_f64 :: proc(h: ^Host, container_id: dagda.Object_Id, x: f32, y_f64: f64, keep_physics := false) -> bool {
 	sc, ok := dagda.scroll_container_of(h.frame, container_id)
 	if !ok {
 		return false
 	}
 	e := scroll_ensure_entry(&h.scroll, container_id)
+	had_overscroll := false
+	if !keep_physics {
+		had_overscroll = e.physics.x.overscroll != 0 || e.physics.y.overscroll != 0
+		dagda.scroll_physics_cancel(&e.physics)
+	}
 	prev_x := e.offset.x
 	prev_y := e.vlist_initialized ? e.offset_y_f64 : f64(e.offset.y)
 
@@ -211,7 +377,11 @@ host_scroll_set_offset_f64 :: proc(h: ^Host, container_id: dagda.Object_Id, x: f
 		e.scroll_delta_y = cy - prev_y
 		e.pending_jump = false
 	}
-	return cx != prev_x || cy != prev_y
+	moved := cx != prev_x || cy != prev_y || had_overscroll
+	if moved {
+		dagda.scroll_overlay_wake(&e.overlay, host_reduced_motion(h))
+	}
+	return moved
 }
 
 @(private = "package")
@@ -459,10 +629,15 @@ host_resolve_scroll_containers :: proc(h: ^Host) -> bool {
 				if !is_child {
 					continue
 				}
+				over_x, over_y: f32 = 0, 0
+				if e_sc := scroll_find_entry(&h.scroll, sc.id); e_sc != nil {
+					over_x = f32(e_sc.physics.x.overscroll)
+					over_y = f32(e_sc.physics.y.overscroll)
+				}
 				cb := el.canvas_bounds
 				shifted := dagda.Rect{
-					x      = vp_canvas.x + cb.x - clamped.x,
-					y      = vp_canvas.y + cb.y - clamped.y,
+					x      = vp_canvas.x + cb.x - (clamped.x + over_x),
+					y      = vp_canvas.y + cb.y - (clamped.y + over_y),
 					width  = cb.width,
 					height = cb.height,
 				}
@@ -571,6 +746,88 @@ scroll_hbar_rects :: proc(sc: dagda.Resolved_Scroll_Container) -> (track: dagda.
 	return track, thumb, true
 }
 
+@(private = "file")
+scroll_scale_alpha :: proc(c: sdl.Color, factor: f32) -> dagda.Color {
+	a := clamp(int(math.round(f32(c.a) * clamp(factor, 0, 1))), 0, 255)
+	return {c.r, c.g, c.b, u8(a)}
+}
+
+@(private = "package")
+scroll_overlay_vbar_rects :: proc(sc: dagda.Resolved_Scroll_Container, expand: f32, overscroll: f32) -> (track: dagda.Rect, thumb: dagda.Rect, ok: bool) {
+	if sc.max_offset.y <= 0 || sc.viewport_window.width <= SCROLLBAR_OVERLAY_WIDE + 4 || sc.viewport_window.height <= 8 {
+		return {}, {}, false
+	}
+	vp := sc.viewport_window
+	has_hbar := sc.max_offset.x > 0
+	thick := SCROLLBAR_OVERLAY_THIN + (SCROLLBAR_OVERLAY_WIDE - SCROLLBAR_OVERLAY_THIN) * clamp(expand, 0, 1)
+	margin := SCROLLBAR_OVERLAY_MARGIN
+	bottom_pad := has_hbar ? (SCROLLBAR_OVERLAY_WIDE + margin * 2) : margin
+	track = {
+		x      = vp.x + vp.width - thick - margin,
+		y      = vp.y + margin,
+		width  = thick,
+		height = max(vp.height - margin - bottom_pad, 1),
+	}
+	ratio := clamp(sc.viewport_canvas.height / max(sc.content_size.height, 1), 0, 1)
+	thumb_h := clamp(track.height * ratio, min(SCROLLBAR_MIN_THUMB, track.height), track.height)
+	if overscroll != 0 && sc.viewport_canvas.height > 0 {
+		squeeze := 1.0 + math.abs(overscroll) / sc.viewport_canvas.height * 2.0
+		thumb_h = max(thumb_h / squeeze, min(f32(16), track.height))
+	}
+	travel := max(track.height - thumb_h, 0)
+	t := sc.max_offset.y > 0 ? clamp(sc.offset.y / sc.max_offset.y, 0, 1) : 0
+	if overscroll < 0 {
+		t = 0
+	} else if overscroll > 0 {
+		t = 1
+	}
+	thumb = {
+		x      = track.x,
+		y      = track.y + travel * t,
+		width  = thick,
+		height = thumb_h,
+	}
+	return track, thumb, true
+}
+
+@(private = "package")
+scroll_overlay_hbar_rects :: proc(sc: dagda.Resolved_Scroll_Container, expand: f32, overscroll: f32) -> (track: dagda.Rect, thumb: dagda.Rect, ok: bool) {
+	if sc.max_offset.x <= 0 || sc.viewport_window.height <= SCROLLBAR_OVERLAY_WIDE + 4 || sc.viewport_window.width <= 8 {
+		return {}, {}, false
+	}
+	vp := sc.viewport_window
+	has_vbar := sc.max_offset.y > 0
+	thick := SCROLLBAR_OVERLAY_THIN + (SCROLLBAR_OVERLAY_WIDE - SCROLLBAR_OVERLAY_THIN) * clamp(expand, 0, 1)
+	margin := SCROLLBAR_OVERLAY_MARGIN
+	right_pad := has_vbar ? (SCROLLBAR_OVERLAY_WIDE + margin * 2) : margin
+	track = {
+		x      = vp.x + margin,
+		y      = vp.y + vp.height - thick - margin,
+		width  = max(vp.width - margin - right_pad, 1),
+		height = thick,
+	}
+	ratio := clamp(sc.viewport_canvas.width / max(sc.content_size.width, 1), 0, 1)
+	thumb_w := clamp(track.width * ratio, min(SCROLLBAR_MIN_THUMB, track.width), track.width)
+	if overscroll != 0 && sc.viewport_canvas.width > 0 {
+		squeeze := 1.0 + math.abs(overscroll) / sc.viewport_canvas.width * 2.0
+		thumb_w = max(thumb_w / squeeze, min(f32(16), track.width))
+	}
+	travel := max(track.width - thumb_w, 0)
+	t := sc.max_offset.x > 0 ? clamp(sc.offset.x / sc.max_offset.x, 0, 1) : 0
+	if overscroll < 0 {
+		t = 0
+	} else if overscroll > 0 {
+		t = 1
+	}
+	thumb = {
+		x      = track.x + travel * t,
+		y      = track.y,
+		width  = thumb_w,
+		height = thick,
+	}
+	return track, thumb, true
+}
+
 @(private = "package")
 scroll_draw_bars :: proc(h: ^Host, scale_x, scale_y: f32) {
 	if len(h.frame.scroll_containers) == 0 {
@@ -578,7 +835,54 @@ scroll_draw_bars :: proc(h: ^Host, scale_x, scale_y: f32) {
 	}
 	chrome := host_chrome(h)
 	r := h.renderer
+	overlay_mode := h.appearance.current.scrollbar_style == .Overlay
 	for sc in h.frame.scroll_containers {
+		if overlay_mode {
+			ov: dagda.Scroll_Overlay_State
+			over_x, over_y: f32 = 0, 0
+			if e := scroll_find_entry(&h.scroll, sc.id); e != nil {
+				ov = e.overlay
+				over_x = f32(e.physics.x.overscroll)
+				over_y = f32(e.physics.y.overscroll)
+			}
+			if ov.alpha <= 0.005 {
+				continue
+			}
+			if track, thumb, ok := scroll_overlay_vbar_rects(sc, ov.hover_expand, over_y); ok {
+				if ov.hover_expand > 0.01 && chrome.scrollbar_track.a != 0 {
+					t_px := scale_frect({track.x - 1, track.y, track.width + 2, track.height}, scale_x, scale_y)
+					rad := min(t_px.w, t_px.h) * 0.5
+					t_col := scroll_scale_alpha(chrome.scrollbar_track, ov.alpha * ov.hover_expand * 0.70)
+					field_fill_rounded_rect_clipped(r, t_px, rad, rad, t_col, {inner = t_px})
+				}
+				is_drag := h.scroll.dragging && h.scroll.drag_id == sc.id && !h.scroll.drag_horizontal
+				base_col := is_drag ? chrome.scrollbar_thumb_active : chrome.scrollbar_thumb
+				if base_col.a != 0 {
+					th_px := scale_frect({thumb.x, thumb.y, thumb.width, thumb.height}, scale_x, scale_y)
+					rad := min(th_px.w, th_px.h) * 0.5
+					th_col := scroll_scale_alpha(base_col, ov.alpha)
+					field_fill_rounded_rect_clipped(r, th_px, rad, rad, th_col, {inner = th_px})
+				}
+			}
+			if track, thumb, ok := scroll_overlay_hbar_rects(sc, ov.hover_expand, over_x); ok {
+				if ov.hover_expand > 0.01 && chrome.scrollbar_track.a != 0 {
+					t_px := scale_frect({track.x, track.y - 1, track.width, track.height + 2}, scale_x, scale_y)
+					rad := min(t_px.w, t_px.h) * 0.5
+					t_col := scroll_scale_alpha(chrome.scrollbar_track, ov.alpha * ov.hover_expand * 0.70)
+					field_fill_rounded_rect_clipped(r, t_px, rad, rad, t_col, {inner = t_px})
+				}
+				is_drag := h.scroll.dragging && h.scroll.drag_id == sc.id && h.scroll.drag_horizontal
+				base_col := is_drag ? chrome.scrollbar_thumb_active : chrome.scrollbar_thumb
+				if base_col.a != 0 {
+					th_px := scale_frect({thumb.x, thumb.y, thumb.width, thumb.height}, scale_x, scale_y)
+					rad := min(th_px.w, th_px.h) * 0.5
+					th_col := scroll_scale_alpha(base_col, ov.alpha)
+					field_fill_rounded_rect_clipped(r, th_px, rad, rad, th_col, {inner = th_px})
+				}
+			}
+			continue
+		}
+
 		if track, thumb, ok := scroll_vbar_rects(sc); ok {
 			if chrome.scrollbar_track.a != 0 {
 				t_px := scale_frect({track.x, track.y, track.width, track.height}, scale_x, scale_y)
@@ -663,27 +967,101 @@ scroll_handle_wheel :: proc(h: ^Host, ev: ^sdl.Event) -> (consumed: bool, ok: bo
 
 	// Positive SDL wheel.y scrolls UP (decreasing offset.y); negative scrolls DOWN.
 	cur_y := f64(sc.offset.y)
-	if e := scroll_find_entry(&h.scroll, sc.id); e != nil && e.vlist_initialized {
+	e := scroll_ensure_entry(&h.scroll, sc.id)
+	if e.vlist_initialized {
 		cur_y = e.offset_y_f64
 	}
-	next_x := sc.offset.x + dx * SCROLL_WHEEL_STEP
-	next_y := cur_y - f64(dy) * f64(SCROLL_WHEEL_STEP)
-	if host_scroll_set_offset_f64(h, sc.id, next_x, next_y) {
+	exact := is_exact_wheel_event(ev.wheel.which) || !h.scroll.physics_enabled || host_reduced_motion(h)
+	if exact {
+		next_x := sc.offset.x + dx * SCROLL_WHEEL_STEP
+		next_y := cur_y - f64(dy) * f64(SCROLL_WHEEL_STEP)
+		if host_scroll_set_offset_f64(h, sc.id, next_x, next_y) {
+			if !host_rebuild_frame(h) {
+				return true, false
+			}
+		}
+		return true, true
+	}
+
+	cfg := scroll_physics_config(h)
+	kind := dagda.scroll_classify_wheel(dx, dy, ev.wheel.integer_x, ev.wheel.integer_y)
+	now_ms := host_clock_now(h)
+	dt_since_prev: f32 = 16
+	if e.has_last_wheel_ms && now_ms >= e.last_wheel_ms {
+		dt_since_prev = f32(min(now_ms - e.last_wheel_ms, 500))
+	}
+	e.last_wheel_ms = now_ms
+	e.has_last_wheel_ms = true
+
+	delta_x := f64(dx) * f64(SCROLL_WHEEL_STEP)
+	delta_y := -f64(dy) * f64(SCROLL_WHEEL_STEP)
+	max_y := f64(sc.max_offset.y)
+	if e.vlist_variable && e.vlist_initialized {
+		max_y = max(dagda.virtual_heights_total(&e.heights) - f64(sc.viewport_canvas.height), 0)
+	}
+	prev_ox, prev_oy := e.physics.x.overscroll, e.physics.y.overscroll
+	next_x := f64(sc.offset.x)
+	next_y := cur_y
+	if delta_x != 0 && (sc.max_offset.x > 0 || prev_ox != 0) {
+		next_x = dagda.scroll_axis_apply_delta(&e.physics.x, next_x, f64(sc.max_offset.x), f64(sc.viewport_canvas.width), delta_x, kind, dt_since_prev, cfg)
+	}
+	if delta_y != 0 && (max_y > 0 || prev_oy != 0) {
+		next_y = dagda.scroll_axis_apply_delta(&e.physics.y, next_y, max_y, f64(sc.viewport_canvas.height), delta_y, kind, dt_since_prev, cfg)
+	}
+	dagda.scroll_overlay_wake(&e.overlay, cfg.reduced_motion)
+
+	moved := host_scroll_set_offset_f64(h, sc.id, f32(next_x), next_y, keep_physics = true)
+	over_changed := math.abs(e.physics.x.overscroll - prev_ox) > 1e-4 || math.abs(e.physics.y.overscroll - prev_oy) > 1e-4
+	if moved || over_changed {
 		if !host_rebuild_frame(h) {
 			return true, false
 		}
+		h.needs_redraw = true
+	} else {
+		h.needs_redraw = true
 	}
 	return true, true
 }
 
-// scroll_handle_mouse handles scrollbar track clicks and thumb dragging.
+@(private = "file")
+scroll_point_near_overlay_edge :: proc(sc: dagda.Resolved_Scroll_Container, p: dagda.Point, zone: f32) -> (near_v, near_h: bool) {
+	vp := sc.viewport_window
+	if !dagda.contains(vp, p) {
+		return false, false
+	}
+	if sc.max_offset.y > 0 && p.x >= vp.x + vp.width - zone {
+		near_v = true
+	}
+	if sc.max_offset.x > 0 && p.y >= vp.y + vp.height - zone {
+		near_h = true
+	}
+	return
+}
+
+// scroll_handle_mouse handles scrollbar track clicks, thumb dragging, and
+// overlay scroll bar edge-hover wake/expand (#440).
 @(private = "package")
 scroll_handle_mouse :: proc(h: ^Host, ev: ^sdl.Event) -> (consumed: bool, needs_rebuild: bool) {
 	if len(h.frame.scroll_containers) == 0 {
 		h.scroll.dragging = false
 		return false, false
 	}
+	overlay_mode := h.appearance.current.scrollbar_style == .Overlay
+	rm := host_reduced_motion(h)
+
 	#partial switch ev.type {
+	case .WINDOW_MOUSE_LEAVE:
+		if overlay_mode {
+			for sc in h.frame.scroll_containers {
+				if e := scroll_find_entry(&h.scroll, sc.id); e != nil {
+					is_drag := h.scroll.dragging && h.scroll.drag_id == sc.id
+					if dagda.scroll_overlay_set_hover(&e.overlay, false, is_drag, rm) {
+						h.needs_redraw = true
+					}
+				}
+			}
+		}
+		return false, false
 	case .MOUSE_BUTTON_DOWN:
 		if ev.button.button != sdl.BUTTON_LEFT {
 			return false, false
@@ -691,6 +1069,52 @@ scroll_handle_mouse :: proc(h: ^Host, ev: ^sdl.Event) -> (consumed: bool, needs_
 		p := dagda.Point{x = ev.button.x, y = ev.button.y}
 		for i := len(h.frame.scroll_containers) - 1; i >= 0; i -= 1 {
 			sc := h.frame.scroll_containers[i]
+			if overlay_mode {
+				e := scroll_ensure_entry(&h.scroll, sc.id)
+				near_v, near_h := scroll_point_near_overlay_edge(sc, p, SCROLLBAR_OVERLAY_HIT_ZONE)
+				if near_v && (e.overlay.alpha > 0.05 || near_v) {
+					if track, thumb, ok := scroll_overlay_vbar_rects(sc, e.overlay.hover_expand, f32(e.physics.y.overscroll)); ok {
+						hit_thumb := p.y >= thumb.y && p.y <= thumb.y + thumb.height
+						_ = dagda.scroll_overlay_set_hover(&e.overlay, true, true, rm)
+						h.scroll.dragging = true
+						h.scroll.drag_id = sc.id
+						h.scroll.drag_horizontal = false
+						if hit_thumb {
+							h.scroll.drag_grab_pos = p.y - thumb.y
+							h.needs_redraw = true
+							return true, false
+						}
+						travel := max(track.height - thumb.height, 1)
+						t := clamp((p.y - track.y - thumb.height * 0.5) / travel, 0, 1)
+						h.scroll.drag_grab_pos = thumb.height * 0.5
+						changed := host_scroll_set_offset(h, sc.id, {sc.offset.x, t * sc.max_offset.y})
+						h.needs_redraw = true
+						return true, changed
+					}
+				}
+				if near_h && (e.overlay.alpha > 0.05 || near_h) {
+					if track, thumb, ok := scroll_overlay_hbar_rects(sc, e.overlay.hover_expand, f32(e.physics.x.overscroll)); ok {
+						hit_thumb := p.x >= thumb.x && p.x <= thumb.x + thumb.width
+						_ = dagda.scroll_overlay_set_hover(&e.overlay, true, true, rm)
+						h.scroll.dragging = true
+						h.scroll.drag_id = sc.id
+						h.scroll.drag_horizontal = true
+						if hit_thumb {
+							h.scroll.drag_grab_pos = p.x - thumb.x
+							h.needs_redraw = true
+							return true, false
+						}
+						travel := max(track.width - thumb.width, 1)
+						t := clamp((p.x - track.x - thumb.width * 0.5) / travel, 0, 1)
+						h.scroll.drag_grab_pos = thumb.width * 0.5
+						changed := host_scroll_set_offset(h, sc.id, {t * sc.max_offset.x, sc.offset.y})
+						h.needs_redraw = true
+						return true, changed
+					}
+				}
+				continue
+			}
+
 			if track, thumb, ok := scroll_vbar_rects(sc); ok && dagda.contains(track, p) {
 				if dagda.contains(thumb, p) {
 					h.scroll.dragging = true
@@ -728,6 +1152,23 @@ scroll_handle_mouse :: proc(h: ^Host, ev: ^sdl.Event) -> (consumed: bool, needs_
 			}
 		}
 	case .MOUSE_MOTION:
+		p := dagda.Point{x = ev.motion.x, y = ev.motion.y}
+		if overlay_mode {
+			for sc in h.frame.scroll_containers {
+				near_v, near_h := scroll_point_near_overlay_edge(sc, p, SCROLLBAR_OVERLAY_HOVER_ZONE)
+				is_drag := h.scroll.dragging && h.scroll.drag_id == sc.id
+				if near_v || near_h || is_drag {
+					e := scroll_ensure_entry(&h.scroll, sc.id)
+					if dagda.scroll_overlay_set_hover(&e.overlay, near_v || near_h, is_drag, rm) {
+						h.needs_redraw = true
+					}
+				} else if e := scroll_find_entry(&h.scroll, sc.id); e != nil {
+					if dagda.scroll_overlay_set_hover(&e.overlay, false, false, rm) {
+						h.needs_redraw = true
+					}
+				}
+			}
+		}
 		if !h.scroll.dragging {
 			return false, false
 		}
@@ -737,14 +1178,28 @@ scroll_handle_mouse :: proc(h: ^Host, ev: ^sdl.Event) -> (consumed: bool, needs_
 			return true, false
 		}
 		if !h.scroll.drag_horizontal {
-			if track, thumb, vok := scroll_vbar_rects(sc); vok {
+			track, thumb: dagda.Rect
+			vok: bool
+			if overlay_mode {
+				track, thumb, vok = scroll_overlay_vbar_rects(sc, 1, 0)
+			} else {
+				track, thumb, vok = scroll_vbar_rects(sc)
+			}
+			if vok {
 				travel := max(track.height - thumb.height, 1)
 				t := clamp((ev.motion.y - h.scroll.drag_grab_pos - track.y) / travel, 0, 1)
 				changed := host_scroll_set_offset(h, sc.id, {sc.offset.x, t * sc.max_offset.y})
 				return true, changed
 			}
 		} else {
-			if track, thumb, hok := scroll_hbar_rects(sc); hok {
+			track, thumb: dagda.Rect
+			hok: bool
+			if overlay_mode {
+				track, thumb, hok = scroll_overlay_hbar_rects(sc, 1, 0)
+			} else {
+				track, thumb, hok = scroll_hbar_rects(sc)
+			}
+			if hok {
 				travel := max(track.width - thumb.width, 1)
 				t := clamp((ev.motion.x - h.scroll.drag_grab_pos - track.x) / travel, 0, 1)
 				changed := host_scroll_set_offset(h, sc.id, {t * sc.max_offset.x, sc.offset.y})
@@ -754,7 +1209,19 @@ scroll_handle_mouse :: proc(h: ^Host, ev: ^sdl.Event) -> (consumed: bool, needs_
 		return true, false
 	case .MOUSE_BUTTON_UP:
 		if h.scroll.dragging && ev.button.button == sdl.BUTTON_LEFT {
+			drag_id := h.scroll.drag_id
 			h.scroll.dragging = false
+			if overlay_mode {
+				if e := scroll_find_entry(&h.scroll, drag_id); e != nil {
+					near := false
+					if sc, ok := dagda.scroll_container_of(h.frame, drag_id); ok {
+						nv, nh := scroll_point_near_overlay_edge(sc, {ev.button.x, ev.button.y}, SCROLLBAR_OVERLAY_HOVER_ZONE)
+						near = nv || nh
+					}
+					_ = dagda.scroll_overlay_set_hover(&e.overlay, near, false, rm)
+					h.needs_redraw = true
+				}
+			}
 			return true, false
 		}
 	}

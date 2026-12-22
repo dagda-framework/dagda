@@ -20,6 +20,16 @@ Contrast_Mode :: enum u8 {
 	High,
 }
 
+// Scrollbar_Style reflects the desktop's scroll bar preference (#440):
+//   - .Always:  classic always-visible scroll bars (zero value, and default
+//               for headless snapshots so existing captures stay unchanged).
+//   - .Overlay: thin overlay bars that appear while scrolling or hovering near
+//               the edge, then fade out.
+Scrollbar_Style :: enum u8 {
+	Always,
+	Overlay,
+}
+
 // Palette_Source says where a System_Appearance's desktop palette came
 // from (#308). .Portal is reserved for a future portal that supplies a
 // full palette; no platform backend sets it today, so off Omarchy a
@@ -78,6 +88,9 @@ System_Appearance :: struct {
 	// palette; palette_source then is .None.
 	desktop_palette: Maybe(Desktop_Palette),
 	palette_source:  Palette_Source,
+	// Desktop scroll bar visibility preference (#440): macOS "Show scroll
+	// bars", Windows "Always show scrollbars", Linux overlay-scrolling.
+	scrollbar_style: Scrollbar_Style,
 }
 
 APPEARANCE_DEFAULT_ACCENT :: Color{52, 108, 194, 255}
@@ -127,6 +140,7 @@ appearance_equal :: proc(a, b: System_Appearance) -> bool {
 	       a.ui_font_family == b.ui_font_family &&
 	       a.ui_font_size == b.ui_font_size &&
 	       a.palette_source == b.palette_source &&
+	       a.scrollbar_style == b.scrollbar_style &&
 	       palette_same
 }
 
@@ -146,6 +160,14 @@ palette_source_name :: proc(s: Palette_Source) -> string {
 	case .Portal:  return "portal"
 	}
 	return "none"
+}
+
+scrollbar_style_name :: proc(s: Scrollbar_Style) -> string {
+	switch s {
+	case .Always:  return "always"
+	case .Overlay: return "overlay"
+	}
+	return "always"
 }
 
 // color_relative_luminance is WCAG 2's relative luminance of an sRGB colour.

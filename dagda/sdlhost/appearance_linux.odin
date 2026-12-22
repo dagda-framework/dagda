@@ -67,6 +67,13 @@ linux_query_gsettings :: proc(out: ^dagda.System_Appearance) {
 					out.reduced_motion = true
 				}
 			}
+			if has(schema, "overlay-scrolling") != 0 {
+				if get_bool(settings, "overlay-scrolling") == 0 {
+					out.scrollbar_style = .Always
+				} else {
+					out.scrollbar_style = .Overlay
+				}
+			}
 			if !out.has_accent && has(schema, "accent-color") != 0 {
 				if cs := get_string(settings, "accent-color"); cs != nil {
 					s := string(cs)
@@ -109,9 +116,10 @@ platform_always_show_access_keys :: proc() -> bool {
 @(private = "package")
 platform_query_appearance :: proc() -> dagda.System_Appearance {
 	out := dagda.System_Appearance{
-		color_scheme = appearance_sdl_color_scheme(),
-		text_scale   = 1.0,
-		contrast     = .Normal,
+		color_scheme    = appearance_sdl_color_scheme(),
+		text_scale      = 1.0,
+		contrast        = .Normal,
+		scrollbar_style = .Overlay,
 	}
 	linux_query_gsettings(&out)
 	// The desktop interface font (#307, appearance_font_linux.odin).

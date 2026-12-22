@@ -295,6 +295,15 @@ platform_query_appearance :: proc() -> dagda.System_Appearance {
 		}
 	}
 
+	// Windows "Always show scrollbars" (#440): DynamicScrollbars == 0 means
+	// always show; 1 (or absent on modern Windows) means overlay scrollbars.
+	out.scrollbar_style = .Overlay
+	if dyn_sb, ok := win_reg_read_u32(win32.HKEY_CURRENT_USER, "Control Panel\\Accessibility", "DynamicScrollbars"); ok {
+		if dyn_sb == 0 {
+			out.scrollbar_style = .Always
+		}
+	}
+
 	return dagda.appearance_normalize(out)
 }
 

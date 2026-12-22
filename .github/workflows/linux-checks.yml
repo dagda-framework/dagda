@@ -544,6 +544,12 @@ jobs:
           NO_AT_BRIDGE: "1"
         run: python3 examples/animated-panel/tests/e2e_animated_panel.py
 
+      - name: Run the smooth scroll and overlay scrollbar acceptance test (#440)
+        env:
+          SDL_AUDIODRIVER: dummy
+          NO_AT_BRIDGE: "1"
+        run: python3 examples/smooth-scroll/tests/e2e_smooth_scroll.py
+
       - name: Measure the painted position of an interrupted spring transition (#301)
         env:
           SDL_AUDIODRIVER: dummy
