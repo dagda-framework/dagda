@@ -10,11 +10,11 @@ import sdl "vendor:sdl3"
 // (#438).
 //
 // Built-in overlay surfaces use short ease-out enter (110 ms) and exit (90 ms)
-// fades when overlay_motion.enabled is true (interactive windows and --clock
-// driven runs; disabled on headless --snap/--script/--control-stdin so static
-// snapshots and existing test scripts stay deterministic). Under reduced
-// motion, surface fades shorten to 70 ms with no movement, and button hover/
-// press states snap cleanly.
+// fades when overlay_motion.enabled is true (interactive and live-driver
+// windows; disabled on --snap, --script, and --control-stdin so static
+// snapshots and existing control-stdin tests stay deterministic even when
+// --control-stdin is paired with --clock). Under reduced motion, surface fades
+// shorten to 70 ms with no movement, and button hover/press states snap cleanly.
 
 OVERLAY_ENTER_MS   :: f32(110)
 OVERLAY_EXIT_MS    :: f32(90)

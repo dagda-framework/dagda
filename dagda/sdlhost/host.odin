@@ -5267,7 +5267,7 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 	}
 
 	running := !h.quit_requested
-	h.overlay_motion.enabled = (len(opts.script_path) == 0 && !control_stdin_on) || h.clock.driven
+	h.overlay_motion.enabled = len(opts.script_path) == 0 && !control_stdin_on
 	exit_code := 0
 	wait_ms: c.int = (h.a11y.active || h.single_instance.active) ? 16 : 100
 	when DRIVER_ENABLED {
