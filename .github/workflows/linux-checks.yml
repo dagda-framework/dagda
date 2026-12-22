@@ -585,6 +585,16 @@ jobs:
           NO_AT_BRIDGE: "1"
         run: python3 tests/controls/gallery_skins_e2e.py
 
+      - name: Component kit showcase and end-to-end test (#437)
+        env:
+          SDL_AUDIODRIVER: dummy
+          NO_AT_BRIDGE: "1"
+        run: |
+          ./scripts/odin.sh check examples/kit -collection:dagda=. -target:darwin_arm64
+          ./scripts/odin.sh check examples/kit -collection:dagda=. -target:windows_amd64
+          SDL_VIDEODRIVER=dummy DAGDA_DAMAGE_CHECK=1 python3 examples/kit/tests/e2e_kit.py
+          SDL_VIDEODRIVER=offscreen DAGDA_DAMAGE_CHECK=1 python3 examples/kit/tests/e2e_kit.py --no-build
+
       - name: Upload the control gallery captures
         if: always()
         uses: actions/upload-artifact@v4

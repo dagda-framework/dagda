@@ -70,28 +70,40 @@ Ui :: struct {
 	// Masked password fields (#347).
 	masked_fields:   []dagda.Masked_Field,
 	n_masked_fields: int,
+
+	// Per-field text/box styles (#355) and virtualized scroll containers (#437).
+	field_styles:        []dagda.Field_Style,
+	n_field_styles:      int,
+	scroll_containers:   []dagda.Scroll_Container,
+	n_scroll_containers: int,
+	scroll_children:     []dagda.Object_Id,
+	n_scroll_children:   int,
 }
 
 Capacity :: struct {
-	elements:      int,
-	graphics:      int,
-	styles:        int, // label and button style entries each
-	toggles:       int,
-	edit_targets:  int,
-	scopes:        int,
-	scope_members: int,
-	text_bytes:    int,
+	elements:          int,
+	graphics:          int,
+	styles:            int, // label and button style entries each
+	toggles:           int,
+	edit_targets:      int,
+	scopes:            int,
+	scope_members:     int,
+	text_bytes:        int,
+	scroll_containers: int,
+	scroll_children:   int,
 }
 
 DEFAULT_CAPACITY :: Capacity{
-	elements      = 1024,
-	graphics      = 512,
-	styles        = 512,
-	toggles       = 128,
-	edit_targets  = 64,
-	scopes        = 32,
-	scope_members = 512,
-	text_bytes    = 8192,
+	elements          = 1024,
+	graphics          = 512,
+	styles            = 512,
+	toggles           = 128,
+	edit_targets      = 64,
+	scopes            = 32,
+	scope_members     = 512,
+	text_bytes        = 8192,
+	scroll_containers = 16,
+	scroll_children   = 512,
 }
 
 // DEFAULT_RESERVED_ID is the reserved ID unless the app chooses another.
@@ -117,8 +129,11 @@ ui_init :: proc(ui: ^Ui, scheme: Scheme, scale: f32 = 1, capacity := DEFAULT_CAP
 	ui.toggles = alloc(&ok, dagda.Toggle_Button, c.toggles, allocator)
 	ui.edit_targets = alloc(&ok, dagda.Object_Id, c.edit_targets, allocator)
 	ui.masked_fields = alloc(&ok, dagda.Masked_Field, c.edit_targets, allocator)
+	ui.field_styles = alloc(&ok, dagda.Field_Style, c.edit_targets, allocator)
 	ui.field_colors = alloc(&ok, sdlhost.Field_Editing_Colors, c.edit_targets, allocator)
 	ui.placeholders = alloc(&ok, sdlhost.Text_Placeholder, c.edit_targets, allocator)
+	ui.scroll_containers = alloc(&ok, dagda.Scroll_Container, c.scroll_containers > 0 ? c.scroll_containers : DEFAULT_CAPACITY.scroll_containers, allocator)
+	ui.scroll_children = alloc(&ok, dagda.Object_Id, c.scroll_children > 0 ? c.scroll_children : DEFAULT_CAPACITY.scroll_children, allocator)
 	ui.a11y = alloc(&ok, sdlhost.Accessibility_Node, c.elements, allocator)
 	ui.hits = alloc(&ok, Hit, c.elements, allocator)
 	ui.scopes = alloc(&ok, Scope, c.scopes, allocator)
@@ -146,8 +161,11 @@ ui_destroy :: proc(ui: ^Ui) {
 	delete(ui.toggles, a)
 	delete(ui.edit_targets, a)
 	delete(ui.masked_fields, a)
+	delete(ui.field_styles, a)
 	delete(ui.field_colors, a)
 	delete(ui.placeholders, a)
+	delete(ui.scroll_containers, a)
+	delete(ui.scroll_children, a)
 	delete(ui.a11y, a)
 	delete(ui.hits, a)
 	delete(ui.scopes, a)
@@ -193,8 +211,14 @@ attach :: proc(ui: ^Ui, app: ^sdlhost.App) {
 	app.toggle_buttons = ui.toggles
 	app.editable_text_targets = ui.edit_targets
 	app.masked_fields = ui.masked_fields
+	if len(app.field_styles) == 0 {
+		app.field_styles = ui.field_styles
+	}
 	app.field_editing_colors = ui.field_colors
 	app.text_placeholders = ui.placeholders
+	if len(app.scroll_containers) == 0 {
+		app.scroll_containers = ui.scroll_containers
+	}
 	app.accessibility_nodes = ui.a11y
 	app.palette = &ui.palette
 	app.focus_scopes = ui.scopes
@@ -211,7 +235,7 @@ ui_begin :: proc(ui: ^Ui, size: dagda.Size) {
 	ui.n_elements, ui.n_graphics, ui.n_label_styles, ui.n_button_styles = 0, 0, 0, 0
 	ui.n_toggles, ui.n_edit_targets, ui.n_field_colors, ui.n_placeholders = 0, 0, 0, 0
 	ui.n_a11y, ui.n_hits, ui.n_scopes, ui.n_scope_log, ui.n_open = 0, 0, 0, 0, 0
-	ui.n_masked_fields = 0
+	ui.n_masked_fields, ui.n_field_styles, ui.n_scroll_containers, ui.n_scroll_children = 0, 0, 0, 0
 	ui.overflow, ui.failed = false, false
 	ui.text_side = 1 - ui.text_side
 	ui.text_used = 0
@@ -237,8 +261,10 @@ pad_tables :: proc(ui: ^Ui) {
 	for &e in ui.toggles[ui.n_toggles:] { e = {id = r} }
 	for &e in ui.edit_targets[ui.n_edit_targets:] { e = r }
 	for &e in ui.masked_fields[ui.n_masked_fields:] { e = {id = r} }
+	for &e in ui.field_styles[ui.n_field_styles:] { e = {id = r} }
 	for &e in ui.field_colors[ui.n_field_colors:] { e = {id = r} }
 	for &e in ui.placeholders[ui.n_placeholders:] { e = {id = r} }
+	for &e in ui.scroll_containers[ui.n_scroll_containers:] { e = {id = r} }
 	for &e in ui.a11y[ui.n_a11y:] { e = {id = r} }
 	// Unused scopes name no element and list no members: never live.
 	for &e in ui.scopes[ui.n_scopes:] { e = {id = r} }
@@ -259,16 +285,17 @@ part_id :: proc(owner: dagda.Object_Id, part: u64) -> dagda.Object_Id {
 // Mark is the state of every table before a control starts.
 @(private = "package")
 Mark :: struct {
-	n:           [15]int,
+	n:           [18]int,
 	prev_failed: bool,
 }
 
 @(private = "package")
-counts :: proc(ui: ^Ui) -> [15]int {
+counts :: proc(ui: ^Ui) -> [18]int {
 	return {
 		ui.n_elements, ui.n_graphics, ui.n_label_styles, ui.n_button_styles, ui.n_toggles,
 		ui.n_edit_targets, ui.n_field_colors, ui.n_placeholders, ui.n_a11y, ui.n_hits,
 		ui.n_scopes, ui.n_scope_log, ui.n_open, ui.text_used, ui.n_masked_fields,
+		ui.n_field_styles, ui.n_scroll_containers, ui.n_scroll_children,
 	}
 }
 
@@ -291,6 +318,7 @@ control_end :: proc(ui: ^Ui, m: Mark) -> (ok: bool) {
 		ui.n_elements, ui.n_graphics, ui.n_label_styles, ui.n_button_styles, ui.n_toggles = n[0], n[1], n[2], n[3], n[4]
 		ui.n_edit_targets, ui.n_field_colors, ui.n_placeholders, ui.n_a11y, ui.n_hits = n[5], n[6], n[7], n[8], n[9]
 		ui.n_scopes, ui.n_scope_log, ui.n_open, ui.text_used, ui.n_masked_fields = n[10], n[11], n[12], n[13], n[14]
+		ui.n_field_styles, ui.n_scroll_containers, ui.n_scroll_children = n[15], n[16], n[17]
 		ui.overflow = true
 	}
 	ui.failed = m.prev_failed || failed
@@ -329,7 +357,7 @@ add_element :: proc(ui: ^Ui, info: dagda.Object_Info, kind: dagda.Element_Kind, 
 // surface (a skin's role surface, #314) paints the face instead of fill;
 // nil paints fill exactly as before.
 @(private = "package")
-add_shape :: proc(ui: ^Ui, id: dagda.Object_Id, role: string, kind: dagda.Element_Kind, rect: dagda.Rect, fill: Color, stroke: Color = {}, stroke_width: f32 = 0, radius: f32 = 0, surface: Maybe(dagda.Surface) = nil) {
+add_shape :: proc(ui: ^Ui, id: dagda.Object_Id, role: string, kind: dagda.Element_Kind, rect: dagda.Rect, fill: Color, stroke: Color = {}, stroke_width: f32 = 0, radius: f32 = 0, surface: Maybe(dagda.Surface) = nil, shadow: dagda.Shadow = {}) {
 	if ui.n_graphics >= len(ui.graphics) {
 		full(ui)
 		return
@@ -346,6 +374,7 @@ add_shape :: proc(ui: ^Ui, id: dagda.Object_Id, role: string, kind: dagda.Elemen
 		stroke        = stroke,
 		stroke_width  = stroke_width,
 		corner_radius = radius,
+		shadow        = shadow,
 		surface       = surface,
 		corner_style  = cs,
 	}
@@ -442,6 +471,31 @@ add_hit :: proc(ui: ^Ui, hit: Hit) {
 	}
 	ui.hits[ui.n_hits] = hit
 	ui.n_hits += 1
+}
+
+@(private = "package")
+add_field_style :: proc(ui: ^Ui, style: dagda.Field_Style) {
+	if ui.n_field_styles >= len(ui.field_styles) {
+		full(ui)
+		return
+	}
+	ui.field_styles[ui.n_field_styles] = style
+	ui.n_field_styles += 1
+}
+
+@(private = "package")
+add_scroll_container :: proc(ui: ^Ui, sc: dagda.Scroll_Container, children: []dagda.Object_Id) {
+	if ui.n_scroll_containers >= len(ui.scroll_containers) || ui.n_scroll_children + len(children) > len(ui.scroll_children) {
+		full(ui)
+		return
+	}
+	start := ui.n_scroll_children
+	copy(ui.scroll_children[start:start + len(children)], children)
+	ui.n_scroll_children += len(children)
+	entry := sc
+	entry.child_ids = ui.scroll_children[start:ui.n_scroll_children]
+	ui.scroll_containers[ui.n_scroll_containers] = entry
+	ui.n_scroll_containers += 1
 }
 
 // format copies a formatted string into the Ui's frame text buffer; the

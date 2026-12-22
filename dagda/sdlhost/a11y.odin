@@ -21,6 +21,14 @@ Accessibility_Role :: enum {
 	Row,
 	Cell,
 	Table_Header,
+	Dialog,
+	Combo_Box,
+	List,
+	List_Item,
+	Status,
+	Alert,
+	Splitter,
+	Navigation,
 }
 
 // Coordinates are logical indices in the complete application-owned ordering.
