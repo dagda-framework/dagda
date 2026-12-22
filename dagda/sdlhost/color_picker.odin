@@ -412,6 +412,7 @@ color_picker_open :: proc(h: ^Host, e: ^dagda.Color_Picker_Entry) {
 	}
 	_ = menu_close(h)
 	h.popup = {kind = .Color, owner_id = e.id, highlighted = -1}
+	overlay_fade_open(h, &h.overlay_motion.dropdown)
 	h.color_popup = {typed = -1}
 	start := 0
 	if v, ok := e.value.?; ok {

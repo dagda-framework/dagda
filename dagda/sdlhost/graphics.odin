@@ -839,7 +839,7 @@ graphic_stroke_for :: proc(h: ^Host, id: dagda.Object_Id) -> bool {
 
 graphic_draw :: proc(h: ^Host, el: dagda.Resolved_Element, b: sdl.FRect, sx, sy: f32, opacity: f32 = 1) {
 	if (!(b.w > 0 && b.h > 0) && !(el.kind == .Line && line_draws_at(b))) || opacity <= 0 { return }
-	angle := dagda.rotation_of(h.frame, el.info.id)
+	angle := transition_rotation_of(h, el.info.id)
 	grad, has_grad := dagda.gradient_of(h.frame, el.info.id)
 	g_raw, has_graphic := host_graphic_of(h, el.info.id)
 	if !has_graphic && !has_grad {

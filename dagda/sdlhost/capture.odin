@@ -53,6 +53,15 @@ host_capture_png :: proc(ctx: rawptr, rect: driver.Pixel_Rect, allocator := cont
 		h.font.lcd_order = .Gray
 		damage_invalidate_all(&h.damage)
 	}
+	// On a live real-clock driver socket (not --driven-clock), prepare and
+	// settle any in-flight default overlay fades or button colour eases so an
+	// immediate capture after invoke never reads a half-faded state (#438).
+	if !h.clock.driven {
+		overlay_motion_prepare_buttons(h)
+		if overlay_motion_has_active(&h.overlay_motion) {
+			overlay_motion_settle_all(h)
+		}
+	}
 	saved_last := h.damage.last
 	saved_was_partial := h.damage.last_was_partial
 	host_draw(h)

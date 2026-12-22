@@ -539,11 +539,13 @@ jobs:
           NO_AT_BRIDGE: "1"
         run: python3 examples/clipboard-drop/tests/e2e_clipboard_drop.py
 
-      - name: Run the animated-panel transitions acceptance test (#161)
+      - name: Run the animated-panel transitions acceptance test (#161, #438)
         env:
           SDL_AUDIODRIVER: dummy
           NO_AT_BRIDGE: "1"
-        run: python3 examples/animated-panel/tests/e2e_animated_panel.py
+        run: |
+          python3 examples/animated-panel/tests/e2e_animated_panel.py
+          python3 examples/enter-exit-motion/tests/e2e_enter_exit_motion.py
 
       - name: Measure the painted position of an interrupted spring transition (#301)
         env:

@@ -1433,6 +1433,14 @@ damage_hash_element :: proc(
 			dh_bool(&hv, cp.disabled)
 			dh_bool(&hv, cp.expanded)
 		}
+		if bc, has_bc := h.overlay_motion.button_colors[el.info.id]; has_bc && bc.active {
+			dh_bool(&hv, true)
+			dh_color(&hv, bc.fill_cur)
+			dh_color(&hv, bc.border_cur)
+			dh_color(&hv, bc.text_cur)
+		} else {
+			dh_bool(&hv, false)
+		}
 	}
 
 	return hv
@@ -1690,6 +1698,41 @@ damage_hash_overlays :: proc(h: ^Host, output_clip: sdl.Rect, scale_x, scale_y: 
 			damage_scatter_all(d, hv)
 		}
 	}
+
+	// 9. Built-in overlay enter/exit fades (#438).
+	if h.overlay_motion.active_count > 0 {
+		hash_slot :: proc(d: ^Damage_State, output_clip: sdl.Rect, tag: u64, slot: ^Overlay_Fade_Slot, bounds_opt: dagda.Rect, scale_x, scale_y: f32) {
+			if !slot.active { return }
+			hv := DAMAGE_FNV_OFFSET
+			dh_u64(&hv, tag)
+			dh_bool(&hv, slot.exiting)
+			dh_f32(&hv, slot.alpha)
+			if slot.exiting && slot.exit_rect.w > 0 && slot.exit_rect.h > 0 {
+				r := intersect_sdl_rect({
+					i32(math.floor(slot.exit_rect.x)), i32(math.floor(slot.exit_rect.y)),
+					i32(math.ceil(slot.exit_rect.w)), i32(math.ceil(slot.exit_rect.h)),
+				}, output_clip)
+				damage_scatter(d, r, hv)
+			} else if bounds_opt.width > 0 && bounds_opt.height > 0 {
+				pad := OVERLAY_SHADOW_PAD
+				px := scale_frect({bounds_opt.x - pad, bounds_opt.y - pad, bounds_opt.width + pad * 2, bounds_opt.height + pad * 2}, scale_x, scale_y)
+				r := intersect_sdl_rect(damage_frect_to_px(px, 2), output_clip)
+				damage_scatter(d, r, hv)
+			} else {
+				damage_scatter_all(d, hv)
+			}
+		}
+		for &s, lvl in h.overlay_motion.menus {
+			b := menu_is_open(&h.menu) && lvl <= h.menu.depth ? menu_level_rect(h, lvl) : dagda.Rect{}
+			hash_slot(d, output_clip, 0x0FE0_0001 + u64(lvl), &s, b, scale_x, scale_y)
+		}
+		pop_b := popover_entry(h) != nil ? popover_entry(h).bounds : dagda.Rect{}
+		hash_slot(d, output_clip, 0x0FE0_0100, &h.overlay_motion.popover, pop_b, scale_x, scale_y)
+		tt_b, _ := overlay_tooltip_visible_bounds(h)
+		hash_slot(d, output_clip, 0x0FE0_0200, &h.overlay_motion.tooltip, tt_b, scale_x, scale_y)
+		dd_b, _ := overlay_control_popup_bounds(h)
+		hash_slot(d, output_clip, 0x0FE0_0300, &h.overlay_motion.dropdown, dd_b, scale_x, scale_y)
+	}
 }
 
 @(private = "file")
@@ -1796,6 +1839,68 @@ damage_compute_hashes :: proc(
 
 		hv := damage_hash_element(h, el, el_index, el_bounds, el_opacity, clip)
 		damage_scatter(d, paint_px, hv)
+	}
+	// Scatter exiting elements (#438) so dirty-region partial repaints track
+	// each exit frame and clear its tiles once it settles.
+	if len(h.transitions.exiting_order) > 0 {
+		for id in h.transitions.exiting_order {
+			tr, ok := h.transitions.tracks[id]
+			if !ok || !tr.exiting || tr.opacity_cur <= 0 {
+				continue
+			}
+			el := tr.snap_el
+			el.text = tr.snap_text
+			el.bounds = tr.geom_cur
+			clip := output_clip
+			if h.frame.has_canvas {
+				clip = intersect_sdl_rect(clip, h.frame.has_zoom && el.zoomed ? zoom_clip_px : canvas_clip_px)
+			}
+			if el.has_clip {
+				cr := el.clip_window
+				clip = intersect_sdl_rect(clip, canvas_clip_rect(scale_frect({cr.x, cr.y, cr.width, cr.height}, scale_x, scale_y)))
+			}
+			if clip.w <= 0 || clip.h <= 0 {
+				continue
+			}
+			paint_px := damage_element_bounds_px(h, el, el.bounds, scale_x, scale_y, clip)
+			// Exiting elements are absent from h.frame, so include their
+			// snapshotted rotation, shadow (from h.frame or snap_graphic), and
+			// stroke width directly in the damage rect (#438).
+			box := scale_frect({el.bounds.x, el.bounds.y, el.bounds.width, el.bounds.height}, scale_x, scale_y)
+			el_scale := frame_canvas_scale(h.frame, el.zoomed)
+			if tr.snap_rotation != 0 {
+				aabb := dagda.rotated_aabb({box.x, box.y, box.w, box.h}, tr.snap_rotation)
+				paint_px = damage_union_rect(paint_px, intersect_sdl_rect(damage_frect_to_px({aabb.x, aabb.y, aabb.width, aabb.height}, 2), clip))
+			}
+			ex_sh, has_ex_sh := tr.snap_shadow, tr.has_snap_shadow
+			if !has_ex_sh && tr.has_snap_graphic && dagda.shadow_valid(tr.snap_graphic.shadow) {
+				ex_sh, has_ex_sh = tr.snap_graphic.shadow, true
+			}
+			if has_ex_sh {
+				sx0, sy0, sx1, sy1, valid := dagda.shadow_extent({box.x, box.y, box.w, box.h}, tr.snap_rotation, ex_sh, el_scale * scale_x, el_scale * scale_y)
+				if valid {
+					sh_px := intersect_sdl_rect({i32(sx0) - 2, i32(sy0) - 2, i32(sx1 - sx0) + 4, i32(sy1 - sy0) + 4}, clip)
+					paint_px = damage_union_rect(paint_px, sh_px)
+				}
+			}
+			if tr.has_snap_graphic && tr.snap_graphic.stroke.a > 0 && tr.snap_graphic.stroke_width > 0 {
+				sw := i32(math.ceil(tr.snap_graphic.stroke_width * el_scale * max(scale_x, scale_y))) + 3
+				paint_px = intersect_sdl_rect(damage_expand_rect(paint_px, sw), clip)
+			}
+			if paint_px.w <= 0 || paint_px.h <= 0 {
+				continue
+			}
+			hv := DAMAGE_FNV_OFFSET
+			dh_u64(&hv, 0xE717_0001)
+			dh_u64(&hv, u64(id))
+			if has_ex_sh {
+				dh_shadow(&hv, ex_sh)
+			}
+			dh_rect(&hv, el.bounds)
+			dh_f32(&hv, tr.opacity_cur)
+			dh_string(&hv, tr.snap_text)
+			damage_scatter(d, paint_px, hv)
+		}
 	}
 
 	damage_hash_overlays(h, output_clip, scale_x, scale_y)
@@ -2145,6 +2250,7 @@ damage_draw_frame :: proc(h: ^Host) {
 	shadow_frame_begin(&h.shadow_cache) // #310
 	image_frame_begin(h)                // #343
 	popover_follow_anchor(h)            // #346: update caret popover bounds before hashing
+	overlay_motion_prepare_buttons(h)   // #438: reconcile button color targets before hashing
 	clear(&h.chrome_text_notes)         // #313: never accumulate across partial frames
 
 	scale_x, scale_y := host_render_scale(h)

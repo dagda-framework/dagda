@@ -566,6 +566,7 @@ spell_menu_open :: proc(h: ^Host, id: dagda.Object_Id, word: dagda.Spell_Range, 
 	h.popup = {kind = .Spelling, owner_id = id, highlighted = -1}
 	spell_menu_assign_ids(h)
 	spell_menu_set_highlight(h, spell_menu_step(h, -1, +1))
+	overlay_fade_open(h, &h.overlay_motion.dropdown)
 	h.needs_redraw = true
 	host_sync_driver_frame(h)
 	return true
