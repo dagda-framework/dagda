@@ -41,6 +41,9 @@ host_register_window_ops :: proc(srv: ^driver.Server, h: ^Host) -> driver.Host_O
 	if err := appearance_register_ops(srv, h); err != .None {
 		return err
 	}
+	if err := material_register_ops(srv, h); err != .None {
+		return err
+	}
 	if err := clock_register_ops(srv, h); err != .None {
 		return err
 	}

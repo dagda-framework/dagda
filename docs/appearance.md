@@ -19,6 +19,7 @@ Dagda follows the desktop's appearance preferences and default UI font family on
   - `text_scale: f32` (clamped to `[0.5, 4.0]`, default `1.0`)
   - `contrast: Contrast_Mode`
   - `reduced_motion: bool` (shared preference consumed by transitions/animations, `#161`)
+  - `reduce_transparency: bool` (disables native window materials/vibrancy and forces opaque skin fallbacks, `#439`; see [window-materials.md](window-materials.md))
   - `scrollbar_style: Scrollbar_Style` (`.Always` or `.Overlay`, `#440`: follows OS scrollbar visibility preference on live desktop runs and pins to `.Always` in headless/dummy runs)
   - `locale: string`
   - `ui_font_family: string`, `ui_font_size: f32`: the desktop's interface font (#307), size in points as the desktop states it (0 when it gives none). `dagda.appearance_ui_font_px(a)` converts the size to logical pixels (96 per inch). Reported on Linux; empty on macOS and Windows for now, which keep loading their platform UI font as before.
@@ -81,6 +82,7 @@ both routes.
 
 - `sdlhost.system_appearance() -> dagda.System_Appearance`: returns the host's current normalized appearance snapshot (safe inside `App.view`, `App.canvas`, `App.handle`, and `App.on_appearance`).
 - `sdlhost.reduced_motion() -> bool`: convenience accessor returning `system_appearance().reduced_motion`.
+- `sdlhost.reduce_transparency() -> bool`: convenience accessor returning `system_appearance().reduce_transparency` (`#439`).
 - `sdlhost.default_font_path() -> string`: returns the primary font file path currently loaded by the host.
 - `App.on_appearance: proc(user_data: rawptr, appearance: dagda.System_Appearance)`: invoked on the host thread whenever the effective `System_Appearance` changes, followed by a single frame rebuild.
 - `App.follow_desktop_font: bool` (#307, default `false`): load the desktop's interface font (`ui_font_family`) as the face for all text that names no family, the host's menus and other chrome included, and switch to the new face when the desktop changes it. Left off, the host loads the face it always has (section 2) and only reports the desktop font; a change still fires `on_appearance`, so an app can react itself. Headless and `dummy`/`offscreen` runs keep the deterministic default face either way.
@@ -96,6 +98,7 @@ Platform queries are factored out of `host.odin` into `appearance_linux.odin`, `
 | Text scale | GSettings `text-scaling-factor` | `NSGlobalDomain` `UICTContentSizeCategoryName` / `ApplePreferredContentSizeCategoryName` when set; default `1.0` (macOS has no global text-scaling-factor float; display scale is HiDPI) | `Accessibility\TextScaleFactor` |
 | High contrast | GSettings `high-contrast` | `com.apple.universalaccess` `increaseContrast` | `SPI_GETHIGHCONTRAST` |
 | Reduced motion | GSettings `enable-animations == false` | `com.apple.universalaccess` `reduceMotion` | `SPI_GETCLIENTAREAANIMATION == 0` |
+| Reduce transparency | GSettings `org.gnome.desktop.a11y.interface` `reduced-transparency` (when present) | `com.apple.universalaccess` `reduceTransparency` / `NSWorkspace.accessibilityDisplayShouldReduceTransparency` | `HKCU\...\Themes\Personalize\EnableTransparency == 0` |
 | Scrollbar style | GSettings `overlay-scrolling` (`false` → Always, else Overlay) | `NSGlobalDomain` `AppleShowScrollBars` (`"Always"` → Always, else Overlay) | `Control Panel\Accessibility` `DynamicScrollbars` (`0` → Always, else Overlay) |
 | Interface font | Omarchy's font, else GNOME `font-name`, else fontconfig `sans-serif` (see below) | not reported | not reported |
 
@@ -114,6 +117,7 @@ Live changes are picked up on `SDL_EVENT_SYSTEM_THEME_CHANGED`, `SDL_EVENT_WINDO
   - `DAGDA_APPEARANCE_TEXT_SCALE=<float in 0.5..4.0>`
   - `DAGDA_APPEARANCE_CONTRAST=normal|high`
   - `DAGDA_REDUCED_MOTION=1|0|true|false`
+  - `DAGDA_REDUCE_TRANSPARENCY=1|0|true|false` (disables native window materials and forces opaque fallback, `#439`)
   - `DAGDA_SCROLLBAR_STYLE=overlay|always` (`auto`/`whenscrolling` alias `overlay`; `classic` aliases `always`)
   - `DAGDA_SCROLL_OVERSCROLL=1|0|true|false` (overrides the default macOS-only rubber-band overscroll policy)
   - `DAGDA_APPEARANCE_UI_FONT="Family 11"|none` (the reported interface font only; the loaded face is unchanged)
@@ -121,9 +125,11 @@ Live changes are picked up on `SDL_EVENT_SYSTEM_THEME_CHANGED`, `SDL_EVENT_WINDO
   - `appearance scheme=light contrast=high reduced_motion=1 text_scale=1.25 accent=#ff6600`
   - `appearance accent=none`
   - `appearance reset`
-- **Driver inspection & overrides (`{"op":"appearance"}`, `{"op":"prefer"}`)**:
-  - `{"op":"appearance"}` (access `.Read`) returns the live `System_Appearance` fields (including `"scrollbar_style"`, `"ui_font_family"`, and `"ui_font_size"`) plus `"font_path"`.
+- **Driver inspection & overrides (`{"op":"appearance"}`, `{"op":"prefer"}`, `{"op":"window-info"}`)**:
+  - `{"op":"appearance"}` (access `.Read`) returns the live `System_Appearance` fields (including `"reduce_transparency"`, `"scrollbar_style"`, `"ui_font_family"`, and `"ui_font_size"`), window material state (`"material_requested"`, `"material_active"`, `"transparent"`), plus `"font_path"`.
+  - `{"op":"prefer","reduce_transparency":true|false}` toggles reduced transparency live (immediately disabling native OS window materials and falling back to opaque colours).
   - `{"op":"prefer","scrollbar_style":"overlay"|"always"}` overrides the scrollbar style for the session (`"reset"` or omitting restores the OS/env value).
+  - `{"op":"window-info"}` (access `.Read`) reports window dimensions, scales, focus/fullscreen flags, `"transparent"`, `"reduce_transparency"`, `"material_requested"`, `"material_active"`, and `"material_regions"`. See [window-materials.md](window-materials.md).
 
 ---
 

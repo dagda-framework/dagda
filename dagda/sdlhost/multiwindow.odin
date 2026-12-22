@@ -414,6 +414,9 @@ open_window :: proc(session: ^Window_Session, app: App) -> (id: Window_Id, handl
 	if session.high_dpi {
 		window_flags += {.HIGH_PIXEL_DENSITY}
 	}
+	if material_wants_transparent_window(h.app, deterministic) {
+		window_flags += {.TRANSPARENT}
+	}
 	// As run: with title bar colours, show the window once they are on it (#449).
 	colour_hidden := title_bar_color_wants_hidden_start(h.app.palette, deterministic)
 	if colour_hidden {

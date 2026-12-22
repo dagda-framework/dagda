@@ -182,6 +182,13 @@ follow_system :: proc(ui: ^Ui, scale: f32 = 1) {
 	set_theme(ui, scheme_for(a), scale, a.contrast == .High)
 }
 
+// material_surface_color returns the translucent fill for role when the live
+// host window has an active native material and reduce_transparency is false,
+// or the readable opaque skin colour otherwise (including headless/--snap).
+material_surface_color :: proc(ui: ^Ui, role: Material_Surface_Role) -> Color {
+	return material_color(ui.tokens, role, sdlhost.window_material_active(), sdlhost.reduce_transparency())
+}
+
 // attach points the App's tables at the Ui. Call it once before
 // sdlhost.run; the App keeps these slice descriptors for the run. It turns
 // on text editing for the Ui's fields and leaves every other App field as

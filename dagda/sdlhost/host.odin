@@ -1047,6 +1047,21 @@ App :: struct {
 	custom_drawings: []Custom_Drawing,
 	// When true, the window is created without SDL_WINDOW_RESIZABLE (#427).
 	fixed_size: bool,
+	// Native window material (#439): Mica / Mica Alt / Acrylic on Windows 11,
+	// NSVisualEffectView vibrancy on macOS, compositor & KDE blur on Linux.
+	// Falls back to .None (opaque) when headless (--snap/--tree), on dummy/
+	// offscreen drivers, on unsupported OS builds, or when
+	// System_Appearance.reduce_transparency is true.
+	window_material: dagda.Window_Material,
+	// Opt-in transparent SDL window buffer (#439) even when window_material is
+	// .None (also enabled automatically when window_material != .None or
+	// material_regions has an active entry on a live desktop driver).
+	transparent_window: bool,
+	// Optional borrowed table of per-region native materials (#439, e.g. a
+	// macOS sidebar NSVisualEffectView or Wayland/X11 KDE blur region). Keep
+	// the backing array valid until run returns and refresh entries only from
+	// the host-thread builder.
+	material_regions: []dagda.Material_Region,
 }
 
 Run_Options :: struct {
@@ -1165,6 +1180,7 @@ Host :: struct {
 	file_dialog:   File_Dialog_State,
 	appearance:    Appearance_State,
 	title_bar_color: Title_Bar_Color_State, // App.palette's title bar colours on the window (#449)
+	material:        Material_State,        // native window material & transparent backdrop (#439)
 	focus:         Focus_State,
 	text_edit:                 Text_Edit_State,
 	text_edit_had_text:        bool,
@@ -2051,17 +2067,40 @@ host_draw_region :: proc(
 	if h.frame.has_canvas {
 		// Distinct dark letterbox background outside the fitted canvas.
 		lb := host_palette(h).letterbox.? or_else dagda.Color{14, 16, 22, 255}
+		if host_material_clears_transparent(h) && (h.app.palette == nil || h.app.palette.letterbox == nil) {
+			lb = {0, 0, 0, 0}
+		} else if !host_material_clears_transparent(h) {
+			lb.a = 255
+		}
 		if is_partial {
 			old_blend: sdl.BlendMode
 			_ = sdl.GetRenderDrawBlendMode(r, &old_blend)
 			_ = sdl.SetRenderDrawBlendMode(r, sdl.BLENDMODE_NONE)
+			bg_f := sdl.FRect{f32(region_clip.x), f32(region_clip.y), f32(region_clip.w), f32(region_clip.h)}
+			if lb.a == 0 || lb.a == 255 {
+				sdl.SetRenderDrawColor(r, lb.r, lb.g, lb.b, lb.a)
+				fill_rect_snapped(r, bg_f)
+			} else {
+				sdl.SetRenderDrawColor(r, 0, 0, 0, 0)
+				fill_rect_snapped(r, bg_f)
+				_ = sdl.SetRenderDrawBlendMode(r, sdl.BLENDMODE_BLEND)
+				sdl.SetRenderDrawColor(r, lb.r, lb.g, lb.b, lb.a)
+				fill_rect_snapped(r, bg_f)
+			}
+			_ = sdl.SetRenderDrawBlendMode(r, old_blend)
+		} else if lb.a == 0 || lb.a == 255 {
+			sdl.SetRenderDrawColor(r, lb.r, lb.g, lb.b, lb.a)
+			sdl.RenderClear(r)
+		} else {
+			old_blend: sdl.BlendMode
+			_ = sdl.GetRenderDrawBlendMode(r, &old_blend)
+			sdl.SetRenderDrawColor(r, 0, 0, 0, 0)
+			sdl.RenderClear(r)
+			_ = sdl.SetRenderDrawBlendMode(r, sdl.BLENDMODE_BLEND)
 			sdl.SetRenderDrawColor(r, lb.r, lb.g, lb.b, lb.a)
 			bg_f := sdl.FRect{f32(region_clip.x), f32(region_clip.y), f32(region_clip.w), f32(region_clip.h)}
 			fill_rect_snapped(r, bg_f)
 			_ = sdl.SetRenderDrawBlendMode(r, old_blend)
-		} else {
-			sdl.SetRenderDrawColor(r, lb.r, lb.g, lb.b, lb.a)
-			sdl.RenderClear(r)
 		}
 
 		host_set_clip(h, canvas_clip_px)
@@ -2074,32 +2113,70 @@ host_draw_region :: proc(
 				h = f32(eff_canvas.h),
 			}
 			sc := host_palette(h).sheet.? or_else dagda.Color{26, 31, 42, 255}
-			if is_partial {
+			if host_material_clears_transparent(h) && (h.app.palette == nil || h.app.palette.sheet == nil) {
+				sc = {0, 0, 0, 0}
+			} else if !host_material_clears_transparent(h) {
+				sc.a = 255
+			}
+			if is_partial || sc.a < 255 {
 				old_blend: sdl.BlendMode
 				_ = sdl.GetRenderDrawBlendMode(r, &old_blend)
 				_ = sdl.SetRenderDrawBlendMode(r, sdl.BLENDMODE_NONE)
-				sdl.SetRenderDrawColor(r, sc.r, sc.g, sc.b, sc.a)
-				fill_rect_snapped(r, sheet)
+				if sc.a == 0 || sc.a == 255 {
+					sdl.SetRenderDrawColor(r, sc.r, sc.g, sc.b, sc.a)
+					fill_rect_snapped(r, sheet)
+				} else {
+					sdl.SetRenderDrawColor(r, 0, 0, 0, 0)
+					fill_rect_snapped(r, sheet)
+					_ = sdl.SetRenderDrawBlendMode(r, sdl.BLENDMODE_BLEND)
+					sdl.SetRenderDrawColor(r, sc.r, sc.g, sc.b, sc.a)
+					fill_rect_snapped(r, sheet)
+				}
 				_ = sdl.SetRenderDrawBlendMode(r, old_blend)
 			} else {
 				sdl.SetRenderDrawColor(r, sc.r, sc.g, sc.b, sc.a)
 				fill_rect_snapped(r, sheet)
 			}
 		}
+		host_material_clear_regions(h, region_clip, scale_x, scale_y, canvas_clip_px)
 	} else {
 		bg := host_palette(h).background.? or_else dagda.Color{22, 25, 32, 255}
+		if host_material_clears_transparent(h) && (h.app.palette == nil || h.app.palette.background == nil) {
+			bg = {0, 0, 0, 0}
+		} else if !host_material_clears_transparent(h) {
+			bg.a = 255
+		}
 		if is_partial {
 			old_blend: sdl.BlendMode
 			_ = sdl.GetRenderDrawBlendMode(r, &old_blend)
 			_ = sdl.SetRenderDrawBlendMode(r, sdl.BLENDMODE_NONE)
+			bg_f := sdl.FRect{f32(region_clip.x), f32(region_clip.y), f32(region_clip.w), f32(region_clip.h)}
+			if bg.a == 0 || bg.a == 255 {
+				sdl.SetRenderDrawColor(r, bg.r, bg.g, bg.b, bg.a)
+				fill_rect_snapped(r, bg_f)
+			} else {
+				sdl.SetRenderDrawColor(r, 0, 0, 0, 0)
+				fill_rect_snapped(r, bg_f)
+				_ = sdl.SetRenderDrawBlendMode(r, sdl.BLENDMODE_BLEND)
+				sdl.SetRenderDrawColor(r, bg.r, bg.g, bg.b, bg.a)
+				fill_rect_snapped(r, bg_f)
+			}
+			_ = sdl.SetRenderDrawBlendMode(r, old_blend)
+		} else if bg.a == 0 || bg.a == 255 {
+			sdl.SetRenderDrawColor(r, bg.r, bg.g, bg.b, bg.a)
+			sdl.RenderClear(r)
+		} else {
+			old_blend: sdl.BlendMode
+			_ = sdl.GetRenderDrawBlendMode(r, &old_blend)
+			sdl.SetRenderDrawColor(r, 0, 0, 0, 0)
+			sdl.RenderClear(r)
+			_ = sdl.SetRenderDrawBlendMode(r, sdl.BLENDMODE_BLEND)
 			sdl.SetRenderDrawColor(r, bg.r, bg.g, bg.b, bg.a)
 			bg_f := sdl.FRect{f32(region_clip.x), f32(region_clip.y), f32(region_clip.w), f32(region_clip.h)}
 			fill_rect_snapped(r, bg_f)
 			_ = sdl.SetRenderDrawBlendMode(r, old_blend)
-		} else {
-			sdl.SetRenderDrawColor(r, bg.r, bg.g, bg.b, bg.a)
-			sdl.RenderClear(r)
 		}
+		host_material_clear_regions(h, region_clip, scale_x, scale_y, canvas_clip_px)
 	}
 
 	when FRAME_PROBE { if probe.active != .None { probe.element_start = sdl.GetTicksNS() } }
@@ -2199,6 +2276,7 @@ host_render :: proc(h: ^Host, screenshot_path := "") -> bool {
 	draw_start := sdl.GetTicksNS()
 	when FRAME_PROBE { if probe.active != .None { probe.draw_start = draw_start } }
 	title_bar_color_sync(h)
+	material_sync(h)
 	host_draw(h)
 	text_edit_update_ime_area(&h.text_edit, h.window, &h.font, h.frame, h.app.text_edit, h.app.editable_text_targets, h.app.multiline_text_targets)
 	edit_trace_frame(h)
@@ -3318,9 +3396,13 @@ poll_control_stdin_lines :: proc(
 				_ = sdl.GetDisplayUsableBounds(sdl.GetDisplayForWindow(h.window), &usable)
 				b_top, b_left, b_bottom, b_right: c.int
 				_ = sdl.GetWindowBordersSize(h.window, &b_top, &b_left, &b_bottom, &b_right)
+				trans := material_transparent_of(h) ? 1 : 0
+				reduce := (h.appearance.initialized && h.appearance.current.reduce_transparency) ? 1 : 0
+				req_mat := dagda.window_material_name(material_requested_of(h))
+				act_mat := dagda.window_material_name(material_active_of(h))
 				if pos_ok {
 					fmt.printf(
-						"CONTROL_OK window-info driver=%s pos=%d,%d win=%dx%d output=%dx%d density=%.4f display_scale=%.4f focused=%d fullscreen=%d cursor=%v content_scale=%.4f usable=%d,%d,%dx%d borders=%d,%d,%d,%d\n",
+						"CONTROL_OK window-info driver=%s pos=%d,%d win=%dx%d output=%dx%d density=%.4f display_scale=%.4f focused=%d fullscreen=%d cursor=%v content_scale=%.4f usable=%d,%d,%dx%d borders=%d,%d,%d,%d transparent=%d reduce_transparency=%d material_requested=%s material_active=%s\n",
 						drv_str,
 						pos_x,
 						pos_y,
@@ -3336,10 +3418,11 @@ poll_control_stdin_lines :: proc(
 						window_content_scale(h.window),
 						usable.x, usable.y, usable.w, usable.h,
 						b_top, b_left, b_bottom, b_right,
+						trans, reduce, req_mat, act_mat,
 					)
 				} else {
 					fmt.printf(
-						"CONTROL_OK window-info driver=%s pos=unavailable win=%dx%d output=%dx%d density=%.4f display_scale=%.4f focused=%d fullscreen=%d cursor=%v content_scale=%.4f usable=%d,%d,%dx%d borders=%d,%d,%d,%d\n",
+						"CONTROL_OK window-info driver=%s pos=unavailable win=%dx%d output=%dx%d density=%.4f display_scale=%.4f focused=%d fullscreen=%d cursor=%v content_scale=%.4f usable=%d,%d,%dx%d borders=%d,%d,%d,%d transparent=%d reduce_transparency=%d material_requested=%s material_active=%s\n",
 						drv_str,
 						win_w,
 						win_h,
@@ -3353,6 +3436,7 @@ poll_control_stdin_lines :: proc(
 						window_content_scale(h.window),
 						usable.x, usable.y, usable.w, usable.h,
 						b_top, b_left, b_bottom, b_right,
+						trans, reduce, req_mat, act_mat,
 					)
 				}
 				_ = os.flush(os.stdout)
@@ -4797,6 +4881,7 @@ host_destroy_window_resources :: proc(h: ^Host) {
 	host_tasks_destroy(h)
 	native_menu_destroy(h)
 	title_bar_color_platform_destroy(h)
+	material_destroy(h)
 	host_report_composition(h, {})
 	host_destroy_notifications(h)
 	secure_input_release(&h.secure_input)
@@ -5206,6 +5291,7 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 	window_flags: sdl.WindowFlags
 	if !app.fixed_size { window_flags += {.RESIZABLE} }
 	if host_high_density(headless, opts.density) { window_flags += {.HIGH_PIXEL_DENSITY} }
+	if material_wants_transparent_window(app, deterministic) { window_flags += {.TRANSPARENT} }
 	created_hidden := tray_start_hidden(app.tray) && !headless
 	if created_hidden { window_flags += {.HIDDEN} }
 	// With title bar colours, show the window only after they are on it,

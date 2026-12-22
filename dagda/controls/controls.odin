@@ -374,6 +374,20 @@ panel :: proc(ui: ^Ui, id: dagda.Object_Id, rect: dagda.Rect, role := "panel") {
 	add_shape(ui, id, role, .Rectangle, rect, t.surface, t.border, 1, px(t, t.radius), role_surface(t, t.surfaces.surface))
 }
 
+// material_panel draws a surface panel intended to sit over a native window
+// material (#439). It paints with the translucent token when a live window
+// material is active and reduce_transparency is false, and automatically falls
+// back to the readable opaque skin colour otherwise (including headless/--snap
+// runs and high contrast).
+material_panel :: proc(ui: ^Ui, id: dagda.Object_Id, rect: dagda.Rect, mat_role := Material_Surface_Role.Surface, role := "material.panel", radius: f32 = -1) {
+	t := ui.tokens
+	m := control_begin(ui)
+	defer control_end(ui, m)
+	fill := material_surface_color(ui, mat_role)
+	r := radius >= 0 ? radius : px(t, t.radius)
+	add_shape(ui, id, role, .Rectangle, rect, fill, t.border, 1, r)
+}
+
 // --- button -------------------------------------------------------------
 
 Button_Variant :: enum u8 {
