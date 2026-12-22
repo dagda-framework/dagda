@@ -376,13 +376,20 @@ test_skin_continuous_corners :: proc(t: ^testing.T) {
 	b0, _ := button_style_of(&f.ui, 2)
 	testing.expect_value(t, b0.corner_style, dagda.Corner_Style.Circular)
 
-	// Switching to the squircle skin propagates .Continuous everywhere.
+	// Switching to the squircle skin propagates .Continuous to rounded rects
+	// (panel, input frame, checkbox, dialog, buttons) while keeping full
+	// capsule pills (slider & switch tracks) circular.
 	testing.expect(t, use_skin(&f.ui, "squircle"))
 	build_skinned(&f.ui)
-	for id in ([?]dagda.Object_Id{1, part_id(4, 1), part_id(5, 3), part_id(6, 1), part_id(7, 1)}) {
+	for id in ([?]dagda.Object_Id{1, part_id(5, 3), part_id(7, 1), 8}) {
 		g, found := graphic_of(&f.ui, id)
 		testing.expectf(t, found, "graphic %v", id)
 		testing.expectf(t, g.corner_style == .Continuous, "graphic %v corner_style=%v want .Continuous", id, g.corner_style)
+	}
+	for id in ([?]dagda.Object_Id{part_id(4, 1), part_id(6, 1)}) {
+		g, found := graphic_of(&f.ui, id)
+		testing.expectf(t, found, "capsule graphic %v", id)
+		testing.expectf(t, g.corner_style == .Circular, "capsule %v corner_style=%v want .Circular", id, g.corner_style)
 	}
 	b1, _ := button_style_of(&f.ui, 2)
 	testing.expect_value(t, b1.corner_style, dagda.Corner_Style.Continuous)

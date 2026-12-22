@@ -405,17 +405,18 @@ test_continuous_corners_gpu_parity :: proc(t: ^testing.T) {
 			defer sdl.DestroySurface(read)
 
 			// Same tolerance as test_renderer_parity_gpu and e2e_renderer_parity.py:
-			// <= 2 per channel across single anti-aliased edges, shadows, gradients,
-			// surfaces, fields, and translucent blends; <= 3 where the button's
-			// outer AA contour and its focus ring's inner AA contour stack on the
-			// same pixel (software truncates each blend pass separately while GPU
-			// rounds); dashed SDL_RenderGeometry triangle-strip perimeter is
-			// checked separately.
+			// <= 2 per channel across anti-aliased edges, shadows, gradients,
+			// surfaces, fields, and translucent blends. On button 7's stacked
+			// button-edge + focus-ring perimeter (outside its opaque interior),
+			// at most 8*scale corner pixels may reach 3 when software blend
+			// truncation and GPU rounding stack across two overlapping AA passes.
 			s_i32 := i32(scale)
 			dash_x0, dash_y0, dash_x1, dash_y1 := 285 * s_i32, 17 * s_i32, 403 * s_i32, 103 * s_i32
 			dash_ix0, dash_iy0, dash_ix1, dash_iy1 := 296 * s_i32, 28 * s_i32, 392 * s_i32, 92 * s_i32
 			btn_x0, btn_y0, btn_x1, btn_y1 := 282 * s_i32, 130 * s_i32, 402 * s_i32, 180 * s_i32
+			btn_ix0, btn_iy0, btn_ix1, btn_iy1 := 298 * s_i32, 140 * s_i32, 386 * s_i32, 170 * s_i32
 			over_tol := 0
+			stacked_edge_3 := 0
 			dash_geom_diffs := 0
 			max_d := 0
 			first_bad: [2]i32
@@ -429,16 +430,24 @@ test_continuous_corners_gpu_parity :: proc(t: ^testing.T) {
 						continue
 					}
 					if d > max_d { max_d = d }
-					tol := (x >= btn_x0 && x < btn_x1 && y >= btn_y0 && y < btn_y1) ? 3 : 2
-					if d > tol {
+					in_btn_edge := (x >= btn_x0 && x < btn_x1 && y >= btn_y0 && y < btn_y1) &&
+						!(x >= btn_ix0 && x < btn_ix1 && y >= btn_iy0 && y < btn_iy1)
+					if d == 3 && in_btn_edge {
+						stacked_edge_3 += 1
+						continue
+					}
+					if d > 2 {
 						if over_tol == 0 { first_bad = {x, y} }
 						over_tol += 1
 					}
 				}
 			}
-			testing.expectf(t, over_tol == 0, "%s %dx partial=%v: %d pixels differ by >tol outside dashed perimeter (max=%d), first at %v: %v vs %v",
+			testing.expectf(t, over_tol == 0, "%s %dx partial=%v: %d pixels differ by >2 outside dashed perimeter (max=%d), first at %v: %v vs %v",
 				gpu, scale, partial, over_tol, max_d, first_bad,
 				corner_px_at(read, first_bad.x, first_bad.y), corner_px_at(surface, first_bad.x, first_bad.y))
+			max_stacked := 8 * scale
+			testing.expectf(t, stacked_edge_3 <= max_stacked, "%s %dx partial=%v: %d stacked focus-ring edge pixels at diff==3 > %d",
+				gpu, scale, partial, stacked_edge_3, max_stacked)
 			max_dash_diffs := 260 * scale
 			testing.expectf(t, dash_geom_diffs <= max_dash_diffs, "%s %dx partial=%v: dashed perimeter geometry diffs %d > %d",
 				gpu, scale, partial, dash_geom_diffs, max_dash_diffs)
@@ -448,8 +457,8 @@ test_continuous_corners_gpu_parity :: proc(t: ^testing.T) {
 					testing.expect_value(t, corner_px_at(read, x, y), corner_px_at(surface, x, y))
 				}
 			}
-			log.infof("continuous-corners %s %dx partial=%v: max_diff=%d (dashed_band_diffs=%d)",
-				gpu, scale, partial, max_d, dash_geom_diffs)
+			log.infof("continuous-corners %s %dx partial=%v: max_diff=%d (stacked_edge_3=%d, dashed_band_diffs=%d)",
+				gpu, scale, partial, max_d, stacked_edge_3, dash_geom_diffs)
 		}
 	}
 }

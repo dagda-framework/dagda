@@ -335,6 +335,11 @@ add_shape :: proc(ui: ^Ui, id: dagda.Object_Id, role: string, kind: dagda.Elemen
 		return
 	}
 	add_element(ui, {id = id, role = role}, kind, rect)
+	// Keep full capsules (r >= min(w, h)/2, such as switch & slider tracks)
+	// circular so pill ends stay round and slider fills never poke past tracks.
+	min_side := min(rect.width, rect.height)
+	is_capsule := radius > 0 && min_side > 0 && radius >= min_side * 0.5 - 0.5
+	cs := (kind == .Rectangle && !is_capsule) ? ui.tokens.corner_style : dagda.Corner_Style.Circular
 	ui.graphics[ui.n_graphics] = {
 		id            = id,
 		fill          = fill,
@@ -342,7 +347,7 @@ add_shape :: proc(ui: ^Ui, id: dagda.Object_Id, role: string, kind: dagda.Elemen
 		stroke_width  = stroke_width,
 		corner_radius = radius,
 		surface       = surface,
-		corner_style  = kind == .Rectangle ? ui.tokens.corner_style : .Circular,
+		corner_style  = cs,
 	}
 	ui.n_graphics += 1
 }

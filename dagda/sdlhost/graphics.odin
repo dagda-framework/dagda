@@ -191,12 +191,12 @@ draw_dash_band :: proc(r: ^sdl.Renderer, outer, inner: []sdl.FPoint, pattern: Da
 
 
 rounded_rect_points :: proc(b: sdl.FRect, rx, ry: f32, points: ^[192]sdl.FPoint, corner_style: dagda.Corner_Style = .Circular) -> []sdl.FPoint {
-	// Fixed sampling for every radius (including a square inner contour
-	// under a rounded outer one, e.g. radius 2 with stroke 4): the outer
-	// and inner calls always return the same count, so the dash band
-	// aligns. Duplicate points on degenerate arcs make zero-length
-	// segments, which draw_dash_band skips.
-	STEPS :: 12
+	// Fixed sampling per corner style for every radius (including a square
+	// inner contour under a rounded outer one): outer and inner calls share a
+	// corner style so counts always match for draw_dash_band. Circular keeps
+	// the original 8 steps so default dashed strokes stay byte-identical;
+	// Continuous uses 12 steps for smooth superellipse bends.
+	steps := corner_style == .Continuous ? 12 : 8
 	n := 0
 	append_raw :: proc(points: ^[192]sdl.FPoint, n: ^int, p: sdl.FPoint) {
 		if n^ < len(points) { points[n^] = p; n^ += 1 }
@@ -215,8 +215,8 @@ rounded_rect_points :: proc(b: sdl.FRect, rx, ry: f32, points: ^[192]sdl.FPoint,
 		{b.x + b.w, b.y + b.h - sy}, {b.x + sx, b.y + b.h}, {b.x, b.y + sy}, {b.x + sx, b.y},
 	}
 	for corner, ci in corners {
-		for step in 1 ..= STEPS {
-			t := (corner.z + 90 * f32(step) / STEPS) * math.PI / 180
+		for step in 1 ..= steps {
+			t := (corner.z + 90 * f32(step) / f32(steps)) * math.PI / 180
 			ct := math.cos(t)
 			st := math.sin(t)
 			if corner_style == .Continuous {

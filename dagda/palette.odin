@@ -187,7 +187,7 @@ button_style_is_set :: proc(s: Button_Style) -> bool {
 	_, o := s.pressed_surface.?
 	_, p := s.disabled_surface.?
 	_, q := s.pressed_offset.?
-	return a || b || c || d || e || f || g || h || i || j || k || l || m || n || o || p || q || s.corner_style != .Circular
+	return a || b || c || d || e || f || g || h || i || j || k || l || m || n || o || p || q
 }
 
 // button_style_face_is_set reports whether any field other than the

@@ -32,8 +32,14 @@ test_corner_style_predicates :: proc(t: ^testing.T) {
 	testing.expect(t, !button_style_is_set(bs_zero))
 	testing.expect(t, !button_style_face_is_set(bs_zero))
 
-	// Explicit .Continuous marks both button_style_is_set and button_style_face_is_set.
-	bs_cont := Button_Style{corner_style = .Continuous}
+	// Setting only corner_style without a radius or other face field does NOT
+	// mark a button styled (so unstyled toggles keep their native appearance).
+	bs_only := Button_Style{corner_style = .Continuous}
+	testing.expect(t, !button_style_is_set(bs_only))
+	testing.expect(t, !button_style_face_is_set(bs_only))
+
+	// With a radius, .Continuous participates in the styled button.
+	bs_cont := Button_Style{corner_radius = 8, corner_style = .Continuous}
 	testing.expect(t, button_style_is_set(bs_cont))
 	testing.expect(t, button_style_face_is_set(bs_cont))
 
