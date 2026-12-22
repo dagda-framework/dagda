@@ -215,7 +215,8 @@ jobs:
           for i in $(seq 100); do [ -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ] && break; sleep 0.1; done
           SDL_VIDEODRIVER=wayland python3 examples/native-window/tests/native_window.py build/native-window wayland
           python3 examples/renderer-parity/tests/e2e_renderer_parity.py
-          SDL_VIDEODRIVER=offscreen DAGDA_GPU_RENDERER=opengl ./scripts/odin.sh test dagda/sdlhost -collection:dagda=. -define:ODIN_TEST_INLINE=true -define:ODIN_TEST_NAMES=sdlhost.test_renderer_parity_gpu,sdlhost.test_custom_layer_gpu
+          SDL_VIDEODRIVER=offscreen DAGDA_GPU_RENDERER=opengl ./scripts/odin.sh test dagda/sdlhost -collection:dagda=. -define:ODIN_TEST_INLINE=true -define:ODIN_TEST_NAMES=sdlhost.test_renderer_parity_gpu,sdlhost.test_custom_layer_gpu,sdlhost.test_continuous_corners_gpu_parity
+          python3 examples/continuous-corners/tests/e2e_continuous_corners.py
           python3 benchmarks/renderer-parity/run.py
 
       - name: Compare Linux emoji shaping against HarfBuzz oracle (#362)

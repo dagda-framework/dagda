@@ -159,6 +159,8 @@ Button_Style :: struct {
 	pressed_surface:  Maybe(Surface),
 	disabled_surface: Maybe(Surface),
 	pressed_offset:   Maybe(Point),
+	// Corner curve style (#441), appended last so earlier fields keep their order.
+	corner_style:       Corner_Style,
 	// Optional vector icon drawn inside the button (#442), appended last.
 	icon_image_id:      u64,
 	icon_size:          f32,          // logical points; <= 0 defaults to 16

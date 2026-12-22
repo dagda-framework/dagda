@@ -22,28 +22,29 @@ import sdl "vendor:sdl3"
 
 @(private = "package")
 Rounded_Clip :: struct {
-	active: bool,
-	inner:  sdl.FRect, // rounded inner clip box in device pixels
-	rx, ry: f32,       // inner corner radii in device pixels
+	active:       bool,
+	inner:        sdl.FRect,          // rounded inner clip box in device pixels
+	rx, ry:       f32,                // inner corner radii in device pixels
+	corner_style: dagda.Corner_Style, // corner curve style (#441)
 }
 
-// field_box_style returns the resolved box mode and corner radius (in logical
-// points, 0 when omitted) for id in frame. Fast-paths with zero work when
-// frame.field_styles is empty.
+// field_box_style returns the resolved box mode, corner radius (in logical
+// points, 0 when omitted), and corner style for id in frame. Fast-paths with
+// zero work when frame.field_styles is empty.
 @(private = "package")
-field_box_style :: proc(frame: dagda.Frame, id: dagda.Object_Id) -> (box: dagda.Field_Box, radius: f32) {
+field_box_style :: proc(frame: dagda.Frame, id: dagda.Object_Id) -> (box: dagda.Field_Box, radius: f32, corner_style: dagda.Corner_Style) {
 	if len(frame.field_styles) == 0 {
-		return .Box, 0
+		return .Box, 0, .Circular
 	}
 	fs, ok := dagda.field_style_of(frame, id)
 	if !ok {
-		return .Box, 0
+		return .Box, 0, .Circular
 	}
 	box = fs.box.? or_else .Box
 	if r, has_r := dagda.field_style_corner_radius(fs); has_r {
 		radius = r
 	}
-	return box, radius
+	return box, radius, fs.corner_style
 }
 
 // field_draw_box paints an editable field's background fill, resting border,
@@ -63,6 +64,7 @@ field_draw_box :: proc(
 	skip_gradient: bool,
 	box_mode: dagda.Field_Box,
 	radius: f32,
+	corner_style: dagda.Corner_Style = .Circular,
 ) -> (rclip: Rounded_Clip, inset_x, inset_y: f32, has_custom_inset: bool) {
 	r := h.renderer
 
@@ -79,7 +81,7 @@ field_draw_box :: proc(
 				// Keep the same text clip inset as a borderless field without a
 				// radius (TEXT_BOX_CLIP_INSET), so adding a radius never lets
 				// text run closer to the edge.
-				return {active = true, inner = box_px, rx = rx, ry = ry}, TEXT_BOX_CLIP_INSET * scale_x, TEXT_BOX_CLIP_INSET * scale_y, true
+				return {active = true, inner = box_px, rx = rx, ry = ry, corner_style = corner_style}, TEXT_BOX_CLIP_INSET * scale_x, TEXT_BOX_CLIP_INSET * scale_y, true
 			}
 		}
 		return {}, 0, 0, false
@@ -156,7 +158,7 @@ field_draw_box :: proc(
 			}
 			if bg_clip.w > 0 && bg_clip.h > 0 {
 				el_proxy := dagda.Resolved_Element{info = {id = id}, kind = .Label}
-				_ = draw_gradient_fill(h, el_proxy, box_px, grad, radius, nil, sx, sy, 0, 1, bg_clip)
+				_ = draw_gradient_fill(h, el_proxy, box_px, grad, radius, nil, sx, sy, 0, 1, bg_clip, corner_style)
 			}
 		}
 		if border_col.a > 0 {
@@ -164,6 +166,7 @@ field_draw_box :: proc(
 				stroke        = {border_col.r, border_col.g, border_col.b, border_col.a},
 				stroke_width  = stroke_w,
 				corner_radius = radius,
+				corner_style  = corner_style,
 			}
 			draw_rounded_contour(r, box_px, g, sx, sy)
 		}
@@ -173,6 +176,7 @@ field_draw_box :: proc(
 			stroke        = {border_col.r, border_col.g, border_col.b, border_col.a},
 			stroke_width  = border_col.a > 0 ? stroke_w : 0,
 			corner_radius = radius,
+			corner_style  = corner_style,
 		}
 		draw_rounded_contour(r, box_px, g, sx, sy)
 	}
@@ -192,7 +196,7 @@ field_draw_box :: proc(
 	irx := max(0, rx - ix)
 	iry := max(0, ry - iy)
 	if irx > 0 && iry > 0 && ib.w > 0 && ib.h > 0 {
-		rclip = {active = true, inner = ib, rx = irx, ry = iry}
+		rclip = {active = true, inner = ib, rx = irx, ry = iry, corner_style = corner_style}
 	}
 	return rclip, ix, iy, true
 }
@@ -259,8 +263,10 @@ field_fill_rect_clipped :: proc(r: ^sdl.Renderer, rect: sdl.FRect, color: sdl.Co
 	}
 
 	// Fast path: clear of all four corner caps.
-	in_vert_cap := sy0 < ib.y + rclip.ry || sy1 > ib.y + ib.h - rclip.ry
-	in_horiz_cap := sx0 < ib.x + rclip.rx || sx1 > ib.x + ib.w - rclip.rx
+	reach_x := dagda.corner_style_reach(rclip.rx, ib.w, rclip.corner_style)
+	reach_y := dagda.corner_style_reach(rclip.ry, ib.h, rclip.corner_style)
+	in_vert_cap := sy0 < ib.y + reach_y || sy1 > ib.y + ib.h - reach_y
+	in_horiz_cap := sx0 < ib.x + reach_x || sx1 > ib.x + ib.w - reach_x
 	if !in_vert_cap || !in_horiz_cap {
 		s := sdl.FRect{x = sx0, y = sy0, w = sx1 - sx0, h = sy1 - sy0}
 		fill_rect_with_alpha(r, &s, color)
@@ -292,8 +298,8 @@ field_fill_rect_clipped :: proc(r: ^sdl.Renderer, rect: sdl.FRect, color: sdl.Co
 
 	// Merge contiguous rows that lie completely on the straight middle band
 	// into one solid rectangle.
-	mid_y0 := max(row_y0, c.int(math.ceil(ib.y + rclip.ry)))
-	mid_y1 := min(row_y1, c.int(math.floor(ib.y + ib.h - rclip.ry)))
+	mid_y0 := max(row_y0, c.int(math.ceil(ib.y + reach_y)))
+	mid_y1 := min(row_y1, c.int(math.floor(ib.y + ib.h - reach_y)))
 	mid_y0 = max(mid_y0, c.int(math.ceil(sy0)))
 	mid_y1 = min(mid_y1, c.int(math.floor(sy1)))
 
@@ -304,6 +310,7 @@ field_fill_rect_clipped :: proc(r: ^sdl.Renderer, rect: sdl.FRect, color: sdl.Co
 		sx0, sy0, sx1, sy1: f32,
 		ib: sdl.FRect,
 		irx, iry: f32,
+		corner_style: dagda.Corner_Style,
 		color: sdl.Color,
 	) {
 		for iy in y_start ..< y_end {
@@ -317,7 +324,7 @@ field_fill_rect_clipped :: proc(r: ^sdl.Renderer, rect: sdl.FRect, color: sdl.Co
 				if sy < sy0 || sy >= sy1 {
 					continue
 				}
-				cl, cr, cok := contour_extent(sy - ib.y, ib.x, ib.w, ib.h, irx, iry)
+				cl, cr, cok := contour_extent(sy - ib.y, ib.x, ib.w, ib.h, irx, iry, corner_style)
 				if !cok {
 					continue
 				}
@@ -366,7 +373,7 @@ field_fill_rect_clipped :: proc(r: ^sdl.Renderer, rect: sdl.FRect, color: sdl.Co
 	}
 
 	if mid_y1 > mid_y0 {
-		paint_cap_rows(r, row_y0, mid_y0, col_x0, col_x1, sx0, sy0, sx1, sy1, ib, rclip.rx, rclip.ry, color)
+		paint_cap_rows(r, row_y0, mid_y0, col_x0, col_x1, sx0, sy0, sx1, sy1, ib, rclip.rx, rclip.ry, rclip.corner_style, color)
 		mx0 := max(f32(col_x0), math.ceil(sx0 - 0.5))
 		mx1 := min(f32(col_x1), math.ceil(sx1 - 0.5))
 		if mx1 > mx0 {
@@ -374,9 +381,9 @@ field_fill_rect_clipped :: proc(r: ^sdl.Renderer, rect: sdl.FRect, color: sdl.Co
 			mid := sdl.FRect{x = mx0, y = f32(mid_y0), w = mx1 - mx0, h = f32(mid_y1 - mid_y0)}
 			sdl.RenderFillRect(r, &mid)
 		}
-		paint_cap_rows(r, mid_y1, row_y1, col_x0, col_x1, sx0, sy0, sx1, sy1, ib, rclip.rx, rclip.ry, color)
+		paint_cap_rows(r, mid_y1, row_y1, col_x0, col_x1, sx0, sy0, sx1, sy1, ib, rclip.rx, rclip.ry, rclip.corner_style, color)
 	} else {
-		paint_cap_rows(r, row_y0, row_y1, col_x0, col_x1, sx0, sy0, sx1, sy1, ib, rclip.rx, rclip.ry, color)
+		paint_cap_rows(r, row_y0, row_y1, col_x0, col_x1, sx0, sy0, sx1, sy1, ib, rclip.rx, rclip.ry, rclip.corner_style, color)
 	}
 }
 
@@ -437,7 +444,7 @@ field_fill_rounded_rect_clipped :: proc(
 			if !pok {
 				continue
 			}
-			cl, cr, cok := contour_extent(sy - ib.y, ib.x, ib.w, ib.h, rclip.rx, rclip.ry)
+			cl, cr, cok := contour_extent(sy - ib.y, ib.x, ib.w, ib.h, rclip.rx, rclip.ry, rclip.corner_style)
 			if !cok {
 				continue
 			}
@@ -524,8 +531,10 @@ draw_text_background_chip :: proc(
 			return
 		}
 		outside_ib := phys.x < ib.x || phys.y < ib.y || phys.x + phys.w > ib.x + ib.w || phys.y + phys.h > ib.y + ib.h
-		in_vert_cap := by0 < ib.y + rclip.ry || by1 > ib.y + ib.h - rclip.ry
-		in_horiz_cap := bx0 < ib.x + rclip.rx || bx1 > ib.x + ib.w - rclip.rx
+		reach_x := dagda.corner_style_reach(rclip.rx, ib.w, rclip.corner_style)
+		reach_y := dagda.corner_style_reach(rclip.ry, ib.h, rclip.corner_style)
+		in_vert_cap := by0 < ib.y + reach_y || by1 > ib.y + ib.h - reach_y
+		in_horiz_cap := bx0 < ib.x + reach_x || bx1 > ib.x + ib.w - reach_x
 		if outside_ib || (in_vert_cap && in_horiz_cap) {
 			field_fill_rounded_rect_clipped(r, phys, rx, ry, color, rclip)
 			return
@@ -574,6 +583,9 @@ field_rounded_clip_regions :: proc(
 	}
 	ib := rclip.inner
 	irx, iry := rclip.rx, rclip.ry
+	cstyle := rclip.corner_style
+	reach_x := dagda.corner_style_reach(irx, ib.w, cstyle)
+	reach_y := dagda.corner_style_reach(iry, ib.h, cstyle)
 
 	cy0 := max(content_y0, base_clip.y)
 	cy1 := min(content_y1, base_clip.y + base_clip.h)
@@ -581,8 +593,8 @@ field_rounded_clip_regions :: proc(
 		return false
 	}
 
-	y_top_in := c.int(math.ceil(ib.y + iry))
-	y_bot_in := c.int(math.floor(ib.y + ib.h - iry))
+	y_top_in := c.int(math.ceil(ib.y + reach_y))
+	y_bot_in := c.int(math.floor(ib.y + ib.h - reach_y))
 	if y_top_in > y_bot_in {
 		mid_y := c.int(math.round(ib.y + ib.h * 0.5))
 		y_top_in = mid_y
@@ -592,8 +604,8 @@ field_rounded_clip_regions :: proc(
 		return false
 	}
 
-	x_left_in := c.int(math.ceil(ib.x + irx))
-	x_right_in := c.int(math.floor(ib.x + ib.w - irx))
+	x_left_in := c.int(math.ceil(ib.x + reach_x))
+	x_right_in := c.int(math.floor(ib.x + ib.w - reach_x))
 	cx0 := content_x0.? or_else base_clip.x
 	cx1 := content_x1.? or_else (base_clip.x + base_clip.w)
 	cx0 = max(cx0, base_clip.x)
@@ -625,6 +637,7 @@ field_rounded_clip_regions :: proc(
 		cx0, cx1, x_left_in, x_right_in: c.int,
 		ib: sdl.FRect,
 		irx, iry: f32,
+		cstyle: dagda.Corner_Style,
 	) {
 		if cap_y1 <= cap_y0 {
 			return
@@ -639,7 +652,7 @@ field_rounded_clip_regions :: proc(
 			// Left corner strips (only if content reaches left corner).
 			if cx0 < x_left_in {
 				for y in cap_y0 ..< cap_y1 {
-					left, _, ok := contour_extent(f32(y) + 0.5 - ib.y, ib.x, ib.w, ib.h, irx, iry)
+					left, _, ok := contour_extent(f32(y) + 0.5 - ib.y, ib.x, ib.w, ib.h, irx, iry, cstyle)
 					if !ok { continue }
 					lx0 := max(cx0, c.int(math.ceil(left - 0.5)))
 					lx1 := min(cx1, x_left_in)
@@ -651,7 +664,7 @@ field_rounded_clip_regions :: proc(
 			// Right corner strips (only if content reaches right corner).
 			if cx1 > x_right_in {
 				for y in cap_y0 ..< cap_y1 {
-					_, right, ok := contour_extent(f32(y) + 0.5 - ib.y, ib.x, ib.w, ib.h, irx, iry)
+					_, right, ok := contour_extent(f32(y) + 0.5 - ib.y, ib.x, ib.w, ib.h, irx, iry, cstyle)
 					if !ok { continue }
 					rx0 := max(cx0, x_right_in)
 					rx1 := min(cx1, c.int(math.ceil(right - 0.5)))
@@ -664,7 +677,7 @@ field_rounded_clip_regions :: proc(
 			// Narrow/circular cap where left and right arcs meet: emit one
 			// clipped span per row directly.
 			for y in cap_y0 ..< cap_y1 {
-				left, right, ok := contour_extent(f32(y) + 0.5 - ib.y, ib.x, ib.w, ib.h, irx, iry)
+				left, right, ok := contour_extent(f32(y) + 0.5 - ib.y, ib.x, ib.w, ib.h, irx, iry, cstyle)
 				if !ok { continue }
 				sx0 := max(cx0, c.int(math.ceil(left - 0.5)))
 				sx1 := min(cx1, c.int(math.ceil(right - 0.5)))
@@ -676,7 +689,7 @@ field_rounded_clip_regions :: proc(
 	}
 
 	// 1. Top cap.
-	emit_cap(out, cy0, min(cy1, y_top_in), cx0, cx1, x_left_in, x_right_in, ib, irx, iry)
+	emit_cap(out, cy0, min(cy1, y_top_in), cx0, cx1, x_left_in, x_right_in, ib, irx, iry, cstyle)
 	// 2. Middle straight band.
 	my0 := max(cy0, y_top_in)
 	my1 := min(cy1, y_bot_in)
@@ -684,6 +697,6 @@ field_rounded_clip_regions :: proc(
 		append(out, sdl.Rect{x = cx0, y = my0, w = cx1 - cx0, h = my1 - my0})
 	}
 	// 3. Bottom cap.
-	emit_cap(out, max(cy0, y_bot_in), cy1, cx0, cx1, x_left_in, x_right_in, ib, irx, iry)
+	emit_cap(out, max(cy0, y_bot_in), cy1, cx0, cx1, x_left_in, x_right_in, ib, irx, iry, cstyle)
 	return true
 }

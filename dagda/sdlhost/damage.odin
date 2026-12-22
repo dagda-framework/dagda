@@ -660,6 +660,7 @@ dh_button_style :: proc(h: ^Host, hv: ^u64, st: dagda.Button_Style) {
 	dh_maybe_surface(h, hv, st.pressed_surface)
 	dh_maybe_surface(h, hv, st.disabled_surface)
 	if v, ok := st.pressed_offset.?; ok { dh_bool(hv, true); dh_point(hv, v) } else { dh_bool(hv, false) }
+	dh_int(hv, int(st.corner_style))
 	dh_u64(hv, st.icon_image_id)
 	dh_f32(hv, st.icon_size)
 	dh_maybe_color(hv, st.icon_tint)
@@ -1124,6 +1125,7 @@ damage_hash_element :: proc(
 		if layer := custom_layer_of(h, el.info.id); layer != nil {
 			dh_u64(&hv, layer.serial)
 			dh_f32(&hv, layer.drawing.corner_radius)
+			dh_int(&hv, int(layer.drawing.corner_style))
 		}
 	case .Rectangle, .Ellipse, .Line, .Image, .Path:
 		if g_raw, ok := damage_graphic_of(h, el.info.id); ok {
@@ -1133,6 +1135,7 @@ damage_hash_element :: proc(
 			dh_color(&hv, g.stroke)
 			dh_f32(&hv, g.stroke_width)
 			dh_f32(&hv, g.corner_radius)
+			dh_int(&hv, int(g.corner_style))
 			dh_point(&hv, g.start)
 			dh_point(&hv, g.end)
 			dh_image_ref(h, &hv, g.image_id)
@@ -1167,6 +1170,7 @@ damage_hash_element :: proc(
 				dh_color(&hv, g.stroke)
 				dh_f32(&hv, g.stroke_width)
 				dh_f32(&hv, g.corner_radius)
+				dh_int(&hv, int(g.corner_style))
 				dh_f32(&hv, g.dash_length)
 				dh_f32(&hv, g.dash_gap)
 				dh_maybe_surface(h, &hv, g.surface)
@@ -1347,6 +1351,7 @@ damage_hash_element :: proc(
 				} else {
 					dh_bool(&hv, false)
 				}
+				dh_int(&hv, int(fs.corner_style))
 			} else {
 				dh_bool(&hv, false)
 			}

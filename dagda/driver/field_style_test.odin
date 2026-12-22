@@ -64,4 +64,25 @@ test_inspect_field_style_and_masked :: proc(t: ^testing.T) {
 	r6, _ := dispatch(frame, nil, nil, `{"op":"inspect","role":"field.secret"}`)
 	defer delete(r6)
 	testing.expect(t, strings.contains(r6, `"field_style":{"box":"box"}`))
+
+	// Continuous corner style serializes explicitly while Circular stays omitted (#441).
+	styles_cs := [?]dagda.Field_Style{
+		{id = 1, corner_radius = 10, corner_style = .Continuous},
+		{id = 2, corner_style = .Continuous},
+		{id = 3, corner_radius = 10, corner_style = .Circular},
+	}
+	frame.field_styles = styles_cs[:]
+
+	r7, _ := dispatch(frame, nil, nil, `{"op":"inspect","role":"field.plain"}`)
+	defer delete(r7)
+	testing.expect(t, strings.contains(r7, `"field_style":{"corner_radius":10,"corner_style":"continuous"}`))
+
+	r8, _ := dispatch(frame, nil, nil, `{"op":"inspect","role":"field.small"}`)
+	defer delete(r8)
+	testing.expect(t, strings.contains(r8, `"field_style":{"corner_style":"continuous"}`))
+
+	r9, _ := dispatch(frame, nil, nil, `{"op":"inspect","role":"field.secret"}`)
+	defer delete(r9)
+	testing.expect(t, strings.contains(r9, `"field_style":{"corner_radius":10}`))
+	testing.expect(t, !strings.contains(r9, `"corner_style"`))
 }
