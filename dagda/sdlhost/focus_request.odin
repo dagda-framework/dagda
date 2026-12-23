@@ -149,7 +149,8 @@ host_focus_apply :: proc(h: ^Host, id: dagda.Object_Id) -> (result: Focus_Reques
 // already inside the scope it stays where it is.
 //
 // Call it from the same host-thread callbacks as request_text_focus
-// (App.handle, App.on_action, App.on_key, a menu command, or a builder). It
+// (App.handle, App.on_action, App.on_key, a menu command, a timer callback,
+// or a builder). It
 // returns false, and nothing changes, when id is not in the frame (hidden),
 // not focusable, a disabled button, outside an open modal, or a scope with
 // nothing to focus; and while an IME composition is active or a menu, popup,

@@ -641,3 +641,23 @@ test_clock_timer_bounds_and_alloc_failure :: proc(t: ^testing.T) {
 	testing.expect_value(t, wrap_fires, 1)
 	testing.expect_value(t, len(h_wrap.clock.timers), 0)
 }
+
+// A tick with timers registered but none due must not touch focus requests
+// queued elsewhere (for example while a tray-hidden window skips rebuilds).
+@(test)
+test_clock_fire_timers_nothing_due_keeps_pending_focus_request :: proc(t: ^testing.T) {
+	never :: proc(user_data: rawptr, id: Timer_Id) -> bool {
+		(^bool)(user_data)^ = true
+		return false
+	}
+	fired := false
+	h: Host
+	defer delete(h.clock.timers)
+	append(&h.clock.timers, Host_Timer{id = 1, due_ms = 1000, cb = never, user_data = &fired})
+	h.has_focus_request = true
+	rebuilt, failed := host_clock_fire_timers(&h, 0)
+	testing.expect(t, !rebuilt && !failed)
+	testing.expect(t, !fired, "timer due at 1000 ms must not fire at 0 ms")
+	testing.expect(t, h.has_focus_request, "a tick with nothing due must keep a pending focus request")
+	testing.expect(t, !h.focus_restore_scope, "the focus scope must not be left open")
+}

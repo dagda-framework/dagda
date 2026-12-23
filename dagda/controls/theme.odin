@@ -72,6 +72,11 @@ Tokens :: struct {
 	table: Table_Colors,
 	// Default corner curve for rounded controls and surfaces (#441).
 	corner_style: dagda.Corner_Style,
+	// Semantic status colours and overlay shadows for the component kit (#437).
+	success:        Color,
+	warning:        Color,
+	shadow_raised:  dagda.Shadow,
+	shadow_popover: dagda.Shadow,
 	// Translucent surface fills for chrome over a native window material (#439).
 	// Use material_color() / palette_for_material() so they automatically fall
 	// back to readable opaque tokens when active material is .None,
@@ -139,6 +144,10 @@ tokens :: proc(scheme: Scheme, scale: f32 = 1, high_contrast := false) -> Tokens
 		t.danger = rgb(0xC62828)
 		t.danger_text = rgb(0xFFFFFF)
 		t.focus = rgb(0x2563EB)
+		t.success = rgb(0x15803D)
+		t.warning = rgb(0xB45309)
+		t.shadow_raised = {offset = {0, 8}, blur = 22, color = rgba(0x0F172A, 48)}
+		t.shadow_popover = {offset = {0, 4}, blur = 14, color = rgba(0x0F172A, 38)}
 		t.sheet_translucent = rgba(0xF4F5F7, 234)
 		t.surface_translucent = rgba(0xFFFFFF, 236)
 		t.raised_translucent = rgba(0xFFFFFF, 240)
@@ -165,6 +174,10 @@ tokens :: proc(scheme: Scheme, scale: f32 = 1, high_contrast := false) -> Tokens
 		t.danger = rgb(0xEF5350)
 		t.danger_text = rgb(0x1B0A0A)
 		t.focus = rgb(0x60A5FA)
+		t.success = rgb(0x4ADE80)
+		t.warning = rgb(0xFBBF24)
+		t.shadow_raised = {offset = {0, 10}, blur = 26, color = rgba(0x000000, 132)}
+		t.shadow_popover = {offset = {0, 6}, blur = 18, color = rgba(0x000000, 112)}
 		t.sheet_translucent = rgba(0x16191F, 228)
 		t.surface_translucent = rgba(0x1E222A, 232)
 		t.raised_translucent = rgba(0x262B35, 238)
@@ -191,6 +204,19 @@ scheme_for :: proc(a: dagda.System_Appearance) -> Scheme {
 // px scales a metric token (or any canvas-unit length) by the token scale.
 px :: proc(t: Tokens, v: f32) -> f32 {
 	return v * t.scale
+}
+
+// scale_shadow scales a token shadow's offset, blur and spread by the token
+// scale. High-contrast themes omit soft drop shadows so borders stay crisp.
+scale_shadow :: proc(t: Tokens, s: dagda.Shadow) -> dagda.Shadow {
+	if s.color.a == 0 || t.high_contrast {
+		return {}
+	}
+	out := s
+	out.offset = {s.offset.x * t.scale, s.offset.y * t.scale}
+	out.blur = s.blur * t.scale
+	out.spread = s.spread * t.scale
+	return out
 }
 
 // palette_of maps tokens onto the host's window palette, so the sheet,

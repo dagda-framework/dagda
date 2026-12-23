@@ -413,6 +413,14 @@ Mac_Role :: enum {
 	Cell,
 	Table_Header,
 	Column,
+	Dialog,
+	Combo_Box,
+	List,
+	List_Item,
+	Status,
+	Alert,
+	Splitter,
+	Navigation,
 }
 
 @(private = "package")
@@ -435,6 +443,9 @@ mac_role :: proc "contextless" (n: ^A11y_Model_Node) -> Mac_Role {
 		return .Link
 	case .Element:
 	}
+	if n.role == .Combo_Box {
+		return .Combo_Box
+	}
 	if n.is_toggle {
 		return .Toggle
 	}
@@ -455,6 +466,20 @@ mac_role :: proc "contextless" (n: ^A11y_Model_Node) -> Mac_Role {
 		return .Menu_Item
 	case .Link:
 		return .Link
+	case .Dialog:
+		return .Dialog
+	case .List:
+		return .List
+	case .List_Item:
+		return .List_Item
+	case .Status:
+		return .Status
+	case .Alert:
+		return .Alert
+	case .Splitter:
+		return .Splitter
+	case .Navigation:
+		return .Navigation
 	}
 	return .Static_Text
 }
@@ -478,6 +503,14 @@ role_string :: proc "contextless" (r: Mac_Role) -> Obj {
 	case .Menu:          return (Obj)(NS.AT("AXMenu"))
 	case .Menu_Item:     return (Obj)(NS.AT("AXMenuItem"))
 	case .Link:          return (Obj)(NS.AT("AXLink"))
+	case .Dialog:        return (Obj)(NS.AT("AXGroup"))
+	case .Combo_Box:     return (Obj)(NS.AT("AXComboBox"))
+	case .List:          return (Obj)(NS.AT("AXList"))
+	case .List_Item:     return (Obj)(NS.AT("AXRow"))
+	case .Status:        return (Obj)(NS.AT("AXGroup"))
+	case .Alert:         return (Obj)(NS.AT("AXGroup"))
+	case .Splitter:      return (Obj)(NS.AT("AXSplitter"))
+	case .Navigation:    return (Obj)(NS.AT("AXGroup"))
 	}
 	return (Obj)(NS.AT("AXUnknown"))
 }

@@ -186,6 +186,23 @@ scroll_visible_rows :: proc(
 	return dagda.virtual_row_range(off.y, viewport_height, row_count, row_height, overscan)
 }
 
+// scroll_prepare_offset updates the host-owned scroll offset for container_id
+// from inside an App.canvas / App.view builder before scroll_visible_rows and
+// before the frame's scroll containers are resolved (for example, aligning a
+// newly opened virtualized Select or Combobox popup to its highlighted row on
+// its first visible frame). Returns false outside a host builder.
+scroll_prepare_offset :: proc(container_id: dagda.Object_Id, offset: dagda.Point) -> bool {
+	h := dispatch_host
+	if h == nil || !dispatch_in_builder {
+		return false
+	}
+	scroll_set_raw_offset(&h.scroll, container_id, offset)
+	if e := scroll_find_entry(&h.scroll, container_id); e != nil {
+		dagda.scroll_physics_cancel(&e.physics)
+	}
+	return true
+}
+
 // scroll_set_offset updates the host-owned scroll offset for container_id from
 // a host callback (not permitted inside App.view/canvas builders). Returns true
 // if the clamped offset changed.

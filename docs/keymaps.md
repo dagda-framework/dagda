@@ -146,7 +146,7 @@ a focused slide's path is *slide → outline scope*, so `"context":
    sequence never repeats.
 6. `App.on_key`.
 
-**Scoped Tab, Ctrl+Enter (#251), and field-scoped Escape / Enter / Shift+Enter (#289)**
+**Scoped Tab, Ctrl+Enter (#251), and field-scoped Escape / Enter / Shift+Enter / Up / Down / PageUp / PageDown (#289, #437)**
 sit between steps 2 and 3:
 
 - **Tab, Shift+Tab, and Ctrl+Enter (#251):** a binding for `tab`, `shift-tab`,
@@ -156,18 +156,22 @@ sit between steps 2 and 3:
   is claimed only where that context is active; everywhere else Tab still
   traverses (or indents, in a field listed in `App.tab_text_targets`) and
   Ctrl+Enter keeps its text meaning.
-- **Field-scoped Escape, Enter, and Shift+Enter (#289):** while a text field is
-  focused, an app can claim unmodified `escape`, `enter`, or `shift-enter`
-  through an explicit `key_contexts` binding (an unscoped global binding never
-  hijacks a focused field, and a focused `.Button` still activates on Enter):
+- **Field-scoped Escape, Enter, Shift+Enter, Up, Down, PageUp, and PageDown (#289, #437):**
+  while a text field is focused, an app can claim unmodified `escape`, `enter`,
+  `shift-enter`, `up`, `down`, `pageup`, or `pagedown` through an explicit
+  `key_contexts` binding (an unscoped global binding never hijacks a focused
+  field, modified strokes such as `shift-up` keep text selection, and a focused
+  `.Button` still activates on Enter):
   - `escape` reaches the app only when nothing else needs it — open menus and
     submenus, dropdowns, colour pickers, spelling menus, command palette and
     shortcut sheet, tooltips, KeyTips, inspector, pointer cancel, active IME
     composition, and active text drags all keep priority and cancel as before.
-  - `enter` and `shift-enter` reach the app in single-line fields (for example
-    stepping Find matches while keeping text focus). In a multiline field,
-    Enter and Shift+Enter continue inserting paragraphs unless the matched
-    binding's context is attached directly to that multiline field itself.
+  - `enter`, `shift-enter`, `up`, `down`, `pageup`, and `pagedown` reach the
+    app in single-line fields (for example stepping Find matches or navigating
+    a Combobox option list while keeping text focus). In a multiline field,
+    `enter`, `shift-enter`, `up`, and `down` continue paragraph insertion and
+    vertical caret movement unless the matched binding's context is attached
+    directly to that multiline field itself.
   - An unbound field keeps its existing behaviour.
 
 An open menu or popup and an active IME composition still win, and a pending

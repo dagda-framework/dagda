@@ -81,6 +81,14 @@ win_a11y_map_role :: proc(role: Accessibility_Role) -> Win_A11y_Role {
 	case .Menu:         return .Menu
 	case .Menu_Item:    return .Menu_Item
 	case .Link:         return .Link
+	case .Dialog:       return .Dialog
+	case .Combo_Box:    return .Combo_Box
+	case .List:         return .List
+	case .List_Item:    return .List_Item
+	case .Status:       return .Status
+	case .Alert:        return .Alert
+	case .Splitter:     return .Splitter
+	case .Navigation:   return .Navigation
 	}
 	return .Label
 }

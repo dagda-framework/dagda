@@ -38,6 +38,7 @@ Hit_Kind :: enum u8 {
 	Tab,
 	Row,
 	Disclosure,
+	Sidebar_Section,
 	Slider,
 	Divider,
 	Dialog_Button,
@@ -46,16 +47,17 @@ Hit_Kind :: enum u8 {
 // Hit records, per build, what each interactive element means.
 @(private = "package")
 Hit :: struct {
-	id:      dagda.Object_Id,
-	kind:    Hit_Kind,
-	control: dagda.Object_Id,
-	index:   int,
-	checked: bool,
-	cancel:  bool,       // dialog button that dismisses
-	rect:    dagda.Rect, // slider track or split area, canvas units
+	id:         dagda.Object_Id,
+	kind:       Hit_Kind,
+	control:    dagda.Object_Id,
+	index:      int,
+	checked:    bool,
+	cancel:     bool,       // dialog button that dismisses
+	is_default: bool,       // dialog default button activated by Return
+	rect:       dagda.Rect, // slider track or split area, canvas units
 	value, lo, hi, step: f32,
-	vertical: bool,      // split axis
-	owner:   dagda.Object_Id, // the row a disclosure belongs to
+	vertical:   bool,       // split axis
+	owner:      dagda.Object_Id, // the row a disclosure belongs to
 }
 
 @(private = "package")
@@ -87,6 +89,8 @@ activate :: proc(ui: ^Ui, id: dagda.Object_Id) -> (ev: Event, ok: bool) {
 		ev.kind = .Row_Selected
 	case .Disclosure:
 		ev.kind, ev.checked, ev.item = .Row_Expanded, !h.checked, h.owner
+	case .Sidebar_Section:
+		ev.kind, ev.checked = .Row_Expanded, !h.checked
 	case .Slider, .Divider:
 		// Activation alone does not change a value; keys and drags do.
 		return {}, false
@@ -107,6 +111,15 @@ key :: proc(ui: ^Ui, k: sdlhost.Key, mods: sdlhost.Key_Mods, focused: sdlhost.Fo
 			h := ui.hits[i]
 			if h.kind == .Dialog_Button && h.cancel {
 				return {kind = .Dismissed, control = h.control, item = h.id}, true
+			}
+		}
+		return {}, false
+	}
+	if k == .Enter && !focused.focused {
+		for i := ui.n_hits - 1; i >= 0; i -= 1 {
+			h := ui.hits[i]
+			if h.kind == .Dialog_Button && h.is_default {
+				return {kind = .Pressed, control = h.control, item = h.id}, true
 			}
 		}
 		return {}, false
@@ -174,6 +187,11 @@ key :: proc(ui: ^Ui, k: sdlhost.Key, mods: sdlhost.Key_Mods, focused: sdlhost.Fo
 			if c.kind == h.kind && c.control == h.control && c.index == want {
 				return {kind = h.kind == .Tab ? .Tab_Selected : .Row_Selected, control = c.control, item = c.id, index = c.index}, true
 			}
+		}
+		return {}, false
+	case .Sidebar_Section:
+		if (k == .Right && !h.checked) || (k == .Left && h.checked) {
+			return {kind = .Row_Expanded, control = h.control, item = h.id, index = h.index, checked = k == .Right}, true
 		}
 		return {}, false
 	case .Button, .Toggle, .Disclosure, .Dialog_Button:
@@ -814,93 +832,6 @@ split :: proc(ui: ^Ui, info: dagda.Object_Info, rect: dagda.Rect, ratio: f32, ve
 	add_a11y(ui, {id = info.id, role = .Button, name = keep_text(ui, fmt.tprintf("Divider %.0f%%", r * 100))})
 	scope_add(ui, {}, info.id)
 	return
-}
-
-// --- dialog -------------------------------------------------------------
-
-Dialog :: struct {
-	info:    dagda.Object_Info,
-	panel:   dagda.Rect,
-	body:    dagda.Rect, // where the app places its content
-	buttons: f32,        // x of the next button, right to left
-	scope:   Scope_Ref,
-}
-
-// dialog_begin covers the canvas with a scrim, which takes every pointer
-// press outside the panel, and paints the panel with its title. The dialog is
-// a modal focus scope (Tab stays inside, focus returns to the opener) once
-// #179 lands; Escape reports .Dismissed through key() already.
-dialog_begin :: proc(ui: ^Ui, info: dagda.Object_Info, title: string, size: dagda.Size) -> Dialog {
-	t := ui.tokens
-	w := min(px(t, size.width), ui.size.width - 2 * px(t, 16))
-	h := min(px(t, size.height), ui.size.height - 2 * px(t, 16))
-	panel := dagda.Rect{(ui.size.width - w) / 2, (ui.size.height - h) / 2, w, h}
-	m := control_begin(ui)
-	add_shape(ui, part_id(info.id, 1), "dialog.scrim", .Rectangle, {0, 0, ui.size.width, ui.size.height}, t.scrim)
-	add_shape(ui, info.id, info.role, .Rectangle, panel, t.surface_raised, t.border, 1, px(t, t.radius * 1.5), role_surface(t, t.surfaces.surface_raised))
-	p := px(t, t.pad) * 1.5
-	label(ui, {id = part_id(info.id, 2), role = "dialog.title"}, {panel.x + p, panel.y + p * 0.6, panel.width - 2 * p, px(t, 28)}, title, .Title)
-	bh := px(t, t.control_h)
-	body := dagda.Rect{panel.x + p, panel.y + p * 0.6 + px(t, 36), panel.width - 2 * p, panel.height - p * 0.6 - px(t, 36) - bh - 2 * p}
-	scope := scope_open(ui, info.id, info.role, .Modal)
-	if ui.n_open < len(ui.open) {
-		ui.open[ui.n_open] = scope
-		ui.n_open += 1
-	} else {
-		full(ui)
-	}
-	if !control_end(ui, m) {
-		scope = {}
-	}
-	return {info = info, panel = panel, body = body, buttons = panel.x + panel.width - p, scope = scope}
-}
-
-// dialog_button adds a footer button, laid out right to left (add the default
-// action first). is_default makes it the primary button and initial focus;
-// is_cancel makes activating it (and Escape) report .Dismissed.
-dialog_button :: proc(ui: ^Ui, d: ^Dialog, info: dagda.Object_Info, text: string, is_default := false, is_cancel := false, variant := Button_Variant.Standard) {
-	t := ui.tokens
-	bh := px(t, t.control_h)
-	w := max(f32(len(text)) * px(t, t.font_body) * 0.62 + px(t, 28), px(t, 84))
-	p := px(t, t.pad) * 1.5
-	d.buttons -= w
-	r := dagda.Rect{d.buttons, d.panel.y + d.panel.height - p - bh, w, bh}
-	d.buttons -= px(t, t.gap)
-	m := control_begin(ui)
-	defer control_end(ui, m)
-	if !room(ui, 1) {
-		return
-	}
-	v := variant
-	if is_default && v == .Standard {
-		v = .Primary
-	}
-	add_element(ui, info, .Button, r, text)
-	add_button_style(ui, info.id, button_style(t, v))
-	add_hit(ui, {id = info.id, kind = .Dialog_Button, control = d.info.id, cancel = is_cancel})
-	if scope_valid(ui, d.scope) {
-		scope_add(ui, d.scope, info.id, is_default)
-	}
-}
-
-// dialog_member lists an app element placed in the body (a field, a
-// checkbox) as part of the dialog's focus scope.
-dialog_member :: proc(ui: ^Ui, d: ^Dialog, id: dagda.Object_Id) {
-	if scope_valid(ui, d.scope) {
-		m := control_begin(ui)
-		scope_add(ui, d.scope, id)
-		control_end(ui, m)
-	}
-}
-
-// dialog_end closes the dialog: what is built after it is outside its scope.
-dialog_end :: proc(ui: ^Ui, d: ^Dialog) {
-	for i := ui.n_open - 1; i >= 0; i -= 1 {
-		if ui.open[i] == d.scope {
-			ui.n_open = i
-			break
-		}
-	}
 }
 
 // --- text input -----------------------------------------------------------

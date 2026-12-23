@@ -41,6 +41,14 @@ Win_A11y_Role :: enum {
 	Row,
 	Cell,
 	Table_Header,
+	Dialog,
+	Combo_Box,
+	List,
+	List_Item,
+	Status,
+	Alert,
+	Splitter,
+	Navigation,
 }
 
 Win_A11y_Flag :: enum {
@@ -1422,6 +1430,22 @@ win_a11y_control_type :: proc(role: Win_A11y_Role, flags: Win_A11y_Flags) -> i32
 		return UIA_MenuItemControlTypeId
 	case .Link:
 		return UIA_HyperlinkControlTypeId
+	case .Dialog:
+		return 50033 // Pane
+	case .Combo_Box:
+		return 50003 // ComboBox
+	case .List:
+		return 50008 // List
+	case .List_Item:
+		return 50007 // ListItem
+	case .Status:
+		return 50017 // StatusBar
+	case .Alert:
+		return 50033 // Pane
+	case .Splitter:
+		return 50027 // Thumb
+	case .Navigation:
+		return 50033 // Pane
 	}
 	return UIA_TextControlTypeId
 }
@@ -1442,6 +1466,14 @@ win_a11y_localized_control_type :: proc(role: Win_A11y_Role) -> string {
 	case .Menu:       return "menu"
 	case .Menu_Item:  return "menu item"
 	case .Link:       return "hyperlink"
+	case .Dialog:     return "dialog"
+	case .Combo_Box:  return "combo box"
+	case .List:       return "list"
+	case .List_Item:  return "list item"
+	case .Status:     return "status"
+	case .Alert:      return "alert"
+	case .Splitter:   return "splitter"
+	case .Navigation: return "navigation"
 	}
 	return "text"
 }
@@ -1470,6 +1502,22 @@ win_a11y_aria_role :: proc(role: Win_A11y_Role, flags: Win_A11y_Flags) -> string
 		return "menuitem"
 	case .Link:
 		return "link"
+	case .Dialog:
+		return "dialog"
+	case .Combo_Box:
+		return "combobox"
+	case .List:
+		return "listbox"
+	case .List_Item:
+		return "option"
+	case .Status:
+		return "status"
+	case .Alert:
+		return "alert"
+	case .Splitter:
+		return "separator"
+	case .Navigation:
+		return "navigation"
 	}
 	return "text"
 }

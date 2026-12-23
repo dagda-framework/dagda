@@ -140,19 +140,27 @@ DBus_API :: struct {
 }
 
 // Verified AT-SPI2 role & state constants.
+@(private = "file") ATSPI_ROLE_ALERT           :: u32(2)
 @(private = "file") ATSPI_ROLE_CHECK_MENU_ITEM :: u32(8)
+@(private = "file") ATSPI_ROLE_COMBO_BOX       :: u32(11)
+@(private = "file") ATSPI_ROLE_DIALOG          :: u32(16)
 @(private = "file") ATSPI_ROLE_FRAME           :: u32(23)
 @(private = "file") ATSPI_ROLE_LABEL           :: u32(29)
+@(private = "file") ATSPI_ROLE_LIST            :: u32(31)
+@(private = "file") ATSPI_ROLE_LIST_ITEM       :: u32(32)
 @(private = "file") ATSPI_ROLE_MENU            :: u32(33)
 @(private = "file") ATSPI_ROLE_MENU_ITEM       :: u32(35)
 @(private = "file") ATSPI_ROLE_PASSWORD_TEXT   :: u32(40)
 @(private = "file") ATSPI_ROLE_PUSH_BUTTON     :: u32(43)
+@(private = "file") ATSPI_ROLE_SPLIT_PANE      :: u32(53)
 @(private = "file") ATSPI_ROLE_TOGGLE_BUTTON   :: u32(62)
 @(private = "file") ATSPI_ROLE_PARAGRAPH       :: u32(73)
 @(private = "file") ATSPI_ROLE_APPLICATION     :: u32(75)
 @(private = "file") ATSPI_ROLE_ENTRY           :: u32(79)
 @(private = "file") ATSPI_ROLE_HEADING         :: u32(83)
 @(private = "file") ATSPI_ROLE_LINK            :: u32(88)
+@(private = "file") ATSPI_ROLE_NOTIFICATION    :: u32(101)
+@(private = "file") ATSPI_ROLE_LANDMARK        :: u32(110)
 
 @(private = "file") ATSPI_STATE_ACTIVE        :: u32(1)
 @(private = "file") ATSPI_STATE_CHECKED       :: u32(4)
@@ -420,7 +428,7 @@ a11y_child_path :: proc(child: Atspi_Ref, buf: []u8) -> string {
 	return a11y_element_path(child.id, buf)
 }
 
-@(private = "file")
+@(private = "package")
 a11y_atspi_role :: proc(node: Resolved_A11y_Node) -> (u32, string) {
 	if .Secure in node.states {
 		return ATSPI_ROLE_PASSWORD_TEXT, "password text"
@@ -447,6 +455,22 @@ a11y_atspi_role :: proc(node: Resolved_A11y_Node) -> (u32, string) {
 		return ATSPI_ROLE_MENU_ITEM, "menu item"
 	case .Link:
 		return ATSPI_ROLE_LINK, "link"
+	case .Dialog:
+		return ATSPI_ROLE_DIALOG, "dialog"
+	case .Combo_Box:
+		return ATSPI_ROLE_COMBO_BOX, "combo box"
+	case .List:
+		return ATSPI_ROLE_LIST, "list"
+	case .List_Item:
+		return ATSPI_ROLE_LIST_ITEM, "list item"
+	case .Status:
+		return ATSPI_ROLE_NOTIFICATION, "notification"
+	case .Alert:
+		return ATSPI_ROLE_ALERT, "alert"
+	case .Splitter:
+		return ATSPI_ROLE_SPLIT_PANE, "split pane"
+	case .Navigation:
+		return ATSPI_ROLE_LANDMARK, "landmark"
 	case .Label, .Auto:
 		return ATSPI_ROLE_LABEL, "label"
 	}

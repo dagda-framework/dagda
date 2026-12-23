@@ -1014,7 +1014,7 @@ shadow_composite :: proc(h: ^Host, items: []Shadow_Item) -> bool {
 			src := pixels[((y - rg.ry0) * rg.w + (rg.bx0 - rg.rx0)) * 4:]
 			out := dst[(y - uy0) * pitch + (rg.bx0 - ux0) * 4:]
 			skip0, skip1 := rg.bx1, rg.bx1
-			if y >= oy0 && y < oy1 {
+			if y >= oy0 && y < oy1 && ox1 > ox0 {
 				skip0, skip1 = ox0, ox1
 			}
 			for x := rg.bx0; x < rg.bx1; x += 1 {

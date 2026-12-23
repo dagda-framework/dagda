@@ -762,13 +762,13 @@ keymap_id_has_context :: proc(h: ^Host, id: dagda.Object_Id, context_name: strin
 	return false
 }
 
-// keymap_field_scoped_stroke reports the focused-field chords (#289) an app
-// can claim through a key_contexts binding before text editing handles them:
-// unmodified Escape, Enter, and Shift+Enter.
+// keymap_field_scoped_stroke reports the focused-field chords (#289, #437) an
+// app can claim through a key_contexts binding before text editing handles
+// them: unmodified Escape, Enter, Shift+Enter, Up, Down, PageUp, and PageDown.
 @(private = "package")
 keymap_field_scoped_stroke :: proc(ks: dagda.Keystroke) -> bool {
 	switch ks.key {
-	case "escape":
+	case "escape", "up", "down", "pageup", "pagedown":
 		return ks.mods == {}
 	case "enter":
 		return ks.mods == {} || ks.mods == {.Shift}
@@ -840,10 +840,10 @@ keymap_handle_scoped :: proc(h: ^Host, ev: ^sdl.Event) -> (consumed: bool, rebui
 		if len(r.binding.key_context) == 0 {
 			return false, false
 		}
-		// In a multiline field, Enter and Shift+Enter keep paragraph insertion
-		// unless the app explicitly attached the matched context to the
-		// multiline field itself.
-		if ks.key == "enter" &&
+		// In a multiline field, Enter, Shift+Enter, Up, Down, PageUp, and
+		// PageDown keep paragraph/line editing unless the app explicitly
+		// attached the matched context to the multiline field itself.
+		if (ks.key == "enter" || ks.key == "up" || ks.key == "down" || ks.key == "pageup" || ks.key == "pagedown") &&
 		   text_edit_is_multiline(h.app.text_edit, h.app.editable_text_targets, h.app.multiline_text_targets, h.text_edit.active_id) &&
 		   !keymap_id_has_context(h, h.text_edit.active_id, r.binding.key_context) {
 			return false, false
