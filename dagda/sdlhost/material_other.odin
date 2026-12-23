@@ -17,12 +17,12 @@ material_platform_apply :: proc(
 	requested: dagda.Window_Material,
 	dark: bool,
 	regions: []Material_Resolved_Region,
-) -> dagda.Window_Material {
+) -> (active: dagda.Window_Material, regions_active: bool) {
 	_ = h
 	_ = requested
 	_ = dark
 	_ = regions
-	return .None
+	return .None, false
 }
 
 @(private = "package")

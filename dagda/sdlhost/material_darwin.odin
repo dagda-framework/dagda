@@ -158,21 +158,21 @@ material_platform_apply :: proc(
 	requested: dagda.Window_Material,
 	dark: bool,
 	regions: []Material_Resolved_Region,
-) -> dagda.Window_Material {
+) -> (active: dagda.Window_Material, regions_active: bool) {
 	window := mat_ns_window(h)
 	if window == nil {
-		return .None
+		return .None, false
 	}
 	if requested == .None && len(regions) == 0 {
 		material_platform_clear(h)
-		return .None
+		return .None, false
 	}
 
 	NS.scoped_autoreleasepool()
 
 	content_view := mat_send(Mat_Obj, window, "contentView")
 	if content_view == nil {
-		return .None
+		return .None, false
 	}
 	content_bounds := mat_send(NS.Rect, content_view, "bounds")
 	is_flipped := bool(mat_send(NS.BOOL, content_view, "isFlipped"))
@@ -222,13 +222,12 @@ material_platform_apply :: proc(
 		}
 	}
 
-	if requested != .None {
-		return h.material.platform.window_view != nil ? requested : .None
+	active = (requested != .None && h.material.platform.window_view != nil) ? requested : .None
+	regions_active = len(regions) > 0 && len(h.material.platform.region_views) > 0
+	if active == .None && !regions_active {
+		material_platform_clear(h)
 	}
-	if len(regions) > 0 && len(h.material.platform.region_views) > 0 {
-		return regions[0].material
-	}
-	return .None
+	return active, regions_active
 }
 
 @(private = "package")

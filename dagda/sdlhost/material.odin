@@ -32,6 +32,7 @@ Material_State :: struct {
 	requested:          dagda.Window_Material,
 	has_override:       bool,
 	active:             dagda.Window_Material,
+	regions_active:     bool,
 	transparent:        bool,
 	window_transparent: bool,
 	applied:            bool,
@@ -48,6 +49,12 @@ Material_State :: struct {
 // on the host thread (for example from App.handle or App.on_appearance).
 // Takes effect immediately; rebuild the frame (return true from the handler or
 // call request_rebuild) so translucent skin tokens update with it.
+//
+// Note: windows that intend to enable or toggle materials at runtime must opt
+// into a transparent SDL surface at creation (window_material != .None,
+// transparent_window = true, or a non-.None entry in material_regions). Calling
+// set_window_material on a window created opaque records the request but keeps
+// window_material_active() == .None.
 set_window_material :: proc(material: dagda.Window_Material) {
 	h := dispatch_host != nil ? dispatch_host : callback_host
 	if h == nil {
@@ -133,9 +140,45 @@ material_transparent_of :: proc(h: ^Host) -> bool {
 	return h.material.transparent
 }
 
+// host_material_clears_window_background reports whether the full window
+// background/sheet/letterbox should clear to transparent alpha before painting.
+// True only when the window itself has an active backdrop (window_material != .None)
+// or explicit App.transparent_window opt-in; false when only per-region materials
+// are active on an otherwise opaque window.
 @(private = "package")
-host_material_clears_transparent :: proc(h: ^Host) -> bool {
-	return h != nil && h.material.transparent
+host_material_clears_window_background :: proc(h: ^Host) -> bool {
+	return h != nil && h.material.transparent && (h.app.transparent_window || h.material.active != .None)
+}
+
+@(private = "package")
+host_material_clears_regions :: proc(h: ^Host) -> bool {
+	return h != nil && h.material.transparent && len(h.material.resolved_regions) > 0 &&
+		(h.material.regions_active || h.material.active != .None || h.app.transparent_window)
+}
+
+@(private = "package")
+material_effective_dark :: proc(h: ^Host) -> bool {
+	if h != nil && h.app.palette != nil {
+		if c, ok := h.app.palette.sheet.?; ok && c.a > 0 {
+			return title_bar_color_is_dark(c)
+		}
+		if c, ok := h.app.palette.background.?; ok && c.a > 0 {
+			return title_bar_color_is_dark(c)
+		}
+	}
+	return h == nil || !h.appearance.initialized || h.appearance.current.color_scheme != .Light
+}
+
+@(private = "file")
+material_rect_intersect :: proc(a, b: dagda.Rect) -> dagda.Rect {
+	x0 := max(a.x, b.x)
+	y0 := max(a.y, b.y)
+	x1 := min(a.x + a.width, b.x + b.width)
+	y1 := min(a.y + a.height, b.y + b.height)
+	if x1 <= x0 || y1 <= y0 {
+		return {}
+	}
+	return {x = x0, y = y0, width = x1 - x0, height = y1 - y0}
 }
 
 // material_wants_transparent_window reports whether a new SDL window should
@@ -170,7 +213,7 @@ material_regions_equal :: proc(a, b: []Material_Resolved_Region) -> bool {
 	return true
 }
 
-@(private = "file")
+@(private = "package")
 material_resolve_regions :: proc(h: ^Host) {
 	clear(&h.material.resolved_regions)
 	if h == nil || len(h.app.material_regions) == 0 {
@@ -181,6 +224,7 @@ material_resolve_regions :: proc(h: ^Host) {
 			continue
 		}
 		rect: dagda.Rect
+		cr_scale: f32 = 1.0
 		if reg.bounds.width > 0 && reg.bounds.height > 0 {
 			if h.frame.has_canvas {
 				t := h.frame.transform
@@ -190,21 +234,28 @@ material_resolve_regions :: proc(h: ^Host) {
 					width  = reg.bounds.width * t.scale,
 					height = reg.bounds.height * t.scale,
 				}
+				cr_scale = t.scale
 			} else {
 				rect = reg.bounds
 			}
 		} else if el, found := dagda.find(h.frame, reg.id); found {
 			rect = el.bounds
+			if el.has_clip && !el.window_overlay {
+				rect = material_rect_intersect(rect, el.clip_window)
+			}
+			if el.zoomed && h.frame.has_zoom {
+				rect = material_rect_intersect(rect, h.frame.zoom_clip_window)
+				cr_scale = h.frame.zoom_transform.scale
+			} else if h.frame.has_canvas && !el.window_overlay {
+				cr_scale = h.frame.transform.scale
+			}
 		} else {
 			continue
 		}
 		if rect.width <= 0 || rect.height <= 0 {
 			continue
 		}
-		cr := reg.corner_radius > 0 ? reg.corner_radius : 0
-		if h.frame.has_canvas && reg.bounds.width > 0 && reg.bounds.height > 0 && cr > 0 {
-			cr *= h.frame.transform.scale
-		}
+		cr := reg.corner_radius > 0 ? reg.corner_radius * cr_scale : 0
 		append(&h.material.resolved_regions, Material_Resolved_Region{
 			bounds        = rect,
 			material      = reg.material,
@@ -247,7 +298,7 @@ material_sync :: proc(h: ^Host) {
 	}
 	requested := material_requested_of(h)
 	reduce := h.appearance.initialized && h.appearance.current.reduce_transparency
-	dark := !h.appearance.initialized || h.appearance.current.color_scheme != .Light
+	dark := material_effective_dark(h)
 	drv := sdl.GetCurrentVideoDriver()
 	drv_str := drv != nil ? string(drv) : ""
 	headless := h.appearance.headless || h.window == nil || appearance_is_headless_driver(drv_str)
@@ -264,18 +315,19 @@ material_sync :: proc(h: ^Host) {
 	}
 
 	prev_active := h.material.active
+	prev_regions_active := h.material.regions_active
 	prev_transparent := h.material.transparent
 
-	if headless || reduce {
+	if headless || reduce || !h.material.window_transparent {
 		material_platform_clear(h)
 		h.material.active = .None
+		h.material.regions_active = false
 		h.material.transparent = false
 	} else {
-		applied_mat := material_platform_apply(h, requested, dark, h.material.resolved_regions[:])
+		applied_mat, regions_ok := material_platform_apply(h, requested, dark, h.material.resolved_regions[:])
 		h.material.active = applied_mat
-		has_active_regions := len(h.material.resolved_regions) > 0 && applied_mat != .None
-		h.material.transparent = h.material.window_transparent &&
-			(h.app.transparent_window || applied_mat != .None || has_active_regions)
+		h.material.regions_active = regions_ok && len(h.material.resolved_regions) > 0
+		h.material.transparent = h.app.transparent_window || applied_mat != .None || h.material.regions_active
 	}
 
 	h.material.last_requested = requested
@@ -288,7 +340,9 @@ material_sync :: proc(h: ^Host) {
 	}
 	h.material.applied = true
 
-	if h.material.active != prev_active || h.material.transparent != prev_transparent {
+	if h.material.active != prev_active ||
+	   h.material.regions_active != prev_regions_active ||
+	   h.material.transparent != prev_transparent {
 		damage_invalidate_all(&h.damage)
 		h.needs_redraw = true
 	}
@@ -305,14 +359,17 @@ material_destroy :: proc(h: ^Host) {
 	h.material.resolved_regions = nil
 	h.material.last_regions = nil
 	h.material.active = .None
+	h.material.regions_active = false
 	h.material.transparent = false
 	h.material.applied = false
 }
 
 // host_material_clear_regions punches transparent alpha (0,0,0,0) into active
 // material_regions before elements paint on top of them, so per-region native
-// materials (e.g. a translucent sidebar on an otherwise opaque window) show
-// through cleanly in both full and partial dirty-region repaints.
+// materials (e.g. a translucent sidebar or rounded card on an otherwise opaque
+// window) show through cleanly in both full and partial dirty-region repaints.
+// When corner_radius > 0, clears only pixels inside the rounded contour so
+// outer corner pixels preserve the surrounding sheet colour and alpha.
 @(private = "package")
 host_material_clear_regions :: proc(
 	h: ^Host,
@@ -320,7 +377,7 @@ host_material_clear_regions :: proc(
 	scale_x, scale_y: f32,
 	canvas_clip_px: sdl.Rect,
 ) {
-	if !host_material_clears_transparent(h) || len(h.material.resolved_regions) == 0 {
+	if !host_material_clears_regions(h) {
 		return
 	}
 	r := h.renderer
@@ -329,12 +386,13 @@ host_material_clear_regions :: proc(
 	_ = sdl.SetRenderDrawBlendMode(r, sdl.BLENDMODE_NONE)
 	sdl.SetRenderDrawColor(r, 0, 0, 0, 0)
 	for reg in h.material.resolved_regions {
-		px := sdl.Rect{
-			x = c.int(math.floor(reg.bounds.x * scale_x)),
-			y = c.int(math.floor(reg.bounds.y * scale_y)),
-			w = c.int(math.ceil(reg.bounds.width * scale_x)),
-			h = c.int(math.ceil(reg.bounds.height * scale_y)),
+		b := sdl.FRect{
+			x = reg.bounds.x * scale_x,
+			y = reg.bounds.y * scale_y,
+			w = reg.bounds.width * scale_x,
+			h = reg.bounds.height * scale_y,
 		}
+		px := canvas_outer_rect(b)
 		clipped := intersect_sdl_rect(px, region_clip)
 		if h.frame.has_canvas {
 			clipped = intersect_sdl_rect(clipped, canvas_clip_px)
@@ -342,7 +400,48 @@ host_material_clear_regions :: proc(
 		if clipped.w <= 0 || clipped.h <= 0 {
 			continue
 		}
-		fill_rect_snapped(r, {f32(clipped.x), f32(clipped.y), f32(clipped.w), f32(clipped.h)})
+		if !(reg.corner_radius > 0) {
+			fill_rect_snapped(r, {f32(clipped.x), f32(clipped.y), f32(clipped.w), f32(clipped.h)})
+			continue
+		}
+		rx := clamp(reg.corner_radius * scale_x, 0, b.w * 0.5)
+		ry := clamp(reg.corner_radius * scale_y, 0, b.h * 0.5)
+		run_active := false
+		run_y0, run_y1, run_x0, run_x1: c.int
+		for iy in clipped.y ..< clipped.y + clipped.h {
+			cy := f32(iy) + 0.5
+			left, right, ok := contour_extent(cy - b.y, b.x, b.w, b.h, rx, ry)
+			x0, x1: c.int
+			if ok {
+				x0 = max(clipped.x, c.int(math.ceil(left - 0.5)))
+				x1 = min(clipped.x + clipped.w, c.int(math.ceil(right - 0.5)))
+			}
+			if !ok || x1 <= x0 {
+				if run_active {
+					span := sdl.FRect{f32(run_x0), f32(run_y0), f32(run_x1 - run_x0), f32(run_y1 - run_y0)}
+					_ = sdl.RenderFillRect(r, &span)
+					run_active = false
+				}
+				continue
+			}
+			if run_active && x0 == run_x0 && x1 == run_x1 && iy == run_y1 {
+				run_y1 = iy + 1
+			} else {
+				if run_active {
+					span := sdl.FRect{f32(run_x0), f32(run_y0), f32(run_x1 - run_x0), f32(run_y1 - run_y0)}
+					_ = sdl.RenderFillRect(r, &span)
+				}
+				run_active = true
+				run_y0 = iy
+				run_y1 = iy + 1
+				run_x0 = x0
+				run_x1 = x1
+			}
+		}
+		if run_active {
+			span := sdl.FRect{f32(run_x0), f32(run_y0), f32(run_x1 - run_x0), f32(run_y1 - run_y0)}
+			_ = sdl.RenderFillRect(r, &span)
+		}
 	}
 	_ = sdl.SetRenderDrawBlendMode(r, old_blend)
 }
@@ -431,6 +530,8 @@ host_driver_window_info_op :: proc(ctx: rawptr, frame: dagda.Frame, req: driver.
 		driver.write_f32_exact(&b, reg.bounds.width)
 		strings.write_string(&b, `,"height":`)
 		driver.write_f32_exact(&b, reg.bounds.height)
+		strings.write_string(&b, `,"corner_radius":`)
+		driver.write_f32_exact(&b, reg.corner_radius)
 		strings.write_byte(&b, '}')
 	}
 	strings.write_string(&b, "]}")

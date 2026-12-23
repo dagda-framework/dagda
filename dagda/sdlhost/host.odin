@@ -2064,12 +2064,14 @@ host_draw_region :: proc(
 	canvas_clip_px, zoom_clip_px: sdl.Rect,
 ) {
 	r := h.renderer
+	win_trans := host_material_clears_window_background(h)
+	force_opaque := !win_trans && (h.material.window_transparent || h.material.transparent)
 	if h.frame.has_canvas {
 		// Distinct dark letterbox background outside the fitted canvas.
 		lb := host_palette(h).letterbox.? or_else dagda.Color{14, 16, 22, 255}
-		if host_material_clears_transparent(h) && (h.app.palette == nil || h.app.palette.letterbox == nil) {
+		if win_trans && (h.app.palette == nil || h.app.palette.letterbox == nil) {
 			lb = {0, 0, 0, 0}
-		} else if !host_material_clears_transparent(h) {
+		} else if force_opaque {
 			lb.a = 255
 		}
 		if is_partial {
@@ -2077,7 +2079,7 @@ host_draw_region :: proc(
 			_ = sdl.GetRenderDrawBlendMode(r, &old_blend)
 			_ = sdl.SetRenderDrawBlendMode(r, sdl.BLENDMODE_NONE)
 			bg_f := sdl.FRect{f32(region_clip.x), f32(region_clip.y), f32(region_clip.w), f32(region_clip.h)}
-			if lb.a == 0 || lb.a == 255 {
+			if !win_trans || lb.a == 0 || lb.a == 255 {
 				sdl.SetRenderDrawColor(r, lb.r, lb.g, lb.b, lb.a)
 				fill_rect_snapped(r, bg_f)
 			} else {
@@ -2088,7 +2090,7 @@ host_draw_region :: proc(
 				fill_rect_snapped(r, bg_f)
 			}
 			_ = sdl.SetRenderDrawBlendMode(r, old_blend)
-		} else if lb.a == 0 || lb.a == 255 {
+		} else if !win_trans || lb.a == 0 || lb.a == 255 {
 			sdl.SetRenderDrawColor(r, lb.r, lb.g, lb.b, lb.a)
 			sdl.RenderClear(r)
 		} else {
@@ -2113,16 +2115,16 @@ host_draw_region :: proc(
 				h = f32(eff_canvas.h),
 			}
 			sc := host_palette(h).sheet.? or_else dagda.Color{26, 31, 42, 255}
-			if host_material_clears_transparent(h) && (h.app.palette == nil || h.app.palette.sheet == nil) {
+			if win_trans && (h.app.palette == nil || h.app.palette.sheet == nil) {
 				sc = {0, 0, 0, 0}
-			} else if !host_material_clears_transparent(h) {
+			} else if force_opaque {
 				sc.a = 255
 			}
-			if is_partial || sc.a < 255 {
+			if is_partial || (win_trans && sc.a < 255) {
 				old_blend: sdl.BlendMode
 				_ = sdl.GetRenderDrawBlendMode(r, &old_blend)
 				_ = sdl.SetRenderDrawBlendMode(r, sdl.BLENDMODE_NONE)
-				if sc.a == 0 || sc.a == 255 {
+				if !win_trans || sc.a == 0 || sc.a == 255 {
 					sdl.SetRenderDrawColor(r, sc.r, sc.g, sc.b, sc.a)
 					fill_rect_snapped(r, sheet)
 				} else {
@@ -2141,9 +2143,9 @@ host_draw_region :: proc(
 		host_material_clear_regions(h, region_clip, scale_x, scale_y, canvas_clip_px)
 	} else {
 		bg := host_palette(h).background.? or_else dagda.Color{22, 25, 32, 255}
-		if host_material_clears_transparent(h) && (h.app.palette == nil || h.app.palette.background == nil) {
+		if win_trans && (h.app.palette == nil || h.app.palette.background == nil) {
 			bg = {0, 0, 0, 0}
-		} else if !host_material_clears_transparent(h) {
+		} else if force_opaque {
 			bg.a = 255
 		}
 		if is_partial {
@@ -2151,7 +2153,7 @@ host_draw_region :: proc(
 			_ = sdl.GetRenderDrawBlendMode(r, &old_blend)
 			_ = sdl.SetRenderDrawBlendMode(r, sdl.BLENDMODE_NONE)
 			bg_f := sdl.FRect{f32(region_clip.x), f32(region_clip.y), f32(region_clip.w), f32(region_clip.h)}
-			if bg.a == 0 || bg.a == 255 {
+			if !win_trans || bg.a == 0 || bg.a == 255 {
 				sdl.SetRenderDrawColor(r, bg.r, bg.g, bg.b, bg.a)
 				fill_rect_snapped(r, bg_f)
 			} else {
@@ -2162,7 +2164,7 @@ host_draw_region :: proc(
 				fill_rect_snapped(r, bg_f)
 			}
 			_ = sdl.SetRenderDrawBlendMode(r, old_blend)
-		} else if bg.a == 0 || bg.a == 255 {
+		} else if !win_trans || bg.a == 0 || bg.a == 255 {
 			sdl.SetRenderDrawColor(r, bg.r, bg.g, bg.b, bg.a)
 			sdl.RenderClear(r)
 		} else {

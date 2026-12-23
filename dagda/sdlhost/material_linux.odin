@@ -105,16 +105,26 @@ wl_blur_registry_removed :: proc "c" (data: rawptr, registry: rawptr, name: u32)
 	_ = name
 }
 
+@(private = "file")
+X11_Blur_API :: struct {
+	__handle: dynlib.Library,
+	intern:   proc "c" (rawptr, cstring, c.int) -> c.ulong,
+	change:   proc "c" (rawptr, c.ulong, c.ulong, c.ulong, c.int, c.int, rawptr, c.int) -> c.int,
+	del:      proc "c" (rawptr, c.ulong, c.ulong) -> c.int,
+	flush:    proc "c" (rawptr) -> c.int,
+}
+
 @(private = "package")
 Material_Platform_State :: struct {
+	x11_inited:       bool,
 	x11_blur_set:     bool,
+	x11_api:          X11_Blur_API,
 	wayland_inited:   bool,
 	wayland_has_kde:  bool,
 	wl_api:           WL_Blur_API,
 	wl_display:       rawptr,
 	wl_queue:         rawptr,
 	wl_wrapper:       rawptr,
-	wl_registry:      rawptr,
 	wl_manager:       rawptr,
 	wl_compositor:    rawptr,
 	wl_blur:          rawptr,
@@ -131,6 +141,31 @@ Material_Platform_State :: struct {
 // --- X11 _KDE_NET_WM_BLUR_BEHIND_REGION ---
 
 @(private = "file")
+linux_x11_ensure_api :: proc(p: ^Material_Platform_State) -> bool {
+	if p.x11_inited {
+		return p.x11_api.__handle != nil
+	}
+	p.x11_inited = true
+	lib, ok := dynlib.load_library("libX11.so.6")
+	if !ok {
+		return false
+	}
+	api := X11_Blur_API{
+		__handle = lib,
+		intern   = cast(proc "c" (rawptr, cstring, c.int) -> c.ulong)dynlib.symbol_address(lib, "XInternAtom"),
+		change   = cast(proc "c" (rawptr, c.ulong, c.ulong, c.ulong, c.int, c.int, rawptr, c.int) -> c.int)dynlib.symbol_address(lib, "XChangeProperty"),
+		del      = cast(proc "c" (rawptr, c.ulong, c.ulong) -> c.int)dynlib.symbol_address(lib, "XDeleteProperty"),
+		flush    = cast(proc "c" (rawptr) -> c.int)dynlib.symbol_address(lib, "XFlush"),
+	}
+	if api.intern == nil || api.change == nil || api.del == nil || api.flush == nil {
+		dynlib.unload_library(lib)
+		return false
+	}
+	p.x11_api = api
+	return true
+}
+
+@(private = "file")
 linux_x11_apply_blur :: proc(h: ^Host, requested: dagda.Window_Material, regions: []Material_Resolved_Region) {
 	props := sdl.GetWindowProperties(h.window)
 	if props == 0 {
@@ -141,19 +176,12 @@ linux_x11_apply_blur :: proc(h: ^Host, requested: dagda.Window_Material, regions
 	if display == nil || xid == 0 {
 		return
 	}
-	lib, ok := dynlib.load_library("libX11.so.6")
-	if !ok {
+	p := &h.material.platform
+	if !linux_x11_ensure_api(p) {
 		return
 	}
-	defer dynlib.unload_library(lib)
-
-	x_intern := cast(proc "c" (rawptr, cstring, c.int) -> c.ulong)dynlib.symbol_address(lib, "XInternAtom")
-	x_change := cast(proc "c" (rawptr, c.ulong, c.ulong, c.ulong, c.int, c.int, rawptr, c.int) -> c.int)dynlib.symbol_address(lib, "XChangeProperty")
-	x_flush := cast(proc "c" (rawptr) -> c.int)dynlib.symbol_address(lib, "XFlush")
-	if x_intern == nil || x_change == nil || x_flush == nil {
-		return
-	}
-	atom := x_intern(display, "_KDE_NET_WM_BLUR_BEHIND_REGION", 0)
+	api := &p.x11_api
+	atom := api.intern(display, "_KDE_NET_WM_BLUR_BEHIND_REGION", 0)
 	if atom == 0 {
 		return
 	}
@@ -162,7 +190,7 @@ linux_x11_apply_blur :: proc(h: ^Host, requested: dagda.Window_Material, regions
 
 	if requested != .None || len(regions) == 0 {
 		// Whole-window blur: empty CARDINAL property (standard KWin / Picom convention).
-		_ = x_change(display, c.ulong(xid), atom, XA_CARDINAL, 32, PROP_MODE_REPLACE, nil, 0)
+		_ = api.change(display, c.ulong(xid), atom, XA_CARDINAL, 32, PROP_MODE_REPLACE, nil, 0)
 	} else {
 		// Per-region blur: 4 c.long values (x, y, w, h) per rectangle in pixels.
 		sx, sy := host_render_scale(h)
@@ -175,19 +203,20 @@ linux_x11_apply_blur :: proc(h: ^Host, requested: dagda.Window_Material, regions
 				c.long(math.ceil(reg.bounds.height * sy)),
 			)
 		}
-		_ = x_change(display, c.ulong(xid), atom, XA_CARDINAL, 32, PROP_MODE_REPLACE, raw_data(coords), c.int(len(coords)))
+		_ = api.change(display, c.ulong(xid), atom, XA_CARDINAL, 32, PROP_MODE_REPLACE, raw_data(coords), c.int(len(coords)))
 	}
-	_ = x_flush(display)
-	h.material.platform.x11_blur_set = true
+	_ = api.flush(display)
+	p.x11_blur_set = true
 }
 
 @(private = "file")
 linux_x11_clear_blur :: proc(h: ^Host) {
-	if !h.material.platform.x11_blur_set || h.window == nil {
-		h.material.platform.x11_blur_set = false
+	p := &h.material.platform
+	if !p.x11_blur_set || h.window == nil {
+		p.x11_blur_set = false
 		return
 	}
-	h.material.platform.x11_blur_set = false
+	p.x11_blur_set = false
 	props := sdl.GetWindowProperties(h.window)
 	if props == 0 {
 		return
@@ -197,23 +226,26 @@ linux_x11_clear_blur :: proc(h: ^Host) {
 	if display == nil || xid == 0 {
 		return
 	}
-	lib, ok := dynlib.load_library("libX11.so.6")
-	if !ok {
+	if !linux_x11_ensure_api(p) {
 		return
 	}
-	defer dynlib.unload_library(lib)
-
-	x_intern := cast(proc "c" (rawptr, cstring, c.int) -> c.ulong)dynlib.symbol_address(lib, "XInternAtom")
-	x_delete := cast(proc "c" (rawptr, c.ulong, c.ulong) -> c.int)dynlib.symbol_address(lib, "XDeleteProperty")
-	x_flush := cast(proc "c" (rawptr) -> c.int)dynlib.symbol_address(lib, "XFlush")
-	if x_intern == nil || x_delete == nil || x_flush == nil {
-		return
-	}
-	atom := x_intern(display, "_KDE_NET_WM_BLUR_BEHIND_REGION", 1) // only_if_exists = True
+	api := &p.x11_api
+	atom := api.intern(display, "_KDE_NET_WM_BLUR_BEHIND_REGION", 1) // only_if_exists = True
 	if atom != 0 {
-		_ = x_delete(display, c.ulong(xid), atom)
-		_ = x_flush(display)
+		_ = api.del(display, c.ulong(xid), atom)
+		_ = api.flush(display)
 	}
+}
+
+@(private = "file")
+linux_x11_destroy :: proc(h: ^Host) {
+	linux_x11_clear_blur(h)
+	p := &h.material.platform
+	if p.x11_api.__handle != nil {
+		dynlib.unload_library(p.x11_api.__handle)
+		p.x11_api = {}
+	}
+	p.x11_inited = false
 }
 
 // --- Wayland org_kde_kwin_blur_manager ---
@@ -310,20 +342,22 @@ linux_wl_init_kde_blur :: proc(h: ^Host, display: rawptr) {
 
 	args: [4]WL_Blur_Arg
 	// wl_display.get_registry (opcode 1)
-	p.wl_registry = api.proxy_marshal_array_flags(p.wl_wrapper, 1, api.registry_interface, 1, 0, &args[0])
-	if p.wl_registry == nil {
+	wl_registry := api.proxy_marshal_array_flags(p.wl_wrapper, 1, api.registry_interface, 1, 0, &args[0])
+	if wl_registry == nil {
 		linux_wl_destroy(h)
 		return
 	}
 	bind_st: WL_Blur_Bind_State
 	listeners := [2]rawptr{rawptr(wl_blur_registry_global), rawptr(wl_blur_registry_removed)}
-	if api.proxy_add_listener(p.wl_registry, &listeners[0], &bind_st) != 0 ||
+	if api.proxy_add_listener(wl_registry, &listeners[0], &bind_st) != 0 ||
 	   api.display_roundtrip_queue(display, p.wl_queue) < 0 {
+		api.proxy_destroy(wl_registry)
 		linux_wl_destroy(h)
 		return
 	}
 	if !bind_st.has_manager {
 		// Compositor (e.g. Hyprland, Sway, Weston, GNOME) does not expose KDE blur protocol.
+		api.proxy_destroy(wl_registry)
 		linux_wl_destroy(h)
 		p.wayland_inited = true // remember we already probed
 		return
@@ -334,18 +368,23 @@ linux_wl_init_kde_blur :: proc(h: ^Host, display: rawptr) {
 	args[1] = {str = "org_kde_kwin_blur_manager"}
 	args[2] = {number = 1}
 	args[3] = {}
-	p.wl_manager = api.proxy_marshal_array_flags(p.wl_registry, 0, &p.mgr_iface, 1, 0, &args[0])
-	if p.wl_manager == nil {
-		linux_wl_destroy(h)
-		p.wayland_inited = true
-		return
-	}
-	if bind_st.has_comp {
+	p.wl_manager = api.proxy_marshal_array_flags(wl_registry, 0, &p.mgr_iface, 1, 0, &args[0])
+	if p.wl_manager != nil && bind_st.has_comp {
 		args[0] = {number = bind_st.comp_name}
 		args[1] = {str = "wl_compositor"}
 		args[2] = {number = min(bind_st.comp_version, 4)}
 		args[3] = {}
-		p.wl_compositor = api.proxy_marshal_array_flags(p.wl_registry, 0, api.compositor_interface, min(bind_st.comp_version, 4), 0, &args[0])
+		p.wl_compositor = api.proxy_marshal_array_flags(wl_registry, 0, api.compositor_interface, min(bind_st.comp_version, 4), 0, &args[0])
+	}
+	// Destroy the temporary registry immediately after binding so its stack-local
+	// listener and bind_st pointers never outlive this call and future hotplug
+	// events are never queued on p.wl_queue.
+	api.proxy_destroy(wl_registry)
+
+	if p.wl_manager == nil {
+		linux_wl_destroy(h)
+		p.wayland_inited = true
+		return
 	}
 	p.wayland_has_kde = true
 }
@@ -456,10 +495,6 @@ linux_wl_destroy :: proc(h: ^Host) {
 		api.proxy_destroy(p.wl_manager)
 		p.wl_manager = nil
 	}
-	if p.wl_registry != nil {
-		api.proxy_destroy(p.wl_registry)
-		p.wl_registry = nil
-	}
 	if p.wl_wrapper != nil {
 		api.proxy_wrapper_destroy(p.wl_wrapper)
 		p.wl_wrapper = nil
@@ -483,29 +518,25 @@ material_platform_apply :: proc(
 	requested: dagda.Window_Material,
 	dark: bool,
 	regions: []Material_Resolved_Region,
-) -> dagda.Window_Material {
+) -> (active: dagda.Window_Material, regions_active: bool) {
 	_ = dark
 	if h == nil || h.window == nil || !h.material.window_transparent {
-		return .None
+		return .None, false
 	}
-	eff := requested
-	if eff == .None && len(regions) > 0 {
-		eff = regions[0].material
-	}
-	if eff == .None {
+	if requested == .None && len(regions) == 0 {
 		material_platform_clear(h)
-		return .None
+		return .None, false
 	}
 	drv := string(sdl.GetCurrentVideoDriver())
 	switch drv {
 	case "wayland":
 		linux_wl_apply_blur(h, requested, regions)
-		return eff
+		return requested, len(regions) > 0
 	case "x11":
 		linux_x11_apply_blur(h, requested, regions)
-		return eff
+		return requested, len(regions) > 0
 	}
-	return .None
+	return .None, false
 }
 
 @(private = "package")
@@ -522,6 +553,6 @@ material_platform_destroy :: proc(h: ^Host) {
 	if h == nil {
 		return
 	}
-	linux_x11_clear_blur(h)
+	linux_x11_destroy(h)
 	linux_wl_destroy(h)
 }

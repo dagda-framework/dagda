@@ -378,14 +378,34 @@ panel :: proc(ui: ^Ui, id: dagda.Object_Id, rect: dagda.Rect, role := "panel") {
 // material (#439). It paints with the translucent token when a live window
 // material is active and reduce_transparency is false, and automatically falls
 // back to the readable opaque skin colour otherwise (including headless/--snap
-// runs and high contrast).
+// runs and high contrast). Preserves the skin's role surface (full surface in
+// opaque fallback, bevel/shadow over translucent fill when live) and corner
+// style, matching panel().
 material_panel :: proc(ui: ^Ui, id: dagda.Object_Id, rect: dagda.Rect, mat_role := Material_Surface_Role.Surface, role := "material.panel", radius: f32 = -1) {
 	t := ui.tokens
 	m := control_begin(ui)
 	defer control_end(ui, m)
 	fill := material_surface_color(ui, mat_role)
 	r := radius >= 0 ? radius : px(t, t.radius)
-	add_shape(ui, id, role, .Rectangle, rect, fill, t.border, 1, r)
+	raw_surf: Maybe(dagda.Surface)
+	switch mat_role {
+	case .Sheet:   raw_surf = role_surface(t, t.surfaces.sheet)
+	case .Surface: raw_surf = role_surface(t, t.surfaces.surface)
+	case .Raised:  raw_surf = role_surface(t, t.surfaces.surface_raised)
+	}
+	surf: Maybe(dagda.Surface)
+	if s, ok := raw_surf.?; ok {
+		if fill.a == 255 {
+			surf = s
+		} else if s.bevel != nil || s.shadow != nil {
+			surf = dagda.Surface{
+				color  = fill,
+				bevel  = s.bevel,
+				shadow = s.shadow,
+			}
+		}
+	}
+	add_shape(ui, id, role, .Rectangle, rect, fill, t.border, 1, r, surf)
 }
 
 // --- button -------------------------------------------------------------

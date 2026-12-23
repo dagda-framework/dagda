@@ -776,12 +776,14 @@ damage_global_hash :: proc(h: ^Host, out_w, out_h: c.int, scale_x, scale_y: f32)
 	dh_f32(&hv, ap.ui_font_size)
 	dh_bool(&hv, ap.reduce_transparency)
 	dh_int(&hv, int(h.material.active))
+	dh_bool(&hv, h.material.regions_active)
 	dh_bool(&hv, h.material.transparent)
 	if h.material.transparent {
 		dh_int(&hv, len(h.material.resolved_regions))
 		for reg in h.material.resolved_regions {
 			dh_int(&hv, int(reg.material))
 			dh_rect(&hv, reg.bounds)
+			dh_f32(&hv, reg.corner_radius)
 		}
 	}
 	dh_bool(&hv, h.app.follow_desktop_palette)

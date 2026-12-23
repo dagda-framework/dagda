@@ -1,7 +1,5 @@
 package dagda
 
-import "core:strings"
-
 // Native window materials and translucent regions (#439).
 //
 // Platform-neutral data model kept in dagda core so apps, tools, and
@@ -72,29 +70,6 @@ window_material_name :: proc(m: Window_Material) -> string {
 	case .Hud:               return "hud"
 	}
 	return "none"
-}
-
-window_material_parse :: proc(s: string) -> (m: Window_Material, ok: bool) {
-	t := strings.trim_space(s)
-	switch t {
-	case "none", "None", "NONE", "opaque":
-		return .None, true
-	case "mica", "Mica", "MICA":
-		return .Mica, true
-	case "mica_alt", "mica-alt", "Mica_Alt", "MICA_ALT", "tabbed":
-		return .Mica_Alt, true
-	case "acrylic", "Acrylic", "ACRYLIC":
-		return .Acrylic, true
-	case "sidebar", "Sidebar", "SIDEBAR":
-		return .Sidebar, true
-	case "window_background", "window-background", "Window_Background", "WINDOW_BACKGROUND":
-		return .Window_Background, true
-	case "popover", "Popover", "POPOVER":
-		return .Popover, true
-	case "hud", "Hud", "HUD":
-		return .Hud, true
-	}
-	return .None, false
 }
 
 window_material_is_translucent :: proc(m: Window_Material) -> bool {

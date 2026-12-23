@@ -5,7 +5,7 @@ package dagda
 import "core:testing"
 
 @(test)
-test_window_material_names_and_parse :: proc(t: ^testing.T) {
+test_window_material_names :: proc(t: ^testing.T) {
 	cases := [?]struct {
 		mat:  Window_Material,
 		name: string,
@@ -21,21 +21,8 @@ test_window_material_names_and_parse :: proc(t: ^testing.T) {
 	}
 	for c in cases {
 		testing.expect_value(t, window_material_name(c.mat), c.name)
-		parsed, ok := window_material_parse(c.name)
-		testing.expect(t, ok)
-		testing.expect_value(t, parsed, c.mat)
 		testing.expect_value(t, window_material_is_translucent(c.mat), c.mat != .None)
 	}
-
-	// Alias forms and invalid strings.
-	m, ok := window_material_parse("mica-alt")
-	testing.expect(t, ok && m == .Mica_Alt)
-	m, ok = window_material_parse("window-background")
-	testing.expect(t, ok && m == .Window_Background)
-	m, ok = window_material_parse("opaque")
-	testing.expect(t, ok && m == .None)
-	_, ok = window_material_parse("glass-unknown")
-	testing.expect(t, !ok)
 }
 
 @(test)

@@ -35,7 +35,8 @@ DWMSBT_TABBEDWINDOW :: u32(4) // Mica Alt
 
 @(private = "package")
 Material_Platform_State :: struct {
-	extended_frame: bool,
+	extended_frame:     bool,
+	previously_applied: bool,
 }
 
 @(private = "file")
@@ -79,18 +80,18 @@ material_platform_apply :: proc(
 	requested: dagda.Window_Material,
 	dark: bool,
 	regions: []Material_Resolved_Region,
-) -> dagda.Window_Material {
+) -> (active: dagda.Window_Material, regions_active: bool) {
+	_ = regions
 	hwnd := material_win_hwnd(h)
 	if hwnd == nil {
-		return .None
+		return .None, false
 	}
-	eff := requested
-	if eff == .None && len(regions) > 0 {
-		eff = regions[0].material
-	}
-	if eff == .None {
+	// DWM DWMWA_SYSTEMBACKDROP_TYPE is strictly window-wide, so regions alone
+	// on an opaque window (requested == .None) must not activate a window-wide
+	// backdrop; leave them as readable opaque fallback.
+	if requested == .None {
 		material_platform_clear(h)
-		return .None
+		return .None, false
 	}
 
 	// Keep DWM dark mode synced with the active color scheme unless App.palette
@@ -105,32 +106,40 @@ material_platform_apply :: proc(
 	_ = win.DwmExtendFrameIntoClientArea(hwnd, &margins)
 	h.material.platform.extended_frame = true
 
-	backdrop := material_win_backdrop_type(eff)
+	backdrop := material_win_backdrop_type(requested)
 	hr := win.DwmSetWindowAttribute(hwnd, MAT_DWMWA_SYSTEMBACKDROP_TYPE, &backdrop, size_of(backdrop))
 	if !win.SUCCEEDED(hr) {
 		// Windows 10 / unsupported build: restore frame margins and fall back to opaque.
 		zero := win.MARGINS{0, 0, 0, 0}
 		_ = win.DwmExtendFrameIntoClientArea(hwnd, &zero)
 		h.material.platform.extended_frame = false
-		return .None
+		return .None, false
 	}
-	return eff
+	h.material.platform.previously_applied = true
+	return requested, false
 }
 
 @(private = "package")
 material_platform_clear :: proc(h: ^Host) {
-	hwnd := material_win_hwnd(h)
-	if hwnd == nil {
-		h.material.platform.extended_frame = false
+	if h == nil {
 		return
 	}
-	none := DWMSBT_NONE
-	_ = win.DwmSetWindowAttribute(hwnd, MAT_DWMWA_SYSTEMBACKDROP_TYPE, &none, size_of(none))
-	if h.material.platform.extended_frame {
-		zero := win.MARGINS{0, 0, 0, 0}
-		_ = win.DwmExtendFrameIntoClientArea(hwnd, &zero)
-		h.material.platform.extended_frame = false
+	if !h.material.platform.previously_applied && !h.material.platform.extended_frame {
+		return
 	}
+	hwnd := material_win_hwnd(h)
+	if hwnd != nil {
+		if h.material.platform.previously_applied {
+			none := DWMSBT_NONE
+			_ = win.DwmSetWindowAttribute(hwnd, MAT_DWMWA_SYSTEMBACKDROP_TYPE, &none, size_of(none))
+		}
+		if h.material.platform.extended_frame {
+			zero := win.MARGINS{0, 0, 0, 0}
+			_ = win.DwmExtendFrameIntoClientArea(hwnd, &zero)
+		}
+	}
+	h.material.platform.previously_applied = false
+	h.material.platform.extended_frame = false
 }
 
 @(private = "package")

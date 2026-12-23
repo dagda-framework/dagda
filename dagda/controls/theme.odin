@@ -139,9 +139,9 @@ tokens :: proc(scheme: Scheme, scale: f32 = 1, high_contrast := false) -> Tokens
 		t.danger = rgb(0xC62828)
 		t.danger_text = rgb(0xFFFFFF)
 		t.focus = rgb(0x2563EB)
-		t.sheet_translucent = rgba(0xF4F5F7, 176)
-		t.surface_translucent = rgba(0xFFFFFF, 192)
-		t.raised_translucent = rgba(0xFFFFFF, 218)
+		t.sheet_translucent = rgba(0xF4F5F7, 234)
+		t.surface_translucent = rgba(0xFFFFFF, 236)
+		t.raised_translucent = rgba(0xFFFFFF, 240)
 	case .Dark:
 		t.sheet = rgb(0x16191F)
 		t.surface = rgb(0x1E222A)
@@ -165,9 +165,9 @@ tokens :: proc(scheme: Scheme, scale: f32 = 1, high_contrast := false) -> Tokens
 		t.danger = rgb(0xEF5350)
 		t.danger_text = rgb(0x1B0A0A)
 		t.focus = rgb(0x60A5FA)
-		t.sheet_translucent = rgba(0x16191F, 184)
-		t.surface_translucent = rgba(0x1E222A, 196)
-		t.raised_translucent = rgba(0x262B35, 220)
+		t.sheet_translucent = rgba(0x16191F, 228)
+		t.surface_translucent = rgba(0x1E222A, 232)
+		t.raised_translucent = rgba(0x262B35, 238)
 	}
 	if high_contrast {
 		t.high_contrast = true
@@ -265,9 +265,9 @@ material_color :: proc(
 	if translucent.a == 0 && translucent.r == 0 && translucent.g == 0 && translucent.b == 0 {
 		translucent = opaque
 		switch role {
-		case .Sheet:   translucent.a = 180
-		case .Surface: translucent.a = 196
-		case .Raised:  translucent.a = 220
+		case .Sheet:   translucent.a = 234
+		case .Surface: translucent.a = 236
+		case .Raised:  translucent.a = 240
 		}
 	}
 	if active_material == .None || reduce_transparency || t.high_contrast {

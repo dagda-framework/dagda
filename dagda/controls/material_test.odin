@@ -1,18 +1,38 @@
 #+test
 package controls
 
+import "core:math"
 import "core:testing"
 import "dagda:dagda"
 
+@(private = "file")
+composite_over :: proc(fg, bg: Color) -> Color {
+	a := f32(fg.a) / 255.0
+	blend :: proc(f, b: u8, a: f32) -> u8 {
+		return u8(clamp(math.round(f32(f) * a + f32(b) * (1 - a)), 0, 255))
+	}
+	return {blend(fg.r, bg.r, a), blend(fg.g, bg.g, a), blend(fg.b, bg.b, a), 255}
+}
+
 @(test)
 test_material_color_translucent_and_opaque_fallback :: proc(t: ^testing.T) {
+	backdrops := [2]Color{{0, 0, 0, 255}, {255, 255, 255, 255}}
 	for scheme in ([?]Scheme{.Light, .Dark}) {
 		tok := tokens(scheme)
 
-		// Active material without reduce_transparency yields translucent colours (0 < a < 255).
+		// Active material without reduce_transparency yields translucent colours (0 < a < 255)
+		// that remain readable (>= 4.5:1 for both body and muted text) even over unblurred
+		// worst-case solid black and solid white backdrops.
 		for role in ([?]Material_Surface_Role{.Sheet, .Surface, .Raised}) {
 			c_live := material_color(tok, role, .Mica, false)
 			testing.expect(t, c_live.a > 0 && c_live.a < 255, "active material should resolve translucent fill")
+			for bg in backdrops {
+				comp := composite_over(c_live, bg)
+				body_ratio := dagda.color_contrast_ratio(tok.text, comp)
+				muted_ratio := dagda.color_contrast_ratio(tok.text_muted, comp)
+				testing.expectf(t, body_ratio >= 4.5, "scheme=%v role=%v bg=%v body contrast %.2f < 4.5", scheme, role, bg, body_ratio)
+				testing.expectf(t, muted_ratio >= 4.5, "scheme=%v role=%v bg=%v muted contrast %.2f < 4.5", scheme, role, bg, muted_ratio)
+			}
 
 			// Active material == .None falls back to fully opaque (a == 255).
 			c_none := material_color(tok, role, .None, false)
@@ -23,9 +43,11 @@ test_material_color_translucent_and_opaque_fallback :: proc(t: ^testing.T) {
 			testing.expect_value(t, c_red, c_none)
 			testing.expect_value(t, c_red.a, u8(255))
 
-			// Opaque fallback must preserve WCAG AA (>= 4.5:1) contrast for body text.
+			// Opaque fallback must preserve WCAG AA (>= 4.5:1) contrast for body and muted text.
 			ratio := dagda.color_contrast_ratio(tok.text, c_none)
 			testing.expectf(t, ratio >= 4.5, "scheme=%v role=%v text contrast %.2f < 4.5", scheme, role, ratio)
+			mratio := dagda.color_contrast_ratio(tok.text_muted, c_none)
+			testing.expectf(t, mratio >= 4.5, "scheme=%v role=%v muted contrast %.2f < 4.5", scheme, role, mratio)
 		}
 
 		// High-contrast tokens always stay opaque even when a material is active.
@@ -37,6 +59,30 @@ test_material_color_translucent_and_opaque_fallback :: proc(t: ^testing.T) {
 			testing.expectf(t, ratio >= 7.0, "high-contrast scheme=%v role=%v contrast %.2f < 7.0", scheme, role, ratio)
 		}
 	}
+}
+
+@(test)
+test_material_panel_preserves_role_surface_and_corner_style :: proc(t: ^testing.T) {
+	ui: Ui
+	if !testing.expect(t, ui_init(&ui, .Dark)) { return }
+	defer ui_destroy(&ui)
+
+	ui.tokens.corner_style = .Continuous
+	ui.tokens.surfaces.surface = dagda.Surface{
+		color = ui.tokens.surface,
+		bevel = dagda.Bevel{width = 1, light = {255, 255, 255, 40}, dark = {0, 0, 0, 40}},
+	}
+
+	ui_begin(&ui, {400, 300})
+	material_panel(&ui, 10, {12, 12, 180, 120}, .Surface)
+	_ = ui_end(&ui)
+
+	testing.expect(t, ui.n_graphics >= 1)
+	g := ui.graphics[0]
+	testing.expect_value(t, g.id, dagda.Object_Id(10))
+	testing.expect_value(t, g.corner_style, dagda.Corner_Style.Continuous)
+	_, has_surf := g.surface.?
+	testing.expect(t, has_surf, "material_panel should preserve role_surface on opaque fallback")
 }
 
 @(test)
