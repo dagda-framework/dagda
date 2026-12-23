@@ -469,6 +469,17 @@ write_surface :: proc(b: ^strings.Builder, frame: dagda.Frame, el: dagda.Resolve
 			strings.write_string(b, ",\"shadow\":")
 			write_shadow_value(b, sh)
 		}
+		if bb, has_bb := dagda.surface_backdrop_blur(rep.surface); has_bb {
+			strings.write_string(b, ",\"backdrop_blur\":{\"radius\":")
+			write_f32_exact(b, dagda.backdrop_blur_clamped_radius(bb))
+			strings.write_string(b, ",\"tint\":")
+			write_rgba(b, bb.tint)
+			if fb, has_fb := bb.fallback.?; has_fb {
+				strings.write_string(b, ",\"fallback\":")
+				write_rgba(b, fb)
+			}
+			strings.write_byte(b, '}')
+		}
 	}
 	strings.write_byte(b, '}')
 }

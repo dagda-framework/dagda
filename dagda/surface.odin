@@ -38,11 +38,12 @@ Bevel :: struct {
 }
 
 Surface :: struct {
-	color:    Color,
-	gradient: Maybe(Gradient),
-	bevel:    Maybe(Bevel),
-	image:    Maybe(Surface_Image),
-	shadow:   Maybe(Shadow),
+	color:         Color,
+	gradient:      Maybe(Gradient),
+	bevel:         Maybe(Bevel),
+	image:         Maybe(Surface_Image),
+	shadow:        Maybe(Shadow),
+	backdrop_blur: Maybe(Backdrop_Blur),
 }
 
 // Surface_State is the button look the host is painting. Toggled is On or
@@ -200,6 +201,12 @@ surface_bevel :: proc(s: Surface) -> (Bevel, bool) {
 		return {}, false
 	}
 	return b, true
+}
+
+// surface_backdrop_blur returns the surface's backdrop blur configuration, if set.
+surface_backdrop_blur :: proc(s: Surface) -> (Backdrop_Blur, bool) {
+	bb, ok := s.backdrop_blur.?
+	return bb, ok
 }
 
 // surface_needs_raster reports a gradient, bevel or image the CPU painter

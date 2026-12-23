@@ -756,10 +756,13 @@ popover_draw_prelude :: proc(h: ^Host, index: int, scale_x, scale_y: f32) -> boo
 		return true
 	}
 	host_reset_clip(h)
+	// Prepare backdrop blur BEFORE popup_shadow_draw so a blurred popover
+	// never absorbs its own drop shadow (#443).
+	pop_bb_prep := chrome_surface_prepare_blur(h, .Popup, .Popover, 0, e.bounds, scale_x, scale_y, clip)
 	popup_shadow_draw(h, e.bounds, win_clip, scale_x, scale_y, .Popover)
 	sdl.SetRenderClipRect(r, &clip)
 	ch := host_chrome(h)
-	if !chrome_surface_fill(h, .Popup, .Popover, 0, e.bounds, scale_x, scale_y, clip) {
+	if !chrome_surface_fill(h, .Popup, .Popover, 0, e.bounds, scale_x, scale_y, clip, pop_bb_prep) {
 		sdl.SetRenderDrawColor(r, ch.popup.r, ch.popup.g, ch.popup.b, ch.popup.a)
 		fill_rect_snapped(r, panel_px)
 	}

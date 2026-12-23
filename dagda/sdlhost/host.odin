@@ -1318,6 +1318,7 @@ Host :: struct {
 	native_menu:         Native_Menu_State, // the macOS system menu bar (#352, native_menu.odin)
 	line_extents:        [dynamic]dagda.Line_Extent, // backs frame.line_extents (#335)
 	damage:        Damage_State,      // dirty-region tile tracking and partial repaint (#363)
+	backdrop_blur: Backdrop_Blur_State, // in-window backdrop blur pyramid & mask cache (#443)
 	tasks:         Host_Tasks,        // shared background task pool (#160)
 	lcd_request: Text_AA,
 	lcd_display: sdl.DisplayID, // output for which an explicit stripe order was supplied
@@ -1918,9 +1919,9 @@ host_draw_element_at :: proc(
 	case .Rectangle, .Ellipse, .Line, .Image, .Path:
 		graphic_draw(h, el, rect_px, scale_x, scale_y, el_opacity)
 	case .Frame, .Handle:
-		if el.kind == .Frame && graphic_stroke_for(h, el.info.id) {
-			// An explicit Graphic stroke (dashed or solid) replaces the
-			// decoration outline for this frame (#240).
+		if el.kind == .Frame && graphic_paints_frame(h, el.info.id) {
+			// An explicit Graphic stroke (dashed or solid) or backdrop blur
+			// replaces the decoration outline for this frame (#240, #443).
 			graphic_draw(h, el, rect_px, scale_x, scale_y, el_opacity)
 			break
 		}
@@ -4951,6 +4952,7 @@ host_destroy_window_resources :: proc(h: ^Host) {
 	surface_cache_destroy(&h.surface_cache)
 	text_path_cache_destroy(&h.text_path_cache)
 	damage_destroy(&h.damage)
+	backdrop_blur_destroy(&h.backdrop_blur)
 	overlay_motion_destroy(&h.overlay_motion)
 	if h.renderer != nil {
 		sdl.DestroyRenderer(h.renderer)
@@ -5059,10 +5061,12 @@ host_dispatch_window_event_body :: proc(
 	#partial switch ev.type {
 	case .RENDER_TARGETS_RESET:
 		damage_invalidate_all(&h.damage)
+		backdrop_blur_reset_targets(&h.backdrop_blur)
 		h.needs_redraw = true
 		return true, false
 	case .RENDER_DEVICE_RESET, .RENDER_DEVICE_LOST:
 		damage_reset_target(&h.damage)
+		backdrop_blur_reset_targets(&h.backdrop_blur)
 		h.needs_redraw = true
 		return true, false
 	case .WINDOW_EXPOSED, .WINDOW_RESIZED, .WINDOW_PIXEL_SIZE_CHANGED, .WINDOW_ENTER_FULLSCREEN, .WINDOW_LEAVE_FULLSCREEN, .WINDOW_DISPLAY_CHANGED, .WINDOW_DISPLAY_SCALE_CHANGED:

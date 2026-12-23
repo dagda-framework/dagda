@@ -75,6 +75,12 @@ surface_text_contrast :: proc(
 
 	under := to_sdl_color(backdrop)
 	under.a = 255
+	if bb, has_bb := dagda.surface_backdrop_blur(surf); has_bb {
+		fb := dagda.backdrop_blur_fallback_color(bb)
+		if fb.a > 0 {
+			under = composite_over(to_sdl_color(fb), under)
+		}
+	}
 	fg_src := to_sdl_color(text)
 	worst = math.INF_F64
 	for i := 0; i < len(pixels); i += 4 {
