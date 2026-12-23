@@ -4,6 +4,85 @@ Changes between releases that can stop an existing app from compiling or
 change what it receives. Each section says what changed, how to fix your
 code and how to check the fix.
 
+## v0.25.0: native window materials (#439)
+
+- **What changed:**
+  - New `dagda.Window_Material` (`.None`, `.Mica`, `.Mica_Alt`, `.Acrylic`,
+    `.Sidebar`, `.Window_Background`, `.Popover`, `.Hud`) and
+    `dagda.Material_Region`.
+  - `sdlhost.App` appends `window_material`, `transparent_window` and
+    `material_regions`.
+  - `dagda.System_Appearance` appends `reduce_transparency`.
+  - `controls.Tokens` appends `sheet_translucent`, `surface_translucent` and
+    `raised_translucent`.
+  - Apps that leave these at their zero values get opaque windows exactly as
+    before; on Windows the system backdrop is never touched for them. A window has to opt
+    in at creation (`window_material != .None`, `transparent_window = true`,
+    or a region) before `sdlhost.set_window_material` can make it
+    translucent later.
+  - `--snap`, `dummy`/`offscreen` and reduce transparency (system setting,
+    `DAGDA_REDUCE_TRANSPARENCY`, or the driver's `prefer reduce_transparency`)
+    always paint opaque.
+  - Driver `window-info` and the appearance op report the requested and
+    active material, `transparent`, `material_regions` and
+    `reduce_transparency`.
+- **Fix:** nothing for named struct literals. Positional literals of
+  `App`, `System_Appearance` or `controls.Tokens` need the new trailing
+  values.
+- **Check:** your app compiles and `--snap` output is unchanged. For a
+  material, set `window_material = .Mica` (or a `.Sidebar` region drawn with
+  `controls.material_panel`) and run `examples/window-materials` on a
+  desktop session. See [window materials](window-materials.md).
+
+## v0.25.0: component kit (#437)
+
+- **What changed:**
+  - `dagda/controls` adds dialogs (modal and non-modal), Select,
+    Combobox (fuzzy filter, virtualized), toasts, split view and sidebar.
+  - `sdlhost.Accessibility_Role` appends `Dialog`, `Combo_Box`, `List`,
+    `List_Item`, `Status`, `Alert`, `Splitter` and `Navigation`, mapped on
+    Linux, macOS and Windows.
+  - `controls.Tokens` appends `success`, `warning`, `shadow_raised` and
+    `shadow_popover`.
+  - `controls.attach` now merges the app's own `field_styles` and
+    `scroll_containers` with the kit's instead of using the kit's only when
+    the app had none. An app that fills its own tables after
+    `controls.ui_end` sees them on the next frame.
+  - While a single-line field is focused, an explicit `key_contexts`
+    binding can now claim unmodified `up`, `down`, `pageup` and `pagedown`
+    before caret handling, as it already could for `escape` and `enter`.
+    Unscoped global bindings still don't take them from a focused field.
+  - Timer callbacks (`set_timer`, `set_interval`) can now call
+    `sdlhost.request_focus`. The request applies when the callback returns
+    `true` and the frame rebuilds.
+  - The controls dialog has a new footer: a rule above it, a shadow, and
+    buttons 9 px lower. Snapshots of dialogs built with `controls` change.
+- **Fix:** a `switch` over `Accessibility_Role` with no `case:` needs cases
+  for the new roles, or a `case:`. Positional `controls.Tokens` literals
+  need the new trailing values. Re-record dialog snapshots.
+- **Check:** your app compiles, and `examples/kit` runs. See the
+  [component kit guide](component-kit.md).
+
+## v0.25.0: backdrop blur (#443)
+
+- **What changed:**
+  - New `dagda.Backdrop_Blur` (`radius`, `tint`, optional `fallback`).
+    `dagda.Surface` and `sdlhost.Graphic` append `backdrop_blur`, which
+    applies to canvas graphics, styled buttons and host chrome (popovers,
+    menus, dropdowns, tooltips).
+  - Blur runs on the GPU renderers. Software rendering, `--snap` and high
+    contrast paint the deterministic `fallback` colour instead.
+    `DAGDA_BACKDROP_BLUR` forces it on or off (read once per window).
+  - Nothing blurs unless the app sets it. The default palette sets no
+    blur.
+  - Driver `inspect` and `tree` report a blurred `Graphic` with a
+    `"surface"` object (`color` from `Graphic.fill`, plus `backdrop_blur`)
+    even when it has no `Surface`.
+- **Fix:** nothing for named struct literals. Positional literals of
+  `Surface` or `Graphic` need one more trailing value.
+- **Check:** your app compiles and `--snap` output is unchanged; run
+  `examples/backdrop-blur`. See [backdrop blur](backdrop-blur.md).
+
 ## v0.24.0: continuous corners (#441)
 
 - **What changed:** `dagda.Graphic`, `dagda.Button_Style`,
