@@ -49,6 +49,7 @@ Appearance_Override_Mask :: enum u8 {
 	Locale,
 	Palette,
 	Scrollbar_Style,
+	Reduce_Transparency,
 }
 @(private = "package")
 Appearance_Override_Set :: bit_set[Appearance_Override_Mask]
@@ -196,6 +197,13 @@ system_appearance :: proc() -> dagda.System_Appearance {
 // Provided as the shared query contract for #161 transitions and animations.
 reduced_motion :: proc() -> bool {
 	return system_appearance().reduced_motion
+}
+
+// reduce_transparency reports whether the user prefers reduced window
+// transparency/vibrancy (from OS accessibility settings,
+// DAGDA_REDUCE_TRANSPARENCY, --control-stdin, or driver prefer override, #439).
+reduce_transparency :: proc() -> bool {
+	return system_appearance().reduce_transparency
 }
 
 // default_font_path returns the primary font file path loaded by the active
@@ -366,6 +374,12 @@ appearance_apply_env_overrides :: proc(base: dagda.System_Appearance) -> dagda.S
 			out.reduced_motion = b
 		}
 	}
+	if v, ok := os.lookup_env("DAGDA_REDUCE_TRANSPARENCY", context.allocator); ok {
+		defer delete(v)
+		if b, bok := appearance_parse_bool(v); bok {
+			out.reduce_transparency = b
+		}
+	}
 	if v, ok := os.lookup_env("DAGDA_SCROLLBAR_STYLE", context.allocator); ok {
 		defer delete(v)
 		switch strings.to_lower(strings.trim_space(v), context.temp_allocator) {
@@ -384,8 +398,9 @@ appearance_apply_control_overrides :: proc(s: ^Appearance_State, base: dagda.Sys
 	if .Accent in s.override_mask         { out.accent = s.override_val.accent; out.has_accent = s.override_val.has_accent }
 	if .Text_Scale in s.override_mask     { out.text_scale = s.override_val.text_scale }
 	if .Contrast in s.override_mask       { out.contrast = s.override_val.contrast }
-	if .Reduced_Motion in s.override_mask  { out.reduced_motion = s.override_val.reduced_motion }
-	if .Scrollbar_Style in s.override_mask { out.scrollbar_style = s.override_val.scrollbar_style }
+	if .Reduced_Motion in s.override_mask      { out.reduced_motion = s.override_val.reduced_motion }
+	if .Reduce_Transparency in s.override_mask { out.reduce_transparency = s.override_val.reduce_transparency }
+	if .Scrollbar_Style in s.override_mask     { out.scrollbar_style = s.override_val.scrollbar_style }
 	if .Locale in s.override_mask         { out.locale = string(s.override_locale_buf[:s.override_locale_len]) }
 	if .Palette in s.override_mask {
 		out.desktop_palette = s.override_val.desktop_palette
@@ -473,6 +488,9 @@ appearance_init :: proc(h: ^Host, headless: bool) {
 	// First apply of App.palette's title bar colours, now that the system
 	// scheme is known; windows with colours are still hidden here (#449).
 	title_bar_color_sync(h)
+	// First apply of native window materials (#439), respecting headless and
+	// reduce_transparency before the first frame paints.
+	material_init(h, headless)
 }
 
 // appearance_refresh re-queries the OS appearance (plus overrides) and, if
@@ -497,6 +515,10 @@ appearance_refresh :: proc(h: ^Host) -> bool {
 	}
 	// SDL resets Windows dark mode on a desktop theme change (#449).
 	title_bar_color_invalidate(h)
+	// Live reduce_transparency or color scheme changes immediately update OS
+	// window materials so on_appearance and the rebuilt frame see the new state (#439).
+	material_invalidate(h)
+	material_sync(h)
 	h.system_reduced_motion = h.appearance.current.reduced_motion
 	if h.appearance.current.scrollbar_style != .Overlay {
 		scroll_clear_overlay_state(h)
@@ -587,6 +609,11 @@ appearance_apply_control_line :: proc(h: ^Host, args_str: string) -> (changed: b
 			if !bok { return false, false }
 			next_val.reduced_motion = b
 			next_mask += {.Reduced_Motion}
+		case "reduce_transparency":
+			b, bok := appearance_parse_bool(v)
+			if !bok { return false, false }
+			next_val.reduce_transparency = b
+			next_mask += {.Reduce_Transparency}
 		case "text_scale":
 			tf, tok := strconv.parse_f32(v)
 			if !tok { return false, false }
@@ -677,6 +704,12 @@ appearance_format_json :: proc(h: ^Host, include_changed := false, changed := fa
 	driver.write_json_string(&b, h.font.loaded ? h.font.font_path : "")
 	strings.write_string(&b, ",\"scrollbar_style\":")
 	driver.write_json_string(&b, dagda.scrollbar_style_name(ap.scrollbar_style))
+	strings.write_string(&b, ap.reduce_transparency ? ",\"reduce_transparency\":true" : ",\"reduce_transparency\":false")
+	strings.write_string(&b, ",\"material_requested\":")
+	driver.write_json_string(&b, dagda.window_material_name(material_requested_of(h)))
+	strings.write_string(&b, ",\"material_active\":")
+	driver.write_json_string(&b, dagda.window_material_name(material_active_of(h)))
+	strings.write_string(&b, material_transparent_of(h) ? ",\"transparent\":true" : ",\"transparent\":false")
 	if include_changed {
 		strings.write_string(&b, changed ? ",\"changed\":true" : ",\"changed\":false")
 	}
@@ -807,6 +840,14 @@ host_driver_prefer_op :: proc(ctx: rawptr, frame: dagda.Frame, req: driver.Reque
 			}
 			next_val.reduced_motion = b
 			next_mask += {.Reduced_Motion}
+			any_field = true
+		case "reduce_transparency":
+			b, is_bool := val.(json.Boolean)
+			if !is_bool {
+				return driver.reply_error("Invalid_Preference"), false
+			}
+			next_val.reduce_transparency = b
+			next_mask += {.Reduce_Transparency}
 			any_field = true
 		case "high_contrast":
 			b, is_bool := val.(json.Boolean)

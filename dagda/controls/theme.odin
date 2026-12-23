@@ -72,6 +72,13 @@ Tokens :: struct {
 	table: Table_Colors,
 	// Default corner curve for rounded controls and surfaces (#441).
 	corner_style: dagda.Corner_Style,
+	// Translucent surface fills for chrome over a native window material (#439).
+	// Use material_color() / palette_for_material() so they automatically fall
+	// back to readable opaque tokens when active material is .None,
+	// reduce_transparency is true, high_contrast is true, or running headless.
+	sheet_translucent:   Color, // subtle window tint over Mica / Window_Background
+	surface_translucent: Color, // sidebar / toolbar / chrome panel over Sidebar / Acrylic
+	raised_translucent:  Color, // popover / HUD / card over Popover / Hud
 }
 
 @(private = "file")
@@ -132,6 +139,9 @@ tokens :: proc(scheme: Scheme, scale: f32 = 1, high_contrast := false) -> Tokens
 		t.danger = rgb(0xC62828)
 		t.danger_text = rgb(0xFFFFFF)
 		t.focus = rgb(0x2563EB)
+		t.sheet_translucent = rgba(0xF4F5F7, 234)
+		t.surface_translucent = rgba(0xFFFFFF, 236)
+		t.raised_translucent = rgba(0xFFFFFF, 240)
 	case .Dark:
 		t.sheet = rgb(0x16191F)
 		t.surface = rgb(0x1E222A)
@@ -155,11 +165,17 @@ tokens :: proc(scheme: Scheme, scale: f32 = 1, high_contrast := false) -> Tokens
 		t.danger = rgb(0xEF5350)
 		t.danger_text = rgb(0x1B0A0A)
 		t.focus = rgb(0x60A5FA)
+		t.sheet_translucent = rgba(0x16191F, 228)
+		t.surface_translucent = rgba(0x1E222A, 232)
+		t.raised_translucent = rgba(0x262B35, 238)
 	}
 	if high_contrast {
 		t.high_contrast = true
 		t.border = t.border_strong
 		t.text_muted = t.text
+		t.sheet_translucent = t.sheet
+		t.surface_translucent = t.surface
+		t.raised_translucent = t.surface_raised
 	}
 	t.code = scheme == .Light ? highlight.theme_light(high_contrast) : highlight.theme_dark(high_contrast)
 	return t
@@ -212,4 +228,72 @@ palette_of :: proc(t: Tokens) -> dagda.Palette {
 		scrollbar_thumb        = t.border_strong,
 		scrollbar_thumb_active = t.accent,
 	}
+}
+
+// Material_Surface_Role names a surface sitting over a native window material (#439).
+Material_Surface_Role :: enum u8 {
+	Sheet,   // window background (sheet_translucent -> sheet)
+	Surface, // sidebar / toolbar / chrome panel (surface_translucent -> surface)
+	Raised,  // popover / HUD / floating card (raised_translucent -> surface_raised)
+}
+
+// material_color resolves a surface fill for a window material and
+// accessibility state (#439). Returns the translucent fill only when
+// active_material != .None, !reduce_transparency, and !t.high_contrast;
+// otherwise returns the readable opaque fallback (a = 255).
+material_color :: proc(
+	t: Tokens,
+	role: Material_Surface_Role,
+	active_material: dagda.Window_Material,
+	reduce_transparency := false,
+) -> Color {
+	opaque: Color
+	translucent: Color
+	switch role {
+	case .Sheet:
+		opaque = t.sheet
+		translucent = t.sheet_translucent
+	case .Surface:
+		opaque = t.surface
+		translucent = t.surface_translucent
+	case .Raised:
+		opaque = t.surface_raised
+		translucent = t.raised_translucent
+	}
+	// If a custom skin left the translucent token zeroed, derive a balanced
+	// alpha from its opaque colour.
+	if translucent.a == 0 && translucent.r == 0 && translucent.g == 0 && translucent.b == 0 {
+		translucent = opaque
+		switch role {
+		case .Sheet:   translucent.a = 234
+		case .Surface: translucent.a = 236
+		case .Raised:  translucent.a = 240
+		}
+	}
+	if active_material == .None || reduce_transparency || t.high_contrast {
+		opaque.a = 255
+		return opaque
+	}
+	return translucent
+}
+
+// palette_for_material maps tokens onto the host's window palette with
+// translucent sheet/chrome fills when a live window material is active (#439).
+// When active_material is .None, reduce_transparency is true, or high_contrast
+// is true (including headless/--snap runs), returns the exact opaque palette_of(t).
+palette_for_material :: proc(
+	t: Tokens,
+	active_material: dagda.Window_Material,
+	reduce_transparency := false,
+) -> dagda.Palette {
+	p := palette_of(t)
+	if active_material != .None && !reduce_transparency && !t.high_contrast {
+		sheet := material_color(t, .Sheet, active_material, reduce_transparency)
+		p.background = sheet
+		p.letterbox = sheet
+		p.sheet = sheet
+		p.chrome_bar = material_color(t, .Surface, active_material, reduce_transparency)
+		p.chrome_surface = material_color(t, .Raised, active_material, reduce_transparency)
+	}
+	return p
 }

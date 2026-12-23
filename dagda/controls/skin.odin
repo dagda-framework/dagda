@@ -283,11 +283,19 @@ apply_theme :: proc(ui: ^Ui) {
 	} else {
 		ui.tokens = skin_tokens(s.skins[a - 1], s.scheme, s.scale, s.high_contrast)
 	}
+	active_mat := sdlhost.window_material_active()
+	reduce := sdlhost.reduce_transparency()
 	if len(s.skins) == 0 {
-		ui.palette = palette_of(ui.tokens)
+		ui.palette = palette_for_material(ui.tokens, active_mat, reduce)
 		return
 	}
 	ui.palette = skin_palette(ui.tokens)
+	if active_mat != .None && !reduce && !ui.tokens.high_contrast {
+		sheet := material_color(ui.tokens, .Sheet, active_mat, reduce)
+		ui.palette.background = sheet
+		ui.palette.letterbox = sheet
+		ui.palette.sheet = sheet
+	}
 	skin_fill_report(ui)
 }
 

@@ -369,6 +369,7 @@ host_create_window_and_renderer_px :: proc(
 			_ = sdl.SetBooleanProperty(props, sdl.PROP_WINDOW_CREATE_RESIZABLE_BOOLEAN, .RESIZABLE in window_flags)
 			_ = sdl.SetBooleanProperty(props, sdl.PROP_WINDOW_CREATE_HIGH_PIXEL_DENSITY_BOOLEAN, .HIGH_PIXEL_DENSITY in window_flags)
 			_ = sdl.SetBooleanProperty(props, sdl.PROP_WINDOW_CREATE_HIDDEN_BOOLEAN, .HIDDEN in window_flags)
+			_ = sdl.SetBooleanProperty(props, sdl.PROP_WINDOW_CREATE_TRANSPARENT_BOOLEAN, .TRANSPARENT in window_flags)
 			pos := i64(sdl.WINDOWPOS_CENTERED_DISPLAY(c.int(target_display)))
 			_ = sdl.SetNumberProperty(props, sdl.PROP_WINDOW_CREATE_X_NUMBER, pos)
 			_ = sdl.SetNumberProperty(props, sdl.PROP_WINDOW_CREATE_Y_NUMBER, pos)

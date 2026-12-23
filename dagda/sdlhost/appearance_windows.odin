@@ -304,6 +304,14 @@ platform_query_appearance :: proc() -> dagda.System_Appearance {
 		}
 	}
 
+	// Windows 11 transparency effects preference (#439): EnableTransparency == 0
+	// maps to reduce_transparency = true.
+	if et, ok := win_reg_read_u32(win32.HKEY_CURRENT_USER, "Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize", "EnableTransparency"); ok {
+		if et == 0 {
+			out.reduce_transparency = true
+		}
+	}
+
 	return dagda.appearance_normalize(out)
 }
 

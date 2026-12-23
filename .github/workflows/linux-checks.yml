@@ -562,6 +562,16 @@ jobs:
           ./scripts/odin.sh test dagda/icons -collection:dagda=.
           python3 examples/icons/tests/e2e_icons.py
 
+      - name: Run the native window materials acceptance test and cross-target checks (#439)
+        env:
+          SDL_AUDIODRIVER: dummy
+          NO_AT_BRIDGE: "1"
+        run: |
+          ./scripts/odin.sh check examples/window-materials -collection:dagda=. -target:darwin_arm64
+          ./scripts/odin.sh check examples/window-materials -collection:dagda=. -target:windows_amd64
+          SDL_VIDEODRIVER=dummy DAGDA_DAMAGE_CHECK=1 python3 examples/window-materials/tests/e2e_window_materials.py
+          SDL_VIDEODRIVER=offscreen python3 examples/window-materials/tests/e2e_window_materials.py
+
       - name: Measure the painted position of an interrupted spring transition (#301)
         env:
           SDL_AUDIODRIVER: dummy
