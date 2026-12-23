@@ -126,6 +126,7 @@ Backdrop_Blur_State :: struct {
 	force_fallback_for_test: bool,
 	live_draws:              u64,
 	fallback_draws:          u64,
+	pyramid_allocs:          u64,
 }
 
 @(private = "package")
@@ -494,13 +495,22 @@ backdrop_blur_get_pyramid :: proc(
 	total_bytes += i64(dw) * i64(dh) * 4
 	p.bytes = total_bytes
 
-	// Evict least-recently-used pyramids to honour both slot count and byte budget.
+	// Evict least-recently-used pyramids from earlier frames to honour both
+	// slot count and byte budget. Never evict a pyramid already used in the
+	// current frame, so the pool can transiently stretch to fit the active
+	// frame's working set without per-frame eviction thrashing.
 	for len(s.pyramids) >= BACKDROP_BLUR_POOL_MAX || (len(s.pyramids) > 0 && s.pyramid_bytes + p.bytes > BACKDROP_BLUR_POOL_MAX_BYTES) {
-		oldest := 0
-		for i in 1 ..< len(s.pyramids) {
-			if s.pyramids[i].last_use < s.pyramids[oldest].last_use {
+		oldest := -1
+		for i in 0 ..< len(s.pyramids) {
+			if s.pyramids[i].last_use_frame >= s.frame_index {
+				continue
+			}
+			if oldest < 0 || s.pyramids[i].last_use < s.pyramids[oldest].last_use {
 				oldest = i
 			}
+		}
+		if oldest < 0 {
+			break
 		}
 		s.pyramid_bytes = max(s.pyramid_bytes - s.pyramids[oldest].bytes, 0)
 		backdrop_blur_pyramid_destroy(&s.pyramids[oldest])
@@ -511,6 +521,7 @@ backdrop_blur_get_pyramid :: proc(
 		return nil
 	}
 	s.pyramid_bytes += p.bytes
+	s.pyramid_allocs += 1
 	return &s.pyramids[len(s.pyramids) - 1]
 }
 

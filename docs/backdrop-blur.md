@@ -61,6 +61,10 @@ short exit fade.)
 Driver `inspect` and `tree` report `backdrop_blur` inside the element's
 `"surface"` object whether it was attached via `Surface.backdrop_blur`,
 `Graphic.backdrop_blur`, `Button_Style`, or a `Palette` chrome surface.
+When a `Graphic` sets `Graphic.backdrop_blur` without an explicit
+`Graphic.surface`, the host emits a synthetic `"surface"` object with
+`"state": "normal"`, `"color"` taken from `Graphic.fill`, and
+`"backdrop_blur"` (`{"radius", "tint", "fallback"?}`).
 
 ## Rendering Paths
 
@@ -87,7 +91,8 @@ clipped to the exact same anti-aliased shape so headless snapshots stay 100%
 byte-identical across machines.
 
 The environment variable `DAGDA_BACKDROP_BLUR` overrides the selection for
-diagnostics and testing:
+diagnostics and testing (read once per `Host` and cached for that host's
+lifetime):
 
 - `DAGDA_BACKDROP_BLUR=0` (or `off`, `fallback`): force the deterministic
   fallback even on GPU renderers.

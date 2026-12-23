@@ -719,9 +719,17 @@ BB_Exit_Button_App :: struct {
 @(private = "file")
 bb_exit_btn_canvas :: proc(data: rawptr) -> dagda.Canvas {
 	a := (^BB_Exit_Button_App)(data)
+	// Place the exiting blurred button (no text so its own ink-extent pad stays
+	// strictly inside tile row 2, cols 2..3: y = 128..191) and the mutating
+	// background bar strictly outside the button's own tiles in tile (2, 3)
+	// (y = 192..255), just 6px below the button's bottom edge so it sits deep
+	// inside the radius=24 blur halo (reach_px=35). Without the exiting-button
+	// blur footprint in damage.odin, tile (2, 3) is painted in a separate dirty
+	// rect AFTER the button's tiles (2..3, 2), causing the button to sample
+	// stale bar pixels on every exit frame.
 	a.elements[0] = {info = {id = 1, role = "eb.bg"}, kind = .Rectangle, bounds = {0, 0, 480, 320}}
-	a.elements[1] = {info = {id = 2, role = "eb.bar"}, kind = .Rectangle, bounds = {100, 110, 260, 100}}
-	a.elements[2] = {info = {id = 3, role = "eb.btn"}, kind = .Button, text = "Frosted", bounds = {140, 130, 180, 56}}
+	a.elements[1] = {info = {id = 2, role = "eb.bar"}, kind = .Rectangle, bounds = {136, 194, 48, 28}}
+	a.elements[2] = {info = {id = 3, role = "eb.btn"}, kind = .Button, bounds = {136, 148, 112, 40}}
 	a.graphics = {
 		{id = 1, fill = {22, 26, 36, 255}},
 		{id = 2, fill = a.bg_bar_color},
@@ -733,8 +741,8 @@ bb_exit_btn_canvas :: proc(data: rawptr) -> dagda.Canvas {
 			corner_style  = .Continuous,
 			surface = dagda.Surface{
 				backdrop_blur = dagda.Backdrop_Blur{
-					radius   = 14,
-					tint     = {30, 38, 56, 110},
+					radius   = 24,
+					tint     = {30, 38, 56, 90},
 					fallback = dagda.Color{30, 38, 56, 240},
 				},
 			},
@@ -943,4 +951,115 @@ test_backdrop_blur_pyramid_pool_aging_and_unused_graphics :: proc(t: ^testing.T)
 	h.app.graphics = unused_g[:]
 	testing.expect(t, host_rebuild_frame(&h))
 	testing.expect(t, !backdrop_blur_frame_needs_live(&h))
+}
+
+// Regression test for PR #469 follow-up #2:
+// Two live blurred elements in the same frame whose combined pyramid memory
+// exceeds BACKDROP_BLUR_POOL_MAX_BYTES (32 MB) must never evict each other
+// mid-frame (zero per-frame thrash after frame 1), while resizing to a smaller
+// panel still reclaims the stale oversized pyramid once unused.
+@(private = "file")
+BB_Large_Pool_App :: struct {
+	elements:     [3]dagda.Canvas_Element,
+	graphics:     [2]Graphic,
+	btn_styles:   [1]dagda.Button_Style_Entry,
+	bg_color:     dagda.Color,
+	panel_bounds: dagda.Rect,
+}
+
+@(private = "file")
+bb_large_pool_canvas :: proc(data: rawptr) -> dagda.Canvas {
+	a := (^BB_Large_Pool_App)(data)
+	a.elements = {
+		{info = {id = 1, role = "lp.bg"}, kind = .Rectangle, bounds = {0, 0, 2200, 1900}},
+		{info = {id = 2, role = "lp.panel"}, kind = .Rectangle, bounds = a.panel_bounds},
+		{info = {id = 3, role = "lp.btn"}, kind = .Button, text = "Glass", bounds = {40, 40, 140, 56}},
+	}
+	a.graphics = {
+		{id = 1, fill = a.bg_color},
+		{
+			id            = 2,
+			backdrop_blur = dagda.Backdrop_Blur{radius = 12, tint = {30, 40, 60, 80}},
+		},
+	}
+	a.btn_styles = {{
+		id = 3,
+		style = {
+			corner_radius = 10,
+			surface = dagda.Surface{
+				backdrop_blur = dagda.Backdrop_Blur{radius = 10, tint = {255, 255, 255, 60}},
+			},
+		},
+	}}
+	return {size = {2200, 1900}, elements = a.elements[:]}
+}
+
+@(test)
+test_backdrop_blur_pyramid_pool_no_current_frame_eviction :: proc(t: ^testing.T) {
+	sync.mutex_guard(&sdl_test_mu)
+	a := BB_Large_Pool_App{
+		bg_color     = {220, 50, 60, 255},
+		panel_bounds = {20, 20, 2100, 1800},
+	}
+	surf := sdl.CreateSurface(2200, 1900, .RGBA32)
+	if !testing.expect(t, surf != nil) { return }
+	defer sdl.DestroySurface(surf)
+	r := sdl.CreateSoftwareRenderer(surf)
+	if !testing.expect(t, r != nil) { return }
+
+	h: Host
+	h.renderer = r
+	h.viewport = {2200, 1900}
+	h.app = App{
+		title         = "bb-large-pool-test",
+		width         = 2200,
+		height        = 1900,
+		user_data     = &a,
+		canvas        = bb_large_pool_canvas,
+		graphics      = a.graphics[:],
+		button_styles = a.btn_styles[:],
+	}
+	if !testing.expect(t, font_init_ex(&h.font, false)) {
+		sdl.DestroyRenderer(r)
+		return
+	}
+	defer font_destroy(&h.font)
+	host_init_window_resources(&h, true, driven_clock = true, video_driver = "dummy")
+	defer host_destroy_window_resources(&h)
+	h.backdrop_blur.force_live_for_test = true
+	appearance_init(&h, true)
+	if !testing.expect(t, host_rebuild_frame(&h)) { return }
+
+	// Frame 1: allocates both pyramids; combined working set exceeds 32 MB.
+	testing.expect(t, host_render(&h))
+	testing.expect_value(t, len(h.backdrop_blur.pyramids), 2)
+	testing.expect_value(t, h.backdrop_blur.pyramid_allocs, u64(2))
+	testing.expect(t, h.backdrop_blur.pyramid_bytes > BACKDROP_BLUR_POOL_MAX_BYTES)
+
+	// Frames 2..5: mutate background so both blurred elements repaint every
+	// frame. Both pyramids must stay resident with zero new allocations.
+	colors := [4]dagda.Color{{40, 200, 80, 255}, {40, 110, 230, 255}, {230, 190, 40, 255}, {180, 60, 220, 255}}
+	for col in colors {
+		a.bg_color = col
+		testing.expect(t, host_rebuild_frame(&h))
+		testing.expect(t, host_render(&h))
+		testing.expect_value(t, len(h.backdrop_blur.pyramids), 2)
+		testing.expect_value(t, h.backdrop_blur.pyramid_allocs, u64(2))
+	}
+
+	// Frame 6: resize the large panel down; the stale >32 MB pyramid from
+	// earlier frames must be reclaimed immediately.
+	a.panel_bounds = {20, 20, 320, 200}
+	a.bg_color = {80, 160, 200, 255}
+	testing.expect(t, host_rebuild_frame(&h))
+	testing.expect(t, host_render(&h))
+	testing.expect_value(t, len(h.backdrop_blur.pyramids), 2)
+	testing.expect_value(t, h.backdrop_blur.pyramid_allocs, u64(3))
+	testing.expect(t, h.backdrop_blur.pyramid_bytes <= BACKDROP_BLUR_POOL_MAX_BYTES)
+
+	// Frame 7: steady state again -> zero additional allocations.
+	a.bg_color = {120, 140, 180, 255}
+	testing.expect(t, host_rebuild_frame(&h))
+	testing.expect(t, host_render(&h))
+	testing.expect_value(t, h.backdrop_blur.pyramid_allocs, u64(3))
 }
