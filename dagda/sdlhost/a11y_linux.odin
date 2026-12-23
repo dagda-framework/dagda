@@ -146,21 +146,21 @@ DBus_API :: struct {
 @(private = "file") ATSPI_ROLE_DIALOG          :: u32(16)
 @(private = "file") ATSPI_ROLE_FRAME           :: u32(23)
 @(private = "file") ATSPI_ROLE_LABEL           :: u32(29)
-@(private = "file") ATSPI_ROLE_LIST            :: u32(30)
-@(private = "file") ATSPI_ROLE_LIST_ITEM       :: u32(31)
+@(private = "file") ATSPI_ROLE_LIST            :: u32(31)
+@(private = "file") ATSPI_ROLE_LIST_ITEM       :: u32(32)
 @(private = "file") ATSPI_ROLE_MENU            :: u32(33)
 @(private = "file") ATSPI_ROLE_MENU_ITEM       :: u32(35)
 @(private = "file") ATSPI_ROLE_PASSWORD_TEXT   :: u32(40)
 @(private = "file") ATSPI_ROLE_PUSH_BUTTON     :: u32(43)
-@(private = "file") ATSPI_ROLE_SPLIT_PANE      :: u32(52)
+@(private = "file") ATSPI_ROLE_SPLIT_PANE      :: u32(53)
 @(private = "file") ATSPI_ROLE_TOGGLE_BUTTON   :: u32(62)
 @(private = "file") ATSPI_ROLE_PARAGRAPH       :: u32(73)
 @(private = "file") ATSPI_ROLE_APPLICATION     :: u32(75)
 @(private = "file") ATSPI_ROLE_ENTRY           :: u32(79)
 @(private = "file") ATSPI_ROLE_HEADING         :: u32(83)
 @(private = "file") ATSPI_ROLE_LINK            :: u32(88)
-@(private = "file") ATSPI_ROLE_NOTIFICATION    :: u32(100)
-@(private = "file") ATSPI_ROLE_LANDMARK        :: u32(109)
+@(private = "file") ATSPI_ROLE_NOTIFICATION    :: u32(101)
+@(private = "file") ATSPI_ROLE_LANDMARK        :: u32(110)
 
 @(private = "file") ATSPI_STATE_ACTIVE        :: u32(1)
 @(private = "file") ATSPI_STATE_CHECKED       :: u32(4)
@@ -428,7 +428,7 @@ a11y_child_path :: proc(child: Atspi_Ref, buf: []u8) -> string {
 	return a11y_element_path(child.id, buf)
 }
 
-@(private = "file")
+@(private = "package")
 a11y_atspi_role :: proc(node: Resolved_A11y_Node) -> (u32, string) {
 	if .Secure in node.states {
 		return ATSPI_ROLE_PASSWORD_TEXT, "password text"

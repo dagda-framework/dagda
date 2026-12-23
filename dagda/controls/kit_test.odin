@@ -3,7 +3,9 @@ package controls
 
 import "core:fmt"
 import "core:math"
+import "core:strings"
 import "core:testing"
+import "core:unicode/utf8"
 import "dagda:dagda"
 import "dagda:dagda/icons"
 import "dagda:dagda/sdlhost"
@@ -408,4 +410,271 @@ test_sidebar_sections_rows_and_a11y :: proc(t: ^testing.T) {
 	// Activating row 911 selects it.
 	ev, ok = activate(&ui, 911)
 	testing.expect(t, ok && ev.kind == .Row_Selected && ev.item == 911)
+
+	// Section headers must NOT register as toggles (so a11y exposes .Button, not checkbox/toggle).
+	testing.expect_value(t, ui.n_toggles, 0)
+	testing.expect_value(t, sec.name, "General, expanded")
+	sec2, has_sec2 := find_a11y(&ui, 902)
+	testing.expect(t, has_sec2 && sec2.role == .Button && sec2.name == "Settings, collapsed")
+}
+
+@(test)
+test_modal_select_and_combobox_options_in_modal_scope :: proc(t: ^testing.T) {
+	ui: Ui
+	testing.expect(t, ui_init(&ui, .Light))
+	defer ui_destroy(&ui)
+
+	opts := [?]Select_Option{
+		{id = 3001, text = "Immediate"},
+		{id = 3002, text = "Canary"},
+	}
+	s: Select_State
+	defer select_destroy(&s)
+	s.open = true
+
+	cb_opts := [?]Select_Option{
+		{id = 4001, text = "Alpha"},
+		{id = 4002, text = "Beta"},
+	}
+	cb: Combobox_State
+	defer combobox_destroy(&cb)
+	cb.open = true
+
+	// Test both inline select() inside dialog AND split select_trigger inside +
+	// select_popup after dialog_end (for z-order above footer buttons).
+	ui_begin(&ui, {800, 600})
+	d := dialog_begin(&ui, {2000, "dlg.modal"}, "Deploy", {420, 260}, modal = true)
+	select_trigger(&ui, &s, {2010, "dlg.select"}, {d.body.x, d.body.y, 200, 32}, opts[:])
+	combobox(&ui, &cb, {2020, "dlg.combo"}, {d.body.x, d.body.y + 40, 200, 32}, cb_opts[:])
+	dialog_button(&ui, &d, {2001, "dlg.ok"}, "OK", is_default = true)
+	dialog_button(&ui, &d, {2002, "dlg.cancel"}, "Cancel", is_cancel = true)
+	dialog_end(&ui, &d)
+	select_popup(&ui, &s, {2010, "dlg.select"}, opts[:])
+	canvas := ui_end(&ui)
+	testing.expect(t, !ui.overflow)
+
+	frame, ok := dagda.resolve_canvas(canvas, {800, 600})
+	testing.expect(t, ok)
+	defer dagda.frame_destroy(&frame)
+
+	sc := scopes(&ui)
+	testing.expect_value(t, len(sc), 1)
+	testing.expect_value(t, sc[0].kind, Scope_Kind.Modal)
+
+	has_member :: proc(members: []dagda.Object_Id, id: dagda.Object_Id) -> bool {
+		for m in members {
+			if m == id { return true }
+		}
+		return false
+	}
+	// Trigger, popup surface, and every materialized option must be in the modal scope.
+	testing.expect(t, has_member(sc[0].members, 2010))
+	testing.expect(t, has_member(sc[0].members, s.popup_id))
+	testing.expect(t, has_member(sc[0].members, 3001))
+	testing.expect(t, has_member(sc[0].members, 3002))
+	testing.expect(t, has_member(sc[0].members, 2020))
+	testing.expect(t, has_member(sc[0].members, cb.popup_id))
+	testing.expect(t, has_member(sc[0].members, 4001))
+	testing.expect(t, has_member(sc[0].members, 4002))
+
+	// dialog_action forwards unhandled combobox.accept / combobox.close when closed.
+	cb.open = false
+	_, cb_ok := combobox_action(&cb, {name = "combobox.accept"}, cb_opts[:])
+	testing.expect(t, !cb_ok)
+	dev, dok := dialog_action(&ui, {name = "combobox.accept"})
+	testing.expect(t, dok && dev.kind == .Pressed && dev.item == 2001)
+	dev, dok = dialog_action(&ui, {name = "combobox.close"})
+	testing.expect(t, dok && dev.kind == .Dismissed && dev.item == 2002)
+}
+
+@(test)
+test_combobox_reopen_browses_all_and_utf8_clamping :: proc(t: ^testing.T) {
+	ui: Ui
+	testing.expect(t, ui_init(&ui, .Light))
+	defer ui_destroy(&ui)
+
+	opts := [?]Select_Option{
+		{id = 5001, text = "Alpha Service"},
+		{id = 5002, text = "Beta Service"},
+		{id = 5003, text = "Zephyr Quantum"},
+	}
+	cb: Combobox_State
+	defer combobox_destroy(&cb)
+
+	// Filter to "zq" -> only Zephyr Quantum matches.
+	testing.expect(t, combobox_set_query(&cb, "zq", opts[:]))
+	testing.expect(t, cb.filter_active)
+	testing.expect_value(t, len(cb.filtered), 1)
+	testing.expect_value(t, cb.filtered[0].id, dagda.Object_Id(5003))
+
+	// Pick Zephyr Quantum -> popup closes, query shows picked label, filter_active resets.
+	ev, ok := combobox_action(&cb, {name = "combobox.accept"}, opts[:])
+	testing.expect(t, ok && ev.kind == .Selected && ev.option == 5003 && !cb.open)
+	testing.expect(t, !cb.filter_active)
+	testing.expect_value(t, combobox_query(&cb), "Zephyr Quantum")
+
+	// Reopening via Down shows ALL 3 options (with picked item highlighted and scroll requested).
+	ev, ok = combobox_action(&cb, {name = "combobox.down"}, opts[:])
+	testing.expect(t, ok && ev.kind == .Opened && cb.open)
+	testing.expect_value(t, len(cb.filtered), 3)
+	testing.expect_value(t, cb.highlighted, 2)
+	testing.expect(t, cb.scroll_to_highlighted)
+
+	// Editing the filter immediately filters again.
+	testing.expect(t, combobox_set_query(&cb, "beta", opts[:]))
+	testing.expect_value(t, len(cb.filtered), 1)
+	testing.expect_value(t, cb.filtered[0].id, dagda.Object_Id(5002))
+
+	// Borrowed storage: element text is copied into Ui's double buffer, not pointing into cb.query_buf.
+	ui_begin(&ui, {800, 600})
+	combobox(&ui, &cb, {5100, "cb"}, {20, 20, 240, 32}, opts[:])
+	c := ui_end(&ui)
+	var_text := ""
+	for e in c.elements {
+		if e.info.id == 5100 {
+			var_text = e.text
+			break
+		}
+	}
+	testing.expect_value(t, var_text, "beta")
+	cb.query_buf[0] = 'X'
+	testing.expect_value(t, var_text, "beta")
+
+	// UTF-8 safe clamping on combobox_set_selected (> 256 bytes of 4-byte emoji).
+	long_emoji := strings.repeat("😀", 80) // 320 bytes
+	defer delete(long_emoji)
+	combobox_set_selected(&cb, {id = 5999, text = long_emoji})
+	q := combobox_query(&cb)
+	testing.expect(t, len(q) <= COMBOBOX_QUERY_MAX)
+	testing.expect(t, len(q) == 256)
+	testing.expect(t, utf8.valid_string(q))
+
+	// Also test misaligned 1-byte prefix + 4-byte runes (255 + 4 crosses 256).
+	misaligned := strings.concatenate({"a", long_emoji})
+	defer delete(misaligned)
+	combobox_set_selected(&cb, {id = 5998, text = misaligned})
+	q2 := combobox_query(&cb)
+	testing.expect(t, len(q2) == 253) // 1 + 63*4 = 253 (did not split the 64th emoji)
+	testing.expect(t, utf8.valid_string(q2))
+}
+
+@(test)
+test_attach_merges_app_scroll_containers_and_field_styles :: proc(t: ^testing.T) {
+	ui: Ui
+	testing.expect(t, ui_init(&ui, .Light))
+	defer ui_destroy(&ui)
+
+	app_scrolls := [1]dagda.Scroll_Container{
+		{id = 9001, role = "app.page_scroll", viewport = {0, 0, 800, 600}, content_size = {800, 2000}},
+	}
+	app_fields := [1]dagda.Field_Style{
+		{id = 9002, font_size = 18},
+	}
+	app := sdlhost.App{
+		scroll_containers = app_scrolls[:],
+		field_styles      = app_fields[:],
+	}
+	attach(&ui, &app)
+
+	opts := [?]Select_Option{
+		{id = 9101, text = "One"},
+		{id = 9102, text = "Two"},
+	}
+	cb: Combobox_State
+	defer combobox_destroy(&cb)
+	cb.open = true
+
+	ui_begin(&ui, {800, 600})
+	combobox(&ui, &cb, {9100, "kit.combo"}, {40, 40, 240, 32}, opts[:])
+	_ = ui_end(&ui)
+
+	// Both app's scroll container AND combobox's virtual-list container must survive in app.scroll_containers.
+	found_app_scroll := false
+	found_cb_scroll := false
+	for sc in app.scroll_containers {
+		if sc.id == 9001 { found_app_scroll = true }
+		if sc.id == cb.scroll_id { found_cb_scroll = true }
+	}
+	testing.expect(t, found_app_scroll, "app scroll container lost after attach")
+	testing.expect(t, found_cb_scroll, "combobox scroll container lost after attach")
+
+	// Both app's field style AND combobox's field style must survive in app.field_styles.
+	found_app_field := false
+	found_cb_field := false
+	for fs in app.field_styles {
+		if fs.id == 9002 { found_app_field = true }
+		if fs.id == 9100 { found_cb_field = true }
+	}
+	testing.expect(t, found_app_field, "app field style lost after attach")
+	testing.expect(t, found_cb_field, "combobox field style lost after attach")
+}
+
+@(test)
+test_toast_bounded_ids_and_non_hovered_eviction :: proc(t: ^testing.T) {
+	stack: Toast_Stack
+	base :: dagda.Object_Id(7000)
+	toast_init(&stack, base, .Bottom_Right, max_visible = 4)
+	defer toast_destroy(&stack)
+
+	// Push 1,000+ toasts: every ID must remain strictly inside [base, base + TOAST_ID_SLOTS).
+	for i in 0 ..< 1200 {
+		id := toast_push(&stack, "Notice", duration_ms = 0)
+		testing.expectf(
+			t,
+			u64(id) >= u64(base) && u64(id) < u64(base) + TOAST_ID_SLOTS,
+			"toast %d id %d escaped reserved range [%d, %d)",
+			i, u64(id), u64(base), u64(base) + TOAST_ID_SLOTS,
+		)
+		testing.expect(t, stack.count <= 4)
+		// All live toast IDs must be distinct.
+		for a in 0 ..< stack.count {
+			for b in a + 1 ..< stack.count {
+				testing.expect(t, stack.items[a].id != stack.items[b].id)
+			}
+		}
+	}
+
+	// Eviction prefers the oldest non-hovered toast when full.
+	toast_destroy(&stack)
+	toast_init(&stack, base, .Bottom_Right, max_visible = 3)
+	id0 := toast_push(&stack, "Pinned by hover", duration_ms = 5000)
+	id1 := toast_push(&stack, "Oldest unhovered", duration_ms = 5000)
+	id2 := toast_push(&stack, "Recent", duration_ms = 5000)
+	stack.items[0].started_at_ms = 100
+	hover_on := sdlhost.Hover_Change{has_target = true, target_id = id0, stack_len = 1}
+	hover_on.stack[0] = id0
+	testing.expect(t, toast_hover_at(&stack, hover_on, 200))
+	testing.expect(t, stack.items[0].paused)
+
+	id3 := toast_push(&stack, "Newest", duration_ms = 5000)
+	testing.expect_value(t, stack.count, 3)
+	// id0 (hovered) survived; id1 (oldest non-hovered) was evicted; id2 & id3 remain.
+	testing.expect_value(t, stack.items[0].id, id0)
+	testing.expect_value(t, stack.items[1].id, id2)
+	testing.expect_value(t, stack.items[2].id, id3)
+	_ = id1
+}
+
+@(test)
+test_split_view_narrow_preserves_size_and_stable_a11y_name :: proc(t: ^testing.T) {
+	ui: Ui
+	testing.expect(t, ui_init(&ui, .Light))
+	defer ui_destroy(&ui)
+
+	sv: Split_View_State
+	split_view_init(&sv, initial_size = 240, min_first = 180, max_first = 360, min_second = 220, axis = .Horizontal, step = 16)
+
+	// Narrow container (total = 300 < 180 + 220 + 8): no room to move.
+	ui_begin(&ui, {300, 400})
+	_, _ = split_view(&ui, &sv, {850, "narrow.split"}, {0, 0, 300, 400})
+	_ = ui_end(&ui)
+
+	sn, ok := find_a11y(&ui, 850)
+	testing.expect(t, ok && sn.role == .Splitter && sn.name == "Split view divider")
+
+	// Arrows, Home, and End must report false and preserve sv.size == 240.
+	for k in ([?]sdlhost.Key{.Left, .Right, .Home, .End}) {
+		testing.expect(t, !split_view_key(&sv, k, {}, {focused = true, id = 850}))
+		testing.expect_value(t, sv.size, f32(240))
+	}
 }

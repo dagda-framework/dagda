@@ -267,4 +267,28 @@ test_a11y_sync_idle_dirty_tracking_temp_allocator_and_oom :: proc(t: ^testing.T)
 		}
 	}
 }
+
+@(test)
+test_a11y_linux_atspi_kit_role_numbers :: proc(t: ^testing.T) {
+	Case :: struct {
+		role:     Accessibility_Role,
+		want_id:  u32,
+		want_str: string,
+	}
+	cases := [?]Case{
+		{.Dialog,     16,  "dialog"},
+		{.Combo_Box,  11,  "combo box"},
+		{.List,       31,  "list"},
+		{.List_Item,  32,  "list item"},
+		{.Status,     101, "notification"},
+		{.Alert,      2,   "alert"},
+		{.Splitter,   53,  "split pane"},
+		{.Navigation, 110, "landmark"},
+	}
+	for c in cases {
+		got_id, got_str := a11y_atspi_role(Resolved_A11y_Node{role = c.role})
+		testing.expectf(t, got_id == c.want_id, "AT-SPI role %v: expected %d, got %d", c.role, c.want_id, got_id)
+		testing.expectf(t, got_str == c.want_str, "AT-SPI role name %v: expected %q, got %q", c.role, c.want_str, got_str)
+	}
+}
 }

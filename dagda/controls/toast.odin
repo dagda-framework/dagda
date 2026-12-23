@@ -38,6 +38,12 @@ Toast_Event :: struct {
 }
 
 TOAST_MAX :: 8
+TOAST_DEFAULT_MAX_VISIBLE :: 4
+// TOAST_ID_SLOTS is the bounded number of Object_Ids reserved starting at
+// Toast_Stack.id_base: [id_base, id_base + TOAST_ID_SLOTS). Pushing thousands
+// of toasts cycles through unused slots in this range so toast IDs never
+// collide with neighboring app control IDs. Internal parts derive via part_id.
+TOAST_ID_SLOTS :: 64
 TOAST_DEFAULT_DURATION_MS :: u64(4000)
 
 Toast_Item :: struct {
@@ -62,20 +68,22 @@ Toast_Item :: struct {
 }
 
 Toast_Stack :: struct {
-	id_base: dagda.Object_Id,
-	next_id: u64,
-	corner:  Toast_Corner,
-	width:   f32, // canvas units before Tokens.scale (0 defaults to 340)
-	items:   [TOAST_MAX]Toast_Item,
-	count:   int,
+	id_base:     dagda.Object_Id,
+	next_slot:   int,
+	corner:      Toast_Corner,
+	width:       f32, // canvas units before Tokens.scale (0 defaults to 340)
+	max_visible: int, // capped to 1..TOAST_MAX (0 defaults to TOAST_DEFAULT_MAX_VISIBLE)
+	items:       [TOAST_MAX]Toast_Item,
+	count:       int,
 }
 
-toast_init :: proc(stack: ^Toast_Stack, id_base: dagda.Object_Id, corner := Toast_Corner.Bottom_Right, width: f32 = 340) {
+toast_init :: proc(stack: ^Toast_Stack, id_base: dagda.Object_Id, corner := Toast_Corner.Bottom_Right, width: f32 = 340, max_visible := TOAST_DEFAULT_MAX_VISIBLE) {
 	stack^ = {
-		id_base = id_base,
-		next_id = 1,
-		corner  = corner,
-		width   = width > 0 ? width : 340,
+		id_base     = id_base,
+		next_slot   = 0,
+		corner      = corner,
+		width       = width > 0 ? width : 340,
+		max_visible = clamp(max_visible, 1, TOAST_MAX),
 	}
 }
 
@@ -125,9 +133,46 @@ toast_timer_cb :: proc(user_data: rawptr, id: sdlhost.Timer_Id) -> bool {
 	return false
 }
 
+@(private = "file")
+toast_id_in_use :: proc(stack: ^Toast_Stack, id: dagda.Object_Id) -> bool {
+	for i in 0 ..< stack.count {
+		if stack.items[i].id == id {
+			return true
+		}
+	}
+	return false
+}
+
+@(private = "file")
+toast_alloc_id :: proc(stack: ^Toast_Stack) -> dagda.Object_Id {
+	base := u64(stack.id_base)
+	for offset in 0 ..< TOAST_ID_SLOTS {
+		slot := (stack.next_slot + offset) % TOAST_ID_SLOTS
+		cand := dagda.Object_Id(base + u64(slot))
+		if cand != 0 && !toast_id_in_use(stack, cand) {
+			stack.next_slot = (slot + 1) % TOAST_ID_SLOTS
+			return cand
+		}
+	}
+	slot := stack.next_slot % TOAST_ID_SLOTS
+	stack.next_slot = (slot + 1) % TOAST_ID_SLOTS
+	return dagda.Object_Id(base + u64(slot))
+}
+
+@(private = "file")
+toast_copy_utf8 :: proc(dst: []u8, src: string) -> int {
+	n := min(len(dst), len(src))
+	if n < len(src) {
+		for n > 0 && (src[n] & 0xC0) == 0x80 {
+			n -= 1
+		}
+	}
+	return copy(dst[:n], src[:n])
+}
+
 // toast_push adds a new toast notification to stack and schedules its
 // auto-dismiss timer on the host clock when duration_ms > 0. Returns the
-// toast's stable Object_Id.
+// toast's stable Object_Id within [id_base, id_base + TOAST_ID_SLOTS).
 toast_push :: proc(
 	stack: ^Toast_Stack,
 	title: string,
@@ -139,11 +184,20 @@ toast_push :: proc(
 	dismissible := true,
 	dismiss_on_action := true,
 ) -> dagda.Object_Id {
-	if stack.count >= TOAST_MAX {
-		toast_remove_at(stack, 0)
+	limit := clamp(stack.max_visible > 0 ? stack.max_visible : TOAST_DEFAULT_MAX_VISIBLE, 1, TOAST_MAX)
+	for stack.count >= limit {
+		// Prefer evicting the oldest non-hovered toast so a toast the user is
+		// reading stays visible while older unhovered items rotate out.
+		drop_idx := 0
+		for i in 0 ..< stack.count {
+			if !stack.items[i].paused {
+				drop_idx = i
+				break
+			}
+		}
+		toast_remove_at(stack, drop_idx)
 	}
-	id := dagda.Object_Id(u64(stack.id_base) + stack.next_id)
-	stack.next_id += 1
+	id := toast_alloc_id(stack)
 
 	item := Toast_Item{
 		id                = id,
@@ -154,9 +208,9 @@ toast_push :: proc(
 		duration_ms       = duration_ms,
 		remaining_ms      = duration_ms,
 	}
-	item.title_len = copy(item.title_buf[:], title)
-	item.message_len = copy(item.message_buf[:], message)
-	item.action_label_len = copy(item.action_label_buf[:], action_label)
+	item.title_len = toast_copy_utf8(item.title_buf[:], title)
+	item.message_len = toast_copy_utf8(item.message_buf[:], message)
+	item.action_label_len = toast_copy_utf8(item.action_label_buf[:], action_label)
 
 	if duration_ms > 0 {
 		item.started_at_ms = sdlhost.host_now_ms()
@@ -302,8 +356,9 @@ toast_a11y_role :: proc(tone: Toast_Tone) -> sdlhost.Accessibility_Role {
 	return .Status
 }
 
-// toasts paints all active toasts stacked in stack.corner. Call near the very
-// end of the canvas build so notifications sit above page content and popups.
+// toasts paints active toasts stacked in stack.corner. Call after page content
+// and popups, and before modal dialogs so modal scrims dim and cover toasts
+// cleanly alongside the modal focus trap.
 toasts :: proc(ui: ^Ui, stack: ^Toast_Stack) {
 	if stack.count <= 0 {
 		return
@@ -320,7 +375,21 @@ toasts :: proc(ui: ^Ui, stack: ^Toast_Stack) {
 	x := from_right ? ui.size.width - margin - w : margin
 	cursor_y := from_bottom ? ui.size.height - margin : margin
 
-	for idx in 0 ..< stack.count {
+	// If a caller emitted a modal dialog earlier in the same build, suppress
+	// interactive toast buttons so unclickable buttons are never painted above
+	// the modal scrim.
+	modal_present := false
+	for sc in ui.scopes[:ui.n_scopes] {
+		if sc.kind == .Modal {
+			modal_present = true
+			break
+		}
+	}
+
+	limit := clamp(stack.max_visible > 0 ? stack.max_visible : TOAST_DEFAULT_MAX_VISIBLE, 1, TOAST_MAX)
+	draw_count := min(stack.count, limit)
+
+	for idx in 0 ..< draw_count {
 		item := &stack.items[idx]
 		has_msg := item.message_len > 0
 		has_action := item.action_label_len > 0
@@ -328,9 +397,15 @@ toasts :: proc(ui: ^Ui, stack: ^Toast_Stack) {
 		y: f32
 		if from_bottom {
 			y = cursor_y - h
+			if idx > 0 && y < margin {
+				break
+			}
 			cursor_y = y - gap
 		} else {
 			y = cursor_y
+			if idx > 0 && y + h > ui.size.height - margin {
+				break
+			}
 			cursor_y = y + h + gap
 		}
 		card := dagda.Rect{x, y, w, h}
@@ -383,7 +458,7 @@ toasts :: proc(ui: ^Ui, stack: ^Toast_Stack) {
 
 		// Trailing controls: optional dismiss button and optional action button.
 		right_edge := card.x + card.width - px(t, 8)
-		if item.dismissible {
+		if item.dismissible && !modal_present {
 			db := px(t, 26)
 			dr := dagda.Rect{right_edge - db, card.y + (card.height - db) / 2, db, db}
 			icon_button(
@@ -398,18 +473,19 @@ toasts :: proc(ui: ^Ui, stack: ^Toast_Stack) {
 			)
 			right_edge = dr.x - px(t, 4)
 		}
-		if has_action {
+		if has_action && !modal_present {
 			act_text := string(item.action_label_buf[:item.action_label_len])
+			act_str := keep_text(ui, act_text)
 			aw := max(f32(len(act_text)) * px(t, t.font_small) * 0.65 + px(t, 18), px(t, 52))
 			ah := px(t, 26)
 			ar := dagda.Rect{right_edge - aw, card.y + (card.height - ah) / 2, aw, ah}
-			add_element(ui, {id = part_id(item.id, 4), role = "toast.action"}, .Button, ar, keep_text(ui, act_text))
+			add_element(ui, {id = part_id(item.id, 4), role = "toast.action"}, .Button, ar, act_str)
 			st := button_style(t, .Quiet)
 			st.font_size = px(t, t.font_small)
 			st.text = t.scheme == .Dark ? t.focus : t.accent
 			st.corner_radius = px(t, 4)
 			add_button_style(ui, part_id(item.id, 4), st)
-			add_a11y(ui, {id = part_id(item.id, 4), role = .Button, name = keep_text(ui, act_text), parent = item.id})
+			add_a11y(ui, {id = part_id(item.id, 4), role = .Button, name = act_str, parent = item.id})
 			scope_add(ui, {}, part_id(item.id, 4))
 			right_edge = ar.x - px(t, 6)
 		}

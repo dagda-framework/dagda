@@ -1,5 +1,6 @@
 package controls
 
+import "core:fmt"
 import "dagda:dagda"
 import "dagda:dagda/icons"
 
@@ -83,9 +84,10 @@ sidebar_section :: proc(ui: ^Ui, sb: ^Sidebar, info: dagda.Object_Info, title: s
 	st.icon_tint = t.text_muted
 	st.icon_hover_tint = t.text
 	add_button_style(ui, info.id, st)
-	add_toggle(ui, info.id, expanded ? .On : .Off)
 	add_hit(ui, {id = info.id, kind = .Sidebar_Section, control = sb.info.id, index = sb.section_count, checked = expanded})
-	add_a11y(ui, {id = info.id, role = .Button, name = title, parent = sb.info.id})
+	name_buf: [128]u8
+	sec_name := keep_text(ui, fmt.bprintf(name_buf[:], "%s, %s", title, expanded ? "expanded" : "collapsed"))
+	add_a11y(ui, {id = info.id, role = .Button, name = sec_name, parent = sb.info.id})
 	scope_add(ui, sb.scope, info.id, sb.section_count == 0 && sb.row_count == 0)
 	if control_end(ui, m) {
 		sb.section_count += 1

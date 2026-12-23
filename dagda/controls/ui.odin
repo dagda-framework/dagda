@@ -72,12 +72,18 @@ Ui :: struct {
 	n_masked_fields: int,
 
 	// Per-field text/box styles (#355) and virtualized scroll containers (#437).
-	field_styles:        []dagda.Field_Style,
-	n_field_styles:      int,
-	scroll_containers:   []dagda.Scroll_Container,
-	n_scroll_containers: int,
-	scroll_children:     []dagda.Object_Id,
-	n_scroll_children:   int,
+	field_styles:             []dagda.Field_Style,
+	n_field_styles:           int,
+	scroll_containers:        []dagda.Scroll_Container,
+	n_scroll_containers:      int,
+	scroll_children:          []dagda.Object_Id,
+	n_scroll_children:        int,
+	// App-owned tables preserved and merged alongside kit entries when attach()
+	// sees non-empty App.field_styles or App.scroll_containers.
+	app_field_styles:         []dagda.Field_Style,
+	merged_field_styles:      []dagda.Field_Style,
+	app_scroll_containers:    []dagda.Scroll_Container,
+	merged_scroll_containers: []dagda.Scroll_Container,
 }
 
 Capacity :: struct {
@@ -166,6 +172,8 @@ ui_destroy :: proc(ui: ^Ui) {
 	delete(ui.placeholders, a)
 	delete(ui.scroll_containers, a)
 	delete(ui.scroll_children, a)
+	delete(ui.merged_field_styles, a)
+	delete(ui.merged_scroll_containers, a)
 	delete(ui.a11y, a)
 	delete(ui.hits, a)
 	delete(ui.scopes, a)
@@ -212,13 +220,38 @@ attach :: proc(ui: ^Ui, app: ^sdlhost.App) {
 	app.editable_text_targets = ui.edit_targets
 	app.masked_fields = ui.masked_fields
 	if len(app.field_styles) == 0 {
+		delete(ui.merged_field_styles, ui.allocator)
+		ui.merged_field_styles = nil
+		ui.app_field_styles = nil
 		app.field_styles = ui.field_styles
+	} else if raw_data(app.field_styles) != raw_data(ui.field_styles) &&
+	          (len(ui.merged_field_styles) == 0 || raw_data(app.field_styles) != raw_data(ui.merged_field_styles)) {
+		delete(ui.merged_field_styles, ui.allocator)
+		ui.app_field_styles = app.field_styles
+		merged, err := make([]dagda.Field_Style, len(ui.app_field_styles) + len(ui.field_styles), ui.allocator)
+		if err == nil {
+			ui.merged_field_styles = merged
+			app.field_styles = ui.merged_field_styles
+		}
 	}
 	app.field_editing_colors = ui.field_colors
 	app.text_placeholders = ui.placeholders
 	if len(app.scroll_containers) == 0 {
+		delete(ui.merged_scroll_containers, ui.allocator)
+		ui.merged_scroll_containers = nil
+		ui.app_scroll_containers = nil
 		app.scroll_containers = ui.scroll_containers
+	} else if raw_data(app.scroll_containers) != raw_data(ui.scroll_containers) &&
+	          (len(ui.merged_scroll_containers) == 0 || raw_data(app.scroll_containers) != raw_data(ui.merged_scroll_containers)) {
+		delete(ui.merged_scroll_containers, ui.allocator)
+		ui.app_scroll_containers = app.scroll_containers
+		merged, err := make([]dagda.Scroll_Container, len(ui.app_scroll_containers) + len(ui.scroll_containers), ui.allocator)
+		if err == nil {
+			ui.merged_scroll_containers = merged
+			app.scroll_containers = ui.merged_scroll_containers
+		}
 	}
+	sync_merged_tables(ui)
 	app.accessibility_nodes = ui.a11y
 	app.palette = &ui.palette
 	app.focus_scopes = ui.scopes
@@ -268,6 +301,28 @@ pad_tables :: proc(ui: ^Ui) {
 	for &e in ui.a11y[ui.n_a11y:] { e = {id = r} }
 	// Unused scopes name no element and list no members: never live.
 	for &e in ui.scopes[ui.n_scopes:] { e = {id = r} }
+	sync_merged_tables(ui)
+}
+
+@(private = "file")
+sync_merged_tables :: proc(ui: ^Ui) {
+	r := ui.reserved_id
+	if len(ui.merged_field_styles) > 0 {
+		n_app := len(ui.app_field_styles)
+		copy(ui.merged_field_styles[:n_app], ui.app_field_styles)
+		copy(ui.merged_field_styles[n_app:n_app + ui.n_field_styles], ui.field_styles[:ui.n_field_styles])
+		for &e in ui.merged_field_styles[n_app + ui.n_field_styles:] {
+			e = {id = r}
+		}
+	}
+	if len(ui.merged_scroll_containers) > 0 {
+		n_app := len(ui.app_scroll_containers)
+		copy(ui.merged_scroll_containers[:n_app], ui.app_scroll_containers)
+		copy(ui.merged_scroll_containers[n_app:n_app + ui.n_scroll_containers], ui.scroll_containers[:ui.n_scroll_containers])
+		for &e in ui.merged_scroll_containers[n_app + ui.n_scroll_containers:] {
+			e = {id = r}
+		}
+	}
 }
 
 // part_id derives the ID of a painted part of a control from the control's

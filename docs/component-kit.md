@@ -42,19 +42,29 @@ SDL_VIDEODRIVER=dummy python3 examples/kit/tests/e2e_kit.py
 - **Combobox:** `combobox_trigger` + `combobox_popup` (or `combobox`) pair an
   editable filter field with `dagda.fuzzy_score` matching and a virtualized
   `dagda.Scroll_Container` + `dagda.Virtual_List_Spec` so lists of 1,000+
-  options emit only the visible slice per frame. Wire `controls.COMBOBOX_KEYMAP`
-  and `controls.COMBOBOX_ACTIONS` with a `"combobox"` `Key_Context` on the
+  options emit only the visible slice per frame. Reopening after picking an
+  item shows all options (with the picked item highlighted and scrolled into
+  view) until the user edits the filter text. Wire `controls.COMBOBOX_KEYMAP`
+  and `controls.combobox_actions()` with a `"combobox"` `Key_Context` on the
   input ID so `Up`/`Down`/`PageUp`/`PageDown`/`Enter`/`Escape` work while
-  typing in the filter input.
+  typing in the filter input, and forward unhandled actions to
+  `controls.dialog_action(&ui, inv)` so `Enter` and `Escape` reach an open
+  dialog once the popup is closed.
 - **Accessibility:** `.Combo_Box` on the trigger/input, `.List` on the popup,
   `.List_Item` on each option.
 
 ### Toast (`dagda/controls/toast.odin`)
 
-- **Stacking & corners:** `toast_init(&stack, id_base, corner)` supports
-  `.Bottom_Right`, `.Bottom_Left`, `.Top_Right`, and `.Top_Left`, stacking up
-  to `TOAST_MAX` banners with tone stripes and icons (`.Info`, `.Success`,
-  `.Warning`, `.Danger`).
+- **Stacking, corners & ID range:** `toast_init(&stack, id_base, corner)`
+  supports `.Bottom_Right`, `.Bottom_Left`, `.Top_Right`, and `.Top_Left`,
+  stacking up to `max_visible` banners (default `TOAST_DEFAULT_MAX_VISIBLE = 4`,
+  capped at `TOAST_MAX = 8`) with tone stripes and icons (`.Info`, `.Success`,
+  `.Warning`, `.Danger`). `Toast_Stack` reserves a bounded ID range of
+  `TOAST_ID_SLOTS` (64) sequential IDs `[id_base, id_base + 64)` and cycles
+  through unused slots so long-running apps never collide with neighboring
+  control IDs. When full, the oldest non-hovered toast is evicted first. Call
+  `controls.toasts(ui, &stack)` before modal dialogs so modal scrims dim and
+  cover toasts cleanly alongside the modal focus trap.
 - **Deterministic timers & hover pause:** `toast_push` schedules auto-dismissal
   on the host clock (`sdlhost.set_timer` / `sdlhost.host_now_ms`), so
   `--clock driven` tests advance timeouts deterministically via `clock-advance`.
@@ -75,7 +85,8 @@ SDL_VIDEODRIVER=dummy python3 examples/kit/tests/e2e_kit.py
   `split_view_cursor` supplies `.Resize_EW` / `.Resize_NS`, and
   `split_view_key` resizes with arrows (`Shift` for 4x step), `Home`, and
   `End` when focused.
-- **Accessibility:** `.Splitter` on the divider with its live size.
+- **Accessibility:** `.Splitter` on the divider with a stable accessible name
+  (`"Split view divider"`).
 
 ### Sidebar (`dagda/controls/sidebar.odin`)
 
@@ -86,7 +97,7 @@ SDL_VIDEODRIVER=dummy python3 examples/kit/tests/e2e_kit.py
   row.
 - **Keyboard & driver:** Runs in a vertical `.Toolbar` focus scope (one Tab
   stop, `Up`/`Down`/`Home`/`End` navigation). Section headers report
-  `.Row_Expanded` on click or `Left`/`Right` and expose `"toggle":"on"|"off"`
-  to drivers; rows report `.Row_Selected`.
+  `.Row_Expanded` on click or `Left`/`Right`; rows report `.Row_Selected`.
 - **Accessibility:** `.Navigation` on the sidebar, `.Button` on collapsible
-  section headers, `.List_Item` on rows.
+  section headers (including expanded/collapsed state in their accessible name),
+  `.List_Item` on rows.

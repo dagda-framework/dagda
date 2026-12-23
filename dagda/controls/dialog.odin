@@ -225,3 +225,16 @@ dialog_cancel_button :: proc(ui: ^Ui) -> (ev: Event, ok: bool) {
 	}
 	return {}, false
 }
+
+// dialog_action translates unhandled keymap actions from focused controls
+// (such as combobox.accept / combobox.close when the combobox popup is already
+// closed) into the innermost open dialog's default or cancel button event.
+dialog_action :: proc(ui: ^Ui, inv: sdlhost.Action_Invocation) -> (ev: Event, ok: bool) {
+	switch inv.name {
+	case "combobox.accept":
+		return dialog_default_button(ui)
+	case "combobox.close":
+		return dialog_cancel_button(ui)
+	}
+	return {}, false
+}

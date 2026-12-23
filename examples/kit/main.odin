@@ -61,6 +61,8 @@ ID_MODAL_BODY     :: dagda.Object_Id(301)
 ID_MODAL_CHECK    :: dagda.Object_Id(302)
 ID_MODAL_CONFIRM  :: dagda.Object_Id(303)
 ID_MODAL_CANCEL   :: dagda.Object_Id(304)
+ID_MODAL_SEL_LBL  :: dagda.Object_Id(305)
+ID_MODAL_SEL      :: dagda.Object_Id(306)
 
 ID_NONMODAL_DLG   :: dagda.Object_Id(320)
 ID_NONMODAL_BODY  :: dagda.Object_Id(321)
@@ -73,8 +75,15 @@ ID_TOAST_UNDO     :: dagda.Object_Id(5900)
 
 // Option ID bases (stable IDs, never loop indices).
 SELECT_OPT_BASE   :: dagda.Object_Id(10_000)
+MODAL_OPT_BASE    :: dagda.Object_Id(15_000)
 COMBO_OPT_BASE    :: dagda.Object_Id(20_000)
 COMBO_OPT_COUNT   :: 1200
+
+MODAL_SELECT_LABELS := [?]string{
+	"Immediate",
+	"Canary 10%",
+	"Blue-Green",
+}
 
 SELECT_LABELS := [?]string{
 	"Production (US-East)",
@@ -111,9 +120,11 @@ Kit_App :: struct {
 	combo:           controls.Combobox_State,
 	combo_options:   []controls.Select_Option,
 	combo_labels:    []string,
-	modal_dlg:       controls.Dialog_State,
-	modal_checked:   bool,
-	nonmodal_dlg:    controls.Dialog_State,
+	modal_dlg:         controls.Dialog_State,
+	modal_checked:     bool,
+	modal_sel:         controls.Select_State,
+	modal_sel_options: [len(MODAL_SELECT_LABELS)]controls.Select_Option,
+	nonmodal_dlg:      controls.Dialog_State,
 	toasts:          controls.Toast_Stack,
 	key_contexts:    [1]sdlhost.Key_Context,
 	status_buf:      [192]u8,
@@ -163,6 +174,13 @@ kit_init :: proc(s: ^Kit_App, scheme: controls.Scheme) -> bool {
 		}
 	}
 	controls.select_set_selected(&s.sel, SELECT_OPT_BASE)
+	for lbl, i in MODAL_SELECT_LABELS {
+		s.modal_sel_options[i] = {
+			id   = MODAL_OPT_BASE + dagda.Object_Id(i),
+			text = lbl,
+		}
+	}
+	controls.select_set_selected(&s.modal_sel, MODAL_OPT_BASE)
 
 	s.combo_options = make([]controls.Select_Option, COMBO_OPT_COUNT)
 	s.combo_labels = make([]string, COMBO_OPT_COUNT)
@@ -189,6 +207,7 @@ kit_init :: proc(s: ^Kit_App, scheme: controls.Scheme) -> bool {
 kit_destroy :: proc(s: ^Kit_App) {
 	controls.toast_destroy(&s.toasts)
 	controls.select_destroy(&s.sel)
+	controls.select_destroy(&s.modal_sel)
 	controls.combobox_destroy(&s.combo)
 	controls.ui_destroy(&s.ui)
 	for lbl in s.combo_labels {
@@ -291,25 +310,28 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 	controls.select_popup(ui, &s.sel, {ID_SELECT, "kit.select"}, s.sel_options[:])
 	controls.combobox_popup(ui, &s.combo, {ID_COMBO, "kit.combobox"}, s.combo_options)
 
-	// 4. Dialogs (Non-modal, then Modal).
+	// 4. Non-modal dialog, then stacked corner toasts (layered below any modal scrim).
 	if s.nonmodal_dlg.open {
-		nd := controls.dialog_begin(ui, {ID_NONMODAL_DLG, "kit.dialog.nonmodal"}, "Quick Inspector", {340, 176}, modal = false, origin = dagda.Point{size.width - 376, bar_h + 24})
+		nd := controls.dialog_begin(ui, {ID_NONMODAL_DLG, "kit.dialog.nonmodal"}, "Quick Inspector", {340, 176}, modal = false, origin = dagda.Point{size.width - 376, size.height - 208})
 		controls.label(ui, {ID_NONMODAL_BODY, "kit.dialog.nonmodal.body"}, {nd.body.x, nd.body.y, nd.body.width, controls.px(t, 24)}, "Non-modal dialog: background remains interactive.", .Body)
 		controls.dialog_button(ui, &nd, {ID_NONMODAL_APPLY, "kit.dialog.nonmodal.apply"}, "Apply", is_default = true)
 		controls.dialog_button(ui, &nd, {ID_NONMODAL_CLOSE, "kit.dialog.nonmodal.close"}, "Close", is_cancel = true)
 		controls.dialog_end(ui, &nd)
 	}
+	controls.toasts(ui, &s.toasts)
+
+	// 5. Modal dialog (painted above toasts so its scrim dims them cleanly).
 	if s.modal_dlg.open {
-		d := controls.dialog_begin(ui, {ID_MODAL_DLG, "kit.dialog.modal"}, "Deploy Release", {420, 214}, modal = true)
-		controls.label(ui, {ID_MODAL_BODY, "kit.dialog.modal.body"}, {d.body.x, d.body.y, d.body.width, controls.px(t, 24)}, "Press Return to confirm or Escape to cancel.", .Body)
-		controls.checkbox(ui, {ID_MODAL_CHECK, "kit.dialog.modal.check"}, {d.body.x, d.body.y + controls.px(t, 32), d.body.width, controls.px(t, 28)}, "Notify subscribers after deploy", s.modal_checked ? .On : .Off)
+		d := controls.dialog_begin(ui, {ID_MODAL_DLG, "kit.dialog.modal"}, "Deploy Release", {420, 272}, modal = true)
+		controls.label(ui, {ID_MODAL_BODY, "kit.dialog.modal.body"}, {d.body.x, d.body.y, d.body.width, controls.px(t, 22)}, "Press Return to confirm or Escape to cancel.", .Body)
+		controls.checkbox(ui, {ID_MODAL_CHECK, "kit.dialog.modal.check"}, {d.body.x, d.body.y + controls.px(t, 28), d.body.width, controls.px(t, 26)}, "Notify subscribers after deploy", s.modal_checked ? .On : .Off)
+		controls.label(ui, {ID_MODAL_SEL_LBL, "kit.dialog.modal.select_label"}, {d.body.x, d.body.y + controls.px(t, 60), d.body.width, controls.px(t, 18)}, "Rollout strategy", .Small)
+		controls.select_trigger(ui, &s.modal_sel, {ID_MODAL_SEL, "kit.dialog.modal.select"}, {d.body.x, d.body.y + controls.px(t, 80), d.body.width, ch}, s.modal_sel_options[:], "Choose rollout...")
 		controls.dialog_button(ui, &d, {ID_MODAL_CONFIRM, "kit.dialog.modal.confirm"}, "Deploy", is_default = true)
 		controls.dialog_button(ui, &d, {ID_MODAL_CANCEL, "kit.dialog.modal.cancel"}, "Cancel", is_cancel = true)
 		controls.dialog_end(ui, &d)
+		controls.select_popup(ui, &s.modal_sel, {ID_MODAL_SEL, "kit.dialog.modal.select"}, s.modal_sel_options[:])
 	}
-
-	// 5. Stacked corner toast notifications.
-	controls.toasts(ui, &s.toasts)
 
 	return controls.ui_end(ui)
 }
@@ -328,6 +350,7 @@ apply_control_event :: proc(s: ^Kit_App, ev: controls.Event) -> bool {
 		return true
 	case ID_BTN_MODAL, ID_OPEN_MODAL:
 		s.sel.open = false
+		s.modal_sel.open = false
 		s.combo.open = false
 		controls.dialog_open(&s.modal_dlg, modal = true, opener = ev.item)
 		set_status(s, "Opened modal dialog.")
@@ -370,10 +393,12 @@ apply_control_event :: proc(s: ^Kit_App, ev: controls.Event) -> bool {
 		s.modal_checked = ev.checked
 		return true
 	case ID_MODAL_CONFIRM:
+		s.modal_sel.open = false
 		controls.dialog_close(&s.modal_dlg)
 		set_status(s, "Modal dialog confirmed.")
 		return true
 	case ID_MODAL_CANCEL:
+		s.modal_sel.open = false
 		controls.dialog_close(&s.modal_dlg)
 		set_status(s, "Modal dialog cancelled.")
 		return true
@@ -399,6 +424,12 @@ handle :: proc(user_data: rawptr, id: dagda.Object_Id, action: dagda.Action) -> 
 			set_status(s, "Toast Undo action invoked.")
 		} else {
 			set_status(s, "Toast dismissed (%d active).", s.toasts.count)
+		}
+		return true
+	}
+	if sev, ok := controls.select_activate(&s.modal_sel, id); ok {
+		if sev.kind == .Selected && sev.index >= 0 && sev.index < len(s.modal_sel_options) {
+			set_status(s, "Selected rollout: %s.", s.modal_sel_options[sev.index].text)
 		}
 		return true
 	}
@@ -428,10 +459,12 @@ on_key :: proc(user_data: rawptr, k: sdlhost.Key, mods: sdlhost.Key_Mods, repeat
 	_ = repeat
 	s := (^Kit_App)(user_data)
 	focused := sdlhost.current_focused_button()
-	if s.modal_dlg.open || s.nonmodal_dlg.open {
-		if ev, ok := controls.key(&s.ui, k, mods, focused); ok {
-			return apply_control_event(s, ev)
+	// Open popups consume navigation and Escape before enclosing dialogs.
+	if sev, ok := controls.select_key(&s.modal_sel, k, mods, focused); ok {
+		if sev.kind == .Selected && sev.index >= 0 && sev.index < len(s.modal_sel_options) {
+			set_status(s, "Selected rollout: %s.", s.modal_sel_options[sev.index].text)
 		}
+		return true
 	}
 	if sev, ok := controls.select_key(&s.sel, k, mods, focused); ok {
 		if sev.kind == .Selected && sev.index >= 0 && sev.index < len(s.sel_options) {
@@ -463,12 +496,18 @@ on_action :: proc(user_data: rawptr, inv: sdlhost.Action_Invocation) -> bool {
 		}
 		return true
 	}
+	if ev, ok := controls.dialog_action(&s.ui, inv); ok {
+		return apply_control_event(s, ev)
+	}
 	return false
 }
 
 on_pointer :: proc(user_data: rawptr, ev: sdlhost.Pointer_Event) -> bool {
 	s := (^Kit_App)(user_data)
 	changed := false
+	if _, ok := controls.select_pointer(&s.modal_sel, ev); ok {
+		changed = true
+	}
 	if _, ok := controls.select_pointer(&s.sel, ev); ok {
 		changed = true
 	}
@@ -576,12 +615,10 @@ main :: proc() {
 	}
 	if show_combo_on_start {
 		controls.combobox_set_selected(&s.combo, s.combo_options[2])
-		s.combo.query_len = 0
-		s.combo.filter_dirty = true
 		s.combo.open = true
 	}
 
-	actions := controls.COMBOBOX_ACTIONS
+	actions := controls.combobox_actions()
 	app := sdlhost.App{
 		title             = "Dagda — Component Kit",
 		width             = WINDOW_W,

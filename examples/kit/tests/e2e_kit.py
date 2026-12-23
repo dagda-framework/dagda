@@ -113,7 +113,7 @@ def run(folder: Path):
         try:
             wait(sock.exists, "driver socket")
 
-            # --- Dialog (modal Return + Escape + focus return, plus non-modal) ---
+            # --- Dialog (modal Return + Escape + modal Select click + focus return, plus non-modal) ---
             modal_btn = items("kit.open_modal")[0]
             call("focus-set", id=modal_btn["id"])
             assert call("focus")["path"][0]["role"] == "kit.open_modal"
@@ -124,7 +124,22 @@ def run(folder: Path):
             assert len(items("dialog.scrim")) == 1
             assert call("focus")["path"][0]["role"] == "kit.dialog.modal.confirm"
 
-            # Return confirms default button and returns focus to opener.
+            # Select inside a modal dialog: open, click an option inside the modal popup,
+            # verify selection updates and popup closes while modal remains open.
+            msel = items("kit.dialog.modal.select")[0]
+            assert msel["text"] == "Immediate", msel
+            msx, msy = center(msel["bounds"])
+            control(f"click {msx} {msy}")
+            wait(lambda: len(items("select.popup")) == 1, "modal select popup open")
+            canary_opt = [e for e in items("select.option") if e["text"] == "Canary 10%"][0]
+            cox, coy = center(canary_opt["bounds"])
+            control(f"click {cox} {coy}")
+            wait(lambda: len(items("select.popup")) == 0, "modal select option picked")
+            assert items("kit.dialog.modal.select")[0]["text"] == "Canary 10%"
+            assert len(items("kit.dialog.modal")) == 1
+
+            # Focus back on modal confirm button and press Return -> confirms and restores focus to opener.
+            call("focus-set", id=items("kit.dialog.modal.confirm")[0]["id"])
             control("key enter")
             wait(lambda: len(items("kit.dialog.modal")) == 0, "modal dialog confirmed")
             assert status_text() == "Modal dialog confirmed.", status_text()
@@ -138,28 +153,77 @@ def run(folder: Path):
             assert status_text() == "Modal dialog cancelled.", status_text()
             assert call("focus")["path"][0]["role"] == "kit.open_modal", call("focus")
 
-            # Non-modal dialog: no scrim, Escape closes and returns focus.
+            # Non-modal dialog + Select Escape order: first Escape closes Select popup,
+            # leaving non-modal dialog open; second Escape closes non-modal dialog.
             nonmodal_btn = items("kit.open_nonmodal")[0]
             call("focus-set", id=nonmodal_btn["id"])
             nmx, nmy = center(nonmodal_btn["bounds"])
             control(f"click {nmx} {nmy}")
             wait(lambda: len(items("kit.dialog.nonmodal")) == 1, "non-modal open")
             assert len(items("dialog.scrim")) == 0
-            control("key escape")
-            wait(lambda: len(items("kit.dialog.nonmodal")) == 0, "non-modal closed")
-            assert call("focus")["path"][0]["role"] == "kit.open_nonmodal", call("focus")
 
-            # --- Select (open, keyboard navigate, pick) ---
             sel_btn = items("kit.select")[0]
             sx, sy = center(sel_btn["bounds"])
             control(f"click {sx} {sy}")
+            wait(lambda: len(items("select.popup")) == 1, "select popup open with non-modal")
+            control("key escape")
+            wait(lambda: len(items("select.popup")) == 0, "first escape closed select popup")
+            assert len(items("kit.dialog.nonmodal")) == 1, "non-modal dialog must stay open after popup escape"
+            control("key escape")
+            wait(lambda: len(items("kit.dialog.nonmodal")) == 0, "second escape closed non-modal")
+            assert call("focus")["path"][0]["role"] == "kit.open_nonmodal", call("focus")
+
+            # Non-modal dialog + Combobox closed Enter/Escape forwarding:
+            # 1) open non-modal, focus combobox -> 1st Escape closes popup, 2nd Escape closes dialog.
+            control(f"click {nmx} {nmy}")
+            wait(lambda: len(items("kit.dialog.nonmodal")) == 1, "non-modal open for combo escape")
+            combo_el = items("kit.combobox")[0]
+            cx, cy = center(combo_el["bounds"])
+            control(f"click {cx} {cy}")
+            wait(lambda: len(items("combobox.popup")) == 1, "combobox popup open with non-modal")
+            control("key escape")
+            wait(lambda: len(items("combobox.popup")) == 0, "1st escape closed combobox popup")
+            assert len(items("kit.dialog.nonmodal")) == 1, "dialog stays open after 1st escape"
+            control("key escape")
+            wait(lambda: len(items("kit.dialog.nonmodal")) == 0, "2nd escape closed non-modal dialog")
+
+            # 2) open non-modal, focus combobox, Escape closes popup, Enter activates dialog Apply.
+            control(f"click {nmx} {nmy}")
+            wait(lambda: len(items("kit.dialog.nonmodal")) == 1, "non-modal open for combo enter")
+            control(f"click {cx} {cy}")
+            wait(lambda: len(items("combobox.popup")) == 1, "combobox popup open for enter test")
+            control("key escape")
+            wait(lambda: len(items("combobox.popup")) == 0, "combobox popup closed before enter")
+            control("key enter")
+            wait(lambda: len(items("kit.dialog.nonmodal")) == 0, "enter activated non-modal Apply")
+            assert status_text() == "Non-modal dialog applied.", status_text()
+
+            # --- Select (reopen scrolls highlighted row into view, keyboard navigate, pick) ---
+            control(f"click {sx} {sy}")
             wait(lambda: len(items("select.popup")) == 1, "select popup open")
+            # Press End to scroll to the last item, then Escape to close, then reopen:
+            # the highlighted selected item (row 0, "Production (US-East)") must be
+            # materialized and scrolled back into view at the top!
+            control("key end")
+            wait(
+                lambda: any(e["text"] == "Edge PoP — Tokyo" for e in items("select.option")),
+                "select scrolled to bottom on End",
+            )
+            control("key escape")
+            wait(lambda: len(items("select.popup")) == 0, "select closed after End")
+            control(f"click {sx} {sy}")
+            wait(lambda: len(items("select.popup")) == 1, "select reopened")
+            reopen_opts = items("select.option")
+            assert any(e["text"] == "Production (US-East)" for e in reopen_opts), reopen_opts
+            sel_sc = [c for c in call("scroll")["containers"] if c["role"] == "select.scroll"][0]
+            assert sel_sc["offset"]["y"] == 0, sel_sc
+
             control("key down", "key enter")
             wait(lambda: len(items("select.popup")) == 0, "select picked")
             assert items("kit.select")[0]["text"] == "Staging (EU-West)", items("kit.select")[0]
             assert call("focus")["path"][0]["role"] == "kit.select", call("focus")
 
-            # --- Combobox (virtualized 1,200 options + fuzzy filter + pick) ---
+            # --- Combobox (virtualized 1,200 options + fuzzy filter + pick + reopen browses all) ---
             combo_el = items("kit.combobox")[0]
             cx, cy = center(combo_el["bounds"])
             control(f"click {cx} {cy}")
@@ -180,6 +244,16 @@ def run(folder: Path):
             wait(lambda: len(items("combobox.popup")) == 0, "combobox accepted")
             assert status_text() == "Picked service: 0420 — Zephyr Quantum.", status_text()
             assert items("kit.combobox")[0]["text"] == "0420 — Zephyr Quantum"
+
+            # Reopen combobox via Down -> shows all 1,200 options with picked row scrolled into view!
+            control("key down")
+            wait(lambda: len(items("combobox.popup")) == 1, "combobox reopened after pick")
+            containers = call("scroll")["containers"]
+            cb_sc = [c for c in containers if c["role"] == "combobox.scroll"][0]
+            assert cb_sc["virtual_list"]["row_count"] == 1200, cb_sc
+            assert any(e["text"] == "0420 — Zephyr Quantum" for e in items("combobox.option")), items("combobox.option")
+            control("key escape")
+            wait(lambda: len(items("combobox.popup")) == 0, "combobox closed after browse")
 
             # --- Toast (stacking + hover pause + deterministic driven clock timeout) ---
             push_ok = items("kit.push_success")[0]
@@ -231,15 +305,13 @@ def run(folder: Path):
             # --- Sidebar (collapse/expand section + select row) ---
             assert len(items("sidebar.row.themes")) == 1
             sec_ws = items("sidebar.section.workspace")[0]
-            assert sec_ws["toggle"] == "on"
+            assert "toggle" not in sec_ws, sec_ws
             wx, wy = center(sec_ws["bounds"])
             control(f"click {wx} {wy}")
             wait(lambda: len(items("sidebar.row.themes")) == 0, "workspace section collapsed")
-            assert items("sidebar.section.workspace")[0]["toggle"] == "off"
 
             control(f"click {wx} {wy}")
             wait(lambda: len(items("sidebar.row.themes")) == 1, "workspace section expanded")
-            assert items("sidebar.section.workspace")[0]["toggle"] == "on"
 
             pickers_row = items("sidebar.row.pickers")[0]
             rx, ry = center(pickers_row["bounds"])

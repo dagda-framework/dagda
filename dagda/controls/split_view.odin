@@ -1,6 +1,5 @@
 package controls
 
-import "core:fmt"
 import "dagda:dagda"
 import "dagda:dagda/sdlhost"
 
@@ -133,11 +132,10 @@ split_view :: proc(ui: ^Ui, sv: ^Split_View_State, info: dagda.Object_Info, rect
 	st.hover = active ? Color{t.accent.r, t.accent.g, t.accent.b, 28} : Color{}
 	st.pressed = Color{t.accent.r, t.accent.g, t.accent.b, 48}
 	add_button_style(ui, info.id, st)
-	name_buf: [64]u8
 	add_a11y(ui, {
 		id   = info.id,
 		role = .Splitter,
-		name = keep_text(ui, fmt.bprintf(name_buf[:], "Split divider %d px", int(sz + 0.5))),
+		name = "Split view divider",
 	})
 	scope_add(ui, {}, info.id)
 	return first, second
@@ -166,6 +164,9 @@ split_view_pointer :: proc(sv: ^Split_View_State, ev: sdlhost.Pointer_Event) -> 
 		}
 		total := sv.axis == .Vertical ? sv.rect.height : sv.rect.width
 		lo, hi := split_view_bounds(sv, total, sv.divider_w)
+		if hi <= lo {
+			return false
+		}
 		next := clamp(sv.drag_size + (pos - sv.drag_start), lo, hi)
 		if next == sv.size {
 			return false
@@ -179,7 +180,9 @@ split_view_pointer :: proc(sv: ^Split_View_State, ev: sdlhost.Pointer_Event) -> 
 		if ev.phase == .Release {
 			total := sv.axis == .Vertical ? sv.rect.height : sv.rect.width
 			lo, hi := split_view_bounds(sv, total, sv.divider_w)
-			sv.size = clamp(sv.drag_size + (pos - sv.drag_start), lo, hi)
+			if hi > lo {
+				sv.size = clamp(sv.drag_size + (pos - sv.drag_start), lo, hi)
+			}
 		}
 		sv.dragging = false
 		return true
@@ -206,6 +209,10 @@ split_view_key :: proc(sv: ^Split_View_State, k: sdlhost.Key, mods: sdlhost.Key_
 	}
 	total := sv.axis == .Vertical ? sv.rect.height : sv.rect.width
 	lo, hi := split_view_bounds(sv, total, sv.divider_w)
+	if hi <= lo {
+		// Container has no room to move the divider; preserve remembered size.
+		return false
+	}
 	step := sv.step > 0 ? sv.step : 16
 	if .Shift in mods {
 		step *= 4
@@ -233,7 +240,7 @@ split_view_key :: proc(sv: ^Split_View_State, k: sdlhost.Key, mods: sdlhost.Key_
 		return false
 	}
 	next = clamp(next, lo, hi)
-	if next == sv.size {
+	if next == cur || next == sv.size {
 		return false
 	}
 	sv.size = next

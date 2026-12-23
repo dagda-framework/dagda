@@ -635,3 +635,99 @@ test_field_keys_focus_request_precedence_and_rejection :: proc(t: ^testing.T) {
 	testing.expect_value(t, h.text_edit.session.anchor, 1)
 	testing.expect_value(t, h.text_edit.session.caret, 4)
 }
+
+@(test)
+test_field_keys_up_down_pageup_pagedown :: proc(t: ^testing.T) {
+	s: Fk_State
+	h: Host
+	if !fk_host(t, &s, &h) { return }
+	defer fk_destroy(&s, &h)
+
+	nav_actions := [13]dagda.Named_Action{
+		{name = "find.up"},
+		{name = "find.down"},
+		{name = "find.pgup"},
+		{name = "find.pgdn"},
+		{name = "global.up"},
+		{name = "global.down"},
+		{name = "panel.up"},
+		{name = "panel.down"},
+		{name = "panel.pgup"},
+		{name = "panel.pgdn"},
+		{name = "chat.up"},
+		{name = "chat.down"},
+		{name = "chat.pgdn"},
+	}
+	nav_keymap :: `{"bindings": [
+		{"keys": "up", "action": "find.up", "context": "find"},
+		{"keys": "down", "action": "find.down", "context": "find"},
+		{"keys": "pageup", "action": "find.pgup", "context": "find"},
+		{"keys": "pagedown", "action": "find.pgdn", "context": "find"},
+		{"keys": "up", "action": "global.up"},
+		{"keys": "down", "action": "global.down"},
+		{"keys": "up", "action": "panel.up", "context": "panel"},
+		{"keys": "down", "action": "panel.down", "context": "panel"},
+		{"keys": "pageup", "action": "panel.pgup", "context": "panel"},
+		{"keys": "pagedown", "action": "panel.pgdn", "context": "panel"},
+		{"keys": "up", "action": "chat.up", "context": "chat"},
+		{"keys": "down", "action": "chat.down", "context": "chat"},
+		{"keys": "pagedown", "action": "chat.pgdn", "context": "chat"}
+	]}`
+	h.app.actions = nav_actions[:]
+	h.app.keymap = nav_keymap
+	keymap_state_destroy(&h.keymap)
+	testing.expect(t, host_rebuild_frame(&h))
+
+	// 1. Single-line field with context "find": unmodified up/down/pageup/pagedown fire while keeping focus.
+	testing.expect(t, fk_focus(&h, FK_FIND))
+	fk_key(&h, sdl.K_DOWN)
+	fk_key(&h, sdl.K_UP)
+	fk_key(&h, sdl.K_PAGEDOWN)
+	fk_key(&h, sdl.K_PAGEUP)
+	// Modified strokes must NOT trigger unmodified bindings.
+	fk_key(&h, sdl.K_DOWN, sdl.KMOD_SHIFT)
+	fk_key(&h, sdl.K_UP, sdl.KMOD_CTRL)
+	fk_key(&h, sdl.K_PAGEDOWN, sdl.KMOD_SHIFT)
+	testing.expect(t, h.text_edit.focused && h.text_edit.active_id == FK_FIND)
+	testing.expect_value(t, len(s.calls), 4)
+	if len(s.calls) == 4 {
+		testing.expect_value(t, s.calls[0], "find.down")
+		testing.expect_value(t, s.calls[1], "find.up")
+		testing.expect_value(t, s.calls[2], "find.pgdn")
+		testing.expect_value(t, s.calls[3], "find.pgup")
+	}
+
+	// 2. Unscoped plain field: global up/down bindings must NOT hijack the text field.
+	testing.expect(t, fk_focus(&h, FK_PLAIN))
+	fk_key(&h, sdl.K_UP)
+	fk_key(&h, sdl.K_DOWN)
+	testing.expect_value(t, len(s.calls), 4)
+
+	// 3. Multiline field inheriting scope context ("panel"): up/down stay with the multiline field.
+	testing.expect(t, fk_focus(&h, FK_PANEL_NOTES))
+	fk_key(&h, sdl.K_UP)
+	fk_key(&h, sdl.K_DOWN)
+	testing.expect_value(t, len(s.calls), 4)
+
+	// 4. Single-line field in the same "panel" scope DOES receive panel-scoped up/down/pageup/pagedown.
+	testing.expect(t, fk_focus(&h, FK_PANEL_TITLE))
+	fk_key(&h, sdl.K_DOWN)
+	fk_key(&h, sdl.K_PAGEUP)
+	testing.expect_value(t, len(s.calls), 6)
+	if len(s.calls) == 6 {
+		testing.expect_value(t, s.calls[4], "panel.down")
+		testing.expect_value(t, s.calls[5], "panel.pgup")
+	}
+
+	// 5. Multiline field with context attached directly to the field itself ("chat") DOES receive them.
+	testing.expect(t, fk_focus(&h, FK_CHAT))
+	fk_key(&h, sdl.K_UP)
+	fk_key(&h, sdl.K_DOWN)
+	fk_key(&h, sdl.K_PAGEDOWN)
+	testing.expect_value(t, len(s.calls), 9)
+	if len(s.calls) == 9 {
+		testing.expect_value(t, s.calls[6], "chat.up")
+		testing.expect_value(t, s.calls[7], "chat.down")
+		testing.expect_value(t, s.calls[8], "chat.pgdn")
+	}
+}

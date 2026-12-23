@@ -145,11 +145,16 @@ close_find :: proc(app: ^App_State) -> bool {
 be non-negative integers; anything else is `Malformed_Request`. Multi-window
 apps route both ops to a window like the other per-window ops.
 
-## Keys in the find field
+## Keys in a focused field
 
-Escape, Enter and Shift+Enter in a focused text field belong to the field
-today; letting an app bind them is #289. `examples/find-bar` uses F3,
-Shift+F3 and Primary+F until then.
+Unbound fields keep Escape, Enter, Shift+Enter, Up, Down, PageUp and PageDown
+for text editing and caret movement. Apps that need a focused single-line field
+(such as a find bar or combobox filter) to claim unmodified `escape`, `enter`,
+`shift-enter`, `up`, `down`, `pageup`, or `pagedown` can bind them with an
+explicit `key_contexts` context (see [keymaps](keymaps.md#which-binding-runs));
+in multiline fields, those keys keep paragraph and vertical caret movement
+unless the binding's context is attached directly to the multiline field.
+`examples/find-bar` continues to use F3, Shift+F3 and Primary+F.
 
 ## Tests
 

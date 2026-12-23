@@ -41,28 +41,30 @@ SELECT_DEFAULT_MAX_VISIBLE :: 6
 // --- Select -----------------------------------------------------------------
 
 Select_State :: struct {
-	open:            bool,
-	selected:        dagda.Object_Id,
-	has_selected:    bool,
-	highlighted:     int, // index into options (-1 when none)
-	max_visible:     int, // default SELECT_DEFAULT_MAX_VISIBLE
+	open:                  bool,
+	selected:              dagda.Object_Id,
+	has_selected:          bool,
+	highlighted:           int, // index into options (-1 when none)
+	max_visible:           int, // default SELECT_DEFAULT_MAX_VISIBLE
+	scroll_to_highlighted: bool,
 
 	// Updated on every build from select_trigger / select_popup.
-	trigger_id:      dagda.Object_Id,
-	popup_id:        dagda.Object_Id,
-	list_id:         dagda.Object_Id,
-	scroll_id:       dagda.Object_Id,
-	trigger_rect:    dagda.Rect,
-	popup_rect:      dagda.Rect,
-	list_rect:       dagda.Rect,
-	row_height:      f32,
-	option_count:    int,
+	trigger_id:            dagda.Object_Id,
+	popup_id:              dagda.Object_Id,
+	list_id:               dagda.Object_Id,
+	scroll_id:             dagda.Object_Id,
+	trigger_scope:         Scope_Ref,
+	trigger_rect:          dagda.Rect,
+	popup_rect:            dagda.Rect,
+	list_rect:             dagda.Rect,
+	row_height:            f32,
+	option_count:          int,
 
 	// Reusable per-frame tables for O(1) virtual lookup and scroll membership.
-	option_ids:      [dynamic]dagda.Object_Id,
-	option_disabled: [dynamic]bool,
-	id_to_index:     map[dagda.Object_Id]int,
-	scroll_children: [dynamic]dagda.Object_Id,
+	option_ids:            [dynamic]dagda.Object_Id,
+	option_disabled:       [dynamic]bool,
+	id_to_index:           map[dagda.Object_Id]int,
+	scroll_children:       [dynamic]dagda.Object_Id,
 }
 
 select_destroy :: proc(s: ^Select_State) {
@@ -182,6 +184,28 @@ rect_contains :: proc(r: dagda.Rect, p: dagda.Point) -> bool {
 	return p.x >= r.x && p.x <= r.x + r.width && p.y >= r.y && p.y <= r.y + r.height
 }
 
+@(private = "file")
+copy_utf8_clamped :: proc(dst: []u8, src: string) -> int {
+	n := min(len(dst), len(src))
+	if n < len(src) {
+		for n > 0 && (src[n] & 0xC0) == 0x80 {
+			n -= 1
+		}
+	}
+	return copy(dst[:n], src[:n])
+}
+
+@(private = "file")
+popup_target_scope :: proc(ui: ^Ui, trigger_scope: Scope_Ref) -> Scope_Ref {
+	if enclosing, ok := innermost_open(ui); ok {
+		return enclosing
+	}
+	if scope_valid(ui, trigger_scope) {
+		return trigger_scope
+	}
+	return {}
+}
+
 // select_trigger builds the Select trigger button in place. Pair with
 // select_popup near the end of the canvas build so the floating option list
 // paints over page content (and under dialogs and toasts).
@@ -199,6 +223,7 @@ select_trigger :: proc(
 	s.list_id = part_id(info.id, 3)
 	s.scroll_id = part_id(info.id, 4)
 	s.trigger_rect = rect
+	s.trigger_scope, _ = innermost_open(ui)
 	s.row_height = px(t, t.row_h)
 	select_sync_options(s, options)
 
@@ -275,6 +300,8 @@ select_popup :: proc(ui: ^Ui, s: ^Select_State, info: dagda.Object_Info, options
 	m := control_begin(ui)
 	defer control_end(ui, m)
 
+	popup_scope := popup_target_scope(ui, s.trigger_scope)
+
 	add_shape(
 		ui,
 		s.popup_id,
@@ -289,10 +316,28 @@ select_popup :: proc(ui: ^Ui, s: ^Select_State, info: dagda.Object_Info, options
 		scale_shadow(t, t.shadow_popover),
 	)
 	add_a11y(ui, {id = s.popup_id, role = .List, name = "Options", parent = info.id})
+	scope_add(ui, popup_scope, s.popup_id)
 
 	if len(options) == 0 {
-		label(ui, {id = part_id(info.id, 5), role = "select.empty"}, list_rect, "No options", .Muted, .Center)
+		empty_id := part_id(info.id, 5)
+		label(ui, {id = empty_id, role = "select.empty"}, list_rect, "No options", .Muted, .Center)
+		scope_add(ui, popup_scope, empty_id)
 		return
+	}
+
+	if s.scroll_to_highlighted {
+		s.scroll_to_highlighted = false
+		if s.highlighted >= 0 && s.highlighted < len(options) {
+			total_h := f32(len(options)) * s.row_height
+			cur_off, _ := sdlhost.scroll_offset_of(s.scroll_id)
+			want := dagda.scroll_offset_for_rect(
+				cur_off,
+				{0, f32(s.highlighted) * s.row_height, max(list_rect.width, 1), s.row_height},
+				{list_rect.width, list_rect.height},
+				{list_rect.width, total_h},
+			)
+			_ = sdlhost.scroll_prepare_offset(s.scroll_id, want)
+		}
 	}
 
 	vis := sdlhost.scroll_visible_rows(s.scroll_id, list_rect.height, len(options), s.row_height, overscan = 1)
@@ -329,6 +374,7 @@ select_popup :: proc(ui: ^Ui, s: ^Select_State, info: dagda.Object_Info, options
 		}
 		add_button_style(ui, opt.id, st)
 		add_a11y(ui, {id = opt.id, role = .List_Item, name = opt.text, parent = s.popup_id})
+		scope_add(ui, popup_scope, opt.id)
 		append(&s.scroll_children, opt.id)
 	}
 
@@ -376,6 +422,7 @@ select_open_and_focus :: proc(s: ^Select_State) {
 		idx = select_first_enabled(s.option_disabled[:])
 	}
 	s.highlighted = idx
+	s.scroll_to_highlighted = true
 	if idx >= 0 && idx < len(s.option_ids) {
 		_ = sdlhost.scroll_into_view(s.scroll_id, {0, f32(idx) * s.row_height, max(s.list_rect.width, 1), max(s.row_height, 1)})
 	}
@@ -459,6 +506,7 @@ select_key :: proc(s: ^Select_State, k: sdlhost.Key, mods: sdlhost.Key_Mods, foc
 			return {}, false
 		}
 		s.highlighted = next
+		s.scroll_to_highlighted = true
 		opt_id := s.option_ids[next]
 		_ = sdlhost.scroll_into_view(s.scroll_id, {0, f32(next) * s.row_height, max(s.list_rect.width, 1), max(s.row_height, 1)})
 		return {kind = .Highlighted, control = s.trigger_id, option = opt_id, index = next}, true
@@ -499,13 +547,17 @@ COMBOBOX_KEYMAP :: `{"bindings":[
 	{"keys":"escape","action":"combobox.close","context":"combobox"}
 ]}`
 
-COMBOBOX_ACTIONS := [6]dagda.Named_Action{
-	{name = "combobox.down", label = "Combobox next option"},
-	{name = "combobox.up", label = "Combobox previous option"},
-	{name = "combobox.page_down", label = "Combobox page down"},
-	{name = "combobox.page_up", label = "Combobox page up"},
-	{name = "combobox.accept", label = "Combobox accept highlighted option"},
-	{name = "combobox.close", label = "Combobox close popup"},
+// combobox_actions returns the Named_Action declarations matching
+// COMBOBOX_KEYMAP. Pass a slice of the returned array in App.actions.
+combobox_actions :: proc() -> [6]dagda.Named_Action {
+	return {
+		{name = "combobox.down", label = "Combobox next option"},
+		{name = "combobox.up", label = "Combobox previous option"},
+		{name = "combobox.page_down", label = "Combobox page down"},
+		{name = "combobox.page_up", label = "Combobox page up"},
+		{name = "combobox.accept", label = "Combobox accept highlighted option"},
+		{name = "combobox.close", label = "Combobox close popup"},
+	}
 }
 
 Combobox_Match :: struct {
@@ -523,6 +575,8 @@ Combobox_State :: struct {
 	max_visible:            int, // default 7
 	query_buf:              [COMBOBOX_QUERY_MAX]u8,
 	query_len:              int,
+	filter_active:          bool, // true only after user edits the query; false on open/pick so all options browse freely
+	scroll_to_highlighted:  bool,
 	suppress_open_on_focus: bool,
 	filter_dirty:           bool,
 	options_generation:     u64, // bump when options slice contents change
@@ -533,6 +587,7 @@ Combobox_State :: struct {
 	toggle_id:              dagda.Object_Id,
 	popup_id:               dagda.Object_Id,
 	scroll_id:              dagda.Object_Id,
+	trigger_scope:          Scope_Ref,
 	trigger_rect:           dagda.Rect,
 	popup_rect:             dagda.Rect,
 	list_rect:              dagda.Rect,
@@ -557,7 +612,8 @@ combobox_query :: proc(cb: ^Combobox_State) -> string {
 combobox_set_selected :: proc(cb: ^Combobox_State, opt: Select_Option) {
 	cb.selected = opt.id
 	cb.has_selected = true
-	cb.query_len = copy(cb.query_buf[:], opt.text)
+	cb.query_len = copy_utf8_clamped(cb.query_buf[:], opt.text)
+	cb.filter_active = false
 	cb.filter_dirty = true
 }
 
@@ -581,10 +637,11 @@ combobox_row_index_cb :: proc(data: rawptr, id: dagda.Object_Id) -> (int, bool) 
 }
 
 // combobox_refilter recomputes cb.filtered against options using
-// dagda.fuzzy_score, sorting matches by descending score while preserving
-// original order on ties.
+// dagda.fuzzy_score when cb.filter_active is true (sorting matches by
+// descending score while preserving original order on ties), or lists all
+// options when browsing unfiltered (cb.filter_active == false).
 combobox_refilter :: proc(cb: ^Combobox_State, options: []Select_Option) {
-	q := strings.trim_space(combobox_query(cb))
+	q := cb.filter_active ? strings.trim_space(combobox_query(cb)) : ""
 	clear(&cb.filtered)
 	clear(&cb.id_to_filtered)
 	if len(q) == 0 {
@@ -628,10 +685,31 @@ combobox_refilter :: proc(cb: ^Combobox_State, options: []Select_Option) {
 
 @(private = "file")
 combobox_ensure_filtered :: proc(cb: ^Combobox_State, options: []Select_Option) {
-	if cb.filter_dirty || len(cb.filtered) == 0 && len(options) > 0 && cb.query_len == 0 ||
+	if cb.filter_dirty || (len(cb.filtered) == 0 && len(options) > 0 && (!cb.filter_active || cb.query_len == 0)) ||
 	   cb.last_options_len != len(options) || cb.last_options_gen != cb.options_generation {
 		combobox_refilter(cb, options)
 	}
+}
+
+@(private = "file")
+combobox_open_popup :: proc(cb: ^Combobox_State, options: []Select_Option, highlight_last := false) {
+	cb.open = true
+	cb.suppress_open_on_focus = false
+	cb.filter_active = false
+	cb.filter_dirty = true
+	combobox_ensure_filtered(cb, options)
+	if highlight_last {
+		cb.highlighted = combobox_edge_enabled(cb, true)
+	} else if cb.has_selected {
+		if idx, ok := cb.id_to_filtered[cb.selected]; ok && idx >= 0 && idx < len(cb.filtered) && !cb.filtered[idx].disabled {
+			cb.highlighted = idx
+		} else {
+			cb.highlighted = combobox_first_enabled(cb)
+		}
+	} else {
+		cb.highlighted = combobox_first_enabled(cb)
+	}
+	cb.scroll_to_highlighted = true
 }
 
 @(private = "file")
@@ -702,6 +780,7 @@ combobox_trigger :: proc(
 	cb.popup_id = part_id(info.id, 2)
 	cb.scroll_id = part_id(info.id, 4)
 	cb.trigger_rect = rect
+	cb.trigger_scope, _ = innermost_open(ui)
 	cb.row_height = px(t, t.row_h)
 	combobox_ensure_filtered(cb, options)
 
@@ -730,7 +809,7 @@ combobox_trigger :: proc(
 	toggle_w := min(px(t, 28), rect.width * 0.3)
 	field_rect := dagda.Rect{rect.x + 2, rect.y + 2, max(rect.width - toggle_w - 4, 0), max(rect.height - 4, 0)}
 
-	add_element(ui, info, .Label, field_rect, combobox_query(cb))
+	add_element(ui, info, .Label, field_rect, keep_text(ui, combobox_query(cb)))
 	ui.edit_targets[ui.n_edit_targets] = info.id
 	ui.n_edit_targets += 1
 	add_field_style(ui, {
@@ -808,6 +887,8 @@ combobox_popup :: proc(ui: ^Ui, cb: ^Combobox_State, info: dagda.Object_Info, op
 	m := control_begin(ui)
 	defer control_end(ui, m)
 
+	popup_scope := popup_target_scope(ui, cb.trigger_scope)
+
 	add_shape(
 		ui,
 		cb.popup_id,
@@ -822,10 +903,28 @@ combobox_popup :: proc(ui: ^Ui, cb: ^Combobox_State, info: dagda.Object_Info, op
 		scale_shadow(t, t.shadow_popover),
 	)
 	add_a11y(ui, {id = cb.popup_id, role = .List, name = "Combobox options", parent = info.id})
+	scope_add(ui, popup_scope, cb.popup_id)
 
 	if len(cb.filtered) == 0 {
-		label(ui, {id = part_id(info.id, 5), role = "combobox.empty"}, list_rect, "No matching options", .Muted, .Center)
+		empty_id := part_id(info.id, 5)
+		label(ui, {id = empty_id, role = "combobox.empty"}, list_rect, "No matching options", .Muted, .Center)
+		scope_add(ui, popup_scope, empty_id)
 		return
+	}
+
+	if cb.scroll_to_highlighted {
+		cb.scroll_to_highlighted = false
+		if cb.highlighted >= 0 && cb.highlighted < len(cb.filtered) {
+			total_h := f32(len(cb.filtered)) * cb.row_height
+			cur_off, _ := sdlhost.scroll_offset_of(cb.scroll_id)
+			want := dagda.scroll_offset_for_rect(
+				cur_off,
+				{0, f32(cb.highlighted) * cb.row_height, max(list_rect.width, 1), cb.row_height},
+				{list_rect.width, list_rect.height},
+				{list_rect.width, total_h},
+			)
+			_ = sdlhost.scroll_prepare_offset(cb.scroll_id, want)
+		}
 	}
 
 	vis := sdlhost.scroll_visible_rows(cb.scroll_id, list_rect.height, len(cb.filtered), cb.row_height, overscan = 1)
@@ -863,6 +962,7 @@ combobox_popup :: proc(ui: ^Ui, cb: ^Combobox_State, info: dagda.Object_Info, op
 		}
 		add_button_style(ui, opt.id, st)
 		add_a11y(ui, {id = opt.id, role = .List_Item, name = opt.text, parent = cb.popup_id})
+		scope_add(ui, popup_scope, opt.id)
 		append(&cb.scroll_children, opt.id)
 	}
 
@@ -907,10 +1007,12 @@ combobox_set_query :: proc(cb: ^Combobox_State, text: string, options: []Select_
 	n := copy(tmp[:], text)
 	copy(cb.query_buf[:], tmp[:n])
 	cb.query_len = n
+	cb.filter_active = true
 	cb.open = true
 	cb.suppress_open_on_focus = false
 	combobox_refilter(cb, options)
 	cb.highlighted = combobox_first_enabled(cb)
+	cb.scroll_to_highlighted = true
 	_ = sdlhost.scroll_set_offset(cb.scroll_id, {0, 0})
 	return true
 }
@@ -921,8 +1023,7 @@ combobox_set_query :: proc(cb: ^Combobox_State, text: string, options: []Select_
 combobox_text_selection :: proc(cb: ^Combobox_State, sel: sdlhost.Text_Selection, options: []Select_Option) -> bool {
 	if sel.active && sel.id == cb.input_id {
 		if !cb.open && !cb.suppress_open_on_focus {
-			cb.open = true
-			combobox_ensure_filtered(cb, options)
+			combobox_open_popup(cb, options, highlight_last = false)
 			return true
 		}
 		return false
@@ -944,9 +1045,10 @@ combobox_pick_filtered :: proc(cb: ^Combobox_State, filtered_idx: int, options: 
 	cb.selected = opt.id
 	cb.has_selected = true
 	cb.highlighted = filtered_idx
-	cb.query_len = copy(cb.query_buf[:], opt.text)
+	cb.query_len = copy_utf8_clamped(cb.query_buf[:], opt.text)
 	cb.open = false
 	cb.suppress_open_on_focus = true
+	cb.filter_active = false
 	cb.filter_dirty = true
 	_ = sdlhost.request_text_focus(cb.input_id)
 	return {kind = .Selected, control = cb.input_id, option = opt.id, index = match.option_index}, true
@@ -961,23 +1063,22 @@ combobox_activate :: proc(cb: ^Combobox_State, id: dagda.Object_Id, options: []S
 			cb.suppress_open_on_focus = true
 			return {kind = .Closed, control = cb.input_id, index = -1}, true
 		}
-		cb.open = true
-		cb.suppress_open_on_focus = false
-		combobox_ensure_filtered(cb, options)
+		combobox_open_popup(cb, options, highlight_last = false)
 		_ = sdlhost.request_text_focus(cb.input_id)
 		return {kind = .Opened, control = cb.input_id, index = cb.highlighted}, true
 	}
 	if fidx, found := cb.id_to_filtered[id]; found {
 		return combobox_pick_filtered(cb, fidx, options)
 	}
-	// Driver invoke may also target an offscreen filtered option directly.
+	// Fallback for direct programmatic calls before id_to_filtered is synced.
 	for opt, i in options {
 		if opt.id == id && !opt.disabled {
 			cb.selected = opt.id
 			cb.has_selected = true
-			cb.query_len = copy(cb.query_buf[:], opt.text)
+			cb.query_len = copy_utf8_clamped(cb.query_buf[:], opt.text)
 			cb.open = false
 			cb.suppress_open_on_focus = true
+			cb.filter_active = false
 			cb.filter_dirty = true
 			return {kind = .Selected, control = cb.input_id, option = opt.id, index = i}, true
 		}
@@ -988,36 +1089,32 @@ combobox_activate :: proc(cb: ^Combobox_State, id: dagda.Object_Id, options: []S
 // combobox_action handles the COMBOBOX_KEYMAP actions ("combobox.down",
 // "combobox.up", "combobox.page_down", "combobox.page_up", "combobox.accept",
 // "combobox.close") from App.on_action while the filter field has text focus.
+// When the popup is closed, "combobox.accept" and "combobox.close" return
+// ok = false so the caller can forward them to controls.dialog_action().
 combobox_action :: proc(cb: ^Combobox_State, inv: sdlhost.Action_Invocation, options: []Select_Option) -> (ev: Select_Event, ok: bool) {
 	page := max(cb.max_visible > 0 ? cb.max_visible : 7, 1)
 	switch inv.name {
 	case "combobox.down":
 		if !cb.open {
-			cb.open = true
-			cb.suppress_open_on_focus = false
-			combobox_ensure_filtered(cb, options)
-			if cb.highlighted < 0 {
-				cb.highlighted = combobox_first_enabled(cb)
-			}
+			combobox_open_popup(cb, options, highlight_last = false)
 			return {kind = .Opened, control = cb.input_id, index = cb.highlighted}, true
 		}
 		next := combobox_step_enabled(cb, cb.highlighted, 1)
 		if next >= 0 {
 			cb.highlighted = next
+			cb.scroll_to_highlighted = true
 			_ = sdlhost.scroll_into_view(cb.scroll_id, {0, f32(next) * cb.row_height, max(cb.list_rect.width, 1), max(cb.row_height, 1)})
 			return {kind = .Highlighted, control = cb.input_id, option = cb.filtered[next].id, index = cb.filtered[next].option_index}, true
 		}
 	case "combobox.up":
 		if !cb.open {
-			cb.open = true
-			cb.suppress_open_on_focus = false
-			combobox_ensure_filtered(cb, options)
-			cb.highlighted = combobox_edge_enabled(cb, true)
+			combobox_open_popup(cb, options, highlight_last = true)
 			return {kind = .Opened, control = cb.input_id, index = cb.highlighted}, true
 		}
 		next := combobox_step_enabled(cb, cb.highlighted, -1)
 		if next >= 0 {
 			cb.highlighted = next
+			cb.scroll_to_highlighted = true
 			_ = sdlhost.scroll_into_view(cb.scroll_id, {0, f32(next) * cb.row_height, max(cb.list_rect.width, 1), max(cb.row_height, 1)})
 			return {kind = .Highlighted, control = cb.input_id, option = cb.filtered[next].id, index = cb.filtered[next].option_index}, true
 		}
@@ -1028,6 +1125,7 @@ combobox_action :: proc(cb: ^Combobox_State, inv: sdlhost.Action_Invocation, opt
 		next := combobox_step_enabled(cb, cb.highlighted, page)
 		if next >= 0 {
 			cb.highlighted = next
+			cb.scroll_to_highlighted = true
 			_ = sdlhost.scroll_into_view(cb.scroll_id, {0, f32(next) * cb.row_height, max(cb.list_rect.width, 1), max(cb.row_height, 1)})
 			return {kind = .Highlighted, control = cb.input_id, option = cb.filtered[next].id, index = cb.filtered[next].option_index}, true
 		}
@@ -1038,6 +1136,7 @@ combobox_action :: proc(cb: ^Combobox_State, inv: sdlhost.Action_Invocation, opt
 		next := combobox_step_enabled(cb, cb.highlighted, -page)
 		if next >= 0 {
 			cb.highlighted = next
+			cb.scroll_to_highlighted = true
 			_ = sdlhost.scroll_into_view(cb.scroll_id, {0, f32(next) * cb.row_height, max(cb.list_rect.width, 1), max(cb.row_height, 1)})
 			return {kind = .Highlighted, control = cb.input_id, option = cb.filtered[next].id, index = cb.filtered[next].option_index}, true
 		}
@@ -1063,9 +1162,7 @@ combobox_key :: proc(cb: ^Combobox_State, k: sdlhost.Key, mods: sdlhost.Key_Mods
 	_ = mods
 	if !cb.open {
 		if focused.focused && focused.id == cb.toggle_id && (k == .Down || k == .Up) {
-			cb.open = true
-			cb.suppress_open_on_focus = false
-			combobox_ensure_filtered(cb, options)
+			combobox_open_popup(cb, options, highlight_last = k == .Up)
 			_ = sdlhost.request_text_focus(cb.input_id)
 			return {kind = .Opened, control = cb.input_id, index = cb.highlighted}, true
 		}
@@ -1092,6 +1189,7 @@ combobox_key :: proc(cb: ^Combobox_State, k: sdlhost.Key, mods: sdlhost.Key_Mods
 		return {}, false
 	}
 	cb.highlighted = next
+	cb.scroll_to_highlighted = true
 	_ = sdlhost.scroll_into_view(cb.scroll_id, {0, f32(next) * cb.row_height, max(cb.list_rect.width, 1), max(cb.row_height, 1)})
 	return {kind = .Highlighted, control = cb.input_id, option = cb.filtered[next].id, index = cb.filtered[next].option_index}, true
 }
