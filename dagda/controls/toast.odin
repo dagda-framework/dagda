@@ -80,6 +80,7 @@ Toast_Stack :: struct {
 	// keyboard focus is evicted, dismissed, or expires.
 	return_focus_id:   dagda.Object_Id,
 	has_return_focus:  bool,
+	fallback_focus_id: dagda.Object_Id,
 	pending_focus_id:  dagda.Object_Id,
 	has_pending_focus: bool,
 	focus_lost:        bool,
@@ -210,6 +211,9 @@ toast_pick_fallback_focus :: proc(stack: ^Toast_Stack, removed_index: int, prefe
 	}
 	if stack.has_return_focus {
 		return stack.return_focus_id, true
+	}
+	if stack.fallback_focus_id != 0 {
+		return stack.fallback_focus_id, true
 	}
 	return 0, false
 }
@@ -519,8 +523,18 @@ toast_a11y_role :: proc(tone: Toast_Tone) -> sdlhost.Accessibility_Role {
 // and popups, and before modal dialogs so modal scrims dim and cover toasts
 // cleanly alongside the modal focus trap.
 toasts :: proc(ui: ^Ui, stack: ^Toast_Stack) {
-	// Resolve any deferred focus handoff (e.g. timer expiry or eviction when
-	// no pre-existing toast survived) before early-returning on an empty stack.
+	// Record a page-button fallback for timer expiry when no prior focus was
+	// active before a toast button was focused.
+	stack.fallback_focus_id = 0
+	for el in ui.elements[:ui.n_elements] {
+		if el.kind == .Button && !el.disabled && el.focus != .Child &&
+		   !toast_stack_owns_slot_id(stack, el.info.id) {
+			stack.fallback_focus_id = el.info.id
+			break
+		}
+	}
+	// Resolve any deferred focus handoff (e.g. unit tests outside a live host
+	// callback) before early-returning on an empty stack.
 	if stack.has_pending_focus || stack.focus_lost {
 		moved := false
 		if stack.has_pending_focus && stack.pending_focus_id != 0 {
@@ -529,15 +543,8 @@ toasts :: proc(ui: ^Ui, stack: ^Toast_Stack) {
 		if !moved && stack.has_return_focus {
 			moved = sdlhost.request_focus(stack.return_focus_id)
 		}
-		if !moved {
-			for el in ui.elements[:ui.n_elements] {
-				if el.kind == .Button && !el.disabled && el.focus != .Child &&
-				   !toast_stack_owns_slot_id(stack, el.info.id) {
-					if sdlhost.request_focus(el.info.id) {
-						break
-					}
-				}
-			}
+		if !moved && stack.fallback_focus_id != 0 {
+			_ = sdlhost.request_focus(stack.fallback_focus_id)
 		}
 		stack.pending_focus_id = 0
 		stack.has_pending_focus = false
@@ -676,7 +683,11 @@ toasts :: proc(ui: ^Ui, stack: ^Toast_Stack) {
 			right_edge = ar.x - px(t, 6)
 		}
 
-		text_x := icon_x + isz + px(t, 10)
+		// Leave >= 4 px horizontal inset inside the label box so
+		// text_box_push_interior_clip (TEXT_BOX_CLIP_INSET = 2 px) never
+		// clips the leading glyph of the title or message line.
+		label_inset := px(t, 4)
+		text_x := icon_x + isz + px(t, 10) - label_inset
 		text_w := max(right_edge - text_x, 0)
 		title_str := keep_text(ui, string(item.title_buf[:item.title_len]))
 		if has_msg {
@@ -684,16 +695,16 @@ toasts :: proc(ui: ^Ui, stack: ^Toast_Stack) {
 			tid := part_id(item.id, 5)
 			mid := part_id(item.id, 6)
 			add_element(ui, {id = tid, role = "toast.title"}, .Label, {text_x, card.y + px(t, 10), text_w, px(t, 22)}, title_str)
-			add_label_style(ui, tid, {box = .None, color = t.text, font_size = px(t, t.font_body), align = .Left, valign = .Middle, inset = 0})
+			add_label_style(ui, tid, {box = .None, color = t.text, font_size = px(t, t.font_body), align = .Left, valign = .Middle, inset = label_inset})
 			add_element(ui, {id = mid, role = "toast.message"}, .Label, {text_x, card.y + px(t, 34), text_w, px(t, 20)}, msg_str)
-			add_label_style(ui, mid, {box = .None, color = t.text_muted, font_size = px(t, t.font_small), align = .Left, valign = .Middle, inset = 0})
+			add_label_style(ui, mid, {box = .None, color = t.text_muted, font_size = px(t, t.font_small), align = .Left, valign = .Middle, inset = label_inset})
 			ann_buf: [400]u8
 			ann := keep_text(ui, fmt.bprintf(ann_buf[:], "%s: %s", title_str, msg_str))
 			add_a11y(ui, {id = item.id, role = toast_a11y_role(item.tone), name = ann})
 		} else {
 			tid := part_id(item.id, 5)
 			add_element(ui, {id = tid, role = "toast.title"}, .Label, {text_x, card.y + (card.height - px(t, 22)) / 2, text_w, px(t, 22)}, title_str)
-			add_label_style(ui, tid, {box = .None, color = t.text, font_size = px(t, t.font_body), align = .Left, valign = .Middle, inset = 0})
+			add_label_style(ui, tid, {box = .None, color = t.text, font_size = px(t, t.font_body), align = .Left, valign = .Middle, inset = label_inset})
 			add_a11y(ui, {id = item.id, role = toast_a11y_role(item.tone), name = title_str})
 		}
 		_ = control_end(ui, m)

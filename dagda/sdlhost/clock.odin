@@ -278,6 +278,11 @@ host_clock_fire_timers :: proc(h: ^Host, now: u64) -> (rebuilt: bool, failed: bo
 	}
 	need_rebuild := false
 	fired := 0
+	prev_cb := callback_host
+	prev_disp := dispatch_host
+	callback_host = h
+	dispatch_host = h
+	scope := focus_restore_enter(true)
 	for fired < CLOCK_TIMERS_PER_TICK_CAP {
 		if host_clock_window_closing(h) {
 			break
@@ -310,17 +315,14 @@ host_clock_fire_timers :: proc(h: ^Host, now: u64) -> (rebuilt: bool, failed: bo
 		}
 		fired += 1
 
-		prev_cb := callback_host
-		prev_disp := dispatch_host
-		callback_host = h
-		dispatch_host = h
 		cb_changed := timer.cb(timer.user_data, timer.id)
-		callback_host = prev_cb
-		dispatch_host = prev_disp
 		if cb_changed {
 			need_rebuild = true
 		}
 	}
+	focus_restore_leave(scope, need_rebuild)
+	callback_host = prev_cb
+	dispatch_host = prev_disp
 	if need_rebuild && !host_clock_window_closing(h) {
 		if !host_rebuild_frame(h) {
 			return false, true

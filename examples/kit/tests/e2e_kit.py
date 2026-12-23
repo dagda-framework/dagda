@@ -359,9 +359,26 @@ def run(folder: Path):
             assert len(focus_after_evict["path"]) > 0, focus_after_evict
             assert focus_after_evict["path"][0]["id"] == second_dismiss_id, focus_after_evict
 
-            # Expire remaining toasts before split view checks.
+            # Expire remaining toasts before timer-expiry focus test.
             call("clock-advance", ms=6000)
             wait(lambda: len(items("toast.item")) == 0, "eviction test toasts expired")
+
+            # Live check: when a focused toast expires via host timer, focus
+            # returns to the previously focused button (kit.open_modal) instead
+            # of dropping to None.
+            open_modal_id = items("kit.open_modal")[0]["id"]
+            call("focus-set", id=open_modal_id)
+            assert call("focus")["path"][0]["id"] == open_modal_id, call("focus")
+            call("invoke", id=push_ok["id"], action="activate")
+            wait(lambda: len(items("toast.item")) == 1, "single toast for expiry focus check")
+            exp_dismiss_id = items("toast.dismiss")[0]["id"]
+            call("focus-set", id=exp_dismiss_id)
+            assert call("focus")["path"][0]["id"] == exp_dismiss_id, call("focus")
+            call("clock-advance", ms=3500)
+            wait(lambda: len(items("toast.item")) == 0, "focused toast expired")
+            focus_after_expire = call("focus")
+            assert len(focus_after_expire["path"]) > 0, focus_after_expire
+            assert focus_after_expire["path"][0]["id"] == open_modal_id, focus_after_expire
 
             # --- Split view (drag + min/max clamp) ---
             assert round(items("kit.sidebar")[0]["bounds"]["width"]) == 240
