@@ -355,11 +355,12 @@ tooltip_draw_direct :: proc(h: ^Host, scale_x, scale_y: f32) {
 		}
 		b := e.bounds
 		box := scale_frect({b.x, b.y, b.width, b.height}, scale_x, scale_y)
-		popup_shadow_draw(h, b, menu_window_clip_px(h, scale_x, scale_y), scale_x, scale_y, .Tooltip) // #310
 		clip := host_clip_rect(h, sdl.Rect{
 			x = c.int(math.floor(box.x)), y = c.int(math.floor(box.y)),
 			w = c.int(math.ceil(box.w)), h = c.int(math.ceil(box.h)),
 		})
+		tip_bb := chrome_surface_prepare_blur(h, .Popup, .Tooltip, index, b, scale_x, scale_y, clip) // #443
+		popup_shadow_draw(h, b, menu_window_clip_px(h, scale_x, scale_y), scale_x, scale_y, .Tooltip) // #310
 		if clip.w <= 0 || clip.h <= 0 {
 			continue
 		}
@@ -367,7 +368,7 @@ tooltip_draw_direct :: proc(h: ^Host, scale_x, scale_y: f32) {
 		// #313: a popup surface paints the tooltip in the chrome text and
 		// border colours; without one it keeps its own fixed colours.
 		text_col, shortcut_col, border_col := MENU_ITEM_ENABLED_TEXT, MENU_ITEM_SHORTCUT_TEXT, TOOLTIP_BORDER
-		surfaced := chrome_surface_fill(h, .Popup, .Tooltip, index, b, scale_x, scale_y, clip)
+		surfaced := chrome_surface_fill(h, .Popup, .Tooltip, index, b, scale_x, scale_y, clip, tip_bb)
 		if surfaced {
 			ch := host_chrome(h)
 			text_col, shortcut_col, border_col = ch.text, ch.shortcut, ch.popup_border

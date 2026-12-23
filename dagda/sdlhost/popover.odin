@@ -758,13 +758,7 @@ popover_draw_prelude :: proc(h: ^Host, index: int, scale_x, scale_y: f32) -> boo
 	host_reset_clip(h)
 	// Prepare backdrop blur BEFORE popup_shadow_draw so a blurred popover
 	// never absorbs its own drop shadow (#443).
-	pop_bb_prep: Backdrop_Blur_Prepared
-	if surf, ok := chrome_surface(h, .Popup); ok {
-		if bb, has_bb := dagda.surface_backdrop_blur(surf); has_bb && clip.w > 0 && clip.h > 0 {
-			pop_el := dagda.Resolved_Element{info = {id = chrome_surface_id(.Popover, 0)}, kind = .Rectangle}
-			pop_bb_prep = backdrop_blur_prepare(h, pop_el, panel_px, bb, 0, nil, scale_x, scale_y, 0, 1, clip)
-		}
-	}
+	pop_bb_prep := chrome_surface_prepare_blur(h, .Popup, .Popover, 0, e.bounds, scale_x, scale_y, clip)
 	popup_shadow_draw(h, e.bounds, win_clip, scale_x, scale_y, .Popover)
 	sdl.SetRenderClipRect(r, &clip)
 	ch := host_chrome(h)

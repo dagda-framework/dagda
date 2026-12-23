@@ -19,50 +19,53 @@ import sdl "vendor:sdl3"
 //      Captures the already-rendered pixels behind the element's expanded blur
 //      footprint from the active scene render target (h.damage.target,
 //      h.damage.check_target, or a fallback scene_target when dirty regions are
-//      disabled) with clamp-to-edge padding, runs a multi-pass Dual Kawase
-//      downsample/upsample blur using hardware-accelerated SDL_Renderer render
-//      targets with SDL_SCALEMODE_LINEAR (portable across OpenGL, Metal,
-//      Direct3D11/12, and Vulkan with zero backend-specific shader code),
-//      overlays tint, masks to the element's anti-aliased shape silhouette, and
-//      blits with element opacity.
+//      disabled) with clamp-to-edge padding, runs a multi-pass 5-tap pyramid
+//      downsample/upsample blur (center + 4 diagonal bilinear taps with equal
+//      1/5 weights) using hardware-accelerated SDL_Renderer render targets with
+//      SDL_SCALEMODE_LINEAR (portable across OpenGL, Metal, Direct3D11/12, and
+//      Vulkan with zero backend-specific shader code), overlays tint, masks to
+//      the element's anti-aliased shape silhouette, and blits with element
+//      opacity. When radius <= 0 on a live GPU path, tint is painted directly
+//      with no blur pass so animating radius up from 0 has no visual pop.
 //   2. Deterministic software / --snap fallback path:
 //      On the software renderer (used by --snap, --final-frame, headless runs,
-//      and render_png), when high contrast is enabled, when radius <= 0, or
-//      when fallback is forced, renders a deterministic solid/tinted surface
-//      using dagda.backdrop_blur_fallback_color clipped to the exact same
+//      and render_png), when high contrast is enabled, or when fallback is
+//      forced, renders a deterministic solid/tinted surface using
+//      dagda.backdrop_blur_fallback_color clipped to the exact same
 //      anti-aliased shape.
 
 BACKDROP_BLUR_ENV             :: "DAGDA_BACKDROP_BLUR"
 BACKDROP_BLUR_POOL_MAX        :: 8
+BACKDROP_BLUR_POOL_MAX_BYTES  :: i64(32 * 1024 * 1024)
+BACKDROP_BLUR_POOL_MAX_IDLE   :: u64(60)
 BACKDROP_BLUR_MASK_MAX        :: 64
 BACKDROP_BLUR_MASK_MAX_BYTES  :: i64(16 * 1024 * 1024)
+BACKDROP_BLUR_MASK_PAD        :: i32(2)
 BACKDROP_BLUR_MAX_DIM         :: i32(8192)
 
 @(private = "package")
 Backdrop_Blur_Pyramid :: struct {
-	pad_w, pad_h: c.int,
-	dw, dh:       c.int,
-	levels:       int,
-	format:       sdl.PixelFormat,
-	tex:          [dagda.BACKDROP_BLUR_MAX_LEVELS + 1]^sdl.Texture,
-	w:            [dagda.BACKDROP_BLUR_MAX_LEVELS + 1]c.int,
-	h:            [dagda.BACKDROP_BLUR_MAX_LEVELS + 1]c.int,
-	comp_tex:     ^sdl.Texture,
-	last_use:     u64,
+	pad_w, pad_h:   c.int,
+	dw, dh:         c.int,
+	levels:         int,
+	format:         sdl.PixelFormat,
+	tex:            [dagda.BACKDROP_BLUR_MAX_LEVELS + 1]^sdl.Texture,
+	w:              [dagda.BACKDROP_BLUR_MAX_LEVELS + 1]c.int,
+	h:              [dagda.BACKDROP_BLUR_MAX_LEVELS + 1]c.int,
+	comp_tex:       ^sdl.Texture,
+	bytes:          i64,
+	last_use:       u64,
+	last_use_frame: u64,
 }
 
 @(private = "package")
 Backdrop_Blur_Mask_Key :: struct {
 	kind:         dagda.Element_Kind,
-	w, h:         i32,
-	ox, oy:       i32,
-	bw_bits:      u32,
-	bh_bits:      u32,
-	bx_frac_bits: u32,
-	by_frac_bits: u32,
-	rx_bits:      u32,
-	ry_bits:      u32,
-	rot_bits:     u32,
+	bw_q:         i32, // width in quarter-pixels
+	bh_q:         i32, // height in quarter-pixels
+	rx_q:         i32, // corner radius x in quarter-pixels
+	ry_q:         i32, // corner radius y in quarter-pixels
+	rot_q:        i32, // angle in 0.01-degree units (0 when unrotated)
 	corner_style: dagda.Corner_Style,
 	path_hash:    u64,
 }
@@ -70,7 +73,9 @@ Backdrop_Blur_Mask_Key :: struct {
 @(private = "package")
 Backdrop_Blur_Mask_Entry :: struct {
 	texture:  ^sdl.Texture,
-	alpha:    []u8, // w * h coverage bytes (used if custom blend mode is unavailable)
+	alpha:    []u8, // tex_w * tex_h coverage bytes (used if custom blend mode is unavailable)
+	tex_w:    i32,
+	tex_h:    i32,
 	bytes:    i64,
 	last_use: u64,
 }
@@ -78,9 +83,22 @@ Backdrop_Blur_Mask_Entry :: struct {
 @(private = "package")
 Backdrop_Blur_State :: struct {
 	pyramids:               [dynamic]Backdrop_Blur_Pyramid,
+	pyramid_bytes:          i64,
 	masks:                  map[Backdrop_Blur_Mask_Key]Backdrop_Blur_Mask_Entry,
 	mask_bytes:             i64,
 	tick:                   u64,
+	frame_index:            u64,
+
+	// Cached env override, renderer properties, and per-frame fallback decision
+	// so apps with no blur incur zero per-element env/SDL queries (#443).
+	env_resolved:           bool,
+	env_force_live:         bool,
+	env_force_fallback:     bool,
+	cached_renderer:        ^sdl.Renderer,
+	cached_is_software:     bool,
+	cached_target_format:   sdl.PixelFormat,
+	frame_fallback_set:     bool,
+	frame_fallback:         bool,
 
 	// Active scene render target containing pixels already painted this frame.
 	// Borrowed from h.damage.target, h.damage.check_target, or scene_target.
@@ -112,21 +130,22 @@ Backdrop_Blur_State :: struct {
 
 @(private = "package")
 Backdrop_Blur_Prepared :: struct {
-	active:       bool,
-	is_fallback:  bool,
-	tex:          ^sdl.Texture,
-	draw_clip:    sdl.Rect,
-	// Saved shape geometry for fallback painting after shadow_draw_graphic.
-	el:           dagda.Resolved_Element,
-	bounds:       sdl.FRect,
-	bb:           dagda.Backdrop_Blur,
-	corner_radius: f32,
-	path_pts:     []dagda.Point,
-	sx, sy:       f32,
-	angle:        f32,
-	opacity:      f32,
-	clip:         sdl.Rect,
-	corner_style: dagda.Corner_Style,
+	active:          bool,
+	is_fallback:     bool,
+	paint_tint_only: bool, // live GPU path with radius <= 0: paint tint directly
+	tex:             ^sdl.Texture,
+	draw_clip:       sdl.Rect,
+	// Saved shape geometry for fallback / tint-only painting after shadow_draw_graphic.
+	el:              dagda.Resolved_Element,
+	bounds:          sdl.FRect,
+	bb:              dagda.Backdrop_Blur,
+	corner_radius:   f32,
+	path_pts:        []dagda.Point,
+	sx, sy:          f32,
+	angle:           f32,
+	opacity:         f32,
+	clip:            sdl.Rect,
+	corner_style:    dagda.Corner_Style,
 }
 
 @(private = "file")
@@ -152,6 +171,10 @@ backdrop_blur_reset_targets :: proc(s: ^Backdrop_Blur_State) {
 		backdrop_blur_pyramid_destroy(&p)
 	}
 	clear(&s.pyramids)
+	s.pyramid_bytes = 0
+	s.cached_renderer = nil
+	s.cached_is_software = false
+	s.cached_target_format = .UNKNOWN
 	if s.scene_target != nil {
 		sdl.DestroyTexture(s.scene_target)
 		s.scene_target = nil
@@ -189,20 +212,94 @@ backdrop_blur_destroy :: proc(s: ^Backdrop_Blur_State) {
 }
 
 @(private = "file")
-backdrop_blur_env_override :: proc() -> (force_live: bool, force_fallback: bool) {
+backdrop_blur_ensure_env :: proc(s: ^Backdrop_Blur_State) {
+	if s.env_resolved {
+		return
+	}
+	s.env_resolved = true
 	buf: [32]u8
 	raw, err := os.lookup_env_buf(buf[:], BACKDROP_BLUR_ENV)
 	if err != nil || len(raw) == 0 {
-		return false, false
+		s.env_force_live = false
+		s.env_force_fallback = false
+		return
 	}
 	t := strings.trim_space(raw)
 	if strings.equal_fold(t, "1") || strings.equal_fold(t, "true") || strings.equal_fold(t, "on") || strings.equal_fold(t, "force") {
-		return true, false
+		s.env_force_live = true
+		s.env_force_fallback = false
+	} else if strings.equal_fold(t, "0") || strings.equal_fold(t, "false") || strings.equal_fold(t, "off") || strings.equal_fold(t, "fallback") {
+		s.env_force_live = false
+		s.env_force_fallback = true
 	}
-	if strings.equal_fold(t, "0") || strings.equal_fold(t, "false") || strings.equal_fold(t, "off") || strings.equal_fold(t, "fallback") {
-		return false, true
+}
+
+@(private = "file")
+backdrop_blur_ensure_renderer_info :: proc(s: ^Backdrop_Blur_State, r: ^sdl.Renderer) {
+	if r == nil || s.cached_renderer == r {
+		return
 	}
-	return false, false
+	name := string(sdl.GetRendererName(r))
+	s.cached_renderer = r
+	s.cached_is_software = name == "software"
+	s.cached_target_format = (name == "metal" || name == "software") ? .BGRA32 : .RGBA32
+}
+
+@(private = "file")
+backdrop_blur_compute_should_fallback :: proc(h: ^Host) -> bool {
+	if h == nil || h.renderer == nil {
+		return true
+	}
+	s := &h.backdrop_blur
+	if s.force_fallback_for_test {
+		return true
+	}
+	if s.force_live_for_test {
+		return false
+	}
+	if h.appearance.initialized && h.appearance.current.contrast == .High {
+		return true
+	}
+	backdrop_blur_ensure_env(s)
+	if s.env_force_fallback {
+		return true
+	}
+	if s.env_force_live {
+		return false
+	}
+	backdrop_blur_ensure_renderer_info(s, h.renderer)
+	return s.cached_is_software
+}
+
+// backdrop_blur_frame_begin advances the per-frame counter, prunes stale pooled
+// pyramids unused for > BACKDROP_BLUR_POOL_MAX_IDLE frames, and resolves
+// live-vs-fallback once for the entire frame.
+@(private = "package")
+backdrop_blur_frame_begin :: proc(h: ^Host) {
+	if h == nil {
+		return
+	}
+	s := &h.backdrop_blur
+	s.frame_index += 1
+	if len(s.pyramids) > 0 {
+		for i := len(s.pyramids) - 1; i >= 0; i -= 1 {
+			if s.frame_index > s.pyramids[i].last_use_frame + BACKDROP_BLUR_POOL_MAX_IDLE {
+				s.pyramid_bytes = max(s.pyramid_bytes - s.pyramids[i].bytes, 0)
+				backdrop_blur_pyramid_destroy(&s.pyramids[i])
+				unordered_remove(&s.pyramids, i)
+			}
+		}
+	}
+	s.frame_fallback = backdrop_blur_compute_should_fallback(h)
+	s.frame_fallback_set = true
+}
+
+@(private = "package")
+backdrop_blur_frame_end :: proc(h: ^Host) {
+	if h == nil {
+		return
+	}
+	h.backdrop_blur.frame_fallback_set = false
 }
 
 // backdrop_blur_should_fallback reports whether live backdrop blur should fall
@@ -212,24 +309,10 @@ backdrop_blur_should_fallback :: proc(h: ^Host) -> bool {
 	if h == nil || h.renderer == nil {
 		return true
 	}
-	if h.backdrop_blur.force_fallback_for_test {
-		return true
+	if h.backdrop_blur.frame_fallback_set {
+		return h.backdrop_blur.frame_fallback
 	}
-	if h.backdrop_blur.force_live_for_test {
-		return false
-	}
-	if h.appearance.initialized && h.appearance.current.contrast == .High {
-		return true
-	}
-	env_live, env_fb := backdrop_blur_env_override()
-	if env_fb {
-		return true
-	}
-	if env_live {
-		return false
-	}
-	name := string(sdl.GetRendererName(h.renderer))
-	return name == "software"
+	return backdrop_blur_compute_should_fallback(h)
 }
 
 @(private = "package")
@@ -237,7 +320,8 @@ backdrop_blur_ensure_scene_target :: proc(s: ^Backdrop_Blur_State, r: ^sdl.Rende
 	if s == nil || r == nil || out_w <= 0 || out_h <= 0 {
 		return nil
 	}
-	fmt_want := backdrop_blur_target_format(r)
+	backdrop_blur_ensure_renderer_info(s, r)
+	fmt_want := s.cached_target_format
 	if s.scene_target != nil && s.scene_target_w == out_w && s.scene_target_h == out_h && s.scene_target_format == fmt_want {
 		return s.scene_target
 	}
@@ -262,47 +346,84 @@ backdrop_blur_ensure_scene_target :: proc(s: ^Backdrop_Blur_State, r: ^sdl.Rende
 }
 
 @(private = "file")
-backdrop_blur_target_format :: proc(r: ^sdl.Renderer) -> sdl.PixelFormat {
-	name := string(sdl.GetRendererName(r))
-	if name == "metal" || name == "software" {
-		return .BGRA32
+backdrop_blur_chrome_slot_visible :: proc(h: ^Host, slot: dagda.Chrome_Surface_Slot) -> bool {
+	switch slot {
+	case .None:
+		return false
+	case .Bar:
+		return menu_bar_visible(h)
+	case .Popup:
+		if popover_tail_valid(h) || menu_is_open(&h.menu) || h.popup.kind == .Dropdown || h.popup.kind == .Color || h.keytips.active || h.cmd_palette.surface != .Closed {
+			return true
+		}
+		for tt in h.tooltips {
+			if tt.visible {
+				return true
+			}
+		}
+		return false
+	case .Highlight:
+		return menu_bar_visible(h) || popover_tail_valid(h) || menu_is_open(&h.menu) || h.popup.kind == .Dropdown || h.popup.kind == .Color || h.cmd_palette.surface != .Closed
 	}
-	return .RGBA32
+	return false
 }
 
-// backdrop_blur_frame_needs_live reports whether any element or chrome surface
-// in the current frame will perform a live backdrop blur. Fast O(1) when the
-// app uses no backdrop blur anywhere.
+// backdrop_blur_frame_needs_live reports whether any active element, exiting
+// transition, or visible chrome surface in the current frame will perform a
+// live backdrop blur. Scans only elements present in the frame (not unused
+// entries in App.graphics).
 @(private = "package")
 backdrop_blur_frame_needs_live :: proc(h: ^Host) -> bool {
 	if h == nil || backdrop_blur_should_fallback(h) {
 		return false
 	}
-	for g in h.app.graphics {
-		if bb, ok := graphic_resolved_backdrop_blur(g); ok && dagda.backdrop_blur_valid(bb) {
-			return true
-		}
-	}
-	for bs in h.button_styles {
-		for ms in ([4]Maybe(dagda.Surface){bs.style.surface, bs.style.hover_surface, bs.style.pressed_surface, bs.style.disabled_surface}) {
-			if s, ok := ms.?; ok {
-				if bb, has_bb := dagda.surface_backdrop_blur(s); has_bb && dagda.backdrop_blur_valid(bb) {
-					return true
+	if len(h.app.graphics) > 0 || len(h.button_styles) > 0 {
+		for el in h.frame.elements {
+			if transition_opacity_of(h, el.info.id) <= 0 {
+				continue
+			}
+			#partial switch el.kind {
+			case .Rectangle, .Ellipse, .Path, .Frame:
+				if g, ok := host_graphic_of(h, el.info.id); ok {
+					if bb, has_bb := graphic_resolved_backdrop_blur(g); has_bb && dagda.backdrop_blur_valid(bb) {
+						return true
+					}
+				}
+			case .Button:
+				if st, ok := host_button_style_of(h, el.info.id); ok {
+					inter := button_interaction(h, el)
+					if active, has_active := dagda.button_surface_for(st, dagda.button_surface_state(inter)); has_active {
+						if bb, has_bb := dagda.surface_backdrop_blur(active); has_bb && dagda.backdrop_blur_valid(bb) {
+							return true
+						}
+					}
 				}
 			}
 		}
 	}
-	pal := host_palette(h)
-	for ms in ([3]Maybe(dagda.Surface){pal.chrome_bar_surface, pal.chrome_popup_surface, pal.chrome_highlight_surface}) {
-		if s, ok := ms.?; ok {
-			if bb, has_bb := dagda.surface_backdrop_blur(s); has_bb && dagda.backdrop_blur_valid(bb) {
-				return true
+	for id in h.transitions.exiting_order {
+		if tr, ok := h.transitions.tracks[id]; ok && tr.exiting && tr.opacity_cur > 0 {
+			if tr.has_snap_graphic {
+				if bb, has_bb := graphic_resolved_backdrop_blur(tr.snap_graphic); has_bb && dagda.backdrop_blur_valid(bb) {
+					return true
+				}
+			}
+			if tr.snap_el.kind == .Button && tr.has_snap_button_style {
+				inter := button_interaction(h, tr.snap_el)
+				if active, has_active := dagda.button_surface_for(tr.snap_button_style, dagda.button_surface_state(inter)); has_active {
+					if bb, has_bb := dagda.surface_backdrop_blur(active); has_bb && dagda.backdrop_blur_valid(bb) {
+						return true
+					}
+				}
 			}
 		}
 	}
-	for id in h.transitions.exiting_order {
-		if tr, ok := h.transitions.tracks[id]; ok && tr.exiting && tr.has_snap_graphic {
-			if bb, has_bb := graphic_resolved_backdrop_blur(tr.snap_graphic); has_bb && dagda.backdrop_blur_valid(bb) {
+	for slot in ([3]dagda.Chrome_Surface_Slot{.Bar, .Popup, .Highlight}) {
+		if !backdrop_blur_chrome_slot_visible(h, slot) {
+			continue
+		}
+		if surf, ok := chrome_surface(h, slot); ok {
+			if bb, has_bb := dagda.surface_backdrop_blur(surf); has_bb && dagda.backdrop_blur_valid(bb) {
 				return true
 			}
 		}
@@ -324,25 +445,29 @@ backdrop_blur_get_pyramid :: proc(
 	if pad_w <= 0 || pad_h <= 0 || dw <= 0 || dh <= 0 || levels < 1 || levels > dagda.BACKDROP_BLUR_MAX_LEVELS {
 		return nil
 	}
-	fmt_want := backdrop_blur_target_format(r)
+	backdrop_blur_ensure_renderer_info(s, r)
+	fmt_want := s.cached_target_format
 	s.tick += 1
 	for &p in s.pyramids {
 		if p.pad_w == pad_w && p.pad_h == pad_h && p.dw == dw && p.dh == dh && p.levels == levels && p.format == fmt_want {
 			p.last_use = s.tick
+			p.last_use_frame = s.frame_index
 			return &p
 		}
 	}
 
 	p := Backdrop_Blur_Pyramid{
-		pad_w    = pad_w,
-		pad_h    = pad_h,
-		dw       = dw,
-		dh       = dh,
-		levels   = levels,
-		format   = fmt_want,
-		last_use = s.tick,
+		pad_w          = pad_w,
+		pad_h          = pad_h,
+		dw             = dw,
+		dh             = dh,
+		levels         = levels,
+		format         = fmt_want,
+		last_use       = s.tick,
+		last_use_frame = s.frame_index,
 	}
 	cur_w, cur_h := pad_w, pad_h
+	total_bytes := i64(0)
 	for k in 0 ..= levels {
 		tex := sdl.CreateTexture(r, fmt_want, .TARGET, cur_w, cur_h)
 		if tex == nil {
@@ -354,6 +479,7 @@ backdrop_blur_get_pyramid :: proc(
 		p.tex[k] = tex
 		p.w[k] = cur_w
 		p.h[k] = cur_h
+		total_bytes += i64(cur_w) * i64(cur_h) * 4
 		cur_w = max((cur_w + 1) / 2, 1)
 		cur_h = max((cur_h + 1) / 2, 1)
 	}
@@ -365,22 +491,26 @@ backdrop_blur_get_pyramid :: proc(
 	_ = sdl.SetTextureScaleMode(comp, .NEAREST)
 	_ = sdl.SetTextureBlendMode(comp, sdl.BLENDMODE_BLEND)
 	p.comp_tex = comp
+	total_bytes += i64(dw) * i64(dh) * 4
+	p.bytes = total_bytes
 
-	if len(s.pyramids) >= BACKDROP_BLUR_POOL_MAX {
+	// Evict least-recently-used pyramids to honour both slot count and byte budget.
+	for len(s.pyramids) >= BACKDROP_BLUR_POOL_MAX || (len(s.pyramids) > 0 && s.pyramid_bytes + p.bytes > BACKDROP_BLUR_POOL_MAX_BYTES) {
 		oldest := 0
 		for i in 1 ..< len(s.pyramids) {
 			if s.pyramids[i].last_use < s.pyramids[oldest].last_use {
 				oldest = i
 			}
 		}
+		s.pyramid_bytes = max(s.pyramid_bytes - s.pyramids[oldest].bytes, 0)
 		backdrop_blur_pyramid_destroy(&s.pyramids[oldest])
-		s.pyramids[oldest] = p
-		return &s.pyramids[oldest]
+		unordered_remove(&s.pyramids, oldest)
 	}
 	if _, err := append(&s.pyramids, p); err != nil {
 		backdrop_blur_pyramid_destroy(&p)
 		return nil
 	}
+	s.pyramid_bytes += p.bytes
 	return &s.pyramids[len(s.pyramids) - 1]
 }
 
@@ -441,27 +571,26 @@ backdrop_blur_get_mask :: proc(
 	path_pts: []dagda.Point,
 	angle: f32,
 	corner_style: dagda.Corner_Style,
-	draw_clip: sdl.Rect,
 ) -> (entry: ^Backdrop_Blur_Mask_Entry, ok: bool) {
-	cw, ch := int(draw_clip.w), int(draw_clip.h)
-	if cw <= 0 || ch <= 0 || cw > int(BACKDROP_BLUR_MAX_DIM) || ch > int(BACKDROP_BLUR_MAX_DIM) {
+	bw_q := i32(math.round(b.w * 4.0))
+	bh_q := i32(math.round(b.h * 4.0))
+	if bw_q <= 0 || bh_q <= 0 {
 		return nil, false
 	}
-	bx_floor := math.floor(b.x)
-	by_floor := math.floor(b.y)
+	rx_q := i32(math.round(rx * 4.0))
+	ry_q := i32(math.round(ry * 4.0))
+	rot_q := angle == 0 ? i32(0) : i32(math.round(angle * 100.0))
+
+	// Position-independent mask key: rasterized at local origin with a
+	// transparent border so sliding at fractional/HiDPI positions hits the
+	// cached mask texture every frame instead of re-rasterizing on CPU.
 	key := Backdrop_Blur_Mask_Key{
 		kind         = kind,
-		w            = draw_clip.w,
-		h            = draw_clip.h,
-		ox           = draw_clip.x - i32(bx_floor),
-		oy           = draw_clip.y - i32(by_floor),
-		bw_bits      = transmute(u32)b.w,
-		bh_bits      = transmute(u32)b.h,
-		bx_frac_bits = transmute(u32)(b.x - bx_floor),
-		by_frac_bits = transmute(u32)(b.y - by_floor),
-		rx_bits      = transmute(u32)rx,
-		ry_bits      = transmute(u32)ry,
-		rot_bits     = transmute(u32)(angle == 0 ? f32(0) : angle),
+		bw_q         = bw_q,
+		bh_q         = bh_q,
+		rx_q         = rx_q,
+		ry_q         = ry_q,
+		rot_q        = rot_q,
 		corner_style = corner_style,
 		path_hash    = backdrop_blur_path_hash(path_pts),
 	}
@@ -470,6 +599,31 @@ backdrop_blur_get_mask :: proc(
 		cached.last_use = s.tick
 		return cached, true
 	}
+
+	bw := f32(bw_q) * 0.25
+	bh := f32(bh_q) * 0.25
+	rx_eff := f32(rx_q) * 0.25
+	ry_eff := f32(ry_q) * 0.25
+	angle_eff := f32(rot_q) * 0.01
+
+	vis_local := dagda.Rect{0, 0, bw, bh}
+	if angle_eff != 0 {
+		vis_local = dagda.rotated_aabb({0, 0, bw, bh}, angle_eff)
+	}
+	tex_w := i32(math.ceil(vis_local.width)) + 2 * BACKDROP_BLUR_MASK_PAD
+	tex_h := i32(math.ceil(vis_local.height)) + 2 * BACKDROP_BLUR_MASK_PAD
+	cw, ch := int(tex_w), int(tex_h)
+	if cw <= 0 || ch <= 0 || cw > int(BACKDROP_BLUR_MAX_DIM) || ch > int(BACKDROP_BLUR_MAX_DIM) {
+		return nil, false
+	}
+
+	b_mask := sdl.FRect{
+		x = f32(BACKDROP_BLUR_MASK_PAD) - vis_local.x,
+		y = f32(BACKDROP_BLUR_MASK_PAD) - vis_local.y,
+		w = bw,
+		h = bh,
+	}
+	mask_clip := sdl.Rect{0, 0, tex_w, tex_h}
 
 	pixels, perr := make([]u8, cw * ch * 4)
 	if perr != nil || len(pixels) != cw * ch * 4 {
@@ -496,24 +650,24 @@ backdrop_blur_get_mask :: proc(
 			poly = poly_heap
 		}
 		for pt, i in path_pts {
-			poly[i] = {b.x + pt.x * b.w, b.y + pt.y * b.h}
+			poly[i] = {b_mask.x + pt.x * bw, b_mask.y + pt.y * bh}
 		}
 	}
 
 	ras := Surface_Raster{
 		kind         = kind,
-		b            = b,
-		rx           = rx,
-		ry           = ry,
+		b            = b_mask,
+		rx           = rx_eff,
+		ry           = ry_eff,
 		poly         = poly,
 		surf         = dagda.Surface{color = {255, 255, 255, 255}},
 		sx           = 1,
 		sy           = 1,
-		angle        = angle,
+		angle        = angle_eff,
 		opacity      = 1,
 		corner_style = corner_style,
 	}
-	_ = surface_raster_pixels(&ras, pixels, draw_clip)
+	_ = surface_raster_pixels(&ras, pixels, mask_clip)
 
 	alpha, aerr := make([]u8, cw * ch)
 	if aerr != nil || len(alpha) != cw * ch {
@@ -523,13 +677,13 @@ backdrop_blur_get_mask :: proc(
 		alpha[i] = pixels[i * 4 + 3]
 	}
 
-	tex := sdl.CreateTexture(r, .RGBA32, .STATIC, draw_clip.w, draw_clip.h)
+	tex := sdl.CreateTexture(r, .RGBA32, .STATIC, tex_w, tex_h)
 	if tex == nil {
 		delete(alpha)
 		return nil, false
 	}
-	_ = sdl.SetTextureScaleMode(tex, .NEAREST)
-	if !sdl.UpdateTexture(tex, nil, raw_data(pixels), draw_clip.w * 4) {
+	_ = sdl.SetTextureScaleMode(tex, .LINEAR)
+	if !sdl.UpdateTexture(tex, nil, raw_data(pixels), tex_w * 4) {
 		sdl.DestroyTexture(tex)
 		delete(alpha)
 		return nil, false
@@ -539,6 +693,8 @@ backdrop_blur_get_mask :: proc(
 	inserted, merr := map_insert(&s.masks, key, Backdrop_Blur_Mask_Entry{
 		texture  = tex,
 		alpha    = alpha,
+		tex_w    = tex_w,
+		tex_h    = tex_h,
 		bytes    = entry_bytes,
 		last_use = s.tick,
 	})
@@ -557,7 +713,7 @@ backdrop_blur_get_mask :: proc(
 }
 
 // ---------------------------------------------------------------------------
-// Dual Kawase multi-pass blur + clamp-to-edge capture
+// Multi-pass 5-tap pyramid blur + clamp-to-edge capture
 // ---------------------------------------------------------------------------
 
 // backdrop_blur_copy_clamped copies [dx-halo, dy-halo, dw+2*halo, dh+2*halo]
@@ -667,14 +823,14 @@ backdrop_blur_copy_clamped :: proc(
 	return true
 }
 
-// backdrop_blur_kawase_pass renders a 5-tap Dual Kawase average (center + 4
-// diagonal offsets) from src (sw x sh) onto dst (dw x dh) using
-// SDL_RenderTexture with SDL_SCALEMODE_LINEAR and sequential exact alpha
-// weights (1, 1/2, 1/3, 1/4, 1/5). Uniform colours are preserved with zero
-// drift, and SDL_RenderTexture honours bilinear filtering across OpenGL, Metal,
-// Direct3D11/12, Vulkan, and Software renderers.
+// backdrop_blur_pyramid_pass renders an equal-weight 5-tap average (center + 4
+// diagonal bilinear taps) from src (sw x sh) onto dst (dw x dh) using
+// SDL_RenderTexture with SDL_SCALEMODE_LINEAR and sequential running-average
+// alpha weights (1, 1/2, 1/3, 1/4, 1/5). Uniform colours are preserved with
+// zero drift, and SDL_RenderTexture honours bilinear filtering across OpenGL,
+// Metal, Direct3D11/12, Vulkan, and Software renderers.
 @(private = "file")
-backdrop_blur_kawase_pass :: proc(
+backdrop_blur_pyramid_pass :: proc(
 	r: ^sdl.Renderer,
 	src: ^sdl.Texture,
 	sw, sh: c.int,
@@ -741,13 +897,15 @@ backdrop_blur_ensure_sw_mask_tex :: proc(s: ^Backdrop_Blur_State, r: ^sdl.Render
 
 // backdrop_blur_apply_mask_sw applies alpha mask bytes onto comp_tex via
 // RenderReadPixels when SDL_ComposeCustomBlendMode is unsupported (e.g. SDL's
-// software renderer in forced-live unit tests).
+// software renderer in forced-live unit tests), sampling the origin-based mask
+// at (mask_sx, mask_sy) with bilinear interpolation on fractional offsets.
 @(private = "file")
 backdrop_blur_apply_mask_sw :: proc(
 	s: ^Backdrop_Blur_State,
 	r: ^sdl.Renderer,
 	comp_tex: ^sdl.Texture,
-	mask_alpha: []u8,
+	mask_entry: ^Backdrop_Blur_Mask_Entry,
+	mask_sx, mask_sy: f32,
 	dw, dh: c.int,
 ) -> bool {
 	if !sdl.SetRenderTarget(r, comp_tex) {
@@ -769,7 +927,8 @@ backdrop_blur_apply_mask_sw :: proc(
 	defer if m != surf { sdl.DestroySurface(m) }
 
 	w, h := int(dw), int(dh)
-	if int(m.w) < w || int(m.h) < h || len(mask_alpha) < w * h {
+	mw, mh := int(mask_entry.tex_w), int(mask_entry.tex_h)
+	if int(m.w) < w || int(m.h) < h || mw <= 0 || mh <= 0 || len(mask_entry.alpha) < mw * mh {
 		return false
 	}
 	need := w * h * 4
@@ -781,16 +940,54 @@ backdrop_blur_apply_mask_sw :: proc(
 	out := s.sw_mask_scratch[:need]
 	src_bytes := ([^]u8)(m.pixels)
 	pitch := int(m.pitch)
-	for y in 0 ..< h {
-		srow := src_bytes[y * pitch:]
-		drow := out[y * w * 4:]
-		mrow := mask_alpha[y * w:]
-		for x in 0 ..< w {
-			o := x * 4
-			drow[o + 0] = srow[o + 0]
-			drow[o + 1] = srow[o + 1]
-			drow[o + 2] = srow[o + 2]
-			drow[o + 3] = mrow[x]
+	mask_alpha := mask_entry.alpha
+
+	ix0_f := math.floor(mask_sx)
+	iy0_f := math.floor(mask_sy)
+	fx := mask_sx - ix0_f
+	fy := mask_sy - iy0_f
+	ix0 := int(ix0_f)
+	iy0 := int(iy0_f)
+
+	if fx == 0 && fy == 0 {
+		for y in 0 ..< h {
+			srow := src_bytes[y * pitch:]
+			drow := out[y * w * 4:]
+			my := clamp(iy0 + y, 0, mh - 1)
+			mrow := mask_alpha[my * mw:]
+			for x in 0 ..< w {
+				o := x * 4
+				mx := clamp(ix0 + x, 0, mw - 1)
+				drow[o + 0] = srow[o + 0]
+				drow[o + 1] = srow[o + 1]
+				drow[o + 2] = srow[o + 2]
+				drow[o + 3] = mrow[mx]
+			}
+		}
+	} else {
+		wx0 := 1.0 - fx
+		wx1 := fx
+		wy0 := 1.0 - fy
+		wy1 := fy
+		for y in 0 ..< h {
+			srow := src_bytes[y * pitch:]
+			drow := out[y * w * 4:]
+			my0 := clamp(iy0 + y, 0, mh - 1)
+			my1 := clamp(iy0 + y + 1, 0, mh - 1)
+			mrow0 := mask_alpha[my0 * mw:]
+			mrow1 := mask_alpha[my1 * mw:]
+			for x in 0 ..< w {
+				o := x * 4
+				mx0 := clamp(ix0 + x, 0, mw - 1)
+				mx1 := clamp(ix0 + x + 1, 0, mw - 1)
+				top := f32(mrow0[mx0]) * wx0 + f32(mrow0[mx1]) * wx1
+				bot := f32(mrow1[mx0]) * wx0 + f32(mrow1[mx1]) * wx1
+				a := u8(clamp(math.round(top * wy0 + bot * wy1), 0, 255))
+				drow[o + 0] = srow[o + 0]
+				drow[o + 1] = srow[o + 1]
+				drow[o + 2] = srow[o + 2]
+				drow[o + 3] = a
+			}
 		}
 	}
 
@@ -863,8 +1060,18 @@ backdrop_blur_prepare :: proc(
 
 	scale := (sx + sy) * 0.5
 	r_px := dagda.backdrop_blur_clamped_radius(bb) * scale
-	if !(r_px > 0) || backdrop_blur_should_fallback(h) || h.backdrop_blur.scene_source == nil ||
-	   h.backdrop_blur.scene_w <= 0 || h.backdrop_blur.scene_h <= 0 {
+	if backdrop_blur_should_fallback(h) {
+		prep.is_fallback = true
+		return prep
+	}
+	if !(r_px > 0) {
+		// On a live GPU path, radius <= 0 paints tint directly with no blur
+		// pass so animating radius up from 0 is continuous with no visual pop.
+		prep.is_fallback = true
+		prep.paint_tint_only = true
+		return prep
+	}
+	if h.backdrop_blur.scene_source == nil || h.backdrop_blur.scene_w <= 0 || h.backdrop_blur.scene_h <= 0 {
 		prep.is_fallback = true
 		return prep
 	}
@@ -942,17 +1149,17 @@ backdrop_blur_prepare :: proc(
 		return prep
 	}
 
-	// 2. Dual Kawase downsample pass: 0 -> 1 -> ... -> levels.
+	// 2. Pyramid downsample pass: 0 -> 1 -> ... -> levels.
 	for k in 1 ..= levels {
-		if !backdrop_blur_kawase_pass(r, pyr.tex[k - 1], pyr.w[k - 1], pyr.h[k - 1], pyr.tex[k], pyr.w[k], pyr.h[k], offset) {
+		if !backdrop_blur_pyramid_pass(r, pyr.tex[k - 1], pyr.w[k - 1], pyr.h[k - 1], pyr.tex[k], pyr.w[k], pyr.h[k], offset) {
 			prep.is_fallback = true
 			return prep
 		}
 	}
 
-	// 3. Dual Kawase upsample pass: levels -> ... -> 1 -> 0.
+	// 3. Pyramid upsample pass: levels -> ... -> 1 -> 0.
 	for k := levels - 1; k >= 0; k -= 1 {
-		if !backdrop_blur_kawase_pass(r, pyr.tex[k + 1], pyr.w[k + 1], pyr.h[k + 1], pyr.tex[k], pyr.w[k], pyr.h[k], offset) {
+		if !backdrop_blur_pyramid_pass(r, pyr.tex[k + 1], pyr.w[k + 1], pyr.h[k + 1], pyr.tex[k], pyr.w[k], pyr.h[k], offset) {
 			prep.is_fallback = true
 			return prep
 		}
@@ -984,25 +1191,28 @@ backdrop_blur_prepare :: proc(
 	// 5. Mask comp_tex alpha strictly inside the anti-aliased shape silhouette
 	//    (skipped for unrotated sharp rectangles where coverage is 1 everywhere).
 	if !hard {
-		mask_entry, has_mask := backdrop_blur_get_mask(&h.backdrop_blur, r, el.kind, b, rx, ry, path_pts, angle, cstyle, draw_clip)
+		mask_entry, has_mask := backdrop_blur_get_mask(&h.backdrop_blur, r, el.kind, b, rx, ry, path_pts, angle, cstyle)
 		if !has_mask || mask_entry == nil || mask_entry.texture == nil {
 			prep.is_fallback = true
 			return prep
 		}
+		mask_sx := f32(draw_clip.x) - vis_box.x + f32(BACKDROP_BLUR_MASK_PAD)
+		mask_sy := f32(draw_clip.y) - vis_box.y + f32(BACKDROP_BLUR_MASK_PAD)
+		mask_src := sdl.FRect{mask_sx, mask_sy, f32(draw_clip.w), f32(draw_clip.h)}
 		mask_blend := sdl.ComposeCustomBlendMode(
 			.ZERO, .ONE, .ADD,
 			.ZERO, .SRC_ALPHA, .ADD,
 		)
 		if sdl.SetTextureBlendMode(mask_entry.texture, mask_blend) {
 			_ = sdl.SetTextureAlphaMod(mask_entry.texture, 255)
-			if !sdl.RenderTexture(r, mask_entry.texture, nil, &dst_full) {
-				if !backdrop_blur_apply_mask_sw(&h.backdrop_blur, r, pyr.comp_tex, mask_entry.alpha, draw_clip.w, draw_clip.h) {
+			if !sdl.RenderTexture(r, mask_entry.texture, &mask_src, &dst_full) {
+				if !backdrop_blur_apply_mask_sw(&h.backdrop_blur, r, pyr.comp_tex, mask_entry, mask_sx, mask_sy, draw_clip.w, draw_clip.h) {
 					prep.is_fallback = true
 					return prep
 				}
 			}
 		} else {
-			if !backdrop_blur_apply_mask_sw(&h.backdrop_blur, r, pyr.comp_tex, mask_entry.alpha, draw_clip.w, draw_clip.h) {
+			if !backdrop_blur_apply_mask_sw(&h.backdrop_blur, r, pyr.comp_tex, mask_entry, mask_sx, mask_sy, draw_clip.w, draw_clip.h) {
 				prep.is_fallback = true
 				return prep
 			}
@@ -1045,7 +1255,7 @@ backdrop_blur_composite :: proc(h: ^Host, prep: Backdrop_Blur_Prepared) {
 
 @(private = "file")
 backdrop_blur_paint_fallback :: proc(h: ^Host, prep: Backdrop_Blur_Prepared) {
-	col := dagda.backdrop_blur_fallback_color(prep.bb)
+	col := prep.paint_tint_only ? prep.bb.tint : dagda.backdrop_blur_fallback_color(prep.bb)
 	col = transition_scale_color_alpha(col, prep.opacity)
 	if col.a == 0 {
 		return

@@ -1112,13 +1112,14 @@ palette_draw :: proc(h: ^Host, scale_x, scale_y: f32) {
 	pm := palette_metrics(h)
 	panel := palette_rect(h)
 	panel_px := scale_frect({panel.x, panel.y, panel.width, panel.height}, scale_x, scale_y)
-	popup_shadow_draw(h, panel, win_clip, scale_x, scale_y, .Command_Palette) // #310
 	clip := sdl.Rect{
 		x = max(i32(math.floor(panel_px.x)), win_clip.x),
 		y = max(i32(math.floor(panel_px.y)), win_clip.y),
 	}
 	clip.w = max(min(i32(math.ceil(panel_px.x + panel_px.w)), win_clip.x + win_clip.w) - clip.x, 0)
 	clip.h = max(min(i32(math.ceil(panel_px.y + panel_px.h)), win_clip.y + win_clip.h) - clip.y, 0)
+	panel_bb := chrome_surface_prepare_blur(h, .Popup, .Palette, 0, panel, scale_x, scale_y, clip) // #443
+	popup_shadow_draw(h, panel, win_clip, scale_x, scale_y, .Command_Palette) // #310
 	sdl.SetRenderClipRect(r, &clip)
 	defer host_reset_clip(h)
 	fill :: proc(r: ^sdl.Renderer, rect: dagda.Rect, c: sdl.Color, sx, sy: f32) {
@@ -1126,7 +1127,7 @@ palette_draw :: proc(h: ^Host, scale_x, scale_y: f32) {
 		sdl.SetRenderDrawColor(r, c.r, c.g, c.b, c.a)
 		fill_rect_snapped(r, px)
 	}
-	panel_surface := chrome_surface_fill(h, .Popup, .Palette, 0, panel, scale_x, scale_y, clip) // #313
+	panel_surface := chrome_surface_fill(h, .Popup, .Palette, 0, panel, scale_x, scale_y, clip, panel_bb) // #313
 	if !panel_surface {
 		fill(r, panel, ch.popup, scale_x, scale_y)
 	}

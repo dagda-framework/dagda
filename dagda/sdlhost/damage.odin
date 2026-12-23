@@ -1517,6 +1517,9 @@ damage_record_chrome_blur :: proc(
 	scale_x, scale_y: f32,
 	output_clip: sdl.Rect,
 ) {
+	if backdrop_blur_should_fallback(h) {
+		return
+	}
 	if surf, ok := chrome_surface(h, slot); ok {
 		if bb, has_bb := dagda.surface_backdrop_blur(surf); has_bb {
 			px := scale_frect({rect.x, rect.y, rect.width, rect.height}, scale_x, scale_y)
@@ -1872,6 +1875,7 @@ damage_compute_hashes :: proc(
 	}
 
 	output_clip := sdl.Rect{0, 0, out_w, out_h}
+	blur_live := !backdrop_blur_should_fallback(h)
 
 	// Popover panel bounds and clip (if shown).
 	pop_shown := false
@@ -1948,7 +1952,7 @@ damage_compute_hashes :: proc(
 		damage_scatter(d, paint_px, hv)
 
 		// Record expanded blur footprint for live backdrop-blurred elements (#443).
-		if !backdrop_blur_should_fallback(h) {
+		if blur_live {
 			el_scale := frame_canvas_scale(h.frame, el.zoomed)
 			s_px := el_scale * (scale_x + scale_y) * 0.5
 			box_px := scale_frect({el_bounds.x, el_bounds.y, el_bounds.width, el_bounds.height}, scale_x, scale_y)
@@ -2036,9 +2040,24 @@ damage_compute_hashes :: proc(
 			dh_f32(&hv, tr.opacity_cur)
 			dh_string(&hv, tr.snap_text)
 			damage_scatter(d, paint_px, hv)
-			if tr.has_snap_graphic && !backdrop_blur_should_fallback(h) {
-				if bb, has_bb := graphic_resolved_backdrop_blur(tr.snap_graphic); has_bb {
-					damage_record_blur_footprint(h, bb, box, el_scale * (scale_x + scale_y) * 0.5, tr.snap_rotation, clip, output_clip)
+			if blur_live {
+				if tr.has_snap_graphic {
+					if bb, has_bb := graphic_resolved_backdrop_blur(tr.snap_graphic); has_bb {
+						damage_record_blur_footprint(h, bb, box, el_scale * (scale_x + scale_y) * 0.5, tr.snap_rotation, clip, output_clip)
+					}
+				}
+				if el.kind == .Button && tr.has_snap_button_style {
+					inter := button_interaction(h, el)
+					if active, has_active := dagda.button_surface_for(tr.snap_button_style, dagda.button_surface_state(inter)); has_active {
+						if bb, has_bb := dagda.surface_backdrop_blur(active); has_bb {
+							b_box := box
+							if off, has_off := dagda.button_pressed_offset(tr.snap_button_style, inter.pressed); has_off {
+								b_box.x += off.x * el_scale * scale_x
+								b_box.y += off.y * el_scale * scale_y
+							}
+							damage_record_blur_footprint(h, bb, b_box, el_scale * (scale_x + scale_y) * 0.5, 0, clip, output_clip)
+						}
+					}
 				}
 			}
 		}
@@ -2525,6 +2544,8 @@ damage_draw_frame :: proc(h: ^Host) {
 	defer atlas_frame_end(&h.font)
 
 	shadow_frame_begin(&h.shadow_cache) // #310
+	backdrop_blur_frame_begin(h)        // #443: resolve live/fallback once per frame & age pyramids
+	defer backdrop_blur_frame_end(h)
 	image_frame_begin(h)                // #343
 	popover_follow_anchor(h)            // #346: update caret popover bounds before hashing
 	overlay_motion_prepare_buttons(h)   // #438: reconcile button color targets before hashing

@@ -92,6 +92,31 @@ chrome_surfaces_over :: proc(out: ^dagda.Palette, top: dagda.Palette) {
 	}
 }
 
+// chrome_surface_prepare_blur captures and blurs the clean scene behind a
+// chrome popup BEFORE popup_shadow_draw paints its drop shadow (#443).
+@(private = "package")
+chrome_surface_prepare_blur :: proc(
+	h: ^Host,
+	slot: dagda.Chrome_Surface_Slot,
+	part: Chrome_Part,
+	index: int,
+	rect: dagda.Rect,
+	scale_x, scale_y: f32,
+	clip: sdl.Rect,
+) -> Backdrop_Blur_Prepared {
+	surf, ok := chrome_surface(h, slot)
+	if !ok || h.renderer == nil || !(rect.width > 0 && rect.height > 0) || clip.w <= 0 || clip.h <= 0 {
+		return {}
+	}
+	bb, has_bb := dagda.surface_backdrop_blur(surf)
+	if !has_bb {
+		return {}
+	}
+	px := scale_frect({rect.x, rect.y, rect.width, rect.height}, scale_x, scale_y)
+	el := dagda.Resolved_Element{info = {id = chrome_surface_id(part, index)}, kind = .Rectangle}
+	return backdrop_blur_prepare(h, el, px, bb, 0, nil, scale_x, scale_y, 0, 1, clip)
+}
+
 // chrome_surface_fill paints rect (logical window points) with slot's
 // surface inside clip (output pixels). False means the slot has no surface
 // this frame and the caller paints its flat colour, exactly as before.

@@ -19,9 +19,11 @@ Backdrop_Blur :: struct {
 ```
 
 - `radius`: blur radius in logical points (or canvas units on a canvas, scaled
-  like `corner_radius`). Values `<= 0` or non-finite disable blurring and paint
-  the fallback colour instead; values above `BACKDROP_BLUR_MAX_RADIUS` (`64`)
-  are clamped.
+  like `corner_radius`). Values above `BACKDROP_BLUR_MAX_RADIUS` (`64`) are
+  clamped. On a live GPU path, `radius <= 0` (or non-finite) skips the blur
+  passes and paints `tint` directly so animating `radius` smoothly up from `0`
+  has no visual pop; on software/`--snap`/high-contrast fallback paths it paints
+  the deterministic `fallback` colour.
 - `tint`: straight-alpha colour composited over the blurred backdrop inside the
   element's shape.
 - `fallback`: optional explicit colour used whenever live blur is unavailable or
@@ -46,11 +48,19 @@ Backdrop_Blur :: struct {
    `pressed_surface`, or `disabled_surface`.
 4. **Host chrome surfaces (`dagda.Palette`)** — via `chrome_popup_surface`,
    `chrome_bar_surface`, or `chrome_highlight_surface`, giving built-in
-   popovers, menus, dropdowns, and tooltips frosted glass automatically.
+   popovers, menus, dropdowns, tooltips, colour pickers, and the command
+   palette frosted glass automatically.
 
-When an element has both a drop `shadow` and a `backdrop_blur`, the host
-captures the clean scene behind the element *before* painting its shadow so the
-blurred glass never absorbs its own drop shadow.
+When an element or host chrome popup has both a drop `shadow` and a
+`backdrop_blur`, the host captures the clean scene behind it *before* painting
+its shadow so the blurred glass never absorbs its own drop shadow. (Built-in
+overlays fading out—popovers, menus, dropdowns, and tooltips—capture their
+exit texture once at dismissal, so their backdrop stays frozen during the
+short exit fade.)
+
+Driver `inspect` and `tree` report `backdrop_blur` inside the element's
+`"surface"` object whether it was attached via `Surface.backdrop_blur`,
+`Graphic.backdrop_blur`, `Button_Style`, or a `Palette` chrome surface.
 
 ## Rendering Paths
 
@@ -59,17 +69,20 @@ blurred glass never absorbs its own drop shadow.
 On hardware-accelerated SDL3 renderers, the host captures the expanded blur
 footprint from the active scene render target (`h.damage.target` when dirty
 regions are active, or a cached scene render target when dirty regions are
-disabled) with clamp-to-edge padding, runs a multi-pass Dual Kawase
-downsample/upsample blur via SDL3 render targets with `SDL_SCALEMODE_LINEAR`,
-overlays `tint`, masks the result to the element's anti-aliased shape
-silhouette, and composites it at the element's `opacity`.
+disabled) with clamp-to-edge padding, runs a multi-pass 5-tap pyramid
+downsample/upsample blur (center + 4 diagonal bilinear taps with equal 1/5
+running-average weights) via SDL3 render targets with `SDL_SCALEMODE_LINEAR`,
+overlays `tint`, masks the result to a position-independent cached
+anti-aliased shape silhouette, and composites it at the element's `opacity`.
+When `radius <= 0`, the blur pyramid is skipped and `tint` is painted directly
+for smooth radius animations.
 
 ### Deterministic software / `--snap` fallback
 
 On the software renderer (used by `--snap`, `--final-frame`, headless runs, and
 `sdlhost.render_png`), when system high-contrast mode is active
-(`Contrast_Mode.High`), or when `radius <= 0`, the host paints the
-deterministic solid/tinted fallback colour (`backdrop_blur_fallback_color`)
+(`Contrast_Mode.High`), or when `DAGDA_BACKDROP_BLUR=0` is set, the host paints
+the deterministic solid/tinted fallback colour (`backdrop_blur_fallback_color`)
 clipped to the exact same anti-aliased shape so headless snapshots stay 100%
 byte-identical across machines.
 

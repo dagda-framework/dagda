@@ -155,12 +155,15 @@ def main() -> int:
         assert dark1.read_bytes() != light1.read_bytes(), "--dark and --light snaps should differ"
 
         tree_data = json.loads(dark_tree.read_text())
-        sidebar_nodes = [e for e in tree_data["elements"] if e["role"] == "blur.sidebar"]
-        assert len(sidebar_nodes) == 1, f"expected blur.sidebar in tree: {sidebar_nodes}"
-        assert "surface" in sidebar_nodes[0] and "backdrop_blur" in sidebar_nodes[0]["surface"], (
-            f"expected surface.backdrop_blur in driver tree, got {sidebar_nodes[0]}"
-        )
-        assert sidebar_nodes[0]["surface"]["backdrop_blur"]["radius"] == 18
+        for role, want_radius in (("blur.sidebar", 18), ("blur.popover", 18), ("blur.dock", 18)):
+            nodes = [e for e in tree_data["elements"] if e["role"] == role]
+            assert len(nodes) == 1, f"expected {role} in tree: {nodes}"
+            assert "surface" in nodes[0] and "backdrop_blur" in nodes[0]["surface"], (
+                f"expected surface.backdrop_blur on {role} in driver tree, got {nodes[0]}"
+            )
+            assert nodes[0]["surface"]["backdrop_blur"]["radius"] == want_radius, (
+                f"unexpected blur radius on {role}: {nodes[0]['surface']['backdrop_blur']}"
+            )
 
         snap_dark_img = read_png_rgba(dark1)
         assert snap_dark_img[:2] == (920, 580), f"unexpected snap size {snap_dark_img[:2]}"
@@ -218,7 +221,10 @@ def main() -> int:
             assert "DAGDA_DAMAGE_CHECK FAILED" not in stderr_txt, f"damage check failed:\n{stderr_txt}"
 
         # 3. Live OpenGL GPU session under DAGDA_DAMAGE_CHECK=1 (when offscreen/opengl is available).
+        #    Fail loudly if the app hangs, crashes, or exits for any reason other than
+        #    SDL reporting offscreen/OpenGL unavailable on this host.
         gl_note = "no offscreen/opengl on this host"
+        require_gl = os.environ.get("DAGDA_REQUIRE_GL", "") in ("1", "true", "yes")
         sock_gl = tmp_path / "gl.sock"
         gl_env = dict(
             os.environ,
@@ -234,8 +240,11 @@ def main() -> int:
             stdout=subprocess.DEVNULL,
             stderr=subprocess.PIPE,
         )
+        gl_started = False
+        gl_err_txt = ""
         try:
             if wait_for_socket(sock_gl, gl_proc, timeout_s=8.0):
+                gl_started = True
                 gl_before = tmp_path / "gl_before.png"
                 gl_after = tmp_path / "gl_after.png"
                 subprocess.run([str(client_bin), str(sock_gl), "capture", "--out", str(gl_before)], check=True)
@@ -251,14 +260,35 @@ def main() -> int:
                 gl_mut = region_diffs(gl_img1, gl_img2, 456, 250, 770, 290)
                 assert gl_mut > 1000, f"expected live OpenGL popover to re-blur on background mutation, got {gl_mut} diffs"
                 gl_note = f"opengl live OK (vs_fallback={vs_fallback}, bg_shift={gl_mut})"
-        finally:
-            gl_proc.terminate()
-            try:
+            else:
+                rc = gl_proc.poll()
+                if rc is None:
+                    gl_proc.kill()
+                    _, gl_err = gl_proc.communicate(timeout=5)
+                    gl_err_txt = gl_err.decode("utf-8", errors="replace")
+                    raise AssertionError(f"OpenGL app hung without opening socket:\n{gl_err_txt}")
                 _, gl_err = gl_proc.communicate(timeout=5)
-            except subprocess.TimeoutExpired:
-                gl_proc.kill()
-                _, gl_err = gl_proc.communicate()
-            gl_err_txt = gl_err.decode("utf-8", errors="replace")
+                gl_err_txt = gl_err.decode("utf-8", errors="replace")
+                gl_unavailable = (
+                    rc == 1
+                    and (
+                        "SDL_Init failed:" in gl_err_txt
+                        or "SDL_CreateWindowAndRenderer failed:" in gl_err_txt
+                    )
+                )
+                if require_gl or not gl_unavailable:
+                    raise AssertionError(
+                        f"OpenGL app failed unexpectedly (rc={rc}, require_gl={require_gl}):\n{gl_err_txt}"
+                    )
+        finally:
+            if gl_started:
+                gl_proc.terminate()
+                try:
+                    _, gl_err = gl_proc.communicate(timeout=5)
+                except subprocess.TimeoutExpired:
+                    gl_proc.kill()
+                    _, gl_err = gl_proc.communicate()
+                gl_err_txt = gl_err.decode("utf-8", errors="replace")
             assert "DAGDA_DAMAGE_CHECK FAILED" not in gl_err_txt, f"OpenGL damage check failed:\n{gl_err_txt}"
 
         print(f"e2e_backdrop_blur: OK (--snap dark/light deterministic, sw-live damage check clean, {gl_note})")

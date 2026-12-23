@@ -379,7 +379,8 @@ test_backdrop_blur_software_fallback_deterministic :: proc(t: ^testing.T) {
 	h3.appearance.current.contrast = .High
 	testing.expect(t, backdrop_blur_should_fallback(&h3))
 
-	// Radius <= 0 uses fallback even when force_live_for_test is true.
+	// Radius <= 0 on a live path paints tint directly (no blur pass, no jump to opaque fallback)
+	// so animating radius smoothly from 0 -> R has no visual pop.
 	a4 := a3
 	a4.panel_blur.radius = 0
 	h4, s4, ok4 := bb_make_host(t, &a4, force_live = true)
@@ -387,7 +388,23 @@ test_backdrop_blur_software_fallback_deterministic :: proc(t: ^testing.T) {
 	defer bb_destroy_host(&h4, s4)
 	testing.expect(t, host_render(&h4))
 	testing.expect_value(t, h4.backdrop_blur.live_draws, u64(0))
-	testing.expect(t, h4.backdrop_blur.fallback_draws > 0)
+	px4, w4, _, r4 := bb_read_rgba(h4.renderer)
+	if !testing.expect(t, r4) { return }
+	defer delete(px4)
+	// Over red bg_bar_color (240, 50, 60) with translucent tint (32, 38, 52, 160),
+	// red channel stays visibly blended (~109) rather than opaque fallback (48, 54, 68).
+	live_r0 := bb_pixel_at(px4, w4, 300, 170)
+	testing.expectf(t, int(live_r0.r) > 85, "expected radius=0 live path to blend tint over bg, got %v", live_r0)
+
+	// On fallback path (software / --snap / high contrast), radius <= 0 still paints explicit fallback.
+	h5, s5, ok5 := bb_make_host(t, &a4, force_live = false)
+	if !ok5 { return }
+	defer bb_destroy_host(&h5, s5)
+	testing.expect(t, host_render(&h5))
+	px5, w5, _, r5 := bb_read_rgba(h5.renderer)
+	if !testing.expect(t, r5) { return }
+	defer delete(px5)
+	testing.expect_value(t, bb_pixel_at(px5, w5, 300, 170), dagda.Color{48, 54, 68, 255})
 	_ = w1
 }
 
@@ -609,4 +626,321 @@ test_backdrop_blur_opengl_live :: proc(t: ^testing.T) {
 	testing.expect(t, host_render(&h))
 	testing.expect_value(t, h.damage.last.full_repaint, false)
 	testing.expect_value(t, h.damage.last_failure.failed, false)
+}
+
+@(test)
+test_backdrop_blur_exiting_styled_button_opengl_live :: proc(t: ^testing.T) {
+	sync.mutex_guard(&sdl_test_mu)
+	gpu_buf: [32]u8
+	gpu_want, err := os.lookup_env_buf(gpu_buf[:], "DAGDA_GPU_RENDERER")
+	if err != nil || len(gpu_want) == 0 {
+		return // opt-in GPU test, run with SDL_VIDEODRIVER=offscreen DAGDA_GPU_RENDERER=opengl
+	}
+	if !sdl.Init({.VIDEO}) {
+		testing.fail_now(t, "SDL_Init(.VIDEO) failed")
+	}
+	defer sdl.Quit()
+
+	win := sdl.CreateWindow("bb-exit-btn-gpu", 480, 320, {.HIDDEN})
+	if !testing.expect(t, win != nil) { return }
+	defer sdl.DestroyWindow(win)
+
+	cname := make([]u8, len(gpu_want) + 1)
+	defer delete(cname)
+	copy(cname, gpu_want)
+	r := sdl.CreateRenderer(win, cstring(raw_data(cname)))
+	if !testing.expect(t, r != nil) { return }
+
+	a := BB_Exit_Button_App{
+		show_button  = true,
+		bg_bar_color = {235, 50, 60, 255},
+	}
+	h: Host
+	h.window = win
+	h.renderer = r
+	h.viewport = {480, 320}
+	h.app = App{
+		title         = "bb-exit-btn-gpu",
+		width         = 480,
+		height        = 320,
+		user_data     = &a,
+		canvas        = bb_exit_btn_canvas,
+		graphics      = a.graphics[:],
+		button_styles = a.btn_styles[:],
+		transitions   = a.transitions[:],
+	}
+	if !testing.expect(t, font_init_ex(&h.font, false)) {
+		sdl.DestroyRenderer(r)
+		return
+	}
+	defer font_destroy(&h.font)
+	host_init_window_resources(&h, true, driven_clock = true, video_driver = "offscreen")
+	defer {
+		h.window = nil
+		host_destroy_window_resources(&h)
+	}
+	h.damage.check_enabled = true
+	h.damage.check_record_only = true
+	appearance_init(&h, true)
+	if !testing.expect(t, host_rebuild_frame(&h)) { return }
+
+	testing.expect(t, host_render(&h))
+	testing.expect_value(t, h.damage.last_failure.failed, false)
+	testing.expect(t, h.backdrop_blur.live_draws > 0)
+
+	a.show_button = false
+	testing.expect(t, host_rebuild_frame(&h))
+	testing.expect(t, len(h.transitions.exiting_order) == 1)
+
+	for col in ([3]dagda.Color{{40, 230, 80, 255}, {40, 120, 240, 255}, {240, 210, 40, 255}}) {
+		_ = transition_advance(&h, 50.0)
+		a.bg_bar_color = col
+		testing.expect(t, host_rebuild_frame(&h))
+		testing.expect(t, host_render(&h))
+		testing.expect_value(t, h.damage.last.full_repaint, false)
+		testing.expect_value(t, h.damage.last_failure.failed, false)
+	}
+}
+
+// Regression test for PR #469 review finding #1:
+// An exiting styled .Button with surface.backdrop_blur must record its expanded
+// blur footprint in damage.odin AND keep backdrop_blur_frame_needs_live true
+// during the entire exit fade while background content behind it mutates.
+@(private = "file")
+BB_Exit_Button_App :: struct {
+	elements:     [3]dagda.Canvas_Element,
+	graphics:     [2]Graphic,
+	btn_styles:   [1]dagda.Button_Style_Entry,
+	transitions:  [1]dagda.Element_Transition,
+	show_button:  bool,
+	bg_bar_color: dagda.Color,
+}
+
+@(private = "file")
+bb_exit_btn_canvas :: proc(data: rawptr) -> dagda.Canvas {
+	a := (^BB_Exit_Button_App)(data)
+	a.elements[0] = {info = {id = 1, role = "eb.bg"}, kind = .Rectangle, bounds = {0, 0, 480, 320}}
+	a.elements[1] = {info = {id = 2, role = "eb.bar"}, kind = .Rectangle, bounds = {100, 110, 260, 100}}
+	a.elements[2] = {info = {id = 3, role = "eb.btn"}, kind = .Button, text = "Frosted", bounds = {140, 130, 180, 56}}
+	a.graphics = {
+		{id = 1, fill = {22, 26, 36, 255}},
+		{id = 2, fill = a.bg_bar_color},
+	}
+	a.btn_styles = {{
+		id = 3,
+		style = {
+			corner_radius = 12,
+			corner_style  = .Continuous,
+			surface = dagda.Surface{
+				backdrop_blur = dagda.Backdrop_Blur{
+					radius   = 14,
+					tint     = {30, 38, 56, 110},
+					fallback = dagda.Color{30, 38, 56, 240},
+				},
+			},
+		},
+	}}
+	a.transitions = {{
+		id   = 3,
+		exit = dagda.transition_exit(curve = dagda.transition_ease_out(240)),
+	}}
+	count := a.show_button ? 3 : 2
+	return {size = {480, 320}, elements = a.elements[:count]}
+}
+
+@(test)
+test_backdrop_blur_exiting_styled_button_damage_check :: proc(t: ^testing.T) {
+	sync.mutex_guard(&sdl_test_mu)
+	a := BB_Exit_Button_App{
+		show_button  = true,
+		bg_bar_color = {235, 50, 60, 255},
+	}
+	surf := sdl.CreateSurface(480, 320, .RGBA32)
+	if !testing.expect(t, surf != nil) { return }
+	defer sdl.DestroySurface(surf)
+	r := sdl.CreateSoftwareRenderer(surf)
+	if !testing.expect(t, r != nil) { return }
+
+	h: Host
+	h.renderer = r
+	h.viewport = {480, 320}
+	h.app = App{
+		title         = "bb-exit-btn-test",
+		width         = 480,
+		height        = 320,
+		user_data     = &a,
+		canvas        = bb_exit_btn_canvas,
+		graphics      = a.graphics[:],
+		button_styles = a.btn_styles[:],
+		transitions   = a.transitions[:],
+	}
+	if !testing.expect(t, font_init_ex(&h.font, false)) {
+		sdl.DestroyRenderer(r)
+		return
+	}
+	defer font_destroy(&h.font)
+	host_init_window_resources(&h, true, driven_clock = true, video_driver = "dummy")
+	defer host_destroy_window_resources(&h)
+	h.damage.check_enabled = true
+	h.damage.check_record_only = true
+	h.backdrop_blur.force_live_for_test = true
+	appearance_init(&h, true)
+	if !testing.expect(t, host_rebuild_frame(&h)) { return }
+
+	// Frame 1: button visible over red bar.
+	testing.expect(t, host_render(&h))
+	testing.expect_value(t, h.damage.last_failure.failed, false)
+	testing.expect(t, h.backdrop_blur.live_draws > 0)
+
+	// Remove the button (starts exit fade) and mutate the background behind it
+	// across multiple exit frames. Partial and full repaints must match pixel-for-pixel!
+	a.show_button = false
+	testing.expect(t, host_rebuild_frame(&h))
+	testing.expect(t, len(h.transitions.exiting_order) == 1)
+	testing.expect(t, backdrop_blur_frame_needs_live(&h))
+
+	colors := [3]dagda.Color{{40, 230, 80, 255}, {40, 120, 240, 255}, {240, 210, 40, 255}}
+	for col in colors {
+		_ = transition_advance(&h, 50.0)
+		a.bg_bar_color = col
+		testing.expect(t, host_rebuild_frame(&h))
+		testing.expect(t, backdrop_blur_frame_needs_live(&h))
+		testing.expect(t, host_render(&h))
+		testing.expect_value(t, h.damage.last.full_repaint, false)
+		testing.expect_value(t, h.damage.last_failure.failed, false)
+	}
+
+	// Verify full-repaint mode (DAGDA_FULL_REPAINT=1) also keeps live blur active
+	// when the exiting button is the ONLY blurred element in the scene!
+	h.damage.disabled = true
+	draws_before := h.backdrop_blur.live_draws
+	fb_before := h.backdrop_blur.fallback_draws
+	_ = transition_advance(&h, 30.0)
+	testing.expect(t, backdrop_blur_frame_needs_live(&h))
+	testing.expect(t, host_render(&h))
+	testing.expect(t, h.backdrop_blur.live_draws > draws_before)
+	testing.expect_value(t, h.backdrop_blur.fallback_draws, fb_before)
+}
+
+// Regression test for PR #469 review finding #3:
+// Sub-pixel motion of a blurred rounded panel must reuse the cached mask texture
+// instead of thrashing on fractional x/y screen coordinates.
+@(private = "file")
+BB_Slide_App :: struct {
+	elements: [3]dagda.Canvas_Element,
+	graphics: [3]Graphic,
+	panel_x:  f32,
+	panel_y:  f32,
+}
+
+@(private = "file")
+bb_slide_canvas :: proc(data: rawptr) -> dagda.Canvas {
+	a := (^BB_Slide_App)(data)
+	a.elements = {
+		{info = {id = 1, role = "sl.bg"}, kind = .Rectangle, bounds = {0, 0, 480, 320}},
+		{info = {id = 2, role = "sl.stripe"}, kind = .Rectangle, bounds = {180, 40, 120, 240}},
+		{info = {id = 3, role = "sl.panel"}, kind = .Rectangle, bounds = {a.panel_x, a.panel_y, 140, 96}},
+	}
+	a.graphics = {
+		{id = 1, fill = {22, 26, 36, 255}},
+		{id = 2, fill = {230, 60, 70, 255}},
+		{
+			id            = 3,
+			corner_radius = 18,
+			corner_style  = .Continuous,
+			backdrop_blur = dagda.Backdrop_Blur{radius = 12, tint = {255, 255, 255, 50}},
+		},
+	}
+	return {size = {480, 320}, elements = a.elements[:]}
+}
+
+@(test)
+test_backdrop_blur_mask_cache_subpixel_motion :: proc(t: ^testing.T) {
+	sync.mutex_guard(&sdl_test_mu)
+	a := BB_Slide_App{panel_x = 120.0, panel_y = 80.0}
+	surf := sdl.CreateSurface(480, 320, .RGBA32)
+	if !testing.expect(t, surf != nil) { return }
+	defer sdl.DestroySurface(surf)
+	r := sdl.CreateSoftwareRenderer(surf)
+	if !testing.expect(t, r != nil) { return }
+
+	h: Host
+	h.renderer = r
+	h.viewport = {480, 320}
+	h.app = App{
+		title     = "bb-slide-test",
+		width     = 480,
+		height    = 320,
+		user_data = &a,
+		canvas    = bb_slide_canvas,
+		graphics  = a.graphics[:],
+	}
+	if !testing.expect(t, font_init_ex(&h.font, false)) {
+		sdl.DestroyRenderer(r)
+		return
+	}
+	defer font_destroy(&h.font)
+	host_init_window_resources(&h, true, driven_clock = true, video_driver = "dummy")
+	defer host_destroy_window_resources(&h)
+	h.damage.check_enabled = true
+	h.damage.check_record_only = true
+	h.backdrop_blur.force_live_for_test = true
+	appearance_init(&h, true)
+
+	for step in 0 ..< 20 {
+		a.panel_x = 120.0 + f32(step) * 2.37
+		a.panel_y = 80.0 + f32(step) * 1.23
+		if !testing.expect(t, host_rebuild_frame(&h)) { return }
+		testing.expect(t, host_render(&h))
+		testing.expect_value(t, h.damage.last_failure.failed, false)
+	}
+	// Constant size/radius sliding across 20 fractional positions -> exactly 1 cached mask!
+	testing.expect_value(t, len(h.backdrop_blur.masks), 1)
+}
+
+@(test)
+test_backdrop_blur_pyramid_pool_aging_and_unused_graphics :: proc(t: ^testing.T) {
+	sync.mutex_guard(&sdl_test_mu)
+	a := BB_Test_App{
+		panel_blur   = {radius = 16, tint = {255, 255, 255, 50}},
+		panel_corner = .Continuous,
+		panel_radius = 16,
+		bg_bar_color = {200, 40, 40, 255},
+		halo_color   = {22, 26, 36, 255},
+	}
+	h, surf, ok := bb_make_host(t, &a, force_live = true)
+	if !ok { return }
+	defer bb_destroy_host(&h, surf)
+
+	// Render once to allocate a pyramid in the pool.
+	testing.expect(t, host_render(&h))
+	testing.expect_value(t, len(h.backdrop_blur.pyramids), 1)
+	testing.expect(t, h.backdrop_blur.pyramid_bytes > 0)
+	testing.expect(t, h.backdrop_blur.pyramid_bytes <= BACKDROP_BLUR_POOL_MAX_BYTES)
+
+	// Verify Graphic.backdrop_blur is also reported in driver surface_reports (#443).
+	rep, has_rep := dagda.surface_report_of(h.frame, 14)
+	testing.expect(t, has_rep && rep.has_surface)
+	bb_rep, has_bb_rep := dagda.surface_backdrop_blur(rep.surface)
+	testing.expect(t, has_bb_rep)
+	testing.expect_value(t, dagda.backdrop_blur_clamped_radius(bb_rep), f32(16))
+
+	// Advance frame_index past BACKDROP_BLUR_POOL_MAX_IDLE without using the pyramid -> pruned!
+	for _ in 0 ..= int(BACKDROP_BLUR_POOL_MAX_IDLE) + 1 {
+		backdrop_blur_frame_begin(&h)
+		backdrop_blur_frame_end(&h)
+	}
+	testing.expect_value(t, len(h.backdrop_blur.pyramids), 0)
+	testing.expect_value(t, h.backdrop_blur.pyramid_bytes, i64(0))
+
+	// Verify backdrop_blur_frame_needs_live ignores unused graphics not in h.frame.elements.
+	a.panel_blur.radius = 0
+	testing.expect(t, host_rebuild_frame(&h))
+	unused_g := [2]Graphic{
+		{id = 1, fill = {22, 26, 36, 255}},
+		{id = 9999, backdrop_blur = dagda.Backdrop_Blur{radius = 18, tint = {255, 255, 255, 60}}},
+	}
+	h.app.graphics = unused_g[:]
+	testing.expect(t, host_rebuild_frame(&h))
+	testing.expect(t, !backdrop_blur_frame_needs_live(&h))
 }

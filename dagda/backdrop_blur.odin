@@ -12,9 +12,11 @@ import "core:math"
 // same way as corner_radius.
 //
 // When live blur is unavailable or disabled (on the software renderer, during
-// headless --snap captures, when high contrast is enabled, or when radius <= 0),
-// the host paints a deterministic solid/tinted fallback surface using fallback
-// if provided, or an elevated-opacity tint via backdrop_blur_fallback_color.
+// headless --snap captures, when high contrast is enabled, or when forced via
+// DAGDA_BACKDROP_BLUR=0), the host paints a deterministic solid/tinted fallback
+// surface using fallback if provided, or an elevated-opacity tint via
+// backdrop_blur_fallback_color. On a live GPU path, radius <= 0 paints tint
+// directly with no blur pass so animating radius up from 0 is continuous.
 
 BACKDROP_BLUR_MAX_RADIUS        :: f32(64)
 BACKDROP_BLUR_MAX_LEVELS        :: 4
@@ -46,9 +48,10 @@ backdrop_blur_valid :: proc(b: Backdrop_Blur) -> bool {
 	return backdrop_blur_clamped_radius(b) > 0
 }
 
-// backdrop_blur_params returns the Dual Kawase pyramid depth (1..4), per-pass
-// diagonal tap offset in source texels, and conservative sampling reach in
-// physical pixels for a blur of radius_px physical pixels.
+// backdrop_blur_params returns the pyramid depth (1..4), per-pass diagonal
+// tap offset in source texels, and conservative sampling reach in physical
+// pixels for a 5-tap multi-pass downsample/upsample blur of radius_px physical
+// pixels.
 //
 // reach_px is derived directly from levels and offset so that dirty-region
 // invalidation and backdrop capture padding strictly contain every source pixel
@@ -91,7 +94,8 @@ backdrop_blur_halo_px :: proc(b: Backdrop_Blur, scale: f32) -> i32 {
 }
 
 // backdrop_blur_fallback_color returns the deterministic colour painted when
-// live backdrop blur is unavailable, disabled, or has radius <= 0.
+// live backdrop blur is unavailable or disabled (software renderer, --snap,
+// high contrast, or DAGDA_BACKDROP_BLUR=0).
 //
 // If fallback is explicitly set, that colour is returned verbatim (including
 // alpha 0 to suppress painting). Otherwise, tint is returned with its alpha
