@@ -14,6 +14,12 @@ Run the showcase app and its end-to-end test:
 SDL_VIDEODRIVER=dummy python3 examples/kit/tests/e2e_kit.py
 ```
 
+`controls.attach(&ui, &app)` preserves and merges any app-supplied
+`App.field_styles` and `App.scroll_containers` alongside kit-managed entries,
+copying the app's slices at `attach()` and again on each `ui_end()`. Update
+those app-owned tables before `ui_end()` (and re-call `attach()` if you point
+an `App` field at a new slice) so changes take effect on the same frame.
+
 ## Components
 
 ### Dialog (`dagda/controls/dialog.odin`)
@@ -44,7 +50,8 @@ SDL_VIDEODRIVER=dummy python3 examples/kit/tests/e2e_kit.py
   `dagda.Scroll_Container` + `dagda.Virtual_List_Spec` so lists of 1,000+
   options emit only the visible slice per frame. Reopening after picking an
   item shows all options (with the picked item highlighted and scrolled into
-  view) until the user edits the filter text. Wire `controls.COMBOBOX_KEYMAP`
+  view), while reopening with a typed filter query keeps filtering against that
+  query. Wire `controls.COMBOBOX_KEYMAP`
   and `controls.combobox_actions()` with a `"combobox"` `Key_Context` on the
   input ID so `Up`/`Down`/`PageUp`/`PageDown`/`Enter`/`Escape` work while
   typing in the filter input, and forward unhandled actions to

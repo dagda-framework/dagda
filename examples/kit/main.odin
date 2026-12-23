@@ -310,17 +310,24 @@ build_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 	controls.select_popup(ui, &s.sel, {ID_SELECT, "kit.select"}, s.sel_options[:])
 	controls.combobox_popup(ui, &s.combo, {ID_COMBO, "kit.combobox"}, s.combo_options)
 
-	// 4. Non-modal dialog, then stacked corner toasts (layered below any modal scrim).
+	// 4. Stacked corner toasts (layered below non-modal and modal dialogs so
+	// toasts never bury dialog actions or intercept clicks on them).
+	controls.toasts(ui, &s.toasts)
+
+	// 5. Non-modal dialog placed in the lower-left of the workspace, clear of
+	// the bottom-right toast stack and painted above toasts even on narrow windows.
 	if s.nonmodal_dlg.open {
-		nd := controls.dialog_begin(ui, {ID_NONMODAL_DLG, "kit.dialog.nonmodal"}, "Quick Inspector", {340, 176}, modal = false, origin = dagda.Point{size.width - 376, size.height - 208})
-		controls.label(ui, {ID_NONMODAL_BODY, "kit.dialog.nonmodal.body"}, {nd.body.x, nd.body.y, nd.body.width, controls.px(t, 24)}, "Non-modal dialog: background remains interactive.", .Body)
+		toast_col_left := size.width - controls.px(t, 340) - controls.px(t, 16)
+		nonmodal_w := controls.px(t, 332)
+		nonmodal_x := min(cx, max(toast_col_left - nonmodal_w - controls.px(t, 14), pad))
+		nd := controls.dialog_begin(ui, {ID_NONMODAL_DLG, "kit.dialog.nonmodal"}, "Quick Inspector", {332, 176}, modal = false, origin = dagda.Point{nonmodal_x, size.height - 208})
+		controls.label(ui, {ID_NONMODAL_BODY, "kit.dialog.nonmodal.body"}, {nd.body.x, nd.body.y, nd.body.width, controls.px(t, 24)}, "Background stays interactive while open.", .Body)
 		controls.dialog_button(ui, &nd, {ID_NONMODAL_APPLY, "kit.dialog.nonmodal.apply"}, "Apply", is_default = true)
 		controls.dialog_button(ui, &nd, {ID_NONMODAL_CLOSE, "kit.dialog.nonmodal.close"}, "Close", is_cancel = true)
 		controls.dialog_end(ui, &nd)
 	}
-	controls.toasts(ui, &s.toasts)
 
-	// 5. Modal dialog (painted above toasts so its scrim dims them cleanly).
+	// 6. Modal dialog (painted above toasts and non-modal dialogs so its scrim dims them cleanly).
 	if s.modal_dlg.open {
 		d := controls.dialog_begin(ui, {ID_MODAL_DLG, "kit.dialog.modal"}, "Deploy Release", {420, 272}, modal = true)
 		controls.label(ui, {ID_MODAL_BODY, "kit.dialog.modal.body"}, {d.body.x, d.body.y, d.body.width, controls.px(t, 22)}, "Press Return to confirm or Escape to cancel.", .Body)
@@ -567,6 +574,7 @@ main :: proc() {
 	scheme := controls.Scheme.Light
 	show_toast_on_start := false
 	show_modal_on_start := false
+	show_nonmodal_on_start := false
 	show_combo_on_start := false
 	filtered := make([dynamic]string)
 	defer delete(filtered)
@@ -586,6 +594,8 @@ main :: proc() {
 			show_toast_on_start = true
 		} else if arg == "--demo-modal" {
 			show_modal_on_start = true
+		} else if arg == "--demo-nonmodal" {
+			show_nonmodal_on_start = true
 		} else if arg == "--demo-combo" {
 			show_combo_on_start = true
 		} else {
@@ -594,7 +604,7 @@ main :: proc() {
 	}
 	opts, ok := sdlhost.parse_cli_args(filtered[:])
 	if !ok {
-		fmt.eprintln("usage: kit [--theme light|dark] [--demo-toast] [--demo-modal] [--demo-combo] [sdlhost flags...]")
+		fmt.eprintln("usage: kit [--theme light|dark] [--demo-toast] [--demo-modal] [--demo-nonmodal] [--demo-combo] [sdlhost flags...]")
 		os.exit(2)
 	}
 
@@ -612,6 +622,9 @@ main :: proc() {
 	}
 	if show_modal_on_start {
 		controls.dialog_open(&s.modal_dlg, modal = true)
+	}
+	if show_nonmodal_on_start {
+		controls.dialog_open(&s.nonmodal_dlg, modal = false)
 	}
 	if show_combo_on_start {
 		controls.combobox_set_selected(&s.combo, s.combo_options[2])

@@ -504,21 +504,42 @@ test_combobox_reopen_browses_all_and_utf8_clamping :: proc(t: ^testing.T) {
 	// Filter to "zq" -> only Zephyr Quantum matches.
 	testing.expect(t, combobox_set_query(&cb, "zq", opts[:]))
 	testing.expect(t, cb.filter_active)
+	testing.expect(t, !cb.query_is_picked_label)
+	testing.expect_value(t, len(cb.filtered), 1)
+	testing.expect_value(t, cb.filtered[0].id, dagda.Object_Id(5003))
+
+	// Pressing Escape and reopening with a typed query preserves the filter.
+	ev, ok := combobox_action(&cb, {name = "combobox.close"}, opts[:])
+	testing.expect(t, ok && ev.kind == .Closed && !cb.open)
+	testing.expect_value(t, combobox_query(&cb), "zq")
+	ev, ok = combobox_action(&cb, {name = "combobox.down"}, opts[:])
+	testing.expect(t, ok && ev.kind == .Opened && cb.open)
+	testing.expect(t, cb.filter_active)
 	testing.expect_value(t, len(cb.filtered), 1)
 	testing.expect_value(t, cb.filtered[0].id, dagda.Object_Id(5003))
 
 	// Pick Zephyr Quantum -> popup closes, query shows picked label, filter_active resets.
-	ev, ok := combobox_action(&cb, {name = "combobox.accept"}, opts[:])
+	ev, ok = combobox_action(&cb, {name = "combobox.accept"}, opts[:])
 	testing.expect(t, ok && ev.kind == .Selected && ev.option == 5003 && !cb.open)
 	testing.expect(t, !cb.filter_active)
+	testing.expect(t, cb.query_is_picked_label)
 	testing.expect_value(t, combobox_query(&cb), "Zephyr Quantum")
 
 	// Reopening via Down shows ALL 3 options (with picked item highlighted and scroll requested).
 	ev, ok = combobox_action(&cb, {name = "combobox.down"}, opts[:])
 	testing.expect(t, ok && ev.kind == .Opened && cb.open)
+	testing.expect(t, !cb.filter_active)
 	testing.expect_value(t, len(cb.filtered), 3)
 	testing.expect_value(t, cb.highlighted, 2)
 	testing.expect(t, cb.scroll_to_highlighted)
+
+	// Reopening after programmatic combobox_set_selected also browses all options.
+	cb.open = false
+	combobox_set_selected(&cb, opts[1])
+	ev, ok = combobox_action(&cb, {name = "combobox.down"}, opts[:])
+	testing.expect(t, ok && ev.kind == .Opened && cb.open && !cb.filter_active)
+	testing.expect_value(t, len(cb.filtered), 3)
+	testing.expect_value(t, cb.highlighted, 1)
 
 	// Editing the filter immediately filters again.
 	testing.expect(t, combobox_set_query(&cb, "beta", opts[:]))
@@ -653,6 +674,68 @@ test_toast_bounded_ids_and_non_hovered_eviction :: proc(t: ^testing.T) {
 	testing.expect_value(t, stack.items[1].id, id2)
 	testing.expect_value(t, stack.items[2].id, id3)
 	_ = id1
+}
+
+@(test)
+test_toast_eviction_and_dismiss_focus_handoff :: proc(t: ^testing.T) {
+	stack: Toast_Stack
+	base :: dagda.Object_Id(7400)
+	toast_init(&stack, base, .Bottom_Right, max_visible = 3)
+	defer toast_destroy(&stack)
+
+	// Record a pre-toast page control as return focus.
+	stack.return_focus_id = 42
+	stack.has_return_focus = true
+
+	id0 := toast_push(&stack, "First", duration_ms = 0, action_label = "Undo", action_id = 1)
+	id1 := toast_push(&stack, "Second", duration_ms = 0, action_label = "Retry", action_id = 2)
+	id2 := toast_push(&stack, "Third", duration_ms = 0)
+
+	// Evicting id0 while its dismiss button holds focus hands focus to id1's dismiss button.
+	stack.pending_focus_id = part_id(id0, 3)
+	_ = toast_push(&stack, "Fourth", duration_ms = 0)
+	testing.expect_value(t, stack.count, 3)
+	testing.expect_value(t, stack.items[0].id, id1)
+	testing.expect(t, stack.has_pending_focus)
+	testing.expect_value(t, stack.pending_focus_id, part_id(id1, 3))
+
+	// Evicting id1 while its action button holds focus prefers id2's dismiss button
+	// (since id2 has no action button).
+	stack.pending_focus_id = part_id(id1, 4)
+	stack.has_pending_focus = false
+	_ = toast_push(&stack, "Fifth", duration_ms = 0)
+	testing.expect_value(t, stack.items[0].id, id2)
+	testing.expect(t, stack.has_pending_focus)
+	testing.expect_value(t, stack.pending_focus_id, part_id(id2, 3))
+
+	// Dismissing the last item when focus is on it falls back to the preceding toast.
+	last_id := stack.items[stack.count - 1].id
+	prev_id := stack.items[stack.count - 2].id
+	stack.pending_focus_id = part_id(last_id, 3)
+	stack.has_pending_focus = false
+	testing.expect(t, toast_dismiss(&stack, last_id))
+	testing.expect(t, stack.has_pending_focus)
+	testing.expect_value(t, stack.pending_focus_id, part_id(prev_id, 3))
+
+	// Evicting the sole toast (max_visible = 1) falls back to return_focus_id.
+	toast_destroy(&stack)
+	toast_init(&stack, base, .Bottom_Right, max_visible = 1)
+	stack.return_focus_id = 99
+	stack.has_return_focus = true
+	solo := toast_push(&stack, "Solo", duration_ms = 0)
+	stack.pending_focus_id = part_id(solo, 3)
+	_ = toast_push(&stack, "Replacement", duration_ms = 0)
+	testing.expect_value(t, stack.count, 1)
+	testing.expect(t, stack.has_pending_focus)
+	testing.expect_value(t, stack.pending_focus_id, dagda.Object_Id(99))
+
+	// Evicting a toast that does NOT hold focus leaves focus_lost untouched.
+	stack.pending_focus_id = 0
+	stack.has_pending_focus = false
+	stack.focus_lost = false
+	_ = toast_push(&stack, "Another", duration_ms = 0)
+	testing.expect(t, !stack.has_pending_focus)
+	testing.expect(t, !stack.focus_lost)
 }
 
 @(test)

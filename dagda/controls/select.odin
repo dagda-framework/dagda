@@ -575,7 +575,8 @@ Combobox_State :: struct {
 	max_visible:            int, // default 7
 	query_buf:              [COMBOBOX_QUERY_MAX]u8,
 	query_len:              int,
-	filter_active:          bool, // true only after user edits the query; false on open/pick so all options browse freely
+	filter_active:          bool, // true when filtering options by query; false when browsing all options
+	query_is_picked_label:  bool, // true when query_buf holds the picked option's label rather than a user-typed filter
 	scroll_to_highlighted:  bool,
 	suppress_open_on_focus: bool,
 	filter_dirty:           bool,
@@ -614,6 +615,7 @@ combobox_set_selected :: proc(cb: ^Combobox_State, opt: Select_Option) {
 	cb.has_selected = true
 	cb.query_len = copy_utf8_clamped(cb.query_buf[:], opt.text)
 	cb.filter_active = false
+	cb.query_is_picked_label = true
 	cb.filter_dirty = true
 }
 
@@ -695,7 +697,9 @@ combobox_ensure_filtered :: proc(cb: ^Combobox_State, options: []Select_Option) 
 combobox_open_popup :: proc(cb: ^Combobox_State, options: []Select_Option, highlight_last := false) {
 	cb.open = true
 	cb.suppress_open_on_focus = false
-	cb.filter_active = false
+	// Keep filtering if the field holds a user-typed query; drop the filter
+	// only when the field is empty or displays the picked option's label.
+	cb.filter_active = !cb.query_is_picked_label && len(strings.trim_space(combobox_query(cb))) > 0
 	cb.filter_dirty = true
 	combobox_ensure_filtered(cb, options)
 	if highlight_last {
@@ -1007,7 +1011,8 @@ combobox_set_query :: proc(cb: ^Combobox_State, text: string, options: []Select_
 	n := copy(tmp[:], text)
 	copy(cb.query_buf[:], tmp[:n])
 	cb.query_len = n
-	cb.filter_active = true
+	cb.query_is_picked_label = false
+	cb.filter_active = len(strings.trim_space(combobox_query(cb))) > 0
 	cb.open = true
 	cb.suppress_open_on_focus = false
 	combobox_refilter(cb, options)
@@ -1049,6 +1054,7 @@ combobox_pick_filtered :: proc(cb: ^Combobox_State, filtered_idx: int, options: 
 	cb.open = false
 	cb.suppress_open_on_focus = true
 	cb.filter_active = false
+	cb.query_is_picked_label = true
 	cb.filter_dirty = true
 	_ = sdlhost.request_text_focus(cb.input_id)
 	return {kind = .Selected, control = cb.input_id, option = opt.id, index = match.option_index}, true
@@ -1079,6 +1085,7 @@ combobox_activate :: proc(cb: ^Combobox_State, id: dagda.Object_Id, options: []S
 			cb.open = false
 			cb.suppress_open_on_focus = true
 			cb.filter_active = false
+			cb.query_is_picked_label = true
 			cb.filter_dirty = true
 			return {kind = .Selected, control = cb.input_id, option = opt.id, index = i}, true
 		}

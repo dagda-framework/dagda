@@ -68,13 +68,21 @@ Toast_Item :: struct {
 }
 
 Toast_Stack :: struct {
-	id_base:     dagda.Object_Id,
-	next_slot:   int,
-	corner:      Toast_Corner,
-	width:       f32, // canvas units before Tokens.scale (0 defaults to 340)
-	max_visible: int, // capped to 1..TOAST_MAX (0 defaults to TOAST_DEFAULT_MAX_VISIBLE)
-	items:       [TOAST_MAX]Toast_Item,
-	count:       int,
+	id_base:           dagda.Object_Id,
+	next_slot:         int,
+	corner:            Toast_Corner,
+	width:             f32, // canvas units before Tokens.scale (0 defaults to 340)
+	max_visible:       int, // capped to 1..TOAST_MAX (0 defaults to TOAST_DEFAULT_MAX_VISIBLE)
+	items:             [TOAST_MAX]Toast_Item,
+	count:             int,
+
+	// Focus recovery when a toast whose action or dismiss button holds
+	// keyboard focus is evicted, dismissed, or expires.
+	return_focus_id:   dagda.Object_Id,
+	has_return_focus:  bool,
+	pending_focus_id:  dagda.Object_Id,
+	has_pending_focus: bool,
+	focus_lost:        bool,
 }
 
 toast_init :: proc(stack: ^Toast_Stack, id_base: dagda.Object_Id, corner := Toast_Corner.Bottom_Right, width: f32 = 340, max_visible := TOAST_DEFAULT_MAX_VISIBLE) {
@@ -96,10 +104,137 @@ toast_destroy :: proc(stack: ^Toast_Stack) {
 		}
 	}
 	stack.count = 0
+	stack.return_focus_id = 0
+	stack.has_return_focus = false
+	stack.pending_focus_id = 0
+	stack.has_pending_focus = false
+	stack.focus_lost = false
 }
 
 @(private = "file")
-toast_remove_at :: proc(stack: ^Toast_Stack, index: int) {
+toast_item_owns_focus :: proc(item: Toast_Item, id: dagda.Object_Id) -> (owned: bool, prefer_action: bool) {
+	if item.dismissible && id == part_id(item.id, 3) {
+		return true, false
+	}
+	if item.action_label_len > 0 && id == part_id(item.id, 4) {
+		return true, true
+	}
+	return false, false
+}
+
+@(private = "file")
+toast_stack_owns_slot_id :: proc(stack: ^Toast_Stack, id: dagda.Object_Id) -> bool {
+	base := u64(stack.id_base)
+	for slot in 0 ..< TOAST_ID_SLOTS {
+		tid := dagda.Object_Id(base + u64(slot))
+		if id == tid || id == part_id(tid, 3) || id == part_id(tid, 4) {
+			return true
+		}
+	}
+	return false
+}
+
+@(private = "file")
+toast_item_focus_button :: proc(item: Toast_Item, prefer_action: bool) -> (dagda.Object_Id, bool) {
+	if prefer_action {
+		if item.action_label_len > 0 {
+			return part_id(item.id, 4), true
+		}
+		if item.dismissible {
+			return part_id(item.id, 3), true
+		}
+	} else {
+		if item.dismissible {
+			return part_id(item.id, 3), true
+		}
+		if item.action_label_len > 0 {
+			return part_id(item.id, 4), true
+		}
+	}
+	return 0, false
+}
+
+@(private = "file")
+toast_current_focus_id :: proc() -> (id: dagda.Object_Id, ok: bool) {
+	path, focused := sdlhost.current_focus_path()
+	if focused && path.count > 0 {
+		return path.entries[0].id, true
+	}
+	return 0, false
+}
+
+@(private = "file")
+toast_record_return_focus :: proc(stack: ^Toast_Stack) {
+	if stack.has_pending_focus || stack.focus_lost {
+		return
+	}
+	if fid, ok := toast_current_focus_id(); ok && !toast_stack_owns_slot_id(stack, fid) {
+		stack.return_focus_id = fid
+		stack.has_return_focus = true
+	}
+}
+
+@(private = "file")
+toast_item_has_active_focus :: proc(stack: ^Toast_Stack, item: Toast_Item) -> (owned: bool, prefer_action: bool) {
+	if fid, ok := toast_current_focus_id(); ok {
+		if own, pref := toast_item_owns_focus(item, fid); own {
+			return true, pref
+		}
+	}
+	if stack.pending_focus_id != 0 {
+		if own, pref := toast_item_owns_focus(item, stack.pending_focus_id); own {
+			return true, pref
+		}
+	}
+	return false, false
+}
+
+// toast_pick_fallback_focus chooses a surviving focus target after a focused
+// toast was removed at removed_index: first a button on the neighbor that
+// slid into removed_index (or earlier surviving toasts), else the saved
+// pre-toast return focus element.
+@(private = "package")
+toast_pick_fallback_focus :: proc(stack: ^Toast_Stack, removed_index: int, prefer_action: bool) -> (target: dagda.Object_Id, ok: bool) {
+	if stack.count > 0 {
+		start := clamp(removed_index, 0, stack.count - 1)
+		for i := start; i < stack.count; i += 1 {
+			if btn, has := toast_item_focus_button(stack.items[i], prefer_action); has {
+				return btn, true
+			}
+		}
+		for i := start - 1; i >= 0; i -= 1 {
+			if btn, has := toast_item_focus_button(stack.items[i], prefer_action); has {
+				return btn, true
+			}
+		}
+	}
+	if stack.has_return_focus {
+		return stack.return_focus_id, true
+	}
+	return 0, false
+}
+
+@(private = "file")
+toast_apply_focus_after_removal :: proc(stack: ^Toast_Stack, removed_index: int, prefer_action: bool) {
+	if target, ok := toast_pick_fallback_focus(stack, removed_index, prefer_action); ok {
+		if sdlhost.request_focus(target) {
+			stack.pending_focus_id = target
+			stack.has_pending_focus = false
+			stack.focus_lost = false
+			return
+		}
+		stack.pending_focus_id = target
+		stack.has_pending_focus = true
+		stack.focus_lost = true
+		return
+	}
+	stack.pending_focus_id = 0
+	stack.has_pending_focus = false
+	stack.focus_lost = true
+}
+
+@(private = "file")
+toast_remove_at_raw :: proc(stack: ^Toast_Stack, index: int) {
 	if index < 0 || index >= stack.count {
 		return
 	}
@@ -112,6 +247,18 @@ toast_remove_at :: proc(stack: ^Toast_Stack, index: int) {
 	}
 	stack.count -= 1
 	stack.items[stack.count] = {}
+}
+
+@(private = "file")
+toast_remove_at :: proc(stack: ^Toast_Stack, index: int) {
+	if index < 0 || index >= stack.count {
+		return
+	}
+	had_focus, prefer_action := toast_item_has_active_focus(stack, stack.items[index])
+	toast_remove_at_raw(stack, index)
+	if had_focus {
+		toast_apply_focus_after_removal(stack, index, prefer_action)
+	}
 }
 
 @(private = "file")
@@ -184,7 +331,11 @@ toast_push :: proc(
 	dismissible := true,
 	dismiss_on_action := true,
 ) -> dagda.Object_Id {
+	toast_record_return_focus(stack)
 	limit := clamp(stack.max_visible > 0 ? stack.max_visible : TOAST_DEFAULT_MAX_VISIBLE, 1, TOAST_MAX)
+	lost_focus := false
+	lost_idx := 0
+	lost_prefer_action := false
 	for stack.count >= limit {
 		// Prefer evicting the oldest non-hovered toast so a toast the user is
 		// reading stays visible while older unhovered items rotate out.
@@ -195,7 +346,15 @@ toast_push :: proc(
 				break
 			}
 		}
-		toast_remove_at(stack, drop_idx)
+		if had_focus, pref := toast_item_has_active_focus(stack, stack.items[drop_idx]); had_focus {
+			lost_focus = true
+			lost_idx = drop_idx
+			lost_prefer_action = pref
+		}
+		toast_remove_at_raw(stack, drop_idx)
+	}
+	if lost_focus {
+		toast_apply_focus_after_removal(stack, lost_idx, lost_prefer_action)
 	}
 	id := toast_alloc_id(stack)
 
@@ -360,6 +519,33 @@ toast_a11y_role :: proc(tone: Toast_Tone) -> sdlhost.Accessibility_Role {
 // and popups, and before modal dialogs so modal scrims dim and cover toasts
 // cleanly alongside the modal focus trap.
 toasts :: proc(ui: ^Ui, stack: ^Toast_Stack) {
+	// Resolve any deferred focus handoff (e.g. timer expiry or eviction when
+	// no pre-existing toast survived) before early-returning on an empty stack.
+	if stack.has_pending_focus || stack.focus_lost {
+		moved := false
+		if stack.has_pending_focus && stack.pending_focus_id != 0 {
+			moved = sdlhost.request_focus(stack.pending_focus_id)
+		}
+		if !moved && stack.has_return_focus {
+			moved = sdlhost.request_focus(stack.return_focus_id)
+		}
+		if !moved {
+			for el in ui.elements[:ui.n_elements] {
+				if el.kind == .Button && !el.disabled && el.focus != .Child &&
+				   !toast_stack_owns_slot_id(stack, el.info.id) {
+					if sdlhost.request_focus(el.info.id) {
+						break
+					}
+				}
+			}
+		}
+		stack.pending_focus_id = 0
+		stack.has_pending_focus = false
+		stack.focus_lost = false
+	} else {
+		stack.pending_focus_id = 0
+		toast_record_return_focus(stack)
+	}
 	if stack.count <= 0 {
 		return
 	}

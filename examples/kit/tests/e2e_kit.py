@@ -198,6 +198,47 @@ def run(folder: Path):
             wait(lambda: len(items("kit.dialog.nonmodal")) == 0, "enter activated non-modal Apply")
             assert status_text() == "Non-modal dialog applied.", status_text()
 
+            # 3) Non-modal dialog stays completely unobstructed when 3 toasts are stacked:
+            # hit-test on Apply and Close hits the dialog buttons (not a toast) and clicking Apply works.
+            info_btn = items("kit.toolbar.toast_info")[0]
+            warn_btn = items("kit.toolbar.toast_warn")[0]
+            ok_btn = items("kit.push_success")[0]
+            ix, iy = center(info_btn["bounds"])
+            wx_t, wy_t = center(warn_btn["bounds"])
+            ox, oy = center(ok_btn["bounds"])
+            control(f"click {ix} {iy}", f"click {wx_t} {wy_t}", f"click {ox} {oy}")
+            wait(lambda: len(items("toast.item")) == 3, "3 stacked toasts")
+            control(f"click {nmx} {nmy}")
+            wait(lambda: len(items("kit.dialog.nonmodal")) == 1, "non-modal open with 3 toasts")
+
+            nd_bounds = items("kit.dialog.nonmodal")[0]["bounds"]
+            for t_el in items("toast.item"):
+                tb = t_el["bounds"]
+                disjoint = (
+                    nd_bounds["x"] + nd_bounds["width"] <= tb["x"]
+                    or tb["x"] + tb["width"] <= nd_bounds["x"]
+                    or nd_bounds["y"] + nd_bounds["height"] <= tb["y"]
+                    or tb["y"] + tb["height"] <= nd_bounds["y"]
+                )
+                assert disjoint, f"non-modal dialog {nd_bounds} overlaps toast {tb}"
+
+            apply_btn = items("kit.dialog.nonmodal.apply")[0]
+            close_btn = items("kit.dialog.nonmodal.close")[0]
+            ax, ay = center(apply_btn["bounds"])
+            clx, cly = center(close_btn["bounds"])
+            hit_apply = call("hit-test", x=ax, y=ay)
+            hit_close = call("hit-test", x=clx, y=cly)
+            assert hit_apply["id"] == apply_btn["id"], hit_apply
+            assert hit_close["id"] == close_btn["id"], hit_close
+
+            control(f"click {ax} {ay}")
+            wait(lambda: len(items("kit.dialog.nonmodal")) == 0, "non-modal Apply clicked with 3 toasts up")
+            assert status_text() == "Non-modal dialog applied.", status_text()
+
+            # Let the 3 toasts expire cleanly on the driven clock before continuing.
+            call("clock-advance", ms=6000)
+            wait(lambda: len(items("toast.item")) == 0, "3 toasts expired")
+
             # --- Select (reopen scrolls highlighted row into view, keyboard navigate, pick) ---
             control(f"click {sx} {sy}")
             wait(lambda: len(items("select.popup")) == 1, "select popup open")
@@ -240,6 +281,16 @@ def run(folder: Path):
                 and items("combobox.option")[0]["text"] == "0420 — Zephyr Quantum",
                 "fuzzy match 0420 — Zephyr Quantum",
             )
+            # Escape then reopen while "zq" is still typed must preserve the filter!
+            control("key escape")
+            wait(lambda: len(items("combobox.popup")) == 0, "combobox closed with typed query")
+            assert items("kit.combobox")[0]["text"] == "zq"
+            control("key down")
+            wait(lambda: len(items("combobox.popup")) == 1, "combobox reopened with typed query")
+            cb_sc_filtered = [c for c in call("scroll")["containers"] if c["role"] == "combobox.scroll"][0]
+            assert cb_sc_filtered["virtual_list"]["row_count"] < 1200, cb_sc_filtered
+            assert items("combobox.option")[0]["text"] == "0420 — Zephyr Quantum", items("combobox.option")
+
             control("key enter")
             wait(lambda: len(items("combobox.popup")) == 0, "combobox accepted")
             assert status_text() == "Picked service: 0420 — Zephyr Quantum.", status_text()
@@ -284,6 +335,33 @@ def run(folder: Path):
             assert len(items("toast.item")) == 1
             call("clock-advance", ms=600)
             assert len(items("toast.item")) == 0
+
+            # Toast eviction while its dismiss button has keyboard focus moves focus
+            # to the next surviving toast's dismiss button instead of stranding focus.
+            info_btn = items("kit.toolbar.toast_info")[0]
+            for n in range(1, 5):
+                call("invoke", id=info_btn["id"], action="activate")
+                wait(lambda n=n: len(items("toast.item")) == n, f"toast {n} pushed")
+            dismiss_btns = items("toast.dismiss")
+            assert len(dismiss_btns) == 4, dismiss_btns
+            first_dismiss_id = dismiss_btns[0]["id"]
+            second_dismiss_id = dismiss_btns[1]["id"]
+            call("focus-set", id=first_dismiss_id)
+            assert call("focus")["path"][0]["id"] == first_dismiss_id, call("focus")
+
+            # Push a 5th toast -> evicts toast 0 while its dismiss button holds focus.
+            call("invoke", id=info_btn["id"], action="activate")
+            wait(
+                lambda: all(b["id"] != first_dismiss_id for b in items("toast.dismiss")),
+                "oldest toast evicted",
+            )
+            focus_after_evict = call("focus")
+            assert len(focus_after_evict["path"]) > 0, focus_after_evict
+            assert focus_after_evict["path"][0]["id"] == second_dismiss_id, focus_after_evict
+
+            # Expire remaining toasts before split view checks.
+            call("clock-advance", ms=6000)
+            wait(lambda: len(items("toast.item")) == 0, "eviction test toasts expired")
 
             # --- Split view (drag + min/max clamp) ---
             assert round(items("kit.sidebar")[0]["bounds"]["width"]) == 240
