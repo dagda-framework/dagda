@@ -392,6 +392,50 @@ panel :: proc(ui: ^Ui, id: dagda.Object_Id, rect: dagda.Rect, role := "panel") {
 	add_shape(ui, id, role, .Rectangle, rect, t.surface, t.border, 1, px(t, t.radius), role_surface(t, t.surfaces.surface))
 }
 
+// material_panel draws a surface panel intended to sit over a native window
+// material or an active App.material_regions entry (#439). It paints with the
+// translucent token when a live window material is active — or when id (or
+// explicit region_id) matches an active Material_Region on an otherwise opaque
+// window — and reduce_transparency is false, and automatically falls back to
+// the readable opaque skin colour otherwise (including headless/--snap runs
+// and high contrast). Preserves the skin's role surface (full surface in
+// opaque fallback, bevel/shadow over translucent fill when live) and corner
+// style, matching panel().
+material_panel :: proc(
+	ui: ^Ui,
+	id: dagda.Object_Id,
+	rect: dagda.Rect,
+	mat_role := Material_Surface_Role.Surface,
+	role := "material.panel",
+	radius: f32 = -1,
+	region_id: dagda.Object_Id = 0,
+) {
+	t := ui.tokens
+	m := control_begin(ui)
+	defer control_end(ui, m)
+	fill := material_surface_color(ui, mat_role, region_id != 0 ? region_id : id)
+	r := radius >= 0 ? radius : px(t, t.radius)
+	raw_surf: Maybe(dagda.Surface)
+	switch mat_role {
+	case .Sheet:   raw_surf = role_surface(t, t.surfaces.sheet)
+	case .Surface: raw_surf = role_surface(t, t.surfaces.surface)
+	case .Raised:  raw_surf = role_surface(t, t.surfaces.surface_raised)
+	}
+	surf: Maybe(dagda.Surface)
+	if s, ok := raw_surf.?; ok {
+		if fill.a == 255 {
+			surf = s
+		} else if s.bevel != nil || s.shadow != nil {
+			surf = dagda.Surface{
+				color  = fill,
+				bevel  = s.bevel,
+				shadow = s.shadow,
+			}
+		}
+	}
+	add_shape(ui, id, role, .Rectangle, rect, fill, t.border, 1, r, surf)
+}
+
 // --- button -------------------------------------------------------------
 
 Button_Variant :: enum u8 {

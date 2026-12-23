@@ -97,7 +97,7 @@ surface_report_index :: proc(h: ^Host) {
 	}
 	any_graphic := false
 	for g in h.app.graphics {
-		if _, ok := g.surface.?; ok {
+		if g.surface != nil || g.backdrop_blur != nil {
 			any_graphic = true
 			break
 		}
@@ -116,7 +116,7 @@ surface_report_index :: proc(h: ^Host) {
 	}
 	if any_graphic {
 		for g, i in h.app.graphics {
-			if _, ok := g.surface.?; !ok {
+			if g.surface == nil && g.backdrop_blur == nil {
 				continue
 			}
 			v, found := c.report_lookup[g.id]
@@ -145,6 +145,10 @@ surface_report_index :: proc(h: ^Host) {
 				#partial switch el.kind {
 				case .Rectangle, .Ellipse, .Path:
 					v.ok = true
+				case .Frame:
+					if _, has_bb := graphic_resolved_backdrop_blur(h.app.graphics[v.graphic]); has_bb {
+						v.ok = true
+					}
 				}
 			}
 		}
@@ -183,8 +187,17 @@ surface_reports_fill :: proc(h: ^Host) {
 		})
 	}
 	for ref in c.report_graphics {
-		surf, ok := h.app.graphics[ref.index].surface.?
-		if !ok {
+		g := h.app.graphics[ref.index]
+		surf, has_surf := g.surface.?
+		if bb, has_bb := graphic_resolved_backdrop_blur(g); has_bb {
+			if !has_surf {
+				surf = dagda.Surface{color = g.fill, backdrop_blur = bb}
+				has_surf = true
+			} else if surf.backdrop_blur == nil {
+				surf.backdrop_blur = bb
+			}
+		}
+		if !has_surf {
 			continue
 		}
 		_, _ = append(&h.surface_reports, dagda.Surface_Report{

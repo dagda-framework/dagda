@@ -414,6 +414,9 @@ open_window :: proc(session: ^Window_Session, app: App) -> (id: Window_Id, handl
 	if session.high_dpi {
 		window_flags += {.HIGH_PIXEL_DENSITY}
 	}
+	if material_wants_transparent_window(h.app, deterministic) {
+		window_flags += {.TRANSPARENT}
+	}
 	// As run: with title bar colours, show the window once they are on it (#449).
 	colour_hidden := title_bar_color_wants_hidden_start(h.app.palette, deterministic)
 	if colour_hidden {
@@ -444,6 +447,17 @@ open_window :: proc(session: ^Window_Session, app: App) -> (id: Window_Id, handl
 	if !host_rebuild_frame(h) {
 		multi_window_destroy(slot)
 		return 0, {}, false
+	}
+	if !deterministic && h.material.window_transparent && len(h.app.material_regions) > 0 {
+		prev_active := h.material.active
+		prev_regions := h.material.regions_active
+		material_sync(h)
+		if h.material.active != prev_active || h.material.regions_active != prev_regions {
+			if !host_rebuild_frame(h) {
+				multi_window_destroy(slot)
+				return 0, {}, false
+			}
+		}
 	}
 
 	a11y_init(h)
@@ -1189,8 +1203,10 @@ multi_dispatch_sdl_event :: proc(session: ^Window_Session, ev: ^sdl.Event) {
 			}
 			if ev.type == .RENDER_TARGETS_RESET {
 				damage_invalidate_all(&slot.host.damage)
+				backdrop_blur_reset_targets(&slot.host.backdrop_blur)
 			} else {
 				damage_reset_target(&slot.host.damage)
+				backdrop_blur_reset_targets(&slot.host.backdrop_blur)
 			}
 			slot.host.needs_redraw = true
 		}

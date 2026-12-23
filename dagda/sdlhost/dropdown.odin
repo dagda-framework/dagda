@@ -750,12 +750,13 @@ dropdown_draw_popup :: proc(h: ^Host, scale_x, scale_y: f32) {
 	px1 := min(i32(math.ceil(popup_px.x + popup_px.w)), win_clip.x + win_clip.w)
 	py1 := min(i32(math.ceil(popup_px.y + popup_px.h)), win_clip.y + win_clip.h)
 	clip := sdl.Rect{x = px0, y = py0, w = max(px1 - px0, 0), h = max(py1 - py0, 0)}
+	popup_bb := chrome_surface_prepare_blur(h, .Popup, .Dropdown, 0, popup, scale_x, scale_y, clip) // #443
 	popup_shadow_draw(h, popup, win_clip, scale_x, scale_y, .Dropdown) // #310
 	sdl.SetRenderClipRect(r, &clip)
 	defer host_reset_clip(h)
 
 	ch := host_chrome(h)
-	popup_surface := chrome_surface_fill(h, .Popup, .Dropdown, 0, popup, scale_x, scale_y, clip) // #313
+	popup_surface := chrome_surface_fill(h, .Popup, .Dropdown, 0, popup, scale_x, scale_y, clip, popup_bb) // #313
 	if !popup_surface {
 		sdl.SetRenderDrawColor(r, ch.popup.r, ch.popup.g, ch.popup.b, ch.popup.a)
 		fill_rect_snapped(r, popup_px)

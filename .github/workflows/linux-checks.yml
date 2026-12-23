@@ -188,6 +188,7 @@ jobs:
           python3 examples/popovers/tests/e2e_popovers.py
           python3 examples/surfaces/tests/e2e_surfaces.py
           python3 examples/shadows/tests/e2e_shadows.py
+          python3 examples/backdrop-blur/tests/e2e_backdrop_blur.py
           python3 examples/chrome-surfaces/tests/e2e_chrome_surfaces.py
           python3 examples/animated-panel/tests/e2e_animated_panel.py
           python3 examples/spring-switch/tests/e2e_spring_switch.py
@@ -215,7 +216,7 @@ jobs:
           for i in $(seq 100); do [ -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ] && break; sleep 0.1; done
           SDL_VIDEODRIVER=wayland python3 examples/native-window/tests/native_window.py build/native-window wayland
           python3 examples/renderer-parity/tests/e2e_renderer_parity.py
-          SDL_VIDEODRIVER=offscreen DAGDA_GPU_RENDERER=opengl ./scripts/odin.sh test dagda/sdlhost -collection:dagda=. -define:ODIN_TEST_INLINE=true -define:ODIN_TEST_NAMES=sdlhost.test_renderer_parity_gpu,sdlhost.test_custom_layer_gpu,sdlhost.test_continuous_corners_gpu_parity
+          SDL_VIDEODRIVER=offscreen DAGDA_GPU_RENDERER=opengl ./scripts/odin.sh test dagda/sdlhost -collection:dagda=. -define:ODIN_TEST_INLINE=true -define:ODIN_TEST_NAMES=sdlhost.test_renderer_parity_gpu,sdlhost.test_custom_layer_gpu,sdlhost.test_continuous_corners_gpu_parity,sdlhost.test_backdrop_blur_opengl_live
           python3 examples/continuous-corners/tests/e2e_continuous_corners.py
           python3 benchmarks/renderer-parity/run.py
 
@@ -561,6 +562,16 @@ jobs:
         run: |
           ./scripts/odin.sh test dagda/icons -collection:dagda=.
           python3 examples/icons/tests/e2e_icons.py
+
+      - name: Run the native window materials acceptance test and cross-target checks (#439)
+        env:
+          SDL_AUDIODRIVER: dummy
+          NO_AT_BRIDGE: "1"
+        run: |
+          ./scripts/odin.sh check examples/window-materials -collection:dagda=. -target:darwin_arm64
+          ./scripts/odin.sh check examples/window-materials -collection:dagda=. -target:windows_amd64
+          SDL_VIDEODRIVER=dummy DAGDA_DAMAGE_CHECK=1 python3 examples/window-materials/tests/e2e_window_materials.py
+          SDL_VIDEODRIVER=offscreen python3 examples/window-materials/tests/e2e_window_materials.py
 
       - name: Measure the painted position of an interrupted spring transition (#301)
         env:

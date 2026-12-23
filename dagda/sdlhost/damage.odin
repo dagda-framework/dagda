@@ -84,6 +84,7 @@ Damage_State :: struct {
 	dirty_mask:        [dynamic]bool,
 	consumed:          [dynamic]bool,
 	dirty_rects:       [dynamic]sdl.Rect,
+	blur_footprints:   [dynamic]sdl.Rect, // expanded blur sampling rects for active live blurred elements (#443)
 
 	has_clip:          bool,
 	clip:              sdl.Rect,
@@ -176,6 +177,7 @@ damage_destroy :: proc(d: ^Damage_State) {
 	delete(d.dirty_mask)
 	delete(d.consumed)
 	delete(d.dirty_rects)
+	delete(d.blur_footprints)
 	d^ = {}
 }
 
@@ -226,7 +228,7 @@ host_is_main_target :: proc(h: ^Host) -> bool {
 		return true
 	}
 	target := sdl.GetRenderTarget(h.renderer)
-	return target == nil || target == h.damage.target || target == h.damage.check_target
+	return target == nil || target == h.damage.target || target == h.damage.check_target || target == h.backdrop_blur.scene_target
 }
 
 // host_clip_rect intersects rect with the active dirty-region clip when a
@@ -512,6 +514,23 @@ dh_shadow :: proc(h: ^u64, s: dagda.Shadow) {
 }
 
 @(private = "file")
+dh_backdrop_blur :: proc(h: ^u64, bb: dagda.Backdrop_Blur) {
+	dh_f32(h, bb.radius)
+	dh_color(h, bb.tint)
+	dh_maybe_color(h, bb.fallback)
+}
+
+@(private = "file")
+dh_maybe_backdrop_blur :: proc(h: ^u64, mbb: Maybe(dagda.Backdrop_Blur)) {
+	if bb, ok := mbb.?; ok {
+		dh_bool(h, true)
+		dh_backdrop_blur(h, bb)
+	} else {
+		dh_bool(h, false)
+	}
+}
+
+@(private = "file")
 dh_gradient :: proc(h: ^u64, g: dagda.Gradient) {
 	dh_int(h, int(g.kind))
 	dh_f32(h, g.angle_degrees)
@@ -619,6 +638,7 @@ dh_surface :: proc(h: ^Host, hv: ^u64, s: dagda.Surface) {
 	} else {
 		dh_bool(hv, false)
 	}
+	dh_maybe_backdrop_blur(hv, s.backdrop_blur)
 }
 
 @(private = "file")
@@ -774,6 +794,19 @@ damage_global_hash :: proc(h: ^Host, out_w, out_h: c.int, scale_x, scale_y: f32)
 	dh_color(&hv, ap.accent)
 	dh_string(&hv, ap.ui_font_family)
 	dh_f32(&hv, ap.ui_font_size)
+	dh_bool(&hv, ap.reduce_transparency)
+	dh_int(&hv, int(h.material.active))
+	dh_bool(&hv, h.material.regions_active)
+	dh_bool(&hv, h.material.transparent)
+	if h.material.transparent {
+		dh_int(&hv, len(h.material.resolved_regions))
+		for reg in h.material.resolved_regions {
+			dh_int(&hv, int(reg.material))
+			dh_rect(&hv, reg.bounds)
+			dh_f32(&hv, reg.corner_radius)
+			dh_int(&hv, int(reg.corner_style))
+		}
+	}
 	dh_bool(&hv, h.app.follow_desktop_palette)
 	dh_bool(&hv, h.app.follow_desktop_font)
 	if h.app.follow_desktop_palette {
@@ -823,6 +856,8 @@ damage_global_hash :: proc(h: ^Host, out_w, out_h: c.int, scale_x, scale_y: f32)
 		dh_string(&hv, ff.italic)
 		dh_string(&hv, ff.bold_italic)
 	}
+	dh_bool(&hv, h.backdrop_blur.force_live_for_test)
+	dh_bool(&hv, h.backdrop_blur.force_fallback_for_test)
 	return hv
 }
 
@@ -1149,6 +1184,7 @@ damage_hash_element :: proc(
 			dh_f32(&hv, g.slice_bottom)
 			dh_bool(&hv, g.slice_tile_center)
 			dh_maybe_surface(h, &hv, g.surface)
+			dh_maybe_backdrop_blur(&hv, g.backdrop_blur)
 		} else {
 			dh_bool(&hv, false)
 		}
@@ -1162,7 +1198,7 @@ damage_hash_element :: proc(
 		}
 
 	case .Frame, .Handle:
-		if el.kind == .Frame && graphic_stroke_for(h, el.info.id) {
+		if el.kind == .Frame && graphic_paints_frame(h, el.info.id) {
 			if g_raw, ok := damage_graphic_of(h, el.info.id); ok {
 				g := transition_graphic_of(h, el.info.id, g_raw, opacity)
 				dh_bool(&hv, true)
@@ -1174,6 +1210,7 @@ damage_hash_element :: proc(
 				dh_f32(&hv, g.dash_length)
 				dh_f32(&hv, g.dash_gap)
 				dh_maybe_surface(h, &hv, g.surface)
+				dh_maybe_backdrop_blur(&hv, g.backdrop_blur)
 			}
 		} else {
 			dh_bool(&hv, false)
@@ -1452,6 +1489,59 @@ damage_hash_element :: proc(
 }
 
 @(private = "file")
+damage_record_blur_footprint :: proc(
+	h: ^Host,
+	bb: dagda.Backdrop_Blur,
+	box_px: sdl.FRect,
+	scale: f32,
+	angle: f32,
+	el_clip, output_clip: sdl.Rect,
+) {
+	if backdrop_blur_should_fallback(h) || !dagda.backdrop_blur_valid(bb) {
+		return
+	}
+	if !(box_px.w > 0 && box_px.h > 0) || el_clip.w <= 0 || el_clip.h <= 0 {
+		return
+	}
+	vis_box := box_px
+	if angle != 0 {
+		aabb := dagda.rotated_aabb({box_px.x, box_px.y, box_px.w, box_px.h}, angle)
+		vis_box = {aabb.x, aabb.y, aabb.width, aabb.height}
+	}
+	draw_clip := intersect_sdl_rect(intersect_sdl_rect(canvas_outer_rect(vis_box), el_clip), output_clip)
+	if draw_clip.w <= 0 || draw_clip.h <= 0 {
+		return
+	}
+	halo := dagda.backdrop_blur_halo_px(bb, scale)
+	if halo <= 0 {
+		return
+	}
+	expanded := intersect_sdl_rect(damage_expand_rect(draw_clip, halo), output_clip)
+	if expanded.w > 0 && expanded.h > 0 {
+		_, _ = append(&h.damage.blur_footprints, expanded)
+	}
+}
+
+@(private = "file")
+damage_record_chrome_blur :: proc(
+	h: ^Host,
+	slot: dagda.Chrome_Surface_Slot,
+	rect: dagda.Rect,
+	scale_x, scale_y: f32,
+	output_clip: sdl.Rect,
+) {
+	if backdrop_blur_should_fallback(h) {
+		return
+	}
+	if surf, ok := chrome_surface(h, slot); ok {
+		if bb, has_bb := dagda.surface_backdrop_blur(surf); has_bb {
+			px := scale_frect({rect.x, rect.y, rect.width, rect.height}, scale_x, scale_y)
+			damage_record_blur_footprint(h, bb, px, (scale_x + scale_y) * 0.5, 0, output_clip, output_clip)
+		}
+	}
+}
+
+@(private = "file")
 damage_hash_overlays :: proc(h: ^Host, output_clip: sdl.Rect, scale_x, scale_y: f32) {
 	d := &h.damage
 
@@ -1532,6 +1622,7 @@ damage_hash_overlays :: proc(h: ^Host, output_clip: sdl.Rect, scale_x, scale_y: 
 		}
 		bar_px := intersect_sdl_rect(damage_frect_to_px(scale_frect({0, 0, h.viewport.width, m.bar_h}, scale_x, scale_y), 2), output_clip)
 		damage_scatter(d, bar_px, hv)
+		damage_record_chrome_blur(h, .Bar, {0, 0, h.viewport.width, m.bar_h}, scale_x, scale_y, output_clip)
 	}
 	if menu_is_open(&h.menu) {
 		for level in 0 ..= h.menu.depth {
@@ -1579,6 +1670,7 @@ damage_hash_overlays :: proc(h: ^Host, output_clip: sdl.Rect, scale_x, scale_y: 
 			slot: Shadow_Popup_Slot = level == 0 ? .Menu : .Submenu
 			r_px := intersect_sdl_rect(damage_popup_shadow_rect(h, popup, scale_x, scale_y, slot), output_clip)
 			damage_scatter(d, r_px, hv)
+			damage_record_chrome_blur(h, .Popup, popup, scale_x, scale_y, output_clip)
 		}
 	}
 
@@ -1626,6 +1718,7 @@ damage_hash_overlays :: proc(h: ^Host, output_clip: sdl.Rect, scale_x, scale_y: 
 				}
 				r_px := intersect_sdl_rect(damage_popup_shadow_rect(h, popup, scale_x, scale_y, .Dropdown), output_clip)
 				damage_scatter(d, r_px, hv)
+				damage_record_chrome_blur(h, .Popup, popup, scale_x, scale_y, output_clip)
 			}
 		}
 	} else if h.popup.kind == .Color {
@@ -1653,6 +1746,7 @@ damage_hash_overlays :: proc(h: ^Host, output_clip: sdl.Rect, scale_x, scale_y: 
 				}
 				r_px := intersect_sdl_rect(damage_popup_shadow_rect(h, popup, scale_x, scale_y, .Color_Picker), output_clip)
 				damage_scatter(d, r_px, hv)
+				damage_record_chrome_blur(h, .Popup, popup, scale_x, scale_y, output_clip)
 			}
 		}
 	} else if h.popup.kind == .Spelling {
@@ -1687,6 +1781,7 @@ damage_hash_overlays :: proc(h: ^Host, output_clip: sdl.Rect, scale_x, scale_y: 
 		dh_string(&hv, e.shortcut)
 		r_px := intersect_sdl_rect(damage_popup_shadow_rect(h, e.bounds, scale_x, scale_y, .Tooltip), output_clip)
 		damage_scatter(d, r_px, hv)
+		damage_record_chrome_blur(h, .Popup, e.bounds, scale_x, scale_y, output_clip)
 	}
 
 	// 7. Command palette / shortcut sheet (dims full window with a scrim).
@@ -1786,12 +1881,14 @@ damage_compute_hashes :: proc(
 	}
 
 	// Initialize every tile with the global hash (size, scale, palette, theme, canvas).
+	clear(&d.blur_footprints)
 	gh := damage_global_hash(h, out_w, out_h, scale_x, scale_y)
 	for i in 0 ..< total {
 		d.cur_hashes[i] = gh
 	}
 
 	output_clip := sdl.Rect{0, 0, out_w, out_h}
+	blur_live := !backdrop_blur_should_fallback(h)
 
 	// Popover panel bounds and clip (if shown).
 	pop_shown := false
@@ -1830,6 +1927,7 @@ damage_compute_hashes :: proc(
 					}
 					pop_r := intersect_sdl_rect(damage_popup_shadow_rect(h, pe.bounds, scale_x, scale_y, .Popover), output_clip)
 					damage_scatter(d, pop_r, hv)
+					damage_record_chrome_blur(h, .Popup, pe.bounds, scale_x, scale_y, output_clip)
 				}
 				continue
 			}
@@ -1865,6 +1963,35 @@ damage_compute_hashes :: proc(
 
 		hv := damage_hash_element(h, el, el_index, el_bounds, el_opacity, clip)
 		damage_scatter(d, paint_px, hv)
+
+		// Record expanded blur footprint for live backdrop-blurred elements (#443).
+		if blur_live {
+			el_scale := frame_canvas_scale(h.frame, el.zoomed)
+			s_px := el_scale * (scale_x + scale_y) * 0.5
+			box_px := scale_frect({el_bounds.x, el_bounds.y, el_bounds.width, el_bounds.height}, scale_x, scale_y)
+			#partial switch el.kind {
+			case .Rectangle, .Ellipse, .Path, .Frame:
+				if g, ok_g := damage_graphic_of(h, el.info.id); ok_g {
+					if bb, has_bb := graphic_resolved_backdrop_blur(g); has_bb {
+						damage_record_blur_footprint(h, bb, box_px, s_px, transition_rotation_of(h, el.info.id), clip, output_clip)
+					}
+				}
+			case .Button:
+				if st, ok_st := host_button_style_of(h, el.info.id); ok_st {
+					inter := button_interaction(h, el)
+					if active, has_active := dagda.button_surface_for(st, dagda.button_surface_state(inter)); has_active {
+						if bb, has_bb := dagda.surface_backdrop_blur(active); has_bb {
+							b_box := box_px
+							if off, has_off := dagda.button_pressed_offset(st, inter.pressed); has_off {
+								b_box.x += off.x * el_scale * scale_x
+								b_box.y += off.y * el_scale * scale_y
+							}
+							damage_record_blur_footprint(h, bb, b_box, s_px, 0, clip, output_clip)
+						}
+					}
+				}
+			}
+		}
 	}
 	// Scatter exiting elements (#438) so dirty-region partial repaints track
 	// each exit frame and clear its tiles once it settles.
@@ -1926,6 +2053,26 @@ damage_compute_hashes :: proc(
 			dh_f32(&hv, tr.opacity_cur)
 			dh_string(&hv, tr.snap_text)
 			damage_scatter(d, paint_px, hv)
+			if blur_live {
+				if tr.has_snap_graphic {
+					if bb, has_bb := graphic_resolved_backdrop_blur(tr.snap_graphic); has_bb {
+						damage_record_blur_footprint(h, bb, box, el_scale * (scale_x + scale_y) * 0.5, tr.snap_rotation, clip, output_clip)
+					}
+				}
+				if el.kind == .Button && tr.has_snap_button_style {
+					inter := button_interaction(h, el)
+					if active, has_active := dagda.button_surface_for(tr.snap_button_style, dagda.button_surface_state(inter)); has_active {
+						if bb, has_bb := dagda.surface_backdrop_blur(active); has_bb {
+							b_box := box
+							if off, has_off := dagda.button_pressed_offset(tr.snap_button_style, inter.pressed); has_off {
+								b_box.x += off.x * el_scale * scale_x
+								b_box.y += off.y * el_scale * scale_y
+							}
+							damage_record_blur_footprint(h, bb, b_box, el_scale * (scale_x + scale_y) * 0.5, 0, clip, output_clip)
+						}
+					}
+				}
+			}
 		}
 	}
 
@@ -1950,7 +2097,52 @@ damage_merge_dirty_rects :: proc(d: ^Damage_State, out_w, out_h: c.int) -> (dirt
 		dirty := d.cur_hashes[i] != d.prev_hashes[i]
 		d.dirty_mask[i] = dirty
 		d.consumed[i] = false
-		if dirty {
+	}
+
+	// Backdrop blur dirty-region propagation (#443): whenever ANY tile
+	// overlapping a live blurred element's expanded blur footprint is dirty,
+	// every tile in that footprint must be marked dirty so the blurred panel
+	// repaints from fresh background pixels. Fixed-point handles stacked blurs.
+	cols, rows := d.cols, d.rows
+	if len(d.blur_footprints) > 0 && cols > 0 && rows > 0 {
+		changed := true
+		for changed {
+			changed = false
+			for fp in d.blur_footprints {
+				if fp.w <= 0 || fp.h <= 0 {
+					continue
+				}
+				tx0 := clamp(int(fp.x) / DAMAGE_TILE_SIZE, 0, cols - 1)
+				ty0 := clamp(int(fp.y) / DAMAGE_TILE_SIZE, 0, rows - 1)
+				tx1 := clamp((int(fp.x + fp.w) - 1) / DAMAGE_TILE_SIZE, 0, cols - 1)
+				ty1 := clamp((int(fp.y + fp.h) - 1) / DAMAGE_TILE_SIZE, 0, rows - 1)
+				any_dirty := false
+				check_fp: for ty in ty0 ..= ty1 {
+					base := ty * cols
+					for tx in tx0 ..= tx1 {
+						if d.dirty_mask[base + tx] {
+							any_dirty = true
+							break check_fp
+						}
+					}
+				}
+				if any_dirty {
+					for ty in ty0 ..= ty1 {
+						base := ty * cols
+						for tx in tx0 ..= tx1 {
+							if !d.dirty_mask[base + tx] {
+								d.dirty_mask[base + tx] = true
+								changed = true
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+
+	for i in 0 ..< total {
+		if d.dirty_mask[i] {
 			dirty_tiles += 1
 		}
 	}
@@ -1958,7 +2150,6 @@ damage_merge_dirty_rects :: proc(d: ^Damage_State, out_w, out_h: c.int) -> (dirt
 		return 0, 0
 	}
 
-	cols, rows := d.cols, d.rows
 	for ty in 0 ..< rows {
 		for tx in 0 ..< cols {
 			idx := ty * cols + tx
@@ -1995,6 +2186,87 @@ damage_merge_dirty_rects :: proc(d: ^Damage_State, out_w, out_h: c.int) -> (dirt
 				rc := sdl.Rect{x0, y0, x1 - x0, y1 - y0}
 				append(&d.dirty_rects, rc)
 				repainted_pixels += i64(rc.w) * i64(rc.h)
+			}
+		}
+	}
+
+	// Ensure no dirty backdrop-blur footprint is split across multiple
+	// dirty_rects (which would sample already-blurred/tinted pixels across the
+	// seam) and keep all dirty_rects pairwise disjoint (#443).
+	if len(d.blur_footprints) > 0 && len(d.dirty_rects) > 0 {
+		merged := true
+		for merged {
+			merged = false
+			for fp in d.blur_footprints {
+				if fp.w <= 0 || fp.h <= 0 {
+					continue
+				}
+				tx0 := clamp(int(fp.x) / DAMAGE_TILE_SIZE, 0, cols - 1)
+				ty0 := clamp(int(fp.y) / DAMAGE_TILE_SIZE, 0, rows - 1)
+				tx1 := clamp((int(fp.x + fp.w) - 1) / DAMAGE_TILE_SIZE, 0, cols - 1)
+				ty1 := clamp((int(fp.y + fp.h) - 1) / DAMAGE_TILE_SIZE, 0, rows - 1)
+				fx0 := c.int(tx0 * DAMAGE_TILE_SIZE)
+				fy0 := c.int(ty0 * DAMAGE_TILE_SIZE)
+				fx1 := min(c.int((tx1 + 1) * DAMAGE_TILE_SIZE), out_w)
+				fy1 := min(c.int((ty1 + 1) * DAMAGE_TILE_SIZE), out_h)
+				fp_tiles := sdl.Rect{fx0, fy0, max(fx1 - fx0, 0), max(fy1 - fy0, 0)}
+				if fp_tiles.w <= 0 || fp_tiles.h <= 0 {
+					continue
+				}
+				first := -1
+				for i := 0; i < len(d.dirty_rects); {
+					inter := intersect_sdl_rect(d.dirty_rects[i], fp_tiles)
+					if inter.w > 0 && inter.h > 0 {
+						if first < 0 {
+							u := damage_union_rect(d.dirty_rects[i], fp_tiles)
+							if u != d.dirty_rects[i] {
+								d.dirty_rects[i] = u
+								merged = true
+							}
+							first = i
+							i += 1
+						} else {
+							d.dirty_rects[first] = damage_union_rect(d.dirty_rects[first], d.dirty_rects[i])
+							ordered_remove(&d.dirty_rects, i)
+							merged = true
+						}
+					} else {
+						i += 1
+					}
+				}
+			}
+			for i := 0; i < len(d.dirty_rects); i += 1 {
+				for j := i + 1; j < len(d.dirty_rects); {
+					inter := intersect_sdl_rect(d.dirty_rects[i], d.dirty_rects[j])
+					if inter.w > 0 && inter.h > 0 {
+						d.dirty_rects[i] = damage_union_rect(d.dirty_rects[i], d.dirty_rects[j])
+						ordered_remove(&d.dirty_rects, j)
+						merged = true
+					} else {
+						j += 1
+					}
+				}
+			}
+		}
+		repainted_pixels = 0
+		dirty_tiles = 0
+		for i in 0 ..< total {
+			d.dirty_mask[i] = false
+		}
+		for rc in d.dirty_rects {
+			repainted_pixels += i64(rc.w) * i64(rc.h)
+			tx0 := clamp(int(rc.x) / DAMAGE_TILE_SIZE, 0, cols - 1)
+			ty0 := clamp(int(rc.y) / DAMAGE_TILE_SIZE, 0, rows - 1)
+			tx1 := clamp((int(rc.x + rc.w) - 1) / DAMAGE_TILE_SIZE, 0, cols - 1)
+			ty1 := clamp((int(rc.y + rc.h) - 1) / DAMAGE_TILE_SIZE, 0, rows - 1)
+			for ty in ty0 ..= ty1 {
+				base := ty * cols
+				for tx in tx0 ..= tx1 {
+					if !d.dirty_mask[base + tx] {
+						d.dirty_mask[base + tx] = true
+						dirty_tiles += 1
+					}
+				}
 			}
 		}
 	}
@@ -2173,6 +2445,17 @@ damage_verify_frame :: proc(
 		return
 	}
 	_ = sdl.SetRenderClipRect(r, nil)
+	prev_bb_src := h.backdrop_blur.scene_source
+	prev_bb_w := h.backdrop_blur.scene_w
+	prev_bb_h := h.backdrop_blur.scene_h
+	h.backdrop_blur.scene_source = d.check_target
+	h.backdrop_blur.scene_w = out_w
+	h.backdrop_blur.scene_h = out_h
+	defer {
+		h.backdrop_blur.scene_source = prev_bb_src
+		h.backdrop_blur.scene_w = prev_bb_w
+		h.backdrop_blur.scene_h = prev_bb_h
+	}
 	shadow_frame_begin(&h.shadow_cache)
 	host_draw_region(h, {0, 0, out_w, out_h}, false, scale_x, scale_y, canvas_clip_px, zoom_clip_px)
 
@@ -2274,6 +2557,8 @@ damage_draw_frame :: proc(h: ^Host) {
 	defer atlas_frame_end(&h.font)
 
 	shadow_frame_begin(&h.shadow_cache) // #310
+	backdrop_blur_frame_begin(h)        // #443: resolve live/fallback once per frame & age pyramids
+	defer backdrop_blur_frame_end(h)
 	image_frame_begin(h)                // #343
 	popover_follow_anchor(h)            // #346: update caret popover bounds before hashing
 	overlay_motion_prepare_buttons(h)   // #438: reconcile button color targets before hashing
@@ -2325,9 +2610,40 @@ damage_draw_frame :: proc(h: ^Host) {
 	software_default_full := string(sdl.GetRendererName(r)) == "software" && !d.check_enabled
 
 	// Opt-out path, software default, uninitialized test Host, or degenerate output: draw directly.
+	// If the frame uses live backdrop blur, route through a scene render target
+	// so the blur can sample already-painted pixels without GPU->CPU readback (#443).
 	if !d.initialized || d.disabled || software_default_full || out_w <= 0 || out_h <= 0 || !damage_ensure_target(d, r, out_w, out_h) {
 		d.has_clip = false
 		d.clip = {}
+		if out_w > 0 && out_h > 0 && backdrop_blur_frame_needs_live(h) {
+			if scene := backdrop_blur_ensure_scene_target(&h.backdrop_blur, r, out_w, out_h); scene != nil && sdl.SetRenderTarget(r, scene) {
+				_ = sdl.SetRenderScale(r, 1, 1)
+				_ = sdl.SetRenderClipRect(r, nil)
+				h.backdrop_blur.scene_source = scene
+				h.backdrop_blur.scene_w = out_w
+				h.backdrop_blur.scene_h = out_h
+				host_draw_region(h, full_rect, false, scale_x, scale_y, canvas_clip_px, zoom_clip_px)
+				h.backdrop_blur.scene_source = nil
+				h.backdrop_blur.scene_w = 0
+				h.backdrop_blur.scene_h = 0
+				_ = sdl.SetRenderTarget(r, nil)
+				_ = sdl.SetRenderScale(r, 1, 1)
+				_ = sdl.SetRenderClipRect(r, nil)
+				_ = sdl.RenderTexture(r, scene, nil, nil)
+				d.last = {
+					full_repaint     = true,
+					dirty_tiles      = total_tiles,
+					total_tiles      = total_tiles,
+					repainted_pixels = total_pixels,
+					total_pixels     = total_pixels,
+				}
+				d.last_was_partial = false
+				return
+			}
+		}
+		h.backdrop_blur.scene_source = nil
+		h.backdrop_blur.scene_w = 0
+		h.backdrop_blur.scene_h = 0
 		host_draw_region(h, full_rect, false, scale_x, scale_y, canvas_clip_px, zoom_clip_px)
 		d.last = {
 			full_repaint     = true,
@@ -2363,6 +2679,9 @@ damage_draw_frame :: proc(h: ^Host) {
 		d.has_clip = false
 		d.clip = {}
 		d.valid = false
+		h.backdrop_blur.scene_source = nil
+		h.backdrop_blur.scene_w = 0
+		h.backdrop_blur.scene_h = 0
 		host_draw_region(h, full_rect, false, scale_x, scale_y, canvas_clip_px, zoom_clip_px)
 		d.last = {
 			full_repaint     = true,
@@ -2375,6 +2694,14 @@ damage_draw_frame :: proc(h: ^Host) {
 		return
 	}
 	_ = sdl.SetRenderScale(r, 1, 1)
+	h.backdrop_blur.scene_source = d.target
+	h.backdrop_blur.scene_w = out_w
+	h.backdrop_blur.scene_h = out_h
+	defer {
+		h.backdrop_blur.scene_source = nil
+		h.backdrop_blur.scene_w = 0
+		h.backdrop_blur.scene_h = 0
+	}
 
 	if do_full {
 		d.has_clip = false

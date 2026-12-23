@@ -91,6 +91,10 @@ System_Appearance :: struct {
 	// Desktop scroll bar visibility preference (#440): macOS "Show scroll
 	// bars", Windows "Always show scrollbars", Linux overlay-scrolling.
 	scrollbar_style: Scrollbar_Style,
+	// Accessibility preference to disable window translucency/vibrancy (#439):
+	// macOS "Reduce transparency", Windows "Transparency effects" off, or
+	// DAGDA_REDUCE_TRANSPARENCY / driver prefer override.
+	reduce_transparency: bool,
 }
 
 APPEARANCE_DEFAULT_ACCENT :: Color{52, 108, 194, 255}
@@ -99,12 +103,13 @@ APPEARANCE_MAX_TEXT_SCALE :: f32(4.0)
 
 appearance_default :: proc() -> System_Appearance {
 	return {
-		color_scheme   = .Dark,
-		accent         = APPEARANCE_DEFAULT_ACCENT,
-		has_accent     = false,
-		text_scale     = 1.0,
-		contrast       = .Normal,
-		reduced_motion = false,
+		color_scheme        = .Dark,
+		accent              = APPEARANCE_DEFAULT_ACCENT,
+		has_accent          = false,
+		text_scale          = 1.0,
+		contrast            = .Normal,
+		reduced_motion      = false,
+		reduce_transparency = false,
 	}
 }
 
@@ -141,6 +146,7 @@ appearance_equal :: proc(a, b: System_Appearance) -> bool {
 	       a.ui_font_size == b.ui_font_size &&
 	       a.palette_source == b.palette_source &&
 	       a.scrollbar_style == b.scrollbar_style &&
+	       a.reduce_transparency == b.reduce_transparency &&
 	       palette_same
 }
 

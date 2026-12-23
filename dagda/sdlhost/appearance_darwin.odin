@@ -1,10 +1,13 @@
 #+build darwin
 package sdlhost
 
+import "base:intrinsics"
 import "core:c"
 import "core:os"
 import "core:strings"
 import cf "core:sys/darwin/CoreFoundation"
+import NS "core:sys/darwin/Foundation"
+import objc "core:sys/darwin/ObjectiveC"
 import "dagda:dagda"
 
 // macOS platform system appearance and Core Text system UI font resolution.
@@ -151,6 +154,18 @@ platform_query_appearance :: proc() -> dagda.System_Appearance {
 	}
 	if rm, ok := cf_pref_bool("com.apple.universalaccess", "reduceMotion"); ok && rm {
 		out.reduced_motion = true
+	}
+	if rt, ok := cf_pref_bool("com.apple.universalaccess", "reduceTransparency"); ok && rt {
+		out.reduce_transparency = true
+	} else {
+		NS.scoped_autoreleasepool()
+		if ws_cls := (^NS.Object)(objc.objc_lookUpClass("NSWorkspace")); ws_cls != nil {
+			if ws := intrinsics.objc_send(^NS.Object, ws_cls, "sharedWorkspace"); ws != nil {
+				if bool(intrinsics.objc_send(NS.BOOL, ws, "accessibilityDisplayShouldReduceTransparency")) {
+					out.reduce_transparency = true
+				}
+			}
+		}
 	}
 	if ic, ok := cf_pref_bool("com.apple.universalaccess", "increaseContrast"); ok && ic {
 		out.contrast = .High

@@ -188,8 +188,11 @@ palette) and their highlighted rows with surfaces. See
 button style that sets a surface or a pressed offset. The object is
 `state` (`normal`, `hover`, `pressed`, `disabled`, `toggled`), then
 `pressed_offset` while that offset is applied, then `color`, `gradient`,
-`bevel`, `image` and `shadow` when this state has a surface of its own
-and that part paints. An element with no report keeps its previous JSON. Host chrome elements
+`bevel`, `image`, `shadow` and `backdrop_blur` when this state has a surface
+of its own and that part paints. A `Graphic` that sets `backdrop_blur`
+without an explicit `surface` also emits a synthetic `surface` (`state`:
+`normal`, `color` from `Graphic.fill`, and `backdrop_blur`). An element
+with no report keeps its previous JSON. Host chrome elements
 (menu titles, menu rows, list options, swatches) add `"chrome"` after
 `state`: `bar`, `popup` or `highlight`.
 

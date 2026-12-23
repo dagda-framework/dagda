@@ -1880,10 +1880,11 @@ menu_draw_level :: proc(h: ^Host, level: int, win_clip: sdl.Rect, scale_x, scale
 	px1 := min(c.int(math.ceil(popup_px.x + popup_px.w)), win_clip.x + win_clip.w)
 	py1 := min(c.int(math.ceil(popup_px.y + popup_px.h)), win_clip.y + win_clip.h)
 	popup_clip := sdl.Rect{x = px0, y = py0, w = max(px1 - px0, 0), h = max(py1 - py0, 0)}
+	popup_bb := chrome_surface_prepare_blur(h, .Popup, .Menu, level, popup, scale_x, scale_y, popup_clip) // #443
 	popup_shadow_draw(h, popup, win_clip, scale_x, scale_y, level == 0 ? .Menu : .Submenu, level) // #310
 	sdl.SetRenderClipRect(r, &popup_clip)
 
-	popup_surface := chrome_surface_fill(h, .Popup, .Menu, level, popup, scale_x, scale_y, popup_clip) // #313
+	popup_surface := chrome_surface_fill(h, .Popup, .Menu, level, popup, scale_x, scale_y, popup_clip, popup_bb) // #313
 	if !popup_surface {
 		sdl.SetRenderDrawColor(r, ch.popup.r, ch.popup.g, ch.popup.b, ch.popup.a)
 		fill_rect_snapped(r, popup_px)

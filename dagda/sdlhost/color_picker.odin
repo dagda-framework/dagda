@@ -1010,11 +1010,13 @@ color_picker_draw_popup :: proc(h: ^Host, scale_x, scale_y: f32) {
 	}
 	r := h.renderer
 	win_clip := menu_window_clip_px(h, scale_x, scale_y)
+	popup_clip := chrome_rect_px_clip(popup, scale_x, scale_y, win_clip)
+	popup_bb := chrome_surface_prepare_blur(h, .Popup, .Color_Picker, 0, popup, scale_x, scale_y, popup_clip) // #443
 	popup_shadow_draw(h, popup, win_clip, scale_x, scale_y, .Color_Picker) // #310
 	sdl.SetRenderClipRect(r, &win_clip)
 	defer host_reset_clip(h)
 	ch := host_chrome(h)
-	popup_surface := chrome_surface_fill(h, .Popup, .Color_Picker, 0, popup, scale_x, scale_y, chrome_rect_px_clip(popup, scale_x, scale_y, win_clip)) // #313
+	popup_surface := chrome_surface_fill(h, .Popup, .Color_Picker, 0, popup, scale_x, scale_y, popup_clip, popup_bb) // #313
 	if !popup_surface {
 		fill(r, popup, ch.popup, scale_x, scale_y)
 	}

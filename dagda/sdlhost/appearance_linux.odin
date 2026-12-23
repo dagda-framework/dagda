@@ -94,15 +94,17 @@ linux_query_gsettings :: proc(out: ^dagda.System_Appearance) {
 		}
 	}
 
-	// 2. org.gnome.desktop.a11y.interface: high-contrast
+	// 2. org.gnome.desktop.a11y.interface: high-contrast, reduced-transparency
 	if schema := lookup(src, "org.gnome.desktop.a11y.interface", 1); schema != nil {
 		defer release_schema(schema)
-		if has(schema, "high-contrast") != 0 {
-			if settings := create(schema, nil, nil); settings != nil {
-				defer release(settings)
-				if get_bool(settings, "high-contrast") != 0 {
-					out.contrast = .High
-				}
+		if settings := create(schema, nil, nil); settings != nil {
+			defer release(settings)
+			if has(schema, "high-contrast") != 0 && get_bool(settings, "high-contrast") != 0 {
+				out.contrast = .High
+			}
+			if (has(schema, "reduced-transparency") != 0 && get_bool(settings, "reduced-transparency") != 0) ||
+			   (has(schema, "reduce-transparency") != 0 && get_bool(settings, "reduce-transparency") != 0) {
+				out.reduce_transparency = true
 			}
 		}
 	}
