@@ -4,6 +4,7 @@ import "core:c"
 import "core:fmt"
 import "core:math"
 import "core:strings"
+import "core:sync"
 import "dagda:dagda"
 import "dagda:dagda/driver"
 import sdl "vendor:sdl3"
@@ -21,9 +22,11 @@ import sdl "vendor:sdl3"
 
 @(private = "package")
 Material_Resolved_Region :: struct {
+	id:            dagda.Object_Id,
 	bounds:        dagda.Rect, // logical window coordinates
 	material:      dagda.Window_Material,
 	corner_radius: f32,
+	corner_style:  dagda.Corner_Style,
 }
 
 @(private = "package")
@@ -105,6 +108,27 @@ window_material_active :: proc() -> dagda.Window_Material {
 	return material_active_of(h)
 }
 
+// window_material_regions_active reports whether per-region native materials
+// from App.material_regions are currently live on the host window (false
+// outside a live host, on Windows, on headless / --snap / dummy / offscreen
+// runs, or when reduce_transparency is true).
+window_material_regions_active :: proc() -> bool {
+	h := dispatch_host != nil ? dispatch_host : callback_host
+	return material_regions_active_of(h)
+}
+
+// window_material_for_region returns the active native material for the
+// material region matching id when per-region materials are live on the host
+// window, or window_material_active() otherwise.
+//
+// This lets controls (such as controls.material_panel) on an otherwise opaque
+// window (window_material == .None) resolve translucent fills for elements
+// registered in App.material_regions while keeping non-region panels opaque.
+window_material_for_region :: proc(id: dagda.Object_Id) -> dagda.Window_Material {
+	h := dispatch_host != nil ? dispatch_host : callback_host
+	return material_for_region_of(h, id)
+}
+
 // window_is_transparent reports whether the active host window is currently
 // compositing with a transparent backdrop (false when headless, opaque, or
 // reduce_transparency is enabled).
@@ -128,6 +152,44 @@ material_requested_of :: proc(h: ^Host) -> dagda.Window_Material {
 material_active_of :: proc(h: ^Host) -> dagda.Window_Material {
 	if h == nil {
 		return .None
+	}
+	return h.material.active
+}
+
+@(private = "package")
+material_regions_active_of :: proc(h: ^Host) -> bool {
+	if h == nil {
+		return false
+	}
+	return h.material.regions_active
+}
+
+@(private = "package")
+material_for_region_of :: proc(h: ^Host, id: dagda.Object_Id) -> dagda.Window_Material {
+	if h == nil {
+		return .None
+	}
+	if h.material.regions_active && id != 0 {
+		// Check live App.material_regions first so edits to the borrowed slice
+		// made inside the current builder (adding a region or clearing it to
+		// .None) take effect immediately on the same frame.
+		saw_in_app := false
+		for reg in h.app.material_regions {
+			if reg.id == id {
+				saw_in_app = true
+				if reg.material != .None {
+					return reg.material
+				}
+			}
+		}
+		if saw_in_app {
+			return h.material.active
+		}
+		for reg in h.material.resolved_regions {
+			if reg.id == id && reg.material != .None {
+				return reg.material
+			}
+		}
 	}
 	return h.material.active
 }
@@ -257,9 +319,11 @@ material_resolve_regions :: proc(h: ^Host) {
 		}
 		cr := reg.corner_radius > 0 ? reg.corner_radius * cr_scale : 0
 		append(&h.material.resolved_regions, Material_Resolved_Region{
+			id            = reg.id,
 			bounds        = rect,
 			material      = reg.material,
 			corner_radius = cr,
+			corner_style  = reg.corner_style,
 		})
 	}
 }
@@ -345,6 +409,9 @@ material_sync :: proc(h: ^Host) {
 	   h.material.transparent != prev_transparent {
 		damage_invalidate_all(&h.damage)
 		h.needs_redraw = true
+		if h.material.regions_active != prev_regions_active && h.rebuild.id != 0 {
+			_ = request_rebuild(h.rebuild)
+		}
 	}
 }
 
@@ -410,7 +477,7 @@ host_material_clear_regions :: proc(
 		run_y0, run_y1, run_x0, run_x1: c.int
 		for iy in clipped.y ..< clipped.y + clipped.h {
 			cy := f32(iy) + 0.5
-			left, right, ok := contour_extent(cy - b.y, b.x, b.w, b.h, rx, ry)
+			left, right, ok := contour_extent(cy - b.y, b.x, b.w, b.h, rx, ry, reg.corner_style)
 			x0, x1: c.int
 			if ok {
 				x0 = max(clipped.x, c.int(math.ceil(left - 0.5)))
@@ -536,4 +603,83 @@ host_driver_window_info_op :: proc(ctx: rawptr, frame: dagda.Frame, req: driver.
 	}
 	strings.write_string(&b, "]}")
 	return strings.to_string(b), false
+}
+
+when ODIN_TEST {
+	@(private = "file")
+	test_material_render_mu: sync.Mutex
+
+	// test_render_material_regions_only renders app onto an offscreen RGBA32
+	// software surface with window_material_active() == .None and
+	// regions_active == true (simulating a live macOS/Linux region-only window)
+	// and writes the sampled RGBA pixels into out_rgba.
+	test_render_material_regions_only :: proc(
+		app: App,
+		w, ht: i32,
+		samples: [][2]i32,
+		out_rgba: [][4]u8,
+	) -> bool {
+		if len(samples) != len(out_rgba) || w <= 0 || ht <= 0 {
+			return false
+		}
+		sync.mutex_guard(&test_material_render_mu)
+		surf := sdl.CreateSurface(c.int(w), c.int(ht), .RGBA32)
+		if surf == nil {
+			return false
+		}
+		defer sdl.DestroySurface(surf)
+		r := sdl.CreateSoftwareRenderer(surf)
+		if r == nil {
+			return false
+		}
+		h: Host
+		h.renderer = r
+		h.viewport = {f32(w), f32(ht)}
+		h.app = app
+		if !font_init_ex(&h.font, false) {
+			sdl.DestroyRenderer(r)
+			return false
+		}
+		defer font_destroy(&h.font)
+		host_init_window_resources(&h, true, driven_clock = true, video_driver = "dummy")
+		defer host_destroy_window_resources(&h)
+		appearance_init(&h, true)
+		if !host_rebuild_frame(&h) {
+			return false
+		}
+		material_resolve_regions(&h)
+		h.material.active = .None
+		h.material.regions_active = len(h.material.resolved_regions) > 0
+		h.material.transparent = h.material.regions_active
+		h.material.applied = true
+		h.material.last_requested = .None
+		h.material.last_dark = material_effective_dark(&h)
+		h.material.last_reduce = false
+		h.material.last_viewport = h.viewport
+		clear(&h.material.last_regions)
+		for reg in h.material.resolved_regions {
+			append(&h.material.last_regions, reg)
+		}
+		if !host_rebuild_frame(&h) {
+			return false
+		}
+		damage_invalidate_all(&h.damage)
+		if !host_render(&h) {
+			return false
+		}
+		rgba := sdl.ConvertSurface(surf, .RGBA32)
+		if rgba == nil {
+			return false
+		}
+		defer sdl.DestroySurface(rgba)
+		px := ([^]u8)(rgba.pixels)
+		for pt, i in samples {
+			if pt[0] < 0 || pt[1] < 0 || pt[0] >= i32(rgba.w) || pt[1] >= i32(rgba.h) {
+				return false
+			}
+			off := int(pt[1]) * int(rgba.pitch) + int(pt[0]) * 4
+			out_rgba[i] = {px[off], px[off + 1], px[off + 2], px[off + 3]}
+		}
+		return true
+	}
 }

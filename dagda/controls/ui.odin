@@ -183,10 +183,28 @@ follow_system :: proc(ui: ^Ui, scale: f32 = 1) {
 }
 
 // material_surface_color returns the translucent fill for role when the live
-// host window has an active native material and reduce_transparency is false,
-// or the readable opaque skin colour otherwise (including headless/--snap).
-material_surface_color :: proc(ui: ^Ui, role: Material_Surface_Role) -> Color {
-	return material_color(ui.tokens, role, sdlhost.window_material_active(), sdlhost.reduce_transparency())
+// host window has an active native material (or when region_id matches an
+// active App.material_regions entry, or active_material != .None is supplied
+// explicitly) and reduce_transparency is false, or the readable opaque skin
+// colour otherwise (including headless/--snap and high contrast).
+//
+// On a region-only opaque window (window_material == .None with active
+// App.material_regions), pass region_id matching Material_Region.id so that
+// region receives its translucent fill while unrelated panels stay opaque. For
+// explicit-bounds regions without a matching ID, either set Material_Region.id
+// and pass region_id, or check sdlhost.window_material_regions_active() and
+// pass active_material.
+material_surface_color :: proc(
+	ui: ^Ui,
+	role: Material_Surface_Role,
+	region_id: dagda.Object_Id = 0,
+	active_material: dagda.Window_Material = .None,
+) -> Color {
+	mat := active_material
+	if mat == .None {
+		mat = region_id != 0 ? sdlhost.window_material_for_region(region_id) : sdlhost.window_material_active()
+	}
+	return material_color(ui.tokens, role, mat, sdlhost.reduce_transparency())
 }
 
 // attach points the App's tables at the Ui. Call it once before

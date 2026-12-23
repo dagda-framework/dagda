@@ -56,6 +56,7 @@ Material_Region :: struct {
 	bounds:        Rect,
 	material:      Window_Material,
 	corner_radius: f32,
+	corner_style:  Corner_Style,
 }
 
 window_material_name :: proc(m: Window_Material) -> string {

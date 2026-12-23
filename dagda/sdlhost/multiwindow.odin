@@ -448,6 +448,17 @@ open_window :: proc(session: ^Window_Session, app: App) -> (id: Window_Id, handl
 		multi_window_destroy(slot)
 		return 0, {}, false
 	}
+	if !deterministic && h.material.window_transparent && len(h.app.material_regions) > 0 {
+		prev_active := h.material.active
+		prev_regions := h.material.regions_active
+		material_sync(h)
+		if h.material.active != prev_active || h.material.regions_active != prev_regions {
+			if !host_rebuild_frame(h) {
+				multi_window_destroy(slot)
+				return 0, {}, false
+			}
+		}
+	}
 
 	a11y_init(h)
 

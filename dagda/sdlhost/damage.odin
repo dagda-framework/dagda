@@ -784,6 +784,7 @@ damage_global_hash :: proc(h: ^Host, out_w, out_h: c.int, scale_x, scale_y: f32)
 			dh_int(&hv, int(reg.material))
 			dh_rect(&hv, reg.bounds)
 			dh_f32(&hv, reg.corner_radius)
+			dh_int(&hv, int(reg.corner_style))
 		}
 	}
 	dh_bool(&hv, h.app.follow_desktop_palette)

@@ -5353,6 +5353,19 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 	if !host_rebuild_frame(&h) {
 		return 1
 	}
+	// Reconcile ID-backed material_regions once frame 1 exists so region-only
+	// opaque windows (window_material == .None) report live regions_active
+	// before first present.
+	if !deterministic && h.material.window_transparent && len(h.app.material_regions) > 0 {
+		prev_active := h.material.active
+		prev_regions := h.material.regions_active
+		material_sync(&h)
+		if h.material.active != prev_active || h.material.regions_active != prev_regions {
+			if !host_rebuild_frame(&h) {
+				return 1
+			}
+		}
+	}
 	// Restore focus/caret/scroll from the previous dev run on this first
 	// frame (the app's state already restored its content in
 	// dev_session_begin), before anything is presented.

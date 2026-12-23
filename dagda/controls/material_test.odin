@@ -4,6 +4,7 @@ package controls
 import "core:math"
 import "core:testing"
 import "dagda:dagda"
+import "dagda:dagda/sdlhost"
 
 @(private = "file")
 composite_over :: proc(fg, bg: Color) -> Color {
@@ -125,4 +126,88 @@ test_palette_for_material_and_custom_skin_zero_fallback :: proc(t: ^testing.T) {
 	testing.expect_value(t, c_derived.r, custom.surface.r)
 	testing.expect_value(t, c_derived.g, custom.surface.g)
 	testing.expect_value(t, c_derived.b, custom.surface.b)
+}
+
+@(test)
+test_material_panel_region_only_opaque_window_renders_translucent_sidebar :: proc(t: ^testing.T) {
+	ID_SIDEBAR :: dagda.Object_Id(10)
+	ID_SUB_PANEL :: dagda.Object_Id(11)
+	ID_CARD :: dagda.Object_Id(20)
+
+	State :: struct {
+		ui:                    Ui,
+		regions:               [1]dagda.Material_Region,
+		saw_regions_active:    bool,
+		sidebar_color:         Color,
+		card_color:            Color,
+		window_default_color:  Color,
+		explicit_active_color: Color,
+	}
+
+	build_canvas :: proc(ud: rawptr) -> dagda.Canvas {
+		s := (^State)(ud)
+		ui := &s.ui
+		set_theme(ui, .Dark)
+		ui_begin(ui, {480, 320})
+
+		s.saw_regions_active = sdlhost.window_material_regions_active()
+		s.sidebar_color = material_surface_color(ui, .Surface, ID_SIDEBAR)
+		s.card_color = material_surface_color(ui, .Raised, ID_CARD)
+		s.window_default_color = material_surface_color(ui, .Surface)
+		s.explicit_active_color = material_surface_color(
+			ui,
+			.Surface,
+			active_material = s.saw_regions_active ? .Sidebar : .None,
+		)
+
+		// Sidebar panel matches Material_Region{id = ID_SIDEBAR} -> translucent.
+		material_panel(ui, ID_SIDEBAR, {0, 0, 180, 320}, .Surface, role = "test.sidebar", radius = 0)
+		// Sub-panel inside the sidebar explicitly targets region_id = ID_SIDEBAR -> translucent.
+		material_panel(ui, ID_SUB_PANEL, {16, 200, 148, 80}, .Raised, role = "test.subpanel", region_id = ID_SIDEBAR)
+		// Main workspace card is NOT in App.material_regions -> stays opaque on opaque window.
+		material_panel(ui, ID_CARD, {220, 40, 200, 120}, .Raised, role = "test.card")
+		return ui_end(ui)
+	}
+
+	s: State
+	if !testing.expect(t, ui_init(&s.ui, .Dark)) { return }
+	defer ui_destroy(&s.ui)
+
+	s.regions[0] = {id = ID_SIDEBAR, material = .Sidebar}
+	app := sdlhost.App{
+		title            = "region-only-controls-test",
+		width            = 480,
+		height           = 320,
+		user_data        = &s,
+		canvas           = build_canvas,
+		window_material  = .None,
+		material_regions = s.regions[:],
+	}
+	attach(&s.ui, &app)
+
+	samples := [4][2]i32{
+		{40, 40},   // inside ID_SIDEBAR (translucent surface over alpha-0 hole)
+		{80, 240},  // inside ID_SUB_PANEL (region_id = ID_SIDEBAR, translucent raised)
+		{300, 100}, // inside ID_CARD (non-region panel -> opaque)
+		{300, 240}, // bare window sheet -> opaque
+	}
+	pixels: [4][4]u8
+	if !testing.expect(t, sdlhost.test_render_material_regions_only(app, 480, 320, samples[:], pixels[:])) {
+		return
+	}
+
+	testing.expect(t, s.saw_regions_active, "simulated region-only host should report window_material_regions_active() == true")
+	testing.expect(t, s.sidebar_color.a > 0 && s.sidebar_color.a < 255, "region-matched sidebar should resolve translucent color")
+	testing.expect_value(t, s.card_color.a, u8(255))
+	testing.expect_value(t, s.window_default_color.a, u8(255))
+	testing.expect(t, s.explicit_active_color.a > 0 && s.explicit_active_color.a < 255, "explicit active_material should resolve translucent color")
+
+	// Sidebar pixel must be translucent (0 < alpha < 255) over the cleared hole.
+	testing.expectf(t, pixels[0][3] > 0 && pixels[0][3] < 255, "expected translucent sidebar pixel alpha (0 < a < 255), got %d", pixels[0][3])
+	testing.expect_value(t, pixels[0][3], s.ui.tokens.surface_translucent.a)
+	// Sub-panel targeting region_id = ID_SIDEBAR blends translucent raised over translucent sidebar (< 255).
+	testing.expectf(t, pixels[1][3] > 0 && pixels[1][3] < 255, "expected translucent sub-panel pixel alpha (0 < a < 255), got %d", pixels[1][3])
+	// Non-region card and bare window sheet must remain fully opaque (alpha == 255).
+	testing.expectf(t, pixels[2][3] == 255, "expected opaque non-region card alpha 255, got %d", pixels[2][3])
+	testing.expectf(t, pixels[3][3] == 255, "expected opaque window background alpha 255, got %d", pixels[3][3])
 }

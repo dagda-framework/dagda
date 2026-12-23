@@ -469,3 +469,161 @@ test_material_scroll_clip_opaque_guard_and_palette_dark :: proc(t: ^testing.T) {
 	a.palette.sheet = dagda.Color{22, 25, 31, 228}
 	testing.expect(t, material_effective_dark(&h), "dark palette sheet should select dark backdrop tint")
 }
+
+@(test)
+test_material_region_lookup_and_translucent_over_opaque_window :: proc(t: ^testing.T) {
+	sync.mutex_guard(&sdl_test_mu)
+	a: Mat_Test_App
+	h: Host
+	surf, ok := mat_test_init_host(t, &h, &a, 480, 320, .None)
+	if !ok { return }
+	defer mat_test_destroy_host(&h, surf)
+
+	h.damage.check_enabled = true
+	h.damage.check_record_only = true
+
+	// Initial render resolves {id = 1, material = .Sidebar}.
+	testing.expect(t, host_render(&h))
+	testing.expect_value(t, len(h.material.resolved_regions), 1)
+	testing.expect_value(t, h.material.resolved_regions[0].id, dagda.Object_Id(1))
+
+	prev_host := dispatch_host
+	dispatch_host = &h
+	defer dispatch_host = prev_host
+
+	// Before regions_active is live (headless / Windows / reduce_transparency):
+	// window_material_regions_active() is false and lookup returns .None.
+	testing.expect(t, !window_material_regions_active())
+	testing.expect_value(t, window_material_for_region(1), dagda.Window_Material.None)
+	testing.expect_value(t, window_material_for_region(2), dagda.Window_Material.None)
+	testing.expect_value(t, window_material_for_region(0), dagda.Window_Material.None)
+
+	// Simulate live macOS/Linux per-region material on an opaque window
+	// (window_material == .None -> active == .None, regions_active == true).
+	h.material.active = .None
+	h.material.regions_active = true
+	h.material.transparent = true
+	h.material.applied = true
+	h.material.last_requested = .None
+	h.material.last_dark = material_effective_dark(&h)
+	h.material.last_reduce = false
+	h.material.last_viewport = h.viewport
+
+	testing.expect_value(t, window_material_active(), dagda.Window_Material.None)
+	testing.expect(t, window_material_regions_active())
+	testing.expect_value(t, window_material_for_region(1), dagda.Window_Material.Sidebar)
+	testing.expect_value(t, window_material_for_region(2), dagda.Window_Material.None)
+	testing.expect_value(t, window_material_for_region(0), dagda.Window_Material.None)
+
+	// Clearing the region to .None in App.material_regions takes effect immediately.
+	a.regions[0].material = .None
+	testing.expect_value(t, window_material_for_region(1), dagda.Window_Material.None)
+
+	// Explicit-bounds region with id set also resolves via window_material_for_region.
+	a.regions[0] = {id = 2, bounds = {200, 24, 240, 120}, material = .Popover}
+	testing.expect_value(t, window_material_for_region(2), dagda.Window_Material.Popover)
+
+	// Restore sidebar region and render with region-aware fill alphas:
+	// sidebar (id=1) paints translucent alpha 232 over the cleared region hole;
+	// non-region card (id=2) and window background stay opaque (alpha 255).
+	a.regions[0] = {id = 1, material = .Sidebar}
+	a.graphics[0].fill = window_material_for_region(1) != .None ? dagda.Color{30, 34, 42, 232} : dagda.Color{30, 34, 42, 255}
+	a.graphics[1].fill = window_material_for_region(2) != .None ? dagda.Color{38, 43, 53, 238} : dagda.Color{38, 43, 53, 255}
+	damage_invalidate_all(&h.damage)
+
+	testing.expect(t, host_render(&h))
+	testing.expect(t, !h.damage.last_failure.failed)
+
+	rgba := sdl.ConvertSurface(surf, .RGBA32)
+	if testing.expect(t, rgba != nil) {
+		defer sdl.DestroySurface(rgba)
+		px := ([^]u8)(rgba.pixels)
+		// Sidebar interior (20, 20): translucent fill over alpha-0 hole -> alpha 232.
+		off_side := 20 * int(rgba.pitch) + 20 * 4
+		testing.expectf(t, px[off_side + 3] == 232, "expected translucent sidebar alpha 232, got %d", px[off_side + 3])
+		// Non-region card interior (320, 100): stays opaque -> alpha 255.
+		off_card := 100 * int(rgba.pitch) + 320 * 4
+		testing.expectf(t, px[off_card + 3] == 255, "expected opaque non-region card alpha 255, got %d", px[off_card + 3])
+		// Window background (300, 220): stays opaque -> alpha 255.
+		off_bg := 220 * int(rgba.pitch) + 300 * 4
+		testing.expectf(t, px[off_bg + 3] == 255, "expected opaque window background alpha 255, got %d", px[off_bg + 3])
+	}
+}
+
+@(test)
+test_material_continuous_corner_style_clears_without_slivers :: proc(t: ^testing.T) {
+	sync.mutex_guard(&sdl_test_mu)
+	a: Mat_Test_App
+	h: Host
+	surf, ok := mat_test_init_host(t, &h, &a, 480, 320, .None)
+	if !ok { return }
+	defer mat_test_destroy_host(&h, surf)
+
+	h.damage.check_enabled = true
+	h.damage.check_record_only = true
+
+	// Initial render populates frame so id=2 (card at {200, 24, 240, 120}) resolves.
+	testing.expect(t, host_render(&h))
+
+	// Configure card (id=2) with .Continuous corners (radius=20) on BOTH the
+	// Material_Region and its Graphic with a translucent fill (alpha 200) over
+	// an opaque sheet (alpha 255). With matching .Continuous corner clearing,
+	// no pixel in the card's corner bounding box should ever be left at alpha 0.
+	a.regions[0] = {id = 2, material = .Popover, corner_radius = 20, corner_style = .Continuous}
+	a.graphics[1].fill = {38, 43, 53, 200}
+	a.graphics[1].corner_radius = 20
+	a.graphics[1].corner_style = .Continuous
+	material_resolve_regions(&h)
+	testing.expect_value(t, len(h.material.resolved_regions), 1)
+	testing.expect_value(t, h.material.resolved_regions[0].corner_style, dagda.Corner_Style.Continuous)
+
+	h.material.active = .None
+	h.material.regions_active = true
+	h.material.transparent = true
+	h.material.applied = true
+	h.material.last_requested = .None
+	h.material.last_dark = material_effective_dark(&h)
+	h.material.last_reduce = false
+	h.material.last_viewport = h.viewport
+	clear(&h.material.last_regions)
+	for reg in h.material.resolved_regions {
+		append(&h.material.last_regions, reg)
+	}
+	damage_invalidate_all(&h.damage)
+
+	testing.expect(t, host_render(&h))
+	testing.expect(t, !h.damage.last_failure.failed)
+
+	rgba := sdl.ConvertSurface(surf, .RGBA32)
+	if testing.expect(t, rgba != nil) {
+		defer sdl.DestroySurface(rgba)
+		px := ([^]u8)(rgba.pixels)
+		zero_slivers := 0
+		saw_outer_opaque := false
+		saw_inner_translucent := false
+		// Inspect the entire top-left corner quadrant [200..240, 24..64].
+		for y in 24 ..< 64 {
+			for x in 200 ..< 240 {
+				a_px := px[y * int(rgba.pitch) + x * 4 + 3]
+				if a_px == 0 {
+					zero_slivers += 1
+				} else if a_px == 255 {
+					saw_outer_opaque = true
+				} else if a_px == 200 {
+					saw_inner_translucent = true
+				}
+			}
+		}
+		testing.expectf(t, zero_slivers == 0, "expected 0 alpha-0 corner slivers for .Continuous region, got %d", zero_slivers)
+		testing.expect(t, saw_outer_opaque, "expected outer corner pixels to preserve opaque sheet alpha 255")
+		testing.expect(t, saw_inner_translucent, "expected inner rounded corner pixels to have translucent alpha 200")
+	}
+
+	// Verify corner_style is reflected in the damage global hash (changing
+	// .Continuous -> .Circular triggers full repaint, matching reference).
+	hash_cont := damage_global_hash(&h, 480, 320, 1, 1)
+	a.regions[0].corner_style = .Circular
+	material_resolve_regions(&h)
+	hash_circ := damage_global_hash(&h, 480, 320, 1, 1)
+	testing.expect(t, hash_cont != hash_circ, "damage global hash must change when region corner_style changes")
+}

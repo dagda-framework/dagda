@@ -375,17 +375,27 @@ panel :: proc(ui: ^Ui, id: dagda.Object_Id, rect: dagda.Rect, role := "panel") {
 }
 
 // material_panel draws a surface panel intended to sit over a native window
-// material (#439). It paints with the translucent token when a live window
-// material is active and reduce_transparency is false, and automatically falls
-// back to the readable opaque skin colour otherwise (including headless/--snap
-// runs and high contrast). Preserves the skin's role surface (full surface in
+// material or an active App.material_regions entry (#439). It paints with the
+// translucent token when a live window material is active — or when id (or
+// explicit region_id) matches an active Material_Region on an otherwise opaque
+// window — and reduce_transparency is false, and automatically falls back to
+// the readable opaque skin colour otherwise (including headless/--snap runs
+// and high contrast). Preserves the skin's role surface (full surface in
 // opaque fallback, bevel/shadow over translucent fill when live) and corner
 // style, matching panel().
-material_panel :: proc(ui: ^Ui, id: dagda.Object_Id, rect: dagda.Rect, mat_role := Material_Surface_Role.Surface, role := "material.panel", radius: f32 = -1) {
+material_panel :: proc(
+	ui: ^Ui,
+	id: dagda.Object_Id,
+	rect: dagda.Rect,
+	mat_role := Material_Surface_Role.Surface,
+	role := "material.panel",
+	radius: f32 = -1,
+	region_id: dagda.Object_Id = 0,
+) {
 	t := ui.tokens
 	m := control_begin(ui)
 	defer control_end(ui, m)
-	fill := material_surface_color(ui, mat_role)
+	fill := material_surface_color(ui, mat_role, region_id != 0 ? region_id : id)
 	r := radius >= 0 ? radius : px(t, t.radius)
 	raw_surf: Maybe(dagda.Surface)
 	switch mat_role {

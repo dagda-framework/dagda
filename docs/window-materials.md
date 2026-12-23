@@ -24,6 +24,7 @@ Core material types are pure Odin and `js_wasm32`-compatible:
   - `bounds: dagda.Rect` — explicit region rectangle (canvas units for canvas apps, logical window points for flow views) when `width > 0 && height > 0`.
   - `material: dagda.Window_Material` — `.None` disables the slot in place.
   - `corner_radius: f32` — optional corner radius in canvas units (scaled automatically for both explicit-bounds and ID-resolved regions in a canvas frame; respected by both macOS layer masking and the host's rounded alpha-0 clear mask).
+  - `corner_style: dagda.Corner_Style` — optional corner curve for the rounded alpha-0 mask (`.Circular` default; set `.Continuous` to match continuous-corner skins so outer corners leave zero alpha-0 slivers).
 - Helpers: `dagda.window_material_name`, `dagda.window_material_is_translucent`, `dagda.window_material_effective`, `dagda.material_region_active`.
 
 ---
@@ -50,6 +51,8 @@ Host-thread runtime helpers:
 - `sdlhost.set_window_material_for(session, window_id, material) -> bool` — switches a specific window's material in `run_multi`.
 - `sdlhost.window_material_requested() -> dagda.Window_Material` — returns the requested window-level material.
 - `sdlhost.window_material_active() -> dagda.Window_Material` — returns the active window-level OS material, or `.None` when `window_material == .None`, when headless/opaque/unsupported, or when `reduce_transparency` is enabled. (Per-region materials on an opaque window are reported in `window-info`'s `material_regions` and do not change `window_material_active()`.)
+- `sdlhost.window_material_regions_active() -> bool` — reports whether per-region native materials from `App.material_regions` are currently live on the host window (`false` on Windows, headless/`--snap`, `dummy`/`offscreen`, or when `reduce_transparency` is enabled).
+- `sdlhost.window_material_for_region(id: dagda.Object_Id) -> dagda.Window_Material` — returns the active material for the `App.material_regions` entry matching `id` when `window_material_regions_active()` is true, or `window_material_active()` otherwise.
 - `sdlhost.window_is_transparent() -> bool` — reports whether the window is currently compositing with any live transparent backdrop or active material region (false when headless, opaque, or `reduce_transparency` is enabled).
 - `sdlhost.reduce_transparency() -> bool` — convenience accessor for `system_appearance().reduce_transparency`.
 
@@ -66,6 +69,8 @@ When a live window material or `transparent_window` is active on a desktop video
 | **Linux** (`material_linux.odin`) | Transparent Wayland/X11 surface for compositor blur (Hyprland, SwayFX, Niri, Picom, KWin) + optional KDE blur protocol via `dlopen`: `org_kde_kwin_blur_manager` on an isolated Wayland queue (`libwayland-client.so.0`) and `_KDE_NET_WM_BLUR_BEHIND_REGION` on X11 (`libX11.so.6`). | GSettings `org.gnome.desktop.a11y.interface` (`reduced-transparency` / `reduce-transparency` when present) + `DAGDA_REDUCE_TRANSPARENCY` | Clears KDE blur hints/objects and paints opaque when `reduce_transparency` turns on or on `dummy`/`offscreen` drivers. |
 | **Headless / `--snap` / Other** (`material_other.odin`) | Always `.None` | `false` by default (overridable via `DAGDA_REDUCE_TRANSPARENCY`) | Deterministic opaque rendering; `--snap` PNGs stay byte-identical across machines. |
 
+> **Linux compositors without blur:** On Wayland/X11 compositors that do not implement blur, both window-wide materials and region-only windows still report active transparency (`window_material_regions_active() == true` for regions) and show what is behind the window through the translucent surface. The built-in translucent token alphas are calibrated so body and muted text remain readable (>= 4.5:1) even over unblurred backdrops.
+
 ---
 
 ## 4. Skin Tokens & Readable Opaque Fallback (`package controls`)
@@ -80,7 +85,9 @@ Always resolve them through the provided helpers rather than reading raw alpha f
 
 - `controls.material_color(tokens, role, active_material, reduce_transparency)` — returns the translucent fill only when `active_material != .None`, `!reduce_transparency`, and `!tokens.high_contrast`; otherwise returns the opaque skin token (`a = 255`, WCAG AA >= 4.5:1 text contrast). The built-in translucent alphas are calibrated so both body and muted text remain >= 4.5:1 even over unblurred solid white or solid black backdrops.
 - `controls.palette_for_material(tokens, active_material, reduce_transparency)` — builds a `dagda.Palette` with translucent sheet/chrome fills when live, and the exact opaque `controls.palette_of(tokens)` otherwise. `controls.set_theme` / `controls.follow_system` reads `sdlhost.window_material_active()` and `sdlhost.reduce_transparency()` when called, so call `set_theme` or `follow_system` inside your `canvas`/`build` builder (or `on_appearance`) rather than only once before `sdlhost.run` so translucent skin tokens track live material and `reduce_transparency` transitions automatically.
-- `controls.material_surface_color(ui, role)` and `controls.material_panel(ui, id, rect, mat_role)` — host-aware helpers for building translucent sidebars and cards in a canvas builder (preserving `role_surface` and `corner_style`).
+- `controls.material_surface_color(ui, role, region_id = 0, active_material = .None)` and `controls.material_panel(ui, id, rect, mat_role, role, radius, region_id = 0)` — host-aware helpers for building translucent sidebars and cards in a canvas builder (preserving `role_surface` and `corner_style`).
+  - **Region-only opaque windows (`window_material = .None` with `App.material_regions`):** `controls.material_panel(ui, ID_SIDEBAR, ...)` passes `id` to `sdlhost.window_material_for_region(id)` automatically, so a panel registered in `App.material_regions` with `id = ID_SIDEBAR` paints its translucent token over the region hole while non-region panels on the same opaque window stay opaque (`alpha = 255`).
+  - **Explicit-bounds regions (`bounds.width > 0 && bounds.height > 0`):** either assign a `Material_Region.id` and pass `region_id` to `controls.material_panel` / `controls.material_surface_color`, or check `sdlhost.window_material_regions_active()` and pass `active_material` to `controls.material_surface_color(ui, role, active_material = ...)`.
 
 ---
 
