@@ -311,9 +311,5 @@ gallery from a separate process through the `dagda` CLI and the driver's
 
 - **Escape in a dialog field:** a focused field keeps Escape (#179), so it
   does not dismiss the dialog until focus is on a button.
-- **Field text size:** an editable field paints its text at the host's 24
-  points (scaled by the canvas), whatever the token font size. Text inputs
-  are therefore 40 points tall, against 32 for buttons. A per-field font
-  size is a host change of its own.
 - **Toolbar text width:** toolbar item widths are estimated from character
   count, not measured.

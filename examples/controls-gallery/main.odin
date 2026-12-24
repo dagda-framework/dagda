@@ -377,7 +377,7 @@ build_entry :: proc(m: ^Model, entry: int, r: dagda.Rect) {
 			controls.slider(ui, {cid(entry, 2), "gallery.slider.stepped"}, {r.x, y, w, h}, m.stepped, 0, 10, 2)
 		}
 	case "text-fields":
-		fh := controls.px(t, 92)
+		fh := controls.px(t, 84) // caption, field and an error line
 		controls.text_input(ui, {cid(entry, 1), "field.name"}, {r.x, r.y, w, fh}, "Presentation name", field_text(&m.name), "Untitled presentation")
 		if r.y + fh + g + fh <= bottom {
 			controls.text_input(ui, {cid(entry, 2), "field.email"}, {r.x, r.y + fh + g, w, fh}, "Email", field_text(&m.email), "name@example.com", m.email_error)
@@ -413,7 +413,7 @@ build_overview :: proc(m: ^Model, entry: int, r: dagda.Rect) {
 		{.Buttons, "Buttons", 2 * h + g},
 		{.Toggles, "Toggles", 2 * h + g},
 		{.Slider, "Slider", controls.px(t, 26) + h},
-		{.Field, "Text field", controls.px(t, 66)},
+		{.Field, "Text field", controls.px(t, 60)},
 		{.Tabs, "Tabs", controls.px(t, 128)},
 		{.List, "List", controls.px(t, t.row_h) * 4 + controls.px(t, 8)},
 	}
@@ -443,7 +443,7 @@ build_overview :: proc(m: ^Model, entry: int, r: dagda.Rect) {
 				controls.label(ui, {cid(entry, base + 2), "overview.slider.label"}, {in_.x - LABEL_INSET, in_.y, in_.width + LABEL_INSET, controls.px(t, 20)}, "Opacity", .Small)
 				controls.slider(ui, {cid(entry, base + 3), "overview.slider"}, {in_.x, in_.y + controls.px(t, 26), in_.width, h}, m.continuous, 0, 100)
 			case .Field:
-				controls.text_input(ui, {cid(entry, base + 2), "overview.field"}, {in_.x, in_.y, in_.width, controls.px(t, 66)}, "Presentation name", field_text(&m.name), "Untitled presentation")
+				controls.text_input(ui, {cid(entry, base + 2), "overview.field"}, {in_.x, in_.y, in_.width, controls.px(t, 60)}, "Presentation name", field_text(&m.name), "Untitled presentation")
 			case .Tabs:
 				tabs_specimen(m, entry, base + 2, {in_.x, in_.y, in_.width, in_.height})
 			case .List:
