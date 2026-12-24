@@ -1,8 +1,10 @@
 // {{TITLE}}: a Dagda app made by `dagda new`.
 //
 // One window with a menu bar, a greeting, one editable field and a
-// button. Every element has a stable ID and a dotted role, so a person
-// and an agent (`dagda inspect --app {{NAME}}`) reach the same handlers.
+// button, built from Dagda's stock controls in the default theme, which
+// follows the system's light or dark appearance. Every element has a stable
+// ID and a dotted role, so a person and an agent
+// (`dagda inspect --app {{NAME}}`) reach the same handlers.
 //
 // Run it with `dagda dev`: edit GREETING below, save, and the window
 // restarts where it was, with the name you typed still in the field.
@@ -12,6 +14,7 @@ import "core:fmt"
 import "core:os"
 import "core:strings"
 import "dagda:dagda"
+import "dagda:dagda/controls"
 import "dagda:dagda/sdlhost"
 
 // Edit this and save while `dagda dev` runs.
@@ -21,6 +24,7 @@ NAME_FIELD_ID :: dagda.Object_Id(1)
 GREETING_ID :: dagda.Object_Id(2)
 CLEAR_ID :: dagda.Object_Id(3)
 STATUS_ID :: dagda.Object_Id(4)
+HINT_ID :: dagda.Object_Id(5)
 MENU_RESET_ID :: dagda.Object_Id(10)
 MENU_QUIT_ID :: dagda.Object_Id(11)
 MENU_ABOUT_ID :: dagda.Object_Id(12)
@@ -28,18 +32,17 @@ MENU_ABOUT_ID :: dagda.Object_Id(12)
 SIZE :: dagda.Size{width = 640, height = 360}
 NAME_MAX :: 128
 
-// App is everything the window shows. The host borrows the slices and
-// strings below until the next rebuild, so they live here, not on the stack.
+// App is everything the window shows. The host borrows the controls' tables
+// and the strings below until the next rebuild, so they live here, not on
+// the stack.
 App :: struct {
+	ui:           controls.Ui,
 	name_buf:     [NAME_MAX]u8,
 	name_len:     int,
 	clicks:       int,
 	status:       string,
 	greeting_buf: [256]u8,
 	status_buf:   [256]u8,
-	elements:     [4]dagda.Canvas_Element,
-	editable:     [1]dagda.Object_Id,
-	placeholders: [1]sdlhost.Text_Placeholder,
 	file_items:   [2]sdlhost.Menu_Item,
 	help_items:   [1]sdlhost.Menu_Item,
 	menus:        [2]sdlhost.Menu,
@@ -69,14 +72,33 @@ greeting :: proc(app: ^App) -> string {
 
 canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 	app := (^App)(user_data)
-	status := fmt.bprintf(app.status_buf[:], "%s Clicks: %d", app.status, app.clicks)
-	app.elements = {
-		{info = {id = GREETING_ID, role = "{{IDENT}}.greeting"}, kind = .Label, text = greeting(app), bounds = {32, 56, 576, 56}},
-		{info = {id = NAME_FIELD_ID, role = "{{IDENT}}.name"}, kind = .Label, text = name(app), bounds = {32, 136, 400, 44}},
-		{info = {id = CLEAR_ID, role = "{{IDENT}}.clear"}, kind = .Button, text = "Clear", bounds = {448, 136, 160, 44}},
-		{info = {id = STATUS_ID, role = "{{IDENT}}.status"}, kind = .Label, text = status, bounds = {32, 216, 576, 40}},
+	ui := &app.ui
+	size, ok := sdlhost.current_viewport()
+	if !ok {
+		size = SIZE
 	}
-	return {size = SIZE, elements = app.elements[:]}
+	// Light or dark and high contrast follow the system, live.
+	a := sdlhost.system_appearance()
+	controls.set_theme(ui, controls.scheme_for(a), 1, a.contrast == .High)
+	controls.ui_begin(ui, size)
+	t := ui.tokens
+	px :: controls.px
+
+	pad := px(t, 32)
+	w := size.width - 2 * pad
+	y := px(t, 48)
+	controls.label(ui, {id = GREETING_ID, role = "{{IDENT}}.greeting"}, {pad, y, w, px(t, 40)}, greeting(app), .Title)
+	y += px(t, 44)
+	controls.label(ui, {id = HINT_ID, role = "{{IDENT}}.hint"}, {pad, y, w, px(t, 20)}, "Edit GREETING in src/main.odin and save while `dagda dev` runs.", .Caption)
+	y += px(t, 40)
+	// The field: a caption, then the box; the button lines up with the box.
+	bw := px(t, 96)
+	fh := px(t, 20 + 4 + t.control_h + 4)
+	controls.text_input(ui, {id = NAME_FIELD_ID, role = "{{IDENT}}.name"}, {pad, y, w - bw - px(t, 12), fh}, "Name", name(app), "Your name")
+	controls.button(ui, {id = CLEAR_ID, role = "{{IDENT}}.clear"}, {pad + w - bw, y + px(t, 24), bw, px(t, t.control_h + 4)}, "Clear")
+	status := fmt.bprintf(app.status_buf[:], "%s Clicks: %d", app.status, app.clicks)
+	controls.label(ui, {id = STATUS_ID, role = "{{IDENT}}.status"}, {pad, size.height - pad - px(t, 20), w, px(t, 20)}, status, .Caption)
+	return controls.ui_end(ui)
 }
 
 handle :: proc(user_data: rawptr, id: dagda.Object_Id, action: dagda.Action) -> bool {
@@ -141,8 +163,6 @@ restore_dev_state :: proc(user_data: rawptr, data: []u8) {
 
 app_init :: proc(app: ^App) {
 	app.status = "Type a name."
-	app.editable = {NAME_FIELD_ID}
-	app.placeholders = {{id = NAME_FIELD_ID, text = "Your name"}}
 	app.file_items = {
 		{info = {id = MENU_RESET_ID, role = "{{IDENT}}.menu.reset"}, text = "Reset", enabled = true},
 		{info = {id = MENU_QUIT_ID, role = "{{IDENT}}.menu.quit"}, text = "Quit", enabled = true},
@@ -155,28 +175,29 @@ app_init :: proc(app: ^App) {
 }
 
 main :: proc() {
-	state: App
-	app_init(&state)
+	// The controls' tables are large, so the App lives on the heap.
+	state := new(App)
+	app_init(state)
 	opts, ok := sdlhost.parse_cli_args(os.args[1:])
-	if !ok {
+	if !ok || !controls.ui_init(&state.ui, .Light) {
 		fmt.eprintln("usage: {{NAME}} [--size WxH] [--socket PATH] [--control-stdin] [--snap FILE.png] [--tree FILE.json]")
 		os.exit(2)
 	}
 	app := sdlhost.App {
-		title                 = "{{TITLE}}",
-		width                 = i32(SIZE.width),
-		height                = i32(SIZE.height),
-		user_data             = &state,
-		canvas                = canvas,
-		handle                = handle,
-		on_ready              = ready,
-		text_edit             = {enabled = true, on_commit = commit},
-		editable_text_targets = state.editable[:],
-		text_placeholders     = state.placeholders[:],
-		menus                 = state.menus[:],
-		on_save_dev_state     = save_dev_state,
-		on_restore_dev_state  = restore_dev_state,
+		title                = "{{TITLE}}",
+		width                = i32(SIZE.width),
+		height               = i32(SIZE.height),
+		user_data            = state,
+		canvas               = canvas,
+		handle               = handle,
+		on_ready             = ready,
+		text_edit            = {enabled = true, on_commit = commit},
+		menus                = state.menus[:],
+		on_save_dev_state    = save_dev_state,
+		on_restore_dev_state = restore_dev_state,
 	}
+	// The controls supply the field, placeholder, styles and theme palette.
+	controls.attach(&state.ui, &app)
 	if code := sdlhost.run(app, opts); code != 0 {
 		os.exit(code)
 	}

@@ -4,6 +4,8 @@ package main
 // (or let CI run them, .github/workflows/ci.yml).
 
 import "core:testing"
+import "dagda:dagda"
+import "dagda:dagda/controls"
 
 @(test)
 greeting_uses_the_name :: proc(t: ^testing.T) {
@@ -63,8 +65,28 @@ dev_state_round_trips :: proc(t: ^testing.T) {
 canvas_has_stable_roles :: proc(t: ^testing.T) {
 	app: App
 	app_init(&app)
+	if !testing.expect(t, controls.ui_init(&app.ui, .Light)) {
+		return
+	}
+	defer controls.ui_destroy(&app.ui)
 	frame := canvas(&app)
-	testing.expect_value(t, len(frame.elements), 4)
-	testing.expect_value(t, frame.elements[0].info.role, "{{IDENT}}.greeting")
-	testing.expect_value(t, frame.elements[1].info.id, NAME_FIELD_ID)
+	Want :: struct {
+		id:   dagda.Object_Id,
+		role: string,
+	}
+	want := [?]Want{
+		{GREETING_ID, "{{IDENT}}.greeting"},
+		{NAME_FIELD_ID, "{{IDENT}}.name"},
+		{CLEAR_ID, "{{IDENT}}.clear"},
+		{STATUS_ID, "{{IDENT}}.status"},
+	}
+	for w in want {
+		found := false
+		for e in frame.elements {
+			if e.info.id == w.id && e.info.role == w.role {
+				found = true
+			}
+		}
+		testing.expectf(t, found, "no element %v with role %s", w.id, w.role)
+	}
 }
