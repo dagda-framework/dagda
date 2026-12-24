@@ -372,6 +372,18 @@ Font_Primary_Source :: enum u8 {
 	System,        // the platform's interface font
 }
 
+// font_primary_source_name is the driver's spelling of a Font_Primary_Source.
+font_primary_source_name :: proc(s: Font_Primary_Source) -> string {
+	switch s {
+	case .None:          return "none"
+	case .Default_Paths: return "default_paths"
+	case .Env:           return "env"
+	case .Bundled:       return "bundled"
+	case .System:        return "system"
+	}
+	return "none"
+}
+
 DEFAULT_FONT_PATHS :: dagda.DEFAULT_FONT_PATHS
 
 DEFAULT_FALLBACK_FONT_PATHS :: [?]string{

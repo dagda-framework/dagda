@@ -702,6 +702,19 @@ appearance_format_json :: proc(h: ^Host, include_changed := false, changed := fa
 	}
 	strings.write_string(&b, ",\"font_path\":")
 	driver.write_json_string(&b, h.font.loaded ? h.font.font_path : "")
+	// The face actually loaded, as FreeType names it, and why it was chosen:
+	// a path alone does not say "Segoe UI Variable" or "SF Pro".
+	family, style_name := "", ""
+	if h.font.loaded && h.font.face != nil {
+		if h.font.face.family_name != nil { family = string(h.font.face.family_name) }
+		if h.font.face.style_name != nil { style_name = string(h.font.face.style_name) }
+	}
+	strings.write_string(&b, ",\"font_family\":")
+	driver.write_json_string(&b, family)
+	strings.write_string(&b, ",\"font_style\":")
+	driver.write_json_string(&b, style_name)
+	strings.write_string(&b, ",\"font_source\":")
+	driver.write_json_string(&b, font_primary_source_name(h.font.primary_source))
 	strings.write_string(&b, ",\"scrollbar_style\":")
 	driver.write_json_string(&b, dagda.scrollbar_style_name(ap.scrollbar_style))
 	strings.write_string(&b, ap.reduce_transparency ? ",\"reduce_transparency\":true" : ",\"reduce_transparency\":false")
