@@ -81,8 +81,8 @@ def tokens(sheet_surface, raised, border, selection, sel_text, accent, control):
 
 
 # dagda/controls tokens (theme.odin) through palette_of.
-TOKENS_LIGHT = tokens(hexc(0xFFFFFF), hexc(0xFFFFFF), hexc(0xD5D9E0), hexc(0xDBE7FE), hexc(0x1E3A8A), hexc(0x2B73DF), hexc(0xFFFFFF))
-TOKENS_DARK = tokens(hexc(0x1E222A), hexc(0x262B35), hexc(0x343B48), hexc(0x1E3A6E), hexc(0xDCE8FF), hexc(0x2B73DF), hexc(0x2A303B))
+TOKENS_LIGHT = tokens(hexc(0xF4F5F7), hexc(0xFFFFFF), hexc(0xE3E5EA), hexc(0xE2EAFF), hexc(0x1D55CE), hexc(0x235FE4), hexc(0xFFFFFF))
+TOKENS_DARK = tokens(hexc(0x1E2026), hexc(0x25282F), hexc(0x30333A), hexc(0x243860), hexc(0x99BAFF), hexc(0x326AE8), hexc(0x31343B))
 # The example's SEPIA palette.
 CUSTOM = theme(bar=(240, 230, 210), popup=(250, 244, 230), border=(170, 140, 100), highlight=(200, 160, 90),
                accent=(160, 80, 20), control=(236, 224, 200), control_border=(150, 120, 80),
