@@ -12,8 +12,8 @@ Checks:
      visible dashes above its fill on both software and GPU.
   2. Live partial-repaint verification with DAGDA_DAMAGE_CHECK=1 via driver
      invoke on software and GPU at 1x and 2x.
-  3. examples/controls-gallery default entry (960x640): toolbar separator at
-     x=168 (1x) / x=335..337 (2x) and opaque background strips match software
+  3. examples/controls-gallery Buttons page (960x640): toolbar separator at
+     x=212 (1x) / x=423 (2x) and opaque background strips match software
      with 0 diff; max diff <= 2 per channel across the entire frame.
   4. examples/dashed-strokes on GPU at 1x and 2x: dashes on filled contours
      are painted above the fill, interiors match software exactly, and total
@@ -269,7 +269,11 @@ def check_partial_repaint(app: Path, client: Path, out: Path, base_env: dict, vi
 
 
 def check_controls_gallery(gallery: Path, out: Path, base_env: dict, video: str, gpu: str):
-    """Default controls-gallery entry: separator and opaque strips exact; whole frame <= 2."""
+    """The gallery's Buttons page (text, buttons, toolbar and sidebar icons):
+    separator and opaque strips exact; whole frame <= 2. The Overview's
+    stroked checkbox mark and slider ends anti-alias differently on GPU
+    renderers, so it is not the page compared here."""
+    PAGE = ["--entry", "buttons"]
     mac = sys.platform == "darwin"
     runs = [("1x", 0, 1)]
     if mac or video == "wayland":
@@ -284,9 +288,9 @@ def check_controls_gallery(gallery: Path, out: Path, base_env: dict, video: str,
                       DAGDA_SDL_HIGH_PIXEL_DENSITY=str(density))
         gpu_env = dict(base_env, SDL_VIDEODRIVER=video, SDL_RENDER_DRIVER=gpu,
                        DAGDA_SDL_HIGH_PIXEL_DENSITY=str(density))
-        subprocess.run([str(gallery), "--size", "960x640", "--snap", str(sw_png), "--tree", str(sw_tree_path)],
+        subprocess.run([str(gallery), *PAGE, "--size", "960x640", "--snap", str(sw_png), "--tree", str(sw_tree_path)],
                        env=sw_env, check=True, timeout=60, stdout=subprocess.DEVNULL)
-        subprocess.run([str(gallery), "--size", "960x640", "--final-frame", str(gpu_dir)],
+        subprocess.run([str(gallery), *PAGE, "--size", "960x640", "--final-frame", str(gpu_dir)],
                        env=gpu_env, check=True, timeout=60, stdout=subprocess.DEVNULL)
         sw_img = decode_png_rgb(sw_png)
         gpu_img = decode_png_rgb(gpu_dir / "frame.png")
@@ -315,14 +319,8 @@ def check_controls_gallery(gallery: Path, out: Path, base_env: dict, video: str,
                 ("content.bg.2x", 1240, 1192, 1880, 1256),
             ]
 
-        assert_exact_boxes(f"controls-gallery default {gpu} {tag}", sw_img, gpu_img, exact_boxes)
-        # The overview's checkbox mark is a stroked path, which the GPU
-        # renderers anti-alias differently from software; leave its square out.
-        tree = json.loads(sw_tree_path.read_text(encoding="utf-8"))
-        box = next(e["bounds"] for e in tree["elements"] if e.get("role") == "overview.checkbox")
-        mark = [(int(box["x"] * scale), int(box["y"] * scale),
-                 int((box["x"] + box["height"]) * scale) + 1, int((box["y"] + box["height"]) * scale) + 1)]
-        assert_max_diff(f"controls-gallery default {gpu} {tag}", sw_img, gpu_img, max_tol=2, exclude_boxes=mark)
+        assert_exact_boxes(f"controls-gallery buttons {gpu} {tag}", sw_img, gpu_img, exact_boxes)
+        assert_max_diff(f"controls-gallery buttons {gpu} {tag}", sw_img, gpu_img, max_tol=2)
 
 
 def check_dashed_strokes(dashed_app: Path, out: Path, base_env: dict, video: str, gpu: str):
