@@ -35,8 +35,15 @@ import "dagda:dagda"
 import kbts "vendor:kb_text_shape"
 import sdl "vendor:sdl3"
 
+// The line cache evicts once it holds SHAPE_CACHE_LINES layouts, but keeps
+// the lines drawn in this frame and the previous one, so a screen with more
+// distinct lines than that (a dense table, many labels in several weights)
+// reuses them instead of reshaping every line every frame. Past
+// SHAPE_CACHE_LINES_MAX it is cleared outright.
 @(private = "package")
 SHAPE_CACHE_LINES :: 512
+@(private = "package")
+SHAPE_CACHE_LINES_MAX :: 4 * SHAPE_CACHE_LINES
 
 @(private = "package")
 Shape_Face :: struct {
@@ -87,6 +94,7 @@ Shaped_Line :: struct {
 	clusters: []Shaped_Cluster,
 	width:    f32,
 	rtl:      bool, // paragraph direction
+	last_frame: u64, // font.atlas.frame of the last lookup (see shaper_evict_lines)
 }
 
 @(private = "package")
@@ -125,6 +133,7 @@ Shaper :: struct {
 	// ^Shape_Face pointers while the array grows.
 	families:  [dynamic]^Shaper_Family,
 	lines:     map[Shape_Key]^Shaped_Line,
+	lines_scan_frame: u64, // frame of the last eviction scan, plus one (0: none yet)
 	uncached:  ^Shaped_Line, // see shape_line_range
 	no_glyph:  Cached_Glyph, // see shaped_glyph_store
 	glyphs:    map[Shaped_Glyph_Key]Cached_Glyph,
@@ -434,6 +443,37 @@ shaper_clear_lines :: proc(s: ^Shaper) {
 	clear(&s.lines)
 }
 
+// shaper_evict_lines frees the cached lines not looked up in this frame or the
+// previous one. It scans at most once per frame: when every line is in use
+// the cache grows for the rest of the frame, up to SHAPE_CACHE_LINES_MAX.
+@(private = "file")
+shaper_evict_lines :: proc(s: ^Shaper, frame: u64) {
+	if len(s.lines) >= SHAPE_CACHE_LINES_MAX {
+		shaper_clear_lines(s)
+		return
+	}
+	if s.lines_scan_frame == frame + 1 {
+		return
+	}
+	s.lines_scan_frame = frame + 1
+	stale, err := make([dynamic]Shape_Key, 0, len(s.lines), s.allocator)
+	defer delete(stale)
+	if err != nil {
+		shaper_clear_lines(s)
+		return
+	}
+	for key, line in s.lines {
+		if line.last_frame + 1 < frame {
+			append(&stale, key)
+		}
+	}
+	for key in stale {
+		line := s.lines[key]
+		delete_key(&s.lines, key) // the key's text is line.para: free it after
+		shaped_line_free(s, line)
+	}
+}
+
 @(private = "package")
 Raw_Glyph :: struct {
 	face:     ^Shape_Face,
@@ -470,11 +510,12 @@ shape_line_range :: proc(font: ^Font, para: string, start, end: int, px_height: 
 	px := u32(max(math.round(px_height), 1))
 	key := Shape_Key{text = para, start = a, end = b, px = px, style = style, dir = dir}
 	if line, ok := s.lines[key]; ok {
+		line.last_frame = font.atlas.frame
 		return line
 	}
 	context.allocator = s.allocator
 	if len(s.lines) >= SHAPE_CACHE_LINES {
-		shaper_clear_lines(s)
+		shaper_evict_lines(s, font.atlas.frame)
 	}
 	// A layout that could not be cached (the map insert failed) lives until
 	// the next call.
@@ -494,6 +535,7 @@ shape_line_range :: proc(font: ^Font, para: string, start, end: int, px_height: 
 	line.para = para_copy
 	line.text = line.para[a:b]
 	line.px, line.style = px, style
+	line.last_frame = font.atlas.frame
 	if !shape_line_build(font, s, line, a, f32(px), style, dir) {
 		shaped_line_free(s, line)
 		return nil

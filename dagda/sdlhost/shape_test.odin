@@ -1153,3 +1153,89 @@ test_styled_visual_collapse_across_wrapped_lines :: proc(t: ^testing.T) {
 		}
 	}
 }
+
+// A screen with more distinct lines than SHAPE_CACHE_LINES must not reshape
+// every line every frame: lines drawn in this or the previous frame survive
+// eviction, older ones go, and the cache stays bounded.
+@(test)
+test_shape_line_cache_keeps_lines_in_use :: proc(t: ^testing.T) {
+	path := ""
+	when DAGDA_BUNDLED_FONT {
+		path = BUNDLED_UI_FONT_PATH
+	} else {
+		for p in SHAPE_LATIN {
+			if os.exists(p) {
+				path = p
+				break
+			}
+		}
+	}
+	if path == "" {
+		return
+	}
+	font: Font
+	if !testing.expect(t, font_init_with_paths(&font, path)) {
+		return
+	}
+	defer font_destroy(&font)
+	s := shaper_get(&font)
+	if !testing.expect(t, s != nil) {
+		return
+	}
+	N :: SHAPE_CACHE_LINES + SHAPE_CACHE_LINES / 4
+	texts := make([]string, SHAPE_CACHE_LINES_MAX + N)
+	defer {
+		for x in texts { delete(x) }
+		delete(texts)
+	}
+	for &x, i in texts {
+		x = strings.clone(fmt_line(i))
+	}
+	// Frames 0 to 3 draw the same N lines: after the first frame every
+	// lookup hits, so the layouts are the same objects.
+	first := make([]^Shaped_Line, N)
+	defer delete(first)
+	for frame in 0 ..< 4 {
+		font.atlas.frame = u64(frame)
+		for i in 0 ..< N {
+			line := shape_line(&font, texts[i], 14, {})
+			if !testing.expect(t, line != nil) {
+				return
+			}
+			if frame == 0 {
+				first[i] = line
+			} else if line != first[i] {
+				testing.expectf(t, false, "frame %d reshaped line %d", frame, i)
+				return
+			}
+		}
+		testing.expect_value(t, len(s.lines), N)
+	}
+	// A new screen two frames later: the old lines are evicted, not kept
+	// alongside the new ones.
+	font.atlas.frame = 6
+	for i in N ..< 2 * N {
+		_ = shape_line(&font, texts[i], 14, {})
+	}
+	testing.expect(t, len(s.lines) <= N + SHAPE_CACHE_LINES, "stale lines were evicted")
+	_, kept := s.lines[{text = texts[0], start = 0, end = len(texts[0]), px = 14}]
+	testing.expect(t, !kept, "a line unused for two frames was evicted")
+	// One frame drawing more than SHAPE_CACHE_LINES_MAX lines stays bounded.
+	font.atlas.frame = 7
+	for _ in 0 ..< 2 {
+		for x in texts {
+			_ = shape_line(&font, x, 15, {})
+		}
+		testing.expect(t, len(s.lines) <= SHAPE_CACHE_LINES_MAX)
+	}
+}
+
+@(private = "file")
+fmt_line :: proc(i: int) -> string {
+	buf: [64]u8
+	b := strings.builder_from_bytes(buf[:])
+	strings.write_string(&b, "Row ")
+	strings.write_int(&b, i)
+	strings.write_string(&b, ": the quick brown fox")
+	return strings.clone(strings.to_string(b), context.temp_allocator)
+}
