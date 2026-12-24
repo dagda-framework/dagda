@@ -33,7 +33,11 @@ segmented :: proc(ui: ^Ui, info: dagda.Object_Info, rect: dagda.Rect, items: []S
 		r := dagda.Rect{rect.x + inner + f32(i) * w, rect.y + inner, w, rect.height - 2 * inner}
 		if on {
 			// The selected segment is raised a little above the track.
-			add_shape(ui, part_id(item.info.id, 9), "", .Rectangle, r, t.control, radius = max(px(t, t.radius) - inner, 0), shadow = scale_shadow(t, t.shadow_control))
+			// Inset like add_depth: the button's face covers the shape's edge.
+			d := px(t, 1)
+			sh := scale_shadow(t, t.shadow_control)
+			sh.spread += d
+			add_shape(ui, part_id(item.info.id, 9), "", .Rectangle, {r.x + d, r.y + d, max(r.width - 2 * d, 0), max(r.height - 2 * d, 0)}, t.control, radius = max(px(t, t.radius) - inner - d, 0), shadow = sh)
 		}
 		add_element(ui, item.info, .Button, r, item.text)
 		st := button_style(t, .Quiet)

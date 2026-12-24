@@ -297,30 +297,38 @@ def check_controls_gallery(gallery: Path, out: Path, base_env: dict, video: str,
         w1, h1, b1 = sw_img
         w2, h2, b2 = gpu_img
 
-        # Toolbar separator column x=212 (1x) / x=423 (2x) must be painted and match exactly.
+        # The sidebar's right divider (x=195, 1 point) and the toolbar's
+        # bottom divider (y=51) must be painted and match exactly.
         if scale == 1:
-            bg_col = pixel(b1, w1, 204, 15)
-            sep_col = pixel(b1, w1, 212, 15)
-            assert sep_col != bg_col, f"toolbar separator missing on software at (212,15): {sep_col}"
-            assert pixel(b2, w2, 212, 15) == sep_col, f"toolbar separator mismatch on {gpu}"
+            bg_col = pixel(b1, w1, 190, 300)
+            sep_col = pixel(b1, w1, 195, 300)
+            assert sep_col != bg_col, f"sidebar divider missing on software at (195,300): {sep_col}"
+            assert pixel(b2, w2, 195, 300) == sep_col, f"sidebar divider mismatch on {gpu}"
+            assert pixel(b1, w1, 600, 51) != pixel(b1, w1, 600, 46), "toolbar divider missing on software at (600,51)"
             exact_boxes = [
-                ("toolbar.separator", 210, 7, 215, 37),
-                ("sidebar.bg", 4, 585, 180, 620),
-                ("content.bg", 620, 596, 940, 628),
+                ("sidebar.divider", 194, 60, 197, 580),
+                ("toolbar.divider", 300, 49, 900, 54),
+                ("sidebar.bg", 4, 600, 180, 630),
+                ("status.bg", 620, 608, 940, 636),
             ]
         else:
-            bg_col = pixel(b1, w1, 408, 30)
-            sep_col = pixel(b1, w1, 423, 30)
-            assert sep_col != bg_col, f"toolbar separator missing on software 2x at (423,30): {sep_col}"
-            assert pixel(b2, w2, 423, 30) == sep_col, f"toolbar separator mismatch on {gpu} 2x"
+            bg_col = pixel(b1, w1, 380, 600)
+            sep_col = pixel(b1, w1, 391, 600)
+            assert sep_col != bg_col, f"sidebar divider missing on software 2x at (391,600): {sep_col}"
+            assert pixel(b2, w2, 391, 600) == sep_col, f"sidebar divider mismatch on {gpu} 2x"
             exact_boxes = [
-                ("toolbar.separator.2x", 420, 14, 428, 74),
-                ("sidebar.bg.2x", 8, 1170, 360, 1240),
-                ("content.bg.2x", 1240, 1192, 1880, 1256),
+                ("sidebar.divider.2x", 388, 120, 394, 1160),
+                ("toolbar.divider.2x", 600, 98, 1800, 108),
+                ("sidebar.bg.2x", 8, 1200, 360, 1260),
+                ("status.bg.2x", 1240, 1216, 1880, 1272),
             ]
 
         assert_exact_boxes(f"controls-gallery buttons {gpu} {tag}", sw_img, gpu_img, exact_boxes)
-        assert_max_diff(f"controls-gallery buttons {gpu} {tag}", sw_img, gpu_img, max_tol=2)
+        # The toolbar's scale menu ends in the host dropdown chevron, a
+        # stroked mark that anti-aliases differently on GPU renderers (like
+        # the Overview's check marks above), so its box is left out.
+        chevron = (924, 18, 944, 34) if scale == 1 else (1848, 36, 1888, 68)
+        assert_max_diff(f"controls-gallery buttons {gpu} {tag}", sw_img, gpu_img, max_tol=2, exclude_boxes=(chevron,))
 
 
 def check_dashed_strokes(dashed_app: Path, out: Path, base_env: dict, video: str, gpu: str):

@@ -339,7 +339,7 @@ canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 		// the margin, clear of the page.
 		sa := controls.scroll_begin(ui, {STAGE, "gallery.page"}, {stage.x, stage.y, size.width - stage.x, stage.height})
 		build_entry(m, m.entry, stage)
-		controls.scroll_end(ui, &sa, pad = 16)
+		controls.scroll_end(ui, &sa)
 	}
 	theme(m, 1)
 	status_strip(m, strip)

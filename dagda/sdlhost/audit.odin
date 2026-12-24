@@ -236,8 +236,14 @@ host_text_audit :: proc(h: ^Host, el: dagda.Resolved_Element, view: driver.Eleme
 		if dagda.label_style_is_set(style) {
 			default_valign = style.valign.? or_else (label_is_multiline(el.text) ? dagda.Label_V_Align.Top : dagda.Label_V_Align.Middle)
 		}
+		// An explicit inset applies as label_build_styled_layout applies it.
+		override_pad_x: Maybe(f32)
+		if inset, ok := dagda.label_style_inset(style); ok {
+			override_pad_x = inset * frame_canvas_scale(h.frame, el.zoomed)
+		}
 		layout := styled_text_layout_build(&h.font, h.frame, bounds, el.text, rich, {}, default_px = default_px,
-			default_align = style.align.? or_else dagda.Label_H_Align.Left, default_valign = default_valign, scale_y = scale_y)
+			default_align = style.align.? or_else dagda.Label_H_Align.Left, default_valign = default_valign, scale_y = scale_y,
+			override_pad_x = override_pad_x)
 		defer styled_text_layout_destroy(&layout)
 		a.px, a.lines = layout.base_px, len(layout.lines)
 		for ln in layout.lines {

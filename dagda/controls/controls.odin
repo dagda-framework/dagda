@@ -517,7 +517,12 @@ add_depth :: proc(ui: ^Ui, id: dagda.Object_Id, rect: dagda.Rect, s: dagda.Butto
 		return
 	}
 	radius, _ := s.corner_radius.?
-	add_shape(ui, part_id(id, 9), "", .Rectangle, rect, fill, radius = radius, shadow = sh)
+	// Inset one point so the shape's own anti-aliased edge stays under the
+	// button's solid face; the spread puts the shadow back where it was.
+	d := px(t, 1)
+	sh.spread += d
+	inner := dagda.Rect{rect.x + d, rect.y + d, max(rect.width - 2 * d, 0), max(rect.height - 2 * d, 0)}
+	add_shape(ui, part_id(id, 9), "", .Rectangle, inner, fill, radius = max(radius - d, 0), shadow = sh)
 }
 
 // --- toolbar ------------------------------------------------------------
@@ -953,7 +958,9 @@ text_input :: proc(ui: ^Ui, info: dagda.Object_Info, rect: dagda.Rect, caption, 
 		ui.n_masked_fields += 1
 	}
 	if ui.n_field_colors < len(ui.field_colors) {
-		edge := len(error) > 0 ? t.danger : t.border_strong
+		// A skin's sunken face (bevel, nine-slice) is its own edge; an error
+		// still outlines the field in the danger colour.
+		edge := len(error) > 0 ? t.danger : has_sunken ? Color{} : t.border_strong
 		ui.field_colors[ui.n_field_colors] = {id = info.id, text = sdl_color(t.text), background = sdl_color(field_bg), border = sdl_color(edge)}
 		ui.n_field_colors += 1
 	} else {
