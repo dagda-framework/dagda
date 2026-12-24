@@ -122,10 +122,15 @@ jobs:
             build/native-visuals/native-menu.png \
             build/native-visuals/menu-side-by-side.png
 
+      # Independent of the menu reference above, so a runner without
+      # screen-capture permission still produces the font comparison.
       - name: Compare bundled Inter with the system font (gallery, settings form)
+        if: always()
         env:
           SDL_AUDIODRIVER: dummy
         run: |
+          mkdir -p build/native-visuals
+          ./scripts/odin.sh build examples/dagda-client -collection:dagda=. -out:build/dagda-client
           ./scripts/odin.sh build examples/controls-gallery -collection:dagda=. -out:build/controls-gallery
           ./scripts/odin.sh build examples/settings-form -collection:dagda=. -out:build/settings-form
           python3 tests/native-reference/font_compare.py build/native-visuals/fonts \
@@ -257,12 +262,16 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "menu side_by_side failed ($LASTEXITCODE)" }
 
       - name: Compare bundled Inter with the system font (gallery, settings form)
+        if: always()
         shell: pwsh
         env:
           SDL_AUDIODRIVER: dummy
         run: |
           $env:LIB = "C:\vcpkg\installed\x64-windows\lib;$env:LIB"
           $env:PATH = "C:\vcpkg\installed\x64-windows\bin;$env:PATH"
+          New-Item -ItemType Directory -Force build/native-visuals | Out-Null
+          & ./scripts/odin.ps1 build examples/dagda-client "-collection:dagda=." "-out:build/dagda-client.exe"
+          if ($LASTEXITCODE -ne 0) { throw "dagda-client build failed ($LASTEXITCODE)" }
           & ./scripts/odin.ps1 build examples/controls-gallery "-collection:dagda=." "-out:build/controls-gallery.exe"
           if ($LASTEXITCODE -ne 0) { throw "controls-gallery build failed ($LASTEXITCODE)" }
           & ./scripts/odin.ps1 build examples/settings-form "-collection:dagda=." "-out:build/settings-form.exe"
