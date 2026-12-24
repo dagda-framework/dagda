@@ -12,11 +12,14 @@ twice and checks:
   - the tree names the entry (title) and has unique element IDs;
   - the entry's own controls (IDs 10000 + 100 * entry + n) are present;
   - nothing is left out at narrow widths or large scales: the gallery's
-    browsing, theme and scale controls (IDs 11-18) and the toolbar demo's
-    commands are in every tree, and every element that can be activated lies
-    wholly inside the window;
-  - the picture is not blank and its sheet colour is the theme's (the
-    scrim's tint for an open dialog), checked on the 480-wide captures:
+    browsing, theme and scale controls (IDs 11-18 and the scale menu, 25)
+    and the toolbar demo's commands are in every tree, and every element
+    that can be activated lies wholly inside the window, or inside the
+    page's scroll viewport (its clip, itself inside the window) that scrolls
+    it into view;
+  - the picture is not blank and its corner is the theme's surface (the
+    status strip; the scrim's tint over it for an open dialog), checked on
+    the 480-wide captures:
     decoding PNGs in pure Python is slow, and the 960-wide ones are already
     covered by the determinism and tree checks.
 
@@ -46,12 +49,12 @@ EXE = ".exe" if os.name == "nt" else ""
 GALLERY = ROOT / "build" / ("controls-gallery" + EXE)
 DECODE_PNG = runpy.run_path(str(ROOT / "examples/label-style/tests/e2e_label_style.py"))["decode_png_rgb"]
 
-THEMES = {"light": (0xF4, 0xF5, 0xF7), "dark": (0x16, 0x19, 0x1F)}
+THEMES = {"light": (0xF4, 0xF5, 0xF7), "dark": (0x1E, 0x20, 0x26)}
 # The sheet seen through an open dialog's scrim.
-SCRIMMED = {"light": (144, 148, 158), "dark": (9, 11, 13)}
+SCRIMMED = {"light": (144, 148, 158), "dark": (13, 14, 17)}
 SCALES = ["1", "1.5", "2"]
 PIXEL_WIDTH = 480
-CHROME_IDS = [11, 12, 13, 14, 15, 16, 17, 18]
+CHROME_IDS = [11, 12, 13, 14, 15, 16, 17, 18, 25]
 # Stable IDs an entry must always expose, wherever it wraps.
 ENTRY_IDS = {"toolbar": [10202, 10203, 10204, 10205, 10206]}
 WIDTHS = [480, 960]
@@ -106,7 +109,16 @@ def one(job):
         closed_option = e.get("option") is not None and e.get("drawn") is None
         if "activate" in (e.get("actions") or []) and e.get("role") != "menu.title" and not closed_option:
             b = e["bounds"]
-            if b["x"] < -0.01 or b["y"] < -0.01 or b["x"] + b["width"] > width + 0.01 or b["y"] + b["height"] > HEIGHT + 0.01 or b["width"] <= 0:
+            # A control below the fold of a scrolling page is reachable when
+            # its scroll viewport (its clip) is wholly in the window and it
+            # fits that viewport's width.
+            box = b
+            c = e.get("clip")
+            if c is not None and (b["y"] < c["y"] or b["y"] + b["height"] > c["y"] + c["height"]):
+                box = {"x": b["x"], "y": c["y"], "width": b["width"], "height": min(b["height"], c["height"])}
+                if b["x"] < c["x"] - 0.01 or b["x"] + b["width"] > c["x"] + c["width"] + 0.01:
+                    problems.append(f"{e['id']} ({e.get('role')}) is wider than its scroll viewport: {b} in {c}")
+            if box["x"] < -0.01 or box["y"] < -0.01 or box["x"] + box["width"] > width + 0.01 or box["y"] + box["height"] > HEIGHT + 0.01 or box["width"] <= 0:
                 problems.append(f"{e['id']} ({e.get('role')}) lies outside the window: {b}")
         own = [i for i in ids if 10000 + 100 * index <= i < 10000 + 100 * (index + 1)]
     if not own:

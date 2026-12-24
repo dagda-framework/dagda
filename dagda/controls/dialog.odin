@@ -113,7 +113,7 @@ dialog_begin :: proc(
 	p := px(t, t.pad) * 1.5
 	title_h := px(t, 28)
 	title_id := part_id(info.id, 2)
-	label(ui, {id = title_id, role = "dialog.title"}, {panel.x + p, panel.y + p * 0.6, max(panel.width - 2 * p, 0), title_h}, title, .Title)
+	label(ui, {id = title_id, role = "dialog.title"}, {panel.x + p, panel.y + p * 0.6, max(panel.width - 2 * p, 0), title_h}, title, .Heading)
 	add_a11y(ui, {id = title_id, role = .Heading, level = 2, name = title, parent = info.id})
 
 	bh := px(t, t.control_h)

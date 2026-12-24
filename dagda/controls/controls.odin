@@ -472,6 +472,13 @@ button_style :: proc(t: Tokens, v: Button_Variant, selected := false) -> dagda.B
 	if selected {
 		s.fill, s.hover, s.pressed, s.text = t.selection, t.selection, t.selection, t.selection_text
 	}
+	// Disabled is the same face, faded, so a disabled Primary still reads as
+	// the primary action but plainly unavailable.
+	fade :: proc(c: Maybe(Color), a: u8) -> Color {
+		v := c.? or_else Color{}
+		return {v.r, v.g, v.b, u8(u32(v.a) * u32(a) / 255)}
+	}
+	s.disabled_fill, s.disabled_border, s.disabled_text = fade(s.fill, 110), fade(s.border, 110), fade(s.text, 130)
 	return s
 }
 
@@ -893,7 +900,7 @@ split :: proc(ui: ^Ui, info: dagda.Object_Info, rect: dagda.Rect, ratio: f32, ve
 		return
 	}
 	line := vertical ? dagda.Rect{d.x, d.y + g / 2 - 0.5, d.width, 1} : dagda.Rect{d.x + g / 2 - 0.5, d.y, 1, d.height}
-	add_shape(ui, part_id(info.id, 1), "", .Rectangle, line, t.border_strong)
+	add_shape(ui, part_id(info.id, 1), "", .Rectangle, line, t.control_border)
 	add_element(ui, info, .Button, d, "")
 	st := button_style(t, .Quiet)
 	st.corner_radius = 0

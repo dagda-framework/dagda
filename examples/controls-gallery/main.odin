@@ -286,7 +286,8 @@ canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 	scale_w := px(t, 84)
 	seg_w := px(t, 108)
 	right := size.width - px(t, 16)
-	if size.width - left > px(t, 480) {
+	// Theme and scale stay in the bar at every width (480 wide still fits).
+	{
 		scale_texts := [?]string{"100%", "150%", "200%"}
 		scale_i := m.scale == 1 ? 0 : m.scale == 1.5 ? 1 : 2
 		controls.button(ui, {SCALE_MENU, "gallery.scale"}, {right - scale_w, (bar_h - ch) / 2, scale_w, ch}, scale_texts[scale_i])
@@ -324,8 +325,15 @@ canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 	theme(m, m.scale)
 	// The page scrolls when it is taller than the window; a focused control
 	// scrolls into view. The dialog page's dialog is an overlay, not page.
+	strip := dagda.Rect{left, size.height - strip_h, size.width - left, strip_h}
 	if entry_name(m.entry) == "dialog" {
+		// The strip goes first so the open dialog's scrim covers it.
+		theme(m, 1)
+		status_strip(m, strip)
+		theme(m, m.scale)
 		build_entry(m, m.entry, stage)
+		theme(m, 1)
+		return controls.ui_end(ui)
 	} else {
 		// The viewport runs to the window's edge so the scroll bar sits in
 		// the margin, clear of the page.
@@ -334,7 +342,7 @@ canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 		controls.scroll_end(ui, &sa, pad = 16)
 	}
 	theme(m, 1)
-	status_strip(m, {left, size.height - strip_h, size.width - left, strip_h})
+	status_strip(m, strip)
 	return controls.ui_end(ui)
 }
 
@@ -403,21 +411,49 @@ build_entry :: proc(m: ^Model, entry: int, r: dagda.Rect) {
 	case "overview":
 		build_overview(m, entry, r)
 	case "buttons":
-		Specimen :: struct { caption, text: string, variant: controls.Button_Variant, role: string }
-		specimens := [?]Specimen{
-			{"Standard", "Save", .Standard, "gallery.button.standard"},
-			{"Primary", "Continue", .Primary, "gallery.button.primary"},
-			{"Danger", "Delete Slide", .Danger, "gallery.button.danger"},
-			{"Quiet", "Show more", .Quiet, "gallery.button.quiet"},
+		// Three rows, as on the Overview: each variant, with icons, disabled.
+		Specimen :: struct { text: string, variant: controls.Button_Variant, role: string, icon: icons.Icon, trailing: bool }
+		Row :: struct { title: string, first: int, items: []Specimen, disabled: bool }
+		variants := [?]Specimen{
+			{"Save", .Standard, "gallery.button.standard", .None, false},
+			{"Continue", .Primary, "gallery.button.primary", .None, false},
+			{"Delete Slide", .Danger, "gallery.button.danger", .None, false},
+			{"Show more", .Quiet, "gallery.button.quiet", .None, false},
+			{"Discard", .Danger_Subtle, "gallery.button.tinted", .None, false},
 		}
-		cell := controls.px(t, 140)
-		cols := clamp(int((r.width + g) / (cell + g * 2)), 1, len(specimens))
-		for s, i in specimens {
-			x := r.x + f32(i % cols) * (cell + g * 2)
-			y := r.y + f32(i / cols) * (controls.px(t, 26) + h + g * 2)
-			if y + controls.px(t, 26) + h > bottom { break }
-			y += caption(ui, cid(entry, 11 + i), x, y, cell, s.caption)
-			controls.button(ui, {cid(entry, 1 + i), s.role}, {x, y, cell, h}, s.text, s.variant)
+		with_icons := [?]Specimen{
+			{"Continue", .Primary, "gallery.button.next", .Arrow_Right, true},
+			{"Duplicate", .Standard, "gallery.button.duplicate", .Copy, false},
+			{"Delete", .Danger_Subtle, "gallery.button.delete", .Trash, false},
+			{"Share", .Quiet, "gallery.button.share", .Share, false},
+			{"", .Quiet, "gallery.button.more", .More_Horizontal, false},
+		}
+		disabled := [?]Specimen{
+			{"Save", .Standard, "gallery.button.standard.disabled", .None, false},
+			{"Continue", .Primary, "gallery.button.primary.disabled", .None, false},
+			{"Delete", .Danger_Subtle, "gallery.button.delete.disabled", .Trash, false},
+		}
+		rows := [?]Row{{"Variants", 1, variants[:], false}, {"With icons", 21, with_icons[:], false}, {"Disabled", 31, disabled[:], true}}
+		y := r.y
+		for row, ri in rows {
+			if ri > 0 {
+				controls.shape(ui, cid(entry, 50 + ri), {r.x, y - controls.px(t, 20), r.width, max(controls.px(t, 1), 1)}, t.border)
+			}
+			controls.label(ui, {cid(entry, 41 + ri), "gallery.buttons.heading"}, {r.x, y, r.width, controls.px(t, 22)}, row.title, .Heading)
+			y += controls.px(t, 34)
+			x := r.x
+			for s, i in row.items {
+				bw := len(s.text) == 0 ? h : controls.px(t, 7.4 * f32(len(s.text)) + 30 + (s.icon != .None ? 22 : 0))
+				if x > r.x && x + bw > r.x + r.width { x, y = r.x, y + h + g }
+				id := cid(entry, row.first + i)
+				if s.icon == .None && !row.disabled {
+					controls.button(ui, {id, s.role}, {x, y, bw, h}, s.text, s.variant)
+				} else {
+					controls.icon_button(ui, {id, s.role}, {x, y, bw, h}, s.icon, s.text, s.variant, disabled = row.disabled, trailing = s.trailing, accessible_name = len(s.text) == 0 ? "More actions" : "")
+				}
+				x += bw + g
+			}
+			y += h + controls.px(t, 40)
 		}
 	case "toolbar":
 		items := [?]Bar_Item{
@@ -446,7 +482,9 @@ build_entry :: proc(m: ^Model, entry: int, r: dagda.Rect) {
 			outline_list(m, entry, {ox, oy, col, bottom - oy})
 		}
 	case "split-view":
-		area := dagda.Rect{r.x, r.y, min(r.width, controls.px(t, 600)), min(r.height, controls.px(t, 300))}
+		area := dagda.Rect{r.x, r.y, min(r.width, controls.px(t, 600)), clamp(r.height, controls.px(t, 200), controls.px(t, 320))}
+		// One framed area; the dividers are the only lines inside it.
+		controls.shape(ui, cid(entry, 10), area, t.sheet, radius = controls.px(t, t.radius), stroke = t.border, stroke_width = 1, role = "gallery.split")
 		nav, rest := controls.split(ui, {cid(entry, 1), "gallery.divider"}, area, m.split_h)
 		pane(ui, cid(entry, 2), nav, "Navigator")
 		editor, console := controls.split(ui, {cid(entry, 4), "gallery.divider.vertical"}, rest, m.split_v, true)
@@ -481,7 +519,7 @@ build_entry :: proc(m: ^Model, entry: int, r: dagda.Rect) {
 	case "dialog":
 		controls.button(ui, {cid(entry, 1), "gallery.open-dialog"}, {r.x, r.y, controls.px(t, 150), h}, "Delete slide…")
 		if m.dialog_open {
-			d := controls.dialog_begin(ui, {cid(entry, 2), "dialog.delete"}, "Delete this slide?", {420, 200})
+			d := controls.dialog_begin(ui, {cid(entry, 2), "dialog.delete"}, "Delete this slide?", {400, 168})
 			controls.label(ui, {cid(entry, 3), "dialog.message"}, {d.body.x, d.body.y, d.body.width, controls.px(t, 24)}, "The slide and its notes are removed.", .Muted)
 			controls.dialog_button(ui, &d, {cid(entry, 4), "dialog.confirm"}, "Delete", is_default = true, variant = .Danger)
 			controls.dialog_button(ui, &d, {cid(entry, 5), "dialog.cancel"}, "Cancel", is_cancel = true)
@@ -773,8 +811,8 @@ wrapped_toolbar :: proc(ui: ^controls.Ui, first_id: dagda.Object_Id, role: strin
 
 pane :: proc(ui: ^controls.Ui, id: dagda.Object_Id, r: dagda.Rect, text: string) {
 	t := ui.tokens
-	controls.panel(ui, id, r)
-	controls.label(ui, {id + 1, "pane.label"}, {r.x + controls.px(t, 10), r.y + controls.px(t, 8), max(r.width - controls.px(t, 20), 0), controls.px(t, 22)}, text, .Muted)
+	controls.shape(ui, id, r, {}, role = "panel")
+	controls.label(ui, {id + 1, "pane.label"}, {r.x + controls.px(t, 14), r.y + controls.px(t, 10), max(r.width - controls.px(t, 28), 0), controls.px(t, 20)}, text, .Caption)
 }
 
 outline_visible :: proc(m: ^Model, nodes: []$T, slot: []int, i: int) -> bool {

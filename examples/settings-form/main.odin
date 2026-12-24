@@ -24,6 +24,7 @@ GENERAL :: dagda.Object_Id(10)
 PLAYBACK :: dagda.Object_Id(11)
 RULE :: dagda.Object_Id(12)
 SPEED_LABEL :: dagda.Object_Id(13)
+STATUS :: dagda.Object_Id(14)
 
 Text :: struct {
 	buf: [128]u8,
@@ -77,6 +78,8 @@ canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 	by := size.height - pad - h
 	controls.icon_button(ui, {DELETE, "settings.delete"}, {pad, by, px(t, 92), h}, .Trash, "Delete", .Danger_Subtle)
 	controls.button(ui, {SAVE, "settings.save"}, {size.width - pad - px(t, 76), by, px(t, 76), h}, "Save", .Primary)
+	// What the last footer button did, beside the buttons.
+	controls.label(ui, {STATUS, "settings.status"}, {pad + px(t, 104), by, size.width - 2 * pad - px(t, 104) - px(t, 172), h}, s.status, .Caption, .Right)
 	controls.button(ui, {CANCEL, "settings.cancel"}, {size.width - pad - px(t, 76) - px(t, 8) - px(t, 80), by, px(t, 80), h}, "Cancel")
 	return controls.ui_end(ui)
 }
