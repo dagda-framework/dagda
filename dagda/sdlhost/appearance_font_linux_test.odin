@@ -120,11 +120,12 @@ fake_desktop_destroy :: proc(d: ^Fake_Desktop) {
 }
 
 // loaded_family loads the host UI font from the system fonts (as a live host
-// does, following the desktop font or not) and returns its FreeType family.
+// with App.ui_font = .System does, following the desktop font or not) and
+// returns its FreeType family.
 @(private = "file")
 loaded_family :: proc(t: ^testing.T, follow_desktop := true) -> string {
 	f: Font
-	if !testing.expect(t, font_init_ex(&f, true, follow_desktop), "system UI font loads") {
+	if !testing.expect(t, font_init_ex(&f, true, follow_desktop, ui_font = .System), "system UI font loads") {
 		return ""
 	}
 	defer font_destroy(&f)
@@ -372,7 +373,7 @@ test_desktop_font_not_followed_keeps_the_original_face :: proc(t: ^testing.T) {
 		s.calls += 1
 		s.n = copy(s.family[:], ap.ui_font_family)
 	}
-	if !testing.expect(t, font_init_ex(&h.font, true, follow_desktop = false)) { return }
+	if !testing.expect(t, font_init_ex(&h.font, true, follow_desktop = false, ui_font = .System)) { return }
 	defer font_destroy(&h.font)
 	appearance_init(&h, false)
 	path_before := strings.clone(h.font.font_path, context.temp_allocator)

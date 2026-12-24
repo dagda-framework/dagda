@@ -28,8 +28,10 @@ test_variable_ui_style_faces :: proc(t: ^testing.T) {
 		if style == .Bold_Italic { testing.expect_value(t, string(face.style_name), "Bold Italic") }
 		coords: [2]FT_Fixed // opsz, wght
 		testing.expect_value(t, FT_Get_Var_Design_Coordinates(face, 2, raw_data(coords[:])), FT_Error(0))
-		bold := style == .Bold || style == .Bold_Italic
-		testing.expect_value(t, coords[1], FT_Fixed(bold ? 700 : 400) << 16)
+		// Bold 700, Medium 500 and Semibold 600 set wght; the rest keep 400.
+		weight := font_style_weight(style)
+		bold := weight > 0
+		testing.expect_value(t, coords[1], FT_Fixed(bold ? weight : 400) * 65536)
 
 		// An interior row above the H's crossbar intersects just its two stems.
 		g := font_get_glyph_styled(&font, 'H', 48, style)
@@ -43,7 +45,7 @@ test_variable_ui_style_faces :: proc(t: ^testing.T) {
 		testing.expect_value(t, sf.styled, style)
 		if bold {
 			if testing.expect_value(t, sf.variation_count, 2) {
-				testing.expect_value(t, sf.variations[1].Value, f32(700))
+				testing.expect_value(t, sf.variations[1].Value, weight)
 			}
 		}
 		if style == .Bold {
@@ -52,6 +54,7 @@ test_variable_ui_style_faces :: proc(t: ^testing.T) {
 	}
 	testing.expect(t, ink[.Bold] > ink[.Regular] * 5 / 4)
 	testing.expect(t, ink[.Bold_Italic] > ink[.Italic] * 5 / 4)
+	testing.expect(t, ink[.Regular] < ink[.Medium] && ink[.Medium] < ink[.Semibold] && ink[.Semibold] < ink[.Bold])
 
 	// The original upright file, with named styles and no sibling filename
 	// convention, should resolve Bold without applying custom coordinates.
