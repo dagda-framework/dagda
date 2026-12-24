@@ -318,11 +318,14 @@ def check_scrollbar_theme_pixels(bin_path: Path) -> None:
         env = os.environ.copy()
         env["SDL_VIDEODRIVER"] = "dummy"
         env["SDL_AUDIODRIVER"] = "dummy"
-        # controls.tokens(.Dark):  surface_sunken=#12151A (18,21,26), border_strong=#76829A (118,130,154)
-        # controls.tokens(.Light): surface_sunken=#ECEEF2 (236,238,242), border_strong=#737D8D (115,125,141)
+        # controls.palette_of: the track is clear (the sheet shows through) and
+        # the thumb is the text colour at alpha 140 over it.
+        # Dark: sheet #16181C, text #E3E6ED. Light: sheet #FFFFFF, text #282D37.
+        def over(fg, bg, a=140):
+            return tuple(round(f * a / 255 + b * (255 - a) / 255) for f, b in zip(fg, bg))
         expected = {
-            "dark": ((18, 21, 26), (118, 130, 154)),
-            "light": ((236, 238, 242), (115, 125, 141)),
+            "dark": ((22, 24, 28), over((0xE3, 0xE6, 0xED), (22, 24, 28))),
+            "light": ((255, 255, 255), over((0x28, 0x2D, 0x37), (255, 255, 255))),
         }
         # Vertical scrollbar track sits at x = 16 + 688 - 10 - 2 = 692..702, y = 58..442.
         # Because the list starts pinned at the bottom, the thumb sits at the bottom of the
@@ -342,7 +345,7 @@ def check_scrollbar_theme_pixels(bin_path: Path) -> None:
             got_track = pixel_at(w, rgb, track_x, track_y)
             got_thumb = pixel_at(w, rgb, thumb_x, thumb_y)
             assert got_track == exp_track, f"{theme} track: got {got_track}, expected {exp_track}"
-            assert got_thumb == exp_thumb, f"{theme} thumb: got {got_thumb}, expected {exp_thumb}"
+            assert all(abs(g - e) <= 2 for g, e in zip(got_thumb, exp_thumb)), f"{theme} thumb: got {got_thumb}, expected {exp_thumb}"
     print("PASS: scrollbar palette/token colours verified for dark and light themes")
 
 
