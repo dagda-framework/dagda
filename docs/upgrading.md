@@ -78,6 +78,11 @@ code and how to check the fix.
     approved screenshots in `tests/controls/references`;
     `e2e_renderer_parity.py` compares it (bundled Inter, light and dark)
     with the GPU renderer.
+  - U+FFFC (the object replacement character a markdown image leaves when
+    it does not load) no longer opens the system fallback fonts: Inter has
+    no glyph for it, and finding one loaded every fallback face (107 MB
+    against 48 MB on a long document). It stays in the text; Inter's
+    .notdef draws in its place.
   - Projects made by `dagda new` build their window from `controls`
     (follows the system's light or dark scheme) with the same IDs and roles;
     `main` allocates the `App` with `new`.

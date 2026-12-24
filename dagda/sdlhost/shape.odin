@@ -921,7 +921,7 @@ line_needs_fallback :: proc(font: ^Font, runes: []rune, face: Run_Face, emoji: ^
 		if FT_Get_Char_Index(font.face, c.ulong(r)) != 0 {
 			continue
 		}
-		if unicode.is_control(r) || r == 0x200D || r == 0x200C || (r >= 0xFE00 && r <= 0xFE0F) {
+		if unicode.is_control(r) || r == 0x200D || r == 0x200C || (r >= 0xFE00 && r <= 0xFE0F) || !fallback_wanted(r) {
 			continue
 		}
 		shaper_load_fallbacks(font, font.shaper)

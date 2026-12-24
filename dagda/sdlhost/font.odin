@@ -980,7 +980,7 @@ font_find_glyph_face :: proc(font: ^Font, ch: rune, px: u32, run_face: Run_Face)
 		}
 	}
 	glyph_idx = FT_Get_Char_Index(font.face, c.ulong(ch))
-	if glyph_idx != 0 {
+	if glyph_idx != 0 || !fallback_wanted(ch) {
 		font_set_size(font, px)
 		return font.face, glyph_idx
 	}

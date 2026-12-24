@@ -161,11 +161,24 @@ text_marks :: proc(text: string) -> (has_mark, stacked: bool) {
 
 @(private = "file")
 font_primary_draws :: proc(font: ^Font, ch: rune) -> bool {
+	if !fallback_wanted(ch) { return true }
 	switch ch {
 	case 0x200D, 0x20E3, 0xFE0F: return false // joins or selects an emoji
 	}
 	if emoji_presentation(ch) || unicode.is_emoji_modifier(ch) { return false }
 	return FT_Get_Char_Index(font.face, c.ulong(ch)) != 0
+}
+
+// fallback_wanted reports whether a code point the primary face lacks is
+// worth opening the system fallback faces for. U+FFFC (OBJECT REPLACEMENT
+// CHARACTER) stands in for an inline object, such as a markdown image that
+// did not load: it stays in the text so byte offsets, selection and the
+// caret are unchanged, but finding a face that draws it would open every
+// fallback font (about 60 MB with Inter, which lacks the glyph). The
+// primary face's .notdef draws in its place.
+@(private = "package")
+fallback_wanted :: proc(ch: rune) -> bool {
+	return ch != 0xFFFC
 }
 
 // The advance can overflow a legacy element. Test the vertical ink band

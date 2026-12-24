@@ -238,3 +238,53 @@ test_text_scale_scales_bundled_inter :: proc(t: ^testing.T) {
 	scaled := font_measure_width(&h.font, "File Edit View", px)
 	testing.expectf(t, math.abs(scaled / base - 1.5) < 0.05, "Inter scales with the text scale: %v -> %v", base, scaled)
 }
+
+// A missing inline image leaves U+FFFC in the text. Inter has no glyph for
+// it, but drawing it must not open the system fallback faces (about 60 MB):
+// not when it is measured, resolved, shaped (Regular and Semibold) or culled.
+// The character stays in the text, so the line keeps its byte length.
+@(test)
+test_object_replacement_does_not_open_fallbacks :: proc(t: ^testing.T) {
+	font: Font
+	if !testing.expect(t, font_init_ex(&font, false, lazy = true)) { return }
+	defer font_destroy(&font)
+	if font.primary_source != .Bundled {
+		log.infof("skipped: the primary face is %v, not bundled Inter", font.primary_source)
+		return
+	}
+	testing.expect_value(t, FT_Get_Char_Index(font.face, c.ulong(0xFFFC)), u32(0))
+	testing.expect(t, font.fallbacks_pending)
+
+	text := "Before \uFFFC after"
+	testing.expect(t, font_measure_width(&font, text, 16) > 0)
+	_, _ = font_resolve_glyph(&font, 0xFFFC, 16)
+	_ = font_text_ink_extent(&font, text)
+	for style in ([?]Run_Face{{}, {style = .Semibold}}) {
+		line := shape_line(&font, text, 16, style)
+		if testing.expect(t, line != nil) {
+			testing.expect(t, line.width > 0)
+		}
+	}
+	testing.expect(t, font.fallbacks_pending, "U+FFFC opened the fallback faces")
+	testing.expect_value(t, len(font.fallbacks), 0)
+}
+
+// Real text beside the placeholder still finds its fallback face.
+@(test)
+test_object_replacement_keeps_script_fallbacks :: proc(t: ^testing.T) {
+	font: Font
+	if !testing.expect(t, font_init_ex(&font, false, lazy = true)) { return }
+	defer font_destroy(&font)
+	if font.primary_source != .Bundled {
+		log.infof("skipped: the primary face is %v, not bundled Inter", font.primary_source)
+		return
+	}
+	line := shape_line(&font, "Caption \uFFFC 漢字", 16, {})
+	testing.expect(t, line != nil)
+	testing.expect(t, !font.fallbacks_pending, "漢字 beside U+FFFC still opens the fallbacks")
+	if face, id := font_resolve_glyph(&font, '漢', 16); id != 0 {
+		testing.expect(t, face != font.face, "a fallback face draws 漢")
+	} else {
+		log.infof("skipped glyph check: no CJK fallback face is installed")
+	}
+}
