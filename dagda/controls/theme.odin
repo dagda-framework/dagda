@@ -174,7 +174,7 @@ tokens :: proc(scheme: Scheme, scale: f32 = 1, high_contrast := false) -> Tokens
 		t.shadow_raised = {offset = {0, 8}, blur = 22, color = rgba(0x0F172A, 48)}
 		t.shadow_popover = {offset = {0, 4}, blur = 14, color = rgba(0x0F172A, 38)}
 		t.sheet_translucent = rgba(0xFFFFFF, 234)
-		t.surface_translucent = rgba(0xF4F5F7, 236)
+		t.surface_translucent = rgba(0xF4F5F7, 242)
 		t.raised_translucent = rgba(0xFFFFFF, 240)
 	case .Dark:
 		t.sheet = rgb(0x16181C)

@@ -786,7 +786,7 @@ toggle_switch :: proc(ui: ^Ui, info: dagda.Object_Info, rect: dagda.Rect, text: 
 	}
 	tw, th := px(t, 34), px(t, 20)
 	track := dagda.Rect{rect.x + rect.width - tw, rect.y + (rect.height - th) / 2, tw, th}
-	add_shape(ui, part_id(info.id, 1), "", .Rectangle, track, on ? t.accent : t.border_strong, radius = th / 2)
+	add_shape(ui, part_id(info.id, 1), "", .Rectangle, track, on ? t.accent : t.border_strong, radius = th / 2, surface = on ? nil : role_surface(t, t.surfaces.surface_sunken))
 	k := th - px(t, 4)
 	kx := on ? track.x + track.width - k - px(t, 2) : track.x + px(t, 2)
 	add_shape(ui, part_id(info.id, 2), "", .Ellipse, {kx, track.y + px(t, 2), k, k}, rgb_white)
