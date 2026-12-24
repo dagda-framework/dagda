@@ -14,7 +14,7 @@
   <img alt="The Dagda controls gallery: a sidebar of control families beside cards of live buttons, toggles, a slider, a text field, tabs and a list" src="assets/demos/controls-gallery-light.png" width="960">
 </picture>
 
-<sub>The [controls gallery](examples/controls-gallery/), captured headlessly with `--snap`. Every control in it is also reachable through the driver.</sub>
+<sub>The [controls gallery](examples/controls-gallery/) in the default theme, captured headlessly with `DAGDA_CONTENT_SCALE=2 ... --snap`. Every control in it is also reachable through the driver.</sub>
 
 ## What you get
 
