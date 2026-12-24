@@ -4,6 +4,40 @@ Changes between releases that can stop an existing app from compiling or
 change what it receives. Each section says what changed, how to fix your
 code and how to check the fix.
 
+## v0.27.0: the default controls theme redesign
+
+- **What changed:**
+  - `controls.Tokens` gains `text_heading`, `control_border`, `track`,
+    `danger_hover`, `danger_pressed`, the `danger_subtle*` set (a tinted
+    Delete), `font_heading`, `font_control`, `shadow_control`,
+    `shadow_thumb` and `icon_size`. Light `surface_translucent` alpha is
+    242 (was 236), so muted text over it stays at 4.5:1.
+  - Standard, Primary and Danger buttons, icon buttons and the selected
+    segment of `controls.segmented` sit on a soft one-point shadow. Each
+    adds one shape element (`part_id(id, 9)`), so a `Ui` sized to the old
+    element count can run out of room one control earlier. High contrast
+    and skins with their own control surface draw no shadow.
+  - Disabled buttons fade their fill, border and text instead of only the
+    text. The slider's unfilled track uses `track`; switch and slider
+    thumbs carry `shadow_thumb`.
+  - Icons in buttons, toolbars, segments and the sidebar default to
+    `icon_size` (16) when the call passes no size.
+  - New: `controls.scroll_begin`/`scroll_end` (a scrolling page built
+    with ordinary controls), `controls.image`, `Text_Style.Mono` and
+    `controls.segmented`. Dialog titles use the `.Heading` style.
+  - A skin that hid button edges by clearing `border` must clear
+    `control_border` too; a skin whose `surface_sunken` draws the field
+    (bevel or nine-slice) no longer gets the host's field outline on top.
+  - `controls-gallery` pages scroll at any size and scale instead of
+    dropping controls, and the toolbar becomes a page picker below 640
+    points wide.
+- **Fix:** named struct literals need nothing. Positional `Tokens`
+  literals need the new values. Raise a hand-sized `Ui` element capacity
+  by one per shadowed button. Re-record snapshots of screens built from
+  `controls`.
+- **Check:** your app compiles, `dagda verify` passes, and `--snap`
+  differs only in control edges, shadows, icon sizes and headings.
+
 ## v0.26.0: controls colours and field text (#471)
 
 - **What changed:**
