@@ -127,6 +127,7 @@ label_build_styled_layout :: proc(
 		hovered_action_id = hovered_action_id,
 		el_links = el_links,
 		el_images = el_images,
+		base_weight = style.weight.? or_else .Regular,
 	)
 }
 

@@ -82,8 +82,7 @@ te_click_setup :: proc(t: ^testing.T, h: ^Host, a: ^TE_Click_App) -> bool {
 			text_links             = a.links[:],
 		},
 	}
-	// Click positions are computed for DEFAULT_FONT_PATHS metrics.
-	if !testing.expect(t, font_init_ex(&h.font, false, ui_font = .System)) {
+	if !testing.expect(t, font_init(&h.font)) {
 		return false
 	}
 	if !testing.expect(t, host_rebuild_frame(h)) {
@@ -294,9 +293,11 @@ test_text_edit_multiline_and_rich_word_paragraph_selection :: proc(t: ^testing.T
 	defer styled_text_layout_destroy(&layout)
 	testing.expect(t, len(layout.lines) >= 3) // first paragraph wraps onto >=2 visual lines
 
-	// Double-click the bold word "alpha" (bytes 9..14) via layout geometry.
-	alpha_x := layout.text_x + font_measure_width(&h.font, "wrapping al", layout.base_px)
-	alpha_y := layout.first_line_y + layout.lines[0].y + layout.lines[0].height * 0.5
+	// Double-click the bold word "alpha" (bytes 9..14) via layout geometry:
+	// inside "al|pha", on whichever visual line the field wraps it to.
+	al_x, al_y, _, al_h, _ := styled_layout_caret(&layout, &h.font, 11)
+	alpha_x := layout.text_x + al_x
+	alpha_y := layout.first_line_y + al_y + al_h * 0.5
 	te_send_mouse(&h, .MOUSE_BUTTON_DOWN, alpha_x, alpha_y, 2)
 	te_send_mouse(&h, .MOUSE_BUTTON_UP, alpha_x, alpha_y, 2)
 	testing.expect_value(t, h.text_edit.active_id, TE_ID_RICH)

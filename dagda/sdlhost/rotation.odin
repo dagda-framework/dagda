@@ -262,6 +262,13 @@ draw_label_with_opacity :: proc(
 	saved_order := h.font.lcd_order
 	h.font.lcd_order = .Gray
 	defer h.font.lcd_order = saved_order
+	// Keep the caret in view against the window frame, where the field's
+	// bounds are: in the local frame below they lie outside the canvas, its
+	// view width is 0, and each sync would scroll it by the caret width and
+	// back again, so the faded text painted 1px off on alternate paints.
+	if is_edit && is_focused {
+		text_edit_sync_scroll(&h.text_edit, &h.font, h.frame, h.app.text_edit, h.app.editable_text_targets, h.app.multiline_text_targets)
+	}
 	saved_frame := h.frame
 	base_s := h.frame.transform.scale > 0 ? h.frame.transform.scale : f32(1)
 	h.frame.transform.offset = {0, 0}
@@ -274,7 +281,7 @@ draw_label_with_opacity :: proc(
 	local_el := el
 	local_el.bounds = local_bounds
 	if is_edit {
-		text_edit_draw(h, el.info.id, local_bounds, el.text, is_focused, scale_x, scale_y, skip_gradient = true)
+		text_edit_draw(h, el.info.id, local_bounds, el.text, is_focused, scale_x, scale_y, skip_gradient = true, sync_scroll = false)
 		if dd, is_dd := dagda.dropdown_of(h.frame, el.info.id); is_dd {
 			dropdown_draw_editable_chevron(h, local_el, dd, scale_x, scale_y)
 		}

@@ -100,7 +100,7 @@ test_field_editing_colors_rebuild_and_paint :: proc(t: ^testing.T) {
 			dagda.frame_destroy(&h.frame)
 			dagda.frame_destroy(&h.driver_frame)
 		}
-		if !testing.expect(t, font_init_ex(&h.font, false, ui_font = .System) && host_rebuild_frame(&h)) { return }
+		if !testing.expect(t, font_init(&h.font) && host_rebuild_frame(&h)) { return }
 		draw(&h)
 		testing.expect_value(t, pixel(surface, 225, 70), white)
 		testing.expect(t, has_glyph(surface, 15, 15, 200, 75, black))
@@ -153,6 +153,10 @@ test_field_editing_colors_rebuild_and_paint :: proc(t: ^testing.T) {
 		pre: sdl.Event
 		pre.type, pre.edit.text = .TEXT_EDITING, "WW"
 		testing.expect(t, host_dispatch_text_event(&h, &pre))
+		// The preedit caret sits where the shaped line "aWWXcd" puts it,
+		// which kerning (a, W) can move off the committed caret before it.
+		x, y, px = text_edit_caret_pos(&h.text_edit, &h.font, h.frame, bounds, s.text, path != .Single)
+		cx = i32(math.ceil(x - 0.5))
 		for theme in ([?]Field_Editing_Colors{dark, light}) {
 			s.next = theme
 			testing.expect(t, host_rebuild_frame(&h))

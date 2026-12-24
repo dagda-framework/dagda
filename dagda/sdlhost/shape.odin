@@ -128,8 +128,17 @@ Shaper :: struct {
 	uncached:  ^Shaped_Line, // see shape_line_range
 	no_glyph:  Cached_Glyph, // see shaped_glyph_store
 	glyphs:    map[Shaped_Glyph_Key]Cached_Glyph,
+	// Each glyph's horizontal outline extent [xMin, xMax] in em, for the
+	// ink a run of text can paint (text_ink_overhang in paint_cull.odin).
+	ink_x:     map[Ink_X_Key][2]f32,
 	failed:    bool,
 	emoji:     Emoji_Shaper,
+}
+
+@(private = "package")
+Ink_X_Key :: struct {
+	face: ^Shape_Face,
+	id:   u16,
 }
 
 @(private = "package")
@@ -389,6 +398,7 @@ font_shaper_destroy :: proc(font: ^Font) {
 		delete(g.rgba, s.allocator)
 	}
 	delete(s.glyphs)
+	delete(s.ink_x)
 	emoji_shaper_destroy(s)
 	for ctx in s.contexts {
 		if ctx != nil {

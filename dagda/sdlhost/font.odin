@@ -27,6 +27,7 @@ FT_UShort :: u16
 FT_Library :: distinct rawptr
 FT_Face :: ^FT_FaceRec
 
+FT_LOAD_NO_SCALE   :: i32(1 << 0)
 FT_LOAD_NO_HINTING :: i32(1 << 1)
 FT_LOAD_RENDER     :: 4
 FT_LOAD_NO_BITMAP  :: i32(1 << 3)

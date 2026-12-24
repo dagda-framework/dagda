@@ -1065,9 +1065,10 @@ damage_element_bounds_px :: proc(
 				}
 				if top < f32(clip.y + clip.h) && bottom > f32(clip.y) {
 					layout := button_text_layout(h, el, face, frame_text_scale(h.frame, el.zoomed))
-					pad_x := max(ext.x, 1) * layout.px * scale_x + 4
-					tx0 := min(layout.text.x, face.x) * scale_x - pad_x
-					tx1 := max(layout.text.x + layout.text.width, face.x + face.width) * scale_x + pad_x
+					// The run's own ink past its advance (text_ink_overhang).
+					pad_l, pad_r := text_ink_pad_x(font, el.text, layout.px, scale_x, {style = font_weight_style(font, layout.weight)})
+					tx0 := min(layout.text.x * scale_x - pad_l, face.x * scale_x)
+					tx1 := max((layout.text.x + layout.text.width) * scale_x + pad_r, (face.x + face.width) * scale_x)
 					paint = damage_union_rect(paint, damage_frect_to_px({tx0, top, tx1 - tx0, bottom - top}, 2))
 				}
 			}
@@ -1101,9 +1102,10 @@ damage_element_bounds_px :: proc(
 					if top < f32(clip.y + clip.h) && bottom > f32(clip.y) {
 						tw := font_measure_width(font, el.text, px)
 						tx := label_single_line_x(b, tw, {}, 0, false)
-						pad_x := max(ext.x, 1) * px * scale_x + 4
-						tx0 := min(tx, b.x) * scale_x - pad_x
-						tx1 := max(tx + tw, b.x + b.width) * scale_x + pad_x
+						// The run's own ink past its advance (text_ink_overhang).
+						pad_l, pad_r := text_ink_pad_x(font, el.text, px, scale_x)
+						tx0 := min(tx * scale_x - pad_l, b.x * scale_x)
+						tx1 := max((tx + tw) * scale_x + pad_r, (b.x + b.width) * scale_x)
 						paint = damage_union_rect(paint, damage_frect_to_px({tx0, top, tx1 - tx0, bottom - top}, 2))
 					}
 				}
