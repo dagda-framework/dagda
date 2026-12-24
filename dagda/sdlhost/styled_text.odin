@@ -496,6 +496,9 @@ Styled_Text_Layout :: struct {
 	hovered_action_id:   dagda.Object_Id,
 	device_baseline:     bool,
 	optical_cap_height:  f32, // logical height of the tallest fitted cap
+	// The element's base weight (Label_Style.weight): runs that no span
+	// makes bold are measured and painted at it (styled_run_face).
+	base_weight:         dagda.Font_Weight,
 }
 
 @(private = "package")
@@ -1165,6 +1168,22 @@ styled_wrap_breaks :: proc(font: ^Font, display: string, runs: []Styled_Run, fir
 	return break_clusters_limited(clusters[:], opps[:], first_max_w, rest_max_w, out)
 }
 
+// styled_run_face is the face a run is measured and painted with: Bold where
+// a span (or link style) makes it bold, else the element's base weight
+// (Label_Style.weight, Button_Style.weight), so wrapping measures the weight
+// that is drawn. Italic keeps the rich faces: a base at Semibold or heavier
+// takes Bold_Italic (Semibold's nearest), lighter bases Italic.
+@(private = "package")
+styled_run_face :: proc(font: ^Font, bold, italic: bool, base_weight: dagda.Font_Weight) -> Font_Style_Face {
+	if bold || base_weight == .Regular {
+		return font_style_face(bold, italic)
+	}
+	if italic {
+		return font_style_face(base_weight == .Bold || base_weight == .Semibold, true)
+	}
+	return font_weight_style(font, base_weight)
+}
+
 @(private = "package")
 styled_resolve_byte_style :: proc(
 	spans: []dagda.Text_Style_Span,
@@ -1178,6 +1197,7 @@ styled_resolve_byte_style :: proc(
 	element_id: dagda.Object_Id = 0,
 	has_hovered_link := false,
 	hovered_action_id: dagda.Object_Id = 0,
+	base_weight := dagda.Font_Weight.Regular,
 ) -> (resolved: Resolved_Run_Style, next_change: int) {
 	next_change = max(int)
 	family := base_family
@@ -1226,7 +1246,7 @@ styled_resolve_byte_style :: proc(
 	}
 	return {
 		px            = px,
-		style         = {style = font_style_face(bold, italic), family = family},
+		style         = {style = styled_run_face(font, bold, italic, base_weight), family = family},
 		underline     = underline,
 		color         = col,
 		has_color     = has_color,
@@ -1258,31 +1278,32 @@ styled_resolve_insertion_style :: proc(
 	typing_style: Maybe(dagda.Text_Style) = nil,
 	font: ^Font = nil,
 	base_family: u8 = 0,
+	base_weight := dagda.Font_Weight.Regular,
 ) -> Resolved_Run_Style {
 	res := Resolved_Run_Style{
 		px        = base_px,
-		style     = {family = base_family},
+		style     = {style = styled_run_face(font, false, false, base_weight), family = base_family},
 		underline = false,
 		color     = base_color,
 		has_color = false,
 	}
 	if sel_start < sel_end && sel_start < len(committed) {
-		res, _ = styled_resolve_byte_style(styled.spans, sel_start, base_px, canvas_scale, base_color, font, base_family)
+		res, _ = styled_resolve_byte_style(styled.spans, sel_start, base_px, canvas_scale, base_color, font, base_family, base_weight = base_weight)
 		return res
 	}
 	// Collapsed caret.
 	if sel_start > 0 && committed[sel_start - 1] != '\n' {
 		prev := dagda.prev_grapheme_boundary(committed, sel_start)
-		res, _ = styled_resolve_byte_style(styled.spans, prev, base_px, canvas_scale, base_color, font, base_family)
+		res, _ = styled_resolve_byte_style(styled.spans, prev, base_px, canvas_scale, base_color, font, base_family, base_weight = base_weight)
 	} else if sel_start < len(committed) && committed[sel_start] != '\n' {
-		res, _ = styled_resolve_byte_style(styled.spans, sel_start, base_px, canvas_scale, base_color, font, base_family)
+		res, _ = styled_resolve_byte_style(styled.spans, sel_start, base_px, canvas_scale, base_color, font, base_family, base_weight = base_weight)
 	}
 	if ts, has_ts := typing_style.?; has_ts {
 		bold := res.style.style == .Bold || res.style.style == .Bold_Italic
 		italic := res.style.style == .Italic || res.style.style == .Bold_Italic
 		if b, ok := ts.bold.?; ok { bold = b }
 		if it, ok := ts.italic.?; ok { italic = it }
-		res.style.style = font_style_face(bold, italic)
+		res.style.style = styled_run_face(font, bold, italic, base_weight)
 		if raw, has := ts.font_family.?; has {
 			name := dagda.text_family_trim(raw)
 			if len(name) == 0 {
@@ -1398,14 +1419,14 @@ styled_append_committed_runs :: proc(
 		for abs_start < seg_end {
 			if has_images {
 				if img, has_img := inline_image_next_in(layout.inline_images, layout.element_id, abs_start, seg_end); has_img && img.start == abs_start && img.end <= seg_end {
-					st, _ := styled_resolve_byte_style(spans, abs_start, base_px, canvas_scale, base_color, font, base_family, layout.links, layout.element_id, layout.has_hovered_link, layout.hovered_action_id)
+					st, _ := styled_resolve_byte_style(spans, abs_start, base_px, canvas_scale, base_color, font, base_family, layout.links, layout.element_id, layout.has_hovered_link, layout.hovered_action_id, layout.base_weight)
 					flush_image(layout, font, img, st, canvas_scale, pen_x, max_px, max_asc)
 					measured = true
 					abs_start = img.end
 					continue
 				}
 			}
-			st, next_change := styled_resolve_byte_style(spans, abs_start, base_px, canvas_scale, base_color, font, base_family, layout.links, layout.element_id, layout.has_hovered_link, layout.hovered_action_id)
+			st, next_change := styled_resolve_byte_style(spans, abs_start, base_px, canvas_scale, base_color, font, base_family, layout.links, layout.element_id, layout.has_hovered_link, layout.hovered_action_id, layout.base_weight)
 			limit_end := seg_end
 			if has_images {
 				if img, has_img := inline_image_next_in(layout.inline_images, layout.element_id, abs_start, seg_end); has_img {
@@ -1417,7 +1438,7 @@ styled_append_committed_runs :: proc(
 				break
 			}
 			for run_end < limit_end {
-				st2, next2 := styled_resolve_byte_style(spans, run_end, base_px, canvas_scale, base_color, font, base_family, layout.links, layout.element_id, layout.has_hovered_link, layout.hovered_action_id)
+				st2, next2 := styled_resolve_byte_style(spans, run_end, base_px, canvas_scale, base_color, font, base_family, layout.links, layout.element_id, layout.has_hovered_link, layout.hovered_action_id, layout.base_weight)
 				if st2 != st {
 					break
 				}
@@ -1449,7 +1470,7 @@ styled_append_committed_runs :: proc(
 			abs_end += len(cluster)
 		}
 		if abs_start >= next_change {
-			st, next_change = styled_resolve_byte_style(spans, abs_start, base_px, canvas_scale, base_color, font, base_family, layout.links, layout.element_id, layout.has_hovered_link, layout.hovered_action_id)
+			st, next_change = styled_resolve_byte_style(spans, abs_start, base_px, canvas_scale, base_color, font, base_family, layout.links, layout.element_id, layout.has_hovered_link, layout.hovered_action_id, layout.base_weight)
 		}
 		cw: f32
 		if cached != nil && cached[i].px == st.px && cached[i].style == st.style {
@@ -1514,6 +1535,7 @@ styled_text_layout_build :: proc(
 	el_links: Maybe([]dagda.Resolved_Text_Link) = nil,
 	el_images: Maybe([]dagda.Resolved_Inline_Image) = nil,
 	scale_y: f32 = 1,
+	base_weight := dagda.Font_Weight.Regular,
 ) -> (layout: Styled_Text_Layout) {
 	when FRAME_PROBE { if probe.active != .None { probe.styled_layouts += 1 } }
 	zoomed := frame_element_zoomed(frame, styled.id)
@@ -1558,6 +1580,7 @@ styled_text_layout_build :: proc(
 		inline_images       = images_slice,
 		has_hovered_link    = has_hovered_link,
 		hovered_action_id   = hovered_action_id,
+		base_weight         = base_weight,
 	}
 	layout.lines.allocator = allocator
 	layout.runs.allocator = allocator
@@ -1604,7 +1627,7 @@ styled_text_layout_build :: proc(
 				styled_append_committed_runs(&layout, font, committed, line_start, layout.sel_start, styled.spans, base_px, canvas_scale, base_color, &pen_x, &max_px, &max_asc, nil, base_family)
 				// Measure transient IME preedit in the effective insertion style so
 				// glyphs, baseline, and caret match committed text on accept.
-				pre_style := styled_resolve_insertion_style(committed, styled, layout.sel_start, layout.sel_end, base_px, canvas_scale, base_color, typing_style, font, base_family)
+				pre_style := styled_resolve_insertion_style(committed, styled, layout.sel_start, layout.sel_end, base_px, canvas_scale, base_color, typing_style, font, base_family, layout.base_weight)
 				pre_w := font_measure_width_face(font, preedit, pre_style.px, pre_style.style)
 				pre_asc := font_ascender_face(font, pre_style.px, pre_style.style)
 				append(&layout.runs, Styled_Run{

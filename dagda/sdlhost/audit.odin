@@ -120,13 +120,13 @@ audit_overflow :: proc(a: ^Text_Audit, bounds: dagda.Rect) {
 
 // audit_lines measures hard-broken lines: the widest line and the count.
 @(private = "file")
-audit_lines :: proc(h: ^Host, text: string, px: f32) -> (widest: f32, count: int) {
+audit_lines :: proc(h: ^Host, text: string, px: f32, weight := dagda.Font_Weight.Regular) -> (widest: f32, count: int) {
 	start := 0
 	for i := 0; i <= len(text); i += 1 {
 		if i < len(text) && text[i] != '\n' && text[i] != '\r' {
 			continue
 		}
-		widest = max(widest, font_measure_width(&h.font, text[start:i], px))
+		widest = max(widest, font_measure_width(&h.font, text[start:i], px, weight))
 		count += 1
 		if i < len(text) && text[i] == '\r' && i + 1 < len(text) && text[i + 1] == '\n' {
 			i += 1
@@ -243,7 +243,7 @@ host_text_audit :: proc(h: ^Host, el: dagda.Resolved_Element, view: driver.Eleme
 		}
 		layout := styled_text_layout_build(&h.font, h.frame, bounds, el.text, rich, {}, default_px = default_px,
 			default_align = style.align.? or_else dagda.Label_H_Align.Left, default_valign = default_valign, scale_y = scale_y,
-			override_pad_x = override_pad_x)
+			override_pad_x = override_pad_x, base_weight = style.weight.? or_else .Regular)
 		defer styled_text_layout_destroy(&layout)
 		a.px, a.lines = layout.base_px, len(layout.lines)
 		for ln in layout.lines {
@@ -268,8 +268,9 @@ host_text_audit :: proc(h: ^Host, el: dagda.Resolved_Element, view: driver.Eleme
 	pad_x, explicit_inset := label_inset_x(h.frame, style, el.zoomed)
 	pad_y := max(12 * text_scale, el.zoomed ? 3 : 8)
 	a.px = px
+	weight := style.weight.? or_else .Regular
 	if !label_is_multiline(el.text) {
-		tw := font_measure_width(&h.font, el.text, px)
+		tw := font_measure_width(&h.font, el.text, px, weight)
 		tx := label_single_line_x(bounds, tw, style, pad_x, explicit_inset)
 		ty: f32
 		switch style.valign.? or_else .Middle {
@@ -287,7 +288,7 @@ host_text_audit :: proc(h: ^Host, el: dagda.Resolved_Element, view: driver.Eleme
 	line_h := math.ceil(px * 1.35)
 	pad := min(pad_x, max((vis.width - TEXT_EDIT_CARET_WIDTH) * 0.5, 0))
 	pad_top := min(pad_y, max((vis.height - line_h) * 0.5, 0))
-	widest, count := audit_lines(h, el.text, px)
+	widest, count := audit_lines(h, el.text, px, weight)
 	block_h := f32(count - 1) * line_h + px
 	first_line_y: f32
 	switch style.valign.? or_else .Top {
@@ -430,7 +431,8 @@ host_highlight_audit :: proc(h: ^Host, el: dagda.Resolved_Element, out: ^[dynami
 		}
 		_, scale_y := host_render_scale(h)
 		layout = styled_text_layout_build(&h.font, h.frame, el.bounds, el.text, rich, text_col,
-			default_px = default_px, default_align = style.align.? or_else dagda.Label_H_Align.Left, default_valign = default_valign, scale_y = scale_y)
+			default_px = default_px, default_align = style.align.? or_else dagda.Label_H_Align.Left, default_valign = default_valign, scale_y = scale_y,
+			base_weight = style.weight.? or_else .Regular)
 	}
 	defer styled_text_layout_destroy(&layout)
 	for run in layout.runs {
