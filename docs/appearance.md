@@ -126,7 +126,7 @@ Live changes are picked up on `SDL_EVENT_SYSTEM_THEME_CHANGED`, `SDL_EVENT_WINDO
   - `appearance accent=none`
   - `appearance reset`
 - **Driver inspection & overrides (`{"op":"appearance"}`, `{"op":"prefer"}`, `{"op":"window-info"}`)**:
-  - `{"op":"appearance"}` (access `.Read`) returns the live `System_Appearance` fields (including `"reduce_transparency"`, `"scrollbar_style"`, `"ui_font_family"`, and `"ui_font_size"`), window material state (`"material_requested"`, `"material_active"`, `"transparent"`), plus `"font_path"`.
+  - `{"op":"appearance"}` (access `.Read`) returns the live `System_Appearance` fields (including `"reduce_transparency"`, `"scrollbar_style"`, `"ui_font_family"`, and `"ui_font_size"`), window material state (`"material_requested"`, `"material_active"`, `"transparent"`), plus `"font_path"`, the loaded face as FreeType names it (`"font_family"`, `"font_style"`, e.g. `"Inter Variable"`, `"Regular"`) and `"font_source"` (`"bundled"`, `"system"`, `"env"` for `DAGDA_FONT`, or `"default_paths"`).
   - `{"op":"prefer","reduce_transparency":true|false}` toggles reduced transparency live (immediately disabling native OS window materials and falling back to opaque colours).
   - `{"op":"prefer","scrollbar_style":"overlay"|"always"}` overrides the scrollbar style for the session (`"reset"` or omitting restores the OS/env value).
   - `{"op":"window-info"}` (access `.Read`) reports window dimensions, scales, focus/fullscreen flags, `"transparent"`, `"reduce_transparency"`, `"material_requested"`, `"material_active"`, and `"material_regions"`. See [window-materials.md](window-materials.md).
