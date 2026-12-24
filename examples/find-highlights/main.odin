@@ -32,7 +32,7 @@ MATCH_BG :: dagda.Color{255, 226, 92, 255}   // every match
 CURRENT_BG :: dagda.Color{255, 150, 50, 255} // the current match
 MATCH_INK :: dagda.Color{20, 20, 20, 255}    // readable on both
 
-NOTES_TEXT :: "Quarterly notes: the harbour project needs a second crane. Ask the harbour master before the board meets."
+NOTES_TEXT :: "Notes: the harbour project needs a second crane. Ask the harbour master before the board meets."
 SLIDE_TEXT :: "Slide 3: Harbour expansion\nNew crane in spring; harbour traffic up 12%."
 INITIAL_QUERY :: "harbour"
 
