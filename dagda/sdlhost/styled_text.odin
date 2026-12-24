@@ -688,6 +688,22 @@ styled_line_bidi_place :: proc(layout: ^Styled_Text_Layout, font: ^Font, display
 		}
 		piece_levels[i] = pc.level
 	}
+	// Kerning across the preedit's edges. Shaped apart, a preedit piece
+	// loses the pair adjustment its characters get with their neighbours
+	// once committed (one run), so the caret and the glyphs after it would
+	// jump on commit. Where a preedit piece and the committed piece beside
+	// it share a face and run left to right, the left piece's width is the
+	// pair shaped together less the right piece.
+	for i in 0 ..< len(pieces) - 1 {
+		a, b := &pieces[i], &pieces[i + 1]
+		if a.is_preedit == b.is_preedit || a.is_image || b.is_image || a.disp_end != b.disp_start ||
+		   a.level % 2 != 0 || b.level % 2 != 0 || a.px != b.px || a.style != b.style {
+			continue
+		}
+		if joint := shape_line_range(font, display, a.disp_start, b.disp_end, a.px, a.style); joint != nil {
+			a.width = joint.width - b.width
+		}
+	}
 	visual := dagda.bidi_visual_order(piece_levels, order)
 	pen: f32 = 0
 	for i in visual {
@@ -1907,7 +1923,11 @@ styled_layout_caret :: proc(
 				for run in layout.runs[line.run_start:line.run_end] {
 					if run.is_preedit {
 						pre_w: f32
-						if sl := styled_run_line(font, line, run); sl != nil {
+						if layout.preedit_caret_bytes >= len(layout.preedit) && run.level % 2 == 0 && run.disp_end - run.disp_start == len(layout.preedit) {
+							// The end of the preedit is where the next run
+							// starts (its width carries the kerning).
+							pre_w = run.width
+						} else if sl := styled_run_line(font, line, run); sl != nil {
 							pre_w = shaped_caret_x(sl, layout.preedit_caret_bytes, .Backward)
 						} else {
 							pre_w = font_measure_width_face(font, layout.preedit[:layout.preedit_caret_bytes], run.px, run.style)

@@ -121,10 +121,7 @@ test_preedit_insertion_style_geometry_pixels_and_cancel :: proc(t: ^testing.T) {
 	h: Host
 	h.viewport = {360, 180}
 	h.renderer = renderer
-	// Preedit and committed text are shaped as separate and joined runs;
-	// the caret matches exactly only for a face without kerning across them
-	// (DEFAULT_FONT_PATHS' Liberation Sans).
-	testing.expect(t, font_init_ex(&h.font, false, ui_font = .System))
+	testing.expect(t, font_init(&h.font))
 	defer {
 		font_destroy_textures(&h.font)
 		font_destroy(&h.font)
@@ -450,10 +447,7 @@ test_preedit_insertion_style_under_canvas_zoom_and_placeholder :: proc(t: ^testi
 	h: Host
 	h.viewport = {360, 180}
 	h.renderer = renderer
-	// Preedit and committed text are shaped as separate and joined runs;
-	// the caret matches exactly only for a face without kerning across them
-	// (DEFAULT_FONT_PATHS' Liberation Sans).
-	testing.expect(t, font_init_ex(&h.font, false, ui_font = .System))
+	testing.expect(t, font_init(&h.font))
 	defer {
 		font_destroy_textures(&h.font)
 		font_destroy(&h.font)
