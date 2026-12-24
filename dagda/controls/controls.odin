@@ -854,9 +854,8 @@ text_input :: proc(ui: ^Ui, info: dagda.Object_Info, rect: dagda.Rect, caption, 
 		return
 	}
 	cap_h := px(t, 20)
-	// The host paints field text at 24 points, so the field is taller than
-	// a button (see docs/controls.md, "Known gaps").
-	fh := px(t, 40)
+	// Field text is at the body size, like every other control's text.
+	fh := px(t, t.control_h + 4)
 	label(ui, {id = part_id(info.id, 1), role = "field.label"}, {rect.x, rect.y, rect.width, cap_h}, caption, .Small)
 	f := dagda.Rect{rect.x, rect.y + cap_h + px(t, 4), rect.width, fh}
 	edge := len(error) > 0 ? t.danger : t.border
@@ -871,6 +870,7 @@ text_input :: proc(ui: ^Ui, info: dagda.Object_Info, rect: dagda.Rect, caption, 
 	add_element(ui, info, .Label, f, value)
 	ui.edit_targets[ui.n_edit_targets] = info.id
 	ui.n_edit_targets += 1
+	add_field_style(ui, {id = info.id, font_size = px(t, t.font_body)})
 	if masked {
 		ui.masked_fields[ui.n_masked_fields] = {id = info.id, revealed = revealed}
 		ui.n_masked_fields += 1

@@ -27,7 +27,7 @@ def check_gallery_skin(app, client, env, out):
     with tempfile.TemporaryDirectory(dir="/tmp", prefix="dg-skin-") as tmp:
         socket = Path(tmp) / "app.sock"
         with tempfile.TemporaryFile(mode="w+") as trace:
-            p = subprocess.Popen([app, "--entry", "skins/live", "--socket", socket],
+            p = subprocess.Popen([app, "--entry", "skins", "--socket", socket],
                                  env=env, stdout=trace)
             try:
                 for _ in range(200):
@@ -104,7 +104,9 @@ def main():
                              env=dict(env, SDL_VIDEODRIVER=video, SDL_RENDER_DRIVER=renderer),
                              text=True, capture_output=True, check=True, timeout=60)
         frames = re.findall(rf"atlas_frame {renderer} quads=(\d+) reads=(\d+)", run.stdout)
-        assert frames and all(int(quads) > 0 and int(reads) == 0 for quads, reads in frames), run.stdout
+        # A frame that only repaints icons (the GPU renderers' second frame
+        # once vector icons are drawn) submits no glyphs; none may read back.
+        assert frames and any(int(quads) > 0 for quads, _ in frames) and all(int(reads) == 0 for _, reads in frames), run.stdout
         print(f"{renderer}: gallery submitted glyph quads with zero text read-backs")
     check_shader_fallback(out, env, video, [gpu, "opengl"] if mac else [gpu])
     check_gallery_skin(out/"controls-gallery", client, env, out)

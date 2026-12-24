@@ -182,7 +182,7 @@ are not opaque are measured over the role's flat token.
 
 ## The gallery's skins page
 
-`examples/controls-gallery` has a `skins/live` entry with three skins built
+`examples/controls-gallery` has a Skins page (`skins`) with three skins built
 from token sets alone, next to the default:
 
 | Skin | Variants | Look |
@@ -193,11 +193,11 @@ from token sets alone, next to the default:
 
 ```sh
 ./scripts/odin.sh build examples/controls-gallery -collection:dagda=. -out:build/controls-gallery
-build/controls-gallery --entry skins/live --skin bevelled --snap build/bevelled.png
+build/controls-gallery --entry skins --skin bevelled --snap build/bevelled.png
 ```
 
 The page's Default, Flat, Bevelled and Textured buttons switch the skin
-live, and the gallery's own toolbar and entry list restyle with it.
+live, and the gallery's own toolbar and sidebar restyle with it.
 `--skin NAME` picks one at startup.
 `-define:GALLERY_LOW_CONTRAST_SKIN=true` registers a fifth skin, `murky`,
 whose muted text is too faint, and `dagda verify` fails it with

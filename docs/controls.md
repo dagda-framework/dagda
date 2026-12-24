@@ -6,16 +6,17 @@ switches, sliders, split panes, dialogs and labelled text inputs. Every
 control is keyboard-operable, reachable by drivers through the stable ID you
 give it, and painted from one token set in a light or a dark theme.
 
-`examples/controls-gallery` shows one entry per control and variant. Browse
-it by hand, by keyboard or through the driver, or capture any entry
+`examples/controls-gallery` opens on an overview of every control family,
+with one page per family (its variants side by side) in the sidebar. Browse
+it by hand, by keyboard or through the driver, or capture any page
 headlessly:
 
 ```sh
 ./scripts/odin.sh build examples/controls-gallery -collection:dagda=. -out:build/controls-gallery
 build/controls-gallery                                     # browse
-build/controls-gallery --list                              # entry names
-build/controls-gallery --entry slider/stepped --theme dark --scale 1.5 \
-    --size 480x640 --snap build/slider.png --tree build/slider.json
+build/controls-gallery --list                              # page names and titles
+build/controls-gallery --entry sliders --theme dark --scale 1.5 \
+    --size 480x640 --snap build/sliders.png --tree build/sliders.json
 ```
 
 ## Using the controls
@@ -283,13 +284,13 @@ toolbar, tab strip or list, and the dialog's own ID for a dialog.
 
 ## Capturing the gallery
 
-`tests/controls/gallery_capture.py` captures every entry in both themes, at
+`tests/controls/gallery_capture.py` captures every page in both themes, at
 scales 1, 1.5 and 2, and at widths 480 and 960 (height 640). It takes each
 capture twice and checks the following:
 
 - both runs are byte-identical;
-- the tree names the entry and has unique IDs;
-- the entry's own controls are present;
+- the tree names the page and has unique IDs;
+- the page's own controls are present;
 - the gallery's browsing, theme and scale controls and the toolbar demo's
   commands are reachable and wholly inside the window;
 - the picture is not blank and shows the theme's sheet colour.
@@ -299,10 +300,10 @@ CI uploads the captures as `controls-gallery-captures`, with a
 gallery from a separate process through the `dagda` CLI and the driver's
 `focus` op, on both headless backends. It covers the following:
 
-- Tab traversal, with the toolbars and the entry list as one stop each;
+- Tab traversal, with the toolbars and the sidebar as one stop each;
 - toolbar arrows, Enter on a focused item, and Shift+Tab back to the
   member focused last;
-- selection following focus in the entry list and the tab strip;
+- selection following focus in the sidebar and the tab strip;
 - outline rows opened and closed with Right and Left;
 - the dialog's trap and its focus return to the opener.
 
@@ -310,9 +311,5 @@ gallery from a separate process through the `dagda` CLI and the driver's
 
 - **Escape in a dialog field:** a focused field keeps Escape (#179), so it
   does not dismiss the dialog until focus is on a button.
-- **Field text size:** an editable field paints its text at the host's 24
-  points (scaled by the canvas), whatever the token font size. Text inputs
-  are therefore 40 points tall, against 32 for buttons. A per-field font
-  size is a host change of its own.
 - **Toolbar text width:** toolbar item widths are estimated from character
   count, not measured.

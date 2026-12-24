@@ -53,7 +53,7 @@ SCALES = ["1", "1.5", "2"]
 PIXEL_WIDTH = 480
 CHROME_IDS = [11, 12, 13, 14, 15, 16, 17, 18]
 # Stable IDs an entry must always expose, wherever it wraps.
-ENTRY_IDS = {"toolbar/commands": [10402, 10403, 10404, 10405, 10406]}
+ENTRY_IDS = {"toolbar": [10202, 10203, 10204, 10205, 10206]}
 WIDTHS = [480, 960]
 HEIGHT = 640
 
@@ -75,7 +75,7 @@ def snap(entry, theme, scale, width, png, tree):
 
 
 def one(job):
-    index, entry, theme, scale, width, out, scratch = job
+    index, entry, title, theme, scale, width, out, scratch = job
     name = f"{theme}-{scale}x-{width}"
     dst = out / slug(entry)
     dst.mkdir(parents=True, exist_ok=True)
@@ -95,7 +95,7 @@ def one(job):
     ids = [e["id"] for e in els]
     if len(ids) != len(set(ids)):
         problems.append("duplicate element IDs")
-    if not any(e.get("role") == "gallery.entry.title" and e.get("text") == entry for e in els):
+    if not any(e.get("role") == "gallery.entry.title" and e.get("text") == title for e in els):
         problems.append("tree does not name the entry")
     for want in CHROME_IDS + ENTRY_IDS.get(entry, []):
         if want not in ids:
@@ -177,7 +177,9 @@ def main():
     if "--no-build" not in sys.argv:
         (ROOT / "build").mkdir(exist_ok=True)
         subprocess.run(odin() + ["build", "examples/controls-gallery", "-collection:dagda=.", f"-out:{GALLERY}"], cwd=ROOT, check=True)
-    entries = subprocess.run([str(GALLERY), "--list"], capture_output=True, text=True, check=True).stdout.split()
+    listing = subprocess.run([str(GALLERY), "--list"], capture_output=True, text=True, check=True).stdout.splitlines()
+    titles = dict(line.split("\t", 1) for line in listing)
+    entries = list(titles)
     wanted = [sys.argv[i + 1] for i, a in enumerate(sys.argv[:-1]) if a == "--entry"]
     unknown = [w for w in wanted if w not in entries]
     if unknown:
@@ -189,7 +191,7 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     remove_previous(out)
     scratch = Path(tempfile.mkdtemp(prefix="dagda-gallery-"))
-    jobs = [(i, e, t, s, w, out, scratch) for i, e in enumerate(entries) if not wanted or e in wanted
+    jobs = [(i, e, titles[e], t, s, w, out, scratch) for i, e in enumerate(entries) if not wanted or e in wanted
             for t in THEMES for s in SCALES for w in WIDTHS]
     manifest, failed = {}, 0
     try:
