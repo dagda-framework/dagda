@@ -27,10 +27,14 @@ Label_V_Align :: enum u8 {
 // Font_Weight picks the face a label or button draws its text with. The host
 // measures and draws with the same face. Bold uses the UI font's bold sibling
 // or variation (the face rich text uses for bold runs); a font without one
-// falls back to its regular face.
+// falls back to its regular face. Medium and Semibold use the matching
+// instance of a variable font; a font without them uses the nearest of its
+// regular and bold faces.
 Font_Weight :: enum u8 {
 	Regular,
 	Bold,
+	Medium,
+	Semibold,
 }
 
 // Label_Style is an optional per-element style for read-only Label
@@ -92,7 +96,7 @@ label_style_is_set :: proc(s: Label_Style) -> bool {
 // font_weight_bold reports whether an explicit weight asks for the bold face.
 font_weight_bold :: proc "contextless" (w: Maybe(Font_Weight)) -> bool {
 	v, ok := w.?
-	return ok && v == .Bold
+	return ok && (v == .Bold || v == .Semibold)
 }
 
 // label_style_font_size returns the explicit font size when it is a positive
