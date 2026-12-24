@@ -97,10 +97,15 @@ class Session:
             self.cli("input", "key", name)
 
     def show(self, entry):
-        rows = [e for e in self.elements() if e.get("role") == "gallery.entry" and e["text"] == entry]
+        names, titles = listing()
+        title = titles[names.index(entry)]
+        rows = [e for e in self.elements() if e.get("role") == "gallery.entry" and e["text"] == title]
         assert len(rows) == 1, entry
         self.invoke(rows[0]["id"])
-        assert self.text("gallery.entry.title") == entry
+        assert self.text("gallery.entry.title") == title
+
+    def texts(self, role):
+        return [e["text"] for e in self.elements() if e.get("role") == role]
 
     def system(self, settings):
         """Set the system appearance as the host sees it, then wait for the
@@ -151,6 +156,13 @@ class Session:
         return self.proc.returncode
 
 
+def listing():
+    """(page names, titles) from controls-gallery --list."""
+    out = subprocess.run([str(GALLERY), "--list"], capture_output=True, text=True, check=True).stdout
+    pairs = [line.split("\t", 1) for line in out.splitlines()]
+    return [p[0] for p in pairs], [p[1] for p in pairs]
+
+
 def pixel(path, x, y):
     w, _, px = DECODE_PNG(Path(path))
     o = (y * w + x) * 3
@@ -166,25 +178,25 @@ def run(video):
         ids = [e["id"] for e in els]
         check(f"{video}: element IDs are unique", len(ids) == len(set(ids)))
         rows = [e for e in els if e.get("role") == "gallery.entry"]
-        names = subprocess.run([str(GALLERY), "--list"], capture_output=True, text=True, check=True).stdout.split()
-        check(f"{video}: one entry row per gallery entry, by stable ID", [r["text"] for r in rows] == names and
+        names, titles = listing()
+        check(f"{video}: one sidebar row per gallery page, by stable ID", [r["text"] for r in rows] == titles and
               [r["id"] for r in rows] == list(range(1000, 1000 + len(names))), rows)
 
         # Buttons: driver invoke reaches the app's handler.
-        s.show("button/primary")
-        btn = s.one(role="gallery.button")
+        s.show("buttons")
+        btn = s.one(role="gallery.button.primary")
         s.invoke(btn["id"])
         check(f"{video}: button invoke", s.text("gallery.status") == f"Pressed {btn['id']}", s.text("gallery.status"))
 
         # Toolbar toggle items report state to drivers.
-        s.show("toolbar/commands")
+        s.show("toolbar")
         bold = s.one(role="format.bold")
         check(f"{video}: toolbar toggle starts off", bold.get("toggle") == "off", bold)
         s.invoke(bold["id"])
         check(f"{video}: toolbar toggle on after invoke", s.one(role="format.bold").get("toggle") == "on")
 
         # Checkbox: pointer click on the row toggles it; mixed is reported.
-        s.show("checkbox/states")
+        s.show("toggles")
         boxes = [e for e in s.elements() if e.get("role") == "gallery.checkbox"]
         check(f"{video}: checkbox states off/on/mixed", [b.get("toggle") for b in boxes] == ["off", "on", "mixed"], boxes)
         s.cli("input", "click", "--id", str(boxes[0]["id"]))
@@ -194,27 +206,28 @@ def run(video):
         check(f"{video}: checkbox Space from Tab focus", s.one(id=boxes[2]["id"]).get("toggle") == "on")
 
         # Slider: Tab to it, arrows/Home/End; pointer press sets the value.
-        s.show("slider/continuous")
+        # The Sliders page has two: continuous first, then stepped.
+        s.show("sliders")
+        value = lambda i: s.texts("slider.value")[i]
         sl = s.one(role="gallery.slider")
-        check(f"{video}: slider value readable", s.text("slider.value") == "40")
+        check(f"{video}: slider value readable", value(0) == "40")
         s.focus(sl["id"])
         s.key("right")
-        check(f"{video}: slider Right", s.text("slider.value") == "41", s.text("slider.value"))
+        check(f"{video}: slider Right", value(0) == "41", value(0))
         s.key("end")
-        check(f"{video}: slider End", s.text("slider.value") == "100")
+        check(f"{video}: slider End", value(0) == "100")
         s.key("pagedown")
-        check(f"{video}: slider PageDown", s.text("slider.value") == "90")
+        check(f"{video}: slider PageDown", value(0) == "90")
         b = sl["bounds"]
         s.cli("input", "click", "--x", str(b["x"] + b["width"] / 2), "--y", str(b["y"] + b["height"] / 2))
-        check(f"{video}: slider pointer press at the middle", s.text("slider.value") == "50", s.text("slider.value"))
+        check(f"{video}: slider pointer press at the middle", value(0) == "50", value(0))
 
-        s.show("slider/stepped")
-        s.focus(s.one(role="gallery.slider")["id"])
+        s.focus(s.one(role="gallery.slider.stepped")["id"])
         s.key("right")
-        check(f"{video}: stepped slider moves by its step", s.text("slider.value") == "8")
+        check(f"{video}: stepped slider moves by its step", value(1) == "8", value(1))
 
         # Tabs: Right on the focused tab selects the next; the panel follows.
-        s.show("tabs/basic")
+        s.show("tabs")
         tabs = [e for e in s.elements() if e.get("role") == "tab"]
         check(f"{video}: tabs report the selected one", [t.get("toggle") for t in tabs] == ["on", "off", "off"])
         s.focus(tabs[0]["id"])
@@ -224,12 +237,12 @@ def run(video):
         check(f"{video}: tab invoke", s.text("tab.content") == "Advanced settings live here.")
 
         # Lists: Down from the focused row selects the next; outline collapses.
-        s.show("list/flat")
+        s.show("lists")
         rows = [e for e in s.elements() if e.get("role") == "slide.row"]
         s.focus(rows[1]["id"])
         s.key("down")
         check(f"{video}: list Down selects the next row", s.text("gallery.status") == f"Selected {rows[2]['id']}")
-        s.show("list/outline")
+        s.show("lists")
         before = [e["text"] for e in s.elements() if e.get("role") == "outline.row"]
         disc = [e for e in s.elements() if e.get("role") == "list.disclosure"]
         s.invoke(disc[0]["id"])
@@ -238,7 +251,7 @@ def run(video):
               "Opening" in before and "Opening" not in after and "Chapter 2" in after, (before, after))
 
         # Split: the divider moves by key and by drag.
-        s.show("split/horizontal")
+        s.show("split-view")
         d = s.one(role="gallery.divider")
         s.focus(d["id"])
         s.key("right", 5)
@@ -246,7 +259,7 @@ def run(video):
         check(f"{video}: divider moves right by key", d2["bounds"]["x"] > d["bounds"]["x"], (d["bounds"], d2["bounds"]))
 
         # Dialog: open by default; Escape dismisses, invoke reopens, Delete confirms.
-        s.show("dialog/confirm")
+        s.show("dialog")
         check(f"{video}: dialog open", any(e.get("role") == "dialog.delete" for e in s.elements()))
         s.key("escape")
         check(f"{video}: Escape dismisses", s.text("gallery.status") == "Dialog dismissed" and
@@ -256,16 +269,16 @@ def run(video):
         check(f"{video}: default button confirms", s.text("gallery.status") == "Deleted")
         s.invoke(s.one(role="gallery.open-dialog")["id"])
         # A press on an entry row behind the scrim must not switch entries.
-        row = [e for e in s.elements() if e.get("role") == "gallery.entry" and e["text"] == "button/standard"][0]
+        row = [e for e in s.elements() if e.get("role") == "gallery.entry" and e["text"] == "Buttons"][0]
         b = row["bounds"]
         s.cli("input", "click", "--x", str(b["x"] + b["width"] / 2), "--y", str(b["y"] + b["height"] / 2), ok=False)
         check(f"{video}: scrim takes presses outside the dialog",
-              s.text("gallery.entry.title") == "dialog/confirm" and any(e.get("role") == "dialog.delete" for e in s.elements()),
+              s.text("gallery.entry.title") == "Dialog" and any(e.get("role") == "dialog.delete" for e in s.elements()),
               s.text("gallery.entry.title"))
         s.key("escape")
 
         # Text input: validation follows typing.
-        s.show("text-input/error")
+        s.show("text-fields")
         check(f"{video}: invalid value shows the error", "example.com" in s.text("field.error"))
         f = s.one(role="field.email")
         s.cli("input", "click", "--id", str(f["id"]))
@@ -279,7 +292,7 @@ def run(video):
 
         # Focus scopes (#179). The toolbar demo is one Tab stop entered at its
         # first item; Right moves focus inside it, and Enter activates.
-        s.show("toolbar/commands")
+        s.show("toolbar")
         items = [s.one(role=r)["id"] for r in ("format.undo", "format.redo", "format.bold")]
         s.focus(items[0])
         ids, _ = s.path()
@@ -295,9 +308,9 @@ def run(video):
         s.key("shift+tab")
         check(f"{video}: Shift+Tab returns to the last focused item", s.focused() == items[1], s.focused())
 
-        # The chrome toolbar and the entry list are one stop each: a full Tab
+        # The chrome toolbar and the sidebar are one stop each: a full Tab
         # cycle visits far fewer stops than there are buttons.
-        s.show("button/standard")
+        s.show("buttons")
         seen = []
         for _ in range(40):
             s.key("tab")
@@ -314,19 +327,19 @@ def run(video):
         # Tab into it selects nothing; Down then shows the entry after the
         # focused row, and Up the one before.
         row = [f for f in seen if f in rows][0]
-        names = subprocess.run([str(GALLERY), "--list"], capture_output=True, text=True, check=True).stdout.split()
+        names, titles = listing()
         title = s.text("gallery.entry.title")
         s.focus(row)
         check(f"{video}: Tab into the entry list keeps the entry", s.text("gallery.entry.title") == title)
         i = rows.index(s.focused())
         s.key("down")
         check(f"{video}: Down in the entry list focuses and shows the next entry",
-              s.focused() == rows[i + 1] and s.text("gallery.entry.title") == names[i + 1], (s.focused(), s.text("gallery.entry.title")))
+              s.focused() == rows[i + 1] and s.text("gallery.entry.title") == titles[i + 1], (s.focused(), s.text("gallery.entry.title")))
         s.key("up")
-        check(f"{video}: Up shows the entry before", s.text("gallery.entry.title") == names[i])
+        check(f"{video}: Up shows the entry before", s.text("gallery.entry.title") == titles[i])
 
         # Selection follows focus in a tab strip, and Home/End go to the ends.
-        s.show("tabs/basic")
+        s.show("tabs")
         tabs = [e["id"] for e in s.elements() if e.get("role") == "tab"]
         s.focus(tabs)  # the strip, at the tab focused last
         s.key("home")
@@ -337,7 +350,7 @@ def run(video):
               s.focused() == tabs[-1] and s.text("tab.content") == "Advanced settings live here.")
 
         # Outline rows: Right/Left (off the list's axis) open and close.
-        s.show("list/outline")
+        s.show("lists")
         orow = [e for e in s.elements() if e.get("role") == "outline.row"][0]
         s.focus(orow["id"])
         s.key("left")
@@ -350,7 +363,7 @@ def run(video):
         # The dialog is a modal scope: opening it from the keyboard moves focus
         # to its default button, Tab stays inside, Escape closes it and returns
         # focus to the opener.
-        s.show("dialog/confirm")
+        s.show("dialog")
         if any(e.get("role") == "dialog.delete" for e in s.elements()):
             s.key("escape")
         opener = s.one(role="gallery.open-dialog")["id"]

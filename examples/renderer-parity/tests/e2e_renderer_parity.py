@@ -293,30 +293,36 @@ def check_controls_gallery(gallery: Path, out: Path, base_env: dict, video: str,
         w1, h1, b1 = sw_img
         w2, h2, b2 = gpu_img
 
-        # Toolbar separator column x=168 (1x) / x=335..337 (2x) must be painted and match exactly.
+        # Toolbar separator column x=212 (1x) / x=423 (2x) must be painted and match exactly.
         if scale == 1:
-            bg_col = pixel(b1, w1, 160, 15)
-            sep_col = pixel(b1, w1, 168, 15)
-            assert sep_col != bg_col, f"toolbar separator missing on software at (168,15): {sep_col}"
-            assert pixel(b2, w2, 168, 15) == sep_col, f"toolbar separator mismatch on {gpu}"
+            bg_col = pixel(b1, w1, 204, 15)
+            sep_col = pixel(b1, w1, 212, 15)
+            assert sep_col != bg_col, f"toolbar separator missing on software at (212,15): {sep_col}"
+            assert pixel(b2, w2, 212, 15) == sep_col, f"toolbar separator mismatch on {gpu}"
             exact_boxes = [
-                ("toolbar.separator", 166, 7, 171, 37),
-                ("sidebar.bg", 4, 520, 180, 620),
-                ("content.bg", 700, 500, 940, 600),
+                ("toolbar.separator", 210, 7, 215, 37),
+                ("sidebar.bg", 4, 585, 180, 620),
+                ("content.bg", 620, 596, 940, 628),
             ]
         else:
-            bg_col = pixel(b1, w1, 320, 30)
-            sep_col = pixel(b1, w1, 335, 30)
-            assert sep_col != bg_col, f"toolbar separator missing on software 2x at (335,30): {sep_col}"
-            assert pixel(b2, w2, 335, 30) == sep_col, f"toolbar separator mismatch on {gpu} 2x"
+            bg_col = pixel(b1, w1, 408, 30)
+            sep_col = pixel(b1, w1, 423, 30)
+            assert sep_col != bg_col, f"toolbar separator missing on software 2x at (423,30): {sep_col}"
+            assert pixel(b2, w2, 423, 30) == sep_col, f"toolbar separator mismatch on {gpu} 2x"
             exact_boxes = [
-                ("toolbar.separator.2x", 332, 14, 340, 74),
-                ("sidebar.bg.2x", 8, 1040, 360, 1240),
-                ("content.bg.2x", 1400, 1000, 1880, 1200),
+                ("toolbar.separator.2x", 420, 14, 428, 74),
+                ("sidebar.bg.2x", 8, 1170, 360, 1240),
+                ("content.bg.2x", 1240, 1192, 1880, 1256),
             ]
 
         assert_exact_boxes(f"controls-gallery default {gpu} {tag}", sw_img, gpu_img, exact_boxes)
-        assert_max_diff(f"controls-gallery default {gpu} {tag}", sw_img, gpu_img, max_tol=2)
+        # The overview's checkbox mark is a stroked path, which the GPU
+        # renderers anti-alias differently from software; leave its square out.
+        tree = json.loads(sw_tree_path.read_text(encoding="utf-8"))
+        box = next(e["bounds"] for e in tree["elements"] if e.get("role") == "overview.checkbox")
+        mark = [(int(box["x"] * scale), int(box["y"] * scale),
+                 int((box["x"] + box["height"]) * scale) + 1, int((box["y"] + box["height"]) * scale) + 1)]
+        assert_max_diff(f"controls-gallery default {gpu} {tag}", sw_img, gpu_img, max_tol=2, exclude_boxes=mark)
 
 
 def check_dashed_strokes(dashed_app: Path, out: Path, base_env: dict, video: str, gpu: str):

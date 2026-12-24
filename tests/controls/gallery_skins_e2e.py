@@ -46,8 +46,8 @@ EXE = ".exe" if os.name == "nt" else ""
 READ_PNG = runpy.run_path(str(ROOT / "examples/surfaces/tests/e2e_surfaces.py"))["read_png_rgb"]
 
 SKINS = ["default", "flat", "bevelled", "textured"]
-ENTRY = "skins/live"
-ENTRY_INDEX = 17
+ENTRY = "skins"
+ENTRY_INDEX = 10
 PICK = {skin: 10000 + 100 * ENTRY_INDEX + 1 + i for i, skin in enumerate(SKINS)}
 W, H = 960, 640
 # At UI scale 2 the sample controls need a wider window for their two

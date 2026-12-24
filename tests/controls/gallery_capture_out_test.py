@@ -41,28 +41,28 @@ def main():
         sentinels = {
             out / "KEEP.txt": b"top-level sentinel\n",
             out / "notes" / "keep.md": b"a directory of its own\n",
-            out / "button-standard" / "keep.txt": b"inside a capture directory\n",
-            out / "slider-stepped" / "keep.bin": bytes(range(256)),
+            out / "buttons" / "keep.txt": b"inside a capture directory\n",
+            out / "sliders" / "keep.bin": bytes(range(256)),
         }
         for f, data in sentinels.items():
             f.parent.mkdir(parents=True, exist_ok=True)
             f.write_bytes(data)
 
-        run(out, "button/standard", "--no-build" not in sys.argv)
+        run(out, "buttons", "--no-build" not in sys.argv)
         first = json.loads((out / "manifest.json").read_text())
-        run(out, "button/standard", False)
+        run(out, "buttons", False)
         second = json.loads((out / "manifest.json").read_text())
         if first != second:
             fails.append("two runs of the same entry wrote different captures")
-        shots = list(second["button/standard"])
-        if not shots or not all((out / "button-standard" / f"{s}.png").is_file() for s in shots):
-            fails.append("button/standard captures missing")
+        shots = list(second["buttons"])
+        if not shots or not all((out / "buttons" / f"{s}.png").is_file() for s in shots):
+            fails.append("buttons captures missing")
 
-        run(out, "toolbar/commands", False)
+        run(out, "toolbar", False)
         third = json.loads((out / "manifest.json").read_text())
-        if list(third) != ["toolbar/commands"]:
+        if list(third) != ["toolbar"]:
             fails.append(f"third manifest lists {list(third)}")
-        left = [p.name for p in (out / "button-standard").glob("*.png")] if (out / "button-standard").exists() else []
+        left = [p.name for p in (out / "buttons").glob("*.png")] if (out / "buttons").exists() else []
         if left:
             fails.append(f"stale captures from the earlier run remain: {left}")
 

@@ -1,15 +1,15 @@
-// The control gallery (#151): one entry per control and variant of
-// dagda/controls, browsable by hand, by keyboard and through the driver, and
-// captured headlessly per entry:
+// The control gallery (#151): every control family in dagda/controls, one
+// page each, browsable by hand, by keyboard and through the driver, and
+// captured headlessly per page:
 //
-//   build/controls-gallery                               browse
-//   build/controls-gallery --entry slider/stepped --theme dark --scale 1.5 \
+//   build/controls-gallery                               browse (opens on Overview)
+//   build/controls-gallery --entry sliders --theme dark --scale 1.5 \
 //       --size 800x560 --snap out.png --tree out.json   one capture
-//   build/controls-gallery --list                        entry names
-//   build/controls-gallery --entry skins/live --skin bevelled   a skin (#314)
+//   build/controls-gallery --list                        page names and titles
+//   build/controls-gallery --entry skins --skin bevelled   a skin (#314)
 //
-// The gallery's own chrome (toolbar, entry list) is built from the same
-// controls. Every element has a fixed ID: chrome below 100, entry rows
+// The gallery's own chrome (toolbar, sidebar) is built from the same
+// controls. Every element has a fixed ID: chrome below 100, sidebar rows
 // 1000 + entry, and entry content 10000 + 100 * entry + n.
 package main
 
@@ -19,38 +19,37 @@ import "core:strconv"
 import "core:strings"
 import "dagda:dagda"
 import "dagda:dagda/controls"
+import "dagda:dagda/icons"
 import "dagda:dagda/sdlhost"
 
 Entry :: struct {
-	name: string,
-	note: string,
+	name:  string, // --entry NAME
+	title: string, // shown in the sidebar and the page header
+	group: string, // sidebar heading; a new heading starts where it changes
+	note:  string,
+	icon:  icons.Icon,
 }
 
 ENTRIES :: [?]Entry{
-	{"button/standard", "A neutral push button."},
-	{"button/primary", "The default action: accent face."},
-	{"button/danger", "A destructive action."},
-	{"button/quiet", "No face until hovered, for inline and toolbar actions."},
-	{"toolbar/commands", "Commands and toggle items with a separator."},
-	{"list/flat", "Selectable rows. Up/Down move the selection."},
-	{"list/outline", "Nested rows with disclosure toggles."},
-	{"tabs/basic", "A tab strip and its panel. Left/Right switch tabs."},
-	{"checkbox/states", "Off, on and mixed."},
-	{"switch/basic", "An on/off switch with a leading label."},
-	{"slider/continuous", "0 to 100. Arrows, Page Up/Down, Home/End, or drag."},
-	{"slider/stepped", "0 to 10 in steps of 2."},
-	{"split/horizontal", "Two panes and a draggable, focusable divider."},
-	{"split/vertical", "Panes stacked top and bottom."},
-	{"dialog/confirm", "A modal dialog with default and cancel buttons."},
-	{"text-input/basic", "A labelled field with placeholder text."},
-	{"text-input/error", "A field whose value fails validation."},
-	{"skins/live", "Skins from token sets alone (#314). Pick one: every control restyles."},
+	{"overview", "Overview", "", "Every control family on one page, all of them live.", .Home},
+	{"buttons", "Buttons", "Actions", "Standard, primary, danger and quiet push buttons.", .Check_Circle},
+	{"toolbar", "Toolbar", "Actions", "Commands and toggle items. One Tab stop; Left/Right move along it.", .Menu},
+	{"tabs", "Tabs", "Navigation", "A tab strip and its panel. Left/Right switch tabs.", .Folder},
+	{"lists", "Lists", "Navigation", "A flat list and an outline. Up/Down move the selection.", .List},
+	{"split-view", "Split view", "Navigation", "Nested panes with draggable, focusable dividers.", .Sidebar},
+	{"toggles", "Toggles", "Input", "Checkboxes (off, on and mixed) and a switch.", .Check},
+	{"sliders", "Sliders", "Input", "Arrows, Page Up/Down, Home/End, or drag.", .Sliders},
+	{"text-fields", "Text fields", "Input", "A labelled field, and one whose value fails validation.", .Pencil},
+	{"dialog", "Dialog", "Overlays", "A modal dialog with default and cancel buttons.", .Maximize},
+	{"skins", "Skins", "Theming", "Skins from token sets alone (#314). Pick one: every control restyles.", .Image},
 }
 
 ENTRY_COUNT :: len(ENTRIES)
 
 // For each outline node, which expanded[] slot its disclosure drives (-1: a leaf).
 OUTLINE_SLOTS :: [?]int{0, -1, -1, 1, 2, 3, -1}
+// Outline rows are cid(lists, OUTLINE_ROW0 + node).
+OUTLINE_ROW0 :: 21
 
 // Chrome IDs.
 TOOLBAR :: dagda.Object_Id(10)
@@ -66,7 +65,13 @@ SIDEBAR :: dagda.Object_Id(20)
 TITLE :: dagda.Object_Id(22)
 NOTE :: dagda.Object_Id(23)
 STATUS :: dagda.Object_Id(24)
-PREVIEW :: dagda.Object_Id(25)
+GROUP_LABEL0 :: dagda.Object_Id(30) // sidebar headings, 30 + n
+SIDEBAR_TITLE :: dagda.Object_Id(29)
+
+// A label's text starts this far inside its rect (the host's default
+// Label_Style inset, which controls.label keeps). Labels that line up with
+// the edge of something else start this much further left.
+LABEL_INSET :: f32(16)
 
 row_id :: proc(entry: int) -> dagda.Object_Id {
 	return dagda.Object_Id(1000 + entry)
@@ -126,6 +131,9 @@ Model :: struct {
 	dialog_open:        bool,
 	name, email:        Field,
 	email_error:        string,
+	// The overview's own list selection and checkbox.
+	ov_row:   int,
+	ov_check: dagda.Toggle_State,
 
 	status_buf: [160]u8,
 	status:     string,
@@ -148,21 +156,31 @@ set_status :: proc(m: ^Model, format: string, args: ..any) {
 	m.status = fmt.bprintf(m.status_buf[:], format, ..args)
 }
 
+show_entry :: proc(m: ^Model, entry: int) {
+	entries := ENTRIES
+	m.entry = entry
+	set_status(m, "Showing %s", entries[entry].title)
+}
+
 model_init :: proc(m: ^Model) {
 	m.scale = 1
 	m.follow_system = true
-	m.flat_selected = cid(entry_index("list/flat"), 2)
-	m.outline_selected = cid(entry_index("list/outline"), 1)
+	lists := entry_index("lists")
+	m.flat_selected = cid(lists, 2)
+	m.outline_selected = cid(lists, OUTLINE_ROW0)
 	m.expanded = {true, false, true, false}
 	m.checks = {.Off, .On, .Mixed}
 	m.switch_on = true
 	m.continuous = 40
 	m.stepped = 6
-	m.split_h = 0.35
-	m.split_v = 0.5
+	m.split_h = 0.3
+	m.split_v = 0.62
 	m.dialog_open = true
+	field_set(&m.name, "Quarterly review")
 	field_set(&m.email, "not-an-email")
 	validate_email(m)
+	m.ov_row = 1
+	m.ov_check = .On
 	m.status = "Ready"
 	m.skin_check = .On
 	m.skin_switch = true
@@ -201,12 +219,12 @@ canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 	entries := ENTRIES
 
 	chrome := [?]Bar_Item{
-		{info = {PREV, "gallery.previous"}, text = "Previous"},
-		{info = {NEXT, "gallery.next"}, text = "Next"},
+		{info = {PREV, "gallery.previous"}, text = "Previous", icon = .Chevron_Left},
+		{info = {NEXT, "gallery.next"}, text = "Next", icon = .Chevron_Right},
 		{separator = true},
-		{info = {THEME_LIGHT, "gallery.theme.light"}, text = "Light", toggle = !m.follow_system && m.scheme == .Light},
-		{info = {THEME_DARK, "gallery.theme.dark"}, text = "Dark", toggle = !m.follow_system && m.scheme == .Dark},
-		{info = {THEME_SYSTEM, "gallery.theme.system"}, text = "System", toggle = m.follow_system},
+		{info = {THEME_LIGHT, "gallery.theme.light"}, text = "Light", icon = .Sun, toggle = !m.follow_system && m.scheme == .Light},
+		{info = {THEME_DARK, "gallery.theme.dark"}, text = "Dark", icon = .Moon, toggle = !m.follow_system && m.scheme == .Dark},
+		{info = {THEME_SYSTEM, "gallery.theme.system"}, text = "System", icon = .Settings, toggle = m.follow_system},
 		{separator = true},
 		{info = {SCALE_100, "gallery.scale.100"}, text = "100%", toggle = m.scale == 1},
 		{info = {SCALE_150, "gallery.scale.150"}, text = "150%", toggle = m.scale == 1.5},
@@ -215,28 +233,67 @@ canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 	bar_h := wrapped_toolbar(ui, TOOLBAR, "gallery.toolbar", {0, 0, size.width, 0}, chrome[:])
 
 	body := dagda.Rect{p, bar_h + p, size.width - 2 * p, size.height - bar_h - 2 * p}
-	// Narrow windows drop the entry list; Previous/Next still browse.
-	side_w := controls.px(t, 220)
+	// Narrow windows drop the sidebar; Previous/Next still browse.
+	side_w := controls.px(t, 208)
 	if size.width >= side_w + controls.px(t, 420) {
-		list := controls.list_begin(ui, {SIDEBAR, "gallery.entries"}, {body.x, body.y, side_w, body.height})
+		sb := controls.sidebar_begin(ui, {SIDEBAR, "gallery.entries"}, {body.x, body.y, side_w, body.height})
+		// Headings line up with the rows' icons.
+		text_x := sb.rect.x + controls.px(t, 18) - LABEL_INSET
+		controls.label(ui, {SIDEBAR_TITLE, "gallery.entries.title"}, {text_x, sb.y + controls.px(t, 2), side_w, controls.px(t, 22)}, "Controls", .Body)
+		sb.y += controls.px(t, 30)
+		group := ""
+		groups := 0
 		for e, i in entries {
-			controls.list_row(ui, &list, {row_id(i), "gallery.entry"}, e.name, i == m.entry)
+			if e.group != group && len(e.group) > 0 {
+				sb.y += controls.px(t, 8)
+				h := controls.px(t, 20)
+				controls.label(ui, {GROUP_LABEL0 + dagda.Object_Id(groups), "gallery.group"}, {text_x, sb.y, side_w - controls.px(t, 18), h}, e.group, .Small)
+				sb.y += h + controls.px(t, 2)
+				groups += 1
+			}
+			group = e.group
+			controls.sidebar_row(ui, &sb, {row_id(i), "gallery.entry"}, e.title, e.icon, i == m.entry)
 		}
-		controls.list_end(ui, &list)
-		body.x += side_w + p
-		body.width -= side_w + p
+		controls.sidebar_end(ui, &sb)
+		body.x += side_w + p * 1.5
+		body.width -= side_w + p * 1.5
+	} else {
+		body.x += controls.px(t, 4)
+		body.width -= controls.px(t, 4)
 	}
 
 	e := entries[m.entry]
-	controls.label(ui, {TITLE, "gallery.entry.title"}, {body.x, body.y, body.width, controls.px(t, 28)}, e.name, .Title)
-	controls.label(ui, {NOTE, "gallery.entry.note"}, {body.x, body.y + controls.px(t, 28), body.width, controls.px(t, 22)}, e.note, .Muted)
+	head := controls.px(t, 2)
+	tx := body.x - LABEL_INSET
+	controls.label(ui, {TITLE, "gallery.entry.title"}, {tx, body.y + head, body.width + LABEL_INSET, controls.px(t, 28)}, e.title, .Title)
+	controls.label(ui, {NOTE, "gallery.entry.note"}, {tx, body.y + head + controls.px(t, 28), body.width + LABEL_INSET, controls.px(t, 22)}, e.note, .Muted)
 	status_h := controls.px(t, 22)
-	stage := dagda.Rect{body.x, body.y + controls.px(t, 60), body.width, body.height - controls.px(t, 60) - status_h - controls.px(t, 8)}
+	top := head + controls.px(t, 62)
+	stage := dagda.Rect{body.x, body.y + top, body.width, body.height - top - status_h - controls.px(t, 8)}
 	theme(m, m.scale)
 	build_entry(m, m.entry, stage)
 	theme(m, 1)
-	controls.label(ui, {STATUS, "gallery.status"}, {body.x, body.y + body.height - status_h, body.width, status_h}, m.status, .Small)
+	controls.label(ui, {STATUS, "gallery.status"}, {tx, body.y + body.height - status_h, body.width + LABEL_INSET, status_h}, m.status, .Small)
 	return controls.ui_end(ui)
+}
+
+// caption is a small muted heading over a specimen.
+caption :: proc(ui: ^controls.Ui, id: dagda.Object_Id, x, y, w: f32, text: string) -> f32 {
+	t := ui.tokens
+	h := controls.px(t, 20)
+	controls.label(ui, {id, "gallery.caption"}, {x - LABEL_INSET, y, w + LABEL_INSET, h}, text, .Small)
+	return h + controls.px(t, 6)
+}
+
+// card is a titled panel; it returns the area inside it.
+card :: proc(ui: ^controls.Ui, id: dagda.Object_Id, r: dagda.Rect, title: string) -> dagda.Rect {
+	t := ui.tokens
+	p := controls.px(t, 14)
+	controls.panel(ui, id, r, "gallery.card")
+	th := controls.px(t, 22)
+	controls.label(ui, {id + 1, "gallery.card.title"}, {r.x + p - LABEL_INSET, r.y + controls.px(t, 10), max(r.width - 2 * p, 0) + LABEL_INSET, th}, title, .Body)
+	y := r.y + controls.px(t, 10) + th + controls.px(t, 8)
+	return {r.x + p, y, max(r.width - 2 * p, 0), max(r.y + r.height - p - y, 0)}
 }
 
 build_entry :: proc(m: ^Model, entry: int, r: dagda.Rect) {
@@ -245,78 +302,87 @@ build_entry :: proc(m: ^Model, entry: int, r: dagda.Rect) {
 	h := controls.px(t, t.control_h)
 	g := controls.px(t, t.gap)
 	w := min(r.width, controls.px(t, 360))
-	name := entry_name(entry)
-	switch name {
-	case "button/standard":
-		controls.button(ui, {cid(entry, 1), "gallery.button"}, {r.x, r.y, controls.px(t, 120), h}, "Save")
-	case "button/primary":
-		controls.button(ui, {cid(entry, 1), "gallery.button"}, {r.x, r.y, controls.px(t, 120), h}, "Continue", .Primary)
-	case "button/danger":
-		controls.button(ui, {cid(entry, 1), "gallery.button"}, {r.x, r.y, controls.px(t, 140), h}, "Delete Slide", .Danger)
-	case "button/quiet":
-		controls.button(ui, {cid(entry, 1), "gallery.button"}, {r.x, r.y, controls.px(t, 120), h}, "Show more", .Quiet)
-	case "toolbar/commands":
+	bottom := r.y + r.height
+	switch entry_name(entry) {
+	case "overview":
+		build_overview(m, entry, r)
+	case "buttons":
+		Specimen :: struct { caption, text: string, variant: controls.Button_Variant, role: string }
+		specimens := [?]Specimen{
+			{"Standard", "Save", .Standard, "gallery.button.standard"},
+			{"Primary", "Continue", .Primary, "gallery.button.primary"},
+			{"Danger", "Delete Slide", .Danger, "gallery.button.danger"},
+			{"Quiet", "Show more", .Quiet, "gallery.button.quiet"},
+		}
+		cell := controls.px(t, 140)
+		cols := clamp(int((r.width + g) / (cell + g * 2)), 1, len(specimens))
+		for s, i in specimens {
+			x := r.x + f32(i % cols) * (cell + g * 2)
+			y := r.y + f32(i / cols) * (controls.px(t, 26) + h + g * 2)
+			if y + controls.px(t, 26) + h > bottom { break }
+			y += caption(ui, cid(entry, 11 + i), x, y, cell, s.caption)
+			controls.button(ui, {cid(entry, 1 + i), s.role}, {x, y, cell, h}, s.text, s.variant)
+		}
+	case "toolbar":
 		items := [?]Bar_Item{
-			{info = {cid(entry, 2), "format.undo"}, text = "Undo"},
-			{info = {cid(entry, 3), "format.redo"}, text = "Redo"},
+			{info = {cid(entry, 2), "format.undo"}, text = "Undo", icon = .Undo},
+			{info = {cid(entry, 3), "format.redo"}, text = "Redo", icon = .Redo},
 			{separator = true},
-			{info = {cid(entry, 4), "format.bold"}, text = "Bold", toggle = m.bold},
-			{info = {cid(entry, 5), "format.italic"}, text = "Italic", toggle = m.italic},
+			{info = {cid(entry, 4), "format.bold"}, text = "Bold", icon = .Bold, toggle = m.bold},
+			{info = {cid(entry, 5), "format.italic"}, text = "Italic", icon = .Italic, toggle = m.italic},
 			{separator = true},
-			{info = {cid(entry, 6), "view.grid"}, text = "Grid", toggle = m.grid},
+			{info = {cid(entry, 6), "view.grid"}, text = "Grid", icon = .Grid, toggle = m.grid},
 		}
-		wrapped_toolbar(ui, cid(entry, 1), "gallery.format-bar", {r.x, r.y, min(r.width, controls.px(t, 460)), 0}, items[:])
-	case "list/flat":
-		names := [?]string{"Introduction", "Market", "Roadmap", "Team", "Questions"}
-		l := controls.list_begin(ui, {cid(entry, 0), "gallery.slides"}, {r.x, r.y, w, controls.px(t, t.row_h) * f32(len(names)) + controls.px(t, 8)})
-		for n, i in names {
-			id := cid(entry, i + 1)
-			controls.list_row(ui, &l, {id, "slide.row"}, n, id == m.flat_selected)
+		wrapped_toolbar(ui, cid(entry, 1), "gallery.format-bar", {r.x, r.y, min(r.width, controls.px(t, 520)), 0}, items[:])
+	case "tabs":
+		tabs_specimen(m, entry, 0, {r.x, r.y, min(r.width, controls.px(t, 480)), min(r.height, controls.px(t, 200))})
+	case "lists":
+		two := r.width >= 2 * controls.px(t, 220) + 2 * g
+		col := two ? min((r.width - 2 * g) / 2, controls.px(t, 300)) : min(r.width, controls.px(t, 360))
+		y := r.y + caption(ui, cid(entry, 40), r.x, r.y, col, "Flat")
+		flat_list(m, entry, 0, {r.x, y, col, 0}, m.flat_selected)
+		ox, oy := r.x + col + 2 * g, r.y
+		if !two {
+			ox, oy = r.x, y + controls.px(t, t.row_h) * 5 + controls.px(t, 8) + g * 2
 		}
-		controls.list_end(ui, &l)
-	case "list/outline":
-		Node :: struct { text: string, depth, parent: int }
-		nodes := [?]Node{{"Chapter 1", 0, -1}, {"Opening", 1, 0}, {"Inciting event", 1, 0}, {"Chapter 2", 0, -1}, {"Chapter 3", 0, -1}, {"Climax", 1, 4}, {"Aftermath", 2, 5}}
-		parent_slot := OUTLINE_SLOTS
-		visible := 0
-		for n, i in nodes {
-			if outline_visible(m, nodes[:], parent_slot[:], i) { visible += 1 }
-			_ = n
+		if oy + controls.px(t, 26) + controls.px(t, t.row_h) * 3 <= bottom {
+			oy += caption(ui, cid(entry, 41), ox, oy, col, "Outline")
+			outline_list(m, entry, {ox, oy, col, bottom - oy})
 		}
-		l := controls.list_begin(ui, {cid(entry, 0), "gallery.outline"}, {r.x, r.y, w, controls.px(t, t.row_h) * f32(visible) + controls.px(t, 8)}, outline = true)
-		for n, i in nodes {
-			if !outline_visible(m, nodes[:], parent_slot[:], i) { continue }
-			d := controls.Disclosure.None
-			if parent_slot[i] >= 0 {
-				d = m.expanded[parent_slot[i]] ? .Expanded : .Collapsed
-			}
-			id := cid(entry, i + 1)
-			controls.list_row(ui, &l, {id, "outline.row"}, n.text, id == m.outline_selected, n.depth, d)
-		}
-		controls.list_end(ui, &l)
-	case "tabs/basic":
-		items := [?]controls.Tab{{{cid(entry, 1), "tab"}, "General"}, {{cid(entry, 2), "tab"}, "Layout"}, {{cid(entry, 3), "tab"}, "Advanced"}}
-		panel := controls.tabs(ui, {cid(entry, 0), "gallery.tabs"}, {r.x, r.y, min(r.width, controls.px(t, 480)), min(r.height, controls.px(t, 200))}, items[:], m.tab)
-		texts := [?]string{"General settings live here.", "Layout settings live here.", "Advanced settings live here."}
-		controls.label(ui, {cid(entry, 10), "tab.content"}, {panel.x, panel.y, panel.width, controls.px(t, 24)}, texts[clamp(m.tab, 0, 2)])
-	case "checkbox/states":
+	case "split-view":
+		area := dagda.Rect{r.x, r.y, min(r.width, controls.px(t, 600)), min(r.height, controls.px(t, 300))}
+		nav, rest := controls.split(ui, {cid(entry, 1), "gallery.divider"}, area, m.split_h)
+		pane(ui, cid(entry, 2), nav, "Navigator")
+		editor, console := controls.split(ui, {cid(entry, 4), "gallery.divider.vertical"}, rest, m.split_v, true)
+		pane(ui, cid(entry, 6), editor, "Editor")
+		pane(ui, cid(entry, 8), console, "Console")
+	case "toggles":
+		y := r.y + caption(ui, cid(entry, 11), r.x, r.y, w, "Checkbox")
 		labels := [?]string{"Show slide numbers", "Snap to grid", "Select all slides"}
 		for lbl, i in labels {
-			controls.checkbox(ui, {cid(entry, i + 1), "gallery.checkbox"}, {r.x, r.y + f32(i) * (h + g / 2), w, h}, lbl, m.checks[i])
+			controls.checkbox(ui, {cid(entry, i + 1), "gallery.checkbox"}, {r.x, y, w, h}, lbl, m.checks[i])
+			y += h + g / 2
 		}
-	case "switch/basic":
-		controls.toggle_switch(ui, {cid(entry, 1), "gallery.switch"}, {r.x, r.y, w, h}, "Autosave", m.switch_on)
-	case "slider/continuous":
-		controls.slider(ui, {cid(entry, 1), "gallery.slider"}, {r.x, r.y, w, h}, m.continuous, 0, 100)
-	case "slider/stepped":
-		controls.slider(ui, {cid(entry, 1), "gallery.slider"}, {r.x, r.y, w, h}, m.stepped, 0, 10, 2)
-	case "split/horizontal", "split/vertical":
-		vertical := name == "split/vertical"
-		area := dagda.Rect{r.x, r.y, min(r.width, controls.px(t, 520)), min(r.height, controls.px(t, 240))}
-		a, b := controls.split(ui, {cid(entry, 1), "gallery.divider"}, area, vertical ? m.split_v : m.split_h, vertical)
-		pane(ui, cid(entry, 2), a, vertical ? "Top" : "Navigator")
-		pane(ui, cid(entry, 4), b, vertical ? "Bottom" : "Editor")
-	case "dialog/confirm":
+		y += g * 2
+		if y + controls.px(t, 26) + h <= bottom {
+			y += caption(ui, cid(entry, 12), r.x, y, w, "Switch")
+			controls.toggle_switch(ui, {cid(entry, 4), "gallery.switch"}, {r.x, y, w, h}, "Autosave", m.switch_on)
+		}
+	case "sliders":
+		y := r.y + caption(ui, cid(entry, 11), r.x, r.y, w, "Continuous, 0 to 100")
+		controls.slider(ui, {cid(entry, 1), "gallery.slider"}, {r.x, y, w, h}, m.continuous, 0, 100)
+		y += h + g * 3
+		if y + controls.px(t, 26) + h <= bottom {
+			y += caption(ui, cid(entry, 12), r.x, y, w, "Stepped, 0 to 10 by 2")
+			controls.slider(ui, {cid(entry, 2), "gallery.slider.stepped"}, {r.x, y, w, h}, m.stepped, 0, 10, 2)
+		}
+	case "text-fields":
+		fh := controls.px(t, 92)
+		controls.text_input(ui, {cid(entry, 1), "field.name"}, {r.x, r.y, w, fh}, "Presentation name", field_text(&m.name), "Untitled presentation")
+		if r.y + fh + g + fh <= bottom {
+			controls.text_input(ui, {cid(entry, 2), "field.email"}, {r.x, r.y + fh + g, w, fh}, "Email", field_text(&m.email), "name@example.com", m.email_error)
+		}
+	case "dialog":
 		controls.button(ui, {cid(entry, 1), "gallery.open-dialog"}, {r.x, r.y, controls.px(t, 150), h}, "Delete slide…")
 		if m.dialog_open {
 			d := controls.dialog_begin(ui, {cid(entry, 2), "dialog.delete"}, "Delete this slide?", {420, 200})
@@ -325,20 +391,140 @@ build_entry :: proc(m: ^Model, entry: int, r: dagda.Rect) {
 			controls.dialog_button(ui, &d, {cid(entry, 5), "dialog.cancel"}, "Cancel", is_cancel = true)
 			controls.dialog_end(ui, &d)
 		}
-	case "text-input/basic":
-		controls.text_input(ui, {cid(entry, 1), "field.name"}, {r.x, r.y, w, controls.px(t, 92)}, "Presentation name", field_text(&m.name), "Untitled presentation")
-	case "text-input/error":
-		controls.text_input(ui, {cid(entry, 1), "field.email"}, {r.x, r.y, w, controls.px(t, 92)}, "Email", field_text(&m.email), "name@example.com", m.email_error)
-	case "skins/live":
+	case "skins":
 		build_skins(m, entry, r)
 	}
+}
+
+// build_overview lays out one card per control family, in two columns when
+// they fit, and leaves out the cards that do not fit below.
+build_overview :: proc(m: ^Model, entry: int, r: dagda.Rect) {
+	ui := &m.ui
+	t := ui.tokens
+	h := controls.px(t, t.control_h)
+	g := controls.px(t, t.gap)
+	gap := controls.px(t, 14)
+	cols := r.width >= controls.px(t, 600) ? 2 : 1
+	cw := (r.width - f32(cols - 1) * gap) / f32(cols)
+	chrome := controls.px(t, 10 + 22 + 8 + 14) // card title and padding
+	Kind :: enum { Buttons, Toggles, Slider, Field, Tabs, List }
+	Card :: struct { kind: Kind, title: string, content: f32 }
+	cards := [?]Card{
+		{.Buttons, "Buttons", 2 * h + g},
+		{.Toggles, "Toggles", 2 * h + g},
+		{.Slider, "Slider", controls.px(t, 26) + h},
+		{.Field, "Text field", controls.px(t, 66)},
+		{.Tabs, "Tabs", controls.px(t, 128)},
+		{.List, "List", controls.px(t, t.row_h) * 4 + controls.px(t, 8)},
+	}
+	y := r.y
+	for i := 0; i < len(cards); i += cols {
+		row_h: f32 = 0
+		for j in 0 ..< cols {
+			if i + j < len(cards) { row_h = max(row_h, cards[i + j].content + chrome) }
+		}
+		if y + row_h > r.y + r.height { break }
+		for j in 0 ..< cols {
+			if i + j >= len(cards) { break }
+			c := cards[i + j]
+			base := 1 + 10 * (i + j) // each card owns cid(entry, base .. base + 9)
+			in_ := card(ui, cid(entry, base), {r.x + f32(j) * (cw + gap), y, cw, row_h}, c.title)
+			switch c.kind {
+			case .Buttons:
+				bw := (in_.width - g) / 2
+				controls.button(ui, {cid(entry, base + 2), "overview.save"}, {in_.x, in_.y, bw, h}, "Save")
+				controls.button(ui, {cid(entry, base + 3), "overview.continue"}, {in_.x + bw + g, in_.y, bw, h}, "Continue", .Primary)
+				controls.button(ui, {cid(entry, base + 4), "overview.delete"}, {in_.x, in_.y + h + g, bw, h}, "Delete", .Danger)
+				controls.button(ui, {cid(entry, base + 5), "overview.more"}, {in_.x + bw + g, in_.y + h + g, bw, h}, "Show more", .Quiet)
+			case .Toggles:
+				controls.checkbox(ui, {cid(entry, base + 2), "overview.checkbox"}, {in_.x, in_.y, in_.width, h}, "Snap to grid", m.ov_check)
+				controls.toggle_switch(ui, {cid(entry, base + 3), "overview.switch"}, {in_.x, in_.y + h + g, in_.width, h}, "Autosave", m.switch_on)
+			case .Slider:
+				controls.label(ui, {cid(entry, base + 2), "overview.slider.label"}, {in_.x - LABEL_INSET, in_.y, in_.width + LABEL_INSET, controls.px(t, 20)}, "Opacity", .Small)
+				controls.slider(ui, {cid(entry, base + 3), "overview.slider"}, {in_.x, in_.y + controls.px(t, 26), in_.width, h}, m.continuous, 0, 100)
+			case .Field:
+				controls.text_input(ui, {cid(entry, base + 2), "overview.field"}, {in_.x, in_.y, in_.width, controls.px(t, 66)}, "Presentation name", field_text(&m.name), "Untitled presentation")
+			case .Tabs:
+				tabs_specimen(m, entry, base + 2, {in_.x, in_.y, in_.width, in_.height})
+			case .List:
+				names := [?]string{"Introduction", "Market", "Roadmap", "Team"}
+				l := controls.list_begin(ui, {cid(entry, base + 2), "overview.list"}, {in_.x, in_.y, in_.width, controls.px(t, t.row_h) * f32(len(names)) + controls.px(t, 8)})
+				for n, k in names {
+					controls.list_row(ui, &l, {cid(entry, base + 3 + k), "overview.row"}, n, k == m.ov_row)
+				}
+				controls.list_end(ui, &l)
+			}
+		}
+		y += row_h + gap
+	}
+}
+
+// tabs_specimen is the tab strip on the Tabs page (first = 0) and in the
+// overview's card (first = the card's first free ID).
+tabs_specimen :: proc(m: ^Model, entry, first: int, r: dagda.Rect) {
+	ui := &m.ui
+	t := ui.tokens
+	items := [?]controls.Tab{{{cid(entry, first + 1), "tab"}, "General"}, {{cid(entry, first + 2), "tab"}, "Layout"}, {{cid(entry, first + 3), "tab"}, "Advanced"}}
+	panel := controls.tabs(ui, {cid(entry, first), "gallery.tabs"}, r, items[:], m.tab)
+	texts := [?]string{"General settings live here.", "Layout settings live here.", "Advanced settings live here."}
+	controls.label(ui, {cid(entry, first + 4), "tab.content"}, {panel.x, panel.y, panel.width, controls.px(t, 24)}, texts[clamp(m.tab, 0, 2)])
+}
+
+flat_list :: proc(m: ^Model, entry, first: int, r: dagda.Rect, selected: dagda.Object_Id) {
+	ui := &m.ui
+	t := ui.tokens
+	names := [?]string{"Introduction", "Market", "Roadmap", "Team", "Questions"}
+	l := controls.list_begin(ui, {cid(entry, first), "gallery.slides"}, {r.x, r.y, r.width, controls.px(t, t.row_h) * f32(len(names)) + controls.px(t, 8)})
+	for n, i in names {
+		id := cid(entry, first + i + 1)
+		controls.list_row(ui, &l, {id, "slide.row"}, n, id == selected)
+	}
+	controls.list_end(ui, &l)
+}
+
+outline_list :: proc(m: ^Model, entry: int, r: dagda.Rect) {
+	ui := &m.ui
+	t := ui.tokens
+	Node :: struct { text: string, depth, parent: int }
+	nodes := [?]Node{{"Chapter 1", 0, -1}, {"Opening", 1, 0}, {"Inciting event", 1, 0}, {"Chapter 2", 0, -1}, {"Chapter 3", 0, -1}, {"Climax", 1, 4}, {"Aftermath", 2, 5}}
+	parent_slot := OUTLINE_SLOTS
+	visible := 0
+	for _, i in nodes {
+		if outline_visible(m, nodes[:], parent_slot[:], i) { visible += 1 }
+	}
+	height := min(controls.px(t, t.row_h) * f32(visible) + controls.px(t, 8), r.height)
+	l := controls.list_begin(ui, {cid(entry, OUTLINE_ROW0 - 1), "gallery.outline"}, {r.x, r.y, r.width, height}, outline = true)
+	for n, i in nodes {
+		if !outline_visible(m, nodes[:], parent_slot[:], i) { continue }
+		d := controls.Disclosure.None
+		if parent_slot[i] >= 0 {
+			d = m.expanded[parent_slot[i]] ? .Expanded : .Collapsed
+		}
+		id := cid(entry, OUTLINE_ROW0 + i)
+		controls.list_row(ui, &l, {id, "outline.row"}, n.text, id == m.outline_selected, n.depth, d)
+	}
+	controls.list_end(ui, &l)
 }
 
 Bar_Item :: struct {
 	info:      dagda.Object_Info,
 	text:      string,
+	icon:      icons.Icon,
 	toggle:    Maybe(bool),
 	separator: bool,
+}
+
+ICON_SIZE :: 16
+
+bar_item_width :: proc(t: controls.Tokens, it: Bar_Item) -> f32 {
+	if it.separator {
+		return controls.px(t, 9)
+	}
+	w := controls.toolbar_measure(t, it.text)
+	if it.icon != .None {
+		w += controls.px(t, ICON_SIZE) + controls.px(t, 6)
+	}
+	return w + controls.px(t, 4)
 }
 
 // wrapped_toolbar lays items out in toolbar rows of rect's width, starting
@@ -356,12 +542,9 @@ wrapped_toolbar :: proc(ui: ^controls.Ui, first_id: dagda.Object_Id, role: strin
 	n := 0
 	x := rect.x + edge
 	start := 0
-	width_of :: proc(t: controls.Tokens, it: Bar_Item) -> f32 {
-		return it.separator ? controls.px(t, 9) : controls.toolbar_measure(t, it.text) + controls.px(t, 4)
-	}
 	for i := 0; i < len(items); i += 1 {
 		it := items[i]
-		w := width_of(t, it)
+		w := bar_item_width(t, it)
 		if !it.separator && x + w - controls.px(t, 4) > rect.x + rect.width - edge && i > start && n < len(rows) - 1 {
 			// Break at the row's last separator, keeping a group together.
 			brk := i
@@ -376,7 +559,7 @@ wrapped_toolbar :: proc(ui: ^controls.Ui, first_id: dagda.Object_Id, role: strin
 			start = brk
 			x = rect.x + edge
 			for j in brk ..< i {
-				x += width_of(t, items[j])
+				x += bar_item_width(t, items[j])
 			}
 		}
 		x += w
@@ -393,7 +576,11 @@ wrapped_toolbar :: proc(ui: ^controls.Ui, first_id: dagda.Object_Id, role: strin
 				}
 				continue
 			}
-			controls.toolbar_button(ui, &tb, it.info, it.text, it.toggle)
+			if it.icon != .None {
+				controls.toolbar_icon_button(ui, &tb, it.info, it.icon, it.text, it.toggle, icon_size = ICON_SIZE)
+			} else {
+				controls.toolbar_button(ui, &tb, it.info, it.text, it.toggle)
+			}
 		}
 		controls.toolbar_end(ui, &tb)
 	}
@@ -437,12 +624,10 @@ handle :: proc(user_data: rawptr, id: dagda.Object_Id, action: dagda.Action) -> 
 	m := (^Model)(user_data)
 	switch id {
 	case PREV:
-		m.entry = (m.entry + ENTRY_COUNT - 1) % ENTRY_COUNT
-		set_status(m, "Showing %s", entry_name(m.entry))
+		show_entry(m, (m.entry + ENTRY_COUNT - 1) % ENTRY_COUNT)
 		return true
 	case NEXT:
-		m.entry = (m.entry + 1) % ENTRY_COUNT
-		set_status(m, "Showing %s", entry_name(m.entry))
+		show_entry(m, (m.entry + 1) % ENTRY_COUNT)
 		return true
 	case THEME_LIGHT, THEME_DARK:
 		m.scheme = id == THEME_LIGHT ? .Light : .Dark
@@ -462,11 +647,10 @@ handle :: proc(user_data: rawptr, id: dagda.Object_Id, action: dagda.Action) -> 
 		return true
 	}
 	if id >= row_id(0) && id < row_id(ENTRY_COUNT) {
-		m.entry = int(id - row_id(0))
-		set_status(m, "Showing %s", entry_name(m.entry))
+		show_entry(m, int(id - row_id(0)))
 		return true
 	}
-	if entry_name(m.entry) == "skins/live" && skin_pick(m, m.entry, id) {
+	if entry_name(m.entry) == "skins" && skin_pick(m, m.entry, id) {
 		return true
 	}
 	ev, ok := controls.activate(&m.ui, id)
@@ -476,6 +660,11 @@ handle :: proc(user_data: rawptr, id: dagda.Object_Id, action: dagda.Action) -> 
 	return apply_event(m, ev)
 }
 
+// in_range reports whether id is one of cid(entry, lo) ..= cid(entry, hi).
+in_range :: proc(id: dagda.Object_Id, entry, lo, hi: int) -> bool {
+	return id >= cid(entry, lo) && id <= cid(entry, hi)
+}
+
 apply_event :: proc(m: ^Model, ev: controls.Event) -> bool {
 	entry := m.entry
 	name := entry_name(entry)
@@ -483,10 +672,10 @@ apply_event :: proc(m: ^Model, ev: controls.Event) -> bool {
 	case .None:
 		return false
 	case .Pressed:
-		if name == "dialog/confirm" && ev.item == cid(entry, 1) {
+		if name == "dialog" && ev.item == cid(entry, 1) {
 			m.dialog_open = true
 			set_status(m, "Dialog opened")
-		} else if name == "dialog/confirm" && ev.item == cid(entry, 4) {
+		} else if name == "dialog" && ev.item == cid(entry, 4) {
 			m.dialog_open = false
 			set_status(m, "Deleted")
 		} else {
@@ -494,18 +683,26 @@ apply_event :: proc(m: ^Model, ev: controls.Event) -> bool {
 		}
 	case .Toggled:
 		switch name {
-		case "toolbar/commands":
+		case "overview":
+			if ev.item == cid(entry, 13) {
+				m.ov_check = ev.checked ? .On : .Off
+			} else {
+				m.switch_on = ev.checked
+			}
+		case "toolbar":
 			switch ev.item {
 			case cid(entry, 4): m.bold = ev.checked
 			case cid(entry, 5): m.italic = ev.checked
 			case cid(entry, 6): m.grid = ev.checked
 			}
-		case "checkbox/states":
-			i := int(ev.item - cid(entry, 1))
-			m.checks[i] = ev.checked ? .On : .Off
-		case "switch/basic":
-			m.switch_on = ev.checked
-		case "skins/live":
+		case "toggles":
+			if ev.item == cid(entry, 4) {
+				m.switch_on = ev.checked
+			} else {
+				i := int(ev.item - cid(entry, 1))
+				m.checks[i] = ev.checked ? .On : .Off
+			}
+		case "skins":
 			if ev.item == cid(entry, 12) {
 				m.skin_check = ev.checked ? .On : .Off
 			} else if ev.item == cid(entry, 13) {
@@ -518,12 +715,13 @@ apply_event :: proc(m: ^Model, ev: controls.Event) -> bool {
 		set_status(m, "Tab %d", ev.index)
 	case .Row_Selected:
 		if ev.control == SIDEBAR {
-			// Arrowing through the entry list shows each entry in turn.
-			m.entry = int(ev.item - row_id(0))
-			set_status(m, "Showing %s", entry_name(m.entry))
+			// Arrowing through the sidebar shows each page in turn.
+			show_entry(m, int(ev.item - row_id(0)))
 			return true
 		}
-		if name == "list/flat" {
+		if name == "overview" {
+			m.ov_row = int(ev.item - ev.control) - 1
+		} else if in_range(ev.item, entry, 1, 5) {
 			m.flat_selected = ev.item
 		} else {
 			m.outline_selected = ev.item
@@ -531,18 +729,17 @@ apply_event :: proc(m: ^Model, ev: controls.Event) -> bool {
 		set_status(m, "Selected %d", u64(ev.item))
 	case .Row_Expanded:
 		slots := OUTLINE_SLOTS
-		i := int(ev.item - cid(entry, 1))
+		i := int(ev.item - cid(entry, OUTLINE_ROW0))
 		if i >= 0 && i < len(slots) && slots[i] >= 0 {
 			m.expanded[slots[i]] = ev.checked
 		}
 		set_status(m, "%s %d", ev.checked ? "Expanded" : "Collapsed", u64(ev.item))
 	case .Value_Changed:
 		switch name {
-		case "slider/continuous": m.continuous = ev.value
-		case "slider/stepped":    m.stepped = ev.value
-		case "split/horizontal":  m.split_h = ev.value
-		case "split/vertical":    m.split_v = ev.value
-		case "skins/live":        m.skin_slider = ev.value
+		case "overview":   m.continuous = ev.value
+		case "sliders":    if ev.item == cid(entry, 2) { m.stepped = ev.value } else { m.continuous = ev.value }
+		case "split-view": if ev.item == cid(entry, 4) { m.split_v = ev.value } else { m.split_h = ev.value }
+		case "skins":      m.skin_slider = ev.value
 		}
 		set_status(m, "Value %.2f", ev.value)
 	case .Dismissed:
@@ -561,8 +758,8 @@ on_key :: proc(user_data: rawptr, key: sdlhost.Key, mods: sdlhost.Key_Mods, repe
 	return apply_event(m, ev)
 }
 
-// on_focus_change makes selection follow keyboard focus in tab strips and
-// lists (the host moves focus on their arrow keys).
+// on_focus_change makes selection follow keyboard focus in tab strips,
+// lists and the sidebar (the host moves focus on their arrow keys).
 on_focus_change :: proc(user_data: rawptr, change: sdlhost.Focus_Change) -> bool {
 	m := (^Model)(user_data)
 	ev, ok := controls.focus_changed(&m.ui, change)
@@ -584,14 +781,16 @@ on_pointer :: proc(user_data: rawptr, ev: sdlhost.Pointer_Event) -> bool {
 on_commit :: proc(user_data: rawptr, id: dagda.Object_Id, text: string) -> bool {
 	m := (^Model)(user_data)
 	switch entry_name(m.entry) {
-	case "text-input/basic":
-		field_set(&m.name, text)
-		set_status(m, "Name is %q", field_text(&m.name))
-	case "text-input/error":
-		field_set(&m.email, text)
-		validate_email(m)
-		set_status(m, len(m.email_error) > 0 ? "Email invalid" : "Email valid")
-	case "skins/live":
+	case "overview", "text-fields":
+		if id == cid(m.entry, 2) && entry_name(m.entry) == "text-fields" {
+			field_set(&m.email, text)
+			validate_email(m)
+			set_status(m, len(m.email_error) > 0 ? "Email invalid" : "Email valid")
+		} else {
+			field_set(&m.name, text)
+			set_status(m, "Name is %q", field_text(&m.name))
+		}
+	case "skins":
 		field_set(&m.skin_field, text)
 		set_status(m, "Title is %q", field_text(&m.skin_field))
 	case:
@@ -616,7 +815,7 @@ main :: proc() {
 		case a == "--list":
 			entries := ENTRIES
 			for e in entries {
-				fmt.println(e.name)
+				fmt.printfln("%s\t%s", e.name, e.title)
 			}
 			return
 		case a == "--entry" && i + 1 < len(args):
@@ -661,7 +860,7 @@ main :: proc() {
 	}
 	register_gallery_skins(m)
 	if m.bench.active {
-		m.entry = entry_index("text-input/basic")
+		m.entry = entry_index("text-fields")
 		skin = "bevelled"
 		field_set(&m.name, "Inventory report")
 	}
