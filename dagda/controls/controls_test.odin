@@ -432,7 +432,9 @@ test_review_capacity_is_atomic :: proc(t: ^testing.T) {
 	button(&ui, {2, "second"}, {0, 30, 100, 25}, "B")
 	canvas := ui_end(&ui)
 	testing.expect(t, ui.overflow)
-	testing.expect_value(t, len(canvas.elements), 1)
+	// The first button and its depth shape; nothing of the second.
+	testing.expect_value(t, len(canvas.elements), 2)
+	testing.expect_value(t, canvas.elements[1].info.id, dagda.Object_Id(1))
 	_, active := activate(&ui, 2)
 	testing.expect(t, !active, "dropped button must not activate")
 }

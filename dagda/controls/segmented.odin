@@ -20,7 +20,7 @@ segmented :: proc(ui: ^Ui, info: dagda.Object_Info, rect: dagda.Rect, items: []S
 	t := ui.tokens
 	m := control_begin(ui)
 	defer control_end(ui, m)
-	if !room(ui, len(items) + 1, 1) {
+	if !room(ui, len(items) + 2, 2) {
 		return
 	}
 	add_shape(ui, info.id, info.role, .Rectangle, rect, t.surface, t.border, 1, px(t, t.radius), role_surface(t, t.surfaces.surface_sunken))
@@ -31,6 +31,10 @@ segmented :: proc(ui: ^Ui, info: dagda.Object_Info, rect: dagda.Rect, items: []S
 	for item, i in items {
 		on := i == selected
 		r := dagda.Rect{rect.x + inner + f32(i) * w, rect.y + inner, w, rect.height - 2 * inner}
+		if on {
+			// The selected segment is raised a little above the track.
+			add_shape(ui, part_id(item.info.id, 9), "", .Rectangle, r, t.control, radius = max(px(t, t.radius) - inner, 0), shadow = scale_shadow(t, t.shadow_control))
+		}
 		add_element(ui, item.info, .Button, r, item.text)
 		st := button_style(t, .Quiet)
 		st.corner_radius = max(px(t, t.radius) - inner, 0)
@@ -43,7 +47,7 @@ segmented :: proc(ui: ^Ui, info: dagda.Object_Info, rect: dagda.Rect, items: []S
 		}
 		if item.icon != .None {
 			st.icon_image_id = icons.image_id(item.icon)
-			st.icon_size = px(t, 16)
+			st.icon_size = px(t, t.icon_size)
 			st.icon_tint = on ? t.text_heading : t.text_muted
 			st.icon_hover_tint = t.text_heading
 		}

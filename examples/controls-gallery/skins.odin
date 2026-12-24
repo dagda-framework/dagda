@@ -31,8 +31,12 @@ IMG_BUTTON_PRESSED :: u64(905)
 IMG_BUTTON_DISABLED :: u64(906)
 IMG_FIELD :: u64(907)
 IMG_CARD :: u64(908)
+IMG_WORDMARK :: u64(920)
+
+// The Dagda wordmark, one colour; the sidebar tints it with the heading colour.
+wordmark_svg := #load("../../assets/brand/dagda-wordmark.svg")
 IMG_PANEL :: u64(909)
-IMAGE_COUNT :: 8
+IMAGE_COUNT :: 9
 
 // Nine-slice art is 12x12 pixels with 4-pixel corners.
 SLICE_PX :: 12
@@ -121,6 +125,7 @@ skin_art_init :: proc(art: ^Skin_Art) {
 	for id, k in ids {
 		art.images[2 + k] = {id = id, format = .RGBA, width = SLICE_PX, height = SLICE_PX, bytes = art.nine[k][:]}
 	}
+	art.images[8] = {id = IMG_WORDMARK, format = .SVG, bytes = wordmark_svg, sampling = .Smooth}
 	art.control_stops = {{0, hex(0xF4F2EE)}, {0.5, hex(0xD4D0C8)}, {1, hex(0xBEBAB2)}}
 	art.hover_stops = {{0, hex(0xFFFFFF)}, {0.5, hex(0xE2DED6)}, {1, hex(0xCCC8C0)}}
 	art.pressed_stops = {{0, hex(0xB4B0A8)}, {0.5, hex(0xC8C4BC)}, {1, hex(0xD4D0C8)}}

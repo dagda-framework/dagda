@@ -73,6 +73,8 @@ BAR_TITLE :: dagda.Object_Id(19)
 SCALE_MENU :: dagda.Object_Id(25)
 THEME_SEG :: dagda.Object_Id(26)
 INSPECT :: dagda.Object_Id(27)
+STATUS_ICON :: dagda.Object_Id(42) // and 43, the chevron
+STATUS_VALUE :: dagda.Object_Id(44)
 STATUS_RIGHT :: dagda.Object_Id(28)
 STATUS_BAR :: dagda.Object_Id(40) // and 41, its divider
 INSPECT_FIELD0 :: dagda.Object_Id(50) // inspector names and values, 50 + n
@@ -237,7 +239,8 @@ canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 	left: f32 = 0
 	if has_side {
 		sb := controls.sidebar_begin(ui, {SIDEBAR, "gallery.entries"}, {0, 0, side_w, size.height}, "")
-		controls.text(ui, {WORDMARK, "gallery.wordmark"}, {px(t, 20), px(t, 14), side_w - px(t, 40), px(t, 28)}, "Dagda", 17, t.text_heading, bold = true)
+		// The wordmark is 4991 x 1740 units: 22 high is 63 wide.
+		controls.image(ui, {WORDMARK, "gallery.wordmark"}, {px(t, 20), px(t, 17), px(t, 63), px(t, 22)}, IMG_WORDMARK, t.text_heading, name = "Dagda")
 		controls.sidebar_skip(ui, &sb, 44)
 		group := ""
 		groups := 0
@@ -277,7 +280,7 @@ canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 		segs := [?]controls.Segment{
 			{info = {THEME_LIGHT, "gallery.theme.light"}, icon = .Sun, name = "Light"},
 			{info = {THEME_DARK, "gallery.theme.dark"}, icon = .Moon, name = "Dark"},
-			{info = {THEME_SYSTEM, "gallery.theme.system"}, icon = .Settings, name = "System"},
+			{info = {THEME_SYSTEM, "gallery.theme.system"}, icon = .Monitor, name = "System"},
 		}
 		sel := m.follow_system ? 2 : m.scheme == .Light ? 0 : 1
 		controls.segmented(ui, {THEME_SEG, "gallery.theme"}, {right - scale_w - px(t, 10) - seg_w, (bar_h - ch) / 2, seg_w, ch}, segs[:], sel)
@@ -294,7 +297,7 @@ canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 	top := title_h + px(t, 18)
 	if m.entry == 0 {
 		iw := px(t, 92)
-		controls.icon_button(ui, {INSPECT, "gallery.inspect"}, {body.x + body.width - iw, body.y, iw, ch}, .Maximize, m.inspecting ? "Close" : "Inspect", icon_size = 15)
+		controls.icon_button(ui, {INSPECT, "gallery.inspect"}, {body.x + body.width - iw, body.y, iw, ch}, .Scan, m.inspecting ? "Close" : "Inspect")
 	} else {
 		controls.label(ui, {NOTE, "gallery.entry.note"}, {body.x, body.y + title_h, body.width, px(t, 22)}, e.note, .Muted)
 		top += px(t, 18)
@@ -325,8 +328,18 @@ status_strip :: proc(m: ^Model, r: dagda.Rect) {
 	value := d.value
 	if len(value) == 0 { value = "—" }
 	if !m.inspecting {
-		left := fmt.bprintf(m.inspect_buf[:], "%s  ›  %s", d.role, value)
-		controls.label(ui, {STATUS, "gallery.status"}, {r.x + pad, r.y, r.width * 0.6, r.height}, left, .Caption)
+		// [>_] role  ›  value, the role in the monospace face.
+		isz := px(t, t.icon_size)
+		x := r.x + pad
+		controls.icon(ui, STATUS_ICON, {x, r.y + (r.height - isz) / 2, isz, isz}, .Terminal, .Muted)
+		x += isz + px(t, 10)
+		role_w := min(px(t, 7.6) * f32(len(d.role)) + px(t, 8), r.width * 0.45)
+		controls.label(ui, {STATUS, "gallery.status"}, {x, r.y, role_w, r.height}, d.role, .Mono)
+		x += role_w + px(t, 6)
+		csz := px(t, 14)
+		controls.icon(ui, STATUS_ICON + 1, {x, r.y + (r.height - csz) / 2, csz, csz}, .Chevron_Right, .Muted)
+		x += csz + px(t, 6)
+		controls.label(ui, {STATUS_VALUE, "gallery.status.value"}, {x, r.y, r.width * 0.5 - (x - r.x), r.height}, value, .Small)
 		right := fmt.bprintf(m.inspect_buf2[:], "%s · #%d", d.kind, u64(m.inspect))
 		controls.label(ui, {STATUS_RIGHT, "gallery.status.kind"}, {r.x + r.width * 0.5, r.y, r.width * 0.5 - pad, r.height}, right, .Caption, .Right)
 		return
@@ -338,7 +351,8 @@ status_strip :: proc(m: ^Model, r: dagda.Rect) {
 	for f, i in fields {
 		x := r.x + pad + f32(i) * fw
 		controls.label(ui, {INSPECT_FIELD0 + dagda.Object_Id(2 * i), "gallery.inspect.name"}, {x, r.y + px(t, 10), fw - px(t, 8), px(t, 18)}, f.name, .Caption)
-		controls.label(ui, {INSPECT_FIELD0 + dagda.Object_Id(2 * i + 1), "gallery.inspect.value"}, {x, r.y + px(t, 30), fw - px(t, 8), px(t, 22)}, f.value, .Body)
+		style: controls.Text_Style = i < 2 ? .Mono : .Body
+		controls.label(ui, {INSPECT_FIELD0 + dagda.Object_Id(2 * i + 1), "gallery.inspect.value"}, {x, r.y + px(t, 30), fw - px(t, 8), px(t, 22)}, f.value, style)
 	}
 }
 

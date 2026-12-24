@@ -117,7 +117,7 @@ sidebar_row :: proc(
 	st.corner_radius = px(t, t.radius)
 	if ic != .None {
 		st.icon_image_id = icons.image_id(ic)
-		st.icon_size = px(t, 16)
+		st.icon_size = px(t, t.icon_size)
 		if selected {
 			st.icon_tint = t.selection_text
 			st.icon_hover_tint = t.selection_text

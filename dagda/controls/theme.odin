@@ -77,6 +77,14 @@ Tokens :: struct {
 	warning:        Color,
 	shadow_raised:  dagda.Shadow,
 	shadow_popover: dagda.Shadow,
+	// Depth for resting controls (buttons, the selected segment) and for
+	// slider and switch thumbs. High contrast drops both (scale_shadow).
+	shadow_control: dagda.Shadow,
+	shadow_thumb:   dagda.Shadow,
+	// The unfilled part of a slider track.
+	track:          Color,
+	// The size every bundled icon draws at in controls (logical points).
+	icon_size:      f32,
 	// Translucent surface fills for chrome over a native window material (#439).
 	// Use material_color() / palette_for_material() so they automatically fall
 	// back to readable opaque tokens when active material is .None,
@@ -129,6 +137,7 @@ tokens :: proc(scheme: Scheme, scale: f32 = 1, high_contrast := false) -> Tokens
 		radius       = 6,
 		control_h    = 32,
 		row_h        = 32,
+		icon_size    = 16,
 		pad        = 12,
 		gap        = 8,
 		indent     = 18,
@@ -137,7 +146,8 @@ tokens :: proc(scheme: Scheme, scale: f32 = 1, high_contrast := false) -> Tokens
 	case .Light:
 		// Neutral surfaces: a white canvas, a grey sidebar and status strip,
 		// and white fields. Dividers are quiet (decorative); control edges
-		// and tracks are strong enough (3:1) to find without a label.
+		// are strong enough (3:1) to find without a label. A slider's unfilled
+		// track is quieter: its thumb (edged) and accent fill carry the value.
 		t.sheet = rgb(0xFFFFFF)
 		t.surface = rgb(0xF4F5F7)
 		t.surface_raised = rgb(0xFFFFFF)
@@ -173,6 +183,9 @@ tokens :: proc(scheme: Scheme, scale: f32 = 1, high_contrast := false) -> Tokens
 		t.warning = rgb(0xB45309)
 		t.shadow_raised = {offset = {0, 8}, blur = 22, color = rgba(0x0F172A, 48)}
 		t.shadow_popover = {offset = {0, 4}, blur = 14, color = rgba(0x0F172A, 38)}
+		t.shadow_control = {offset = {0, 1}, blur = 2, color = rgba(0x101828, 22)}
+		t.shadow_thumb = {offset = {0, 1}, blur = 3, color = rgba(0x101828, 64)}
+		t.track = rgb(0xCDD1D8)
 		t.sheet_translucent = rgba(0xFFFFFF, 234)
 		t.surface_translucent = rgba(0xF4F5F7, 242)
 		t.raised_translucent = rgba(0xFFFFFF, 240)
@@ -211,6 +224,9 @@ tokens :: proc(scheme: Scheme, scale: f32 = 1, high_contrast := false) -> Tokens
 		t.warning = rgb(0xFBBF24)
 		t.shadow_raised = {offset = {0, 10}, blur = 26, color = rgba(0x000000, 132)}
 		t.shadow_popover = {offset = {0, 6}, blur = 18, color = rgba(0x000000, 112)}
+		t.shadow_control = {offset = {0, 1}, blur = 2, color = rgba(0x000000, 110)}
+		t.shadow_thumb = {offset = {0, 1}, blur = 3, color = rgba(0x000000, 150)}
+		t.track = rgb(0x474B55)
 		t.sheet_translucent = rgba(0x16181C, 228)
 		t.surface_translucent = rgba(0x1E2026, 232)
 		t.raised_translucent = rgba(0x25282F, 238)
@@ -219,6 +235,7 @@ tokens :: proc(scheme: Scheme, scale: f32 = 1, high_contrast := false) -> Tokens
 		t.high_contrast = true
 		t.border = t.border_strong
 		t.control_border = t.border_strong
+		t.track = t.border_strong
 		t.text_muted = t.text
 		t.sheet_translucent = t.sheet
 		t.surface_translucent = t.surface

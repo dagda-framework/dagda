@@ -480,13 +480,37 @@ button_style :: proc(t: Tokens, v: Button_Variant, selected := false) -> dagda.B
 button :: proc(ui: ^Ui, info: dagda.Object_Info, rect: dagda.Rect, text: string, variant := Button_Variant.Standard) {
 	m := control_begin(ui)
 	defer control_end(ui, m)
-	if !room(ui, 1) {
+	if !room(ui, 2, 1) {
 		return
 	}
+	s := button_style(ui.tokens, variant)
+	add_depth(ui, info.id, rect, s, variant)
 	add_element(ui, info, .Button, rect, text)
-	add_button_style(ui, info.id, button_style(ui.tokens, variant))
+	add_button_style(ui, info.id, s)
 	add_hit(ui, {id = info.id, kind = .Button, control = info.id})
 	scope_add(ui, {}, info.id)
+}
+
+// add_depth paints the resting shadow of a solid button (Standard, Primary,
+// Danger): a shape the size of the button, under it and in its fill so the
+// corners blend, with ID part_id(id, 9). Quiet and tinted buttons sit flat,
+// a skin's own control surface keeps its look, and high contrast drops it.
+@(private = "package")
+add_depth :: proc(ui: ^Ui, id: dagda.Object_Id, rect: dagda.Rect, s: dagda.Button_Style, v: Button_Variant) {
+	t := ui.tokens
+	if v != .Standard && v != .Primary && v != .Danger {
+		return
+	}
+	if _, skinned := s.surface.?; skinned {
+		return
+	}
+	sh := scale_shadow(t, t.shadow_control)
+	fill, _ := s.fill.?
+	if fill.a == 0 || !dagda.shadow_valid(sh) {
+		return
+	}
+	radius, _ := s.corner_radius.?
+	add_shape(ui, part_id(id, 9), "", .Rectangle, rect, fill, radius = radius, shadow = sh)
 }
 
 // --- toolbar ------------------------------------------------------------
@@ -789,7 +813,7 @@ toggle_switch :: proc(ui: ^Ui, info: dagda.Object_Info, rect: dagda.Rect, text: 
 	add_shape(ui, part_id(info.id, 1), "", .Rectangle, track, on ? t.accent : t.border_strong, radius = th / 2, surface = on ? nil : role_surface(t, t.surfaces.surface_sunken))
 	k := th - px(t, 4)
 	kx := on ? track.x + track.width - k - px(t, 2) : track.x + px(t, 2)
-	add_shape(ui, part_id(info.id, 2), "", .Ellipse, {kx, track.y + px(t, 2), k, k}, rgb_white)
+	add_shape(ui, part_id(info.id, 2), "", .Ellipse, {kx, track.y + px(t, 2), k, k}, rgb_white, shadow = scale_shadow(t, t.shadow_thumb))
 	add_element(ui, info, .Button, rect, text)
 	st := button_style(t, .Quiet)
 	st.align, st.inset, st.hover, st.pressed = .Left, 0, Color{}, Color{}
@@ -821,9 +845,9 @@ slider :: proc(ui: ^Ui, info: dagda.Object_Info, rect: dagda.Rect, value, lo, hi
 	track_h := px(t, 5)
 	usable := dagda.Rect{area.x + k / 2, area.y, max(area.width - k, 0), area.height}
 	ty := rect.y + (rect.height - track_h) / 2
-	add_shape(ui, part_id(info.id, 1), "", .Rectangle, {area.x, ty, area.width, track_h}, t.border_strong, radius = track_h / 2, surface = role_surface(t, t.surfaces.surface_sunken))
+	add_shape(ui, part_id(info.id, 1), "", .Rectangle, {area.x, ty, area.width, track_h}, t.track, radius = track_h / 2, surface = role_surface(t, t.surfaces.surface_sunken))
 	add_shape(ui, part_id(info.id, 2), "", .Rectangle, {area.x, ty, usable.x - area.x + usable.width * frac, track_h}, t.accent, radius = track_h / 2)
-	add_shape(ui, part_id(info.id, 4), "", .Ellipse, {usable.x + usable.width * frac - k / 2, rect.y + (rect.height - k) / 2, k, k}, rgb_white, t.scheme == .Light ? t.border_strong : Color{}, px(t, 1), surface = role_surface(t, t.surfaces.surface_raised))
+	add_shape(ui, part_id(info.id, 4), "", .Ellipse, {usable.x + usable.width * frac - k / 2, rect.y + (rect.height - k) / 2, k, k}, rgb_white, t.scheme == .Light || t.high_contrast ? t.control_border : Color{}, px(t, 1), surface = role_surface(t, t.surfaces.surface_raised), shadow = scale_shadow(t, t.shadow_thumb))
 	// The interactive element covers the track area, transparent.
 	add_element(ui, info, .Button, area, "")
 	st := button_style(t, .Quiet)

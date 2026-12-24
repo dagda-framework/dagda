@@ -1,6 +1,7 @@
 package controls
 
 import "core:mem"
+import "core:os"
 import "dagda:dagda"
 import "dagda:dagda/sdlhost"
 
@@ -33,6 +34,7 @@ Ui :: struct {
 	edit_targets:  []dagda.Object_Id,
 	field_colors:  []sdlhost.Field_Editing_Colors,
 	placeholders:  []sdlhost.Text_Placeholder,
+	text_families: []dagda.Text_Family_Entry, // labels in the Mono style
 	a11y:          []sdlhost.Accessibility_Node,
 	hits:          []Hit,
 	scopes:        []Scope,
@@ -43,6 +45,11 @@ Ui :: struct {
 	n_elements, n_graphics, n_label_styles, n_button_styles, n_toggles: int,
 	n_edit_targets, n_field_colors, n_placeholders, n_a11y, n_hits: int,
 	n_scopes, n_scope_log, n_open: int,
+	n_text_families: int,
+	// The monospace family registered for the Mono style (attach), when one
+	// of MONO_FONT_PATHS exists.
+	mono_family: [1]sdlhost.Font_Family,
+	has_mono:    bool,
 	scope_gen: int,
 	// Scopes that enclose what is built next (open dialogs), innermost last.
 	open: [8]Scope_Ref,
@@ -138,6 +145,7 @@ ui_init :: proc(ui: ^Ui, scheme: Scheme, scale: f32 = 1, capacity := DEFAULT_CAP
 	ui.field_styles = alloc(&ok, dagda.Field_Style, c.edit_targets, allocator)
 	ui.field_colors = alloc(&ok, sdlhost.Field_Editing_Colors, c.edit_targets, allocator)
 	ui.placeholders = alloc(&ok, sdlhost.Text_Placeholder, c.edit_targets, allocator)
+	ui.text_families = alloc(&ok, dagda.Text_Family_Entry, c.styles, allocator)
 	ui.scroll_containers = alloc(&ok, dagda.Scroll_Container, c.scroll_containers > 0 ? c.scroll_containers : DEFAULT_CAPACITY.scroll_containers, allocator)
 	ui.scroll_children = alloc(&ok, dagda.Object_Id, c.scroll_children > 0 ? c.scroll_children : DEFAULT_CAPACITY.scroll_children, allocator)
 	ui.a11y = alloc(&ok, sdlhost.Accessibility_Node, c.elements, allocator)
@@ -151,6 +159,13 @@ ui_init :: proc(ui: ^Ui, scheme: Scheme, scale: f32 = 1, capacity := DEFAULT_CAP
 	if !ok {
 		ui_destroy(ui)
 		return false
+	}
+	for path in MONO_FONT_PATHS {
+		if os.exists(path) {
+			ui.mono_family[0] = {name = MONO_FAMILY, regular = path}
+			ui.has_mono = true
+			break
+		}
 	}
 	skin_state_init(&ui.skin)
 	set_theme(ui, scheme, scale)
@@ -170,6 +185,7 @@ ui_destroy :: proc(ui: ^Ui) {
 	delete(ui.field_styles, a)
 	delete(ui.field_colors, a)
 	delete(ui.placeholders, a)
+	delete(ui.text_families, a)
 	delete(ui.scroll_containers, a)
 	delete(ui.scroll_children, a)
 	delete(ui.merged_field_styles, a)
@@ -261,6 +277,14 @@ attach :: proc(ui: ^Ui, app: ^sdlhost.App) {
 	}
 	app.field_editing_colors = ui.field_colors
 	app.text_placeholders = ui.placeholders
+	// Mono labels name MONO_FAMILY. An app that brings its own tables keeps
+	// them, and Mono labels then draw in its family of that name, if any.
+	if len(app.text_families) == 0 {
+		app.text_families = ui.text_families
+	}
+	if len(app.font_families) == 0 && ui.has_mono {
+		app.font_families = ui.mono_family[:]
+	}
 	if len(app.scroll_containers) == 0 {
 		delete(ui.merged_scroll_containers, ui.allocator)
 		ui.merged_scroll_containers = nil
@@ -294,6 +318,7 @@ ui_begin :: proc(ui: ^Ui, size: dagda.Size) {
 	ui.n_toggles, ui.n_edit_targets, ui.n_field_colors, ui.n_placeholders = 0, 0, 0, 0
 	ui.n_a11y, ui.n_hits, ui.n_scopes, ui.n_scope_log, ui.n_open = 0, 0, 0, 0, 0
 	ui.n_masked_fields, ui.n_field_styles, ui.n_scroll_containers, ui.n_scroll_children = 0, 0, 0, 0
+	ui.n_text_families = 0
 	ui.overflow, ui.failed = false, false
 	ui.text_side = 1 - ui.text_side
 	ui.text_used = 0
@@ -322,6 +347,7 @@ pad_tables :: proc(ui: ^Ui) {
 	for &e in ui.field_styles[ui.n_field_styles:] { e = {id = r} }
 	for &e in ui.field_colors[ui.n_field_colors:] { e = {id = r} }
 	for &e in ui.placeholders[ui.n_placeholders:] { e = {id = r} }
+	for &e in ui.text_families[ui.n_text_families:] { e = {id = r} }
 	for &e in ui.scroll_containers[ui.n_scroll_containers:] { e = {id = r} }
 	for &e in ui.a11y[ui.n_a11y:] { e = {id = r} }
 	// Unused scopes name no element and list no members: never live.
@@ -365,17 +391,17 @@ part_id :: proc(owner: dagda.Object_Id, part: u64) -> dagda.Object_Id {
 // Mark is the state of every table before a control starts.
 @(private = "package")
 Mark :: struct {
-	n:           [18]int,
+	n:           [19]int,
 	prev_failed: bool,
 }
 
 @(private = "package")
-counts :: proc(ui: ^Ui) -> [18]int {
+counts :: proc(ui: ^Ui) -> [19]int {
 	return {
 		ui.n_elements, ui.n_graphics, ui.n_label_styles, ui.n_button_styles, ui.n_toggles,
 		ui.n_edit_targets, ui.n_field_colors, ui.n_placeholders, ui.n_a11y, ui.n_hits,
 		ui.n_scopes, ui.n_scope_log, ui.n_open, ui.text_used, ui.n_masked_fields,
-		ui.n_field_styles, ui.n_scroll_containers, ui.n_scroll_children,
+		ui.n_field_styles, ui.n_scroll_containers, ui.n_scroll_children, ui.n_text_families,
 	}
 }
 
@@ -399,6 +425,7 @@ control_end :: proc(ui: ^Ui, m: Mark) -> (ok: bool) {
 		ui.n_edit_targets, ui.n_field_colors, ui.n_placeholders, ui.n_a11y, ui.n_hits = n[5], n[6], n[7], n[8], n[9]
 		ui.n_scopes, ui.n_scope_log, ui.n_open, ui.text_used, ui.n_masked_fields = n[10], n[11], n[12], n[13], n[14]
 		ui.n_field_styles, ui.n_scroll_containers, ui.n_scroll_children = n[15], n[16], n[17]
+		ui.n_text_families = n[18]
 		ui.overflow = true
 	}
 	ui.failed = m.prev_failed || failed
@@ -603,6 +630,25 @@ Text_Style :: enum u8 {
 	Danger,
 	Heading, // a section heading: font_heading, bold, text_heading
 	Caption, // a field caption or secondary line: font_small, text_muted
+	Mono,    // an identifier, role or code: font_small in MONO_FAMILY
+}
+
+// MONO_FAMILY is the family Mono labels draw in. The controls register it
+// from the first of MONO_FONT_PATHS that exists (attach); without one, the
+// host looks for an installed family of this name, then uses the UI font.
+MONO_FAMILY :: "monospace"
+
+MONO_FONT_PATHS :: [?]string{
+	"/usr/share/fonts/noto/NotoSansMono-Regular.ttf",
+	"/usr/share/fonts/truetype/noto/NotoSansMono-Regular.ttf",
+	"/usr/share/fonts/TTF/DejaVuSansMono.ttf",
+	"/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
+	"/usr/share/fonts/liberation/LiberationMono-Regular.ttf",
+	"/usr/share/fonts/truetype/liberation/LiberationMono-Regular.ttf",
+	"/System/Library/Fonts/SFNSMono.ttf",
+	"/System/Library/Fonts/Menlo.ttc",
+	"C:/Windows/Fonts/CascadiaMono.ttf",
+	"C:/Windows/Fonts/consola.ttf",
 }
 
 label :: proc(ui: ^Ui, info: dagda.Object_Info, rect: dagda.Rect, text: string, style := Text_Style.Body, align := dagda.Label_H_Align.Left) {
@@ -620,10 +666,15 @@ label :: proc(ui: ^Ui, info: dagda.Object_Info, rect: dagda.Rect, text: string, 
 	case .Danger:  color, size = t.danger_subtle_text, t.font_small
 	case .Heading: color, size, weight = t.text_heading, t.font_heading, .Bold
 	case .Caption: color, size = t.text_muted, t.font_small
+	case .Mono:    size = t.font_small
 	}
-	if ui.n_label_styles >= len(ui.label_styles) {
+	if ui.n_label_styles >= len(ui.label_styles) || (style == .Mono && ui.n_text_families >= len(ui.text_families)) {
 		full(ui)
 		return
+	}
+	if style == .Mono {
+		ui.text_families[ui.n_text_families] = {id = info.id, family = MONO_FAMILY}
+		ui.n_text_families += 1
 	}
 	add_element(ui, info, .Label, rect, text)
 	add_label_style(ui, info.id, {box = .None, color = color, font_size = px(t, size), align = align, valign = .Middle, inset = 0, weight = weight})
@@ -636,6 +687,24 @@ shape :: proc(ui: ^Ui, id: dagda.Object_Id, rect: dagda.Rect, fill: Color, kind 
 	m := control_begin(ui)
 	defer control_end(ui, m)
 	add_shape(ui, id, role, kind, rect, fill, stroke, stroke_width, radius)
+}
+
+// image paints one of the app's images (App.images, by image_id) fitted into
+// rect. A set tint recolours it, so a one-colour SVG such as a logo can take a
+// token colour. It is not focusable and takes no input.
+// name is what assistive technology reads; leave it empty for decoration.
+image :: proc(ui: ^Ui, info: dagda.Object_Info, rect: dagda.Rect, image_id: u64, tint: Color = {}, name := "") {
+	m := control_begin(ui)
+	defer control_end(ui, m)
+	if !room(ui, 1, 1) {
+		return
+	}
+	add_element(ui, info, .Image, rect)
+	ui.graphics[ui.n_graphics] = {id = info.id, image_id = image_id, image_fit = .Fit, image_tint = tint}
+	ui.n_graphics += 1
+	if len(name) > 0 {
+		add_a11y(ui, {id = info.id, role = .Label, name = name})
+	}
 }
 
 // text adds read-only app text at an explicit size (canvas units, before
