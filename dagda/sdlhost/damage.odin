@@ -976,7 +976,7 @@ damage_element_bounds_px :: proc(
 	}
 	box := scale_frect({b.x, b.y, b.width, b.height}, scale_x, scale_y)
 	pad := i32(2)
-	if h.focus.has_focus && h.focus.focused_id == el.info.id {
+	if focus_ring_visible(&h.focus, el.info.id) {
 		pad = max(pad, i32(math.ceil(3 * max(scale_x, scale_y))) + 2)
 	}
 	paint := damage_frect_to_px(box, pad)
@@ -1140,8 +1140,12 @@ damage_hash_element :: proc(
 	dh_string(&hv, el.text)
 
 	// Focus ring.
-	has_ring := h.focus.has_focus && h.focus.focused_id == el.info.id
+	has_ring := focus_ring_visible(&h.focus, el.info.id)
 	dh_bool(&hv, has_ring)
+	// Pointer state: a field's hover edge and parts that follow a control
+	// (Graphic.state_of) read it.
+	dh_bool(&hv, h.has_hovered && h.hovered_id == el.info.id)
+	dh_bool(&hv, h.has_pressed && h.pressed_id == el.info.id)
 
 	// Rotation, shadow, gradient.
 	dh_f32(&hv, dagda.rotation_of(h.frame, el.info.id))

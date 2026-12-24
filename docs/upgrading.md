@@ -56,6 +56,18 @@ code and how to check the fix.
     `controls` palettes now give no track and a translucent `text`
     thumb (alpha 140, 3:1 over the sheet and surface; 190 while
     dragged) instead of `surface_sunken`, `border_strong` and `accent`.
+  - Interaction states: a pointer press hides the keyboard focus ring until
+    the next non-modifier key (focus still moves); the ring is rounded to
+    the element's corners. `sdlhost.Graphic` appends `state_of`,
+    `hover_fill`, `hover_stroke`, `pressed_fill` and `pressed_stroke`, so a
+    control's parts answer the pointer over its hit area: the checkbox box,
+    switch track and slider thumb and fill now react to hover and press.
+    `Field_Editing_Colors` appends `hover_border`; `controls.text_input`
+    firms its edge to `text_muted` under the pointer. Tabs get a quiet
+    hover face. `tests/controls/state_specimens.py` captures every state.
+  - Projects made by `dagda new` build their window from `controls`
+    (follows the system's light or dark scheme) with the same IDs and roles;
+    `main` allocates the `App` with `new`.
   - `examples/settings-form` puts its switch on its own row and opens at
     560×560.
   - `controls-gallery` pages scroll at any size and scale instead of

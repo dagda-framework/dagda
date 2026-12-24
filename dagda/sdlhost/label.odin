@@ -77,7 +77,7 @@ host_graphic_of_live :: proc(h: ^Host, id: dagda.Object_Id) -> (Graphic, bool) {
 @(private = "package")
 host_graphic_of :: proc(h: ^Host, id: dagda.Object_Id) -> (Graphic, bool) {
 	if g, ok := host_graphic_of_live(h, id); ok {
-		return g, true
+		return graphic_apply_state(h, g), true
 	}
 	if len(h.transitions.exiting_order) > 0 {
 		if tr, ok := h.transitions.tracks[id]; ok && tr.exiting && tr.has_snap_graphic {

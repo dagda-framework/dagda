@@ -761,7 +761,9 @@ tabs :: proc(ui: ^Ui, info: dagda.Object_Info, rect: dagda.Rect, items: []Tab, s
 		add_element(ui, item.info, .Button, r, item.text)
 		st := button_style(t, .Quiet)
 		st.corner_radius = px(t, 4)
-		st.hover, st.pressed = Color{}, Color{}
+		// A quiet face on hover, like other quiet controls; the selected
+		// tab keeps its underline as the stronger signal.
+		st.hover, st.pressed = t.hover, t.control_pressed
 		if on {
 			st.text = t.text_heading
 		} else {
@@ -794,6 +796,11 @@ checkbox :: proc(ui: ^Ui, info: dagda.Object_Info, rect: dagda.Rect, text: strin
 	b := dagda.Rect{rect.x, rect.y + (rect.height - box) / 2, box, box}
 	filled := state != .Off
 	add_shape(ui, part_id(info.id, 1), "", .Rectangle, b, filled ? t.accent : t.surface_sunken, filled ? t.accent : t.border_strong, px(t, 1), px(t, 4), filled ? nil : role_surface(t, t.surfaces.surface_sunken))
+	if filled {
+		shape_follows(ui, part_id(info.id, 1), info.id, t.accent_hover, t.accent_hover, t.accent_pressed, t.accent_pressed)
+	} else {
+		shape_follows(ui, part_id(info.id, 1), info.id, nil, t.text_muted, t.control_pressed, t.text_muted)
+	}
 	switch state {
 	case .On:
 		add_line(ui, part_id(info.id, 2), "", {b.x + box * 0.24, b.y + box * 0.52}, {b.x + box * 0.43, b.y + box * 0.70}, t.text_on_accent, px(t, 2))
@@ -825,6 +832,11 @@ toggle_switch :: proc(ui: ^Ui, info: dagda.Object_Info, rect: dagda.Rect, text: 
 	tw, th := px(t, 34), px(t, 20)
 	track := dagda.Rect{rect.x + rect.width - tw, rect.y + (rect.height - th) / 2, tw, th}
 	add_shape(ui, part_id(info.id, 1), "", .Rectangle, track, on ? t.accent : t.border_strong, radius = th / 2, surface = on ? nil : role_surface(t, t.surfaces.surface_sunken))
+	if on {
+		shape_follows(ui, part_id(info.id, 1), info.id, t.accent_hover, nil, t.accent_pressed)
+	} else {
+		shape_follows(ui, part_id(info.id, 1), info.id, t.text_muted, nil, t.text)
+	}
 	k := th - px(t, 4)
 	kx := on ? track.x + track.width - k - px(t, 2) : track.x + px(t, 2)
 	add_shape(ui, part_id(info.id, 2), "", .Ellipse, {kx, track.y + px(t, 2), k, k}, rgb_white, shadow = scale_shadow(t, t.shadow_thumb))
@@ -862,7 +874,9 @@ slider :: proc(ui: ^Ui, info: dagda.Object_Info, rect: dagda.Rect, value, lo, hi
 	ty := rect.y + (rect.height - track_h) / 2
 	add_shape(ui, part_id(info.id, 1), "", .Rectangle, {area.x, ty, area.width, track_h}, t.track, radius = track_h / 2, surface = role_surface(t, t.surfaces.surface_sunken))
 	add_shape(ui, part_id(info.id, 2), "", .Rectangle, {area.x, ty, usable.x - area.x + usable.width * frac, track_h}, t.accent, radius = track_h / 2)
+	shape_follows(ui, part_id(info.id, 2), info.id, t.accent_hover, nil, t.accent_pressed)
 	add_shape(ui, part_id(info.id, 4), "", .Ellipse, {usable.x + usable.width * frac - k / 2, rect.y + (rect.height - k) / 2, k, k}, rgb_white, t.scheme == .Light || t.high_contrast ? t.control_border : Color{}, px(t, 1), surface = role_surface(t, t.surfaces.surface_raised), shadow = scale_shadow(t, t.shadow_thumb))
+	shape_follows(ui, part_id(info.id, 4), info.id, nil, t.accent, nil, t.accent_pressed)
 	// The interactive element covers the track area, transparent.
 	add_element(ui, info, .Button, area, "")
 	st := button_style(t, .Quiet)
@@ -964,7 +978,13 @@ text_input :: proc(ui: ^Ui, info: dagda.Object_Info, rect: dagda.Rect, caption, 
 		// A skin's sunken face (bevel, nine-slice) is its own edge; an error
 		// still outlines the field in the danger colour.
 		edge := len(error) > 0 ? t.danger : has_sunken ? Color{} : t.border_strong
-		ui.field_colors[ui.n_field_colors] = {id = info.id, text = sdl_color(t.text), background = sdl_color(field_bg), border = sdl_color(edge)}
+		// The edge firms up under the pointer, except an error edge or a
+		// skin's own face, which keep their colour.
+		hover_edge: Maybe(sdl.Color) = nil
+		if len(error) == 0 && !has_sunken {
+			hover_edge = sdl_color(t.text_muted)
+		}
+		ui.field_colors[ui.n_field_colors] = {id = info.id, text = sdl_color(t.text), background = sdl_color(field_bg), border = sdl_color(edge), hover_border = hover_edge}
 		ui.n_field_colors += 1
 	} else {
 		full(ui)

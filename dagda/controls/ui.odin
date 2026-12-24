@@ -488,6 +488,22 @@ add_shape :: proc(ui: ^Ui, id: dagda.Object_Id, role: string, kind: dagda.Elemen
 	ui.n_graphics += 1
 }
 
+// shape_follows makes the shape just added with add_shape (id) answer the
+// pointer over control: hover_* while control is hovered, pressed_* while it
+// is pressed (falling back to hover_*). nil keeps the resting colour. A
+// checkbox's box, a switch's track and a slider's thumb use it, so the part
+// a person looks at reacts while the whole row is the hit target.
+@(private = "package")
+shape_follows :: proc(ui: ^Ui, id, control: dagda.Object_Id, hover_fill: Maybe(Color) = nil, hover_stroke: Maybe(Color) = nil, pressed_fill: Maybe(Color) = nil, pressed_stroke: Maybe(Color) = nil) {
+	if ui.n_graphics == 0 || ui.graphics[ui.n_graphics - 1].id != id {
+		return
+	}
+	g := &ui.graphics[ui.n_graphics - 1]
+	g.state_of = control
+	g.hover_fill, g.hover_stroke = hover_fill, hover_stroke
+	g.pressed_fill, g.pressed_stroke = pressed_fill, pressed_stroke
+}
+
 // sheet_id is the ID of the sheet a skin's sheet surface paints.
 sheet_id :: proc(ui: ^Ui) -> dagda.Object_Id {
 	return part_id(ui.reserved_id, 1)

@@ -21,6 +21,16 @@ Focus_State :: struct {
 	has_part_owner: bool,
 	part_id:        dagda.Object_Id,
 	part_owner_id:  dagda.Object_Id,
+	// ring_hidden is set by a pointer press and cleared by the next key
+	// press: focus still moves on click (so arrow keys work in a tab strip
+	// or list), but the ring shows only for keyboard navigation, like the
+	// web's :focus-visible.
+	ring_hidden: bool,
+}
+
+// focus_ring_visible reports whether element id paints the keyboard focus ring.
+focus_ring_visible :: proc(f: ^Focus_State, id: dagda.Object_Id) -> bool {
+	return f.has_focus && f.focused_id == id && !f.ring_hidden
 }
 
 // Focused_Button identifies the keyboard-focused focusable element (such as a
