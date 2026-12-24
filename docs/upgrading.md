@@ -4,6 +4,29 @@ Changes between releases that can stop an existing app from compiling or
 change what it receives. Each section says what changed, how to fix your
 code and how to check the fix.
 
+## v0.26.0: controls colours and field text (#471)
+
+- **What changed:**
+  - The light and dark `controls` themes share a new accent: `accent`
+    `0x2B73DF`, `accent_hover` `0x2567CC`, `accent_pressed` `0x245DB4`.
+    Light `focus` follows it, and light `danger` is now `0xCC3336`. The
+    accent and danger are matched in lightness, and white text on either
+    still meets WCAG AA. Dark `danger` and dark `focus` are unchanged.
+  - `controls.text_input` draws its text at the theme's body size
+    (`font_body`) instead of the host's legacy 24 pt, in a field
+    `control_h + 4` tall (36 at the default theme) instead of 40.
+  - `examples/controls-gallery` opens on an Overview page. Its pages are
+    renamed from slugs like `button/standard` and `slider/continuous` to
+    `overview`, `buttons`, `toolbar`, `tabs`, `lists`, `split-view`,
+    `toggles`, `sliders`, `text-fields`, `dialog` and `skins`.
+    `--list` prints each name and its title.
+- **Fix:** no code changes. Re-record snapshots of screens that use the
+  default theme's accent or danger colours, or a `controls.text_input`.
+  Layouts below a text field move up 4 pt per field. Scripts that pass
+  `--entry` to the gallery need the new page names.
+- **Check:** your app compiles and `--snap` output differs only in those
+  colours and fields. `controls-gallery --list` prints the new page names.
+
 ## v0.25.0: native window materials (#439)
 
 - **What changed:**
