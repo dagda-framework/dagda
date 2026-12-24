@@ -17,8 +17,8 @@ Checks:
      with 0 diff; max diff <= 2 per channel across the entire frame.
   3b. The default theme as shipped (bundled Inter) on the gallery's Overview
      and Buttons pages in light and dark: max diff <= 2 per channel, except
-     stroked marks (check mark, dropdown chevron) and the edges of the
-     translucent illustration circles (<= 4).
+     stroked marks (check mark, dropdown chevron), and curved edges over
+     other anti-aliased edges (illustration circles, slider track ends: <= 4).
   4. examples/dashed-strokes on GPU at 1x and 2x: dashes on filled contours
      are painted above the fill, interiors match software exactly, and total
      differing pixels stay within the 8cccaff baseline (<= 1354 px at 1x on
@@ -340,9 +340,9 @@ def check_default_theme(gallery: Path, out: Path, base_env: dict, video: str, gp
     Overview and Buttons pages, light and dark: every pixel within 2 levels
     of software. Two exceptions, both located from the tree: the stroked
     check mark and the toolbar's dropdown chevron anti-alias differently on
-    GPU renderers and are left out, and the edges of the translucent
-    illustration circles (one anti-aliased translucent edge over another)
-    may differ by 4."""
+    GPU renderers and are left out, and curved edges blended over another
+    anti-aliased edge (the illustration circles, a slider's rounded track
+    ends) may differ by 4."""
     mac = sys.platform == "darwin"
     runs = [("1x", 0, 1)]
     if mac or video == "wayland":
@@ -378,10 +378,19 @@ def check_default_theme(gallery: Path, out: Path, base_env: dict, video: str, gp
                                 cbx["x"] <= b["x"] and b["x"] + b["width"] <= cbx["x"] + cbx["width"] and
                                 cbx["y"] <= b["y"] and b["y"] + b["height"] <= cbx["y"] + cbx["height"]):
                             marks.append(box(b, 2 * scale))  # the checkbox's box and its mark
-                circles = [box(e["bounds"], scale) for e in tree["elements"] if e["kind"] == "ellipse"]
+                # Curved edges blended over another anti-aliased edge: the
+                # illustration circles, and the rounded end caps of thin pill
+                # shapes (a slider's track and its fill over it).
+                curved = [box(e["bounds"], scale) for e in tree["elements"] if e["kind"] == "ellipse"]
+                for e in tree["elements"]:
+                    b = e["bounds"]
+                    if e["kind"] == "rectangle" and b["height"] <= 8 and b["width"] > 2 * b["height"]:
+                        hgt = b["height"]
+                        curved.append(box({**b, "width": hgt}, scale))
+                        curved.append(box({**b, "x": b["x"] + b["width"] - hgt, "width": hgt}, scale))
                 label = f"default theme {page} {theme} {gpu} {tag}"
-                assert_max_diff(label, sw_img, gpu_img, max_tol=2, exclude_boxes=tuple(marks + circles))
-                assert_max_diff(f"{label} (circle edges)", sw_img, gpu_img, max_tol=4, exclude_boxes=tuple(marks))
+                assert_max_diff(label, sw_img, gpu_img, max_tol=2, exclude_boxes=tuple(marks + curved))
+                assert_max_diff(f"{label} (curved edges)", sw_img, gpu_img, max_tol=4, exclude_boxes=tuple(marks))
 
 
 def check_dashed_strokes(dashed_app: Path, out: Path, base_env: dict, video: str, gpu: str):
