@@ -100,16 +100,25 @@ def live(folder: Path):
             control(f"click {x} {y}", "key ctrl+a", "text Board update", "key return")
             until(lambda: one("settings.name")["text"] == "Board update", "name committed")
 
-            # The slider takes arrow keys once focused.
-            before = one("settings.speed.value")["text"]
-            x, y = center(one("settings.speed")["bounds"])
-            control(f"click {x} {y}")
-            after_click = lambda: one("settings.speed.value")["text"]
-            until(lambda: after_click() != "", "slider value")
-            v0 = after_click()
+            # Tab reaches the slider (a click moves it but, like any button
+            # here, does not take keyboard focus); then arrow keys move it.
+            speed = one("settings.speed")["id"]
+
+            def focused():
+                out = subprocess.check_output([str(CLIENT), str(sock), "raw", '{"op":"focus"}'], timeout=5)
+                path = json.loads(out).get("path") or []
+                return path[0]["id"] if path else None
+
+            for _ in range(12):
+                if focused() == speed:
+                    break
+                control("key tab")
+                time.sleep(0.1)
+            assert focused() == speed, "Tab never reached the slider"
+            v0 = one("slider.value")["text"]
             control("key right")
-            until(lambda: one("settings.speed.value")["text"] != v0, "slider moved by key")
-            assert before.endswith("%"), before
+            until(lambda: one("slider.value")["text"] != v0, "slider moved by key")
+            assert one("slider.value")["text"].endswith("%")
 
             # Save says so in the footer.
             assert one("settings.status")["text"] == ""
