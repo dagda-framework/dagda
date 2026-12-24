@@ -101,7 +101,7 @@ Tokens :: struct {
 	danger_subtle_hover:   Color,
 	danger_subtle_pressed: Color,
 	danger_subtle_text:    Color, // its text and icon
-	font_heading:          f32,   // section headings, bold
+	font_heading:          f32,   // section headings, Semibold
 	font_control:          f32,   // buttons, tabs, toolbar and navigation
 }
 

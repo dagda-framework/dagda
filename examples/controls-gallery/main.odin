@@ -277,6 +277,12 @@ canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 		// No sidebar: the title is the page picker.
 		pw := px(t, 8 * f32(len(entries[m.entry].title)) + 44)
 		controls.icon_button(ui, {PAGE_MENU, "gallery.pages"}, {tb.x + px(t, 4), (bar_h - px(t, t.control_h)) / 2, pw, px(t, t.control_h)}, .Chevron_Down, entries[m.entry].title, .Quiet, trailing = true)
+		// It stands in for the page title, so it carries the title's weight.
+		for &bs in ui.button_styles[:ui.n_button_styles] {
+			if bs.id == PAGE_MENU {
+				bs.style.weight = .Semibold
+			}
+		}
 		for &o, i in m.page_opts {
 			o = {info = {page_option_id(i), "gallery.page.option"}, text = entries[i].title}
 		}

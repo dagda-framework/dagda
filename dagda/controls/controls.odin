@@ -450,7 +450,9 @@ Button_Variant :: enum u8 {
 
 @(private = "package")
 button_style :: proc(t: Tokens, v: Button_Variant, selected := false) -> dagda.Button_Style {
-	s := dagda.Button_Style{corner_radius = px(t, t.radius), font_size = px(t, t.font_control), corner_style = t.corner_style}
+	// Control text is Medium: a label you press reads a step firmer than
+	// body text without competing with headings (Semibold).
+	s := dagda.Button_Style{corner_radius = px(t, t.radius), font_size = px(t, t.font_control), corner_style = t.corner_style, weight = dagda.Font_Weight.Medium}
 	switch v {
 	case .Standard:
 		s.fill, s.hover, s.pressed, s.border, s.text = t.control, t.control_hover, t.control_pressed, t.control_border, t.text
@@ -676,16 +678,15 @@ list_row :: proc(ui: ^Ui, l: ^List, info: dagda.Object_Info, text: string, selec
 	st := button_style(t, .Quiet, selected)
 	st.align, st.inset, st.corner_radius = .Left, text_x, px(t, t.radius)
 	st.font_size = px(t, t.font_body)
-	if selected {
-		st.weight = .Bold
-	}
+	// A row is content, not a command: body weight, Semibold when selected.
+	st.weight = selected ? dagda.Font_Weight.Semibold : nil
 	add_button_style(ui, info.id, st)
 	if len(leading) > 0 {
 		lid := part_id(info.id, 4)
 		label(ui, {id = lid, role = "list.leading"}, {r.x + px(t, 10) + indent, r.y, max(px(t, leading_w) - px(t, 6), 0), h}, leading, .Caption, .Right)
 		if selected {
 			ui.label_styles[ui.n_label_styles - 1].style.color = t.selection_text
-			ui.label_styles[ui.n_label_styles - 1].style.weight = .Bold
+			ui.label_styles[ui.n_label_styles - 1].style.weight = .Semibold
 		}
 	}
 	if check && selected {
@@ -803,6 +804,7 @@ checkbox :: proc(ui: ^Ui, info: dagda.Object_Info, rect: dagda.Rect, text: strin
 	}
 	add_element(ui, info, .Button, rect, text)
 	st := button_style(t, .Quiet)
+	st.weight = nil // a toggle's label is body text, not a command
 	st.align, st.inset, st.hover, st.pressed = .Left, box + px(t, 10), Color{}, Color{}
 	st.font_size = px(t, t.font_body)
 	add_button_style(ui, info.id, st)
@@ -828,6 +830,7 @@ toggle_switch :: proc(ui: ^Ui, info: dagda.Object_Info, rect: dagda.Rect, text: 
 	add_shape(ui, part_id(info.id, 2), "", .Ellipse, {kx, track.y + px(t, 2), k, k}, rgb_white, shadow = scale_shadow(t, t.shadow_thumb))
 	add_element(ui, info, .Button, rect, text)
 	st := button_style(t, .Quiet)
+	st.weight = nil // a toggle's label is body text, not a command
 	st.align, st.inset, st.hover, st.pressed = .Left, 0, Color{}, Color{}
 	st.font_size = px(t, t.font_body)
 	add_button_style(ui, info.id, st)

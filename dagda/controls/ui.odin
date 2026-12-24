@@ -662,9 +662,9 @@ label :: proc(ui: ^Ui, info: dagda.Object_Info, rect: dagda.Rect, text: string, 
 	case .Body:
 	case .Muted:   color = t.text_muted
 	case .Small:   color, size = t.text_muted, t.font_small
-	case .Title:   color, size, weight = t.text_heading, t.font_title, .Bold
+	case .Title:   color, size, weight = t.text_heading, t.font_title, .Semibold
 	case .Danger:  color, size = t.danger_subtle_text, t.font_small
-	case .Heading: color, size, weight = t.text_heading, t.font_heading, .Bold
+	case .Heading: color, size, weight = t.text_heading, t.font_heading, .Semibold
 	case .Caption: color, size = t.text_muted, t.font_small
 	case .Mono:    size = t.font_small
 	}
