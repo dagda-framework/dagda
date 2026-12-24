@@ -69,7 +69,7 @@ ROVING = {
     10403: ("down", (10401, 10402, 10403, 10404, 10405)),
 }
 STATES = ["rest", "hover", "pressed", "focus", "disabled", "error"]
-PAD = 10
+PAD = 5  # past the focus ring (3 pt) and control shadows, short of neighbours
 AWAY = (940, 590)  # empty page area, bottom right
 
 

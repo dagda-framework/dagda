@@ -875,7 +875,7 @@ slider :: proc(ui: ^Ui, info: dagda.Object_Info, rect: dagda.Rect, value, lo, hi
 	add_shape(ui, part_id(info.id, 1), "", .Rectangle, {area.x, ty, area.width, track_h}, t.track, radius = track_h / 2, surface = role_surface(t, t.surfaces.surface_sunken))
 	add_shape(ui, part_id(info.id, 2), "", .Rectangle, {area.x, ty, usable.x - area.x + usable.width * frac, track_h}, t.accent, radius = track_h / 2)
 	shape_follows(ui, part_id(info.id, 2), info.id, t.accent_hover, nil, t.accent_pressed)
-	add_shape(ui, part_id(info.id, 4), "", .Ellipse, {usable.x + usable.width * frac - k / 2, rect.y + (rect.height - k) / 2, k, k}, rgb_white, t.scheme == .Light || t.high_contrast ? t.control_border : Color{}, px(t, 1), surface = role_surface(t, t.surfaces.surface_raised), shadow = scale_shadow(t, t.shadow_thumb))
+	add_shape(ui, part_id(info.id, 4), "", .Ellipse, {usable.x + usable.width * frac - k / 2, rect.y + (rect.height - k) / 2, k, k}, rgb_white, t.thumb_border, px(t, 1), surface = role_surface(t, t.surfaces.surface_raised), shadow = scale_shadow(t, t.shadow_thumb))
 	shape_follows(ui, part_id(info.id, 4), info.id, nil, t.accent, nil, t.accent_pressed)
 	// The interactive element covers the track area, transparent.
 	add_element(ui, info, .Button, area, "")

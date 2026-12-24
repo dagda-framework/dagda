@@ -214,7 +214,9 @@ test_text_measure_matches_painted_labels_all_kinds_and_scales :: proc(t: ^testin
 		{2, 1.5, "2x ts=1.5"},
 	}
 
-	vp := dagda.Size{width = 760, height = 1600}
+	// Tall enough for every case stacked at text scale 1.5 (about 1,620 pt);
+	// the fixture check below fails first if a case no longer fits.
+	vp := dagda.Size{width = 760, height = 2000}
 	metrics_1x_ts1: [len(cases)]Text_Metrics
 	metrics_1x_ts15: [len(cases)]Text_Metrics
 
@@ -273,6 +275,11 @@ test_text_measure_matches_painted_labels_all_kinds_and_scales :: proc(t: ^testin
 		h.app.paragraph_indents = app_state.indents[:app_state.n_indents]
 		h.app.wrap_text_targets = app_state.wrap_ids[:app_state.n_wraps]
 		if !testing.expectf(t, host_rebuild_frame(&h), "%s: rebuild 2", cfg.label) { return }
+		for e in h.frame.elements {
+			testing.expectf(t, e.bounds.y + e.bounds.height <= f32(vp.height),
+				"%s: fixture: case %s ends at %v, below the %v pt viewport; make the viewport taller",
+				cfg.label, e.info.role, e.bounds.y + e.bounds.height, vp.height)
+		}
 
 		host_draw(&h)
 		testing.expect(t, sdl.FlushRenderer(renderer))

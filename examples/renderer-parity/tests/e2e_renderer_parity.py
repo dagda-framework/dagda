@@ -15,6 +15,10 @@ Checks:
   3. examples/controls-gallery Buttons page (960x640): toolbar separator at
      x=212 (1x) / x=423 (2x) and opaque background strips match software
      with 0 diff; max diff <= 2 per channel across the entire frame.
+  3b. The default theme as shipped (bundled Inter) on the gallery's Overview
+     and Buttons pages in light and dark: max diff <= 2 per channel, except
+     stroked marks (check mark, dropdown chevron) and the edges of the
+     translucent illustration circles (<= 4).
   4. examples/dashed-strokes on GPU at 1x and 2x: dashes on filled contours
      are painted above the fill, interiors match software exactly, and total
      differing pixels stay within the 8cccaff baseline (<= 1354 px at 1x on
@@ -331,6 +335,55 @@ def check_controls_gallery(gallery: Path, out: Path, base_env: dict, video: str,
         assert_max_diff(f"controls-gallery buttons {gpu} {tag}", sw_img, gpu_img, max_tol=2, exclude_boxes=(chevron,))
 
 
+def check_default_theme(gallery: Path, out: Path, base_env: dict, video: str, gpu: str):
+    """The default theme as it ships (bundled Inter, no skin) on the gallery's
+    Overview and Buttons pages, light and dark: every pixel within 2 levels
+    of software. Two exceptions, both located from the tree: the stroked
+    check mark and the toolbar's dropdown chevron anti-alias differently on
+    GPU renderers and are left out, and the edges of the translucent
+    illustration circles (one anti-aliased translucent edge over another)
+    may differ by 4."""
+    mac = sys.platform == "darwin"
+    runs = [("1x", 0, 1)]
+    if mac or video == "wayland":
+        runs.append(("2x", 1, 2))
+    env = {k: v for k, v in base_env.items() if k not in ("DAGDA_FONT", "DAGDA_FONT_SYSTEM", "DAGDA_UI_FONT")}
+    for page in ("overview", "buttons"):
+        for theme in ("light", "dark"):
+            for tag, density, scale in runs:
+                name = f"default-{page}-{theme}-{tag}"
+                sw_png, sw_tree = out / f"{name}-sw.png", out / f"{name}-sw.json"
+                gpu_dir = out / f"{name}-gpu"
+                gpu_dir.mkdir(exist_ok=True)
+                args = [str(gallery), "--entry", page, "--theme", theme, "--size", "960x640"]
+                sw_env = dict(env, SDL_VIDEODRIVER=video if density == 1 else "dummy", SDL_RENDER_DRIVER="software",
+                              DAGDA_SDL_HIGH_PIXEL_DENSITY=str(density))
+                gpu_env = dict(env, SDL_VIDEODRIVER=video, SDL_RENDER_DRIVER=gpu, DAGDA_SDL_HIGH_PIXEL_DENSITY=str(density))
+                subprocess.run([*args, "--snap", str(sw_png), "--tree", str(sw_tree)],
+                               env=sw_env, check=True, timeout=60, stdout=subprocess.DEVNULL)
+                subprocess.run([*args, "--final-frame", str(gpu_dir)], env=gpu_env, check=True, timeout=60, stdout=subprocess.DEVNULL)
+                sw_img, gpu_img = decode_png_rgb(sw_png), decode_png_rgb(gpu_dir / "frame.png")
+                tree = json.loads(sw_tree.read_text())
+
+                def box(b, pad):
+                    return (int(b["x"] * scale) - pad, int(b["y"] * scale) - pad,
+                            int((b["x"] + b["width"]) * scale) + 1 + pad, int((b["y"] + b["height"]) * scale) + 1 + pad)
+
+                marks = [(924 * scale, 18 * scale, 944 * scale, 34 * scale)]  # dropdown chevron
+                for cb in (e for e in tree["elements"] if e["role"] in ("overview.checkbox", "gallery.checkbox")):
+                    cbx = cb["bounds"]
+                    for e in tree["elements"]:
+                        b = e["bounds"]
+                        if (e["kind"] == "rectangle" and b["width"] == b["height"] and b["width"] < 24 and
+                                cbx["x"] <= b["x"] and b["x"] + b["width"] <= cbx["x"] + cbx["width"] and
+                                cbx["y"] <= b["y"] and b["y"] + b["height"] <= cbx["y"] + cbx["height"]):
+                            marks.append(box(b, 2 * scale))  # the checkbox's box and its mark
+                circles = [box(e["bounds"], scale) for e in tree["elements"] if e["kind"] == "ellipse"]
+                label = f"default theme {page} {theme} {gpu} {tag}"
+                assert_max_diff(label, sw_img, gpu_img, max_tol=2, exclude_boxes=tuple(marks + circles))
+                assert_max_diff(f"{label} (circle edges)", sw_img, gpu_img, max_tol=4, exclude_boxes=tuple(marks))
+
+
 def check_dashed_strokes(dashed_app: Path, out: Path, base_env: dict, video: str, gpu: str):
     """examples/dashed-strokes: dashes visible above fill, diff count <= 8cccaff baseline."""
     for tag, size, scale in (("1x", "480x360", 1), ("2x", "960x720", 2)):
@@ -396,6 +449,7 @@ def main():
     check_parity_fixture(app, out, base_env, video, gpu)
     check_partial_repaint(app, client, out, base_env, video, gpu)
     check_controls_gallery(gallery, out, base_env, video, gpu)
+    check_default_theme(gallery, out, base_env, video, gpu)
     check_dashed_strokes(dashed_app, out, base_env, video, gpu)
 
 

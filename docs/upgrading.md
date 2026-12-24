@@ -65,6 +65,19 @@ code and how to check the fix.
     `Field_Editing_Colors` appends `hover_border`; `controls.text_input`
     firms its edge to `text_muted` under the pointer. Tabs get a quiet
     hover face. `tests/controls/state_specimens.py` captures every state.
+  - Contrast: `Tokens` appends `thumb_border`, the slider thumb's edge
+    (`#667080` in light, 5:1 on white; none in dark; `border_strong` in high
+    contrast). The dark `danger_text`, `danger_hover` and `danger_pressed`
+    change so text keeps 4.5:1 in every state (pressed was 3.97:1).
+    `controls_test` now checks text contrast on every enabled button face,
+    at rest, hovered and pressed, and that the thumb is findable.
+  - A scroll area clips to its viewport, so a focus ring 3 pt outside a
+    control at its edge is cut: leave 4 pt between the viewport and
+    focusable content (the gallery's page area now does).
+  - `tests/controls/reference_check.py` compares the default theme with
+    approved screenshots in `tests/controls/references`;
+    `e2e_renderer_parity.py` compares it (bundled Inter, light and dark)
+    with the GPU renderer.
   - Projects made by `dagda new` build their window from `controls`
     (follows the system's light or dark scheme) with the same IDs and roles;
     `main` allocates the `App` with `new`.

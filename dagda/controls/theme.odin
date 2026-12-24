@@ -103,6 +103,9 @@ Tokens :: struct {
 	danger_subtle_text:    Color, // its text and icon
 	font_heading:          f32,   // section headings, Semibold
 	font_control:          f32,   // buttons, tabs, toolbar and navigation
+	// The edge of a slider's white thumb: firm enough to find the thumb on a
+	// white sheet (3:1 against it and the track). Clear draws no edge.
+	thumb_border:          Color,
 }
 
 @(private = "file")
@@ -178,6 +181,7 @@ tokens :: proc(scheme: Scheme, scale: f32 = 1, high_contrast := false) -> Tokens
 		t.danger_subtle_hover = rgb(0xFFE3E6)
 		t.danger_subtle_pressed = rgb(0xFFD5DA)
 		t.danger_subtle_text = rgb(0xBC233B)
+		t.thumb_border = rgb(0x667080)
 		t.focus = rgb(0x235FE4)
 		t.success = rgb(0x15803D)
 		t.warning = rgb(0xB45309)
@@ -212,9 +216,10 @@ tokens :: proc(scheme: Scheme, scale: f32 = 1, high_contrast := false) -> Tokens
 		t.selection_text = rgb(0x99BAFF)
 		t.hover = rgb(0x262930)
 		t.danger = rgb(0xEF5350)
-		t.danger_hover = rgb(0xE04846)
-		t.danger_pressed = rgb(0xCC3F3D)
-		t.danger_text = rgb(0x1B0A0A)
+		// Dark text on red: every state keeps 4.5:1, so pressed darkens less.
+		t.danger_hover = rgb(0xE54B48)
+		t.danger_pressed = rgb(0xD94542)
+		t.danger_text = rgb(0x120606)
 		t.danger_subtle = rgb(0x3F252C)
 		t.danger_subtle_hover = rgb(0x4A2A33)
 		t.danger_subtle_pressed = rgb(0x55303A)
@@ -235,6 +240,7 @@ tokens :: proc(scheme: Scheme, scale: f32 = 1, high_contrast := false) -> Tokens
 		t.high_contrast = true
 		t.border = t.border_strong
 		t.control_border = t.border_strong
+		t.thumb_border = t.border_strong
 		t.track = t.border_strong
 		t.text_muted = t.text
 		t.sheet_translucent = t.sheet

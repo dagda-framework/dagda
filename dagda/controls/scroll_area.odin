@@ -9,6 +9,11 @@ import "dagda:dagda"
 // viewport, scrolls it by wheel, keys and scroll bar drag, and scrolls the
 // focused control into view; drivers see the area as a scroll container with
 // the area's ID and role.
+//
+// The clip is the viewport, and a focus ring is drawn 3 pt outside its
+// control. Leave 4 pt between the viewport's edges and focusable content
+// (start the viewport above and left of the content, and pass pad = 4 to
+// scroll_end), as the controls gallery does, or rings at the edge are cut.
 Scroll_Area :: struct {
 	info:     dagda.Object_Info,
 	viewport: dagda.Rect,
