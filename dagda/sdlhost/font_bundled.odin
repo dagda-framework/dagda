@@ -78,12 +78,20 @@ font_new_face :: proc(lib: FT_Library, path: string, cpath: cstring, face_index:
 // implies .System.
 @(private = "package")
 ui_font_source_resolve :: proc(app_source: Ui_Font_Source, follow_desktop: bool) -> Ui_Font_Source {
+	v, ok := os.lookup_env("DAGDA_UI_FONT", context.allocator)
+	defer if ok { delete(v) }
+	return ui_font_source_pick(app_source, follow_desktop, v, ok)
+}
+
+@(private = "package")
+ui_font_source_pick :: proc(app_source: Ui_Font_Source, follow_desktop: bool, env: string, has_env: bool) -> Ui_Font_Source {
 	source := follow_desktop ? Ui_Font_Source.System : app_source
-	if v, ok := os.lookup_env("DAGDA_UI_FONT", context.allocator); ok {
-		defer delete(v)
-		switch strings.to_lower(strings.trim_space(v), context.temp_allocator) {
-		case "system":  source = .System
-		case "bundled": source = .Bundled
+	if has_env {
+		v := strings.trim_space(env)
+		if strings.equal_fold(v, "system") {
+			source = .System
+		} else if strings.equal_fold(v, "bundled") {
+			source = .Bundled
 		}
 	}
 	return source
