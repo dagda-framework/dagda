@@ -570,11 +570,7 @@ test_damage_offscreen_label_opacity_and_rotation_lines :: proc(t: ^testing.T) {
 		rotations             = a.rotations[:],
 		spell_check           = {targets = a.spell_ids[:], provider = .Bundled, fallback = transmute([]u8)dict},
 	}
-	// The fields' text fits them in DEFAULT_FONT_PATHS metrics (Liberation
-	// Sans). In wider Inter "hello wrngword" overflows the faded field, and a
-	// partial repaint then draws its text one pixel off the full repaint: a
-	// separate defect in offscreen opacity with overflowing field text.
-	if !testing.expect(t, font_init_ex(&h.font, false, ui_font = .System)) {
+	if !testing.expect(t, font_init(&h.font)) {
 		sdl.DestroyRenderer(r)
 		sdl.DestroySurface(surf)
 		return
