@@ -41,8 +41,8 @@ foreign freetype {
 @(private = "file")
 font_set_style_variation :: proc(lib: FT_Library, face, source: FT_Face, style: Font_Style_Face, italic_source: bool) -> bool {
 	italic := style == .Italic || style == .Bold_Italic
-	bold := style == .Bold || style == .Bold_Italic
-	names := [Font_Style_Face]string{.Regular = "Regular", .Bold = "Bold", .Italic = "Italic", .Bold_Italic = "Bold Italic"}
+	weight := font_style_weight(style) // 0 keeps the source's weight
+	names := [Font_Style_Face]string{.Regular = "Regular", .Bold = "Bold", .Italic = "Italic", .Bold_Italic = "Bold Italic", .Medium = "Medium", .Semibold = "SemiBold"}
 	mm: ^FT_MM_Var
 	if FT_Get_MM_Var(face, &mm) != 0 { return false }
 	defer FT_Done_MM_Var(lib, mm)
@@ -56,7 +56,7 @@ font_set_style_variation :: proc(lib: FT_Library, face, source: FT_Face, style: 
 	for named, index in mm.namedstyle[:mm.num_namedstyles] {
 		matches := true
 		for axis, i in mm.axis[:mm.num_axis] {
-			if (axis.tag != 0x77676874 || !bold) && named.coords[i] != coords[i] {
+			if (axis.tag != 0x77676874 || weight == 0) && named.coords[i] != coords[i] {
 				matches = false
 				break
 			}
@@ -65,14 +65,14 @@ font_set_style_variation :: proc(lib: FT_Library, face, source: FT_Face, style: 
 		   strings.equal_fold(string(face.style_name), names[style]) { return true }
 	}
 	if len(coords) > SHAPE_AXES_MAX { return false }
-	has_weight := !bold
+	has_weight := weight == 0
 	has_italic := !italic || italic_source
 	slant := -1
 	for axis, i in mm.axis[:mm.num_axis] {
 		switch axis.tag {
 		case 0x77676874: // wght
-			if bold {
-				coords[i], has_weight = clamp(FT_Fixed(700 << 16), axis.minimum, axis.maximum), true
+			if weight > 0 {
+				coords[i], has_weight = clamp(FT_Fixed(weight * 65536), axis.minimum, axis.maximum), true
 			}
 		case 0x6974616c: // ital
 			if italic && !italic_source && axis.minimum <= 1 << 16 && 1 << 16 <= axis.maximum {

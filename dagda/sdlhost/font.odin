@@ -220,11 +220,57 @@ foreign freetype {
 	FT_Get_Postscript_Name :: proc(face: FT_Face) -> cstring ---
 }
 
+// Font_Style_Face is one face of a font: the four rich-text styles, then the
+// upright Medium (500) and Semibold (600) weights labels and buttons use
+// (dagda.Font_Weight). Every glyph, advance, cap-height, shaped-glyph,
+// measurement and paragraph cache keys on it, so two weights never share an
+// entry. A variable font gets one face per weight (its wght axis set, other
+// axes as the primary has them); a static font uses a sibling file, else
+// font_weight_style picks the nearest face it has.
 Font_Style_Face :: enum u8 {
 	Regular,
 	Bold,
 	Italic,
 	Bold_Italic,
+	Medium,
+	Semibold,
+}
+
+// The rich-text styles (Text_Style bold and italic), in Font_Style_Face
+// order; families (font_family.odin) resolve only these.
+@(private = "package")
+FONT_RICH_STYLES :: 4
+
+// font_style_weight is the wght design coordinate a style asks for, or 0
+// when it keeps the primary face's weight.
+@(private = "package")
+font_style_weight :: proc "contextless" (style: Font_Style_Face) -> f32 {
+	switch style {
+	case .Regular, .Italic:     return 0
+	case .Bold, .Bold_Italic:   return 700
+	case .Medium:               return 500
+	case .Semibold:             return 600
+	}
+	return 0
+}
+
+// font_weight_style returns the face style a label or button of weight w is
+// measured and drawn with: Medium and Semibold when the font has those faces
+// (a variable font's instances, or Medium/SemiBold sibling files), else the
+// nearest it has (Medium -> Regular, Semibold -> Bold). Rich text's bold
+// stays Bold (700).
+font_weight_style :: proc(font: ^Font, w: dagda.Font_Weight) -> Font_Style_Face {
+	switch w {
+	case .Regular: return .Regular
+	case .Bold:    return .Bold
+	case .Medium, .Semibold:
+		if font == nil || !font.loaded { return .Regular }
+		font_ensure_styled_faces(font)
+		want := w == .Medium ? Font_Style_Face.Medium : .Semibold
+		if font.styled_faces[want].face != nil { return want }
+		return w == .Medium ? .Regular : .Bold
+	}
+	return .Regular
 }
 
 font_style_face :: proc(bold, italic: bool) -> Font_Style_Face {
@@ -313,6 +359,17 @@ Font :: struct {
 	styled_pending:    bool,
 	fallbacks_pending: bool,
 	fallbacks_system:  bool,
+	// Where the primary face came from (font_init_ex): the bundled Inter,
+	// DAGDA_FONT, the platform font or DEFAULT_FONT_PATHS.
+	primary_source:    Font_Primary_Source,
+}
+
+Font_Primary_Source :: enum u8 {
+	None,
+	Default_Paths, // DEFAULT_FONT_PATHS (or font_init_with_paths)
+	Env,           // DAGDA_FONT
+	Bundled,       // the bundled Inter (font_bundled.odin)
+	System,        // the platform's interface font
 }
 
 DEFAULT_FONT_PATHS :: dagda.DEFAULT_FONT_PATHS
@@ -350,7 +407,18 @@ font_init :: proc(font: ^Font) -> bool {
 	return font_init_ex(font, false)
 }
 
-font_init_ex :: proc(font: ^Font, use_system_fonts: bool, follow_desktop := false, lazy := false) -> bool {
+// font_init_ex loads the UI font and its fallback chain. The primary face is
+// the first of these that opens:
+//   1. DAGDA_FONT
+//   2. the bundled Inter, when ui_font is .Bundled (after DAGDA_UI_FONT and
+//      follow_desktop, see ui_font_source_resolve) and the build carries it
+//   3. the platform's interface font, when use_system_fonts
+//   4. DEFAULT_FONT_PATHS
+// Fallbacks for scripts and emoji (platform, DEFAULT_FALLBACK_FONT_PATHS,
+// COLOR_FONT_PATHS) and per-run families are discovered the same way
+// whichever face is primary; use_system_fonts alone decides whether
+// installed fonts take part.
+font_init_ex :: proc(font: ^Font, use_system_fonts: bool, follow_desktop := false, lazy := false, ui_font := Ui_Font_Source.Bundled) -> bool {
 	if FT_Init_FreeType(&font.lib) != 0 {
 		fmt.eprintln("FT_Init_FreeType failed")
 		return false
@@ -360,6 +428,13 @@ font_init_ex :: proc(font: ^Font, use_system_fonts: bool, follow_desktop := fals
 		defer delete(custom_path)
 		if font_load_face(font, custom_path, lazy_styled = lazy) {
 			loaded = true
+			font.primary_source = .Env
+		}
+	}
+	if !loaded && ui_font_source_resolve(ui_font, follow_desktop) == .Bundled && DAGDA_BUNDLED_FONT {
+		if font_load_face(font, BUNDLED_UI_FONT_PATH, lazy_styled = lazy) {
+			loaded = true
+			font.primary_source = .Bundled
 		}
 	}
 	sys_fonts: Platform_Font_List
@@ -376,12 +451,14 @@ font_init_ex :: proc(font: ^Font, use_system_fonts: bool, follow_desktop := fals
 	if !loaded && has_sys_fonts && len(sys_fonts.primary.path) > 0 {
 		if font_load_face(font, sys_fonts.primary.path, sys_fonts.primary.face_index, sys_fonts.primary.face_hint, lazy_styled = lazy) {
 			loaded = true
+			font.primary_source = .System
 		}
 	}
 	if !loaded {
 		for path in DEFAULT_FONT_PATHS {
 			if font_load_face(font, path, lazy_styled = lazy) {
 				loaded = true
+				font.primary_source = .Default_Paths
 				break
 			}
 		}
@@ -462,7 +539,8 @@ font_ensure_fallbacks :: proc(font: ^Font) {
 // DAGDA_FONT and deterministic (headless) fonts are left alone. Glyph, shaping and
 // paragraph caches are cleared by font_load_face; the fallback chain stays.
 font_reload_system_primary :: proc(font: ^Font) -> bool {
-	if font == nil || !font.loaded || !font.system_families || !font.follow_desktop || font.lib == nil {
+	if font == nil || !font.loaded || !font.system_families || !font.follow_desktop || font.lib == nil ||
+	   font.primary_source == .Bundled || font.primary_source == .Env {
 		return false
 	}
 	if v, ok := os.lookup_env("DAGDA_FONT", context.allocator); ok {
@@ -481,7 +559,11 @@ font_reload_system_primary :: proc(font: ^Font) -> bool {
 	if p.path == font.font_path && font.face != nil && (p.face_index < 0 || c.long(font.face.face_index) == p.face_index) {
 		return false
 	}
-	return font_load_face(font, p.path, p.face_index, p.face_hint, lazy_styled = true)
+	if !font_load_face(font, p.path, p.face_index, p.face_hint, lazy_styled = true) {
+		return false
+	}
+	font.primary_source = .System
+	return true
 }
 
 font_init_with_paths :: proc(font: ^Font, primary_path: string, fallback_paths: []string = nil) -> bool {
@@ -494,6 +576,7 @@ font_init_with_paths :: proc(font: ^Font, primary_path: string, fallback_paths: 
 		font.lib = nil
 		return false
 	}
+	font.primary_source = .Default_Paths
 	for path in fallback_paths {
 		_ = font_add_fallback_face(font, path)
 	}
@@ -528,12 +611,12 @@ font_open_face :: proc(lib: FT_Library, path: string, owner: mem.Allocator, face
 	cpath := cstring(raw_data(buf))
 	req_idx := face_index >= 0 ? face_index : c.long(0)
 	face: FT_Face
-	if FT_New_Face(lib, cpath, req_idx, &face) != 0 { return {}, false }
+	if font_new_face(lib, path, cpath, req_idx, &face) != 0 { return {}, false }
 	if face_index < 0 && len(face_hint) > 0 && face.num_faces > 1 && !ft_face_matches_hint(face, face_hint) {
 		limit := min(face.num_faces, c.long(64))
 		for idx := c.long(1); idx < limit; idx += 1 {
 			probe: FT_Face
-			if FT_New_Face(lib, cpath, idx, &probe) != 0 { continue }
+			if font_new_face(lib, path, cpath, idx, &probe) != 0 { continue }
 			if ft_face_matches_hint(probe, face_hint) {
 				FT_Done_Face(face)
 				face = probe
@@ -567,33 +650,34 @@ font_load_styled_siblings :: proc(font: ^Font, base_path: string) {
 
 @(private = "file")
 font_load_styled_siblings_ex :: proc(font: ^Font, base_path: string, clear_metrics: bool) {
+	// Sibling file names per style, after the primary's suffix `from`; ""
+	// means the family has no such file (a variable font's weights come from
+	// its axes below).
 	Replacement_Pair :: struct {
-		from:        string,
-		bold:        string,
-		italic:      string,
-		bold_italic: string,
+		from:  string,
+		names: [Font_Style_Face]string,
 	}
 	patterns := [?]Replacement_Pair{
-		{"-Regular.ttf", "-Bold.ttf", "-Italic.ttf", "-BoldItalic.ttf"},
-		{"-Regular.otf", "-Bold.otf", "-Italic.otf", "-BoldItalic.otf"},
-		{"DejaVuSans.ttf", "DejaVuSans-Bold.ttf", "DejaVuSans-Oblique.ttf", "DejaVuSans-BoldOblique.ttf"},
-		{"SFNS.ttf", "SFNSBold.ttf", "SFNSItalic.ttf", "SFNSBoldItalic.ttf"},
-		{"Arial.ttf", "Arial Bold.ttf", "Arial Italic.ttf", "Arial Bold Italic.ttf"},
-		{"arial.ttf", "arialbd.ttf", "ariali.ttf", "arialbi.ttf"},
-		{"segoeui.ttf", "segoeuib.ttf", "segoeuii.ttf", "segoeuiz.ttf"},
+		{"-Regular.ttf", #partial {.Bold = "-Bold.ttf", .Italic = "-Italic.ttf", .Bold_Italic = "-BoldItalic.ttf", .Medium = "-Medium.ttf", .Semibold = "-SemiBold.ttf"}},
+		{"-Regular.otf", #partial {.Bold = "-Bold.otf", .Italic = "-Italic.otf", .Bold_Italic = "-BoldItalic.otf", .Medium = "-Medium.otf", .Semibold = "-SemiBold.otf"}},
+		{"DejaVuSans.ttf", #partial {.Bold = "DejaVuSans-Bold.ttf", .Italic = "DejaVuSans-Oblique.ttf", .Bold_Italic = "DejaVuSans-BoldOblique.ttf"}},
+		{"SFNS.ttf", #partial {.Bold = "SFNSBold.ttf", .Italic = "SFNSItalic.ttf", .Bold_Italic = "SFNSBoldItalic.ttf"}},
+		{"Arial.ttf", #partial {.Bold = "Arial Bold.ttf", .Italic = "Arial Italic.ttf", .Bold_Italic = "Arial Bold Italic.ttf"}},
+		{"arial.ttf", #partial {.Bold = "arialbd.ttf", .Italic = "ariali.ttf", .Bold_Italic = "arialbi.ttf"}},
+		{"segoeui.ttf", #partial {.Bold = "segoeuib.ttf", .Italic = "segoeuii.ttf", .Bold_Italic = "segoeuiz.ttf", .Semibold = "seguisb.ttf"}},
+		// Inter's variable fonts (the bundled copy, or an installed one):
+		// the roman file has no italic axis, so italic is its own file.
+		{"InterVariable.ttf", #partial {.Italic = "InterVariable-Italic.ttf"}},
 	}
 	for p in patterns {
 		if strings.has_suffix(base_path, p.from) {
 			prefix := base_path[:len(base_path) - len(p.from)]
-			b := strings.concatenate({prefix, p.bold})
-			i := strings.concatenate({prefix, p.italic})
-			bi := strings.concatenate({prefix, p.bold_italic})
-			defer delete(b)
-			defer delete(i)
-			defer delete(bi)
-			_ = font_try_load_styled_face(font, .Bold, b, clear_metrics)
-			_ = font_try_load_styled_face(font, .Italic, i, clear_metrics)
-			_ = font_try_load_styled_face(font, .Bold_Italic, bi, clear_metrics)
+			for name, style in p.names {
+				if len(name) == 0 { continue }
+				path := strings.concatenate({prefix, name})
+				defer delete(path)
+				_ = font_try_load_styled_face(font, style, path, clear_metrics)
+			}
 			break
 		}
 	}
@@ -602,6 +686,8 @@ font_load_styled_siblings_ex :: proc(font: ^Font, base_path: string, clear_metri
 	italic := font.styled_faces[.Italic]
 	font_try_style_variation(font, .Bold_Italic, italic.face, italic.path, italic_source = true)
 	font_try_style_variation(font, .Bold_Italic, font.face, base_path, allow_upright = italic.face == nil)
+	font_try_style_variation(font, .Medium, font.face, base_path)
+	font_try_style_variation(font, .Semibold, font.face, base_path)
 }
 
 font_load_face :: proc(font: ^Font, path: string, face_index: c.long = 0, face_hint: string = "", lazy_styled := false) -> bool {
@@ -968,8 +1054,10 @@ font_measure_width_face :: proc(font: ^Font, text: string, px_height: f32, style
 	return width
 }
 
-font_measure_width :: proc(font: ^Font, text: string, px_height: f32, bold := false) -> f32 {
-	return font_measure_width_face(font, text, px_height, {style = bold ? .Bold : .Regular})
+// font_measure_width measures one line of UI-font text at weight (the face
+// font_draw_text draws it with).
+font_measure_width :: proc(font: ^Font, text: string, px_height: f32, weight := dagda.Font_Weight.Regular) -> f32 {
+	return font_measure_width_face(font, text, px_height, {style = font_weight_style(font, weight)})
 }
 
 // Return the nearest caret in a single left-to-right line of UTF-8 text,
@@ -1066,12 +1154,12 @@ font_draw_text :: proc(
 	scale_x: f32 = 1.0,
 	scale_y: f32 = 1.0,
 	device_baseline := false,
-	bold := false,
+	weight := dagda.Font_Weight.Regular,
 ) -> f32 {
 	if !font.loaded || len(text) == 0 {
 		return 0
 	}
-	face := Run_Face{style = bold ? .Bold : .Regular}
+	face := Run_Face{style = font_weight_style(font, weight)}
 	baseline := y + font_ascender_face(font, px_height, face)
 	return font_draw_text_baseline_face(font, renderer, text, x, baseline, px_height, face, color, scale_x, scale_y, device_baseline)
 }

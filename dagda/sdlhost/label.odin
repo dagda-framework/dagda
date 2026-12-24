@@ -418,8 +418,8 @@ label_draw :: proc(h: ^Host, bounds: dagda.Rect, text: string, raw_style: dagda.
 		defer if styled {
 			text_box_pop_clip(r, prev_clip, prev_clip_enabled)
 		}
-		bold := dagda.font_weight_bold(style.weight)
-		tw := font_measure_width(&h.font, text, px, bold)
+		weight := style.weight.? or_else .Regular
+		tw := font_measure_width(&h.font, text, px, weight)
 		tx := label_single_line_x(bounds, tw, style, pad_x, explicit_inset)
 		ty: f32
 		valign := style.valign.? or_else .Middle
@@ -427,7 +427,7 @@ label_draw :: proc(h: ^Host, bounds: dagda.Rect, text: string, raw_style: dagda.
 		case .Top:    ty = bounds.y + min(pad_y, max((bounds.height - px) * 0.5, 0))
 		case .Middle: ty = optical_text_y(&h.font, bounds, px, scale_y = scale_y)
 		}
-		_ = font_draw_text(&h.font, r, text, tx, ty, px, color, scale_x, scale_y, device_baseline = valign == .Middle, bold = bold)
+		_ = font_draw_text(&h.font, r, text, tx, ty, px, color, scale_x, scale_y, device_baseline = valign == .Middle, weight = weight)
 		return
 	}
 
@@ -445,7 +445,7 @@ label_draw :: proc(h: ^Host, bounds: dagda.Rect, text: string, raw_style: dagda.
 		first_line_y = bounds.y + (bounds.height - block_h) * 0.5
 	}
 	align := style.align.? or_else .Left
-	bold := dagda.font_weight_bold(style.weight)
+	weight := style.weight.? or_else .Regular
 
 	prev_clip, prev_clip_enabled := text_box_push_interior_clip(r, bounds, scale_x, scale_y, (style.box.? or_else .Box) == .None ? 0 : TEXT_BOX_CLIP_INSET)
 	defer text_box_pop_clip(r, prev_clip, prev_clip_enabled)
@@ -466,10 +466,10 @@ label_draw :: proc(h: ^Host, bounds: dagda.Rect, text: string, raw_style: dagda.
 			tx: f32
 			switch align {
 			case .Left:   tx = vis.x + pad
-			case .Center: tx = vis.x + (vis.width - font_measure_width(&h.font, line, px, bold)) * 0.5
-			case .Right:  tx = vis.x + vis.width - pad - font_measure_width(&h.font, line, px, bold)
+			case .Center: tx = vis.x + (vis.width - font_measure_width(&h.font, line, px, weight)) * 0.5
+			case .Right:  tx = vis.x + vis.width - pad - font_measure_width(&h.font, line, px, weight)
 			}
-			_ = font_draw_text(&h.font, r, line, tx, y, px, color, scale_x, scale_y, bold = bold)
+			_ = font_draw_text(&h.font, r, line, tx, y, px, color, scale_x, scale_y, weight = weight)
 		}
 		if at_end {
 			break

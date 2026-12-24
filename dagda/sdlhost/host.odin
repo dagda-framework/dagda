@@ -490,6 +490,16 @@ App :: struct {
 	// the host loads the face it always has (fontconfig sans-serif on Linux,
 	// GNOME's font-name on GNOME) and only reports the desktop font.
 	follow_desktop_font: bool,
+	// Where the interface font (text that names no family, host chrome
+	// included) comes from. .Bundled (the default) is Inter, compiled into
+	// the app, on live and headless runs alike; .System is the platform's
+	// interface font on live runs (DEFAULT_FONT_PATHS headless), as before
+	// v0.27. DAGDA_UI_FONT=system|bundled overrides it, follow_desktop_font
+	// implies .System, and DAGDA_FONT wins over all of them. Document and
+	// user-content fonts (font_families, Text_Style.font_family) and the
+	// fallbacks for scripts and emoji are the same either way. A build with
+	// -define:DAGDA_BUNDLED_FONT=false has no Inter and behaves as .System.
+	ui_font: Ui_Font_Source,
 	// Optional app-owned flag that hides the menu bar, for example while a
 	// presentation takes the whole window. Borrowed like the slices above: the
 	// pointed-to bool stays valid until run returns and is written only from
@@ -5277,7 +5287,7 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 	startup_timing_phase(&startup_timing, &startup_timing.sdl_init_ms)
 
 	deterministic := headless || appearance_is_headless_driver(string(sdl.GetCurrentVideoDriver()))
-	if !font_init_ex(&h.font, appearance_use_system_fonts(deterministic), h.app.follow_desktop_font, lazy = true) {
+	if !font_init_ex(&h.font, appearance_use_system_fonts(deterministic), h.app.follow_desktop_font, lazy = true, ui_font = h.app.ui_font) {
 		return 1
 	}
 	if h.app.disable_smooth_text { h.font.legacy_text = true }

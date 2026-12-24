@@ -397,12 +397,12 @@ button_draw :: proc(
 		}
 		if clip.w > 0 && clip.h > 0 {
 			sdl.SetRenderClipRect(r, &clip)
-			font_draw_text(&h.font, r, el.text, tx, ty, px, text_col, scale_x, scale_y, device_baseline = true, bold = lay.bold)
+			font_draw_text(&h.font, r, el.text, tx, ty, px, text_col, scale_x, scale_y, device_baseline = true, weight = lay.weight)
 		}
 		text_box_pop_clip(r, previous, had_clip)
 		return
 	}
-	font_draw_text(&h.font, r, el.text, tx, ty, px, text_col, scale_x, scale_y, device_baseline = true, bold = lay.bold)
+	font_draw_text(&h.font, r, el.text, tx, ty, px, text_col, scale_x, scale_y, device_baseline = true, weight = lay.weight)
 }
 
 @(private = "package")
@@ -420,7 +420,7 @@ Button_Text_Layout :: struct {
 	chevron:    dagda.Rect, // its chevron slot at the trailing end
 	has_icon:   bool,       // optional bundled or custom button icon (#442)
 	icon:       dagda.Rect,
-	bold:       bool,       // Button_Style.weight asks for the bold face
+	weight:     dagda.Font_Weight, // Button_Style.weight (Regular when unset)
 }
 
 // button_text_layout lays out el's text in bounds (logical window points).
@@ -443,8 +443,8 @@ button_text_layout :: proc(h: ^Host, el: dagda.Resolved_Element, bounds: dagda.R
 			px = max(size * canvas_scale, 1)
 		}
 	}
-	out.bold = has_style && dagda.font_weight_bold(style.weight)
-	tw := len(el.text) > 0 ? font_measure_width(&h.font, el.text, px, out.bold) : f32(0)
+	if has_style { out.weight = style.weight.? or_else .Regular }
+	tw := len(el.text) > 0 ? font_measure_width(&h.font, el.text, px, out.weight) : f32(0)
 	tx := bounds.x + max((bounds.width - tw) * 0.5, 12)
 	if has_style && style.icon_image_id != 0 && !is_dropdown && !is_picker {
 		isz := (style.icon_size > 0 ? style.icon_size : f32(16)) * canvas_scale

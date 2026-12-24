@@ -636,7 +636,7 @@ when ODIN_TEST {
 		h.renderer = r
 		h.viewport = {f32(w), f32(ht)}
 		h.app = app
-		if !font_init_ex(&h.font, false) {
+		if !font_init_ex(&h.font, false, ui_font = app.ui_font) {
 			sdl.DestroyRenderer(r)
 			return false
 		}
