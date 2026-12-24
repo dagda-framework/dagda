@@ -343,13 +343,19 @@ canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 	} else {
 		// The viewport runs to the window's edge so the scroll bar sits in
 		// the margin, clear of the page. It also starts `ring` outside the
-		// page on the left and top (and the content ends `ring` short of its
-		// bottom), so the focus ring of a control at the page's edge, drawn
-		// 3 pt outside it, is not clipped by the scroll area.
+		// page on the left and top, so the focus ring of a control at the
+		// page's edge, drawn 3 pt outside it, is not clipped by the scroll
+		// area. A page that scrolls gets the same room below its last
+		// control; one that fits is left as tall as it is, so it never
+		// scrolls only for that room.
 		ring := px(t, 4)
 		sa := controls.scroll_begin(ui, {STAGE, "gallery.page"}, {stage.x - ring, stage.y - ring, size.width - stage.x + ring, stage.height + ring})
 		build_entry(m, m.entry, stage)
-		controls.scroll_end(ui, &sa, pad = 4)
+		bottom := stage.y
+		for e in ui.elements[sa.first:ui.n_elements] {
+			bottom = max(bottom, e.bounds.y + e.bounds.height)
+		}
+		controls.scroll_end(ui, &sa, pad = bottom > stage.y + stage.height ? 4 : 0)
 	}
 	theme(m, 1)
 	status_strip(m, strip)
