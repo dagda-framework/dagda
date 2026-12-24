@@ -659,6 +659,7 @@ dh_label_style :: proc(hv: ^u64, st: dagda.Label_Style) {
 	if v, ok := st.align.?; ok { dh_bool(hv, true); dh_int(hv, int(v)) } else { dh_bool(hv, false) }
 	if v, ok := st.valign.?; ok { dh_bool(hv, true); dh_int(hv, int(v)) } else { dh_bool(hv, false) }
 	if v, ok := st.inset.?; ok { dh_bool(hv, true); dh_f32(hv, v) } else { dh_bool(hv, false) }
+	if v, ok := st.weight.?; ok { dh_bool(hv, true); dh_int(hv, int(v)) } else { dh_bool(hv, false) }
 }
 
 @(private = "file")
@@ -686,6 +687,8 @@ dh_button_style :: proc(h: ^Host, hv: ^u64, st: dagda.Button_Style) {
 	dh_maybe_color(hv, st.icon_tint)
 	dh_maybe_color(hv, st.icon_hover_tint)
 	dh_maybe_color(hv, st.icon_disabled_tint)
+	if v, ok := st.weight.?; ok { dh_bool(hv, true); dh_int(hv, int(v)) } else { dh_bool(hv, false) }
+	dh_bool(hv, st.icon_trailing)
 }
 
 @(private = "file")

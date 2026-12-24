@@ -84,6 +84,17 @@ Tokens :: struct {
 	sheet_translucent:   Color, // subtle window tint over Mica / Window_Background
 	surface_translucent: Color, // sidebar / toolbar / chrome panel over Sidebar / Acrylic
 	raised_translucent:  Color, // popover / HUD / card over Popover / Hud
+	// The default theme's type scale and quieter faces, appended last.
+	text_heading:          Color, // page titles and section headings
+	control_border:        Color, // a neutral button's resting edge
+	danger_hover:          Color,
+	danger_pressed:        Color,
+	danger_subtle:         Color, // a tinted destructive button (Delete)
+	danger_subtle_hover:   Color,
+	danger_subtle_pressed: Color,
+	danger_subtle_text:    Color, // its text and icon
+	font_heading:          f32,   // section headings, bold
+	font_control:          f32,   // buttons, tabs, toolbar and navigation
 }
 
 @(private = "file")
@@ -110,85 +121,104 @@ tokens :: proc(scheme: Scheme, scale: f32 = 1, high_contrast := false) -> Tokens
 	t := Tokens{
 		scheme     = scheme,
 		scale      = s,
-		font_body  = 15,
-		font_small = 13,
-		font_title = 18,
-		radius     = 6,
-		control_h  = 32,
-		row_h      = 28,
+		font_body    = 14,
+		font_small   = 12,
+		font_title   = 24,
+		font_heading = 15,
+		font_control = 13,
+		radius       = 6,
+		control_h    = 32,
+		row_h        = 32,
 		pad        = 12,
 		gap        = 8,
 		indent     = 18,
 	}
 	switch scheme {
 	case .Light:
-		t.sheet = rgb(0xF4F5F7)
-		t.surface = rgb(0xFFFFFF)
+		// Neutral surfaces: a white canvas, a grey sidebar and status strip,
+		// and white fields. Dividers are quiet (decorative); control edges
+		// and tracks are strong enough (3:1) to find without a label.
+		t.sheet = rgb(0xFFFFFF)
+		t.surface = rgb(0xF4F5F7)
 		t.surface_raised = rgb(0xFFFFFF)
-		t.surface_sunken = rgb(0xECEEF2)
+		t.surface_sunken = rgb(0xFFFFFF)
 		t.scrim = rgba(0x0F172A, 110)
-		t.border = rgb(0xD5D9E0)
-		t.border_strong = rgb(0x737D8D)
-		t.text = rgb(0x1B2230)
-		t.text_muted = rgb(0x5B6474)
+		t.border = rgb(0xE3E5EA)
+		t.border_strong = rgb(0x777F8D)
+		t.text_heading = rgb(0x151820)
+		t.text = rgb(0x282D37)
+		t.text_muted = rgb(0x616978)
 		t.text_on_accent = rgb(0xFFFFFF)
-		// Accent (OKLCH lightness 0.57, hue 259) and danger (0.56, hue 25)
-		// are matched in lightness and chroma. White text on either, and
-		// danger text on the sheet, meet WCAG AA. Hover and pressed step the
-		// accent's lightness down to 0.53 and 0.49.
-		t.accent = rgb(0x2B73DF)
-		t.accent_hover = rgb(0x2567CC)
-		t.accent_pressed = rgb(0x245DB4)
+		// White text on the accent and on each of its states meets WCAG AA.
+		t.accent = rgb(0x235FE4)
+		t.accent_hover = rgb(0x1F56CF)
+		t.accent_pressed = rgb(0x1B4CB8)
 		t.control = rgb(0xFFFFFF)
-		t.control_hover = rgb(0xF0F2F5)
-		t.control_pressed = rgb(0xE3E7ED)
-		t.selection = rgb(0xDBE7FE)
-		t.selection_text = rgb(0x1E3A8A)
-		t.hover = rgb(0xEEF1F5)
+		t.control_hover = rgb(0xF3F4F6)
+		t.control_pressed = rgb(0xE9EBEF)
+		t.control_border = rgb(0xD3D6DC)
+		t.selection = rgb(0xE2EAFF)
+		t.selection_text = rgb(0x1D55CE)
+		t.hover = rgb(0xF1F2F5)
 		t.danger = rgb(0xCC3336)
+		t.danger_hover = rgb(0xB72D30)
+		t.danger_pressed = rgb(0xA2282A)
 		t.danger_text = rgb(0xFFFFFF)
-		t.focus = rgb(0x2B73DF)
+		t.danger_subtle = rgb(0xFFF0F1)
+		t.danger_subtle_hover = rgb(0xFFE3E6)
+		t.danger_subtle_pressed = rgb(0xFFD5DA)
+		t.danger_subtle_text = rgb(0xBC233B)
+		t.focus = rgb(0x235FE4)
 		t.success = rgb(0x15803D)
 		t.warning = rgb(0xB45309)
 		t.shadow_raised = {offset = {0, 8}, blur = 22, color = rgba(0x0F172A, 48)}
 		t.shadow_popover = {offset = {0, 4}, blur = 14, color = rgba(0x0F172A, 38)}
-		t.sheet_translucent = rgba(0xF4F5F7, 234)
-		t.surface_translucent = rgba(0xFFFFFF, 236)
+		t.sheet_translucent = rgba(0xFFFFFF, 234)
+		t.surface_translucent = rgba(0xF4F5F7, 236)
 		t.raised_translucent = rgba(0xFFFFFF, 240)
 	case .Dark:
-		t.sheet = rgb(0x16191F)
-		t.surface = rgb(0x1E222A)
-		t.surface_raised = rgb(0x262B35)
-		t.surface_sunken = rgb(0x12151A)
+		t.sheet = rgb(0x16181C)
+		t.surface = rgb(0x1E2026)
+		t.surface_raised = rgb(0x25282F)
+		t.surface_sunken = rgb(0x101216)
 		t.scrim = rgba(0x000000, 140)
-		t.border = rgb(0x343B48)
-		t.border_strong = rgb(0x76829A)
-		t.text = rgb(0xE8ECF2)
-		t.text_muted = rgb(0x9AA4B5)
+		t.border = rgb(0x30333A)
+		t.border_strong = rgb(0x737E90)
+		t.text_heading = rgb(0xF6F7FB)
+		t.text = rgb(0xE3E6ED)
+		t.text_muted = rgb(0xA2A9B8)
 		t.text_on_accent = rgb(0xFFFFFF)
-		t.accent = rgb(0x2B73DF)
-		t.accent_hover = rgb(0x2567CC)
-		t.accent_pressed = rgb(0x245DB4)
-		t.control = rgb(0x2A303B)
-		t.control_hover = rgb(0x333A47)
-		t.control_pressed = rgb(0x232832)
-		t.selection = rgb(0x1E3A6E)
-		t.selection_text = rgb(0xDCE8FF)
-		t.hover = rgb(0x262C36)
+		t.accent = rgb(0x326AE8)
+		t.accent_hover = rgb(0x2D60D4)
+		t.accent_pressed = rgb(0x2856BE)
+		t.control = rgb(0x31343B)
+		t.control_hover = rgb(0x3A3D45)
+		t.control_pressed = rgb(0x2B2E35)
+		t.control_border = rgb(0x41444C)
+		t.selection = rgb(0x243860)
+		t.selection_text = rgb(0x99BAFF)
+		t.hover = rgb(0x262930)
 		t.danger = rgb(0xEF5350)
+		t.danger_hover = rgb(0xE04846)
+		t.danger_pressed = rgb(0xCC3F3D)
 		t.danger_text = rgb(0x1B0A0A)
+		t.danger_subtle = rgb(0x3F252C)
+		t.danger_subtle_hover = rgb(0x4A2A33)
+		t.danger_subtle_pressed = rgb(0x55303A)
+		t.danger_subtle_text = rgb(0xFF919B)
 		t.focus = rgb(0x60A5FA)
 		t.success = rgb(0x4ADE80)
 		t.warning = rgb(0xFBBF24)
 		t.shadow_raised = {offset = {0, 10}, blur = 26, color = rgba(0x000000, 132)}
 		t.shadow_popover = {offset = {0, 6}, blur = 18, color = rgba(0x000000, 112)}
-		t.sheet_translucent = rgba(0x16191F, 228)
-		t.surface_translucent = rgba(0x1E222A, 232)
-		t.raised_translucent = rgba(0x262B35, 238)
+		t.sheet_translucent = rgba(0x16181C, 228)
+		t.surface_translucent = rgba(0x1E2026, 232)
+		t.raised_translucent = rgba(0x25282F, 238)
 	}
 	if high_contrast {
 		t.high_contrast = true
 		t.border = t.border_strong
+		t.control_border = t.border_strong
 		t.text_muted = t.text
 		t.sheet_translucent = t.sheet
 		t.surface_translucent = t.surface

@@ -47,6 +47,7 @@ Plain_Measure_Key :: struct {
 	font_size_bits: u32,
 	max_width_bits: u32,
 	family:         u8,
+	bold:           bool,
 }
 
 @(private = "file")
@@ -299,6 +300,7 @@ measure_text_metrics_with_font :: proc(
 	font_size: f32,
 	max_width: f32 = 0,
 	font_family: string = "",
+	bold := false,
 ) -> (metrics: Text_Metrics, ok: bool) {
 	if font == nil || !font.loaded || !measure_valid_font_size(font_size) {
 		return {}, false
@@ -312,6 +314,7 @@ measure_text_metrics_with_font :: proc(
 		font_size_bits = measure_f32_bits(font_size),
 		max_width_bits = measure_f32_bits(mw),
 		family         = family,
+		bold           = bold,
 	}
 	if cached, found := font.measure_cache.plain_curr[key]; found {
 		font.measure_cache.hits += 1
@@ -326,9 +329,10 @@ measure_text_metrics_with_font :: proc(
 
 	result: Text_Metrics
 	if mw > 0 {
+		// Wrapped measurement uses the regular face; bold labels are short.
 		result = measure_via_styled_layout(font, text, font_size, mw, fam_trimmed, family, 0, nil, nil, nil)
 	} else {
-		face := Run_Face{family = family}
+		face := Run_Face{family = family, style = bold ? .Bold : .Regular}
 		line_h := math.ceil(font_size * 1.35)
 		asc := font_ascender_face(font, font_size, face)
 		if !label_is_multiline(text) {

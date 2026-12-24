@@ -25,18 +25,10 @@ Sidebar :: struct {
 sidebar_begin :: proc(ui: ^Ui, info: dagda.Object_Info, rect: dagda.Rect, title := "") -> Sidebar {
 	t := ui.tokens
 	m := control_begin(ui)
-	add_shape(
-		ui,
-		info.id,
-		info.role,
-		.Rectangle,
-		rect,
-		t.surface,
-		t.border,
-		1,
-		px(t, t.radius),
-		role_surface(t, t.surfaces.surface),
-	)
+	// A full-height surface with one divider on its right edge.
+	add_shape(ui, info.id, info.role, .Rectangle, rect, t.surface, surface = role_surface(t, t.surfaces.surface))
+	line := max(px(t, 1), 1)
+	add_shape(ui, part_id(info.id, 3), "", .Rectangle, {rect.x + rect.width - line, rect.y, line, rect.height}, t.border)
 	add_a11y(ui, {id = info.id, role = .Navigation, name = len(title) > 0 ? title : "Sidebar"})
 	scope := scope_open(ui, part_id(info.id, 1), info.role, .Toolbar, .Vertical)
 	y := rect.y + px(t, 8)
@@ -108,9 +100,9 @@ sidebar_row :: proc(
 	badge := "",
 ) {
 	t := ui.tokens
-	pad_x := px(t, 6)
+	pad_x := px(t, 10)
 	h := px(t, t.row_h)
-	r := dagda.Rect{sb.rect.x + pad_x, sb.y, max(sb.rect.width - 2 * pad_x, 0), h}
+	r := dagda.Rect{sb.rect.x + pad_x, sb.y, max(sb.rect.width - 2 * pad_x - max(px(t, 1), 1), 0), h}
 	sb.y += h + px(t, 2)
 
 	m := control_begin(ui)
@@ -121,11 +113,11 @@ sidebar_row :: proc(
 	add_element(ui, info, .Button, r, text)
 	st := button_style(t, .Quiet, selected)
 	st.align = .Left
-	st.inset = px(t, 12)
-	st.corner_radius = px(t, 4)
+	st.inset = px(t, 10)
+	st.corner_radius = px(t, t.radius)
 	if ic != .None {
 		st.icon_image_id = icons.image_id(ic)
-		st.icon_size = px(t, 15)
+		st.icon_size = px(t, 16)
 		if selected {
 			st.icon_tint = t.selection_text
 			st.icon_hover_tint = t.selection_text
@@ -138,13 +130,6 @@ sidebar_row :: proc(
 	add_hit(ui, {id = info.id, kind = .Row, control = sb.info.id, index = sb.row_count, checked = selected})
 	add_a11y(ui, {id = info.id, role = .List_Item, name = text, parent = sb.info.id})
 	scope_add(ui, sb.scope, info.id, selected)
-
-	// Active leading accent indicator pill when selected.
-	if selected {
-		bar_w := px(t, 3)
-		bar_h := max(h - px(t, 10), 6)
-		add_shape(ui, part_id(info.id, 1), "", .Rectangle, {r.x + px(t, 2), r.y + (h - bar_h) / 2, bar_w, bar_h}, t.accent, radius = bar_w / 2)
-	}
 
 	// Optional trailing badge count / label.
 	if len(badge) > 0 {
@@ -163,6 +148,22 @@ sidebar_row :: proc(
 	if control_end(ui, m) {
 		sb.row_count += 1
 	}
+}
+
+// sidebar_group adds a group heading between rows: small muted text that is
+// not focusable and does not collapse (use sidebar_section for that).
+sidebar_group :: proc(ui: ^Ui, sb: ^Sidebar, info: dagda.Object_Info, title: string) {
+	t := ui.tokens
+	sb.y += px(t, 10)
+	h := px(t, 22)
+	label(ui, info, {sb.rect.x + px(t, 20), sb.y, max(sb.rect.width - px(t, 40), 0), h}, title, .Caption)
+	sb.y += h + px(t, 2)
+}
+
+// sidebar_skip moves the next row down by v canvas units, to leave room for
+// a header the app draws (a wordmark, a search field).
+sidebar_skip :: proc(ui: ^Ui, sb: ^Sidebar, v: f32) {
+	sb.y += px(ui.tokens, v)
 }
 
 sidebar_end :: proc(ui: ^Ui, sb: ^Sidebar) {}

@@ -119,6 +119,7 @@ icon_button :: proc(
 	disabled := false,
 	icon_size: f32 = 16,
 	accessible_name := "",
+	trailing := false,
 ) {
 	m := control_begin(ui)
 	defer control_end(ui, m)
@@ -131,6 +132,7 @@ icon_button :: proc(
 	}
 	s := button_style(ui.tokens, variant)
 	apply_button_icon(&s, ui.tokens, variant, false, ic, tone, icon_size)
+	s.icon_trailing = trailing
 	add_button_style(ui, info.id, s)
 	add_hit(ui, {id = info.id, kind = .Button, control = info.id})
 	if len(text) == 0 {

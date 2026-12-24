@@ -68,10 +68,14 @@ STATUS :: dagda.Object_Id(24)
 GROUP_LABEL0 :: dagda.Object_Id(30) // sidebar headings, 30 + n
 SIDEBAR_TITLE :: dagda.Object_Id(29)
 
-// A label's text starts this far inside its rect (the host's default
-// Label_Style inset, which controls.label keeps). Labels that line up with
-// the edge of something else start this much further left.
-LABEL_INSET :: f32(16)
+WORDMARK :: dagda.Object_Id(21)
+BAR_TITLE :: dagda.Object_Id(19)
+SCALE_MENU :: dagda.Object_Id(25)
+THEME_SEG :: dagda.Object_Id(26)
+INSPECT :: dagda.Object_Id(27)
+STATUS_RIGHT :: dagda.Object_Id(28)
+STATUS_BAR :: dagda.Object_Id(40) // and 41, its divider
+INSPECT_FIELD0 :: dagda.Object_Id(50) // inspector names and values, 50 + n
 
 row_id :: proc(entry: int) -> dagda.Object_Id {
 	return dagda.Object_Id(1000 + entry)
@@ -134,6 +138,12 @@ Model :: struct {
 	// The overview's own list selection and checkbox.
 	ov_row:   int,
 	ov_check: dagda.Toggle_State,
+	// The inspected control (status strip) and whether Inspect is open.
+	inspect:      dagda.Object_Id,
+	inspecting:   bool,
+	inspect_buf:  [200]u8,
+	inspect_buf2: [80]u8,
+	num_bufs:     [5][4]u8,
 
 	status_buf: [160]u8,
 	status:     string,
@@ -142,8 +152,9 @@ Model :: struct {
 	art:         Skin_Art,
 	skins:       [4]controls.Skin, // borrowed by the Ui (set_skins)
 	// A dropdown on the skins page opens a host chrome popup (#313).
-	dropdowns:   [1]dagda.Dropdown,
+	dropdowns:   [2]dagda.Dropdown, // [0] skins page size, [1] the scale menu
 	size_opts:   [3]dagda.Dropdown_Option,
+	scale_opts:  [3]dagda.Dropdown_Option,
 	skin_size:   int,
 	skin_check:  dagda.Toggle_State,
 	skin_switch: bool,
@@ -181,6 +192,7 @@ model_init :: proc(m: ^Model) {
 	validate_email(m)
 	m.ov_row = 1
 	m.ov_check = .On
+	m.inspect = cid(0, 24)
 	m.status = "Ready"
 	m.skin_check = .On
 	m.skin_switch = true
@@ -211,89 +223,131 @@ canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 		size = {960, 640}
 	}
 	controls.ui_begin(ui, size)
-	m.dropdowns[0] = {}
-	// The gallery's own chrome stays at 100%; --scale applies to the entry.
+	m.dropdowns = {}
+	// The gallery's own chrome stays at 100%; --scale applies to the page.
 	theme(m, 1)
 	t := ui.tokens
-	p := controls.px(t, t.pad)
+	px :: controls.px
 	entries := ENTRIES
 
-	chrome := [?]Bar_Item{
-		{info = {PREV, "gallery.previous"}, text = "Previous", icon = .Chevron_Left},
-		{info = {NEXT, "gallery.next"}, text = "Next", icon = .Chevron_Right},
-		{separator = true},
-		{info = {THEME_LIGHT, "gallery.theme.light"}, text = "Light", icon = .Sun, toggle = !m.follow_system && m.scheme == .Light},
-		{info = {THEME_DARK, "gallery.theme.dark"}, text = "Dark", icon = .Moon, toggle = !m.follow_system && m.scheme == .Dark},
-		{info = {THEME_SYSTEM, "gallery.theme.system"}, text = "System", icon = .Settings, toggle = m.follow_system},
-		{separator = true},
-		{info = {SCALE_100, "gallery.scale.100"}, text = "100%", toggle = m.scale == 1},
-		{info = {SCALE_150, "gallery.scale.150"}, text = "150%", toggle = m.scale == 1.5},
-		{info = {SCALE_200, "gallery.scale.200"}, text = "200%", toggle = m.scale == 2},
-	}
-	bar_h := wrapped_toolbar(ui, TOOLBAR, "gallery.toolbar", {0, 0, size.width, 0}, chrome[:])
-
-	body := dagda.Rect{p, bar_h + p, size.width - 2 * p, size.height - bar_h - 2 * p}
-	// Narrow windows drop the sidebar; Previous/Next still browse.
-	side_w := controls.px(t, 208)
-	if size.width >= side_w + controls.px(t, 420) {
-		sb := controls.sidebar_begin(ui, {SIDEBAR, "gallery.entries"}, {body.x, body.y, side_w, body.height})
-		// Headings line up with the rows' icons.
-		text_x := sb.rect.x + controls.px(t, 18) - LABEL_INSET
-		controls.label(ui, {SIDEBAR_TITLE, "gallery.entries.title"}, {text_x, sb.y + controls.px(t, 2), side_w, controls.px(t, 22)}, "Controls", .Body)
-		sb.y += controls.px(t, 30)
+	// Sidebar: the wordmark, then the pages by group. Narrow windows drop it;
+	// Previous/Next still browse.
+	side_w := px(t, 196)
+	has_side := size.width >= side_w + px(t, 420)
+	left: f32 = 0
+	if has_side {
+		sb := controls.sidebar_begin(ui, {SIDEBAR, "gallery.entries"}, {0, 0, side_w, size.height}, "")
+		controls.text(ui, {WORDMARK, "gallery.wordmark"}, {px(t, 20), px(t, 14), side_w - px(t, 40), px(t, 28)}, "Dagda", 17, t.text_heading, bold = true)
+		controls.sidebar_skip(ui, &sb, 44)
 		group := ""
 		groups := 0
 		for e, i in entries {
 			if e.group != group && len(e.group) > 0 {
-				sb.y += controls.px(t, 8)
-				h := controls.px(t, 20)
-				controls.label(ui, {GROUP_LABEL0 + dagda.Object_Id(groups), "gallery.group"}, {text_x, sb.y, side_w - controls.px(t, 18), h}, e.group, .Small)
-				sb.y += h + controls.px(t, 2)
+				controls.sidebar_group(ui, &sb, {GROUP_LABEL0 + dagda.Object_Id(groups), "gallery.group"}, e.group)
 				groups += 1
 			}
 			group = e.group
 			controls.sidebar_row(ui, &sb, {row_id(i), "gallery.entry"}, e.title, e.icon, i == m.entry)
 		}
 		controls.sidebar_end(ui, &sb)
-		body.x += side_w + p * 1.5
-		body.width -= side_w + p * 1.5
-	} else {
-		body.x += controls.px(t, 4)
-		body.width -= controls.px(t, 4)
+		left = side_w
 	}
 
+	// Toolbar: page arrows and title at left, theme and scale at right.
+	bar_h := px(t, 52)
+	tb := controls.toolbar_begin(ui, {TOOLBAR, "gallery.toolbar"}, {left, 0, size.width - left, bar_h})
+	tb.x += px(t, 8)
+	_, _ = controls.toolbar_icon_button(ui, &tb, {PREV, "gallery.previous"}, .Chevron_Left, accessible_name = "Previous page")
+	_, _ = controls.toolbar_icon_button(ui, &tb, {NEXT, "gallery.next"}, .Chevron_Right, accessible_name = "Next page")
+	controls.toolbar_end(ui, &tb)
+	controls.text(ui, {BAR_TITLE, "gallery.title"}, {tb.x + px(t, 8), 0, px(t, 200), bar_h}, "Control gallery", 14, t.text_heading, bold = true)
+	ch := px(t, t.control_h)
+	scale_w := px(t, 84)
+	seg_w := px(t, 108)
+	right := size.width - px(t, 16)
+	if size.width - left > px(t, 480) {
+		scale_texts := [?]string{"100%", "150%", "200%"}
+		scale_i := m.scale == 1 ? 0 : m.scale == 1.5 ? 1 : 2
+		controls.button(ui, {SCALE_MENU, "gallery.scale"}, {right - scale_w, (bar_h - ch) / 2, scale_w, ch}, scale_texts[scale_i])
+		scale_ids := [?]dagda.Object_Id{SCALE_100, SCALE_150, SCALE_200}
+		for &o, i in m.scale_opts {
+			o = {info = {scale_ids[i], "gallery.scale.option"}, text = scale_texts[i]}
+		}
+		m.dropdowns[1] = {id = SCALE_MENU, kind = .List, options = m.scale_opts[:], selected = scale_ids[scale_i]}
+		segs := [?]controls.Segment{
+			{info = {THEME_LIGHT, "gallery.theme.light"}, icon = .Sun, name = "Light"},
+			{info = {THEME_DARK, "gallery.theme.dark"}, icon = .Moon, name = "Dark"},
+			{info = {THEME_SYSTEM, "gallery.theme.system"}, icon = .Settings, name = "System"},
+		}
+		sel := m.follow_system ? 2 : m.scheme == .Light ? 0 : 1
+		controls.segmented(ui, {THEME_SEG, "gallery.theme"}, {right - scale_w - px(t, 10) - seg_w, (bar_h - ch) / 2, seg_w, ch}, segs[:], sel)
+	}
+
+	// Content: a page title, the page, and the status strip at the bottom.
+	inset := has_side ? px(t, 30) : px(t, 16)
+	body := dagda.Rect{left + inset, bar_h + px(t, 22), size.width - left - 2 * inset, 0}
+	strip_h := m.inspecting ? px(t, 64) : px(t, 38)
+	body.height = size.height - strip_h - px(t, 16) - body.y
 	e := entries[m.entry]
-	head := controls.px(t, 2)
-	tx := body.x - LABEL_INSET
-	controls.label(ui, {TITLE, "gallery.entry.title"}, {tx, body.y + head, body.width + LABEL_INSET, controls.px(t, 28)}, e.title, .Title)
-	controls.label(ui, {NOTE, "gallery.entry.note"}, {tx, body.y + head + controls.px(t, 28), body.width + LABEL_INSET, controls.px(t, 22)}, e.note, .Muted)
-	status_h := controls.px(t, 22)
-	top := head + controls.px(t, 62)
-	stage := dagda.Rect{body.x, body.y + top, body.width, body.height - top - status_h - controls.px(t, 8)}
+	title_h := px(t, 32)
+	controls.label(ui, {TITLE, "gallery.entry.title"}, {body.x, body.y, body.width - px(t, 110), title_h}, e.title, .Title)
+	top := title_h + px(t, 18)
+	if m.entry == 0 {
+		iw := px(t, 92)
+		controls.icon_button(ui, {INSPECT, "gallery.inspect"}, {body.x + body.width - iw, body.y, iw, ch}, .Maximize, m.inspecting ? "Close" : "Inspect", icon_size = 15)
+	} else {
+		controls.label(ui, {NOTE, "gallery.entry.note"}, {body.x, body.y + title_h, body.width, px(t, 22)}, e.note, .Muted)
+		top += px(t, 18)
+	}
+	stage := dagda.Rect{body.x, body.y + top, body.width, body.height - top}
 	theme(m, m.scale)
 	build_entry(m, m.entry, stage)
 	theme(m, 1)
-	controls.label(ui, {STATUS, "gallery.status"}, {tx, body.y + body.height - status_h, body.width + LABEL_INSET, status_h}, m.status, .Small)
+	status_strip(m, {left, size.height - strip_h, size.width - left, strip_h})
 	return controls.ui_end(ui)
+}
+
+// status_strip shows the inspected control: its role and value at left, its
+// kind and ID at right, from controls.describe. Inspect expands the same data
+// into labelled fields.
+status_strip :: proc(m: ^Model, r: dagda.Rect) {
+	ui := &m.ui
+	t := ui.tokens
+	px :: controls.px
+	controls.shape(ui, STATUS_BAR, r, t.surface, role = "gallery.status-bar")
+	controls.shape(ui, STATUS_BAR + 1, {r.x, r.y, r.width, max(px(t, 1), 1)}, t.border)
+	d, ok := controls.describe(ui, m.inspect)
+	pad := px(t, 20)
+	if !ok {
+		controls.label(ui, {STATUS, "gallery.status"}, {r.x + pad, r.y, r.width - 2 * pad, px(t, 38)}, m.status, .Caption)
+		return
+	}
+	value := d.value
+	if len(value) == 0 { value = "—" }
+	if !m.inspecting {
+		left := fmt.bprintf(m.inspect_buf[:], "%s  ›  %s", d.role, value)
+		controls.label(ui, {STATUS, "gallery.status"}, {r.x + pad, r.y, r.width * 0.6, r.height}, left, .Caption)
+		right := fmt.bprintf(m.inspect_buf2[:], "%s · #%d", d.kind, u64(m.inspect))
+		controls.label(ui, {STATUS_RIGHT, "gallery.status.kind"}, {r.x + r.width * 0.5, r.y, r.width * 0.5 - pad, r.height}, right, .Caption, .Right)
+		return
+	}
+	Field :: struct { name, value: string }
+	id_text := fmt.bprintf(m.inspect_buf2[:], "#%d", u64(m.inspect))
+	fields := [?]Field{{"Role", d.role}, {"Object ID", id_text}, {"Control", d.kind}, {"Value", value}}
+	fw := (r.width - 2 * pad) / f32(len(fields))
+	for f, i in fields {
+		x := r.x + pad + f32(i) * fw
+		controls.label(ui, {INSPECT_FIELD0 + dagda.Object_Id(2 * i), "gallery.inspect.name"}, {x, r.y + px(t, 10), fw - px(t, 8), px(t, 18)}, f.name, .Caption)
+		controls.label(ui, {INSPECT_FIELD0 + dagda.Object_Id(2 * i + 1), "gallery.inspect.value"}, {x, r.y + px(t, 30), fw - px(t, 8), px(t, 22)}, f.value, .Body)
+	}
 }
 
 // caption is a small muted heading over a specimen.
 caption :: proc(ui: ^controls.Ui, id: dagda.Object_Id, x, y, w: f32, text: string) -> f32 {
 	t := ui.tokens
 	h := controls.px(t, 20)
-	controls.label(ui, {id, "gallery.caption"}, {x - LABEL_INSET, y, w + LABEL_INSET, h}, text, .Small)
+	controls.label(ui, {id, "gallery.caption"}, {x, y, w, h}, text, .Caption)
 	return h + controls.px(t, 6)
-}
-
-// card is a titled panel; it returns the area inside it.
-card :: proc(ui: ^controls.Ui, id: dagda.Object_Id, r: dagda.Rect, title: string) -> dagda.Rect {
-	t := ui.tokens
-	p := controls.px(t, 14)
-	controls.panel(ui, id, r, "gallery.card")
-	th := controls.px(t, 22)
-	controls.label(ui, {id + 1, "gallery.card.title"}, {r.x + p - LABEL_INSET, r.y + controls.px(t, 10), max(r.width - 2 * p, 0) + LABEL_INSET, th}, title, .Body)
-	y := r.y + controls.px(t, 10) + th + controls.px(t, 8)
-	return {r.x + p, y, max(r.width - 2 * p, 0), max(r.y + r.height - p - y, 0)}
 }
 
 build_entry :: proc(m: ^Model, entry: int, r: dagda.Rect) {
@@ -396,67 +450,137 @@ build_entry :: proc(m: ^Model, entry: int, r: dagda.Rect) {
 	}
 }
 
-// build_overview lays out one card per control family, in two columns when
-// they fit, and leaves out the cards that do not fit below.
+Slide :: struct {
+	title:      string,
+	bg, a, b:   controls.Color, // thumbnail and artwork colours
+}
+
+SLIDES :: [4]Slide{
+	{"Introduction", {0x1B, 0x22, 0x4A, 255}, {0x8B, 0x7C, 0xF6, 255}, {0x5B, 0x8D, 0xEF, 255}},
+	{"Market",       {0x0F, 0x28, 0x47, 255}, {0x2F, 0x6F, 0xE0, 255}, {0x3D, 0xD9, 0xB0, 255}},
+	{"Roadmap",      {0xFC, 0xE3, 0xC8, 255}, {0xF0, 0x5A, 0x3C, 255}, {0xF6, 0xA6, 0x4B, 255}},
+	{"Team",         {0x0F, 0x33, 0x33, 255}, {0x3D, 0xD9, 0x8A, 255}, {0x2B, 0xB5, 0xD6, 255}},
+}
+
+// build_overview shows one live example of each control family in two
+// columns, separated by rules, with no cards around them. The examples share
+// one model: the list picks the slide, the field names the deck, the slider
+// sets the artwork's opacity, and the Preview tab draws the result.
 build_overview :: proc(m: ^Model, entry: int, r: dagda.Rect) {
 	ui := &m.ui
 	t := ui.tokens
-	h := controls.px(t, t.control_h)
-	g := controls.px(t, t.gap)
-	gap := controls.px(t, 14)
-	cols := r.width >= controls.px(t, 600) ? 2 : 1
+	px :: controls.px
+	h := px(t, t.control_h)
+	g := px(t, t.gap)
+	gap := px(t, 28)
+	cols := r.width >= px(t, 600) ? 2 : 1
 	cw := (r.width - f32(cols - 1) * gap) / f32(cols)
-	chrome := controls.px(t, 10 + 22 + 8 + 14) // card title and padding
+	head := px(t, 22) + px(t, 12) // section heading and the space under it
+	rule := px(t, 20)             // space on each side of a row's rule
 	Kind :: enum { Buttons, Toggles, Slider, Field, Tabs, List }
-	Card :: struct { kind: Kind, title: string, content: f32 }
-	cards := [?]Card{
-		{.Buttons, "Buttons", 2 * h + g},
-		{.Toggles, "Toggles", 2 * h + g},
-		{.Slider, "Slider", controls.px(t, 26) + h},
-		{.Field, "Text field", controls.px(t, 60)},
-		{.Tabs, "Tabs", controls.px(t, 128)},
-		{.List, "List", controls.px(t, t.row_h) * 4 + controls.px(t, 8)},
+	Section :: struct { kind: Kind, title: string, content: f32 }
+	slide_rows := f32(4) * px(t, 36) + f32(3) * px(t, 2)
+	sections := [?]Section{
+		{.Buttons, "Buttons", h},
+		{.Toggles, "Toggles", h},
+		{.Slider, "Slider", px(t, 18) + px(t, 6) + h},
+		{.Field, "Text field", px(t, 20) + px(t, 4) + px(t, t.control_h + 4)},
+		{.Tabs, "Tabs", px(t, t.control_h + 4) + px(t, t.pad) + px(t, 112)},
+		{.List, "List", slide_rows},
 	}
+	slides := SLIDES
+	sel := clamp(m.ov_row, 0, len(slides) - 1)
 	y := r.y
-	for i := 0; i < len(cards); i += cols {
+	for i := 0; i < len(sections); i += cols {
 		row_h: f32 = 0
 		for j in 0 ..< cols {
-			if i + j < len(cards) { row_h = max(row_h, cards[i + j].content + chrome) }
+			if i + j < len(sections) { row_h = max(row_h, sections[i + j].content + head) }
 		}
 		if y + row_h > r.y + r.height { break }
 		for j in 0 ..< cols {
-			if i + j >= len(cards) { break }
-			c := cards[i + j]
-			base := 1 + 10 * (i + j) // each card owns cid(entry, base .. base + 9)
-			in_ := card(ui, cid(entry, base), {r.x + f32(j) * (cw + gap), y, cw, row_h}, c.title)
-			switch c.kind {
+			if i + j >= len(sections) { break }
+			s := sections[i + j]
+			base := 1 + 10 * (i + j) // each section owns cid(entry, base .. base + 9)
+			x := r.x + f32(j) * (cw + gap)
+			if i > 0 {
+				controls.shape(ui, cid(entry, 70 + i + j), {x, y - rule, cw, max(px(t, 1), 1)}, t.border)
+			}
+			controls.label(ui, {cid(entry, base), "overview.heading"}, {x, y, cw, px(t, 22)}, s.title, .Heading)
+			c := dagda.Rect{x, y + head, cw, s.content}
+			switch s.kind {
 			case .Buttons:
-				bw := (in_.width - g) / 2
-				controls.button(ui, {cid(entry, base + 2), "overview.save"}, {in_.x, in_.y, bw, h}, "Save")
-				controls.button(ui, {cid(entry, base + 3), "overview.continue"}, {in_.x + bw + g, in_.y, bw, h}, "Continue", .Primary)
-				controls.button(ui, {cid(entry, base + 4), "overview.delete"}, {in_.x, in_.y + h + g, bw, h}, "Delete", .Danger)
-				controls.button(ui, {cid(entry, base + 5), "overview.more"}, {in_.x + bw + g, in_.y + h + g, bw, h}, "Show more", .Quiet)
+				bx := c.x
+				widths := [?]f32{px(t, 104), px(t, 64), px(t, 92), h}
+				controls.icon_button(ui, {cid(entry, base + 2), "overview.continue"}, {bx, c.y, widths[0], h}, .Arrow_Right, "Continue", .Primary, trailing = true)
+				bx += widths[0] + g
+				controls.button(ui, {cid(entry, base + 1), "overview.save"}, {bx, c.y, widths[1], h}, "Save")
+				bx += widths[1] + g
+				controls.icon_button(ui, {cid(entry, base + 3), "overview.delete"}, {bx, c.y, widths[2], h}, .Trash, "Delete", .Danger_Subtle)
+				bx += widths[2] + g
+				controls.icon_button(ui, {cid(entry, base + 4), "overview.more"}, {bx, c.y, widths[3], h}, .More_Horizontal, variant = .Quiet, accessible_name = "More actions")
 			case .Toggles:
-				controls.checkbox(ui, {cid(entry, base + 2), "overview.checkbox"}, {in_.x, in_.y, in_.width, h}, "Snap to grid", m.ov_check)
-				controls.toggle_switch(ui, {cid(entry, base + 3), "overview.switch"}, {in_.x, in_.y + h + g, in_.width, h}, "Autosave", m.switch_on)
+				hw := (c.width - g) / 2
+				controls.checkbox(ui, {cid(entry, base + 2), "overview.checkbox"}, {c.x, c.y, min(hw, px(t, 140)), h}, "Snap to grid", m.ov_check)
+				controls.toggle_switch(ui, {cid(entry, base + 3), "overview.switch"}, {c.x + min(hw, px(t, 140)) + px(t, 20), c.y, px(t, 112), h}, "Autosave", m.switch_on)
 			case .Slider:
-				controls.label(ui, {cid(entry, base + 2), "overview.slider.label"}, {in_.x - LABEL_INSET, in_.y, in_.width + LABEL_INSET, controls.px(t, 20)}, "Opacity", .Small)
-				controls.slider(ui, {cid(entry, base + 3), "overview.slider"}, {in_.x, in_.y + controls.px(t, 26), in_.width, h}, m.continuous, 0, 100)
+				controls.label(ui, {cid(entry, base + 1), "overview.slider.label"}, {c.x, c.y, c.width, px(t, 18)}, "Opacity", .Caption)
+				controls.slider(ui, {cid(entry, base + 3), "overview.slider"}, {c.x, c.y + px(t, 24), c.width, h}, m.continuous, 0, 100, format = "%.0f%%")
 			case .Field:
-				controls.text_input(ui, {cid(entry, base + 2), "overview.field"}, {in_.x, in_.y, in_.width, controls.px(t, 60)}, "Presentation name", field_text(&m.name), "Untitled presentation")
+				controls.text_input(ui, {cid(entry, base + 2), "overview.field"}, {c.x, c.y, c.width, c.height}, "Presentation name", field_text(&m.name), "Untitled presentation")
 			case .Tabs:
-				tabs_specimen(m, entry, base + 2, {in_.x, in_.y, in_.width, in_.height})
+				items := [?]controls.Tab{{{cid(entry, base + 3), "tab"}, "Preview"}, {{cid(entry, base + 4), "tab"}, "Layout"}, {{cid(entry, base + 5), "tab"}, "Advanced"}}
+				panel := controls.tabs(ui, {cid(entry, base + 2), "gallery.tabs"}, {c.x, c.y, c.width, c.height}, items[:], m.tab)
+				switch m.tab {
+				case 0: slide_preview(m, entry, {panel.x, panel.y, panel.width, px(t, 112)}, slides[sel], sel)
+				case 1: controls.label(ui, {cid(entry, base + 6), "tab.content"}, {panel.x, panel.y, panel.width, px(t, 24)}, "Title and content, one column.", .Muted)
+				case:   controls.label(ui, {cid(entry, base + 6), "tab.content"}, {panel.x, panel.y, panel.width, px(t, 24)}, "Transitions off. Notes hidden.", .Muted)
+				}
 			case .List:
-				names := [?]string{"Introduction", "Market", "Roadmap", "Team"}
-				l := controls.list_begin(ui, {cid(entry, base + 2), "overview.list"}, {in_.x, in_.y, in_.width, controls.px(t, t.row_h) * f32(len(names)) + controls.px(t, 8)})
-				for n, k in names {
-					controls.list_row(ui, &l, {cid(entry, base + 3 + k), "overview.row"}, n, k == m.ov_row)
+				l := controls.list_begin(ui, {cid(entry, base + 2), "overview.list"}, c)
+				for sl, k in slides {
+					num := fmt.bprintf(m.num_bufs[k][:], "%02d", k + 1)
+					media := controls.list_row(ui, &l, {cid(entry, base + 3 + k), "overview.row"}, sl.title, k == sel, leading = num, leading_w = 22, media_w = 36, height = 36, check = true)
+					thumbnail(ui, cid(entry, 80 + 4 * k), media, sl)
 				}
 				controls.list_end(ui, &l)
 			}
 		}
-		y += row_h + gap
+		y += row_h + 2 * rule
 	}
+}
+
+// thumbnail draws a slide's small artwork in a list row's media slot.
+thumbnail :: proc(ui: ^controls.Ui, id: dagda.Object_Id, r: dagda.Rect, s: Slide) {
+	if r.width <= 0 { return }
+	t := ui.tokens
+	controls.shape(ui, id, r, s.bg, radius = controls.px(t, 4))
+	d := r.height * 0.62
+	controls.shape(ui, id + 1, {r.x + r.width - d * 1.35, r.y + (r.height - d) / 2 - 1, d, d}, s.a, .Ellipse)
+	controls.shape(ui, id + 2, {r.x + r.width - d * 0.95, r.y + (r.height - d) / 2 + 1, d * 0.8, d * 0.8}, s.b, .Ellipse)
+}
+
+// slide_preview draws the selected slide: the deck's name from the field, the
+// slide's title from the list, and its artwork at the slider's opacity.
+slide_preview :: proc(m: ^Model, entry: int, r: dagda.Rect, s: Slide, index: int) {
+	ui := &m.ui
+	t := ui.tokens
+	px :: controls.px
+	bg := s.bg
+	light := int(bg.r) + int(bg.g) + int(bg.b) > 3 * 160
+	ink := light ? controls.Color{0x2A, 0x1C, 0x14, 255} : controls.Color{255, 255, 255, 255}
+	soft := light ? controls.Color{0x6B, 0x4E, 0x3A, 255} : controls.Color{0xB8, 0xC4, 0xD8, 255}
+	controls.shape(ui, cid(entry, 60), r, bg, radius = px(t, 8), role = "overview.preview")
+	alpha := u8(clamp(m.continuous, 0, 100) * 2.55)
+	a, b := s.a, s.b
+	a.a, b.a = alpha, alpha
+	d := r.height * 0.78
+	cx := r.x + r.width - d * 1.55
+	controls.shape(ui, cid(entry, 61), {cx, r.y + (r.height - d) / 2 - px(t, 6), d, d}, a, .Ellipse)
+	controls.shape(ui, cid(entry, 62), {cx + d * 0.55, r.y + (r.height - d) / 2 + px(t, 6), d, d}, b, .Ellipse)
+	controls.text(ui, {cid(entry, 66), "overview.preview.deck"}, {r.x + px(t, 20), r.y + px(t, 22), r.width * 0.6, px(t, 18)}, field_text(&m.name), 11, soft)
+	controls.text(ui, {cid(entry, 67), "overview.preview.title"}, {r.x + px(t, 20), r.y + px(t, 42), r.width * 0.6, px(t, 36)}, s.title, 25, ink, bold = true)
+	num := fmt.bprintf(m.num_bufs[4][:], "%02d", index + 1)
+	controls.text(ui, {cid(entry, 68), "overview.preview.number"}, {r.x + r.width - px(t, 44), r.y + r.height - px(t, 26), px(t, 28), px(t, 18)}, num, 10, ink, align = .Right)
 }
 
 // tabs_specimen is the tab strip on the Tabs page (first = 0) and in the
@@ -645,6 +769,9 @@ handle :: proc(user_data: rawptr, id: dagda.Object_Id, action: dagda.Action) -> 
 		apply_theme(m)
 		set_status(m, "Scale %v%%", int(m.scale * 100))
 		return true
+	case INSPECT:
+		m.inspecting = !m.inspecting
+		return true
 	}
 	if id >= row_id(0) && id < row_id(ENTRY_COUNT) {
 		show_entry(m, int(id - row_id(0)))
@@ -668,6 +795,10 @@ in_range :: proc(id: dagda.Object_Id, entry, lo, hi: int) -> bool {
 apply_event :: proc(m: ^Model, ev: controls.Event) -> bool {
 	entry := m.entry
 	name := entry_name(entry)
+	// The status strip follows the control used last on the Overview.
+	if name == "overview" && ev.item >= cid(entry, 0) && ev.item < cid(entry, 100) {
+		m.inspect = ev.item
+	}
 	switch ev.kind {
 	case .None:
 		return false
@@ -711,6 +842,9 @@ apply_event :: proc(m: ^Model, ev: controls.Event) -> bool {
 		}
 		set_status(m, "Toggled %d %s", u64(ev.item), ev.checked ? "on" : "off")
 	case .Tab_Selected:
+		if ev.control == THEME_SEG {
+			return handle(m, ev.item, .Activate)
+		}
 		m.tab = ev.index
 		set_status(m, "Tab %d", ev.index)
 	case .Row_Selected:

@@ -593,13 +593,16 @@ keep_text :: proc(ui: ^Ui, s: string) -> string {
 	return out
 }
 
-// label adds a read-only text element in a token text style.
+// label adds a read-only text element in a token text style. Its text starts
+// at rect.x (no inset), so labels line up with the controls beside them.
 Text_Style :: enum u8 {
 	Body,
 	Muted,
 	Small,
-	Title,
+	Title,   // a page title: font_title, bold, text_heading
 	Danger,
+	Heading, // a section heading: font_heading, bold, text_heading
+	Caption, // a field caption or secondary line: font_small, text_muted
 }
 
 label :: proc(ui: ^Ui, info: dagda.Object_Info, rect: dagda.Rect, text: string, style := Text_Style.Body, align := dagda.Label_H_Align.Left) {
@@ -608,17 +611,44 @@ label :: proc(ui: ^Ui, info: dagda.Object_Info, rect: dagda.Rect, text: string, 
 	t := ui.tokens
 	color := t.text
 	size := t.font_body
+	weight: Maybe(dagda.Font_Weight)
 	switch style {
 	case .Body:
-	case .Muted:  color = t.text_muted
-	case .Small:  color, size = t.text_muted, t.font_small
-	case .Title:  size = t.font_title
-	case .Danger: color, size = t.danger, t.font_small
+	case .Muted:   color = t.text_muted
+	case .Small:   color, size = t.text_muted, t.font_small
+	case .Title:   color, size, weight = t.text_heading, t.font_title, .Bold
+	case .Danger:  color, size = t.danger_subtle_text, t.font_small
+	case .Heading: color, size, weight = t.text_heading, t.font_heading, .Bold
+	case .Caption: color, size = t.text_muted, t.font_small
 	}
 	if ui.n_label_styles >= len(ui.label_styles) {
 		full(ui)
 		return
 	}
 	add_element(ui, info, .Label, rect, text)
-	add_label_style(ui, info.id, {box = .None, color = color, font_size = px(t, size), align = align, valign = .Middle})
+	add_label_style(ui, info.id, {box = .None, color = color, font_size = px(t, size), align = align, valign = .Middle, inset = 0, weight = weight})
+}
+
+// shape paints app content among the controls: a rectangle (rounded by
+// radius), or an ellipse with kind = .Ellipse, in canvas units. Use it for
+// artwork, previews and swatches; it is not focusable and takes no input.
+shape :: proc(ui: ^Ui, id: dagda.Object_Id, rect: dagda.Rect, fill: Color, kind := dagda.Element_Kind.Rectangle, radius: f32 = 0, stroke: Color = {}, stroke_width: f32 = 0, role := "") {
+	m := control_begin(ui)
+	defer control_end(ui, m)
+	add_shape(ui, id, role, kind, rect, fill, stroke, stroke_width, radius)
+}
+
+// text adds read-only app text at an explicit size (canvas units, before
+// scale), colour and weight, for content such as a document preview. Text in
+// the app's own chrome should use label and a token style instead.
+text :: proc(ui: ^Ui, info: dagda.Object_Info, rect: dagda.Rect, s: string, size: f32, color: Color, bold := false, align := dagda.Label_H_Align.Left) {
+	m := control_begin(ui)
+	defer control_end(ui, m)
+	t := ui.tokens
+	if ui.n_label_styles >= len(ui.label_styles) {
+		full(ui)
+		return
+	}
+	add_element(ui, info, .Label, rect, s)
+	add_label_style(ui, info.id, {box = .None, color = color, font_size = px(t, size), align = align, valign = .Middle, inset = 0, weight = bold ? dagda.Font_Weight.Bold : nil})
 }

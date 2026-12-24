@@ -161,7 +161,7 @@ measure_canvas_element_with_font :: proc(
 			pad_x = inset
 		}
 		pad_y: f32 = 12
-		m, ok := measure_text_metrics_with_font(font, el.text, px)
+		m, ok := measure_text_metrics_with_font(font, el.text, px, bold = dagda.font_weight_bold(style.weight))
 		if !ok {
 			return {
 				width  = max(el.bounds.width, 0),

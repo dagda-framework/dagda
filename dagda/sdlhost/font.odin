@@ -968,8 +968,8 @@ font_measure_width_face :: proc(font: ^Font, text: string, px_height: f32, style
 	return width
 }
 
-font_measure_width :: proc(font: ^Font, text: string, px_height: f32) -> f32 {
-	return font_measure_width_face(font, text, px_height, {})
+font_measure_width :: proc(font: ^Font, text: string, px_height: f32, bold := false) -> f32 {
+	return font_measure_width_face(font, text, px_height, {style = bold ? .Bold : .Regular})
 }
 
 // Return the nearest caret in a single left-to-right line of UTF-8 text,
@@ -1066,12 +1066,14 @@ font_draw_text :: proc(
 	scale_x: f32 = 1.0,
 	scale_y: f32 = 1.0,
 	device_baseline := false,
+	bold := false,
 ) -> f32 {
 	if !font.loaded || len(text) == 0 {
 		return 0
 	}
-	baseline := y + font_ascender_face(font, px_height, {})
-	return font_draw_text_baseline_face(font, renderer, text, x, baseline, px_height, {}, color, scale_x, scale_y, device_baseline)
+	face := Run_Face{style = bold ? .Bold : .Regular}
+	baseline := y + font_ascender_face(font, px_height, face)
+	return font_draw_text_baseline_face(font, renderer, text, x, baseline, px_height, face, color, scale_x, scale_y, device_baseline)
 }
 
 // The public *_styled procedures and font_draw_text_baseline keep their

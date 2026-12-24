@@ -2612,12 +2612,11 @@ TEXT_BOX_CLIP_INSET :: f32(2)
 // rects are exact physical output pixels and restoring the previous clip
 // preserves odd canvas edges verbatim. Editable fields and read-only labels
 // share it so the same text clips identically in Edit and Present.
-text_box_push_interior_clip :: proc(r: ^sdl.Renderer, bounds: dagda.Rect, scale_x, scale_y: f32) -> (prev_clip: sdl.Rect, prev_enabled: bool) {
+text_box_push_interior_clip :: proc(r: ^sdl.Renderer, bounds: dagda.Rect, scale_x, scale_y: f32, inset: f32 = TEXT_BOX_CLIP_INSET) -> (prev_clip: sdl.Rect, prev_enabled: bool) {
 	prev_enabled = sdl.RenderClipEnabled(r)
 	if prev_enabled {
 		_ = sdl.GetRenderClipRect(r, &prev_clip)
 	}
-	inset := TEXT_BOX_CLIP_INSET
 	cx0 := c.int(math.floor((bounds.x + inset) * scale_x))
 	cy0 := c.int(math.floor((bounds.y + inset) * scale_y))
 	cx1 := c.int(math.ceil((bounds.x + bounds.width - inset) * scale_x))
