@@ -121,6 +121,9 @@ field_draw_box :: proc(
 	cs := frame_canvas_scale(h.frame, zoomed)
 	sx, sy := cs * scale_x, cs * scale_y
 	border_col := focused ? palette.focus_border : palette.border
+	if hb, ok := palette.hover_border.?; ok && !focused && h.has_hovered && h.hovered_id == id {
+		border_col = hb
+	}
 	stroke_w: f32 = focused ? 2 : 1
 
 	draw_rounded_contour :: proc(r: ^sdl.Renderer, box_px: sdl.FRect, g: Graphic, sx, sy: f32) {

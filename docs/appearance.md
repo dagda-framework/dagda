@@ -110,7 +110,7 @@ Live changes are picked up on `SDL_EVENT_SYSTEM_THEME_CHANGED`, `SDL_EVENT_WINDO
 
 ### Deterministic Overrides & Inspection
 
-- **Headless runs (`--snap` / `--tree`) and `dummy`/`offscreen` video drivers**: automatically pin to `dagda.appearance_default()` (`color_scheme = .Dark`, `contrast = .Normal`, `text_scale = 1.0`, `reduced_motion = false`, `has_accent = false`) and `DEFAULT_FONT_PATHS` so both headless snapshots and live `--socket` driver captures under `dummy`/`offscreen` stay pixel-identical across developer machines and CI runners.
+- **Headless runs (`--snap` / `--tree`) and `dummy`/`offscreen` video drivers**: automatically pin to `dagda.appearance_default()` (`color_scheme = .Dark`, `contrast = .Normal`, `text_scale = 1.0`, `reduced_motion = false`, `has_accent = false`) and the bundled Inter (or `DEFAULT_FONT_PATHS` with `App.ui_font = .System`) so both headless snapshots and live `--socket` driver captures under `dummy`/`offscreen` stay pixel-identical across developer machines and CI runners.
 - **Environment overrides** (applied in both live and headless runs):
   - `DAGDA_APPEARANCE_SCHEME=light|dark`
   - `DAGDA_APPEARANCE_ACCENT=#RRGGBB|#RRGGBBAA|none`
@@ -126,7 +126,7 @@ Live changes are picked up on `SDL_EVENT_SYSTEM_THEME_CHANGED`, `SDL_EVENT_WINDO
   - `appearance accent=none`
   - `appearance reset`
 - **Driver inspection & overrides (`{"op":"appearance"}`, `{"op":"prefer"}`, `{"op":"window-info"}`)**:
-  - `{"op":"appearance"}` (access `.Read`) returns the live `System_Appearance` fields (including `"reduce_transparency"`, `"scrollbar_style"`, `"ui_font_family"`, and `"ui_font_size"`), window material state (`"material_requested"`, `"material_active"`, `"transparent"`), plus `"font_path"`.
+  - `{"op":"appearance"}` (access `.Read`) returns the live `System_Appearance` fields (including `"reduce_transparency"`, `"scrollbar_style"`, `"ui_font_family"`, and `"ui_font_size"`), window material state (`"material_requested"`, `"material_active"`, `"transparent"`), plus `"font_path"`, the loaded face as FreeType names it (`"font_family"`, `"font_style"`, e.g. `"Inter Variable"`, `"Regular"`) and `"font_source"` (`"bundled"`, `"system"`, `"env"` for `DAGDA_FONT`, or `"default_paths"`).
   - `{"op":"prefer","reduce_transparency":true|false}` toggles reduced transparency live (immediately disabling native OS window materials and falling back to opaque colours).
   - `{"op":"prefer","scrollbar_style":"overlay"|"always"}` overrides the scrollbar style for the session (`"reset"` or omitting restores the OS/env value).
   - `{"op":"window-info"}` (access `.Read`) reports window dimensions, scales, focus/fullscreen flags, `"transparent"`, `"reduce_transparency"`, `"material_requested"`, `"material_active"`, and `"material_regions"`. See [window-materials.md](window-materials.md).
@@ -149,10 +149,17 @@ On live desktop runs, `sdlhost` resolves the platform's default UI font and fall
 - **Windows (`appearance_windows.odin`)**: resolves the live Windows Fonts directory via `GetWindowsDirectoryW` (supporting non-`C:` installs), queries the OS UI family via `SPI_GETNONCLIENTMETRICS` (`lfMessageFont.lfFaceName`), resolves its file path through `HKLM`/`HKCU` `...\Windows NT\CurrentVersion\Fonts`, and reads the OS fallback chain from `HKLM\...\FontLink\SystemLink` (`REG_MULTI_SZ`), matching `.ttc` collection faces by face name. Fixed filenames under `<WinDir>\Fonts` are only used as a last resort.
 - **Other targets (`appearance_other.odin`)**: uses SDL's cross-platform theme query and preserves `DEFAULT_FONT_PATHS` / `DEFAULT_FALLBACK_FONT_PATHS`.
 
-Precedence order:
+Precedence order for the interface font (the face for text that names no family, host chrome included):
 1. `DAGDA_FONT` environment variable (always wins if set and valid).
-2. Platform system UI font (enabled by default on live desktop runs; disabled on headless `--snap`/`--tree` runs and `dummy`/`offscreen` video drivers unless `DAGDA_FONT_SYSTEM=1`; force-disabled anywhere with `DAGDA_FONT_SYSTEM=0`).
-3. `DEFAULT_FONT_PATHS` (Liberation Sans / DejaVu Sans / Helvetica / Arial).
+2. Bundled Inter, when `App.ui_font` is `.Bundled` (the default). Inter 4.1 (`assets/fonts/inter`, SIL Open Font License 1.1) is compiled into every app and opened from memory, on live and headless runs alike, so captures stay byte-identical across machines. `Font.font_path` and the driver's `"font_path"` report it as `dagda:bundled/InterVariable.ttf`; italic comes from the bundled `InterVariable-Italic.ttf`, opened on first use.
+3. Platform system UI font, when `App.ui_font` is `.System`, `DAGDA_UI_FONT=system` is set, `App.follow_desktop_font` is on, or the app was built with `-define:DAGDA_BUNDLED_FONT=false` (enabled by default on live desktop runs; disabled on headless `--snap`/`--tree` runs and `dummy`/`offscreen` video drivers unless `DAGDA_FONT_SYSTEM=1`; force-disabled anywhere with `DAGDA_FONT_SYSTEM=0`).
+4. `DEFAULT_FONT_PATHS` (Liberation Sans / DejaVu Sans / Helvetica / Arial).
+
+`DAGDA_UI_FONT=system|bundled` overrides `App.ui_font` (it also wins over `follow_desktop_font`). Whichever face is primary, the fallbacks for scripts and emoji it lacks are discovered as above (installed fonts take part on live runs, by `DAGDA_FONT_SYSTEM`), and document and user-content fonts (`App.font_families`, `Text_Style.font_family`, [font-families.md](font-families.md)) are resolved independently of it. The system text scale multiplies Inter's sizes as it does any face's.
+
+Weights: `Label_Style.weight` and `Button_Style.weight` take `.Regular` (400), `.Medium` (500), `.Semibold` (600) or `.Bold` (700). A variable font (Inter, SF, Segoe UI Variable, Adwaita Sans) gets a face per weight with its `wght` axis set and its other axes as the regular face has them; a static family uses its `-Medium` / `-SemiBold` files (Segoe UI's `seguisb.ttf`) when the sibling patterns find them, else the nearest face it has (Medium draws Regular, Semibold draws Bold). Rich text's `bold` stays 700. Measurement, drawing and every glyph, shaping and measurement cache key on the weight.
+
+`-define:DAGDA_BUNDLED_FONT=false` leaves Inter's bytes (about 1.8 MB) out of the executable; the app then starts from the platform font as `.System` does.
 
 ---
 

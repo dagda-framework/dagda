@@ -2612,12 +2612,11 @@ TEXT_BOX_CLIP_INSET :: f32(2)
 // rects are exact physical output pixels and restoring the previous clip
 // preserves odd canvas edges verbatim. Editable fields and read-only labels
 // share it so the same text clips identically in Edit and Present.
-text_box_push_interior_clip :: proc(r: ^sdl.Renderer, bounds: dagda.Rect, scale_x, scale_y: f32) -> (prev_clip: sdl.Rect, prev_enabled: bool) {
+text_box_push_interior_clip :: proc(r: ^sdl.Renderer, bounds: dagda.Rect, scale_x, scale_y: f32, inset: f32 = TEXT_BOX_CLIP_INSET) -> (prev_clip: sdl.Rect, prev_enabled: bool) {
 	prev_enabled = sdl.RenderClipEnabled(r)
 	if prev_enabled {
 		_ = sdl.GetRenderClipRect(r, &prev_clip)
 	}
-	inset := TEXT_BOX_CLIP_INSET
 	cx0 := c.int(math.floor((bounds.x + inset) * scale_x))
 	cy0 := c.int(math.floor((bounds.y + inset) * scale_y))
 	cx1 := c.int(math.ceil((bounds.x + bounds.width - inset) * scale_x))
@@ -2647,6 +2646,10 @@ text_edit_draw :: proc(
 	scale_x: f32 = 1.0,
 	scale_y: f32 = 1.0,
 	skip_gradient := false,
+	// false when the caller already synced the scroll against the window
+	// frame (draw_label_with_opacity paints into a local frame, where the
+	// element's window bounds lie outside the canvas).
+	sync_scroll := true,
 ) {
 	r := h.renderer
 	zoomed := frame_element_zoomed(h.frame, id)
@@ -2817,7 +2820,9 @@ text_edit_draw :: proc(
 			return
 		}
 
-		text_edit_sync_scroll(&h.text_edit, &h.font, h.frame, h.app.text_edit, h.app.editable_text_targets, h.app.multiline_text_targets)
+		if sync_scroll {
+			text_edit_sync_scroll(&h.text_edit, &h.font, h.frame, h.app.text_edit, h.app.editable_text_targets, h.app.multiline_text_targets)
+		}
 		scroll := text_edit_clamped_scroll(&h.text_edit, &h.font, h.frame, id, bounds, committed, true)
 		draw_x := tx - scroll
 
@@ -2889,7 +2894,7 @@ text_edit_draw :: proc(
 	// sharing layout, scroll, selection, preedit, and caret coordinates.
 	mtx, first_line_y, mpx, line_h, _, _ := text_edit_multiline_layout(h.frame, bounds, zoomed, id)
 	vis := text_edit_visible_rect(h.frame, bounds, zoomed)
-	if focused {
+	if focused && sync_scroll {
 		text_edit_sync_scroll(&h.text_edit, &h.font, h.frame, h.app.text_edit, h.app.editable_text_targets, h.app.multiline_text_targets)
 	}
 	sx, sy := text_edit_clamped_scroll_2d(&h.text_edit, &h.font, h.frame, id, bounds, committed, focused, true)

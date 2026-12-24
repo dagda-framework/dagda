@@ -606,6 +606,15 @@ jobs:
           SDL_VIDEODRIVER=dummy DAGDA_DAMAGE_CHECK=1 python3 examples/kit/tests/e2e_kit.py
           SDL_VIDEODRIVER=offscreen DAGDA_DAMAGE_CHECK=1 python3 examples/kit/tests/e2e_kit.py --no-build
 
+      - name: An ordinary window from stock controls in the default theme (settings form)
+        env:
+          SDL_AUDIODRIVER: dummy
+          NO_AT_BRIDGE: "1"
+        run: |
+          ./scripts/odin.sh check examples/settings-form -collection:dagda=. -target:darwin_arm64
+          ./scripts/odin.sh check examples/settings-form -collection:dagda=. -target:windows_amd64
+          SDL_VIDEODRIVER=dummy python3 examples/settings-form/tests/e2e_settings_form.py
+
       - name: Upload the control gallery captures
         if: always()
         uses: actions/upload-artifact@v4
@@ -613,6 +622,34 @@ jobs:
           name: controls-gallery-captures
           if-no-files-found: ignore
           path: build/gallery-captures
+
+      - name: Interaction states of the default controls (rest, hover, pressed, focus, disabled, error)
+        env:
+          SDL_AUDIODRIVER: dummy
+          NO_AT_BRIDGE: "1"
+        run: python3 tests/controls/state_specimens.py build/state-specimens
+
+      - name: Compare the default theme with its approved reference screenshots
+        env:
+          SDL_AUDIODRIVER: dummy
+          SDL_VIDEODRIVER: dummy
+        run: python3 tests/controls/reference_check.py build/reference-check
+
+      - name: Upload reference differences
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: reference-check
+          if-no-files-found: ignore
+          path: build/reference-check
+
+      - name: Upload the interaction-state specimens
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: controls-state-specimens
+          if-no-files-found: ignore
+          path: build/state-specimens
 
       - name: Run the dagda CLI separate-process test and type-check it for macOS and Windows
         env:

@@ -338,7 +338,7 @@ def main():
         good = f.read()
 
     print("== a build that exits during startup keeps the saved state", flush=True)
-    edit(main_odin, "\tstate: App\n\tapp_init(&state)\n", "\tstate: App\n\tapp_init(&state)\n\tif true { os.exit(4) }\n")
+    edit(main_odin, "\tstate := new(App)\n\tapp_init(state)\n", "\tstate := new(App)\n\tapp_init(state)\n\tif true { os.exit(4) }\n")
     dev.expect(lambda l: "exited during startup (exit 4)" in l, "startup exit")
     with open(state_file) as f:
         kept = json.load(f)

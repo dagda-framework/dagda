@@ -659,6 +659,7 @@ dh_label_style :: proc(hv: ^u64, st: dagda.Label_Style) {
 	if v, ok := st.align.?; ok { dh_bool(hv, true); dh_int(hv, int(v)) } else { dh_bool(hv, false) }
 	if v, ok := st.valign.?; ok { dh_bool(hv, true); dh_int(hv, int(v)) } else { dh_bool(hv, false) }
 	if v, ok := st.inset.?; ok { dh_bool(hv, true); dh_f32(hv, v) } else { dh_bool(hv, false) }
+	if v, ok := st.weight.?; ok { dh_bool(hv, true); dh_int(hv, int(v)) } else { dh_bool(hv, false) }
 }
 
 @(private = "file")
@@ -686,6 +687,8 @@ dh_button_style :: proc(h: ^Host, hv: ^u64, st: dagda.Button_Style) {
 	dh_maybe_color(hv, st.icon_tint)
 	dh_maybe_color(hv, st.icon_hover_tint)
 	dh_maybe_color(hv, st.icon_disabled_tint)
+	if v, ok := st.weight.?; ok { dh_bool(hv, true); dh_int(hv, int(v)) } else { dh_bool(hv, false) }
+	dh_bool(hv, st.icon_trailing)
 }
 
 @(private = "file")
@@ -973,7 +976,7 @@ damage_element_bounds_px :: proc(
 	}
 	box := scale_frect({b.x, b.y, b.width, b.height}, scale_x, scale_y)
 	pad := i32(2)
-	if h.focus.has_focus && h.focus.focused_id == el.info.id {
+	if focus_ring_visible(&h.focus, el.info.id) {
 		pad = max(pad, i32(math.ceil(3 * max(scale_x, scale_y))) + 2)
 	}
 	paint := damage_frect_to_px(box, pad)
@@ -1062,9 +1065,10 @@ damage_element_bounds_px :: proc(
 				}
 				if top < f32(clip.y + clip.h) && bottom > f32(clip.y) {
 					layout := button_text_layout(h, el, face, frame_text_scale(h.frame, el.zoomed))
-					pad_x := max(ext.x, 1) * layout.px * scale_x + 4
-					tx0 := min(layout.text.x, face.x) * scale_x - pad_x
-					tx1 := max(layout.text.x + layout.text.width, face.x + face.width) * scale_x + pad_x
+					// The run's own ink past its advance (text_ink_overhang).
+					pad_l, pad_r := text_ink_pad_x(font, el.text, layout.px, scale_x, {style = font_weight_style(font, layout.weight)})
+					tx0 := min(layout.text.x * scale_x - pad_l, face.x * scale_x)
+					tx1 := max((layout.text.x + layout.text.width) * scale_x + pad_r, (face.x + face.width) * scale_x)
 					paint = damage_union_rect(paint, damage_frect_to_px({tx0, top, tx1 - tx0, bottom - top}, 2))
 				}
 			}
@@ -1098,9 +1102,10 @@ damage_element_bounds_px :: proc(
 					if top < f32(clip.y + clip.h) && bottom > f32(clip.y) {
 						tw := font_measure_width(font, el.text, px)
 						tx := label_single_line_x(b, tw, {}, 0, false)
-						pad_x := max(ext.x, 1) * px * scale_x + 4
-						tx0 := min(tx, b.x) * scale_x - pad_x
-						tx1 := max(tx + tw, b.x + b.width) * scale_x + pad_x
+						// The run's own ink past its advance (text_ink_overhang).
+						pad_l, pad_r := text_ink_pad_x(font, el.text, px, scale_x)
+						tx0 := min(tx * scale_x - pad_l, b.x * scale_x)
+						tx1 := max((tx + tw) * scale_x + pad_r, (b.x + b.width) * scale_x)
 						paint = damage_union_rect(paint, damage_frect_to_px({tx0, top, tx1 - tx0, bottom - top}, 2))
 					}
 				}
@@ -1137,8 +1142,12 @@ damage_hash_element :: proc(
 	dh_string(&hv, el.text)
 
 	// Focus ring.
-	has_ring := h.focus.has_focus && h.focus.focused_id == el.info.id
+	has_ring := focus_ring_visible(&h.focus, el.info.id)
 	dh_bool(&hv, has_ring)
+	// Pointer state: a field's hover edge and parts that follow a control
+	// (Graphic.state_of) read it.
+	dh_bool(&hv, h.has_hovered && h.hovered_id == el.info.id)
+	dh_bool(&hv, h.has_pressed && h.pressed_id == el.info.id)
 
 	// Rotation, shadow, gradient.
 	dh_f32(&hv, dagda.rotation_of(h.frame, el.info.id))

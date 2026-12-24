@@ -167,6 +167,11 @@ Button_Style :: struct {
 	icon_tint:          Maybe(Color), // defaults to button text colour
 	icon_hover_tint:    Maybe(Color), // defaults to icon_tint
 	icon_disabled_tint: Maybe(Color), // defaults to button disabled_text colour
+	// Text weight (see Font_Weight), appended last. nil keeps the regular face.
+	weight:             Maybe(Font_Weight),
+	// icon_trailing puts the icon after the text instead of before it, as
+	// for a "Continue →" button. Ignored for an icon-only button.
+	icon_trailing:      bool,
 }
 
 Button_Style_Entry :: struct {
@@ -196,8 +201,9 @@ button_style_is_set :: proc(s: Button_Style) -> bool {
 	_, r := s.icon_tint.?
 	_, u := s.icon_hover_tint.?
 	_, v := s.icon_disabled_tint.?
+	_, w := s.weight.?
 	return a || b || c || d || e || f || g || h || i || j || k || l || m || n || o || p || q ||
-		s.icon_image_id != 0 || r || u || v
+		s.icon_image_id != 0 || r || u || v || w
 }
 
 // button_style_face_is_set reports whether any face/surface field (excluding

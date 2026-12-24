@@ -88,6 +88,7 @@ measure_canvas_element_for_host :: proc(h: ^Host, el: dagda.Canvas_Element, max_
 			h.font.registered = h.app.font_families
 			editable := text_edit_is_target(h.app.text_edit, h.app.editable_text_targets, id)
 			px: f32 = 24
+			weight := dagda.Font_Weight.Regular
 			if editable {
 				if fs, ok := dagda.field_style_lookup(h.app.field_styles, id); ok {
 					if size, ok_sz := dagda.field_style_font_size(fs); ok_sz {
@@ -99,12 +100,13 @@ measure_canvas_element_for_host :: proc(h: ^Host, el: dagda.Canvas_Element, max_
 				if size, ok := dagda.label_style_font_size(style); ok {
 					px = size
 				}
+				weight = style.weight.? or_else .Regular
 			}
 			styled.id = id
 			pad_x := LABEL_INSET
 			pad_y: f32 = 12
 			avail_w := (wraps && max_width > 0) ? max(max_width - 2 * pad_x, 1) : f32(0)
-			if m, ok := measure_styled_text_with_font(&h.font, el.text, px, styled, h.app.paragraph_indents, avail_w, fam, h.app.paragraph_tab_stops); ok {
+			if m, ok := measure_styled_text_with_font(&h.font, el.text, px, styled, h.app.paragraph_indents, avail_w, fam, h.app.paragraph_tab_stops, weight); ok {
 				return {
 					width  = math.ceil(m.size.width) + 2 * pad_x,
 					height = math.ceil(m.size.height) + 2 * pad_y,
@@ -126,7 +128,29 @@ measure_canvas_element_for_host :: proc(h: ^Host, el: dagda.Canvas_Element, max_
 			}
 		}
 	}
+	if el.kind == .Button {
+		// The weight button_draw paints with (Button_Style.weight).
+		for entry in h.app.button_styles {
+			if entry.id == el.info.id && dagda.button_style_is_set(entry.style) {
+				return measure_button_with_font(&h.font, el.text, entry.style.weight.? or_else .Regular)
+			}
+		}
+	}
 	return measure_canvas_element_with_font(&h.font, el, h.app.label_styles, max_width)
+}
+
+// measure_button_with_font is a Button's intrinsic size: its text at weight
+// plus the default box padding.
+@(private = "file")
+measure_button_with_font :: proc(font: ^Font, text: string, weight: dagda.Font_Weight) -> dagda.Size {
+	px: f32 = 18
+	pad_x: f32 = 16
+	pad_y: f32 = 11
+	tw := font_measure_width(font, text, px, weight)
+	return {
+		width  = math.ceil(tw) + 2 * pad_x,
+		height = math.ceil(px) + 2 * pad_y,
+	}
 }
 
 // measure_canvas_element_with_font computes the intrinsic logical size of a
@@ -161,7 +185,7 @@ measure_canvas_element_with_font :: proc(
 			pad_x = inset
 		}
 		pad_y: f32 = 12
-		m, ok := measure_text_metrics_with_font(font, el.text, px)
+		m, ok := measure_text_metrics_with_font(font, el.text, px, weight = style.weight.? or_else .Regular)
 		if !ok {
 			return {
 				width  = max(el.bounds.width, 0),
@@ -175,14 +199,7 @@ measure_canvas_element_with_font :: proc(
 		}
 
 	case .Button:
-		px: f32 = 18
-		pad_x: f32 = 16
-		pad_y: f32 = 11
-		tw := font_measure_width(font, el.text, px)
-		return {
-			width  = math.ceil(tw) + 2 * pad_x,
-			height = math.ceil(px) + 2 * pad_y,
-		}
+		return measure_button_with_font(font, el.text, .Regular)
 
 	case .Frame, .Handle, .Rectangle, .Ellipse, .Line, .Image, .Path, .Custom:
 		return {

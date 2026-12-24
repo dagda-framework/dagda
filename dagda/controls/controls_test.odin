@@ -432,7 +432,9 @@ test_review_capacity_is_atomic :: proc(t: ^testing.T) {
 	button(&ui, {2, "second"}, {0, 30, 100, 25}, "B")
 	canvas := ui_end(&ui)
 	testing.expect(t, ui.overflow)
-	testing.expect_value(t, len(canvas.elements), 1)
+	// The first button and its depth shape; nothing of the second.
+	testing.expect_value(t, len(canvas.elements), 2)
+	testing.expect_value(t, canvas.elements[1].info.id, dagda.Object_Id(1))
 	_, active := activate(&ui, 2)
 	testing.expect(t, !active, "dropped button must not activate")
 }
@@ -601,6 +603,51 @@ test_tokens_follow_system_appearance :: proc(t: ^testing.T) {
 	}
 }
 
+@(private = "file")
+thumb_over :: proc(fg, bg: Color) -> Color {
+	a := f64(fg.a) / 255.0
+	mix :: proc(f, b: u8, a: f64) -> u8 { return u8(f64(f) * a + f64(b) * (1 - a) + 0.5) }
+	return {mix(fg.r, bg.r, a), mix(fg.g, bg.g, a), mix(fg.b, bg.b, a), 255}
+}
+
+// Text on every enabled button face, at rest, hovered and pressed, keeps
+// 4.5:1 (WCAG 1.4.3). A translucent or clear face is composed over the
+// sheet and the surface it sits on. Disabled faces are exempt (1.4.3).
+@(test)
+test_button_states_meet_text_contrast :: proc(t: ^testing.T) {
+	for hc in ([?]bool{false, true}) do for scheme in Scheme do for v in Button_Variant do for selected in ([?]bool{false, true}) {
+		k := tokens(scheme, 1, hc)
+		s := button_style(k, v, selected)
+		text := s.text.? or_else k.text
+		State :: struct { name: string, face: Maybe(Color) }
+		states := [?]State{{"rest", s.fill}, {"hover", s.hover}, {"pressed", s.pressed}}
+		for st in states do for bg in ([?]Color{k.sheet, k.surface}) {
+			face := thumb_over(st.face.? or_else Color{}, bg)
+			c := contrast(text, face)
+			testing.expectf(t, c >= 4.5, "%v (high contrast %v) %v selected=%v %s: text %v on %v is %.2f:1",
+				scheme, hc, v, selected, st.name, text, face, c)
+		}
+	}
+}
+
+// The slider thumb is white; its edge (or, with none, the thumb itself) is
+// 3:1 against the sheet and the surface, and the edge or the fill 3:1
+// against the unfilled track it rests on (WCAG 1.4.11).
+@(test)
+test_slider_thumb_is_findable :: proc(t: ^testing.T) {
+	white := Color{255, 255, 255, 255}
+	for hc in ([?]bool{false, true}) do for scheme in Scheme {
+		k := tokens(scheme, 1, hc)
+		edge := k.thumb_border.a > 0 ? k.thumb_border : white
+		for bg in ([?]Color{k.sheet, k.surface}) {
+			testing.expectf(t, contrast(edge, bg) >= 3, "%v hc=%v thumb edge %v on %v: %.2f", scheme, hc, edge, bg, contrast(edge, bg))
+		}
+		// On the track, the edge or the white fill sets the thumb apart.
+		on_track := max(contrast(edge, k.track), contrast(white, k.track))
+		testing.expectf(t, on_track >= 3, "%v hc=%v thumb on track: %.2f", scheme, hc, on_track)
+	}
+}
+
 @(test)
 test_palette_of_scrollbar_tokens :: proc(t: ^testing.T) {
 	for scheme in Scheme {
@@ -609,9 +656,14 @@ test_palette_of_scrollbar_tokens :: proc(t: ^testing.T) {
 		trk, has_trk := pal.scrollbar_track.?
 		thm, has_thm := pal.scrollbar_thumb.?
 		act, has_act := pal.scrollbar_thumb_active.?
-		testing.expect(t, has_trk && trk == tok.surface_sunken)
-		testing.expect(t, has_thm && thm == tok.border_strong)
-		testing.expect(t, has_act && act == tok.accent)
+		// No track at rest; a neutral translucent thumb that still meets
+		// 3:1 non-text contrast over the sheet and the surface (WCAG 1.4.11),
+		// and is stronger while dragged.
+		testing.expect(t, has_trk && trk.a == 0)
+		testing.expect(t, has_thm && has_act && act.a > thm.a)
+		for bg in ([]Color{tok.sheet, tok.surface}) {
+			testing.expectf(t, contrast(thumb_over(thm, bg), bg) >= 3, "%v thumb over %v: %.2f", scheme, bg, contrast(thumb_over(thm, bg), bg))
+		}
 	}
 }
 

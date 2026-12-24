@@ -26,6 +26,7 @@ SCROLL_LINE_STEP             :: f32(32)
 SCROLLBAR_THICKNESS          :: f32(10)
 SCROLLBAR_MARGIN             :: f32(2)
 SCROLLBAR_MIN_THUMB          :: f32(24)
+SCROLLBAR_CLASSIC_PAINT      :: f32(6) // painted width of a classic thumb
 SCROLLBAR_OVERLAY_THIN       :: f32(6)
 SCROLLBAR_OVERLAY_WIDE       :: f32(9)
 SCROLLBAR_OVERLAY_MARGIN     :: f32(3)
@@ -982,6 +983,18 @@ scroll_overlay_hbar_rects :: proc(sc: dagda.Resolved_Scroll_Container, expand: f
 	return track, thumb, true
 }
 
+// scroll_classic_thumb_paint is the painted part of a classic thumb: the
+// gutter-wide hit rectangle narrowed to SCROLLBAR_CLASSIC_PAINT, centred.
+@(private = "package")
+scroll_classic_thumb_paint :: proc(thumb: dagda.Rect, vertical: bool) -> dagda.Rect {
+	if vertical {
+		w := min(thumb.width, SCROLLBAR_CLASSIC_PAINT)
+		return {thumb.x + (thumb.width - w) * 0.5, thumb.y, w, thumb.height}
+	}
+	hgt := min(thumb.height, SCROLLBAR_CLASSIC_PAINT)
+	return {thumb.x, thumb.y + (thumb.height - hgt) * 0.5, thumb.width, hgt}
+}
+
 @(private = "package")
 scroll_draw_bars :: proc(h: ^Host, scale_x, scale_y: f32) {
 	if len(h.frame.scroll_containers) == 0 {
@@ -1046,9 +1059,12 @@ scroll_draw_bars :: proc(h: ^Host, scale_x, scale_y: f32) {
 			is_drag := h.scroll.dragging && h.scroll.drag_id == sc.id && !h.scroll.drag_horizontal
 			th_col := is_drag ? chrome.scrollbar_thumb_active : chrome.scrollbar_thumb
 			if th_col.a != 0 {
-				th_px := scale_frect({thumb.x, thumb.y, thumb.width, thumb.height}, scale_x, scale_y)
-				sdl.SetRenderDrawColor(r, th_col.r, th_col.g, th_col.b, th_col.a)
-				fill_rect_snapped(r, th_px)
+				// The thumb's hit area spans the gutter; it paints as a
+				// rounded pill inset within it.
+				pt := scroll_classic_thumb_paint(thumb, true)
+				th_px := scale_frect({pt.x, pt.y, pt.width, pt.height}, scale_x, scale_y)
+				rad := min(th_px.w, th_px.h) * 0.5
+				field_fill_rounded_rect_clipped(r, th_px, rad, rad, scroll_scale_alpha(th_col, 1), {inner = th_px})
 			}
 		}
 		if track, thumb, ok := scroll_hbar_rects(sc); ok {
@@ -1060,9 +1076,12 @@ scroll_draw_bars :: proc(h: ^Host, scale_x, scale_y: f32) {
 			is_drag := h.scroll.dragging && h.scroll.drag_id == sc.id && h.scroll.drag_horizontal
 			th_col := is_drag ? chrome.scrollbar_thumb_active : chrome.scrollbar_thumb
 			if th_col.a != 0 {
-				th_px := scale_frect({thumb.x, thumb.y, thumb.width, thumb.height}, scale_x, scale_y)
-				sdl.SetRenderDrawColor(r, th_col.r, th_col.g, th_col.b, th_col.a)
-				fill_rect_snapped(r, th_px)
+				// The thumb's hit area spans the gutter; it paints as a
+				// rounded pill inset within it.
+				pt := scroll_classic_thumb_paint(thumb, false)
+				th_px := scale_frect({pt.x, pt.y, pt.width, pt.height}, scale_x, scale_y)
+				rad := min(th_px.w, th_px.h) * 0.5
+				field_fill_rounded_rect_clipped(r, th_px, rad, rad, scroll_scale_alpha(th_col, 1), {inner = th_px})
 			}
 		}
 	}

@@ -101,9 +101,12 @@ label_build_styled_layout :: proc(
 		multiline := label_is_multiline(el.text)
 		default_align = style.align.? or_else (multiline ? dagda.Label_H_Align.Left : dagda.Label_H_Align.Center)
 		default_valign = style.valign.? or_else (multiline ? dagda.Label_V_Align.Top : dagda.Label_V_Align.Middle)
-		if inset, ok := dagda.label_style_inset(style); ok {
-			override_pad_x = inset * frame_canvas_scale(frame, el.zoomed)
-		}
+	}
+	// An explicit inset is the gap between the label's sides and its text on
+	// both paths, so a label drawn in a named family (text_families) or with
+	// styled runs keeps the inset a plain label has.
+	if inset, ok := dagda.label_style_inset(style); ok {
+		override_pad_x = inset * frame_canvas_scale(frame, el.zoomed)
 	}
 	return styled_text_layout_build(
 		font,
@@ -124,6 +127,7 @@ label_build_styled_layout :: proc(
 		hovered_action_id = hovered_action_id,
 		el_links = el_links,
 		el_images = el_images,
+		base_weight = style.weight.? or_else .Regular,
 	)
 }
 

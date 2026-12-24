@@ -579,7 +579,7 @@ plan_configs :: proc(s: ^State) -> string {
 run_app :: proc(s: ^State, dir: string, cmd: []string, extra: []string) -> (code: int, timed_out: bool) {
 	env_base, _ := os.environ(context.allocator)
 	env := make([dynamic]string)
-	drop := []string{"SDL_VIDEODRIVER=", "SDL_VIDEO_DRIVER=", "SDL_RENDER_DRIVER=", "DAGDA_APPEARANCE_", "DAGDA_REDUCED_MOTION=", "DAGDA_FONT_SYSTEM=", "DAGDA_DEV_STATE=", "DAGDA_DEV_STOP=", "DAGDA_SKIN="}
+	drop := []string{"SDL_VIDEODRIVER=", "SDL_VIDEO_DRIVER=", "SDL_RENDER_DRIVER=", "DAGDA_APPEARANCE_", "DAGDA_REDUCED_MOTION=", "DAGDA_FONT_SYSTEM=", "DAGDA_UI_FONT=", "DAGDA_DEV_STATE=", "DAGDA_DEV_STOP=", "DAGDA_SKIN="}
 	outer: for e in env_base {
 		for d in drop {
 			if strings.has_prefix(e, d) {

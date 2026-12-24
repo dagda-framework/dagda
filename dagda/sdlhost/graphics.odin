@@ -49,6 +49,35 @@ Graphic :: struct {
 	// Optional in-window backdrop blur (#443). When surface.backdrop_blur is
 	// also set, the surface's backdrop_blur takes precedence.
 	backdrop_blur: Maybe(dagda.Backdrop_Blur),
+	// Pointer state from another element, appended last. While the element
+	// state_of is hovered (or pressed), hover_* (pressed_*) replace fill and
+	// stroke; nil keeps the resting colour. This lets the parts of a
+	// control (a checkbox's box, a switch's track) answer the pointer over
+	// the control's own hit area. state_of 0 follows nothing.
+	state_of:                   dagda.Object_Id,
+	hover_fill, hover_stroke:     Maybe(dagda.Color),
+	pressed_fill, pressed_stroke: Maybe(dagda.Color),
+}
+
+// graphic_apply_state swaps in g's hover or pressed colours while the element
+// it follows (g.state_of) is hovered or pressed.
+@(private = "package")
+graphic_apply_state :: proc(h: ^Host, g: Graphic) -> Graphic {
+	if g.state_of == 0 {
+		return g
+	}
+	out := g
+	pressed := (h.has_pressed && h.pressed_id == g.state_of) ||
+	           (h.focus.has_space_pending && h.focus.space_pending_id == g.state_of)
+	hovered := h.has_hovered && h.hovered_id == g.state_of
+	if pressed {
+		if c, ok := g.pressed_fill.?; ok { out.fill = c } else if c, ok := g.hover_fill.?; ok { out.fill = c }
+		if c, ok := g.pressed_stroke.?; ok { out.stroke = c } else if c, ok := g.hover_stroke.?; ok { out.stroke = c }
+	} else if hovered {
+		if c, ok := g.hover_fill.?; ok { out.fill = c }
+		if c, ok := g.hover_stroke.?; ok { out.stroke = c }
+	}
+	return out
 }
 
 // --- Dashed strokes (#240) -------------------------------------------------

@@ -475,7 +475,10 @@ def main() -> int:
                 and g2_v2 != g2_v1
                 and g1_v2_max < g1_v1_max - 15
                 and g2_v2_max < g2_v1_max - 15
-                and abs(g1_v2_max - g2_v2_max) <= 2
+                # The focused field's mask ends at its caret, which sits at
+                # the advance of "é" (past its ink by the side bearing plus
+                # the caret's width), so allow a few pixels between the two.
+                and abs(g1_v2_max - g2_v2_max) <= 4
             ):
                 break
             if time.monotonic() >= deadline:

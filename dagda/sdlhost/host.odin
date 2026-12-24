@@ -490,6 +490,16 @@ App :: struct {
 	// the host loads the face it always has (fontconfig sans-serif on Linux,
 	// GNOME's font-name on GNOME) and only reports the desktop font.
 	follow_desktop_font: bool,
+	// Where the interface font (text that names no family, host chrome
+	// included) comes from. .Bundled (the default) is Inter, compiled into
+	// the app, on live and headless runs alike; .System is the platform's
+	// interface font on live runs (DEFAULT_FONT_PATHS headless), as before
+	// v0.27. DAGDA_UI_FONT=system|bundled overrides it, follow_desktop_font
+	// implies .System, and DAGDA_FONT wins over all of them. Document and
+	// user-content fonts (font_families, Text_Style.font_family) and the
+	// fallbacks for scripts and emoji are the same either way. A build with
+	// -define:DAGDA_BUNDLED_FONT=false has no Inter and behaves as .System.
+	ui_font: Ui_Font_Source,
 	// Optional app-owned flag that hides the menu bar, for example while a
 	// presentation takes the whole window. Borrowed like the slices above: the
 	// pointed-to bool stays valid until run returns and is written only from
@@ -1982,44 +1992,45 @@ host_draw_element_at :: proc(
 	}
 
 	// Visible focus ring around the keyboard-focused element.
-	if h.focus.has_focus && h.focus.focused_id == el.info.id {
+	if focus_ring_visible(&h.focus, el.info.id) {
 		ring_col := transition_scale_sdl_alpha(to_sdl_color(host_palette(h).focus_ring.? or_else dagda.Color{255, 206, 84, 255}), el_opacity)
 		old_ring_blend: sdl.BlendMode
 		if el_opacity < 1 {
 			sdl.GetRenderDrawBlendMode(r, &old_ring_blend)
 			sdl.SetRenderDrawBlendMode(r, sdl.BLENDMODE_BLEND)
 		}
-		// Continuous rounded focus ring when the focused element uses .Continuous corners (#441).
+		// The ring follows the element's own corners, circular or continuous
+		// (#441), 3 points outside it; square elements get a square ring.
 		ring_corner_style := dagda.Corner_Style.Circular
 		ring_radius: f32 = 0
 		switch el.kind {
 		case .Button:
-			if bs, ok := host_button_style_of(h, el.info.id); ok && bs.corner_style == .Continuous {
+			if bs, ok := host_button_style_of(h, el.info.id); ok {
 				if cr, has_cr := bs.corner_radius.?; has_cr && cr > 0 {
-					ring_corner_style = .Continuous
+					ring_corner_style = bs.corner_style
 					ring_radius = cr
 				}
 			}
 		case .Label:
-			if fs, ok := dagda.field_style_of(h.frame, el.info.id); ok && fs.corner_style == .Continuous {
+			if fs, ok := dagda.field_style_of(h.frame, el.info.id); ok {
 				if cr, has_cr := dagda.field_style_corner_radius(fs); has_cr && cr > 0 {
-					ring_corner_style = .Continuous
+					ring_corner_style = fs.corner_style
 					ring_radius = cr
 				}
 			}
 		case .Rectangle, .Image, .Frame:
-			if g, ok := host_graphic_of(h, el.info.id); ok && g.corner_style == .Continuous && g.corner_radius > 0 {
-				ring_corner_style = .Continuous
+			if g, ok := host_graphic_of(h, el.info.id); ok && g.corner_radius > 0 {
+				ring_corner_style = g.corner_style
 				ring_radius = g.corner_radius
 			}
 		case .Custom:
-			if layer := custom_layer_of(h, el.info.id); layer != nil && layer.drawing.corner_style == .Continuous && layer.drawing.corner_radius > 0 {
-				ring_corner_style = .Continuous
+			if layer := custom_layer_of(h, el.info.id); layer != nil && layer.drawing.corner_radius > 0 {
+				ring_corner_style = layer.drawing.corner_style
 				ring_radius = layer.drawing.corner_radius
 			}
 		case .Ellipse, .Line, .Handle, .Path:
 		}
-		if ring_corner_style == .Continuous && ring_radius > 0 {
+		if ring_radius > 0 {
 			ring_outer := scale_frect(sdl.FRect{x = rect.x - 3, y = rect.y - 3, w = rect.w + 6, h = rect.h + 6}, scale_x, scale_y)
 			ring_clip := canvas_outer_rect(ring_outer)
 			prev_rc: sdl.Rect
@@ -2038,7 +2049,7 @@ host_draw_element_at :: proc(
 					stroke        = {ring_col.r, ring_col.g, ring_col.b, ring_col.a},
 					stroke_width  = 2,
 					corner_radius = ring_radius * cs + 3,
-					corner_style  = .Continuous,
+					corner_style  = ring_corner_style,
 				}
 				draw_contour(r, ring_outer, ring_g, false, scale_x, scale_y, ring_clip)
 				sdl.SetRenderDrawBlendMode(r, ring_blend)
@@ -3647,6 +3658,9 @@ host_dispatch_key_event :: proc(h: ^Host, ev: ^sdl.Event) -> (needs_rebuild: boo
 			h.rshift_held = true
 		} else if k, ok := held_modifier_key(ev.key.key); ok {
 			h.mods_held += {k}
+		} else if h.focus.ring_hidden {
+			h.focus.ring_hidden = false // keyboard use shows the ring again
+			h.needs_redraw = true
 		}
 	case .KEY_UP:
 		if ev.key.key == sdl.K_LSHIFT {
@@ -4330,6 +4344,10 @@ host_dispatch_mouse_event :: proc(h: ^Host, ev: ^sdl.Event) -> bool {
 		}
 
 	case .MOUSE_BUTTON_DOWN:
+		if !h.focus.ring_hidden {
+			h.focus.ring_hidden = true // pointer use hides the ring
+			h.needs_redraw = true
+		}
 		if ev.button.button == sdl.BUTTON_LEFT {
 			hover, zoned := hover_target(h, h.hover.point)
 			id, hit, region := hover.target_id, hover.has_target, hover.region
@@ -5277,7 +5295,7 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 	startup_timing_phase(&startup_timing, &startup_timing.sdl_init_ms)
 
 	deterministic := headless || appearance_is_headless_driver(string(sdl.GetCurrentVideoDriver()))
-	if !font_init_ex(&h.font, appearance_use_system_fonts(deterministic), h.app.follow_desktop_font, lazy = true) {
+	if !font_init_ex(&h.font, appearance_use_system_fonts(deterministic), h.app.follow_desktop_font, lazy = true, ui_font = h.app.ui_font) {
 		return 1
 	}
 	if h.app.disable_smooth_text { h.font.legacy_text = true }

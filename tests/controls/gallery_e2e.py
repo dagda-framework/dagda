@@ -386,7 +386,7 @@ def run(video):
         # The theme follows the system appearance until one is chosen; the
         # explicit choice then holds against system changes; System follows
         # again. Headless runs start from the dark default.
-        LIGHT, DARK = (0xF4, 0xF5, 0xF7), (0x16, 0x19, 0x1F)
+        LIGHT, DARK = (0xF4, 0xF5, 0xF7), (0x1E, 0x20, 0x26)  # the status strip surface
         def sheet():
             png = tmp / "sheet.png"
             s.cli("capture", "--out", str(png))
@@ -407,8 +407,26 @@ def run(video):
         s.system("reset")
         check(f"{video}: reset returns to the dark default", sheet() == DARK, sheet())
 
+        # Keyboard focus scrolls the page: at 200% the Overview's list is
+        # below the fold; tabbing to it brings the focused row into the page's
+        # scroll viewport (its clip), and the row stays the one a click hits.
+        s.show("overview")
+        s.invoke(17)  # the scale menu's 200% option
+        check(f"{video}: 200% scale chosen", s.one(id=25)["text"] == "200%", s.one(id=25)["text"])
+        rows = [10054, 10055, 10056, 10057]
+        before = s.one(id=10055)
+        check(f"{video}: list starts below the fold (not visible)", before.get("visible_canvas_bounds") is None, before)
+        s.focus(rows)
+        row = s.one(id=s.focused())
+        b = row["bounds"]
+        check(f"{video}: focused row scrolled wholly into view", row.get("visible_canvas_bounds") == b, row)
+        hit = subprocess.run([str(CLIENT), str(s.sock), "hit-test", str(round(b["x"] + b["width"] / 2)), str(round(b["y"] + b["height"] / 2))],
+                             capture_output=True, text=True, encoding="utf-8", env=s.env, timeout=30).stdout
+        check(f"{video}: the scrolled row is hit where it is drawn", f'"id":{row["id"]}' in hit.replace(" ", ""), hit)
+        s.invoke(15)  # back to 100%
+
         # Themes reach the pixels: the sheet colour in a corner.
-        for theme_id, sheet in ((12, (0x16, 0x19, 0x1F)), (11, (0xF4, 0xF5, 0xF7))):
+        for theme_id, sheet in ((12, (0x1E, 0x20, 0x26)), (11, (0xF4, 0xF5, 0xF7))):
             s.invoke(theme_id)
             png = tmp / f"theme-{theme_id}.png"
             s.cli("capture", "--out", str(png))

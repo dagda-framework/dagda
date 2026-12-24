@@ -105,6 +105,12 @@ Icon :: enum u16 {
 	Unlock,
 	Star,
 	Settings,
+
+	// Appended for the default theme: the system appearance, an inspector and
+	// a console or log.
+	Monitor,
+	Scan,
+	Terminal,
 }
 
 @(private = "file")
@@ -416,6 +422,18 @@ ICON_TABLE := [Icon]Icon_Def{
 	.Settings = {
 		name = "settings",
 		svg  = SVG_HEAD + `<circle cx="12" cy="12" r="3"/><path d="M10.3 2.3h3.4l0.6 2.5a7.2 7.2 0 0 1 2.2 1.3l2.4-0.8 1.7 3-1.9 1.7a7.2 7.2 0 0 1 0 2.6l1.9 1.7-1.7 3-2.4-0.8a7.2 7.2 0 0 1-2.2 1.3l-0.6 2.5h-3.4l-0.6-2.5a7.2 7.2 0 0 1-2.2-1.3l-2.4 0.8-1.7-3 1.9-1.7a7.2 7.2 0 0 1 0-2.6l-1.9-1.7 1.7-3 2.4 0.8a7.2 7.2 0 0 1 2.2-1.3z"/>` + SVG_TAIL,
+	},
+	.Monitor = {
+		name = "monitor",
+		svg  = SVG_HEAD + `<rect x="2" y="3" width="20" height="14" rx="2" ry="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/>` + SVG_TAIL,
+	},
+	.Scan = {
+		name = "scan",
+		svg  = SVG_HEAD + `<path d="M3 7V5a2 2 0 0 1 2-2h2"/><path d="M17 3h2a2 2 0 0 1 2 2v2"/><path d="M21 17v2a2 2 0 0 1-2 2h-2"/><path d="M7 21H5a2 2 0 0 1-2-2v-2"/>` + SVG_TAIL,
+	},
+	.Terminal = {
+		name = "terminal",
+		svg  = SVG_HEAD + `<rect x="3" y="3" width="18" height="18" rx="2" ry="2"/><path d="M7 15l3-3-3-3"/><path d="M12 15h5"/>` + SVG_TAIL,
 	},
 }
 

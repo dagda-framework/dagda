@@ -31,8 +31,12 @@ IMG_BUTTON_PRESSED :: u64(905)
 IMG_BUTTON_DISABLED :: u64(906)
 IMG_FIELD :: u64(907)
 IMG_CARD :: u64(908)
+IMG_WORDMARK :: u64(920)
+
+// The Dagda wordmark, one colour; the sidebar tints it with the heading colour.
+wordmark_svg := #load("../../assets/brand/dagda-wordmark.svg")
 IMG_PANEL :: u64(909)
-IMAGE_COUNT :: 8
+IMAGE_COUNT :: 9
 
 // Nine-slice art is 12x12 pixels with 4-pixel corners.
 SLICE_PX :: 12
@@ -121,6 +125,7 @@ skin_art_init :: proc(art: ^Skin_Art) {
 	for id, k in ids {
 		art.images[2 + k] = {id = id, format = .RGBA, width = SLICE_PX, height = SLICE_PX, bytes = art.nine[k][:]}
 	}
+	art.images[8] = {id = IMG_WORDMARK, format = .SVG, bytes = wordmark_svg, sampling = .Smooth}
 	art.control_stops = {{0, hex(0xF4F2EE)}, {0.5, hex(0xD4D0C8)}, {1, hex(0xBEBAB2)}}
 	art.hover_stops = {{0, hex(0xFFFFFF)}, {0.5, hex(0xE2DED6)}, {1, hex(0xCCC8C0)}}
 	art.pressed_stops = {{0, hex(0xB4B0A8)}, {0.5, hex(0xC8C4BC)}, {1, hex(0xD4D0C8)}}
@@ -140,6 +145,7 @@ flat_skin :: proc() -> controls.Skin {
 	light := controls.tokens(.Light)
 	light.sheet, light.surface, light.surface_raised, light.surface_sunken = hex(0xF7F7F5), hex(0xFFFFFF), hex(0xFFFFFF), hex(0xEFEFEA)
 	light.border, light.border_strong = hex(0xDCDCD5), hex(0x6E6E66)
+	light.control_border, light.text_heading = hex(0xCFCFC7), hex(0x161614)
 	light.text, light.text_muted = hex(0x1F1F1C), hex(0x5C5C55)
 	light.accent, light.accent_hover, light.accent_pressed = hex(0x0F766E), hex(0x0D6961), hex(0x0B5952)
 	light.control, light.control_hover, light.control_pressed = hex(0xEEEEE8), hex(0xE4E4DD), hex(0xD8D8D0)
@@ -149,6 +155,7 @@ flat_skin :: proc() -> controls.Skin {
 	dark := controls.tokens(.Dark)
 	dark.sheet, dark.surface, dark.surface_raised, dark.surface_sunken = hex(0x141615), hex(0x1C1F1E), hex(0x242827), hex(0x101211)
 	dark.border, dark.border_strong = hex(0x323836), hex(0x7A8481)
+	dark.control_border, dark.text_heading = hex(0x3C4240), hex(0xF2F5F4)
 	dark.text, dark.text_muted = hex(0xE6EAE8), hex(0x9BA6A2)
 	dark.accent, dark.accent_hover, dark.accent_pressed = hex(0x0F766E), hex(0x0D6961), hex(0x0B5952)
 	dark.control, dark.control_hover, dark.control_pressed = hex(0x262A29), hex(0x2F3432), hex(0x1F2221)
@@ -175,6 +182,7 @@ bevelled_skin :: proc(art: ^Skin_Art) -> controls.Skin {
 	// The bevels draw every rim, so the border token is transparent: a
 	// border stroke would cover the bevel's outer pixel.
 	t.border, t.border_strong = hex(0x808080, 0), hex(0x404040)
+	t.control_border = t.border // the bevel is the edge
 	t.text, t.text_muted = hex(0x000000), hex(0x303030)
 	t.accent, t.accent_hover, t.accent_pressed, t.text_on_accent = hex(0x000080), hex(0x0000A0), hex(0x000060), hex(0xFFFFFF)
 	t.control, t.control_hover, t.control_pressed = hex(0xD4D0C8), hex(0xE2DED6), hex(0xC4C0B8)
@@ -209,6 +217,7 @@ textured_skin :: proc() -> controls.Skin {
 	// The nine-slice art draws its own rims, so the border token is
 	// transparent: a border stroke would cover the art's outer pixel.
 	t.border, t.border_strong = hex(0xB9A27C, 0), hex(0x6B5435)
+	t.control_border = t.border // the nine-slice rim is the edge
 	t.text, t.text_muted = hex(0x2B1D0E), hex(0x5A4630)
 	t.accent, t.accent_hover, t.accent_pressed, t.text_on_accent = hex(0x8B4513), hex(0x7A3C10), hex(0x66320D), hex(0xFFF8EC)
 	t.control, t.control_hover, t.control_pressed = hex(0xDCC28F), hex(0xE6D0A4), hex(0xC9AD74)
@@ -273,55 +282,42 @@ build_skins :: proc(m: ^Model, entry: int, r: dagda.Rect) {
 		picks[i] = {info = {cid(entry, 1 + i), roles[i]}, text = labels[i], toggle = name == current}
 	}
 	top := r.y + wrapped_toolbar(ui, cid(entry, 0), "gallery.skins", {r.x, r.y, min(r.width, controls.px(t, 460)), 0}, picks[:]) + g
-	bottom := r.y + r.height
-	fits :: proc(y, h, bottom: f32) -> bool { return y + h <= bottom }
-	// The field and the panel go in a second column when there is room.
+	// The field, the panel and the size menu go in a second column when there
+	// is room; otherwise everything is one column and the page scrolls.
 	x2, y := r.x, top
 	two := r.width >= 2 * w + g
 	if two {
 		x2 = r.x + w + g
 	}
-	if fits(y, h, bottom) {
-		bw := (w - g) / 2
-		controls.button(ui, {cid(entry, 10), "skins.save"}, {r.x, y, bw, h}, "Save")
-		controls.button(ui, {cid(entry, 11), "skins.continue"}, {r.x + bw + g, y, bw, h}, "Continue", .Primary)
-		y += h + g
-	}
-	if fits(y, h, bottom) {
-		controls.checkbox(ui, {cid(entry, 12), "skins.checkbox"}, {r.x, y, w, h}, "Snap to grid", m.skin_check)
-		y += h + g / 2
-	}
-	if fits(y, h, bottom) {
-		controls.toggle_switch(ui, {cid(entry, 13), "skins.switch"}, {r.x, y, w, h}, "Autosave", m.skin_switch)
-		y += h + g / 2
-	}
-	if fits(y, h, bottom) {
-		controls.slider(ui, {cid(entry, 14), "skins.slider"}, {r.x, y, w, h}, m.skin_slider, 0, 100)
-		y += h + g
-	}
-	// A list dropdown: its open list is host chrome, painted with the
-	// skin's chrome surfaces (skin_palette).
-	if fits(y, h, bottom) {
-		sizes := SIZE_TEXTS
-		controls.button(ui, {SIZE_BUTTON_ID(entry), "skins.size"}, {r.x, y, (w - g) / 2, h}, sizes[m.skin_size])
-		for &o, i in m.size_opts {
-			o = {info = {cid(entry, 31 + i), "skins.size.option"}, text = sizes[i]}
-		}
-		m.dropdowns[0] = {id = SIZE_BUTTON_ID(entry), kind = .List, options = m.size_opts[:], selected = cid(entry, 31 + m.skin_size)}
-		y += h + g
-	}
+	bw := (w - g) / 2
+	controls.button(ui, {cid(entry, 10), "skins.save"}, {r.x, y, bw, h}, "Save")
+	controls.button(ui, {cid(entry, 11), "skins.continue"}, {r.x + bw + g, y, bw, h}, "Continue", .Primary)
+	y += h + g
+	controls.checkbox(ui, {cid(entry, 12), "skins.checkbox"}, {r.x, y, w, h}, "Snap to grid", m.skin_check)
+	y += h + g / 2
+	controls.toggle_switch(ui, {cid(entry, 13), "skins.switch"}, {r.x, y, w, h}, "Autosave", m.skin_switch)
+	y += h + g / 2
+	controls.slider(ui, {cid(entry, 14), "skins.slider"}, {r.x, y, w, h}, m.skin_slider, 0, 100)
+	y += h + g
 	if two {
 		y = top
 	}
 	fh := controls.px(t, 72)
-	if fits(y, fh, bottom) {
-		controls.text_input(ui, {cid(entry, 15), "skins.field"}, {x2, y, w, fh}, "Title", field_text(&m.skin_field), "Untitled")
-		y += fh + g
+	controls.text_input(ui, {cid(entry, 15), "skins.field"}, {x2, y, w, fh}, "Title", field_text(&m.skin_field), "Untitled")
+	y += fh + g
+	ph := controls.px(t, 48)
+	// A panel in the skin's surface role, its label inside.
+	controls.panel(ui, cid(entry, 16), {x2, y, w, ph})
+	controls.label(ui, {cid(entry, 17), "pane.label"}, {x2 + controls.px(t, 12), y + controls.px(t, 8), w - controls.px(t, 24), controls.px(t, 20)}, "A panel", .Caption)
+	y += ph + g
+	// A list dropdown: its open list is host chrome, painted with the
+	// skin's chrome surfaces (skin_palette).
+	sizes := SIZE_TEXTS
+	controls.button(ui, {SIZE_BUTTON_ID(entry), "skins.size"}, {x2, y, bw, h}, sizes[m.skin_size])
+	for &o, i in m.size_opts {
+		o = {info = {cid(entry, 31 + i), "skins.size.option"}, text = sizes[i]}
 	}
-	ph := controls.px(t, 64)
-	if fits(y, ph, bottom) {
-		pane(ui, cid(entry, 16), {x2, y, w, ph}, "A panel")
-	}
+	m.dropdowns[0] = {id = SIZE_BUTTON_ID(entry), kind = .List, options = m.size_opts[:], selected = cid(entry, 31 + m.skin_size)}
 }
 
 SIZE_TEXTS :: [3]string{"Size 12", "Size 14", "Size 18"}
@@ -335,6 +331,14 @@ on_dropdown :: proc(user_data: rawptr, choice: sdlhost.Dropdown_Choice) -> sdlho
 	m := (^Model)(user_data)
 	if choice.kind != .Option {
 		return .Refused
+	}
+	if choice.option_id == SCALE_100 || choice.option_id == SCALE_150 || choice.option_id == SCALE_200 {
+		_ = handle(m, choice.option_id, .Activate)
+		return .Accepted
+	}
+	if choice.option_id >= page_option_id(0) && choice.option_id < page_option_id(ENTRY_COUNT) {
+		_ = handle(m, row_id(int(choice.option_id - page_option_id(0))), .Activate)
+		return .Accepted
 	}
 	for i in 0 ..< len(m.size_opts) {
 		if choice.option_id == cid(m.entry, 31 + i) {

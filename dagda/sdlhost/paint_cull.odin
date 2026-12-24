@@ -6,6 +6,78 @@ import "core:c"
 import "core:unicode"
 import sdl "vendor:sdl3"
 
+// TEXT_INK_MARGIN is added, in device pixels, to a run's measured ink
+// overhang: hinting can move an outline edge by up to a pixel and the
+// antialiasing or LCD filter spreads coverage one more.
+TEXT_INK_MARGIN :: f32(4)
+
+// text_ink_overhang is how far the ink of text, shaped at px in face,
+// reaches past its advance box [0, width] on the left and on the right, in
+// logical pixels: each glyph's outline extent placed at its shaped position,
+// GPOS offsets included, so attached marks count where they paint. This is
+// the run's real ink, where the face's bounding box (font_text_ink_extent)
+// bounds the widest glyph in the font: 2.58 em for Inter, though Latin text
+// overhangs by a few hundredths of an em. ok is false when the ink cannot be
+// measured this way (no shaper, a colour or bitmap glyph, a glyph that does
+// not load); callers then fall back to the face-wide bound.
+text_ink_overhang :: proc(font: ^Font, text: string, px: f32, face: Run_Face = {}) -> (left, right: f32, ok: bool) {
+	if len(text) == 0 || !(px > 0) { return 0, 0, true }
+	s := shaper_get(font)
+	if s == nil { return }
+	line := shape_line(font, text, px, face)
+	if line == nil { return }
+	scale := f32(line.px)
+	lo, hi := f32(0), line.width
+	for sg in line.glyphs {
+		if sg.face == nil { continue }
+		ext, found := s.ink_x[{sg.face, sg.id}]
+		if !found {
+			ft, _ := shaped_face_ft(font, sg.face)
+			if ft == nil { return }
+			if font_is_color(ft) {
+				// A colour glyph is a scaled bitmap: the extent of the one
+				// drawn at this size.
+				g := shaped_glyph_get(font, s, sg.face, sg.id, line.px)
+				if g == nil { return }
+				if g.width > 0 {
+					ext = {f32(g.bearing_x) / scale, f32(g.bearing_x + g.width) / scale}
+				}
+				// Bitmap extents depend on the size: not cached per glyph.
+			} else {
+				if ft.units_per_EM == 0 { return }
+				// Unscaled and unhinted: the design outline in font units,
+				// with the face's variation instance applied.
+				if FT_Load_Glyph(ft, u32(sg.id), FT_LOAD_NO_SCALE | FT_LOAD_NO_HINTING | FT_LOAD_NO_BITMAP) != 0 { return }
+				m := ft.glyph.metrics
+				upem := f32(ft.units_per_EM)
+				if m.width > 0 {
+					ext = {f32(m.horiBearingX) / upem, f32(m.horiBearingX + m.width) / upem}
+				}
+				s.ink_x[{sg.face, sg.id}] = ext
+			}
+		}
+		if ext[1] <= ext[0] { continue } // no ink (a space)
+		lo = min(lo, sg.x + ext[0] * scale)
+		hi = max(hi, sg.x + ext[1] * scale)
+	}
+	// Positions are at the shaped (rounded) size; the text is drawn at px.
+	k := px / scale
+	return max(-lo, 0) * k, max(hi - line.width, 0) * k, true
+}
+
+// text_ink_pad_x is how far past its advance box, in device pixels at
+// scale sx, a line of text drawn at px in face can paint: its measured
+// overhang (text_ink_overhang) plus TEXT_INK_MARGIN, or, when that cannot be
+// measured, the face-wide em bound padded as before.
+text_ink_pad_x :: proc(font: ^Font, text: string, px, sx: f32, face: Run_Face = {}) -> (left, right: f32) {
+	if l, r, ok := text_ink_overhang(font, text, px, face); ok {
+		return l * sx + TEXT_INK_MARGIN, r * sx + TEXT_INK_MARGIN
+	}
+	ext := font_text_ink_extent(font, text)
+	pad := max(ext.x, 1) * px * sx + TEXT_INK_MARGIN
+	return pad, pad
+}
+
 paint_intersects :: proc(b: sdl.FRect, clip: sdl.Rect) -> bool {
 	return b.x < f32(clip.x + clip.w) && b.y < f32(clip.y + clip.h) &&
 		b.x + b.w > f32(clip.x) && b.y + b.h > f32(clip.y)
@@ -89,11 +161,24 @@ text_marks :: proc(text: string) -> (has_mark, stacked: bool) {
 
 @(private = "file")
 font_primary_draws :: proc(font: ^Font, ch: rune) -> bool {
+	if !fallback_wanted(ch) { return true }
 	switch ch {
 	case 0x200D, 0x20E3, 0xFE0F: return false // joins or selects an emoji
 	}
 	if emoji_presentation(ch) || unicode.is_emoji_modifier(ch) { return false }
 	return FT_Get_Char_Index(font.face, c.ulong(ch)) != 0
+}
+
+// fallback_wanted reports whether a code point the primary face lacks is
+// worth opening the system fallback faces for. U+FFFC (OBJECT REPLACEMENT
+// CHARACTER) stands in for an inline object, such as a markdown image that
+// did not load: it stays in the text so byte offsets, selection and the
+// caret are unchanged, but finding a face that draws it would open every
+// fallback font (about 60 MB with Inter, which lacks the glyph). The
+// primary face's .notdef draws in its place.
+@(private = "package")
+fallback_wanted :: proc(ch: rune) -> bool {
+	return ch != 0xFFFC
 }
 
 // The advance can overflow a legacy element. Test the vertical ink band
@@ -105,16 +190,23 @@ text_band_visible :: proc(h: ^Host, el: dagda.Resolved_Element, b: dagda.Rect, p
 	if !text_rows_visible(font, el.text, b, font_ink_extent_y_bound(font)*px*sy + 2, px, sy, clip) { return false }
 	ext := font_text_ink_extent(font, el.text)
 	if ext.y < font_ink_extent_y_bound(font) && !text_rows_visible(font, el.text, b, max(ext.y, 1)*px*sy + 2, px, sy, clip) { return false }
-	pad_x := max(ext.x, 1)*px*sx + 2
-	if b.x*sx-pad_x < f32(clip.x+clip.w) && (b.x+b.width)*sx+pad_x > f32(clip.x) { return true }
+	// Horizontally, the run's own ink (text_ink_overhang) past its advance.
+	face := Run_Face{}
+	if el.kind == .Button {
+		if st, ok := host_button_style_of(h, el.info.id); ok {
+			face.style = font_weight_style(font, st.weight.? or_else .Regular)
+		}
+	}
+	pad_l, pad_r := text_ink_pad_x(font, el.text, px, sx, face)
+	if b.x*sx-pad_l < f32(clip.x+clip.w) && (b.x+b.width)*sx+pad_r > f32(clip.x) { return true }
 	if el.kind == .Button {
 		layout := button_text_layout(h, el, b, frame_text_scale(h.frame, el.zoomed))
-		x, width, px_actual := layout.text.x, layout.text.width, layout.px
-		return text_advance_visible(font, el.text, px_actual, x, width, sx, pad_x, clip)
+		l, r := text_ink_pad_x(font, el.text, layout.px, sx, face)
+		return text_advance_visible(layout.text.x, layout.text.width, sx, l, r, clip)
 	}
 	width := font_measure_width(font, el.text, px)
 	x := label_single_line_x(b, width, {}, 0, false)
-	return text_advance_visible(font, el.text, px, x, width, sx, pad_x, clip)
+	return text_advance_visible(x, width, sx, pad_l, pad_r, clip)
 }
 
 // text_rows_visible reports whether text whose faces' ink reaches pad_y
@@ -136,14 +228,11 @@ text_rows_visible :: proc(font: ^Font, text: string, b: dagda.Rect, pad_y, px, s
 	return false
 }
 
-text_advance_visible :: proc(font: ^Font, text: string, px, x, width, sx, pad: f32, clip: sdl.Rect) -> bool {
-	left, right := x, x+width
-	if line := shape_line(font, text, px, {}); line != nil {
-		for glyph in line.glyphs {
-			left, right = min(left, x+glyph.x), max(right, x+glyph.x)
-		}
-	}
-	return left*sx-pad < f32(clip.x+clip.w) && right*sx+pad > f32(clip.x)
+// text_advance_visible reports whether a line whose advance box is
+// [x, x + width] (logical) and whose ink reaches pad_l and pad_r device
+// pixels past it can touch the clip's columns.
+text_advance_visible :: proc(x, width, sx, pad_l, pad_r: f32, clip: sdl.Rect) -> bool {
+	return x*sx-pad_l < f32(clip.x+clip.w) && (x+width)*sx+pad_r > f32(clip.x)
 }
 
 // Called after transition bounds and the popover prelude. Exceptional paint

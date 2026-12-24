@@ -164,6 +164,11 @@ on_action :: proc(user_data: rawptr, inv: sdlhost.Action_Invocation) -> bool {
   - `on_focus_change` hears what focus left and entered;
   - the arrow keys of a Toolbar work at once, and Tab continues from the
     new element.
+- **Focus visible.** A pointer press hides the focus ring without moving
+  focus away (a clicked tab strip or list still takes the arrow keys); the
+  next key that is not a modifier shows it again, like the web's
+  `:focus-visible`. The ring follows the element's own corners, circular
+  or continuous.
 - **Drivers.** `{"op":"focus-set","id":N}` (Mutate) applies the same rules
   at once. The read op `{"op":"focus"}` does not move focus, and `invoke`
   activates without taking focus. A driver can also press the app's own

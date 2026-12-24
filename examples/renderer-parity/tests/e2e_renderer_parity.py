@@ -15,6 +15,10 @@ Checks:
   3. examples/controls-gallery Buttons page (960x640): toolbar separator at
      x=212 (1x) / x=423 (2x) and opaque background strips match software
      with 0 diff; max diff <= 2 per channel across the entire frame.
+  3b. The default theme as shipped (bundled Inter) on the gallery's Overview
+     and Buttons pages in light and dark: max diff <= 2 per channel, except
+     stroked marks (check mark, dropdown chevron), and curved edges over
+     other anti-aliased edges (illustration circles, slider track ends: <= 4).
   4. examples/dashed-strokes on GPU at 1x and 2x: dashes on filled contours
      are painted above the fill, interiors match software exactly, and total
      differing pixels stay within the 8cccaff baseline (<= 1354 px at 1x on
@@ -297,30 +301,96 @@ def check_controls_gallery(gallery: Path, out: Path, base_env: dict, video: str,
         w1, h1, b1 = sw_img
         w2, h2, b2 = gpu_img
 
-        # Toolbar separator column x=212 (1x) / x=423 (2x) must be painted and match exactly.
+        # The sidebar's right divider (x=195, 1 point) and the toolbar's
+        # bottom divider (y=51) must be painted and match exactly.
         if scale == 1:
-            bg_col = pixel(b1, w1, 204, 15)
-            sep_col = pixel(b1, w1, 212, 15)
-            assert sep_col != bg_col, f"toolbar separator missing on software at (212,15): {sep_col}"
-            assert pixel(b2, w2, 212, 15) == sep_col, f"toolbar separator mismatch on {gpu}"
+            bg_col = pixel(b1, w1, 190, 300)
+            sep_col = pixel(b1, w1, 195, 300)
+            assert sep_col != bg_col, f"sidebar divider missing on software at (195,300): {sep_col}"
+            assert pixel(b2, w2, 195, 300) == sep_col, f"sidebar divider mismatch on {gpu}"
+            assert pixel(b1, w1, 600, 51) != pixel(b1, w1, 600, 46), "toolbar divider missing on software at (600,51)"
             exact_boxes = [
-                ("toolbar.separator", 210, 7, 215, 37),
-                ("sidebar.bg", 4, 585, 180, 620),
-                ("content.bg", 620, 596, 940, 628),
+                ("sidebar.divider", 194, 60, 197, 580),
+                ("toolbar.divider", 300, 49, 900, 54),
+                ("sidebar.bg", 4, 600, 180, 630),
+                ("status.bg", 620, 608, 940, 636),
             ]
         else:
-            bg_col = pixel(b1, w1, 408, 30)
-            sep_col = pixel(b1, w1, 423, 30)
-            assert sep_col != bg_col, f"toolbar separator missing on software 2x at (423,30): {sep_col}"
-            assert pixel(b2, w2, 423, 30) == sep_col, f"toolbar separator mismatch on {gpu} 2x"
+            bg_col = pixel(b1, w1, 380, 600)
+            sep_col = pixel(b1, w1, 391, 600)
+            assert sep_col != bg_col, f"sidebar divider missing on software 2x at (391,600): {sep_col}"
+            assert pixel(b2, w2, 391, 600) == sep_col, f"sidebar divider mismatch on {gpu} 2x"
             exact_boxes = [
-                ("toolbar.separator.2x", 420, 14, 428, 74),
-                ("sidebar.bg.2x", 8, 1170, 360, 1240),
-                ("content.bg.2x", 1240, 1192, 1880, 1256),
+                ("sidebar.divider.2x", 388, 120, 394, 1160),
+                ("toolbar.divider.2x", 600, 98, 1800, 108),
+                ("sidebar.bg.2x", 8, 1200, 360, 1260),
+                ("status.bg.2x", 1240, 1216, 1880, 1272),
             ]
 
         assert_exact_boxes(f"controls-gallery buttons {gpu} {tag}", sw_img, gpu_img, exact_boxes)
-        assert_max_diff(f"controls-gallery buttons {gpu} {tag}", sw_img, gpu_img, max_tol=2)
+        # The toolbar's scale menu ends in the host dropdown chevron, a
+        # stroked mark that anti-aliases differently on GPU renderers (like
+        # the Overview's check marks above), so its box is left out.
+        chevron = (924, 18, 944, 34) if scale == 1 else (1848, 36, 1888, 68)
+        assert_max_diff(f"controls-gallery buttons {gpu} {tag}", sw_img, gpu_img, max_tol=2, exclude_boxes=(chevron,))
+
+
+def check_default_theme(gallery: Path, out: Path, base_env: dict, video: str, gpu: str):
+    """The default theme as it ships (bundled Inter, no skin) on the gallery's
+    Overview and Buttons pages, light and dark: every pixel within 2 levels
+    of software. Two exceptions, both located from the tree: the stroked
+    check mark and the toolbar's dropdown chevron anti-alias differently on
+    GPU renderers and are left out, and curved edges blended over another
+    anti-aliased edge (the illustration circles, a slider's rounded track
+    ends) may differ by 4."""
+    mac = sys.platform == "darwin"
+    runs = [("1x", 0, 1)]
+    if mac or video == "wayland":
+        runs.append(("2x", 1, 2))
+    env = {k: v for k, v in base_env.items() if k not in ("DAGDA_FONT", "DAGDA_FONT_SYSTEM", "DAGDA_UI_FONT")}
+    for page in ("overview", "buttons"):
+        for theme in ("light", "dark"):
+            for tag, density, scale in runs:
+                name = f"default-{page}-{theme}-{tag}"
+                sw_png, sw_tree = out / f"{name}-sw.png", out / f"{name}-sw.json"
+                gpu_dir = out / f"{name}-gpu"
+                gpu_dir.mkdir(exist_ok=True)
+                args = [str(gallery), "--entry", page, "--theme", theme, "--size", "960x640"]
+                sw_env = dict(env, SDL_VIDEODRIVER=video if density == 1 else "dummy", SDL_RENDER_DRIVER="software",
+                              DAGDA_SDL_HIGH_PIXEL_DENSITY=str(density))
+                gpu_env = dict(env, SDL_VIDEODRIVER=video, SDL_RENDER_DRIVER=gpu, DAGDA_SDL_HIGH_PIXEL_DENSITY=str(density))
+                subprocess.run([*args, "--snap", str(sw_png), "--tree", str(sw_tree)],
+                               env=sw_env, check=True, timeout=60, stdout=subprocess.DEVNULL)
+                subprocess.run([*args, "--final-frame", str(gpu_dir)], env=gpu_env, check=True, timeout=60, stdout=subprocess.DEVNULL)
+                sw_img, gpu_img = decode_png_rgb(sw_png), decode_png_rgb(gpu_dir / "frame.png")
+                tree = json.loads(sw_tree.read_text())
+
+                def box(b, pad):
+                    return (int(b["x"] * scale) - pad, int(b["y"] * scale) - pad,
+                            int((b["x"] + b["width"]) * scale) + 1 + pad, int((b["y"] + b["height"]) * scale) + 1 + pad)
+
+                marks = [(924 * scale, 18 * scale, 944 * scale, 34 * scale)]  # dropdown chevron
+                for cb in (e for e in tree["elements"] if e["role"] in ("overview.checkbox", "gallery.checkbox")):
+                    cbx = cb["bounds"]
+                    for e in tree["elements"]:
+                        b = e["bounds"]
+                        if (e["kind"] == "rectangle" and b["width"] == b["height"] and b["width"] < 24 and
+                                cbx["x"] <= b["x"] and b["x"] + b["width"] <= cbx["x"] + cbx["width"] and
+                                cbx["y"] <= b["y"] and b["y"] + b["height"] <= cbx["y"] + cbx["height"]):
+                            marks.append(box(b, 2 * scale))  # the checkbox's box and its mark
+                # Curved edges blended over another anti-aliased edge: the
+                # illustration circles, and the rounded end caps of thin pill
+                # shapes (a slider's track and its fill over it).
+                curved = [box(e["bounds"], scale) for e in tree["elements"] if e["kind"] == "ellipse"]
+                for e in tree["elements"]:
+                    b = e["bounds"]
+                    if e["kind"] == "rectangle" and b["height"] <= 8 and b["width"] > 2 * b["height"]:
+                        hgt = b["height"]
+                        curved.append(box({**b, "width": hgt}, scale))
+                        curved.append(box({**b, "x": b["x"] + b["width"] - hgt, "width": hgt}, scale))
+                label = f"default theme {page} {theme} {gpu} {tag}"
+                assert_max_diff(label, sw_img, gpu_img, max_tol=2, exclude_boxes=tuple(marks + curved))
+                assert_max_diff(f"{label} (curved edges)", sw_img, gpu_img, max_tol=4, exclude_boxes=tuple(marks))
 
 
 def check_dashed_strokes(dashed_app: Path, out: Path, base_env: dict, video: str, gpu: str):
@@ -388,6 +458,7 @@ def main():
     check_parity_fixture(app, out, base_env, video, gpu)
     check_partial_repaint(app, client, out, base_env, video, gpu)
     check_controls_gallery(gallery, out, base_env, video, gpu)
+    check_default_theme(gallery, out, base_env, video, gpu)
     check_dashed_strokes(dashed_app, out, base_env, video, gpu)
 
 

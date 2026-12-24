@@ -43,7 +43,7 @@ OUTPUTS = {
     "SKILL.md": {"png": ["my-app.png", "my-app-after-invoke.png"], "tree": ["my-app.json"]},
 }
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
-SOURCES = ("scripts", "dagda", "examples", "benchmarks", ".tools", "dagda.lock", "AGENTS.md", "docs", "skills")
+SOURCES = ("scripts", "dagda", "assets", "examples", "benchmarks", ".tools", "dagda.lock", "AGENTS.md", "docs", "skills")
 
 
 def sh_blocks(text):

@@ -570,7 +570,7 @@ test_damage_offscreen_label_opacity_and_rotation_lines :: proc(t: ^testing.T) {
 		rotations             = a.rotations[:],
 		spell_check           = {targets = a.spell_ids[:], provider = .Bundled, fallback = transmute([]u8)dict},
 	}
-	if !testing.expect(t, font_init_ex(&h.font, false)) {
+	if !testing.expect(t, font_init(&h.font)) {
 		sdl.DestroyRenderer(r)
 		sdl.DestroySurface(surf)
 		return
@@ -913,10 +913,15 @@ test_damage_text_pad_uses_only_faces_that_draw_it :: proc(t: ^testing.T) {
 		ascii := bound(&h, kind, "Total: 42", box, window)
 		testing.expectf(t, ascii.x >= 600 - near_x && ascii.x + ascii.w <= 760 + near_x, "%v ASCII x pad %v", kind, ascii)
 		testing.expectf(t, ascii.y >= 500 - near_y && ascii.y + ascii.h <= 530 + near_y, "%v ASCII y pad %v", kind, ascii)
+		// Vertically a fallback-drawn string takes every loaded face's
+		// bound; horizontally only its glyphs' own ink (text_ink_overhang),
+		// so the fallback's 8 em box pads no column.
 		cyrillic := bound(&h, kind, "Total: Ж", box, window)
-		testing.expectf(t, cyrillic.x <= 600 - far && cyrillic.y <= 500 - far, "%v fallback pad %v", kind, cyrillic)
+		testing.expectf(t, cyrillic.y <= 500 - far, "%v fallback y pad %v", kind, cyrillic)
+		testing.expectf(t, cyrillic.x >= 600 - near_x && cyrillic.x + cyrillic.w <= 760 + near_x, "%v fallback x pad %v", kind, cyrillic)
 		emoji := bound(&h, kind, "Total \u2764\ufe0f", box, window)
-		testing.expectf(t, emoji.x <= 600 - far && emoji.y <= 500 - far, "%v emoji pad %v", kind, emoji)
+		testing.expectf(t, emoji.y <= 500 - far, "%v emoji y pad %v", kind, emoji)
+		testing.expectf(t, emoji.x >= 600 - near_x && emoji.x + emoji.w <= 760 + near_x, "%v emoji x pad %v", kind, emoji)
 	}
 	// Combining marks still triple the label's vertical pad.
 	plain := bound(&h, .Label, "A", box, window)
@@ -926,12 +931,13 @@ test_damage_text_pad_uses_only_faces_that_draw_it :: proc(t: ^testing.T) {
 	below := bound(&h, .Label, "Total: Ж", {600, 4000, 160, 30}, window)
 	testing.expectf(t, below.w <= 0 || below.h <= 0, "offscreen row %v", below)
 
-	// Paint culling: a clip 100 px right of the box is beyond the primary
-	// face's ink but within the fallback's.
+	// Paint culling: a clip 100 px right of the box is beyond the ink of
+	// both strings, whichever face draws them; the box's own columns are not.
 	px := f32(24)
 	clip := sdl.Rect{760 + 100, 510, 4, 4}
 	ascii_el := dagda.Resolved_Element{info = {id = 7}, kind = .Label, text = "Total: 42", bounds = box}
 	testing.expect(t, !text_band_visible(&h, ascii_el, box, px, 1, 1, clip))
 	cyr_el := dagda.Resolved_Element{info = {id = 7}, kind = .Label, text = "Total: Ж", bounds = box}
-	testing.expect(t, text_band_visible(&h, cyr_el, box, px, 1, 1, clip))
+	testing.expect(t, !text_band_visible(&h, cyr_el, box, px, 1, 1, clip))
+	testing.expect(t, text_band_visible(&h, cyr_el, box, px, 1, 1, {758, 510, 4, 4}))
 }

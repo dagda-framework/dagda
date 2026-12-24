@@ -271,7 +271,11 @@ def run(binary, client, env, tmp, passed):
         assert kinds[-2:] == ["spelling.ignore", "spelling.add"], kinds
         sugg = [r for r in rows if r["role"] == "spelling.suggestion"]
         assert sugg and sugg[0]["text"] == "Receive", sugg
-        assert all(r["bounds"]["y"] >= 60 + 44 - 2 for r in rows), "menu covers the title line"
+        # The menu hangs under the caret's line, so it must start below the
+        # title's underline (the lowest painted row of that line), whatever
+        # the font's line height.
+        underline = max(y for y in range(60, 104) if red_ink(png, (30, y, 125, y + 1)) > 0)
+        assert all(r["bounds"]["y"] > underline for r in rows), ("menu covers the title line", underline, rows[0]["bounds"])
         start = f.mark()
         x, y = center(sugg[0])
         f.send(f"click {x} {y}")

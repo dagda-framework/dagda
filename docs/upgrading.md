@@ -4,6 +4,100 @@ Changes between releases that can stop an existing app from compiling or
 change what it receives. Each section says what changed, how to fix your
 code and how to check the fix.
 
+## v0.27.0: Inter is the default UI font
+
+- **What changed:**
+  - Text that names no family (labels, buttons, fields, menus and other
+    host chrome) draws in Inter 4.1, compiled into the app, on live and
+    headless runs. Before, live runs used the platform font (SF, Segoe
+    UI, fontconfig's sans-serif) and headless runs Liberation Sans.
+    `--snap` output and measured widths change.
+  - `Label_Style.weight` and `Button_Style.weight` draw real Medium (500)
+    and Semibold (600) weights instead of the nearest of regular and bold.
+  - `sdlhost.font_measure_width`, `font_draw_text` and
+    `measure_text_metrics_with_font` take `weight: dagda.Font_Weight`
+    where they took `bold: bool`.
+  - Executables grow by about 1.8 MB (the roman and italic variable
+    fonts).
+- **Fix:** to keep the platform font, set `App.ui_font = .System` (or run
+  with `DAGDA_UI_FONT=system`); `App.follow_desktop_font` implies it.
+  Build with `-define:DAGDA_BUNDLED_FONT=false` to leave Inter out of the
+  executable. Replace `bold = true` with `weight = .Bold`. Re-record
+  snapshots and width expectations.
+- **Check:** `dagda doctor` reports `bundled Inter`; the driver's
+  `appearance` op reports `"font_path":"dagda:bundled/InterVariable.ttf"`.
+
+## v0.27.0: the default controls theme redesign
+
+- **What changed:**
+  - `controls.Tokens` gains `text_heading`, `control_border`, `track`,
+    `danger_hover`, `danger_pressed`, the `danger_subtle*` set (a tinted
+    Delete), `font_heading`, `font_control`, `shadow_control`,
+    `shadow_thumb` and `icon_size`. Light `surface_translucent` alpha is
+    242 (was 236), so muted text over it stays at 4.5:1.
+  - Standard, Primary and Danger buttons, icon buttons and the selected
+    segment of `controls.segmented` sit on a soft one-point shadow. Each
+    adds one shape element (`part_id(id, 9)`), so a `Ui` sized to the old
+    element count can run out of room one control earlier. High contrast
+    and skins with their own control surface draw no shadow.
+  - Disabled buttons fade their fill, border and text instead of only the
+    text. The slider's unfilled track uses `track`; switch and slider
+    thumbs carry `shadow_thumb`.
+  - Icons in buttons, toolbars, segments and the sidebar default to
+    `icon_size` (16) when the call passes no size.
+  - New: `controls.scroll_begin`/`scroll_end` (a scrolling page built
+    with ordinary controls), `controls.image`, `Text_Style.Mono` and
+    `controls.segmented`. Dialog titles use the `.Heading` style.
+  - A skin that hid button edges by clearing `border` must clear
+    `control_border` too; a skin whose `surface_sunken` draws the field
+    (bevel or nine-slice) no longer gets the host's field outline on top.
+  - Classic (non-overlay) scroll bars paint their thumb as a 6 pt rounded
+    pill centred in the unchanged 10 pt gutter; the hit area is the same.
+    `controls` palettes now give no track and a translucent `text`
+    thumb (alpha 140, 3:1 over the sheet and surface; 190 while
+    dragged) instead of `surface_sunken`, `border_strong` and `accent`.
+  - Interaction states: a pointer press hides the keyboard focus ring until
+    the next non-modifier key (focus still moves); the ring is rounded to
+    the element's corners. `sdlhost.Graphic` appends `state_of`,
+    `hover_fill`, `hover_stroke`, `pressed_fill` and `pressed_stroke`, so a
+    control's parts answer the pointer over its hit area: the checkbox box,
+    switch track and slider thumb and fill now react to hover and press.
+    `Field_Editing_Colors` appends `hover_border`; `controls.text_input`
+    firms its edge to `text_muted` under the pointer. Tabs get a quiet
+    hover face. `tests/controls/state_specimens.py` captures every state.
+  - Contrast: `Tokens` appends `thumb_border`, the slider thumb's edge
+    (`#667080` in light, 5:1 on white; none in dark; `border_strong` in high
+    contrast). The dark `danger_text`, `danger_hover` and `danger_pressed`
+    change so text keeps 4.5:1 in every state (pressed was 3.97:1).
+    `controls_test` now checks text contrast on every enabled button face,
+    at rest, hovered and pressed, and that the thumb is findable.
+  - A scroll area clips to its viewport, so a focus ring 3 pt outside a
+    control at its edge is cut: leave 4 pt between the viewport and
+    focusable content (the gallery's page area now does).
+  - `tests/controls/reference_check.py` compares the default theme with
+    approved screenshots in `tests/controls/references`;
+    `e2e_renderer_parity.py` compares it (bundled Inter, light and dark)
+    with the GPU renderer.
+  - U+FFFC (the object replacement character a markdown image leaves when
+    it does not load) no longer opens the system fallback fonts: Inter has
+    no glyph for it, and finding one loaded every fallback face (107 MB
+    against 48 MB on a long document). It stays in the text; Inter's
+    .notdef draws in its place.
+  - Projects made by `dagda new` build their window from `controls`
+    (follows the system's light or dark scheme) with the same IDs and roles;
+    `main` allocates the `App` with `new`.
+  - `examples/settings-form` puts its switch on its own row and opens at
+    560×560.
+  - `controls-gallery` pages scroll at any size and scale instead of
+    dropping controls, and the toolbar becomes a page picker below 640
+    points wide.
+- **Fix:** named struct literals need nothing. Positional `Tokens`
+  literals need the new values. Raise a hand-sized `Ui` element capacity
+  by one per shadowed button. Re-record snapshots of screens built from
+  `controls`.
+- **Check:** your app compiles, `dagda verify` passes, and `--snap`
+  differs only in control edges, shadows, icon sizes and headings.
+
 ## v0.26.0: controls colours and field text (#471)
 
 - **What changed:**

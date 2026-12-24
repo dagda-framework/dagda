@@ -359,6 +359,7 @@ select_popup :: proc(ui: ^Ui, s: ^Select_State, info: dagda.Object_Info, options
 		is_hi := i == s.highlighted
 		st := button_style(t, .Quiet, is_hi)
 		st.align = .Left
+		st.weight = nil // menu options read as body text
 		st.corner_radius = px(t, 4)
 		if is_sel {
 			st.inset = base_inset
@@ -951,6 +952,7 @@ combobox_popup :: proc(ui: ^Ui, cb: ^Combobox_State, info: dagda.Object_Info, op
 		is_hi := i == cb.highlighted
 		st := button_style(t, .Quiet, is_hi)
 		st.align = .Left
+		st.weight = nil // menu options read as body text
 		st.corner_radius = px(t, 4)
 		if is_sel {
 			st.inset = base_inset

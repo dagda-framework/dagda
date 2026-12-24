@@ -14,6 +14,9 @@ Editing_Colors :: struct {
 Field_Editing_Colors :: struct {
 	id:                       dagda.Object_Id,
 	text, background, border: Maybe(sdl.Color),
+	// The field's edge while the pointer is over it and it is not focused,
+	// appended last. nil keeps border.
+	hover_border: Maybe(sdl.Color),
 }
 
 Editing_Palette :: struct {
@@ -25,6 +28,7 @@ Editing_Draw_Palette :: struct {
 	using palette: Editing_Palette,
 	preedit_text, preedit_underline: sdl.Color,
 	field_override: bool,
+	hover_border: Maybe(sdl.Color), // Field_Editing_Colors.hover_border
 }
 
 // Prefer the app's ink when readable. Otherwise use the higher-contrast
@@ -107,6 +111,7 @@ editing_field_palette :: proc(colors: Editing_Colors, text, background: sdl.Colo
 		preedit_text       = preedit_text,
 		preedit_underline  = preedit_underline,
 		field_override     = custom,
+		hover_border       = field.hover_border,
 	}
 }
 

@@ -126,7 +126,8 @@ def check_skin(img, tree, skin, scale):
     entries = img.at(20, 600)  # the gallery's own entry list, below its rows
     if skin == "default":
         check(f"{tag}: sheet, button, field, panel are the built-in light tokens",
-              (sheet, mid, field, panel, bar, entries) == ((0xF4, 0xF5, 0xF7), (255, 255, 255), (0xEC, 0xEE, 0xF2), (255, 255, 255), (255, 255, 255), (255, 255, 255)),
+              # sheet, control, sunken field, surface panel, the bar on the sheet, the surface sidebar
+              (sheet, mid, field, panel, bar, entries) == ((255, 255, 255), (255, 255, 255), (255, 255, 255), (0xF4, 0xF5, 0xF7), (255, 255, 255), (0xF4, 0xF5, 0xF7)),
               (sheet, mid, field, panel, bar, entries))
         check(f"{tag}: no surface in the tree", "surface" not in save and face is None and
               not any(e["role"] == "sheet" for e in tree["elements"]), save)
@@ -147,13 +148,16 @@ def check_skin(img, tree, skin, scale):
         check(f"{tag}: gradient face", near(mid, (0xD4, 0xD0, 0xC8), 3) and img.at(sx + 8, sy + bevel + 1) != mid, (mid, img.at(sx + 8, sy + bevel + 1)))
         check(f"{tag}: inset field (dark top-left, white face)", img.at(fx + bevel - 1, fy + fh / 2) == (0x80, 0x80, 0x80) and field == (255, 255, 255),
               (img.at(fx + bevel - 1, fy + fh / 2), field))
-        check(f"{tag}: panel, bar and entry list are the surface role", panel == bar == entries == (0xD4, 0xD0, 0xC8), (panel, bar, entries))
+        # A toolbar sits on the window's own sheet; panels and the sidebar are the surface role.
+        check(f"{tag}: panel and entry list are the surface role, the bar is the sheet",
+              panel == entries == (0xD4, 0xD0, 0xC8) and near(bar, (0xC0, 0xC0, 0xC0), 4), (panel, bar, entries))
         s = save["surface"]
         check(f"{tag}: tree surface has gradient and a scaled raised bevel", "gradient" in s and s["bevel"]["kind"] == "raised" and s["bevel"]["width"] == bevel, s)
     elif skin == "textured":
         run = {img.at(img.w - 24 + i, 560) for i in range(16)}
         check(f"{tag}: sheet is tiled paper", run <= PAPER and len(run) >= 2, run)
-        check(f"{tag}: panel, bar and entry list are linen (a nine-slice with a tiled centre)", {panel, bar, entries} <= LINEN, (panel, bar, entries))
+        check(f"{tag}: panel and entry list are linen (a nine-slice with a tiled centre), the bar is paper",
+              {panel, entries} <= LINEN and bar in PAPER, (panel, bar, entries))
         # Nine-slice corners keep their natural size at every UI scale: the
         # lit line is the second pixel at 1x and 2x.
         check(f"{tag}: nine-slice lit line", img.at(sx + 1, sy + sh / 2) == (0xF6, 0xEB, 0xD2) and img.at(sx + 2, sy + sh / 2) != (0xF6, 0xEB, 0xD2),
@@ -294,7 +298,7 @@ DROPDOWN = {"steps": [
     {"key": "down"},
     {"wait": {"role": "skins.size.option", "text": "Size 18", "drawn": {}}},
 ]}
-SELECTION = {"default": (0xDB, 0xE7, 0xFE), "flat": (0xCC, 0xED, 0xE9), "bevelled": (0x00, 0x00, 0x80), "textured": (0xE9, 0xD3, 0xA6)}
+SELECTION = {"default": (0xE2, 0xEA, 0xFF), "flat": (0xCC, 0xED, 0xE9), "bevelled": (0x00, 0x00, 0x80), "textured": (0xE9, 0xD3, 0xA6)}
 
 
 def open_dropdown(gallery, tmp, skin, scale, env, name):

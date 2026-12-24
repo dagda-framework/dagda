@@ -381,7 +381,16 @@ test_skin_continuous_corners :: proc(t: ^testing.T) {
 	// capsule pills (slider & switch tracks) circular.
 	testing.expect(t, use_skin(&f.ui, "squircle"))
 	build_skinned(&f.ui)
-	for id in ([?]dagda.Object_Id{1, part_id(5, 3), part_id(7, 1), 8}) {
+	// The text field's box is the host's (field_box.odin): its corners come
+	// from the field style the control sets.
+	field_corner := proc(ui: ^Ui, id: dagda.Object_Id) -> dagda.Corner_Style {
+		for s in ui.field_styles[:ui.n_field_styles] {
+			if s.id == id { return s.corner_style }
+		}
+		return .Circular
+	}
+	testing.expect_value(t, field_corner(&f.ui, 5), dagda.Corner_Style.Continuous)
+	for id in ([?]dagda.Object_Id{1, part_id(7, 1), 8}) {
 		g, found := graphic_of(&f.ui, id)
 		testing.expectf(t, found, "graphic %v", id)
 		testing.expectf(t, g.corner_style == .Continuous, "graphic %v corner_style=%v want .Continuous", id, g.corner_style)

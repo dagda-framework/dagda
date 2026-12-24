@@ -93,7 +93,7 @@ apply_button_icon :: proc(s: ^dagda.Button_Style, t: Tokens, v: Button_Variant, 
 		return
 	}
 	s.icon_image_id = icons.image_id(ic)
-	s.icon_size = px(t, icon_size > 0 ? icon_size : f32(16))
+	s.icon_size = px(t, icon_size > 0 ? icon_size : t.icon_size)
 	// Primary, Danger, and selected faces paint their own high-contrast text
 	// colour; leave icon_tint nil so the icon matches the button text.
 	if !selected && (v == .Standard || v == .Quiet) {
@@ -117,20 +117,25 @@ icon_button :: proc(
 	variant := Button_Variant.Standard,
 	tone := Icon_Tone.Text,
 	disabled := false,
-	icon_size: f32 = 16,
+	icon_size: f32 = 0, // 0: Tokens.icon_size
 	accessible_name := "",
+	trailing := false,
 ) {
 	m := control_begin(ui)
 	defer control_end(ui, m)
-	if !room(ui, 1) {
+	if !room(ui, 2, 1) {
 		return
+	}
+	s := button_style(ui.tokens, variant)
+	if !disabled {
+		add_depth(ui, info.id, rect, s, variant)
 	}
 	add_element(ui, info, .Button, rect, text)
 	if disabled && ui.n_elements > 0 {
 		ui.elements[ui.n_elements - 1].disabled = true
 	}
-	s := button_style(ui.tokens, variant)
 	apply_button_icon(&s, ui.tokens, variant, false, ic, tone, icon_size)
+	s.icon_trailing = trailing
 	add_button_style(ui, info.id, s)
 	add_hit(ui, {id = info.id, kind = .Button, control = info.id})
 	if len(text) == 0 {
@@ -155,10 +160,11 @@ toolbar_icon_button :: proc(
 	tone := Icon_Tone.Text,
 	width: f32 = 0,
 	disabled := false,
-	icon_size: f32 = 16,
+	icon_size: f32 = 0, // 0: Tokens.icon_size
 	accessible_name := "",
 ) -> (rect: dagda.Rect, ok: bool) {
 	t := ui.tokens
+	icon_size := icon_size > 0 ? icon_size : t.icon_size
 	h := px(t, t.control_h) - px(t, 4)
 	w: f32
 	if width > 0 {

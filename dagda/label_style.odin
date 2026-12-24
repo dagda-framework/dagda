@@ -24,6 +24,19 @@ Label_V_Align :: enum u8 {
 	Middle,
 }
 
+// Font_Weight picks the face a label or button draws its text with. The host
+// measures and draws with the same face. Bold uses the UI font's bold sibling
+// or variation (the face rich text uses for bold runs); a font without one
+// falls back to its regular face. Medium and Semibold use the matching
+// instance of a variable font; a font without them uses the nearest of its
+// regular and bold faces.
+Font_Weight :: enum u8 {
+	Regular,
+	Bold,
+	Medium,
+	Semibold,
+}
+
 // Label_Style is an optional per-element style for read-only Label
 // rendering, supplied by ID through a borrowed table (sdlhost App.label_styles)
 // so element definitions keep their existing shape. Every field is a Maybe: nil means "omitted", and an omitted
@@ -64,6 +77,8 @@ Label_Style :: struct {
 	align:     Maybe(Label_H_Align),
 	valign:    Maybe(Label_V_Align),
 	inset:     Maybe(f32),
+	// Text weight, appended last. nil keeps the regular face.
+	weight:    Maybe(Font_Weight),
 }
 
 // label_style_is_set reports whether any field of the style is explicit.
@@ -74,7 +89,14 @@ label_style_is_set :: proc(s: Label_Style) -> bool {
 	_, has_align := s.align.?
 	_, has_valign := s.valign.?
 	_, has_inset := label_style_inset(s)
-	return has_box || has_color || has_size || has_align || has_valign || has_inset
+	_, has_weight := s.weight.?
+	return has_box || has_color || has_size || has_align || has_valign || has_inset || has_weight
+}
+
+// font_weight_bold reports whether an explicit weight asks for the bold face.
+font_weight_bold :: proc "contextless" (w: Maybe(Font_Weight)) -> bool {
+	v, ok := w.?
+	return ok && (v == .Bold || v == .Semibold)
 }
 
 // label_style_font_size returns the explicit font size when it is a positive

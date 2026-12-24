@@ -905,8 +905,10 @@ test_preedit_caret_pixel_and_sdl_text_input_area_at_two_scales :: proc(t: ^testi
 		el, found := dagda.find(h.frame, 1)
 		testing.expect(t, found)
 		tx, ty, px := text_edit_layout(h.frame, el.bounds)
-		start_x := tx + font_measure_width(&h.font, "Slide ", px)
-		end_x := start_x + font_measure_width(&h.font, "café", px)
+		// Where the painted line "Slide café" (preedit spliced in, shaped
+		// once) puts the start and end of the preedit.
+		start_x := tx + text_caret_x(&h.font, "Slide café", px, {}, len("Slide "))
+		end_x := tx + text_caret_x(&h.font, "Slide café", px, {}, len("Slide café"))
 
 		// 1. Explicit cursor start=0, length=0: caret and SDL candidate anchor must sit at start of "café".
 		pre_zero: sdl.Event
@@ -929,14 +931,15 @@ test_preedit_caret_pixel_and_sdl_text_input_area_at_two_scales :: proc(t: ^testi
 			defer sdl.DestroySurface(surface)
 			caret_y := c.int(math.floor(ty - 1))
 			r0, g0, b0, a0: u8
-			testing.expect(t, sdl.ReadSurfacePixel(surface, c.int(math.floor(start_x)), caret_y, &r0, &g0, &b0, &a0))
+			// The caret bar is snapped to the nearest device pixel.
+			testing.expect(t, sdl.ReadSurfacePixel(surface, c.int(math.round(start_x)), caret_y, &r0, &g0, &b0, &a0))
 			testing.expect_value(t, r0, u8(240))
 			testing.expect_value(t, g0, u8(244))
 			testing.expect_value(t, b0, u8(250))
 
 			// End of "café" must NOT have the caret bar when start=0, length=0.
 			r1, g1, b1, a1: u8
-			testing.expect(t, sdl.ReadSurfacePixel(surface, c.int(math.floor(end_x)), caret_y, &r1, &g1, &b1, &a1))
+			testing.expect(t, sdl.ReadSurfacePixel(surface, c.int(math.round(end_x)), caret_y, &r1, &g1, &b1, &a1))
 			testing.expect(t, !(r1 == 240 && g1 == 244 && b1 == 250))
 		}
 

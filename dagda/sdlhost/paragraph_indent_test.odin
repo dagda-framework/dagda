@@ -2,6 +2,7 @@
 package sdlhost
 
 import "core:math"
+import "core:strings"
 import "core:sync"
 import "core:testing"
 import "dagda:dagda"
@@ -94,7 +95,10 @@ test_paragraph_indent_wrapped_geometry_and_invalidation :: proc(t: ^testing.T) {
 	testing.expect_value(t, layout.lines[1].origin_x, f32(36))
 	for line in layout.lines[1:] {
 		testing.expect(t, line.origin_x == 36)
-		testing.expect(t, line.origin_x + line.width <= layout.view_w + 0.5)
+		// A soft-wrapped line keeps its trailing space, which may hang past
+		// the edge; its ink must fit.
+		ink := strings.trim_right_space(line.display[line.byte_start:line.byte_end])
+		testing.expect(t, line.origin_x + font_measure_width(&h.font, ink, line.max_px) <= layout.view_w + 0.5)
 	}
 
 	// Indent-only update at the same text revision: geometry must move
