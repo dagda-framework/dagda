@@ -603,6 +603,13 @@ test_tokens_follow_system_appearance :: proc(t: ^testing.T) {
 	}
 }
 
+@(private = "file")
+thumb_over :: proc(fg, bg: Color) -> Color {
+	a := f64(fg.a) / 255.0
+	mix :: proc(f, b: u8, a: f64) -> u8 { return u8(f64(f) * a + f64(b) * (1 - a) + 0.5) }
+	return {mix(fg.r, bg.r, a), mix(fg.g, bg.g, a), mix(fg.b, bg.b, a), 255}
+}
+
 @(test)
 test_palette_of_scrollbar_tokens :: proc(t: ^testing.T) {
 	for scheme in Scheme {
@@ -611,9 +618,14 @@ test_palette_of_scrollbar_tokens :: proc(t: ^testing.T) {
 		trk, has_trk := pal.scrollbar_track.?
 		thm, has_thm := pal.scrollbar_thumb.?
 		act, has_act := pal.scrollbar_thumb_active.?
-		testing.expect(t, has_trk && trk == tok.surface_sunken)
-		testing.expect(t, has_thm && thm == tok.border_strong)
-		testing.expect(t, has_act && act == tok.accent)
+		// No track at rest; a neutral translucent thumb that still meets
+		// 3:1 non-text contrast over the sheet and the surface (WCAG 1.4.11),
+		// and is stronger while dragged.
+		testing.expect(t, has_trk && trk.a == 0)
+		testing.expect(t, has_thm && has_act && act.a > thm.a)
+		for bg in ([]Color{tok.sheet, tok.surface}) {
+			testing.expectf(t, contrast(thumb_over(thm, bg), bg) >= 3, "%v thumb over %v: %.2f", scheme, bg, contrast(thumb_over(thm, bg), bg))
+		}
 	}
 }
 

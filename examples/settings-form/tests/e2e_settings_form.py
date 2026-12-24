@@ -82,7 +82,7 @@ def live(folder: Path):
             until(lambda: any(e["role"] == "settings.save" for e in call("inspect")["elements"]), "first frame")
 
             # Reachability: every control is on screen at the default size.
-            win = {"width": 560, "height": 520}
+            win = {"width": 560, "height": 560}
             for role in ROLES:
                 b = one(role)["bounds"]
                 assert b["x"] >= 0 and b["y"] >= 0 and b["x"] + b["width"] <= win["width"] and b["y"] + b["height"] <= win["height"], (role, b)

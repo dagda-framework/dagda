@@ -48,7 +48,7 @@ canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 	s := (^Settings)(user_data)
 	ui := &s.ui
 	size, ok := sdlhost.current_viewport()
-	if !ok { size = {560, 520} }
+	if !ok { size = {560, 560} }
 	controls.ui_begin(ui, size)
 	t := ui.tokens
 	px :: controls.px
@@ -73,8 +73,11 @@ canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 	y += px(t, 24)
 	controls.slider(ui, {SPEED, "settings.speed"}, {pad, y, w, h}, s.speed, 0, 100, format = "%.0f%%")
 	y += h + px(t, 14)
-	controls.checkbox(ui, {NUMBERS, "settings.numbers"}, {pad, y, w / 2, h}, "Show slide numbers", s.numbers)
-	controls.toggle_switch(ui, {AUTOSAVE, "settings.autosave"}, {pad + w / 2 + px(t, 20), y, w / 2 - px(t, 20), h}, "Autosave", s.autosave)
+	controls.checkbox(ui, {NUMBERS, "settings.numbers"}, {pad, y, w, h}, "Show slide numbers", s.numbers)
+	y += h + px(t, 8)
+	// A switch is a settings row: its label at the start, the switch at the
+	// row's trailing edge, in line with the fields and slider above.
+	controls.toggle_switch(ui, {AUTOSAVE, "settings.autosave"}, {pad, y, w, h}, "Autosave", s.autosave)
 	by := size.height - pad - h
 	controls.icon_button(ui, {DELETE, "settings.delete"}, {pad, by, px(t, 92), h}, .Trash, "Delete", .Danger_Subtle)
 	controls.button(ui, {SAVE, "settings.save"}, {size.width - pad - px(t, 76), by, px(t, 76), h}, "Save", .Primary)
@@ -149,7 +152,7 @@ main :: proc() {
 	app := sdlhost.App{
 		title      = "Presentation settings",
 		width      = 560,
-		height     = 520,
+		height     = 560,
 		user_data  = s,
 		canvas     = canvas,
 		handle     = handle,

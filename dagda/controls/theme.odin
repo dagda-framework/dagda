@@ -301,9 +301,13 @@ palette_of :: proc(t: Tokens) -> dagda.Palette {
 		chrome_highlight_text = t.selection_text,
 		accent                = t.accent,
 		// Scrollbars (#340).
-		scrollbar_track        = t.surface_sunken,
-		scrollbar_thumb        = t.border_strong,
-		scrollbar_thumb_active = t.accent,
+		// A translucent neutral thumb over whatever the page shows, with
+		// no track at rest; it darkens while dragged.
+		scrollbar_track        = Color{},
+		// Alpha 140 keeps the thumb at 3:1 against the sheet and surface
+		// (WCAG 1.4.11) in both schemes.
+		scrollbar_thumb        = Color{t.text.r, t.text.g, t.text.b, t.high_contrast ? 255 : 140},
+		scrollbar_thumb_active = Color{t.text.r, t.text.g, t.text.b, t.high_contrast ? 255 : 190},
 	}
 }
 

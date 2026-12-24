@@ -51,6 +51,13 @@ code and how to check the fix.
   - A skin that hid button edges by clearing `border` must clear
     `control_border` too; a skin whose `surface_sunken` draws the field
     (bevel or nine-slice) no longer gets the host's field outline on top.
+  - Classic (non-overlay) scroll bars paint their thumb as a 6 pt rounded
+    pill centred in the unchanged 10 pt gutter; the hit area is the same.
+    `controls` palettes now give no track and a translucent `text`
+    thumb (alpha 140, 3:1 over the sheet and surface; 190 while
+    dragged) instead of `surface_sunken`, `border_strong` and `accent`.
+  - `examples/settings-form` puts its switch on its own row and opens at
+    560×560.
   - `controls-gallery` pages scroll at any size and scale instead of
     dropping controls, and the toolbar becomes a page picker below 640
     points wide.
