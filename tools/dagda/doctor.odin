@@ -86,7 +86,12 @@ check_library :: proc(name: string, linux, darwin, windows: []string, fix_linux,
 	return c
 }
 
-check_font :: proc() -> Check {
+// check_font reports the UI font an app built from this checkout starts
+// with: DAGDA_FONT when set, else bundled Inter (App.ui_font's default,
+// compiled in from assets/fonts/inter), else, with DAGDA_UI_FONT=system or
+// without the bundled files, the platform font on live runs and the first
+// of DEFAULT_FONT_PATHS headless. Only the last needs an installed font.
+check_font :: proc(root: string) -> Check {
 	c := Check{name = "font", required = true}
 	if v, found := os.lookup_env_alloc("DAGDA_FONT", context.allocator); found && len(v) > 0 {
 		if os.exists(v) {
@@ -98,16 +103,32 @@ check_font :: proc() -> Check {
 		}
 		return c
 	}
-	paths := dagda.DEFAULT_FONT_PATHS
-	for p in paths {
+	system_default := ""
+	for p in dagda.DEFAULT_FONT_PATHS {
 		if os.exists(p) {
-			c.ok = true
-			c.detail = p
-			return c
+			system_default = p
+			break
 		}
 	}
-	c.detail = "no default sans-serif font found"
-	c.fix = ODIN_OS == .Linux ? "install Liberation Sans (fonts-liberation / ttf-liberation), or set DAGDA_FONT to a .ttf file" : "set DAGDA_FONT to a .ttf file"
+	source := dagda.Ui_Font_Source.Bundled
+	if v, found := os.lookup_env_alloc("DAGDA_UI_FONT", context.allocator); found && strings.equal_fold(strings.trim_space(v), "system") {
+		source = .System
+	}
+	bundled, _ := filepath.join({root, "assets", "fonts", "inter", "InterVariable.ttf"}, context.allocator)
+	if source == .Bundled && os.exists(bundled) {
+		c.ok = true
+		fallback := len(system_default) > 0 ? system_default : "none installed"
+		c.detail = fmt.tprintf("bundled Inter (%s); DAGDA_UI_FONT=system: platform font, headless %s", dagda.BUNDLED_UI_FONT_PATH, fallback)
+		return c
+	}
+	label := source == .System ? "DAGDA_UI_FONT=system" : "no bundled Inter"
+	if len(system_default) > 0 {
+		c.ok = true
+		c.detail = fmt.tprintf("%s: platform font, headless %s", label, system_default)
+		return c
+	}
+	c.detail = fmt.tprintf("%s: no default sans-serif font found", label)
+	c.fix = ODIN_OS == .Linux ? "unset DAGDA_UI_FONT, install Liberation Sans (fonts-liberation / ttf-liberation), or set DAGDA_FONT to a .ttf file" : "unset DAGDA_UI_FONT, or set DAGDA_FONT to a .ttf file"
 	return c
 }
 
@@ -231,7 +252,7 @@ cmd_doctor :: proc(o: ^Options) -> int {
 			"install FreeType (Arch: pacman -S freetype2; Debian/Ubuntu: apt install libfreetype6)",
 			"brew install freetype",
 			"put freetype.dll next to the app or on PATH (docs/first-app.md#prerequisites)"),
-		check_font(),
+		check_font(root),
 		check_display(),
 		check_runtime_dir(),
 	}

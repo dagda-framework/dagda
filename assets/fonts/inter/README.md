@@ -2,7 +2,7 @@
 
 Dagda's default interface font. The SDL host compiles these files into
 every app (`dagda/sdlhost/font_bundled.odin`) unless the app is built with
-`-define:DAGDA_BUNDLED_FONT=false`. See [docs/fonts.md](../../../docs/fonts.md).
+`-define:DAGDA_BUNDLED_FONT=false`. See [docs/appearance.md](../../../docs/appearance.md#2-platform-font-defaults--fallback-chain).
 
 - Version: Inter 4.1
 - Source: https://github.com/rsms/inter/releases/download/v4.1/Inter-4.1.zip
