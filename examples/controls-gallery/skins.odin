@@ -345,6 +345,10 @@ on_dropdown :: proc(user_data: rawptr, choice: sdlhost.Dropdown_Choice) -> sdlho
 		_ = handle(m, choice.option_id, .Activate)
 		return .Accepted
 	}
+	if choice.option_id >= page_option_id(0) && choice.option_id < page_option_id(ENTRY_COUNT) {
+		_ = handle(m, row_id(int(choice.option_id - page_option_id(0))), .Activate)
+		return .Accepted
+	}
 	for i in 0 ..< len(m.size_opts) {
 		if choice.option_id == cid(m.entry, 31 + i) {
 			m.skin_size = i

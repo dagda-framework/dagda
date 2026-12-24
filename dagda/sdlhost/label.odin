@@ -358,7 +358,8 @@ label_draw :: proc(h: ^Host, bounds: dagda.Rect, text: string, raw_style: dagda.
 		rich, has_rich := host_styled_text_of(h, id)
 		is_selectable := dagda.text_selectable(h.frame, id)
 		if has_rich || is_selectable {
-			prev_clip, prev_clip_enabled := text_box_push_interior_clip(r, bounds, scale_x, scale_y)
+			// Like the plain path: a borderless label clips at its bounds.
+			prev_clip, prev_clip_enabled := text_box_push_interior_clip(r, bounds, scale_x, scale_y, (style.box.? or_else .Box) == .None ? 0 : TEXT_BOX_CLIP_INSET)
 			defer text_box_pop_clip(r, prev_clip, prev_clip_enabled)
 			sel_s, sel_e := 0, 0
 			has_sel := false

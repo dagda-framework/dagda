@@ -75,6 +75,13 @@ THEME_SEG :: dagda.Object_Id(26)
 INSPECT :: dagda.Object_Id(27)
 STATUS_ICON :: dagda.Object_Id(42) // and 43, the chevron
 STATUS_VALUE :: dagda.Object_Id(44)
+STAGE :: dagda.Object_Id(46) // the page's scroll area
+PAGE_MENU :: dagda.Object_Id(47) // the toolbar's page picker in a narrow window
+
+// page_option_id is a page's option in the narrow window's page picker.
+page_option_id :: proc(entry: int) -> dagda.Object_Id {
+	return dagda.Object_Id(2000 + entry)
+}
 STATUS_RIGHT :: dagda.Object_Id(28)
 STATUS_BAR :: dagda.Object_Id(40) // and 41, its divider
 INSPECT_FIELD0 :: dagda.Object_Id(50) // inspector names and values, 50 + n
@@ -154,7 +161,8 @@ Model :: struct {
 	art:         Skin_Art,
 	skins:       [4]controls.Skin, // borrowed by the Ui (set_skins)
 	// A dropdown on the skins page opens a host chrome popup (#313).
-	dropdowns:   [2]dagda.Dropdown, // [0] skins page size, [1] the scale menu
+	dropdowns:   [3]dagda.Dropdown, // [0] skins page size, [1] the scale menu, [2] the page picker
+	page_opts:   [ENTRY_COUNT]dagda.Dropdown_Option,
 	size_opts:   [3]dagda.Dropdown_Option,
 	scale_opts:  [3]dagda.Dropdown_Option,
 	skin_size:   int,
@@ -263,7 +271,17 @@ canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 	_, _ = controls.toolbar_icon_button(ui, &tb, {PREV, "gallery.previous"}, .Chevron_Left, accessible_name = "Previous page")
 	_, _ = controls.toolbar_icon_button(ui, &tb, {NEXT, "gallery.next"}, .Chevron_Right, accessible_name = "Next page")
 	controls.toolbar_end(ui, &tb)
-	controls.text(ui, {BAR_TITLE, "gallery.title"}, {tb.x + px(t, 8), 0, px(t, 200), bar_h}, "Control gallery", 14, t.text_heading, bold = true)
+	if has_side {
+		controls.text(ui, {BAR_TITLE, "gallery.title"}, {tb.x + px(t, 8), 0, px(t, 200), bar_h}, "Control gallery", 14, t.text_heading, bold = true)
+	} else {
+		// No sidebar: the title is the page picker.
+		pw := px(t, 8 * f32(len(entries[m.entry].title)) + 44)
+		controls.icon_button(ui, {PAGE_MENU, "gallery.pages"}, {tb.x + px(t, 4), (bar_h - px(t, t.control_h)) / 2, pw, px(t, t.control_h)}, .Chevron_Down, entries[m.entry].title, .Quiet, trailing = true)
+		for &o, i in m.page_opts {
+			o = {info = {page_option_id(i), "gallery.page.option"}, text = entries[i].title}
+		}
+		m.dropdowns[2] = {id = PAGE_MENU, kind = .List, options = m.page_opts[:], selected = page_option_id(m.entry)}
+	}
 	ch := px(t, t.control_h)
 	scale_w := px(t, 84)
 	seg_w := px(t, 108)
@@ -304,7 +322,17 @@ canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 	}
 	stage := dagda.Rect{body.x, body.y + top, body.width, body.height - top}
 	theme(m, m.scale)
-	build_entry(m, m.entry, stage)
+	// The page scrolls when it is taller than the window; a focused control
+	// scrolls into view. The dialog page's dialog is an overlay, not page.
+	if entry_name(m.entry) == "dialog" {
+		build_entry(m, m.entry, stage)
+	} else {
+		// The viewport runs to the window's edge so the scroll bar sits in
+		// the margin, clear of the page.
+		sa := controls.scroll_begin(ui, {STAGE, "gallery.page"}, {stage.x, stage.y, size.width - stage.x, stage.height})
+		build_entry(m, m.entry, stage)
+		controls.scroll_end(ui, &sa, pad = 16)
+	}
 	theme(m, 1)
 	status_strip(m, {left, size.height - strip_h, size.width - left, strip_h})
 	return controls.ui_end(ui)
@@ -494,9 +522,21 @@ build_overview :: proc(m: ^Model, entry: int, r: dagda.Rect) {
 	Kind :: enum { Buttons, Toggles, Slider, Field, Tabs, List }
 	Section :: struct { kind: Kind, title: string, content: f32 }
 	slide_rows := f32(4) * px(t, 36) + f32(3) * px(t, 2)
+	// Narrow columns wrap the buttons and stack the toggles.
+	button_ws := [?]f32{px(t, 104), px(t, 64), px(t, 92), h}
+	button_lines := 1
+	{
+		bx: f32 = 0
+		for w in button_ws {
+			if bx > 0 && bx + w > cw { button_lines += 1; bx = 0 }
+			bx += w + g
+		}
+	}
+	toggle_w := px(t, 140) + px(t, 20) + px(t, 112)
+	toggle_lines := cw >= toggle_w ? 1 : 2
 	sections := [?]Section{
-		{.Buttons, "Buttons", h},
-		{.Toggles, "Toggles", h},
+		{.Buttons, "Buttons", f32(button_lines) * h + f32(button_lines - 1) * g},
+		{.Toggles, "Toggles", f32(toggle_lines) * h + f32(toggle_lines - 1) * g},
 		{.Slider, "Slider", px(t, 18) + px(t, 6) + h},
 		{.Field, "Text field", px(t, 20) + px(t, 4) + px(t, t.control_h + 4)},
 		{.Tabs, "Tabs", px(t, t.control_h + 4) + px(t, t.pad) + px(t, 112)},
@@ -510,7 +550,6 @@ build_overview :: proc(m: ^Model, entry: int, r: dagda.Rect) {
 		for j in 0 ..< cols {
 			if i + j < len(sections) { row_h = max(row_h, sections[i + j].content + head) }
 		}
-		if y + row_h > r.y + r.height { break }
 		for j in 0 ..< cols {
 			if i + j >= len(sections) { break }
 			s := sections[i + j]
@@ -523,19 +562,26 @@ build_overview :: proc(m: ^Model, entry: int, r: dagda.Rect) {
 			c := dagda.Rect{x, y + head, cw, s.content}
 			switch s.kind {
 			case .Buttons:
-				bx := c.x
-				widths := [?]f32{px(t, 104), px(t, 64), px(t, 92), h}
-				controls.icon_button(ui, {cid(entry, base + 2), "overview.continue"}, {bx, c.y, widths[0], h}, .Arrow_Right, "Continue", .Primary, trailing = true)
-				bx += widths[0] + g
-				controls.button(ui, {cid(entry, base + 1), "overview.save"}, {bx, c.y, widths[1], h}, "Save")
-				bx += widths[1] + g
-				controls.icon_button(ui, {cid(entry, base + 3), "overview.delete"}, {bx, c.y, widths[2], h}, .Trash, "Delete", .Danger_Subtle)
-				bx += widths[2] + g
-				controls.icon_button(ui, {cid(entry, base + 4), "overview.more"}, {bx, c.y, widths[3], h}, .More_Horizontal, variant = .Quiet, accessible_name = "More actions")
+				// Each button takes the next place on the line, or starts a new one.
+				places: [len(button_ws)]dagda.Rect
+				bx, by := c.x, c.y
+				for w, k in button_ws {
+					if bx > c.x && bx + w > c.x + c.width { bx, by = c.x, by + h + g }
+					places[k] = {bx, by, w, h}
+					bx += w + g
+				}
+				controls.icon_button(ui, {cid(entry, base + 2), "overview.continue"}, places[0], .Arrow_Right, "Continue", .Primary, trailing = true)
+				controls.button(ui, {cid(entry, base + 1), "overview.save"}, places[1], "Save")
+				controls.icon_button(ui, {cid(entry, base + 3), "overview.delete"}, places[2], .Trash, "Delete", .Danger_Subtle)
+				controls.icon_button(ui, {cid(entry, base + 4), "overview.more"}, places[3], .More_Horizontal, variant = .Quiet, accessible_name = "More actions")
 			case .Toggles:
-				hw := (c.width - g) / 2
-				controls.checkbox(ui, {cid(entry, base + 2), "overview.checkbox"}, {c.x, c.y, min(hw, px(t, 140)), h}, "Snap to grid", m.ov_check)
-				controls.toggle_switch(ui, {cid(entry, base + 3), "overview.switch"}, {c.x + min(hw, px(t, 140)) + px(t, 20), c.y, px(t, 112), h}, "Autosave", m.switch_on)
+				cb := dagda.Rect{c.x, c.y, px(t, 140), h}
+				sw := dagda.Rect{c.x + px(t, 160), c.y, px(t, 112), h}
+				if toggle_lines > 1 {
+					sw = {c.x, c.y + h + g, px(t, 112), h}
+				}
+				controls.checkbox(ui, {cid(entry, base + 2), "overview.checkbox"}, cb, "Snap to grid", m.ov_check)
+				controls.toggle_switch(ui, {cid(entry, base + 3), "overview.switch"}, sw, "Autosave", m.switch_on)
 			case .Slider:
 				controls.label(ui, {cid(entry, base + 1), "overview.slider.label"}, {c.x, c.y, c.width, px(t, 18)}, "Opacity", .Caption)
 				controls.slider(ui, {cid(entry, base + 3), "overview.slider"}, {c.x, c.y + px(t, 24), c.width, h}, m.continuous, 0, 100, format = "%.0f%%")
