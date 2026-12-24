@@ -25,12 +25,12 @@ State :: struct {
 canvas :: proc(data: rawptr) -> dagda.Canvas {
 	s := (^State)(data)
 	s.elements = {
-		{info = {id = 1, role = "doc.bullets"}, kind = .Label, text = s.text, bounds = {20, 20, 440, 125}},
-		{info = {id = 2, role = "doc.rtl"}, kind = .Label, text = "مرحبا بالعالم هذا نص عربي طويل للفقرة الأولى مع التفاف", bounds = {20, 165, 440, 90}},
-		{info = {id = 3, role = "doc.plain"}, kind = .Label, text = "Plain reference line", bounds = {20, 275, 440, 40}},
-		{info = {id = 4, role = "doc.table"}, kind = .Label, text = "Q3\t\u20ac48k\nQ4\t\u20ac120k", bounds = {20, 330, 440, 80}},
+		{info = {id = 1, role = "doc.bullets"}, kind = .Label, text = s.text, bounds = {20, 20, 440, 150}},
+		{info = {id = 2, role = "doc.rtl"}, kind = .Label, text = "مرحبا بالعالم هذا نص عربي طويل للفقرة الأولى مع التفاف", bounds = {20, 190, 440, 90}},
+		{info = {id = 3, role = "doc.plain"}, kind = .Label, text = "Plain reference line", bounds = {20, 300, 440, 40}},
+		{info = {id = 4, role = "doc.table"}, kind = .Label, text = "Q3\t\u20ac48k\nQ4\t\u20ac120k", bounds = {20, 355, 440, 80}},
 	}
-	return {size = {480, 430}, elements = s.elements[:]}
+	return {size = {480, 455}, elements = s.elements[:]}
 }
 
 commit :: proc(data: rawptr, id: dagda.Object_Id, value: string) -> bool {
@@ -47,7 +47,7 @@ main :: proc() {
 	opts, ok := sdlhost.parse_cli_args(os.args[1:])
 	if !ok { os.exit(2) }
 	s: State
-	s.text = strings.clone("• Revenue grew strongly this quarter and kept growing across every region and segment we report\n• Costs fell")
+	s.text = strings.clone("• Revenue grew strongly this quarter and kept growing across every region we report\n• Costs fell")
 	s.editable = {1}
 	s.wrap = {1, 2}
 	s.indents = {
@@ -60,7 +60,7 @@ main :: proc() {
 		{id = 4, paragraph = 1, stops = s.tab_stops[:]},
 	}
 	os.exit(sdlhost.run({
-		title = "Paragraph indents", width = 480, height = 430, user_data = &s,
+		title = "Paragraph indents", width = 480, height = 455, user_data = &s,
 		canvas = canvas, editable_text_targets = s.editable[:],
 		multiline_text_targets = s.editable[:], wrap_text_targets = s.wrap[:],
 		paragraph_indents = s.indents[:],

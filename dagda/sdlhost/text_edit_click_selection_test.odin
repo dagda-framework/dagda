@@ -82,7 +82,8 @@ te_click_setup :: proc(t: ^testing.T, h: ^Host, a: ^TE_Click_App) -> bool {
 			text_links             = a.links[:],
 		},
 	}
-	if !testing.expect(t, font_init(&h.font)) {
+	// Click positions are computed for DEFAULT_FONT_PATHS metrics.
+	if !testing.expect(t, font_init_ex(&h.font, false, ui_font = .System)) {
 		return false
 	}
 	if !testing.expect(t, host_rebuild_frame(h)) {

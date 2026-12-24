@@ -100,7 +100,7 @@ test_field_editing_colors_rebuild_and_paint :: proc(t: ^testing.T) {
 			dagda.frame_destroy(&h.frame)
 			dagda.frame_destroy(&h.driver_frame)
 		}
-		if !testing.expect(t, font_init(&h.font) && host_rebuild_frame(&h)) { return }
+		if !testing.expect(t, font_init_ex(&h.font, false, ui_font = .System) && host_rebuild_frame(&h)) { return }
 		draw(&h)
 		testing.expect_value(t, pixel(surface, 225, 70), white)
 		testing.expect(t, has_glyph(surface, 15, 15, 200, 75, black))

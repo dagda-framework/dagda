@@ -4,6 +4,29 @@ Changes between releases that can stop an existing app from compiling or
 change what it receives. Each section says what changed, how to fix your
 code and how to check the fix.
 
+## v0.27.0: Inter is the default UI font
+
+- **What changed:**
+  - Text that names no family (labels, buttons, fields, menus and other
+    host chrome) draws in Inter 4.1, compiled into the app, on live and
+    headless runs. Before, live runs used the platform font (SF, Segoe
+    UI, fontconfig's sans-serif) and headless runs Liberation Sans.
+    `--snap` output and measured widths change.
+  - `Label_Style.weight` and `Button_Style.weight` draw real Medium (500)
+    and Semibold (600) weights instead of the nearest of regular and bold.
+  - `sdlhost.font_measure_width`, `font_draw_text` and
+    `measure_text_metrics_with_font` take `weight: dagda.Font_Weight`
+    where they took `bold: bool`.
+  - Executables grow by about 1.8 MB (the roman and italic variable
+    fonts).
+- **Fix:** to keep the platform font, set `App.ui_font = .System` (or run
+  with `DAGDA_UI_FONT=system`); `App.follow_desktop_font` implies it.
+  Build with `-define:DAGDA_BUNDLED_FONT=false` to leave Inter out of the
+  executable. Replace `bold = true` with `weight = .Bold`. Re-record
+  snapshots and width expectations.
+- **Check:** `dagda doctor` reports `bundled Inter`; the driver's
+  `appearance` op reports `"font_path":"dagda:bundled/InterVariable.ttf"`.
+
 ## v0.27.0: the default controls theme redesign
 
 - **What changed:**

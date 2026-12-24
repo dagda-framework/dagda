@@ -42,6 +42,7 @@ SHAPE_CACHE_LINES :: 512
 Shape_Face :: struct {
 	kb:     kbts.font,
 	data:   []u8,
+	static_data: bool, // data is the bundled font's compiled-in bytes, not owned
 	// Which FreeType face rasterizes it, resolved through the Font at draw
 	// time (Font may be moved by value): the primary face, a styled face, or
 	// font.fallbacks[fallback].
@@ -157,9 +158,15 @@ shape_face_load :: proc(sf: ^Shape_Face, path: string, face: FT_Face, alloc: ^me
 	if face == nil || len(path) == 0 {
 		return false
 	}
-	data, err := os.read_entire_file(path, alloc^)
-	if err != nil || len(data) == 0 {
-		return false
+	// The bundled font is parsed in place: every style shares its bytes.
+	data, static_data := font_bundled_bytes(path)
+	if !static_data {
+		err: os.Error
+		data, err = os.read_entire_file(path, alloc^)
+		if err != nil || len(data) == 0 {
+			delete(data, alloc^)
+			return false
+		}
 	}
 	fn, fd := kbts.AllocatorFromOdinAllocator(shape_kbts_allocator(alloc))
 	// FreeType's face_index carries the collection face in its low 16 bits
@@ -167,7 +174,7 @@ shape_face_load :: proc(sf: ^Shape_Face, path: string, face: FT_Face, alloc: ^me
 	// takes the collection face, and the instance as axis coordinates.
 	kb := kbts.FontFromMemory(data, i32(face.face_index & 0xffff), fn, fd)
 	if !kbts.FontIsValid(&kb) {
-		delete(data, alloc^)
+		if !static_data { delete(data, alloc^) }
 		return false
 	}
 	sf.variation_count = 0
@@ -189,7 +196,7 @@ shape_face_load :: proc(sf: ^Shape_Face, path: string, face: FT_Face, alloc: ^me
 	info: kbts.font_info2_1
 	info.Size = size_of(kbts.font_info2_1)
 	kbts.GetFontInfo2(&kb, &info)
-	sf.kb, sf.data, sf.loaded = kb, data, true
+	sf.kb, sf.data, sf.static_data, sf.loaded = kb, data, static_data, true
 	sf.upem = info.UnitsPerEm > 0 ? f32(info.UnitsPerEm) : 1000
 	return true
 }
@@ -198,7 +205,7 @@ shape_face_load :: proc(sf: ^Shape_Face, path: string, face: FT_Face, alloc: ^me
 shape_face_free :: proc(sf: ^Shape_Face, alloc: mem.Allocator) {
 	if sf.loaded {
 		kbts.FreeFont(&sf.kb)
-		delete(sf.data, alloc)
+		if !sf.static_data { delete(sf.data, alloc) }
 	}
 	sf^ = {}
 }

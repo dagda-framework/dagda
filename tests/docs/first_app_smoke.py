@@ -48,7 +48,8 @@ def main():
         # test's own real directory and starts absent.
         dagda_root = tmp / "dagda"
         dagda_root.mkdir()
-        for name in ("scripts", "dagda", "examples", ".tools", "dagda.lock"):
+        # assets/ holds the bundled UI font every app compiles in.
+        for name in ("scripts", "dagda", "assets", "examples", ".tools", "dagda.lock"):
             (dagda_root / name).symlink_to(ROOT / name, target_is_directory=(ROOT / name).is_dir())
         project = tmp / "my-counter"
         project.mkdir()

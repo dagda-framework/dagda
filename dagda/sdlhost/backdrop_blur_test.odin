@@ -110,7 +110,9 @@ bb_make_host :: proc(t: ^testing.T, a: ^BB_Test_App, force_live: bool) -> (h: Ho
 		graphics  = a.graphics[:],
 		opacities = a.use_opacity ? a.opacities[:] : nil,
 	}
-	if !testing.expect(t, font_init_ex(&h.font, false)) {
+	// Blur damage tests place text relative to the panel by DEFAULT_FONT_PATHS
+	// metrics (Liberation Sans): its ink pad decides which tiles are dirty.
+	if !testing.expect(t, font_init_ex(&h.font, false, ui_font = .System)) {
 		sdl.DestroyRenderer(r)
 		sdl.DestroySurface(surf)
 		return
@@ -517,7 +519,7 @@ test_backdrop_blur_popover_chrome_damage_check :: proc(t: ^testing.T) {
 		on_popover = bb_pop_handler,
 		palette    = &a.palette,
 	}
-	if !testing.expect(t, font_init_ex(&h.font, false)) {
+	if !testing.expect(t, font_init_ex(&h.font, false, ui_font = .System)) {
 		sdl.DestroyRenderer(r)
 		return
 	}
@@ -585,7 +587,7 @@ test_backdrop_blur_opengl_live :: proc(t: ^testing.T) {
 		canvas    = bb_test_canvas,
 		graphics  = a.graphics[:],
 	}
-	if !testing.expect(t, font_init_ex(&h.font, false)) {
+	if !testing.expect(t, font_init_ex(&h.font, false, ui_font = .System)) {
 		sdl.DestroyRenderer(r)
 		return
 	}
@@ -669,7 +671,7 @@ test_backdrop_blur_exiting_styled_button_opengl_live :: proc(t: ^testing.T) {
 		button_styles = a.btn_styles[:],
 		transitions   = a.transitions[:],
 	}
-	if !testing.expect(t, font_init_ex(&h.font, false)) {
+	if !testing.expect(t, font_init_ex(&h.font, false, ui_font = .System)) {
 		sdl.DestroyRenderer(r)
 		return
 	}
@@ -782,7 +784,7 @@ test_backdrop_blur_exiting_styled_button_damage_check :: proc(t: ^testing.T) {
 		button_styles = a.btn_styles[:],
 		transitions   = a.transitions[:],
 	}
-	if !testing.expect(t, font_init_ex(&h.font, false)) {
+	if !testing.expect(t, font_init_ex(&h.font, false, ui_font = .System)) {
 		sdl.DestroyRenderer(r)
 		return
 	}
@@ -883,7 +885,7 @@ test_backdrop_blur_mask_cache_subpixel_motion :: proc(t: ^testing.T) {
 		canvas    = bb_slide_canvas,
 		graphics  = a.graphics[:],
 	}
-	if !testing.expect(t, font_init_ex(&h.font, false)) {
+	if !testing.expect(t, font_init_ex(&h.font, false, ui_font = .System)) {
 		sdl.DestroyRenderer(r)
 		return
 	}
@@ -1019,7 +1021,7 @@ test_backdrop_blur_pyramid_pool_no_current_frame_eviction :: proc(t: ^testing.T)
 		graphics      = a.graphics[:],
 		button_styles = a.btn_styles[:],
 	}
-	if !testing.expect(t, font_init_ex(&h.font, false)) {
+	if !testing.expect(t, font_init_ex(&h.font, false, ui_font = .System)) {
 		sdl.DestroyRenderer(r)
 		return
 	}

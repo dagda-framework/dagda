@@ -63,7 +63,8 @@ def main() -> int:
     failures = []
     with tempfile.TemporaryDirectory(prefix="dagda-test-guards-") as tmp:
         tree = Path(tmp) / "tree"
-        listed = subprocess.run(["git", "ls-files", "-z", "dagda", "examples/counter", "dagda.lock"],
+        # assets/fonts: the bundled UI font every app compiles in.
+        listed = subprocess.run(["git", "ls-files", "-z", "dagda", "assets/fonts", "examples/counter", "dagda.lock"],
                                 cwd=ROOT, check=True, capture_output=True).stdout.split(b"\0")
         for rel in filter(None, listed):
             src = ROOT / rel.decode()

@@ -866,7 +866,8 @@ test_preedit_caret_pixel_and_sdl_text_input_area_at_two_scales :: proc(t: ^testi
 	defer sdl.Quit()
 
 	font: Font
-	if !font_init(&font) {
+	// The caret probe sits clear of glyph ink in DEFAULT_FONT_PATHS metrics.
+	if !font_init_ex(&font, false, ui_font = .System) {
 		return
 	}
 	defer font_destroy(&font)

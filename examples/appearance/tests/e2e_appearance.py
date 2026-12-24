@@ -162,7 +162,8 @@ def check_live_control_and_driver(bin_path: Path, client_bin: Path) -> None:
             assert ap0["color_scheme"] == "dark", ap0
             assert ap0["contrast"] == "normal", ap0
             assert ap0["reduced_motion"] is False, ap0
-            assert ap0["font_path"] and Path(ap0["font_path"]).exists(), ap0
+            # The bundled Inter has a pseudo path; any other face is a real file.
+            assert ap0["font_path"] == "dagda:bundled/InterVariable.ttf" or Path(ap0["font_path"]).exists(), ap0
 
             # Live appearance update via --control-stdin
             proc.stdin.write(b"appearance scheme=light contrast=high reduced_motion=1 text_scale=1.5 accent=#22aa44\n")

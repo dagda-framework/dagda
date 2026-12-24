@@ -206,7 +206,9 @@ main :: proc() {
 	}
 	// The note's text is clipped to its box (an explicit style clips a label
 	// to its interior) rather than painted past it.
-	styles := [?]dagda.Label_Style_Entry{{id = NOTE, style = {align = .Left}}}
+	// The status line is a counter readout; at 20 points it fits its box in
+	// the default UI font.
+	styles := [?]dagda.Label_Style_Entry{{id = NOTE, style = {align = .Left}}, {id = STATUS, style = {font_size = 20}}}
 	app := sdlhost.App{
 		title = "Paragraph interleaving", width = 640, height = 400, user_data = &s,
 		canvas = canvas, rebuild_handle = &s.handle, on_composition = composition,

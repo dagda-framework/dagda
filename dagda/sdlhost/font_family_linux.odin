@@ -59,13 +59,14 @@ platform_find_family :: proc(lib: FT_Library, name: string) -> (refs: [4]Family_
 		strings.write_rune(&b, r)
 	}
 	family := strings.to_string(b)
-	SUFFIX := [Font_Style_Face]string{
+	SUFFIX := #partial [Font_Style_Face]string{
 		.Regular     = ":weight=80:slant=0",
 		.Bold        = ":weight=200:slant=0",
 		.Italic      = ":weight=80:slant=100",
 		.Bold_Italic = ":weight=200:slant=100",
 	}
-	for style in Font_Style_Face {
+	for i in 0 ..< FONT_RICH_STYLES {
+		style := Font_Style_Face(i)
 		pattern := strings.concatenate({family, SUFFIX[style]})
 		defer delete(pattern)
 		cpat, cerr := strings.clone_to_cstring(pattern)

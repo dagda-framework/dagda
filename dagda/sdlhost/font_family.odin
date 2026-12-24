@@ -193,9 +193,9 @@ family_face_refs_destroy :: proc(refs: ^[4]Family_Face_Ref) {
 // font_family_open opens the family's faces (regular, bold, italic, bold
 // italic, in Font_Style_Face order).
 @(private = "file")
-font_family_open :: proc(font: ^Font, fam: ^Font_Family_Faces, refs: [4]Family_Face_Ref) {
-	for style in Font_Style_Face {
-		r := refs[int(style)]
+font_family_open :: proc(font: ^Font, fam: ^Font_Family_Faces, refs: [FONT_RICH_STYLES]Family_Face_Ref) {
+	for r, i in refs {
+		style := Font_Style_Face(i)
 		if len(r.path) == 0 {
 			continue
 		}
@@ -267,8 +267,16 @@ font_family_style_face :: proc(font: ^Font, face: Run_Face) -> (f: ^Fallback_Fac
 	if fam == nil {
 		return nil, .Regular
 	}
-	if face.style != .Regular && fam.faces[face.style].face != nil {
-		return &fam.faces[face.style], face.style
+	// A family resolves the rich-text styles only; the UI weights take the
+	// nearest of them (Medium -> Regular, Semibold -> Bold).
+	style = face.style
+	switch style {
+	case .Medium:   style = .Regular
+	case .Semibold: style = .Bold
+	case .Regular, .Bold, .Italic, .Bold_Italic:
+	}
+	if style != .Regular && fam.faces[style].face != nil {
+		return &fam.faces[style], style
 	}
 	return &fam.faces[.Regular], .Regular
 }
@@ -326,7 +334,8 @@ family_pick :: proc(cands: []Family_Candidate) -> (out: [4]Family_Face_Ref, ok: 
 	if len(cands) == 0 {
 		return {}, false
 	}
-	for style in Font_Style_Face {
+	for i in 0 ..< FONT_RICH_STYLES {
+		style := Font_Style_Face(i)
 		want_bold := style == .Bold || style == .Bold_Italic
 		want_italic := style == .Italic || style == .Bold_Italic
 		best := -1
