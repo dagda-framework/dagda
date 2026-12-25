@@ -1156,6 +1156,8 @@ Fullscreen_Ops :: struct {
 }
 
 Host :: struct {
+	// Temp memory of this window's last two rebuilds (temp_storage.odin).
+	temp_generations: Temp_Generations,
 	// run_multi --trace (#296): this window's callbacks are traced; trace_app
 	// is the app as given to open_window, which the traced callbacks call.
 	traced:      bool,
@@ -1424,6 +1426,9 @@ host_apply_composition_remap :: proc(h: ^Host, field_id: dagda.Object_Id, old_te
 }
 
 host_rebuild_frame :: proc(h: ^Host) -> bool {
+	// Temp memory of this rebuild lives until the rebuild after next, so the
+	// frame it builds can borrow it through paint-only frames.
+	context.temp_allocator = temp_generation_begin(&h.temp_generations)
 	image_async_drain(h) // #343: finished decodes, before the builder runs
 	if h.window != nil {
 		// Logical points: on Windows the window size is in pixels (#435).
@@ -4990,6 +4995,9 @@ host_destroy_window_resources :: proc(h: ^Host) {
 	delete(h.queued_control_drops)
 	transition_state_destroy(&h.transitions)
 	memory_clipboard_destroy(&h.mem_clipboard)
+	// Last: the frame and every resolved table that borrowed from the
+	// rebuild generations are gone.
+	temp_generations_destroy(&h.temp_generations)
 }
 
 // host_enable_vsync paces an interactive window to the display refresh (#455),
@@ -5536,7 +5544,12 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 	video_driver := string(sdl.GetCurrentVideoDriver())
 	last_anim_tick := sdl.GetTicks()
 
+	// Temp memory outside a rebuild lives for one pass of the loop.
+	pass: Temp_Pass
+	loop_temp := context.temp_allocator
+	context.temp_allocator = temp_pass_allocator(&pass)
 	for running && !signal_is_stopped() {
+		defer temp_pass_end(&pass)
 		ev: sdl.Event
 		now := host_clock_now(&h)
 		was_animating := !control_stdin_on && !h.clock.driven && (transition_has_active(&h.transitions) || overlay_motion_has_active(&h.overlay_motion) || scroll_has_active_frame_animation(&h))
@@ -5815,6 +5828,8 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 		}
 		when FRAME_PROBE { probe_checkpoint() }
 	}
+	context.temp_allocator = loop_temp
+	temp_pass_destroy(&pass)
 
 	if tracing {
 		b := trace_begin(&tracer, "exit")

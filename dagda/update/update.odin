@@ -456,7 +456,11 @@ start_job :: proc(u: ^Updater, job: Job) -> bool {
 		thread.destroy(u.worker)
 		u.worker = nil
 	}
-	u.worker = thread.create_and_start_with_poly_data2(u, job, worker_main, context)
+	// The worker gets its own temp allocator: the host's temp arenas are
+	// not thread-safe, and worker_main frees what it used.
+	worker_ctx := context
+	worker_ctx.temp_allocator = runtime.Allocator{procedure = runtime.default_temp_allocator_proc}
+	u.worker = thread.create_and_start_with_poly_data2(u, job, worker_main, worker_ctx)
 	if u.worker == nil {
 		finish(u, .Failed, .Install_Failed, "cannot start the update worker thread")
 		return false

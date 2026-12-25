@@ -864,7 +864,8 @@ script_step_host :: proc(run: ^Script_Run, fallback: ^Host, step: Script_Step) -
 // effects of an input step (events SDL delivers on the next pass) belong to
 // that step until the next one begins.
 script_tick :: proc(run: ^Script_Run, fallback: ^Host) -> (done: bool, exit_code: int) {
-	defer free_all(context.temp_allocator)
+	// No free_all here: the loop frees its temp memory at the end of the
+	// pass, after the code that runs after this step.
 	if run.done {
 		return true, run.failed ? 1 : 0
 	}

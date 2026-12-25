@@ -1,5 +1,6 @@
 package sdlhost
 
+import "base:runtime"
 import "core:encoding/json"
 import "core:math"
 import "core:mem/virtual"
@@ -30,8 +31,8 @@ import sdl "vendor:sdl3"
 // focused field, caret, selection and focus path are as they were when it
 // closes, so the action runs in the context it was chosen in.
 
-// Palette_Row is one row an app mode supplies. Strings are borrowed until
-// the next call to Command_Palette.rows or until the palette closes.
+// Palette_Row is one row an app mode supplies. The host copies its strings
+// before rows returns to it, so they may be temp memory.
 Palette_Row :: struct {
 	label:    string,
 	detail:   string, // shown after the label, dimmed (optional)
@@ -668,10 +669,22 @@ palette_list_mode :: proc(h: ^Host, m: Palette_Mode, query: string) {
 	rows := cfg.rows(h.app.user_data, m, query)
 	t := keymap_resolve_action(h, m.action)
 	runnable := t.kind != .Unknown && t.enabled
+	// Copied into the palette's arena, freed at the next listing or close:
+	// rows may come from temp memory, which the host frees after this pass.
+	arena := palette_arena(h)
+	if arena == nil {
+		return
+	}
+	keep := virtual.arena_allocator(arena)
+	own :: proc(s: string, a: runtime.Allocator) -> string {
+		if len(s) == 0 { return "" }
+		c, err := strings.clone(s, a)
+		return err == nil ? c : ""
+	}
 	for r, i in rows {
 		_, _ = append(&p.entries, Palette_Entry{
-			kind = .Mode, name = m.action, arg = r.arg, label = r.label, detail = r.detail,
-			enabled = runnable && !r.disabled, reason = r.reason, order = i,
+			kind = .Mode, name = m.action, arg = own(r.arg, keep), label = own(r.label, keep), detail = own(r.detail, keep),
+			enabled = runnable && !r.disabled, reason = own(r.reason, keep), order = i,
 		})
 	}
 }

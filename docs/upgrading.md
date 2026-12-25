@@ -98,6 +98,33 @@ code and how to check the fix.
 - **Check:** your app compiles, `dagda verify` passes, and `--snap`
   differs only in control edges, shadows, icon sizes and headings.
 
+## v0.27.0: the host frees temp memory
+
+- **What changed:** the SDL host now owns `context.temp_allocator` while
+  it runs, and frees it. Before, nothing did, and a long-running app grew
+  for as long as it ran: about 12 MB per pass through a long Markdown
+  document, and about 29 KB per keystroke or preedit update in the
+  markdown-view example's multiline field.
+  - Temp memory allocated while a window rebuilds (in the `view` or
+    `canvas` builder, and the host's own resolve passes) stays valid
+    until the rebuild after the next one. Labels formatted with
+    `fmt.tprintf` in a builder keep working through every paint-only
+    frame, as before.
+  - Temp memory allocated anywhere else in the loop (`handle`, `on_*`
+    callbacks outside a rebuild, timers, driver commands, painting) is
+    freed at the end of that pass of the loop.
+- **Fix:** if an event handler or callback stores temp-allocated text or
+  slices in your app's state and a later frame reads them, give that data
+  storage the app owns: a buffer in the app struct (`fmt.bprintf`), a
+  `strings.clone` with `context.allocator` that you free, or an arena you
+  reset at the next rebuild. Builders need no change.
+- **Check:** build with `-define:DAGDA_TEMP_CHECK=true`. Freed temp memory
+  is then filled with `0xDB` bytes, so text read after its lifetime shows
+  as garbage in `--snap` output and the driver's `inspect`, instead of
+  working by luck. `tests/memory/temp_memory_stability.py` shows the
+  resident set staying flat while scrolling, composing and switching
+  windows.
+
 ## v0.26.0: controls colours and field text (#471)
 
 - **What changed:**

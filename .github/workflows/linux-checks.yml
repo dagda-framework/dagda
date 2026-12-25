@@ -952,6 +952,12 @@ jobs:
           SDL_VIDEODRIVER=dummy DAGDA_DAMAGE_CHECK=1 python3 examples/markdown-view/tests/e2e_markdown_view.py
           SDL_VIDEODRIVER=offscreen DAGDA_DAMAGE_CHECK=1 python3 examples/markdown-view/tests/e2e_markdown_view.py
 
+      - name: Check memory stays flat while scrolling, composing and switching windows
+        env:
+          SDL_VIDEODRIVER: dummy
+          SDL_AUDIODRIVER: dummy
+        run: python3 tests/memory/temp_memory_stability.py
+
       - name: Run the font families acceptance test
         env:
           SDL_AUDIODRIVER: dummy

@@ -13,7 +13,7 @@ package sdlhost
 // direction through the paragraph, so it always ends.
 //
 // Scratch arrays are owned by each call (context.allocator, freed before
-// returning): the host loop never frees context.temp_allocator.
+// returning), so callers need not run inside a host loop pass.
 //
 // Movement follows the field's Left/Right convention. With visual arrows (the
 // default) word Left/Right walks the line's shaped clusters in visual order:

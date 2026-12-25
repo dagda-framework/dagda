@@ -92,6 +92,10 @@ own project.
   `sdlhost.run` returns. Keep both in fields of your app struct, as the
   counter does with `elements` and `label_buf` (`fmt.bprintf` into an
   app-owned buffer). Never return a slice of a proc-local array.
+  `fmt.tprintf` in a builder is fine: the host keeps a rebuild's temp
+  memory until the rebuild after next. Temp memory allocated anywhere
+  else, such as in `handle`, is freed at the end of that loop pass, so
+  never keep it in app state.
 - **Host thread.** View and canvas builders, `handle`, and the `on_*`
   callbacks run on the host thread, which is the only writer of the
   borrowed arrays. From another thread, call only the procs documented
