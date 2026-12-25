@@ -1566,7 +1566,12 @@ run_multi :: proc(app: Multi_App, opts: Run_Options = {}) -> int {
 	}
 	last_anim_tick := sdl.GetTicks()
 
+	// Temp memory outside a rebuild lives for one pass of the loop.
+	pass: Temp_Pass
+	loop_temp := context.temp_allocator
+	context.temp_allocator = temp_pass_allocator(&pass)
 	for session.running && !signal_is_stopped() {
+		defer temp_pass_end(&pass)
 		wait_ms: c.int = session.single_instance.active ? 16 : 100
 		when DRIVER_ENABLED {
 			if session.srv.active || control_stdin_on {
@@ -1702,6 +1707,8 @@ run_multi :: proc(app: Multi_App, opts: Run_Options = {}) -> int {
 		}
 		multi_tick_windows(&session, ticks, anim_dt_ms)
 	}
+	context.temp_allocator = loop_temp
+	temp_pass_destroy(&pass)
 
 	if tracing {
 		b := trace_begin(&tracer, "exit")

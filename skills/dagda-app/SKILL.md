@@ -96,6 +96,9 @@ the checkout root.
   Store each item's ID with the item.
 - Returning `elements[:]` of a local array, or text formatted into a
   local buffer. The view is borrowed; back it with app struct fields.
+- Storing `fmt.tprintf` text in app state from `handle` or another
+  callback. The host frees that temp memory at the end of the loop
+  pass; only a builder's temp memory lasts until the next rebuild.
 - Changing app state or calling SDL from a worker thread. Update the
   model under a lock and call `sdlhost.request_rebuild`, one of the
   few procs safe from any thread (`examples/worker-rebuild`).

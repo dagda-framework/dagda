@@ -1518,7 +1518,8 @@ host_hint_type_op :: proc(ctx: rawptr, frame: dagda.Frame, req: driver.Request) 
 			any_matched = true
 			last_kind = res.kind
 			last_id = res.id
-			last_action = res.action
+			// Copied: a later level's rebuild may free the frame text it borrows.
+			last_action = strings.clone(res.action, context.temp_allocator)
 			if res.needs_rebuild {
 				needs_rebuild = true
 			}
