@@ -300,6 +300,13 @@ def check_controls_gallery(gallery: Path, out: Path, base_env: dict, video: str,
         gpu_img = decode_png_rgb(gpu_dir / "frame.png")
         w1, h1, b1 = sw_img
         w2, h2, b2 = gpu_img
+        assert (w1, h1) == (w2, h2), f"controls-gallery {tag}: software {w1}x{h1} vs {gpu} {w2}x{h2}"
+        # A high-density request on a 1x display (such as a 1080p monitor)
+        # renders at 1x, so check the coordinates of the scale actually drawn.
+        scale = w1 // 960
+        assert scale in (1, 2), f"controls-gallery {tag}: unexpected width {w1}"
+        if tag == "2x" and scale == 1:
+            print(f"NOTE renderer-parity controls-gallery {gpu} 2x: display is 1x, checked at 1x")
 
         # The sidebar's right divider (x=195, 1 point) and the toolbar's
         # bottom divider (y=51) must be painted and match exactly.
@@ -363,6 +370,10 @@ def check_default_theme(gallery: Path, out: Path, base_env: dict, video: str, gp
                                env=sw_env, check=True, timeout=60, stdout=subprocess.DEVNULL)
                 subprocess.run([*args, "--final-frame", str(gpu_dir)], env=gpu_env, check=True, timeout=60, stdout=subprocess.DEVNULL)
                 sw_img, gpu_img = decode_png_rgb(sw_png), decode_png_rgb(gpu_dir / "frame.png")
+                assert sw_img[:2] == gpu_img[:2], f"{name}: software {sw_img[:2]} vs {gpu} {gpu_img[:2]}"
+                # On a 1x display a high-density request renders at 1x.
+                scale = sw_img[0] // 960
+                assert scale in (1, 2), f"{name}: unexpected width {sw_img[0]}"
                 tree = json.loads(sw_tree.read_text())
 
                 def box(b, pad):
