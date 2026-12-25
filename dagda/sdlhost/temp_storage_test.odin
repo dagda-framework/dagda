@@ -3,6 +3,7 @@ package sdlhost
 
 import "core:fmt"
 import "core:strings"
+import "core:sync"
 import "core:testing"
 import "dagda:dagda"
 import sdl "vendor:sdl3"
@@ -93,6 +94,9 @@ ts_expect_labels :: proc(t: ^testing.T, h: ^Host, build: int) -> bool {
 
 @(test)
 test_rebuild_temp_text_survives_paint_only_passes :: proc(t: ^testing.T) {
+	// SDL state is process-wide: other tests init and quit it, and the
+	// read-only inspect test counts every present.
+	sync.mutex_guard(&sdl_test_mu)
 	a: TS_App
 	surf := sdl.CreateSurface(320, 700, .RGBA32)
 	if !testing.expect(t, surf != nil) { return }
@@ -100,19 +104,21 @@ test_rebuild_temp_text_survives_paint_only_passes :: proc(t: ^testing.T) {
 	h: Host
 	h.renderer = sdl.CreateSoftwareRenderer(surf)
 	if !testing.expect(t, h.renderer != nil) { return }
+	defer sdl.DestroyRenderer(h.renderer)
 	h.viewport = {320, 700}
 	h.app = App{title = "temp-storage-test", width = 320, height = 700, user_data = &a, canvas = ts_canvas}
-	if !testing.expect(t, font_init_ex(&h.font, false)) {
-		sdl.DestroyRenderer(h.renderer)
-		return
-	}
+	if !testing.expect(t, font_init_ex(&h.font, false)) { return }
 	defer font_destroy(&h.font)
-	host_init_window_resources(&h, true, driven_clock = true, video_driver = "dummy")
-	defer host_destroy_window_resources(&h)
 
 	// As the run loop does: everything outside a rebuild is pass memory.
+	// Declared before the host's resources so it outlives their teardown;
+	// the caller's temp allocator is back before the pass is destroyed.
 	pass: Temp_Pass
 	defer temp_pass_destroy(&pass)
+	caller_temp := context.temp_allocator
+	defer context.temp_allocator = caller_temp
+	host_init_window_resources(&h, true, driven_clock = true, video_driver = "dummy")
+	defer host_destroy_window_resources(&h)
 	context.temp_allocator = temp_pass_allocator(&pass)
 
 	if !testing.expect(t, host_rebuild_frame(&h)) { return }
