@@ -459,6 +459,23 @@ K_CG_EVENT_LEFT_MOUSE_UP = 2
 K_CG_EVENT_MOUSE_MOVED = 5
 K_CG_MOUSE_BUTTON_LEFT = 0
 K_CG_HID_EVENT_TAP = 0
+K_CG_MOUSE_EVENT_CLICK_STATE = 1
+
+
+def double_click_gap_s() -> float:
+    """The system double-click interval plus a margin (0.5 s by default)."""
+    interval = 0.5
+    try:
+        out = subprocess.run(["defaults", "read", "-g", "com.apple.mouse.doubleClickThreshold"],
+                             capture_output=True, text=True, timeout=5)
+        if out.returncode == 0:
+            interval = float(out.stdout.strip())
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        pass
+    return interval + 0.15
+
+
+DOUBLE_CLICK_GAP_S = double_click_gap_s() if sys.platform == "darwin" else 0.0
 
 
 class MacOSNativePointer:
@@ -476,6 +493,8 @@ class MacOSNativePointer:
         cg.CGEventCreateMouseEvent.restype = ctypes.c_void_p
         cg.CGEventPost.argtypes = [ctypes.c_uint32, ctypes.c_void_p]
         cg.CGEventPost.restype = None
+        cg.CGEventSetIntegerValueField.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_int64]
+        cg.CGEventSetIntegerValueField.restype = None
         cf.CFRelease.argtypes = [ctypes.c_void_p]
         cf.CFRelease.restype = None
 
@@ -487,22 +506,31 @@ class MacOSNativePointer:
 
         self.cg = cg
         self.cf = cf
+        self.last_click = 0.0
 
     def _post(self, event_type: int, x: float, y: float) -> None:
         ev = self.cg.CGEventCreateMouseEvent(None, event_type, CGPoint(x, y), K_CG_MOUSE_BUTTON_LEFT)
         if not ev:
             raise RuntimeError(f"CGEventCreateMouseEvent(type={event_type}, x={x:.2f}, y={y:.2f}) returned NULL")
         try:
+            # Each probe click is a single click (kCGMouseEventClickState).
+            self.cg.CGEventSetIntegerValueField(ev, K_CG_MOUSE_EVENT_CLICK_STATE, 1)
             self.cg.CGEventPost(K_CG_HID_EVENT_TAP, ev)
         finally:
             self.cf.CFRelease(ev)
 
     def click_screen(self, screen_x: float, screen_y: float) -> None:
+        # Clicks a few points apart inside the double-click interval count as
+        # a double-click, which selects a word (#458). Wait the interval out.
+        wait = self.last_click + DOUBLE_CLICK_GAP_S - time.monotonic()
+        if wait > 0:
+            time.sleep(wait)
         self._post(K_CG_EVENT_MOUSE_MOVED, screen_x, screen_y)
         time.sleep(0.03)
         self._post(K_CG_EVENT_LEFT_MOUSE_DOWN, screen_x, screen_y)
         time.sleep(0.03)
         self._post(K_CG_EVENT_LEFT_MOUSE_UP, screen_x, screen_y)
+        self.last_click = time.monotonic()
         time.sleep(0.08)
 
 
