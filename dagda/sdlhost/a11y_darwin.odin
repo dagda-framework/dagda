@@ -97,6 +97,12 @@ A11y_State :: struct {
 	prev_numbers:   map[A11y_Key]int,    // numeric AXValue (toggle state, heading level) last reported
 	synced:         bool,
 	actions:        [dynamic]A11y_Mac_Action,
+	// AppKit calls the adapter on the host thread from inside the event
+	// pump, and nothing else ends the host's wait. queue_action posts one
+	// wake event per batch so a queued action runs without the loop having
+	// to poll (#487).
+	wake_event_type: u32,
+	wake_pending:    bool,
 	// Reused scratch, so structure changes allocate only on growth.
 	scratch_keys:   [dynamic]A11y_Key,
 	scratch_objs:   [dynamic]Obj,
@@ -725,6 +731,11 @@ queue_action :: proc(h: ^Host, action: A11y_Mac_Action) -> bool {
 	if err != nil {
 		if len(action.text) > 0 {delete(action.text, h.a11y.allocator)}
 		return false
+	}
+	if h.a11y.wake_event_type != 0 && !h.a11y.wake_pending {
+		ev: sdl.Event
+		ev.type = sdl.EventType(h.a11y.wake_event_type)
+		h.a11y.wake_pending = sdl.PushEvent(&ev)
 	}
 	return true
 }
@@ -1509,6 +1520,7 @@ a11y_init :: proc(h: ^Host) {
 	trace_level := os.get_env("DAGDA_ACCESSIBILITY_TRACE", context.temp_allocator)
 	st.trace = trace_level == "1" || trace_level == "2"
 	st.trace_calls = trace_level == "2"
+	st.wake_event_type = u32(sdl.RegisterEvents(1))
 	st.active = true
 	g_host = h
 	a11y_sync(h)
@@ -1567,12 +1579,34 @@ a11y_destroy :: proc(h: ^Host) {
 	st^ = {}
 }
 
+// a11y_needs_fast_poll reports whether the host must wake every 16 ms for
+// the adapter. AppKit delivers requests on the host thread and queue_action
+// wakes the loop, so only the AppKit self-test, which steps on every pass,
+// needs it.
+@(private = "package")
+a11y_needs_fast_poll :: proc(h: ^Host) -> bool {
+	when DAGDA_A11Y_APPKIT_SELFTEST {
+		return h.a11y.active
+	} else {
+		return false
+	}
+}
+
+// a11y_is_wake_event reports whether ev is the adapter's own wake event,
+// which the host loop consumes without dispatching; a11y_poll then runs
+// the queued actions on the same pass.
+@(private = "package")
+a11y_is_wake_event :: proc(h: ^Host, ev: ^sdl.Event) -> bool {
+	return h.a11y.wake_event_type != 0 && u32(ev.type) == h.a11y.wake_event_type
+}
+
 @(private = "package")
 a11y_poll :: proc(h: ^Host) {
 	st := &h.a11y
 	when DAGDA_A11Y_APPKIT_SELFTEST {
 		if st.active {appkit_selftest_step(h)}
 	}
+	st.wake_pending = false
 	if !st.active || len(st.actions) == 0 {
 		return
 	}

@@ -1051,6 +1051,11 @@ multi_dispatch_sdl_event :: proc(session: ^Window_Session, ev: ^sdl.Event) {
 		multi_tray_drain_clicks(session)
 		return
 	}
+	for slot in session.windows {
+		if !slot.closing && a11y_is_wake_event(&slot.host, ev) {
+			return // the pass's a11y_poll runs the queued actions
+		}
+	}
 	// 1. Check per-window driver input markers, control-drop events, and rebuild wake events first.
 	for i := 0; i < len(session.windows); i += 1 {
 		slot := session.windows[i]
@@ -1599,7 +1604,7 @@ run_multi :: proc(app: Multi_App, opts: Run_Options = {}) -> int {
 				}
 				wait_ms = scroll_wait_ms(&slot.host, wait_ms)
 			}
-			if slot.host.a11y.active && wait_ms > 16 {
+			if a11y_needs_fast_poll(&slot.host) && wait_ms > 16 {
 				wait_ms = 16
 			}
 			if !slot.host.clock.driven {

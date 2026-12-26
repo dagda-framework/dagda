@@ -1780,6 +1780,20 @@ a11y_destroy :: proc(h: ^Host) {
 	h.a11y = {}
 }
 
+// a11y_needs_fast_poll reports whether the host must wake every 16 ms for
+// the adapter. This adapter receives requests off the host thread and polls for them on every pass.
+@(private = "package")
+a11y_needs_fast_poll :: proc(h: ^Host) -> bool {
+	return h.a11y.active
+}
+
+// a11y_is_wake_event: only the macOS adapter posts wake events.
+@(private = "package")
+a11y_is_wake_event :: proc(h: ^Host, ev: ^sdl.Event) -> bool {
+	_, _ = h, ev
+	return false
+}
+
 @(private = "package")
 a11y_poll :: proc(h: ^Host) {
 	if !h.a11y.active || h.a11y.conn == nil { return }

@@ -287,6 +287,41 @@ def save(evidence, name, lines):
 
 # ---------------------------------------------------------------------------
 
+def phase_idle_wake(evidence, client_path, app, step):
+    """With no driver socket and a 10 s idle wait, an AXPress still runs at once (#487).
+
+    AppKit calls the adapter from inside the host's event wait, and the
+    adapter posts its own wake event. Without it, each press would wait for
+    the next timed pass, up to 10 s here, so three presses inside a second
+    each show the wake works.
+    """
+    log = []
+    if not Client(client_path, 0, log).run("trusted", expect_ok=False)[1].get("trusted"):
+        return "tcc-skip", "AXIsProcessTrusted() is false for this process tree"
+    proc, out, err = launch(app, {"DAGDA_IDLE_WAIT_MS": "10000", "DAGDA_CARET_BLINK": "0"})
+    latencies = []
+    try:
+        out.wait_for(lambda l: l == "READY", 15, "READY")
+        err.wait_for(lambda l: l.startswith("a11y-macos: active"), 5, "adapter start")
+        c = Client(client_path, proc.pid, log)
+        c.poll("the submit button in the AX tree",
+               lambda: any(n.get("AXIdentifier") == SUBMIT for n in walk(c.run("tree")[1]["tree"])), timeout=10)
+        for i in range(1, 4):
+            time.sleep(0.3)  # let the loop go back into its wait
+            start = time.monotonic()
+            c.run("press", SUBMIT)
+            out.wait_for(lambda l: l.startswith("ACTION id=4 ") and l.endswith(f" count={i}"), 1.0, f"press {i} to run")
+            latencies.append(round((time.monotonic() - start) * 1000, 1))
+    except Failure as e:
+        return "fail", str(e)
+    finally:
+        proc.kill()  # SIGTERM is also only seen on the next pass
+        proc.wait(timeout=10)
+        save(evidence, "idle-wake-client-log.json", [json.dumps(e) for e in log])
+    step("idle-wake", "press-without-poll", idle_wait_ms=10000, press_ms=latencies)
+    return "pass", ""
+
+
 def phase_native(evidence, client_path, app, stock_app, step):
     log = []
     trusted = Client(client_path, 0, log).run("trusted", expect_ok=False)[1].get("trusted")
@@ -633,6 +668,8 @@ def main():
 
     in_process, in_process_why = phase_in_process(evidence, selftest_app, step)
     native, native_why = phase_native(evidence, client, app, stock, step)
+    if native == "pass":
+        native, native_why = phase_idle_wake(evidence, client, app, step)
     result = {"native_ax": native, "native_ax_detail": native_why, "in_process_appkit": in_process,
               "in_process_appkit_detail": in_process_why, "steps": steps}
     (evidence / "result.json").write_text(json.dumps(result, indent=2, ensure_ascii=False))

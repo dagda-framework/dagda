@@ -5532,7 +5532,12 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 	scroll_init_env_overrides(&h.scroll)
 	h.overlay_motion.enabled = overlay_motion_should_enable(opts.script_path, control_stdin_on, h.clock.driven, false)
 	exit_code := 0
-	wait_ms: c.int = (h.a11y.active || h.single_instance.active) ? 16 : 100
+	wait_ms: c.int = (a11y_needs_fast_poll(&h) || h.single_instance.active) ? 16 : 100
+	// DAGDA_IDLE_WAIT_MS lengthens the idle wait, so a test can show that
+	// something wakes the loop itself instead of waiting for a poll (#487).
+	if idle, ok := strconv.parse_int(os.get_env("DAGDA_IDLE_WAIT_MS", context.temp_allocator)); ok && idle > int(wait_ms) {
+		wait_ms = c.int(min(idle, 60_000))
+	}
 	when DRIVER_ENABLED {
 		if srv.active || control_stdin_on {
 			wait_ms = 16
@@ -5567,6 +5572,13 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 				event_to_logical(&ev)
 				when FRAME_PROBE { probe_input(&ev) }
 				if host_consume_input_marker(&h, &ev) {
+					if !running || !sdl.PollEvent(&ev) {
+						break
+					}
+					continue
+				}
+				if a11y_is_wake_event(&h, &ev) {
+					// a11y_poll below runs the queued actions.
 					if !running || !sdl.PollEvent(&ev) {
 						break
 					}
