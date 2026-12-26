@@ -624,6 +624,15 @@ jobs:
           ./scripts/odin.sh check examples/compact-controls -collection:dagda=. -target:windows_amd64
           SDL_VIDEODRIVER=dummy python3 examples/compact-controls/tests/e2e_compact_controls.py
 
+      - name: A dense spreadsheet formula bar, grid and cell inspector (grid inspector)
+        env:
+          SDL_AUDIODRIVER: dummy
+          NO_AT_BRIDGE: "1"
+        run: |
+          ./scripts/odin.sh check examples/grid-inspector -collection:dagda=. -target:darwin_arm64
+          ./scripts/odin.sh check examples/grid-inspector -collection:dagda=. -target:windows_amd64
+          SDL_VIDEODRIVER=dummy python3 examples/grid-inspector/tests/e2e_grid_inspector.py
+
       - name: Upload the control gallery captures
         if: always()
         uses: actions/upload-artifact@v4
