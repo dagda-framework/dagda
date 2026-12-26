@@ -1,0 +1,11 @@
+{
+  "name": "counter",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "build": "mkdir -p ui && cp ../counter.html ui/index.html && PATH=/opt/homebrew/opt/rustup/bin:$PATH tauri build --bundles app"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "2.13.1"
+  }
+}
