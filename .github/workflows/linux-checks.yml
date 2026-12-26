@@ -615,6 +615,15 @@ jobs:
           ./scripts/odin.sh check examples/settings-form -collection:dagda=. -target:windows_amd64
           SDL_VIDEODRIVER=dummy python3 examples/settings-form/tests/e2e_settings_form.py
 
+      - name: Compact density, disabled controls and a custom widget (compact controls)
+        env:
+          SDL_AUDIODRIVER: dummy
+          NO_AT_BRIDGE: "1"
+        run: |
+          ./scripts/odin.sh check examples/compact-controls -collection:dagda=. -target:darwin_arm64
+          ./scripts/odin.sh check examples/compact-controls -collection:dagda=. -target:windows_amd64
+          SDL_VIDEODRIVER=dummy python3 examples/compact-controls/tests/e2e_compact_controls.py
+
       - name: Upload the control gallery captures
         if: always()
         uses: actions/upload-artifact@v4

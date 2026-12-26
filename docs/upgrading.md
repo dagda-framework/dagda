@@ -140,6 +140,30 @@ mention-chips and controls-gallery examples.
 `styled_pending`. Fonts opened eagerly (`font_init_ex(lazy = false)`)
 still open every face at once.
 
+## v0.27.0: controls density, disabled states and custom widgets
+
+- **What changed:**
+  - `controls.Tokens` gains `density` (appended last), and `tokens` takes
+    `density := .Comfortable` after `high_contrast`. Code that builds
+    `Tokens` with positional fields or calls `tokens` with every argument
+    still compiles.
+  - `button`, `toolbar_button`, `checkbox`, `toggle_switch`, `slider`,
+    `segmented`, `select_trigger`, `select` and `text_input` take
+    `disabled := false` last. `Segment` gains `disabled`, and
+    `Description` gains `disabled`.
+  - `text_input` builds its field with the new `field`. Its output is the
+    same, except that an empty caption no longer adds an accessible node
+    with an empty name.
+  - `shape` takes `shadow` last.
+- **Fix:** nothing, unless you wrote to the `Ui`'s tables to get these.
+  Replace the overwritten metrics with `set_density(ui, .Compact)`, faded
+  and disabled elements with `disabled = true`, and edits to
+  `ui.elements`, `ui.button_styles`, `ui.toggles` or `ui.a11y` with the
+  procs in docs/controls.md#building-your-own-controls.
+- **Check:** `--snap` output of an app that changes none of these is
+  byte-identical; `python3 examples/compact-controls/tests/e2e_compact_controls.py`
+  passes.
+
 ## v0.26.0: controls colours and field text (#471)
 
 - **What changed:**

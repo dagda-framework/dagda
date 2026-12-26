@@ -216,8 +216,13 @@ select_trigger :: proc(
 	rect: dagda.Rect,
 	options: []Select_Option,
 	placeholder := "Select...",
+	disabled := false,
 ) {
 	t := ui.tokens
+	if disabled {
+		// A disabled select shows its value and cannot be opened.
+		s.open = false
+	}
 	s.trigger_id = info.id
 	s.popup_id = part_id(info.id, 2)
 	s.list_id = part_id(info.id, 3)
@@ -242,6 +247,7 @@ select_trigger :: proc(
 		return
 	}
 	add_element(ui, info, .Button, rect, display)
+	disable_last(ui, disabled)
 	st := button_style(t, .Standard)
 	st.align = .Left
 	st.inset = px(t, 10)
@@ -253,7 +259,9 @@ select_trigger :: proc(
 	}
 	add_button_style(ui, info.id, st)
 	add_a11y(ui, {id = info.id, role = .Combo_Box, name = display})
-	scope_add(ui, {}, info.id)
+	if !disabled {
+		scope_add(ui, {}, info.id)
+	}
 
 	// Trailing chevron indicator painted on the right side of the trigger.
 	// Kept inside the right gutter so the trigger button receives clicks
@@ -261,7 +269,7 @@ select_trigger :: proc(
 	isz := px(t, 14)
 	icon_rect := dagda.Rect{rect.x + rect.width - isz - px(t, 10), rect.y + (rect.height - isz) / 2, isz, isz}
 	ic: icons.Icon = s.open ? .Chevron_Up : .Chevron_Down
-	icon(ui, part_id(info.id, 1), icon_rect, ic, s.open ? .Accent : .Muted, role = "select.chevron")
+	icon(ui, part_id(info.id, 1), icon_rect, ic, s.open ? .Accent : .Muted, role = "select.chevron", disabled = disabled)
 }
 
 // select_popup builds the floating virtualized option list when s.open is
@@ -405,8 +413,9 @@ select :: proc(
 	rect: dagda.Rect,
 	options: []Select_Option,
 	placeholder := "Select...",
+	disabled := false,
 ) {
-	select_trigger(ui, s, info, rect, options, placeholder)
+	select_trigger(ui, s, info, rect, options, placeholder, disabled)
 	select_popup(ui, s, info, options)
 }
 

@@ -106,6 +106,18 @@ Tokens :: struct {
 	// The edge of a slider's white thumb: firm enough to find the thumb on a
 	// white sheet (3:1 against it and the track). Clear draws no edge.
 	thumb_border:          Color,
+	// How tightly the metrics above are set (with_density), appended last.
+	density:               Density,
+}
+
+// Density picks how tightly controls are set. Comfortable is the default
+// (32-point controls and rows). Compact is for dense professional tools,
+// such as a spreadsheet's formula bar or an inspector: 26-point controls,
+// 24-point rows, tighter padding and one point smaller control text. The
+// colours do not change.
+Density :: enum u8 {
+	Comfortable,
+	Compact,
 }
 
 @(private = "file")
@@ -124,7 +136,8 @@ rgba :: proc(hex: u32, a: u8) -> Color {
 // that is not a positive finite number is treated as 1. high_contrast (the
 // system's contrast preference, #170) draws every outline in the strong
 // border colour and secondary text in the body text colour.
-tokens :: proc(scheme: Scheme, scale: f32 = 1, high_contrast := false) -> Tokens {
+// density sets the metrics tighter (with_density).
+tokens :: proc(scheme: Scheme, scale: f32 = 1, high_contrast := false, density := Density.Comfortable) -> Tokens {
 	s := scale
 	if !(s > 0) || s > 16 {
 		s = 1
@@ -248,7 +261,54 @@ tokens :: proc(scheme: Scheme, scale: f32 = 1, high_contrast := false) -> Tokens
 		t.raised_translucent = t.surface_raised
 	}
 	t.code = scheme == .Light ? highlight.theme_light(high_contrast) : highlight.theme_dark(high_contrast)
-	return t
+	return with_density(t, density)
+}
+
+// with_density returns t with its metrics set for density. It works on any
+// token set, a skin's included, by scaling the metrics it has: Compact sets
+// control_h to 13/16 of it (32 to 26), row_h to 3/4 (32 to 24), pad to 2/3,
+// gap to 3/4, indent to 7/9, and takes one point off radius, font_body and
+// font_control and two off icon_size. Tokens already at a density are
+// changed only by a different one, so applying it twice is safe; going back
+// to Comfortable reverses Compact.
+with_density :: proc(t: Tokens, density: Density) -> Tokens {
+	out := t
+	if out.density == density {
+		return out
+	}
+	Metric :: struct {
+		v:     ^f32,
+		ratio: f32,
+		delta: f32,
+	}
+	metrics := [?]Metric{
+		{&out.control_h, 13.0 / 16, 0},
+		{&out.row_h, 3.0 / 4, 0},
+		{&out.pad, 2.0 / 3, 0},
+		{&out.gap, 3.0 / 4, 0},
+		{&out.indent, 7.0 / 9, 0},
+		{&out.radius, 1, 1},
+		{&out.font_body, 1, 1},
+		{&out.font_control, 1, 1},
+		{&out.icon_size, 1, 2},
+	}
+	to_compact := density == .Compact
+	for m in metrics {
+		if to_compact {
+			m.v^ = max(m.v^ * m.ratio - m.delta, 0)
+		} else {
+			m.v^ = (m.v^ + m.delta) / m.ratio
+		}
+	}
+	out.density = density
+	return out
+}
+
+// dense is a length that differs by density, in scaled units: comfortable
+// at Comfortable, compact at Compact.
+@(private = "package")
+dense :: proc(t: Tokens, comfortable, compact: f32) -> f32 {
+	return px(t, t.density == .Compact ? compact : comfortable)
 }
 
 // scheme_for is the scheme that follows the system appearance (#170): light
