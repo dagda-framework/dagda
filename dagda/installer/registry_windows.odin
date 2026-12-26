@@ -67,6 +67,9 @@ reg_read_string :: proc(subkey, value_name: string, allocator := context.allocat
 // location is found, reads its .dagda-installed-files list.
 read_installed_state :: proc(app_id: string, allocator := context.allocator) -> Installed_State {
 	state: Installed_State
+	// Read first: with no Dagda entry, an Inno Setup install may be the one
+	// to take over (#428).
+	state.inno = read_inno_state(app_id, allocator)
 	key := fmt.tprintf("Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\%s", app_id)
 	loc, has_loc := reg_read_string(key, "InstallLocation", allocator)
 	ver, has_ver := reg_read_string(key, "DisplayVersion", allocator)
@@ -82,7 +85,6 @@ read_installed_state :: proc(app_id: string, allocator := context.allocator) -> 
 			state.previous_owned_files = parse_owned_files_text(string(data), allocator)
 		}
 	}
-	state.inno = read_inno_state(app_id, allocator)
 	return state
 }
 
