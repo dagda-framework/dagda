@@ -11,6 +11,7 @@ import "core:encoding/endian"
 import "core:math"
 import "core:slice"
 import "dagda:dagda"
+import "dagda:dagda/icons"
 import sdl "vendor:sdl3"
 
 // Drag threshold in logical points: a press on a link in a selectable label or
@@ -395,7 +396,7 @@ host_resolve_inline_texts :: proc(h: ^Host) -> bool {
 		range_insert(&range_heads, &range_nodes, raw.id, raw.start, raw.end)
 		append(&ordered_imgs, Ordered_Image{
 			order = idx,
-			img   = {spec = san, aspect = aspect},
+			img   = {spec = san, aspect = aspect, missing = inline_image_known_missing(h, san.image_id)},
 		})
 	}
 
@@ -1129,6 +1130,10 @@ inline_image_draw_run :: proc(
 	raw := scale_frect(sdl.FRect{x = run_x, y = img_y, w = run.image_w, h = run.image_h}, scale_x, scale_y)
 	dest := snap_physical_rect(raw, 1)
 	if dest.w > 0 && dest.h > 0 {
+		if !inline_image_drawable(h, run.image_id) {
+			inline_image_draw_missing(h, element_id, run, dest, scale_x, scale_y, canvas_scale)
+			return
+		}
 		g := Graphic{
 			id        = inline_image_fill_id(element_id, run.byte_start, run.image_id),
 			image_id  = run.image_id,
@@ -1136,6 +1141,64 @@ inline_image_draw_run :: proc(
 		}
 		draw_image(h, g, dest, scale_x, scale_y, 0, 1, canvas_scale)
 	}
+}
+
+// MISSING_IMAGE_ALPHA is the share of the text colour's alpha the
+// missing-image mark is drawn with: present, but quieter than the text.
+@(private = "file")
+MISSING_IMAGE_ALPHA :: 0.6
+
+// inline_image_known_missing reports, without decoding anything, whether
+// image_id certainly has no image: 0, an ID no App.images entry or bundled
+// icon names, or an image whose decode already failed.
+@(private = "package")
+inline_image_known_missing :: proc(h: ^Host, image_id: u64) -> bool {
+	if image_id == 0 {
+		return true
+	}
+	if icons.is_icon_image_id(image_id) {
+		return false
+	}
+	for item in h.image_cache {
+		if item.id == image_id {
+			return item.failed
+		}
+	}
+	for src in h.app.images {
+		if src.id == image_id && len(src.bytes) > 0 {
+			return false
+		}
+	}
+	return true
+}
+
+// inline_image_drawable reports whether image_id has something to paint:
+// pixels, a vector, an animation or an async placeholder. A failed or
+// unknown image has nothing, and the missing-image mark is drawn instead.
+@(private = "file")
+inline_image_drawable :: proc(h: ^Host, image_id: u64) -> bool {
+	if inline_image_known_missing(h, image_id) {
+		return false
+	}
+	item := cached_image(h, image_id)
+	return item.texture != nil || item.smooth || item.pending || item.svg != nil || item.anim != nil
+}
+
+// inline_image_draw_missing paints the bundled image icon, in the run's text
+// colour at MISSING_IMAGE_ALPHA, where an inline image could not be drawn.
+@(private = "file")
+inline_image_draw_missing :: proc(h: ^Host, element_id: dagda.Object_Id, run: Styled_Run, dest: sdl.FRect, scale_x, scale_y, canvas_scale: f32) {
+	ink := run.color
+	if ink.a == 0 {
+		ink = {128, 128, 128, 255}
+	}
+	g := Graphic{
+		id         = inline_image_fill_id(element_id, run.byte_start, icons.image_id(.Image)),
+		image_id   = icons.image_id(.Image),
+		image_fit  = .Fit,
+		image_tint = {ink.r, ink.g, ink.b, u8(f32(ink.a) * MISSING_IMAGE_ALPHA)},
+	}
+	draw_image(h, g, dest, scale_x, scale_y, 0, 1, canvas_scale)
 }
 
 // merge_visual_spans sorts spans left-to-right and merges overlapping or

@@ -4,6 +4,23 @@ Changes between releases that can stop an existing app from compiling or
 change what it receives. Each section says what changed, how to fix your
 code and how to check the fix.
 
+## v0.28.0: missing inline images and alt text
+
+- **What changed:**
+  - `dagda.Inline_Image` gains `alt` (appended last) and
+    `Resolved_Inline_Image` gains `missing`.
+  - An inline image whose `image_id` names no image, or whose image
+    failed to decode, draws the bundled image icon in the text colour
+    instead of leaving an empty gap. Driver
+    `inspect` and `tree` add `"alt"` and `"missing":true` to such runs.
+  - The markdown view declares every inline image, resolved or not, with
+    its alt text; an unresolved one has `image_id` 0 and shows the icon
+    instead of the font's empty box for U+FFFC. Snapshots of documents
+    with unresolved inline images change.
+- **Fix:** nothing. To label your own inline images, set `alt`.
+- **Check:** `python3 examples/markdown-view/tests/e2e_markdown_view.py`
+  passes; its tree reports `"alt":"build chart","missing":true`.
+
 ## v0.27.0: Inter is the default UI font
 
 - **What changed:**

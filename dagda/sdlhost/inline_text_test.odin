@@ -1285,3 +1285,77 @@ test_field_font_size_scales_mention_rect_and_click :: proc(t: ^testing.T) {
 		testing.expectf(t, r1.bounds == small && r2.bounds == large, "rebuilt rects %v -> %v, want %v -> %v", r1.bounds, r2.bounds, small, large)
 	}
 }
+
+// An inline image with no image (image_id 0, or an ID no source names) draws
+// the missing-image mark in the text colour instead of the font's empty box,
+// reports missing to drivers with its alt, and a real image beside it still
+// draws and is not missing.
+@(test)
+test_missing_inline_image_draws_mark_and_reports_alt :: proc(t: ^testing.T) {
+	sync.mutex_guard(&sdl_test_mu)
+	if !sdl.Init({.VIDEO}) {
+		return
+	}
+	defer sdl.Quit()
+	surf := sdl.CreateSurface(500, 240, .RGBA32)
+	if surf == nil { return }
+	defer sdl.DestroySurface(surf)
+	r := sdl.CreateSoftwareRenderer(surf)
+	if r == nil { return }
+	defer sdl.DestroyRenderer(r)
+
+	a: IL_Test_App
+	h: Host
+	il_test_setup(&h, &a)
+	defer il_test_cleanup(&h, &a)
+	// "A \uFFFC B \uFFFC": a missing image at [2, 5), the test icon at [8, 11).
+	delete(a.msg_text)
+	a.msg_text = strings.clone("A \uFFFC B \uFFFC")
+	a.links = {}
+	a.spans = {{start = 0, end = len(a.msg_text), style = {color = dagda.Color{200, 30, 30, 255}}}}
+	a.styled = {{id = IL_MSG_ID, spans = a.spans[:]}}
+	imgs := [2]dagda.Inline_Image{
+		{id = IL_MSG_ID, start = 2, end = 5, image_id = 0, width = 24, height = 24, alt = "Build status"},
+		{id = IL_MSG_ID, start = 8, end = 11, image_id = IL_IMG_ICON, width = 24, height = 24},
+	}
+	h.app.text_links = nil
+	h.app.inline_images = imgs[:]
+	h.app.styled_texts = a.styled[:]
+	h.renderer = r
+	h.viewport = {500, 240}
+	if !font_init(&h.font) { return }
+	testing.expect(t, host_rebuild_frame(&h))
+	_ = sdl.SetRenderDrawColor(r, 255, 255, 255, 255)
+	_ = sdl.RenderClear(r)
+	host_draw(&h)
+	_ = sdl.RenderPresent(r)
+
+	testing.expect_value(t, len(h.frame.inline_images), 2)
+	if len(h.frame.inline_images) != 2 { return }
+	missing := h.frame.inline_images[0]
+	present := h.frame.inline_images[1]
+	testing.expect(t, missing.missing)
+	testing.expect(t, !present.missing)
+	testing.expect_value(t, missing.alt, "Build status")
+
+	// The mark is drawn in the text's red (blended at 60% over the dark
+	// window), inside the image's bounds.
+	px_bytes := ([^]u8)(surf.pixels)
+	pitch := int(surf.pitch)
+	reddish := 0
+	b := missing.bounds
+	for py in int(b.y) ..< int(b.y + b.height) {
+		for px in int(b.x) ..< int(b.x + b.width) {
+			off := py * pitch + px * 4
+			if int(px_bytes[off]) > int(px_bytes[off + 1]) + 60 && int(px_bytes[off]) > int(px_bytes[off + 2]) + 60 {
+				reddish += 1
+			}
+		}
+	}
+	testing.expect(t, reddish > 20)
+
+	rep, _ := driver.dispatch(host_driver_frame(&h)^, nil, nil, `{"op":"inspect","id":10}`)
+	defer delete(rep)
+	testing.expect(t, strings.contains(rep, `"alt":"Build status","missing":true`))
+	testing.expect(t, strings.count(rep, `"missing":true`) == 1)
+}

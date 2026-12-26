@@ -213,6 +213,16 @@ def check_deterministic_snaps(binary: Path, tmp: Path):
     assert "Dagda Docs" in link_texts, link_texts
     assert "CommonMark" in link_texts, link_texts
 
+    # Inline images carry their alt text. One the resolver cannot supply is
+    # declared anyway and reported missing: the host draws its missing-image
+    # mark, not the font's empty box for U+FFFC.
+    inline = {im["alt"]: im for el in tree["elements"] for im in el.get("inline_images", [])}
+    for alt in ("ok", "star", "build chart"):
+        assert alt in inline, f"inline image {alt!r} missing from tree; found {sorted(inline)}"
+    assert not inline["ok"].get("missing") and not inline["star"].get("missing"), inline
+    assert inline["build chart"].get("missing") is True, inline["build chart"]
+    assert inline["build chart"]["image_id"] == 0, inline["build chart"]
+
 
 def run_interactive(binary: Path, tmp: Path, scale: int):
     app = App(binary, tmp, f"md-s{scale}", w=760, h=1100, scale=scale)
@@ -359,7 +369,7 @@ def run_interactive(binary: Path, tmp: Path, scale: int):
 def expected_long_doc_plain_and_md(sections: int) -> tuple[str, str]:
     plain_parts = [
         "Dagda Markdown View",
-        "Welcome to Dagda native Markdown with deprecated styling, inline_code, Dagda Docs, Release Notes, and https://github.com/dagda-framework/dagda. Status: \ufffc and \ufffc.",
+        "Welcome to Dagda native Markdown with deprecated styling, inline_code, Dagda Docs, Release Notes, and https://github.com/dagda-framework/dagda. Status: \ufffc and \ufffc. Offline: \ufffc.",
         'Raw HTML is literal text: <script>alert("xss")</script> and <b>not bold</b>.',
         "Quotes and Lists",
         "Native text selection works across every block in reading order.",
@@ -386,7 +396,7 @@ def expected_long_doc_plain_and_md(sections: int) -> tuple[str, str]:
     ]
     md_parts = [
         "# Dagda Markdown View",
-        'Welcome to **Dagda** *native* ***Markdown*** with ~~deprecated~~ styling, `inline_code`, [Dagda Docs](https://dagda.dev/docs "Official Docs"), [Release Notes](https://dagda.dev/releases "Releases"), and [https://github.com/dagda-framework/dagda](https://github.com/dagda-framework/dagda). Status: ![ok](badge.png) and ![star](icon.svg).',
+        'Welcome to **Dagda** *native* ***Markdown*** with ~~deprecated~~ styling, `inline_code`, [Dagda Docs](https://dagda.dev/docs "Official Docs"), [Release Notes](https://dagda.dev/releases "Releases"), and [https://github.com/dagda-framework/dagda](https://github.com/dagda-framework/dagda). Status: ![ok](badge.png) and ![star](icon.svg). Offline: ![build chart](offline.png).',
         'Raw HTML is literal text: <script>alert("xss")</script> and <b>not bold</b>.',
         "## Quotes and Lists",
         "> Native text selection works across every block in reading order.",
