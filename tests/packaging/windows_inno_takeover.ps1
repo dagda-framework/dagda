@@ -89,6 +89,7 @@ $deadline = (Get-Date).AddSeconds(30)
 while ((Test-Path $dagdaKey) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 250 }
 if (Test-Path $dagdaKey) { Fail 'Dagda entry left behind' }
 Remove-Item -Force $sentinel
-Remove-Item -Force $installDir -ErrorAction SilentlyContinue
+# The uninstaller may be removing the emptied folder at the same moment.
+try { if (Test-Path $installDir) { Remove-Item -Force $installDir -ErrorAction Stop } } catch { Write-Host "  install folder: $($_.Exception.Message)" }
 Remove-Item -Recurse -Force $work
 Write-Host 'INNO TAKEOVER: PASS'
