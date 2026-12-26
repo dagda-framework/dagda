@@ -18,6 +18,7 @@ test_lazy_font_init_defers_and_matches_eager :: proc(t: ^testing.T) {
 	// Right after lazy init: primary face is loaded, styled and fallbacks are deferred.
 	testing.expect(t, lazy_font.loaded)
 	testing.expect(t, lazy_font.styled_pending)
+	testing.expect(t, lazy_font.italic_pending)
 	testing.expect(t, lazy_font.fallbacks_pending)
 	testing.expect_value(t, len(lazy_font.fallbacks), 0)
 
@@ -42,10 +43,27 @@ test_lazy_font_init_defers_and_matches_eager :: proc(t: ^testing.T) {
 	testing.expect_value(t, wb_lazy, wb_eager)
 	testing.expect(t, !lazy_font.styled_pending)
 	testing.expect(t, lazy_font.fallbacks_pending)
+	// Bold opens the upright weights only: italic waits for italic text.
+	testing.expect(t, lazy_font.italic_pending)
+	testing.expect(t, lazy_font.styled_faces[.Italic].face == nil)
+	testing.expect(t, lazy_font.styled_faces[.Bold_Italic].face == nil)
 
 	gb_lazy := font_get_glyph_face(&lazy_font, 'B', 18, {style = .Bold})
 	gb_eager := font_get_glyph_face(&eager_font, 'B', 18, {style = .Bold})
 	testing.expect(t, glyph_equal(gb_lazy, gb_eager))
+	testing.expect(t, lazy_font.italic_pending)
+
+	// Italic text opens the italic group and matches eager.
+	for style in ([?]Font_Style_Face{.Italic, .Bold_Italic}) {
+		wi_lazy := font_measure_width_face(&lazy_font, "Italic Text", 18, {style = style})
+		wi_eager := font_measure_width_face(&eager_font, "Italic Text", 18, {style = style})
+		testing.expectf(t, wi_lazy == wi_eager, "%v width %v, eager %v", style, wi_lazy, wi_eager)
+		testing.expect(t, !lazy_font.italic_pending)
+		gi_lazy := font_get_glyph_face(&lazy_font, 'I', 18, {style = style})
+		gi_eager := font_get_glyph_face(&eager_font, 'I', 18, {style = style})
+		testing.expectf(t, glyph_equal(gi_lazy, gi_eager), "%v glyph", style)
+		testing.expect_value(t, lazy_font.styled_faces[style].path, eager_font.styled_faces[style].path)
+	}
 
 	// Requesting a non-primary character loads fallbacks on demand and matches eager.
 	wc_lazy := font_measure_width(&lazy_font, "日本語", 18)
