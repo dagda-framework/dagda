@@ -113,7 +113,12 @@ func executable(ofBundle bundle: String) -> String {
     guard let data = try? Data(contentsOf: plist),
           let dict = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
           let exe = dict["CFBundleExecutable"] as? String else { fail("no CFBundleExecutable in \(plist.path)") }
-    return URL(fileURLWithPath: bundle).appendingPathComponent("Contents/MacOS/\(exe)").resolvingSymlinksInPath().path
+    // realpath, not resolvingSymlinksInPath: Foundation drops /private from
+    // /tmp and /var paths, and proc_pidpath keeps it.
+    let joined = URL(fileURLWithPath: bundle).appendingPathComponent("Contents/MacOS/\(exe)").path
+    guard let real = realpath(joined, nil) else { fail("no executable at \(joined)") }
+    defer { free(real) }
+    return String(cString: real)
 }
 
 func launch(_ bundle: String, timeout: Double) {
