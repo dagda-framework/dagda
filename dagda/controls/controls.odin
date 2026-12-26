@@ -60,6 +60,7 @@ Hit :: struct {
 	owner:      dagda.Object_Id, // the row a disclosure belongs to
 	name:       string,          // the control's kind for describe ("Switch"); "" names it by kind
 	text:       string,          // its value as shown ("40%"), for describe
+	disabled:   bool,            // shown but unavailable: no events
 }
 
 @(private = "package")
@@ -77,6 +78,9 @@ find_hit :: proc(ui: ^Ui, id: dagda.Object_Id) -> (Hit, bool) {
 // Ui did not build, so the app can handle its own elements first or after.
 activate :: proc(ui: ^Ui, id: dagda.Object_Id) -> (ev: Event, ok: bool) {
 	h := find_hit(ui, id) or_return
+	if h.disabled {
+		return {}, false
+	}
 	ev = {control = h.control, item = h.id, index = h.index}
 	switch h.kind {
 	case .Button:
@@ -130,6 +134,9 @@ key :: proc(ui: ^Ui, k: sdlhost.Key, mods: sdlhost.Key_Mods, focused: sdlhost.Fo
 		return {}, false
 	}
 	h := find_hit(ui, focused.id) or_return
+	if h.disabled {
+		return {}, false
+	}
 	switch h.kind {
 	case .Slider, .Divider:
 		span := h.hi - h.lo
@@ -221,7 +228,7 @@ focus_changed :: proc(ui: ^Ui, change: sdlhost.Focus_Change) -> (ev: Event, ok: 
 	entering := ui.entering
 	ui.entering = 0
 	h := find_hit(ui, change.id) or_return
-	if (h.kind != .Tab && h.kind != .Row) || h.checked || entering == part_id(h.control, 1) {
+	if h.disabled || (h.kind != .Tab && h.kind != .Row) || h.checked || entering == part_id(h.control, 1) {
 		return {}, false
 	}
 	return {kind = h.kind == .Tab ? .Tab_Selected : .Row_Selected, control = h.control, item = h.id, index = h.index}, true
@@ -234,7 +241,7 @@ pointer :: proc(ui: ^Ui, ev: sdlhost.Pointer_Event) -> (out: Event, ok: bool) {
 		return {}, false
 	}
 	h := find_hit(ui, ev.target_id) or_return
-	if h.kind != .Slider && h.kind != .Divider {
+	if h.disabled || (h.kind != .Slider && h.kind != .Divider) {
 		return {}, false
 	}
 	r := h.rect
@@ -476,28 +483,48 @@ button_style :: proc(t: Tokens, v: Button_Variant, selected := false) -> dagda.B
 	}
 	// Disabled is the same face, faded, so a disabled Primary still reads as
 	// the primary action but plainly unavailable.
-	fade :: proc(c: Maybe(Color), a: u8) -> Color {
-		v := c.? or_else Color{}
-		return {v.r, v.g, v.b, u8(u32(v.a) * u32(a) / 255)}
-	}
-	s.disabled_fill, s.disabled_border, s.disabled_text = fade(s.fill, 110), fade(s.border, 110), fade(s.text, 130)
+	or_clear :: proc(c: Maybe(Color)) -> Color { return c.? or_else Color{} }
+	s.disabled_fill, s.disabled_border = fade(or_clear(s.fill), DISABLED_ALPHA), fade(or_clear(s.border), DISABLED_ALPHA)
+	s.disabled_text = fade(or_clear(s.text), 130)
 	return s
 }
 
 // button adds a push button. info is the element a click, Space/Enter or a
 // driver invoke activates; activate reports .Pressed with item = info.id.
-button :: proc(ui: ^Ui, info: dagda.Object_Info, rect: dagda.Rect, text: string, variant := Button_Variant.Standard) {
+// A disabled button is drawn faded, is not a Tab stop, offers drivers no
+// actions, and reports nothing (docs/disabled-buttons.md).
+button :: proc(ui: ^Ui, info: dagda.Object_Info, rect: dagda.Rect, text: string, variant := Button_Variant.Standard, disabled := false) {
 	m := control_begin(ui)
 	defer control_end(ui, m)
 	if !room(ui, 2, 1) {
 		return
 	}
 	s := button_style(ui.tokens, variant)
-	add_depth(ui, info.id, rect, s, variant)
+	if !disabled {
+		add_depth(ui, info.id, rect, s, variant)
+	}
 	add_element(ui, info, .Button, rect, text)
+	disable_last(ui, disabled)
 	add_button_style(ui, info.id, s)
-	add_hit(ui, {id = info.id, kind = .Button, control = info.id})
-	scope_add(ui, {}, info.id)
+	add_hit(ui, {id = info.id, kind = .Button, control = info.id, disabled = disabled})
+	if !disabled {
+		scope_add(ui, {}, info.id)
+	}
+}
+
+// disable_last marks the element just added disabled (#243) when disabled
+// is set.
+@(private = "package")
+disable_last :: proc(ui: ^Ui, disabled: bool) {
+	if disabled && ui.n_elements > 0 {
+		ui.elements[ui.n_elements - 1].disabled = true
+	}
+}
+
+// faded is c as a disabled control paints it: c itself when enabled.
+@(private = "package")
+faded :: proc(c: Color, disabled: bool) -> Color {
+	return disabled ? fade(c, DISABLED_ALPHA) : c
 }
 
 // add_depth paints the resting shadow of a solid button (Standard, Primary,
@@ -565,7 +592,7 @@ toolbar_measure :: proc(t: Tokens, text: string, width: f32 = 0) -> f32 {
 // that does not fit in the bar is left out (not built, so neither painted nor
 // reachable) and counted in hidden; ok is false. Offer what is left out
 // another way, such as a menu.
-toolbar_button :: proc(ui: ^Ui, tb: ^Toolbar, info: dagda.Object_Info, text: string, toggled: Maybe(bool) = nil, width: f32 = 0) -> (rect: dagda.Rect, ok: bool) {
+toolbar_button :: proc(ui: ^Ui, tb: ^Toolbar, info: dagda.Object_Info, text: string, toggled: Maybe(bool) = nil, width: f32 = 0, disabled := false) -> (rect: dagda.Rect, ok: bool) {
 	t := ui.tokens
 	h := px(t, t.control_h) - px(t, 4)
 	w := toolbar_measure(t, text, width)
@@ -581,14 +608,17 @@ toolbar_button :: proc(ui: ^Ui, tb: ^Toolbar, info: dagda.Object_Info, text: str
 	}
 	on, is_toggle := toggled.?
 	add_element(ui, info, .Button, r, text)
+	disable_last(ui, disabled)
 	add_button_style(ui, info.id, button_style(t, .Quiet, on))
 	if is_toggle {
 		add_toggle(ui, info.id, on ? .On : .Off)
-		add_hit(ui, {id = info.id, kind = .Toggle, control = tb.info.id, index = tb.count, checked = on})
+		add_hit(ui, {id = info.id, kind = .Toggle, control = tb.info.id, index = tb.count, checked = on, disabled = disabled})
 	} else {
-		add_hit(ui, {id = info.id, kind = .Button, control = tb.info.id, index = tb.count})
+		add_hit(ui, {id = info.id, kind = .Button, control = tb.info.id, index = tb.count, disabled = disabled})
 	}
-	scope_add(ui, tb.scope, info.id, tb.count == 0)
+	if !disabled {
+		scope_add(ui, tb.scope, info.id, tb.count == 0)
+	}
 	if !control_end(ui, m) {
 		return r, false
 	}
@@ -784,71 +814,84 @@ tabs :: proc(ui: ^Ui, info: dagda.Object_Info, rect: dagda.Rect, items: []Tab, s
 
 // checkbox adds a check box with its label; the whole row is the hit target
 // and the element drivers see (with "toggle":"on|off|mixed"). Activating it
-// reports .Toggled with the new state (mixed toggles to checked).
-checkbox :: proc(ui: ^Ui, info: dagda.Object_Info, rect: dagda.Rect, text: string, state: dagda.Toggle_State) {
+// reports .Toggled with the new state (mixed toggles to checked). A disabled
+// checkbox keeps showing its state, faded, and takes no input.
+checkbox :: proc(ui: ^Ui, info: dagda.Object_Info, rect: dagda.Rect, text: string, state: dagda.Toggle_State, disabled := false) {
 	t := ui.tokens
 	m := control_begin(ui)
 	defer control_end(ui, m)
 	if !room(ui, 4, 3) {
 		return
 	}
-	box := px(t, 17)
+	box := dense(t, 17, 15)
 	b := dagda.Rect{rect.x, rect.y + (rect.height - box) / 2, box, box}
 	filled := state != .Off
-	add_shape(ui, part_id(info.id, 1), "", .Rectangle, b, filled ? t.accent : t.surface_sunken, filled ? t.accent : t.border_strong, px(t, 1), px(t, 4), filled ? nil : role_surface(t, t.surfaces.surface_sunken))
-	if filled {
+	d := disabled
+	add_shape(ui, part_id(info.id, 1), "", .Rectangle, b, faded(filled ? t.accent : t.surface_sunken, d), faded(filled ? t.accent : t.border_strong, d), px(t, 1), px(t, 4), filled || d ? nil : role_surface(t, t.surfaces.surface_sunken))
+	if d {
+	} else if filled {
 		shape_follows(ui, part_id(info.id, 1), info.id, t.accent_hover, t.accent_hover, t.accent_pressed, t.accent_pressed)
 	} else {
 		shape_follows(ui, part_id(info.id, 1), info.id, nil, t.text_muted, t.control_pressed, t.text_muted)
 	}
+	mark := faded(t.text_on_accent, d)
 	switch state {
 	case .On:
-		add_line(ui, part_id(info.id, 2), "", {b.x + box * 0.24, b.y + box * 0.52}, {b.x + box * 0.43, b.y + box * 0.70}, t.text_on_accent, px(t, 2))
-		add_line(ui, part_id(info.id, 3), "", {b.x + box * 0.43, b.y + box * 0.70}, {b.x + box * 0.77, b.y + box * 0.32}, t.text_on_accent, px(t, 2))
+		add_line(ui, part_id(info.id, 2), "", {b.x + box * 0.24, b.y + box * 0.52}, {b.x + box * 0.43, b.y + box * 0.70}, mark, px(t, 2))
+		add_line(ui, part_id(info.id, 3), "", {b.x + box * 0.43, b.y + box * 0.70}, {b.x + box * 0.77, b.y + box * 0.32}, mark, px(t, 2))
 	case .Mixed:
-		add_line(ui, part_id(info.id, 2), "", {b.x + box * 0.27, b.y + box * 0.5}, {b.x + box * 0.73, b.y + box * 0.5}, t.text_on_accent, px(t, 2))
+		add_line(ui, part_id(info.id, 2), "", {b.x + box * 0.27, b.y + box * 0.5}, {b.x + box * 0.73, b.y + box * 0.5}, mark, px(t, 2))
 	case .Off:
 	}
 	add_element(ui, info, .Button, rect, text)
+	disable_last(ui, d)
 	st := button_style(t, .Quiet)
 	st.weight = nil // a toggle's label is body text, not a command
 	st.align, st.inset, st.hover, st.pressed = .Left, box + px(t, 10), Color{}, Color{}
 	st.font_size = px(t, t.font_body)
 	add_button_style(ui, info.id, st)
 	add_toggle(ui, info.id, state)
-	add_hit(ui, {id = info.id, kind = .Toggle, control = info.id, checked = state == .On, name = "Checkbox"})
-	scope_add(ui, {}, info.id)
+	add_hit(ui, {id = info.id, kind = .Toggle, control = info.id, checked = state == .On, name = "Checkbox", disabled = d})
+	if !d {
+		scope_add(ui, {}, info.id)
+	}
 }
 
 // toggle_switch adds an on/off switch with its label, the label leading and
-// the switch trailing. Same events and driver view as a checkbox.
-toggle_switch :: proc(ui: ^Ui, info: dagda.Object_Info, rect: dagda.Rect, text: string, on: bool) {
+// the switch trailing. Same events, driver view and disabled state as a
+// checkbox.
+toggle_switch :: proc(ui: ^Ui, info: dagda.Object_Info, rect: dagda.Rect, text: string, on: bool, disabled := false) {
 	t := ui.tokens
 	m := control_begin(ui)
 	defer control_end(ui, m)
 	if !room(ui, 3, 2) {
 		return
 	}
-	tw, th := px(t, 34), px(t, 20)
+	tw, th := dense(t, 34, 30), dense(t, 20, 18)
 	track := dagda.Rect{rect.x + rect.width - tw, rect.y + (rect.height - th) / 2, tw, th}
-	add_shape(ui, part_id(info.id, 1), "", .Rectangle, track, on ? t.accent : t.border_strong, radius = th / 2, surface = on ? nil : role_surface(t, t.surfaces.surface_sunken))
-	if on {
+	d := disabled
+	add_shape(ui, part_id(info.id, 1), "", .Rectangle, track, faded(on ? t.accent : t.border_strong, d), radius = th / 2, surface = on || d ? nil : role_surface(t, t.surfaces.surface_sunken))
+	if d {
+	} else if on {
 		shape_follows(ui, part_id(info.id, 1), info.id, t.accent_hover, nil, t.accent_pressed)
 	} else {
 		shape_follows(ui, part_id(info.id, 1), info.id, t.text_muted, nil, t.text)
 	}
 	k := th - px(t, 4)
 	kx := on ? track.x + track.width - k - px(t, 2) : track.x + px(t, 2)
-	add_shape(ui, part_id(info.id, 2), "", .Ellipse, {kx, track.y + px(t, 2), k, k}, rgb_white, shadow = scale_shadow(t, t.shadow_thumb))
+	add_shape(ui, part_id(info.id, 2), "", .Ellipse, {kx, track.y + px(t, 2), k, k}, d ? t.surface : rgb_white, shadow = d ? {} : scale_shadow(t, t.shadow_thumb))
 	add_element(ui, info, .Button, rect, text)
+	disable_last(ui, d)
 	st := button_style(t, .Quiet)
 	st.weight = nil // a toggle's label is body text, not a command
 	st.align, st.inset, st.hover, st.pressed = .Left, 0, Color{}, Color{}
 	st.font_size = px(t, t.font_body)
 	add_button_style(ui, info.id, st)
 	add_toggle(ui, info.id, on ? .On : .Off)
-	add_hit(ui, {id = info.id, kind = .Toggle, control = info.id, checked = on, name = "Switch"})
-	scope_add(ui, {}, info.id)
+	add_hit(ui, {id = info.id, kind = .Toggle, control = info.id, checked = on, name = "Switch", disabled = d})
+	if !d {
+		scope_add(ui, {}, info.id)
+	}
 }
 
 // --- slider --------------------------------------------------------------
@@ -856,41 +899,56 @@ toggle_switch :: proc(ui: ^Ui, info: dagda.Object_Info, rect: dagda.Rect, text: 
 // slider adds a horizontal slider over [lo, hi] snapped to step (0 = any)
 // with its value shown at the trailing end (a label with ID part_id(id, 3)
 // and role "<role>.value", so drivers read the value as text). Keys on the
-// focused slider and pointer presses/drags report .Value_Changed.
-slider :: proc(ui: ^Ui, info: dagda.Object_Info, rect: dagda.Rect, value, lo, hi: f32, step: f32 = 0, format := "%.0f") {
+// focused slider and pointer presses/drags report .Value_Changed. A disabled
+// slider shows its value, faded, and takes no keys or drags.
+slider :: proc(ui: ^Ui, info: dagda.Object_Info, rect: dagda.Rect, value, lo, hi: f32, step: f32 = 0, format := "%.0f", disabled := false) {
 	t := ui.tokens
 	m := control_begin(ui)
 	defer control_end(ui, m)
 	if !room(ui, 5, 3) {
 		return
 	}
-	vw := px(t, 54)
+	vw := dense(t, 54, 46)
 	area := dagda.Rect{rect.x, rect.y, max(rect.width - vw - px(t, 14), 0), rect.height}
 	v := snap(value, lo, hi, step)
 	frac := hi != lo ? (v - lo) / (hi - lo) : 0
-	k := px(t, 16)
-	track_h := px(t, 5)
+	k := dense(t, 16, 14)
+	track_h := dense(t, 5, 4)
 	usable := dagda.Rect{area.x + k / 2, area.y, max(area.width - k, 0), area.height}
 	ty := rect.y + (rect.height - track_h) / 2
-	add_shape(ui, part_id(info.id, 1), "", .Rectangle, {area.x, ty, area.width, track_h}, t.track, radius = track_h / 2, surface = role_surface(t, t.surfaces.surface_sunken))
-	add_shape(ui, part_id(info.id, 2), "", .Rectangle, {area.x, ty, usable.x - area.x + usable.width * frac, track_h}, t.accent, radius = track_h / 2)
-	shape_follows(ui, part_id(info.id, 2), info.id, t.accent_hover, nil, t.accent_pressed)
-	add_shape(ui, part_id(info.id, 4), "", .Ellipse, {usable.x + usable.width * frac - k / 2, rect.y + (rect.height - k) / 2, k, k}, rgb_white, t.thumb_border, px(t, 1), surface = role_surface(t, t.surfaces.surface_raised), shadow = scale_shadow(t, t.shadow_thumb))
-	shape_follows(ui, part_id(info.id, 4), info.id, nil, t.accent, nil, t.accent_pressed)
+	d := disabled
+	add_shape(ui, part_id(info.id, 1), "", .Rectangle, {area.x, ty, area.width, track_h}, faded(t.track, d), radius = track_h / 2, surface = d ? nil : role_surface(t, t.surfaces.surface_sunken))
+	add_shape(ui, part_id(info.id, 2), "", .Rectangle, {area.x, ty, usable.x - area.x + usable.width * frac, track_h}, faded(t.accent, d), radius = track_h / 2)
+	if !d {
+		shape_follows(ui, part_id(info.id, 2), info.id, t.accent_hover, nil, t.accent_pressed)
+	}
+	thumb := dagda.Rect{usable.x + usable.width * frac - k / 2, rect.y + (rect.height - k) / 2, k, k}
+	if d {
+		add_shape(ui, part_id(info.id, 4), "", .Ellipse, thumb, t.surface, faded(t.thumb_border, true), px(t, 1))
+	} else {
+		add_shape(ui, part_id(info.id, 4), "", .Ellipse, thumb, rgb_white, t.thumb_border, px(t, 1), surface = role_surface(t, t.surfaces.surface_raised), shadow = scale_shadow(t, t.shadow_thumb))
+		shape_follows(ui, part_id(info.id, 4), info.id, nil, t.accent, nil, t.accent_pressed)
+	}
 	// The interactive element covers the track area, transparent.
 	add_element(ui, info, .Button, area, "")
+	disable_last(ui, d)
 	st := button_style(t, .Quiet)
 	st.hover, st.pressed = Color{}, Color{}
 	add_button_style(ui, info.id, st)
 	text := keep_text(ui, fmt.tprintf(format, v))
-	add_hit(ui, {id = info.id, kind = .Slider, control = info.id, rect = usable, value = v, lo = lo, hi = hi, step = step, text = text})
+	add_hit(ui, {id = info.id, kind = .Slider, control = info.id, rect = usable, value = v, lo = lo, hi = hi, step = step, text = text, disabled = d})
 	vid := part_id(info.id, 3)
 	chip_h := min(px(t, t.control_h), rect.height)
 	chip := dagda.Rect{rect.x + rect.width - vw, rect.y + (rect.height - chip_h) / 2, vw, chip_h}
 	add_shape(ui, part_id(info.id, 5), "", .Rectangle, chip, t.surface, radius = px(t, t.radius))
 	label(ui, {id = vid, role = "slider.value"}, chip, text, .Body, .Center)
+	if d && ui.n_label_styles > 0 && ui.label_styles[ui.n_label_styles - 1].id == vid {
+		ui.label_styles[ui.n_label_styles - 1].style.color = fade(t.text, DISABLED_ALPHA)
+	}
 	add_a11y(ui, {id = info.id, role = .Button, name = text})
-	scope_add(ui, {}, info.id)
+	if !d {
+		scope_add(ui, {}, info.id)
+	}
 }
 
 // --- split pane ---------------------------------------------------------
@@ -941,22 +999,46 @@ split :: proc(ui: ^Ui, info: dagda.Object_Info, rect: dagda.Rect, ratio: f32, ve
 // gets commits through App.on_text_before_commit / its edit source), and,
 // when error is not empty, the message below (ID part_id(id, 2), role
 // "field.error") with the field outlined in the danger colour. Validation is
-// the app's: it decides `error` from `value` in its model.
-text_input :: proc(ui: ^Ui, info: dagda.Object_Info, rect: dagda.Rect, caption, value: string, placeholder := "", error := "", masked := false, revealed := false) {
+// the app's: it decides `error` from `value` in its model. The field is
+// control_h + 4 tall whatever rect's height; use field for one without a
+// caption, at a height of your choosing.
+text_input :: proc(ui: ^Ui, info: dagda.Object_Info, rect: dagda.Rect, caption, value: string, placeholder := "", error := "", masked := false, revealed := false, disabled := false) {
 	t := ui.tokens
 	m := control_begin(ui)
 	defer control_end(ui, m)
-	sunken := role_surface(t, t.surfaces.surface_sunken)
-	_, has_sunken := sunken.?
-	if !room(ui, has_sunken ? 4 : 3, has_sunken ? 2 : 1) || ui.n_edit_targets >= len(ui.edit_targets) || (masked && ui.n_masked_fields >= len(ui.masked_fields)) {
-		full(ui)
-		return
-	}
-	cap_h := px(t, 20)
+	cap_h := dense(t, 20, 16)
+	gap := dense(t, 4, 2)
 	// Field text is at the body size, like every other control's text.
 	fh := px(t, t.control_h + 4)
 	label(ui, {id = part_id(info.id, 1), role = "field.label"}, {rect.x, rect.y, rect.width, cap_h}, caption, .Caption)
-	f := dagda.Rect{rect.x, rect.y + cap_h + px(t, 4), rect.width, fh}
+	f := dagda.Rect{rect.x, rect.y + cap_h + gap, rect.width, fh}
+	field(ui, info, f, value, placeholder, caption, len(error) > 0, masked, revealed, disabled)
+	if len(error) > 0 {
+		label(ui, {id = part_id(info.id, 2), role = "field.error"}, {rect.x, f.y + fh + gap, rect.width, cap_h}, error, .Danger)
+	}
+}
+
+// field adds a bare single-line editable field that fills rect, with no
+// caption: a spreadsheet's name box or formula bar, a font size box in a
+// toolbar. name is what assistive technology reads for it (put a caption
+// beside it, or name it, so a person knows what it is for); invalid outlines
+// it in the danger colour. A disabled field shows its value faded and
+// cannot be edited (it is not an edit target).
+field :: proc(ui: ^Ui, info: dagda.Object_Info, rect: dagda.Rect, value: string, placeholder := "", name := "", invalid := false, masked := false, revealed := false, disabled := false) {
+	t := ui.tokens
+	m := control_begin(ui)
+	defer control_end(ui, m)
+	if disabled {
+		disabled_field(ui, info, rect, value, name, invalid, masked)
+		return
+	}
+	sunken := role_surface(t, t.surfaces.surface_sunken)
+	_, has_sunken := sunken.?
+	if !room(ui, has_sunken ? 2 : 1, has_sunken ? 1 : 0) || ui.n_edit_targets >= len(ui.edit_targets) || (masked && ui.n_masked_fields >= len(ui.masked_fields)) {
+		full(ui)
+		return
+	}
+	f := rect
 	// The host paints the field's box: its fill, one resting edge and a
 	// 2-unit focus edge, at the theme's radius (field_box.odin). A skin's
 	// sunken surface (#314) paints the face instead, under a transparent
@@ -977,11 +1059,11 @@ text_input :: proc(ui: ^Ui, info: dagda.Object_Info, rect: dagda.Rect, caption, 
 	if ui.n_field_colors < len(ui.field_colors) {
 		// A skin's sunken face (bevel, nine-slice) is its own edge; an error
 		// still outlines the field in the danger colour.
-		edge := len(error) > 0 ? t.danger : has_sunken ? Color{} : t.border_strong
+		edge := invalid ? t.danger : has_sunken ? Color{} : t.border_strong
 		// The edge firms up under the pointer, except an error edge or a
 		// skin's own face, which keep their colour.
 		hover_edge: Maybe(sdl.Color) = nil
-		if len(error) == 0 && !has_sunken {
+		if !invalid && !has_sunken {
 			hover_edge = sdl_color(t.text_muted)
 		}
 		ui.field_colors[ui.n_field_colors] = {id = info.id, text = sdl_color(t.text), background = sdl_color(field_bg), border = sdl_color(edge), hover_border = hover_edge}
@@ -998,10 +1080,49 @@ text_input :: proc(ui: ^Ui, info: dagda.Object_Info, rect: dagda.Rect, caption, 
 		}
 	}
 	scope_add(ui, {}, info.id)
-	add_a11y(ui, {id = info.id, role = .Text_Field, name = caption})
-	if len(error) > 0 {
-		label(ui, {id = part_id(info.id, 2), role = "field.error"}, {rect.x, f.y + fh + px(t, 4), rect.width, cap_h}, error, .Danger)
+	if len(name) > 0 {
+		add_a11y(ui, {id = info.id, role = .Text_Field, name = name})
 	}
+}
+
+// disabled_field paints a field that cannot be edited: the host draws and
+// styles only fields that are edit targets, so the box is a faded shape
+// and the value a label at the field's text size and inset. A masked value
+// shows as dots.
+@(private = "file")
+disabled_field :: proc(ui: ^Ui, info: dagda.Object_Info, rect: dagda.Rect, value, name: string, invalid, masked: bool) {
+	t := ui.tokens
+	if !room(ui, 2, 1) {
+		return
+	}
+	edge := invalid ? t.danger : t.border_strong
+	add_shape(ui, part_id(info.id, 4), "", .Rectangle, rect, fade(t.surface_sunken, DISABLED_ALPHA), fade(edge, DISABLED_ALPHA), max(px(t, 1), 1), px(t, t.radius))
+	shown := value
+	if masked {
+		dots := make([]u8, 3 * len(value), context.temp_allocator)
+		n := 0
+		for _ in value {
+			n += copy(dots[n:], "\u2022")
+		}
+		shown = keep_text(ui, string(dots[:n]))
+	}
+	add_element(ui, info, .Label, rect, shown)
+	add_label_style(ui, info.id, {box = .None, color = fade(t.text, DISABLED_ALPHA), font_size = px(t, t.font_body), align = .Left, valign = .Middle})
+	// A field style marks it as a field for describe; the host reads field
+	// styles only for edit targets, so it changes nothing on screen.
+	add_field_style(ui, {id = info.id, font_size = px(t, t.font_body), corner_radius = px(t, t.radius), corner_style = t.corner_style})
+	if len(name) > 0 {
+		add_a11y(ui, {id = info.id, role = .Text_Field, name = name})
+	}
+}
+
+// DISABLED_ALPHA is how much of a disabled control's paint shows (of 255):
+// the same face, plainly unavailable.
+DISABLED_ALPHA :: 110
+
+// fade is c with its alpha scaled by a (of 255).
+fade :: proc(c: Color, a: u8) -> Color {
+	return {c.r, c.g, c.b, u8(u32(c.a) * u32(a) / 255)}
 }
 
 @(private = "package")

@@ -131,20 +131,20 @@ icon_button :: proc(
 		add_depth(ui, info.id, rect, s, variant)
 	}
 	add_element(ui, info, .Button, rect, text)
-	if disabled && ui.n_elements > 0 {
-		ui.elements[ui.n_elements - 1].disabled = true
-	}
+	disable_last(ui, disabled)
 	apply_button_icon(&s, ui.tokens, variant, false, ic, tone, icon_size)
 	s.icon_trailing = trailing
 	add_button_style(ui, info.id, s)
-	add_hit(ui, {id = info.id, kind = .Button, control = info.id})
+	add_hit(ui, {id = info.id, kind = .Button, control = info.id, disabled = disabled})
 	if len(text) == 0 {
 		a11y_name := len(accessible_name) > 0 ? accessible_name : icons.name(ic)
 		if len(a11y_name) > 0 {
 			add_a11y(ui, {id = info.id, role = .Button, name = a11y_name})
 		}
 	}
-	scope_add(ui, {}, info.id)
+	if !disabled {
+		scope_add(ui, {}, info.id)
+	}
 }
 
 // toolbar_icon_button adds a toolbar item with a bundled vector icon
@@ -186,17 +186,15 @@ toolbar_icon_button :: proc(
 	}
 	on, is_toggle := toggled.?
 	add_element(ui, info, .Button, r, text)
-	if disabled && ui.n_elements > 0 {
-		ui.elements[ui.n_elements - 1].disabled = true
-	}
+	disable_last(ui, disabled)
 	s := button_style(t, .Quiet, on)
 	apply_button_icon(&s, t, .Quiet, on, ic, tone, icon_size)
 	add_button_style(ui, info.id, s)
 	if is_toggle {
 		add_toggle(ui, info.id, on ? .On : .Off)
-		add_hit(ui, {id = info.id, kind = .Toggle, control = tb.info.id, index = tb.count, checked = on})
+		add_hit(ui, {id = info.id, kind = .Toggle, control = tb.info.id, index = tb.count, checked = on, disabled = disabled})
 	} else {
-		add_hit(ui, {id = info.id, kind = .Button, control = tb.info.id, index = tb.count})
+		add_hit(ui, {id = info.id, kind = .Button, control = tb.info.id, index = tb.count, disabled = disabled})
 	}
 	if len(text) == 0 {
 		a11y_name := len(accessible_name) > 0 ? accessible_name : icons.name(ic)
@@ -204,7 +202,9 @@ toolbar_icon_button :: proc(
 			add_a11y(ui, {id = info.id, role = .Button, name = a11y_name})
 		}
 	}
-	scope_add(ui, tb.scope, info.id, tb.count == 0)
+	if !disabled {
+		scope_add(ui, tb.scope, info.id, tb.count == 0)
+	}
 	if !control_end(ui, m) {
 		return r, false
 	}

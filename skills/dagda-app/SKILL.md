@@ -102,6 +102,10 @@ the checkout root.
 - Changing app state or calling SDL from a worker thread. Update the
   model under a lock and call `sdlhost.request_rebuild`, one of the
   few procs safe from any thread (`examples/worker-rebuild`).
+- Writing to a `controls.Ui`'s tables (`ui.elements`,
+  `ui.button_styles`) to add or restyle a control. Use the widget procs
+  (`widget_begin`, `element`, `button_style_of`, `set_toggle`) in
+  docs/controls.md, `disabled = true` and `set_density`.
 - Copying the counter over an app that already exists.
 - A separate code path for agents. Clicks and `invoke` share `handle`.
 - Waiting on a window with no display. Set `SDL_VIDEODRIVER=dummy`.

@@ -212,6 +212,14 @@ set_theme :: proc(ui: ^Ui, scheme: Scheme, scale: f32 = 1, high_contrast := fals
 	apply_theme(ui)
 }
 
+// set_density sets how tightly controls are set (Density) and keeps it
+// through later set_theme, follow_system and use_skin calls. Call it on the
+// host thread and rebuild.
+set_density :: proc(ui: ^Ui, density: Density) {
+	ui.skin.density = density
+	apply_theme(ui)
+}
+
 // follow_system sets the theme from the system appearance (#170): its light
 // or dark scheme and its contrast preference, at the given scale. Call it
 // from the canvas builder (or on_appearance) while the app has no explicit
@@ -699,10 +707,12 @@ label :: proc(ui: ^Ui, info: dagda.Object_Info, rect: dagda.Rect, text: string, 
 // shape paints app content among the controls: a rectangle (rounded by
 // radius), or an ellipse with kind = .Ellipse, in canvas units. Use it for
 // artwork, previews and swatches; it is not focusable and takes no input.
-shape :: proc(ui: ^Ui, id: dagda.Object_Id, rect: dagda.Rect, fill: Color, kind := dagda.Element_Kind.Rectangle, radius: f32 = 0, stroke: Color = {}, stroke_width: f32 = 0, role := "") {
+// shadow is in canvas units already scaled (scale_shadow scales a token
+// shadow); the zero value draws none.
+shape :: proc(ui: ^Ui, id: dagda.Object_Id, rect: dagda.Rect, fill: Color, kind := dagda.Element_Kind.Rectangle, radius: f32 = 0, stroke: Color = {}, stroke_width: f32 = 0, role := "", shadow: dagda.Shadow = {}) {
 	m := control_begin(ui)
 	defer control_end(ui, m)
-	add_shape(ui, id, role, kind, rect, fill, stroke, stroke_width, radius)
+	add_shape(ui, id, role, kind, rect, fill, stroke, stroke_width, radius, shadow = shadow)
 }
 
 // image paints one of the app's images (App.images, by image_id) fitted into

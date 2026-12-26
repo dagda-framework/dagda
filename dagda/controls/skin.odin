@@ -80,6 +80,7 @@ Skin_State :: struct {
 	scheme:        Scheme,
 	scale:         f32,
 	high_contrast: bool,
+	density:       Density, // set_density; set_theme leaves it as it is
 
 	// What dagda verify reads through App.skin_report (#165). names is
 	// owned by the Ui: DEFAULT_SKIN, then each skin's name.
@@ -283,6 +284,7 @@ apply_theme :: proc(ui: ^Ui) {
 	} else {
 		ui.tokens = skin_tokens(s.skins[a - 1], s.scheme, s.scale, s.high_contrast)
 	}
+	ui.tokens = with_density(ui.tokens, s.density)
 	active_mat := sdlhost.window_material_active()
 	reduce := sdlhost.reduce_transparency()
 	if len(s.skins) == 0 {

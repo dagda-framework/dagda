@@ -104,7 +104,7 @@ before.
 `accessibility_nodes`, `focus_scopes` and `palette`. It also turns on
 `text_edit.enabled`. If
 your app uses one of those tables for elements of its own, build them through
-the `Ui` too, or keep them out of the controls' window.
+the `Ui` too (see [Building your own controls](#building-your-own-controls)), or keep them out of the controls' window.
 
 ### Adopting a few controls in an existing app
 
@@ -130,6 +130,7 @@ tables, or point `App.button_styles` and the others at the `Ui`'s. Route
 | Split pane | `split(ui, info, rect, ratio, vertical, min_ratio)`, which returns both panes | `.Value_Changed` with the ratio | Left/Right (Up/Down when vertical) |
 | Dialog | `dialog_begin`, `dialog_button(..., is_default, is_cancel)`, `dialog_member`, `dialog_end` | `.Pressed`; `.Dismissed` from Escape or the cancel button | Tab stays inside; Escape |
 | Text input | `text_input(ui, info, rect, caption, value, placeholder, error)` | your `text_edit.on_commit` | the host's text editing |
+| Field | `field(ui, info, rect, value, placeholder, name, invalid)`: a text input without the caption, at the rect's height | your `text_edit.on_commit` | the host's text editing |
 | Label, panel | `label(ui, info, rect, text, style)`, `panel(ui, id, rect)` | none | none |
 
 A pointer press or drag on a slider sets its value, and one on a split
@@ -183,6 +184,60 @@ never use it for an element. `ui_init` takes another value if you need it.
 Toggle items, checkboxes, switches and tabs report their state to drivers as
 `"toggle":"on"|"off"|"mixed"`.
 
+### Disabled controls
+
+`button`, `icon_button`, `toolbar_button`, `toolbar_icon_button`,
+`checkbox`, `toggle_switch`, `slider`, `segmented`, `select`,
+`text_input` and `field` take `disabled := false`, and a `Segment` has
+its own `disabled`. A disabled control:
+
+- is drawn faded and still shows its state (a checked box, a slider's
+  value, the selected segment);
+- is not a Tab stop or a member of its toolbar's or dialog's focus scope;
+- offers drivers no actions, so an `invoke` is refused
+  (docs/disabled-buttons.md), and reports no event to `activate`, `key`,
+  `pointer` or `focus_changed`;
+- reports `disabled = true` from `describe`.
+
+A disabled field is not an edit target: drivers read its text but cannot
+edit it. Turn a control off when it does not apply, rather than hiding it,
+so the layout stays still: a blur slider without a shadow, a border colour
+at width 0. `examples/compact-controls` turns off everything below its
+Lock layer switch.
+
+### Building your own controls
+
+A control the package has no builder for (a stepper, a spreadsheet cell, a
+document surface) is built into the same `Ui` with the procs in
+`dagda/controls/widget.odin`. Use them instead of writing to the `Ui`'s
+tables (`ui.elements`, `ui.button_styles` and the rest): they admit a
+control whole or drop it whole, keep focus scopes and dialogs working, and
+keep the tables valid for the host.
+
+| Proc | What it does |
+| --- | --- |
+| `widget_begin`, `widget_end` | Admit everything built in between, built-in controls included, as one control |
+| `element(ui, info, kind, rect, text, focus, disabled)` | Add an element of your own; a Button joins the open dialog's focus trap |
+| `style_button`, `style_label`, `button_face` | Give it a look; `button_face` is the package's face for a variant |
+| `set_toggle(ui, id, state)` | Give an element a toggle state drivers read, or replace a control's |
+| `set_accessible(ui, node)` | Set or replace what assistive technology reads for an element |
+| `toolbar_slot(ui, tb, id, width)` | Reserve room in a toolbar for your own item; it joins the toolbar's scope and counts as an item |
+| `element_of`, `button_style_of`, `label_style_of`, `graphic_of` | The entry a control built for an ID in this build, to adjust right after building it |
+
+```odin
+w := controls.widget_begin(ui)
+controls.element(ui, {MINUS, "qty.down"}, .Button, minus_rect, "-", disabled = qty <= 0)
+controls.style_button(ui, MINUS, controls.button_face(ui, .Quiet))
+controls.field(ui, {QTY, "qty.value"}, value_rect, qty_text, name = "Quantity")
+controls.button(ui, {PLUS, "qty.up"}, plus_rect, "+")
+controls.widget_end(ui, w)
+```
+
+Your own elements reach `App.handle` as before: `activate` returns
+`ok = false` for an ID it did not build as a control, so handle yours
+first or after. `examples/compact-controls` builds its width stepper this
+way and puts a zoom field in a toolbar slot.
+
 ## Themes and tokens
 
 `controls.tokens(.Light | .Dark, scale)` is the one set of named values every
@@ -195,6 +250,20 @@ or a text session.
 Both sets meet WCAG 2.2 AA, and `test_tokens_meet_contrast_floors` enforces
 it: 4.5:1 for text on every surface it is drawn on, and 3:1 for the focus
 ring, control outlines and accent fills.
+
+### Density
+
+`set_density(ui, .Compact)` sets every control tighter for dense
+professional tools, such as a formula bar or an inspector: 26-point
+controls instead of 32, 24-point rows, tighter padding and gaps, and one
+point smaller control text. Checkbox boxes, switches and slider thumbs
+shrink with it. The colours do not change. The density stays through
+`set_theme`, `follow_system` and `use_skin`, and applies to skins too:
+`with_density(tokens, density)` scales whatever metrics a token set has.
+`tokens(scheme, scale, high_contrast, density)` builds a set at a density
+directly. Lay out with the token metrics (`px(t, t.control_h)`, `t.row_h`,
+`t.pad`, `t.gap`) and the layout follows. `examples/compact-controls`
+switches density live from its toolbar.
 
 An app can register its own token sets as named [skins](skins.md) (#314),
 with a gradient, image, bevel or shadow for each surface role in
