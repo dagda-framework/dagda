@@ -74,7 +74,8 @@ canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 	// A press gives keyboard focus only to a control inside a focus scope,
 	// so a slider pressed or dragged would leave the keyboard elsewhere. The
 	// inspector's standalone controls form one Group scope, added after
-	// ui_end (which rebuilds the Ui's own scopes from its private log).
+	// ui_end (which rebuilds the Ui's own scopes from its private log). The
+	// controls package has no public way to open a Group scope yet.
 	if ui.n_scopes < len(ui.scopes) && m.n_members > 0 {
 		ui.scopes[ui.n_scopes] = {id = INSPECTOR_GROUP, role = "inspector.controls", kind = .Group, members = m.group_members[:m.n_members]}
 		ui.n_scopes += 1
@@ -145,39 +146,23 @@ build_strip :: proc(m: ^Model, r: dagda.Rect) {
 		// The row's text is the slide's title for drivers and assistive
 		// technology; the thumbnail stands in for it on screen.
 		clear_row_face(ui, id)
-		mark_selected(ui, id, selected)
+		// List rows report no selection; a toggle state makes inspect say
+		// which thumbnail is selected ("toggle":"on").
+		controls.set_toggle(ui, id, selected ? .On : .Off)
 	}
 	controls.list_end(ui, &l)
 	controls.scroll_end(ui, &sa, pad = 8)
 }
 
-// mark_selected gives a list row a toggle state, so inspect reports which
-// thumbnail is selected ("toggle":"on"); list rows report no selection.
-mark_selected :: proc(ui: ^controls.Ui, id: dagda.Object_Id, on: bool) {
-	if ui.n_toggles < len(ui.toggles) {
-		ui.toggles[ui.n_toggles] = {id = id, state = on ? .On : .Off}
-		ui.n_toggles += 1
-	}
-}
-
+// clear_row_face makes a list row's face clear, so the thumbnail drawn under
+// it shows, and keeps a faint hover and press.
 clear_row_face :: proc(ui: ^controls.Ui, id: dagda.Object_Id) {
-	t := ui.tokens
-	for &bs in ui.button_styles[:ui.n_button_styles] {
-		if bs.id == id {
-			h := t.hover
-			bs.style.text = dagda.Color{}
-			bs.style.fill = dagda.Color{}
-			bs.style.hover = dagda.Color{h.r, h.g, h.b, 70}
-			bs.style.pressed = dagda.Color{h.r, h.g, h.b, 110}
-		}
-	}
-}
-
-hide_row_text :: proc(ui: ^controls.Ui, id: dagda.Object_Id) {
-	for &bs in ui.button_styles[:ui.n_button_styles] {
-		if bs.id == id {
-			bs.style.text = dagda.Color{}
-		}
+	if bs := controls.button_style_of(ui, id); bs != nil {
+		h := ui.tokens.hover
+		bs.text = dagda.Color{}
+		bs.fill = dagda.Color{}
+		bs.hover = controls.fade(h, 70)
+		bs.pressed = controls.fade(h, 110)
 	}
 }
 
@@ -196,15 +181,8 @@ build_stage :: proc(m: ^Model, r: dagda.Rect) {
 	}
 	slide := dagda.Rect{r.x + (r.width - w) / 2, r.y + (r.height - h) / 2, w, h}
 	// A frame under the slide carries its drop shadow.
-	controls.shape(ui, STAGE_FRAME, slide, t.border, radius = px(t, 2))
-	set_last_shadow(ui, {offset = {0, px(t, 6)}, blur = px(t, 24), color = {0, 0, 0, t.scheme == .Dark ? 120 : 46}})
+	controls.shape(ui, STAGE_FRAME, slide, t.border, radius = px(t, 2), shadow = {offset = {0, px(t, 6)}, blur = px(t, 24), color = {0, 0, 0, t.scheme == .Dark ? 120 : 46}})
 	render_slide(m, current(m), slide, CANVAS0, false, true)
-}
-
-set_last_shadow :: proc(ui: ^controls.Ui, sh: dagda.Shadow) {
-	if ui.n_graphics > 0 {
-		ui.graphics[ui.n_graphics - 1].shadow = sh
-	}
 }
 
 // effective is a slide colour as shown: the open picker's preview, if any.
@@ -283,10 +261,11 @@ render_slide :: proc(m: ^Model, s: ^Slide, r: dagda.Rect, base: dagda.Object_Id,
 		sr = {r.x + 40 * k, r.y + (r.height - d) / 2, d, d}
 	}
 	bw := s.border_width * k
-	controls.shape(ui, base + 1, sr, fill, kind = kind, radius = s.shape_kind == .Rectangle ? s.radius * k : 0, stroke = bw > 0 ? effective(m, s, BORDER_COLOR, live) : {}, stroke_width = bw, role = role(pre, "shape"))
+	sh: dagda.Shadow
 	if s.shadow {
-		set_last_shadow(ui, {offset = {0, max(8 * k, 1)}, blur = s.shadow_blur * k, color = {0, 0, 0, 80}})
+		sh = {offset = {0, max(8 * k, 1)}, blur = s.shadow_blur * k, color = {0, 0, 0, 80}}
 	}
+	controls.shape(ui, base + 1, sr, fill, kind = kind, radius = s.shape_kind == .Rectangle ? s.radius * k : 0, stroke = bw > 0 ? effective(m, s, BORDER_COLOR, live) : {}, stroke_width = bw, role = role(pre, "shape"), shadow = sh)
 
 	// Title and body, in the slide's font, size, colour and alignment.
 	align: dagda.Label_H_Align = s.align == .Left ? .Left : s.align == .Center ? .Center : .Right
@@ -329,6 +308,9 @@ render_slide :: proc(m: ^Model, s: ^Slide, r: dagda.Rect, base: dagda.Object_Id,
 	}
 }
 
+// set_family draws a canvas label in the slide's font. The controls package
+// has no public setter for a label's font family yet, so this appends to the
+// Ui's family table directly.
 set_family :: proc(ui: ^controls.Ui, id: dagda.Object_Id, family: string) {
 	if len(family) == 0 || ui.n_text_families >= len(ui.text_families) {
 		return
@@ -450,38 +432,6 @@ caption_row :: proc(m: ^Model, ins: ^Insp, id: dagda.Object_Id, caption: string)
 	return r
 }
 
-Mark :: struct {
-	e, g, ls: int,
-}
-
-mark :: proc(ui: ^controls.Ui) -> Mark {
-	return {ui.n_elements, ui.n_graphics, ui.n_label_styles}
-}
-
-// fade_since disables and fades everything built since mk: the controls
-// package has no disabled state for sliders, segments or toggles, so the
-// inspector marks the elements disabled (no actions, not a Tab stop) and
-// fades their paint itself.
-fade_since :: proc(ui: ^controls.Ui, mk: Mark) {
-	fade :: proc(c: dagda.Color) -> dagda.Color {
-		return {c.r, c.g, c.b, u8(int(c.a) * 40 / 100)}
-	}
-	for &e in ui.elements[mk.e:ui.n_elements] {
-		e.disabled = true
-	}
-	for &g in ui.graphics[mk.g:ui.n_graphics] {
-		g.fill, g.stroke = fade(g.fill), fade(g.stroke)
-		g.shadow = {}
-		g.surface = nil
-		g.hover_fill, g.hover_stroke, g.pressed_fill, g.pressed_stroke = nil, nil, nil, nil
-	}
-	for &ls in ui.label_styles[mk.ls:ui.n_label_styles] {
-		if c, ok := ls.style.color.?; ok {
-			ls.style.color = fade(c)
-		}
-	}
-}
-
 slider_row :: proc(m: ^Model, ins: ^Insp, id: dagda.Object_Id) {
 	ui := &m.ui
 	s := current(m)
@@ -489,13 +439,14 @@ slider_row :: proc(m: ^Model, ins: ^Insp, id: dagda.Object_Id) {
 		return
 	}
 	spec, _ := slider_spec(id)
-	mk := mark(ui)
+	enabled := control_enabled(s, id)
 	r := caption_row(m, ins, id, spec.caption)
-	controls.slider(ui, {id, spec.role}, r, slider_value(s, id)^, spec.lo, spec.hi, spec.step, spec.format)
-	expose_slider_value(ui, mk, id)
-	member(m, id)
-	if !control_enabled(s, id) {
-		fade_since(ui, mk)
+	controls.slider(ui, {id, spec.role}, r, slider_value(s, id)^, spec.lo, spec.hi, spec.step, spec.format, disabled = !enabled)
+	expose_slider_value(ui, id)
+	if enabled {
+		member(m, id)
+	} else {
+		dim_caption(ui, id)
 	}
 	add_tooltip(m, id, spec.tooltip)
 }
@@ -515,7 +466,11 @@ color_row :: proc(m: ^Model, ins: ^Insp, id: dagda.Object_Id, caption := "") {
 	enabled := control_enabled(s, id)
 	controls.icon_button(ui, {id, spec.role}, r, .Chevron_Down, hex, disabled = !enabled, trailing = true)
 	left_align(ui, id)
-	member(m, id)
+	if enabled {
+		member(m, id)
+	} else {
+		dim_caption(ui, id)
+	}
 	m.pickers[p] = {id = id, kind = .Full, swatches = m.swatches[p][:], value = c, disabled = !enabled}
 	add_tooltip(m, id, spec.tooltip)
 }
@@ -539,29 +494,32 @@ segment_row :: proc(m: ^Model, ins: ^Insp, id: dagda.Object_Id, role, caption: s
 // value on the control an agent acts on. The controls package puts it only
 // on a separate "slider.value" label and in the accessible name, which a
 // tooltip replaces.
-expose_slider_value :: proc(ui: ^controls.Ui, mk: Mark, id: dagda.Object_Id) {
-	value := ""
-	for e in ui.elements[mk.e:ui.n_elements] {
-		if e.info.role == "slider.value" {
-			value = e.text
+expose_slider_value :: proc(ui: ^controls.Ui, id: dagda.Object_Id) {
+	chip := controls.element_of(ui, controls.part_id(id, 3))
+	e := controls.element_of(ui, id)
+	bs := controls.button_style_of(ui, id)
+	if chip == nil || e == nil || bs == nil {
+		return
+	}
+	e.text = chip.text
+	bs.text = dagda.Color{}
+	bs.disabled_text = dagda.Color{}
+}
+
+// dim_caption fades a disabled control's caption to match the control.
+dim_caption :: proc(ui: ^controls.Ui, id: dagda.Object_Id) {
+	if ls := controls.label_style_of(ui, CAPTION0 + id); ls != nil {
+		if c, ok := ls.color.?; ok {
+			ls.color = controls.fade(c, controls.DISABLED_ALPHA)
 		}
 	}
-	for &e in ui.elements[mk.e:ui.n_elements] {
-		if e.info.id == id {
-			e.text = value
-		}
-	}
-	hide_row_text(ui, id)
 }
 
 // left_align puts a trigger's value at its leading edge, the chevron trailing.
 left_align :: proc(ui: ^controls.Ui, id: dagda.Object_Id) {
-	t := ui.tokens
-	for &bs in ui.button_styles[:ui.n_button_styles] {
-		if bs.id == id {
-			bs.style.align = .Left
-			bs.style.inset = px(t, 10)
-		}
+	if bs := controls.button_style_of(ui, id); bs != nil {
+		bs.align = .Left
+		bs.inset = px(ui.tokens, 10)
 	}
 }
 

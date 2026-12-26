@@ -302,6 +302,10 @@ def run(app, passed):
     d = app.el(DURATION)
     assert d.get("disabled") is True and d["actions"] == [], d
     assert app.edit(DURATION, "set_value", "1.2").get("error") == "Not_Handled"
+    assert app.call("invoke", DURATION, "activate").get("ok") is False  # refused by the host
+    before = app.text(DURATION)
+    app.click(DURATION, fx=0.9)  # a press on the track moves nothing
+    assert app.text(DURATION) == before
     assert app.text("editor.status.transition") == "No transition"
     app.invoke(app.elements("slide.transition.option")[2]["id"])  # Push, by driver
     d = app.el(DURATION)
@@ -322,6 +326,7 @@ def run(app, passed):
     assert app.el(BORDER_COLOR)["color_picker"]["enabled"] is True
     app.click(app.el("shape.kind.ellipse")["id"])
     assert app.el(RADIUS).get("disabled") is True
+    assert app.call("invoke", RADIUS, "activate").get("ok") is False
     app.invoke(app.el("shape.kind.rectangle")["id"])
     assert "disabled" not in app.el(RADIUS)
     assert app.has(SHADOW_BLUR)

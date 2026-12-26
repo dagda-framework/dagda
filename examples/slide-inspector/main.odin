@@ -376,10 +376,6 @@ on_pointer :: proc(user_data: rawptr, ev: sdlhost.Pointer_Event) -> bool {
 	m := (^Model)(user_data)
 	m.via = .Local
 	defer m.via = nil
-	// A disabled slider keeps its hit record; its model state decides.
-	if ev.has_target && slider_value(current(m), ev.target_id) != nil && !control_enabled(current(m), ev.target_id) {
-		return false
-	}
 	out, ok := controls.pointer(&m.ui, ev)
 	if !ok {
 		return false
