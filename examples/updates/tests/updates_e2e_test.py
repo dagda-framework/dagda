@@ -237,7 +237,11 @@ def main() -> int:
     if system == "Windows":
         imgdec = ROOT / "dagda" / "sdlhost" / "imgdec" / "build_windows.ps1"
         if imgdec.is_file() and not os.environ.get("ODIN"):
-            run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", imgdec], cwd=ROOT)
+            # pwsh where present (CI); Windows PowerShell 5.1 started from pwsh
+            # inherits pwsh's PSModulePath and loses Get-FileHash, so drop it.
+            shell = shutil.which("pwsh") or "powershell"
+            shell_env = {k: v for k, v in os.environ.items() if k.upper() != "PSMODULEPATH"}
+            run([shell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", imgdec], cwd=ROOT, env=shell_env)
         import windows_update_pass
         froms = ("dagda", "inno") if args.windows_from == "both" else (args.windows_from,)
         for installed_by in froms:
