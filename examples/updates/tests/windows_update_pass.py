@@ -226,9 +226,9 @@ def run(args, installed_by: str, m) -> None:
         c.invoke("updates.download")
         s = c.wait_state({"ready"}, "download", timeout=120)
         assert s["downloaded"] == len(artifact), s
-        downloads = [d for d in temp_dir.glob("dagda-update-*") if (d / "update-1.1.0.exe").is_file()]
-        assert len(downloads) == 1, f"download folders: {list(temp_dir.iterdir())}"
-        download_dir = downloads[0]
+        downloads = [f for f in temp_dir.glob("dagda-update-*/update-1.1.0*.exe") if f.stat().st_size == len(artifact)]
+        assert len(downloads) == 1, f"downloads: {list(temp_dir.rglob('*'))}"
+        download_dir, setup_name = downloads[0].parent, downloads[0].name
 
         # 3. Restart to update, watching every process started meanwhile.
         old_pid = app.pid
@@ -247,7 +247,7 @@ def run(args, installed_by: str, m) -> None:
         m.log("processes started by 1.0.0: " + ", ".join(f"{n} (pid {p}, parent {pp})" for p, pp, n in tree))
         shells = [t for t in tree if t[2].lower() in SHELLS]
         assert not shells, f"the update started a shell: {shells}"
-        setups = [t for t in tree if t[2].lower() == "update-1.1.0.exe" and t[1] == old_pid]
+        setups = [t for t in tree if t[2].lower() == setup_name.lower() and t[1] == old_pid]
         assert setups, f"the downloaded setup.exe was not started by the app: {tree}"
         assert any(p == new_pid and pp == setups[0][0] for p, pp, _ in tree), \
             f"the relaunched app (pid {new_pid}) was not started by setup.exe (pid {setups[0][0]}): {tree}"
@@ -265,7 +265,7 @@ def run(args, installed_by: str, m) -> None:
             m.log("Inno install taken over: same folder, Inno uninstaller and _is1 key gone, Dagda entry 1.1.0")
         if download_dir.exists():
             left = {p.name for p in download_dir.iterdir()}
-            assert left <= {".dagda-update-done", "update-1.1.0.exe"}, f"setup.exe did not empty its download folder: {left}"
+            assert left <= {".dagda-update-done", setup_name}, f"setup.exe did not empty its download folder: {left}"
 
         # 4. The next check removes the finished download folder.
         def checked_and_swept() -> bool:
