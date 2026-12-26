@@ -668,6 +668,20 @@ win_a11y_apply_command :: proc(h: ^Host, cmd: Win_A11y_Command) -> bool {
 	return true
 }
 
+// a11y_needs_fast_poll reports whether the host must wake every 16 ms for
+// the adapter. This adapter receives requests off the host thread and polls for them on every pass.
+@(private = "package")
+a11y_needs_fast_poll :: proc(h: ^Host) -> bool {
+	return h.a11y.active
+}
+
+// a11y_is_wake_event: only the macOS adapter posts wake events.
+@(private = "package")
+a11y_is_wake_event :: proc(h: ^Host, ev: ^sdl.Event) -> bool {
+	_, _ = h, ev
+	return false
+}
+
 @(private = "package")
 a11y_poll :: proc(h: ^Host) {
 	if h == nil || !h.a11y.active || h.a11y.win == nil {
