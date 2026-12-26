@@ -134,7 +134,10 @@ resolve_img :: proc(ud: rawptr, src: string) -> (mdview.Image_Resolution, bool) 
 mdview.view_set_image_resolver(&s.mv, resolve_img)
 ```
 
-Unresolved images render a neutral placeholder box showing `[Image: <alt>]`.
+Unresolved block images render a neutral placeholder box showing
+`[Image: <alt>]`. Unresolved inline images draw a muted image icon in the
+line's text colour, and every inline image reports its alt text to drivers
+(`"alt"`, plus `"missing":true` when it did not resolve).
 
 ### Whole-document selection and Copy as Markdown
 
