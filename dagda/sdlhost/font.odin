@@ -266,8 +266,8 @@ font_weight_style :: proc(font: ^Font, w: dagda.Font_Weight) -> Font_Style_Face 
 	case .Bold:    return .Bold
 	case .Medium, .Semibold:
 		if font == nil || !font.loaded { return .Regular }
-		font_ensure_styled_faces(font)
 		want := w == .Medium ? Font_Style_Face.Medium : .Semibold
+		font_ensure_styled_faces(font, want)
 		if font.styled_faces[want].face != nil { return want }
 		return w == .Medium ? .Regular : .Bold
 	}
@@ -357,7 +357,11 @@ Font :: struct {
 	lcd_order: LCD_Order,
 	// Deferred font face loading (#185): styled siblings and fallback/colour
 	// faces are opened on first use when font_init_ex is called with lazy=true.
+	// The upright faces (Bold, Medium, Semibold) and the italic ones (Italic,
+	// Bold_Italic) are separate groups: chrome draws Medium and Semibold on
+	// the first frame, but most windows never draw italic text.
 	styled_pending:    bool,
+	italic_pending:    bool,
 	fallbacks_pending: bool,
 	fallbacks_system:  bool,
 	// Where the primary face came from (font_init_ex): the bundled Inter,
@@ -501,20 +505,39 @@ font_init_ex :: proc(font: ^Font, use_system_fonts: bool, follow_desktop := fals
 	return true
 }
 
-// font_ensure_styled_faces opens the primary face's Bold, Italic and
-// Bold_Italic sibling/variation faces on first non-Regular use when
-// font_init_ex ran with lazy=true (#185). Does not clear already-cached
-// Regular metrics or tear down an active Shaper.
+// Styled_Group splits the styled faces by what opens them: the upright
+// weights or italic.
 @(private = "package")
-font_ensure_styled_faces :: proc(font: ^Font) {
-	if font == nil || !font.styled_pending || !font.loaded || font.lib == nil {
+Styled_Group :: enum u8 {
+	Upright, // Bold, Medium, Semibold
+	Italic,  // Italic, Bold_Italic
+}
+
+@(private = "package")
+font_style_group :: proc "contextless" (style: Font_Style_Face) -> Styled_Group {
+	return style == .Italic || style == .Bold_Italic ? .Italic : .Upright
+}
+
+// font_ensure_styled_faces opens the sibling/variation faces in style's
+// group on its first use when font_init_ex ran with lazy=true (#185): a
+// Medium label opens Bold, Medium and Semibold; italic text opens Italic
+// and Bold_Italic. Does not clear already-cached metrics or tear down an
+// active Shaper. Regular opens nothing.
+@(private = "package")
+font_ensure_styled_faces :: proc(font: ^Font, style: Font_Style_Face) {
+	if style == .Regular || font == nil || !font.loaded || font.lib == nil {
 		return
 	}
-	font.styled_pending = false
+	group := font_style_group(style)
+	pending := group == .Italic ? &font.italic_pending : &font.styled_pending
+	if !pending^ {
+		return
+	}
+	pending^ = false
 	if font.allocator.procedure != nil {
 		context.allocator = font.allocator
 	}
-	font_load_styled_siblings_ex(font, font.font_path, clear_metrics = false)
+	font_load_styled_siblings_ex(font, font.font_path, clear_metrics = false, groups = {group})
 }
 
 // font_ensure_fallbacks opens the deferred system, default and colour fallback
@@ -658,11 +681,11 @@ font_try_load_styled_face :: proc(font: ^Font, style: Font_Style_Face, path: str
 }
 
 font_load_styled_siblings :: proc(font: ^Font, base_path: string) {
-	font_load_styled_siblings_ex(font, base_path, clear_metrics = true)
+	font_load_styled_siblings_ex(font, base_path, clear_metrics = true, groups = {.Upright, .Italic})
 }
 
 @(private = "file")
-font_load_styled_siblings_ex :: proc(font: ^Font, base_path: string, clear_metrics: bool) {
+font_load_styled_siblings_ex :: proc(font: ^Font, base_path: string, clear_metrics: bool, groups: bit_set[Styled_Group]) {
 	// Sibling file names per style, after the primary's suffix `from`; ""
 	// means the family has no such file (a variable font's weights come from
 	// its axes below).
@@ -686,7 +709,7 @@ font_load_styled_siblings_ex :: proc(font: ^Font, base_path: string, clear_metri
 		if strings.has_suffix(base_path, p.from) {
 			prefix := base_path[:len(base_path) - len(p.from)]
 			for name, style in p.names {
-				if len(name) == 0 { continue }
+				if len(name) == 0 || font_style_group(style) not_in groups { continue }
 				path := strings.concatenate({prefix, name})
 				defer delete(path)
 				_ = font_try_load_styled_face(font, style, path, clear_metrics)
@@ -694,13 +717,19 @@ font_load_styled_siblings_ex :: proc(font: ^Font, base_path: string, clear_metri
 			break
 		}
 	}
-	font_try_style_variation(font, .Bold, font.face, base_path)
-	font_try_style_variation(font, .Italic, font.face, base_path)
-	italic := font.styled_faces[.Italic]
-	font_try_style_variation(font, .Bold_Italic, italic.face, italic.path, italic_source = true)
-	font_try_style_variation(font, .Bold_Italic, font.face, base_path, allow_upright = italic.face == nil)
-	font_try_style_variation(font, .Medium, font.face, base_path)
-	font_try_style_variation(font, .Semibold, font.face, base_path)
+	if .Upright in groups {
+		font_try_style_variation(font, .Bold, font.face, base_path)
+	}
+	if .Italic in groups {
+		font_try_style_variation(font, .Italic, font.face, base_path)
+		italic := font.styled_faces[.Italic]
+		font_try_style_variation(font, .Bold_Italic, italic.face, italic.path, italic_source = true)
+		font_try_style_variation(font, .Bold_Italic, font.face, base_path, allow_upright = italic.face == nil)
+	}
+	if .Upright in groups {
+		font_try_style_variation(font, .Medium, font.face, base_path)
+		font_try_style_variation(font, .Semibold, font.face, base_path)
+	}
 }
 
 font_load_face :: proc(font: ^Font, path: string, face_index: c.long = 0, face_hint: string = "", lazy_styled := false) -> bool {
@@ -717,7 +746,7 @@ font_load_face :: proc(font: ^Font, path: string, face_index: c.long = 0, face_h
 	font_note_ink_extent(font, candidate.face)
 	font.primary_ink_em = face_ink_extent_em(candidate.face)
 	if lazy_styled {
-		font.styled_pending = true
+		font.styled_pending, font.italic_pending = true, true
 	} else {
 		font_load_styled_siblings(font, candidate.path)
 	}
@@ -813,7 +842,7 @@ font_clear_primary :: proc(font: ^Font) {
 	if font.face != nil { FT_Done_Face(font.face) }
 	font.face = nil
 	font.current_px = 0
-	font.styled_pending = false
+	font.styled_pending, font.italic_pending = false, false
 }
 
 font_destroy :: proc(font: ^Font) {
@@ -852,7 +881,7 @@ font_ascender_face :: proc(font: ^Font, px_height: f32, face: Run_Face) -> f32 {
 	}
 	style := face.style
 	if style != .Regular {
-		font_ensure_styled_faces(font)
+		font_ensure_styled_faces(font, style)
 		sf := &font.styled_faces[style]
 		if sf.face != nil {
 			if sf.current_px != px {
@@ -885,7 +914,7 @@ font_descender_face :: proc(font: ^Font, px_height: f32, face: Run_Face) -> f32 
 	}
 	style := face.style
 	if style != .Regular {
-		font_ensure_styled_faces(font)
+		font_ensure_styled_faces(font, style)
 		sf := &font.styled_faces[style]
 		if sf.face != nil {
 			if sf.current_px != px {
@@ -966,7 +995,7 @@ font_find_glyph_face :: proc(font: ^Font, ch: rune, px: u32, run_face: Run_Face)
 	}
 	style := run_face.style
 	if style != .Regular {
-		font_ensure_styled_faces(font)
+		font_ensure_styled_faces(font, style)
 		sf := &font.styled_faces[style]
 		if sf.face != nil {
 			idx := FT_Get_Char_Index(sf.face, c.ulong(ch))

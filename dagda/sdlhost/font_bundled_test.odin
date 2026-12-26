@@ -61,7 +61,8 @@ test_bundled_inter_is_the_default_ui_font :: proc(t: ^testing.T) {
 
 	// The roman file has no italic axis: italic comes from the bundled
 	// italic file, and bold italic is its wght 700 instance.
-	font_ensure_styled_faces(&font)
+	font_ensure_styled_faces(&font, .Bold)
+	font_ensure_styled_faces(&font, .Italic)
 	it := font.styled_faces[.Italic]
 	testing.expect_value(t, it.path, BUNDLED_UI_FONT_ITALIC_PATH)
 	testing.expect(t, it.face != nil && it.face.style_flags & 1 != 0, "FT_STYLE_FLAG_ITALIC")

@@ -125,6 +125,21 @@ code and how to check the fix.
   resident set staying flat while scrolling, composing and switching
   windows.
 
+## v0.27.0: italic faces load on first italic text
+
+With lazy font loading (`sdlhost.run`, `run_multi`, embedding), the first
+bold, Medium or Semibold text used to open every styled face, italics
+included. The upright faces (Bold, Medium, Semibold) and the italic faces
+(Italic, Bold_Italic) now open separately, so a window that draws bold
+but no italic text never opens the italic files. With the system font
+(Liberation Sans) and the bundled Inter, that saves about 230 to 480 KB
+of resident memory at startup in the label-selection, inline-links,
+mention-chips and controls-gallery examples.
+
+`sdlhost.Font` gains one internal field, `italic_pending`, after
+`styled_pending`. Fonts opened eagerly (`font_init_ex(lazy = false)`)
+still open every face at once.
+
 ## v0.26.0: controls colours and field text (#471)
 
 - **What changed:**
