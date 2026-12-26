@@ -405,72 +405,14 @@ measure_rows :: proc(a: ^App, font: f32) {
 
 // --- styling helpers ----------------------------------------------------------
 
-// compact is this app's density: Dagda has no density option, so the app
-// overrides the metric tokens after the theme sets them.
-compact :: proc(t: ^controls.Tokens) {
-	t.control_h = 26
-	t.row_h = 24
-	t.font_body = 13
-	t.font_control = 12
-	t.font_small = 11
-	t.font_heading = 13
-	t.pad = 8
-	t.gap = 6
-	t.icon_size = 14
-	t.radius = 5
-}
-
-theme :: proc(a: ^App) {
-	controls.set_theme(&a.ui, a.scheme)
-	compact(&a.ui.tokens)
-}
-
-style_of :: proc(ui: ^controls.Ui, id: dagda.Object_Id) -> ^dagda.Button_Style {
-	for i := ui.n_button_styles - 1; i >= 0; i -= 1 {
-		if ui.button_styles[i].id == id {
-			return &ui.button_styles[i].style
-		}
-	}
-	return nil
-}
-
-element_of :: proc(ui: ^controls.Ui, id: dagda.Object_Id) -> ^dagda.Canvas_Element {
-	for i := ui.n_elements - 1; i >= 0; i -= 1 {
-		if ui.elements[i].info.id == id {
-			return &ui.elements[i]
-		}
-	}
-	return nil
-}
-
 // set_icon puts one of the app's SVG images on a button built without a
 // bundled icon.
 set_icon :: proc(ui: ^controls.Ui, id: dagda.Object_Id, image: u64, tint: Maybe(dagda.Color) = nil) {
-	if s := style_of(ui, id); s != nil {
+	if s := controls.button_style_of(ui, id); s != nil {
 		s.icon_image_id = image
 		s.icon_size = controls.px(ui.tokens, ui.tokens.icon_size)
 		if c, ok := tint.?; ok {
 			s.icon_tint, s.icon_hover_tint = c, ui.tokens.text_heading
-		}
-	}
-}
-
-// bare_field is a single-line field without the caption text_input always
-// puts above it, at rect's height: the caption's room is taken from above
-// the rect and the empty caption is collapsed so it never takes a press.
-bare_field :: proc(ui: ^controls.Ui, info: dagda.Object_Info, rect: dagda.Rect, value: string, placeholder := "", name := "") {
-	t := ui.tokens
-	saved := ui.tokens.control_h
-	ui.tokens.control_h = rect.height / t.scale - 4
-	cap := controls.px(t, 20 + 4)
-	controls.text_input(ui, info, {rect.x, rect.y - cap, rect.width, rect.height + cap}, "", value, placeholder)
-	ui.tokens.control_h = saved
-	if e := element_of(ui, controls.part_id(info.id, 1)); e != nil {
-		e.bounds = {rect.x, rect.y, 0, 0}
-	}
-	if len(name) > 0 {
-		for &n in ui.a11y[:ui.n_a11y] {
-			if n.id == info.id { n.name = name }
 		}
 	}
 }
@@ -485,7 +427,6 @@ canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 		size = {1180, 720}
 	}
 	controls.ui_begin(ui, size)
-	theme(a)
 	t := ui.tokens
 	px :: controls.px
 	a.dropdowns = {}
@@ -562,7 +503,7 @@ build_formula_bar :: proc(a: ^App, r: dagda.Rect) {
 	y := r.y + (r.height - h) / 2
 	x := r.x + px(t, 8)
 	nw := px(t, 88)
-	bare_field(ui, {NAME_BOX, "sheet.name-box"}, {x, y, nw, h}, field_text(&a.name_box), "A1", "Name box")
+	controls.field(ui, {NAME_BOX, "sheet.name-box"}, {x, y, nw, h}, field_text(&a.name_box), "A1", "Name box")
 	x += nw + px(t, 6)
 	bw := px(t, 26)
 	editing := a.formula.editing
@@ -572,14 +513,14 @@ build_formula_bar :: proc(a: ^App, r: dagda.Rect) {
 	x += bw + px(t, 6)
 	fw := px(t, 22)
 	controls.text(ui, {FX_LABEL, "formula.fx"}, {x, y, fw, h}, "fx", 13, t.text_muted, align = .Center)
-	if s := &ui.label_styles[ui.n_label_styles - 1]; s.id == FX_LABEL {
+	if controls.label_style_of(ui, FX_LABEL) != nil {
 		// fx is set in italics, as spreadsheets set it.
 		a.spans[a.n_styled][0] = {start = 0, end = 2, style = {italic = true}}
 		a.styled[a.n_styled] = {id = FX_LABEL, spans = a.spans[a.n_styled][:]}
 		a.n_styled += 1
 	}
 	x += fw + px(t, 6)
-	bare_field(ui, {FORMULA, "formula.field"}, {x, y, r.x + r.width - px(t, 8) - x, h}, field_text(&a.formula), "", "Formula")
+	controls.field(ui, {FORMULA, "formula.field"}, {x, y, r.x + r.width - px(t, 8) - x, h}, field_text(&a.formula), "", "Formula")
 }
 
 // build_grid draws the sheet: the corner, a column header strip and a row
@@ -609,7 +550,7 @@ build_grid :: proc(a: ^App, r: dagda.Rect) {
 	// the strips' top edge so no stray piece of the ring shows above them.
 	// The active cell's outline is the focus indicator, as in spreadsheets.
 	controls.label(ui, {GRID, "sheet.grid"}, {r.x, r.y + px(t, 4), r.width, r.height - px(t, 4)}, "")
-	if e := element_of(ui, GRID); e != nil {
+	if e := controls.element_of(ui, GRID); e != nil {
 		e.focus = .Composite
 	}
 	controls.shape(ui, GRID_CORNER, {r.x, r.y, head_w, head_h}, t.surface, stroke = t.border, stroke_width = 1, role = "sheet.corner")
@@ -732,17 +673,19 @@ build_grid :: proc(a: ^App, r: dagda.Rect) {
 			}
 			id := cell_id(ref)
 			controls.button(ui, {id, "sheet.cell"}, {ox + cr.x, oy + cr.y, cr.width, cr.height}, text, .Quiet)
-			if s := style_of(ui, id); s != nil {
+			if s := controls.button_style_of(ui, id); s != nil {
 				clear := dagda.Color{}
 				s.fill, s.hover, s.pressed, s.border, s.text = clear, clear, clear, clear, clear
 				s.corner_radius = 0
 			}
-			if e := element_of(ui, id); e != nil {
+			if e := controls.element_of(ui, id); e != nil {
 				e.focus = .Child
 			}
 		}
 	}
 	controls.scroll_end(ui, &sa, content_height = content_h)
+	// scroll_end sizes the content to the viewport's width; the sheet is
+	// wider, so its width is set here.
 	if ui.n_scroll_containers > 0 {
 		ui.scroll_containers[ui.n_scroll_containers - 1].content_size = {content_w, content_h}
 	}
@@ -757,7 +700,7 @@ luminance :: proc(c: dagda.Color) -> f32 {
 head_cell :: proc(ui: ^controls.Ui, info: dagda.Object_Info, r: dagda.Rect, text: string, on: bool, align: dagda.Label_H_Align) {
 	t := ui.tokens
 	controls.button(ui, info, r, text, .Quiet)
-	if s := style_of(ui, info.id); s != nil {
+	if s := controls.button_style_of(ui, info.id); s != nil {
 		fill := on ? t.selection : t.surface
 		s.fill, s.hover, s.pressed = fill, on ? t.selection : t.control_hover, t.control_pressed
 		s.border = t.border
@@ -767,7 +710,7 @@ head_cell :: proc(ui: ^controls.Ui, info: dagda.Object_Info, r: dagda.Rect, text
 		s.weight = on ? dagda.Font_Weight.Semibold : dagda.Font_Weight.Medium
 		s.align = align
 	}
-	if e := element_of(ui, info.id); e != nil {
+	if e := controls.element_of(ui, info.id); e != nil {
 		e.focus = .Child
 	}
 }
@@ -808,7 +751,7 @@ build_panel :: proc(a: ^App, r: dagda.Rect) {
 		row_label(ui, &caption, r.x + pad, y, lw, h, "Format")
 		names := NUMBER_FORMAT_NAMES
 		controls.icon_button(ui, {FORMAT_SELECT, "inspector.format"}, {cx, y, cw, h}, .Chevron_Down, names[f.number], trailing = true)
-		if s := style_of(ui, FORMAT_SELECT); s != nil {
+		if s := controls.button_style_of(ui, FORMAT_SELECT); s != nil {
 			s.align, s.inset, s.weight = .Left, px(t, 10), nil
 		}
 		for &o, i in a.format_opts {
@@ -820,7 +763,7 @@ build_panel :: proc(a: ^App, r: dagda.Rect) {
 		sw := h
 		dec_disabled := f.number == .Date
 		controls.icon_button(ui, {DEC_MINUS, "inspector.decimals.less"}, {cx, y, sw, h}, .Minus, disabled = dec_disabled || f.decimals <= 0, accessible_name = "Fewer decimal places")
-		bare_field(ui, {DEC_FIELD, "inspector.decimals"}, {cx + sw + px(t, 4), y, px(t, 48), h}, field_text(&a.decimals), "0", "Decimal places")
+		controls.field(ui, {DEC_FIELD, "inspector.decimals"}, {cx + sw + px(t, 4), y, px(t, 48), h}, field_text(&a.decimals), "0", "Decimal places")
 		controls.icon_button(ui, {DEC_PLUS, "inspector.decimals.more"}, {cx + sw + px(t, 56), y, sw, h}, .Plus, disabled = dec_disabled || f.decimals >= 10, accessible_name = "More decimal places")
 		y += h + gap
 		row_label(ui, &caption, r.x + pad, y, lw, h, "Sample")
@@ -891,7 +834,7 @@ build_panel :: proc(a: ^App, r: dagda.Rect) {
 		y += h + gap
 		row_label(ui, &caption, r.x + pad, y, lw, h, "Borders")
 		controls.icon_button(ui, {BORDER_MENU, "inspector.borders"}, {cx, y, cw, h}, .Chevron_Down, "Apply border", trailing = true)
-		if s := style_of(ui, BORDER_MENU); s != nil {
+		if s := controls.button_style_of(ui, BORDER_MENU); s != nil {
 			s.align, s.inset, s.weight = .Left, px(t, 10), nil
 		}
 		names := BORDER_NAMES
@@ -915,21 +858,17 @@ build_panel :: proc(a: ^App, r: dagda.Rect) {
 	controls.sidebar_end(ui, &sb)
 }
 
-// pressed_icon is an icon button that stays pressed while on: the controls
-// have toggles only inside a toolbar, so the face and the toggle state are
-// patched onto an icon_button.
+// pressed_icon is an icon button that stays pressed while on: an
+// icon_button with the selected face and a toggle state drivers read.
 pressed_icon :: proc(ui: ^controls.Ui, info: dagda.Object_Info, r: dagda.Rect, ic: icons.Icon, on: bool, name: string) {
 	t := ui.tokens
 	controls.icon_button(ui, info, r, ic, accessible_name = name)
-	if s := style_of(ui, info.id); s != nil && on {
+	if s := controls.button_style_of(ui, info.id); s != nil && on {
 		s.fill, s.hover, s.pressed = t.selection, t.selection, t.selection
 		s.border, s.text = t.accent, t.selection_text
 		s.icon_tint, s.icon_hover_tint = t.selection_text, t.selection_text
 	}
-	if ui.n_toggles < len(ui.toggles) {
-		ui.toggles[ui.n_toggles] = {id = info.id, state = on ? .On : .Off}
-		ui.n_toggles += 1
-	}
+	controls.set_toggle(ui, info.id, on ? .On : .Off)
 }
 
 colour_name :: proc(c: dagda.Color, swatches: []Swatch, buf: []u8) -> string {
@@ -1037,7 +976,7 @@ handle :: proc(user_data: rawptr, id: dagda.Object_Id, action: dagda.Action) -> 
 		return true
 	case THEME_LIGHT, THEME_DARK:
 		a.scheme = id == THEME_LIGHT ? .Light : .Dark
-		theme(a)
+		controls.set_theme(&a.ui, a.scheme)
 		return true
 	case ALIGN_AUTO, ALIGN_LEFT, ALIGN_CENTER, ALIGN_RIGHT:
 		set_align(a, H_Align(int(id - ALIGN_AUTO)))
@@ -1272,6 +1211,8 @@ main :: proc() {
 		fmt.eprintln("usage: grid-inspector [--theme light|dark] [--select REF] [host options]")
 		os.exit(2)
 	}
+	// A spreadsheet is a dense tool: compact controls and rows.
+	controls.set_density(&a.ui, .Compact)
 	a.images = {
 		{id = IMG_ALIGN_LEFT, format = .SVG, bytes = transmute([]u8)string(ALIGN_LEFT_SVG)},
 		{id = IMG_ALIGN_CENTER, format = .SVG, bytes = transmute([]u8)string(ALIGN_CENTER_SVG)},
