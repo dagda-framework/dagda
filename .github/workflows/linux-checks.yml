@@ -1250,6 +1250,14 @@ jobs:
           SDL_VIDEODRIVER=dummy python3 examples/styled-edit/tests/e2e_styled_edit.py
           SDL_VIDEODRIVER=offscreen python3 examples/styled-edit/tests/e2e_styled_edit.py
 
+      - name: Run the writer toolbar acceptance test
+        env:
+          SDL_AUDIODRIVER: dummy
+        run: |
+          ./scripts/odin.sh test examples/writer-toolbar -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
+          SDL_VIDEODRIVER=dummy python3 examples/writer-toolbar/tests/e2e_writer_toolbar.py
+          SDL_VIDEODRIVER=offscreen python3 examples/writer-toolbar/tests/e2e_writer_toolbar.py
+
       - name: Run the multiwindow acceptance test (#180)
         env:
           SDL_AUDIODRIVER: dummy
