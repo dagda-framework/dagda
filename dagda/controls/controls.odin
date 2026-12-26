@@ -924,7 +924,7 @@ slider :: proc(ui: ^Ui, info: dagda.Object_Info, rect: dagda.Rect, value, lo, hi
 	}
 	thumb := dagda.Rect{usable.x + usable.width * frac - k / 2, rect.y + (rect.height - k) / 2, k, k}
 	if d {
-		add_shape(ui, part_id(info.id, 4), "", .Ellipse, thumb, t.surface, faded(t.thumb_border, true), px(t, 1))
+		add_shape(ui, part_id(info.id, 4), "", .Ellipse, thumb, t.control_border, faded(t.thumb_border, true), px(t, 1))
 	} else {
 		add_shape(ui, part_id(info.id, 4), "", .Ellipse, thumb, rgb_white, t.thumb_border, px(t, 1), surface = role_surface(t, t.surfaces.surface_raised), shadow = scale_shadow(t, t.shadow_thumb))
 		shape_follows(ui, part_id(info.id, 4), info.id, nil, t.accent, nil, t.accent_pressed)
