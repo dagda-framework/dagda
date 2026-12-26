@@ -323,55 +323,33 @@ sdl_color :: proc(c: controls.Color) -> Maybe(sdl.Color) {
 	return sdl.Color{c.r, c.g, c.b, c.a}
 }
 
-// raw_element adds an element the controls package has no builder for (the
-// document and the size field) to the Ui's tables.
-raw_element :: proc(ui: ^controls.Ui, info: dagda.Object_Info, kind: dagda.Element_Kind, rect: dagda.Rect, text: string) -> bool {
-	if ui.n_elements >= len(ui.elements) { return false }
-	ui.elements[ui.n_elements] = {info = info, kind = kind, text = text, bounds = rect}
-	ui.n_elements += 1
-	return true
+// document_surface makes the page body an editable field with the page's
+// own text size, ink and paper, and no box. controls.field always draws a
+// sunken, bordered box at the body size, and the package has no public way
+// to register an edit target with its own Field_Style and colours, so this
+// one entry is still written to the Ui's tables.
+document_surface :: proc(ui: ^controls.Ui, info: dagda.Object_Info, rect: dagda.Rect, text: string, style: dagda.Field_Style, colors: sdlhost.Field_Editing_Colors) {
+	if ui.n_edit_targets >= len(ui.edit_targets) || ui.n_field_styles >= len(ui.field_styles) || ui.n_field_colors >= len(ui.field_colors) {
+		return
+	}
+	if !controls.element(ui, info, .Label, rect, text) { return }
+	ui.edit_targets[ui.n_edit_targets] = info.id
+	ui.n_edit_targets += 1
+	ui.field_styles[ui.n_field_styles] = style
+	ui.n_field_styles += 1
+	ui.field_colors[ui.n_field_colors] = colors
+	ui.n_field_colors += 1
 }
 
-// editable registers id as an editable field with its own style and
-// colours, in the Ui's tables (attach handed them to the App).
-editable :: proc(ui: ^controls.Ui, id: dagda.Object_Id, style: dagda.Field_Style, colors: sdlhost.Field_Editing_Colors) {
-	if ui.n_edit_targets < len(ui.edit_targets) {
-		ui.edit_targets[ui.n_edit_targets] = id
-		ui.n_edit_targets += 1
-	}
-	if ui.n_field_styles < len(ui.field_styles) {
-		ui.field_styles[ui.n_field_styles] = style
-		ui.n_field_styles += 1
-	}
-	if ui.n_field_colors < len(ui.field_colors) {
-		ui.field_colors[ui.n_field_colors] = colors
-		ui.n_field_colors += 1
-	}
-}
-
-set_toggle_state :: proc(ui: ^controls.Ui, id: dagda.Object_Id, state: Flag_State) {
-	t := ui.tokens
-	for &e in ui.toggles[:ui.n_toggles] {
-		if e.id == id {
-			e.state = dagda.Toggle_State(state)
-		}
-	}
+// set_flag_state gives a toolbar toggle the selection's state. A styled
+// toggle paints no Mixed mark of its own, so Mixed gets a face between Off
+// and On.
+set_flag_state :: proc(ui: ^controls.Ui, id: dagda.Object_Id, state: Flag_State) {
+	controls.set_toggle(ui, id, dagda.Toggle_State(state))
 	if state != .Mixed { return }
-	// A styled toggle paints no Mixed mark of its own: give Mixed a face
-	// between Off and On.
-	for &bs in ui.button_styles[:ui.n_button_styles] {
-		if bs.id == id {
-			bs.style.fill = t.hover
-			bs.style.border = t.border_strong
-		}
-	}
-}
-
-set_icon_image :: proc(ui: ^controls.Ui, id: dagda.Object_Id, image: u64) {
-	for &bs in ui.button_styles[:ui.n_button_styles] {
-		if bs.id == id {
-			bs.style.icon_image_id = image
-		}
+	if bs := controls.button_style_of(ui, id); bs != nil {
+		bs.fill = ui.tokens.hover
+		bs.border = ui.tokens.border_strong
 	}
 }
 
@@ -460,8 +438,7 @@ canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 	margin_x := narrow ? px(t, 20) : px(t, 56)
 	margin_y := narrow ? px(t, 16) : px(t, 40)
 	body := dagda.Rect{page.x + margin_x, page.y + margin_y, page.width - 2 * margin_x, max(page.height - margin_y - px(t, 8), 0)}
-	raw_element(ui, {DOC, "doc.body"}, .Label, body, doc.text)
-	editable(ui, DOC, {id = DOC, font_size = f32(PARA_LOOKS[.Body].size), box = .None},
+	document_surface(ui, {DOC, "doc.body"}, body, doc.text, {id = DOC, font_size = f32(PARA_LOOKS[.Body].size), box = .None},
 		{id = DOC, text = sdl_color(ink), background = sdl_color(page_c)})
 	publish_styles(s)
 
@@ -533,50 +510,36 @@ canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 			_, built = controls.toolbar_icon_button(ui, &tb, it.info, it.icon, disabled = it.disabled)
 		case .Toggle:
 			_, built = controls.toolbar_icon_button(ui, &tb, it.info, it.icon, toggled = it.toggled)
-			if built { set_toggle_state(ui, it.info.id, it.state) }
+			if built { set_flag_state(ui, it.info.id, it.state) }
 		case .Icon_Image:
 			// Any bundled icon reserves the slot; our image replaces it.
 			_, built = controls.toolbar_icon_button(ui, &tb, it.info, .Minus, toggled = it.toggled, disabled = it.disabled)
 			if built {
-				set_icon_image(ui, it.info.id, it.image)
-				if it.cmd == .Strike { set_toggle_state(ui, it.info.id, it.state) }
+				if bs := controls.button_style_of(ui, it.info.id); bs != nil { bs.icon_image_id = it.image }
+				if it.cmd == .Strike { set_flag_state(ui, it.info.id, it.state) }
 			}
 		case .Picker:
 			_, built = controls.toolbar_button(ui, &tb, it.info, it.text, width = it.width)
 			if built {
-				for &bs in ui.button_styles[:ui.n_button_styles] {
-					if bs.id == it.info.id {
-						bs.style.weight = .Semibold
-						bs.style.inset = px(t, 11)
-					}
+				if bs := controls.button_style_of(ui, it.info.id); bs != nil {
+					bs.weight = .Semibold
+					bs.inset = px(t, 11)
 				}
 			}
 		case .Dropdown, .Size_Field:
-			w := px(t, it.width)
-			if tb.hidden == 0 && tb.x + w <= tb.rect.x + tb.rect.width - edge {
-				r := dagda.Rect{tb.x, tb.rect.y + (tb.rect.height - ch) / 2, w, ch}
-				if it.kind == .Dropdown {
-					controls.button(ui, it.info, r, it.text)
-					// Left-aligned like a field, at the toolbar's text size.
-					for &bs in ui.button_styles[:ui.n_button_styles] {
-						if bs.id == it.info.id {
-							bs.style.align = .Left
-							bs.style.inset = px(t, 10)
-							bs.style.font_size = px(t, t.font_body)
-						}
-					}
-				} else {
-					raw_element(ui, it.info, .Label, r, it.text)
-					editable(ui, it.info.id,
-						{id = it.info.id, font_size = px(t, t.font_body), corner_radius = px(t, t.radius), corner_style = t.corner_style},
-						{id = it.info.id, text = sdl_color(t.text), background = sdl_color(t.surface_sunken), border = sdl_color(t.border_strong), hover_border = sdl_color(t.text_muted)})
+			r: dagda.Rect
+			r, built = controls.toolbar_slot(ui, &tb, it.info.id, it.width)
+			if !built { break }
+			if it.kind == .Dropdown {
+				controls.button(ui, it.info, r, it.text)
+				// Left-aligned like a field, at the toolbar's text size.
+				if bs := controls.button_style_of(ui, it.info.id); bs != nil {
+					bs.align = .Left
+					bs.inset = px(t, 10)
+					bs.font_size = px(t, t.font_body)
 				}
-				tb.x += w + px(t, 4)
-				// Count it as an item: separators derive their IDs from the count.
-				tb.count += 1
-				built = true
 			} else {
-				tb.hidden += 1
+				controls.field(ui, it.info, r, it.text)
 			}
 		}
 		if !built && it.cmd != .None {
@@ -667,12 +630,7 @@ canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 		{id = HIGHLIGHT_BTN, role = .Button, name = "Highlight"},
 		{id = MORE_BTN, role = .Combo_Box, name = "More formatting"},
 	}
-	for n in names {
-		if ui.n_a11y < len(ui.a11y) {
-			ui.a11y[ui.n_a11y] = n
-			ui.n_a11y += 1
-		}
-	}
+	for n in names { controls.set_accessible(ui, n) }
 
 	// Menu state and tooltips.
 	checks := [?]struct{ id: dagda.Object_Id, on: bool }{
@@ -688,9 +646,7 @@ canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 	for c, i in checks { s.menu_checks[i] = {id = c.id, checked = c.on} }
 	s.edit_items[0].enabled = len(doc.undo) > 0
 	s.edit_items[1].enabled = len(doc.redo) > 0
-	cv := controls.ui_end(ui)
-	for e, i in cv.elements { for f in cv.elements[i+1:] { if e.info.id == f.info.id { fmt.eprintln("DUP", u64(e.info.id), e.info.role, e.kind, f.info.role, f.kind) } } }
-	return cv
+	return controls.ui_end(ui)
 }
 
 // publish_styles hands the model to Dagda's styled layout: one span per
