@@ -18,6 +18,8 @@ test_compact_density_tightens_metrics :: proc(t: ^testing.T) {
 	testing.expect_value(t, c.font_body, f32(13))
 	testing.expect_value(t, c.font_control, f32(12))
 	testing.expect_value(t, c.icon_size, f32(14))
+	testing.expect_value(t, c.font_small, f32(11))
+	testing.expect_value(t, c.font_heading, f32(13))
 	// Colours do not change.
 	base := tokens(.Light)
 	testing.expect_value(t, c.accent, base.accent)
@@ -32,6 +34,8 @@ test_compact_density_tightens_metrics :: proc(t: ^testing.T) {
 	testing.expect_value(t, back.indent, base.indent)
 	testing.expect_value(t, back.font_body, base.font_body)
 	testing.expect_value(t, back.radius, base.radius)
+	testing.expect_value(t, back.font_small, base.font_small)
+	testing.expect_value(t, back.font_heading, base.font_heading)
 }
 
 // set_density survives set_theme and follow_system, which an app calls on
@@ -307,4 +311,115 @@ test_field_has_no_caption :: proc(t: ^testing.T) {
 		named ||= n.id == 1 && n.name == "Name box" && n.role == sdlhost.Accessibility_Role.Text_Field
 	}
 	testing.expect(t, named)
+}
+
+// A boxless field is an edit target with the look's size and colours and no
+// box, and no shape is painted behind it.
+@(test)
+test_boxless_field_uses_its_look :: proc(t: ^testing.T) {
+	ui: Ui
+	testing.expect(t, ui_init(&ui, .Light))
+	defer ui_destroy(&ui)
+	ui_begin(&ui, {800, 600})
+	ink := Color{10, 20, 30, 255}
+	paper := Color{250, 249, 248, 255}
+	field(&ui, {1, "doc.body"}, {10, 10, 400, 300}, "Hello", look = {font_size = 18, text = ink, background = paper, boxless = true})
+	_ = ui_end(&ui)
+	testing.expect_value(t, ui.n_edit_targets, 1)
+	testing.expect_value(t, ui.edit_targets[0], dagda.Object_Id(1))
+	testing.expect_value(t, ui.n_field_styles, 1)
+	fs := ui.field_styles[0]
+	size, _ := fs.font_size.?
+	testing.expect_value(t, size, f32(18))
+	box, _ := fs.box.?
+	testing.expect_value(t, box, dagda.Field_Box.None)
+	fc := ui.field_colors[0]
+	text, _ := fc.text.?
+	bg, _ := fc.background.?
+	testing.expect_value(t, text, sdl_color(ink).?)
+	testing.expect_value(t, bg, sdl_color(paper).?)
+	_, has_border := fc.border.?
+	testing.expect(t, !has_border)
+	testing.expect(t, graphic_of(&ui, part_id(1, 4)) == nil)
+}
+
+// A boxed field with a look keeps its box and takes the size and colours.
+@(test)
+test_field_look_sets_size_and_colours :: proc(t: ^testing.T) {
+	ui: Ui
+	testing.expect(t, ui_init(&ui, .Light))
+	defer ui_destroy(&ui)
+	ui_begin(&ui, {800, 600})
+	ink := Color{200, 0, 0, 255}
+	field(&ui, {1, "cell"}, {10, 10, 80, 22}, "x", look = {font_size = 11, text = ink})
+	_ = ui_end(&ui)
+	size, _ := ui.field_styles[0].font_size.?
+	testing.expect_value(t, size, f32(11))
+	_, has_box := ui.field_styles[0].box.?
+	testing.expect(t, !has_box)
+	text, _ := ui.field_colors[0].text.?
+	testing.expect_value(t, text, sdl_color(ink).?)
+}
+
+// scroll_end takes a content width; 0 keeps the viewport's.
+@(test)
+test_scroll_content_width :: proc(t: ^testing.T) {
+	ui: Ui
+	testing.expect(t, ui_init(&ui, .Light))
+	defer ui_destroy(&ui)
+	ui_begin(&ui, {800, 600})
+	wide := scroll_begin(&ui, {1, "sheet"}, {0, 0, 300, 200})
+	button(&ui, {2, "cell"}, {0, 0, 80, 20}, "A1")
+	scroll_end(&ui, &wide, content_height = 900, content_width = 1200)
+	narrow := scroll_begin(&ui, {3, "list"}, {400, 0, 300, 200})
+	button(&ui, {4, "row"}, {400, 0, 80, 20}, "Row")
+	scroll_end(&ui, &narrow, content_height = 900)
+	_ = ui_end(&ui)
+	testing.expect_value(t, ui.n_scroll_containers, 2)
+	testing.expect_value(t, ui.scroll_containers[0].content_size, dagda.Size{1200, 900})
+	testing.expect_value(t, ui.scroll_containers[1].content_size, dagda.Size{300, 900})
+}
+
+// text takes a font family.
+@(test)
+test_text_family :: proc(t: ^testing.T) {
+	ui: Ui
+	testing.expect(t, ui_init(&ui, .Light))
+	defer ui_destroy(&ui)
+	ui_begin(&ui, {800, 600})
+	text(&ui, {1, "slide.title"}, {0, 0, 200, 40}, "Title", 24, {0, 0, 0, 255}, family = "Serif Display")
+	text(&ui, {2, "slide.body"}, {0, 40, 200, 40}, "Body", 14, {0, 0, 0, 255})
+	_ = ui_end(&ui)
+	testing.expect_value(t, ui.n_text_families, 1)
+	testing.expect_value(t, ui.text_families[0].id, dagda.Object_Id(1))
+	testing.expect_value(t, ui.text_families[0].family, "Serif Display")
+}
+
+// focus_group declares a Group scope whose members are the controls added.
+@(test)
+test_focus_group_members :: proc(t: ^testing.T) {
+	ui: Ui
+	testing.expect(t, ui_init(&ui, .Light))
+	defer ui_destroy(&ui)
+	ui_begin(&ui, {800, 600})
+	g := focus_group(&ui, {50, "inspector.controls"})
+	slider(&ui, {1, "opacity"}, {0, 0, 200, 24}, 50, 0, 100)
+	group_add(&ui, g, 1)
+	slider(&ui, {2, "blur"}, {0, 30, 200, 24}, 5, 0, 40)
+	group_add(&ui, g, 2, initial = true)
+	group_add(&ui, {}, 3) // the zero group is ignored
+	_ = ui_end(&ui)
+	found := false
+	for sc in ui.scopes[:ui.n_scopes] {
+		if sc.id != 50 { continue }
+		found = true
+		testing.expect_value(t, sc.kind, Scope_Kind.Group)
+		testing.expect_value(t, len(sc.members), 2)
+		if len(sc.members) == 2 {
+			testing.expect_value(t, sc.members[0], dagda.Object_Id(1))
+			testing.expect_value(t, sc.members[1], dagda.Object_Id(2))
+		}
+		testing.expect(t, sc.has_initial && sc.initial == 2)
+	}
+	testing.expect(t, found)
 }

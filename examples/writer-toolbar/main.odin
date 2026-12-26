@@ -323,24 +323,6 @@ sdl_color :: proc(c: controls.Color) -> Maybe(sdl.Color) {
 	return sdl.Color{c.r, c.g, c.b, c.a}
 }
 
-// document_surface makes the page body an editable field with the page's
-// own text size, ink and paper, and no box. controls.field always draws a
-// sunken, bordered box at the body size, and the package has no public way
-// to register an edit target with its own Field_Style and colours, so this
-// one entry is still written to the Ui's tables.
-document_surface :: proc(ui: ^controls.Ui, info: dagda.Object_Info, rect: dagda.Rect, text: string, style: dagda.Field_Style, colors: sdlhost.Field_Editing_Colors) {
-	if ui.n_edit_targets >= len(ui.edit_targets) || ui.n_field_styles >= len(ui.field_styles) || ui.n_field_colors >= len(ui.field_colors) {
-		return
-	}
-	if !controls.element(ui, info, .Label, rect, text) { return }
-	ui.edit_targets[ui.n_edit_targets] = info.id
-	ui.n_edit_targets += 1
-	ui.field_styles[ui.n_field_styles] = style
-	ui.n_field_styles += 1
-	ui.field_colors[ui.n_field_colors] = colors
-	ui.n_field_colors += 1
-}
-
 // set_flag_state gives a toolbar toggle the selection's state. A styled
 // toggle paints no Mixed mark of its own, so Mixed gets a face between Off
 // and On.
@@ -438,8 +420,8 @@ canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 	margin_x := narrow ? px(t, 20) : px(t, 56)
 	margin_y := narrow ? px(t, 16) : px(t, 40)
 	body := dagda.Rect{page.x + margin_x, page.y + margin_y, page.width - 2 * margin_x, max(page.height - margin_y - px(t, 8), 0)}
-	document_surface(ui, {DOC, "doc.body"}, body, doc.text, {id = DOC, font_size = f32(PARA_LOOKS[.Body].size), box = .None},
-		{id = DOC, text = sdl_color(ink), background = sdl_color(page_c)})
+	controls.field(ui, {DOC, "doc.body"}, body, doc.text,
+		look = {font_size = f32(PARA_LOOKS[.Body].size), text = ink, background = page_c, boxless = true})
 	publish_styles(s)
 
 	// Toolbar items, most important first: what does not fit is left out

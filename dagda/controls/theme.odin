@@ -267,8 +267,8 @@ tokens :: proc(scheme: Scheme, scale: f32 = 1, high_contrast := false, density :
 // with_density returns t with its metrics set for density. It works on any
 // token set, a skin's included, by scaling the metrics it has: Compact sets
 // control_h to 13/16 of it (32 to 26), row_h to 3/4 (32 to 24), pad to 2/3,
-// gap to 3/4, indent to 7/9, and takes one point off radius, font_body and
-// font_control and two off icon_size. Tokens already at a density are
+// gap to 3/4, indent to 7/9, and takes one point off radius, font_body,
+// font_control and font_small and two off font_heading and icon_size. Tokens already at a density are
 // changed only by a different one, so applying it twice is safe; going back
 // to Comfortable reverses Compact.
 with_density :: proc(t: Tokens, density: Density) -> Tokens {
@@ -290,6 +290,8 @@ with_density :: proc(t: Tokens, density: Density) -> Tokens {
 		{&out.radius, 1, 1},
 		{&out.font_body, 1, 1},
 		{&out.font_control, 1, 1},
+		{&out.font_small, 1, 1},
+		{&out.font_heading, 1, 2},
 		{&out.icon_size, 1, 2},
 	}
 	to_compact := density == .Compact

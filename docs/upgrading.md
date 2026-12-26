@@ -155,13 +155,24 @@ still open every face at once.
     same, except that an empty caption no longer adds an accessible node
     with an empty name.
   - `shape` takes `shadow` last.
+  - `field` takes `look: Field_Look` last (text size and colours, or no
+    box for a document body). `scroll_end` takes `content_width` last,
+    for content wider than the viewport. `text` takes `family` last.
+    New `focus_group` and `group_add` declare a Group focus scope.
+  - Compact density also takes one point off `font_small` (12 to 11) and
+    two off `font_heading` (15 to 13), so captions and section headings
+    shrink with the controls. Snapshots of compact apps change.
 - **Fix:** nothing, unless you wrote to the `Ui`'s tables to get these.
   Replace the overwritten metrics with `set_density(ui, .Compact)`, faded
-  and disabled elements with `disabled = true`, and edits to
-  `ui.elements`, `ui.button_styles`, `ui.toggles` or `ui.a11y` with the
-  procs in docs/controls.md#building-your-own-controls.
-- **Check:** `--snap` output of an app that changes none of these is
-  byte-identical; `python3 examples/compact-controls/tests/e2e_compact_controls.py`
+  and disabled elements with `disabled = true`, edits to `ui.elements`,
+  `ui.button_styles`, `ui.toggles` or `ui.a11y` with the procs in
+  docs/controls.md#building-your-own-controls, edit targets with their
+  own field style with `field(look = ...)`, a scroll container's
+  `content_size` with `scroll_end(content_width = ...)`, `ui.text_families`
+  with `text(family = ...)`, and scopes appended after `ui_end` with
+  `focus_group`.
+- **Check:** `--snap` output of a Comfortable app that changes none of
+  these is byte-identical; `python3 examples/compact-controls/tests/e2e_compact_controls.py`
   passes.
 
 ## v0.26.0: controls colours and field text (#471)

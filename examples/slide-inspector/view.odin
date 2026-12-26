@@ -27,7 +27,7 @@ canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 	controls.ui_begin(ui, size)
 	t := ui.tokens
 	m.n_gradients = 0
-	m.n_members = 0
+	m.group = {}
 	m.dropdowns = {}
 	m.pickers = {}
 	m.tooltips = {}
@@ -70,24 +70,17 @@ canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 	for &g in m.gradients[m.n_gradients:] {
 		g = {id = ui.reserved_id}
 	}
-	c := controls.ui_end(ui)
-	// A press gives keyboard focus only to a control inside a focus scope,
-	// so a slider pressed or dragged would leave the keyboard elsewhere. The
-	// inspector's standalone controls form one Group scope, added after
-	// ui_end (which rebuilds the Ui's own scopes from its private log). The
-	// controls package has no public way to open a Group scope yet.
-	if ui.n_scopes < len(ui.scopes) && m.n_members > 0 {
-		ui.scopes[ui.n_scopes] = {id = INSPECTOR_GROUP, role = "inspector.controls", kind = .Group, members = m.group_members[:m.n_members]}
-		ui.n_scopes += 1
-	}
-	return c
+	return controls.ui_end(ui)
 }
 
+// member puts an inspector control in the inspector's Group focus scope:
+// the host gives a pressed control keyboard focus only when it is in a
+// scope, so a slider pressed or dragged takes the keyboard with it.
 member :: proc(m: ^Model, id: dagda.Object_Id) {
-	if m.n_members < len(m.group_members) {
-		m.group_members[m.n_members] = id
-		m.n_members += 1
+	if m.group.gen == 0 {
+		m.group = controls.focus_group(&m.ui, {INSPECTOR_GROUP, "inspector.controls"})
 	}
+	controls.group_add(&m.ui, m.group, id)
 }
 
 // refresh_tables fills the host tables that do not depend on layout: the
@@ -275,8 +268,7 @@ render_slide :: proc(m: ^Model, s: ^Slide, r: dagda.Rect, base: dagda.Object_Id,
 	tr := at(r, k, title_r.x, title_r.y, title_r.width, title_r.height)
 	tsize := s.title_size * k
 	if !thumb || tsize >= 4 {
-		controls.text(ui, {base + 2, role(pre, "title")}, tr, slide_title(s), tsize, tc, bold = s.bold, align = align)
-		set_family(ui, base + 2, family)
+		controls.text(ui, {base + 2, role(pre, "title")}, tr, slide_title(s), tsize, tc, bold = s.bold, align = align, family = family)
 	}
 	line_h := s.body_size * 1.7
 	for i in 0 ..< lines {
@@ -302,21 +294,9 @@ render_slide :: proc(m: ^Model, s: ^Slide, r: dagda.Rect, base: dagda.Object_Id,
 				controls.shape(ui, id + 3, at(r, k, body_x + 2, y + (line_h - d) / 2, d, d), bc, kind = .Ellipse)
 				x, w = body_x + s.body_size * 1.2, body_w - s.body_size * 1.2
 			}
-			controls.text(ui, {id, role(pre, "body")}, at(r, k, x, y, w, line_h), line, s.body_size * k, bc, align = align)
-			set_family(ui, id, family)
+			controls.text(ui, {id, role(pre, "body")}, at(r, k, x, y, w, line_h), line, s.body_size * k, bc, align = align, family = family)
 		}
 	}
-}
-
-// set_family draws a canvas label in the slide's font. The controls package
-// has no public setter for a label's font family yet, so this appends to the
-// Ui's family table directly.
-set_family :: proc(ui: ^controls.Ui, id: dagda.Object_Id, family: string) {
-	if len(family) == 0 || ui.n_text_families >= len(ui.text_families) {
-		return
-	}
-	ui.text_families[ui.n_text_families] = {id = id, family = family}
-	ui.n_text_families += 1
 }
 
 // --- inspector -------------------------------------------------------------------
