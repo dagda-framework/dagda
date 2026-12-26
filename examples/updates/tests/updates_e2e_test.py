@@ -76,8 +76,12 @@ IS_WINDOWS = platform.system() == "Windows"
 if os.environ.get("ODIN"):
     ODIN_CMD = [os.environ["ODIN"]]
 elif IS_WINDOWS:
-    # odin.ps1 also builds the image decoder library the app links.
-    ODIN_CMD = ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(ROOT / "scripts" / "odin.ps1")]
+    # The compiler odin.ps1 runs, called directly: Windows PowerShell 5.1
+    # splits arguments such as -o:speed passed to a script. The image decoder
+    # library odin.ps1 builds first is built once in main().
+    import re
+    _pin = re.search(r"'\.tools\\([^']+)\\odin\.exe'", (ROOT / "scripts" / "odin.ps1").read_text())
+    ODIN_CMD = [str(ROOT / ".tools" / _pin.group(1) / "odin.exe")]
 else:
     ODIN_CMD = [str(ROOT / "scripts" / "odin.sh")]
 EXE = ".exe" if IS_WINDOWS else ""
@@ -231,6 +235,9 @@ def main() -> int:
 
     system = platform.system()
     if system == "Windows":
+        imgdec = ROOT / "dagda" / "sdlhost" / "imgdec" / "build_windows.ps1"
+        if imgdec.is_file() and not os.environ.get("ODIN"):
+            run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", imgdec], cwd=ROOT)
         import windows_update_pass
         froms = ("dagda", "inno") if args.windows_from == "both" else (args.windows_from,)
         for installed_by in froms:
