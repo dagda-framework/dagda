@@ -128,8 +128,7 @@ Model :: struct {
 	n_fonts:     int,
 
 	// The inspector's standalone controls, as one Group focus scope.
-	group_members: [48]dagda.Object_Id,
-	n_members:     int,
+	group: controls.Scope_Ref,
 
 	hex_bufs:   [len(PICKERS)][9]u8,
 	num_bufs:   [SLIDE_COUNT][4]u8,

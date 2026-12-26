@@ -1023,13 +1023,19 @@ text_input :: proc(ui: ^Ui, info: dagda.Object_Info, rect: dagda.Rect, caption, 
 // toolbar. name is what assistive technology reads for it (put a caption
 // beside it, or name it, so a person knows what it is for); invalid outlines
 // it in the danger colour. A disabled field shows its value faded and
-// cannot be edited (it is not an edit target).
-field :: proc(ui: ^Ui, info: dagda.Object_Info, rect: dagda.Rect, value: string, placeholder := "", name := "", invalid := false, masked := false, revealed := false, disabled := false) {
+// cannot be edited (it is not an edit target). look changes its text size
+// and colours, or drops the box, for an editable document body or a
+// borderless cell.
+field :: proc(ui: ^Ui, info: dagda.Object_Info, rect: dagda.Rect, value: string, placeholder := "", name := "", invalid := false, masked := false, revealed := false, disabled := false, look := Field_Look{}) {
 	t := ui.tokens
 	m := control_begin(ui)
 	defer control_end(ui, m)
 	if disabled {
 		disabled_field(ui, info, rect, value, name, invalid, masked)
+		return
+	}
+	if look.boxless {
+		boxless_field(ui, info, rect, value, placeholder, name, look)
 		return
 	}
 	sunken := role_surface(t, t.surfaces.surface_sunken)
@@ -1051,7 +1057,7 @@ field :: proc(ui: ^Ui, info: dagda.Object_Info, rect: dagda.Rect, value: string,
 	add_element(ui, info, .Label, f, value)
 	ui.edit_targets[ui.n_edit_targets] = info.id
 	ui.n_edit_targets += 1
-	add_field_style(ui, {id = info.id, font_size = px(t, t.font_body), corner_radius = px(t, t.radius), corner_style = t.corner_style})
+	add_field_style(ui, {id = info.id, font_size = px(t, look.font_size > 0 ? look.font_size : t.font_body), corner_radius = px(t, t.radius), corner_style = t.corner_style})
 	if masked {
 		ui.masked_fields[ui.n_masked_fields] = {id = info.id, revealed = revealed}
 		ui.n_masked_fields += 1
@@ -1066,7 +1072,11 @@ field :: proc(ui: ^Ui, info: dagda.Object_Info, rect: dagda.Rect, value: string,
 		if !invalid && !has_sunken {
 			hover_edge = sdl_color(t.text_muted)
 		}
-		ui.field_colors[ui.n_field_colors] = {id = info.id, text = sdl_color(t.text), background = sdl_color(field_bg), border = sdl_color(edge), hover_border = hover_edge}
+		ink := look.text.? or_else t.text
+		if bg, ok := look.background.?; ok {
+			field_bg = bg
+		}
+		ui.field_colors[ui.n_field_colors] = {id = info.id, text = sdl_color(ink), background = sdl_color(field_bg), border = sdl_color(edge), hover_border = hover_edge}
 		ui.n_field_colors += 1
 	} else {
 		full(ui)
@@ -1078,6 +1088,39 @@ field :: proc(ui: ^Ui, info: dagda.Object_Info, rect: dagda.Rect, value: string,
 		} else {
 			full(ui)
 		}
+	}
+	scope_add(ui, {}, info.id)
+	if len(name) > 0 {
+		add_a11y(ui, {id = info.id, role = .Text_Field, name = name})
+	}
+}
+
+// Field_Look overrides how field draws. Zero values keep the theme's.
+Field_Look :: struct {
+	font_size:  f32,          // canvas units before scale; 0 is font_body
+	text:       Maybe(Color), // the value's colour
+	background: Maybe(Color), // the fill; with boxless, what the text sits on
+	boxless:    bool,         // no box, edge or focus edge: text on the page
+}
+
+// boxless_field is an edit target with no box: the host draws only the
+// text, caret and selection, over look.background (transparent if unset).
+@(private = "file")
+boxless_field :: proc(ui: ^Ui, info: dagda.Object_Info, rect: dagda.Rect, value, placeholder, name: string, look: Field_Look) {
+	t := ui.tokens
+	if !room(ui, 1, 0) || ui.n_edit_targets >= len(ui.edit_targets) || ui.n_field_colors >= len(ui.field_colors) || ui.n_field_styles >= len(ui.field_styles) || (len(placeholder) > 0 && ui.n_placeholders >= len(ui.placeholders)) {
+		full(ui)
+		return
+	}
+	add_element(ui, info, .Label, rect, value)
+	ui.edit_targets[ui.n_edit_targets] = info.id
+	ui.n_edit_targets += 1
+	add_field_style(ui, {id = info.id, font_size = px(t, look.font_size > 0 ? look.font_size : t.font_body), box = .None})
+	ui.field_colors[ui.n_field_colors] = {id = info.id, text = sdl_color(look.text.? or_else t.text), background = sdl_color(look.background.? or_else Color{})}
+	ui.n_field_colors += 1
+	if len(placeholder) > 0 {
+		ui.placeholders[ui.n_placeholders] = {id = info.id, text = placeholder, color = sdl_color(t.text_muted)}
+		ui.n_placeholders += 1
 	}
 	scope_add(ui, {}, info.id)
 	if len(name) > 0 {

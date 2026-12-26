@@ -182,3 +182,20 @@ toolbar_slot :: proc(ui: ^Ui, tb: ^Toolbar, id: dagda.Object_Id, width: f32) -> 
 	tb.count += 1
 	return r, true
 }
+
+// focus_group declares a Group focus scope: each member is a Tab stop, and a
+// press on a member gives it keyboard focus (the host focuses a pressed
+// control only when it is in a scope). Add members with group_add, in any order relative to
+// building them. Declared while a dialog is open, the group is part of the
+// dialog's trap.
+focus_group :: proc(ui: ^Ui, info: dagda.Object_Info) -> Scope_Ref {
+	return scope_open(ui, info.id, info.role, .Group)
+}
+
+// group_add makes member part of group. A disabled control should not be
+// added; the zero group is ignored.
+group_add :: proc(ui: ^Ui, group: Scope_Ref, member: dagda.Object_Id, initial := false) {
+	if group.gen != 0 {
+		scope_add(ui, group, member, initial)
+	}
+}

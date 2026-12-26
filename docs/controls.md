@@ -223,6 +223,10 @@ keep the tables valid for the host.
 | `set_accessible(ui, node)` | Set or replace what assistive technology reads for an element |
 | `toolbar_slot(ui, tb, id, width)` | Reserve room in a toolbar for your own item; it joins the toolbar's scope and counts as an item |
 | `element_of`, `button_style_of`, `label_style_of`, `graphic_of` | The entry a control built for an ID in this build, to adjust right after building it |
+| `focus_group(ui, info)`, `group_add(ui, g, id)` | A Group focus scope of your choosing: each member is a Tab stop, and a pressed member takes keyboard focus |
+| `field(..., look = {font_size, text, background, boxless})` | An editable field with its own text size and colours; `boxless` drops the box for a document body |
+| `scroll_end(..., content_width = w)` | Content wider than the viewport, such as a sheet, scrolls sideways too |
+| `text(..., family = name)` | App text in a font family of its own, such as a slide's typeface |
 
 ```odin
 w := controls.widget_begin(ui)
@@ -236,7 +240,11 @@ controls.widget_end(ui, w)
 Your own elements reach `App.handle` as before: `activate` returns
 `ok = false` for an ID it did not build as a control, so handle yours
 first or after. `examples/compact-controls` builds its width stepper this
-way and puts a zoom field in a toolbar slot.
+way and puts a zoom field in a toolbar slot. The three real-app examples
+build everything through these procs: `examples/writer-toolbar` (a
+boxless document field and toolbar slots), `examples/grid-inspector` (a
+sheet wider than its scroll area) and `examples/slide-inspector` (slide
+text in the slide's font and an inspector focus group).
 
 ## Themes and tokens
 
@@ -255,8 +263,9 @@ ring, control outlines and accent fills.
 
 `set_density(ui, .Compact)` sets every control tighter for dense
 professional tools, such as a formula bar or an inspector: 26-point
-controls instead of 32, 24-point rows, tighter padding and gaps, and one
-point smaller control text. Checkbox boxes, switches and slider thumbs
+controls instead of 32, 24-point rows, tighter padding and gaps, one
+point smaller body, control and caption text, and 13-point section
+headings instead of 15. Checkbox boxes, switches and slider thumbs
 shrink with it. The colours do not change. The density stays through
 `set_theme`, `follow_system` and `use_skin`, and applies to skins too:
 `with_density(tokens, density)` scales whatever metrics a token set has.

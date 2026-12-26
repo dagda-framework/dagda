@@ -683,12 +683,7 @@ build_grid :: proc(a: ^App, r: dagda.Rect) {
 			}
 		}
 	}
-	controls.scroll_end(ui, &sa, content_height = content_h)
-	// scroll_end sizes the content to the viewport's width; the sheet is
-	// wider, so its width is set here.
-	if ui.n_scroll_containers > 0 {
-		ui.scroll_containers[ui.n_scroll_containers - 1].content_size = {content_w, content_h}
-	}
+	controls.scroll_end(ui, &sa, content_height = content_h, content_width = content_w)
 }
 
 luminance :: proc(c: dagda.Color) -> f32 {

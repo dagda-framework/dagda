@@ -735,15 +735,20 @@ image :: proc(ui: ^Ui, info: dagda.Object_Info, rect: dagda.Rect, image_id: u64,
 
 // text adds read-only app text at an explicit size (canvas units, before
 // scale), colour and weight, for content such as a document preview. Text in
-// the app's own chrome should use label and a token style instead.
-text :: proc(ui: ^Ui, info: dagda.Object_Info, rect: dagda.Rect, s: string, size: f32, color: Color, bold := false, align := dagda.Label_H_Align.Left) {
+// the app's own chrome should use label and a token style instead. family
+// names a font family (borrowed, like the text); empty keeps the UI font.
+text :: proc(ui: ^Ui, info: dagda.Object_Info, rect: dagda.Rect, s: string, size: f32, color: Color, bold := false, align := dagda.Label_H_Align.Left, family := "") {
 	m := control_begin(ui)
 	defer control_end(ui, m)
 	t := ui.tokens
-	if ui.n_label_styles >= len(ui.label_styles) {
+	if ui.n_label_styles >= len(ui.label_styles) || (len(family) > 0 && ui.n_text_families >= len(ui.text_families)) {
 		full(ui)
 		return
 	}
 	add_element(ui, info, .Label, rect, s)
 	add_label_style(ui, info.id, {box = .None, color = color, font_size = px(t, size), align = align, valign = .Middle, inset = 0, weight = bold ? dagda.Font_Weight.Bold : nil})
+	if len(family) > 0 {
+		ui.text_families[ui.n_text_families] = {id = info.id, family = family}
+		ui.n_text_families += 1
+	}
 }
