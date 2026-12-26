@@ -1074,6 +1074,15 @@ jobs:
           SDL_VIDEODRIVER=dummy python3 examples/toolbar-colors/tests/e2e_toolbar_colors.py
           SDL_VIDEODRIVER=offscreen python3 examples/toolbar-colors/tests/e2e_toolbar_colors.py
 
+      - name: Run the slide inspector example end to end (pointer, keyboard and driver)
+        env:
+          SDL_AUDIODRIVER: dummy
+        run: |
+          ./scripts/odin.sh check examples/slide-inspector -collection:dagda=. -target:darwin_arm64
+          ./scripts/odin.sh check examples/slide-inspector -collection:dagda=. -target:windows_amd64
+          SDL_VIDEODRIVER=dummy python3 examples/slide-inspector/tests/e2e_slide_inspector.py
+          SDL_VIDEODRIVER=offscreen python3 examples/slide-inspector/tests/e2e_slide_inspector.py
+
       - name: Run the themed host chrome acceptance test (#238)
         env:
           SDL_AUDIODRIVER: dummy
