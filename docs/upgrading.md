@@ -17,9 +17,16 @@ code and how to check the fix.
     its alt text; an unresolved one has `image_id` 0 and shows the icon
     instead of the font's empty box for U+FFFC. Snapshots of documents
     with unresolved inline images change.
+  - `sdlhost.Accessibility_Role` gains `Image` (appended last). An inline
+    image with `alt` is a child image node of its label for screen readers
+    (`AXImage`, `ATSPI_ROLE_IMAGE`, UIA Image), named by its alt; one
+    without `alt` is decorative and has no node. A `switch` over
+    `Accessibility_Role` without `#partial` needs an `.Image` case.
 - **Fix:** nothing. To label your own inline images, set `alt`.
 - **Check:** `python3 examples/markdown-view/tests/e2e_markdown_view.py`
   passes; its tree reports `"alt":"build chart","missing":true`.
+  `python3 examples/markdown-view/tests/atspi_inline_images_test.py` finds
+  the three images on the AT-SPI bus by their alt text.
 
 ## v0.28.0: Windows updates run the Dagda installer directly
 
