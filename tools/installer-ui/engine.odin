@@ -49,6 +49,9 @@ Metadata :: struct {
 	publisher:         string,
 	mode:              Install_Mode,
 	icon:              Icon,
+	// A machine-wide copy installed by Inno Setup stays: changing it needs
+	// administrator rights, so this installs a separate per-user copy (#428).
+	machine_wide_copy: bool,
 }
 
 // Snapshot is a thread-safe point-in-time view of the engine's progress.

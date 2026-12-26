@@ -15,6 +15,13 @@ Stub_Args :: struct {
 	wait_pid:           u32,
 	dir:                string,
 	log_path:           string,
+	// --cleanup-dir: the update download folder setup.exe runs from (#428).
+	// After a silent install it empties it and marks it done, so the next
+	// update check removes what is left (setup.exe itself, while it runs).
+	cleanup_dir:        string,
+	// --relaunch-args: the relaunched app's command line after the
+	// executable, quoted for Windows (dagda/update passes the app's own).
+	relaunch_args:      string,
 	// Internal flags used when uninstall.exe copies itself to temp and relaunches.
 	uninstall_from:     string,
 	uninstall_wait_pid: u32,
@@ -76,6 +83,22 @@ parse_stub_args :: proc(args: []string) -> (out: Stub_Args, err_msg: string, ok:
 			i += 1
 		case strings.has_prefix(a, "--log="):
 			out.log_path = strip_matching_quotes(a[len("--log="):])
+		case a == "--cleanup-dir":
+			if i >= len(args) {
+				return {}, "--cleanup-dir requires a path", false
+			}
+			out.cleanup_dir = strip_matching_quotes(args[i])
+			i += 1
+		case strings.has_prefix(a, "--cleanup-dir="):
+			out.cleanup_dir = strip_matching_quotes(a[len("--cleanup-dir="):])
+		case a == "--relaunch-args":
+			if i >= len(args) {
+				return {}, "--relaunch-args requires a command line", false
+			}
+			out.relaunch_args = args[i]
+			i += 1
+		case strings.has_prefix(a, "--relaunch-args="):
+			out.relaunch_args = a[len("--relaunch-args="):]
 		case a == "--uninstall-from":
 			if i >= len(args) {
 				return {}, "--uninstall-from requires a path", false

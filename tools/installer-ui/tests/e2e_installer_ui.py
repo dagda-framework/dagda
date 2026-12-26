@@ -81,6 +81,12 @@ STATES = {
             "installer.status": "install.log",
         },
     },
+    "machine-wide": {
+        "roles": {"installer.icon", "installer.title", "installer.version", "installer.publisher", "installer.notice", "installer.install"},
+        "contains": {
+            "installer.notice": "also installed for all users",
+        },
+    },
     "already-newer": {
         "roles": {"installer.icon", "installer.title", "installer.version", "installer.publisher", "installer.status", "installer.close"},
         "contains": {

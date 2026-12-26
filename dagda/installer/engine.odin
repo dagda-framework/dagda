@@ -51,6 +51,9 @@ Apply_Options :: struct {
 	retry_timeout_ms:     u32, // 0 uses DEFAULT_RETRY_TIMEOUT_MS (30s)
 	progress:             Progress_Proc,
 	progress_data:        rawptr,
+	// The relaunched app's command line after the executable, already quoted
+	// for Windows (setup.exe --relaunch-args, from dagda/update).
+	relaunch_args:        string,
 }
 
 DEFAULT_RETRY_TIMEOUT_MS :: u32(30_000)

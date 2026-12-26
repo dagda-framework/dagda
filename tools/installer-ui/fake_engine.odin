@@ -15,6 +15,7 @@ Demo_State :: enum u8 {
 	Done,
 	Failed,
 	Already_Newer,
+	Machine_Wide,
 }
 
 DEMO_BYTES_TOTAL :: i64(48_600_000) // ~46.3 MB / 48.6 MB
@@ -32,6 +33,7 @@ parse_demo_state :: proc(s: string) -> (Demo_State, bool) {
 	case "done":          return .Done, true
 	case "failed":        return .Failed, true
 	case "already-newer": return .Already_Newer, true
+	case "machine-wide":  return .Machine_Wide, true
 	}
 	return .Ready, false
 }
@@ -101,6 +103,9 @@ fake_engine_init :: proc(fe: ^Fake_Engine, demo: Demo_State, step_ms := DEMO_DEF
 		fe.meta.mode = .Already_Newer
 		fe.meta.installed_version = "1.4.0"
 		fe.state = .Already_Newer
+	case .Machine_Wide:
+		fe.meta.machine_wide_copy = true
+		fe.state = .Ready
 	}
 }
 

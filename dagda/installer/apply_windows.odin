@@ -154,7 +154,7 @@ fail_result :: proc(code: int, state: State, msg: string, allocator := context.a
 }
 
 @(private = "file")
-start_detached_process :: proc(exe_path: string, args_line: string = "") -> bool {
+start_detached_process :: proc(exe_path: string, args_line: string = "", working_dir: string = "") -> bool {
 	cmd := len(args_line) > 0 \
 		? fmt.tprintf("\"%s\" %s", exe_path, args_line) \
 		: fmt.tprintf("\"%s\"", exe_path)
@@ -164,7 +164,11 @@ start_detached_process :: proc(exe_path: string, args_line: string = "") -> bool
 	si: win32.STARTUPINFOW
 	si.cb = size_of(win32.STARTUPINFOW)
 	pi: win32.PROCESS_INFORMATION
-	if !win32.CreateProcessW(nil, cstring16(raw_data(cmd_buf)), nil, nil, false, 0, nil, nil, &si, &pi) {
+	cwd_w: cstring16 = nil
+	if len(working_dir) > 0 {
+		cwd_w = win32.utf8_to_wstring(working_dir, context.temp_allocator)
+	}
+	if !win32.CreateProcessW(nil, cstring16(raw_data(cmd_buf)), nil, nil, false, 0, nil, cwd_w, &si, &pi) {
 		return false
 	}
 	win32.CloseHandle(pi.hThread)
@@ -243,6 +247,12 @@ apply_install :: proc(exe_path: string, opts: Apply_Options, allocator := contex
 	defer plan_destroy(&plan, allocator)
 
 	logf(&log, "Plan: mode=%v version=%s (prev=%s) dir=%s", plan.mode, plan.new_version, plan.previous_version, plan.install_dir)
+	if plan.inno_takeover {
+		logf(&log, "Taking over the Inno Setup install in %s; its uninstaller is removed after the install succeeds", plan.install_dir)
+	}
+	if plan.machine_wide_copy {
+		logf(&log, "NOTE: %s is installed for all users by Inno Setup in %s. Changing it needs administrator rights, so this installs a separate copy for the current user; remove the other copy from Settings > Apps.", manifest.name, installed.inno.machine_dir)
+	}
 
 	if plan.mode == .Downgrade_Refused {
 		msg := fmt.tprintf("installed version %s is newer than %s", plan.previous_version, plan.new_version)
@@ -500,14 +510,32 @@ apply_install :: proc(exe_path: string, opts: Apply_Options, allocator := contex
 		return fail_result(EXIT_ERROR, .Failed, serr_msg, allocator)
 	}
 
-	// Step 6: Clean up backup directory.
+	// Step 6: Clean up backup directory, then finish an Inno Setup takeover:
+	// only now, with the new version in place, remove Inno's uninstaller and
+	// its Apps & features entry. A failure here is logged, not fatal: the
+	// app is installed and the Dagda entry is written.
 	emit_progress(opts, Progress{state = .Cleaning_Up, message = "Cleaning up"})
 	remove_dir_tree(backup_dir)
+	for rel in plan.after_success_files {
+		full := win_join(plan.install_dir, rel, context.temp_allocator)
+		if _, ok := delete_file_with_retry(full, 2000); !ok {
+			logf(&log, "WARNING: could not remove %s", full)
+		} else {
+			logf(&log, "Removed %s", rel)
+		}
+	}
+	if len(plan.after_success_reg_ops) > 0 {
+		if msg, ok := apply_reg_ops(plan.after_success_reg_ops); !ok {
+			logf(&log, "WARNING: could not remove the Inno Setup uninstall entry: %s", msg)
+		} else {
+			logf(&log, "Removed the Inno Setup uninstall entry")
+		}
+	}
 
 	installed_exe := win_join(plan.install_dir, manifest.executable, allocator)
 	if opts.relaunch {
 		logf(&log, "Relaunching %s", installed_exe)
-		_ = start_detached_process(installed_exe)
+		_ = start_detached_process(installed_exe, opts.relaunch_args, plan.install_dir)
 	}
 
 	logf(&log, "Install succeeded: %s", plan.install_dir)
@@ -696,4 +724,29 @@ apply_uninstall :: proc(install_dir: string, opts: Apply_Options, allocator := c
 		state       = .Done,
 		install_dir = strings.clone(plan.install_dir, allocator),
 	}
+}
+
+// finish_update_dir empties the update download folder setup.exe runs from
+// (setup.exe --cleanup-dir, #428) and writes UPDATE_DONE_MARKER, so the next
+// update check removes the folder and this setup.exe once it has exited. It
+// acts only on the folder that holds self_exe, so the flag cannot point the
+// installer at any other folder.
+finish_update_dir :: proc(dir, self_exe: string) -> bool {
+	clean_dir := strings.trim_right(dir, "\\/")
+	if len(clean_dir) == 0 || !strings.equal_fold(clean_dir, strings.trim_right(filepath.dir(self_exe), "\\/")) {
+		return false
+	}
+	entries, err := os.read_all_directory_by_path(clean_dir, context.temp_allocator)
+	if err != nil {
+		return false
+	}
+	for e in entries {
+		if strings.equal_fold(e.fullpath, self_exe) {
+			continue
+		}
+		_ = os.remove_all(e.fullpath)
+	}
+	marker := win_join(clean_dir, UPDATE_DONE_MARKER, context.temp_allocator)
+	_ = os.write_entire_file(marker, transmute([]u8)string("done\n"))
+	return true
 }

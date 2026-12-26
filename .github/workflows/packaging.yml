@@ -208,7 +208,7 @@ jobs:
   package-windows:
     name: Package Windows (folder, zip, installer)
     runs-on: windows-2025
-    timeout-minutes: 30
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
 
@@ -279,6 +279,14 @@ jobs:
             --public-key $pub --out "$env:RUNNER_TEMP/update-site"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python scripts/dagda-package.py update-verify --dir "$env:RUNNER_TEMP/update-site" --public-key $pub --app-id dev.dagda.Counter
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Update an installed app through dagda/update with the Dagda installer, from a Dagda and an Inno install (#428)
+        shell: pwsh
+        run: |
+          $env:LIB = "C:\vcpkg\installed\x64-windows\lib;$env:LIB"
+          python examples/updates/tests/updates_e2e_test.py --client build/dagda-client.exe `
+            --dll-dir C:\vcpkg\installed\x64-windows\bin
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Create a throwaway test signing certificate (not a publisher credential)
@@ -391,6 +399,14 @@ jobs:
           & ./tests/packaging/windows_clean_host.ps1 -Installer dagda -Unsigned artifact/dist/windows-dagda-unsigned `
             -Signed artifact/dist/windows-dagda-test-signed -Upgrade $upgrade `
             -Client artifact/build/dagda-client.exe -TestCert artifact/dist/test-certificate/test-signing.cer
+
+      - name: Take over an Inno Setup install with the Dagda installer (#428)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $inno = (Get-ChildItem artifact/dist/windows-test-signed/*-setup.exe).FullName
+          $dagda = (Get-ChildItem artifact/dist/windows-dagda-upgrade/*-setup.exe).FullName
+          & ./tests/packaging/windows_inno_takeover.ps1 -Inno $inno -Dagda $dagda
 
       - name: Install through the Dagda installer window, driven by dagda-client (#427)
         shell: pwsh
