@@ -5300,6 +5300,7 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 		return 1
 	}
 	defer sdl.Quit()
+	host_wake_init()
 	startup_timing_phase(&startup_timing, &startup_timing.sdl_init_ms)
 
 	deterministic := headless || appearance_is_headless_driver(string(sdl.GetCurrentVideoDriver()))
@@ -5532,7 +5533,7 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 	scroll_init_env_overrides(&h.scroll)
 	h.overlay_motion.enabled = overlay_motion_should_enable(opts.script_path, control_stdin_on, h.clock.driven, false)
 	exit_code := 0
-	wait_ms: c.int = (a11y_needs_fast_poll(&h) || h.single_instance.active) ? 16 : 100
+	wait_ms: c.int = (a11y_needs_fast_poll(&h) || h.single_instance.active) ? 16 : HOST_IDLE_WAIT_MS
 	// DAGDA_IDLE_WAIT_MS lengthens the idle wait, so a test can show that
 	// something wakes the loop itself instead of waiting for a poll (#487).
 	if idle, ok := strconv.parse_int(os.get_env("DAGDA_IDLE_WAIT_MS", context.temp_allocator)); ok && idle > int(wait_ms) {
@@ -5560,13 +5561,16 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 		was_animating := !control_stdin_on && !h.clock.driven && (transition_has_active(&h.transitions) || overlay_motion_has_active(&h.overlay_motion) || scroll_has_active_frame_animation(&h))
 		was_scroll_hold := !control_stdin_on && !h.clock.driven && !was_animating && scroll_has_active_motion(&h)
 		eff_wait_ms := wait_ms
+		if h.notifications.active && eff_wait_ms > HOST_NOTIFY_WAIT_MS {
+			eff_wait_ms = HOST_NOTIFY_WAIT_MS
+		}
 		if !control_stdin_on && !h.clock.driven {
 			if (transition_has_active(&h.transitions) || overlay_motion_has_active(&h.overlay_motion)) && eff_wait_ms > 16 {
 				eff_wait_ms = 16
 			}
 			eff_wait_ms = scroll_wait_ms(&h, eff_wait_ms)
 		}
-		poll_wait_ms := h.clock.driven ? eff_wait_ms : image_anim_wait_ms(&h, now, host_clock_wait_ms(&h, now, keymap_wait_ms(&h, now, tooltip_wait_ms(&h.tooltip, now, caret_wait_ms(&h.caret_blink, now, eff_wait_ms, h.text_edit.focused)))))
+		poll_wait_ms := h.clock.driven ? eff_wait_ms : appearance_wait_ms(&h, now, video_driver, image_anim_wait_ms(&h, now, host_clock_wait_ms(&h, now, keymap_wait_ms(&h, now, tooltip_wait_ms(&h.tooltip, now, caret_wait_ms(&h.caret_blink, now, eff_wait_ms, h.text_edit.focused))))))
 		if sdl.WaitEventTimeout(&ev, poll_wait_ms) {
 			for {
 				event_to_logical(&ev)
@@ -5577,7 +5581,7 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 					}
 					continue
 				}
-				if a11y_is_wake_event(&h, &ev) {
+				if a11y_is_wake_event(&h, &ev) || host_is_wake_event(&ev) {
 					// a11y_poll below runs the queued actions.
 					if !running || !sdl.PollEvent(&ev) {
 						break
