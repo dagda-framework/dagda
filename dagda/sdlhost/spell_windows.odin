@@ -21,38 +21,38 @@ IID_ISpellCheckerFactory := win32.GUID{0x8E018A9D, 0x2415, 0x4677, {0xBF, 0x08, 
 
 @(private = "file")
 Unknown_Vtbl :: struct {
-	query_interface: proc "system" (this: rawptr, riid: ^win32.GUID, out: ^rawptr) -> win32.HRESULT,
-	add_ref:         proc "system" (this: rawptr) -> u32,
-	release:         proc "system" (this: rawptr) -> u32,
+	query_interface: proc "com" (this: rawptr, riid: ^win32.GUID, out: ^rawptr) -> win32.HRESULT,
+	add_ref:         proc "com" (this: rawptr) -> u32,
+	release:         proc "com" (this: rawptr) -> u32,
 }
 
 @(private = "file")
 Factory_Vtbl :: struct {
 	using unknown:        Unknown_Vtbl,
 	get_languages:        rawptr,
-	is_supported:         proc "system" (this: rawptr, tag: win32.wstring, supported: ^win32.BOOL) -> win32.HRESULT,
-	create_spell_checker: proc "system" (this: rawptr, tag: win32.wstring, out: ^rawptr) -> win32.HRESULT,
+	is_supported:         proc "com" (this: rawptr, tag: win32.wstring, supported: ^win32.BOOL) -> win32.HRESULT,
+	create_spell_checker: proc "com" (this: rawptr, tag: win32.wstring, out: ^rawptr) -> win32.HRESULT,
 }
 
 @(private = "file")
 Checker_Vtbl :: struct {
 	using unknown:    Unknown_Vtbl,
 	get_language_tag: rawptr,
-	check:            proc "system" (this: rawptr, text: win32.wstring, errors: ^rawptr) -> win32.HRESULT,
-	suggest:          proc "system" (this: rawptr, word: win32.wstring, out: ^rawptr) -> win32.HRESULT,
-	add:              proc "system" (this: rawptr, word: win32.wstring) -> win32.HRESULT,
+	check:            proc "com" (this: rawptr, text: win32.wstring, errors: ^rawptr) -> win32.HRESULT,
+	suggest:          proc "com" (this: rawptr, word: win32.wstring, out: ^rawptr) -> win32.HRESULT,
+	add:              proc "com" (this: rawptr, word: win32.wstring) -> win32.HRESULT,
 }
 
 @(private = "file")
 Enum_Error_Vtbl :: struct {
 	using unknown: Unknown_Vtbl,
-	next:          proc "system" (this: rawptr, out: ^rawptr) -> win32.HRESULT,
+	next:          proc "com" (this: rawptr, out: ^rawptr) -> win32.HRESULT,
 }
 
 @(private = "file")
 Enum_String_Vtbl :: struct {
 	using unknown: Unknown_Vtbl,
-	next:          proc "system" (this: rawptr, celt: u32, out: ^win32.wstring, fetched: ^u32) -> win32.HRESULT,
+	next:          proc "com" (this: rawptr, celt: u32, out: ^win32.wstring, fetched: ^u32) -> win32.HRESULT,
 }
 
 // A COM object is a pointer to its vtable pointer.

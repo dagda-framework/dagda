@@ -960,7 +960,7 @@ root_release_impl :: proc(p: ^Win_A11y_Root_Provider) -> win.ULONG {
 // Root IRawElementProviderSimple methods
 
 @(private = "file")
-root_simple_qi :: proc "system" (this: ^IRawElementProviderSimple, riid: win.REFIID, ppv: ^rawptr) -> win.HRESULT {
+root_simple_qi :: proc "com" (this: ^IRawElementProviderSimple, riid: win.REFIID, ppv: ^rawptr) -> win.HRESULT {
 	p := container_of(this, Win_A11y_Root_Provider, "simple")
 	context = runtime.default_context()
 	context.allocator = p.state.allocator
@@ -968,13 +968,13 @@ root_simple_qi :: proc "system" (this: ^IRawElementProviderSimple, riid: win.REF
 }
 
 @(private = "file")
-root_simple_add_ref :: proc "system" (this: ^IRawElementProviderSimple) -> win.ULONG {
+root_simple_add_ref :: proc "com" (this: ^IRawElementProviderSimple) -> win.ULONG {
 	p := container_of(this, Win_A11y_Root_Provider, "simple")
 	return root_add_ref_impl(p)
 }
 
 @(private = "file")
-root_simple_release :: proc "system" (this: ^IRawElementProviderSimple) -> win.ULONG {
+root_simple_release :: proc "com" (this: ^IRawElementProviderSimple) -> win.ULONG {
 	p := container_of(this, Win_A11y_Root_Provider, "simple")
 	context = runtime.default_context()
 	context.allocator = p.state.allocator
@@ -982,7 +982,7 @@ root_simple_release :: proc "system" (this: ^IRawElementProviderSimple) -> win.U
 }
 
 @(private = "file")
-root_get_provider_options :: proc "system" (this: ^IRawElementProviderSimple, pRetVal: ^UIA_ProviderOptions) -> win.HRESULT {
+root_get_provider_options :: proc "com" (this: ^IRawElementProviderSimple, pRetVal: ^UIA_ProviderOptions) -> win.HRESULT {
 	_ = this
 	if pRetVal == nil {
 		return UIA_E_POINTER
@@ -992,7 +992,7 @@ root_get_provider_options :: proc "system" (this: ^IRawElementProviderSimple, pR
 }
 
 @(private = "file")
-root_get_pattern_provider :: proc "system" (this: ^IRawElementProviderSimple, patternId: i32, pRetVal: ^^win.IUnknown) -> win.HRESULT {
+root_get_pattern_provider :: proc "com" (this: ^IRawElementProviderSimple, patternId: i32, pRetVal: ^^win.IUnknown) -> win.HRESULT {
 	_ = this
 	_ = patternId
 	if pRetVal == nil {
@@ -1003,7 +1003,7 @@ root_get_pattern_provider :: proc "system" (this: ^IRawElementProviderSimple, pa
 }
 
 @(private = "file")
-root_get_property_value :: proc "system" (this: ^IRawElementProviderSimple, propertyId: i32, pRetVal: ^UIA_VARIANT) -> win.HRESULT {
+root_get_property_value :: proc "com" (this: ^IRawElementProviderSimple, propertyId: i32, pRetVal: ^UIA_VARIANT) -> win.HRESULT {
 	if pRetVal == nil {
 		return UIA_E_POINTER
 	}
@@ -1033,7 +1033,7 @@ root_get_property_value :: proc "system" (this: ^IRawElementProviderSimple, prop
 }
 
 @(private = "file")
-root_get_host_raw_element_provider :: proc "system" (this: ^IRawElementProviderSimple, pRetVal: ^^IRawElementProviderSimple) -> win.HRESULT {
+root_get_host_raw_element_provider :: proc "com" (this: ^IRawElementProviderSimple, pRetVal: ^^IRawElementProviderSimple) -> win.HRESULT {
 	if pRetVal == nil {
 		return UIA_E_POINTER
 	}
@@ -1072,7 +1072,7 @@ win_a11y_root_simple_vtbl := IRawElementProviderSimple_VTable{
 // Root IRawElementProviderFragment methods
 
 @(private = "file")
-root_frag_qi :: proc "system" (this: ^IRawElementProviderFragment, riid: win.REFIID, ppv: ^rawptr) -> win.HRESULT {
+root_frag_qi :: proc "com" (this: ^IRawElementProviderFragment, riid: win.REFIID, ppv: ^rawptr) -> win.HRESULT {
 	p := container_of(this, Win_A11y_Root_Provider, "fragment")
 	context = runtime.default_context()
 	context.allocator = p.state.allocator
@@ -1080,13 +1080,13 @@ root_frag_qi :: proc "system" (this: ^IRawElementProviderFragment, riid: win.REF
 }
 
 @(private = "file")
-root_frag_add_ref :: proc "system" (this: ^IRawElementProviderFragment) -> win.ULONG {
+root_frag_add_ref :: proc "com" (this: ^IRawElementProviderFragment) -> win.ULONG {
 	p := container_of(this, Win_A11y_Root_Provider, "fragment")
 	return root_add_ref_impl(p)
 }
 
 @(private = "file")
-root_frag_release :: proc "system" (this: ^IRawElementProviderFragment) -> win.ULONG {
+root_frag_release :: proc "com" (this: ^IRawElementProviderFragment) -> win.ULONG {
 	p := container_of(this, Win_A11y_Root_Provider, "fragment")
 	context = runtime.default_context()
 	context.allocator = p.state.allocator
@@ -1094,7 +1094,7 @@ root_frag_release :: proc "system" (this: ^IRawElementProviderFragment) -> win.U
 }
 
 @(private = "file")
-root_frag_navigate :: proc "system" (this: ^IRawElementProviderFragment, direction: UIA_NavigateDirection, pRetVal: ^^IRawElementProviderFragment) -> win.HRESULT {
+root_frag_navigate :: proc "com" (this: ^IRawElementProviderFragment, direction: UIA_NavigateDirection, pRetVal: ^^IRawElementProviderFragment) -> win.HRESULT {
 	if pRetVal == nil {
 		return UIA_E_POINTER
 	}
@@ -1132,7 +1132,7 @@ root_frag_navigate :: proc "system" (this: ^IRawElementProviderFragment, directi
 }
 
 @(private = "file")
-root_frag_get_runtime_id :: proc "system" (this: ^IRawElementProviderFragment, pRetVal: ^^UIA_SAFEARRAY) -> win.HRESULT {
+root_frag_get_runtime_id :: proc "com" (this: ^IRawElementProviderFragment, pRetVal: ^^UIA_SAFEARRAY) -> win.HRESULT {
 	_ = this
 	if pRetVal == nil {
 		return UIA_E_POINTER
@@ -1143,7 +1143,7 @@ root_frag_get_runtime_id :: proc "system" (this: ^IRawElementProviderFragment, p
 }
 
 @(private = "file")
-root_frag_get_bounding_rectangle :: proc "system" (this: ^IRawElementProviderFragment, pRetVal: ^UIA_Rect) -> win.HRESULT {
+root_frag_get_bounding_rectangle :: proc "com" (this: ^IRawElementProviderFragment, pRetVal: ^UIA_Rect) -> win.HRESULT {
 	if pRetVal == nil {
 		return UIA_E_POINTER
 	}
@@ -1175,7 +1175,7 @@ root_frag_get_bounding_rectangle :: proc "system" (this: ^IRawElementProviderFra
 }
 
 @(private = "file")
-root_frag_get_embedded_roots :: proc "system" (this: ^IRawElementProviderFragment, pRetVal: ^^UIA_SAFEARRAY) -> win.HRESULT {
+root_frag_get_embedded_roots :: proc "com" (this: ^IRawElementProviderFragment, pRetVal: ^^UIA_SAFEARRAY) -> win.HRESULT {
 	_ = this
 	if pRetVal == nil {
 		return UIA_E_POINTER
@@ -1185,7 +1185,7 @@ root_frag_get_embedded_roots :: proc "system" (this: ^IRawElementProviderFragmen
 }
 
 @(private = "file")
-root_frag_set_focus :: proc "system" (this: ^IRawElementProviderFragment) -> win.HRESULT {
+root_frag_set_focus :: proc "com" (this: ^IRawElementProviderFragment) -> win.HRESULT {
 	p := container_of(this, Win_A11y_Root_Provider, "fragment")
 	s := p.state
 	context = runtime.default_context()
@@ -1205,7 +1205,7 @@ root_frag_set_focus :: proc "system" (this: ^IRawElementProviderFragment) -> win
 }
 
 @(private = "file")
-root_frag_get_fragment_root :: proc "system" (this: ^IRawElementProviderFragment, pRetVal: ^^IRawElementProviderFragmentRoot) -> win.HRESULT {
+root_frag_get_fragment_root :: proc "com" (this: ^IRawElementProviderFragment, pRetVal: ^^IRawElementProviderFragmentRoot) -> win.HRESULT {
 	if pRetVal == nil {
 		return UIA_E_POINTER
 	}
@@ -1231,7 +1231,7 @@ win_a11y_root_fragment_vtbl := IRawElementProviderFragment_VTable{
 // Root IRawElementProviderFragmentRoot methods
 
 @(private = "file")
-root_fr_qi :: proc "system" (this: ^IRawElementProviderFragmentRoot, riid: win.REFIID, ppv: ^rawptr) -> win.HRESULT {
+root_fr_qi :: proc "com" (this: ^IRawElementProviderFragmentRoot, riid: win.REFIID, ppv: ^rawptr) -> win.HRESULT {
 	p := container_of(this, Win_A11y_Root_Provider, "fragment_root")
 	context = runtime.default_context()
 	context.allocator = p.state.allocator
@@ -1239,13 +1239,13 @@ root_fr_qi :: proc "system" (this: ^IRawElementProviderFragmentRoot, riid: win.R
 }
 
 @(private = "file")
-root_fr_add_ref :: proc "system" (this: ^IRawElementProviderFragmentRoot) -> win.ULONG {
+root_fr_add_ref :: proc "com" (this: ^IRawElementProviderFragmentRoot) -> win.ULONG {
 	p := container_of(this, Win_A11y_Root_Provider, "fragment_root")
 	return root_add_ref_impl(p)
 }
 
 @(private = "file")
-root_fr_release :: proc "system" (this: ^IRawElementProviderFragmentRoot) -> win.ULONG {
+root_fr_release :: proc "com" (this: ^IRawElementProviderFragmentRoot) -> win.ULONG {
 	p := container_of(this, Win_A11y_Root_Provider, "fragment_root")
 	context = runtime.default_context()
 	context.allocator = p.state.allocator
@@ -1253,7 +1253,7 @@ root_fr_release :: proc "system" (this: ^IRawElementProviderFragmentRoot) -> win
 }
 
 @(private = "file")
-root_fr_element_from_point :: proc "system" (this: ^IRawElementProviderFragmentRoot, x: f64, y: f64, pRetVal: ^^IRawElementProviderFragment) -> win.HRESULT {
+root_fr_element_from_point :: proc "com" (this: ^IRawElementProviderFragmentRoot, x: f64, y: f64, pRetVal: ^^IRawElementProviderFragment) -> win.HRESULT {
 	if pRetVal == nil {
 		return UIA_E_POINTER
 	}
@@ -1288,7 +1288,7 @@ root_fr_element_from_point :: proc "system" (this: ^IRawElementProviderFragmentR
 }
 
 @(private = "file")
-root_fr_get_focus :: proc "system" (this: ^IRawElementProviderFragmentRoot, pRetVal: ^^IRawElementProviderFragment) -> win.HRESULT {
+root_fr_get_focus :: proc "com" (this: ^IRawElementProviderFragmentRoot, pRetVal: ^^IRawElementProviderFragment) -> win.HRESULT {
 	if pRetVal == nil {
 		return UIA_E_POINTER
 	}
@@ -1531,7 +1531,7 @@ win_a11y_aria_role :: proc(role: Win_A11y_Role, flags: Win_A11y_Flags) -> string
 // Node IRawElementProviderSimple methods
 
 @(private = "file")
-node_simple_qi :: proc "system" (this: ^IRawElementProviderSimple, riid: win.REFIID, ppv: ^rawptr) -> win.HRESULT {
+node_simple_qi :: proc "com" (this: ^IRawElementProviderSimple, riid: win.REFIID, ppv: ^rawptr) -> win.HRESULT {
 	p := container_of(this, Win_A11y_Node_Provider, "simple")
 	context = runtime.default_context()
 	context.allocator = p.state.allocator
@@ -1539,13 +1539,13 @@ node_simple_qi :: proc "system" (this: ^IRawElementProviderSimple, riid: win.REF
 }
 
 @(private = "file")
-node_simple_add_ref :: proc "system" (this: ^IRawElementProviderSimple) -> win.ULONG {
+node_simple_add_ref :: proc "com" (this: ^IRawElementProviderSimple) -> win.ULONG {
 	p := container_of(this, Win_A11y_Node_Provider, "simple")
 	return node_add_ref_impl(p)
 }
 
 @(private = "file")
-node_simple_release :: proc "system" (this: ^IRawElementProviderSimple) -> win.ULONG {
+node_simple_release :: proc "com" (this: ^IRawElementProviderSimple) -> win.ULONG {
 	p := container_of(this, Win_A11y_Node_Provider, "simple")
 	context = runtime.default_context()
 	context.allocator = p.state.allocator
@@ -1553,7 +1553,7 @@ node_simple_release :: proc "system" (this: ^IRawElementProviderSimple) -> win.U
 }
 
 @(private = "file")
-node_get_provider_options :: proc "system" (this: ^IRawElementProviderSimple, pRetVal: ^UIA_ProviderOptions) -> win.HRESULT {
+node_get_provider_options :: proc "com" (this: ^IRawElementProviderSimple, pRetVal: ^UIA_ProviderOptions) -> win.HRESULT {
 	_ = this
 	if pRetVal == nil {
 		return UIA_E_POINTER
@@ -1565,7 +1565,7 @@ node_get_provider_options :: proc "system" (this: ^IRawElementProviderSimple, pR
 }
 
 @(private = "file")
-node_get_pattern_provider :: proc "system" (this: ^IRawElementProviderSimple, patternId: i32, pRetVal: ^^win.IUnknown) -> win.HRESULT {
+node_get_pattern_provider :: proc "com" (this: ^IRawElementProviderSimple, patternId: i32, pRetVal: ^^win.IUnknown) -> win.HRESULT {
 	if pRetVal == nil {
 		return UIA_E_POINTER
 	}
@@ -1642,7 +1642,7 @@ node_get_pattern_provider :: proc "system" (this: ^IRawElementProviderSimple, pa
 }
 
 @(private = "file")
-node_get_property_value :: proc "system" (this: ^IRawElementProviderSimple, propertyId: i32, pRetVal: ^UIA_VARIANT) -> win.HRESULT {
+node_get_property_value :: proc "com" (this: ^IRawElementProviderSimple, propertyId: i32, pRetVal: ^UIA_VARIANT) -> win.HRESULT {
 	if pRetVal == nil {
 		return UIA_E_POINTER
 	}
@@ -1716,7 +1716,7 @@ node_get_property_value :: proc "system" (this: ^IRawElementProviderSimple, prop
 }
 
 @(private = "file")
-node_get_host_raw_element_provider :: proc "system" (this: ^IRawElementProviderSimple, pRetVal: ^^IRawElementProviderSimple) -> win.HRESULT {
+node_get_host_raw_element_provider :: proc "com" (this: ^IRawElementProviderSimple, pRetVal: ^^IRawElementProviderSimple) -> win.HRESULT {
 	_ = this
 	if pRetVal == nil {
 		return UIA_E_POINTER
@@ -1739,7 +1739,7 @@ win_a11y_node_simple_vtbl := IRawElementProviderSimple_VTable{
 // Node IRawElementProviderFragment methods
 
 @(private = "file")
-node_frag_qi :: proc "system" (this: ^IRawElementProviderFragment, riid: win.REFIID, ppv: ^rawptr) -> win.HRESULT {
+node_frag_qi :: proc "com" (this: ^IRawElementProviderFragment, riid: win.REFIID, ppv: ^rawptr) -> win.HRESULT {
 	p := container_of(this, Win_A11y_Node_Provider, "fragment")
 	context = runtime.default_context()
 	context.allocator = p.state.allocator
@@ -1747,13 +1747,13 @@ node_frag_qi :: proc "system" (this: ^IRawElementProviderFragment, riid: win.REF
 }
 
 @(private = "file")
-node_frag_add_ref :: proc "system" (this: ^IRawElementProviderFragment) -> win.ULONG {
+node_frag_add_ref :: proc "com" (this: ^IRawElementProviderFragment) -> win.ULONG {
 	p := container_of(this, Win_A11y_Node_Provider, "fragment")
 	return node_add_ref_impl(p)
 }
 
 @(private = "file")
-node_frag_release :: proc "system" (this: ^IRawElementProviderFragment) -> win.ULONG {
+node_frag_release :: proc "com" (this: ^IRawElementProviderFragment) -> win.ULONG {
 	p := container_of(this, Win_A11y_Node_Provider, "fragment")
 	context = runtime.default_context()
 	context.allocator = p.state.allocator
@@ -1761,7 +1761,7 @@ node_frag_release :: proc "system" (this: ^IRawElementProviderFragment) -> win.U
 }
 
 @(private = "file")
-node_frag_navigate :: proc "system" (this: ^IRawElementProviderFragment, direction: UIA_NavigateDirection, pRetVal: ^^IRawElementProviderFragment) -> win.HRESULT {
+node_frag_navigate :: proc "com" (this: ^IRawElementProviderFragment, direction: UIA_NavigateDirection, pRetVal: ^^IRawElementProviderFragment) -> win.HRESULT {
 	if pRetVal == nil {
 		return UIA_E_POINTER
 	}
@@ -1807,7 +1807,7 @@ node_frag_navigate :: proc "system" (this: ^IRawElementProviderFragment, directi
 }
 
 @(private = "file")
-node_frag_get_runtime_id :: proc "system" (this: ^IRawElementProviderFragment, pRetVal: ^^UIA_SAFEARRAY) -> win.HRESULT {
+node_frag_get_runtime_id :: proc "com" (this: ^IRawElementProviderFragment, pRetVal: ^^UIA_SAFEARRAY) -> win.HRESULT {
 	if pRetVal == nil {
 		return UIA_E_POINTER
 	}
@@ -1833,7 +1833,7 @@ node_frag_get_runtime_id :: proc "system" (this: ^IRawElementProviderFragment, p
 }
 
 @(private = "file")
-node_frag_get_bounding_rectangle :: proc "system" (this: ^IRawElementProviderFragment, pRetVal: ^UIA_Rect) -> win.HRESULT {
+node_frag_get_bounding_rectangle :: proc "com" (this: ^IRawElementProviderFragment, pRetVal: ^UIA_Rect) -> win.HRESULT {
 	if pRetVal == nil {
 		return UIA_E_POINTER
 	}
@@ -1857,7 +1857,7 @@ node_frag_get_bounding_rectangle :: proc "system" (this: ^IRawElementProviderFra
 }
 
 @(private = "file")
-node_frag_get_embedded_roots :: proc "system" (this: ^IRawElementProviderFragment, pRetVal: ^^UIA_SAFEARRAY) -> win.HRESULT {
+node_frag_get_embedded_roots :: proc "com" (this: ^IRawElementProviderFragment, pRetVal: ^^UIA_SAFEARRAY) -> win.HRESULT {
 	_ = this
 	if pRetVal == nil {
 		return UIA_E_POINTER
@@ -1867,7 +1867,7 @@ node_frag_get_embedded_roots :: proc "system" (this: ^IRawElementProviderFragmen
 }
 
 @(private = "file")
-node_frag_set_focus :: proc "system" (this: ^IRawElementProviderFragment) -> win.HRESULT {
+node_frag_set_focus :: proc "com" (this: ^IRawElementProviderFragment) -> win.HRESULT {
 	p := container_of(this, Win_A11y_Node_Provider, "fragment")
 	s := p.state
 	context = runtime.default_context()
@@ -1896,7 +1896,7 @@ node_frag_set_focus :: proc "system" (this: ^IRawElementProviderFragment) -> win
 }
 
 @(private = "file")
-node_frag_get_fragment_root :: proc "system" (this: ^IRawElementProviderFragment, pRetVal: ^^IRawElementProviderFragmentRoot) -> win.HRESULT {
+node_frag_get_fragment_root :: proc "com" (this: ^IRawElementProviderFragment, pRetVal: ^^IRawElementProviderFragmentRoot) -> win.HRESULT {
 	if pRetVal == nil {
 		return UIA_E_POINTER
 	}
@@ -1932,7 +1932,7 @@ win_a11y_node_fragment_vtbl := IRawElementProviderFragment_VTable{
 // Node IInvokeProvider methods
 
 @(private = "file")
-node_invoke_qi :: proc "system" (this: ^IInvokeProvider, riid: win.REFIID, ppv: ^rawptr) -> win.HRESULT {
+node_invoke_qi :: proc "com" (this: ^IInvokeProvider, riid: win.REFIID, ppv: ^rawptr) -> win.HRESULT {
 	p := container_of(this, Win_A11y_Node_Provider, "invoke")
 	context = runtime.default_context()
 	context.allocator = p.state.allocator
@@ -1940,13 +1940,13 @@ node_invoke_qi :: proc "system" (this: ^IInvokeProvider, riid: win.REFIID, ppv: 
 }
 
 @(private = "file")
-node_invoke_add_ref :: proc "system" (this: ^IInvokeProvider) -> win.ULONG {
+node_invoke_add_ref :: proc "com" (this: ^IInvokeProvider) -> win.ULONG {
 	p := container_of(this, Win_A11y_Node_Provider, "invoke")
 	return node_add_ref_impl(p)
 }
 
 @(private = "file")
-node_invoke_release :: proc "system" (this: ^IInvokeProvider) -> win.ULONG {
+node_invoke_release :: proc "com" (this: ^IInvokeProvider) -> win.ULONG {
 	p := container_of(this, Win_A11y_Node_Provider, "invoke")
 	context = runtime.default_context()
 	context.allocator = p.state.allocator
@@ -1954,7 +1954,7 @@ node_invoke_release :: proc "system" (this: ^IInvokeProvider) -> win.ULONG {
 }
 
 @(private = "file")
-node_invoke_invoke :: proc "system" (this: ^IInvokeProvider) -> win.HRESULT {
+node_invoke_invoke :: proc "com" (this: ^IInvokeProvider) -> win.HRESULT {
 	p := container_of(this, Win_A11y_Node_Provider, "invoke")
 	s := p.state
 	context = runtime.default_context()
@@ -1993,7 +1993,7 @@ win_a11y_node_invoke_vtbl := IInvokeProvider_VTable{
 // Node IToggleProvider methods
 
 @(private = "file")
-node_toggle_qi :: proc "system" (this: ^IToggleProvider, riid: win.REFIID, ppv: ^rawptr) -> win.HRESULT {
+node_toggle_qi :: proc "com" (this: ^IToggleProvider, riid: win.REFIID, ppv: ^rawptr) -> win.HRESULT {
 	p := container_of(this, Win_A11y_Node_Provider, "toggle")
 	context = runtime.default_context()
 	context.allocator = p.state.allocator
@@ -2001,13 +2001,13 @@ node_toggle_qi :: proc "system" (this: ^IToggleProvider, riid: win.REFIID, ppv: 
 }
 
 @(private = "file")
-node_toggle_add_ref :: proc "system" (this: ^IToggleProvider) -> win.ULONG {
+node_toggle_add_ref :: proc "com" (this: ^IToggleProvider) -> win.ULONG {
 	p := container_of(this, Win_A11y_Node_Provider, "toggle")
 	return node_add_ref_impl(p)
 }
 
 @(private = "file")
-node_toggle_release :: proc "system" (this: ^IToggleProvider) -> win.ULONG {
+node_toggle_release :: proc "com" (this: ^IToggleProvider) -> win.ULONG {
 	p := container_of(this, Win_A11y_Node_Provider, "toggle")
 	context = runtime.default_context()
 	context.allocator = p.state.allocator
@@ -2015,7 +2015,7 @@ node_toggle_release :: proc "system" (this: ^IToggleProvider) -> win.ULONG {
 }
 
 @(private = "file")
-node_toggle_toggle :: proc "system" (this: ^IToggleProvider) -> win.HRESULT {
+node_toggle_toggle :: proc "com" (this: ^IToggleProvider) -> win.HRESULT {
 	p := container_of(this, Win_A11y_Node_Provider, "toggle")
 	s := p.state
 	context = runtime.default_context()
@@ -2044,7 +2044,7 @@ node_toggle_toggle :: proc "system" (this: ^IToggleProvider) -> win.HRESULT {
 }
 
 @(private = "file")
-node_toggle_get_state :: proc "system" (this: ^IToggleProvider, pRetVal: ^UIA_ToggleState) -> win.HRESULT {
+node_toggle_get_state :: proc "com" (this: ^IToggleProvider, pRetVal: ^UIA_ToggleState) -> win.HRESULT {
 	if pRetVal == nil {
 		return UIA_E_POINTER
 	}
@@ -2079,7 +2079,7 @@ win_a11y_node_toggle_vtbl := IToggleProvider_VTable{
 // Node IValueProvider methods
 
 @(private = "file")
-node_value_qi :: proc "system" (this: ^IValueProvider, riid: win.REFIID, ppv: ^rawptr) -> win.HRESULT {
+node_value_qi :: proc "com" (this: ^IValueProvider, riid: win.REFIID, ppv: ^rawptr) -> win.HRESULT {
 	p := container_of(this, Win_A11y_Node_Provider, "value")
 	context = runtime.default_context()
 	context.allocator = p.state.allocator
@@ -2087,13 +2087,13 @@ node_value_qi :: proc "system" (this: ^IValueProvider, riid: win.REFIID, ppv: ^r
 }
 
 @(private = "file")
-node_value_add_ref :: proc "system" (this: ^IValueProvider) -> win.ULONG {
+node_value_add_ref :: proc "com" (this: ^IValueProvider) -> win.ULONG {
 	p := container_of(this, Win_A11y_Node_Provider, "value")
 	return node_add_ref_impl(p)
 }
 
 @(private = "file")
-node_value_release :: proc "system" (this: ^IValueProvider) -> win.ULONG {
+node_value_release :: proc "com" (this: ^IValueProvider) -> win.ULONG {
 	p := container_of(this, Win_A11y_Node_Provider, "value")
 	context = runtime.default_context()
 	context.allocator = p.state.allocator
@@ -2101,7 +2101,7 @@ node_value_release :: proc "system" (this: ^IValueProvider) -> win.ULONG {
 }
 
 @(private = "file")
-node_value_set_value :: proc "system" (this: ^IValueProvider, val: win.LPCWSTR) -> win.HRESULT {
+node_value_set_value :: proc "com" (this: ^IValueProvider, val: win.LPCWSTR) -> win.HRESULT {
 	p := container_of(this, Win_A11y_Node_Provider, "value")
 	s := p.state
 	context = runtime.default_context()
@@ -2135,7 +2135,7 @@ node_value_set_value :: proc "system" (this: ^IValueProvider, val: win.LPCWSTR) 
 }
 
 @(private = "file")
-node_value_get_value :: proc "system" (this: ^IValueProvider, pRetVal: ^win.BSTR) -> win.HRESULT {
+node_value_get_value :: proc "com" (this: ^IValueProvider, pRetVal: ^win.BSTR) -> win.HRESULT {
 	if pRetVal == nil {
 		return UIA_E_POINTER
 	}
@@ -2163,7 +2163,7 @@ node_value_get_value :: proc "system" (this: ^IValueProvider, pRetVal: ^win.BSTR
 }
 
 @(private = "file")
-node_value_get_is_read_only :: proc "system" (this: ^IValueProvider, pRetVal: ^win.BOOL) -> win.HRESULT {
+node_value_get_is_read_only :: proc "com" (this: ^IValueProvider, pRetVal: ^win.BOOL) -> win.HRESULT {
 	if pRetVal == nil {
 		return UIA_E_POINTER
 	}
@@ -2199,7 +2199,7 @@ win_a11y_node_value_vtbl := IValueProvider_VTable{
 // Node ITextProvider methods
 
 @(private = "file")
-node_text_qi :: proc "system" (this: ^ITextProvider, riid: win.REFIID, ppv: ^rawptr) -> win.HRESULT {
+node_text_qi :: proc "com" (this: ^ITextProvider, riid: win.REFIID, ppv: ^rawptr) -> win.HRESULT {
 	p := container_of(this, Win_A11y_Node_Provider, "text")
 	context = runtime.default_context()
 	context.allocator = p.state.allocator
@@ -2207,13 +2207,13 @@ node_text_qi :: proc "system" (this: ^ITextProvider, riid: win.REFIID, ppv: ^raw
 }
 
 @(private = "file")
-node_text_add_ref :: proc "system" (this: ^ITextProvider) -> win.ULONG {
+node_text_add_ref :: proc "com" (this: ^ITextProvider) -> win.ULONG {
 	p := container_of(this, Win_A11y_Node_Provider, "text")
 	return node_add_ref_impl(p)
 }
 
 @(private = "file")
-node_text_release :: proc "system" (this: ^ITextProvider) -> win.ULONG {
+node_text_release :: proc "com" (this: ^ITextProvider) -> win.ULONG {
 	p := container_of(this, Win_A11y_Node_Provider, "text")
 	context = runtime.default_context()
 	context.allocator = p.state.allocator
@@ -2221,7 +2221,7 @@ node_text_release :: proc "system" (this: ^ITextProvider) -> win.ULONG {
 }
 
 @(private = "file")
-node_text_get_selection :: proc "system" (this: ^ITextProvider, pRetVal: ^^UIA_SAFEARRAY) -> win.HRESULT {
+node_text_get_selection :: proc "com" (this: ^ITextProvider, pRetVal: ^^UIA_SAFEARRAY) -> win.HRESULT {
 	if pRetVal == nil {
 		return UIA_E_POINTER
 	}
@@ -2262,7 +2262,7 @@ node_text_get_selection :: proc "system" (this: ^ITextProvider, pRetVal: ^^UIA_S
 }
 
 @(private = "file")
-node_text_get_visible_ranges :: proc "system" (this: ^ITextProvider, pRetVal: ^^UIA_SAFEARRAY) -> win.HRESULT {
+node_text_get_visible_ranges :: proc "com" (this: ^ITextProvider, pRetVal: ^^UIA_SAFEARRAY) -> win.HRESULT {
 	if pRetVal == nil {
 		return UIA_E_POINTER
 	}
@@ -2299,7 +2299,7 @@ node_text_get_visible_ranges :: proc "system" (this: ^ITextProvider, pRetVal: ^^
 }
 
 @(private = "file")
-node_text_range_from_child :: proc "system" (this: ^ITextProvider, childElement: ^IRawElementProviderSimple, pRetVal: ^^ITextRangeProvider) -> win.HRESULT {
+node_text_range_from_child :: proc "com" (this: ^ITextProvider, childElement: ^IRawElementProviderSimple, pRetVal: ^^ITextRangeProvider) -> win.HRESULT {
 	_ = this
 	_ = childElement
 	if pRetVal == nil {
@@ -2310,7 +2310,7 @@ node_text_range_from_child :: proc "system" (this: ^ITextProvider, childElement:
 }
 
 @(private = "file")
-node_text_range_from_point :: proc "system" (this: ^ITextProvider, point: UIA_Point, pRetVal: ^^ITextRangeProvider) -> win.HRESULT {
+node_text_range_from_point :: proc "com" (this: ^ITextProvider, point: UIA_Point, pRetVal: ^^ITextRangeProvider) -> win.HRESULT {
 	_ = point
 	if pRetVal == nil {
 		return UIA_E_POINTER
@@ -2341,7 +2341,7 @@ node_text_range_from_point :: proc "system" (this: ^ITextProvider, point: UIA_Po
 }
 
 @(private = "file")
-node_text_get_document_range :: proc "system" (this: ^ITextProvider, pRetVal: ^^ITextRangeProvider) -> win.HRESULT {
+node_text_get_document_range :: proc "com" (this: ^ITextProvider, pRetVal: ^^ITextRangeProvider) -> win.HRESULT {
 	if pRetVal == nil {
 		return UIA_E_POINTER
 	}
@@ -2373,7 +2373,7 @@ node_text_get_document_range :: proc "system" (this: ^ITextProvider, pRetVal: ^^
 }
 
 @(private = "file")
-node_text_get_supported_selection :: proc "system" (this: ^ITextProvider, pRetVal: ^UIA_SupportedTextSelection) -> win.HRESULT {
+node_text_get_supported_selection :: proc "com" (this: ^ITextProvider, pRetVal: ^UIA_SupportedTextSelection) -> win.HRESULT {
 	if pRetVal == nil {
 		return UIA_E_POINTER
 	}
@@ -2448,7 +2448,7 @@ text_range_release_impl :: proc(tr: ^Win_A11y_Text_Range_Provider) -> win.ULONG 
 }
 
 @(private = "file")
-tr_qi :: proc "system" (this: ^ITextRangeProvider, riid: win.REFIID, ppv: ^rawptr) -> win.HRESULT {
+tr_qi :: proc "com" (this: ^ITextRangeProvider, riid: win.REFIID, ppv: ^rawptr) -> win.HRESULT {
 	if ppv == nil {
 		return UIA_E_POINTER
 	}
@@ -2466,13 +2466,13 @@ tr_qi :: proc "system" (this: ^ITextRangeProvider, riid: win.REFIID, ppv: ^rawpt
 }
 
 @(private = "file")
-tr_add_ref :: proc "system" (this: ^ITextRangeProvider) -> win.ULONG {
+tr_add_ref :: proc "com" (this: ^ITextRangeProvider) -> win.ULONG {
 	tr := container_of(this, Win_A11y_Text_Range_Provider, "iface")
 	return text_range_add_ref_impl(tr)
 }
 
 @(private = "file")
-tr_release :: proc "system" (this: ^ITextRangeProvider) -> win.ULONG {
+tr_release :: proc "com" (this: ^ITextRangeProvider) -> win.ULONG {
 	tr := container_of(this, Win_A11y_Text_Range_Provider, "iface")
 	context = runtime.default_context()
 	context.allocator = tr.state.allocator
@@ -2480,7 +2480,7 @@ tr_release :: proc "system" (this: ^ITextRangeProvider) -> win.ULONG {
 }
 
 @(private = "file")
-tr_clone :: proc "system" (this: ^ITextRangeProvider, pRetVal: ^^ITextRangeProvider) -> win.HRESULT {
+tr_clone :: proc "com" (this: ^ITextRangeProvider, pRetVal: ^^ITextRangeProvider) -> win.HRESULT {
 	if pRetVal == nil {
 		return UIA_E_POINTER
 	}
@@ -2498,7 +2498,7 @@ tr_clone :: proc "system" (this: ^ITextRangeProvider, pRetVal: ^^ITextRangeProvi
 }
 
 @(private = "file")
-tr_compare :: proc "system" (this: ^ITextRangeProvider, range: ^ITextRangeProvider, pRetVal: ^win.BOOL) -> win.HRESULT {
+tr_compare :: proc "com" (this: ^ITextRangeProvider, range: ^ITextRangeProvider, pRetVal: ^win.BOOL) -> win.HRESULT {
 	if pRetVal == nil {
 		return UIA_E_POINTER
 	}
@@ -2513,7 +2513,7 @@ tr_compare :: proc "system" (this: ^ITextRangeProvider, range: ^ITextRangeProvid
 }
 
 @(private = "file")
-tr_compare_endpoints :: proc "system" (
+tr_compare_endpoints :: proc "com" (
 	this: ^ITextRangeProvider,
 	endpoint: UIA_TextPatternRangeEndpoint,
 	targetRange: ^ITextRangeProvider,
@@ -2539,7 +2539,7 @@ tr_compare_endpoints :: proc "system" (
 }
 
 @(private = "file")
-tr_expand_to_enclosing_unit :: proc "system" (this: ^ITextRangeProvider, unit: UIA_TextUnit) -> win.HRESULT {
+tr_expand_to_enclosing_unit :: proc "com" (this: ^ITextRangeProvider, unit: UIA_TextUnit) -> win.HRESULT {
 	tr := container_of(this, Win_A11y_Text_Range_Provider, "iface")
 	s := tr.state
 	context = runtime.default_context()
@@ -2601,7 +2601,7 @@ tr_expand_to_enclosing_unit :: proc "system" (this: ^ITextRangeProvider, unit: U
 }
 
 @(private = "file")
-tr_find_attribute :: proc "system" (this: ^ITextRangeProvider, attributeId: i32, val: UIA_VARIANT, backward: win.BOOL, pRetVal: ^^ITextRangeProvider) -> win.HRESULT {
+tr_find_attribute :: proc "com" (this: ^ITextRangeProvider, attributeId: i32, val: UIA_VARIANT, backward: win.BOOL, pRetVal: ^^ITextRangeProvider) -> win.HRESULT {
 	_ = this
 	_ = attributeId
 	_ = val
@@ -2614,7 +2614,7 @@ tr_find_attribute :: proc "system" (this: ^ITextRangeProvider, attributeId: i32,
 }
 
 @(private = "file")
-tr_find_text :: proc "system" (this: ^ITextRangeProvider, text: win.BSTR, backward: win.BOOL, ignoreCase: win.BOOL, pRetVal: ^^ITextRangeProvider) -> win.HRESULT {
+tr_find_text :: proc "com" (this: ^ITextRangeProvider, text: win.BSTR, backward: win.BOOL, ignoreCase: win.BOOL, pRetVal: ^^ITextRangeProvider) -> win.HRESULT {
 	_ = this
 	_ = text
 	_ = backward
@@ -2627,7 +2627,7 @@ tr_find_text :: proc "system" (this: ^ITextRangeProvider, text: win.BSTR, backwa
 }
 
 @(private = "file")
-tr_get_attribute_value :: proc "system" (this: ^ITextRangeProvider, attributeId: i32, pRetVal: ^UIA_VARIANT) -> win.HRESULT {
+tr_get_attribute_value :: proc "com" (this: ^ITextRangeProvider, attributeId: i32, pRetVal: ^UIA_VARIANT) -> win.HRESULT {
 	_ = this
 	_ = attributeId
 	if pRetVal == nil {
@@ -2638,7 +2638,7 @@ tr_get_attribute_value :: proc "system" (this: ^ITextRangeProvider, attributeId:
 }
 
 @(private = "file")
-tr_get_bounding_rectangles :: proc "system" (this: ^ITextRangeProvider, pRetVal: ^^UIA_SAFEARRAY) -> win.HRESULT {
+tr_get_bounding_rectangles :: proc "com" (this: ^ITextRangeProvider, pRetVal: ^^UIA_SAFEARRAY) -> win.HRESULT {
 	if pRetVal == nil {
 		return UIA_E_POINTER
 	}
@@ -2670,7 +2670,7 @@ tr_get_bounding_rectangles :: proc "system" (this: ^ITextRangeProvider, pRetVal:
 }
 
 @(private = "file")
-tr_get_enclosing_element :: proc "system" (this: ^ITextRangeProvider, pRetVal: ^^IRawElementProviderSimple) -> win.HRESULT {
+tr_get_enclosing_element :: proc "com" (this: ^ITextRangeProvider, pRetVal: ^^IRawElementProviderSimple) -> win.HRESULT {
 	if pRetVal == nil {
 		return UIA_E_POINTER
 	}
@@ -2698,7 +2698,7 @@ tr_get_enclosing_element :: proc "system" (this: ^ITextRangeProvider, pRetVal: ^
 }
 
 @(private = "file")
-tr_get_text :: proc "system" (this: ^ITextRangeProvider, maxLength: c.int, pRetVal: ^win.BSTR) -> win.HRESULT {
+tr_get_text :: proc "com" (this: ^ITextRangeProvider, maxLength: c.int, pRetVal: ^win.BSTR) -> win.HRESULT {
 	if pRetVal == nil {
 		return UIA_E_POINTER
 	}
@@ -2754,7 +2754,7 @@ tr_step_offset :: proc(units: []u16, pos: int, unit: UIA_TextUnit, count: int) -
 }
 
 @(private = "file")
-tr_move :: proc "system" (this: ^ITextRangeProvider, unit: UIA_TextUnit, count: c.int, pRetVal: ^c.int) -> win.HRESULT {
+tr_move :: proc "com" (this: ^ITextRangeProvider, unit: UIA_TextUnit, count: c.int, pRetVal: ^c.int) -> win.HRESULT {
 	if pRetVal == nil {
 		return UIA_E_POINTER
 	}
@@ -2782,7 +2782,7 @@ tr_move :: proc "system" (this: ^ITextRangeProvider, unit: UIA_TextUnit, count: 
 }
 
 @(private = "file")
-tr_move_endpoint_by_unit :: proc "system" (
+tr_move_endpoint_by_unit :: proc "com" (
 	this: ^ITextRangeProvider,
 	endpoint: UIA_TextPatternRangeEndpoint,
 	unit: UIA_TextUnit,
@@ -2827,7 +2827,7 @@ tr_move_endpoint_by_unit :: proc "system" (
 }
 
 @(private = "file")
-tr_move_endpoint_by_range :: proc "system" (
+tr_move_endpoint_by_range :: proc "com" (
 	this: ^ITextRangeProvider,
 	endpoint: UIA_TextPatternRangeEndpoint,
 	targetRange: ^ITextRangeProvider,
@@ -2857,7 +2857,7 @@ tr_move_endpoint_by_range :: proc "system" (
 }
 
 @(private = "file")
-tr_select :: proc "system" (this: ^ITextRangeProvider) -> win.HRESULT {
+tr_select :: proc "com" (this: ^ITextRangeProvider) -> win.HRESULT {
 	tr := container_of(this, Win_A11y_Text_Range_Provider, "iface")
 	s := tr.state
 	context = runtime.default_context()
@@ -2894,26 +2894,26 @@ tr_select :: proc "system" (this: ^ITextRangeProvider) -> win.HRESULT {
 }
 
 @(private = "file")
-tr_add_to_selection :: proc "system" (this: ^ITextRangeProvider) -> win.HRESULT {
+tr_add_to_selection :: proc "com" (this: ^ITextRangeProvider) -> win.HRESULT {
 	_ = this
 	return UIA_E_INVALIDOPERATION
 }
 
 @(private = "file")
-tr_remove_from_selection :: proc "system" (this: ^ITextRangeProvider) -> win.HRESULT {
+tr_remove_from_selection :: proc "com" (this: ^ITextRangeProvider) -> win.HRESULT {
 	_ = this
 	return UIA_E_INVALIDOPERATION
 }
 
 @(private = "file")
-tr_scroll_into_view :: proc "system" (this: ^ITextRangeProvider, alignToTop: win.BOOL) -> win.HRESULT {
+tr_scroll_into_view :: proc "com" (this: ^ITextRangeProvider, alignToTop: win.BOOL) -> win.HRESULT {
 	_ = this
 	_ = alignToTop
 	return UIA_S_OK
 }
 
 @(private = "file")
-tr_get_children :: proc "system" (this: ^ITextRangeProvider, pRetVal: ^^UIA_SAFEARRAY) -> win.HRESULT {
+tr_get_children :: proc "com" (this: ^ITextRangeProvider, pRetVal: ^^UIA_SAFEARRAY) -> win.HRESULT {
 	_ = this
 	if pRetVal == nil {
 		return UIA_E_POINTER
