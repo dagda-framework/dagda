@@ -89,6 +89,7 @@ win_a11y_map_role :: proc(role: Accessibility_Role) -> Win_A11y_Role {
 	case .Alert:        return .Alert
 	case .Splitter:     return .Splitter
 	case .Navigation:   return .Navigation
+	case .Image:        return .Image
 	}
 	return .Label
 }
@@ -328,6 +329,28 @@ a11y_sync :: proc(h: ^Host) {
 						height = f64(lrn.bounds.height) * scale_y,
 					},
 					flags       = lflags,
+				})
+			}
+		}
+		if el.kind == .Label && len(h.frame.inline_images) > 0 && !dagda.is_masked_field(h.frame, el.info.id) {
+			for img in h.frame.inline_images {
+				if img.id != el.info.id || !a11y_inline_image_exposed(img) {
+					continue
+				}
+				irn := a11y_resolve_inline_image(h, el, img)
+				append(&inputs, Win_A11y_Node_Input{
+					id          = irn.id,
+					role        = .Image,
+					driver_role = irn.driver_role,
+					name        = irn.name,
+					parent      = el.info.id,
+					screen_rect = {
+						left   = f64(origin.x) + f64(irn.bounds.x) * scale_x,
+						top    = f64(origin.y) + f64(irn.bounds.y) * scale_y,
+						width  = f64(irn.bounds.width) * scale_x,
+						height = f64(irn.bounds.height) * scale_y,
+					},
+					flags       = win_a11y_map_flags(irn),
 				})
 			}
 		}

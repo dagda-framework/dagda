@@ -29,6 +29,7 @@ Accessibility_Role :: enum {
 	Alert,
 	Splitter,
 	Navigation,
+	Image, // an inline image with alt text, a child of its Label (appended last)
 }
 
 // Coordinates are logical indices in the complete application-owned ordering.
@@ -241,6 +242,53 @@ a11y_resolve_text_link :: proc(h: ^Host, el: dagda.Resolved_Element, link: dagda
 		bounds       = bounds,
 		states       = states,
 		can_activate = !el.disabled,
+	}
+}
+
+// a11y_inline_image_id is the stable accessibility ID of the inline image
+// starting at byte_start in Label element_id: a salted hash, so it names no
+// element, link action or image draw entry.
+@(private = "package")
+a11y_inline_image_id :: proc(element_id: dagda.Object_Id, byte_start: int) -> dagda.Object_Id {
+	h: u64 = 14695981039346656037
+	mix :: proc(h: ^u64, v: u64) {
+		h^ ~= v
+		h^ *= 1099511628211
+	}
+	mix(&h, 0x4131315F494D4147) // "A11Y_IMG"
+	mix(&h, u64(element_id))
+	mix(&h, u64(byte_start))
+	return dagda.Object_Id(h)
+}
+
+// a11y_inline_image_exposed reports whether img is exposed as a child image
+// node of its Label: it has alt text. An image without alt is decorative.
+@(private = "package")
+a11y_inline_image_exposed :: proc(img: dagda.Resolved_Inline_Image) -> bool {
+	return len(img.alt) > 0
+}
+
+// a11y_resolve_inline_image builds a platform-neutral Resolved_A11y_Node for
+// an inline image with alt text inside Label element el: an image named by
+// its alt, at the image's laid-out bounds, neither focusable nor activatable.
+@(private = "package")
+a11y_resolve_inline_image :: proc(h: ^Host, el: dagda.Resolved_Element, img: dagda.Resolved_Inline_Image) -> Resolved_A11y_Node {
+	states := Accessibility_State_Set{.Showing, .Visible}
+	if !el.disabled {
+		states += {.Enabled}
+	}
+	bounds := el.bounds
+	if img.has_bounds {
+		bounds = img.bounds
+	}
+	return {
+		id          = a11y_inline_image_id(el.info.id, img.start),
+		role        = .Image,
+		driver_role = el.info.role,
+		name        = img.alt,
+		bounds      = bounds,
+		states      = states,
+		parent_id   = el.info.id,
 	}
 }
 

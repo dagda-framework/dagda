@@ -427,6 +427,7 @@ Mac_Role :: enum {
 	Alert,
 	Splitter,
 	Navigation,
+	Image,
 }
 
 @(private = "package")
@@ -447,6 +448,8 @@ mac_role :: proc "contextless" (n: ^A11y_Model_Node) -> Mac_Role {
 	case .Table_Column: return .Column
 	case .Text_Link:
 		return .Link
+	case .Inline_Image:
+		return .Image
 	case .Element:
 	}
 	if n.role == .Combo_Box {
@@ -486,6 +489,8 @@ mac_role :: proc "contextless" (n: ^A11y_Model_Node) -> Mac_Role {
 		return .Splitter
 	case .Navigation:
 		return .Navigation
+	case .Image:
+		return .Image
 	}
 	return .Static_Text
 }
@@ -517,6 +522,7 @@ role_string :: proc "contextless" (r: Mac_Role) -> Obj {
 	case .Alert:         return (Obj)(NS.AT("AXGroup"))
 	case .Splitter:      return (Obj)(NS.AT("AXSplitter"))
 	case .Navigation:    return (Obj)(NS.AT("AXGroup"))
+	case .Image:         return (Obj)(NS.AT("AXImage"))
 	}
 	return (Obj)(NS.AT("AXUnknown"))
 }

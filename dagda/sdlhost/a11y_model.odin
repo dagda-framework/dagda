@@ -31,6 +31,7 @@ A11y_Node_Kind :: enum u8 {
 	Palette_Row,   // a row or group heading; key.id is the row's uid
 	Text_Link,     // inline link/entity span inside a Label (#342); key.id is link.action_id
 	Table_Column, // macOS AXColumn, keyed by its header ID
+	Inline_Image, // inline image with alt text inside a Label; key.id is a11y_inline_image_id
 }
 
 // a11y_kind_is_palette reports a node of the open command palette.
@@ -228,6 +229,20 @@ a11y_model_build :: proc(h: ^Host, m: ^A11y_Model) {
 					append(&m.nodes, A11y_Model_Node{
 						node       = a11y_resolve_text_link(h, el, link),
 						key        = {link.action_id, .Text_Link},
+						has_parent = true,
+						parent     = {el.info.id, .Element},
+					})
+				}
+			}
+			if el.kind == .Label && len(h.frame.inline_images) > 0 && !dagda.is_masked_field(h.frame, el.info.id) {
+				for img in h.frame.inline_images {
+					if img.id != el.info.id || !a11y_inline_image_exposed(img) {
+						continue
+					}
+					inode := a11y_resolve_inline_image(h, el, img)
+					append(&m.nodes, A11y_Model_Node{
+						node       = inode,
+						key        = {inode.id, .Inline_Image},
 						has_parent = true,
 						parent     = {el.info.id, .Element},
 					})

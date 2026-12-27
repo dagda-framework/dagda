@@ -145,6 +145,7 @@ DBus_API :: struct {
 @(private = "file") ATSPI_ROLE_COMBO_BOX       :: u32(11)
 @(private = "file") ATSPI_ROLE_DIALOG          :: u32(16)
 @(private = "file") ATSPI_ROLE_FRAME           :: u32(23)
+@(private = "file") ATSPI_ROLE_IMAGE           :: u32(27)
 @(private = "file") ATSPI_ROLE_LABEL           :: u32(29)
 @(private = "file") ATSPI_ROLE_LIST            :: u32(31)
 @(private = "file") ATSPI_ROLE_LIST_ITEM       :: u32(32)
@@ -187,6 +188,7 @@ DBus_API :: struct {
 @(private = "file") ATSPI_PATH_MENU_PFX :: "/org/a11y/atspi/accessible/menu_"
 @(private = "file") ATSPI_PATH_MI_PFX   :: "/org/a11y/atspi/accessible/mi_"
 @(private = "file") ATSPI_PATH_LINK_PFX :: "/org/a11y/atspi/accessible/link_"
+@(private = "file") ATSPI_PATH_IMG_PFX  :: "/org/a11y/atspi/accessible/img_"
 
 @(private = "file")
 A11y_Node_Kind :: enum {
@@ -196,6 +198,7 @@ A11y_Node_Kind :: enum {
 	Menu,
 	Menu_Item,
 	Text_Link,
+	Inline_Image,
 }
 
 @(private = "file")
@@ -418,13 +421,22 @@ a11y_link_path :: proc(action_id: dagda.Object_Id, buf: []u8) -> string {
 }
 
 @(private = "file")
+a11y_image_path :: proc(id: dagda.Object_Id, buf: []u8) -> string {
+	return fmt.bprintf(buf, "%s%d", ATSPI_PATH_IMG_PFX, u64(id))
+}
+
+@(private = "file")
 a11y_is_exposed_element :: proc(el: dagda.Resolved_Element) -> bool {
 	return !dagda.is_decoration(el.kind) && !el.window_overlay
 }
 
 @(private = "file")
 a11y_child_path :: proc(child: Atspi_Ref, buf: []u8) -> string {
-	if child.link { return a11y_link_path(child.id, buf) }
+	switch child.kind {
+	case .Link:  return a11y_link_path(child.id, buf)
+	case .Image: return a11y_image_path(child.id, buf)
+	case .Element:
+	}
 	return a11y_element_path(child.id, buf)
 }
 
@@ -455,6 +467,8 @@ a11y_atspi_role :: proc(node: Resolved_A11y_Node) -> (u32, string) {
 		return ATSPI_ROLE_MENU_ITEM, "menu item"
 	case .Link:
 		return ATSPI_ROLE_LINK, "link"
+	case .Image:
+		return ATSPI_ROLE_IMAGE, "image"
 	case .Dialog:
 		return ATSPI_ROLE_DIALOG, "dialog"
 	case .Combo_Box:
@@ -801,7 +815,7 @@ a11y_handle_dbus_message :: proc "c" (conn: rawptr, msg: rawptr, user_data: rawp
 	} else if strings.has_prefix(path, ATSPI_PATH_EL_PFX) {
 		v, ok := strconv.parse_u64(path[len(ATSPI_PATH_EL_PFX):])
 		if !ok { return .NOT_YET_HANDLED }
-		pos, found := h.a11y.tree.positions[Atspi_Ref{dagda.Object_Id(v), false}]
+		pos, found := h.a11y.tree.positions[Atspi_Ref{dagda.Object_Id(v), .Element}]
 		if !found {
 			err_reply := api.message_new_error(msg, "org.freedesktop.DBus.Error.UnknownObject", "Element not present")
 			if err_reply != nil { _ = api.connection_send(conn, err_reply, nil); api.message_unref(err_reply) }
@@ -842,14 +856,14 @@ a11y_handle_dbus_message :: proc "c" (conn: rawptr, msg: rawptr, user_data: rawp
 	} else if strings.has_prefix(path, ATSPI_PATH_LINK_PFX) {
 		v, ok := strconv.parse_u64(path[len(ATSPI_PATH_LINK_PFX):])
 		if !ok { return .NOT_YET_HANDLED }
-		pos, found_link := h.a11y.tree.positions[Atspi_Ref{dagda.Object_Id(v), true}]
+		pos, found_link := h.a11y.tree.positions[Atspi_Ref{dagda.Object_Id(v), .Link}]
 		if !found_link {
 			err_reply := api.message_new_error(msg, "org.freedesktop.DBus.Error.UnknownObject", "Link not present")
 			if err_reply != nil { _ = api.connection_send(conn, err_reply, nil); api.message_unref(err_reply) }
 			return .HANDLED
 		}
 		link := h.frame.text_links[pos.frame_index]
-		owner, found := h.a11y.tree.positions[Atspi_Ref{link.id, false}]
+		owner, found := h.a11y.tree.positions[Atspi_Ref{link.id, .Element}]
 		if !found {
 			err_reply := api.message_new_error(msg, "org.freedesktop.DBus.Error.UnknownObject", "Link owner not present")
 			if err_reply != nil { _ = api.connection_send(conn, err_reply, nil); api.message_unref(err_reply) }
@@ -858,6 +872,25 @@ a11y_handle_dbus_message :: proc "c" (conn: rawptr, msg: rawptr, user_data: rawp
 		node_kind = .Text_Link
 		el = h.frame.elements[owner.frame_index]
 		resolved = a11y_resolve_text_link(h, el, link)
+	} else if strings.has_prefix(path, ATSPI_PATH_IMG_PFX) {
+		v, ok := strconv.parse_u64(path[len(ATSPI_PATH_IMG_PFX):])
+		if !ok { return .NOT_YET_HANDLED }
+		pos, found_img := h.a11y.tree.positions[Atspi_Ref{dagda.Object_Id(v), .Image}]
+		if !found_img || pos.frame_index < 0 || pos.frame_index >= len(h.frame.inline_images) {
+			err_reply := api.message_new_error(msg, "org.freedesktop.DBus.Error.UnknownObject", "Image not present")
+			if err_reply != nil { _ = api.connection_send(conn, err_reply, nil); api.message_unref(err_reply) }
+			return .HANDLED
+		}
+		img := h.frame.inline_images[pos.frame_index]
+		owner, found := h.a11y.tree.positions[Atspi_Ref{img.id, .Element}]
+		if !found {
+			err_reply := api.message_new_error(msg, "org.freedesktop.DBus.Error.UnknownObject", "Image owner not present")
+			if err_reply != nil { _ = api.connection_send(conn, err_reply, nil); api.message_unref(err_reply) }
+			return .HANDLED
+		}
+		node_kind = .Inline_Image
+		el = h.frame.elements[owner.frame_index]
+		resolved = a11y_resolve_inline_image(h, el, img)
 	} else {
 		return .NOT_YET_HANDLED
 	}
@@ -916,6 +949,7 @@ a11y_handle_dbus_message :: proc "c" (conn: rawptr, msg: rawptr, user_data: rawp
 								case .Menu:      ids = fmt.bprintf(id_buf[:], "menu_%d", menu_idx)
 								case .Menu_Item: ids = fmt.bprintf(id_buf[:], "%d", u64(resolved.id))
 								case .Text_Link: ids = fmt.bprintf(id_buf[:], "%d", u64(resolved.id))
+								case .Inline_Image: ids = fmt.bprintf(id_buf[:], "img_%d", u64(resolved.id))
 								}
 								if api.message_iter_open_container(&it, DBUS_TYPE_VARIANT, "s", &v) != 0 {
 									a11y_append_string(api, &v, ids); _ = api.message_iter_close_container(&it, &v)
@@ -928,7 +962,7 @@ a11y_handle_dbus_message :: proc "c" (conn: rawptr, msg: rawptr, user_data: rawp
 								case .Window:    cnt = i32(len(h.a11y.tree.children[nil]) + len(h.app.menus))
 								case .Menu:      cnt = i32(len(h.app.menus[menu_idx].items))
 								case .Element:   cnt = i32(len(h.a11y.tree.children[el.info.id]))
-								case .Menu_Item, .Text_Link: cnt = 0
+								case .Menu_Item, .Text_Link, .Inline_Image: cnt = 0
 								}
 								if api.message_iter_open_container(&it, DBUS_TYPE_VARIANT, "i", &v) != 0 {
 									_ = api.message_iter_append_basic(&v, DBUS_TYPE_INT32, &cnt); _ = api.message_iter_close_container(&it, &v)
@@ -955,7 +989,7 @@ a11y_handle_dbus_message :: proc "c" (conn: rawptr, msg: rawptr, user_data: rawp
 									case .Menu_Item:
 										pbuf: [64]u8
 										a11y_append_ref(api, &v, h.a11y.unique_name, a11y_menu_path(menu_idx, pbuf[:]))
-									case .Text_Link:
+									case .Text_Link, .Inline_Image:
 										pbuf: [64]u8
 										a11y_append_ref(api, &v, h.a11y.unique_name, a11y_element_path(el.info.id, pbuf[:]))
 									}
@@ -1004,6 +1038,19 @@ a11y_handle_dbus_message :: proc "c" (conn: rawptr, msg: rawptr, user_data: rawp
 								}
 								if api.message_iter_open_container(&it, DBUS_TYPE_VARIANT, "i", &v) != 0 {
 									_ = api.message_iter_append_basic(&v, DBUS_TYPE_INT32, &off); _ = api.message_iter_close_container(&it, &v)
+								}
+								handled_prop = true
+							}
+						} else if pi == "org.a11y.atspi.Image" && node_kind == .Inline_Image {
+							switch pn {
+							case "ImageDescription":
+								if api.message_iter_open_container(&it, DBUS_TYPE_VARIANT, "s", &v) != 0 {
+									a11y_append_string(api, &v, resolved.name); _ = api.message_iter_close_container(&it, &v)
+								}
+								handled_prop = true
+							case "ImageLocale":
+								if api.message_iter_open_container(&it, DBUS_TYPE_VARIANT, "s", &v) != 0 {
+									a11y_append_string(api, &v, "en_US.UTF-8"); _ = api.message_iter_close_container(&it, &v)
 								}
 								handled_prop = true
 							}
@@ -1082,7 +1129,7 @@ a11y_handle_dbus_message :: proc "c" (conn: rawptr, msg: rawptr, user_data: rawp
 			switch node_kind {
 			case .Root:   role = ATSPI_ROLE_APPLICATION
 			case .Window: role = ATSPI_ROLE_FRAME
-			case .Element, .Menu, .Menu_Item, .Text_Link: role, _ = a11y_atspi_role(resolved)
+			case .Element, .Menu, .Menu_Item, .Text_Link, .Inline_Image: role, _ = a11y_atspi_role(resolved)
 			}
 			_ = api.message_iter_append_basic(&it, DBUS_TYPE_UINT32, &role)
 		case "GetRoleName", "GetLocalizedRoleName":
@@ -1090,7 +1137,7 @@ a11y_handle_dbus_message :: proc "c" (conn: rawptr, msg: rawptr, user_data: rawp
 			switch node_kind {
 			case .Root:   rname = "application"
 			case .Window: rname = "frame"
-			case .Element, .Menu, .Menu_Item, .Text_Link: _, rname = a11y_atspi_role(resolved)
+			case .Element, .Menu, .Menu_Item, .Text_Link, .Inline_Image: _, rname = a11y_atspi_role(resolved)
 			}
 			a11y_append_string(api, &it, rname)
 		case "GetState":
@@ -1099,7 +1146,7 @@ a11y_handle_dbus_message :: proc "c" (conn: rawptr, msg: rawptr, user_data: rawp
 			case .Root:
 			case .Window:
 				bits = a11y_state_bits_from_set({.Enabled, .Sensitive, .Showing, .Visible}, h.a11y.window_active)
-			case .Element, .Menu, .Menu_Item, .Text_Link:
+			case .Element, .Menu, .Menu_Item, .Text_Link, .Inline_Image:
 				bits = a11y_state_bits_from_set(resolved.states)
 				if resolved.role == .Row {
 					bits[0] |= 1 << 22 // ATSPI_STATE_SELECTABLE
@@ -1115,7 +1162,7 @@ a11y_handle_dbus_message :: proc "c" (conn: rawptr, msg: rawptr, user_data: rawp
 		case "GetAttributes":
 			arr: DBus_Message_Iter
 			if api.message_iter_open_container(&it, DBUS_TYPE_ARRAY, "{ss}", &arr) != 0 {
-				if node_kind == .Element || node_kind == .Menu_Item || node_kind == .Text_Link {
+				if node_kind == .Element || node_kind == .Menu_Item || node_kind == .Text_Link || node_kind == .Inline_Image {
 					id_buf: [32]u8
 					a11y_append_kv(api, &arr, "dagda-id", fmt.bprintf(id_buf[:], "%d", u64(resolved.id)))
 					if len(resolved.driver_role) > 0 {
@@ -1163,7 +1210,7 @@ a11y_handle_dbus_message :: proc "c" (conn: rawptr, msg: rawptr, user_data: rawp
 				} else {
 					a11y_append_ref(api, &it, "", ATSPI_PATH_NULL)
 				}
-			case .Menu_Item, .Text_Link:
+			case .Menu_Item, .Text_Link, .Inline_Image:
 				a11y_append_ref(api, &it, "", ATSPI_PATH_NULL)
 			}
 		case "GetChildren":
@@ -1188,7 +1235,7 @@ a11y_handle_dbus_message :: proc "c" (conn: rawptr, msg: rawptr, user_data: rawp
 					for child in h.a11y.tree.children[el.info.id] {
 						a11y_append_ref(api, &arr, h.a11y.unique_name, a11y_child_path(child, pbuf[:]))
 					}
-				case .Menu_Item, .Text_Link:
+				case .Menu_Item, .Text_Link, .Inline_Image:
 				}
 				_ = api.message_iter_close_container(&it, &arr)
 			}
@@ -1198,10 +1245,11 @@ a11y_handle_dbus_message :: proc "c" (conn: rawptr, msg: rawptr, user_data: rawp
 			case .Root:      idx = -1
 			case .Window:    idx = 0
 			case .Element:
-				idx = i32(h.a11y.tree.positions[Atspi_Ref{el.info.id, false}].sibling)
+				idx = i32(h.a11y.tree.positions[Atspi_Ref{el.info.id, .Element}].sibling)
 			case .Menu:      idx = i32(len(h.a11y.tree.children[nil]) + menu_idx)
 			case .Menu_Item: idx = i32(mi_idx)
-			case .Text_Link: idx = i32(h.a11y.tree.positions[Atspi_Ref{resolved.id, true}].sibling)
+			case .Text_Link: idx = i32(h.a11y.tree.positions[Atspi_Ref{resolved.id, .Link}].sibling)
+			case .Inline_Image: idx = i32(h.a11y.tree.positions[Atspi_Ref{resolved.id, .Image}].sibling)
 			}
 			_ = api.message_iter_append_basic(&it, DBUS_TYPE_INT32, &idx)
 		case "GetInterfaces":
@@ -1216,6 +1264,9 @@ a11y_handle_dbus_message :: proc "c" (conn: rawptr, msg: rawptr, user_data: rawp
 				case .Menu_Item, .Text_Link:
 					a11y_append_string(api, &arr, "org.a11y.atspi.Component")
 					if resolved.can_activate { a11y_append_string(api, &arr, "org.a11y.atspi.Action") }
+				case .Inline_Image:
+					a11y_append_string(api, &arr, "org.a11y.atspi.Component")
+					a11y_append_string(api, &arr, "org.a11y.atspi.Image")
 				case .Element:
 					a11y_append_string(api, &arr, "org.a11y.atspi.Component")
 					if resolved.can_activate { a11y_append_string(api, &arr, "org.a11y.atspi.Action") }
@@ -1283,6 +1334,41 @@ a11y_handle_dbus_message :: proc "c" (conn: rawptr, msg: rawptr, user_data: rawp
 		case:
 			api.message_unref(reply)
 			reply = api.message_new_error(msg, "org.freedesktop.DBus.Error.UnknownMethod", "Unknown Component method")
+		}
+		return .HANDLED
+	}
+
+	// org.a11y.atspi.Image: an inline image's alt text and extents.
+	if iface == "org.a11y.atspi.Image" && node_kind == .Inline_Image {
+		reply = api.message_new_method_return(msg)
+		if reply == nil { return .HANDLED }
+		it: DBus_Message_Iter
+		api.message_iter_init_append(reply, &it)
+		args: DBus_Message_Iter
+		ct: u32 = 0
+		if (member == "GetImageExtents" || member == "GetImagePosition") && api.message_iter_init(msg, &args) != 0 {
+			api.message_iter_get_basic(&args, &ct)
+		}
+		x, y, w, ht := a11y_extents(h, resolved.bounds, ct)
+		switch member {
+		case "GetImageExtents":
+			st: DBus_Message_Iter
+			if api.message_iter_open_container(&it, DBUS_TYPE_STRUCT, nil, &st) != 0 {
+				_ = api.message_iter_append_basic(&st, DBUS_TYPE_INT32, &x)
+				_ = api.message_iter_append_basic(&st, DBUS_TYPE_INT32, &y)
+				_ = api.message_iter_append_basic(&st, DBUS_TYPE_INT32, &w)
+				_ = api.message_iter_append_basic(&st, DBUS_TYPE_INT32, &ht)
+				_ = api.message_iter_close_container(&it, &st)
+			}
+		case "GetImagePosition":
+			_ = api.message_iter_append_basic(&it, DBUS_TYPE_INT32, &x)
+			_ = api.message_iter_append_basic(&it, DBUS_TYPE_INT32, &y)
+		case "GetImageSize":
+			_ = api.message_iter_append_basic(&it, DBUS_TYPE_INT32, &w)
+			_ = api.message_iter_append_basic(&it, DBUS_TYPE_INT32, &ht)
+		case:
+			api.message_unref(reply)
+			reply = api.message_new_error(msg, "org.freedesktop.DBus.Error.UnknownMethod", "Unknown Image method")
 		}
 		return .HANDLED
 	}
@@ -1578,7 +1664,7 @@ a11y_snapshot_capture :: proc(h: ^Host, previous: ^Atspi_Snapshot = nil) -> bool
 	if !atspi_tree_build(&next.tree, h.frame, h.app.accessibility_nodes) { return false }
 	for el in h.frame.elements {
 		if !a11y_is_exposed_element(el) { continue }
-		pos := next.tree.positions[Atspi_Ref{el.info.id, false}]
+		pos := next.tree.positions[Atspi_Ref{el.info.id, .Element}]
 		node: Accessibility_Node
 		if i, ok := next.tree.declarations[el.info.id]; ok { node = h.app.accessibility_nodes[i] }
 		editable := text_edit_is_target(h.app.text_edit, h.app.editable_text_targets, el.info.id)
@@ -1902,7 +1988,7 @@ a11y_sync :: proc(h: ^Host) {
 					a11y_emit_signal(h, path, "org.a11y.atspi.Event.Object", "StateChanged", "enabled", on, 0, .Int32)
 					a11y_emit_signal(h, path, "org.a11y.atspi.Event.Object", "StateChanged", "sensitive", on, 0, .Int32)
 				}
-				if prev.text != next.text && h.frame.elements[h.a11y.tree.positions[Atspi_Ref{next.id, false}].frame_index].kind == .Label {
+				if prev.text != next.text && h.frame.elements[h.a11y.tree.positions[Atspi_Ref{next.id, .Element}].frame_index].kind == .Label {
 					diff := a11y_text_diff(prev.text, next.text)
 					if diff.has_delete {
 						a11y_emit_signal(h, path, "org.a11y.atspi.Event.Object", "TextChanged", "delete", i32(diff.del_start_char), i32(diff.del_len_char), .String, v_str = diff.del_text)

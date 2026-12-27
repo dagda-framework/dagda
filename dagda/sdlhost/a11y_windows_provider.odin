@@ -49,6 +49,7 @@ Win_A11y_Role :: enum {
 	Alert,
 	Splitter,
 	Navigation,
+	Image,
 }
 
 Win_A11y_Flag :: enum {
@@ -1446,6 +1447,8 @@ win_a11y_control_type :: proc(role: Win_A11y_Role, flags: Win_A11y_Flags) -> i32
 		return 50027 // Thumb
 	case .Navigation:
 		return 50033 // Pane
+	case .Image:
+		return 50006 // Image
 	}
 	return UIA_TextControlTypeId
 }
@@ -1474,6 +1477,7 @@ win_a11y_localized_control_type :: proc(role: Win_A11y_Role) -> string {
 	case .Alert:      return "alert"
 	case .Splitter:   return "splitter"
 	case .Navigation: return "navigation"
+	case .Image:      return "image"
 	}
 	return "text"
 }
@@ -1518,6 +1522,8 @@ win_a11y_aria_role :: proc(role: Win_A11y_Role, flags: Win_A11y_Flags) -> string
 		return "separator"
 	case .Navigation:
 		return "navigation"
+	case .Image:
+		return "img"
 	}
 	return "text"
 }

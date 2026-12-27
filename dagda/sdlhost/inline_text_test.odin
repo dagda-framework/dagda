@@ -1359,3 +1359,53 @@ test_missing_inline_image_draws_mark_and_reports_alt :: proc(t: ^testing.T) {
 	testing.expect(t, strings.contains(rep, `"alt":"Build status","missing":true`))
 	testing.expect(t, strings.count(rep, `"missing":true`) == 1)
 }
+
+// An inline image with alt text is a child image node of its label, named by
+// its alt, at its bounds, neither focusable nor pressable; an image without
+// alt is decorative and has no node.
+@(test)
+test_a11y_exposes_inline_image_alt :: proc(t: ^testing.T) {
+	sync.mutex_guard(&sdl_test_mu)
+	a: IL_Test_App
+	h: Host
+	il_test_setup(&h, &a)
+	defer il_test_cleanup(&h, &a)
+	delete(a.msg_text)
+	a.msg_text = strings.clone("A \uFFFC B \uFFFC")
+	imgs := [2]dagda.Inline_Image{
+		{id = IL_MSG_ID, start = 2, end = 5, image_id = 0, width = 20, height = 20, alt = "Build status"},
+		{id = IL_MSG_ID, start = 8, end = 11, image_id = IL_IMG_ICON, width = 20, height = 20},
+	}
+	h.app.text_links = nil
+	h.app.inline_images = imgs[:]
+	if !font_init(&h.font) { return }
+	testing.expect(t, host_rebuild_frame(&h))
+
+	m: A11y_Model
+	defer a11y_model_destroy(&m)
+	_ = a11y_model_update(&h, &m)
+
+	id := a11y_inline_image_id(IL_MSG_ID, 2)
+	node := a11y_model_find(&m, {id, .Inline_Image})
+	testing.expect(t, node != nil)
+	if node == nil { return }
+	testing.expect_value(t, node.role, Accessibility_Role.Image)
+	testing.expect_value(t, node.name, "Build status")
+	testing.expect(t, node.has_parent && node.parent == A11y_Key{IL_MSG_ID, .Element})
+	testing.expect(t, !a11y_node_can_focus(node))
+	testing.expect(t, !a11y_node_can_press(node))
+	testing.expect_value(t, node.bounds, h.frame.inline_images[0].bounds)
+	// The ID names no element.
+	_, clash := dagda.find(h.frame, id)
+	testing.expect(t, !clash)
+	when ODIN_OS == .Darwin {
+		testing.expect_value(t, mac_role(node), Mac_Role.Image)
+	}
+	// The image without alt has no node.
+	testing.expect(t, a11y_model_find(&m, {a11y_inline_image_id(IL_MSG_ID, 8), .Inline_Image}) == nil)
+	images := 0
+	for n in m.nodes {
+		if n.key.kind == .Inline_Image { images += 1 }
+	}
+	testing.expect_value(t, images, 1)
+}

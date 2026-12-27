@@ -73,6 +73,7 @@ audit_role_name :: proc(role: Accessibility_Role) -> string {
 	case .Alert:      return "alert"
 	case .Splitter:   return "splitter"
 	case .Navigation: return "navigation"
+	case .Image:      return "image"
 	}
 	return "auto"
 }
