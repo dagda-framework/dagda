@@ -115,7 +115,7 @@ The retry fails because the document moved on: checking the revision before writ
 | Drive a running app | The [CLI guide](docs/cli.md) for discovery, inspection and actions, and [driver permissions](docs/driver-permissions.md) |
 | Find a layout or input problem | The [in-window inspector](docs/inspector.md), [scripts and traces](docs/scripts.md), and [`dagda verify`](docs/verify.md) |
 | Understand rendering | The [glyph atlas](docs/glyph-atlas.md), [dirty-region repaints](docs/dirty-regions.md), [shadows](docs/shadows.md) and [smooth images](docs/smooth-images.md) |
-| Ship an app | [Packaging and signing](docs/packaging.md) (AppImage, DMG, Windows installer) and [signed in-app updates](docs/updates.md) |
+| Ship an app | [Packaging and signing](docs/packaging.md) (AppImage, DMG, Windows installer), [the Windows installer](docs/installer.md) and [signed in-app updates](docs/updates.md) |
 | Work on an app with a coding agent | The [repository guide](AGENTS.md) and the installable [app-authoring skill](skills/dagda-app/SKILL.md) |
 
 Browse all [feature guides](docs/) and [runnable examples](examples/). For measurements, see [build and runtime footprint](docs/benchmarks/README.md) and [editor input through frame submission](docs/benchmarks/editor-frame/README.md).

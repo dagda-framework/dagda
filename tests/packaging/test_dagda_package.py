@@ -446,29 +446,82 @@ class WindowsTests(unittest.TestCase):
         self.assertTrue(files["icon.png"].startswith(b"\x89PNG"))
 
     def test_dagda_installer_cli_default_and_flag(self):
+        from contextlib import redirect_stderr
         from dagda_package import cli
         seen = {}
         real_package, real_host = windows.package, cli._require_host
         windows.package = lambda *a, **kw: seen.update(kw) or {}
         cli._require_host = lambda *_: None
+
+        def run_windows(td, out, *extra):
+            seen.clear()
+            err = io.StringIO()
+            with redirect_stderr(err):
+                code = cli.main(["windows", "--manifest", str(COUNTER), "--binary", str(Path(td) / "counter.exe"),
+                                 "--out", str(Path(td) / out), *extra])
+            self.assertEqual(code, 0)
+            return err.getvalue()
+
+        try:
+            with tempfile.TemporaryDirectory() as td, redirect_stdout(io.StringIO()):
+                (Path(td) / "counter.exe").write_bytes(b"MZ")
+
+                # The default is the Dagda installer, with no deprecation note.
+                err = run_windows(td, "out1")
+                self.assertEqual(seen.get("installer_kind"), "dagda")
+                self.assertIsNone(seen.get("setup_stub"))
+                self.assertEqual(err, "")
+
+                stub = Path(td) / "stub.exe"
+                stub.write_bytes(b"MZ")
+                err = run_windows(td, "out2", "--installer", "dagda", "--setup-stub", str(stub))
+                self.assertEqual(seen.get("installer_kind"), "dagda")
+                self.assertEqual(seen.get("setup_stub"), stub)
+                self.assertEqual(err, "")
+
+                # Inno still builds, with one deprecation line on stderr.
+                err = run_windows(td, "out3", "--installer", "inno", "--require-installer")
+                self.assertEqual(seen.get("installer_kind"), "inno")
+                self.assertTrue(seen.get("require_installer"))
+                self.assertEqual(err, cli.INNO_DEPRECATION + "\n")
+                self.assertIn("deprecated", err)
+                self.assertIn("removed in the next release", err)
+                self.assertIn("takes over existing Inno installs", err)
+
+                # No installer, no note.
+                self.assertEqual(run_windows(td, "out4", "--installer", "inno", "--no-installer"), "")
+
+                # --iscc without --installer inno builds the Dagda installer and says it ignored --iscc.
+                err = run_windows(td, "out5", "--iscc", str(Path(td) / "ISCC.exe"))
+                self.assertEqual(seen.get("installer_kind"), "dagda")
+                self.assertEqual(len(err.splitlines()), 1)
+                self.assertIn("--iscc is ignored", err)
+        finally:
+            windows.package, cli._require_host = real_package, real_host
+
+    def test_update_without_an_inno_installer_points_at_the_dagda_one(self):
+        from contextlib import redirect_stderr
+        from dagda_package import cli
+        real_package, real_host = windows.package, cli._require_host
+        windows.package = lambda *a, **kw: {}  # Inno Setup missing: no "installer" in the result
+        cli._require_host = lambda *_: None
         try:
             with tempfile.TemporaryDirectory() as td, redirect_stdout(io.StringIO()):
                 binary = Path(td) / "counter.exe"
                 binary.write_bytes(b"MZ")
-                cli.main(["windows", "--manifest", str(COUNTER), "--binary", str(binary),
-                          "--out", str(Path(td) / "out1")])
-                self.assertEqual(seen.get("installer_kind"), "inno")
-                self.assertIsNone(seen.get("setup_stub"))
-
-                stub = Path(td) / "stub.exe"
-                stub.write_bytes(b"MZ")
-                seen.clear()
-                cli.main(["windows", "--manifest", str(COUNTER), "--binary", str(binary),
-                          "--out", str(Path(td) / "out2"), "--installer", "dagda", "--setup-stub", str(stub)])
-                self.assertEqual(seen.get("installer_kind"), "dagda")
-                self.assertEqual(seen.get("setup_stub"), stub)
+                err = io.StringIO()
+                with redirect_stderr(err):
+                    code = cli.main(["windows", "--manifest", str(COUNTER), "--binary", str(binary),
+                                     "--out", str(Path(td) / "out"), "--installer", "inno", "--update"])
+                self.assertEqual(code, 1)
+                self.assertIn("Inno Setup was not found", err.getvalue())
+                self.assertIn("drop --installer inno", err.getvalue())
         finally:
             windows.package, cli._require_host = real_package, real_host
+
+    def test_package_defaults_to_the_dagda_installer(self):
+        import inspect
+        self.assertEqual(inspect.signature(windows.package).parameters["installer_kind"].default, "dagda")
 
     def test_dagda_installer_archive_and_footer_round_trip(self):
         import hashlib
