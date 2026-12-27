@@ -459,6 +459,11 @@ jobs:
           SDL_AUDIODRIVER: dummy
         run: python3 dagda/sdlhost/tests/driver_wake_test.py
 
+      - name: Run the idle accessibility bus wake regression (#487)
+        env:
+          SDL_AUDIODRIVER: dummy
+        run: python3 dagda/sdlhost/tests/a11y_idle_wake_test.py
+
       - name: Run the virtual-list 10,000-row scroll acceptance test (#154)
         env:
           SDL_AUDIODRIVER: dummy

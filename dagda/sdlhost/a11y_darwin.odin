@@ -1816,3 +1816,10 @@ post_value_changed :: proc(el: Obj, n: ^A11y_Model_Node, prev: string) {
 	info_vals := [2]Obj{ns_number(AX_TEXT_STATE_CHANGE_TYPE_EDIT), ns_array(changes[:count])}
 	NSAccessibilityPostNotificationWithUserInfo(el, (Obj)(NS.AT("AXValueChanged")), ns_dictionary(info_vals[:], info_keys[:]))
 }
+
+// a11y_wait_fd: only the Linux adapter has a socket for the loop to wait on.
+@(private = "package")
+a11y_wait_fd :: proc(h: ^Host) -> (fd: i32, ok: bool) {
+	_ = h
+	return -1, false
+}

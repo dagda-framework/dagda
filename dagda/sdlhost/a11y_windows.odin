@@ -730,3 +730,10 @@ a11y_poll :: proc(h: ^Host) {
 	// Immediately reflect focus/selection/value changes in the UIA snapshot.
 	a11y_sync(h)
 }
+
+// a11y_wait_fd: only the Linux adapter has a socket for the loop to wait on.
+@(private = "package")
+a11y_wait_fd :: proc(h: ^Host) -> (fd: i32, ok: bool) {
+	_ = h
+	return -1, false
+}

@@ -7,6 +7,7 @@ import "core:math"
 import "core:os"
 import "core:strconv"
 import "core:strings"
+import "core:sync"
 import "dagda:dagda"
 
 // Linux platform system appearance and fontconfig UI font discovery.
@@ -16,35 +17,69 @@ import "dagda:dagda"
 // libfontconfig.so.1 for the configured system UI font and fallback chain) so
 // builds require zero extra -dev packages and degrade cleanly on minimal hosts.
 
+// The GSettings objects live for the process. The appearance poll reads
+// them once a second; creating and freeing them on every poll made GLib's
+// D-Bus and dconf threads resubscribe each time, which cost more than the
+// app's whole idle loop. Reads come from dconf's shared database, and dconf
+// flags it when another process writes a setting, so a long-lived object
+// still sees every change.
 @(private = "file")
-linux_query_gsettings :: proc(out: ^dagda.System_Appearance) {
+Linux_GSettings :: struct {
+	once:        sync.Once,
+	ok:          bool,
+	has:         proc "c" (rawptr, cstring) -> i32,
+	get_bool:    proc "c" (rawptr, cstring) -> i32,
+	get_double:  proc "c" (rawptr, cstring) -> f64,
+	get_string:  proc "c" (rawptr, cstring) -> cstring,
+	g_free:      proc "c" (rawptr),
+	iface:       rawptr, // GSettings for org.gnome.desktop.interface, or nil
+	iface_schema: rawptr,
+	a11y:        rawptr, // GSettings for org.gnome.desktop.a11y.interface, or nil
+	a11y_schema: rawptr,
+}
+
+@(private = "file")
+linux_gsettings: Linux_GSettings
+
+@(private = "file")
+linux_gsettings_open :: proc() {
+	g := &linux_gsettings
 	lib, ok := dynlib.load_library("libgio-2.0.so.0")
-	if !ok { return }
-	defer dynlib.unload_library(lib)
+	if !ok { return } // kept loaded: the settings objects below live in it
 
 	source := cast(proc "c" () -> rawptr)dynlib.symbol_address(lib, "g_settings_schema_source_get_default")
 	lookup := cast(proc "c" (rawptr, cstring, i32) -> rawptr)dynlib.symbol_address(lib, "g_settings_schema_source_lookup")
 	create := cast(proc "c" (rawptr, rawptr, cstring) -> rawptr)dynlib.symbol_address(lib, "g_settings_new_full")
-	has := cast(proc "c" (rawptr, cstring) -> i32)dynlib.symbol_address(lib, "g_settings_schema_has_key")
-	get_bool := cast(proc "c" (rawptr, cstring) -> i32)dynlib.symbol_address(lib, "g_settings_get_boolean")
-	get_double := cast(proc "c" (rawptr, cstring) -> f64)dynlib.symbol_address(lib, "g_settings_get_double")
-	get_string := cast(proc "c" (rawptr, cstring) -> cstring)dynlib.symbol_address(lib, "g_settings_get_string")
-	release_schema := cast(proc "c" (rawptr))dynlib.symbol_address(lib, "g_settings_schema_unref")
-	release := cast(proc "c" (rawptr))dynlib.symbol_address(lib, "g_object_unref")
-	g_free := cast(proc "c" (rawptr))dynlib.symbol_address(lib, "g_free")
-	if source == nil || lookup == nil || create == nil || has == nil || get_bool == nil ||
-	   get_double == nil || get_string == nil || release_schema == nil || release == nil || g_free == nil {
+	g.has = cast(proc "c" (rawptr, cstring) -> i32)dynlib.symbol_address(lib, "g_settings_schema_has_key")
+	g.get_bool = cast(proc "c" (rawptr, cstring) -> i32)dynlib.symbol_address(lib, "g_settings_get_boolean")
+	g.get_double = cast(proc "c" (rawptr, cstring) -> f64)dynlib.symbol_address(lib, "g_settings_get_double")
+	g.get_string = cast(proc "c" (rawptr, cstring) -> cstring)dynlib.symbol_address(lib, "g_settings_get_string")
+	g.g_free = cast(proc "c" (rawptr))dynlib.symbol_address(lib, "g_free")
+	if source == nil || lookup == nil || create == nil || g.has == nil || g.get_bool == nil ||
+	   g.get_double == nil || g.get_string == nil || g.g_free == nil {
 		return
 	}
-
 	src := source()
 	if src == nil { return }
+	if g.iface_schema = lookup(src, "org.gnome.desktop.interface", 1); g.iface_schema != nil {
+		g.iface = create(g.iface_schema, nil, nil)
+	}
+	if g.a11y_schema = lookup(src, "org.gnome.desktop.a11y.interface", 1); g.a11y_schema != nil {
+		g.a11y = create(g.a11y_schema, nil, nil)
+	}
+	g.ok = true
+}
+
+@(private = "file")
+linux_query_gsettings :: proc(out: ^dagda.System_Appearance) {
+	sync.once_do(&linux_gsettings.once, linux_gsettings_open)
+	g := &linux_gsettings
+	if !g.ok { return }
+	has, get_bool, get_double, get_string, g_free := g.has, g.get_bool, g.get_double, g.get_string, g.g_free
 
 	// 1. org.gnome.desktop.interface: color-scheme, text-scaling-factor, enable-animations, accent-color
-	if schema := lookup(src, "org.gnome.desktop.interface", 1); schema != nil {
-		defer release_schema(schema)
-		if settings := create(schema, nil, nil); settings != nil {
-			defer release(settings)
+	if schema := g.iface_schema; schema != nil {
+		if settings := g.iface; settings != nil {
 			if out.color_scheme == .Unspecified && has(schema, "color-scheme") != 0 {
 				if cs := get_string(settings, "color-scheme"); cs != nil {
 					s := string(cs)
@@ -95,10 +130,8 @@ linux_query_gsettings :: proc(out: ^dagda.System_Appearance) {
 	}
 
 	// 2. org.gnome.desktop.a11y.interface: high-contrast, reduced-transparency
-	if schema := lookup(src, "org.gnome.desktop.a11y.interface", 1); schema != nil {
-		defer release_schema(schema)
-		if settings := create(schema, nil, nil); settings != nil {
-			defer release(settings)
+	if schema := g.a11y_schema; schema != nil {
+		if settings := g.a11y; settings != nil {
 			if has(schema, "high-contrast") != 0 && get_bool(settings, "high-contrast") != 0 {
 				out.contrast = .High
 			}

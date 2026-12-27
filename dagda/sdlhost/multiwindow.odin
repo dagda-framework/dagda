@@ -98,7 +98,9 @@ Window_Session :: struct {
 	video_driver:     string,
 	high_dpi:         bool,
 	srv:              driver.Server,
-	driver_waker:     driver.Waker, // wakes the loop for the driver sockets; see driver.Waker
+	driver_waker:     driver.Waker, // wakes the loop for the driver and a11y sockets; see driver.Waker
+	driver_waker_tried: bool,
+	wait_extra:       [dynamic]driver.Socket_Poll_Request, // a11y sockets for the waker, rebuilt each pass
 	// Set by multi_window_resolve immediately before a window-scoped host op runs.
 	routed_slot:      ^Window_Slot,
 	view_source:      driver.View_Source,
@@ -1459,6 +1461,7 @@ run_multi :: proc(app: Multi_App, opts: Run_Options = {}) -> int {
 			multi_window_destroy(session.windows[i])
 		}
 		delete(session.windows)
+		delete(session.wait_extra)
 		tray_destroy(&session.tray)
 		display_sim_destroy(&session.display_sim)
 	}
@@ -1501,6 +1504,7 @@ run_multi :: proc(app: Multi_App, opts: Run_Options = {}) -> int {
 		}
 		defer driver.server_stop(&session.srv)
 		if session.srv.active {
+			session.driver_waker_tried = true
 			_ = driver.waker_start(&session.driver_waker, host_wake)
 		}
 		// Declared after server_stop, so it runs first, while the sockets are open.
@@ -1627,8 +1631,30 @@ run_multi :: proc(app: Multi_App, opts: Run_Options = {}) -> int {
 		}
 
 		when DRIVER_ENABLED {
-			if session.srv.active && !driver.waker_arm(&session.driver_waker, &session.srv) {
-				wait_ms = min(wait_ms, 16) // nothing wakes the loop for the driver
+			// The waker also watches each window's a11y bus connection.
+			clear(&session.wait_extra)
+			for slot in session.windows {
+				if slot.closing {
+					continue
+				}
+				if fd, ok := a11y_wait_fd(&slot.host); ok {
+					append(&session.wait_extra, driver.Socket_Poll_Request{fd = driver.Socket_Handle(fd), want_read = true})
+				}
+			}
+			if session.srv.active || len(session.wait_extra) > 0 {
+				if !session.driver_waker_tried {
+					session.driver_waker_tried = true
+					_ = driver.waker_start(&session.driver_waker, host_wake)
+				}
+				if !driver.waker_arm(&session.driver_waker, &session.srv, session.wait_extra[:]) {
+					wait_ms = min(wait_ms, 16) // nothing wakes the loop for these sockets
+				}
+			}
+		} else {
+			for slot in session.windows {
+				if _, ok := a11y_wait_fd(&slot.host); ok && !slot.closing {
+					wait_ms = min(wait_ms, 16)
+				}
 			}
 		}
 		ev: sdl.Event
