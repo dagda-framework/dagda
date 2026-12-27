@@ -1051,6 +1051,14 @@ multi_dispatch_sdl_event :: proc(session: ^Window_Session, ev: ^sdl.Event) {
 		multi_tray_drain_clicks(session)
 		return
 	}
+	if host_is_wake_event(ev) {
+		return // the pass's polls after the wait do the work
+	}
+	for slot in session.windows {
+		if !slot.closing && a11y_is_wake_event(&slot.host, ev) {
+			return // the pass's a11y_poll runs the queued actions
+		}
+	}
 	// 1. Check per-window driver input markers, control-drop events, and rebuild wake events first.
 	for i := 0; i < len(session.windows); i += 1 {
 		slot := session.windows[i]
@@ -1416,6 +1424,7 @@ run_multi :: proc(app: Multi_App, opts: Run_Options = {}) -> int {
 		return 1
 	}
 	defer sdl.Quit()
+	host_wake_init()
 	if tracing {
 		tracer_watch(&tracer)
 	}
@@ -1572,7 +1581,7 @@ run_multi :: proc(app: Multi_App, opts: Run_Options = {}) -> int {
 	context.temp_allocator = temp_pass_allocator(&pass)
 	for session.running && !signal_is_stopped() {
 		defer temp_pass_end(&pass)
-		wait_ms: c.int = session.single_instance.active ? 16 : 100
+		wait_ms: c.int = session.single_instance.active ? 16 : HOST_IDLE_WAIT_MS
 		when DRIVER_ENABLED {
 			if session.srv.active || control_stdin_on {
 				wait_ms = 16
@@ -1599,11 +1608,14 @@ run_multi :: proc(app: Multi_App, opts: Run_Options = {}) -> int {
 				}
 				wait_ms = scroll_wait_ms(&slot.host, wait_ms)
 			}
-			if slot.host.a11y.active && wait_ms > 16 {
+			if a11y_needs_fast_poll(&slot.host) && wait_ms > 16 {
 				wait_ms = 16
 			}
+			if slot.host.notifications.active && wait_ms > HOST_NOTIFY_WAIT_MS {
+				wait_ms = HOST_NOTIFY_WAIT_MS
+			}
 			if !slot.host.clock.driven {
-				wait_ms = image_anim_wait_ms(&slot.host, now, host_clock_wait_ms(&slot.host, now, keymap_wait_ms(&slot.host, now, tooltip_wait_ms(&slot.host.tooltip, now, caret_wait_ms(&slot.host.caret_blink, now, wait_ms, slot.host.text_edit.focused)))))
+				wait_ms = appearance_wait_ms(&slot.host, now, session.video_driver, image_anim_wait_ms(&slot.host, now, host_clock_wait_ms(&slot.host, now, keymap_wait_ms(&slot.host, now, tooltip_wait_ms(&slot.host.tooltip, now, caret_wait_ms(&slot.host.caret_blink, now, wait_ms, slot.host.text_edit.focused))))))
 			}
 		}
 

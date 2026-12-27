@@ -51,11 +51,17 @@ run :: proc() -> int {
 		wait_pid             = args.wait_pid,
 		relaunch             = args.relaunch,
 		log_path             = args.log_path,
+		relaunch_args        = args.relaunch_args,
 	}
 	res := installer.apply_install(self_exe, opts)
 	defer installer.result_destroy(&res)
 	if !res.ok && len(res.error_message) > 0 {
 		fmt.eprintln("dagda-setup:", res.error_message)
+	}
+	// dagda/update runs this from its download folder (#428). Empty it now;
+	// the next update check removes the folder once this process has exited.
+	if len(args.cleanup_dir) > 0 {
+		_ = installer.finish_update_dir(args.cleanup_dir, self_exe)
 	}
 	return res.exit_code
 }

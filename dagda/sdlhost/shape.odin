@@ -270,7 +270,7 @@ shaper_ensure_styled :: proc(font: ^Font, s: ^Shaper, style: Font_Style_Face) {
 		return
 	}
 	s.styled_tried[style] = true
-	font_ensure_styled_faces(font)
+	font_ensure_styled_faces(font, style)
 	if font.styled_faces[style].face != nil {
 		if shape_face_load(&s.styled[style], font.styled_faces[style].path, font.styled_faces[style].face, &s.allocator) {
 			s.styled[style].styled, s.styled[style].fallback = style, -1
@@ -892,9 +892,7 @@ shape_line_build :: proc(font: ^Font, s: ^Shaper, line: ^Shaped_Line, start: int
 @(private = "file")
 line_needs_fallback :: proc(font: ^Font, runes: []rune, face: Run_Face, emoji: ^Emoji_Collect, cp_cluster: []i32) -> bool {
 	style := face.style
-	if style != .Regular {
-		font_ensure_styled_faces(font)
-	}
+	font_ensure_styled_faces(font, style)
 	sf := style != .Regular ? font.styled_faces[style].face : nil
 	ff, _ := font_family_style_face(font, face)
 	fam := font_family_faces(font, face)

@@ -15,6 +15,11 @@ Description :: struct {
 	mode:              Plan_Mode,
 	install_dir:       string,
 	ui_files:          int, // UI_Runtime entries in the payload
+	// Inno Setup (#428), appended last: inno_takeover, a per-user Inno
+	// install is upgraded in place; machine_wide_copy, a machine-wide one
+	// stays and this installs per user beside it.
+	inno_takeover:     bool,
+	machine_wide_copy: bool,
 }
 
 description_destroy :: proc(d: ^Description, allocator := context.allocator) {
@@ -53,11 +58,13 @@ describe_install :: proc(exe_path: string, opts: Apply_Options, allocator := con
 
 	d.name = strings.clone(m.name, allocator)
 	d.version = strings.clone(m.version, allocator)
-	d.installed_version = strings.clone(installed.present ? installed.version : "", allocator)
+	d.installed_version = strings.clone(plan.previous_version, allocator)
 	d.publisher = strings.clone(signature_trusted(exe_path) ? m.publisher : "", allocator)
 	d.mode = plan.mode
 	d.install_dir = strings.clone(plan.install_dir, allocator)
 	d.ui_files = count_ui_runtime(exe_path)
+	d.inno_takeover = plan.inno_takeover
+	d.machine_wide_copy = plan.machine_wide_copy
 	return d, .None
 }
 

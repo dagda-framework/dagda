@@ -110,8 +110,8 @@ Config :: struct {
 	max_manifest_bytes:  i64, // 0 means 256 KiB
 	max_artifact_bytes:  i64, // 0 means 2 GiB
 	// Arguments the relaunched app gets; nil means this process's own
-	// (os.args[1:]). Ignored on Windows, where the installer's helper starts
-	// the app without arguments.
+	// (os.args[1:]). On Windows a Dagda setup.exe passes them on; an Inno
+	// Setup installer's helper starts the app without arguments.
 	relaunch_args:       []string,
 	on_change:           Change_Handler,
 	user_data:           rawptr,
@@ -538,7 +538,11 @@ ensure_work_dir :: proc(u: ^Updater) -> bool {
 		u.work_dir = strings.clone(u.config.download_dir, u.allocator)
 		return true
 	}
-	dir, err := os.make_directory_temp("", "dagda-update-*", u.allocator)
+	// A Dagda setup.exe leaves its finished download folder behind (#428).
+	if tmp, terr := os.temp_directory(context.temp_allocator); terr == nil {
+		_ = sweep_finished_update_dirs(tmp)
+	}
+	dir, err := os.make_directory_temp("", UPDATE_DIR_PREFIX + "*", u.allocator)
 	if err != nil {
 		return false
 	}

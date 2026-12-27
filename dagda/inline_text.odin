@@ -71,6 +71,12 @@ Resolved_Text_Link :: struct {
 //   - width > 0 && height == 0: explicit width, height from aspect ratio.
 //   - width > 0 && height > 0: explicit width x height.
 // Negative or non-finite dimensions are treated as 0 (auto).
+//
+// alt says what the image shows, for agents and assistive technology
+// (borrowed, like the element's text). When image_id names no image, or its
+// image failed to decode, the host draws a missing-image mark in its place
+// instead of the font's empty glyph box, and the resolved run reports
+// missing = true. Pass image_id 0 for an image that did not load.
 Inline_Image :: struct {
 	id:       Object_Id,
 	start:    int,
@@ -78,6 +84,7 @@ Inline_Image :: struct {
 	image_id: u64,
 	width:    f32,
 	height:   f32,
+	alt:      string, // appended last
 }
 
 // Resolved_Inline_Image is one validated inline image run in
@@ -90,6 +97,7 @@ Resolved_Inline_Image :: struct {
 	resolved_height: f32,
 	bounds:          Rect,
 	has_bounds:      bool,
+	missing:         bool, // no image to draw: the missing-image mark is drawn
 }
 
 text_link_kind_valid :: proc(k: Text_Link_Kind) -> bool {

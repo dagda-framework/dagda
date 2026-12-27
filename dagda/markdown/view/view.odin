@@ -1051,19 +1051,25 @@ emit_links_and_images_for :: proc(v: ^View, owner_id: dagda.Object_Id, links: []
 			hover_style = {color = t.link_hover_color, underline = true},
 		})
 	}
-	if v.image_resolver != nil {
-		for im in imgs {
+	// Every inline image is declared, resolved or not: one the resolver
+	// cannot supply gets image_id 0, so the host draws its missing-image
+	// mark (not the font's empty box for U+FFFC) and drivers read its alt.
+	for im in imgs {
+		image_id: u64
+		if v.image_resolver != nil {
 			if res, ok := v.image_resolver(v.image_resolver_data, im.src); ok {
-				view_emit_inline_image(v, {
-					id       = owner_id,
-					start    = im.start,
-					end      = im.end,
-					image_id = res.image_id,
-					width    = 0, // auto-size to line ascender preserving aspect ratio
-					height   = 0,
-				})
+				image_id = res.image_id
 			}
 		}
+		view_emit_inline_image(v, {
+			id       = owner_id,
+			start    = im.start,
+			end      = im.end,
+			image_id = image_id,
+			width    = 0, // auto-size to line ascender preserving aspect ratio
+			height   = 0,
+			alt      = im.alt,
+		})
 	}
 }
 

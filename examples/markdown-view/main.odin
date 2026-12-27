@@ -39,7 +39,7 @@ DEFAULT_H :: 640
 
 FIXTURE_MARKDOWN :: `# Dagda Markdown View
 
-Welcome to **Dagda** *native* ***Markdown*** with ~~deprecated~~ styling, ` + "`inline_code`" + `, [Dagda Docs](https://dagda.dev/docs "Official Docs"), [Release Notes][rel], and <https://github.com/dagda-framework/dagda>. Status: ![ok](badge.png) and ![star](icon.svg).
+Welcome to **Dagda** *native* ***Markdown*** with ~~deprecated~~ styling, ` + "`inline_code`" + `, [Dagda Docs](https://dagda.dev/docs "Official Docs"), [Release Notes][rel], and <https://github.com/dagda-framework/dagda>. Status: ![ok](badge.png) and ![star](icon.svg). Offline: ![build chart](offline.png).
 
 Raw HTML is literal text: <script>alert("xss")</script> and <b>not bold</b>.
 

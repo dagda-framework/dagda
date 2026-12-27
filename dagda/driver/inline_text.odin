@@ -115,6 +115,13 @@ write_inline_images :: proc(b: ^strings.Builder, frame: dagda.Frame, el: dagda.R
 		strings.write_int(b, img.end)
 		strings.write_string(b, ",\"image_id\":")
 		strings.write_u64(b, img.image_id)
+		if len(img.alt) > 0 {
+			strings.write_string(b, ",\"alt\":")
+			write_json_string(b, img.alt)
+		}
+		if img.missing {
+			strings.write_string(b, ",\"missing\":true")
+		}
 		if img.has_bounds {
 			strings.write_string(b, ",\"width\":")
 			write_f32_exact(b, img.resolved_width)

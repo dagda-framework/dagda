@@ -8,6 +8,7 @@ on_console_ctrl :: proc "system" (ctrl_type: win.DWORD) -> win.BOOL {
 	switch ctrl_type {
 	case win.CTRL_C_EVENT, win.CTRL_BREAK_EVENT, win.CTRL_CLOSE_EVENT:
 		signal_mark_stopped()
+		host_wake() // the handler runs on its own thread, not in a signal
 		return true
 	}
 	return false

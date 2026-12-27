@@ -27,8 +27,10 @@ scroll_begin :: proc(ui: ^Ui, info: dagda.Object_Info, viewport: dagda.Rect) -> 
 
 // scroll_end makes everything built since scroll_begin the area's content.
 // content_height is how tall the content is; 0 measures it from what was
-// built, to the bottom of the lowest element plus pad.
-scroll_end :: proc(ui: ^Ui, a: ^Scroll_Area, content_height: f32 = 0, pad: f32 = 0) {
+// built, to the bottom of the lowest element plus pad. content_width is how
+// wide it is; 0 is the viewport's width. Content wider than the viewport
+// scrolls sideways too, by shift-wheel, trackpad and keys.
+scroll_end :: proc(ui: ^Ui, a: ^Scroll_Area, content_height: f32 = 0, pad: f32 = 0, content_width: f32 = 0) {
 	last := ui.n_elements
 	if a.first > last {
 		return
@@ -54,7 +56,7 @@ scroll_end :: proc(ui: ^Ui, a: ^Scroll_Area, content_height: f32 = 0, pad: f32 =
 		id           = a.info.id,
 		role         = a.info.role,
 		viewport     = a.viewport,
-		content_size = {a.viewport.width, max(h, a.viewport.height)},
+		content_size = {max(content_width, a.viewport.width), max(h, a.viewport.height)},
 		child_ids    = ui.scroll_children[start:ui.n_scroll_children],
 	}
 	ui.n_scroll_containers += 1

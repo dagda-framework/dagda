@@ -449,6 +449,11 @@ jobs:
           SDL_AUDIODRIVER: dummy
         run: python3 dagda/sdlhost/tests/signal_lifecycle_test.py
 
+      - name: Run the idle signal wake regression (#487)
+        env:
+          SDL_AUDIODRIVER: dummy
+        run: python3 dagda/sdlhost/tests/idle_signal_wake_test.py
+
       - name: Run the virtual-list 10,000-row scroll acceptance test (#154)
         env:
           SDL_AUDIODRIVER: dummy
@@ -614,6 +619,24 @@ jobs:
           ./scripts/odin.sh check examples/settings-form -collection:dagda=. -target:darwin_arm64
           ./scripts/odin.sh check examples/settings-form -collection:dagda=. -target:windows_amd64
           SDL_VIDEODRIVER=dummy python3 examples/settings-form/tests/e2e_settings_form.py
+
+      - name: Compact density, disabled controls and a custom widget (compact controls)
+        env:
+          SDL_AUDIODRIVER: dummy
+          NO_AT_BRIDGE: "1"
+        run: |
+          ./scripts/odin.sh check examples/compact-controls -collection:dagda=. -target:darwin_arm64
+          ./scripts/odin.sh check examples/compact-controls -collection:dagda=. -target:windows_amd64
+          SDL_VIDEODRIVER=dummy python3 examples/compact-controls/tests/e2e_compact_controls.py
+
+      - name: A dense spreadsheet formula bar, grid and cell inspector (grid inspector)
+        env:
+          SDL_AUDIODRIVER: dummy
+          NO_AT_BRIDGE: "1"
+        run: |
+          ./scripts/odin.sh check examples/grid-inspector -collection:dagda=. -target:darwin_arm64
+          ./scripts/odin.sh check examples/grid-inspector -collection:dagda=. -target:windows_amd64
+          SDL_VIDEODRIVER=dummy python3 examples/grid-inspector/tests/e2e_grid_inspector.py
 
       - name: Upload the control gallery captures
         if: always()
@@ -951,6 +974,7 @@ jobs:
           ./scripts/odin.sh check examples/markdown-view -collection:dagda=. -target:windows_amd64
           SDL_VIDEODRIVER=dummy DAGDA_DAMAGE_CHECK=1 python3 examples/markdown-view/tests/e2e_markdown_view.py
           SDL_VIDEODRIVER=offscreen DAGDA_DAMAGE_CHECK=1 python3 examples/markdown-view/tests/e2e_markdown_view.py
+          python3 examples/markdown-view/tests/atspi_inline_images_test.py
 
       - name: Check memory stays flat while scrolling, composing and switching windows
         env:
@@ -1064,6 +1088,15 @@ jobs:
         run: |
           SDL_VIDEODRIVER=dummy python3 examples/toolbar-colors/tests/e2e_toolbar_colors.py
           SDL_VIDEODRIVER=offscreen python3 examples/toolbar-colors/tests/e2e_toolbar_colors.py
+
+      - name: Run the slide inspector example end to end (pointer, keyboard and driver)
+        env:
+          SDL_AUDIODRIVER: dummy
+        run: |
+          ./scripts/odin.sh check examples/slide-inspector -collection:dagda=. -target:darwin_arm64
+          ./scripts/odin.sh check examples/slide-inspector -collection:dagda=. -target:windows_amd64
+          SDL_VIDEODRIVER=dummy python3 examples/slide-inspector/tests/e2e_slide_inspector.py
+          SDL_VIDEODRIVER=offscreen python3 examples/slide-inspector/tests/e2e_slide_inspector.py
 
       - name: Run the themed host chrome acceptance test (#238)
         env:
@@ -1241,6 +1274,14 @@ jobs:
           SDL_VIDEODRIVER=dummy python3 examples/styled-edit/tests/e2e_styled_edit.py
           SDL_VIDEODRIVER=offscreen python3 examples/styled-edit/tests/e2e_styled_edit.py
 
+      - name: Run the writer toolbar acceptance test
+        env:
+          SDL_AUDIODRIVER: dummy
+        run: |
+          ./scripts/odin.sh test examples/writer-toolbar -collection:dagda=. -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
+          SDL_VIDEODRIVER=dummy python3 examples/writer-toolbar/tests/e2e_writer_toolbar.py
+          SDL_VIDEODRIVER=offscreen python3 examples/writer-toolbar/tests/e2e_writer_toolbar.py
+
       - name: Run the multiwindow acceptance test (#180)
         env:
           SDL_AUDIODRIVER: dummy
@@ -1361,6 +1402,11 @@ jobs:
           SDL_VIDEODRIVER: dummy
           SDL_AUDIODRIVER: dummy
         run: python3 dagda/sdlhost/tests/signal_lifecycle_test.py
+
+      - name: Run the idle signal wake regression (#487)
+        env:
+          SDL_AUDIODRIVER: dummy
+        run: python3 dagda/sdlhost/tests/idle_signal_wake_test.py
 
       - name: Capture the counter through the driver and headless (#146)
         env:

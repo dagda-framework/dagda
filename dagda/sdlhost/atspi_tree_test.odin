@@ -20,15 +20,15 @@ test_atspi_table_children :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(tree.children[nil]), 1)
 	testing.expect_value(t, len(tree.children[0]), 2)
 	for node in nodes {
-		ref := Atspi_Ref{node.id, false}
+		ref := Atspi_Ref{node.id, .Element}
 		pos := tree.positions[ref]
 		testing.expect(t, pos.parent == node.parent)
 		testing.expect_value(t, tree.children[node.parent][pos.sibling], ref)
 	}
 	testing.expect_value(t, tree.children[0][0].id, dagda.Object_Id(5))
 	testing.expect_value(t, tree.children[0][1].id, dagda.Object_Id(4))
-	testing.expect_value(t, tree.children[3][0], Atspi_Ref{9, true})
-	testing.expect_value(t, tree.children[3][1], Atspi_Ref{2, false})
+	testing.expect_value(t, tree.children[3][0], Atspi_Ref{9, .Link})
+	testing.expect_value(t, tree.children[3][1], Atspi_Ref{2, .Element})
 }
 
 @(test)
@@ -64,4 +64,32 @@ test_atspi_walk_10000_nodes :: proc(t: ^testing.T) {
 	}
 	testing.expect_value(t, visits, count)
 	testing.expect_value(t, edges, count - 1)
+}
+
+// Inline images with alt text are AT-SPI children of their label, after its
+// links and before its element children; an image without alt is decorative
+// and is not exposed.
+@(test)
+test_atspi_inline_image_children :: proc(t: ^testing.T) {
+	elements := [?]dagda.Resolved_Element{{info = {id = 3}, kind = .Label}, {info = {id = 2}, kind = .Label}}
+	nodes := [?]Accessibility_Node{{id = 2, parent = 3}}
+	links := [?]dagda.Resolved_Text_Link{{id = 3, action_id = 9}}
+	images := [?]dagda.Resolved_Inline_Image{
+		{spec = {id = 3, start = 4, end = 7, alt = "Build chart"}},
+		{spec = {id = 3, start = 10, end = 13}}, // no alt: decorative
+	}
+	tree: Atspi_Tree
+	defer atspi_tree_destroy(&tree)
+	testing.expect(t, atspi_tree_build(&tree, {elements = elements[:], text_links = links[:], inline_images = images[:]}, nodes[:]))
+	kids := tree.children[3]
+	testing.expect_value(t, len(kids), 3)
+	if len(kids) != 3 { return }
+	img := Atspi_Ref{a11y_inline_image_id(3, 4), .Image}
+	testing.expect_value(t, kids[0], Atspi_Ref{9, .Link})
+	testing.expect_value(t, kids[1], img)
+	testing.expect_value(t, kids[2], Atspi_Ref{2, .Element})
+	pos := tree.positions[img]
+	testing.expect(t, pos.parent == dagda.Object_Id(3))
+	testing.expect_value(t, pos.frame_index, 0)
+	testing.expect_value(t, pos.sibling, 1)
 }

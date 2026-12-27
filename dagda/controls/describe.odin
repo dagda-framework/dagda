@@ -7,6 +7,7 @@ Description :: struct {
 	role:  string, // the element's role, as drivers see it
 	kind:  string, // a friendly kind: "Slider", "Switch", "Text field", "List row"
 	value: string, // its value as shown: "40%", "On", the field's text, "Selected"
+	disabled: bool, // shown but unavailable
 }
 
 // describe names the control the Ui built for id and its current value, for
@@ -27,9 +28,17 @@ describe :: proc(ui: ^Ui, id: dagda.Object_Id) -> (d: Description, ok: bool) {
 			return d, true
 		}
 	}
+	// A disabled field is styled as a field but is not an edit target.
+	for fs in ui.field_styles[:ui.n_field_styles] {
+		if fs.id == id {
+			d.kind, d.disabled = "Text field", true
+			return d, true
+		}
+	}
 	d.value = ""
 	h := find_hit(ui, id) or_return
 	d.kind = h.name
+	d.disabled = h.disabled
 	if len(d.kind) == 0 {
 		switch h.kind {
 		case .Button, .Dialog_Button: d.kind = "Button"

@@ -4,6 +4,61 @@ Changes between releases that can stop an existing app from compiling or
 change what it receives. Each section says what changed, how to fix your
 code and how to check the fix.
 
+## v0.28.0: missing inline images and alt text
+
+- **What changed:**
+  - `dagda.Inline_Image` gains `alt` (appended last) and
+    `Resolved_Inline_Image` gains `missing`.
+  - An inline image whose `image_id` names no image, or whose image
+    failed to decode, draws the bundled image icon in the text colour
+    instead of leaving an empty gap. Driver
+    `inspect` and `tree` add `"alt"` and `"missing":true` to such runs.
+  - The markdown view declares every inline image, resolved or not, with
+    its alt text; an unresolved one has `image_id` 0 and shows the icon
+    instead of the font's empty box for U+FFFC. Snapshots of documents
+    with unresolved inline images change.
+  - `sdlhost.Accessibility_Role` gains `Image` (appended last). An inline
+    image with `alt` is a child image node of its label for screen readers
+    (`AXImage`, `ATSPI_ROLE_IMAGE`, UIA Image), named by its alt; one
+    without `alt` is decorative and has no node. A `switch` over
+    `Accessibility_Role` without `#partial` needs an `.Image` case.
+- **Fix:** nothing. To label your own inline images, set `alt`.
+- **Check:** `python3 examples/markdown-view/tests/e2e_markdown_view.py`
+  passes; its tree reports `"alt":"build chart","missing":true`.
+  `python3 examples/markdown-view/tests/atspi_inline_images_test.py` finds
+  the three images on the AT-SPI bus by their alt text.
+
+## v0.28.0: Windows updates run the Dagda installer directly
+
+- **What changed:**
+  - When the update is a Dagda `setup.exe` (`dagda-package.py windows
+    --installer dagda`), `dagda/update` starts it directly with
+    `--silent --wait-pid --cleanup-dir --log` (and `--relaunch
+    --relaunch-args` with relaunch), with no PowerShell. The relaunched
+    app gets the same arguments (`Config.relaunch_args`, or the app's
+    own), as on macOS and Linux; before, Windows started it without
+    arguments. The installer log is `%TEMP%\<app>-update.log`. An Inno
+    Setup `setup.exe` still goes through the PowerShell helper until
+    Inno support is removed (#429).
+  - A Dagda `setup.exe` takes over a per-user Inno Setup install of the
+    same app: same folder, and Inno's `unins000.exe`, `unins000.dat` and
+    `Uninstall\<app_id>_is1` key are removed after a successful install.
+    Over a machine-wide (HKLM) Inno install it installs a separate
+    per-user copy and says so.
+  - The setup stub accepts `--cleanup-dir <folder>` and
+    `--relaunch-args <command line>`. `installer.Apply_Options` gains
+    `relaunch_args`, `installer.Installed_State` gains `inno`,
+    `installer.Plan` gains `inno_takeover`, `after_success_files`,
+    `after_success_reg_ops` and `machine_wide_copy`, and
+    `installer.Description` gains `inno_takeover` and
+    `machine_wide_copy`. All are appended, so existing literals compile.
+- **Fix:** nothing in app code. If the relaunched app must not see an
+  argument it was started with, set `Config.relaunch_args` to the
+  arguments it should get. To move an app off Inno Setup, package it with `--installer dagda`;
+  installed copies are taken over by the next update.
+- **Check:** after an update on Windows, `%TEMP%\<app>-update.log` ends
+  with `Install succeeded`, and Apps & features lists the app once.
+
 ## v0.27.0: Inter is the default UI font
 
 - **What changed:**
@@ -124,6 +179,56 @@ code and how to check the fix.
   working by luck. `tests/memory/temp_memory_stability.py` shows the
   resident set staying flat while scrolling, composing and switching
   windows.
+
+## v0.27.0: italic faces load on first italic text
+
+With lazy font loading (`sdlhost.run`, `run_multi`, embedding), the first
+bold, Medium or Semibold text used to open every styled face, italics
+included. The upright faces (Bold, Medium, Semibold) and the italic faces
+(Italic, Bold_Italic) now open separately, so a window that draws bold
+but no italic text never opens the italic files. With the system font
+(Liberation Sans) and the bundled Inter, that saves about 230 to 480 KB
+of resident memory at startup in the label-selection, inline-links,
+mention-chips and controls-gallery examples.
+
+`sdlhost.Font` gains one internal field, `italic_pending`, after
+`styled_pending`. Fonts opened eagerly (`font_init_ex(lazy = false)`)
+still open every face at once.
+
+## v0.27.0: controls density, disabled states and custom widgets
+
+- **What changed:**
+  - `controls.Tokens` gains `density` (appended last), and `tokens` takes
+    `density := .Comfortable` after `high_contrast`. Code that builds
+    `Tokens` with positional fields or calls `tokens` with every argument
+    still compiles.
+  - `button`, `toolbar_button`, `checkbox`, `toggle_switch`, `slider`,
+    `segmented`, `select_trigger`, `select` and `text_input` take
+    `disabled := false` last. `Segment` gains `disabled`, and
+    `Description` gains `disabled`.
+  - `text_input` builds its field with the new `field`. Its output is the
+    same, except that an empty caption no longer adds an accessible node
+    with an empty name.
+  - `shape` takes `shadow` last.
+  - `field` takes `look: Field_Look` last (text size and colours, or no
+    box for a document body). `scroll_end` takes `content_width` last,
+    for content wider than the viewport. `text` takes `family` last.
+    New `focus_group` and `group_add` declare a Group focus scope.
+  - Compact density also takes one point off `font_small` (12 to 11) and
+    two off `font_heading` (15 to 13), so captions and section headings
+    shrink with the controls. Snapshots of compact apps change.
+- **Fix:** nothing, unless you wrote to the `Ui`'s tables to get these.
+  Replace the overwritten metrics with `set_density(ui, .Compact)`, faded
+  and disabled elements with `disabled = true`, edits to `ui.elements`,
+  `ui.button_styles`, `ui.toggles` or `ui.a11y` with the procs in
+  docs/controls.md#building-your-own-controls, edit targets with their
+  own field style with `field(look = ...)`, a scroll container's
+  `content_size` with `scroll_end(content_width = ...)`, `ui.text_families`
+  with `text(family = ...)`, and scopes appended after `ui_end` with
+  `focus_group`.
+- **Check:** `--snap` output of a Comfortable app that changes none of
+  these is byte-identical; `python3 examples/compact-controls/tests/e2e_compact_controls.py`
+  passes.
 
 ## v0.26.0: controls colours and field text (#471)
 

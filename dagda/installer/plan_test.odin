@@ -326,3 +326,91 @@ test_plan_upgrade_to_open_with_only_releases_stale_default :: proc(t: ^testing.T
 	v, found := find_reg_str(p.reg_ops, `Software\Classes\.dcounter\OpenWithProgids`, "dev.dagda.Counter.dcounter")
 	testing.expect(t, found && v == "")
 }
+
+@(private = "file")
+TAKEOVER_ENV :: Plan_Env{local_app_data = "C:\\Users\\u\\AppData\\Local", roaming_app_data = "C:\\Users\\u\\AppData\\Roaming"}
+
+// A per-user Inno install with no Dagda install is upgraded in place: same
+// folder, its owned-files list drives stale-file removal, and the Inno
+// uninstaller and _is1 key are removed only after success.
+@(test)
+test_plan_takes_over_per_user_inno_install :: proc(t: ^testing.T) {
+	prev := [?]string{"counter.exe", "SDL3.dll", "old-plugin.dll", ".dagda-installed-files"}
+	installed := Installed_State{inno = {
+		present              = true,
+		version              = "0.4.0",
+		install_dir          = "C:\\Users\\u\\AppData\\Local\\Programs\\Dagda Counter\\",
+		previous_owned_files = prev[:],
+	}}
+	p := plan_install(sample_manifest(), installed, TAKEOVER_ENV)
+	defer plan_destroy(&p)
+	testing.expect_value(t, p.mode, Plan_Mode.Upgrade)
+	testing.expect_value(t, p.previous_version, "0.4.0")
+	testing.expect_value(t, p.install_dir, "C:\\Users\\u\\AppData\\Local\\Programs\\Dagda Counter")
+	testing.expect(t, p.inno_takeover)
+	testing.expect(t, !p.machine_wide_copy)
+	testing.expect_value(t, len(p.obsolete_files), 1)
+	if len(p.obsolete_files) == 1 {
+		testing.expect_value(t, p.obsolete_files[0], "old-plugin.dll")
+	}
+	testing.expect_value(t, len(p.after_success_files), 2)
+	if len(p.after_success_files) == 2 {
+		testing.expect_value(t, p.after_success_files[0], "unins000.exe")
+		testing.expect_value(t, p.after_success_files[1], "unins000.dat")
+	}
+	testing.expect_value(t, len(p.after_success_reg_ops), 1)
+	if len(p.after_success_reg_ops) == 1 {
+		op := p.after_success_reg_ops[0]
+		testing.expect_value(t, op.kind, Reg_Op_Kind.Delete_Key_Tree)
+		testing.expect_value(t, op.subkey, "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\{A1B2C3D4-E5F6-4789-ABCD-0123456789AB}_is1")
+	}
+	// The Inno key is never deleted as part of the ordinary registry writes.
+	for op in p.reg_ops {
+		testing.expect(t, op.kind != .Delete_Key_Tree)
+	}
+}
+
+// A machine-wide Inno install is left alone: the app installs per user in
+// the default folder, and nothing of the other copy is scheduled for removal.
+@(test)
+test_plan_installs_beside_machine_wide_inno :: proc(t: ^testing.T) {
+	installed := Installed_State{inno = {machine_wide = true, machine_dir = "C:\\Program Files\\Dagda Counter"}}
+	p := plan_install(sample_manifest(), installed, TAKEOVER_ENV)
+	defer plan_destroy(&p)
+	testing.expect_value(t, p.mode, Plan_Mode.Install)
+	testing.expect(t, p.machine_wide_copy)
+	testing.expect(t, !p.inno_takeover)
+	testing.expect_value(t, p.install_dir, "C:\\Users\\u\\AppData\\Local\\Programs\\Dagda Counter")
+	testing.expect_value(t, len(p.after_success_files), 0)
+	testing.expect_value(t, len(p.after_success_reg_ops), 0)
+}
+
+// After a takeover the Dagda entry exists. A leftover _is1 entry for the same
+// folder is still cleaned up; one for another folder is not touched.
+@(test)
+test_plan_finishes_leftover_inno_entry_only_for_same_folder :: proc(t: ^testing.T) {
+	dir := "C:\\Users\\u\\AppData\\Local\\Programs\\Dagda Counter"
+	same := Installed_State{present = true, version = "0.5.0", install_dir = dir, inno = {present = true, version = "0.4.0", install_dir = "c:\\users\\u\\appdata\\local\\programs\\dagda counter\\"}}
+	p := plan_install(sample_manifest(), same, TAKEOVER_ENV)
+	defer plan_destroy(&p)
+	testing.expect(t, p.inno_takeover)
+	testing.expect_value(t, len(p.after_success_reg_ops), 1)
+
+	other := Installed_State{present = true, version = "0.5.0", install_dir = dir, inno = {present = true, version = "0.4.0", install_dir = "D:\\Apps\\Counter"}}
+	q := plan_install(sample_manifest(), other, TAKEOVER_ENV)
+	defer plan_destroy(&q)
+	testing.expect(t, !q.inno_takeover)
+	testing.expect_value(t, len(q.after_success_reg_ops), 0)
+	testing.expect_value(t, q.install_dir, dir)
+}
+
+// A newer Inno install refuses a downgrade and schedules nothing.
+@(test)
+test_plan_refuses_downgrade_over_newer_inno :: proc(t: ^testing.T) {
+	installed := Installed_State{inno = {present = true, version = "9.0.0", install_dir = "C:\\Apps\\Counter"}}
+	p := plan_install(sample_manifest(), installed, TAKEOVER_ENV)
+	defer plan_destroy(&p)
+	testing.expect_value(t, p.mode, Plan_Mode.Downgrade_Refused)
+	testing.expect_value(t, len(p.after_success_files), 0)
+	testing.expect_value(t, len(p.after_success_reg_ops), 0)
+}

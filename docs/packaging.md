@@ -187,6 +187,20 @@ to close it and retry.
   stayed open, 3 a newer version is installed, 4 the installer is damaged,
   5 bad arguments.
 
+**Moving from Inno Setup.** Switching an app to `--installer dagda` needs
+no step from its users. A Dagda `setup.exe`, run by hand or by
+[dagda/update](updates.md#install), finds a per-user Inno install of the
+same `windows.app_id` (its `Uninstall\<app_id>_is1` key), upgrades it in
+its folder and removes the files the old version listed in
+`.dagda-installed-files` but the new one does not ship. Only after the
+install succeeds does it delete Inno's `unins000.exe`, `unins000.dat` and
+`_is1` key, so a failed install leaves the Inno copy as it was. Apps &
+features then lists the app once, with the Dagda uninstaller. An Inno
+install for all users (in Program Files, under `HKLM`) cannot be changed
+without administrator rights, which Dagda never asks for: the installer
+says so in its window and log and installs a separate per-user copy; the
+user can remove the other one from Settings > Apps.
+
 ## 3. Signing and notarization
 
 There are three levels, and only the last one is trusted by other people's
