@@ -21,6 +21,32 @@ code and how to check the fix.
 - **Check:** run the test several times; it passes without depending on
   how quickly the reply comes back.
 
+## v0.30.0: Inno Setup is removed
+
+- **What changed:**
+  - `dagda-package.py windows` builds only the Dagda installer. The Inno
+    Setup backend that v0.29.0 deprecated is gone: `--installer inno`,
+    `--iscc` and `--require-installer` stop the run with an error that
+    says which flag to drop. `--installer dagda` still runs.
+  - `scripts/dagda_package/windows.package()` no longer takes
+    `installer_kind`, `iscc` or `require_installer`, and `inno_script`,
+    `find_iscc` and `owned_file_list` are gone.
+  - The portable `.zip` no longer holds `.dagda-installed-files`. Only
+    `setup.exe` installs it, so `dagda/update` reports an unzipped copy as
+    portable (`Not_Installable`), as [updates.md](updates.md#install)
+    describes.
+  - On Windows, `dagda/update` installs only a Dagda `setup.exe`. Any other
+    installer fails with `Install_Failed`; the PowerShell helper that ran
+    Inno installers is gone.
+- **Fix:** drop `--installer inno` and any `--iscc` (and
+  `--require-installer`) from your build scripts. Nothing else: your
+  users' existing Inno installs are taken over on their next install or
+  update ([installer.md](installer.md#taking-over-an-inno-setup-install)).
+- **Check:** your packaging script runs with no `dagda-package: error:`
+  line and writes `...-setup.exe`, with no Inno Setup installed. Apps &
+  features on a machine that had the Inno install lists the app once, and
+  its folder holds `uninstall.exe`, not `unins000.exe`.
+
 ## v0.29.0: Odin dev-2026-12a
 
 - **What changed:**

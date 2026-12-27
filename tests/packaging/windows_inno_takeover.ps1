@@ -1,18 +1,28 @@
 # Inno Setup -> Dagda installer takeover (#428), on a Windows runner.
 #
-#   pwsh tests/packaging/windows_inno_takeover.ps1 -Inno <inno setup.exe> -Dagda <later dagda setup.exe>
+#   pwsh tests/packaging/windows_inno_takeover.ps1 -Zip <portable zip of an older version> -Dagda <later dagda setup.exe>
 #
-# Installs the counter for the current user with the Inno Setup setup.exe,
-# then runs the Dagda setup.exe for a later version with no folder given.
-# It must find the Inno install by its Apps & features key
-# (Uninstall\<app_id>_is1), upgrade it in place and, once that succeeded,
-# remove Inno's uninstaller (unins000.exe, unins000.dat) and its key. Then
-# the app starts, and its own uninstall.exe removes it.
+# Inno Setup support is gone from the packager (#429), but apps installed
+# by its Inno installers (v0.29.0 and earlier) are still out there, so the
+# takeover stays tested. This lays out what such an install left behind,
+# with no Inno Setup on the runner: the app folder (from the portable zip),
+# the .dagda-installed-files list those installers wrote, Inno's
+# uninstaller files (unins000.exe, unins000.dat; stand-ins, never run) and
+# its per-user Apps & features key Uninstall\<app_id>_is1 with the values
+# Inno writes. Those are everything the takeover reads or removes
+# (dagda/installer read_inno_state, plan_install). The Inno installers also
+# wrote the file associations and the Start menu entry, under the same
+# names the Dagda installer writes, so the upgrade rewrites them anyway.
+#
+# Then it runs the Dagda setup.exe for a later version with no folder given.
+# It must find the install by its key, upgrade it in place and, once that
+# succeeded, remove Inno's uninstaller files and its key. Then the app
+# starts, and its own uninstall.exe removes it.
 #
 # Touches only what it creates: the install folder, the app's Apps &
 # features entries and Start menu shortcut, removed by the app's uninstaller.
 param(
-  [Parameter(Mandatory = $true)][string]$Inno,
+  [Parameter(Mandatory = $true)][string]$Zip,
   [Parameter(Mandatory = $true)][string]$Dagda
 )
 $ErrorActionPreference = 'Stop'
@@ -37,13 +47,34 @@ foreach ($k in $dagdaKey, $innoKey) { if (Test-Path $k) { throw "$k already exis
 if (Test-Path $installDir) { throw "$installDir already exists; refusing to install over it" }
 New-Item -ItemType Directory -Path $work | Out-Null
 
-Write-Host '== Inno Setup install (per user)'
-$log = Join-Path $work 'inno.log'
-$p = Start-Process -FilePath $Inno -Wait -PassThru -ArgumentList @(
-  '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/CURRENTUSER', "/DIR=`"$installDir`"", "/LOG=`"$log`"")
-if ($p.ExitCode -ne 0) { Get-Content $log -ErrorAction SilentlyContinue | Select-Object -Last 30; Fail "Inno setup exited $($p.ExitCode)" }
+Write-Host '== an Inno Setup install (per user), as the v0.29.0 installers left it'
+$unpack = Join-Path $work 'zip'
+Expand-Archive -Path $Zip -DestinationPath $unpack
+$top = Get-ChildItem -Directory $unpack | Select-Object -First 1
+if (-not $top -or -not ($top.Name -match '-(\d+\.\d+\.\d+)-windows-x64$')) { Fail "unexpected zip layout in $Zip" }
+$oldVer = $Matches[1]
+New-Item -ItemType Directory -Path $installDir | Out-Null
+Copy-Item -Path (Join-Path $top.FullName '*') -Destination $installDir -Recurse
+# Inno's uninstaller files. Stand-ins: the takeover deletes them and never runs them.
+Set-Content -Path (Join-Path $installDir 'unins000.exe') -Value 'stand-in for the Inno Setup uninstaller'
+Set-Content -Path (Join-Path $installDir 'unins000.dat') -Value 'stand-in for the Inno Setup uninstall log'
+# The list the Inno installers wrote: every file of that version, itself
+# included, with Windows separators and CRLF line ends.
+$owned = @(Get-ChildItem -Recurse -File $installDir | ForEach-Object { $_.FullName.Substring($installDir.Length + 1) } |
+  Where-Object { $_ -notlike 'unins000.*' }) + '.dagda-installed-files' | Sort-Object -Unique
+[IO.File]::WriteAllText((Join-Path $installDir '.dagda-installed-files'), (($owned -join "`r`n") + "`r`n"))
+# The values Inno Setup writes under HKCU for a per-user install.
+New-Item -Path $innoKey -Force | Out-Null
+$uninstaller = Join-Path $installDir 'unins000.exe'
+foreach ($v in @(
+    @('DisplayName', "$($manifest.name) $oldVer"), @('DisplayVersion', $oldVer), @('Publisher', $manifest.publisher),
+    @('InstallLocation', "$installDir\"), @('Inno Setup: App Path', $installDir),
+    @('Inno Setup: Setup Version', '6.4.3'), @('UninstallString', "`"$uninstaller`""),
+    @('QuietUninstallString', "`"$uninstaller`" /SILENT"), @('DisplayIcon', (Join-Path $installDir 'counter.ico')))) {
+  New-ItemProperty -Path $innoKey -Name $v[0] -Value $v[1] -PropertyType String -Force | Out-Null
+}
 foreach ($f in 'counter.exe', 'unins000.exe', 'unins000.dat', '.dagda-installed-files') {
-  if (-not (Test-Path (Join-Path $installDir $f))) { Fail "Inno did not install $f" }
+  if (-not (Test-Path (Join-Path $installDir $f))) { Fail "the Inno install has no $f" }
 }
 $innoVer = (Get-ItemProperty $innoKey).DisplayVersion
 Write-Host "  Inno install of $innoVer in $installDir"

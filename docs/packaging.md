@@ -90,7 +90,7 @@ python3 "$DAGDA/scripts/dagda-package.py" macos --manifest package.json --binary
 
 ```powershell
 # Windows (MSVC build tools for the VC runtime; the installer is built with
-# the pinned Odin compiler from scripts/setup-odin.ps1, no Inno Setup)
+# the pinned Odin compiler from scripts/setup-odin.ps1, and needs no other tool)
 python "$env:DAGDA\scripts\dagda-package.py" windows --manifest package.json --binary my-app.exe `
   --dll-dir C:\vcpkg\installed\x64-windows\bin --out dist
 ```
@@ -146,14 +146,11 @@ What each installer registers for a `document_types` entry, per extension
 
 On Windows, the extension's default under `Software\Classes` only takes
 effect when the user has not picked an app in "Open with"; Windows keeps
-that choice elsewhere and no installer changes it. The deprecated Inno
-Setup installer (`--installer inno`) writes the same keys. Inno Setup's own
-uninstall log cannot make a removal conditional, so its script leaves the
-extension's default and `Content Type` out of the log and removes them
-from `[Code]` with the same check. An app first installed by an Inno
-installer from an older Dagda, and never taken over, keeps that version's
-log entries, which remove both values unconditionally when it is
-uninstalled.
+that choice elsewhere and no installer changes it. The Inno Setup
+installers of v0.29.0 and earlier wrote the same keys, so taking over such
+an install rewrites them in place. An Inno install that was never taken
+over keeps its own uninstaller; uninstalling it with that removes the
+extension's default and `Content Type` as that version decided.
 
 ### The Windows installer
 
@@ -161,7 +158,8 @@ uninstalled.
 followed by your app compressed with xz. Opened normally, it shows a
 one-screen installer window written in Dagda; `--silent` installs with no
 window. [installer.md](installer.md) describes what it writes, its window,
-flags and exit codes, signing, and how it takes over Inno Setup installs.
+flags and exit codes, signing, and how it takes over the Inno Setup
+installs that Dagda v0.29.0 and earlier built.
 
 Packaging options:
 
@@ -174,13 +172,12 @@ Packaging options:
 - `--setup-stub <exe>` uses a prebuilt `tools/dagda-setup` instead of
   building it.
 
-**Inno Setup (deprecated).** `--installer inno` still builds the
-installer with Inno Setup 6 (`ISCC.exe`, found on `PATH`, in its default
-folders, or given with `--iscc`; `--require-installer` fails when it is
-missing). The packager prints a deprecation note, and the option goes in
-the next release. Users of an app you switch to the Dagda installer need
-to do nothing: its `setup.exe`, run by hand or by
-[dagda/update](updates.md#install), takes over their Inno install
+It is the only installer. Inno Setup support was removed in v0.30.0:
+`--installer inno`, `--iscc` and `--require-installer` now stop with an
+error that says what to drop ([upgrading.md](upgrading.md#v0300-inno-setup-is-removed)).
+Users who installed an earlier release with its Inno installer need to do
+nothing: the next `setup.exe`, run by hand or by
+[dagda/update](updates.md#install), takes over their install
 ([Taking over an Inno Setup install](installer.md#taking-over-an-inno-setup-install)).
 
 ## 3. Signing and notarization
@@ -328,7 +325,7 @@ That smoke:
 | package-linux | Ubuntu runner (has system SDL3) | packager unit tests; the AppImage run through FUSE still loads the bundled SDL3/FreeType rather than the system's |
 | clean-linux | stock `ubuntu:<runner release>` containers, proven free of SDL3, FreeType, ALSA, PulseAudio, X11, Wayland, xkbcommon, fonts and compilers | AppImage (no-FUSE extract-and-run mode); `install.sh` into `~/.local`; `ldd` resolves into the bundle; then, with only shared-mime-info/desktop-file-utils/gio added: desktop entry validates, `.dcounter` resolves to `application/x-dagda-counter` with the app as handler, reinstall replaces in place, uninstall leaves nothing |
 | package-macos / clean-macos | the self-hosted macOS 26 runner when it is enabled for the run, otherwise macOS 15 runners; the clean one launches the app under `sandbox-exec` with reads of Homebrew, `/usr/local`, Xcode and `/Library/Developer` denied (nothing on the host is changed; safe to run on a personal Mac, where it installs into a temp folder instead of `/Applications`) | `.dmg` mounts and installs to `/Applications` (hosted runner only, refused if already present); `codesign --verify --deep --strict`; ad hoc vs. test-certificate leaf; hardened runtime, no Team ID and `disable-library-validation` on the test build only; LaunchServices registers the UTI; Gatekeeper **rejects** both (expected); nothing mapped from Homebrew, `/usr/local`, Xcode or `/Library/Developer` |
-| package-windows / clean-windows | Windows Server 2025 runners; the clean one has no vcpkg packages and no SDL3/FreeType on PATH | each of the following for the Dagda installer and for the deprecated Inno one: unsigned zip in a path with spaces passes `check-windows` and runs; test-signed installer installs per user into a path with spaces; signer of exe, DLLs, installer and uninstaller is the test certificate (reported untrusted, expected), VC runtime keeps Microsoft's valid signature; `.dcounter` association and Start menu entry; `.dshared` (`open_with_only`) in Open with only, releasing a default an earlier version left; upgrade 0.5.0 → 0.5.1 keeps an unrelated `user-sentinel.dll` and removes only a file the previous version owned; uninstall removes app, ProgIDs, Open with entries and the uninstall entry, keeps the sentinel, and keeps another app's `.dcounter` and `.dshared` defaults. Also: an install through the installer window driven by `dagda-client`, a takeover of a per-user Inno install, and an update through `dagda/update` from a Dagda and from an Inno install |
+| package-windows / clean-windows | Windows Server 2025 runners; the clean one has no vcpkg packages and no SDL3/FreeType on PATH | each of the following: unsigned zip in a path with spaces passes `check-windows` and runs; test-signed installer installs per user into a path with spaces; signer of exe, DLLs, installer and uninstaller is the test certificate (reported untrusted, expected), VC runtime keeps Microsoft's valid signature; `.dcounter` association and Start menu entry; `.dshared` (`open_with_only`) in Open with only, releasing a default an earlier version left; upgrade 0.5.0 → 0.5.1 keeps an unrelated `user-sentinel.dll` and removes only a file the previous version owned; uninstall removes app, ProgIDs, Open with entries and the uninstall entry, keeps the sentinel, and keeps another app's `.dcounter` and `.dshared` defaults. Also: an install through the installer window driven by `dagda-client`, a takeover of a per-user Inno install (laid out as the Inno installers left it; no Inno Setup on the runner), and an update through `dagda/update` from a Dagda and from such an Inno install |
 
 **Not proven by CI, needs publisher evidence:**
 

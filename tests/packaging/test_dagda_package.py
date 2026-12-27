@@ -306,31 +306,11 @@ class WindowsTests(unittest.TestCase):
             "D:\\VS Build Tools\\2022",
         ])
 
-    def test_upgrade_cleanup_only_touches_previously_owned_files(self):
-        with tempfile.TemporaryDirectory() as t:
-            stage = Path(t) / "My App"
-            (stage / "licenses").mkdir(parents=True)
-            for f in ["counter.exe", "SDL3.dll", "licenses/SDL3--copyright"]:
-                (stage / f).write_text("x")
-            owned = windows.owned_file_list(stage)
-        self.assertEqual(owned, [".dagda-installed-files", "counter.exe", "licenses\\SDL3--copyright", "SDL3.dll"])
-        m = manifest.load(COUNTER)
-        s = windows.inno_script(m, Path("C:/Build Dir/stage"), Path("C:/Build Dir/out"), "counter.ico",
-                                sign=False, owned_files=owned)
-        self.assertNotIn("[InstallDelete]", s)
-        self.assertNotIn("*.dll", s)
-        self.assertIn("[Code]", s)
-        self.assertIn("if CompareText(F, 'SDL3.dll') = 0 then Result := True;", s)
-        self.assertIn("ExpandConstant('{app}\\.dagda-installed-files')", s)
-        self.assertIn("SafeRelative(F) and not ShippedByThisVersion(F)", s)
-        self.assertIn("Pos('..', F) = 0", s)
-        self.assertIn(f'Source: "{Path("C:/Build Dir/stage")}\\*"', s)   # spaces survive, either separator
-
     def test_check_folder_verifies_os_classification_against_system_dir(self):
         imports = {
             "counter.exe": ["KERNEL32.dll", "SDL3.dll", "api-ms-win-crt-runtime-l1-1-0.dll"],
             "SDL3.dll": ["USER32.dll", "VCRUNTIME140.dll"],
-            "unins000.exe": ["mpr.dll", "msimg32.dll", "kernel32.dll"],
+            "helper.exe": ["mpr.dll", "msimg32.dll", "kernel32.dll"],
         }
         real_read = windows.pe.read
         windows.pe.read = lambda p: pe.PEInfo(machine=0x8664, imports=imports.get(Path(p).name, []),
@@ -339,7 +319,7 @@ class WindowsTests(unittest.TestCase):
             with tempfile.TemporaryDirectory() as t:
                 app, sys32 = Path(t) / "App With Spaces", Path(t) / "System32"
                 app.mkdir(); sys32.mkdir()
-                for n in ["counter.exe", "SDL3.dll", "unins000.exe"]:
+                for n in ["counter.exe", "SDL3.dll", "helper.exe"]:
                     (app / n).write_bytes(b"MZ")
                 # No system dir: classification alone; the VC runtime is missing from the folder.
                 self.assertEqual(windows.check_folder(app), ["SDL3.dll -> VCRUNTIME140.dll"])
@@ -350,7 +330,7 @@ class WindowsTests(unittest.TestCase):
                     (sys32 / n).write_bytes(b"MZ")
                 problems = windows.check_folder(app, sys32)
                 self.assertEqual(len(problems), 1)
-                self.assertIn("unins000.exe -> msimg32.dll (classified as part of Windows, but not in", problems[0])
+                self.assertIn("helper.exe -> msimg32.dll (classified as part of Windows, but not in", problems[0])
                 (sys32 / "MSIMG32.DLL").write_bytes(b"MZ")
                 self.assertEqual(windows.check_folder(app, sys32), [])
                 self.assertEqual(windows.os_imports(app), ["kernel32.dll", "mpr.dll", "msimg32.dll", "user32.dll"])
@@ -358,57 +338,12 @@ class WindowsTests(unittest.TestCase):
             windows.pe.read = real_read
 
     def test_os_dlls(self):
-        # mpr/msimg32: imported by Inno Setup's unins000.exe, which sits in the installed folder.
+        # mpr/msimg32: part of Windows, so a bundled file importing them needs nothing else.
         for name in ["KERNEL32.dll", "api-ms-win-crt-runtime-l1-1-0.dll", "USER32.dll", "ucrtbase.dll",
                      "mpr.dll", "MSIMG32.dll", "icu.dll"]:
             self.assertTrue(windows.is_os_dll(name), name)
         for name in ["SDL3.dll", "freetype.dll", "VCRUNTIME140.dll", "MSVCP140.dll", "zlib1.dll"]:
             self.assertFalse(windows.is_os_dll(name), name)
-
-    def test_inno_script(self):
-        m = manifest.load(COUNTER)
-        s = windows.inno_script(m, Path("C:/stage"), Path("C:/out"), "counter.ico", sign=False)
-        self.assertIn("AppId={{" + m.windows_app_id[1:], s)
-        self.assertIn("PrivilegesRequired=lowest", s)
-        self.assertIn("ChangesAssociations=yes", s)
-        self.assertIn('Subkey: "Software\\Classes\\.dcounter\\OpenWithProgids"', s)
-        self.assertIn('ValueData: """{app}\\counter.exe"""', s)
-        self.assertNotIn("SignTool", s)
-        cls = "Software\\Classes"
-        reg = [line for line in s.splitlines() if line.startswith("Root: HKA;")]
-        # Default type: .ext default and Content Type are written, but with no
-        # uninsdeletevalue: [Code] removes them only while they still name this app.
-        self.assertIn(f'Root: HKA; Subkey: "{cls}\\.dcounter"; ValueType: string; ValueName: ""; '
-                      'ValueData: "dev.dagda.Counter.dcounter"', reg)
-        self.assertIn(f'Root: HKA; Subkey: "{cls}\\.dcounter"; ValueType: string; ValueName: "Content Type"; '
-                      'ValueData: "application/x-dagda-counter"', reg)
-        self.assertIn(f'Root: HKA; Subkey: "{cls}\\.dcounter\\OpenWithProgids"; ValueType: string; '
-                      'ValueName: "dev.dagda.Counter.dcounter"; ValueData: ""; Flags: uninsdeletevalue', reg)
-        # open_with_only type: ProgID and OpenWithProgids only, nothing on .dshared itself.
-        self.assertEqual([line for line in reg if f'Subkey: "{cls}\\.dshared"' in line], [])
-        self.assertIn(f'Root: HKA; Subkey: "{cls}\\.dshared\\OpenWithProgids"; ValueType: string; '
-                      'ValueName: "dev.dagda.Counter.dshared"; ValueData: ""; Flags: uninsdeletevalue', reg)
-        self.assertIn(f'Root: HKA; Subkey: "{cls}\\dev.dagda.Counter.dshared"; ValueType: string; ValueName: ""; '
-                      'ValueData: "Dagda shared document"; Flags: uninsdeletekey', reg)
-        self.assertIn(f'Root: HKA; Subkey: "{cls}\\dev.dagda.Counter.dshared\\shell\\open\\command"; '
-                      'ValueType: string; ValueName: ""; ValueData: """{app}\\counter.exe"""', reg)
-        # [Code]: after install, release a default an earlier version claimed for
-        # .dshared; at uninstall, release .dcounter's only while it is still ours.
-        code = s[s.index("[Code]"):]
-        post = code[code.index("procedure ReleaseOpenWithOnlyDefaults"):code.index("procedure ReleaseOwnedDefaults")]
-        unin = code[code.index("procedure ReleaseOwnedDefaults"):code.index("procedure CurUninstallStepChanged")]
-        self.assertEqual(post.count("ReleaseIfOwned("), 1)
-        self.assertIn("ReleaseIfOwned('Software\\Classes\\.dshared', 'dev.dagda.Counter.dshared', "
-                      "'application/x-dagda-shared');", post)
-        self.assertEqual(unin.count("ReleaseIfOwned("), 1)
-        self.assertIn("ReleaseIfOwned('Software\\Classes\\.dcounter', 'dev.dagda.Counter.dcounter', "
-                      "'application/x-dagda-counter');", unin)
-        self.assertIn("if CurUninstallStep = usUninstall then ReleaseOwnedDefaults();", code)
-        self.assertIn("if CurStep = ssPostInstall then ReleaseOpenWithOnlyDefaults();", code)
-        self.assertIn("if CompareText(CurDefault, Owner) <> 0 then Exit;", code)
-        self.assertLess(code.index("DeleteValueIfOwned(Subkey, 'Content Type', Mime, ProgId);"),
-                        code.index("DeleteValueIfOwned(Subkey, '', ProgId, ProgId);"))
-        self.assertIn("SignTool=dagda", windows.inno_script(m, Path("C:/s"), Path("C:/o"), "c.ico", sign=True))
 
     def test_sign_command_validation(self):
         self.assertIsNone(windows.sign_command(None, None, None))
@@ -417,10 +352,6 @@ class WindowsTests(unittest.TestCase):
         for bad in ["not json", json.dumps(["tool", "sign"]), json.dumps("tool {file}")]:
             with self.assertRaises(PackagingError):
                 windows.sign_command(None, bad, None)
-
-    def test_inno_sign_param(self):
-        p = windows._inno_sign_param([r"C:\Program Files\x\signtool.exe", "sign", "/sha1", "AB", "{file}"])
-        self.assertEqual(p, r"dagda=$qC:\Program Files\x\signtool.exe$q sign /sha1 AB $f")
 
     @unittest.skipUnless(os.environ.get("DAGDA_TEST_PE"), "set DAGDA_TEST_PE to a built .exe")
     def test_pe_reader_on_real_binary(self):
@@ -445,7 +376,7 @@ class WindowsTests(unittest.TestCase):
         self.assertIn("freetype.dll", files)
         self.assertTrue(files["icon.png"].startswith(b"\x89PNG"))
 
-    def test_dagda_installer_cli_default_and_flag(self):
+    def test_dagda_installer_cli_default_and_removed_inno_flags(self):
         from contextlib import redirect_stderr
         from dagda_package import cli
         seen = {}
@@ -459,69 +390,61 @@ class WindowsTests(unittest.TestCase):
             with redirect_stderr(err):
                 code = cli.main(["windows", "--manifest", str(COUNTER), "--binary", str(Path(td) / "counter.exe"),
                                  "--out", str(Path(td) / out), *extra])
-            self.assertEqual(code, 0)
-            return err.getvalue()
+            return code, err.getvalue()
 
         try:
             with tempfile.TemporaryDirectory() as td, redirect_stdout(io.StringIO()):
                 (Path(td) / "counter.exe").write_bytes(b"MZ")
 
-                # The default is the Dagda installer, with no deprecation note.
-                err = run_windows(td, "out1")
-                self.assertEqual(seen.get("installer_kind"), "dagda")
+                # The Dagda installer, with nothing on stderr.
+                code, err = run_windows(td, "out1")
+                self.assertEqual((code, err), (0, ""))
                 self.assertIsNone(seen.get("setup_stub"))
-                self.assertEqual(err, "")
+                self.assertNotIn("installer_kind", seen)
 
+                # --installer dagda still runs, for build scripts that name it.
                 stub = Path(td) / "stub.exe"
                 stub.write_bytes(b"MZ")
-                err = run_windows(td, "out2", "--installer", "dagda", "--setup-stub", str(stub))
-                self.assertEqual(seen.get("installer_kind"), "dagda")
+                code, err = run_windows(td, "out2", "--installer", "dagda", "--setup-stub", str(stub))
+                self.assertEqual((code, err), (0, ""))
                 self.assertEqual(seen.get("setup_stub"), stub)
-                self.assertEqual(err, "")
 
-                # Inno still builds, with one deprecation line on stderr.
-                err = run_windows(td, "out3", "--installer", "inno", "--require-installer")
-                self.assertEqual(seen.get("installer_kind"), "inno")
-                self.assertTrue(seen.get("require_installer"))
-                self.assertEqual(err, cli.INNO_DEPRECATION + "\n")
-                self.assertIn("deprecated", err)
-                self.assertIn("removed in the next release", err)
-                self.assertIn("takes over existing Inno installs", err)
+                # Every removed Inno flag fails before packaging, saying what to do.
+                for extra, fix in ((["--installer", "inno"], "Drop --installer inno"),
+                                   (["--installer", "inno", "--no-installer"], "Drop --installer inno"),
+                                   (["--iscc", str(Path(td) / "ISCC.exe")], "Drop --iscc"),
+                                   (["--require-installer"], "drop --require-installer")):
+                    with self.subTest(extra=extra):
+                        code, err = run_windows(td, "out3", *extra)
+                        self.assertEqual(code, 1)
+                        self.assertEqual(seen, {})
+                        self.assertIn("Inno Setup support was removed in v0.30.0", err)
+                        self.assertIn("takes over existing Inno installs", err)
+                        self.assertIn(fix, err)
+                        self.assertIn("docs/", err)
+                        self.assertFalse((Path(td) / "out3").exists())
 
-                # No installer, no note.
-                self.assertEqual(run_windows(td, "out4", "--installer", "inno", "--no-installer"), "")
-
-                # --iscc without --installer inno builds the Dagda installer and says it ignored --iscc.
-                err = run_windows(td, "out5", "--iscc", str(Path(td) / "ISCC.exe"))
-                self.assertEqual(seen.get("installer_kind"), "dagda")
-                self.assertEqual(len(err.splitlines()), 1)
-                self.assertIn("--iscc is ignored", err)
-        finally:
-            windows.package, cli._require_host = real_package, real_host
-
-    def test_update_without_an_inno_installer_points_at_the_dagda_one(self):
-        from contextlib import redirect_stderr
-        from dagda_package import cli
-        real_package, real_host = windows.package, cli._require_host
-        windows.package = lambda *a, **kw: {}  # Inno Setup missing: no "installer" in the result
-        cli._require_host = lambda *_: None
-        try:
-            with tempfile.TemporaryDirectory() as td, redirect_stdout(io.StringIO()):
-                binary = Path(td) / "counter.exe"
-                binary.write_bytes(b"MZ")
-                err = io.StringIO()
-                with redirect_stderr(err):
-                    code = cli.main(["windows", "--manifest", str(COUNTER), "--binary", str(binary),
-                                     "--out", str(Path(td) / "out"), "--installer", "inno", "--update"])
+                code, err = run_windows(td, "out4", "--installer", "wix")
                 self.assertEqual(code, 1)
-                self.assertIn("Inno Setup was not found", err.getvalue())
-                self.assertIn("drop --installer inno", err.getvalue())
+                self.assertIn("the only installer is dagda", err)
+
+                # The removed flags are not offered in --help.
+                out = io.StringIO()
+                with redirect_stdout(out), self.assertRaises(SystemExit):
+                    cli.main(["windows", "--help"])
+                self.assertNotIn("--iscc", out.getvalue())
+                self.assertNotIn("--require-installer", out.getvalue())
+                self.assertNotIn("inno", out.getvalue().lower())
         finally:
             windows.package, cli._require_host = real_package, real_host
 
-    def test_package_defaults_to_the_dagda_installer(self):
+    def test_package_has_no_inno_backend(self):
         import inspect
-        self.assertEqual(inspect.signature(windows.package).parameters["installer_kind"].default, "dagda")
+        params = inspect.signature(windows.package).parameters
+        for gone in ("installer_kind", "iscc", "require_installer"):
+            self.assertNotIn(gone, params)
+        for gone in ("inno_script", "find_iscc", "owned_file_list"):
+            self.assertFalse(hasattr(windows, gone), gone)
 
     def test_dagda_installer_archive_and_footer_round_trip(self):
         import hashlib
@@ -790,8 +713,7 @@ class FileWriterTests(unittest.TestCase):
             d = Path(t)
             write_text(d / "x.desktop", linux.desktop_entry(m))
             write_text(d / "x.xml", linux.mime_xml(m))
-            write_text(d / "x.iss", windows.inno_script(m, d, d, "c.ico", sign=False,
-                                                         owned_files=["counter.exe"]))
+            write_text(d / "install.json", json.dumps(windows.install_manifest_dict(m, "c.ico", ["counter.exe"], 1)))
             with open(d / "Info.plist", "wb") as f:
                 plistlib.dump(macos.info_plist(m), f)
             icons.write_icns(m.icons, d / "x.icns")
@@ -871,7 +793,9 @@ class URLSchemePackagingTests(unittest.TestCase):
             self.assertIn("Exec=@PREFIX@/bin/counter %u\n", d2)
             self.assertIn("MimeType=x-scheme-handler/myapp;\n", d2)
 
-    def test_windows_inno_script_url_schemes(self):
+    def test_windows_install_manifest_url_schemes(self):
+        # The Dagda installer registers what install.json lists;
+        # dagda/installer/plan_test.odin checks the registry keys it writes.
         with tempfile.TemporaryDirectory() as t:
             m = manifest.load(write_manifest(
                 Path(t),
@@ -879,29 +803,11 @@ class URLSchemePackagingTests(unittest.TestCase):
                 opens_files=False,
                 url_schemes=[{"scheme": "dagda-demo", "name": "Dagda Demo link"}],
             ))
-            s = windows.inno_script(m, Path("C:/stage"), Path("C:/out"), "counter.ico", sign=False)
-            self.assertIn("ChangesAssociations=yes", s)
-            self.assertIn("[Registry]", s)
-            self.assertIn(
-                'Root: HKA; Subkey: "Software\\Classes\\dagda-demo"; ValueType: string; ValueName: ""; '
-                'ValueData: "URL:Dagda Demo link"; Flags: uninsdeletekey',
-                s,
-            )
-            self.assertIn(
-                'Root: HKA; Subkey: "Software\\Classes\\dagda-demo"; ValueType: string; '
-                'ValueName: "URL Protocol"; ValueData: ""',
-                s,
-            )
-            self.assertIn(
-                'Root: HKA; Subkey: "Software\\Classes\\dagda-demo\\DefaultIcon"; ValueType: string; '
-                'ValueName: ""; ValueData: "{app}\\counter.ico,0"',
-                s,
-            )
-            self.assertIn(
-                'Root: HKA; Subkey: "Software\\Classes\\dagda-demo\\shell\\open\\command"; ValueType: string; '
-                'ValueName: ""; ValueData: """{app}\\counter.exe"" ""%1"""',
-                s,
-            )
+            d = windows.install_manifest_dict(m, "counter.ico", ["counter.exe"], 1)
+            self.assertEqual(d["url_schemes"], [{"scheme": "dagda-demo", "name": "Dagda Demo link"}])
+            self.assertEqual(d["document_types"], [])
+            self.assertEqual(d["executable"], "counter.exe")
+            self.assertEqual(d["icon"], "counter.ico")
 
 
 class RedactionTests(unittest.TestCase):

@@ -35,13 +35,15 @@ directory, no network beyond 127.0.0.1):
      version from the same place, on the same socket, which reports 1.1.0,
      up_to_date under K2, and still refuses old key K1.
 
-On Windows (#428) a separate pass installs 1.0.0 for the current user with
-a setup.exe, as a person would, and updates it to 1.1.0, published as a
-Dagda setup.exe (`dagda-package.py windows --installer dagda --update`):
+On Windows (#428) a separate pass installs 1.0.0 for the current user and
+updates it to 1.1.0, published as a Dagda setup.exe
+(`dagda-package.py windows --update`):
 
-- once with 1.0.0 from a Dagda setup.exe, and once from an Inno Setup
-  setup.exe, so the update also takes over an Inno install (same folder;
-  unins000.exe, unins000.dat and the ..._is1 Apps & features key removed);
+- once with 1.0.0 from a Dagda setup.exe, as a person would, and once laid
+  out as an Inno Setup installer of v0.29.0 or earlier left it (app folder,
+  file list, unins000.exe and .dat stand-ins, the ..._is1 Apps & features
+  key; no Inno Setup needed), so the update also takes over an Inno install
+  (same folder; unins000.exe, unins000.dat and the _is1 key removed);
 - the updater starts the downloaded setup.exe directly; a process watcher
   checks that it is a child of the app and that no powershell.exe ran;
 - the relaunched 1.1.0 is back on the same socket (--relaunch-args), and
@@ -230,7 +232,7 @@ def main() -> int:
     ap.add_argument("--dll-dir", default=r"C:\vcpkg\installed\x64-windows\bin",
                     help="Windows: where the packager finds SDL3.dll and freetype.dll")
     ap.add_argument("--windows-from", choices=("dagda", "inno", "both"), default="both",
-                    help="Windows: which installer puts 1.0.0 in place")
+                    help="Windows: how 1.0.0 is put in place (inno: laid out as an Inno Setup install)")
     args = ap.parse_args()
 
     system = platform.system()

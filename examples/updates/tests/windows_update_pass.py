@@ -1,9 +1,10 @@
 """The Windows pass of updates_e2e_test.py (#428).
 
-Installs Dagda Updates 1.0.0 for the current user with a setup.exe (a Dagda
-one, or an Inno Setup one), then lets the running app check, download and
-install 1.1.0, published as a Dagda setup.exe, and relaunch. See the
-docstring of updates_e2e_test.py for what is checked.
+Installs Dagda Updates 1.0.0 for the current user (with a Dagda setup.exe,
+or laid out as an Inno Setup installer of v0.29.0 or earlier left it), then
+lets the running app check, download and install 1.1.0, published as a
+Dagda setup.exe, and relaunch. See the docstring of updates_e2e_test.py for
+what is checked.
 """
 from __future__ import annotations
 
@@ -15,6 +16,7 @@ import tempfile
 import threading
 import time
 import winreg
+import zipfile
 from ctypes import wintypes
 from pathlib import Path
 
@@ -141,6 +143,37 @@ def reg_values(path: str, root=winreg.HKEY_CURRENT_USER) -> dict | None:
         return None
 
 
+def lay_out_inno_install(zip_path: Path, install_dir: Path, version: str) -> None:
+    """What a per-user install by the Inno Setup installers (v0.29.0 and
+    earlier) left behind, with no Inno Setup: the app folder, the
+    .dagda-installed-files list, Inno's uninstaller files (stand-ins, never
+    run) and the HKCU Uninstall\\<app_id>_is1 key with the values Inno
+    writes. That is everything the takeover reads or removes (#428)."""
+    with zipfile.ZipFile(zip_path) as z:
+        top = z.namelist()[0].split("/", 1)[0]
+        for info in z.infolist():
+            rel = info.filename.split("/", 1)[1] if "/" in info.filename else ""
+            if not rel or info.is_dir():
+                continue
+            dest = install_dir / rel
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_bytes(z.read(info))
+    assert top.endswith(f"-{version}-windows-x64"), top
+    owned = sorted({str(p.relative_to(install_dir)) for p in install_dir.rglob("*") if p.is_file()}
+                   | {".dagda-installed-files"}, key=str.lower)
+    (install_dir / ".dagda-installed-files").write_bytes(("\r\n".join(owned) + "\r\n").encode("utf-8"))
+    (install_dir / "unins000.exe").write_text("stand-in for the Inno Setup uninstaller")
+    (install_dir / "unins000.dat").write_text("stand-in for the Inno Setup uninstall log")
+    uninstaller = install_dir / "unins000.exe"
+    with winreg.CreateKey(winreg.HKEY_CURRENT_USER, INNO_KEY) as k:
+        for name, value in (("DisplayName", f"{APP_NAME} {version}"), ("DisplayVersion", version),
+                            ("Publisher", "Dagda contributors"), ("InstallLocation", f"{install_dir}\\"),
+                            ("Inno Setup: App Path", str(install_dir)), ("Inno Setup: Setup Version", "6.4.3"),
+                            ("UninstallString", f'"{uninstaller}"'),
+                            ("QuietUninstallString", f'"{uninstaller}" /SILENT')):
+            winreg.SetValueEx(k, name, 0, winreg.REG_SZ, value)
+
+
 def run(args, installed_by: str, m) -> None:
     m.log(f"windows: 1.0.0 installed by the {installed_by} installer, updated by a Dagda setup.exe")
     local = Path(os.environ["LOCALAPPDATA"])
@@ -172,33 +205,29 @@ def run(args, installed_by: str, m) -> None:
 
         v1 = m.build_app(tmp / "build-1.0.0", "1.0.0", public)
         v2 = m.build_app(tmp / "build-1.1.0", "1.1.0", public)
-        common = ["windows", "--manifest", m.PACKAGE_JSON, "--dll-dir", args.dll_dir, "--require-installer"]
-        first = ["--installer", "inno"] if installed_by == "inno" else ["--installer", "dagda", "--no-setup-ui"]
-        m.run(m.PACKAGER + common + first + ["--binary", v1, "--version", "1.0.0", "--out", tmp / "dist-1.0.0"])
-        m.run(m.PACKAGER + common + ["--installer", "dagda", "--no-setup-ui", "--binary", v2, "--version", "1.1.0",
-                                     "--out", tmp / "dist-1.1.0", "--update"])
-        setup1 = next((tmp / "dist-1.0.0").glob("*-setup.exe"))
+        common = ["windows", "--manifest", m.PACKAGE_JSON, "--dll-dir", args.dll_dir, "--no-setup-ui"]
+        m.run(m.PACKAGER + common + ["--binary", v1, "--version", "1.0.0", "--out", tmp / "dist-1.0.0"])
+        m.run(m.PACKAGER + common + ["--binary", v2, "--version", "1.1.0", "--out", tmp / "dist-1.1.0", "--update"])
         fragment = tmp / "dist-1.1.0" / "update-windows-x64.json"
         m.run(m.PACKAGER + ["update-manifest", "--manifest", m.PACKAGE_JSON, "--version", "1.1.0", "--fragment", fragment,
                             "--notes", "The Windows end-to-end release", "--max-age", "30d",
                             "--key-file", key_file, "--public-key", public, "--out", tmp / "site"])
         m.run(m.PACKAGER + ["update-verify", "--dir", tmp / "site", "--public-key", public, "--app-id", m.APP_ID])
 
-        # 1. Install 1.0.0 for the current user, as a person would.
-        log1 = tmp / "install-1.0.0.log"
+        # 1. Install 1.0.0 for the current user, as a person would, or as an
+        #    Inno Setup installer of v0.29.0 or earlier left it.
         if installed_by == "inno":
-            cmd = [setup1, "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CURRENTUSER",
-                   f"/DIR={install_dir}", f"/LOG={log1}"]
+            lay_out_inno_install(next((tmp / "dist-1.0.0").glob("*-windows-x64.zip")), install_dir, "1.0.0")
         else:
-            cmd = [setup1, "--silent", "--log", log1]
-        code = subprocess.run([str(c) for c in cmd], timeout=300).returncode
-        if code != 0:
-            raise AssertionError(f"installing 1.0.0 exited {code}:\n" + (log1.read_text(errors="replace") if log1.exists() else ""))
+            log1 = tmp / "install-1.0.0.log"
+            setup1 = next((tmp / "dist-1.0.0").glob("*-setup.exe"))
+            code = subprocess.run([str(setup1), "--silent", "--log", str(log1)], timeout=300).returncode
+            if code != 0:
+                raise AssertionError(f"installing 1.0.0 exited {code}:\n" + (log1.read_text(errors="replace") if log1.exists() else ""))
         exe = install_dir / "updates.exe"
         assert exe.is_file(), f"{exe} was not installed"
         assert (install_dir / ".dagda-installed-files").is_file()
         if installed_by == "inno":
-            assert (install_dir / "unins000.exe").is_file(), "Inno did not write unins000.exe"
             inno = reg_values(INNO_KEY)
             assert inno and inno.get("DisplayVersion") == "1.0.0", inno
             assert reg_values(DAGDA_KEY) is None
@@ -299,11 +328,12 @@ def run(args, installed_by: str, m) -> None:
 def uninstall(install_dir: Path, m) -> None:
     """Remove what this pass installed, with the app's own uninstaller."""
     exe = install_dir / "updates.exe"
-    for uninstaller, flags in ((install_dir / "uninstall.exe", ["--silent"]),
-                               (install_dir / "unins000.exe", ["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"])):
-        if uninstaller.is_file():
-            subprocess.run([str(uninstaller), *flags], timeout=120)
-            break
+    if (install_dir / "uninstall.exe").is_file():
+        subprocess.run([str(install_dir / "uninstall.exe"), "--silent"], timeout=120)
+    elif (install_dir / "unins000.exe").is_file() and reg_values(INNO_KEY) is not None:
+        # The laid-out Inno install was not taken over: remove what this pass made.
+        shutil.rmtree(install_dir, ignore_errors=True)
+        winreg.DeleteKey(winreg.HKEY_CURRENT_USER, INNO_KEY)
     deadline = time.monotonic() + 60
     while exe.exists() and time.monotonic() < deadline:
         time.sleep(0.25)

@@ -28,8 +28,7 @@ param(
   [Parameter(Mandatory = $true)][string]$Signed,
   [Parameter(Mandatory = $true)][string]$Upgrade,
   [Parameter(Mandatory = $true)][string]$Client,
-  [Parameter(Mandatory = $true)][string]$TestCert,
-  [ValidateSet('dagda', 'inno')][string]$Installer = 'dagda'
+  [Parameter(Mandatory = $true)][string]$TestCert
 )
 $ErrorActionPreference = 'Stop'
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
@@ -44,14 +43,10 @@ $Client = (Resolve-Path $Client).Path
 $python = (Get-Command python).Source
 $powershell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
 
-$work = Join-Path $env:RUNNER_TEMP "dagda clean host $Installer"
+$work = Join-Path $env:RUNNER_TEMP 'dagda clean host'
 $installDir = Join-Path $env:LOCALAPPDATA 'Programs\Dagda Test Apps\Dagda Counter'
-$uninstExeName = if ($Installer -eq 'dagda') { 'uninstall.exe' } else { 'unins000.exe' }
-$uninstKey = if ($Installer -eq 'dagda') {
-  "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\$appGuid"
-} else {
-  "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\$($appGuid)_is1"
-}
+$uninstExeName = 'uninstall.exe'
+$uninstKey = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\$appGuid"
 if (Test-Path $work) { throw "$work already exists; refusing to reuse it" }
 if (Test-Path $installDir) { throw "$installDir already exists; refusing to install over it" }
 $dcounterKey = 'HKCU:\Software\Classes\.dcounter'
@@ -97,6 +92,8 @@ function Wait-Gone($path, $seconds) {
   if (Test-Path $path) { Fail "$path still exists after $seconds s" }
 }
 
+# The Inno Setup style flags on purpose: setup.exe accepts them so that
+# deployment scripts written for the earlier Inno installers keep working.
 function Install($setup, $label) {
   $log = Join-Path $work "install $label.log"
   $p = Start-Process -FilePath $setup -Wait -PassThru -ArgumentList @(
@@ -188,11 +185,9 @@ Set-ItemProperty -Path $dsharedKey -Name '(default)' -Value 'Other.App.dshared'
 $lnk = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\Dagda Counter.lnk'
 if (-not (Test-Path $lnk)) { Fail 'no Start menu shortcut' }
 $ver1 = (Get-ItemProperty $uninstKey).DisplayVersion
-Write-Host "  Start menu shortcut present; Apps & features ($Installer) lists version $ver1"
-if ($Installer -eq 'dagda') {
-  $aumidKey = 'HKCU:\Software\Classes\AppUserModelId\dev.dagda.Counter'
-  if (-not (Test-Path $aumidKey)) { Fail "AUMID key missing: $aumidKey" }
-}
+Write-Host "  Start menu shortcut present; Apps & features lists version $ver1"
+$aumidKey = 'HKCU:\Software\Classes\AppUserModelId\dev.dagda.Counter'
+if (-not (Test-Path $aumidKey)) { Fail "AUMID key missing: $aumidKey" }
 Invoke-Smoke $exe 'installed'
 
 Write-Host '== upgrade in place keeps unrelated files and removes only files the old version owned'
@@ -234,7 +229,7 @@ foreach ($k in "$dcounterKey\OpenWithProgids", "$dsharedKey\OpenWithProgids") {
 }
 Write-Host '  both ProgIDs and Open with entries removed; another app''s .dcounter and .dshared defaults kept'
 if (Test-Path $uninstKey) { Fail 'uninstall entry left behind' }
-if ($Installer -eq 'dagda' -and (Test-Path 'HKCU:\Software\Classes\AppUserModelId\dev.dagda.Counter')) { Fail 'AUMID key left behind' }
+if ((Test-Path 'HKCU:\Software\Classes\AppUserModelId\dev.dagda.Counter')) { Fail 'AUMID key left behind' }
 if (Test-Path $lnk) { Fail 'Start menu shortcut left behind' }
 if (-not (Test-Path $sentinel)) { Fail 'uninstall deleted an unrelated file' }
 Write-Host '  app files, ProgID, uninstall entry and shortcut removed; user-sentinel.dll kept'

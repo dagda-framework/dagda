@@ -97,8 +97,7 @@ platforms:
   `HKCU\Software\Classes\<scheme>` (`URL:<name>`, `URL Protocol`,
   `DefaultIcon`, and `shell\open\command` with `"%1"`) for the current
   user, tells Explorer that associations changed, and removes the key on
-  uninstall. The deprecated Inno Setup installer (`--installer inno`)
-  writes the same keys.
+  uninstall.
 
 ## Testing with the driver
 

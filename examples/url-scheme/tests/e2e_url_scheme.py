@@ -20,8 +20,8 @@ Checks:
   7. Headless `--snap` with a launch URL renders without touching the running
      single-instance channel.
   8. Packaging generators declare `dagda-demo` in macOS Info.plist, Linux
-     .desktop / AppImage, and the Windows Dagda installer's install.json (and
-     the deprecated Inno Setup .iss) from `examples/url-scheme/package.json`.
+     .desktop / AppImage, and the Windows Dagda installer's install.json
+     from `examples/url-scheme/package.json`.
 """
 
 import json
@@ -150,18 +150,11 @@ def check_packaging_manifest() -> None:
     assert "Exec=url-scheme %u\n" in appimage_desktop, appimage_desktop
     assert "MimeType=x-scheme-handler/dagda-demo;\n" in appimage_desktop, appimage_desktop
 
-    # The Dagda installer (the Windows default) registers what install.json
+    # The Dagda installer (the Windows installer) registers what install.json
     # lists; dagda/installer/plan_test.odin checks the registry keys it writes.
     install = pkg_windows.install_manifest_dict(m, "url-scheme.ico", ["url-scheme.exe"], 1)
     assert install["url_schemes"] == [{"scheme": "dagda-demo", "name": "Dagda URL Demo link"}], install
     assert install["executable"] == "url-scheme.exe", install
-
-    # The deprecated Inno Setup script still declares it too.
-    iss = pkg_windows.inno_script(m, Path("C:/stage"), Path("C:/out"), "url-scheme.ico", sign=False)
-    assert "ChangesAssociations=yes" in iss, iss
-    assert 'Subkey: "Software\\Classes\\dagda-demo"; ValueType: string; ValueName: "URL Protocol"; ValueData: ""' in iss, iss
-    assert 'ValueData: "URL:Dagda URL Demo link"' in iss, iss
-    assert 'ValueData: """{app}\\url-scheme.exe"" ""%1"""' in iss, iss
 
 
 def main() -> int:

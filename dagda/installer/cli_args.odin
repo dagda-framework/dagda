@@ -6,7 +6,8 @@ import "core:strings"
 // Stub_Args holds parsed command-line options for setup.exe / uninstall.exe.
 // Supports both native Dagda flags (--silent, --dir, ...) and Inno Setup
 // compatibility aliases (/VERYSILENT, /SUPPRESSMSGBOXES, /NORESTART,
-// /CURRENTUSER, /DIR=..., /LOG=...) so dagda/update works unchanged.
+// /CURRENTUSER, /DIR=..., /LOG=...), so deployment scripts written for the
+// Inno Setup installers of v0.29.0 and earlier keep working.
 Stub_Args :: struct {
 	silent:             bool,
 	uninstall:          bool,

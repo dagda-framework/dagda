@@ -1,7 +1,7 @@
 # The Windows installer
 
 `dagda-package.py windows` builds `<exe>-<version>-windows-x64-setup.exe`
-with the Dagda installer. It needs no Inno Setup or other installer tool,
+with the Dagda installer. It needs no separate installer tool,
 only the toolchain you build the app with. Packaging is covered in
 [packaging.md](packaging.md); this page is about what `setup.exe` does on
 the user's machine.
@@ -142,7 +142,8 @@ about an unsigned `setup.exe` when it was downloaded from the internet.
 
 ## Taking over an Inno Setup install
 
-Earlier Dagda releases built the installer with Inno Setup. A Dagda
+Dagda v0.29.0 and earlier could build the installer with Inno Setup
+(support was removed in v0.30.0). A Dagda
 `setup.exe`, run by hand or by [dagda/update](updates.md#install), finds
 an Inno install of the same `windows.app_id` by its
 `Uninstall\<app_id>_is1` key, and the user needs to do nothing:
@@ -171,7 +172,8 @@ installer does not own, and uninstalls
 ([`windows_clean_host.ps1`](../tests/packaging/windows_clean_host.ps1)).
 It also installs through the window driven by `dagda-client`
 ([`installer_window_e2e.py`](../tests/packaging/installer_window_e2e.py)),
-takes over a per-user Inno install
+takes over a per-user Inno install, laid out as those installers left it
+so the runner needs no Inno Setup
 ([`windows_inno_takeover.ps1`](../tests/packaging/windows_inno_takeover.ps1)),
 and updates an installed app through `dagda/update`
 ([`updates_e2e_test.py`](../examples/updates/tests/updates_e2e_test.py)).

@@ -429,15 +429,14 @@ server; leave it false in shipped builds.
 | --- | --- | --- | --- |
 | macOS | `.app` zipped with `ditto --keepParent` | Unzips beside the installed bundle (same volume), checks the bundle identifier equals `app_id`, the bundle version equals the manifest version, and `codesign --verify --deep --strict` passes, then swaps the two bundles in one atomic `renamex_np(RENAME_SWAP)` and removes the old one. Relaunch runs the new bundle's executable with the same arguments. | The bundle's folder is not writable by the user (for example an admin-installed `/Applications` app on a standard account), or macOS is running a quarantined copy from App Translocation (the user should move it to Applications). |
 | Linux | The AppImage | Copies it beside the running AppImage (`$APPIMAGE`), makes it executable and renames it over the old file. The running copy keeps its mounted image until it exits. Relaunch runs the new AppImage with the same arguments. | The app was installed from the tarball's `install.sh`, or runs from a build tree (no `$APPIMAGE`). |
-| Windows | The installer `setup.exe` (the [Dagda installer](installer.md); Inno Setup with the deprecated `--installer inno`) | The Dagda `setup.exe` (told apart by its payload footer) is started directly, with no shell: `setup.exe --silent --wait-pid <pid> --cleanup-dir <download folder> --log %TEMP%\<app>-update.log`, plus `--relaunch --relaunch-args <arguments>` with relaunch. It waits for the app to exit, upgrades in place (found by `windows.app_id`, [taking over an Inno Setup install](installer.md#taking-over-an-inno-setup-install) of the same app), empties the download folder and, with relaunch, starts the installed `.exe` with the same arguments. The next check removes the emptied folder. An Inno Setup `setup.exe` goes through a hidden PowerShell helper that waits for the app, runs it with `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART`, removes the download folder and starts the `.exe` without arguments; that path goes away with Inno Setup support in the next release. | The copy is the portable `.zip` (no `.dagda-installed-files` beside the `.exe`). |
+| Windows | The installer `setup.exe` (the [Dagda installer](installer.md)) | The Dagda `setup.exe` (told apart by its payload footer) is started directly, with no shell: `setup.exe --silent --wait-pid <pid> --cleanup-dir <download folder> --log %TEMP%\<app>-update.log`, plus `--relaunch --relaunch-args <arguments>` with relaunch. It waits for the app to exit, upgrades in place (found by `windows.app_id`, [taking over an Inno Setup install](installer.md#taking-over-an-inno-setup-install) of the same app), empties the download folder and, with relaunch, starts the installed `.exe` with the same arguments. The next check removes the emptied folder. Any other installer is refused with `Install_Failed`. | The copy is the portable `.zip` (no `.dagda-installed-files` beside the `.exe`). |
 
 `Config.install_path` overrides the detected target; the end-to-end test
 uses it to stay in a temporary folder. Nothing is installed with elevated
 rights: Dagda never asks for an administrator password.
 
 With relaunch, the helper is a child process that waits for this process to
-exit (`kill -0` on macOS and Linux; on Windows `setup.exe --wait-pid`, or
-`Wait-Process` in the Inno Setup helper), so the app
+exit (`kill -0` on macOS and Linux; on Windows `setup.exe --wait-pid`), so the app
 must exit after `Relaunching`. The `sdlhost` integration closes the window;
 `run` returns and `main` returns as usual. `App.on_close_request` is not
 asked again, so save before calling `install`.
@@ -559,8 +558,9 @@ does both.
   socket.
 
   On Windows (the package-windows job), a separate pass installs 1.0.0 with a Dagda `setup.exe` and,
-  separately, with an Inno Setup one, updates each to a Dagda `setup.exe`
-  1.1.0 (taking the Inno install over), checks that the updater started
+  separately, lays it out as an Inno Setup installer of v0.29.0 or earlier
+  left it, updates each to a Dagda `setup.exe` 1.1.0 (taking the Inno
+  install over), checks that the updater started
   `setup.exe` itself with no PowerShell, that the relaunched app is back on
   the same socket, and uninstalls with `uninstall.exe`.
 
