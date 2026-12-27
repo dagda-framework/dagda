@@ -4,6 +4,23 @@ Changes between releases that can stop an existing app from compiling or
 change what it receives. Each section says what changed, how to fix your
 code and how to check the fix.
 
+## v0.30.0: driver replies no longer wait for a frame
+
+- **What changed:** with vsync on, the host holds back a present that
+  comes less than one refresh interval after the last one, and keeps
+  answering events and driver requests until the interval is up. The
+  frame is drawn at once, so `inspect`, `tree` and `window-info` report
+  the new state straight after an `invoke`, but the reply to a read can
+  now arrive before that frame is presented. An idle app also answers
+  its driver socket at once instead of on a 16 ms poll (POSIX; Windows
+  still polls).
+- **Fix:** a test that counts presents (an `on_present` callback, or a
+  screenshot of the window) after a driver read must wait for the present
+  itself, for example by polling its count with a timeout, instead of
+  treating the read's reply as proof that the frame was presented.
+- **Check:** run the test several times; it passes without depending on
+  how quickly the reply comes back.
+
 ## v0.29.0: Odin dev-2026-12a
 
 - **What changed:**

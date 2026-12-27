@@ -26,6 +26,7 @@ Waker :: struct {
 	armed:   bool, // guarded by mutex
 	gen:     u64, // guarded by mutex; bumped on every arm
 	stop:    bool, // guarded by mutex
+	failed:  bool, // atomic; the thread's poll() failed and it has exited
 	scratch: [dynamic]Socket_Poll_Request, // host thread only
 }
 
@@ -58,10 +59,13 @@ waker_start :: proc(w: ^Waker, wake: proc "contextless" ()) -> bool {
 	return true
 }
 
-// waker_arm publishes the sockets srv waits on. Host thread only.
-waker_arm :: proc(w: ^Waker, srv: ^Server) {
-	if !w.active {
-		return
+// waker_arm publishes the sockets srv waits on and reports whether the
+// waker is live. False (never started, or its thread failed) means nothing
+// will wake the loop for the driver, so the caller must poll. Host thread
+// only.
+waker_arm :: proc(w: ^Waker, srv: ^Server) -> bool {
+	if !w.active || sync.atomic_load(&w.failed) {
+		return false
 	}
 	clear(&w.scratch)
 	server_wait_requests(srv, &w.scratch)
@@ -88,6 +92,7 @@ waker_arm :: proc(w: ^Waker, srv: ^Server) {
 		b := [1]u8{1}
 		_ = posix.write(w.pipe[1], raw_data(b[:]), 1)
 	}
+	return true
 }
 
 waker_stop :: proc(w: ^Waker) {
@@ -144,6 +149,8 @@ waker_main :: proc(t: ^thread.Thread) {
 			if posix.errno() == .EINTR {
 				continue
 			}
+			sync.atomic_store(&w.failed, true)
+			w.wake() // so the loop sees it and polls from now on
 			return
 		}
 		if pfds[0].revents != {} {

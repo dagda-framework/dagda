@@ -11,6 +11,8 @@ waker_start :: proc(w: ^Waker, wake: proc "contextless" ()) -> bool {
 	return false
 }
 
-waker_arm :: proc(w: ^Waker, srv: ^Server) {}
+waker_arm :: proc(w: ^Waker, srv: ^Server) -> bool {
+	return false
+}
 
 waker_stop :: proc(w: ^Waker) {}

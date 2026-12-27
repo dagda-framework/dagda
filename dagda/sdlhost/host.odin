@@ -5670,8 +5670,8 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 		eff_wait_ms = present_pace_wait_ms(&h, eff_wait_ms)
 		poll_wait_ms := h.clock.driven ? eff_wait_ms : appearance_wait_ms(&h, now, video_driver, image_anim_wait_ms(&h, now, host_clock_wait_ms(&h, now, keymap_wait_ms(&h, now, tooltip_wait_ms(&h.tooltip, now, caret_wait_ms(&h.caret_blink, now, eff_wait_ms, h.text_edit.focused))))))
 		when DRIVER_ENABLED {
-			if srv.active {
-				driver.waker_arm(&driver_waker, &srv)
+			if srv.active && !driver.waker_arm(&driver_waker, &srv) {
+				poll_wait_ms = min(poll_wait_ms, 16) // nothing wakes the loop for the driver
 			}
 		}
 		if sdl.WaitEventTimeout(&ev, poll_wait_ms) {

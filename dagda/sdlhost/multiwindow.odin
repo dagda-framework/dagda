@@ -1627,8 +1627,8 @@ run_multi :: proc(app: Multi_App, opts: Run_Options = {}) -> int {
 		}
 
 		when DRIVER_ENABLED {
-			if session.srv.active {
-				driver.waker_arm(&session.driver_waker, &session.srv)
+			if session.srv.active && !driver.waker_arm(&session.driver_waker, &session.srv) {
+				wait_ms = min(wait_ms, 16) // nothing wakes the loop for the driver
 			}
 		}
 		ev: sdl.Event
