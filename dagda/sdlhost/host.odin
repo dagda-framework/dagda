@@ -1242,6 +1242,7 @@ Host :: struct {
 	reduced_motion_override: Reduced_Motion_Override,
 	system_reduced_motion:   bool,
 	needs_redraw:         bool,
+	present_pace:         Present_Pace,
 	closing:              bool, // set by multi-window close before deferred teardown
 	frame_serial:         u64, // rebuilds so far; tree and capture report it
 	// Driver input (#148): input ops queued, and markers handled (see
@@ -2323,17 +2324,34 @@ host_save_screenshot :: proc(h: ^Host, path: string) -> bool {
 }
 
 host_render :: proc(h: ^Host, screenshot_path := "") -> bool {
-	draw_start := sdl.GetTicksNS()
+	ok, draw_start := host_render_draw(h, screenshot_path)
+	return host_render_submit(h, draw_start, ok)
+}
+
+// host_render_draw draws the frame into the backbuffer and syncs the window
+// state the frame implies (title bar, materials, IME area) without
+// presenting it; host_render_submit presents it. present_pace_present runs
+// them apart to hold back a present while serving events.
+@(private = "package")
+host_render_draw :: proc(h: ^Host, screenshot_path := "") -> (ok: bool, draw_start: u64) {
+	draw_start = sdl.GetTicksNS()
 	when FRAME_PROBE { if probe.active != .None { probe.draw_start = draw_start } }
 	title_bar_color_sync(h)
 	material_sync(h)
 	host_draw(h)
 	text_edit_update_ime_area(&h.text_edit, h.window, &h.font, h.frame, h.app.text_edit, h.app.editable_text_targets, h.app.multiline_text_targets)
 	edit_trace_frame(h)
-	ok := true
+	ok = true
 	if len(screenshot_path) > 0 {
 		ok = host_save_screenshot(h, screenshot_path)
 	}
+	h.needs_redraw = false
+	return
+}
+
+@(private = "package")
+host_render_submit :: proc(h: ^Host, draw_start: u64, drawn_ok: bool) -> bool {
+	ok := drawn_ok
 	present_start := sdl.GetTicksNS()
 	when FRAME_PROBE {
 		if probe.active != .None {
@@ -2344,6 +2362,9 @@ host_render :: proc(h: ^Host, screenshot_path := "") -> bool {
 	}
 	ok = sdl.RenderPresent(h.renderer) && ok
 	present_end := sdl.GetTicksNS()
+	if h.present_pace.enabled {
+		h.present_pace.last_ns = present_end
+	}
 	perf_finish_present(h, present_start - draw_start, present_end - present_start)
 	when ODIN_TEST {
 		sync.atomic_add(&test_present_count, 1)
@@ -2352,7 +2373,7 @@ host_render :: proc(h: ^Host, screenshot_path := "") -> bool {
 		probe_work.frames += 1
 		if probe.active != .None { probe_finish(h, ok) }
 	}
-	h.needs_redraw = false
+	h.present_pace.pending = false
 	return ok
 }
 
@@ -5056,7 +5077,7 @@ host_enable_vsync :: proc(h: ^Host, control_stdin, scripted: bool) {
 	if driver == nil || string(driver) == "dummy" {
 		return
 	}
-	_ = sdl.SetRenderVSync(h.renderer, 1)
+	h.present_pace.enabled = sdl.SetRenderVSync(h.renderer, 1)
 }
 
 // wheel_events_merge reports whether next continues the same scroll as ev:
@@ -5472,6 +5493,9 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 	startup_timing_phase(&startup_timing, &startup_timing.first_build_ms)
 
 	srv: driver.Server
+	// Wakes the loop when a driver socket needs it, so the loop need not
+	// poll the sockets every 16 ms.
+	driver_waker: driver.Waker
 	// Registered on every run, like the view ops, so a script's driver steps
 	// can see and answer dialogs (#191) as a socket client can. run_multi
 	// registers the same list (host_register_window_ops + app-scope ops).
@@ -5522,6 +5546,11 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 			}
 		}
 		defer driver.server_stop(&srv)
+		if srv.active {
+			_ = driver.waker_start(&driver_waker, host_wake)
+		}
+		// Declared after server_stop, so it runs first, while the sockets are open.
+		defer driver.waker_stop(&driver_waker)
 		registered_socket := ""
 		if len(socket_path) > 0 {
 			registered_socket = host_register_app(&h, socket_path, srv.policy.enabled)
@@ -5608,7 +5637,7 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 		wait_ms = c.int(min(idle, 60_000))
 	}
 	when DRIVER_ENABLED {
-		if srv.active || control_stdin_on {
+		if control_stdin_on || (srv.active && !driver_waker.active) {
 			wait_ms = 16
 		}
 	}
@@ -5638,7 +5667,13 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 			}
 			eff_wait_ms = scroll_wait_ms(&h, eff_wait_ms)
 		}
+		eff_wait_ms = present_pace_wait_ms(&h, eff_wait_ms)
 		poll_wait_ms := h.clock.driven ? eff_wait_ms : appearance_wait_ms(&h, now, video_driver, image_anim_wait_ms(&h, now, host_clock_wait_ms(&h, now, keymap_wait_ms(&h, now, tooltip_wait_ms(&h.tooltip, now, caret_wait_ms(&h.caret_blink, now, eff_wait_ms, h.text_edit.focused))))))
+		when DRIVER_ENABLED {
+			if srv.active && !driver.waker_arm(&driver_waker, &srv) {
+				poll_wait_ms = min(poll_wait_ms, 16) // nothing wakes the loop for the driver
+			}
+		}
 		if sdl.WaitEventTimeout(&ev, poll_wait_ms) {
 			for {
 				event_to_logical(&ev)
@@ -5911,8 +5946,8 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 		}
 		if running && image_anim_tick(&h, host_clock_now(&h)) { h.needs_redraw = true }
 		if running && tooltip_update(&h, host_clock_now(&h)) { h.needs_redraw = true }
-		if running && h.needs_redraw && !h.tray.window_hidden {
-			_ = host_present(&h)
+		if running && (h.needs_redraw || h.present_pace.pending) && !h.tray.window_hidden {
+			present_pace_present(&h)
 		}
 		when FRAME_PROBE { probe_checkpoint() }
 	}

@@ -454,6 +454,11 @@ jobs:
           SDL_AUDIODRIVER: dummy
         run: python3 dagda/sdlhost/tests/idle_signal_wake_test.py
 
+      - name: Run the idle driver wake regression (#487)
+        env:
+          SDL_AUDIODRIVER: dummy
+        run: python3 dagda/sdlhost/tests/driver_wake_test.py
+
       - name: Run the virtual-list 10,000-row scroll acceptance test (#154)
         env:
           SDL_AUDIODRIVER: dummy
@@ -1407,6 +1412,11 @@ jobs:
         env:
           SDL_AUDIODRIVER: dummy
         run: python3 dagda/sdlhost/tests/idle_signal_wake_test.py
+
+      - name: Run the idle driver wake regression (#487)
+        env:
+          SDL_AUDIODRIVER: dummy
+        run: python3 dagda/sdlhost/tests/driver_wake_test.py
 
       - name: Capture the counter through the driver and headless (#146)
         env:

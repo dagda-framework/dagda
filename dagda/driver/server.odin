@@ -348,6 +348,26 @@ single_window_resolve :: proc(ctx: rawptr, has_window: bool, window_id: u64) -> 
 	}, "", true
 }
 
+// server_wait_requests appends the sockets server_poll services, with the
+// same read and write interest: the listening socket, then each client that
+// can still send a request or has a reply left to write.
+server_wait_requests :: proc(srv: ^Server, out: ^[dynamic]Socket_Poll_Request) {
+	if !srv.active {
+		return
+	}
+	append(out, Socket_Poll_Request{fd = srv.listen_fd, want_read = true})
+	for client in srv.clients {
+		req := Socket_Poll_Request{
+			fd         = client.fd,
+			want_read  = !client.eof,
+			want_write = client.out_sent < len(client.out_buf),
+		}
+		if req.want_read || req.want_write {
+			append(out, req)
+		}
+	}
+}
+
 server_poll_source :: proc(
 	srv: ^Server,
 	frame: ^dagda.Frame,

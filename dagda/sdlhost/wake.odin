@@ -17,11 +17,16 @@ host_wake_type: u32
 host_wake_queued: bool
 
 // host_wake_init registers the event type. Host thread, after SDL_Init.
+// The queue SDL_Init made is empty, so it also clears host_wake_queued: a
+// wake still queued when an earlier run's SDL_Quit dropped the queue would
+// otherwise leave it set, and every host_wake in a later run in the same
+// process would do nothing.
 @(private = "package")
 host_wake_init :: proc() {
 	if sync.atomic_load_explicit(&host_wake_type, .Acquire) == 0 {
 		sync.atomic_store_explicit(&host_wake_type, u32(sdl.RegisterEvents(1)), .Release)
 	}
+	sync.atomic_store(&host_wake_queued, false)
 }
 
 // host_wake is safe from any thread, but not from a signal handler.
