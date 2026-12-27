@@ -1224,6 +1224,7 @@ styled_resolve_byte_style :: proc(
 	px := base_px
 	col := base_color
 	has_color := false
+	tracking: f32 = 0
 	for span in spans {
 		// A background-only span (#291) leaves glyphs as they are: its
 		// edges are not style boundaries, so find highlights add no work to
@@ -1250,6 +1251,9 @@ styled_resolve_byte_style :: proc(
 			if name, ok := dagda.text_style_font_family(span.style); ok && font != nil {
 				family = font_family_index(font, name)
 			}
+			if ls, ok := dagda.text_style_letter_spacing(span.style); ok {
+				tracking = ls * canvas_scale
+			}
 		}
 	}
 	if len(links) > 0 {
@@ -1257,12 +1261,12 @@ styled_resolve_byte_style :: proc(
 			links, element_id, offset, canvas_scale, font,
 			has_hovered_link, hovered_action_id,
 			&bold, &italic, &underline, &strikethrough,
-			&px, &col, &has_color, &family, &next_change,
+			&px, &col, &has_color, &family, &next_change, &tracking,
 		)
 	}
 	return {
 		px            = px,
-		style         = {style = styled_run_face(font, bold, italic, base_weight), family = family},
+		style         = {style = styled_run_face(font, bold, italic, base_weight), family = family, tracking = tracking},
 		underline     = underline,
 		color         = col,
 		has_color     = has_color,
@@ -1330,6 +1334,7 @@ styled_resolve_insertion_style :: proc(
 		}
 		if ul, ok := ts.underline.?; ok { res.underline = ul }
 		if st, ok := ts.strikethrough.?; ok { res.strikethrough = st }
+		if ls, ok := dagda.text_style_letter_spacing(ts); ok { res.style.tracking = ls * canvas_scale }
 		if sz, ok := dagda.text_style_font_size(ts); ok {
 			res.px = max(sz * canvas_scale, 1)
 		}

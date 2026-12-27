@@ -25,7 +25,7 @@ app := sdlhost.App{
 }
 ```
 
-- **`dagda.Text_Style`**: optional (`Maybe`) `bold`, `italic`, `underline`, `font_size`, `color`, `font_family` (see [font-families.md](font-families.md)), `background` (a highlight, see [Highlights](#highlights-background-colour)), `strikethrough` (#342), `background_radius`, and `background_padding` (#460, see [Rounded, padded backgrounds (mention chips)](#rounded-padded-backgrounds-mention-chips-460)). Omitted (`nil`) fields inherit the field's default style. `font_size` is in logical points (canvas units for a canvas frame, scaled by the canvas transform; window points for a flow frame). `strikethrough = true` paints a 1-logical-pixel horizontal bar across the run's x-height in the run's colour, snapped to physical pixel edges at 1× and 2×.
+- **`dagda.Text_Style`**: optional (`Maybe`) `bold`, `italic`, `underline`, `font_size`, `color`, `font_family` (see [font-families.md](font-families.md)), `background` (a highlight, see [Highlights](#highlights-background-colour)), `strikethrough` (#342), `background_radius`, `background_padding` (#460, see [Rounded, padded backgrounds (mention chips)](#rounded-padded-backgrounds-mention-chips-460)), and `letter_spacing` (#323, see [Letter spacing](#letter-spacing-323)). Omitted (`nil`) fields inherit the field's default style. `font_size` is in logical points (canvas units for a canvas frame, scaled by the canvas transform; window points for a flow frame). `strikethrough = true` paints a 1-logical-pixel horizontal bar across the run's x-height in the run's colour, snapped to physical pixel edges at 1× and 2×.
 - **`dagda.Text_Style_Span`**: applies `style` to committed UTF-8 byte range `[start, end)`. When multiple valid spans overlap, later spans override earlier spans field-by-field (only explicit non-`nil` fields override).
 - **`dagda.Text_Paragraph_Align`**: sets horizontal alignment (`.Left`, `.Center`, `.Right`) for 0-based hard-break paragraph `paragraph`. Later valid entries for the same paragraph win.
 - **`dagda.Styled_Text_Entry`**: binds `spans` and `paragraph_aligns` to a stable `Label` element ID (editable or read-only). Leaving both slices empty leaves a slot unbound (`Object_Id(0)` is valid).
@@ -166,6 +166,30 @@ See [examples/mention-chips](../examples/mention-chips/) for a dark/light demo w
 ```sh
 SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy python3 examples/mention-chips/tests/e2e_mention_chips.py
 SDL_VIDEODRIVER=offscreen SDL_AUDIODRIVER=dummy python3 examples/mention-chips/tests/e2e_mention_chips.py
+```
+
+## Letter spacing (#323)
+
+`Text_Style.letter_spacing` adds space after every grapheme cluster of a run, in logical points (scaled like `font_size`). A negative value tightens the text. It follows PowerPoint's character spacing and CSS `letter-spacing`:
+
+- The space goes after each cluster, the run's last one included, so a spaced word keeps its spacing before the next run.
+- A cluster's advance never goes below zero, however negative the value.
+- Optional ligatures (`liga`, `clig`) are off in a spaced run, so `fi` or `ff` become separate letters with the spacing between them. Required shaping (Arabic joining, marks, Indic reordering) is unchanged.
+- An explicit `0` is a setting: a later span with `letter_spacing = 0` removes an earlier span's spacing from its range. Non-finite values are treated as omitted.
+
+The spacing is part of the layout, not paint: measuring (`measure_text`, `dagda verify`), soft wrapping, glyph positions, hit-testing, the caret, selection highlights, accessibility bounds of inline links and images, and IME composition all include it. Each cluster's extent takes its trailing gap, so a click in the gap after a letter lands on that letter's right half and a selection has no holes between letters. Text typed or composed takes the spacing of the text it continues (or the field's typing style), so a composition draws spaced exactly as it will commit. Hovering a link never changes spacing (`hover_style` ignores it like the other metric fields). Curved text (`App.text_paths`) spaces its glyphs along the path the same way.
+
+```odin
+spans := [?]dagda.Text_Style_Span{
+	{start = 8, end = 12, style = {letter_spacing = 8}},                        // W A V E
+	{start = 13, end = 21, style = {letter_spacing = -1, strikethrough = true}}, // tighter, struck
+}
+```
+
+[examples/text-spacing](../examples/text-spacing/) shows spaced, tightened and struck runs in a label and an editable field:
+
+```sh
+SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy python3 examples/text-spacing/tests/e2e_text_spacing.py
 ```
 
 ## Storage lifetime

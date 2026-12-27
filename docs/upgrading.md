@@ -47,6 +47,21 @@ code and how to check the fix.
   features on a machine that had the Inno install lists the app once, and
   its folder holds `uninstall.exe`, not `unins000.exe`.
 
+## v0.30.0: letter spacing in rich text
+
+- **What changed:** `dagda.Text_Style` has a new last field,
+  `letter_spacing: Maybe(f32)` (#323): points added after every grapheme
+  cluster of a span, negative to tighten. It takes part in measuring,
+  wrapping, hit-testing, the caret, selection and IME composition, like
+  `font_size` ([Letter spacing](styled-text.md#letter-spacing-323)).
+  Strikethrough (`Text_Style.strikethrough`, #342) is unchanged.
+- **Fix:** nothing needed; existing spans leave the field `nil` and lay
+  out as before. Use `letter_spacing` on a span to space or tighten its
+  letters.
+- **Check:** build with the pinned compiler and compare `--snap` PNGs and
+  `--tree` JSON of your text views before and after the upgrade; without
+  `letter_spacing` they are byte-identical.
+
 ## v0.29.0: Odin dev-2026-12a
 
 - **What changed:**

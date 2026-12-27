@@ -557,6 +557,7 @@ inline_apply_link_styles :: proc(
 	has_color: ^bool,
 	family: ^u8,
 	next_change: ^int,
+	tracking: ^f32 = nil,
 ) {
 	apply_one :: proc(
 		s: dagda.Text_Style,
@@ -567,7 +568,11 @@ inline_apply_link_styles :: proc(
 		col: ^sdl.Color,
 		has_color: ^bool,
 		family: ^u8,
+		tracking: ^f32,
 	) {
+		if ls, ok := dagda.text_style_letter_spacing(s); ok && tracking != nil {
+			tracking^ = ls * canvas_scale
+		}
 		if b, ok := s.bold.?; ok { bold^ = b }
 		if it, ok := s.italic.?; ok { italic^ = it }
 		if ul, ok := s.underline.?; ok { underline^ = ul }
@@ -616,7 +621,7 @@ inline_apply_link_styles :: proc(
 		if link.start <= offset && offset < link.end {
 			next_change^ = min(next_change^, link.end)
 			if has_base {
-				apply_one(link.style, canvas_scale, font, bold, italic, underline, strikethrough, px, col, has_color, family)
+				apply_one(link.style, canvas_scale, font, bold, italic, underline, strikethrough, px, col, has_color, family, tracking)
 			}
 			if has_hov {
 				apply_hover(link.hover_style, underline, strikethrough, col, has_color)
@@ -719,6 +724,7 @@ inline_hash_metric_style :: proc(h: ^u64, s: dagda.Text_Style) {
 	if it, ok := s.italic.?; ok { inline_hash_mix(h, it ? 2 : 1) } else { inline_hash_mix(h, 0) }
 	if sz, ok := dagda.text_style_font_size(s); ok { inline_hash_f32(h, sz) } else { inline_hash_mix(h, 0) }
 	if fam, ok := dagda.text_style_font_family(s); ok { inline_hash_bytes(h, fam) } else { inline_hash_mix(h, 0) }
+	if ls, ok := dagda.text_style_letter_spacing(s); ok { inline_hash_f32(h, ls) } else { inline_hash_mix(h, 0) }
 }
 
 @(private = "file")

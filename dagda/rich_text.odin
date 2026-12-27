@@ -44,6 +44,19 @@ import "core:unicode/utf8"
 // visual line into one rounded shape. Both are paint-only: layout, wrapping,
 // glyph positions, hit-testing, caret and selection geometry are unchanged.
 // When neither is set, painting is unchanged.
+//
+// letter_spacing (#323) adds space after every grapheme cluster of the run,
+// in logical points (scaled like font_size); a negative value tightens the
+// text. It changes layout: measuring, wrapping, glyph positions,
+// hit-testing, the caret, selection and IME composition all include it. A
+// cluster's advance never goes below zero, however negative the value.
+// Optional ligatures (liga, clig) are turned off in a run with a non-zero
+// spacing, so the spacing lands between the letters a ligature would have
+// joined. Zero or omitted keeps today's layout; non-finite values are
+// treated as omitted.
+//
+// strikethrough (#342) paints a bar across the run's x-height; see
+// docs/styled-text.md.
 Text_Style :: struct {
 	bold:               Maybe(bool),
 	italic:             Maybe(bool),
@@ -55,6 +68,7 @@ Text_Style :: struct {
 	strikethrough:      Maybe(bool),
 	background_radius:  Maybe(f32),
 	background_padding: Maybe(f32),
+	letter_spacing:     Maybe(f32),
 }
 
 // Text_Style_Span applies style to committed UTF-8 byte range [start, end).
@@ -139,6 +153,17 @@ text_style_background_padding :: proc(s: Text_Style) -> (padding: f32, ok: bool)
 	return v, true
 }
 
+// text_style_letter_spacing returns the explicit letter spacing in points
+// when it is finite (zero included: an explicit zero overrides an earlier
+// span's spacing).
+text_style_letter_spacing :: proc(s: Text_Style) -> (spacing: f32, ok: bool) {
+	v, has := s.letter_spacing.?
+	if !has || math.is_nan(v) || math.is_inf(v) {
+		return 0, false
+	}
+	return v, true
+}
+
 // text_style_sanitize drops invalid numeric fields (non-positive/non-finite
 // font_size, negative/non-finite background_radius or background_padding) or a
 // blank font_family, leaving them omitted, and trims the family name.
@@ -158,6 +183,9 @@ text_style_sanitize :: proc(s: Text_Style) -> Text_Style {
 	if _, ok := text_style_background_padding(s); !ok {
 		out.background_padding = nil
 	}
+	if _, ok := text_style_letter_spacing(s); !ok {
+		out.letter_spacing = nil
+	}
 	return out
 }
 
@@ -173,7 +201,8 @@ text_style_is_set :: proc(s: Text_Style) -> bool {
 	_, has_strike := s.strikethrough.?
 	_, has_bg_radius := text_style_background_radius(s)
 	_, has_bg_padding := text_style_background_padding(s)
-	return has_bold || has_italic || has_underline || has_size || has_color || has_family || has_background || has_strike || has_bg_radius || has_bg_padding
+	_, has_spacing := text_style_letter_spacing(s)
+	return has_bold || has_italic || has_underline || has_size || has_color || has_family || has_background || has_strike || has_bg_radius || has_bg_padding || has_spacing
 }
 
 // Text_Highlight is one resolved background range of styled text (#291, #460):
@@ -195,7 +224,7 @@ Text_Highlight :: struct {
 // text_style_only_background reports whether s sets a background field
 // (background, background_radius, or background_padding) and no field that
 // affects the glyphs (bold, italic, underline, strikethrough, a valid font
-// size, colour or a non-blank family). Such a span never changes a run's glyph
+// size, colour, a non-blank family or letter spacing). Such a span never changes a run's glyph
 // style, so glyph layout skips it: its boundaries are not style boundaries.
 text_style_only_background :: proc(s: Text_Style) -> bool {
 	_, has_bg := s.background.?
