@@ -106,3 +106,31 @@ time on each frame. Each sample adds:
 The screen must be unlocked. A locked screen occludes every window:
 WebKit then reports the page hidden and stops its animation frames, so
 a WKWebView app does not scroll at all, while the others keep drawing.
+
+## Agent round trips
+
+`agent.py` times what an agent does to a running counter, over one
+persistent connection from the harness: read the value, press the
+button and read until the new value shows (`press+see`), and read the
+whole UI (`tree`). It also reports `ready`, from `open` until the first
+read succeeds.
+
+```sh
+python3 benchmarks/desktop-compare/agent.py --samples 5 --iterations 200 \
+  --dagda "dist/macos-adhoc/Dagda Counter.app" --electron "$ELECTRON_APP" > desktop-agent.jsonl
+```
+
+- **Dagda** is driven through its driver socket (`--socket`):
+  `inspect` by role, `invoke` on the button (the handler a click
+  reaches), and `inspect` with no role for the tree.
+- **Electron** is driven through the Chrome DevTools Protocol
+  (`--remote-debugging-port`), the connection tools such as Playwright
+  use. `electron-script` presses by calling the button's `click()` in
+  the page. `electron-input` looks up the button's centre and
+  dispatches a mouse press and release, as Playwright's `click` does.
+  The tree is `Accessibility.getFullAXTree`.
+- **Tauri** is left out. WKWebView on macOS has no remote automation
+  protocol, and Tauri's WebDriver support covers Windows and Linux only.
+
+`--dagda` takes `LABEL=PATH.app` and can be repeated to compare two
+Dagda builds in one run.
