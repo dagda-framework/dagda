@@ -31,6 +31,25 @@ code and how to check the fix.
   passes: the Shapes list leaves the frame on `Escape`, a click, another
   `Alt` and `hint-type --step back|cancel`.
 
+## v0.29.0: typing with no field focused
+
+- **What changed:**
+  - `sdlhost.App` gains `on_unfocused_text` (appended last), with the new
+    types `Unfocused_Text` and `Unfocused_Text_Handler`. An app that sets it
+    hears text typed while no field has text focus. If it focuses a field
+    in response, that field gets the text as typing, or the input method
+    composition continues there ([type-to-edit.md](type-to-edit.md)).
+  - An app that sets it keeps native text input on while nothing is
+    focused, so an input method that is switched on takes letters typed
+    with nothing focused. Apps that leave it nil behave as before.
+  - A field that takes focus while native text input is already on no
+    longer restarts it.
+- **Fix:** nothing. To start editing a selected cell or shape from the
+  first typed character, set `on_unfocused_text`.
+- **Check:** `SDL_VIDEODRIVER=dummy python3
+  examples/grid-inspector/tests/e2e_grid_inspector.py` passes: typing with
+  the grid focused edits the active cell.
+
 ## v0.28.0: missing inline images and alt text
 
 - **What changed:**

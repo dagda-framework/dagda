@@ -9,7 +9,8 @@ and property panel, driven headlessly (SDL_VIDEODRIVER=dummy).
    - typing in the formula bar and pressing Enter commits, Escape cancels,
      the commit button commits, and a driver edit sets a cell;
    - the name box jumps to a typed reference and refuses a bad one;
-   - F2 on the grid edits in the formula bar;
+   - F2 on the grid edits in the formula bar, and so does typing (or an
+     input method composition) with the grid focused;
    - number format (pointer, keyboard, driver), decimals (pointer, keyboard,
      driver) and alignment (pointer, keyboard, driver) change what the grid
      shows, as do bold, the fill colour (checked in the pixels) and
@@ -252,6 +253,32 @@ def live(folder: Path):
             until(lambda: focused() == FORMULA, "F2 edits in the formula bar")
             control("key escape")
             until(lambda: focused() == GRID, "Escape leaves the edit")
+
+            # Typing with the grid focused starts editing the active cell
+            # with the typed character (#305); Enter enters it.
+            invoke(cell("H17"))
+            until(lambda: selected("H17", "") and focused() == GRID, "H17 selected")
+            control("text 7")
+            until(lambda: focused() == FORMULA and text(FORMULA) == "7", "typing on the grid edits the cell")
+            control("text 5", "key return")
+            until(lambda: text(cell("H17")) == "75", "the typed value entered")
+            until(lambda: selected("H18", "") and focused() == GRID, "Enter moved down to H18")
+            # The typed character replaces what the cell held; Escape cancels.
+            invoke(cell("H17"))
+            until(lambda: selected("H17", "75"), "H17 again")
+            control("text 4")
+            until(lambda: text(FORMULA) == "4", "the cell's content replaced")
+            control("key escape")
+            until(lambda: selected("H17", "75") and focused() == GRID, "Escape restores the cell")
+            # An input method composition carries on into the formula bar.
+            invoke(cell("H16"))
+            until(lambda: selected("H16", "") and focused() == GRID, "H16 selected")
+            control("preedit に")
+            until(lambda: focused() == FORMULA, "a composition starts the edit")
+            control("preedit にほ", "text 日本", "key return")
+            until(lambda: text(cell("H16")) == "日本", "the composed text entered")
+            invoke(cell("B2"))
+            until(lambda: selected("B2", "18250"), "back on B2")
 
             # Number format: driver, keyboard, pointer.
             assert text(cell("B2")) == "$18,250" and text(FORMAT) == "Currency"

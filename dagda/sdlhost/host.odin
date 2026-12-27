@@ -1082,6 +1082,18 @@ App :: struct {
 	// current_action_origin() is .Driver for changes made by hint-type.
 	// nil leaves KeyTips exactly as before.
 	on_key_tip_level: proc(user_data: rawptr, ev: Key_Tip_Level_Event) -> bool,
+	// Optional opt-in (#305, docs/type-to-edit.md): text typed while no
+	// editable field has text focus, outside a modal, menu, popup, KeyTips
+	// or the command palette, and not from a shortcut, a focused button's
+	// Space or a key a binding or on_key took. Setting it keeps native text
+	// input on with nothing focused, so the first character and an input
+	// method composition arrive. Called on the host thread; to claim the
+	// text, move text focus to a field in the callback (request_text_focus,
+	// request_text_selection, request_focus) and return true: after the
+	// rebuild the host inserts it at that field's caret as typing, or
+	// continues the composition there. Unclaimed text is dropped. The driver
+	// reaches it with {"op":"input","kind":"text"} or "preedit".
+	on_unfocused_text: Unfocused_Text_Handler,
 }
 
 Run_Options :: struct {
@@ -1220,6 +1232,7 @@ Host :: struct {
 	// Ctrl, Alt and Gui keys the host has seen go down and not up (#259),
 	// tracked like the Shift keys above so injected key events count.
 	mods_held:     bit_set[Held_Modifier_Key; u8],
+	unfocused_text: Unfocused_Text_State, // App.on_unfocused_text (#305)
 	clipboard:               Clipboard,
 	mem_clipboard:           Memory_Clipboard,
 	queued_control_cstrs:    [dynamic]cstring,
@@ -1669,6 +1682,7 @@ host_rebuild_frame :: proc(h: ^Host) -> bool {
 	host_apply_focus_blur(h)
 	label_sel_reconcile(h)
 	host_sync_masked_input(h)
+	host_sync_unfocused_text_input(h)
 	menu_reconcile(h)
 	keytips_reconcile(h)
 	control_popup_reconcile(h)
@@ -3672,6 +3686,10 @@ host_dispatch_key_event :: proc(h: ^Host, ev: ^sdl.Event) -> (needs_rebuild: boo
 	dispatch_host = h
 	defer dispatch_host = prev_host
 	defer host_report_composition(h, host_active_composition(h))
+	// Whether this key-down reached the end untaken, so the text it types
+	// may start an edit through App.on_unfocused_text (#305).
+	key_free := false
+	defer host_unfocused_text_note_key(h, ev, key_free)
 	#partial switch ev.type {
 	case .KEY_DOWN:
 		if ev.key.key == sdl.K_LSHIFT {
@@ -3929,6 +3947,7 @@ host_dispatch_key_event :: proc(h: ^Host, ev: ^sdl.Event) -> (needs_rebuild: boo
 		}
 		return
 	}
+	key_free = ev.type == .KEY_DOWN
 	if ev.type == .KEY_DOWN && (h.app.on_key != nil || len(h.frame.scroll_containers) > 0) {
 		key: Key
 		switch ev.key.key {
@@ -3967,8 +3986,11 @@ host_dispatch_key_event :: proc(h: ^Host, ev: ^sdl.Event) -> (needs_rebuild: boo
 			dispatch_focused_button = prev_focused
 			focus_restore_leave(key_scope, needs_rebuild)
 		}
-		if !handled_by_app && scroll_handle_key(h, key, mods) {
+		if handled_by_app {
+			key_free = false
+		} else if scroll_handle_key(h, key, mods) {
 			needs_rebuild = true
+			key_free = false
 		}
 	}
 	return
@@ -4151,6 +4173,11 @@ host_dispatch_text_event :: proc(h: ^Host, ev: ^sdl.Event) -> bool {
 	}
 	if allowed, rebuild := control_popup_text_event(h, ev); !allowed {
 		return !rebuild || host_rebuild_frame(h)
+	}
+	// With no field focused, an app that opted in (#305) hears the text and
+	// may focus a field to take it.
+	if !h.text_edit.focused && h.app.on_unfocused_text != nil {
+		return host_dispatch_unfocused_text(h, ev)
 	}
 	h.text_edit.logical_arrows = h.app.text_caret_movement == .Logical
 	tres := text_edit_handle_event(
