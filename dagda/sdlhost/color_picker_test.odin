@@ -124,12 +124,12 @@ cp_keep :: proc(user_data: rawptr, hit: Hover_Event) -> bool {
 }
 
 @(private = "file")
-cp_host :: proc(a: ^CP_App) -> Host {
+cp_host :: proc(h: ^Host, a: ^CP_App) {
 	a.body = strings.clone("Sales grew")
 	a.fill = FILL_COLORS[2]
 	a.text_color = nil
 	a.editable = {CP_FIELD}
-	h := Host{
+	h^ = Host{
 		app = App{
 			title                    = "Colour Picker Test",
 			width                    = 640,
@@ -146,16 +146,15 @@ cp_host :: proc(a: ^CP_App) -> Host {
 		viewport = {width = 640, height = 472},
 	}
 	h.menu.highlighted = -1
-	return h
 }
 
 @(private = "file")
-cp_setup :: proc(t: ^testing.T, a: ^CP_App) -> (Host, bool) {
-	h := cp_host(a)
+cp_setup :: proc(t: ^testing.T, h: ^Host, a: ^CP_App) -> bool {
+	cp_host(h, a)
 	if !testing.expect(t, font_init(&h.font)) {
-		return h, false
+		return false
 	}
-	return h, testing.expect(t, host_rebuild_frame(&h))
+	return testing.expect(t, host_rebuild_frame(h))
 }
 
 @(private = "file")
@@ -260,7 +259,8 @@ test_color_picker_resolution_and_inspect :: proc(t: ^testing.T) {
 	sync.mutex_guard(&sdl_test_mu)
 	a: CP_App
 	a.collide = true
-	h, ok := cp_setup(t, &a)
+	h: Host
+	ok := cp_setup(t, &h, &a)
 	defer cp_destroy(&h, &a)
 	if !ok { return }
 
@@ -304,7 +304,8 @@ test_color_picker_resolution_and_inspect :: proc(t: ^testing.T) {
 test_color_picker_keyboard_swatch_and_cancel :: proc(t: ^testing.T) {
 	sync.mutex_guard(&sdl_test_mu)
 	a: CP_App
-	h, ok := cp_setup(t, &a)
+	h: Host
+	ok := cp_setup(t, &h, &a)
 	defer cp_destroy(&h, &a)
 	if !ok { return }
 	cp_focus(&h, CP_FILL)
@@ -370,7 +371,8 @@ test_color_picker_keyboard_swatch_and_cancel :: proc(t: ^testing.T) {
 test_color_picker_custom_hex_and_channels :: proc(t: ^testing.T) {
 	sync.mutex_guard(&sdl_test_mu)
 	a: CP_App
-	h, ok := cp_setup(t, &a)
+	h: Host
+	ok := cp_setup(t, &h, &a)
 	defer cp_destroy(&h, &a)
 	if !ok { return }
 	cp_focus(&h, CP_FILL)
@@ -454,7 +456,8 @@ test_color_picker_custom_hex_and_channels :: proc(t: ^testing.T) {
 test_color_picker_pointer_and_focus :: proc(t: ^testing.T) {
 	sync.mutex_guard(&sdl_test_mu)
 	a: CP_App
-	h, ok := cp_setup(t, &a)
+	h: Host
+	ok := cp_setup(t, &h, &a)
 	defer cp_destroy(&h, &a)
 	if !ok { return }
 	cp_focus(&h, CP_PLAIN)
@@ -520,7 +523,8 @@ test_color_picker_pointer_and_focus :: proc(t: ^testing.T) {
 test_color_picker_driver_and_disabled :: proc(t: ^testing.T) {
 	sync.mutex_guard(&sdl_test_mu)
 	a: CP_App
-	h, ok := cp_setup(t, &a)
+	h: Host
+	ok := cp_setup(t, &h, &a)
 	defer cp_destroy(&h, &a)
 	if !ok { return }
 	prev_host := dispatch_host
@@ -607,7 +611,8 @@ test_color_picker_driver_and_disabled :: proc(t: ^testing.T) {
 test_color_picker_allocation_failure :: proc(t: ^testing.T) {
 	sync.mutex_guard(&sdl_test_mu)
 	a: CP_App
-	h, ok := cp_setup(t, &a)
+	h: Host
+	ok := cp_setup(t, &h, &a)
 	defer cp_destroy(&h, &a)
 	if !ok { return }
 	cp_focus(&h, CP_FILL)
@@ -637,7 +642,8 @@ test_color_picker_swatch_id_zero :: proc(t: ^testing.T) {
 	sync.mutex_guard(&sdl_test_mu)
 	a: CP_App
 	a.zero_swatch = true
-	h, ok := cp_setup(t, &a)
+	h: Host
+	ok := cp_setup(t, &h, &a)
 	defer cp_destroy(&h, &a)
 	if !ok { return }
 	text, _ := dagda.color_picker_of(h.frame, CP_TEXT)
@@ -692,7 +698,8 @@ test_color_picker_rendering_two_scales :: proc(t: ^testing.T) {
 		if !testing.expect(t, r != nil) { return }
 		defer sdl.DestroyRenderer(r)
 		a: CP_App
-		h, ok := cp_setup(t, &a)
+		h: Host
+		ok := cp_setup(t, &h, &a)
 		defer cp_destroy(&h, &a)
 		if !ok { return }
 		h.renderer = r
@@ -732,7 +739,8 @@ test_color_picker_composition_precedence :: proc(t: ^testing.T) {
 	sync.mutex_guard(&sdl_test_mu)
 	a: CP_App
 	a.keep_focus = true
-	h, ok := cp_setup(t, &a)
+	h: Host
+	ok := cp_setup(t, &h, &a)
 	defer cp_destroy(&h, &a)
 	if !ok { return }
 	testing.expect(t, text_edit_focus_id(&h.text_edit, nil, &h.font, h.frame, h.app.text_edit, CP_FIELD, h.app.editable_text_targets))
@@ -760,7 +768,8 @@ test_color_picker_composition_precedence :: proc(t: ^testing.T) {
 test_color_picker_blocks_zoom_while_open :: proc(t: ^testing.T) {
 	sync.mutex_guard(&sdl_test_mu)
 	a: CP_App
-	h, ok := cp_setup(t, &a)
+	h: Host
+	ok := cp_setup(t, &h, &a)
 	defer cp_destroy(&h, &a)
 	if !ok { return }
 	@(static) zooms: int
@@ -793,7 +802,8 @@ test_color_picker_blocks_zoom_while_open :: proc(t: ^testing.T) {
 test_color_picker_id_uniqueness :: proc(t: ^testing.T) {
 	sync.mutex_guard(&sdl_test_mu)
 	a: CP_App
-	h := cp_host(&a)
+	h: Host
+	cp_host(&h, &a)
 	defer cp_destroy(&h, &a)
 	TITLE_ID :: dagda.Object_Id(max(u64) - 1) // the first synthetic title ID
 	items := [2]Menu_Item{

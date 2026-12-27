@@ -4,6 +4,38 @@ Changes between releases that can stop an existing app from compiling or
 change what it receives. Each section says what changed, how to fix your
 code and how to check the fix.
 
+## v0.29.0: Odin dev-2026-12a
+
+- **What changed:**
+  - `dagda.lock` pins Odin `dev-2026-12a` (reported as
+    `dev-2026-12-nightly:0cb00f8`), and `scripts/odin.sh` and
+    `scripts/odin.ps1` run `.tools/odin-dev-2026-12a`. The release has a
+    new `odin` calling convention, so objects and libraries built with
+    `dev-2026-12` do not link with code built by the new compiler.
+  - Returning a struct by value copies it. The new compiler warns when a
+    proc returns a struct that holds a pointer into itself, such as an
+    `sdlhost.Host` after `host_rebuild_frame`: the copy still points into
+    the returned-from stack frame. Dagda's own test helpers now
+    initialise a `^Host` in place.
+  - Dagda's Windows COM objects (UI Automation providers, toasts, the
+    spell checker, shortcuts) declare their methods `proc "com"`, as the
+    release requires. Every one returns `HRESULT` or `ULONG`, so the
+    calls behave as before.
+- **Fix:** run `bash scripts/setup-odin.sh` (`scripts/setup-odin.ps1` on
+  Windows) in your Dagda checkout and rebuild your app with
+  `./scripts/odin.sh`, discarding any objects or static libraries built
+  by the old compiler. If the compiler warns `It is unsafe to return 'x'
+  from a procedure`, initialise `x` through a pointer parameter instead
+  of returning it. An Odin implementation of a COM interface declares
+  its methods `proc "com"`. Also check the release's other breaking
+  changes against your code: casting a constant `bit_set` to a number,
+  `cast` applied to a one-argument `#load`, `png.save` and Deflate's new
+  parameters before `allocator`, and `vendor:kb_text_shape`.
+- **Check:** `./scripts/odin.sh version` prints
+  `dev-2026-12-nightly:0cb00f8`, and your app builds with no
+  `It is unsafe to return` or `may keep a reference to the stack memory`
+  warnings.
+
 ## v0.29.0: the app hears KeyTip level changes
 
 - **What changed:**

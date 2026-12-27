@@ -5295,6 +5295,10 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 		return 2
 	}
 	h: Host
+	// Platform hooks keep this host (macOS accessibility and native menus
+	// in globals) until its destroy procs clear them, before run returns.
+	// The rawptr conversion tells the compiler that this escape is intended.
+	run_host := (^Host)(rawptr(&h))
 	h.app = app
 	edit_trace_init(&h.edit_trace)
 	defer edit_trace_destroy(&h.edit_trace)
@@ -5653,7 +5657,7 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 					continue
 				}
 				if h.tray.wake_event_type != 0 && u32(ev.type) == h.tray.wake_event_type {
-					host_tray_drain_clicks(&h, &running, &exit_code)
+					host_tray_drain_clicks(run_host, &running, &exit_code)
 					if !running || !sdl.PollEvent(&ev) {
 						break
 					}
@@ -5703,7 +5707,7 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 					host_handle_close_event(&h, ev.type, &running, &exit_code)
 				} else {
 					next: sdl.Event
-					ev_ok, has_next := host_dispatch_window_event_body(&h, &ev, video_driver, &next)
+					ev_ok, has_next := host_dispatch_window_event_body(run_host, &ev, video_driver, &next)
 					if !ev_ok {
 						exit_code = 1
 						running = false
@@ -5831,7 +5835,7 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 			}
 		}
 		if running && h.tray.active {
-			host_tray_drain_clicks(&h, &running, &exit_code)
+			host_tray_drain_clicks(run_host, &running, &exit_code)
 		}
 		if running && h.quit_requested {
 			running = false
@@ -5890,13 +5894,13 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 		}
 		if running && h.a11y.active {
 			a11y_sync(&h)
-			a11y_poll(&h)
+			a11y_poll(run_host)
 			if h.a11y.rebuild_failed {
 				exit_code = 1
 				running = false
 			}
 		}
-		if running && len(h.native_menu.pending) > 0 && !native_menu_poll(&h) {
+		if running && len(h.native_menu.pending) > 0 && !native_menu_poll(run_host) {
 			exit_code = 1
 			running = false
 		}

@@ -238,8 +238,8 @@ ht_set_targets :: proc(a: ^HT_App, ids: ..dagda.Object_Id) {
 }
 
 @(private = "file")
-ht_init_host :: proc(t: ^testing.T, a: ^HT_App, opt_in: bool, filtered: bool) -> (Host, bool) {
-	h := Host{viewport = {400, 300}}
+ht_init_host :: proc(t: ^testing.T, h: ^Host, a: ^HT_App, opt_in: bool, filtered: bool) -> bool {
+	h^ = Host{viewport = {400, 300}}
 	a.menu_items[0] = {info = {id = HT_MENU_ITEM, role = "cmd.test"}, text = "Test", enabled = true}
 	a.menus[0] = {text = "File", items = a.menu_items[:]}
 	app := App{
@@ -266,13 +266,15 @@ ht_init_host :: proc(t: ^testing.T, a: ^HT_App, opt_in: bool, filtered: bool) ->
 	}
 	h.app = app
 	if !testing.expect(t, font_init(&h.font)) {
-		return {}, false
+		h^ = {}
+		return false
 	}
-	if !testing.expect(t, host_rebuild_frame(&h)) {
+	if !testing.expect(t, host_rebuild_frame(h)) {
 		font_destroy(&h.font)
-		return {}, false
+		h^ = {}
+		return false
 	}
-	return h, true
+	return true
 }
 
 @(private = "file")
@@ -296,7 +298,8 @@ ht_motion :: proc(h: ^Host, x, y: f32, which: sdl.MouseID = 0) -> bool {
 test_hover_opt_out_no_rebuilds :: proc(t: ^testing.T) {
 	sync.mutex_guard(&sdl_test_mu)
 	a := HT_App{show_row1 = true, rebuild_on_hover = true}
-	h, ok := ht_init_host(t, &a, opt_in = false, filtered = false)
+	h: Host
+	ok := ht_init_host(t, &h, &a, opt_in = false, filtered = false)
 	if !ok { return }
 	defer ht_destroy(&h, &a)
 
@@ -327,7 +330,8 @@ test_hover_target_transitions_and_same_target_no_rebuild :: proc(t: ^testing.T) 
 	sync.mutex_guard(&sdl_test_mu)
 	a := HT_App{show_row1 = true, rebuild_on_hover = true}
 	ht_set_targets(&a, HT_ROW_1, HT_ROW_2)
-	h, ok := ht_init_host(t, &a, opt_in = true, filtered = true)
+	h: Host
+	ok := ht_init_host(t, &h, &a, opt_in = true, filtered = true)
 	if !ok { return }
 	defer ht_destroy(&h, &a)
 
@@ -391,7 +395,8 @@ test_hover_nested_targets_stack :: proc(t: ^testing.T) {
 	sync.mutex_guard(&sdl_test_mu)
 	a := HT_App{show_nested = true, rebuild_on_hover = false}
 	ht_set_targets(&a, HT_SECTION, HT_ROW_1, HT_BADGE)
-	h, ok := ht_init_host(t, &a, opt_in = true, filtered = true)
+	h: Host
+	ok := ht_init_host(t, &h, &a, opt_in = true, filtered = true)
 	if !ok { return }
 	defer ht_destroy(&h, &a)
 
@@ -435,7 +440,8 @@ test_hover_nested_targets_stack :: proc(t: ^testing.T) {
 test_hover_unfiltered_disabled_button_blocks :: proc(t: ^testing.T) {
 	sync.mutex_guard(&sdl_test_mu)
 	a := HT_App{show_row1 = true, disable_row2 = true, rebuild_on_hover = false}
-	h, ok := ht_init_host(t, &a, opt_in = true, filtered = false)
+	h: Host
+	ok := ht_init_host(t, &h, &a, opt_in = true, filtered = false)
 	if !ok { return }
 	defer ht_destroy(&h, &a)
 
@@ -461,7 +467,8 @@ test_hover_overlays_menu_popover_modal :: proc(t: ^testing.T) {
 	sync.mutex_guard(&sdl_test_mu)
 	a := HT_App{show_row1 = true, rebuild_on_hover = true}
 	ht_set_targets(&a, HT_ROW_1, HT_ROW_2, HT_MODAL_BTN)
-	h, ok := ht_init_host(t, &a, opt_in = true, filtered = true)
+	h: Host
+	ok := ht_init_host(t, &h, &a, opt_in = true, filtered = true)
 	if !ok { return }
 	defer ht_destroy(&h, &a)
 
@@ -526,7 +533,8 @@ test_hover_touch_and_pen_input :: proc(t: ^testing.T) {
 	sync.mutex_guard(&sdl_test_mu)
 	a := HT_App{show_row1 = true, rebuild_on_hover = false}
 	ht_set_targets(&a, HT_ROW_1, HT_ROW_2)
-	h, ok := ht_init_host(t, &a, opt_in = true, filtered = true)
+	h: Host
+	ok := ht_init_host(t, &h, &a, opt_in = true, filtered = true)
 	if !ok { return }
 	defer ht_destroy(&h, &a)
 
@@ -579,7 +587,8 @@ test_hover_scroll_under_still_pointer_and_occlusion :: proc(t: ^testing.T) {
 	sync.mutex_guard(&sdl_test_mu)
 	a := HT_App{show_scroll = true, rebuild_on_hover = true}
 	ht_set_targets(&a, HT_ROW_1, HT_ROW_2, HT_ROW_3, HT_ROW_4)
-	h, ok := ht_init_host(t, &a, opt_in = true, filtered = true)
+	h: Host
+	ok := ht_init_host(t, &h, &a, opt_in = true, filtered = true)
 	if !ok { return }
 	defer ht_destroy(&h, &a)
 
@@ -622,7 +631,8 @@ test_hover_rebuild_removes_hovered_element :: proc(t: ^testing.T) {
 	sync.mutex_guard(&sdl_test_mu)
 	a := HT_App{show_row1 = true, rebuild_on_hover = true}
 	ht_set_targets(&a, HT_ROW_1, HT_ROW_2)
-	h, ok := ht_init_host(t, &a, opt_in = true, filtered = true)
+	h: Host
+	ok := ht_init_host(t, &h, &a, opt_in = true, filtered = true)
 	if !ok { return }
 	defer ht_destroy(&h, &a)
 
@@ -645,7 +655,8 @@ test_hover_keyboard_focus_is_not_hover :: proc(t: ^testing.T) {
 	sync.mutex_guard(&sdl_test_mu)
 	a := HT_App{show_row1 = true, rebuild_on_hover = true}
 	ht_set_targets(&a, HT_ROW_1, HT_ROW_2)
-	h, ok := ht_init_host(t, &a, opt_in = true, filtered = true)
+	h: Host
+	ok := ht_init_host(t, &h, &a, opt_in = true, filtered = true)
 	if !ok { return }
 	defer ht_destroy(&h, &a)
 
@@ -661,7 +672,8 @@ test_hover_driver_ops_same_handler :: proc(t: ^testing.T) {
 	sync.mutex_guard(&sdl_test_mu)
 	a := HT_App{show_row1 = true, rebuild_on_hover = true}
 	ht_set_targets(&a, HT_ROW_1, HT_ROW_2)
-	h, ok := ht_init_host(t, &a, opt_in = true, filtered = true)
+	h: Host
+	ok := ht_init_host(t, &h, &a, opt_in = true, filtered = true)
 	if !ok { return }
 	defer ht_destroy(&h, &a)
 
@@ -843,7 +855,8 @@ test_hover_popover_from_revealed_toolbar :: proc(t: ^testing.T) {
 	sync.mutex_guard(&sdl_test_mu)
 	a := HT_App{show_row1 = true, anchor_pop_to_btn = true, rebuild_on_hover = true}
 	ht_set_targets(&a, HT_ROW_1, HT_ROW_2)
-	h, ok := ht_init_host(t, &a, opt_in = true, filtered = true)
+	h: Host
+	ok := ht_init_host(t, &h, &a, opt_in = true, filtered = true)
 	if !ok { return }
 	defer ht_destroy(&h, &a)
 
@@ -893,7 +906,8 @@ test_hover_dropdown_from_revealed_toolbar :: proc(t: ^testing.T) {
 	sync.mutex_guard(&sdl_test_mu)
 	a := HT_App{show_row1 = true, show_more_btn = true, rebuild_on_hover = true}
 	ht_set_targets(&a, HT_ROW_1, HT_ROW_2)
-	h, ok := ht_init_host(t, &a, opt_in = true, filtered = true)
+	h: Host
+	ok := ht_init_host(t, &h, &a, opt_in = true, filtered = true)
 	if !ok { return }
 	defer ht_destroy(&h, &a)
 
@@ -944,7 +958,8 @@ test_hover_driver_hover_set_matches_motion_on_dropdown :: proc(t: ^testing.T) {
 	for mode in 0 ..< 3 {
 		// mode 0: real SDL motion, mode 1: driver hover-set x/y, mode 2: driver hover-set id
 		a := HT_App{show_row1 = true, show_more_btn = true, has_hovered = true, hovered_row = HT_ROW_1}
-		h, ok := ht_init_host(t, &a, opt_in = false, filtered = false)
+		h: Host
+		ok := ht_init_host(t, &h, &a, opt_in = false, filtered = false)
 		if !ok { return }
 		defer ht_destroy(&h, &a)
 
@@ -977,7 +992,8 @@ test_hover_unclipped_overlay_occlusion :: proc(t: ^testing.T) {
 	sync.mutex_guard(&sdl_test_mu)
 	a := HT_App{show_row1 = true, show_panel = true, rebuild_on_hover = true}
 	ht_set_targets(&a, HT_ROW_1, HT_ROW_2)
-	h, ok := ht_init_host(t, &a, opt_in = true, filtered = true)
+	h: Host
+	ok := ht_init_host(t, &h, &a, opt_in = true, filtered = true)
 	if !ok { return }
 	defer ht_destroy(&h, &a)
 
@@ -1007,7 +1023,8 @@ test_hover_oscillating_builder_stops :: proc(t: ^testing.T) {
 	sync.mutex_guard(&sdl_test_mu)
 	a := HT_App{show_row1 = true, oscillate = true, rebuild_on_hover = true}
 	ht_set_targets(&a, HT_ROW_1, HT_ROW_2)
-	h, ok := ht_init_host(t, &a, opt_in = true, filtered = true)
+	h: Host
+	ok := ht_init_host(t, &h, &a, opt_in = true, filtered = true)
 	if !ok { return }
 	defer ht_destroy(&h, &a)
 
@@ -1037,7 +1054,8 @@ test_hover_touch_drag_no_button_fill :: proc(t: ^testing.T) {
 	sync.mutex_guard(&sdl_test_mu)
 	a := HT_App{show_row1 = true, rebuild_on_hover = false}
 	ht_set_targets(&a, HT_ROW_1, HT_ROW_2)
-	h, ok := ht_init_host(t, &a, opt_in = true, filtered = true)
+	h: Host
+	ok := ht_init_host(t, &h, &a, opt_in = true, filtered = true)
 	if !ok { return }
 	defer ht_destroy(&h, &a)
 
@@ -1059,7 +1077,8 @@ test_hover_drag_freeze_and_release :: proc(t: ^testing.T) {
 	sync.mutex_guard(&sdl_test_mu)
 	a := HT_App{show_row1 = true, rebuild_on_hover = true}
 	ht_set_targets(&a, HT_ROW_1, HT_ROW_2)
-	h, ok := ht_init_host(t, &a, opt_in = true, filtered = true)
+	h: Host
+	ok := ht_init_host(t, &h, &a, opt_in = true, filtered = true)
 	if !ok { return }
 	defer ht_destroy(&h, &a)
 
@@ -1089,7 +1108,8 @@ test_hover_rotated_target_matches_hit_test :: proc(t: ^testing.T) {
 	sync.mutex_guard(&sdl_test_mu)
 	a := HT_App{show_row1 = true, rotate_row2 = true, rebuild_on_hover = false}
 	ht_set_targets(&a, HT_ROW_1, HT_ROW_2)
-	h, ok := ht_init_host(t, &a, opt_in = true, filtered = true)
+	h: Host
+	ok := ht_init_host(t, &h, &a, opt_in = true, filtered = true)
 	if !ok { return }
 	defer ht_destroy(&h, &a)
 

@@ -231,9 +231,9 @@ parity_px_diff :: proc(a, b: [3]u8) -> int {
 }
 
 @(private = "file")
-parity_render_host :: proc(t: ^testing.T, s: ^Parity_Scene, r: ^sdl.Renderer, partial: bool) -> (Host, bool) {
+parity_render_host :: proc(t: ^testing.T, h: ^Host, s: ^Parity_Scene, r: ^sdl.Renderer, partial: bool) -> bool {
 	_ = parity_build_canvas(s)
-	h := Host{
+	h^ = Host{
 		renderer = r,
 		viewport = {PARITY_W, PARITY_H},
 		app = {
@@ -245,22 +245,24 @@ parity_render_host :: proc(t: ^testing.T, s: ^Parity_Scene, r: ^sdl.Renderer, pa
 	damage_init(&h.damage, false)
 	h.damage.check_enabled = true
 	h.damage.check_record_only = true
-	if !testing.expect(t, host_rebuild_frame(&h)) {
-		parity_host_destroy(&h)
-		return {}, false
+	if !testing.expect(t, host_rebuild_frame(h)) {
+		parity_host_destroy(h)
+		h^ = {}
+		return false
 	}
-	host_draw(&h)
+	host_draw(h)
 	if partial {
 		s.toggled = !s.toggled
-		if !testing.expect(t, host_rebuild_frame(&h)) {
-			parity_host_destroy(&h)
-			return {}, false
+		if !testing.expect(t, host_rebuild_frame(h)) {
+			parity_host_destroy(h)
+			h^ = {}
+			return false
 		}
-		host_draw(&h)
+		host_draw(h)
 		testing.expectf(t, !h.damage.last_failure.failed, "damage check mismatch at (%d,%d)",
 			h.damage.last_failure.pixel_x, h.damage.last_failure.pixel_y)
 	}
-	return h, true
+	return true
 }
 
 // Software vs GPU parity for fractional rectangle snapping (#329) and bounded
@@ -302,7 +304,8 @@ test_renderer_parity_gpu :: proc(t: ^testing.T) {
 			sw := sdl.CreateSoftwareRenderer(surface)
 			if !testing.expect(t, sw != nil) { return }
 			s1: Parity_Scene
-			h1, ok1 := parity_render_host(t, &s1, sw, partial)
+			h1: Host
+			ok1 := parity_render_host(t, &h1, &s1, sw, partial)
 			if !ok1 { sdl.DestroyRenderer(sw); return }
 			parity_host_destroy(&h1)
 			sdl.DestroyRenderer(sw)
@@ -323,7 +326,8 @@ test_renderer_parity_gpu :: proc(t: ^testing.T) {
 			if !testing.expectf(t, ow == w && oh == h_px, "GPU output %dx%d, want %dx%d", ow, oh, w, h_px) { return }
 
 			s2: Parity_Scene
-			h2, ok2 := parity_render_host(t, &s2, gr, partial)
+			h2: Host
+			ok2 := parity_render_host(t, &h2, &s2, gr, partial)
 			if !ok2 { return }
 			defer parity_host_destroy(&h2)
 			area := sdl.Rect{0, 0, w, h_px}

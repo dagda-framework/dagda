@@ -66,9 +66,9 @@ IID_ITaskbarList3 := win32.GUID{0xEA1AFB91, 0x9E28, 0x4B86, {0x90, 0xE9, 0x9E, 0
 
 @(private = "file")
 Win_IUnknown_Vtbl :: struct {
-	QueryInterface: proc "system" (this: rawptr, riid: ^win32.GUID, ppv: ^rawptr) -> win32.HRESULT,
-	AddRef:         proc "system" (this: rawptr) -> u32,
-	Release:        proc "system" (this: rawptr) -> u32,
+	QueryInterface: proc "com" (this: rawptr, riid: ^win32.GUID, ppv: ^rawptr) -> win32.HRESULT,
+	AddRef:         proc "com" (this: rawptr) -> u32,
+	Release:        proc "com" (this: rawptr) -> u32,
 }
 
 @(private = "file")
@@ -82,13 +82,13 @@ Win_IInspectable_Vtbl :: struct {
 @(private = "file")
 Win_IXmlDocumentIO_Vtbl :: struct {
 	using insp: Win_IInspectable_Vtbl,
-	LoadXml:    proc "system" (this: rawptr, xml: HSTRING) -> win32.HRESULT,
+	LoadXml:    proc "com" (this: rawptr, xml: HSTRING) -> win32.HRESULT,
 }
 
 @(private = "file")
 Win_IToastNotificationFactory_Vtbl :: struct {
 	using insp:              Win_IInspectable_Vtbl,
-	CreateToastNotification: proc "system" (this: rawptr, content: rawptr, value: ^rawptr) -> win32.HRESULT,
+	CreateToastNotification: proc "com" (this: rawptr, content: rawptr, value: ^rawptr) -> win32.HRESULT,
 }
 
 @(private = "file")
@@ -99,55 +99,55 @@ Win_IToastNotification_Vtbl :: struct {
 	get_ExpirationTime: rawptr,
 	add_Dismissed:     rawptr,
 	remove_Dismissed:  rawptr,
-	add_Activated:     proc "system" (this: rawptr, handler: rawptr, token: ^i64) -> win32.HRESULT,
+	add_Activated:     proc "com" (this: rawptr, handler: rawptr, token: ^i64) -> win32.HRESULT,
 }
 
 @(private = "file")
 Win_IToastNotification2_Vtbl :: struct {
 	using insp: Win_IInspectable_Vtbl,
-	put_Tag:    proc "system" (this: rawptr, value: HSTRING) -> win32.HRESULT,
+	put_Tag:    proc "com" (this: rawptr, value: HSTRING) -> win32.HRESULT,
 	get_Tag:    rawptr,
-	put_Group:  proc "system" (this: rawptr, value: HSTRING) -> win32.HRESULT,
+	put_Group:  proc "com" (this: rawptr, value: HSTRING) -> win32.HRESULT,
 }
 
 @(private = "file")
 Win_IToastNotificationManagerStatics_Vtbl :: struct {
 	using insp:                Win_IInspectable_Vtbl,
-	CreateToastNotifier:       proc "system" (this: rawptr, result: ^rawptr) -> win32.HRESULT,
-	CreateToastNotifierWithId: proc "system" (this: rawptr, application_id: HSTRING, result: ^rawptr) -> win32.HRESULT,
+	CreateToastNotifier:       proc "com" (this: rawptr, result: ^rawptr) -> win32.HRESULT,
+	CreateToastNotifierWithId: proc "com" (this: rawptr, application_id: HSTRING, result: ^rawptr) -> win32.HRESULT,
 }
 
 @(private = "file")
 Win_IToastNotificationManagerStatics2_Vtbl :: struct {
 	using insp:  Win_IInspectable_Vtbl,
-	get_History: proc "system" (this: rawptr, value: ^rawptr) -> win32.HRESULT,
+	get_History: proc "com" (this: rawptr, value: ^rawptr) -> win32.HRESULT,
 }
 
 @(private = "file")
 Win_IToastNotifier_Vtbl :: struct {
 	using insp: Win_IInspectable_Vtbl,
-	Show:       proc "system" (this: rawptr, notification: rawptr) -> win32.HRESULT,
-	Hide:       proc "system" (this: rawptr, notification: rawptr) -> win32.HRESULT,
+	Show:       proc "com" (this: rawptr, notification: rawptr) -> win32.HRESULT,
+	Hide:       proc "com" (this: rawptr, notification: rawptr) -> win32.HRESULT,
 }
 
 @(private = "file")
 Win_IToastNotificationHistory_Vtbl :: struct {
 	using insp:              Win_IInspectable_Vtbl,
-	RemoveGroup:             proc "system" (this: rawptr, group: HSTRING) -> win32.HRESULT,
-	RemoveGroupWithId:       proc "system" (this: rawptr, group: HSTRING, app_id: HSTRING) -> win32.HRESULT,
-	RemoveGroupedTagWithId:  proc "system" (this: rawptr, tag: HSTRING, group: HSTRING, app_id: HSTRING) -> win32.HRESULT,
+	RemoveGroup:             proc "com" (this: rawptr, group: HSTRING) -> win32.HRESULT,
+	RemoveGroupWithId:       proc "com" (this: rawptr, group: HSTRING, app_id: HSTRING) -> win32.HRESULT,
+	RemoveGroupedTagWithId:  proc "com" (this: rawptr, tag: HSTRING, group: HSTRING, app_id: HSTRING) -> win32.HRESULT,
 }
 
 @(private = "file")
 Win_IToastActivatedHandler_Vtbl :: struct {
 	using unk: Win_IUnknown_Vtbl,
-	Invoke:    proc "system" (this: rawptr, sender: rawptr, args: rawptr) -> win32.HRESULT,
+	Invoke:    proc "com" (this: rawptr, sender: rawptr, args: rawptr) -> win32.HRESULT,
 }
 
 @(private = "file")
 Win_ITaskbarList3_Vtbl :: struct {
 	using unk:            Win_IUnknown_Vtbl,
-	HrInit:               proc "system" (this: rawptr) -> win32.HRESULT,
+	HrInit:               proc "com" (this: rawptr) -> win32.HRESULT,
 	AddTab:               rawptr,
 	DeleteTab:            rawptr,
 	ActivateTab:          rawptr,
@@ -162,7 +162,7 @@ Win_ITaskbarList3_Vtbl :: struct {
 	ThumbBarAddButtons:   rawptr,
 	ThumbBarUpdateButtons: rawptr,
 	ThumbBarSetImageList: rawptr,
-	SetOverlayIcon:       proc "system" (this: rawptr, hwnd: win32.HWND, hicon: win32.HICON, desc: win32.LPCWSTR) -> win32.HRESULT,
+	SetOverlayIcon:       proc "com" (this: rawptr, hwnd: win32.HWND, hicon: win32.HICON, desc: win32.LPCWSTR) -> win32.HRESULT,
 }
 
 @(private = "file")
@@ -217,7 +217,7 @@ win_guid_equal :: proc "contextless" (a: win32.GUID, b: win32.GUID) -> bool {
 }
 
 @(private = "file")
-win_toast_handler_qi :: proc "system" (this: rawptr, riid: ^win32.GUID, ppv: ^rawptr) -> win32.HRESULT {
+win_toast_handler_qi :: proc "com" (this: rawptr, riid: ^win32.GUID, ppv: ^rawptr) -> win32.HRESULT {
 	if ppv == nil {
 		return E_POINTER
 	}
@@ -234,13 +234,13 @@ win_toast_handler_qi :: proc "system" (this: rawptr, riid: ^win32.GUID, ppv: ^ra
 }
 
 @(private = "file")
-win_toast_handler_addref :: proc "system" (this: rawptr) -> u32 {
+win_toast_handler_addref :: proc "com" (this: rawptr) -> u32 {
 	h := (^Win_Toast_Activated_Handler)(this)
 	return u32(sync.atomic_add(&h.ref_count, 1) + 1)
 }
 
 @(private = "file")
-win_toast_handler_release :: proc "system" (this: rawptr) -> u32 {
+win_toast_handler_release :: proc "com" (this: rawptr) -> u32 {
 	h := (^Win_Toast_Activated_Handler)(this)
 	rem := sync.atomic_sub(&h.ref_count, 1) - 1
 	if rem <= 0 {
@@ -260,7 +260,7 @@ win_toast_handler_release :: proc "system" (this: rawptr) -> u32 {
 }
 
 @(private = "file")
-win_toast_handler_invoke :: proc "system" (this: rawptr, sender: rawptr, args: rawptr) -> win32.HRESULT {
+win_toast_handler_invoke :: proc "com" (this: rawptr, sender: rawptr, args: rawptr) -> win32.HRESULT {
 	_, _ = sender, args
 	h := (^Win_Toast_Activated_Handler)(this)
 	if h != nil && h.inbox != nil && len(h.notif_id) > 0 {

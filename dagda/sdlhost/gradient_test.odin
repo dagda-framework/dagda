@@ -25,8 +25,7 @@ grad_test_canvas :: proc(data: rawptr) -> dagda.Canvas {
 }
 
 @(private = "file")
-grad_test_setup :: proc(t: ^testing.T, a: ^Grad_Test_App, renderer: ^sdl.Renderer, viewport: dagda.Size) -> (Host, bool) {
-	h: Host
+grad_test_setup :: proc(t: ^testing.T, h: ^Host, a: ^Grad_Test_App, renderer: ^sdl.Renderer, viewport: dagda.Size) -> bool {
 	h.renderer = renderer
 	h.viewport = viewport
 	h.app = {
@@ -40,11 +39,11 @@ grad_test_setup :: proc(t: ^testing.T, a: ^Grad_Test_App, renderer: ^sdl.Rendere
 		gradients = a.gradients,
 		rotations = a.rotations,
 	}
-	if !testing.expect(t, host_rebuild_frame(&h)) {
-		grad_test_destroy(&h)
-		return h, false
+	if !testing.expect(t, host_rebuild_frame(h)) {
+		grad_test_destroy(h)
+		return false
 	}
-	return h, true
+	return true
 }
 
 @(private = "file")
@@ -115,7 +114,8 @@ test_gradient_exact_vertical_endpoints_1x_and_2x :: proc(t: ^testing.T) {
 			elements    = elems[:],
 			gradients   = grads[:],
 		}
-		h, ok := grad_test_setup(t, &a, renderer, {1280, 720})
+		h: Host
+		ok := grad_test_setup(t, &h, &a, renderer, {1280, 720})
 		if !ok { return }
 		defer grad_test_destroy(&h)
 
@@ -201,7 +201,8 @@ test_gradient_nonsquare_angles_radial_multistop_and_alpha :: proc(t: ^testing.T)
 		graphics    = graphics[:],
 		gradients   = grads[:],
 	}
-	h, ok := grad_test_setup(t, &a, renderer, {420, 460})
+	h: Host
+	ok := grad_test_setup(t, &h, &a, renderer, {420, 460})
 	if !ok { return }
 	defer grad_test_destroy(&h)
 
@@ -292,7 +293,8 @@ test_gradient_shapes_rounded_ellipse_path_rotated_and_backgrounds :: proc(t: ^te
 		gradients   = grads[:],
 		rotations   = rotations[:],
 	}
-	h, ok := grad_test_setup(t, &a, renderer, {520, 320})
+	h: Host
+	ok := grad_test_setup(t, &h, &a, renderer, {520, 320})
 	if !ok { return }
 	defer grad_test_destroy(&h)
 
@@ -352,7 +354,8 @@ test_gradient_resolve_oom_and_zero_id :: proc(t: ^testing.T) {
 		elements    = elems[:],
 		gradients   = grads[:],
 	}
-	h, ok := grad_test_setup(t, &a, nil, {100, 100})
+	h: Host
+	ok := grad_test_setup(t, &h, &a, nil, {100, 100})
 	if !ok { return }
 	defer grad_test_destroy(&h)
 
@@ -491,7 +494,8 @@ test_gradient_cache_reuse_eviction_and_byte_budget :: proc(t: ^testing.T) {
 		elements    = elems[:],
 		gradients   = grads[:],
 	}
-	h, ok := grad_test_setup(t, &a, renderer, {256, 256})
+	h: Host
+	ok := grad_test_setup(t, &h, &a, renderer, {256, 256})
 	if !ok { return }
 	defer grad_test_destroy(&h)
 

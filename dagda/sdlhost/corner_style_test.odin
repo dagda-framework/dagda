@@ -225,10 +225,10 @@ corner_host_destroy :: proc(h: ^Host) {
 }
 
 @(private = "file")
-corner_render_host :: proc(t: ^testing.T, s: ^Corner_Scene, r: ^sdl.Renderer, style: dagda.Corner_Style, toggle_partial: bool) -> (Host, bool) {
+corner_render_host :: proc(t: ^testing.T, h: ^Host, s: ^Corner_Scene, r: ^sdl.Renderer, style: dagda.Corner_Style, toggle_partial: bool) -> bool {
 	corner_scene_init(s, toggle_partial ? (style == .Continuous ? .Circular : .Continuous) : style)
 	commit :: proc(_: rawptr, _: dagda.Object_Id, _: string) -> bool { return false }
-	h := Host{
+	h^ = Host{
 		renderer = r,
 		viewport = {CORNER_W, CORNER_H},
 		app = {
@@ -244,32 +244,35 @@ corner_render_host :: proc(t: ^testing.T, s: ^Corner_Scene, r: ^sdl.Renderer, st
 		},
 	}
 	if !testing.expect(t, font_init(&h.font)) {
-		corner_host_destroy(&h)
-		return {}, false
+		corner_host_destroy(h)
+		h^ = {}
+		return false
 	}
 	damage_init(&h.damage, false)
 	h.damage.check_enabled = true
 	h.damage.check_record_only = true
-	if !testing.expect(t, host_rebuild_frame(&h)) {
-		corner_host_destroy(&h)
-		return {}, false
+	if !testing.expect(t, host_rebuild_frame(h)) {
+		corner_host_destroy(h)
+		h^ = {}
+		return false
 	}
 	// Focus button 7 so the continuous focus ring is painted too.
 	h.focus.has_focus = true
 	h.focus.focused_id = 7
-	host_draw(&h)
+	host_draw(h)
 	if toggle_partial {
 		s.style = style
-		if !testing.expect(t, host_rebuild_frame(&h)) {
-			corner_host_destroy(&h)
-			return {}, false
+		if !testing.expect(t, host_rebuild_frame(h)) {
+			corner_host_destroy(h)
+			h^ = {}
+			return false
 		}
-		host_draw(&h)
+		host_draw(h)
 		testing.expectf(t, !h.damage.last_failure.failed, "damage mismatch toggling corner_style at (%d,%d)",
 			h.damage.last_failure.pixel_x, h.damage.last_failure.pixel_y)
 	}
 	_ = sdl.FlushRenderer(r)
-	return h, true
+	return true
 }
 
 @(private = "file")
@@ -302,7 +305,8 @@ test_continuous_corners_render_and_damage :: proc(t: ^testing.T) {
 	defer sdl.DestroyRenderer(r_circ)
 
 	s_circ: Corner_Scene
-	h_circ, ok_c := corner_render_host(t, &s_circ, r_circ, .Circular, false)
+	h_circ: Host
+	ok_c := corner_render_host(t, &h_circ, &s_circ, r_circ, .Circular, false)
 	if !ok_c { return }
 	defer corner_host_destroy(&h_circ)
 
@@ -316,7 +320,8 @@ test_continuous_corners_render_and_damage :: proc(t: ^testing.T) {
 	// Render Circular first, then toggle to Continuous via partial damage repaint,
 	// verifying damage hashing + cache keys update every single primitive cleanly.
 	s_cont: Corner_Scene
-	h_cont, ok_k := corner_render_host(t, &s_cont, r_cont, .Continuous, true)
+	h_cont: Host
+	ok_k := corner_render_host(t, &h_cont, &s_cont, r_cont, .Continuous, true)
 	if !ok_k { return }
 	defer corner_host_destroy(&h_cont)
 
@@ -382,7 +387,8 @@ test_continuous_corners_gpu_parity :: proc(t: ^testing.T) {
 			sw := sdl.CreateSoftwareRenderer(surface)
 			if !testing.expect(t, sw != nil) { return }
 			s1: Corner_Scene
-			h1, ok1 := corner_render_host(t, &s1, sw, .Continuous, partial)
+			h1: Host
+			ok1 := corner_render_host(t, &h1, &s1, sw, .Continuous, partial)
 			if !ok1 { sdl.DestroyRenderer(sw); return }
 			corner_host_destroy(&h1)
 			sdl.DestroyRenderer(sw)
@@ -396,7 +402,8 @@ test_continuous_corners_gpu_parity :: proc(t: ^testing.T) {
 			defer sdl.DestroyRenderer(gr)
 
 			s2: Corner_Scene
-			h2, ok2 := corner_render_host(t, &s2, gr, .Continuous, partial)
+			h2: Host
+			ok2 := corner_render_host(t, &h2, &s2, gr, .Continuous, partial)
 			if !ok2 { return }
 			defer corner_host_destroy(&h2)
 			area := sdl.Rect{0, 0, w, h_px}

@@ -32,8 +32,7 @@ surf_canvas :: proc(data: rawptr) -> dagda.Canvas {
 }
 
 @(private = "file")
-surf_setup :: proc(t: ^testing.T, a: ^Surf_Scene, renderer: ^sdl.Renderer, viewport: dagda.Size) -> (Host, bool) {
-	h: Host
+surf_setup :: proc(t: ^testing.T, h: ^Host, a: ^Surf_Scene, renderer: ^sdl.Renderer, viewport: dagda.Size) -> bool {
 	h.renderer = renderer
 	h.viewport = viewport
 	h.app = {
@@ -48,11 +47,11 @@ surf_setup :: proc(t: ^testing.T, a: ^Surf_Scene, renderer: ^sdl.Renderer, viewp
 		toggle_buttons = a.toggles,
 		palette        = &a.palette,
 	}
-	if !testing.expect(t, font_init(&h.font) && host_rebuild_frame(&h)) {
-		surf_destroy(&h)
-		return h, false
+	if !testing.expect(t, font_init(&h.font) && host_rebuild_frame(h)) {
+		surf_destroy(h)
+		return false
 	}
-	return h, true
+	return true
 }
 
 @(private = "file")
@@ -175,7 +174,8 @@ test_surface_bevel_gradient_pixels_1x_and_2x :: proc(t: ^testing.T) {
 			styles      = styles[:],
 			palette     = SURF_PALETTE,
 		}
-		h, ok := surf_setup(t, &a, renderer, {400, 320})
+		h: Host
+		ok := surf_setup(t, &h, &a, renderer, {400, 320})
 		if !ok { return }
 		defer surf_destroy(&h)
 
@@ -279,7 +279,8 @@ test_surface_button_states_offset_and_tree :: proc(t: ^testing.T) {
 		toggles     = toggles[:],
 		palette     = SURF_PALETTE,
 	}
-	h, ok := surf_setup(t, &a, renderer, {420, 140})
+	h: Host
+	ok := surf_setup(t, &h, &a, renderer, {420, 140})
 	if !ok { return }
 	defer surf_destroy(&h)
 

@@ -423,7 +423,9 @@ native_menu_sync :: proc(h: ^Host) {
 		return
 	}
 	if g_owner == nil {
-		g_owner = h
+		// native_menu_destroy clears g_owner before the host goes away; the
+		// rawptr conversion tells the compiler that this escape is intended.
+		g_owner = (^Host)(rawptr(h))
 		st.synced_serial = 0
 	}
 	if g_owner != h || st.synced_serial == h.frame_serial {
@@ -465,7 +467,7 @@ native_menu_window_focused :: proc(h: ^Host) {
 		native_menu_model_clear(&prev.native_menu.shown)
 		prev.native_menu.synced_serial = 0
 	}
-	g_owner = h
+	g_owner = (^Host)(rawptr(h))
 	h.native_menu.synced_serial = 0
 	native_menu_sync(h)
 }

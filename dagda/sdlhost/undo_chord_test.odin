@@ -78,7 +78,7 @@ uc_commit :: proc(user_data: rawptr, id: dagda.Object_Id, text: string) -> bool 
 }
 
 @(private = "file")
-uc_setup :: proc(t: ^testing.T, a: ^UC_App) -> (h: Host, ok: bool) {
+uc_setup :: proc(t: ^testing.T, h: ^Host, a: ^UC_App) -> (ok: bool) {
 	a.text = "abcd"
 	a.editable = {UC_FIELD}
 	a.items = {
@@ -105,10 +105,11 @@ uc_setup :: proc(t: ^testing.T, a: ^UC_App) -> (h: Host, ok: bool) {
 	h.viewport = {width = 480, height = 300}
 	h.menu.highlighted = -1
 	h.tooltip = tooltip_init()
-	if !testing.expect(t, host_rebuild_frame(&h)) {
-		return {}, false
+	if !testing.expect(t, host_rebuild_frame(h)) {
+		h^ = {}
+		return false
 	}
-	return h, true
+	return true
 }
 
 @(private = "file")
@@ -149,7 +150,8 @@ test_undo_chord_labels_rows_tooltips_and_inspect :: proc(t: ^testing.T) {
 	testing.expect_value(t, menu_shortcut_label(.Undo), UC_CHORD)
 
 	a: UC_App
-	h, ok := uc_setup(t, &a)
+	h: Host
+	ok := uc_setup(t, &h, &a)
 	if !ok { return }
 	defer uc_destroy(&h, &a)
 
@@ -196,7 +198,8 @@ test_undo_chord_labels_rows_tooltips_and_inspect :: proc(t: ^testing.T) {
 test_undo_chord_never_dispatches_a_second_undo :: proc(t: ^testing.T) {
 	sync.mutex_guard(&sdl_test_mu)
 	a: UC_App
-	h, ok := uc_setup(t, &a)
+	h: Host
+	ok := uc_setup(t, &h, &a)
 	if !ok { return }
 	defer uc_destroy(&h, &a)
 	primary := primary_modifier()

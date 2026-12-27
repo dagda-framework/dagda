@@ -1528,7 +1528,9 @@ a11y_init :: proc(h: ^Host) {
 	st.trace_calls = trace_level == "2"
 	st.wake_event_type = u32(sdl.RegisterEvents(1))
 	st.active = true
-	g_host = h
+	// a11y_destroy clears g_host before the host goes away; the rawptr
+	// conversion tells the compiler that this escape is intended.
+	g_host = (^Host)(rawptr(h))
 	a11y_sync(h)
 	if st.trace {
 		fmt.eprintf(

@@ -91,7 +91,7 @@ bb_test_canvas :: proc(data: rawptr) -> dagda.Canvas {
 }
 
 @(private = "file")
-bb_make_host :: proc(t: ^testing.T, a: ^BB_Test_App, force_live: bool) -> (h: Host, surf: ^sdl.Surface, ok: bool) {
+bb_make_host :: proc(t: ^testing.T, h: ^Host, a: ^BB_Test_App, force_live: bool) -> (surf: ^sdl.Surface, ok: bool) {
 	surf = sdl.CreateSurface(640, 420, .RGBA32)
 	if !testing.expect(t, surf != nil) { return }
 	r := sdl.CreateSoftwareRenderer(surf)
@@ -115,18 +115,18 @@ bb_make_host :: proc(t: ^testing.T, a: ^BB_Test_App, force_live: bool) -> (h: Ho
 		sdl.DestroySurface(surf)
 		return
 	}
-	host_init_window_resources(&h, true, driven_clock = true, video_driver = "dummy")
+	host_init_window_resources(h, true, driven_clock = true, video_driver = "dummy")
 	h.damage.check_enabled = true
 	h.damage.check_record_only = true
 	h.backdrop_blur.force_live_for_test = force_live
-	appearance_init(&h, true)
-	if !testing.expect(t, host_rebuild_frame(&h)) {
-		host_destroy_window_resources(&h)
+	appearance_init(h, true)
+	if !testing.expect(t, host_rebuild_frame(h)) {
+		host_destroy_window_resources(h)
 		font_destroy(&h.font)
 		sdl.DestroySurface(surf)
 		return
 	}
-	return h, surf, true
+	return surf, true
 }
 
 @(private = "file")
@@ -203,7 +203,8 @@ test_backdrop_blur_blurs_inside_rounded_corners_without_bleed :: proc(t: ^testin
 			bg_bar_color = {0, 0, 0, 0}, // transparent so stripes show cleanly
 			halo_color   = {22, 26, 36, 255},
 		}
-		h, surf, ok := bb_make_host(t, &a, force_live = true)
+		h: Host
+		surf, ok := bb_make_host(t, &h, &a, force_live = true)
 		if !ok { return }
 		defer bb_destroy_host(&h, surf)
 
@@ -252,7 +253,8 @@ test_backdrop_blur_damage_check_background_mutation :: proc(t: ^testing.T) {
 		halo_color   = {20, 40, 220, 255},
 		use_surface  = true,
 	}
-	h, surf, ok := bb_make_host(t, &a, force_live = true)
+	h: Host
+	surf, ok := bb_make_host(t, &h, &a, force_live = true)
 	if !ok { return }
 	defer bb_destroy_host(&h, surf)
 
@@ -328,7 +330,8 @@ test_backdrop_blur_software_fallback_deterministic :: proc(t: ^testing.T) {
 		bg_bar_color = {240, 50, 60, 255},
 		halo_color   = {20, 40, 220, 255},
 	}
-	h1, s1, ok1 := bb_make_host(t, &a1, force_live = false)
+	h1: Host
+	s1, ok1 := bb_make_host(t, &h1, &a1, force_live = false)
 	if !ok1 { return }
 	defer bb_destroy_host(&h1, s1)
 	testing.expect(t, host_render(&h1))
@@ -340,7 +343,8 @@ test_backdrop_blur_software_fallback_deterministic :: proc(t: ^testing.T) {
 
 	// Second independent run must produce byte-identical pixels.
 	a2 := a1
-	h2, s2, ok2 := bb_make_host(t, &a2, force_live = false)
+	h2: Host
+	s2, ok2 := bb_make_host(t, &h2, &a2, force_live = false)
 	if !ok2 { return }
 	defer bb_destroy_host(&h2, s2)
 	testing.expect(t, host_render(&h2))
@@ -365,7 +369,8 @@ test_backdrop_blur_software_fallback_deterministic :: proc(t: ^testing.T) {
 		bg_bar_color = {240, 50, 60, 255},
 		halo_color   = {20, 40, 220, 255},
 	}
-	h3, s3, ok3 := bb_make_host(t, &a3, force_live = false)
+	h3: Host
+	s3, ok3 := bb_make_host(t, &h3, &a3, force_live = false)
 	if !ok3 { return }
 	defer bb_destroy_host(&h3, s3)
 	testing.expect(t, host_render(&h3))
@@ -383,7 +388,8 @@ test_backdrop_blur_software_fallback_deterministic :: proc(t: ^testing.T) {
 	// so animating radius smoothly from 0 -> R has no visual pop.
 	a4 := a3
 	a4.panel_blur.radius = 0
-	h4, s4, ok4 := bb_make_host(t, &a4, force_live = true)
+	h4: Host
+	s4, ok4 := bb_make_host(t, &h4, &a4, force_live = true)
 	if !ok4 { return }
 	defer bb_destroy_host(&h4, s4)
 	testing.expect(t, host_render(&h4))
@@ -397,7 +403,8 @@ test_backdrop_blur_software_fallback_deterministic :: proc(t: ^testing.T) {
 	testing.expectf(t, int(live_r0.r) > 85, "expected radius=0 live path to blend tint over bg, got %v", live_r0)
 
 	// On fallback path (software / --snap / high contrast), radius <= 0 still paints explicit fallback.
-	h5, s5, ok5 := bb_make_host(t, &a4, force_live = false)
+	h5: Host
+	s5, ok5 := bb_make_host(t, &h5, &a4, force_live = false)
 	if !ok5 { return }
 	defer bb_destroy_host(&h5, s5)
 	testing.expect(t, host_render(&h5))
@@ -421,7 +428,8 @@ test_backdrop_blur_opacity_fade :: proc(t: ^testing.T) {
 			use_opacity   = true,
 			panel_opacity = op,
 		}
-		h, surf, hok := bb_make_host(t, &a, force_live = true)
+		h: Host
+		surf, hok := bb_make_host(t, &h, &a, force_live = true)
 		if !hok { return {}, false }
 		defer bb_destroy_host(&h, surf)
 		if !testing.expect(t, host_render(&h)) { return {}, false }
@@ -916,7 +924,8 @@ test_backdrop_blur_pyramid_pool_aging_and_unused_graphics :: proc(t: ^testing.T)
 		bg_bar_color = {200, 40, 40, 255},
 		halo_color   = {22, 26, 36, 255},
 	}
-	h, surf, ok := bb_make_host(t, &a, force_live = true)
+	h: Host
+	surf, ok := bb_make_host(t, &h, &a, force_live = true)
 	if !ok { return }
 	defer bb_destroy_host(&h, surf)
 

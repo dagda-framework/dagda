@@ -40,8 +40,7 @@ shadow_test_canvas :: proc(data: rawptr) -> dagda.Canvas {
 }
 
 @(private = "file")
-shadow_test_setup :: proc(t: ^testing.T, a: ^Shadow_Test_App, renderer: ^sdl.Renderer, viewport: dagda.Size) -> (Host, bool) {
-	h: Host
+shadow_test_setup :: proc(t: ^testing.T, h: ^Host, a: ^Shadow_Test_App, renderer: ^sdl.Renderer, viewport: dagda.Size) -> bool {
 	h.renderer = renderer
 	h.viewport = viewport
 	h.app = {
@@ -55,11 +54,11 @@ shadow_test_setup :: proc(t: ^testing.T, a: ^Shadow_Test_App, renderer: ^sdl.Ren
 		rotations = a.rotations,
 		palette   = a.palette,
 	}
-	if !testing.expect(t, host_rebuild_frame(&h)) {
-		shadow_test_destroy(&h)
-		return h, false
+	if !testing.expect(t, host_rebuild_frame(h)) {
+		shadow_test_destroy(h)
+		return false
 	}
-	return h, true
+	return true
 }
 
 @(private = "file")
@@ -146,7 +145,7 @@ scene_init :: proc(s: ^Scene) {
 // render_scene paints the scene at scale on r and returns the host (to be
 // destroyed by the caller).
 @(private = "file")
-render_scene :: proc(t: ^testing.T, s: ^Scene, a: ^Shadow_Test_App, renderer: ^sdl.Renderer) -> (Host, bool) {
+render_scene :: proc(t: ^testing.T, h: ^Host, s: ^Scene, a: ^Shadow_Test_App, renderer: ^sdl.Renderer) -> bool {
 	a^ = {
 		canvas_size = {480, 320},
 		elements    = s.elements[:],
@@ -154,13 +153,13 @@ render_scene :: proc(t: ^testing.T, s: ^Scene, a: ^Shadow_Test_App, renderer: ^s
 		paths       = s.paths[:],
 		rotations   = s.rotations[:],
 	}
-	h, ok := shadow_test_setup(t, a, renderer, {480, 320})
+	ok := shadow_test_setup(t, h, a, renderer, {480, 320})
 	if !ok {
-		return h, false
+		return false
 	}
-	host_draw(&h)
+	host_draw(h)
 	testing.expect(t, sdl.FlushRenderer(renderer))
-	return h, true
+	return true
 }
 
 @(test)
@@ -187,7 +186,8 @@ test_shadow_shapes_software_1x_and_2x :: proc(t: ^testing.T) {
 		if !testing.expect(t, renderer != nil) { return }
 		defer sdl.DestroyRenderer(renderer)
 		a: Shadow_Test_App
-		h, ok := render_scene(t, &s, &a, renderer)
+		h: Host
+		ok := render_scene(t, &h, &s, &a, renderer)
 		if !ok { return }
 		defer shadow_test_destroy(&h)
 		at :: proc(surface: ^sdl.Surface, x, y, k: f32) -> dagda.Color {
@@ -331,7 +331,8 @@ test_shadow_batching_changes_no_pixel :: proc(t: ^testing.T) {
 			defer sdl.DestroyRenderer(renderer)
 			shadow_batching = batch
 			a: Shadow_Test_App
-			h, ok := render_scene(t, &s, &a, renderer)
+			h: Host
+			ok := render_scene(t, &h, &s, &a, renderer)
 			shadow_batching = true
 			if !ok { return }
 			defer shadow_test_destroy(&h)
@@ -386,7 +387,8 @@ test_shadow_occluder_changes_no_pixel :: proc(t: ^testing.T) {
 			if !testing.expect(t, renderer != nil) { return }
 			defer sdl.DestroyRenderer(renderer)
 			a := Shadow_Test_App{canvas_size = {400, 260}, elements = elems[:], graphics = graphics[:]}
-			h, ok := shadow_test_setup(t, &a, renderer, {f32(size[0]), f32(size[1])})
+			h: Host
+			ok := shadow_test_setup(t, &h, &a, renderer, {f32(size[0]), f32(size[1])})
 			if !ok { return }
 			defer shadow_test_destroy(&h)
 			shadow_occlusion = occlude
@@ -438,7 +440,8 @@ test_shadow_resolve_inspect_capture_and_hit_test :: proc(t: ^testing.T) {
 		{id = 0, shadow = {offset = {1, 1}, color = {0, 0, 0, 255}}},
 	}
 	a := Shadow_Test_App{canvas_size = {480, 320}, elements = elems[:], graphics = graphics[:]}
-	h, ok := shadow_test_setup(t, &a, renderer, {480, 320})
+	h: Host
+	ok := shadow_test_setup(t, &h, &a, renderer, {480, 320})
 	if !ok { return }
 	defer shadow_test_destroy(&h)
 
@@ -580,7 +583,8 @@ test_shadow_gpu_parity :: proc(t: ^testing.T) {
 		sw := sdl.CreateSoftwareRenderer(surface)
 		if !testing.expect(t, sw != nil) { return }
 		a1: Shadow_Test_App
-		h1, ok1 := render_scene(t, &s, &a1, sw)
+		h1: Host
+		ok1 := render_scene(t, &h1, &s, &a1, sw)
 		if !ok1 { sdl.DestroyRenderer(sw); return }
 		shadow_test_destroy(&h1)
 		sdl.DestroyRenderer(sw)
@@ -603,7 +607,8 @@ test_shadow_gpu_parity :: proc(t: ^testing.T) {
 		testing.expect(t, sdl.GetCurrentRenderOutputSize(gr, &ow, &oh))
 		if !testing.expectf(t, ow == w && oh == h_px, "GPU output %dx%d, want %dx%d", ow, oh, w, h_px) { return }
 		a2: Shadow_Test_App
-		h2, ok2 := render_scene(t, &s, &a2, gr)
+		h2: Host
+		ok2 := render_scene(t, &h2, &s, &a2, gr)
 		if !ok2 { return }
 		defer shadow_test_destroy(&h2)
 		area := sdl.Rect{0, 0, w, h_px}
@@ -667,7 +672,8 @@ test_shadow_resize_frame_time :: proc(t: ^testing.T) {
 			graphics[1].shadow = {offset = {0, 12}, blur = 24, color = {0, 0, 0, 96}}
 		}
 		a := Shadow_Test_App{canvas_size = {960, 640}, elements = elems[:], graphics = graphics[:]}
-		h, ok := shadow_test_setup(t, &a, renderer, {960, 640})
+		h: Host
+		ok := shadow_test_setup(t, &h, &a, renderer, {960, 640})
 		if !ok { return }
 		defer shadow_test_destroy(&h)
 		frames, shadows: [FRAMES]time.Duration

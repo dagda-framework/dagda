@@ -207,114 +207,114 @@ IRawElementProviderSimple :: struct {
 	vtbl: ^IRawElementProviderSimple_VTable,
 }
 IRawElementProviderSimple_VTable :: struct {
-	QueryInterface:            proc "system" (this: ^IRawElementProviderSimple, riid: win.REFIID, ppv: ^rawptr) -> win.HRESULT,
-	AddRef:                    proc "system" (this: ^IRawElementProviderSimple) -> win.ULONG,
-	Release:                   proc "system" (this: ^IRawElementProviderSimple) -> win.ULONG,
-	get_ProviderOptions:       proc "system" (this: ^IRawElementProviderSimple, pRetVal: ^UIA_ProviderOptions) -> win.HRESULT,
-	GetPatternProvider:        proc "system" (this: ^IRawElementProviderSimple, patternId: i32, pRetVal: ^^win.IUnknown) -> win.HRESULT,
-	GetPropertyValue:          proc "system" (this: ^IRawElementProviderSimple, propertyId: i32, pRetVal: ^UIA_VARIANT) -> win.HRESULT,
-	get_HostRawElementProvider: proc "system" (this: ^IRawElementProviderSimple, pRetVal: ^^IRawElementProviderSimple) -> win.HRESULT,
+	QueryInterface:            proc "com" (this: ^IRawElementProviderSimple, riid: win.REFIID, ppv: ^rawptr) -> win.HRESULT,
+	AddRef:                    proc "com" (this: ^IRawElementProviderSimple) -> win.ULONG,
+	Release:                   proc "com" (this: ^IRawElementProviderSimple) -> win.ULONG,
+	get_ProviderOptions:       proc "com" (this: ^IRawElementProviderSimple, pRetVal: ^UIA_ProviderOptions) -> win.HRESULT,
+	GetPatternProvider:        proc "com" (this: ^IRawElementProviderSimple, patternId: i32, pRetVal: ^^win.IUnknown) -> win.HRESULT,
+	GetPropertyValue:          proc "com" (this: ^IRawElementProviderSimple, propertyId: i32, pRetVal: ^UIA_VARIANT) -> win.HRESULT,
+	get_HostRawElementProvider: proc "com" (this: ^IRawElementProviderSimple, pRetVal: ^^IRawElementProviderSimple) -> win.HRESULT,
 }
 
 IRawElementProviderFragment :: struct {
 	vtbl: ^IRawElementProviderFragment_VTable,
 }
 IRawElementProviderFragment_VTable :: struct {
-	QueryInterface:           proc "system" (this: ^IRawElementProviderFragment, riid: win.REFIID, ppv: ^rawptr) -> win.HRESULT,
-	AddRef:                   proc "system" (this: ^IRawElementProviderFragment) -> win.ULONG,
-	Release:                  proc "system" (this: ^IRawElementProviderFragment) -> win.ULONG,
-	Navigate:                 proc "system" (this: ^IRawElementProviderFragment, direction: UIA_NavigateDirection, pRetVal: ^^IRawElementProviderFragment) -> win.HRESULT,
-	GetRuntimeId:             proc "system" (this: ^IRawElementProviderFragment, pRetVal: ^^UIA_SAFEARRAY) -> win.HRESULT,
-	get_BoundingRectangle:    proc "system" (this: ^IRawElementProviderFragment, pRetVal: ^UIA_Rect) -> win.HRESULT,
-	GetEmbeddedFragmentRoots: proc "system" (this: ^IRawElementProviderFragment, pRetVal: ^^UIA_SAFEARRAY) -> win.HRESULT,
-	SetFocus:                 proc "system" (this: ^IRawElementProviderFragment) -> win.HRESULT,
-	get_FragmentRoot:         proc "system" (this: ^IRawElementProviderFragment, pRetVal: ^^IRawElementProviderFragmentRoot) -> win.HRESULT,
+	QueryInterface:           proc "com" (this: ^IRawElementProviderFragment, riid: win.REFIID, ppv: ^rawptr) -> win.HRESULT,
+	AddRef:                   proc "com" (this: ^IRawElementProviderFragment) -> win.ULONG,
+	Release:                  proc "com" (this: ^IRawElementProviderFragment) -> win.ULONG,
+	Navigate:                 proc "com" (this: ^IRawElementProviderFragment, direction: UIA_NavigateDirection, pRetVal: ^^IRawElementProviderFragment) -> win.HRESULT,
+	GetRuntimeId:             proc "com" (this: ^IRawElementProviderFragment, pRetVal: ^^UIA_SAFEARRAY) -> win.HRESULT,
+	get_BoundingRectangle:    proc "com" (this: ^IRawElementProviderFragment, pRetVal: ^UIA_Rect) -> win.HRESULT,
+	GetEmbeddedFragmentRoots: proc "com" (this: ^IRawElementProviderFragment, pRetVal: ^^UIA_SAFEARRAY) -> win.HRESULT,
+	SetFocus:                 proc "com" (this: ^IRawElementProviderFragment) -> win.HRESULT,
+	get_FragmentRoot:         proc "com" (this: ^IRawElementProviderFragment, pRetVal: ^^IRawElementProviderFragmentRoot) -> win.HRESULT,
 }
 
 IRawElementProviderFragmentRoot :: struct {
 	vtbl: ^IRawElementProviderFragmentRoot_VTable,
 }
 IRawElementProviderFragmentRoot_VTable :: struct {
-	QueryInterface:           proc "system" (this: ^IRawElementProviderFragmentRoot, riid: win.REFIID, ppv: ^rawptr) -> win.HRESULT,
-	AddRef:                   proc "system" (this: ^IRawElementProviderFragmentRoot) -> win.ULONG,
-	Release:                  proc "system" (this: ^IRawElementProviderFragmentRoot) -> win.ULONG,
-	ElementProviderFromPoint: proc "system" (this: ^IRawElementProviderFragmentRoot, x: f64, y: f64, pRetVal: ^^IRawElementProviderFragment) -> win.HRESULT,
-	GetFocus:                 proc "system" (this: ^IRawElementProviderFragmentRoot, pRetVal: ^^IRawElementProviderFragment) -> win.HRESULT,
+	QueryInterface:           proc "com" (this: ^IRawElementProviderFragmentRoot, riid: win.REFIID, ppv: ^rawptr) -> win.HRESULT,
+	AddRef:                   proc "com" (this: ^IRawElementProviderFragmentRoot) -> win.ULONG,
+	Release:                  proc "com" (this: ^IRawElementProviderFragmentRoot) -> win.ULONG,
+	ElementProviderFromPoint: proc "com" (this: ^IRawElementProviderFragmentRoot, x: f64, y: f64, pRetVal: ^^IRawElementProviderFragment) -> win.HRESULT,
+	GetFocus:                 proc "com" (this: ^IRawElementProviderFragmentRoot, pRetVal: ^^IRawElementProviderFragment) -> win.HRESULT,
 }
 
 IInvokeProvider :: struct {
 	vtbl: ^IInvokeProvider_VTable,
 }
 IInvokeProvider_VTable :: struct {
-	QueryInterface: proc "system" (this: ^IInvokeProvider, riid: win.REFIID, ppv: ^rawptr) -> win.HRESULT,
-	AddRef:         proc "system" (this: ^IInvokeProvider) -> win.ULONG,
-	Release:        proc "system" (this: ^IInvokeProvider) -> win.ULONG,
-	Invoke:         proc "system" (this: ^IInvokeProvider) -> win.HRESULT,
+	QueryInterface: proc "com" (this: ^IInvokeProvider, riid: win.REFIID, ppv: ^rawptr) -> win.HRESULT,
+	AddRef:         proc "com" (this: ^IInvokeProvider) -> win.ULONG,
+	Release:        proc "com" (this: ^IInvokeProvider) -> win.ULONG,
+	Invoke:         proc "com" (this: ^IInvokeProvider) -> win.HRESULT,
 }
 
 IToggleProvider :: struct {
 	vtbl: ^IToggleProvider_VTable,
 }
 IToggleProvider_VTable :: struct {
-	QueryInterface:  proc "system" (this: ^IToggleProvider, riid: win.REFIID, ppv: ^rawptr) -> win.HRESULT,
-	AddRef:          proc "system" (this: ^IToggleProvider) -> win.ULONG,
-	Release:         proc "system" (this: ^IToggleProvider) -> win.ULONG,
-	Toggle:          proc "system" (this: ^IToggleProvider) -> win.HRESULT,
-	get_ToggleState: proc "system" (this: ^IToggleProvider, pRetVal: ^UIA_ToggleState) -> win.HRESULT,
+	QueryInterface:  proc "com" (this: ^IToggleProvider, riid: win.REFIID, ppv: ^rawptr) -> win.HRESULT,
+	AddRef:          proc "com" (this: ^IToggleProvider) -> win.ULONG,
+	Release:         proc "com" (this: ^IToggleProvider) -> win.ULONG,
+	Toggle:          proc "com" (this: ^IToggleProvider) -> win.HRESULT,
+	get_ToggleState: proc "com" (this: ^IToggleProvider, pRetVal: ^UIA_ToggleState) -> win.HRESULT,
 }
 
 IValueProvider :: struct {
 	vtbl: ^IValueProvider_VTable,
 }
 IValueProvider_VTable :: struct {
-	QueryInterface: proc "system" (this: ^IValueProvider, riid: win.REFIID, ppv: ^rawptr) -> win.HRESULT,
-	AddRef:         proc "system" (this: ^IValueProvider) -> win.ULONG,
-	Release:        proc "system" (this: ^IValueProvider) -> win.ULONG,
-	SetValue:       proc "system" (this: ^IValueProvider, val: win.LPCWSTR) -> win.HRESULT,
-	get_Value:      proc "system" (this: ^IValueProvider, pRetVal: ^win.BSTR) -> win.HRESULT,
-	get_IsReadOnly: proc "system" (this: ^IValueProvider, pRetVal: ^win.BOOL) -> win.HRESULT,
+	QueryInterface: proc "com" (this: ^IValueProvider, riid: win.REFIID, ppv: ^rawptr) -> win.HRESULT,
+	AddRef:         proc "com" (this: ^IValueProvider) -> win.ULONG,
+	Release:        proc "com" (this: ^IValueProvider) -> win.ULONG,
+	SetValue:       proc "com" (this: ^IValueProvider, val: win.LPCWSTR) -> win.HRESULT,
+	get_Value:      proc "com" (this: ^IValueProvider, pRetVal: ^win.BSTR) -> win.HRESULT,
+	get_IsReadOnly: proc "com" (this: ^IValueProvider, pRetVal: ^win.BOOL) -> win.HRESULT,
 }
 
 ITextProvider :: struct {
 	vtbl: ^ITextProvider_VTable,
 }
 ITextProvider_VTable :: struct {
-	QueryInterface:             proc "system" (this: ^ITextProvider, riid: win.REFIID, ppv: ^rawptr) -> win.HRESULT,
-	AddRef:                     proc "system" (this: ^ITextProvider) -> win.ULONG,
-	Release:                    proc "system" (this: ^ITextProvider) -> win.ULONG,
-	GetSelection:               proc "system" (this: ^ITextProvider, pRetVal: ^^UIA_SAFEARRAY) -> win.HRESULT,
-	GetVisibleRanges:           proc "system" (this: ^ITextProvider, pRetVal: ^^UIA_SAFEARRAY) -> win.HRESULT,
-	RangeFromChild:             proc "system" (this: ^ITextProvider, childElement: ^IRawElementProviderSimple, pRetVal: ^^ITextRangeProvider) -> win.HRESULT,
-	RangeFromPoint:             proc "system" (this: ^ITextProvider, point: UIA_Point, pRetVal: ^^ITextRangeProvider) -> win.HRESULT,
-	get_DocumentRange:          proc "system" (this: ^ITextProvider, pRetVal: ^^ITextRangeProvider) -> win.HRESULT,
-	get_SupportedTextSelection: proc "system" (this: ^ITextProvider, pRetVal: ^UIA_SupportedTextSelection) -> win.HRESULT,
+	QueryInterface:             proc "com" (this: ^ITextProvider, riid: win.REFIID, ppv: ^rawptr) -> win.HRESULT,
+	AddRef:                     proc "com" (this: ^ITextProvider) -> win.ULONG,
+	Release:                    proc "com" (this: ^ITextProvider) -> win.ULONG,
+	GetSelection:               proc "com" (this: ^ITextProvider, pRetVal: ^^UIA_SAFEARRAY) -> win.HRESULT,
+	GetVisibleRanges:           proc "com" (this: ^ITextProvider, pRetVal: ^^UIA_SAFEARRAY) -> win.HRESULT,
+	RangeFromChild:             proc "com" (this: ^ITextProvider, childElement: ^IRawElementProviderSimple, pRetVal: ^^ITextRangeProvider) -> win.HRESULT,
+	RangeFromPoint:             proc "com" (this: ^ITextProvider, point: UIA_Point, pRetVal: ^^ITextRangeProvider) -> win.HRESULT,
+	get_DocumentRange:          proc "com" (this: ^ITextProvider, pRetVal: ^^ITextRangeProvider) -> win.HRESULT,
+	get_SupportedTextSelection: proc "com" (this: ^ITextProvider, pRetVal: ^UIA_SupportedTextSelection) -> win.HRESULT,
 }
 
 ITextRangeProvider :: struct {
 	vtbl: ^ITextRangeProvider_VTable,
 }
 ITextRangeProvider_VTable :: struct {
-	QueryInterface:        proc "system" (this: ^ITextRangeProvider, riid: win.REFIID, ppv: ^rawptr) -> win.HRESULT,
-	AddRef:                proc "system" (this: ^ITextRangeProvider) -> win.ULONG,
-	Release:               proc "system" (this: ^ITextRangeProvider) -> win.ULONG,
-	Clone:                 proc "system" (this: ^ITextRangeProvider, pRetVal: ^^ITextRangeProvider) -> win.HRESULT,
-	Compare:               proc "system" (this: ^ITextRangeProvider, range: ^ITextRangeProvider, pRetVal: ^win.BOOL) -> win.HRESULT,
-	CompareEndpoints:      proc "system" (this: ^ITextRangeProvider, endpoint: UIA_TextPatternRangeEndpoint, targetRange: ^ITextRangeProvider, targetEndpoint: UIA_TextPatternRangeEndpoint, pRetVal: ^c.int) -> win.HRESULT,
-	ExpandToEnclosingUnit: proc "system" (this: ^ITextRangeProvider, unit: UIA_TextUnit) -> win.HRESULT,
-	FindAttribute:         proc "system" (this: ^ITextRangeProvider, attributeId: i32, val: UIA_VARIANT, backward: win.BOOL, pRetVal: ^^ITextRangeProvider) -> win.HRESULT,
-	FindText:              proc "system" (this: ^ITextRangeProvider, text: win.BSTR, backward: win.BOOL, ignoreCase: win.BOOL, pRetVal: ^^ITextRangeProvider) -> win.HRESULT,
-	GetAttributeValue:     proc "system" (this: ^ITextRangeProvider, attributeId: i32, pRetVal: ^UIA_VARIANT) -> win.HRESULT,
-	GetBoundingRectangles: proc "system" (this: ^ITextRangeProvider, pRetVal: ^^UIA_SAFEARRAY) -> win.HRESULT,
-	GetEnclosingElement:   proc "system" (this: ^ITextRangeProvider, pRetVal: ^^IRawElementProviderSimple) -> win.HRESULT,
-	GetText:               proc "system" (this: ^ITextRangeProvider, maxLength: c.int, pRetVal: ^win.BSTR) -> win.HRESULT,
-	Move:                  proc "system" (this: ^ITextRangeProvider, unit: UIA_TextUnit, count: c.int, pRetVal: ^c.int) -> win.HRESULT,
-	MoveEndpointByUnit:    proc "system" (this: ^ITextRangeProvider, endpoint: UIA_TextPatternRangeEndpoint, unit: UIA_TextUnit, count: c.int, pRetVal: ^c.int) -> win.HRESULT,
-	MoveEndpointByRange:   proc "system" (this: ^ITextRangeProvider, endpoint: UIA_TextPatternRangeEndpoint, targetRange: ^ITextRangeProvider, targetEndpoint: UIA_TextPatternRangeEndpoint) -> win.HRESULT,
-	Select:                proc "system" (this: ^ITextRangeProvider) -> win.HRESULT,
-	AddToSelection:        proc "system" (this: ^ITextRangeProvider) -> win.HRESULT,
-	RemoveFromSelection:   proc "system" (this: ^ITextRangeProvider) -> win.HRESULT,
-	ScrollIntoView:        proc "system" (this: ^ITextRangeProvider, alignToTop: win.BOOL) -> win.HRESULT,
-	GetChildren:           proc "system" (this: ^ITextRangeProvider, pRetVal: ^^UIA_SAFEARRAY) -> win.HRESULT,
+	QueryInterface:        proc "com" (this: ^ITextRangeProvider, riid: win.REFIID, ppv: ^rawptr) -> win.HRESULT,
+	AddRef:                proc "com" (this: ^ITextRangeProvider) -> win.ULONG,
+	Release:               proc "com" (this: ^ITextRangeProvider) -> win.ULONG,
+	Clone:                 proc "com" (this: ^ITextRangeProvider, pRetVal: ^^ITextRangeProvider) -> win.HRESULT,
+	Compare:               proc "com" (this: ^ITextRangeProvider, range: ^ITextRangeProvider, pRetVal: ^win.BOOL) -> win.HRESULT,
+	CompareEndpoints:      proc "com" (this: ^ITextRangeProvider, endpoint: UIA_TextPatternRangeEndpoint, targetRange: ^ITextRangeProvider, targetEndpoint: UIA_TextPatternRangeEndpoint, pRetVal: ^c.int) -> win.HRESULT,
+	ExpandToEnclosingUnit: proc "com" (this: ^ITextRangeProvider, unit: UIA_TextUnit) -> win.HRESULT,
+	FindAttribute:         proc "com" (this: ^ITextRangeProvider, attributeId: i32, val: UIA_VARIANT, backward: win.BOOL, pRetVal: ^^ITextRangeProvider) -> win.HRESULT,
+	FindText:              proc "com" (this: ^ITextRangeProvider, text: win.BSTR, backward: win.BOOL, ignoreCase: win.BOOL, pRetVal: ^^ITextRangeProvider) -> win.HRESULT,
+	GetAttributeValue:     proc "com" (this: ^ITextRangeProvider, attributeId: i32, pRetVal: ^UIA_VARIANT) -> win.HRESULT,
+	GetBoundingRectangles: proc "com" (this: ^ITextRangeProvider, pRetVal: ^^UIA_SAFEARRAY) -> win.HRESULT,
+	GetEnclosingElement:   proc "com" (this: ^ITextRangeProvider, pRetVal: ^^IRawElementProviderSimple) -> win.HRESULT,
+	GetText:               proc "com" (this: ^ITextRangeProvider, maxLength: c.int, pRetVal: ^win.BSTR) -> win.HRESULT,
+	Move:                  proc "com" (this: ^ITextRangeProvider, unit: UIA_TextUnit, count: c.int, pRetVal: ^c.int) -> win.HRESULT,
+	MoveEndpointByUnit:    proc "com" (this: ^ITextRangeProvider, endpoint: UIA_TextPatternRangeEndpoint, unit: UIA_TextUnit, count: c.int, pRetVal: ^c.int) -> win.HRESULT,
+	MoveEndpointByRange:   proc "com" (this: ^ITextRangeProvider, endpoint: UIA_TextPatternRangeEndpoint, targetRange: ^ITextRangeProvider, targetEndpoint: UIA_TextPatternRangeEndpoint) -> win.HRESULT,
+	Select:                proc "com" (this: ^ITextRangeProvider) -> win.HRESULT,
+	AddToSelection:        proc "com" (this: ^ITextRangeProvider) -> win.HRESULT,
+	RemoveFromSelection:   proc "com" (this: ^ITextRangeProvider) -> win.HRESULT,
+	ScrollIntoView:        proc "com" (this: ^ITextRangeProvider, alignToTop: win.BOOL) -> win.HRESULT,
+	GetChildren:           proc "com" (this: ^ITextRangeProvider, pRetVal: ^^UIA_SAFEARRAY) -> win.HRESULT,
 }
 
 // --- Dynamic UIAutomationCore.dll Loader ---

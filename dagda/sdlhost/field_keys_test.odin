@@ -199,8 +199,14 @@ fk_host :: proc(t: ^testing.T, s: ^Fk_State, h: ^Host) -> bool {
 		testing.expect(t, false, "font_init failed")
 		return false
 	}
-	callback_host = h
-	return host_rebuild_frame(h)
+	// The caller's host stays current until fk_destroy clears it; the
+	// rawptr conversion tells the compiler that this escape is intended.
+	callback_host = (^Host)(rawptr(h))
+	if !host_rebuild_frame(h) {
+		callback_host = nil
+		return false
+	}
+	return true
 }
 
 @(private = "file")

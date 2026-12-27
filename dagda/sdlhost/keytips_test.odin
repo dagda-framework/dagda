@@ -88,7 +88,7 @@ kt_on_action :: proc(user_data: rawptr, inv: Action_Invocation) -> bool {
 }
 
 @(private = "file")
-kt_setup :: proc(t: ^testing.T, a: ^KT_App, renderer: ^sdl.Renderer = nil) -> (h: Host, ok: bool) {
+kt_setup :: proc(t: ^testing.T, h: ^Host, a: ^KT_App, renderer: ^sdl.Renderer = nil) -> (ok: bool) {
 	a.editable = {KT_FIELD}
 	a.file_items = {
 		{info = {id = KT_ITEM_NEW, role = "file.new"}, text = "&New", enabled = true},
@@ -147,13 +147,15 @@ kt_setup :: proc(t: ^testing.T, a: ^KT_App, renderer: ^sdl.Renderer = nil) -> (h
 		key_tips              = a.key_tips[:],
 	}
 	if !testing.expect(t, font_init(&h.font)) {
-		return {}, false
+		h^ = {}
+		return false
 	}
-	if !testing.expect(t, host_rebuild_frame(&h)) {
+	if !testing.expect(t, host_rebuild_frame(h)) {
 		font_destroy(&h.font)
-		return {}, false
+		h^ = {}
+		return false
 	}
-	return h, true
+	return true
 }
 
 @(private = "file")
@@ -256,7 +258,8 @@ test_mnemonic_parsing_and_long_utf8 :: proc(t: ^testing.T) {
 test_menu_mnemonics_alt_letter_and_open_item_activation :: proc(t: ^testing.T) {
 	sync.mutex_guard(&sdl_test_mu)
 	a: KT_App
-	h, ok := kt_setup(t, &a)
+	h: Host
+	ok := kt_setup(t, &h, &a)
 	if !ok { return }
 	defer kt_destroy(&h, &a)
 	defer free_all(context.temp_allocator)
@@ -324,7 +327,8 @@ test_menu_mnemonics_alt_letter_and_open_item_activation :: proc(t: ^testing.T) {
 test_alt_tap_menu_focus_and_keytip_sequences :: proc(t: ^testing.T) {
 	sync.mutex_guard(&sdl_test_mu)
 	a: KT_App
-	h, ok := kt_setup(t, &a)
+	h: Host
+	ok := kt_setup(t, &h, &a)
 	if !ok { return }
 	defer kt_destroy(&h, &a)
 	defer free_all(context.temp_allocator)
@@ -401,7 +405,8 @@ test_alt_tap_menu_focus_and_keytip_sequences :: proc(t: ^testing.T) {
 test_keytips_input_precedence_editable_ime_dialog :: proc(t: ^testing.T) {
 	sync.mutex_guard(&sdl_test_mu)
 	a: KT_App
-	h, ok := kt_setup(t, &a)
+	h: Host
+	ok := kt_setup(t, &h, &a)
 	if !ok { return }
 	defer kt_destroy(&h, &a)
 	defer free_all(context.temp_allocator)
@@ -433,7 +438,8 @@ test_keytips_input_precedence_editable_ime_dialog :: proc(t: ^testing.T) {
 test_macos_option_preserved_and_ctrl_f2_menu_focus :: proc(t: ^testing.T) {
 	sync.mutex_guard(&sdl_test_mu)
 	a: KT_App
-	h, ok := kt_setup(t, &a)
+	h: Host
+	ok := kt_setup(t, &h, &a)
 	if !ok { return }
 	defer kt_destroy(&h, &a)
 	defer free_all(context.temp_allocator)
@@ -473,7 +479,8 @@ test_macos_option_preserved_and_ctrl_f2_menu_focus :: proc(t: ^testing.T) {
 test_driver_hints_semantics_and_utf8_no_marker_leak :: proc(t: ^testing.T) {
 	sync.mutex_guard(&sdl_test_mu)
 	a: KT_App
-	h, ok := kt_setup(t, &a)
+	h: Host
+	ok := kt_setup(t, &h, &a)
 	if !ok { return }
 	defer kt_destroy(&h, &a)
 	defer free_all(context.temp_allocator)
@@ -571,7 +578,8 @@ test_keytips_and_underlines_render_pixels :: proc(t: ^testing.T) {
 	defer sdl.DestroyRenderer(renderer)
 
 	a: KT_App
-	h, ok := kt_setup(t, &a, renderer)
+	h: Host
+	ok := kt_setup(t, &h, &a, renderer)
 	if !ok { return }
 	defer kt_destroy(&h, &a)
 	defer free_all(context.temp_allocator)
@@ -601,7 +609,8 @@ test_keytips_and_underlines_render_pixels :: proc(t: ^testing.T) {
 test_driver_hint_type_atomic_no_side_effects_on_malformed_or_overlong :: proc(t: ^testing.T) {
 	sync.mutex_guard(&sdl_test_mu)
 	a: KT_App
-	h, ok := kt_setup(t, &a)
+	h: Host
+	ok := kt_setup(t, &h, &a)
 	if !ok { return }
 	defer kt_destroy(&h, &a)
 	defer free_all(context.temp_allocator)
@@ -668,7 +677,8 @@ test_driver_hint_type_atomic_no_side_effects_on_malformed_or_overlong :: proc(t:
 test_keytips_undeclared_action_modal_and_post_enter_focus_change :: proc(t: ^testing.T) {
 	sync.mutex_guard(&sdl_test_mu)
 	a: KT_App
-	h, ok := kt_setup(t, &a)
+	h: Host
+	ok := kt_setup(t, &h, &a)
 	if !ok { return }
 	defer kt_destroy(&h, &a)
 	defer free_all(context.temp_allocator)

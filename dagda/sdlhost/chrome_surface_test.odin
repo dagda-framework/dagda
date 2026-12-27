@@ -98,7 +98,7 @@ cs_palette :: proc(a: ^CS_App, surfaces: bool) -> dagda.Palette {
 }
 
 @(private = "file")
-cs_setup :: proc(t: ^testing.T, a: ^CS_App, renderer: ^sdl.Renderer, surfaces: bool) -> (h: Host, ok: bool) {
+cs_setup :: proc(t: ^testing.T, h: ^Host, a: ^CS_App, renderer: ^sdl.Renderer, surfaces: bool) -> (ok: bool) {
 	a.options = {{info = {id = CS_OPT, role = "size.12"}, text = "12"}, {info = {id = CS_OPT + 1, role = "size.14"}, text = "14"}, {info = {id = CS_OPT + 2, role = "size.18"}, text = "18"}}
 	a.dropdowns = {{id = CS_SIZE, kind = .List, options = a.options[:], selected = CS_OPT + 1}}
 	a.align = {{{id = CS_LEFT, role = "align.left"}, "Left", true}, {{id = CS_CENTER, role = "align.center"}, "Center", true}}
@@ -112,7 +112,7 @@ cs_setup :: proc(t: ^testing.T, a: ^CS_App, renderer: ^sdl.Renderer, surfaces: b
 	}
 	a.images = {{id = 1, format = .RGBA, width = 2, height = 2, bytes = a.tile[:]}}
 	a.palette = cs_palette(a, surfaces)
-	h = Host{
+	h^ = Host{
 		app = App{
 			title = "Chrome surfaces", width = 640, height = 400, user_data = a,
 			canvas = cs_canvas, handle = cs_handle,
@@ -125,9 +125,9 @@ cs_setup :: proc(t: ^testing.T, a: ^CS_App, renderer: ^sdl.Renderer, surfaces: b
 		renderer = renderer,
 	}
 	h.menu.highlighted = -1
-	if !testing.expect(t, font_init(&h.font)) { return h, false }
-	if !testing.expect(t, host_rebuild_frame(&h)) { return h, false }
-	return h, true
+	if !testing.expect(t, font_init(&h.font)) { return false }
+	if !testing.expect(t, host_rebuild_frame(h)) { return false }
+	return true
 }
 
 @(private = "file")
@@ -211,7 +211,8 @@ test_chrome_surfaces_paint_at_1x_and_2x :: proc(t: ^testing.T) {
 		if !testing.expect(t, r != nil) { return }
 		defer sdl.DestroyRenderer(r)
 		a: CS_App
-		h, ok := cs_setup(t, &a, r, true)
+		h: Host
+		ok := cs_setup(t, &h, &a, r, true)
 		defer cs_destroy(&h)
 		if !ok { return }
 		ch := host_chrome(&h)
@@ -282,7 +283,8 @@ test_chrome_surfaces_unset_and_high_contrast_are_flat :: proc(t: ^testing.T) {
 		if r == nil { return false }
 		defer sdl.DestroyRenderer(r)
 		a: CS_App
-		h, ok := cs_setup(t, &a, r, surfaces)
+		h: Host
+		ok := cs_setup(t, &h, &a, r, surfaces)
 		defer cs_destroy(&h)
 		if !ok { return false }
 		if high {
@@ -341,7 +343,8 @@ test_chrome_popup_surface_shadow_replaces_popup_shadow :: proc(t: ^testing.T) {
 		if !testing.expect(t, r != nil) { return }
 		defer sdl.DestroyRenderer(r)
 		a: CS_App
-		h, ok := cs_setup(t, &a, r, true)
+		h: Host
+		ok := cs_setup(t, &h, &a, r, true)
 		defer cs_destroy(&h)
 		if !ok { return }
 		a.palette.popup_shadow = dagda.Shadow{offset = {0, 8}, color = RED}
@@ -377,7 +380,8 @@ test_chrome_surfaces_driver_report :: proc(t: ^testing.T) {
 		if !testing.expect(t, r != nil) { return }
 		defer sdl.DestroyRenderer(r)
 		a: CS_App
-		h, ok := cs_setup(t, &a, r, surfaces)
+		h: Host
+		ok := cs_setup(t, &h, &a, r, surfaces)
 		defer cs_destroy(&h)
 		if !ok { return }
 		title := cs_inspect(&h, "menu.title")
@@ -492,7 +496,8 @@ test_chrome_surfaces_audit :: proc(t: ^testing.T) {
 		if !testing.expect(t, r != nil) { return }
 		defer sdl.DestroyRenderer(r)
 		a: CS_App
-		h, ok := cs_setup(t, &a, r, surfaces)
+		h: Host
+		ok := cs_setup(t, &h, &a, r, surfaces)
 		defer cs_destroy(&h)
 		if !ok { return }
 		if surfaces {
