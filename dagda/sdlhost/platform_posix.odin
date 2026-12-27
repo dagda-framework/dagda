@@ -25,16 +25,24 @@ on_signal :: proc "c" (_: posix.Signal) {
 	}
 }
 
+// Set at uninstall before its byte, so the thread ends even if a child
+// process still holds a copy of the write end and it never reads 0.
+@(private = "file")
+signal_wake_stop: bool
+
 @(private = "file")
 signal_wake_main :: proc(t: ^thread.Thread) {
 	fd := posix.FD(uintptr(t.data))
 	buf: [16]byte
 	for {
 		n := posix.read(fd, raw_data(buf[:]), len(buf))
+		if sync.atomic_load(&signal_wake_stop) {
+			return
+		}
 		if n > 0 {
 			host_wake()
 		} else if n == 0 || posix.errno() != .EINTR {
-			return // the write end was closed at uninstall
+			return
 		}
 	}
 }
@@ -59,8 +67,12 @@ platform_install_signals :: proc() -> Signal_Install_State {
 	state: Signal_Install_State
 	state.pipe = {-1, -1}
 	if posix.pipe(&state.pipe) == .OK {
+		// Close-on-exec: an updater or other child must not inherit them.
+		_ = posix.fcntl(state.pipe[0], .SETFD, c.int(posix.FD_CLOEXEC))
+		_ = posix.fcntl(state.pipe[1], .SETFD, c.int(posix.FD_CLOEXEC))
 		flags := posix.fcntl(state.pipe[1], .GETFL)
 		_ = posix.fcntl(state.pipe[1], .SETFL, flags | c.int(posix.O_NONBLOCK))
+		sync.atomic_store(&signal_wake_stop, false)
 		state.waker = thread.create(signal_wake_main)
 		if state.waker != nil {
 			state.waker.data = rawptr(uintptr(state.pipe[0]))
@@ -96,7 +108,10 @@ platform_uninstall_signals :: proc(state: Signal_Install_State) {
 	}
 	if state.waker != nil {
 		sync.atomic_store(cast(^i32)&signal_wake_fd, -1)
-		_ = posix.close(state.pipe[1]) // read returns 0 and the thread ends
+		sync.atomic_store(&signal_wake_stop, true)
+		b := [1]byte{0}
+		_ = posix.write(state.pipe[1], raw_data(b[:]), 1)
+		_ = posix.close(state.pipe[1])
 		thread.join(state.waker)
 		thread.destroy(state.waker)
 		_ = posix.close(state.pipe[0])
