@@ -94,8 +94,12 @@ def check_snapshot(binary, tmp, env):
     lines = shot.lines(els["para.label"]["bounds"])
     assert len(lines) == 6, lines
     title, p1, p2 = lines[0], lines[1:4], lines[4:6]
-    # Justify: the wrapped lines share the right edge; the last does not.
+    # Justify: the wrapped lines share the right edge, the text area's (16pt
+    # padding, less the last glyph's side bearing), and the last does not.
+    lb = els["para.label"]["bounds"]
+    text_right = lb["x"] + lb["width"] - 16
     assert near(p1[0][3], p1[1][3], 1), p1
+    assert text_right - 4 <= p1[0][3] <= text_right, (p1[0], text_right)
     assert p1[2][3] < p1[0][3] - 50, p1
     assert p1[0][3] > p2[0][3], "a justified line reaches past a left-aligned one"
     pitch1 = p1[1][0] - p1[0][0]
@@ -109,6 +113,8 @@ def check_snapshot(binary, tmp, env):
     print(f"PASS label: justified right edge {p1[0][3]}, pitch {pitch1}/{pitch2}, +16 after title, +10 before")
     field = shot.lines(els["para.field"]["bounds"])
     assert len(field) == 2, field
+    fb = els["para.field"]["bounds"]
+    assert fb["x"] + fb["width"] - 16 - 4 <= field[0][3] <= fb["x"] + fb["width"] - 16, field
     assert field[0][3] - field[1][3] > 30, field
     print(f"PASS field: first line justified to {field[0][3]}")
     return els, field

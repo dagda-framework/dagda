@@ -1099,6 +1099,18 @@ styled_justify_line :: proc(layout: ^Styled_Text_Layout, font: ^Font, display: s
 			piece.byte_start = gap.byte_end
 			piece.disp_start = gap.disp_end
 		}
+		// Trailing whitespace is a piece of its own, outside the content
+		// that fills the box, so it hangs past the line's end edge: right
+		// of an LTR line, left of an RTL one.
+		if piece.disp_start < content_end && content_end < piece.disp_end {
+			cut := piece
+			cut.disp_end = content_end
+			cut.byte_end = cut.byte_start + (content_end - cut.disp_start)
+			if _, err := append(&pieces, cut); err != nil { return 0, false }
+			if _, err := append(&parent, ri); err != nil { return 0, false }
+			piece.byte_start = cut.byte_end
+			piece.disp_start = content_end
+		}
 		if piece.disp_end > piece.disp_start {
 			if _, err := append(&pieces, piece); err != nil { return 0, false }
 			if _, err := append(&parent, ri); err != nil { return 0, false }

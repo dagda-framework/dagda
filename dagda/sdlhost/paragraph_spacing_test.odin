@@ -357,25 +357,33 @@ test_paragraph_justify_rtl :: proc(t: ^testing.T) {
 	lay := ps_layout(&h)
 	defer styled_text_layout_destroy(&lay)
 	testing.expect(t, len(lay.lines) >= 2)
-	for ln in lay.lines {
-		// Content spans the box from the right edge; the last line sits right.
+	justified := 0
+	for ln, li in lay.lines {
+		// Content spans the box from the right (start) edge; the trailing
+		// space of a wrapped line hangs left of the box; the last line sits
+		// right.
 		x0 := max(f32)
 		x1: f32 = -1
+		stretched := false
 		for run in lay.runs[ln.run_start:ln.run_end] {
+			stretched ||= run.stretched
 			txt := lay.committed[run.byte_start:run.byte_end]
 			if len(strings.trim_space(txt)) == 0 && run.byte_end == ln.byte_end {
+				testing.expectf(t, ln.origin_x + run.x + run.width <= 0.05, "line %d: the trailing space hangs left of the box", li)
 				continue
 			}
 			x0 = min(x0, ln.origin_x + run.x)
 			x1 = max(x1, ln.origin_x + run.x + run.width)
 		}
-		testing.expect(t, close_to(x1, lay.view_w, 0.05), "RTL lines end at the right (start) edge")
-		if ln.soft_end {
-			testing.expect(t, close_to(x0, 0, 0.05), "a justified RTL line reaches the left edge")
-		} else {
+		testing.expectf(t, close_to(x1, lay.view_w, 0.05), "line %d: RTL lines end at the right (start) edge, not %v", li, x1)
+		if !ln.soft_end {
 			testing.expect(t, x0 > 10, "the last RTL line is not stretched")
+		} else if stretched {
+			justified += 1
+			testing.expectf(t, close_to(x0, 0, 0.05), "line %d: a justified RTL line reaches the left edge, not %v", li, x0)
 		}
 	}
+	testing.expect(t, justified >= 1, "at least one RTL line is justified")
 }
 
 @(test)
