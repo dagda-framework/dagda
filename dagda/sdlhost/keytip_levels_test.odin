@@ -103,7 +103,7 @@ kl_handle :: proc(user_data: rawptr, id: dagda.Object_Id, action: dagda.Action) 
 }
 
 @(private = "file")
-kl_setup :: proc(t: ^testing.T, a: ^KL_App) -> (h: Host, ok: bool) {
+kl_setup :: proc(t: ^testing.T, h: ^Host, a: ^KL_App) -> (ok: bool) {
 	a.tab = KL_TAB_HOME
 	a.file_items = {
 		{info = {id = KL_ITEM_NEW, role = "file.new"}, text = "&New", enabled = true},
@@ -136,13 +136,15 @@ kl_setup :: proc(t: ^testing.T, a: ^KL_App) -> (h: Host, ok: bool) {
 		key_tips  = a.key_tips[:],
 	}
 	if !testing.expect(t, font_init(&h.font)) {
-		return {}, false
+		h^ = {}
+		return false
 	}
-	if !testing.expect(t, host_rebuild_frame(&h)) {
+	if !testing.expect(t, host_rebuild_frame(h)) {
 		font_destroy(&h.font)
-		return {}, false
+		h^ = {}
+		return false
 	}
-	return h, true
+	return true
 }
 
 @(private = "file")
@@ -201,7 +203,8 @@ kl_op :: proc(h: ^Host, op: driver.Host_Op_Proc, line: string) -> (reply: string
 test_keytip_level_opens_and_shows_only_that_level :: proc(t: ^testing.T) {
 	sync.mutex_guard(&sdl_test_mu)
 	a: KL_App
-	h, ok := kl_setup(t, &a)
+	h: Host
+	ok := kl_setup(t, &h, &a)
 	if !ok { return }
 	defer kl_destroy(&h, &a)
 	defer free_all(context.temp_allocator)
@@ -258,7 +261,8 @@ test_keytip_level_opens_and_shows_only_that_level :: proc(t: ^testing.T) {
 test_keytip_level_escape_steps_back_then_leaves :: proc(t: ^testing.T) {
 	sync.mutex_guard(&sdl_test_mu)
 	a: KL_App
-	h, ok := kl_setup(t, &a)
+	h: Host
+	ok := kl_setup(t, &h, &a)
 	if !ok { return }
 	defer kl_destroy(&h, &a)
 	defer free_all(context.temp_allocator)
@@ -325,7 +329,8 @@ test_keytip_level_escape_steps_back_then_leaves :: proc(t: ^testing.T) {
 test_keytip_level_stack_returns_to_a_level_already_open :: proc(t: ^testing.T) {
 	sync.mutex_guard(&sdl_test_mu)
 	a: KL_App
-	h, ok := kl_setup(t, &a)
+	h: Host
+	ok := kl_setup(t, &h, &a)
 	if !ok { return }
 	defer kl_destroy(&h, &a)
 	defer free_all(context.temp_allocator)
@@ -360,7 +365,8 @@ test_keytip_level_stack_returns_to_a_level_already_open :: proc(t: ^testing.T) {
 test_driver_hint_type_crosses_levels_in_one_call :: proc(t: ^testing.T) {
 	sync.mutex_guard(&sdl_test_mu)
 	a: KL_App
-	h, ok := kl_setup(t, &a)
+	h: Host
+	ok := kl_setup(t, &h, &a)
 	if !ok { return }
 	defer kl_destroy(&h, &a)
 	defer free_all(context.temp_allocator)
@@ -483,7 +489,8 @@ kl_expect_event :: proc(t: ^testing.T, a: ^KL_App, i: int, from, to: int, reason
 test_keytip_level_no_callback_records_nothing :: proc(t: ^testing.T) {
 	sync.mutex_guard(&sdl_test_mu)
 	a: KL_App
-	h, ok := kl_setup(t, &a)
+	h: Host
+	ok := kl_setup(t, &h, &a)
 	if !ok { return }
 	defer kl_destroy(&h, &a)
 	defer free_all(context.temp_allocator)
@@ -506,7 +513,8 @@ test_keytip_level_no_callback_records_nothing :: proc(t: ^testing.T) {
 test_keytip_level_callback_hears_every_change :: proc(t: ^testing.T) {
 	sync.mutex_guard(&sdl_test_mu)
 	a: KL_App
-	h, ok := kl_setup(t, &a)
+	h: Host
+	ok := kl_setup(t, &h, &a)
 	if !ok { return }
 	defer kl_destroy(&h, &a)
 	defer free_all(context.temp_allocator)
@@ -592,7 +600,8 @@ test_keytip_level_callback_hears_every_change :: proc(t: ^testing.T) {
 test_keytip_level_driver_step_rebuilds_before_reply :: proc(t: ^testing.T) {
 	sync.mutex_guard(&sdl_test_mu)
 	a: KL_App
-	h, ok := kl_setup(t, &a)
+	h: Host
+	ok := kl_setup(t, &h, &a)
 	if !ok { return }
 	defer kl_destroy(&h, &a)
 	defer free_all(context.temp_allocator)

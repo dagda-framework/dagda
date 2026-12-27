@@ -42,8 +42,8 @@ hl_canvas :: proc(data: rawptr) -> dagda.Canvas {
 }
 
 @(private = "file")
-hl_host :: proc(f: ^HL_Fixture, renderer: ^sdl.Renderer) -> Host {
-	return Host{
+hl_host :: proc(h: ^Host, f: ^HL_Fixture, renderer: ^sdl.Renderer) {
+	h^ = Host{
 		renderer = renderer,
 		viewport = {480, 180},
 		app = {
@@ -98,7 +98,8 @@ hl_fixture :: proc() -> HL_Fixture {
 test_text_highlight_layout_wrap_and_hit_test :: proc(t: ^testing.T) {
 	sync.mutex_guard(&sdl_test_mu)
 	f := hl_fixture()
-	h := hl_host(&f, nil)
+	h: Host
+	hl_host(&h, &f, nil)
 	defer hl_host_destroy(&h)
 	if !testing.expect(t, font_init(&h.font) && host_rebuild_frame(&h)) { return }
 
@@ -181,7 +182,8 @@ test_text_highlight_paint_under_selection :: proc(t: ^testing.T) {
 	yellow := sdl.Color{HL_YELLOW.r, HL_YELLOW.g, HL_YELLOW.b, 255}
 
 	f := hl_fixture()
-	h := hl_host(&f, renderer)
+	h: Host
+	hl_host(&h, &f, renderer)
 	defer hl_host_destroy(&h)
 	if !testing.expect(t, font_init(&h.font) && host_rebuild_frame(&h)) { return }
 
@@ -259,7 +261,8 @@ test_text_highlight_audit_contrast :: proc(t: ^testing.T) {
 	f.spans[1] = {start = 11, end = 16, style = {background = HL_YELLOW, color = dagda.Color{250, 250, 250, 255}, font_size = 14}}
 	f.spans[2] = {start = 23, end = 26, style = {background = HL_YELLOW, color = dagda.Color{250, 250, 250, 255}, bold = true, font_size = 30}}
 	f.spans[3] = {start = 17, end = 21, style = {background = dagda.Color{255, 255, 255, 128}}}
-	h := hl_host(&f, nil)
+	h: Host
+	hl_host(&h, &f, nil)
 	defer hl_host_destroy(&h)
 	if !testing.expect(t, font_init(&h.font) && host_rebuild_frame(&h)) { return }
 
@@ -359,7 +362,8 @@ test_text_highlight_background_only_spans_skip_glyph_layout :: proc(t: ^testing.
 
 	// Matches at different positions: identical runs, metrics and shaping.
 	f := hl_fixture()
-	h := hl_host(&f, nil)
+	h: Host
+	hl_host(&h, &f, nil)
 	defer hl_host_destroy(&h)
 	if !testing.expect(t, font_init(&h.font) && host_rebuild_frame(&h)) { return }
 	el, _ := dagda.find(h.frame, 1)
@@ -412,7 +416,8 @@ test_text_highlight_audit_uses_label_size :: proc(t: ^testing.T) {
 		f := HL_Fixture{text = "small or large", editable = {2}, wrap = {1, 2}, nspans = 1}
 		f.spans[0] = {start = 0, end = 5, style = {background = white}}
 		styles := [?]dagda.Label_Style_Entry{{id = 1, style = {font_size = size, color = grey}}}
-		h := hl_host(&f, nil)
+		h: Host
+		hl_host(&h, &f, nil)
 		h.app.label_styles = styles[:]
 		defer hl_host_destroy(&h)
 		if !testing.expect(t, font_init(&h.font) && host_rebuild_frame(&h)) { return }

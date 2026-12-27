@@ -171,7 +171,7 @@ akf_has_outline :: proc(h: ^Host) -> bool {
 }
 
 @(private = "file")
-akf_setup :: proc(t: ^testing.T, a: ^AKF_App) -> (Host, bool) {
+akf_setup :: proc(t: ^testing.T, h: ^Host, a: ^AKF_App) -> bool {
 	n1 := copy(a.single_buf[:], "abcd")
 	a.single_text = string(a.single_buf[:n1])
 	n2 := copy(a.multi_buf[:], "line1\nline2")
@@ -182,7 +182,6 @@ akf_setup :: proc(t: ^testing.T, a: ^AKF_App) -> (Host, bool) {
 	a.menu_items = {{info = {id = AKF_MENU_ITEM_ID, role = "cmd.item"}, text = "Item", enabled = true}}
 	a.menus = {{text = "Edit", items = a.menu_items[:]}}
 
-	h: Host
 	h.viewport = {480, 260}
 	h.app = App{
 		title                  = "AKF",
@@ -199,14 +198,14 @@ akf_setup :: proc(t: ^testing.T, a: ^AKF_App) -> (Host, bool) {
 	}
 	if !font_init(&h.font) {
 		testing.expect(t, false, "font_init failed")
-		return h, false
+		return false
 	}
-	if !host_rebuild_frame(&h) {
+	if !host_rebuild_frame(h) {
 		font_destroy(&h.font)
 		testing.expect(t, false, "initial host_rebuild_frame failed")
-		return h, false
+		return false
 	}
-	return h, true
+	return true
 }
 
 @(private = "file")
@@ -221,7 +220,8 @@ akf_teardown :: proc(h: ^Host) {
 test_app_key_up_down_delete_precedence_fields_menu_ime :: proc(t: ^testing.T) {
 	sync.mutex_guard(&sdl_test_mu)
 	a: AKF_App
-	h, ok := akf_setup(t, &a)
+	h: Host
+	ok := akf_setup(t, &h, &a)
 	if !ok { return }
 	defer akf_teardown(&h)
 
@@ -331,7 +331,8 @@ test_app_key_up_down_delete_precedence_fields_menu_ime :: proc(t: ^testing.T) {
 test_text_selection_observer_clears_box_outline_on_focus_move :: proc(t: ^testing.T) {
 	sync.mutex_guard(&sdl_test_mu)
 	a: AKF_App
-	h, ok := akf_setup(t, &a)
+	h: Host
+	ok := akf_setup(t, &h, &a)
 	if !ok { return }
 	defer akf_teardown(&h)
 

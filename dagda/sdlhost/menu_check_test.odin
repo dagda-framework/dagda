@@ -45,7 +45,7 @@ check_test_handle :: proc(user_data: rawptr, id: dagda.Object_Id, action: dagda.
 }
 
 @(private = "file")
-check_test_host :: proc(t: ^testing.T, app: ^Check_Test_App, renderer: ^sdl.Renderer) -> (h: Host, ok: bool) {
+check_test_host :: proc(t: ^testing.T, h: ^Host, app: ^Check_Test_App, renderer: ^sdl.Renderer) -> (ok: bool) {
 	// Positional declarations written before Menu_Check existed still compile
 	// and mean the same thing: Menu_Item keeps its shape.
 	app.items = {
@@ -74,13 +74,15 @@ check_test_host :: proc(t: ^testing.T, app: ^Check_Test_App, renderer: ^sdl.Rend
 	h.renderer = renderer
 	h.menu.highlighted = -1
 	if !testing.expect(t, font_init(&h.font)) {
-		return {}, false
+		h^ = {}
+		return false
 	}
-	if !testing.expect(t, host_rebuild_frame(&h)) {
+	if !testing.expect(t, host_rebuild_frame(h)) {
 		font_destroy(&h.font)
-		return {}, false
+		h^ = {}
+		return false
 	}
-	return h, true
+	return true
 }
 
 @(private = "file")
@@ -133,7 +135,8 @@ check_pixels_in_column :: proc(surface: ^sdl.Surface, row: dagda.Rect, color: sd
 test_menu_checks_omitted_keep_layout_and_inspect :: proc(t: ^testing.T) {
 	sync.mutex_guard(&sdl_test_mu)
 	app: Check_Test_App
-	h, ok := check_test_host(t, &app, nil)
+	h: Host
+	ok := check_test_host(t, &h, &app, nil)
 	if !ok { return }
 	defer check_test_destroy(&h, &app)
 
@@ -158,7 +161,8 @@ test_menu_checks_omitted_keep_layout_and_inspect :: proc(t: ^testing.T) {
 test_menu_checks_inspect_and_follow_rebuild :: proc(t: ^testing.T) {
 	sync.mutex_guard(&sdl_test_mu)
 	app: Check_Test_App
-	h, ok := check_test_host(t, &app, nil)
+	h: Host
+	ok := check_test_host(t, &h, &app, nil)
 	if !ok { return }
 	defer check_test_destroy(&h, &app)
 
@@ -229,7 +233,8 @@ test_menu_check_mark_pixels_two_scales :: proc(t: ^testing.T) {
 		defer sdl.DestroyRenderer(renderer)
 
 		app: Check_Test_App
-		h, ok := check_test_host(t, &app, renderer)
+		h: Host
+		ok := check_test_host(t, &h, &app, renderer)
 		if !ok { return }
 		defer check_test_destroy(&h, &app)
 		app.checks = {{id = LIGHT_ID, checked = false}, {id = DARK_ID, checked = true}, {id = HIDDEN_ID, checked = true}, {}}
@@ -264,7 +269,8 @@ refusing_allocator_proc :: proc(data: rawptr, mode: mem.Allocator_Mode, size, al
 test_menu_checks_publish_whole_table_or_nothing :: proc(t: ^testing.T) {
 	sync.mutex_guard(&sdl_test_mu)
 	app: Check_Test_App
-	h, ok := check_test_host(t, &app, nil)
+	h: Host
+	ok := check_test_host(t, &h, &app, nil)
 	if !ok { return }
 	defer check_test_destroy(&h, &app)
 

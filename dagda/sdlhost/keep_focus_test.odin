@@ -129,8 +129,8 @@ kf_pointer :: proc(user_data: rawptr, ev: Pointer_Event) -> bool {
 }
 
 @(private = "file")
-kf_make_host :: proc(t: ^testing.T, a: ^Keep_Focus_App, with_hook: bool) -> Host {
-	h := Host{
+kf_make_host :: proc(t: ^testing.T, h: ^Host, a: ^Keep_Focus_App, with_hook: bool) {
+	h^ = Host{
 		app = App{
 			title                    = "Keep Focus Test",
 			width                    = 640,
@@ -145,8 +145,7 @@ kf_make_host :: proc(t: ^testing.T, a: ^Keep_Focus_App, with_hook: bool) -> Host
 		},
 		viewport = {width = 640, height = 480},
 	}
-	testing.expect(t, host_rebuild_frame(&h))
-	return h
+	testing.expect(t, host_rebuild_frame(h))
 }
 
 @(private = "file")
@@ -189,7 +188,8 @@ test_keep_text_focus_nil_default_blurs :: proc(t: ^testing.T) {
 	a: Keep_Focus_App
 	kf_init(&a)
 	defer kf_destroy(&a)
-	h := kf_make_host(t, &a, false)
+	h: Host
+	kf_make_host(t, &h, &a, false)
 	defer {
 		text_edit_destroy(&h.text_edit)
 		dagda.frame_destroy(&h.driver_frame)
@@ -225,7 +225,8 @@ test_keep_text_focus_chrome_region_and_outside_blur :: proc(t: ^testing.T) {
 	a: Keep_Focus_App
 	kf_init(&a)
 	defer kf_destroy(&a)
-	h := kf_make_host(t, &a, true)
+	h: Host
+	kf_make_host(t, &h, &a, true)
 	defer {
 		text_edit_destroy(&h.text_edit)
 		dagda.frame_destroy(&h.driver_frame)
@@ -267,7 +268,8 @@ test_keep_text_focus_preserves_backward_selection_and_button_activates :: proc(t
 	a: Keep_Focus_App
 	kf_init(&a)
 	defer kf_destroy(&a)
-	h := kf_make_host(t, &a, true)
+	h: Host
+	kf_make_host(t, &h, &a, true)
 	defer {
 		text_edit_destroy(&h.text_edit)
 		dagda.frame_destroy(&h.driver_frame)
@@ -309,7 +311,8 @@ test_keep_text_focus_preserves_active_ime_preedit :: proc(t: ^testing.T) {
 	a: Keep_Focus_App
 	kf_init(&a)
 	defer kf_destroy(&a)
-	h := kf_make_host(t, &a, true)
+	h: Host
+	kf_make_host(t, &h, &a, true)
 	defer {
 		text_edit_destroy(&h.text_edit)
 		dagda.frame_destroy(&h.driver_frame)
@@ -357,7 +360,8 @@ test_keep_text_focus_precedence_and_field_switch :: proc(t: ^testing.T) {
 	a: Keep_Focus_App
 	kf_init(&a)
 	defer kf_destroy(&a)
-	h := kf_make_host(t, &a, true)
+	h: Host
+	kf_make_host(t, &h, &a, true)
 	defer {
 		text_edit_destroy(&h.text_edit)
 		dagda.frame_destroy(&h.driver_frame)
@@ -410,7 +414,8 @@ test_shape_edges_apply_text_focus_policy :: proc(t: ^testing.T) {
 		kf_init(&a)
 		a.include_shape = true
 		defer kf_destroy(&a)
-		h := kf_make_host(t, &a, with_hook)
+		h: Host
+		kf_make_host(t, &h, &a, with_hook)
 		defer {
 			text_edit_destroy(&h.text_edit)
 			dagda.frame_destroy(&h.driver_frame)

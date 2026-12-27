@@ -21,15 +21,16 @@ box_test_canvas :: proc(ctx: rawptr) -> dagda.Canvas {
 }
 
 @(private = "file")
-box_test_host :: proc(t: ^testing.T, s: ^Box_Input_Test) -> (Host, bool) {
-	h := Host{viewport = {400, 280}}
+box_test_host :: proc(t: ^testing.T, h: ^Host, s: ^Box_Input_Test) -> bool {
+	h^ = Host{viewport = {400, 280}}
 	h.app = {user_data = s, canvas = box_test_canvas, text_edit = {enabled=true, target_id=7}}
-	if !testing.expect(t, font_init(&h.font)) { return {}, false }
-	if !testing.expect(t, host_rebuild_frame(&h)) {
+	if !testing.expect(t, font_init(&h.font)) { h^ = {}; return false }
+	if !testing.expect(t, host_rebuild_frame(h)) {
 		font_destroy(&h.font)
-		return {}, false
+		h^ = {}
+		return false
 	}
-	return h, true
+	return true
 }
 
 @(private = "file")
@@ -71,7 +72,8 @@ box_test_mouse :: proc(h: ^Host, kind: sdl.EventType, p: dagda.Point) -> bool {
 test_editable_cursor_changes_only_on_transition :: proc(t: ^testing.T) {
 	sync.mutex_guard(&sdl_test_mu)
 	s: Box_Input_Test
-	h, ok := box_test_host(t, &s)
+	h: Host
+	ok := box_test_host(t, &h, &s)
 	if !ok { return }
 	defer box_test_destroy(&h, &s)
 
@@ -94,7 +96,8 @@ test_editable_cursor_changes_only_on_transition :: proc(t: ^testing.T) {
 test_box_hover_coalescing_and_leave :: proc(t: ^testing.T) {
 	sync.mutex_guard(&sdl_test_mu)
 	s: Box_Input_Test
-	h, ok := box_test_host(t, &s)
+	h: Host
+	ok := box_test_host(t, &h, &s)
 	if !ok { return }
 	defer box_test_destroy(&h, &s)
 
@@ -131,7 +134,8 @@ test_box_hover_coalescing_and_leave :: proc(t: ^testing.T) {
 test_box_handle_capture_and_escape_preserve_text_session :: proc(t: ^testing.T) {
 	sync.mutex_guard(&sdl_test_mu)
 	s: Box_Input_Test
-	h, ok := box_test_host(t, &s)
+	h: Host
+	ok := box_test_host(t, &h, &s)
 	if !ok { return }
 	defer box_test_destroy(&h, &s)
 	h.app.on_pointer = box_test_pointer
@@ -228,7 +232,8 @@ test_tool_cursor_shapes_mapping_and_driver_op :: proc(t: ^testing.T) {
 	testing.expect_value(t, pointer_shape_name(.Copy), "copy")
 
 	s: Box_Input_Test
-	h, ok := box_test_host(t, &s)
+	h: Host
+	ok := box_test_host(t, &h, &s)
 	if !ok { return }
 	defer box_test_destroy(&h, &s)
 	h.app.pointer_shape = proc(_: rawptr, ev: Hover_Event) -> Pointer_Shape {

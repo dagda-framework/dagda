@@ -36,7 +36,7 @@ menu_test_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 }
 
 @(private = "file")
-menu_test_setup_host :: proc(t: ^testing.T, state: ^Menu_Test_App, viewport: dagda.Size, surface: ^sdl.Surface, renderer: ^sdl.Renderer) -> (h: Host, ok: bool) {
+menu_test_setup_host :: proc(t: ^testing.T, h: ^Host, state: ^Menu_Test_App, viewport: dagda.Size, surface: ^sdl.Surface, renderer: ^sdl.Renderer) -> (ok: bool) {
 	state.a_text = "abcd"
 	state.b_text = "Beta"
 	state.editable = {10, 11}
@@ -80,13 +80,15 @@ menu_test_setup_host :: proc(t: ^testing.T, state: ^Menu_Test_App, viewport: dag
 	h.renderer = renderer
 	h.menu.highlighted = -1
 	if !testing.expect(t, font_init(&h.font)) {
-		return {}, false
+		h^ = {}
+		return false
 	}
-	if !testing.expect(t, host_rebuild_frame(&h)) {
+	if !testing.expect(t, host_rebuild_frame(h)) {
 		font_destroy(&h.font)
-		return {}, false
+		h^ = {}
+		return false
 	}
-	return h, true
+	return true
 }
 
 @(private = "file")
@@ -146,7 +148,8 @@ test_menu_rendering_two_scales :: proc(t: ^testing.T) {
 		defer sdl.DestroyRenderer(renderer)
 
 		state: Menu_Test_App
-		h, ok := menu_test_setup_host(t, &state, viewport, surface, renderer)
+		h: Host
+		ok := menu_test_setup_host(t, &h, &state, viewport, surface, renderer)
 		if !ok { return }
 		defer {
 			font_destroy_textures(&h.font)
@@ -259,7 +262,8 @@ test_menu_one_popup_ime_precedence_and_driver_discovery :: proc(t: ^testing.T) {
 	defer sdl.DestroyRenderer(renderer)
 
 	state: Menu_Test_App
-	h, ok := menu_test_setup_host(t, &state, viewport, surface, renderer)
+	h: Host
+	ok := menu_test_setup_host(t, &h, &state, viewport, surface, renderer)
 	if !ok { return }
 	defer {
 		font_destroy_textures(&h.font)
@@ -409,33 +413,35 @@ test_menu_open_over_composition_both_orderings :: proc(t: ^testing.T) {
 	if !testing.expect(t, renderer != nil) { return }
 	defer sdl.DestroyRenderer(renderer)
 
-	setup_comp_host :: proc(t: ^testing.T, state: ^Menu_Comp_App, viewport: dagda.Size, surface: ^sdl.Surface, renderer: ^sdl.Renderer) -> (h: Host, ok: bool) {
+	setup_comp_host :: proc(t: ^testing.T, h: ^Host, state: ^Menu_Comp_App, viewport: dagda.Size, surface: ^sdl.Surface, renderer: ^sdl.Renderer) -> (ok: bool) {
 		state^ = {}
-		h, ok = menu_test_setup_host(t, &state.base, viewport, surface, renderer)
+		ok = menu_test_setup_host(t, h, &state.base, viewport, surface, renderer)
 		if !ok {
-			return {}, false
+			h^ = {}
+			return false
 		}
 		state.base.a_text = string(state.a_buf[:copy(state.a_buf[:], "abcd")])
 		h.app.user_data = state
 		h.app.canvas = menu_comp_canvas
 		h.app.text_edit = {enabled = true, on_commit = menu_comp_commit}
 		h.app.on_composition = menu_comp_observe
-		if !testing.expect(t, host_rebuild_frame(&h)) {
-			return {}, false
+		if !testing.expect(t, host_rebuild_frame(h)) {
+			h^ = {}
+			return false
 		}
 		// Focus A (id=10), select "cd" (bytes 2..4), start composition "하".
 		testing.expect(t, text_edit_focus_id(&h.text_edit, nil, &h.font, h.frame, h.app.text_edit, 10, h.app.editable_text_targets))
 		h.text_edit.session.anchor = 2
 		h.text_edit.session.caret = 4
 		pre_ev := make_text_editing_ev("하")
-		testing.expect(t, host_dispatch_text_event(&h, &pre_ev))
+		testing.expect(t, host_dispatch_text_event(h, &pre_ev))
 		testing.expect_value(t, state.comp_starts, 1)
 		testing.expect_value(t, state.comp_ends, 0)
 		testing.expect_value(t, state.commits, 0)
 		// Open B's context menu over active composition on A.
-		menu_open_context(&h, 1, {x = 120, y = 180}, false)
+		menu_open_context(h, 1, {x = 120, y = 180}, false)
 		testing.expect(t, menu_is_open(&h.menu))
-		return h, true
+		return true
 	}
 
 	teardown_host :: proc(h: ^Host) {
@@ -454,7 +460,8 @@ test_menu_open_over_composition_both_orderings :: proc(t: ^testing.T) {
 	// Ordering 1: Escape closes popup first; active composition survives and finishes once with "한", then "|".
 	{
 		state: Menu_Comp_App
-		h, ok := setup_comp_host(t, &state, viewport, surface, renderer)
+		h: Host
+		ok := setup_comp_host(t, &h, &state, viewport, surface, renderer)
 		if !ok { return }
 		defer teardown_host(&h)
 
@@ -481,7 +488,8 @@ test_menu_open_over_composition_both_orderings :: proc(t: ^testing.T) {
 	// then Escape + "|" produces "ab한|".
 	{
 		state: Menu_Comp_App
-		h, ok := setup_comp_host(t, &state, viewport, surface, renderer)
+		h: Host
+		ok := setup_comp_host(t, &h, &state, viewport, surface, renderer)
 		if !ok { return }
 		defer teardown_host(&h)
 
@@ -512,7 +520,8 @@ test_menu_open_over_composition_both_orderings :: proc(t: ^testing.T) {
 	// then Escape + "|" replaces preserved selection "cd" -> "ab|".
 	{
 		state: Menu_Comp_App
-		h, ok := setup_comp_host(t, &state, viewport, surface, renderer)
+		h: Host
+		ok := setup_comp_host(t, &h, &state, viewport, surface, renderer)
 		if !ok { return }
 		defer teardown_host(&h)
 
@@ -541,7 +550,8 @@ test_menu_open_over_composition_both_orderings :: proc(t: ^testing.T) {
 	cases := [?]struct{popup, refuse: bool}{{false, false}, {true, false}, {true, true}}
 	for c in cases {
 		state: Menu_Comp_App
-		h, ok := setup_comp_host(t, &state, viewport, surface, renderer)
+		h: Host
+		ok := setup_comp_host(t, &h, &state, viewport, surface, renderer)
 		if !ok { return }
 		defer teardown_host(&h)
 		state.observed_host = &h
@@ -574,7 +584,8 @@ test_menu_open_over_composition_both_orderings :: proc(t: ^testing.T) {
 	// change nor another window's text may be consumed as part of a commit.
 	for kind in ([3]sdl.EventType{.FIRST, .WINDOW_FOCUS_LOST, .TEXT_INPUT}) {
 		state: Menu_Comp_App
-		h, ok := setup_comp_host(t, &state, viewport, surface, renderer)
+		h: Host
+		ok := setup_comp_host(t, &h, &state, viewport, surface, renderer)
 		if !ok { return }
 		defer teardown_host(&h)
 		clear := make_text_editing_ev("")
@@ -690,7 +701,8 @@ test_menu_driver_hit_test_letterbox_1200x540 :: proc(t: ^testing.T) {
 	defer sdl.DestroyRenderer(renderer)
 
 	state: Menu_Test_App
-	h, ok := menu_test_setup_host(t, &state, viewport, surface, renderer)
+	h: Host
+	ok := menu_test_setup_host(t, &h, &state, viewport, surface, renderer)
 	if !ok { return }
 	defer {
 		font_destroy_textures(&h.font)
@@ -782,7 +794,8 @@ test_menu_context_outline_two_scales :: proc(t: ^testing.T) {
 		defer sdl.DestroyRenderer(renderer)
 
 		state := Outline_Test_App{b_y = 160, include_b = true}
-		h, ok := menu_test_setup_host(t, &state.base, viewport, surface, renderer)
+		h: Host
+		ok := menu_test_setup_host(t, &h, &state.base, viewport, surface, renderer)
 		if !ok { return }
 		defer {
 			font_destroy_textures(&h.font)
@@ -913,7 +926,8 @@ test_menu_rebuild_reconciles_ids_while_open :: proc(t: ^testing.T) {
 	defer sdl.DestroyRenderer(renderer)
 
 	state := Rebuild_Menu_App{include_b = true}
-	h, ok := menu_test_setup_host(t, &state.base, viewport, surface, renderer)
+	h: Host
+	ok := menu_test_setup_host(t, &h, &state.base, viewport, surface, renderer)
 	if !ok { return }
 	defer {
 		font_destroy_textures(&h.font)
@@ -1020,7 +1034,8 @@ test_menu_title_generated_id_collision_on_rebuild :: proc(t: ^testing.T) {
 	defer sdl.DestroyRenderer(renderer)
 
 	state: Title_Collision_App
-	h, ok := menu_test_setup_host(t, &state.base, viewport, surface, renderer)
+	h: Host
+	ok := menu_test_setup_host(t, &h, &state.base, viewport, surface, renderer)
 	if !ok { return }
 	defer {
 		font_destroy_textures(&h.font)
@@ -1078,7 +1093,8 @@ test_menu_title_generated_id_collision_on_rebuild :: proc(t: ^testing.T) {
 test_menu_bar_hover_switching :: proc(t: ^testing.T) {
 	sync.mutex_guard(&sdl_test_mu)
 	state: Menu_Comp_App
-	h, ok := menu_test_setup_host(t, &state.base, {480, 300}, nil, nil)
+	h: Host
+	ok := menu_test_setup_host(t, &h, &state.base, {480, 300}, nil, nil)
 	if !ok { return }
 	defer {
 		font_destroy(&h.font)

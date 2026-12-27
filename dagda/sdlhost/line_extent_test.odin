@@ -26,23 +26,26 @@ le_host_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 }
 
 @(private = "file")
-le_host_setup :: proc(t: ^testing.T, a: ^LE_Host_App, w, h: i32, graphics: []Graphic, rotations: []dagda.Element_Rotation = nil, menus: []Menu = nil, zoom: ^dagda.Canvas_Zoom = nil) -> (host: Host, ok: bool) {
+le_host_setup :: proc(t: ^testing.T, host: ^Host, a: ^LE_Host_App, w, h: i32, graphics: []Graphic, rotations: []dagda.Element_Rotation = nil, menus: []Menu = nil, zoom: ^dagda.Canvas_Zoom = nil) -> (ok: bool) {
 	if !sdl.Init({.VIDEO}) {
 		testing.expect(t, false, "SDL_Init failed")
-		return {}, false
+		host^ = {}
+		return false
 	}
 	host.window = sdl.CreateWindow("le-test", w, h, {.HIDDEN})
 	if host.window == nil {
 		sdl.Quit()
 		testing.expect(t, false, "SDL_CreateWindow failed")
-		return {}, false
+		host^ = {}
+		return false
 	}
 	host.renderer = sdl.CreateRenderer(host.window, "software")
 	if host.renderer == nil {
 		sdl.DestroyWindow(host.window)
 		sdl.Quit()
 		testing.expect(t, false, "SDL_CreateRenderer failed")
-		return {}, false
+		host^ = {}
+		return false
 	}
 	host.viewport = {f32(w), f32(h)}
 	host.app = App{
@@ -57,9 +60,9 @@ le_host_setup :: proc(t: ^testing.T, a: ^LE_Host_App, w, h: i32, graphics: []Gra
 		menus       = menus,
 	}
 	_ = font_init_ex(&host.font, false)
-	host_init_window_resources(&host, false)
-	appearance_init(&host, true)
-	return host, true
+	host_init_window_resources(host, false)
+	appearance_init(host, true)
+	return true
 }
 
 @(private = "file")
@@ -87,7 +90,8 @@ test_line_extents_empty_for_apps_without_axis_lines :: proc(t: ^testing.T) {
 		{id = 1, fill = {40, 60, 80, 255}},
 		{id = 2, stroke = {255, 0, 0, 255}, stroke_width = 4, start = {0, 0}, end = {1, 1}},
 	}
-	h, ok := le_host_setup(t, &a, 200, 120, graphics[:])
+	h: Host
+	ok := le_host_setup(t, &h, &a, 200, 120, graphics[:])
 	if !ok { return }
 	defer le_host_teardown(&h)
 
@@ -146,7 +150,8 @@ test_host_resolve_line_extents_capture_and_hit_test :: proc(t: ^testing.T) {
 
 	// 240 x 160 canvas in a 240 x 240 window -> scale 1, letterbox offset y = 40
 	// (cleanly below the 32pt menu bar).
-	h, ok := le_host_setup(t, &a, 240, 240, graphics[:], rotations[:], menus[:])
+	h: Host
+	ok := le_host_setup(t, &h, &a, 240, 240, graphics[:], rotations[:], menus[:])
 	if !ok { return }
 	defer le_host_teardown(&h)
 
@@ -260,7 +265,8 @@ test_host_line_extent_scales_with_canvas_zoom :: proc(t: ^testing.T) {
 	graphics := [?]Graphic{
 		{id = 1, stroke = {255, 0, 0, 255}, stroke_width = 4, end = {1, 0}},
 	}
-	h, ok := le_host_setup(t, &a, 200, 100, graphics[:], zoom = &zoom)
+	h: Host
+	ok := le_host_setup(t, &h, &a, 200, 100, graphics[:], zoom = &zoom)
 	if !ok { return }
 	defer le_host_teardown(&h)
 
@@ -635,7 +641,8 @@ test_host_inspector_pick_uses_line_extent :: proc(t: ^testing.T) {
 		{id = 1, stroke = {255, 0, 0, 255}, stroke_width = 4, end = {1, 0}},
 		{id = 2, stroke = {0, 255, 0, 255}, stroke_width = 6, end = {0, 1}},
 	}
-	h, ok := le_host_setup(t, &a, 200, 120, graphics[:])
+	h: Host
+	ok := le_host_setup(t, &h, &a, 200, 120, graphics[:])
 	if !ok { return }
 	defer le_host_teardown(&h)
 

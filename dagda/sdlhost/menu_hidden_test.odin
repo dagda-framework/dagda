@@ -49,7 +49,7 @@ hidden_test_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 }
 
 @(private = "file")
-hidden_test_setup :: proc(t: ^testing.T, state: ^Hidden_Test_App, viewport: dagda.Size, renderer: ^sdl.Renderer) -> (h: Host, ok: bool) {
+hidden_test_setup :: proc(t: ^testing.T, h: ^Host, state: ^Hidden_Test_App, viewport: dagda.Size, renderer: ^sdl.Renderer) -> (ok: bool) {
 	state.text = "abcd"
 	state.editable = {10}
 	state.file_it = {
@@ -79,13 +79,15 @@ hidden_test_setup :: proc(t: ^testing.T, state: ^Hidden_Test_App, viewport: dagd
 	h.renderer = renderer
 	h.menu.highlighted = -1
 	if !testing.expect(t, font_init(&h.font)) {
-		return {}, false
+		h^ = {}
+		return false
 	}
-	if !testing.expect(t, host_rebuild_frame(&h)) {
+	if !testing.expect(t, host_rebuild_frame(h)) {
 		font_destroy(&h.font)
-		return {}, false
+		h^ = {}
+		return false
 	}
-	return h, true
+	return true
 }
 
 @(private = "file")
@@ -148,7 +150,8 @@ test_menus_hidden_two_scales :: proc(t: ^testing.T) {
 		defer sdl.DestroyRenderer(renderer)
 
 		state: Hidden_Test_App
-		h, ok := hidden_test_setup(t, &state, viewport, renderer)
+		h: Host
+		ok := hidden_test_setup(t, &h, &state, viewport, renderer)
 		if !ok { return }
 		defer {
 			font_destroy_textures(&h.font)

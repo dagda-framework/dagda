@@ -40,12 +40,18 @@ pt_host :: proc(t: ^testing.T, f: ^PT_Field, h: ^Host) -> bool {
 		wrap_text_targets = f.wrap[:],
 		paragraph_tab_stops = f.tabs[:],
 	}
-	callback_host = h
 	if !font_init(&h.font) {
 		testing.expect(t, false, "font_init failed")
 		return false
 	}
-	return host_rebuild_frame(h)
+	// The caller's host stays current until pt_destroy clears it; the
+	// rawptr conversion tells the compiler that this escape is intended.
+	callback_host = (^Host)(rawptr(h))
+	if !host_rebuild_frame(h) {
+		callback_host = nil
+		return false
+	}
+	return true
 }
 
 @(private = "file")
