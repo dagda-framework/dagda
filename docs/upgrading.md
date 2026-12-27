@@ -4,6 +4,33 @@ Changes between releases that can stop an existing app from compiling or
 change what it receives. Each section says what changed, how to fix your
 code and how to check the fix.
 
+## v0.29.0: the app hears KeyTip level changes
+
+- **What changed:**
+  - `sdlhost.App` gains `on_key_tip_level` (appended last). Set, it is
+    called on the host thread with a `Key_Tip_Level_Event` (`from`, `to`,
+    `reason`) each time the shown KeyTip level changes: KeyTip mode
+    starting, a tip with `opens` opening a level, `Escape` or `Backspace`
+    stepping back, and every way KeyTip mode ends (a tip without `opens`,
+    `Escape` at level 0, another `Alt` tap, a click, focus loss, the
+    command palette). `KEY_TIP_LEVEL_NONE` (-1) stands for KeyTip mode off.
+    Returning true rebuilds.
+  - `sdlhost.key_tip_level()` reports the shown level from a builder,
+    handler or callback.
+  - With the callback set, `hint-type --step back` and `--step cancel`
+    rebuild inside the op when it asks, so the reply and the next command
+    see the frame it leaves.
+  - `examples/keytip-levels` closes its Shapes list when the list's level
+    is left. Its status label reads `shapes closed by escape` or
+    `shapes closed by leaving` after that.
+- **Fix:** nothing. An app without the callback behaves as in v0.28.0.
+  An app that drew something for a level (a collapsed group's list) and
+  closed it from its own key handling can close it in `on_key_tip_level`
+  instead, when `ev.from` is that level.
+- **Check:** `python3 examples/keytip-levels/tests/e2e_keytip_levels.py`
+  passes: the Shapes list leaves the frame on `Escape`, a click, another
+  `Alt` and `hint-type --step back|cancel`.
+
 ## v0.28.0: missing inline images and alt text
 
 - **What changed:**

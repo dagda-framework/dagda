@@ -5,6 +5,10 @@ package main
 // on it. On Insert, Shapes is a group collapsed to one button: its tip opens
 // the group's list and shows tips for the list's items. Escape steps back one
 // level, and leaves from the first.
+//
+// App.on_key_tip_level (#325) tells the app when the level changes, so the
+// Shapes list closes when Escape steps back from its level and when KeyTip
+// mode ends from there (a click, another Alt, losing focus).
 
 import "core:fmt"
 import "core:os"
@@ -74,6 +78,18 @@ app_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 	return {size = size, elements = s.elements[:]}
 }
 
+// app_key_tip_level closes the Shapes list when its level is left without
+// choosing an item. Choosing one closes the list in app_handle already.
+app_key_tip_level :: proc(user_data: rawptr, ev: sdlhost.Key_Tip_Level_Event) -> bool {
+	s := (^App_State)(user_data)
+	if ev.from != LEVEL_SHAPES || !s.shapes_open {
+		return false
+	}
+	s.shapes_open = false
+	s.status = ev.reason == .Stepped_Back ? "shapes closed by escape" : "shapes closed by leaving"
+	return true
+}
+
 app_handle :: proc(user_data: rawptr, id: dagda.Object_Id, action: dagda.Action) -> bool {
 	s := (^App_State)(user_data)
 	if action != .Activate {
@@ -135,14 +151,15 @@ main :: proc() {
 	}
 
 	app := sdlhost.App{
-		title     = "Dagda — KeyTip levels",
-		width     = 560,
-		height    = 300,
-		user_data = &s,
-		canvas    = app_canvas,
-		handle    = app_handle,
-		menus     = s.menus[:],
-		key_tips  = s.key_tips[:],
+		title            = "Dagda — KeyTip levels",
+		width            = 560,
+		height           = 300,
+		user_data        = &s,
+		canvas           = app_canvas,
+		handle           = app_handle,
+		menus            = s.menus[:],
+		key_tips         = s.key_tips[:],
+		on_key_tip_level = app_key_tip_level,
 	}
 	code := sdlhost.run(app, opts)
 	delete(s.elements)

@@ -1072,6 +1072,16 @@ App :: struct {
 	// the backing array valid until run returns and refresh entries only from
 	// the host-thread builder.
 	material_regions: []dagda.Material_Region,
+	// Optional host-thread observer of the shown KeyTip level (#325,
+	// docs/keytips.md#telling-the-app-when-the-level-changes). Called once
+	// per change, after the key, click, focus loss or driver command that
+	// made it has been handled (and after the rebuild a tip with opens
+	// makes): KeyTip mode starting, a tip opening a level, Escape or
+	// Backspace stepping back, and every way KeyTip mode ends. Close what
+	// the app drew for the level being left and return true to rebuild.
+	// current_action_origin() is .Driver for changes made by hint-type.
+	// nil leaves KeyTips exactly as before.
+	on_key_tip_level: proc(user_data: rawptr, ev: Key_Tip_Level_Event) -> bool,
 }
 
 Run_Options :: struct {
@@ -1704,6 +1714,13 @@ host_rebuild_frame :: proc(h: ^Host) -> bool {
 	}
 	// Likewise a popover whose anchor left view owes one .Dismiss (#346).
 	if popover_flush_hidden(h) {
+		return host_rebuild_frame(h)
+	}
+	// A KeyTip level change made by this rebuild (a tip that opened a level,
+	// or reconcile leaving KeyTip mode) reaches App.on_key_tip_level (#325).
+	// The app's rebuild cannot owe another unless its builder changes the
+	// level again, which only a reconcile leave does, and that happens once.
+	if keytips_flush_level_events(h) {
 		return host_rebuild_frame(h)
 	}
 	return true
@@ -5068,6 +5085,26 @@ host_dispatch_window_event_body :: proc(
 	video_driver: string,
 	next_ev: ^sdl.Event,
 ) -> (ok: bool, has_next: bool) {
+	ok, has_next = host_dispatch_window_event_inner(h, ev, video_driver, next_ev)
+	// KeyTip level changes (#325) this event made without a rebuild (Escape
+	// stepping back, a click or focus loss leaving) reach the app here.
+	if ok && keytips_flush_level_events(h) && !h.closing {
+		if h.tray.window_hidden {
+			host_sync_driver_frame(h)
+		} else if !host_rebuild_frame(h) {
+			return false, false
+		}
+	}
+	return
+}
+
+@(private = "file")
+host_dispatch_window_event_inner :: proc(
+	h: ^Host,
+	ev: ^sdl.Event,
+	video_driver: string,
+	next_ev: ^sdl.Event,
+) -> (ok: bool, has_next: bool) {
 	// The development inspector (#184) takes input while it is open; compiled
 	// out (a constant false) without -define:DAGDA_INSPECTOR=true.
 	if inspector_handle_event(h, ev) {
@@ -5747,6 +5784,10 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 				}
 				driver_will_rebuild_on_applied = prev_driver_rebuild
 				dispatch_host = prev_host
+				// A command that left KeyTip mode without a rebuild (#325).
+				if !rebuild_failed && keytips_flush_level_events(&h) && !h.tray.window_hidden && !host_rebuild_frame(&h) {
+					rebuild_failed = true
+				}
 				h.has_focus_restore = false
 				if !rebuild_failed && !host_sync_text_selection(&h) {
 					rebuild_failed = true
