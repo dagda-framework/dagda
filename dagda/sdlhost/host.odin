@@ -2324,17 +2324,34 @@ host_save_screenshot :: proc(h: ^Host, path: string) -> bool {
 }
 
 host_render :: proc(h: ^Host, screenshot_path := "") -> bool {
-	draw_start := sdl.GetTicksNS()
+	ok, draw_start := host_render_draw(h, screenshot_path)
+	return host_render_submit(h, draw_start, ok)
+}
+
+// host_render_draw draws the frame into the backbuffer and syncs the window
+// state the frame implies (title bar, materials, IME area) without
+// presenting it; host_render_submit presents it. present_pace_present runs
+// them apart to hold back a present while serving events.
+@(private = "package")
+host_render_draw :: proc(h: ^Host, screenshot_path := "") -> (ok: bool, draw_start: u64) {
+	draw_start = sdl.GetTicksNS()
 	when FRAME_PROBE { if probe.active != .None { probe.draw_start = draw_start } }
 	title_bar_color_sync(h)
 	material_sync(h)
 	host_draw(h)
 	text_edit_update_ime_area(&h.text_edit, h.window, &h.font, h.frame, h.app.text_edit, h.app.editable_text_targets, h.app.multiline_text_targets)
 	edit_trace_frame(h)
-	ok := true
+	ok = true
 	if len(screenshot_path) > 0 {
 		ok = host_save_screenshot(h, screenshot_path)
 	}
+	h.needs_redraw = false
+	return
+}
+
+@(private = "package")
+host_render_submit :: proc(h: ^Host, draw_start: u64, drawn_ok: bool) -> bool {
+	ok := drawn_ok
 	present_start := sdl.GetTicksNS()
 	when FRAME_PROBE {
 		if probe.active != .None {
@@ -2356,7 +2373,7 @@ host_render :: proc(h: ^Host, screenshot_path := "") -> bool {
 		probe_work.frames += 1
 		if probe.active != .None { probe_finish(h, ok) }
 	}
-	h.needs_redraw = false
+	h.present_pace.pending = false
 	return ok
 }
 
@@ -5929,7 +5946,7 @@ run :: proc(app: App, opts: Run_Options = {}) -> int {
 		}
 		if running && image_anim_tick(&h, host_clock_now(&h)) { h.needs_redraw = true }
 		if running && tooltip_update(&h, host_clock_now(&h)) { h.needs_redraw = true }
-		if running && h.needs_redraw && !h.tray.window_hidden {
+		if running && (h.needs_redraw || h.present_pace.pending) && !h.tray.window_hidden {
 			present_pace_present(&h)
 		}
 		when FRAME_PROBE { probe_checkpoint() }

@@ -908,7 +908,7 @@ multi_tick_windows :: proc(session: ^Window_Session, ticks: u64, anim_dt_ms: f32
 			session.exit_code = 1
 			session.running = false
 		}
-		if session.running && !slot.closing && h.needs_redraw {
+		if session.running && !slot.closing && (h.needs_redraw || h.present_pace.pending) {
 			present_pace_present(h)
 		}
 

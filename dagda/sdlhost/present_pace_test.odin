@@ -24,9 +24,9 @@ test_present_pace_holds_a_present_inside_the_interval :: proc(t: ^testing.T) {
 	hold := present_pace_hold_ns(&h)
 	testing.expectf(t, hold > PRESENT_PACE_SLACK_NS && hold <= PACE_TEST_INTERVAL_NS, "hold %d ns", hold)
 
-	// The wait is cut to the hold only while a frame is waiting.
+	// The wait is cut to the hold only while a drawn frame is pending.
 	testing.expect_value(t, present_pace_wait_ms(&h, 1000), 1000)
-	h.needs_redraw = true
+	h.present_pace.pending = true
 	wait := present_pace_wait_ms(&h, 1000)
 	testing.expectf(t, wait >= 1 && wait <= 17, "wait %d ms", wait)
 	testing.expect_value(t, present_pace_wait_ms(&h, 0), 0)
@@ -45,6 +45,6 @@ test_present_pace_presents_near_or_after_the_interval :: proc(t: ^testing.T) {
 	// Within the slack of the interval: present rather than hold.
 	h.present_pace.last_ns = now - (PACE_TEST_INTERVAL_NS - PRESENT_PACE_SLACK_NS / 2)
 	testing.expect_value(t, present_pace_hold_ns(&h), u64(0))
-	h.needs_redraw = true
+	h.present_pace.pending = true
 	testing.expect_value(t, present_pace_wait_ms(&h, 1000), 1000)
 }
