@@ -93,10 +93,12 @@ platforms:
   `CFBundleURLSchemes`) to `Info.plist`.
 - **Linux**: adds `x-scheme-handler/<scheme>` to `MimeType=` and `%u` to `Exec=`
   in both the prefix `.desktop` entry and the AppImage `.desktop` entry.
-- **Windows**: sets `ChangesAssociations=yes` and writes per-user/admin
-  `Software\Classes\<scheme>` (`URL Protocol`, `DefaultIcon`, and
-  `shell\open\command` with `"%1"`) in the Inno Setup installer script, with
-  `uninsdeletekey` for clean uninstall.
+- **Windows**: the [Dagda installer](installer.md) writes
+  `HKCU\Software\Classes\<scheme>` (`URL:<name>`, `URL Protocol`,
+  `DefaultIcon`, and `shell\open\command` with `"%1"`) for the current
+  user, tells Explorer that associations changed, and removes the key on
+  uninstall. The deprecated Inno Setup installer (`--installer inno`)
+  writes the same keys.
 
 ## Testing with the driver
 

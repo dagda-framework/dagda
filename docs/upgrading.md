@@ -50,6 +50,33 @@ code and how to check the fix.
   examples/grid-inspector/tests/e2e_grid_inspector.py` passes: typing with
   the grid focused edits the active cell.
 
+## v0.29.0: the Dagda installer is the Windows default
+
+- **What changed:**
+  - `dagda-package.py windows` builds `setup.exe` with the Dagda installer
+    unless told otherwise: `--installer` defaults to `dagda`, not `inno`.
+    The file name, install folder, registry entries and Start menu entry
+    are the same. Inno Setup is no longer needed to package.
+  - `--installer inno` still works and prints one deprecation line on
+    stderr. It is removed in the next release, with `--iscc` and the Inno
+    meaning of `--require-installer`.
+  - `--iscc` without `--installer inno` is ignored, with a note on stderr.
+    `--require-installer` does nothing for the Dagda installer, which is
+    either built or fails the packaging run.
+  - `scripts/dagda_package/windows.package()` defaults to
+    `installer_kind="dagda"`.
+- **Fix:** nothing, unless your release depends on Inno Setup. Your
+  users' Inno installs are taken over by the next update or by running the
+  new `setup.exe` ([installer.md](installer.md#taking-over-an-inno-setup-install)).
+  If a script runs the installer, `/VERYSILENT`, `/SUPPRESSMSGBOXES`,
+  `/NORESTART`, `/DIR=` and `/LOG=` still work; an Inno `/TASKS=`,
+  `/COMPONENTS=` or other flag is refused with exit code 5. To keep Inno
+  for one more release, add `--installer inno`.
+- **Check:** packaging prints `wrote ...-setup.exe (N bytes compressed)`
+  and no `ISCC` line, and `dist\staging\uninstall.exe` exists. After
+  installing, Apps & features lists the app once and its folder holds
+  `uninstall.exe`, not `unins000.exe`.
+
 ## v0.28.0: missing inline images and alt text
 
 - **What changed:**
@@ -557,7 +584,7 @@ still open every face at once.
 
 The Dagda installer (`--installer dagda`) is new and opt-in; Inno Setup
 stays the default and existing packaging commands produce the same output.
-See [docs/packaging.md](packaging.md#the-dagda-installer-opt-in).
+See [docs/installer.md](installer.md).
 
 ## v0.20.0: escape hatches (#173)
 

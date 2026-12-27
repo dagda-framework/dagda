@@ -229,7 +229,7 @@ jobs:
             & C:\vcpkg\vcpkg.exe install sdl3:x64-windows freetype:x64-windows
           }
 
-      - name: Install Inno Setup if the image lacks it
+      - name: Install Inno Setup if the image lacks it (for the deprecated --installer inno builds)
         shell: pwsh
         run: |
           $iscc = 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe'
@@ -258,15 +258,15 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python tests/packaging/test_update_manifest.py
 
-      - name: Package, unsigned, with the installer's update fragment
+      - name: Package, unsigned, with the installer's update fragment (Dagda installer by default, and Inno)
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
-          python scripts/dagda-package.py windows --manifest examples/counter/package.json --binary build/counter.exe `
+          python scripts/dagda-package.py windows --setup-ui build/dagda-setup-ui.exe --manifest examples/counter/package.json --binary build/counter.exe `
+            --dll-dir C:\vcpkg\installed\x64-windows\bin --out dist/windows-dagda-unsigned --update
+          python scripts/dagda-package.py windows --installer inno --manifest examples/counter/package.json --binary build/counter.exe `
             --dll-dir C:\vcpkg\installed\x64-windows\bin --out dist/windows-unsigned --require-installer --update
-          python scripts/dagda-package.py windows --installer dagda --setup-ui build/dagda-setup-ui.exe --manifest examples/counter/package.json --binary build/counter.exe `
-            --dll-dir C:\vcpkg\installed\x64-windows\bin --out dist/windows-dagda-unsigned --require-installer --update
 
       - name: Sign and verify an update release of the installer (#353)
         shell: pwsh
@@ -275,7 +275,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $pub = ($keygen | Select-String '^public key: (.+)$').Matches[0].Groups[1].Value.Trim()
           python scripts/dagda-package.py update-manifest --manifest examples/counter/package.json `
-            --fragment dist/windows-unsigned/update-windows-x64.json --key-file "$env:RUNNER_TEMP/update-key/update-signing-key.txt" `
+            --fragment dist/windows-dagda-unsigned/update-windows-x64.json --key-file "$env:RUNNER_TEMP/update-key/update-signing-key.txt" `
             --public-key $pub --out "$env:RUNNER_TEMP/update-site"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python scripts/dagda-package.py update-verify --dir "$env:RUNNER_TEMP/update-site" --public-key $pub --app-id dev.dagda.Counter
@@ -299,14 +299,14 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true   # a failing native command fails the step
-          python scripts/dagda-package.py windows --manifest examples/counter/package.json --binary build/counter.exe `
+          python scripts/dagda-package.py windows --installer inno --manifest examples/counter/package.json --binary build/counter.exe `
             --dll-dir C:\vcpkg\installed\x64-windows\bin --out dist/windows-test-signed --require-installer
-          python scripts/dagda-package.py windows --manifest examples/counter/package.json --binary build/counter.exe `
+          python scripts/dagda-package.py windows --installer inno --manifest examples/counter/package.json --binary build/counter.exe `
             --dll-dir C:\vcpkg\installed\x64-windows\bin --out dist/windows-upgrade --require-installer --version 0.5.1
-          python scripts/dagda-package.py windows --installer dagda --setup-ui build/dagda-setup-ui.exe --manifest examples/counter/package.json --binary build/counter.exe `
-            --dll-dir C:\vcpkg\installed\x64-windows\bin --out dist/windows-dagda-test-signed --require-installer
-          python scripts/dagda-package.py windows --installer dagda --setup-ui build/dagda-setup-ui.exe --manifest examples/counter/package.json --binary build/counter.exe `
-            --dll-dir C:\vcpkg\installed\x64-windows\bin --out dist/windows-dagda-upgrade --require-installer --version 0.5.1
+          python scripts/dagda-package.py windows --setup-ui build/dagda-setup-ui.exe --manifest examples/counter/package.json --binary build/counter.exe `
+            --dll-dir C:\vcpkg\installed\x64-windows\bin --out dist/windows-dagda-test-signed
+          python scripts/dagda-package.py windows --setup-ui build/dagda-setup-ui.exe --manifest examples/counter/package.json --binary build/counter.exe `
+            --dll-dir C:\vcpkg\installed\x64-windows\bin --out dist/windows-dagda-upgrade --version 0.5.1
 
       - name: Read back every output and its signature before upload
         shell: pwsh

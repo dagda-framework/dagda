@@ -43,14 +43,17 @@ def main(argv: list[str] | None = None) -> int:
     _common(wp)
     wp.add_argument("--dll-dir", action="append", default=[], help="where to find DLLs (repeatable), e.g. vcpkg bin")
     wp.add_argument("--no-installer", action="store_true")
-    wp.add_argument("--installer", choices=("inno", "dagda"), default="inno",
-                    help="installer backend: inno (default) or dagda")
+    wp.add_argument("--installer", choices=("dagda", "inno"), default="dagda",
+                    help="installer backend: dagda (default, docs/installer.md) or inno "
+                    "(Inno Setup; deprecated, removed in the next release)")
     wp.add_argument("--setup-stub", help="prebuilt Dagda setup.exe stub (default: built from tools/dagda-setup)")
     wp.add_argument("--setup-ui", help="prebuilt Dagda installer window (default: built from tools/installer-ui)")
     wp.add_argument("--no-setup-ui", action="store_true",
                     help="leave the window out: setup.exe always installs silently")
-    wp.add_argument("--require-installer", action="store_true", help="fail when the installer tool is missing")
-    wp.add_argument("--iscc", help="path to ISCC.exe")
+    wp.add_argument("--require-installer", action="store_true",
+                    help="with --installer inno, fail when Inno Setup is missing (the Dagda installer "
+                    "is always built, or packaging fails)")
+    wp.add_argument("--iscc", help="path to ISCC.exe (--installer inno only)")
     wp.add_argument("--sign-cert-sha1", help="thumbprint of a code signing certificate in the Windows "
                     "certificate store; default DAGDA_WINDOWS_SIGN_SHA1")
     wp.add_argument("--timestamp-url", help="RFC 3161 timestamp server; default DAGDA_TIMESTAMP_URL")
@@ -164,6 +167,7 @@ def main(argv: list[str] | None = None) -> int:
                     notarize_profile=args.notary_profile or env_value("DAGDA_NOTARY_PROFILE"))
         elif args.cmd == "windows":
             from .windows import package
+            _windows_installer_notes(args)
             result = package(m, binary, out, dll_dirs=[Path(d) for d in args.dll_dir],
                     installer=not args.no_installer, installer_kind=args.installer,
                     setup_stub=Path(args.setup_stub) if args.setup_stub else None,
@@ -180,6 +184,22 @@ def main(argv: list[str] | None = None) -> int:
         print(f"dagda-package: error: {e}", file=sys.stderr)
         return 1
     return 0
+
+
+INNO_DEPRECATION = ("dagda-package: note: --installer inno is deprecated and will be removed in the next "
+                    "release; --installer dagda (the default) takes over existing Inno installs on their "
+                    "next update")
+
+
+def _windows_installer_notes(args) -> None:
+    """One line on stderr for the deprecated Inno backend, or for Inno-only flags it ignores."""
+    if args.no_installer:
+        return
+    if args.installer == "inno":
+        print(INNO_DEPRECATION, file=sys.stderr, flush=True)
+    elif args.iscc:
+        print("dagda-package: note: --iscc is ignored: the Dagda installer needs no Inno Setup "
+              "(pass --installer inno to build with Inno)", file=sys.stderr, flush=True)
 
 
 def _require_host(target: str) -> None:
@@ -200,8 +220,9 @@ def _write_update(target: str, m, out: Path, result: dict) -> None:
         artifact = result.get("installer")
         platform = "windows-x64"
         if artifact is None:
+            # Only --installer inno can finish without an installer.
             raise PackagingError("--update needs the installer, but Inno Setup was not found; "
-                                 "install it or pass --iscc")
+                                 "install it, pass --iscc, or drop --installer inno")
     if artifact is None:
         raise PackagingError(f"--update: no {target} update artifact was built")
     update.write_fragment(m, out, platform, Path(artifact))

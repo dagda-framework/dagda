@@ -6,10 +6,13 @@
       vcruntime140.dll ...             app-local Visual C++ runtime
       THIRD-PARTY.txt  licenses/
 
-The installer is built with Inno Setup (free; ISCC.exe). It installs
-per user by default, registers document types under
+The installer is the Dagda installer (tools/dagda-setup, docs/installer.md):
+setup.exe is a small stub followed by the app compressed with xz. It
+installs per user, registers document types and URL schemes under
 Software\\Classes, adds a Start menu entry and an uninstaller, and
-upgrades in place because AppId stays the same across versions.
+upgrades in place because windows.app_id stays the same across versions.
+installer_kind="inno" still builds an Inno Setup installer (ISCC.exe); it
+is deprecated and goes in the next release.
 """
 from __future__ import annotations
 
@@ -549,7 +552,7 @@ def _inno_sign_param(cmd: list[str]) -> str:
 
 
 def package(m: Manifest, binary: Path, out: Path, *, dll_dirs: list[Path], installer: bool = True,
-            installer_kind: str = "inno", setup_stub: Path | None = None,
+            installer_kind: str = "dagda", setup_stub: Path | None = None,
             setup_ui: Path | None = None, with_setup_ui: bool = True,
             iscc: str | None = None, cert_sha1: str | None = None, sign_command_json: str | None = None,
             timestamp_url: str | None = None, require_installer: bool = False) -> dict[str, Path]:
