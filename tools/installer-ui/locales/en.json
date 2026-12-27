@@ -18,5 +18,6 @@
   "installer.status.already_newer": "{name} {installed} is already installed.",
   "installer.status.failed_with_log": "{error}\nLog: {log}",
   "installer.status.failed": "{error}",
-  "installer.status.failed_generic": "Installation could not be completed."
+  "installer.status.failed_generic": "Installation could not be completed.",
+  "installer.notice.machine_wide": "{name} is also installed for all users. This installs a separate copy just for you; remove the other one in Settings \u203a Apps."
 }

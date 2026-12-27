@@ -47,3 +47,8 @@ signature_trusted :: proc(path: string) -> bool {
 	_ = path
 	return false
 }
+
+finish_update_dir :: proc(dir, self_exe: string) -> bool {
+	_, _ = dir, self_exe
+	return false
+}

@@ -24,6 +24,7 @@ STATUS_ID :: dagda.Object_Id(7)
 OPEN_ID :: dagda.Object_Id(8)
 CLOSE_ID :: dagda.Object_Id(9)
 RETRY_ID :: dagda.Object_Id(10)
+NOTICE_ID :: dagda.Object_Id(11)
 
 // Non-interactive visual accents.
 PROGRESS_FILL_ID :: dagda.Object_Id(101)
@@ -59,7 +60,7 @@ Installer_App :: struct {
 
 	// Fixed-capacity borrowed host tables.
 	images:        [1]sdlhost.Image_Source,
-	wrap_targets:  [1]dagda.Object_Id,
+	wrap_targets:  [2]dagda.Object_Id,
 	elements:      [MAX_ELEMENTS]dagda.Canvas_Element,
 	graphics:      [MAX_GRAPHICS]sdlhost.Graphic,
 	label_styles:  [MAX_LABEL_STYLES]dagda.Label_Style_Entry,
@@ -323,6 +324,10 @@ app_canvas :: proc(user_data: rawptr) -> dagda.Canvas {
 
 	switch snap.state {
 	case .Ready:
+		if a.meta.machine_wide_copy {
+			notice_args := [?]i18n.Arg{{"name", a.meta.app_name}}
+			push_label(a, NOTICE_ID, "installer.notice", {x = 32, y = 224, width = w - 64, height = 44}, tr(a, i18n.key("installer.notice.machine_wide"), notice_args[:]), t.text_muted, 13)
+		}
 		btn_w := f32(164)
 		push_button(a, t, INSTALL_ID, "installer.install", {x = (w - btn_w) * 0.5, y = btn_y, width = btn_w, height = btn_h}, install_button_text(a), true)
 
@@ -573,7 +578,7 @@ main :: proc() {
 			parsed, ok := parse_demo_state(args[i])
 			if !ok {
 				fmt.eprintfln(
-					"dagda-setup-ui: unknown --demo-state %q (expected ready, upgrade, reinstall, unverified, installing, waiting, done, failed, or already-newer)",
+					"dagda-setup-ui: unknown --demo-state %q (expected ready, upgrade, reinstall, unverified, installing, waiting, done, failed, already-newer, or machine-wide)",
 					args[i],
 				)
 				os.exit(2)
@@ -633,6 +638,7 @@ main :: proc() {
 
 	a.images[0] = icon_image_source(a.meta.icon)
 	a.wrap_targets[0] = STATUS_ID
+	a.wrap_targets[1] = NOTICE_ID
 	app_pad_tables(a)
 
 	title_args := [?]i18n.Arg{{"name", a.meta.app_name}}

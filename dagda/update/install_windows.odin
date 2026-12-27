@@ -10,11 +10,14 @@ import "core:strings"
 @(private)
 INSTALLED_FILES_LIST :: ".dagda-installed-files"
 
-// HELPER_SCRIPT runs after the app exits: it waits for the old process, runs
-// the installer silently (Inno Setup reuses the previous install folder,
-// found by the app's windows.app_id), removes the download folder and, when
-// asked, starts the installed app. Every value arrives in an environment
-// variable, so nothing is parsed as PowerShell code.
+// HELPER_SCRIPT installs an Inno Setup setup.exe. It runs after the app
+// exits: it waits for the old process, runs the installer silently (Inno
+// Setup reuses the previous install folder, found by the app's
+// windows.app_id), removes the download folder and, when asked, starts the
+// installed app. Every value arrives in an environment variable, so nothing
+// is parsed as PowerShell code. A Dagda setup.exe needs none of this: it
+// waits, installs, cleans up and relaunches itself (install_dagda_setup).
+// This helper goes away with Inno Setup support (#429).
 @(private)
 HELPER_SCRIPT :: "$ErrorActionPreference='Continue'; " +
 	"try { Wait-Process -Id ([int]$env:DAGDA_UPDATE_PID) -ErrorAction SilentlyContinue } catch {}; " +
@@ -32,9 +35,11 @@ detect_install_path :: proc(allocator := context.allocator) -> (path: string, wh
 }
 
 // platform_install (Windows): an installed copy cannot replace its own
-// running executable, so the installer runs from a helper after this
-// process exits. The helper starts whether or not relaunch is set; only the
-// final start of the app depends on it.
+// running executable, so the installer runs after this process exits. A
+// Dagda setup.exe is started directly with --wait-pid; any other installer
+// (Inno Setup) goes through the PowerShell helper. The installer starts
+// whether or not relaunch is set; only the final start of the app depends on
+// it.
 @(private)
 platform_install :: proc(u: ^Updater, artifact, target, version: string, relaunch: bool) -> Install_Result {
 	dir := os.dir(target)
@@ -42,18 +47,22 @@ platform_install :: proc(u: ^Updater, artifact, target, version: string, relaunc
 	if !os.is_file(list) {
 		return {err = .Not_Installable, detail = "this copy was not installed by its installer (a portable copy); download the new version"}
 	}
-	if !is_pe(artifact) {
+	work_dir := ""
+	if u.work_dir_owned {
+		work_dir = u.work_dir
+	}
+	switch windows_artifact_kind(artifact) {
+	case .Not_PE:
 		return {err = .Install_Failed, detail = "the update is not a Windows installer"}
+	case .Dagda_Setup:
+		return install_dagda_setup(artifact, target, work_dir, relaunch, relaunch_argv(u))
+	case .Other_PE:
 	}
 	root, _ := os.lookup_env("SystemRoot", context.temp_allocator)
 	if len(root) == 0 {
 		root = "C:\\Windows"
 	}
 	ps := strings.concatenate({root, "\\System32\\WindowsPowerShell\\v1.0\\powershell.exe"}, context.temp_allocator)
-	work_dir := ""
-	if u.work_dir_owned {
-		work_dir = u.work_dir
-	}
 	env := environ_with(context.temp_allocator, {
 		strings.concatenate({"DAGDA_UPDATE_PID=", i64_text(i64(os.get_pid()), context.temp_allocator)}, context.temp_allocator),
 		strings.concatenate({"DAGDA_UPDATE_INSTALLER=", artifact}, context.temp_allocator),
@@ -68,14 +77,35 @@ platform_install :: proc(u: ^Updater, artifact, target, version: string, relaunc
 	return {keep_download_dir = true}
 }
 
+// install_dagda_setup starts a Dagda setup.exe with no shell in between:
+// --silent installs without a window, --wait-pid waits for this process to
+// exit, --relaunch starts the installed app (with relaunch_argv, quoted by
+// --relaunch-args), and --cleanup-dir empties the
+// download folder (a temporary one only; the next check removes the rest).
+// The log goes to %TEMP%\<app>-update.log. It runs from the app's folder, so
+// neither it nor the relaunched app holds the download folder open.
 @(private)
-is_pe :: proc(path: string) -> bool {
-	f, err := os.open(path)
-	if err != nil {
-		return false
+install_dagda_setup :: proc(artifact, target, work_dir: string, relaunch: bool, relaunch_args: []string) -> Install_Result {
+	argv := make([dynamic]string, context.temp_allocator)
+	append(&argv, artifact, "--silent", "--wait-pid", i64_text(i64(os.get_pid()), context.temp_allocator))
+	if relaunch {
+		append(&argv, "--relaunch")
+		if len(relaunch_args) > 0 {
+			append(&argv, "--relaunch-args", windows_command_line(relaunch_args, context.temp_allocator))
+		}
 	}
-	defer os.close(f)
-	magic: [2]u8
-	n, _ := os.read(f, magic[:])
-	return n == 2 && magic == {'M', 'Z'}
+	if len(work_dir) > 0 {
+		append(&argv, "--cleanup-dir", work_dir)
+	}
+	if tmp, terr := os.temp_directory(context.temp_allocator); terr == nil {
+		stem := os.stem(target)
+		log := strings.concatenate({tmp, "\\", stem, "-update.log"}, context.temp_allocator)
+		append(&argv, "--log", log)
+	}
+	_, err := os.process_start({command = argv[:], working_dir = os.dir(target)})
+	if err != nil {
+		return {err = .Install_Failed, detail = "cannot start the installer"}
+	}
+	return {keep_download_dir = true}
 }
+

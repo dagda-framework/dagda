@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""End-to-end test for app updates (#353, #372, docs/updates.md).
+r"""End-to-end test for app updates (#353, #372, docs/updates.md).
 
 Everything happens under one temporary directory; nothing outside it is
 touched (no /Applications, no LaunchServices registration, no real app data
@@ -35,7 +35,24 @@ directory, no network beyond 127.0.0.1):
      version from the same place, on the same socket, which reports 1.1.0,
      up_to_date under K2, and still refuses old key K1.
 
+On Windows (#428) a separate pass installs 1.0.0 for the current user with
+a setup.exe, as a person would, and updates it to 1.1.0, published as a
+Dagda setup.exe (`dagda-package.py windows --installer dagda --update`):
+
+- once with 1.0.0 from a Dagda setup.exe, and once from an Inno Setup
+  setup.exe, so the update also takes over an Inno install (same folder;
+  unins000.exe, unins000.dat and the ..._is1 Apps & features key removed);
+- the updater starts the downloaded setup.exe directly; a process watcher
+  checks that it is a child of the app and that no powershell.exe ran;
+- the relaunched 1.1.0 is back on the same socket (--relaunch-args), and
+  its next check removes the finished download folder;
+- the installed app is removed with its own uninstall.exe at the end.
+
+It installs into %LOCALAPPDATA%\Programs\Dagda Updates and refuses to
+run if that folder or the app's Apps & features entry already exists.
+
     python3 examples/updates/tests/updates_e2e_test.py [--client build/dagda-client] [--keep]
+        [--dll-dir C:\vcpkg\installed\x64-windows\bin]
 """
 from __future__ import annotations
 
@@ -55,7 +72,19 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
-ODIN = os.environ.get("ODIN") or str(ROOT / "scripts" / "odin.sh")
+IS_WINDOWS = platform.system() == "Windows"
+if os.environ.get("ODIN"):
+    ODIN_CMD = [os.environ["ODIN"]]
+elif IS_WINDOWS:
+    # The compiler odin.ps1 runs, called directly: Windows PowerShell 5.1
+    # splits arguments such as -o:speed passed to a script. The image decoder
+    # library odin.ps1 builds first is built once in main().
+    import re
+    _pin = re.search(r"'\.tools\\([^']+)\\odin\.exe'", (ROOT / "scripts" / "odin.ps1").read_text())
+    ODIN_CMD = [str(ROOT / ".tools" / _pin.group(1) / "odin.exe")]
+else:
+    ODIN_CMD = [str(ROOT / "scripts" / "odin.sh")]
+EXE = ".exe" if IS_WINDOWS else ""
 PACKAGER = [sys.executable, str(ROOT / "scripts" / "dagda-package.py")]
 PACKAGE_JSON = ROOT / "examples" / "updates" / "package.json"
 APP_ID = "dev.dagda.Updates"
@@ -187,8 +216,8 @@ def pid_alive(pid: int) -> bool:
 
 def build_app(out: Path, version: str, public_key: str) -> Path:
     out.mkdir(parents=True, exist_ok=True)
-    exe = out / "updates"
-    run([ODIN, "build", ROOT / "examples" / "updates", "-collection:dagda=" + str(ROOT), f"-out:{exe}",
+    exe = out / ("updates" + EXE)
+    run([*ODIN_CMD, "build", ROOT / "examples" / "updates", "-collection:dagda=" + str(ROOT), f"-out:{exe}",
          f"-define:DAGDA_UPDATES_EXAMPLE_VERSION={version}", f"-define:DAGDA_UPDATE_PUBLIC_KEY={public_key}",
          "-define:DAGDA_UPDATE_ALLOW_HTTP_LOOPBACK=true"], cwd=ROOT)
     return exe
@@ -198,12 +227,28 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--client", help="a built dagda-client (default: build one in the temp directory)")
     ap.add_argument("--keep", action="store_true", help="keep the temporary directory")
+    ap.add_argument("--dll-dir", default=r"C:\vcpkg\installed\x64-windows\bin",
+                    help="Windows: where the packager finds SDL3.dll and freetype.dll")
+    ap.add_argument("--windows-from", choices=("dagda", "inno", "both"), default="both",
+                    help="Windows: which installer puts 1.0.0 in place")
     args = ap.parse_args()
 
     system = platform.system()
+    if system == "Windows":
+        imgdec = ROOT / "dagda" / "sdlhost" / "imgdec" / "build_windows.ps1"
+        if imgdec.is_file() and not os.environ.get("ODIN"):
+            # pwsh where present (CI); Windows PowerShell 5.1 started from pwsh
+            # inherits pwsh's PSModulePath and loses Get-FileHash, so drop it.
+            shell = shutil.which("pwsh") or "powershell"
+            shell_env = {k: v for k, v in os.environ.items() if k.upper() != "PSMODULEPATH"}
+            run([shell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", imgdec], cwd=ROOT, env=shell_env)
+        import windows_update_pass
+        froms = ("dagda", "inno") if args.windows_from == "both" else (args.windows_from,)
+        for installed_by in froms:
+            windows_update_pass.run(args, installed_by, sys.modules[__name__])
+        return 0
     if system not in ("Darwin", "Linux"):
-        log(f"skipped: the end-to-end install runs on macOS and Linux (this is {system}); "
-            "Windows is covered by the packaging tests and docs/updates.md")
+        log(f"skipped: the end-to-end install runs on macOS, Linux and Windows (this is {system})")
         return 0
 
     for seeded in (False, True):
@@ -225,7 +270,7 @@ def run_install_pass(args, system: str, seeded: bool) -> None:
         client_path = Path(args.client).resolve() if args.client else None
         if client_path is None:
             client_path = tmp / "dagda-client"
-            run([ODIN, "build", ROOT / "examples" / "dagda-client", "-collection:dagda=" + str(ROOT), f"-out:{client_path}"], cwd=ROOT)
+            run([*ODIN_CMD, "build", ROOT / "examples" / "dagda-client", "-collection:dagda=" + str(ROOT), f"-out:{client_path}"], cwd=ROOT)
 
         out = run(PACKAGER + ["update-keygen", "--out", tmp / "keys"]).stdout
         public = next(l for l in out.splitlines() if l.startswith("public key: ")).split(": ", 1)[1].strip()

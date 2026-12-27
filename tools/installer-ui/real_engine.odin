@@ -74,6 +74,7 @@ real_engine_init :: proc(re: ^Real_Engine, opts: Real_Options) {
 		version           = desc.version,
 		installed_version = desc.installed_version,
 		publisher         = desc.publisher,
+		machine_wide_copy = desc.machine_wide_copy,
 	}
 	if len(re.icon_bytes) > 0 {
 		re.meta.icon = {format = .PNG, bytes = re.icon_bytes, scale = 1}

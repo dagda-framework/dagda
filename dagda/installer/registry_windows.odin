@@ -34,7 +34,7 @@ SHCNE_ASSOCCHANGED :: win32.LONG(0x08000000)
 SHCNF_IDLIST :: win32.UINT(0x0000)
 
 @(private)
-reg_read_string :: proc(subkey, value_name: string, allocator := context.allocator) -> (val: string, ok: bool) {
+reg_read_string :: proc(subkey, value_name: string, allocator := context.allocator, root := win32.HKEY_CURRENT_USER) -> (val: string, ok: bool) {
 	subkey_w := win32.utf8_to_wstring(subkey, context.temp_allocator)
 	name_w: win32.LPCWSTR = nil
 	if len(value_name) > 0 {
@@ -42,12 +42,12 @@ reg_read_string :: proc(subkey, value_name: string, allocator := context.allocat
 	}
 	flags := win32.DWORD(RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ)
 	cb: win32.DWORD = 0
-	st := win32.RegGetValueW(win32.HKEY_CURRENT_USER, subkey_w, name_w, flags, nil, nil, &cb)
+	st := win32.RegGetValueW(root, subkey_w, name_w, flags, nil, nil, &cb)
 	if st != ERROR_SUCCESS || cb == 0 {
 		return "", false
 	}
 	buf := make([]u16, (cb / 2) + 1, context.temp_allocator)
-	st = win32.RegGetValueW(win32.HKEY_CURRENT_USER, subkey_w, name_w, flags, nil, raw_data(buf), &cb)
+	st = win32.RegGetValueW(root, subkey_w, name_w, flags, nil, raw_data(buf), &cb)
 	if st != ERROR_SUCCESS {
 		return "", false
 	}
@@ -67,6 +67,9 @@ reg_read_string :: proc(subkey, value_name: string, allocator := context.allocat
 // location is found, reads its .dagda-installed-files list.
 read_installed_state :: proc(app_id: string, allocator := context.allocator) -> Installed_State {
 	state: Installed_State
+	// Read first: with no Dagda entry, an Inno Setup install may be the one
+	// to take over (#428).
+	state.inno = read_inno_state(app_id, allocator)
 	key := fmt.tprintf("Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\%s", app_id)
 	loc, has_loc := reg_read_string(key, "InstallLocation", allocator)
 	ver, has_ver := reg_read_string(key, "DisplayVersion", allocator)
@@ -85,6 +88,42 @@ read_installed_state :: proc(app_id: string, allocator := context.allocator) -> 
 	return state
 }
 
+// reg_key_exists reports whether root\subkey can be opened for reading.
+@(private = "file")
+reg_key_exists :: proc(root: win32.HKEY, subkey: string) -> bool {
+	hkey: win32.HKEY
+	st := win32.RegOpenKeyExW(root, win32.utf8_to_wstring(subkey, context.temp_allocator), 0, win32.KEY_READ, &hkey)
+	if st != ERROR_SUCCESS {
+		return false
+	}
+	win32.RegCloseKey(hkey)
+	return true
+}
+
+// read_inno_state looks for an Inno Setup install of app_id (#428): the
+// per-user Uninstall\<app_id>_is1 key under HKCU, with its folder and that
+// folder's .dagda-installed-files, and the machine-wide one under HKLM.
+read_inno_state :: proc(app_id: string, allocator := context.allocator) -> Inno_State {
+	s: Inno_State
+	key := inno_uninstall_key(app_id, context.temp_allocator)
+	if reg_key_exists(win32.HKEY_CURRENT_USER, key) {
+		s.present = true
+		s.install_dir, _ = reg_read_string(key, "InstallLocation", allocator)
+		s.version, _ = reg_read_string(key, "DisplayVersion", allocator)
+		if len(s.install_dir) > 0 {
+			owned_path := win_join(s.install_dir, OWNED_FILES_LIST, context.temp_allocator)
+			if data, err := os.read_entire_file(owned_path, context.temp_allocator); err == nil {
+				s.previous_owned_files = parse_owned_files_text(string(data), allocator)
+			}
+		}
+	}
+	if reg_key_exists(win32.HKEY_LOCAL_MACHINE, key) {
+		s.machine_wide = true
+		s.machine_dir, _ = reg_read_string(key, "InstallLocation", allocator, win32.HKEY_LOCAL_MACHINE)
+	}
+	return s
+}
+
 installed_state_destroy :: proc(s: ^Installed_State, allocator := context.allocator) {
 	delete(s.version, allocator)
 	delete(s.install_dir, allocator)
@@ -92,6 +131,13 @@ installed_state_destroy :: proc(s: ^Installed_State, allocator := context.alloca
 		delete(f, allocator)
 	}
 	delete(s.previous_owned_files, allocator)
+	delete(s.inno.version, allocator)
+	delete(s.inno.install_dir, allocator)
+	for f in s.inno.previous_owned_files {
+		delete(f, allocator)
+	}
+	delete(s.inno.previous_owned_files, allocator)
+	delete(s.inno.machine_dir, allocator)
 	s^ = {}
 }
 

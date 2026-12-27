@@ -21,6 +21,37 @@ code and how to check the fix.
 - **Check:** `python3 examples/markdown-view/tests/e2e_markdown_view.py`
   passes; its tree reports `"alt":"build chart","missing":true`.
 
+## v0.28.0: Windows updates run the Dagda installer directly
+
+- **What changed:**
+  - When the update is a Dagda `setup.exe` (`dagda-package.py windows
+    --installer dagda`), `dagda/update` starts it directly with
+    `--silent --wait-pid --cleanup-dir --log` (and `--relaunch
+    --relaunch-args` with relaunch), with no PowerShell. The relaunched
+    app gets the same arguments (`Config.relaunch_args`, or the app's
+    own), as on macOS and Linux; before, Windows started it without
+    arguments. The installer log is `%TEMP%\<app>-update.log`. An Inno
+    Setup `setup.exe` still goes through the PowerShell helper until
+    Inno support is removed (#429).
+  - A Dagda `setup.exe` takes over a per-user Inno Setup install of the
+    same app: same folder, and Inno's `unins000.exe`, `unins000.dat` and
+    `Uninstall\<app_id>_is1` key are removed after a successful install.
+    Over a machine-wide (HKLM) Inno install it installs a separate
+    per-user copy and says so.
+  - The setup stub accepts `--cleanup-dir <folder>` and
+    `--relaunch-args <command line>`. `installer.Apply_Options` gains
+    `relaunch_args`, `installer.Installed_State` gains `inno`,
+    `installer.Plan` gains `inno_takeover`, `after_success_files`,
+    `after_success_reg_ops` and `machine_wide_copy`, and
+    `installer.Description` gains `inno_takeover` and
+    `machine_wide_copy`. All are appended, so existing literals compile.
+- **Fix:** nothing in app code. If the relaunched app must not see an
+  argument it was started with, set `Config.relaunch_args` to the
+  arguments it should get. To move an app off Inno Setup, package it with `--installer dagda`;
+  installed copies are taken over by the next update.
+- **Check:** after an update on Windows, `%TEMP%\<app>-update.log` ends
+  with `Install succeeded`, and Apps & features lists the app once.
+
 ## v0.27.0: Inter is the default UI font
 
 - **What changed:**

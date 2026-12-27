@@ -19,6 +19,35 @@ Installed_State :: struct {
 	version:              string,
 	install_dir:          string,
 	previous_owned_files: []string, // raw lines from .dagda-installed-files
+	// An Inno Setup install of the same app (#428), found under
+	// Uninstall\<app_id>_is1. Appended last.
+	inno:                 Inno_State,
+}
+
+// Inno_State describes an Inno Setup install of the app: per user (HKCU),
+// which the Dagda installer takes over, and machine-wide (HKLM), which it
+// cannot change without elevation and installs beside.
+Inno_State :: struct {
+	present:              bool, // HKCU ..._is1 exists
+	version:              string,
+	install_dir:          string,
+	previous_owned_files: []string,
+	machine_wide:         bool, // HKLM ..._is1 exists
+	machine_dir:          string,
+}
+
+// UPDATE_DONE_MARKER is the file setup.exe --cleanup-dir writes into the
+// update download folder once the install has finished. dagda/update removes
+// any dagda-update-* folder that holds it (#428).
+UPDATE_DONE_MARKER :: ".dagda-update-done"
+
+// INNO_UNINSTALLER_FILES are the files Inno Setup's uninstaller keeps in the
+// app folder. They are removed after a takeover succeeds.
+INNO_UNINSTALLER_FILES :: [?]string{"unins000.exe", "unins000.dat"}
+
+// inno_uninstall_key is the Apps & features key Inno Setup writes for app_id.
+inno_uninstall_key :: proc(app_id: string, allocator := context.allocator) -> string {
+	return fmt.aprintf("Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\%s_is1", app_id, allocator = allocator)
 }
 
 Reg_Op_Kind :: enum {
@@ -73,6 +102,15 @@ Plan :: struct {
 	reg_ops:             []Reg_Op,
 	shortcut:            Shortcut_Spec,
 	notify_associations: bool,
+	// Inno Setup takeover (#428), appended last. inno_takeover: a per-user
+	// Inno install is upgraded in place. after_success_files (relative to
+	// install_dir) and after_success_reg_ops run only once everything else
+	// succeeded, since they cannot be rolled back. machine_wide_copy: a
+	// machine-wide Inno install stays, and this installs per user beside it.
+	inno_takeover:         bool,
+	after_success_files:   []string,
+	after_success_reg_ops: []Reg_Op,
+	machine_wide_copy:     bool,
 }
 
 Plan_Env :: struct {
@@ -107,6 +145,17 @@ plan_destroy :: proc(p: ^Plan, allocator := context.allocator) {
 	delete(p.shortcut.icon_path, allocator)
 	delete(p.shortcut.description, allocator)
 	delete(p.shortcut.app_user_model_id, allocator)
+	for f in p.after_success_files {
+		delete(f, allocator)
+	}
+	delete(p.after_success_files, allocator)
+	for op in p.after_success_reg_ops {
+		delete(op.subkey, allocator)
+		delete(op.value_name, allocator)
+		delete(op.str_value, allocator)
+		delete(op.owner, allocator)
+	}
+	delete(p.after_success_reg_ops, allocator)
 	p^ = {}
 }
 
@@ -188,9 +237,31 @@ del_if_owned :: proc(reg: ^[dynamic]Reg_Op, subkey, name, expected, owner: strin
 
 // plan_install computes the complete install or upgrade plan from the payload
 // manifest, the currently installed state, and the user's environment.
-plan_install :: proc(m: Install_Manifest, installed: Installed_State, env: Plan_Env, allocator := context.allocator) -> Plan {
+plan_install :: proc(m: Install_Manifest, installed_in: Installed_State, env: Plan_Env, allocator := context.allocator) -> Plan {
 	p: Plan
 	p.new_version = strings.clone(m.version, allocator)
+
+	// Inno Setup takeover (#428). With no Dagda install, a per-user Inno
+	// install is the installed copy: same folder, version and owned-files
+	// list, so the upgrade replaces it in place. A machine-wide one cannot
+	// be changed without elevation, so this installs per user beside it.
+	installed := installed_in
+	inno := installed_in.inno
+	inno_dir := strings.trim_right(inno.install_dir, "\\/")
+	if !installed.present && inno.present {
+		installed.present = true
+		installed.version = inno.version
+		installed.install_dir = inno.install_dir
+		installed.previous_owned_files = inno.previous_owned_files
+		p.inno_takeover = true
+	} else if installed.present && inno.present && len(inno_dir) > 0 &&
+	   strings.equal_fold(strings.trim_right(installed.install_dir, "\\/"), inno_dir) {
+		// An earlier takeover left the Inno entry behind: finish it.
+		p.inno_takeover = true
+	}
+	if !installed.present && !inno.present && inno.machine_wide {
+		p.machine_wide_copy = true
+	}
 
 	if installed.present {
 		p.previous_version = strings.clone(installed.version, allocator)
@@ -220,6 +291,17 @@ plan_install :: proc(m: Install_Manifest, installed: Installed_State, env: Plan_
 
 	if p.mode == .Downgrade_Refused {
 		return p
+	}
+
+	if p.inno_takeover {
+		files := make([dynamic]string, 0, len(INNO_UNINSTALLER_FILES), allocator)
+		for f in INNO_UNINSTALLER_FILES {
+			append(&files, strings.clone(f, allocator))
+		}
+		p.after_success_files = files[:]
+		ops := make([dynamic]Reg_Op, 0, 1, allocator)
+		append(&ops, Reg_Op{kind = .Delete_Key_Tree, subkey = inno_uninstall_key(m.app_id, allocator)})
+		p.after_success_reg_ops = ops[:]
 	}
 
 	// Obsolete files from the previous version's owned list.
