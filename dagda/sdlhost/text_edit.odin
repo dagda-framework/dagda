@@ -1053,7 +1053,9 @@ text_edit_focus_id :: proc(
 		te.drag_target_id = 0
 		te.has_preferred_x = false
 		te.preferred_x = 0
-		if window != nil && !was_focused {
+		// Native input may already be on (App.on_unfocused_text, #305):
+		// restarting it could end the composition this field takes over.
+		if window != nil && !was_focused && !sdl.TextInputActive(window) {
 			_ = sdl.StartTextInput(window)
 		}
 		text_edit_update_ime_area(te, window, font, frame, cfg, targets, multiline_targets)

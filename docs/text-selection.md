@@ -65,6 +65,11 @@ next_match :: proc(app: ^App_State, m: Match) -> bool {
 }
 ```
 
+To start editing from the first character typed while nothing is focused,
+which a selected cell or shape needs, call these from
+`App.on_unfocused_text` ([type-to-edit.md](type-to-edit.md)). The host
+then enters that character in the field.
+
 A builder may also call `request_text_selection` or `restore_text_snapshot`;
 the rebuild running that builder applies it. Prefer the callback that
 changed the state, though: a builder runs on every rebuild, so it has to
