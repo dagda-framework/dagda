@@ -604,6 +604,7 @@ native_menu_build :: proc(h: ^Host, m: ^Native_Menu_Model) -> bool {
 // (native_menu_apply), outside the pump, like an accessibility press.
 native_menu_queue :: proc(h: ^Host, req: Native_Menu_Request) {
 	append(&h.native_menu.pending, req)
+	host_wake()
 }
 
 // native_menu_item_shown reports whether the native bar shows id as an

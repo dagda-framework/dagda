@@ -565,6 +565,24 @@ appearance_poll_periodic :: proc(h: ^Host, now_ms: u64, video_driver: string) ->
 	return appearance_refresh(h)
 }
 
+// appearance_wait_ms shortens an idle wait to the next periodic appearance
+// poll, so the poll runs on time without the loop waking more often.
+@(private = "package")
+appearance_wait_ms :: proc(h: ^Host, now_ms: u64, video_driver: string, wait: c.int) -> c.int {
+	if !h.appearance.initialized || wait <= 0 {
+		return wait
+	}
+	forced := h.appearance.omarchy_forced
+	if (h.appearance.headless || video_driver == "dummy" || video_driver == "offscreen") && !forced {
+		return wait
+	}
+	next := h.appearance.last_poll_ms + APPEARANCE_POLL_INTERVAL_MS
+	if next <= now_ms {
+		return 0
+	}
+	return c.int(min(u64(wait), next - now_ms))
+}
+
 // appearance_apply_control_line handles `--control-stdin` lines of the form:
 //   appearance scheme=light|dark contrast=normal|high reduced_motion=0|1 text_scale=1.25 accent=#rrggbb
 //   appearance reset
