@@ -8,6 +8,9 @@
 
 Every bundle is measured the same way by probe.swift: launch until its windows
 are on screen, idle memory and CPU of the whole process tree, and bundle size.
+On Linux, linux_probe.py does the same in a private headless sway, and each
+--app is an executable (LABEL=PATH[,SIZE=DIR][,KEY=VALUE...]; SIZE names the
+directory whose size is the app's size, default the executable alone).
 With --windows, each app is launched with BENCH_WINDOWS set to each count in
 turn and must open that many windows. With --scene list, each app shows a
 list of BENCH_ROWS rows that scrolls itself on a fixed schedule, and each
@@ -54,13 +57,66 @@ def build_probe(out_dir):
     return binary
 
 
+class MacProbe:
+    """probe.swift: apps are .app bundles opened with open -n."""
+
+    def __init__(self, build_dir):
+        self.binary = build_probe(build_dir)
+
+    def launch(self, app, timeout_s, windows, env):
+        launched = probe(self.binary, "launch", app, timeout_s, windows, *env)
+        return launched["pid"], launched
+
+    def tree(self, handle):
+        return probe(self.binary, "tree", handle)
+
+    def stop(self, handle):
+        return probe(self.binary, "stop", handle)
+
+    def host(self):
+        return mac_host()
+
+    def close(self):
+        pass
+
+
+class LinuxProbe:
+    """linux_probe.py: apps are executables run in a private headless sway."""
+
+    def __init__(self, build_dir):
+        import linux_probe
+        self.lp = linux_probe
+        self.sway = linux_probe.Sway()
+
+    def launch(self, app, timeout_s, windows, env):
+        a = self.lp.App(self.sway, app, env=[f"BENCH_WINDOWS={windows}", *env])
+        try:
+            return a, a.wait_windows(windows, timeout_s)
+        except Exception as e:
+            a.stop()
+            raise RuntimeError(f"{app}: {e}") from None
+
+    def tree(self, handle):
+        return handle.tree()
+
+    def stop(self, handle):
+        return handle.stop()
+
+    def host(self):
+        return self.lp.host(self.sway)
+
+    def close(self):
+        self.sway.close()
+
+
 def bundle_size(app):
     allocated = int(subprocess.check_output(["du", "-sk", str(app)], text=True).split()[0]) * 1024
-    apparent = sum(p.stat().st_size for p in app.rglob("*") if p.is_file() and not p.is_symlink())
+    files = [app] if app.is_file() else [p for p in app.rglob("*") if p.is_file() and not p.is_symlink()]
+    apparent = sum(p.stat().st_size for p in files)
     return dict(bundle_allocated_B=allocated, bundle_apparent_B=apparent)
 
 
-def host():
+def mac_host():
     def sysctl(key):
         return subprocess.check_output(["sysctl", "-n", key], text=True).strip()
 
@@ -76,30 +132,34 @@ def host():
     )
 
 
-def sample(binary, label, app, env, windows, idle_s, cpu_window_s, timeout_s, scroll_s=None):
-    launched = probe(binary, "launch", app, timeout_s, windows, *env)
-    pid = launched["pid"]
+# Linux readings beyond footprint and RSS, recorded when present.
+EXTRA_MEMORY = ("uss_B", "gpu_B", "cgroup_memory_B")
+
+
+def sample(backend, label, app, env, windows, idle_s, cpu_window_s, timeout_s, scroll_s=None):
+    handle, launched = backend.launch(app, timeout_s, windows, env)
     extra = {}
     try:
         time.sleep(idle_s)
-        rest = probe(binary, "tree", pid)
+        rest = backend.tree(handle)
         start = rest
         if scroll_s is not None:
             time.sleep(SCROLL_LEAD_S + scroll_s / 2)
-            mid = probe(binary, "tree", pid)
+            mid = backend.tree(handle)
             time.sleep(scroll_s / 2 + SCROLL_TAIL_S)
-            start = probe(binary, "tree", pid)
+            start = backend.tree(handle)
             extra = dict(
                 scroll_s=scroll_s,
                 scroll_footprint_B=mid["footprint_B"],
                 scroll_processes=len(mid["processes"]),
                 scroll_cpu_s=round(start["cpu_s"] - rest["cpu_s"], 6),
                 after_scroll_footprint_B=start["footprint_B"],
+                **{f"scroll_{k}": mid[k] for k in EXTRA_MEMORY if k in mid},
             )
         time.sleep(cpu_window_s)
-        end = probe(binary, "tree", pid)
+        end = backend.tree(handle)
     finally:
-        stopped = probe(binary, "stop", pid)
+        stopped = backend.stop(handle)
     return dict(
         app=label,
         windows=windows,
@@ -113,12 +173,14 @@ def sample(binary, label, app, env, windows, idle_s, cpu_window_s, timeout_s, sc
         responsible_lookup=rest["responsible_lookup"],
         processes=rest["processes"],
         killed_after_sigterm=stopped["killed"],
+        **{f"idle_{k}": rest[k] for k in EXTRA_MEMORY if k in rest},
         **extra,
     )
 
 
 def summary(records, labels, axis, counts):
     mib = lambda b: b / 2**20
+    gpu = all("idle_gpu_B" in r for r in records)
     rows = []
     for label in labels:
         base = None
@@ -128,6 +190,8 @@ def summary(records, labels, axis, counts):
             fp = mib(med("idle_footprint_B"))
             line = (f"{label:<16} {n:>7} {med('window_s') * 1000:>9.1f} {fp:>10.1f} "
                     f"{mib(med('idle_rss_B')):>8.1f}")
+            if gpu:
+                line += f" {mib(med('idle_gpu_B')):>8.1f}"
             if axis == "rows":
                 line += (f" {mib(med('scroll_footprint_B')):>10.1f} {med('scroll_cpu_s') * 1000:>10.1f}"
                          f" {med('idle_cpu_s') * 1000:>9.1f} {med('idle_processes'):>6.0f}")
@@ -138,6 +202,8 @@ def summary(records, labels, axis, counts):
                 line += f" {med('idle_cpu_s') * 1000:>9.1f} {med('idle_processes'):>6.0f} {per}"
             rows.append(line)
     head = f"{'app':<16} {axis:>7} {'window ms':>9} {'footprint':>10} {'rss MiB':>8}"
+    if gpu:
+        head += f" {'gpu MiB':>8}"
     if axis == "rows":
         head += f" {'scroll MiB':>10} {'scroll cpu':>10} {'idle cpu':>9} {'procs':>6}"
     else:
@@ -157,7 +223,8 @@ def counts_arg(parser, flag, value):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--app", action="append", required=True, metavar="LABEL=PATH.app[,KEY=VALUE...]")
+    parser.add_argument("--app", action="append", required=True,
+                        metavar="LABEL=PATH.app[,KEY=VALUE...] (Linux: LABEL=EXE[,SIZE=DIR][,KEY=VALUE...])")
     parser.add_argument("--samples", type=int, default=10)
     parser.add_argument("--scene", choices=["counter", "list"], default="counter")
     parser.add_argument("--windows", default="1", help="comma-separated window counts, such as 1,2,4,8")
@@ -171,16 +238,22 @@ def main():
     parser.add_argument("--settle", type=float, default=2.0, help="seconds between launches")
     parser.add_argument("--build-dir", type=Path, default=ROOT / "build")
     args = parser.parse_args()
-    if sys.platform != "darwin":
-        parser.error("this harness measures macOS app bundles")
+    linux = sys.platform.startswith("linux")
+    if sys.platform != "darwin" and not linux:
+        parser.error("this harness measures macOS app bundles or Linux executables")
 
-    apps = []
+    apps, sizes = [], {}
     for spec in args.app:
         label, _, rest = spec.partition("=")
         path, *env = rest.split(",")
         app = Path(path).resolve()
-        if not label or not (app / "Contents/Info.plist").is_file() or any("=" not in e for e in env):
-            parser.error(f"--app {spec}: expected LABEL=PATH.app[,KEY=VALUE...]")
+        size = [e for e in env if e.startswith("SIZE=")]
+        env = [e for e in env if not e.startswith("SIZE=")]
+        ok = (os.access(app, os.X_OK) and app.is_file()) if linux else (app / "Contents/Info.plist").is_file()
+        if not label or not ok or any("=" not in e for e in env):
+            parser.error(f"--app {spec}: expected " + ("LABEL=EXE[,SIZE=DIR][,KEY=VALUE...]" if linux
+                                                         else "LABEL=PATH.app[,KEY=VALUE...]"))
+        sizes[label] = Path(size[-1].split("=", 1)[1]).resolve() if size else app
         apps.append((label, app, env))
 
     if args.scene == "list":
@@ -190,9 +263,9 @@ def main():
 
     def run(label, app, env, n, idle_s, cpu_window_s):
         if axis == "windows":
-            return sample(binary, label, app, env, n, idle_s, cpu_window_s, args.timeout)
+            return sample(backend, label, app, env, n, idle_s, cpu_window_s, args.timeout)
         env = [*env, "BENCH_SCENE=list", f"BENCH_ROWS={n}", *scroll_env(idle_s)]
-        r = sample(binary, label, app, env, 1, idle_s, cpu_window_s, args.timeout, args.scroll)
+        r = sample(backend, label, app, env, 1, idle_s, cpu_window_s, args.timeout, args.scroll)
         r.update(rows=n, scroll_speed=args.scroll_speed)
         return r
 
@@ -201,14 +274,22 @@ def main():
                 f"BENCH_SCROLL_MS={int(args.scroll * 1000)}", f"BENCH_SCROLL_PX_S={args.scroll_speed}"]
 
     out = sys.stdout
-    binary = build_probe(args.build_dir)
+    backend = (LinuxProbe if linux else MacProbe)(args.build_dir)
+    try:
+        measure(args, apps, sizes, axis, counts, run, backend, out)
+    finally:
+        backend.close()
+
+
+def measure(args, apps, sizes, axis, counts, run, backend, out):
     rev = subprocess.run(["git", "rev-parse", "HEAD"], cwd=ROOT, capture_output=True, text=True).stdout.strip()
-    emit(out, type="start", time=datetime.now(timezone.utc).isoformat(), dagda_revision=rev, host=host(),
+    emit(out, type="start", time=datetime.now(timezone.utc).isoformat(), dagda_revision=rev, host=backend.host(),
          samples=args.samples, warmup=args.warmup, idle_s=args.idle, cpu_window_s=args.cpu_window,
          scene=args.scene, **({"row_counts": counts, "scroll_s": args.scroll, "scroll_speed": args.scroll_speed}
                               if axis == "rows" else {"window_counts": counts}))
     for label, app, env in apps:
-        emit(out, type="bundle", app=label, path=str(app), env=env, **bundle_size(app))
+        emit(out, type="bundle", app=label, path=str(app), env=env, size_path=str(sizes[label]),
+             **bundle_size(sizes[label]))
 
     for _ in range(args.warmup):
         for label, app, env in apps:

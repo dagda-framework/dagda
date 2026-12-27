@@ -5,7 +5,8 @@
   "private": true,
   "main": "main.js",
   "scripts": {
-    "build": "cp ../counter.html index.html && cp ../list.html list.html && electron-packager . \"Electron Counter\" --platform=darwin --arch=arm64 --out=dist --overwrite --prune=true --ignore=^/dist"
+    "build": "cp ../counter.html index.html && cp ../list.html list.html && electron-packager . \"Electron Counter\" --platform=darwin --arch=arm64 --out=dist --overwrite --prune=true --ignore=^/dist",
+    "build:linux": "cp ../counter.html index.html && cp ../list.html list.html && electron-packager . \"Electron Counter\" --platform=linux --arch=x64 --out=dist --overwrite --prune=true --ignore=^/dist"
   },
   "devDependencies": {
     "@electron/packager": "20.3.1",

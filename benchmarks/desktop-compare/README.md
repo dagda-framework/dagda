@@ -1,4 +1,4 @@
-# Desktop comparison on macOS
+# Desktop comparison on macOS and Linux
 
 Measures app bundles from outside, the same way for each, so the same
 small app built with different desktop frameworks can be compared on one
@@ -134,3 +134,48 @@ python3 benchmarks/desktop-compare/agent.py --samples 5 --iterations 200 \
 
 `--dagda` takes `LABEL=PATH.app` and can be repeated to compare two
 Dagda builds in one run.
+
+## Linux
+
+`measure.py` and `agent.py` also run on Linux, where `linux_probe.py`
+replaces `probe.swift`. Each `--app` is an executable instead of a
+bundle; `SIZE=DIR` names the directory to measure as the app's size
+(the Electron build is a directory, Dagda and Tauri a single file).
+
+```sh
+./scripts/odin.sh build examples/counter -collection:dagda=. -o:speed -out:build/counter
+./scripts/odin.sh build benchmarks/desktop-compare/apps/dagda -collection:dagda=. -o:speed -out:build/multi-counter
+(cd benchmarks/desktop-compare/apps/electron && npm ci && npm run build:linux)
+(cd benchmarks/desktop-compare/apps/tauri && npm ci && npm run build:linux)
+E="benchmarks/desktop-compare/apps/electron/dist/Electron Counter-linux-x64"
+python3 benchmarks/desktop-compare/measure.py --samples 10 --app dagda=build/counter \
+  --app "electron=$E/Electron Counter,SIZE=$E" \
+  --app tauri=benchmarks/desktop-compare/apps/tauri/src-tauri/target/release/counter > linux.jsonl
+```
+
+What differs from macOS:
+
+- **Compositor.** Every app runs in a private headless sway (one
+  1920x1080 60 Hz output, no screen), so nothing opens on the desktop,
+  every app gets the same output, and no window is ever occluded, so a
+  locked screen does not stop web content from drawing. Wayland clients
+  cannot place their own windows, so the probe moves them onto the same
+  grid once they appear. Needs `sway`.
+- **Process tree.** Each app starts in its own systemd user scope
+  (`systemd-run --user --scope`), and the app is every process in that
+  scope plus any scope its processes move to (Chromium moves its main
+  process into one of its own). That includes WebKit's sandboxed web
+  and network processes.
+- **Memory.** `idle_footprint_B` is PSS from `/proc/PID/smaps_rollup`,
+  summed over those processes: a page shared with other processes counts
+  only its share. `idle_uss_B` (private pages), `idle_rss_B`,
+  `idle_gpu_B` (`drm-resident-*` from each DRM file's fdinfo, once per
+  client) and `idle_cgroup_memory_B` (the scopes' `memory.current`,
+  which includes page cache) are recorded alongside.
+- **CPU.** `usage_usec` from the scopes' `cpu.stat`, which counts every
+  process the scope ever held, including exited ones.
+- **Size.** Dagda and Tauri link system libraries (SDL3 and FreeType;
+  WebKitGTK and GTK), which the size leaves out; Electron ships its own
+  runtime.
+
+Set `BENCH_APP_LOG=FILE` to keep each app's stdout and stderr.

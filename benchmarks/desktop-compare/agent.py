@@ -194,26 +194,75 @@ class CDP:
         self.sock.close()
 
 
-def launch(bundle, args, env):
-    cmd = ["open", "-n"]
-    for kv in env:
-        cmd += ["--env", kv]
-    subprocess.run(cmd + [str(bundle), "--args", *args], check=True)
+class MacLauncher:
+    """Apps are .app bundles: open -n, then find the process; probe.swift stops it."""
+
+    def __init__(self, build_dir):
+        build_dir.mkdir(parents=True, exist_ok=True)
+        self.probe = build_dir / "desktop-compare-probe"
+        subprocess.run(["swiftc", "-O", str(HERE / "probe.swift"), "-o", str(self.probe)], check=True)
+
+    def check(self, bundle):
+        return (bundle / "Contents/Info.plist").is_file()
+
+    def start(self, bundle, args):
+        exe = executable(bundle)
+        if pid_of(exe):
+            raise RuntimeError(f"{exe} is already running")
+        subprocess.run(["open", "-n", str(bundle), "--args", *args], check=True)
+        return exe
+
+    def pid(self, handle):
+        return pid_of(handle)
+
+    def stop(self, handle, pid):
+        if pid is not None:
+            stop(self.probe, pid)
+
+    def host(self):
+        return dict(macos=platform.mac_ver()[0])
+
+    def close(self):
+        pass
 
 
-def connect(kind, bundle, timeout):
+class LinuxLauncher:
+    """Apps are executables, each in its own scope in a private headless sway."""
+
+    def __init__(self, build_dir):
+        import linux_probe
+        self.lp = linux_probe
+        self.sway = linux_probe.Sway()
+
+    def check(self, exe):
+        return exe.is_file() and os.access(exe, os.X_OK)
+
+    def start(self, exe, args):
+        return self.lp.App(self.sway, exe, args=args)
+
+    def pid(self, handle):
+        return handle.pid if handle.pids() else None
+
+    def stop(self, handle, pid):
+        handle.stop()
+
+    def host(self):
+        return self.lp.host(self.sway)
+
+    def close(self):
+        self.sway.close()
+
+
+def connect(launcher, kind, bundle, timeout):
     """Launch and return (client, pid, seconds until the first successful read)."""
-    exe = executable(bundle)
-    if pid_of(exe):
-        raise RuntimeError(f"{exe} is already running")
     tmp = None
     start = time.perf_counter()
     if kind == "dagda":
         tmp = tempfile.mkdtemp(prefix="dagda-agent.")
         path = os.path.join(tmp, "app.sock")
-        launch(bundle, ["--socket", path], [])
+        handle = launcher.start(bundle, ["--socket", path])
     else:
-        launch(bundle, [f"--remote-debugging-port={CDP_PORT}"], [])
+        handle = launcher.start(bundle, [f"--remote-debugging-port={CDP_PORT}"])
     client = None
     while time.perf_counter() - start < timeout:
         try:
@@ -227,12 +276,11 @@ def connect(kind, bundle, timeout):
             client = None
         time.sleep(0.005)
     ready = time.perf_counter() - start
-    pid = pid_of(exe)
+    pid = launcher.pid(handle)
     if client is None or pid is None:
-        if pid is not None:
-            os.kill(pid, 15)
+        launcher.stop(handle, pid)
         raise RuntimeError(f"{bundle}: no answer within {timeout} s (pid {pid})")
-    return client, pid, ready, tmp
+    return client, (handle, pid), ready, tmp
 
 
 def timed(fn, n):
@@ -257,8 +305,8 @@ def round_trip(client, mode):
             raise RuntimeError(f"value stayed {before} after a press")
 
 
-def sample(probe, label, kind, mode, bundle, iterations, timeout):
-    client, pid, ready, tmp = connect(kind, bundle, timeout)
+def sample(launcher, label, kind, mode, bundle, iterations, timeout):
+    client, (handle, pid), ready, tmp = connect(launcher, kind, bundle, timeout)
     try:
         for _ in range(10):
             round_trip(client, mode)
@@ -270,7 +318,7 @@ def sample(probe, label, kind, mode, bundle, iterations, timeout):
         final = client.read()
     finally:
         client.close()
-        stop(probe, pid)
+        launcher.stop(handle, pid)
         if tmp:
             for name in os.listdir(tmp):
                 os.unlink(os.path.join(tmp, name))
@@ -286,16 +334,17 @@ def sample(probe, label, kind, mode, bundle, iterations, timeout):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--dagda", action="append", default=[], metavar="[LABEL=]PATH.app",
-                        help="an examples/counter bundle; repeat with labels to compare builds")
-    parser.add_argument("--electron", type=Path, help="the apps/electron bundle")
+                        help="an examples/counter bundle (Linux: executable); repeat with labels to compare builds")
+    parser.add_argument("--electron", type=Path, help="the apps/electron bundle (Linux: executable)")
     parser.add_argument("--samples", type=int, default=5)
     parser.add_argument("--iterations", type=int, default=200)
     parser.add_argument("--timeout", type=float, default=30.0)
     parser.add_argument("--settle", type=float, default=2.0)
     parser.add_argument("--build-dir", type=Path, default=ROOT / "build")
     args = parser.parse_args()
-    if sys.platform != "darwin":
-        parser.error("this harness drives macOS app bundles")
+    linux = sys.platform.startswith("linux")
+    if sys.platform != "darwin" and not linux:
+        parser.error("this harness drives macOS app bundles or Linux executables")
     runs = []
     for spec in args.dagda:
         label, _, path = spec.rpartition("=") if "=" in spec else ("dagda", "", spec)
@@ -306,18 +355,26 @@ def main():
     if not runs:
         parser.error("pass --dagda and/or --electron")
 
-    args.build_dir.mkdir(parents=True, exist_ok=True)
-    probe = args.build_dir / "desktop-compare-probe"
-    subprocess.run(["swiftc", "-O", str(HERE / "probe.swift"), "-o", str(probe)], check=True)
+    launcher = (LinuxLauncher if linux else MacLauncher)(args.build_dir)
+    try:
+        for _, _, _, bundle in runs:
+            if not launcher.check(bundle):
+                parser.error(f"{bundle}: expected " + ("an executable" if linux else "an .app bundle"))
+        drive(args, runs, launcher)
+    finally:
+        launcher.close()
+
+
+def drive(args, runs, launcher):
     out = sys.stdout
     rev = subprocess.run(["git", "rev-parse", "HEAD"], cwd=ROOT, capture_output=True, text=True).stdout.strip()
     emit(out, type="start", time=datetime.now(timezone.utc).isoformat(), dagda_revision=rev,
-         macos=platform.mac_ver()[0], iterations=args.iterations, samples=args.samples)
+         host=launcher.host(), iterations=args.iterations, samples=args.samples)
     records = []
     for i in range(args.samples):
         order = runs[i % len(runs):] + runs[: i % len(runs)]
         for label, kind, mode, bundle in order:
-            r = sample(probe, label, kind, mode, bundle, args.iterations, args.timeout)
+            r = sample(launcher, label, kind, mode, bundle, args.iterations, args.timeout)
             r.update(type="sample", index=i)
             emit(out, **r)
             records.append(r)
