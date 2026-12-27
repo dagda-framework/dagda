@@ -3,14 +3,22 @@
   "productName": "Tauri Counter",
   "version": "1.0.0",
   "identifier": "dev.dagda.bench.tauri-counter",
-  "build": { "frontendDist": "../ui" },
+  "build": {
+    "frontendDist": "../ui"
+  },
   "app": {
-    "windows": [{ "title": "Tauri — Counter", "width": 360, "height": 180 }],
-    "security": { "csp": null }
+    "windows": [],
+    "security": {
+      "csp": null
+    }
   },
   "bundle": {
     "active": true,
-    "targets": ["app"],
-    "icon": ["../../../../../assets/brand/app-icon/dagda-d-512.png"]
+    "targets": [
+      "app"
+    ],
+    "icon": [
+      "../../../../../assets/brand/app-icon/dagda-d-512.png"
+    ]
   }
 }

@@ -1,6 +1,8 @@
 // Measure a macOS app bundle from outside, the same way for every framework.
 //
-//   probe launch APP.app [TIMEOUT_S]   open the bundle, wait for its first on-screen window
+//   probe launch APP.app [TIMEOUT_S] [WINDOWS]
+//                                      open the bundle with BENCH_WINDOWS=WINDOWS (default 1)
+//                                      in its environment, wait for that many on-screen windows
 //   probe tree PID                     memory and CPU of PID and every process it is responsible for
 //   probe stop PID                     SIGTERM the tree, then SIGKILL what is left after 5 s
 //
@@ -97,15 +99,15 @@ func usage(of pid: pid_t) -> [String: Any]? {
     ]
 }
 
-func onScreenWindow(owner: pid_t) -> Bool {
+func onScreenWindows(owner: pid_t) -> Int {
     let options: CGWindowListOption = [.optionOnScreenOnly, .excludeDesktopElements]
-    guard let list = CGWindowListCopyWindowInfo(options, kCGNullWindowID) as? [[String: Any]] else { return false }
-    return list.contains { w in
+    guard let list = CGWindowListCopyWindowInfo(options, kCGNullWindowID) as? [[String: Any]] else { return 0 }
+    return list.filter { w in
         guard (w[kCGWindowOwnerPID as String] as? Int).map(pid_t.init) == owner,
               (w[kCGWindowLayer as String] as? Int) == 0,
               let b = w[kCGWindowBounds as String] as? [String: Double] else { return false }
         return (b["Width"] ?? 0) > 1 && (b["Height"] ?? 0) > 1
-    }
+    }.count
 }
 
 func executable(ofBundle bundle: String) -> String {
@@ -121,14 +123,14 @@ func executable(ofBundle bundle: String) -> String {
     return String(cString: real)
 }
 
-func launch(_ bundle: String, timeout: Double) {
+func launch(_ bundle: String, timeout: Double, windows: Int) {
     let exe = executable(ofBundle: bundle)
     let before = Set(allPids().filter { path(of: $0) == exe })
     if !before.isEmpty { fail("\(exe) is already running: \(before.sorted())") }
 
     let open = Process()
     open.executableURL = URL(fileURLWithPath: "/usr/bin/open")
-    open.arguments = ["-n", bundle]
+    open.arguments = ["-n", "--env", "BENCH_WINDOWS=\(windows)", bundle]
     let start = DispatchTime.now().uptimeNanoseconds
     func elapsed() -> Double { Double(DispatchTime.now().uptimeNanoseconds - start) / 1e9 }
     do { try open.run() } catch { fail("open: \(error)") }
@@ -140,14 +142,14 @@ func launch(_ bundle: String, timeout: Double) {
             pid = p
             processSeen = elapsed()
         }
-        if pid != 0 && onScreenWindow(owner: pid) {
-            printJSON(["pid": Int(pid), "process_s": processSeen, "window_s": elapsed()])
+        if pid != 0 && onScreenWindows(owner: pid) >= windows {
+            printJSON(["pid": Int(pid), "process_s": processSeen, "window_s": elapsed(), "windows": windows])
             return
         }
         usleep(1000)
     }
     if pid != 0 { stop(pid) }
-    fail("no on-screen window from \(exe) within \(timeout) s (pid \(pid))")
+    fail("fewer than \(windows) on-screen windows from \(exe) within \(timeout) s (pid \(pid))")
 }
 
 func report(_ root: pid_t) {
@@ -174,9 +176,10 @@ func stop(_ root: pid_t) {
 }
 
 let args = CommandLine.arguments
-guard args.count >= 3 else { fail("usage: probe launch APP.app [TIMEOUT_S] | tree PID | stop PID") }
+guard args.count >= 3 else { fail("usage: probe launch APP.app [TIMEOUT_S] [WINDOWS] | tree PID | stop PID") }
 switch args[1] {
-case "launch": launch(args[2], timeout: args.count > 3 ? Double(args[3]) ?? 30 : 30)
+case "launch":
+    launch(args[2], timeout: args.count > 3 ? Double(args[3]) ?? 30 : 30, windows: max(args.count > 4 ? Int(args[4]) ?? 1 : 1, 1))
 case "tree": report(pid_t(args[2]) ?? 0)
 case "stop": stop(pid_t(args[2]) ?? 0)
 default: fail("unknown command \(args[1])")

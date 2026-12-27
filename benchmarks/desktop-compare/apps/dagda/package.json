@@ -1,0 +1,22 @@
+{
+  "$comment": "Packaging manifest for the multi-window benchmark counter; see docs/packaging.md.",
+  "id": "dev.dagda.bench.multi-counter",
+  "name": "Dagda Multi Counter",
+  "executable": "multi-counter",
+  "version": "1.0.0",
+  "publisher": "Dagda contributors",
+  "summary": "The counter in several windows, for benchmarks",
+  "icons": [
+    "../../../../assets/brand/app-icon/dagda-d-512.png"
+  ],
+  "categories": [
+    "Utility"
+  ],
+  "macos": {
+    "minimum_system_version": "13.0",
+    "category": "public.app-category.utilities"
+  },
+  "windows": {
+    "app_id": "{699E09E7-9AEC-4A52-8E16-B5A385E51C1E}"
+  }
+}
