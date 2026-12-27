@@ -43,17 +43,17 @@ def main(argv: list[str] | None = None) -> int:
     _common(wp)
     wp.add_argument("--dll-dir", action="append", default=[], help="where to find DLLs (repeatable), e.g. vcpkg bin")
     wp.add_argument("--no-installer", action="store_true")
-    wp.add_argument("--installer", choices=("dagda", "inno"), default="dagda",
-                    help="installer backend: dagda (default, docs/installer.md) or inno "
-                    "(Inno Setup; deprecated, removed in the next release)")
+    wp.add_argument("--installer", default="dagda", metavar="dagda",
+                    help="installer backend: dagda, the only one (docs/installer.md); "
+                    "kept so build scripts that name it still run")
     wp.add_argument("--setup-stub", help="prebuilt Dagda setup.exe stub (default: built from tools/dagda-setup)")
     wp.add_argument("--setup-ui", help="prebuilt Dagda installer window (default: built from tools/installer-ui)")
     wp.add_argument("--no-setup-ui", action="store_true",
                     help="leave the window out: setup.exe always installs silently")
-    wp.add_argument("--require-installer", action="store_true",
-                    help="with --installer inno, fail when Inno Setup is missing (the Dagda installer "
-                    "is always built, or packaging fails)")
-    wp.add_argument("--iscc", help="path to ISCC.exe (--installer inno only)")
+    # Inno Setup flags removed in v0.30.0 (#429): still parsed, so the error
+    # can say what to do instead of argparse's "unrecognized arguments".
+    wp.add_argument("--require-installer", action="store_true", help=argparse.SUPPRESS)
+    wp.add_argument("--iscc", help=argparse.SUPPRESS)
     wp.add_argument("--sign-cert-sha1", help="thumbprint of a code signing certificate in the Windows "
                     "certificate store; default DAGDA_WINDOWS_SIGN_SHA1")
     wp.add_argument("--timestamp-url", help="RFC 3161 timestamp server; default DAGDA_TIMESTAMP_URL")
@@ -143,6 +143,8 @@ def main(argv: list[str] | None = None) -> int:
         if args.cmd.startswith("update-"):
             return _update_command(args)
 
+        if args.cmd == "windows":
+            _check_windows_installer_flags(args)
         m = manifest_mod.load(args.manifest, args.version)
         binary = Path(args.binary).resolve()
         if args.update and (getattr(args, "no_appimage", False) or getattr(args, "no_installer", False)):
@@ -167,17 +169,14 @@ def main(argv: list[str] | None = None) -> int:
                     notarize_profile=args.notary_profile or env_value("DAGDA_NOTARY_PROFILE"))
         elif args.cmd == "windows":
             from .windows import package
-            _windows_installer_notes(args)
             result = package(m, binary, out, dll_dirs=[Path(d) for d in args.dll_dir],
-                    installer=not args.no_installer, installer_kind=args.installer,
+                    installer=not args.no_installer,
                     setup_stub=Path(args.setup_stub) if args.setup_stub else None,
                     setup_ui=Path(args.setup_ui) if args.setup_ui else None,
                     with_setup_ui=not args.no_setup_ui,
-                    iscc=args.iscc,
                     cert_sha1=args.sign_cert_sha1 or env_value("DAGDA_WINDOWS_SIGN_SHA1"),
                     sign_command_json=env_value("DAGDA_WINDOWS_SIGN_COMMAND"),
-                    timestamp_url=args.timestamp_url or env_value("DAGDA_TIMESTAMP_URL"),
-                    require_installer=args.require_installer)
+                    timestamp_url=args.timestamp_url or env_value("DAGDA_TIMESTAMP_URL"))
         if args.update:
             _write_update(args.cmd, m, out, result)
     except PackagingError as e:
@@ -186,20 +185,22 @@ def main(argv: list[str] | None = None) -> int:
     return 0
 
 
-INNO_DEPRECATION = ("dagda-package: note: --installer inno is deprecated and will be removed in the next "
-                    "release; --installer dagda (the default) takes over existing Inno installs on their "
-                    "next update")
+INNO_REMOVED = ("Inno Setup support was removed in v0.30.0; the Dagda installer is the only one, "
+                "and it takes over existing Inno installs on their next install or update. ")
 
 
-def _windows_installer_notes(args) -> None:
-    """One line on stderr for the deprecated Inno backend, or for Inno-only flags it ignores."""
-    if args.no_installer:
-        return
+def _check_windows_installer_flags(args) -> None:
+    """Refuse the Inno Setup flags removed in v0.30.0 with what to do instead."""
     if args.installer == "inno":
-        print(INNO_DEPRECATION, file=sys.stderr, flush=True)
-    elif args.iscc:
-        print("dagda-package: note: --iscc is ignored: the Dagda installer needs no Inno Setup "
-              "(pass --installer inno to build with Inno)", file=sys.stderr, flush=True)
+        raise PackagingError("--installer inno: " + INNO_REMOVED +
+                             "Drop --installer inno (see docs/installer.md and docs/upgrading.md).")
+    if args.installer != "dagda":
+        raise PackagingError(f"--installer {args.installer}: the only installer is dagda (docs/installer.md)")
+    if args.iscc is not None:
+        raise PackagingError("--iscc: " + INNO_REMOVED + "Drop --iscc (see docs/installer.md).")
+    if args.require_installer:
+        raise PackagingError("--require-installer: " + INNO_REMOVED + "The installer is always built, "
+                             "or packaging fails, so drop --require-installer (see docs/upgrading.md).")
 
 
 def _require_host(target: str) -> None:
@@ -219,10 +220,6 @@ def _write_update(target: str, m, out: Path, result: dict) -> None:
     else:
         artifact = result.get("installer")
         platform = "windows-x64"
-        if artifact is None:
-            # Only --installer inno can finish without an installer.
-            raise PackagingError("--update needs the installer, but Inno Setup was not found; "
-                                 "install it, pass --iscc, or drop --installer inno")
     if artifact is None:
         raise PackagingError(f"--update: no {target} update artifact was built")
     update.write_fragment(m, out, platform, Path(artifact))

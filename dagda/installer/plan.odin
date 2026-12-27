@@ -356,8 +356,8 @@ plan_install :: proc(m: Install_Manifest, installed_in: Installed_State, env: Pl
 	add_dword(&reg, uninst_key, "NoModify", 1, allocator)
 	add_dword(&reg, uninst_key, "NoRepair", 1, allocator)
 
-	// 2. Document types (exact match with scripts/dagda_package/windows.py inno_script;
-	//    its [Code] does the Delete_Value_If_Owned steps).
+	// 2. Document types: the same keys the Inno Setup installers of
+	//    v0.29.0 and earlier wrote, so a takeover (#428) rewrites them in place.
 	if len(m.document_types) > 0 {
 		p.notify_associations = true
 		open_cmd := m.opens_files \
@@ -401,7 +401,7 @@ plan_install :: proc(m: Install_Manifest, installed_in: Installed_State, env: Pl
 		}
 	}
 
-	// 3. URL schemes (exact match with inno_script).
+	// 3. URL schemes: also the keys the Inno Setup installers wrote.
 	if len(m.url_schemes) > 0 {
 		p.notify_associations = true
 		url_cmd := fmt.aprintf("\"%s\" \"%%1\"", exe_path, allocator = allocator)

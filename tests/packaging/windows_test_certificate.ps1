@@ -3,7 +3,7 @@
 #   pwsh tests/packaging/windows_test_certificate.ps1 -OutDir dist
 #
 # This exercises dagda-package's signing path (signtool /sha1 from the
-# certificate store, Inno Setup signing the installer and uninstaller)
+# certificate store, for the app, its DLLs, uninstall.exe and setup.exe)
 # without any publisher credential. The certificate is self-signed,
 # labelled as a test certificate, expires in two days, its private key
 # cannot be exported, and it is NOT added to any trusted root store, so

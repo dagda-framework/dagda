@@ -75,10 +75,10 @@ test_windows_artifact_kind_by_footer :: proc(t: ^testing.T) {
 	endian.put_u32(signed[sec + 4:sec + 8], .Little, 64)
 	testing.expect_value(t, windows_artifact_kind(write_tmp(t, dir, "signed.exe", signed[:])), Windows_Artifact.Dagda_Setup)
 
-	// An Inno Setup setup.exe is a PE with no footer.
-	inno := fake_pe(4096, 0, 0)
-	defer delete(inno)
-	testing.expect_value(t, windows_artifact_kind(write_tmp(t, dir, "inno.exe", inno[:])), Windows_Artifact.Other_PE)
+	// Any other installer is a PE with no footer, and is refused.
+	other := fake_pe(4096, 0, 0)
+	defer delete(other)
+	testing.expect_value(t, windows_artifact_kind(write_tmp(t, dir, "other.exe", other[:])), Windows_Artifact.Other_PE)
 
 	testing.expect_value(t, windows_artifact_kind(write_tmp(t, dir, "notes.txt", transmute([]u8)string("not an installer"))), Windows_Artifact.Not_PE)
 	testing.expect_value(t, windows_artifact_kind(fmt.tprintf("%s/missing.exe", dir)), Windows_Artifact.Not_PE)

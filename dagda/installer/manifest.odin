@@ -105,7 +105,8 @@ parse_install_manifest :: proc(data: []u8, allocator := context.allocator) -> (m
 
 // safe_relative_path checks whether a Windows relative path from
 // .dagda-installed-files is safe to join onto the install directory.
-// Matches the Inno Setup [Code] SafeRelative rules:
+// The same rules the Inno Setup installers of v0.29.0 and earlier applied,
+// so the list in an Inno install being taken over (#428) reads the same:
 //   - non-empty
 //   - no ".." anywhere
 //   - no ":" (drive letters or alternate data streams)

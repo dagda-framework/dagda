@@ -38,7 +38,7 @@ MAX_SIGNATURE_FILE_BYTES :: 1024
 // Artifact kinds, one per platform install mechanism.
 KIND_APP_ZIP :: "app-zip"     // macOS: a zip of the .app bundle (ditto -c -k --keepParent)
 KIND_APPIMAGE :: "appimage"   // Linux: the AppImage file itself
-KIND_INSTALLER :: "installer" // Windows: the Inno Setup installer the packager builds
+KIND_INSTALLER :: "installer" // Windows: the Dagda setup.exe the packager builds
 
 // Platform names used in the manifest.
 PLATFORM_MACOS_ARM64 :: "macos-arm64"

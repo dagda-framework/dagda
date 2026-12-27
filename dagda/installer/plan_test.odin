@@ -122,7 +122,7 @@ test_plan_fresh_install_matches_inno_registry :: proc(t: ^testing.T) {
 	v, ok = find_reg_str(p.reg_ops, ukey, "QuietUninstallString")
 	testing.expect(t, ok && v == `"C:\Users\Alice\AppData\Local\Programs\Dagda Counter\uninstall.exe" --uninstall --silent`)
 
-	// Document type keys (exact match with inno_script)
+	// Document type keys (the ones an Inno install being taken over has too)
 	v, ok = find_reg_str(p.reg_ops, `Software\Classes\.dcounter\OpenWithProgids`, "dev.dagda.Counter.dcounter")
 	testing.expect(t, ok && v == "")
 	v, ok = find_reg_str(p.reg_ops, `Software\Classes\.dcounter`, "")
@@ -156,7 +156,7 @@ test_plan_fresh_install_matches_inno_registry :: proc(t: ^testing.T) {
 	v, ok = find_reg_str(p.reg_ops, `Software\Classes\dev.dagda.Counter.shdoc\shell\open\command`, "")
 	testing.expect(t, ok && v == `"C:\Users\Alice\AppData\Local\Programs\Dagda Counter\counter.exe"`)
 
-	// URL scheme keys (exact match with inno_script)
+	// URL scheme keys (likewise)
 	v, ok = find_reg_str(p.reg_ops, `Software\Classes\dagda-demo`, "")
 	testing.expect(t, ok && v == "URL:Dagda Demo link")
 	v, ok = find_reg_str(p.reg_ops, `Software\Classes\dagda-demo`, "URL Protocol")

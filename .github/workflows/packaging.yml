@@ -229,14 +229,6 @@ jobs:
             & C:\vcpkg\vcpkg.exe install sdl3:x64-windows freetype:x64-windows
           }
 
-      - name: Install Inno Setup if the image lacks it (for the deprecated --installer inno builds)
-        shell: pwsh
-        run: |
-          $iscc = 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe'
-          if (-not (Test-Path $iscc)) { choco install innosetup --version=6.4.3 -y --no-progress }
-          if (-not (Test-Path $iscc)) { throw 'ISCC.exe not found after install' }
-          (Get-Item $iscc).VersionInfo.ProductVersion
-
       - name: Build the counter and a separate dagda-client
         shell: pwsh
         run: |
@@ -258,15 +250,13 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python tests/packaging/test_update_manifest.py
 
-      - name: Package, unsigned, with the installer's update fragment (Dagda installer by default, and Inno)
+      - name: Package, unsigned, with the installer's update fragment
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
           python scripts/dagda-package.py windows --setup-ui build/dagda-setup-ui.exe --manifest examples/counter/package.json --binary build/counter.exe `
             --dll-dir C:\vcpkg\installed\x64-windows\bin --out dist/windows-dagda-unsigned --update
-          python scripts/dagda-package.py windows --installer inno --manifest examples/counter/package.json --binary build/counter.exe `
-            --dll-dir C:\vcpkg\installed\x64-windows\bin --out dist/windows-unsigned --require-installer --update
 
       - name: Sign and verify an update release of the installer (#353)
         shell: pwsh
@@ -281,7 +271,7 @@ jobs:
           python scripts/dagda-package.py update-verify --dir "$env:RUNNER_TEMP/update-site" --public-key $pub --app-id dev.dagda.Counter
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Update an installed app through dagda/update with the Dagda installer, from a Dagda and an Inno install (#428)
+      - name: Update an installed app through dagda/update with the Dagda installer, from a Dagda and a laid-out Inno install (#428)
         shell: pwsh
         run: |
           $env:LIB = "C:\vcpkg\installed\x64-windows\lib;$env:LIB"
@@ -299,10 +289,6 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true   # a failing native command fails the step
-          python scripts/dagda-package.py windows --installer inno --manifest examples/counter/package.json --binary build/counter.exe `
-            --dll-dir C:\vcpkg\installed\x64-windows\bin --out dist/windows-test-signed --require-installer
-          python scripts/dagda-package.py windows --installer inno --manifest examples/counter/package.json --binary build/counter.exe `
-            --dll-dir C:\vcpkg\installed\x64-windows\bin --out dist/windows-upgrade --require-installer --version 0.5.1
           python scripts/dagda-package.py windows --setup-ui build/dagda-setup-ui.exe --manifest examples/counter/package.json --binary build/counter.exe `
             --dll-dir C:\vcpkg\installed\x64-windows\bin --out dist/windows-dagda-test-signed
           python scripts/dagda-package.py windows --setup-ui build/dagda-setup-ui.exe --manifest examples/counter/package.json --binary build/counter.exe `
@@ -316,16 +302,12 @@ jobs:
             (Resolve-Path dist/test-certificate/test-signing.cer).Path).Thumbprint
           if ($thumb -ne $env:DAGDA_WINDOWS_SIGN_SHA1) { throw 'exported certificate does not match the signing thumbprint' }
           $expect = @{
-            'dist/windows-unsigned/counter-0.5.0-windows-x64.zip'          = $null
-            'dist/windows-unsigned/counter-0.5.0-windows-x64-setup.exe'    = 'unsigned'
-            'dist/windows-unsigned/staging/counter-0.5.0-windows-x64/counter.exe' = 'unsigned'
-            'dist/windows-test-signed/counter-0.5.0-windows-x64-setup.exe' = 'test'
-            'dist/windows-test-signed/staging/counter-0.5.0-windows-x64/counter.exe' = 'test'
-            'dist/windows-test-signed/staging/counter-0.5.0-windows-x64/SDL3.dll'    = 'test'
-            'dist/windows-upgrade/counter-0.5.1-windows-x64-setup.exe'     = 'test'
             'dist/windows-dagda-unsigned/counter-0.5.0-windows-x64.zip'       = $null
             'dist/windows-dagda-unsigned/counter-0.5.0-windows-x64-setup.exe' = 'unsigned'
+            'dist/windows-dagda-unsigned/staging/counter-0.5.0-windows-x64/counter.exe' = 'unsigned'
             'dist/windows-dagda-test-signed/counter-0.5.0-windows-x64-setup.exe' = 'test'
+            'dist/windows-dagda-test-signed/staging/counter-0.5.0-windows-x64/counter.exe' = 'test'
+            'dist/windows-dagda-test-signed/staging/counter-0.5.0-windows-x64/SDL3.dll'    = 'test'
             'dist/windows-dagda-test-signed/staging/uninstall.exe'               = 'test'
             'dist/windows-dagda-upgrade/counter-0.5.1-windows-x64-setup.exe'     = 'test'
             'build/dagda-client.exe'                                       = $null
@@ -351,10 +333,6 @@ jobs:
           name: counter-windows
           if-no-files-found: error
           path: |
-            dist/windows-unsigned/*.zip
-            dist/windows-unsigned/*-setup.exe
-            dist/windows-test-signed/*-setup.exe
-            dist/windows-upgrade/*-setup.exe
             dist/windows-dagda-unsigned/*.zip
             dist/windows-dagda-unsigned/*-setup.exe
             dist/windows-dagda-unsigned/staging/setup-ui/*
@@ -381,22 +359,13 @@ jobs:
           name: counter-windows
           path: artifact
 
-      - name: Install, run, upgrade and uninstall (Inno Setup)
+      - name: Install, run, upgrade and uninstall (#426)
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           Get-ChildItem -Recurse artifact | ForEach-Object { Write-Host "artifact: $($_.FullName)" }
-          $upgrade = (Get-ChildItem artifact/dist/windows-upgrade/*-setup.exe).FullName
-          & ./tests/packaging/windows_clean_host.ps1 -Installer inno -Unsigned artifact/dist/windows-unsigned `
-            -Signed artifact/dist/windows-test-signed -Upgrade $upgrade `
-            -Client artifact/build/dagda-client.exe -TestCert artifact/dist/test-certificate/test-signing.cer
-
-      - name: Install, run, upgrade and uninstall (Dagda installer, #426)
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
           $upgrade = (Get-ChildItem artifact/dist/windows-dagda-upgrade/*-setup.exe).FullName
-          & ./tests/packaging/windows_clean_host.ps1 -Installer dagda -Unsigned artifact/dist/windows-dagda-unsigned `
+          & ./tests/packaging/windows_clean_host.ps1 -Unsigned artifact/dist/windows-dagda-unsigned `
             -Signed artifact/dist/windows-dagda-test-signed -Upgrade $upgrade `
             -Client artifact/build/dagda-client.exe -TestCert artifact/dist/test-certificate/test-signing.cer
 
@@ -404,9 +373,10 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $inno = (Get-ChildItem artifact/dist/windows-test-signed/*-setup.exe).FullName
+          # The Inno install is laid out from the 0.5.0 zip: no Inno Setup on the runner.
+          $zip = (Get-ChildItem artifact/dist/windows-dagda-unsigned/*-windows-x64.zip).FullName
           $dagda = (Get-ChildItem artifact/dist/windows-dagda-upgrade/*-setup.exe).FullName
-          & ./tests/packaging/windows_inno_takeover.ps1 -Inno $inno -Dagda $dagda
+          & ./tests/packaging/windows_inno_takeover.ps1 -Zip $zip -Dagda $dagda
 
       - name: Install through the Dagda installer window, driven by dagda-client (#427)
         shell: pwsh
