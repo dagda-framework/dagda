@@ -292,10 +292,21 @@ label_line_count :: proc(text: string) -> int {
 //                   at the right edge (an overflowing line extends to the left)
 //   inset           that horizontal inset (label_inset_x); omitted, the
 //                   legacy padding, whether or not the box paints
-//   valign .Top     the field's top padding; .Middle centers the text block
+//   valign .Top     the field's top padding; .Middle centers the text block;
+//                   .Bottom the same padding from the bottom edge (#323)
 // A label with any explicit field is clipped to its interior on both
 // single-line and multiline paths, so overflow never paints outside its box.
 // The canvas clip set by host_draw and the output scale always apply.
+// label_bottom_line_y is the top of a single bottom-aligned line (#323): its
+// line box (1.35 em, as on the multiline and rich-text paths) ends at the
+// same padding from the bottom edge that .Top keeps from the top.
+@(private = "package")
+label_bottom_line_y :: proc(bounds: dagda.Rect, px, pad_y: f32) -> f32 {
+	line_h := math.ceil(px * 1.35)
+	pad := min(pad_y, max((bounds.height - line_h) * 0.5, 0))
+	return bounds.y + bounds.height - pad - line_h
+}
+
 @(private = "package")
 label_draw :: proc(h: ^Host, bounds: dagda.Rect, text: string, raw_style: dagda.Label_Style, scale_x, scale_y: f32, id: dagda.Object_Id = 0, has_id := false, opacity: f32 = 1, skip_gradient := false) {
 	if opacity <= 0 {
@@ -427,6 +438,7 @@ label_draw :: proc(h: ^Host, bounds: dagda.Rect, text: string, raw_style: dagda.
 		switch valign {
 		case .Top:    ty = bounds.y + min(pad_y, max((bounds.height - px) * 0.5, 0))
 		case .Middle: ty = optical_text_y(&h.font, bounds, px, scale_y = scale_y)
+		case .Bottom: ty = label_bottom_line_y(bounds, px, pad_y)
 		}
 		_ = font_draw_text(&h.font, r, text, tx, ty, px, color, scale_x, scale_y, device_baseline = valign == .Middle, weight = weight)
 		return
@@ -444,6 +456,8 @@ label_draw :: proc(h: ^Host, bounds: dagda.Rect, text: string, raw_style: dagda.
 	case .Middle:
 		block_h := f32(label_line_count(text) - 1) * line_h + px
 		first_line_y = bounds.y + (bounds.height - block_h) * 0.5
+	case .Bottom:
+		first_line_y = vis.y + vis.height - pad_top - f32(label_line_count(text)) * line_h
 	}
 	align := style.align.? or_else .Left
 	weight := style.weight.? or_else .Regular

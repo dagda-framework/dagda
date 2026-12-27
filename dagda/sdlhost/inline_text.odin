@@ -769,6 +769,10 @@ inline_bounds_signature :: proc(
 		// Per-field font size (#355) sets an editable field's base px, so it
 		// moves every link rect and inline image bound in the field.
 		if sz, ok := dagda.field_font_size_of(h.frame, el.info.id); ok { inline_hash_f32(&sig, sz) } else { inline_hash_mix(&sig, 0) }
+		// Vertical anchoring (#323) moves every line of a rich field.
+		if fs, ok := dagda.field_style_of(h.frame, el.info.id); ok {
+			if va, has := fs.valign.?; has { inline_hash_mix(&sig, u64(va) + 1) } else { inline_hash_mix(&sig, 0) }
+		}
 	}
 	inline_hash_mix(&sig, has_rich ? 1 : 0)
 	for sp in rich.spans {

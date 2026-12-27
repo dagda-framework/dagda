@@ -224,6 +224,26 @@ app := sdlhost.App{
 SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy python3 examples/paragraph-spacing/tests/e2e_paragraph_spacing.py
 ```
 
+## Vertical anchoring (#323)
+
+Text in a box can sit at its top, middle or bottom, like a slide's text box anchoring:
+
+- **Labels**: `Label_Style.valign` takes `.Top`, `.Middle` and, new last, `.Bottom`. A bottom-anchored block's last line ends at the same padding from the bottom edge that `.Top` keeps from the top, on the rich-text, multiline and single-line paths. A block taller than the label overflows above it and is clipped, as `.Middle` overflows both ways.
+- **Editable fields**: `Field_Style.valign` (new last field; nil means `.Top`, today's layout) anchors the text block of a field laid out as rich text: one with an `App.styled_texts` entry (it may have no spans), wrapping, links, inline images, paragraph settings or a text family. `.Middle` centres the block between the top and bottom padding, and `.Bottom` sits it on the bottom padding, so the field's text grows upward as lines are added. Once the text is taller than the field it starts at the top and scrolls as before. A plain, non-wrapping field without rich text keeps `.Top`.
+
+Drawing, the caret, hit-testing, selection highlights, IME composition, accessibility bounds of links and inline images, and `dagda verify` all use the anchored layout. Driver `inspect` and `tree` report `"valign":"bottom"` in a label's `"style"` and a field's `"field_style"`.
+
+```odin
+label_styles := [?]dagda.Label_Style_Entry{{id = CAPTION_ID, style = {valign = .Bottom}}}
+field_styles := [?]dagda.Field_Style{{id = BODY_ID, valign = .Middle}}
+```
+
+[examples/text-anchoring](../examples/text-anchoring/) shows all three anchors for labels and editable fields:
+
+```sh
+SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy python3 examples/text-anchoring/tests/e2e_text_anchoring.py
+```
+
 ## Storage lifetime
 
 `App.styled_texts`, each entry's `spans` slice, and each entry's `paragraph_aligns` slice follow Dagda's slice-borrowing contract:

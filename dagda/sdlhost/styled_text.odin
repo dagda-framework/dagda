@@ -1794,7 +1794,7 @@ styled_text_layout_build :: proc(
 		view_w = explicit_view_w
 	}
 	base_px := default_px > 0 ? default_px : layout_base_px
-	if default_px > 0 && default_valign == .Top {
+	if default_px > 0 && (default_valign == .Top || default_valign == .Bottom) {
 		text_scale := frame_text_scale(frame, zoomed)
 		pad_y := max(12 * text_scale, zoomed ? 3 : 8)
 		box := (zoomed && frame.has_zoom) ? bounds : text_edit_visible_rect(frame, bounds, zoomed)
@@ -2075,6 +2075,22 @@ styled_text_layout_build :: proc(
 		line_idx += 1
 	}
 	layout.total_height = cur_y
+	// Bottom anchoring (#323): the last line's box ends at the bottom
+	// padding. A label overflows above; an editable rich field
+	// (Field_Style.valign, which also offers .Middle) anchors only while its
+	// text fits, so it scrolls from the top as before once it does not.
+	if default_valign == .Bottom && len(layout.lines) > 0 {
+		layout.first_line_y = first_y + view_h - layout.total_height
+	} else if default_valign == .Top && default_px == 0 && len(layout.lines) > 0 && len(frame.field_styles) > 0 {
+		if fs, has_fs := dagda.field_style_of(frame, styled.id); has_fs {
+			if anchor, has_anchor := fs.valign.?; has_anchor && anchor != .Top && layout.total_height <= view_h {
+				if _, rich := dagda.styled_text_of(frame, styled.id); rich {
+					free := view_h - layout.total_height
+					layout.first_line_y = first_y + (anchor == .Bottom ? free : math.round(free * 0.5))
+				}
+			}
+		}
+	}
 	if default_valign == .Middle && len(layout.lines) > 0 {
 		last := layout.lines[len(layout.lines) - 1]
 		block_h := layout.total_height - (last.height - last.max_px)

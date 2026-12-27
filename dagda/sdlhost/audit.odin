@@ -279,6 +279,7 @@ host_text_audit :: proc(h: ^Host, el: dagda.Resolved_Element, view: driver.Eleme
 		case .Middle:
 			ty = optical_text_y(&h.font, bounds, px, scale_y = scale_y)
 			ty = audit_optical_em_y(&h.font, ty, px, scale_y)
+		case .Bottom: ty = label_bottom_line_y(bounds, px, pad_y)
 		}
 		a.lines = 1
 		a.text = {x = tx, y = ty, width = tw, height = px}
@@ -295,6 +296,7 @@ host_text_audit :: proc(h: ^Host, el: dagda.Resolved_Element, view: driver.Eleme
 	switch style.valign.? or_else .Top {
 	case .Top:    first_line_y = vis.y + pad_top
 	case .Middle: first_line_y = bounds.y + (bounds.height - block_h) * 0.5
+	case .Bottom: first_line_y = vis.y + vis.height - pad_top - f32(count) * line_h
 	}
 	tx := vis.x + pad
 	switch style.align.? or_else .Left {

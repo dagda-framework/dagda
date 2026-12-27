@@ -1411,6 +1411,12 @@ damage_hash_element :: proc(
 					dh_bool(&hv, false)
 				}
 				dh_int(&hv, int(fs.corner_style))
+				if va, has_va := fs.valign.?; has_va {
+					dh_bool(&hv, true)
+					dh_int(&hv, int(va))
+				} else {
+					dh_bool(&hv, false)
+				}
 			} else {
 				dh_bool(&hv, false)
 			}

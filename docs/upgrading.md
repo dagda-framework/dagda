@@ -83,6 +83,24 @@ code and how to check the fix.
   `--tree` JSON of your text views before and after the upgrade; without
   `.Justify` or spacing entries they are byte-identical.
 
+## v0.30.0: bottom-anchored labels and anchored editable fields
+
+- **What changed:** vertical anchoring for rich text (#323,
+  [styled-text.md](styled-text.md#vertical-anchoring-323)):
+  - `dagda.Label_V_Align` has a new last value, `.Bottom`, for labels.
+  - `dagda.Field_Style` has a new last field, `valign:
+    Maybe(Label_V_Align)`, which anchors an editable rich-text field's
+    text at its top (nil), middle or bottom.
+  - Driver `inspect` and `tree` may report `"valign":"bottom"` in a
+    label's `"style"` and `"valign"` in a field's `"field_style"`.
+- **Fix:** an exhaustive `switch` on `Label_V_Align` in your code no
+  longer compiles ("Unhandled switch case: Bottom"): add a `.Bottom`
+  case. Nothing else is needed; use `.Bottom` and `Field_Style.valign`
+  to anchor text.
+- **Check:** build with the pinned compiler, then compare `--snap` PNGs and
+  `--tree` JSON of your text views before and after the upgrade; without
+  `.Bottom` or `Field_Style.valign` they are byte-identical.
+
 ## v0.29.0: Odin dev-2026-12a
 
 - **What changed:**
