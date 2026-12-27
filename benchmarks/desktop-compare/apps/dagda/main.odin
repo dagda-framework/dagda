@@ -1,5 +1,6 @@
 // The counter in BENCH_WINDOWS windows (default 1), one counter each, for
-// the multi-window memory sweep. Windows are placed on the same grid as
+// the multi-window memory sweep, or with BENCH_SCENE=list the long list in
+// list.odin. Windows are placed on the same grid as
 // the web counter apps: 4 per row, 380 by 240 points apart.
 package main
 
@@ -88,6 +89,9 @@ main :: proc() {
 	opts, ok := sdlhost.parse_cli_args(os.args[1:])
 	if !ok {
 		os.exit(2)
+	}
+	if os.get_env("BENCH_SCENE", context.temp_allocator) == "list" {
+		os.exit(run_list(opts))
 	}
 	if code := sdlhost.run_multi({user_data = b, on_start = on_start}, opts); code != 0 {
 		os.exit(code)

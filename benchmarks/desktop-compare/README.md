@@ -65,3 +65,44 @@ python3 benchmarks/desktop-compare/measure.py --samples 5 --windows 1,2,4,8 \
 
 Each sample records `windows`. The summary adds `MiB/win`, the idle
 footprint added per window over the smallest count.
+
+## Long list
+
+`--scene list` launches each app with `BENCH_SCENE=list`: one 480 by
+640 point window holding `BENCH_ROWS` rows (default 10,000), each 32
+points tall, with a line of text. `--rows 10000,100000` sweeps row
+counts the way `--windows` sweeps windows. The Dagda build in
+`apps/dagda` uses a virtual list (`list.odin`). The web apps load
+`apps/list.html`, which `BENCH_LIST` switches between two variants:
+`dom`, where every row is a DOM node, and `window`, where only the
+visible rows and one each side exist, as a windowed list library
+renders them. Pass the variant after the bundle path:
+
+```sh
+python3 benchmarks/desktop-compare/measure.py --scene list --samples 5 --rows 10000,100000 \
+  --app "dagda=dist/bench-multi/Dagda Multi Counter.app" \
+  --app "electron-dom=$ELECTRON_APP,BENCH_LIST=dom" --app "electron-window=$ELECTRON_APP,BENCH_LIST=window" \
+  --app "tauri-dom=$TAURI_APP,BENCH_LIST=dom" --app "tauri-window=$TAURI_APP,BENCH_LIST=window" > desktop-list.jsonl
+```
+
+Input cannot be posted from an SSH session without an accessibility
+grant, so each app scrolls itself on the same schedule, which the
+harness passes in `BENCH_SCROLL_AT_MS`, `BENCH_SCROLL_MS` and
+`BENCH_SCROLL_PX_S`: starting 1.5 s after the idle reading at the
+latest, for `--scroll` seconds (default 5) at `--scroll-speed` points
+per second (default 4000), by setting the scroll offset from elapsed
+time on each frame. Each sample adds:
+
+- **`scroll_footprint_B`**, the footprint halfway through the scroll.
+  While any of these apps draws frames, macOS counts the window's
+  presentation buffers as its footprint; at rest it marks them
+  purgeable and stops counting them. A bare SDL3 window drawing every
+  frame shows the same 50 to 100 MB.
+- **`scroll_cpu_s`**, CPU from the idle reading to 1 s after the scroll
+  is due to end, so it includes about 2.5 s with no scrolling.
+- **`after_scroll_footprint_B`**, the footprint at that second reading.
+  `idle_cpu_s` is then measured over `--cpu-window` after the scroll.
+
+The screen must be unlocked. A locked screen occludes every window:
+WebKit then reports the page hidden and stops its animation frames, so
+a WKWebView app does not scroll at all, while the others keep drawing.

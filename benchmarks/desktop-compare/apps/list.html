@@ -1,0 +1,77 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'">
+<title>List</title>
+<!--
+  The list scene for the web-runtime apps, matching apps/dagda/list.odin:
+  rows of 32 px in a 480 by 640 window. The query string sets
+    mode=dom      every row is a DOM node (the default)
+    mode=window   only the visible rows plus one each side, as a windowed
+                  list library would render them
+    rows=N        row count (default 10000)
+    at=MS         start scrolling MS after the page's time origin (0: never)
+    dur=MS        scroll for MS (default 5000)
+    speed=PX      points per second (default 4000)
+-->
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #16181c; color: #e6e8eb; font: 14px -apple-system, sans-serif; }
+  #list { position: absolute; inset: 0; overflow-y: auto; }
+  #content { position: relative; }
+  .row { position: absolute; left: 12px; right: 12px; height: 32px; line-height: 32px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+</style>
+</head>
+<body>
+<div id="list"><div id="content"></div></div>
+<script>
+  const q = new URLSearchParams(location.search);
+  const num = (k, d) => { const n = parseInt(q.get(k) || "", 10); return Number.isFinite(n) ? n : d; };
+  const ROW = 32;
+  const rows = Math.min(Math.max(num("rows", 10000), 1), 1000000);
+  const mode = q.get("mode") === "window" ? "window" : "dom";
+  const list = document.getElementById("list");
+  const content = document.getElementById("content");
+  content.style.height = rows * ROW + "px";
+  document.title = `List (${mode})`;
+
+  const makeRow = (i) => {
+    const el = document.createElement("div");
+    el.className = "row";
+    el.style.top = i * ROW + "px";
+    el.textContent = `Row ${i + 1} — the quick brown fox`;
+    return el;
+  };
+
+  if (mode === "dom") {
+    const frag = document.createDocumentFragment();
+    for (let i = 0; i < rows; i++) frag.appendChild(makeRow(i));
+    content.appendChild(frag);
+  } else {
+    // Keep the rows on screen plus one each side; reuse nodes by index.
+    const live = new Map();
+    const render = () => {
+      const first = Math.max(Math.floor(list.scrollTop / ROW) - 1, 0);
+      const last = Math.min(Math.ceil((list.scrollTop + list.clientHeight) / ROW) + 1, rows);
+      for (const [i, el] of live) if (i < first || i >= last) { el.remove(); live.delete(i); }
+      for (let i = first; i < last; i++) if (!live.has(i)) { const el = makeRow(i); live.set(i, el); content.appendChild(el); }
+    };
+    list.addEventListener("scroll", render, { passive: true });
+    render();
+  }
+
+  const at = num("at", 0), dur = num("dur", 5000), speed = num("speed", 4000);
+  if (at > 0) {
+    setTimeout(() => {
+      const start = performance.now();
+      const step = (now) => {
+        const elapsed = Math.min(now - start, dur);
+        list.scrollTop = Math.min(speed * elapsed / 1000, rows * ROW - list.clientHeight);
+        if (elapsed < dur) requestAnimationFrame(step);
+      };
+      requestAnimationFrame(step);
+    }, Math.max(at - performance.now(), 1));
+  }
+</script>
+</body>
+</html>

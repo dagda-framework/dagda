@@ -4,3 +4,5 @@ target/
 electron/index.html
 tauri/ui/index.html
 tauri/src-tauri/gen/
+electron/list.html
+tauri/ui/list.html

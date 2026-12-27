@@ -3,11 +3,16 @@
 
     python3 benchmarks/desktop-compare/measure.py --app dagda=dist/Counter.app --app other=path/Other.app
     python3 benchmarks/desktop-compare/measure.py --windows 1,2,4,8 --app ...
+    python3 benchmarks/desktop-compare/measure.py --scene list --rows 10000,100000 \\
+        --app dagda=Dagda.app --app other-dom=Other.app,BENCH_LIST=dom ...
 
 Every bundle is measured the same way by probe.swift: launch until its windows
 are on screen, idle memory and CPU of the whole process tree, and bundle size.
 With --windows, each app is launched with BENCH_WINDOWS set to each count in
-turn and must open that many windows.
+turn and must open that many windows. With --scene list, each app shows a
+list of BENCH_ROWS rows that scrolls itself on a fixed schedule, and each
+sample adds the memory and CPU of that scroll. KEY=VALUE pairs after an
+app's path, separated by commas, go into its environment.
 """
 import argparse
 from datetime import datetime, timezone
@@ -22,6 +27,12 @@ import time
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
+
+# The list starts scrolling this long after the app's clock starts, which is
+# before its window appears, so the idle reading always comes first.
+SCROLL_LEAD_S = 1.5
+# The reading after the scroll comes this long after the scroll is due to end.
+SCROLL_TAIL_S = 1.0
 
 
 def emit(out, **record):
@@ -65,14 +76,28 @@ def host():
     )
 
 
-def sample(binary, label, app, windows, idle_s, cpu_window_s, timeout_s):
-    launched = probe(binary, "launch", app, timeout_s, windows)
+def sample(binary, label, app, env, windows, idle_s, cpu_window_s, timeout_s, scroll_s=None):
+    launched = probe(binary, "launch", app, timeout_s, windows, *env)
     pid = launched["pid"]
+    extra = {}
     try:
         time.sleep(idle_s)
-        first = probe(binary, "tree", pid)
+        rest = probe(binary, "tree", pid)
+        start = rest
+        if scroll_s is not None:
+            time.sleep(SCROLL_LEAD_S + scroll_s / 2)
+            mid = probe(binary, "tree", pid)
+            time.sleep(scroll_s / 2 + SCROLL_TAIL_S)
+            start = probe(binary, "tree", pid)
+            extra = dict(
+                scroll_s=scroll_s,
+                scroll_footprint_B=mid["footprint_B"],
+                scroll_processes=len(mid["processes"]),
+                scroll_cpu_s=round(start["cpu_s"] - rest["cpu_s"], 6),
+                after_scroll_footprint_B=start["footprint_B"],
+            )
         time.sleep(cpu_window_s)
-        second = probe(binary, "tree", pid)
+        end = probe(binary, "tree", pid)
     finally:
         stopped = probe(binary, "stop", pid)
     return dict(
@@ -80,41 +105,65 @@ def sample(binary, label, app, windows, idle_s, cpu_window_s, timeout_s):
         windows=windows,
         process_s=round(launched["process_s"], 6),
         window_s=round(launched["window_s"], 6),
-        idle_footprint_B=first["footprint_B"],
-        idle_rss_B=first["rss_B"],
-        idle_processes=len(first["processes"]),
-        idle_cpu_s=round(second["cpu_s"] - first["cpu_s"], 6),
+        idle_footprint_B=rest["footprint_B"],
+        idle_rss_B=rest["rss_B"],
+        idle_processes=len(rest["processes"]),
+        idle_cpu_s=round(end["cpu_s"] - start["cpu_s"], 6),
         cpu_window_s=cpu_window_s,
-        responsible_lookup=first["responsible_lookup"],
-        processes=first["processes"],
+        responsible_lookup=rest["responsible_lookup"],
+        processes=rest["processes"],
         killed_after_sigterm=stopped["killed"],
+        **extra,
     )
 
 
-def summary(records, labels, counts):
+def summary(records, labels, axis, counts):
+    mib = lambda b: b / 2**20
     rows = []
     for label in labels:
         base = None
         for n in counts:
-            rs = [r for r in records if r["app"] == label and r["windows"] == n]
+            rs = [r for r in records if r["app"] == label and r[axis] == n]
             med = lambda k: statistics.median(r[k] for r in rs)
-            fp = med("idle_footprint_B") / 2**20
-            if n == counts[0]:
-                base = (n, fp)
-            extra = f"{(fp - base[1]) / (n - base[0]):>9.1f}" if n != base[0] else f"{'':>9}"
-            rows.append(
-                f"{label:<16} {n:>4} {med('window_s') * 1000:>9.1f} {fp:>10.1f} "
-                f"{med('idle_rss_B') / 2**20:>8.1f} {med('idle_cpu_s') * 1000:>9.1f} {med('idle_processes'):>6.0f} {extra}"
-            )
-    head = f"{'app':<16} {'wins':>4} {'window ms':>9} {'footprint':>10} {'rss MiB':>8} {'cpu ms':>9} {'procs':>6} {'MiB/win':>9}"
+            fp = mib(med("idle_footprint_B"))
+            line = (f"{label:<16} {n:>7} {med('window_s') * 1000:>9.1f} {fp:>10.1f} "
+                    f"{mib(med('idle_rss_B')):>8.1f}")
+            if axis == "rows":
+                line += (f" {mib(med('scroll_footprint_B')):>10.1f} {med('scroll_cpu_s') * 1000:>10.1f}"
+                         f" {med('idle_cpu_s') * 1000:>9.1f} {med('idle_processes'):>6.0f}")
+            else:
+                if n == counts[0]:
+                    base = (n, fp)
+                per = f"{(fp - base[1]) / (n - base[0]):>9.1f}" if n != base[0] else f"{'':>9}"
+                line += f" {med('idle_cpu_s') * 1000:>9.1f} {med('idle_processes'):>6.0f} {per}"
+            rows.append(line)
+    head = f"{'app':<16} {axis:>7} {'window ms':>9} {'footprint':>10} {'rss MiB':>8}"
+    if axis == "rows":
+        head += f" {'scroll MiB':>10} {'scroll cpu':>10} {'idle cpu':>9} {'procs':>6}"
+    else:
+        head += f" {'cpu ms':>9} {'procs':>6} {'MiB/win':>9}"
     return "\n".join([head, *rows])
+
+
+def counts_arg(parser, flag, value):
+    try:
+        counts = sorted({int(n) for n in value.split(",")})
+    except ValueError:
+        parser.error(f"{flag} {value}: expected counts such as 1,2,4,8")
+    if not counts or counts[0] < 1:
+        parser.error(f"{flag}: counts start at 1")
+    return counts
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--app", action="append", required=True, metavar="LABEL=PATH.app")
+    parser.add_argument("--app", action="append", required=True, metavar="LABEL=PATH.app[,KEY=VALUE...]")
     parser.add_argument("--samples", type=int, default=10)
+    parser.add_argument("--scene", choices=["counter", "list"], default="counter")
     parser.add_argument("--windows", default="1", help="comma-separated window counts, such as 1,2,4,8")
+    parser.add_argument("--rows", default="10000", help="list scene: comma-separated row counts")
+    parser.add_argument("--scroll", type=float, default=5.0, help="list scene: seconds of scrolling")
+    parser.add_argument("--scroll-speed", type=int, default=4000, help="list scene: points per second")
     parser.add_argument("--warmup", type=int, default=1, help="unrecorded launches of each app first")
     parser.add_argument("--idle", type=float, default=5.0, help="seconds after the window appears before reading memory")
     parser.add_argument("--cpu-window", type=float, default=10.0, help="seconds of idle CPU to measure")
@@ -127,49 +176,65 @@ def main():
 
     apps = []
     for spec in args.app:
-        label, _, path = spec.partition("=")
+        label, _, rest = spec.partition("=")
+        path, *env = rest.split(",")
         app = Path(path).resolve()
-        if not label or not (app / "Contents/Info.plist").is_file():
-            parser.error(f"--app {spec}: expected LABEL=PATH.app")
-        apps.append((label, app))
+        if not label or not (app / "Contents/Info.plist").is_file() or any("=" not in e for e in env):
+            parser.error(f"--app {spec}: expected LABEL=PATH.app[,KEY=VALUE...]")
+        apps.append((label, app, env))
 
-    try:
-        counts = sorted({int(n) for n in args.windows.split(",")})
-    except ValueError:
-        parser.error(f"--windows {args.windows}: expected counts such as 1,2,4,8")
-    if not counts or counts[0] < 1:
-        parser.error("--windows: counts start at 1")
+    if args.scene == "list":
+        axis, counts = "rows", counts_arg(parser, "--rows", args.rows)
+    else:
+        axis, counts = "windows", counts_arg(parser, "--windows", args.windows)
+
+    def run(label, app, env, n, idle_s, cpu_window_s):
+        if axis == "windows":
+            return sample(binary, label, app, env, n, idle_s, cpu_window_s, args.timeout)
+        env = [*env, "BENCH_SCENE=list", f"BENCH_ROWS={n}", *scroll_env(idle_s)]
+        r = sample(binary, label, app, env, 1, idle_s, cpu_window_s, args.timeout, args.scroll)
+        r.update(rows=n, scroll_speed=args.scroll_speed)
+        return r
+
+    def scroll_env(idle_s):
+        return [f"BENCH_SCROLL_AT_MS={int((idle_s + SCROLL_LEAD_S) * 1000)}",
+                f"BENCH_SCROLL_MS={int(args.scroll * 1000)}", f"BENCH_SCROLL_PX_S={args.scroll_speed}"]
 
     out = sys.stdout
     binary = build_probe(args.build_dir)
     rev = subprocess.run(["git", "rev-parse", "HEAD"], cwd=ROOT, capture_output=True, text=True).stdout.strip()
     emit(out, type="start", time=datetime.now(timezone.utc).isoformat(), dagda_revision=rev, host=host(),
          samples=args.samples, warmup=args.warmup, idle_s=args.idle, cpu_window_s=args.cpu_window,
-         window_counts=counts)
-    for label, app in apps:
-        emit(out, type="bundle", app=label, path=str(app), **bundle_size(app))
+         scene=args.scene, **({"row_counts": counts, "scroll_s": args.scroll, "scroll_speed": args.scroll_speed}
+                              if axis == "rows" else {"window_counts": counts}))
+    for label, app, env in apps:
+        emit(out, type="bundle", app=label, path=str(app), env=env, **bundle_size(app))
 
     for _ in range(args.warmup):
-        for label, app in apps:
-            sample(binary, label, app, counts[-1], 0.5, 0.1, args.timeout)
+        for label, app, env in apps:
+            run(label, app, env, counts[-1], 0.5, 0.1)
             time.sleep(args.settle)
 
     records = []
-    runs = [(label, app, n) for n in counts for label, app in apps]
+    runs = [(label, app, env, n) for n in counts for label, app, env in apps]
     for i in range(args.samples):
         # Rotate the order so no app or count always runs first or last.
         order = runs[i % len(runs):] + runs[: i % len(runs)]
-        for label, app, n in order:
-            r = sample(binary, label, app, n, args.idle, args.cpu_window, args.timeout)
+        for label, app, env, n in order:
+            r = run(label, app, env, n, args.idle, args.cpu_window)
             r.update(type="sample", index=i, load_avg=os.getloadavg())
             emit(out, **r)
             records.append(r)
             time.sleep(args.settle)
 
     emit(out, type="end", time=datetime.now(timezone.utc).isoformat())
-    print("\nMedians (footprint and rss in MiB, summed over the process tree;"
-          " MiB/win is the footprint added per window over the smallest count)", file=sys.stderr)
-    print(summary(records, [label for label, _ in apps], counts), file=sys.stderr)
+    if axis == "rows":
+        note = (" scroll MiB is the footprint halfway through the scroll, scroll cpu the CPU ms"
+                " from the idle reading to just after the scroll, idle cpu the ms over --cpu-window after it")
+    else:
+        note = " MiB/win is the footprint added per window over the smallest count"
+    print(f"\nMedians (footprint and rss in MiB, summed over the process tree;{note})", file=sys.stderr)
+    print(summary(records, [label for label, _, _ in apps], axis, counts), file=sys.stderr)
 
 
 if __name__ == "__main__":

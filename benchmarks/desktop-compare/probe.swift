@@ -1,8 +1,9 @@
 // Measure a macOS app bundle from outside, the same way for every framework.
 //
-//   probe launch APP.app [TIMEOUT_S] [WINDOWS]
+//   probe launch APP.app [TIMEOUT_S] [WINDOWS] [KEY=VALUE ...]
 //                                      open the bundle with BENCH_WINDOWS=WINDOWS (default 1)
-//                                      in its environment, wait for that many on-screen windows
+//                                      and each KEY=VALUE in its environment, wait for that
+//                                      many on-screen windows
 //   probe tree PID                     memory and CPU of PID and every process it is responsible for
 //   probe stop PID                     SIGTERM the tree, then SIGKILL what is left after 5 s
 //
@@ -123,14 +124,14 @@ func executable(ofBundle bundle: String) -> String {
     return String(cString: real)
 }
 
-func launch(_ bundle: String, timeout: Double, windows: Int) {
+func launch(_ bundle: String, timeout: Double, windows: Int, env: [String]) {
     let exe = executable(ofBundle: bundle)
     let before = Set(allPids().filter { path(of: $0) == exe })
     if !before.isEmpty { fail("\(exe) is already running: \(before.sorted())") }
 
     let open = Process()
     open.executableURL = URL(fileURLWithPath: "/usr/bin/open")
-    open.arguments = ["-n", "--env", "BENCH_WINDOWS=\(windows)", bundle]
+    open.arguments = ["-n", "--env", "BENCH_WINDOWS=\(windows)"] + env.flatMap { ["--env", $0] } + [bundle]
     let start = DispatchTime.now().uptimeNanoseconds
     func elapsed() -> Double { Double(DispatchTime.now().uptimeNanoseconds - start) / 1e9 }
     do { try open.run() } catch { fail("open: \(error)") }
@@ -176,10 +177,13 @@ func stop(_ root: pid_t) {
 }
 
 let args = CommandLine.arguments
-guard args.count >= 3 else { fail("usage: probe launch APP.app [TIMEOUT_S] [WINDOWS] | tree PID | stop PID") }
+guard args.count >= 3 else { fail("usage: probe launch APP.app [TIMEOUT_S] [WINDOWS] [KEY=VALUE ...] | tree PID | stop PID") }
 switch args[1] {
 case "launch":
-    launch(args[2], timeout: args.count > 3 ? Double(args[3]) ?? 30 : 30, windows: max(args.count > 4 ? Int(args[4]) ?? 1 : 1, 1))
+    let env = Array(args.dropFirst(5))
+    if let bad = env.first(where: { !$0.contains("=") }) { fail("expected KEY=VALUE, got \(bad)") }
+    launch(args[2], timeout: args.count > 3 ? Double(args[3]) ?? 30 : 30,
+           windows: max(args.count > 4 ? Int(args[4]) ?? 1 : 1, 1), env: env)
 case "tree": report(pid_t(args[2]) ?? 0)
 case "stop": stop(pid_t(args[2]) ?? 0)
 default: fail("unknown command \(args[1])")
